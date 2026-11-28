@@ -39,7 +39,6 @@ typedef struct {
     uint16_t pid;               /* under VID 0x2304 */
     const char *name;           /* "Pinnacle Studio 500-USB" */
     int supported;              /* 1 = the core opens and drives it */
-    int tested;                 /* 1 = verified end to end on real hardware */
     const char *dv_bitstream;   /* file name in firmware/: DV/HDV (OHCI) design */
     const char *analog_bitstream; /* file name in firmware/: analog capture design */
     uint8_t decoder_i2c;        /* 7-bit I2C address of the SAA7113-class video decoder */

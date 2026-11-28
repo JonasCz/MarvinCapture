@@ -68,23 +68,24 @@ int main(void)
     {
         pin_capture_opts_t o;
         pin_capture_opts_defaults(&o);
-        CHECK(o.retry == 0 && o.retry_attempts == 3 && o.retry_window_s == 60 &&
-              o.retry_preroll_s == 3 && o.retry_trigger == PIN_RETRY_ON_ANY_DAMAGE, "retry defaults");
+        CHECK(o.retry == 0 && o.retry_attempts == 3 && o.retry_window_s == 0 &&
+              o.retry_preroll_s == 0 && o.retry_trigger == PIN_RETRY_ON_ANY_DAMAGE &&
+              o.retry_storage == PIN_RETRY_STORAGE_AUTO, "retry defaults: window, preroll, storage automatic");
         CHECK(pin_capture_opts_normalize(&o) == 0, "defaults are normal");
         o.retry = 5; o.retry_attempts = 0; o.retry_window_s = 5; o.retry_preroll_s = 99;
         o.retry_trigger = 7;
         CHECK(pin_capture_opts_normalize(&o) == 1, "out of range changed");
-        CHECK(o.retry == 1 && o.retry_attempts == 3 && o.retry_window_s == 60 &&
+        CHECK(o.retry == 1 && o.retry_attempts == 3 && o.retry_window_s == 0 &&
               o.retry_preroll_s == 30 && o.retry_trigger == PIN_RETRY_ON_ANY_DAMAGE, "clamped");
         o.retry_attempts = 99; o.retry_window_s = 9999;
         pin_capture_opts_normalize(&o);
-        CHECK(o.retry_attempts == 10 && o.retry_window_s == 600, "above the range: the maximum");
+        CHECK(o.retry_attempts == 10 && o.retry_window_s == 3600, "above the range: the maximum");
         int lo, hi, def;
         pin_retry_setting_range(1, &lo, &hi, &def);
-        CHECK(lo == 10 && hi == 3600 && def == 60, "window range");
+        CHECK(lo == 10 && hi == 3600 && def == 0, "window range (0 = automatic)");
         o.retry_mode = 9; o.retry_storage = 5;
         pin_capture_opts_normalize(&o);
-        CHECK(o.retry_mode == PIN_RETRY_AUTO && o.retry_storage == PIN_RETRY_IN_MEMORY, "mode / storage clamped");
+        CHECK(o.retry_mode == PIN_RETRY_AUTO && o.retry_storage == PIN_RETRY_STORAGE_AUTO, "mode / storage clamped");
         o.retry_storage = PIN_RETRY_IN_FILE; o.retry_window_s = 1800;
         pin_capture_opts_normalize(&o);
         CHECK(o.retry_window_s == 1800, "a temporary file holds longer sections");
@@ -92,11 +93,44 @@ int main(void)
         pin_capture_opts_normalize(&o);
         CHECK(o.retry_window_s == 600, "memory: at most 600 s");
         CHECK(pin_retry_setting_help(7)[0] != 0, "whole tape note");
-        CHECK(pin_retry_setting_help(4)[0] != 0 && pin_retry_setting_help(9)[0] == 0, "help texts");
+        pin_capture_opts_defaults(&o);
+        CHECK(o.retry_ignore_s == 5, "ignore start: 5 s by default");
+        o.retry_ignore_s = 5000;
+        pin_capture_opts_normalize(&o);
+        CHECK(o.retry_ignore_s == 600, "ignore start: clamped to the maximum");
+        o.retry_ignore_s = -3;
+        pin_capture_opts_normalize(&o);
+        CHECK(o.retry_ignore_s == 5, "ignore start: negative = the default");
+        pin_retry_setting_range(8, &lo, &hi, &def);
+        CHECK(lo == 0 && hi == 600 && def == 5 && pin_retry_setting_help(8)[0] != 0,
+              "ignore start: range and help");
+        CHECK(o.retry_wind == PIN_RETRY_BACK_AUTO, "wind back: automatic by default");
+        o.retry_wind = 7;
+        pin_capture_opts_normalize(&o);
+        CHECK(o.retry_wind == PIN_RETRY_BACK_AUTO, "wind back: out of range = automatic");
+        o.retry_wind = PIN_RETRY_BACK_SEARCH;
+        CHECK(pin_capture_opts_normalize(&o) == 0, "wind back: search kept");
+        /* a reverse search shows as winding, a forward one as fast forward */
+        CHECK(pin_deck_state_from_avc(0xc3, 0x4f) == PIN_DECK_REWINDING &&
+              pin_deck_state_from_avc(0xc3, 0x49) == PIN_DECK_REWINDING &&
+              pin_deck_state_from_avc(0xc3, 0x3f) == PIN_DECK_FAST_FORWARD &&
+              pin_deck_state_from_avc(0xc3, 0x65) == PIN_DECK_PLAYING, "search states");
+        /* a probe gives up after its own retry limit */
+        {
+            const uint8_t cmd[4] = { 0x00, 0x20, 0xc3, 0x4f };
+            const uint8_t ni[4] = { 0x08, 0x20, 0xc3, 0x4f };
+            CHECK(pin_deck_judge_answer_n(cmd, 4, ni, 4, 0, 1) == PIN_DECK_ANSWER_RETRY &&
+                  pin_deck_judge_answer_n(cmd, 4, ni, 4, 1, 1) == PIN_DECK_ANSWER_FAILED &&
+                  pin_deck_judge_answer_n(cmd, 4, ni, 4, 1, 0) == PIN_DECK_ANSWER_RETRY,
+                  "retry limit of a probe");
+        }
+        CHECK(pin_retry_setting_help(4)[0] != 0 && pin_retry_setting_help(9)[0] != 0 &&
+              pin_retry_setting_help(10)[0] == 0, "help texts");
     }
     CHECK(pin_deck_state_from_avc(0xc4, 0x60) == PIN_DECK_STOPPED, "wind stop");
     CHECK(pin_deck_state_from_avc(0xc4, 0x65) == PIN_DECK_REWINDING, "rewind");
     CHECK(pin_deck_state_from_avc(0xc4, 0x75) == PIN_DECK_FAST_FORWARD, "ff");
+    CHECK(pin_deck_state_from_avc(0xc1, 0x60) == PIN_DECK_NO_TAPE, "load medium eject: no cassette");
     CHECK(pin_deck_state_from_avc(0xc3, 0x75) == PIN_DECK_PLAYING, "play");
     CHECK(pin_deck_state_from_avc(0xc3, 0x65) == PIN_DECK_PLAYING, "reverse play");
     CHECK(pin_deck_state_from_avc(0xc3, 0x7d) == PIN_DECK_PAUSED, "pause");
@@ -107,6 +141,27 @@ int main(void)
     uint8_t b[8];
     CHECK(pin_deck_build_cmd(PIN_DECK_CMD_REW, b) == 4 && b[2] == 0xc4 && b[3] == 0x65, "REW bytes");
     CHECK(pin_deck_build_cmd(PIN_DECK_CMD_STOP, b) == 4 && b[2] == 0xc4 && b[3] == 0x60, "STOP bytes");
+    {
+        /* what the deck supports: the probe table and its answers */
+        char a[64];
+        CHECK(pin_deck_probe_count() > 20 && pin_deck_probe(PIN_DECK_PROBE_EJECT)->cmd[2] == 0xc1 &&
+              pin_deck_probe(PIN_DECK_PROBE_EJECT)->cmd[0] == 0x02, "probe table, eject first");
+        const uint8_t yes[4] = { 0x0c, 0x20, 0xc1, 0x60 }, no[4] = { 0x08, 0x20, 0xc4, 0x45 };
+        pin_deck_probe_answer(PIN_DECK_PROBE_EJECT, 1, yes, 4, a, sizeof(a));
+        CHECK(strcmp(a, "yes") == 0, "probe: IMPLEMENTED is yes");
+        pin_deck_probe_answer(PIN_DECK_PROBE_EJECT, 0, no, 4, a, sizeof(a));
+        CHECK(strcmp(a, "no") == 0, "probe: NOT IMPLEMENTED (after the transport retries) is no");
+        pin_deck_probe_answer(PIN_DECK_PROBE_EJECT, 0, NULL, -1, a, sizeof(a));
+        CHECK(strcmp(a, "no answer") == 0, "probe: timeout");
+        for (int i = 0; i < pin_deck_probe_count(); i++)
+            if (pin_deck_probe(i)->cmd[2] == 0x78) {
+                const uint8_t m[4] = { 0x0c, 0x20, 0x78, 0x90 };
+                pin_deck_probe_answer(i, 1, m, 4, a, sizeof(a));
+                CHECK(strstr(a, "HDV 1080i") != NULL, "probe: output signal mode decoded");
+            }
+    }
+    CHECK(pin_deck_build_cmd(PIN_DECK_CMD_EJECT, b) == 4 && b[0] == 0x00 && b[1] == 0x20 && b[2] == 0xc1 &&
+          b[3] == 0x60, "EJECT bytes: LOAD MEDIUM eject");
 
     /* async queries build the right status request without a link */
     pin_deck_async_t a;

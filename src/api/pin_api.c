@@ -40,6 +40,7 @@
 #include "../core/pin_thread_boost.h"
 #include "../core/pinnacle_enum.h"
 #include "../core/pinnacle_lock.h"
+#include "../core/pinnacle_model.h"
 #include "../core/pin_log.h"
 #include "../sinks/pin_hwenc.h"
 
@@ -306,18 +307,54 @@ pin_status_t pin_usb_model(uint16_t vid, uint16_t pid, pin_device_info_t *out)
     snprintf(d.name, sizeof(d.name), "%s", m->name);
     d.vid = vid;
     d.pid = pid;
-    d.tested = (uint32_t)m->tested;
     d.state = m->supported ? PIN_DEV_READY : PIN_DEV_UNSUPPORTED;
     d.hub_depth = -1;   /* not known for a device the core did not enumerate */
     device_info_store(out, 0, device_info_stride(out), &d);
     return PIN_OK;
 }
 
+/* A unit that gets its USB controller firmware from the host (MovieBox Deluxe) leaves the bus
+ * for a few seconds during its own bring-up and comes back on the same port. Without this, a
+ * GUI saw its open device vanish, closed the session (which only ends once the bring-up step
+ * finishes) and opened the unit again at once, which hit the still-held lock: "in use by another
+ * process". So while this process's session is still preparing such a unit, the last listing of
+ * it stands in for it. A unit really unplugged then fails the bring-up, the session goes to
+ * ERROR, the lock leaves PREPARING and the entry goes. */
+static pthread_mutex_t g_last_enum_mtx = PTHREAD_MUTEX_INITIALIZER;
+static pinnacle_enum_entry_t g_last_enum[16];
+static int g_last_enum_n;
+
+static int keep_reenumerating(pinnacle_enum_entry_t *entries, int total)
+{
+    pthread_mutex_lock(&g_last_enum_mtx);
+    for (int i = 0; i < g_last_enum_n && total < 16; i++) {
+        const pinnacle_enum_entry_t *prev = &g_last_enum[i];
+        int present = 0;
+        for (int j = 0; j < total && !present; j++)
+            present = strcmp(entries[j].id, prev->id) == 0;
+        const pinnacle_model_t *m = pinnacle_model_lookup(prev->pid);
+        if (present || !m || !m->fx2_firmware)
+            continue;
+        pinnacle_lock_info_t li;
+        if (pinnacle_lock_query(prev->id, &li) == PINNACLE_OK && li.held &&
+            li.owner_pid == (uint32_t)getpid() && li.state == PINNACLE_LOCK_PREPARING) {
+            entries[total] = *prev;
+            entries[total].state = PINNACLE_ENUM_IN_USE;
+            entries[total].owner_pid = li.owner_pid;
+            total++;
+        }
+    }
+    memcpy(g_last_enum, entries, (size_t)total * sizeof(entries[0]));
+    g_last_enum_n = total;
+    pthread_mutex_unlock(&g_last_enum_mtx);
+    return total;
+}
+
 int pin_enumerate(pin_device_info_t *out, int max)
 {
     pinnacle_enum_entry_t entries[16];
     int n = pinnacle_enumerate(entries, 16);
-    int total = n > 16 ? 16 : n;
+    int total = keep_reenumerating(entries, n > 16 ? 16 : n);
     int written = 0;
     size_t stride = out && max > 0 ? device_info_stride(out) : sizeof(pin_device_info_t);
     if (!out)
@@ -332,7 +369,6 @@ int pin_enumerate(pin_device_info_t *out, int max)
         d->vid = entries[i].vid;
         d->pid = entries[i].pid;
         d->owner_pid = entries[i].owner_pid;
-        d->tested = (uint32_t)entries[i].tested;
         d->hub_depth = pin_usb_hub_depth(entries[i].ports, entries[i].port_count);
         switch (entries[i].state) {
         case PINNACLE_ENUM_READY: d->state = PIN_DEV_READY; break;
@@ -359,7 +395,12 @@ int pin_enumerate(pin_device_info_t *out, int max)
             entries[i].state != PINNACLE_ENUM_NO_DRIVER) {
             pthread_mutex_lock(&g_guid_cache_mtx);
             guid_cache_entry_t *c = guid_cache_slot(&entries[i]);
-            if (!c->probed && entries[i].state == PINNACLE_ENUM_READY)
+            /* Not for a unit that needs its USB controller firmware downloaded first (MovieBox
+             * Deluxe): the probe would hold the device lock through slow failing transfers, so a
+             * window opening the unit at that moment got "in use". Its GUID is published by the
+             * bring-up. */
+            const pinnacle_model_t *pm = pinnacle_model_lookup(entries[i].pid);
+            if (!c->probed && entries[i].state == PINNACLE_ENUM_READY && !(pm && pm->fx2_firmware))
                 probe_guid(c);
             if (c->guid_known) { ghi = c->guid_hi; glo = c->guid_lo; gknown = 1; }
             pthread_mutex_unlock(&g_guid_cache_mtx);
@@ -394,7 +435,6 @@ int pin_enumerate(pin_device_info_t *out, int max)
             snprintf(d->name, sizeof(d->name), "Replay: %.55s", base);
             strncpy(d->serial, "REPLAY", sizeof(d->serial) - 1);
             d->state = PIN_DEV_READY;
-            d->tested = 1;
             d->hub_depth = -1;   /* a file, not a USB device */
             device_info_store(out, written, stride, d);
             written++;
@@ -561,6 +601,7 @@ void pin_format_quality_hint(pin_format_t f, int video_quality, int deinterlace,
 #define CAPTURE_OPTS_SIZE_V3 offsetof(pin_capture_opts_t, deinterlace)
 #define CAPTURE_OPTS_SIZE_V4 offsetof(pin_capture_opts_t, aspect_hdv)
 #define CAPTURE_OPTS_SIZE_V5 offsetof(pin_capture_opts_t, retry_attempts)
+#define CAPTURE_OPTS_SIZE_V6 offsetof(pin_capture_opts_t, retry_ignore_s)
 
 static void opts_full_defaults(pin_capture_opts_t *o)
 {
@@ -580,7 +621,8 @@ static void opts_full_defaults(pin_capture_opts_t *o)
     o->retry_trigger = PIN_RETRY_ON_ANY_DAMAGE;
     o->retry_preroll_s = PIN_RETRY_PREROLL_DEFAULT;
     o->retry_mode = PIN_RETRY_AUTO;
-    o->retry_storage = PIN_RETRY_IN_MEMORY;
+    o->retry_storage = PIN_RETRY_STORAGE_AUTO;
+    o->retry_ignore_s = PIN_RETRY_IGNORE_DEFAULT;
     o->deinterlace = PIN_DEINTERLACE_DEFAULT;
     o->video_quality = PIN_QUALITY_DEFAULT;
     o->ffv1_compression = PIN_FFV1_DEFAULT;
@@ -593,7 +635,7 @@ static void opts_full_defaults(pin_capture_opts_t *o)
 static size_t opts_caller_size(const pin_capture_opts_t *o)
 {
     return o->size == CAPTURE_OPTS_SIZE_V3 || o->size == CAPTURE_OPTS_SIZE_V4 ||
-                   o->size == CAPTURE_OPTS_SIZE_V5
+                   o->size == CAPTURE_OPTS_SIZE_V5 || o->size == CAPTURE_OPTS_SIZE_V6
                ? o->size
                : sizeof(*o);
 }
@@ -641,18 +683,24 @@ int pin_capture_opts_normalize(pin_capture_opts_t *o)
     o->retry = o->retry ? 1 : 0;
     o->retry_attempts = clamp_or_default(o->retry_attempts, 1, PIN_RETRY_ATTEMPTS_MAX,
                                          PIN_RETRY_ATTEMPTS_DEFAULT);
-    o->retry_window_s = clamp_or_default(o->retry_window_s, PIN_RETRY_WINDOW_MIN, PIN_RETRY_WINDOW_MAX,
-                                         PIN_RETRY_WINDOW_DEFAULT);
+    /* 0: automatic */
+    if (o->retry_window_s != 0)
+        o->retry_window_s = clamp_or_default(o->retry_window_s, PIN_RETRY_WINDOW_MIN,
+                                             PIN_RETRY_WINDOW_MAX, PIN_RETRY_WINDOW_DEFAULT);
     if (o->retry_trigger != PIN_RETRY_ON_UNCORRECTED)
         o->retry_trigger = PIN_RETRY_ON_ANY_DAMAGE;
-    o->retry_preroll_s = clamp_or_default(o->retry_preroll_s, 1, PIN_RETRY_PREROLL_MAX,
-                                          PIN_RETRY_PREROLL_DEFAULT);
+    if (o->retry_preroll_s != 0)    /* 0: learned */
+        o->retry_preroll_s = clamp_or_default(o->retry_preroll_s, 1, PIN_RETRY_PREROLL_MAX,
+                                              PIN_RETRY_PREROLL_DEFAULT);
     if (o->retry_mode != PIN_RETRY_EACH_SECTION && o->retry_mode != PIN_RETRY_WHOLE_TAPE)
         o->retry_mode = PIN_RETRY_AUTO;
-    if (o->retry_storage != PIN_RETRY_IN_FILE)
-        o->retry_storage = PIN_RETRY_IN_MEMORY;
+    if (o->retry_storage != PIN_RETRY_IN_FILE && o->retry_storage != PIN_RETRY_IN_MEMORY)
+        o->retry_storage = PIN_RETRY_STORAGE_AUTO;
     if (o->retry_storage == PIN_RETRY_IN_MEMORY && o->retry_window_s > PIN_RETRY_WINDOW_MAX_RAM)
         o->retry_window_s = PIN_RETRY_WINDOW_MAX_RAM;
+    o->retry_ignore_s = clamp_or_default(o->retry_ignore_s, 0, PIN_RETRY_IGNORE_MAX, PIN_RETRY_IGNORE_DEFAULT);
+    if (o->retry_wind != PIN_RETRY_BACK_REWIND && o->retry_wind != PIN_RETRY_BACK_SEARCH)
+        o->retry_wind = PIN_RETRY_BACK_AUTO;
     return memcmp(&before, o, sizeof(*o)) != 0;
 }
 
@@ -663,6 +711,7 @@ void pin_retry_setting_range(int which, int *min, int *max, int *def)
     case 0: lo = 1; hi = PIN_RETRY_ATTEMPTS_MAX; d = PIN_RETRY_ATTEMPTS_DEFAULT; break;
     case 1: lo = PIN_RETRY_WINDOW_MIN; hi = PIN_RETRY_WINDOW_MAX; d = PIN_RETRY_WINDOW_DEFAULT; break;
     case 2: lo = 1; hi = PIN_RETRY_PREROLL_MAX; d = PIN_RETRY_PREROLL_DEFAULT; break;
+    case 8: lo = 0; hi = PIN_RETRY_IGNORE_MAX; d = PIN_RETRY_IGNORE_DEFAULT; break;
     default: break;
     }
     if (min) *min = lo;
@@ -674,35 +723,51 @@ const char *pin_retry_setting_help(int which)
 {
     switch (which) {
     case 0:
-        return "How often one bad section is read again. Two re-reads in a row that mend nothing end "
-               "the attempts early: the damage is on the tape, not dirt on the heads.";
+        return "How often one bad section is read again at most. A section that comes out clean "
+               "takes no more; one with damage left gets every attempt (dirt on the heads can take "
+               "a few passes to come off).";
     case 1:
-        return "The longest stretch of tape held for one retry (DV and HDV need about 3.6 MB per "
-               "second: 60 s is about 220 MB; in memory at most 600 s). A lone bad spot is re-read "
-               "at once; the more damage follows, the more of it is re-read in one go, up to this "
-               "length.";
+        return "The longest stretch of tape held for one retry (0 = automatic: up to the whole tape, "
+               "in a temporary file next to the output; DV and HDV need about 3.6 MB per second). A "
+               "lone bad spot is re-read at once; the more damage follows, the more of it is re-read "
+               "in one go.";
     case 2:
         return "How far before a bad section the deck starts playing again, so it has locked onto "
-               "the tape by then.";
+               "the tape by then (0 = learned: just enough for how precisely this deck lands).";
     case 3:
         return "Any damage: also what the camera concealed (blocks it filled in from a neighbouring "
                "frame, muted audio). Uncorrected only: errors nobody concealed and lost frames; "
                "fewer rewinds, less tape wear.";
     case 4:
-        return "When the camera reads a frame with damage (dirt, dropout), rewind a few seconds, "
+        return "When the camera reads a frame with damage (dirt, dropout), wind back a few seconds, "
                "read the section again and keep the best of every read: DV block by block, HDV "
-               "GOP by GOP. Needs \"Play and capture\" (deck control).";
+               "GOP by GOP. What the error correction fixed completely is not damage. Winding back "
+               "uses the camera's reverse search where it has one (the tape stays threaded), and how "
+               "far to wind is learned as it goes. Works with \"Automatic rewind & capture\" (deck "
+               "control).";
     case 5:
         return "Each bad section: rewinds as soon as a bad stretch is over, quickest for a tape with a "
                "few bad spots. Whole tape: reads to the end of the recording, then rewinds once and "
                "re-reads it from the first damage, pass after pass. Automatic: each section, and the "
                "whole tape once the tape turns out very poor.";
     case 6:
-        return "Memory: quickest, up to 600 s of tape held. Temporary file: next to the output file, "
-               "for longer sections, deleted afterwards. The whole tape always uses a temporary file.";
+        return "Automatic: memory for the first minute of tape held, a temporary file next to the "
+               "output beyond that. Memory: up to 600 s of tape held. Temporary file: everything held "
+               "goes there, deleted afterwards. The whole tape always uses a temporary file.";
     case 7:
         return "Far fewer rewinds and stops: less wear on the deck and the tape. The file is written "
                "when the passes are done, and the output drive needs room for the tape twice.";
+    case 8:
+        return "Damage this close to the start or end of a recording, or to a scene change, is not "
+               "re-read (default 5 s, 0 = off): partial frames are normal there, and a deck needs a "
+               "moment to lock on after Play. It is still counted and kept as read.";
+    case 9:
+        return "Reverse search: the camera searches back with the tape still threaded, instead of "
+               "stopping and rewinding (on most camcorders that unloads and reloads the tape, "
+               "which wears the mechanism). It shows where it is while it searches, so it lands "
+               "closer. The search speeds are tried fastest first, and those the camera does not "
+               "have are left out; without one it rewinds. Automatic: search, rewind when that is "
+               "much quicker (a long way back).";
     default:
         return "";
     }
@@ -997,6 +1062,15 @@ int pin_deck_cmd_allowed(pin_state_t state, int deck_available, pin_deck_state_t
     return pin_ui_deck_cmd_allowed(state, deck_available, deck, cmd);
 }
 
+int pin_deck_eject_button(pin_state_t state, int deck_available, pin_deck_state_t deck,
+                          int can_eject, int *enabled)
+{
+    int shown = deck_available && can_eject == 1;
+    if (enabled)
+        *enabled = shown && pin_ui_deck_cmd_allowed(state, deck_available, deck, PIN_DECK_CMD_EJECT);
+    return shown;
+}
+
 int pin_capture_action_allowed(pin_state_t state, int deck_available, pin_capture_action_t action)
 {
     return pin_ui_capture_action_allowed(state, deck_available, action);
@@ -1137,19 +1211,28 @@ void pin_format_retry_tooltip(const pin_status_snapshot_t *st, char *out, size_t
     char speed[48] = "not measured yet";
     if (st->retry_wind_speed > 0)
         snprintf(speed, sizeof(speed), "%.0fx real time", st->retry_wind_speed);
+    char search[64] = "none found yet";
+    if (st->retry_search_op && st->retry_search_speed > 0)
+        snprintf(search, sizeof(search), "PLAY %02X, %.0fx real time", st->retry_search_op,
+                 st->retry_search_speed);
+    else if (st->retry_search_op)
+        snprintf(search, sizeof(search), "PLAY %02X", st->retry_search_op);
+    unsigned long long rew = st->retry_rewinds >= st->retry_searches
+                                 ? st->retry_rewinds - st->retry_searches : 0;
     snprintf(out, cap,
              "Bad sections retried: %llu\n"
              "  mended: %llu\n"
              "  better, not clean: %llu\n"
              "  unchanged (damage on the tape): %llu\n"
              "Frames / GOPs mended: %llu\n"
-             "Rewinds: %llu\n"
-             "Wind speed: %s\n"
+             "Wound back: %llu by reverse search, %llu by rewind\n"
+             "Reverse search: %s\n"
+             "Rewind speed: %s\n"
              "Camera: %s",
              (unsigned long long)st->retry_sections, (unsigned long long)st->retry_fixed,
              (unsigned long long)st->retry_partly, (unsigned long long)st->retry_failed,
-             (unsigned long long)st->retry_mended, (unsigned long long)st->retry_rewinds, speed,
-             st->camera_name[0] ? st->camera_name : "unknown");
+             (unsigned long long)st->retry_mended, (unsigned long long)st->retry_searches, rew,
+             search, speed, st->camera_name[0] ? st->camera_name : "unknown");
 }
 
 void pin_format_signal(const pin_status_snapshot_t *st, char *out, size_t cap)
@@ -1287,8 +1370,7 @@ void pin_device_display_name(const pin_device_info_t *d, char *out, size_t cap)
 {
     if (!d || !out || cap == 0)
         return;
-    snprintf(out, cap, "%s%s", d->name,
-             (d->tested == 0 && d->state != PIN_DEV_UNSUPPORTED) ? " (untested)" : "");
+    snprintf(out, cap, "%s", d->name);
 }
 
 void pin_device_status_text(const pin_device_info_t *d, int capturing_here, char *out, size_t cap)
@@ -1636,6 +1718,11 @@ int pin_script_help_requested(const pin_script_t *sc) { return sc && sc->help; }
 const char *pin_script_device(const pin_script_t *sc)
 {
     return sc && sc->has_device ? sc->device : NULL;
+}
+
+const char *pin_script_log_path(const pin_script_t *sc)
+{
+    return sc && sc->log_path[0] ? sc->log_path : NULL;
 }
 
 int pin_script_debug(const pin_script_t *sc) { return sc && sc->debug; }

@@ -109,6 +109,7 @@ public enum PinDeckCmd : int
     Stop,
     Ff,
     Rew,
+    Eject,  // LOAD MEDIUM eject; only on a deck that has it (status DeckCanEject)
 }
 
 /// <summary>pin_capture_action_t: which capture button a pin_capture_action_allowed() question is about.</summary>
@@ -202,11 +203,20 @@ public enum PinRetryMode : int
     WholeTape = 2,
 }
 
+/// <summary>How a retry winds the tape back (pin_retry_back_t).</summary>
+public enum PinRetryBack : int
+{
+    Auto = 0,
+    Rewind = 1,
+    Search = 2,
+}
+
 /// <summary>Where held tape is kept (pin_retry_storage_t).</summary>
 public enum PinRetryStorage : int
 {
-    Memory = 0,
+    Auto = 0,   // memory for a short hold, the temporary file for a long one
     File = 1,
+    Memory = 2,
 }
 
 /// <summary>What the retry of bad sections is doing (pin_retry_state_t).</summary>

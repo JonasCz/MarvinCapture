@@ -10,7 +10,8 @@ terminal the CLI wraps it to the window width; piped, it is left unwrapped.
 Usage: <program> [settings and actions...]
 
 Arguments are processed left to right. Settings change what the steps after them do; actions each do one thing. An action's argument is the next word unless it starts with --; --wait=idle also works.
-Transport actions (--rew --ff --play --pause --stop) return as soon as the deck has accepted the command, not when it has finished. Use a wait to wait for it to complete (for example --rew --wait).
+Transport actions (--rew --ff --play --pause --stop --eject) return as soon as the deck has accepted the command, not when it has finished. Use a wait to wait for it to complete (for example --rew --wait).
+Refused as probably not meant: a transport action or another --capture right after --capture, or --capture as the last action (each closes the capture before it gets a frame: put a wait after it), and any action after --eject.
 
 Settings:
   -d, --device ID          device id (usb:2-1), 16-hex serial, or a .dv/.ts/.m2t file to replay (default: first device). See the device list at the end of this text. Only before the first action.
@@ -33,15 +34,18 @@ Settings:
   --split                  scene split (DV/HDV): a confirmed timecode or recording-date break (HDV: or a jump of the camera's clock) starts a new file. Always on for hdv-mov and hdv-mkv. Files are named NAME-0001.EXT, NAME-0002.EXT, ... (NAME is the --capture path without its extension). A new file is only started once the new scene is at least 1 s and 1 MB long; shorter scraps are appended to the previous file.
   --title T                metadata title, stored by avi, ffv1-mkv, h264-mkv, hevc-mkv, dv-avi, dv-mov, dv-h264-mkv, dv-hevc-mkv, hdv-mov, hdv-mkv and the analog NUT stream on stdout, and by raw .ts/.m2t (hdv-ts, also on stdout) as the DVB service name (ffprobe: the program's service_name; MediaInfo: "Service name"). Raw .dv (dv) files have no title. A tape that switches between DV and HDV gets it in each file whose format stores one.
   --keep-raw               keep the raw .dv/.ts next to a rewrapped file
-  --retry                  DV/HDV: when the camera reads damage (dirt, a dropout), rewind, read the section again and keep the best of every read (DV block by block, HDV GOP by GOP), so the file gets the cleanest copy the tape gives. Bad spots close together are re-read in one go. Needs a camera that takes deck commands; the capture sends PLAY itself. Not with --capture -.
-  --retry-attempts N       re-reads of one bad section, 1 to 10 (default 3); two re-reads in a row that mend nothing end the section's attempts
-  --retry-window S         the longest stretch of tape held in memory for one retry, 10 to 600 seconds (default 60, about 220 MB)
-  --retry-preroll S        how far before a bad section the deck starts playing again, 1 to 30 seconds (default 3)
+  --retry-attempts N       DV/HDV: retry bad sections, N re-reads of each at most (1 to 10; 0 = off, the default). When the camera reads damage (dirt, a dropout), the capture winds back, reads the section again and keeps the best of every read (DV block by block, HDV GOP by GOP), so the file gets the cleanest copy the tape gives; a section with damage left gets all N. Bad spots close together are re-read in one go. Needs a camera that takes deck commands (start the tape with --play as usual); not with --capture -. Like the other --retry settings, it comes before the first action and applies to every capture.
+  --retry-window S         the longest stretch of tape held for one retry, 10 to 3600 seconds (at most 600 with --retry-store ram), or 0 (default): automatic, up to the whole tape
+  --retry-preroll S        how far before a bad section the deck starts playing again, 1 to 30 seconds, or 0 (default): learned, just enough for how precisely the deck lands (twice the scatter of its landings plus a second to settle; 3 s for reverse search and 6 s for rewind until measured)
+  --retry-ignore S         do not re-read damage within S seconds of the start or end of a recording or a scene change, 0 to 600 (default 5; 0 = off): partial frames are normal there, and a deck needs a moment to lock on after PLAY (--retry-ignore-start: the old name)
+  --retry-wind auto|search|rew
+                           how a retry winds back: search = reverse search (PLAY FAST REVERSE: the tape stays threaded, no unloading and reloading as with stop and rewind, less wear; the search speeds are tried fastest first, those the camera does not have are left out, without one it rewinds), rew = rewind, auto (default) = search, rewind when that is much quicker (a long way back)
   --retry-on any|uncorrected
                            what damage asks for a re-read: any (default; also what the camera concealed) or uncorrected (errors nobody concealed, lost frames)
   --retry-mode auto|section|whole
                            section: rewind as soon as a bad stretch is over (quickest for a few bad spots; a lone spot is re-read at once, the more damage follows the more is re-read in one go). whole: read to the end of the recording, then rewind once and re-read from the first damage, pass after pass: far fewer rewinds, less deck and tape wear, the file is written at the end and the drive needs room for the tape twice. auto (default): section, and whole once the tape turns out very poor
-  --retry-store ram|file   where held tape is kept: ram (default, at most 600 s) or a temporary file next to the output (deleted afterwards; whole always uses one)
+  --retry-store auto|ram|file
+                           where held tape is kept: auto (default) memory for the first 60 s held, a temporary file next to the output beyond that (deleted afterwards); ram (at most 600 s); file (all of it). whole always uses a file
   --overwrite              overwrite an existing target file (else an error)
   Analog picture and audio controls (svideo/composite only; with defaults):
   --brightness N           0 to 255 (default 128)
@@ -50,13 +54,14 @@ Settings:
   --hue N                  -128 to 127 (default 0); works on NTSC only, ignored for PAL and SECAM
   --sharpness N            0 to 3 (default 2); the decoder chip has four steps only
   --audio-gain N           in tenths of a dB, -345 to 120 in steps of 15 (default 0 = 0 dB)
+  --log FILE               also write everything printed (with --debug: the debug log) into FILE, overwriting it; use this rather than piping into Tee-Object: Ctrl+C on a PowerShell pipeline kills the program before it can finish the file. Only before the first action.
   --debug                  status as one plain line per second, plus debug logging (raw AV/C traffic, bring-up details)
   --exit-when-done         GUI only: close the window when the steps finish, with the exit code below. The CLI always exits when done and ignores this.
   Settings cannot change while a capture is open (from --capture until the next transport action, --capture or the end of the arguments).
 
 Actions:
-  --rew --ff --play --pause --stop
-                           transport command; returns as soon as the deck accepted it (use a wait to wait for the action to complete). Closes an open capture first (the tape keeps running); --stop also stops the tape. DV/HDV input only.
+  --rew --ff --play --pause --stop --eject
+                           transport command; returns as soon as the deck accepted it (use a wait to wait for the action to complete). Closes an open capture first (the tape keeps running); --stop also stops the tape; --eject stops a moving tape and ejects the cassette (only on a deck that can eject on command: most camcorders cannot, exit 3). DV/HDV input only.
   --capture PATH           start capturing to PATH; the file format comes from --format, else from the extension, else the default (see --format). It stays open across any number of waits and closes at the next transport action, the next --capture or the end of the arguments, whichever comes first. Put a wait after it, or the end of the arguments is reached at once and the capture closes immediately.
                            A tape that changes format (DV/HDV, PAL/NTSC, HDV 1080i/720p; aspect or audio mode too, except into raw .dv) goes on in a new file in the new format, NAME-0002.EXT and so on (with --split: the next scene number). On a FAT32 drive, which takes no file over 4 GiB, a DV or HDV file goes on in the next one the same way before it gets there; an analog capture stops there, exit 4.
                            PATH - writes the stream to stdout (pipe it into a program): DV as raw DIF, HDV as MPEG-TS, analog as NUT (YUY2 + PCM). --format is ignored; --split is refused; once per command line. If the reader exits or cannot keep up, or the tape changes between DV and HDV, the capture stops, exit 4.

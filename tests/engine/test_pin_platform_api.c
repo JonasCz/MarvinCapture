@@ -100,23 +100,22 @@ static void test_usb_model(void)
     CHECK(pin_usb_model(0x2304, 0x0213, &d) == PIN_OK, "500-USB known");
     CHECK(strcmp(d.name, "Pinnacle Studio 500-USB") == 0, "500-USB name");
     CHECK(d.vid == 0x2304 && d.pid == 0x0213, "vid/pid");
-    CHECK(d.tested == 1 && d.state == PIN_DEV_READY, "500-USB tested, ready");
+    CHECK(d.state == PIN_DEV_READY, "500-USB ready");
     CHECK(d.hub_depth == -1, "hub depth unknown");
     CHECK(d.id[0] == 0 && d.serial[0] == 0 && d.owner_pid == 0, "no id, serial, owner");
     CHECK(d.size == sizeof(d), "size kept");
     CHECK(pin_device_fd_problem(&d, b, sizeof(b)) == 0 && b[0] == 0, "500-USB works from an fd");
 
     d = info();
-    CHECK(pin_usb_model(0x2304, 0x0223, &d) == PIN_OK && d.tested == 1, "510-USB");
+    CHECK(pin_usb_model(0x2304, 0x0223, &d) == PIN_OK, "510-USB");
     d = info();
-    CHECK(pin_usb_model(0x2304, 0x0212, &d) == PIN_OK && d.tested == 0 && d.state == PIN_DEV_READY,
-          "700-USB: supported, untested");
+    CHECK(pin_usb_model(0x2304, 0x0212, &d) == PIN_OK && d.state == PIN_DEV_READY, "700-USB: supported");
     pin_device_display_name(&d, b, sizeof(b));
-    CHECK(strcmp(b, "Pinnacle Studio 700-USB (untested)") == 0, "display name");
+    CHECK(strcmp(b, "Pinnacle Studio 700-USB") == 0, "display name");
 
     /* the MovieBox Deluxe: described as the table has it, but not usable from an fd yet */
     d = info();
-    CHECK(pin_usb_model(0x2304, 0x0206, &d) == PIN_OK && d.state == PIN_DEV_READY && d.tested == 0,
+    CHECK(pin_usb_model(0x2304, 0x0206, &d) == PIN_OK && d.state == PIN_DEV_READY,
           "Deluxe described truthfully");
     CHECK(pin_device_fd_problem(&d, b, sizeof(b)) == 1 && strstr(b, "MovieBox Deluxe"), "Deluxe fd problem");
 

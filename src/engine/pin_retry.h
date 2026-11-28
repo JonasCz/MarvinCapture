@@ -32,11 +32,20 @@
  *   each other are re-read in one go; it is retried once the clean run after the last bad
  *   slot reaches the join gap, the section reaches the hold window, or the signal ends.
  *
- *   Retry: REW, then PLAY a little before the section (the preroll). How far to rewind comes
- *   from the deck's TIME CODE answers while winding when it gives them, otherwise from the
- *   wind time at the rewind speed this deck has shown so far (learned on every retry; a
- *   first guess before). Landing after the section's start means winding back again;
- *   landing before it just means reading a few seconds more.
+ *   Retry: wind back, then PLAY a little before the section (the preroll: by default learned per
+ *   way of winding, pin_retry_cfg_t.preroll_s 0. It starts generous and shrinks toward twice
+ *   the scatter of the landings seen so far plus a second for the deck to settle; a landing
+ *   that misses widens it at once). Winding back is a
+ *   reverse search (PLAY with a FAST REVERSE operand) when the deck has one: the tape stays
+ *   threaded on the drum, no unloading and loading as with STOP / REW on most camcorders, and
+ *   a DV deck keeps sending pictures with their timecode while it searches. The operands are
+ *   tried fastest first (pin_retry_search_op()); one the deck refuses, or accepts and then does
+ *   not go back with, is not tried again; with none left (or pin_retry_cfg_t.wind) it is REW.
+ *   How far to wind comes from where the deck says it is (TIME CODE answers, DV search
+ *   pictures), otherwise from the wind time at the speed this deck has shown so far; speed and
+ *   stop lead are learned per way of winding (pin_retry_learned_t). Landing after the
+ *   section's start means winding back again; landing before it just means reading a few
+ *   seconds more.
  *
  *   The re-read is lined up with the held slots by key: the DV subcode timecode, the HDV
  *   video decode time (DTS) of the GOP's first picture (the Canon writes 00:00:00:00 in every
@@ -54,8 +63,9 @@
  * As quick as possible: the join gap adapts to how damaged the tape is. It starts short (about
  * a second: one bad spot is re-read at once), doubles for each section that follows soon after
  * the previous one (a damaged stretch: fewer, longer sections, many bad spots per rewind), up to
- * half the window, and halves again as the tape gets clean. A section where two attempts in a
- * row mended nothing gets no further attempts (the damage is on the tape).
+ * half the window (at most 30 s), and halves again as the tape gets clean. Every section gets all
+ * its attempts while damage is left: an attempt that mended nothing does not end it (a head clog
+ * can take several passes to clear).
  *
  * Modes (pin_retry_cfg_t.mode): SECTIONS as above; WHOLE holds everything from the first damage
  * to the end of the recording (the signal stays away) in the temporary file, then winds back
@@ -88,30 +98,49 @@ typedef enum {
 } pin_retry_mode_t;
 
 typedef enum {
+    PIN_RETRY_WIND_AUTO = 0,        /* reverse search when the deck has one, REW for a long way */
+    PIN_RETRY_WIND_REW = 1,         /* always REW (WIND rewind) */
+    PIN_RETRY_WIND_SEARCH = 2,      /* reverse search whenever the deck has one, however far */
+} pin_retry_wind_t;
+
+typedef enum {
     PIN_RETRY_STORE_RAM = 0,
     PIN_RETRY_STORE_FILE = 1,       /* a temporary file in spool_dir (WHOLE always uses one) */
+    PIN_RETRY_STORE_AUTO = 2,       /* RAM for the first PIN_RETRY_RAM_HOLD_S of held tape, the
+                                       temporary file beyond (the default) */
 } pin_retry_store_t;
 
 typedef struct {
     int attempts;       /* re-reads of one section, 1..10 */
-    double window_s;    /* longest section held, seconds of tape (RAM: at most 600) */
+    double window_s;    /* longest section held, seconds of tape (RAM: at most 600); 0 = automatic:
+                           PIN_RETRY_WINDOW_AUTO with a temporary file, the RAM maximum without */
     int trigger;        /* pin_retry_trigger_t */
-    double preroll_s;   /* PLAY starts this long before the section */
+    double preroll_s;   /* PLAY starts this long before the section; 0 = learned (see above) */
     double join_s;      /* clean run that closes a section; <= 0: adaptive (see above) */
     int mode;           /* pin_retry_mode_t */
     int storage;        /* pin_retry_store_t */
+    int wind;           /* pin_retry_wind_t */
+    double ignore_s;    /* damage this close (s of tape) to an edge of a recording asks for no
+                           re-read and counts as clean: the capture's start, where the signal
+                           ends or comes back, and a scene change (a confirmed jump of the
+                           timecode / HDV DTS or the DV recording date and time); 0 = off */
     char spool_dir[1024]; /* folder of the temporary file ("" = the current one) */
 } pin_retry_cfg_t;
 
 /* Limits and defaults (also what the GUIs offer). */
 #define PIN_RETRY_ATTEMPTS_DEFAULT 3
 #define PIN_RETRY_ATTEMPTS_MAX 10
-#define PIN_RETRY_WINDOW_DEFAULT 60
+#define PIN_RETRY_WINDOW_DEFAULT 0    /* automatic */
 #define PIN_RETRY_WINDOW_MIN 10
-#define PIN_RETRY_WINDOW_MAX 3600     /* with a temporary file */
+#define PIN_RETRY_WINDOW_MAX 3600     /* with a temporary file, when set */
 #define PIN_RETRY_WINDOW_MAX_RAM 600
-#define PIN_RETRY_PREROLL_DEFAULT 3
+#define PIN_RETRY_WINDOW_AUTO 14400   /* automatic, with a temporary file: a whole tape */
+#define PIN_RETRY_RAM_HOLD_S 60       /* STORE_AUTO: held tape beyond this goes to the file */
+#define PIN_RETRY_PREROLL_DEFAULT 0   /* learned */
 #define PIN_RETRY_PREROLL_MAX 30
+#define PIN_RETRY_IGNORE_MAX 600
+#define PIN_RETRY_IGNORE_DEFAULT 5  /* a deck locks on after PLAY; partial frames where a
+                                       recording starts or ends are normal */
 
 void pin_retry_cfg_defaults(pin_retry_cfg_t *c);
 /* Clamps every field into its range (0 or out-of-range values get the default). */
@@ -130,7 +159,30 @@ typedef enum {
     PIN_RETRY_ACT_REW,
     PIN_RETRY_ACT_PLAY,
     PIN_RETRY_ACT_STOP,
+    PIN_RETRY_ACT_SEARCH,   /* PLAY with the reverse search operand pin_retry_search_operand() */
 } pin_retry_action_t;
+
+/* The reverse search operands tried (AV/C tape PLAY, opcode C3): fastest first. */
+#define PIN_RETRY_SEARCH_OPS 7
+/* The i-th of them (0..PIN_RETRY_SEARCH_OPS-1): 4F FASTEST REVERSE (mandatory in AV/C Tape
+ * Recorder/Player 2.4, 4.15), 4E..49 FAST REVERSE 6..1 (optional, slower with each). */
+unsigned pin_retry_search_op(int i);
+
+/* What the engine learned about the deck's ways of winding back, kept across captures (and, one
+ * day, per camera model). ok: 0 not tried, 1 works, -1 refused or not going back. rate: tape
+ * seconds per second (0 = not measured); lead_s: how much earlier than the measured speed says
+ * PLAY goes out (the deck winds on until it takes PLAY). */
+typedef struct {
+    double rew_rate, rew_lead_s;
+    double cycle_s;
+    signed char search_ok[PIN_RETRY_SEARCH_OPS];
+    double search_rate[PIN_RETRY_SEARCH_OPS];
+    double search_lead_s[PIN_RETRY_SEARCH_OPS];
+    /* how far landings scatter around the aim (tape seconds, 0 = none measured yet): the
+     * learned preroll is about twice this plus a settle margin */
+    double rew_spread_s;
+    double search_spread_s[PIN_RETRY_SEARCH_OPS];
+} pin_retry_learned_t;
 
 /* One unit as it arrived. */
 typedef struct {
@@ -150,6 +202,10 @@ typedef struct {
     int key_valid;
     int64_t key;
     int lost_before;        /* data was lost in transit just before this unit */
+    /* DV: the recording date and time (pin_retry_clock_s()): a jump of it is a scene change even
+     * where the timecode runs on */
+    int clock_valid;
+    int64_t clock;
     double fps;             /* frames per second of the stream (DV 25 / 29.97, HDV its rate) */
 } pin_retry_unit_t;
 
@@ -184,7 +240,7 @@ typedef struct {
     uint64_t sections_failed;   /* ... nothing mended */
     uint64_t frames_mended; /* DV frames / HDV GOPs made better by a re-read */
     uint64_t rewinds;       /* REW commands sent */
-    double rew_rate;        /* learned wind speed (x real time), 0 = not known yet */
+    double rew_rate;        /* learned REW speed (x real time), 0 = not known yet */
     double cycle_s;         /* learned cost of one retry cycle (seconds), 0 = not known */
     double stop_lead_s;     /* learned: PLAY goes out this much earlier than the wind needs */
     double join_s;          /* join gap in use */
@@ -192,6 +248,10 @@ typedef struct {
     int spooling;           /* units go to the temporary file */
     uint64_t spool_bytes;   /* its size now */
     int spool_failed;       /* it could not be written: RAM, sections only */
+    uint64_t searches;      /* winds back by reverse search (counted in rewinds too) */
+    unsigned search_op;     /* the search operand in use (works or being tried), 0 = REW only */
+    double search_rate;     /* its learned speed, 0 = not known */
+    double preroll_s;       /* the preroll of the last wind (learned or set) */
 } pin_retry_stats_t;
 
 typedef struct pin_retry pin_retry_t;
@@ -202,6 +262,17 @@ void pin_retry_free(pin_retry_t *r);
 /* Rewind speed and cycle cost learned earlier (from another capture of this session, or the
  * settings for this camera model); 0 = unknown. */
 void pin_retry_set_learned(pin_retry_t *r, double rew_rate, double cycle_s);
+/* All of it, both ways (pin_retry_learned_t). */
+void pin_retry_get_learned(const pin_retry_t *r, pin_retry_learned_t *out);
+void pin_retry_put_learned(pin_retry_t *r, const pin_retry_learned_t *in);
+
+/* Where the engine's debug lines go (sections, winds, landings, what it learned): one line each,
+ * ending in a newline. NULL: nowhere (the default). */
+typedef void (*pin_retry_log_fn)(void *user, const char *line);
+void pin_retry_set_log(pin_retry_t *r, pin_retry_log_fn fn, void *user);
+
+/* The PLAY operand of the PIN_RETRY_ACT_SEARCH that pin_retry_tick() just returned. */
+unsigned pin_retry_search_operand(const pin_retry_t *r);
 
 /* A unit arrived (now = seconds, any monotonic clock). Units that are part of the tape go into
  * the FIFO; units read while the deck is finding its place are dropped. May release units. */
@@ -234,6 +305,9 @@ void pin_retry_get_stats(const pin_retry_t *r, pin_retry_stats_t *out);
 
 /* Timecode as a frame count at the nominal rate (non-drop arithmetic: an ordering key). */
 int64_t pin_retry_tc_frames(int hour, int minute, int second, int frame, double fps);
+
+/* A recording date and time as seconds (proleptic Gregorian, an ordering key). */
+int64_t pin_retry_clock_s(int year, int month, int day, int hour, int minute, int second);
 
 /* HDV continuity counter re-phasing where reads join. */
 typedef struct {

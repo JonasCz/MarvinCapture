@@ -295,6 +295,19 @@ static int do_transport(run_t *r, pin_deck_cmd_t cmd)
     }
     if (st.camera_present == 0)
         return failf(r, EXIT_DECK, "no camera or deck on the FireWire bus");
+    if (cmd == PIN_DECK_CMD_EJECT) {
+        /* the session asks the deck once whether it can (a moment after it was found) */
+        while (st.deck_can_eject == -1 && pin_session_now() - t0 < 10.0) {
+            nap(POLL_MS);
+            rc = poll(r, &st);
+            if (rc)
+                return rc;
+        }
+        if (st.deck_can_eject != 1)
+            return failf(r, EXIT_DECK, st.deck_can_eject == 0
+                                           ? "this deck cannot eject on command (eject it by hand)"
+                                           : "the deck did not say whether it can eject");
+    }
     rc = wait_command_sent(r); /* a command from before may still be in flight */
     if (rc)
         return rc;
@@ -334,15 +347,16 @@ static int do_capture(run_t *r, const pin_script_capture_t *c)
     o.start_deck = 0;
     o.rewind_first = 0;
     if (c->retry && !c->to_stdout) {
-        /* the capture winds the deck back and plays it for a retry: it drives the deck */
+        /* the script starts the tape (--play); the retry winds it back and plays it again */
         o.retry = 1;
-        o.start_deck = 1;
         if (c->retry_attempts) o.retry_attempts = c->retry_attempts;
         if (c->retry_window_s) o.retry_window_s = c->retry_window_s;
         if (c->retry_preroll_s) o.retry_preroll_s = c->retry_preroll_s;
         o.retry_trigger = c->retry_trigger;
         o.retry_mode = c->retry_mode;
         o.retry_storage = c->retry_storage;
+        o.retry_ignore_s = c->retry_ignore_s;
+        o.retry_wind = c->retry_wind;
     }
     o.idle_stop_minutes = 0;
     o.max_duration_minutes = 0;
@@ -543,6 +557,7 @@ static int run_items(run_t *r)
             case PIN_SSTEP_PLAY: rc = do_transport(r, PIN_DECK_CMD_PLAY); break;
             case PIN_SSTEP_PAUSE: rc = do_transport(r, PIN_DECK_CMD_PAUSE); break;
             case PIN_SSTEP_STOP: rc = do_transport(r, PIN_DECK_CMD_STOP); break;
+            case PIN_SSTEP_EJECT: rc = do_transport(r, PIN_DECK_CMD_EJECT); break;
             case PIN_SSTEP_CAPTURE: rc = do_capture(r, &it->cap); break;
             case PIN_SSTEP_WAIT: rc = do_wait(r, it); break;
             }
@@ -580,7 +595,8 @@ static void *script_main(void *arg)
     }
     /* Ctrl-C, a deck error or a capture that ended abnormally: stop the tape too if this
      * script moved it, so nothing is left playing. */
-    if ((code == EXIT_CANCELLED || code == EXIT_DECK || code == EXIT_CAPTURE) && r->moved_tape && r->last_cmd != PIN_DECK_CMD_STOP) {
+    if ((code == EXIT_CANCELLED || code == EXIT_DECK || code == EXIT_CAPTURE) && r->moved_tape && r->last_cmd != PIN_DECK_CMD_STOP &&
+        r->last_cmd != PIN_DECK_CMD_EJECT) {
         pin_status_snapshot_t st = { .size = sizeof(st) };
         pin_session_get_status(s, &st);
         if (st.camera_present != 0 && st.state != PIN_STATE_ERROR) {

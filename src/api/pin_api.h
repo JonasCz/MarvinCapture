@@ -145,7 +145,7 @@ typedef struct {
     uint16_t vid, pid;
     pin_dev_state_t state;
     uint32_t owner_pid;         /* PREPARING / IN_USE: the other process, else 0 */
-    uint32_t tested;            /* 1 = model verified on real hardware, 0 = supported but untested */
+    uint32_t reserved0;         /* always 0 (was a per-model "tested" flag; kept for the layout) */
     /* Appended (a caller compiled without it passes the old size and gets
      * the old layout). Hubs between the computer's root hub port and the
      * device: 0 = plugged straight into the computer, >0 = behind that many
@@ -163,7 +163,7 @@ typedef struct {
 PIN_API int pin_enumerate(pin_device_info_t *out, int max);
 
 /* Names a USB device found some other way, without enumerating or opening it (Android:
- * UsbManager lists the devices, the core cannot): fills name, vid, pid, tested, state
+ * UsbManager lists the devices, the core cannot): fills name, vid, pid, state
  * (PIN_DEV_READY for a model the core drives, PIN_DEV_UNSUPPORTED for a sibling it
  * recognises but does not drive), hub_depth -1, and an empty id, serial and owner_pid.
  * out->size must be set. PIN_ERR_NOT_FOUND for a vid / pid that is not in the model table. */
@@ -332,6 +332,8 @@ typedef enum {
     PIN_DECK_CMD_STOP,      /* while capturing: stops the capture first, then the deck */
     PIN_DECK_CMD_FF,
     PIN_DECK_CMD_REW,
+    PIN_DECK_CMD_EJECT,     /* LOAD MEDIUM eject (optional in AV/C; status deck_can_eject says
+                               whether this deck has it); a playing / winding deck is stopped first */
 } pin_deck_cmd_t;
 
 /* Non-blocking. While a capture runs or the deck rewinds for one, only
@@ -554,9 +556,10 @@ typedef struct {
                                    ignored by formats that store none (supports_aspect) */
     int scene_split;            /* DV/HDV: new numbered file per recording */
     int idle_stop_minutes;      /* stop after this long without data / signal; 0 = never */
-    int retry;                  /* DV/HDV with start_deck: re-read bad sections of the tape and
-                                   mend them (rewind, play, merge; the retry_* fields below).
-                                   Ignored for a manual capture (no deck control), a pipe and
+    int retry;                  /* DV/HDV with a camera: re-read bad sections of the tape and
+                                   mend them (wind back, play, merge; the retry_* fields below).
+                                   The retry drives the deck while it runs, whoever started it
+                                   (the GUIs set it only with start_deck). Ignored for a pipe and
                                    analog. (This field was `passes`, the number of times to
                                    capture the whole tape, which it replaces.) */
     int start_deck;             /* DV/HDV: send PLAY first ("Play and capture") */
@@ -588,23 +591,43 @@ typedef struct {
     /* Appended fields, ABI-compatible: how `retry` works. 0 = the default for each; out of range
      * values are clamped (pin_capture_opts_normalize()). A caller compiled before them passes the
      * old size and gets the defaults.
-     *   retry_attempts  re-reads of one bad section, 1..10 (default 3); two re-reads in a
-     *                   row that mended nothing end the section's attempts early
-     *   retry_window_s  longest stretch of tape held for one retry, 10..3600 s (default 60; DV and
-     *                   HDV are about 3.6 MB/s; at most 600 in memory): one bad spot is re-read
-     *                   at once, and the more damage follows, the more of it is joined into one
-     *                   section, up to this length (docs/retry.md)
-     *   retry_trigger   a pin_retry_on_t: what damage asks for a re-read
-     *   retry_preroll_s how far before a section PLAY starts, 1..30 s (default 3)
+     *   retry_attempts  re-reads of one bad section, 1..10 (default 3); all of them are used
+     *                   while damage is left
+     *   retry_window_s  longest stretch of tape held for one retry, 10..3600 s, or 0 (the
+     *                   default): automatic, up to the whole tape with the temporary file (DV and
+     *                   HDV are about 3.6 MB/s; at most 600 s in memory): one bad spot is
+     *                   re-read at once, and the more damage follows, the more of it is joined
+     *                   into one section (docs/retry.md)
+     *   retry_trigger   a pin_retry_on_t: what damage asks for a re-read (default any)
+     *   retry_preroll_s how far before a section PLAY starts, 1..30 s, or 0 (the default):
+     *                   learned per deck and way of winding, just enough for where it lands
      *   retry_mode      a pin_retry_mode_api_t (default AUTO)
-     *   retry_storage   a pin_retry_storage_t: where held tape is kept (default memory) */
+     *   retry_storage   a pin_retry_storage_t: where held tape is kept (default AUTO)
+     * The GUIs offer only retry_attempts and retry_ignore_s; the rest is for the CLI and tests. */
     int retry_attempts;
     int retry_window_s;
     int retry_trigger;
     int retry_preroll_s;
     int retry_mode;
     int retry_storage;
+    /* Appended field, ABI-compatible: damage within retry_ignore_s seconds (of tape) of an edge
+     * of a recording asks for no re-read, 0..600 (default 5, 0 = off): the capture's start (a
+     * deck locks on after PLAY), where the signal ends or comes back (partial frames at the end
+     * of a recording), and a scene change (a confirmed jump of the timecode, the HDV DTS or the
+     * DV recording date and time). A caller compiled before it passes the old size and gets 0. */
+    int retry_ignore_s;
+    /* Appended field, ABI-compatible: how a retry winds back, a pin_retry_back_t (default AUTO:
+     * reverse search when the camera has one, REW for a long way). */
+    int retry_wind;
 } pin_capture_opts_t;
+
+/* How a retry winds the tape back (pin_capture_opts_t.retry_wind). */
+typedef enum {
+    PIN_RETRY_BACK_AUTO = 0,    /* reverse search (PLAY FAST REVERSE: the tape stays threaded) when
+                                   the camera has one, REW when that is much quicker (a long way) */
+    PIN_RETRY_BACK_REWIND = 1,  /* always REW */
+    PIN_RETRY_BACK_SEARCH = 2,  /* reverse search whenever the camera has one, however far */
+} pin_retry_back_t;
 
 /* How the capture retries (pin_capture_opts_t.retry_mode). */
 typedef enum {
@@ -618,8 +641,9 @@ typedef enum {
 
 /* Where held tape is kept (pin_capture_opts_t.retry_storage). */
 typedef enum {
-    PIN_RETRY_IN_MEMORY = 0,
+    PIN_RETRY_STORAGE_AUTO = 0, /* memory for a short hold, the temporary file for a long one */
     PIN_RETRY_IN_FILE = 1,      /* a temporary file next to the output, deleted afterwards */
+    PIN_RETRY_IN_MEMORY = 2,    /* memory only: at most 600 s held */
 } pin_retry_storage_t;
 
 /* What damage makes the capture re-read a section (pin_capture_opts_t.retry_trigger). */
@@ -650,12 +674,15 @@ PIN_API void pin_capture_opts_defaults(pin_capture_opts_t *o);
 PIN_API int pin_capture_opts_normalize(pin_capture_opts_t *o);
 
 /* The retry settings' ranges and defaults, for the GUIs' settings dialog: which is 0 attempts,
- * 1 window seconds (up to 3600, of which at most 600 in memory), 2 preroll seconds. */
+ * 1 window seconds (up to 3600, of which at most 600 in memory), 2 preroll seconds, 8 the
+ * seconds around the start / end of a recording and scene changes whose damage is ignored
+ * (0 = off). */
 PIN_API void pin_retry_setting_range(int which, int *min, int *max, int *def);
 
 /* Ready-made help texts for the retry settings (tooltips / help lines): which as above, 3 the
  * trigger choice, 4 the retry checkbox itself, 5 the mode choice, 6 the storage choice, 7 the
- * note under "whole tape" (less deck wear). Static strings, never NULL. */
+ * note under "whole tape" (less deck wear), 8 the ignore-near-edges seconds, 9 the wind-back
+ * choice (pin_retry_back_t). Static strings, never NULL. */
 PIN_API const char *pin_retry_setting_help(int which);
 
 typedef struct {
@@ -965,6 +992,17 @@ typedef struct {
      * turned to it on a very poor tape); retry_spool_bytes the size of the temporary file now. */
     int retry_whole_tape;
     uint64_t retry_spool_bytes;
+    /* Appended. retry_searches: winds back done by reverse search (counted in retry_rewinds too);
+     * retry_search_op the AV/C PLAY operand of the reverse search the camera takes (0x49-0x4F;
+     * 0 = none found / not tried), retry_search_speed its learned speed (x real time, 0 = not
+     * measured). */
+    uint64_t retry_searches;
+    unsigned retry_search_op;
+    double retry_search_speed;
+    /* Appended. Whether the deck ejects the cassette on command (PIN_DECK_CMD_EJECT): 1 yes, 0 no
+     * (it answered NOT IMPLEMENTED: most camcorders eject only by hand), -1 not known yet (asked
+     * once per camera with a SPECIFIC INQUIRY, which changes nothing on the deck). */
+    int deck_can_eject;
 } pin_status_snapshot_t;
 
 /* Non-blocking. out->size is the caller's sizeof(): a caller built against an older, shorter
@@ -1208,6 +1246,8 @@ PIN_API int pin_script_help_requested(const pin_script_t *sc);
 /* -d / --device value (an id, a serial, "fd:<n>", or a file to replay; pass it to
  * pin_open()), or NULL when none was given (= the first device). */
 PIN_API const char *pin_script_device(const pin_script_t *sc);
+/* --log FILE: the front end writes everything it prints into FILE too; NULL when none. */
+PIN_API const char *pin_script_log_path(const pin_script_t *sc);
 /* --debug was given: the front end sets the log level to 0 and prints the status
  * as one plain line per second. */
 PIN_API int pin_script_debug(const pin_script_t *sc);
@@ -1328,6 +1368,12 @@ PIN_API void pin_format_deck_tip(pin_deck_state_t s, int busy, char *out, size_t
 PIN_API int pin_deck_cmd_allowed(pin_state_t state, int deck_available, pin_deck_state_t deck,
                                  pin_deck_cmd_t cmd);
 
+/* The Eject button: shown only for a deck that can eject (can_eject = the status snapshot's
+ * deck_can_eject == 1, deck_available as above); enabled like the other deck buttons (READY, a
+ * tape in). Returns whether it is shown; *enabled (may be NULL) whether it can be pressed. */
+PIN_API int pin_deck_eject_button(pin_state_t state, int deck_available, pin_deck_state_t deck,
+                                  int can_eject, int *enabled);
+
 /* The capture buttons. A button that starts a capture turns into the matching stop
  * button while one runs, so a GUI asks for the start action when state is READY or
  * the stop action when pin_state_is_capturing() (the capture's own states):
@@ -1413,8 +1459,7 @@ PIN_API void pin_format_storage_detail(const pin_status_snapshot_t *st, char *ou
 
 /* Device list. "Ready" = READY or OPEN_HERE. */
 
-/* The name, plus " (untested)" for a model nobody verified on hardware (tested == 0,
- * not UNSUPPORTED). */
+/* The name shown in device lists. */
 PIN_API void pin_device_display_name(const pin_device_info_t *d, char *out, size_t cap);
 
 /* Badge text: "Capturing" if capturing_here (this window records from it), else "Ready",

@@ -59,7 +59,7 @@ struct CapturePlan {
 }
 
 enum DeckCommand {
-    case play, pause, stop, ff, rew
+    case play, pause, stop, ff, rew, eject
 
     var native: pin_deck_cmd_t {
         switch self {
@@ -68,6 +68,7 @@ enum DeckCommand {
         case .stop: PIN_DECK_CMD_STOP
         case .ff: PIN_DECK_CMD_FF
         case .rew: PIN_DECK_CMD_REW
+        case .eject: PIN_DECK_CMD_EJECT
         }
     }
 }
@@ -194,6 +195,8 @@ final class WindowModel {
 
     /// False only when the core knows for sure that no camera is on the FireWire bus.
     private(set) var deckAvailable = true
+    /// The deck ejects on command (status deck_can_eject: 1 yes, 0 no, -1 not known yet).
+    private(set) var deckCanEject: Int32 = -1
 
     // MARK: enable rules (all from the core)
 
@@ -222,6 +225,15 @@ final class WindowModel {
     var deckPlayEnabled: Bool { deckAllowed(PIN_DECK_CMD_PLAY) }
     var deckStopEnabled: Bool { deckAllowed(PIN_DECK_CMD_STOP) }
     var deckFfEnabled: Bool { deckAllowed(PIN_DECK_CMD_FF) }
+    /// The Eject button (pin_deck_eject_button): only for a deck that ejects on command.
+    var deckEjectShown: Bool {
+        Pin.deckEjectButton(state: sessionState, deckAvailable: deckAvailable, deck: deckState,
+                            canEject: deckCanEject).shown
+    }
+    var deckEjectEnabled: Bool {
+        Pin.deckEjectButton(state: sessionState, deckAvailable: deckAvailable, deck: deckState,
+                            canEject: deckCanEject).enabled
+    }
 
     /// The capture has ended and its last file is being finished (an HDV remux can take minutes): the Stop
     /// buttons say so (the core's state text) instead of "Stop capture".
@@ -644,11 +656,7 @@ final class WindowModel {
         let r = retryOptions
         switch field {
         case .attempts: saveSetting("gui.retry_attempts", String(r.attempts))
-        case .window: saveSetting("gui.retry_window", String(r.windowSeconds))
-        case .preroll: saveSetting("gui.retry_preroll", String(r.prerollSeconds))
-        case .trigger: saveSetting("gui.retry_on", String(r.triggerIndex))
-        case .mode: saveSetting("gui.retry_mode", String(r.modeIndex))
-        case .storage: saveSetting("gui.retry_store", String(r.storageIndex))
+        case .ignoreStart: saveSetting("gui.retry_ignore", String(r.ignoreStartSeconds))
         }
     }
 
@@ -953,6 +961,24 @@ final class WindowModel {
 
     /// A click on a deck button. Ignored while capturing (the buttons are disabled then).
     func userRequestedDeck(_ cmd: DeckCommand) {
+        guard session != nil, !isCapturing else { return }
+        if cmd == .eject, Pin.settingsGet(key: "gui.confirm_eject") != "0" {
+            Task { @MainActor in
+                let r = await Alerts.shared.askSuppressible(
+                    title: "Eject the cassette?",
+                    message: "This will attempt to eject the tape. If your deck or camcorder has a manually operated cassette compartment cover, open it first. Not all cameras or decks support this.",
+                    buttons: [.init(title: "Eject"), .init(title: "Cancel")],
+                    suppressionTitle: "Don't ask again")
+                guard r.index == 0 else { return }
+                if r.suppressed { _ = Pin.settingsSet(key: "gui.confirm_eject", value: "0") }
+                sendDeck(cmd)
+            }
+            return
+        }
+        sendDeck(cmd)
+    }
+
+    private func sendDeck(_ cmd: DeckCommand) {
         guard let s = session, !isCapturing else { return }
         report(Pin.deck(s, cmd.native), "Deck command")
     }
@@ -1297,6 +1323,7 @@ final class WindowModel {
 
         // Deck buttons have nothing to talk to without a camera (analog inputs report -1).
         set(\.deckAvailable, !isDvInput || st.camera_present != 0)
+        set(\.deckCanEject, isDvInput ? st.deck_can_eject : 0)
 
         set(\.windowTitle, Pin.formatWindowTitle(st, deviceName: selectedDevice?.displayName ?? Self.defaultDeviceName))
     }
@@ -1528,13 +1555,11 @@ final class WindowModel {
         formatChoices.ffv1Compression = loadInt("gui.ffv1_compression", -1)
 
         // 0 / missing = the core's default (pin_retry_setting_range)
-        let ra = loadInt("gui.retry_attempts", 0), rw = loadInt("gui.retry_window", 0), rp = loadInt("gui.retry_preroll", 0)
+        let ra = loadInt("gui.retry_attempts", 0)
         retryOptions.attempts = ra > 0 ? ra : retryOptions.attemptsDefault
-        retryOptions.windowSeconds = rw > 0 ? rw : retryOptions.windowDefault
-        retryOptions.prerollSeconds = rp > 0 ? rp : retryOptions.prerollDefault
-        retryOptions.triggerIndex = loadInt("gui.retry_on", 0) == 1 ? 1 : 0
-        retryOptions.modeIndex = Swift.min(Swift.max(loadInt("gui.retry_mode", 0), 0), 2)
-        retryOptions.storageIndex = loadInt("gui.retry_store", 0) == 1 ? 1 : 0
+        retryOptions.ignoreStartSeconds = Swift.min(Swift.max(loadInt("gui.retry_ignore", retryOptions.ignoreStartDefault),
+                                                              retryOptions.ignoreStartRange.lowerBound),
+                                                    retryOptions.ignoreStartRange.upperBound)
 
         for k in kindTabs {
             let p = k.settingsPrefix

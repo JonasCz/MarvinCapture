@@ -83,14 +83,14 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
                               nameof(PrimaryDvTitle), nameof(PrimaryDvGlyph), nameof(DeviceSelectEnabled),
                               nameof(ManualCaptureTitle), nameof(ManualCaptureGlyph), nameof(ManualCaptureTip), nameof(DvAutoCaptureTip), nameof(DvAutoStopRed), nameof(DvAutoIdle),
                               nameof(AnalogSubtitle),
-                              nameof(DeckRewEnabled), nameof(DeckPlayEnabled), nameof(DeckStopEnabled), nameof(DeckFfEnabled), nameof(DvAutoCaptureEnabled))]
+                              nameof(DeckRewEnabled), nameof(DeckPlayEnabled), nameof(DeckStopEnabled), nameof(DeckFfEnabled), nameof(DeckEjectEnabled), nameof(DeckEjectShown), nameof(DvAutoCaptureEnabled))]
     private bool _isCapturing;
 
     public bool IsIdle => !IsCapturing;
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(PlayAndCaptureEnabled), nameof(ManualCaptureTip), nameof(CaptureEnabled), nameof(CanStop),
-                              nameof(DeckRewEnabled), nameof(DeckPlayEnabled), nameof(DeckStopEnabled), nameof(DeckFfEnabled), nameof(DvAutoCaptureEnabled))]
+                              nameof(DeckRewEnabled), nameof(DeckPlayEnabled), nameof(DeckStopEnabled), nameof(DeckFfEnabled), nameof(DeckEjectEnabled), nameof(DeckEjectShown), nameof(DvAutoCaptureEnabled))]
     private PinState _sessionState = PinState.Closed;
 
     /// <summary>The core's rule for a capture button (pin_capture_action_allowed).</summary>
@@ -140,7 +140,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
     /// <summary>False only when the core knows for sure that no camera is on the FireWire bus.</summary>
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(DeckRewEnabled), nameof(DeckPlayEnabled), nameof(DeckStopEnabled), nameof(DeckFfEnabled), nameof(DvAutoCaptureEnabled),
+    [NotifyPropertyChangedFor(nameof(DeckRewEnabled), nameof(DeckPlayEnabled), nameof(DeckStopEnabled), nameof(DeckFfEnabled), nameof(DeckEjectEnabled), nameof(DeckEjectShown), nameof(DvAutoCaptureEnabled),
                               nameof(PlayAndCaptureEnabled), nameof(ManualCaptureTip))]
     private bool _deckAvailable = true;
 
@@ -151,6 +151,22 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     public bool DeckPlayEnabled => DeckCmdAllowed(PinDeckCmd.Play);
     public bool DeckStopEnabled => DeckCmdAllowed(PinDeckCmd.Stop);
     public bool DeckFfEnabled => DeckCmdAllowed(PinDeckCmd.Ff);
+
+    /// <summary>Whether the deck ejects on command (status deck_can_eject: 1 yes, 0 no, -1 not known yet).</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(DeckEjectEnabled), nameof(DeckEjectShown))]
+    private int _deckCanEject = -1;
+
+    /// <summary>The Eject button (pin_deck_eject_button): only for a deck that can eject.</summary>
+    public bool DeckEjectShown => Native.DeckEjectButton(SessionState, DeckAvailable, DeckState, DeckCanEject, out _);
+    public bool DeckEjectEnabled
+    {
+        get
+        {
+            Native.DeckEjectButton(SessionState, DeckAvailable, DeckState, DeckCanEject, out bool enabled);
+            return enabled;
+        }
+    }
 
     /// <summary>"Automatic rewind &amp; capture" drives the deck, so it needs a camera. While capturing (however it was started) it stops the capture and the tape.</summary>
     public bool DvAutoCaptureEnabled => CaptureAllowed(IsCapturing ? PinCaptureAction.StopTape : PinCaptureAction.StartAuto);
@@ -629,11 +645,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         var (key, value) = property switch
         {
             nameof(RetryOptionsViewModel.Attempts) => ("gui.retry_attempts", Whole(r.Attempts)),
-            nameof(RetryOptionsViewModel.WindowSeconds) => ("gui.retry_window", Whole(r.WindowSeconds)),
-            nameof(RetryOptionsViewModel.PrerollSeconds) => ("gui.retry_preroll", Whole(r.PrerollSeconds)),
-            nameof(RetryOptionsViewModel.TriggerIndex) => ("gui.retry_on", r.TriggerIndex.ToString(CultureInfo.InvariantCulture)),
-            nameof(RetryOptionsViewModel.ModeIndex) => ("gui.retry_mode", r.ModeIndex.ToString(CultureInfo.InvariantCulture)),
-            nameof(RetryOptionsViewModel.StorageIndex) => ("gui.retry_store", r.StorageIndex.ToString(CultureInfo.InvariantCulture)),
+            nameof(RetryOptionsViewModel.IgnoreStartSeconds) => ("gui.retry_ignore", Whole(r.IgnoreStartSeconds)),
             _ => ("", ""),
         };
         if (key.Length > 0)
@@ -885,7 +897,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
     // ================================================================== deck
 
-    /// <summary>Called by the view when the user clicks a deck ToggleButton.</summary>
+    /// <summary>Called by the view when the user clicks a deck button (Eject included).</summary>
     public void UserRequestedDeck(PinDeckCmd cmd)
     {
         if (_applyingDeckStatus || Session is not { IsInvalid: false })
@@ -1197,6 +1209,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
         // Deck buttons have nothing to talk to without a camera (analog inputs report -1).
         DeckAvailable = !IsDvInput || st.CameraPresent != 0;
+        DeckCanEject = IsDvInput ? st.DeckCanEject : 0;
 
         WindowTitle = Native.FormatWindowTitle(in st, SelectedDevice?.DisplayName ?? DefaultDeviceName);
     }
@@ -1482,15 +1495,9 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
             // 0 / missing = the core's default (pin_retry_setting_range)
             var (_, _, da) = Native.RetrySettingRange(Native.RetrySetting.Attempts);
-            var (_, _, dw) = Native.RetrySettingRange(Native.RetrySetting.WindowSeconds);
-            var (_, _, dp) = Native.RetrySettingRange(Native.RetrySetting.PrerollSeconds);
-            int ra = LoadInt("gui.retry_attempts", 0), rw = LoadInt("gui.retry_window", 0), rp = LoadInt("gui.retry_preroll", 0);
+            int ra = LoadInt("gui.retry_attempts", 0);
             RetryOptions.Attempts = ra > 0 ? ra : da;
-            RetryOptions.WindowSeconds = rw > 0 ? rw : dw;
-            RetryOptions.PrerollSeconds = rp > 0 ? rp : dp;
-            RetryOptions.TriggerIndex = LoadInt("gui.retry_on", 0) == 1 ? 1 : 0;
-            RetryOptions.ModeIndex = Math.Clamp(LoadInt("gui.retry_mode", 0), 0, 2);
-            RetryOptions.StorageIndex = LoadInt("gui.retry_store", 0) == 1 ? 1 : 0;
+            RetryOptions.IgnoreStartSeconds = Math.Clamp(LoadInt("gui.retry_ignore", Native.RetrySettingRange(Native.RetrySetting.IgnoreStartSeconds).Default), RetryOptions.IgnoreMin, RetryOptions.IgnoreMax);
 
             foreach (var k in KindTabs)
             {

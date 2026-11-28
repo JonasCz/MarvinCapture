@@ -225,6 +225,34 @@ static void test_cli_examples(void)
     CHECK(!sc->help, "no help");
     pin_script_destroy(sc);
 
+    /* what is probably not meant is refused */
+    CHECK(PARSE(sc, err, "--rew", "--wait", "--capture", "t.avi", "--play", "--wait") == PIN_ERR_ARG &&
+          strstr(err, "closes that capture"), "a transport action right after --capture");
+    CHECK(PARSE(sc, err, "--capture", "a.avi", "--capture", "b.avi", "--wait") == PIN_ERR_ARG,
+          "--capture right after --capture");
+    CHECK(PARSE(sc, err, "--rew", "--wait", "--capture", "t.avi") == PIN_ERR_ARG && strstr(err, "last action"),
+          "--capture as the last action");
+    CHECK(PARSE(sc, err, "--eject", "--play") == PIN_ERR_ARG && strstr(err, "cassette is out"),
+          "an action after --eject");
+    CHECK(PARSE(sc, err, "--retry-attempts", "5", "--rew", "--wait", "--play", "--capture", "t.avi", "--wait",
+                "--stop") == PIN_OK, "the right way");
+    CHECK(sc && find_step(sc, 3)->cap.retry == 1 && find_step(sc, 3)->cap.retry_attempts == 5,
+          "--retry-attempts N turns the retry on");
+    pin_script_destroy(sc);
+    CHECK(PARSE(sc, err, "--retry-attempts", "0", "--capture", "t.avi", "--wait") == PIN_OK &&
+          find_step(sc, 0)->cap.retry == 0, "--retry-attempts 0: off");
+    pin_script_destroy(sc);
+    CHECK(PARSE(sc, err, "--rew", "--retry-attempts", "3", "--capture", "t.avi", "--wait") == PIN_ERR_ARG &&
+          strstr(err, "before the first action"), "retry settings are configuration");
+    CHECK(PARSE(sc, err, "--retry", "--capture", "t.avi", "--wait") == PIN_ERR_ARG &&
+          strstr(err, "--retry-attempts"), "--retry: points to --retry-attempts");
+
+    /* --eject: a transport action */
+    CHECK(PARSE(sc, err, "--stop", "--eject") == PIN_OK, "eject parses");
+    expect_text(sc, 1, "eject");
+    CHECK(sc->nsteps == 2, "eject is a step");
+    pin_script_destroy(sc);
+
     /* HDV MOV / MKV always split into scenes: the capture step says so, unless --split was given */
     CHECK(PARSE(sc, err, "--capture", "tape.mov", "--wait") == PIN_OK, "HDV MOV by extension");
     CHECK(sc->items[0].cap.format[2] == PIN_FMT_HDV_MOV && !sc->items[0].cap.split, ".mov: HDV MOV");
@@ -289,7 +317,7 @@ static void test_cli_examples(void)
     /* one stream, no scene split */
     EXPECT_ERROR("only once", "--capture", "-", "--wait", "wallclock=00:00:01", "--capture", "-");
     EXPECT_ERROR("--split", "--split", "--capture", "-");
-    CHECK(PARSE(sc, err, "--capture", "-", "--wait", "wallclock=00:00:01", "--capture", "a.dv") == PIN_OK,
+    CHECK(PARSE(sc, err, "--capture", "-", "--wait", "wallclock=00:00:01", "--capture", "a.dv", "--wait") == PIN_OK,
           "a file after the stream is fine");
     pin_script_destroy(sc);
 }
@@ -335,7 +363,8 @@ static void test_wait_forms(void)
     /* captured needs an open capture */
     EXPECT_ERROR("captured needs an open capture", "--wait-any", "captured=00:00:10");
     EXPECT_ERROR("captured needs an open capture", "--play", "--wait", "signal,captured=00:00:10");
-    EXPECT_ERROR("captured needs an open capture", "--capture", "a.dv", "--stop", "--wait", "captured=00:00:10");
+    EXPECT_ERROR("captured needs an open capture", "--capture", "a.dv", "--wait", "--stop", "--wait",
+                 "captured=00:00:10");
     CHECK(PARSE(sc, err, "--capture", "a.dv", "--wait-all", "signal=00:00:01,captured=00:00:10", "--wait-any",
                 "captured=00:00:20") == PIN_OK, "captured after a capture, over several waits");
     pin_script_destroy(sc);
@@ -358,7 +387,7 @@ static void test_settings_state(void)
     CHECK(PARSE(sc, err, "-d", "usb:2-1", "--aspect", "16:9", "--split", "--title", "My tape", "--keep-raw",
                 "--overwrite", "--format", "dv-avi", "--format=hdv-ts", "--brightness", "-10", "--hue=5",
                 "--audio-gain", "30", "--debug", "--capture", "a.mov", "--wait", "wallclock=00:00:05",
-                "--capture", "b.avi") == PIN_OK, "settings");
+                "--capture", "b.avi", "--wait") == PIN_OK, "settings");
     CHECK(sc->has_device && strcmp(sc->device, "usb:2-1") == 0, "device");
     CHECK(sc->debug, "debug");
     pin_script_settings_t st = { .size = sizeof(st) };
@@ -377,10 +406,10 @@ static void test_settings_state(void)
     pin_script_destroy(sc);
 
     /* settings between captures apply to the steps after them only */
-    CHECK(PARSE(sc, err, "--capture", "a.dv", "--stop", "--aspect", "4:3", "--capture", "b.dv") == PIN_OK,
-          "settings after a transport action");
+    CHECK(PARSE(sc, err, "--capture", "a.dv", "--wait", "--stop", "--aspect", "4:3", "--capture", "b.dv",
+                "--wait") == PIN_OK, "settings after a transport action");
     a = find_step(sc, 0);
-    b = find_step(sc, 2);
+    b = find_step(sc, 3);
     CHECK(a->cap.aspect == PIN_ASPECT_AUTO && b->cap.aspect == PIN_ASPECT_4_3, "aspect state per step");
     CHECK(!sc->initial.has_aspect, "later setting is not an initial one");
     pin_script_destroy(sc);
@@ -393,15 +422,16 @@ static void test_settings_state(void)
     pin_script_destroy(sc);
 
     /* .m2t is the default extension of a raw HDV file; a typed .ts or .m2t is kept */
-    CHECK(PARSE(sc, err, "--capture", "a.m2t", "--stop", "--capture", "b.ts") == PIN_OK, "m2t parse");
+    CHECK(PARSE(sc, err, "--capture", "a.m2t", "--wait", "--stop", "--capture", "b.ts", "--wait") == PIN_OK,
+          "m2t parse");
     a = find_step(sc, 0);
-    b = find_step(sc, 2);
+    b = find_step(sc, 3);
     CHECK(a && strcmp(a->cap.ts_ext, "m2t") == 0 && strcmp(a->cap.base, "a") == 0, ".m2t kept");
     CHECK(b && strcmp(b->cap.ts_ext, "ts") == 0, ".ts kept");
     pin_script_destroy(sc);
 
     /* a bare "--capture x" after "--wait" with the equals form */
-    CHECK(PARSE(sc, err, "--play", "--wait=idle", "--capture=z.ts") == PIN_OK && sc->nsteps == 3, "= forms");
+    CHECK(PARSE(sc, err, "--play", "--wait=idle", "--capture=z.ts", "--wait") == PIN_OK && sc->nsteps == 4, "= forms");
     expect_text(sc, 1, "wait-any idle=00:00:05");
     expect_text(sc, 2, "capture z.ts");
     pin_script_destroy(sc);
@@ -448,10 +478,10 @@ static void test_errors(void)
     EXPECT_ERROR("must come before the first action", "--play", "-d", "usb:1-1");
     EXPECT_ERROR("must come before the first action", "--wait", "--device", "x");
     /* settings while a capture is open */
-    EXPECT_ERROR("--format cannot change while a capture is open", "--capture", "a.dv", "--format", "dv-avi");
-    EXPECT_ERROR("--split cannot change while a capture is open", "--capture", "a.dv", "--wait", "--split");
-    EXPECT_ERROR("--brightness cannot change", "--capture", "a.dv", "--brightness", "1");
-    EXPECT_ERROR("--input cannot change", "--capture", "a.dv", "-i", "svideo");
+    EXPECT_ERROR("--format comes after --capture a.dv, but a setting only applies to the --capture after it: put --format before --capture a.dv", "--capture", "a.dv", "--format", "dv-avi");
+    EXPECT_ERROR("put --split before --capture a.dv", "--capture", "a.dv", "--wait", "--split");
+    EXPECT_ERROR("put --brightness before --capture a.dv", "--capture", "a.dv", "--brightness", "1");
+    EXPECT_ERROR("before --capture a.dv", "--capture", "a.dv", "-i", "svideo");
     /* analog input */
     EXPECT_ERROR("--rew needs the DV input", "-i", "svideo", "--rew");
     EXPECT_ERROR("--play needs the DV input", "-i", "composite", "--play");
@@ -517,7 +547,7 @@ static void test_format_settings(void)
     /* the format keys, each for its own signal; later settings for a later capture */
     CHECK(PARSE(sc, err, "--format", "dv-h264-mkv", "--capture", "a", "--wait", "--play", "--format",
                 "dv-hevc-mkv", "--format", "h264-mkv", "--deinterlace", "yes", "--quality", "0",
-                "--ffv1-compression", "smallest", "--capture", "b") == PIN_OK, "DV keys");
+                "--ffv1-compression", "smallest", "--capture", "b", "--wait") == PIN_OK, "DV keys");
     if (!sc)
         return;
     cap = find_step(sc, 0);
@@ -544,7 +574,7 @@ static void test_format_settings(void)
     EXPECT_ERROR("--ffv1-compression: expected fast, smaller or smallest", "--ffv1-compression", "max");
     EXPECT_ERROR("--quality needs a value", "--quality");
     EXPECT_ERROR("hevc-mkv", "--format", "h265-mkv");
-    EXPECT_ERROR("--quality cannot change while a capture is open", "--capture", "a.mkv", "--quality", "20");
+    EXPECT_ERROR("put --quality before --capture a.mkv", "--capture", "a.mkv", "--quality", "20");
     const char *help = pin_script_help_text();
     CHECK(strstr(help, "--quality N") && strstr(help, "--deinterlace yes|no") &&
           strstr(help, "--ffv1-compression fast|smaller|smallest") && strstr(help, "dv-hevc-mkv"),

@@ -277,8 +277,33 @@ What that means:
    every one, and the frames behind them wait: a gap of N seconds needs about
    N x 21 MB/s / (disk or encoder rate) to drain, and if that is more than the queue's
    ~25 s the capture still ends as DISK_SLOW.
+   Video gaps are counted on a frame grid, not frame to frame: how far a frame's
+   time lies off its grid point carries over to the next. An unstable signal (a
+   tape) loses time in steps under half a frame (fields lost, a field-parity
+   flip): a frame 1.4 frames after the one before, then another 1.4 after that.
+   Rounded one at a time, neither was a lost frame, and the first tape
+   capture (QR test tape, 1 h, 2026-11-20) came out 18 frames short of its audio
+   with 0 drops counted (90,499 frames, 90,517 audio packets; the QR analyzer
+   saw 19 missing video frames, no duplicates and continuous audio; the first
+   loss sits next to a frame woven from fields of source frames 5661 and 5663).
+   That this is how the time was lost is inferred, not yet seen in a debug log.
+   On the grid the second step makes 2.8 frames, and the lost frame is filled.
+   A frame that arrives whole but bit for bit the same as the one before (a
+   repeat the decoder or FPGA made for a frame it lost; video from a real
+   analog source never comes out bit-exact twice) is flagged `duplicate` and
+   counted as dropped too. Digitised analog video never repeats bit for bit, not
+   even a still or generated picture (a test card, a deck's blue screen): the
+   decoder's sampling adds noise. This is analog only; DV and HDV frames are
+   digital and legitimately repeat exactly, so they are never compared.
    Every repair is counted, and the GUI adds both kinds to its "dropped"
-   count. The file therefore always has exactly one
+   count.
+   With `--debug` the assembler logs each event that bears on this, naming the output frame
+   (its position in the file, `@N`, to line it up with an analysis of the file): a frame step
+   that is not one frame or one count (with the grid phase and what was filled), a short frame,
+   a bit-exact repeat, an audio gap or short packet, a clock that went back. At most 20 such
+   lines per 10 s of device time; the rest are counted in a summary line of all the counters
+   every 1500 frames and at the end. The session logs the decoder's lock and field bits
+   (SAA7113 reg 0x1f) when they change, at most 10 lines per 10 s. The file therefore always has exactly one
    frame and 1920 samples per source frame, and a player at 25 fps plays
    it back in sync. NTSC is the same at 1601.6 samples per frame (measured:
    1601.599); only the last packet can run up to 33 ms past the last

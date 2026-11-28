@@ -208,7 +208,8 @@ int main(int argc, char **argv)
     /* ... and found before the first step runs, so an earlier step (a tape command on
      * a real deck) is not started for nothing */
     remove("script_pre.dv");
-    sc = PARSE("--capture", "script_pre.dv", "--wait", "wallclock=00:00:01", "--capture", "script_a.dv");
+    sc = PARSE("--capture", "script_pre.dv", "--wait", "wallclock=00:00:01", "--capture", "script_a.dv",
+               "--wait", "wallclock=00:00:01");
     CHECK(pin_script_run(s, sc) == PIN_OK);
     pin_script_free(sc);
     wait_done(s, &o, 30000);
@@ -404,7 +405,8 @@ int main(int argc, char **argv)
         FILE *xf = fopen("nv_keep.dv", "wb");
         CHECK(xf);
         fclose(xf);
-        sc = PARSE("--capture", "nv_a.dv", "--wait", "wallclock=00:00:01", "--capture", "nv_keep.dv");
+        sc = PARSE("--capture", "nv_a.dv", "--wait", "wallclock=00:00:01", "--capture", "nv_keep.dv",
+                   "--wait", "wallclock=00:00:01");
         CHECK(pin_script_run(es, sc) == PIN_OK);
         pin_script_free(sc);
         wait_done(es, &o, 30000);

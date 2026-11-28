@@ -578,12 +578,10 @@ Any input; DV is the easiest.
 
 ## 10. Other Pinnacle units
 
-- **700-USB (`0212`) and 710-USB / MovieBox Plus (`0224`)**: supported, untested. Their
-  extra I2C chip and PHY ports are not driven. (The 2026-11-19 session had a 510-USB, not a
-  700-USB.)
-- **MovieBox Deluxe (`0206`)**: the FX2 firmware download, the re-enumeration wait and the
-  GUID read are best guesses ([hardware.md](hardware.md)). If the GUID read fails, a fixed
-  fallback GUID is used, so two such units on one bus would collide.
+- **700-USB (`0212`) and 710-USB / MovieBox Plus (`0224`)**: their extra I2C chip and PHY
+  ports are not driven.
+- **MovieBox Deluxe (`0206`)**: if the GUID read fails, a fixed fallback GUID is used, so two
+  such units on one bus would collide.
 - **Cold start**: the warm-start shortcuts (500-USB and 510-USB) are not verified on a
   true power-up.
 
@@ -820,4 +818,4 @@ tapes stay necessary for compatibility and tape errors.
    and 4-channel DV (keep short recordings as fixtures); a PAL/NTSC tape (3.2); 24p tapes
    (1.4, 2.4).
 6. **Drives, hosts and units**: a FAT32 stick, a full and a slow drive, an 8-hour run per
-   OS; unplug, bus reset and sleep; Android on a phone; the untested Pinnacle units.
+   OS; unplug, bus reset and sleep; Android on a phone.

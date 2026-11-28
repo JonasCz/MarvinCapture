@@ -121,6 +121,36 @@ void pin_holdback_cut(pin_holdback_t *q, long frame_index, void (*at_cut)(void *
     pin_holdback_flush(q);
 }
 
+size_t pin_holdback_before(const pin_holdback_t *q, long frame_index, long *frames)
+{
+    size_t bytes = 0;
+    long n = 0, last = -1;
+    for (size_t i = 0; i < q->count; i++) {
+        const pin_hold_item_t *it = &q->items[(q->head + i) % q->cap];
+        if (it->frame_index >= frame_index)
+            break;
+        bytes += it->len;
+        if (it->frame_index >= 0 && it->frame_index != last) {
+            n++;
+            last = it->frame_index;
+        }
+    }
+    if (frames)
+        *frames = n;
+    return bytes;
+}
+
+long pin_holdback_drop_before(pin_holdback_t *q, long frame_index)
+{
+    long frames = 0;
+    pin_holdback_before(q, frame_index, &frames);
+    void (*commit)(void *, const uint8_t *, size_t, long) = q->commit;
+    q->commit = NULL; /* pop_commit() without the commit */
+    pin_holdback_release_before(q, frame_index);
+    q->commit = commit;
+    return frames;
+}
+
 void pin_holdback_flush(pin_holdback_t *q)
 {
     while (q->count)

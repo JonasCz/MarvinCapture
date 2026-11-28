@@ -151,6 +151,56 @@ into those ranges:
 | subunit info | `01 ff 31 07 ff ff ff ff` | `0c ff 31 07 20 38 ff ff` on the DV camcorder and on the Canon HDV camcorder of 2026-10-03; an earlier Canon HDV unit (first tests, `pindeck`) was recorded as NOT_IMPLEMENTED, so it varies by unit |
 | time code (status) | `01 20 51 71 ff ff ff ff` | `0c 20 51 71 FF SS MM HH` (BCD) while playing; on the Canon HDV also while winding, REJECTED at the start of the tape |
 
+## Reverse search and other transport commands
+
+Checked against the AV/C Tape Recorder/Player Subunit Specification 2.4 (1394 Trade Association
+TA 2004005; clause numbers below are that document's); the general rules (ctype, response codes,
+SPECIFIC INQUIRY) are in the AV/C General Specification 4.1 (TA 2001012). M / R / O: mandatory,
+recommended, optional in the spec. **Not in IEEE 1394 itself**, which defines the bus, the
+packets and the CSR / configuration ROM, not AV/C. Values marked *untested* have not been sent to
+a real deck.
+
+PLAY (`00 20 c3 <operand>`):
+
+| operand | meaning | here |
+|---|---|---|
+| `75` / `7d` | FORWARD / FORWARD PAUSE (M) | used, both test decks |
+| `65` / `6d` | REVERSE (x1) / REVERSE PAUSE (O) | untested |
+| `30` / `40` | NEXT FRAME / PREVIOUS FRAME, jog (R) | untested |
+| `31` / `41` | SLOWEST FORWARD / SLOWEST REVERSE (R) | untested |
+| `32`-`37` / `42`-`47` | SLOW FORWARD / SLOW REVERSE 6..1 (O; 1 is the fastest slow speed) | untested |
+| `38` / `48` | X1 / X1 REVERSE (O) | untested |
+| `39`-`3e`, `3f` | FAST FORWARD 1..6 (O), FASTEST FORWARD (**M**) | untested |
+| `49`-`4e`, `4f` | FAST REVERSE 1..6 (O), FASTEST REVERSE (**M**) | the retry winds back with these ([retry.md](retry.md#winding-back)); untested on a camcorder |
+
+Speeds rise with the number: SLOWEST <= SLOW 6 <= .. <= SLOW 1 <= X1 <= FAST 1 <= .. <= FAST 6 <=
+FASTEST (4.15). Only FASTEST FORWARD / REVERSE are mandatory. A deck with one speed in a group may
+answer NOT IMPLEMENTED to the others, or take them all as FASTEST; one with several must take every
+FAST n and map it to a speed it has. TRANSPORT STATE (4.29, Table 46) answers `c3 <mode>`: the
+actual speed, or with one speed only the UNSPECIFIED code (`4f` for any fast reverse, `3f` fast
+forward, `31` / `41` slow), so it need not echo what was sent. `pin_deck_state_from_avc()` maps
+`49`-`4f` to REWINDING and `39`-`3f` to FAST_FORWARD.
+
+WIND (`c4`, 4.30): `60` STOP, `65` REWIND, `75` FAST FORWARD (M), `45` HIGH SPEED REWIND (O). The
+spec: "All of the WIND subfunctions typically cause the transport mechanism's playback and record
+head(s) to be unloaded from the medium" -- unlike PLAY's search modes, which play with the heads on
+the tape. This is why the retry winds back by reverse search.
+
+Other tape subunit commands, all *untested* (neither test deck has been asked):
+
+| command | bytes | note |
+|---|---|---|
+| LOAD MEDIUM (4.10, O) | `00 20 c1 60` eject, `31` open tray, `32` close tray | optional; camcorders mostly eject by hand (a mechanical door); a stand-alone deck (DSR / GV series) may take it. TRANSPORT STATE says `c1 60` when no cassette is in (shown as "No tape"). Used: the Eject button / `--eject`, see below |
+| RECORD (4.18) | `00 20 c2 75` record, `7d` record pause (M for a recorder), `31`-`38` / `41`-`48` insert areas | MarvinPlayout rejects it; nothing here records to tape |
+| MEDIUM INFO (4.12, R) | `01 20 da 7f 7f` | answer: cassette type (`31` DV standard, `32` MiniDV, `33` DV medium, `60` none) and tape grade / write protect (`30` / `40` may record, `31` / `41` inhibited) |
+| RELATIVE TIME COUNTER (4.22, R) | `01 20 57 71 ...` status, `00 20 57 20 ...` search | the deck's counter, where TIME CODE is blank |
+| ABSOLUTE TRACK NUMBER (4.3) | `01 20 52 71 ...` status (M for DV), `00 20 52 20 <ATN> <medium>` search (R) | status works on the Canon; the last byte is the medium type (`0b11111` + 3 bits for DV, so `ff`, Table 11), as in the one form the DV camcorder accepted (`00 20 52 20 00 00 01 ff`; the 3 bytes before are the 23-bit track number and a flag bit, Fig 11) |
+| TIME CODE (4.28) | `00 20 51 20 FF SS MM HH` search (R for DV), status M | NOT_IMPLEMENTED on both test decks; a deck ends a search paused |
+| SEARCH MODE (4.23, R) | `01 20 50 7f` | which search runs (TIME CODE, ATN, ...) |
+| OUTPUT SIGNAL MODE (4.14, status M) | `01 20 78 ff` | the stream it sends: `00` / `80` DV 525-60 / 625-50, `10` / `90` HDV HD1 (720p) -60 / -50, `1a` / `9a` HDV HD2 (1080i) -60 / -50 (Table 21): DV or HDV before PLAY |
+| POWER (unit, AV/C General 11.1, O) | `00 ff b2 70` on, `60` off | camcorders in VCR mode often refuse off |
+| SPECIFIC INQUIRY | ctype `02` with any command | answers IMPLEMENTED (`0c`) or NOT_IMPLEMENTED (`08`) without doing it: a way to ask which search operands a deck has before sending one (the retry tries instead, since inquiry support itself varies) |
+
 ## Camera behaviour (Canon HDV)
 
 - **NOT_IMPLEMENTED means "busy".** While the mechanism changes mode (for
@@ -232,7 +282,8 @@ from the stream loop's tick hook, about every 100 ms). Rules that matter:
   overrides that either way (the GUI's "continue tape" / "stop tape" buttons);
   the Stop goes through `deck_send()` like every other deck command.
 - **Retry of bad sections** (replaces multi-pass; [retry.md](retry.md)). The
-  retry engine (`pin_retry.c`) asks for REW and PLAY through `retry_tick()`,
+  retry engine (`pin_retry.c`) asks for a reverse search (PLAY `49`-`4f`, sent with
+  `deck_send_bytes()` and one NOT_IMPLEMENTED retry), REW and PLAY through `retry_tick()`,
   which sends them with `deck_send()` and tells the engine when the deck refused
   one (`retry_cmd_failed`) or reached BOT (`pin_deck_rewind_finished()` from the
   retry's REW). The state stays CAPTURING. The TIME CODE poll runs while the
@@ -358,5 +409,34 @@ disabled under `#if 0` in `src/core/pinnacle_1394.c`.
 
 ## Open items
 
-- Send the AV/C inquiries Windows sent (UNIT INFO, plug signal format) to
+- Send the AV/C inquiries Windows sent (UNIT INFO, plug signal format) and
+  OUTPUT SIGNAL MODE (`01 20 78 ff`, mandatory status, see the table above) to
   detect DV versus HDV and the camera's capabilities before capture.
+
+## Eject
+
+Once per camera (when it is found on the bus) the session asks whether it ejects on command, with
+a SPECIFIC INQUIRY of LOAD MEDIUM eject (`02 20 c1 60`; AV/C General 4.1: a deck answers it
+without acting on it): IMPLEMENTED (`0c`) or NOT IMPLEMENTED (`08`). The status says so
+(`deck_can_eject`: 1, 0, -1 not known yet), and the GUIs show an **Eject** button next to the
+transport buttons only for a deck that can (`pin_deck_eject_button()`; macOS also has Deck >
+Eject). `PIN_DECK_CMD_EJECT` sends `00 20 c1 60`, after a WIND stop when the tape moves. The CLI
+action `--eject` does the same, and fails (exit 3) on a deck that cannot. Not tried on hardware.
+
+## What a deck supports (probe)
+
+Once per camera the session sends a SPECIFIC INQUIRY for each tape command it might use, and a few
+status queries (`pin_deck_probe()` in `src/engine/pin_deck.c`), one per idle poll slot, and logs
+the answers at INFO ("what the deck supports"; `MarvinCaptureCLI --debug`). The eject answer is
+the status's `deck_can_eject`.
+
+Canon ZR85 (NTSC MiniDV camcorder, 2026-11-23): IMPLEMENTED for LOAD MEDIUM eject, every PLAY
+operand asked (forward, pause, reverse 65 / 6d, x1 48 / 38, frame steps, slow, fast forward and
+reverse 39-3f / 49-4f), WIND rewind / fast forward / stop and RECORD; NOT IMPLEMENTED for WIND
+high speed rewind, TIME CODE search and the relative time counter; no answer to MEDIUM INFO and
+unit POWER; OUTPUT and INPUT SIGNAL MODE `00` (SD 525-60). A deck may answer IMPLEMENTED for a
+whole group of PLAY speeds and use the one it has (AV/C Tape 2.4, 4.15). In a capture the
+reverse search `c3 4f` searched back at about 7x with search pictures, after about 3 s in
+IN_TRANSITION; TIME CODE is answered while searching and rewinding, REJECTED when stopped and in
+blank tape.
+

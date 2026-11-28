@@ -1055,7 +1055,7 @@ typedef struct {
     uint8_t *px;
     uint16_t seq;
     uint64_t t;
-    int repeated;
+    int repeated, dup;
     size_t received;
     uint16_t n;                  /* fill: frames */
     int black;                   /* fill: black stand-ins */
@@ -1087,6 +1087,22 @@ typedef struct {
     uint64_t packet_ticks_nom, frame_ticks_nom;
     uint64_t base_vtime;         /* start of the current run of consecutive frames */
     unsigned long base_frames;
+    /* The frame grid, for video_gap(): ticks per frame in 1/256 ticks (from the same
+     * measurement), and how far the last frame's device time lies off the grid point it was
+     * given, in 1/256 ticks. Rounding each frame-to-frame step on its own would let an unstable
+     * signal (a tape) lose time in steps under half a frame (fields lost or a field-parity
+     * flip: 1.4 frames, then 1.4 again) without any of them counting as a lost frame, and the
+     * video would fall behind the audio, which keeps time. */
+    uint64_t frame_ticks_q8;
+    int64_t vphase_q8;
+    /* --debug: event lines (an irregular frame step, a short or repeated frame, an audio gap)
+     * at most DBG_LINES per DBG_WINDOW_S of device time, the rest counted; and a summary line
+     * every DBG_SUMMARY_FRAMES output frames. Every line names the output frame (the frame's
+     * position in the file), to line it up with an analysis of the file. */
+    uint64_t dbg_win_t;
+    unsigned dbg_win_n;
+    unsigned long dbg_suppressed;
+    uint32_t dbg_next_summary;
     uint8_t *silence;
     uint8_t *apad;               /* a short audio packet padded to full length */
     unsigned spp;
@@ -1135,7 +1151,7 @@ static int audio_caught_up(const assembler_t *s)
 }
 
 static int emit_frame(assembler_t *s, const uint8_t *yuyv, uint16_t seq, uint64_t t,
-                      int repeated, size_t received)
+                      int repeated, int dup, size_t received)
 {
     uint8_t *buf = deliver_reserve(s->dl, 1);
     memcpy(buf, yuyv, s->frame_bytes);
@@ -1143,9 +1159,11 @@ static int emit_frame(assembler_t *s, const uint8_t *yuyv, uint16_t seq, uint64_
         .video = 1,
         .v = { .yuyv = buf, .width = s->width, .height = s->height,
                .index = s->index++, .seq = seq, .device_time = t,
-               .repeated = repeated, .received = received },
+               .repeated = repeated, .duplicate = dup, .received = received },
     };
     s->st->frames++;
+    if (dup)
+        s->st->frames_duplicate++;
     return deliver_commit(s->dl, &it);
 }
 
@@ -1201,21 +1219,21 @@ static int fill_is_black(const assembler_t *s, uint16_t n)
 }
 
 static int hold_frame(assembler_t *s, const uint8_t *yuyv, uint16_t seq, uint64_t t,
-                      int repeated, size_t received);
+                      int repeated, int dup, size_t received);
 static int resolve_pending(assembler_t *s, int force);
 
 /* A frame for the output: delivered now, or held behind a long gap that is not decided yet. */
 static int out_frame(assembler_t *s, const uint8_t *yuyv, uint16_t seq, uint64_t t, int repeated,
-                     size_t received)
+                     int dup, size_t received)
 {
     if (s->pend) {
-        if (hold_frame(s, yuyv, seq, t, repeated, received))
+        if (hold_frame(s, yuyv, seq, t, repeated, dup, received))
             return 0;
         int r = resolve_pending(s, 1);    /* nothing more can be held: decide now */
         if (r)
             return r;
     }
-    return emit_frame(s, yuyv, seq, t, repeated, received);
+    return emit_frame(s, yuyv, seq, t, repeated, dup, received);
 }
 
 /* n stand-ins for the counters after last_vseq: black if they span over a second. */
@@ -1238,7 +1256,7 @@ static int out_fill(assembler_t *s, uint16_t n)
 }
 
 static int hold_frame(assembler_t *s, const uint8_t *yuyv, uint16_t seq, uint64_t t,
-                      int repeated, size_t received)
+                      int repeated, int dup, size_t received)
 {
     if (s->nheld_frames == HOLD_FRAMES || s->nheld == HOLD_ITEMS)
         return 0;
@@ -1247,7 +1265,7 @@ static int hold_frame(assembler_t *s, const uint8_t *yuyv, uint16_t seq, uint64_
         return 0;
     memcpy(*b, yuyv, s->frame_bytes);
     s->held[s->nheld++] = (held_t){ .px = *b, .seq = seq, .t = t, .repeated = repeated,
-                                    .received = received };
+                                    .dup = dup, .received = received };
     s->nheld_frames++;
     return 1;
 }
@@ -1274,10 +1292,52 @@ static int resolve_pending(assembler_t *s, int force)
     for (unsigned i = 0; i < s->nheld && !r; i++) {
         const held_t *h = &s->held[i];
         r = h->fill ? fill_emit(s, h->seq, h->n, h->black)
-                    : emit_frame(s, h->px, h->seq, h->t, h->repeated, h->received);
+                    : emit_frame(s, h->px, h->seq, h->t, h->repeated, h->dup, h->received);
     }
     s->nheld = s->nheld_frames = 0;
     return r;
+}
+
+#define DBG_LINES 20
+#define DBG_WINDOW_S 10
+#define DBG_SUMMARY_FRAMES 1500
+
+/* Whether another --debug event line fits in the current window (device time t). */
+static int dbg_ok(assembler_t *s, uint64_t t)
+{
+    if (t < s->dbg_win_t || t - s->dbg_win_t >= (uint64_t)DBG_WINDOW_S * DEVICE_HZ) {
+        s->dbg_win_t = t;
+        s->dbg_win_n = 0;
+    }
+    if (s->dbg_win_n < DBG_LINES) {
+        s->dbg_win_n++;
+        return 1;
+    }
+    s->dbg_suppressed++;
+    return 0;
+}
+
+/* Ticks in hundredths of a frame, signed, for the log. */
+static long long dbg_frames_x100(const assembler_t *s, int64_t ticks_q8)
+{
+    return ticks_q8 * 100 / (int64_t)s->frame_ticks_q8;
+}
+
+static void dbg_summary(assembler_t *s)
+{
+    if (s->index < s->dbg_next_summary)
+        return;
+    s->dbg_next_summary = s->index + DBG_SUMMARY_FRAMES;
+    const pinnacle_capture_stats_t *st = s->st;
+    pin_logf(PIN_LOG_DEBUG, "pinnacle: analog @%u: frames %lu (filled %lu, black %lu, short %lu, "
+             "duplicate %lu), audio %lu (filled %lu, short %lu), resyncs %lu, frame %llu.%02llu "
+             "ticks, grid phase %+lld%%, %lu log lines skipped\n",
+             (unsigned)s->index, st->frames, st->frames_missing, st->frames_black,
+             st->frames_truncated, st->frames_duplicate, st->audio_blocks, st->audio_missing,
+             st->audio_short, st->resyncs, (unsigned long long)(s->frame_ticks_q8 / 256),
+             (unsigned long long)(s->frame_ticks_q8 % 256 * 100 / 256),
+             dbg_frames_x100(s, s->vphase_q8), s->dbg_suppressed);
+    s->dbg_suppressed = 0;
 }
 
 /* Lost frames before the one just received, from the device time: the audio fills its gaps by
@@ -1288,18 +1348,46 @@ static int resolve_pending(assembler_t *s, int force)
 static int video_gap(assembler_t *s, uint16_t *fill)
 {
     *fill = 0;
-    if (s->vtime <= s->last_vtime)
+    if (s->vtime <= s->last_vtime) {
+        if (dbg_ok(s, s->vtime))
+            pin_logf(PIN_LOG_DEBUG, "pinnacle: analog @%u: frame %u: the device clock went back, "
+                     "a restart\n", (unsigned)s->index, (unsigned)s->seq);
+        s->vphase_q8 = 0;
         return 0;                       /* the clock went back: a restart, nothing to fill */
-    uint64_t n = (s->vtime - s->last_vtime + s->frame_ticks / 2) / s->frame_ticks;
+    }
+    /* Frame slots since the last frame, counted on the grid (see vphase_q8): the time this
+     * frame lies off it carries over to the next, so steps that each round to one frame still
+     * add up to a lost one. A frame that comes early (under half a slot) still takes a slot of
+     * its own; the grid then waits for the time it gained to be used up. */
+    uint64_t d = s->vtime - s->last_vtime, n;
+    if (d > (uint64_t)(MAX_FILL + 2) * s->frame_ticks) {
+        n = (d + s->frame_ticks / 2) / s->frame_ticks;  /* a restart (below): start a new grid */
+        s->vphase_q8 = 0;
+    } else {
+        int64_t adv = (int64_t)(d * 256) + s->vphase_q8, ft = (int64_t)s->frame_ticks_q8;
+        n = adv > ft / 2 ? (uint64_t)((adv + ft / 2) / ft) : 1;
+        s->vphase_q8 = adv - (int64_t)n * ft;
+    }
     uint64_t gap = n > 1 ? n - 1 : 0;
     uint16_t cnt = (uint16_t)(s->seq - s->last_vseq - 1);
-    if ((gap || cnt) && (gap > 0xffff || cnt != (uint16_t)gap))
+    /* a step that is not one frame (by +-2%) or not one count: what the device did and what
+     * the grid made of it */
+    if ((cnt || d + s->frame_ticks / 50 < s->frame_ticks ||
+         d > s->frame_ticks + s->frame_ticks / 50) && dbg_ok(s, s->vtime))
+        pin_logf(PIN_LOG_DEBUG, "pinnacle: analog @%u: frame %u came %+d counts and %lld.%02lld "
+                 "frames after the last, grid phase now %+lld%%, %llu lost\n",
+                 (unsigned)s->index, (unsigned)s->seq, (int)cnt + 1,
+                 (long long)(d * 100 / s->frame_ticks) / 100,
+                 (long long)(d * 100 / s->frame_ticks) % 100,
+                 dbg_frames_x100(s, s->vphase_q8), (unsigned long long)gap);
+    if ((gap || cnt) && (gap > 0xffff || cnt != (uint16_t)gap) && dbg_ok(s, s->vtime))
         pin_logf(PIN_LOG_WARN, "pinnacle: analog video gap: the counter says %u frames, the clock "
                  "%llu; going by the clock\n", (unsigned)cnt, (unsigned long long)gap);
     if (!gap)
         return 0;
     if (gap > MAX_FILL || (s->jump_set[1] && near_time(s, s->jump_time[1], s->vtime)) ||
         (gap >= FILL_GAP_FRAMES && !s->audio_started)) {
+        s->vphase_q8 = 0;
         s->jump_set[0] = 1;
         s->jump_time[0] = s->vtime;
         return 0;
@@ -1324,6 +1412,7 @@ static void measure_clock(assembler_t *s)
     s->base_frames++;
     if (s->base_frames % FILL_GAP_FRAMES == 0) {
         s->frame_ticks = (s->vtime - s->base_vtime + s->base_frames / 2) / s->base_frames;
+        s->frame_ticks_q8 = ((s->vtime - s->base_vtime) * 256 + s->base_frames / 2) / s->base_frames;
         s->packet_ticks = s->packet_ticks_nom * s->frame_ticks / s->frame_ticks_nom;
     }
 }
@@ -1333,8 +1422,15 @@ static int finish_frame(assembler_t *s)
     int r = 0;
     s->in_frame = 0;
     int truncated = s->received < s->frame_bytes;
-    if (truncated)
+    if (truncated) {
         s->st->frames_truncated++;
+        if (dbg_ok(s, s->vtime))
+            pin_logf(PIN_LOG_DEBUG, "pinnacle: analog @%u: frame %u arrived short, %zu of %zu bytes; "
+                     "the last whole frame stands in\n", (unsigned)s->index, (unsigned)s->seq,
+                     s->received, s->frame_bytes);
+    }
+    dbg_summary(s);
+    int had_frame = s->have_frame;
     if (s->have_frame) {
         uint16_t gap;
         int wait = video_gap(s, &gap);
@@ -1362,15 +1458,25 @@ static int finish_frame(assembler_t *s)
          * frame's pixels, so showing it would comb two different frames
          * together. Repeat the last full frame instead, the same as a
          * frame the counter skipped. */
-        return out_frame(s, s->last_good, s->seq, s->vtime, 1, s->received);
+        return out_frame(s, s->last_good, s->seq, s->vtime, 1, 0, s->received);
     }
     /* This one is complete: it becomes the frame to repeat, and the old
      * one's buffer takes the next frame (which overwrites all of it, or
      * arrives short and is not shown). */
+    /* A complete frame bit for bit the same as the one before it is a repeat too, made before
+     * it got here (the decoder or the FPGA showed the last frame again for one it did not get):
+     * digitised analog video never comes out bit-exact twice, even from a still or generated
+     * picture (a test card, a deck's blue screen): the decoder's sampling adds noise. Analog
+     * only: DV and HDV frames are digital and repeat exactly when the picture does, so their
+     * paths never compare frames. */
+    int dup = had_frame && memcmp(s->frame, s->last_good, s->frame_bytes) == 0;
+    if (dup && dbg_ok(s, s->vtime))
+        pin_logf(PIN_LOG_DEBUG, "pinnacle: analog @%u: frame %u is a bit-exact repeat of the one "
+                 "before\n", (unsigned)s->index, (unsigned)s->seq);
     uint8_t *done = s->frame;
     s->frame = s->last_good;
     s->last_good = done;
-    return out_frame(s, done, s->seq, s->vtime, 0, s->received);
+    return out_frame(s, done, s->seq, s->vtime, 0, dup, s->received);
 }
 
 /* The device sends a frame as two fields, one after the other: all lines
@@ -1501,6 +1607,11 @@ static int on_audio(assembler_t *s, const uint8_t *d, size_t n)
         int video_ran = s->have_frame && s->last_vtime + 3 * s->frame_ticks >= t &&
                         !(s->jump_set[0] && near_time(s, s->jump_time[0], t)) &&
                         !(s->pend && near_time(s, s->pend_vtime, t));
+        if (lost && dbg_ok(s, t))
+            pin_logf(PIN_LOG_DEBUG, "pinnacle: analog @%u: audio packet %u came %llu packet(s) late, "
+                     "%s\n", (unsigned)s->index, (unsigned)seq, (unsigned long long)lost,
+                     lost > MAX_FILL || (lost >= FILL_GAP_FRAMES && !video_ran)
+                         ? "a restart, not filled" : "filled with silence");
         if (lost > MAX_FILL || (lost >= FILL_GAP_FRAMES && !video_ran)) {
             s->jump_set[1] = 1;
             s->jump_time[1] = t;
@@ -1516,6 +1627,10 @@ static int on_audio(assembler_t *s, const uint8_t *d, size_t n)
     if (samples < s->spp) {
         /* Every packet stands for a whole packet's time: a short one is padded with silence
          * to full length, or the audio would slip against the video by the samples missing. */
+        if (dbg_ok(s, t))
+            pin_logf(PIN_LOG_DEBUG, "pinnacle: analog @%u: audio packet %u arrived short, %u of %u "
+                     "samples; padded with silence\n", (unsigned)s->index, (unsigned)seq, samples,
+                     s->spp);
         memcpy(s->apad, pcm, (size_t)samples * 4);
         memset(s->apad + (size_t)samples * 4, 0, (size_t)(s->spp - samples) * 4);
         pcm = s->apad;
@@ -1603,6 +1718,7 @@ static int assembler_open(assembler_t *s, const pinnacle_analog_t *a,
     s->frame_ticks = s->frame_ticks_nom = pinnacle_std_is_60hz(a->cfg.standard)
                                               ? (uint64_t)DEVICE_HZ * 1001 / 30000
                                               : DEVICE_HZ / 25;
+    s->frame_ticks_q8 = s->frame_ticks * 256;
     s->frame_bytes = (size_t)a->width * a->height * 2;
     s->frame = malloc(s->frame_bytes);
     s->last_good = malloc(s->frame_bytes);
@@ -1640,6 +1756,8 @@ static int assembler_open(assembler_t *s, const pinnacle_analog_t *a,
 static void assembler_close(assembler_t *s)
 {
     resolve_pending(s, 1);
+    s->dbg_next_summary = 0;   /* the totals once more, at the end */
+    dbg_summary(s);
     deliver_stop(s->dl);
     free(s->dl);
     free(s->frame);

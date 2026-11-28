@@ -100,6 +100,7 @@ typedef struct {
     pin_deck_async_status_t status;
     uint8_t resp[512];
     int resp_len;
+    int retry_limit;          /* NOT_IMPLEMENTED answers sent again; 0 = PIN_DECK_RETRIES */
 } pin_deck_async_t;
 
 typedef enum { PIN_DECK_QUERY_STATE = 0, PIN_DECK_QUERY_TIMECODE } pin_deck_query_t;
@@ -117,18 +118,45 @@ typedef enum {
  * (0 = the first send). */
 pin_deck_answer_t pin_deck_judge_answer(const uint8_t *cmd, unsigned cmd_len, const uint8_t *resp,
                                         int resp_len, int attempt);
+/* The same with its own limit of retries (0 = PIN_DECK_RETRIES). */
+pin_deck_answer_t pin_deck_judge_answer_n(const uint8_t *cmd, unsigned cmd_len, const uint8_t *resp,
+                                          int resp_len, int attempt, int limit);
 
 /* The rewind a capture waits for (to the tape start, before pass 1 or between passes) has
  * finished: the deck reports STOPPED, no command is in flight or queued, and the REW was
  * answered (cmd_done_s, set only for a transport command the deck accepted) at or after
  * rewind_start_s and more than 3 s ago (a status answer right after REW can still say the
  * old "stopped"). */
+/* What a deck supports, asked once per camera (the session logs it): AV/C SPECIFIC INQUIRY of the
+ * tape subunit's control commands (answered IMPLEMENTED / NOT IMPLEMENTED, never acted on: AV/C
+ * General 4.1, 8.3.2) and a few status queries. */
+typedef struct {
+    const char *name;       /* "PLAY reverse search fastest (4f)" */
+    uint8_t cmd[8];
+    unsigned len;
+} pin_deck_probe_t;
+
+int pin_deck_probe_count(void);
+const pin_deck_probe_t *pin_deck_probe(int i);
+/* The answer as words ("yes", "no", "rejected", "no answer", or a status answer decoded: "DVC
+ * cassette, not protected"). ok: the async query was DONE. */
+void pin_deck_probe_answer(int i, int ok, const uint8_t *resp, int resp_len, char *out, size_t cap);
+/* Probe index of LOAD MEDIUM eject (its answer is the status's deck_can_eject). */
+#define PIN_DECK_PROBE_EJECT 0
+
 int pin_deck_rewind_finished(pin_deck_state_t deck, int cmd_in_flight, double cmd_done_s,
                              double rewind_start_s, double now_s);
 
 /* Same, for a status query (TRANSPORT STATE or TIME CODE) instead of a command. */
 void pin_deck_async_start_query(pin_deck_async_t *a, pinnacle_1394_t *link, uint16_t node,
                                  pin_deck_query_t q, double now_s);
+
+/* A command given as its AV/C bytes (len <= 8; a transport command such as PLAY with a reverse
+ * search operand: 00 20 c3 4f), NOT_IMPLEMENTED retried up to retry_limit times (0 =
+ * PIN_DECK_RETRIES): a deck that does not have an operand says so at once and every time, so
+ * a probe needs few retries. */
+void pin_deck_async_start_bytes(pin_deck_async_t *a, pinnacle_1394_t *link, uint16_t node,
+                                const uint8_t *cmd, unsigned len, int retry_limit, double now_s);
 
 /* now_s: caller's monotonic clock (seconds), so this file needs no time.h
  * porting concerns of its own. */

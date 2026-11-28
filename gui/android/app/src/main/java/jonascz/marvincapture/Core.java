@@ -82,7 +82,7 @@ final class Core {
             OPT_REWIND_FIRST = 12, OPT_ASPECT_HDV = 13, OPT_COUNT = 14;
 
     // pin_deck_cmd_t, pin_deck_state_t
-    static final int DECK_PLAY = 0, DECK_PAUSE = 1, DECK_STOP = 2, DECK_FF = 3, DECK_REW = 4;
+    static final int DECK_PLAY = 0, DECK_PAUSE = 1, DECK_STOP = 2, DECK_FF = 3, DECK_REW = 4, DECK_EJECT = 5;
     static final int DECK_STATE_STOPPED = 1, DECK_STATE_PLAYING = 2, DECK_STATE_FF = 4, DECK_STATE_REWINDING = 5,
             DECK_STATE_RECORDING = 6;
 
@@ -93,7 +93,8 @@ final class Core {
             ST_LAST_ERROR = 15, ST_IS_CAPTURING = 16, ST_MANUAL_ALLOWED = 17, ST_STOP_ALLOWED = 18,
             ST_DECK_BUSY = 19, ST_WIDTH = 20, ST_HEIGHT = 21, ST_INTERLACED = 22, ST_STOP_ABNORMAL = 23,
             ST_HUB = 24, ST_DECK_REW_OK = 25, ST_DECK_PLAY_OK = 26, ST_DECK_STOP_OK = 27,
-            ST_DECK_FF_OK = 28, ST_AUTO_ALLOWED = 29, ST_COUNT = 30;
+            ST_DECK_FF_OK = 28, ST_AUTO_ALLOWED = 29, ST_DECK_EJECT_SHOWN = 30, ST_DECK_EJECT_OK = 31,
+            ST_COUNT = 32;
     // longs
     static final int SL_FRAMES = 0, SL_FRAMES_ERROR = 1, SL_FRAMES_DROPPED = 2, SL_BYTES_WRITTEN = 3,
             SL_TOTAL_BYTES = 4, SL_DISK_FREE = 5, SL_WRITE_DROPPED = 6, SL_COUNT = 7;

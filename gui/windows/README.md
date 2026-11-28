@@ -263,8 +263,8 @@ MarvinCaptureGUI/
   no-signal timeout counts), for an automatic capture "Stopping capture and tape
   in ..."; the analog "Stop capture" shows
   "Stopping in ...". Idle, the analog button says "Capture S-Video input to file".
-- "Retry bad sections" (per kind, `gui.retry_dv` / `gui.retry_hdv`) with a gear: the
-  retry settings (attempts, memory window, preroll, re-read on any / uncorrected damage),
+- "Retry errors" (per kind, `gui.retry_dv` / `gui.retry_hdv`) with a gear: the
+  retry settings (attempts per section, ignore damage at start/end/scene changes; the rest is automatic in the core),
   one `RetryOptionsViewModel` shared by both tabs, ranges and help texts from the core
   (`pin_retry_setting_range`, `pin_retry_setting_help`). It goes into the capture options
   for "Automatic rewind & capture" only (`BuildCaptureOpts`). While the retry works on a

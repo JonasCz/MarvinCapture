@@ -183,16 +183,19 @@ static unsigned unit_cmd(pout_avc_t *t, unsigned ctype, uint8_t op, uint8_t *res
     }
 }
 
-/* PLAY modes: 0 = not supported, 1 = forward play, 2 = pause */
-static int play_mode(uint8_t m)
+/* PLAY modes: 0 = not supported, 1 = forward play, 2 = pause, 3 = reverse search */
+static int play_mode(const pout_deck_t *d, uint8_t m)
 {
+    if (pout_deck_rsearch_ok(d, m))
+        return 3;       /* FAST REVERSE 1-6 / FASTEST, when the deck is set up to have them */
     if (m == PLAY_FORWARD)
         return 1;
     if (m == PLAY_FORWARD_PAUSE || m == PLAY_REVERSE_PAUSE)
         return 2;       /* a reverse pause is a pause: there is no reverse play to come from */
     /* Next frame (0x30), slow and fast forward (0x31..0x3f) are played at normal speed: a
      * receiver that asks for slow motion still gets a picture and TRANSPORT STATE says
-     * PLAY forward. Reverse play and the reverse speeds (0x41..0x4f, 0x65) are not done. */
+     * PLAY forward. Reverse play, slow reverse and the fast reverse speeds the deck is not set
+     * up for (--reverse-search) are not done. */
     if (m >= 0x30 && m <= 0x3f)
         return 1;
     return 0;
@@ -207,7 +210,9 @@ static unsigned vcr_cmd(pout_deck_t *d, double now, unsigned ctype, uint8_t op, 
         if (inq) return POUT_AVC_IMPLEMENTED;
         if (ctype != CT_STATUS || !grow(resp, rl, 4, cap)) return POUT_AVC_NOT_IMPLEMENTED;
         /* the response replaces opcode and operand with the transport state (docs/deck-control.md) */
-        switch (pout_deck_state(d, now)) {
+        unsigned rs = pout_deck_rsearch_op(d, now);
+        switch (rs ? POUT_DECK_SEARCH : pout_deck_state(d, now)) {
+        case POUT_DECK_SEARCH: resp[2] = OP_PLAY; resp[3] = (uint8_t)rs; break;
         case POUT_DECK_PLAY:  resp[2] = OP_PLAY; resp[3] = PLAY_FORWARD; break;
         case POUT_DECK_PAUSE: resp[2] = OP_PLAY; resp[3] = PLAY_FORWARD_PAUSE; break;
         case POUT_DECK_FF:    resp[2] = OP_WIND; resp[3] = WIND_FAST_FORWARD; break;
@@ -219,16 +224,23 @@ static unsigned vcr_cmd(pout_deck_t *d, double now, unsigned ctype, uint8_t op, 
     case OP_PLAY: {
         if (ctype == CT_GENERAL_INQUIRY) return POUT_AVC_IMPLEMENTED;
         if (*rl < 4) return POUT_AVC_REJECTED;
-        int m = play_mode(resp[3]);
+        int m = play_mode(d, resp[3]);
         if (inq) return m ? POUT_AVC_IMPLEMENTED : POUT_AVC_NOT_IMPLEMENTED;
         if (ctype == CT_STATUS) {
+            unsigned rs = pout_deck_rsearch_op(d, now);
+            if (rs) {
+                resp[3] = (uint8_t)rs;
+                return POUT_AVC_IMPLEMENTED;
+            }
             pout_deck_mode_t s = pout_deck_state(d, now);
             if (s != POUT_DECK_PLAY && s != POUT_DECK_PAUSE) return POUT_AVC_REJECTED;
             resp[3] = s == POUT_DECK_PLAY ? PLAY_FORWARD : PLAY_FORWARD_PAUSE;
             return POUT_AVC_IMPLEMENTED;
         }
         if (!m) return POUT_AVC_NOT_IMPLEMENTED;
-        if (m == 1) pout_deck_play(d, now); else pout_deck_pause(d, now);
+        if (m == 3) pout_deck_rsearch(d, now, resp[3]);
+        else if (m == 1) pout_deck_play(d, now);
+        else pout_deck_pause(d, now);
         return POUT_AVC_ACCEPTED;
     }
     case OP_WIND: {

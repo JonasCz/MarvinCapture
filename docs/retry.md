@@ -1,11 +1,16 @@
 # Retry of bad sections
 
-A DV or HDV capture with **Retry bad sections** on (GUI check box on the DV / HDV tab, settings
-behind the gear next to it; `MarvinCaptureCLI --retry`; `pin_capture_opts_t.retry`) reads a
+A DV or HDV capture with **Retry errors** on (GUI check box on the DV / HDV tab, settings
+behind the gear next to it; `MarvinCaptureCLI --retry-attempts N`; `pin_capture_opts_t.retry`) reads a
 damaged stretch of tape again, and keeps the best of every read in the file: DV block by block,
 HDV GOP by GOP. It replaces the old "capture passes" (capture the whole tape N times, merge
 afterwards with dvrescue): only the damaged spots are read again, the merge happens during the
 capture, and the result is one file, also for MOV / MKV / AVI.
+
+The GUIs have two settings: **Attempts per section** and **Ignore damage at start/end/scene
+changes** (N seconds). Everything else is automatic (the CLI can still set it: `--retry-window`,
+`--retry-preroll`, `--retry-store`, `--retry-on`, `--retry-mode`, `--retry-wind`, see
+[cli.md](cli.md)).
 
 It needs deck control: "Automatic rewind & capture" in the GUI (Manual capture never retries), a
 camera that takes AV/C transport commands, and not a capture to standard output. Analog captures
@@ -18,27 +23,50 @@ deck in `tests/engine/test_pin_retry.c`); the session feeds it the units and dri
 (`retry_tick()` in `src/engine/pin_session.c`).
 
 1. **Hold back.** Every DV frame / HDV picture goes through a FIFO before it reaches the file:
-   in memory, or (setting **Keep held tape in**) in a temporary file next to the output, deleted
-   afterwards. A DV frame is one slot, an HDV GOP (from a picture with a sequence header to the next) is
+   in memory for the first minute held, beyond that in a temporary file next to the output, deleted
+   afterwards (`--retry-store auto`, the default; `ram` or `file` to force one). A DV frame is one slot, an HDV GOP (from a picture with a sequence header to the next) is
    one slot. Normally a slot leaves about a second after it arrived: those frames are the anchor a
    re-read is lined up on.
-2. **A section opens** at the first bad slot. What counts as bad is the setting **Re-read on**:
-   - *Any damage* (default): DV video blocks with any STA error or concealment (2-15), audio carrying
+2. **A section opens** at the first bad slot. What counts as bad (`--retry-on`):
+   - *Any damage* (default, the only choice in the GUIs): DV video blocks with any STA error or concealment (2-15), audio carrying
      the error code, the Sony partial mute, missing blocks (lost in transit, zero-padded), whole
      frames lost in transit; HDV pictures with TEI, a continuity gap, a lost or broken PES, data
-     lost in transit, and what depends on them in the GOP (`hdv_error.c`).
+     lost in transit, and what depends on them in the GOP (`hdv_error.c`). What the tape's own
+     error correction fixed completely (STA 0) is not damage, and neither is a block a re-read
+     replaced with a clean copy: such a frame is not counted in "error frames" either (the frame
+     is analysed again as it goes to the file).
    - *Uncorrected errors only*: DV STA 7 / 15, missing blocks, the audio error code, lost frames;
      HDV as above (HDV has no concealment flags).
+
+   **Ignore damage at start/end/scene changes** N seconds (`--retry-ignore N`, old name
+   `--retry-ignore-start`; `retry_ignore_s`, 0-600, default 5 = on, 0 = off): slots that start
+   within N seconds of tape of an edge of a recording count as clean, so they open no section and
+   a re-read that covers them (the anchor before a later section) asks for no further attempt for
+   them. Their damage is still counted and kept as read. The edges:
+   - the start of the capture (a deck needs a moment to lock on after PLAY, a leader);
+   - the end of a recording: the signal gone for 2 s (blank tape after it). Partial frames there
+     are normal. The last N seconds held are marked when it goes; a section held only for them is
+     let go without a retry. Where the signal comes back, the next N seconds too;
+   - a scene change: the timecode (HDV: the DTS) or the DV recording date and time jumps by more
+     than a second, confirmed by 3 DV frames / 2 HDV GOPs in a row that follow each other (a frame
+     with a garbled timecode is no scene change), N seconds before and after it.
+
+   Independent of the setting, a recording's end is retried once: a section that opens there
+   again when the signal ends (within 10 s of the end that was retried, e.g. the frames a re-read
+   brought after the section, a little different on every read) is kept as read. Before this, the
+   end of a recording could be retried over and over, each time as a new section with attempts of
+   its own.
 3. **The section grows** while more damage follows within the **join gap**, and the join gap
    follows the damage, to spend as little time as possible: it starts at about a second, so a lone
    bad spot is re-read at once (one short rewind). Each section that starts soon after the previous
    one ended (closer than the measured cost of a retry cycle, about 10 s until measured, or twice
    the join gap) doubles it: on a damaged stretch the sections get longer and one rewind takes many
    bad spots. A long clean stretch halves it again, back to short rewinds. The section is retried
-   when the clean run after the last bad slot reaches the join gap, when it reaches the **longest
-   section** (default 60 s of tape, about 220 MB; 10-600 s in memory, up to 3600 s in a temporary
-   file; the join gap is at most half of it), or when the signal ends (the end of the recording).
-4. **Wind back.** REW, then PLAY a **preroll** (default 3 s) before the section. While a retry winds,
+   when the clean run after the last bad slot reaches the join gap (at most 30 s), when it reaches
+   the **longest section** (automatic: the whole tape with the temporary file, 600 s in memory;
+   `--retry-window` 10-3600 s sets one), or when the signal ends (the end of the recording).
+4. **Wind back** (by reverse search or REW, see "Winding back" below), then PLAY a **preroll**
+   before the section (see "Preroll" below). While a retry winds,
    the deck's TIME CODE is asked every 0.2 s: it shows when the deck really winds (a deck plays on
    for a moment after REW, and a PLAY in that moment leaves the tape where it is, so PLAY never goes
    out before the timecode goes back; a deck that answers nothing while winding gets a second), it
@@ -61,13 +89,79 @@ deck in `tests/engine/test_pin_retry.c`); the session feeds it the units and dri
    (`sink_hdvmux.c`) see one continuous stream; the PAT / PMT at the start of a file follow the
    file's own order (`hdv_psi_out`).
 6. **Again, or go on.** When the re-read runs past the section, the section is done if it is clean.
-   Otherwise, with **attempts** left (default 3, 1-10) and if this attempt mended something, it winds
-   back again, now to the first slot still bad. Two attempts in a row that mended nothing end the
-   section's attempts (the damage is on the tape, not dirt; dirt can take two reads to come off). Then the section leaves the FIFO and the capture
+   Otherwise, with **attempts** left (default 3, 1-10), it winds back again, now to the first slot
+   still bad, also after an attempt that mended nothing (a head clog can take several passes to
+   clear). Then the section leaves the FIFO and the capture
    simply goes on: what the deck plays now is the tape after the section, so nothing is read twice
    into the file and nothing is skipped.
 
-### Modes
+### Preroll
+
+How far before the section PLAY goes out is learned per way of winding (`--retry-preroll 0`, the
+default; 1-30 s sets one): until a landing was measured it is 3 s for reverse search and 6 s for
+REW; then it is twice the **scatter** of the landings plus a second for the deck to settle after
+PLAY (at least 1 s). The scatter is how far landings fall from where they were aimed (after the
+stop lead took out the bias): a landing further off than the scatter so far widens it at once (a
+landing too late costs a whole wind), a closer one narrows it by 30 %. Only landings whose PLAY went
+out on a measured speed count. With search pictures to aim by, a DV deck typically ends up at
+1.5-2.5 s; a deck that rewinds blind keeps a wider one.
+
+### Winding back
+
+Automatic (`--retry-wind auto|search|rew`, `retry_wind`, `pin_retry_back_t`; the GUIs always use
+automatic):
+
+- **Reverse search** (AV/C PLAY with a FAST REVERSE operand, `00 20 c3 4f` .. `c3 49`): the deck
+  searches back with the tape threaded on the drum. Most camcorders unload the tape partly on STOP
+  and wind it unloaded, and load it again for PLAY; each retry by STOP / REW / PLAY is a load
+  cycle of the mechanism. A search goes from PLAY to searching and back to PLAY without one. A DV
+  deck also sends pictures while it searches, each with its subcode timecode: the engine reads
+  where the deck is from them, 25 times a second (`search_picture()`), besides the TIME CODE
+  answers.
+- **Rewind** (WIND rewind, `c4 65`), as before.
+- **Automatic** (default): reverse search, REW when the search would take over a minute and twice
+  as long as a REW (a whole-tape pass from the end of a long recording).
+
+A deck can take a few seconds to go from play to searching back (the Canon ZR85: about 3 s
+IN_TRANSITION, sending nothing). The wind time counts from when the deck is seen moving back (a
+search picture or TIME CODE half a second or more behind where the wind began), and PLAY waits
+for that up to 6 s. A PLAY that went on the time alone while the wind showed positions teaches
+neither the stop lead nor the landing scatter (on the ZR85 such landings were 10 s off and
+inflated the preroll to 25 s).
+
+Which search the deck has is found by trying: the operands are sent fastest first (4F FASTEST
+REVERSE, then FAST REVERSE 6 .. 1: 4E .. 49), each with one NOT_IMPLEMENTED retry instead of
+five. One the deck refuses (NOT_IMPLEMENTED, REJECTED, no answer) is marked and the next goes out
+at once; one it accepts but does not go back with (it plays on forward for 3 s, or the landing
+shows it did not move) is marked too; with none left it is REW. The first that winds back is kept.
+
+What a wind takes is learned **per way of winding** (`pin_retry_learned_t`): the speed (from the
+search pictures, the TIME CODE answers and where the re-read landed), the stop lead (how much
+tape passes after PLAY before the deck plays: PLAY goes out that much earlier) and the landing
+scatter (the preroll). The stop lead is
+learned only from winds whose PLAY went out on a measured speed (the first wind of a new way has
+none, so its landing says nothing about the deck). All of it, and which operands failed, is kept
+across the captures of a session for the same camera (vendor and model from the configuration
+ROM), not yet across sessions.
+
+A reverse search shows in TRANSPORT STATE as `c3 49` .. `c3 4f`; `pin_deck_state_from_avc()`
+maps it to REWINDING (forward search `c3 39` .. `3f` to FAST_FORWARD). The retry tooltip says
+which search the camera takes and its speed ("Reverse search: PLAY 4D, 9x real time"), and how
+many winds were by search and by REW (`retry_searches`, `retry_search_op`, `retry_search_speed`).
+
+What the AV/C Tape Recorder/Player Subunit Specification 2.4 (TA 2004005) says (see
+[deck-control.md](deck-control.md#reverse-search-and-other-transport-commands)): FASTEST REVERSE
+(`4f`) is **mandatory** for every tape subunit, FAST REVERSE 1..6 optional, faster with the
+number; a deck may take any FAST n as its only speed, so the first probe normally succeeds and the
+others are for decks that do not follow the spec. WIND "typically" unloads the heads from the
+tape; PLAY's search does not. TRANSPORT STATE reports the speed the deck really uses, which may
+differ from the one sent. The spec says nothing on whether TIME CODE answers or a stream come
+while searching.
+
+Not tried on a camcorder yet: how fast real decks search, whether they send pictures and answer
+TIME CODE while searching (DV, and above all HDV), and how they go from search to PLAY.
+
+### Modes (CLI)
 
 - **Each bad section** (`--retry-mode section`): as above. Quickest for a tape with a few bad spots.
 - **Whole tape, then re-read** (`whole`): holds everything from the first damage to the end of the
@@ -95,6 +189,30 @@ The writer queue is never flooded (a full queue would end the capture): what lea
 held to a quarter of the queue's capacity in backlog (`retry_budget()`), while new frames queue
 behind it; at the end of a capture the FIFO drains the same way (`pin_retry_flush_some()`), however
 much a whole-tape retry holds.
+
+## Debug log: how well it works
+
+`MarvinCaptureCLI --debug` (and the GUIs' debug log) has a line for every step, so a capture's log
+shows how well the automatic choices did:
+
+```
+session: retry of bad sections on (3 attempts, window automatic, preroll learned, any damage, automatic, memory, then temporary file, wind back automatic)
+session: retry: known before this capture (Canon HV20): REW 0.0x, stop lead 0.00 s, scatter 0.00 s; retry cycle 0.0 s
+session: retry: section 1: 61.4-63.2 s of tape (1.8 s), 4 bad frame(s), join gap 1.0 s
+session: retry: section 1 attempt 1/3: wind back 7.2 s (deck at 65.1 s, section at 61.4 s, preroll 3.0 s) by search 4f, speed 10.0x (guess), stop lead 0.00 s
+session: retry: PLAY after 1.9 s of winding, on a search picture (deck -3.3 s from the section start, aim -3.0 s)
+session: retry: landed 3.6 s before the section (aim 3.0 s, error +0.60 s; PLAY went on a search picture, -3.3 s from the section start) after 2.1 s of winding by search 4f: speed 8.2x, stop lead 0.05 s, scatter 0.60 s -> preroll 2.2 s next
+session: retry: section 1 attempt 1/3: 4 mended, 0 bad left, 9.8 s since the section was triggered
+session: retry: section 1: all mended after 1 attempt(s)
+session: retry: learned after this capture (Canon HV20): ...
+```
+
+Per section: where it is and how long, how many bad units, the join gap. Per wind: the distance,
+the way (search operand or REW), the speed (measured or guessed), stop lead and preroll. Per PLAY:
+what it went on (a search picture, TIME CODE, the wind time, the tape start) and where the deck
+was. Per landing: how far before the section, the error against the aim, and what was learned
+from it. Per attempt: mended, left, time spent. Refused or useless search operands, a landing too
+late or past the section, and the switch to the whole-tape mode have their own lines.
 
 ## Camera quirks
 
@@ -132,10 +250,14 @@ on their first READS reads (default 1; 0 = every read), as dirt a second pass wi
 # unit A: a 10-minute DV tape with dirt at 1:00 (one read), 4:00 (two reads) and a crease at 7:00
 POUT_TEST_DIRT=1500-1510,6000-6003:2,10500-10501:0 MarvinPlayout tape.dv
 # unit B
-MarvinCaptureCLI --input dv --rew --wait --capture out.dv --retry --play --wait nosignal=00:00:30 --stop
+MarvinCaptureCLI --input dv --retry-attempts 3 --rew --wait --play --capture out.dv --wait nosignal=00:00:30 --stop
 ```
 
-Expected: three sections, two mended (the second after two attempts), one unchanged after one
+With `--reverse-search 4c:12` on the playout side the retries wind back by search: the debug log
+shows `c3 4f`, `c3 4e`, `c3 4d` refused (NOT_IMPLEMENTED) on the first retry, `c3 4c` taken, and
+only `c3 4c` after that.
+
+Expected: three sections, two mended (the second after two attempts), one unchanged after three
 attempt; `out.dv` has every frame of `tape.dv` once. Add `--retry-mode whole` for one pass to the
 end and re-reads from 1:00 (two rewinds in all).
 
@@ -146,7 +268,7 @@ same file and counts as one without it (DV and HDV, the replay device has no dec
 ## Bench results (2026-11-20, 510-USB as virtual deck, 500-USB capturing)
 
 MarvinPlayout (wind speed 30x, plays on 0.5 s after REW, 1 s from PLAY to the first frame) with
-`POUT_TEST_DIRT`, `MarvinCaptureCLI --retry`; checked frame by frame against the tape
+`POUT_TEST_DIRT`, `MarvinCaptureCLI --retry-attempts`; checked frame by frame against the tape
 (`build/bench/check_dv.py`, `check_hdv.py`, `tei.py`, `cc.py`, not in git):
 
 | tape | result |
@@ -166,4 +288,5 @@ Still to know: a real camcorder's REW / PLAY timing and its TIME CODE answers wh
 camcorder answers only every other poll during REW), HDV DTS between reads on a real tape, the join
 gap on a really damaged tape. On this deck a retry costs about 20 s: a 25x wind cannot stop closer
 than about 10-15 s before the section (wind delay plus the time to see it moving), so that much is
-read twice; reverse play (AV/C PLAY reverse) would land closer but is not tried.
+read twice. Reverse search (see "Winding back") is meant to land closer; tested only against the
+simulated deck in `test_pin_retry.c` and MarvinPlayout's `--reverse-search`, not on a camcorder.

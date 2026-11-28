@@ -86,7 +86,6 @@ public sealed partial class DeviceItemViewModel
     {
         IsCapturingHere = capturingHere;
         Id = info.Id;
-        // The core flags models it drives but nobody verified on real hardware as "(untested)".
         Name = Native.DeviceDisplayName(in info);
         StatusText = Native.DeviceStatusText(in info, capturingHere);
         UnavailableReason = Native.DeviceUnavailableReason(in info);

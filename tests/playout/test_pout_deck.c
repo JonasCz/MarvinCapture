@@ -245,6 +245,46 @@ static void test_wind(void)
     CHECK(p >= 124 && p <= 125, "5x: 125 frames in 1 s of winding");
 }
 
+/* Reverse search (AV/C PLAY 49..4F): only when set up, only up to the fastest operand set; winds
+ * back at its own speed, sends the frame under the head each period, ends at frame 0. */
+static void test_rsearch(void)
+{
+    pout_deck_t d;
+    fresh(&d, 0);
+    CHECK(pout_deck_rsearch(&d, 0, 0x4f) == -1, "no reverse search unless set up");
+    pout_deck_timing_t tm;
+    pout_deck_timing_defaults(&tm);
+    tm.rsearch_speed = 10.0;        /* 250 frames/s */
+    tm.rsearch_fastest = 0x4c;
+    pout_tape_ops_t ops;
+    fake_ops(&ops);
+    pout_deck_init(&d, &ops, &tm, 0);
+    CHECK(pout_deck_rsearch_ok(&d, 0x4c) && pout_deck_rsearch_ok(&d, 0x49) && !pout_deck_rsearch_ok(&d, 0x4d) &&
+          !pout_deck_rsearch_ok(&d, 0x65), "the operands it takes");
+    pout_deck_play(&d, 0);
+    int fr, rep, bl;
+    int64_t last = -1;
+    run_out(&d, 1.0, 1000, &fr, &rep, &bl, &last);      /* plays frames 0..999 */
+    CHECK(last == 999, "played up to 999");
+    CHECK(pout_deck_rsearch(&d, 41.0, 0x4d) == -1, "a faster one: refused");
+    CHECK(pout_deck_rsearch(&d, 41.0, 0x4c) == 0, "reverse search taken");
+    CHECK(pout_deck_state(&d, 41.0) == POUT_DECK_REW && pout_deck_rsearch_op(&d, 41.0) == 0x4c,
+          "reported as REW, the operand for AV/C");
+    int64_t f = -1;
+    CHECK(pout_deck_next_output(&d, 41.2, &f) == POUT_OUT_FRAME, "still playing during the wind delay");
+    int64_t p = pout_deck_position(&d, 42.5);           /* 1 s of search at 250 frames/s */
+    CHECK(p >= 749 && p <= 752, "10x back");
+    CHECK(pout_deck_next_output(&d, 42.5, &f) == POUT_OUT_REPEAT && f == p, "a search picture: the frame under the head");
+    CHECK(pout_deck_next_output(&d, 42.9, &f) == POUT_OUT_REPEAT && f < p, "... going back");
+    pout_deck_play(&d, 43.0);
+    CHECK(pout_deck_state(&d, 43.0) == POUT_DECK_PLAY && pout_deck_rsearch_op(&d, 43.0) == 0, "PLAY from it");
+    p = pout_deck_position(&d, 43.0);
+    CHECK(pout_deck_next_output(&d, 43.5, &f) == POUT_OUT_BLANK, "brakes, the picture comes later");
+    CHECK(pout_deck_next_output(&d, 44.1, &f) == POUT_OUT_FRAME && f == p, "plays on from where it stopped");
+    pout_deck_rsearch(&d, 50.0, 0x49);
+    CHECK(pout_deck_state(&d, 60.0) == POUT_DECK_STOP && pout_deck_position(&d, 60.0) == 0, "stops at frame 0");
+}
+
 static void test_end_of_tape_in_play(void)
 {
     pout_deck_t d;
@@ -332,6 +372,7 @@ int main(void)
     test_play_pause();
     test_commands_cancel();
     test_wind();
+    test_rsearch();
     test_end_of_tape_in_play();
     test_search();
     if (g_failures) {

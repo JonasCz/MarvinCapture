@@ -44,7 +44,7 @@
 typedef struct {
     int nv, na;
     long total_v, total_a;
-    int v_repeated[MAX_ITEMS], v_black[MAX_ITEMS];
+    int v_repeated[MAX_ITEMS], v_black[MAX_ITEMS], v_dup[MAX_ITEMS];
     uint8_t v_first[MAX_ITEMS];   /* the first byte of the frame */
     int a_silence[MAX_ITEMS], a_padded[MAX_ITEMS];
     unsigned a_samples[MAX_ITEMS];
@@ -62,6 +62,7 @@ static int got_video(const pinnacle_video_frame_t *f, void *user)
     if (g->nv < MAX_ITEMS) {
         g->v_repeated[g->nv] = f->repeated;
         g->v_black[g->nv] = f->black;
+        g->v_dup[g->nv] = f->duplicate;
         g->v_first[g->nv] = f->yuyv[0];
         g->nv++;
     }
@@ -409,8 +410,78 @@ static void test_truncated_on_packet_boundary(int zlp)
     CHECK_EQ(r.got.v_first[1], 0x30);
 }
 
+/* An unstable signal (a tape) loses time in steps under half a frame: each frame-to-frame step
+ * rounds to one frame, but they add up. Frames 11 and 12 come 1.4 frames apart each, so
+ * frame 12 is 2.8 slots after frame 10: one frame was lost, and the video is filled to keep it
+ * level with the audio, which ran on. */
+static void test_fractional_slips_add_up(void)
+{
+    rig_t r;
+    rig_open(&r);
+    run(&r, 1, 11);
+    uint64_t t11 = vt(10) + g_ft * 14 / 10, t12 = t11 + g_ft * 14 / 10;
+    video(&r, 11, t11, 50);
+    audio(&r, 11, vt(11) + 680);
+    video(&r, 12, t12, 51);
+    audio(&r, 12, vt(12) + 680);
+    audio(&r, 13, vt(13) + 680);
+    for (unsigned n = 13; n < 30; n++) {     /* back on the grid, 0.2 frame early */
+        video(&r, (uint16_t)n, t12 + (n - 12) * g_ft, (uint8_t)(n + 100));
+        audio(&r, (uint16_t)(n + 1), vt(n + 1) + 680);
+    }
+    assembler_close(&r.s);
+    CHECK_EQ(r.st.frames_missing, 1);
+    CHECK_EQ(r.st.audio_missing, 0);
+    CHECK_EQ(r.st.frames, r.st.audio_blocks);
+    CHECK_EQ(r.got.v_repeated[10], 0);          /* frame 11, then the stand-in for the lost one */
+    CHECK_EQ(r.got.v_repeated[11], 1);
+    CHECK_EQ(r.got.v_first[11], 50);
+    CHECK_EQ(r.got.v_repeated[12], 0);
+}
+
+/* Steady frames a little off the nominal clock never add up to a fill, nor do frames that
+ * jitter by a fifth of a frame around the grid. */
+static void test_jitter_no_fill(void)
+{
+    rig_t r;
+    rig_open(&r);
+    for (unsigned n = 1; n < 2000; n++) {
+        int64_t j = (n % 3 == 0) ? (int64_t)g_ft / 5 : (n % 3 == 1) ? -(int64_t)g_ft / 5 : 0;
+        video(&r, (uint16_t)n, (uint64_t)((int64_t)vt(n) + j), (uint8_t)(n % 200 + 1));
+        audio(&r, (uint16_t)n, vt(n) + 680);
+    }
+    assembler_close(&r.s);
+    CHECK_EQ(r.st.frames_missing, 0);
+    CHECK_EQ(r.st.frames, 1999);
+}
+
+/* A whole frame that is bit for bit the one before is flagged a duplicate (lost upstream). */
+static void test_duplicate_flagged(void)
+{
+    rig_t r;
+    rig_open(&r);
+    video(&r, 1, vt(1), 7);
+    video(&r, 2, vt(2), 8);
+    video(&r, 3, vt(3), 8);
+    video(&r, 4, vt(4), 9);
+    for (unsigned n = 1; n <= 4; n++)
+        audio(&r, (uint16_t)n, vt(n) + 680);
+    assembler_close(&r.s);
+    CHECK_EQ(r.st.frames, 4);
+    CHECK_EQ(r.st.frames_duplicate, 1);
+    CHECK_EQ(r.st.frames_missing, 0);
+    CHECK_EQ(r.got.v_dup[0], 0);
+    CHECK_EQ(r.got.v_dup[1], 0);
+    CHECK_EQ(r.got.v_dup[2], 1);
+    CHECK_EQ(r.got.v_dup[3], 0);
+    CHECK_EQ(r.got.v_repeated[2], 0);
+}
+
 int main(void)
 {
+    test_fractional_slips_add_up();
+    test_jitter_no_fill();
+    test_duplicate_flagged();
     test_clean();
     test_short_gap_repeats();
     gap_black(40);      /* over a second, under 250 frames */

@@ -1342,13 +1342,15 @@ static void rom_text_leaf(pinnacle_1394_t *l, uint16_t node, uint32_t at, char *
         if (p1394_read_quadlet(l, node, at + 4 + 4 * i, &q) != 0)
             break;
         for (int b = 3; b >= 0 && n + 1 < cap; b--) {
-            char c = (char)((q >> (8 * b)) & 0xff);
-            if (!c)
-                break;
-            out[n++] = (c >= 0x20 && c < 0x7f) ? c : '?';
+            unsigned char c = (unsigned char)((q >> (8 * b)) & 0xff);
+            if (!c || c == 0xff)
+                break;  /* NUL- or 0xFF-padded */
+            out[n++] = (c >= 0x20 && c < 0x7f) ? (char)c : '?';
         }
     }
-    while (n && out[n - 1] == ' ')
+    /* padding of another kind (the Canon ZR85 shows five bytes after its name): what is not
+     * text at the end is not part of the name */
+    while (n && (out[n - 1] == ' ' || out[n - 1] == '?'))
         n--;
     out[n] = 0;
 }

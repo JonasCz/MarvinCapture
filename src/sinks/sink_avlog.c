@@ -51,7 +51,12 @@ static void sink_av_log(void *avcl, int level, const char *fmt, va_list vl)
      * pack (blank 0xFF subcode, as in tests/data/dv-ntsc.dv). It only feeds a metadata tag we
      * never use; the capture's own timecode comes from dv_subcode.c */
     if (fmt && strstr(fmt, "timecode is invalid"))
-        level = AV_LOG_DEBUG + 1;
+        return;     /* once per frame: not even for the debug log */
+    /* the preview's DV decoder, for every damaged block of a frame (hundreds per frame): the
+     * capture's own error counters (dv_error.c) say the same, per frame; this only floods the
+     * log until lines are dropped */
+    if (fmt && strstr(fmt, "Concealing bitstream errors"))
+        return;
     if (t_quiet)
         level = AV_LOG_DEBUG + 1;
     static __thread int in_line_prefix;

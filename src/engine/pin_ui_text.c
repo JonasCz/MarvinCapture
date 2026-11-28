@@ -202,6 +202,7 @@ int pin_ui_deck_cmd_allowed(pin_state_t state, int deck_available, pin_deck_stat
     case PIN_DECK_CMD_STOP: return deck != PIN_DECK_STOPPED;
     case PIN_DECK_CMD_FF: return deck != PIN_DECK_FAST_FORWARD;
     case PIN_DECK_CMD_REW: return deck != PIN_DECK_REWINDING;
+    case PIN_DECK_CMD_EJECT: return deck != PIN_DECK_RECORDING;
     }
     return 0;
 }

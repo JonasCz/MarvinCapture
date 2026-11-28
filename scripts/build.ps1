@@ -152,7 +152,8 @@ Step "Checking build\$platform\dist"
 $expect = @('MarvinCaptureCLI.exe', 'MarvinPlayout.exe', 'marvin-core.dll', 'libusb-1.0.dll', 'libwinpthread-1.dll',
             'firmware\fpga-ohci.bin', 'firmware\fpga-capture.bin', 'firmware\fx2-marvin.bin')
 if (-not $SkipGui) {
-    $expect += 'MarvinCaptureGUI.exe'
+    # the .pri holds the compiled XAML: without it the GUI exits at start without a window
+    $expect += 'MarvinCaptureGUI.exe', 'MarvinCaptureGUI.pri'
 }
 $missing = $expect | Where-Object { -not (Test-Path (Join-Path $dist $_)) }
 if ($missing) { throw "missing from build\$platform\dist: $($missing -join ', ')" }

@@ -84,7 +84,6 @@ typedef struct {
     uint16_t vid, pid;
     pinnacle_enum_state_t state;
     uint32_t owner_pid;                /* PINNACLE_ENUM_IN_USE: the other process; else 0 */
-    int tested;                        /* model verified end to end on real hardware (pinnacle_model_t.tested) */
     uint8_t usb_address;               /* changes on every replug: with id, keys a per-plug cache */
     /* Hub port chain from the root hub (libusb_get_port_numbers): ports[0]
      * is the root hub port, one more entry per hub in between. port_count

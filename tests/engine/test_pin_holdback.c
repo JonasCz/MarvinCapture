@@ -208,8 +208,29 @@ static void test_wrap_and_grow(void)
     pin_holdback_free(&q);
 }
 
+static void test_before_and_drop(void)
+{
+    log_t l;
+    pin_holdback_t q;
+    reset(&l, &q);
+    push(&q, 1, 0, PIN_HOLD_CUT_OK);
+    push(&q, 2, 0, 0);  /* a second unit of frame 0 */
+    push(&q, 3, 1, PIN_HOLD_CUT_OK);
+    push(&q, 4, 2, PIN_HOLD_CUT_OK);
+    long frames = -1;
+    size_t bytes = pin_holdback_before(&q, 2, &frames);
+    CHECK(frames == 2 && bytes > 0 && q.count == 4, "before: 2 frames, nothing released");
+    CHECK(pin_holdback_before(&q, 0, &frames) == 0 && frames == 0, "nothing before the first");
+    CHECK(pin_holdback_drop_before(&q, 2) == 2, "drop: 2 frames");
+    CHECK(q.count == 1 && l.n == 0, "dropped units are not committed");
+    pin_holdback_flush(&q);
+    CHECK(l.n == 1 && l.ids[0] == 4, "the rest still commits");
+    pin_holdback_free(&q);
+}
+
 int main(void)
 {
+    test_before_and_drop();
     test_keep_last();
     test_release_before();
     test_cut_on_gop();

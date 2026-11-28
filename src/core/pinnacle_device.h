@@ -177,7 +177,7 @@ pinnacle_status_t pinnacle_read_guid(pinnacle_device_t *dev, uint32_t *guid_hi, 
  * or the unit does not come back; PINNACLE_ERR_FD_REENUMERATE if the download
  * is needed on a unit opened from a file descriptor ("fd:N"), which cannot be
  * re-opened after it re-enumerates. Called by pinnacle_init_hardware and
- * pinnacle_analog_open. Untested on real hardware. */
+ * pinnacle_analog_open. Verified on a MovieBox Deluxe. */
 pinnacle_status_t pinnacle_ensure_fx2(pinnacle_device_t *dev, const char *any_firmware_path);
 
 /* Replays the config-channel bring-up sequence, the FPGA bitstream upload,

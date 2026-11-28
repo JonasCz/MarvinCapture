@@ -26,6 +26,13 @@
  * frames with a weird timecode at the end of a capture/scene/tape from
  * producing a tiny useless file.
  *
+ * The other side of a cut is guarded too: a split is ignored while the
+ * current file itself is still below both minimums (a file a capture, pass,
+ * size cut or format change opened, that got only a few frames before the
+ * cut, e.g. a stale frame the deck sends before the tape's own). Those units
+ * then stay at the start of the file the new segment goes on in. The session
+ * drops such a head instead when none of it was written yet (scene_cut()).
+ *
  * Only content triggers go through here. The size cut (FAT32's 4 GiB,
  * size_cut_begin() in pin_session.c) is a hard cut and does not: it cancels a
  * pending split first, like a format change.
@@ -50,6 +57,8 @@ extern "C" {
 typedef struct {
     uint8_t *data;
     size_t len;
+    long frame_index;
+    double unit_seconds;
 } pin_split_item_t;
 
 typedef struct {
@@ -62,6 +71,9 @@ typedef struct {
     double min_seconds;
 
     uint64_t file_units; /* units committed to the current file */
+    size_t file_bytes;   /* their bytes */
+    double file_seconds; /* and duration (distinct frame indexes) */
+    long file_last_frame_index;
     int pending;
     pin_split_item_t *items;
     size_t count, cap;
@@ -85,8 +97,10 @@ void pin_split_push(pin_split_t *h, const uint8_t *data, size_t len, long frame_
 void pin_split_cancel(pin_split_t *h);
 
 /* A content split triggers at the next unit pushed. Returns 1 if a split is
- * now pending, 0 if ignored (the current file is still empty, so a new file
- * would only orphan it). Cancel first if one may already be pending. */
+ * now pending, 0 if ignored: the current file is still below min_bytes or
+ * min_seconds (empty, or a few frames a new file would leave behind as a tiny
+ * one), so the new segment goes on in it. Cancel first if one may already be
+ * pending. */
 int pin_split_begin(pin_split_t *h);
 
 /* End of capture/pass: same as cancel. */
@@ -94,6 +108,10 @@ void pin_split_flush(pin_split_t *h);
 
 /* Drop everything held (session teardown). */
 void pin_split_free(pin_split_t *h);
+
+/* The current file has reached min_bytes and min_seconds (a split would not
+ * leave a tiny one behind). */
+int pin_split_file_real(const pin_split_t *h);
 
 /* The caller opened a fresh file by other means (new pass): counters reset. */
 void pin_split_new_file(pin_split_t *h);

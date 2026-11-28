@@ -109,6 +109,8 @@ final class MenuController: NSObject, NSMenuDelegate, NSMenuItemValidation {
         deck.addItem(own("Stop", #selector(deckCommand(_:)), tag: Self.tag(.stop)))
         deck.addItem(own("Rewind", #selector(deckCommand(_:)), tag: Self.tag(.rew)))
         deck.addItem(own("Fast Forward", #selector(deckCommand(_:)), tag: Self.tag(.ff)))
+        deck.addItem(.separator())
+        deck.addItem(own("Eject", #selector(deckCommand(_:)), tag: Self.tag(.eject)))
         topLevel(deck)
 
         // Input
@@ -179,10 +181,10 @@ final class MenuController: NSObject, NSMenuDelegate, NSMenuItemValidation {
     // MARK: actions
 
     private static func tag(_ c: DeckCommand) -> Int {
-        switch c { case .play: 1; case .pause: 2; case .stop: 3; case .ff: 4; case .rew: 5 }
+        switch c { case .play: 1; case .pause: 2; case .stop: 3; case .ff: 4; case .rew: 5; case .eject: 6 }
     }
     private static func command(forTag t: Int) -> DeckCommand? {
-        switch t { case 1: .play; case 2: .pause; case 3: .stop; case 4: .ff; case 5: .rew; default: nil }
+        switch t { case 1: .play; case 2: .pause; case 3: .stop; case 4: .ff; case 5: .rew; case 6: .eject; default: nil }
     }
 
     @objc private func showAbout(_ sender: Any?) { About.show() }
@@ -237,6 +239,7 @@ final class MenuController: NSObject, NSMenuDelegate, NSMenuItemValidation {
             case .stop: item.state = m.isStopChecked ? .on : .off; return m.deckStopEnabled
             case .rew: item.state = m.isRewChecked ? .on : .off; return m.deckRewEnabled
             case .ff: item.state = m.isFfChecked ? .on : .off; return m.deckFfEnabled
+            case .eject: return m.deckEjectEnabled   // disabled for a deck that cannot eject
             case .pause: return false
             }
         case #selector(selectInput(_:)):

@@ -32,7 +32,7 @@ public unsafe struct PinDeviceInfo
     public ushort Pid;
     public PinDevState State;
     public uint OwnerPid;
-    public uint Tested;
+    public uint Reserved0;
     public int HubDepth; // hubs between the computer and the device: 0 direct, >0 behind a hub, -1 unknown
 
     public string Id { get { fixed (byte* p = IdBuf) return Utf8Fixed.Get(p, PinLimits.NameMax); } }
@@ -127,6 +127,10 @@ public unsafe struct PinCaptureOpts
     public int RetryPrerollS;   // PLAY starts this long before a section, 1..30 s
     public int RetryMode;       // a PinRetryMode
     public int RetryStorage;    // a PinRetryStorage
+    // Appended later: damage in the first this many seconds of a capture is not re-read, 0..600 (0 = off).
+    public int RetryIgnoreS;
+    // Appended later: how a retry winds back, a PinRetryBack (0 = automatic).
+    public int RetryWind;
 
     public string Path
     {
@@ -365,6 +369,12 @@ public unsafe struct PinStatusSnapshot
     public fixed byte CameraNameBuf[96];
     public int RetryWholeTape;      // 1 while the whole tape is held (whole-tape mode, or automatic on a very poor tape)
     public ulong RetrySpoolBytes;   // the temporary file's size
+    // Appended later: winds back by reverse search, its AV/C PLAY operand (0 = none), its speed.
+    public ulong RetrySearches;
+    public uint RetrySearchOp;
+    public double RetrySearchSpeed;
+    // Appended later: the deck ejects on command (1), not (0), not known yet (-1).
+    public int DeckCanEject;
 
     public string CameraName { get { fixed (byte* p = CameraNameBuf) return Utf8Fixed.Get(p, 96); } }
 

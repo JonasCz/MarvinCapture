@@ -166,6 +166,10 @@ typedef struct {
     int black;               /* the stand-in is a black frame */
     int same_as_previous;    /* a stand-in whose pixels are those of the frame delivered just
                                 before it: a consumer may store a reference instead of a copy */
+    int duplicate;           /* arrived whole, but bit for bit the same as the frame before it:
+                                a repeat made upstream (decoder/FPGA) for a frame it lost
+                                (analog only: digitised video never repeats exactly). Not a
+                                stand-in (repeated is 0), but a lost frame all the same */
     size_t received;         /* bytes that arrived: 0 never arrived, below width*height*2 short */
 } pinnacle_video_frame_t;
 
@@ -183,6 +187,7 @@ typedef struct {
     unsigned long frames_missing;  /* counter gaps, filled with repeats or black */
     unsigned long frames_black;    /* of those, filled black (gaps over a second) */
     unsigned long frames_truncated;
+    unsigned long frames_duplicate; /* arrived whole, bit-exact repeats of the frame before */
     unsigned long audio_blocks;
     unsigned long audio_missing;   /* packets lost (device-time gaps), filled with silence */
     unsigned long audio_short;     /* packets that arrived short, padded with silence */

@@ -89,8 +89,8 @@ static int state_from_avc(uint8_t op, uint8_t mode)
 {
     if (op == 0xc3) {
         switch (mode) {
-        case 0x75: case 0x6d: return ST_PLAYING;
-        case 0x7d: case 0x65: return ST_PAUSED;
+        case 0x75: case 0x65: return ST_PLAYING;
+        case 0x7d: case 0x6d: return ST_PAUSED;
         default: return ST_PLAYING;
         }
     }
@@ -347,6 +347,39 @@ static void test_timecode(void)
     CHECK(n == 5 && r[0] == 0x0c && r[2] == 0xda, "MEDIUM INFO answered");
 }
 
+/* Reverse search over AV/C: NOT IMPLEMENTED unless set up, then up to the fastest operand set;
+ * TRANSPORT STATE says PLAY <operand> while it searches. */
+static void test_rsearch(void)
+{
+    setup(POUT_AVC_DV_625);
+    static const uint8_t s4f[]   = { 0x00, 0x20, 0xc3, 0x4f };
+    static const uint8_t s4f_n[] = { 0x08, 0x20, 0xc3, 0x4f };
+    EXPECT(0, s4f, s4f_n, "no reverse search: not implemented");
+    pout_tape_ops_t ops;
+    fake_ops(&ops);
+    pout_deck_timing_t tm;
+    pout_deck_timing_defaults(&tm);
+    tm.rsearch_speed = 10.0;
+    tm.rsearch_fastest = 0x4c;
+    pout_deck_init(&g_deck, &ops, &tm, 0);
+    pout_deck_ff(&g_deck, 0);       /* into the tape (frame 375), then play */
+    pout_deck_play(&g_deck, 1.0);
+    EXPECT(10.0, s4f, s4f_n, "faster than it has: not implemented");
+    CHECK(pout_deck_state(&g_deck, 10.0) == POUT_DECK_PLAY, "... and the deck plays on");
+    static const uint8_t s4c[]   = { 0x00, 0x20, 0xc3, 0x4c };
+    static const uint8_t s4c_a[] = { 0x09, 0x20, 0xc3, 0x4c };
+    EXPECT(10.0, s4c, s4c_a, "FAST REVERSE 4: accepted");
+    static const uint8_t st_tr[] = { 0x0b, 0x20, 0xc3, 0x4c };
+    EXPECT(10.1, CMD_STATE, st_tr, "state: PLAY 4c, in transition");
+    static const uint8_t st_s[] = { 0x0c, 0x20, 0xc3, 0x4c };
+    EXPECT(11.0, CMD_STATE, st_s, "state: PLAY 4c");
+    static const uint8_t i4c[]   = { 0x02, 0x20, 0xc3, 0x4c };
+    static const uint8_t i4c_a[] = { 0x0c, 0x20, 0xc3, 0x4c };
+    EXPECT(11.0, i4c, i4c_a, "specific inquiry FAST REVERSE 4: implemented");
+    static const uint8_t ok_play[] = { 0x09, 0x20, 0xc3, 0x75 };
+    EXPECT(12.0, CMD_PLAY, ok_play, "PLAY from the search");
+}
+
 static void test_refusals(void)
 {
     setup(POUT_AVC_DV_625);
@@ -410,6 +443,7 @@ int main(void)
     test_unit_queries();
     test_transport();
     test_timecode();
+    test_rsearch();
     test_refusals();
     if (g_failures) {
         printf("%d failure(s)\n", g_failures);

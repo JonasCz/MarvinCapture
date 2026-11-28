@@ -83,7 +83,8 @@ struct DvPanel: View {
     }
 }
 
-/// Rewind, Play, Stop, Fast forward: lit while the deck reports that state, enabled by the core's rules.
+/// Rewind, Play, Stop, Fast forward: lit while the deck reports that state, enabled by the core's rules; Eject
+/// for a deck that ejects on command.
 struct DeckRow: View {
     let model: WindowModel
 
@@ -93,6 +94,15 @@ struct DeckRow: View {
             button("play.fill", "Play", checked: model.isPlayChecked, enabled: model.deckPlayEnabled, .play)
             button("stop.fill", "Stop", checked: model.isStopChecked, enabled: model.deckStopEnabled, .stop)
             button("forward.fill", "Fast forward", checked: model.isFfChecked, enabled: model.deckFfEnabled, .ff)
+            if model.deckEjectShown {
+                Button { model.userRequestedDeck(.eject) } label: {
+                    Image(systemName: "eject.fill")
+                }
+                .controlSize(.large)
+                .disabled(!model.deckEjectEnabled)
+                .help("Eject the cassette")
+                .accessibilityLabel("Eject")
+            }
         }
     }
 

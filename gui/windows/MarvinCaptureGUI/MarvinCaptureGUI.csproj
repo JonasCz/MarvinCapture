@@ -114,6 +114,24 @@
   </Target>
 
   <!--
+    Publish the app's own PRI (MarvinCaptureGUI.pri: the compiled XAML / ms-appx:/// resource
+    index). With EnableMsixTooling=false the MRT Core PRI targets of
+    Microsoft.Windows.SDK.BuildTools.MSIX generate it in OutDir but never add it to the publish
+    list (only the MSIX tooling's AddProjectPriToResolvedFileToPublish does). Without it the
+    published app dies at start with "Cannot locate resource from 'ms-appx:///MainWindow.xaml'".
+  -->
+  <Target Name="PinnaclePublishProjectPri" AfterTargets="ComputeResolvedFilesToPublishList"
+          Condition="'$(ProjectPriFullPath)' != ''">
+    <ItemGroup>
+      <ResolvedFileToPublish Include="$(ProjectPriFullPath)"
+                             Condition="Exists('$(ProjectPriFullPath)') And '@(ResolvedFileToPublish->WithMetadataValue('RelativePath', '$(ProjectPriFileName)'))' == ''">
+        <RelativePath>$(ProjectPriFileName)</RelativePath>
+        <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+      </ResolvedFileToPublish>
+    </ItemGroup>
+  </Target>
+
+  <!--
     After publish: drop what a self-contained app does not need at run time.
       * the .NET debugger / crash-dump support of the runtime pack (mscordaccore*, mscordbi,
         DiaSymReader, createdump.exe; only a debugger attaching to the installed app or

@@ -67,6 +67,7 @@ static double now_s(void)
 static volatile sig_atomic_t g_interrupts;   /* nonzero: a clean stop was requested */
 static volatile sig_atomic_t g_sigints;      /* Ctrl+C presses so far */
 static volatile sig_atomic_t g_quiet;        /* the terminal is gone: print nothing more */
+static FILE *g_log;                          /* --log FILE: a copy of everything said */
 
 /* Any stop request. Idempotent: a terminal close can deliver SIGHUP and SIGTERM within
  * milliseconds, and neither may cut the finalising short. */
@@ -167,6 +168,14 @@ static void say(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 static void say(const char *fmt, ...)
 {
     va_list ap;
+    if (g_log) {
+        /* the file gets it even when the terminal is gone */
+        va_start(ap, fmt);
+        vfprintf(g_log, fmt, ap);
+        va_end(ap);
+        fputc('\n', g_log);
+        fflush(g_log);
+    }
     if (g_quiet)
         return;
     finish_inplace();
@@ -175,6 +184,32 @@ static void say(const char *fmt, ...)
     va_end(ap);
     fputc('\n', stderr);
     fflush(stderr);
+}
+
+/* --log FILE: opened (overwritten) before the session, UTF-8 path. */
+static void open_log(const char *path, int argc, char **argv)
+{
+    if (!path)
+        return;
+#if defined(_WIN32)
+    int wl = MultiByteToWideChar(CP_UTF8, 0, path, -1, NULL, 0);
+    wchar_t *w = wl > 0 ? malloc((size_t)wl * sizeof(wchar_t)) : NULL;
+    if (w && MultiByteToWideChar(CP_UTF8, 0, path, -1, w, wl) > 0)
+        g_log = _wfopen(w, L"w");
+    free(w);
+#else
+    g_log = fopen(path, "w");
+#endif
+    if (!g_log) {
+        fprintf(stderr, "warning: cannot write the log file %s; logging to the terminal only\n", path);
+        return;
+    }
+    /* the command line first, to know what the log is of */
+    fputs("MarvinCaptureCLI", g_log);
+    for (int i = 1; i < argc; i++)
+        fprintf(g_log, strchr(argv[i], ' ') ? " \"%s\"" : " %s", argv[i]);
+    fputc('\n', g_log);
+    fflush(g_log);
 }
 
 static void show_status(pin_session_t *s, int inplace)
@@ -409,10 +444,6 @@ static void print_device_table(FILE *f)
             size_t l = strlen(state);
             snprintf(state + l, sizeof(state) - l, " (pid %u)", (unsigned)d->owner_pid);
         }
-        if (d->state != PIN_DEV_UNSUPPORTED && !d->tested) {
-            size_t l = strlen(state);
-            snprintf(state + l, sizeof(state) - l, " (untested)");
-        }
         if (d->state == PIN_DEV_NO_DRIVER)
             no_driver = 1;
         if (d->hub_depth > 0) {
@@ -547,6 +578,7 @@ int main(int argc, char **argv)
     const int tty = ISATTY_STDERR() ? 1 : 0;
     const int inplace = tty && !debug;
     pin_set_log_level(debug ? 0 : 2);
+    open_log(pin_script_log_path(sc), argc, argv);
     install_interrupt_handler();
 
     pin_session_t *s = NULL;
@@ -653,8 +685,14 @@ int main(int argc, char **argv)
     }
     finish_inplace();
     pin_close(s);
-    signal_finalised();
     print_log_events(debug);
+    if (cancelled)
+        say("Stopped by Ctrl+C: the file(s) are finished and complete.");
+    if (g_log) {
+        fclose(g_log);
+        g_log = NULL;
+    }
+    signal_finalised();
     pin_script_free(sc);
     return exit_code;
 }

@@ -40,8 +40,8 @@ Deluxe (2304:0206, "classic" firmware) uses it: when its `07 00` config probe
 is not answered, the core downloads this file over EP0 (CPUCS held in reset,
 vendor request `0xA0`, 512-byte blocks, CPUCS released), waits for the unit to
 re-enumerate and carries on (`pinnacle_ensure_fx2`, `src/core/pinnacle_fx2.c`).
-The 500/510/700/710 boot from EEPROM and never load it. The download has not
-been tried on real hardware (no Deluxe unit available). Same copyright and
+The 500/510/700/710 boot from EEPROM and never load it. Verified on a real
+Deluxe. Same copyright and
 licence note as the bitstreams below.
 
 **These files are Pinnacle Systems' copyright, not ours, and are not covered by

@@ -58,7 +58,30 @@ typedef struct {
     int tc_wind;            /* TIME CODE answers while winding */
     int ignore_rew;         /* the deck refuses REW */
     int stale;              /* after PLAY the deck first sends the last frame it showed again */
+    /* reverse search (PLAY with a FAST REVERSE operand): search_rate 0 = refused (NOT
+     * IMPLEMENTED); else the operands from pin_retry_search_op(search_from) on are taken */
+    double search_rate;
+    int search_from;
+    int search_pics;        /* sends pictures (with their timecode) while it searches */
+    int search_ignored;     /* accepts the search but plays on forward */
+    double coast_s;         /* after PLAY from winding / searching it winds on this long */
+    double search_delay_s;  /* from PLAY to searching back it stands this long, sending nothing
+                               (the Canon ZR85: about 3 s IN_TRANSITION) */
+    /* edges of recordings */
+    int key_jump_at, key_jump;  /* from this frame on the timecode jumps by key_jump frames */
+    int clock_jump_at;          /* from this frame on the DV recording clock is an hour later */
+    int garble_at;              /* this frame's timecode is garbage on its first read */
+    int grow;                   /* the end of the recording: partial frames after the last one,
+                                   damaged, grow more each time the end is read */
+    int extra;
 } tape_t;
+
+#define TAPE_SLACK 512          /* frames after the tape's end (grow) */
+
+static int64_t tape_key(const tape_t *t, int k)
+{
+    return KEY_BASE + k + (t->key_jump_at && k >= t->key_jump_at ? t->key_jump : 0);
+}
 
 typedef struct {
     int idx[20000];
@@ -74,11 +97,11 @@ static tape_t *tape_new(int n, int hdv)
     tape_t *t = calloc(1, sizeof(*t));
     t->n = n;
     t->hdv = hdv;
-    t->perm = calloc(n, 1);
-    t->trans = calloc(n, sizeof(int));
-    t->lost1 = calloc(n, 1);
-    t->notc = calloc(n, 1);
-    t->reads = calloc(n, sizeof(int));
+    t->perm = calloc(n + TAPE_SLACK, 1);
+    t->trans = calloc(n + TAPE_SLACK, sizeof(int));
+    t->lost1 = calloc(n + TAPE_SLACK, 1);
+    t->notc = calloc(n + TAPE_SLACK, 1);
+    t->reads = calloc(n + TAPE_SLACK, sizeof(int));
     t->rate = 10;
     t->tc_wind = 1;
     return t;
@@ -166,7 +189,7 @@ typedef struct {
 #define PLAY_DELAY_S 1.0    /* after PLAY from winding, the first frame comes this much later */
 
 typedef struct {
-    int state;          /* 0 stop, 1 play, 2 rew */
+    int state;          /* 0 stop, 1 play, 2 rew, 3 reverse search */
     int want;           /* the commanded state (takes effect at switch_at) */
     int last_k;         /* the last frame sent */
     double switch_at;
@@ -174,9 +197,23 @@ typedef struct {
     double rew_t;
     int next;           /* next frame to emit while playing */
     double last_emit;
+    double search_emit; /* the last search picture sent */
+    double brake_at;    /* PLAY from winding: it stops winding then (coast_s) */
     int cc;             /* continuity counter of the running play */
     int at_start;
 } deck_t;
+
+/* What the engine learned (after run()), and what it starts with (NULL: nothing). */
+static pin_retry_learned_t g_learned;
+static const pin_retry_learned_t *g_learned_in;
+
+static int search_index(unsigned op)
+{
+    for (int i = 0; i < PIN_RETRY_SEARCH_OPS; i++)
+        if (pin_retry_search_op(i) == op)
+            return i;
+    return -1;
+}
 
 /* Runs the whole tape through the engine. Returns the engine's stats. */
 static void run(tape_t *t, const pin_retry_cfg_t *cfg, out_t *o, pin_retry_stats_t *st)
@@ -185,6 +222,8 @@ static void run(tape_t *t, const pin_retry_cfg_t *cfg, out_t *o, pin_retry_stats
     o->last_cc = -1;
     pin_retry_cc_fix_init(&o->cc);
     pin_retry_t *r = pin_retry_new(cfg, on_release, o);
+    if (g_learned_in)
+        pin_retry_put_learned(r, g_learned_in);
     deck_t d;
     memset(&d, 0, sizeof(d));
     d.state = 1;
@@ -193,10 +232,16 @@ static void run(tape_t *t, const pin_retry_cfg_t *cfg, out_t *o, pin_retry_stats
     double dt = 1.0 / FPS / 4;
     int failed = 0;
     double t_end = 0;
+    t->extra = t->grow;
     static inflight_t q[4096];
     int qh = 0, qt = 0;
     d.want = 1;
     for (double now = 0; now < 2000; now += dt) {
+        if (d.brake_at > 0 && now >= d.brake_at) {
+            if (d.state == 2 || d.state == 3)
+                d.state = 0;
+            d.brake_at = 0;
+        }
         if (d.want != d.state && now >= d.switch_at) {
             d.state = d.want;
             if (d.state == 1)
@@ -206,25 +251,43 @@ static void run(tape_t *t, const pin_retry_cfg_t *cfg, out_t *o, pin_retry_stats
             d.p += FPS * dt;
             while (d.next <= (int)floor(d.p)) {
                 int k = d.next++;
-                if (k < 0 || k >= t->n)
+                if (k < 0 || k >= t->n + t->extra)
                     continue;
                 t->reads[k]++;
+                if (t->grow && k == t->n - 1 && t->reads[k] > 1 && t->extra + t->grow < TAPE_SLACK)
+                    t->extra += t->grow;    /* a re-read gets a little further into the end */
                 inflight_t *f = &q[qt++ % 4096];
                 f->at = now + DELIVERY_S;
                 d.last_k = k;
                 f->k = k;
-                f->dam = t->perm[k] || t->reads[k] <= t->trans[k];
+                f->dam = t->perm[k] || t->reads[k] <= t->trans[k] || k >= t->n;
                 f->lost = t->lost1[k] && t->reads[k] == 1;
                 f->cc = d.cc;
                 d.cc += 1;
             }
-            if (d.p > t->n + 2 * FPS && !t_end)
+            if (d.p > t->n + t->extra + 2 * FPS && !t_end)
                 t_end = now;
-        } else if (d.state == 2) {
-            d.p -= t->rate * FPS * dt;
+        } else if (d.state == 2 || d.state == 3) {
+            double before = d.p;
+            d.p -= (d.state == 3 ? t->search_rate : t->rate) * FPS * dt;
+            if (d.state == 3 && t->search_pics && now - d.search_emit >= 1.0 / FPS) {
+                /* a search picture: the frame under the heads, not a read of it */
+                int k = (int)floor(before);
+                if (k >= 0 && k < t->n) {
+                    inflight_t *f = &q[qt++ % 4096];
+                    f->at = now + DELIVERY_S;
+                    f->k = k;
+                    f->dam = 0;
+                    f->lost = 0;
+                    f->cc = d.cc;
+                    d.search_emit = now;
+                }
+            }
             if (d.p <= 0) {
                 d.p = 0;
-                d.state = d.want = 0;
+                d.state = 0;
+                if (d.want != 1)    /* a PLAY given while it wound on still plays */
+                    d.want = 0;
                 d.at_start = 1;
             }
         }
@@ -247,7 +310,11 @@ static void run(tape_t *t, const pin_retry_cfg_t *cfg, out_t *o, pin_retry_stats
                     u.data = frame;
                     u.len = FRAME_LEN;
                     u.key_valid = !(dam && t->notc[k]);
-                    u.key = KEY_BASE + k;
+                    u.key = tape_key(t, k);
+                    if (k == t->garble_at && t->garble_at && t->reads[k] <= 1)
+                        u.key = KEY_BASE + 77777;
+                    u.clock_valid = 1;
+                    u.clock = 1000000 + k / 25 + (t->clock_jump_at && k >= t->clock_jump_at ? 3600 : 0);
                 } else {
                     memset(frame, 0xFF, 188);
                     frame[0] = 0x47;
@@ -271,14 +338,14 @@ static void run(tape_t *t, const pin_retry_cfg_t *cfg, out_t *o, pin_retry_stats
         }
         pin_retry_deck_t dk;
         memset(&dk, 0, sizeof(dk));
-        dk.signal = now - d.last_emit < 1.0 && d.state == 1;
+        dk.signal = now - d.last_emit < 1.0 && (d.state == 1 || d.state == 3);
         dk.can_send = 1;
         dk.at_start = d.at_start;
         dk.cmd_failed = failed;
         failed = 0;
         if (d.state != 2 || t->tc_wind || d.want != 2) {
             dk.tc_valid = 1;
-            dk.tc_frames = KEY_BASE + (int64_t)floor(d.p);
+            dk.tc_frames = tape_key(t, (int)floor(d.p));
         }
         pin_retry_action_t a = pin_retry_tick(r, now, &dk);
         if (a == PIN_RETRY_ACT_REW && t->ignore_rew) {
@@ -289,12 +356,30 @@ static void run(tape_t *t, const pin_retry_cfg_t *cfg, out_t *o, pin_retry_stats
             d.switch_at = now + WIND_DELAY_S;
             d.rew_t = now;
             d.at_start = 0;
+        } else if (a == PIN_RETRY_ACT_SEARCH) {
+            int i = search_index(pin_retry_search_operand(r));
+            CHECK(i >= 0, "a search operand of the table");
+            if (t->search_rate <= 0 || i < t->search_from) {
+                failed = 1;     /* NOT IMPLEMENTED */
+            } else if (!t->search_ignored) {
+                d.want = 3;
+                d.switch_at = now + WIND_DELAY_S + t->search_delay_s;
+                if (t->search_delay_s > 0)
+                    d.state = 0;    /* in transition: nothing comes */
+                d.rew_t = now;
+                d.at_start = 0;
+            }
         } else if (a == PIN_RETRY_ACT_PLAY) {
-            /* brakes at once, the picture comes later */
-            if (d.state == 2)
+            /* brakes at once (or after coast_s), the picture comes later */
+            double coast = 0;
+            if ((d.state == 2 || d.state == 3) && t->coast_s > 0) {
+                coast = t->coast_s;
+                d.brake_at = now + coast;
+            } else if (d.state == 2 || d.state == 3) {
                 d.state = 0;
+            }
             d.want = 1;
-            d.switch_at = now + (d.state == 1 ? 0 : PLAY_DELAY_S);
+            d.switch_at = now + (d.state == 1 ? 0 : PLAY_DELAY_S + coast);
             if (t->stale && d.state != 1) {
                 inflight_t *f = &q[qt++ % 4096];
                 f->at = d.switch_at;
@@ -316,6 +401,7 @@ static void run(tape_t *t, const pin_retry_cfg_t *cfg, out_t *o, pin_retry_stats
     }
     pin_retry_flush(r);
     pin_retry_get_stats(r, st);
+    pin_retry_get_learned(r, &g_learned);
     pin_retry_free(r);
     free(frame);
 }
@@ -369,6 +455,304 @@ static void test_transient(void)
     CHECK(check_complete(t, &g_out, "transient") == 0, "dirt: mended by the re-read");
     CHECK(st.sections == 1 && st.sections_fixed == 1, "dirt: one section, fixed");
     CHECK(st.rewinds == 1, "dirt: one rewind");
+    tape_free(t);
+}
+
+/* Damage in the first ignore_s seconds is kept as read, damage after it is retried. */
+static void test_ignore_start(void)
+{
+    tape_t *t = tape_new(600, 0);
+    for (int k = 60; k < 65; k++) t->trans[k] = 1;     /* 2.4 s: inside the ignored start */
+    for (int k = 300; k < 305; k++) t->trans[k] = 1;   /* 12 s: after it */
+    pin_retry_cfg_t c; cfg_def(&c);
+    c.ignore_s = 5;
+    pin_retry_stats_t st;
+    run(t, &c, &g_out, &st);
+    int bad = check_complete(t, &g_out, "ignore start");
+    int early = 0;
+    for (int i = 60; i < 65 && i < g_out.n; i++) early += g_out.bad[i];
+    CHECK(bad == 5 && early == 5, "ignore start: the damage at the start is left as read");
+    CHECK(st.sections == 1 && st.sections_fixed == 1 && st.rewinds == 1,
+          "ignore start: only the later damage is retried");
+    tape_free(t);
+
+    /* the same tape without the setting: both spots retried */
+    t = tape_new(600, 0);
+    for (int k = 60; k < 65; k++) t->trans[k] = 1;
+    for (int k = 300; k < 305; k++) t->trans[k] = 1;
+    cfg_def(&c);
+    run(t, &c, &g_out, &st);
+    CHECK(check_complete(t, &g_out, "ignore start off") == 0 && st.sections == 2,
+          "ignore start off: both spots retried");
+    tape_free(t);
+}
+
+/* The end of a recording: partial frames after the last one, damaged, a few more on every read
+ * of the end (the deck gets a little further into them). Each re-read past a section there
+ * brought new damaged frames after it, which opened a new section with attempts of its own: the
+ * end was retried over and over. */
+static int check_with_junk(const tape_t *t, const out_t *o, const char *what)
+{
+    int ok = o->n >= t->n;
+    for (int i = 0; ok && i < o->n; i++)
+        if (i < t->n ? o->idx[i] != i : o->idx[i] <= o->idx[i - 1]) ok = 0;
+    if (!ok) {
+        printf("FAIL %s: output not the tape in order (%d units, tape %d)\n", what, o->n, t->n);
+        g_failures++;
+    }
+    int bad = 0;
+    for (int i = 0; i < o->n && i < t->n; i++)
+        bad += o->bad[i];
+    return bad;
+}
+
+static void test_end_junk(void)
+{
+    /* on (the API default): the end is kept as read, no section at all */
+    tape_t *t = tape_new(600, 0);
+    t->grow = 3;
+    for (int k = 590; k < 600; k++) t->perm[k] = 1;    /* the last frames of the recording */
+    for (int k = 300; k < 305; k++) t->trans[k] = 1;   /* real dirt in the middle */
+    pin_retry_cfg_t c; cfg_def(&c);
+    c.ignore_s = 5;
+    pin_retry_stats_t st;
+    run(t, &c, &g_out, &st);
+    CHECK(check_with_junk(t, &g_out, "end junk") == 10, "end junk: the end kept as read");
+    CHECK(st.sections == 1 && st.sections_fixed == 1 && st.rewinds == 1,
+          "end junk: only the dirt in the middle is retried");
+    tape_free(t);
+
+    /* off: the end is retried with its attempts, once */
+    t = tape_new(600, 0);
+    t->grow = 3;
+    for (int k = 590; k < 600; k++) t->perm[k] = 1;
+    cfg_def(&c);
+    run(t, &c, &g_out, &st);
+    check_with_junk(t, &g_out, "end junk, ignore off");
+    CHECK(st.sections == 1, "end junk, ignore off: one section at the end, not a new one per read");
+    CHECK(st.rewinds <= (uint64_t)c.attempts + 3, "end junk, ignore off: rewinds bounded by the attempts");
+    tape_free(t);
+}
+
+/* A scene change (the timecode jumps, or only the DV recording clock): damage around it is kept
+ * as read; damage away from it is retried; a single garbled timecode is no scene change. */
+static void test_scene_change(void)
+{
+    pin_retry_cfg_t c; cfg_def(&c);
+    c.ignore_s = 3;
+    pin_retry_stats_t st;
+    for (int pass = 0; pass < 2; pass++) {
+        tape_t *t = tape_new(900, 0);
+        if (pass == 0) {
+            t->key_jump_at = 400;
+            t->key_jump = 5000;
+        } else {
+            t->clock_jump_at = 400;
+        }
+        for (int k = 396; k < 403; k++) t->trans[k] = 1;   /* around the change */
+        for (int k = 700; k < 704; k++) t->trans[k] = 1;   /* 12 s after it */
+        run(t, &c, &g_out, &st);
+        int bad = check_complete(t, &g_out, pass ? "scene change (clock)" : "scene change (timecode)");
+        int near = 0;
+        for (int i = 396; i < 403 && i < g_out.n; i++) near += g_out.bad[i];
+        CHECK(bad == 7 && near == 7, "scene change: the damage around it is kept as read");
+        CHECK(st.sections == 1 && st.sections_fixed == 1, "scene change: the damage after it is retried");
+        tape_free(t);
+    }
+
+    /* a garbled timecode on one frame right before damage: not a scene change, the damage is
+     * retried */
+    tape_t *t = tape_new(900, 0);
+    t->garble_at = 400;
+    for (int k = 401; k < 405; k++) t->trans[k] = 1;
+    run(t, &c, &g_out, &st);
+    CHECK(check_complete(t, &g_out, "garbled timecode") == 0 && st.sections == 1 &&
+          st.sections_fixed == 1, "garbled timecode: no scene change, the damage mended");
+    tape_free(t);
+}
+
+/* A deck with reverse search: the operands it refuses are tried once, the one it takes winds
+ * back every time, its speed is learned, and REW is never sent. */
+static void test_search(void)
+{
+    tape_t *t = tape_new(1500, 0);
+    for (int k = 300; k < 305; k++) t->trans[k] = 1;
+    for (int k = 700; k < 705; k++) t->trans[k] = 1;
+    for (int k = 1100; k < 1104; k++) t->trans[k] = 2;
+    t->search_rate = 8;
+    t->search_from = 2;
+    t->search_pics = 1;
+    pin_retry_cfg_t c; cfg_def(&c);
+    pin_retry_stats_t st;
+    g_learned_in = NULL;
+    run(t, &c, &g_out, &st);
+    printf("search: %llu sections, %llu winds (%llu searches), op %02x at %.1fx\n",
+           (unsigned long long)st.sections, (unsigned long long)st.rewinds,
+           (unsigned long long)st.searches, st.search_op, st.search_rate);
+    CHECK(check_complete(t, &g_out, "search") == 0, "search: every spot mended");
+    CHECK(st.sections == 3 && st.searches == st.rewinds && st.rewinds >= 4,
+          "search: every wind back is a search");
+    CHECK(st.search_op == pin_retry_search_op(2), "search: the operand the deck takes");
+    CHECK(st.search_rate > 6 && st.search_rate < 10, "search: its speed learned");
+    CHECK(g_learned.search_ok[0] < 0 && g_learned.search_ok[1] < 0 && g_learned.search_ok[2] > 0 &&
+          g_learned.search_ok[3] == 0, "search: refused ones marked, the next ones not tried");
+    tape_free(t);
+
+    /* the next capture starts with what was learned: no refused operand is sent again */
+    pin_retry_learned_t keep = g_learned;
+    t = tape_new(800, 0);
+    for (int k = 400; k < 405; k++) t->trans[k] = 1;
+    t->search_rate = 8;
+    t->search_from = 2;
+    t->search_pics = 1;
+    g_learned_in = &keep;
+    run(t, &c, &g_out, &st);
+    g_learned_in = NULL;
+    CHECK(check_complete(t, &g_out, "search learned") == 0 && st.searches == 1 && st.rewinds == 1,
+          "search learned: one search, straight away");
+    tape_free(t);
+}
+
+/* A deck that takes 3 s to go from play to searching back (the Canon ZR85): PLAY waits until it is
+ * seen moving, so it does not land after the section and the preroll stays small. */
+static void test_search_slow_start(void)
+{
+    tape_t *t = tape_new(3200, 0);
+    for (int s = 0; s < 5; s++)
+        for (int k = 400 + 500 * s; k < 403 + 500 * s; k++) t->trans[k] = 2;   /* two attempts each */
+    t->search_rate = 7;
+    t->search_pics = 1;
+    t->search_delay_s = 3.0;
+    pin_retry_cfg_t c; cfg_def(&c);
+    pin_retry_stats_t st;
+    g_learned_in = NULL;
+    run(t, &c, &g_out, &st);
+    printf("search slow start: %llu winds, preroll %.2f s, scatter %.2f s\n",
+           (unsigned long long)st.rewinds, st.preroll_s, g_learned.search_spread_s[0]);
+    CHECK(check_complete(t, &g_out, "search slow start") == 0, "search slow start: every spot mended");
+    CHECK(st.rewinds == 10, "search slow start: no wind lands after the section");
+    CHECK(g_learned.search_ok[0] > 0, "search slow start: the search is kept");
+    CHECK(st.preroll_s < 4.0, "search slow start: the preroll stays small");
+    tape_free(t);
+}
+
+/* The preroll is learned: generous at first, then about twice the landing scatter plus a second. */
+static void test_preroll_learned(void)
+{
+    tape_t *t = tape_new(3200, 0);
+    for (int s = 0; s < 6; s++)
+        for (int k = 400 + 450 * s; k < 403 + 450 * s; k++) t->trans[k] = 1;
+    t->search_rate = 8;
+    t->search_from = 0;
+    t->search_pics = 1;
+    pin_retry_cfg_t c; cfg_def(&c);
+    pin_retry_stats_t st;
+    g_learned_in = NULL;
+    run(t, &c, &g_out, &st);
+    printf("preroll learned: %llu winds, preroll %.2f s, scatter %.2f s\n",
+           (unsigned long long)st.rewinds, st.preroll_s, g_learned.search_spread_s[0]);
+    CHECK(check_complete(t, &g_out, "preroll learned") == 0, "preroll learned: every spot mended");
+    CHECK(st.rewinds == 6, "preroll learned: one wind per spot");
+    CHECK(g_learned.search_spread_s[0] > 0, "preroll learned: landing scatter measured");
+    CHECK(st.preroll_s >= 1.0 && st.preroll_s < 3.0, "preroll learned: below the first guess");
+    tape_free(t);
+
+    /* REW: the first guess is wider */
+    t = tape_new(800, 0);
+    for (int k = 400; k < 403; k++) t->trans[k] = 1;
+    run(t, &c, &g_out, &st);
+    CHECK(check_complete(t, &g_out, "preroll rew") == 0 && st.preroll_s == 6.0,
+          "preroll learned: REW starts at 6 s");
+    tape_free(t);
+
+    /* a preroll set by hand is used as it is */
+    t = tape_new(800, 0);
+    for (int k = 400; k < 403; k++) t->trans[k] = 1;
+    c.preroll_s = 4;
+    run(t, &c, &g_out, &st);
+    CHECK(st.preroll_s == 4.0, "preroll set: used as it is");
+    tape_free(t);
+}
+
+/* A deck that searches on for a while after PLAY (5 s of tape): learned for the search (speed and
+ * stop lead together), so after the first wind it lands where it should, a preroll before the
+ * section, not 5 s further back. */
+static void test_search_coast(void)
+{
+    tape_t *t = tape_new(4000, 0);
+    for (int s = 0; s < 10; s++)
+        for (int k = 0; k < 3; k++) t->trans[300 + s * 350 + k] = 1;
+    t->search_rate = 10;
+    t->search_pics = 1;
+    t->coast_s = 0.5;    /* 5 s of tape */
+    pin_retry_cfg_t c; cfg_def(&c);
+    pin_retry_stats_t st;
+    run(t, &c, &g_out, &st);
+    int reads = 0;
+    for (int k = 0; k < t->n; k++) reads += t->reads[k];
+    double extra = (reads - t->n) / FPS;
+    printf("search coast: %llu winds, lead %.2f s, %.1f s of tape read again\n",
+           (unsigned long long)st.rewinds, g_learned.search_lead_s[0], extra);
+    CHECK(check_complete(t, &g_out, "search coast") == 0 && st.rewinds == 10, "search coast: one wind per spot");
+    /* landing right costs about 7 s per section (preroll, anchor, the spot, running past it);
+     * 5 s more each when the coast were not learned */
+    CHECK(extra < 75, "search coast: lands a preroll before the section");
+    tape_free(t);
+}
+
+/* Search without pictures (as HDV, or a deck that sends none): the TIME CODE answers place it. */
+static void test_search_no_pictures(void)
+{
+    tape_t *t = tape_new(1000, 0);
+    for (int k = 500; k < 505; k++) t->trans[k] = 1;
+    t->search_rate = 12;
+    pin_retry_cfg_t c; cfg_def(&c);
+    pin_retry_stats_t st;
+    run(t, &c, &g_out, &st);
+    CHECK(check_complete(t, &g_out, "search no pictures") == 0 && st.searches >= 1 &&
+          st.searches == st.rewinds, "search without pictures: mended by search");
+    tape_free(t);
+
+    t = tape_new(1200, 1);
+    for (int k = 400; k < 410; k++) t->trans[k] = 1;
+    t->search_rate = 12;
+    run(t, &c, &g_out, &st);
+    CHECK(check_complete(t, &g_out, "hdv search") == 0 && st.searches >= 1 && g_out.cc_breaks == 0,
+          "HDV search: GOPs replaced, continuity counters re-phased");
+    tape_free(t);
+}
+
+/* A deck that accepts every search and plays on forward: each tried once, then REW. */
+static void test_search_ignored(void)
+{
+    tape_t *t = tape_new(1500, 0);
+    for (int k = 300; k < 305; k++) t->trans[k] = 1;
+    for (int k = 900; k < 905; k++) t->trans[k] = 1;
+    t->search_rate = 8;
+    t->search_ignored = 1;
+    pin_retry_cfg_t c; cfg_def(&c);
+    pin_retry_stats_t st;
+    run(t, &c, &g_out, &st);
+    printf("search ignored: %llu winds, %llu searches\n", (unsigned long long)st.rewinds,
+           (unsigned long long)st.searches);
+    CHECK(check_complete(t, &g_out, "search ignored") == 0, "search ignored: mended by REW");
+    CHECK(st.searches == PIN_RETRY_SEARCH_OPS && st.search_op == 0,
+          "search ignored: each operand tried once, none kept");
+    tape_free(t);
+}
+
+/* Winding set to REW: no search is sent, even to a deck that has one. */
+static void test_search_off(void)
+{
+    tape_t *t = tape_new(800, 0);
+    for (int k = 400; k < 405; k++) t->trans[k] = 1;
+    t->search_rate = 8;
+    pin_retry_cfg_t c; cfg_def(&c);
+    c.wind = PIN_RETRY_WIND_REW;
+    pin_retry_stats_t st;
+    run(t, &c, &g_out, &st);
+    CHECK(check_complete(t, &g_out, "search off") == 0 && st.searches == 0 && st.rewinds == 1,
+          "wind = REW: REW only");
     tape_free(t);
 }
 
@@ -496,7 +880,7 @@ static void test_permanent(void)
     int bad = check_complete(t, &g_out, "permanent");
     CHECK(bad == 4, "crease: the damage stays");
     CHECK(st.sections_failed == 1, "crease: counted as failed");
-    CHECK(st.rewinds == 2, "crease: given up after two attempts that mended nothing");
+    CHECK(st.rewinds == 3, "crease: every attempt used while damage is left");
     tape_free(t);
 }
 
@@ -777,6 +1161,16 @@ int main(void)
     test_cc_fix();
     test_clean();
     test_transient();
+    test_ignore_start();
+    test_end_junk();
+    test_scene_change();
+    test_search();
+    test_preroll_learned();
+    test_search_slow_start();
+    test_search_no_pictures();
+    test_search_coast();
+    test_search_ignored();
+    test_search_off();
     test_cluster();
     test_lone_spot_quick();
     test_dense_then_sparse();

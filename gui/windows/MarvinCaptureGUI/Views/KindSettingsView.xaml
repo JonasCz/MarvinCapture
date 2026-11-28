@@ -73,14 +73,50 @@
                  IsOpen="{x:Bind ViewModel.FormatOptions.HasWarning, Mode=OneWay}"
                  Message="{x:Bind ViewModel.FormatOptions.Warning, Mode=OneWay}" />
 
-        <!-- the Grid carries the tooltip: a disabled CheckBox shows none (HDV MOV / MKV always split) -->
-        <Grid Background="Transparent" HorizontalAlignment="Left"
-              ToolTipService.ToolTip="{x:Bind ViewModel.SplitHelp, Mode=OneWay}">
-            <CheckBox
-                Content="Split into scenes"
-                IsChecked="{x:Bind ViewModel.SplitChecked, Mode=TwoWay}"
-                IsEnabled="{x:Bind Both(ViewModel.SplitEnabled, IsEditable), Mode=OneWay}"
-                AutomationProperties.HelpText="{x:Bind ViewModel.SplitHelp, Mode=OneWay}" />
+        <!-- Split into scenes | Retries (its settings behind the gear, shared by DV and HDV), in the same
+             columns as the two stops below. The Grids carry the tooltips: a disabled CheckBox shows none
+             (HDV MOV / MKV always split). -->
+        <Grid ColumnSpacing="12">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
+            <Grid Background="Transparent" HorizontalAlignment="Left" VerticalAlignment="Center"
+                  ToolTipService.ToolTip="{x:Bind ViewModel.SplitHelp, Mode=OneWay}">
+                <CheckBox
+                    Content="Split into scenes"
+                    IsChecked="{x:Bind ViewModel.SplitChecked, Mode=TwoWay}"
+                    IsEnabled="{x:Bind Both(ViewModel.SplitEnabled, IsEditable), Mode=OneWay}"
+                    AutomationProperties.HelpText="{x:Bind ViewModel.SplitHelp, Mode=OneWay}" />
+            </Grid>
+            <!-- the gear right-aligned with the column's edge. CheckBox MinWidth 0: its default 120 pushed
+                 the gear past that edge. -->
+            <Grid Grid.Column="1" ColumnSpacing="4" VerticalAlignment="Center">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <Grid Background="Transparent" HorizontalAlignment="Left"
+                      ToolTipService.ToolTip="{x:Bind ViewModel.RetryHelp}">
+                    <CheckBox
+                        MinWidth="0"
+                        Content="Retry errors"
+                        IsChecked="{x:Bind ViewModel.Retry, Mode=TwoWay}"
+                        IsEnabled="{x:Bind Both(ViewModel.RetryEnabled, IsEditable), Mode=OneWay}"
+                        AutomationProperties.Name="{x:Bind RetryAutomationName}"
+                        AutomationProperties.HelpText="{x:Bind ViewModel.RetryHelp}" />
+                </Grid>
+                <Button Grid.Column="1" VerticalAlignment="Center" Width="36" Height="32" Padding="0"
+                        IsEnabled="{x:Bind Both(ViewModel.RetryEnabled, IsEditable), Mode=OneWay}"
+                        AutomationProperties.Name="{x:Bind RetrySettingsAutomationName}"
+                        AutomationProperties.HelpText="Attempts, memory window, preroll and what damage asks for a re-read"
+                        ToolTipService.ToolTip="Retry settings">
+                    <FontIcon Glyph="&#xE713;" FontSize="14" />
+                    <Button.Flyout>
+                        <Flyout x:Name="RetryFlyout" Placement="BottomEdgeAlignedLeft" />
+                    </Button.Flyout>
+                </Button>
+            </Grid>
         </Grid>
 
         <Grid ColumnSpacing="12">
@@ -108,28 +144,5 @@
                 AutomationProperties.HelpText="Ends the capture and stops the tape after this many minutes of capture, whether or not signal is present. The time a retry spends winding back and re-reading does not count. 0 disables it."
                 ToolTipService.ToolTip="Ends the capture and stops the tape after this many minutes of capture, whether or not signal is present. The time a retry spends winding back and re-reading does not count. 0 disables it." />
         </Grid>
-
-        <!-- Retry bad sections, its settings behind the gear (shared by DV and HDV). The Grid carries
-             the tooltip: a disabled CheckBox shows none. -->
-        <StackPanel Orientation="Horizontal" Spacing="4">
-            <Grid Background="Transparent" ToolTipService.ToolTip="{x:Bind ViewModel.RetryHelp}">
-                <CheckBox
-                    Content="Retry bad sections"
-                    IsChecked="{x:Bind ViewModel.Retry, Mode=TwoWay}"
-                    IsEnabled="{x:Bind Both(ViewModel.RetryEnabled, IsEditable), Mode=OneWay}"
-                    AutomationProperties.Name="{x:Bind RetryAutomationName}"
-                    AutomationProperties.HelpText="{x:Bind ViewModel.RetryHelp}" />
-            </Grid>
-            <Button VerticalAlignment="Center" Width="36" Height="32" Padding="0"
-                    IsEnabled="{x:Bind Both(ViewModel.RetryEnabled, IsEditable), Mode=OneWay}"
-                    AutomationProperties.Name="{x:Bind RetrySettingsAutomationName}"
-                    AutomationProperties.HelpText="Attempts, memory window, preroll and what damage asks for a re-read"
-                    ToolTipService.ToolTip="Retry settings">
-                <FontIcon Glyph="&#xE713;" FontSize="14" />
-                <Button.Flyout>
-                    <Flyout x:Name="RetryFlyout" Placement="BottomEdgeAlignedLeft" />
-                </Button.Flyout>
-            </Button>
-        </StackPanel>
     </StackPanel>
 </UserControl>

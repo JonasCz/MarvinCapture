@@ -105,6 +105,15 @@ void pin_holdback_release_before(pin_holdback_t *q, long frame_index);
 void pin_holdback_cut(pin_holdback_t *q, long frame_index, void (*at_cut)(void *user, long index),
                       void *user);
 
+/* What is held before frame_index (the units release_before() would commit):
+ * returns their bytes, *frames (if not NULL) = how many distinct frames they
+ * belong to (units with frame_index -1 count none). */
+size_t pin_holdback_before(const pin_holdback_t *q, long frame_index, long *frames);
+
+/* Drops the units release_before() would commit, without committing them:
+ * returns how many distinct frames went (a cut's short, unwritten head). */
+long pin_holdback_drop_before(pin_holdback_t *q, long frame_index);
+
 /* Commits everything held (end of a file, pass or capture). */
 void pin_holdback_flush(pin_holdback_t *q);
 

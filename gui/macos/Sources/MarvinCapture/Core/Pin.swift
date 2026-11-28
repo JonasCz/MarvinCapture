@@ -174,6 +174,13 @@ enum Pin {
                                cmd: pin_deck_cmd_t) -> Bool {
         pin_deck_cmd_allowed(state, deckAvailable ? 1 : 0, deck, cmd) != 0
     }
+    /// The Eject button (core rule): shown only for a deck that ejects on command.
+    static func deckEjectButton(state: pin_state_t, deckAvailable: Bool, deck: pin_deck_state_t,
+                                canEject: Int32) -> (shown: Bool, enabled: Bool) {
+        var en: Int32 = 0
+        let shown = pin_deck_eject_button(state, deckAvailable ? 1 : 0, deck, canEject, &en) != 0
+        return (shown, en != 0)
+    }
     static func captureActionAllowed(state: pin_state_t, deckAvailable: Bool,
                                      action: pin_capture_action_t) -> Bool {
         pin_capture_action_allowed(state, deckAvailable ? 1 : 0, action) != 0
@@ -246,7 +253,8 @@ enum Pin {
         return o
     }
 
-    /// Range and default of a retry setting: 0 attempts, 1 window seconds, 2 preroll seconds.
+    /// Range and default of a retry setting: 0 attempts, 1 window seconds, 2 preroll seconds,
+    /// 8 seconds at the start whose damage is ignored.
     static func retrySettingRange(_ which: Int) -> (min: Int, max: Int, def: Int) {
         var lo: Int32 = 0, hi: Int32 = 0, def: Int32 = 0
         pin_retry_setting_range(Int32(which), &lo, &hi, &def)

@@ -18,6 +18,8 @@
 
 #include "pin_deck.h"
 
+#include <stdio.h>
+
 #include <string.h>
 
 #if defined(_WIN32)
@@ -35,11 +37,114 @@ unsigned pin_deck_build_cmd(pin_deck_cmd_t cmd, uint8_t *out)
         [PIN_DECK_CMD_STOP]  = { 4, { 0x00, 0x20, 0xc4, 0x60 } }, /* WIND stop */
         [PIN_DECK_CMD_FF]    = { 4, { 0x00, 0x20, 0xc4, 0x75 } }, /* WIND fast-forward */
         [PIN_DECK_CMD_REW]   = { 4, { 0x00, 0x20, 0xc4, 0x65 } }, /* WIND rewind */
+        /* LOAD MEDIUM eject (AV/C Tape Recorder/Player 2.4, 4.13; optional) */
+        [PIN_DECK_CMD_EJECT] = { 4, { 0x00, 0x20, 0xc1, 0x60 } },
     };
     if ((unsigned)cmd >= sizeof(table) / sizeof(table[0]))
         return 0;
     memcpy(out, table[cmd].b, table[cmd].len);
     return table[cmd].len;
+}
+
+/* ---- what the deck supports ----------------------------------------------------------------- */
+
+#define INQ(op, a) { 0x02, 0x20, (op), (a) }, 4
+static const pin_deck_probe_t PROBES[] = {
+    { "LOAD MEDIUM eject (c1 60)", INQ(0xc1, 0x60) },
+    { "PLAY forward (c3 75)", INQ(0xc3, 0x75) },
+    { "PLAY forward pause (c3 7d)", INQ(0xc3, 0x7d) },
+    { "PLAY reverse, x1 (c3 65)", INQ(0xc3, 0x65) },
+    { "PLAY reverse pause (c3 6d)", INQ(0xc3, 0x6d) },
+    { "PLAY x1 reverse (c3 48)", INQ(0xc3, 0x48) },
+    { "PLAY x1 forward (c3 38)", INQ(0xc3, 0x38) },
+    { "PLAY next frame (c3 30)", INQ(0xc3, 0x30) },
+    { "PLAY previous frame (c3 40)", INQ(0xc3, 0x40) },
+    { "PLAY slowest forward (c3 31)", INQ(0xc3, 0x31) },
+    { "PLAY slowest reverse (c3 41)", INQ(0xc3, 0x41) },
+    { "PLAY slow reverse 1 (c3 47)", INQ(0xc3, 0x47) },
+    { "PLAY fastest forward (c3 3f)", INQ(0xc3, 0x3f) },
+    { "PLAY fast forward 1 (c3 39)", INQ(0xc3, 0x39) },
+    { "PLAY fastest reverse (c3 4f)", INQ(0xc3, 0x4f) },
+    { "PLAY fast reverse 6 (c3 4e)", INQ(0xc3, 0x4e) },
+    { "PLAY fast reverse 3 (c3 4b)", INQ(0xc3, 0x4b) },
+    { "PLAY fast reverse 1 (c3 49)", INQ(0xc3, 0x49) },
+    { "WIND rewind (c4 65)", INQ(0xc4, 0x65) },
+    { "WIND high speed rewind (c4 45)", INQ(0xc4, 0x45) },
+    { "WIND fast forward (c4 75)", INQ(0xc4, 0x75) },
+    { "WIND stop (c4 60)", INQ(0xc4, 0x60) },
+    { "RECORD (c2 75)", INQ(0xc2, 0x75) },
+    { "TIME CODE search (51)", { 0x02, 0x20, 0x51, 0x20, 0x00, 0x00, 0x00, 0x00 }, 8 },
+    { "RELATIVE TIME COUNTER (57) status", { 0x01, 0x20, 0x57, 0x71, 0xff, 0xff, 0xff, 0xff }, 8 },
+    { "MEDIUM INFO (da) status", { 0x01, 0x20, 0xda, 0x7f, 0x7f }, 5 },
+    { "OUTPUT SIGNAL MODE (78) status", { 0x01, 0x20, 0x78, 0xff }, 4 },
+    { "INPUT SIGNAL MODE (79) status", { 0x01, 0x20, 0x79, 0xff }, 4 },
+    { "unit POWER (b2) status", { 0x01, 0xff, 0xb2, 0x7f }, 4 },
+};
+#undef INQ
+
+int pin_deck_probe_count(void)
+{
+    return (int)(sizeof(PROBES) / sizeof(PROBES[0]));
+}
+
+const pin_deck_probe_t *pin_deck_probe(int i)
+{
+    return i >= 0 && i < pin_deck_probe_count() ? &PROBES[i] : NULL;
+}
+
+static const char *signal_mode_name(uint8_t m)
+{
+    switch (m) {
+    case 0x00: return "SD 525-60 (DV NTSC)";
+    case 0x80: return "SD 625-50 (DV PAL)";
+    case 0x04: return "SDL 525-60";
+    case 0x84: return "SDL 625-50";
+    case 0x10: return "HD1 1125-60 (HDV 1080i)";
+    case 0x90: return "HD1 1250-50 (HDV 1080i)";
+    case 0x1a: return "HD2 750-60 (HDV 720p)";
+    case 0x9a: return "HD2 750-50 (HDV 720p)";
+    default: return NULL;
+    }
+}
+
+void pin_deck_probe_answer(int i, int ok, const uint8_t *r, int n, char *out, size_t cap)
+{
+    const pin_deck_probe_t *p = pin_deck_probe(i);
+    if (!out || !cap)
+        return;
+    /* an answer counts even when the query "failed" (NOT IMPLEMENTED to a transport opcode is
+     * retried, then a failure) */
+    (void)ok;
+    if (!p || !r || n < 3) {
+        snprintf(out, cap, "no answer");
+        return;
+    }
+    if (p->cmd[0] == 0x02) {
+        snprintf(out, cap, "%s", r[0] == 0x0c ? "yes" : r[0] == 0x08 ? "no" : r[0] == 0x0a ? "rejected"
+                                                                      : "unclear answer");
+        return;
+    }
+    /* a status query */
+    if (r[0] == 0x08) { snprintf(out, cap, "not implemented"); return; }
+    if (r[0] == 0x0a) { snprintf(out, cap, "rejected (now)"); return; }
+    char hex[64] = "";
+    size_t h = 0;
+    for (int k = 0; k < n && k < 12 && h + 4 < sizeof(hex); k++)
+        h += (size_t)snprintf(hex + h, sizeof(hex) - h, "%s%02x", k ? " " : "", r[k]);
+    if (p->cmd[2] == 0xda && n >= 5) {
+        const char *ct = r[3] == 0x31 ? "VHS" : r[3] == 0x32 ? "DVC cassette" : r[3] == 0x33 ? "D-VHS"
+                       : r[3] == 0x60 ? "no cassette" : "cassette type ?";
+        const char *wp = r[4] == 0x30 || r[4] == 0x40 ? "write protected"
+                       : r[4] == 0x31 || r[4] == 0x41 ? "not protected" : "protection ?";
+        snprintf(out, cap, "%s, %s (%s)", ct, wp, hex);
+    } else if ((p->cmd[2] == 0x78 || p->cmd[2] == 0x79) && n >= 4) {
+        const char *m = signal_mode_name(r[3]);
+        snprintf(out, cap, "%s (%s)", m ? m : "mode ?", hex);
+    } else if (p->cmd[2] == 0xb2 && n >= 4) {
+        snprintf(out, cap, "%s (%s)", r[3] == 0x70 ? "on" : r[3] == 0x60 ? "off" : "?", hex);
+    } else {
+        snprintf(out, cap, "%s", hex);
+    }
 }
 
 static const uint8_t CMD_STATE[4]    = { 0x01, 0x20, 0xd0, 0x7f };
@@ -49,11 +154,16 @@ pin_deck_state_t pin_deck_state_from_avc(uint8_t op, uint8_t mode)
 {
     if (op == 0xc3) {
         switch (mode) {
-        /* AV/C Tape Recorder/Player PLAY operands: 75 FORWARD, 65 REVERSE,
-         * 7D FORWARD PAUSE, 6D REVERSE PAUSE (libavc1394 avc1394_vcr.h names them the same) */
+        /* AV/C Tape Recorder/Player 2.4, 4.15 / 4.29: 75 FORWARD, 65 REVERSE, 7D FORWARD
+         * PAUSE, 6D REVERSE PAUSE; 39-3E FAST FORWARD 1-6, 3F FASTEST (or unspecified fast)
+         * FORWARD, 49-4E FAST REVERSE 1-6, 4F FASTEST (or unspecified fast) REVERSE: a search,
+         * shown as winding (the retry winds back with it) */
         case 0x75: case 0x65: return PIN_DECK_PLAYING;
         case 0x7d: case 0x6d: return PIN_DECK_PAUSED;
-        default: return PIN_DECK_PLAYING;
+        default:
+            if (mode >= 0x49 && mode <= 0x4f) return PIN_DECK_REWINDING;
+            if (mode >= 0x39 && mode <= 0x3f) return PIN_DECK_FAST_FORWARD;
+            return PIN_DECK_PLAYING;
         }
     }
     if (op == 0xc4) {
@@ -66,6 +176,10 @@ pin_deck_state_t pin_deck_state_from_avc(uint8_t op, uint8_t mode)
     }
     if (op == 0xc2)
         return PIN_DECK_RECORDING;
+    /* LOAD MEDIUM: TRANSPORT STATE answers with it when the cassette is out (60 eject, 31 open
+     * tray; AV/C Tape Recorder/Player 2.4, 4.29) */
+    if (op == 0xc1 && (mode == 0x60 || mode == 0x31))
+        return PIN_DECK_NO_TAPE;
     return PIN_DECK_UNKNOWN;
 }
 
@@ -177,6 +291,14 @@ int pin_deck_rewind_finished(pin_deck_state_t deck, int cmd_in_flight, double cm
 pin_deck_answer_t pin_deck_judge_answer(const uint8_t *cmd, unsigned cmd_len, const uint8_t *resp,
                                         int resp_len, int attempt)
 {
+    return pin_deck_judge_answer_n(cmd, cmd_len, resp, resp_len, attempt, 0);
+}
+
+pin_deck_answer_t pin_deck_judge_answer_n(const uint8_t *cmd, unsigned cmd_len, const uint8_t *resp,
+                                          int resp_len, int attempt, int limit)
+{
+    if (limit <= 0)
+        limit = PIN_DECK_RETRIES;
     if (resp_len < 4)
         return PIN_DECK_ANSWER_FAILED;
     if (resp[0] == 0x0a)  /* REJECTED */
@@ -185,7 +307,7 @@ pin_deck_answer_t pin_deck_judge_answer(const uint8_t *cmd, unsigned cmd_len, co
         /* NOT_IMPLEMENTED to a transport command: the mechanism is still changing mode, ask
          * again. A deck that keeps saying so never moved the tape: taking that as done would
          * read the old "stopped" as the end of a rewind that never happened. */
-        return attempt < PIN_DECK_RETRIES ? PIN_DECK_ANSWER_RETRY : PIN_DECK_ANSWER_FAILED;
+        return attempt < limit ? PIN_DECK_ANSWER_RETRY : PIN_DECK_ANSWER_FAILED;
     }
     return PIN_DECK_ANSWER_DONE;
 }
@@ -202,6 +324,22 @@ void pin_deck_async_start(pin_deck_async_t *a, pinnacle_1394_t *link, uint16_t n
     a->status = PIN_DECK_ASYNC_RUNNING;
     if (!node || !a->cmd_len)
         a->status = PIN_DECK_ASYNC_FAILED;
+}
+
+void pin_deck_async_start_bytes(pin_deck_async_t *a, pinnacle_1394_t *link, uint16_t node,
+                                const uint8_t *cmd, unsigned len, int retry_limit, double now_s)
+{
+    memset(a, 0, sizeof(*a));
+    a->link = link;
+    a->node = node;
+    if (len > sizeof(a->cmd))
+        len = 0;
+    if (len)
+        memcpy(a->cmd, cmd, len);
+    a->cmd_len = len;
+    a->retry_limit = retry_limit;
+    a->next_send_at = now_s;
+    a->status = node && len ? PIN_DECK_ASYNC_RUNNING : PIN_DECK_ASYNC_FAILED;
 }
 
 void pin_deck_async_start_query(pin_deck_async_t *a, pinnacle_1394_t *link, uint16_t node,
@@ -247,7 +385,8 @@ pin_deck_async_status_t pin_deck_async_poll(pin_deck_async_t *a, double now_s)
         return a->status;
     }
     a->resp_len = rl;
-    pin_deck_answer_t ans = pin_deck_judge_answer(a->cmd, a->cmd_len, a->resp, rl, a->attempt);
+    pin_deck_answer_t ans = pin_deck_judge_answer_n(a->cmd, a->cmd_len, a->resp, rl, a->attempt,
+                                                    a->retry_limit);
     if (ans == PIN_DECK_ANSWER_RETRY) {
         /* busy: retry at +0.7s */
         a->attempt++;

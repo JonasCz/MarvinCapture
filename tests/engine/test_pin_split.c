@@ -85,7 +85,7 @@ int main(void)
 
     /* just under 1 s (24 frames at 25 fps) is still short; 25 is real */
     rig_init(&r); g_fi = 0;
-    frames(&r, 10);
+    frames(&r, 30);
     pin_split_begin(&r.h);
     frames(&r, 24);
     CHECK(r.nfiles == 1, "0.96 s not enough");
@@ -95,25 +95,25 @@ int main(void)
 
     /* long but tiny (under 1 MB) stays held; big enough bytes releases it */
     rig_init(&r); g_fi = 0;
-    frames(&r, 10);
+    frames(&r, 30);
     pin_split_begin(&r.h);
     for (int i = 0; i < 100; i++) /* 4 s, 100 kB */
         pin_split_push(&r.h, g_buf, 1000, g_fi++, FR);
     CHECK(r.nfiles == 1, "1 s but < 1 MB holds");
     pin_split_flush(&r.h);
-    CHECK(r.nfiles == 1 && r.units[0] == 110, "merged");
+    CHECK(r.nfiles == 1 && r.units[0] == 130, "merged");
     pin_split_free(&r.h);
 
     /* big (>1 MB) but under 1 s holds: 5 frames of 300 kB */
     rig_init(&r); g_fi = 0;
-    frames(&r, 10);
+    frames(&r, 30);
     pin_split_begin(&r.h);
     for (int i = 0; i < 5; i++)
         for (int k = 0; k < 3; k++) /* 3 units per frame index */
             pin_split_push(&r.h, g_buf, 100000, g_fi, FR), (void)0;
     CHECK(r.nfiles == 1, "1.5 MB in 0.2 s holds (units sharing an index count once)");
     pin_split_flush(&r.h);
-    CHECK(r.units[0] == 10 + 15, "all merged");
+    CHECK(r.units[0] == 30 + 15, "all merged");
     pin_split_free(&r.h);
 
     /* a second trigger while pending: held units go to the old file, the new
@@ -138,12 +138,47 @@ int main(void)
 
     /* per-file counter restarts after a split / new pass */
     rig_init(&r); g_fi = 0;
-    frames(&r, 10);
+    frames(&r, 30);
     pin_split_begin(&r.h);
     frames(&r, 40);
     CHECK(r.nfiles == 2, "split");
     pin_split_new_file(&r.h);
     CHECK(pin_split_begin(&r.h) == 0, "new empty file: begin ignored");
+    pin_split_free(&r.h);
+
+    /* the file a cut would leave behind must be real too: a stale frame (or a few, < 1 s)
+     * at the start of a capture, then the tape's own timecode, is no file of its own */
+    rig_init(&r); g_fi = 0;
+    frames(&r, 1);
+    CHECK(pin_split_begin(&r.h) == 0, "1 frame: no split");
+    frames(&r, 100);
+    CHECK(r.nfiles == 1 && r.units[0] == 101, "stale frame stays in front of the scene");
+    pin_split_free(&r.h);
+
+    rig_init(&r); g_fi = 0;
+    frames(&r, 24);
+    CHECK(!pin_split_file_real(&r.h) && pin_split_begin(&r.h) == 0, "0.96 s file: no split");
+    frames(&r, 1);
+    CHECK(pin_split_file_real(&r.h) && pin_split_begin(&r.h) == 1, "1 s file: split");
+    frames(&r, 25);
+    CHECK(r.nfiles == 2 && r.units[0] == 25 && r.units[1] == 25, "both files real");
+    pin_split_free(&r.h);
+
+    /* after a split the new file counts what it got from the lookahead: real at once */
+    rig_init(&r); g_fi = 0;
+    frames(&r, 30);
+    pin_split_begin(&r.h);
+    frames(&r, 25);
+    CHECK(r.nfiles == 2 && pin_split_file_real(&r.h), "new segment is real when committed");
+    CHECK(pin_split_begin(&r.h) == 1, "so the next cut may split it off");
+    pin_split_free(&r.h);
+
+    /* a file opened by other means (size cut, format change) starts its count over */
+    rig_init(&r); g_fi = 0;
+    frames(&r, 100);
+    pin_split_new_file(&r.h);
+    frames(&r, 5);
+    CHECK(pin_split_begin(&r.h) == 0, "5 frames into a new file: no split");
     pin_split_free(&r.h);
 
     if (g_failures) { printf("%d failure(s)\n", g_failures); return 1; }

@@ -295,8 +295,16 @@ struct pin_session {
                                      the stream began: only then is it used; some cameras (the
                                      Canon HDV) write 00:00:00:00 in every GOP header, and the
                                      deck's TIME CODE poll supplies the timecode instead */
+    int deck_can_eject;           /* pin_status_snapshot_t.deck_can_eject */
+    int eject_asked;              /* the deck probe (pin_deck_probe()) started for eject_node */
+    int probe_next;               /* the next probe to send */
+    int probe_inflight;           /* a probe is the command in flight */
+    char probe_res[40][48];       /* the answers, for the log once all are in */
+    uint16_t eject_node;
     int deck_q_valid;             /* a command waiting for the in-flight one (deck_send()) */
-    pin_deck_cmd_t deck_q_cmd;
+    uint8_t deck_q_cmd[8];        /* ... its AV/C bytes */
+    unsigned deck_q_len;
+    int deck_q_retries;           /* ... its NOT_IMPLEMENTED retry limit (0 = the default) */
     double deck_cmd_done_s;       /* when the last transport command was answered */
     int rewind_done;              /* CAPTURE_START: the rewind-to-start has finished */
     int start_play_sent;          /* CAPTURE_START: PLAY already sent for this capture */
@@ -313,6 +321,8 @@ struct pin_session {
     int retry_phase;              /* last phase reported (PIN_EVT_RETRY) */
     int retry_trace;              /* units after a retry's PLAY still to log (debug) */
     double retry_rate, retry_cycle; /* learned on this deck, kept across captures */
+    pin_retry_learned_t retry_learned; /* all of it, both ways of winding (reverse search, REW) */
+    char retry_learned_cam[130];  /* the camera it was learned on ("vendor model") */
     pin_retry_stats_t retry_stats; /* the last capture's, once it ended */
     int deck_tc_valid;            /* the deck's last TIME CODE answer, as frames */
     int64_t deck_tc_frames;

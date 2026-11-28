@@ -40,7 +40,6 @@ struct DeviceItem: Identifiable, Hashable {
 
     init(_ info: pin_device_info_t, capturingHere: Bool = false) {
         id = info.idString
-        // The core flags models nobody verified on real hardware as "(untested)".
         name = Pin.deviceDisplayName(info)
         statusText = Pin.deviceStatusText(info, capturingHere: capturingHere)
         unavailableReason = Pin.deviceUnavailableReason(info)

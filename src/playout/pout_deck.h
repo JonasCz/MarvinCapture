@@ -53,6 +53,12 @@
  *     to the direction, and "in transition".
  *   - Pausing from play freezes on the frame sent last; PLAY after it sends that
  *     frame once more (a still, then on).
+ *   - Reverse search (AV/C PLAY 49..4F, only when rsearch_speed > 0, and only the
+ *     operands up to rsearch_fastest): winds back at rsearch_speed after
+ *     wind_delay, sends the frame under the head each period (a search picture;
+ *     the session sends nothing for HDV), stops at frame 0. Reported as REW to
+ *     the script, as PLAY <operand> over AV/C. PLAY from it brakes at once and
+ *     plays after play_delay, like from a wind.
  */
 
 #ifndef POUT_DECK_H
@@ -71,6 +77,9 @@ typedef struct {
     double wind_delay;      /* any -> FF/REW/search, until the winding starts (0.5, a guess) */
     double wind_speed;      /* FF / REW / search, times real time (30) */
     double search_settle;   /* after a search has arrived, before it reports PAUSED (1.5) */
+    double rsearch_speed;   /* reverse search (PLAY 49..4F), times real time; 0 = none (0) */
+    unsigned rsearch_fastest; /* the fastest reverse search operand taken, 0x49..0x4F; faster
+                                 ones (higher) are NOT IMPLEMENTED (0x4F: all) */
 } pout_deck_timing_t;
 
 /* What a controller sees. A search is reported as FF or REW. */
@@ -81,6 +90,7 @@ typedef enum {
     POUT_DECK_FF,
     POUT_DECK_REW,
     POUT_DECK_SEARCH,       /* internal only: pout_deck_state() never returns it */
+    POUT_DECK_RSEARCH,      /* internal only: reverse search, reported as REW */
 } pout_deck_mode_t;
 
 typedef enum {
@@ -102,6 +112,7 @@ typedef struct {
     int settling;
     double settle_until;
     int64_t last_out;           /* frame sent last in PLAY, -1 none */
+    unsigned rs_op;             /* the reverse search operand given */
 } pout_deck_t;
 
 void pout_deck_timing_defaults(pout_deck_timing_t *tm);
@@ -118,6 +129,12 @@ int pout_deck_ff(pout_deck_t *d, double now);
 int pout_deck_rew(pout_deck_t *d, double now);
 int pout_deck_search_frame(pout_deck_t *d, double now, int64_t frame);  /* clamped to the tape */
 int pout_deck_search_tc(pout_deck_t *d, double now, const pin_tc_t *tc); /* -1: not on the tape */
+/* Reverse search with AV/C PLAY operand op: -1 if the deck has none, or not that one. */
+int pout_deck_rsearch(pout_deck_t *d, double now, unsigned op);
+/* Whether it takes op (0x49..0x4F) at all. */
+int pout_deck_rsearch_ok(const pout_deck_t *d, unsigned op);
+/* The operand while it is told to reverse search (reported over AV/C), else 0. */
+unsigned pout_deck_rsearch_op(pout_deck_t *d, double now);
 
 /* Queries (each one brings the deck up to date at `now`). */
 pout_deck_mode_t pout_deck_state(pout_deck_t *d, double now);   /* never POUT_DECK_SEARCH */

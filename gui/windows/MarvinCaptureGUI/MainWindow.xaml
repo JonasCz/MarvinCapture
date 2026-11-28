@@ -486,6 +486,18 @@
                                                    Foreground="{ThemeResource TextFillColorDisabledBrush}"
                                                    Visibility="{x:Bind local:MainWindow.Shown(VM.DeckBusy), Mode=OneWay}" />
                                     </StackPanel>
+                                    <!-- the deck buttons, and Eject for a deck that ejects on command -->
+                                    <Grid ColumnSpacing="0">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <Button Grid.Column="1" Margin="8,0,0,0" Height="36" Padding="14,0" Click="Eject_Click"
+                                            Visibility="{x:Bind local:MainWindow.Shown(VM.DeckEjectShown), Mode=OneWay}"
+                                            IsEnabled="{x:Bind VM.DeckEjectEnabled, Mode=OneWay}"
+                                            AutomationProperties.Name="Eject" ToolTipService.ToolTip="Eject the cassette">
+                                        <FontIcon FontFamily="Segoe UI Symbol" Glyph="&#x23CF;" FontSize="16" />
+                                    </Button>
                                     <Grid ColumnSpacing="8" x:Name="DeckRow">
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition Width="*" />
@@ -518,6 +530,7 @@
                                                       AutomationProperties.Name="Fast forward" ToolTipService.ToolTip="Fast forward">
                                             <FontIcon Glyph="&#xEB9D;" FontSize="16" />
                                         </ToggleButton>
+                                    </Grid>
                                     </Grid>
 
                                     <!-- secondary: record whatever arrives, without deck control -->

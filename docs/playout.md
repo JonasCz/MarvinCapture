@@ -43,6 +43,7 @@ run left to right as in `MarvinCaptureCLI`:
 | `--goto HH:MM:SS:FF` | timecode search: wind there, settle, pause. Fails (exit 3) if it is not on the tape |
 | `--wait [COND,...]`, `--wait-any`, `--wait-all` | `idle[=DUR]`, `timecode=HH:MM:SS:FF`, `wallclock=DUR` (the capture conditions `signal`, `nosignal`, `captured` do not apply) |
 | `--wind-speed X`, `--start-delay SEC`, `--search-settle SEC` | the timing model below |
+| `--reverse-search OP:X` | answer AV/C reverse search (PLAY FAST REVERSE `49` .. `OP`, hex; faster operands NOT_IMPLEMENTED) at X times real time, with DV search pictures; default none (all NOT_IMPLEMENTED, as before). To try the capture's retry winding back by search ([retry.md](retry.md)) |
 | `--channel N`, `--speed s100|s200|s400` | isochronous channel (default 63, the broadcast channel) and bus speed (default s100) |
 | `-d ID` | device (default: the first one) |
 | `--no-virtual-deck` | do not answer AV/C; only the command line drives the deck |
@@ -100,6 +101,7 @@ Everything is a guess until a real receiver has been tried; all of it can be cha
 | FF / REW | 30 times real time (`--wind-speed`); stop at the end / start of the tape |
 | wind starts | 0.5 s after the command |
 | timecode search | wind to the target, 1.5 s settle (`--search-settle`), end paused there |
+| reverse search (`--reverse-search`) | starts 0.5 s after the command, winds back at its own speed, sends the frame under the head each period (DV; nothing for HDV), TRANSPORT STATE `c3 <operand>`; PLAY brakes at once, picture 1.0 s later; stops at the start of the tape |
 | end of the tape in play | STOP |
 
 A command changes the state a controller sees at once (as AV/C decks do after ACCEPTED); what comes out

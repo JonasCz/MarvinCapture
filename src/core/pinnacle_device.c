@@ -494,7 +494,7 @@ static pinnacle_status_t config_exchange(pinnacle_device_t *dev,
 /* "Classic" firmware (no 80 <idx> 08 command): the vendor driver reads the
  * same 8 bytes as eight single-byte FX2 vendor requests, bRequest 0xA0 (the
  * Cypress "internal RAM" request), wValue 0x78 + i (MarvinAVS64.sys
- * FUN_0002cb5c, else branch). Untested: no classic unit has been available. */
+ * FUN_0002cb5c, else branch). Verified on a MovieBox Deluxe. */
 static pinnacle_status_t read_guid_a0(pinnacle_device_t *dev)
 {
     uint8_t b[8];

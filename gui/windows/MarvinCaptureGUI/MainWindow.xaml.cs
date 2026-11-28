@@ -907,6 +907,31 @@ public sealed partial class MainWindow : Window
         };
     }
 
+    private async void Eject_Click(object sender, RoutedEventArgs e)
+    {
+        if (SafeSettingsGet("gui.confirm_eject") != "0")
+        {
+            var again = new CheckBox { Content = "Don't ask again", Margin = new Thickness(0, 12, 0, 0) };
+            var panel = new StackPanel();
+            panel.Children.Add(new TextBlock
+            {
+                Text = "This will attempt to eject the tape. If your deck or camcorder has a manually operated cassette compartment cover, open it first. Not all cameras or decks support this.",
+                TextWrapping = TextWrapping.Wrap,
+            });
+            panel.Children.Add(again);
+            var r = await ShowDialogAsync("Eject the cassette?", panel, "Eject", "Cancel");
+            if (r != ContentDialogResult.Primary)
+            {
+                return;
+            }
+            if (again.IsChecked == true)
+            {
+                SafeSettingsSet("gui.confirm_eject", "0");
+            }
+        }
+        VM.UserRequestedDeck(PinDeckCmd.Eject);
+    }
+
     private void KindSelector_SelectionChanged(SelectorBar sender, SelectorBarSelectionChangedEventArgs args)
     {
         VM.SelectedKindTabIndex = Math.Max(0, sender.Items.IndexOf(sender.SelectedItem));

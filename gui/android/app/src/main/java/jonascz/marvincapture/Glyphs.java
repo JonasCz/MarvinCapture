@@ -35,7 +35,7 @@ final class Glyphs {
     private Glyphs() {}
 
     static final int DOWNLOAD = 0, GEAR = 1, SPEAKER_ON = 2, SPEAKER_OFF = 3, CLOSE = 4,
-            LIBRARY = 5, BACK = 6, REW = 7, PLAY = 8, STOP = 9, FF = 10;
+            LIBRARY = 5, BACK = 6, REW = 7, PLAY = 8, STOP = 9, FF = 10, EJECT = 11;
 
     /** Draws glyph g in white-ish paint p, scaled from 24 units to size px, centred on (cx, cy). */
     static void draw(Canvas c, int g, float cx, float cy, float size, Paint p) {
@@ -119,6 +119,12 @@ final class Glyphs {
                 p.setStyle(Paint.Style.FILL);
                 path.moveTo(8, 5.5f); path.lineTo(17.5f, 12); path.lineTo(8, 18.5f); path.close();
                 c.drawPath(path, p);
+                break;
+            case EJECT:   // a triangle pointing up over a bar
+                p.setStyle(Paint.Style.FILL);
+                path.moveTo(12, 5.5f); path.lineTo(18.5f, 13.5f); path.lineTo(5.5f, 13.5f); path.close();
+                c.drawPath(path, p);
+                c.drawRoundRect(new RectF(5.5f, 15.5f, 18.5f, 18.5f), 1, 1, p);
                 break;
             case STOP:
                 p.setStyle(Paint.Style.FILL);

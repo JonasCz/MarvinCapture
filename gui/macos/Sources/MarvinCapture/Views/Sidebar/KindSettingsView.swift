@@ -53,9 +53,25 @@ struct KindSettingsView: View {
             if !settings.formatOptions.warning.isEmpty {
                 InfoBannerContent(severity: .warning, title: "", message: settings.formatOptions.warning)
             }
-            Toggle("Split into scenes", isOn: $settings.splitChecked)
-                .disabled(!settings.splitEnabled)
-                .help(settings.splitHelp)
+            // Split into scenes | Retries (its settings behind the gear, shared by DV and HDV), in the same
+            // columns as the two stops below
+            HStack(alignment: .center, spacing: 8) {
+                Toggle("Split into scenes", isOn: $settings.splitChecked)
+                    .disabled(!settings.splitEnabled)
+                    .help(settings.splitHelp)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                HStack(spacing: 4) {
+                    Toggle("Retry errors", isOn: $settings.retry)
+                        .help(settings.retryHelp)
+                        .accessibilityLabel("\(settings.tabHeader): retry bad sections")
+                        .lineLimit(1)
+                    Spacer(minLength: 4)   // the gear right-aligned with the column's edge
+                    RetryOptionsButton(options: settings.retryOptions,
+                                       accessibilityName: "\(settings.tabHeader) retry settings")
+                }
+                .disabled(!settings.retryEnabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
             HStack(alignment: .top, spacing: 8) {
                 NumberField(title: "No signal (min)", value: $settings.idleStopMinutes,
                             help: "Ends the capture after this many minutes without signal or data (the end of the tape). The time a retry spends winding back does not count. 0 disables it (never stops automatically).",
@@ -65,15 +81,6 @@ struct KindSettingsView: View {
                             help: "Ends the capture and stops the tape after this many minutes of capture, whether or not signal is present. The time a retry spends winding back and re-reading does not count. 0 disables it.", width: 64)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
-            // Retry bad sections, its settings behind the gear (shared by DV and HDV)
-            HStack(spacing: 4) {
-                Toggle("Retry bad sections", isOn: $settings.retry)
-                    .help(settings.retryHelp)
-                    .accessibilityLabel("\(settings.tabHeader): retry bad sections")
-                RetryOptionsButton(options: settings.retryOptions,
-                                   accessibilityName: "\(settings.tabHeader) retry settings")
-            }
-            .disabled(!settings.retryEnabled)
         }
     }
 }

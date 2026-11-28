@@ -93,7 +93,7 @@ void pin_script_split_ext(const char *path, char *base, size_t base_cap, char *e
 
 typedef enum {
     PIN_SSTEP_REW = 0, PIN_SSTEP_FF, PIN_SSTEP_PLAY, PIN_SSTEP_PAUSE, PIN_SSTEP_STOP,
-    PIN_SSTEP_CAPTURE, PIN_SSTEP_WAIT,
+    PIN_SSTEP_CAPTURE, PIN_SSTEP_WAIT, PIN_SSTEP_EJECT,
 } pin_sstep_kind_t;
 
 typedef enum {
@@ -126,6 +126,8 @@ typedef struct {
     int retry_trigger;
     int retry_mode;             /* pin_retry_mode_api_t */
     int retry_storage;          /* pin_retry_storage_t */
+    int retry_ignore_s;         /* --retry-ignore: seconds, 0 = off */
+    int retry_wind;             /* --retry-wind: pin_retry_back_t */
 } pin_script_capture_t;
 
 typedef struct {
@@ -145,6 +147,7 @@ typedef struct {
 struct pin_script {
     char device[PIN_PATH_MAX];
     int has_device;
+    char log_path[PIN_PATH_MAX];    /* --log: everything printed also goes into this file ("" none) */
     int help;
     int debug;
     int exit_when_done;

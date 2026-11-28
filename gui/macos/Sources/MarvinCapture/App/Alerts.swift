@@ -40,11 +40,27 @@ final class Alerts {
     /// while one is open wait their turn.
     func ask(title: String, message: String, buttons: [Button], defaultIndex: Int = 0,
              bringForward: Bool = true) async -> Int {
+        await askSuppressible(title: title, message: message, buttons: buttons, defaultIndex: defaultIndex,
+                              bringForward: bringForward, suppressionTitle: nil).index
+    }
+
+    /// Like `ask`, with a "don't ask again" style checkbox when `suppressionTitle` is given;
+    /// `suppressed` is its state when the alert closed.
+    func askSuppressible(title: String, message: String, buttons: [Button], defaultIndex: Int = 0,
+                         bringForward: Bool = true, suppressionTitle: String?) async -> (index: Int, suppressed: Bool) {
         await acquire()
         defer { release() }
         if bringForward { bringToFront() }
 
         let alert = NSAlert()
+        if let t = suppressionTitle {
+            alert.showsSuppressionButton = true
+            alert.suppressionButton?.title = t
+        }
+        func result(_ r: NSApplication.ModalResponse) -> (index: Int, suppressed: Bool) {
+            (max(0, r.rawValue - NSApplication.ModalResponse.alertFirstButtonReturn.rawValue),
+             alert.suppressionButton?.state == .on)
+        }
         alert.alertStyle = .warning
         alert.messageText = title
         alert.informativeText = message
@@ -59,11 +75,9 @@ final class Alerts {
         // Hidden app / no visible window: the sheet waits on the main window and shows when it comes back
         // (a modal panel here could not be answered by a user who sees nothing).
         guard let host = targetWindow ?? window else {
-            let r = alert.runModal()
-            return max(0, r.rawValue - NSApplication.ModalResponse.alertFirstButtonReturn.rawValue)
+            return result(alert.runModal())
         }
-        let r = await alert.beginSheetModal(for: host)
-        return max(0, r.rawValue - NSApplication.ModalResponse.alertFirstButtonReturn.rawValue)
+        return result(await alert.beginSheetModal(for: host))
     }
 
     /// An information alert with a single OK. `bringForward: false` leaves the app in the background

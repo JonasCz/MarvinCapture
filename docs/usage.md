@@ -16,7 +16,9 @@ Two ways in, both on the same core library:
   formats, retry, idle/duration limits, aspect, standard, picture controls)
   for each camera/capture unit, keyed by the unit's FireWire GUID, so switching
   device in the list loads that unit's own options (defaults for a new one). They ask before capturing when the output drive has under 25 GB
-  free. During a capture the deck buttons are disabled; "Manual capture"
+  free. A deck that ejects on command gets an Eject button next to the
+  transport buttons (most camcorders eject by hand and show none). During a
+  capture the deck buttons are disabled; "Manual capture"
   records without touching the tape and "Automatic rewind & capture" drives
   the deck (their stop labels: "Stop capture & continue tape" / "Stop capture
   & stop tape"). While capturing both stop buttons are available, however the
@@ -28,12 +30,13 @@ Two ways in, both on the same core library:
   appended to the stop button. At zero the capture stops and, for "Automatic
   rewind & capture", so does the tape. The "Stop after (min)" limit counts
   capture time and ends the capture and the tape like the no-signal timeout.
-  "Retry bad sections" (DV / HDV tab, settings behind the gear next to it)
+  "Retry errors" (DV / HDV tab, settings behind the gear next to it)
   makes "Automatic rewind & capture" wind back over damaged stretches of tape,
   read them again and keep the best of every read: a lone bad spot at once, a
-  damaged stretch in longer goes, or (mode "Whole tape") the whole recording
-  first and the damaged parts again in passes at the end, for less deck wear:
-  see [retry.md](retry.md).
+  damaged stretch in longer goes, on a very poor tape the whole recording first
+  and the damaged parts again in passes at the end. The gear has the attempts
+  per section and how many seconds at the start to leave alone; how far and how
+  to wind back is learned as it goes: see [retry.md](retry.md).
   The time a retry spends winding back counts towards neither limit.
   How this works inside: [deck-control.md](deck-control.md#capture-flow-in-the-session-engine).
   The "Name and title" field is the files' name and also their title, stored in each file
@@ -242,8 +245,9 @@ per-PID TS continuity counters are authoritative there; see [hdv.md](hdv.md).
 nothing (apart from the timecode line above); `-map 0:v:0` for `.ts`. Compare
 the frame count with the wall-clock duration.
 
-For analog, the capture's frame-error counters count dropped (repeated) frames;
-a clean run shows zeros ([analog.md](analog.md)).
+For analog, the capture's frame-error counters count dropped frames: the ones
+repeated for a lost frame and the ones the device itself sent twice (bit-exact
+duplicates); a clean run shows zeros ([analog.md](analog.md)).
 
 ### Frames with error (live counters)
 

@@ -43,6 +43,7 @@ const char *pout_script_help_text(void)
         "  --speed s100|s200|s400   FireWire speed of the stream (default s100)\n"
         "  --no-virtual-deck        do not answer AV/C commands; only the actions on this command line drive the deck\n"
         "  --wind-speed X           FF, REW and search run at X times real time (default 30)\n"
+        "  --reverse-search OP:X    answer AV/C reverse search (PLAY FAST REVERSE) up to operand OP (49-4f, hex; faster ones: NOT IMPLEMENTED), winding back at X times real time, with DV search pictures (default: none, NOT IMPLEMENTED)\n"
         "  --start-delay SEC        seconds from PLAY to the first picture, stopped or paused (default 1)\n"
         "  --search-settle SEC      seconds a timecode search waits after arriving, before it reports paused (default 1.5)\n"
         "  --dry-run OUT            no device: write what would be sent to the file OUT (.dv or .m2t) through the loopback output\n"
@@ -202,7 +203,7 @@ pin_status_t pout_script_parse(int argc, const char *const *argv, pout_script_t 
         }
     }
 
-    static const char *const value_opts[] = { "--device", "--file", "--channel", "--speed", "--wind-speed",
+    static const char *const value_opts[] = { "--device", "--file", "--channel", "--speed", "--wind-speed", "--reverse-search",
         "--start-delay", "--search-settle", "--dry-run", "--switch" };
     pin_status_t rc = PIN_OK;
     int acap = 0;
@@ -280,6 +281,14 @@ pin_status_t pout_script_parse(int argc, const char *const *argv, pout_script_t 
             if (!parse_double(val, &dv) || dv < 0.1 || dv > 1000.0)
                 FAIL("--wind-speed: expected a number from 0.1 to 1000, got \"%s\"", val);
             sc->timing.wind_speed = dv;
+        } else if (strcmp(name, "--reverse-search") == 0) {
+            unsigned op = 0;
+            double x = 0;
+            char tail = 0;
+            if (sscanf(val, "%x:%lf%c", &op, &x, &tail) != 2 || op < 0x49 || op > 0x4f || x < 0.1 || x > 1000.0)
+                FAIL("--reverse-search: expected OP:SPEED, OP 49 to 4f (hex), SPEED 0.1 to 1000, got \"%s\"", val);
+            sc->timing.rsearch_fastest = op;
+            sc->timing.rsearch_speed = x;
         } else if (strcmp(name, "--start-delay") == 0) {
             if (!parse_double(val, &dv) || dv < 0 || dv > 60.0)
                 FAIL("--start-delay: expected seconds from 0 to 60, got \"%s\"", val);

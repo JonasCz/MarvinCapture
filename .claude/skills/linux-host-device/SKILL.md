@@ -43,7 +43,7 @@ the CLI says `device already open in another process` (that is EACCES).
 
 No camera is attached, so only bring-up can be tested. Quick checks from `~/marvin-main`:
 
-- `./build/linux-x86_64/dist/MarvinCaptureCLI` (no arguments): help and the device table -- model name, `(untested)` flag, GUID serial.
+- `./build/linux-x86_64/dist/MarvinCaptureCLI` (no arguments): help and the device table -- model name, GUID serial.
 - DV bring-up to "ready": `timeout 60 ./build/linux-x86_64/dist/MarvinCaptureCLI --debug --wait wallclock=00:00:05 2> d.log`
   (the first action is a wait, so the session comes up as DV) expects `NodeID 0xc000ffc0 ... node 0 of 1`
   and "no camera answered on the 1394 bus" in the log.

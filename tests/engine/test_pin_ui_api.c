@@ -317,6 +317,20 @@ static void test_deck_name(void)
 
     CHECK(pin_deck_cmd_allowed(PIN_STATE_READY, 1, PIN_DECK_STOPPED, PIN_DECK_CMD_PLAY) == 1, "wrapper");
     CHECK(pin_capture_action_allowed(PIN_STATE_READY, 0, PIN_CAPTURE_START_AUTO) == 0, "wrapper");
+
+    /* Eject: only for a deck that can, enabled like the other deck buttons */
+    int en = -1;
+    CHECK(pin_deck_eject_button(PIN_STATE_READY, 1, PIN_DECK_STOPPED, 1, &en) == 1 && en == 1, "eject shown");
+    CHECK(pin_deck_eject_button(PIN_STATE_READY, 1, PIN_DECK_PLAYING, 1, &en) == 1 && en == 1,
+          "eject while playing (stopped first)");
+    CHECK(pin_deck_eject_button(PIN_STATE_READY, 1, PIN_DECK_STOPPED, 0, &en) == 0 && en == 0,
+          "eject hidden: the deck cannot");
+    CHECK(pin_deck_eject_button(PIN_STATE_READY, 1, PIN_DECK_STOPPED, -1, &en) == 0, "eject hidden: not known yet");
+    CHECK(pin_deck_eject_button(PIN_STATE_CAPTURING, 1, PIN_DECK_PLAYING, 1, &en) == 1 && en == 0,
+          "eject disabled while capturing");
+    CHECK(pin_deck_eject_button(PIN_STATE_READY, 1, PIN_DECK_NO_TAPE, 1, &en) == 1 && en == 0,
+          "eject disabled without a tape");
+    CHECK(pin_deck_eject_button(PIN_STATE_READY, 0, PIN_DECK_STOPPED, 1, NULL) == 0, "eject: no deck");
 }
 
 static void test_devices(void)
@@ -326,16 +340,12 @@ static void test_devices(void)
     memset(&d, 0, sizeof(d));
     d.size = sizeof(d);
     snprintf(d.name, sizeof(d.name), "Pinnacle Studio 500-USB");
-    d.tested = 1;
 
     pin_device_display_name(&d, b, sizeof(b));
-    CHECK_STR(b, "Pinnacle Studio 500-USB", "tested name");
-    d.tested = 0;
-    pin_device_display_name(&d, b, sizeof(b));
-    CHECK_STR(b, "Pinnacle Studio 500-USB (untested)", "untested name");
+    CHECK_STR(b, "Pinnacle Studio 500-USB", "display name");
     d.state = PIN_DEV_UNSUPPORTED;
     pin_device_display_name(&d, b, sizeof(b));
-    CHECK_STR(b, "Pinnacle Studio 500-USB", "unsupported is not flagged untested");
+    CHECK_STR(b, "Pinnacle Studio 500-USB", "unsupported: same name");
 
     const struct { pin_dev_state_t s; const char *text; } badge[] = {
         { PIN_DEV_READY, "Ready" }, { PIN_DEV_OPEN_HERE, "Ready" },

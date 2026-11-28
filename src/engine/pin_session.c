@@ -1157,6 +1157,19 @@ static void scene_cut(pin_session_t *s, long cut_frame_index)
     split_ensure(s);
     /* a still-pending earlier split never made it: its units stay in the old file */
     pin_split_cancel(&s->split);
+    /* nothing written to this file yet and what came before the cut is too short to be a file
+     * of its own (a stale frame or two the deck sends before the tape's own): dropped, so the
+     * file starts on the cut instead of keeping them in front of the next scene (pin_split.h) */
+    if (s->split.file_units == 0) {
+        long frames = 0;
+        size_t bytes = pin_holdback_before(&s->hold, cut_frame_index, &frames);
+        if (frames > 0 &&
+            (bytes < s->split.min_bytes || frames * unit_seconds(s) < s->split.min_seconds)) {
+            pin_holdback_drop_before(&s->hold, cut_frame_index);
+            pin_logf(PIN_LOG_INFO, "session: dropped %ld frame(s) before the first scene cut of %s "
+                                   "(too short for a file of their own)\n", frames, s->current_file);
+        }
+    }
     pin_holdback_cut(&s->hold, cut_frame_index, scene_cut_begin, s);
 }
 
@@ -2478,6 +2491,13 @@ static void dv_on_unit(dv_format_t fmt, const uint8_t *data, size_t len, void *u
                 ru.key = pin_retry_tc_frames(info.timecode.hour, info.timecode.minute,
                                              info.timecode.second, info.timecode.frame, ru.fps);
             }
+            if (info.rec_date.valid && info.rec_time.valid) {
+                /* a jump of it is a scene change for the retry engine's ignore setting */
+                ru.clock_valid = 1;
+                ru.clock = pin_retry_clock_s(info.rec_date.year, info.rec_date.month,
+                                             info.rec_date.day, info.rec_time.hour,
+                                             info.rec_time.minute, info.rec_time.second);
+            }
             if (info.timecode.valid)
                 snprintf(s->timecode, sizeof(s->timecode), "%02d:%02d:%02d%c%02d",
                          info.timecode.hour, info.timecode.minute, info.timecode.second,
@@ -2715,22 +2735,39 @@ static void dv_flush_pending(pin_session_t *s)
  * overwritten by the next poll and never sent. If something is in flight, a
  * status query is dropped in favour of the command; another command is
  * queued behind it (completed in dv_tick()). Caller holds the session lock. */
-static void deck_send(pin_session_t *s, uint16_t node, pin_deck_cmd_t cmd)
+/* A command as AV/C bytes (deck_send() for the named ones; the retry's reverse search). */
+static void deck_send_bytes(pin_session_t *s, uint16_t node, const uint8_t *cmd, unsigned len,
+                            int retries)
 {
-    if (!node)
+    if (!node || !len || len > sizeof(s->deck_q_cmd))
         return;
     if (s->deck_busy) {
         if (s->deck_async.cmd_len && s->deck_async.cmd[0] == 0x01) {
             p1394_avc_cancel(&s->link); /* a status query: not worth waiting for */
         } else {
-            s->deck_q_cmd = cmd;
+            memcpy(s->deck_q_cmd, cmd, len);
+            s->deck_q_len = len;
+            s->deck_q_retries = retries;
             s->deck_q_valid = 1;
             return;
         }
     }
     s->deck_q_valid = 0;
-    pin_deck_async_start(&s->deck_async, &s->link, node, cmd, pin_session_now());
+    if (s->probe_inflight) {
+        /* a status probe was cancelled for this command: ask it again later */
+        s->probe_inflight = 0;
+        if (s->probe_next > 0)
+            s->probe_next--;
+    }
+    pin_deck_async_start_bytes(&s->deck_async, &s->link, node, cmd, len, retries, pin_session_now());
     s->deck_busy = 1;
+}
+
+static void deck_send(pin_session_t *s, uint16_t node, pin_deck_cmd_t cmd)
+{
+    uint8_t b[8];
+    unsigned len = pin_deck_build_cmd(cmd, b);
+    deck_send_bytes(s, node, b, len, 0);
 }
 
 /* ========================================================================
@@ -2859,8 +2896,31 @@ int pin_session_capture_busy(pin_session_t *s)
     return busy;
 }
 
+/* The retry engine's debug lines. */
+static void retry_log_line(void *user, const char *line)
+{
+    (void)user;
+    pin_logf(PIN_LOG_DEBUG, "session: %s", line);
+}
+
+/* What the session knows about this camera's ways of winding back (debug log). */
+static void retry_log_learned(pin_session_t *s, const char *when)
+{
+    const pin_retry_learned_t *l = &s->retry_learned;
+    pin_logf(PIN_LOG_DEBUG, "session: retry: %s (%s): REW %.1fx, stop lead %.2f s, scatter %.2f s; "
+             "retry cycle %.1f s\n", when, s->retry_learned_cam[0] ? s->retry_learned_cam : "camera",
+             l->rew_rate, l->rew_lead_s, l->rew_spread_s, l->cycle_s);
+    for (int i = 0; i < PIN_RETRY_SEARCH_OPS; i++)
+        if (l->search_ok[i] || l->search_rate[i] > 0)
+            pin_logf(PIN_LOG_DEBUG, "session: retry:   search %02x %s, %.1fx, stop lead %.2f s, "
+                     "scatter %.2f s\n", pin_retry_search_op(i),
+                     l->search_ok[i] > 0 ? "works" : l->search_ok[i] < 0 ? "does not work" : "untried",
+                     l->search_rate[i], l->search_lead_s[i], l->search_spread_s[i]);
+}
+
 /* A capture with retry begins (start_capture_now()): the engine, with what this deck taught the
- * last one. Only for a DV / HDV capture that drives the deck. Caller holds the lock. */
+ * last one. For a DV / HDV capture with a camera that asks for it (the GUIs ask only for
+ * Automatic capture; the CLI starts the tape itself). Caller holds the lock. */
 static void retry_start(pin_session_t *s, uint16_t camera_node)
 {
     /* Test seam PIN_TEST_RETRY_REPLAY: a replay goes through the engine too (no deck: a section
@@ -2869,7 +2929,7 @@ static void retry_start(pin_session_t *s, uint16_t camera_node)
     if (s->retry || !s->capture_opts.retry || pin_path_is_stdout(s->capture_opts.path) ||
         s->input != PIN_INPUT_DV)
         return;
-    if (!seam && (!s->capture_opts.start_deck || !camera_node || s->is_replay))
+    if (!seam && (!camera_node || s->is_replay))
         return;
     pin_retry_cfg_t cfg;
     pin_retry_cfg_defaults(&cfg);
@@ -2878,11 +2938,16 @@ static void retry_start(pin_session_t *s, uint16_t camera_node)
     cfg.trigger = s->capture_opts.retry_trigger == PIN_RETRY_ON_UNCORRECTED
                       ? PIN_RETRY_TRIGGER_UNCORRECTED : PIN_RETRY_TRIGGER_ANY;
     cfg.preroll_s = s->capture_opts.retry_preroll_s;
+    cfg.ignore_s = s->capture_opts.retry_ignore_s;
+    cfg.wind = s->capture_opts.retry_wind == PIN_RETRY_BACK_REWIND ? PIN_RETRY_WIND_REW
+             : s->capture_opts.retry_wind == PIN_RETRY_BACK_SEARCH ? PIN_RETRY_WIND_SEARCH
+             : PIN_RETRY_WIND_AUTO;
     cfg.mode = s->capture_opts.retry_mode == PIN_RETRY_EACH_SECTION ? PIN_RETRY_MODE_SECTIONS
              : s->capture_opts.retry_mode == PIN_RETRY_WHOLE_TAPE ? PIN_RETRY_MODE_WHOLE
              : PIN_RETRY_MODE_AUTO;
     cfg.storage = s->capture_opts.retry_storage == PIN_RETRY_IN_FILE ? PIN_RETRY_STORE_FILE
-                                                                      : PIN_RETRY_STORE_RAM;
+                : s->capture_opts.retry_storage == PIN_RETRY_IN_MEMORY ? PIN_RETRY_STORE_RAM
+                : PIN_RETRY_STORE_AUTO;
     /* the temporary file goes next to the output (the drive the disk checks look at) */
     dir_of(s->naming_base[0] ? s->naming_base : s->capture_opts.path, cfg.spool_dir,
            sizeof(cfg.spool_dir));
@@ -2895,17 +2960,41 @@ static void retry_start(pin_session_t *s, uint16_t camera_node)
         s->retry_cc = malloc(sizeof(*s->retry_cc));
     if (s->retry_cc)
         pin_retry_cc_fix_init(s->retry_cc);
-    pin_retry_set_learned(s->retry, s->retry_rate, s->retry_cycle);
+    {
+        /* what was learned about this camera's winding, unless it is another camera now */
+        char cam[sizeof(s->retry_learned_cam)];
+        snprintf(cam, sizeof(cam), "%s %s", s->dev.camera_vendor, s->dev.camera_model);
+        if (strcmp(cam, s->retry_learned_cam) != 0) {
+            memset(&s->retry_learned, 0, sizeof(s->retry_learned));
+            s->retry_rate = s->retry_cycle = 0;
+            snprintf(s->retry_learned_cam, sizeof(s->retry_learned_cam), "%s", cam);
+        }
+        pin_retry_put_learned(s->retry, &s->retry_learned);
+    }
+    pin_retry_set_log(s->retry, retry_log_line, s);
     memset(&s->retry_stats, 0, sizeof(s->retry_stats));
     s->retry_cmd_inflight = s->retry_cmd_failed = 0;
     s->retry_rew_s = s->retry_busy_s = 0;
     s->retry_phase = PIN_RETRY_IDLE;
-    pin_logf(PIN_LOG_INFO, "session: retry of bad sections on (%d attempts, %.0f s window, %s, %s, %s)\n",
-             cfg.attempts, cfg.window_s,
+    char win[24], pre[24], ign[64];
+    if (cfg.window_s > 0) snprintf(win, sizeof(win), "%.0f s", cfg.window_s);
+    else snprintf(win, sizeof(win), "automatic");
+    if (cfg.preroll_s > 0) snprintf(pre, sizeof(pre), "%.0f s", cfg.preroll_s);
+    else snprintf(pre, sizeof(pre), "learned");
+    if (cfg.ignore_s > 0)
+        snprintf(ign, sizeof(ign), ", %.0f s at start/end/scene changes ignored", cfg.ignore_s);
+    else ign[0] = 0;
+    pin_logf(PIN_LOG_INFO, "session: retry of bad sections on (%d attempts, window %s, preroll %s, %s, "
+             "%s, %s, wind back %s%s)\n",
+             cfg.attempts, win, pre,
              cfg.trigger == PIN_RETRY_TRIGGER_UNCORRECTED ? "uncorrected damage" : "any damage",
              cfg.mode == PIN_RETRY_MODE_WHOLE ? "whole tape" : cfg.mode == PIN_RETRY_MODE_SECTIONS
                  ? "each section" : "automatic",
-             cfg.storage == PIN_RETRY_STORE_FILE ? "temporary file" : "memory");
+             cfg.storage == PIN_RETRY_STORE_FILE ? "temporary file"
+                 : cfg.storage == PIN_RETRY_STORE_RAM ? "memory" : "memory, then temporary file",
+             cfg.wind == PIN_RETRY_WIND_REW ? "by rewind" : cfg.wind == PIN_RETRY_WIND_SEARCH
+                 ? "by reverse search" : "automatic", ign);
+    retry_log_learned(s, "known before this capture");
 }
 
 /* The capture ended: keep the counts for the status and what was learned about the deck. */
@@ -2918,15 +3007,18 @@ static void retry_end(pin_session_t *s)
     s->retry_stats.attempt = 0;
     if (s->retry_stats.rew_rate > 0) s->retry_rate = s->retry_stats.rew_rate;
     if (s->retry_stats.cycle_s > 0) s->retry_cycle = s->retry_stats.cycle_s;
+    pin_retry_get_learned(s->retry, &s->retry_learned);
+    retry_log_learned(s, "learned after this capture");
     if (s->retry_stats.sections)
         pin_logf(PIN_LOG_INFO,
                  "session: retry: %llu section(s), %llu mended, %llu partly, %llu unchanged; "
-                 "%llu rewinds, wind speed %.1fx\n",
+                 "%llu winds back (%llu by reverse search), wind speed %.1fx\n",
                  (unsigned long long)s->retry_stats.sections,
                  (unsigned long long)s->retry_stats.sections_fixed,
                  (unsigned long long)s->retry_stats.sections_partly,
                  (unsigned long long)s->retry_stats.sections_failed,
-                 (unsigned long long)s->retry_stats.rewinds, s->retry_stats.rew_rate);
+                 (unsigned long long)s->retry_stats.rewinds,
+                 (unsigned long long)s->retry_stats.searches, s->retry_stats.rew_rate);
     pin_retry_free(s->retry);
     s->retry = NULL;
 }
@@ -3390,6 +3482,11 @@ static int handle_inline_commands(pin_session_t *s, uint16_t camera_node)
             capture_end(s, PIN_STOP_USER, NULL, node);
             if (s->state != PIN_STATE_ERROR)
                 set_state(s, PIN_STATE_READY);
+        } else if (cmd.deck_cmd == PIN_DECK_CMD_EJECT && s->deck != PIN_DECK_STOPPED &&
+                   s->deck != PIN_DECK_NO_TAPE && s->deck != PIN_DECK_UNKNOWN && !s->deck_busy) {
+            /* the tape moves: stop it, eject once that is answered (the queued command) */
+            deck_send(s, node, PIN_DECK_CMD_STOP);
+            deck_send(s, node, PIN_DECK_CMD_EJECT);
         } else {
             deck_send(s, node, cmd.deck_cmd);
         }
@@ -3424,7 +3521,16 @@ static void retry_tick(pin_session_t *s, uint16_t node, double now)
     dk.can_send = !s->deck_q_valid && !s->retry_cmd_inflight;
     retry_budget(s);
     pin_retry_action_t a = pin_retry_tick(s->retry, now, &dk);
-    if (a != PIN_RETRY_ACT_NONE && node) {
+    if (a == PIN_RETRY_ACT_SEARCH && node) {
+        /* PLAY with a reverse search operand; one NOT_IMPLEMENTED retry: a deck without it says
+         * so every time, and the engine tries the next */
+        unsigned op = pin_retry_search_operand(s->retry);
+        uint8_t b[4] = { 0x00, 0x20, 0xc3, (uint8_t)op };
+        deck_send_bytes(s, node, b, sizeof(b), 1);
+        s->retry_cmd_inflight = 1;
+        s->retry_rew_s = now;
+        pin_logf(PIN_LOG_INFO, "session: retry: reverse search (PLAY %02x)\n", op);
+    } else if (a != PIN_RETRY_ACT_NONE && node) {
         pin_deck_cmd_t cmd = a == PIN_RETRY_ACT_REW ? PIN_DECK_CMD_REW
                            : a == PIN_RETRY_ACT_PLAY ? PIN_DECK_CMD_PLAY : PIN_DECK_CMD_STOP;
         deck_send(s, node, cmd);
@@ -3455,8 +3561,9 @@ static void retry_tick(pin_session_t *s, uint16_t node, double now)
         pin_format_retry_status(&st, text, sizeof(text));
         pin_logf(PIN_LOG_INFO, "session: %s\n", text);
         pin_logf(PIN_LOG_DEBUG, "session: retry: wind speed %.1fx, stop lead %.2f s, retry cycle %.1f s, "
-                 "join gap %.1f s, %llu rewinds, %u bad\n", rs.rew_rate, rs.stop_lead_s, rs.cycle_s, rs.join_s,
-                 (unsigned long long)rs.rewinds, rs.bad_slots);
+                 "join gap %.1f s, %llu rewinds, %u bad; search %02x at %.1fx (%llu)\n", rs.rew_rate,
+                 rs.stop_lead_s, rs.cycle_s, rs.join_s, (unsigned long long)rs.rewinds, rs.bad_slots,
+                 rs.search_op, rs.search_rate, (unsigned long long)rs.searches);
         s->retry_trace = rs.phase == PIN_RETRY_SEEKING ? 8 : 0;
         pin_session_push_event(s, PIN_EVT_RETRY, (int32_t)rs.phase, text);
     }
@@ -3573,17 +3680,42 @@ static void dv_tick(void *user)
                 uint8_t rew[8];
                 unsigned rl = pin_deck_build_cmd(PIN_DECK_CMD_REW, rew);
                 int was_rew = s->deck_async.cmd_len == rl && memcmp(s->deck_async.cmd, rew, rl) == 0;
-                pin_logf(PIN_LOG_WARN, "session: the deck %s the command %02x %02x\n",
+                /* a reverse search the retry tries: a deck without it says so, no warning */
+                int probe = s->deck_async.cmd[2] == 0xc3 && s->deck_async.cmd[3] >= 0x49 &&
+                            s->deck_async.cmd[3] <= 0x4f;
+                pin_logf(probe ? PIN_LOG_INFO : PIN_LOG_WARN, "session: the deck %s the command %02x %02x%s\n",
                          s->deck_async.resp_len > 0 ? "refused" : "did not answer",
-                         s->deck_async.cmd[2], s->deck_async.cmd[3]);
+                         s->deck_async.cmd[2], s->deck_async.cmd[3],
+                         probe ? " (reverse search: not on this deck, the retry tries the next / REW)" : "");
                 if (was_rew && s->rewind_before_capture)
                     s->rewind_failed = 1;
             }
-            if (st == PIN_DECK_ASYNC_DONE && s->deck_async.cmd[2] == 0x51) {
+            if (s->probe_inflight) {
+                /* what the deck supports (pin_deck_probe()) */
+                int i = s->probe_next - 1;
+                s->probe_inflight = 0;
+                if (i >= 0 && i < (int)(sizeof(s->probe_res) / sizeof(s->probe_res[0])))
+                    pin_deck_probe_answer(i, st == PIN_DECK_ASYNC_DONE, s->deck_async.resp,
+                                          s->deck_async.resp_len, s->probe_res[i], sizeof(s->probe_res[i]));
+                if (i == PIN_DECK_PROBE_EJECT) {
+                    s->deck_can_eject = st == PIN_DECK_ASYNC_DONE && s->deck_async.resp_len >= 4 &&
+                                        s->deck_async.resp[0] == 0x0c;
+                    pin_logf(PIN_LOG_INFO, "session: the deck %s eject on command\n",
+                             s->deck_can_eject ? "can" : "cannot");
+                }
+                if (s->probe_next >= pin_deck_probe_count()) {
+                    pin_logf(PIN_LOG_INFO, "session: what the deck supports (SPECIFIC INQUIRY, status):\n");
+                    for (int k = 0; k < pin_deck_probe_count(); k++)
+                        pin_logf(PIN_LOG_INFO, "session:   %-36s %s\n", pin_deck_probe(k)->name,
+                                 s->probe_res[k]);
+                }
+            } else if (s->deck_async.cmd[2] == 0x51) {
                 /* TIME CODE answer: the tape position, shown while no DV/HDV stream
-                 * carries its own timecode (winding, stopped). */
+                 * carries its own timecode (winding, stopped). A refusal (many camcorders
+                 * when stopped, or in blank tape) ends the asking after a wind just the same. */
                 pin_deck_timecode_t tc;
-                int tc_ok = pin_deck_parse_timecode(s->deck_async.resp, s->deck_async.resp_len, &tc) == 0;
+                int tc_ok = st == PIN_DECK_ASYNC_DONE &&
+                            pin_deck_parse_timecode(s->deck_async.resp, s->deck_async.resp_len, &tc) == 0;
                 if (tc_ok && deck_timecode_wanted(s))
                     snprintf(s->timecode, sizeof(s->timecode), "%02d:%02d:%02d%c%02d",
                              tc.hour, tc.minute, tc.second, tc.drop_frame ? ';' : ':', tc.frame);
@@ -3597,7 +3729,8 @@ static void dv_tick(void *user)
                 if (s->deck != PIN_DECK_REWINDING && s->deck != PIN_DECK_FAST_FORWARD)
                     s->tc_after_wind = 0;
             } else if (st == PIN_DECK_ASYNC_DONE && s->deck_async.resp_len >= 4 &&
-                       s->deck_async.resp[0] != 0x08) {
+                       s->deck_async.resp[0] != 0x08 && s->deck_async.cmd[2] != 0xc1) {
+                /* (not the answer to an eject: that echoes the command, the poll tells what follows) */
                 /* (A NOT_IMPLEMENTED (08) answer echoes the command; it says nothing about the state.) */
                 pin_deck_state_t prev = s->deck;
                 uint8_t op = s->deck_async.resp[2], mode = s->deck_async.resp[3];
@@ -3613,9 +3746,25 @@ static void dv_tick(void *user)
             }
             if (s->deck_q_valid) {
                 s->deck_q_valid = 0;
-                deck_send(s, node, s->deck_q_cmd);
+                deck_send_bytes(s, node, s->deck_q_cmd, s->deck_q_len, s->deck_q_retries);
             }
         }
+    } else if (node && (!s->eject_asked || s->eject_node != node ||
+                        (s->probe_next < pin_deck_probe_count() &&
+                         !(s->retry && pin_retry_busy(s->retry))))) {
+        /* Once per camera: what the deck supports (eject first: the Eject button). SPECIFIC
+         * INQUIRY is answered, never acted on (AV/C General 4.1, 8.3.2); one per idle slot. */
+        if (!s->eject_asked || s->eject_node != node) {
+            s->eject_asked = 1;
+            s->eject_node = node;
+            s->deck_can_eject = -1;
+            s->probe_next = 0;
+        }
+        const pin_deck_probe_t *p = pin_deck_probe(s->probe_next++);
+        s->probe_inflight = 1;
+        pin_deck_async_start_bytes(&s->deck_async, &s->link, node, p->cmd, p->len, 1,
+                                   pin_session_now());
+        s->deck_busy = 1;
     } else if (node) {
         /* ~1 Hz transport-state poll (async); drives rewind/BOT detection. While
          * the tape winds (and once more after it stopped) with no DV stream to
@@ -3858,12 +4007,18 @@ typedef struct {
     uint32_t video_index;
     double last_status_s;   /* analog_tick(): last decoder status poll */
     int auto_mismatch;      /* consecutive polls whose 50/60 Hz differs from the configured standard */
+    /* --debug: the decoder's lock / field bits as last logged (-1: none yet), and a cap of
+     * 10 such lines per 10 s, so a bad stretch of tape does not flood the log */
+    int dbg_status;
+    double dbg_win_s;
+    int dbg_win_n, dbg_skipped;
 } analog_ctx_t;
 
 static int analog_video_cb(const pinnacle_video_frame_t *f, void *user)
 {
     analog_ctx_t *ctx = user;
     pin_session_t *s = ctx->s;
+    ctx->video_index = f->index;
 
     pin_session_lock(s);
     s->stream_kind = PIN_KIND_ANALOG;
@@ -3902,7 +4057,10 @@ static int analog_video_cb(const pinnacle_video_frame_t *f, void *user)
             s->clip_write_dropped++;
         }
     } else {
-        count_frame(s, f->repeated, f->repeated);                           /* a repeated frame is a dropped one */
+        /* a repeated frame is a dropped one, and so is one the device sent twice (a bit-exact
+         * duplicate of the frame before: the decoder or FPGA lost the frame and repeated) */
+        int lost = f->repeated || f->duplicate;
+        count_frame(s, lost, lost);
         if (f->repeated && f->received && counting(s)) s->frames_damaged++; /* ...because it arrived short */
     }
 
@@ -3946,6 +4104,28 @@ static int analog_tick(void *user)
         ctx->last_status_s = now;
         pinnacle_analog_status_t ast;
         if (pinnacle_analog_get_status(&s->analog, &ast) == PINNACLE_OK) {
+            /* SAA7113 reg 0x1f: INTL, HLVLN (not locked), FIDT (60 Hz), RDCAP; the other bits
+             * (gain and white-peak limits, copy protection) follow the picture */
+            int bits = ast.raw & 0xe1;
+            if (bits != ctx->dbg_status) {
+                if (now - ctx->dbg_win_s >= 10.0) {
+                    ctx->dbg_win_s = now;
+                    ctx->dbg_win_n = 0;
+                }
+                if (ctx->dbg_win_n < 10) {
+                    ctx->dbg_win_n++;
+                    pin_logf(PIN_LOG_DEBUG, "session: analog decoder status %02x: %s, %s, %s, %s "
+                             "(%d earlier change(s) not logged); about output frame %u\n", ast.raw,
+                             ast.locked ? "locked" : "NOT locked", ast.is_60hz ? "60 Hz" : "50 Hz",
+                             ast.interlaced ? "interlaced" : "not interlaced",
+                             (ast.raw & 0x01) ? "ready" : "not ready", ctx->dbg_skipped,
+                             (unsigned)ctx->video_index);
+                    ctx->dbg_skipped = 0;
+                } else {
+                    ctx->dbg_skipped++;
+                }
+                ctx->dbg_status = bits;
+            }
             if (s->signal != ast.locked)
                 pin_session_push_event(s, PIN_EVT_INPUT_FORMAT, 0, NULL);
             s->signal = ast.locked;
@@ -4150,7 +4330,7 @@ static void do_run_analog(pin_session_t *s, pin_input_t input, int reuse)
     s->analog_valid = 1;
     worker_ready(s);
 
-    analog_ctx_t ctx = { .s = s };
+    analog_ctx_t ctx = { .s = s, .dbg_status = -1 };
     pinnacle_capture_sink_t sink = { .video = analog_video_cb, .audio = analog_audio_cb,
                                      .tick = analog_tick, .user = &ctx };
     pinnacle_capture_stats_t stats;
@@ -4619,6 +4799,7 @@ static void *worker_main(void *arg)
             s->hdv_tc_live = 0;
             reset_frame_counters(s);
             s->camera_present = -1;
+            s->eject_asked = 0;
             s->reconnecting = 0;
             s->dv_rescan = 0;
             s->analog_restart = 0;
@@ -4777,6 +4958,7 @@ pin_status_t pin_session_open(const char *device_id, pin_session_t **out)
     s->aspect_override = PIN_ASPECT_AUTO;
     s->tape_percent = -1;
     s->camera_present = -1;
+    s->eject_asked = 0;
     s->progress_pct = -1;
     pin_fmtwatch_init(&s->fmtw);
     s->preview = pin_previewer_create();
@@ -4870,6 +5052,7 @@ pin_status_t pin_session_set_input(pin_session_t *s, pin_input_t input)
     s->progress_pct = -1;
     s->signal = 0;
     s->camera_present = -1;
+    s->eject_asked = 0;
     s->deck = PIN_DECK_UNKNOWN;
     s->deck_busy = 0;
     s->tape_percent = -1;
@@ -4958,7 +5141,7 @@ pin_status_t pin_session_set_control(pin_session_t *s, pin_control_t c, int32_t 
 pin_status_t pin_session_deck(pin_session_t *s, pin_deck_cmd_t cmd)
 {
     if (!s) return PIN_ERR_ARG;
-    if ((unsigned)cmd > PIN_DECK_CMD_REW) return PIN_ERR_ARG;
+    if ((unsigned)cmd > PIN_DECK_CMD_EJECT) return PIN_ERR_ARG;
     pin_session_lock(s);
     pin_status_t st = cmd_slot_wait(s, PIN_CMD_DECK);
     pin_state_t vs = visible_state(s);
@@ -4981,6 +5164,7 @@ pin_status_t pin_session_deck(pin_session_t *s, pin_deck_cmd_t cmd)
         case PIN_DECK_CMD_STOP: s->deck = PIN_DECK_STOPPED; break;
         case PIN_DECK_CMD_FF: s->deck = PIN_DECK_FAST_FORWARD; break;
         case PIN_DECK_CMD_REW: s->deck = PIN_DECK_REWINDING; break;
+        case PIN_DECK_CMD_EJECT: s->deck = PIN_DECK_NO_TAPE; break;
         }
         if (cmd == PIN_DECK_CMD_STOP && capture_active(s)) {
             pin_cmd_t c = { .kind = PIN_CMD_CAPTURE_STOP, .stop_deck = PIN_STOP_DECK_NO };
@@ -5218,10 +5402,8 @@ pin_status_t pin_session_capture_start(pin_session_t *s, const pin_capture_opts_
         return PIN_ERR_EXISTS;
     pin_cmd_t c = { .kind = PIN_CMD_CAPTURE_START, .capture = *o, .overwrite = overwrite };
     pin_capture_opts_normalize(&c.capture);
-    /* A retry winds the deck: without start_deck (manual capture) or a deck (replay) there is
-     * nothing to wind. */
-    if ((!c.capture.start_deck || s->is_replay) &&
-        !(s->is_replay && test_seam("PIN_TEST_RETRY_REPLAY")))
+    /* A retry winds the deck: a replay has none to wind (retry_start() also needs a camera). */
+    if (s->is_replay && !test_seam("PIN_TEST_RETRY_REPLAY"))
         c.capture.retry = 0;
     /* checked again: another caller may have started one while the output was checked */
     pin_session_lock(s);
@@ -5333,6 +5515,12 @@ static void status_fill_locked(pin_session_t *s, pin_status_snapshot_t *out)
         out->retry_wind_speed = rs.rew_rate > 0 ? rs.rew_rate : s->retry_rate;
         out->retry_whole_tape = s->retry ? rs.whole : 0;
         out->retry_spool_bytes = s->retry ? rs.spool_bytes : 0;
+        out->retry_searches = rs.searches;
+        out->retry_search_op = rs.search_op;
+        out->retry_search_speed = rs.search_rate;
+        out->deck_can_eject = s->is_replay ? 1   /* the replay's deck takes every command */
+                            : s->dev.camera_node && s->eject_asked &&
+                              s->eject_node == s->dev.camera_node ? s->deck_can_eject : -1;
         if (s->input == PIN_INPUT_DV && s->dev.camera_node &&
             (s->dev.camera_vendor[0] || s->dev.camera_model[0]))
             snprintf(out->camera_name, sizeof(out->camera_name), "%s%s%s", s->dev.camera_vendor,

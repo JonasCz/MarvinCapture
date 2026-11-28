@@ -100,7 +100,7 @@ public final class MainActivity extends Activity implements CaptureService.Liste
     private LevelMeterView meters;
     private Glyphs.Button speaker, gear;
     private LinearLayout deckGroup;
-    private Glyphs.Button deckRew, deckPlay, deckStop, deckFf;
+    private Glyphs.Button deckRew, deckPlay, deckStop, deckFf, deckEject;
     private static final int BUTTON_DP = 46;   // the small round buttons (all but the capture button)
     private boolean autoCapture, forceManual, optionsShown, dualApplied;   // the capture button is "rewind and capture" (deck controls on, DV input)
     private Glyphs.RecordButton record;
@@ -545,6 +545,9 @@ public final class MainActivity extends Activity implements CaptureService.Liste
         deckPlay = deckButton(deckRow, Glyphs.PLAY, "Play", Core.DECK_PLAY);
         deckStop = deckButton(deckRow, Glyphs.STOP, "Stop", Core.DECK_STOP);
         deckFf = deckButton(deckRow, Glyphs.FF, "Fast forward", Core.DECK_FF);
+        // a fifth column only for a deck that ejects on command
+        deckEject = deckButton(deckRow, Glyphs.EJECT, "Eject", Core.DECK_EJECT);
+        ((View) deckEject.getParent()).setVisibility(View.GONE);
         deckGroup.addView(deckRow, Ui.fillWidth());
         deckGroup.setVisibility(View.GONE);
         controls.addView(deckGroup, Ui.fillWidth());
@@ -712,6 +715,8 @@ public final class MainActivity extends Activity implements CaptureService.Liste
             deckPlay.setEnabled(st.i[Core.ST_DECK_PLAY_OK] != 0);
             deckStop.setEnabled(st.i[Core.ST_DECK_STOP_OK] != 0);
             deckFf.setEnabled(st.i[Core.ST_DECK_FF_OK] != 0);
+            ((View) deckEject.getParent()).setVisibility(st.i[Core.ST_DECK_EJECT_SHOWN] != 0 ? View.VISIBLE : View.GONE);
+            deckEject.setEnabled(st.i[Core.ST_DECK_EJECT_OK] != 0);
             int ds = st.i[Core.ST_DECK];
             deckRew.setChecked(ds == Core.DECK_STATE_REWINDING);
             deckPlay.setChecked(ds == Core.DECK_STATE_PLAYING || ds == Core.DECK_STATE_RECORDING);

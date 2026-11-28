@@ -386,7 +386,7 @@ public static unsafe partial class Native
     private static partial nint pin_retry_setting_help(int which);
 
     /// <summary>Which retry setting: the order pin_retry_setting_range() / _help() number them.</summary>
-    public enum RetrySetting { Attempts = 0, WindowSeconds = 1, PrerollSeconds = 2, Trigger = 3, Checkbox = 4, Mode = 5, Storage = 6, WholeTapeNote = 7 }
+    public enum RetrySetting { Attempts = 0, WindowSeconds = 1, PrerollSeconds = 2, Trigger = 3, Checkbox = 4, Mode = 5, Storage = 6, WholeTapeNote = 7, IgnoreStartSeconds = 8, Wind = 9 }
 
     /// <summary>Range and default of a retry setting (attempts, window, preroll), from the core.</summary>
     public static (int Min, int Max, int Default) RetrySettingRange(RetrySetting which)
@@ -401,7 +401,8 @@ public static unsafe partial class Native
             return which switch
             {
                 RetrySetting.Attempts => (1, 10, 3),
-                RetrySetting.WindowSeconds => (10, 3600, 60),
+                RetrySetting.WindowSeconds => (10, 3600, 0),
+                RetrySetting.IgnoreStartSeconds => (0, 600, 5),
                 _ => (1, 30, 3),
             };
         }
@@ -646,6 +647,17 @@ public static unsafe partial class Native
     }
 
     [LibraryImport(Lib)]
+    private static partial int pin_deck_eject_button(PinState state, int deckAvailable, PinDeckState deck, int canEject, out int enabled);
+
+    /// <summary>The Eject button (core rule): returns whether it is shown (a deck that can eject), enabled whether it can be pressed.</summary>
+    public static bool DeckEjectButton(PinState state, bool deckAvailable, PinDeckState deck, int canEject, out bool enabled)
+    {
+        bool shown = pin_deck_eject_button(state, deckAvailable ? 1 : 0, deck, canEject, out int en) != 0;
+        enabled = en != 0;
+        return shown;
+    }
+
+    [LibraryImport(Lib)]
     private static partial int pin_deck_cmd_allowed(PinState state, int deckAvailable, PinDeckState deck, PinDeckCmd cmd);
 
     /// <summary>Whether the deck button for cmd is enabled (core rule; deckAvailable = a camera is on the bus).</summary>
@@ -778,7 +790,7 @@ public static unsafe partial class Native
     [LibraryImport(Lib)]
     private static partial void pin_device_display_name(in PinDeviceInfo d, byte* out_, nuint cap);
 
-    /// <summary>The device's name, with " (untested)" for a model nobody verified on hardware.</summary>
+    /// <summary>The device's name as device lists show it.</summary>
     public static string DeviceDisplayName(in PinDeviceInfo d)
     {
         const int cap = 160;

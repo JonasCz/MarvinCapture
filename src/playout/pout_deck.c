@@ -30,6 +30,8 @@ void pout_deck_timing_defaults(pout_deck_timing_t *tm)
     tm->wind_delay = 0.5;
     tm->wind_speed = 30.0;
     tm->search_settle = 1.5;
+    tm->rsearch_speed = 0;
+    tm->rsearch_fastest = 0x4f;
 }
 
 void pout_deck_init(pout_deck_t *d, const pout_tape_ops_t *ops, const pout_deck_timing_t *tm, double now)
@@ -51,7 +53,7 @@ void pout_deck_init(pout_deck_t *d, const pout_tape_ops_t *ops, const pout_deck_
 
 static int is_wind(pout_deck_mode_t m)
 {
-    return m == POUT_DECK_FF || m == POUT_DECK_REW || m == POUT_DECK_SEARCH;
+    return m == POUT_DECK_FF || m == POUT_DECK_REW || m == POUT_DECK_SEARCH || m == POUT_DECK_RSEARCH;
 }
 
 static double last_frame(const pout_deck_t *d)
@@ -77,9 +79,13 @@ static void update(pout_deck_t *d, double now)
         }
         int winding = is_wind(d->eff) && !d->settling;
         double dir = 0, wfps = d->tm.wind_speed * d->ops.fps, limit = 0;
+        if (d->eff == POUT_DECK_RSEARCH)
+            wfps = d->tm.rsearch_speed * d->ops.fps;
         if (winding) {
-            dir = d->eff == POUT_DECK_REW ? -1.0 : d->eff == POUT_DECK_FF ? 1.0 : (double)d->search_dir;
-            limit = d->eff == POUT_DECK_REW ? 0.0 : d->eff == POUT_DECK_FF ? last_frame(d) : (double)d->target;
+            dir = d->eff == POUT_DECK_REW || d->eff == POUT_DECK_RSEARCH ? -1.0
+                : d->eff == POUT_DECK_FF ? 1.0 : (double)d->search_dir;
+            limit = d->eff == POUT_DECK_REW || d->eff == POUT_DECK_RSEARCH ? 0.0
+                  : d->eff == POUT_DECK_FF ? last_frame(d) : (double)d->target;
             double dist = dir > 0 ? limit - d->pos : d->pos - limit;
             if (dist < 0)
                 dist = 0;
@@ -174,6 +180,26 @@ int pout_deck_search_frame(pout_deck_t *d, double now, int64_t frame)
     return 0;
 }
 
+int pout_deck_rsearch_ok(const pout_deck_t *d, unsigned op)
+{
+    return d->tm.rsearch_speed > 0 && op >= 0x49 && op <= 0x4f && op <= d->tm.rsearch_fastest;
+}
+
+int pout_deck_rsearch(pout_deck_t *d, double now, unsigned op)
+{
+    if (!pout_deck_rsearch_ok(d, op))
+        return -1;
+    d->rs_op = op;
+    set_mode(d, now, POUT_DECK_RSEARCH);
+    return 0;
+}
+
+unsigned pout_deck_rsearch_op(pout_deck_t *d, double now)
+{
+    update(d, now);
+    return d->mode == POUT_DECK_RSEARCH ? d->rs_op : 0;
+}
+
 int pout_deck_search_tc(pout_deck_t *d, double now, const pin_tc_t *tc)
 {
     if (!d->ops.frame_of_tc)
@@ -189,6 +215,8 @@ pout_deck_mode_t pout_deck_state(pout_deck_t *d, double now)
     update(d, now);
     if (d->mode == POUT_DECK_SEARCH)
         return d->search_dir < 0 ? POUT_DECK_REW : POUT_DECK_FF;
+    if (d->mode == POUT_DECK_RSEARCH)
+        return POUT_DECK_REW;
     return d->mode;
 }
 
@@ -247,6 +275,7 @@ pout_out_kind_t pout_deck_next_output(pout_deck_t *d, double now, int64_t *frame
         d->pos += 1.0;
         return POUT_OUT_FRAME;
     case POUT_DECK_PAUSE:
+    case POUT_DECK_RSEARCH:     /* a search picture: the frame under the head */
         if (d->ops.frames <= 0)
             return POUT_OUT_BLANK;
         *frame = pout_deck_position(d, now);

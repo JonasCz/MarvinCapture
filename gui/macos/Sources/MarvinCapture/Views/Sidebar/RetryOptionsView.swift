@@ -28,59 +28,27 @@ struct RetryOptionsButton: View {
         }
         .help("Retry settings")
         .accessibilityLabel(accessibilityName)
-        .accessibilityHint("Attempts, memory window, preroll and what damage asks for a re-read")
+        .accessibilityHint("Attempts per section and the ignored start")
         .popover(isPresented: $shown, arrowEdge: .bottom) {
             RetryOptionsView(options: options)
         }
     }
 }
 
-/// How the retry of bad sections works, in the gear's popover. Shared by the DV and HDV tabs; ranges and
-/// help texts from the core. Locked while capturing. Port of RetryOptionsView.xaml.
+/// The retry of bad sections, in the gear's popover: attempts and the ignored start. Shared by the DV and HDV
+/// tabs; ranges and help texts from the core. Locked while capturing. Port of RetryOptionsView.xaml.
 struct RetryOptionsView: View {
     @Bindable var options: RetryOptionsModel
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            VStack(alignment: .leading, spacing: 4) {
-                Picker("Retry", selection: $options.modeIndex) {
-                    Text("Automatic").tag(0)
-                    Text("Each bad section (quickest)").tag(1)
-                    Text("Whole tape, then re-read").tag(2)
-                }
-                .pickerStyle(.radioGroup)
-                .help(options.modeHelp)
-                if options.modeIndex == 2 {
-                    // the whole tape: fewer rewinds, less deck wear
-                    Text(options.wholeTapeNote).font(.caption).foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
             NumberField(title: "Attempts per section", value: $options.attempts, range: options.attemptsRange,
                         help: options.attemptsHelp, width: 52)
-            NumberField(title: "Longest section (seconds of tape)", value: $options.windowSeconds,
-                        range: options.windowRange, help: options.windowHelp, width: 64)
-            NumberField(title: "Preroll (seconds)", value: $options.prerollSeconds, range: options.prerollRange,
-                        help: options.prerollHelp, width: 52)
-            Picker("Keep held tape in", selection: $options.storageIndex) {
-                Text("Memory").tag(0)
-                Text("Temporary file next to the output").tag(1)
-            }
-            .pickerStyle(.radioGroup)
-            .help(options.storageHelp)
-            VStack(alignment: .leading, spacing: 4) {
-                Picker("Re-read on", selection: $options.triggerIndex) {
-                    Text("Any damage").tag(0)
-                    Text("Uncorrected errors only").tag(1)
-                }
-                .pickerStyle(.radioGroup)
-                .help(options.triggerHelp)
-                Text(options.triggerHelp).font(.caption).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
+            NumberField(title: "Ignore damage at start/end/scene changes (seconds, 0 = off)", value: $options.ignoreStartSeconds,
+                        range: options.ignoreStartRange, help: options.ignoreStartHelp, width: 52)
         }
         .disabled(!options.isEditable)
         .padding(16)
-        .frame(width: 360)
+        .frame(width: 320)
     }
 }

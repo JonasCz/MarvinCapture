@@ -650,7 +650,7 @@ MJ_FN(jint, pollEvent)(JNIEnv *env, jclass c, jlong s, jintArray a, jobjectArray
 
 /* The status snapshot plus everything derived from it by the core's text and enable rules.
  * Index order = Core.ST_* (ints), SL_* (longs), SD_* (doubles), SS_* (strings). */
-#define N_INTS 30
+#define N_INTS 32
 #define N_LONGS 7
 #define N_DOUBLES 10
 #define N_STRS 20
@@ -667,6 +667,8 @@ MJ_FN(jint, getStatus)(JNIEnv *env, jclass c, jlong h, jintArray ints, jlongArra
         return (jint)r;
 
     int deck_available = st.input != PIN_INPUT_DV || st.camera_present != 0;
+    int eject_ok = 0;
+    int eject_shown = pin_deck_eject_button(st.state, deck_available, st.deck, st.deck_can_eject, &eject_ok);
     char short_text[PIN_PATH_MAX + 128];
     int hub = pin_format_status_short(&st, 0, short_text, sizeof(short_text));
 
@@ -684,6 +686,7 @@ MJ_FN(jint, getStatus)(JNIEnv *env, jclass c, jlong h, jintArray ints, jlongArra
         pin_deck_cmd_allowed(st.state, deck_available, st.deck, PIN_DECK_CMD_STOP),
         pin_deck_cmd_allowed(st.state, deck_available, st.deck, PIN_DECK_CMD_FF),
         pin_capture_action_allowed(st.state, deck_available, PIN_CAPTURE_START_AUTO),
+        eject_shown, eject_ok,
     };
     jlong lv[N_LONGS] = {
         (jlong)st.frames, (jlong)st.frames_error, (jlong)st.frames_dropped, (jlong)st.bytes_written,

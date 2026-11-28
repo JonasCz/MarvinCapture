@@ -238,7 +238,8 @@ const char *pin_script_help_text(void)
         "Usage: <program> [settings and actions...]\n"
         "\n"
         "Arguments are processed left to right. Settings change what the steps after them do; actions each do one thing. An action's argument is the next word unless it starts with --; --wait=idle also works.\n"
-        "Transport actions (--rew --ff --play --pause --stop) return as soon as the deck has accepted the command, not when it has finished. Use a wait to wait for it to complete (for example --rew --wait).\n"
+        "Transport actions (--rew --ff --play --pause --stop --eject) return as soon as the deck has accepted the command, not when it has finished. Use a wait to wait for it to complete (for example --rew --wait).\n"
+        "Refused as probably not meant: a transport action or another --capture right after --capture, or --capture as the last action (each closes the capture before it gets a frame: put a wait after it), and any action after --eject.\n"
         "\n"
         "Settings:\n"
         "  -d, --device ID          device id (usb:2-1), 16-hex serial, or a .dv/.ts/.m2t file to replay (default: first device). See the device list at the end of this text. Only before the first action.\n"
@@ -261,15 +262,18 @@ const char *pin_script_help_text(void)
         "  --split                  scene split (DV/HDV): a confirmed timecode or recording-date break (HDV: or a jump of the camera's clock) starts a new file. Always on for hdv-mov and hdv-mkv. Files are named NAME-0001.EXT, NAME-0002.EXT, ... (NAME is the --capture path without its extension). A new file is only started once the new scene is at least 1 s and 1 MB long; shorter scraps are appended to the previous file.\n"
         "  --title T                metadata title, stored by avi, ffv1-mkv, h264-mkv, hevc-mkv, dv-avi, dv-mov, dv-h264-mkv, dv-hevc-mkv, hdv-mov, hdv-mkv and the analog NUT stream on stdout, and by raw .ts/.m2t (hdv-ts, also on stdout) as the DVB service name (ffprobe: the program's service_name; MediaInfo: \"Service name\"). Raw .dv (dv) files have no title. A tape that switches between DV and HDV gets it in each file whose format stores one.\n"
         "  --keep-raw               keep the raw .dv/.ts next to a rewrapped file\n"
-        "  --retry                  DV/HDV: when the camera reads damage (dirt, a dropout), rewind, read the section again and keep the best of every read (DV block by block, HDV GOP by GOP), so the file gets the cleanest copy the tape gives. Bad spots close together are re-read in one go. Needs a camera that takes deck commands; the capture sends PLAY itself. Not with --capture -.\n"
-        "  --retry-attempts N       re-reads of one bad section, 1 to 10 (default 3); two re-reads in a row that mend nothing end the section's attempts\n"
-        "  --retry-window S         the longest stretch of tape held in memory for one retry, 10 to 600 seconds (default 60, about 220 MB)\n"
-        "  --retry-preroll S        how far before a bad section the deck starts playing again, 1 to 30 seconds (default 3)\n"
+        "  --retry-attempts N       DV/HDV: retry bad sections, N re-reads of each at most (1 to 10; 0 = off, the default). When the camera reads damage (dirt, a dropout), the capture winds back, reads the section again and keeps the best of every read (DV block by block, HDV GOP by GOP), so the file gets the cleanest copy the tape gives; a section with damage left gets all N. Bad spots close together are re-read in one go. Needs a camera that takes deck commands (start the tape with --play as usual); not with --capture -. Like the other --retry settings, it comes before the first action and applies to every capture.\n"
+        "  --retry-window S         the longest stretch of tape held for one retry, 10 to 3600 seconds (at most 600 with --retry-store ram), or 0 (default): automatic, up to the whole tape\n"
+        "  --retry-preroll S        how far before a bad section the deck starts playing again, 1 to 30 seconds, or 0 (default): learned, just enough for how precisely the deck lands (twice the scatter of its landings plus a second to settle; 3 s for reverse search and 6 s for rewind until measured)\n"
+        "  --retry-ignore S         do not re-read damage within S seconds of the start or end of a recording or a scene change, 0 to 600 (default 5; 0 = off): partial frames are normal there, and a deck needs a moment to lock on after PLAY (--retry-ignore-start: the old name)\n"
+        "  --retry-wind auto|search|rew\n"
+        "                           how a retry winds back: search = reverse search (PLAY FAST REVERSE: the tape stays threaded, no unloading and reloading as with stop and rewind, less wear; the search speeds are tried fastest first, those the camera does not have are left out, without one it rewinds), rew = rewind, auto (default) = search, rewind when that is much quicker (a long way back)\n"
         "  --retry-on any|uncorrected\n"
         "                           what damage asks for a re-read: any (default; also what the camera concealed) or uncorrected (errors nobody concealed, lost frames)\n"
         "  --retry-mode auto|section|whole\n"
         "                           section: rewind as soon as a bad stretch is over (quickest for a few bad spots; a lone spot is re-read at once, the more damage follows the more is re-read in one go). whole: read to the end of the recording, then rewind once and re-read from the first damage, pass after pass: far fewer rewinds, less deck and tape wear, the file is written at the end and the drive needs room for the tape twice. auto (default): section, and whole once the tape turns out very poor\n"
-        "  --retry-store ram|file   where held tape is kept: ram (default, at most 600 s) or a temporary file next to the output (deleted afterwards; whole always uses one)\n"
+        "  --retry-store auto|ram|file\n"
+        "                           where held tape is kept: auto (default) memory for the first 60 s held, a temporary file next to the output beyond that (deleted afterwards); ram (at most 600 s); file (all of it). whole always uses a file\n"
         "  --overwrite              overwrite an existing target file (else an error)\n"
         "  Analog picture and audio controls (svideo/composite only; with defaults):\n"
         "  --brightness N           0 to 255 (default 128)\n"
@@ -278,13 +282,14 @@ const char *pin_script_help_text(void)
         "  --hue N                  -128 to 127 (default 0); works on NTSC only, ignored for PAL and SECAM\n"
         "  --sharpness N            0 to 3 (default 2); the decoder chip has four steps only\n"
         "  --audio-gain N           in tenths of a dB, -345 to 120 in steps of 15 (default 0 = 0 dB)\n"
+        "  --log FILE               also write everything printed (with --debug: the debug log) into FILE, overwriting it; use this rather than piping into Tee-Object: Ctrl+C on a PowerShell pipeline kills the program before it can finish the file. Only before the first action.\n"
         "  --debug                  status as one plain line per second, plus debug logging (raw AV/C traffic, bring-up details)\n"
         "  --exit-when-done         GUI only: close the window when the steps finish, with the exit code below. The CLI always exits when done and ignores this.\n"
         "  Settings cannot change while a capture is open (from --capture until the next transport action, --capture or the end of the arguments).\n"
         "\n"
         "Actions:\n"
-        "  --rew --ff --play --pause --stop\n"
-        "                           transport command; returns as soon as the deck accepted it (use a wait to wait for the action to complete). Closes an open capture first (the tape keeps running); --stop also stops the tape. DV/HDV input only.\n"
+        "  --rew --ff --play --pause --stop --eject\n"
+        "                           transport command; returns as soon as the deck accepted it (use a wait to wait for the action to complete). Closes an open capture first (the tape keeps running); --stop also stops the tape; --eject stops a moving tape and ejects the cassette (only on a deck that can eject on command: most camcorders cannot, exit 3). DV/HDV input only.\n"
         "  --capture PATH           start capturing to PATH; the file format comes from --format, else from the extension, else the default (see --format). It stays open across any number of waits and closes at the next transport action, the next --capture or the end of the arguments, whichever comes first. Put a wait after it, or the end of the arguments is reached at once and the capture closes immediately.\n"
         "                           A tape that changes format (DV/HDV, PAL/NTSC, HDV 1080i/720p; aspect or audio mode too, except into raw .dv) goes on in a new file in the new format, NAME-0002.EXT and so on (with --split: the next scene number). On a FAT32 drive, which takes no file over 4 GiB, a DV or HDV file goes on in the next one the same way before it gets there; an analog capture stops there, exit 4.\n"
         "                           PATH - writes the stream to stdout (pipe it into a program): DV as raw DIF, HDV as MPEG-TS, analog as NUT (YUY2 + PCM). --format is ignored; --split is refused; once per command line. If the reader exits or cannot keep up, or the tape changes between DV and HDV, the capture stops, exit 4.\n"
@@ -343,9 +348,13 @@ typedef struct {
     int deinterlace;
     int video_quality;
     int ffv1_compression;
-    int retry, retry_attempts, retry_window_s, retry_preroll_s, retry_trigger, retry_mode, retry_storage;
+    int retry, retry_attempts, retry_window_s, retry_preroll_s, retry_trigger, retry_mode, retry_storage, retry_ignore_s, retry_wind;
     int started;
     int capture_open;
+    int capture_fresh;          /* the last action was a --capture (no wait after it yet) */
+    const char *fresh_path;
+    const char *open_path;      /* the --capture that is open (capture_open) */
+    int ejected;                /* an --eject came before: no tape for what follows */
     int stdout_used;            /* a --capture - was seen: only one per script */
 } parser_t;
 
@@ -483,6 +492,7 @@ pin_status_t pin_script_parse_args(int argc, const char *const *argv, pin_script
     p.err = err;
     p.err_cap = err_cap;
     p.input = PIN_INPUT_DV;
+    p.retry_ignore_s = PIN_RETRY_IGNORE_DEFAULT;
     for (int k = 0; k < 3; k++)
         p.fmt[k] = k_default_format[k];
     p.deinterlace = PIN_DEINTERLACE_DEFAULT;
@@ -531,10 +541,10 @@ pin_status_t pin_script_parse_args(int argc, const char *const *argv, pin_script
 #define FAIL(...) do { rc = fail(&p, __VA_ARGS__); goto parse_end; } while (0)
         /* the value of a setting: after '=' or the next word, whatever it is */
         const char *val = NULL;
-        static const char *const value_opts[] = { "--device", "--input", "--std", "--format", "--aspect",
+        static const char *const value_opts[] = { "--device", "--log", "--input", "--std", "--format", "--aspect",
             "--title", "--brightness", "--contrast", "--saturation", "--hue", "--sharpness", "--audio-gain",
             "--quality", "--deinterlace", "--ffv1-compression", "--retry-attempts", "--retry-window",
-            "--retry-preroll", "--retry-on", "--retry-mode", "--retry-store" };
+            "--retry-preroll", "--retry-on", "--retry-mode", "--retry-store", "--retry-ignore", "--retry-ignore-start", "--retry-wind" };
         int takes_value = 0;
         for (unsigned k = 0; k < sizeof(value_opts) / sizeof(value_opts[0]); k++)
             if (strcmp(name, value_opts[k]) == 0)
@@ -550,14 +560,17 @@ pin_status_t pin_script_parse_args(int argc, const char *const *argv, pin_script
         int is_setting = takes_value || strcmp(name, "--split") == 0 || strcmp(name, "--keep-raw") == 0 ||
                          strcmp(name, "--overwrite") == 0 || strcmp(name, "--retry") == 0;
         if (is_setting && p.capture_open)
-            FAIL("%s cannot change while a capture is open (it ends at the next transport action, "
-                 "--capture or the end of the arguments)", name);
+            FAIL("%s comes after --capture %s, but a setting only applies to the --capture after it: "
+                 "put %s before --capture %s", name, p.open_path, name, p.open_path);
         int is_flag = strcmp(name, "--split") == 0 || strcmp(name, "--keep-raw") == 0 ||
                       strcmp(name, "--retry") == 0 ||
                       strcmp(name, "--overwrite") == 0 || strcmp(name, "--debug") == 0 ||
                       strcmp(name, "--exit-when-done") == 0;
         if (is_flag && inl)
             FAIL("%s takes no value (got \"%s\")", name, inl);
+        /* the retry is configuration: once, for every capture */
+        if (strncmp(name, "--retry-", 8) == 0 && p.started)
+            FAIL("%s must come before the first action: it applies to every capture", name);
 
         if (strcmp(name, "--device") == 0) {
             if (p.started)
@@ -566,6 +579,14 @@ pin_status_t pin_script_parse_args(int argc, const char *const *argv, pin_script
                 FAIL("%s needs a value", name);
             snprintf(sc->device, sizeof(sc->device), "%s", val);
             sc->has_device = 1;
+        } else if (strcmp(name, "--log") == 0) {
+            if (p.started)
+                FAIL("%s must come before the first action", name);
+            if (!*val)
+                FAIL("%s needs a file name", name);
+            if (strlen(val) >= sizeof(sc->log_path))
+                FAIL("--log: path too long");
+            snprintf(sc->log_path, sizeof(sc->log_path), "%s", val);
         } else if (strcmp(name, "--input") == 0) {
             pin_input_t in;
             if (strcmp(val, "dv") == 0) in = PIN_INPUT_DV;
@@ -649,7 +670,7 @@ pin_status_t pin_script_parse_args(int argc, const char *const *argv, pin_script
             p.ffv1_compression = c;
             if (!p.started) { sc->initial.has_ffv1_compression = 1; sc->initial.ffv1_compression = c; }
         } else if (strcmp(name, "--retry") == 0) {
-            p.retry = 1;
+            FAIL("--retry is now --retry-attempts N (1 to 10 re-reads of a bad section; 0 = off)");
         } else if (strcmp(name, "--retry-attempts") == 0 || strcmp(name, "--retry-window") == 0 ||
                    strcmp(name, "--retry-preroll") == 0) {
             int which = strcmp(name, "--retry-attempts") == 0 ? 0 : strcmp(name, "--retry-window") == 0 ? 1 : 2;
@@ -657,20 +678,36 @@ pin_status_t pin_script_parse_args(int argc, const char *const *argv, pin_script
             int hi = which == 0 ? PIN_RETRY_ATTEMPTS_MAX : which == 1 ? PIN_RETRY_WINDOW_MAX
                                                                       : PIN_RETRY_PREROLL_MAX;
             int32_t v;
-            if (!parse_int(val, &v) || v < lo || v > hi)
-                FAIL("%s: expected a whole number from %d to %d, got \"%s\"", name, lo, hi, val);
-            if (which == 0) p.retry_attempts = (int)v;
+            /* attempts: 0 = off; window and preroll: 0 = automatic */
+            if (!parse_int(val, &v) || ((v < lo || v > hi) && v != 0))
+                FAIL("%s: expected %sa whole number from %d to %d, got \"%s\"", name,
+                     which ? "0 (automatic) or " : "0 (off) or ", lo, hi, val);
+            if (which == 0) {
+                p.retry_attempts = (int)v;
+                p.retry = v > 0;
+            }
             else if (which == 1) p.retry_window_s = (int)v;
             else p.retry_preroll_s = (int)v;
+        } else if (strcmp(name, "--retry-ignore") == 0 || strcmp(name, "--retry-ignore-start") == 0) {
+            int32_t v;
+            if (!parse_int(val, &v) || v < 0 || v > PIN_RETRY_IGNORE_MAX)
+                FAIL("%s: expected a whole number from 0 to %d, got \"%s\"", name, PIN_RETRY_IGNORE_MAX, val);
+            p.retry_ignore_s = (int)v;
+        } else if (strcmp(name, "--retry-wind") == 0) {
+            if (ieq(val, "auto")) p.retry_wind = PIN_RETRY_BACK_AUTO;
+            else if (ieq(val, "search")) p.retry_wind = PIN_RETRY_BACK_SEARCH;
+            else if (ieq(val, "rew")) p.retry_wind = PIN_RETRY_BACK_REWIND;
+            else FAIL("--retry-wind: expected auto, search or rew, got \"%s\"", val);
         } else if (strcmp(name, "--retry-mode") == 0) {
             if (ieq(val, "auto")) p.retry_mode = PIN_RETRY_AUTO;
             else if (ieq(val, "section")) p.retry_mode = PIN_RETRY_EACH_SECTION;
             else if (ieq(val, "whole")) p.retry_mode = PIN_RETRY_WHOLE_TAPE;
             else FAIL("--retry-mode: expected auto, section or whole, got \"%s\"", val);
         } else if (strcmp(name, "--retry-store") == 0) {
-            if (ieq(val, "ram")) p.retry_storage = PIN_RETRY_IN_MEMORY;
+            if (ieq(val, "auto")) p.retry_storage = PIN_RETRY_STORAGE_AUTO;
+            else if (ieq(val, "ram")) p.retry_storage = PIN_RETRY_IN_MEMORY;
             else if (ieq(val, "file")) p.retry_storage = PIN_RETRY_IN_FILE;
-            else FAIL("--retry-store: expected ram or file, got \"%s\"", val);
+            else FAIL("--retry-store: expected auto, ram or file, got \"%s\"", val);
         } else if (strcmp(name, "--retry-on") == 0) {
             if (ieq(val, "any")) p.retry_trigger = PIN_RETRY_ON_ANY_DAMAGE;
             else if (ieq(val, "uncorrected")) p.retry_trigger = PIN_RETRY_ON_UNCORRECTED;
@@ -699,18 +736,27 @@ pin_status_t pin_script_parse_args(int argc, const char *const *argv, pin_script
                 *settings_control_slot(&sc->initial, c) = v;
             }
         } else if (strcmp(name, "--rew") == 0 || strcmp(name, "--ff") == 0 || strcmp(name, "--play") == 0 ||
-                   strcmp(name, "--pause") == 0 || strcmp(name, "--stop") == 0) {
+                   strcmp(name, "--pause") == 0 || strcmp(name, "--stop") == 0 ||
+                   strcmp(name, "--eject") == 0) {
             if (inl)
                 FAIL("%s takes no value (got \"%s\")", name, inl);
             if (is_analog(&p))
                 FAIL("%s needs the DV input; analog inputs have no deck", name);
+            /* what is probably not meant: */
+            if (p.capture_fresh)
+                FAIL("%s right after --capture %s closes that capture before it gets a frame: put a wait "
+                     "between them (for example --capture FILE --wait nosignal=00:00:30 %s)", name,
+                     p.fresh_path, name);
+            if (p.ejected && strcmp(name, "--eject") != 0)
+                FAIL("%s after --eject: the cassette is out", name);
             pin_script_item_t *it = item_add(&p);
             if (!it) { rc = PIN_ERR_NOMEM; break; }
             it->kind = PIN_SITEM_STEP;
             it->step = sc->nsteps++;
+            p.ejected = strcmp(name, "--eject") == 0;
             it->step_kind = strcmp(name, "--rew") == 0 ? PIN_SSTEP_REW : strcmp(name, "--ff") == 0 ? PIN_SSTEP_FF
                             : strcmp(name, "--play") == 0 ? PIN_SSTEP_PLAY : strcmp(name, "--pause") == 0 ? PIN_SSTEP_PAUSE
-                            : PIN_SSTEP_STOP;
+                            : strcmp(name, "--eject") == 0 ? PIN_SSTEP_EJECT : PIN_SSTEP_STOP;
             p.started = 1;
             p.capture_open = 0;
         } else if (strcmp(name, "--capture") == 0) {
@@ -718,6 +764,11 @@ pin_status_t pin_script_parse_args(int argc, const char *const *argv, pin_script
                 inl = argv[++i];
             if (!inl || !*inl)
                 FAIL("--capture needs a file name (or - for stdout)");
+            if (p.capture_fresh)
+                FAIL("--capture %s right after --capture %s: the first one would get nothing; put a wait "
+                     "between them", inl, p.fresh_path);
+            if (p.ejected)
+                FAIL("--capture after --eject: the cassette is out");
             if (strlen(inl) >= PIN_PATH_MAX)
                 FAIL("--capture: path too long");
             pin_script_item_t *it = item_add(&p);
@@ -742,6 +793,8 @@ pin_status_t pin_script_parse_args(int argc, const char *const *argv, pin_script
             c->retry_trigger = p.retry_trigger;
             c->retry_mode = p.retry_mode;
             c->retry_storage = p.retry_storage;
+            c->retry_ignore_s = p.retry_ignore_s;
+            c->retry_wind = p.retry_wind;
             for (int k = 0; k < 3; k++)
                 c->format[k] = p.fmt[k];
             if (strcmp(inl, "-") == 0) {
@@ -783,9 +836,13 @@ pin_status_t pin_script_parse_args(int argc, const char *const *argv, pin_script
             }
             p.started = 1;
             p.capture_open = 1;
+            p.capture_fresh = 1;
+            p.fresh_path = inl;
+            p.open_path = inl;
         } else if (strcmp(name, "--wait") == 0 || strcmp(name, "--wait-any") == 0 ||
                    strcmp(name, "--wait-all") == 0) {
             int bare_ok = strcmp(name, "--wait") == 0;
+            p.capture_fresh = 0;
             if (!inl && i + 1 < argc && !(argv[i + 1][0] == '-' && argv[i + 1][1] == '-'))
                 inl = argv[++i];
             if (!inl && !bare_ok)
@@ -832,6 +889,11 @@ pin_status_t pin_script_parse_args(int argc, const char *const *argv, pin_script
             FAIL("unknown option \"%s\"", arg);
         }
 #undef FAIL
+    }
+    if (rc == PIN_OK && p.capture_fresh && !sc->help) {
+        /* the end of the arguments closes it at once */
+        rc = fail(&p, "--capture %s is the last action, so it closes at once and gets nothing: put a "
+                  "wait after it (for example --wait nosignal=00:00:30)", p.fresh_path);
     }
 parse_end:
     if (rc != PIN_OK) {
@@ -886,6 +948,7 @@ pin_status_t pin_script_step_description(const pin_script_t *sc, int step, char 
         case PIN_SSTEP_PLAY: snprintf(out, cap, "play"); break;
         case PIN_SSTEP_PAUSE: snprintf(out, cap, "pause"); break;
         case PIN_SSTEP_STOP: snprintf(out, cap, "stop"); break;
+        case PIN_SSTEP_EJECT: snprintf(out, cap, "eject"); break;
         case PIN_SSTEP_CAPTURE:
             snprintf(out, cap, "capture %s", it->cap.path);
             /* HDV MOV / MKV always split into scenes: say so where --split was not given */
