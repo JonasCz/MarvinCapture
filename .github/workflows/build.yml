@@ -52,6 +52,10 @@ on:
           - draft release
           - release
         default: artifacts only
+      version:
+        description: "Version of this build, like 1.1 (empty: \"version\" from VERSION)"
+        type: string
+        default: ""
       release_title:
         description: "Release title (empty: MarvinCapture <version>)"
         type: string
@@ -73,6 +77,13 @@ jobs:
       version: ${{ steps.plan.outputs.version }}
     steps:
       - uses: actions/checkout@v5
+
+      - name: Set the version
+        if: inputs.version != ''
+        shell: bash
+        env:
+          VERSION_INPUT: ${{ inputs.version }}
+        run: scripts/set-version.sh "$VERSION_INPUT"
 
       - id: plan
         env:
@@ -140,6 +151,13 @@ jobs:
         with:
           # the macOS app's build number is the commit count
           fetch-depth: ${{ matrix.os == 'macos' && '0' || '1' }}
+
+      - name: Set the version
+        if: inputs.version != ''
+        shell: bash
+        env:
+          VERSION_INPUT: ${{ inputs.version }}
+        run: scripts/set-version.sh "$VERSION_INPUT"
 
       # FFmpeg: the static build per platform, keyed on build-ffmpeg.sh (whose stamp the
       # build scripts check, so they skip the build on a hit); for Android also on
@@ -326,6 +344,13 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v5
+
+      - name: Set the version
+        if: inputs.version != ''
+        shell: bash
+        env:
+          VERSION_INPUT: ${{ inputs.version }}
+        run: scripts/set-version.sh "$VERSION_INPUT"
 
       - uses: actions/download-artifact@v8
         with:
