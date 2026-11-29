@@ -22,6 +22,7 @@ Modern, native GUIs for Windows and Mac, plus a flexible command-line applicatio
 ![screenshot MacOS](docs/images/screenshot-mac.jpg)
 
 * Native applications for Mac/Windows
+* Application for Android, (intended for use with tapeless camcorder setups, does not have all features)
 * Command-line interface for Mac/Windows/Linux, exposing all features that the GUI has and designed for use in automated piplelines, exposing deck controls/capture actions, and timeouts. The GUI can also be launched via command line and given configuration and actions to execute.
 * Both sharing a user-space LibUSB based driver.
 * Support for multiple instances at a time, each instance can connect to a different device.
@@ -119,6 +120,9 @@ sudo apt install ~/Downloads/marvincapture_<version>_amd64.deb
 This installs `/usr/bin/MarvinCaptureCLI` (program, core library and firmware are in `/usr/lib/marvincapture/`) and two udev rules: one gives all users access to the capture devices, the other to `/dev/cpu_dma_latency` (see below), so no sudo is needed to capture. Unplug and replug the device after installing.
 
 To uninstall: `sudo apt remove marvincapture`.
+
+### Android:
+* Install the APK from the releases section. Note that Android is less well tested as I don't use it myself.
 
 ## Reliability, performance & correctness
 
