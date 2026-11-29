@@ -1,5 +1,5 @@
 {
-  "version": "1.0",
-  "release_notes": "First public release.",
+  "version": "1.1",
+  "release_notes": "Improvements to reliability, new output formats, Android version, and more.",
   "download_url": "https://github.com/JonasCz/MarvinCapture/releases/latest"
 }
