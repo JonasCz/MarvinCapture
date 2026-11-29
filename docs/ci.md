@@ -11,7 +11,7 @@ installers on:
 |---|---|---|---|
 | Dependencies | `scripts/install-deps.sh [--tests]` | `scripts\install-deps.ps1 -Arch <x64\|arm64> -Msys2 <root> -Refresh [-Tests]` (after `setup-msys2` installed a bare MSYS2, and `setup-dotnet`) | none (preinstalled on the runner) |
 | Build + installer | `scripts/package-macos.sh` / `scripts/package-linux.sh` `[--skip-tests]` | `scripts\package-windows.ps1 -Arch <x64\|arm64> -Msys2 <root> [-SkipTests]` | `scripts/build-android.sh --release --abi arm64-v8a` |
-| Release | `scripts/publish-release.sh [--draft] [--title T] [--notes N] <dir>` (and `--check` before building) | | |
+| Release | `scripts/publish-release.sh [--draft] <dir>` (and `--check` before building) | | |
 
 ## Options
 
@@ -19,22 +19,23 @@ installers on:
 |---|---|---|
 | Windows x86_64 / arm64, macOS arm64 / x86_64, Linux x86_64 / arm64, Android arm64 | all on | one checkbox per platform; unticked ones don't start a runner |
 | Run the ctest suite | off | on: `--tests` / `-Tests` for the dependencies, which adds the ffmpeg command-line tool the suite makes its test recordings with (see [below](#tests)); off: `--skip-tests` / `-SkipTests` for the build, and no ffmpeg. Not for Android: the core's tests cannot run on an Android target there |
-| What to do with the installers | artifacts only | `artifacts only`, `draft release` or `release` |
-| Release title | empty | `MarvinCapture <version>` when empty |
-| Release notes | empty | `"release_notes"` from `VERSION` when empty |
+| What to do with the installers | artifacts only | `artifacts only` or `draft release` |
+| Version | empty | the version of this build, like `1.1`; empty: `"version"` from `VERSION` (which stays untouched: bump it after the release is out) |
+
+A release is always titled `MarvinCapture <version>` and carries `"release_notes"` from `VERSION`.
 
 **Artifacts only**: each platform's installer is an artifact of the run (run page,
 bottom; kept 30 days), one per platform: the installer file itself, not a zip of it
 (`actions/upload-artifact` with `archive: false`, so the download is the `.exe`, `.pkg`, `.deb` or `.apk`).
 
-**Draft release** / **release**: after all selected platforms built,
-`scripts/publish-release.sh` creates the release `v<version>` (`"version"` from
+**Draft release**: after all selected platforms built,
+`scripts/publish-release.sh` creates the release `v<version>` (the Version input, else `"version"` from
 `VERSION`) on the run's commit with the installers (`.exe`, `.pkg`, `.deb`, the
 Android `.apk`) and a `SHA256SUMS.txt` over them. A draft is only visible to maintainers until it
-is published on the Releases page, which is also the place for longer notes than the
-one-line input (the notes are Markdown). The run stops before building if a release
+is published on the Releases page, which is also the place to edit the notes (Markdown).
+The run stops before building if a release
 for that version already exists (drafts included) or the tag is on another commit:
-bump `VERSION` first, as described in [building.md](building.md#installers); and, with
+pick another Version, or bump `VERSION` as described in [building.md](building.md#installers); and, with
 Android ticked, if the [Android signing key](#android-signing-key) is not set up
 (`publish-release.sh` itself also refuses a debug-signed APK). Publish from a run with
 all seven platforms: the release only holds the installers of the platforms the run built.

@@ -79,7 +79,8 @@ REPO="$(gh repo view ${REPO_ARGS[@]+"${REPO_ARGS[@]}"} --json nameWithOwner --jq
 if gh release view "${TAG}" --repo "${REPO}" >/dev/null 2>&1; then
     die "a release for ${TAG} already exists in ${REPO} (maybe a draft): bump \"version\" in VERSION, or delete that release"
 fi
-TAG_COMMIT="$(gh api "repos/${REPO}/commits/${TAG}" --jq .sha 2>/dev/null || true)"
+# gh prints the error body to stdout on failure (no such tag), so only trust the output on success
+TAG_COMMIT="$(gh api "repos/${REPO}/commits/${TAG}" --jq .sha 2>/dev/null)" || TAG_COMMIT=""
 if [[ -n "${TAG_COMMIT}" && "${TAG_COMMIT}" != "${COMMIT}" ]]; then
     die "tag ${TAG} already exists on another commit (${TAG_COMMIT}): bump \"version\" in VERSION"
 fi

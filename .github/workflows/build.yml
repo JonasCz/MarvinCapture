@@ -50,18 +50,9 @@ on:
         options:
           - artifacts only
           - draft release
-          - release
         default: artifacts only
       version:
         description: "Version of this build, like 1.1 (empty: \"version\" from VERSION)"
-        type: string
-        default: ""
-      release_title:
-        description: "Release title (empty: MarvinCapture <version>)"
-        type: string
-        default: ""
-      release_notes:
-        description: "Release notes (empty: release_notes from VERSION; edit a draft on GitHub for longer text)"
         type: string
         default: ""
 
@@ -368,9 +359,5 @@ jobs:
       - name: Create the release
         env:
           GH_TOKEN: ${{ github.token }}
-          TITLE: ${{ inputs.release_title }}
-          NOTES: ${{ inputs.release_notes }}
-          DRAFT: ${{ inputs.publish == 'draft release' }}
         run: |
-          scripts/publish-release.sh --title "$TITLE" --notes "$NOTES" \
-            $([[ "$DRAFT" == true ]] && echo --draft) "$RUNNER_TEMP/installers" | tee -a "$GITHUB_STEP_SUMMARY"
+          scripts/publish-release.sh --draft "$RUNNER_TEMP/installers" | tee -a "$GITHUB_STEP_SUMMARY"
