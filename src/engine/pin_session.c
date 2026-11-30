@@ -244,12 +244,9 @@ static pin_state_t visible_state(const pin_session_t *s)
 static void set_state(pin_session_t *s, pin_state_t st)
 {
     int kind = s->input == PIN_INPUT_DV ? 0 : 1;
-    /* Bring-up outcome of the device, for the back-off of the next session on it
-     * (pin_handover.h). An error while closing or switching the input is no failure of it. */
-    if (!s->is_replay && s->state == PIN_STATE_PREPARING && st == PIN_STATE_ERROR &&
-        !s->worker_stop && !s->loop_stop)
-        pin_handover_failed(s->device_id, pin_session_now());
-    else if (!s->is_replay && st == PIN_STATE_READY && s->state != PIN_STATE_READY)
+    /* A bring-up that worked clears the back-off of the device (pin_handover.h; failures are
+     * counted by set_init_error()). */
+    if (!s->is_replay && st == PIN_STATE_READY && s->state != PIN_STATE_READY)
         pin_handover_succeeded(s->device_id);
     if (st == PIN_STATE_PREPARING && s->state != PIN_STATE_PREPARING) {
         s->prepare_start_s = pin_session_now();
@@ -560,6 +557,9 @@ static void set_init_error(pin_session_t *s, pinnacle_status_t pst, const char *
         pin_logf(PIN_LOG_INFO, "session: bring-up cancelled\n");
         return;
     }
+    /* the unit did not come up: the next session on it waits a little first (back-off); an
+     * unplugged unit or one in use elsewhere fails before this and is not held back */
+    pin_handover_failed(s->device_id, pin_session_now());
     if (pst == PINNACLE_ERR_BITSTREAM_READ)
         snprintf(msg, sizeof(msg), "Cannot read FPGA bitstream %s", fw);
     else if (pst == PINNACLE_ERR_NOT_READY)
@@ -4816,11 +4816,12 @@ static int replay_run(pin_session_t *s)
  * worker thread
  * ==================================================================== */
 
-/* The worker should leave what it is waiting for: the session closes, or a new command came. */
+/* The worker should leave what it is waiting for: the session closes, or a newer input switch
+ * came (another command, e.g. a capture stop, is handled by the bring-up that follows). */
 static int worker_interrupted(pin_session_t *s)
 {
     pin_session_lock(s);
-    int stop = s->worker_stop || s->cmd.pending;
+    int stop = superseded(s);
     pin_session_unlock(s);
     return stop;
 }
@@ -4841,7 +4842,7 @@ static int bringup_backoff(pin_session_t *s)
         if (left <= 0)
             return 0;
         pin_session_lock(s);
-        int stop = s->worker_stop || s->cmd.pending;
+        int stop = superseded(s);
         snprintf(s->step_text, sizeof(s->step_text), "Trying again in %d s", (int)ceil(left));
         pin_session_unlock(s);
         if (stop)
@@ -5158,6 +5159,7 @@ void pin_session_close(pin_session_t *s)
     pin_cmd_t cmd = { .kind = PIN_CMD_CLOSE };
     pthread_mutex_lock(&s->mtx);
     s->worker_stop = 1;
+    s->loop_stop = 1;   /* again under the lock: a worker taking a SET_INPUT just now resets it */
     s->cmd = cmd;
     s->cmd.pending = 1;
     pthread_cond_signal(&s->cmd_posted);

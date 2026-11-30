@@ -234,6 +234,7 @@ typedef struct {
     char id[PINNACLE_ENUM_ID_MAX];
     uint8_t usb_address;
     int probed;             /* the device was opened and asked, whether or not it answered */
+    time_t last_try;        /* when it was last tried without getting that far (0: never) */
     uint32_t guid_hi, guid_lo;
     int guid_known;
 } guid_cache_entry_t;
@@ -426,8 +427,14 @@ int pin_enumerate(pin_device_info_t *out, int max)
              * window opening the unit at that moment got "in use". Its GUID is published by the
              * bring-up. */
             const pinnacle_model_t *pm = pinnacle_model_lookup(entries[i].pid);
-            if (!c->probed && entries[i].state == PINNACLE_ENUM_READY && !(pm && pm->fx2_firmware))
+            /* A probe that did not get through is tried again after a while, not at every
+             * rescan of the device watcher (each opens the unit and flips its lock). */
+            time_t now = time(NULL);
+            if (!c->probed && entries[i].state == PINNACLE_ENUM_READY && !(pm && pm->fx2_firmware) &&
+                (c->last_try == 0 || now - c->last_try >= 30 || now < c->last_try)) {
+                c->last_try = now;
                 probe_guid(c);
+            }
             if (c->guid_known) { ghi = c->guid_hi; glo = c->guid_lo; gknown = 1; }
             pthread_mutex_unlock(&g_guid_cache_mtx);
         }
@@ -504,7 +511,8 @@ pin_status_t pin_open(const char *device_id, pin_session_t **out)
     WATCHED(pin_status_t, pin_session_open(device_id, out));
 }
 
-void pin_close(pin_session_t *s) { WATCHED_VOID(pin_session_close(s)); }
+/* not watched: it blocks by design (the CLI's close, Android's close thread) */
+void pin_close(pin_session_t *s) { pin_session_close(s); }
 void pin_close_async(pin_session_t *s) { WATCHED_VOID(pin_session_close_async(s)); }
 int pin_close_wait(int timeout_ms) { return pin_session_close_wait(timeout_ms); }
 

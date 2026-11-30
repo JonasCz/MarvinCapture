@@ -699,9 +699,10 @@ pinnacle_status_t pinnacle_ensure_fx2(pinnacle_device_t *dev, const char *any_fi
      * port: close our handle, then re-open by port path until the probe works. */
     fx2_drop_handle(dev);
     pinnacle_progress(dev, "Waiting for the USB controller to restart", -1);
+    /* Not cancelled: the unit is off the bus until it comes back, and a session going on with
+     * it (a newer input switch) needs it back; a close waits on its own thread. */
     for (int waited = 0; waited < 10000; waited += 250) {
-        if (wait_ms(dev, 250))
-            return PINNACLE_ERR_CANCELLED;
+        sleep_ms(250);
         if (fx2_reopen(dev, id) == PINNACLE_OK && fx2_probe(dev)) {
             pin_logf(PIN_LOG_INFO, "pinnacle: FX2 firmware running\n");
             return PINNACLE_OK;
