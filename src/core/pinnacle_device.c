@@ -78,6 +78,28 @@ static void sleep_ms(unsigned ms)
     nanosleep(&ts, NULL);
 }
 
+static int cancelled(const pinnacle_device_t *dev)
+{
+    if (dev->cancel && *dev->cancel) {
+        pin_logf(PIN_LOG_DEBUG, "pinnacle: bring-up left early (step \"%s\")\n", dev->progress_last);
+        return 1;
+    }
+    return 0;
+}
+
+/* sleep_ms() in slices of at most 50 ms; 1 if the bring-up was cancelled meanwhile. */
+static int wait_ms(const pinnacle_device_t *dev, unsigned ms)
+{
+    while (ms > 0) {
+        if (dev->cancel && *dev->cancel)
+            return cancelled(dev);
+        unsigned slice = ms > 50 ? 50 : ms;
+        sleep_ms(slice);
+        ms -= slice;
+    }
+    return cancelled(dev);
+}
+
 #define BULK_TIMEOUT_MS 2000
 
 const char *pinnacle_strerror(pinnacle_status_t status)
@@ -103,6 +125,7 @@ const char *pinnacle_strerror(pinnacle_status_t status)
     case PINNACLE_ERR_FD_REENUMERATE:
         return "this model needs its USB controller firmware loaded and then reappears as a new USB "
                "device; reopening it from a file descriptor (Android) is not supported yet";
+    case PINNACLE_ERR_CANCELLED: return "the bring-up was cancelled";
     }
     return "unknown error";
 }
@@ -412,6 +435,11 @@ static pinnacle_status_t upload_bitstream(pinnacle_device_t *dev, const char *pa
     for (unsigned i = 0; i < PINNACLE_BITSTREAM_CHUNK_COUNT; i++) {
         unsigned chunk_len = PINNACLE_BITSTREAM_CHUNK_SIZES[i];
         int transferred = 0;
+        if (cancelled(dev)) {
+            /* the FPGA holds half a design: the next bring-up finds no known one and starts cold */
+            status = PINNACLE_ERR_CANCELLED;
+            break;
+        }
         int rc = libusb_bulk_transfer(dev->handle, PINNACLE_EP_CMD_OUT,
                                        buf + offset, (int)chunk_len,
                                        &transferred, BULK_TIMEOUT_MS);
@@ -672,7 +700,8 @@ pinnacle_status_t pinnacle_ensure_fx2(pinnacle_device_t *dev, const char *any_fi
     fx2_drop_handle(dev);
     pinnacle_progress(dev, "Waiting for the USB controller to restart", -1);
     for (int waited = 0; waited < 10000; waited += 250) {
-        sleep_ms(250);
+        if (wait_ms(dev, 250))
+            return PINNACLE_ERR_CANCELLED;
         if (fx2_reopen(dev, id) == PINNACLE_OK && fx2_probe(dev)) {
             pin_logf(PIN_LOG_INFO, "pinnacle: FX2 firmware running\n");
             return PINNACLE_OK;
@@ -806,7 +835,8 @@ static pinnacle_status_t prebitstream_full(pinnacle_device_t *dev)
         pin_logf(PIN_LOG_WARN,
                 "pinnacle: prebitstream handshake not ready yet, retrying in %u ms "
                 "(settling after a fresh replug)\n", prebitstream_retry_delays_ms[attempt]);
-        sleep_ms(prebitstream_retry_delays_ms[attempt]);
+        if (wait_ms(dev, prebitstream_retry_delays_ms[attempt]))
+            return PINNACLE_ERR_CANCELLED;
     }
     if (ready != PINNACLE_OK)
         return ready;
@@ -834,6 +864,8 @@ static pinnacle_status_t pinnacle_init_hardware_ex(pinnacle_device_t *dev,
     pinnacle_status_t fx2 = pinnacle_ensure_fx2(dev, bitstream_path);
     if (fx2 != PINNACLE_OK)
         return fx2;
+    if (cancelled(dev))
+        return PINNACLE_ERR_CANCELLED;
 
     /* Warm start: the OHCI design is already running (a DV session before, or a restart
      * of the program). The pre-sequence, the upload and the settle wait exist only to
@@ -879,9 +911,11 @@ static pinnacle_status_t pinnacle_init_hardware_ex(pinnacle_device_t *dev,
         if (pre != PINNACLE_OK)
             return pre;
     }
+    if (cancelled(dev))
+        return PINNACLE_ERR_CANCELLED;
 
     pinnacle_status_t status = upload_bitstream(dev, bitstream_path);
-    if (status != PINNACLE_OK && short_start) {
+    if (status != PINNACLE_OK && status != PINNACLE_ERR_CANCELLED && short_start) {
         pin_logf(PIN_LOG_WARN, "pinnacle: upload failed after the short start, retrying with the "
                         "full power-up sequence\n");
         status = prebitstream_full(dev);
@@ -904,8 +938,10 @@ static pinnacle_status_t pinnacle_init_hardware_ex(pinnacle_device_t *dev,
      * upload returns, so ask for it instead of sleeping for the whole 1.5 s. */
     if (fpga == PINNACLE_FPGA_CAPTURE || fpga == PINNACLE_FPGA_OHCI || fpga == PINNACLE_FPGA_OTHER)
         dv_settle_fast(dev);
-    else
-        sleep_ms(1500);
+    else if (wait_ms(dev, 1500))
+        return PINNACLE_ERR_CANCELLED;
+    if (cancelled(dev))
+        return PINNACLE_ERR_CANCELLED;
 
     pinnacle_progress(dev, "Finishing FPGA start-up", -1);
     /* "06 00" -> "06 01" exchange on the config channel right after the

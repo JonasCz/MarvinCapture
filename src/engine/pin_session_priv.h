@@ -96,6 +96,8 @@ struct pin_session {
     char device_id[PIN_PATH_MAX];
     pinnacle_device_t dev;
     pinnacle_lock_t *lock;
+    int lock_deferred;            /* the lock is taken by the worker once another holder in this
+                                     process has let the unit go (pin_handover.h) */
 
     pthread_t worker_thread;
     int worker_started;
@@ -103,6 +105,8 @@ struct pin_session {
     volatile int loop_stop;       /* ask just the current stream/analog loop to return */
 
     pthread_mutex_t mtx;          /* guards everything below except *_atomic-documented fields */
+    const char *volatile mtx_where; /* pin_session_lock()'s caller holding mtx now, NULL: none */
+    double mtx_t0;                /* when it took it */
 
     pin_cmd_t cmd;
     pthread_cond_t cmd_posted;    /* worker wakes when a command lands */
@@ -375,7 +379,11 @@ struct pin_session {
 void pin_session_push_event(pin_session_t *s, pin_event_kind_t kind, int32_t a, const char *text);
 
 /* Locked accessors used by pin_api.c and pin_preview.c. */
-void pin_session_lock(pin_session_t *s);
+/* The session lock, timed: taking it after a wait of 0.5 s or more, and letting it go after
+ * holding it that long, is logged with where (diagnostics for a GUI that stops responding:
+ * its UI thread's calls wait for this lock). */
+void pin_session_lock_at(pin_session_t *s, const char *where);
+#define pin_session_lock(s) pin_session_lock_at((s), __func__)
 void pin_session_unlock(pin_session_t *s);
 
 double pin_session_now(void);

@@ -195,6 +195,7 @@ public final class CaptureService extends Service {
     public void onDestroy() {
         destroyed = true;
         handler.removeCallbacksAndMessages(null);
+        Core.uiHeartbeat(false);
         unregisterReceiver(detachReceiver);
         flushFinishedNow();
         // No waiting for the capture's end here (the main thread cannot poll): the close finalises it.
@@ -556,6 +557,9 @@ public final class CaptureService extends Service {
     }
 
     private void tick() {
+        // The core logs when the main thread stops coming back here; only while the activity is shown
+        // (otherwise the tick is slow and the system may hold it back on purpose).
+        Core.uiHeartbeat(listenerVisible);
         Core.drainProcessLog();
         if (session != 0) {
             status.read(session);

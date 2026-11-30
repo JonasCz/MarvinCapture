@@ -45,6 +45,7 @@ public sealed partial class MainWindow : Window
     private D3DPreview? _preview;
     private string? _openedDeviceId;
     private bool _startupDone;
+    private bool _selectWhenListed;   // startup is waiting for the core's first device list
 
     private bool _allowClose;
     private bool _finalizingForClose;
@@ -330,15 +331,14 @@ public sealed partial class MainWindow : Window
         }
 
         VM.RefreshDevices();
-        var preferred = _script is not null ? _scriptDevice : null;
-        // Selecting the device loads its own settings; the command-line settings go on top of them.
-        VM.SelectedDevice = VM.PickInitialDevice(string.IsNullOrEmpty(preferred) ? null : preferred);
-        if (_script is not null)
+        if (VM.DevicesPending)
         {
-            VM.ApplyScriptSettings(in _scriptSettings);
+            _selectWhenListed = true; // the device watch reports the first list (OnDevicesChanged)
         }
-        _startupDone = true;
-        OpenSelectedIfNeeded();
+        else
+        {
+            SelectStartupDevice();
+        }
 
         _statusTimer.Start();
         _meterTimer.Start();
@@ -353,6 +353,20 @@ public sealed partial class MainWindow : Window
         {
             await ShowHelpAsync(_launchError);
         }
+    }
+
+    /// <summary>The device to start with, once the core has listed the devices: launch preset, else last used, else the first usable.</summary>
+    private void SelectStartupDevice()
+    {
+        var preferred = _script is not null ? _scriptDevice : null;
+        // Selecting the device loads its own settings; the command-line settings go on top of them.
+        VM.SelectedDevice = VM.PickInitialDevice(string.IsNullOrEmpty(preferred) ? null : preferred);
+        if (_script is not null)
+        {
+            VM.ApplyScriptSettings(in _scriptSettings);
+        }
+        _startupDone = true;
+        OpenSelectedIfNeeded();
     }
 
     private void OpenSelectedIfNeeded()
@@ -436,6 +450,7 @@ public sealed partial class MainWindow : Window
 
     private void OnStatusTick()
     {
+        Native.UiHeartbeat(true); // the core logs when the UI thread stops coming back here
         VM.Tick();
 
         bool hasVideo = VM.Session is { IsInvalid: false } && _preview is not null &&
@@ -557,6 +572,15 @@ public sealed partial class MainWindow : Window
             return;
         }
         VM.RefreshDevices();
+        if (_selectWhenListed)
+        {
+            if (!VM.DevicesPending)
+            {
+                _selectWhenListed = false;
+                SelectStartupDevice();
+            }
+            return;
+        }
 
         // The open device was unplugged: drop the session (a running capture
         // ends with an error from the core and is finalised by it; the core's
@@ -1240,7 +1264,7 @@ public sealed partial class MainWindow : Window
         Close();
     }
 
-    /// <summary>Stops the timers, then closes the session: pin_close blocks until any capture is finalised. Also the forced session end (logoff, shutdown).</summary>
+    /// <summary>Stops the timers, then closes the session and waits until it is closed (any capture finalised). Also the forced session end (logoff, shutdown).</summary>
     private void ReleaseSession()
     {
         if (_released)
@@ -1248,6 +1272,7 @@ public sealed partial class MainWindow : Window
             return;
         }
         _released = true;
+        Native.UiHeartbeat(false);
         _statusTimer.Stop();
         _meterTimer.Stop();
         _closing = true;
@@ -1256,6 +1281,12 @@ public sealed partial class MainWindow : Window
         _preview?.Dispose();
         _preview = null;
         VM.Dispose();
+        // The session is closed on a core thread (pin_close_async): wait for it, so files are
+        // finalised and the device let go before the process ends.
+        if (Native.CloseWait(60_000) > 0)
+        {
+            ConsoleOutput.Write("warning: a device was still being closed when the program ended");
+        }
     }
 
     private void MainWindow_Closed(object sender, WindowEventArgs args)

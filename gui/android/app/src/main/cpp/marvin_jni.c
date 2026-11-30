@@ -151,6 +151,28 @@ MJ_FN(jint, encodersProbe)(JNIEnv *env, jclass c) { (void)env; (void)c; return p
 MJ_FN(void, setCpuKeepBusy)(JNIEnv *env, jclass c, jint mode) { (void)env; (void)c; pin_set_cpu_keep_busy(mode); }
 MJ_FN(void, setLogLevel)(JNIEnv *env, jclass c, jint level) { (void)env; (void)c; pin_set_log_level(level); }
 
+/* The core's log file in dir (the app's cache directory, which Android clears when space runs
+ * low; the core deletes ours after 7 days): its path, or null. */
+MJ_FN(jstring, logFileStart)(JNIEnv *env, jclass c, jstring dir)
+{
+    (void)c;
+    char d[PIN_PATH_MAX], path[PIN_PATH_MAX];
+    mj_utf8(env, dir, d, sizeof(d));
+    if (pin_log_file_start(d, "MarvinCapture", path, sizeof(path)) != PIN_OK)
+        return NULL;
+    return mj_string(env, path);
+}
+
+MJ_FN(void, logFileWrite)(JNIEnv *env, jclass c, jstring line)
+{
+    (void)c;
+    char l[1024];
+    mj_utf8(env, line, l, sizeof(l));
+    pin_log_file_write(l);
+}
+
+MJ_FN(void, uiHeartbeat)(JNIEnv *env, jclass c, jboolean alive) { (void)env; (void)c; pin_ui_heartbeat(alive ? 1 : 0); }
+
 MJ_FN(void, setReplayFile)(JNIEnv *env, jclass c, jstring path)
 {
     (void)c;
@@ -476,11 +498,17 @@ static void log_event(const pin_event_t *e)
         prio = e->a >= 3 ? ANDROID_LOG_ERROR : e->a == 2 ? ANDROID_LOG_WARN
              : e->a == 1 ? ANDROID_LOG_INFO : ANDROID_LOG_DEBUG;
         __android_log_print(prio, "marvin-core", "%s", e->text);
-    } else if (e->kind == PIN_EVT_ERROR) {
+        return;   /* the core has written it to the log file itself */
+    }
+    char line[PIN_TEXT_MAX + 64];
+    if (e->kind == PIN_EVT_ERROR) {
         __android_log_print(ANDROID_LOG_ERROR, "marvin-core", "error %d: %s", e->a, e->text);
+        snprintf(line, sizeof(line), "event Error a=%d %s", e->a, e->text);
     } else {
         __android_log_print(ANDROID_LOG_DEBUG, "marvin-core", "event %d a=%d %s", (int)e->kind, e->a, e->text);
+        snprintf(line, sizeof(line), "event %d a=%d %s", (int)e->kind, e->a, e->text);
     }
+    pin_log_file_write(line);
 }
 
 /* The process-wide log lines (pin_poll_event(NULL)) go to logcat only. */

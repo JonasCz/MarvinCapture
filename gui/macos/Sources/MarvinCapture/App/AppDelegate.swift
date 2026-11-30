@@ -109,7 +109,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         dockTile?.clear()
-        appModel?.shutdown()   // pin_close; the close flow has stopped any capture before this
+        appModel?.shutdown()   // closes and waits (pin_close_wait); the close flow has stopped any capture before this
         if let code = exitCode { exit(code) }
     }
 

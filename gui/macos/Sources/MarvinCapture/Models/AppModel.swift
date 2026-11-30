@@ -43,6 +43,7 @@ final class AppModel {
 
     init(arguments: [String] = CommandLine.arguments) {
         _ = ConsoleOutput.enabled   // sets up line buffering and ignores SIGPIPE before the first write
+        ConsoleOutput.startLogFile()
         let args = Self.userArguments(Array(arguments.dropFirst()))
 
         var parsed: Pin.Script?
@@ -94,6 +95,6 @@ final class AppModel {
     /// Starts the window model (device list, open, timers, device watch). Call once the window is up.
     func start() { window.start() }
 
-    /// Stops everything and closes the session (pin_close blocks until files are finalised).
+    /// Stops everything, closes the session and waits until it is closed (files finalised).
     func shutdown() { window.shutdown() }
 }

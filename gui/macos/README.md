@@ -292,8 +292,16 @@ Sources/
   and presents on the view's display link, only while frames are queued. Without
   a session, or while the window is minimised, fully covered or the app is
   hidden, the thread sleeps and the core stops decoding (`pin_preview_enable(0)`).
-  The model detaches the preview before `pin_close`, and `detach()` waits until the
-  thread is out of the core.
+  The model detaches the preview before closing the session, and `detach()` waits until
+  the thread is out of the core. The close itself is `pin_close_async` (the core closes
+  the session on a thread of its own, so the main thread never waits for the device);
+  quitting waits for it with `pin_close_wait`.
+- The device list is the core's (`pin_devices_list`: the device watcher's last list,
+  never a USB access on the main thread); until the first one is made the window says
+  "Looking for devices…" and picks the device when the watch reports the list.
+- Log file: every log line also goes to `$TMPDIR/MarvinCapture-<date>-<time>-<pid>.log`
+  (docs/usage.md, "The GUI's log file"), and the 200 ms tick calls `pin_ui_heartbeat`
+  so the core logs when the main thread stops coming back.
 - The audio monitor pumps `pin_monitor_read` into an `AVAudioSourceNode`. The
   render block try-locks the session pointer, `detach()` takes the lock, so the
   model may `pin_close` right after. It is muted by default and then holds no audio

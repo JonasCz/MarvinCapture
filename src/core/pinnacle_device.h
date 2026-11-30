@@ -67,6 +67,7 @@ typedef enum {
     PINNACLE_ERR_FD_UNSUPPORTED, /* "fd:N" on a platform / libusb that cannot wrap a file descriptor */
     PINNACLE_ERR_FD_REENUMERATE, /* "fd:N": the unit needs its FX2 firmware and then reappears as a new
                                     USB device, which a borrowed descriptor cannot follow (see pinnacle_ensure_fx2) */
+    PINNACLE_ERR_CANCELLED,     /* the bring-up was left early: *pinnacle_device_t.cancel was set */
 } pinnacle_status_t;
 
 const char *pinnacle_strerror(pinnacle_status_t status);
@@ -87,6 +88,12 @@ typedef struct {
      * if set after it. */
     void (*progress)(void *user, const char *step, int percent);
     void *progress_user;
+    /* Optional: once *cancel is non-zero, pinnacle_init_hardware*() and pinnacle_ensure_fx2()
+     * return PINNACLE_ERR_CANCELLED at their next wait or step instead of finishing, so a
+     * caller that closes the device or switches the input does not wait for the whole
+     * bring-up (up to ~10 s for the FX2 restart, longer on a unit that stopped answering).
+     * Same lifetime rule as progress. */
+    volatile int *cancel;
     /* set by pinnacle_stream_start */
     uint16_t camera_node;      /* 0xffc0 | node number, 0 if none found */
     /* the camera's name from its configuration ROM (p1394_read_identity()), "" if it has none */

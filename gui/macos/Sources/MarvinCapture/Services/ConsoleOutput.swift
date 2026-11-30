@@ -22,6 +22,11 @@ import CMarvinCore
 /// just works when the app is started from a terminal or with the output redirected; started from
 /// Finder it points at /dev/null, which is detected and skipped. `--debug` adds the core's debug lines
 /// (AppModel sets the log level).
+///
+/// Whether or not stdout goes anywhere, the same also goes into a log file in the per-user temporary
+/// directory (`startLogFile`, pin_log_file_start): the core writes its own log lines there from the thread
+/// that logs them, so the file is complete even while the main thread hangs; this adds the lines that are
+/// not core log lines (events).
 enum ConsoleOutput {
     private static let lock = NSLock()
     nonisolated(unsafe) private static var disabled = false
@@ -46,17 +51,35 @@ enum ConsoleOutput {
         return f
     }()
 
+    nonisolated(unsafe) private(set) static var logFilePath: String?
+
+    /// Starts the log file (once, at launch).
+    static func startLogFile() {
+        logFilePath = Pin.logFileStart()
+        guard logFilePath != nil else { return }
+        let info = Bundle.main.infoDictionary
+        let version = info?["CFBundleShortVersionString"] as? String ?? "?"
+        Pin.logFileWrite("MarvinCapture \(version), macOS \(ProcessInfo.processInfo.operatingSystemVersionString), "
+                         + "process \(ProcessInfo.processInfo.processIdentifier)")
+        write("log file: \(logFilePath!)")
+    }
+
     static func write(event e: Pin.Event) {
-        guard enabled else { return }
         let text = e.text.trimmingCharacters(in: .whitespacesAndNewlines)
         if e.kind == PIN_EVT_LOG {
-            write("\(levelName(e.a)): \(text)")
+            writeConsole("\(levelName(e.a)): \(text)")   // the core has written it to the log file itself
         } else {
             write("event \(kindName(e.kind)) a=\(e.a)" + (text.isEmpty ? "" : " \(text)"))
         }
     }
 
+    /// A line for stdout (if it goes anywhere) and the log file.
     static func write(_ line: String) {
+        if logFilePath != nil { Pin.logFileWrite(line) }
+        writeConsole(line)
+    }
+
+    private static func writeConsole(_ line: String) {
         guard enabled else { return }
         lock.lock()
         defer { lock.unlock() }

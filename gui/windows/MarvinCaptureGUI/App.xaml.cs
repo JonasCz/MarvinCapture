@@ -23,6 +23,7 @@ public partial class App : Application
     {
         InstallCrashLogging();
         ConsoleOutput.Init();
+        ConsoleOutput.StartLogFile();
         InitializeComponent();
     }
 

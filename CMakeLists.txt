@@ -116,6 +116,7 @@ if(EXISTS ${CMAKE_SOURCE_DIR}/src/engine/pin_session.c)
         src/engine/pin_script_run.c
         src/engine/pin_devices_wait.c
         src/engine/pin_update_net.c
+        src/engine/pin_diag.c
     )
     target_include_directories(pinnacle_engine PUBLIC ${CMAKE_SOURCE_DIR}/src/engine)
     target_link_libraries(pinnacle_engine PUBLIC pinnacle_core pinnacle_sinks
@@ -142,6 +143,12 @@ if(EXISTS ${CMAKE_SOURCE_DIR}/src/engine/pin_session.c)
         add_executable(test_pin_closer tests/engine/test_pin_closer.c src/api/pin_api.c)
         target_link_libraries(test_pin_closer PRIVATE pinnacle_engine pinnacle_sinks)
         add_test(NAME test_pin_closer COMMAND test_pin_closer)
+
+        # diagnostics for a GUI that stops responding: log file, slow / stuck calls, UI heartbeat
+        add_executable(test_pin_diag tests/engine/test_pin_diag.c src/api/pin_api.c)
+        target_link_libraries(test_pin_diag PRIVATE pinnacle_engine)
+        target_include_directories(test_pin_diag PRIVATE ${CMAKE_SOURCE_DIR}/src/api)
+        add_test(NAME test_pin_diag COMMAND test_pin_diag)
 
         add_executable(test_pin_deck tests/engine/test_pin_deck.c src/api/pin_api.c)
         target_link_libraries(test_pin_deck PRIVATE pinnacle_engine)

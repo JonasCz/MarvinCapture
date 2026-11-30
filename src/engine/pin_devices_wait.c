@@ -39,6 +39,12 @@
  *     arrival, e.g. no device was present when it was registered; POSIX:
  *     always, when libusb has no hotplug capability).
  *
+ * The device list itself (pin_api.h's pin_devices_list()) is also made here: once a GUI
+ * asked for it, every rescan runs the full listing (pin_enumerate(): the lock records and,
+ * once per plug-in, the GUID probe that opens the unit) on this thread and keeps the result,
+ * and a list that differs from the last one bumps the generation too. So a GUI's UI thread
+ * only ever copies the last list and never waits for USB, another enumeration or a probe.
+ *
  * pin_devices_wake() is a distinct signal (not a "device list changed"
  * bump): it only unblocks a pending wait, which then reports 0 (timeout),
  * per pin_api.h -- for a GUI shutting down a thread parked in
@@ -47,6 +53,7 @@
 
 #include "../core/pin_thread_boost.h"
 #include "pin_session.h"
+#include "pin_session_priv.h" /* pin_session_now */
 #include "../core/pinnacle_enum.h"
 #include "../core/pinnacle_lock.h"
 #include "../core/pinnacle_device.h" /* PINNACLE_VID, POSIX hotplug filter */
@@ -121,18 +128,76 @@ static int LIBUSB_CALL hotplug_cb(libusb_context *ctx, libusb_device *dev,
  * FNV-1a over id strings folded with each device's state/owner/lock-state,
  * plus the device count so a device disappearing always changes the hash
  * even if the survivors happen to hash the same. */
-static pinnacle_enum_entry_t g_known[16]; /* watcher thread only */
+typedef struct {
+    char id[PINNACLE_ENUM_ID_MAX];
+    uint32_t state;
+} known_t;
+static known_t g_known[16]; /* watcher thread only */
 static int g_known_n;
+
+/* pin_devices_list(): the listing function (pin_api.c's pin_enumerate(), set by it), and the last
+ * list it made, under g_mtx. g_list_n -1: not listed yet. */
+static pin_session_lister_fn g_lister;
+static pin_device_info_t g_list[16];
+static int g_list_n = -1;          /* entries in g_list */
+static int g_list_total = -1;      /* what the lister returned (may exceed 16) */
+static int g_pending_reported;     /* a caller was told "not listed yet" (see pin_session_devices_wait()) */
+
+static void bump_generation_locked(void);
+
+static void publish_list(const pin_device_info_t *list, int n, int total)
+{
+    pthread_mutex_lock(&g_mtx);
+    int changed = g_list_n != n || g_list_total != total ||
+                  (n > 0 && memcmp(g_list, list, (size_t)n * sizeof(list[0])) != 0);
+    if (changed) {
+        memcpy(g_list, list, (size_t)n * sizeof(list[0]));
+        g_list_n = n;
+        g_list_total = total;
+        bump_generation_locked();
+    }
+    pthread_mutex_unlock(&g_mtx);
+}
 
 static void rescan_devices(void)
 {
-    int n = pinnacle_enumerate(g_known, 16);
+    pthread_mutex_lock(&g_mtx);
+    pin_session_lister_fn lister = g_lister;
+    pthread_mutex_unlock(&g_mtx);
+    if (lister) {
+        pin_device_info_t list[16];
+        memset(list, 0, sizeof(list));
+        for (int i = 0; i < 16; i++)
+            list[i].size = (uint32_t)sizeof(list[i]);
+        double t0 = pin_session_now();
+        int total = lister(list, 16);
+        double took = pin_session_now() - t0;
+        if (took > 1.0)
+            pin_logf(PIN_LOG_INFO, "pin_devices: listing the devices took %.1f s\n", took);
+        int n = total < 0 ? 0 : total > 16 ? 16 : total;
+        g_known_n = 0;
+        for (int i = 0; i < n; i++) {
+            if (strncmp(list[i].id, "replay:", 7) == 0)
+                continue;   /* a file: no lock record to watch */
+            snprintf(g_known[g_known_n].id, sizeof(g_known[0].id), "%s", list[i].id);
+            g_known[g_known_n].state = (uint32_t)list[i].state;
+            g_known_n++;
+        }
+        publish_list(list, n, total < 0 ? 0 : total);
+        return;
+    }
+    pinnacle_enum_entry_t entries[16];
+    int n = pinnacle_enumerate(entries, 16);
     g_known_n = n < 0 ? 0 : n > 16 ? 16 : n;
+    for (int i = 0; i < g_known_n; i++) {
+        snprintf(g_known[i].id, sizeof(g_known[0].id), "%s", entries[i].id);
+        g_known[i].state = (uint32_t)entries[i].state;
+    }
 }
 
 static uint64_t device_fingerprint(void)
 {
-    const pinnacle_enum_entry_t *entries = g_known;
+    const known_t *entries = g_known;
     int n = g_known_n;
 
     uint64_t h = 1469598103934665603ull; /* FNV-1a offset basis */
@@ -250,10 +315,21 @@ static void *watcher_main(void *arg)
             rescan = (++polls % 4) == 0; /* no hotplug capability: rescan every 2 s */
         }
 #endif
+        pthread_mutex_lock(&g_mtx);
+        int listing = g_lister != NULL;
+        if (listing && g_list_n < 0)
+            rescan = 1;   /* a GUI just asked for the list: make the first one now */
+        pthread_mutex_unlock(&g_mtx);
         if (rescan)
             rescan_devices();
         uint64_t fp = device_fingerprint();
         if (fp != last_fp) {
+            /* A lock record changed (a unit opened, prepared, closed): the list's states are
+             * made from them, so list again before saying so. */
+            if (listing && !rescan) {
+                rescan_devices();
+                fp = device_fingerprint();
+            }
             last_fp = fp;
             pthread_mutex_lock(&g_mtx);
             bump_generation_locked();
@@ -279,6 +355,33 @@ static void ensure_watcher_started(void)
     }
 }
 
+void pin_session_devices_set_lister(pin_session_lister_fn fn)
+{
+    pthread_mutex_lock(&g_mtx);
+    g_lister = fn;
+    pthread_mutex_unlock(&g_mtx);
+}
+
+int pin_session_devices_list(pin_device_info_t *out, int max)
+{
+    pthread_mutex_lock(&g_mtx);
+    ensure_watcher_started();
+    if (g_list_n < 0) {
+        /* the watcher makes the first list now (rescan_devices()); the caller's
+         * pin_devices_wait() reports it (see below) */
+        g_pending_reported = 1;
+        pthread_cond_broadcast(&g_cond);
+        pthread_mutex_unlock(&g_mtx);
+        return -1;
+    }
+    int n = g_list_n < max ? g_list_n : max;
+    if (out && n > 0)
+        memcpy(out, g_list, (size_t)n * sizeof(g_list[0]));
+    int total = g_list_total;
+    pthread_mutex_unlock(&g_mtx);
+    return total;
+}
+
 int pin_session_devices_wait(int timeout_ms)
 {
     pthread_mutex_lock(&g_mtx);
@@ -286,6 +389,13 @@ int pin_session_devices_wait(int timeout_ms)
     if (!g_watcher_started) {
         pthread_mutex_unlock(&g_mtx);
         return -1;
+    }
+    /* A caller was told "not listed yet" and the first list has been made since (perhaps
+     * before this wait began, which would otherwise miss it): report it at once. */
+    if (g_pending_reported && g_list_n >= 0) {
+        g_pending_reported = 0;
+        pthread_mutex_unlock(&g_mtx);
+        return 1;
     }
 
     uint64_t seen = g_generation;

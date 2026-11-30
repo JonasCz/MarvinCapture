@@ -28,6 +28,7 @@
 #include "hdv_error.h"
 #include "pin_estimate.h"
 #include "pin_freeprobe.h"
+#include "pin_handover.h"
 #include "pin_format_opts.h"
 #include "pin_stop.h"
 #include "pin_vidfmt.h"
@@ -97,8 +98,32 @@ static void sleep_ms(int ms)
 #endif
 }
 
-void pin_session_lock(pin_session_t *s) { pthread_mutex_lock(&s->mtx); }
-void pin_session_unlock(pin_session_t *s) { pthread_mutex_unlock(&s->mtx); }
+#define LOCK_LOG_S 0.5
+
+void pin_session_lock_at(pin_session_t *s, const char *where)
+{
+    if (pthread_mutex_trylock(&s->mtx) != 0) {
+        const char *holder = s->mtx_where;   /* who had it when we began to wait (may move on) */
+        double t0 = pin_session_now();
+        pthread_mutex_lock(&s->mtx);
+        double waited = pin_session_now() - t0;
+        if (waited >= LOCK_LOG_S)
+            pin_logf(PIN_LOG_WARN, "diag: %s waited %.0f ms for the session lock (held by %s)\n",
+                     where, waited * 1000.0, holder ? holder : "the worker");
+    }
+    s->mtx_where = where;
+    s->mtx_t0 = pin_session_now();
+}
+
+void pin_session_unlock(pin_session_t *s)
+{
+    const char *where = s->mtx_where;
+    double held = where ? pin_session_now() - s->mtx_t0 : 0;
+    s->mtx_where = NULL;
+    pthread_mutex_unlock(&s->mtx);
+    if (held >= LOCK_LOG_S)
+        pin_logf(PIN_LOG_WARN, "diag: %s held the session lock for %.0f ms\n", where, held * 1000.0);
+}
 
 /* ========================================================================
  * event queue
@@ -219,6 +244,13 @@ static pin_state_t visible_state(const pin_session_t *s)
 static void set_state(pin_session_t *s, pin_state_t st)
 {
     int kind = s->input == PIN_INPUT_DV ? 0 : 1;
+    /* Bring-up outcome of the device, for the back-off of the next session on it
+     * (pin_handover.h). An error while closing or switching the input is no failure of it. */
+    if (!s->is_replay && s->state == PIN_STATE_PREPARING && st == PIN_STATE_ERROR &&
+        !s->worker_stop && !s->loop_stop)
+        pin_handover_failed(s->device_id, pin_session_now());
+    else if (!s->is_replay && st == PIN_STATE_READY && s->state != PIN_STATE_READY)
+        pin_handover_succeeded(s->device_id);
     if (st == PIN_STATE_PREPARING && s->state != PIN_STATE_PREPARING) {
         s->prepare_start_s = pin_session_now();
     } else if (s->state == PIN_STATE_PREPARING && st == PIN_STATE_READY && s->prepare_start_s > 0) {
@@ -523,6 +555,11 @@ pin_status_t pin_session_firmware_path(const pinnacle_model_t *model, pin_kind_t
 static void set_init_error(pin_session_t *s, pinnacle_status_t pst, const char *fw)
 {
     char msg[PIN_TEXT_MAX];
+    if (pst == PINNACLE_ERR_CANCELLED) {
+        /* left for a newer input switch or the close, which the worker handles next: no error */
+        pin_logf(PIN_LOG_INFO, "session: bring-up cancelled\n");
+        return;
+    }
     if (pst == PINNACLE_ERR_BITSTREAM_READ)
         snprintf(msg, sizeof(msg), "Cannot read FPGA bitstream %s", fw);
     else if (pst == PINNACLE_ERR_NOT_READY)
@@ -641,18 +678,20 @@ static int resolve_device_id(const char *want, char *out, size_t out_size)
             return 0;
         }
 
-        pinnacle_enum_entry_t entries[16];
-        int n = pinnacle_enumerate(entries, 16);
-        if (n > 16) n = 16;
-        for (int i = 0; i < n; i++) {
-            if (strcmp(entries[i].id, want) == 0) {
-                strncpy(out, want, out_size - 1);
-                out[out_size - 1] = 0;
-                return 0;
-            }
-        }
-        /* No id matched literally: try want as a serial. */
+        /* Anything but a serial is used as given (an enumerated id; or an id of a unit that
+         * just unplugged, which then fails with a clear error at the hardware open). So a GUI
+         * opening by id enumerates nothing here: pin_open() on its UI thread stays quick. */
         if (looks_like_serial(want)) {
+            pinnacle_enum_entry_t entries[16];
+            int n = pinnacle_enumerate(entries, 16);
+            if (n > 16) n = 16;
+            for (int i = 0; i < n; i++) {
+                if (strcmp(entries[i].id, want) == 0) {
+                    strncpy(out, want, out_size - 1);
+                    out[out_size - 1] = 0;
+                    return 0;
+                }
+            }
             for (int i = 0; i < n; i++) {
                 char serial[17];
                 if (probe_serial_once(&entries[i], serial) == 0 && strcasecmp(serial, want) == 0) {
@@ -4079,15 +4118,31 @@ static int analog_tick(void *user)
     pin_session_t *s = ctx->s;
     double now = pin_session_now();
 
+    /* The I2C transfers run outside the session lock: each can wait out a 2 s USB timeout (a
+     * unit that stopped answering, after a sleep or a USB glitch), and pin_get_status(), which a
+     * GUI calls from its UI thread many times a second, needs the lock. Only this thread uses
+     * s->analog's transfers. */
     pin_session_lock(s);
-    if (s->ctl_dirty_picture) {
-        s->ctl_dirty_picture = 0;
-        pinnacle_analog_set_picture(&s->analog, &s->want_picture);
+    int set_picture = s->ctl_dirty_picture, set_gain = s->ctl_dirty_gain;
+    pinnacle_picture_t picture = s->want_picture;
+    int gain_db10 = s->want_gain_db10;
+    s->ctl_dirty_picture = 0;
+    s->ctl_dirty_gain = 0;
+    pin_session_unlock(s);
+    if (set_picture)
+        pinnacle_analog_set_picture(&s->analog, &picture);
+    if (set_gain)
+        pinnacle_analog_set_audio_gain(&s->analog, gain_db10);
+    /* Decoder status is one I2C byte; polling it a few times a second is
+     * cheap and is the only way to see a signal come and go. */
+    pinnacle_analog_status_t ast;
+    int have_status = 0;
+    if (now - ctx->last_status_s >= 0.25) {
+        ctx->last_status_s = now;
+        have_status = pinnacle_analog_get_status(&s->analog, &ast) == PINNACLE_OK;
     }
-    if (s->ctl_dirty_gain) {
-        s->ctl_dirty_gain = 0;
-        pinnacle_analog_set_audio_gain(&s->analog, s->want_gain_db10);
-    }
+
+    pin_session_lock(s);
     /* The input's kind and geometry are known from the moment the decoder
      * is up, signal or not, so a capture can start (and wait) without one. */
     if (!s->stream_kind_known) {
@@ -4098,12 +4153,8 @@ static int analog_tick(void *user)
         maybe_begin_capture(s, 0);
     }
 
-    /* Decoder status is one I2C byte; polling it a few times a second is
-     * cheap and is the only way to see a signal come and go. */
-    if (now - ctx->last_status_s >= 0.25) {
-        ctx->last_status_s = now;
-        pinnacle_analog_status_t ast;
-        if (pinnacle_analog_get_status(&s->analog, &ast) == PINNACLE_OK) {
+    {
+        if (have_status) {
             /* SAA7113 reg 0x1f: INTL, HLVLN (not locked), FIDT (60 Hz), RDCAP; the other bits
              * (gain and white-peak limits, copy protection) follow the picture */
             int bits = ast.raw & 0xe1;
@@ -4765,6 +4816,91 @@ static int replay_run(pin_session_t *s)
  * worker thread
  * ==================================================================== */
 
+/* The worker should leave what it is waiting for: the session closes, or a new command came. */
+static int worker_interrupted(pin_session_t *s)
+{
+    pin_session_lock(s);
+    int stop = s->worker_stop || s->cmd.pending;
+    pin_session_unlock(s);
+    return stop;
+}
+
+/* After failed bring-ups of this unit (pin_handover.h): waits before the next one, so a GUI
+ * that reopens a unit failing its bring-up does not hammer it. 0 to go on, -1 interrupted. */
+static int bringup_backoff(pin_session_t *s)
+{
+    double wait = pin_handover_backoff_s(s->device_id, pin_session_now());
+    if (wait <= 0)
+        return 0;
+    pin_logf(PIN_LOG_INFO, "session: the last bring-up of %s failed; trying again in %.1f s\n",
+             s->device_id, wait);
+    double end = pin_session_now() + wait;
+    unsigned seen = 0;
+    for (;;) {
+        double left = end - pin_session_now();
+        if (left <= 0)
+            return 0;
+        pin_session_lock(s);
+        int stop = s->worker_stop || s->cmd.pending;
+        snprintf(s->step_text, sizeof(s->step_text), "Trying again in %d s", (int)ceil(left));
+        pin_session_unlock(s);
+        if (stop)
+            return -1;
+        pin_handover_wait(&seen, left < 0.25 ? (int)(left * 1000) + 1 : 250);
+    }
+}
+
+typedef struct {
+    pinnacle_lock_t *lock;
+    pinnacle_status_t err;
+} lock_try_t;
+
+static int try_device_lock(const char *id, void *user)
+{
+    lock_try_t *t = user;
+    t->err = pinnacle_lock_acquire(id, &t->lock);
+    return t->err == PINNACLE_OK;
+}
+
+/* pin_session_open() found the unit still being let go by another holder in this process (a
+ * session closed with pin_close_async(), a GUID probe): takes the lock once it is free.
+ * 0 when the lock is ours, -1 interrupted or failed (the error is set). */
+static int take_deferred_lock(pin_session_t *s)
+{
+    if (!s->lock_deferred)
+        return 0;
+    pin_session_lock(s);
+    snprintf(s->step_text, sizeof(s->step_text), "Waiting for the device to be released");
+    pin_session_unlock(s);
+    pin_logf(PIN_LOG_INFO, "session: waiting for %s to be released\n", s->device_id);
+    double t0 = pin_session_now();
+    unsigned seen = 0;
+    for (;;) {
+        if (worker_interrupted(s))
+            return -1;
+        lock_try_t t = { NULL, PINNACLE_OK };
+        int releasing = 0;
+        if (pin_handover_try(s->device_id, try_device_lock, &t, &releasing)) {
+            pin_session_lock(s);
+            s->lock = t.lock;
+            s->lock_deferred = 0;
+            pin_session_unlock(s);
+            pin_logf(PIN_LOG_INFO, "session: %s released after %.1f s\n", s->device_id,
+                     pin_session_now() - t0);
+            return 0;
+        }
+        if (t.err != PINNACLE_ERR_BUSY || !releasing) {
+            pin_session_lock(s);
+            set_error(s, t.err == PINNACLE_ERR_BUSY ? PIN_ERR_BUSY : PIN_ERR_INTERNAL,
+                      t.err == PINNACLE_ERR_BUSY ? "The device is in use by another program"
+                                                 : "Cannot take the device lock");
+            pin_session_unlock(s);
+            return -1;
+        }
+        pin_handover_wait(&seen, 250);
+    }
+}
+
 static void *worker_main(void *arg)
 {
     pin_session_t *s = arg;
@@ -4792,6 +4928,9 @@ static void *worker_main(void *arg)
             pthread_mutex_lock(&s->mtx);
             s->cmd.pending = 0; s->cmd.kind = PIN_CMD_NONE;
             pthread_cond_broadcast(&s->cmd_idle);
+            /* pin_set_input() set it to end the loop that ran; from here on it means "leave
+             * this bring-up" (a newer input switch, or the close): the bring-up checks it */
+            s->loop_stop = s->worker_stop;
             s->input = cmd.input;
             s->stream_kind_known = 0;
             pin_fmtwatch_init(&s->fmtw); /* a new input: its format is learnt afresh */
@@ -4813,6 +4952,9 @@ static void *worker_main(void *arg)
             pin_logf(PIN_LOG_DEBUG, "session: selecting the %s input\n",
                      cmd.input == PIN_INPUT_DV ? "DV/HDV" : cmd.input == PIN_INPUT_SVIDEO ? "S-Video" : "composite");
             if (!s->is_replay && !s->dev.handle) {
+                /* a new session on a unit whose bring-up just failed: not at once again */
+                if (bringup_backoff(s) != 0 || take_deferred_lock(s) != 0)
+                    continue;
                 pinnacle_status_t pst = pinnacle_open_by_id(&s->dev, s->device_id);
                 if (pst != PINNACLE_OK) {
                     pin_session_lock(s);
@@ -4835,6 +4977,8 @@ static void *worker_main(void *arg)
             if (!s->is_replay) {
                 s->dev.progress = session_progress;
                 s->dev.progress_user = s;
+                /* a newer input switch or the close leaves the bring-up at its next step */
+                s->dev.cancel = &s->loop_stop;
             }
 
             if (cmd.input == PIN_INPUT_DV) {
@@ -4884,11 +5028,14 @@ static pin_status_t cmd_slot_wait(pin_session_t *s, pin_cmd_kind_t kind)
     if (kind == PIN_CMD_SET_INPUT && s->cmd.pending && s->cmd.kind == PIN_CMD_SET_INPUT)
         return PIN_OK;
     double deadline = pin_session_now() + PIN_CMD_SLOT_WAIT_MS / 1000.0;
+    const char *where = s->mtx_where;
     while (s->cmd.pending && !s->worker_stop) {
         double left = deadline - pin_session_now();
         if (left <= 0)
             break;
         pin_cond_timedwait_ms(&s->cmd_idle, &s->mtx, (long)(left * 1000.0) + 1);
+        s->mtx_where = where;            /* the wait let the lock go: not held meanwhile */
+        s->mtx_t0 = pin_session_now();
     }
     return s->cmd.pending || s->worker_stop ? PIN_ERR_STATE : PIN_OK;
 }
@@ -4975,10 +5122,19 @@ pin_status_t pin_session_open(const char *device_id, pin_session_t **out)
     }
 
     if (!s->is_replay) {
-        pinnacle_status_t pst = pinnacle_lock_acquire(resolved, &s->lock);
-        if (pst != PINNACLE_OK) {
+        /* Still being let go by another holder in this process (pin_close_async(), a GUID
+         * probe): the worker takes the lock once it is free, so no caller waits for USB. */
+        lock_try_t t = { NULL, PINNACLE_OK };
+        int releasing = 0;
+        if (pin_handover_try(resolved, try_device_lock, &t, &releasing)) {
+            s->lock = t.lock;
+        } else if (t.err == PINNACLE_ERR_BUSY && releasing) {
+            s->lock_deferred = 1;
+            pin_logf(PIN_LOG_DEBUG, "pin_open: %s is still being released here; "
+                     "the session takes it when it is free\n", resolved);
+        } else {
             session_free_parts(s);
-            return pst == PINNACLE_ERR_BUSY ? PIN_ERR_BUSY : PIN_ERR_INTERNAL;
+            return t.err == PINNACLE_ERR_BUSY ? PIN_ERR_BUSY : PIN_ERR_INTERNAL;
         }
     }
 
@@ -5006,6 +5162,7 @@ void pin_session_close(pin_session_t *s)
     s->cmd.pending = 1;
     pthread_cond_signal(&s->cmd_posted);
     pthread_mutex_unlock(&s->mtx);
+    pin_handover_kick();   /* a worker waiting for a hand-over or a back-off */
     if (s->worker_started)
         pthread_join(s->worker_thread, NULL);
     rate_flush(s);
@@ -5031,6 +5188,53 @@ void pin_session_close(pin_session_t *s)
     pin_freeprobe_release(s->free_status);
     pin_freeprobe_release(s->free_guard);
     free(s);
+}
+
+typedef struct {
+    pin_session_t *s;
+    char id[PIN_PATH_MAX];
+} async_close_t;
+
+static void *async_close_main(void *arg)
+{
+    async_close_t *a = arg;
+    double t0 = pin_session_now();
+    pin_session_close(a->s);
+    double took = pin_session_now() - t0;
+    pin_logf(took > 2.0 ? PIN_LOG_INFO : PIN_LOG_DEBUG, "session: %s closed in %.1f s\n", a->id, took);
+    pin_handover_end(a->id);
+    free(a);
+    return NULL;
+}
+
+void pin_session_close_async(pin_session_t *s)
+{
+    if (!s)
+        return;
+    async_close_t *a = calloc(1, sizeof(*a));
+    if (!a) {
+        pin_session_close(s);
+        return;
+    }
+    a->s = s;
+    snprintf(a->id, sizeof(a->id), "%s", s->device_id);
+    /* Registered before anything is stopped, so a pin_open() of the same unit made right after
+     * this returns already finds it being released. */
+    pin_handover_begin(a->id);
+    /* Stop the loops now, so the worker is on its way out before the close thread runs. */
+    s->loop_stop = 1;
+    pin_handover_kick();
+    pthread_t th;
+    if (pin_thread_create_masked(&th, async_close_main, a) == 0) {
+        pthread_detach(th);
+    } else {
+        async_close_main(a);
+    }
+}
+
+int pin_session_close_wait(int timeout_ms)
+{
+    return pin_handover_wait_all(timeout_ms);
 }
 
 pin_status_t pin_session_set_input(pin_session_t *s, pin_input_t input)

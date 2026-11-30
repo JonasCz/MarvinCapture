@@ -106,16 +106,24 @@ enum Pin {
 
     // MARK: devices
 
-    /// All devices pin_enumerate() reports (retries once if there are more than the first buffer).
-    static func enumerateDevices() -> [pin_device_info_t] {
+    /// The device list for the main thread: the last one the core's device watcher made
+    /// (pin_devices_list), without waiting for USB. nil while the first list is still being made; the
+    /// device watch (`devicesWait`) then reports it. (pin_enumerate talks to the devices, which the
+    /// main thread must not wait for.)
+    static func devicesList() -> [pin_device_info_t]? {
         var capacity = 16
         while true {
             var list = [pin_device_info_t](repeating: makeDeviceInfo(), count: capacity)
-            let total = Int(pin_enumerate(&list, Int32(capacity)))
-            if total <= capacity { return Array(list.prefix(max(total, 0))) }
+            let total = Int(pin_devices_list(&list, Int32(capacity)))
+            if total < 0 { return nil }
+            if total <= capacity { return Array(list.prefix(total)) }
             capacity = total
         }
     }
+
+    /// The short status while no device is open: "Looking for devices…" (-1), "No device connected" (0),
+    /// "No device open".
+    static func devicesListText(_ count: Int) -> String { String(cString: pin_devices_list_text(Int32(count))) }
 
     // MARK: sessions
 
@@ -128,8 +136,13 @@ enum Pin {
         return (st, st == PIN_OK ? s : nil)
     }
 
-    /// pin_close: blocks until any capture is finalised.
-    static func close(_ s: Session) { pin_close(s) }
+    /// pin_close_async: the core closes the session on a thread of its own (files finalised, the device let
+    /// go); the main thread never waits for it. `closeWait` at the end of the program.
+    static func close(_ s: Session) { pin_close_async(s) }
+
+    /// Waits for the sessions still being closed; returns how many are left.
+    @discardableResult
+    static func closeWait(timeoutMs: Int) -> Int { Int(pin_close_wait(Int32(timeoutMs))) }
 
     @discardableResult
     static func setInput(_ s: Session, _ index: Int) -> pin_status_t {
@@ -417,6 +430,18 @@ enum Pin {
     }
 
     static func setLogLevel(_ level: Int) { pin_set_log_level(Int32(level)) }
+
+    /// Starts the core's log file in the per-user temporary directory (macOS deletes old files there; the
+    /// core deletes ours after 7 days). Its path, or nil.
+    static func logFileStart() -> String? {
+        var buf = [CChar](repeating: 0, count: 1024)
+        guard pin_log_file_start(nil, "MarvinCapture", &buf, buf.count) == PIN_OK else { return nil }
+        return String(cString: buf)
+    }
+    /// A line of ours (not a core log line) for the log file.
+    static func logFileWrite(_ line: String) { pin_log_file_write(line) }
+    /// From the main thread's status timer: the core logs when the main thread stops coming back.
+    static func uiHeartbeat(_ alive: Bool) { pin_ui_heartbeat(alive ? 1 : 0) }
     static func monitorEnable(_ s: Session, _ on: Bool) { pin_monitor_enable(s, on ? 1 : 0) }
 
     // MARK: per-device settings

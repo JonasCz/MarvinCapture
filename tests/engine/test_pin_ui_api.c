@@ -401,6 +401,9 @@ static void test_devices(void)
     CHECK(strstr(b, "Zadig") == NULL, "no Zadig outside Windows");
 #endif
     CHECK(strncmp(pin_no_devices_hint(), "No devices found.", 17) == 0, "no-devices hint");
+    CHECK(strcmp(pin_devices_list_text(-1), "Looking for devices\u2026") == 0, "list text: not listed yet");
+    CHECK(strcmp(pin_devices_list_text(0), "No device connected") == 0, "list text: none");
+    CHECK(strcmp(pin_devices_list_text(2), "No device open") == 0, "list text: some");
 }
 
 /* The name field's and the aspect drop-downs' help texts: they name the formats (no probe ran

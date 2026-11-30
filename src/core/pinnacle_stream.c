@@ -306,20 +306,39 @@ pinnacle_status_t pinnacle_stream_stop(pinnacle_device_t *dev)
     pinnacle_status_t status = PINNACLE_OK;
     pinnacle_1394_t link;
     p1394_init(&link, dev);
+    int silent = 0;   /* the unit stopped answering: nothing more to ask it */
 
     /* isochronous-to-USB off, IR0 out of run, wait for it to go idle */
     if (p1394_ir_stop(&link) != 0) {
         status = PINNACLE_ERR_USB_TRANSFER;
     } else {
+        /* Each read that gets no answer costs up to 0.5 s (2 s when the write itself times
+         * out), so a unit that stopped answering (after a sleep, a USB glitch) is given up on
+         * after two of them in a row instead of 50 (up to 100 s that a close waited for). */
         uint32_t ctl = 0;
+        int failed = 0;
         for (int i = 0; i < 50; i++) {
-            if (p1394_reg_read(&link, 0x400, &ctl) == 0 && !(ctl & 0x400))
+            if (p1394_reg_read(&link, 0x400, &ctl) == 0) {
+                failed = 0;
+                if (!(ctl & 0x400))
+                    break;
+            } else if (++failed >= 2) {
+                pin_logf(PIN_LOG_INFO, "pinnacle: stop: the unit does not answer register reads; "
+                         "giving up waiting for IR0 to stop\n");
+                silent = 1;
                 break;
+            }
             pinnacle_sleep_ms(2);
         }
     }
     /* Hand the camera's plug back even when the receive stop failed: the camera keeps a
      * connection we leave counted (and its channel) until the next bus reset. */
+    if (silent && dev->pcr_connected) {
+        /* would only wait out more timeouts; the camera drops the connection at the next
+         * bus reset */
+        pin_logf(PIN_LOG_INFO, "pinnacle: not releasing the camera's oPCR[0]: the unit does not answer\n");
+        dev->pcr_connected = 0;
+    }
     if (dev->pcr_connected && dev->camera_node) {
         uint32_t opcr = 0;
         if (p1394_disconnect(&link, dev->camera_node, &opcr) == 0) {

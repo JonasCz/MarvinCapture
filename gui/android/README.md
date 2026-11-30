@@ -338,6 +338,10 @@ then closes the session.
   real-time callback and the render thread are out of the core when they return),
   then `pin_close` on the "Core open/close" thread (it blocks until files are
   finalised), then the USB connection. Opens run on the same thread, after any close.
+- Log file: every log line also goes to `MarvinCapture-<date>-<time>-<pid>.log` in the
+  app's cache directory (`pin_log_file_start`, docs/usage.md "The GUI's log file"); the
+  tick calls `pin_ui_heartbeat` while the activity is visible, so the core logs when the
+  main thread stops coming back.
 - Preview render thread (`preview.c`): blocks in `pin_preview_wait` while nothing
   arrives; with frames queued, AChoreographer frame callbacks pace
   `pin_preview_lock_due(frame time + one refresh)` (CLOCK_MONOTONIC = `pin_clock_now`).

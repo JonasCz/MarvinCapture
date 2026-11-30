@@ -66,6 +66,9 @@ public final class MarvinApp extends Application {
             return;
         }
         Core.setAppDirs(getFilesDir().getPath(), getCacheDir().getPath(), getCacheDir().getPath());
+        // Every log line also goes to a file (complete even while the main thread hangs).
+        String logFile = Core.logFileStart(getCacheDir().getPath());
+        if (logFile != null) Log.i(TAG, "log file: " + logFile);
         File fw = new File(getFilesDir(), "firmware");
         try {
             copyFirmware(fw);

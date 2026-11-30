@@ -75,17 +75,29 @@ public static unsafe partial class Native
 
     // ---- devices ------------------------------------------------------
 
-    [LibraryImport(Lib)]
-    private static partial int pin_enumerate(PinDeviceInfo[] out_, int max);
+    // pin_enumerate() is not used here: it talks to the devices (USB, a GUID probe), which the
+    // UI thread must not wait for. DevicesList() gives the device watcher's last list instead.
 
-    public static PinDeviceInfo[] Enumerate(int max = 16)
+    [LibraryImport(Lib)]
+    private static partial int pin_devices_list(PinDeviceInfo[] out_, int max);
+
+    /// <summary>
+    /// The device list for the UI thread: the last one the core's device watcher made, without
+    /// waiting for USB (pin_devices_list). null while the first list is still being made; the
+    /// device watch (<see cref="DevicesWait"/>) then reports it.
+    /// </summary>
+    public static PinDeviceInfo[]? DevicesList(int max = 16)
     {
         var buf = new PinDeviceInfo[max];
         for (int i = 0; i < max; i++)
         {
             buf[i] = PinDeviceInfo.Create();
         }
-        int count = pin_enumerate(buf, max);
+        int count = pin_devices_list(buf, max);
+        if (count < 0)
+        {
+            return null;
+        }
         int n = Math.Min(count, max);
         if (n == buf.Length)
         {
@@ -95,6 +107,12 @@ public static unsafe partial class Native
         Array.Copy(buf, trimmed, n);
         return trimmed;
     }
+
+    [LibraryImport(Lib)]
+    private static partial nint pin_devices_list_text(int count);
+
+    /// <summary>The short status while no device is open: "Looking for devices…" (-1), "No device connected" (0), "No device open".</summary>
+    public static string DevicesListText(int count) => PtrToUtf8(pin_devices_list_text(count));
 
     [LibraryImport(Lib)]
     private static partial nint pin_usb_hub_hint();
@@ -135,8 +153,14 @@ public static unsafe partial class Native
     [LibraryImport(Lib, StringMarshalling = StringMarshalling.Utf8)]
     private static partial PinStatus pin_open(string deviceId, out nint outSession);
 
-    [LibraryImport(Lib, EntryPoint = "pin_close")]
-    internal static partial void pin_close_raw(nint s);
+    [LibraryImport(Lib, EntryPoint = "pin_close_async")]
+    internal static partial void pin_close_async_raw(nint s);
+
+    [LibraryImport(Lib)]
+    private static partial int pin_close_wait(int timeoutMs);
+
+    /// <summary>Waits for the sessions still being closed (pin_close_async); returns how many are left.</summary>
+    public static int CloseWait(int timeoutMs) => pin_close_wait(timeoutMs);
 
     public static PinStatus Open(string deviceId, out PinSessionHandle? session)
     {
@@ -862,6 +886,32 @@ public static unsafe partial class Native
     [LibraryImport(Lib)]
     private static partial void pin_set_log_level(int level);
     public static void SetLogLevel(int level) => pin_set_log_level(level);
+
+    // ---- diagnostics ----------------------------------------------------------------
+
+    [LibraryImport(Lib, StringMarshalling = StringMarshalling.Utf8)]
+    private static partial PinStatus pin_log_file_start(string? dir, string? prefix, byte* pathOut, nuint cap);
+
+    /// <summary>Starts the core's log file in %TEMP% (pin_log_file_start); its path, or null.</summary>
+    public static string? LogFileStart()
+    {
+        const int cap = 1024;
+        byte* buf = stackalloc byte[cap];
+        buf[0] = 0;
+        return pin_log_file_start(null, "MarvinCapture", buf, (nuint)cap) == PinStatus.Ok ? Utf8Fixed.Get(buf, cap) : null;
+    }
+
+    [LibraryImport(Lib, StringMarshalling = StringMarshalling.Utf8)]
+    private static partial void pin_log_file_write(string line);
+
+    /// <summary>A line of ours (not a core log line) for the log file.</summary>
+    public static void LogFileWrite(string line) => pin_log_file_write(line);
+
+    [LibraryImport(Lib)]
+    private static partial void pin_ui_heartbeat(int alive);
+
+    /// <summary>From the UI thread's status timer: the core logs when the UI thread stops coming back (pin_ui_heartbeat).</summary>
+    public static void UiHeartbeat(bool alive) => pin_ui_heartbeat(alive ? 1 : 0);
 
     // ---- preview --------------------------------------------------------------------
 

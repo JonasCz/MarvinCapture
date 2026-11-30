@@ -585,6 +585,10 @@ final class WindowModel {
     // MARK: lifecycle state
 
     @ObservationIgnored private var startupDone = false
+    /// The core's device watcher has not made its first list yet (the list is empty meanwhile).
+    @ObservationIgnored private(set) var devicesPending = false
+    /// Startup is waiting for that first list to pick and open the device.
+    @ObservationIgnored private var selectWhenListed = false
     @ObservationIgnored private var loading = false
     @ObservationIgnored private var settingsScope: String?
     @ObservationIgnored private(set) var isClosing = false
@@ -751,15 +755,15 @@ final class WindowModel {
     /// Startup (RootGrid_Loaded): global settings, device list, pick + open the device, timers, device watch.
     func start() {
         loadGlobalSettings()
-        refreshDevices()
-        // Selecting the device loads its own settings; the command-line settings go on top of them.
-        selectedDeviceID = pickInitialDevice(preferred: script == nil || scriptDevice.isEmpty ? nil : scriptDevice)
-        if script != nil, let s = scriptSettings { applyScriptSettings(s) }
-        startupDone = true
         if let m = preview as? MetalPreview, let why = m.unavailableReason {
             showInfo("Preview unavailable", "Metal could not be initialised: \(why)", .warning)
         }
-        openSelectedIfNeeded()
+        refreshDevices()
+        if devicesPending {
+            selectWhenListed = true   // the device watch reports the first list (onDevicesChanged)
+        } else {
+            selectStartupDevice()
+        }
 
         statusTimer = makeTimer(interval: 0.2, tolerance: 0.04) { [unowned self] in self.tick() }
         meterTimer = makeTimer(interval: 1.0 / 30.0, tolerance: 0.01) { [unowned self] in self.updateMeters() }
@@ -775,23 +779,49 @@ final class WindowModel {
         return t
     }
 
-    /// Stops the timers and the device watch and closes the session (pin_close blocks until files are
-    /// finalised: the close flow waits for READY first).
+    /// The device to start with, once the core has listed the devices: launch preset, else last used,
+    /// else the first usable one.
+    private func selectStartupDevice() {
+        // Selecting the device loads its own settings; the command-line settings go on top of them.
+        selectedDeviceID = pickInitialDevice(preferred: script == nil || scriptDevice.isEmpty ? nil : scriptDevice)
+        if script != nil, let s = scriptSettings { applyScriptSettings(s) }
+        startupDone = true
+        openSelectedIfNeeded()
+    }
+
+    /// Stops the timers and the device watch, closes the session and waits until it is closed (files
+    /// finalised; the close flow has waited for READY first).
     func shutdown() {
         isClosing = true
+        Pin.uiHeartbeat(false)
         statusTimer?.invalidate(); statusTimer = nil
         meterTimer?.invalidate(); meterTimer = nil
         watchStop.set()
         Pin.devicesWake()
         closeSession()
+        // pin_close_async: wait for it, so the files are finalised and the device let go before the process ends
+        if Pin.closeWait(timeoutMs: 60_000) > 0 {
+            ConsoleOutput.write("warning: a device was still being closed when the program ended")
+        }
         keepAwake.set(false)
     }
 
     // MARK: devices: list, pick, open, close
 
-    /// Rebuilds the list from pin_enumerate (only when something visible changed).
+    /// Rebuilds the list from the core's device watcher (pin_devices_list: never waits for USB), only when
+    /// something visible changed. While the first list is being made nothing changes; the device watch
+    /// then calls this again.
     func refreshDevices() {
-        let fresh = Pin.enumerateDevices().map { info -> DeviceItem in
+        guard let infos = Pin.devicesList() else {
+            devicesPending = true
+            if session == nil {
+                noVideoText = Pin.devicesListText(-1)
+                statusShortText = noVideoText
+            }
+            return
+        }
+        devicesPending = false
+        let fresh = infos.map { info -> DeviceItem in
             let id = info.idString
             return DeviceItem(info, capturingHere: isCapturing && id == openedDeviceID)
         }
@@ -799,7 +829,7 @@ final class WindowModel {
         if !same { devices = fresh }
         noDevices = devices.isEmpty
         if session == nil {
-            noVideoText = noDevices ? "No device connected" : "No device open"
+            noVideoText = Pin.devicesListText(devices.count)
             statusShortText = noVideoText
         }
         if let keep = selectedDeviceID, !devices.contains(where: { $0.id == keep }) {
@@ -883,8 +913,9 @@ final class WindowModel {
         return true
     }
 
-    /// Closes the session. pin_close blocks until any capture is finalised: callers stop the capture
-    /// and wait for READY first (see the close flow).
+    /// Closes the session: pin_close_async, so this does not wait for the device (the core closes it on a
+    /// thread of its own; a reopen of the same device waits for that on its worker). Callers stop the
+    /// capture and wait for READY first (see the close flow).
     func closeSession() {
         guard let s = session else { return }
         openedDeviceID = nil
@@ -939,6 +970,13 @@ final class WindowModel {
     private func onDevicesChanged(sessionFailed: Bool = false) {
         guard !isClosing else { return }
         refreshDevices()
+        if selectWhenListed {
+            if !devicesPending {
+                selectWhenListed = false
+                selectStartupDevice()
+            }
+            return
+        }
         // The open device was unplugged: drop the session (a running capture ends with an error from
         // the core and is finalised by it; that ERROR can arrive before or after this list change, so
         // it triggers this too, else a replug of the same device would keep the dead session). After a
@@ -1194,6 +1232,9 @@ final class WindowModel {
 
     /// The 200 ms tick: process-wide log lines, status snapshot, session events.
     func tick() {
+        // The core logs when the main thread stops coming back here. Not while the window is hidden and
+        // idle: App Nap may then hold the timer back on purpose.
+        Pin.uiHeartbeat(uiVisible || isCapturing)
         // The core's own log lines (process-wide, session or not). Only the console sees these: some
         // warnings are routine retries, not worth a banner. The session's events go to both.
         while let pe = Pin.pollEvent(nil) { ConsoleOutput.write(event: pe) }

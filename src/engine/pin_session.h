@@ -43,6 +43,10 @@ extern "C" {
 
 pin_status_t pin_session_open(const char *device_id, pin_session_t **out);
 void pin_session_close(pin_session_t *s);
+/* pin_close_async() / pin_close_wait() (pin_api.h): the close runs on a thread of its own; a
+ * pin_session_open() of the same unit meanwhile waits for it on its worker (pin_handover.h). */
+void pin_session_close_async(pin_session_t *s);
+int pin_session_close_wait(int timeout_ms);
 
 pin_status_t pin_session_set_input(pin_session_t *s, pin_input_t input);
 pin_status_t pin_session_set_standard(pin_session_t *s, pin_std_t std);
@@ -104,6 +108,13 @@ int pin_session_get_replay_file(char *out, size_t out_size);
  * pin_devices_wait_win.c / pin_devices_wait_unix.c. */
 int pin_session_devices_wait(int timeout_ms);
 void pin_session_devices_wake(void);
+/* pin_devices_list(): the watcher thread lists the devices with fn (pin_api.c's
+ * pin_enumerate()) and keeps the last list; pin_session_devices_list() copies it (plain
+ * sizeof(pin_device_info_t) entries, up to max) and returns the total, or -1 before the first
+ * list is made. */
+typedef int (*pin_session_lister_fn)(pin_device_info_t *out, int max);
+void pin_session_devices_set_lister(pin_session_lister_fn fn);
+int pin_session_devices_list(pin_device_info_t *out, int max);
 
 /* Format/option-rules table (pin_api.h's pin_formats()/pin_format_info()):
  * lives here, not in pin_api.c, since pin_session.c itself needs it (e.g.

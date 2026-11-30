@@ -209,10 +209,17 @@ PIN_API void pin_set_cpu_keep_busy(int mode);
  * settings-key mechanism. Not persisted; set again after every restart. */
 PIN_API void pin_set_replay_file(const char *path);
 
+/* pin_enumerate() for a GUI's UI thread: the last list the device watcher made (the thread
+ * behind pin_devices_wait(), started by the first call), the same entries pin_enumerate()
+ * returns, without waiting for USB, a GUID probe or another listing. Returns the number of
+ * devices (may exceed max), or -1 while the first list is still being made: show "looking for
+ * devices" and wait for pin_devices_wait(), which then returns 1. Each out[i].size must be set. */
+PIN_API int pin_devices_list(pin_device_info_t *out, int max);
+
 /* Blocks until the device set, or any known device's cross-process lock
  * state (Ready/Preparing/In use -- see pin_device_info_t.state), may have
  * changed, so a GUI needs no polling loop. Returns 1 if something may have
- * changed (re-call pin_enumerate() to see what), 0 on timeout, <0 on error.
+ * changed (call pin_devices_list() to see what), 0 on timeout, <0 on error.
  * Several hotplug events in quick succession (Windows in particular fires
  * more than one per physical plug) are coalesced into a single return.
  * Safe to call from one thread at a time per process; a second concurrent
@@ -270,6 +277,19 @@ PIN_API pin_status_t pin_open(const char *device_id, pin_session_t **out);
 /* Stops any capture (finalising files), releases the device. Blocks until
  * done. Safe with NULL. */
 PIN_API void pin_close(pin_session_t *s);
+
+/* pin_close() without the wait, for a GUI's UI thread: the session is closed on a thread of its
+ * own and s must not be used again once this is called (stop the preview and audio monitor
+ * first, as for pin_close()). Closing can take seconds (files finalised, a unit that stopped
+ * answering waits out its USB timeouts). A pin_open() of the same unit meanwhile succeeds at
+ * once; its worker waits for the close before it takes the unit (status step text "Waiting for
+ * the device to be released"). Safe with NULL. */
+PIN_API void pin_close_async(pin_session_t *s);
+
+/* Waits up to timeout_ms (< 0: no limit) for the pin_close_async() closes still running;
+ * returns how many are left (0: all done). For the end of the program, after the window is
+ * gone: a capture being finalised by such a close would be cut short by the process exit. */
+PIN_API int pin_close_wait(int timeout_ms);
 
 /* Selects the input and (re)prepares the device for it: loads the right
  * FPGA design when switching between DV and analog. Non-blocking; state
@@ -1093,8 +1113,32 @@ typedef struct {
  * are dropped first. s may be NULL for process-wide log events. */
 PIN_API int pin_poll_event(pin_session_t *s, pin_event_t *out);
 
-/* Minimum level for PIN_EVT_LOG (default 1 = info). */
+/* Minimum level for PIN_EVT_LOG (default 1 = info). The log file (pin_log_file_start()) gets
+ * info and up, and debug lines too once this is 0. */
 PIN_API void pin_set_log_level(int level);
+
+/* ---- diagnostics (a GUI that stops responding) -------------------------- */
+
+/* Writes every core log line, as the thread that logs it writes it (so complete even while the
+ * UI thread hangs), into a new file "<prefix>-YYYYMMDD-HHMMSS-<pid>.log" in dir; NULL or "" for
+ * the system's temporary directory (Windows %TEMP%, macOS the per-user $TMPDIR; Android: pass
+ * the app's cache directory), which the system cleans up. Files "<prefix>-*.log" there dated
+ * more than 7 days ago are deleted first. prefix NULL: "MarvinCapture". The file's path goes
+ * to path_out (may be NULL). PIN_OK, or PIN_ERR_IO if the file cannot be made. */
+PIN_API pin_status_t pin_log_file_start(const char *dir, const char *prefix, char *path_out,
+                                        size_t cap);
+/* A front end's own line for the file (one it prints to its console that is not a core log
+ * line: an event, an exception); the time is put in front. Nothing without a file. */
+PIN_API void pin_log_file_write(const char *line);
+/* Closes the file. */
+PIN_API void pin_log_file_stop(void);
+
+/* Call with 1 from the UI thread's timer (every status tick): when the UI thread has not
+ * called it for 3 s, the core logs so (warning), with the call into the core the UI thread is
+ * in, and logs again when it is back. Calls a GUI makes from its UI thread that take 0.25 s or
+ * more are logged when they return, and those still running after 2 s while they run. 0 stops
+ * watching (before the window goes, or while the UI timer is stopped on purpose). */
+PIN_API void pin_ui_heartbeat(int alive);
 
 /* ---- preview ------------------------------------------------------------ */
 
@@ -1480,6 +1524,10 @@ PIN_API int pin_device_open_problem(const pin_device_info_t *d, char *out, size_
 
 /* The hint shown while pin_enumerate() finds nothing; platform-specific. Static. */
 PIN_API const char *pin_no_devices_hint(void);
+
+/* The short status while no session is open, from pin_devices_list()'s return value:
+ * -1 "Looking for devices...", 0 "No device connected", more "No device open". Static. */
+PIN_API const char *pin_devices_list_text(int count);
 
 /* For a device opened from a file descriptor (pin_open("fd:<n>"), Android): returns 1 and a
  * sentence for the user when its model cannot be driven that way yet, else 0 and "". d is

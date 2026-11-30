@@ -146,9 +146,14 @@ The help text comes from `pin_script_help()`, so it always matches the core in u
 
 `--debug` sets the core's log level to debug. The GUI prints the core's log lines
 (AV/C traffic, bring-up steps) on the console it was started from, or into the
-file when stdout is redirected (`MarvinCaptureGUI.exe --debug > log.txt`);
-without a console it has no effect. This replaces the old `PINNACLE_LOG_LEVEL`
-environment variable.
+file when stdout is redirected (`MarvinCaptureGUI.exe --debug > log.txt`).
+This replaces the old `PINNACLE_LOG_LEVEL` environment variable.
+
+With or without a console the log also goes into `%TEMP%\MarvinCapture-<date>-<time>-<pid>.log`
+(info and up, debug with `--debug`), written by the core from the thread that logs, so it is
+complete even while the window hangs; files older than 7 days are deleted at the next start.
+It includes the `diag:` lines about a window that stops responding (docs/usage.md, "The GUI's
+log file").
 
 ## Update check
 
@@ -220,7 +225,7 @@ cleared (whole window) when there is no preview area.
 MarvinCaptureGUI/
   Interop/      Native.cs ([LibraryImport] bindings for all of pin_api.h),
                 NativeStructs.cs / NativeEnums.cs (blittable mirrors),
-                PinSessionHandle.cs (SafeHandle -> pin_close), Win32.cs
+                PinSessionHandle.cs (SafeHandle -> pin_close_async), Win32.cs
   ViewModels/   MainViewModel (all state + the 100 ms status/event tick),
                 KindSettingsViewModel (DV / HDV tab), FormatOptionsViewModel
                 (+ FormatChoices: the format settings), ControlSliderViewModel,
@@ -341,7 +346,7 @@ MarvinCaptureGUI/
   blocked like an editor with unsaved work: `Controls/SessionEndGuard` (window subclass)
   registers `ShutdownBlockReasonCreate` and answers `WM_QUERYENDSESSION` with FALSE. If the
   session ends anyway (`WM_ENDSESSION` TRUE, "Shut down anyway"), it stops the capture and
-  closes the session (`pin_close`, files finalised) on the UI thread before the message
-  returns. Without a capture the session end is allowed and the session is closed the same way.
+  closes the session (`pin_close_async`, then `pin_close_wait` until files are finalised) on
+  the UI thread before the message returns. Without a capture the session end is allowed and the session is closed the same way.
 - There are no keyboard shortcuts, on purpose. Every control is tabbable and
   has an automation name.

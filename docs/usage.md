@@ -498,6 +498,26 @@ under `#if 0` in `src/core/pinnacle_stream.c` and `src/core/pinnacle_1394.c`
 (each block says how to bring it back); the EP 0x88 completion log runs on the
 USB thread and adds its own stalls, so it is not for loss testing.
 
+### The GUI's log file
+
+The GUIs always write the log (info and up; debug lines too with `--debug`) into a file
+`MarvinCapture-YYYYMMDD-HHMMSS-<pid>.log` in the system's temporary directory: on Windows
+`%TEMP%`, on macOS the per-user temporary directory (`echo $TMPDIR`), on Android the app's
+cache directory. The system cleans these directories up; the program also deletes its own
+log files there once they are more than 7 days old. The core writes the lines from the
+thread that logs them, so the file is complete even while the window hangs. The path is
+the first line of the console output.
+
+For a window that stops responding ("not responding") the log says why:
+
+- `diag: the UI thread has not been back for 3.0 s; its call into the core now: ...` while
+  the window's thread is stuck (with the call into the core it is in, if any), and
+  `diag: the UI thread is back after 7.4 s` when it recovers;
+- `diag: pin_... took 812 ms` for a call from the window that took 0.25 s or more, and
+  `diag: pin_... has been running for 2.0 s` while one takes longer than 2 s;
+- `diag: ... waited ... ms for the session lock (held by ...)` and `diag: ... held the
+  session lock for ... ms` for waits on, and long holds of, the session's lock.
+
 ### Old low-level tools (git history)
 
 Commit `febfca6` removed the low-level command-line tools; MarvinCaptureCLI

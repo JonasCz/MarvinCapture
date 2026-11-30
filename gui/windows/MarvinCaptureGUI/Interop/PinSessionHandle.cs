@@ -5,9 +5,12 @@ namespace PinnacleCapture.Interop;
 
 /// <summary>
 /// Wraps a `pin_session_t*`. pin_open() hands back a raw pointer; this
-/// SafeHandle takes ownership of it and guarantees pin_close() runs exactly
-/// once, even on an unhandled exception or finalization, matching the
-/// "Blocks until done. Safe with NULL." contract documented on pin_close.
+/// SafeHandle takes ownership of it and guarantees the session is closed exactly
+/// once, even on an unhandled exception or finalization. The close is
+/// pin_close_async(): it runs on a core thread, so whichever thread lets the
+/// handle go (the UI thread, the preview's render thread) never waits for USB or
+/// for files being finalised. The end of the program waits for it with
+/// <see cref="Native.CloseWait"/>.
 /// </summary>
 public sealed class PinSessionHandle : SafeHandleZeroOrMinusOneIsInvalid
 {
@@ -22,7 +25,7 @@ public sealed class PinSessionHandle : SafeHandleZeroOrMinusOneIsInvalid
 
     protected override bool ReleaseHandle()
     {
-        Native.pin_close_raw(handle);
+        Native.pin_close_async_raw(handle);
         return true;
     }
 }

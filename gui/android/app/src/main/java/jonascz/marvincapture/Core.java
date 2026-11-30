@@ -121,6 +121,12 @@ final class Core {
     static native int encodersProbe();
     static native void setCpuKeepBusy(int mode);
     static native void setLogLevel(int level);
+    /** The core's log file in dir (pin_log_file_start): its path, or null. */
+    static native String logFileStart(String dir);
+    /** A line of ours (not a core log line) for the log file. */
+    static native void logFileWrite(String line);
+    /** From the main thread's tick: the core logs when the main thread stops coming back (pin_ui_heartbeat). */
+    static native void uiHeartbeat(boolean alive);
     static native void setReplayFile(String path);
     /** {display name, fd problem, unsupported problem, no-permission problem}, or null. */
     static native String[] usbModel(int vid, int pid);

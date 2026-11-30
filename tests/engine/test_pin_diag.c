@@ -1,0 +1,156 @@
+/*
+ * Pinnacle Studio 500-USB open driver
+ * Copyright (C) 2026 Jonas Cz.
+ *
+ * This program is free software: you can redistribute it and/or modify it
+ * under the terms of the GNU Affero General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or (at your
+ * option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful, but WITHOUT
+ * ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
+ * FITNESS FOR A PARTICULAR PURPOSE. See the GNU Affero General Public License
+ * for more details.
+ *
+ * You should have received a copy of the GNU Affero General Public License
+ * along with this program. If not, see <https://www.gnu.org/licenses/>.
+ */
+
+/* Diagnostics for a GUI that stops responding (pin_diag.h): the log file in a directory, the
+ * deletion of old ones, slow and stuck calls and the UI heartbeat, as they end up in the file. */
+
+#include "pin_api.h"
+#include "pin_diag.h"
+#include "../core/pin_fs.h"
+#include "../core/pin_log.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <unistd.h> /* getpid (MinGW has it too) */
+#if defined(_WIN32)
+#include <windows.h>
+#endif
+
+static int g_failures = 0;
+#define CHECK(cond, msg)                                                     \
+    do {                                                                     \
+        if (!(cond)) {                                                       \
+            printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, msg);             \
+            g_failures++;                                                    \
+        }                                                                    \
+    } while (0)
+
+static void sleep_ms(int ms)
+{
+#if defined(_WIN32)
+    Sleep((DWORD)ms);
+#else
+    struct timespec ts = { ms / 1000, (long)(ms % 1000) * 1000000L };
+    nanosleep(&ts, NULL);
+#endif
+}
+
+static char *read_all(const char *path)
+{
+    FILE *f = pin_fs_fopen(path, "rb");
+    if (!f)
+        return NULL;
+    static char buf[65536];
+    size_t n = fread(buf, 1, sizeof(buf) - 1, f);
+    buf[n] = 0;
+    fclose(f);
+    return buf;
+}
+
+static void touch(const char *path)
+{
+    FILE *f = pin_fs_fopen(path, "w");
+    if (f)
+        fclose(f);
+}
+
+int main(void)
+{
+    char dir[1100], tmp[1024];
+    CHECK(pin_diag_temp_dir(tmp, sizeof(tmp)) == 0 && tmp[0], "a temporary directory");
+    snprintf(dir, sizeof(dir), "%s/pin_diag_test_%d", tmp, (int)getpid());
+    pin_fs_mkdir(dir, 0700);
+
+    /* pruning: only "<prefix>-YYYYMMDD-..." files whose date is old enough */
+    char old_log[1200], new_log[1200], other[1200];
+    snprintf(old_log, sizeof(old_log), "%s/T-20200101-120000-1.log", dir);
+    time_t now = time(NULL);
+    struct tm tm = *localtime(&now);
+    snprintf(new_log, sizeof(new_log), "%s/T-%04d%02d%02d-000000-1.log", dir, tm.tm_year + 1900,
+             tm.tm_mon + 1, tm.tm_mday);
+    snprintf(other, sizeof(other), "%s/Other-20200101-120000-1.log", dir);
+    touch(old_log);
+    touch(new_log);
+    touch(other);
+
+    char path[2048];
+    CHECK(pin_log_file_start(dir, "T", path, sizeof(path)) == PIN_OK, "log file started");
+    CHECK(!pin_fs_exists(old_log), "an old log deleted");
+    CHECK(pin_fs_exists(new_log), "today's log kept");
+    CHECK(pin_fs_exists(other), "another program's file kept");
+    CHECK(strstr(path, "/T-") != NULL && strstr(path, ".log") != NULL, "the file's name");
+
+    pin_set_log_level(1);
+    pin_logf(PIN_LOG_INFO, "hello from the core\n");
+    pin_logf(PIN_LOG_DEBUG, "a debug line\n");
+    pin_log_file_write("event state a=2");
+
+    /* calls: slow when they return, stuck while they run */
+    pin_diag_set_times(0.05, 0.2, 0.3);
+    pin_diag_call_t c;
+    pin_diag_call_enter(&c, "pin_slow_call");
+    sleep_ms(120);
+    pin_diag_call_leave(&c);
+    pin_diag_call_enter(&c, "pin_stuck_call");
+    sleep_ms(700);
+    pin_diag_call_leave(&c);
+
+    /* the heartbeat goes quiet while the "UI thread" is in a call, then comes back */
+    pin_ui_heartbeat(1);
+    pin_diag_call_enter(&c, "pin_hanging_call");
+    sleep_ms(800);
+    pin_diag_call_leave(&c);
+    pin_ui_heartbeat(1);
+    pin_ui_heartbeat(0);
+    pin_log_file_stop();
+    pin_log_file_write("after the stop");
+
+    char *text = read_all(path);
+    CHECK(text != NULL, "log file readable");
+    if (text) {
+        CHECK(strstr(text, "] info: hello from the core\n") != NULL, "a core line with its level");
+        CHECK(strstr(text, "a debug line") == NULL, "no debug line at info level");
+        CHECK(strstr(text, "] event state a=2\n") != NULL, "a front end's line");
+        CHECK(strstr(text, "diag: pin_slow_call took") != NULL, "a slow call");
+        CHECK(strstr(text, "diag: pin_stuck_call has been running for") != NULL, "a stuck call while it runs");
+        CHECK(strstr(text, "diag: pin_stuck_call returned after") != NULL, "and when it returns");
+        CHECK(strstr(text, "diag: the UI thread has not been back for") != NULL, "the UI thread silent");
+        CHECK(strstr(text, "its call into the core now: pin_hanging_call") != NULL, "with its call");
+        CHECK(strstr(text, "diag: the UI thread is back after") != NULL, "and back");
+        CHECK(strstr(text, "after the stop") == NULL, "nothing after the stop");
+        if (g_failures)
+            printf("--- log file ---\n%s--- end ---\n", text);
+    }
+
+    pin_fs_remove(path);
+    pin_fs_remove(new_log);
+    pin_fs_remove(other);
+#if defined(_WIN32)
+    RemoveDirectoryA(dir);
+#else
+    rmdir(dir);
+#endif
+    if (g_failures) {
+        printf("%d failure(s)\n", g_failures);
+        return 1;
+    }
+    printf("ok\n");
+    return 0;
+}

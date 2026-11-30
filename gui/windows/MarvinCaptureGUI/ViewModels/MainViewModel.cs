@@ -757,9 +757,26 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
     // ================================================================== enumeration / open
 
+    /// <summary>The core's device watcher has not made its first list yet (the list is empty meanwhile).</summary>
+    public bool DevicesPending { get; private set; }
+
+    /// <summary>
+    /// Re-reads the device list: the core's device watcher keeps it (pin_devices_list), so this
+    /// never waits for USB. While the first list is being made nothing changes here; the device
+    /// watch then calls this again.
+    /// </summary>
     public void RefreshDevices()
     {
-        var infos = Native.Enumerate();
+        var infos = Native.DevicesList();
+        DevicesPending = infos is null;
+        if (infos is null)
+        {
+            if (Session is null)
+            {
+                NoVideoText = StatusShortText = Native.DevicesListText(-1);
+            }
+            return;
+        }
         var keepId = SelectedDevice?.Id;
 
         // Rebuild in place (keeps the ComboBox's selection stable when nothing changed).
@@ -778,7 +795,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         NoDevices = Devices.Count == 0;
         if (Session is null)
         {
-            NoVideoText = StatusShortText = NoDevices ? "No device connected" : "No device open";
+            NoVideoText = StatusShortText = Native.DevicesListText(Devices.Count);
         }
 
         if (keepId is not null)
@@ -886,7 +903,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         _openedDeviceId = null;
         _audio.Stop();
         _audio.SetSource(null, null); // never call into a closed session
-        Session.Dispose(); // pin_close: blocks until any capture is finalised
+        Session.Dispose(); // pin_close_async: the core closes it on a thread of its own
         Session = null;
         SessionState = PinState.Closed;
         SessionStateText = "No device open";

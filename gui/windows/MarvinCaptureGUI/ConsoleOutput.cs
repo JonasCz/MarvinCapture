@@ -17,6 +17,12 @@ namespace PinnacleCapture;
 /// one, is attached. Started from Explorer there is neither and this does
 /// nothing. The command line option --debug adds the core's debug lines
 /// (MainWindow.ParseCommandLine sets the log level).
+///
+/// Whether or not there is a console, the same goes into a log file in %TEMP%
+/// (<see cref="StartLogFile"/>, pin_log_file_start): the core writes its own log
+/// lines there from the thread that logs them, so the file is complete even while
+/// the UI thread hangs; this class adds the lines that are not core log lines
+/// (events, exceptions).
 /// </summary>
 internal static partial class ConsoleOutput
 {
@@ -25,6 +31,27 @@ internal static partial class ConsoleOutput
     /// <summary>A console (or redirected stdout) is attached.</summary>
     public static bool Enabled => _out is not null;
     private static readonly object _lock = new();
+
+    /// <summary>The log file in %TEMP% (Windows' temporary-file clean-up removes old ones; the core deletes ours after 7 days), or null.</summary>
+    public static string? LogFilePath { get; private set; }
+
+    public static void StartLogFile()
+    {
+        try
+        {
+            LogFilePath = Native.LogFileStart();
+            if (LogFilePath is not null)
+            {
+                var v = typeof(ConsoleOutput).Assembly.GetName().Version;
+                Native.LogFileWrite($"MarvinCaptureGUI {v}, {Environment.OSVersion}, process {Environment.ProcessId}");
+                Write($"log file: {LogFilePath}");
+            }
+        }
+        catch
+        {
+            LogFilePath = null; // marvin-core.dll missing: the crash log says so
+        }
+    }
 
     public static void Init()
     {
@@ -113,17 +140,36 @@ internal static partial class ConsoleOutput
 
     public static void WriteEvent(in PinEvent evt)
     {
-        if (_out is null)
+        if (evt.Kind == PinEventKind.Log)
         {
+            // the core has written it to the log file itself
+            if (_out is not null)
+            {
+                WriteConsole($"{LevelName(evt.A)}: {evt.Text.Trim()}");
+            }
             return;
         }
-        string line = evt.Kind == PinEventKind.Log
-            ? $"{LevelName(evt.A)}: {evt.Text.Trim()}"
-            : $"event {evt.Kind} a={evt.A}" + (evt.Text.Length > 0 ? $" {evt.Text.Trim()}" : "");
-        Write(line);
+        Write($"event {evt.Kind} a={evt.A}" + (evt.Text.Length > 0 ? $" {evt.Text.Trim()}" : ""));
     }
 
+    /// <summary>A line for the console (if any) and the log file.</summary>
     public static void Write(string line)
+    {
+        if (LogFilePath is not null)
+        {
+            try
+            {
+                Native.LogFileWrite(line);
+            }
+            catch
+            {
+                // best effort
+            }
+        }
+        WriteConsole(line);
+    }
+
+    private static void WriteConsole(string line)
     {
         if (_out is null)
         {

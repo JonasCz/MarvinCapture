@@ -105,8 +105,64 @@ static void test_replay_file_enumerates_and_opens(void)
     printf("OK: pin_set_replay_file(NULL) clears the replay device\n");
 }
 
+/* pin_devices_list(): the watcher's last list, -1 until the first one is made, and the
+ * pin_devices_wait() after a -1 reports the first list even if it was made before the wait. */
+static void test_devices_list_cached(void)
+{
+    pin_test_setenv("PIN_REPLAY", "");
+    pin_set_replay_file("cached-list.dv");
+
+    pin_device_info_t devs[16];
+    for (int i = 0; i < 16; i++) { memset(&devs[i], 0, sizeof(devs[i])); devs[i].size = sizeof(devs[i]); }
+    int n = pin_devices_list(devs, 16);
+    if (n < 0) {
+        pin_test_sleep_ms(1500);   /* the first list is surely made by now: the wait must still see it */
+        CHECK(pin_devices_wait(5000) == 1);
+        n = pin_devices_list(devs, 16);
+    }
+    CHECK(n >= 1);
+    int found = 0;
+    for (int i = 0; i < n && i < 16; i++)
+        if (strcmp(devs[i].id, "replay:cached-list.dv") == 0 && devs[i].state == PIN_DEV_READY)
+            found = 1;
+    CHECK(found);
+    printf("OK: pin_devices_list() returns the watcher's list (%d device(s))\n", n);
+    pin_set_replay_file(NULL);
+}
+
+/* pin_close_async(): returns at once, pin_close_wait() sees it finish; a pin_open() of a unit
+ * held by this process is "in use" unless that holder is being closed, in which case it is
+ * taken over by the new session's worker. */
+static void test_close_async(void)
+{
+    pin_test_setenv("PIN_REPLAY", "");
+    const char *id = "usb:250-7";   /* no such unit: only the lock is taken */
+    pin_session_t *a = NULL, *b = NULL;
+    CHECK(pin_open(id, &a) == PIN_OK && a);
+    if (!a)
+        return;
+    CHECK(pin_open(id, &b) == PIN_ERR_BUSY && b == NULL);
+    pin_close_async(a);
+    pin_status_t st = pin_open(id, &b);
+    CHECK(st == PIN_OK && b);
+    CHECK(pin_close_wait(10000) == 0);
+    if (b) {
+        /* the worker takes the lock, then fails to open the (missing) unit: not "in use" */
+        CHECK(pin_set_input(b, PIN_INPUT_DV) == PIN_OK);
+        pin_status_snapshot_t snap;
+        pin_test_wait_state(b, PIN_STATE_ERROR, -1, 10000, &snap);
+        CHECK(snap.state == PIN_STATE_ERROR);
+        CHECK(snap.last_error != PIN_ERR_BUSY);
+        pin_close_async(b);
+    }
+    CHECK(pin_close_wait(10000) == 0);
+    printf("OK: pin_close_async() / pin_close_wait(), and the hand-over to a new session\n");
+}
+
 int main(void)
 {
+    test_devices_list_cached();
+    test_close_async();
     test_replay_file_enumerates_and_opens();
     test_timeout_returns_zero();
     test_wake_unblocks_wait();

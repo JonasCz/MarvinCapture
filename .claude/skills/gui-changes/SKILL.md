@@ -140,6 +140,11 @@ computed in C#. Low-disk uses two copies of the storage elements toggled by
 
 - Core debug log: start `build\windows-x86_64\dist\MarvinCaptureGUI.exe --debug` from a console or
   with stdout redirected to a file (AV/C traffic, bring-up steps; `docs/cli.md`).
+- Every GUI also writes the log to `MarvinCapture-<date>-<time>-<pid>.log` in the temp dir
+  (`pin_log_file_start`, written by the core from the logging thread). A window that stops
+  responding shows up there as `diag:` lines: UI heartbeat silence with the call the UI
+  thread is in, slow / stuck API calls, long waits for and holds of the session lock
+  (docs/usage.md, "The GUI's log file").
 - Crashes / unhandled exceptions: `%LOCALAPPDATA%\PinnacleOSS\crash.log`
   (absent = clean run). If the core DLL fails to load or reports an API
   version other than 3, the app shows an error window instead of the UI.
@@ -155,6 +160,22 @@ computed in C#. Low-disk uses two copies of the storage elements toggled by
   (field-style `[ObservableProperty]` is fine; keep bindings `{x:Bind}`, avoid
   reflection; classic `[ComImport]` needs `BuiltInComInteropSupport=true`, which the
   csproj sets). See docs/windows-size.md.
+
+## No waiting for the device on the UI thread (all GUIs)
+
+A GUI's UI thread never waits for USB, a lock held by the session's worker for USB, or a
+close. The rules that keep it so:
+
+- Device list: `pin_devices_list` (the device watcher's last list; -1 until the first one is
+  made: show `pin_devices_list_text(-1)` and pick the device when `pin_devices_wait` reports
+  it). Never `pin_enumerate` (it opens devices for their GUID) on the UI thread.
+- Close: `pin_close_async` (Windows: the `PinSessionHandle` release; macOS: `Pin.close`). A
+  reopen of the same device right after succeeds; its worker waits for the close
+  ("Waiting for the device to be released"). At the end of the program `pin_close_wait`.
+  Android closes on its own "Core open/close" thread and keeps `pin_close` there.
+- `pin_open` by id does not enumerate; only an open by serial does.
+- The status tick calls `pin_ui_heartbeat(1)`; `0` when the window goes (macOS also while
+  hidden and idle, Android while the activity is not visible).
 
 ## Gotchas
 
@@ -286,7 +307,8 @@ the preview / audio seams) is `@ObservationIgnored`.
   try-locks (silence for that buffer if the main thread holds it), `detach()` takes
   the lock and clears the session.
 - **Close order** (`WindowModel.closeSession`): `audio.stop()`, `audio.detach()`,
-  `preview.detach()`, then `pin_close` (which blocks until files are finalised).
+  `preview.detach()`, then `pin_close_async` (the core closes on its own thread; quitting
+  waits with `pin_close_wait`).
   Never call into a session after detach. Callers stop a running capture and wait
   for READY first (`CloseFlow`).
 - **Device watch thread**: blocked in `pin_devices_wait`; hands changes to the main

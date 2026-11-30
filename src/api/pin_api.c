@@ -30,6 +30,8 @@
 #include "../engine/pin_session_priv.h" /* pin_session_push_event(NULL, ...) and s->preview */
 #include "../engine/pin_deck.h"
 #include "../engine/pin_format_opts.h"
+#include "../engine/pin_handover.h"
+#include "../engine/pin_diag.h"
 #include "../engine/pin_settings.h"
 #include "../engine/pin_script.h"
 #include "../engine/pin_stop.h"
@@ -53,6 +55,24 @@
 #include <time.h>
 #include <string.h>
 #include <strings.h> /* strcasecmp */
+
+/* The calls a GUI makes from its UI thread are watched (pin_diag.h): a slow one is logged when
+ * it returns, a stuck one while it runs. */
+#define WATCHED(type, expr)                                                                       \
+    do {                                                                                          \
+        pin_diag_call_t cw_;                                                                      \
+        pin_diag_call_enter(&cw_, __func__);                                                      \
+        type r_ = (expr);                                                                         \
+        pin_diag_call_leave(&cw_);                                                                \
+        return r_;                                                                                \
+    } while (0)
+#define WATCHED_VOID(stmt)                                                                        \
+    do {                                                                                          \
+        pin_diag_call_t cw_;                                                                      \
+        pin_diag_call_enter(&cw_, __func__);                                                      \
+        stmt;                                                                                     \
+        pin_diag_call_leave(&cw_);                                                                \
+    } while (0)
 
 /* ========================================================================
  * version / errors
@@ -254,8 +274,13 @@ static void probe_guid(guid_cache_entry_t *c)
     /* probed stays 0 until the device was really asked: a lock held by another window or a
      * failed open is not "no serial", and is tried again at the next enumeration */
     pinnacle_lock_t *lock = NULL;
-    if (pinnacle_lock_acquire(c->id, &lock) != PINNACLE_OK)
+    /* Registered as a hand-over, so a pin_open() of the unit during the probe does not fail
+     * with "in use": its worker takes the unit once the probe let it go (pin_handover.h). */
+    pin_handover_begin(c->id);
+    if (pinnacle_lock_acquire(c->id, &lock) != PINNACLE_OK) {
+        pin_handover_end(c->id);
         return;
+    }
     pinnacle_device_t dev;
     memset(&dev, 0, sizeof(dev));
     if (pinnacle_open_by_id(&dev, c->id) == PINNACLE_OK) {
@@ -265,6 +290,7 @@ static void probe_guid(guid_cache_entry_t *c)
         pinnacle_close(&dev);
     }
     pinnacle_lock_release(lock);
+    pin_handover_end(c->id);
 }
 
 /* The caller's array stride: its sizeof(pin_device_info_t) as compiled
@@ -445,7 +471,27 @@ int pin_enumerate(pin_device_info_t *out, int max)
 
 void pin_set_replay_file(const char *path) { pin_session_set_replay_file(path); }
 
-int pin_devices_wait(int timeout_ms) { return pin_session_devices_wait(timeout_ms); }
+static int devices_list(pin_device_info_t *out, int max)
+{
+    pin_session_devices_set_lister(pin_enumerate);
+    pin_device_info_t list[16];
+    int total = pin_session_devices_list(list, 16);
+    if (total < 0 || !out || max <= 0)
+        return total;
+    size_t stride = device_info_stride(out);
+    int n = total < 16 ? total : 16;
+    for (int i = 0; i < n && i < max; i++)
+        device_info_store(out, i, stride, &list[i]);
+    return total;
+}
+
+int pin_devices_list(pin_device_info_t *out, int max) { WATCHED(int, devices_list(out, max)); }
+
+int pin_devices_wait(int timeout_ms)
+{
+    pin_session_devices_set_lister(pin_enumerate);
+    return pin_session_devices_wait(timeout_ms);
+}
 
 void pin_devices_wake(void) { pin_session_devices_wake(); }
 
@@ -455,14 +501,16 @@ void pin_devices_wake(void) { pin_session_devices_wake(); }
 
 pin_status_t pin_open(const char *device_id, pin_session_t **out)
 {
-    return pin_session_open(device_id, out);
+    WATCHED(pin_status_t, pin_session_open(device_id, out));
 }
 
-void pin_close(pin_session_t *s) { pin_session_close(s); }
+void pin_close(pin_session_t *s) { WATCHED_VOID(pin_session_close(s)); }
+void pin_close_async(pin_session_t *s) { WATCHED_VOID(pin_session_close_async(s)); }
+int pin_close_wait(int timeout_ms) { return pin_session_close_wait(timeout_ms); }
 
 pin_status_t pin_set_input(pin_session_t *s, pin_input_t input)
 {
-    return pin_session_set_input(s, input);
+    WATCHED(pin_status_t, pin_session_set_input(s, input));
 }
 
 /* ========================================================================
@@ -479,17 +527,17 @@ const char *pin_std_name(pin_std_t std)
 
 pin_status_t pin_set_standard(pin_session_t *s, pin_std_t std)
 {
-    return pin_session_set_standard(s, std);
+    WATCHED(pin_status_t, pin_session_set_standard(s, std));
 }
 
 pin_status_t pin_get_control(pin_session_t *s, pin_control_t c, pin_control_info_t *out)
 {
-    return pin_session_get_control(s, c, out);
+    WATCHED(pin_status_t, pin_session_get_control(s, c, out));
 }
 
 pin_status_t pin_set_control(pin_session_t *s, pin_control_t c, int32_t value)
 {
-    return pin_session_set_control(s, c, value);
+    WATCHED(pin_status_t, pin_session_set_control(s, c, value));
 }
 
 /* ========================================================================
@@ -498,7 +546,7 @@ pin_status_t pin_set_control(pin_session_t *s, pin_control_t c, int32_t value)
 
 pin_status_t pin_deck(pin_session_t *s, pin_deck_cmd_t cmd)
 {
-    return pin_session_deck(s, cmd);
+    WATCHED(pin_status_t, pin_session_deck(s, cmd));
 }
 
 /* ========================================================================
@@ -777,29 +825,29 @@ pin_status_t pin_check_output(pin_session_t *s, const pin_capture_opts_t *o,
                                pin_output_check_t *out)
 {
     pin_capture_opts_t buf;
-    return pin_session_check_output(s, pin_capture_opts_import(o, &buf), out);
+    WATCHED(pin_status_t, pin_session_check_output(s, pin_capture_opts_import(o, &buf), out));
 }
 
 pin_status_t pin_set_output_hint(pin_session_t *s, const pin_capture_opts_t *o)
 {
     pin_capture_opts_t buf;
-    return pin_session_set_output_hint(s, pin_capture_opts_import(o, &buf));
+    WATCHED(pin_status_t, pin_session_set_output_hint(s, pin_capture_opts_import(o, &buf)));
 }
 
 pin_status_t pin_capture_start(pin_session_t *s, const pin_capture_opts_t *o, int overwrite)
 {
     pin_capture_opts_t buf;
-    return pin_session_capture_start(s, pin_capture_opts_import(o, &buf), overwrite);
+    WATCHED(pin_status_t, pin_session_capture_start(s, pin_capture_opts_import(o, &buf), overwrite));
 }
 
 pin_status_t pin_capture_stop(pin_session_t *s)
 {
-    return pin_session_capture_stop(s, PIN_STOP_DECK_AS_STARTED);
+    WATCHED(pin_status_t, pin_session_capture_stop(s, PIN_STOP_DECK_AS_STARTED));
 }
 
 pin_status_t pin_capture_stop_ex(pin_session_t *s, pin_stop_deck_t stop_deck)
 {
-    return pin_session_capture_stop(s, stop_deck);
+    WATCHED(pin_status_t, pin_session_capture_stop(s, stop_deck));
 }
 
 /* ========================================================================
@@ -808,7 +856,7 @@ pin_status_t pin_capture_stop_ex(pin_session_t *s, pin_stop_deck_t stop_deck)
 
 pin_status_t pin_get_status(pin_session_t *s, pin_status_snapshot_t *out)
 {
-    return pin_session_get_status(s, out);
+    WATCHED(pin_status_t, pin_session_get_status(s, out));
 }
 
 pin_status_t pin_get_capture_end_status(pin_session_t *s, pin_status_snapshot_t *out)
@@ -1475,6 +1523,11 @@ int pin_device_open_problem(const pin_device_info_t *d, char *out, size_t cap)
 
 const char *pin_no_devices_hint(void) { return NO_DEVICES_HINT; }
 
+const char *pin_devices_list_text(int count)
+{
+    return count < 0 ? "Looking for devices\u2026" : count == 0 ? "No device connected" : "No device open";
+}
+
 int pin_device_fd_problem(const pin_device_info_t *d, char *out, size_t cap)
 {
     if (!out || cap == 0)
@@ -1493,16 +1546,31 @@ int pin_device_fd_problem(const pin_device_info_t *d, char *out, size_t cap)
 
 int pin_poll_event(pin_session_t *s, pin_event_t *out)
 {
-    return pin_session_poll_event(s, out);
+    WATCHED(int, pin_session_poll_event(s, out));
 }
 
 static int g_log_level = 1;
 
-void pin_set_log_level(int level) { g_log_level = level; }
+void pin_set_log_level(int level)
+{
+    g_log_level = level;
+    /* the log file gets info and up whatever the console shows, and debug lines with --debug */
+    pin_diag_log_file_level(level < PIN_LOG_INFO ? level : PIN_LOG_INFO);
+}
+
+pin_status_t pin_log_file_start(const char *dir, const char *prefix, char *path_out, size_t cap)
+{
+    return pin_diag_log_file_start(dir, prefix, path_out, cap) == 0 ? PIN_OK : PIN_ERR_IO;
+}
+
+void pin_log_file_write(const char *line) { pin_diag_log_file_text(line); }
+void pin_log_file_stop(void) { pin_diag_log_file_stop(); }
+void pin_ui_heartbeat(int alive) { pin_diag_heartbeat(alive); }
 
 static void api_log_sink(pin_log_level_t level, const char *msg, void *user)
 {
     (void)user;
+    pin_diag_log_file_line((int)level, msg);
     if ((int)level < g_log_level)
         return;
     pin_session_push_event(NULL, PIN_EVT_LOG, (int32_t)level, msg);
@@ -1548,7 +1616,7 @@ double pin_clock_now(void) { return pin_previewer_clock(); }
 
 void pin_preview_enable(pin_session_t *s, int enabled) { if (s) pin_previewer_enable(s->preview, enabled); }
 
-void pin_set_aspect(pin_session_t *s, pin_aspect_t aspect) { pin_session_set_aspect(s, aspect); }
+void pin_set_aspect(pin_session_t *s, pin_aspect_t aspect) { WATCHED_VOID(pin_session_set_aspect(s, aspect)); }
 
 void pin_fit_rect(int dar_num, int dar_den, int w, int h, int *x, int *y, int *rw, int *rh)
 {
@@ -1609,7 +1677,7 @@ void pin_yuv_to_rgb_matrix(pin_matrix_t m, int full_range, float out[12])
  * audio monitoring
  * ==================================================================== */
 
-void pin_monitor_enable(pin_session_t *s, int enabled) { pin_session_monitor_enable(s, enabled); }
+void pin_monitor_enable(pin_session_t *s, int enabled) { WATCHED_VOID(pin_session_monitor_enable(s, enabled)); }
 
 int pin_monitor_read(pin_session_t *s, int16_t *out, int max_frames)
 {
@@ -1625,7 +1693,12 @@ int pin_monitor_available(pin_session_t *s)
  * settings
  * ==================================================================== */
 
-pin_status_t pin_settings_get(const char *key, char *out, size_t cap)
+static pin_status_t pin_settings_get_impl(const char *key, char *out, size_t cap);
+
+/* settings file I/O (a write syncs it to disk): watched */
+pin_status_t pin_settings_get(const char *key, char *out, size_t cap) { WATCHED(pin_status_t, pin_settings_get_impl(key, out, cap)); }
+
+static pin_status_t pin_settings_get_impl(const char *key, char *out, size_t cap)
 {
     if (!key || !out || cap == 0)
         return PIN_ERR_ARG;
@@ -1684,7 +1757,12 @@ pin_status_t pin_device_settings_key(const char *serial, const char *id, const c
     return pin_settings_device_key(serial, id, key, out, cap) == 0 ? PIN_OK : PIN_ERR_ARG;
 }
 
-pin_status_t pin_settings_set(const char *key, const char *value)
+static pin_status_t pin_settings_set_impl(const char *key, const char *value);
+
+/* settings file I/O (a write syncs it to disk): watched */
+pin_status_t pin_settings_set(const char *key, const char *value) { WATCHED(pin_status_t, pin_settings_set_impl(key, value)); }
+
+static pin_status_t pin_settings_set_impl(const char *key, const char *value)
 {
     if (!key || !value)
         return PIN_ERR_ARG;
