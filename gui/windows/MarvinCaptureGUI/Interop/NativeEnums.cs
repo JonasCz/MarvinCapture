@@ -186,6 +186,7 @@ public enum PinEventKind : int
     CaptureEnded,   // A = PinStopReason, Text = ready-made sentence
     Step,           // command-line script: A = step index, Text = its description
     NoVideo,        // a capture that did not end abnormally got no video: A = PinStopReason, Text = sentence
+    Message,        // command-line script: a line of a step's report (--list-play-modes)
 }
 
 /// <summary>What damage makes the capture re-read a section (pin_retry_on_t).</summary>

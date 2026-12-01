@@ -10,7 +10,7 @@ terminal the CLI wraps it to the window width; piped, it is left unwrapped.
 Usage: <program> [settings and actions...]
 
 Arguments are processed left to right. Settings change what the steps after them do; actions each do one thing. An action's argument is the next word unless it starts with --; --wait=idle also works.
-Transport actions (--rew --ff --play --pause --stop --eject) return as soon as the deck has accepted the command, not when it has finished. Use a wait to wait for it to complete (for example --rew --wait).
+Transport actions (--rew --ff --play --pause --stop --eject --play-mode --avc-play --avc-wind) return as soon as the deck has accepted the command, not when it has finished. Use a wait to wait for it to complete (for example --rew --wait).
 Refused as probably not meant: a transport action or another --capture right after --capture, or --capture as the last action (each closes the capture before it gets a frame: put a wait after it), and any action after --eject.
 
 Settings:
@@ -62,6 +62,14 @@ Settings:
 Actions:
   --rew --ff --play --pause --stop --eject
                            transport command; returns as soon as the deck accepted it (use a wait to wait for the action to complete). Closes an open capture first (the tape keeps running); --stop also stops the tape; --eject stops a moving tape and ejects the cassette (only on a deck that can eject on command: most camcorders cannot, exit 3). DV/HDV input only.
+  --play-mode NAME         transport command with any PLAY (search, slow, frame step, reverse) or WIND mode of the AV/C tape spec, like the actions above (closes an open capture first; returns once the deck accepted it). A deck has only some of them: one it refuses or does not have fails with exit 3 (see --list-play-modes). Names (speeds rise left to right: slow 6 is slower than slow 1, fast 6 faster than fast 1):
+                             forward:  next-frame slowest-fwd slow-fwd-6 .. slow-fwd-1 x1 ff-1 .. ff-6 fastest-fwd
+                             reverse:  prev-frame slowest-rev slow-rev-6 .. slow-rev-1 x1-rev fr-1 .. fr-6 fastest-rev
+                             also:     forward forward-pause reverse reverse-pause (PLAY c3 75 / 7d / 65 / 6d: forward = --play, forward-pause = --pause)
+                             WIND:     wind-ff wind-rew wind-hs-rew wind-stop (c4 75 / 65 / 45 / 60: = --ff, --rew, high speed rewind, --stop)
+  --avc-play OP, --avc-wind OP
+                           the same with the operand byte in hex (0x00 to 0xff): PLAY 00 20 c3 OP / WIND 00 20 c4 OP, also for operands without a name
+  --list-play-modes        asks the deck which of the modes above it has (AV/C SPECIFIC INQUIRY, answered without moving the tape) and prints one line per mode: IMPLEMENTED, NOT IMPLEMENTED, REJECTED or no answer. DV/HDV input only.
   --capture PATH           start capturing to PATH; the file format comes from --format, else from the extension, else the default (see --format). It stays open across any number of waits and closes at the next transport action, the next --capture or the end of the arguments, whichever comes first. Put a wait after it, or the end of the arguments is reached at once and the capture closes immediately.
                            A tape that changes format (DV/HDV, PAL/NTSC, HDV 1080i/720p; aspect or audio mode too, except into raw .dv) goes on in a new file in the new format, NAME-0002.EXT and so on (with --split: the next scene number). On a FAT32 drive, which takes no file over 4 GiB, a DV or HDV file goes on in the next one the same way before it gets there; an analog capture stops there, exit 4.
                            PATH - writes the stream to stdout (pipe it into a program): DV as raw DIF, HDV as MPEG-TS, analog as NUT (YUY2 + PCM). --format is ignored; --split is refused; once per command line. If the reader exits or cannot keep up, or the tape changes between DV and HDV, the capture stops, exit 4.

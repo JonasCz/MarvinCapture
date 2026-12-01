@@ -38,6 +38,7 @@ add_library(pinnacle_engine_pure STATIC
     pin_naming.c
     pin_settings.c
     pin_script.c
+    pin_deck_modes.c
     pin_script_eval.c
     pin_audio_resample.c
     pin_usb_topology.c

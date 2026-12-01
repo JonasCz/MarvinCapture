@@ -38,6 +38,7 @@
 #include "../core/pin_thread_boost.h"
 #include "../core/pinnacle_enum.h"
 #include "../core/pinnacle_cfg.h"
+#include "../core/pin_str.h"
 #include "../core/pin_log.h"
 #include "../core/pin_fs.h"
 #include "../sinks/sinks_internal.h"
@@ -404,8 +405,7 @@ int pin_session_get_replay_file(char *out, size_t out_size)
     pthread_mutex_lock(&g_replay_mtx);
     int have = g_replay_file[0] != 0;
     if (have) {
-        strncpy(out, g_replay_file, out_size - 1);
-        out[out_size - 1] = 0;
+        pin_str_copy(out, out_size, g_replay_file);
     }
     pthread_mutex_unlock(&g_replay_mtx);
     return have ? 0 : -1;
@@ -498,12 +498,15 @@ pin_status_t pin_session_firmware_path(const pinnacle_model_t *model, pin_kind_t
 
     /* 3. firmware/ next to the core library, 4. firmware/ next to the exe */
     char base[PIN_PATH_MAX];
-    if (lib_dir(base, sizeof(base)) == 0)
-        snprintf(dirs[ndirs++], PIN_PATH_MAX, "%s" DIR_SEP "firmware", base);
+    if (lib_dir(base, sizeof(base)) == 0) {
+        int fn = snprintf(dirs[ndirs], PIN_PATH_MAX, "%s" DIR_SEP "firmware", base);
+        if (fn > 0 && fn < PIN_PATH_MAX)   /* a path that does not fit is no directory to look in */
+            ndirs++;
+    }
     if (pin_exe_dir(base, sizeof(base)) == 0) {
         char d[PIN_PATH_MAX];
-        snprintf(d, sizeof(d), "%s" DIR_SEP "firmware", base);
-        int dup = 0;
+        int dn = snprintf(d, sizeof(d), "%s" DIR_SEP "firmware", base);
+        int dup = dn <= 0 || dn >= (int)sizeof(d);   /* too long: skip it, like a duplicate */
         for (int i = 0; i < ndirs; i++)
             dup |= strcmp(dirs[i], d) == 0;
         if (!dup)
@@ -634,6 +637,18 @@ static int looks_like_serial(const char *s)
     return 1;
 }
 
+/* out = "replay:" + path, cut to fit (the id of a replay file, see pin_api.h) */
+static void replay_id(char *out, size_t out_size, const char *path)
+{
+    static const char prefix[] = "replay:";
+    if (out_size <= sizeof(prefix)) {
+        pin_str_copy(out, out_size, prefix);
+        return;
+    }
+    memcpy(out, prefix, sizeof(prefix) - 1);
+    pin_str_copy(out + sizeof(prefix) - 1, out_size - (sizeof(prefix) - 1), path);
+}
+
 static int resolve_device_id(const char *want, char *out, size_t out_size)
 {
     if (pinnacle_parse_fd_id(want, NULL) > 0) {
@@ -658,12 +673,11 @@ static int resolve_device_id(const char *want, char *out, size_t out_size)
                 if (*p == '/' || *p == '\\')
                     base = p + 1;
             if (strcmp(base, name) == 0) {
-                snprintf(out, out_size, "replay:%s", full);
+                replay_id(out, out_size, full);
                 return 0;
             }
         }
-        strncpy(out, want, out_size - 1);
-        out[out_size - 1] = 0;
+        pin_str_copy(out, out_size, want);
         return 0;
     }
     if (want && want[0] && strcmp(want, "first") != 0) {
@@ -674,7 +688,7 @@ static int resolve_device_id(const char *want, char *out, size_t out_size)
          * serials are never valid file names in this form). */
         if (path_is_existing_file(want)) {
             pin_session_set_replay_file(want);
-            snprintf(out, out_size, "replay:%s", want);
+            replay_id(out, out_size, want);
             return 0;
         }
 
@@ -687,16 +701,14 @@ static int resolve_device_id(const char *want, char *out, size_t out_size)
             if (n > 16) n = 16;
             for (int i = 0; i < n; i++) {
                 if (strcmp(entries[i].id, want) == 0) {
-                    strncpy(out, want, out_size - 1);
-                    out[out_size - 1] = 0;
+                    pin_str_copy(out, out_size, want);
                     return 0;
                 }
             }
             for (int i = 0; i < n; i++) {
                 char serial[17];
                 if (probe_serial_once(&entries[i], serial) == 0 && strcasecmp(serial, want) == 0) {
-                    strncpy(out, entries[i].id, out_size - 1);
-                    out[out_size - 1] = 0;
+                    pin_str_copy(out, out_size, entries[i].id);
                     return 0;
                 }
             }
@@ -704,18 +716,17 @@ static int resolve_device_id(const char *want, char *out, size_t out_size)
         /* Neither: hand it through unresolved (e.g. an id for a device that
          * just unplugged) so the later hardware open fails with a clear,
          * specific error instead of this function guessing. */
-        strncpy(out, want, out_size - 1);
-        out[out_size - 1] = 0;
+        pin_str_copy(out, out_size, want);
         return 0;
     }
     const char *env_replay = getenv("PIN_REPLAY");
     if (env_replay && env_replay[0]) {
-        snprintf(out, out_size, "replay:%s", env_replay);
+        replay_id(out, out_size, env_replay);
         return 0;
     }
     char global_replay[PIN_PATH_MAX];
     if (pin_session_get_replay_file(global_replay, sizeof(global_replay)) == 0) {
-        snprintf(out, out_size, "replay:%s", global_replay);
+        replay_id(out, out_size, global_replay);
         return 0;
     }
     pinnacle_enum_entry_t entries[16];
@@ -1663,10 +1674,9 @@ static void format_ext(const pin_capture_opts_t *o, pin_format_t f, char *out, s
     if (f == PIN_FMT_HDV_TS && o && o->ts_extension[0])
         snprintf(out, out_size, "%.7s", o->ts_extension);
     else if (pin_session_format_info(f, &fi) == PIN_OK)
-        strncpy(out, fi.extension, out_size - 1);
+        pin_str_copy(out, out_size, fi.extension);
     else
-        strncpy(out, "dat", out_size - 1);
-    out[out_size - 1] = 0;
+        pin_str_copy(out, out_size, "dat");
 }
 
 static unsigned first_scene_number(const pin_session_t *s)
@@ -1862,7 +1872,7 @@ static void open_sink_for_scene(pin_session_t *s)
     /* the open file's kind; its format is the stream's confirmed one (dv_on_unit()) */
     const pin_kind_t kind = s->file_kind;
     params.kind = kind;
-    strncpy(params.title, s->capture_opts.title, sizeof(params.title) - 1);
+    pin_str_copy(params.title, sizeof(params.title), s->capture_opts.title);
     /* The file's kind's aspect (aspect_hdv for HDV, aspect for DV and analog: a tape that
      * switches kind gives each file its own). AUTO resolves to the stream's own detected aspect (DV: VAUX 16:9
      * flag via dv_on_unit(); analog: fixed 4:3; HDV: the sequence header's
@@ -1945,7 +1955,7 @@ static void open_sink_for_scene(pin_session_t *s)
         open_failed(s, PIN_ERR_NOMEM, "not enough memory to write the output file");
         return;
     }
-    strncpy(s->current_file, path, sizeof(s->current_file) - 1);
+    pin_str_copy(s->current_file, sizeof(s->current_file), path);
     s->encoder_behind_logged = 0;
     pin_split_new_file(&s->split);
     /* the clip counters restart with every file (frames still held back by a
@@ -2162,6 +2172,15 @@ static int dv_write_cb(const uint8_t *data, size_t len, void *user)
     return 0;
 }
 
+/* The tape runs at 29.97 / 59.94 Hz, where a time code's drop-frame flag means something:
+ * HDV by its sequence header's rate, DV and analog by their 50/60 Hz. */
+static int tc_ntsc_rate(const pin_session_t *s)
+{
+    if (s->stream_kind == PIN_KIND_HDV && s->hdv_fps_den > 0)
+        return s->hdv_fps_den == 1001;
+    return s->is_60hz;
+}
+
 /* The status fields of a DV / HDV stream from its confirmed format (s->fmtw.cur), so a
  * single frame or GOP with another value neither shows nor reaches a file's parameters.
  * Caller holds the lock. */
@@ -2259,7 +2278,7 @@ static void size_cut_begin(void *user, long index)
  * none, e.g. an unreadable DV frame). Caller holds the lock. */
 static void capture_unit(pin_session_t *s, const uint8_t *data, size_t len, pin_kind_t kind, long idx,
                          unsigned flags, pin_fmtwatch_result_t fmt_res, const pin_stream_fmt_t *old,
-                         long fmt_start, pin_scene_record_t *rec)
+                         long fmt_start, const pin_scene_record_t *rec_in)
 {
     /* A drive whose files have a size limit (FAT32: 4 GiB): the file goes on in a new one, at
      * this unit if a file may start with it and the open file would otherwise grow past
@@ -2293,7 +2312,7 @@ static void capture_unit(pin_session_t *s, const uint8_t *data, size_t len, pin_
         capture_format_change(s, old, fmt_start);
 
     /* scene split, on the units of the open file's kind */
-    int scene = scene_split_on(s) && rec && kind == s->file_kind && s->sink;
+    int scene = scene_split_on(s) && rec_in && kind == s->file_kind && s->sink;
     if (scene) {
         if (!s->scene_det_ready) {
             pin_scene_config_t cfg;
@@ -2308,9 +2327,10 @@ static void capture_unit(pin_session_t *s, const uint8_t *data, size_t len, pin_
             s->opts_scene_split_window = pin_scene_debounce_window(&s->scene_det);
             s->scene_det_ready = 1;
         }
-        rec->frame_index = idx;
+        pin_scene_record_t rec = *rec_in;   /* the caller's copy stays as it was */
+        rec.frame_index = idx;
         long cut_idx = 0;
-        if (pin_scene_feed(&s->scene_det, rec, &cut_idx)) {
+        if (pin_scene_feed(&s->scene_det, &rec, &cut_idx)) {
             if (pin_fmtwatch_pending(&s->fmtw, NULL)) {
                 /* a format change may be confirmed at about the same unit (a new recording
                  * often brings both): it is the harder cut, so this one waits for it */
@@ -2538,9 +2558,10 @@ static void dv_on_unit(dv_format_t fmt, const uint8_t *data, size_t len, void *u
                                              info.rec_time.minute, info.rec_time.second);
             }
             if (info.timecode.valid)
-                snprintf(s->timecode, sizeof(s->timecode), "%02d:%02d:%02d%c%02d",
-                         info.timecode.hour, info.timecode.minute, info.timecode.second,
-                         info.timecode.drop_frame ? ';' : ':', info.timecode.frame);
+                pin_deck_format_timecode(s->timecode, sizeof(s->timecode), info.timecode.hour,
+                                         info.timecode.minute, info.timecode.second,
+                                         info.timecode.frame, info.timecode.drop_frame,
+                                         tc_ntsc_rate(s));
             if (info.rec_date.valid && info.rec_time.valid)
                 snprintf(s->rec_datetime, sizeof(s->rec_datetime), "%04d-%02d-%02d %02d:%02d:%02d",
                          info.rec_date.year, info.rec_date.month, info.rec_date.day,
@@ -2645,8 +2666,8 @@ static void dv_on_unit(dv_format_t fmt, const uint8_t *data, size_t len, void *u
             if (hdv_gop_time_nonzero(&gop))
                 s->hdv_tc_live = 1;
             if (s->hdv_tc_live)
-                snprintf(s->timecode, sizeof(s->timecode), "%02d:%02d:%02d%c%02d",
-                         gop.hours, gop.minutes, gop.seconds, gop.drop_frame ? ';' : ':', gop.pictures);
+                pin_deck_format_timecode(s->timecode, sizeof(s->timecode), gop.hours, gop.minutes,
+                                         gop.seconds, gop.pictures, gop.drop_frame, tc_ntsc_rate(s));
         }
         s->ts_errors += hdv_ts_discontinuity_count(data, len / 188);
         hdv_unit_errors_t herr;
@@ -3526,6 +3547,13 @@ static int handle_inline_commands(pin_session_t *s, uint16_t camera_node)
             /* the tape moves: stop it, eject once that is answered (the queued command) */
             deck_send(s, node, PIN_DECK_CMD_STOP);
             deck_send(s, node, PIN_DECK_CMD_EJECT);
+        } else if (cmd.deck_raw_len) {
+            /* pin_session_deck_bytes(): its answer is kept (dv_tick) */
+            memcpy(s->raw_cmd, cmd.deck_raw, cmd.deck_raw_len);
+            s->raw_len = cmd.deck_raw_len;
+            s->raw_resp_len = 0;
+            s->raw_waiting = 1;
+            deck_send_bytes(s, node, cmd.deck_raw, cmd.deck_raw_len, cmd.deck_raw_retries);
         } else {
             deck_send(s, node, cmd.deck_cmd);
         }
@@ -3709,6 +3737,18 @@ static void dv_tick(void *user)
              * must not let the deck's "stopped" pass for the tape's start. */
             if (s->deck_async.cmd[0] == 0x00 && st == PIN_DECK_ASYNC_DONE)
                 s->deck_cmd_done_s = pin_session_now();
+            if (s->raw_waiting && s->deck_async.cmd_len == s->raw_len &&
+                memcmp(s->deck_async.cmd, s->raw_cmd, s->raw_len) == 0) {
+                /* pin_session_deck_bytes()'s command: what the deck said */
+                int n = s->deck_async.resp_len;
+                if (n > (int)sizeof(s->raw_resp))
+                    n = (int)sizeof(s->raw_resp);
+                if (n > 0)
+                    memcpy(s->raw_resp, s->deck_async.resp, (size_t)n);
+                s->raw_resp_len = n;
+                s->raw_waiting = 0;
+                s->raw_done_seq = s->raw_seq;
+            }
             if (s->deck_async.cmd[0] == 0x00 && s->retry_cmd_inflight) {
                 /* the retry's REW / PLAY / STOP: refused or not answered, it must know */
                 s->retry_cmd_inflight = 0;
@@ -3756,8 +3796,8 @@ static void dv_tick(void *user)
                 int tc_ok = st == PIN_DECK_ASYNC_DONE &&
                             pin_deck_parse_timecode(s->deck_async.resp, s->deck_async.resp_len, &tc) == 0;
                 if (tc_ok && deck_timecode_wanted(s))
-                    snprintf(s->timecode, sizeof(s->timecode), "%02d:%02d:%02d%c%02d",
-                             tc.hour, tc.minute, tc.second, tc.drop_frame ? ';' : ':', tc.frame);
+                    pin_deck_format_timecode(s->timecode, sizeof(s->timecode), tc.hour, tc.minute,
+                                             tc.second, tc.frame, tc.drop_frame, tc_ntsc_rate(s));
                 if (tc_ok) {
                     /* the tape position for the retry (where to stop winding, HDV sections) */
                     s->deck_tc_valid = 1;
@@ -3768,7 +3808,9 @@ static void dv_tick(void *user)
                 if (s->deck != PIN_DECK_REWINDING && s->deck != PIN_DECK_FAST_FORWARD)
                     s->tc_after_wind = 0;
             } else if (st == PIN_DECK_ASYNC_DONE && s->deck_async.resp_len >= 4 &&
-                       s->deck_async.resp[0] != 0x08 && s->deck_async.cmd[2] != 0xc1) {
+                       s->deck_async.resp[0] != 0x08 && s->deck_async.cmd[2] != 0xc1 &&
+                       s->deck_async.cmd[0] != 0x02) {
+                /* (nor to a SPECIFIC INQUIRY: it echoes the command it was asked about) */
                 /* (not the answer to an eject: that echoes the command, the poll tells what follows) */
                 /* (A NOT_IMPLEMENTED (08) answer echoes the command; it says nothing about the state.) */
                 pin_deck_state_t prev = s->deck;
@@ -5093,7 +5135,7 @@ pin_status_t pin_session_open(const char *device_id, pin_session_t **out)
     pin_session_t *s = calloc(1, sizeof(*s));
     if (!s)
         return PIN_ERR_NOMEM;
-    strncpy(s->device_id, resolved, sizeof(s->device_id) - 1);
+    pin_str_copy(s->device_id, sizeof(s->device_id), resolved);
     s->is_replay = strncmp(resolved, "replay:", 7) == 0;
     pthread_mutex_init(&s->mtx, NULL);
     pthread_cond_init(&s->cmd_posted, NULL);
@@ -5386,6 +5428,72 @@ pin_status_t pin_session_deck(pin_session_t *s, pin_deck_cmd_t cmd)
     return PIN_OK;
 }
 
+pin_status_t pin_session_deck_bytes(pin_session_t *s, const uint8_t *cmd, unsigned len, int retries,
+                                    unsigned *ticket)
+{
+    if (!s || !cmd || len < 4 || len > 8 || cmd[1] != 0x20) return PIN_ERR_ARG;
+    pin_session_lock(s);
+    pin_status_t st = cmd_slot_wait(s, PIN_CMD_DECK);
+    pin_state_t vs = visible_state(s);
+    if (vs == PIN_STATE_CLOSED || vs == PIN_STATE_PREPARING || vs == PIN_STATE_ERROR)
+        st = PIN_ERR_STATE;
+    /* as pin_session_deck(): the tape belongs to a running capture (an inquiry would not move it,
+     * but the capture's own commands come first) */
+    if (vs == PIN_STATE_CAPTURING || vs == PIN_STATE_REWINDING)
+        st = PIN_ERR_STATE;
+    if (st != PIN_OK) {
+        pin_session_unlock(s);
+        return st;
+    }
+    unsigned seq = ++s->raw_seq;
+    if (ticket)
+        *ticket = seq;
+    if (s->is_replay) {
+        /* no deck: everything is taken (an inquiry is answered IMPLEMENTED) */
+        s->raw_resp[0] = cmd[0] == 0x02 ? 0x0c : 0x09;
+        memcpy(s->raw_resp + 1, cmd + 1, len - 1);
+        s->raw_resp_len = (int)len;
+        s->raw_waiting = 0;
+        s->raw_done_seq = seq;
+        if (cmd[0] == 0x00) {
+            s->deck = pin_deck_state_from_avc(cmd[2], cmd[3]);
+            pin_session_push_event(s, PIN_EVT_DECK, (int32_t)s->deck, NULL);
+        }
+        pin_session_unlock(s);
+        return PIN_OK;
+    }
+    pin_cmd_t c = { .kind = PIN_CMD_DECK, .deck_raw_len = len, .deck_raw_retries = retries };
+    memcpy(c.deck_raw, cmd, len);
+    put_cmd(s, &c);
+    pin_session_unlock(s);
+    return PIN_OK;
+}
+
+int pin_session_deck_bytes_result(pin_session_t *s, unsigned ticket, uint8_t *resp, int resp_max,
+                                  int *resp_len)
+{
+    if (!s) return -1;
+    pin_session_lock(s);
+    int r;
+    if (ticket != s->raw_seq) {
+        r = -1;
+    } else if (s->raw_done_seq != ticket) {
+        r = 0;
+    } else {
+        int n = s->raw_resp_len;
+        if (resp && n > 0) {
+            if (n > resp_max)
+                n = resp_max;
+            memcpy(resp, s->raw_resp, (size_t)n);
+        }
+        if (resp_len)
+            *resp_len = s->raw_resp_len;
+        r = 1;
+    }
+    pin_session_unlock(s);
+    return r;
+}
+
 static int fat32_and_free(const char *path, uint64_t *free_bytes, int *fat32)
 {
 #if defined(_WIN32)
@@ -5653,11 +5761,11 @@ static void status_fill_locked(pin_session_t *s, pin_status_snapshot_t *out)
     out->detected_std = s->detected_std;
     out->deck = s->deck;
     out->deck_busy = s->deck_busy;
-    strncpy(out->timecode, s->timecode, sizeof(out->timecode) - 1);
-    strncpy(out->rec_datetime, s->rec_datetime, sizeof(out->rec_datetime) - 1);
+    pin_str_copy(out->timecode, sizeof(out->timecode), s->timecode);
+    pin_str_copy(out->rec_datetime, sizeof(out->rec_datetime), s->rec_datetime);
     out->tape_percent = s->tape_percent;
     out->scene = (int)s->scene_index;
-    strncpy(out->current_file, s->current_file, sizeof(out->current_file) - 1);
+    pin_str_copy(out->current_file, sizeof(out->current_file), s->current_file);
     out->elapsed_s = s->elapsed_s;
     out->frames = s->frames; out->frames_dropped = s->frames_dropped;
     out->frames_damaged = s->frames_damaged; out->lost_blocks = s->lost_blocks;
@@ -5728,10 +5836,13 @@ static void status_fill_locked(pin_session_t *s, pin_status_snapshot_t *out)
                             : s->dev.camera_node && s->eject_asked &&
                               s->eject_node == s->dev.camera_node ? s->deck_can_eject : -1;
         if (s->input == PIN_INPUT_DV && s->dev.camera_node &&
-            (s->dev.camera_vendor[0] || s->dev.camera_model[0]))
-            snprintf(out->camera_name, sizeof(out->camera_name), "%s%s%s", s->dev.camera_vendor,
+            (s->dev.camera_vendor[0] || s->dev.camera_model[0])) {
+            char cam[sizeof(s->dev.camera_vendor) + 1 + sizeof(s->dev.camera_model)];
+            snprintf(cam, sizeof(cam), "%s%s%s", s->dev.camera_vendor,
                      s->dev.camera_vendor[0] && s->dev.camera_model[0] ? " " : "",
                      s->dev.camera_model);
+            pin_str_copy(out->camera_name, sizeof(out->camera_name), cam);   /* cut if too long */
+        }
     }
     out->idle_stop_remaining_s = -1;
     out->duration_remaining_s = -1;

@@ -361,6 +361,32 @@ typedef enum {
  * while PREPARING and in ERROR none is (PIN_ERR_STATE). */
 PIN_API pin_status_t pin_deck(pin_session_t *s, pin_deck_cmd_t cmd);
 
+/* Every transport mode of the AV/C Tape Recorder/Player Subunit (PLAY c3: frame steps, slow,
+ * x1, fast search, forward / reverse and their pauses; WIND c4: stop, rewind, high speed
+ * rewind, fast forward), by name: the CLI's --play-mode NAME and --list-play-modes. A deck has
+ * only some of them (only FASTEST FORWARD / REVERSE are mandatory); docs/deck-control.md. */
+typedef struct {
+    const char *name;       /* "slow-rev-1" (lower case, as the CLI takes it) */
+    const char *label;      /* "PLAY slow reverse 1" */
+    uint8_t opcode;         /* 0xc3 PLAY, 0xc4 WIND */
+    uint8_t operand;        /* 0x47 */
+    int8_t direction;       /* 1 the tape runs forward, -1 backward, 0 it stands (pause, stop) */
+} pin_deck_mode_t;
+
+/* The table, in operand order (PLAY first). NULL for an index out of range. */
+PIN_API int pin_deck_mode_count(void);
+PIN_API const pin_deck_mode_t *pin_deck_mode_at(int i);
+/* By name (case does not matter), or NULL. */
+PIN_API const pin_deck_mode_t *pin_deck_mode_find(const char *name);
+/* By opcode and operand, or NULL for one the spec does not define. */
+PIN_API const pin_deck_mode_t *pin_deck_mode_by_code(uint8_t opcode, uint8_t operand);
+
+/* Sends PLAY (opcode 0xc3) or WIND (0xc4) with any operand ("00 20 c3 47"), like pin_deck():
+ * non-blocking, refused (PIN_ERR_STATE) while a capture runs or the deck rewinds for one and
+ * before an input is up; PIN_ERR_ARG for another opcode. The deck may refuse a mode it does
+ * not have (the status's deck state stays as it was). */
+PIN_API pin_status_t pin_deck_send_mode(pin_session_t *s, uint8_t opcode, uint8_t operand);
+
 /* ---- output formats ----------------------------------------------------- */
 
 typedef enum {
@@ -1099,6 +1125,8 @@ typedef enum {
                                right after PIN_EVT_CAPTURE_ENDED): a = pin_stop_reason_t, text =
                                "No video received; nothing was captured to PATH." No file was
                                left. Appended. */
+    PIN_EVT_MESSAGE,        /* pin_script_run: a line of a step's report for the user (text), e.g.
+                               one per mode of --list-play-modes. Appended. */
 } pin_event_kind_t;
 
 typedef struct {

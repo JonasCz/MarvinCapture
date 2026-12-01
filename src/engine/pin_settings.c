@@ -673,7 +673,9 @@ int pin_settings_default_path(char *out, size_t out_size)
     char appdata[2048];
     char buf[2048];
     if (wappdata && WideCharToMultiByte(CP_UTF8, 0, wappdata, -1, appdata, sizeof(appdata), NULL, NULL) > 0) {
-        snprintf(buf, sizeof(buf), "%s\\PinnacleOSS", appdata);
+        int bn = snprintf(buf, sizeof(buf), "%s\\PinnacleOSS", appdata);
+        if (bn < 0 || (size_t)bn >= sizeof(buf))
+            return -1;
     } else {
         PWSTR wpath = NULL;
         if (SHGetKnownFolderPath(&FOLDERID_RoamingAppData, 0, NULL, &wpath) != S_OK)
@@ -683,7 +685,9 @@ int pin_settings_default_path(char *out, size_t out_size)
         CoTaskMemFree(wpath);
         if (n <= 0)
             return -1;
-        snprintf(buf, sizeof(buf), "%s\\PinnacleOSS", narrow);
+        int bn = snprintf(buf, sizeof(buf), "%s\\PinnacleOSS", narrow);
+        if (bn < 0 || (size_t)bn >= sizeof(buf))
+            return -1;
     }
     ensure_dir(buf);
     int n = snprintf(out, out_size, "%s\\settings.ini", buf);

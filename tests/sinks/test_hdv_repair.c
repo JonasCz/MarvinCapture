@@ -425,7 +425,7 @@ static pin_sink_status_t feed(blob_t ts, pin_format_t fmt, const char *out, cons
     pin_sink_t *s = pin_sink_create(fmt);
     CHECK(s);
     CHECK(s->open(s, out, p) == PIN_OK);
-    size_t i = 0, k = 0;
+    size_t i = 0;
     unsigned seed = 12345;
     while (i < npk(ts)) {
         seed = seed * 1103515245u + 12345u;
@@ -438,7 +438,6 @@ static pin_sink_status_t feed(blob_t ts, pin_format_t fmt, const char *out, cons
             exit(1);
         }
         i += n;
-        k++;
     }
     pin_sink_status_t st;
     memset(&st, 0, sizeof(st));

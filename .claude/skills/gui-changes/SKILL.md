@@ -194,7 +194,10 @@ close. The rules that keep it so:
   lists of `_isCapturing` / `_sessionState` / `_deckState`.
 - Window geometry uses `AppWindow` (no P/Invoke): `gui.window` + `gui.window_maximized`,
   saved in `Closing` and `Closed`; `DisplayAreaFallback.None` returns null for an
-  off-screen rect, which is how the default fallback is detected.
+  off-screen rect, which is how the default fallback is detected. Restore with `Move` first,
+  then `MoveAndResize`: the window is created on the primary monitor, and one `MoveAndResize`
+  onto a monitor with another DPI gets the size scaled by the DPI ratio (the window grew on
+  every start). `PreferredMinimumWidth/Height` are pixels: `UpdateMinimumSize` re-sets them per DPI.
 
 ## Taskbar / shell interop (Controls/TaskbarButton, TaskbarIcons, Interop/Win32.cs)
 

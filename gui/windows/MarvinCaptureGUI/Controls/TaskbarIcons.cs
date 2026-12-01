@@ -104,11 +104,11 @@ internal static class TaskbarIcons
             return Create(_iconFont);
         }
         // GDI silently substitutes a missing face: ask what it picked.
+        Span<char> face = stackalloc char[64];
         foreach (var name in new[] { "Segoe Fluent Icons", "Segoe MDL2 Assets" })
         {
             nint f = Create(name);
             nint old = Win32.SelectObject(dc, f);
-            Span<char> face = stackalloc char[64];
             int n;
             fixed (char* pf = face)
             {

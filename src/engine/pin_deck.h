@@ -81,6 +81,13 @@ pin_status_t pin_deck_query_timecode_sync(pinnacle_1394_t *link, uint16_t node,
  * (wrong response, or the deck has no readable time code right now). */
 int pin_deck_parse_timecode(const uint8_t *resp, int resp_len, pin_deck_timecode_t *out);
 
+/* "HH:MM:SS:FF", or "HH:MM:SS;FF" for drop-frame time code. The drop-frame flag (bit 6 of the
+ * frame byte in the DV TC pack, the deck's TIME CODE answer and the HDV GOP header) only means
+ * that at 29.97 / 59.94 Hz; at 25 / 50 Hz some decks set it all the time, so ntsc_rate = 0
+ * ignores it. */
+void pin_deck_format_timecode(char *out, size_t cap, int hour, int minute, int second, int frame,
+                              int drop_frame, int ntsc_rate);
+
 /* --- async, driven from the stream loop's tick hook ---------------------- */
 
 typedef enum {
@@ -96,7 +103,8 @@ typedef struct {
     uint8_t cmd[8];
     unsigned cmd_len;
     int attempt;
-    double next_send_at;      /* monotonic seconds; 0 = send now */
+    double next_send_at;      /* monotonic seconds: (re)send at or after this */
+    int in_flight;            /* sent, its answer not in yet */
     pin_deck_async_status_t status;
     uint8_t resp[512];
     int resp_len;
@@ -146,6 +154,11 @@ void pin_deck_probe_answer(int i, int ok, const uint8_t *resp, int resp_len, cha
 
 int pin_deck_rewind_finished(pin_deck_state_t deck, int cmd_in_flight, double cmd_done_s,
                              double rewind_start_s, double now_s);
+
+/* The response code of an AV/C answer as a word: "ACCEPTED", "REJECTED", "NOT IMPLEMENTED",
+ * "IMPLEMENTED" (0c: STABLE, the answer to a SPECIFIC INQUIRY of a command it has), "INTERIM",
+ * ...; "no answer" for resp_len < 1. */
+const char *pin_deck_answer_name(const uint8_t *resp, int resp_len);
 
 /* Same, for a status query (TRANSPORT STATE or TIME CODE) instead of a command. */
 void pin_deck_async_start_query(pin_deck_async_t *a, pinnacle_1394_t *link, uint16_t node,

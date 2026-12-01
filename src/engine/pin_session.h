@@ -54,6 +54,15 @@ pin_status_t pin_session_get_control(pin_session_t *s, pin_control_t c, pin_cont
 pin_status_t pin_session_set_control(pin_session_t *s, pin_control_t c, int32_t value);
 
 pin_status_t pin_session_deck(pin_session_t *s, pin_deck_cmd_t cmd);
+/* A transport command (00 20 c3|c4 xx) or a SPECIFIC INQUIRY (02 20 ...) as AV/C bytes (len <= 8),
+ * accepted when pin_session_deck() would take PLAY; retries = its NOT_IMPLEMENTED retry limit
+ * (0 = PIN_DECK_RETRIES). *ticket (may be NULL) identifies it for pin_session_deck_bytes_result(). */
+pin_status_t pin_session_deck_bytes(pin_session_t *s, const uint8_t *cmd, unsigned len, int retries,
+                                    unsigned *ticket);
+/* 1 once the command of ticket was answered or given up (resp: the answer's first bytes,
+ * *resp_len < 1 none), 0 while it is not, -1 if a later one took its place. */
+int pin_session_deck_bytes_result(pin_session_t *s, unsigned ticket, uint8_t *resp, int resp_max,
+                                  int *resp_len);
 
 pin_status_t pin_session_check_output(pin_session_t *s, const pin_capture_opts_t *o,
                                        pin_output_check_t *out);

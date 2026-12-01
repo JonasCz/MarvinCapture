@@ -94,6 +94,8 @@ void pin_script_split_ext(const char *path, char *base, size_t base_cap, char *e
 typedef enum {
     PIN_SSTEP_REW = 0, PIN_SSTEP_FF, PIN_SSTEP_PLAY, PIN_SSTEP_PAUSE, PIN_SSTEP_STOP,
     PIN_SSTEP_CAPTURE, PIN_SSTEP_WAIT, PIN_SSTEP_EJECT,
+    PIN_SSTEP_MODE,         /* --play-mode NAME, --avc-play / --avc-wind OPERAND: mode_opcode, mode_operand */
+    PIN_SSTEP_LIST_MODES,   /* --list-play-modes */
 } pin_sstep_kind_t;
 
 typedef enum {
@@ -142,6 +144,8 @@ typedef struct {
     int wait_all;               /* STEP: WAIT: all conditions (--wait-all), else any */
     int nconds;                 /* STEP: WAIT */
     pin_script_cond_t conds[PIN_SCRIPT_MAX_CONDS];
+    uint8_t mode_opcode;        /* STEP: MODE: 0xc3 PLAY, 0xc4 WIND */
+    uint8_t mode_operand;
 } pin_script_item_t;
 
 struct pin_script {

@@ -58,6 +58,7 @@
 #include "../core/pinnacle_lock.h"
 #include "../core/pinnacle_device.h" /* PINNACLE_VID, POSIX hotplug filter */
 #include "../core/pin_log.h"
+#include "../core/pin_str.h"
 
 #include <pthread.h>
 #include <stdint.h>
@@ -179,7 +180,7 @@ static void rescan_devices(void)
         for (int i = 0; i < n; i++) {
             if (strncmp(list[i].id, "replay:", 7) == 0)
                 continue;   /* a file: no lock record to watch */
-            snprintf(g_known[g_known_n].id, sizeof(g_known[0].id), "%s", list[i].id);
+            pin_str_copy(g_known[g_known_n].id, sizeof(g_known[0].id), list[i].id);
             g_known[g_known_n].state = (uint32_t)list[i].state;
             g_known_n++;
         }
@@ -190,7 +191,7 @@ static void rescan_devices(void)
     int n = pinnacle_enumerate(entries, 16);
     g_known_n = n < 0 ? 0 : n > 16 ? 16 : n;
     for (int i = 0; i < g_known_n; i++) {
-        snprintf(g_known[i].id, sizeof(g_known[0].id), "%s", entries[i].id);
+        pin_str_copy(g_known[i].id, sizeof(g_known[0].id), entries[i].id);
         g_known[i].state = (uint32_t)entries[i].state;
     }
 }

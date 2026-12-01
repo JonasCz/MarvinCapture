@@ -59,6 +59,16 @@
     <BuiltInComInteropSupport>true</BuiltInComInteropSupport>
     <PublishReadyToRun>true</PublishReadyToRun>
     <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+    <!-- Trim warnings from third-party assemblies we cannot fix (Microsoft.Windows.SDK.NET,
+         WinRT.Runtime, SharpGen.Runtime), shown as IL2104 once per assembly. -->
+    <NoWarn>$(NoWarn);IL2104</NoWarn>
+    <!-- BuiltInComInteropSupport (needed, see above) keeps the runtime's
+         Internal.Runtime.InteropServices.ComActivator, marked RequiresUnreferencedCode ("Built-in COM
+         support is not trim compatible"): the COM hosting side, which the app does not use. The
+         warning comes from framework code with no per-member suppression, so it is silenced for the
+         ILLink step only (not via NoWarn: that would also hide IL2026 from the compiler's trim
+         analyzer for the app's own code). -->
+    <_ExtraTrimmerArgs>$(_ExtraTrimmerArgs) --nowarn IL2026</_ExtraTrimmerArgs>
   </PropertyGroup>
 
   <ItemGroup>

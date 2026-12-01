@@ -440,3 +440,27 @@ reverse search `c3 4f` searched back at about 7x with search pictures, after abo
 IN_TRANSITION; TIME CODE is answered while searching and rewinding, REJECTED when stopped and in
 blank tape.
 
+
+## Every PLAY / WIND mode from the command line
+
+`--play-mode NAME` sends any PLAY (`c3`) or WIND (`c4`) operand of the spec by name, `--avc-play OP`
+/ `--avc-wind OP` any operand byte, and `--list-play-modes` asks the deck with a SPECIFIC INQUIRY
+(ctype `02`) for each named mode and prints IMPLEMENTED / NOT IMPLEMENTED / REJECTED / no answer
+(docs/cli.md). The table is `pin_deck_modes.c` (`pin_deck_mode_*()` in `pin_api.h`); the commands
+go out through the session like the other deck commands (`pin_session_deck_bytes()`, which keeps
+the deck's answer so a refusal ends the script with exit 3). Like the other transport actions they
+close an open capture first and are refused while a capture runs.
+
+Sony DSR-1500 (PAL DVCAM deck, 2026-11-30, `--list-play-modes`): IMPLEMENTED for all 36 PLAY
+operands (30-4f, 65, 6d, 75, 7d) and WIND stop / rewind / fast forward; NOT IMPLEMENTED for WIND
+high speed rewind (`c4 45`). An undefined operand (`--avc-play 0x50`) is answered NOT IMPLEMENTED.
+Tried from a stopped deck, watching the stream timecode in the status line:
+
+| mode | answer | TRANSPORT STATE | tape speed seen |
+|---|---|---|---|
+| `slow-rev-1` (`c3 47`) | ACCEPTED, IN_TRANSITION ~1 s | `c3 47` | about 13 frames/s backwards: about 1/2 x |
+| `slowest-rev` (`c3 41`) | ACCEPTED | `c3 41` | about 1 frame per 1-2 s backwards: about 1/30 x |
+| `x1-rev` (`c3 48`) | ACCEPTED | `c3 48` | about 25-27 frames/s backwards: 1 x |
+
+The deck sends DV the whole time (the timecode in the status moves), and reports the mode it was
+given, not an UNSPECIFIED code.

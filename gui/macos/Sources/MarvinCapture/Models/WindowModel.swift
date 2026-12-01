@@ -1412,7 +1412,7 @@ final class WindowModel {
                 // runs while the session's events are being drained.
                 DispatchQueue.main.async { [weak self] in MainActor.assumeIsolated { self?.onDevicesChanged(sessionFailed: true) } }
             }
-        case PIN_EVT_STEP:
+        case PIN_EVT_STEP, PIN_EVT_MESSAGE:
             lastLogLine = e.text
         case PIN_EVT_DONE:
             // a = exit code (docs/cli.md), text = the reason when it is not 0

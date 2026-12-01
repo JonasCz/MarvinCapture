@@ -114,6 +114,7 @@ enum ConsoleOutput {
         case PIN_EVT_CAPTURE_ENDED: "CaptureEnded"
         case PIN_EVT_STEP: "Step"
         case PIN_EVT_NO_VIDEO: "NoVideo"
+        case PIN_EVT_MESSAGE: "Message"
         default: "\(k.rawValue)"
         }
     }

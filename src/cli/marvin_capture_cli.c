@@ -335,8 +335,7 @@ static void print_wrapped(FILE *f, const char *text, int width)
             if (pos >= len)
                 break;
         }
-        if (len == 0)
-            ;  /* empty line: first loop iteration already wrote the newline */
+        /* (an empty line, len == 0: the first loop iteration already wrote the newline) */
         text += len + (eol ? 1 : 0);
     }
 }
@@ -636,6 +635,9 @@ int main(int argc, char **argv)
             switch (ev.kind) {
             case PIN_EVT_STEP:
                 say("[%d/%d] %s", ev.a + 1, pin_script_step_count(sc), ev.text);
+                break;
+            case PIN_EVT_MESSAGE:
+                say("%s", ev.text);
                 break;
             case PIN_EVT_LOG:   /* the session queue carries none today; kept for safety */
                 break;

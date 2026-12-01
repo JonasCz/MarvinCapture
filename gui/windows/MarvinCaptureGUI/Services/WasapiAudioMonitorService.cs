@@ -154,7 +154,7 @@ public sealed class WasapiAudioMonitorService : IAudioMonitorService
         _framesSincePrimeCandidate = 0;
 
         using var enumerator = ComPtr<IMMDeviceEnumerator>.Create(
-            (IMMDeviceEnumerator)Activator.CreateInstance(Type.GetTypeFromCLSID(Clsid.MMDeviceEnumerator)!)!);
+            (IMMDeviceEnumerator)new MMDeviceEnumeratorClass());
 
         // Wire up device-change notifications (best-effort; not fatal if it fails).
         bool requestReopen = false;
@@ -431,9 +431,11 @@ public sealed class WasapiAudioMonitorService : IAudioMonitorService
     private const uint AudclntStreamflagsSrcDefaultQuality = 0x08000000;
     private const uint AudclntBufferflagsSilent = 0x2;
 
-    private static class Clsid
+    // Coclass for CoCreateInstance: `new` on a [ComImport] class is compiled to a direct COM
+    // activation, so it needs no reflection (Activator / Type.GetTypeFromCLSID) and is trim-safe.
+    [ComImport, Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")]
+    private class MMDeviceEnumeratorClass
     {
-        public static readonly Guid MMDeviceEnumerator = new("BCDE0395-E52F-467C-8E3D-C4579291692E");
     }
 
     private enum EDataFlow { eRender = 0, eCapture = 1, eAll = 2 }

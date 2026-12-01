@@ -17,8 +17,10 @@
  */
 
 #include "pin_script.h"
+#include "pin_deck_modes.h"
 #include "pin_format_opts.h"
 #include "pin_retry.h"
+#include "../core/pin_str.h"
 
 #include <ctype.h>
 #include <stdarg.h>
@@ -238,7 +240,7 @@ const char *pin_script_help_text(void)
         "Usage: <program> [settings and actions...]\n"
         "\n"
         "Arguments are processed left to right. Settings change what the steps after them do; actions each do one thing. An action's argument is the next word unless it starts with --; --wait=idle also works.\n"
-        "Transport actions (--rew --ff --play --pause --stop --eject) return as soon as the deck has accepted the command, not when it has finished. Use a wait to wait for it to complete (for example --rew --wait).\n"
+        "Transport actions (--rew --ff --play --pause --stop --eject --play-mode --avc-play --avc-wind) return as soon as the deck has accepted the command, not when it has finished. Use a wait to wait for it to complete (for example --rew --wait).\n"
         "Refused as probably not meant: a transport action or another --capture right after --capture, or --capture as the last action (each closes the capture before it gets a frame: put a wait after it), and any action after --eject.\n"
         "\n"
         "Settings:\n"
@@ -290,6 +292,14 @@ const char *pin_script_help_text(void)
         "Actions:\n"
         "  --rew --ff --play --pause --stop --eject\n"
         "                           transport command; returns as soon as the deck accepted it (use a wait to wait for the action to complete). Closes an open capture first (the tape keeps running); --stop also stops the tape; --eject stops a moving tape and ejects the cassette (only on a deck that can eject on command: most camcorders cannot, exit 3). DV/HDV input only.\n"
+        "  --play-mode NAME         transport command with any PLAY (search, slow, frame step, reverse) or WIND mode of the AV/C tape spec, like the actions above (closes an open capture first; returns once the deck accepted it). A deck has only some of them: one it refuses or does not have fails with exit 3 (see --list-play-modes). Names (speeds rise left to right: slow 6 is slower than slow 1, fast 6 faster than fast 1):\n"
+        "                             forward:  next-frame slowest-fwd slow-fwd-6 .. slow-fwd-1 x1 ff-1 .. ff-6 fastest-fwd\n"
+        "                             reverse:  prev-frame slowest-rev slow-rev-6 .. slow-rev-1 x1-rev fr-1 .. fr-6 fastest-rev\n"
+        "                             also:     forward forward-pause reverse reverse-pause (PLAY c3 75 / 7d / 65 / 6d: forward = --play, forward-pause = --pause)\n"
+        "                             WIND:     wind-ff wind-rew wind-hs-rew wind-stop (c4 75 / 65 / 45 / 60: = --ff, --rew, high speed rewind, --stop)\n"
+        "  --avc-play OP, --avc-wind OP\n"
+        "                           the same with the operand byte in hex (0x00 to 0xff): PLAY 00 20 c3 OP / WIND 00 20 c4 OP, also for operands without a name\n"
+        "  --list-play-modes        asks the deck which of the modes above it has (AV/C SPECIFIC INQUIRY, answered without moving the tape) and prints one line per mode: IMPLEMENTED, NOT IMPLEMENTED, REJECTED or no answer. DV/HDV input only.\n"
         "  --capture PATH           start capturing to PATH; the file format comes from --format, else from the extension, else the default (see --format). It stays open across any number of waits and closes at the next transport action, the next --capture or the end of the arguments, whichever comes first. Put a wait after it, or the end of the arguments is reached at once and the capture closes immediately.\n"
         "                           A tape that changes format (DV/HDV, PAL/NTSC, HDV 1080i/720p; aspect or audio mode too, except into raw .dv) goes on in a new file in the new format, NAME-0002.EXT and so on (with --split: the next scene number). On a FAT32 drive, which takes no file over 4 GiB, a DV or HDV file goes on in the next one the same way before it gets there; an analog capture stops there, exit 4.\n"
         "                           PATH - writes the stream to stdout (pipe it into a program): DV as raw DIF, HDV as MPEG-TS, analog as NUT (YUY2 + PCM). --format is ignored; --split is refused; once per command line. If the reader exits or cannot keep up, or the tape changes between DV and HDV, the capture stops, exit 4.\n"
@@ -721,7 +731,7 @@ pin_status_t pin_script_parse_args(int argc, const char *const *argv, pin_script
         } else if (strcmp(name, "--brightness") == 0 || strcmp(name, "--contrast") == 0 ||
                    strcmp(name, "--saturation") == 0 || strcmp(name, "--hue") == 0 ||
                    strcmp(name, "--sharpness") == 0 || strcmp(name, "--audio-gain") == 0) {
-            pin_control_t c;
+            pin_control_t c = PIN_CTL_BRIGHTNESS;   /* the name was matched above: always set */
             int32_t v;
             control_from_name(name + 2, &c);
             if (!parse_int(val, &v))
@@ -757,6 +767,49 @@ pin_status_t pin_script_parse_args(int argc, const char *const *argv, pin_script
             it->step_kind = strcmp(name, "--rew") == 0 ? PIN_SSTEP_REW : strcmp(name, "--ff") == 0 ? PIN_SSTEP_FF
                             : strcmp(name, "--play") == 0 ? PIN_SSTEP_PLAY : strcmp(name, "--pause") == 0 ? PIN_SSTEP_PAUSE
                             : strcmp(name, "--eject") == 0 ? PIN_SSTEP_EJECT : PIN_SSTEP_STOP;
+            p.started = 1;
+            p.capture_open = 0;
+        } else if (strcmp(name, "--play-mode") == 0 || strcmp(name, "--avc-play") == 0 ||
+                   strcmp(name, "--avc-wind") == 0 || strcmp(name, "--list-play-modes") == 0) {
+            int list = strcmp(name, "--list-play-modes") == 0;
+            if (list && inl)
+                FAIL("%s takes no value (got \"%s\")", name, inl);
+            if (!list && !inl && i + 1 < argc && !(argv[i + 1][0] == '-' && argv[i + 1][1] == '-'))
+                inl = argv[++i];
+            uint8_t opcode = strcmp(name, "--avc-wind") == 0 ? 0xc4 : 0xc3, operand = 0;
+            if (strcmp(name, "--play-mode") == 0) {
+                const pin_deck_mode_t *m = inl ? pin_deck_modes_find(inl) : NULL;
+                if (!m)
+                    FAIL("--play-mode: %s \"%s\" (see --help for the names, or --list-play-modes)",
+                         inl ? "unknown mode" : "needs a mode name, got", inl ? inl : "");
+                opcode = m->opcode;
+                operand = m->operand;
+            } else if (!list) {
+                const char *v = inl ? inl : "";
+                if (v[0] == '0' && (v[1] == 'x' || v[1] == 'X'))
+                    v += 2;
+                char *end = NULL;
+                unsigned long x = *v ? strtoul(v, &end, 16) : 256;
+                if (x > 0xff || !end || *end)
+                    FAIL("%s: expected an operand byte in hex, 0x00 to 0xff (for example 0x47), got \"%s\"",
+                         name, inl ? inl : "");
+                operand = (uint8_t)x;
+            }
+            if (is_analog(&p))
+                FAIL("%s needs the DV input; analog inputs have no deck", name);
+            if (p.capture_fresh)
+                FAIL("%s right after --capture %s closes that capture before it gets a frame: put a wait "
+                     "between them (for example --capture FILE --wait nosignal=00:00:30 %s)", name,
+                     p.fresh_path, name);
+            if (p.ejected)
+                FAIL("%s after --eject: the cassette is out", name);
+            pin_script_item_t *it = item_add(&p);
+            if (!it) { rc = PIN_ERR_NOMEM; break; }
+            it->kind = PIN_SITEM_STEP;
+            it->step = sc->nsteps++;
+            it->step_kind = list ? PIN_SSTEP_LIST_MODES : PIN_SSTEP_MODE;
+            it->mode_opcode = opcode;
+            it->mode_operand = operand;
             p.started = 1;
             p.capture_open = 0;
         } else if (strcmp(name, "--capture") == 0) {
@@ -808,7 +861,7 @@ pin_status_t pin_script_parse_args(int argc, const char *const *argv, pin_script
                 char ext[16];
                 pin_script_split_ext(inl, c->base, sizeof(c->base), ext, sizeof(ext));
                 if (strcmp(ext, "m2t") == 0 || strcmp(ext, "ts") == 0)   /* default is m2t; keep a typed .ts */
-                    snprintf(c->ts_ext, sizeof(c->ts_ext), "%s", ext);
+                    pin_str_copy(c->ts_ext, sizeof(c->ts_ext), ext);   /* "m2t" or "ts" */
                 pin_format_t extfmt[3];
                 unsigned unsupp = 0;
                 int known = ext[0] && pin_script_ext_formats(ext, extfmt, &unsupp);
@@ -949,6 +1002,17 @@ pin_status_t pin_script_step_description(const pin_script_t *sc, int step, char 
         case PIN_SSTEP_PAUSE: snprintf(out, cap, "pause"); break;
         case PIN_SSTEP_STOP: snprintf(out, cap, "stop"); break;
         case PIN_SSTEP_EJECT: snprintf(out, cap, "eject"); break;
+        case PIN_SSTEP_MODE: {
+            const pin_deck_mode_t *m = pin_deck_modes_by_code(it->mode_opcode, it->mode_operand);
+            if (m)
+                snprintf(out, cap, "play-mode %s (%s, %02x %02x)", m->name, m->label, it->mode_opcode,
+                         it->mode_operand);
+            else
+                snprintf(out, cap, "%s 0x%02x (%02x %02x)", it->mode_opcode == 0xc4 ? "avc-wind" : "avc-play",
+                         it->mode_operand, it->mode_opcode, it->mode_operand);
+            break;
+        }
+        case PIN_SSTEP_LIST_MODES: snprintf(out, cap, "list-play-modes"); break;
         case PIN_SSTEP_CAPTURE:
             snprintf(out, cap, "capture %s", it->cap.path);
             /* HDV MOV / MKV always split into scenes: say so where --split was not given */

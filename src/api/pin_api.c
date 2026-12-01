@@ -29,6 +29,7 @@
 #include "../engine/pin_session.h"
 #include "../engine/pin_session_priv.h" /* pin_session_push_event(NULL, ...) and s->preview */
 #include "../engine/pin_deck.h"
+#include "../engine/pin_deck_modes.h"
 #include "../engine/pin_format_opts.h"
 #include "../engine/pin_handover.h"
 #include "../engine/pin_diag.h"
@@ -44,6 +45,7 @@
 #include "../core/pinnacle_lock.h"
 #include "../core/pinnacle_model.h"
 #include "../core/pin_log.h"
+#include "../core/pin_str.h"
 #include "../sinks/pin_hwenc.h"
 
 #include <math.h>
@@ -250,7 +252,7 @@ static guid_cache_entry_t *guid_cache_slot(const pinnacle_enum_entry_t *e)
         if (c->id[0] && strcmp(c->id, e->id) == 0) {
             if (c->usb_address != e->usb_address) { /* replugged: forget it */
                 memset(c, 0, sizeof(*c));
-                snprintf(c->id, sizeof(c->id), "%s", e->id);
+                pin_str_copy(c->id, sizeof(c->id), e->id);
                 c->usb_address = e->usb_address;
             }
             return c;
@@ -261,7 +263,7 @@ static guid_cache_entry_t *guid_cache_slot(const pinnacle_enum_entry_t *e)
     if (!free_slot)
         free_slot = &g_guid_cache[0];
     memset(free_slot, 0, sizeof(*free_slot));
-    snprintf(free_slot->id, sizeof(free_slot->id), "%s", e->id);
+    pin_str_copy(free_slot->id, sizeof(free_slot->id), e->id);
     free_slot->usb_address = e->usb_address;
     return free_slot;
 }
@@ -391,7 +393,7 @@ int pin_enumerate(pin_device_info_t *out, int max)
         pin_device_info_t dev_buf;
         pin_device_info_t *d = &dev_buf;
         memset(d, 0, sizeof(*d));
-        strncpy(d->id, entries[i].id, sizeof(d->id) - 1);
+        pin_str_copy(d->id, sizeof(d->id), entries[i].id);
         strncpy(d->name, entries[i].name, sizeof(d->name) - 1);
         d->vid = entries[i].vid;
         d->pid = entries[i].pid;
@@ -555,6 +557,22 @@ pin_status_t pin_set_control(pin_session_t *s, pin_control_t c, int32_t value)
 pin_status_t pin_deck(pin_session_t *s, pin_deck_cmd_t cmd)
 {
     WATCHED(pin_status_t, pin_session_deck(s, cmd));
+}
+
+int pin_deck_mode_count(void) { return pin_deck_modes_count(); }
+const pin_deck_mode_t *pin_deck_mode_at(int i) { return pin_deck_modes_at(i); }
+const pin_deck_mode_t *pin_deck_mode_find(const char *name) { return pin_deck_modes_find(name); }
+const pin_deck_mode_t *pin_deck_mode_by_code(uint8_t opcode, uint8_t operand)
+{
+    return pin_deck_modes_by_code(opcode, operand);
+}
+
+pin_status_t pin_deck_send_mode(pin_session_t *s, uint8_t opcode, uint8_t operand)
+{
+    if (opcode != 0xc3 && opcode != 0xc4)
+        return PIN_ERR_ARG;
+    const uint8_t b[4] = { 0x00, 0x20, opcode, operand };
+    WATCHED(pin_status_t, pin_session_deck_bytes(s, b, sizeof(b), 0, NULL));
 }
 
 /* ========================================================================
@@ -1342,7 +1360,7 @@ void pin_format_capture_summary(const pin_status_snapshot_t *st, char *out, size
 {
     if (!st || !out || cap == 0)
         return;
-    char f[32], e[32], d[32], w[64];
+    char f[32], e[32], d[32], w[96];
     pin_ui_format_count(st->frames, f, sizeof(f));
     pin_ui_format_count(st->frames_error, e, sizeof(e));
     pin_ui_format_count(st->frames_dropped + st->write_dropped, d, sizeof(d));

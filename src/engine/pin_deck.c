@@ -147,6 +147,22 @@ void pin_deck_probe_answer(int i, int ok, const uint8_t *r, int n, char *out, si
     }
 }
 
+const char *pin_deck_answer_name(const uint8_t *resp, int resp_len)
+{
+    if (!resp || resp_len < 1)
+        return "no answer";
+    switch (resp[0]) {
+    case 0x08: return "NOT IMPLEMENTED";
+    case 0x09: return "ACCEPTED";
+    case 0x0a: return "REJECTED";
+    case 0x0b: return "IN TRANSITION";
+    case 0x0c: return "IMPLEMENTED";
+    case 0x0d: return "CHANGED";
+    case 0x0f: return "INTERIM";
+    default: return "unknown answer";
+    }
+}
+
 static const uint8_t CMD_STATE[4]    = { 0x01, 0x20, 0xd0, 0x7f };
 static const uint8_t CMD_TIMECODE[8] = { 0x01, 0x20, 0x51, 0x71, 0xff, 0xff, 0xff, 0xff };
 
@@ -268,6 +284,15 @@ int pin_deck_parse_timecode(const uint8_t *resp, int rl, pin_deck_timecode_t *ou
     return 0;
 }
 
+void pin_deck_format_timecode(char *out, size_t cap, int hour, int minute, int second, int frame,
+                              int drop_frame, int ntsc_rate)
+{
+    if (!out || !cap)
+        return;
+    snprintf(out, cap, "%02d:%02d:%02d%c%02d", hour, minute, second,
+             drop_frame && ntsc_rate ? ';' : ':', frame);
+}
+
 pin_status_t pin_deck_query_timecode_sync(pinnacle_1394_t *link, uint16_t node,
                                            pin_deck_timecode_t *out)
 {
@@ -364,22 +389,23 @@ pin_deck_async_status_t pin_deck_async_poll(pin_deck_async_t *a, double now_s)
     if (a->status != PIN_DECK_ASYNC_RUNNING)
         return a->status;
 
-    /* Nothing in flight yet, or time to (re)send. p1394_avc_begin() with
-     * another command already pending would silently do nothing useful, so
-     * only call it when p1394_avc_poll() isn't already tracking one -- the
-     * l->avc_pending flag is link-private, so this state machine tracks its
-     * own "have I sent yet for this attempt" via next_send_at <= now_s. */
-    if (now_s >= a->next_send_at) {
+    /* Nothing in flight: send once next_send_at is reached. Until then (the 0.7 s pause after
+     * a busy answer) there is nothing to poll: p1394_avc_poll() with no command pending says
+     * -1, which would fail the command before it is sent again. */
+    if (!a->in_flight) {
+        if (now_s < a->next_send_at)
+            return a->status;
         if (p1394_avc_begin(a->link, a->node, a->cmd, a->cmd_len) != 0) {
             a->status = PIN_DECK_ASYNC_FAILED;
             return a->status;
         }
-        a->next_send_at = now_s + 3600.0; /* don't re-send until poll tells us to */
+        a->in_flight = 1;
     }
 
     int rl = p1394_avc_poll(a->link, a->resp, sizeof(a->resp));
     if (rl == 0)
         return a->status; /* still waiting */
+    a->in_flight = 0;
     if (rl < 0) {
         a->status = PIN_DECK_ASYNC_FAILED;
         return a->status;

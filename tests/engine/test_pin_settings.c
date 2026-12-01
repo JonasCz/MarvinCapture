@@ -20,6 +20,7 @@
 #include <stdio.h>
 #include <math.h>
 #include <pthread.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -330,7 +331,7 @@ static const char *g_upd_path = "pin_settings_test_upd.ini";
 
 static void *upd_thread(void *arg)
 {
-    long t = (long)arg;
+    long t = (long)(intptr_t)arg;
     for (int i = 0; i < UPD_KEYS; i++) {
         char key[32], val[16];
         snprintf(key, sizeof(key), "T.k%ld_%d", t, i);
@@ -347,7 +348,7 @@ static void test_concurrent_updates_keep_every_key(void)
     remove(g_upd_path);
     pthread_t th[UPD_THREADS];
     for (long t = 0; t < UPD_THREADS; t++)
-        pthread_create(&th[t], NULL, upd_thread, (void *)t);
+        pthread_create(&th[t], NULL, upd_thread, (void *)(intptr_t)t);
     for (int t = 0; t < UPD_THREADS; t++)
         pthread_join(th[t], NULL);
     pin_settings_t s;

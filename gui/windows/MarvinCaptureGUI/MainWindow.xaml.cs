@@ -194,12 +194,7 @@ public sealed partial class MainWindow : Window
         {
             // a missing asset leaves the default icon; never fatal
         }
-        if (aw.Presenter is OverlappedPresenter op)
-        {
-            op.PreferredMinimumWidth = (int)(MinWidthDip * Scale);
-            op.PreferredMinimumHeight = (int)(MinHeightDip * Scale);
-        }
-
+        UpdateMinimumSize();
         RestoreWindowGeometry();
 
         aw.Closing += AppWindow_Closing;
@@ -225,12 +220,26 @@ public sealed partial class MainWindow : Window
             area = DisplayArea.GetFromRect(new RectInt32(x, y, w, h), DisplayAreaFallback.None);
             if (area is not null)
             {
+                // Move onto the saved monitor first (its work area's corner, so the window is
+                // wholly on it, even when the saved rectangle started on a neighbour): the window
+                // is created on the primary one, and arriving on a monitor with another DPI scales
+                // the window (WM_DPICHANGED). Doing that in the same MoveAndResize as the size
+                // would scale the saved size too, so the window grew by the DPI ratio on every
+                // start. The size is then set at the target DPI.
                 var wa = area.WorkArea;
-                w = Math.Clamp(w, (int)(MinWidthDip * Scale), wa.Width);
-                h = Math.Clamp(h, (int)(MinHeightDip * Scale), wa.Height);
+                aw.Move(new PointInt32(wa.X, wa.Y));
+                UpdateMinimumSize();
+                // not Math.Clamp: it throws when the minimum is larger than a small work area
+                w = Math.Min(Math.Max(w, (int)(MinWidthDip * Scale)), wa.Width);
+                h = Math.Min(Math.Max(h, (int)(MinHeightDip * Scale)), wa.Height);
                 x = Math.Clamp(x, wa.X, wa.X + wa.Width - w);
                 y = Math.Clamp(y, wa.Y, wa.Y + wa.Height - h);
-                aw.MoveAndResize(new RectInt32(x, y, w, h));
+                var target = new RectInt32(x, y, w, h);
+                aw.MoveAndResize(target);
+                if (aw.Size.Width != w || aw.Size.Height != h)
+                {
+                    aw.MoveAndResize(target); // the DPI changed after all: set it again at the new one
+                }
             }
         }
         if (area is null)
@@ -278,6 +287,21 @@ public sealed partial class MainWindow : Window
         }
     }
 
+    private uint _minSizeDpi;
+
+    /// <summary>The minimum size is in pixels: set it again for the window's current DPI (also after moving to another monitor).</summary>
+    private void UpdateMinimumSize()
+    {
+        uint dpi = Win32.GetDpiForWindow(_hwnd);
+        if (dpi == _minSizeDpi || AppWindow.Presenter is not OverlappedPresenter op)
+        {
+            return;
+        }
+        _minSizeDpi = dpi;
+        op.PreferredMinimumWidth = (int)(MinWidthDip * Scale);
+        op.PreferredMinimumHeight = (int)(MinHeightDip * Scale);
+    }
+
     private static string SafeSettingsGet(string key)
     {
         try { return Native.SettingsGet(key); } catch (Exception) { return ""; }
@@ -290,6 +314,10 @@ public sealed partial class MainWindow : Window
 
     private void AppWindow_Changed(AppWindow sender, AppWindowChangedEventArgs args)
     {
+        if (args.DidPositionChange || args.DidSizeChange)
+        {
+            UpdateMinimumSize();
+        }
         if (args.DidPresenterChange || args.DidSizeChange || args.DidVisibilityChange)
         {
             UpdatePreviewPause();

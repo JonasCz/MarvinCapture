@@ -263,6 +263,88 @@ int main(void)
         CHECK(pin_status_progress(&st, 0, 0, &f) == PIN_PROGRESS_INDETERMINATE, "stopping");
     }
 
+    /* every PLAY / WIND mode by name (--play-mode, --list-play-modes) */
+    {
+        int n = pin_deck_mode_count();
+        CHECK(n == 40, "36 PLAY + 4 WIND modes");
+        int play = 0;
+        for (int i = 0; i < n; i++) {
+            const pin_deck_mode_t *m = pin_deck_mode_at(i);
+            CHECK(m && m->name && m->label, "entry");
+            if (!m) continue;
+            CHECK(pin_deck_mode_find(m->name) == m, "name -> mode");
+            CHECK(pin_deck_mode_by_code(m->opcode, m->operand) == m, "code -> mode");
+            for (int k = 0; k < i; k++)
+                CHECK(strcmp(pin_deck_mode_at(k)->name, m->name) != 0, "names unique");
+            if (m->opcode == 0xc3) play++;
+            else CHECK(m->opcode == 0xc4, "PLAY or WIND");
+        }
+        CHECK(play == 36, "PLAY operands 30-4f, 65 6d 75 7d");
+        CHECK(pin_deck_mode_at(n) == NULL && pin_deck_mode_at(-1) == NULL, "out of range");
+        /* the spec's PLAY operands (AV/C Tape Recorder/Player 4.15) */
+        for (int op = 0x30; op <= 0x4f; op++)
+            CHECK(pin_deck_mode_by_code(0xc3, (uint8_t)op) != NULL, "30-4f all named");
+        static const struct { const char *name; uint8_t op, operand; int dir; } want[] = {
+            { "next-frame", 0xc3, 0x30, 1 }, { "slowest-fwd", 0xc3, 0x31, 1 }, { "slow-fwd-6", 0xc3, 0x32, 1 },
+            { "slow-fwd-1", 0xc3, 0x37, 1 }, { "x1", 0xc3, 0x38, 1 }, { "ff-1", 0xc3, 0x39, 1 },
+            { "ff-6", 0xc3, 0x3e, 1 }, { "fastest-fwd", 0xc3, 0x3f, 1 }, { "prev-frame", 0xc3, 0x40, -1 },
+            { "slowest-rev", 0xc3, 0x41, -1 }, { "slow-rev-6", 0xc3, 0x42, -1 }, { "slow-rev-1", 0xc3, 0x47, -1 },
+            { "x1-rev", 0xc3, 0x48, -1 }, { "fr-1", 0xc3, 0x49, -1 }, { "fr-6", 0xc3, 0x4e, -1 },
+            { "fastest-rev", 0xc3, 0x4f, -1 }, { "reverse", 0xc3, 0x65, -1 }, { "reverse-pause", 0xc3, 0x6d, 0 },
+            { "forward", 0xc3, 0x75, 1 }, { "forward-pause", 0xc3, 0x7d, 0 },
+            { "wind-hs-rew", 0xc4, 0x45, -1 }, { "wind-stop", 0xc4, 0x60, 0 }, { "wind-rew", 0xc4, 0x65, -1 },
+            { "wind-ff", 0xc4, 0x75, 1 },
+        };
+        for (unsigned i = 0; i < sizeof(want) / sizeof(want[0]); i++) {
+            const pin_deck_mode_t *m = pin_deck_mode_find(want[i].name);
+            CHECK(m && m->opcode == want[i].op && m->operand == want[i].operand && m->direction == want[i].dir,
+                  want[i].name);
+        }
+        CHECK(pin_deck_mode_find("Slow-Rev-1") == pin_deck_mode_find("slow-rev-1"), "case does not matter");
+        CHECK(pin_deck_mode_find("slow-rev") == NULL && pin_deck_mode_find("") == NULL &&
+              pin_deck_mode_find(NULL) == NULL, "unknown names");
+        CHECK(pin_deck_mode_by_code(0xc3, 0x50) == NULL && pin_deck_mode_by_code(0xc2, 0x75) == NULL,
+              "undefined codes");
+        /* the deck state the TRANSPORT STATE answer to these modes gives */
+        CHECK(pin_deck_state_from_avc(0xc3, 0x47) == PIN_DECK_PLAYING, "slow reverse: playing");
+        CHECK(pin_deck_state_from_avc(0xc3, 0x4c) == PIN_DECK_REWINDING, "fast reverse: winding");
+        const uint8_t acc[4] = { 0x09, 0x20, 0xc3, 0x41 }, rej[4] = { 0x0a, 0x20, 0xc3, 0x41 };
+        const uint8_t ni[4] = { 0x08, 0x20, 0xc3, 0x41 }, impl[4] = { 0x0c, 0x20, 0xc3, 0x41 };
+        CHECK(strcmp(pin_deck_answer_name(acc, 4), "ACCEPTED") == 0, "accepted");
+        CHECK(strcmp(pin_deck_answer_name(rej, 4), "REJECTED") == 0, "rejected");
+        CHECK(strcmp(pin_deck_answer_name(ni, 4), "NOT IMPLEMENTED") == 0, "not implemented");
+        CHECK(strcmp(pin_deck_answer_name(impl, 4), "IMPLEMENTED") == 0, "implemented");
+        CHECK(strcmp(pin_deck_answer_name(acc, 0), "no answer") == 0, "none");
+    }
+
+    {
+        /* the drop-frame separator only at 29.97 / 59.94: a PAL deck that sets the flag keeps ':' */
+        char buf[16];
+        pin_deck_format_timecode(buf, sizeof(buf), 1, 2, 3, 4, 1, 1);
+        CHECK(strcmp(buf, "01:02:03;04") == 0, "NTSC drop frame: ';'");
+        pin_deck_format_timecode(buf, sizeof(buf), 1, 2, 3, 4, 1, 0);
+        CHECK(strcmp(buf, "01:02:03:04") == 0, "PAL with the flag set: ':'");
+        pin_deck_format_timecode(buf, sizeof(buf), 0, 0, 0, 0, 0, 1);
+        CHECK(strcmp(buf, "00:00:00:00") == 0, "NTSC non-drop: ':'");
+    }
+
+    {
+        /* After a busy (NOT_IMPLEMENTED) answer nothing is in flight until the resend 0.7 s
+         * later: polling in that pause must keep the command RUNNING without touching the link
+         * (it used to ask p1394_avc_poll(), which says -1 with nothing pending: FAILED). */
+        pin_deck_async_t a;
+        memset(&a, 0, sizeof(a));
+        a.link = NULL;   /* any use of the link would crash */
+        a.node = 0xffc0;
+        a.status = PIN_DECK_ASYNC_RUNNING;
+        a.attempt = 1;
+        a.in_flight = 0;
+        a.next_send_at = 10.7;
+        CHECK(pin_deck_async_poll(&a, 10.1) == PIN_DECK_ASYNC_RUNNING, "busy pause: still running");
+        CHECK(pin_deck_async_poll(&a, 10.6) == PIN_DECK_ASYNC_RUNNING && !a.in_flight,
+              "busy pause: nothing sent early");
+    }
+
     if (g_failures == 0)
         printf("test_pin_deck: all passed\n");
     return g_failures ? 1 : 0;

@@ -37,6 +37,7 @@
 
 #include "../core/pin_thread_boost.h"
 #include "pin_script.h"
+#include "pin_deck_modes.h"
 #include "pin_script_eval.h"
 #include "pin_session.h"
 #include "pin_session_priv.h"
@@ -320,6 +321,130 @@ static int do_transport(run_t *r, pin_deck_cmd_t cmd)
     return wait_command_sent(r);
 }
 
+/* --play-mode, --list-play-modes: a camera is there (its answer takes a moment after bring-up). */
+static int need_camera(run_t *r)
+{
+    double t0 = pin_session_now();
+    pin_status_snapshot_t st;
+    for (;;) {
+        int rc = poll(r, &st);
+        if (rc)
+            return rc;
+        if (st.camera_present != -1 || pin_session_now() - t0 > 10.0)
+            break;
+        nap(POLL_MS);
+    }
+    if (st.camera_present == 0)
+        return failf(r, EXIT_DECK, "no camera or deck on the FireWire bus");
+    return 0;
+}
+
+/* Sends cmd (AV/C bytes, pin_session_deck_bytes()) and waits for the deck's answer: 0 with
+ * resp / *resp_len filled (*resp_len < 1: no answer), or an exit code. */
+static int deck_ask(run_t *r, const uint8_t *cmd, unsigned len, int retries, uint8_t *resp,
+                    int resp_max, int *resp_len)
+{
+    *resp_len = 0;
+    int rc = wait_command_sent(r); /* a command from before may still be in flight */
+    if (rc)
+        return rc;
+    unsigned ticket = 0;
+    pin_status_t ps = pin_session_deck_bytes(r->s, cmd, len, retries, &ticket);
+    if (ps != PIN_OK)
+        return failf(r, EXIT_DECK, "the deck command was refused: %s", pin_strerror(ps));
+    /* room for the NOT IMPLEMENTED retries (pin_deck_async_poll(): 0.7 s apart) and 3 s per answer */
+    double t0 = pin_session_now();
+    for (;;) {
+        int got = pin_session_deck_bytes_result(r->s, ticket, resp, resp_max, resp_len);
+        if (got == 1)
+            return 0;
+        if (got < 0)
+            return failf(r, EXIT_DECK, "the deck command was replaced by another one");
+        rc = poll(r, NULL);
+        if (rc)
+            return rc;
+        if (pin_session_now() - t0 > 30.0)
+            return failf(r, EXIT_DECK, "the deck did not answer the command");
+        nap(20);
+    }
+}
+
+static int do_mode(run_t *r, uint8_t opcode, uint8_t operand)
+{
+    int rc = close_capture(r, PIN_STOP_DECK_NO);
+    if (rc)
+        return rc;
+    rc = need_camera(r);
+    if (rc)
+        return rc;
+    const pin_deck_mode_t *m = pin_deck_modes_by_code(opcode, operand);
+    char what[64];
+    if (m)
+        snprintf(what, sizeof(what), "%s (%02x %02x)", m->label, opcode, operand);
+    else
+        snprintf(what, sizeof(what), "%s %02x", opcode == 0xc4 ? "WIND" : "PLAY", operand);
+    const uint8_t cmd[4] = { 0x00, 0x20, opcode, operand };
+    uint8_t resp[16];
+    int rl = 0;
+    rc = deck_ask(r, cmd, sizeof(cmd), 0, resp, sizeof(resp), &rl);
+    if (rc)
+        return rc;
+    pin_deck_cmd_t as = opcode == 0xc4 && operand == 0x60 ? PIN_DECK_CMD_STOP
+                        : opcode == 0xc4 && operand == 0x75 ? PIN_DECK_CMD_FF
+                        : opcode == 0xc4 ? PIN_DECK_CMD_REW
+                        : (m && m->direction < 0) ? PIN_DECK_CMD_REW
+                        : (m && m->direction == 0) ? PIN_DECK_CMD_PAUSE : PIN_DECK_CMD_PLAY;
+    if (rl < 1 || resp[0] != 0x09) {
+        /* the tape may have moved even if the answer got lost: the failure stops it (script_main) */
+        if (rl < 1) {
+            r->moved_tape = 1;
+            r->last_cmd = as;
+        }
+        if (rl >= 1 && resp[0] == 0x08)
+            return failf(r, EXIT_DECK, "the deck does not have %s (NOT IMPLEMENTED)", what);
+        return failf(r, EXIT_DECK, "the deck refused %s (%s)", what, pin_deck_answer_name(resp, rl));
+    }
+    r->moved_tape = 1;
+    r->last_cmd = as;
+    /* idle / timecode waits after it: which way the tape runs */
+    pin_script_track_transport(&r->track, as, pin_session_now());
+    return 0;
+}
+
+static int do_list_modes(run_t *r)
+{
+    int rc = close_capture(r, PIN_STOP_DECK_NO);
+    if (rc)
+        return rc;
+    rc = need_camera(r);
+    if (rc)
+        return rc;
+    int yes = 0, n = pin_deck_modes_count();
+    for (int i = 0; i < n; i++) {
+        const pin_deck_mode_t *m = pin_deck_modes_at(i);
+        /* SPECIFIC INQUIRY: answered IMPLEMENTED / NOT IMPLEMENTED, never acted on (AV/C General
+         * 4.1, 8.3.2). One more ask after NOT IMPLEMENTED, which on a transport opcode can also
+         * mean "busy" (pin_deck.c). */
+        const uint8_t cmd[4] = { 0x02, 0x20, m->opcode, m->operand };
+        uint8_t resp[16];
+        int rl = 0;
+        rc = deck_ask(r, cmd, sizeof(cmd), 1, resp, sizeof(resp), &rl);
+        if (rc)
+            return rc;
+        const char *ans = pin_deck_answer_name(resp, rl);
+        if (rl >= 1 && resp[0] == 0x0c)
+            yes++;
+        char line[160];
+        snprintf(line, sizeof(line), "  %-14s %02x %02x  %-26s %s", m->name, m->opcode, m->operand,
+                 m->label, ans);
+        pin_session_push_event(r->s, PIN_EVT_MESSAGE, i, line);
+    }
+    char line[96];
+    snprintf(line, sizeof(line), "The deck has %d of the %d PLAY / WIND modes (SPECIFIC INQUIRY).", yes, n);
+    pin_session_push_event(r->s, PIN_EVT_MESSAGE, n, line);
+    return 0;
+}
+
 static int do_capture(run_t *r, const pin_script_capture_t *c)
 {
     int rc = close_capture(r, PIN_STOP_DECK_NO);
@@ -560,6 +685,8 @@ static int run_items(run_t *r)
             case PIN_SSTEP_EJECT: rc = do_transport(r, PIN_DECK_CMD_EJECT); break;
             case PIN_SSTEP_CAPTURE: rc = do_capture(r, &it->cap); break;
             case PIN_SSTEP_WAIT: rc = do_wait(r, it); break;
+            case PIN_SSTEP_MODE: rc = do_mode(r, it->mode_opcode, it->mode_operand); break;
+            case PIN_SSTEP_LIST_MODES: rc = do_list_modes(r); break;
             }
             break;
         }

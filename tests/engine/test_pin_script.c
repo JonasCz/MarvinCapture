@@ -253,6 +253,37 @@ static void test_cli_examples(void)
     CHECK(sc->nsteps == 2, "eject is a step");
     pin_script_destroy(sc);
 
+    /* --play-mode / --avc-play / --avc-wind / --list-play-modes: transport actions */
+    CHECK(PARSE(sc, err, "--list-play-modes", "--play-mode", "slow-rev-1", "--wait", "wallclock=00:00:03",
+                "--avc-play", "0x41", "--avc-wind=45", "--play-mode=X1-REV", "--stop") == PIN_OK, "play modes parse");
+    if (sc) {
+        CHECK(sc->nsteps == 7, "each is a step");
+        expect_text(sc, 0, "list-play-modes");
+        expect_text(sc, 1, "play-mode slow-rev-1 (PLAY slow reverse 1, c3 47)");
+        expect_text(sc, 3, "play-mode slowest-rev (PLAY slowest reverse, c3 41)");
+        expect_text(sc, 4, "play-mode wind-hs-rew (WIND high speed rewind, c4 45)");
+        expect_text(sc, 5, "play-mode x1-rev (PLAY x1 reverse, c3 48)");
+        const pin_script_item_t *it = find_step(sc, 1);
+        CHECK(it && it->step_kind == PIN_SSTEP_MODE && it->mode_opcode == 0xc3 && it->mode_operand == 0x47, "operand");
+        it = find_step(sc, 0);
+        CHECK(it && it->step_kind == PIN_SSTEP_LIST_MODES, "list step");
+        pin_script_destroy(sc);
+    }
+    CHECK(PARSE(sc, err, "--avc-play", "5a") == PIN_OK, "an operand without a name");
+    if (sc) {
+        expect_text(sc, 0, "avc-play 0x5a (c3 5a)");
+        pin_script_destroy(sc);
+    }
+    EXPECT_ERROR("unknown mode", "--play-mode", "slow-rev");
+    EXPECT_ERROR("needs a mode name", "--play-mode");
+    EXPECT_ERROR("operand byte in hex", "--avc-play", "0x100");
+    EXPECT_ERROR("operand byte in hex", "--avc-wind", "zz");
+    EXPECT_ERROR("operand byte in hex", "--avc-play");
+    EXPECT_ERROR("takes no value", "--list-play-modes=x");
+    EXPECT_ERROR("analog inputs have no deck", "-i", "svideo", "--play-mode", "x1");
+    EXPECT_ERROR("closes that capture", "--capture", "t.dv", "--play-mode", "x1");
+    EXPECT_ERROR("cassette is out", "--eject", "--list-play-modes");
+
     /* HDV MOV / MKV always split into scenes: the capture step says so, unless --split was given */
     CHECK(PARSE(sc, err, "--capture", "tape.mov", "--wait") == PIN_OK, "HDV MOV by extension");
     CHECK(sc->items[0].cap.format[2] == PIN_FMT_HDV_MOV && !sc->items[0].cap.split, ".mov: HDV MOV");

@@ -195,7 +195,7 @@ static void test_rules(void)
     CHECK(!pin_ui_manual_capture_allowed(PIN_STATE_READY, 1, PIN_DECK_PLAYING, 0), "manual dv needs signal");
     CHECK(!pin_ui_manual_capture_allowed(PIN_STATE_PREPARING, 1, PIN_DECK_STOPPED, 1), "manual dv needs READY");
     CHECK(strcmp(pin_ui_manual_capture_block(1, PIN_DECK_PLAYING, 0), "No incoming video signal") == 0, "no signal text");
-    CHECK(pin_ui_manual_capture_block(1, PIN_DECK_STOPPED, 1)[0] == ' ', "no block text with signal");
+    CHECK(pin_ui_manual_capture_block(1, PIN_DECK_STOPPED, 1)[0] == '\0', "no block text with signal");
     CHECK(!pin_ui_capture_action_allowed(PIN_STATE_PREPARING, 1, PIN_CAPTURE_START_MANUAL), "not while preparing");
     CHECK(!pin_ui_capture_action_allowed(PIN_STATE_ERROR, 1, PIN_CAPTURE_START_MANUAL), "not in error");
     CHECK(!pin_ui_capture_action_allowed(PIN_STATE_CAPTURING, 1, PIN_CAPTURE_START_MANUAL), "not while capturing");

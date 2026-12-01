@@ -82,6 +82,9 @@ typedef struct {
     int overwrite;
     pin_deck_cmd_t deck_cmd;
     pin_stop_deck_t stop_deck;    /* CAPTURE_STOP: who stops the deck */
+    uint8_t deck_raw[8];          /* DECK: a command given as AV/C bytes (pin_session_deck_bytes()), */
+    unsigned deck_raw_len;        /* 0 = deck_cmd */
+    int deck_raw_retries;
     int pending;
 } pin_cmd_t;
 
@@ -309,6 +312,14 @@ struct pin_session {
     uint8_t deck_q_cmd[8];        /* ... its AV/C bytes */
     unsigned deck_q_len;
     int deck_q_retries;           /* ... its NOT_IMPLEMENTED retry limit (0 = the default) */
+    /* pin_session_deck_bytes(): the deck's answer to the last command given as bytes */
+    unsigned raw_seq;             /* requests so far (the ticket of the last one) */
+    unsigned raw_done_seq;        /* the request answered (or given up) last */
+    int raw_waiting;              /* the worker sent it (or queued it): its answer is still to come */
+    uint8_t raw_cmd[8];
+    unsigned raw_len;
+    uint8_t raw_resp[16];         /* the answer's first bytes */
+    int raw_resp_len;             /* < 1: none */
     double deck_cmd_done_s;       /* when the last transport command was answered */
     int rewind_done;              /* CAPTURE_START: the rewind-to-start has finished */
     int start_play_sent;          /* CAPTURE_START: PLAY already sent for this capture */

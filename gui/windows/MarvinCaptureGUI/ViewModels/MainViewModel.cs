@@ -1334,6 +1334,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
                 RefreshDevices(); // badge: Open / Capturing
                 break;
             case PinEventKind.Step:
+            case PinEventKind.Message:
                 LastLogLine = evt.Text;
                 break;
             case PinEventKind.Done:

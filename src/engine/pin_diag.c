@@ -262,7 +262,7 @@ static void file_write(const char *tag, const char *text)
 {
     pthread_mutex_lock(&g_file_mtx);
     if (g_file) {
-        char ts[40];
+        char ts[48];   /* 7 fields of up to 5 digits (a WORD) with their separators, and the NUL */
         stamp(ts, sizeof(ts));
         size_t n = strlen(text);
         while (n > 0 && (text[n - 1] == '\n' || text[n - 1] == '\r'))
@@ -375,7 +375,7 @@ int pin_diag_log_file_start(const char *dir, const char *prefix, char *path_out,
     char path[2048];
     snprintf(path, sizeof(path), "%s/%s-%04d%02d%02d-%02d%02d%02d-%d.log", dir, prefix,
              p[0], p[1], p[2], p[3], p[4], p[5], (int)getpid());
-    FILE *f = pin_fs_fopen(path, "w");
+    FILE *f = pin_fs_fopen(path, "wb");
     if (!f)
         return -1;
     pthread_mutex_lock(&g_file_mtx);
