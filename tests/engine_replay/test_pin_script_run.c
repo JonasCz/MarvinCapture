@@ -259,6 +259,10 @@ int main(int argc, char **argv)
      * with dup2 on fd 1: the core writes to whatever the process's stdout is). Replaying the
      * same trace to a file with the .dv sink gives the same bytes. */
     {
+        /* both runs must see the replay's first frame: the replay plays from the moment the
+         * session opens, so on a loaded machine a capture asked for a moment later missed frame
+         * 0 in one run and not the other. Hold the first byte until the capture is open. */
+        pin_test_setenv("PIN_REPLAY_HOLD_MS", "500");
         long n1 = stdout_run(trace, "stream1.dv");
         CHECK(n1 > 0);
         CHECK_EQ_I(n1 % (12 * 12000), 0);   /* whole PAL frames */
@@ -270,6 +274,7 @@ int main(int argc, char **argv)
         wait_done(rs, &o, 30000);
         CHECK(o.done && o.code == 0);
         pin_close(rs);
+        pin_test_setenv("PIN_REPLAY_HOLD_MS", "");
         long nr = file_size("script_ref.dv");
         CHECK_EQ_I(n1, nr);
         CHECK(files_equal_prefix("stream1.dv", "script_ref.dv", nr));

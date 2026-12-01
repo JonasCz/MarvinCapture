@@ -146,10 +146,12 @@ int main(int argc, char **argv)
         if (snap.state == PIN_STATE_CAPTURING) {
             saw_limits |= snap.capture_idle_stop_s == 420.0 && snap.capture_duration_s == 540.0 &&
                           snap.capture_with_deck == 0 && snap.capture_files >= 1;
-            if (first_closed && !closed_in_total &&
-                snap.total_bytes_written >= (uint64_t)file_size("status_numbers.dv"))
-                closed_in_total = 1;
         }
+        /* also while STOPPING: the second file is only ~1 s of tape, so on a loaded machine the
+         * first file's close is seen only once the capture is already finishing */
+        if ((snap.state == PIN_STATE_CAPTURING || snap.state == PIN_STATE_STOPPING) && first_closed &&
+            !closed_in_total && snap.total_bytes_written >= (uint64_t)file_size("status_numbers.dv"))
+            closed_in_total = 1;
         pin_event_t ev;
         memset(&ev, 0, sizeof(ev));
         ev.size = sizeof(ev);
