@@ -134,6 +134,13 @@ endif()
 add_test(NAME test_replay_hwenc COMMAND test_replay_hwenc "${PIN_TEST_DATA}/dv-pal.dv")
 pin_engine_replay_test_env(test_replay_hwenc)
 set_tests_properties(test_replay_hwenc PROPERTIES TIMEOUT 60)
+# a hardware encoder that is slow to open (PIN_HWENC_OPEN_DELAY_MS) holds up neither the capture
+# start nor the frames arriving meanwhile, and loses none of them
+add_executable(test_replay_hwenc_open test_replay_hwenc_open.c)
+target_link_libraries(test_replay_hwenc_open PRIVATE marvin-core pinnacle_sinks)
+add_test(NAME test_replay_hwenc_open COMMAND test_replay_hwenc_open "${PIN_TEST_DATA}/dv-pal.dv")
+pin_engine_replay_test_env(test_replay_hwenc_open)
+set_tests_properties(test_replay_hwenc_open PROPERTIES TIMEOUT 60)
 
 # Tapes that mix formats: PAL -> NTSC as raw DV and 48 -> 32 kHz as DV AVI (two files each,
 # libavformat reads the AVIs); DV -> HDV -> DV to files (.dv, .m2t, .dv; as DV AVI each file
@@ -200,7 +207,7 @@ endif()
 # All of the above replay the generated recordings.
 set_tests_properties(test_replay_dv_baseline test_replay_dv_formats test_replay_retry
     test_replay_preview test_replay_preview_pacing test_pin_script_run test_pin_check_output
-    test_replay_hdv test_replay_hdv_split test_replay_hdv_mov test_replay_unplug test_replay_hwenc
+    test_replay_hdv test_replay_hdv_split test_replay_hdv_mov test_replay_unplug test_replay_hwenc test_replay_hwenc_open
     test_replay_mixed_dv test_replay_status_numbers test_replay_mixed_kind test_replay_dv_loss test_replay_hdv_loss test_replay_stop_waiting test_replay_disk test_replay_fat32 test_cli_pipe test_replay_lifecycle
     PROPERTIES FIXTURES_REQUIRED pin_test_data)
 

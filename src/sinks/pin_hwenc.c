@@ -30,6 +30,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#if defined(_WIN32)
+#include <windows.h>
+#else
+#include <time.h>
+#endif
 
 #define ENV_OVERRIDE "PIN_HWENC_ENCODER"
 
@@ -309,5 +314,17 @@ AVCodecContext *pin_hwenc_open(pin_hwenc_codec_t c, const pin_hwenc_config_t *cf
     if (g_probed && g_ok[c])
         first = g_attempt[c];
     pthread_mutex_unlock(&g_mtx);
+    /* Test seam PIN_HWENC_OPEN_DELAY_MS (pin_hwenc.h): an encoder as slow to open as a hardware
+     * MFT (~0.6 s for NVIDIA's), so a test can show that the capture does not wait for it. */
+    const char *delay = getenv("PIN_HWENC_OPEN_DELAY_MS");
+    long ms = delay && delay[0] ? strtol(delay, NULL, 10) : 0;
+    if (ms > 0) {
+#if defined(_WIN32)
+        Sleep((DWORD)ms);
+#else
+        struct timespec ts = { .tv_sec = ms / 1000, .tv_nsec = (ms % 1000) * 1000000L };
+        nanosleep(&ts, NULL);
+#endif
+    }
     return open_attempts(c, cfg, first, NULL);
 }

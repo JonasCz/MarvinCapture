@@ -52,7 +52,14 @@
  * PIN_HWENC_FAIL_AFTER=<pictures> makes sink_hwenc's encoder fail after that
  * many pictures, as a hardware encoder that dies mid-capture would (it still
  * delivers those pictures, so the file holds exactly that many on every
- * encoder, whatever its delay).
+ * encoder, whatever its delay). PIN_HWENC_OPEN_DELAY_MS=<ms> makes pin_hwenc_open() take that
+ * much longer, as a hardware encoder that is slow to open (NVIDIA's MFT: ~0.6 s).
+ *
+ * Where the open runs during a capture: not on the session worker, which also reads the USB
+ * stream. The engine wraps every file sink in pin_sink_lazy, so sink_hwenc's open (and with it
+ * this function) runs on the file's writer thread at the first video unit; the units that
+ * arrive meanwhile wait in the writer queue (64 MB for DV / HDV, 512 MB analog: a 0.6 s open
+ * holds ~2 MB of DV). test_replay_hwenc_open checks it.
  */
 
 #ifndef PIN_HWENC_H

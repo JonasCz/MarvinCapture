@@ -60,18 +60,31 @@ static void capture(pin_session_t *s, const pin_capture_opts_t *o)
     CHECK(pin_capture_start(s, o, 1) == PIN_OK);
     pin_status_snapshot_t snap;
     pin_test_wait_state(s, PIN_STATE_CAPTURING, PIN_STATE_ERROR, 5000, &snap);
+    if (snap.state != PIN_STATE_CAPTURING)
+        printf("  not capturing: state %d, stop reason %d: %s\n", (int)snap.state, (int)snap.stop_reason, snap.stop_text);
     CHECK(snap.state == PIN_STATE_CAPTURING);
     pin_test_sleep_ms(700);
-    memset(&snap, 0, sizeof(snap));
-    snap.size = sizeof(snap);
-    CHECK(pin_get_status(s, &snap) == PIN_OK);
+    /* A hardware encoder takes its time to open (the NVENC Media Foundation transform: ~0.6 s on
+     * the development machine, and the capture clock is already running), and nothing reaches the
+     * file before it has. The bytes are checked once they come, within a bound, not after a fixed
+     * time. */
+    for (int waited = 0;; waited += 20) {
+        memset(&snap, 0, sizeof(snap));
+        snap.size = sizeof(snap);
+        CHECK(pin_get_status(s, &snap) == PIN_OK);
+        if (snap.state != PIN_STATE_CAPTURING || snap.bytes_written > 0 || waited >= 4000)
+            break;
+        pin_test_sleep_ms(20);
+    }
     if (snap.state == PIN_STATE_CAPTURING) {   /* not yet at the end of the recording */
         printf("  while capturing: %.2f s, %llu bytes\n", snap.elapsed_s, (unsigned long long)snap.bytes_written);
         CHECK(snap.elapsed_s >= 0.3 && snap.elapsed_s < 5);
         CHECK(snap.bytes_written > 0 && snap.total_bytes_written >= snap.bytes_written);
         live_checks++;
     }
-    pin_test_sleep_ms(800);
+    /* Let the recording play to its end: stopping before it leaves the replay deck playing its
+     * last frames, which the next capture then starts on (a fast encoder gets here early). */
+    pin_test_wait_state(s, PIN_STATE_READY, PIN_STATE_ERROR, 10000, &snap);
     CHECK(pin_capture_stop(s) == PIN_OK);
     pin_test_wait_state(s, PIN_STATE_READY, PIN_STATE_ERROR, 10000, &snap);
     CHECK(snap.state == PIN_STATE_READY);
@@ -188,6 +201,10 @@ int main(int argc, char **argv)
      * (deinterlaced, 18) */
     unsigned char buf[sizeof(pin_capture_opts_t) + 16];
     memset(buf, 0xAA, sizeof(buf));
+    pin_close(s);   /* a new session: the first capture ran the replay to the end of the recording */
+    s = pin_test_open_replay(trace);
+    pin_test_prepare_dv(s);
+    pin_test_sleep_ms(300);
     pin_capture_opts_t *old = (pin_capture_opts_t *)buf;
     old->size = (uint32_t)offsetof(pin_capture_opts_t, deinterlace);
     pin_capture_opts_defaults(old);
