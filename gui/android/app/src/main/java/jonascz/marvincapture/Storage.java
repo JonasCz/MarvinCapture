@@ -124,9 +124,10 @@ final class Storage {
         return null;
     }
 
-    /** The extensions real captures use (the formats of the core): MediaProvider may accept some and
-     *  refuse others in the same folder, so each is tried. */
-    private static final String[] CAPTURE_EXTENSIONS = { ".dv", ".m2t", ".avi", ".mov", ".mkv", ".nut" };
+    /** The extensions real captures use (the file formats of the core; NUT only goes to standard output,
+     *  never to a file here): MediaProvider accepts a file in Movies only if its extension maps to a video
+     *  MIME type and refuses the rest (EPERM; .nut has none), so each is tried. */
+    private static final String[] CAPTURE_EXTENSIONS = { ".dv", ".m2t", ".avi", ".mov", ".mkv" };
 
     /** Can this app create the files of a capture there? Tried for real: only a file proves it (scoped storage). */
     private static boolean canCreateIn(File dir) {
