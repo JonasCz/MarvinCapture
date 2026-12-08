@@ -24,7 +24,9 @@ public sealed class IconicThumbnail : IDisposable
     private readonly nint _hwnd;
     private readonly Func<int, int, nint> _render;
     private readonly Action<bool> _setLive;
+    private readonly Func<string> _renderInfo;
     private readonly DispatcherQueueTimer _timer;
+    private const int LoggedRequests = 3; // per showing: the first few failed requests' details go to the log
     private readonly Win32.SubclassProc _proc;
     private readonly nint _procPtr;
     private bool _active;
@@ -35,11 +37,13 @@ public sealed class IconicThumbnail : IDisposable
 
     /// <param name="render">Draws the newest frame into a DIB section of at most (width, height); 0 = none. The caller of render deletes it.</param>
     /// <param name="setLive">Turns the preview's frames for the thumbnail on or off.</param>
-    public IconicThumbnail(nint hwnd, DispatcherQueue queue, Func<int, int, nint> render, Action<bool> setLive)
+    /// <param name="renderInfo">What the last render produced, for the log.</param>
+    public IconicThumbnail(nint hwnd, DispatcherQueue queue, Func<int, int, nint> render, Action<bool> setLive, Func<string> renderInfo)
     {
         _hwnd = hwnd;
         _render = render;
         _setLive = setLive;
+        _renderInfo = renderInfo;
         _timer = queue.CreateTimer();
         _timer.Interval = TimeSpan.FromMilliseconds(RefreshMs);
         _timer.IsRepeating = true;
@@ -48,6 +52,9 @@ public sealed class IconicThumbnail : IDisposable
         _procPtr = Marshal.GetFunctionPointerForDelegate(_proc);
         Win32.SetWindowSubclass(hwnd, _procPtr, SubclassId, 0);
     }
+
+    /// <summary>The window supplies its thumbnail now (no thumbnail clip then: the shell would crop the bitmap with it).</summary>
+    public bool IsActive => _active;
 
     /// <summary>Supply the thumbnail (minimised with video) or let DWM draw it; cheap when nothing changes. UI thread.</summary>
     public void SetActive(bool active)
@@ -120,17 +127,33 @@ public sealed class IconicThumbnail : IDisposable
                 int maxWidth = (int)(((ulong)lParam >> 16) & 0xFFFF);
                 int maxHeight = (int)((ulong)lParam & 0xFFFF);
                 nint bmp = _render(maxWidth, maxHeight);
+                int hr = 0;
                 if (bmp != 0)
                 {
-                    Win32.DwmSetIconicThumbnail(_hwnd, bmp, 0); // DWM keeps a copy
+                    hr = Win32.DwmSetIconicThumbnail(_hwnd, bmp, 0); // DWM keeps a copy
                     Win32.DeleteObject(bmp);
+                }
+                if ((bmp == 0 || hr < 0) && _requests <= LoggedRequests)
+                {
+                    Native.LogFileWrite($"taskbar thumbnail: request {_requests}: {_renderInfo()}" +
+                                        (bmp != 0 ? $", DwmSetIconicThumbnail 0x{hr:X8}" : ""));
                 }
                 return 0;
             }
         }
-        catch (Exception)
+        catch (Exception ex)
         {
             // never let an exception cross the native window procedure
+            if (_requests <= LoggedRequests)
+            {
+                try
+                {
+                    Native.LogFileWrite($"taskbar thumbnail: request {_requests} failed: {ex.GetType().Name}: {ex.Message}");
+                }
+                catch (Exception)
+                {
+                }
+            }
         }
         return Win32.DefSubclassProc(hwnd, msg, wParam, lParam);
     }

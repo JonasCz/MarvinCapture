@@ -232,6 +232,8 @@ close. The rules that keep it so:
 - Minimised: `IconicThumbnail` supplies the thumbnail (`DwmSetIconicThumbnail`, a top-down 32-bit
   DIB no larger than the size in `WM_DWMSENDICONICTHUMBNAIL`'s lParam, HIWORD = width) and drives
   `D3DPreview.SetThumbnailLive`; preview decoding while minimised = `!_paused || _thumbLive`.
+  The shell crops a supplied bitmap with `SetThumbnailClip` too (a window-pixel clip left an empty grey
+  thumbnail), so the clip is cleared while `IconicThumbnail.IsActive`.
 - Thumbnail-button clicks go through the same view-model enable rules and
   `StartCaptureAsync` as the window buttons; Stop uses `PIN_STOP_DECK_AS_STARTED`.
 

@@ -77,7 +77,8 @@ public sealed partial class MainWindow : Window
         _sessionEnd = new SessionEndGuard(_hwnd, () => VM.IsCapturing, VM.StopCapture, SaveWindowGeometry, ReleaseSession);
         _iconicThumb = new IconicThumbnail(_hwnd, DispatcherQueue,
             (w, h) => _preview?.RenderThumbnail(w, h) ?? 0,
-            live => _preview?.SetThumbnailLive(live));
+            live => _preview?.SetThumbnailLive(live),
+            () => _preview?.LastThumbnailInfo ?? "no preview");
         ConsoleOutput.RegisterCtrlHandler(DispatcherQueue, ReleaseSession);
         // Raised inside the window procedure: handle on the next dispatcher turn.
         _taskbar.StartClicked += () => DispatcherQueue.TryEnqueue(() => _ = TaskbarStartAsync());
@@ -346,8 +347,19 @@ public sealed partial class MainWindow : Window
     private void UpdateIconicThumbnail()
     {
         bool minimized = AppWindow.Presenter is OverlappedPresenter { State: OverlappedPresenterState.Minimized };
-        _iconicThumb.SetActive(minimized && !_closing && VM.Session is { IsInvalid: false } && _preview is not null
-                               && (_preview.HasFrame || VM.SignalLocked));
+        bool active = minimized && !_closing && VM.Session is { IsInvalid: false } && _preview is not null
+                      && (_preview.HasFrame || VM.SignalLocked);
+        if (active)
+        {
+            // The shell applies the thumbnail clip to the supplied bitmap too: a clip in window pixels
+            // leaves nothing of a 200 px thumbnail (an empty grey box). No clip while supplying it.
+            _taskbar.SetThumbnailClip(null);
+        }
+        _iconicThumb.SetActive(active);
+        if (!active)
+        {
+            UpdateThumbnailClip();
+        }
     }
 
     /// <summary>Marvin animates only while the no-video card is showing and the window is on screen: never during a live picture.</summary>
@@ -759,7 +771,7 @@ public sealed partial class MainWindow : Window
     {
         (int, int, int, int)? clip = null;
         var xr = RootGrid.XamlRoot;
-        if (xr is not null && PreviewFrame.Visibility == Visibility.Visible
+        if (xr is not null && !_iconicThumb.IsActive && PreviewFrame.Visibility == Visibility.Visible
             && PreviewFrame.ActualWidth >= 1 && PreviewFrame.ActualHeight >= 1)
         {
             double s = xr.RasterizationScale;

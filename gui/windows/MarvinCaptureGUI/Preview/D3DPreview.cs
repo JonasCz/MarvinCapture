@@ -268,6 +268,9 @@ public sealed class D3DPreview : IDisposable
         }
     }
 
+    /// <summary>What the last RenderThumbnail produced or why it produced nothing, for the log.</summary>
+    public string LastThumbnailInfo { get; private set; } = "";
+
     /// <summary>A frame is in the textures (RenderThumbnail has something to draw).</summary>
     public bool HasFrame
     {
@@ -289,12 +292,14 @@ public sealed class D3DPreview : IDisposable
     {
         if (maxWidth < 1 || maxHeight < 1)
         {
+            LastThumbnailInfo = $"no bitmap: max size {maxWidth}x{maxHeight}";
             return 0;
         }
         lock (_gate)
         {
             if (!_hasLastFrame || _device is null || _context is null || _texY is null)
             {
+                LastThumbnailInfo = $"no bitmap: hasFrame={_hasLastFrame} device={_device is not null} textures={_texY is not null}";
                 return 0;
             }
             Native.FitRect(_lastFrame.DarNum, _lastFrame.DarDen, maxWidth, maxHeight, out _, out _, out int w, out int h);
@@ -338,6 +343,7 @@ public sealed class D3DPreview : IDisposable
                 nint bmp = Win32.CreateDIBSection(0, in info, 0, out nint bits, 0, 0);
                 if (bmp == 0 || bits == 0)
                 {
+                    LastThumbnailInfo = $"no bitmap: CreateDIBSection {w}x{h} failed (bmp={bmp != 0} bits={bits != 0})";
                     if (bmp != 0)
                     {
                         Win32.DeleteObject(bmp);
@@ -350,6 +356,11 @@ public sealed class D3DPreview : IDisposable
                     Buffer.MemoryCopy((byte*)mapped.DataPointer + (long)row * mapped.RowPitch,
                         (byte*)bits + (long)row * w * 4, (long)w * 4, (long)w * 4);
                 }
+                uint centre = ((uint*)bits)[(long)(h / 2) * w + w / 2];
+                uint corner = ((uint*)bits)[0];
+                LastThumbnailInfo = $"frame {_lastFrame.Width}x{_lastFrame.Height} dar {_lastFrame.DarNum}:{_lastFrame.DarDen} " +
+                                    $"-> bitmap {w}x{h} (max {maxWidth}x{maxHeight}), row pitch {mapped.RowPitch}, " +
+                                    $"pixel centre 0x{centre:X8} corner 0x{corner:X8} (AARRGGBB)";
                 return bmp;
             }
             finally
