@@ -305,9 +305,9 @@ final class OptionsPanel extends LinearLayout {
         TextView where = Ui.help(c, "");
         Runnable show = () -> {
             Storage.Volume v = Storage.current();
-            where.setText("Captures are saved in " + v.where() + (v.shared ? "" : " (the app's own folder: Android "
-                    + "does not let the app create files in Movies here; it is removed with the app)")
-                    + ". The library shows the files of this place.");
+            where.setText("Captures are saved in " + v.where()
+                    + (v.shared ? "." : ", this folder is removed when the app is uninstalled.")
+                    + " The library shows the files in the selected folder.");
         };
         show.run();
         if (vols.size() > 1) {
