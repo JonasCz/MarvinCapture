@@ -19,6 +19,8 @@
 package jonascz.marvincapture;
 
 import android.content.Context;
+import android.graphics.Color;
+import android.graphics.Rect;
 import android.graphics.Typeface;
 import android.os.Handler;
 import android.os.Looper;
@@ -106,6 +108,15 @@ final class OptionsPanel extends LinearLayout {
         content = Ui.column(c);
         content.setPadding(Ui.dp(c, 16), 0, Ui.dp(c, 16), Ui.dp(c, 32));
         scroll.addView(content);
+        // A dropdown's background (its arrow) is a ripple drawn on the nearest ancestor with a background,
+        // unclipped by the ScrollView: without one here, scrolled-away arrows show over the title bar.
+        content.setBackgroundColor(Color.TRANSPARENT);
+        // the keyboard came up and made the list smaller: keep the field being typed in on screen
+        scroll.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
+            View f = content.findFocus();
+            if (b - t < ob - ot && f instanceof EditText)
+                v.post(() -> f.requestRectangleOnScreen(new Rect(0, 0, f.getWidth(), f.getHeight()), true));
+        });
         addView(scroll, new LayoutParams(LayoutParams.MATCH_PARENT, 0, 1));
         build();
         UpdateCheck.onChange = this::showUpdate;   // a check finishing while the panel exists
@@ -210,13 +221,11 @@ final class OptionsPanel extends LinearLayout {
         });
         kindTab.setContentDescription("Show settings for DV or HDV");
         dvBlock.addView(kindTab, Ui.fillWidth());
-        dvBlock.addView(Ui.help(c, "DV or HDV is detected from what the camera sends. Choose the settings for each "
-                + "here; the ones for the kind the camera sends are applied."));
+        dvBlock.addView(Ui.help(c, "Per-format settings applied based on what is sent by the camera."));
         dvBlock.addView(toggle(c, "Use deck controls",
-                "Shows rewind, play, stop and fast-forward buttons for a camera or deck on the DV input, and the "
-                        + "capture button then rewinds the tape, plays it and captures (stopping at the end of the "
-                        + "recording). Hold the capture button to record what arrives without rewinding. Without "
-                        + "this option the capture button always records whatever arrives.",
+                "Show tape transport controls (Play, FF, RW, Stop) for DV inputs. The capture button does an "
+                        + "automatic rewind and whole-tape capture, or long press to just capture. With this off, "
+                        + "capture button just captures any input.",
                 "gui.deck_controls", Settings.deckControls(), on -> host.optionsChanged(), false));
         nameField(dvBlock, false);
         kindBlock(dvKind, Core.KIND_DV);
@@ -380,12 +389,11 @@ final class OptionsPanel extends LinearLayout {
         parent.addView(help);
     }
 
-    /** The file name's help: the core's (which of the selected formats store the title), then the numbering. */
+    /** The file name's help, from the core. */
     private static String nameHelpText(boolean analog) {
-        String core = analog
+        return analog
                 ? Core.formatTitleHelp(Core.INPUT_SVIDEO, Settings.format(Core.KIND_ANALOG), -1)
                 : Core.formatTitleHelp(Core.INPUT_DV, Settings.format(Core.KIND_DV), Settings.format(Core.KIND_HDV));
-        return core + " Saved as name-0001, name-0002, …";
     }
 
     /** A format changed: the name fields' help names the formats. */
@@ -453,7 +461,7 @@ final class OptionsPanel extends LinearLayout {
 
         if (kind != Core.KIND_ANALOG) {
             Switch sw = new Switch(c);
-            sw.setText("Split into scenes (a new file for every recording on the tape)");
+            sw.setText("Split into scenes");
             sw.setTextSize(15);
             sw.setTextColor(Ui.TEXT);
             sw.setPadding(0, Ui.dp(c, 12), 0, Ui.dp(c, 4));
@@ -466,6 +474,7 @@ final class OptionsPanel extends LinearLayout {
             parent.addView(splitHelp);
         }
 
+        // The stop fields' labels differ between the three GUIs on purpose: each is as long as its space allows.
         parent.addView(Ui.label(c, "Stop after no signal for"));
         parent.addView(lock(minutesSpinner(IDLE_PRESETS, Settings.idleStop(kind), m -> Settings.setInt("gui.idle_" + kk, m))),
                 Ui.fillWidth());
@@ -528,8 +537,8 @@ final class OptionsPanel extends LinearLayout {
             block.addView(Ui.label(c, ot[Core.FT_DEINT_LABEL]));
             RadioGroup g = new RadioGroup(c);
             RadioButton keep = new RadioButton(c), dbl = new RadioButton(c);
-            keep.setText("Encode as is");
-            dbl.setText("Deinterlace");
+            keep.setText(ot[Core.FT_DEINT_KEEP]);
+            dbl.setText(ot[Core.FT_DEINT_DOUBLE]);
             keep.setId(View.generateViewId());
             dbl.setId(View.generateViewId());
             g.addView(dbl);   // the default first

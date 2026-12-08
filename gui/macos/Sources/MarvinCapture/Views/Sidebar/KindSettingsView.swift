@@ -72,6 +72,7 @@ struct KindSettingsView: View {
                 .disabled(!settings.retryEnabled)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
+            // The stop fields' labels differ between the three GUIs on purpose: each is as long as its space allows.
             HStack(alignment: .top, spacing: 8) {
                 NumberField(title: "No signal (min)", value: $settings.idleStopMinutes,
                             help: "Ends the capture after this many minutes without signal or data (the end of the tape). The time a retry spends winding back does not count. 0 disables it (never stops automatically).",

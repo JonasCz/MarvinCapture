@@ -41,7 +41,8 @@ import android.view.ViewGroup;
  * </ul>
  *
  * Edge to edge: all parts reach the screen's edges; the insets of the system bars and the cutout are
- * padding of the parts they touch, and the picture and the card's content stay inside them.
+ * padding of the parts they touch, and the picture and the card's content stay inside them. While the
+ * keyboard is up for a field in the options, they take the screen's full height above it.
  */
 final class MainLayout extends ViewGroup {
     /** The narrowest the controls get before they overlay the picture instead of docking. */
@@ -55,6 +56,7 @@ final class MainLayout extends ViewGroup {
     private float dp;   // read again on every measure: the density can change (display size setting)
     private int darNum = 4, darDen = 3;
     private int insL, insT, insR, insB;
+    private int keyboard;   // the on-screen keyboard's height, 0 while it is down
     private boolean land, overlay, dual;
     private boolean bleed;   // the picture goes behind the status and navigation bars (landscape phones; not under a tablet's taskbar)
     private boolean reportedOverlay, reportedDual;
@@ -85,6 +87,12 @@ final class MainLayout extends ViewGroup {
     void setInsets(int l, int t, int r, int b) {
         if (l == insL && t == insT && r == insR && b == insB) return;
         insL = l; insT = t; insR = r; insB = b;
+        requestLayout();
+    }
+
+    void setKeyboardInset(int h) {
+        if (h == keyboard) return;
+        keyboard = h;
         requestLayout();
     }
 
@@ -174,6 +182,10 @@ final class MainLayout extends ViewGroup {
             set(rOptions, 0, ph, w, h - ph);
             padControls(controls, insL, 0, insR, insB);
             options.setPadding(insL, 0, insR, insB);
+        }
+        if (keyboard > insB && options.hasFocus()) {
+            set(rOptions, rOptions[0], 0, rOptions[2], h);
+            options.setPadding(options.getPaddingLeft(), insT, options.getPaddingRight(), keyboard);
         }
         preview.setGeometry(rBox[0], rBox[1], rBox[2], rBox[3], insL, insT, insR + cardRight, insB);
         measureExact(preview, rPreview);

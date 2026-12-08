@@ -406,48 +406,23 @@ static void test_devices(void)
     CHECK(strcmp(pin_devices_list_text(2), "No device open") == 0, "list text: some");
 }
 
-/* The name field's and the aspect drop-downs' help texts: they name the formats (no probe ran
- * here, so the H.264 / HEVC formats are never listed as storing an aspect). */
+/* The name field's and the aspect drop-downs' help texts. */
 static void test_format_help(void)
 {
     char b[512];
     pin_format_title_help(PIN_INPUT_DV, PIN_FMT_DV_AVI, PIN_FMT_HDV_TS, b, sizeof(b));
-    CHECK_STR(b, "File name for DV and HDV (scenes get numbered suffixes). Also stored as the "
-                 "title in DV AVI and raw .m2t (HDV) files.", "title: DV AVI, raw HDV");
-    pin_format_title_help(PIN_INPUT_DV, PIN_FMT_DV_RAW, PIN_FMT_HDV_TS, b, sizeof(b));
-    CHECK_STR(b, "File name for DV and HDV (scenes get numbered suffixes). Also stored as the "
-                 "title in raw .m2t (HDV) files; raw .dv files have no title.", "title: both raw");
-    pin_format_title_help(PIN_INPUT_DV, PIN_FMT_DV_MOV, PIN_FMT_HDV_MKV, b, sizeof(b));
-    CHECK_STR(b, "File name for DV and HDV (scenes get numbered suffixes). Also stored as the "
-                 "title in DV MOV and HDV MKV files.", "title: both store it");
-    pin_format_title_help(PIN_INPUT_DV, PIN_FMT_DV_RAW, PIN_FMT_HDV_MOV, b, sizeof(b));
-    CHECK_STR(b, "File name for DV and HDV (scenes get numbered suffixes). Also stored as the "
-                 "title in HDV MOV files; raw .dv files have no title.", "title: raw DV, HDV MOV");
-    pin_format_title_help(PIN_INPUT_SVIDEO, PIN_FMT_ANALOG_FFV1_MKV, PIN_FMT_HDV_TS, b, sizeof(b));
-    CHECK_STR(b, "File name (the extension follows the format). Also stored as the title in FFV1 MKV files.",
-              "title: analog (the HDV format ignored)");
-    pin_format_title_help(PIN_INPUT_DV, PIN_FMT_COUNT, PIN_FMT_COUNT, b, sizeof(b));
-    CHECK_STR(b, "File name for DV and HDV (scenes get numbered suffixes).", "title: no list yet");
-    pin_format_title_help(PIN_INPUT_COMPOSITE, PIN_FMT_DV_AVI, PIN_FMT_COUNT, b, sizeof(b));
-    CHECK_STR(b, "File name (the extension follows the format).", "title: a DV format in the analog field");
+    CHECK_STR(b, "Base file name for DV/HDV, a number suffix (name-0001, name-0002...) is "
+                 "appended. Also stored as the title in the file metadata (formats other than .dv).", "title: DV / HDV");
+    pin_format_title_help(PIN_INPUT_SVIDEO, PIN_FMT_ANALOG_FFV1_MKV, PIN_FMT_COUNT, b, sizeof(b));
+    CHECK_STR(b, "Base file name, a number suffix (name-0001, name-0002...) is appended. "
+                 "Also stored as the title in the file metadata.", "title: analog");
 
     pin_format_aspect_help(PIN_FMT_DV_RAW, b, sizeof(b));
-    CHECK(strncmp(b, "Raw .dv files have no aspect flag of their own: players take the aspect from the video "
-                     "itself", 88) == 0, "aspect: raw DV, why");
-    CHECK(strstr(b, " DV AVI and DV MOV files store one.") != NULL, "aspect: raw DV, which formats store one");
-    CHECK(strstr(b, "H.264") == NULL, "aspect: no encoder probed, no H.264");
+    CHECK_STR(b, "Not possible to set the aspect ratio for .dv files.", "aspect: raw DV");
     pin_format_aspect_help(PIN_FMT_HDV_TS, b, sizeof(b));
-    CHECK(strncmp(b, "Raw .m2t (HDV) files have no aspect flag of their own", 53) == 0 &&
-          strstr(b, " HDV MOV and HDV MKV files store one.") != NULL, "aspect: raw HDV");
-    pin_format_aspect_help(PIN_FMT_DV_AVI, b, sizeof(b));
-    CHECK_STR(b, "Overrides the aspect ratio for the preview and the DV AVI files. Auto uses what the tape "
-                 "reports.", "aspect: DV AVI");
+    CHECK_STR(b, "Not possible to set the aspect ratio for .m2t files.", "aspect: raw HDV");
     pin_format_aspect_help(PIN_FMT_HDV_MKV, b, sizeof(b));
-    CHECK_STR(b, "Overrides the aspect ratio for the preview and the HDV MKV files. Auto uses what the stream "
-                 "reports (16:9 for HDV).", "aspect: HDV MKV");
-    pin_format_aspect_help(PIN_FMT_ANALOG_AVI, b, sizeof(b));
-    CHECK_STR(b, "4:3, or 16:9 for anamorphic widescreen tapes (Auto is 4:3). Affects the preview and the "
-                 "uncompressed AVI files.", "aspect: analog");
+    CHECK_STR(b, "Override aspect ratio in output file.", "aspect: HDV MKV");
     pin_format_aspect_help(PIN_FMT_COUNT, b, sizeof(b));
     CHECK_STR(b, "", "aspect: unknown format");
 
@@ -461,14 +436,12 @@ static void test_format_help(void)
     CHECK(pin_format_info(PIN_FMT_HDV_TS, &sfi) == PIN_OK && sfi.scene_split_forced == 0, "not forced: raw HDV");
     CHECK(pin_format_info(PIN_FMT_DV_AVI, &sfi) == PIN_OK && sfi.scene_split_forced == 0, "not forced: DV AVI");
     pin_format_scene_split_help(PIN_FMT_HDV_MKV, b, sizeof(b));
-    CHECK(strncmp(b, "Always on for HDV MKV files:", 28) == 0, "scene split help: forced");
+    CHECK(strncmp(b, "Required for HDV in MKV. Create a new numbered file", 51) == 0, "scene split help: forced");
     pin_format_scene_split_help(PIN_FMT_DV_RAW, b, sizeof(b));
-    CHECK_STR(b, "A new numbered file for each recording on the tape: where the timecode or the recording "
+    CHECK_STR(b, "Create a new numbered file for each recording on the tape, when the timecode or recording "
                  "date jumps.", "scene split help: DV");
-    pin_format_scene_split_help(PIN_FMT_HDV_TS, b, sizeof(b));
-    CHECK(strstr(b, "camera's clock") != NULL, "scene split help: HDV names the clock");
     pin_format_scene_split_help(PIN_FMT_ANALOG_AVI, b, sizeof(b));
-    CHECK_STR(b, "Uncompressed AVI files are not split into scenes.", "scene split help: analog");
+    CHECK_STR(b, "Analog captures are not split into scenes.", "scene split help: analog");
     pin_format_scene_split_help(PIN_FMT_COUNT, b, sizeof(b));
     CHECK_STR(b, "", "scene split help: unknown format");
     /* the format drop-down's note per kind: HDV says MOV / MKV are not truly lossless */
@@ -477,14 +450,14 @@ static void test_format_help(void)
     CHECK(strstr(kb, "Note the MOV and MKV for capturing HDV are not truly lossless") != NULL &&
           strstr(kb, "DaVinci Resolve") != NULL && strstr(kb, ".m2t raw HDV stream") != NULL,
           "format help: HDV");
-    CHECK(strncmp(kb, "MOV needs a clean finish", 24) == 0 && strstr(kb, "MKV and the raw .m2t stay readable") != NULL,
-          "format help: HDV MOV needs a clean finish");
+    CHECK(strncmp(kb, "MOV is not usable", 17) == 0 && strstr(kb, "MKV and the raw .m2t stay readable") != NULL,
+          "format help: HDV MOV is not crash safe");
     pin_format_kind_help(PIN_KIND_DV, kb, sizeof(kb));
-    CHECK(strncmp(kb, "AVI and MOV need a clean finish", 31) == 0 &&
-          strstr(kb, "MKV and the raw .dv stay readable") != NULL, "format help: DV AVI and MOV need a clean finish");
+    CHECK(strncmp(kb, "AVI and MOV are not usable", 26) == 0 &&
+          strstr(kb, "The raw .dv stays readable") != NULL, "format help: DV AVI and MOV are not crash safe");
     pin_format_kind_help(PIN_KIND_ANALOG, kb, sizeof(kb));
-    CHECK(strncmp(kb, "AVI needs a clean finish", 24) == 0 && strstr(kb, "MKV stays readable") != NULL &&
-          strstr(kb, "MOV") == NULL && strstr(kb, "raw") == NULL, "format help: analog AVI needs a clean finish");
+    CHECK(strncmp(kb, "AVI is not usable", 17) == 0 && strstr(kb, "MKV stays readable") != NULL &&
+          strstr(kb, "MOV") == NULL && strstr(kb, "raw") == NULL, "format help: analog AVI is not crash safe");
     pin_format_kind_help((pin_kind_t)99, kb, sizeof(kb));
     CHECK_STR(kb, "", "format help: unknown kind has none");
     pin_format_kind_help(PIN_KIND_HDV, kb, 40);

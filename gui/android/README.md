@@ -184,14 +184,23 @@ options say so. A volume that is gone falls back to the phone's storage. Setting
 volume's id).
 
 **Library** (button next to the record button; slides up like the options): the files in the chosen place, newest first, as a grid
-of thumbnails (`MediaMetadataRetriever`, made on two worker threads and cached) with size, length and
-date; a tap plays (`VideoView` + `MediaController`), a long press offers to delete. Only the app's own
-folder content is listed, because that is all it can see. Playback and thumbnails use **Android's**
-media stack, so they work for what the phone decodes: H.264 / HEVC in Matroska (the phone encoder
-formats). DV, HDV, FFV1 and uncompressed AVI files get a placeholder with their extension and the
-player reports that the phone cannot play them. The core's FFmpeg build does contain decoders for DV,
-MPEG-2, FFV1, PCM and MP2 (for the preview), but no H.264 / HEVC decoder and no libswscale, so a player
-of its own would need a new native decode/convert/audio path; not done.
+of thumbnails (made on two worker threads and cached) with size, length and date; a tap plays, a long press offers to delete.
+Only the app's own folder content is listed, because that is all it can see.
+
+**Playback** (`PlayerView`): one screen and one set of controls (back and title at the top; play / pause, a slider and
+"position / length" at the bottom). In portrait, when a 4:3 picture leaves room above and below for the bars, they
+stay up; otherwise (landscape) a tap on the picture hides or shows them, they hide by themselves after 3 s of playing
+and come back at the end. The controls drive one of two engines:
+
+- **The core's player** (`pin_player_*`, `src/engine/pin_playback.c`) for everything the core's FFmpeg decodes: DV,
+  HDV (MPEG-2), FFV1, uncompressed YUY2, with PCM, MP2 and FLAC audio, in DV, TS, AVI, MOV and MKV. Pictures go
+  through the preview renderer (`previewAttachPlayer`, same GL path as the live picture) and sound through the
+  monitor's AAudio stream (`audioAttachPlayer`, which passes the stream's latency for lip sync). The thumbnail and
+  length come from `pin_media_thumbnail` / `pin_media_probe`.
+- **Android's `VideoView`** when `pin_player_open` says `PIN_ERR_CODEC`: H.264 / HEVC (the phone encoder formats; the
+  core has no decoder for them). Thumbnails for those come from `MediaMetadataRetriever`.
+
+The player pauses when the app goes to the background. Opening and closing run on a worker thread.
 
 ## Options
 
@@ -285,7 +294,8 @@ app/src/main/java/jonascz/marvincapture/
     OptionsPanel.java          the options
     MainLayout.java            preview, controls, options: portrait / landscape / overlay / tablet
     Storage.java               storage volumes, the output folder
-    LibraryView.java           thumbnails + basic player
+    LibraryView.java           the library grid and thumbnails
+    PlayerView.java            the player screen: the core's player or VideoView
     MarvinIdleView.java        the no-video animation
     LevelMeterView.java, Glyphs.java (icons, record button), Ui.java (view helpers)
     Settings.java, Formats.java (format lists after the probe), Status.java, About.java

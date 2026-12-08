@@ -36,6 +36,10 @@
  *    is the normal-latency one.
  *
  * The stream exists while either reason holds; a change of the performance mode reopens it.
+ *
+ * A monitor can also play a file player's sound (audioAttachPlayer, the library's player, with
+ * a monitor of its own): the callback then pulls pin_player_audio_read, which keeps the sound in
+ * step with the picture given the stream's latency (its buffer), and needs no priming.
  */
 
 #include <aaudio/AAudio.h>
@@ -52,7 +56,9 @@
 typedef struct {
     pthread_mutex_t lock;     /* session + priming; try-locked by the callback */
     pin_session_t *session;
+    pin_player_t *player;     /* instead of a session */
     int primed, prime_frames;
+    int latency_frames;       /* the open stream's buffer: how late what is written is heard */
 
     pthread_mutex_t ctl;      /* stream start / stop / restart */
     AAudioStream *stream;
@@ -68,7 +74,11 @@ static aaudio_data_callback_result_t monitor_cb(AAudioStream *st, void *user, vo
     int16_t *out = data;
     int played = 0;
     if (__atomic_load_n(&m->want_audible, __ATOMIC_RELAXED) && pthread_mutex_trylock(&m->lock) == 0) {
-        if (m->session) {
+        if (m->player) {
+            double latency = (__atomic_load_n(&m->latency_frames, __ATOMIC_RELAXED) + n) / (double)RATE;
+            pin_player_audio_read(m->player, out, n, latency);
+            played = n;
+        } else if (m->session) {
             int got = pin_monitor_read(m->session, out, n);
             if (got < 0) got = 0;
             if (got > n) got = n;
@@ -163,6 +173,8 @@ static void monitor_open_stream(monitor_t *m)
     m->stream_low_latency = m->want_keepalive;
     m->stream = open_output(m->stream_low_latency, monitor_cb, monitor_error_cb, m);
     if (m->stream)
+        __atomic_store_n(&m->latency_frames, AAudioStream_getBufferSizeInFrames(m->stream), __ATOMIC_RELAXED);
+    if (m->stream)
         MJ_LOGI("audio monitor: started (%s%s, %d Hz, %d frames per burst, performance mode %d)",
                 m->want_audible ? "audible" : "silent", m->want_keepalive ? ", keep-alive" : "",
                 AAudioStream_getSampleRate(m->stream), AAudioStream_getFramesPerBurst(m->stream),
@@ -222,8 +234,22 @@ MJ_FN(void, audioAttach)(JNIEnv *env, jclass c, jlong h, jlong session)
         return;
     pthread_mutex_lock(&m->lock);
     m->session = (pin_session_t *)(intptr_t)session;
+    m->player = NULL;
     m->primed = 0;
     m->prime_frames = 0;
+    pthread_mutex_unlock(&m->lock);
+}
+
+/* Plays a file player's sound instead of a session's. Detach before pin_player_close(). */
+MJ_FN(void, audioAttachPlayer)(JNIEnv *env, jclass c, jlong h, jlong player)
+{
+    (void)env; (void)c;
+    monitor_t *m = M(h);
+    if (!m)
+        return;
+    pthread_mutex_lock(&m->lock);
+    m->session = NULL;
+    m->player = (pin_player_t *)(intptr_t)player;
     pthread_mutex_unlock(&m->lock);
 }
 
@@ -236,6 +262,7 @@ MJ_FN(void, audioDetach)(JNIEnv *env, jclass c, jlong h)
         return;
     pthread_mutex_lock(&m->lock);
     m->session = NULL;
+    m->player = NULL;
     pthread_mutex_unlock(&m->lock);
 }
 

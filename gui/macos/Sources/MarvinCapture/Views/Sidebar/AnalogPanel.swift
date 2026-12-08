@@ -69,6 +69,7 @@ struct AnalogPanel: View {
                 if !model.analogFormatOptions.warning.isEmpty {
                     InfoBannerContent(severity: .warning, title: "", message: model.analogFormatOptions.warning)
                 }
+                // The stop fields' labels differ between the three GUIs on purpose: each is as long as its space allows.
                 HStack(alignment: .top, spacing: 12) {
                     NumberField(title: "Stop no signal (min)", value: $m.analogIdleStopMinutes,
                                 help: "Stops the capture after this many minutes without signal. 0 disables it (never stops automatically).", width: 76)

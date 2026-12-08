@@ -39,6 +39,11 @@ void pin_ui_format_bytes(uint64_t bytes, char *out, size_t cap);
 /* "2 h 05 min left" / "45 min left", whole minutes truncated, never negative. */
 void pin_ui_format_time_left(double seconds, char *out, size_t cap);
 
+/* "1:05" / "1:02:03": a playback position (see pin_format_play_time()); whole seconds,
+ * truncated, so the position reaches the length only at the very end. h:mm:ss when seconds
+ * or total is an hour or more. Negative and NaN are 0. */
+void pin_ui_format_play_time(double seconds, double total, char *out, size_t cap);
+
 /* n with ',' thousands separators: "1,234,567". */
 void pin_ui_format_count(uint64_t n, char *out, size_t cap);
 

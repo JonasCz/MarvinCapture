@@ -64,6 +64,21 @@ static void test_formats(void)
     pin_ui_format_bytes(5000ull << 40, b, sizeof(b));
     CHECK_STR(b, "5000.0 TB", "stays in TB");
 
+    pin_ui_format_play_time(0, 90, b, sizeof(b));
+    CHECK_STR(b, "0:00", "play time zero");
+    pin_ui_format_play_time(65.9, 90, b, sizeof(b));
+    CHECK_STR(b, "1:05", "play time truncated");
+    pin_ui_format_play_time(-1, 90, b, sizeof(b));
+    CHECK_STR(b, "0:00", "play time negative");
+    { volatile double zero = 0; pin_ui_format_play_time(zero / zero, 0, b, sizeof(b)); }
+    CHECK_STR(b, "0:00", "play time NaN");
+    pin_ui_format_play_time(599, 600, b, sizeof(b));
+    CHECK_STR(b, "9:59", "play time minutes");
+    pin_ui_format_play_time(65, 3600, b, sizeof(b));
+    CHECK_STR(b, "0:01:05", "play time in a file of an hour");
+    pin_ui_format_play_time(3723, 0, b, sizeof(b));
+    CHECK_STR(b, "1:02:03", "play time hours");
+
     pin_ui_format_time_left(0, b, sizeof(b));
     CHECK_STR(b, "0 min left", "zero");
     pin_ui_format_time_left(59.9, b, sizeof(b));

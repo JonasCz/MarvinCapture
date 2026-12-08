@@ -191,6 +191,7 @@ final class Core {
     static native long previewCreate();
     static native void previewSetSurface(long renderer, Surface surface);
     static native void previewAttach(long renderer, long session);
+    static native void previewAttachPlayer(long renderer, long player);
     static native void previewDetach(long renderer);
     static native void previewSetVisible(long renderer, boolean visible);
     static native int previewInfo(long renderer, int[] dar);
@@ -199,7 +200,28 @@ final class Core {
 
     static native long audioCreate();
     static native void audioAttach(long monitor, long session);
+    static native void audioAttachPlayer(long monitor, long player);
     static native void audioDetach(long monitor);
     static native void audioSetRunning(long monitor, boolean on);
     static native void audioSetKeepAlive(long monitor, boolean on);
+
+    // ---- playback of captured files (pin_media_*, pin_player_*) ------------------------------
+
+    /** mediaProbe's values: pin_media_info_t. */
+    static final int MI_DURATION = 0, MI_PLAYABLE = 1, MI_HAS_VIDEO = 2, MI_HAS_AUDIO = 3, MI_WIDTH = 4,
+            MI_HEIGHT = 5, MI_DAR_NUM = 6, MI_DAR_DEN = 7, MI_FRAME_RATE = 8, MI_COUNT = 9;
+    /** playerStatus's values: pin_player_status_t. */
+    static final int PS_POSITION = 0, PS_DURATION = 1, PS_PLAYING = 2, PS_ENDED = 3, PS_SEEKING = 4,
+            PS_ERROR = 5, PS_COUNT = 6;
+    static final int ERR_IO = 12, ERR_CODEC = 15;   // pin_status_t, as OK etc. above
+
+    static native int mediaProbe(String path, double[] out);
+    static native int mediaThumbnail(String path, int maxW, int maxH, int[] argb, int[] wh);
+    static native int playerOpen(String path, long[] out);
+    static native void playerClose(long player);
+    static native void playerPlay(long player);
+    static native void playerPause(long player);
+    static native void playerSeek(long player, double seconds);
+    static native int playerStatus(long player, double[] out);
+    static native String formatPlayTime(double seconds, double total);
 }

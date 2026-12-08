@@ -211,6 +211,10 @@ set_tests_properties(test_replay_dv_baseline test_replay_dv_formats test_replay_
     test_replay_mixed_dv test_replay_status_numbers test_replay_mixed_kind test_replay_dv_loss test_replay_hdv_loss test_replay_stop_waiting test_replay_disk test_replay_fat32 test_cli_pipe test_replay_lifecycle
     PROPERTIES FIXTURES_REQUIRED pin_test_data)
 
+# Playback of the files a capture writes (pin_media_*, pin_player_*), every container.
+pin_engine_replay_test(test_pin_player "${PIN_TEST_DATA}")
+set_tests_properties(test_pin_player PROPERTIES FIXTURES_REQUIRED pin_test_data TIMEOUT 120)
+
 # The preview colour matrix every GUI shader relies on, and pin_fit_rect.
 pin_engine_replay_test(test_pin_color_matrix)
 

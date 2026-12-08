@@ -764,3 +764,97 @@ MJ_FN(jint, getStatus)(JNIEnv *env, jclass c, jlong h, jintArray ints, jlongArra
     }
     return PIN_OK;
 }
+
+/* ---- playback of captured files (the library) -------------------------------------------- */
+
+static pin_player_t *PL(jlong h) { return (pin_player_t *)(intptr_t)h; }
+
+/* {duration, playable, has_video, has_audio, width, height, dar_num, dar_den, frame_rate} into
+ * out (Core.MI_*); returns the pin_status_t. */
+MJ_FN(jint, mediaProbe)(JNIEnv *env, jclass c, jstring path, jdoubleArray out)
+{
+    (void)c;
+    char p[PIN_PATH_MAX];
+    mj_utf8(env, path, p, sizeof(p));
+    pin_media_info_t mi;
+    memset(&mi, 0, sizeof(mi));
+    mi.size = sizeof(mi);
+    pin_status_t st = pin_media_probe(p, &mi);
+    if (st == PIN_OK && out && (*env)->GetArrayLength(env, out) >= 9) {
+        jdouble d[9] = { mi.duration, mi.playable, mi.has_video, mi.has_audio, mi.width, mi.height,
+                         mi.dar_num, mi.dar_den, mi.frame_rate };
+        (*env)->SetDoubleArrayRegion(env, out, 0, 9, d);
+    }
+    return (jint)st;
+}
+
+/* The still for the file list: ARGB pixels (as Bitmap.setPixels wants them) into argb
+ * (maxW * maxH values), its size into wh[0..1]. Returns the pin_status_t. */
+MJ_FN(jint, mediaThumbnail)(JNIEnv *env, jclass c, jstring path, jint maxW, jint maxH, jintArray argb,
+                            jintArray wh)
+{
+    (void)c;
+    if (!argb || !wh || maxW < 1 || maxH < 1 || (*env)->GetArrayLength(env, argb) < maxW * maxH ||
+        (*env)->GetArrayLength(env, wh) < 2)
+        return (jint)PIN_ERR_ARG;
+    char p[PIN_PATH_MAX];
+    mj_utf8(env, path, p, sizeof(p));
+    uint32_t *px = malloc((size_t)maxW * (size_t)maxH * 4);
+    if (!px)
+        return (jint)PIN_ERR_NOMEM;
+    int w = 0, h = 0;
+    pin_status_t st = pin_media_thumbnail(p, maxW, maxH, px, &w, &h);
+    if (st == PIN_OK) {
+        (*env)->SetIntArrayRegion(env, argb, 0, w * h, (const jint *)px);
+        jint d[2] = { w, h };
+        (*env)->SetIntArrayRegion(env, wh, 0, 2, d);
+    }
+    free(px);
+    return (jint)st;
+}
+
+/* Opens a player (paused at the start): handle into out[0]. Returns the pin_status_t;
+ * PIN_ERR_CODEC means "the phone's own player has to". */
+MJ_FN(jint, playerOpen)(JNIEnv *env, jclass c, jstring path, jlongArray out)
+{
+    (void)c;
+    char p[PIN_PATH_MAX];
+    mj_utf8(env, path, p, sizeof(p));
+    pin_player_t *pl = NULL;
+    pin_status_t st = pin_player_open(p, &pl);
+    jlong h = (jlong)(intptr_t)pl;
+    if (out && (*env)->GetArrayLength(env, out) >= 1)
+        (*env)->SetLongArrayRegion(env, out, 0, 1, &h);
+    else if (pl)
+        pin_player_close(pl);
+    return (jint)st;
+}
+
+/* After previewDetach and audioDetach. Blocks briefly (the decode thread ends). */
+MJ_FN(void, playerClose)(JNIEnv *env, jclass c, jlong h) { (void)env; (void)c; pin_player_close(PL(h)); }
+MJ_FN(void, playerPlay)(JNIEnv *env, jclass c, jlong h) { (void)env; (void)c; pin_player_play(PL(h)); }
+MJ_FN(void, playerPause)(JNIEnv *env, jclass c, jlong h) { (void)env; (void)c; pin_player_pause(PL(h)); }
+MJ_FN(void, playerSeek)(JNIEnv *env, jclass c, jlong h, jdouble s) { (void)env; (void)c; pin_player_seek(PL(h), s); }
+
+/* {position, duration, playing, ended, seeking, error} into out (Core.PS_*). */
+MJ_FN(jint, playerStatus)(JNIEnv *env, jclass c, jlong h, jdoubleArray out)
+{
+    (void)c;
+    pin_player_status_t st;
+    memset(&st, 0, sizeof(st));
+    st.size = sizeof(st);
+    pin_status_t r = pin_player_get_status(PL(h), &st);
+    if (r == PIN_OK && out && (*env)->GetArrayLength(env, out) >= 6) {
+        jdouble d[6] = { st.position, st.duration, st.playing, st.ended, st.seeking, st.error };
+        (*env)->SetDoubleArrayRegion(env, out, 0, 6, d);
+    }
+    return (jint)r;
+}
+
+MJ_FN(jstring, formatPlayTime)(JNIEnv *env, jclass c, jdouble seconds, jdouble total)
+{
+    (void)c;
+    char b[32];
+    pin_format_play_time(seconds, total, b, sizeof(b));
+    return mj_string(env, b);
+}

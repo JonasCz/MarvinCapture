@@ -112,6 +112,7 @@ if(EXISTS ${CMAKE_SOURCE_DIR}/src/engine/pin_session.c)
         src/engine/pin_closer.c
         src/engine/pin_deck.c
         src/engine/pin_preview.c
+        src/engine/pin_playback.c
         src/engine/pin_hdv_audio.c
         src/engine/pin_script_run.c
         src/engine/pin_devices_wait.c

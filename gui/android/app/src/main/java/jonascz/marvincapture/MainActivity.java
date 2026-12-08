@@ -366,6 +366,7 @@ public final class MainActivity extends Activity implements CaptureService.Liste
         frame.setOnApplyWindowInsetsListener((v, insets) -> {
             Insets in = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
             root.setInsets(in.left, in.top, in.right, in.bottom);   // the preview goes behind them
+            root.setKeyboardInset(insets.getInsets(WindowInsets.Type.ime()).bottom);
             library.setInsets(in.left, in.top, in.right, in.bottom);
             return WindowInsets.CONSUMED;
         });

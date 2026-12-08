@@ -119,6 +119,7 @@
             </Grid>
         </Grid>
 
+        <!-- The stop fields' labels differ between the three GUIs on purpose: each is as long as its space allows. -->
         <Grid ColumnSpacing="12">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="*" />

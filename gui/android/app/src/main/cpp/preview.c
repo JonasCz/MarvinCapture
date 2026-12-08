@@ -33,6 +33,9 @@
  * - Session lifetime (as on macOS): the render thread only enters the core through
  *   enter_core(), which hands out the session while it is attached, and marks in_core.
  *   mr_detach() is synchronous: when it returns the thread is out of the core.
+ * - The source is a capture session's preview (previewAttach) or a file player
+ *   (previewAttachPlayer, the library's player): both hand out frames the same way
+ *   (pin_preview_* / pin_player_*), so the rest of the renderer does not tell them apart.
  * - Surface lifetime: mr_set_window() (SurfaceHolder callbacks, main thread) is synchronous
  *   too: it hands the window over and waits until the render thread has dropped the old EGL
  *   surface, so surfaceDestroyed can return safely.
@@ -61,6 +64,7 @@ typedef struct {
 
     /* guarded by mu */
     pin_session_t *session;
+    pin_player_t *player;            /* instead of a session */
     int in_core;
     int visible;
     ANativeWindow *pending_window;   /* handed over by the main thread (its own reference) */
@@ -89,6 +93,33 @@ typedef struct {
     int64_t tick_ns;
     int64_t period_ns;
 } renderer_t;
+
+/* The frame source: a session's preview or a file player. */
+typedef struct {
+    pin_session_t *s;
+    pin_player_t *p;
+} source_t;
+
+static int src_wait(source_t x, uint64_t seq, int ms)
+{
+    return x.p ? pin_player_wait(x.p, seq, ms) : pin_preview_wait(x.s, seq, ms);
+}
+
+static pin_status_t src_lock_due(source_t x, double now, pin_frame_t *f)
+{
+    return x.p ? pin_player_lock_due(x.p, now, f) : pin_preview_lock_due(x.s, now, f);
+}
+
+static void src_unlock(source_t x)
+{
+    if (x.p) pin_player_unlock(x.p);
+    else pin_preview_unlock(x.s);
+}
+
+static int src_next_time(source_t x, double *t)
+{
+    return x.p ? pin_player_next_time(x.p, t) : pin_preview_next_time(x.s, t);
+}
 
 static void sleep_ms(int ms)
 {
@@ -337,13 +368,14 @@ static void request_tick(renderer_t *r)
 
 /* ---- render thread ---------------------------------------------------------------------------- */
 
-static pin_session_t *enter_core(renderer_t *r)
+static source_t enter_core(renderer_t *r)
 {
     pthread_mutex_lock(&r->mu);
-    pin_session_t *s = NULL;
-    if (r->running && r->visible && r->session && r->surf != EGL_NO_SURFACE &&
+    source_t s = { NULL, NULL };
+    if (r->running && r->visible && (r->session || r->player) && r->surf != EGL_NO_SURFACE &&
         r->window_applied == r->window_seq) {
-        s = r->session;
+        s.s = r->session;
+        s.p = r->player;
         r->in_core = 1;
     }
     pthread_mutex_unlock(&r->mu);
@@ -371,15 +403,15 @@ static void present_loop(renderer_t *r)
         pthread_mutex_unlock(&r->mu);
 
         double now = r->tick_pending ? (double)(r->tick_ns + r->period_ns) / 1e9 : pin_clock_now();
-        pin_session_t *s = enter_core(r);
-        if (!s)
+        source_t s = enter_core(r);
+        if (!s.s && !s.p)
             return;
         pin_frame_t f;
         memset(&f, 0, sizeof(f));
         f.size = sizeof(f);
-        if (pin_preview_lock_due(s, now, &f) == PIN_OK) {
+        if (src_lock_due(s, now, &f) == PIN_OK) {
             int ok = upload(r, &f);
-            pin_preview_unlock(s);   /* right after the upload; drawing needs only the textures */
+            src_unlock(s);   /* right after the upload; drawing needs only the textures */
             if (ok) {
                 draw(r, 1);
                 pthread_mutex_lock(&r->mu);
@@ -391,7 +423,7 @@ static void present_loop(renderer_t *r)
             }
         }
         double t = 0;
-        int more = pin_preview_next_time(s, &t);
+        int more = src_next_time(s, &t);
         leave_core(r);
         if (!more)
             return;
@@ -418,16 +450,16 @@ static void *render_main(void *arg)
             r->have_frame = 0;
             draw(r, 0);
         }
-        if (!r->session || !r->visible || r->surf == EGL_NO_SURFACE) {
+        if ((!r->session && !r->player) || !r->visible || r->surf == EGL_NO_SURFACE) {
             /* parked; the choreographer's callbacks can wait */
             pthread_cond_wait(&r->cv, &r->mu);
             continue;
         }
-        pin_session_t *s = r->session;
+        source_t s = { r->session, r->player };
         uint64_t seq = r->last_seq;
         r->in_core = 1;
         pthread_mutex_unlock(&r->mu);
-        int got = pin_preview_wait(s, seq, 50);
+        int got = src_wait(s, seq, 50);
         pthread_mutex_lock(&r->mu);
         r->in_core = 0;
         pthread_cond_broadcast(&r->cv);
@@ -530,6 +562,7 @@ MJ_FN(void, previewAttach)(JNIEnv *env, jclass c, jlong h, jlong session)
         return;
     pthread_mutex_lock(&r->mu);
     r->session = (pin_session_t *)(intptr_t)session;
+    r->player = NULL;
     r->last_seq = 0;
     r->last_frame_clock = 0;
     if (r->session)
@@ -538,8 +571,25 @@ MJ_FN(void, previewAttach)(JNIEnv *env, jclass c, jlong h, jlong session)
     pthread_mutex_unlock(&r->mu);
 }
 
+/* Shows a file player's pictures instead of a session's (the library's player). Detach before
+ * pin_player_close(). */
+MJ_FN(void, previewAttachPlayer)(JNIEnv *env, jclass c, jlong h, jlong player)
+{
+    (void)env; (void)c;
+    renderer_t *r = R(h);
+    if (!r)
+        return;
+    pthread_mutex_lock(&r->mu);
+    r->session = NULL;
+    r->player = (pin_player_t *)(intptr_t)player;
+    r->last_seq = 0;
+    r->last_frame_clock = 0;
+    wake(r);
+    pthread_mutex_unlock(&r->mu);
+}
+
 /* Synchronous: when this returns the render thread is out of the core and will not enter it
- * again with the old session. The picture goes black. */
+ * again with the old session or player. The picture goes black. */
 MJ_FN(void, previewDetach)(JNIEnv *env, jclass c, jlong h)
 {
     (void)env; (void)c;
@@ -548,6 +598,7 @@ MJ_FN(void, previewDetach)(JNIEnv *env, jclass c, jlong h)
         return;
     pthread_mutex_lock(&r->mu);
     r->session = NULL;
+    r->player = NULL;
     wake(r);
     while (r->in_core)
         pthread_cond_wait(&r->cv, &r->mu);

@@ -31,6 +31,7 @@
 #include "../engine/pin_deck.h"
 #include "../engine/pin_deck_modes.h"
 #include "../engine/pin_format_opts.h"
+#include "../engine/pin_playback.h"
 #include "../engine/pin_handover.h"
 #include "../engine/pin_diag.h"
 #include "../engine/pin_settings.h"
@@ -1065,6 +1066,11 @@ void pin_format_time_left(double seconds, char *out, size_t cap)
     pin_ui_format_time_left(seconds, out, cap);
 }
 
+void pin_format_play_time(double seconds, double total, char *out, size_t cap)
+{
+    pin_ui_format_play_time(seconds, total, out, cap);
+}
+
 int pin_validate_output_name(const char *name, char *reason, size_t cap)
 {
     return pin_naming_validate_name(name, reason, cap);
@@ -1639,6 +1645,73 @@ int pin_preview_next_time(pin_session_t *s, double *t)
 }
 
 double pin_clock_now(void) { return pin_previewer_clock(); }
+
+/* ========================================================================
+ * playback of captured files (pin_playback.c)
+ * ==================================================================== */
+
+pin_status_t pin_media_probe(const char *utf8_path, pin_media_info_t *out)
+{
+    if (!out || out->size != sizeof(*out))
+        return out ? PIN_ERR_ABI : PIN_ERR_ARG;
+    return pin_playback_probe(utf8_path, out);
+}
+
+pin_status_t pin_media_thumbnail(const char *utf8_path, int max_w, int max_h, uint32_t *argb,
+                                 int *out_w, int *out_h)
+{
+    return pin_playback_thumbnail(utf8_path, max_w, max_h, argb, out_w, out_h);
+}
+
+pin_status_t pin_player_open(const char *utf8_path, pin_player_t **out)
+{
+    WATCHED(pin_status_t, pin_playback_open(utf8_path, out));
+}
+
+void pin_player_close(pin_player_t *p) { WATCHED_VOID(pin_playback_close(p)); }
+
+pin_status_t pin_player_info(pin_player_t *p, pin_media_info_t *out)
+{
+    if (!p || !out)
+        return PIN_ERR_ARG;
+    if (out->size != sizeof(*out))
+        return PIN_ERR_ABI;
+    return pin_playback_info(p, out);
+}
+
+void pin_player_play(pin_player_t *p) { pin_playback_play(p); }
+void pin_player_pause(pin_player_t *p) { pin_playback_pause(p); }
+void pin_player_seek(pin_player_t *p, double seconds) { pin_playback_seek(p, seconds); }
+
+pin_status_t pin_player_get_status(pin_player_t *p, pin_player_status_t *out)
+{
+    if (!p || !out)
+        return PIN_ERR_ARG;
+    if (out->size != sizeof(*out))
+        return PIN_ERR_ABI;
+    return pin_playback_status(p, out);
+}
+
+int pin_player_wait(pin_player_t *p, uint64_t after_seq, int timeout_ms)
+{
+    return pin_playback_wait(p, after_seq, timeout_ms);
+}
+
+pin_status_t pin_player_lock_due(pin_player_t *p, double now, pin_frame_t *out)
+{
+    if (!p || !out)
+        return PIN_ERR_ARG;
+    return pin_playback_lock_due(p, now, out);
+}
+
+void pin_player_unlock(pin_player_t *p) { pin_playback_unlock(p); }
+
+int pin_player_next_time(pin_player_t *p, double *t) { return pin_playback_next_time(p, t); }
+
+int pin_player_audio_read(pin_player_t *p, int16_t *out, int max_frames, double latency)
+{
+    return pin_playback_audio_read(p, out, max_frames, latency);
+}
 
 void pin_preview_enable(pin_session_t *s, int enabled) { if (s) pin_previewer_enable(s->preview, enabled); }
 

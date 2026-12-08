@@ -481,15 +481,12 @@ PIN_API void pin_format_warning(pin_format_t f, char *out, size_t cap);
  * pin_format_title_help(): the name field, which is the files' name and also their title.
  * input PIN_INPUT_DV: the DV input's field, which DV and HDV share; format is the DV format,
  * format_hdv the HDV format. An analog input: the analog field; format is the analog format
- * (format_hdv is ignored). Names the formats that store the title and those that have none:
- * "File name for DV and HDV (scenes and passes get numbered suffixes). Also stored as the title
- * in raw .m2t (HDV) files; raw .dv files have no title." A format that is not of the kind
- * expected there (PIN_FMT_COUNT, say, while a GUI's list is still empty) is left out.
+ * (format_hdv is ignored). The text says that files are numbered and which store the title; it
+ * does not currently depend on the formats.
  *
  * pin_format_aspect_help(): the aspect drop-down of format f's kind. If f stores an aspect
- * (pin_format_info_t.supports_aspect): what the choice does, for which files. If not: why the
- * drop-down is disabled (the file has no aspect flag; players take it from the video) and which
- * formats of that kind offered here store one. "" for an unknown format. */
+ * (pin_format_info_t.supports_aspect): that the choice overrides it in the output file. If not:
+ * that these files' aspect cannot be set. "" for an unknown format. */
 PIN_API void pin_format_title_help(pin_input_t input, pin_format_t format, pin_format_t format_hdv,
                                    char *out, size_t cap);
 PIN_API void pin_format_aspect_help(pin_format_t f, char *out, size_t cap);
@@ -1264,6 +1261,105 @@ PIN_API int pin_monitor_read(pin_session_t *s, int16_t *out, int max_frames);
 /* Non-blocking. Frames currently buffered (before the latency bound above
  * would trim them on the next read) -- lets a GUI decide how much to pull. */
 PIN_API int pin_monitor_available(pin_session_t *s);
+
+/* ---- playback of captured files ----------------------------------------- */
+
+/* Plays the files a capture makes (DV raw / AVI / MOV, HDV TS / MOV / MKV, FFV1 MKV, uncompressed
+ * YUY2 AVI) with the core's own decoders, for a platform whose media stack cannot (Android plays
+ * neither DV nor MPEG-2 nor FFV1). No device or session is involved. The picture and sound come
+ * out the way the live preview's do, so a GUI reuses its preview renderer and audio output:
+ *
+ *   - pin_player_wait / lock_due / next_time / unlock   like pin_preview_*: planar Y'CbCr frames
+ *     (pin_frame_t) with the time to show each at, on the pin_clock_now() clock
+ *   - pin_player_audio_read                              like pin_monitor_read: 48 kHz s16 stereo
+ *
+ * The player decodes on a thread of its own, a little ahead of the clock. The clock runs while
+ * playing; a seek or play waits until the first picture is decoded before it starts, so the
+ * picture never runs ahead of the sound. Without an audio output the clock still runs (the sound
+ * is simply not read). H.264 / HEVC (the hardware-encoder formats) are not decoded: the platform's
+ * own player plays those (pin_media_info_t.playable says which to use). */
+
+typedef struct pin_player pin_player_t;
+
+typedef struct {
+    uint32_t size;
+    double duration;            /* seconds; 0 if the file does not say */
+    int has_video, has_audio;
+    int width, height;          /* coded picture size */
+    int dar_num, dar_den;       /* display aspect ratio (4:3 if the file does not say) */
+    double frame_rate;          /* frames per second; 0 if unknown */
+    int interlaced;             /* the first picture is interlaced (best effort) */
+    int audio_rate;             /* the stream's own rate (the player always gives 48 kHz) */
+    int audio_channels;
+    char container[32];         /* FFmpeg's short name: "dv", "avi", "mov,mp4,...", "matroska,webm" */
+    char video_codec[32];       /* "dvvideo", "mpeg2video", "ffv1", "rawvideo", "h264", "" */
+    char audio_codec[32];       /* "pcm_s16le", "mp2", "flac", "" */
+    int playable;               /* pin_player_open() can play it: every stream it has can be
+                                 * decoded here (else use the platform's own player) */
+} pin_media_info_t;
+
+/* Reads the file's header (a few KB to a few MB; no picture is decoded). PIN_ERR_IO if it cannot
+ * be opened or is not a media file; the info of a file the core cannot decode has playable 0. */
+PIN_API pin_status_t pin_media_probe(const char *utf8_path, pin_media_info_t *out);
+
+/* A still for a file list: the picture at 1 s (or half way into a shorter file), fitted into
+ * max_w x max_h by its display aspect, as 0xAARRGGBB pixels (alpha 0xff) in argb[] row by row
+ * (stride *out_w). argb must hold max_w * max_h values. PIN_ERR_CODEC if the video cannot be
+ * decoded here, PIN_ERR_IO as for pin_media_probe, PIN_ERR_ARG for sizes under 1 or over 4096. */
+PIN_API pin_status_t pin_media_thumbnail(const char *utf8_path, int max_w, int max_h,
+                                         uint32_t *argb, int *out_w, int *out_h);
+
+/* Opens the file paused at its start (the first picture is decoded and shown as soon as a
+ * renderer looks). PIN_ERR_IO as for pin_media_probe, PIN_ERR_CODEC if it is not playable. */
+PIN_API pin_status_t pin_player_open(const char *utf8_path, pin_player_t **out);
+
+/* Stop the renderer and the audio output from calling in first (as with pin_close()); p is gone
+ * when this returns. Safe with NULL. */
+PIN_API void pin_player_close(pin_player_t *p);
+
+PIN_API pin_status_t pin_player_info(pin_player_t *p, pin_media_info_t *out);
+
+/* Non-blocking. play at the end of the file starts again from the beginning. */
+PIN_API void pin_player_play(pin_player_t *p);
+PIN_API void pin_player_pause(pin_player_t *p);
+
+/* Non-blocking: goes to the picture at `seconds` (clamped to the file), playing on if it was
+ * playing. A newer seek replaces one still in progress, so a slider can call it as it moves;
+ * paused, each seek's picture is shown as soon as it is decoded. */
+PIN_API void pin_player_seek(pin_player_t *p, double seconds);
+
+typedef struct {
+    uint32_t size;
+    double position;            /* seconds; while seeking, where the seek goes */
+    double duration;            /* as pin_media_info_t, or the end once reached if longer */
+    int playing;                /* the user's intent: 1 after play until pause or the end */
+    int ended;                  /* reached the end (playing is 0 then) */
+    int seeking;                /* a seek has not produced its picture yet */
+    pin_status_t error;         /* PIN_OK, or what stopped playback (read / decode failure) */
+} pin_player_status_t;
+
+/* Cheap, non-blocking; call it from a UI timer for the position slider. out->size must be set. */
+PIN_API pin_status_t pin_player_get_status(pin_player_t *p, pin_player_status_t *out);
+
+/* As pin_preview_wait(): up to timeout_ms for a frame newer than after_seq that can be shown
+ * (paused, only a seek's picture can). 1 if there is one, 0 on timeout, -1 for NULL. */
+PIN_API int pin_player_wait(pin_player_t *p, uint64_t after_seq, int timeout_ms);
+/* As pin_preview_lock_due(): the newest frame whose time has come at `now`, older ones dropped. */
+PIN_API pin_status_t pin_player_lock_due(pin_player_t *p, double now, pin_frame_t *out);
+PIN_API void pin_player_unlock(pin_player_t *p);
+/* As pin_preview_next_time(): 0 when nothing waiting can be shown (paused, or the end). */
+PIN_API int pin_player_next_time(pin_player_t *p, double *t);
+
+/* For the audio output's callback: fills out with max_frames interleaved 48 kHz stereo s16
+ * frames (silence where there is no sound: paused, before the clock starts, a file without
+ * audio) and returns max_frames. latency is how long the output takes to make the first of them
+ * audible (seconds, 0 if unknown); the player keeps the sound within ~40 ms of the picture by
+ * skipping or delaying samples. Never blocks for long (a short lock). */
+PIN_API int pin_player_audio_read(pin_player_t *p, int16_t *out, int max_frames, double latency);
+
+/* "1:05" or "1:02:03": a playback position or length (h:mm:ss when it or `total` is an hour or
+ * more, so the position and the length of one file line up). Negative is 0. */
+PIN_API void pin_format_play_time(double seconds, double total, char *out, size_t cap);
 
 /* ---- settings ----------------------------------------------------------- */
 

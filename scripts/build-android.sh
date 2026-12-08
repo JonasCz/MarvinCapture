@@ -95,7 +95,8 @@ done
 
 # 2. Gradle
 step "Building the ${MODE} APK (${ABIS[*]})"
-TASK="assemble${MODE^}"
+# not ${MODE^}: macOS ships bash 3.2
+if [[ "${MODE}" == debug ]]; then TASK=assembleDebug; else TASK=assembleRelease; fi
 ABI_LIST="$(IFS=,; echo "${ABIS[*]}")"
 (cd "${ROOT}/gui/android" && ./gradlew --console=plain "${TASK}" "-PmarvinAbis=${ABI_LIST}")
 

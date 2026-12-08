@@ -280,6 +280,7 @@
                                     <InfoBar Severity="Warning" IsClosable="False"
                                              IsOpen="{x:Bind VM.AnalogFormatOptions.HasWarning, Mode=OneWay}"
                                              Message="{x:Bind VM.AnalogFormatOptions.Warning, Mode=OneWay}" />
+                                    <!-- The stop fields' labels differ between the three GUIs on purpose: each is as long as its space allows. -->
                                     <Grid ColumnSpacing="8">
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition Width="*" />

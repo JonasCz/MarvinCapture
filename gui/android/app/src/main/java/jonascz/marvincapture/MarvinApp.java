@@ -46,6 +46,19 @@ public final class MarvinApp extends Application {
     static String startupError;
     static long renderer;
     static long monitor;
+    private static long playerRenderer, playerMonitor;
+
+    /** The library player's own renderer and audio output, apart from the capture preview's
+     *  (created on first use, main thread). */
+    static long playerRenderer() {
+        if (playerRenderer == 0) playerRenderer = Core.previewCreate();
+        return playerRenderer;
+    }
+
+    static long playerMonitor() {
+        if (playerMonitor == 0) playerMonitor = Core.audioCreate();
+        return playerMonitor;
+    }
     static MarvinApp app;
 
     @Override

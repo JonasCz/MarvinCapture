@@ -55,6 +55,17 @@ void pin_ui_format_time_left(double seconds, char *out, size_t cap)
         snprintf(out, cap, "%ld min left", s / 60);
 }
 
+void pin_ui_format_play_time(double seconds, double total, char *out, size_t cap)
+{
+    if (!out || !cap)
+        return;
+    long s = seconds >= 1 ? (long)seconds : 0; /* also NaN -> 0 */
+    if (s >= 3600 || total >= 3600)
+        snprintf(out, cap, "%ld:%02ld:%02ld", s / 3600, (s / 60) % 60, s % 60);
+    else
+        snprintf(out, cap, "%ld:%02ld", s / 60, s % 60);
+}
+
 void pin_ui_format_count(uint64_t n, char *out, size_t cap)
 {
     if (!out || !cap)

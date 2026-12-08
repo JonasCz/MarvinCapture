@@ -35,10 +35,8 @@ import android.widget.FrameLayout;
 import android.widget.GridView;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
-import android.widget.MediaController;
 import android.widget.TextView;
 import android.widget.Toast;
-import android.widget.VideoView;
 
 import java.io.File;
 import java.text.DateFormat;
@@ -50,13 +48,12 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /**
- * Playback, the simple way: the files in the chosen storage place (only this app's captures are
- * visible to it anyway) as a grid of thumbnails, and a basic player. Both use Android's own media
- * stack (MediaMetadataRetriever, VideoView with a MediaController), so what plays is what the
- * phone can decode: H.264 / HEVC in Matroska or MP4 yes; DV, HDV (MPEG-2), FFV1 and uncompressed AVI no
- * (the core's FFmpeg build decodes those for the preview, but has no scaler and no H.264 decoder, so
- * a player of its own would be a project of its own). Such files are listed with a placeholder.
- * Thumbnails are made on two worker threads and cached.
+ * The captures in the chosen storage place (only this app's captures are visible to it anyway)
+ * as a grid of thumbnails, and a player (PlayerView). The core reads and decodes what a capture
+ * writes (pin_media_probe / pin_media_thumbnail: DV, HDV, FFV1, uncompressed AVI); the H.264 /
+ * HEVC files, which it does not decode, go to Android's own MediaMetadataRetriever. A file
+ * neither can read is listed with a placeholder. Thumbnails are made on two worker threads and
+ * cached.
  */
 final class LibraryView extends FrameLayout {
     interface Host {
@@ -75,11 +72,7 @@ final class LibraryView extends FrameLayout {
     private final TextView subtitle, empty;
     private final GridView grid;
     private final Adapter adapter = new Adapter();
-    private final FrameLayout player;
-    private final VideoView video;
-    private final TextView playerTitle, playerError;
-    private final MediaController controller;
-    private final LinearLayout playerBar;
+    private final PlayerView player;
     private boolean shown;
     private int insL, insT, insR, insB;
     private final float dp;
@@ -132,45 +125,7 @@ final class LibraryView extends FrameLayout {
         addView(list, new FrameLayout.LayoutParams(-1, -1));
 
         // the player
-        player = new FrameLayout(c);
-        player.setBackgroundColor(Color.BLACK);
-        player.setClickable(true);
-        video = new VideoView(c);
-        player.addView(video, new FrameLayout.LayoutParams(-1, -1, Gravity.CENTER));
-        playerError = Ui.text(c, "", 15, 0xffe8e8ec);
-        playerError.setGravity(Gravity.CENTER);
-        playerError.setPadding(Ui.dp(c, 32), 0, Ui.dp(c, 32), 0);
-        playerError.setVisibility(GONE);
-        player.addView(playerError, new FrameLayout.LayoutParams(-1, -1));
-        playerBar = Ui.row(c);
-        playerBar.setBackgroundColor(0x99000000);
-        Glyphs.Button back = new Glyphs.Button(c, Glyphs.BACK, 44);
-        back.setColors(0x66000000, 0xffffffff);
-        back.setContentDescription("Back to the library");
-        back.setOnClickListener(v -> stopPlayer());
-        playerBar.addView(back);
-        playerTitle = Ui.text(c, "", 15, 0xffffffff);
-        playerTitle.setSingleLine(true);
-        playerTitle.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
-        playerTitle.setPadding(Ui.dp(c, 12), 0, Ui.dp(c, 12), 0);
-        playerBar.addView(playerTitle, Ui.weight(1));
-        player.addView(playerBar, new FrameLayout.LayoutParams(-1, -2, Gravity.TOP));
-        controller = new MediaController(c);
-        video.setMediaController(controller);
-        video.setOnPreparedListener(mp -> {
-            mp.setLooping(false);
-            video.start();
-            controller.show(3000);
-        });
-        video.setOnErrorListener((mp, what, extra) -> {
-            video.stopPlayback();
-            video.setVisibility(INVISIBLE);
-            playerError.setText("This phone cannot play this file.\n\nAndroid's player handles H.264 and "
-                    + "HEVC; DV, HDV, FFV1 and uncompressed AVI captures play on a computer.");
-            playerError.setVisibility(VISIBLE);
-            return true;
-        });
-        player.setVisibility(GONE);
+        player = new PlayerView(c, this::stopPlayer);
         addView(player, new FrameLayout.LayoutParams(-1, -1));
         setVisibility(GONE);
     }
@@ -179,8 +134,7 @@ final class LibraryView extends FrameLayout {
     void setInsets(int l, int t, int r, int b) {
         insL = l; insT = t; insR = r; insB = b;
         list.setPadding(l, t, r, b);
-        playerBar.setPadding(l, t, r, 0);
-        video.setPadding(0, 0, 0, 0);
+        player.setInsets(l, t, r, b);
     }
 
     /** Slides up over the screen (and down again), like the options: the system's animation scale applies. */
@@ -211,7 +165,7 @@ final class LibraryView extends FrameLayout {
     }
 
     void pause() {
-        if (player.getVisibility() == VISIBLE) video.pause();
+        player.pause();
     }
 
     /** Open or opening (not while it slides away). */
@@ -219,7 +173,7 @@ final class LibraryView extends FrameLayout {
 
     /** Back: ends the player first, then the library. */
     void back() {
-        if (player.getVisibility() == VISIBLE) stopPlayer();
+        if (player.isOpen()) stopPlayer();
         else host.closeLibrary();
     }
 
@@ -233,19 +187,11 @@ final class LibraryView extends FrameLayout {
     }
 
     private void play(File f) {
-        playerTitle.setText(f.getName());
-        playerError.setVisibility(GONE);
-        video.setVisibility(VISIBLE);
-        player.setVisibility(VISIBLE);
-        controller.setAnchorView(video);
-        video.setVideoPath(f.getPath());
+        player.open(f);
     }
 
     private void stopPlayer() {
-        if (player.getVisibility() != VISIBLE) return;
-        controller.hide();
-        video.stopPlayback();
-        player.setVisibility(GONE);
+        if (player.isOpen()) player.close();
     }
 
     private void confirmDelete(File f) {
@@ -278,23 +224,36 @@ final class LibraryView extends FrameLayout {
     }
 
     private void load(File f, ImageView image, TextView info, String k) {
+        int tw = Ui.dp(getContext(), 240), th = Ui.dp(getContext(), 135);
         pool.execute(() -> {
             Bitmap bmp = null;
-            long durMs = -1;
-            MediaMetadataRetriever r = new MediaMetadataRetriever();
-            try {
-                r.setDataSource(f.getPath());
-                String d = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION);
-                if (d != null) durMs = Long.parseLong(d);
-                bmp = r.getScaledFrameAtTime(Math.min(1_000_000L, Math.max(0, durMs) * 500L),
-                        MediaMetadataRetriever.OPTION_CLOSEST_SYNC, Ui.dp(getContext(), 240), Ui.dp(getContext(), 135));
-            } catch (Exception e) {
-                // unsupported container or codec: the placeholder stays
-            } finally {
-                try { r.release(); } catch (Exception ignored) {}
+            double dur = -1;
+            double[] mi = new double[Core.MI_COUNT];
+            boolean core = Core.mediaProbe(f.getPath(), mi) == Core.OK;
+            if (core) {
+                dur = mi[Core.MI_DURATION] > 0 ? mi[Core.MI_DURATION] : -1;
+                core = mi[Core.MI_PLAYABLE] != 0;
+            }
+            if (core) {   // the core decodes it: DV, HDV, FFV1, YUY2
+                int[] argb = new int[tw * th], wh = new int[2];
+                if (Core.mediaThumbnail(f.getPath(), tw, th, argb, wh) == Core.OK)
+                    bmp = Bitmap.createBitmap(argb, 0, wh[0], wh[0], wh[1], Bitmap.Config.ARGB_8888);
+            } else {      // H.264 / HEVC: the phone's decoders
+                MediaMetadataRetriever r = new MediaMetadataRetriever();
+                try {
+                    r.setDataSource(f.getPath());
+                    String d = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION);
+                    if (d != null) dur = Long.parseLong(d) / 1000.0;
+                    bmp = r.getScaledFrameAtTime(Math.min(1_000_000L, (long) (Math.max(0, dur) * 500_000)),
+                            MediaMetadataRetriever.OPTION_CLOSEST_SYNC, tw, th);
+                } catch (Exception e) {
+                    // unsupported container or codec: the placeholder stays
+                } finally {
+                    try { r.release(); } catch (Exception ignored) {}
+                }
             }
             Bitmap b = bmp;
-            String text = describe(f, durMs);
+            String text = describe(f, dur);
             ui.post(() -> {
                 if (b != null) thumbs.put(k, b);
                 infos.put(k, text);
@@ -309,13 +268,9 @@ final class LibraryView extends FrameLayout {
         });
     }
 
-    private static String describe(File f, long durMs) {
+    private static String describe(File f, double dur) {
         StringBuilder sb = new StringBuilder(Core.formatBytes(f.length()));
-        if (durMs >= 0) {
-            long s = durMs / 1000;
-            sb.append(" · ").append(s >= 3600 ? String.format(Locale.ROOT, "%d:%02d:%02d", s / 3600, s / 60 % 60, s % 60)
-                    : String.format(Locale.ROOT, "%d:%02d", s / 60, s % 60));
-        }
+        if (dur >= 0) sb.append(" · ").append(Core.formatPlayTime(dur, dur));
         sb.append("\n").append(DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(new Date(f.lastModified())));
         return sb.toString();
     }

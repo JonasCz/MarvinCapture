@@ -398,6 +398,11 @@ multi-pass, no command line. Docs: `gui/android/README.md`.
   `Formats` (lists only after the encoder probe), `MarvinIdleView` (Canvas port of
   `docs/logo.html`; the launcher icon in `res/drawable/ic_launcher_foreground.xml` is
   the still pose: keep both in step with the logo).
+- `LibraryView` (grid, thumbnails) and `PlayerView` (one player UI over two engines: the
+  core's `pin_player_*` for what the core decodes, `VideoView` when `pin_player_open` says
+  `PIN_ERR_CODEC`; the core engine uses `MarvinApp.playerRenderer()` / `playerMonitor()`,
+  their own renderer and AAudio monitor, attached with `previewAttachPlayer` /
+  `audioAttachPlayer`).
 - Views are built in code (`Ui` helpers), there is no layout XML.
 
 ### Adding a native call
@@ -422,6 +427,9 @@ Then `scripts/build-android-native.sh --abi x86_64` and the Gradle build.
   `previewDetach` and `previewSetSurface` wait for it (the latter until the old EGL
   surface is gone, so `surfaceDestroyed` may return).
 - AAudio callback: only try-locks the monitor's lock; `audioDetach` takes it.
+- Player: `pin_player_open` / `pin_player_close` run on `PlayerView`'s worker thread,
+  `pin_player_close` only after `previewDetach` and `audioDetach`. Nothing else
+  of the player is called while it closes.
 - No blocking work on the main thread: the encoder probe runs on a worker thread at
   start-up (`Formats.probe`); `pin_formats()` is only called after it.
 

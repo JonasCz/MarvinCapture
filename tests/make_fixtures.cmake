@@ -38,7 +38,8 @@ endif()
 set(files dv-pal.dv dv-ntsc.dv dv-pal-32k.dv hdv.ts hdv-720p.ts hdv-split-a1.ts hdv-split-x.ts
           hdv-split-a2.ts hdv-split-b.ts hdv-repair.ts hdv-repair-closed.ts hdv-repair-jump.ts
           ep88-pal.bin ep88-ntsc.bin ep88-pal-ntsc.bin
-          ep88-dv-hdv-dv.bin ep88-dv-stray.bin ep88-hdv-pid.bin ep88-pal-48k-32k.bin ep88-hdv-dv.bin)
+          ep88-dv-hdv-dv.bin ep88-dv-stray.bin ep88-hdv-pid.bin ep88-pal-48k-32k.bin ep88-hdv-dv.bin
+          dv-pal.avi dv-pal.mov hdv.mkv hdv.mov analog-ffv1.mkv analog-yuy2.avi mjpeg.avi)
 
 file(SHA256 "${CMAKE_CURRENT_LIST_FILE}" script_hash)
 file(SHA256 "${MAKE_EP88}" tool_hash)
@@ -175,6 +176,24 @@ foreach(ts hdv.ts hdv-720p.ts hdv-split-a1.ts hdv-split-x.ts hdv-split-a2.ts hdv
         message(FATAL_ERROR "${OUT}/${ts} is ${ts_size} bytes, not whole TS packets")
     endif()
 endforeach()
+
+# The other containers a capture writes, for the player (test_pin_player): the DV and HDV
+# files rewrapped, an analog capture as FFV1 + FLAC in Matroska and as uncompressed YUY2 +
+# PCM in AVI (720x576, 25 fps, 2 s and 1 s), and a codec the core does not decode (MJPEG).
+ffmpeg(dv-pal.avi -i "${OUT}/dv-pal.dv" -c copy -f avi)
+# (ffmpeg cannot rewrap raw DV into MOV: its timestamps give "fps 60000 is too large")
+ffmpeg(dv-pal.mov -f lavfi -i testsrc2=size=720x576:rate=25:duration=2
+       -f lavfi -i sine=frequency=1000:sample_rate=48000:duration=2
+       -pix_fmt yuv420p -aspect 4:3 -c:v dvvideo -c:a pcm_s16le -ac 2 -f mov)
+ffmpeg(hdv.mkv -i "${OUT}/hdv.ts" -c copy -f matroska)
+ffmpeg(hdv.mov -i "${OUT}/hdv.ts" -c copy -f mov)
+ffmpeg(analog-ffv1.mkv -f lavfi -i testsrc2=size=720x576:rate=25:duration=2
+       -f lavfi -i sine=frequency=1000:sample_rate=48000:duration=2
+       -c:v ffv1 -level 3 -pix_fmt yuv422p -c:a flac -ac 2 -aspect 4:3 -f matroska)
+ffmpeg(analog-yuy2.avi -f lavfi -i testsrc2=size=720x576:rate=25:duration=1
+       -f lavfi -i sine=frequency=1000:sample_rate=48000:duration=1
+       -c:v rawvideo -pix_fmt yuyv422 -aspect 4:3 -c:a pcm_s16le -ac 2 -f avi)
+ffmpeg(mjpeg.avi -f lavfi -i testsrc2=size=320x240:rate=25:duration=0.4 -c:v mjpeg -f avi)
 
 # Raw EP 0x88 dumps of two of the DV files, as the device would deliver them
 make_ep88(ep88-pal.bin dv-pal-32k.dv)

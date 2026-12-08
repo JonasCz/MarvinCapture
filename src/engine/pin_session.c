@@ -1361,7 +1361,7 @@ static const pin_format_info_t g_formats[PIN_FMT_COUNT] = {
         .supports_title = 1, .supports_scene_split = 1, .supports_retry = 1, .is_default = 0,
         .supports_aspect = 1 },
     [PIN_FMT_DV_MOV] = { .format = PIN_FMT_DV_MOV, .kind = PIN_KIND_DV,
-        .label = "DV in QuickTime", .extension = "mov",
+        .label = "DV in MOV (QuickTime)", .extension = "mov",
         .supports_title = 1, .supports_scene_split = 1, .supports_retry = 1, .is_default = 0,
         .supports_aspect = 1 },
     [PIN_FMT_HDV_TS] = { .format = PIN_FMT_HDV_TS, .kind = PIN_KIND_HDV,
@@ -1369,11 +1369,11 @@ static const pin_format_info_t g_formats[PIN_FMT_COUNT] = {
         .supports_title = 1, .supports_scene_split = 1, .supports_retry = 1, .is_default = 1,
         .supports_aspect = 0 },
     [PIN_FMT_HDV_MOV] = { .format = PIN_FMT_HDV_MOV, .kind = PIN_KIND_HDV,
-        .label = "HDV in QuickTime", .extension = "mov",
+        .label = "HDV in MOV (QuickTime)", .extension = "mov",
         .supports_title = 1, .supports_scene_split = 1, .supports_retry = 1, .is_default = 0,
         .supports_aspect = 1, .scene_split_forced = 1 },
     [PIN_FMT_HDV_MKV] = { .format = PIN_FMT_HDV_MKV, .kind = PIN_KIND_HDV,
-        .label = "HDV in Matroska", .extension = "mkv",
+        .label = "HDV in MKV (Matroska)", .extension = "mkv",
         .supports_title = 1, .supports_scene_split = 1, .supports_retry = 1, .is_default = 0,
         .supports_aspect = 1, .scene_split_forced = 1 },
     [PIN_FMT_ANALOG_H264_MKV] = { .format = PIN_FMT_ANALOG_H264_MKV, .kind = PIN_KIND_ANALOG,
@@ -1445,28 +1445,7 @@ void pin_session_format_warning(pin_format_t f, char *out, size_t cap)
 #endif
 }
 
-/* ---- help texts that name formats (pin_format_title_help(), pin_format_aspect_help()) ---- */
-
-/* How those texts call each format: short, with the kind where the container alone does not say. */
-static const char *const g_format_short[PIN_FMT_COUNT] = {
-    [PIN_FMT_ANALOG_AVI] = "uncompressed AVI",
-    [PIN_FMT_ANALOG_FFV1_MKV] = "FFV1 MKV",
-    [PIN_FMT_DV_RAW] = "raw .dv",
-    [PIN_FMT_DV_AVI] = "DV AVI",
-    [PIN_FMT_DV_MOV] = "DV MOV",
-    [PIN_FMT_HDV_TS] = "raw .m2t (HDV)",
-    [PIN_FMT_HDV_MOV] = "HDV MOV",
-    [PIN_FMT_HDV_MKV] = "HDV MKV",
-    [PIN_FMT_ANALOG_H264_MKV] = "H.264 MKV",
-    [PIN_FMT_ANALOG_HEVC_MKV] = "HEVC MKV",
-    [PIN_FMT_DV_H264_MKV] = "DV H.264 MKV",
-    [PIN_FMT_DV_HEVC_MKV] = "DV HEVC MKV",
-};
-
-static int format_is_kind(pin_format_t f, pin_kind_t kind)
-{
-    return (unsigned)f < PIN_FMT_COUNT && g_formats[f].kind == kind;
-}
+/* ---- the GUIs' help texts ----------------------------------------------- */
 
 /* format_offered() without running the encoder probe (a GUI asks for these texts on its UI
  * thread): an H.264 / HEVC format only once a probe found its encoder. */
@@ -1477,67 +1456,19 @@ static int format_offered_known(pin_format_t f)
     return format_offered(f);
 }
 
-/* Appends the short names of fs[0..n-1] as "A", "A and B", "A, B and C"; the first letter in
- * upper case if cap_first. */
-static void append_names(char *out, size_t cap, const pin_format_t *fs, int n, int cap_first)
-{
-    for (int i = 0; i < n; i++) {
-        size_t len = strlen(out);
-        if (len + 1 >= cap)
-            return;
-        const char *sep = i == 0 ? "" : i == n - 1 ? " and " : ", ";
-        snprintf(out + len, cap - len, "%s%s", sep, g_format_short[fs[i]]);
-        if (i == 0 && cap_first)
-            out[len] = (char)toupper((unsigned char)out[len]);
-    }
-}
-
-static void append_text(char *out, size_t cap, const char *text)
-{
-    size_t len = strlen(out);
-    if (len + 1 < cap)
-        snprintf(out + len, cap - len, "%s", text);
-}
-
 void pin_session_format_title_help(pin_input_t input, pin_format_t format, pin_format_t format_hdv,
                                    char *out, size_t cap)
 {
+    (void)format;
+    (void)format_hdv;
     if (!out || cap == 0)
         return;
-    out[0] = 0;
-    pin_format_t fs[2];
-    int n = 0;
-    if (input == PIN_INPUT_DV) {
-        snprintf(out, cap, "File name for DV and HDV (scenes get numbered suffixes).");
-        if (format_is_kind(format, PIN_KIND_DV))
-            fs[n++] = format;
-        if (format_is_kind(format_hdv, PIN_KIND_HDV))
-            fs[n++] = format_hdv;
-    } else {
-        snprintf(out, cap, "File name (the extension follows the format).");
-        if (format_is_kind(format, PIN_KIND_ANALOG))
-            fs[n++] = format;
-    }
-    pin_format_t with[2], without[2];
-    int nw = 0, nwo = 0;
-    for (int i = 0; i < n; i++) {
-        if (g_formats[fs[i]].supports_title)
-            with[nw++] = fs[i];
-        else
-            without[nwo++] = fs[i];
-    }
-    if (nw) {
-        append_text(out, cap, " Also stored as the title in ");
-        append_names(out, cap, with, nw, 0);
-        append_text(out, cap, " files");
-    }
-    if (nwo) {
-        append_text(out, cap, nw ? "; " : " ");
-        append_names(out, cap, without, nwo, !nw);
-        append_text(out, cap, " files have no title");
-    }
-    if (nw || nwo)
-        append_text(out, cap, ".");
+    if (input == PIN_INPUT_DV)
+        snprintf(out, cap, "Base file name for DV/HDV, a number suffix (name-0001, name-0002...) is "
+                 "appended. Also stored as the title in the file metadata (formats other than .dv).");
+    else
+        snprintf(out, cap, "Base file name, a number suffix (name-0001, name-0002...) is appended. "
+                 "Also stored as the title in the file metadata.");
 }
 
 void pin_session_format_kind_help(pin_kind_t kind, char *out, size_t cap)
@@ -1548,18 +1479,16 @@ void pin_session_format_kind_help(pin_kind_t kind, char *out, size_t cap)
     /* AVI and MOV get their index, sizes and moov only when the file is closed; an unclean end
      * (kill, power loss, pulled drive, full disk) leaves one that many players cannot open. */
     if (kind == PIN_KIND_ANALOG)
-        snprintf(out, cap, "AVI needs a clean finish: its index is written when the capture ends, "
-                 "so if the capture is cut off (power loss, drive pulled, disk full) many players "
-                 "cannot open the file. MKV stays readable.");
+        snprintf(out, cap, "AVI is not usable in case of unexpected power loss or crash. MKV stays "
+                 "readable.");
     else if (kind == PIN_KIND_DV)
-        snprintf(out, cap, "AVI and MOV need a clean finish: the index (AVI) or the movie header "
-                 "(MOV) is written when the capture ends, so if the capture is cut off (power loss, "
-                 "drive pulled, disk full) many players cannot open the file; a MOV without it "
-                 "cannot be opened at all. MKV and the raw .dv stay readable.");
+        /* DV has an MKV format only where a hardware encoder is */
+        snprintf(out, cap, "AVI and MOV are not usable in case of unexpected power loss or crash. %s",
+                 format_offered_known(PIN_FMT_DV_H264_MKV) || format_offered_known(PIN_FMT_DV_HEVC_MKV)
+                     ? "MKV and the raw .dv stay readable." : "The raw .dv stays readable.");
     else if (kind == PIN_KIND_HDV)
-        snprintf(out, cap, "MOV needs a clean finish: its movie header is written when the capture "
-                 "ends, so if the capture is cut off (power loss, drive pulled, disk full) the file "
-                 "cannot be opened. MKV and the raw .m2t stay readable.\n\n"
+        snprintf(out, cap, "MOV is not usable in case of unexpected power loss or crash. MKV and the "
+                 "raw .m2t stay readable.\n\n"
                  "Note the MOV and MKV for capturing HDV are not truly lossless: undamaged "
                  "frames are passed through as is, and MarvinCapture re-encodes broken frames with "
                  "the damage concealed (by ffmpeg's decoder). This improves compatibility with "
@@ -1577,23 +1506,14 @@ void pin_session_format_scene_split_help(pin_format_t f, char *out, size_t cap)
     if ((unsigned)f >= PIN_FMT_COUNT)
         return;
     const pin_format_info_t *fi = &g_formats[f];
-    pin_format_t one[1] = { f };
-    if (fi->scene_split_forced) {
-        snprintf(out, cap, "Always on for ");
-        append_names(out, cap, one, 1, 0);
-        append_text(out, cap, " files: each recording on the tape goes to a file of its own "
-                              "(numbered), as their timing starts at 0 and runs without gaps. A new "
-                              "file starts where the timecode, the recording date or the camera's "
-                              "clock jumps.");
-    } else if (fi->supports_scene_split) {
-        snprintf(out, cap, "A new numbered file for each recording on the tape: where the timecode%s "
-                           "jumps.",
-                 fi->kind == PIN_KIND_HDV ? ", the recording date or the camera's clock"
-                                          : " or the recording date");
-    } else {
-        append_names(out, cap, one, 1, 1);
-        append_text(out, cap, " files are not split into scenes.");
+    if (!fi->supports_scene_split) {
+        snprintf(out, cap, "Analog captures are not split into scenes.");
+        return;
     }
+    snprintf(out, cap, "%sCreate a new numbered file for each recording on the tape, when the timecode "
+             "or recording date jumps.",
+             !fi->scene_split_forced ? ""
+             : f == PIN_FMT_HDV_MOV ? "Required for HDV in MOV. " : "Required for HDV in MKV. ");
 }
 
 void pin_session_format_aspect_help(pin_format_t f, char *out, size_t cap)
@@ -1604,41 +1524,10 @@ void pin_session_format_aspect_help(pin_format_t f, char *out, size_t cap)
     if ((unsigned)f >= PIN_FMT_COUNT)
         return;
     const pin_format_info_t *fi = &g_formats[f];
-    pin_format_t one[1] = { f };
-    if (fi->supports_aspect) {
-        if (fi->kind == PIN_KIND_ANALOG)
-            snprintf(out, cap, "4:3, or 16:9 for anamorphic widescreen tapes (Auto is 4:3). Affects the "
-                     "preview and the ");
-        else
-            snprintf(out, cap, "Overrides the aspect ratio for the preview and the ");
-        append_names(out, cap, one, 1, 0);
-        append_text(out, cap, fi->kind == PIN_KIND_ANALOG ? " files."
-                    : fi->kind == PIN_KIND_DV ? " files. Auto uses what the tape reports."
-                    : " files. Auto uses what the stream reports (16:9 for HDV).");
-        return;
-    }
-    append_names(out, cap, one, 1, 1);
-    append_text(out, cap, fi->kind == PIN_KIND_HDV
-        ? " files have no aspect flag of their own: players take the aspect from the video itself "
-          "(the MPEG-2 stream says 16:9 or 4:3). So this is disabled: Auto applies, and the preview "
-          "shows what the stream reports."
-        : " files have no aspect flag of their own: players take the aspect from the video itself "
-          "(the 4:3 or 16:9 flag the camera recorded with every frame). So this is disabled: Auto "
-          "applies, and the preview shows what the tape reports.");
-    pin_format_t with[PIN_FMT_COUNT];
-    int nw = 0;
-    for (int i = 0; i < PIN_FMT_COUNT; i++)
-        if (g_formats[i].kind == fi->kind && g_formats[i].supports_aspect &&
-            format_offered_known((pin_format_t)i))
-            with[nw++] = (pin_format_t)i;
-    if (nw) {
-        append_text(out, cap, " ");
-        append_names(out, cap, with, nw, 0);
-        append_text(out, cap, " files store one.");
-    } else {
-        append_text(out, cap, fi->kind == PIN_KIND_HDV ? " None of the HDV formats here stores one."
-                                                       : " None of the formats here stores one.");
-    }
+    if (fi->supports_aspect)
+        snprintf(out, cap, "Override aspect ratio in output file.");
+    else
+        snprintf(out, cap, "Not possible to set the aspect ratio for .%s files.", fi->extension);
 }
 
 int pin_session_formats(pin_kind_t kind, pin_format_info_t *out, int max)
