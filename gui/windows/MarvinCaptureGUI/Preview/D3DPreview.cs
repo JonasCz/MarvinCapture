@@ -68,6 +68,7 @@ public sealed class D3DPreview : IDisposable
     private nint _timer; // high-resolution waitable timer for the pacing sleeps, 0 = fall back to Thread.Sleep
     private volatile bool _running;
     private volatile bool _paused;
+    private volatile bool _thumbLive; // paused, but the taskbar thumbnail wants fresh frames
     private readonly ManualResetEventSlim _wake = new(false);
 
     /// <summary>Tell the render thread a session was opened (or anything else worth re-checking).</summary>
@@ -239,20 +240,121 @@ public sealed class D3DPreview : IDisposable
         }
         _paused = paused;
         _wake.Set();
-        if (paused)
+        ApplyPreviewEnable();
+    }
+
+    /// <summary>
+    /// While paused (minimised), keep taking frames for the taskbar thumbnail: the core decodes
+    /// again and the render thread uploads the newest frame a few times a second, but nothing is
+    /// presented. Only on while the shell is asking for thumbnails (see IconicThumbnail).
+    /// </summary>
+    public void SetThumbnailLive(bool live)
+    {
+        if (_thumbLive == live)
         {
-            var s = _sessionProvider();
-            if (s is not null && !s.IsInvalid)
+            return;
+        }
+        _thumbLive = live;
+        _wake.Set();
+        ApplyPreviewEnable();
+    }
+
+    private void ApplyPreviewEnable()
+    {
+        var s = _sessionProvider();
+        if (s is not null && !s.IsInvalid)
+        {
+            Native.PreviewEnable(s, !_paused || _thumbLive);
+        }
+    }
+
+    /// <summary>A frame is in the textures (RenderThumbnail has something to draw).</summary>
+    public bool HasFrame
+    {
+        get
+        {
+            lock (_gate)
             {
-                Native.PreviewEnable(s, false);
+                return _hasLastFrame;
             }
         }
-        else
+    }
+
+    /// <summary>
+    /// The last frame, display aspect applied, as a top-down 32-bit DIB section that fits in
+    /// maxWidth x maxHeight (what DwmSetIconicThumbnail takes); the caller deletes it. 0 when
+    /// there is no frame. UI thread; D3D use is under _gate like every other caller's.
+    /// </summary>
+    public unsafe nint RenderThumbnail(int maxWidth, int maxHeight)
+    {
+        if (maxWidth < 1 || maxHeight < 1)
         {
-            var s = _sessionProvider();
-            if (s is not null && !s.IsInvalid)
+            return 0;
+        }
+        lock (_gate)
+        {
+            if (!_hasLastFrame || _device is null || _context is null || _texY is null)
             {
-                Native.PreviewEnable(s, true);
+                return 0;
+            }
+            Native.FitRect(_lastFrame.DarNum, _lastFrame.DarDen, maxWidth, maxHeight, out _, out _, out int w, out int h);
+            w = Math.Clamp(w, 1, maxWidth);
+            h = Math.Clamp(h, 1, maxHeight);
+
+            var desc = new Texture2DDescription
+            {
+                Width = (uint)w,
+                Height = (uint)h,
+                MipLevels = 1,
+                ArraySize = 1,
+                Format = Format.B8G8R8A8_UNorm,
+                SampleDescription = new SampleDescription(1, 0),
+                Usage = ResourceUsage.Default,
+                BindFlags = BindFlags.RenderTarget,
+            };
+            using var target = _device.CreateTexture2D(desc);
+            using var rtv = _device.CreateRenderTargetView(target);
+            desc.Usage = ResourceUsage.Staging;
+            desc.BindFlags = BindFlags.None;
+            desc.CPUAccessFlags = CpuAccessFlags.Read;
+            using var staging = _device.CreateTexture2D(desc);
+
+            _context.OMSetRenderTargets(rtv);
+            _context.RSSetViewport(new Viewport(0, 0, w, h));
+            DrawQuad();
+            _context.CopyResource(staging, target);
+
+            var info = new Win32.BITMAPINFOHEADER
+            {
+                Size = (uint)sizeof(Win32.BITMAPINFOHEADER),
+                Width = w,
+                Height = -h, // top-down
+                Planes = 1,
+                BitCount = 32,
+            };
+            var mapped = _context.Map(staging, 0, MapMode.Read);
+            try
+            {
+                nint bmp = Win32.CreateDIBSection(0, in info, 0, out nint bits, 0, 0);
+                if (bmp == 0 || bits == 0)
+                {
+                    if (bmp != 0)
+                    {
+                        Win32.DeleteObject(bmp);
+                    }
+                    return 0;
+                }
+                // The shader writes alpha 1, so the pixels are already premultiplied as DWM wants.
+                for (int row = 0; row < h; row++)
+                {
+                    Buffer.MemoryCopy((byte*)mapped.DataPointer + (long)row * mapped.RowPitch,
+                        (byte*)bits + (long)row * w * 4, (long)w * 4, (long)w * 4);
+                }
+                return bmp;
+            }
+            finally
+            {
+                _context.Unmap(staging, 0);
             }
         }
     }
@@ -263,9 +365,9 @@ public sealed class D3DPreview : IDisposable
     {
         while (_running)
         {
-            if (_paused)
+            if (_paused && !_thumbLive)
             {
-                // Parked, not polling: SetPaused(false) / Wake() signals us.
+                // Parked, not polling: SetPaused(false) / SetThumbnailLive(true) / Wake() signals us.
                 _wake.Wait(1000);
                 _wake.Reset();
                 continue;
@@ -328,6 +430,10 @@ public sealed class D3DPreview : IDisposable
 
         if (_paused)
         {
+            if (_thumbLive)
+            {
+                TakeThumbnailFrame(session);
+            }
             return;
         }
         if (!Native.PreviewNextTime(session, out double due))
@@ -364,6 +470,44 @@ public sealed class D3DPreview : IDisposable
         }
         HasSignal = true;
         Interlocked.Exchange(ref _lastFrameTick, Environment.TickCount64);
+    }
+
+    /// <summary>
+    /// Minimised with the taskbar thumbnail showing: upload the newest frame for RenderThumbnail,
+    /// no pacing and no present. The shell asks about five times a second, so one upload per
+    /// ~150 ms is plenty.
+    /// </summary>
+    private void TakeThumbnailFrame(PinSessionHandle session)
+    {
+        if (Native.PreviewLock(session, out var frame) != PinStatus.Ok)
+        {
+            return;
+        }
+        try
+        {
+            _lastSeq = frame.Seq;
+            lock (_gate)
+            {
+                UploadFrame(in frame);
+            }
+        }
+        finally
+        {
+            Native.PreviewUnlock(session);
+        }
+        lock (_gate)
+        {
+            _lastFrame = frame;
+            _hasLastFrame = true;
+            Volatile.Write(ref _frameDarNum, frame.DarNum);
+            Volatile.Write(ref _frameDarDen, frame.DarDen);
+        }
+        HasSignal = true;
+        Interlocked.Exchange(ref _lastFrameTick, Environment.TickCount64);
+        for (int i = 0; i < 3 && _running && _paused && _thumbLive; i++)
+        {
+            SleepSeconds(0.05);
+        }
     }
 
     // ---- pacing ---------------------------------------------------------------------------
@@ -530,17 +674,23 @@ public sealed class D3DPreview : IDisposable
 
         Native.FitRect(frame.DarNum, frame.DarDen, _pixelWidth, _pixelHeight, out int x, out int y, out int rw, out int rh);
         _context.RSSetViewport(new Viewport(x, y, Math.Max(1, rw), Math.Max(1, rh)));
-
-        _context.IASetPrimitiveTopology(PrimitiveTopology.TriangleList);
-        _context.VSSetShader(_vs);
-        _context.PSSetShader(_ps);
-        _context.PSSetShaderResources(0, new[] { _srvY!, _srvU!, _srvV! });
-        _context.PSSetSampler(0, _sampler);
-        _context.VSSetConstantBuffer(0, _matrixBuffer);
-        _context.PSSetConstantBuffer(0, _matrixBuffer);
-        _context.Draw(3, 0);
+        DrawQuad();
 
         _swapChain!.Present(1, PresentFlags.None);
+    }
+
+    /// <summary>Draws the uploaded frame into the bound render target's viewport (under _gate).</summary>
+    private void DrawQuad()
+    {
+        var context = _context!;
+        context.IASetPrimitiveTopology(PrimitiveTopology.TriangleList);
+        context.VSSetShader(_vs);
+        context.PSSetShader(_ps);
+        context.PSSetShaderResources(0, new[] { _srvY!, _srvU!, _srvV! });
+        context.PSSetSampler(0, _sampler);
+        context.VSSetConstantBuffer(0, _matrixBuffer);
+        context.PSSetConstantBuffer(0, _matrixBuffer);
+        context.Draw(3, 0);
     }
 
     public void Dispose()

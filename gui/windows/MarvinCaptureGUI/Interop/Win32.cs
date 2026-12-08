@@ -188,6 +188,21 @@ internal static partial class Win32
     [LibraryImport("dwmapi.dll")]
     public static partial int DwmGetCompositionTimingInfo(nint hwnd, ref DWM_TIMING_INFO info);
 
+    // ---- taskbar thumbnail of the minimised window (the app supplies the picture)
+
+    public const uint WM_DWMSENDICONICTHUMBNAIL = 0x0323;
+    public const uint DWMWA_FORCE_ICONIC_REPRESENTATION = 7;
+    public const uint DWMWA_HAS_ICONIC_BITMAP = 10;
+
+    [LibraryImport("dwmapi.dll")]
+    public static partial int DwmSetWindowAttribute(nint hwnd, uint attribute, in int value, uint size);
+
+    [LibraryImport("dwmapi.dll")]
+    public static partial int DwmSetIconicThumbnail(nint hwnd, nint bitmap, uint flags);
+
+    [LibraryImport("dwmapi.dll")]
+    public static partial int DwmInvalidateIconicBitmaps(nint hwnd);
+
     public const uint CREATE_WAITABLE_TIMER_HIGH_RESOLUTION = 0x2;
     public const uint TIMER_ALL_ACCESS = 0x1F0003;
 

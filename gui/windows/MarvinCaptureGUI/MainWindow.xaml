@@ -628,11 +628,13 @@
                             BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
                             Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
                             Visibility="{x:Bind local:MainWindow.Collapsed(VM.PreviewHasVideo), Mode=OneWay}">
-                        <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="12">
+                        <!-- NoVideoContent is also what the taskbar thumbnail shows without video (UpdateThumbnailClip),
+                             so the text wraps narrow to keep it compact -->
+                        <StackPanel x:Name="NoVideoContent" HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="12">
                             <!-- animated Marvin, drawn (and animated) only while this card shows, see MainWindow.UpdateMarvinIdle -->
                             <controls:MarvinIdle x:Name="NoVideoMarvin" Width="144" Height="120" HorizontalAlignment="Center" />
                             <TextBlock Text="{x:Bind VM.NoVideoText, Mode=OneWay}" HorizontalAlignment="Center"
-                                       TextAlignment="Center" TextWrapping="Wrap" MaxWidth="420"
+                                       TextAlignment="Center" TextWrapping="Wrap" MaxWidth="280"
                                        Style="{StaticResource BodyTextBlockStyle}"
                                        Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                             <ProgressBar Width="240" HorizontalAlignment="Center"

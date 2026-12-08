@@ -217,7 +217,17 @@ restart). The glyphs are redrawn when the taskbar theme or the DPI changes.
 The thumbnail shows only the video picture instead of the whole window: `ITaskbarList3::SetThumbnailClip`
 with the preview frame's rectangle in client pixels (XAML position x rasterization scale). It is updated on
 layout changes (checked on every status tick, the shell is only called when the rectangle changes) and
-cleared (whole window) when there is no preview area.
+cleared (whole window) when there is no preview area. Without video the clip zooms in on the no-video
+card's content (Marvin and the text, plus a margin, widened to 4:3).
+
+While the window is minimised, Windows draws nothing for it and the preview is paused, so the thumbnail
+would be frozen. Minimised with a picture or a signal (one that arrived after minimising has no decoded
+picture yet), the window supplies the thumbnail itself
+(`Controls/IconicThumbnail.cs`: `DWMWA_FORCE_ICONIC_REPRESENTATION`, `WM_DWMSENDICONICTHUMBNAIL`,
+`DwmSetIconicThumbnail`). DWM asks only while the thumbnail is on screen; each request turns the preview's
+frames back on (`pin_preview_enable`, newest frame uploaded every ~150 ms, nothing presented), answers
+with the frame drawn to the requested size, and asks for a refresh 200 ms later. A second without a
+request turns decoding off again, so nothing is decoded while nobody looks.
 
 ## Layout
 

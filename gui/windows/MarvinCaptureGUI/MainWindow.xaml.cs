@@ -39,6 +39,7 @@ public sealed partial class MainWindow : Window
     private volatile bool _closing;
     private readonly TaskbarButton _taskbar;
     private readonly SessionEndGuard _sessionEnd;
+    private readonly IconicThumbnail _iconicThumb;
     private bool _released;
     private readonly SemaphoreSlim _dialogGate = new(1, 1);
 
@@ -74,6 +75,9 @@ public sealed partial class MainWindow : Window
         _hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
         _taskbar = new TaskbarButton(_hwnd);
         _sessionEnd = new SessionEndGuard(_hwnd, () => VM.IsCapturing, VM.StopCapture, SaveWindowGeometry, ReleaseSession);
+        _iconicThumb = new IconicThumbnail(_hwnd, DispatcherQueue,
+            (w, h) => _preview?.RenderThumbnail(w, h) ?? 0,
+            live => _preview?.SetThumbnailLive(live));
         ConsoleOutput.RegisterCtrlHandler(DispatcherQueue, ReleaseSession);
         // Raised inside the window procedure: handle on the next dispatcher turn.
         _taskbar.StartClicked += () => DispatcherQueue.TryEnqueue(() => _ = TaskbarStartAsync());
@@ -330,7 +334,20 @@ public sealed partial class MainWindow : Window
         bool minimized = AppWindow.Presenter is OverlappedPresenter { State: OverlappedPresenterState.Minimized };
         bool hidden = !AppWindow.IsVisible || !PreviewPanel.IsLoaded;
         _preview?.SetPaused(minimized || hidden);
+        UpdateIconicThumbnail();
         UpdateMarvinIdle();
+    }
+
+    /// <summary>
+    /// Minimised with a picture, or with a signal whose picture has not been decoded yet (it was
+    /// minimised before the signal came): the taskbar thumbnail shows the video (IconicThumbnail).
+    /// Otherwise DWM's own, the window as it was minimised (the no-video card).
+    /// </summary>
+    private void UpdateIconicThumbnail()
+    {
+        bool minimized = AppWindow.Presenter is OverlappedPresenter { State: OverlappedPresenterState.Minimized };
+        _iconicThumb.SetActive(minimized && !_closing && VM.Session is { IsInvalid: false } && _preview is not null
+                               && (_preview.HasFrame || VM.SignalLocked));
     }
 
     /// <summary>Marvin animates only while the no-video card is showing and the window is on screen: never during a live picture.</summary>
@@ -661,6 +678,7 @@ public sealed partial class MainWindow : Window
         _taskbar.SetCapturing(VM.IsCapturing);
         _taskbar.SetControls(VM.TaskbarStartEnabled, VM.TaskbarStopEnabled);
         UpdateThumbnailClip();
+        UpdateIconicThumbnail();
 
         // A capture that ended or failed while the window is in the background: flash its taskbar button.
         if (_wasCapturing && !VM.IsCapturing && !_finalizingForClose && !_closing)
@@ -733,8 +751,9 @@ public sealed partial class MainWindow : Window
 
     /// <summary>
     /// The taskbar thumbnail shows only the video area (ITaskbarList3::SetThumbnailClip, client
-    /// pixels), or the whole window when no preview area is visible. Cheap: the shell is only
-    /// called when the rectangle changes.
+    /// pixels), or the whole window when no preview area is visible. Without video it zooms in on
+    /// the no-video card's content (Marvin and the text), widened to 4:3 so the landscape
+    /// thumbnail is filled. Cheap: the shell is only called when the rectangle changes.
     /// </summary>
     private void UpdateThumbnailClip()
     {
@@ -745,8 +764,19 @@ public sealed partial class MainWindow : Window
         {
             double s = xr.RasterizationScale;
             var p = PreviewFrame.TransformToVisual(RootGrid).TransformPoint(new Windows.Foundation.Point(0, 0));
-            int l = (int)Math.Round(p.X * s), t = (int)Math.Round(p.Y * s);
-            int r = (int)Math.Round((p.X + PreviewFrame.ActualWidth) * s), b = (int)Math.Round((p.Y + PreviewFrame.ActualHeight) * s);
+            double x0 = p.X, y0 = p.Y, x1 = p.X + PreviewFrame.ActualWidth, y1 = p.Y + PreviewFrame.ActualHeight;
+            if (!VM.PreviewHasVideo && NoVideoContent.ActualWidth >= 1 && NoVideoContent.ActualHeight >= 1)
+            {
+                const double pad = 24;
+                var c = NoVideoContent.TransformToVisual(RootGrid).TransformPoint(new Windows.Foundation.Point(0, 0));
+                double w = NoVideoContent.ActualWidth + 2 * pad, h = NoVideoContent.ActualHeight + 2 * pad;
+                w = Math.Max(w, h * 4 / 3);
+                double cx = c.X + NoVideoContent.ActualWidth / 2, cy = c.Y + NoVideoContent.ActualHeight / 2;
+                x0 = Math.Max(x0, cx - w / 2); x1 = Math.Min(x1, cx + w / 2);
+                y0 = Math.Max(y0, cy - h / 2); y1 = Math.Min(y1, cy + h / 2);
+            }
+            int l = (int)Math.Round(x0 * s), t = (int)Math.Round(y0 * s);
+            int r = (int)Math.Round(x1 * s), b = (int)Math.Round(y1 * s);
             int cw = (int)Math.Round(RootGrid.ActualWidth * s), ch = (int)Math.Round(RootGrid.ActualHeight * s);
             l = Math.Clamp(l, 0, cw); r = Math.Clamp(r, 0, cw);
             t = Math.Clamp(t, 0, ch); b = Math.Clamp(b, 0, ch);
@@ -1306,6 +1336,7 @@ public sealed partial class MainWindow : Window
         _closing = true;
         NoVideoMarvin.Active = false;
         Native.DevicesWake();
+        _iconicThumb.Dispose();
         _preview?.Dispose();
         _preview = null;
         VM.Dispose();

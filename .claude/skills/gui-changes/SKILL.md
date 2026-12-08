@@ -229,6 +229,9 @@ close. The rules that keep it so:
   `DestroyIcon` what you create, after the shell has the replacement.
 - `SetThumbnailClip` takes client pixels: XAML position x `XamlRoot.RasterizationScale`
   (verified: the XAML root fills the client area even with `ExtendsContentIntoTitleBar`).
+- Minimised: `IconicThumbnail` supplies the thumbnail (`DwmSetIconicThumbnail`, a top-down 32-bit
+  DIB no larger than the size in `WM_DWMSENDICONICTHUMBNAIL`'s lParam, HIWORD = width) and drives
+  `D3DPreview.SetThumbnailLive`; preview decoding while minimised = `!_paused || _thumbLive`.
 - Thumbnail-button clicks go through the same view-model enable rules and
   `StartCaptureAsync` as the window buttons; Stop uses `PIN_STOP_DECK_AS_STARTED`.
 

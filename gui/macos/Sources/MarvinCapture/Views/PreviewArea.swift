@@ -50,7 +50,7 @@ struct NoVideoCard: View {
             Text(model.noVideoText)
                 .multilineTextAlignment(.center)
                 .foregroundStyle(.secondary)
-                .frame(maxWidth: 420)
+                .frame(maxWidth: 280)   // same as Windows: a compact card
                 .textSelection(.enabled)
             if model.progressVisible {
                 Group {
