@@ -71,8 +71,9 @@ typedef struct {
     pin_tc_t tc;
 } pin_script_cond_t;
 
-/* Parses a duration: "HH:MM:SS" or "HH:MM:SS:FF" (frames 0 for the short form).
- * Returns 1 on success, else 0 and, if why is not NULL, a short reason. */
+/* Parses a duration: "HH:MM:SS" or "HH:MM:SS:FF" (frames 0 for the short form), or plain: "80s", "1m30s",
+ * "2h", "1h2m3s" (h, m, s in that order) or a bare number of seconds ("80"); at most 99:59:59. In the
+ * colon forms minutes or seconds over 59 fail with a "did you mean" hint. Returns 1 on success, else 0 and, if why is not NULL, a short reason. */
 int pin_dur_parse(const char *s, pin_tc_t *out, char *why, size_t why_cap);
 
 /* Parses one wait condition: idle[=DUR], signal[=DUR], nosignal[=DUR],

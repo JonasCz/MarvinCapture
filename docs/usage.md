@@ -395,7 +395,7 @@ are accepted as they are:
 | AVI audio `strh dwLength` is 32-bit samples | `avi_close` | 24.8 h at 48 kHz: players show the wrong audio length; the data is intact |
 | Windows GUI analog elapsed time is formatted `hh:mm:ss` | `MainViewModel.StatusTimeText` | 24 h: the display wraps to 00:00:00 |
 | Windows GUI "Stop after" / "Stop no signal" | `Maximum="600"` | 10 h |
-| `MarvinCaptureCLI` durations are `HH:MM:SS` | `pin_dur_parse` | 99:59:59 |
+| `MarvinCaptureCLI` durations (`HH:MM:SS`, `80s`, `1h2m3s`, seconds) | `pin_dur_parse` | 99:59:59 |
 | `MarvinCaptureCLI` waits at most 30 min for a file to close | `close_capture` in `src/engine/pin_script_run.c` | not in practice: closing drains the writer queue (at most 64 MB for DV / HDV) |
 | MPEG-TS PTS/PCR are 33-bit at 90 kHz | the HDV MOV / MKV sink, the scene split, FFmpeg (preview) | 26.5 h; all of them handle the wrap |
 

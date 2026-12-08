@@ -127,11 +127,58 @@ static void test_conditions(void)
     pin_script_cond_t c;
     char why[160];
     pin_tc_t d;
+    pin_script_cond_t c0;
     CHECK(pin_dur_parse("01:02:03", &d, why, sizeof(why)) && d.h == 1 && d.m == 2 && d.s == 3 && d.f == 0, "dur HH:MM:SS");
     CHECK(pin_dur_parse("01:02:03:04", &d, why, sizeof(why)) && d.f == 4, "dur HH:MM:SS:FF");
     CHECK(!pin_dur_parse("01:02", &d, why, sizeof(why)), "dur too short");
     CHECK(!pin_dur_parse("+01:02:03", &d, why, sizeof(why)), "dur with +");
     CHECK(!pin_dur_parse("00:00:61", &d, why, sizeof(why)) && strstr(why, "seconds"), "dur seconds 61");
+    /* minutes/seconds over 59: say what was meant (durations only) */
+    CHECK(!pin_dur_parse("00:00:60", &d, why, sizeof(why)) &&
+              strcmp(why, "seconds must be 0-59; did you mean 00:01:00?") == 0, "hint seconds 60");
+    CHECK(!pin_dur_parse("00:60:00", &d, why, sizeof(why)) &&
+              strcmp(why, "minutes must be 0-59; did you mean 01:00:00?") == 0, "hint minutes 60");
+    CHECK(!pin_dur_parse("00:00:90:12", &d, why, sizeof(why)) &&
+              strcmp(why, "seconds must be 0-59; did you mean 00:01:30:12?") == 0, "hint seconds 90 with frames");
+    CHECK(!pin_dur_parse("00:00:00:30", &d, why, sizeof(why)) && strstr(why, "frames"), "dur frames 30");
+    CHECK(!pin_tc_parse("00:00:60:00", &d, why, sizeof(why)) && strstr(why, "did you mean") == NULL, "timecode: no hint");
+    CHECK(!pin_script_cond_parse("timecode=00:00:60:00", &c0, why, sizeof(why)) && strstr(why, "did you mean") == NULL,
+          "timecode= no hint");
+    CHECK(!pin_script_cond_parse("wallclock=00:00:60", &c0, why, sizeof(why)) &&
+              strstr(why, "did you mean 00:01:00?") != NULL, "wallclock=00:00:60 hint");
+    /* plain durations */
+    CHECK(pin_dur_parse("80s", &d, why, sizeof(why)) && d.h == 0 && d.m == 1 && d.s == 20 && d.f == 0, "80s");
+    CHECK(pin_dur_parse("1m30s", &d, why, sizeof(why)) && d.m == 1 && d.s == 30, "1m30s");
+    CHECK(pin_dur_parse("2h", &d, why, sizeof(why)) && d.h == 2 && d.m == 0 && d.s == 0, "2h");
+    CHECK(pin_dur_parse("1h2m3s", &d, why, sizeof(why)) && d.h == 1 && d.m == 2 && d.s == 3, "1h2m3s");
+    CHECK(pin_dur_parse("1H2M3S", &d, why, sizeof(why)) && d.h == 1 && d.m == 2 && d.s == 3, "units upper case");
+    CHECK(pin_dur_parse("90m", &d, why, sizeof(why)) && d.h == 1 && d.m == 30, "90m normalised");
+    CHECK(pin_dur_parse("80", &d, why, sizeof(why)) && d.h == 0 && d.m == 1 && d.s == 20, "bare seconds");
+    CHECK(pin_dur_parse("0", &d, why, sizeof(why)) && d.h == 0 && d.m == 0 && d.s == 0, "bare 0");
+    CHECK(pin_dur_parse("86400", &d, why, sizeof(why)) && d.h == 24, "bare 86400");
+    CHECK(pin_dur_parse("359999", &d, why, sizeof(why)) && d.h == 99 && d.m == 59 && d.s == 59, "max");
+    CHECK(!pin_dur_parse("360000", &d, why, sizeof(why)), "over max");
+    CHECK(!pin_dur_parse("100h", &d, why, sizeof(why)), "100h over max");
+    CHECK(!pin_dur_parse("", &d, why, sizeof(why)), "dur empty");
+    CHECK(!pin_dur_parse("s", &d, why, sizeof(why)), "unit alone");
+    CHECK(!pin_dur_parse("5x", &d, why, sizeof(why)), "unknown unit");
+    CHECK(!pin_dur_parse("3s2m", &d, why, sizeof(why)), "units out of order");
+    CHECK(!pin_dur_parse("1m1m", &d, why, sizeof(why)), "unit twice");
+    CHECK(!pin_dur_parse("+80", &d, why, sizeof(why)), "plain with +");
+    CHECK(!pin_dur_parse("-80", &d, why, sizeof(why)), "plain negative");
+    CHECK(!pin_dur_parse("1.5s", &d, why, sizeof(why)), "plain fraction");
+    CHECK(!pin_dur_parse("1m 30s", &d, why, sizeof(why)), "plain with space");
+    CHECK(pin_script_cond_parse("wallclock=80s", &c0, why, sizeof(why)) && cond_is(&c0, PIN_COND_WALLCLOCK, 0, 1, 20, 0),
+          "wallclock=80s");
+    CHECK(pin_script_cond_parse("captured=2h", &c0, why, sizeof(why)) && cond_is(&c0, PIN_COND_CAPTURED, 2, 0, 0, 0),
+          "captured=2h");
+    CHECK(pin_script_cond_parse("idle=10", &c0, why, sizeof(why)) && cond_is(&c0, PIN_COND_IDLE, 0, 0, 10, 0), "idle=10");
+    CHECK(pin_script_cond_parse("nosignal=1m30s", &c0, why, sizeof(why)) && cond_is(&c0, PIN_COND_NOSIGNAL, 0, 1, 30, 0),
+          "nosignal=1m30s");
+    /* a bare number is not a condition, and timecode= keeps its own syntax */
+    CHECK(!pin_script_cond_parse("80", &c0, why, sizeof(why)), "bare number is no condition");
+    CHECK(!pin_script_cond_parse("timecode=80", &c0, why, sizeof(why)), "timecode=80");
+    CHECK(!pin_script_cond_parse("timecode=1m30s", &c0, why, sizeof(why)), "timecode=1m30s");
 
     /* without a value: 5 s for idle and signal, one minute for nosignal */
     CHECK(pin_script_cond_parse("idle", &c, why, sizeof(why)) && cond_is(&c, PIN_COND_IDLE, 0, 0, 5, 0), "idle default");

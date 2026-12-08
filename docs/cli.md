@@ -80,7 +80,7 @@ Actions:
   --wait [COND[,COND...]]  same as --wait-any; bare --wait is --wait-any idle
   Any number of waits can follow each other; they run one after another.
 
-Wait conditions (DUR is HH:MM:SS or HH:MM:SS:FF, no leading +):
+Wait conditions (DUR is HH:MM:SS or HH:MM:SS:FF, no leading +; or plain: 80s, 1m30s, 2h, 1h2m3s, or a bare number of seconds such as 80; at most 99:59:59. In HH:MM:SS minutes and seconds are 0-59: write 00:01:00 or 1m, not 00:00:60. timecode= takes only HH:MM:SS:FF):
   idle[=DUR]               the deck was moving after the last transport command and is now stopped or paused, and has stayed still for DUR (default 00:00:05; never less than about 3 s). Met at once if no transport command was sent since the last idle wait and the deck is stopped or paused. DV/HDV input only.
   signal[=DUR]             a signal has been present without a break for DUR (default 00:00:05)
   nosignal[=DUR]           no signal without a break for DUR (default 00:01:00)

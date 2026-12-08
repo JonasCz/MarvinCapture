@@ -41,7 +41,7 @@ run left to right as in `MarvinCaptureCLI`:
 |---|---|
 | `--play --pause --stop --ff --rew` | transport command; returns as soon as the deck has taken it |
 | `--goto HH:MM:SS:FF` | timecode search: wind there, settle, pause. Fails (exit 3) if it is not on the tape |
-| `--wait [COND,...]`, `--wait-any`, `--wait-all` | `idle[=DUR]`, `timecode=HH:MM:SS:FF`, `wallclock=DUR` (the capture conditions `signal`, `nosignal`, `captured` do not apply) |
+| `--wait [COND,...]`, `--wait-any`, `--wait-all` | `idle[=DUR]`, `timecode=HH:MM:SS:FF`, `wallclock=DUR` (DUR: `HH:MM:SS`, `HH:MM:SS:FF`, `80s`, `1m30s`, `2h`, `1h2m3s` or a bare number of seconds; the capture conditions `signal`, `nosignal`, `captured` do not apply) |
 | `--wind-speed X`, `--start-delay SEC`, `--search-settle SEC` | the timing model below |
 | `--reverse-search OP:X` | answer AV/C reverse search (PLAY FAST REVERSE `49` .. `OP`, hex; faster operands NOT_IMPLEMENTED) at X times real time, with DV search pictures; default none (all NOT_IMPLEMENTED, as before). To try the capture's retry winding back by search ([retry.md](retry.md)) |
 | `--channel N`, `--speed s100|s200|s400` | isochronous channel (default 63, the broadcast channel) and bus speed (default s100) |

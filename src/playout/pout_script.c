@@ -62,7 +62,7 @@ const char *pout_script_help_text(void)
         "                           block until all conditions are met\n"
         "  --wait [COND[,COND...]]  same as --wait-any; bare --wait is --wait-any idle\n"
         "\n"
-        "Wait conditions (DUR is HH:MM:SS or HH:MM:SS:FF, no leading +):\n"
+        "Wait conditions (DUR is HH:MM:SS or HH:MM:SS:FF, no leading +; or plain: 80s, 1m30s, 2h, 1h2m3s, or a bare number of seconds such as 80; at most 99:59:59. In HH:MM:SS minutes and seconds are 0-59: write 00:01:00 or 1m, not 00:00:60. timecode= takes only HH:MM:SS:FF):\n"
         "  idle[=DUR]               the deck was moving after the last transport command and is now stopped or paused, and has stayed still for DUR (default 00:00:05; never less than about 3 s)\n"
         "  timecode=HH:MM:SS:FF     the deck timecode reaches or passes this value in the direction the tape moves; fails if the deck goes idle first\n"
         "  wallclock=DUR            DUR of real time has passed since the wait began\n"

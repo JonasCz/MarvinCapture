@@ -97,17 +97,108 @@ double pin_tc_seconds(const pin_tc_t *tc, double fps)
 
 /* ---- wait conditions ---------------------------------------------------------- */
 
+/* A duration written with units: "80s", "1m30s", "2h", "1h2m3s" (h, m, s in that order, each at most
+ * once, at least one). Case does not matter. Returns 1 with *secs set, 0 if it is not that shape. */
+static int dur_parse_units(const char *s, long long *secs)
+{
+    long long total = 0;
+    int last = -1, any = 0;
+    while (*s) {
+        if (!isdigit((unsigned char)*s))
+            return 0;
+        long long v = 0;
+        int nd = 0;
+        for (; isdigit((unsigned char)*s); s++) {
+            if (++nd > 9)
+                return 0;
+            v = v * 10 + (*s - '0');
+        }
+        int u = tolower((unsigned char)*s);
+        int rank = u == 'h' ? 0 : u == 'm' ? 1 : u == 's' ? 2 : -1;
+        if (rank < 0 || rank <= last)
+            return 0;
+        last = rank;
+        any = 1;
+        total += v * (rank == 0 ? 3600 : rank == 1 ? 60 : 1);
+        s++;
+    }
+    if (!any)
+        return 0;
+    *secs = total;
+    return 1;
+}
+
 int pin_dur_parse(const char *s, pin_tc_t *out, char *why, size_t why_cap)
 {
+    static const char *shape =
+        "malformed (expected HH:MM:SS, HH:MM:SS:FF, 80s, 1m30s, 2h, 1h2m3s or a number of seconds)";
     char buf[16];
     size_t n = s ? strlen(s) : 0;
+    if (n == 0 || !strchr(s, ':')) {
+        /* plain: a bare number of seconds, or h/m/s units. No ':' anywhere, so it cannot be a timecode form. */
+        long long secs = 0;
+        int bare = n > 0;
+        for (size_t i = 0; i < n; i++)
+            if (!isdigit((unsigned char)s[i]))
+                bare = 0;
+        if (bare) {
+            if (n > 9) {
+                why_set(why, why_cap, "too long (at most 99:59:59)");
+                return 0;
+            }
+            secs = atoll(s);
+        } else if (!dur_parse_units(s, &secs)) {
+            why_set(why, why_cap, shape);
+            return 0;
+        }
+        if (secs > 359999) {
+            why_set(why, why_cap, "too long (at most 99:59:59)");
+            return 0;
+        }
+        if (out) {
+            memset(out, 0, sizeof(*out));
+            out->h = (int)(secs / 3600);
+            out->m = (int)(secs / 60 % 60);
+            out->s = (int)(secs % 60);
+            out->sep = ':';
+        }
+        return 1;
+    }
     if (n == 8) {
         snprintf(buf, sizeof(buf), "%s:00", s);
     } else if (n == 11) {
         snprintf(buf, sizeof(buf), "%s", s);
     } else {
-        why_set(why, why_cap, "malformed (expected HH:MM:SS or HH:MM:SS:FF)");
+        why_set(why, why_cap, shape);
         return 0;
+    }
+    /* In an otherwise valid HH:MM:SS[:FF] duration, minutes or seconds over 59 are a likely slip
+     * (wallclock=00:00:60): say what was meant. Durations only; timecodes keep pin_tc_parse's message. */
+    int ok = 1;
+    for (int i = 0; i < 11; i++) {
+        int sep = i == 2 || i == 5 || i == 8;
+        if (sep ? buf[i] != ':' : !isdigit((unsigned char)buf[i]))
+            ok = 0;
+    }
+    if (ok) {
+        int h = (buf[0] - '0') * 10 + (buf[1] - '0');
+        int m = (buf[3] - '0') * 10 + (buf[4] - '0');
+        int sec = (buf[6] - '0') * 10 + (buf[7] - '0');
+        if (m > 59 || sec > 59) {
+            long long t = h * 3600LL + m * 60LL + sec;
+            if (why && why_cap) {
+                const char *field = m > 59 ? "minutes" : "seconds";
+                if (t > 359999)
+                    snprintf(why, why_cap, "%s must be 0-59 (and the duration is over 99:59:59)", field);
+                else if (n == 11)
+                    snprintf(why, why_cap, "%s must be 0-59; did you mean %02lld:%02lld:%02lld:%.2s?", field, t / 3600,
+                             t / 60 % 60, t % 60, buf + 9);
+                else
+                    snprintf(why, why_cap, "%s must be 0-59; did you mean %02lld:%02lld:%02lld?", field, t / 3600,
+                             t / 60 % 60, t % 60);
+            }
+            return 0;
+        }
     }
     return pin_tc_parse(buf, out, why, why_cap);
 }
@@ -139,7 +230,7 @@ int pin_script_cond_parse(const char *tok, pin_script_cond_t *out, char *why, si
     else if (n == 8 && strncmp(tok, "captured", n) == 0) c.kind = PIN_COND_CAPTURED;
     else {
         why_set(why, why_cap, "expected idle, signal, nosignal, timecode=HH:MM:SS:FF, wallclock=DUR or captured=DUR "
-                              "(DUR is HH:MM:SS or HH:MM:SS:FF)");
+                              "(DUR is HH:MM:SS, HH:MM:SS:FF, 80s, 1m30s, 2h, 1h2m3s or seconds)");
         return 0;
     }
     char name[16];
@@ -310,7 +401,7 @@ const char *pin_script_help_text(void)
         "  --wait [COND[,COND...]]  same as --wait-any; bare --wait is --wait-any idle\n"
         "  Any number of waits can follow each other; they run one after another.\n"
         "\n"
-        "Wait conditions (DUR is HH:MM:SS or HH:MM:SS:FF, no leading +):\n"
+        "Wait conditions (DUR is HH:MM:SS or HH:MM:SS:FF, no leading +; or plain: 80s, 1m30s, 2h, 1h2m3s, or a bare number of seconds such as 80; at most 99:59:59. In HH:MM:SS minutes and seconds are 0-59: write 00:01:00 or 1m, not 00:00:60. timecode= takes only HH:MM:SS:FF):\n"
         "  idle[=DUR]               the deck was moving after the last transport command and is now stopped or paused, and has stayed still for DUR (default 00:00:05; never less than about 3 s). Met at once if no transport command was sent since the last idle wait and the deck is stopped or paused. DV/HDV input only.\n"
         "  signal[=DUR]             a signal has been present without a break for DUR (default 00:00:05)\n"
         "  nosignal[=DUR]           no signal without a break for DUR (default 00:01:00)\n"
