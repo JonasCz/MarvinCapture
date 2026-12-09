@@ -50,6 +50,10 @@ session engine"). The traps:
   split's failed close; a failed open mid-capture (`open_failed()`) ends it and stops the deck. `capture_guard()` (disk reserve,
   writer failure) runs from dv_tick / analog_tick / the replay loops;
   `stream_failed()` handles a read loop that returned by itself (unplug).
+- **Black + silent DV frames are "no signal"** (`dv_blank.h`): `dv_on_unit()` is now a gate in
+  front of `dv_unit_arrived()` (the old body); held / dropped frames never reach the file,
+  preview, timecode or retry engine. A capture with `start_deck` still waiting for its first
+  frame gets the no-signal timeout from its PLAY (`waiting_first_frame()`, `idle_since()`).
 - Bus reset during a capture ends it (`PIN_STOP_CAMERA_LOST`, user's decision:
   a loose cable must not silently lose frames), then the usual re-scan runs.
   The bus watch runs while `capture_active()`.

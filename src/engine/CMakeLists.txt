@@ -24,6 +24,7 @@ add_library(pinnacle_engine_pure STATIC
     dv_audio.c
     hdv_aux.c
     dv_error.c
+    dv_blank.c
     hdv_error.c
     pin_estimate.c
     pin_freeprobe.c
@@ -87,6 +88,7 @@ if(PIN_BUILD_TESTS)
     pinnacle_engine_test(test_pin_script_eval)
     pinnacle_engine_test(test_pin_audio_resample)
     pinnacle_engine_test(test_dv_error)
+    pinnacle_engine_test(test_dv_blank)
     pinnacle_engine_test(test_hdv_error)
     pinnacle_engine_test(test_pin_estimate)
     pinnacle_engine_test(test_pin_freeprobe)
@@ -102,7 +104,7 @@ if(PIN_BUILD_TESTS)
     # also check the recordings the fixture-setup test pin_test_data makes at test time
     # (tests/CMakeLists.txt, tests/data/README.md), and test_dv_error a camera's recording
     # in tests/data when there
-    foreach(t test_dv_error test_hdv_error test_pin_vidfmt)
+    foreach(t test_dv_error test_dv_blank test_hdv_error test_pin_vidfmt)
         target_compile_definitions(${t} PRIVATE TEST_DATA_DIR="${PIN_TEST_DATA}")
         set_tests_properties(${t} PROPERTIES FIXTURES_REQUIRED pin_test_data)
     endforeach()

@@ -50,6 +50,7 @@
 #include "pin_hdv_audio.h"
 #include "pin_audio_resample.h"
 #include "pin_closer.h"
+#include "dv_blank.h"
 
 #include <pthread.h>
 #include <stdint.h>
@@ -230,6 +231,9 @@ struct pin_session {
     /* not yet committed raw units (DV frames, HDV pictures, PAT/PMT), so a confirmed scene cut
      * can be back-dated to its first frame (pin_holdback.h; zeroed = not initialised) */
     pin_holdback_t hold;
+    /* DV black picture + no sound = no signal (dv_blank.h): held / dropped frames. Only the
+     * thread that delivers the units (dv_on_unit()) touches it; zeroed = nothing held. */
+    dv_blank_gate_t blank_gate;
     hdv_psi_t hdv_psi_out;   /* HDV with retry: the latest PAT/PMT committed (the order the file
                                 gets units in; units arrive up to minutes earlier, pin_retry.h) */
     hdv_psi_t hdv_psi;       /* HDV: the latest PAT/PMT the stream sent (dv_write_cb()), to start
@@ -323,6 +327,8 @@ struct pin_session {
     double deck_cmd_done_s;       /* when the last transport command was answered */
     int rewind_done;              /* CAPTURE_START: the rewind-to-start has finished */
     int start_play_sent;          /* CAPTURE_START: PLAY already sent for this capture */
+    double start_play_s;          /* when (maybe_begin_capture()): the no-signal timeout of a
+                                     capture still waiting for its first frame counts from it */
     int rewind_failed;            /* the deck refused or did not answer that rewind's REW */
 
     /* Retry of bad sections (pin_retry.h): the engine while a capture with retry runs */

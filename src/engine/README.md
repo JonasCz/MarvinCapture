@@ -25,6 +25,11 @@ executables in `tests/engine/` (no framework, nonzero exit = failure).
   damage propagation through the GOP). Tests: `test_dv_error`,
   `test_hdv_error` (synthetic frames plus the `tests/data` fixtures).
 
+- **`dv_blank.[ch]`** — black picture + no sound counts as "no signal" (DV): the
+  per-frame test from the DC coefficients and the audio peak, and the gate that
+  holds a short run and drops a confirmed one. Tests: `test_dv_blank`,
+  `test_replay_dv_blank`.
+
 - **`pin_estimate.[ch]`** — capture size estimates: default data rates (DV and
   HDV 13 GB/h, analog AVI computed from the picture size, FFV1 30 GB/h), the
   FFV1 rate learned from the last 10 minutes of a capture

@@ -310,8 +310,21 @@ from the stream loop's tick hook, about every 100 ms). Rules that matter:
   the recording (it keeps PLAY into blank tape), so the no-signal timeout is the
   only end-of-recording detection.
 - **Blank section at the start.** A capture started while the deck is already
-  in a blank section never gets a first frame and stays "capturing" (internally READY); the no-signal
-  limit only applies after the first frame.
+  in a blank section never gets a first frame and stays "capturing" (internally READY). With
+  `start_deck` (the engine sent PLAY itself) the no-signal timeout runs from that PLAY
+  (`waiting_first_frame()`, `idle_since()`) and ends it with `PIN_STOP_NO_SIGNAL`; without it the
+  wait has no limit (the user may still have to press play). Reasoned from the code, not tried on
+  a deck: the replay has no deck.
+- **Black picture and no sound is no signal** (DV, `dv_blank.h`). Some cameras and decks
+  send valid DV frames with a black picture and quiet noise for sound over unrecorded tape (or a
+  recording with the lens cap on). `dv_on_unit()` holds such frames; after 10 in a row (0.4 s
+  PAL) they are dropped as if nothing arrived: no file is written (or a running one gets
+  nothing), `signal` goes to 0 at once so the preview shows its no-signal screen, the timecode
+  and recording date are cleared, the no-signal timeout runs, and the retry engine sees the
+  signal end there (no re-reads of black tape). A shorter black run (a fade) goes on in order.
+  Thresholds: every luma block Y <= 32, chroma within 8 of neutral, audio peak below -50 dBFS.
+  Tested with `test_dv_blank` and `test_replay_dv_blank`; a real 2005 tape's black section
+  (Y 20, sound peak -57 dBFS) is detected in every frame. Not tried live on a camera.
 - Not yet verified on hardware: `pin_capture_stop_ex` variants (GUI only) and
   bus reset / camera loss during a capture.
 - The deck's own timecode while winding is described under "Timecode while

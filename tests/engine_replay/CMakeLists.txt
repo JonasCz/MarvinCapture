@@ -151,6 +151,13 @@ target_link_libraries(test_replay_mixed_dv PRIVATE marvin-core pinnacle_sinks)
 add_test(NAME test_replay_mixed_dv COMMAND test_replay_mixed_dv "${PIN_TEST_DATA}")
 pin_engine_replay_test_env(test_replay_mixed_dv)
 set_tests_properties(test_replay_mixed_dv PROPERTIES TIMEOUT 60)
+# Black picture + no sound is no signal (dv_blank.h): not written. Links pinnacle_engine_pure
+# for dv_blank_check() on the files it wrote.
+add_executable(test_replay_dv_blank test_replay_dv_blank.c)
+target_link_libraries(test_replay_dv_blank PRIVATE marvin-core pinnacle_sinks pinnacle_engine_pure)
+add_test(NAME test_replay_dv_blank COMMAND test_replay_dv_blank "${PIN_TEST_DATA}")
+pin_engine_replay_test_env(test_replay_dv_blank)
+set_tests_properties(test_replay_dv_blank PROPERTIES TIMEOUT 60)
 # DV -> HDV -> DV (and HDV -> DV) with per-kind aspect and the title: libavformat reads the files.
 add_executable(test_replay_mixed_kind test_replay_mixed_kind.c)
 target_link_libraries(test_replay_mixed_kind PRIVATE marvin-core pinnacle_sinks)
@@ -208,7 +215,7 @@ endif()
 set_tests_properties(test_replay_dv_baseline test_replay_dv_formats test_replay_retry
     test_replay_preview test_replay_preview_pacing test_pin_script_run test_pin_check_output
     test_replay_hdv test_replay_hdv_split test_replay_hdv_mov test_replay_unplug test_replay_hwenc test_replay_hwenc_open
-    test_replay_mixed_dv test_replay_status_numbers test_replay_mixed_kind test_replay_dv_loss test_replay_hdv_loss test_replay_stop_waiting test_replay_disk test_replay_fat32 test_cli_pipe test_replay_lifecycle
+    test_replay_mixed_dv test_replay_dv_blank test_replay_status_numbers test_replay_mixed_kind test_replay_dv_loss test_replay_hdv_loss test_replay_stop_waiting test_replay_disk test_replay_fat32 test_cli_pipe test_replay_lifecycle
     PROPERTIES FIXTURES_REQUIRED pin_test_data)
 
 # Playback of the files a capture writes (pin_media_*, pin_player_*), every container.

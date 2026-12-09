@@ -414,8 +414,11 @@ Any DV or HDV camera, with a tape that has unrecorded gaps, pauses and stills. C
 - **Blank tape**: a capture that starts on blank tape never gets a first frame and stays
   "capturing"; the end of the tape shows only through the no-signal timeout
   ([deck-control.md](deck-control.md)). The no-signal timeout does not run before the
-  first frame (by design: the user may still have to press play); Stop works while
-  waiting (`test_replay_stop_waiting`).
+  first frame (by design: the user may still have to press play), except for a capture
+  that pressed PLAY itself (`start_deck`): there it runs from that PLAY. Stop works while
+  waiting (`test_replay_stop_waiting`). DV frames with a black picture and no sound count
+  as no data (`dv_blank.h`, `test_replay_dv_blank`); to try on hardware: a tape with an
+  unrecorded or lens-cap section, with and without "Automatic rewind & capture".
 - **DV frames lost at a dropout**: whole frames the DBC says never arrived count as
   dropped, partial ones as error frames (`test_reassembler_loss`, `test_replay_dv_loss`).
   Check the counts against a real dropout. A hole of about 26 NTSC frames or more wraps the

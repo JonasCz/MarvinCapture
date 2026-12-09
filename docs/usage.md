@@ -24,7 +24,8 @@ Two ways in, both on the same core library:
   & stop tape"). While capturing both stop buttons are available, however the
   capture was started: "continue tape" never sends deck Stop, "stop tape"
   always does.
-  When the camera stops sending (end of tape, blank tape) the preview shows
+  When the camera stops sending (end of tape, blank tape), or sends only a black
+  picture with no sound (DV; such frames are not written), the preview shows
   "No camera or deck signal" and, if the "Stop no signal (min)" option is on,
   "Stopping capture in 5m30s" with a bar running down; the same time is
   appended to the stop button. At zero the capture stops and, for "Automatic

@@ -1987,6 +1987,8 @@ static void dv_reasm_restart(dv_ctx_t *ctx)
 {
     if (ctx->reasm)
         dv_reassembler_restart(ctx->reasm);
+    /* black+silent frames still held are no part of the file that ends (dv_blank.h) */
+    dv_blank_gate_reset(&ctx->s->blank_gate);
 }
 
 /* The same after a capture that ended some other way (a user's Stop, an error): the held
@@ -1996,6 +1998,7 @@ static void dv_reasm_discard(dv_ctx_t *ctx)
 {
     if (ctx->reasm)
         dv_reassembler_discard(ctx->reasm);
+    dv_blank_gate_reset(&ctx->s->blank_gate);
 }
 
 /* Forward decls: defined further down (near handle_inline_commands()), but
@@ -2383,11 +2386,10 @@ static int retry_routes(const pin_session_t *s)
     return s->retry && s->sink && s->capture_began;
 }
 
-static void dv_on_unit(dv_format_t fmt, const uint8_t *data, size_t len, void *user)
+static void dv_unit_arrived(dv_format_t fmt, const uint8_t *data, size_t len, void *user)
 {
     dv_ctx_t *ctx = user;
     pin_session_t *s = ctx->s;
-    ctx->units_out++;
 
     pin_session_lock(s);
     pin_kind_t kind = fmt == DV_FORMAT_HDV ? PIN_KIND_HDV : PIN_KIND_DV;
@@ -2668,6 +2670,59 @@ static void dv_on_unit(dv_format_t fmt, const uint8_t *data, size_t len, void *u
     if (signal_back)
         pin_session_push_event(s, PIN_EVT_INPUT_FORMAT, 0, NULL);
     pin_session_unlock(s);
+}
+
+/* A held black+silent DV frame goes on after all (dv_blank.h): as it would have at once. */
+static void dv_blank_pass(void *user, const uint8_t *data, size_t len)
+{
+    dv_unit_arrived(DV_FORMAT_DV, data, len, user);
+}
+
+/* dv_output_t.on_unit: every frame / picture. A DV frame with a black picture and no sound is
+ * "no signal" (dv_blank.h): once a short run of them confirms it, they are dropped as if nothing
+ * arrived, so the file, preview, timecode, no-signal stop and retry engine all see no signal. */
+static void dv_on_unit(dv_format_t fmt, const uint8_t *data, size_t len, void *user)
+{
+    dv_ctx_t *ctx = user;
+    pin_session_t *s = ctx->s;
+    ctx->units_out++;
+    if (fmt != DV_FORMAT_DV) {
+        dv_blank_gate_flush(&s->blank_gate, dv_blank_pass, ctx);
+        if (s->blank_gate.blank) {
+            dv_blank_gate_reset(&s->blank_gate);
+            pin_logf(PIN_LOG_INFO, "session: the picture and sound are back (HDV)\n");
+        }
+        dv_unit_arrived(fmt, data, len, ctx);
+        return;
+    }
+    dv_blank_info_t bi;
+    int blank = dv_blank_check(data, len, &bi);
+    switch (dv_blank_gate_feed(&s->blank_gate, data, len, blank, dv_blank_pass, ctx)) {
+    case DV_BLANK_BACK:
+        pin_logf(PIN_LOG_INFO, "session: the picture and sound are back (luma DC %d, audio peak %d)\n",
+                 bi.luma_dc_max, bi.audio_peak);
+        /* fall through */
+    case DV_BLANK_GO:
+        dv_unit_arrived(fmt, data, len, ctx);
+        break;
+    case DV_BLANK_ENTERED:
+        pin_logf(PIN_LOG_INFO,
+                 "session: black picture and no sound (luma DC %d, chroma DC %d, audio peak %d): "
+                 "treated as no signal\n", bi.luma_dc_max, bi.chroma_dc_max, bi.audio_peak);
+        pin_session_lock(s);
+        /* no signal from here (not only once dv_tick()'s 1 s without data ran out), and no
+         * timecode or recording date for frames that count as none */
+        s->signal = 0;
+        s->hdv_tc_live = 0;
+        s->timecode[0] = 0;
+        s->rec_datetime[0] = 0;
+        pin_session_push_event(s, PIN_EVT_INPUT_FORMAT, 0, NULL);
+        pin_session_unlock(s);
+        break;
+    case DV_BLANK_HELD:
+    case DV_BLANK_DROPPED:
+        break;
+    }
 }
 
 static void dv_flush_pending(pin_session_t *s)
@@ -3316,6 +3371,23 @@ static void start_capture_now(pin_session_t *s, uint16_t camera_node)
     }
 }
 
+/* A capture that sent PLAY itself (start_deck) and waits for the first frame to open its file.
+ * Caller holds the lock. */
+static int waiting_first_frame(const pin_session_t *s)
+{
+    return s->state == PIN_STATE_READY && s->capture_want_start && s->start_play_sent &&
+           !s->rewind_before_capture;
+}
+
+/* Where the no-signal timeout counts from: the last frame, or for a capture waiting for its
+ * first frame the PLAY it sent, whichever is later. Caller holds the lock. */
+static double idle_since(const pin_session_t *s)
+{
+    if (waiting_first_frame(s) && s->start_play_s > s->last_data_s)
+        return s->start_play_s;
+    return s->last_data_s;
+}
+
 /* Called right after a CAPTURE_START command, and again from dv_on_unit()/
  * analog_video_cb() whenever stream_kind_known newly becomes true: decides
  * whether the capture can actually begin now, needs to wait for the stream
@@ -3341,6 +3413,7 @@ static void maybe_begin_capture(pin_session_t *s, uint16_t camera_node)
      * until PLAY has been sent. */
     if (with_deck && !s->start_play_sent) {
         s->start_play_sent = 1;
+        s->start_play_s = pin_session_now();
         deck_send(s, camera_node, PIN_DECK_CMD_PLAY);
     }
     if (!s->stream_kind_known)
@@ -3766,7 +3839,7 @@ static void dv_tick(void *user)
      * (retry_tick() moves capture_start_s on by that time) */
     if (s->state == PIN_STATE_CAPTURING && s->capture_start_s > 0)
         s->elapsed_s = pin_session_now() - s->capture_start_s;
-    s->idle_s = pin_session_now() - s->last_data_s;
+    s->idle_s = pin_session_now() - idle_since(s);
     closer_collect_counts(s);
     if (s->writer) {
         pin_writer_stats_t wst;
@@ -3805,6 +3878,15 @@ static void dv_tick(void *user)
                          s->elapsed_s > s->capture_opts.max_duration_minutes * 60.0;
     int idle_stop = s->capture_opts.idle_stop_minutes > 0 &&
                     s->idle_s > s->capture_opts.idle_stop_minutes * 60.0;
+    /* a capture that pressed PLAY itself and still waits for its first frame (black tape,
+     * dv_blank.h, or none at all) gives up after the same no-signal timeout */
+    if (waiting_first_frame(s) && idle_stop) {
+        char mins[32], detail[PIN_TEXT_MAX];
+        minutes_text(s->capture_opts.idle_stop_minutes, mins, sizeof(mins));
+        snprintf(detail, sizeof(detail), "there was no camera or deck signal for %s", mins);
+        capture_end(s, PIN_STOP_NO_SIGNAL, detail, auto_stop_node(s, node));
+        set_state(s, PIN_STATE_READY);
+    }
     if (s->state == PIN_STATE_CAPTURING && (idle_stop || duration_stop)) {
         /* the last frame goes into the file that is ending (the lock is released for it; only
          * this thread changes the state, but the frame's own units can end the capture) */
@@ -5104,6 +5186,7 @@ void pin_session_close(pin_session_t *s)
     pin_closer_destroy(s->closer); /* before the event queue it reports to goes */
     pin_holdback_free(&s->hold);
     pin_split_free(&s->split);
+    dv_blank_gate_free(&s->blank_gate);
     /* The interface is released before the lock, so whoever takes the lock next can claim it
      * at once instead of failing with a USB error. */
     if (!s->is_replay)
@@ -5735,6 +5818,10 @@ static void status_fill_locked(pin_session_t *s, pin_status_snapshot_t *out)
     }
     out->idle_stop_remaining_s = -1;
     out->duration_remaining_s = -1;
+    if (waiting_first_frame(s) && s->capture_opts.idle_stop_minutes > 0) {
+        double rem = s->capture_opts.idle_stop_minutes * 60.0 - (pin_session_now() - idle_since(s));
+        out->idle_stop_remaining_s = rem > 0 ? rem : 0;
+    }
     if (s->state == PIN_STATE_CAPTURING) {
         double now = pin_session_now();
         if (s->capture_opts.idle_stop_minutes > 0) {

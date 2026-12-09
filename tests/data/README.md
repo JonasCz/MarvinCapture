@@ -32,6 +32,10 @@ changed. It takes about a second.
 | `analog-ffv1.mkv` | What an analog capture writes: FFV1 4:2:2 720x576 4:3 and FLAC, 2 s | `test_pin_player` |
 | `analog-yuy2.avi` | Uncompressed YUY2 720x576 4:3 and PCM in AVI, 1 s (the core has no rawvideo decoder; the player converts it itself) | `test_pin_player` |
 | `mjpeg.avi` | A codec the core cannot decode: `pin_player_open` must say `PIN_ERR_CODEC` | `test_pin_player` |
+| `dv-black.dv` | PAL DV, 50 frames (2 s): black picture (Y 20) and noise at about -57 dBFS for sound, as a camera sends over unrecorded tape | `test_dv_blank`, the source of the dumps below |
+| `dv-black-tone.dv` | The same picture, 14 frames, with a 1 kHz tone (sound: not "no signal") | `test_dv_blank` |
+| `ep88-pal-black-pal.bin` | `dv-pal-32k.dv`, `dv-black.dv`, `dv-pal-32k.dv`: black and silence between two recordings | `test_replay_dv_blank` |
+| `ep88-black.bin` | `dv-black.dv` alone: a tape with nothing on it | `test_replay_dv_blank` |
 
 The DV and TS files are ffmpeg's `testsrc2` pattern and a tone (the exact commands are in
 `make_fixtures.cmake`). The `ep88-*.bin` dumps are what the device would send for those

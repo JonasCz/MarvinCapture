@@ -39,7 +39,8 @@ set(files dv-pal.dv dv-ntsc.dv dv-pal-32k.dv hdv.ts hdv-720p.ts hdv-split-a1.ts 
           hdv-split-a2.ts hdv-split-b.ts hdv-repair.ts hdv-repair-closed.ts hdv-repair-jump.ts
           ep88-pal.bin ep88-ntsc.bin ep88-pal-ntsc.bin
           ep88-dv-hdv-dv.bin ep88-dv-stray.bin ep88-hdv-pid.bin ep88-pal-48k-32k.bin ep88-hdv-dv.bin
-          dv-pal.avi dv-pal.mov hdv.mkv hdv.mov analog-ffv1.mkv analog-yuy2.avi mjpeg.avi)
+          dv-pal.avi dv-pal.mov hdv.mkv hdv.mov analog-ffv1.mkv analog-yuy2.avi mjpeg.avi
+          dv-black.dv dv-black-tone.dv ep88-pal-black-pal.bin ep88-black.bin)
 
 file(SHA256 "${CMAKE_CURRENT_LIST_FILE}" script_hash)
 file(SHA256 "${MAKE_EP88}" tool_hash)
@@ -109,6 +110,15 @@ expect_size(dv-ntsc.dv 3600000)
 ffmpeg(dv-pal-32k.dv -f lavfi -i testsrc2=size=720x576:rate=25:duration=0.55
        -f lavfi -i sine=frequency=1000:sample_rate=32000:duration=0.65 -pix_fmt yuv420p ${dv})
 expect_size(dv-pal-32k.dv 2016000)
+# "No signal" from a camera or deck (dv_blank.h): PAL, 50 frames (2 s) of a black picture
+# (Y 20, as a real one measured) with low noise for sound (peak about -57 dBFS, as there),
+# and 14 frames of the same picture with a tone (not silent: real content)
+ffmpeg(dv-black.dv -f lavfi -i color=c=0x050505:size=720x576:rate=25:duration=1.98
+       -f lavfi -i anoisesrc=sample_rate=48000:amplitude=0.0014:seed=1:duration=2.1 -pix_fmt yuv420p ${dv})
+expect_size(dv-black.dv 7200000)
+ffmpeg(dv-black-tone.dv -f lavfi -i color=c=0x050505:size=720x576:rate=25:duration=0.55
+       -f lavfi -i sine=frequency=1000:sample_rate=48000:duration=0.65 -pix_fmt yuv420p ${dv})
+expect_size(dv-black-tone.dv 2016000)
 
 # HDV-like MPEG-2 TS, 2 s: 1440x1080 interlaced top field first, 25 fps, 12-picture GOPs
 # with a GOP timecode, BT.709, MP2 audio, and the PIDs of a real camera (PMT 0x81, video
@@ -211,6 +221,10 @@ make_ep88(ep88-dv-stray.bin dv-pal-32k.dv hdv.ts@300 dv-pal-32k.dv)
 make_ep88(ep88-hdv-pid.bin hdv.ts hdv-720p.ts)
 make_ep88(ep88-pal-48k-32k.bin dv-pal.dv dv-pal-32k.dv)
 make_ep88(ep88-hdv-dv.bin hdv.ts dv-pal.dv)
+#   pal-black-pal PAL DV (14 frames), 2 s of black and silence, PAL DV (14): test_replay_dv_blank
+#   black         only black and silence (2 s): no file
+make_ep88(ep88-pal-black-pal.bin dv-pal-32k.dv dv-black.dv dv-pal-32k.dv)
+make_ep88(ep88-black.bin dv-black.dv)
 
 file(WRITE "${stamp}" "${key}")
 message(STATUS "Test fixtures made in ${OUT}")
