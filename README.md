@@ -61,7 +61,7 @@ More details in [docs/hardware.md](docs/hardware.md). (of interesting note: the 
 
 ## Installation & Usage
 
-**Installers are on the [Releases page](https://github.com/JonasCz/MarvinCapture/releases).** They are not code-signed (I don't want to pay for this), so each OS warns about them first, follow these steps to install anyway.
+**Installers are on the [Releases page](https://github.com/JonasCz/MarvinCapture/releases/latest).** They are not code-signed (I don't want to pay for this), so each OS warns about them first, follow these steps to install anyway.
 
 ### macOS
 
@@ -122,7 +122,7 @@ This installs `/usr/bin/MarvinCaptureCLI` (program, core library and firmware ar
 To uninstall: `sudo apt remove marvincapture`.
 
 ### Android:
-* Install the APK from the releases section. Note that Android is less well tested as I don't use it myself.
+* Install the APK from the releases section. Note that Android is less well tested as I don't use it myself. Note that it's not in the Play Store both due to me not wanting to pay, and due to store policies which would prevent redistributing Pinnacle's firmware that runs on the device.
 
 ## Reliability, performance & correctness
 
