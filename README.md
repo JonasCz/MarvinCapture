@@ -17,12 +17,12 @@ Pinnacle's driver internally calls these "Marvin", hence the naming.
 
 ## Features
 
-Modern, native GUIs for Windows and Mac, plus a flexible command-line application for Windows, Mac, and Linux, allowing video capture to various file formats, with options mostly focused on high quality archival and preservation.
+Modern, native GUIs for Windows, Mac & Android, plus a flexible command-line application for Windows, Mac, and Linux, allowing video capture to various file formats, with options mostly focused on high quality archival and preservation.
 
 ![screenshot MacOS](docs/images/screenshot-mac.jpg)
 
 * Native applications for Mac/Windows
-* Application for Android, (intended for use with tapeless camcorder setups, does not have all features)
+* Application for Android, (intended mostly for use with tapeless camcorder setups, does not have all features) ([screenshot](docs/images/MarvinCapture-android-screenshot.avif))
 * Command-line interface for Mac/Windows/Linux, exposing all features that the GUI has and designed for use in automated piplelines, exposing deck controls/capture actions, and timeouts. The GUI can also be launched via command line and given configuration and actions to execute.
 * Both sharing a user-space LibUSB based driver.
 * Support for multiple instances at a time, each instance can connect to a different device.
