@@ -40,6 +40,24 @@ Android ticked, if the [Android signing key](#android-signing-key) is not set up
 (`publish-release.sh` itself also refuses a debug-signed APK). Publish from a run with
 all seven platforms: the release only holds the installers of the platforms the run built.
 
+### Build provenance
+
+Before the release is created, the Release job signs a
+[build provenance attestation](https://docs.github.com/en/actions/concepts/security/artifact-attestations)
+for every installer (`actions/attest`): a Sigstore-signed statement that the file with this
+SHA-256 was built by `.github/workflows/build.yml` of this repository, from which commit and in
+which run. They are listed under
+[Attestations](https://github.com/JonasCz/MarvinCapture/attestations) and checked with the GitHub CLI:
+
+```sh
+gh attestation verify MarvinCapture-<version>-macos-arm64.pkg --repo JonasCz/MarvinCapture
+```
+
+This fails for a file that was not built by a workflow run of this repository (for example
+one replaced on the Releases page afterwards). It says where a file was built, not that it is
+code-signed: the OS warnings stay. Installers of an "artifacts only" run, and ones released from
+a local checkout with `publish-release.sh`, have no attestation.
+
 ## Tests
 
 With **Run the ctest suite** ticked, each desktop job runs the whole ctest suite before

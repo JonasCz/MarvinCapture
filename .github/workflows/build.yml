@@ -333,6 +333,10 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      # for the build provenance attestation (only this job, which builds nothing, can sign)
+      id-token: write
+      attestations: write
+      artifact-metadata: write
     steps:
       - uses: actions/checkout@v5
 
@@ -355,6 +359,18 @@ jobs:
           find "$RUNNER_TEMP/installers" -mindepth 2 -type f \( -name '*.exe' -o -name '*.pkg' -o -name '*.deb' -o -name '*.apk' \) \
             -exec mv -t "$RUNNER_TEMP/installers" {} +
           ls -l "$RUNNER_TEMP/installers"
+
+      # Signed build provenance (docs/ci.md, "Build provenance"): binds each installer's SHA-256 to
+      # this repository, workflow, commit and run, so `gh attestation verify` can tell a file
+      # built here from one that was swapped in. Before the release, so none goes out without it.
+      - name: Attest the installers
+        uses: actions/attest@v4
+        with:
+          subject-path: |
+            ${{ runner.temp }}/installers/*.exe
+            ${{ runner.temp }}/installers/*.pkg
+            ${{ runner.temp }}/installers/*.deb
+            ${{ runner.temp }}/installers/*.apk
 
       - name: Create the release
         env:

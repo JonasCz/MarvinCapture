@@ -63,6 +63,8 @@ More details in [docs/hardware.md](docs/hardware.md). (of interesting note: the 
 
 **Installers are on the [Releases page](https://github.com/JonasCz/MarvinCapture/releases/latest).** They are not code-signed (I don't want to pay for this), so each OS warns about them first, follow these steps to install anyway.
 
+To check that a downloaded installer was built by this repository's GitHub Actions workflow (releases after 1.1), use the [GitHub CLI](https://cli.github.com): `gh attestation verify <file> --repo JonasCz/MarvinCapture`.
+
 ### macOS
 
 Download and run the .pkg installer to install the GUI application and command line tools.
