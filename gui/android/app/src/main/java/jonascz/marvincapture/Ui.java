@@ -42,7 +42,7 @@ final class Ui {
 
     /** The palette (res/values/colors.xml, values-night for dark): set by applyTheme, which the
      *  activity calls before it builds its views and again when the system theme changes. */
-    static int TEXT, TEXT2, TEXT3, WARN, ERROR, ACCENT, ON_ACCENT, CARD, PANEL, BUTTON, TRACK;
+    static int TEXT, TEXT2, TEXT3, WARN, ERROR, ACCENT, ON_ACCENT, CARD, PANEL, BUTTON, TRACK, BOX, BOX_BORDER;
     static boolean dark = true;
 
     static void applyTheme(Context c) {
@@ -59,6 +59,8 @@ final class Ui {
         PANEL = c.getColor(R.color.ui_panel);
         BUTTON = c.getColor(R.color.ui_button);
         TRACK = c.getColor(R.color.ui_track);
+        BOX = c.getColor(R.color.ui_box);
+        BOX_BORDER = c.getColor(R.color.ui_box_border);
     }
 
     static int dp(Context c, float v) {
@@ -113,6 +115,51 @@ final class Ui {
         l.setOrientation(LinearLayout.HORIZONTAL);
         l.setGravity(Gravity.CENTER_VERTICAL);
         return l;
+    }
+
+    /** The card look of the status and the audio meters: a background just off the panel's, a faint
+     *  1 dp border, 6 dp corners. */
+    static GradientDrawable card(Context c) {
+        GradientDrawable d = new GradientDrawable();
+        d.setColor(BOX);
+        d.setStroke(dp(c, 1), BOX_BORDER);
+        d.setCornerRadius(dp(c, 6));
+        return d;
+    }
+
+    /** Two blocks of lines: stacked while narrower than {@code minDp}, side by side (the second right
+     *  aligned) when wider. */
+    static final class SplitRow extends LinearLayout {
+        private final int minPx;
+        private final View first, second;
+
+        SplitRow(Context c, int minDp, View first, View second) {
+            super(c);
+            minPx = dp(c, minDp);
+            this.first = first;
+            this.second = second;
+            addView(first);
+            addView(second);
+            arrange(false);
+        }
+
+        private void arrange(boolean wide) {
+            setOrientation(wide ? HORIZONTAL : VERTICAL);
+            first.setLayoutParams(wide ? weight(1) : fillWidth());
+            LinearLayout.LayoutParams p = wide ? wrap() : fillWidth();
+            if (wide) p.leftMargin = dp(getContext(), 16);
+            p.gravity = wide ? Gravity.BOTTOM : Gravity.START;
+            second.setLayoutParams(p);
+            if (second instanceof TextView) ((TextView) second).setGravity(wide ? Gravity.END : Gravity.START);
+        }
+
+        @Override
+        protected void onMeasure(int wSpec, int hSpec) {
+            boolean wide = MeasureSpec.getMode(wSpec) != MeasureSpec.UNSPECIFIED
+                    && MeasureSpec.getSize(wSpec) >= minPx;
+            if (wide != (getOrientation() == HORIZONTAL)) arrange(wide);
+            super.onMeasure(wSpec, hSpec);
+        }
     }
 
     static LinearLayout.LayoutParams wrap() {

@@ -18,6 +18,9 @@
 
 package jonascz.marvincapture;
 
+import android.app.NotificationManager;
+import android.content.Context;
+
 import java.util.HashMap;
 
 /**
@@ -91,6 +94,13 @@ final class Settings {
     /** Show the deck buttons (rewind, play, stop, fast forward) and make the capture button "rewind and capture". */
     static boolean deckControls() { return getBool("gui.deck_controls", false); }
     static boolean keepScreenOn() { return getBool("gui.keep_screen_on", false); }
+    /** "Capture in background" as chosen (unset: on if notifications already work). It needs the
+     *  notifications (the foreground service's), so backgroundCapture() is what applies. */
+    static boolean backgroundCaptureChosen(Context c) { return getBool("gui.background_capture", notificationsEnabled(c)); }
+    static boolean backgroundCapture(Context c) { return backgroundCaptureChosen(c) && notificationsEnabled(c); }
+    static boolean notificationsEnabled(Context c) {
+        return c.getSystemService(NotificationManager.class).areNotificationsEnabled();
+    }
     static boolean cpuKeepBusy() { return getBool("gui.cpu_keep_busy", false); }
     static boolean audioKeepAlive() { return getBool("gui.audio_keepalive", false); }
 

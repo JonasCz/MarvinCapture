@@ -343,7 +343,13 @@ then closes the session.
   `pin_close` that finalises) and end with it; then the service leaves the foreground
   and posts the result: a normal end as a notification, an abnormal one
   (`pin_stop_reason_abnormal`) as a dialog when the activity is visible, else as a
-  high-priority notification. `POST_NOTIFICATIONS` is asked before the first capture.
+  high-priority notification. Options > Background > "Capture in background"
+  (`gui.background_capture`; unset = on if notifications already work) needs notifications: turning it
+  on asks for `POST_NOTIFICATIONS`, or opens the app's notification settings once the system no longer
+  asks. Off (or notifications blocked): the service still goes to the foreground, on the minimal
+  "Capture while the app is open" channel, the screen is kept on, and leaving the app (`onStop`) stops
+  the capture (`CaptureService.appHidden`); the foreground service keeps the process alive while the
+  files are finalised, and a dialog says why it stopped.
 - Close order (as on macOS): audio detach, preview detach (both synchronous: the
   real-time callback and the render thread are out of the core when they return),
   then `pin_close` on the "Core open/close" thread (it blocks until files are

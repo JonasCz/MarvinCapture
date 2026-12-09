@@ -62,6 +62,8 @@ final class OptionsPanel extends LinearLayout {
         void showAbout();
         void optionsChanged();
         void inputPicked(int input);
+        boolean canAskNotifications();
+        void backgroundCaptureToggled(boolean on);
     }
 
     private static final int[] IDLE_PRESETS = { 0, 1, 2, 3, 5, 10, 15, 30, 60 };
@@ -70,6 +72,9 @@ final class OptionsPanel extends LinearLayout {
     private final Host host;
     private final LinearLayout content;
     private final TextView lockedNote;
+    private Switch bgSwitch;
+    private TextView bgHelp;
+    private boolean bgLoading;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final ArrayList<View> lockable = new ArrayList<>();
     private final ArrayList<BooleanSupplier> lockableCond = new ArrayList<>();
@@ -236,10 +241,23 @@ final class OptionsPanel extends LinearLayout {
         dvBlock.addView(hdvKind, Ui.fillWidth());
         content.addView(dvBlock, Ui.fillWidth());
 
+        // background: capture on when the app is left (needs the notifications)
+        content.addView(Ui.header(c, "Background"));
+        bgSwitch = new Switch(c);
+        bgSwitch.setText("Capture in background");
+        bgSwitch.setTextSize(15);
+        bgSwitch.setTextColor(Ui.TEXT);
+        bgSwitch.setPadding(0, Ui.dp(c, 8), 0, 0);
+        bgSwitch.setOnCheckedChangeListener((b, on) -> { if (!bgLoading) host.backgroundCaptureToggled(on); });
+        content.addView(bgSwitch, Ui.fillWidth());
+        bgHelp = Ui.help(c, "");
+        content.addView(bgHelp);
+        refreshBackground();
         // screen: for every input
         content.addView(Ui.header(c, "Screen"));
         content.addView(toggle(c, "Keep the screen on during a capture",
-                "Otherwise the screen turns off as usual; the capture carries on either way.",
+                "Otherwise the screen turns off as usual and the capture carries on. With Capture in background off, "
+                        + "the screen stays on during a capture.",
                 "gui.keep_screen_on", Settings.keepScreenOn(), on -> host.optionsChanged(), false));
         // performance: analog capture only (DV and HDV do not need them); both off by default
         perfBlock = Ui.column(c);
@@ -338,6 +356,19 @@ final class OptionsPanel extends LinearLayout {
     /** The options stay on screen (a tablet): no close button. */
     void setPermanent(boolean on) {
         closeButton.setVisibility(on ? GONE : VISIBLE);
+    }
+
+    /** The background switch and its line: on only while the notifications allow it. */
+    void refreshBackground() {
+        if (bgSwitch == null) return;
+        Context c = getContext();
+        bgLoading = true;
+        bgSwitch.setChecked(Settings.backgroundCapture(c));
+        bgLoading = false;
+        bgHelp.setText(Settings.notificationsEnabled(c)
+                ? "Keeps capturing when you leave the app, with a notification. When off, leaving the app stops a capture."
+                : host.canAskNotifications() ? "This will prompt to allow notifications"
+                : "You'll need to allow notifications for MarvinCapture before turning this on");
     }
 
     private interface BoolSink { void set(boolean on); }

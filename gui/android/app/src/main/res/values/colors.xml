@@ -20,4 +20,7 @@
     <color name="ui_panel">#FFF7F5FA</color>
     <color name="ui_button">#1F000000</color>
     <color name="ui_track">#26000000</color>
+    <!-- the status and audio cards: halfway between panel and card, a faint border -->
+    <color name="ui_box">#FFF0EDF4</color>
+    <color name="ui_box_border">#14000000</color>
 </resources>

@@ -88,7 +88,7 @@ public final class MainActivity extends Activity implements CaptureService.Liste
     private String replayPath;
     private int pendingInput = -1;          // a launcher shortcut's input, applied once the service state is known
     private boolean libraryRequested;       // a launcher shortcut asked for the library
-    private boolean permissionPending, permissionDenied, askedNotifications, startAfterPermission;
+    private boolean permissionPending, permissionDenied, backgroundAfterSettings;
 
     private MainLayout root;
     private SurfaceView surface;
@@ -109,7 +109,7 @@ public final class MainActivity extends Activity implements CaptureService.Liste
     private LibraryView library;
     private Glyphs.Button libraryBtn;
     private View[] infoViews;
-    private View scrimTop, scrimBottom;
+    private View scrimTop;
     private boolean captionEmpty = true;
     private final ColorDrawable panelBg = new ColorDrawable(), optionsBg = new ColorDrawable();
     private final Handler handler = new Handler(Looper.getMainLooper());
@@ -190,6 +190,11 @@ public final class MainActivity extends Activity implements CaptureService.Liste
         super.onStart();
         if (root == null) return;
         visible = true;
+        if (backgroundAfterSettings) {   // back from the notification settings
+            backgroundAfterSettings = false;
+            if (Settings.notificationsEnabled(this)) Settings.setBool("gui.background_capture", true);
+        }
+        if (options != null) options.refreshBackground();
         updateLibraryCount();
         Core.previewSetVisible(MarvinApp.renderer, true);
         if (svc != null) {
@@ -208,6 +213,7 @@ public final class MainActivity extends Activity implements CaptureService.Liste
             if (svc != null) {
                 svc.setListener(this, false);
                 svc.setMonitorWanted(false);
+                svc.appHidden();
             }
         }
         super.onStop();
@@ -447,15 +453,21 @@ public final class MainActivity extends Activity implements CaptureService.Liste
         recBadge.addView(recText, Ui.wrap());
         recBadge.setVisibility(View.GONE);
         preview.addView(recBadge);
-        // fades in the theme's panel colour at the top and bottom of the picture, where it goes behind
-        // the status and navigation bars, so their icons stay legible over any picture
-        int fade = (Ui.PANEL & 0x00ffffff) | 0xb8000000;
+        // the theme's panel colour behind the status bar where the picture goes under it (landscape
+        // phones), so its icons stay legible over any picture: even over the bar, then a short fade
+        int fade = (Ui.PANEL & 0x00ffffff) | 0x80000000, clear = Ui.PANEL & 0x00ffffff;
+        int edge = Ui.dp(this, MainLayout.SCRIM_EDGE_DP);
+        android.graphics.drawable.ShapeDrawable scrim = new android.graphics.drawable.ShapeDrawable(new android.graphics.drawable.shapes.RectShape());   // the shader needs a shape
+        scrim.setShaderFactory(new android.graphics.drawable.ShapeDrawable.ShaderFactory() {
+            @Override public android.graphics.Shader resize(int w, int h) {
+                float solid = h > 0 ? Math.max(0f, 1f - (float) edge / h) : 0f;
+                return new android.graphics.LinearGradient(0, 0, 0, h, new int[] { fade, fade, clear },
+                        new float[] { 0f, solid, 1f }, android.graphics.Shader.TileMode.CLAMP);
+            }
+        });
         scrimTop = new View(this);
-        scrimTop.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, new int[] { fade, Ui.PANEL & 0x00ffffff }));
-        scrimBottom = new View(this);
-        scrimBottom.setBackground(new GradientDrawable(GradientDrawable.Orientation.BOTTOM_TOP, new int[] { fade, Ui.PANEL & 0x00ffffff }));
+        scrimTop.setBackground(scrim);
         preview.addView(scrimTop);
-        preview.addView(scrimBottom);
         // a tap on the picture shows the hidden panel for a moment while capturing (overlay mode)
         preview.setOnClickListener(v -> {
             if (overlay && capturingNow) {
@@ -498,27 +510,31 @@ public final class MainActivity extends Activity implements CaptureService.Liste
         statusShort.setTypeface(Typeface.DEFAULT_BOLD);
         statusShort.setMaxLines(2);
         statusShort.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        top.addView(statusShort, Ui.fillWidth());
+        // the status card: the short status on top, the details below it (two columns when wide)
+        LinearLayout statusCard = Ui.column(this);
+        statusCard.setBackground(Ui.card(this));
+        statusCard.setPadding(Ui.dp(this, 12), Ui.dp(this, 8), Ui.dp(this, 12), Ui.dp(this, 10));
+        statusCard.addView(statusShort, Ui.fillWidth());
+        LinearLayout lines = Ui.column(this);
         signalLine = Ui.line(this, 14, Ui.TEXT2);
         signalLine.setPadding(0, Ui.dp(this, 4), 0, 0);
-        top.addView(signalLine, Ui.fillWidth());
+        lines.addView(signalLine, Ui.fillWidth());
         framesLine = Ui.line(this, 14, Ui.TEXT2);
+        framesLine.setSingleLine(false);   // a narrow column (tablet) wraps it rather than cut the drop count
+        framesLine.setMaxLines(2);
         framesLine.setPadding(0, Ui.dp(this, 2), 0, 0);
         framesLine.setOnClickListener(v -> detail("Frames", svc != null ? svc.status().text(Core.SS_FRAMES_DETAIL) : ""));
-        top.addView(framesLine, Ui.fillWidth());
+        lines.addView(framesLine, Ui.fillWidth());
         storageLine = Ui.text(this, "", 14, Ui.TEXT2);
         storageLine.setFontFeatureSettings("tnum");
         storageLine.setMaxLines(2);
         storageLine.setPadding(0, Ui.dp(this, 2), 0, 0);
         storageLine.setOnClickListener(v -> detail("Storage", svc != null ? svc.status().text(Core.SS_STORAGE_DETAIL) : ""));
-        top.addView(storageLine, Ui.fillWidth());
+        statusCard.addView(new Ui.SplitRow(this, 520, lines, storageLine), Ui.fillWidth());
+        top.addView(statusCard, Ui.fillWidth());
         // the audio card: the level meters with the monitor's speaker button at their right
         LinearLayout audio = Ui.row(this);
-        GradientDrawable abg = new GradientDrawable();
-        abg.setColor(Ui.CARD);
-        abg.setStroke(Ui.dp(this, 1), Ui.TRACK);
-        abg.setCornerRadius(Ui.dp(this, 10));
-        audio.setBackground(abg);
+        audio.setBackground(Ui.card(this));
         audio.setPadding(Ui.dp(this, 12), Ui.dp(this, 4), Ui.dp(this, 4), Ui.dp(this, 4));
         meters = new LevelMeterView(this, null);
         audio.addView(meters, Ui.weight(1));
@@ -528,7 +544,7 @@ public final class MainActivity extends Activity implements CaptureService.Liste
         spl.leftMargin = Ui.dp(this, 10);
         audio.addView(speaker, spl);
         LinearLayout.LayoutParams ml = Ui.fillWidth();
-        ml.topMargin = Ui.dp(this, 10);   // as far below the status text as it is below the panel's top
+        ml.topMargin = Ui.dp(this, 10);   // the gap between the status and audio cards
         top.addView(audio, ml);
         scroll.addView(top);
         controls.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
@@ -646,7 +662,6 @@ public final class MainActivity extends Activity implements CaptureService.Liste
         updateBars(video);
         show(card, !video);
         show(scrimTop, video);
-        show(scrimBottom, video);
         if (!video) {
             String why;
             if (!has) {
@@ -745,19 +760,25 @@ public final class MainActivity extends Activity implements CaptureService.Liste
         if (!capturing) revealed = false;
         updatePanels(true);
         if (options != null) options.setInput(Settings.input());
-        boolean keepOn = capturing && Settings.keepScreenOn();
+        // a capture that stops when the app is left must not be stopped by the screen timeout
+        boolean keepOn = capturing && (Settings.keepScreenOn() || !Settings.backgroundCapture(this));
         if (keepOn) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
     }
 
     /** Status / navigation bar icons: dark ones on the light theme, except over a black picture. */
     private void updateBars(boolean video) {
-        // landscape: the picture is behind the bars and fades into the panel colour there, so the theme's
+        // landscape: the picture is behind the bars; the status bar fades into the panel colour, so the theme's
         // icons do; portrait: the bar is over the preview's black, unless the card (the theme's colour) shows
         boolean lib = library != null && library.isOpen();
-        boolean lightBars = !Ui.dark && (lib || !(video && !root.isLandscape()));
+        boolean land = root.isLandscape();
+        boolean lightStatus = !Ui.dark && (lib || !(video && !land));
+        // landscape: the navigation bar is over the picture itself (no scrim there): light icons
+        boolean lightNav = !Ui.dark && (lib || !(video && land));
         int mask = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS | WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS;
-        getWindow().getInsetsController().setSystemBarsAppearance(lightBars ? mask : 0, mask);
+        getWindow().getInsetsController().setSystemBarsAppearance(
+                (lightStatus ? WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS : 0)
+                        | (lightNav ? WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS : 0), mask);
     }
 
     /** The line under the stop button (port of captureSubtitleText): the no-signal countdown if it
@@ -890,23 +911,42 @@ public final class MainActivity extends Activity implements CaptureService.Liste
             svc.stopCapture();
             return;
         }
-        if (Build.VERSION.SDK_INT >= 33 && !askedNotifications
-                && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
-            // the capture notification (progress, Stop) needs it; asked before the first capture
-            askedNotifications = true;
-            startAfterPermission = true;
-            requestPermissions(new String[] { Manifest.permission.POST_NOTIFICATIONS }, REQ_NOTIFICATIONS);
-            return;
-        }
         planCapture();
+    }
+
+    // ---- capture in background: needs the notifications --------------------------------------------
+
+    /** The system's prompt can still be shown (else only the app's notification settings help). */
+    @Override
+    public boolean canAskNotifications() {
+        return Build.VERSION.SDK_INT >= 33
+                && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                && (!Settings.getBool("gui.notifications_asked", false)
+                    || shouldShowRequestPermissionRationale(Manifest.permission.POST_NOTIFICATIONS));
+    }
+
+    @Override
+    public void backgroundCaptureToggled(boolean on) {
+        backgroundAfterSettings = false;
+        if (!on || Settings.notificationsEnabled(this)) {
+            Settings.setBool("gui.background_capture", on);
+        } else if (canAskNotifications()) {
+            Settings.setBool("gui.notifications_asked", true);
+            requestPermissions(new String[] { Manifest.permission.POST_NOTIFICATIONS }, REQ_NOTIFICATIONS);
+        } else {
+            // turned on in onStart if the notifications are allowed there
+            backgroundAfterSettings = true;
+            startActivity(new Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                    .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, getPackageName()));
+        }
+        if (options != null) options.refreshBackground();
     }
 
     @Override
     public void onRequestPermissionsResult(int code, String[] perms, int[] results) {
-        if (code == REQ_NOTIFICATIONS && startAfterPermission) {
-            startAfterPermission = false;
-            planCapture();   // with or without notifications
-        }
+        if (code != REQ_NOTIFICATIONS) return;
+        if (Settings.notificationsEnabled(this)) Settings.setBool("gui.background_capture", true);
+        if (options != null) options.refreshBackground();
     }
 
     /** Port of planCapture: the core checks the output, the app asks what it reports, then starts. */

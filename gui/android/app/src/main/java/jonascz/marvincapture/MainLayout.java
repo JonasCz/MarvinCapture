@@ -47,6 +47,8 @@ import android.view.ViewGroup;
 final class MainLayout extends ViewGroup {
     /** The narrowest the controls get before they overlay the picture instead of docking. */
     static final int PANEL_MIN_DP = 300;
+    /** The status bar scrim's fade below the bar. */
+    static final int SCRIM_EDGE_DP = 8;
     private static final int TABLET_SIDE_DP = 380;
 
     interface ModeListener {
@@ -230,7 +232,7 @@ final class MainLayout extends ViewGroup {
     static final class PreviewFrame extends ViewGroup {
         private int bx, by, bw, bh;
         private int l, t, r, b;
-        private int topScrim, bottomScrim;
+        private int topScrim;
 
         PreviewFrame(Context c) {
             super(c);
@@ -255,15 +257,12 @@ final class MainLayout extends ViewGroup {
             getChildAt(0).measure(MeasureSpec.makeMeasureSpec(bw, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(bh, MeasureSpec.EXACTLY));
             getChildAt(1).measure(MeasureSpec.makeMeasureSpec(w, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(h, MeasureSpec.EXACTLY));
             getChildAt(2).measure(MeasureSpec.makeMeasureSpec(bw, MeasureSpec.AT_MOST), MeasureSpec.makeMeasureSpec(bh, MeasureSpec.AT_MOST));
-            // scrims (children 3 and 4) where the picture goes behind the status / navigation bar
+            // the scrim (child 3) where the picture goes behind the status bar (landscape phones only;
+            // in portrait the picture starts below it)
             float d = getResources().getDisplayMetrics().density;
-            topScrim = by < t ? Math.round(t - by + 24 * d) : 0;
-            int under = by + bh - (h - b);
-            bottomScrim = under > 0 ? Math.round(under + 24 * d) : 0;
-            if (getChildCount() > 4) {
+            topScrim = by < t ? Math.round(t - by + SCRIM_EDGE_DP * d) : 0;
+            if (getChildCount() > 3)
                 getChildAt(3).measure(MeasureSpec.makeMeasureSpec(bw, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(topScrim, MeasureSpec.EXACTLY));
-                getChildAt(4).measure(MeasureSpec.makeMeasureSpec(bw, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(bottomScrim, MeasureSpec.EXACTLY));
-            }
             setMeasuredDimension(w, h);
         }
 
@@ -276,10 +275,7 @@ final class MainLayout extends ViewGroup {
             int m = (int) (12 * getResources().getDisplayMetrics().density);
             int top = Math.max(by, t) + m;   // never under the status bar
             badge.layout(bx + m, top, bx + m + badge.getMeasuredWidth(), top + badge.getMeasuredHeight());
-            if (getChildCount() > 4) {
-                getChildAt(3).layout(bx, by, bx + bw, by + topScrim);
-                getChildAt(4).layout(bx, by + bh - bottomScrim, bx + bw, by + bh);
-            }
+            if (getChildCount() > 3) getChildAt(3).layout(bx, by, bx + bw, by + topScrim);
         }
     }
 }

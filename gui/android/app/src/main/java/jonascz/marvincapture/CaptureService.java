@@ -65,7 +65,7 @@ public final class CaptureService extends Service {
     private static final String TAG = MarvinApp.TAG;
     static final String ACTION_FOREGROUND = "jonascz.marvincapture.FOREGROUND";
     static final String ACTION_STOP = "jonascz.marvincapture.STOP";
-    private static final String CH_CAPTURE = "capture", CH_RESULT = "result", CH_ALERT = "alert";
+    private static final String CH_CAPTURE = "capture", CH_CAPTURE_OPEN = "capture_open", CH_RESULT = "result", CH_ALERT = "alert";
     private static final int NOTIF_ONGOING = 1, NOTIF_RESULT = 2;
 
     interface Listener {
@@ -135,6 +135,8 @@ public final class CaptureService extends Service {
     // it becomes visible.
     private String unseenTitle, unseenText;
     private boolean foregroundDenied;   // startForeground failed for this busy period; not retried every tick
+    private String ongoingChannel = CH_CAPTURE;   // chosen when the capture starts
+    private boolean stoppedHidden;   // the capture was stopped because the app was left
 
     private final BroadcastReceiver detachReceiver = new BroadcastReceiver() {
         @Override
@@ -160,6 +162,12 @@ public final class CaptureService extends Service {
         NotificationManager nm = getSystemService(NotificationManager.class);
         NotificationChannel ch = new NotificationChannel(CH_CAPTURE, "Capture in progress", NotificationManager.IMPORTANCE_LOW);
         ch.setDescription("Shown while a capture runs or its files are being finalised");
+        ch.setShowBadge(false);
+        nm.createNotificationChannel(ch);
+        // "Capture in background" off: the service still goes to the foreground (so the files are
+        // finalised when the app is left), but with a minimal notification
+        ch = new NotificationChannel(CH_CAPTURE_OPEN, "Capture while the app is open", NotificationManager.IMPORTANCE_MIN);
+        ch.setDescription("Shown while a capture runs with Capture in background off");
         ch.setShowBadge(false);
         nm.createNotificationChannel(ch);
         ch = new NotificationChannel(CH_RESULT, "Capture finished", NotificationManager.IMPORTANCE_DEFAULT);
@@ -512,6 +520,8 @@ public final class CaptureService extends Service {
             unseenTitle = unseenText = null;
             getSystemService(NotificationManager.class).cancel(NOTIF_RESULT);
             updateWakeLock(true);
+            stoppedHidden = false;
+            ongoingChannel = Settings.backgroundCapture(this) ? CH_CAPTURE : CH_CAPTURE_OPEN;
             // the activity calls startForegroundService(ACTION_FOREGROUND) right after
         }
         return st;
@@ -524,6 +534,15 @@ public final class CaptureService extends Service {
 
     void stopCapture() {
         if (session != 0) Core.captureStop(session);
+    }
+
+    /** The activity is no longer visible: with "Capture in background" off a running capture stops
+     *  (the service is still in the foreground, so its files are finalised). */
+    void appHidden() {
+        if (session == 0 || !(status.isCapturing() || startPending()) || Settings.backgroundCapture(this)) return;
+        Log.i(TAG, "app left with Capture in background off: stopping the capture");
+        stoppedHidden = true;
+        stopCapture();
     }
 
     /** True for a moment after an accepted start, until the status shows the capture (or 3 s). */
@@ -629,7 +648,13 @@ public final class CaptureService extends Service {
         switch (kind) {
             case Core.EVT_CAPTURE_ENDED:
                 endReported = true;
-                if (Core.stopReasonAbnormal(a)) {
+                if (stoppedHidden) {
+                    stoppedHidden = false;
+                    pendingFinished = null;
+                    reportProblem("Capture stopped", "The capture stopped when you left MarvinCapture. To keep "
+                            + "capturing in the background, turn on Capture in background in the options."
+                            + (text.isEmpty() ? "" : "\n\n" + text));
+                } else if (Core.stopReasonAbnormal(a)) {
                     pendingFinished = null;
                     reportProblem("Capture stopped", text);
                 } else {
@@ -692,7 +717,7 @@ public final class CaptureService extends Service {
     }
 
     private Notification buildOngoing() {
-        Notification.Builder b = new Notification.Builder(this, CH_CAPTURE)
+        Notification.Builder b = new Notification.Builder(this, ongoingChannel)
                 .setSmallIcon(R.drawable.ic_notification)
                 .setContentIntent(openAppIntent())
                 .setOngoing(true)
