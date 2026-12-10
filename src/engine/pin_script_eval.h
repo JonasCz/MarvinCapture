@@ -53,6 +53,7 @@ typedef struct {
     double fps;                 /* frame rate for durations with frames, <= 0 means 25 */
     int capture_active;         /* an open capture has begun writing (its first frame arrived) */
     uint64_t capture_frames;    /* ... and has written this many frames so far (pin_status_snapshot_t.frames) */
+    int tape_end;               /* the deck left PLAY by itself (pin_status_snapshot_t.deck_left_play) */
 } pin_script_obs_t;
 
 typedef struct {

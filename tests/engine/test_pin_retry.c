@@ -882,7 +882,7 @@ static void test_permanent(void)
     int bad = check_complete(t, &g_out, "permanent");
     CHECK(bad == 4, "crease: the damage stays");
     CHECK(st.sections_failed == 1, "crease: counted as failed");
-    CHECK(st.rewinds == 3, "crease: every attempt used while damage is left");
+    CHECK(st.rewinds == PIN_RETRY_ATTEMPTS_DEFAULT, "crease: every attempt used while damage is left");
     tape_free(t);
 }
 

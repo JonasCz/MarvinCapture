@@ -48,6 +48,8 @@ add_library(pinnacle_engine_pure STATIC
     pin_ui_text.c
     pin_drop_log.c
     pin_playdir.c
+    pin_tapeend.c
+    pin_locate.c
     pin_update.c
     pin_exe_dir.c
 )
@@ -103,6 +105,8 @@ if(PIN_BUILD_TESTS)
     pinnacle_engine_test(test_pin_ui_text)
     pinnacle_engine_test(test_pin_drop_log)
     pinnacle_engine_test(test_pin_playdir)
+    pinnacle_engine_test(test_pin_tapeend)
+    pinnacle_engine_test(test_pin_locate)
     pinnacle_engine_test(test_pin_update)
     pinnacle_engine_test(test_pin_retry)
     # also check the recordings the fixture-setup test pin_test_data makes at test time

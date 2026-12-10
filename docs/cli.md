@@ -34,6 +34,7 @@ Settings:
   --split                  scene split (DV/HDV): a confirmed timecode or recording-date break (HDV: or a jump of the camera's clock) starts a new file. Always on for hdv-mov and hdv-mkv. Files are named NAME-0001.EXT, NAME-0002.EXT, ... (NAME is the --capture path without its extension). A new file is only started once the new scene is at least 1 s and 1 MB long; shorter scraps are appended to the previous file.
   --title T                metadata title, stored by avi, ffv1-mkv, h264-mkv, hevc-mkv, dv-avi, dv-mov, dv-h264-mkv, dv-hevc-mkv, hdv-mov, hdv-mkv and the analog NUT stream on stdout, and by raw .ts/.m2t (hdv-ts, also on stdout) as the DVB service name (ffprobe: the program's service_name; MediaInfo: "Service name"). Raw .dv (dv) files have no title. A tape that switches between DV and HDV gets it in each file whose format stores one.
   --keep-raw               keep the raw .dv/.ts next to a rewrapped file
+  --retry                  DV/HDV: retry bad sections with 2 re-reads of each at most (the GUIs' default); see --retry-attempts. Off unless given.
   --retry-attempts N       DV/HDV: retry bad sections, N re-reads of each at most (1 to 10; 0 = off, the default). When the camera reads damage (dirt, a dropout), the capture winds back, reads the section again and keeps the best of every read (DV block by block, HDV GOP by GOP), so the file gets the cleanest copy the tape gives; a section with damage left gets all N. Bad spots close together are re-read in one go. Needs a camera that takes deck commands (start the tape with --play as usual); not with --capture -. Like the other --retry settings, it comes before the first action and applies to every capture.
   --retry-window S         the longest stretch of tape held for one retry, 10 to 3600 seconds (at most 600 with --retry-store ram), or 0 (default): automatic, up to the whole tape
   --retry-preroll S        how far before a bad section the deck starts playing again, 1 to 30 seconds, or 0 (default): learned, just enough for how precisely the deck lands (twice the scatter of its landings plus a second to settle; 3 s for reverse search and 6 s for rewind until measured)
@@ -54,7 +55,7 @@ Settings:
   --hue N                  -128 to 127 (default 0); works on NTSC only, ignored for PAL and SECAM
   --sharpness N            0 to 3 (default 2); the decoder chip has four steps only
   --audio-gain N           in tenths of a dB, -345 to 120 in steps of 15 (default 0 = 0 dB)
-  --log FILE               also write everything printed (with --debug: the debug log) into FILE, overwriting it; use this rather than piping into Tee-Object: Ctrl+C on a PowerShell pipeline kills the program before it can finish the file. Only before the first action.
+  --log FILE               also write everything printed (with --debug: the debug log) into FILE, overwriting it; use this rather than piping into Tee-Object: Ctrl+C on a PowerShell pipeline kills the program before it can finish the file. Only before the first action. Without it there is still a log of every run, with more detail than is printed (the core's info lines), in the same folder as the GUI's (the system's temporary folder: MarvinCaptureCLI-DATE-TIME-PID.log, deleted after 7 days); its path is printed at the start.
   --debug                  status as one plain line per second, plus debug logging (raw AV/C traffic, bring-up details)
   --exit-when-done         GUI only: close the window when the steps finish, with the exit code below. The CLI always exits when done and ignores this.
   Settings cannot change while a capture is open (from --capture until the next transport action, --capture or the end of the arguments).
@@ -69,6 +70,8 @@ Actions:
                              WIND:     wind-ff wind-rew wind-hs-rew wind-stop (c4 75 / 65 / 45 / 60: = --ff, --rew, high speed rewind, --stop)
   --avc-play OP, --avc-wind OP
                            the same with the operand byte in hex (0x00 to 0xff): PLAY 00 20 c3 OP / WIND 00 20 c4 OP, also for operands without a name
+  --seek HH:MM:SS:FF       winds the tape to this timecode and leaves the deck paused there (within a few frames): FF or REW to a few seconds before it (watching the deck's timecode while it winds), then PLAY up to it and PAUSE. --play --capture FILE after it captures from there. Closes an open capture first. Fails with exit 3 when the tape ends first or the deck shows no timecode (blank tape). DV/HDV input only.
+  --where                  prints where the tape is: the deck's state, its timecode and the camera's name. Moves nothing; an open capture stays open (its state and timecode come from the capture then). DV/HDV input only.
   --list-play-modes        asks the deck which of the modes above it has (AV/C SPECIFIC INQUIRY, answered without moving the tape) and prints one line per mode: IMPLEMENTED, NOT IMPLEMENTED, REJECTED or no answer. DV/HDV input only.
   --capture PATH           start capturing to PATH; the file format comes from --format, else from the extension, else the default (see --format). It stays open across any number of waits and closes at the next transport action, the next --capture or the end of the arguments, whichever comes first. Put a wait after it, or the end of the arguments is reached at once and the capture closes immediately.
                            A tape that changes format (DV/HDV, PAL/NTSC, HDV 1080i/720p; aspect or audio mode too, except into raw .dv) goes on in a new file in the new format, NAME-0002.EXT and so on (with --split: the next scene number). On a FAT32 drive, which takes no file over 4 GiB, a DV or HDV file goes on in the next one the same way before it gets there; an analog capture stops there, exit 4.
@@ -84,31 +87,35 @@ Wait conditions (DUR is HH:MM:SS or HH:MM:SS:FF, no leading +; or plain: 80s, 1m
   idle[=DUR]               the deck was moving after the last transport command and is now stopped or paused, and has stayed still for DUR (default 00:00:05; never less than about 3 s). Met at once if no transport command was sent since the last idle wait and the deck is stopped or paused. DV/HDV input only.
   signal[=DUR]             a signal has been present without a break for DUR (default 00:00:05)
   nosignal[=DUR]           no signal without a break for DUR (default 00:01:00)
-  timecode=HH:MM:SS:FF     the deck timecode reaches or passes this value in the direction the tape moves; fails if the deck goes idle first. DV/HDV input only.
+  tape-end                 the deck left PLAY by itself after playing the tape forward for a moment: it stopped, or rewound or searched back on its own, as camcorders do at the end of the tape (or someone pressed stop on it). A command from this program (a retry winding back, --stop) is not counted. DV/HDV input only.
+  timecode=HH:MM:SS:FF     the deck timecode reaches or passes this value in the direction the tape moves; fails if the deck goes idle first. DV/HDV input only. While winding the deck says its timecode only about once a second, so the tape goes on well past it before a following --stop: to position the tape use --seek.
   wallclock=DUR            DUR of real time has passed since the wait began
   captured=DUR             the file of the open capture is DUR long: frames written, divided by the frame rate. Time without a signal does not count. Counted over the whole capture, not from the start of the wait. Needs an open --capture before it in the arguments; works on every input.
   Analog inputs only allow signal, nosignal, wallclock and captured.
+  To the end of a tape: --wait-any tape-end,nosignal=00:01:00. tape-end ends it where the camera stops or rewinds by itself; nosignal where it plays on into blank tape after the last recording (many camcorders do), which tape-end does not see.
 
 How a wait is evaluated (polled about 10 times a second):
-  - wallclock, timecode and captured latch: once met they stay met for the rest of that wait.
+  - wallclock, timecode, captured and tape-end latch: once met they stay met for the rest of that wait.
   - idle, signal and nosignal are states: the durations count only inside the current wait (from its start or from when the state began, if later), and under --wait-all they must all be true at the same moment.
   - --wait-any: a condition that is met beats one that failed (timecode when the deck went idle first), whatever the order; the wait fails only when every condition has failed. --wait-all: one failure fails the wait. No camera or no tape fails idle and timecode at once.
   - wallclock counts from the start of the wait, not from the first captured frame: after --play --capture f --wait wallclock=00:00:15 the file is shorter by the time the deck needs to start playing (about 3 s seen). Use captured= for the length of the file.
   - Winding for a duration (--rew/--ff --wait wallclock=00:00:30) depends on the deck's wind speed, so the position reached is not precise; do not use it to position the tape. Many decks report the timecode only while playing or stopped, so timecode waits are most reliable during --play.
 
-Exit codes: 0 ok, 1 usage error, 2 device or bring-up error, 3 deck error, 4 capture ended abnormally (including a file that could not be written completely when it was closed, which gives 4 also after Ctrl-C or a deck error), 5 a capture received no video (nothing written), 130 cancelled (Ctrl-C; also SIGTERM, SIGHUP and SIGQUIT, and closing the console window on Windows: the files are finished first. A second Ctrl-C quits at once and leaves the files unfinished; the other signals never do). A capture that gets no video, e.g. an empty tape, leaves no file; the later steps still run and the script exits 5 at the end, unless a more severe error (1-4, 130) occurs first.
+Exit codes: 0 ok, 1 usage error, 2 device or bring-up error, 3 deck error, 4 capture ended abnormally (including a file that could not be written completely when it was closed, which gives 4 also after Ctrl-C or a deck error), 5 a capture received no video (nothing written), 130 cancelled (Ctrl-C; also SIGTERM, SIGHUP and SIGQUIT, and closing the console window on Windows: the files are finished first, and a tape this command line started is stopped. A second Ctrl-C quits at once and leaves the files unfinished; the other signals never do. A process killed outright (Task Manager, Stop-Process, taskkill /F, kill -9) can do neither: the files are left unfinished and the tape keeps running). A capture that gets no video, e.g. an empty tape, leaves no file; the later steps still run and the script exits 5 at the end, unless a more severe error (1-4, 130) occurs first.
 
 Examples:
-  Capture the whole tape; stops once the deck reaches the end:
-    --rew --wait --play --capture tape01.avi --wait
+  Capture the whole tape, retrying bad sections; stops at the end of the tape, or after a minute of blank tape:
+    --retry --rew --wait --play --capture tape01.avi --wait-any tape-end,nosignal=00:01:00 --stop
   A clip between two timecodes, then stop the tape:
-    --rew --wait --play --wait-any timecode=00:14:30:00 --capture clip.dv --wait-any timecode=00:21:00:00 --stop
+    --seek 00:14:30:00 --play --capture clip.dv --wait-any timecode=00:21:00:00 --stop
+  Where is the tape?
+    --where
   Analog: wait for a signal, stop 30 s after it is lost or after 4 hours:
     -i svideo --std pal --capture vhs.mkv --wait-any signal=00:00:05 --wait-any nosignal=00:00:30,captured=04:00:00
   Stop when the deck is idle and the picture has been gone for 10 s:
     --rew --wait --play --capture t.avi --wait-all idle,nosignal=00:00:10
 
--h, --help, or no arguments at all: this text, followed by the device list.
+-h, --help, or no arguments at all: this text, followed by the device list. --list-devices: the device list alone. --version: the version.
 ```
 
 ## MarvinPlayout
@@ -160,11 +167,27 @@ Add `--exit-when-done` to close the window when the command-line steps finish;
 the process exit code is the one listed in the help text (the CLI always exits
 when done).
 
+## Log file and stopping
+
+Every run that opens a device writes a log where the GUI keeps its own (the system's temporary
+folder, `MarvinCaptureCLI-....log`, removed after 7 days), with the core's info lines that the
+terminal shows only with `--debug`. Its path is printed at the start (`Log: ...`) and again at the
+end when the run failed: attach it to a bug report. `--log FILE` still writes the terminal's lines
+to a file of your choice as well.
+
+Ctrl+C (or closing the console window) stops cleanly: an open capture is finished and complete,
+a moving tape is stopped, and the exit code is 130. Killing the process hard (Task Manager,
+`kill -9`, `taskkill /F`) leaves both unfinished. On macOS and Linux `kill N` (SIGTERM) stops a
+run in the background the same clean way; on Windows a run has to be stopped with Ctrl+C in its
+own console window (or by closing that window).
+
 ## Progress and summary
 
 While capturing, the CLI rewrites one status line on stderr, e.g.
 `REC 00:01:02:03  scene 1  12.5 MB  4 s  err 2  drops 0` (and while `--retry` works on a
-section, e.g. `Retry 1/3: rewinding to a 14 s section`). `err` counts frames
+section, e.g. `Retry 1/2: rewinding to a 14 s section`). While the signal is gone it says for
+how long, e.g. `REC 00:01:02:03  (no signal 0:42)  scene 1 ...`, so a `nosignal=` wait can be
+seen counting. `err` counts frames
 with errors (damaged DV/HDV data, see [usage.md](usage.md)); `drops` counts frames missing
 from the output. When a capture ends, a line stays on screen with the totals, e.g.
 `Frames 1,234, with errors 2, dropped 0` (plus `, N lost blocks` if any). Errors do not change

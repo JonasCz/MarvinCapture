@@ -375,6 +375,8 @@ public unsafe struct PinStatusSnapshot
     public double RetrySearchSpeed;
     // Appended later: the deck ejects on command (1), not (0), not known yet (-1).
     public int DeckCanEject;
+    // Appended later: the deck left PLAY by itself (the end of the tape); 0 again after our next command.
+    public int DeckLeftPlay;
 
     public string CameraName { get { fixed (byte* p = CameraNameBuf) return Utf8Fixed.Get(p, 96); } }
 

@@ -438,3 +438,11 @@ void pin_session_devices_wake(void)
     pthread_cond_broadcast(&g_cond);
     pthread_mutex_unlock(&g_mtx);
 }
+
+int pin_session_devices_enumerate(pin_device_info_t *out, int max)
+{
+    pthread_mutex_lock(&g_mtx);
+    pin_session_lister_fn lister = g_lister;
+    pthread_mutex_unlock(&g_mtx);
+    return lister ? lister(out, max) : -1;
+}

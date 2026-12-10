@@ -566,6 +566,33 @@ static void test_idle_duration(void)
     CHECK(EVAL(&c1, 1, 0, &o, &t) == PIN_EVAL_MET, "3.1 s");
 }
 
+static void test_tape_end(void)
+{
+    pin_script_track_t t;
+    pin_script_track_init(&t);
+    char why[128] = "";
+    pin_script_obs_t o = obs(1, PIN_DECK_PLAYING, 1, "00:10:00:00");
+    pin_script_track_wait_begin(&t, &o);
+    CHECK(ev1("tape-end", &o, &t, why, sizeof(why)) == PIN_EVAL_PENDING, "tape-end: playing");
+    o = obs(2, PIN_DECK_REWINDING, 0, "");
+    o.tape_end = 1;
+    CHECK(ev1("tape-end", &o, &t, why, sizeof(why)) == PIN_EVAL_MET, "tape-end: the deck left PLAY by itself");
+    /* with nosignal, the first one met ends it */
+    pin_script_cond_t cs[2] = { cond("tape-end"), cond("nosignal=00:01:00") };
+    pin_script_track_init(&t);
+    o = obs(10, PIN_DECK_PLAYING, 0, "");
+    pin_script_track_wait_begin(&t, &o);
+    CHECK(pin_script_eval(cs, 2, 0, &o, &t, NULL, why, sizeof(why)) == PIN_EVAL_PENDING, "any: pending");
+    o = obs(71, PIN_DECK_PLAYING, 0, "");
+    CHECK(pin_script_eval(cs, 2, 0, &o, &t, NULL, why, sizeof(why)) == PIN_EVAL_MET, "any: blank tape ends it");
+    /* no camera: fails at once */
+    pin_script_track_init(&t);
+    o = obs(1, PIN_DECK_UNKNOWN, 0, "");
+    o.camera_present = 0;
+    pin_script_track_wait_begin(&t, &o);
+    CHECK(ev1("tape-end", &o, &t, why, sizeof(why)) == PIN_EVAL_ERROR && strstr(why, "camera"), "tape-end: no camera");
+}
+
 int main(void)
 {
     test_idle_with_motion();
@@ -584,6 +611,7 @@ int main(void)
     test_captured();
     test_signal_resets_on_break();
     test_idle_duration();
+    test_tape_end();
     if (g_failures) {
         printf("%d failure(s)\n", g_failures);
         return 1;

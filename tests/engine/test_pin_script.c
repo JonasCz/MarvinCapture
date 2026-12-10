@@ -128,6 +128,14 @@ static void test_conditions(void)
     char why[160];
     pin_tc_t d;
     pin_script_cond_t c0;
+    CHECK(pin_script_cond_parse("tape-end", &c0, why, sizeof(why)) && c0.kind == PIN_COND_TAPE_END, "tape-end");
+    {
+        char t[32];
+        pin_script_cond_text(&c0, t, sizeof(t));
+        CHECK(strcmp(t, "tape-end") == 0, "tape-end text");
+    }
+    CHECK(!pin_script_cond_parse("tape-end=5s", &c0, why, sizeof(why)) && strstr(why, "no value"), "tape-end=: no value");
+    CHECK(!pin_script_cond_parse("tapeend", &c0, why, sizeof(why)) && strstr(why, "tape-end"), "the list names tape-end");
     CHECK(pin_dur_parse("01:02:03", &d, why, sizeof(why)) && d.h == 1 && d.m == 2 && d.s == 3 && d.f == 0, "dur HH:MM:SS");
     CHECK(pin_dur_parse("01:02:03:04", &d, why, sizeof(why)) && d.f == 4, "dur HH:MM:SS:FF");
     CHECK(!pin_dur_parse("01:02", &d, why, sizeof(why)), "dur too short");
@@ -291,8 +299,49 @@ static void test_cli_examples(void)
     pin_script_destroy(sc);
     CHECK(PARSE(sc, err, "--rew", "--retry-attempts", "3", "--capture", "t.avi", "--wait") == PIN_ERR_ARG &&
           strstr(err, "before the first action"), "retry settings are configuration");
-    CHECK(PARSE(sc, err, "--retry", "--capture", "t.avi", "--wait") == PIN_ERR_ARG &&
-          strstr(err, "--retry-attempts"), "--retry: points to --retry-attempts");
+    CHECK(PARSE(sc, err, "--retry", "--capture", "t.avi", "--wait") == PIN_OK &&
+          find_step(sc, 0)->cap.retry == 1 && find_step(sc, 0)->cap.retry_attempts == 0,
+          "--retry: on, with the default attempts (0 = the core's default)");
+    pin_script_destroy(sc);
+    CHECK(PARSE(sc, err, "--capture", "t.avi", "--wait") == PIN_OK && find_step(sc, 0)->cap.retry == 0,
+          "retry is off unless asked for");
+    pin_script_destroy(sc);
+    CHECK(PARSE(sc, err, "--retry-attempts", "4", "--retry", "--capture", "t.avi", "--wait") == PIN_OK &&
+          find_step(sc, 0)->cap.retry_attempts == 4, "--retry keeps a count given before it");
+    pin_script_destroy(sc);
+    CHECK(PARSE(sc, err, "--rew", "--retry", "--capture", "t.avi", "--wait") == PIN_ERR_ARG &&
+          strstr(err, "before the first action"), "--retry is configuration too");
+    CHECK(PARSE(sc, err, "--retry=3") == PIN_ERR_ARG && strstr(err, "takes no value"), "--retry takes no value");
+
+    /* --where, --seek */
+    CHECK(PARSE(sc, err, "--where") == PIN_OK && sc->nsteps == 1, "--where is an action");
+    expect_text(sc, 0, "where");
+    pin_script_destroy(sc);
+    CHECK(PARSE(sc, err, "--play", "--capture", "t.dv", "--where", "--wait", "nosignal=30s") == PIN_OK,
+          "--where during a capture leaves it open");
+    pin_script_destroy(sc);
+    CHECK(PARSE(sc, err, "--capture", "t.dv", "--where") == PIN_ERR_ARG && strstr(err, "last action"),
+          "--where does not count as the capture's wait");
+    CHECK(PARSE(sc, err, "-i", "svideo", "--where") == PIN_ERR_ARG && strstr(err, "DV input"), "--where: DV only");
+    CHECK(PARSE(sc, err, "--seek", "01:47:30:00", "--play", "--capture", "c.dv", "--wait", "captured=10s") == PIN_OK,
+          "--seek parses");
+    expect_text(sc, 0, "seek 01:47:30:00");
+    CHECK(sc && sc->items[0].step_kind == PIN_SSTEP_SEEK && sc->items[0].seek_tc.h == 1 &&
+          sc->items[0].seek_tc.m == 47 && sc->items[0].seek_tc.s == 30, "--seek: the timecode");
+    pin_script_destroy(sc);
+    CHECK(PARSE(sc, err, "--seek=00:01:02:03") == PIN_OK, "--seek=TC");
+    pin_script_destroy(sc);
+    CHECK(PARSE(sc, err, "--seek") == PIN_ERR_ARG && strstr(err, "needs a timecode"), "--seek without a timecode");
+    CHECK(PARSE(sc, err, "--seek", "1:2") == PIN_ERR_ARG && strstr(err, "--seek 1:2"), "--seek: a bad timecode");
+    CHECK(PARSE(sc, err, "--capture", "t.dv", "--seek", "00:01:00:00") == PIN_ERR_ARG &&
+          strstr(err, "closes that capture"), "--seek right after --capture");
+
+    /* --version, --list-devices: print, nothing else */
+    CHECK(PARSE(sc, err, "--version") == PIN_OK && sc->version && sc->nsteps == 0, "--version");
+    pin_script_destroy(sc);
+    CHECK(PARSE(sc, err, "-d", "usb:1-1", "--list-devices", "--bogus") == PIN_OK && sc->list_devices,
+          "--list-devices: the rest is not looked at");
+    pin_script_destroy(sc);
 
     /* --eject: a transport action */
     CHECK(PARSE(sc, err, "--stop", "--eject") == PIN_OK, "eject parses");

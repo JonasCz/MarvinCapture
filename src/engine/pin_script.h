@@ -64,6 +64,7 @@ typedef enum {
     PIN_COND_TIMECODE,      /* tc = the deck timecode to reach (latches) */
     PIN_COND_WALLCLOCK,     /* tc = time since the wait started (latches) */
     PIN_COND_CAPTURED,      /* tc = length of the open capture's file, frames / fps (latches) */
+    PIN_COND_TAPE_END,      /* the deck left PLAY by itself (pin_tapeend.h; latches); no value */
 } pin_cond_kind_t;
 
 typedef struct {
@@ -97,6 +98,8 @@ typedef enum {
     PIN_SSTEP_CAPTURE, PIN_SSTEP_WAIT, PIN_SSTEP_EJECT,
     PIN_SSTEP_MODE,         /* --play-mode NAME, --avc-play / --avc-wind OPERAND: mode_opcode, mode_operand */
     PIN_SSTEP_LIST_MODES,   /* --list-play-modes */
+    PIN_SSTEP_WHERE,        /* --where: the deck's state, timecode and camera, printed */
+    PIN_SSTEP_SEEK,         /* --seek TC: wind and play to seek_tc, then pause (pin_locate.h) */
 } pin_sstep_kind_t;
 
 typedef enum {
@@ -147,6 +150,7 @@ typedef struct {
     pin_script_cond_t conds[PIN_SCRIPT_MAX_CONDS];
     uint8_t mode_opcode;        /* STEP: MODE: 0xc3 PLAY, 0xc4 WIND */
     uint8_t mode_operand;
+    pin_tc_t seek_tc;           /* STEP: SEEK */
 } pin_script_item_t;
 
 struct pin_script {
@@ -156,6 +160,8 @@ struct pin_script {
     int help;
     int debug;
     int exit_when_done;
+    int version;                    /* --version: print the version, nothing else */
+    int list_devices;               /* --list-devices: print the device list, nothing else */
     pin_script_settings_t initial;  /* settings given before the first action (all of them if none) */
     pin_script_item_t *items;
     int nitems, cap_items;

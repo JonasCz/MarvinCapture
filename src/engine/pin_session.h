@@ -124,6 +124,9 @@ void pin_session_devices_wake(void);
 typedef int (*pin_session_lister_fn)(pin_device_info_t *out, int max);
 void pin_session_devices_set_lister(pin_session_lister_fn fn);
 int pin_session_devices_list(pin_device_info_t *out, int max);
+/* The lister called right now on this thread (no watcher thread, no cached list): the total, or
+ * -1 when no lister was set (pin_api.c sets it before a script runs). */
+int pin_session_devices_enumerate(pin_device_info_t *out, int max);
 
 /* Format/option-rules table (pin_api.h's pin_formats()/pin_format_info()):
  * lives here, not in pin_api.c, since pin_session.c itself needs it (e.g.

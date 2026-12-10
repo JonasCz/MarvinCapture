@@ -128,7 +128,7 @@ typedef struct {
 } pin_retry_cfg_t;
 
 /* Limits and defaults (also what the GUIs offer). */
-#define PIN_RETRY_ATTEMPTS_DEFAULT 3
+#define PIN_RETRY_ATTEMPTS_DEFAULT 2
 #define PIN_RETRY_ATTEMPTS_MAX 10
 #define PIN_RETRY_WINDOW_DEFAULT 0    /* automatic */
 #define PIN_RETRY_WINDOW_MIN 10

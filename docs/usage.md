@@ -31,6 +31,11 @@ Two ways in, both on the same core library:
   appended to the stop button. At zero the capture stops and, for "Automatic
   rewind & capture", so does the tape. The "Stop after (min)" limit counts
   capture time and ends the capture and the tape like the no-signal timeout.
+  "Automatic rewind & capture" also ends when the camera leaves PLAY by itself
+  after playing the tape for a while (it stops, or rewinds, as camcorders do at
+  the end of the tape): the capture stops at once ("the end of the tape was
+  reached") and the camera is left alone. A section still being retried there is
+  re-read first. Not tested on a camera yet.
   "Retry errors" (DV / HDV tab, settings behind the gear next to it)
   makes "Automatic rewind & capture" wind back over damaged stretches of tape,
   read them again and keep the best of every read: a lone bad spot at once, a

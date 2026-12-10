@@ -37,7 +37,10 @@
 
 #include "../core/pin_thread_boost.h"
 #include "pin_script.h"
+#include "pin_deck.h"
 #include "pin_deck_modes.h"
+#include "pin_locate.h"
+#include "pin_retry.h"
 #include "pin_script_eval.h"
 #include "pin_session.h"
 #include "pin_session_priv.h"
@@ -84,6 +87,10 @@ typedef struct {
 
     int moved_tape;                 /* a transport command was sent */
     pin_deck_cmd_t last_cmd;
+
+    /* --seek: what earlier seeks of this script learned about the deck (pin_locate_t) */
+    int seek_learned;
+    double seek_rate[2], seek_lead[2], seek_pause_lead;
 } run_t;
 
 static void nap(int ms)
@@ -194,8 +201,47 @@ static int poll(run_t *r, pin_status_snapshot_t *st)
     pin_session_unlock(r->s);
     r->obs.capture_active = r->capture_open && cstart > r->cap_t0;
     r->obs.capture_frames = r->obs.capture_active ? st->frames : 0;
+    r->obs.tape_end = st->deck_left_play;
     pin_script_track_observe(&r->track, &r->obs);
     return 0;
+}
+
+/* "no camera or deck on the FireWire bus", and when other units are attached, which ones and
+ * how to pick one: with two units the first one (the default) is often the one without a camera. */
+static int no_camera(run_t *r)
+{
+    char msg[sizeof(r->reason)];
+    size_t n = (size_t)snprintf(msg, sizeof(msg), "no camera or deck on the FireWire bus");
+    pin_device_info_t devs[16];
+    for (int i = 0; i < 16; i++) {
+        memset(&devs[i], 0, sizeof(devs[i]));
+        devs[i].size = sizeof(devs[i]);
+    }
+    int total = pin_session_devices_enumerate(devs, 16);
+    const pin_device_info_t *here = NULL;
+    for (int i = 0; i < total && i < 16; i++)
+        if (devs[i].state == PIN_DEV_OPEN_HERE)
+            here = &devs[i];
+    int others = 0;
+    const char *first_other = NULL;
+    for (int i = 0; i < total && i < 16 && n < sizeof(msg); i++) {
+        const pin_device_info_t *d = &devs[i];
+        if (d == here || !d->id[0] || strncmp(d->id, "replay:", 7) == 0 ||
+            (d->state != PIN_DEV_READY && d->state != PIN_DEV_IN_USE && d->state != PIN_DEV_PREPARING))
+            continue;
+        if (!others)
+            n += (size_t)snprintf(msg + n, sizeof(msg) - n, " of %s%s%s. Other units attached: ",
+                                  here ? here->name : "this unit", here ? " " : "", here ? here->id : "");
+        n += (size_t)snprintf(msg + n, n < sizeof(msg) ? sizeof(msg) - n : 0, "%s%s (%s%s)", others ? ", " : "",
+                              d->id, d->name, d->state == PIN_DEV_READY ? "" : ", in use");
+        if (!first_other)
+            first_other = d->id;
+        others++;
+    }
+    if (others && n < sizeof(msg))
+        snprintf(msg + n, sizeof(msg) - n, ": choose the one the camera is on with -d, for example -d %s",
+                 first_other);
+    return failf(r, EXIT_DECK, "%s", msg);
 }
 
 /* Waits until the session is READY (bring-up, a capture being finalised...). */
@@ -295,7 +341,7 @@ static int do_transport(run_t *r, pin_deck_cmd_t cmd)
         nap(POLL_MS);
     }
     if (st.camera_present == 0)
-        return failf(r, EXIT_DECK, "no camera or deck on the FireWire bus");
+        return no_camera(r);
     if (cmd == PIN_DECK_CMD_EJECT) {
         /* the session asks the deck once whether it can (a moment after it was found) */
         while (st.deck_can_eject == -1 && pin_session_now() - t0 < 10.0) {
@@ -335,7 +381,7 @@ static int need_camera(run_t *r)
         nap(POLL_MS);
     }
     if (st.camera_present == 0)
-        return failf(r, EXIT_DECK, "no camera or deck on the FireWire bus");
+        return no_camera(r);
     return 0;
 }
 
@@ -442,6 +488,187 @@ static int do_list_modes(run_t *r)
     char line[96];
     snprintf(line, sizeof(line), "The deck has %d of the %d PLAY / WIND modes (SPECIFIC INQUIRY).", yes, n);
     pin_session_push_event(r->s, PIN_EVT_MESSAGE, n, line);
+    return 0;
+}
+
+static const char *deck_word(pin_deck_state_t d)
+{
+    switch (d) {
+    case PIN_DECK_STOPPED: return "stopped";
+    case PIN_DECK_PLAYING: return "playing";
+    case PIN_DECK_PAUSED: return "paused";
+    case PIN_DECK_FAST_FORWARD: return "fast forward";
+    case PIN_DECK_REWINDING: return "rewinding";
+    case PIN_DECK_RECORDING: return "recording";
+    case PIN_DECK_NO_TAPE: return "no tape";
+    default: return "state unknown";
+    }
+}
+
+/* --where: the deck's state and timecode, asked now (TRANSPORT STATE, TIME CODE), and the
+ * camera's name. During a capture the deck belongs to it: the capture's view then. */
+static int do_where(run_t *r)
+{
+    int rc = need_camera(r);
+    if (rc)
+        return rc;
+    pin_status_snapshot_t st;
+    rc = poll(r, &st);
+    if (rc)
+        return rc;
+    pin_deck_state_t deck = st.deck;
+    char tc[24] = "";
+    if (st.state == PIN_STATE_CAPTURING || st.state == PIN_STATE_REWINDING) {
+        snprintf(tc, sizeof(tc), "%s", st.timecode);
+    } else {
+        static const uint8_t q_state[4] = { 0x01, 0x20, 0xd0, 0x7f };
+        static const uint8_t q_tc[8] = { 0x01, 0x20, 0x51, 0x71, 0xff, 0xff, 0xff, 0xff };
+        uint8_t resp[16];
+        int rl = 0;
+        rc = deck_ask(r, q_state, sizeof(q_state), 1, resp, sizeof(resp), &rl);
+        if (rc)
+            return rc;
+        if (rl >= 4 && (resp[0] == 0x0c || resp[0] == 0x09))
+            deck = pin_deck_state_from_avc(resp[2], resp[3]);
+        rc = deck_ask(r, q_tc, sizeof(q_tc), 1, resp, sizeof(resp), &rl);
+        if (rc)
+            return rc;
+        pin_deck_timecode_t t;
+        if (pin_deck_parse_timecode(resp, rl, &t) == 0)
+            pin_deck_format_timecode(tc, sizeof(tc), t.hour, t.minute, t.second, t.frame, t.drop_frame,
+                                     st.is_60hz ? 29.97 : 25.0);
+        else if (st.signal && st.timecode[0])
+            snprintf(tc, sizeof(tc), "%s", st.timecode);   /* from the pictures it sends */
+    }
+    char line[256];
+    snprintf(line, sizeof(line), "Deck: %s, timecode %s%s%s", deck_word(deck),
+             tc[0] ? tc : "unknown (the deck does not say)", st.camera_name[0] ? ", camera " : "",
+             st.camera_name);
+    pin_session_push_event(r->s, PIN_EVT_MESSAGE, 0, line);
+    return 0;
+}
+
+/* Where the tape is for --seek: the picture's timecode while pictures arrive, else the deck's
+ * last TIME CODE answer. */
+static void seek_observe(run_t *r, const pin_status_snapshot_t *st, pin_locate_obs_t *o)
+{
+    double fps = st->is_60hz ? 29.97 : 25.0;
+    memset(o, 0, sizeof(*o));
+    o->now = pin_session_now();
+    o->deck = st->deck;
+    pin_tc_t t;
+    pin_session_lock(r->s);
+    int signal = r->s->signal;
+    double data_t = r->s->last_data_s;
+    int dtv = r->s->deck_tc_valid;
+    int64_t dtc = r->s->deck_tc_frames;
+    double dts = r->s->deck_tc_s;
+    pin_session_unlock(r->s);
+    if (signal && st->timecode[0] && pin_tc_parse(st->timecode, &t, NULL, 0)) {
+        o->tc_valid = 1;
+        o->tc = pin_retry_tc_frames(t.h, t.m, t.s, t.f, fps);
+        o->tc_t = data_t;
+        o->tc_stream = 1;
+    } else if (dtv) {
+        o->tc_valid = 1;
+        o->tc = dtc;
+        o->tc_t = dts;
+    }
+}
+
+static int do_seek(run_t *r, const pin_tc_t *target)
+{
+    int rc = close_capture(r, PIN_STOP_DECK_NO);
+    if (rc)
+        return rc;
+    rc = need_camera(r);
+    if (rc)
+        return rc;
+    rc = wait_command_sent(r);
+    if (rc)
+        return rc;
+    pin_status_snapshot_t st;
+    rc = poll(r, &st);
+    if (rc)
+        return rc;
+    double fps = st.is_60hz ? 29.97 : 25.0;
+    pin_locate_t l;
+    pin_locate_init(&l, pin_retry_tc_frames(target->h, target->m, target->s, target->f, fps), fps);
+    if (r->seek_learned) {
+        memcpy(l.rate, r->seek_rate, sizeof(l.rate));
+        memcpy(l.lead_s, r->seek_lead, sizeof(l.lead_s));
+        l.pause_lead_s = r->seek_pause_lead;
+    }
+    /* the session asks the deck's TIME CODE every 0.2 s while there are no pictures */
+    pin_session_lock(r->s);
+    r->s->seek_active = 1;
+    pin_session_unlock(r->s);
+
+    unsigned ticket = 0;
+    int busy = 0, failed = 0;
+    while (l.status == PIN_LOCATE_RUNNING) {
+        rc = poll(r, &st);
+        if (rc)
+            break;
+        if (busy) {
+            uint8_t resp[16];
+            int rl = 0;
+            int got = pin_session_deck_bytes_result(r->s, ticket, resp, sizeof(resp), &rl);
+            if (got != 0) {
+                busy = 0;
+                failed = got < 0 || rl < 1 || resp[0] != 0x09;
+            }
+        }
+        pin_locate_obs_t o;
+        seek_observe(r, &st, &o);
+        o.cmd_busy = busy;
+        o.cmd_failed = failed;
+        pin_locate_action_t a = pin_locate_tick(&l, &o);
+        if (a != PIN_LOCATE_ACT_NONE) {
+            pin_deck_cmd_t cmd = a == PIN_LOCATE_ACT_REW ? PIN_DECK_CMD_REW : a == PIN_LOCATE_ACT_FF ? PIN_DECK_CMD_FF
+                               : a == PIN_LOCATE_ACT_PLAY ? PIN_DECK_CMD_PLAY : a == PIN_LOCATE_ACT_PAUSE ? PIN_DECK_CMD_PAUSE
+                               : PIN_DECK_CMD_STOP;
+            uint8_t b[8];
+            unsigned len = pin_deck_build_cmd(cmd, b);
+            /* the poll's own query may be in flight: wait for the slot */
+            double t0 = pin_session_now();
+            pin_status_t ps;
+            while ((ps = pin_session_deck_bytes(r->s, b, len, 1, &ticket)) == PIN_ERR_STATE &&
+                   pin_session_now() - t0 < 5.0)
+                nap(20);
+            if (ps != PIN_OK) {
+                rc = failf(r, EXIT_DECK, "the deck command was refused: %s", pin_strerror(ps));
+                break;
+            }
+            busy = 1;
+            failed = 0;
+            r->moved_tape = 1;
+            r->last_cmd = cmd;
+            pin_script_track_transport(&r->track, cmd, pin_session_now());
+        }
+        nap(50);
+    }
+    pin_session_lock(r->s);
+    r->s->seek_active = 0;
+    pin_session_unlock(r->s);
+    if (rc)
+        return rc;
+    r->seek_learned = 1;
+    memcpy(r->seek_rate, l.rate, sizeof(l.rate));
+    memcpy(r->seek_lead, l.lead_s, sizeof(l.lead_s));
+    r->seek_pause_lead = l.pause_lead_s;
+    char want[16];
+    pin_tc_format(target, want, sizeof(want));
+    if (l.status != PIN_LOCATE_DONE) {
+        wait_command_sent(r);   /* a last STOP it asked for */
+        return failf(r, EXIT_DECK, "--seek %s: %s", want, l.why);
+    }
+    int n = (int)(fps > 27 ? 30 : 25);
+    int64_t f = l.landed;
+    char line[160];
+    snprintf(line, sizeof(line), "Paused at %02lld:%02lld:%02lld:%02lld (asked for %s)", (long long)(f / n / 3600),
+             (long long)(f / n / 60 % 60), (long long)(f / n % 60), (long long)(f % n), want);
+    pin_session_push_event(r->s, PIN_EVT_MESSAGE, 0, line);
     return 0;
 }
 
@@ -569,7 +796,7 @@ static int do_wait(run_t *r, const pin_script_item_t *it)
         if (res == PIN_EVAL_MET)
             return 0;
         if (res == PIN_EVAL_ERROR)
-            return failf(r, EXIT_DECK, "%s", why);
+            return r->obs.camera_present == 0 ? no_camera(r) : failf(r, EXIT_DECK, "%s", why);
         nap(POLL_MS);
     }
 }
@@ -687,6 +914,8 @@ static int run_items(run_t *r)
             case PIN_SSTEP_WAIT: rc = do_wait(r, it); break;
             case PIN_SSTEP_MODE: rc = do_mode(r, it->mode_opcode, it->mode_operand); break;
             case PIN_SSTEP_LIST_MODES: rc = do_list_modes(r); break;
+            case PIN_SSTEP_WHERE: rc = do_where(r); break;
+            case PIN_SSTEP_SEEK: rc = do_seek(r, &it->seek_tc); break;
             }
             break;
         }

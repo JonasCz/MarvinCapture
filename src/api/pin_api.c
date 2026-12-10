@@ -1020,8 +1020,18 @@ void pin_format_status_line(const pin_status_snapshot_t *st, char *out, size_t c
             pin_format_retry_status(st, r, sizeof(r));
             snprintf(retry, sizeof(retry), "  %s", r);
         }
-        snprintf(out, cap, "REC%s%s  scene %d  %.1f MB  %.0f s  err %llu  drops %llu%s",
-                 tc, deck, st->scene, mb, st->elapsed_s,
+        /* how long the signal has been gone (a no-signal wait or timeout is running); not while a
+         * retry winds back and re-reads, which has no pictures on purpose */
+        char nosig[40] = "";
+        if (!st->signal && !(st->retry_on && st->retry_phase >= PIN_RETRY_PHASE_REWINDING)) {
+            long long t = st->idle_s > 0 ? (long long)st->idle_s : 0;
+            if (t >= 3600)
+                snprintf(nosig, sizeof(nosig), "  (no signal %lld:%02lld:%02lld)", t / 3600, t / 60 % 60, t % 60);
+            else
+                snprintf(nosig, sizeof(nosig), "  (no signal %lld:%02lld)", t / 60, t % 60);
+        }
+        snprintf(out, cap, "REC%s%s%s  scene %d  %.1f MB  %.0f s  err %llu  drops %llu%s",
+                 tc, deck, nosig, st->scene, mb, st->elapsed_s,
                  (unsigned long long)st->frames_error,
                  (unsigned long long)(st->frames_dropped + st->write_dropped), retry);
     } else if (st->state == PIN_STATE_ERROR) {
@@ -1903,6 +1913,10 @@ const char *pin_script_help(void) { return pin_script_help_text(); }
 
 int pin_script_help_requested(const pin_script_t *sc) { return sc && sc->help; }
 
+int pin_script_version_requested(const pin_script_t *sc) { return sc && sc->version; }
+
+int pin_script_list_devices_requested(const pin_script_t *sc) { return sc && sc->list_devices; }
+
 const char *pin_script_device(const pin_script_t *sc)
 {
     return sc && sc->has_device ? sc->device : NULL;
@@ -1942,6 +1956,8 @@ pin_status_t pin_script_settings(const pin_script_t *sc, pin_script_settings_t *
 
 pin_status_t pin_script_run(pin_session_t *s, const pin_script_t *sc)
 {
+    /* for a deck error to name the other units attached (pin_script_run.c) */
+    pin_session_devices_set_lister(pin_enumerate);
     return pin_session_script_run(s, sc);
 }
 

@@ -164,26 +164,37 @@ static void finish_inplace(void)
     }
 }
 
-static void say(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
-static void say(const char *fmt, ...)
+static int g_core_log;   /* the core's log file runs (pin_log_file_start) */
+
+/* One line to the terminal and --log FILE; to_core_log: also into the core's log file (not for
+ * the core's own log lines, which it writes there itself). */
+static void say_line(int to_core_log, const char *line)
 {
-    va_list ap;
     if (g_log) {
         /* the file gets it even when the terminal is gone */
-        va_start(ap, fmt);
-        vfprintf(g_log, fmt, ap);
-        va_end(ap);
+        fputs(line, g_log);
         fputc('\n', g_log);
         fflush(g_log);
     }
+    if (to_core_log && g_core_log)
+        pin_log_file_write(line);
     if (g_quiet)
         return;
     finish_inplace();
-    va_start(ap, fmt);
-    vfprintf(stderr, fmt, ap);
-    va_end(ap);
+    fputs(line, stderr);
     fputc('\n', stderr);
     fflush(stderr);
+}
+
+static void say(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+static void say(const char *fmt, ...)
+{
+    char line[PIN_PATH_MAX + 256];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(line, sizeof(line), fmt, ap);
+    va_end(ap);
+    say_line(1, line);
 }
 
 /* --log FILE: opened (overwritten) before the session, UTF-8 path. */
@@ -488,8 +499,11 @@ static void print_log_events(int debug)
         size_t n = strlen(ev.text);
         while (n > 0 && (ev.text[n - 1] == '\n' || ev.text[n - 1] == '\r'))
             ev.text[--n] = '\0';
-        if (n > 0)
-            say("%s: %s", log_level_name(ev.a), ev.text);
+        if (n > 0) {
+            char line[sizeof(ev.text) + 16];
+            snprintf(line, sizeof(line), "%s: %s", log_level_name(ev.a), ev.text);
+            say_line(0, line);   /* the core's log file has it already */
+        }
     }
 }
 
@@ -563,6 +577,16 @@ int main(int argc, char **argv)
         pin_script_free(sc);
         return 0;
     }
+    if (pin_script_version_requested(sc)) {
+        printf("MarvinCaptureCLI %s (%s)\n", pin_app_version(), pin_version_string());
+        pin_script_free(sc);
+        return 0;
+    }
+    if (pin_script_list_devices_requested(sc)) {
+        print_device_table(stdout);
+        pin_script_free(sc);
+        return 0;
+    }
     if (!pin_script_needs_session(sc)) {
         fprintf(stderr, "error: the command line has settings but no action (such as --capture).\n"
                         "Run MarvinCaptureCLI --help for usage.\n");
@@ -578,13 +602,29 @@ int main(int argc, char **argv)
     const int inplace = tty && !debug;
     pin_set_log_level(debug ? 0 : 2);
     open_log(pin_script_log_path(sc), argc, argv);
+    /* A log of every run, where the GUI keeps its own (the system's temporary folder, cleaned
+     * after 7 days): the core's info lines too, which the terminal shows only with --debug. */
+    char core_log[PIN_PATH_MAX] = "";
+    if (pin_log_file_start(NULL, "MarvinCaptureCLI", core_log, sizeof(core_log)) == PIN_OK) {
+        g_core_log = 1;
+        char cmd[PIN_PATH_MAX + 64];
+        size_t cl = (size_t)snprintf(cmd, sizeof(cmd), "MarvinCaptureCLI %s:", pin_app_version());
+        for (int i = 1; i < argc && cl < sizeof(cmd); i++)
+            cl += (size_t)snprintf(cmd + cl, sizeof(cmd) - cl, strchr(argv[i], ' ') ? " \"%s\"" : " %s", argv[i]);
+        pin_log_file_write(cmd);
+        say("Log: %s", core_log);
+    } else {
+        core_log[0] = 0;
+    }
     install_interrupt_handler();
 
     pin_session_t *s = NULL;
     st = pin_open(pin_script_device(sc), &s);
     print_log_events(debug);
     if (st != PIN_OK) {
-        fprintf(stderr, "error: cannot open the device: %s\n", pin_strerror(st));
+        say("error: cannot open the device: %s", pin_strerror(st));
+        if (g_core_log)
+            pin_log_file_stop();
         pin_script_free(sc);
         return 2;
     }
@@ -690,6 +730,15 @@ int main(int argc, char **argv)
     print_log_events(debug);
     if (cancelled)
         say("Stopped by Ctrl+C: the file(s) are finished and complete.");
+    if (exit_code != 0 && core_log[0])
+        say("Log: %s", core_log);   /* again at the end, where it is seen after a failure */
+    if (g_core_log) {
+        char ec[32];
+        snprintf(ec, sizeof(ec), "exit code %d", exit_code);
+        pin_log_file_write(ec);
+        pin_log_file_stop();
+        g_core_log = 0;
+    }
     if (g_log) {
         fclose(g_log);
         g_log = NULL;

@@ -310,12 +310,17 @@ from the stream loop's tick hook, about every 100 ms). Rules that matter:
   under way (file open, or rewinding for it) ends it with `PIN_STOP_CAMERA_LOST`
   (no deck Stop: the node may have changed) and then re-scans as when idle. A
   capture still waiting for its first frame keeps waiting. Untested.
-- Not implemented: detecting the end of tape from the deck state alone (with
-  the no-signal timeout off, a capture waits forever at the end).
-  Left out on purpose: a false "stopped" while PLAY is still threading would
-  abort a good capture. The DV camcorder does not stop by itself at the end of
-  the recording (it keeps PLAY into blank tape), so the no-signal timeout is the
-  only end-of-recording detection.
+- **End of the tape (`pin_tapeend.c`).** The deck "left PLAY by itself" when,
+  after it played forward with pictures arriving for 2 s, it reports stopped,
+  rewinding, fast forward or no tape, or plays without the pictures going
+  forward (its own reverse search), with no transport command of ours in the
+  3 s before (any command, `cmd[0] == 0x00`, starts it over). PAUSED is not an
+  end. The snapshot has it as `deck_left_play`; a script's `tape-end` waits for
+  it, and an "Automatic rewind & capture" (start_deck) ends with
+  `PIN_STOP_END_OF_TAPE` 3 s after it, once the retry is idle (a held section at
+  the end is re-read first), without a deck Stop. A camcorder that keeps PLAY
+  into blank tape never triggers it: the no-signal timeout covers that. Not yet
+  tested on a camera.
 - **Blank section at the start.** A capture started while the deck is already
   in a blank section never gets a first frame and stays "capturing" (internally READY). With
   `start_deck` (the engine sent PLAY itself) the no-signal timeout runs from that PLAY

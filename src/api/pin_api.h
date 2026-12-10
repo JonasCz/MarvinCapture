@@ -634,7 +634,7 @@ typedef struct {
     /* Appended fields, ABI-compatible: how `retry` works. 0 = the default for each; out of range
      * values are clamped (pin_capture_opts_normalize()). A caller compiled before them passes the
      * old size and gets the defaults.
-     *   retry_attempts  re-reads of one bad section, 1..10 (default 3); all of them are used
+     *   retry_attempts  re-reads of one bad section, 1..10 (default 2); all of them are used
      *                   while damage is left
      *   retry_window_s  longest stretch of tape held for one retry, 10..3600 s, or 0 (the
      *                   default): automatic, up to the whole tape with the temporary file (DV and
@@ -789,7 +789,8 @@ typedef enum {
     PIN_STOP_USER,              /* pin_capture_stop[_ex], deck Stop, input switch, close */
     PIN_STOP_NO_SIGNAL,         /* idle_stop_minutes without data / signal, in the last pass */
     PIN_STOP_TIME_LIMIT,        /* max_duration_minutes reached, in the last pass */
-    PIN_STOP_END_OF_TAPE,       /* replay device: the end of the source file, in the last pass */
+    PIN_STOP_END_OF_TAPE,       /* replay device: the end of the source file, in the last pass; a
+                                   camera (start_deck): it left PLAY by itself (deck_left_play) */
     PIN_STOP_DEVICE_LOST,       /* the capture device stopped answering on USB (unplugged);
                                    the session goes to PIN_STATE_ERROR */
     PIN_STOP_CAMERA_LOST,       /* DV / HDV: the FireWire bus was reset during the capture (cable
@@ -1046,6 +1047,13 @@ typedef struct {
      * (it answered NOT IMPLEMENTED: most camcorders eject only by hand), -1 not known yet (asked
      * once per camera with a SPECIFIC INQUIRY, which changes nothing on the deck). */
     int deck_can_eject;
+    /* Appended. 1 once the deck left PLAY by itself after playing the tape forward for a moment:
+     * it stopped, or rewound or searched back on its own, as camcorders do at the end of the
+     * tape (or someone pressed stop on the camera). A transport command from this program (a
+     * retry winding back, a script's --stop, a GUI button) starts it over at 0. A script's
+     * tape-end condition; an "Automatic rewind & capture" (start_deck) ends with
+     * PIN_STOP_END_OF_TAPE on it. */
+    int deck_left_play;
 } pin_status_snapshot_t;
 
 /* Non-blocking. out->size is the caller's sizeof(): a caller built against an older, shorter
@@ -1415,6 +1423,10 @@ PIN_API void pin_script_free(pin_script_t *sc);   /* safe with NULL; a running s
 PIN_API const char *pin_script_help(void);
 
 PIN_API int pin_script_help_requested(const pin_script_t *sc);
+/* --version / --list-devices anywhere: the front end prints its version / the device list and
+ * does nothing else (the rest of the line is not looked at then). */
+PIN_API int pin_script_version_requested(const pin_script_t *sc);
+PIN_API int pin_script_list_devices_requested(const pin_script_t *sc);
 /* -d / --device value (an id, a serial, "fd:<n>", or a file to replay; pass it to
  * pin_open()), or NULL when none was given (= the first device). */
 PIN_API const char *pin_script_device(const pin_script_t *sc);

@@ -2911,6 +2911,10 @@ static void deck_send_bytes(pin_session_t *s, uint16_t node, const uint8_t *cmd,
 {
     if (!node || !len || len > sizeof(s->deck_q_cmd))
         return;
+    /* a transport command of ours (not a status query, not an inquiry): whatever the deck does
+     * next is not "by itself" */
+    if (cmd[0] == 0x00)
+        pin_tapeend_command(&s->tapeend, pin_session_now());
     if (s->deck_busy) {
         if (s->deck_async.cmd_len && s->deck_async.cmd[0] == 0x01) {
             p1394_avc_cancel(&s->link); /* a status query: not worth waiting for */
@@ -4033,10 +4037,12 @@ static void dv_tick(void *user)
         /* a retry winding back: where the tape is, as often as the deck answers (it decides when
          * to PLAY, and measures the wind speed) */
         int retry_wind = s->retry && s->retry_rew_s > 0 && pin_retry_busy(s->retry);
-        double period = retry_wind ? 0.2 : winding || hdv_from_deck ? 0.5 : 1.0;
+        /* a script's --seek: where the tape is, as often as for a retry, while no pictures say it */
+        int seek = s->seek_active;
+        double period = retry_wind || seek ? 0.2 : winding || hdv_from_deck ? 0.5 : 1.0;
         if (now - s->last_transport_poll_s > period) {
             s->last_transport_poll_s = now;
-            int want_tc = (!s->signal && (winding || s->tc_after_wind)) || hdv_from_deck || retry_wind;
+            int want_tc = (!s->signal && (winding || s->tc_after_wind || seek)) || hdv_from_deck || retry_wind;
             pin_deck_query_t q = s->poll_tc_next && want_tc ? PIN_DECK_QUERY_TIMECODE
                                                               : PIN_DECK_QUERY_STATE;
             s->poll_tc_next = q == PIN_DECK_QUERY_STATE && want_tc;
@@ -4107,6 +4113,25 @@ static void dv_tick(void *user)
         dv_reasm_restart(ctx);
         pin_session_lock(s);
     }
+    /* Did the deck leave PLAY by itself (pin_tapeend.h)? For the snapshot (a script's tape-end)
+     * and, below, the end of an "Automatic rewind & capture". */
+    {
+        double tn = pin_session_now();
+        int fwd = s->signal && tn - s->last_data_s < 1.5 && !s->playdir.dropping;
+        pin_tapeend_observe(&s->tapeend, tn, s->deck, fwd, s->playdir.dropping);
+    }
+    int tape_end_stop = 0;
+    if (s->state == PIN_STATE_CAPTURING && s->capture_opts.start_deck && s->tapeend.ended &&
+        pin_session_now() - s->tapeend.ended_t >= PIN_TAPEEND_SETTLE_S) {
+        /* A section held at the end is re-read first: the retry sees the recording end (no
+         * signal for 2 s) and winds back, which starts this over; it ends the capture when the
+         * retry is idle again. */
+        pin_retry_stats_t rs;
+        memset(&rs, 0, sizeof(rs));
+        if (s->retry)
+            pin_retry_get_stats(s->retry, &rs);
+        tape_end_stop = !s->retry || rs.phase == PIN_RETRY_IDLE;
+    }
     if (s->state == PIN_STATE_CAPTURING && (idle_stop || duration_stop)) {
         char mins[32], detail[PIN_TEXT_MAX];
         if (idle_stop) {
@@ -4118,6 +4143,14 @@ static void dv_tick(void *user)
         }
         capture_end(s, idle_stop ? PIN_STOP_NO_SIGNAL : PIN_STOP_TIME_LIMIT, detail,
                     auto_stop_node(s, node));
+        set_state(s, PIN_STATE_READY);
+    } else if (tape_end_stop) {
+        /* the camera stopped or rewound by itself: the end of the tape. No STOP from us: it
+         * already left PLAY, and a rewind it started on its own is left to finish. */
+        pin_logf(PIN_LOG_INFO, "session: the deck left PLAY by itself (now %s): the end of the tape\n",
+                 s->deck == PIN_DECK_REWINDING ? "rewinding" : s->deck == PIN_DECK_STOPPED ? "stopped"
+                 : s->deck == PIN_DECK_NO_TAPE ? "no tape" : "not playing forward");
+        capture_end(s, PIN_STOP_END_OF_TAPE, "the camera stopped or rewound by itself", 0);
         set_state(s, PIN_STATE_READY);
     } else if (s->state == PIN_STATE_REWINDING && s->rewind_before_capture && s->rewind_failed) {
         /* The deck refused the REW or did not answer it (after the retries): the tape is not
@@ -5333,6 +5366,7 @@ pin_status_t pin_session_open(const char *device_id, pin_session_t **out)
     s->free_guard = pin_freeprobe_create(fat32_and_free);
     s->requested_std = PIN_STD_AUTO;
     s->aspect_override = PIN_ASPECT_AUTO;
+    pin_tapeend_reset(&s->tapeend);
     s->tape_percent = -1;
     s->camera_present = -1;
     s->eject_asked = 0;
@@ -6051,6 +6085,7 @@ static void status_fill_locked(pin_session_t *s, pin_status_snapshot_t *out)
         }
     }
     out->camera_present = s->camera_present;
+    out->deck_left_play = s->tapeend.ended;
     out->stop_reason = s->stop_reason;
     out->stop_no_video = s->stop_no_video;
     out->stop_captured_s = s->stop_captured_s;

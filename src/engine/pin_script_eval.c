@@ -147,6 +147,10 @@ static int cond_check(const pin_script_cond_t *c, const pin_script_obs_t *o, con
         /* frames written, as time: it stands still while no frames arrive */
         return o->capture_active && (double)o->capture_frames / (o->fps > 0 ? o->fps : 25.0) >= dur ? C_MET
                                                                                                       : C_PENDING;
+    case PIN_COND_TAPE_END:
+        if (deck_unavailable(o, why, cap))
+            return C_FAILED_HARD;
+        return o->tape_end ? C_MET : C_PENDING;
     case PIN_COND_TIMECODE: {
         if (deck_unavailable(o, why, cap))
             return C_FAILED_HARD;
@@ -189,7 +193,7 @@ pin_eval_result_t pin_script_eval(const pin_script_cond_t *conds, int n, int wai
         } else {
             r = cond_check(&conds[i], o, t, msg, sizeof(msg));
             if (r == C_MET && (conds[i].kind == PIN_COND_WALLCLOCK || conds[i].kind == PIN_COND_TIMECODE ||
-                               conds[i].kind == PIN_COND_CAPTURED))
+                               conds[i].kind == PIN_COND_CAPTURED || conds[i].kind == PIN_COND_TAPE_END))
                 t->latched |= bit;
         }
         if (r == C_MET) {

@@ -241,6 +241,25 @@ static void test_counters(void)
     CHECK(strstr(b, "  err 2  drops 1501") != NULL, "status line shows err and drops");
     CHECK(strstr(b, "  110.0 MB  ") != NULL, "status line shows the capture's bytes, like its frame totals");
     CHECK(strstr(b, "lost") == NULL && strstr(b, "block") == NULL, "no lost blocks in the status line");
+    {
+        /* while capturing: how long the signal has been gone */
+        pin_status_snapshot_t ns = st;
+        ns.signal = 1;
+        ns.idle_s = 0.2;
+        pin_format_status_line(&ns, b, sizeof(b));
+        CHECK(strstr(b, "no signal") == NULL, "signal: no \"no signal\"");
+        ns.signal = 0;
+        ns.idle_s = 42.7;
+        pin_format_status_line(&ns, b, sizeof(b));
+        CHECK(strstr(b, "  (no signal 0:42)  scene 2") != NULL, "capturing without signal: for how long");
+        ns.idle_s = 3725;
+        pin_format_status_line(&ns, b, sizeof(b));
+        CHECK(strstr(b, "(no signal 1:02:05)") != NULL, "an hour without signal");
+        ns.retry_on = 1;
+        ns.retry_phase = PIN_RETRY_PHASE_REWINDING;
+        pin_format_status_line(&ns, b, sizeof(b));
+        CHECK(strstr(b, "no signal") == NULL, "a retry winding back: no \"no signal\"");
+    }
     pin_format_frames(&st, b, sizeof(b));
     CHECK(strstr(b, "block") == NULL, "no lost blocks in the frames text");
     pin_format_frames_detail(&st, b, sizeof(b));

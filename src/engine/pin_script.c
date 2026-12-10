@@ -228,9 +228,18 @@ int pin_script_cond_parse(const char *tok, pin_script_cond_t *out, char *why, si
     else if (n == 8 && strncmp(tok, "timecode", n) == 0) { c.kind = PIN_COND_TIMECODE; is_tc = 1; }
     else if (n == 9 && strncmp(tok, "wallclock", n) == 0) c.kind = PIN_COND_WALLCLOCK;
     else if (n == 8 && strncmp(tok, "captured", n) == 0) c.kind = PIN_COND_CAPTURED;
-    else {
-        why_set(why, why_cap, "expected idle, signal, nosignal, timecode=HH:MM:SS:FF, wallclock=DUR or captured=DUR "
-                              "(DUR is HH:MM:SS, HH:MM:SS:FF, 80s, 1m30s, 2h, 1h2m3s or seconds)");
+    else if (n == 8 && strncmp(tok, "tape-end", n) == 0) {
+        if (val) {
+            why_set(why, why_cap, "tape-end takes no value");
+            return 0;
+        }
+        c.kind = PIN_COND_TAPE_END;
+        if (out)
+            *out = c;
+        return 1;
+    } else {
+        why_set(why, why_cap, "expected idle, signal, nosignal, tape-end, timecode=HH:MM:SS:FF, wallclock=DUR or "
+                              "captured=DUR (DUR is HH:MM:SS, HH:MM:SS:FF, 80s, 1m30s, 2h, 1h2m3s or seconds)");
         return 0;
     }
     char name[16];
@@ -254,7 +263,11 @@ int pin_script_cond_parse(const char *tok, pin_script_cond_t *out, char *why, si
 
 void pin_script_cond_text(const pin_script_cond_t *c, char *out, size_t cap)
 {
-    static const char *const names[] = { "idle", "nosignal", "signal", "timecode", "wallclock", "captured" };
+    static const char *const names[] = { "idle", "nosignal", "signal", "timecode", "wallclock", "captured", "tape-end" };
+    if (c->kind == PIN_COND_TAPE_END) {
+        snprintf(out, cap, "tape-end");
+        return;
+    }
     char tc[16];
     pin_tc_format(&c->tc, tc, sizeof(tc));
     if (c->kind != PIN_COND_TIMECODE && c->tc.f == 0)
@@ -355,6 +368,7 @@ const char *pin_script_help_text(void)
         "  --split                  scene split (DV/HDV): a confirmed timecode or recording-date break (HDV: or a jump of the camera's clock) starts a new file. Always on for hdv-mov and hdv-mkv. Files are named NAME-0001.EXT, NAME-0002.EXT, ... (NAME is the --capture path without its extension). A new file is only started once the new scene is at least 1 s and 1 MB long; shorter scraps are appended to the previous file.\n"
         "  --title T                metadata title, stored by avi, ffv1-mkv, h264-mkv, hevc-mkv, dv-avi, dv-mov, dv-h264-mkv, dv-hevc-mkv, hdv-mov, hdv-mkv and the analog NUT stream on stdout, and by raw .ts/.m2t (hdv-ts, also on stdout) as the DVB service name (ffprobe: the program's service_name; MediaInfo: \"Service name\"). Raw .dv (dv) files have no title. A tape that switches between DV and HDV gets it in each file whose format stores one.\n"
         "  --keep-raw               keep the raw .dv/.ts next to a rewrapped file\n"
+        "  --retry                  DV/HDV: retry bad sections with 2 re-reads of each at most (the GUIs' default); see --retry-attempts. Off unless given.\n"
         "  --retry-attempts N       DV/HDV: retry bad sections, N re-reads of each at most (1 to 10; 0 = off, the default). When the camera reads damage (dirt, a dropout), the capture winds back, reads the section again and keeps the best of every read (DV block by block, HDV GOP by GOP), so the file gets the cleanest copy the tape gives; a section with damage left gets all N. Bad spots close together are re-read in one go. Needs a camera that takes deck commands (start the tape with --play as usual); not with --capture -. Like the other --retry settings, it comes before the first action and applies to every capture.\n"
         "  --retry-window S         the longest stretch of tape held for one retry, 10 to 3600 seconds (at most 600 with --retry-store ram), or 0 (default): automatic, up to the whole tape\n"
         "  --retry-preroll S        how far before a bad section the deck starts playing again, 1 to 30 seconds, or 0 (default): learned, just enough for how precisely the deck lands (twice the scatter of its landings plus a second to settle; 3 s for reverse search and 6 s for rewind until measured)\n"
@@ -375,7 +389,7 @@ const char *pin_script_help_text(void)
         "  --hue N                  -128 to 127 (default 0); works on NTSC only, ignored for PAL and SECAM\n"
         "  --sharpness N            0 to 3 (default 2); the decoder chip has four steps only\n"
         "  --audio-gain N           in tenths of a dB, -345 to 120 in steps of 15 (default 0 = 0 dB)\n"
-        "  --log FILE               also write everything printed (with --debug: the debug log) into FILE, overwriting it; use this rather than piping into Tee-Object: Ctrl+C on a PowerShell pipeline kills the program before it can finish the file. Only before the first action.\n"
+        "  --log FILE               also write everything printed (with --debug: the debug log) into FILE, overwriting it; use this rather than piping into Tee-Object: Ctrl+C on a PowerShell pipeline kills the program before it can finish the file. Only before the first action. Without it there is still a log of every run, with more detail than is printed (the core's info lines), in the same folder as the GUI's (the system's temporary folder: MarvinCaptureCLI-DATE-TIME-PID.log, deleted after 7 days); its path is printed at the start.\n"
         "  --debug                  status as one plain line per second, plus debug logging (raw AV/C traffic, bring-up details)\n"
         "  --exit-when-done         GUI only: close the window when the steps finish, with the exit code below. The CLI always exits when done and ignores this.\n"
         "  Settings cannot change while a capture is open (from --capture until the next transport action, --capture or the end of the arguments).\n"
@@ -390,6 +404,8 @@ const char *pin_script_help_text(void)
         "                             WIND:     wind-ff wind-rew wind-hs-rew wind-stop (c4 75 / 65 / 45 / 60: = --ff, --rew, high speed rewind, --stop)\n"
         "  --avc-play OP, --avc-wind OP\n"
         "                           the same with the operand byte in hex (0x00 to 0xff): PLAY 00 20 c3 OP / WIND 00 20 c4 OP, also for operands without a name\n"
+        "  --seek HH:MM:SS:FF       winds the tape to this timecode and leaves the deck paused there (within a few frames): FF or REW to a few seconds before it (watching the deck's timecode while it winds), then PLAY up to it and PAUSE. --play --capture FILE after it captures from there. Closes an open capture first. Fails with exit 3 when the tape ends first or the deck shows no timecode (blank tape). DV/HDV input only.\n"
+        "  --where                  prints where the tape is: the deck's state, its timecode and the camera's name. Moves nothing; an open capture stays open (its state and timecode come from the capture then). DV/HDV input only.\n"
         "  --list-play-modes        asks the deck which of the modes above it has (AV/C SPECIFIC INQUIRY, answered without moving the tape) and prints one line per mode: IMPLEMENTED, NOT IMPLEMENTED, REJECTED or no answer. DV/HDV input only.\n"
         "  --capture PATH           start capturing to PATH; the file format comes from --format, else from the extension, else the default (see --format). It stays open across any number of waits and closes at the next transport action, the next --capture or the end of the arguments, whichever comes first. Put a wait after it, or the end of the arguments is reached at once and the capture closes immediately.\n"
         "                           A tape that changes format (DV/HDV, PAL/NTSC, HDV 1080i/720p; aspect or audio mode too, except into raw .dv) goes on in a new file in the new format, NAME-0002.EXT and so on (with --split: the next scene number). On a FAT32 drive, which takes no file over 4 GiB, a DV or HDV file goes on in the next one the same way before it gets there; an analog capture stops there, exit 4.\n"
@@ -405,31 +421,35 @@ const char *pin_script_help_text(void)
         "  idle[=DUR]               the deck was moving after the last transport command and is now stopped or paused, and has stayed still for DUR (default 00:00:05; never less than about 3 s). Met at once if no transport command was sent since the last idle wait and the deck is stopped or paused. DV/HDV input only.\n"
         "  signal[=DUR]             a signal has been present without a break for DUR (default 00:00:05)\n"
         "  nosignal[=DUR]           no signal without a break for DUR (default 00:01:00)\n"
-        "  timecode=HH:MM:SS:FF     the deck timecode reaches or passes this value in the direction the tape moves; fails if the deck goes idle first. DV/HDV input only.\n"
+        "  tape-end                 the deck left PLAY by itself after playing the tape forward for a moment: it stopped, or rewound or searched back on its own, as camcorders do at the end of the tape (or someone pressed stop on it). A command from this program (a retry winding back, --stop) is not counted. DV/HDV input only.\n"
+        "  timecode=HH:MM:SS:FF     the deck timecode reaches or passes this value in the direction the tape moves; fails if the deck goes idle first. DV/HDV input only. While winding the deck says its timecode only about once a second, so the tape goes on well past it before a following --stop: to position the tape use --seek.\n"
         "  wallclock=DUR            DUR of real time has passed since the wait began\n"
         "  captured=DUR             the file of the open capture is DUR long: frames written, divided by the frame rate. Time without a signal does not count. Counted over the whole capture, not from the start of the wait. Needs an open --capture before it in the arguments; works on every input.\n"
         "  Analog inputs only allow signal, nosignal, wallclock and captured.\n"
+        "  To the end of a tape: --wait-any tape-end,nosignal=00:01:00. tape-end ends it where the camera stops or rewinds by itself; nosignal where it plays on into blank tape after the last recording (many camcorders do), which tape-end does not see.\n"
         "\n"
         "How a wait is evaluated (polled about 10 times a second):\n"
-        "  - wallclock, timecode and captured latch: once met they stay met for the rest of that wait.\n"
+        "  - wallclock, timecode, captured and tape-end latch: once met they stay met for the rest of that wait.\n"
         "  - idle, signal and nosignal are states: the durations count only inside the current wait (from its start or from when the state began, if later), and under --wait-all they must all be true at the same moment.\n"
         "  - --wait-any: a condition that is met beats one that failed (timecode when the deck went idle first), whatever the order; the wait fails only when every condition has failed. --wait-all: one failure fails the wait. No camera or no tape fails idle and timecode at once.\n"
         "  - wallclock counts from the start of the wait, not from the first captured frame: after --play --capture f --wait wallclock=00:00:15 the file is shorter by the time the deck needs to start playing (about 3 s seen). Use captured= for the length of the file.\n"
         "  - Winding for a duration (--rew/--ff --wait wallclock=00:00:30) depends on the deck's wind speed, so the position reached is not precise; do not use it to position the tape. Many decks report the timecode only while playing or stopped, so timecode waits are most reliable during --play.\n"
         "\n"
-        "Exit codes: 0 ok, 1 usage error, 2 device or bring-up error, 3 deck error, 4 capture ended abnormally (including a file that could not be written completely when it was closed, which gives 4 also after Ctrl-C or a deck error), 5 a capture received no video (nothing written), 130 cancelled (Ctrl-C; also SIGTERM, SIGHUP and SIGQUIT, and closing the console window on Windows: the files are finished first. A second Ctrl-C quits at once and leaves the files unfinished; the other signals never do). A capture that gets no video, e.g. an empty tape, leaves no file; the later steps still run and the script exits 5 at the end, unless a more severe error (1-4, 130) occurs first.\n"
+        "Exit codes: 0 ok, 1 usage error, 2 device or bring-up error, 3 deck error, 4 capture ended abnormally (including a file that could not be written completely when it was closed, which gives 4 also after Ctrl-C or a deck error), 5 a capture received no video (nothing written), 130 cancelled (Ctrl-C; also SIGTERM, SIGHUP and SIGQUIT, and closing the console window on Windows: the files are finished first, and a tape this command line started is stopped. A second Ctrl-C quits at once and leaves the files unfinished; the other signals never do. A process killed outright (Task Manager, Stop-Process, taskkill /F, kill -9) can do neither: the files are left unfinished and the tape keeps running). A capture that gets no video, e.g. an empty tape, leaves no file; the later steps still run and the script exits 5 at the end, unless a more severe error (1-4, 130) occurs first.\n"
         "\n"
         "Examples:\n"
-        "  Capture the whole tape; stops once the deck reaches the end:\n"
-        "    --rew --wait --play --capture tape01.avi --wait\n"
+        "  Capture the whole tape, retrying bad sections; stops at the end of the tape, or after a minute of blank tape:\n"
+        "    --retry --rew --wait --play --capture tape01.avi --wait-any tape-end,nosignal=00:01:00 --stop\n"
         "  A clip between two timecodes, then stop the tape:\n"
-        "    --rew --wait --play --wait-any timecode=00:14:30:00 --capture clip.dv --wait-any timecode=00:21:00:00 --stop\n"
+        "    --seek 00:14:30:00 --play --capture clip.dv --wait-any timecode=00:21:00:00 --stop\n"
+        "  Where is the tape?\n"
+        "    --where\n"
         "  Analog: wait for a signal, stop 30 s after it is lost or after 4 hours:\n"
         "    -i svideo --std pal --capture vhs.mkv --wait-any signal=00:00:05 --wait-any nosignal=00:00:30,captured=04:00:00\n"
         "  Stop when the deck is idle and the picture has been gone for 10 s:\n"
         "    --rew --wait --play --capture t.avi --wait-all idle,nosignal=00:00:10\n"
         "\n"
-        "-h, --help, or no arguments at all: this text, followed by the device list.\n";
+        "-h, --help, or no arguments at all: this text, followed by the device list. --list-devices: the device list alone. --version: the version.\n";
 }
 
 /* ---- the parser -------------------------------------------------------------------- */
@@ -612,6 +632,17 @@ pin_status_t pin_script_parse_args(int argc, const char *const *argv, pin_script
             return PIN_OK;
         }
     }
+    /* the other two that print something and do nothing else (the rest of the line is not looked at) */
+    for (int i = 0; i < argc; i++) {
+        if (strcmp(argv[i], "--version") == 0 || strcmp(argv[i], "--list-devices") == 0) {
+            if (strcmp(argv[i], "--version") == 0)
+                sc->version = 1;
+            else
+                sc->list_devices = 1;
+            *out = sc;
+            return PIN_OK;
+        }
+    }
 
     pin_status_t rc = PIN_OK;
     for (int i = 0; i < argc && rc == PIN_OK; i++) {
@@ -670,7 +701,7 @@ pin_status_t pin_script_parse_args(int argc, const char *const *argv, pin_script
         if (is_flag && inl)
             FAIL("%s takes no value (got \"%s\")", name, inl);
         /* the retry is configuration: once, for every capture */
-        if (strncmp(name, "--retry-", 8) == 0 && p.started)
+        if ((strncmp(name, "--retry-", 8) == 0 || strcmp(name, "--retry") == 0) && p.started)
             FAIL("%s must come before the first action: it applies to every capture", name);
 
         if (strcmp(name, "--device") == 0) {
@@ -771,7 +802,8 @@ pin_status_t pin_script_parse_args(int argc, const char *const *argv, pin_script
             p.ffv1_compression = c;
             if (!p.started) { sc->initial.has_ffv1_compression = 1; sc->initial.ffv1_compression = c; }
         } else if (strcmp(name, "--retry") == 0) {
-            FAIL("--retry is now --retry-attempts N (1 to 10 re-reads of a bad section; 0 = off)");
+            /* on, with the default number of re-reads (unless --retry-attempts gives one) */
+            p.retry = 1;
         } else if (strcmp(name, "--retry-attempts") == 0 || strcmp(name, "--retry-window") == 0 ||
                    strcmp(name, "--retry-preroll") == 0) {
             int which = strcmp(name, "--retry-attempts") == 0 ? 0 : strcmp(name, "--retry-window") == 0 ? 1 : 2;
@@ -903,6 +935,45 @@ pin_status_t pin_script_parse_args(int argc, const char *const *argv, pin_script
             it->mode_operand = operand;
             p.started = 1;
             p.capture_open = 0;
+        } else if (strcmp(name, "--where") == 0) {
+            /* only asks: an open capture stays open (its wait still has to come) */
+            if (inl)
+                FAIL("%s takes no value (got \"%s\")", name, inl);
+            if (is_analog(&p))
+                FAIL("%s needs the DV input; analog inputs have no deck", name);
+            if (p.ejected)
+                FAIL("%s after --eject: the cassette is out", name);
+            pin_script_item_t *it = item_add(&p);
+            if (!it) { rc = PIN_ERR_NOMEM; break; }
+            it->kind = PIN_SITEM_STEP;
+            it->step = sc->nsteps++;
+            it->step_kind = PIN_SSTEP_WHERE;
+            p.started = 1;
+        } else if (strcmp(name, "--seek") == 0) {
+            if (!inl && i + 1 < argc && !(argv[i + 1][0] == '-' && argv[i + 1][1] == '-'))
+                inl = argv[++i];
+            char why[96];
+            pin_tc_t tc;
+            if (!inl || !*inl)
+                FAIL("--seek needs a timecode (HH:MM:SS:FF)");
+            if (!pin_tc_parse(inl, &tc, why, sizeof(why)))
+                FAIL("--seek %s: %s", inl, why);
+            if (is_analog(&p))
+                FAIL("%s needs the DV input; analog inputs have no deck", name);
+            if (p.capture_fresh)
+                FAIL("%s right after --capture %s closes that capture before it gets a frame: put a wait "
+                     "between them (for example --capture FILE --wait nosignal=00:00:30 %s)", name,
+                     p.fresh_path, name);
+            if (p.ejected)
+                FAIL("%s after --eject: the cassette is out", name);
+            pin_script_item_t *it = item_add(&p);
+            if (!it) { rc = PIN_ERR_NOMEM; break; }
+            it->kind = PIN_SITEM_STEP;
+            it->step = sc->nsteps++;
+            it->step_kind = PIN_SSTEP_SEEK;
+            it->seek_tc = tc;
+            p.started = 1;
+            p.capture_open = 0;
         } else if (strcmp(name, "--capture") == 0) {
             if (!inl && i + 1 < argc && !(argv[i + 1][0] == '-' && argv[i + 1][1] == '-'))
                 inl = argv[++i];
@@ -1017,9 +1088,11 @@ pin_status_t pin_script_parse_args(int argc, const char *const *argv, pin_script
                     if (!pin_script_cond_parse(save, &it->conds[it->nconds], why, sizeof(why)))
                         FAIL("%s %s: %s", name, inl, why);
                     pin_script_cond_t *cd = &it->conds[it->nconds++];
-                    if (is_analog(&p) && (cd->kind == PIN_COND_IDLE || cd->kind == PIN_COND_TIMECODE))
+                    if (is_analog(&p) && (cd->kind == PIN_COND_IDLE || cd->kind == PIN_COND_TIMECODE ||
+                                          cd->kind == PIN_COND_TAPE_END))
                         FAIL("%s %s: %s needs the DV input; analog inputs only allow signal, nosignal, "
-                             "wallclock and captured", name, inl, cd->kind == PIN_COND_IDLE ? "idle" : "timecode");
+                             "wallclock and captured", name, inl,
+                             cd->kind == PIN_COND_IDLE ? "idle" : cd->kind == PIN_COND_TAPE_END ? "tape-end" : "timecode");
                     if (cd->kind == PIN_COND_CAPTURED && !p.capture_open)
                         FAIL("%s %s: captured needs an open capture (a --capture before it, with no "
                              "transport action in between)", name, inl);
@@ -1104,6 +1177,13 @@ pin_status_t pin_script_step_description(const pin_script_t *sc, int step, char 
             break;
         }
         case PIN_SSTEP_LIST_MODES: snprintf(out, cap, "list-play-modes"); break;
+        case PIN_SSTEP_WHERE: snprintf(out, cap, "where"); break;
+        case PIN_SSTEP_SEEK: {
+            char tc[16];
+            pin_tc_format(&it->seek_tc, tc, sizeof(tc));
+            snprintf(out, cap, "seek %s", tc);
+            break;
+        }
         case PIN_SSTEP_CAPTURE:
             snprintf(out, cap, "capture %s", it->cap.path);
             /* HDV MOV / MKV always split into scenes: say so where --split was not given */

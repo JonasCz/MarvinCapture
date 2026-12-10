@@ -1,7 +1,7 @@
 # Retry of bad sections
 
 A DV or HDV capture with **Retry errors** on (GUI check box on the DV / HDV tab, settings
-behind the gear next to it; `MarvinCaptureCLI --retry-attempts N`; `pin_capture_opts_t.retry`) reads a
+behind the gear next to it; `MarvinCaptureCLI --retry` (2 re-reads) or `--retry-attempts N`; `pin_capture_opts_t.retry`) reads a
 damaged stretch of tape again, and keeps the best of every read in the file: DV block by block,
 HDV GOP by GOP. It replaces the old "capture passes" (capture the whole tape N times, merge
 afterwards with dvrescue): only the damaged spots are read again, the merge happens during the
@@ -106,7 +106,7 @@ deck in `tests/engine/test_pin_retry.c`); the session feeds it the units and dri
    (`sink_hdvmux.c`) see one continuous stream; the PAT / PMT at the start of a file follow the
    file's own order (`hdv_psi_out`).
 6. **Again, or go on.** When the re-read runs past the section, the section is done if it is clean.
-   Otherwise, with **attempts** left (default 3, 1-10), it winds back again, now to the first slot
+   Otherwise, with **attempts** left (default 2, 1-10), it winds back again, now to the first slot
    still bad, also after an attempt that mended nothing (a head clog can take several passes to
    clear). Then the section leaves the FIFO and the capture
    simply goes on: what the deck plays now is the tape after the section, so nothing is read twice

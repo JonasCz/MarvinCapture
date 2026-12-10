@@ -31,6 +31,7 @@
 #include "pin_retry.h"
 #include "pin_drop_log.h"
 #include "pin_playdir.h"
+#include "pin_tapeend.h"
 #include "../api/pin_api.h"
 #include "../core/pinnacle_device.h"
 #include "../core/pinnacle_lock.h"
@@ -359,6 +360,8 @@ struct pin_session {
     int deck_tc_valid;            /* the deck's last TIME CODE answer, as frames */
     int64_t deck_tc_frames;
     double deck_tc_s;
+    pin_tapeend_t tapeend;        /* did the deck leave PLAY by itself (the end of the tape)? */
+    int seek_active;              /* a script's --seek runs: ask TIME CODE every 0.2 s while no pictures come */
     double rewind_wait_start_s;   /* when the current rewind was started */
 
     /* replay (virtual device) */

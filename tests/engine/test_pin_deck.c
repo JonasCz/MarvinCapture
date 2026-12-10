@@ -68,14 +68,14 @@ int main(void)
     {
         pin_capture_opts_t o;
         pin_capture_opts_defaults(&o);
-        CHECK(o.retry == 0 && o.retry_attempts == 3 && o.retry_window_s == 0 &&
+        CHECK(o.retry == 0 && o.retry_attempts == 2 && o.retry_window_s == 0 &&
               o.retry_preroll_s == 0 && o.retry_trigger == PIN_RETRY_ON_ANY_DAMAGE &&
               o.retry_storage == PIN_RETRY_STORAGE_AUTO, "retry defaults: window, preroll, storage automatic");
         CHECK(pin_capture_opts_normalize(&o) == 0, "defaults are normal");
         o.retry = 5; o.retry_attempts = 0; o.retry_window_s = 5; o.retry_preroll_s = 99;
         o.retry_trigger = 7;
         CHECK(pin_capture_opts_normalize(&o) == 1, "out of range changed");
-        CHECK(o.retry == 1 && o.retry_attempts == 3 && o.retry_window_s == 0 &&
+        CHECK(o.retry == 1 && o.retry_attempts == 2 && o.retry_window_s == 0 &&
               o.retry_preroll_s == 30 && o.retry_trigger == PIN_RETRY_ON_ANY_DAMAGE, "clamped");
         o.retry_attempts = 99; o.retry_window_s = 9999;
         pin_capture_opts_normalize(&o);
