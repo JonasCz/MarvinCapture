@@ -222,11 +222,32 @@ static void test_rules(void)
     CHECK(!pin_ui_capture_action_allowed(PIN_STATE_STOPPING, 1, PIN_CAPTURE_STOP_TAPE), "not while finalising (tape)");
 }
 
+static void test_dv_no_signal_text(void)
+{
+    const char *generic = pin_ui_dv_no_signal_text(PIN_STATE_READY, 1, PIN_DECK_UNKNOWN);
+    CHECK(strstr(generic, "No camera or deck signal") == generic, "generic text");
+    CHECK(strstr(pin_ui_dv_no_signal_text(PIN_STATE_READY, 0, PIN_DECK_REWINDING),
+                 "No camera found") != NULL, "no camera wins over the deck state");
+    CHECK(strstr(pin_ui_dv_no_signal_text(PIN_STATE_REWINDING, 1, PIN_DECK_STOPPED),
+                 "to the start") != NULL, "rewind before a capture");
+    CHECK(strstr(pin_ui_dv_no_signal_text(PIN_STATE_READY, 1, PIN_DECK_REWINDING),
+                 "Rewinding the tape") != NULL, "deck rewinding");
+    CHECK(strstr(pin_ui_dv_no_signal_text(PIN_STATE_CAPTURING, -1, PIN_DECK_FAST_FORWARD),
+                 "Fast-forwarding") != NULL, "deck fast forward, camera not known");
+    CHECK(strstr(pin_ui_dv_no_signal_text(PIN_STATE_READY, 1, PIN_DECK_NO_TAPE),
+                 "No tape") != NULL, "no tape");
+    CHECK(strstr(pin_ui_dv_no_signal_text(PIN_STATE_READY, 1, PIN_DECK_STOPPED),
+                 "Tape stopped") != NULL, "deck stopped");
+    CHECK(pin_ui_dv_no_signal_text(PIN_STATE_READY, 1, PIN_DECK_PLAYING) == generic,
+          "playing without a picture: generic");
+}
+
 int main(void)
 {
     test_formats();
     test_next_file_number();
     test_rules();
+    test_dv_no_signal_text();
     if (g_failures == 0)
         printf("test_pin_ui_text: all passed\n");
     return g_failures ? 1 : 0;

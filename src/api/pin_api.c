@@ -1597,6 +1597,17 @@ pin_status_t pin_log_file_start(const char *dir, const char *prefix, char *path_
 
 void pin_log_file_write(const char *line) { pin_diag_log_file_text(line); }
 void pin_log_file_stop(void) { pin_diag_log_file_stop(); }
+
+pin_status_t pin_log_file_path(char *out, size_t cap)
+{
+    if (!out || cap == 0)
+        return PIN_ERR_ARG;
+    if (pin_diag_log_file_path(out, cap) == 0)
+        return PIN_OK;
+    /* none, or a buffer too short for it */
+    char probe[2048];
+    return pin_diag_log_file_path(probe, sizeof(probe)) == 0 ? PIN_ERR_ARG : PIN_ERR_STATE;
+}
 void pin_ui_heartbeat(int alive) { pin_diag_heartbeat(alive); }
 
 static void api_log_sink(pin_log_level_t level, const char *msg, void *user)

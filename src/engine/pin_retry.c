@@ -131,7 +131,11 @@ struct pin_retry {
     int cand_valid;         /* seeking: the last keyed unit, which the next one must follow before
                                it counts (a deck can send a stale frame right after PLAY) */
     int64_t cand_key;
-    int gated;              /* PLAY of this wind waited for the deck to start winding: its landing
+    /* seeking, for the log: units since PLAY without a key, not following the one before, and
+     * keyed but before the section; the last of the latter */
+    unsigned sk_nokey, sk_nofollow, sk_before;
+    int64_t sk_last_key;
+    int gated;             /* PLAY of this wind waited for the deck to start winding: its landing
                                says nothing about the stop lead */
     int64_t rew_tc;         /* the deck's TIME CODE when the REW went out */
     int rew_tc_valid;
@@ -910,6 +914,8 @@ static void wind_back(pin_retry_t *r, double now, double at, int tail)
     r->seek_tail = 0;
     r->gated = 0;
     r->cand_valid = 0;
+    r->sk_nokey = r->sk_nofollow = r->sk_before = 0;
+    r->sk_last_key = -1;
     r->tail_ok = tail;
     r->matched = 0;
     r->cursor = -1;
@@ -1566,6 +1572,7 @@ static int reread_slot(pin_retry_t *r, slot_t *n, double now)
     if (!r->matched) {
         r->seek_s += n->dur;
         if (!n->key_valid) {
+            r->sk_nokey++;
             slot_free(n);
             return 0;
         }
@@ -1579,6 +1586,7 @@ static int reread_slot(pin_retry_t *r, slot_t *n, double now)
             r->cand_key = n->key;
             r->cand_valid = 1;
             if (!follows) {
+                r->sk_nofollow++;
                 /* going back (late pictures of a reverse search, or the stale frame before it):
                  * the tape read since PLAY starts here */
                 if (back)
@@ -1614,6 +1622,9 @@ static int reread_slot(pin_retry_t *r, slot_t *n, double now)
                 }
                 note_wound(r, wound);
                 wind_back(r, now, at, 0);
+            } else {
+                r->sk_before++;
+                r->sk_last_key = n->key;
             }
             slot_free(n);
             return 0;
@@ -1647,7 +1658,22 @@ static int reread_slot(pin_retry_t *r, slot_t *n, double now)
                      r->play_t - r->rew_t, way_name(r->wind_op, w, sizeof(w)), wind_rate(r),
                      *wind_lead_p(r), *spread_p(r, r->wind_op), preroll_for(r, r->wind_op));
         }
-        if (i > r->first_bad && i > r->sec_start) {
+        if (i > r->first_bad && i > r->sec_start && landing < r->s[r->first_bad]->pos - 0.5) {
+            /* The deck played from before the damage, but nothing up to here lined up by key: the
+             * timecode there is unreadable or not the first read's (both reads damaged). Winding
+             * again would land the same way every time (it did, up to MAX_RESEEKS times per
+             * attempt): this read is what the deck gives, lined up from here on. */
+            const slot_t *a = r->s[r->sec_start], *b = r->s[r->first_bad];
+            rlog(r, "retry: the re-read lines up only %.1f s after the first bad %s, though the "
+                     "deck played from %.1f s before the section: re-read from there, not wound "
+                     "again (since PLAY: %u without a timecode, %u not following the one before, "
+                     "%u before the section, last %lld; held: section start key %lld%s, first bad "
+                     "key %lld%s, lined up on key %lld)\n",
+                     r->s[i]->pos - b->pos, r->hdv ? "GOP" : "frame", a->pos - landing,
+                     r->sk_nokey, r->sk_nofollow, r->sk_before, (long long)r->sk_last_key,
+                     (long long)a->key, a->key_valid ? "" : " (none)", (long long)b->key,
+                     b->key_valid ? "" : " (none)", (long long)n->key);
+        } else if (i > r->first_bad && i > r->sec_start) {
             /* too late: the start of the damage went by unread */
             rlog(r, "retry: too late, %.1f s after the first bad %s: winding again\n",
                      r->s[i]->pos - r->s[r->first_bad]->pos, r->hdv ? "GOP" : "frame");

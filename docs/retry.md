@@ -56,6 +56,19 @@ deck in `tests/engine/test_pin_retry.c`); the session feeds it the units and dri
    brought after the section, a little different on every read) is kept as read. Before this, the
    end of a recording could be retried over and over, each time as a new section with attempts of
    its own.
+
+   **The end of the tape.** Many camcorders rewind by themselves when the tape runs out, sending
+   reverse search pictures (timecode going back) and then, stopped, one still frame again and
+   again. The session keeps those out of the capture (`pin_playdir.h`, for any capture, with retry
+   or without): a unit whose timecode (HDV: GOP DTS) goes back a second time in a row, or repeats,
+   within 10 s of the last frame played forward is not tape, nor are the keyless units after it,
+   until frames follow each other forward again. They do not count as signal either, so the retry
+   engine sees the recording end there (the last N seconds are kept as read, see above) and the
+   no-signal stop ends the capture. One step back alone is still tape (a new recording whose
+   timecode was reset looks the same). Before this, the search pictures went into the file as
+   frames with every block an error, each re-read played to the tape's end again, the deck rewound
+   again, and a new section opened, without end. Losses in transit while the deck does this, or
+   while a retry winds back or re-reads, are not counted as dropped (the file does not miss them).
 3. **The section grows** while more damage follows within the **join gap**, and the join gap
    follows the damage, to spend as little time as possible: it starts at about a second, so a lone
    bad spot is re-read at once (one short rewind). Each section that starts soon after the previous
@@ -74,7 +87,9 @@ deck in `tests/engine/test_pin_retry.c`); the session feeds it the units and dri
    Without timecode answers it is the wind time at the speed learned so far (20x before the first
    measurement). A **stop lead** is learned from where the deck landed against where it should have
    (the deck winds on until it takes PLAY). Landing after the start of the damage winds back again
-   (at most three times per attempt). A PLAY the deck refuses straight from winding is retried
+   (at most three times per attempt); a deck that played from before the section, but whose
+   re-read lines up by timecode only after the first bad frame (the timecode unreadable there on
+   this read), is not late: the re-read goes on from there, not wound again. A PLAY the deck refuses straight from winding is retried
    after a STOP. A stale frame right after PLAY (the one shown before the wind, sent once more) is
    not taken for the landing: two frames in a row must agree. Frames the deck sent before the wind
    took effect, arriving late, are the next frames of the tape and are kept.

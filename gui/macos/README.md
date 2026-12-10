@@ -140,6 +140,11 @@ the exit code of [docs/cli.md](../../docs/cli.md). `--debug` sets the core's log
 level to debug and mirrors the core's log lines and every engine event to stdout
 (line buffered; skipped when stdout is /dev/null or closed).
 
+The log file (`MarvinCapture-<date>-<time>-<pid>.log` in `$TMPDIR`, see docs/usage.md, "The
+GUI's log file") is one click away: Help > Open Current Log File opens it in the app that
+opens `.log` files (Console, unless changed), Help > Open Log Folder shows it in Finder.
+Both are greyed out when the file could not be made (`pin_log_file_path`).
+
 ## Dock
 
 The Dock icon is the counterpart of the Windows taskbar button. A progress bar

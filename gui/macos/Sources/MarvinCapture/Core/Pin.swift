@@ -440,6 +440,12 @@ enum Pin {
     }
     /// A line of ours (not a core log line) for the log file.
     static func logFileWrite(_ line: String) { pin_log_file_write(line) }
+    /// The open log file's path (pin_log_file_path), or nil when there is none.
+    static func logFilePath() -> String? {
+        var buf = [CChar](repeating: 0, count: 2048)
+        guard pin_log_file_path(&buf, buf.count) == PIN_OK else { return nil }
+        return String(cString: buf)
+    }
     /// From the main thread's status timer: the core logs when the main thread stops coming back.
     static func uiHeartbeat(_ alive: Bool) { pin_ui_heartbeat(alive ? 1 : 0) }
     static func monitorEnable(_ s: Session, _ on: Bool) { pin_monitor_enable(s, on ? 1 : 0) }

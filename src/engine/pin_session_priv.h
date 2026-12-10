@@ -29,6 +29,8 @@
 #define PIN_SESSION_PRIV_H
 
 #include "pin_retry.h"
+#include "pin_drop_log.h"
+#include "pin_playdir.h"
 #include "../api/pin_api.h"
 #include "../core/pinnacle_device.h"
 #include "../core/pinnacle_lock.h"
@@ -148,7 +150,16 @@ struct pin_session {
      * are asked from its sink. Its units are not "with error" at arrival. */
     uint64_t sinkf_error, sinkf_repeated;
     uint64_t err_video_blocks, err_audio_blocks, err_missing_blocks;
-    uint64_t bytes_closed;      /* bytes of this capture's finished files (bytes_written is the open one) */
+    /* why frames were dropped, for the log (log_drop(), the summary at a capture's end); reset
+     * with the counters above */
+    pin_drop_counts_t drops;
+    pin_playdir_t playdir;      /* DV/HDV: is the deck playing forward (its own rewind at the tape end is not tape) */
+    unsigned drop_lines;        /* log lines written about drops since then (capped) */
+    int dv_prev_tape_err;       /* DV: the last frame to arrive had tape errors (STA / audio) */
+    unsigned err_lines;         /* log lines about error frames written since then (capped) */
+    uint64_t cnt_log_frames, cnt_log_err, cnt_log_drop; /* counters at the last "counters" line */
+    double cnt_log_t;           /* when that line was written */
+    uint64_t bytes_closed;     /* bytes of this capture's finished files (bytes_written is the open one) */
     uint64_t files_closed;      /* this capture's files handed to the closer that got a video unit */
     int hdv_loss_pending;       /* HDV: the DBC said data was lost since the last picture; the next
                                    picture to arrive held it (dv_on_loss()) */

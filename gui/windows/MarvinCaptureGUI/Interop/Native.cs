@@ -908,6 +908,18 @@ public static unsafe partial class Native
     public static void LogFileWrite(string line) => pin_log_file_write(line);
 
     [LibraryImport(Lib)]
+    private static partial PinStatus pin_log_file_path(byte* outBuf, nuint cap);
+
+    /// <summary>The open log file's path (pin_log_file_path, backslashes), or null when there is none.</summary>
+    public static string? LogFilePath()
+    {
+        const int cap = 2048;
+        byte* buf = stackalloc byte[cap];
+        buf[0] = 0;
+        return pin_log_file_path(buf, (nuint)cap) == PinStatus.Ok ? Utf8Fixed.Get(buf, cap) : null;
+    }
+
+    [LibraryImport(Lib)]
     private static partial void pin_ui_heartbeat(int alive);
 
     /// <summary>From the UI thread's status timer: the core logs when the UI thread stops coming back (pin_ui_heartbeat).</summary>

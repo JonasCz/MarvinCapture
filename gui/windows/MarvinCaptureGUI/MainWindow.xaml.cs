@@ -1194,6 +1194,78 @@ public sealed partial class MainWindow : Window
         }
     }
 
+    /// <summary>"Open current log file": the core's log file in Notepad++ when installed, else Notepad.</summary>
+    private void OpenLogFile_Click(object sender, RoutedEventArgs e)
+    {
+        var path = Native.LogFilePath();
+        if (path is null || !File.Exists(path))
+        {
+            VM.ShowInfo("No log file", "This window has no log file (it could not be created in %TEMP%).", 2);
+            return;
+        }
+        try
+        {
+            var editor = FindNotepadPlusPlus() ?? "notepad.exe";
+            Process.Start(new ProcessStartInfo(editor) { UseShellExecute = false, ArgumentList = { path } });
+        }
+        catch (Exception ex)
+        {
+            VM.ShowInfo("Could not open the log file", ex.Message, 3);
+        }
+    }
+
+    /// <summary>"Open log folder": Explorer on the log files' folder, the current one selected.</summary>
+    private void OpenLogFolder_Click(object sender, RoutedEventArgs e)
+    {
+        var path = Native.LogFilePath();
+        try
+        {
+            // explorer parses its own command line: the raw string, not ArgumentList's quoting
+            var args = path is not null && File.Exists(path)
+                ? $"/select,\"{path}\""
+                : $"\"{Path.GetTempPath().TrimEnd('\\')}\"";
+            Process.Start(new ProcessStartInfo("explorer.exe", args) { UseShellExecute = false });
+        }
+        catch (Exception ex)
+        {
+            VM.ShowInfo("Could not open the log folder", ex.Message, 3);
+        }
+    }
+
+    /// <summary>notepad++.exe from its App Paths entry or install key (both registry views), or the
+    /// usual Program Files folders; null when it is not installed.</summary>
+    private static string? FindNotepadPlusPlus()
+    {
+        static string? Exe(string? p) => !string.IsNullOrEmpty(p) && File.Exists(p) ? p : null;
+        foreach (var hive in new[] { Microsoft.Win32.RegistryHive.CurrentUser, Microsoft.Win32.RegistryHive.LocalMachine })
+        {
+            foreach (var view in new[] { Microsoft.Win32.RegistryView.Registry64, Microsoft.Win32.RegistryView.Registry32 })
+            {
+                try
+                {
+                    using var root = Microsoft.Win32.RegistryKey.OpenBaseKey(hive, view);
+                    using (var k = root.OpenSubKey(@"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\notepad++.exe"))
+                    {
+                        if (Exe((k?.GetValue(null) as string)?.Trim('"')) is { } p) return p;
+                    }
+                    using (var k = root.OpenSubKey(@"SOFTWARE\Notepad++"))
+                    {
+                        if (k?.GetValue(null) is string dir && Exe(Path.Combine(dir, "notepad++.exe")) is { } p) return p;
+                    }
+                }
+                catch (Exception)
+                {
+                    // no access to that key: try the next
+                }
+            }
+        }
+        foreach (var pf in new[] { Environment.SpecialFolder.ProgramFiles, Environment.SpecialFolder.ProgramFilesX86 })
+        {
+            if (Exe(Path.Combine(Environment.GetFolderPath(pf), "Notepad++", "notepad++.exe")) is { } p) return p;
+        }
+        return null;
+    }
+
     private async void About_Click(object sender, RoutedEventArgs e)
     {
         var appVersion = Native.AppVersion();

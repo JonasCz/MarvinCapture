@@ -153,7 +153,9 @@ With or without a console the log also goes into `%TEMP%\MarvinCapture-<date>-<t
 (info and up, debug with `--debug`), written by the core from the thread that logs, so it is
 complete even while the window hangs; files older than 7 days are deleted at the next start.
 It includes the `diag:` lines about a window that stops responding (docs/usage.md, "The GUI's
-log file").
+log file"). "..." > "Open current log file" opens this window's file in Notepad++ (found by its
+App Paths / install registry key or in Program Files), else Notepad; "Open log folder" opens
+Explorer with it selected (`pin_log_file_path`).
 
 ## Update check
 

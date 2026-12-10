@@ -231,6 +231,7 @@ void pin_diag_set_times(double slow_s, double stuck_s, double ui_s)
 
 static pthread_mutex_t g_file_mtx = PTHREAD_MUTEX_INITIALIZER;
 static FILE *g_file;
+static char g_file_path[2048];  /* the file pin_diag_log_file_start() made, "" none (g_file_mtx) */
 static int g_file_level = PIN_LOG_INFO;
 
 /* Local time now: year, month, day, hour, minute, second, millisecond. */
@@ -381,6 +382,7 @@ int pin_diag_log_file_start(const char *dir, const char *prefix, char *path_out,
     pthread_mutex_lock(&g_file_mtx);
     FILE *old = g_file;
     g_file = f;
+    snprintf(g_file_path, sizeof(g_file_path), "%s", path);
     pthread_mutex_unlock(&g_file_mtx);
     if (old)
         fclose(old);
@@ -394,7 +396,31 @@ void pin_diag_log_file_stop(void)
     pthread_mutex_lock(&g_file_mtx);
     FILE *f = g_file;
     g_file = NULL;
+    g_file_path[0] = 0;
     pthread_mutex_unlock(&g_file_mtx);
     if (f)
         fclose(f);
+}
+
+int pin_diag_log_file_path(char *out, size_t cap)
+{
+    if (!out || cap == 0)
+        return -1;
+    pthread_mutex_lock(&g_file_mtx);
+    size_t n = strlen(g_file_path);
+    int ok = n > 0 && n < cap;
+    if (ok)
+        memcpy(out, g_file_path, n + 1);
+    pthread_mutex_unlock(&g_file_mtx);
+    if (!ok) {
+        out[0] = 0;
+        return -1;
+    }
+#if defined(_WIN32)
+    /* the file was made as "<dir>/<name>": Explorer's /select wants backslashes */
+    for (char *p = out; *p; p++)
+        if (*p == '/')
+            *p = '\\';
+#endif
+    return 0;
 }

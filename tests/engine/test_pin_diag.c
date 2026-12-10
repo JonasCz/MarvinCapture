@@ -96,6 +96,17 @@ int main(void)
     CHECK(pin_fs_exists(new_log), "today's log kept");
     CHECK(pin_fs_exists(other), "another program's file kept");
     CHECK(strstr(path, "/T-") != NULL && strstr(path, ".log") != NULL, "the file's name");
+    {
+        char cur[2048], tiny[8];
+        CHECK(pin_log_file_path(cur, sizeof(cur)) == PIN_OK, "the open file's path");
+#ifdef _WIN32
+        CHECK(strchr(cur, '/') == NULL && strstr(cur, "\\T-") != NULL, "native separators");
+#else
+        CHECK(strcmp(cur, path) == 0, "the same path");
+#endif
+        CHECK(pin_log_file_path(tiny, sizeof(tiny)) == PIN_ERR_ARG && tiny[0] == 0, "short buffer");
+        CHECK(pin_log_file_path(NULL, 0) == PIN_ERR_ARG, "no buffer");
+    }
 
     pin_set_log_level(1);
     pin_logf(PIN_LOG_INFO, "hello from the core\n");
@@ -121,6 +132,10 @@ int main(void)
     pin_ui_heartbeat(0);
     pin_log_file_stop();
     pin_log_file_write("after the stop");
+    {
+        char cur[64];
+        CHECK(pin_log_file_path(cur, sizeof(cur)) == PIN_ERR_STATE && cur[0] == 0, "no file after the stop");
+    }
 
     char *text = read_all(path);
     CHECK(text != NULL, "log file readable");

@@ -32,6 +32,7 @@
 #include "pin_format_opts.h"
 #include "pin_stop.h"
 #include "pin_vidfmt.h"
+#include "pin_ui_text.h"
 #include "pin_naming.h"
 #include "pin_settings.h"
 #include "pin_exe_dir.h"
@@ -750,6 +751,9 @@ static double unit_seconds(const pin_session_t *s);
 static int unit_is_frame(const uint8_t *data, size_t len);
 static void uncount_frame(pin_session_t *s);
 static void count_lost_frames(pin_session_t *s, uint64_t n);
+static void log_drop(pin_session_t *s, pin_drop_cause_t cause, uint64_t n, const char *where,
+                     const char *detail);
+#define DROP_LOG_MAX 200        /* lines about dropped frames per capture; the summary counts all */
 
 static void writer_commit(void *user, const uint8_t *data, size_t len)
 {
@@ -1094,8 +1098,10 @@ static int hdv_write_gate(pin_session_t *s, const uint8_t *data, size_t len)
              * is from before the capture began (the file starts at the first GOP); after a
              * format change it is lost, a dropped frame. */
             uncount_frame(s);
-            if (s->hdv_gate_lossy)
+            if (s->hdv_gate_lossy) {
                 count_lost_frames(s, 1);
+                log_drop(s, PIN_DROP_HDV_GATE, 1, NULL, NULL);
+            }
         }
         return 0;
     }
@@ -1583,6 +1589,12 @@ static void reset_frame_counters(pin_session_t *s)
     s->clip_frames = s->clip_frames_error = s->clip_frames_dropped = s->clip_write_dropped = 0;
     s->sinkf_error = s->sinkf_repeated = 0;
     s->err_video_blocks = s->err_audio_blocks = s->err_missing_blocks = 0;
+    memset(&s->drops, 0, sizeof(s->drops));
+    s->drop_lines = 0;
+    s->err_lines = 0;
+    pin_playdir_reset(&s->playdir);
+    s->cnt_log_frames = s->cnt_log_err = s->cnt_log_drop = 0;
+    s->cnt_log_t = 0;
     s->hdv_err_reset = 1;
 }
 
@@ -1643,7 +1655,7 @@ typedef struct {
     uint64_t video, audio, missing;
 } unit_counts_t;
 
-static void apply_unit_counts(pin_session_t *s, const unit_counts_t *uc)
+static void apply_unit_counts(pin_session_t *s, const unit_counts_t *uc, const char *where)
 {
     if (!counting(s))
         return;
@@ -1651,11 +1663,27 @@ static void apply_unit_counts(pin_session_t *s, const unit_counts_t *uc)
         /* not in the output, so not in `frames` (nor the captured length): a dropped one */
         s->frames_damaged++;
         count_lost_frames(s, 1);
+        log_drop(s, PIN_DROP_UNPARSED, 1, where, NULL);
         return;
     }
     int file_counts = uc->hdv && s->sink && s->file_kind == PIN_KIND_HDV &&
                       (s->active_format == PIN_FMT_HDV_MOV || s->active_format == PIN_FMT_HDV_MKV);
     count_frame(s, file_counts ? 0 : uc->err, uc->dropped);
+    if (uc->err && !file_counts && s->sink && s->err_lines < DROP_LOG_MAX) {
+        /* what went into the file with errors (with retry: after every re-read of it) */
+        s->err_lines++;
+        pin_logf(PIN_LOG_INFO, "session: frame with errors written %s: %llu video, %llu audio, "
+                 "%llu missing DIF block(s)%s; %llu error frame(s) in the capture now%s\n",
+                 where && where[0] ? where : "(no timecode)", (unsigned long long)uc->video,
+                 (unsigned long long)uc->audio, (unsigned long long)uc->missing,
+                 uc->dropped ? ", nearly empty" : "", (unsigned long long)s->frames_error,
+                 s->err_lines == DROP_LOG_MAX ? " (no more lines about error frames)" : "");
+    }
+    if (uc->dropped) {
+        char d[48];
+        snprintf(d, sizeof(d), "%llu DIF blocks missing", (unsigned long long)uc->missing);
+        log_drop(s, PIN_DROP_EMPTY, 1, where, d);
+    }
     s->err_video_blocks += uc->video;
     s->err_audio_blocks += uc->audio;
     s->err_missing_blocks += uc->missing;
@@ -2271,7 +2299,43 @@ static void dv_on_loss(unsigned long blocks, unsigned long frames, void *user)
     pin_session_lock(s);
     if (counting(s))
         s->lost_blocks += blocks;
+    if (frames && s->retry && retry_routes(s) && pin_retry_busy(s->retry)) {
+        /* While a retry winds back or re-reads, what the deck sends is a search picture or a
+         * second read of frames the file already has (held): a frame lost now is not missing
+         * from the file. */
+        if (s->drop_lines < DROP_LOG_MAX) {
+            s->drop_lines++;
+            pin_logf(PIN_LOG_INFO, "session: %lu frame(s) lost in transit during a retry wind or "
+                     "re-read (after %s, %lu DIF block(s)): not counted as dropped, the file has "
+                     "the first read of them\n", frames,
+                     s->timecode[0] ? s->timecode : "the last frame", blocks);
+        }
+        if (blocks)
+            s->hdv_loss_pending = 1;
+        pin_session_unlock(s);
+        return;
+    }
+    if (frames && s->sink && s->playdir.dropping) {
+        /* the deck rewinds / searches / stands still on its own: nothing of it goes to the file */
+        pin_session_unlock(s);
+        return;
+    }
+    if (frames && s->sink && s->frames == 0) {
+        /* Before the capture's first frame: the deck locking on after PLAY. The file starts with
+         * the first frame that came, so nothing is missing from it. */
+        pin_logf(PIN_LOG_INFO, "session: %lu frame(s) lost in transit before the capture's first "
+                 "frame (the deck starting to play): not counted as dropped\n", frames);
+        pin_session_unlock(s);
+        return;
+    }
     count_lost_frames(s, frames);
+    if (frames) {
+        char where[40], d[64];
+        snprintf(where, sizeof(where), "after %s", s->timecode[0] ? s->timecode : "the last frame");
+        snprintf(d, sizeof(d), "%s, %lu DIF block(s) missing",
+                 ctx->unit_kind == PIN_KIND_HDV ? "HDV" : "DV", blocks);
+        log_drop(s, PIN_DROP_TRANSIT, frames, where, d);
+    }
     if (blocks)
         s->hdv_loss_pending = 1;
     /* a re-read can fill the hole (a lost DV frame, counted dropped above until then) */
@@ -2314,7 +2378,17 @@ static void unit_commit(pin_session_t *s, const uint8_t *data, size_t len, const
      * the capture's counters restart there, so this unit is counted after them. */
     if (begin)
         maybe_begin_capture(s, s->dev.camera_node);
-    apply_unit_counts(s, &m->uc);
+    /* the unit's own timecode for a log line about it (with retry it is committed after the
+     * tape moved on, so s->timecode is not its) */
+    char where[40] = "";
+    if (m->have_rec && m->rec.tc_valid) {
+        char tc[16];
+        pin_deck_format_timecode(tc, sizeof(tc), m->rec.tc_hour, m->rec.tc_minute,
+                                 m->rec.tc_second, m->rec.tc_frame, m->rec.tc_drop_frame,
+                                 tc_ntsc_rate(s));
+        snprintf(where, sizeof(where), "at %s", tc);
+    }
+    apply_unit_counts(s, &m->uc, where);
 
     if (s->sink)
         capture_unit(s, data, len, m->kind, idx, m->flags, fr, &old_fmt, fmt_start,
@@ -2354,6 +2428,17 @@ static void retry_release(void *user, uint8_t *data, size_t len, const void *met
         /* counted as lost when the first read missed it; it is in the file after all */
         if (s->frames_dropped) s->frames_dropped--;
         if (s->clip_frames_dropped) s->clip_frames_dropped--;
+        s->drops.mended++;
+        if (s->drop_lines < DROP_LOG_MAX) {
+            s->drop_lines++;
+            char tc[16] = "";
+            if (m.have_rec && m.rec.tc_valid)
+                pin_deck_format_timecode(tc, sizeof(tc), m.rec.tc_hour, m.rec.tc_minute,
+                                         m.rec.tc_second, m.rec.tc_frame, m.rec.tc_drop_frame,
+                                         tc_ntsc_rate(s));
+            pin_logf(PIN_LOG_INFO, "session: retry re-read a DV frame lost in transit%s%s: it is in "
+                     "the file after all, no longer dropped\n", tc[0] ? " at " : "", tc);
+        }
     }
     unit_commit(s, data, len, &m, 0);
 }
@@ -2384,6 +2469,45 @@ static void retry_budget(pin_session_t *s)
 static int retry_routes(const pin_session_t *s)
 {
     return s->retry && s->sink && s->capture_began;
+}
+
+/* n frames were dropped for `cause` (already in frames_dropped, the caller counted them): counts
+ * them by cause and, while a file is open, logs a warning with what happened, where (where: "at
+ * <timecode>" / "after <timecode>", NULL or "" for the tape's current one), the file, and what is
+ * likely wrong. At most DROP_LOG_MAX lines per capture; the summary at its end
+ * (capture_report_end()) counts them all. Caller holds the lock. */
+static void log_drop(pin_session_t *s, pin_drop_cause_t cause, uint64_t n, const char *where,
+                     const char *detail)
+{
+    if (n == 0 || !counting(s))
+        return;
+    s->drops.n[cause] += n;
+    if (!s->sink || s->drop_lines >= DROP_LOG_MAX)
+        return;    /* not capturing (the preview's totals): not logged */
+    if (++s->drop_lines == DROP_LOG_MAX) {
+        pin_logf(PIN_LOG_WARN, "session: more frames dropped; no more lines about them in this "
+                 "capture, the summary at its end counts them all\n");
+        return;
+    }
+    char here[40];
+    if (!where || !where[0]) {
+        snprintf(here, sizeof(here), "at %s", s->timecode[0] ? s->timecode : "an unknown timecode");
+        where = here;
+    }
+    const char *file = s->current_file;
+    for (const char *p = s->current_file; *p; p++)
+        if (*p == '/' || *p == '\\')
+            file = p + 1;
+    const char *retry = "";
+    if (cause == PIN_DROP_TRANSIT)
+        retry = retry_routes(s)
+                    ? " Retry re-reads it, unless it is within the ignored seconds at a recording's "
+                      "start, end or a scene change."
+                    : " Retry of bad sections can re-read such places.";
+    pin_logf(PIN_LOG_WARN, "session: %llu frame(s) dropped, %s%s%s%s %s%s%s. %s%s\n",
+             (unsigned long long)n, pin_drop_cause_text(cause), detail ? " (" : "",
+             detail ? detail : "", detail ? ")" : "", where, file[0] ? " in " : "", file,
+             pin_drop_hint(cause, s->dv_prev_tape_err), retry);
 }
 
 static void dv_unit_arrived(dv_format_t fmt, const uint8_t *data, size_t len, void *user)
@@ -2647,6 +2771,32 @@ static void dv_unit_arrived(dv_format_t fmt, const uint8_t *data, size_t len, vo
     m.dar_num = hdv_dar_num;
     m.dar_den = hdv_dar_den;
     m.bff = hdv_bff;
+    if (!kind_newly_known && s->sink && capture_active(s) &&
+        !(s->retry && retry_routes(s) && pin_retry_busy(s->retry))) {
+        /* The deck playing forward? Its own rewind at the end of the tape (reverse search
+         * pictures, then a still frame) is not tape: not into the file, and not "signal" (so the
+         * retry engine and the no-signal stop see the recording end). A retry's own wind is the
+         * retry engine's to read. */
+        int64_t before = s->playdir.dropped;
+        int was_dropping = s->playdir.dropping;
+        if (!pin_playdir_feed(&s->playdir, ru.key_valid, ru.key, kind == PIN_KIND_HDV ? 90000.0 : ru.fps,
+                              kind == PIN_KIND_HDV ? 90000 : 2)) {
+            if (before == 0 || (s->playdir.dropped % 250) == 0)
+                pin_logf(PIN_LOG_INFO, "session: the deck is not playing forward (timecode %s, "
+                         "going back or standing still: it rewinds, searches or stopped on its "
+                         "own, as at the end of the tape): %lld unit(s) not captured so far\n",
+                         s->timecode[0] ? s->timecode : "none", (long long)s->playdir.dropped);
+            s->signal = !signal_back;
+            pin_session_unlock(s);
+            return;
+        }
+        if (was_dropping)
+            pin_logf(PIN_LOG_INFO, "session: the deck plays forward again (timecode %s), after "
+                     "%lld unit(s) not captured\n", s->timecode[0] ? s->timecode : "none",
+                     (long long)before);
+    }
+    /* for a hole that follows (dv_on_loss()): did the tape already play badly here? */
+    s->dv_prev_tape_err = kind == PIN_KIND_HDV ? uc.err : (uc.video + uc.audio) > 0;
     if (!kind_newly_known && retry_routes(s)) {
         /* held back until it is known whether this stretch of tape is read again */
         ru.data = data;
@@ -2672,6 +2822,8 @@ static void dv_unit_arrived(dv_format_t fmt, const uint8_t *data, size_t len, vo
     pin_session_unlock(s);
 }
 
+#if 0 /* DISABLED for now: black picture + no sound = no signal (dv_blank.h). The camera's "black"
+       * is not digital 0 (Y ~20, audio noise ~-57 dBFS), so the detector is not reliable yet. */
 /* A held black+silent DV frame goes on after all (dv_blank.h): as it would have at once. */
 static void dv_blank_pass(void *user, const uint8_t *data, size_t len)
 {
@@ -2681,7 +2833,7 @@ static void dv_blank_pass(void *user, const uint8_t *data, size_t len)
 /* dv_output_t.on_unit: every frame / picture. A DV frame with a black picture and no sound is
  * "no signal" (dv_blank.h): once a short run of them confirms it, they are dropped as if nothing
  * arrived, so the file, preview, timecode, no-signal stop and retry engine all see no signal. */
-static void dv_on_unit(dv_format_t fmt, const uint8_t *data, size_t len, void *user)
+static void dv_on_unit_blank_gate(dv_format_t fmt, const uint8_t *data, size_t len, void *user)
 {
     dv_ctx_t *ctx = user;
     pin_session_t *s = ctx->s;
@@ -2723,6 +2875,15 @@ static void dv_on_unit(dv_format_t fmt, const uint8_t *data, size_t len, void *u
     case DV_BLANK_DROPPED:
         break;
     }
+}
+#endif
+
+/* dv_output_t.on_unit: every frame / picture. */
+static void dv_on_unit(dv_format_t fmt, const uint8_t *data, size_t len, void *user)
+{
+    dv_ctx_t *ctx = user;
+    ctx->units_out++;
+    dv_unit_arrived(fmt, data, len, ctx);
 }
 
 static void dv_flush_pending(pin_session_t *s)
@@ -2875,6 +3036,16 @@ static void capture_report_end(pin_session_t *s, pin_stop_reason_t why, const ch
     if (s->audio_write_dropped)
         pin_logf(PIN_LOG_WARN, "session: %llu audio block(s) were refused by the full writer queue\n",
                  (unsigned long long)s->audio_write_dropped);
+    {
+        /* the dropped frames by cause: the status' "dropped" (frames_dropped + write_dropped) */
+        pin_drop_counts_t dc = s->drops;
+        dc.write_queue = s->write_dropped;
+        if (s->end_status.frames_dropped > s->frames_dropped)
+            dc.file_repeat = s->end_status.frames_dropped - s->frames_dropped;
+        char sum[512];
+        if (pin_drop_summary(&dc, sum, sizeof(sum)) || sum[0])
+            pin_logf(PIN_LOG_WARN, "session: capture summary: %s\n", sum);
+    }
     pin_logf(why == PIN_STOP_USER ? PIN_LOG_INFO : PIN_LOG_WARN, "session: %s\n", s->stop_text);
     pin_session_push_event(s, PIN_EVT_CAPTURE_ENDED, (int32_t)why, s->stop_text);
     if (say_no_video)
@@ -2900,11 +3071,12 @@ int pin_session_capture_busy(pin_session_t *s)
     return busy;
 }
 
-/* The retry engine's debug lines. */
+/* The retry engine's lines: info, so the GUI's log file has every section, wind, landing and
+ * attempt (a few lines per wind back). */
 static void retry_log_line(void *user, const char *line)
 {
     (void)user;
-    pin_logf(PIN_LOG_DEBUG, "session: %s", line);
+    pin_logf(PIN_LOG_INFO, "session: %s", line);
 }
 
 /* What the session knows about this camera's ways of winding back (debug log). */
@@ -3607,6 +3779,41 @@ static void retry_tick(pin_session_t *s, uint16_t node, double now)
     }
 }
 
+/* While a capture writes: a line with the frame counters when errors or drops changed (at most
+ * every 5 s), with what retry is doing, so the log shows when and while what they go up or down.
+ * Caller holds the lock. */
+static void log_counters(pin_session_t *s, double now)
+{
+    if (!s->sink || !capture_active(s))
+        return;
+    if (s->frames_error == s->cnt_log_err && s->frames_dropped == s->cnt_log_drop)
+        return;
+    if (now - s->cnt_log_t < 5.0)
+        return;
+    char rt[96] = "";
+    if (s->retry) {
+        static const char *const ph[] = { "passing through", "holding a section", "winding back",
+                                           "finding the section", "re-reading" };
+        pin_retry_stats_t rs;
+        pin_retry_get_stats(s->retry, &rs);
+        unsigned p = (unsigned)rs.phase;
+        snprintf(rt, sizeof(rt), "; retry %s", p < sizeof(ph) / sizeof(ph[0]) ? ph[p] : "?");
+        if (rs.attempt)
+            snprintf(rt + strlen(rt), sizeof(rt) - strlen(rt), " (attempt %d/%d)", rs.attempt,
+                     rs.attempts);
+    }
+    pin_logf(PIN_LOG_INFO, "session: counters: %llu frame(s) in the file, %llu with errors (%+lld), "
+             "%llu dropped (%+lld) since the last line%s\n", (unsigned long long)s->frames,
+             (unsigned long long)s->frames_error,
+             (long long)s->frames_error - (long long)s->cnt_log_err,
+             (unsigned long long)s->frames_dropped,
+             (long long)s->frames_dropped - (long long)s->cnt_log_drop, rt);
+    s->cnt_log_frames = s->frames;
+    s->cnt_log_err = s->frames_error;
+    s->cnt_log_drop = s->frames_dropped;
+    s->cnt_log_t = now;
+}
+
 static void dv_tick(void *user)
 {
     dv_ctx_t *ctx = user;
@@ -3621,6 +3828,7 @@ static void dv_tick(void *user)
 
     pin_session_lock(s);
     double tnow = pin_session_now();
+    log_counters(s, tnow);
 
     /* "signal" for DV/HDV means data arrived recently */
     if (s->signal && tnow - s->last_data_s > 1.0) {
@@ -4114,6 +4322,9 @@ static int analog_video_cb(const pinnacle_video_frame_t *f, void *user)
         int lost = f->repeated || f->duplicate;
         count_frame(s, lost, lost);
         if (f->repeated && f->received && counting(s)) s->frames_damaged++; /* ...because it arrived short */
+        if (lost)
+            log_drop(s, f->repeated ? PIN_DROP_ANALOG_SHORT : PIN_DROP_ANALOG_DUP, 1, NULL,
+                     !f->repeated ? NULL : f->received ? "it arrived short" : "it did not arrive");
     }
 
     if (kind_newly_known)
@@ -5859,17 +6070,18 @@ static void status_fill_locked(pin_session_t *s, pin_status_snapshot_t *out)
         out->progress_percent = frac < 0 ? 0 : frac > 0.99 ? 99 : (int)(frac * 100);
     } else if (s->reconnecting) {
         snprintf(out->detail, sizeof(out->detail), "%s", s->step_text);
-    } else if (s->state == PIN_STATE_READY && !s->signal) {
-        if (s->input == PIN_INPUT_DV) {
-            snprintf(out->detail, sizeof(out->detail), "%s",
-                     s->camera_present == 0
-                         ? "No camera found. Connect a DV or HDV camera to the FireWire port and switch it on."
-                         : "No camera or deck signal. Put the camera in camera mode, or press Play on the deck.");
-        } else {
-            snprintf(out->detail, sizeof(out->detail),
-                     "No video signal on the %s input. Check the cable and that the source is running.",
-                     s->input == PIN_INPUT_SVIDEO ? "S-Video" : "composite");
-        }
+    } else if (!s->signal && s->input == PIN_INPUT_DV &&
+               (s->state == PIN_STATE_READY || s->state == PIN_STATE_REWINDING ||
+                (s->state == PIN_STATE_CAPTURING &&
+                 (s->deck == PIN_DECK_REWINDING || s->deck == PIN_DECK_FAST_FORWARD)))) {
+        /* the tape winding (rewind first, retry, the deck buttons) says so instead of
+         * the generic "no signal" */
+        snprintf(out->detail, sizeof(out->detail), "%s",
+                 pin_ui_dv_no_signal_text(s->state, s->camera_present, s->deck));
+    } else if (s->state == PIN_STATE_READY && !s->signal && s->input != PIN_INPUT_DV) {
+        snprintf(out->detail, sizeof(out->detail),
+                 "No video signal on the %s input. Check the cable and that the source is running.",
+                 s->input == PIN_INPUT_SVIDEO ? "S-Video" : "composite");
     }
     if (s->audio_meter_t > 0 && meter_clock() - s->audio_meter_t < 0.5) {
         if (s->audio_peak_acc_n) {

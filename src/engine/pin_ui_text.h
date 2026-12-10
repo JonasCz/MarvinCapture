@@ -62,6 +62,12 @@ const char *pin_ui_manual_capture_block(int deck_available, pin_deck_state_t dec
 int pin_ui_manual_capture_allowed(pin_state_t state, int deck_available, pin_deck_state_t deck,
                                   int signal);
 
+/* Why the DV/HDV preview shows no picture (pin_status_snapshot_t.detail): no camera, the tape
+ * winding (rewind before a capture, rewind, fast forward), no tape, deck stopped, else the
+ * generic "no camera or deck signal". camera_present as in the status snapshot. Static,
+ * never NULL. */
+const char *pin_ui_dv_no_signal_text(pin_state_t state, int camera_present, pin_deck_state_t deck);
+
 #ifdef __cplusplus
 }
 #endif

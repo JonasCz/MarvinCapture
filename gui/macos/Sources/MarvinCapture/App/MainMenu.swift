@@ -142,6 +142,9 @@ final class MenuController: NSObject, NSMenuDelegate, NSMenuItemValidation {
         let help = NSMenu(title: "Help")
         help.addItem(own("\(name) Command-Line Help", #selector(showCommandLineHelp(_:)), key: "?"))
         help.addItem(own("Project Website", #selector(openWebsite(_:))))
+        help.addItem(.separator())
+        help.addItem(own("Open Current Log File", #selector(openLogFile(_:))))
+        help.addItem(own("Open Log Folder", #selector(openLogFolder(_:))))
         topLevel(help)
         NSApp.helpMenu = help
 
@@ -206,6 +209,16 @@ final class MenuController: NSObject, NSMenuDelegate, NSMenuItemValidation {
     @objc private func toggleMute(_ sender: Any?) { model?.isMuted.toggle() }
     @objc private func showCommandLineHelp(_ sender: Any?) { app?.openHelpFromMenu() }
     @objc private func openWebsite(_ sender: Any?) { NSWorkspace.shared.open(Self.websiteURL) }
+    /// The core's log file in the app the system opens .log files with (Console, unless changed).
+    @objc private func openLogFile(_ sender: Any?) {
+        guard let path = Pin.logFilePath() else { return }
+        NSWorkspace.shared.open(URL(fileURLWithPath: path))
+    }
+    /// Finder on the log files' folder, the current one selected.
+    @objc private func openLogFolder(_ sender: Any?) {
+        guard let path = Pin.logFilePath() else { return }
+        NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
+    }
 
     @objc private func dockStart(_ sender: Any?) {
         guard let m = model, m.dockStartEnabled else { return }
@@ -222,6 +235,9 @@ final class MenuController: NSObject, NSMenuDelegate, NSMenuItemValidation {
         guard let action = item.action else { return false }
         if action == #selector(showAbout(_:)) || action == #selector(newWindow(_:)) || action == #selector(openWebsite(_:)) {
             return true
+        }
+        if action == #selector(openLogFile(_:)) || action == #selector(openLogFolder(_:)) {
+            return Pin.logFilePath() != nil
         }
         guard let m = model else { return false }
         item.state = .off

@@ -233,6 +233,22 @@ int pin_ui_manual_capture_allowed(pin_state_t state, int deck_available, pin_dec
            pin_ui_manual_capture_block(deck_available, deck, signal)[0] == '\0';
 }
 
+const char *pin_ui_dv_no_signal_text(pin_state_t state, int camera_present, pin_deck_state_t deck)
+{
+    if (camera_present == 0)
+        return "No camera found. Connect a DV or HDV camera to the FireWire port and switch it on.";
+    if (state == PIN_STATE_REWINDING)
+        return "Rewinding the tape to the start. The capture begins once it gets there.";
+    switch (deck) {
+    case PIN_DECK_REWINDING: return "Rewinding the tape. No picture while the tape winds.";
+    case PIN_DECK_FAST_FORWARD: return "Fast-forwarding the tape. No picture while the tape winds.";
+    case PIN_DECK_NO_TAPE: return "No tape in the camera. Insert a tape, or switch the camera to camera mode.";
+    case PIN_DECK_STOPPED: return "Tape stopped. Press Play to see the picture.";
+    default: break;
+    }
+    return "No camera or deck signal. Put the camera in camera mode, or press Play on the deck.";
+}
+
 int pin_ui_capture_action_allowed(pin_state_t state, int deck_available, pin_capture_action_t action)
 {
     int can_stop = state == PIN_STATE_CAPTURING || state == PIN_STATE_REWINDING;

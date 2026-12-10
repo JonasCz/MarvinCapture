@@ -53,6 +53,7 @@ typedef struct {
     int *trans;             /* damaged on the first trans[k] reads */
     unsigned char *lost1;   /* lost in transit on the first read */
     unsigned char *notc;    /* timecode unreadable when damaged */
+    unsigned char *notc2;   /* timecode unreadable on every read after the first */
     int *reads;
     double rate;            /* wind speed, x real time */
     int tc_wind;            /* TIME CODE answers while winding */
@@ -101,6 +102,7 @@ static tape_t *tape_new(int n, int hdv)
     t->trans = calloc(n + TAPE_SLACK, sizeof(int));
     t->lost1 = calloc(n + TAPE_SLACK, 1);
     t->notc = calloc(n + TAPE_SLACK, 1);
+    t->notc2 = calloc(n + TAPE_SLACK, 1);
     t->reads = calloc(n + TAPE_SLACK, sizeof(int));
     t->rate = 10;
     t->tc_wind = 1;
@@ -109,7 +111,7 @@ static tape_t *tape_new(int n, int hdv)
 
 static void tape_free(tape_t *t)
 {
-    free(t->perm); free(t->trans); free(t->lost1); free(t->notc); free(t->reads);
+    free(t->perm); free(t->trans); free(t->lost1); free(t->notc); free(t->notc2); free(t->reads);
     free(t);
 }
 
@@ -309,7 +311,7 @@ static void run(tape_t *t, const pin_retry_cfg_t *cfg, out_t *o, pin_retry_stats
                     make_dv(frame, k, dam);
                     u.data = frame;
                     u.len = FRAME_LEN;
-                    u.key_valid = !(dam && t->notc[k]);
+                    u.key_valid = !(dam && t->notc[k]) && !(t->notc2[k] && t->reads[k] > 1);
                     u.key = tape_key(t, k);
                     if (k == t->garble_at && t->garble_at && t->reads[k] <= 1)
                         u.key = KEY_BASE + 77777;
@@ -937,6 +939,26 @@ static void test_no_timecode(void)
     tape_free(t);
 }
 
+/* The re-read's timecode is unreadable from before the section to past the damage (both reads
+ * damaged there): the first unit that lines up is after the first bad frame, though the deck
+ * played from before the section. That is no "too late" landing: one wind per attempt, not
+ * MAX_RESEEKS + 1 (each wind landing the same way). */
+static void test_reread_no_timecode(void)
+{
+    tape_t *t = tape_new(900, 0);
+    for (int k = 400; k < 425; k++) t->perm[k] = 1;
+    for (int k = 360; k < 410; k++) t->notc2[k] = 1;
+    pin_retry_cfg_t c; cfg_def(&c);
+    c.attempts = 2;
+    pin_retry_stats_t st;
+    run(t, &c, &g_out, &st);
+    int bad = check_complete(t, &g_out, "re-read no tc");
+    CHECK(bad == 25, "re-read without timecode: the damage stays");
+    CHECK(st.rewinds == 2, "re-read without timecode: one wind per attempt");
+    CHECK(st.sections_failed == 1, "re-read without timecode: given up after 2 attempts");
+    tape_free(t);
+}
+
 static void test_slow_deck(void)
 {
     /* winds slower than the first guess: lands too late, winds again */
@@ -1183,6 +1205,7 @@ int main(void)
     test_attempt_limit();
     test_lost();
     test_no_timecode();
+    test_reread_no_timecode();
     test_slow_deck();
     test_stale_frame();
     test_hdv_stale();

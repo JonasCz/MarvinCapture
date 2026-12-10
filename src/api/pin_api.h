@@ -1157,6 +1157,10 @@ PIN_API pin_status_t pin_log_file_start(const char *dir, const char *prefix, cha
 PIN_API void pin_log_file_write(const char *line);
 /* Closes the file. */
 PIN_API void pin_log_file_stop(void);
+/* The path of the file pin_log_file_start() made (Windows: backslashes), for a GUI's "Open
+ * current log file" / "Open log folder". PIN_OK; PIN_ERR_STATE (out "") when there is none (not
+ * started, or stopped); PIN_ERR_ARG for no buffer or one too short. */
+PIN_API pin_status_t pin_log_file_path(char *out, size_t cap);
 
 /* Call with 1 from the UI thread's timer (every status tick): when the UI thread has not
  * called it for 3 s, the core logs so (warning), with the call into the core the UI thread is

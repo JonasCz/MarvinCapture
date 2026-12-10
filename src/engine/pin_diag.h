@@ -65,6 +65,9 @@ void pin_diag_heartbeat(int on);
  * A second call closes the first file. */
 int pin_diag_log_file_start(const char *dir, const char *prefix, char *path_out, size_t cap);
 void pin_diag_log_file_stop(void);
+/* The started file's path (Windows: with backslashes) into out. 0, or -1 (out "") when no file
+ * was started, it was stopped, or cap is too short. */
+int pin_diag_log_file_path(char *out, size_t cap);
 /* A core log line (level as pin_log_level_t, text with or without its newline). */
 void pin_diag_log_file_line(int level, const char *msg);
 /* A front end's own line, as it printed it to its console. */

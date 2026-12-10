@@ -507,7 +507,40 @@ The GUIs always write the log (info and up; debug lines too with `--debug`) into
 cache directory. The system cleans these directories up; the program also deletes its own
 log files there once they are more than 7 days old. The core writes the lines from the
 thread that logs them, so the file is complete even while the window hangs. The path is
-the first line of the console output.
+the first line of the console output. On Windows "..." > "Open current log file" / "Open log
+folder" open it (Notepad++ if installed, else Notepad; Explorer); on macOS the same two items
+are in the Help menu.
+
+Every dropped frame of a capture gets a warning line: how many, what happened, where (the
+tape's timecode), the file, and what is likely wrong. For example:
+
+```
+warning: session: 2 frame(s) dropped, lost in transit (DV, 300 DIF block(s) missing) after 00:12:34:05 in tape-0081.avi. The frame before it was clean: more likely data lost on the FireWire cable or the USB bus (...) than the tape. ... Retry re-reads it, unless ...
+```
+
+The causes: **lost in transit** (whole DV / HDV frames that never arrived; a clean frame before
+the hole points at the FireWire / USB link, one with tape errors at the tape), **arrived nearly
+empty** (a DV frame with >= 90 % of its blocks missing), **arrived cut apart** (a DV unit of
+neither 10 nor 12 DIF sequences), **lost waiting for an HDV sequence header** (after a format
+change), and for analog **repeated because the frame came short** (the USB bus did not keep up)
+and **repeated by the device** (an unstable source). A frame lost in transit that a retry
+re-reads gets an info line ("retry re-read a DV frame lost in transit ...") and is no longer
+counted. After 200 such lines a capture logs no more of them; at its end one line sums up all
+of them, the frames the full disk queue refused included:
+`session: capture summary: 3 dropped: 4 lost in transit (1 re-read by retry, now in the file)`.
+
+To follow the counters, the log also has:
+
+- `session: frame with errors written at <timecode>: N video, N audio, N missing DIF block(s)`
+  for each frame that went into the file with errors (with retry: after its last re-read; at
+  most 200 per capture);
+- `session: counters: N frame(s) in the file, N with errors (+N), N dropped (+N) since the last
+  line; retry <what it does>` when the error or drop count changed (at most every 5 s);
+- every retry step: `session: retry: section 3: ...`, its winds, landings and attempts (see
+  [retry.md](retry.md#debug-log-how-well-it-works));
+- `session: the deck is not playing forward ...` when the deck rewinds or stops by itself (at the
+  end of the tape) and what it sends is kept out of the capture, and frames lost in transit that
+  are not counted (during a retry's wind or re-read, before a capture's first frame).
 
 For a window that stops responding ("not responding") the log says why:
 

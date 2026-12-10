@@ -1,0 +1,115 @@
+/*
+ * Pinnacle Studio 500-USB open driver
+ * Copyright (C) 2026 Jonas Cz.
+ *
+ * This program is free software: you can redistribute it and/or modify it
+ * under the terms of the GNU Affero General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or (at your
+ * option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful, but WITHOUT
+ * ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
+ * FITNESS FOR A PARTICULAR PURPOSE. See the GNU Affero General Public License
+ * for more details.
+ *
+ * You should have received a copy of the GNU Affero General Public License
+ * along with this program. If not, see <https://www.gnu.org/licenses/>.
+ */
+
+#include "pin_drop_log.h"
+
+#include <stdio.h>
+#include <string.h>
+
+const char *pin_drop_cause_text(pin_drop_cause_t cause)
+{
+    switch (cause) {
+    case PIN_DROP_TRANSIT:      return "lost in transit";
+    case PIN_DROP_EMPTY:        return "arrived nearly empty";
+    case PIN_DROP_UNPARSED:     return "arrived cut apart";
+    case PIN_DROP_HDV_GATE:     return "lost waiting for an HDV sequence header";
+    case PIN_DROP_ANALOG_SHORT: return "repeated because the frame came short";
+    case PIN_DROP_ANALOG_DUP:   return "repeated by the device";
+    default:                    return "dropped";
+    }
+}
+
+const char *pin_drop_hint(pin_drop_cause_t cause, int prev_tape_err)
+{
+    switch (cause) {
+    case PIN_DROP_TRANSIT:
+        return prev_tape_err
+                   ? "The frame before it had tape errors: most likely a tape dropout or dirty heads."
+                   : "The frame before it was clean: more likely data lost on the FireWire cable or the "
+                     "USB bus (another busy device on the controller, a hub, USB power saving) than "
+                     "the tape. Also normal for a frame or two when the deck starts playing.";
+    case PIN_DROP_EMPTY:
+        return "The deck sent a frame with almost no data: a tape dropout, dirty heads, or the deck "
+               "starting or stopping playback.";
+    case PIN_DROP_UNPARSED:
+        return "Data lost in transit split the frame (neither 10 nor 12 DIF sequences), so no file "
+               "can take it.";
+    case PIN_DROP_HDV_GATE:
+        return "The input format changed; an HDV file must start on a sequence header, the pictures "
+               "before it are lost.";
+    case PIN_DROP_ANALOG_SHORT:
+        return "The USB bus did not keep up (another busy device on the controller, a hub, USB power "
+               "saving) or the source lost sync.";
+    case PIN_DROP_ANALOG_DUP:
+        return "The device's video decoder lost a frame: usually an unstable source (VCR tracking, a "
+               "worn tape, a weak signal).";
+    default:
+        return "";
+    }
+}
+
+uint64_t pin_drop_total(const pin_drop_counts_t *c)
+{
+    uint64_t t = 0;
+    for (int i = 0; i < PIN_DROP_CAUSES; i++)
+        t += c->n[i];
+    t -= c->mended < c->n[PIN_DROP_TRANSIT] ? c->mended : c->n[PIN_DROP_TRANSIT];
+    return t + c->write_queue + c->file_repeat;
+}
+
+static void put(char *out, size_t cap, size_t *len, const char *fmt, unsigned long long v,
+                const char *what)
+{
+    if (*len >= cap)
+        return;
+    int n = snprintf(out + *len, cap - *len, fmt, v, what);
+    if (n > 0)
+        *len = (size_t)n >= cap - *len ? cap - 1 : *len + (size_t)n;
+}
+
+uint64_t pin_drop_summary(const pin_drop_counts_t *c, char *out, size_t cap)
+{
+    if (!out || cap == 0)
+        return pin_drop_total(c);
+    out[0] = 0;
+    uint64_t total = pin_drop_total(c);
+    if (total == 0 && c->mended == 0)
+        return 0;
+    size_t len = 0;
+    put(out, cap, &len, "%llu dropped%s", (unsigned long long)total, "");
+    int first = 1;
+    for (int i = 0; i < PIN_DROP_CAUSES; i++) {
+        if (!c->n[i])
+            continue;
+        put(out, cap, &len, first ? ": %llu %s" : ", %llu %s", (unsigned long long)c->n[i],
+            pin_drop_cause_text((pin_drop_cause_t)i));
+        first = 0;
+        if (i == PIN_DROP_TRANSIT && c->mended)
+            put(out, cap, &len, " (%llu re-read by retry%s)", (unsigned long long)c->mended,
+                ", now in the file");
+    }
+    if (c->write_queue) {
+        put(out, cap, &len, first ? ": %llu %s" : ", %llu %s", (unsigned long long)c->write_queue,
+            "refused by the full disk queue");
+        first = 0;
+    }
+    if (c->file_repeat)
+        put(out, cap, &len, first ? ": %llu %s" : ", %llu %s", (unsigned long long)c->file_repeat,
+            "repeated in the file for a lost picture");
+    return total;
+}

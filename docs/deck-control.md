@@ -261,6 +261,13 @@ from the stream loop's tick hook, about every 100 ms). Rules that matter:
   so no UI or script sees an idle session. `last_data_s` (no-signal timer) is
   reset when the capture starts, so the minutes of rewinding never count as
   "no signal".
+- **The deck's own rewind at the end of the tape is no tape.** Seen on the DV
+  camcorder (2026-12-09): at the tape's end it went to REW (`c4 65` in the
+  TRANSPORT STATE poll, no command sent), then stopped (`c4 60`), sending reverse
+  search pictures and a still frame meanwhile. `pin_playdir.h` keeps units whose
+  timecode goes back a second time in a row, or repeats, out of the capture and
+  out of "signal" (see retry.md, "The end of the tape"). Reasoned from the log
+  and unit-tested; the capture with it has not run on the camcorder yet.
 - **NOT_IMPLEMENTED is never a deck state.** The answer (08) echoes the
   command; it must not be mapped to a transport state.
 - **A refused rewind is not a finished one.** A transport command still
