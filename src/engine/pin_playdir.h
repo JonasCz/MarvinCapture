@@ -25,9 +25,11 @@
  * and with retry each looked like fresh damage: a re-read played to the tape's end again, the deck
  * rewound again, and a new section opened, without end.
  *
- * A keyed unit that goes back within PIN_PLAYDIR_WINDOW_S of the last unit played forward a
- * second time in a row, or repeats its timecode, is not tape, and neither are the keyless units
- * after it. One step back alone is tape: a new recording whose timecode was reset looks the same
+ * A keyed unit that goes back (by more than `step`) within PIN_PLAYDIR_WINDOW_S of the last unit
+ * played forward a second time in a row, or the same timecode PIN_PLAYDIR_REPEAT times in a row,
+ * is not tape, and neither are the keyless units after it. A frame or two back, or a repeat, is
+ * still tape: damaged tape garbles its timecode, and those frames belong in the file. One step
+ * back alone is tape: a new recording whose timecode was reset looks the same
  * (at the tape's end that lets one search picture through, within the seconds a retry ignores at
  * a recording's end). A jump back by more than the window is another recording: tape. After
  * units that are not tape, tape again: a unit past the last one played forward, or units that
@@ -41,12 +43,14 @@
 
 #define PIN_PLAYDIR_WINDOW_S 10.0
 #define PIN_PLAYDIR_RUN 3
+#define PIN_PLAYDIR_REPEAT 10   /* the same timecode this often in a row: a still frame */
 
 typedef struct {
     int have;           /* a unit played forward was seen */
     int64_t last;       /* its key */
     int dropping;       /* the last keyed unit was not tape: keyless ones after it are not either */
     int suspect;        /* the last keyed unit was one step back (tape, or the deck going back) */
+    int rep;            /* keyed units in a row at most `step` back from the last (or the same) */
     int run;            /* keyed units not tape so far that follow each other forward */
     int64_t run_last;
     int64_t dropped;    /* units not taken since the last reset (for the log) */

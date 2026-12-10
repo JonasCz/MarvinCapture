@@ -66,6 +66,24 @@ int main(void)
     for (int k = 0; k < 15; k++) ok &= pin_playdir_feed(&p, 1, k, 25, 2);
     CHECK(ok, "a timecode reset 2 s back is another recording, every frame of it tape");
 
+    /* damaged tape: a garbled timecode a frame back or repeated now and then is tape */
+    pin_playdir_reset(&p);
+    ok = 1;
+    for (int k = 500; k < 600; k++) {
+        ok &= pin_playdir_feed(&p, 1, k, 25, 2);
+        if (k % 7 == 0) ok &= pin_playdir_feed(&p, 1, k - 1, 25, 2);
+        if (k % 11 == 0) ok &= pin_playdir_feed(&p, 1, k, 25, 2);
+    }
+    CHECK(ok, "garbled timecodes on damaged tape are tape");
+
+    /* a stopped deck's still frame: tape until it repeats PIN_PLAYDIR_REPEAT times */
+    pin_playdir_reset(&p);
+    for (int k = 700; k < 750; k++) pin_playdir_feed(&p, 1, k, 25, 2);
+    taken = 0;
+    for (int i = 0; i < 50; i++) taken += pin_playdir_feed(&p, 1, 749, 25, 2);
+    CHECK(taken == PIN_PLAYDIR_REPEAT - 1, "a still frame repeated is not tape after a few");
+    CHECK(pin_playdir_feed(&p, 1, 750, 25, 2) == 1, "playing on from it is tape again");
+
     /* a timecode reset (new recording at 00:00:00:00): tape at once */
     pin_playdir_reset(&p);
     for (int k = 90000; k < 90050; k++) pin_playdir_feed(&p, 1, k, 25, 2);

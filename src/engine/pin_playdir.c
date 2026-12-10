@@ -49,18 +49,26 @@ int pin_playdir_feed(pin_playdir_t *p, int key_valid, int64_t key, double per_s,
             /* forward, or another recording */
             p->last = key;
             p->suspect = 0;
+            p->rep = 0;
             return 1;
         }
-        if (d < 0 && !p->suspect) {
+        if (-d <= step) {
+            /* the same timecode or a frame or two back: a garbled timecode on damaged tape is
+             * still tape; the same picture over and over is a stopped deck's still frame */
+            if (++p->rep < PIN_PLAYDIR_REPEAT)
+                return 1;
+        } else if (!p->suspect) {
             /* one step back: a timecode reset at a new recording looks the same; only what
              * comes next tells */
             p->last = key;
             p->suspect = 1;
+            p->rep = 0;
             return 1;
         }
-        /* back again, or the same timecode again: rewinding, searching, a still frame */
+        /* back again, or a still frame: rewinding, searching, stopped */
         p->dropping = 1;
         p->suspect = 0;
+        p->rep = 0;
         p->run = 0;
     }
     /* not playing forward: until units follow each other forward again, from past where it was

@@ -2426,10 +2426,15 @@ static void retry_release(void *user, uint8_t *data, size_t len, const void *met
     }
     if (mended == 2 && m.kind == PIN_KIND_DV && counting(s)) {
         /* counted as lost when the first read missed it; it is in the file after all */
-        if (s->frames_dropped) s->frames_dropped--;
-        if (s->clip_frames_dropped) s->clip_frames_dropped--;
-        s->drops.mended++;
-        if (s->drop_lines < DROP_LOG_MAX) {
+        /* only a frame this capture counted as lost: the hole may have been seen before the file
+         * opened or during a retry's own wind, where nothing was counted */
+        int counted = s->frames_dropped > 0 && s->drops.mended < s->drops.n[PIN_DROP_TRANSIT];
+        if (counted) {
+            s->frames_dropped--;
+            if (s->clip_frames_dropped) s->clip_frames_dropped--;
+            s->drops.mended++;
+        }
+        if (counted && s->drop_lines < DROP_LOG_MAX) {
             s->drop_lines++;
             char tc[16] = "";
             if (m.have_rec && m.rec.tc_valid)

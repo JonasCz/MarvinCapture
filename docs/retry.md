@@ -60,10 +60,12 @@ deck in `tests/engine/test_pin_retry.c`); the session feeds it the units and dri
    **The end of the tape.** Many camcorders rewind by themselves when the tape runs out, sending
    reverse search pictures (timecode going back) and then, stopped, one still frame again and
    again. The session keeps those out of the capture (`pin_playdir.h`, for any capture, with retry
-   or without): a unit whose timecode (HDV: GOP DTS) goes back a second time in a row, or repeats,
-   within 10 s of the last frame played forward is not tape, nor are the keyless units after it,
-   until frames follow each other forward again. They do not count as signal either, so the retry
-   engine sees the recording end there (the last N seconds are kept as read, see above) and the
+   or without): a unit whose timecode (HDV: GOP DTS) goes back (by more than two frames) a second
+   time in a row within 10 s of the last frame played forward, or the same timecode ten times in a
+   row, is not tape, nor are the keyless units after it, until frames follow each other forward
+   again. A frame or two back or a timecode repeated now and then is tape: damaged tape garbles
+   its timecode, and those frames belong in the file. They do not count as signal either, so the
+   retry engine sees the recording end there (the last N seconds are kept as read, see above) and the
    no-signal stop ends the capture. One step back alone is still tape (a new recording whose
    timecode was reset looks the same). Before this, the search pictures went into the file as
    frames with every block an error, each re-read played to the tape's end again, the deck rewound
