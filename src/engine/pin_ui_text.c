@@ -260,3 +260,16 @@ int pin_ui_capture_action_allowed(pin_state_t state, int deck_available, pin_cap
     }
     return 0;
 }
+
+const char *pin_ui_camera_vendor_name(uint32_t vendor_id)
+{
+    switch (vendor_id) {
+    case 0x080046: return "Sony";
+    case 0x008045: return "Panasonic";   /* Matsushita */
+    case 0x000085: return "Canon";
+    case 0x008088: return "JVC";         /* Victor Company of Japan */
+    case 0x08001f: return "Sharp";
+    case 0x0000f0: return "Samsung";
+    }
+    return NULL;
+}

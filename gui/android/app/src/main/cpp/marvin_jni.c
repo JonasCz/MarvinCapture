@@ -749,13 +749,14 @@ MJ_FN(jint, getStatus)(JNIEnv *env, jclass c, jlong h, jintArray ints, jlongArra
     if (st.duration_remaining_s >= 0)
         pin_format_remaining(st.duration_remaining_s, dur_left, sizeof(dur_left));
 
-    char deck_tip[160];
+    char deck_tip[160], deck_state[160];
     pin_format_deck_tip(st.deck, st.deck_busy, deck_tip, sizeof(deck_tip));
+    pin_format_deck_state(st.deck, st.camera_name, deck_state, sizeof(deck_state));
     const char *sv[N_STRS] = {
         short_text, state, signal, frames, frames_detail, sizes, free_text, storage_detail,
         st.detail, st.error_text, st.stop_text, st.current_file, st.video_label, st.timecode,
         line, pin_manual_capture_block_text(deck_available, st.deck, st.signal), idle_left, dur_left,
-        pin_deck_state_name(st.deck), deck_tip,
+        deck_state, deck_tip,
     };
     for (int i = 0; i < N_STRS; i++) {
         jstring js = mj_string(env, sv[i]);

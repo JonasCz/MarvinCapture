@@ -1138,6 +1138,18 @@ const char *pin_deck_state_name(pin_deck_state_t s)
     return EM_DASH;
 }
 
+void pin_format_deck_state(pin_deck_state_t s, const char *camera_name, char *out, size_t cap)
+{
+    if (!out || cap == 0)
+        return;
+    if (!camera_name || !camera_name[0])
+        snprintf(out, cap, "%s", pin_deck_state_name(s));
+    else if (!strcmp(pin_deck_state_name(s), EM_DASH))   /* no known state */
+        snprintf(out, cap, "%s", camera_name);
+    else
+        snprintf(out, cap, "%s " EM_DASH " %s", camera_name, pin_deck_state_name(s));
+}
+
 void pin_format_deck_tip(pin_deck_state_t s, int busy, char *out, size_t cap)
 {
     if (!out || cap == 0)

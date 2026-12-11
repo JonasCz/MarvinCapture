@@ -242,12 +242,21 @@ static void test_dv_no_signal_text(void)
           "playing without a picture: generic");
 }
 
+static void test_camera_vendor_name(void)
+{
+    CHECK(strcmp(pin_ui_camera_vendor_name(0x080046), "Sony") == 0, "sony");
+    CHECK(strcmp(pin_ui_camera_vendor_name(0x008045), "Panasonic") == 0, "panasonic");
+    CHECK(pin_ui_camera_vendor_name(0) == NULL, "none");
+    CHECK(pin_ui_camera_vendor_name(0x123456) == NULL, "unknown");
+}
+
 int main(void)
 {
     test_formats();
     test_next_file_number();
     test_rules();
     test_dv_no_signal_text();
+    test_camera_vendor_name();
     if (g_failures == 0)
         printf("test_pin_ui_text: all passed\n");
     return g_failures ? 1 : 0;

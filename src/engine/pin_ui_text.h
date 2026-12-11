@@ -68,6 +68,11 @@ int pin_ui_manual_capture_allowed(pin_state_t state, int deck_available, pin_dec
  * never NULL. */
 const char *pin_ui_dv_no_signal_text(pin_state_t state, int camera_present, pin_deck_state_t deck);
 
+/* The brand of a camera / deck by the IEEE company id (OUI) in its configuration ROM, for a
+ * ROM without a textual vendor name (Sony's DSR decks, for one): "Sony", "Panasonic", "Canon",
+ * "JVC", "Sharp", "Samsung"; NULL for another id. */
+const char *pin_ui_camera_vendor_name(uint32_t vendor_id);
+
 #ifdef __cplusplus
 }
 #endif

@@ -6057,11 +6057,14 @@ static void status_fill_locked(pin_session_t *s, pin_status_snapshot_t *out)
         out->deck_can_eject = s->is_replay ? 1   /* the replay's deck takes every command */
                             : s->dev.camera_node && s->eject_asked &&
                               s->eject_node == s->dev.camera_node ? s->deck_can_eject : -1;
-        if (s->input == PIN_INPUT_DV && s->dev.camera_node &&
-            (s->dev.camera_vendor[0] || s->dev.camera_model[0])) {
+        /* the ROM's vendor name, else the brand of its company id (a ROM without text leaves) */
+        const char *vendor = s->dev.camera_vendor[0] ? s->dev.camera_vendor
+                                                     : pin_ui_camera_vendor_name(s->dev.camera_vendor_id);
+        if (!vendor)
+            vendor = "";
+        if (s->input == PIN_INPUT_DV && s->dev.camera_node && (vendor[0] || s->dev.camera_model[0])) {
             char cam[sizeof(s->dev.camera_vendor) + 1 + sizeof(s->dev.camera_model)];
-            snprintf(cam, sizeof(cam), "%s%s%s", s->dev.camera_vendor,
-                     s->dev.camera_vendor[0] && s->dev.camera_model[0] ? " " : "",
+            snprintf(cam, sizeof(cam), "%s%s%s", vendor, vendor[0] && s->dev.camera_model[0] ? " " : "",
                      s->dev.camera_model);
             pin_str_copy(out->camera_name, sizeof(out->camera_name), cam);   /* cut if too long */
         }

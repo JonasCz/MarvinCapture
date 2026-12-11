@@ -928,6 +928,9 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         Report(Native.Deck(Session, cmd), "Deck command");
     }
 
+    // the status snapshot's camera_name ("Vendor Model", "" without one), shown before the deck state
+    private string _cameraName = "";
+
     private void ApplyDeckStatus(PinDeckState state, bool busy)
     {
         DeckBusy = busy;
@@ -939,7 +942,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             IsPlayChecked = state is PinDeckState.Playing or PinDeckState.Recording;
             IsStopChecked = state == PinDeckState.Stopped;
             IsFfChecked = state == PinDeckState.FastForward;
-            DeckStateText = Native.DeckStateName(state);
+            DeckStateText = Native.FormatDeckState(state, _cameraName);
             DeckTip = Native.FormatDeckTip(state, busy);
         }
         finally
@@ -1199,6 +1202,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
         IsCapturing = capturingState;
 
+        _cameraName = st.CameraName;
         ApplyDeckStatus(st.Deck, st.DeckBusy != 0);
 
         // One place says why there is no picture: the core's own sentence (bring-up step,

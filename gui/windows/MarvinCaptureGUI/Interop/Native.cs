@@ -658,6 +658,18 @@ public static unsafe partial class Native
     private static partial nint pin_deck_state_name(PinDeckState s);
     public static string DeckStateName(PinDeckState s) => PtrToUtf8(pin_deck_state_name(s));
 
+    [LibraryImport(Lib, StringMarshalling = StringMarshalling.Utf8)]
+    private static partial void pin_format_deck_state(PinDeckState s, string? camera, byte* out_, nuint cap);
+
+    /// <summary>"Sony DCR-TRV900 — Stopped"; the state alone without a camera name.</summary>
+    public static string FormatDeckState(PinDeckState s, string? cameraName)
+    {
+        const int cap = 160;
+        byte* buf = stackalloc byte[cap];
+        pin_format_deck_state(s, cameraName, buf, (nuint)cap);
+        return Utf8Fixed.Get(buf, cap);
+    }
+
     [LibraryImport(Lib)]
     private static partial void pin_format_deck_tip(PinDeckState s, int busy, byte* out_, nuint cap);
 

@@ -1021,6 +1021,9 @@ final class WindowModel {
         report(Pin.deck(s, cmd.native), "Deck command")
     }
 
+    /// The status snapshot's camera_name ("Vendor Model", "" without one), shown before the deck state.
+    @ObservationIgnored private var cameraName = ""
+
     private func applyDeckStatus(_ state: pin_deck_state_t, busy: Bool) {
         set(\.deckBusy, busy)
         set(\.deckState, state)
@@ -1028,7 +1031,7 @@ final class WindowModel {
         set(\.isPlayChecked, state == PIN_DECK_PLAYING || state == PIN_DECK_RECORDING)
         set(\.isStopChecked, state == PIN_DECK_STOPPED)
         set(\.isFfChecked, state == PIN_DECK_FAST_FORWARD)
-        set(\.deckStateText, Pin.deckStateName(state))
+        set(\.deckStateText, Pin.deckStateText(state, camera: cameraName))
         set(\.deckTip, Pin.deckTip(state, busy: busy))
     }
 
@@ -1333,6 +1336,7 @@ final class WindowModel {
         }
         set(\.isCapturing, capturingState)
 
+        cameraName = cString(st.camera_name)
         applyDeckStatus(st.deck, busy: st.deck_busy != 0)
 
         // One place says why there is no picture: the core's own sentence (bring-up step,

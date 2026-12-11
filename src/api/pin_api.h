@@ -1017,7 +1017,8 @@ typedef struct {
      * came out clean, retry_partly better but not clean, retry_failed unchanged; retry_mended the
      * frames / GOPs a re-read made better; retry_rewinds the REW commands; retry_wind_speed the
      * deck's wind speed learned (x real time, 0 = not yet). pin_format_retry_status() makes the
-     * line to show. camera_name: "Vendor Model" from the camera's configuration ROM, "" if it
+     * line to show. camera_name: "Vendor Model" from the camera's configuration ROM (the brand
+     * from its company id where the ROM has no vendor name: "Sony" for a DSR deck), "" if it
      * has none or no camera answered. */
     int retry_on;
     int retry_phase;
@@ -1536,6 +1537,12 @@ PIN_API int pin_check_text_lengths(const char *path, const char *title, char *re
 /* Deck state as shown in the status bar: "Stopped", "Playing", "Paused", "Fast forward",
  * "Rewinding", "Camera recording", "No tape", else "—" (an em dash). Static, never NULL. */
 PIN_API const char *pin_deck_state_name(pin_deck_state_t s);
+
+/* The deck state with the camera in front, as shown next to the Tape heading and in the status
+ * bar: "Sony DCR-TRV900 — Stopped" (em dash). camera_name is the status snapshot's (may be NULL
+ * or ""): without one it is pin_deck_state_name(s); with one and no known state the name alone.
+ * 128 bytes are enough. */
+PIN_API void pin_format_deck_state(pin_deck_state_t s, const char *camera_name, char *out, size_t cap);
 
 /* Tooltip of the deck status: "Deck: Playing", or while the deck has a command pending
  * (busy != 0; status snapshot deck_busy) "Deck: Playing — waiting for the deck to respond"

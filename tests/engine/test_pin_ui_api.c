@@ -328,6 +328,16 @@ static void test_deck_name(void)
     CHECK_STR(pin_deck_state_name(PIN_DECK_UNKNOWN), "\xe2\x80\x94", "unknown");
     CHECK_STR(pin_deck_state_name((pin_deck_state_t)99), "\xe2\x80\x94", "out of range");
 
+    char ds[128];
+    pin_format_deck_state(PIN_DECK_STOPPED, "Sony DCR-TRV900", ds, sizeof(ds));
+    CHECK_STR(ds, "Sony DCR-TRV900 \xe2\x80\x94 Stopped", "camera + state");
+    pin_format_deck_state(PIN_DECK_UNKNOWN, "Sony DCR-TRV900", ds, sizeof(ds));
+    CHECK_STR(ds, "Sony DCR-TRV900", "camera, unknown state");
+    pin_format_deck_state(PIN_DECK_PLAYING, "", ds, sizeof(ds));
+    CHECK_STR(ds, "Playing", "no camera name");
+    pin_format_deck_state(PIN_DECK_UNKNOWN, NULL, ds, sizeof(ds));
+    CHECK_STR(ds, "\xe2\x80\x94", "nothing");
+
     char tip[96];
     pin_format_deck_tip(PIN_DECK_PLAYING, 0, tip, sizeof(tip));
     CHECK_STR(tip, "Deck: Playing", "tip idle");
