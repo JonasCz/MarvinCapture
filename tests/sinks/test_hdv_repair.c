@@ -155,6 +155,28 @@ static blob_t cat(blob_t a, blob_t b)
     return c;
 }
 
+/* Renumbers b's continuity counters of pid so that its first packet repeats the counter of a's
+ * last one: the join looks like a resent packet by the counter alone (which way a real jump
+ * falls is chance, 1 in 16; the fixtures' own counters depend on the ffmpeg build). */
+static void cc_repeat_last(blob_t a, blob_t b, int pid)
+{
+    int last = -1, first = -1;
+    for (size_t i = 0; i < npk(a); i++) {
+        const uint8_t *p = a.d + i * TSP;
+        if (pid_of(p) == pid && (p[3] & 0x10))
+            last = p[3] & 0x0F;
+    }
+    for (size_t i = 0; i < npk(b); i++) {
+        uint8_t *p = b.d + i * TSP;
+        if (pid_of(p) != pid || !(p[3] & 0x10))
+            continue;
+        if (first < 0)
+            first = p[3] & 0x0F;
+        p[3] = (uint8_t)((p[3] & 0xF0) | (((p[3] & 0x0F) - first + last + 16) & 0x0F));
+    }
+    CHECK(last >= 0 && first >= 0);
+}
+
 /* First packet index at or after `from` that starts a video PES. */
 static size_t next_pes(blob_t a, size_t from)
 {
@@ -681,14 +703,21 @@ int main(int argc, char **argv)
     }
     /* the camera clock jumps (another recording, no file split): the output just goes on,
      * no gap, audio of each part with its part. (The continuity counters jump there too, so
-     * the last picture before it may have lost its end: that GOP is re-encoded.) */
+     * the last picture before it may have lost its end: that GOP is re-encoded.) The counters
+     * after the jump start with the one before it, as if the packet were sent twice: it is a
+     * new PES start all the same and must not be dropped as a duplicate (it carries the first I
+     * picture's headers; dropping it joined that picture to the one before, a whole GOP lost). */
     {
         media_t refjoin;
         decode(argv[2], &refjoin, 0);
         media_join(&refjoin, &refj);
         expect_t e = { .full_length = 1, .max_bad = 0, .reencoded = -1, .max_abad = 3,
                        .min_amatch = 0.9 };
-        scenario("clock-jump", cat(copy(closed), jump), PIN_FMT_HDV_MOV, &p1080, &refjoin, dir, e);
+        blob_t j = copy(jump);
+        cc_repeat_last(closed, j, VPID);
+        cc_repeat_last(closed, j, APID);
+        scenario("clock-jump", cat(copy(closed), j), PIN_FMT_HDV_MOV, &p1080, &refjoin, dir, e);
+        free(j.d);
         media_free(&refjoin);
     }
     /* damage everywhere (a tape that is bad all along): every GOP re-encoded, in parts of a

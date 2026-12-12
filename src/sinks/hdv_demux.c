@@ -226,6 +226,7 @@ struct hdv_demux {
     int pmt_pid, vpid, apid;
     int pmt_audio;        /* -1 no PMT seen yet, 0 the last PMT lists no audio, 1 it lists audio */
     int cc[8192];         /* last continuity counter per PID (-1 none); only vpid/apid used */
+    uint8_t last_pkt[2][TSP]; /* the last packet with payload of the video [0] / audio [1] PID */
     buf_t vpes, apes;
     int vpes_on, apes_on;
     int vpes_loss;
@@ -643,13 +644,22 @@ static void ts_packet(hdv_demux_t *m, const uint8_t *pkt)
     int discontinuity = (afc & 2) && pkt[4] > 0 && (pkt[5] & 0x80);
     if (has_payload) {
         int last = m->cc[pid];
+        uint8_t *prev = m->last_pkt[is_v ? 0 : 1];
         if (last >= 0 && !discontinuity) {
-            if (cc == last && !tei)
-                return;               /* a duplicate packet */
+            /* a duplicate packet (sent twice, ISO 13818-1 2.4.3.3): the same counter AND the
+             * same header and payload. The counter alone is not enough: where a stream jumps
+             * (another recording, a splice) the next packet has the same counter 1 time in 16,
+             * and dropping it would lose a PES start (a picture's headers, an I picture). */
+            if (cc == last && !tei && prev[3] == pkt[3] && (prev[1] & 0x5F) == (pkt[1] & 0x5F) &&
+                (!(afc & 2) || prev[4] == pkt[4]) &&
+                memcmp(prev + off, pkt + off, (size_t)(TSP - off)) == 0)
+                return;
             if (cc != ((last + 1) & 0x0F))
                 loss = 1;
         }
         m->cc[pid] = cc;
+        if (!tei)
+            memcpy(prev, pkt, TSP);
     }
     if (tei) {
         /* its payload cannot be trusted: as if it were lost */
