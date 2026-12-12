@@ -551,6 +551,16 @@ pin_status_t pin_set_control(pin_session_t *s, pin_control_t c, int32_t value)
     WATCHED(pin_status_t, pin_session_set_control(s, c, value));
 }
 
+pin_status_t pin_set_sync_mode(pin_session_t *s, pin_sync_mode_t mode)
+{
+    WATCHED(pin_status_t, pin_session_set_sync_mode(s, mode));
+}
+
+pin_sync_mode_t pin_get_sync_mode(pin_session_t *s)
+{
+    WATCHED(pin_sync_mode_t, pin_session_get_sync_mode(s));
+}
+
 /* ========================================================================
  * deck
  * ==================================================================== */

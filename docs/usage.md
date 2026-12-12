@@ -281,7 +281,8 @@ error" when:
   B pictures that use it). An audio-only gap marks that picture but does not
   spread. A stream break (rewind, pause) restarts the tracking instead of
   counting as loss.
-- **Analog**: a repeated (dropped) frame.
+- **Analog**: none. A repeated frame (one the source or the USB link lost) is counted as
+  dropped only: the file gets a whole picture in its place.
 
 Verified against the repo's fixtures only (clean camera frames report zero
 errors, injected damage is detected); the live-camera behaviour of the quirk

@@ -4304,6 +4304,7 @@ typedef struct {
     pin_session_t *s;
     uint32_t video_index;
     double last_status_s;   /* analog_tick(): last decoder status poll */
+    int locked;             /* the decoder's lock as last polled: 1, 0, or -1 not polled yet */
     int auto_mismatch;      /* consecutive polls whose 50/60 Hz differs from the configured standard */
     /* --debug: the decoder's lock / field bits as last logged (-1: none yet), and a cap of
      * 10 such lines per 10 s, so a bad stretch of tape does not flood the log */
@@ -4322,14 +4323,21 @@ static int analog_video_cb(const pinnacle_video_frame_t *f, void *user)
     s->stream_kind = PIN_KIND_ANALOG;
     int kind_newly_known = !s->stream_kind_known;
     s->stream_kind_known = 1;
-    s->signal = 1;
+    /* With FOET (pinnacle_analog.c) the decoder free-runs when it loses the signal and frames
+     * keep coming: a frame is a signal only while the decoder is locked (analog_tick() polls it).
+     * Without that the no-signal stop would never run and the GUIs would never say so. */
+    int has_signal = ctx->locked != 0;
+    if (has_signal)
+        s->signal = 1;
     s->width = (int)f->width; s->height = (int)f->height;
     pin_aspect_t asp = s->aspect_override;
     s->dar_num = asp == PIN_ASPECT_16_9 ? 16 : 4;
     s->dar_den = asp == PIN_ASPECT_16_9 ? 9 : 3;
 
-    s->last_data_s = pin_session_now();
-    s->idle_s = 0;
+    if (has_signal) {
+        s->last_data_s = pin_session_now();
+        s->idle_s = 0;
+    }
     if (s->capture_start_s > 0)
         s->elapsed_s = pin_session_now() - s->capture_start_s;
 
@@ -4358,7 +4366,9 @@ static int analog_video_cb(const pinnacle_video_frame_t *f, void *user)
         /* a repeated frame is a dropped one, and so is one the device sent twice (a bit-exact
          * duplicate of the frame before: the decoder or FPGA lost the frame and repeated) */
         int lost = f->repeated || f->duplicate;
-        count_frame(s, lost, lost);
+        /* dropped only, not "with error": what the file gets is a whole, good picture (the
+         * one before it), and an analog frame has nothing else that could be damaged */
+        count_frame(s, 0, lost);
         if (f->repeated && f->received && counting(s)) s->frames_damaged++; /* ...because it arrived short */
         if (lost)
             log_drop(s, f->repeated ? PIN_DROP_ANALOG_SHORT : PIN_DROP_ANALOG_DUP, 1, NULL,
@@ -4442,6 +4452,7 @@ static int analog_tick(void *user)
             if (s->signal != ast.locked)
                 pin_session_push_event(s, PIN_EVT_INPUT_FORMAT, 0, NULL);
             s->signal = ast.locked;
+            ctx->locked = ast.locked;
             if (s->requested_std == PIN_STD_AUTO) {
                 /* FIDT is meaningless without lock; keep the last answer. */
                 if (ast.locked && s->is_60hz != ast.is_60hz) {
@@ -4548,10 +4559,9 @@ static int analog_audio_cb(const pinnacle_audio_block_t *b, void *user)
     if (b->samples && !b->silence)
         feed_audio_locked(s, (const int16_t *)b->pcm, b->samples);
     if (b->silence || b->padded) {
-        /* A lost audio packet is not a frame: the video side already counts the frames it had to
-         * stand in for as errors, and a second error per outage frame would push the share of
-         * frames with errors past 100 %. It is counted as the audio block it is; so is one that
-         * arrived short and was padded with silence. */
+        /* A lost audio packet is not a frame (the video side counts the frames it had to stand
+         * in for as dropped). It is counted as the audio block it is; so is one that arrived
+         * short and was padded with silence. */
         if (counting(s))
             s->err_audio_blocks++;
     }
@@ -4643,7 +4653,7 @@ static void do_run_analog(pin_session_t *s, pin_input_t input, int reuse)
     s->analog_valid = 1;
     worker_ready(s);
 
-    analog_ctx_t ctx = { .s = s, .dbg_status = -1 };
+    analog_ctx_t ctx = { .s = s, .dbg_status = -1, .locked = -1 };
     pinnacle_capture_sink_t sink = { .video = analog_video_cb, .audio = analog_audio_cb,
                                      .tick = analog_tick, .user = &ctx };
     pinnacle_capture_stats_t stats;
@@ -5606,6 +5616,29 @@ pin_status_t pin_session_set_control(pin_session_t *s, pin_control_t c, int32_t 
     s->ctl_dirty_picture = 1; /* the worker applies it (analog_tick) */
     pin_session_unlock(s);
     return PIN_OK;
+}
+
+/* The sync mode travels with the picture controls (pinnacle_picture_t.fast_lock): the worker
+ * writes it at bring-up and, when it changes, with them (analog_tick). */
+pin_status_t pin_session_set_sync_mode(pin_session_t *s, pin_sync_mode_t mode)
+{
+    if (!s || (unsigned)mode >= PIN_SYNC_COUNT) return PIN_ERR_ARG;
+    pin_session_lock(s);
+    if (s->want_picture.fast_lock != (mode == PIN_SYNC_TV)) {
+        s->want_picture.fast_lock = mode == PIN_SYNC_TV;
+        s->ctl_dirty_picture = 1;
+    }
+    pin_session_unlock(s);
+    return PIN_OK;
+}
+
+pin_sync_mode_t pin_session_get_sync_mode(pin_session_t *s)
+{
+    if (!s) return PIN_SYNC_VTR;
+    pin_session_lock(s);
+    pin_sync_mode_t m = s->want_picture.fast_lock ? PIN_SYNC_TV : PIN_SYNC_VTR;
+    pin_session_unlock(s);
+    return m;
 }
 
 pin_status_t pin_session_deck(pin_session_t *s, pin_deck_cmd_t cmd)

@@ -426,6 +426,21 @@ static void test_cli_examples(void)
     CHECK(cap && cap->cap.format[0] == PIN_FMT_ANALOG_FFV1_MKV, "vhs.mkv is FFV1");
     pin_script_destroy(sc);
 
+    /* --sync-mode: a setting item, in order, case-insensitive */
+    CHECK(PARSE(sc, err, "-i", "composite", "--sync-mode", "TV", "--sync-mode=vtr", "--capture", "a.mkv",
+                "--wait") == PIN_OK, "sync-mode");
+    if (sc) {
+        int seen = 0;
+        for (int k = 0; k < sc->nitems; k++)
+            if (sc->items[k].kind == PIN_SITEM_SYNC) {
+                CHECK(sc->items[k].value == (seen ? PIN_SYNC_VTR : PIN_SYNC_TV), "sync-mode values in order");
+                seen++;
+            }
+        CHECK(seen == 2, "two sync-mode items");
+        CHECK(sc->nsteps == 2, "sync-mode is not a step");
+        pin_script_destroy(sc);
+    }
+
     /* wait-all */
     CHECK(PARSE(sc, err, "--rew", "--wait", "--play", "--capture", "t.avi", "--wait-all", "idle,nosignal=00:00:10")
               == PIN_OK, "wait-all example");
@@ -589,6 +604,9 @@ static void test_errors(void)
     EXPECT_ERROR("--input", "--input");                         /* missing value */
     EXPECT_ERROR("--input: expected dv, svideo or composite", "--input", "s-video");
     EXPECT_ERROR("--std: unknown standard", "--std", "pal-x");
+    EXPECT_ERROR("--sync-mode: expected vtr or tv", "--sync-mode", "fast");
+    EXPECT_ERROR("--sync-mode", "--sync-mode");                 /* missing value */
+    EXPECT_ERROR("--sync-mode comes after --capture", "-i", "svideo", "--capture", "a.mkv", "--sync-mode", "tv");
     EXPECT_ERROR("--format: unknown format \"mp4\"", "--format", "mp4");
     EXPECT_ERROR("--aspect: expected", "--aspect", "21:9");
     EXPECT_ERROR("--brightness: expected a whole number", "--brightness", "bright");

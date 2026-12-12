@@ -107,6 +107,7 @@ typedef enum {
     PIN_SITEM_INPUT,
     PIN_SITEM_STD,
     PIN_SITEM_CONTROL,
+    PIN_SITEM_SYNC,         /* --sync-mode: value = pin_sync_mode_t */
 } pin_sitem_kind_t;
 
 typedef struct {
@@ -142,7 +143,7 @@ typedef struct {
     pin_input_t input;          /* INPUT */
     pin_std_t std;              /* STD */
     pin_control_t ctl;          /* CONTROL */
-    int32_t value;              /* CONTROL */
+    int32_t value;              /* CONTROL; SYNC: pin_sync_mode_t */
     pin_sstep_kind_t step_kind; /* STEP */
     pin_script_capture_t cap;   /* STEP: CAPTURE */
     int wait_all;               /* STEP: WAIT: all conditions (--wait-all), else any */

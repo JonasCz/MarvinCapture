@@ -389,6 +389,7 @@ const char *pin_script_help_text(void)
         "  --hue N                  -128 to 127 (default 0); works on NTSC only, ignored for PAL and SECAM\n"
         "  --sharpness N            0 to 3 (default 2); the decoder chip has four steps only\n"
         "  --audio-gain N           in tenths of a dB, -345 to 120 in steps of 15 (default 0 = 0 dB)\n"
+"  --sync-mode vtr|tv       how the decoder follows the line sync: vtr (default) for tapes; tv (fast locking) for stable sources such as a camera, broadcast or DVD. On a worn VHS copy tv lost no fewer frames and the picture wobbled more\n"
         "  --log FILE               also write everything printed (with --debug: the debug log) into FILE, overwriting it; use this rather than piping into Tee-Object: Ctrl+C on a PowerShell pipeline kills the program before it can finish the file. Only before the first action. Without it there is still a log of every run, with more detail than is printed (the core's info lines), in the same folder as the GUI's (the system's temporary folder: MarvinCaptureCLI-DATE-TIME-PID.log, deleted after 7 days); its path is printed at the start.\n"
         "  --debug                  status as one plain line per second, plus debug logging (raw AV/C traffic, bring-up details)\n"
         "  --exit-when-done         GUI only: close the window when the steps finish, with the exit code below. The CLI always exits when done and ignores this.\n"
@@ -674,7 +675,7 @@ pin_status_t pin_script_parse_args(int argc, const char *const *argv, pin_script
         /* the value of a setting: after '=' or the next word, whatever it is */
         const char *val = NULL;
         static const char *const value_opts[] = { "--device", "--log", "--input", "--std", "--format", "--aspect",
-            "--title", "--brightness", "--contrast", "--saturation", "--hue", "--sharpness", "--audio-gain",
+            "--title", "--brightness", "--contrast", "--saturation", "--hue", "--sharpness", "--audio-gain", "--sync-mode",
             "--quality", "--deinterlace", "--ffv1-compression", "--retry-attempts", "--retry-window",
             "--retry-preroll", "--retry-on", "--retry-mode", "--retry-store", "--retry-ignore", "--retry-ignore-start", "--retry-wind" };
         int takes_value = 0;
@@ -868,6 +869,15 @@ pin_status_t pin_script_parse_args(int argc, const char *const *argv, pin_script
                 sc->initial.controls_set |= 1u << c;
                 *settings_control_slot(&sc->initial, c) = v;
             }
+        } else if (strcmp(name, "--sync-mode") == 0) {
+            pin_sync_mode_t m;
+            if (ieq(val, "vtr")) m = PIN_SYNC_VTR;
+            else if (ieq(val, "tv")) m = PIN_SYNC_TV;
+            else FAIL("--sync-mode: expected vtr or tv, got \"%s\"", val);
+            pin_script_item_t *it = item_add(&p);
+            if (!it) { rc = PIN_ERR_NOMEM; break; }
+            it->kind = PIN_SITEM_SYNC;
+            it->value = (int32_t)m;
         } else if (strcmp(name, "--rew") == 0 || strcmp(name, "--ff") == 0 || strcmp(name, "--play") == 0 ||
                    strcmp(name, "--pause") == 0 || strcmp(name, "--stop") == 0 ||
                    strcmp(name, "--eject") == 0) {

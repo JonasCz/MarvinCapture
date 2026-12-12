@@ -36,13 +36,14 @@ MarvinCaptureCLI -i composite --wait wallclock=00:00:05                      # b
 Options (settings, [cli.md](cli.md)): `-i composite|svideo`,
 `--std auto|pal|ntsc|pal-m|pal-n|pal-60|ntsc-443|ntsc-j|secam` (`auto`, the
 default, picks PAL or NTSC from what the decoder sees), `--brightness`,
-`--contrast`, `--saturation`, `--hue`, `--sharpness`, `--audio-gain`. The
-decoder always runs with VTR (tape) timing; the vendor's "fast locking" TV
-setting is not offered. `--debug` shows the bring-up steps and the detected
-standard.
+`--contrast`, `--saturation`, `--hue`, `--sharpness`, `--audio-gain`,
+`--sync-mode vtr|tv` (the decoder's line-sync timing: `vtr`, the default, for tapes; `tv`,
+fast locking, for stable sources; API `pin_set_sync_mode()`, see "Worn tapes" below). The GUIs
+have no control for the sync mode; one started with a command line that has steps applies it
+(the script runner sets it). `--debug` shows the bring-up steps and the detected standard.
 
-The status line counts frames with errors (dropped/repeated frames); a clean
-capture shows zero.
+The status line counts dropped (repeated) frames; a clean capture shows zero. Analog
+frames are never "with error": a lost frame is replaced by a whole one and counted as dropped only.
 
 ## How analog differs from DV
 
@@ -153,8 +154,10 @@ The decoder object has vtable `0x431d0` (constructor `FUN_00039aac`).
   The vendor maps its signed user values onto these; the CLI/GUI take the
   register values directly.
 - **VCR mode** (`FUN_0003a1c8`): reg 0x08 bits 4:3, `01` = VTR timing (the
-  vendor's default, suited to tape, always used here) or `11` = fast locking
-  (TV; not offered).
+  vendor's default, suited to tape; our default, `--sync-mode vtr`) or `11` = fast locking
+  (the vendor's VCR mode off; `--sync-mode tv`). The setter changes only those bits of the init value `b8`,
+  so the vendor runs with bit 5 (FOET, forced odd/even toggle) on: `a8`. We do
+  too; without it a worn tape loses frames (see "Worn tapes" below).
 - **Output enable** (`FUN_0003a178`): reg 0x11 bit3 (OEYC), set to `0c`.
 - **Status and detection** (`FUN_000263d4`, `FUN_0003a53c`): reg 0x1f.
   bit6 HLVLN = no horizontal lock, bit5 FIDT = 60 Hz, bit7 = interlaced.
@@ -271,7 +274,7 @@ What that means:
    (it drains the video transfers first) holds up to 16 frames until the audio shows
    whether it ran on. An audio packet that arrives short is padded with silence to a full
    packet and counted. At stop, audio more than a second past the
-   last frame gets black frames up to it. A lost audio packet counts as an error frame.
+   last frame gets black frames up to it. A lost audio packet is counted as an audio block (`err_audio_blocks`), not as a frame.
    The stand-ins go to the file's queue as repeats of the frame before them, which take no
    room in it, so pushing a long gap at once does not overflow it. The sink still writes
    every one, and the frames behind them wait: a gap of N seconds needs about
@@ -315,12 +318,75 @@ very duplicates and drops we want to avoid. If the source's rate is
 slightly off, the file is slightly longer or shorter than the wall-clock
 time; the same is true of DV.
 
-**No signal, no data.** With nothing on the selected input, the device
-sends neither video nor audio: the audio packets are paced by the video
-frames. A blank or unlockable stretch of tape therefore simply does not
-appear in the file, as with DV. Still open: what exactly happens at the
-moment the signal drops or returns mid-capture. The counters will show
-it either way.
+**No signal: the decoder free-runs.** The FPGA only completes a frame when the decoder's
+field ID toggles, and the audio packets are paced by the video frames. With FOET on (reg 0x08
+bit 5, the vendor's setting, see "Worn tapes" below) the SAA7113 keeps toggling it while it
+free-runs, so the device sends frames, and the audio with them, with no signal at all. Measured
+with nothing on the input (2026-12-12, 510-USB): 25.36 frames/s (394,430 ticks a frame, 1.4 %
+fast), 1920 samples each, the picture black (luma ~26, chroma 128: the colour killer). On a
+tape, what the decoder makes of the bad stretch comes through instead (noise, a torn picture),
+and the line-in audio keeps being recorded. Each such frame is one frame of the file with its
+1920 samples, so the file stays in sync; only its timing runs 1.4 % fast for that stretch. With
+FOET off (`88`, what this driver used before) the device sent nothing at all without a
+signal, and a blank stretch of tape did not appear in the file.
+
+The session therefore takes "signal" from the decoder's lock bit (reg 0x1f HLVLN, polled every
+250 ms), not from frames arriving: the no-signal stop (`nosignal`, the idle timeout) and the
+GUIs' "no signal" run on it while free-running frames are still written. The frame grid
+(`video_gap()`) counts a step 0.5-5 % short of a frame as exactly one frame without banking
+the time it gained, and the ticks per frame are measured only from steps within 0.5 % of
+nominal: otherwise a few seconds of free-running would bank several frames of credit, or teach
+the grid the free-run rate, and the next real loss after the signal came back would go
+unfilled (`test_freewheel_then_loss`).
+
+## Worn tapes (field ID, FOET)
+
+A third-generation VHS copy over composite (QR test tape, 2026-12-12) lost about one source frame
+in every 100-750 with reg 0x08 = `88`: the frame counter went up by one while the device time
+went up by two frames (the FPGA skipped a frame without counting it), and the assembler filled
+it with a repeat. Two 510-USBs on the same source (one S-video, one composite) lost the same
+source frames, so the cause is the signal, not the unit or the input. Several losses sat where
+the decoder dropped INTL (reg 0x1f bit 7, "not interlaced") for a moment: with FOET off its field
+ID then stops toggling, and the FPGA apparently waits for the field it expects.
+
+The vendor's init table writes `b8` and its VCR-mode setter changes only bits 4:3, so it runs
+with FOET on (`a8`). A/B runs swapped the setting between the two units each round (each setting
+on both units). First set, 4 rounds of 30-60 s: 2 frames lost with FOET, 5 without, and every frame
+lost with FOET was lost by the other unit too (a real loss of lock, HLVLN set). Second set, 8
+rounds of 60 s against `a8` on the other unit:
+
+| reg 0x08 | meaning | frames lost (vs `a8` on the other unit) | reg 0x1f lock bit |
+|---|---|---|---|
+| `88` | FOET off (the old driver value) | 9 (vs 1, also lost by the `88` unit) | normal |
+| `b8` | FOET, HTC fast locking | 0 (vs 0) | normal |
+| `aa` | FOET, VNOI free running | 0 (vs 1) | "not locked" the whole run |
+| `ab` | FOET, VNOI bypass | 1 (vs 0) | "not locked" the whole run |
+
+The driver uses `a8`. Fast locking (`b8`, the datasheet's recommended HTC; the 510-USB has no
+deflection circuit, the VTR mode's stated use) lost no fewer frames, but its horizontal PLL
+follows the tape's timing more closely: line-to-line jitter of a vertical edge (the QR's left
+edge, std per frame) was 0.99 and 1.03 px with `b8` against 0.85-0.86 px with `a8`, on both units,
+in swapped rounds. Side by side (same tape moment, frame-aligned by QR number) the top lines
+wobble less with VTR, where the VCR's head switch lands (a timing step at the top of each
+field: a fast loop jumps after it, VTR glides). Measured on a colour-bar section (the same
+moment on both units, bar edges' frame-to-frame wander): top 20 lines 4.6-5.0 px with VTR,
+5.1-5.9 px with fast locking; mid-picture about equal (4.1-4.6 against 4.2-5.5; one setting
+per input in that round, so composite and S-video differ too). A short colour-bar section (two 30 s swapped
+rounds) lost no frames with either once the tape played; the composite unit in VTR mode repeated
+5 frames while the tape started and the decoder first locked on, the S-video unit in fast
+locking none (one start each, so no conclusion on lock-on speed). So the vendor's choice
+(VTR, its `VcrMode` default) stays the default; fast locking is `--sync-mode tv`, for sources
+whose timing is stable (camera, broadcast, DVD), where the slower loop has nothing to smooth.
+VNOI free running and bypass
+gave a clean, steady picture (QR position steady to a pixel, nothing undecodable), but the
+same losses, and they make reg 0x1f report no lock even with a good picture: the session would
+show "no signal" all the time, and a no-signal stop would end the capture. They are not used
+and not offered (nor is FOET: always on). Nor is the open horizontal PLL (bit 2) used,
+which gives nominal timing when free-running but cannot lock to a source.
+
+Still lost with FOET: a frame where the decoder loses horizontal lock outright, and field slips
+(a frame 1.5 frames after the one before, twice within a few frames; the grid fills one frame
+for the pair).
 
 ## USB transfer size matters (a lot)
 

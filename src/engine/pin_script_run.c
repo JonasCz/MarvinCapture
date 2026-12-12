@@ -899,6 +899,12 @@ static int run_items(run_t *r)
                 pin_logf(PIN_LOG_WARN, "script: analog control %d could not be set to %d\n", (int)it->ctl,
                          (int)it->value);
             break;
+        case PIN_SITEM_SYNC:
+            if (st.input == PIN_INPUT_DV)
+                pin_logf(PIN_LOG_WARN, "script: --sync-mode ignored: the DV input has no decoder\n");
+            else if (pin_session_set_sync_mode(s, (pin_sync_mode_t)it->value) != PIN_OK)
+                pin_logf(PIN_LOG_WARN, "script: the sync mode could not be set\n");
+            break;
         case PIN_SITEM_STEP: {
             char desc[PIN_PATH_MAX + 32];
             pin_script_step_description(sc, it->step, desc, sizeof(desc));

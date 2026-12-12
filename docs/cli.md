@@ -55,6 +55,7 @@ Settings:
   --hue N                  -128 to 127 (default 0); works on NTSC only, ignored for PAL and SECAM
   --sharpness N            0 to 3 (default 2); the decoder chip has four steps only
   --audio-gain N           in tenths of a dB, -345 to 120 in steps of 15 (default 0 = 0 dB)
+  --sync-mode vtr|tv       how the decoder follows the line sync: vtr (default) for tapes; tv (fast locking) for stable sources such as a camera, broadcast or DVD. On a worn VHS copy tv lost no fewer frames and the picture wobbled more
   --log FILE               also write everything printed (with --debug: the debug log) into FILE, overwriting it; use this rather than piping into Tee-Object: Ctrl+C on a PowerShell pipeline kills the program before it can finish the file. Only before the first action. Without it there is still a log of every run, with more detail than is printed (the core's info lines), in the same folder as the GUI's (the system's temporary folder: MarvinCaptureCLI-DATE-TIME-PID.log, deleted after 7 days); its path is printed at the start.
   --debug                  status as one plain line per second, plus debug logging (raw AV/C traffic, bring-up details)
   --exit-when-done         GUI only: close the window when the steps finish, with the exit code below. The CLI always exits when done and ignores this.

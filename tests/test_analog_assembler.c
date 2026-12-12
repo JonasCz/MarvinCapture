@@ -477,8 +477,62 @@ static void test_duplicate_flagged(void)
     CHECK_EQ(r.got.v_repeated[2], 0);
 }
 
+/* Without a signal the decoder free-runs (FOET) and sends frames ~1.4 % fast, audio paced with
+ * them. That is no loss, and it must not bank time or teach the clock its rate: once the signal
+ * is back, the next frame lost is filled, once. */
+static void test_freewheel_then_loss(void)
+{
+    rig_t r;
+    rig_open(&r);
+    run(&r, 1, 100);
+    uint64_t t = vt(99), fw = g_ft * 986 / 1000;
+    unsigned n = 100;
+    for (; n < 400; n++) {                      /* 300 free-running frames */
+        t += fw;
+        video(&r, (uint16_t)n, t, (uint8_t)(n % 200 + 1));
+        audio(&r, (uint16_t)n, t + 680);
+    }
+    for (; n < 700; n++) {                      /* locked again */
+        t += g_ft;
+        video(&r, (uint16_t)n, t, (uint8_t)(n % 200 + 1));
+        audio(&r, (uint16_t)n, t + 680);
+    }
+    t += g_ft;                                  /* frame 700 lost, its audio not */
+    audio(&r, 700, t + 680);
+    for (n = 701; n < 760; n++) {
+        t += g_ft;
+        video(&r, (uint16_t)(n - 1), t, (uint8_t)(n % 200 + 1));   /* the counter skips it too */
+        audio(&r, (uint16_t)n, t + 680);
+    }
+    assembler_close(&r.s);
+    CHECK_EQ(r.st.frames_missing, 1);
+    CHECK_EQ(r.st.audio_missing, 0);
+    CHECK_EQ(r.st.frames, r.st.audio_blocks);
+}
+
+/* A worn tape slips by half a frame (a field), and a few frames later by another: one frame
+ * of time lost in all, filled once, with the grid back in phase after the second slip. */
+static void test_half_frame_slips_pair(void)
+{
+    rig_t r;
+    rig_open(&r);
+    run(&r, 1, 50);
+    uint64_t t = vt(49);
+    unsigned n = 50;
+    for (; n < 120; n++) {
+        t += (n == 50 || n == 61) ? g_ft * 3 / 2 : g_ft;
+        video(&r, (uint16_t)n, t, (uint8_t)(n % 200 + 1));
+        audio(&r, (uint16_t)n, vt(n) + 680);
+    }
+    assembler_close(&r.s);
+    CHECK_EQ(r.st.frames_missing, 1);
+    CHECK_EQ(r.s.vphase_q8 < (int64_t)r.s.frame_ticks_q8 / 10 && r.s.vphase_q8 > -(int64_t)r.s.frame_ticks_q8 / 10, 1);
+}
+
 int main(void)
 {
+    test_half_frame_slips_pair();
+    test_freewheel_then_loss();
     test_fractional_slips_add_up();
     test_jitter_no_fill();
     test_duplicate_flagged();

@@ -99,6 +99,7 @@ void pinnacle_picture_defaults(pinnacle_picture_t *p)
     p->saturation = 0x40;
     p->hue = 0;
     p->sharpness = 2;
+    p->fast_lock = 0;   /* VTR timing */
 }
 
 void pinnacle_analog_config_defaults(pinnacle_analog_config_t *cfg)
@@ -152,12 +153,19 @@ static pinnacle_status_t saa_write_table(pinnacle_analog_t *a, const regval_t *t
 }
 
 /* Reg 0x08: bit7 AUFD (automatic field detection) is always on; bit6 FSEL
- * (60 Hz when AUFD is off); bits 4:3 HTC, always 01 = VTR timing (tape
- * sources; the vendor default). The vendor's other setting, 11 = fast
- * locking for broadcast TV, is not offered. */
+ * (60 Hz when AUFD is off); bit5 FOET, forced odd/even toggle; bits 4:3 HTC,
+ * 01 = VTR timing (tape sources; the vendor default) or, with picture.fast_lock,
+ * 11 = fast locking (the vendor's VCR mode off; for stable sources: on a worn tape it
+ * lost no fewer frames and gave more line-to-line jitter, docs/analog.md "Worn tapes").
+ * FOET is on, as in the vendor's init table (0xb8, whose HTC bits its VCR-mode
+ * setter then changes, giving 0xa8): the field ID toggles every field even when
+ * the decoder thinks the source is not interlaced. Without it a worn tape whose
+ * sync makes the decoder drop INTL for a moment loses a whole frame (presumably
+ * the FPGA waits for the field ID it expects); with it, those frames come through
+ * (docs/analog.md, "Worn tapes"). */
 static uint8_t saa_reg08(const pinnacle_analog_t *a)
 {
-    uint8_t v = 0x80 | 0x08;
+    uint8_t v = 0x80 | 0x20 | (a->cfg.picture.fast_lock ? 0x18 : 0x08);
     if (pinnacle_std_is_60hz(a->cfg.standard))
         v |= 0x40;
     return v;
@@ -197,6 +205,7 @@ static pinnacle_status_t saa_apply_picture(pinnacle_analog_t *a)
     a->saa09 = (uint8_t)((a->saa09 & 0x80) | (p->sharpness & 0x03));
     const regval_t t[] = {
         { 0x09, a->saa09 },
+        { 0x08, saa_reg08(a) },             /* HTC: VTR or fast locking */
         { 0x0a, (uint8_t)p->brightness },
         { 0x0b, (uint8_t)(p->contrast & 0x7f) },
         { 0x0c, (uint8_t)(p->saturation & 0x7f) },
@@ -1345,6 +1354,15 @@ static void dbg_summary(assembler_t *s)
  * logged where the two disagree): if the clock jumped while the counter ran on, filling by the
  * counter would leave the audio's fill of the same jump unmatched.
  * Returns 1 when a gap of FILL_GAP_FRAMES or more waits for the audio (*fill has its size). */
+/* A step 0.5-5 % short of a frame: the decoder free-running without a signal (FOET), which
+ * sends frames about 1.4 % fast (a locked source is within a few hundred ppm). Each such frame
+ * is one frame. Banking the time it gained on the grid (several frames over a few seconds of
+ * free-running) would hide the next real loss once the signal is back. */
+static int free_run_step(const assembler_t *s, uint64_t d)
+{
+    return d + s->frame_ticks / 200 < s->frame_ticks && d + s->frame_ticks / 20 > s->frame_ticks;
+}
+
 static int video_gap(assembler_t *s, uint16_t *fill)
 {
     *fill = 0;
@@ -1365,8 +1383,12 @@ static int video_gap(assembler_t *s, uint16_t *fill)
         s->vphase_q8 = 0;
     } else {
         int64_t adv = (int64_t)(d * 256) + s->vphase_q8, ft = (int64_t)s->frame_ticks_q8;
-        n = adv > ft / 2 ? (uint64_t)((adv + ft / 2) / ft) : 1;
-        s->vphase_q8 = adv - (int64_t)n * ft;
+        if (free_run_step(s, d)) {
+            n = 1;          /* one frame; the time it gained is not banked (see free_run_step) */
+        } else {
+            n = adv > ft / 2 ? (uint64_t)((adv + ft / 2) / ft) : 1;
+            s->vphase_q8 = adv - (int64_t)n * ft;
+        }
     }
     uint64_t gap = n > 1 ? n - 1 : 0;
     uint16_t cnt = (uint16_t)(s->seq - s->last_vseq - 1);
@@ -1398,12 +1420,16 @@ static int video_gap(assembler_t *s, uint16_t *fill)
     return 1;   /* the audio has not got this far yet */
 }
 
-/* A run of consecutive frames gives the device clock's ticks per frame. */
+/* A run of consecutive frames gives the device clock's ticks per frame. Only steps within
+ * 0.5 % of the nominal frame count (the clock is about 100 ppm off, a locked source's rate
+ * within a few hundred ppm): a decoder free-running without a signal is ~1.4 % fast, and its
+ * rate must not become the grid the next lost frame is measured on. */
 static void measure_clock(assembler_t *s)
 {
     uint64_t d = s->vtime - s->last_vtime;
     if (s->vtime <= s->last_vtime || s->seq != (uint16_t)(s->last_vseq + 1) ||
-        d + s->frame_ticks / 50 < s->frame_ticks || d > s->frame_ticks + s->frame_ticks / 50) {
+        d + s->frame_ticks_nom / 200 < s->frame_ticks_nom ||
+        d > s->frame_ticks_nom + s->frame_ticks_nom / 200) {
         s->base_frames = 0;
         return;
     }

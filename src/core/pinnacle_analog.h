@@ -72,6 +72,7 @@ typedef struct {
     int saturation;   /* reg 0x0c, 0..127, 64 = 1.0 */
     int hue;          /* reg 0x0d, -128..127; NTSC only (the chip ignores it for PAL/SECAM) */
     int sharpness;    /* reg 0x09 aperture factor, 0..3 */
+    int fast_lock;    /* reg 0x08 HTC: 0 = VTR timing (tapes, the default), 1 = fast locking (TV) */
 } pinnacle_picture_t;
 
 void pinnacle_picture_defaults(pinnacle_picture_t *p);

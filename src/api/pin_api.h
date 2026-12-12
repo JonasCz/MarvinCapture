@@ -333,6 +333,19 @@ PIN_API pin_status_t pin_set_standard(pin_session_t *s, pin_std_t std);
 PIN_API pin_status_t pin_get_control(pin_session_t *s, pin_control_t c, pin_control_info_t *out);
 PIN_API pin_status_t pin_set_control(pin_session_t *s, pin_control_t c, int32_t value);
 
+/* How the decoder follows the source's line sync (SAA7113 reg 0x08 HTC; the vendor's
+ * "VCR mode"). VTR (the default) suits tapes: in tests on a worn VHS copy, fast locking
+ * (TV) lost no fewer frames and gave about 18 % more line-to-line jitter. TV is for stable
+ * sources (camera, broadcast, DVD). Kept for the session, applied live like the controls. */
+typedef enum {
+    PIN_SYNC_VTR = 0,
+    PIN_SYNC_TV,
+    PIN_SYNC_COUNT
+} pin_sync_mode_t;
+
+PIN_API pin_status_t pin_set_sync_mode(pin_session_t *s, pin_sync_mode_t mode);
+PIN_API pin_sync_mode_t pin_get_sync_mode(pin_session_t *s);
+
 /* ---- deck control (DV input) ------------------------------------------ */
 
 typedef enum {
@@ -916,13 +929,14 @@ typedef struct {
      *           including frames that repeat a neighbour for a lost picture)
      *           or played with its audio replaced by silence; it lags the
      *           picture count by a GOP or a repair;
-     *   analog: a repeated (dropped) frame.
+     *   analog: none (a repeated frame is a whole picture in the file: it is
+     *           only dropped, see below).
      * HDV data lost in transit (the 1394 block count jumped) makes the picture it
      * fell into "with error" too.
      * frames_dropped: frames whose picture is lost. Two kinds:
-     *   in the output (also in `frames` and frames_error): DV frames with >= 90 %
-     *     of their blocks missing (written zero-padded), analog repeated frames,
-     *     HDV MOV / MKV frames that repeat a neighbour because their picture was lost;
+     *   in the output (also in `frames`, and except analog in frames_error): DV frames
+     *     with >= 90 % of their blocks missing (written zero-padded), analog repeated
+     *     frames, HDV MOV / MKV frames that repeat a neighbour because their picture was lost;
      *   not in the output at all (so not in `frames`): DV frames lost in transit
      *     whole (estimated from the DBC and the DIF sequence numbering, see
      *     dv_reassembler.c; a frame that loses only some sequences, or only its
