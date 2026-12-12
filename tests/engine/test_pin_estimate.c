@@ -52,6 +52,18 @@ int main(void)
           "measured wins");
     CHECK(near(pin_est_seconds_left(36000000, 3600000), 10, 1e-9), "seconds left");
     CHECK(pin_est_seconds_left(100, 0) < 0, "unknown rate");
+
+    /* steady time left: down in minute steps, a small rise never undoes it */
+    CHECK(pin_est_steady_left(-1, 5000) == 5000, "steady: first value");
+    CHECK(pin_est_steady_left(5000, -1) < 0, "steady: unknown again");
+    CHECK(pin_est_steady_left(5000, 4970) == 5000, "steady: small drop held");
+    CHECK(pin_est_steady_left(5000, 4940) == 4940, "steady: a minute down");
+    CHECK(pin_est_steady_left(4940, 5000) == 4940, "steady: wobble back up held");
+    CHECK(pin_est_steady_left(4940, 5240) == 5240, "steady: a real rise");
+    CHECK(pin_est_steady_left(12 * 3600, 12 * 3600 - 600) == 12 * 3600, "steady: hours, 10 min held");
+    CHECK(pin_est_steady_left(12 * 3600 - 600, 12 * 3600 + 600) == 12 * 3600 - 600,
+          "steady: hours, no flip back");
+    CHECK(pin_est_steady_left(12 * 3600, 12 * 3600 - 900) == 12 * 3600 - 900, "steady: hours, 15 min down");
     /* remux: (free - 2 * written) / (3 * rate) */
 
     /* persistence */

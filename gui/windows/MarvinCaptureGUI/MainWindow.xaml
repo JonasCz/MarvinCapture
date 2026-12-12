@@ -719,17 +719,24 @@
                 </StackPanel>
 
                 <!-- the file being written, or "Ready" / the preparing step / the error. Tooltip: the
-                     capture state too. pin_format_status_line is this live region's automation name. -->
-                <StackPanel Style="{StaticResource StatusItemStyle}"
-                            ToolTipService.ToolTip="{x:Bind VM.StatusTip, Mode=OneWay}">
+                     capture state too. pin_format_status_line is this live region's automation name.
+                     A Grid, not a horizontal StackPanel: a StackPanel measures its children with
+                     unlimited width, so the text would be clipped instead of ending in "...". -->
+                <Grid ColumnSpacing="6" VerticalAlignment="Center"
+                      ToolTipService.ToolTip="{x:Bind VM.StatusTip, Mode=OneWay}">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
                     <Ellipse Width="8" Height="8" VerticalAlignment="Center"
                              Fill="{ThemeResource SystemFillColorCriticalBrush}"
                              Visibility="{x:Bind VM.IsCapturing, Mode=OneWay}" />
-                    <TextBlock x:Name="StatusBarText" Text="{x:Bind VM.StatusShortText, Mode=OneWay}"
+                    <TextBlock Grid.Column="1" x:Name="StatusBarText" Text="{x:Bind VM.StatusShortText, Mode=OneWay}"
                                Style="{StaticResource StatusTextStyle}" TextTrimming="CharacterEllipsis"
+                               TextWrapping="NoWrap"
                                AutomationProperties.LiveSetting="Polite"
                                AutomationProperties.Name="{x:Bind VM.StatusLine, Mode=OneWay}" />
-                </StackPanel>
+                </Grid>
 
                 <!-- tape timecode (DV/HDV) or time since capture start (analog) -->
                 <StackPanel Grid.Column="2" x:Name="StatusTimeHost" Margin="24,0,0,0" VerticalAlignment="Center">

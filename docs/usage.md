@@ -296,7 +296,8 @@ The same status snapshot reports `clip_bytes_written` (the current file),
 `total_bytes_written` (every file of this capture), `disk_free_bytes` and
 `est_seconds_left` (free space / data rate; divide by 3600 for hours). The rate
 is, in order: the **measured** rate of the running capture (average of the last
-10 minutes, from 10 s of data on), for analog FFV1 the rate **learned** from the
+10 minutes, from 60 s of data on; the reported time left is held steady, so it counts
+down minute by minute and a wobble of the rate does not make it jump back), for analog FFV1 the rate **learned** from the
 previous capture, else the **nominal** one: DV and HDV 13 GB/h (about 25 Mbit/s),
 analog AVI from what the core writes (YUY2 720x576 at 25 fps or 720x480 at
 29.97 fps plus 48 kHz 16-bit stereo, about 21 MB/s), FFV1 30 GB/h (x 0.95 for the

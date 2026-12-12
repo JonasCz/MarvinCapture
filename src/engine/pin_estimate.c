@@ -77,6 +77,16 @@ double pin_est_seconds_left(uint64_t free_bytes, double bytes_per_s)
     return bytes_per_s > 0 ? (double)free_bytes / bytes_per_s : -1.0;
 }
 
+double pin_est_steady_left(double shown, double now)
+{
+    if (!(shown >= 0) || !(now >= 0))
+        return now;
+    int lng = now >= 9 * 3600.0;
+    double down = lng ? PIN_EST_LEFT_DOWN_LONG_S : PIN_EST_LEFT_DOWN_S;
+    double up = lng ? PIN_EST_LEFT_UP_LONG_S : PIN_EST_LEFT_UP_S;
+    return now <= shown - down || now >= shown + up ? now : shown;
+}
+
 #define FFV1_SECTION "core"
 #define FFV1_KEY "ffv1_bytes_per_hour"
 #define FFV1_MIN_BPH 1.0e9

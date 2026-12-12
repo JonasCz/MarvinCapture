@@ -617,7 +617,7 @@ public static unsafe partial class Native
     [LibraryImport(Lib)]
     private static partial void pin_format_time_left(double seconds, byte* out_, nuint cap);
 
-    /// <summary>"2 h 05 min left" / "45 min left".</summary>
+    /// <summary>"12 h left" (10 h and more) / "2 h 05 min left" / "45 min left".</summary>
     public static string FormatTimeLeft(double seconds)
     {
         const int cap = 48;

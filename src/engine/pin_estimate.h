@@ -110,7 +110,7 @@ double pin_est_hwenc_rate(int hevc, int width, int height, int is_60hz, int dein
 /* FFV1 compression levels (pin_ffv1_compression_t) against "fast": the default 30 GB/h and
  * the learned rate are for "fast" (the learned one is stored divided by the factor of the
  * level it was measured at). A rough 0.95 for both slower levels (see sink_ffv1.c); the
- * rate measured during the capture takes over after 10 s anyway. */
+ * rate measured during the capture takes over after a minute anyway. */
 double pin_est_ffv1_factor(int ffv1_compression);
 
 typedef enum {
@@ -133,6 +133,19 @@ double pin_est_rate(pin_est_kind_t kind, int width, int height, int is_60hz, dou
 /* free_bytes / rate, or -1 when the rate is unknown. */
 double pin_est_seconds_left(uint64_t free_bytes, double bytes_per_s);
 
+/* Hysteresis for the reported time left: the measured rate and the free space wobble, and an
+ * estimate on the edge of a whole minute (or hour) would make the text flip between two values.
+ * Returns shown (the value reported last) unless now is at least the DOWN step below it (a
+ * capture uses the time up: the text still counts down minute by minute) or the UP step above
+ * it (rarer: files deleted, a slower rate), else now. So a wobble smaller than the UP step can
+ * lower the text once but never bring it back. 9 h and more (hours only from 10 h) use the LONG
+ * steps. Either < 0 (unknown) returns now. */
+#define PIN_EST_LEFT_DOWN_S 60.0
+#define PIN_EST_LEFT_UP_S 300.0
+#define PIN_EST_LEFT_DOWN_LONG_S 900.0
+#define PIN_EST_LEFT_UP_LONG_S 1800.0
+double pin_est_steady_left(double shown, double now);
+
 /* Settings persistence of the learned FFV1 rate. load returns bytes/hour, or 0
  * when unset or implausible (< 1 GB/h, > 300 GB/h); store ignores implausible
  * values and returns 0 on success. path is the settings file. */
@@ -143,6 +156,9 @@ int pin_est_store_ffv1(const char *settings_path, double bytes_per_hour);
 #define PIN_RATE_SAMPLES 140
 #define PIN_RATE_SPACING_S 5.0
 #define PIN_RATE_WINDOW_S 600.0
+/* the measured rate replaces the nominal one once this much is in the window: a shorter span
+ * is noisy (FFV1, write bursts) and makes the time left jump */
+#define PIN_RATE_MIN_SPAN_S 60.0
 
 typedef struct {
     double t[PIN_RATE_SAMPLES];

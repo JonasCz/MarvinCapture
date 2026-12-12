@@ -236,6 +236,7 @@ struct pin_session {
     pin_capture_opts_t output_hint; /* pin_set_output_hint(): format/path while READY, for
                                         est_seconds_left before a capture actually starts */
     int have_output_hint;
+    double est_left_shown;     /* est_seconds_left reported last (< 0 none): pin_est_steady_left() */
     /* Free-space lookups run off the session lock (pin_freeprobe.h): one for pin_session_get_status(),
      * one for capture_guard(), which asks about different directories. */
     struct pin_freeprobe *free_status, *free_guard;

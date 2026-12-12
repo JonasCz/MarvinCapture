@@ -49,7 +49,9 @@ void pin_ui_format_time_left(double seconds, char *out, size_t cap)
     if (!out || !cap)
         return;
     long s = seconds >= 1 ? (long)seconds : 0; /* also NaN -> 0 */
-    if (s >= 3600)
+    if (s >= 10 * 3600)
+        snprintf(out, cap, "%ld h left", s / 3600);   /* the minutes of a 10 h+ estimate are noise */
+    else if (s >= 3600)
         snprintf(out, cap, "%ld h %02ld min left", s / 3600, (s / 60) % 60);
     else
         snprintf(out, cap, "%ld min left", s / 60);

@@ -91,8 +91,12 @@ static void test_formats(void)
     CHECK_STR(b, "1 h 00 min left", "one hour");
     pin_ui_format_time_left(2 * 3600 + 5 * 60 + 59, b, sizeof(b));
     CHECK_STR(b, "2 h 05 min left", "hours and minutes");
+    pin_ui_format_time_left(10 * 3600 - 1, b, sizeof(b));
+    CHECK_STR(b, "9 h 59 min left", "minutes up to 10 h");
+    pin_ui_format_time_left(10 * 3600 + 59 * 60, b, sizeof(b));
+    CHECK_STR(b, "10 h left", "whole hours from 10 h, truncated");
     pin_ui_format_time_left(100 * 3600, b, sizeof(b));
-    CHECK_STR(b, "100 h 00 min left", "many hours");
+    CHECK_STR(b, "100 h left", "many hours");
 
     pin_ui_format_count(0, b, sizeof(b));
     CHECK_STR(b, "0", "count 0");

@@ -36,7 +36,8 @@ extern "C" {
 /* "123 B", "1.5 GB": units B KB MB GB TB in 1024 steps, one decimal above bytes. */
 void pin_ui_format_bytes(uint64_t bytes, char *out, size_t cap);
 
-/* "2 h 05 min left" / "45 min left", whole minutes truncated, never negative. */
+/* "12 h left" (10 h and more: whole hours) / "2 h 05 min left" / "45 min left", truncated,
+ * never negative. */
 void pin_ui_format_time_left(double seconds, char *out, size_t cap);
 
 /* "1:05" / "1:02:03": a playback position (see pin_format_play_time()); whole seconds,

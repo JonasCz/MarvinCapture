@@ -5365,6 +5365,7 @@ pin_status_t pin_session_open(const char *device_id, pin_session_t **out)
     pin_session_t *s = calloc(1, sizeof(*s));
     if (!s)
         return PIN_ERR_NOMEM;
+    s->est_left_shown = -1;
     pin_str_copy(s->device_id, sizeof(s->device_id), resolved);
     s->is_replay = strncmp(resolved, "replay:", 7) == 0;
     pthread_mutex_init(&s->mtx, NULL);
@@ -6215,7 +6216,7 @@ static void status_fill_locked(pin_session_t *s, pin_status_snapshot_t *out)
         }
         out->disk_free_bytes = free_bytes;
         int src = 0;
-        double measured = s->state == PIN_STATE_CAPTURING ? pin_rate_bytes_per_s(&s->rate_win, 10.0) : -1;
+        double measured = s->state == PIN_STATE_CAPTURING ? pin_rate_bytes_per_s(&s->rate_win, PIN_RATE_MIN_SPAN_S) : -1;
         const pin_capture_opts_t *rate_opts = s->state == PIN_STATE_CAPTURING ? &s->capture_opts
                                               : s->have_output_hint ? &s->output_hint : NULL;
         double rate = nominal_bytes_per_second(s, hint_kind, hint_fmt, rate_opts, measured, &src);
@@ -6224,11 +6225,13 @@ static void status_fill_locked(pin_session_t *s, pin_status_snapshot_t *out)
         /* a volume that cannot be asked (a folder not made yet, a network drive gone) has no
          * free space to judge: no estimate and no low-space warning */
         if (free_known) {
-            out->est_seconds_left = pin_est_seconds_left(free_bytes, rate);
-            out->disk_low = (out->est_seconds_left >= 0 && out->est_seconds_left < 3600.0) ||
-                            free_bytes < (50ull << 30);
+            double left = pin_est_seconds_left(free_bytes, rate);
+            out->disk_low = (left >= 0 && left < 3600.0) || free_bytes < (50ull << 30);
+            /* held steady, so the text does not flip between two hours / minutes */
+            out->est_seconds_left = pin_est_steady_left(s->est_left_shown, left);
         }
     }
+    s->est_left_shown = out->est_seconds_left;
 }
 
 /* Hands a snapshot to a caller that built against an older, shorter struct: only the fields it

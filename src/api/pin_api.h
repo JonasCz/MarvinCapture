@@ -972,7 +972,7 @@ typedef struct {
      * computed from the picture size, FFV1 30 GB/h), 1 = FFV1 rate learned from
      * an earlier capture (settings key core.ffv1_bytes_per_hour, the average of
      * the last 10 minutes of that capture), 2 = measured on the running
-     * capture over the last 10 minutes (once >= 10 s of data exist). */
+     * capture over the last 10 minutes (once >= 60 s of data exist). */
     uint64_t clip_bytes_written;
     uint64_t total_bytes_written;
     double est_bytes_per_hour;
@@ -1521,7 +1521,8 @@ PIN_API pin_status_t pin_script_cancel(pin_session_t *s);
 /* "123 B", "1.5 GB": B KB MB GB TB in 1024 steps, one decimal above bytes. */
 PIN_API void pin_format_bytes(uint64_t bytes, char *out, size_t cap);
 
-/* "2 h 05 min left" / "45 min left": whole minutes, truncated, never negative. */
+/* "12 h left" (10 h and more: whole hours) / "2 h 05 min left" / "45 min left": truncated,
+ * never negative. */
 PIN_API void pin_format_time_left(double seconds, char *out, size_t cap);
 
 /* The number to put in pin_capture_opts_t.first_number for a capture to `path` (the
