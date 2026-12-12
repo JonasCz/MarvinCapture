@@ -75,6 +75,14 @@ only a thin wrapper in `Core/Pin.swift`, if any). Prefer reusing an existing cal
   `pin_format_warning()`, `pin_format_quality_hint()`). `Views/FormatOptionsView.xaml` is the
   Flyout of the gear right of each format drop-down, set as `Flyout.Content` in code
   (constructor injection, like `KindSettingsView`). The warning is an InfoBar under the drop-down.
+- Analog controls: `ControlSliderViewModel` (macOS `ControlSliderModel`) is one `pin_control_t`; the
+  proc-amp sliders, the audio gain and the decoder options (`PIN_CTL_VIDEO_AGC` on: `MainViewModel.DecoderOptions`,
+  shown as slider / toggle / choice by `pin_control_kind`, texts from `pin_format_control_value` and
+  `pin_control_help`) all save as `gui.control_<id>`. The decoder options and the video standard are in
+  `Views/DecoderOptionsView.xaml`, the flyout of the "Additional options" gear (macOS
+  `Sidebar/DecoderOptionsView.swift`, a grouped Form in a popover); a change re-reads every control
+  (`RefreshControls`), because the core decides which are enabled (a fixed gain only without its AGC, ...).
+  Android has none of the decoder options.
 - Format lists: **empty until the encoder probe is done.** `MainViewModel.ProbeEncoders`
   (called first thing in the `MainWindow` constructor) runs `pin_encoders_probe()` on a worker
   thread, then `RefreshFormats` fills the analog, DV and HDV lists. Never call `Native.Formats`

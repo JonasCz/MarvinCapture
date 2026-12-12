@@ -16,8 +16,8 @@
 
 import SwiftUI
 
-/// S-Video / Composite: Output card, Signal card (standard, picture adjustments, audio gain) and the
-/// Capture button.
+/// S-Video / Composite: Output card, the card of picture adjustments, audio gain and the additional options
+/// (video standard, decoder options) and the Capture button.
 struct AnalogPanel: View {
     let model: WindowModel
 
@@ -87,23 +87,13 @@ struct AnalogPanel: View {
         Divider()
 
         Card {
-            HStack {
-                CardHeader("Signal")
-                Spacer()
-                Picker("Video standard", selection: $m.selectedStandard) {
-                    ForEach(model.standards) { Text($0.name).tag(Optional($0)) }
-                }
-                .labelsHidden()
-                .frame(width: 150)
-                .disabled(!model.isIdle)
-                .help("Video standard. Auto picks PAL or NTSC from the 50 or 60 Hz signal")
-                .accessibilityLabel("Video standard")
-            }
-            CardHeader("Picture adjustments").padding(.top, 2)
+            CardHeader("Picture adjustments")
             VStack(spacing: 6) {
                 ForEach(model.pictureSliders) { SliderRow(slider: $0) }
             }
             SliderRow(slider: model.audioGain, label: "Audio gain", accessibilityName: "Audio gain in decibels")
+            // the video standard and the decoder's further options, in the gear's popover
+            DecoderOptionsRow(model: model)
 
             // The primary action, last: Capture, which turns into Stop capture in place.
             CaptureButton(

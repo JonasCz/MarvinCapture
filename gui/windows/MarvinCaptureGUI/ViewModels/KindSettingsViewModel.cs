@@ -65,7 +65,7 @@ public sealed partial class KindSettingsViewModel : ObservableObject
     /// <summary>The user's choice; kept (and saved) while a format that always splits shows the option checked.</summary>
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(SplitChecked))]
-    private bool _splitIntoScenes;
+    private bool _splitIntoScenes = true;
     [ObservableProperty]
     private double _idleStopMinutes = 5;
 

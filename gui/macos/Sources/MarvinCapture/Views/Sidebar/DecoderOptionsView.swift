@@ -1,0 +1,110 @@
+// Pinnacle Studio 500-USB open driver
+// Copyright (C) 2026 Jonas Cz.
+//
+// This program is free software: you can redistribute it and/or modify it
+// under the terms of the GNU Affero General Public License as published by
+// the Free Software Foundation, either version 3 of the License, or (at your
+// option) any later version.
+//
+// This program is distributed in the hope that it will be useful, but WITHOUT
+// ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
+// FITNESS FOR A PARTICULAR PURPOSE. See the GNU Affero General Public License
+// for more details.
+//
+// You should have received a copy of the GNU Affero General Public License
+// along with this program. If not, see <https://www.gnu.org/licenses/>.
+
+import SwiftUI
+import CMarvinCore
+
+/// The analog panel's "Additional options" row: the gear opens the video standard and the decoder's
+/// further options in a popover. Port of the Windows flyout (DecoderOptionsView.xaml).
+struct DecoderOptionsRow: View {
+    let model: WindowModel
+    @State private var shown = false
+
+    var body: some View {
+        HStack {
+            Text("Additional options")
+            Spacer()
+            Button { shown = true } label: {
+                Image(systemName: "gearshape").frame(width: 18)
+            }
+            .help("Video standard and decoder options")
+            .accessibilityLabel("Additional options")
+            .accessibilityHint("Video standard, video and colour gain, colour bandwidth, comb filter, luma delay and sharpening")
+            .popover(isPresented: $shown, arrowEdge: .bottom) {
+                DecoderOptionsView(model: model)
+            }
+        }
+    }
+}
+
+/// The popover: the video standard (locked while capturing), then the decoder's options in groups (live,
+/// like the sliders), each shown as the core says (pin_control_kind) with the core's labels, value texts
+/// and help.
+struct DecoderOptionsView: View {
+    let model: WindowModel
+
+    /// The options split where a group header starts.
+    private var groups: [(header: String, options: [ControlSliderModel])] {
+        var out: [(header: String, options: [ControlSliderModel])] = []
+        for o in model.decoderOptions {
+            if !o.groupHeader.isEmpty || out.isEmpty { out.append((o.groupHeader, [])) }
+            out[out.count - 1].options.append(o)
+        }
+        return out
+    }
+
+    var body: some View {
+        @Bindable var m = model
+        Form {
+            Section {
+                Picker("Video standard", selection: $m.selectedStandard) {
+                    ForEach(model.standards) { Text($0.name).tag(Optional($0)) }
+                }
+                .disabled(!model.isIdle)
+                .help("Auto picks PAL or NTSC from the 50 or 60 Hz signal")
+            }
+            ForEach(groups, id: \.header) { group in
+                Section(group.header) {
+                    ForEach(group.options) { DecoderOptionRow(option: $0) }
+                }
+            }
+            Section {
+                HStack {
+                    Spacer()
+                    Button("Reset to Defaults") { model.resetDecoderOptions() }
+                        .help("Sets every option here back to its default; the video standard stays")
+                }
+            }
+        }
+        .formStyle(.grouped)
+        .frame(width: 380, height: 640)
+    }
+}
+
+/// One decoder option: a switch, a pop-up menu or a slider row.
+private struct DecoderOptionRow: View {
+    @Bindable var option: ControlSliderModel
+
+    var body: some View {
+        Group {
+            if option.kind == PIN_CTL_KIND_TOGGLE {
+                Toggle(option.label, isOn: $option.isOn)
+                    .toggleStyle(.switch)
+                    .disabled(!option.isEnabled)
+            } else if option.kind == PIN_CTL_KIND_CHOICE {
+                Picker(option.label, selection: $option.value) {
+                    ForEach(Array(option.choices.enumerated()), id: \.offset) { i, name in
+                        Text(name).tag(option.min + i)
+                    }
+                }
+                .disabled(!option.isEnabled)
+            } else {
+                SliderRow(slider: option)
+            }
+        }
+        .help(option.help)
+    }
+}

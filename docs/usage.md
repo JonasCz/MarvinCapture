@@ -13,7 +13,8 @@ Two ways in, both on the same core library:
   Both have a device list, live preview, deck control, DV/HDV/analog capture with
   scene splitting and the same integrity checks. They remember the window position
   and size, and keep a separate set of settings (output folders and names,
-  formats, retry, idle/duration limits, aspect, standard, picture controls)
+  formats, retry, idle/duration limits, aspect, standard, picture controls and the
+  decoder options under "Additional options")
   for each camera/capture unit, keyed by the unit's FireWire GUID, so switching
   device in the list loads that unit's own options (defaults for a new one). They ask before capturing when the output drive has under 25 GB
   free. A deck that ejects on command gets an Eject button next to the

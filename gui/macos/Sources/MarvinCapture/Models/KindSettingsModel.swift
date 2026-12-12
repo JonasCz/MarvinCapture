@@ -45,7 +45,7 @@ final class KindSettingsModel: Identifiable {
             onChanged?(self, .format)
         }
     }
-    var splitIntoScenes = false { didSet { onChanged?(self, .split) } }
+    var splitIntoScenes = true { didSet { onChanged?(self, .split) } }
     /// Stop after this long without signal (minutes); 0 = never.
     var idleStopMinutes = 5 { didSet { onChanged?(self, .idle) } }
     /// Stop after this long of capture time (minutes), signal or not; 0 = never.

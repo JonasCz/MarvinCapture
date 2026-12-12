@@ -100,6 +100,19 @@ void pinnacle_picture_defaults(pinnacle_picture_t *p)
     p->hue = 0;
     p->sharpness = 2;
     p->fast_lock = 0;   /* VTR timing */
+    /* The further options default to what the vendor's tables write. */
+    p->video_agc = 1;
+    p->video_gain = 0;
+    p->white_peak = 0;
+    p->chroma_agc = 1;
+    p->chroma_gain = 36;
+    p->force_colour = 0;
+    p->chroma_bw = 1;
+    p->colour_lock = 0;
+    p->comb_filter = 0;
+    p->luma_delay = 0;
+    p->prefilter = 0;
+    p->peaking_centre = 0;
 }
 
 void pinnacle_analog_config_defaults(pinnacle_analog_config_t *cfg)
@@ -152,81 +165,172 @@ static pinnacle_status_t saa_write_table(pinnacle_analog_t *a, const regval_t *t
     return PINNACLE_OK;
 }
 
-/* Reg 0x08: bit7 AUFD (automatic field detection) is always on; bit6 FSEL
- * (60 Hz when AUFD is off); bit5 FOET, forced odd/even toggle; bits 4:3 HTC,
- * 01 = VTR timing (tape sources; the vendor default) or, with picture.fast_lock,
- * 11 = fast locking (the vendor's VCR mode off; for stable sources: on a worn tape it
- * lost no fewer frames and gave more line-to-line jitter, docs/analog.md "Worn tapes").
- * FOET is on, as in the vendor's init table (0xb8, whose HTC bits its VCR-mode
- * setter then changes, giving 0xa8): the field ID toggles every field even when
- * the decoder thinks the source is not interlaced. Without it a worn tape whose
- * sync makes the decoder drop INTL for a moment loses a whole frame (presumably
- * the FPGA waits for the field ID it expects); with it, those frames come through
- * (docs/analog.md, "Worn tapes"). */
-static uint8_t saa_reg08(const pinnacle_analog_t *a)
+static uint8_t clamp_u8(int v, int lo, int hi)
 {
-    uint8_t v = 0x80 | 0x20 | (a->cfg.picture.fast_lock ? 0x18 : 0x08);
-    if (pinnacle_std_is_60hz(a->cfg.standard))
-        v |= 0x40;
-    return v;
+    return (uint8_t)(v < lo ? lo : v > hi ? hi : v);
 }
 
-/* Tables from FUN_00025fe8: a 50 or 60 Hz base, then a chroma-standard
- * override of reg 0x0e (bits 6:4 CSTD). */
+static int std_is_ntsc(pinnacle_std_t std)
+{
+    return std == PINNACLE_STD_NTSC || std == PINNACLE_STD_NTSC_443 || std == PINNACLE_STD_NTSC_J;
+}
+
+/* GAI1 / GAI2 (9 bits) for a fixed gain in dB * 10. The gain is linear in amplitude from
+ * -3 dB (0) to +6 dB (511), 0 dB at 117 (Tables 31 and 32); one point per 0.5 dB, linear
+ * in between. */
+static unsigned video_gain_code(int db10)
+{
+    static const uint16_t code[19] = {
+        0, 17, 34, 53, 73, 94, 117, 139, 164, 191, 219, 248, 280, 313, 348, 385, 425, 467, 511,
+    };
+    if (db10 <= -30) return code[0];
+    if (db10 >= 60) return code[18];
+    int i = (db10 + 30) / 5, rest = (db10 + 30) % 5;
+    return code[i] + (unsigned)((code[i + 1] - code[i]) * rest + 2) / 5;
+}
+
+/* Reg 0x0e per standard, from the vendor's tables (FUN_00025fe8): bit 7 CDTO, bits 6:4 CSTD,
+ * bit 3 DCCF, bit 2 FCTC, bits 1:0 CHBW. NTSC-J: the vendor wrote CSTD 100, which the
+ * datasheet reserves ("do not use"); NTSC-Japan is CSTD 000 (NTSC M) with a level adjustment,
+ * see reg 0x0a / 0x0b. */
+static uint8_t saa_std_reg0e(pinnacle_std_t std)
+{
+    switch (std) {
+    case PINNACLE_STD_NTSC:     return 0x89;
+    case PINNACLE_STD_PAL_N:    return 0xad;
+    case PINNACLE_STD_NTSC_443: return 0xad;
+    case PINNACLE_STD_PAL_M:    return 0xbd;
+    case PINNACLE_STD_PAL_60:   return 0x95;
+    case PINNACLE_STD_NTSC_J:   return 0x8d;
+    case PINNACLE_STD_SECAM:    return 0x50;
+    default:                    return 0x81;   /* PAL */
+    }
+}
+
+uint8_t pinnacle_saa7113_reg(const pinnacle_analog_config_t *cfg, uint8_t reg)
+{
+    const pinnacle_picture_t *p = &cfg->picture;
+    pinnacle_std_t std = cfg->standard;
+    int is60 = pinnacle_std_is_60hz(std), svideo = cfg->input == PINNACLE_INPUT_SVIDEO;
+    switch (reg) {
+    case 0x02:
+        /* FUN_00039fd0: FUSE = 11 (amplifier and anti-alias on). Composite is AI11 (mode 0).
+         * S-video is mode 9, Y on AI12 and C on AI22. The driver also knows modes 4 and 8 for
+         * inputs that only other Marvin models wire up. */
+        return svideo ? 0xc9 : 0xc0;
+    case 0x03: {
+        /* bit 6 HLNRS 0, bit 5 VBSL 1 (long vertical blanking), bit 4 WPOFF, bit 3 HOLDG 0,
+         * bit 2 GAFIX, bits 1:0 GAI28 / GAI18 (the gains' 9th bit). With the AGC on this is
+         * the vendor's 0x33 (white peak off). */
+        uint8_t v = (uint8_t)(0x20 | (p->white_peak ? 0 : 0x10));
+        if (p->video_agc)
+            return v | 0x03;
+        unsigned g = video_gain_code(p->video_gain);
+        return (uint8_t)(v | 0x04 | ((g >> 8) ? 0x03 : 0));
+    }
+    case 0x04:
+    case 0x05:
+        return p->video_agc ? 0x00 : (uint8_t)(video_gain_code(p->video_gain) & 0xff);
+    case 0x08: {
+        /* bit7 AUFD (automatic field detection) is always on; bit6 FSEL (60 Hz when AUFD is
+         * off); bit5 FOET, forced odd/even toggle; bits 4:3 HTC, 01 = VTR timing (tape
+         * sources; the vendor default) or, with fast_lock, 11 = fast locking (the vendor's VCR
+         * mode off; for stable sources: on a worn tape it lost no fewer frames and gave more
+         * line-to-line jitter, docs/analog.md "Worn tapes"). FOET is on, as in the vendor's
+         * init table (0xb8, whose HTC bits its VCR-mode setter then changes, giving 0xa8): the
+         * field ID toggles every field even when the decoder thinks the source is not
+         * interlaced. Without it a worn tape whose sync makes the decoder drop INTL for a
+         * moment loses a whole frame (presumably the FPGA waits for the field ID it expects);
+         * with it, those frames come through (docs/analog.md, "Worn tapes"). */
+        uint8_t v = (uint8_t)(0x80 | 0x20 | (p->fast_lock ? 0x18 : 0x08));
+        return is60 ? (uint8_t)(v | 0x40) : v;
+    }
+    case 0x09: {
+        /* bit 7 BYPS: S-video bypasses the chroma trap so the luma keeps its full bandwidth;
+         * bit 6 PREF; bits 5:4 BPSS, only with the trap active (the datasheet's note 1);
+         * bits 1:0 APER. peaking_centre counts 4.1, 3.8, 2.9, 2.6 MHz; BPSS is 00 4.1,
+         * 01 3.8, 10 2.6, 11 2.9. */
+        static const uint8_t bpss[4] = { 0, 1, 3, 2 };
+        return (uint8_t)((svideo ? 0x80 : 0) | (p->prefilter ? 0x40 : 0) |
+                         (svideo ? 0 : bpss[p->peaking_centre & 3] << 4) | (p->sharpness & 3));
+    }
+    case 0x0a:
+        /* NTSC-J (no 7.5 IRE setup): the datasheet's level adjustment, brightness 0x95 and
+         * contrast 0x48 for 0x80 and 0x44, as offsets on the user's values */
+        return clamp_u8(p->brightness + (std == PINNACLE_STD_NTSC_J ? 0x15 : 0), 0, 255);
+    case 0x0b:
+        return clamp_u8(p->contrast + (std == PINNACLE_STD_NTSC_J ? 4 : 0), 0, 127);
+    case 0x0c:
+        return clamp_u8(p->saturation, 0, 127);
+    case 0x0d:
+        return (uint8_t)(int8_t)(p->hue < -128 ? -128 : p->hue > 127 ? 127 : p->hue);
+    case 0x0e: {
+        uint8_t base = saa_std_reg0e(std);
+        if (std == PINNACLE_STD_SECAM)
+            return base;     /* SECAM keeps the vendor's chroma settings */
+        uint8_t v = base & 0xf0;
+        v |= p->colour_lock == 0 ? (base & 0x04) : p->colour_lock == 2 ? 0x04 : 0;
+        v |= std_is_ntsc(std) ? (p->comb_filter ? 0 : 0x08) : (base & 0x08);
+        v |= (uint8_t)(p->chroma_bw & 3);
+        return v;
+    }
+    case 0x0f:
+        /* bit 7 ACGC (1 = fixed gain CGAIN), bits 6:0 CGAIN. SECAM: the vendor's fixed 0x80. */
+        if (std == PINNACLE_STD_SECAM)
+            return 0x80;
+        if (p->chroma_agc)
+            return 0x2a;     /* the vendor's; CGAIN only counts with ACGC set */
+        return (uint8_t)(0x80 | clamp_u8(p->chroma_gain, 0, 127));
+    case 0x10:
+        /* bits 7:6 OFTS: 00 (ITU 656 V flag, 288 lines) for 50 Hz, 01 (V from VREF, 240 lines)
+         * for 60 Hz, as the vendor sets them; bits 2:0 YDEL, the luma delay */
+        return (uint8_t)((is60 ? 0x40 : 0x00) | ((p->luma_delay < -4 ? -4 : p->luma_delay > 3 ? 3 : p->luma_delay) & 7));
+    case 0x11:
+        /* bit 3 OEYC, the pixel bus towards the FPGA (the vendor turns it on, FUN_0003a178);
+         * bit 2 OERT; bit 0 COLO, colour forced on (no colour killer) */
+        return (uint8_t)(0x0c | (p->force_colour ? 1 : 0));
+    default:
+        return 0;
+    }
+}
+
+static pinnacle_status_t saa_write_regs(pinnacle_analog_t *a, const uint8_t *regs, size_t n)
+{
+    for (size_t i = 0; i < n; i++) {
+        pinnacle_status_t st = saa_write(a, regs[i], pinnacle_saa7113_reg(&a->cfg, regs[i]));
+        if (st != PINNACLE_OK)
+            return st;
+    }
+    return PINNACLE_OK;
+}
+
+/* The standard's registers; 0x40 and 0x5a set the VBI slicer's field timing and vertical
+ * offset (FUN_00025fe8). */
 static pinnacle_status_t saa_apply_standard(pinnacle_analog_t *a)
 {
-    pinnacle_std_t std = a->cfg.standard;
-    int is60 = pinnacle_std_is_60hz(std);
-    uint8_t r0e = is60 ? 0x89 : 0x81, r0f = 0x2a;
-
-    switch (std) {
-    case PINNACLE_STD_PAL_N:    r0e = 0xad; break;
-    case PINNACLE_STD_NTSC_443: r0e = 0xad; break;
-    case PINNACLE_STD_PAL_M:    r0e = 0xbd; break;
-    case PINNACLE_STD_PAL_60:   r0e = 0x95; break;
-    case PINNACLE_STD_NTSC_J:   r0e = 0xcd; break;
-    case PINNACLE_STD_SECAM:    r0e = 0x50; r0f = 0x80; break;
-    default: break;
-    }
-
-    const regval_t t[] = {
-        { 0x0e, r0e }, { 0x0f, r0f },
-        { 0x10, is60 ? 0x40 : 0x00 },   /* OFTS: the vendor sets 01 for 60 Hz */
-        { 0x08, saa_reg08(a) },
-        { 0x40, is60 ? 0x82 : 0x02 },   /* slicer: 60 Hz field timing */
-        { 0x5a, is60 ? 0x0a : 0x07 },   /* slicer vertical offset */
-    };
-    return saa_write_table(a, t, sizeof(t) / sizeof(t[0]));
+    static const uint8_t regs[] = { 0x0e, 0x0f, 0x10, 0x08 };
+    pinnacle_status_t st = saa_write_regs(a, regs, sizeof(regs));
+    int is60 = pinnacle_std_is_60hz(a->cfg.standard);
+    if (st == PINNACLE_OK)
+        st = saa_write(a, 0x40, is60 ? 0x82 : 0x02);
+    if (st == PINNACLE_OK)
+        st = saa_write(a, 0x5a, is60 ? 0x0a : 0x07);
+    return st;
 }
 
+/* Everything pinnacle_picture_t sets. */
 static pinnacle_status_t saa_apply_picture(pinnacle_analog_t *a)
 {
-    const pinnacle_picture_t *p = &a->cfg.picture;
-    a->saa09 = (uint8_t)((a->saa09 & 0x80) | (p->sharpness & 0x03));
-    const regval_t t[] = {
-        { 0x09, a->saa09 },
-        { 0x08, saa_reg08(a) },             /* HTC: VTR or fast locking */
-        { 0x0a, (uint8_t)p->brightness },
-        { 0x0b, (uint8_t)(p->contrast & 0x7f) },
-        { 0x0c, (uint8_t)(p->saturation & 0x7f) },
-        { 0x0d, (uint8_t)(int8_t)p->hue },
-    };
-    return saa_write_table(a, t, sizeof(t) / sizeof(t[0]));
+    static const uint8_t regs[] = { 0x09, 0x08, 0x0a, 0x0b, 0x0c, 0x0d, 0x03, 0x04, 0x05,
+                                    0x0e, 0x0f, 0x10, 0x11 };
+    return saa_write_regs(a, regs, sizeof(regs));
 }
 
-/* FUN_00039fd0: reg 0x02 selects the analog inputs (FUSE = 11, amplifier
- * and anti-alias on). Composite is AI11 (mode 0). S-video is mode 9, Y on
- * AI12 and C on AI22, with reg 0x09 bit 7 (BYPS) bypassing the chroma trap
- * so the luma keeps its full bandwidth. The driver also knows modes 4 and 8
- * for inputs that only other Marvin models wire up. */
+/* Reg 0x02 selects the analog input, reg 0x09 bit 7 (BYPS) goes with it. */
 static pinnacle_status_t saa_apply_input(pinnacle_analog_t *a)
 {
-    int svideo = a->cfg.input == PINNACLE_INPUT_SVIDEO;
-    pinnacle_status_t st = saa_write(a, 0x02, svideo ? 0xc9 : 0xc0);
-    if (st != PINNACLE_OK)
-        return st;
-    a->saa09 = (uint8_t)((a->saa09 & 0x7f) | (svideo ? 0x80 : 0x00));
-    return saa_write(a, 0x09, a->saa09);
+    static const uint8_t regs[] = { 0x02, 0x09 };
+    return saa_write_regs(a, regs, sizeof(regs));
 }
 
 /* --- capture block ------------------------------------------------------- */
@@ -396,15 +500,13 @@ static pinnacle_status_t analog_bringup(pinnacle_analog_t *a, const char *captur
     /* Decoder: full init (a warm switch from DV skipped power_up), then
      * the settings. Reg 0x11 bit 3 (OEYC) enables the decoder's pixel
      * output bus towards the FPGA; the vendor turns it on here. */
-    a->saa09 = 0x01;
     pinnacle_progress(dev, "Initialising the video decoder", -1);
     if ((st = saa_write_table(a, saa7113_init, sizeof(saa7113_init) / sizeof(saa7113_init[0]))) !=
         PINNACLE_OK)
         return st;
     if ((st = saa_apply_standard(a)) != PINNACLE_OK ||
         (st = saa_apply_input(a)) != PINNACLE_OK ||
-        (st = saa_apply_picture(a)) != PINNACLE_OK ||
-        (st = saa_write(a, 0x11, 0x0c)) != PINNACLE_OK)
+        (st = saa_apply_picture(a)) != PINNACLE_OK)
         return st;
 
     /* Capture block and codec, in the vendor's order. The AC'97 writes check the capture

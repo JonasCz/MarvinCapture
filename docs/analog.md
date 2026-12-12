@@ -42,6 +42,11 @@ fast locking, for stable sources; API `pin_set_sync_mode()`, see "Worn tapes" be
 have no control for the sync mode; one started with a command line that has steps applies it
 (the script runner sets it). `--debug` shows the bring-up steps and the detected standard.
 
+The decoder's further options ("Decoder options" below; `--video-gain`, `--white-peak`,
+`--colour-gain`, `--force-colour`, `--colour-bandwidth`, `--colour-lock`, `--comb-filter`,
+`--luma-delay`, `--prefilter`, `--peaking-centre`) are in the Windows and macOS GUIs under
+"Additional options", the gear below the sliders, together with the video standard.
+
 The status line counts dropped (repeated) frames; a clean capture shows zero. Analog
 frames are never "with error": a lost frame is replaced by a whole one and counted as dropped only.
 
@@ -145,7 +150,7 @@ The decoder object has vtable `0x431d0` (constructor `FUN_00039aac`).
   | NTSC-4.43 | `ad` | | | | | |
   | PAL-M | `bd` | | | | | |
   | PAL-60 | `95` | | | | | |
-  | NTSC-J | `cd` | | | | | |
+  | NTSC-J | `cd` (we write `8d`) | | | | | |
   | SECAM | `50` | `80` | | | | |
 
 - **Picture**: brightness = reg 0x0a (`FUN_0003a230`), contrast = 0x0b
@@ -159,6 +164,35 @@ The decoder object has vtable `0x431d0` (constructor `FUN_00039aac`).
   so the vendor runs with bit 5 (FOET, forced odd/even toggle) on: `a8`. We do
   too; without it a worn tape loses frames (see "Worn tapes" below).
 - **Output enable** (`FUN_0003a178`): reg 0x11 bit3 (OEYC), set to `0c`.
+- **NTSC-J**: the vendor's `cd` sets CSTD = 100, which the datasheet reserves ("do not
+  use"). The datasheet's NTSC-Japan is CSTD = 000 (NTSC-M) with brightness `95` and contrast
+  `48` instead of `80` / `44` (no 7.5 IRE setup). We write `8d` and add those offsets
+  (+0x15, +4) to the brightness and contrast the user chose.
+
+### Decoder options
+
+All live (written by the worker like the picture controls, also during a capture), as
+`pin_control_t` values from `PIN_CTL_VIDEO_AGC` on. The defaults are the vendor's writes, so
+nothing changes unless an option is set. `pinnacle_saa7113_reg()` composes the registers
+(tested by `tests/test_saa7113_regs.c`); `src/engine/pin_controls.c` has the labels, ranges,
+help texts and command-line names.
+
+| option | register | notes |
+|---|---|---|
+| Automatic video gain / video gain | 0x03 GAFIX, 0x04 / 0x05 GAI1 / GAI2, 0x03 bits 1:0 the 9th bits | fixed gain -3 to +6 dB (dB * 10 in the API), linear in amplitude, 0 dB = 117; both channels get the same value |
+| White peak limiter | 0x03 bit 4 WPOFF (inverted) | vendor: off; acts with the AGC only |
+| Automatic colour gain / colour gain | 0x0f bit 7 ACGC, bits 6:0 CGAIN | 0 = 0.5, 36 = 1.125, 127 = 7.5; with the AGC we write the vendor's `2a`; SECAM keeps `80` |
+| Force colour | 0x11 bit 0 COLO | colour killer off |
+| Colour bandwidth | 0x0e bits 1:0 CHBW | 620 / 800 (vendor) / 920 / 1000 kHz; not SECAM |
+| Colour lock | 0x0e bit 2 FCTC | Auto = the standard's (vendor: fast for PAL-M, PAL-N, PAL-60, NTSC-4.43, NTSC-J); not SECAM |
+| NTSC comb filter | 0x0e bit 3 DCCF (inverted) | NTSC, NTSC-4.43, NTSC-J only; vendor: off |
+| Luma delay | 0x10 bits 2:0 YDEL | -4 to +3 pixels |
+| Luma prefilter | 0x09 bit 6 PREF | vendor: off |
+| Sharpening centre | 0x09 bits 5:4 BPSS | 4.1 (vendor) / 3.8 / 2.9 / 2.6 MHz; composite only (the datasheet allows only 4.1 MHz with the chroma trap bypassed, i.e. S-video) |
+
+Not exposed: VNOI (0x08 bits 1:0, vertical noise reduction: tried, not useful), HDEL and
+HSB / HSS (they move the HS pin pulse and the raw-data window, not the 720-sample YUV window
+the FPGA takes between SAV and EAV), the VBI slicer (0x40-0x5e).
 - **Status and detection** (`FUN_000263d4`, `FUN_0003a53c`): reg 0x1f.
   bit6 HLVLN = no horizontal lock, bit5 FIDT = 60 Hz, bit7 = interlaced.
   The vendor picks NTSC-M or PAL-B from FIDT. `--std auto` does

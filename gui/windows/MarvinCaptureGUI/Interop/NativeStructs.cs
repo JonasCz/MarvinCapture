@@ -486,6 +486,8 @@ public unsafe struct PinScriptSettings
     public int VideoQuality;
     public int HasFfv1Compression;
     public int Ffv1Compression;
+    // Appended: every control by PinControl (those whose ControlsSet bit is set).
+    public fixed int Controls[32];
 
     public string Title
     {
@@ -497,6 +499,10 @@ public unsafe struct PinScriptSettings
         if ((ControlsSet & (1u << (int)c)) == 0)
         {
             return null;
+        }
+        if ((int)c < 32)
+        {
+            return Controls[(int)c];
         }
         return c switch
         {

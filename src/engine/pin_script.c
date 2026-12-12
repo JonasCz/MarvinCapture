@@ -20,6 +20,7 @@
 #include "pin_deck_modes.h"
 #include "pin_format_opts.h"
 #include "pin_retry.h"
+#include "pin_controls.h"
 #include "../core/pin_str.h"
 
 #include <ctype.h>
@@ -389,6 +390,21 @@ const char *pin_script_help_text(void)
         "  --hue N                  -128 to 127 (default 0); works on NTSC only, ignored for PAL and SECAM\n"
         "  --sharpness N            0 to 3 (default 2); the decoder chip has four steps only\n"
         "  --audio-gain N           in tenths of a dB, -345 to 120 in steps of 15 (default 0 = 0 dB)\n"
+        "  Analog decoder options (svideo/composite only; with defaults, which are the vendor driver's):\n"
+        "  --video-gain auto|N      automatic video gain (default), or a fixed gain in tenths of a dB, -30 to 60 (-3 to +6 dB), for a picture whose brightness pumps (copy protection, a damaged sync)\n"
+        "  --white-peak on|off      the automatic gain turns down where bright parts would clip (default off)\n"
+        "  --colour-gain auto|N     automatic colour gain (default), or a fixed one, 0 to 127: 0 = 0.5 times, 36 = nominal (1.125), 127 = 7.5 times. Not for SECAM\n"
+        "  --force-colour on|off    keep the colour on where the decoder would switch it off (the colour killer): for weak colour that flickers to black and white (default off)\n"
+        "  --colour-bandwidth narrow|nominal|medium|wide\n"
+        "                           colour detail: 620, 800 (default), 920 or 1000 kHz. Narrow cuts VHS colour noise, wide suits S-Video, broadcast or DVD. Not for SECAM\n"
+        "  --colour-lock auto|nominal|fast\n"
+        "                           how quickly the decoder follows the colour carrier; auto (default) is the standard's own: fast for PAL-M, PAL-N, PAL-60, NTSC 4.43 and NTSC-J. Not for SECAM\n"
+        "  --comb-filter on|off     NTSC only: the chroma comb filter against rainbow patterns on fine detail (default off)\n"
+        "  --luma-delay N           brightness against colour, in pixels, -4 to 3 (default 0), to line up colour that sits beside the outlines\n"
+        "  --prefilter on|off       lift the fine detail of the brightness signal before the sharpening (default off)\n"
+        "  --peaking-centre 4.1|3.8|2.9|2.6\n"
+        "                           the detail size, in MHz, that --sharpness works on (default 4.1); lower suits VHS. Composite only\n"
+        "  The color spellings (--colour-gain as --color-gain, ...) and --peaking-center work too.\n"
 "  --sync-mode vtr|tv       how the decoder follows the line sync: vtr (default) for tapes; tv (fast locking) for stable sources such as a camera, broadcast or DVD. On a worn VHS copy tv lost no fewer frames and the picture wobbled more\n"
         "  --log FILE               also write everything printed (with --debug: the debug log) into FILE, overwriting it; use this rather than piping into Tee-Object: Ctrl+C on a PowerShell pipeline kills the program before it can finish the file. Only before the first action. Without it there is still a log of every run, with more detail than is printed (the core's info lines), in the same folder as the GUI's (the system's temporary folder: MarvinCaptureCLI-DATE-TIME-PID.log, deleted after 7 days); its path is printed at the start.\n"
         "  --debug                  status as one plain line per second, plus debug logging (raw AV/C traffic, bring-up details)\n"
@@ -565,21 +581,6 @@ static int std_from_key(const char *s, pin_std_t *out)
     return 0;
 }
 
-static int control_from_name(const char *name, pin_control_t *out)
-{
-    static const struct { const char *name; pin_control_t c; } tbl[] = {
-        { "brightness", PIN_CTL_BRIGHTNESS }, { "contrast", PIN_CTL_CONTRAST },
-        { "saturation", PIN_CTL_SATURATION }, { "hue", PIN_CTL_HUE },
-        { "sharpness", PIN_CTL_SHARPNESS }, { "audio-gain", PIN_CTL_AUDIO_GAIN },
-    };
-    for (unsigned i = 0; i < sizeof(tbl) / sizeof(tbl[0]); i++)
-        if (strcmp(name, tbl[i].name) == 0) {
-            *out = tbl[i].c;
-            return 1;
-        }
-    return 0;
-}
-
 static int32_t *settings_control_slot(pin_script_settings_t *st, pin_control_t c)
 {
     switch (c) {
@@ -682,6 +683,10 @@ pin_status_t pin_script_parse_args(int argc, const char *const *argv, pin_script
         for (unsigned k = 0; k < sizeof(value_opts) / sizeof(value_opts[0]); k++)
             if (strcmp(name, value_opts[k]) == 0)
                 takes_value = 1;
+        pin_control_t opt_ctl = PIN_CTL_BRIGHTNESS;   /* --brightness ... --peaking-centre */
+        int is_control = strncmp(name, "--", 2) == 0 && pin_controls_from_option(name + 2, &opt_ctl);
+        if (is_control)
+            takes_value = 1;
         if (takes_value) {
             if (inl)
                 val = inl;
@@ -852,22 +857,44 @@ pin_status_t pin_script_parse_args(int argc, const char *const *argv, pin_script
             sc->debug = 1;
         } else if (strcmp(name, "--exit-when-done") == 0) {
             sc->exit_when_done = 1;
-        } else if (strcmp(name, "--brightness") == 0 || strcmp(name, "--contrast") == 0 ||
-                   strcmp(name, "--saturation") == 0 || strcmp(name, "--hue") == 0 ||
-                   strcmp(name, "--sharpness") == 0 || strcmp(name, "--audio-gain") == 0) {
-            pin_control_t c = PIN_CTL_BRIGHTNESS;   /* the name was matched above: always set */
-            int32_t v;
-            control_from_name(name + 2, &c);
-            if (!parse_int(val, &v))
-                FAIL("%s: expected a whole number, got \"%s\"", name, val);
-            pin_script_item_t *it = item_add(&p);
-            if (!it) { rc = PIN_ERR_NOMEM; break; }
-            it->kind = PIN_SITEM_CONTROL;
-            it->ctl = c;
-            it->value = v;
-            if (!p.started) {
-                sc->initial.controls_set |= 1u << c;
-                *settings_control_slot(&sc->initial, c) = v;
+        } else if (is_control) {
+            /* the picture and audio controls: whole numbers, kept as before (the session clamps
+             * them); the decoder options checked against their range. --video-gain and
+             * --colour-gain take "auto" for the automatic gain, a number turns it off. */
+            pin_control_t c = opt_ctl, agc = c == PIN_CTL_VIDEO_GAIN ? PIN_CTL_VIDEO_AGC
+                                            : c == PIN_CTL_COLOUR_GAIN ? PIN_CTL_COLOUR_AGC : PIN_CTL_COUNT;
+            const pin_control_desc_t *d = pin_controls_desc(c);
+            int32_t v = 0;
+            int auto_gain = agc != PIN_CTL_COUNT && ieq(val, "auto");
+            if (c < PIN_CTL_FIRST_DECODER_OPTION) {
+                if (!parse_int(val, &v))
+                    FAIL("%s: expected a whole number, got \"%s\"", name, val);
+            } else if (!auto_gain && !pin_controls_parse_value(c, val, &v)) {
+                if (d->kind == PIN_CTL_KIND_TOGGLE)
+                    FAIL("%s: expected on or off, got \"%s\"", name, val);
+                if (d->kind == PIN_CTL_KIND_CHOICE)
+                    FAIL("%s: expected %s, got \"%s\"", name, pin_controls_choice_words(c), val);
+                FAIL("%s: expected %sa whole number from %d to %d, got \"%s\"", name,
+                     agc != PIN_CTL_COUNT ? "auto or " : "", (int)d->min, (int)d->max, val);
+            }
+            /* the gain's AGC first, then (with a number) the gain itself */
+            for (int k = 0; k < 2; k++) {
+                pin_control_t ic = k == 0 ? agc : c;
+                int32_t iv = k == 0 ? auto_gain : v;
+                if (ic == PIN_CTL_COUNT || (k == 1 && auto_gain))
+                    continue;
+                pin_script_item_t *it = item_add(&p);
+                if (!it) { rc = PIN_ERR_NOMEM; goto parse_end; }
+                it->kind = PIN_SITEM_CONTROL;
+                it->ctl = ic;
+                it->value = iv;
+                if (!p.started) {
+                    sc->initial.controls_set |= 1u << ic;
+                    sc->initial.controls[ic] = iv;
+                    int32_t *slot = settings_control_slot(&sc->initial, ic);
+                    if (slot)
+                        *slot = iv;
+                }
             }
         } else if (strcmp(name, "--sync-mode") == 0) {
             pin_sync_mode_t m;

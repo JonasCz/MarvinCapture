@@ -195,6 +195,28 @@ public static unsafe partial class Native
     private static partial PinStatus pin_set_control(SafeHandle s, PinControl c, int value);
     public static PinStatus SetControl(SafeHandle s, PinControl c, int value) => pin_set_control(s, c, value);
 
+    [LibraryImport(Lib)]
+    private static partial PinControlKind pin_control_kind(PinControl c);
+    /// <summary>Slider, toggle or choice (no session needed).</summary>
+    public static PinControlKind ControlKind(PinControl c) => pin_control_kind(c);
+
+    [LibraryImport(Lib)]
+    private static partial void pin_format_control_value(PinControl c, int value, byte* out_, nuint cap);
+    /// <summary>"+1.5 dB", "-2 px", "Wide (1000 kHz)", "On", or the number.</summary>
+    public static string FormatControlValue(PinControl c, int value)
+    {
+        const int cap = 64;
+        byte* buf = stackalloc byte[cap];
+        buf[0] = 0;
+        pin_format_control_value(c, value, buf, (nuint)cap);
+        return Utf8Fixed.Get(buf, cap);
+    }
+
+    [LibraryImport(Lib)]
+    private static partial nint pin_control_help(PinControl c);
+    /// <summary>What the control does, for a tooltip; "" for none.</summary>
+    public static string ControlHelp(PinControl c) => PtrToUtf8(pin_control_help(c));
+
     // ---- deck -------------------------------------------------------------
 
     [LibraryImport(Lib)]
@@ -760,6 +782,18 @@ public static unsafe partial class Native
         const int cap = 96;
         byte* buf = stackalloc byte[cap];
         pin_format_signal(in st, buf, (nuint)cap);
+        return Utf8Fixed.Get(buf, cap);
+    }
+
+    [LibraryImport(Lib)]
+    private static partial void pin_format_preview_caption(in PinStatusSnapshot st, byte* out_, nuint cap);
+
+    /// <summary>The line over a live picture without a signal (the analog decoder free-runs), "" for none.</summary>
+    public static string FormatPreviewCaption(in PinStatusSnapshot st)
+    {
+        const int cap = 512;
+        byte* buf = stackalloc byte[cap];
+        pin_format_preview_caption(in st, buf, (nuint)cap);
         return Utf8Fixed.Get(buf, cap);
     }
 

@@ -310,7 +310,15 @@ final class WindowModel {
 
     let pictureSliders: [ControlSliderModel]
     let audioGain: ControlSliderModel
-    private var allSliders: [ControlSliderModel] { pictureSliders + [audioGain] }
+    /// The decoder's further options (PIN_CTL_VIDEO_AGC ... PIN_CTL_COUNT - 1), in the Additional options
+    /// popover under the video standard.
+    let decoderOptions: [ControlSliderModel]
+    private var allSliders: [ControlSliderModel] { pictureSliders + [audioGain] + decoderOptions }
+
+    /// Sets every decoder option back to its default (the video standard stays).
+    func resetDecoderOptions() {
+        for o in decoderOptions { o.resetToDefault() }
+    }
 
     /// Empty until the encoder probe is done (`refreshFormats`).
     private(set) var analogFormats: [FormatItem] = []
@@ -435,6 +443,9 @@ final class WindowModel {
     /// What a click on the mute button does.
     var muteActionName: String { isMuted ? "Unmute" : "Mute" }
     private(set) var noVideoText = "No device open"
+    /// The line over a live picture without a signal (pin_format_preview_caption: the analog decoder
+    /// free-runs and sends frames, so the no-video card is hidden). "" = none.
+    private(set) var previewCaption = ""
 
     /// No-signal timeout running during a capture: text and a bar that shrinks to 0.
     private(set) var noSignalCountdownVisible = false
@@ -646,6 +657,12 @@ final class WindowModel {
         pictureSliders = [PIN_CTL_BRIGHTNESS, PIN_CTL_CONTRAST, PIN_CTL_SATURATION, PIN_CTL_HUE, PIN_CTL_SHARPNESS]
             .map { ControlSliderModel($0, onChanged: forward) }
         audioGain = ControlSliderModel(PIN_CTL_AUDIO_GAIN, isDb: true, onChanged: forward)
+        decoderOptions = (PIN_CTL_VIDEO_AGC.rawValue..<PIN_CTL_COUNT.rawValue).map { raw in
+            let c = pin_control_t(rawValue: raw)
+            let header = c == PIN_CTL_VIDEO_AGC ? "Video level" : c == PIN_CTL_COLOUR_AGC ? "Colour"
+                : c == PIN_CTL_LUMA_DELAY ? "Luma" : ""
+            return ControlSliderModel(c, groupHeader: header, onChanged: forward)
+        }
         onSlider = { [unowned self] c, v in MainActor.assumeIsolated { self.sliderChanged(c, v) } }
 
         for tab in kindTabs {
@@ -707,7 +724,11 @@ final class WindowModel {
     }
 
     private func sliderChanged(_ c: pin_control_t, _ value: Int) {
-        if let s = session { Pin.setControl(s, c, value) }
+        if let s = session {
+            Pin.setControl(s, c, value)
+            // an AGC switch enables its fixed gain, and so on: the core says which
+            if c.rawValue >= PIN_CTL_VIDEO_AGC.rawValue { refreshControls() }
+        }
         saveSetting("gui.control_\(c.rawValue)", String(value))
     }
 
@@ -930,6 +951,7 @@ final class WindowModel {
         statusShortText = "No device open"
         isCapturing = false
         previewHasVideo = false
+        previewCaption = ""
     }
 
     /// Handles what the session still holds before it is closed: events are drained only while a session
@@ -1351,6 +1373,7 @@ final class WindowModel {
         default:
             set(\.noVideoText, detail.isEmpty ? (isDvInput ? "No camera or deck signal." : "No video signal.") : detail)
         }
+        set(\.previewCaption, Pin.formatPreviewCaption(st))
         let counting = st.state == PIN_STATE_CAPTURING && st.signal == 0 && st.idle_stop_remaining_s >= 0
         if counting {
             let left = Pin.formatRemaining(st.idle_stop_remaining_s)
@@ -1610,7 +1633,7 @@ final class WindowModel {
             let p = k.settingsPrefix
             let f = loadInt("gui.format_\(p)", -1)
             if f >= 0 { k.applyFormat(pin_format_t(rawValue: UInt32(clamping: f))) }
-            k.splitIntoScenes = loadInt("gui.split_\(p)", 0) != 0
+            k.splitIntoScenes = loadInt("gui.split_\(p)", 1) != 0
             k.retry = loadInt("gui.retry_\(p)", 0) != 0
             k.idleStopMinutes = Swift.max(0, loadInt("gui.idle_\(p)", 5))
             k.maxDurationMinutes = Swift.max(0, loadInt("gui.duration_\(p)", 0))

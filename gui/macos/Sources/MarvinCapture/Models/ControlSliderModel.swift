@@ -18,12 +18,20 @@ import Foundation
 import Observation
 import CMarvinCore
 
-/// One analog proc-amp slider (brightness ... audio gain), sourced from pin_get_control.
+/// One analog control, sourced from pin_get_control: a proc-amp slider (brightness ... audio gain) or
+/// one of the decoder's further options, shown as a slider, a toggle or a choice (pin_control_kind).
 /// Port of ControlSliderViewModel.
 @MainActor @Observable
 final class ControlSliderModel: Identifiable {
     let control: pin_control_t
     nonisolated var id: UInt32 { control.rawValue }
+    let kind: pin_control_kind_t
+    /// The core's help text, for the tooltip ("" for none).
+    let help: String
+    /// A decoder option starts a new group in the Additional options popover: its header, else "".
+    let groupHeader: String
+    /// A choice's items, min...max (pin_format_control_value).
+    private(set) var choices: [String] = []
 
     var label = ""
     var min = 0
@@ -43,13 +51,27 @@ final class ControlSliderModel: Identifiable {
     @ObservationIgnored private var suppressChange = false
     @ObservationIgnored private let onChanged: (pin_control_t, Int) -> Void
 
-    init(_ control: pin_control_t, isDb: Bool = false, onChanged: @escaping (pin_control_t, Int) -> Void) {
+    init(_ control: pin_control_t, isDb: Bool = false, groupHeader: String = "",
+         onChanged: @escaping (pin_control_t, Int) -> Void) {
         self.control = control
         self.isDb = isDb
+        self.groupHeader = groupHeader
         self.onChanged = onChanged
+        kind = Pin.controlKind(control)
+        help = Pin.controlHelp(control)
     }
 
-    var valueText: String { isDb ? String(format: "%.1f dB", Double(value) / 10.0) : String(value) }
+    /// Audio gain is dB * 10, shown with one decimal; the decoder options' texts are the core's.
+    var valueText: String {
+        if control.rawValue >= PIN_CTL_VIDEO_AGC.rawValue { return Pin.controlValueText(control, value) }
+        return isDb ? String(format: "%.1f dB", Double(value) / 10.0) : String(value)
+    }
+
+    /// A toggle's state.
+    var isOn: Bool {
+        get { value != 0 }
+        set { value = newValue ? 1 : 0 }
+    }
     var resetName: String { "Reset \(label) to default" }
 
     /// Slider.value is a Double; this adapts it to the integer API value.
@@ -64,6 +86,9 @@ final class ControlSliderModel: Identifiable {
         label = cString(info.label)
         min = Int(info.min)
         max = Int(info.max)
+        if kind == PIN_CTL_KIND_CHOICE && choices.count != max - min + 1 {
+            choices = (min...Swift.max(min, max)).map { Pin.controlValueText(control, $0) }
+        }
         step = info.step <= 0 ? 1 : Int(info.step)
         def = Int(info.def)
         value = Int(info.value)

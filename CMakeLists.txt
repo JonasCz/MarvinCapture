@@ -155,6 +155,11 @@ if(EXISTS ${CMAKE_SOURCE_DIR}/src/engine/pin_session.c)
         target_link_libraries(test_pin_deck PRIVATE pinnacle_engine)
         add_test(NAME test_pin_deck COMMAND test_pin_deck)
 
+        # preview frame numbers rise across sessions (a GUI's kept seq never blanks a new one)
+        add_executable(test_pin_preview_seq tests/engine/test_pin_preview_seq.c src/api/pin_api.c)
+        target_link_libraries(test_pin_preview_seq PRIVATE pinnacle_engine)
+        add_test(NAME test_pin_preview_seq COMMAND test_pin_preview_seq)
+
         # the ready-made texts / enable rules that read a status snapshot or device info (pin_api.c)
         add_executable(test_pin_ui_api tests/engine/test_pin_ui_api.c src/api/pin_api.c)
         target_link_libraries(test_pin_ui_api PRIVATE pinnacle_engine)

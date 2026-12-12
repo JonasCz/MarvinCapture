@@ -38,6 +38,7 @@
 #include "../engine/pin_script.h"
 #include "../engine/pin_stop.h"
 #include "../engine/pin_ui_text.h"
+#include "../engine/pin_controls.h"
 #include "../engine/pin_update.h"
 #include "../engine/pin_usb_topology.h"
 #include "../core/pin_host_perf.h"
@@ -550,6 +551,15 @@ pin_status_t pin_set_control(pin_session_t *s, pin_control_t c, int32_t value)
 {
     WATCHED(pin_status_t, pin_session_set_control(s, c, value));
 }
+
+pin_control_kind_t pin_control_kind(pin_control_t c) { return pin_controls_kind(c); }
+
+void pin_format_control_value(pin_control_t c, int32_t value, char *out, size_t cap)
+{
+    pin_controls_value_text(c, value, out, cap);
+}
+
+const char *pin_control_help(pin_control_t c) { return pin_controls_help(c); }
 
 pin_status_t pin_set_sync_mode(pin_session_t *s, pin_sync_mode_t mode)
 {
@@ -1383,6 +1393,23 @@ void pin_format_signal(const pin_status_snapshot_t *st, char *out, size_t cap)
         snprintf(out, cap, "%s", type);
 }
 
+void pin_format_preview_caption(const pin_status_snapshot_t *st, char *out, size_t cap)
+{
+    if (!out || cap == 0)
+        return;
+    out[0] = 0;
+    /* a short dropout on a worn tape must not make it come and go */
+    const double delay_s = 1.0;
+    if (!st || st->signal || st->input == PIN_INPUT_DV || st->idle_s < delay_s ||
+        (st->state != PIN_STATE_READY && st->state != PIN_STATE_CAPTURING))
+        return;
+    if (st->state == PIN_STATE_READY && st->detail[0])
+        snprintf(out, cap, "%s", st->detail);
+    else
+        snprintf(out, cap, "No video signal on the %s input.",
+                 st->input == PIN_INPUT_SVIDEO ? "S-Video" : "composite");
+}
+
 void pin_format_frames(const pin_status_snapshot_t *st, char *out, size_t cap)
 {
     if (!st || !out || cap == 0)
@@ -1966,9 +1993,11 @@ pin_status_t pin_script_settings(const pin_script_t *sc, pin_script_settings_t *
 {
     if (!sc || !out)
         return PIN_ERR_ARG;
-    /* a caller compiled before the format settings were appended gets the old layout */
+    /* a caller compiled before the format settings or the controls array were appended gets
+     * the old layout */
     size_t n = out->size == sizeof(*out) ? sizeof(*out)
-               : out->size == offsetof(pin_script_settings_t, has_deinterlace) ? out->size : 0;
+               : out->size == offsetof(pin_script_settings_t, controls) ||
+                         out->size == offsetof(pin_script_settings_t, has_deinterlace) ? out->size : 0;
     if (n == 0)
         return PIN_ERR_ABI;
     memcpy(out, &sc->initial, n);

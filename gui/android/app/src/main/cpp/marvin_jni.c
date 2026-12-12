@@ -681,7 +681,7 @@ MJ_FN(jint, pollEvent)(JNIEnv *env, jclass c, jlong s, jintArray a, jobjectArray
 #define N_INTS 32
 #define N_LONGS 7
 #define N_DOUBLES 10
-#define N_STRS 20
+#define N_STRS 21
 
 MJ_FN(jint, getStatus)(JNIEnv *env, jclass c, jlong h, jintArray ints, jlongArray longs,
                        jdoubleArray dbls, jobjectArray strs)
@@ -735,7 +735,8 @@ MJ_FN(jint, getStatus)(JNIEnv *env, jclass c, jlong h, jintArray ints, jlongArra
         return PIN_OK;
 
     char state[128], signal[128], frames[256], frames_detail[1024], sizes[128], free_text[256],
-         storage_detail[1024], line[512], idle_left[64] = "", dur_left[64] = "";
+         storage_detail[1024], line[512], idle_left[64] = "", dur_left[64] = "",
+         caption[PIN_TEXT_MAX + 64];
     pin_format_state(&st, state, sizeof(state));
     pin_format_signal(&st, signal, sizeof(signal));
     pin_format_frames(&st, frames, sizeof(frames));
@@ -744,6 +745,7 @@ MJ_FN(jint, getStatus)(JNIEnv *env, jclass c, jlong h, jintArray ints, jlongArra
     pin_format_storage_free(&st, free_text, sizeof(free_text));
     pin_format_storage_detail(&st, storage_detail, sizeof(storage_detail));
     pin_format_status_line(&st, line, sizeof(line));
+    pin_format_preview_caption(&st, caption, sizeof(caption));
     if (st.idle_stop_remaining_s >= 0)
         pin_format_remaining(st.idle_stop_remaining_s, idle_left, sizeof(idle_left));
     if (st.duration_remaining_s >= 0)
@@ -756,7 +758,7 @@ MJ_FN(jint, getStatus)(JNIEnv *env, jclass c, jlong h, jintArray ints, jlongArra
         short_text, state, signal, frames, frames_detail, sizes, free_text, storage_detail,
         st.detail, st.error_text, st.stop_text, st.current_file, st.video_label, st.timecode,
         line, pin_manual_capture_block_text(deck_available, st.deck, st.signal), idle_left, dur_left,
-        deck_state, deck_tip,
+        deck_state, deck_tip, caption,
     };
     for (int i = 0; i < N_STRS; i++) {
         jstring js = mj_string(env, sv[i]);

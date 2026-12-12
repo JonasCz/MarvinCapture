@@ -107,7 +107,7 @@ final class Core {
             SS_SIZES = 5, SS_STORAGE_FREE = 6, SS_STORAGE_DETAIL = 7, SS_DETAIL = 8, SS_ERROR = 9,
             SS_STOP_TEXT = 10, SS_CURRENT_FILE = 11, SS_VIDEO_LABEL = 12, SS_TIMECODE = 13,
             SS_STATUS_LINE = 14, SS_MANUAL_BLOCK = 15, SS_IDLE_LEFT = 16, SS_DURATION_LEFT = 17,
-            SS_DECK_STATE = 18, SS_DECK_TIP = 19, SS_COUNT = 20;
+            SS_DECK_STATE = 18, SS_DECK_TIP = 19, SS_PREVIEW_CAPTION = 20, SS_COUNT = 21;
 
     // ---- process-wide ----------------------------------------------------------------------
 

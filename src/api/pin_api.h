@@ -317,8 +317,31 @@ typedef enum {
     PIN_CTL_HUE,            /* NTSC only; see pin_control_info_t.enabled */
     PIN_CTL_SHARPNESS,
     PIN_CTL_AUDIO_GAIN,     /* line-in gain, in dB * 10 */
+    /* The decoder's further options, for a GUI's "Additional options", in display order
+     * (PIN_CTL_FIRST_DECODER_OPTION .. PIN_CTL_COUNT - 1). pin_control_kind() says how to
+     * show each, pin_format_control_value() names a value, pin_control_help() explains it. */
+    PIN_CTL_VIDEO_AGC,      /* toggle: 1 = automatic video gain (default), 0 = PIN_CTL_VIDEO_GAIN */
+    PIN_CTL_VIDEO_GAIN,     /* fixed video gain, dB * 10, -30..60; enabled while the AGC is off */
+    PIN_CTL_WHITE_PEAK,     /* toggle: the AGC's white peak limiter (default off); enabled with the AGC */
+    PIN_CTL_COLOUR_AGC,     /* toggle: 1 = automatic colour gain (default), 0 = PIN_CTL_COLOUR_GAIN */
+    PIN_CTL_COLOUR_GAIN,    /* fixed colour gain, 0..127 (36 = nominal); enabled while the colour AGC is off */
+    PIN_CTL_FORCE_COLOUR,   /* toggle: no colour killer (default off) */
+    PIN_CTL_COLOUR_BANDWIDTH, /* choice 0..3: narrow, nominal (default), medium, wide */
+    PIN_CTL_COLOUR_LOCK,    /* choice 0..2: the standard's (default), nominal, fast */
+    PIN_CTL_COMB_FILTER,    /* toggle: NTSC chroma comb filter (default off); enabled for NTSC */
+    PIN_CTL_LUMA_DELAY,     /* luma against colour, pixels, -4..3 (default 0) */
+    PIN_CTL_PREFILTER,      /* toggle: luma prefilter (default off) */
+    PIN_CTL_PEAKING_CENTRE, /* choice 0..3: sharpening centre 4.1 (default), 3.8, 2.9, 2.6 MHz; composite only */
     PIN_CTL_COUNT
 } pin_control_t;
+
+#define PIN_CTL_FIRST_DECODER_OPTION PIN_CTL_VIDEO_AGC
+
+typedef enum {
+    PIN_CTL_KIND_SLIDER = 0,    /* min..max in steps of step; pin_format_control_value() for the label */
+    PIN_CTL_KIND_TOGGLE,        /* 0 = off, 1 = on */
+    PIN_CTL_KIND_CHOICE,        /* min..max, each named by pin_format_control_value() */
+} pin_control_kind_t;
 
 typedef struct {
     uint32_t size;
@@ -332,6 +355,14 @@ PIN_API const char *pin_std_name(pin_std_t std);
 PIN_API pin_status_t pin_set_standard(pin_session_t *s, pin_std_t std);
 PIN_API pin_status_t pin_get_control(pin_session_t *s, pin_control_t c, pin_control_info_t *out);
 PIN_API pin_status_t pin_set_control(pin_session_t *s, pin_control_t c, int32_t value);
+
+/* How a GUI shows control c (no session needed). */
+PIN_API pin_control_kind_t pin_control_kind(pin_control_t c);
+/* A value of control c as text: "+1.5 dB" (video and audio gain), "-2 px", "Wide (1000 kHz)",
+ * "On" / "Off", else the number. */
+PIN_API void pin_format_control_value(pin_control_t c, int32_t value, char *out, size_t cap);
+/* What control c does, for a tooltip (static, English); "" for none. */
+PIN_API const char *pin_control_help(pin_control_t c);
 
 /* How the decoder follows the source's line sync (SAA7113 reg 0x08 HTC; the vendor's
  * "VCR mode"). VTR (the default) suits tapes: in tests on a worn VHS copy, fast locking
@@ -1201,7 +1232,8 @@ typedef enum {
 
 typedef struct {
     uint32_t size;
-    uint64_t seq;               /* increments per new frame */
+    uint64_t seq;               /* rises with every new frame, across all sessions of the process:
+                                 * a seq kept from a closed session never hides a new one's frames */
     int width, height;          /* luma plane */
     int chroma_shift_x;         /* chroma width = width >> shift (1 for 4:2:2/4:2:0, 2 for 4:1:1) */
     int chroma_shift_y;         /* chroma height = height >> shift (1 for 4:2:0) */
@@ -1483,6 +1515,9 @@ typedef struct {
     int has_deinterlace;    int deinterlace;
     int has_video_quality;  int video_quality;
     int has_ffv1_compression; int ffv1_compression;
+    /* Appended: every control by pin_control_t (those whose controls_set bit is set; the
+     * decoder options have no field above). */
+    int32_t controls[32];
 } pin_script_settings_t;
 
 PIN_API pin_status_t pin_script_settings(const pin_script_t *sc, pin_script_settings_t *out);
@@ -1642,6 +1677,16 @@ PIN_API void pin_format_retry_tooltip(const pin_status_snapshot_t *st, char *out
  * signal " · " + the format: DV/HDV the snapshot's video_label ("PAL", "1080i25"), analog
  * the decoder's standard (PAL, NTSC, PAL-M, PAL-N, PAL-60, NTSC-4.43, NTSC-J, SECAM). */
 PIN_API void pin_format_signal(const pin_status_snapshot_t *st, char *out, size_t cap);
+
+/* A line to lay over a live preview picture, "" for none. Without a signal the analog decoder
+ * free-runs and keeps sending (dark, noisy) frames, so the preview has a picture while the
+ * no-video card, which says why there is no signal, is hidden: this says it over the picture.
+ * READY: the snapshot's detail ("No video signal on the composite input. Check ..."); while
+ * capturing "No video signal on the S-Video input." (the GUI adds its stop countdown).
+ * Only once the signal has been gone for 1 s (idle_s), so a short dropout on a worn tape does
+ * not make it come and go. DV/HDV: always "" (no signal means no frames there, and the no-video
+ * card shows). */
+PIN_API void pin_format_preview_caption(const pin_status_snapshot_t *st, char *out, size_t cap);
 
 /* "Frames 1,234 · 2 err · 0 drop" (dropped = frames_dropped + write_dropped),
  * and its multi-line tooltip: totals (since capture start while capturing, else since

@@ -172,6 +172,15 @@ enum Pin {
         pin_set_control(s, c, Int32(clamping: value))
     }
 
+    /// Slider, toggle or choice (no session needed).
+    static func controlKind(_ c: pin_control_t) -> pin_control_kind_t { pin_control_kind(c) }
+    /// "+1.5 dB", "-2 px", "Wide (1000 kHz)", "On", or the number.
+    static func controlValueText(_ c: pin_control_t, _ value: Int) -> String {
+        format(capacity: 64) { pin_format_control_value(c, Int32(clamping: value), $0, $1) }
+    }
+    /// What the control does, for a tooltip; "" for none.
+    static func controlHelp(_ c: pin_control_t) -> String { String(cString: pin_control_help(c)) }
+
     static func setAspect(_ s: Session, _ index: Int) { pin_set_aspect(s, pin_aspect_t(rawValue: UInt32(clamping: index))) }
 
     // MARK: deck
@@ -359,6 +368,10 @@ enum Pin {
     static func formatSignal(_ st: pin_status_snapshot_t) -> String {
         withStatus(st) { p in format { pin_format_signal(p, $0, $1) } }
     }
+    /// The line over a live picture without a signal (the analog decoder free-runs), "" for none.
+    static func formatPreviewCaption(_ st: pin_status_snapshot_t) -> String {
+        withStatus(st) { p in format { pin_format_preview_caption(p, $0, $1) } }
+    }
     static func formatFrames(_ st: pin_status_snapshot_t) -> String {
         withStatus(st) { p in format { pin_format_frames(p, $0, $1) } }
     }
@@ -516,6 +529,11 @@ extension pin_script_settings_t {
     /// The value the command line gave for control `c` (units of pin_set_control), or nil.
     func value(for c: pin_control_t) -> Int? {
         guard controls_set & (1 << c.rawValue) != 0 else { return nil }
+        // every control is in the controls array (appended to the struct)
+        if c.rawValue < 32 {
+            var all = controls
+            return Int(withUnsafeBytes(of: &all) { $0.load(fromByteOffset: Int(c.rawValue) * 4, as: Int32.self) })
+        }
         switch c {
         case PIN_CTL_BRIGHTNESS: return Int(control_brightness)
         case PIN_CTL_CONTRAST: return Int(control_contrast)

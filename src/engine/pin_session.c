@@ -35,6 +35,7 @@
 #include "pin_ui_text.h"
 #include "pin_naming.h"
 #include "pin_settings.h"
+#include "pin_controls.h"
 #include "pin_exe_dir.h"
 #include "../core/pin_thread_boost.h"
 #include "../core/pinnacle_enum.h"
@@ -5560,61 +5561,84 @@ pin_status_t pin_session_set_standard(pin_session_t *s, pin_std_t std)
     return PIN_OK;
 }
 
+/* The picture field a decoder control keeps its value in; NULL for the audio gain. */
+static int *picture_field(pinnacle_picture_t *p, pin_control_t c)
+{
+    switch (c) {
+    case PIN_CTL_BRIGHTNESS:       return &p->brightness;
+    case PIN_CTL_CONTRAST:         return &p->contrast;
+    case PIN_CTL_SATURATION:       return &p->saturation;
+    case PIN_CTL_HUE:              return &p->hue;
+    case PIN_CTL_SHARPNESS:        return &p->sharpness;
+    case PIN_CTL_VIDEO_AGC:        return &p->video_agc;
+    case PIN_CTL_VIDEO_GAIN:       return &p->video_gain;
+    case PIN_CTL_WHITE_PEAK:       return &p->white_peak;
+    case PIN_CTL_COLOUR_AGC:       return &p->chroma_agc;
+    case PIN_CTL_COLOUR_GAIN:      return &p->chroma_gain;
+    case PIN_CTL_FORCE_COLOUR:     return &p->force_colour;
+    case PIN_CTL_COLOUR_BANDWIDTH: return &p->chroma_bw;
+    case PIN_CTL_COLOUR_LOCK:      return &p->colour_lock;
+    case PIN_CTL_COMB_FILTER:      return &p->comb_filter;
+    case PIN_CTL_LUMA_DELAY:       return &p->luma_delay;
+    case PIN_CTL_PREFILTER:        return &p->prefilter;
+    case PIN_CTL_PEAKING_CENTRE:   return &p->peaking_centre;
+    default:                       return NULL;
+    }
+}
+
+/* Whether control c does anything now (session locked): hue and the comb filter exist for
+ * NTSC only (the chosen standard, or with Auto the detected one), the colour options not for
+ * SECAM, a fixed gain only while its AGC is off, the white peak limiter only with the AGC, the
+ * sharpening centre only with the chroma trap (composite). */
+static int control_enabled(const pin_session_t *s, pin_control_t c)
+{
+    pin_std_t std = s->requested_std;
+    int ntsc = std == PIN_STD_NTSC || std == PIN_STD_NTSC_443 || std == PIN_STD_NTSC_J ||
+               (std == PIN_STD_AUTO && s->is_60hz);
+    const pinnacle_picture_t *p = &s->want_picture;
+    switch (c) {
+    case PIN_CTL_HUE:
+    case PIN_CTL_COMB_FILTER:      return ntsc;
+    case PIN_CTL_VIDEO_GAIN:       return !p->video_agc;
+    case PIN_CTL_WHITE_PEAK:       return p->video_agc;
+    case PIN_CTL_COLOUR_AGC:
+    case PIN_CTL_COLOUR_BANDWIDTH:
+    case PIN_CTL_COLOUR_LOCK:      return std != PIN_STD_SECAM;
+    case PIN_CTL_COLOUR_GAIN:      return std != PIN_STD_SECAM && !p->chroma_agc;
+    case PIN_CTL_PEAKING_CENTRE:   return s->input != PIN_INPUT_SVIDEO;
+    default:                       return 1;
+    }
+}
+
 pin_status_t pin_session_get_control(pin_session_t *s, pin_control_t c, pin_control_info_t *out)
 {
     if (!s || !out) return PIN_ERR_ARG;
+    const pin_control_desc_t *d = pin_controls_desc(c);
+    if (!d) return PIN_ERR_ARG;
     memset(out, 0, sizeof(*out));
     out->size = sizeof(*out);
-    static const struct { const char *label; int32_t min, max, step, def; } tbl[PIN_CTL_COUNT] = {
-        [PIN_CTL_BRIGHTNESS] = { "Brightness", 0, 255, 1, 128 },
-        [PIN_CTL_CONTRAST]   = { "Contrast", 0, 127, 1, 64 },
-        [PIN_CTL_SATURATION] = { "Saturation", 0, 127, 1, 64 },
-        [PIN_CTL_HUE]        = { "Hue", -128, 127, 1, 0 },
-        [PIN_CTL_SHARPNESS]  = { "Sharpness", 0, 3, 1, 2 },
-        [PIN_CTL_AUDIO_GAIN] = { "Audio gain", -345, 120, 15, 0 },
-    };
-    if ((unsigned)c >= PIN_CTL_COUNT) return PIN_ERR_ARG;
-    strncpy(out->label, tbl[c].label, sizeof(out->label) - 1);
-    out->min = tbl[c].min; out->max = tbl[c].max; out->step = tbl[c].step; out->def = tbl[c].def;
+    strncpy(out->label, d->label, sizeof(out->label) - 1);
+    out->min = d->min; out->max = d->max; out->step = d->step; out->def = d->def;
     pin_session_lock(s);
-    switch (c) {
-    case PIN_CTL_BRIGHTNESS: out->value = s->want_picture.brightness; break;
-    case PIN_CTL_CONTRAST:   out->value = s->want_picture.contrast; break;
-    case PIN_CTL_SATURATION: out->value = s->want_picture.saturation; break;
-    case PIN_CTL_HUE:        out->value = s->want_picture.hue; break;
-    case PIN_CTL_SHARPNESS:  out->value = s->want_picture.sharpness; break;
-    case PIN_CTL_AUDIO_GAIN: out->value = s->want_gain_db10; break;
-    default: out->value = tbl[c].def; break;
-    }
-    /* hue only exists for NTSC: the chosen standard, or with Auto the detected one */
-    out->enabled = (c != PIN_CTL_HUE) || (s->requested_std == PIN_STD_NTSC ||
-                                           s->requested_std == PIN_STD_NTSC_443 ||
-                                           s->requested_std == PIN_STD_NTSC_J ||
-                                           (s->requested_std == PIN_STD_AUTO && s->is_60hz));
+    int *f = picture_field(&s->want_picture, c);
+    out->value = f ? *f : c == PIN_CTL_AUDIO_GAIN ? s->want_gain_db10 : d->def;
+    out->enabled = control_enabled(s, c);
     pin_session_unlock(s);
     return PIN_OK;
 }
 
 pin_status_t pin_session_set_control(pin_session_t *s, pin_control_t c, int32_t value)
 {
-    if (!s) return PIN_ERR_ARG;
+    if (!s || !pin_controls_desc(c)) return PIN_ERR_ARG;
+    value = pin_controls_clamp(c, value);
     pin_session_lock(s);
-    pinnacle_picture_t p = s->want_picture;
-    switch (c) {
-    case PIN_CTL_BRIGHTNESS: p.brightness = value; break;
-    case PIN_CTL_CONTRAST:   p.contrast = value; break;
-    case PIN_CTL_SATURATION: p.saturation = value; break;
-    case PIN_CTL_HUE:        p.hue = value; break;
-    case PIN_CTL_SHARPNESS:  p.sharpness = value; break;
-    case PIN_CTL_AUDIO_GAIN:
+    if (c == PIN_CTL_AUDIO_GAIN) {
         s->want_gain_db10 = value;
         s->ctl_dirty_gain = 1;
-        pin_session_unlock(s);
-        return PIN_OK;
-    default: pin_session_unlock(s); return PIN_ERR_ARG;
+    } else {
+        *picture_field(&s->want_picture, c) = value;
+        s->ctl_dirty_picture = 1; /* the worker applies it (analog_tick) */
     }
-    s->want_picture = p;
-    s->ctl_dirty_picture = 1; /* the worker applies it (analog_tick) */
     pin_session_unlock(s);
     return PIN_OK;
 }

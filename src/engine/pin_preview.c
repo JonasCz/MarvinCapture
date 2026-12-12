@@ -276,13 +276,26 @@ static int pick_write_slot(pin_preview_t *p)
     return oldest; /* never -1: at most 2 of PV_NBUF slots are reserved */
 }
 
+/* Frame numbers are unique in the process, not per previewer: a GUI's render thread keeps the
+ * last seq it drew and waits for a newer one, and after a device switch it may still hold the
+ * old session's (its thread drew that session's last frame after the GUI had reset it). With a
+ * per-session count starting at 1 the new session's preview stayed blank until it had sent as
+ * many frames as the old one (a decoder free-running without a signal sends 25 a second, so
+ * that could be minutes). Every previewer's numbers start above all earlier ones instead. */
+static uint64_t g_preview_seq;
+
+uint64_t pin_previewer_next_seq(void)
+{
+    return __atomic_add_fetch(&g_preview_seq, 1, __ATOMIC_RELAXED);
+}
+
 /* Makes slot idx (filled by the caller under out_mtx) the newest queued frame. */
 static void publish_slot(pin_preview_t *p, int idx, double period)
 {
     pv_buf_t *b = &p->bufs[idx];
     b->valid = 1;
     b->queued = 1;
-    b->seq = ++p->seq;
+    b->seq = p->seq = pin_previewer_next_seq();
     b->present_time = pin_pace_frame(&p->pace, pin_previewer_clock(), period, 1 + p->out_skipped);
     p->out_skipped = 0;
     p->ready_idx = idx;

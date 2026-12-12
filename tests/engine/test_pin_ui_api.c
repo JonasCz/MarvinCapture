@@ -168,6 +168,41 @@ static void test_state_and_short(void)
     CHECK_STR(b, "Ready", "no text, no line");
 }
 
+static void test_preview_caption(void)
+{
+    char b[PIN_TEXT_MAX];
+    pin_status_snapshot_t st = snap(PIN_STATE_READY);
+    st.input = PIN_INPUT_COMPOSITE;
+    snprintf(st.detail, sizeof(st.detail), "No video signal on the composite input. Check it.");
+    st.idle_s = 0.5;
+    pin_format_preview_caption(&st, b, sizeof(b));
+    CHECK_STR(b, "", "signal gone for less than 1 s: no caption yet");
+    st.idle_s = 1.2;
+    pin_format_preview_caption(&st, b, sizeof(b));
+    CHECK_STR(b, st.detail, "ready, no signal: the core's detail");
+    st.detail[0] = 0;
+    pin_format_preview_caption(&st, b, sizeof(b));
+    CHECK_STR(b, "No video signal on the composite input.", "ready, no detail");
+    st.signal = 1;
+    pin_format_preview_caption(&st, b, sizeof(b));
+    CHECK_STR(b, "", "signal: no caption");
+    st = snap(PIN_STATE_CAPTURING);
+    st.input = PIN_INPUT_SVIDEO;
+    st.idle_s = 3;
+    pin_format_preview_caption(&st, b, sizeof(b));
+    CHECK_STR(b, "No video signal on the S-Video input.", "capturing, no signal");
+    st = snap(PIN_STATE_PREPARING);
+    st.input = PIN_INPUT_SVIDEO;
+    st.idle_s = 3;
+    pin_format_preview_caption(&st, b, sizeof(b));
+    CHECK_STR(b, "", "preparing: the card says it");
+    st = snap(PIN_STATE_READY);
+    st.input = PIN_INPUT_DV;
+    st.idle_s = 3;
+    pin_format_preview_caption(&st, b, sizeof(b));
+    CHECK_STR(b, "", "dv: no caption");
+}
+
 static void test_signal(void)
 {
     char b[64];
@@ -539,6 +574,7 @@ int main(void)
 {
     test_state_and_short();
     test_signal();
+    test_preview_caption();
     test_counters();
     test_deck_name();
     test_devices();

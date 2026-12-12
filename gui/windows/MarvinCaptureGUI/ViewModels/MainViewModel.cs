@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Globalization;
 using System.Linq;
@@ -252,6 +253,23 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
     public ControlSliderViewModel AudioGain { get; }
 
+    /// <summary>The decoder's further options (PinControl.FirstDecoderOption .. Count - 1), in the
+    /// Additional options flyout under the video standard.</summary>
+    public ObservableCollection<ControlSliderViewModel> DecoderOptions { get; } = new();
+
+    /// <summary>Every control: the sliders, the audio gain and the decoder options.</summary>
+    private IEnumerable<ControlSliderViewModel> AllControls => PictureSliders.Append(AudioGain).Concat(DecoderOptions);
+
+    /// <summary>Sets every decoder option back to its default (the video standard stays).</summary>
+    [RelayCommand]
+    private void ResetDecoderOptions()
+    {
+        foreach (var o in DecoderOptions)
+        {
+            o.Value = o.Def;
+        }
+    }
+
     /// <summary>Empty until the encoder probe is done (<see cref="RefreshFormats"/>).</summary>
     public ObservableCollection<FormatItem> AnalogFormats { get; } = new();
 
@@ -405,6 +423,16 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     [ObservableProperty] private bool _previewHasVideo;
 
     [ObservableProperty] private string _noVideoText = "No device open";
+
+    /// <summary>
+    /// The line over a live picture without a signal (the core's pin_format_preview_caption: the analog
+    /// decoder free-runs and sends frames, so the no-video card is hidden). "" = none.
+    /// </summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(PreviewCaptionVisible))]
+    private string _previewCaption = "";
+    public bool PreviewCaptionVisible => PreviewHasVideo && PreviewCaption.Length > 0;
+    partial void OnPreviewHasVideoChanged(bool value) => OnPropertyChanged(nameof(PreviewCaptionVisible));
 
     /// <summary>
     /// No-signal timeout running during a capture: shown under "No camera or deck signal" as text and a
@@ -602,6 +630,19 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             PictureSliders.Add(new ControlSliderViewModel(c, OnSliderChanged));
         }
         AudioGain = new ControlSliderViewModel(PinControl.AudioGain, OnSliderChanged) { IsDb = true };
+        for (var c = PinControl.FirstDecoderOption; c < PinControl.Count; c++)
+        {
+            DecoderOptions.Add(new ControlSliderViewModel(c, OnSliderChanged)
+            {
+                GroupHeader = c switch
+                {
+                    PinControl.VideoAgc => "Video level",
+                    PinControl.ColourAgc => "Colour",
+                    PinControl.LumaDelay => "Luma",
+                    _ => "",
+                },
+            });
+        }
 
         Standards.Add(new StdItem(PinStd.Auto, "Auto"));
         for (int i = 1; i < (int)PinStd.Count; i++)
@@ -634,6 +675,11 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         if (Session is { IsInvalid: false })
         {
             Native.SetControl(Session, c, value);
+            // an AGC switch enables its fixed gain, and so on: the core says which
+            if (c >= PinControl.FirstDecoderOption)
+            {
+                RefreshControls();
+            }
         }
         SaveSetting($"gui.control_{(int)c}", value.ToString(CultureInfo.InvariantCulture));
     }
@@ -745,7 +791,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         {
             return;
         }
-        foreach (var slider in PictureSliders.Append(AudioGain))
+        foreach (var slider in AllControls)
         {
             var saved = LoadSetting($"gui.control_{(int)slider.Control}");
             if (int.TryParse(saved, NumberStyles.Integer, CultureInfo.InvariantCulture, out var v))
@@ -885,7 +931,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         {
             return;
         }
-        foreach (var slider in PictureSliders.Append(AudioGain))
+        foreach (var slider in AllControls)
         {
             if (Native.GetControl(Session, slider.Control, out var info) == PinStatus.Ok)
             {
@@ -910,6 +956,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         StatusShortText = "No device open";
         IsCapturing = false;
         PreviewHasVideo = false;
+        PreviewCaption = "";
     }
 
     // ================================================================== deck
@@ -1213,6 +1260,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             PinState.Error => string.IsNullOrEmpty(st.ErrorText) ? "Device error" : st.ErrorText,
             _ => st.Detail.Length > 0 ? st.Detail : IsDvInput ? "No camera or deck signal." : "No video signal.",
         };
+        PreviewCaption = Native.FormatPreviewCaption(in st);
         bool counting = st.State == PinState.Capturing && st.Signal == 0 && st.IdleStopRemainingS >= 0;
         if (counting)
         {
@@ -1529,7 +1577,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
                 {
                     k.ApplyFormat((PinFormat)f);
                 }
-                k.SplitIntoScenes = LoadInt($"gui.split_{p}", 0) != 0;
+                k.SplitIntoScenes = LoadInt($"gui.split_{p}", 1) != 0;
                 k.Retry = LoadInt($"gui.retry_{p}", 0) != 0;
                 k.IdleStopMinutes = Math.Max(0, LoadInt($"gui.idle_{p}", 5));
                 k.MaxDurationMinutes = Math.Max(0, LoadInt($"gui.duration_{p}", 0));
@@ -1613,7 +1661,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         {
             FormatChoices.Ffv1Compression = l.Ffv1Compression;
         }
-        foreach (var slider in PictureSliders.Append(AudioGain))
+        foreach (var slider in AllControls)
         {
             if (l.Control(slider.Control) is int v)
             {

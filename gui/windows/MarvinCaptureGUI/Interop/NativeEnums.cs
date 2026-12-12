@@ -87,7 +87,28 @@ public enum PinControl : int
     Hue,
     Sharpness,
     AudioGain,
+    // the decoder's further options, in display order (pin_api.h)
+    VideoAgc,
+    VideoGain,
+    WhitePeak,
+    ColourAgc,
+    ColourGain,
+    ForceColour,
+    ColourBandwidth,
+    ColourLock,
+    CombFilter,
+    LumaDelay,
+    Prefilter,
+    PeakingCentre,
     Count,
+    FirstDecoderOption = VideoAgc,
+}
+
+public enum PinControlKind : int
+{
+    Slider = 0,
+    Toggle,
+    Choice,
 }
 
 public enum PinDeckState : int

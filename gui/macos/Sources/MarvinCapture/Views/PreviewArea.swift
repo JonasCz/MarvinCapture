@@ -31,12 +31,47 @@ struct PreviewArea: View {
                 ZStack {
                     PreviewView(model: model)
                     if !model.previewHasVideo { NoVideoCard(model: model) }
+                    else if !model.previewCaption.isEmpty { PreviewCaption(model: model) }
                 }
                 .frame(width: CGFloat(Swift.max(1, fit.width)), height: CGFloat(Swift.max(1, fit.height)))
             }
             .frame(width: geo.size.width, height: geo.size.height)
         }
         .padding(MainView.padding)
+    }
+}
+
+/// No signal over a live picture: without one the analog decoder free-runs and keeps sending (dark,
+/// noisy) frames, so the card is hidden. A small floating version of it, light in both appearances (it
+/// sits on a dark picture). The line is the core's (after 1 s without a signal), the countdown the card's.
+struct PreviewCaption: View {
+    let model: WindowModel
+
+    var body: some View {
+        VStack(spacing: 8) {
+            MarvinIdleView(size: CGSize(width: 72, height: 60))   // animated only while this box shows
+            Text(model.previewCaption)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: 360)
+            if model.noSignalCountdownVisible {
+                VStack(spacing: 6) {
+                    Text(model.noSignalCountdownText).fontWeight(.semibold)
+                    ProgressView(value: model.noSignalCountdownFraction, total: 1)
+                        .progressViewStyle(.linear)
+                        .frame(width: 240)
+                        .accessibilityLabel(model.noSignalCountdownText)
+                }
+            }
+        }
+        .foregroundStyle(.black)
+        .environment(\.colorScheme, .light)
+        .padding(.horizontal, 20)
+        .padding(.top, 14)
+        .padding(.bottom, 16)
+        .background(Color(white: 0.976).opacity(0.88), in: RoundedRectangle(cornerRadius: 8))
+        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.black.opacity(0.14)))
+        .padding(16)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
     }
 }
 

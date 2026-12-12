@@ -101,6 +101,7 @@ public sealed partial class MainWindow : Window
         KindSwitch.Children.Add(_dvView);
         KindSwitch.Children.Add(_hdvView);
         AnalogFormatFlyout.Content = new FormatOptionsView(VM.AnalogFormatOptions);
+        DecoderOptionsFlyout.Content = new DecoderOptionsView(VM);
 
         ConfigureAppWindow();
 
@@ -362,11 +363,14 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    /// <summary>Marvin animates only while the no-video card is showing and the window is on screen: never during a live picture.</summary>
+    /// <summary>Marvin animates only while the no-video card (or the no-signal box over a live picture) is
+    /// showing and the window is on screen.</summary>
     private void UpdateMarvinIdle()
     {
         bool minimized = AppWindow.Presenter is OverlappedPresenter { State: OverlappedPresenterState.Minimized };
-        NoVideoMarvin.Active = !VM.PreviewHasVideo && !_closing && !minimized && AppWindow.IsVisible;
+        bool onScreen = !_closing && !minimized && AppWindow.IsVisible;
+        NoVideoMarvin.Active = !VM.PreviewHasVideo && onScreen;
+        CaptionMarvin.Active = VM.PreviewCaptionVisible && onScreen;
     }
 
     // ================================================================== startup
@@ -909,6 +913,7 @@ public sealed partial class MainWindow : Window
                 }
                 break;
             case nameof(MainViewModel.PreviewHasVideo):
+            case nameof(MainViewModel.PreviewCaptionVisible):
                 UpdateMarvinIdle();
                 break;
             case nameof(MainViewModel.IsCapturing):
@@ -1419,6 +1424,7 @@ public sealed partial class MainWindow : Window
         _meterTimer.Stop();
         _closing = true;
         NoVideoMarvin.Active = false;
+        CaptionMarvin.Active = false;
         Native.DevicesWake();
         _iconicThumb.Dispose();
         _preview?.Dispose();

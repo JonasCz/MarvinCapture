@@ -66,6 +66,9 @@ void pin_previewer_push_hdv(pin_preview_t *p, const uint8_t *ts_packets, size_t 
 
 void pin_previewer_set_aspect_override(pin_preview_t *p, pin_aspect_t aspect);
 
+/* Frame seq numbers are unique and rising across every previewer of the process, so a render
+ * thread's last seq from a session closed before never hides a newer session's frames. */
+uint64_t pin_previewer_next_seq(void);
 int pin_previewer_wait(pin_preview_t *p, uint64_t after_seq, int timeout_ms);
 pin_status_t pin_previewer_lock(pin_preview_t *p, pin_frame_t *out);
 pin_status_t pin_previewer_lock_due(pin_preview_t *p, double now, pin_frame_t *out);

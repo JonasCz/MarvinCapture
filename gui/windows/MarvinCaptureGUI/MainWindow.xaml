@@ -324,29 +324,8 @@
 
                             <Border Style="{StaticResource CardStyle}">
                                 <StackPanel Spacing="12">
-                                    <Grid ColumnSpacing="8">
-                                        <Grid.ColumnDefinitions>
-                                            <ColumnDefinition Width="Auto" />
-                                            <ColumnDefinition Width="*" />
-                                        </Grid.ColumnDefinitions>
-                                        <TextBlock Text="Signal" Style="{StaticResource CardHeaderStyle}" />
-                                        <ComboBox Grid.Column="1" HorizontalAlignment="Right" MinWidth="150"
-                                                  ItemsSource="{x:Bind VM.Standards}"
-                                                  SelectedItem="{x:Bind VM.SelectedStandard, Mode=TwoWay}"
-                                                  IsEnabled="{x:Bind VM.IsIdle, Mode=OneWay}"
-                                                  AutomationProperties.Name="Video standard"
-                                                  AutomationProperties.HelpText="Auto picks PAL or NTSC from the 50 or 60 Hz signal"
-                                                  ToolTipService.ToolTip="Video standard">
-                                            <ComboBox.ItemTemplate>
-                                                <DataTemplate x:DataType="vm:StdItem">
-                                                    <TextBlock Text="{x:Bind Name}" />
-                                                </DataTemplate>
-                                            </ComboBox.ItemTemplate>
-                                        </ComboBox>
-                                    </Grid>
-
                                     <!-- Proc-amp sliders: live even during capture. -->
-                                    <TextBlock Text="Picture adjustments" Margin="0,4,0,-4" Style="{StaticResource CardHeaderStyle}" />
+                                    <TextBlock Text="Picture adjustments" Margin="0,0,0,-4" Style="{StaticResource CardHeaderStyle}" />
                                         <ItemsControl ItemsSource="{x:Bind VM.PictureSliders}" IsTabStop="False"
                                                       AutomationProperties.Name="Picture adjustments">
                                             <ItemsControl.ItemsPanel>
@@ -414,6 +393,24 @@
                                                 AutomationProperties.Name="Reset audio gain to default"
                                                 ToolTipService.ToolTip="Reset to default">
                                             <FontIcon Glyph="&#xE7A7;" FontSize="14" />
+                                        </Button>
+                                    </Grid>
+
+                                    <!-- the video standard and the decoder's further options, in the gear's flyout -->
+                                    <Grid ColumnSpacing="4">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock Text="Additional options" VerticalAlignment="Center" />
+                                        <Button Grid.Column="1" Width="36" Height="32" Padding="0"
+                                                AutomationProperties.Name="Additional options"
+                                                AutomationProperties.HelpText="Video standard, video and colour gain, colour bandwidth, comb filter, luma delay and sharpening"
+                                                ToolTipService.ToolTip="Video standard and decoder options">
+                                            <FontIcon Glyph="&#xE713;" FontSize="14" />
+                                            <Button.Flyout>
+                                                <Flyout x:Name="DecoderOptionsFlyout" Placement="BottomEdgeAlignedRight" />
+                                            </Button.Flyout>
                                         </Button>
                                     </Grid>
 
@@ -638,7 +635,9 @@
             <Grid x:Name="PreviewHost" Grid.Column="1" Margin="4,4,16,16" SizeChanged="PreviewHost_SizeChanged">
                 <Grid x:Name="PreviewFrame" HorizontalAlignment="Center" VerticalAlignment="Center">
                     <SwapChainPanel x:Name="PreviewPanel" AutomationProperties.Name="Video preview" />
-                    <Border CornerRadius="0" BorderThickness="1"
+                    <!-- OuterBorderEdge: the stroke is translucent, so the fill must reach under it too,
+                         or a 1px ring of the last video frame shows through undimmed -->
+                    <Border CornerRadius="0" BorderThickness="1" BackgroundSizing="OuterBorderEdge"
                             BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
                             Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
                             Visibility="{x:Bind local:MainWindow.Collapsed(VM.PreviewHasVideo), Mode=OneWay}">
@@ -661,6 +660,30 @@
                                         Visibility="{x:Bind VM.NoSignalCountdownVisible, Mode=OneWay}">
                                 <TextBlock Text="{x:Bind VM.NoSignalCountdownText, Mode=OneWay}" HorizontalAlignment="Center"
                                            Style="{StaticResource BodyStrongTextBlockStyle}" />
+                                <ProgressBar Width="240" HorizontalAlignment="Center"
+                                             Minimum="0" Maximum="1" Value="{x:Bind VM.NoSignalCountdownFraction, Mode=OneWay}"
+                                             AutomationProperties.Name="{x:Bind VM.NoSignalCountdownText, Mode=OneWay}" />
+                            </StackPanel>
+                        </StackPanel>
+                    </Border>
+                    <!-- no signal over a live picture: without one the analog decoder free-runs and keeps
+                         sending (dark, noisy) frames, so the card above is hidden. A small floating version
+                         of it, light in both themes (it sits on a dark picture); the line is the core's
+                         (pin_format_preview_caption, after 1 s without a signal), the countdown the card's -->
+                    <Border VerticalAlignment="Bottom" HorizontalAlignment="Center" Margin="16"
+                            Padding="20,14,20,16" CornerRadius="8" Background="#E0F9F9F9"
+                            BorderBrush="#24000000" BorderThickness="1"
+                            Visibility="{x:Bind VM.PreviewCaptionVisible, Mode=OneWay}">
+                        <StackPanel Spacing="8">
+                            <!-- animated only while this box shows, see MainWindow.UpdateMarvinIdle -->
+                            <controls:MarvinIdle x:Name="CaptionMarvin" Width="72" Height="60" HorizontalAlignment="Center" />
+                            <TextBlock Text="{x:Bind VM.PreviewCaption, Mode=OneWay}" HorizontalAlignment="Center"
+                                       TextAlignment="Center" TextWrapping="Wrap" MaxWidth="360"
+                                       Style="{StaticResource BodyTextBlockStyle}" Foreground="Black" />
+                            <StackPanel Spacing="6" HorizontalAlignment="Center"
+                                        Visibility="{x:Bind VM.NoSignalCountdownVisible, Mode=OneWay}">
+                                <TextBlock Text="{x:Bind VM.NoSignalCountdownText, Mode=OneWay}" HorizontalAlignment="Center"
+                                           Style="{StaticResource BodyStrongTextBlockStyle}" Foreground="Black" />
                                 <ProgressBar Width="240" HorizontalAlignment="Center"
                                              Minimum="0" Maximum="1" Value="{x:Bind VM.NoSignalCountdownFraction, Mode=OneWay}"
                                              AutomationProperties.Name="{x:Bind VM.NoSignalCountdownText, Mode=OneWay}" />

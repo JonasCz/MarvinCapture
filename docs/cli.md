@@ -55,6 +55,21 @@ Settings:
   --hue N                  -128 to 127 (default 0); works on NTSC only, ignored for PAL and SECAM
   --sharpness N            0 to 3 (default 2); the decoder chip has four steps only
   --audio-gain N           in tenths of a dB, -345 to 120 in steps of 15 (default 0 = 0 dB)
+  Analog decoder options (svideo/composite only; with defaults, which are the vendor driver's):
+  --video-gain auto|N      automatic video gain (default), or a fixed gain in tenths of a dB, -30 to 60 (-3 to +6 dB), for a picture whose brightness pumps (copy protection, a damaged sync)
+  --white-peak on|off      the automatic gain turns down where bright parts would clip (default off)
+  --colour-gain auto|N     automatic colour gain (default), or a fixed one, 0 to 127: 0 = 0.5 times, 36 = nominal (1.125), 127 = 7.5 times. Not for SECAM
+  --force-colour on|off    keep the colour on where the decoder would switch it off (the colour killer): for weak colour that flickers to black and white (default off)
+  --colour-bandwidth narrow|nominal|medium|wide
+                           colour detail: 620, 800 (default), 920 or 1000 kHz. Narrow cuts VHS colour noise, wide suits S-Video, broadcast or DVD. Not for SECAM
+  --colour-lock auto|nominal|fast
+                           how quickly the decoder follows the colour carrier; auto (default) is the standard's own: fast for PAL-M, PAL-N, PAL-60, NTSC 4.43 and NTSC-J. Not for SECAM
+  --comb-filter on|off     NTSC only: the chroma comb filter against rainbow patterns on fine detail (default off)
+  --luma-delay N           brightness against colour, in pixels, -4 to 3 (default 0), to line up colour that sits beside the outlines
+  --prefilter on|off       lift the fine detail of the brightness signal before the sharpening (default off)
+  --peaking-centre 4.1|3.8|2.9|2.6
+                           the detail size, in MHz, that --sharpness works on (default 4.1); lower suits VHS. Composite only
+  The color spellings (--colour-gain as --color-gain, ...) and --peaking-center work too.
   --sync-mode vtr|tv       how the decoder follows the line sync: vtr (default) for tapes; tv (fast locking) for stable sources such as a camera, broadcast or DVD. On a worn VHS copy tv lost no fewer frames and the picture wobbled more
   --log FILE               also write everything printed (with --debug: the debug log) into FILE, overwriting it; use this rather than piping into Tee-Object: Ctrl+C on a PowerShell pipeline kills the program before it can finish the file. Only before the first action. Without it there is still a log of every run, with more detail than is printed (the core's info lines), in the same folder as the GUI's (the system's temporary folder: MarvinCaptureCLI-DATE-TIME-PID.log, deleted after 7 days); its path is printed at the start.
   --debug                  status as one plain line per second, plus debug logging (raw AV/C traffic, bring-up details)

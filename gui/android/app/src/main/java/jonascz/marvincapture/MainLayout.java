@@ -263,6 +263,11 @@ final class MainLayout extends ViewGroup {
             topScrim = by < t ? Math.round(t - by + SCRIM_EDGE_DP * d) : 0;
             if (getChildCount() > 3)
                 getChildAt(3).measure(MeasureSpec.makeMeasureSpec(bw, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(topScrim, MeasureSpec.EXACTLY));
+            if (getChildCount() > 4) {   // the no-signal box (child 4), inside the picture
+                int m = Math.round(24 * d);
+                getChildAt(4).measure(MeasureSpec.makeMeasureSpec(Math.max(0, bw - m), MeasureSpec.AT_MOST),
+                        MeasureSpec.makeMeasureSpec(Math.max(0, bh - m), MeasureSpec.AT_MOST));
+            }
             setMeasuredDimension(w, h);
         }
 
@@ -276,6 +281,13 @@ final class MainLayout extends ViewGroup {
             int top = Math.max(by, t) + m;   // never under the status bar
             badge.layout(bx + m, top, bx + m + badge.getMeasuredWidth(), top + badge.getMeasuredHeight());
             if (getChildCount() > 3) getChildAt(3).layout(bx, by, bx + bw, by + topScrim);
+            if (getChildCount() > 4) {   // the no-signal box: centred at the foot of the picture, above the insets
+                View cap = getChildAt(4);
+                int cw = cap.getMeasuredWidth(), ch = cap.getMeasuredHeight();
+                int bottom = Math.min(by + bh, h - b) - m;
+                int left = bx + (bw - cw) / 2;
+                cap.layout(left, bottom - ch, left + cw, bottom);
+            }
         }
     }
 }

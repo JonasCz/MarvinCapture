@@ -28,10 +28,12 @@ import SwiftUI
 /// view with its own display link leaves SwiftUI and the window alone.
 struct MarvinIdleView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// The drawing scales to it (the no-signal box over a live picture uses a smaller Marvin).
+    var size = MarvinMetalView.size
 
     var body: some View {
-        MarvinMetal(animated: !reduceMotion)
-            .frame(width: MarvinMetalView.size.width, height: MarvinMetalView.size.height)
+        MarvinMetal(animated: !reduceMotion, size: size)
+            .frame(width: size.width, height: size.height)
             .allowsHitTesting(false)
             .accessibilityHidden(true)
     }
@@ -39,6 +41,7 @@ struct MarvinIdleView: View {
 
 private struct MarvinMetal: NSViewRepresentable {
     let animated: Bool
+    let size: CGSize
 
     func makeNSView(context: Context) -> MarvinMetalView {
         let v = MarvinMetalView()
@@ -48,7 +51,7 @@ private struct MarvinMetal: NSViewRepresentable {
 
     func updateNSView(_ view: MarvinMetalView, context: Context) { view.animated = animated }
 
-    func sizeThatFits(_ proposal: ProposedViewSize, nsView: MarvinMetalView, context: Context) -> CGSize? { MarvinMetalView.size }
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: MarvinMetalView, context: Context) -> CGSize? { size }
 }
 
 /// One frame of Marvin: everything the drawing needs.

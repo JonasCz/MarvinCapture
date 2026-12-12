@@ -1,13 +1,26 @@
+using System.Collections.ObjectModel;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using PinnacleCapture.Interop;
 
 namespace PinnacleCapture.ViewModels;
 
-/// <summary>One analog proc-amp slider (brightness/contrast/.../audio gain), sourced from pin_get_control.</summary>
+/// <summary>One analog control, sourced from pin_get_control: a proc-amp slider (brightness ... audio gain)
+/// or one of the decoder's further options, shown as a slider, a toggle or a choice (pin_control_kind).</summary>
 public sealed partial class ControlSliderViewModel : ObservableObject
 {
     public PinControl Control { get; }
+    public PinControlKind Kind { get; }
+    public bool IsSlider => Kind == PinControlKind.Slider;
+    public bool IsToggle => Kind == PinControlKind.Toggle;
+    public bool IsChoice => Kind == PinControlKind.Choice;
+    /// <summary>The core's help text, for the tooltip ("" for none).</summary>
+    public string Help { get; }
+    /// <summary>A decoder option starts a new group in the Additional options flyout: its header, else "".</summary>
+    public string GroupHeader { get; init; } = "";
+    public bool HasGroupHeader => GroupHeader.Length > 0;
+    /// <summary>A choice's items, min..max (pin_format_control_value).</summary>
+    public ObservableCollection<string> Choices { get; } = new();
     private readonly System.Action<PinControl, int> _onChanged;
 
     [ObservableProperty] private string _label = "";
@@ -19,8 +32,30 @@ public sealed partial class ControlSliderViewModel : ObservableObject
     [ObservableProperty] private bool _isEnabled = true;
     [ObservableProperty] private bool _isDb;
 
-    /// <summary>Display text: audio gain is dB*10 in the API, shown as one decimal of dB.</summary>
-    public string ValueText => IsDb ? $"{Value / 10.0:0.0} dB" : Value.ToString();
+    /// <summary>Display text: audio gain is dB*10 in the API, shown as one decimal of dB; the decoder options'
+    /// texts are the core's.</summary>
+    public string ValueText => Control >= PinControl.FirstDecoderOption ? Native.FormatControlValue(Control, Value)
+                               : IsDb ? $"{Value / 10.0:0.0} dB" : Value.ToString();
+
+    /// <summary>A toggle's state.</summary>
+    public bool IsOn
+    {
+        get => Value != 0;
+        set => Value = value ? 1 : 0;
+    }
+
+    /// <summary>A choice's position in <see cref="Choices"/>.</summary>
+    public int ChoiceIndex
+    {
+        get => Value - Min;
+        set
+        {
+            if (value >= 0)
+            {
+                Value = Min + value;
+            }
+        }
+    }
 
     private bool _suppressChange;
 
@@ -28,6 +63,8 @@ public sealed partial class ControlSliderViewModel : ObservableObject
     {
         Control = control;
         _onChanged = onChanged;
+        Kind = Native.ControlKind(control);
+        Help = Native.ControlHelp(control);
     }
 
     public void LoadFrom(in PinControlInfo info)
@@ -36,12 +73,22 @@ public sealed partial class ControlSliderViewModel : ObservableObject
         Label = info.Label;
         Min = info.Min;
         Max = info.Max;
+        if (IsChoice && Choices.Count != Max - Min + 1)
+        {
+            Choices.Clear();
+            for (int v = Min; v <= Max; v++)
+            {
+                Choices.Add(Native.FormatControlValue(Control, v));
+            }
+        }
         Step = info.Step <= 0 ? 1 : info.Step;
         Def = info.Def;
         Value = info.Value;
         IsEnabled = info.Enabled != 0;
         _suppressChange = false;
         OnPropertyChanged(nameof(ValueText));
+        OnPropertyChanged(nameof(IsOn));
+        OnPropertyChanged(nameof(ChoiceIndex));
     }
 
     /// <summary>Slider.Value is a double; this adapts it to the integer API value.</summary>
@@ -59,6 +106,8 @@ public sealed partial class ControlSliderViewModel : ObservableObject
     {
         OnPropertyChanged(nameof(ValueText));
         OnPropertyChanged(nameof(SliderValue));
+        OnPropertyChanged(nameof(IsOn));
+        OnPropertyChanged(nameof(ChoiceIndex));
         if (!_suppressChange)
         {
             _onChanged(Control, value);

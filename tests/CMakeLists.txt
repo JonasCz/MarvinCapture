@@ -79,6 +79,11 @@ target_link_libraries(test_analog_assembler PRIVATE pinnacle_core)
 add_test(NAME test_analog_assembler COMMAND test_analog_assembler)
 set_tests_properties(test_analog_assembler PROPERTIES TIMEOUT 60)
 
+# The SAA7113 register values the analog options give (pinnacle_saa7113_reg).
+add_executable(test_saa7113_regs test_saa7113_regs.c)
+target_link_libraries(test_saa7113_regs PRIVATE pinnacle_core)
+add_test(NAME test_saa7113_regs COMMAND test_saa7113_regs)
+
 # pinnacle_lock: hardware-free (see tests/test_lock.c), but it does spawn a
 # real child process (fork on POSIX, CreateProcess on Windows) to exercise
 # cross-process BUSY detection and crash cleanup, so give it more headroom

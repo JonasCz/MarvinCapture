@@ -87,7 +87,7 @@ final class Settings {
     }
     /** The aspect the kind's files and the preview use: the setting, or Auto (0) while it is disabled. */
     static int effectiveAspect(int kind) { return aspectAllowed(kind) ? aspect(kind) : 0; }
-    static boolean split(int kind) { return getBool("gui.split_" + kindKey(kind), false); }
+    static boolean split(int kind) { return getBool("gui.split_" + kindKey(kind), true); }
     static int idleStop(int kind) { return Math.max(0, getInt("gui.idle_" + kindKey(kind), 5)); }
     static int maxDuration(int kind) { return Math.max(0, getInt("gui.duration_" + kindKey(kind), 0)); }
     static boolean muted() { return getBool("gui.muted", true); }

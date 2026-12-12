@@ -726,6 +726,49 @@ static void test_format_settings(void)
           "help text");
 }
 
+/* The decoder options: generic control items, --video-gain / --colour-gain with their AGC,
+ * keywords, the color spellings, range errors. */
+static void test_decoder_options(void)
+{
+    pin_script_t *sc = NULL;
+    char err[256];
+    CHECK(PARSE(sc, err, "--video-gain", "15", "--colour-gain", "auto", "--colour-bandwidth", "wide",
+                "--force-color", "on", "--peaking-center", "2.6", "--luma-delay=-2", "--colour-lock", "Fast",
+                "--brightness", "300") == PIN_OK, err);
+    if (sc) {
+        const pin_script_settings_t *st = &sc->initial;
+        uint32_t want = (1u << PIN_CTL_VIDEO_AGC) | (1u << PIN_CTL_VIDEO_GAIN) | (1u << PIN_CTL_COLOUR_AGC) |
+                        (1u << PIN_CTL_COLOUR_BANDWIDTH) | (1u << PIN_CTL_FORCE_COLOUR) |
+                        (1u << PIN_CTL_PEAKING_CENTRE) | (1u << PIN_CTL_LUMA_DELAY) |
+                        (1u << PIN_CTL_COLOUR_LOCK) | (1u << PIN_CTL_BRIGHTNESS);
+        CHECK(st->controls_set == want, "decoder options given");
+        CHECK(st->controls[PIN_CTL_VIDEO_AGC] == 0 && st->controls[PIN_CTL_VIDEO_GAIN] == 15, "fixed video gain");
+        CHECK(st->controls[PIN_CTL_COLOUR_AGC] == 1, "colour gain auto");
+        CHECK(st->controls[PIN_CTL_COLOUR_BANDWIDTH] == 3 && st->controls[PIN_CTL_FORCE_COLOUR] == 1 &&
+              st->controls[PIN_CTL_PEAKING_CENTRE] == 3 && st->controls[PIN_CTL_LUMA_DELAY] == -2 &&
+              st->controls[PIN_CTL_COLOUR_LOCK] == 2, "keywords");
+        CHECK(st->controls[PIN_CTL_BRIGHTNESS] == 300 && st->control_brightness == 300,
+              "a picture control: any whole number, both places");
+        /* the AGC item comes before the gain, so the gain is not set while the AGC still runs */
+        int agc = -1, gain = -1;
+        for (int i = 0; i < sc->nitems; i++) {
+            if (sc->items[i].kind != PIN_SITEM_CONTROL) continue;
+            if (sc->items[i].ctl == PIN_CTL_VIDEO_AGC) agc = i;
+            if (sc->items[i].ctl == PIN_CTL_VIDEO_GAIN) gain = i;
+        }
+        CHECK(agc >= 0 && gain > agc, "AGC off, then the gain");
+        pin_script_destroy(sc);
+        sc = NULL;
+    }
+    EXPECT_ERROR("--video-gain: expected auto or a whole number from -30 to 60", "--video-gain", "70");
+    EXPECT_ERROR("--white-peak: expected on or off", "--white-peak", "yes");
+    EXPECT_ERROR("--colour-bandwidth: expected narrow|nominal|medium|wide", "--colour-bandwidth", "huge");
+    EXPECT_ERROR("--luma-delay: expected a whole number from -4 to 3", "--luma-delay", "5");
+    EXPECT_ERROR("--comb-filter needs a value", "--comb-filter");
+    const char *help = pin_script_help_text();
+    CHECK(strstr(help, "--video-gain auto|N") && strstr(help, "--peaking-centre 4.1|3.8|2.9|2.6"), "help text");
+}
+
 int main(void)
 {
     test_timecodes();
@@ -738,6 +781,7 @@ int main(void)
     test_errors();
     test_clone_and_text_range();
     test_format_settings();
+    test_decoder_options();
     if (g_failures) {
         printf("%d failure(s)\n", g_failures);
         return 1;

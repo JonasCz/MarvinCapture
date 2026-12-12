@@ -46,6 +46,7 @@ add_library(pinnacle_engine_pure STATIC
     pin_pace.c
     pin_retry.c
     pin_ui_text.c
+    pin_controls.c
     pin_drop_log.c
     pin_playdir.c
     pin_tapeend.c
@@ -103,6 +104,7 @@ if(PIN_BUILD_TESTS)
     pinnacle_engine_test(test_pin_usb_topology)
     pinnacle_engine_test(test_pin_pace)
     pinnacle_engine_test(test_pin_ui_text)
+    pinnacle_engine_test(test_pin_controls)
     pinnacle_engine_test(test_pin_drop_log)
     pinnacle_engine_test(test_pin_playdir)
     pinnacle_engine_test(test_pin_tapeend)

@@ -73,6 +73,19 @@ typedef struct {
     int hue;          /* reg 0x0d, -128..127; NTSC only (the chip ignores it for PAL/SECAM) */
     int sharpness;    /* reg 0x09 aperture factor, 0..3 */
     int fast_lock;    /* reg 0x08 HTC: 0 = VTR timing (tapes, the default), 1 = fast locking (TV) */
+    /* The decoder's further options (pin_api.h's PIN_CTL_VIDEO_AGC ... PIN_CTL_PEAKING_CENTRE). */
+    int video_agc;    /* reg 0x03 GAFIX: 1 = automatic gain (default), 0 = video_gain */
+    int video_gain;   /* regs 0x03/0x04/0x05 GAI1, GAI2: fixed gain in dB * 10, -30..60 */
+    int white_peak;   /* reg 0x03 WPOFF inverted: the AGC's white peak limiter; 0 = off (default) */
+    int chroma_agc;   /* reg 0x0f ACGC inverted: 1 = automatic colour gain (default) */
+    int chroma_gain;  /* reg 0x0f CGAIN, 0..127 (0.5 .. 7.5; 36 = nominal 1.125) */
+    int force_colour; /* reg 0x11 COLO: 1 = colour killer off */
+    int chroma_bw;    /* reg 0x0e CHBW: 0 narrow, 1 nominal (default), 2 medium, 3 wide */
+    int colour_lock;  /* reg 0x0e FCTC: 0 = the standard's (default), 1 = nominal, 2 = fast */
+    int comb_filter;  /* reg 0x0e DCCF inverted, NTSC only: 1 = chroma comb filter on; 0 (default) */
+    int luma_delay;   /* reg 0x10 YDEL, -4..3 pixels */
+    int prefilter;    /* reg 0x09 PREF: 1 = luma prefilter on; 0 (default) */
+    int peaking_centre; /* reg 0x09 BPSS: 0 = 4.1 MHz (default), 1 = 3.8, 2 = 2.9, 3 = 2.6; composite only */
 } pinnacle_picture_t;
 
 void pinnacle_picture_defaults(pinnacle_picture_t *p);
@@ -85,6 +98,10 @@ typedef struct {
 
 void pinnacle_analog_config_defaults(pinnacle_analog_config_t *cfg);
 
+/* The value the SAA7113's register reg gets for cfg (input, standard, picture), for the
+ * registers the driver sets from them: 0x02, 0x03-0x05, 0x08-0x11. 0 for any other. */
+uint8_t pinnacle_saa7113_reg(const pinnacle_analog_config_t *cfg, uint8_t reg);
+
 typedef struct {
     uint8_t raw;        /* SAA7113 status byte, reg 0x1f */
     int locked;         /* horizontal PLL locked: a signal is present */
@@ -96,7 +113,6 @@ typedef struct {
     pinnacle_device_t *dev;
     pinnacle_analog_config_t cfg;
     uint8_t fpga[16];   /* shadow of the capture block's registers */
-    uint8_t saa09;      /* shadow of SAA7113 reg 0x09 (chroma trap bypass | aperture) */
     unsigned width, height;
     unsigned audio_samples_per_packet;
 } pinnacle_analog_t;
@@ -113,7 +129,7 @@ pinnacle_status_t pinnacle_analog_open(pinnacle_analog_t *a, pinnacle_device_t *
 pinnacle_status_t pinnacle_analog_set_standard(pinnacle_analog_t *a, pinnacle_std_t std);
 
 /* Selects the other analog input (S-Video / composite) of an open, stopped capture
- * without a new bring-up: SAA7113 reg 0x02 (source select) and reg 0x09 (BYPS). The
+ * without a new bring-up: SAA7113 reg 0x02 (source select) and reg 0x09 (BYPS, BPSS). The
  * caller restarts the capture (pinnacle_analog_start) afterwards. */
 pinnacle_status_t pinnacle_analog_set_input(pinnacle_analog_t *a, pinnacle_input_t input);
 pinnacle_status_t pinnacle_analog_set_picture(pinnacle_analog_t *a, const pinnacle_picture_t *p);
