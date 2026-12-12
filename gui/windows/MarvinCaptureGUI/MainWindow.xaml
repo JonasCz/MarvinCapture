@@ -635,59 +635,46 @@
             <Grid x:Name="PreviewHost" Grid.Column="1" Margin="4,4,16,16" SizeChanged="PreviewHost_SizeChanged">
                 <Grid x:Name="PreviewFrame" HorizontalAlignment="Center" VerticalAlignment="Center">
                     <SwapChainPanel x:Name="PreviewPanel" AutomationProperties.Name="Video preview" />
-                    <!-- OuterBorderEdge: the stroke is translucent, so the fill must reach under it too,
-                         or a 1px ring of the last video frame shows through undimmed -->
-                    <Border CornerRadius="0" BorderThickness="1" BackgroundSizing="OuterBorderEdge"
-                            BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
-                            Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
-                            Visibility="{x:Bind local:MainWindow.Collapsed(VM.PreviewHasVideo), Mode=OneWay}">
-                        <!-- NoVideoContent is also what the taskbar thumbnail shows without video (UpdateThumbnailClip),
-                             so the text wraps narrow to keep it compact -->
-                        <StackPanel x:Name="NoVideoContent" HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="12">
-                            <!-- animated Marvin, drawn (and animated) only while this card shows, see MainWindow.UpdateMarvinIdle -->
-                            <controls:MarvinIdle x:Name="NoVideoMarvin" Width="144" Height="120" HorizontalAlignment="Center" />
-                            <TextBlock Text="{x:Bind VM.NoVideoText, Mode=OneWay}" HorizontalAlignment="Center"
-                                       TextAlignment="Center" TextWrapping="Wrap" MaxWidth="280"
-                                       Style="{StaticResource BodyTextBlockStyle}"
-                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-                            <ProgressBar Width="240" HorizontalAlignment="Center"
-                                         Visibility="{x:Bind VM.ProgressVisible, Mode=OneWay}"
-                                         IsIndeterminate="{x:Bind VM.ProgressIndeterminate, Mode=OneWay}"
-                                         Minimum="0" Maximum="100" Value="{x:Bind VM.ProgressValue, Mode=OneWay}"
-                                         AutomationProperties.Name="Preparing the device" />
-                            <!-- no-signal timeout while capturing: the bar shrinks toward 0 -->
-                            <StackPanel Spacing="6" HorizontalAlignment="Center"
-                                        Visibility="{x:Bind VM.NoSignalCountdownVisible, Mode=OneWay}">
-                                <TextBlock Text="{x:Bind VM.NoSignalCountdownText, Mode=OneWay}" HorizontalAlignment="Center"
-                                           Style="{StaticResource BodyStrongTextBlockStyle}" />
-                                <ProgressBar Width="240" HorizontalAlignment="Center"
-                                             Minimum="0" Maximum="1" Value="{x:Bind VM.NoSignalCountdownFraction, Mode=OneWay}"
-                                             AutomationProperties.Name="{x:Bind VM.NoSignalCountdownText, Mode=OneWay}" />
-                            </StackPanel>
-                        </StackPanel>
-                    </Border>
-                    <!-- no signal over a live picture: without one the analog decoder free-runs and keeps
-                         sending (dark, noisy) frames, so the card above is hidden. A small floating version
-                         of it, light in both themes (it sits on a dark picture); the line is the core's
-                         (pin_format_preview_caption, after 1 s without a signal), the countdown the card's -->
-                    <Border VerticalAlignment="Bottom" HorizontalAlignment="Center" Margin="16"
-                            Padding="20,14,20,16" CornerRadius="8" Background="#E0F9F9F9"
+                    <!-- no picture (no device, preparing, no signal, a new device's first frames): black, never
+                         the last frame of whatever showed before -->
+                    <Rectangle Fill="Black"
+                               Visibility="{x:Bind local:MainWindow.Collapsed(VM.PreviewHasVideo), Mode=OneWay}" />
+                    <!-- The one message box, floating over the black or a live picture (the analog decoder
+                         free-runs without a signal and sends dark frames). Whether it shows and its text are the
+                         core's (pin_preview_message: it stays up through a device or input switch, and over a
+                         picture comes only after 1 s without a signal); light in both themes. -->
+                    <!-- One fixed size whatever it says, so it does not jump as the text changes: the text area
+                         below Marvin holds three lines (the longest texts take two at this width), or two and the
+                         countdown, centred in it. -->
+                    <Border x:Name="PreviewBox" VerticalAlignment="Bottom" HorizontalAlignment="Center" Margin="16,16,16,56"
+                            Width="400" Padding="20,14,20,16" CornerRadius="8" Background="#E0F9F9F9"
                             BorderBrush="#24000000" BorderThickness="1"
-                            Visibility="{x:Bind VM.PreviewCaptionVisible, Mode=OneWay}">
-                        <StackPanel Spacing="8">
+                            Visibility="{x:Bind VM.PreviewBoxVisible, Mode=OneWay}">
+                        <!-- without video the taskbar thumbnail is a 4:3 crop with this box at its foot (UpdateThumbnailClip) -->
+                        <StackPanel Spacing="6">
                             <!-- animated only while this box shows, see MainWindow.UpdateMarvinIdle -->
-                            <controls:MarvinIdle x:Name="CaptionMarvin" Width="72" Height="60" HorizontalAlignment="Center" />
-                            <TextBlock Text="{x:Bind VM.PreviewCaption, Mode=OneWay}" HorizontalAlignment="Center"
-                                       TextAlignment="Center" TextWrapping="Wrap" MaxWidth="360"
-                                       Style="{StaticResource BodyTextBlockStyle}" Foreground="Black" />
-                            <StackPanel Spacing="6" HorizontalAlignment="Center"
-                                        Visibility="{x:Bind VM.NoSignalCountdownVisible, Mode=OneWay}">
-                                <TextBlock Text="{x:Bind VM.NoSignalCountdownText, Mode=OneWay}" HorizontalAlignment="Center"
-                                           Style="{StaticResource BodyStrongTextBlockStyle}" Foreground="Black" />
-                                <ProgressBar Width="240" HorizontalAlignment="Center"
-                                             Minimum="0" Maximum="1" Value="{x:Bind VM.NoSignalCountdownFraction, Mode=OneWay}"
-                                             AutomationProperties.Name="{x:Bind VM.NoSignalCountdownText, Mode=OneWay}" />
-                            </StackPanel>
+                            <controls:MarvinIdle x:Name="NoVideoMarvin" Width="108" Height="90" HorizontalAlignment="Center" />
+                            <Grid Height="80">  <!-- the text area: its content centred -->
+                                <StackPanel Spacing="8" VerticalAlignment="Center">
+                                    <TextBlock Text="{x:Bind VM.NoVideoText, Mode=OneWay}" HorizontalAlignment="Center"
+                                               TextAlignment="Center" TextWrapping="Wrap" MaxLines="3" TextTrimming="CharacterEllipsis"
+                                               Style="{StaticResource BodyTextBlockStyle}" Foreground="Black" />
+                                    <ProgressBar Width="240" HorizontalAlignment="Center"
+                                                 Visibility="{x:Bind VM.ProgressVisible, Mode=OneWay}"
+                                                 IsIndeterminate="{x:Bind VM.ProgressIndeterminate, Mode=OneWay}"
+                                                 Minimum="0" Maximum="100" Value="{x:Bind VM.ProgressValue, Mode=OneWay}"
+                                                 AutomationProperties.Name="Preparing the device" />
+                                    <!-- no-signal timeout while capturing: the bar shrinks toward 0 -->
+                                    <StackPanel Spacing="6" HorizontalAlignment="Center"
+                                                Visibility="{x:Bind VM.NoSignalCountdownVisible, Mode=OneWay}">
+                                        <TextBlock Text="{x:Bind VM.NoSignalCountdownText, Mode=OneWay}" HorizontalAlignment="Center"
+                                                   Style="{StaticResource BodyStrongTextBlockStyle}" Foreground="Black" />
+                                        <ProgressBar Width="240" HorizontalAlignment="Center"
+                                                     Minimum="0" Maximum="1" Value="{x:Bind VM.NoSignalCountdownFraction, Mode=OneWay}"
+                                                     AutomationProperties.Name="{x:Bind VM.NoSignalCountdownText, Mode=OneWay}" />
+                                    </StackPanel>
+                                </StackPanel>
+                            </Grid>
                         </StackPanel>
                     </Border>
                 </Grid>

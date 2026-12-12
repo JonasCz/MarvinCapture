@@ -422,17 +422,13 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     [ObservableProperty] private bool _isMuted = true;
     [ObservableProperty] private bool _previewHasVideo;
 
-    [ObservableProperty] private string _noVideoText = "No device open";
-
     /// <summary>
-    /// The line over a live picture without a signal (the core's pin_format_preview_caption: the analog
-    /// decoder free-runs and sends frames, so the no-video card is hidden). "" = none.
+    /// The message box floating over the preview (black while there is no picture): its text and whether it
+    /// shows. With a session both come from the core (pin_preview_message, in ApplyStatus); without one it
+    /// shows the view model's own text (no device, opening, ...).
     /// </summary>
-    [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(PreviewCaptionVisible))]
-    private string _previewCaption = "";
-    public bool PreviewCaptionVisible => PreviewHasVideo && PreviewCaption.Length > 0;
-    partial void OnPreviewHasVideoChanged(bool value) => OnPropertyChanged(nameof(PreviewCaptionVisible));
+    [ObservableProperty] private string _noVideoText = "No device open";
+    [ObservableProperty] private bool _previewBoxVisible = true;
 
     /// <summary>
     /// No-signal timeout running during a capture: shown under "No camera or deck signal" as text and a
@@ -956,7 +952,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         StatusShortText = "No device open";
         IsCapturing = false;
         PreviewHasVideo = false;
-        PreviewCaption = "";
+        PreviewBoxVisible = true;
     }
 
     // ================================================================== deck
@@ -1253,14 +1249,13 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         ApplyDeckStatus(st.Deck, st.DeckBusy != 0);
 
         // One place says why there is no picture: the core's own sentence (bring-up step,
-        // "no camera found", "no signal on the composite input", ...).
-        NoVideoText = st.State switch
+        // "no camera found", "no signal on the composite input", ...) and whether to say it.
+        bool box = Native.PreviewMessage(in st, PreviewHasVideo, PreviewBoxVisible, out var boxText);
+        if (box)
         {
-            PinState.Preparing => st.Detail.Length > 0 ? st.Detail : "Preparing device…",
-            PinState.Error => string.IsNullOrEmpty(st.ErrorText) ? "Device error" : st.ErrorText,
-            _ => st.Detail.Length > 0 ? st.Detail : IsDvInput ? "No camera or deck signal." : "No video signal.",
-        };
-        PreviewCaption = Native.FormatPreviewCaption(in st);
+            NoVideoText = boxText;
+        }
+        PreviewBoxVisible = box;
         bool counting = st.State == PinState.Capturing && st.Signal == 0 && st.IdleStopRemainingS >= 0;
         if (counting)
         {

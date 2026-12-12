@@ -363,14 +363,12 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    /// <summary>Marvin animates only while the no-video card (or the no-signal box over a live picture) is
-    /// showing and the window is on screen.</summary>
+    /// <summary>Marvin animates only while the message box over the preview shows and the window is on screen.</summary>
     private void UpdateMarvinIdle()
     {
         bool minimized = AppWindow.Presenter is OverlappedPresenter { State: OverlappedPresenterState.Minimized };
         bool onScreen = !_closing && !minimized && AppWindow.IsVisible;
-        NoVideoMarvin.Active = !VM.PreviewHasVideo && onScreen;
-        CaptionMarvin.Active = VM.PreviewCaptionVisible && onScreen;
+        NoVideoMarvin.Active = VM.PreviewBoxVisible && onScreen;
     }
 
     // ================================================================== startup
@@ -767,9 +765,10 @@ public sealed partial class MainWindow : Window
 
     /// <summary>
     /// The taskbar thumbnail shows only the video area (ITaskbarList3::SetThumbnailClip, client
-    /// pixels), or the whole window when no preview area is visible. Without video it zooms in on
-    /// the no-video card's content (Marvin and the text), widened to 4:3 so the landscape
-    /// thumbnail is filled. Cheap: the shell is only called when the rectangle changes.
+    /// pixels), or the whole window when no preview area is visible. Always 4:3, the shape of the
+    /// thumbnail slot (the shell stretches another shape): a 16:9 picture is cropped at the sides.
+    /// Without video a 4:3 piece of the black with the message box at its foot. Cheap: the shell
+    /// is only called when the rectangle changes.
     /// </summary>
     private void UpdateThumbnailClip()
     {
@@ -781,15 +780,33 @@ public sealed partial class MainWindow : Window
             double s = xr.RasterizationScale;
             var p = PreviewFrame.TransformToVisual(RootGrid).TransformPoint(new Windows.Foundation.Point(0, 0));
             double x0 = p.X, y0 = p.Y, x1 = p.X + PreviewFrame.ActualWidth, y1 = p.Y + PreviewFrame.ActualHeight;
-            if (!VM.PreviewHasVideo && NoVideoContent.ActualWidth >= 1 && NoVideoContent.ActualHeight >= 1)
+            if (!VM.PreviewHasVideo && VM.PreviewBoxVisible && PreviewBox.ActualWidth >= 1 && PreviewBox.ActualHeight >= 1)
             {
-                const double pad = 24;
-                var c = NoVideoContent.TransformToVisual(RootGrid).TransformPoint(new Windows.Foundation.Point(0, 0));
-                double w = NoVideoContent.ActualWidth + 2 * pad, h = NoVideoContent.ActualHeight + 2 * pad;
-                w = Math.Max(w, h * 4 / 3);
-                double cx = c.X + NoVideoContent.ActualWidth / 2, cy = c.Y + NoVideoContent.ActualHeight / 2;
-                x0 = Math.Max(x0, cx - w / 2); x1 = Math.Min(x1, cx + w / 2);
-                y0 = Math.Max(y0, cy - h / 2); y1 = Math.Min(y1, cy + h / 2);
+                // the box at the foot of a 4:3 piece of the black above it, moved inside the preview
+                const double pad = 16;
+                var c = PreviewBox.TransformToVisual(RootGrid).TransformPoint(new Windows.Foundation.Point(0, 0));
+                double w = PreviewBox.ActualWidth + 2 * pad, h = w * 3 / 4;
+                if (h < PreviewBox.ActualHeight + 2 * pad)
+                {
+                    h = PreviewBox.ActualHeight + 2 * pad;
+                    w = h * 4 / 3;
+                }
+                double cx = c.X + PreviewBox.ActualWidth / 2, bottom = c.Y + PreviewBox.ActualHeight + pad;
+                double bl = Math.Clamp(cx - w / 2, x0, Math.Max(x0, x1 - w)), bt = Math.Clamp(bottom - h, y0, Math.Max(y0, y1 - h));
+                x0 = bl; y0 = bt;
+                x1 = Math.Min(x1, bl + w); y1 = Math.Min(y1, bt + h);
+            }
+            // 4:3: crop the wider side, centred
+            double cw43 = x1 - x0, ch43 = y1 - y0;
+            if (cw43 > ch43 * 4 / 3)
+            {
+                double cut = (cw43 - ch43 * 4 / 3) / 2;
+                x0 += cut; x1 -= cut;
+            }
+            else if (ch43 > cw43 * 3 / 4)
+            {
+                double cut = (ch43 - cw43 * 3 / 4) / 2;
+                y0 += cut; y1 -= cut;
             }
             int l = (int)Math.Round(x0 * s), t = (int)Math.Round(y0 * s);
             int r = (int)Math.Round(x1 * s), b = (int)Math.Round(y1 * s);
@@ -912,8 +929,7 @@ public sealed partial class MainWindow : Window
                     DispatcherQueue.TryEnqueue(() => OnDevicesChanged(sessionFailed: true));
                 }
                 break;
-            case nameof(MainViewModel.PreviewHasVideo):
-            case nameof(MainViewModel.PreviewCaptionVisible):
+            case nameof(MainViewModel.PreviewBoxVisible):
                 UpdateMarvinIdle();
                 break;
             case nameof(MainViewModel.IsCapturing):
@@ -1424,7 +1440,6 @@ public sealed partial class MainWindow : Window
         _meterTimer.Stop();
         _closing = true;
         NoVideoMarvin.Active = false;
-        CaptionMarvin.Active = false;
         Native.DevicesWake();
         _iconicThumb.Dispose();
         _preview?.Dispose();

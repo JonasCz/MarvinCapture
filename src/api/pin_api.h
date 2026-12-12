@@ -1678,15 +1678,18 @@ PIN_API void pin_format_retry_tooltip(const pin_status_snapshot_t *st, char *out
  * the decoder's standard (PAL, NTSC, PAL-M, PAL-N, PAL-60, NTSC-4.43, NTSC-J, SECAM). */
 PIN_API void pin_format_signal(const pin_status_snapshot_t *st, char *out, size_t cap);
 
-/* A line to lay over a live preview picture, "" for none. Without a signal the analog decoder
- * free-runs and keeps sending (dark, noisy) frames, so the preview has a picture while the
- * no-video card, which says why there is no signal, is hidden: this says it over the picture.
- * READY: the snapshot's detail ("No video signal on the composite input. Check ..."); while
- * capturing "No video signal on the S-Video input." (the GUI adds its stop countdown).
- * Only once the signal has been gone for 1 s (idle_s), so a short dropout on a worn tape does
- * not make it come and go. DV/HDV: always "" (no signal means no frames there, and the no-video
- * card shows). */
-PIN_API void pin_format_preview_caption(const pin_status_snapshot_t *st, char *out, size_t cap);
+/* The message box a GUI floats over its preview (black while there is no picture): whether to
+ * show it (1) and its text. has_picture: the preview drew a frame lately; shown: the box was up
+ * at the previous call. Without a picture it always shows (why: the bring-up step, the error,
+ * "No video signal on the composite input. Check ...", "No camera or deck signal.", "Waiting
+ * for the picture..." while the signal is there); with a picture and a signal never. A picture
+ * without a signal (the analog decoder free-runs and keeps sending dark, noisy frames): a box
+ * that is up stays up, so a device or input switch does not make it flash away and back;
+ * otherwise it comes after 1 s without a signal (idle_s), so a short dropout on a worn tape does
+ * not make it come and go. The GUI adds the preparing progress and the stop countdown. Without
+ * a session (st NULL) 1 and "" (the GUI has its own text: no device, opening, ...). */
+PIN_API int pin_preview_message(const pin_status_snapshot_t *st, int has_picture, int shown,
+                                char *out, size_t cap);
 
 /* "Frames 1,234 · 2 err · 0 drop" (dropped = frames_dropped + write_dropped),
  * and its multi-line tooltip: totals (since capture start while capturing, else since

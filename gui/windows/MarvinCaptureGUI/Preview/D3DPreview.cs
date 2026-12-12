@@ -286,7 +286,9 @@ public sealed class D3DPreview : IDisposable
     /// <summary>
     /// The last frame, display aspect applied, as a top-down 32-bit DIB section that fits in
     /// maxWidth x maxHeight (what DwmSetIconicThumbnail takes); the caller deletes it. 0 when
-    /// there is no frame. UI thread; D3D use is under _gate like every other caller's.
+    /// there is no frame. The bitmap is always 4:3, a 16:9 picture letterboxed in black: the shell
+    /// stretches a bitmap of another shape to its slot (a squeezed 16:9). UI thread; D3D use is
+    /// under _gate like every other caller's.
     /// </summary>
     public unsafe nint RenderThumbnail(int maxWidth, int maxHeight)
     {
@@ -302,9 +304,10 @@ public sealed class D3DPreview : IDisposable
                 LastThumbnailInfo = $"no bitmap: hasFrame={_hasLastFrame} device={_device is not null} textures={_texY is not null}";
                 return 0;
             }
-            Native.FitRect(_lastFrame.DarNum, _lastFrame.DarDen, maxWidth, maxHeight, out _, out _, out int w, out int h);
+            Native.FitRect(4, 3, maxWidth, maxHeight, out _, out _, out int w, out int h);
             w = Math.Clamp(w, 1, maxWidth);
             h = Math.Clamp(h, 1, maxHeight);
+            Native.FitRect(_lastFrame.DarNum, _lastFrame.DarDen, w, h, out int px, out int py, out int pw, out int ph);
 
             var desc = new Texture2DDescription
             {
@@ -325,7 +328,8 @@ public sealed class D3DPreview : IDisposable
             using var staging = _device.CreateTexture2D(desc);
 
             _context.OMSetRenderTargets(rtv);
-            _context.RSSetViewport(new Viewport(0, 0, w, h));
+            _context.ClearRenderTargetView(rtv, new Color4(0, 0, 0, 1));
+            _context.RSSetViewport(new Viewport(px, py, Math.Max(1, pw), Math.Max(1, ph)));
             DrawQuad();
             _context.CopyResource(staging, target);
 

@@ -368,9 +368,14 @@ enum Pin {
     static func formatSignal(_ st: pin_status_snapshot_t) -> String {
         withStatus(st) { p in format { pin_format_signal(p, $0, $1) } }
     }
-    /// The line over a live picture without a signal (the analog decoder free-runs), "" for none.
-    static func formatPreviewCaption(_ st: pin_status_snapshot_t) -> String {
-        withStatus(st) { p in format { pin_format_preview_caption(p, $0, $1) } }
+    /// Whether the message box over the preview shows, and its text (pin_preview_message: the core
+    /// decides, with the box's last state so it does not flash during a device or input switch).
+    static func previewMessage(_ st: pin_status_snapshot_t, hasPicture: Bool, shown: Bool) -> (show: Bool, text: String) {
+        var show = false
+        let text = withStatus(st) { p in
+            format { show = pin_preview_message(p, hasPicture ? 1 : 0, shown ? 1 : 0, $0, $1) != 0 }
+        }
+        return (show, text)
     }
     static func formatFrames(_ st: pin_status_snapshot_t) -> String {
         withStatus(st) { p in format { pin_format_frames(p, $0, $1) } }

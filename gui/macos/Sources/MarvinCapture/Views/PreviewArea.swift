@@ -30,8 +30,10 @@ struct PreviewArea: View {
             ZStack {
                 ZStack {
                     PreviewView(model: model)
-                    if !model.previewHasVideo { NoVideoCard(model: model) }
-                    else if !model.previewCaption.isEmpty { PreviewCaption(model: model) }
+                    // no picture (no device, preparing, no signal, a new device's first frames): black,
+                    // never the last frame of whatever showed before
+                    if !model.previewHasVideo { Color.black }
+                    if model.previewBoxVisible { PreviewMessageBox(model: model) }
                 }
                 .frame(width: CGFloat(Swift.max(1, fit.width)), height: CGFloat(Swift.max(1, fit.height)))
             }
@@ -41,27 +43,44 @@ struct PreviewArea: View {
     }
 }
 
-/// No signal over a live picture: without one the analog decoder free-runs and keeps sending (dark,
-/// noisy) frames, so the card is hidden. A small floating version of it, light in both appearances (it
-/// sits on a dark picture). The line is the core's (after 1 s without a signal), the countdown the card's.
-struct PreviewCaption: View {
+/// The one message box, floating over the black or a live picture (the analog decoder free-runs without a
+/// signal and sends dark frames): Marvin, why there is no picture, the preparing progress, the no-signal
+/// countdown. Whether it shows and its text are the core's (pin_preview_message: it stays up through a
+/// device or input switch, and over a picture comes only after 1 s without a signal). Light in both
+/// appearances.
+struct PreviewMessageBox: View {
     let model: WindowModel
 
     var body: some View {
-        VStack(spacing: 8) {
-            MarvinIdleView(size: CGSize(width: 72, height: 60))   // animated only while this box shows
-            Text(model.previewCaption)
-                .multilineTextAlignment(.center)
-                .frame(maxWidth: 360)
-            if model.noSignalCountdownVisible {
-                VStack(spacing: 6) {
-                    Text(model.noSignalCountdownText).fontWeight(.semibold)
-                    ProgressView(value: model.noSignalCountdownFraction, total: 1)
-                        .progressViewStyle(.linear)
-                        .frame(width: 240)
-                        .accessibilityLabel(model.noSignalCountdownText)
+        // One fixed size whatever it says, so it does not jump as the text changes: the text area below
+        // Marvin holds three lines (the longest texts take two at this width), or two and the countdown,
+        // centred in it.
+        VStack(spacing: 6) {
+            MarvinIdleView(size: CGSize(width: 108, height: 90))   // animated only while this box shows
+            VStack(spacing: 8) {
+                Text(model.noVideoText)
+                    .multilineTextAlignment(.center)
+                    .lineLimit(3)
+                    .textSelection(.enabled)
+                if model.progressVisible {
+                    Group {
+                        if model.progressIndeterminate { ProgressView().progressViewStyle(.linear) }
+                        else { ProgressView(value: model.progressValue, total: 100).progressViewStyle(.linear) }
+                    }
+                    .frame(width: 240)
+                    .accessibilityLabel("Preparing the device")
+                }
+                if model.noSignalCountdownVisible {
+                    VStack(spacing: 6) {
+                        Text(model.noSignalCountdownText).fontWeight(.semibold)
+                        ProgressView(value: model.noSignalCountdownFraction, total: 1)
+                            .progressViewStyle(.linear)
+                            .frame(width: 240)
+                            .accessibilityLabel(model.noSignalCountdownText)
+                    }
                 }
             }
+            .frame(width: 360, height: 80)   // the text area: its content centred
         }
         .foregroundStyle(.black)
         .environment(\.colorScheme, .light)
@@ -70,44 +89,7 @@ struct PreviewCaption: View {
         .padding(.bottom, 16)
         .background(Color(white: 0.976).opacity(0.88), in: RoundedRectangle(cornerRadius: 8))
         .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.black.opacity(0.14)))
-        .padding(16)
+        .padding(EdgeInsets(top: 16, leading: 16, bottom: 56, trailing: 16))
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
-    }
-}
-
-/// Why there is no picture: the core's sentence, the preparing progress, the no-signal countdown.
-struct NoVideoCard: View {
-    let model: WindowModel
-
-    var body: some View {
-        VStack(spacing: 12) {
-            MarvinIdleView()   // animated only while this card shows
-            Text(model.noVideoText)
-                .multilineTextAlignment(.center)
-                .foregroundStyle(.secondary)
-                .frame(maxWidth: 280)   // same as Windows: a compact card
-                .textSelection(.enabled)
-            if model.progressVisible {
-                Group {
-                    if model.progressIndeterminate { ProgressView().progressViewStyle(.linear) }
-                    else { ProgressView(value: model.progressValue, total: 100).progressViewStyle(.linear) }
-                }
-                .frame(width: 240)
-                .accessibilityLabel("Preparing the device")
-            }
-            if model.noSignalCountdownVisible {
-                VStack(spacing: 6) {
-                    Text(model.noSignalCountdownText).fontWeight(.semibold)
-                    ProgressView(value: model.noSignalCountdownFraction, total: 1)
-                        .progressViewStyle(.linear)
-                        .frame(width: 240)
-                        .accessibilityLabel(model.noSignalCountdownText)
-                }
-            }
-        }
-        .padding(16)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color(nsColor: .controlBackgroundColor))
-        .overlay(Rectangle().strokeBorder(.separator))
     }
 }

@@ -1393,21 +1393,39 @@ void pin_format_signal(const pin_status_snapshot_t *st, char *out, size_t cap)
         snprintf(out, cap, "%s", type);
 }
 
-void pin_format_preview_caption(const pin_status_snapshot_t *st, char *out, size_t cap)
+int pin_preview_message(const pin_status_snapshot_t *st, int has_picture, int shown,
+                        char *out, size_t cap)
 {
-    if (!out || cap == 0)
-        return;
-    out[0] = 0;
-    /* a short dropout on a worn tape must not make it come and go */
-    const double delay_s = 1.0;
-    if (!st || st->signal || st->input == PIN_INPUT_DV || st->idle_s < delay_s ||
-        (st->state != PIN_STATE_READY && st->state != PIN_STATE_CAPTURING))
-        return;
-    if (st->state == PIN_STATE_READY && st->detail[0])
+    if (out && cap)
+        out[0] = 0;
+    if (!st)
+        return 1;
+    int show;
+    if (!has_picture)
+        show = 1;
+    else if (st->signal)
+        show = 0;
+    else
+        /* a picture without a signal: the analog decoder free-running. A box already up stays
+         * (a device or input switch goes from "no picture" to this without it flashing away);
+         * otherwise it waits 1 s, so a short dropout on a worn tape does not make it come and go. */
+        show = shown || st->idle_s >= 1.0;
+    if (!show || !out || cap == 0)
+        return show;
+    if (st->state == PIN_STATE_PREPARING)
+        snprintf(out, cap, "%s", st->detail[0] ? st->detail : "Preparing device\xe2\x80\xa6");
+    else if (st->state == PIN_STATE_ERROR)
+        snprintf(out, cap, "%s", st->error_text[0] ? st->error_text : "Device error");
+    else if (st->detail[0])
         snprintf(out, cap, "%s", st->detail);
+    else if (st->signal)
+        snprintf(out, cap, "Waiting for the picture\xe2\x80\xa6");
+    else if (st->input == PIN_INPUT_DV)
+        snprintf(out, cap, "No camera or deck signal.");
     else
         snprintf(out, cap, "No video signal on the %s input.",
                  st->input == PIN_INPUT_SVIDEO ? "S-Video" : "composite");
+    return show;
 }
 
 void pin_format_frames(const pin_status_snapshot_t *st, char *out, size_t cap)

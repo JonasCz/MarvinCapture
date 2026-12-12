@@ -786,15 +786,17 @@ public static unsafe partial class Native
     }
 
     [LibraryImport(Lib)]
-    private static partial void pin_format_preview_caption(in PinStatusSnapshot st, byte* out_, nuint cap);
+    private static partial int pin_preview_message(in PinStatusSnapshot st, int hasPicture, int shown, byte* out_, nuint cap);
 
-    /// <summary>The line over a live picture without a signal (the analog decoder free-runs), "" for none.</summary>
-    public static string FormatPreviewCaption(in PinStatusSnapshot st)
+    /// <summary>Whether the message box over the preview shows, and its text (pin_preview_message: the core
+    /// decides, with the box's last state so it does not flash during a device or input switch).</summary>
+    public static bool PreviewMessage(in PinStatusSnapshot st, bool hasPicture, bool shown, out string text)
     {
         const int cap = 512;
         byte* buf = stackalloc byte[cap];
-        pin_format_preview_caption(in st, buf, (nuint)cap);
-        return Utf8Fixed.Get(buf, cap);
+        bool show = pin_preview_message(in st, hasPicture ? 1 : 0, shown ? 1 : 0, buf, (nuint)cap) != 0;
+        text = Utf8Fixed.Get(buf, cap);
+        return show;
     }
 
     [LibraryImport(Lib)]

@@ -442,10 +442,11 @@ final class WindowModel {
 
     /// What a click on the mute button does.
     var muteActionName: String { isMuted ? "Unmute" : "Mute" }
+    /// The message box floating over the preview (black while there is no picture): its text and whether it
+    /// shows. With a session both come from the core (pin_preview_message, in applyStatus); without one it
+    /// shows the model's own text (no device, opening, ...).
     private(set) var noVideoText = "No device open"
-    /// The line over a live picture without a signal (pin_format_preview_caption: the analog decoder
-    /// free-runs and sends frames, so the no-video card is hidden). "" = none.
-    private(set) var previewCaption = ""
+    private(set) var previewBoxVisible = true
 
     /// No-signal timeout running during a capture: text and a bar that shrinks to 0.
     private(set) var noSignalCountdownVisible = false
@@ -951,7 +952,7 @@ final class WindowModel {
         statusShortText = "No device open"
         isCapturing = false
         previewHasVideo = false
-        previewCaption = ""
+        previewBoxVisible = true
     }
 
     /// Handles what the session still holds before it is closed: events are drained only while a session
@@ -1362,18 +1363,10 @@ final class WindowModel {
         applyDeckStatus(st.deck, busy: st.deck_busy != 0)
 
         // One place says why there is no picture: the core's own sentence (bring-up step,
-        // "no camera found", "no signal on the composite input", ...).
-        let detail = cString(st.detail)
-        switch st.state {
-        case PIN_STATE_PREPARING:
-            set(\.noVideoText, detail.isEmpty ? "Preparing device…" : detail)
-        case PIN_STATE_ERROR:
-            let e = cString(st.error_text)
-            set(\.noVideoText, e.isEmpty ? "Device error" : e)
-        default:
-            set(\.noVideoText, detail.isEmpty ? (isDvInput ? "No camera or deck signal." : "No video signal.") : detail)
-        }
-        set(\.previewCaption, Pin.formatPreviewCaption(st))
+        // "no camera found", "no signal on the composite input", ...) and whether to say it.
+        let box = Pin.previewMessage(st, hasPicture: previewHasVideo, shown: previewBoxVisible)
+        if box.show { set(\.noVideoText, box.text) }
+        set(\.previewBoxVisible, box.show)
         let counting = st.state == PIN_STATE_CAPTURING && st.signal == 0 && st.idle_stop_remaining_s >= 0
         if counting {
             let left = Pin.formatRemaining(st.idle_stop_remaining_s)

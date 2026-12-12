@@ -92,10 +92,10 @@ public final class MainActivity extends Activity implements CaptureService.Liste
 
     private MainLayout root;
     private SurfaceView surface;
-    private LinearLayout card, recBadge, banner, controls, captionBox;
-    private TextView cardText, countdownText, recText, bannerTitle, bannerText, captionText, captionCountText;
+    private LinearLayout card, box, recBadge, banner, controls;
+    private TextView cardText, countdownText, recText, bannerTitle, bannerText;
     private TextView statusShort, signalLine, framesLine, storageLine, caption;
-    private ProgressBar cardProgress, countdownBar, captionCountBar;
+    private ProgressBar cardProgress, countdownBar;
     private MarvinIdleView marvin;
     private LevelMeterView meters;
     private Glyphs.Button speaker, gear;
@@ -402,29 +402,50 @@ public final class MainActivity extends Activity implements CaptureService.Liste
         });
         preview.addView(surface);
 
+        // the message layer: black while there is no picture (never the last frame of whatever showed
+        // before), with the one message box centred on it, or on a live picture without a signal (the
+        // analog decoder free-runs and sends dark frames). Whether the box shows and its text are the
+        // core's (pin_preview_message: it stays up through a device or input switch, and over a picture
+        // comes only after 1 s without a signal). The box is light in both themes.
         card = Ui.column(this);
         card.setGravity(Gravity.CENTER);
-        card.setBackgroundColor(Ui.CARD);
         int pad = Ui.dp(this, 20);
         card.setPadding(pad, pad, pad, pad);
-        marvin = new MarvinIdleView(this);
-        card.addView(marvin, new LinearLayout.LayoutParams(-1, 0, 1));   // takes what the text leaves
-        cardText = Ui.text(this, "", 14, Ui.TEXT2);
+        box = Ui.column(this);
+        box.setGravity(Gravity.CENTER_HORIZONTAL);
+        GradientDrawable boxBg = new GradientDrawable();
+        boxBg.setColor(0xe0f9f9f9);
+        boxBg.setStroke(Math.max(1, Ui.dp(this, 1)), 0x24000000);
+        boxBg.setCornerRadius(Ui.dp(this, 8));
+        box.setBackground(boxBg);
+        box.setPadding(Ui.dp(this, 20), Ui.dp(this, 14), Ui.dp(this, 20), Ui.dp(this, 16));
+        // One fixed size whatever it says, so it does not jump as the text changes (it fits a 360 dp
+        // phone): the text area below Marvin holds the longest texts (up to five lines here: the
+        // Android-only "not supported" text), or two lines and the countdown, centred in it.
+        marvin = new MarvinIdleView(this);   // animates while shown
+        box.addView(marvin, new LinearLayout.LayoutParams(Ui.dp(this, 108), Ui.dp(this, 90)));
+        LinearLayout textArea = Ui.column(this);
+        textArea.setGravity(Gravity.CENTER);
+        textArea.setPadding(0, Ui.dp(this, 6), 0, 0);
+        cardText = Ui.text(this, "", 14, 0xff000000);
         cardText.setGravity(Gravity.CENTER);
-        cardText.setMaxWidth(Ui.dp(this, 420));
-        cardText.setPadding(0, Ui.dp(this, 12), 0, 0);
-        card.addView(cardText, Ui.wrap());
+        cardText.setMaxLines(5);
+        cardText.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        textArea.addView(cardText, new LinearLayout.LayoutParams(-1, -2));
         cardProgress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
         cardProgress.setMax(100);
-        card.addView(cardProgress, new LinearLayout.LayoutParams(Ui.dp(this, 220), -2));
-        countdownText = Ui.text(this, "", 14, Ui.TEXT);
+        textArea.addView(cardProgress, new LinearLayout.LayoutParams(Ui.dp(this, 220), -2));
+        countdownText = Ui.text(this, "", 14, 0xff000000);
         countdownText.setTypeface(Typeface.DEFAULT_BOLD);
-        countdownText.setPadding(0, Ui.dp(this, 10), 0, 0);
-        card.addView(countdownText, Ui.wrap());
+        countdownText.setPadding(0, Ui.dp(this, 8), 0, 0);
+        textArea.addView(countdownText, Ui.wrap());
         countdownBar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
         countdownBar.setMax(1000);
-        card.addView(countdownBar, new LinearLayout.LayoutParams(Ui.dp(this, 220), -2));
-        card.setOnClickListener(v -> {
+        textArea.addView(countdownBar, new LinearLayout.LayoutParams(Ui.dp(this, 220), -2));
+        box.addView(textArea, new LinearLayout.LayoutParams(-1, Ui.dp(this, 106)));
+        card.addView(box, new LinearLayout.LayoutParams(Ui.dp(this, 320), -2));
+        // on the box, not the layer: over a live picture a tap elsewhere is the preview's (shows the panel)
+        box.setOnClickListener(v -> {
             // a session in the error state: close it and open the device afresh
             if (svc != null && svc.hasSession() && svc.status().state() == Core.STATE_ERROR) {
                 svc.closeSession("");
@@ -468,33 +489,6 @@ public final class MainActivity extends Activity implements CaptureService.Liste
         scrimTop = new View(this);
         scrimTop.setBackground(scrim);
         preview.addView(scrimTop);
-        // no signal over a live picture: without one the analog decoder free-runs and keeps sending
-        // (dark, noisy) frames, so the card is hidden. A small floating version of it, light in both
-        // themes (it sits on a dark picture); the line is the core's (pin_format_preview_caption, after
-        // 1 s without a signal), the countdown the card's. MainLayout.PreviewFrame child 4.
-        captionBox = Ui.column(this);
-        captionBox.setGravity(Gravity.CENTER_HORIZONTAL);
-        GradientDrawable capBg = new GradientDrawable();
-        capBg.setColor(0xe0f9f9f9);
-        capBg.setStroke(Math.max(1, Ui.dp(this, 1)), 0x24000000);
-        capBg.setCornerRadius(Ui.dp(this, 8));
-        captionBox.setBackground(capBg);
-        captionBox.setPadding(Ui.dp(this, 20), Ui.dp(this, 14), Ui.dp(this, 20), Ui.dp(this, 16));
-        captionBox.addView(new MarvinIdleView(this), new LinearLayout.LayoutParams(Ui.dp(this, 72), Ui.dp(this, 60)));   // animates while shown
-        captionText = Ui.text(this, "", 14, 0xff000000);
-        captionText.setGravity(Gravity.CENTER);
-        captionText.setMaxWidth(Ui.dp(this, 360));
-        captionText.setPadding(0, Ui.dp(this, 8), 0, 0);
-        captionBox.addView(captionText, Ui.wrap());
-        captionCountText = Ui.text(this, "", 14, 0xff000000);
-        captionCountText.setTypeface(Typeface.DEFAULT_BOLD);
-        captionCountText.setPadding(0, Ui.dp(this, 8), 0, 0);
-        captionBox.addView(captionCountText, Ui.wrap());
-        captionCountBar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
-        captionCountBar.setMax(1000);
-        captionBox.addView(captionCountBar, new LinearLayout.LayoutParams(Ui.dp(this, 220), -2));
-        captionBox.setVisibility(View.GONE);
-        preview.addView(captionBox);
         // a tap on the picture shows the hidden panel for a moment while capturing (overlay mode)
         preview.setOnClickListener(v -> {
             if (overlay && capturingNow) {
@@ -687,33 +681,21 @@ public final class MainActivity extends Activity implements CaptureService.Liste
         }
         hasVideo = video;
         updateBars(video);
-        show(card, !video);
         show(scrimTop, video);
-        String caption = video ? st.text(Core.SS_PREVIEW_CAPTION) : "";
-        show(captionBox, !caption.isEmpty());
-        set(captionText, caption);
-        boolean counting = has && state == Core.STATE_CAPTURING && !st.signal() && st.d[Core.SD_IDLE_LEFT] >= 0;
-        String countdown = counting ? "Stopping capture in " + st.text(Core.SS_IDLE_LEFT) : "";
-        double idleTotal = st.d[Core.SD_IDLE_TOTAL];   // the running capture's own timeout
-        int countdownPos = counting && idleTotal > 0 ? (int) (1000 * Math.min(1, st.d[Core.SD_IDLE_LEFT] / idleTotal)) : 0;
-        show(captionCountText, counting);
-        show(captionCountBar, counting);
-        if (counting) {
-            set(captionCountText, countdown);
-            captionCountBar.setProgress(countdownPos);
+        String why;
+        boolean boxShown = box.getVisibility() == View.VISIBLE;
+        if (!has) {
+            why = svc.cardText();
+        } else {
+            why = Core.previewMessage(state, st.input(), st.signal() ? 1 : 0, st.d[Core.SD_IDLE],
+                    st.text(Core.SS_DETAIL), st.text(Core.SS_ERROR), video, boxShown);
+            if (why != null && state == Core.STATE_ERROR) why += "\n\nTap to try again.";
         }
-        if (!video) {
-            String why;
-            if (!has) {
-                why = svc.cardText();
-            } else if (state == Core.STATE_PREPARING) {
-                why = st.text(Core.SS_DETAIL).isEmpty() ? "Preparing device…" : st.text(Core.SS_DETAIL);
-            } else if (state == Core.STATE_ERROR) {
-                why = (st.text(Core.SS_ERROR).isEmpty() ? "Device error" : st.text(Core.SS_ERROR)) + "\n\nTap to try again.";
-            } else {
-                why = !st.text(Core.SS_DETAIL).isEmpty() ? st.text(Core.SS_DETAIL)
-                        : st.input() == Core.INPUT_DV ? "No camera or deck signal." : "No video signal.";
-            }
+        boolean showBox = why != null;
+        card.setBackgroundColor(video ? 0 : Color.BLACK);
+        show(card, !video || showBox);
+        show(box, showBox);
+        if (showBox) {
             set(cardText, why);
             boolean prep = has && state == Core.STATE_PREPARING;
             show(cardProgress, prep);
@@ -722,11 +704,13 @@ public final class MainActivity extends Activity implements CaptureService.Liste
                 cardProgress.setIndeterminate(p < 0);
                 if (p >= 0) cardProgress.setProgress(p);
             }
+            boolean counting = has && state == Core.STATE_CAPTURING && !st.signal() && st.d[Core.SD_IDLE_LEFT] >= 0;
             show(countdownText, counting);
             show(countdownBar, counting);
             if (counting) {
-                set(countdownText, countdown);
-                countdownBar.setProgress(countdownPos);
+                set(countdownText, "Stopping capture in " + st.text(Core.SS_IDLE_LEFT));
+                double total = st.d[Core.SD_IDLE_TOTAL];   // the running capture's own timeout
+                countdownBar.setProgress(total > 0 ? (int) (1000 * Math.min(1, st.d[Core.SD_IDLE_LEFT] / total)) : 0);
             }
         }
 
@@ -807,7 +791,8 @@ public final class MainActivity extends Activity implements CaptureService.Liste
     /** Status / navigation bar icons: dark ones on the light theme, except over a black picture. */
     private void updateBars(boolean video) {
         // landscape: the picture is behind the bars; the status bar fades into the panel colour, so the theme's
-        // icons do; portrait: the bar is over the preview's black, unless the card (the theme's colour) shows
+        // icons do; portrait: the bar is over the preview's black (black without a picture too)
+        video = true;
         boolean lib = library != null && library.isOpen();
         boolean land = root.isLandscape();
         boolean lightStatus = !Ui.dark && (lib || !(video && !land));

@@ -680,8 +680,8 @@ MJ_FN(jint, pollEvent)(JNIEnv *env, jclass c, jlong s, jintArray a, jobjectArray
  * Index order = Core.ST_* (ints), SL_* (longs), SD_* (doubles), SS_* (strings). */
 #define N_INTS 32
 #define N_LONGS 7
-#define N_DOUBLES 10
-#define N_STRS 21
+#define N_DOUBLES 11
+#define N_STRS 20
 
 MJ_FN(jint, getStatus)(JNIEnv *env, jclass c, jlong h, jintArray ints, jlongArray longs,
                        jdoubleArray dbls, jobjectArray strs)
@@ -724,6 +724,7 @@ MJ_FN(jint, getStatus)(JNIEnv *env, jclass c, jlong h, jintArray ints, jlongArra
         st.elapsed_s, st.idle_stop_remaining_s, st.duration_remaining_s,
         st.audio_peak_db[0], st.audio_peak_db[1], st.est_seconds_left,
         st.audio_rms_db[0], st.audio_rms_db[1], st.capture_idle_stop_s, st.capture_duration_s,
+        st.idle_s,
     };
     if (ints && (*env)->GetArrayLength(env, ints) >= N_INTS)
         (*env)->SetIntArrayRegion(env, ints, 0, N_INTS, iv);
@@ -735,8 +736,7 @@ MJ_FN(jint, getStatus)(JNIEnv *env, jclass c, jlong h, jintArray ints, jlongArra
         return PIN_OK;
 
     char state[128], signal[128], frames[256], frames_detail[1024], sizes[128], free_text[256],
-         storage_detail[1024], line[512], idle_left[64] = "", dur_left[64] = "",
-         caption[PIN_TEXT_MAX + 64];
+         storage_detail[1024], line[512], idle_left[64] = "", dur_left[64] = "";
     pin_format_state(&st, state, sizeof(state));
     pin_format_signal(&st, signal, sizeof(signal));
     pin_format_frames(&st, frames, sizeof(frames));
@@ -745,7 +745,6 @@ MJ_FN(jint, getStatus)(JNIEnv *env, jclass c, jlong h, jintArray ints, jlongArra
     pin_format_storage_free(&st, free_text, sizeof(free_text));
     pin_format_storage_detail(&st, storage_detail, sizeof(storage_detail));
     pin_format_status_line(&st, line, sizeof(line));
-    pin_format_preview_caption(&st, caption, sizeof(caption));
     if (st.idle_stop_remaining_s >= 0)
         pin_format_remaining(st.idle_stop_remaining_s, idle_left, sizeof(idle_left));
     if (st.duration_remaining_s >= 0)
@@ -758,7 +757,7 @@ MJ_FN(jint, getStatus)(JNIEnv *env, jclass c, jlong h, jintArray ints, jlongArra
         short_text, state, signal, frames, frames_detail, sizes, free_text, storage_detail,
         st.detail, st.error_text, st.stop_text, st.current_file, st.video_label, st.timecode,
         line, pin_manual_capture_block_text(deck_available, st.deck, st.signal), idle_left, dur_left,
-        deck_state, deck_tip, caption,
+        deck_state, deck_tip,
     };
     for (int i = 0; i < N_STRS; i++) {
         jstring js = mj_string(env, sv[i]);
@@ -766,6 +765,28 @@ MJ_FN(jint, getStatus)(JNIEnv *env, jclass c, jlong h, jintArray ints, jlongArra
         (*env)->DeleteLocalRef(env, js);
     }
     return PIN_OK;
+}
+
+/* pin_preview_message() on the snapshot fields it reads (the activity has them from getStatus and
+ * knows the picture and the box): the box's text, or null to hide it. */
+MJ_FN(jstring, previewMessage)(JNIEnv *env, jclass c, jint state, jint input, jint signal,
+                               jdouble idle_s, jstring detail, jstring error, jboolean has_picture,
+                               jboolean shown)
+{
+    (void)c;
+    pin_status_snapshot_t st;
+    memset(&st, 0, sizeof(st));
+    st.size = sizeof(st);
+    st.state = (pin_state_t)state;
+    st.input = (pin_input_t)input;
+    st.signal = signal;
+    st.idle_s = idle_s;
+    mj_utf8(env, detail, st.detail, sizeof(st.detail));
+    mj_utf8(env, error, st.error_text, sizeof(st.error_text));
+    char out[PIN_TEXT_MAX + 64];
+    if (!pin_preview_message(&st, has_picture, shown, out, sizeof(out)))
+        return NULL;
+    return mj_string(env, out);
 }
 
 /* ---- playback of captured files (the library) -------------------------------------------- */

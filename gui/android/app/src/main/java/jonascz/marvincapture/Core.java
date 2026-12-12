@@ -101,13 +101,13 @@ final class Core {
     // doubles
     static final int SD_ELAPSED = 0, SD_IDLE_LEFT = 1, SD_DURATION_LEFT = 2, SD_PEAK_L = 3, SD_PEAK_R = 4,
             SD_EST_LEFT = 5, SD_RMS_L = 6, SD_RMS_R = 7, SD_IDLE_TOTAL = 8, SD_DURATION_TOTAL = 9,
-            SD_COUNT = 10;
+            SD_IDLE = 10, SD_COUNT = 11;
     // strings
     static final int SS_SHORT = 0, SS_STATE = 1, SS_SIGNAL = 2, SS_FRAMES = 3, SS_FRAMES_DETAIL = 4,
             SS_SIZES = 5, SS_STORAGE_FREE = 6, SS_STORAGE_DETAIL = 7, SS_DETAIL = 8, SS_ERROR = 9,
             SS_STOP_TEXT = 10, SS_CURRENT_FILE = 11, SS_VIDEO_LABEL = 12, SS_TIMECODE = 13,
             SS_STATUS_LINE = 14, SS_MANUAL_BLOCK = 15, SS_IDLE_LEFT = 16, SS_DURATION_LEFT = 17,
-            SS_DECK_STATE = 18, SS_DECK_TIP = 19, SS_PREVIEW_CAPTION = 20, SS_COUNT = 21;
+            SS_DECK_STATE = 18, SS_DECK_TIP = 19, SS_COUNT = 20;
 
     // ---- process-wide ----------------------------------------------------------------------
 
@@ -195,6 +195,9 @@ final class Core {
     static native void previewDetach(long renderer);
     static native void previewSetVisible(long renderer, boolean visible);
     static native int previewInfo(long renderer, int[] dar);
+    /** pin_preview_message: the text of the box over the preview, or null to hide it. */
+    static native String previewMessage(int state, int input, int signal, double idleS, String detail,
+                                        String error, boolean hasPicture, boolean shown);
 
     // ---- audio (audio.c) -----------------------------------------------------------------------
 
