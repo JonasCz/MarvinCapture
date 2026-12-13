@@ -447,20 +447,36 @@ static pinnacle_status_t power_up(pinnacle_analog_t *a)
     if (!dev->model || dev->model->cr_config) { /* classic firmware has no 0c */
         if ((st = pinnacle_cfg_op(dev, 0x0c, 0x01, &r)) != PINNACLE_OK)
             return st;
-        if (r)
-            sleep_ms(1000);   /* FUN_0002cabc: the device asks for a second */
+        /* FUN_0002cabc waits a second when the reply is 1; the vendor's 500-USB cold-boot trace
+         * (protocol_data.h) has 1249 ms between 0c and the decoder reset. The 500 needs the
+         * longer wait, so it is taken whatever the reply. */
+        pin_logf(PIN_LOG_DEBUG, "pinnacle: power-up 0c answered %02x\n", r);
+        sleep_ms(1250);
     }
     if ((st = pinnacle_cfg_chip_reset(dev, decoder_addr(dev))) != PINNACLE_OK)
         return st;
+    /* The trace waits 59 ms after the reset before it reads the decoder. A cold 500-USB's
+     * decoder may answer only later, or only once a design is in the FPGA: then its init waits
+     * for analog_bringup(), which writes the whole table again after the upload and fails
+     * there if the decoder still does not answer. */
+    sleep_ms(60);
     uint8_t ver = 0;
-    if (pinnacle_i2c_read(dev, decoder_addr(dev), 0x00, &ver) != PINNACLE_OK)
-        pin_logf(PIN_LOG_WARN, "pinnacle: SAA7113 did not answer\n");
-    else
+    int answered = 0;
+    for (int i = 0; i < 10 && !answered; i++) {
+        if (i)
+            sleep_ms(50);
+        answered = pinnacle_i2c_read(dev, decoder_addr(dev), 0x00, &ver) == PINNACLE_OK;
+    }
+    if (answered) {
         pin_logf(PIN_LOG_DEBUG, "pinnacle: video decoder at I2C 0x%02x answered, chip version %02x\n",
                  decoder_addr(dev), ver);
-    if ((st = saa_write_table(a, saa7113_init, sizeof(saa7113_init) / sizeof(saa7113_init[0]))) !=
-        PINNACLE_OK)
-        return st;
+        if ((st = saa_write_table(a, saa7113_init,
+                                  sizeof(saa7113_init) / sizeof(saa7113_init[0]))) != PINNACLE_OK)
+            return st;
+    } else {
+        pin_logf(PIN_LOG_INFO, "pinnacle: the video decoder does not answer before the FPGA "
+                 "design is loaded; it is initialised after the upload\n");
+    }
     if ((st = pinnacle_cfg_chip_reset(dev, 0x00)) != PINNACLE_OK)
         return st;
     return pinnacle_cfg_chip_reset(dev, CAPTURE_ADDR);
