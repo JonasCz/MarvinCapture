@@ -30,6 +30,7 @@ const char *pin_drop_cause_text(pin_drop_cause_t cause)
     case PIN_DROP_HDV_GATE:     return "lost waiting for an HDV sequence header";
     case PIN_DROP_ANALOG_SHORT: return "repeated because the frame came short";
     case PIN_DROP_ANALOG_DUP:   return "repeated by the device";
+    case PIN_DROP_ANALOG_MISSING: return "repeated because the decoder made no frame";
     default:                    return "dropped";
     }
 }
@@ -54,7 +55,10 @@ const char *pin_drop_hint(pin_drop_cause_t cause, int prev_tape_err)
                "before it are lost.";
     case PIN_DROP_ANALOG_SHORT:
         return "The USB bus did not keep up (another busy device on the controller, a hub, USB power "
-               "saving) or the source lost sync.";
+               "saving).";
+    case PIN_DROP_ANALOG_MISSING:
+        return "The source's sync was unstable (VCR tracking, a worn tape, a weak signal), so the "
+               "video decoder made no frame there; not a USB problem.";
     case PIN_DROP_ANALOG_DUP:
         return "The device's video decoder lost a frame: usually an unstable source (VCR tracking, a "
                "worn tape, a weak signal).";

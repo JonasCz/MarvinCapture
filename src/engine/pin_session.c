@@ -27,6 +27,7 @@
 #include "dv_error.h"
 #include "hdv_error.h"
 #include "pin_estimate.h"
+#include "pin_signal_gap.h"
 #include "pin_freeprobe.h"
 #include "pin_handover.h"
 #include "pin_format_opts.h"
@@ -1591,6 +1592,7 @@ static void reset_frame_counters(pin_session_t *s)
     s->sinkf_error = s->sinkf_repeated = 0;
     s->err_video_blocks = s->err_audio_blocks = s->err_missing_blocks = 0;
     memset(&s->drops, 0, sizeof(s->drops));
+    s->frames_signal_gap = 0;
     s->drop_lines = 0;
     s->err_lines = 0;
     pin_playdir_reset(&s->playdir);
@@ -3056,6 +3058,10 @@ static void capture_report_end(pin_session_t *s, pin_stop_reason_t why, const ch
         if (pin_drop_summary(&dc, sum, sizeof(sum)) || sum[0])
             pin_logf(PIN_LOG_WARN, "session: capture summary: %s\n", sum);
     }
+    if (s->frames_signal_gap)
+        pin_logf(PIN_LOG_INFO, "session: %llu frame(s) repeated where the source's sync changed "
+                 "(signal lost or regained); the source had no picture there, so they are not "
+                 "counted as dropped\n", (unsigned long long)s->frames_signal_gap);
     pin_logf(why == PIN_STOP_USER ? PIN_LOG_INFO : PIN_LOG_WARN, "session: %s\n", s->stop_text);
     pin_session_push_event(s, PIN_EVT_CAPTURE_ENDED, (int32_t)why, s->stop_text);
     if (say_no_video)
@@ -4312,7 +4318,26 @@ typedef struct {
     int dbg_status;
     double dbg_win_s;
     int dbg_win_n, dbg_skipped;
+    pin_siggap_t gap;       /* frames the decoder made none for: signal gap or dropped */
 } analog_ctx_t;
+
+/* Frames the decoder made none for, decided by ctx->gap: n signal gaps (not dropped), d dropped.
+ * Both were counted in `frames` when they arrived. Caller holds the lock. */
+static void analog_missing(pin_session_t *s, int n, int d)
+{
+    if (!counting(s))
+        return;
+    if (n > 0) {
+        s->frames_signal_gap += (uint64_t)n;
+        pin_logf(PIN_LOG_DEBUG, "session: %d frame(s) repeated where the source's sync changed "
+                 "(signal gap, not dropped)\n", n);
+    }
+    if (d > 0) {
+        s->frames_dropped += (uint64_t)d;
+        s->clip_frames_dropped += (uint64_t)d;
+        log_drop(s, PIN_DROP_ANALOG_MISSING, (uint64_t)d, NULL, NULL);
+    }
+}
 
 /* Every pixel the decoder's black (Y 0x10, Cb / Cr 0x80). Without a signal and with the field
  * rate fixed at 60 Hz the SAA7113 sends exactly that, frame after frame (at 50 Hz it sends noise):
@@ -4381,13 +4406,21 @@ static int analog_video_cb(const pinnacle_video_frame_t *f, void *user)
          * duplicate of the frame before: the decoder or FPGA lost the frame and repeated), but not
          * the decoder's flat black while it has no signal: that is the same every frame */
         int lost = f->repeated || (f->duplicate && !(!has_signal && yuyv_is_black(f)));
+        /* One the decoder never made (the device's counter ran on, nothing arrived): dropped, or
+         * a signal gap where the source's sync changed; that may be decided only once the next
+         * status polls are in (analog_tick()). */
+        int missing = f->repeated && !f->received;
         /* dropped only, not "with error": what the file gets is a whole, good picture (the
          * one before it), and an analog frame has nothing else that could be damaged */
-        count_frame(s, 0, lost);
+        count_frame(s, 0, lost && !missing);
         if (f->repeated && f->received && counting(s)) s->frames_damaged++; /* ...because it arrived short */
-        if (lost)
+        if (missing) {
+            int r = pin_siggap_missing(&ctx->gap, pin_session_now());
+            analog_missing(s, r > 0, r < 0);
+        } else if (lost) {
             log_drop(s, f->repeated ? PIN_DROP_ANALOG_SHORT : PIN_DROP_ANALOG_DUP, 1, NULL,
-                     !f->repeated ? NULL : f->received ? "it arrived short" : "it did not arrive");
+                     f->repeated ? "it arrived short" : NULL);
+        }
     }
 
     if (kind_newly_known)
@@ -4441,6 +4474,9 @@ static int analog_tick(void *user)
     }
 
     {
+        /* missing frames that waited PIN_SIGGAP_BEFORE_S with no change in the decoder's bits:
+         * dropped. (One still waiting when the capture ends is in the file but in no count.) */
+        analog_missing(s, 0, pin_siggap_expire(&ctx->gap, now));
         if (have_status) {
             /* SAA7113 reg 0x1f: INTL, HLVLN (not locked), FIDT (60 Hz), RDCAP; the other bits
              * (gain and white-peak limits, copy protection) follow the picture */
@@ -4468,6 +4504,9 @@ static int analog_tick(void *user)
                 pin_session_push_event(s, PIN_EVT_INPUT_FORMAT, 0, NULL);
             s->signal = ast.locked;
             ctx->locked = ast.locked;
+            /* missing frames that waited for this poll: signal gaps if the lock or interlace
+             * bits changed now (those that waited too long were dropped just above) */
+            analog_missing(s, pin_siggap_status(&ctx->gap, now, ast.locked, ast.interlaced), 0);
             if (s->requested_std == PIN_STD_AUTO) {
                 /* FIDT is meaningless without lock; keep the last answer. */
                 if (ast.locked && s->is_60hz != ast.is_60hz) {
@@ -4697,6 +4736,7 @@ static void do_run_analog(pin_session_t *s, pin_input_t input, int reuse)
     worker_ready(s);
 
     analog_ctx_t ctx = { .s = s, .dbg_status = -1, .locked = -1 };
+    pin_siggap_init(&ctx.gap);
     pinnacle_capture_sink_t sink = { .video = analog_video_cb, .audio = analog_audio_cb,
                                      .tick = analog_tick, .user = &ctx };
     pinnacle_capture_stats_t stats;
@@ -6190,6 +6230,7 @@ static void status_fill_locked(pin_session_t *s, pin_status_snapshot_t *out)
     }
     out->camera_present = s->camera_present;
     out->deck_left_play = s->tapeend.ended;
+    out->frames_signal_gap = s->frames_signal_gap;
     out->stop_reason = s->stop_reason;
     out->stop_no_video = s->stop_no_video;
     out->stop_captured_s = s->stop_captured_s;

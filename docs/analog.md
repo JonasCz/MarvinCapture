@@ -404,6 +404,20 @@ Still to test on hardware (field rate, 2026-12-12):
 - The player transitions (lock to no signal and back) in PAL: still the 2-4 fills of the original
   report (expected: they are real gaps, unchanged by this).
 
+**Signal changes.** Where the source's sync changes (a player stopping or starting, the
+signal lost or regained) the decoder makes no frame for a moment: the frame after the gap comes
+1.5-3.5 frames late, sometimes seconds late (the decoder sees sync but never finishes a field),
+while the device's frame counter runs on (`analog video gap: the counter says 0 frames, the clock
+N`). FOET does not help there: no field ends, so there is no field ID to toggle. The assembler
+repeats the frame before for each slot, so the file stays in step with the audio (which runs on:
+0 audio packets filled in the 2026-12-12 test captures). The source had no picture there, so
+these are counted as `frames_signal_gap`, not as dropped (`pin_signal_gap.h`): a frame the decoder
+never made is a signal gap when the decoder was unlocked or not interlaced at the last status poll,
+the lock / interlace bits changed up to 1 s before it, or they change up to 0.6 s after it (the
+poll runs every 250 ms and often sees the change after the gap). Elsewhere it is dropped, as
+"repeated because the decoder made no frame", with a hint at the source's sync, not at USB; a frame
+that arrived short (cut off on USB) keeps the USB hint.
+
 ## Worn tapes (field ID, FOET)
 
 A third-generation VHS copy over composite (QR test tape, 2026-12-12) lost about one source frame
