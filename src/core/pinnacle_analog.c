@@ -1237,6 +1237,12 @@ typedef struct {
     held_t held[HOLD_ITEMS];
     unsigned nheld, nheld_frames;
     uint8_t *hold_buf[HOLD_FRAMES];
+    /* No frame for over a second while the audio runs on (the decoder sends nothing: a wrong
+     * standard forced, a sync change): black frames keep the video level with the audio as it
+     * goes (see keep_video_up()), last_vtime/last_vseq then being the last of them. kept: some
+     * were added since the last real frame. audio_jumped: the audio clock jumped since the last
+     * real frame, so it no longer shows how long the video has been gone. */
+    int kept, audio_jumped;
     /* Stopping: no more video, but wait (briefly) for the audio of the
      * frames already delivered, so both streams end together. */
     volatile int *ext_stop;
@@ -1358,7 +1364,7 @@ static int out_frame(assembler_t *s, const uint8_t *yuyv, uint16_t seq, uint64_t
 /* n stand-ins for the counters after last_vseq: black if they span over a second. */
 static int out_fill(assembler_t *s, uint16_t n)
 {
-    int black = fill_is_black(s, n);
+    int black = fill_is_black(s, n) || s->kept;    /* the rest of a black run */
     uint16_t seq = (uint16_t)(s->last_vseq + 1);
     if (black)
         memcpy(s->last_good, s->black, s->frame_bytes);   /* a short frame next repeats black */
@@ -1566,6 +1572,14 @@ static int finish_frame(assembler_t *s)
                      s->received, s->frame_bytes);
     }
     dbg_summary(s);
+    if (s->kept && s->vtime <= s->last_vtime && s->vtime + 3 * s->frame_ticks > s->last_vtime) {
+        /* a slot the black frames already took (they run a frame behind the audio, so only a
+         * frame held up behind it lands here): the black frame stands, this one is left out */
+        if (dbg_ok(s, s->vtime))
+            pin_logf(PIN_LOG_DEBUG, "pinnacle: analog @%u: frame %u came for a slot already filled "
+                     "black; left out\n", (unsigned)s->index, (unsigned)s->seq);
+        return 0;
+    }
     int had_frame = s->have_frame;
     if (s->have_frame) {
         uint16_t gap;
@@ -1584,6 +1598,7 @@ static int finish_frame(assembler_t *s)
         }
         measure_clock(s);
     }
+    s->kept = s->audio_jumped = 0;
     s->have_frame = 1;
     s->last_vseq = s->seq;
     s->last_vtime = s->vtime;
@@ -1699,6 +1714,37 @@ static int on_video(assembler_t *s, const uint8_t *d, size_t n)
     return on_video_chunk(s, d, n, ends_short);
 }
 
+/* The decoder sends no frames while the audio runs on: without this the gap is filled only when
+ * the next frame comes (video_gap()) or at the end of the read loop, and a capture that ends in
+ * the silence (the file is closed while the loop runs on) would have its video stop early. So
+ * once the audio is over a second past the last frame, black frames follow it, a frame behind
+ * it: a frame that was merely late still gets its own slot. Not while a long gap waits for the
+ * audio (pend: the frames after it are here already), nor after the audio clock jumped. */
+static int keep_video_up(assembler_t *s)
+{
+    if (!s->have_frame || s->pend || s->draining || s->audio_jumped || !s->audio_started)
+        return 0;
+    uint64_t video_end = s->last_vtime + s->frame_ticks;
+    if (s->next_atime <= video_end + (s->kept ? s->frame_ticks : BLACK_AFTER_TICKS))
+        return 0;
+    uint64_t n = (s->next_atime - video_end) / s->frame_ticks - 1;
+    if (!n)
+        return 0;
+    if (n > MAX_FILL)
+        n = MAX_FILL;
+    if (!s->kept && dbg_ok(s, s->next_atime))
+        pin_logf(PIN_LOG_DEBUG, "pinnacle: analog @%u: no frame since %u, the audio ran on: black "
+                 "frames keep the video up with it\n", (unsigned)s->index, (unsigned)s->last_vseq);
+    s->kept = 1;
+    memcpy(s->last_good, s->black, s->frame_bytes);   /* a short frame next repeats black */
+    uint16_t seq = (uint16_t)(s->last_vseq + 1);
+    s->last_vseq = (uint16_t)(s->last_vseq + n);
+    s->last_vtime += n * s->frame_ticks;
+    s->vphase_q8 = 0;
+    s->base_frames = 0;
+    return fill_emit(s, seq, (uint16_t)n, 1);
+}
+
 /* An audio packet's counter is the video frame its first sample was taken
  * in, and its time is that sample's. At 25 fps that is one packet per frame
  * (packet N at 680 ticks into frame N). At 29.97 fps a frame has 1601.6
@@ -1751,6 +1797,7 @@ static int on_audio(assembler_t *s, const uint8_t *d, size_t n)
         if (lost > MAX_FILL || (lost >= FILL_GAP_FRAMES && !video_ran)) {
             s->jump_set[1] = 1;
             s->jump_time[1] = t;
+            s->audio_jumped = 1;
         } else {
             s->st->audio_missing += (unsigned long)lost;
             for (uint64_t i = 0; i < lost && !r; i++)
@@ -1779,6 +1826,8 @@ static int on_audio(assembler_t *s, const uint8_t *d, size_t n)
         r = emit_audio(s, pcm, samples, seq, t, 0, padded);
     if (!r)
         r = resolve_pending(s, 0);
+    if (!r)
+        r = keep_video_up(s);
     return r;
 }
 
@@ -1788,7 +1837,7 @@ static void pad_video_to_audio(assembler_t *s)
 {
     resolve_pending(s, 1);
     uint64_t video_end = s->last_vtime + s->frame_ticks;
-    if (!s->have_frame || s->next_atime <= video_end + BLACK_AFTER_TICKS)
+    if (!s->have_frame || s->next_atime <= video_end + (s->kept ? 0 : BLACK_AFTER_TICKS))
         return;
     uint64_t n = (s->next_atime - video_end) / s->frame_ticks;
     if (n > MAX_FILL)

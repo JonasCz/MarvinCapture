@@ -510,6 +510,45 @@ static void test_freewheel_then_loss(void)
     CHECK_EQ(r.st.frames, r.st.audio_blocks);
 }
 
+/* The decoder sends nothing for 100 frames (a wrong standard forced) while the audio runs on:
+ * once the audio is a second ahead, black frames keep the video a frame behind it, so a capture
+ * closed during the silence has both streams (near) the same length. When frames come back the
+ * rest is filled black too, and both streams end level. */
+static void test_silence_keeps_video_up(void)
+{
+    rig_t r;
+    rig_open(&r);
+    run(&r, 1, 11);
+    for (unsigned n = 11; n < 111; n++) {
+        audio(&r, (uint16_t)n, vt(n) + 680);
+        if (n >= 40)        /* a second and a bit in: kept up from then on */
+            CHECK_EQ(r.st.frames + 1, r.st.audio_blocks);
+    }
+    run(&r, 111, 121);
+    assembler_close(&r.s);
+    CHECK_EQ(r.st.frames_missing, 100);
+    CHECK_EQ(r.st.frames_black, 100);
+    check_equal_spans(&r);
+    CHECK_EQ(r.got.v_black[109], 1);
+    CHECK_EQ(r.got.v_first[110], 111 % 200 + 1);
+}
+
+/* The same silence, stopped in it: the drain pads the last frame, the streams end together. */
+static void test_silence_stop(void)
+{
+    rig_t r;
+    rig_open(&r);
+    run(&r, 1, 11);
+    for (unsigned n = 11; n < 111; n++)
+        audio(&r, (uint16_t)n, vt(n) + 680);
+    r.stop = 1;
+    audio(&r, 111, vt(111) + 680);
+    assembler_close(&r.s);
+    CHECK_EQ(r.st.frames, 110);
+    CHECK_EQ(r.st.audio_blocks, 110);
+    CHECK_EQ(r.st.frames_black, 100);
+}
+
 /* A worn tape slips by half a frame (a field), and a few frames later by another: one frame
  * of time lost in all, filled once, with the grid back in phase after the second slip. */
 static void test_half_frame_slips_pair(void)
@@ -555,6 +594,8 @@ int main(void)
     test_short_audio_padded();
     test_truncated_on_packet_boundary(1);
     test_truncated_on_packet_boundary(0);
+    test_silence_keeps_video_up();
+    test_silence_stop();
     printf("test_analog_assembler: ok\n");
     return 0;
 }
