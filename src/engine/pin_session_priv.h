@@ -216,6 +216,9 @@ struct pin_session {
     unsigned writer_gen;            /* counts writers started; never 0 once one is */
     unsigned repeat_gen;            /* analog: the writer that took frame repeat_index (0 none) */
     uint32_t repeat_index;
+    /* analog: frames and audio samples the current writer took, to level the file's two streams
+     * when it ends (level_analog_file(), pin_av_level.h) */
+    uint64_t av_frames, av_samples;
     pin_sink_t *sink;             /* the writer's consumer writes to this one (its user pointer) */
     pin_closer_t *closer;         /* finishes the files handed over (pin_closer.h) */
     pin_format_t active_format;

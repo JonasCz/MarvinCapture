@@ -31,6 +31,7 @@
 #include "pin_freeprobe.h"
 #include "pin_handover.h"
 #include "pin_devwait.h"
+#include "pin_av_level.h"
 #include "pin_format_opts.h"
 #include "pin_stop.h"
 #include "pin_vidfmt.h"
@@ -1980,6 +1981,7 @@ static void open_sink_for_scene(pin_session_t *s)
                                     PIN_WRITER_OVERFLOW_FATAL |
                                         (kind == PIN_KIND_ANALOG ? PIN_WRITER_REPEATS : 0));
     s->writer_gen++;
+    s->av_frames = s->av_samples = 0;
     if (!s->writer) {
         /* no memory for the queue (or no thread): without a writer every unit would be
          * skipped and the capture would "run" without a file */
@@ -3326,6 +3328,41 @@ static void retry_end(pin_session_t *s)
 
 /* Finishes the open file (pending units first): hands it to the closer,
  * which reports it closed (PIN_EVT_FILE_CLOSED). */
+/* An analog file ends with both streams the same length (pin_av_level.h): the shorter one is
+ * padded, video with repeats of its last frame (counted as dropped frames, as every stand-in
+ * is), audio with silence. Caller holds the lock. */
+static void level_analog_file(pin_session_t *s)
+{
+    if (!s->writer || s->stream_kind != PIN_KIND_ANALOG || s->repeat_gen != s->writer_gen)
+        return;   /* no frame in this file (or the last one was refused): nothing to repeat */
+    uint64_t pad_frames, pad_samples;
+    pin_av_level(s->av_frames, s->av_samples, s->is_60hz, &pad_frames, &pad_samples);
+    if (pad_frames) {
+        if (pin_writer_push_repeat(s->writer, (uint64_t)s->repeat_index + 1, (uint32_t)pad_frames)) {
+            s->av_frames += pad_frames;
+            s->repeat_index += (uint32_t)pad_frames;
+            for (uint64_t i = 0; i < pad_frames; i++)
+                count_frame(s, 0, 1);
+        }
+    } else if (pad_samples) {
+        static const uint8_t zero[1920 * 4];
+        uint64_t left = pad_samples;
+        while (left) {
+            size_t n = left > 1920 ? 1920 : (size_t)left;
+            if (!pin_writer_push(s->writer, PIN_UNIT_AUDIO, 0, zero, n * 4))
+                break;
+            left -= n;
+        }
+        s->av_samples += pad_samples - left;
+    }
+    if (pad_frames || pad_samples)
+        pin_logf(PIN_LOG_DEBUG, "session: the file ends level: %llu frame(s) of video, %llu "
+                 "sample(s) of silence added (it had %llu frames, %llu samples)\n",
+                 (unsigned long long)pad_frames, (unsigned long long)pad_samples,
+                 (unsigned long long)(s->av_frames - pad_frames),
+                 (unsigned long long)(s->av_samples - pad_samples));
+}
+
 static void finish_file(pin_session_t *s)
 {
     if (s->retry && s->sink) {
@@ -3369,6 +3406,7 @@ static void finish_file(pin_session_t *s)
         return;
     }
     dv_flush_pending(s);
+    level_analog_file(s);
     hand_over_file(s);
 }
 
@@ -4497,6 +4535,8 @@ static int analog_video_cb(const pinnacle_video_frame_t *f, void *user)
                                           (size_t)f->width * f->height * 2);
         s->repeat_gen = queued ? s->writer_gen : 0;
         s->repeat_index = f->index;
+        if (queued)
+            s->av_frames++;
     }
     if (s->writer && !queued) {
         /* not in the file: dropped by the queue, and only that (a repeated frame too) */
@@ -4748,10 +4788,15 @@ static int analog_audio_cb(const pinnacle_audio_block_t *b, void *user)
         if (counting(s))
             s->err_audio_blocks++;
     }
-    if (s->writer && b->samples &&
-        !pin_writer_push(s->writer, PIN_UNIT_AUDIO, b->seq, (const uint8_t *)b->pcm,
-                         (size_t)b->samples * 4))
-        s->audio_write_dropped++;   /* not a frame: kept apart from the "Dropped" count */
+    /* Audio before the file's first frame is not written (sink_lazy.c drops it: the file opens
+     * on its first frame), so it is left out here and not counted for level_analog_file(). */
+    if (s->writer && b->samples && s->av_frames) {
+        if (pin_writer_push(s->writer, PIN_UNIT_AUDIO, b->seq, (const uint8_t *)b->pcm,
+                            (size_t)b->samples * 4))
+            s->av_samples += b->samples;
+        else
+            s->audio_write_dropped++;   /* not a frame: kept apart from the "Dropped" count */
+    }
     pin_session_unlock(s);
     return 0;
 }
