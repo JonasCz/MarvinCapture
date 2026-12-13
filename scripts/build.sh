@@ -23,12 +23,14 @@
 #
 #   1. (first time only) builds the minimal static FFmpeg into third_party/.
 #   2. Configures and builds the native core (libmarvin-core.dylib/.so,
-#      MarvinCaptureCLI, MarvinPlayoutDV) into build/<os>-<arch>/core, and runs the ctest suite.
+#      MarvinCaptureCLI, MarvinPlayoutDV, MarvinPlayoutAnalog) into build/<os>-<arch>/core, and runs the ctest suite.
 #   3. Assembles build/<os>-<arch>/dist:
 #
 #        MarvinCaptureCLI           the command-line program
 #        MarvinPlayoutDV              plays DV/HDV files out as a virtual deck (docs/playout.md); it
 #                                   links the core statically and finds firmware/ next to itself
+#        MarvinPlayoutAnalog        plays uncompressed video and PCM audio out of the analog outputs
+#                                   (docs/playout-analog.md); likewise static, finds firmware/ itself
 #        libmarvin-core.dylib       the core library (.so on Linux)
 #        libusb-1.0.0.dylib         macOS only: bundled libusb (Linux uses the
 #                                   system's libusb-1.0)
@@ -155,14 +157,14 @@ fi
 # --- 3. Assemble build/<os>-<arch>/dist ----------------------------------------------
 step "Assembling build/${PLATFORM}/dist"
 mkdir -p "${DIST}"
-cp -f "${CORE}/MarvinCaptureCLI" "${CORE}/MarvinPlayoutDV" "${DIST}/"
+cp -f "${CORE}/MarvinCaptureCLI" "${CORE}/MarvinPlayoutDV" "${CORE}/MarvinPlayoutAnalog" "${DIST}/"
 cp -f "${CORE}/${CORE_LIB}" "${DIST}/"
 [[ -n "${LIBUSB_LIB}" ]] && cp -f "${CORE}/${LIBUSB_LIB}" "${DIST}/"
 # After the libraries are in dist: the CLI loads them (a clean tree has no dist yet).
 "${ROOT}/scripts/sync-cli-help.sh" "${DIST}/MarvinCaptureCLI"   # help text -> docs/cli.md
 rm -rf "${DIST}/firmware"
 mkdir -p "${DIST}/firmware"
-cp -f "${ROOT}/firmware/fpga-ohci.bin" "${ROOT}/firmware/fpga-capture.bin" \
+cp -f "${ROOT}/firmware/fpga-ohci.bin" "${ROOT}/firmware/fpga-capture.bin" "${ROOT}/firmware/fpga-render.bin" \
       "${ROOT}/firmware/fx2-marvin.bin" "${ROOT}/firmware/README.md" "${DIST}/firmware/"
 
 # --- 4. GUI --------------------------------------------------------------------------
@@ -238,8 +240,8 @@ fi
 
 # --- Check ---------------------------------------------------------------------------
 step "Checking build/${PLATFORM}/dist"
-expect=(MarvinCaptureCLI MarvinPlayoutDV "${CORE_LIB}" ${LIBUSB_LIB}
-        firmware/fpga-ohci.bin firmware/fpga-capture.bin firmware/fx2-marvin.bin firmware/README.md)
+expect=(MarvinCaptureCLI MarvinPlayoutDV MarvinPlayoutAnalog "${CORE_LIB}" ${LIBUSB_LIB}
+        firmware/fpga-ohci.bin firmware/fpga-capture.bin firmware/fpga-render.bin firmware/fx2-marvin.bin firmware/README.md)
 [[ "${OS}" == macos && "${SKIP_GUI}" -eq 0 ]] && expect+=(MarvinCapture.app/Contents/MacOS/MarvinCapture
         MarvinCapture.app/Contents/Info.plist MarvinCapture.app/Contents/Resources/AppIcon.icns
         MarvinCapture.app/Contents/Frameworks/"${CORE_LIB}" MarvinCapture.app/Contents/Frameworks/"${LIBUSB_LIB}"

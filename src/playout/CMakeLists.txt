@@ -67,6 +67,39 @@ if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/marvin_playout_dv.c)
     endif()
 endif()
 
+# MarvinPlayoutAnalog: analog playout (docs/playout-analog.md). The core's pinnacle_render.c drives
+# the device; analog_source.c reads the input with the static FFmpeg of src/sinks (demuxers only).
+if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/marvin_playout_analog.c AND TARGET pinnacle_sinks)
+    add_executable(MarvinPlayoutAnalog marvin_playout_analog.c analog_source.c)
+    target_link_libraries(MarvinPlayoutAnalog PRIVATE pinnacle_playout_pure pinnacle_sinks
+        pinnacle_core pinnacle_engine_pure Threads::Threads)
+    if(UNIX AND NOT APPLE)
+        target_link_libraries(MarvinPlayoutAnalog PRIVATE m)
+    endif()
+    if(WIN32)
+        target_link_options(MarvinPlayoutAnalog PRIVATE -static-libgcc -Wl,-Bstatic -lwinpthread -Wl,-Bdynamic)
+    endif()
+    set_target_properties(MarvinPlayoutAnalog PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR})
+    if(ANDROID)
+        target_link_options(MarvinPlayoutAnalog PRIVATE -Wl,-z,max-page-size=16384)
+    endif()
+    if(APPLE AND DEFINED _pin_libusb_id AND DEFINED _pin_libusb_name)
+        add_custom_command(TARGET MarvinPlayoutAnalog POST_BUILD
+            COMMAND install_name_tool -change ${_pin_libusb_id}
+                @loader_path/${_pin_libusb_name} $<TARGET_FILE:MarvinPlayoutAnalog>
+            COMMAND codesign --force --sign - $<TARGET_FILE:MarvinPlayoutAnalog>
+            VERBATIM)
+    endif()
+    if(PIN_BUILD_TESTS AND EXISTS ${CMAKE_SOURCE_DIR}/tests/playout/analog/test_analog_source.c)
+        add_executable(test_analog_source ${CMAKE_SOURCE_DIR}/tests/playout/analog/test_analog_source.c
+            analog_source.c)
+        target_link_libraries(test_analog_source PRIVATE pinnacle_playout_pure pinnacle_sinks
+            pinnacle_core pinnacle_engine_pure Threads::Threads)
+        target_include_directories(test_analog_source PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+        add_test(NAME test_analog_source COMMAND test_analog_source)
+    endif()
+endif()
+
 if(PIN_BUILD_TESTS)
     file(GLOB _pout_tests CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/tests/playout/test_*.c)
     foreach(_src IN LISTS _pout_tests)

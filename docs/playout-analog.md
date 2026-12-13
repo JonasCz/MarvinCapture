@@ -1,0 +1,142 @@
+# MarvinPlayoutAnalog: playing uncompressed video out of the analog outputs
+
+`MarvinPlayoutAnalog` plays uncompressed video and PCM audio out of the analog **composite** and
+**S-Video** outputs and the **line audio** output of a Pinnacle Studio 700-USB, 710-USB or MovieBox
+Deluxe class device, the ones with the ADV7179 video encoder. It is a separate command-line program
+installed next to `MarvinCaptureCLI` (and `MarvinPlayoutDV`, which plays DV/HDV out over FireWire:
+see [playout.md](playout.md)).
+
+The **500-USB and 510-USB have no video encoder** and cannot play out; the program says so and exits.
+
+The firmware it needs is `firmware/fpga-render.bin` (the vendor's "Render" bitstream, shipped next to
+the program, see [../firmware/README.md](../firmware/README.md)).
+
+## Usage
+
+```
+MarvinPlayoutAnalog [options] INPUT
+MarvinPlayoutAnalog [options] --bars
+```
+
+`INPUT` is a file, or `-` for stdin. `--bars` outputs the encoder's colour bars and needs no input.
+Run `MarvinPlayoutAnalog --help` for all options (the help text is the reference).
+
+### Input
+
+- Container: whatever FFmpeg's NUT, Matroska, AVI or MOV demuxer reads. NUT is ideal for pipes.
+- Video must be **rawvideo**: `yuyv422`, `uyvy422`, `yvyu422`, `gray`, `yuv422p`, `yuv420p`,
+  `yuv411p`, `yuv444p`. Full-range input is converted.
+- Sizes: 720x576, 704x576, 352x288 and the other widths in the help for PAL; 720x480 and the like for
+  NTSC. 576 / 288 lines select PAL, 480 / 240 lines NTSC unless `--std` says otherwise.
+- Audio must be **PCM**: s16, s24, s32, f32 or u8; mono or stereo; 32, 44.1 or 48 kHz.
+
+### Examples
+
+Play any file (ffmpeg decodes and converts, the program only plays):
+
+```
+ffmpeg -i in.mkv -c:v rawvideo -pix_fmt yuyv422 -c:a pcm_s16le -ar 48000 -ac 2 -f nut - | MarvinPlayoutAnalog -
+```
+
+Scale to PAL, interlaced, top field first:
+
+```
+ffmpeg -i in.mkv -vf scale=720:576,setfield=tff -c:v rawvideo -pix_fmt yuyv422 -c:a pcm_s16le -ar 48000 -ac 2 -f nut - | MarvinPlayoutAnalog --field-order tff -
+```
+
+An uncompressed AVI capture made by `MarvinCaptureCLI`, a test picture, and a loop:
+
+```
+MarvinPlayoutAnalog capture.avi
+MarvinPlayoutAnalog --bars --duration 30
+MarvinPlayoutAnalog --loop --hold -1 clip.nut
+```
+
+(A file the program reads directly has to be rawvideo as above; FFV1 captures go through ffmpeg first.)
+
+## Options
+
+**Video**
+
+| | |
+|---|---|
+| `--std S` | `pal`, `ntsc`, `ntsc-j`, `pal-n`, `pal-60`, `ntsc-443` (default: from the picture height). `pal-m` is accepted by the parser but the ADV7179 cannot do it, see Limitations |
+| `--field-order tff\|bff` | which field of a frame is earlier (default: the input's, else tff for PAL, bff for NTSC) |
+| `--progressive` | non-interlaced output, 288p / 240p, one field per frame |
+| `--output O` | `both` (composite and S-Video, default), `composite`, `svideo`, `rgb`, `ypbpr` |
+| `--pedestal on\|off` | 7.5 IRE setup (default: on for NTSC and PAL-N) |
+| `--luma-filter F` | `lp-ntsc`, `lp-pal`, `notch-ntsc`, `notch-pal`, `ssaf`, `cif`, `qcif` (default: the standard's low-pass) |
+| `--chroma-filter F` | `1.3` (default), `0.65`, `1.0`, `2.0`, `cif`, `qcif` (MHz) |
+| `--luma-delay NS` | `0`, `74`, `148` or `222`: delay of Y against C |
+| `--bars` | the encoder's colour bars instead of a picture |
+| `--mono` | no colour (colour kill) |
+| `--no-burst` | no colour burst |
+| `--narrow-line` | 710 (NTSC) / 702 (PAL) active pixels per line instead of 720 |
+| `--black-zero` | pixel code 0 shows black |
+| `--active-video-filter` | keep sync edges in spec whatever the luma filter |
+| `--low-power` | DAC current -45% |
+| `--sch-phase N` | subcarrier phase, 0..255 (1.41 degrees each) |
+| `--wss A` | PAL wide-screen signalling on line 23: `4:3`, `14:9`, `16:9`, `14:9-top`, `16:9-top`, `16:9-letterbox`, `wide-letterbox`, or a 14-bit number |
+| `--cgms C` | NTSC CGMS-A: `copy-free`, `copy-once`, `copy-never`, or a 14-bit number |
+
+**Audio**
+
+| | |
+|---|---|
+| `--volume DB` | line out level, 0 (default) down to -46.5 dB in 1.5 dB steps |
+| `--mute-audio` | line out muted |
+
+**Playing**
+
+| | |
+|---|---|
+| `-d ID` | device (default: the first one with analog outputs) |
+| `--loop` | play the file over and over (not stdin) |
+| `--hold SEC` | after the end keep the last frame up SEC seconds (default 0; -1 = until Ctrl-C) |
+| `--duration SEC` | stop after SEC seconds of output |
+| `--prebuffer N` | frames read ahead before the output starts (default 25) |
+| `--queue N` | frames queued at the device, 1..8 (default 2, as the vendor) |
+| `--quiet` | no status line |
+| `--debug` | debug log |
+| `-h`, `--help`, `--version` | |
+
+## Behaviour
+
+- **The device paces the frames**: one per 40 ms (PAL) or 33.37 ms (NTSC). The program reads ahead
+  (`--prebuffer`) and keeps `--queue` frames at the device; it never plays faster than the device
+  accepts them.
+- When the input is **late** (a slow pipe, a decoder that cannot keep up) the device shows the last
+  frame again, with silence on the audio, and the status line counts it as *repeated*. A file that is
+  read fast enough never repeats.
+- A **status line** shows the position, frames played and repeated while it runs (`--quiet` turns it
+  off); an **end summary** gives the totals.
+- Ctrl-C stops cleanly.
+
+Exit codes (as in the help text): 0 ok, 1 usage error, 2 device or input error (no device, no
+encoder, no firmware, unreadable or unsupported input), 130 interrupted by Ctrl-C.
+
+## Limitations
+
+- **No Macrovision.** The chip is an ADV7179, which has no copy protection generator, and the vendor
+  driver never used one. The output carries no copy protection signal (CGMS-A and WSS data can be sent
+  with `--cgms` and `--wss`).
+- **No PAL-M** (the ADV7179 does not do it) and **no SECAM** output.
+- **USB bandwidth.** 720x576 needs about **20.7 MB/s** of sustained USB 2.0 bulk bandwidth (720x480:
+  17.3 MB/s). If another busy device, for example a capture device, shares the same USB host
+  controller, the Marvin runs short of data in the middle of a frame and the lower part of each field
+  drops out. Use a separate controller (a different port group, or a PCIe USB card) or a smaller size:
+  352x288 needs about a quarter of that.
+- Input is uncompressed only; decoding, scaling and conversion are ffmpeg's job (see the examples).
+
+## Hardware notes
+
+Short version; the details are in [handoff/analog-playout-re.md](handoff/analog-playout-re.md) (the
+vendor driver's playout path) and [handoff/adv717x-reference.md](handoff/adv717x-reference.md) (the
+encoder's registers).
+
+- The device is switched to the Render FPGA design and USB alternate setting 2.
+- **Video** goes out on bulk EP 0x02, one transfer per frame: header `ff 00` plus a 16-bit frame
+  counter, the two fields one after the other as YUYV, trailer `aa 55 aa 55`.
+- **Audio** goes out on bulk EP 0x06 as raw s16le stereo.
+- The video encoder (ADV7179) is at I2C address 0x54; the program sets the standard, filters and the
+  other options above through it.

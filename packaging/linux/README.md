@@ -7,8 +7,8 @@ there is no Linux GUI) into `build/linux-<arch>/installer/`. It runs
 
 | Installed | |
 |---|---|
-| `/usr/lib/marvincapture/` | `MarvinCaptureCLI`, `MarvinPlayoutDV`, `libmarvin-core.so`, `firmware/` |
-| `/usr/bin/MarvinCaptureCLI`, `/usr/bin/MarvinPlayoutDV` | symlinks to the above (`$ORIGIN` rpath and the firmware lookup both use the real path) |
+| `/usr/lib/marvincapture/` | `MarvinCaptureCLI`, `MarvinPlayoutDV`, `MarvinPlayoutAnalog`, `libmarvin-core.so`, `firmware/` |
+| `/usr/bin/MarvinCaptureCLI`, `/usr/bin/MarvinPlayoutDV`, `/usr/bin/MarvinPlayoutAnalog` | symlinks to the above (`$ORIGIN` rpath and the firmware lookup both use the real path) |
 | `/usr/lib/udev/rules.d/60-marvincapture.rules` | device access for the five Marvin PIDs |
 | `/usr/lib/udev/rules.d/60-marvincapture-cpu-dma-latency.rules` | `/dev/cpu_dma_latency` access |
 | `/usr/share/doc/marvincapture/copyright` | DEP-5 |

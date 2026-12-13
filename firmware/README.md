@@ -7,18 +7,21 @@ The Studio 500-USB's FPGA has no flash: the host uploads one of three
 |---|---|
 | `fpga-ohci.bin` | DV / HDV over FireWire |
 | `fpga-capture.bin` | Analog capture (composite / S-video + line audio) |
+| `fpga-render.bin` | Analog playout (composite / S-video + line audio out; `MarvinPlayoutAnalog`, 700-USB class) |
 
-Every supported model (500/510/700/710 and MovieBox Deluxe) uses the same two
+Every supported model (500/510/700/710 and MovieBox Deluxe) uses the same
 files: the vendor driver embeds one set of bitstreams for every PID except the
 Pro. The 500 and 510 need no FX2 (USB controller) firmware; the classic MovieBox
 Deluxe gets `fx2-marvin.bin` (below). Which file a model takes is a column
 of the model table (`src/core/pinnacle_model.c`).
 
-A third design, Render (analog output from the PC), exists in the vendor driver
-but nothing here uses it, so it is not shipped.
+The third design, Render (analog output from the PC), is used by
+`MarvinPlayoutAnalog` ([docs/playout-analog.md](../docs/playout-analog.md)) on the
+700-USB class; the 500/510-USB have no video encoder and never load it.
 
 They were extracted from the vendor driver with `scripts/extract-bitstreams.py`
-(which also writes the Render one) and are shipped next to the application so
+(which also writes the Render one, `fpga-render.bin`: `MarvinAVS64.sys` Ghidra VA
+`0x5dcd0`, file offset `0x4dcd0`) and are shipped next to the application so
 it works out of the box: `scripts/build.ps1` copies this directory into
 `build\windows-x86_64\dist\firmware\` (`scripts/build.sh` likewise into
 `build/<os>-<arch>/dist/firmware/`). The core looks for
@@ -29,6 +32,7 @@ it works out of the box: `scripts/build.ps1` copies this directory into
 |---|---|
 | `fpga-ohci.bin` | `3888c23c9bcc81c88964c45d981a0b68` |
 | `fpga-capture.bin` | `280bacc631c6a69b831734e3bc72969d` |
+| `fpga-render.bin` | `cacaa36da76a4499fb27f727aad1cf96` |
 | `fx2-marvin.bin` | `22f873f4c47d52de4a4423ef19e6e29b` |
 
 ## FX2 firmware (`fx2-marvin.bin`)

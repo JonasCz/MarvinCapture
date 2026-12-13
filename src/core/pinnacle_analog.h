@@ -142,6 +142,10 @@ pinnacle_status_t pinnacle_analog_set_picture(pinnacle_analog_t *a, const pinnac
 pinnacle_status_t pinnacle_analog_set_fixed_field_rate(pinnacle_analog_t *a, int fixed);
 pinnacle_status_t pinnacle_analog_get_status(pinnacle_analog_t *a, pinnacle_analog_status_t *st);
 
+/* For analog playout: the decoder initialised and free-running at std's field rate. Its
+ * line-locked clock runs the FPGA and the encoder (pinnacle_render.c). */
+pinnacle_status_t pinnacle_analog_decoder_freerun(pinnacle_device_t *dev, pinnacle_std_t std);
+
 /* Line-in gain, in dB * 10 (e.g. -345 = -34.5 dB, 120 = +12.0 dB), the same
  * unit pin_api.h's PIN_CTL_AUDIO_GAIN uses; clamped to the AC'97 register's
  * range. See pinnacle_analog.c for the register-0x10 mapping. */

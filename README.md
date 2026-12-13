@@ -36,6 +36,7 @@ Modern, native GUIs for Windows, Mac & Android, plus a flexible command-line app
 * Deck control, FF, REW, Play, Pause, (DV/HDV)
 * Manual capture withoug use of deck control. (DV/HDV/analog)
 * Automatic capture, rewind tape, start playback and capture. (DV/HDV)
+* Playout: `MarvinPlayoutDV` plays DV/HDV files out over FireWire as a virtual deck ([docs/playout.md](docs/playout.md)); `MarvinPlayoutAnalog` plays uncompressed video and PCM audio out of the composite / S-Video / line outputs of a 700-USB class device ([docs/playout-analog.md](docs/playout-analog.md)).
 * Lots of status info, error % (DV/HDV), disk space info, full-quality live audio and video preview, and lots of other stuff.
 
 ## Supported hardware:
@@ -262,6 +263,8 @@ MarvinCaptureCLI            ──┘                   src/api/pin_api.h)
 | [docs/deck-control.md](docs/deck-control.md) | AV/C deck control |
 | [docs/hdv.md](docs/hdv.md) | HDV capture |
 | [docs/analog.md](docs/analog.md) | Analog capture, other Marvin models, the three bitstreams |
+| [docs/playout.md](docs/playout.md) | MarvinPlayoutDV: DV/HDV playout and a virtual deck |
+| [docs/playout-analog.md](docs/playout-analog.md) | MarvinPlayoutAnalog: analog playout (composite, S-Video, line audio) |
 | [docs/windows-driver.md](docs/windows-driver.md) | Switching the device to WinUSB |
 | [gui/windows/README.md](gui/windows/README.md) | The Windows GUI |
 | [gui/macos/README.md](gui/macos/README.md) | The macOS GUI |
@@ -280,7 +283,7 @@ license. FFmpeg is linked statically under LGPL-2.1+ ([third_party/README.md](th
 
 ### FPGA bitstreams
 
-`firmware/fpga-ohci.bin` (DV/HDV) and `firmware/fpga-capture.bin` (analog) are
+`firmware/fpga-ohci.bin` (DV/HDV), `firmware/fpga-capture.bin` (analog capture) and `firmware/fpga-render.bin` (analog playout) are
 **Pinnacle's copyright, not ours.** They are static Altera Cyclone EP1C3
 configuration blobs extracted from the vendor driver, and the hardware is inert without them. They are included as a pragmatic decision: the device was discontinued around 2005, the vendor driver is no longer distributed or supported, and without them this repository would be useless to anyone who owns the hardware. No claim of ownership is made and no licence is granted by this repository. See [firmware/README.md](firmware/README.md).
 

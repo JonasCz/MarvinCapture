@@ -253,6 +253,7 @@ if(EXISTS ${CMAKE_SOURCE_DIR}/src/api/pin_api.c)
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
             ${CMAKE_SOURCE_DIR}/firmware/fpga-ohci.bin
             ${CMAKE_SOURCE_DIR}/firmware/fpga-capture.bin
+            ${CMAKE_SOURCE_DIR}/firmware/fpga-render.bin
             ${CMAKE_SOURCE_DIR}/firmware/fx2-marvin.bin
             ${CMAKE_SOURCE_DIR}/firmware/README.md
             $<TARGET_FILE_DIR:marvin-core>/firmware)
@@ -291,7 +292,8 @@ if(EXISTS ${CMAKE_SOURCE_DIR}/src/api/pin_api.c)
             INSTALL_RPATH "${_pin_cli_rpath}")
     endif()
 
-    # MarvinPlayoutDV: DV/HDV playout and the virtual deck, a separate program
+    # MarvinPlayoutDV: DV/HDV playout and the virtual deck, and MarvinPlayoutAnalog: analog
+    # playout from uncompressed video (docs/playout-analog.md), separate programs
     # (src/playout, docs/playout.md).
     add_subdirectory(src/playout)
 

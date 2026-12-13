@@ -335,6 +335,37 @@ static pinnacle_status_t saa_apply_input(pinnacle_analog_t *a)
     return saa_write_regs(a, regs, sizeof(regs));
 }
 
+/* For analog playout (pinnacle_render.c): the decoder's 27 MHz line-locked clock runs the FPGA
+ * and the encoder, so it must be set up and free-running even though nothing is captured. What
+ * the vendor does at render start (FUN_0001d2a8 with stream 2): the decoder at the output's
+ * standard, then HPLL open (0x08 bit 2: free-running, not locked to an input), 0x3a bit 3, and
+ * input table entry {2, 0xc8} with the chroma trap on (0x09 bit 7 clear). */
+pinnacle_status_t pinnacle_analog_decoder_freerun(pinnacle_device_t *dev, pinnacle_std_t std)
+{
+    pinnacle_analog_t a;
+    memset(&a, 0, sizeof(a));
+    a.dev = dev;
+    pinnacle_analog_config_defaults(&a.cfg);
+    a.cfg.standard = std == PINNACLE_STD_SECAM ? PINNACLE_STD_PAL : std;
+    a.cfg.fixed_field_rate = 1;
+    pinnacle_status_t st = pinnacle_cfg_chip_reset(dev, decoder_addr(dev));
+    if (st != PINNACLE_OK)
+        return st;
+    sleep_ms(60);
+    if ((st = saa_write_table(&a, saa7113_init, sizeof(saa7113_init) / sizeof(saa7113_init[0]))) != PINNACLE_OK ||
+        (st = saa_apply_standard(&a)) != PINNACLE_OK ||
+        (st = saa_apply_input(&a)) != PINNACLE_OK ||
+        (st = saa_apply_picture(&a)) != PINNACLE_OK)
+        return st;
+    uint8_t r08 = pinnacle_saa7113_reg(&a.cfg, 0x08), r09 = pinnacle_saa7113_reg(&a.cfg, 0x09);
+    if ((st = saa_write(&a, 0x08, (uint8_t)(r08 | 0x04))) != PINNACLE_OK ||
+        (st = saa_write(&a, 0x3a, 0x08)) != PINNACLE_OK ||
+        (st = saa_write(&a, 0x02, 0xc8)) != PINNACLE_OK ||
+        (st = saa_write(&a, 0x09, (uint8_t)(r09 & ~0x80))) != PINNACLE_OK)
+        return st;
+    return PINNACLE_OK;
+}
+
 /* --- capture block ------------------------------------------------------- */
 
 static pinnacle_status_t cap_write(pinnacle_analog_t *a, uint8_t reg, uint8_t val)

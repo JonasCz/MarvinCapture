@@ -1,7 +1,8 @@
 # MarvinPlayoutDV: playing DV and HDV files out over FireWire
 
 `MarvinPlayoutDV` plays `.dv` (DV) or `.m2t`/`.ts` (HDV) files out of the FireWire port of the
-Pinnacle device, as a virtual tape deck. It is a separate command-line program installed next to
+Pinnacle device, as a virtual tape deck. (For analog
+playout of uncompressed video see [playout-analog.md](playout-analog.md).) It is a separate command-line program installed next to
 `MarvinCaptureCLI` and uses the same left-to-right syntax and wait conditions (see [cli.md](cli.md)).
 
 **Status: DV and HDV playout work on hardware** (2026-11-20, 510-USB to 500-USB: DV PAL and NTSC

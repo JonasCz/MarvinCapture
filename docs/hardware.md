@@ -28,7 +28,7 @@ Pro) are not in the INF's list for this driver and are not handled.
 
 **Bitstreams**: `MarvinAVS64.sys` embeds one OHCI, one Render and one Capture
 bitstream and uses them for every PID except `0x211`. So no model needs files
-beyond `fpga-ohci.bin` / `fpga-capture.bin`.
+beyond `fpga-ohci.bin` / `fpga-capture.bin` (and `fpga-render.bin` for analog playout on the 700-USB class).
 
 **Capability word** (vendor `FUN_00019588`; nibble 0 = decoder type, nibbles 1 and 2 = two
 further chip objects, probably the analog output side and the audio part):
@@ -98,7 +98,7 @@ transport, and WinUSB/libusb support is straightforward.
 |---|---|---|
 | 0 | 0x01 OUT, 0x81 IN, 0x02 OUT | idle / config channel and bitstream upload |
 | 1 | 0x01, 0x81, 0x02, **0x84 IN, 0x06 OUT, 0x88 IN** | **DV/HDV**: the operational setting for the OHCI design |
-| 2 | 0x01, 0x81, 0x02, 0x06 OUT | not used (the vendor transmits DV/HDV on EP 0x06 in alt 1; see [handoff/playout-feasibility.md](handoff/playout-feasibility.md)) |
+| 2 | 0x01, 0x81, 0x02, 0x06 OUT | **analog playout** with the Render design: video on bulk EP 0x02, audio on bulk EP 0x06 (see [playout-analog.md](playout-analog.md)); DV/HDV is not sent here (the vendor transmits it on EP 0x06 in alt 1; see [handoff/playout-feasibility.md](handoff/playout-feasibility.md)) |
 | 3 | 0x01, 0x81, **0x82 IN, 0x86 IN** | **analog capture**: video on 0x82, audio on 0x86 |
 
 The endpoint numbers 1, 2, 4, 6, 8 are exactly the FX2's endpoint set (EP1 plus

@@ -117,6 +117,7 @@ if (Test-Path $dist) { Remove-Item -Recurse -Force $dist }
 New-Item -ItemType Directory -Force $dist | Out-Null
 Copy-Item (Join-Path $core 'MarvinCaptureCLI.exe') $dist -Force
 Copy-Item (Join-Path $core 'MarvinPlayoutDV.exe') $dist -Force   # links the core statically, finds firmware\ next to itself
+Copy-Item (Join-Path $core 'MarvinPlayoutAnalog.exe') $dist -Force   # likewise
 Copy-Item (Join-Path $core 'marvin-core.dll') $dist -Force
 Copy-Item (Join-Path $core 'libusb-1.0.dll') $dist -Force
 Copy-Item (Join-Path $ucrt 'libwinpthread-1.dll') $dist -Force
@@ -149,8 +150,8 @@ if (-not $SkipGui) {
 
 # --- Check ---------------------------------------------------------------------
 Step "Checking build\$platform\dist"
-$expect = @('MarvinCaptureCLI.exe', 'MarvinPlayoutDV.exe', 'marvin-core.dll', 'libusb-1.0.dll', 'libwinpthread-1.dll',
-            'firmware\fpga-ohci.bin', 'firmware\fpga-capture.bin', 'firmware\fx2-marvin.bin')
+$expect = @('MarvinCaptureCLI.exe', 'MarvinPlayoutDV.exe', 'MarvinPlayoutAnalog.exe', 'marvin-core.dll', 'libusb-1.0.dll', 'libwinpthread-1.dll',
+            'firmware\fpga-ohci.bin', 'firmware\fpga-capture.bin', 'firmware\fpga-render.bin', 'firmware\fx2-marvin.bin')
 if (-not $SkipGui) {
     # the .pri holds the compiled XAML: without it the GUI exits at start without a window
     $expect += 'MarvinCaptureGUI.exe', 'MarvinCaptureGUI.pri'

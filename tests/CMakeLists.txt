@@ -84,6 +84,10 @@ add_executable(test_saa7113_regs test_saa7113_regs.c)
 target_link_libraries(test_saa7113_regs PRIVATE pinnacle_core)
 add_test(NAME test_saa7113_regs COMMAND test_saa7113_regs)
 
+add_executable(test_render_regs test_render_regs.c)
+target_link_libraries(test_render_regs PRIVATE pinnacle_core)
+add_test(NAME test_render_regs COMMAND test_render_regs)
+
 # pinnacle_lock: hardware-free (see tests/test_lock.c), but it does spawn a
 # real child process (fork on POSIX, CreateProcess on Windows) to exercise
 # cross-process BUSY detection and crash cleanup, so give it more headroom
