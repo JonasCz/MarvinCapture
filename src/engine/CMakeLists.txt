@@ -29,6 +29,7 @@ add_library(pinnacle_engine_pure STATIC
     pin_estimate.c
     pin_freeprobe.c
     pin_handover.c
+    pin_devwait.c
     pin_format_opts.c
     pin_stop.c
     pin_vidfmt.c
@@ -99,6 +100,7 @@ if(PIN_BUILD_TESTS)
     pinnacle_engine_test(test_pin_estimate)
     pinnacle_engine_test(test_pin_freeprobe)
     pinnacle_engine_test(test_pin_handover)
+    pinnacle_engine_test(test_pin_devwait)
     pinnacle_engine_test(test_pin_format_opts)
     pinnacle_engine_test(test_pin_stop)
     pinnacle_engine_test(test_pin_vidfmt)

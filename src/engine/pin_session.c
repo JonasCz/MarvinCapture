@@ -30,6 +30,7 @@
 #include "pin_signal_gap.h"
 #include "pin_freeprobe.h"
 #include "pin_handover.h"
+#include "pin_devwait.h"
 #include "pin_format_opts.h"
 #include "pin_stop.h"
 #include "pin_vidfmt.h"
@@ -598,36 +599,153 @@ static int path_is_existing_file(const char *path)
     return 1;
 }
 
-/* Reads a free (or already-ours) device's 1394 GUID as the 16 hex char
- * serial pin_device_info_t.serial reports, without a persistent cache
- * (unlike pin_api.c's pin_enumerate(), which is called far more often) --
- * good enough for the one-shot lookup a pin_open() by serial needs. Returns
- * 0 and fills serial[17] on success, -1 if the GUID couldn't be read. */
+/* Reads a free device's 1394 GUID as the 16 hex char serial pin_device_info_t.serial
+ * reports, without a persistent cache (unlike pin_api.c's pin_enumerate(), which is called far
+ * more often) -- good enough for the one-shot lookup a pin_open() by serial needs. The GUID is
+ * no USB string descriptor: it takes a vendor transfer on the claimed interface, so the unit is
+ * held (lock, open, claim) only for that read and let go at once. Returns 0 and fills
+ * serial[17] on success, 1 if the unit is busy (its lock or its USB interface held by someone
+ * else: worth asking again), -1 if the GUID could not be read. */
 static int probe_serial_once(const pinnacle_enum_entry_t *e, char *serial)
 {
     uint32_t ghi = 0, glo = 0;
-    pinnacle_lock_info_t li;
-    if (pinnacle_lock_query(e->id, &li) == PINNACLE_OK && li.held && li.guid_known) {
-        ghi = li.guid_hi; glo = li.guid_lo;
-    } else if (e->state == PINNACLE_ENUM_READY) {
-        pinnacle_lock_t *lk = NULL;
-        if (pinnacle_lock_acquire(e->id, &lk) != PINNACLE_OK)
-            return -1;
-        pinnacle_device_t dev;
-        memset(&dev, 0, sizeof(dev));
-        int got = 0;
-        if (pinnacle_open_by_id(&dev, e->id) == PINNACLE_OK) {
-            got = pinnacle_read_guid(&dev, &ghi, &glo) == PINNACLE_OK;
-            pinnacle_close(&dev);
-        }
-        pinnacle_lock_release(lk);
-        if (!got)
-            return -1;
-    } else {
+    pinnacle_lock_t *lk = NULL;
+    /* a hand-over, as pin_api.c's probe: a pin_open() of the unit in this process meanwhile
+     * waits for the probe instead of failing with "in use" */
+    pin_handover_begin(e->id);
+    pinnacle_status_t lst = pinnacle_lock_acquire(e->id, &lk);
+    if (lst != PINNACLE_OK) {
+        pin_handover_end(e->id);
+        return lst == PINNACLE_ERR_BUSY ? 1 : -1;
+    }
+    pinnacle_device_t dev;
+    memset(&dev, 0, sizeof(dev));
+    int got = 0;
+    pinnacle_status_t ost = pinnacle_open_by_id(&dev, e->id);
+    if (ost == PINNACLE_OK) {
+        got = pinnacle_read_guid(&dev, &ghi, &glo) == PINNACLE_OK;
+        pinnacle_close(&dev);
+    }
+    pinnacle_lock_release(lk);
+    pin_handover_end(e->id);
+    if (ost == PINNACLE_ERR_BUSY || ost == PINNACLE_ERR_USB_CLAIM) {
+        pin_logf(PIN_LOG_DEBUG, "pin_open: %s is open elsewhere (%s)\n", e->id, pinnacle_strerror(ost));
+        return 1;
+    }
+    if (!got) {
+        pin_logf(PIN_LOG_DEBUG, "pin_open: could not read the serial of %s (%s)\n", e->id,
+                 ost != PINNACLE_OK ? pinnacle_strerror(ost) : "no GUID reply");
         return -1;
     }
     snprintf(serial, 17, "%08X%08X", (unsigned)ghi, (unsigned)glo);
     return 0;
+}
+
+/* The serial a unit's lock record states (its holder published the GUID), without touching
+ * USB: 1 and serial[17] filled, 0 when the unit is free; -1 when held without a GUID (being
+ * probed, or a session not that far yet: ask again). */
+static int serial_from_lock(const char *id, char *serial)
+{
+    pinnacle_lock_info_t li;
+    if (pinnacle_lock_query(id, &li) != PINNACLE_OK || !li.held)
+        return 0;
+    if (!li.guid_known)
+        return -1;
+    snprintf(serial, 17, "%08X%08X", (unsigned)li.guid_hi, (unsigned)li.guid_lo);
+    return 1;
+}
+
+/* Finds the unit with serial want (pin_device_info_t.serial, any letter case). Other
+ * processes may be looking up their units at the same moment (several MarvinCaptureCLI -d
+ * <serial> started together) and hold a unit for a moment each: so this waits a start delay
+ * derived from the serial first, takes the serials units' holders published before opening
+ * anything, opens each free unit only once, and asks a busy unit again until
+ * PIN_DEVWAIT_LOOKUP_S (pin_devwait.h). 0 and out filled when found; -1 not found (no unit
+ * was busy); -2 not found but some unit stayed busy throughout (it may be the one). */
+static int resolve_serial(const char *want, char *out, size_t out_size)
+{
+    unsigned delay = pin_devwait_start_delay_ms(want);
+    if (delay) {
+        pin_logf(PIN_LOG_DEBUG, "pin_open: looking for serial %s in %u ms (start slot %u of %d, "
+                 "so lookups of other units started at the same moment do not meet)\n", want,
+                 delay, pin_devwait_slot(want), PIN_DEVWAIT_SLOTS);
+        sleep_ms((int)delay);
+    }
+
+    enum { MAXU = 16 };
+    struct { char id[PINNACLE_ENUM_ID_MAX]; char serial[17]; int logged_busy, failed; } seen[MAXU];
+    int nseen = 0;
+    char busy_ids[256];
+    double t0 = pin_session_now();
+    for (;;) {
+        pinnacle_enum_entry_t entries[MAXU];
+        int n = pinnacle_enumerate(entries, MAXU);
+        if (n > MAXU) n = MAXU;
+        int busy = 0;
+        busy_ids[0] = 0;
+        for (int i = 0; i < n; i++) {
+            const pinnacle_enum_entry_t *e = &entries[i];
+            if (e->state == PINNACLE_ENUM_UNSUPPORTED || e->state == PINNACLE_ENUM_NO_DRIVER ||
+                e->state == PINNACLE_ENUM_NO_PERMISSION)
+                continue;
+            int k = 0;
+            while (k < nseen && strcmp(seen[k].id, e->id) != 0)
+                k++;
+            if (k == nseen && nseen < MAXU) {
+                memset(&seen[k], 0, sizeof(seen[k]));
+                pin_str_copy(seen[k].id, sizeof(seen[k].id), e->id);
+                nseen++;
+            }
+            char serial[17] = "";
+            int st;   /* 1 known, 0 not, -1 busy */
+            if (k < nseen && seen[k].serial[0]) {
+                memcpy(serial, seen[k].serial, sizeof(serial));
+                st = 1;
+            } else {
+                st = serial_from_lock(e->id, serial);
+                if (st == 0) {
+                    if (k < nseen && seen[k].failed) {
+                        st = 0;    /* did not answer: not opened again in this lookup */
+                    } else if (e->state == PINNACLE_ENUM_READY) {
+                        int r = probe_serial_once(e, serial);
+                        st = r == 0 ? 1 : r == 1 ? -1 : 0;
+                        if (r < 0 && k < nseen)
+                            seen[k].failed = 1;
+                    } else {
+                        st = -1;   /* IN_USE without a lock record: opened by someone right now */
+                    }
+                }
+                if (st == 1 && k < nseen)
+                    memcpy(seen[k].serial, serial, sizeof(serial));
+            }
+            if (st == 1 && strcasecmp(serial, want) == 0) {
+                pin_logf(PIN_LOG_DEBUG, "pin_open: serial %s is %s\n", want, e->id);
+                pin_str_copy(out, out_size, e->id);
+                return 0;
+            }
+            if (st < 0) {
+                busy = 1;
+                size_t bl = strlen(busy_ids);
+                snprintf(busy_ids + bl, sizeof(busy_ids) - bl, "%s%s", bl ? ", " : "", e->id);
+                if (k < nseen && !seen[k].logged_busy) {
+                    seen[k].logged_busy = 1;
+                    pin_logf(PIN_LOG_DEBUG, "pin_open: %s is busy (held by another process or "
+                             "thread); asking it again\n", e->id);
+                }
+            }
+        }
+        double elapsed = pin_session_now() - t0;
+        if (!pin_devwait_again(elapsed, PIN_DEVWAIT_LOOKUP_S, busy)) {
+            if (busy) {
+                pin_logf(PIN_LOG_WARN, "pin_open: no free unit has serial %s; %s stayed in use "
+                         "for %.1f s, so its serial could not be read\n", want, busy_ids, elapsed);
+                return -2;
+            }
+            pin_logf(PIN_LOG_DEBUG, "pin_open: no unit has serial %s\n", want);
+            return -1;
+        }
+        sleep_ms(PIN_DEVWAIT_STEP_MS);
+    }
 }
 
 static int looks_like_serial(const char *s)
@@ -708,13 +826,9 @@ static int resolve_device_id(const char *want, char *out, size_t out_size)
                     return 0;
                 }
             }
-            for (int i = 0; i < n; i++) {
-                char serial[17];
-                if (probe_serial_once(&entries[i], serial) == 0 && strcasecmp(serial, want) == 0) {
-                    pin_str_copy(out, out_size, entries[i].id);
-                    return 0;
-                }
-            }
+            int r = resolve_serial(want, out, out_size);
+            if (r == 0 || r == -2)
+                return r;   /* -2: pin_session_open() says "in use" */
         }
         /* Neither: hand it through unresolved (e.g. an id for a device that
          * just unplugged) so the later hardware open fails with a clear,
@@ -5432,7 +5546,10 @@ pin_status_t pin_session_open(const char *device_id, pin_session_t **out)
         return PIN_ERR_ARG;
     }
     char resolved[PIN_PATH_MAX];
-    if (resolve_device_id(device_id, resolved, sizeof(resolved)) != 0)
+    int rr = resolve_device_id(device_id, resolved, sizeof(resolved));
+    if (rr == -2)
+        return PIN_ERR_BUSY;   /* by serial: the unit(s) not checked stayed in use (logged) */
+    if (rr != 0)
         return PIN_ERR_NOT_FOUND;
 
     pin_session_t *s = calloc(1, sizeof(*s));
@@ -5474,7 +5591,29 @@ pin_status_t pin_session_open(const char *device_id, pin_session_t **out)
          * probe): the worker takes the lock once it is free, so no caller waits for USB. */
         lock_try_t t = { NULL, PINNACLE_OK };
         int releasing = 0;
-        if (pin_handover_try(resolved, try_device_lock, &t, &releasing)) {
+        /* Held by someone that has not published a GUID: most likely only for a moment (another
+         * process reading the unit's serial for its own lookup, or listing it), so it is asked
+         * again for up to PIN_DEVWAIT_LOCK_S. A session that has the unit open publishes its
+         * GUID right after opening it: that is "in use" at once. */
+        double lock_t0 = pin_session_now();
+        int lock_ok, lock_logged = 0;
+        for (;;) {
+            lock_ok = pin_handover_try(resolved, try_device_lock, &t, &releasing);
+            if (lock_ok || t.err != PINNACLE_ERR_BUSY || releasing)
+                break;
+            pinnacle_lock_info_t li;
+            int brief = pinnacle_lock_query(resolved, &li) == PINNACLE_OK &&
+                        (!li.held || !li.guid_known);
+            if (!pin_devwait_again(pin_session_now() - lock_t0, PIN_DEVWAIT_LOCK_S, brief))
+                break;
+            if (!lock_logged) {
+                lock_logged = 1;
+                pin_logf(PIN_LOG_DEBUG, "pin_open: %s is held by process %u for a moment; "
+                         "asking again\n", resolved, (unsigned)li.owner_pid);
+            }
+            sleep_ms(PIN_DEVWAIT_STEP_MS);
+        }
+        if (lock_ok) {
             s->lock = t.lock;
         } else if (t.err == PINNACLE_ERR_BUSY && releasing) {
             s->lock_deferred = 1;

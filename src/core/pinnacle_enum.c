@@ -161,7 +161,27 @@ int pinnacle_enumerate(pinnacle_enum_entry_t *out, int max)
                 entry.state = PINNACLE_ENUM_IN_USE;
                 entry.owner_pid = linfo.owner_pid;
             } else {
+#if defined(_WIN32)
+                /* The throwaway open happens under the device's lock: a WinUSB device opens
+                 * in one process at a time, so an unlocked open here made another process's
+                 * open of the unit fail with "in use" when both ran at the same moment (two
+                 * CLIs started together, each listing the units after its own open). Held for
+                 * the open/close only; a lock taken meanwhile means in use. */
+                pinnacle_lock_t *lk = NULL;
+                pinnacle_status_t lst = pinnacle_lock_acquire(entry.id, &lk);
+                if (lst == PINNACLE_OK) {
+                    entry.state = classify_openability(list[i]);
+                    pinnacle_lock_release(lk);
+                } else if (lst == PINNACLE_ERR_BUSY) {
+                    entry.state = PINNACLE_ENUM_IN_USE;
+                    if (pinnacle_lock_query(entry.id, &linfo) == PINNACLE_OK && linfo.held)
+                        entry.owner_pid = linfo.owner_pid;
+                } else {
+                    entry.state = classify_openability(list[i]);
+                }
+#else
                 entry.state = classify_openability(list[i]);
+#endif
             }
         }
 

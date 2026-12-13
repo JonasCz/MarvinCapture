@@ -262,6 +262,12 @@ typedef enum {
  * file; or a path to an existing file, which is equivalent to calling
  * pin_set_replay_file() with it first and then opening it by name.
  *
+ * Opening by serial reads each free unit's GUID (a moment's open of it), after a start delay
+ * of up to 1 s derived from the serial (so processes started together for different units
+ * probe at different times); a unit held elsewhere without a published GUID is asked again
+ * for up to 4 s, then PIN_ERR_BUSY. Any open waits up to 1.5 s for a unit held only for such
+ * a moment (a lock without a GUID); a unit open in a session elsewhere is PIN_ERR_BUSY at once.
+ *
  * "fd:<n>" opens the device behind file descriptor n, a USB device the caller
  * opened itself: on Android UsbDeviceConnection.getFileDescriptor() (an app
  * cannot enumerate USB devices there), in Termux the descriptor termux-usb
