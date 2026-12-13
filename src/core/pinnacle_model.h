@@ -57,6 +57,9 @@ typedef struct {
      * start") was verified on this model: a design already in the FPGA may be
      * reused instead of uploaded again. Only the 500-USB and 510-USB. */
     int warm_ok;
+    /* 1 = has the ADV7179 video encoder and takes the Render design (pinnacle_render.c): analog
+     * video out (MarvinPlayoutAnalog). The 500-USB and 510-USB have no analog outputs. */
+    int analog_out;
 } pinnacle_model_t;
 
 extern const pinnacle_model_t pinnacle_model_table[];
@@ -72,6 +75,17 @@ const pinnacle_model_t *pinnacle_model_lookup(uint16_t pid);
  * comes back as a new USB device, which needs a new descriptor from the app
  * (see pinnacle_ensure_fx2). */
 int pinnacle_model_fd_ok(const pinnacle_model_t *model);
+
+/* What a playout program sends out through a unit. */
+typedef enum {
+    PINNACLE_OUT_DV = 0,        /* DV / HDV over FireWire (MarvinPlayoutDV): the OHCI design */
+    PINNACLE_OUT_ANALOG,        /* analog video and audio (MarvinPlayoutAnalog): the Render design */
+} pinnacle_output_t;
+
+/* The one place that says which units can do an output: 1 if the model with this PID is driven
+ * by the core and has what the output needs, 0 for a PID that is not in the table, a sibling the
+ * core does not drive, or a model without it (analog out: not the 500-USB / 510-USB). */
+int pinnacle_model_can_output(uint16_t pid, pinnacle_output_t kind);
 
 #ifdef __cplusplus
 }

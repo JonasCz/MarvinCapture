@@ -37,7 +37,8 @@ const char *pout_script_help_text(void)
         "\n"
         "Settings:\n"
         "  -f, --file FILE          a tape file; same as a bare FILE\n"
-        "  -d, --device ID          device id (usb:2-1) or 16-hex serial (default: first device)\n"
+        "  -d, --device ID          device id (usb:2-1) or 16-hex serial, as --list-devices shows them (default: the first free device that can play DV out; the one used is printed)\n"
+        "  --list-devices           list the Marvin devices, with a column that says which can play DV out, and exit\n"
         "  --debug                  debug logging (raw AV/C traffic, bring-up details)\n"
         "  --channel N              isochronous channel to send on, 0 to 63 (default 63)\n"
         "  --speed s100|s200|s400   FireWire speed of the stream (default s100)\n"
@@ -80,7 +81,7 @@ const char *pout_script_help_text(void)
         "  Serve as a deck for a capture program on the other end of the cable:\n"
         "    tape.dv\n"
         "\n"
-        "-h, --help, or no arguments at all: this text.\n";
+        "-h, --help, or no arguments at all: this text. --list-devices: the device list alone.\n";
 }
 
 /* ---- parser ---------------------------------------------------------------------- */
@@ -198,6 +199,11 @@ pin_status_t pout_script_parse(int argc, const char *const *argv, pout_script_t 
     for (int i = 0; i < argc; i++) {
         if (strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "--help") == 0) {
             sc->help = 1;
+            *out = sc;
+            return PIN_OK;
+        }
+        if (strcmp(argv[i], "--list-devices") == 0) {
+            sc->list_devices = 1;
             *out = sc;
             return PIN_OK;
         }

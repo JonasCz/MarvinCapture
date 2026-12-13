@@ -69,6 +69,10 @@ typedef struct {
     pinnacle_std_t standard;  /* PAL, NTSC, NTSC_J, PAL_M, PAL_N, PAL_60, NTSC_443; not SECAM */
     unsigned width, height;   /* of the frames sent: 720/704/480/360/352 x 576/480 (or 288/240,
                                * one field shown twice) */
+    int half_width;           /* USB bandwidth saving: width (720 or 704) is the picture the source
+                               * gives; every second pixel is dropped before sending, so the FPGA
+                               * gets 360 (352) wide lines (half the USB data rate) and scales them
+                               * back up to the full line */
     int bottom_field_first;   /* the frames' field order: 0 = top (even lines) first, PAL DV style 1 */
     int progressive;          /* encoder non-interlaced mode (MR10): 288p / 240p, one field */
     pinnacle_render_output_t output;
@@ -105,13 +109,18 @@ void pinnacle_adv717x_regs(const pinnacle_render_config_t *cfg, uint8_t regs[PIN
 /* FPGA block register 0 for cfg: width code, field order, half height, 525 lines. */
 uint8_t pinnacle_render_format_reg(const pinnacle_render_config_t *cfg);
 
-/* Bytes of one EP 0x02 transfer for cfg's frame size (picture + 8). */
+/* Bytes of one EP 0x02 transfer for cfg's frame size (picture + 8; half the picture with
+ * half_width). */
 size_t pinnacle_render_frame_bytes(const pinnacle_render_config_t *cfg);
+
+/* Halves one line of macropixels YUYV: from each two (Y0 U0 Y1 V0  Y2 U1 Y3 V1) keep
+ * Y0 U0 Y2 V0. src holds 8 * pairs bytes, dst gets 4 * pairs. */
+void pinnacle_render_halve_line(uint8_t *dst, const uint8_t *src, size_t pairs);
 
 /* Packs one frame for EP 0x02: yuyv is width*height*2 bytes, lines top to bottom, both fields
  * woven (as captured, as FFmpeg's yuyv422). out gets pinnacle_render_frame_bytes(cfg). The
  * field the source has first goes first. For heights 288/240 the picture is one field and is
- * sent twice. */
+ * sent twice. With half_width every line is halved as above. */
 void pinnacle_render_pack_frame(const pinnacle_render_config_t *cfg, const uint8_t *yuyv,
                                 uint16_t counter, uint8_t *out);
 

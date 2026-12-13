@@ -33,13 +33,15 @@ typedef struct {
     int std_given;          /* --std given; else from the input's frame height */
     int field_order_given;  /* --field-order given; else from the input */
     const char *input;      /* file, "-" = stdin; NULL with --bars */
-    const char *device;     /* -d */
+    const char *device;     /* -d: a device id (usb:2-1) or a 16-hex serial; NULL = the first free
+                             * device with analog outputs */
     int loop;               /* play the file over and over */
     double hold_s;          /* after the end, keep the last frame up this long (-1 = until Ctrl-C) */
     double duration_s;      /* stop after this much output (0 = no limit) */
     unsigned queue;         /* video transfers at the device (0 = 2) */
     unsigned prebuffer;     /* frames read ahead before starting */
     int debug, quiet, help, version;
+    int list_devices;       /* --list-devices: print the device list and exit (no INPUT needed) */
 } pout_analog_opts_t;
 
 void pout_analog_opts_defaults(pout_analog_opts_t *o);

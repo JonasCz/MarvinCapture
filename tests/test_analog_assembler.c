@@ -568,8 +568,82 @@ static void test_half_frame_slips_pair(void)
     CHECK_EQ(r.s.vphase_q8 < (int64_t)r.s.frame_ticks_q8 / 10 && r.s.vphase_q8 > -(int64_t)r.s.frame_ticks_q8 / 10, 1);
 }
 
+/* Half width: the device sends 360-wide lines (here 8 of 16 pixels), the frame comes out full
+ * width with every pixel doubled, in the same field order, and the sizes count in wire bytes.
+ * (A transfer shorter than a full one ends the frame, so the frame goes in as one transfer.) */
+static void test_half_width(void)
+{
+    uint8_t in[8], out[16];
+    for (int i = 0; i < 8; i++)
+        in[i] = (uint8_t)(0x10 + i);              /* Y0 U Y1 V  Y0' U' Y1' V' */
+    pinnacle_analog_expand_line(out, in, 2);
+    const uint8_t want[16] = { 0x10, 0x11, 0x10, 0x13, 0x12, 0x11, 0x12, 0x13,
+                               0x14, 0x15, 0x14, 0x17, 0x16, 0x15, 0x16, 0x17 };
+    CHECK_EQ(memcmp(out, want, 16), 0);
+
+    pinnacle_analog_t a;
+    memset(&a, 0, sizeof(a));
+    a.cfg.half_width = 1;
+    CHECK_EQ(capture_format(&a), 0x02);
+    a.cfg.standard = PINNACLE_STD_NTSC;
+    CHECK_EQ(capture_format(&a), 0x42);
+
+    rig_t r;
+    memset(&a, 0, sizeof(a));
+    memset(&r.got, 0, sizeof(r.got));
+    a.cfg.half_width = 1;
+    a.cfg.standard = PINNACLE_STD_PAL;
+    a.width = 16;
+    a.height = 8;
+    a.audio_samples_per_packet = 1920;
+    r.sink = (pinnacle_capture_sink_t){ .video = got_video, .audio = got_audio, .user = &r.got };
+    r.stop = 0;
+    CHECK_EQ(assembler_open(&r.s, &a, &r.sink, &r.st, &r.stop), 0);
+    CHECK_EQ(r.s.frame_bytes, 16 * 8 * 2);
+    CHECK_EQ(r.s.wire_bytes, 8 * 8 * 2);
+    /* wire line n (of the first field, then the second) holds the bytes n*16+1 .. */
+    uint8_t buf[PACKET_HEADER + 8 * 8 * 2];
+    header(buf, 0, vt(0));
+    for (int l = 0; l < 8; l++)
+        for (int x = 0; x < 16; x++)
+            buf[PACKET_HEADER + l * 16 + x] = (uint8_t)(l * 16 + x + 1);
+    CHECK_EQ(assembler_cb(PINNACLE_EP_VIDEO_IN, buf, sizeof(buf), &r.s), 0);
+    audio(&r, 0, vt(0) + 680);
+    assembler_close(&r.s);
+    CHECK_EQ(r.st.frames, 1);
+    CHECK_EQ(r.st.frames_truncated, 0);
+    /* wire line 0 is output row 0, wire line 4 (first of the second field) output row 1 */
+    CHECK_EQ(r.got.v_first[0], 1);
+}
+
+/* A half-width frame cut short is told apart by the wire size, and is not shown. */
+static void test_half_width_truncated(void)
+{
+    pinnacle_analog_t a;
+    rig_t r;
+    memset(&a, 0, sizeof(a));
+    memset(&r.got, 0, sizeof(r.got));
+    a.cfg.half_width = 1;
+    a.cfg.standard = PINNACLE_STD_PAL;
+    a.width = 16;
+    a.height = 8;
+    a.audio_samples_per_packet = 1920;
+    r.sink = (pinnacle_capture_sink_t){ .video = got_video, .audio = got_audio, .user = &r.got };
+    r.stop = 0;
+    CHECK_EQ(assembler_open(&r.s, &a, &r.sink, &r.st, &r.stop), 0);
+    uint8_t buf[PACKET_HEADER + 40];
+    header(buf, 0, vt(0));
+    memset(buf + PACKET_HEADER, 0x30, 40);
+    CHECK_EQ(assembler_cb(PINNACLE_EP_VIDEO_IN, buf, sizeof(buf), &r.s), 0);   /* 40 of 128 bytes */
+    audio(&r, 0, vt(0) + 680);
+    assembler_close(&r.s);
+    CHECK_EQ(r.st.frames_truncated, 1);
+}
+
 int main(void)
 {
+    test_half_width();
+    test_half_width_truncated();
     test_half_frame_slips_pair();
     test_freewheel_then_loss();
     test_fractional_slips_add_up();

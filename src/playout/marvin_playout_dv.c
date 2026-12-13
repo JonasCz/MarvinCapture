@@ -22,6 +22,7 @@
  * go to stderr; only --help prints to stdout.
  */
 
+#include "pin_devsel.h"
 #include "pin_log.h"
 #include "pout_hw_session.h"
 #include "pout_out.h"
@@ -148,6 +149,11 @@ int main(int argc, char **argv)
     }
     g_debug = sc->debug;
     pin_log_set_sink(log_sink, NULL);
+    if (sc->list_devices) {
+        pin_devsel_print_list(stdout, PINNACLE_OUT_DV);
+        pout_script_destroy(sc);
+        return POUT_EXIT_OK;
+    }
 
     if (sc->nfiles == 0) {
         fprintf(stderr, "error: no tape file given.\nRun MarvinPlayoutDV --help for usage.\n");
@@ -167,6 +173,20 @@ int main(int argc, char **argv)
             return POUT_EXIT_USAGE;
         }
 
+    /* the device: -d (an id or a serial), else the first free one that can play DV out */
+    char device_id[PINNACLE_ENUM_ID_MAX] = "";
+    if (!sc->has_dry_run) {
+        pin_device_info_t info;
+        if (pin_devsel_choose(PINNACLE_OUT_DV, sc->has_device ? sc->device : NULL, device_id,
+                              sizeof(device_id), &info, err, sizeof(err)) != 0) {
+            fprintf(stderr, "error: %s\n", err);
+            pout_script_destroy(sc);
+            return POUT_EXIT_DEVICE;
+        }
+        fprintf(stderr, "Device: %s (%s)%s%s\n", info.name, info.id, info.serial[0] ? ", serial " : "",
+                info.serial);
+    }
+
     pout_tape_t *tape = NULL;
     if (pout_tape_open(&tape, (const char *const *)sc->files, sc->nfiles, err, sizeof(err)) != 0) {
         fprintf(stderr, "error: %s\n", err);
@@ -183,7 +203,7 @@ int main(int argc, char **argv)
     if (sc->has_dry_run) {
         code = dry_run(sc, tape, err, sizeof(err));
     } else {
-        code = pout_hw_run(sc, tape, interrupted, err, sizeof(err));
+        code = pout_hw_run(sc, tape, device_id, interrupted, err, sizeof(err));
     }
     if (code == POUT_EXIT_CANCELLED)
         fprintf(stderr, "Cancelled.\n");

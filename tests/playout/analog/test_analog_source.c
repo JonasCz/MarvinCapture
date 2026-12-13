@@ -62,6 +62,23 @@ static void test_opts(void)
     CHECK(parse(&o, a6, 5, err) != 0, "cgms with pal accepted");
     const char *a7[] = { "--wss", "16:9", "f" };
     CHECK(parse(&o, a7, 3, err) == 0 && o.rc.wss == 0x7, "wss 16:9");
+    const char *a8[] = { "--half-width", "f" };
+    CHECK(parse(&o, a8, 2, err) == 0 && o.rc.half_width == 1, "--half-width: %s", err);
+    const char *a9[] = { "f" };
+    CHECK(parse(&o, a9, 1, err) == 0 && o.rc.half_width == 0, "half width off by default");
+    CHECK(strstr(pout_analog_help_text(), "--half-width") != NULL, "--half-width in the help");
+    /* -d / --device and --list-devices */
+    const char *d1[] = { "-d", "usb:2-1", "f" };
+    CHECK(parse(&o, d1, 3, err) == 0 && o.device && !strcmp(o.device, "usb:2-1") && !o.list_devices, "-d: %s", err);
+    const char *d2[] = { "--device", "00000000AAAAAAAA", "f" };
+    CHECK(parse(&o, d2, 3, err) == 0 && o.device && !strcmp(o.device, "00000000AAAAAAAA"), "--device: %s", err);
+    const char *d3[] = { "f", "-d" };
+    CHECK(parse(&o, d3, 2, err) != 0, "-d without a value accepted");
+    CHECK(parse(&o, a9, 1, err) == 0 && !o.device, "no device by default");
+    const char *d4[] = { "--list-devices" };
+    CHECK(parse(&o, d4, 1, err) == 0 && o.list_devices, "--list-devices needs no INPUT: %s", err);
+    CHECK(strstr(pout_analog_help_text(), "--list-devices") && strstr(pout_analog_help_text(), "--device ID"),
+          "device options in the help");
 }
 
 static void test_convert(void)

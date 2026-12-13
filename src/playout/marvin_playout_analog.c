@@ -19,6 +19,7 @@
 /* MarvinPlayoutAnalog: uncompressed video + PCM out of the analog outputs (docs/playout-analog.md). */
 
 #include "analog_source.h"
+#include "pin_devsel.h"
 #include "pin_exe_dir.h"
 #include "pin_log.h"
 #include "pin_settings.h"
@@ -238,6 +239,10 @@ int main(int argc, char **argv)
     }
     g_debug = o.debug;
     pin_log_set_sink(log_sink, NULL);
+    if (o.list_devices) {
+        pin_devsel_print_list(stdout, PINNACLE_OUT_ANALOG);
+        return EXIT_OK;
+    }
     install_interrupt_handler();
 
     pinnacle_render_config_t *rc = &o.rc;
@@ -309,22 +314,13 @@ int main(int argc, char **argv)
         return EXIT_DEVICE;
     }
 
-    /* the device: -d, else the first free one with analog outputs */
+    /* the device: -d (an id or a serial), else the first free one with analog outputs */
     char id[PINNACLE_ENUM_ID_MAX] = "";
-    if (o.device) {
-        snprintf(id, sizeof(id), "%s", o.device);
-    } else {
-        pinnacle_enum_entry_t e[16];
-        int n = pinnacle_enumerate(e, 16);
-        for (int i = 0; i < n && !id[0]; i++)
-            if (pinnacle_render_supported(e[i].pid) && e[i].state != PINNACLE_ENUM_IN_USE)
-                snprintf(id, sizeof(id), "%s", e[i].id);
-        if (!id[0]) {
-            fprintf(stderr, "error: no free device with analog outputs (700-USB, 710-USB, MovieBox "
-                    "Deluxe) found\n");
-            analog_source_close(src);
-            return EXIT_DEVICE;
-        }
+    pin_device_info_t info;
+    if (pin_devsel_choose(PINNACLE_OUT_ANALOG, o.device, id, sizeof(id), &info, err, sizeof(err)) != 0) {
+        fprintf(stderr, "error: %s\n", err);
+        analog_source_close(src);
+        return EXIT_DEVICE;
     }
 
     pinnacle_lock_t *lock = NULL;
@@ -333,7 +329,10 @@ int main(int argc, char **argv)
     int code = EXIT_OK;
     pinnacle_status_t st = pinnacle_lock_acquire(id, &lock);
     if (st != PINNACLE_OK) {
-        fprintf(stderr, "error: cannot take the device lock: %s\n", pinnacle_strerror(st));
+        if (st == PINNACLE_ERR_BUSY)
+            fprintf(stderr, "error: the device %s is in use by another process\n", id);
+        else
+            fprintf(stderr, "error: cannot take the device lock: %s\n", pinnacle_strerror(st));
         analog_source_close(src);
         return EXIT_DEVICE;
     }
@@ -350,7 +349,8 @@ int main(int argc, char **argv)
         code = EXIT_DEVICE;
         goto close_dev;
     }
-    fprintf(stderr, "Device: %s (%s)\n", dev.model ? dev.model->name : "?", id);
+    fprintf(stderr, "Device: %s (%s)%s%s\n", dev.model ? dev.model->name : info.name, id,
+            info.serial[0] ? ", serial " : "", info.serial);
 
     /* read ahead while the device comes up */
     unsigned ring = o.prebuffer * 2 < 50 ? 50 : o.prebuffer * 2;
@@ -368,8 +368,8 @@ int main(int argc, char **argv)
         goto close_dev;
     }
     pinnacle_lock_update(lock, PINNACLE_LOCK_CAPTURING, dev.guid_hi, dev.guid_lo);
-    fprintf(stderr, "Output: %s %ux%u, %s%s, %s\n", pinnacle_std_name(rc->standard), rc->width,
-            rc->height, rc->progressive ? "progressive" : rc->bottom_field_first ? "bottom field first"
+    fprintf(stderr, "Output: %s %ux%u%s, %s%s, %s\n", pinnacle_std_name(rc->standard), rc->width,
+            rc->height, rc->half_width ? " (half width on the USB)" : "", rc->progressive ? "progressive" : rc->bottom_field_first ? "bottom field first"
                                                                                  : "top field first",
             rc->colour_bars ? ", colour bars" : "",
             rc->output == PINNACLE_RENDER_OUT_BOTH ? "composite + S-Video"

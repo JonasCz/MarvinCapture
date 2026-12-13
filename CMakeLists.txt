@@ -102,6 +102,14 @@ endif()
 # --- File-output layer (Phase 6): pin_writer + the pin_sink_t muxers. ---
 add_subdirectory(src/sinks)
 
+# --- pinnacle_devsel: device listing and selection (src/engine/pin_devsel.c), shared by marvin-core
+# (pin_enumerate, the device table) and the two playout programs (-d, --list-devices). It needs
+# libusb (via pinnacle_core) but not the sinks, so the playouts need not link FFmpeg for it. ---
+add_library(pinnacle_devsel STATIC src/engine/pin_devsel.c)
+target_include_directories(pinnacle_devsel PUBLIC ${CMAKE_SOURCE_DIR}/src/engine)
+target_link_libraries(pinnacle_devsel PUBLIC pinnacle_core pinnacle_engine_pure Threads::Threads)
+target_compile_features(pinnacle_devsel PUBLIC c_std_11)
+
 # --- pinnacle_engine: pin_session/pin_deck/pin_preview, the rest of the
 # session engine (see src/engine/pin_session.[ch] etc). Needs libusb (via
 # pinnacle_core), the sinks and the hardware-free engine modules, all of
@@ -120,7 +128,7 @@ if(EXISTS ${CMAKE_SOURCE_DIR}/src/engine/pin_session.c)
         src/engine/pin_diag.c
     )
     target_include_directories(pinnacle_engine PUBLIC ${CMAKE_SOURCE_DIR}/src/engine)
-    target_link_libraries(pinnacle_engine PUBLIC pinnacle_core pinnacle_sinks
+    target_link_libraries(pinnacle_engine PUBLIC pinnacle_devsel pinnacle_core pinnacle_sinks
         pinnacle_engine_pure Threads::Threads)
     if(WIN32)
         # pin_devices_wait.c: CM_Register_Notification (device hotplug);
@@ -170,6 +178,11 @@ if(EXISTS ${CMAKE_SOURCE_DIR}/src/engine/pin_session.c)
         add_executable(test_pin_platform_api tests/engine/test_pin_platform_api.c src/api/pin_api.c)
         target_link_libraries(test_pin_platform_api PRIVATE pinnacle_engine)
         add_test(NAME test_pin_platform_api COMMAND test_pin_platform_api)
+
+        # which models can do an output, -d / --list-devices matching and the device table
+        add_executable(test_pin_devsel tests/engine/test_pin_devsel.c)
+        target_link_libraries(test_pin_devsel PRIVATE pinnacle_devsel)
+        add_test(NAME test_pin_devsel COMMAND test_pin_devsel)
     endif()
 endif()
 

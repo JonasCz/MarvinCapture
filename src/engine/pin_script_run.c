@@ -904,6 +904,12 @@ static int run_items(run_t *r)
             else if (pin_session_set_sync_mode(s, (pin_sync_mode_t)it->value) != PIN_OK)
                 pin_logf(PIN_LOG_WARN, "script: the sync mode could not be set\n");
             break;
+        case PIN_SITEM_HALF_WIDTH:
+            if (st.input == PIN_INPUT_DV)
+                pin_logf(PIN_LOG_WARN, "script: --half-width ignored: it is for the analog inputs\n");
+            else if (pin_session_set_half_width(s, 1) != PIN_OK)
+                pin_logf(PIN_LOG_WARN, "script: half width could not be set\n");
+            break;
         case PIN_SITEM_STEP: {
             char desc[PIN_PATH_MAX + 32];
             pin_script_step_description(sc, it->step, desc, sizeof(desc));

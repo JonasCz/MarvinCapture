@@ -98,8 +98,8 @@ static double now_ms(void)
 int pinnacle_render_supported(uint16_t pid)
 {
     /* FUN_0001c738: render pins for every PID but 0213/0223; 0211 and 020b have other
-     * encoders and packings we do not implement. */
-    return pid == 0x0212 || pid == 0x0224 || pid == 0x0206 || pid == 0x020a;
+     * encoders and packings we do not implement. The model table says which units that is. */
+    return pinnacle_model_can_output(pid, PINNACLE_OUT_ANALOG);
 }
 
 /* --- configuration (pure) ------------------------------------------------- */
@@ -133,6 +133,8 @@ const char *pinnacle_render_config_check(const pinnacle_render_config_t *c)
     case 720: case 704: case 480: case 360: case 352: break;
     default: return "the frame width must be 720, 704, 480, 360 or 352";
     }
+    if (c->half_width && c->width != 720 && c->width != 704)
+        return "--half-width needs a 720 or 704 wide picture";
     unsigned full = std_525(c->standard) ? 480 : 576;
     if (c->height != full && c->height != full / 2)
         return std_525(c->standard) ? "a 525-line standard takes frames 480 (or 240) lines high"
@@ -238,10 +240,16 @@ void pinnacle_adv717x_regs(const pinnacle_render_config_t *c, uint8_t r[PINNACLE
     }
 }
 
+/* The width of the lines on the USB: the picture's, or half of it. */
+static unsigned wire_width(const pinnacle_render_config_t *c)
+{
+    return c->half_width ? c->width / 2 : c->width;
+}
+
 uint8_t pinnacle_render_format_reg(const pinnacle_render_config_t *c)
 {
     uint8_t v;
-    switch (c->width) {
+    switch (wire_width(c)) {
     case 704: v = 0x80; break;
     case 480: v = 0x04; break;
     case 360: v = 0x02; break;
@@ -263,7 +271,27 @@ size_t pinnacle_render_frame_bytes(const pinnacle_render_config_t *c)
 {
     unsigned full = std_525(c->standard) ? 480 : 576;
     unsigned lines = c->height <= full / 2 ? 2 * c->height : c->height;
-    return (size_t)c->width * lines * 2 + PINNACLE_RENDER_FRAME_OVERHEAD;
+    return (size_t)wire_width(c) * lines * 2 + PINNACLE_RENDER_FRAME_OVERHEAD;
+}
+
+void pinnacle_render_halve_line(uint8_t *dst, const uint8_t *src, size_t pairs)
+{
+    for (size_t i = 0; i < pairs; i++, src += 8, dst += 4) {
+        uint8_t y0 = src[0], u = src[1], y2 = src[4], v = src[3];
+        dst[0] = y0; dst[1] = u; dst[2] = y2; dst[3] = v;
+    }
+}
+
+/* One line of the picture onto the wire, whole or with every second pixel dropped. */
+static uint8_t *put_line(const pinnacle_render_config_t *c, uint8_t *p, const uint8_t *line,
+                         size_t stride)
+{
+    if (c->half_width) {
+        pinnacle_render_halve_line(p, line, stride / 8);
+        return p + stride / 2;
+    }
+    memcpy(p, line, stride);
+    return p + stride;
 }
 
 void pinnacle_render_pack_frame(const pinnacle_render_config_t *c, const uint8_t *yuyv,
@@ -277,17 +305,14 @@ void pinnacle_render_pack_frame(const pinnacle_render_config_t *c, const uint8_t
     *p++ = (uint8_t)counter;
     *p++ = (uint8_t)(counter >> 8);
     if (c->height <= full / 2) {
-        size_t n = stride * c->height;
-        memcpy(p, yuyv, n);
-        memcpy(p + n, yuyv, n);
-        p += 2 * n;
+        for (unsigned f = 0; f < 2; f++)
+            for (unsigned y = 0; y < c->height; y++)
+                p = put_line(c, p, yuyv + y * stride, stride);
     } else {
         unsigned first = c->bottom_field_first ? 1 : 0;
         for (unsigned f = 0; f < 2; f++)
-            for (unsigned y = (first + f) & 1; y < c->height; y += 2) {
-                memcpy(p, yuyv + y * stride, stride);
-                p += stride;
-            }
+            for (unsigned y = (first + f) & 1; y < c->height; y += 2)
+                p = put_line(c, p, yuyv + y * stride, stride);
     }
     *p++ = 0xaa;
     *p++ = 0x55;
@@ -631,7 +656,7 @@ pinnacle_status_t pinnacle_render_apply(pinnacle_render_t *r, const pinnacle_ren
         return PINNACLE_ERR_NOT_READY;
     }
     if (r->running && (cfg->standard != r->cfg.standard || cfg->width != r->cfg.width ||
-                       cfg->height != r->cfg.height ||
+                       cfg->height != r->cfg.height || cfg->half_width != r->cfg.half_width ||
                        cfg->bottom_field_first != r->cfg.bottom_field_first ||
                        cfg->audio_rate != r->cfg.audio_rate))
         return PINNACLE_ERR_BUSY;

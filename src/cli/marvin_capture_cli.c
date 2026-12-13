@@ -353,19 +353,6 @@ static void print_wrapped(FILE *f, const char *text, int width)
 
 /* ---- device table ------------------------------------------------------- */
 
-static const char *dev_state_name(pin_dev_state_t s)
-{
-    switch (s) {
-    case PIN_DEV_READY: return "ready";
-    case PIN_DEV_PREPARING: return "preparing";
-    case PIN_DEV_IN_USE: return "in use";
-    case PIN_DEV_OPEN_HERE: return "open here";
-    case PIN_DEV_NO_DRIVER: return "no driver";
-    case PIN_DEV_UNSUPPORTED: return "unsupported";
-    }
-    return "?";
-}
-
 /* One "  - " bullet, wrapped under its text like the help. */
 static void print_bullet(FILE *f, const char *text)
 {
@@ -445,27 +432,9 @@ static void print_device_table(FILE *f)
     }
     int shown = n > 16 ? 16 : n;
     int no_driver = 0, behind_hub = 0;
-    fprintf(f,"Devices:\n  %-14s %-26s %-9s %-16s %s\n", "id", "name", "vid:pid", "serial", "state");
-    for (int i = 0; i < shown; i++) {
-        const pin_device_info_t *d = &devs[i];
-        char state[96];
-        snprintf(state, sizeof(state), "%s", dev_state_name(d->state));
-        if (d->state == PIN_DEV_IN_USE || d->state == PIN_DEV_PREPARING) {
-            size_t l = strlen(state);
-            snprintf(state + l, sizeof(state) - l, " (pid %u)", (unsigned)d->owner_pid);
-        }
-        if (d->state == PIN_DEV_NO_DRIVER)
-            no_driver = 1;
-        if (d->hub_depth > 0) {
-            size_t l = strlen(state);
-            snprintf(state + l, sizeof(state) - l, " (behind USB hub)");
-            behind_hub = 1;
-        }
-        fprintf(f, "  %-14s %-26s %04x:%04x %-16s %s\n", d->id, d->name, d->vid, d->pid,
-                d->serial[0] ? d->serial : "-", state);
-    }
-    if (n > shown)
-        fprintf(f, "  (%d more device(s) not shown)\n", n - shown);
+    char table[4096];
+    pin_device_table_text(devs, n, shown, table, sizeof(table), &no_driver, &behind_hub);
+    fputs(table, f);
     if (no_driver)
         fprintf(f, "A device has no driver: bind WinUSB to it (e.g. with Zadig), see docs/usage.md.\n");
     print_performance_recommendations(f, behind_hub);

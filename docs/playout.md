@@ -46,7 +46,8 @@ run left to right as in `MarvinCaptureCLI`:
 | `--wind-speed X`, `--start-delay SEC`, `--search-settle SEC` | the timing model below |
 | `--reverse-search OP:X` | answer AV/C reverse search (PLAY FAST REVERSE `49` .. `OP`, hex; faster operands NOT_IMPLEMENTED) at X times real time, with DV search pictures; default none (all NOT_IMPLEMENTED, as before). To try the capture's retry winding back by search ([retry.md](retry.md)) |
 | `--channel N`, `--speed s100|s200|s400` | isochronous channel (default 63, the broadcast channel) and bus speed (default s100) |
-| `-d ID` | device (default: the first one) |
+| `-d ID`, `--device ID` | device: an id (`usb:2-1`) or a 16-hex serial, as in MarvinCaptureCLI and as `--list-devices` shows them. Default: the first free device (not in use by another process); the device used is printed. Refused with a message if the device is in use by another process or has no driver |
+| `--list-devices` | list the Marvin devices and exit (no tape file needed): MarvinCaptureCLI's table plus a `DV out` column (`yes` for every model the core drives: all of them have the OHCI design the playout needs) |
 | `--no-virtual-deck` | do not answer AV/C; only the command line drives the deck |
 | `--stay` | keep serving after the actions, until Ctrl-C |
 | `--dry-run OUT`, `--realtime` | no device: write the stream to a file; paced like the bus with `--realtime` |

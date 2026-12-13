@@ -53,6 +53,7 @@ pin_status_t pin_session_set_standard(pin_session_t *s, pin_std_t std);
 pin_status_t pin_session_get_control(pin_session_t *s, pin_control_t c, pin_control_info_t *out);
 pin_status_t pin_session_set_control(pin_session_t *s, pin_control_t c, int32_t value);
 pin_status_t pin_session_set_sync_mode(pin_session_t *s, pin_sync_mode_t mode);
+pin_status_t pin_session_set_half_width(pin_session_t *s, int on);
 pin_sync_mode_t pin_session_get_sync_mode(pin_session_t *s);
 
 pin_status_t pin_session_deck(pin_session_t *s, pin_deck_cmd_t cmd);

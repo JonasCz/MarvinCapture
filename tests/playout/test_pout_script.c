@@ -92,7 +92,15 @@ static void test_parse_good(void)
     CHECK(sc->channel == 63 && sc->speed == 100 && sc->virtual_deck == 1 && !sc->stay && !sc->has_dry_run &&
           !sc->has_device && !sc->debug, "defaults");
     CHECK(sc->timing.wind_speed == 30.0 && sc->timing.play_delay == 1.0 && sc->timing.search_settle == 1.5, "default timing");
+    CHECK(!sc->list_devices, "no list by default");
     pout_script_destroy(sc);
+    CHECK(PARSE(sc, err, "--list-devices") == PIN_OK && sc && sc->list_devices && !sc->help, "--list-devices alone");
+    pout_script_destroy(sc);
+    CHECK(PARSE(sc, err, "a.dv", "--device", "00000000AAAAAAAA") == PIN_OK && sc->has_device &&
+          !strcmp(sc->device, "00000000AAAAAAAA"), "--device with a serial");
+    pout_script_destroy(sc);
+    CHECK(strstr(pout_script_help_text(), "--list-devices") && strstr(pout_script_help_text(), "can play DV out"),
+          "device options in the help");
 
     CHECK(PARSE(sc, err, "a.dv", "-f", "b.m2t", "--file=c.ts", "-d", "usb:2-1", "--debug", "--channel", "5", "--speed", "s400",
                 "--no-virtual-deck", "--wind-speed", "60", "--start-delay=0.25", "--search-settle", "2", "--stay",

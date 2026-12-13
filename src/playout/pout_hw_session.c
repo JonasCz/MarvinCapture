@@ -332,7 +332,8 @@ static void hk_status_extra(void *u, char *buf, size_t cap)
         snprintf(buf, cap, "%s", h->local ? "local connection" : "no controller yet");
 }
 
-int pout_hw_run(const pout_script_t *sc, pout_tape_t *tape, int (*interrupted)(void), char *err, size_t err_cap)
+int pout_hw_run(const pout_script_t *sc, pout_tape_t *tape, const char *device_id, int (*interrupted)(void),
+                char *err, size_t err_cap)
 {
     hw_t h;
     memset(&h, 0, sizeof(h));
@@ -357,7 +358,7 @@ int pout_hw_run(const pout_script_t *sc, pout_tape_t *tape, int (*interrupted)(v
 
     pout_link_cfg_t lc;
     memset(&lc, 0, sizeof(lc));
-    lc.device_id = sc->has_device ? sc->device : NULL;
+    lc.device_id = device_id;
     lc.bitstream_path = path;
     /* a mixed tape: bandwidth and the IT ring are sized for the larger packets up front, so the IRM
      * allocation does not change at a format switch (a DV stretch just uses less of it) */

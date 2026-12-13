@@ -71,6 +71,7 @@ MarvinPlayoutAnalog --loop --hold -1 clip.nut
 | `--bars` | the encoder's colour bars instead of a picture |
 | `--mono` | no colour (colour kill) |
 | `--no-burst` | no colour burst |
+| `--half-width` | USB bandwidth saving: every second pixel is dropped before sending, which halves the USB data rate (720x576 at 25 fps is 20.7 MB/s). The device scales the line back to full width, so the horizontal resolution is halved. The picture must be 720 or 704 wide. See Limitations |
 | `--narrow-line` | 710 (NTSC) / 702 (PAL) active pixels per line instead of 720 |
 | `--black-zero` | pixel code 0 shows black |
 | `--active-video-filter` | keep sync edges in spec whatever the luma filter |
@@ -90,7 +91,8 @@ MarvinPlayoutAnalog --loop --hold -1 clip.nut
 
 | | |
 |---|---|
-| `-d ID` | device (default: the first one with analog outputs) |
+| `-d ID`, `--device ID` | device: an id (`usb:2-1`) or a 16-hex serial, as `--list-devices` shows them (as in MarvinCaptureCLI). Default: the first free device with analog outputs; the device used is printed (`Device: ... (usb:2-1), serial ...`). A device that cannot do analog out (500-USB, 510-USB) or is in use by another process is refused with a message that says so (exit 2) |
+| `--list-devices` | list the Marvin devices and exit (no INPUT needed). The table is MarvinCaptureCLI's plus an `analog out` column, `yes` for the units that have the ADV7179 encoder and take the Render design (700-USB, 710-USB, MovieBox Deluxe) and `no` for the others; the state column shows `in use (pid N)` for a device another process holds |
 | `--loop` | play the file over and over (not stdin) |
 | `--hold SEC` | after the end keep the last frame up SEC seconds (default 0; -1 = until Ctrl-C) |
 | `--duration SEC` | stop after SEC seconds of output |
@@ -128,6 +130,10 @@ encoder, no firmware, unreadable or unsupported input), 130 interrupted by Ctrl-
   (41 MB/s together) loses the lower part of every frame; with the capture at 352x576 (31 MB/s
   together) or the playout at 352x288, nothing is lost. Put two busy devices on separate
   controllers (a different port group, or a PCIe USB card), or use a smaller size.
+  `--half-width` is the cheap way: it drops every second pixel before sending (720x576 at 25 fps:
+  10.4 MB/s), the FPGA stretches the 360-wide line back to the full line, and only the horizontal
+  resolution suffers. The frame is sent with block register 0 width code `0x02` (360; `0x82` for 352
+  from a 704 picture) and is `360 * lines * 2 + 8` bytes. It needs a 720 or 704 wide input.
 - Input is uncompressed only; decoding, scaling and conversion are ffmpeg's job (see the examples).
 
 ## Hardware notes

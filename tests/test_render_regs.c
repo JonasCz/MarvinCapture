@@ -137,6 +137,51 @@ int main(void)
         free(out);
     }
 
+    /* half width: a 720 (704) wide picture goes out 360 (352) wide, every second pixel dropped */
+    pinnacle_render_config_defaults(&c);
+    c.half_width = 1;
+    CHECK(!pinnacle_render_config_check(&c), "720 half width refused");
+    CHECK(pinnacle_render_format_reg(&c) == 0x02, "720 half format %02x", pinnacle_render_format_reg(&c));
+    CHECK(pinnacle_render_frame_bytes(&c) == 360 * 576 * 2 + 8, "half width frame bytes");
+    c.width = 704;
+    CHECK(pinnacle_render_format_reg(&c) == 0x82, "704 half format %02x", pinnacle_render_format_reg(&c));
+    CHECK(pinnacle_render_frame_bytes(&c) == 352 * 576 * 2 + 8, "704 half frame bytes");
+    c.width = 480;
+    CHECK(pinnacle_render_config_check(&c) != NULL, "480 half width accepted");
+    c.width = 720;
+    c.standard = PINNACLE_STD_NTSC;
+    c.height = 480;
+    CHECK(pinnacle_render_format_reg(&c) == 0x42, "NTSC half format %02x", pinnacle_render_format_reg(&c));
+    {
+        const uint8_t in8[8] = { 1, 2, 3, 4, 5, 6, 7, 8 };
+        uint8_t o4[4];
+        pinnacle_render_halve_line(o4, in8, 1);
+        CHECK(o4[0] == 1 && o4[1] == 2 && o4[2] == 5 && o4[3] == 4, "halve line");
+    }
+    {
+        pinnacle_render_config_defaults(&c);
+        c.half_width = 1;
+        size_t stride = 720 * 2, fb = pinnacle_render_frame_bytes(&c), half = 360 * 2;
+        uint8_t *in = malloc(stride * 576), *out = malloc(fb);
+        for (unsigned y = 0; y < 576; y++)
+            for (unsigned x = 0; x < 720 * 2; x++)
+                in[y * stride + x] = (uint8_t)(x < 4 ? y : x);
+        pinnacle_render_pack_frame(&c, in, 7, out);
+        /* line 2 is the second of the first field; the first pixel pair keeps Y0 U0 Y2 V0 */
+        const uint8_t *l = out + 4 + 1 * half;
+        CHECK(l[0] == 2 && l[1] == 2 && l[2] == 4 && l[3] == 2, "half line content %u %u %u %u",
+              l[0], l[1], l[2], l[3]);
+        CHECK(l[4] == 8 && l[5] == 9 && l[6] == 12 && l[7] == 11, "half second pair");
+        CHECK(!memcmp(out + fb - 4, "\xaa\x55\xaa\x55", 4), "half trailer");
+        c.height = 288;
+        c.progressive = 1;
+        CHECK(pinnacle_render_frame_bytes(&c) == 360 * 576 * 2 + 8, "half, half height bytes");
+        pinnacle_render_pack_frame(&c, in, 0, out);
+        CHECK(!memcmp(out + 4, out + 4 + 288 * half, 288 * half), "half, half height twice");
+        free(in);
+        free(out);
+    }
+
     if (g_failures) {
         printf("%d failure(s)\n", g_failures);
         return 1;

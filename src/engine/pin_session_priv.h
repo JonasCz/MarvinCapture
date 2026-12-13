@@ -184,6 +184,7 @@ struct pin_session {
     double audio_meter_t;   /* monotonic seconds of the last metered block; 0 = none yet */
 
     pin_std_t requested_std;
+    int want_half_width;          /* analog: 360 wide on the USB, widened to 720 in the core */
     pin_aspect_t aspect_override;
 
     /* what the session is doing / waiting for, for pin_status_snapshot_t.detail */

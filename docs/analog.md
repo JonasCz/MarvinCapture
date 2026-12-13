@@ -38,7 +38,8 @@ Options (settings, [cli.md](cli.md)): `-i composite|svideo`,
 default, picks PAL or NTSC from what the decoder sees), `--brightness`,
 `--contrast`, `--saturation`, `--hue`, `--sharpness`, `--audio-gain`,
 `--sync-mode vtr|tv` (the decoder's line-sync timing: `vtr`, the default, for tapes; `tv`,
-fast locking, for stable sources; API `pin_set_sync_mode()`, see "Worn tapes" below). The GUIs
+fast locking, for stable sources; API `pin_set_sync_mode()`, see "Worn tapes" below),
+`--half-width` (USB bandwidth saving, see "Half width" below). The GUIs
 have no control for the sync mode; one started with a command line that has steps applies it
 (the script runner sets it). `--debug` shows the bring-up steps and the detected standard.
 
@@ -466,6 +467,19 @@ which gives nominal timing when free-running but cannot lock to a source.
 Still lost with FOET: a frame where the decoder loses horizontal lock outright, and field slips
 (a frame 1.5 frames after the one before, twice within a few frames; the grid fills one frame
 for the pair).
+
+## Half width (USB bandwidth saving)
+
+A 720x576 frame at 25 fps is 20.7 MB/s on the USB, which is most of what a USB 2.0 host
+controller's shared high-speed bus carries: two devices on one controller lose data. With
+`--half-width` (CLI only; API `pin_set_analog_half_width()`) the capture block's register 0 gets
+the width bits `0x02` (360 wide) and the FPGA scales the picture horizontally, so the data rate
+halves (360x576 PAL / 360x480 NTSC, the same field-sequential frame layout, lines of 720
+bytes). The assembler widens each line back to 720 by doubling every pixel (Y0 U Y1 V becomes
+Y0 U Y0 V Y1 U Y1 V, `pinnacle_analog_expand_line()`), so frames, files and the status are
+720 wide as always and only the horizontal resolution is halved. A frame is complete at half
+the bytes; `frames_damaged` and the `received` count of a short frame are scaled to the
+720-wide size. Changing the mode restarts the video; it cannot change during a capture.
 
 ## USB transfer size matters (a lot)
 

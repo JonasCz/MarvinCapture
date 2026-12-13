@@ -443,10 +443,23 @@ static pinnacle_status_t ac97_init(pinnacle_analog_t *a)
 /* Capture block register 0 (FUN_0001aec4): bit6 = 525-line frame, bits
  * 7/2/1 = horizontal scaling (720: 0, 704: 0x80, 480: 0x04, 360: 0x02,
  * 352: 0x82), bits 4:3 = field selection for half-height capture. We always
- * capture full frames at 720 wide, both fields, top field first. */
+ * capture full frames, both fields, top field first, at 720 wide, or with cfg.half_width
+ * at 360 (the FPGA scales, so the USB data rate halves; the assembler widens the lines
+ * again, see expand_line()). */
 static uint8_t capture_format(const pinnacle_analog_t *a)
 {
-    return pinnacle_std_is_60hz(a->cfg.standard) ? 0x40 : 0x00;
+    return (uint8_t)((pinnacle_std_is_60hz(a->cfg.standard) ? 0x40 : 0x00) |
+                     (a->cfg.half_width ? 0x02 : 0x00));
+}
+
+void pinnacle_analog_expand_line(uint8_t *dst, const uint8_t *src, size_t macropixels)
+{
+    /* Y0 U Y1 V -> Y0 U Y0 V  Y1 U Y1 V: each pixel twice, with its chroma. */
+    for (size_t i = 0; i < macropixels; i++, src += 4, dst += 8) {
+        uint8_t y0 = src[0], u = src[1], y1 = src[2], v = src[3];
+        dst[0] = y0; dst[1] = u; dst[2] = y0; dst[3] = v;
+        dst[4] = y1; dst[5] = u; dst[6] = y1; dst[7] = v;
+    }
 }
 
 static void apply_geometry(pinnacle_analog_t *a)
@@ -1235,6 +1248,11 @@ typedef struct {
     uint8_t *last_good;          /* last fully-received frame, to repeat for a lost one */
     uint8_t *black;              /* a black frame (YUYV 16/128), the fill for a long gap */
     size_t frame_bytes, received;
+    size_t wire_bytes;           /* what the device sends for a frame: frame_bytes, or half of it
+                                    with half_width (the lines are widened as they arrive) */
+    size_t wire_stride;          /* bytes of one line on the wire */
+    size_t wire_scale;           /* frame_bytes / wire_bytes: 1, or 2 with half_width */
+    uint8_t *line;               /* half_width: the line being received, widened when complete */
     size_t xfer_bytes;           /* the size of a video transfer: one that comes back shorter
                                     ended on a short packet (0: not known) */
     int in_frame, have_frame;
@@ -1610,13 +1628,13 @@ static int finish_frame(assembler_t *s)
 {
     int r = 0;
     s->in_frame = 0;
-    int truncated = s->received < s->frame_bytes;
+    int truncated = s->received < s->wire_bytes;
     if (truncated) {
         s->st->frames_truncated++;
         if (dbg_ok(s, s->vtime))
             pin_logf(PIN_LOG_DEBUG, "pinnacle: analog @%u: frame %u arrived short, %zu of %zu bytes; "
                      "the last whole frame stands in\n", (unsigned)s->index, (unsigned)s->seq,
-                     s->received, s->frame_bytes);
+                     s->received, s->wire_bytes);
     }
     dbg_summary(s);
     if (s->kept && s->vtime <= s->last_vtime && s->vtime + 3 * s->frame_ticks > s->last_vtime) {
@@ -1656,7 +1674,7 @@ static int finish_frame(assembler_t *s)
          * frame's pixels, so showing it would comb two different frames
          * together. Repeat the last full frame instead, the same as a
          * frame the counter skipped. */
-        return out_frame(s, s->last_good, s->seq, s->vtime, 1, 0, s->received);
+        return out_frame(s, s->last_good, s->seq, s->vtime, 1, 0, s->received * s->wire_scale);
     }
     /* This one is complete: it becomes the frame to repeat, and the old
      * one's buffer takes the next frame (which overwrites all of it, or
@@ -1674,7 +1692,7 @@ static int finish_frame(assembler_t *s)
     uint8_t *done = s->frame;
     s->frame = s->last_good;
     s->last_good = done;
-    return out_frame(s, done, s->seq, s->vtime, 0, dup, s->received);
+    return out_frame(s, done, s->seq, s->vtime, 0, dup, s->received * s->wire_scale);
 }
 
 /* The device sends a frame as two fields, one after the other: all lines
@@ -1687,12 +1705,22 @@ static int finish_frame(assembler_t *s)
 static void weave(assembler_t *s, const uint8_t *d, size_t n)
 {
     size_t stride = (size_t)s->width * 2, half = s->height / 2;
+    size_t wstride = s->wire_stride;
     size_t off = s->received;
     while (n) {
-        size_t line = off / stride, col = off % stride;
+        size_t line = off / wstride, col = off % wstride;
         size_t out = line < half ? 2 * line : 2 * (line - half) + 1;
-        size_t k = stride - col < n ? stride - col : n;
-        memcpy(s->frame + out * stride + col, d, k);
+        size_t k = wstride - col < n ? wstride - col : n;
+        if (s->line) {
+            /* half width: a transfer ends anywhere in a line, so the line is collected whole
+             * and widened when its last byte is in; a frame cut short never widens its last,
+             * partial line (its rows are not shown, see finish_frame()) */
+            memcpy(s->line + col, d, k);
+            if (col + k == wstride)
+                pinnacle_analog_expand_line(s->frame + out * stride, s->line, wstride / 4);
+        } else {
+            memcpy(s->frame + out * stride + col, d, k);
+        }
         d += k;
         n -= k;
         off += k;
@@ -1731,10 +1759,10 @@ static int on_video_chunk(assembler_t *s, const uint8_t *d, size_t n, int ends_s
         return 0;
     }
 
-    size_t room = s->frame_bytes - s->received, take = n < room ? n : room;
+    size_t room = s->wire_bytes - s->received, take = n < room ? n : room;
     weave(s, d, take);
     s->received += take;
-    if (ends_short || s->received >= s->frame_bytes)
+    if (ends_short || s->received >= s->wire_bytes)
         r = finish_frame(s);
     return r;
 }
@@ -1952,6 +1980,11 @@ static int assembler_open(assembler_t *s, const pinnacle_analog_t *a,
                                               : DEVICE_HZ / 25;
     s->frame_ticks_q8 = s->frame_ticks * 256;
     s->frame_bytes = (size_t)a->width * a->height * 2;
+    s->wire_scale = a->cfg.half_width ? 2 : 1;
+    s->wire_bytes = s->frame_bytes / s->wire_scale;
+    s->wire_stride = (size_t)a->width * 2 / s->wire_scale;
+    if (a->cfg.half_width)
+        s->line = malloc(s->wire_stride);
     s->frame = malloc(s->frame_bytes);
     s->last_good = malloc(s->frame_bytes);
     s->black = malloc(s->frame_bytes);
@@ -1966,12 +1999,14 @@ static int assembler_open(assembler_t *s, const pinnacle_analog_t *a,
             s->black[i + 1] = 0x80;
         }
     if (!s->frame || !s->last_good || !s->black || !s->silence || !s->apad || !dl ||
+        (a->cfg.half_width && !s->line) ||
         deliver_start(dl, sink, s->frame_bytes, audio_bytes, s->black) != 0) {
         free(s->frame);
         free(s->last_good);
         free(s->black);
         free(s->silence);
         free(s->apad);
+        free(s->line);
         free(dl);
         return -1;
     }
@@ -1996,6 +2031,7 @@ static void assembler_close(assembler_t *s)
     free(s->last_good);
     free(s->black);
     free(s->silence);
+    free(s->line);
     free(s->apad);
     for (int i = 0; i < HOLD_FRAMES; i++)
         free(s->hold_buf[i]);

@@ -66,8 +66,9 @@ typedef struct {
 
 typedef struct pout_script {
     int help;
+    int list_devices;           /* --list-devices: print the device list and exit */
     int debug;
-    char device[PIN_PATH_MAX];  /* -d; "" = first device */
+    char device[PIN_PATH_MAX];  /* -d; "" = the first free device that can play DV out */
     int has_device;
     int channel;                /* isochronous channel 0..63, default 63 */
     int speed;                  /* bus speed in Mbit/s: 100, 200 or 400 (s100..s400), default 100 */

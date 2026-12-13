@@ -53,6 +53,11 @@ static const char HELP[] =
 "  --bars               the encoder's colour bars instead of a picture (no INPUT needed)\n"
 "  --mono               no colour (colour kill)\n"
 "  --no-burst           no colour burst\n"
+"  --half-width         USB bandwidth saving: every second pixel is dropped before sending, which\n"
+"                       halves the USB data rate (720x576 at 25 fps is 20.7 MB/s; two devices on one\n"
+"                       USB 2.0 host controller exceed what its shared bus carries). The device\n"
+"                       scales the line back to full width; the horizontal resolution is halved.\n"
+"                       The picture must be 720 or 704 wide\n"
 "  --narrow-line        710 (NTSC) / 702 (PAL) active pixels per line instead of 720\n"
 "  --black-zero         pixel code 0 shows black\n"
 "  --active-video-filter  keep sync edges in spec whatever the luma filter\n"
@@ -65,7 +70,10 @@ static const char HELP[] =
 "  --volume DB          line out level, 0 (default) down to -46.5 dB in 1.5 dB steps\n"
 "  --mute-audio         line out muted\n"
 "Playing:\n"
-"  -d ID                device (default: the first one with analog outputs)\n"
+"  -d, --device ID      device id (usb:2-1) or 16-hex serial, as --list-devices shows them (default:\n"
+"                       the first free device with analog outputs; the one used is printed)\n"
+"  --list-devices       list the Marvin devices, with a column that says which have analog\n"
+"                       outputs (700-USB, 710-USB, MovieBox Deluxe; not the 500/510-USB), and exit\n"
 "  --loop               play the file over and over (not stdin)\n"
 "  --hold SEC           after the end keep the last frame up SEC seconds (default 0; -1 =\n"
 "                       until Ctrl-C)\n"
@@ -180,6 +188,8 @@ int pout_analog_opts_parse(pout_analog_opts_t *o, int argc, const char *const *a
             o->help = 1;
         } else if (!strcmp(a, "--version")) {
             o->version = 1;
+        } else if (!strcmp(a, "--list-devices")) {
+            o->list_devices = 1;
         } else if (!strcmp(a, "--debug")) {
             o->debug = 1;
         } else if (!strcmp(a, "--quiet")) {
@@ -243,6 +253,8 @@ int pout_analog_opts_parse(pout_analog_opts_t *o, int argc, const char *const *a
             rc->colour_kill = 1;
         } else if (!strcmp(a, "--no-burst")) {
             rc->burst_kill = 1;
+        } else if (!strcmp(a, "--half-width")) {
+            rc->half_width = 1;
         } else if (!strcmp(a, "--narrow-line")) {
             rc->active_line_702 = 1;
         } else if (!strcmp(a, "--black-zero")) {
@@ -303,7 +315,7 @@ int pout_analog_opts_parse(pout_analog_opts_t *o, int argc, const char *const *a
         }
 #undef NEED
     }
-    if (o->help || o->version)
+    if (o->help || o->version || o->list_devices)
         return 0;
     if (!o->input && !o->rc.colour_bars)
         FAIL("no INPUT given (a file, - for stdin, or --bars)");

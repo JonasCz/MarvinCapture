@@ -68,6 +68,7 @@ Settings:
   --peaking-centre 4.1|3.8|2.9|2.6
                            the detail size, in MHz, that --sharpness works on (default 4.1); lower suits VHS. Composite only
   The color spellings (--colour-gain as --color-gain, ...) and --peaking-center work too.
+  --half-width             USB bandwidth saving mode for the analog inputs: the device scales the picture to 360 wide, which halves the USB data rate (720x576 at 25 fps is 20.7 MB/s; two devices on one USB 2.0 host controller exceed what its shared bus carries). The horizontal resolution is halved (each pixel doubled), the file stays 720 wide. Ignored with a warning for -i dv
   --sync-mode vtr|tv       how the decoder follows the line sync: vtr (default) for tapes; tv (fast locking) for stable sources such as a camera, broadcast or DVD. On a worn VHS copy tv lost no fewer frames and the picture wobbled more
   --log FILE               also write everything printed (with --debug: the debug log) into FILE, overwriting it; use this rather than piping into Tee-Object: Ctrl+C on a PowerShell pipeline kills the program before it can finish the file. Only before the first action. Without it there is still a log of every run, with more detail than is printed (the core's info lines), in the same folder as the GUI's (the system's temporary folder: MarvinCaptureCLI-DATE-TIME-PID.log, deleted after 7 days); its path is printed at the start.
   --debug                  status as one plain line per second, plus debug logging (raw AV/C traffic, bring-up details)
@@ -137,7 +138,10 @@ Examples:
 `MarvinPlayoutDV` is a separate program installed next to `MarvinCaptureCLI`. It plays DV or HDV
 files out over FireWire as a virtual deck, with the same left-to-right syntax
 (`--rew --wait --play --wait timecode=... --stop`) and wait conditions. See
-[playout.md](playout.md).
+[playout.md](playout.md). `MarvinPlayoutAnalog` ([playout-analog.md](playout-analog.md)) plays
+uncompressed video out of the analog outputs. Both take `-d` / `--device` as above (an id or a
+serial; the first free device that can do the output when it is left out) and `--list-devices`,
+which adds a column for what this program's output needs (`DV out` / `analog out`).
 
 ## Android (Termux)
 

@@ -174,6 +174,14 @@ PIN_API pin_status_t pin_usb_model(uint16_t vid, uint16_t pid, pin_device_info_t
  * check (USBTreeView / lsusb -t / System Information). Static, never NULL. */
 PIN_API const char *pin_usb_hub_hint(void);
 
+/* The table --list-devices prints (id, name, vid:pid, serial, state: ready / in use (pid N) /
+ * no driver / ..., behind USB hub) for the first `shown` of the n devices pin_enumerate() listed,
+ * as text in out (cap bytes; a few hundred per device). With no device: "No devices found.\n".
+ * *no_driver / *behind_hub (may be NULL) say whether a device has no driver / is behind a hub, for
+ * the notes that follow the table. Returns the number of rows. */
+PIN_API int pin_device_table_text(const pin_device_info_t *devs, int n, int shown, char *out, size_t cap,
+                                  int *no_driver, int *behind_hub);
+
 /* Performance recommendations about the computer itself (power saving that makes analog capture
  * lose frames), next to the per-device hub hint above. pin_perf_check() returns a bitmask of the
  * PIN_PERF_* items that apply right now (0 = nothing to recommend); pin_perf_text() is the
@@ -384,6 +392,13 @@ typedef enum {
 } pin_sync_mode_t;
 
 PIN_API pin_status_t pin_set_sync_mode(pin_session_t *s, pin_sync_mode_t mode);
+/* Analog input: a USB bandwidth saving mode (docs/analog.md). The device scales the picture to
+ * 360 wide, which halves the USB data rate (720x576 at 25 fps is 20.7 MB/s; two devices on one
+ * USB 2.0 host controller exceed what its shared bus carries); the core widens every line back
+ * to 720 by doubling each pixel, so frames, files and the status keep their size and only the
+ * horizontal resolution is halved. Off by default. Takes effect at once while READY (the video
+ * restarts); PIN_ERR_STATE during a capture. Survives an input switch. */
+PIN_API pin_status_t pin_set_analog_half_width(pin_session_t *s, int on);
 PIN_API pin_sync_mode_t pin_get_sync_mode(pin_session_t *s);
 
 /* ---- deck control (DV input) ------------------------------------------ */

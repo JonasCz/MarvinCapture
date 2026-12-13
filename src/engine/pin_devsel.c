@@ -1,0 +1,385 @@
+/*
+ * Pinnacle Studio 500-USB open driver
+ * Copyright (C) 2026 Jonas Cz.
+ *
+ * This program is free software: you can redistribute it and/or modify it
+ * under the terms of the GNU Affero General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or (at your
+ * option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful, but WITHOUT
+ * ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
+ * FITNESS FOR A PARTICULAR PURPOSE. See the GNU Affero General Public License
+ * for more details.
+ *
+ * You should have received a copy of the GNU Affero General Public License
+ * along with this program. If not, see <https://www.gnu.org/licenses/>.
+ */
+
+#include "pin_devsel.h"
+#include "pin_handover.h"
+#include "pin_usb_topology.h"
+#include "../core/pin_str.h"
+#include "../core/pinnacle_device.h"
+#include "../core/pinnacle_lock.h"
+
+#include <pthread.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h> /* strcasecmp */
+#include <time.h>
+#include <unistd.h> /* getpid (MinGW provides it too) */
+
+/* GUIDs of free devices, probed once per plug-in. The key includes the USB
+ * device address, which the OS assigns anew on every plug-in, so a cached
+ * GUID can't end up on a different unit moved to the same port. */
+typedef struct {
+    char id[PINNACLE_ENUM_ID_MAX];
+    uint8_t usb_address;
+    int probed;             /* the device was opened and asked, whether or not it answered */
+    time_t last_try;        /* when it was last tried without getting that far (0: never) */
+    uint32_t guid_hi, guid_lo;
+    int guid_known;
+} guid_cache_entry_t;
+
+static guid_cache_entry_t g_guid_cache[16];
+static pthread_mutex_t g_guid_cache_mtx = PTHREAD_MUTEX_INITIALIZER;
+
+static guid_cache_entry_t *guid_cache_slot(const pinnacle_enum_entry_t *e)
+{
+    guid_cache_entry_t *free_slot = NULL;
+    for (int i = 0; i < 16; i++) {
+        guid_cache_entry_t *c = &g_guid_cache[i];
+        if (c->id[0] && strcmp(c->id, e->id) == 0) {
+            if (c->usb_address != e->usb_address) { /* replugged: forget it */
+                memset(c, 0, sizeof(*c));
+                pin_str_copy(c->id, sizeof(c->id), e->id);
+                c->usb_address = e->usb_address;
+            }
+            return c;
+        }
+        if (!c->id[0] && !free_slot)
+            free_slot = c;
+    }
+    if (!free_slot)
+        free_slot = &g_guid_cache[0];
+    memset(free_slot, 0, sizeof(*free_slot));
+    pin_str_copy(free_slot->id, sizeof(free_slot->id), e->id);
+    free_slot->usb_address = e->usb_address;
+    return free_slot;
+}
+
+/* Reads a free device's GUID under the cross-process lock, so it can never
+ * run while another window is bringing the device up or capturing. Takes
+ * a few milliseconds; a device that doesn't answer is just left without a
+ * serial. */
+static void probe_guid(guid_cache_entry_t *c)
+{
+    /* probed stays 0 until the device was really asked: a lock held by another window or a
+     * failed open is not "no serial", and is tried again at the next enumeration */
+    pinnacle_lock_t *lock = NULL;
+    /* Registered as a hand-over, so a pin_open() of the unit during the probe does not fail
+     * with "in use": its worker takes the unit once the probe let it go (pin_handover.h). */
+    pin_handover_begin(c->id);
+    if (pinnacle_lock_acquire(c->id, &lock) != PINNACLE_OK) {
+        pin_handover_end(c->id);
+        return;
+    }
+    pinnacle_device_t dev;
+    memset(&dev, 0, sizeof(dev));
+    if (pinnacle_open_by_id(&dev, c->id) == PINNACLE_OK) {
+        c->probed = 1;
+        if (pinnacle_read_guid(&dev, &c->guid_hi, &c->guid_lo) == PINNACLE_OK)
+            c->guid_known = 1;
+        pinnacle_close(&dev);
+    }
+    pinnacle_lock_release(lock);
+    pin_handover_end(c->id);
+}
+
+void pin_devsel_fill_info(const pinnacle_enum_entry_t *e, pin_device_info_t *d)
+{
+    memset(d, 0, sizeof(*d));
+    d->size = sizeof(*d);
+    pin_str_copy(d->id, sizeof(d->id), e->id);
+    pin_str_copy(d->name, sizeof(d->name), e->name);
+    d->vid = e->vid;
+    d->pid = e->pid;
+    d->owner_pid = e->owner_pid;
+    d->hub_depth = pin_usb_hub_depth(e->ports, e->port_count);
+    switch (e->state) {
+    case PINNACLE_ENUM_READY: d->state = PIN_DEV_READY; break;
+    case PINNACLE_ENUM_IN_USE: d->state = PIN_DEV_IN_USE; break;
+    case PINNACLE_ENUM_NO_DRIVER: d->state = PIN_DEV_NO_DRIVER; break;
+    case PINNACLE_ENUM_NO_PERMISSION: d->state = PIN_DEV_NO_DRIVER; break;
+    case PINNACLE_ENUM_UNSUPPORTED: d->state = PIN_DEV_UNSUPPORTED; break;
+    }
+
+    /* Serial: the owner publishes the GUID in the lock record; a free
+     * unit is probed once per plug-in. */
+    uint32_t ghi = 0, glo = 0;
+    int gknown = 0;
+    pinnacle_lock_info_t li;
+    if (e->state == PINNACLE_ENUM_IN_USE && pinnacle_lock_query(e->id, &li) == PINNACLE_OK && li.held) {
+        if (li.owner_pid == (uint32_t)getpid())
+            d->state = PIN_DEV_OPEN_HERE;
+        else if (li.state == PINNACLE_LOCK_PREPARING)
+            d->state = PIN_DEV_PREPARING;
+        if (li.guid_known) { ghi = li.guid_hi; glo = li.guid_lo; gknown = 1; }
+    }
+    if (!gknown && e->state != PINNACLE_ENUM_UNSUPPORTED && e->state != PINNACLE_ENUM_NO_DRIVER) {
+        pthread_mutex_lock(&g_guid_cache_mtx);
+        guid_cache_entry_t *c = guid_cache_slot(e);
+        /* Not for a unit that needs its USB controller firmware downloaded first (MovieBox
+         * Deluxe): the probe would hold the device lock through slow failing transfers, so a
+         * window opening the unit at that moment got "in use". Its GUID is published by the
+         * bring-up. */
+        const pinnacle_model_t *pm = pinnacle_model_lookup(e->pid);
+        /* A probe that did not get through is tried again after a while, not at every
+         * rescan of the device watcher (each opens the unit and flips its lock). */
+        time_t now = time(NULL);
+        if (!c->probed && e->state == PINNACLE_ENUM_READY && !(pm && pm->fx2_firmware) &&
+            (c->last_try == 0 || now - c->last_try >= 30 || now < c->last_try)) {
+            c->last_try = now;
+            probe_guid(c);
+        }
+        if (c->guid_known) { ghi = c->guid_hi; glo = c->guid_lo; gknown = 1; }
+        pthread_mutex_unlock(&g_guid_cache_mtx);
+    }
+    if (gknown)
+        snprintf(d->serial, sizeof(d->serial), "%08X%08X", (unsigned)ghi, (unsigned)glo);
+}
+
+int pin_devsel_list(pin_device_info_t *out, int max)
+{
+    pinnacle_enum_entry_t entries[16];
+    int n = pinnacle_enumerate(entries, 16);
+    int total = n > 16 ? 16 : n;
+    for (int i = 0; i < total && i < max; i++)
+        pin_devsel_fill_info(&entries[i], &out[i]);
+    return n;
+}
+
+int pin_devsel_can_output(const pin_device_info_t *d, pinnacle_output_t kind)
+{
+    return d && d->vid == PINNACLE_VID && pinnacle_model_can_output(d->pid, kind);
+}
+
+const char *pin_devsel_state_name(pin_dev_state_t s)
+{
+    switch (s) {
+    case PIN_DEV_READY: return "ready";
+    case PIN_DEV_PREPARING: return "preparing";
+    case PIN_DEV_IN_USE: return "in use";
+    case PIN_DEV_OPEN_HERE: return "open here";
+    case PIN_DEV_NO_DRIVER: return "no driver";
+    case PIN_DEV_UNSUPPORTED: return "unsupported";
+    }
+    return "?";
+}
+
+static const char *output_column(int kind)
+{
+    return kind == PINNACLE_OUT_ANALOG ? "analog out" : "DV out";
+}
+
+/* "state (pid N) (behind USB hub)" */
+static void state_text(const pin_device_info_t *d, char *state, size_t cap)
+{
+    snprintf(state, cap, "%s", pin_devsel_state_name(d->state));
+    if (d->state == PIN_DEV_IN_USE || d->state == PIN_DEV_PREPARING) {
+        size_t l = strlen(state);
+        snprintf(state + l, cap - l, " (pid %u)", (unsigned)d->owner_pid);
+    }
+    if (d->hub_depth > 0) {
+        size_t l = strlen(state);
+        snprintf(state + l, cap - l, " (behind USB hub)");
+    }
+}
+
+/* snprintf appended at *len (the text so far), never past cap */
+static void put(char *out, size_t cap, size_t *len, const char *fmt, ...)
+{
+    if (*len >= cap)
+        return;
+    va_list ap;
+    va_start(ap, fmt);
+    int w = vsnprintf(out + *len, cap - *len, fmt, ap);
+    va_end(ap);
+    if (w > 0)
+        *len += (size_t)w < cap - *len ? (size_t)w : cap - *len - 1;
+}
+
+int pin_devsel_table_text(char *out, size_t cap, const pin_device_info_t *devs, int n, int shown,
+                          int kind, int *no_driver, int *behind_hub)
+{
+    size_t len = 0;
+    if (cap)
+        out[0] = 0;
+    if (no_driver) *no_driver = 0;
+    if (behind_hub) *behind_hub = 0;
+    if (n <= 0) {
+        put(out, cap, &len, "No devices found.\n");
+        return 0;
+    }
+    if (shown > n) shown = n;
+    put(out, cap, &len, "Devices:\n  %-14s %-26s %-9s %-16s ", "id", "name", "vid:pid", "serial");
+    if (kind >= 0)
+        put(out, cap, &len, "%-10s ", output_column(kind));
+    put(out, cap, &len, "%s\n", "state");
+    for (int i = 0; i < shown; i++) {
+        const pin_device_info_t *d = &devs[i];
+        char state[96];
+        state_text(d, state, sizeof(state));
+        if (d->state == PIN_DEV_NO_DRIVER && no_driver)
+            *no_driver = 1;
+        if (d->hub_depth > 0 && behind_hub)
+            *behind_hub = 1;
+        put(out, cap, &len, "  %-14s %-26s %04x:%04x %-16s ", d->id, d->name, d->vid, d->pid,
+            d->serial[0] ? d->serial : "-");
+        if (kind >= 0)
+            put(out, cap, &len, "%-10s ", pin_devsel_can_output(d, (pinnacle_output_t)kind) ? "yes" : "no");
+        put(out, cap, &len, "%s\n", state);
+    }
+    if (n > shown)
+        put(out, cap, &len, "  (%d more device(s) not shown)\n", n - shown);
+    return shown;
+}
+
+/* ", usb:2-1 (Pinnacle ...)" for every unit that can do the output, for an error message */
+static void append_capable(char *out, size_t cap, const pin_device_info_t *devs, int n,
+                           pinnacle_output_t kind)
+{
+    int k = 0;
+    for (int i = 0; i < n; i++) {
+        if (!pin_devsel_can_output(&devs[i], kind))
+            continue;
+        size_t l = strlen(out);
+        snprintf(out + l, cap - l, "%s%s (%s)", k ? ", " : " Units that can: ", devs[i].id, devs[i].name);
+        k++;
+    }
+    if (!k) {
+        size_t l = strlen(out);
+        snprintf(out + l, cap - l, " None of the connected units can.");
+    }
+}
+
+static const char *output_what(pinnacle_output_t kind)
+{
+    return kind == PINNACLE_OUT_ANALOG ? "analog video out (700-USB, 710-USB, MovieBox Deluxe)"
+                                       : "DV out";
+}
+
+int pin_devsel_looks_like_serial(const char *s)
+{
+    if (strlen(s) != 16)
+        return 0;
+    for (int i = 0; i < 16; i++)
+        if (!((s[i] >= '0' && s[i] <= '9') || (s[i] >= 'a' && s[i] <= 'f') || (s[i] >= 'A' && s[i] <= 'F')))
+            return 0;
+    return 1;
+}
+
+int pin_devsel_pick(const pin_device_info_t *devs, int n, pinnacle_output_t kind, const char *want,
+                    int *index, char *err, size_t err_cap)
+{
+    int first = !want || !want[0] || strcmp(want, "first") == 0;
+    if (first) {
+        int capable = 0;
+        for (int i = 0; i < n; i++) {
+            if (!pin_devsel_can_output(&devs[i], kind))
+                continue;
+            capable++;
+            if (devs[i].state == PIN_DEV_READY) {
+                *index = i;
+                return 0;
+            }
+        }
+        if (capable)
+            snprintf(err, err_cap, "no free device for %s: every unit that can is in use or has no "
+                     "driver (see --list-devices)", output_what(kind));
+        else
+            snprintf(err, err_cap, "no device for %s found (see --list-devices)", output_what(kind));
+        return -1;
+    }
+
+    int hit = -1, serial_unknown = 0;
+    for (int i = 0; i < n && hit < 0; i++)
+        if (strcmp(devs[i].id, want) == 0)
+            hit = i;
+    if (hit < 0 && pin_devsel_looks_like_serial(want))
+        for (int i = 0; i < n && hit < 0; i++) {
+            if (devs[i].serial[0] && strcasecmp(devs[i].serial, want) == 0)
+                hit = i;
+            else if (!devs[i].serial[0] && devs[i].state != PIN_DEV_UNSUPPORTED)
+                serial_unknown++;
+        }
+    if (hit < 0) {
+        snprintf(err, err_cap, "no device %s %s", pin_devsel_looks_like_serial(want) ? "with serial" : "with id", want);
+        if (serial_unknown) {
+            size_t l = strlen(err);
+            snprintf(err + l, err_cap - l, " (%d unit(s) did not tell their serial, e.g. because they are "
+                     "in use: try their id)", serial_unknown);
+        }
+        size_t l = strlen(err);
+        snprintf(err + l, err_cap - l, "; see --list-devices");
+        return -1;
+    }
+    const pin_device_info_t *d = &devs[hit];
+    if (!pin_devsel_can_output(d, kind)) {
+        snprintf(err, err_cap, "the %s (%s) cannot do %s.", d->name, d->id, output_what(kind));
+        append_capable(err, err_cap, devs, n, kind);
+        return -1;
+    }
+    if (d->state == PIN_DEV_IN_USE || d->state == PIN_DEV_PREPARING || d->state == PIN_DEV_OPEN_HERE) {
+        snprintf(err, err_cap, "the %s (%s) is in use by another process", d->name, d->id);
+        if (d->owner_pid)
+            snprintf(err + strlen(err), err_cap - strlen(err), " (pid %u)", (unsigned)d->owner_pid);
+        return -1;
+    }
+    if (d->state == PIN_DEV_NO_DRIVER) {
+        snprintf(err, err_cap, "the %s (%s) has no driver: bind WinUSB to it (e.g. with Zadig), see "
+                 "docs/usage.md", d->name, d->id);
+        return -1;
+    }
+    if (d->state == PIN_DEV_UNSUPPORTED) {
+        snprintf(err, err_cap, "the %s (%s) is not supported", d->name, d->id);
+        return -1;
+    }
+    *index = hit;
+    return 0;
+}
+
+int pin_devsel_choose(pinnacle_output_t kind, const char *want, char *id, size_t id_cap,
+                      pin_device_info_t *info, char *err, size_t err_cap)
+{
+    pin_device_info_t devs[16];
+    int n = pin_devsel_list(devs, 16);
+    if (n > 16) n = 16;
+    int idx = -1;
+    if (pin_devsel_pick(devs, n, kind, want, &idx, err, err_cap) != 0)
+        return -1;
+    pin_str_copy(id, id_cap, devs[idx].id);
+    if (info)
+        *info = devs[idx];
+    return 0;
+}
+
+int pin_devsel_print_list(FILE *f, pinnacle_output_t kind)
+{
+    pin_device_info_t devs[16];
+    int n = pin_devsel_list(devs, 16);
+    char table[4096];
+    int no_driver = 0, behind_hub = 0;
+    pin_devsel_table_text(table, sizeof(table), devs, n, n > 16 ? 16 : n, (int)kind, &no_driver,
+                          &behind_hub);
+    fputs(table, f);
+    if (no_driver)
+        fprintf(f, "A device has no driver: bind WinUSB to it (e.g. with Zadig), see docs/usage.md.\n");
+    if (behind_hub)
+        fprintf(f, "%s\n", pin_usb_hub_hint_text());
+    return 0;
+}

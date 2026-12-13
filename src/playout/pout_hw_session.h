@@ -33,10 +33,11 @@
 extern "C" {
 #endif
 
-/* Opens the device named by sc (or the first one), plays the script and/or serves the virtual deck
+/* Opens the device device_id (a unit's id as pin_devsel_choose() gives it; NULL = the first one found), plays the script and/or serves the virtual deck
  * until the script is over or interrupted() returns nonzero. Returns the exit code (POUT_EXIT_*),
  * with a one-line message in err when it is not 0 or 130. Status lines go to stderr. */
-int pout_hw_run(const pout_script_t *sc, pout_tape_t *tape, int (*interrupted)(void), char *err, size_t err_cap);
+int pout_hw_run(const pout_script_t *sc, pout_tape_t *tape, const char *device_id, int (*interrupted)(void),
+                char *err, size_t err_cap);
 
 /* The FPGA design for the DV/HDV link (fpga-ohci.bin), looked for in the settings key
  * Paths/firmware_dir, then firmware/ next to the executable (the build tree and the dist directory

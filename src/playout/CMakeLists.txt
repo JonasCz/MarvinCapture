@@ -40,7 +40,7 @@ target_compile_features(pinnacle_playout_pure PUBLIC c_std_11)
 
 if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/marvin_playout_dv.c)
     add_executable(MarvinPlayoutDV marvin_playout_dv.c ${_pout_hw})
-    target_link_libraries(MarvinPlayoutDV PRIVATE pinnacle_playout_pure pinnacle_core
+    target_link_libraries(MarvinPlayoutDV PRIVATE pinnacle_playout_pure pinnacle_devsel pinnacle_core
         pinnacle_engine_pure Threads::Threads)
     if(UNIX AND NOT APPLE)
         target_link_libraries(MarvinPlayoutDV PRIVATE m)
@@ -71,7 +71,7 @@ endif()
 # the device; analog_source.c reads the input with the static FFmpeg of src/sinks (demuxers only).
 if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/marvin_playout_analog.c AND TARGET pinnacle_sinks)
     add_executable(MarvinPlayoutAnalog marvin_playout_analog.c analog_source.c)
-    target_link_libraries(MarvinPlayoutAnalog PRIVATE pinnacle_playout_pure pinnacle_sinks
+    target_link_libraries(MarvinPlayoutAnalog PRIVATE pinnacle_playout_pure pinnacle_devsel pinnacle_sinks
         pinnacle_core pinnacle_engine_pure Threads::Threads)
     if(UNIX AND NOT APPLE)
         target_link_libraries(MarvinPlayoutAnalog PRIVATE m)

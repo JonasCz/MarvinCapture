@@ -31,6 +31,7 @@
 #include "pin_freeprobe.h"
 #include "pin_handover.h"
 #include "pin_devwait.h"
+#include "pin_devsel.h"
 #include "pin_av_level.h"
 #include "pin_format_opts.h"
 #include "pin_stop.h"
@@ -749,16 +750,6 @@ static int resolve_serial(const char *want, char *out, size_t out_size)
     }
 }
 
-static int looks_like_serial(const char *s)
-{
-    if (strlen(s) != 16)
-        return 0;
-    for (int i = 0; i < 16; i++)
-        if (!isxdigit((unsigned char)s[i]))
-            return 0;
-    return 1;
-}
-
 /* out = "replay:" + path, cut to fit (the id of a replay file, see pin_api.h) */
 static void replay_id(char *out, size_t out_size, const char *path)
 {
@@ -817,7 +808,7 @@ static int resolve_device_id(const char *want, char *out, size_t out_size)
         /* Anything but a serial is used as given (an enumerated id; or an id of a unit that
          * just unplugged, which then fails with a clear error at the hardware open). So a GUI
          * opening by id enumerates nothing here: pin_open() on its UI thread stays quick. */
-        if (looks_like_serial(want)) {
+        if (pin_devsel_looks_like_serial(want)) {
             pinnacle_enum_entry_t entries[16];
             int n = pinnacle_enumerate(entries, 16);
             if (n > 16) n = 16;
@@ -4724,6 +4715,12 @@ static int analog_tick(void *user)
         s->analog_restart = 1;
         s->analog_target_std = (pinnacle_std_t)(s->requested_std - 1);
     }
+    /* Likewise the USB width (half-width mode), which the capture block takes at start. */
+    if (s->state == PIN_STATE_READY && !s->analog_restart &&
+        (s->want_half_width != 0) != (s->analog.cfg.half_width != 0)) {
+        s->analog_restart = 1;
+        s->analog_target_std = s->analog.cfg.standard;
+    }
     /* The field rate is fixed to the standard while a capture runs, Auto too: the file's frame
      * rate cannot change, and with automatic field detection the decoder free-runs at 50 Hz
      * without a signal, so a 60 Hz capture would get a fill every fifth frame. Outside a capture
@@ -4814,6 +4811,7 @@ static void do_run_analog(pin_session_t *s, pin_input_t input, int reuse)
     cfg.input = input == PIN_INPUT_SVIDEO ? PINNACLE_INPUT_SVIDEO : PINNACLE_INPUT_COMPOSITE;
     pin_session_lock(s);
     cfg.picture = s->want_picture;
+    cfg.half_width = s->want_half_width;
     s->ctl_dirty_picture = 0;
     s->ctl_dirty_gain = 1; /* the gain goes on after pinnacle_analog_start() resets it */
     pin_session_unlock(s);
@@ -4831,6 +4829,7 @@ static void do_run_analog(pin_session_t *s, pin_input_t input, int reuse)
         pinnacle_progress(&s->dev, "Switching the input", -1);
         pinnacle_analog_t *a = &s->analog;
         a->cfg.picture = s->want_picture;
+        a->cfg.half_width = cfg.half_width;
         a->cfg.fixed_field_rate = cfg.fixed_field_rate;
         pst = pinnacle_analog_set_input(a, cfg.input);
         if (pst == PINNACLE_OK && s->requested_std != PIN_STD_AUTO)
@@ -4915,6 +4914,7 @@ static void do_run_analog(pin_session_t *s, pin_input_t input, int reuse)
             break;
         /* new standard: geometry and audio packet size are fixed at start */
         pinnacle_analog_stop(&s->analog);
+        s->analog.cfg.half_width = s->want_half_width != 0;
         s->analog.cfg.fixed_field_rate = s->requested_std != PIN_STD_AUTO;
         pinnacle_analog_set_standard(&s->analog, target);
         pin_session_lock(s);
@@ -5895,6 +5895,20 @@ pin_status_t pin_session_set_control(pin_session_t *s, pin_control_t c, int32_t 
         *picture_field(&s->want_picture, c) = value;
         s->ctl_dirty_picture = 1; /* the worker applies it (analog_tick) */
     }
+    pin_session_unlock(s);
+    return PIN_OK;
+}
+
+pin_status_t pin_session_set_half_width(pin_session_t *s, int on)
+{
+    if (!s) return PIN_ERR_ARG;
+    pin_session_lock(s);
+    /* the frame rate on the USB is fixed at start, like the standard's geometry */
+    if (s->state == PIN_STATE_CAPTURING || s->state == PIN_STATE_STOPPING) {
+        pin_session_unlock(s);
+        return PIN_ERR_STATE;
+    }
+    s->want_half_width = on != 0;
     pin_session_unlock(s);
     return PIN_OK;
 }

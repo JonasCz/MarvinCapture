@@ -339,7 +339,9 @@ int pout_link_open(pout_link_t **out, const pout_link_cfg_t *cfg, char *err, siz
 
     pinnacle_status_t st = pinnacle_lock_acquire(id, &k->lock);
     if (st != PINNACLE_OK) {
-        fail(err, err_cap, "cannot take the device lock", pinnacle_strerror(st));
+        fail(err, err_cap, st == PINNACLE_ERR_BUSY ? "the device is in use by another process"
+                                                   : "cannot take the device lock",
+             st == PINNACLE_ERR_BUSY ? NULL : pinnacle_strerror(st));
         free(k);
         return -1;
     }

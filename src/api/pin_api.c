@@ -41,6 +41,7 @@
 #include "../engine/pin_controls.h"
 #include "../engine/pin_update.h"
 #include "../engine/pin_usb_topology.h"
+#include "../engine/pin_devsel.h"
 #include "../core/pin_host_perf.h"
 #include "../core/pin_thread_boost.h"
 #include "../core/pinnacle_enum.h"
@@ -231,73 +232,6 @@ pin_status_t pin_set_app_dirs(const char *config_dir, const char *runtime_dir, c
  * devices / enumeration
  * ==================================================================== */
 
-/* GUIDs of free devices, probed once per plug-in. The key includes the USB
- * device address, which the OS assigns anew on every plug-in, so a cached
- * GUID can't end up on a different unit moved to the same port. */
-typedef struct {
-    char id[PINNACLE_ENUM_ID_MAX];
-    uint8_t usb_address;
-    int probed;             /* the device was opened and asked, whether or not it answered */
-    time_t last_try;        /* when it was last tried without getting that far (0: never) */
-    uint32_t guid_hi, guid_lo;
-    int guid_known;
-} guid_cache_entry_t;
-
-static guid_cache_entry_t g_guid_cache[16];
-static pthread_mutex_t g_guid_cache_mtx = PTHREAD_MUTEX_INITIALIZER;
-
-static guid_cache_entry_t *guid_cache_slot(const pinnacle_enum_entry_t *e)
-{
-    guid_cache_entry_t *free_slot = NULL;
-    for (int i = 0; i < 16; i++) {
-        guid_cache_entry_t *c = &g_guid_cache[i];
-        if (c->id[0] && strcmp(c->id, e->id) == 0) {
-            if (c->usb_address != e->usb_address) { /* replugged: forget it */
-                memset(c, 0, sizeof(*c));
-                pin_str_copy(c->id, sizeof(c->id), e->id);
-                c->usb_address = e->usb_address;
-            }
-            return c;
-        }
-        if (!c->id[0] && !free_slot)
-            free_slot = c;
-    }
-    if (!free_slot)
-        free_slot = &g_guid_cache[0];
-    memset(free_slot, 0, sizeof(*free_slot));
-    pin_str_copy(free_slot->id, sizeof(free_slot->id), e->id);
-    free_slot->usb_address = e->usb_address;
-    return free_slot;
-}
-
-/* Reads a free device's GUID under the cross-process lock, so it can never
- * run while another window is bringing the device up or capturing. Takes
- * a few milliseconds; a device that doesn't answer is just left without a
- * serial. */
-static void probe_guid(guid_cache_entry_t *c)
-{
-    /* probed stays 0 until the device was really asked: a lock held by another window or a
-     * failed open is not "no serial", and is tried again at the next enumeration */
-    pinnacle_lock_t *lock = NULL;
-    /* Registered as a hand-over, so a pin_open() of the unit during the probe does not fail
-     * with "in use": its worker takes the unit once the probe let it go (pin_handover.h). */
-    pin_handover_begin(c->id);
-    if (pinnacle_lock_acquire(c->id, &lock) != PINNACLE_OK) {
-        pin_handover_end(c->id);
-        return;
-    }
-    pinnacle_device_t dev;
-    memset(&dev, 0, sizeof(dev));
-    if (pinnacle_open_by_id(&dev, c->id) == PINNACLE_OK) {
-        c->probed = 1;
-        if (pinnacle_read_guid(&dev, &c->guid_hi, &c->guid_lo) == PINNACLE_OK)
-            c->guid_known = 1;
-        pinnacle_close(&dev);
-    }
-    pinnacle_lock_release(lock);
-    pin_handover_end(c->id);
-}
-
 /* The caller's array stride: its sizeof(pin_device_info_t) as compiled
  * (out[0].size), so a caller built before an appended field still gets its
  * own layout; 0 or anything below the oldest layout means ours. */
@@ -315,6 +249,14 @@ static void device_info_store(pin_device_info_t *out, int index, size_t stride, 
 }
 
 const char *pin_usb_hub_hint(void) { return pin_usb_hub_hint_text(); }
+
+int pin_device_table_text(const pin_device_info_t *devs, int n, int shown, char *out, size_t cap,
+                          int *no_driver, int *behind_hub)
+{
+    if (!out || !cap)
+        return 0;
+    return pin_devsel_table_text(out, cap, devs, n, shown, -1, no_driver, behind_hub);
+}
 
 int pin_perf_check(void) { return pin_host_perf_check(); }
 const char *pin_perf_text(int kind) { return pin_host_perf_text(kind); }
@@ -394,56 +336,7 @@ int pin_enumerate(pin_device_info_t *out, int max)
     for (int i = 0; i < total && written < max; i++) {
         pin_device_info_t dev_buf;
         pin_device_info_t *d = &dev_buf;
-        memset(d, 0, sizeof(*d));
-        pin_str_copy(d->id, sizeof(d->id), entries[i].id);
-        strncpy(d->name, entries[i].name, sizeof(d->name) - 1);
-        d->vid = entries[i].vid;
-        d->pid = entries[i].pid;
-        d->owner_pid = entries[i].owner_pid;
-        d->hub_depth = pin_usb_hub_depth(entries[i].ports, entries[i].port_count);
-        switch (entries[i].state) {
-        case PINNACLE_ENUM_READY: d->state = PIN_DEV_READY; break;
-        case PINNACLE_ENUM_IN_USE: d->state = PIN_DEV_IN_USE; break;
-        case PINNACLE_ENUM_NO_DRIVER: d->state = PIN_DEV_NO_DRIVER; break;
-        case PINNACLE_ENUM_NO_PERMISSION: d->state = PIN_DEV_NO_DRIVER; break;
-        case PINNACLE_ENUM_UNSUPPORTED: d->state = PIN_DEV_UNSUPPORTED; break;
-        }
-
-        /* Serial: the owner publishes the GUID in the lock record; a free
-         * unit is probed once per plug-in. */
-        uint32_t ghi = 0, glo = 0;
-        int gknown = 0;
-        pinnacle_lock_info_t li;
-        if (entries[i].state == PINNACLE_ENUM_IN_USE &&
-            pinnacle_lock_query(entries[i].id, &li) == PINNACLE_OK && li.held) {
-            if (li.owner_pid == (uint32_t)getpid())
-                d->state = PIN_DEV_OPEN_HERE;
-            else if (li.state == PINNACLE_LOCK_PREPARING)
-                d->state = PIN_DEV_PREPARING;
-            if (li.guid_known) { ghi = li.guid_hi; glo = li.guid_lo; gknown = 1; }
-        }
-        if (!gknown && entries[i].state != PINNACLE_ENUM_UNSUPPORTED &&
-            entries[i].state != PINNACLE_ENUM_NO_DRIVER) {
-            pthread_mutex_lock(&g_guid_cache_mtx);
-            guid_cache_entry_t *c = guid_cache_slot(&entries[i]);
-            /* Not for a unit that needs its USB controller firmware downloaded first (MovieBox
-             * Deluxe): the probe would hold the device lock through slow failing transfers, so a
-             * window opening the unit at that moment got "in use". Its GUID is published by the
-             * bring-up. */
-            const pinnacle_model_t *pm = pinnacle_model_lookup(entries[i].pid);
-            /* A probe that did not get through is tried again after a while, not at every
-             * rescan of the device watcher (each opens the unit and flips its lock). */
-            time_t now = time(NULL);
-            if (!c->probed && entries[i].state == PINNACLE_ENUM_READY && !(pm && pm->fx2_firmware) &&
-                (c->last_try == 0 || now - c->last_try >= 30 || now < c->last_try)) {
-                c->last_try = now;
-                probe_guid(c);
-            }
-            if (c->guid_known) { ghi = c->guid_hi; glo = c->guid_lo; gknown = 1; }
-            pthread_mutex_unlock(&g_guid_cache_mtx);
-        }
-        if (gknown)
-            snprintf(d->serial, sizeof(d->serial), "%08X%08X", (unsigned)ghi, (unsigned)glo);
+        pin_devsel_fill_info(&entries[i], d);
         device_info_store(out, written, stride, d);
         written++;
     }
@@ -575,6 +468,11 @@ pin_status_t pin_control_defaults(pin_control_t c, pin_control_info_t *out)
     out->value = d->def;
     out->enabled = 1;
     return PIN_OK;
+}
+
+pin_status_t pin_set_analog_half_width(pin_session_t *s, int on)
+{
+    WATCHED(pin_status_t, pin_session_set_half_width(s, on));
 }
 
 pin_status_t pin_set_sync_mode(pin_session_t *s, pin_sync_mode_t mode)
