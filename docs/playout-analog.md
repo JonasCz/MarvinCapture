@@ -122,10 +122,12 @@ encoder, no firmware, unreadable or unsupported input), 130 interrupted by Ctrl-
   with `--cgms` and `--wss`).
 - **No PAL-M** (the ADV7179 does not do it) and **no SECAM** output.
 - **USB bandwidth.** 720x576 needs about **20.7 MB/s** of sustained USB 2.0 bulk bandwidth (720x480:
-  17.3 MB/s). If another busy device, for example a capture device, shares the same USB host
-  controller, the Marvin runs short of data in the middle of a frame and the lower part of each field
-  drops out. Use a separate controller (a different port group, or a PCIe USB card) or a smaller size:
-  352x288 needs about a quarter of that.
+  17.3 MB/s). USB 2.0 ports on one xHCI host controller can share one 480 Mbit/s high-speed bus
+  even without a hub between them. Measured on an AMD controller, with a 500-USB capturing the
+  output on another root port of the same controller: 720x576 playout plus 720x576 capture
+  (41 MB/s together) loses the lower part of every frame; with the capture at 352x576 (31 MB/s
+  together) or the playout at 352x288, nothing is lost. Put two busy devices on separate
+  controllers (a different port group, or a PCIe USB card), or use a smaller size.
 - Input is uncompressed only; decoding, scaling and conversion are ffmpeg's job (see the examples).
 
 ## Hardware notes
