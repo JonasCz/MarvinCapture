@@ -1,4 +1,4 @@
-# MarvinPlayout: implementation plan (DV/HDV)
+# MarvinPlayoutDV: implementation plan (DV/HDV)
 
 Written 2026-11-07, from [playout-feasibility.md](playout-feasibility.md). This is
 the contract the modules were built against, updated to what was built (the
@@ -8,7 +8,7 @@ decompiled vendor driver and must be checked once a device is attached.
 
 ## What it is
 
-`MarvinPlayout`, a separate command-line program next to `MarvinCaptureCLI`:
+`MarvinPlayoutDV`, a separate command-line program next to `MarvinCaptureCLI`:
 
 - **A virtual deck** that plays a "tape" made of one or more `.dv` or
   `.m2t`/`.ts` files, concatenated in the order given (each file is one
@@ -44,17 +44,17 @@ small hook for incoming requests).
 | `pout_tape.[ch]` | the virtual tape: file list, frame index, timecode per frame, timecode → frame, read a frame | `dv_subcode`, `hdv_aux` |
 | `pout_deck.[ch]` | transport model with timing (state, position, winding, search) | — (tape through `pout_tape_ops_t`) |
 | `pout_avc.[ch]` | AV/C target: command frame in, response frame out, deck command applied | `pout_deck` |
-| `pout_script.[ch]` | MarvinPlayout's argument parser (files, settings, actions) and the action sequencer's pure logic | `pin_script`, `pin_script_eval` |
+| `pout_script.[ch]` | MarvinPlayoutDV's argument parser (files, settings, actions) and the action sequencer's pure logic | `pin_script`, `pin_script_eval` |
 | `pout_it.[ch]` | EP 0x06 message builder (OHCI IT program, vendor sequence bits, type 11) | — |
 | `pout_csr.[ch]` | target side of the 1394 link: plug registers (oMPR/oPCR/iMPR), incoming read/lock/FCP requests → responses, the AV/C config ROM | — |
 | `pout_out.h`, `pout_out_file.c` | output interface; the file/loopback output (no device) | `pout_cip` |
 | `pout_session.[ch]` | the playout loop: deck -> tape -> cip -> output once per frame period, the script sequencer, status; simulated or wall clock, hooks for the device | all of the above |
 | `pout_hw_link.[ch]` | the device: open, link, request hook, IRM, EP 0x06 queue and sender thread | `pinnacle_core`, `pout_csr`, `pout_it` |
 | `pout_hw_session.[ch]` | the device-backed run: hooks for `pout_session` (pump the link, AV/C callback into `pout_avc`, tx on/off from the plug state, bus reset), the IT output as a `pout_out_t`, firmware lookup | `pout_hw_link`, `pout_session`, `pout_avc` |
-| `marvin_playout.c` | `main()`: arguments, tape, Ctrl-C, `--dry-run` or the device | all |
+| `marvin_playout_dv.c` | `main()`: arguments, tape, Ctrl-C, `--dry-run` or the device | all |
 
 `src/playout/CMakeLists.txt` builds `pout_*.c` except `pout_hw_*.c` into
-`pinnacle_playout_pure` (no libusb), the rest into `MarvinPlayout` (statically
+`pinnacle_playout_pure` (no libusb), the rest into `MarvinPlayoutDV` (statically
 linked against `pinnacle_core`, not `marvin-core`; written to the build
 directory next to `firmware/`), and every
 `tests/playout/test_*.c` into a ctest test linked against
@@ -145,10 +145,10 @@ receives (`tx_wanted` 0) the deck keeps running but nothing is read or sent.
 - `pout_hw_link` takes `speed` and `channel` in its config (oPCR rate; a local connection's channel,
   63 = broadcast channel without IRM allocation) and resets the plugs on `pout_link_rescan()`.
 - The firmware directory resolver of `pin_session.c` is part of the engine library that
-  `MarvinPlayout` does not link, so only its small shared piece, `pin_exe_dir()` (new
+  `MarvinPlayoutDV` does not link, so only its small shared piece, `pin_exe_dir()` (new
   `src/engine/pin_exe_dir.[ch]`, in `pinnacle_engine_pure`), is reused; `pout_hw_find_bitstream()` looks in
   the settings key `Paths/firmware_dir`, `firmware/` next to the executable, `./firmware`.
-- Not done: Android packaging (the Android build compiles `MarvinPlayout` along with the rest but
+- Not done: Android packaging (the Android build compiles `MarvinPlayoutDV` along with the rest but
   `build-android-native.sh` does not ship it).
 
 ## Timing model (guesses, all adjustable on the command line)

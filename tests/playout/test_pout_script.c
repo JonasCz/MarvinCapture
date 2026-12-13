@@ -16,7 +16,7 @@
  * along with this program. If not, see <https://www.gnu.org/licenses/>.
  */
 
-/* MarvinPlayout's command line, and the sequencer run against the real
+/* MarvinPlayoutDV's command line, and the sequencer run against the real
  * virtual deck on a fake clock (the session's loop, minus the bus). */
 
 #include "pout_script.h"

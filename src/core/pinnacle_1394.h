@@ -131,7 +131,7 @@ typedef struct {
     int (*send_hook)(void *user, const uint8_t *msg, int len);
     void *send_hook_user;
 
-    /* target side (MarvinPlayout's virtual deck); all unused by the capture path */
+    /* target side (MarvinPlayoutDV's virtual deck); all unused by the capture path */
     p1394_request_fn req_fn;   /* see p1394_set_request_handler(); NULL = log requests as unexpected */
     void *req_user;
     int rom_avc_unit;          /* 1: publish the AV/C unit directory (set after p1394_init, before p1394_link_init) */

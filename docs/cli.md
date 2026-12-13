@@ -132,9 +132,9 @@ Examples:
 -h, --help, or no arguments at all: this text, followed by the device list. --list-devices: the device list alone. --version: the version.
 ```
 
-## MarvinPlayout
+## MarvinPlayoutDV
 
-`MarvinPlayout` is a separate program installed next to `MarvinCaptureCLI`. It plays DV or HDV
+`MarvinPlayoutDV` is a separate program installed next to `MarvinCaptureCLI`. It plays DV or HDV
 files out over FireWire as a virtual deck, with the same left-to-right syntax
 (`--rew --wait --play --wait timecode=... --stop`) and wait conditions. See
 [playout.md](playout.md).

@@ -14,10 +14,10 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with this program. If not, see <https://www.gnu.org/licenses/>.
 
-# MarvinPlayout: DV/HDV playout and the virtual deck (docs/playout.md).
+# MarvinPlayoutDV: DV/HDV playout and the virtual deck (docs/playout.md).
 #
 #   pinnacle_playout_pure  every pout_*.c except pout_hw_*.c: no libusb, unit-tested
-#   MarvinPlayout          the program: pout_hw_*.c + marvin_playout.c, linked
+#   MarvinPlayoutDV          the program: pout_hw_*.c + marvin_playout_dv.c, linked
 #                          statically against the core (it does not use marvin-core)
 #   tests/playout/test_*.c one ctest test each
 
@@ -38,31 +38,31 @@ target_include_directories(pinnacle_playout_pure PUBLIC ${CMAKE_CURRENT_SOURCE_D
 target_link_libraries(pinnacle_playout_pure PUBLIC pinnacle_engine_pure pinnacle_core)
 target_compile_features(pinnacle_playout_pure PUBLIC c_std_11)
 
-if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/marvin_playout.c)
-    add_executable(MarvinPlayout marvin_playout.c ${_pout_hw})
-    target_link_libraries(MarvinPlayout PRIVATE pinnacle_playout_pure pinnacle_core
+if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/marvin_playout_dv.c)
+    add_executable(MarvinPlayoutDV marvin_playout_dv.c ${_pout_hw})
+    target_link_libraries(MarvinPlayoutDV PRIVATE pinnacle_playout_pure pinnacle_core
         pinnacle_engine_pure Threads::Threads)
     if(UNIX AND NOT APPLE)
-        target_link_libraries(MarvinPlayout PRIVATE m)
+        target_link_libraries(MarvinPlayoutDV PRIVATE m)
     endif()
     if(WIN32)
-        target_link_options(MarvinPlayout PRIVATE -static-libgcc -Wl,-Bstatic -lwinpthread -Wl,-Bdynamic)
+        target_link_options(MarvinPlayoutDV PRIVATE -static-libgcc -Wl,-Bstatic -lwinpthread -Wl,-Bdynamic)
     endif()
     # Next to MarvinCaptureCLI, marvin-core and firmware/ (the top-level build puts them all in
     # the build directory; the program looks for firmware/ next to itself, see
     # pout_hw_find_bitstream()), and libusb-1.0.dll beside it on Windows.
-    set_target_properties(MarvinPlayout PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR})
+    set_target_properties(MarvinPlayoutDV PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR})
     if(ANDROID)
         # 16 KB pages, as for marvin-core and MarvinCaptureCLI (see the top-level CMakeLists.txt)
-        target_link_options(MarvinPlayout PRIVATE -Wl,-z,max-page-size=16384)
+        target_link_options(MarvinPlayoutDV PRIVATE -Wl,-z,max-page-size=16384)
     endif()
     if(APPLE AND DEFINED _pin_libusb_id AND DEFINED _pin_libusb_name)
         # The same libusb copy marvin-core bundles (top-level CMakeLists.txt): point this
         # program at it too instead of Homebrew's, so dist/ needs no Homebrew at run time.
-        add_custom_command(TARGET MarvinPlayout POST_BUILD
+        add_custom_command(TARGET MarvinPlayoutDV POST_BUILD
             COMMAND install_name_tool -change ${_pin_libusb_id}
-                @loader_path/${_pin_libusb_name} $<TARGET_FILE:MarvinPlayout>
-            COMMAND codesign --force --sign - $<TARGET_FILE:MarvinPlayout>
+                @loader_path/${_pin_libusb_name} $<TARGET_FILE:MarvinPlayoutDV>
+            COMMAND codesign --force --sign - $<TARGET_FILE:MarvinPlayoutDV>
             VERBATIM)
     endif()
 endif()

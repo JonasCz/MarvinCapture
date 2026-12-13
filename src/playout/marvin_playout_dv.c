@@ -17,7 +17,7 @@
  */
 
 /*
- * MarvinPlayout: plays DV/HDV files out over FireWire through the Pinnacle device as a virtual
+ * MarvinPlayoutDV: plays DV/HDV files out over FireWire through the Pinnacle device as a virtual
  * deck, and/or writes the stream to a file (--dry-run). See docs/playout.md. Diagnostics and status
  * go to stderr; only --help prints to stdout.
  */
@@ -138,7 +138,7 @@ int main(int argc, char **argv)
 
     pin_status_t st = pout_script_parse(argc - 1, (const char *const *)argv + 1, &sc, err, sizeof(err));
     if (st != PIN_OK) {
-        fprintf(stderr, "error: %s\nRun MarvinPlayout --help for usage.\n", err[0] ? err : "bad arguments");
+        fprintf(stderr, "error: %s\nRun MarvinPlayoutDV --help for usage.\n", err[0] ? err : "bad arguments");
         return POUT_EXIT_USAGE;
     }
     if (sc->help) {
@@ -150,7 +150,7 @@ int main(int argc, char **argv)
     pin_log_set_sink(log_sink, NULL);
 
     if (sc->nfiles == 0) {
-        fprintf(stderr, "error: no tape file given.\nRun MarvinPlayout --help for usage.\n");
+        fprintf(stderr, "error: no tape file given.\nRun MarvinPlayoutDV --help for usage.\n");
         pout_script_destroy(sc);
         return POUT_EXIT_USAGE;
     }

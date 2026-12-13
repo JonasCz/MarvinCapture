@@ -187,7 +187,7 @@ typedef struct {
 } inflight_t;
 
 #define DELIVERY_S 0.3      /* frames reach the engine this long after the deck sent them */
-#define WIND_DELAY_S 0.5    /* after REW the deck plays on this long before it winds (MarvinPlayout) */
+#define WIND_DELAY_S 0.5    /* after REW the deck plays on this long before it winds (MarvinPlayoutDV) */
 #define PLAY_DELAY_S 1.0    /* after PLAY from winding, the first frame comes this much later */
 
 typedef struct {

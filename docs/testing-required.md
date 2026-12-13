@@ -40,7 +40,7 @@ have never seen, with the tests that cover the logic.
 Setup: a 500-USB (`0213`, GUID `fb82ad03128d3000`) and a 510-USB (`0223`, GUID
 `0e733500128d3000`) on one Windows 10 x64 host, joined to each other by a FireWire cable
 (each sees a 2-node bus). No camera or deck, and nothing on the analog inputs. Built from
-8523d32 in a separate worktree (`MarvinCaptureCLI`, `MarvinPlayout`, `marvin-core.dll`;
+8523d32 in a separate worktree (`MarvinCaptureCLI`, `MarvinPlayoutDV`, `marvin-core.dll`;
 `scripts\build.ps1` stops at a test that does not compile, see below). No 700-USB was
 attached: the device table showed the 510-USB, so section 10 is still open for the 700.
 
@@ -63,10 +63,10 @@ attached: the device table showed the 510-USB, so section 10 is still open for t
   targets build; only the full script run stops.
 - **Two Marvins on one bus reset each other a few times.** Each link init initiates a bus
   reset (PHY IBR), and each side restarts its link on a bus reset, so a capture started while
-  MarvinPlayout starts (or the other way round) sees 3 link starts in 14 s and may miss the
+  MarvinPlayoutDV starts (or the other way round) sees 3 link starts in 14 s and may miss the
   other node ("no camera answered"). It settles; starting one side ~8 s after the other gives
   one link start each.
-- **MarvinPlayout transmits** since four fixes of 2026-11-20 (cycle master / force root, no s
+- **MarvinPlayoutDV transmits** since four fixes of 2026-11-20 (cycle master / force root, no s
   bit, EP 0x84 drained while EP 0x06 waits, bus reset from IntEvent bit 17): the 500-USB captured the 510's playout bit-exactly, PAL and NTSC, also as a
   virtual deck driven over AV/C (section 15 step 5). See
   [playout.md](playout.md#second-session-2026-11-20-playout-works).
@@ -78,9 +78,9 @@ attached: the device table showed the 510-USB, so section 10 is still open for t
   510, DV and analog). Not a true power-up from the wall, but the FPGA was empty.
 - **T2 / U4 config replies**: analog bring-up (composite and S-video) on the 500-USB and the
   510-USB shows no I2C NAK and no config-reply error ([code-review.md](code-review.md)).
-- **Plug connection to another Marvin**: the 500-USB found MarvinPlayout on the 510 as
+- **Plug connection to another Marvin**: the 500-USB found MarvinPlayoutDV on the 510 as
   "camera node 0/1 (oMPR `0x3f000001`)" and connected its oPCR[0] on channel 63
-  (compare-swap, through MarvinPlayout's CSR target), section 6 / 7 "plug emulation".
+  (compare-swap, through MarvinPlayoutDV's CSR target), section 6 / 7 "plug emulation".
 - **Device lock, same user**: a second `MarvinCaptureCLI` on a unit in use fails with
   "device is in use by another process", exit 2; the device table shows `in use (pid N)`.
 - **Windows (MSYS2) tests**: `pinnacle_lock`, `pin_cond` (T4), `test_pin_fs`,
@@ -89,7 +89,7 @@ attached: the device table showed the 510-USB, so section 10 is still open for t
   `Café ü 日本\café.dv` and to 273/274-character paths (`\\?\` prefix) write complete
   files. Only with `LongPathsEnabled = 1` and the UTF-8 code page (ACP 65001) on; the other
   combinations of the matrix were not run (system settings).
-- **Deck that stops answering**: after MarvinPlayout exited, the capture's REW got no
+- **Deck that stops answering**: after MarvinPlayoutDV exited, the capture's REW got no
   response, then `--wait idle` polled `01 20 d0 7f` with "FCP command not delivered
   (event 0x03)" for a minute and never ended (section 5, "no deck not responding status";
   now seen on hardware).
@@ -99,9 +99,9 @@ attached: the device table showed the 510-USB, so section 10 is still open for t
 - A replay of a 500-frame PAL `.dv` writes 497 frames: the first three are not in the file
   (frames 3..499 are, byte for byte). Replay only; check whether this is the start gate and
   whether a live capture loses its first frames the same way.
-- After the capture side released its connection to MarvinPlayout's oPCR[0], it logged
+- After the capture side released its connection to MarvinPlayoutDV's oPCR[0], it logged
   "releasing the camera's oPCR[0] failed (0xc03f007a)": the plug already read point-to-point
-  count 0. Either MarvinPlayout's lock handler or the release compare value.
+  count 0. Either MarvinPlayoutDV's lock handler or the release compare value.
 
 **Long runs:**
 
@@ -131,7 +131,7 @@ attached: the device table showed the 510-USB, so section 10 is still open for t
 | LP, 12-bit or 4-channel DV | 32 kHz 12-bit audio, a change of audio mode mid-tape | [2.3](#23-dv-with-32-khz-12-bit-or-4-channel-audio) |
 | DV 24p (DVX100, Canon 24F) | 24p and 24pA pulldown in 29.97 DV | [2.4](#24-dv-24p) |
 | DVCAM, DVCPRO25, Digital8 | the variants and their decks | [2.5](#25-dvcam-dvcpro25-digital8) |
-| A tape with DV and HDV, or PAL and NTSC | what a camera sends at the switch (also MarvinPlayout's guess); the files | [3](#3-tapes-that-mix-dv-and-hdv-or-pal-and-ntsc) |
+| A tape with DV and HDV, or PAL and NTSC | what a camera sends at the switch (also MarvinPlayoutDV's guess); the files | [3](#3-tapes-that-mix-dv-and-hdv-or-pal-and-ntsc) |
 | A tape with gaps, blank stretches, stills | gaps, blank tape, REC START, frozen timecode | [4](#4-tapes-with-gaps-blank-stretches-and-stills) |
 | Cameras and decks from other makers | deck control over AV/C | [5](#5-deck-control-cameras-and-decks-from-other-makers) |
 | Any FireWire source, plus a second node | bus reset, plugs and channels, two nodes, S400 | [6](#6-the-firewire-bus) |
@@ -368,7 +368,7 @@ DV). Check:
   `PIN_STOP_CAMERA_LOST`, section 6), a gap, or a burst of garbage. Unknown. Note: how long the gap
   is, whether empty packets of the new format follow, and when the oPCR payload and the AV/C
   OUTPUT PLUG SIGNAL FORMAT answer change;
-- **MarvinPlayout guesses this** (`src/playout/pout_switch.c`, [playout.md](playout.md#tapes-that-mix-formats)):
+- **MarvinPlayoutDV guesses this** (`src/playout/pout_switch.c`, [playout.md](playout.md#tapes-that-mix-formats)):
   DV <-> HDV: no packets for 1.0 s, then 0.2 s of empty packets of the new format, no bus reset, the
   IT context restarts. **Once a real camera has been observed (bus reset? gap length? garbage?
   oPCR/format change timing?), change the playout's defaults to match it** (and use `--switch` to try
@@ -384,7 +384,7 @@ Rare, but it is what a multi-standard deck or a re-used tape produces. Check the
 at the change in every DV format, and a pipe that goes on through it. Untested even in
 code: damaged frames right at the switch, which take the confirmed standard.
 
-MarvinPlayout guesses this too: no gap, 0.5 s of empty packets of the new standard, no bus reset,
+MarvinPlayoutDV guesses this too: no gap, 0.5 s of empty packets of the new standard, no bus reset,
 no restart (`pout_switch.c`, `std`). Once a real deck has been observed (does a multi-standard deck
 reset the bus, stop the stream, change the FDF at once?), change the playout's defaults to match it.
 
@@ -396,7 +396,7 @@ Unknown whether any camera changes the video PID, or switches between 1080i and 
 within a tape. If one does: the picture in progress and the new PID's first GOP are lost,
 and a new file starts at the GOP where the change began, with PAT and PMT in front.
 
-MarvinPlayout guesses this too: no packets for 0.5 s, then 0.2 s of empty packets, no bus reset, no
+MarvinPlayoutDV guesses this too: no packets for 0.5 s, then 0.2 s of empty packets, no bus reset, no
 restart (`pout_switch.c`, `hdv-format`). Once a real camera has been observed, change the playout's
 defaults to match it.
 

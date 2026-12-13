@@ -36,7 +36,7 @@
 - [handoff/macos-cpu-usage.md](handoff/macos-cpu-usage.md): macOS GUI CPU results and what remains.
 - [handoff/dv-timecode-warning.md](handoff/dv-timecode-warning.md): the DV "invalid timecode" warning.
 - [handoff/android-plan.md](handoff/android-plan.md): feasibility and plan for an Android GUI (not started).
-- [playout.md](playout.md): MarvinPlayout, DV/HDV playout and a virtual deck over files (usage, timing model, test plan).
+- [playout.md](playout.md): MarvinPlayoutDV, DV/HDV playout and a virtual deck over files (usage, timing model, test plan).
 - [handoff/playout-feasibility.md](handoff/playout-feasibility.md): the vendor-driver analysis behind it (isochronous
   transmit on EP 0x06, AV/C target), analog playout; the device side has not run on hardware.
 

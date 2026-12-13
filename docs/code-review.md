@@ -2,7 +2,7 @@
 ## 17. Code review: data loss and wrong counts
 
 Found by reading the code (November 2026), MarvinCapture only (core, GUIs, CLI, scripts;
-not MarvinPlayout). Nothing here has been seen on hardware yet. Items marked
+not MarvinPlayoutDV). Nothing here has been seen on hardware yet. Items marked
 "reproduced" were run in a scratch harness that feeds synthetic data to the static
 functions. The others come from reading the code alone. Each item is marked:
 
@@ -46,7 +46,7 @@ Severity is high, medium or low, judged by how much data can go missing and how 
 
 A second reading of the code (November 2026), after the fixes in 4a49606, 5f66c1e, 5e2317f,
 b712741, 6f94979, ebedc07 and b43f2f6. MarvinCapture only (core, GUIs, CLI, scripts; not
-MarvinPlayout). Same marks as section 17: **Fix required** or **Testing required**, severity
+MarvinPlayoutDV). Same marks as section 17: **Fix required** or **Testing required**, severity
 high, medium or low. "Reproduced" means a scratch harness that feeds synthetic data to the
 static functions showed it. The rest comes from reading the code. Additions to section 17
 items are marked "Second pass" under those items.
@@ -64,7 +64,7 @@ items are marked "Second pass" under those items.
 
 ## 19. Code review, third pass: data loss and wrong counts
 
-A third reading of the code (November 2026), by section: USB and device, 1394 and analog, reassembly and demux, error stats and cuts, the session engine (two halves), writer and DV sinks, HDV / FFV1 / hwenc sinks, API and CLI, and the three GUI layers. MarvinCapture only (not MarvinPlayout). Same marks as sections 17 and 18: **Fix required** or **Testing required**, severity high, medium or low. Nothing was run on hardware. "Reproduced" means an Opus pass confirmed it in a scratch harness that feeds synthetic data to the core; everything else comes from reading the code. Items marked "verified" were traced a second time by a separate reviewer; the verdict is given where it differs from the first reading. Item IDs are new in this section (T, U, V, W, X, Y, Z, A, B, C, D, E, O) and do not clash with R and N.
+A third reading of the code (November 2026), by section: USB and device, 1394 and analog, reassembly and demux, error stats and cuts, the session engine (two halves), writer and DV sinks, HDV / FFV1 / hwenc sinks, API and CLI, and the three GUI layers. MarvinCapture only (not MarvinPlayoutDV). Same marks as sections 17 and 18: **Fix required** or **Testing required**, severity high, medium or low. Nothing was run on hardware. "Reproduced" means an Opus pass confirmed it in a scratch harness that feeds synthetic data to the core; everything else comes from reading the code. Items marked "verified" were traced a second time by a separate reviewer; the verdict is given where it differs from the first reading. Item IDs are new in this section (T, U, V, W, X, Y, Z, A, B, C, D, E, O) and do not clash with R and N.
 
 ### 19.1 Frames lost, mangled or put in the wrong file
 
@@ -86,7 +86,7 @@ A third reading of the code (November 2026), by section: USB and device, 1394 an
 - **G4. Playout: the s bit stalls the stream.** **Done 2026-11-20.** High. `pout_it_init()` sets `status_every` 64; any s bit on an OUTPUT_LAST stops EP 0x06 (11776 bytes taken, every run). The vendor sets s only on the last packet of a client buffer that wants completion. Fixed (checked on hardware): `status_every` 0. The unit test that expects the s bit every 64 packets changes with it.
 - **G5. Playout: EP 0x84 not drained while the IT queue is full.** **Done 2026-11-20.** High. `take_free_locked()` (`pout_hw_link.c`) sleeps; a bus reset during the stream then wedges EP 0x06 and EP 0x02 until the next bring-up. Fixed (checked on hardware): read EP 0x84 (`p1394_pump(&k->l, 1)`) in that wait; the queued requests are answered by the next `pout_link_pump()`. A reader thread or async EP 0x84 transfers (as the vendor keeps) would be cleaner.
 - **G6. Playout: bus resets seen too late; a fresh plug connection is wiped.** **Done 2026-11-20.** High. `pout_link_bus_generation()` uses SelfIDCount, which lagged the reset by ~1.5 s; the controller reconnects within ms of its reset, so `check_bus_reset()` runs after the new lock and `pout_link_rescan()` clears it (virtual deck: PLAY, 0 frames sent). Fixed (checked on hardware): IntEvent bit 17 (`0x080`, clear by `0x084` = `0x20000`), checked before dispatching each batch of incoming requests, the later session-level rescan keeping the CSR state for a reset already handled.
-- **G7. Playout: hangs after an EP 0x06 failure.** **Done 2026-11-20.** Medium. In script mode MarvinPlayout did not exit after "EP 0x06 write failed" (killed by `timeout` after 40–60 s) instead of ending with exit 2. Cause: `pout_link_it_stop()` polled ContextControl 20 times at 2 s per timed-out EP 0x02 transfer; now it stops at the first failed transfer, waits longer than one write timeout so a failing last write is seen, and `pout_hw_run()` turns such a failure into exit 2.
+- **G7. Playout: hangs after an EP 0x06 failure.** **Done 2026-11-20.** Medium. In script mode MarvinPlayoutDV did not exit after "EP 0x06 write failed" (killed by `timeout` after 40–60 s) instead of ending with exit 2. Cause: `pout_link_it_stop()` polled ContextControl 20 times at 2 s per timed-out EP 0x02 transfer; now it stops at the first failed transfer, waits longer than one write timeout so a failing last write is seen, and `pout_hw_run()` turns such a failure into exit 2.
 - **G8. Playout or capture: the last tape frame is missing.** Accepted. Low. Virtual-deck captures had 499 of 500 (PAL) and 598 of 599 (NTSC) frames; all others identical. Not yet known which side drops it.
 - **G9. Two ctests failed on Windows.** **Done 2026-11-20.** Low. `test_pin_platform_api` set `MARVIN_UPDATE_URL=` to turn the update check off, but the Windows C runtime removes a variable set empty, so the default address applied; those two checks are now POSIX only (turning the check off by an empty variable is not possible on Windows). `test_replay_status_numbers` expected no free-space estimate for a folder that does not exist, but `GetVolumePathNameW` answers for such a path; `fat32_and_free()` now returns -1 for a missing path on Windows too, as `statvfs` does. All 89 ctests pass under MSYS2 UCRT64.
 

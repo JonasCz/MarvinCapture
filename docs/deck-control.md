@@ -191,7 +191,7 @@ Other tape subunit commands, all *untested* (neither test deck has been asked):
 | command | bytes | note |
 |---|---|---|
 | LOAD MEDIUM (4.10, O) | `00 20 c1 60` eject, `31` open tray, `32` close tray | optional; camcorders mostly eject by hand (a mechanical door); a stand-alone deck (DSR / GV series) may take it. TRANSPORT STATE says `c1 60` when no cassette is in (shown as "No tape"). Used: the Eject button / `--eject`, see below |
-| RECORD (4.18) | `00 20 c2 75` record, `7d` record pause (M for a recorder), `31`-`38` / `41`-`48` insert areas | MarvinPlayout rejects it; nothing here records to tape |
+| RECORD (4.18) | `00 20 c2 75` record, `7d` record pause (M for a recorder), `31`-`38` / `41`-`48` insert areas | MarvinPlayoutDV rejects it; nothing here records to tape |
 | MEDIUM INFO (4.12, R) | `01 20 da 7f 7f` | answer: cassette type (`31` DV standard, `32` MiniDV, `33` DV medium, `60` none) and tape grade / write protect (`30` / `40` may record, `31` / `41` inhibited) |
 | RELATIVE TIME COUNTER (4.22, R) | `01 20 57 71 ...` status, `00 20 57 20 ...` search | the deck's counter, where TIME CODE is blank |
 | ABSOLUTE TRACK NUMBER (4.3) | `01 20 52 71 ...` status (M for DV), `00 20 52 20 <ATN> <medium>` search (R) | status works on the Canon; the last byte is the medium type (`0b11111` + 3 bits for DV, so `ff`, Table 11), as in the one form the DV camcorder accepted (`00 20 52 20 00 00 01 ff`; the 3 bytes before are the 23-bit track number and a flag bit, Fig 11) |
@@ -297,7 +297,7 @@ from the stream loop's tick hook, about every 100 ms). Rules that matter:
   tape winds (no stream) and, for HDV without GOP timecode, during play; every
   answer is kept as `deck_tc_frames` for the engine (where to stop winding, the
   deck position of an HDV section); while a retry winds it asks every 0.2 s.
-  Tried on the bench against MarvinPlayout's virtual deck (retry.md, "Bench
+  Tried on the bench against MarvinPlayoutDV's virtual deck (retry.md, "Bench
   results"), not yet on a camcorder: REW then PLAY straight from winding, how
   far a real deck runs on after REW and PLAY, its TIME CODE answers while
   winding.

@@ -18,12 +18,12 @@
 
 /*
  * Test seam POUT_TEST_DIRT: a dirty tape, for testing a capture's retry of bad sections
- * (pin_retry.h) against MarvinPlayout's virtual deck. The value is a comma-separated list of
+ * (pin_retry.h) against MarvinPlayoutDV's virtual deck. The value is a comma-separated list of
  * FROM-TO[:READS] tape frame ranges (frame numbers from 0, inclusive): each frame in a range is
  * sent damaged on its first READS reads (default 1; 0 = on every read, damage that stays), then
  * clean, as dirt on a head or tape that a second pass wipes off. DV frames get STA 7 in every
  * fifth video block, HDV packets the transport_error_indicator. Example:
- *   POUT_TEST_DIRT=1500-1510,4000-4003:2,9000-9001:0 MarvinPlayout tape.dv
+ *   POUT_TEST_DIRT=1500-1510,4000-4003:2,9000-9001:0 MarvinPlayoutDV tape.dv
  */
 
 #ifndef POUT_DIRT_H

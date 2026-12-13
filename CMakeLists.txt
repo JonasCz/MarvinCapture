@@ -291,7 +291,7 @@ if(EXISTS ${CMAKE_SOURCE_DIR}/src/api/pin_api.c)
             INSTALL_RPATH "${_pin_cli_rpath}")
     endif()
 
-    # MarvinPlayout: DV/HDV playout and the virtual deck, a separate program
+    # MarvinPlayoutDV: DV/HDV playout and the virtual deck, a separate program
     # (src/playout, docs/playout.md).
     add_subdirectory(src/playout)
 

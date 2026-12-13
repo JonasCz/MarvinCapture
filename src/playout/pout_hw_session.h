@@ -17,7 +17,7 @@
  */
 
 /*
- * MarvinPlayout on the device: opens the 1394 link, makes the pout_session loop run on the wall
+ * MarvinPlayoutDV on the device: opens the 1394 link, makes the pout_session loop run on the wall
  * clock with the IT stream as its output, and answers AV/C commands with the virtual deck.
  * Needs a device; nothing here has run against one (see "GUESS:" in pout_hw_link.c and
  * docs/playout.md for the test plan).

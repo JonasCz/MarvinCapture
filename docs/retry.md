@@ -258,14 +258,14 @@ per session (kept across captures while the device is open); they are not stored
 
 ## Testing it without a dirty tape
 
-`MarvinPlayout` on a second unit is a virtual deck that answers AV/C (PLAY, REW, TIME CODE, wind at
+`MarvinPlayoutDV` on a second unit is a virtual deck that answers AV/C (PLAY, REW, TIME CODE, wind at
 `--wind-speed`). Its test seam `POUT_TEST_DIRT=FROM-TO[:READS],...` sends the given tape frames damaged
 on their first READS reads (default 1; 0 = every read), as dirt a second pass wipes off
 (`src/playout/pout_dirt.h`):
 
 ```sh
 # unit A: a 10-minute DV tape with dirt at 1:00 (one read), 4:00 (two reads) and a crease at 7:00
-POUT_TEST_DIRT=1500-1510,6000-6003:2,10500-10501:0 MarvinPlayout tape.dv
+POUT_TEST_DIRT=1500-1510,6000-6003:2,10500-10501:0 MarvinPlayoutDV tape.dv
 # unit B
 MarvinCaptureCLI --input dv --retry-attempts 3 --rew --wait --play --capture out.dv --wait nosignal=00:00:30 --stop
 ```
@@ -284,7 +284,7 @@ same file and counts as one without it (DV and HDV, the replay device has no dec
 
 ## Bench results (2026-11-20, 510-USB as virtual deck, 500-USB capturing)
 
-MarvinPlayout (wind speed 30x, plays on 0.5 s after REW, 1 s from PLAY to the first frame) with
+MarvinPlayoutDV (wind speed 30x, plays on 0.5 s after REW, 1 s from PLAY to the first frame) with
 `POUT_TEST_DIRT`, `MarvinCaptureCLI --retry-attempts`; checked frame by frame against the tape
 (`build/bench/check_dv.py`, `check_hdv.py`, `tei.py`, `cc.py`, not in git):
 
@@ -306,4 +306,4 @@ camcorder answers only every other poll during REW), HDV DTS between reads on a 
 gap on a really damaged tape. On this deck a retry costs about 20 s: a 25x wind cannot stop closer
 than about 10-15 s before the section (wind delay plus the time to see it moving), so that much is
 read twice. Reverse search (see "Winding back") is meant to land closer; tested only against the
-simulated deck in `test_pin_retry.c` and MarvinPlayout's `--reverse-search`, not on a camcorder.
+simulated deck in `test_pin_retry.c` and MarvinPlayoutDV's `--reverse-search`, not on a camcorder.

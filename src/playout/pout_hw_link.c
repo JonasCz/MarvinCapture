@@ -788,7 +788,7 @@ int pout_link_it_stop(pout_link_t *k)
         rc = -1;
     /* FUN_0002e450 re-clears run and polls the control register until active and run are both 0.
      * Not on a wedged unit: every EP 0x02 transfer then times out (2 s), and 20 rounds of that kept
-     * MarvinPlayout from exiting for over a minute after a stream failure (2026-11-20). */
+     * MarvinPlayoutDV from exiting for over a minute after a stream failure (2026-11-20). */
     for (int i = 0; i < 20 && rc == 0; i++) {
         uint32_t ctl = 0;
         if (p1394_reg_read(&k->l, POUT_IT_REG_CTRL_SET, &ctl) != 0) {

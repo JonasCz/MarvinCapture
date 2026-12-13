@@ -1,6 +1,6 @@
-# MarvinPlayout: playing DV and HDV files out over FireWire
+# MarvinPlayoutDV: playing DV and HDV files out over FireWire
 
-`MarvinPlayout` plays `.dv` (DV) or `.m2t`/`.ts` (HDV) files out of the FireWire port of the
+`MarvinPlayoutDV` plays `.dv` (DV) or `.m2t`/`.ts` (HDV) files out of the FireWire port of the
 Pinnacle device, as a virtual tape deck. It is a separate command-line program installed next to
 `MarvinCaptureCLI` and uses the same left-to-right syntax and wait conditions (see [cli.md](cli.md)).
 
@@ -31,10 +31,10 @@ end of this page.
 ## Usage
 
 ```
-MarvinPlayout [settings] FILE... [settings and actions...]
+MarvinPlayoutDV [settings] FILE... [settings and actions...]
 ```
 
-Run `MarvinPlayout --help` for all options. Settings and files come before the first action; actions
+Run `MarvinPlayoutDV --help` for all options. Settings and files come before the first action; actions
 run left to right as in `MarvinCaptureCLI`:
 
 | | |
@@ -59,17 +59,17 @@ failed or the deck refused an action, 130 Ctrl-C (a second Ctrl-C quits at once)
 
 ```sh
 # Serve as a deck for a capture program on the other end of the cable, until Ctrl-C
-MarvinPlayout tape.dv
+MarvinPlayoutDV tape.dv
 
 # Two recordings as one tape; send the first 10 s of the second one to a camcorder in DV-in mode
-MarvinPlayout a.dv b.dv --goto 00:12:00:00 --wait --play --wait wallclock=00:00:10 --stop
+MarvinPlayoutDV a.dv b.dv --goto 00:12:00:00 --wait --play --wait wallclock=00:00:10 --stop
 
 # Check what would go out, without a device (as fast as possible)
-MarvinPlayout --dry-run out.dv a.dv b.dv
-MarvinPlayout --dry-run out.dv a.dv --rew --wait --play --wait timecode=00:10:00:20 --stop
+MarvinPlayoutDV --dry-run out.dv a.dv b.dv
+MarvinPlayoutDV --dry-run out.dv a.dv --rew --wait --play --wait timecode=00:10:00:20 --stop
 ```
 
-What a script does with the connection: **with actions, MarvinPlayout makes the connection itself** (a
+What a script does with the connection: **with actions, MarvinPlayoutDV makes the connection itself** (a
 broadcast connection on `--channel`, allocating channel and bandwidth at the isochronous resource
 manager unless the channel is 63) and transmits from the start; the script ends when its last action
 is done (unless `--stay`). **With no actions it is a pure virtual deck**: it transmits only while a
@@ -129,7 +129,7 @@ earliest file first). The deck counts tape frames, one per output period, and it
 first file's frame rate, so winding past a format change is only approximately 30 times real time.
 
 **What a real camera sends over FireWire when its tape switches format has not been observed yet.**
-MarvinPlayout implements a best guess, kept in one small table (`src/playout/pout_switch.c`) so it is
+MarvinPlayoutDV implements a best guess, kept in one small table (`src/playout/pout_switch.c`) so it is
 easy to change once a camera has been seen ([testing-required.md](testing-required.md#3-tapes-that-mix-dv-and-hdv-or-pal-and-ntsc)).
 When the next frame to send is in another format than the stream:
 
@@ -155,7 +155,7 @@ connection, bus reset) it ends at once.
 **This is a guess.** For experiments the table can be changed on the command line, several times if wanted:
 
 ```sh
-MarvinPlayout --switch kind=gap:2,blank:0,reset:1 --switch std=blank:0.1 dv.dv hdv.m2t ntsc.dv
+MarvinPlayoutDV --switch kind=gap:2,blank:0,reset:1 --switch std=blank:0.1 dv.dv hdv.m2t ntsc.dv
 ```
 
 `KIND` is `std`, `hdv-format` or `kind`; keys not mentioned keep their value. `--switch kind=gap:0,blank:0`
@@ -164,7 +164,7 @@ file is what is checked: one `.dv` holds PAL and NTSC together, but a DV <-> HDV
 (`out-0002.m2t`, `out-0003.dv`, numbered as a capture numbers scenes) and the summary lists the files:
 
 ```
-$ MarvinPlayout --dry-run out.dv dv-pal.dv hdv.ts dv-ntsc.dv --switch kind=gap:0.4,blank:0.2
+$ MarvinPlayoutDV --dry-run out.dv dv-pal.dv hdv.ts dv-ntsc.dv --switch kind=gap:0.4,blank:0.2
 Tape: mixed DV PAL + HDV 1080i50 + DV NTSC, 3 files, 00:00:05:05
 playout: the tape changes from DV PAL to HDV 1080i50 (kind): 0.40 s without packets, then 0.20 s of empty ones
 playout: the format changes, continuing in out-0002.m2t
@@ -198,23 +198,23 @@ playout: the format changes, continuing in out-0002.m2t
 - **Speed and channel**: `--speed` sets the oPCR rate and the speed of a local connection; `--channel 63`
   needs no IRM allocation. The default is s100, the safe one; S400 works only if the whole path does.
 - **Firmware**: `fpga-ohci.bin` is looked for in the settings key `Paths/firmware_dir`, then `firmware/`
-  next to the executable, then `./firmware` (the build tree and `dist/` have it next to `MarvinPlayout`).
+  next to the executable, then `./firmware` (the build tree and `dist/` have it next to `MarvinPlayoutDV`).
 
 ## Hardware test plan
 
 Follow [handoff/playout-feasibility.md](handoff/playout-feasibility.md#hardware-test-plan-later); in
 detail, with `--debug` and the exit code, each step only if the previous worked:
 
-1. `MarvinPlayout --dry-run out.dv tape.dv` and compare with the tape (no device needed; automatic in ctest).
-2. **Transmit only**: a DV camcorder in VCR / DV-in mode as receiver, `MarvinPlayout short.dv --play --wait`.
+1. `MarvinPlayoutDV --dry-run out.dv tape.dv` and compare with the tape (no device needed; automatic in ctest).
+2. **Transmit only**: a DV camcorder in VCR / DV-in mode as receiver, `MarvinPlayoutDV short.dv --play --wait`.
    Picture on the camcorder proves EP 0x06, IT and the CIP framing. If nothing is shown: try `--speed s100`
    and a camcorder on a direct cable, look at the `--debug` log for EP 0x84 descriptor status writebacks
    and "stream failed" messages.
 3. **Bus reset**: unplug and replug the camcorder while playing; the stream must restart by itself.
-4. **Virtual deck, no script** (`MarvinPlayout tape.dv`): a PC with a FireWire port and dvgrab / Windows
+4. **Virtual deck, no script** (`MarvinPlayoutDV tape.dv`): a PC with a FireWire port and dvgrab / Windows
    MSDV as the controller; check that the node is found, that the output plug can be connected and that
    PLAY, STOP, FF, REW and a timecode search work.
-5. **Two Marvins**: one runs `MarvinPlayout tape.dv`, the other `MarvinCaptureCLI --rew --wait --play
+5. **Two Marvins**: one runs `MarvinPlayoutDV tape.dv`, the other `MarvinCaptureCLI --rew --wait --play
    --capture cap.dv --wait nosignal=00:00:05`; the capture should equal the tape.
 6. **HDV**: the same with a `.m2t` and the Canon HDV camcorder as receiver; then the RAM-overlap TODO above.
 7. **Mixed tape**: `dv-pal.dv hdv.m2t dv-ntsc.dv` to a capture program: it should follow the switches (a new file
@@ -224,7 +224,7 @@ detail, with `--debug` and the exit code, each step only if the previous worked:
 
 ## Hardware test results (2026-11-19)
 
-A 510-USB running MarvinPlayout and a 500-USB running MarvinCaptureCLI, joined by one FireWire cable,
+A 510-USB running MarvinPlayoutDV and a 500-USB running MarvinCaptureCLI, joined by one FireWire cable,
 on Windows 10 x64, HEAD 8523d32 (with the GUID-read fix described in
 [testing-required.md](testing-required.md#bench-session-2026-11-19-windows-500-usb--510-usb-head-8523d32)).
 Tape: a 20 s PAL DV file made by ffmpeg (`testsrc2`, timecode 00:10:00:00).
@@ -233,10 +233,10 @@ Tape: a 20 s PAL DV file made by ffmpeg (`testsrc2`, timecode 00:10:00:00).
 |---|---|
 | 1. `--dry-run` | the output equals the tape byte for byte (500 frames) |
 | bring-up, warm start | works: OHCI design found and kept, link up, 2-node bus |
-| 1394 target side (`pout_csr`) | works: the 500 read oMPR `0x3f000001` and oPCR[0], and its compare-swap connected the plug (`0x813f007a` / `0xc13f007a`, channel 63); MarvinPlayout logged "a controller connected our output plug" and its responses completed with `ack_complete` (`0x11`) |
+| 1394 target side (`pout_csr`) | works: the 500 read oMPR `0x3f000001` and oPCR[0], and its compare-swap connected the plug (`0x813f007a` / `0xc13f007a`, channel 63); MarvinPlayoutDV logged "a controller connected our output plug" and its responses completed with `ack_complete` (`0x11`) |
 | IT contexts in the FPGA | 8 (`IsoXmitIntMaskSet` reads back `0xff`) |
 | 2. / 5. transmit | **fails**: the first EP 0x06 bulk write (~26.8 KB) times out after 3 s (`LIBUSB_ERROR_TIMEOUT`, "EP 0x06 write failed (-1 of 26880 bytes, usb -7)"), 0 frames sent, exit 2. Same in virtual-deck mode (after the 500 connected) and in script mode with no receiver |
-| AV/C target | not reached: the capture's REW came after MarvinPlayout had exited |
+| AV/C target | not reached: the capture's REW came after MarvinPlayoutDV had exited |
 
 What the registers say after the stall (read through EP 0x02 from a local diagnostic build): IT0
 ContextControl `0x00009011` (run and wake set, not active, event `ack_complete`), CommandPtr
@@ -248,7 +248,7 @@ Experiments with a local build (env switches, not in the code):
 
 - s bit on every OUTPUT_LAST (`status_every` 1 instead of 64): no change, same stall. Afterwards
   EP 0x02 writes on that unit also timed out until the next bring-up.
-- **No type-11 messages at all**: EP 0x06 takes everything and MarvinPlayout runs to the end of its
+- **No type-11 messages at all**: EP 0x06 takes everything and MarvinPlayoutDV runs to the end of its
   script (exit 0), but at about twice real time (1499 frames in 30 s; nothing paces the loop), and
   the 500-USB, connected to the plug on channel 63, receives **0 EP 0x88 completions** ("No video
   received", exit 5). Whether anything reached the wire is unknown.
@@ -318,7 +318,7 @@ Results with the four fixes:
 | script `pal20.dv --play --wait wallclock=00:00:05 --stop`, no receiver | 95 frames in 5 s (real time), exit 0; 5 / 5 |
 | script, 500 capturing (`--capture`, no deck commands), 20 s | survived a bus reset ("restarting the stream"); 194 frames captured, **identical to tape frames 22..215**, 0 errors |
 | script, `pal10min.dv`, 2 min | 2966 sent, 2950 captured, 0 errors, all identical and consecutive |
-| **virtual deck** `MarvinPlayout pal20.dv`, capture `--rew --wait --play --capture x.dv --wait nosignal=00:00:05` | the 500 connected oPCR[0] (p2p), REW / PLAY / status / timecode over AV/C, capture exit 0: **499 frames = tape frames 0..498, identical**, 0 errors |
+| **virtual deck** `MarvinPlayoutDV pal20.dv`, capture `--rew --wait --play --capture x.dv --wait nosignal=00:00:05` | the 500 connected oPCR[0] (p2p), REW / PLAY / status / timecode over AV/C, capture exit 0: **499 frames = tape frames 0..498, identical**, 0 errors |
 | the same with `ntsc20.dv` | 598 frames = tape frames 0..597, identical |
 | the same with an HDV file (ffmpeg: MPEG-2 1440x1080i50 25 Mbit/s, MP2 audio, 20 s `.m2t`) | the 500 connected (oPCR `0x813f0092`, 584-byte payload), 499 frames, 0 errors; the decoded pictures equal the file's frames 0..498 (per-frame MD5). The TS bytes differ from the file (the stream is re-paced), as `--dry-run`'s output does |
 
@@ -326,7 +326,7 @@ Still wrong or untested:
 
 - **The last tape frame is missing** in both virtual-deck captures (499 of 500, 598 of 599); not yet
   known whether the playout or the capture's no-signal stop drops it.
-- **Fixed: MarvinPlayout hung after an EP 0x06 failure** (killed by `timeout` after 40–60 s): the
+- **Fixed: MarvinPlayoutDV hung after an EP 0x06 failure** (killed by `timeout` after 40–60 s): the
   stop polled a wedged unit 20 times at 2 s per EP 0x02 transfer, and a failure in the last writes
   went unreported (exit 0). Now the stop gives up on the first failed transfer, waits for the last
   write to finish or fail, and such a run ends with exit 2 within seconds (checked with a build that

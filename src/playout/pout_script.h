@@ -17,13 +17,13 @@
  */
 
 /*
- * MarvinPlayout's command line: the same left-to-right language as
+ * MarvinPlayoutDV's command line: the same left-to-right language as
  * MarvinCaptureCLI (docs/cli.md), reusing its timecode/duration/condition
  * parsers and its wait evaluator (pin_script.h, pin_script_eval.h), plus the
  * sequencer's pure logic: given what the deck looks like now, which deck
  * command comes next, or is the current wait done, failed, or the script over.
  *
- *   MarvinPlayout [settings] FILE... [settings and actions...]
+ *   MarvinPlayoutDV [settings] FILE... [settings and actions...]
  *
  * Settings come before the first action, files before the first action too.
  * Of the wait conditions only idle, timecode and wallclock make sense for a

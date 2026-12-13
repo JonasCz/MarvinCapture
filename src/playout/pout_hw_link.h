@@ -17,7 +17,7 @@
  */
 
 /*
- * The 1394 link for MarvinPlayout: opens the device and brings the link up (the same calls the
+ * The 1394 link for MarvinPlayoutDV: opens the device and brings the link up (the same calls the
  * capture path makes, with the AV/C config ROM), answers incoming requests through pout_csr,
  * hands AV/C command frames to a callback, allocates a channel and bandwidth at the IRM, and
  * sends the EP 0x06 stream pout_it builds. Everything here needs the device and has not been

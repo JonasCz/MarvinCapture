@@ -20,7 +20,7 @@
 #   sudo /usr/local/lib/marvincapture/uninstall.sh
 #   sudo /Applications/MarvinCapture.app/Contents/Resources/uninstall.sh
 #
-# Removes /Applications/MarvinCapture.app, /usr/local/bin/MarvinCaptureCLI, MarvinPlayout and
+# Removes /Applications/MarvinCapture.app, /usr/local/bin/MarvinCaptureCLI, MarvinPlayoutDV and
 # /usr/local/lib/marvincapture, then makes the Installer forget the packages.
 # Your recordings and settings are left alone.
 # (The installer puts a copy in both places, so whichever part was installed has one.)
@@ -34,7 +34,7 @@ set -euo pipefail
 
 rm -rf /Applications/MarvinCapture.app
 # only remove the symlinks if they are ours (a link in /usr/local/bin that is not one is left)
-for tool in MarvinCaptureCLI MarvinPlayout; do
+for tool in MarvinCaptureCLI MarvinPlayoutDV; do
     [[ -L /usr/local/bin/${tool} ]] && rm -f /usr/local/bin/${tool}
 done
 rm -rf /usr/local/lib/marvincapture
