@@ -40,8 +40,8 @@ typedef enum {
     PIN_DROP_HDV_GATE,     /* HDV: a picture before a file's first sequence header, after a format change */
     PIN_DROP_ANALOG_SHORT, /* analog: a frame that came short (cut off on USB), repeated */
     PIN_DROP_ANALOG_DUP,   /* analog: the device sent the same frame twice */
-    PIN_DROP_ANALOG_MISSING, /* analog: the decoder made no frame (the counter ran on), repeated;
-                              * not where the source's sync changed (pin_signal_gap.h) */
+    PIN_DROP_ANALOG_MISSING, /* analog: the decoder made no frame (the counter ran on), repeated */
+    PIN_DROP_ANALOG_SIGNAL,  /* analog: the same, where the source's sync changed (pin_signal_gap.h) */
     PIN_DROP_CAUSES
 } pin_drop_cause_t;
 

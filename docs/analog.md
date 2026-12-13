@@ -410,13 +410,13 @@ signal lost or regained) the decoder makes no frame for a moment: the frame afte
 while the device's frame counter runs on (`analog video gap: the counter says 0 frames, the clock
 N`). FOET does not help there: no field ends, so there is no field ID to toggle. The assembler
 repeats the frame before for each slot, so the file stays in step with the audio (which runs on:
-0 audio packets filled in the 2026-12-12 test captures). The source had no picture there, so
-these are counted as `frames_signal_gap`, not as dropped (`pin_signal_gap.h`): a frame the decoder
-never made is a signal gap when the decoder was unlocked or not interlaced at the last status poll,
-the lock / interlace bits changed up to 1 s before it, or they change up to 0.6 s after it (the
-poll runs every 250 ms and often sees the change after the gap). Elsewhere it is dropped, as
-"repeated because the decoder made no frame", with a hint at the source's sync, not at USB; a frame
-that arrived short (cut off on USB) keeps the USB hint.
+0 audio packets filled in the 2026-12-12 test captures). Each such repeat is a dropped frame like
+any other (in `frames_dropped`, the GUIs' count); only its cause in the log differs
+(`pin_signal_gap.h`): "repeated where the signal changed" when the decoder was unlocked or not
+interlaced at the last status poll, the lock / interlace bits changed up to 1 s before it, or they
+change up to 0.6 s after it (the poll runs every 250 ms and often sees the change after the gap).
+Elsewhere it is "repeated because the decoder made no frame", with a hint at the source's sync.
+Neither blames USB; a frame that arrived short (cut off on USB) keeps the USB hint.
 
 ## Worn tapes (field ID, FOET)
 

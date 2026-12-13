@@ -1103,11 +1103,6 @@ typedef struct {
      * tape-end condition; an "Automatic rewind & capture" (start_deck) ends with
      * PIN_STOP_END_OF_TAPE on it. */
     int deck_left_play;
-    /* Appended. Analog: frames the decoder made none for where the source's sync changed (a
-     * player stopping or starting, the signal lost or regained), since the capture started. The
-     * frame before is repeated for each, so the file stays in step with its audio, but the source
-     * had no picture there to lose: they are not in frames_dropped (they are in frames). */
-    uint64_t frames_signal_gap;
 } pin_status_snapshot_t;
 
 /* Non-blocking. out->size is the caller's sizeof(): a caller built against an older, shorter

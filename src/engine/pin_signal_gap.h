@@ -18,16 +18,16 @@
 
 /*
  * Analog: whether a frame the decoder never made (the assembler repeated the one before for it)
- * was lost from the source, or fell where the source's sync changed: a player stopping or
- * starting, the signal lost or regained. There the decoder makes no frame for a moment (its
- * vertical loop waits for the new sync, a field slips, docs/analog.md "Signal changes"), but the
- * source had no picture to lose either: those repeats keep the file in step with the audio and
- * are counted as signal gaps, not as dropped frames.
+ * fell where the source's sync changed (a player stopping or starting, the signal lost or
+ * regained) or elsewhere. At a sync change the decoder makes no frame for a moment (its vertical
+ * loop waits for the new sync, a field slips, docs/analog.md "Signal changes"). Both are dropped
+ * frames; this only picks the cause the log gives, so a signal change is not blamed on an
+ * unstable source or on USB.
  *
  * Such a frame is a signal gap when the decoder was unlocked or not interlaced at the last status
  * poll, or the lock / interlace bits changed within PIN_SIGGAP_AFTER_S before it. The poll runs
  * every 250 ms, so a gap often arrives before the poll that sees the change: a frame outside
- * those cases waits up to PIN_SIGGAP_BEFORE_S for a change, and is a dropped frame if none comes.
+ * those cases waits up to PIN_SIGGAP_BEFORE_S for a change, and is not a signal gap if none comes.
  * Pure: the caller passes the time, and holds whatever lock guards it.
  */
 
@@ -57,14 +57,14 @@ void pin_siggap_init(pin_siggap_t *g);
 int pin_siggap_status(pin_siggap_t *g, double now, int locked, int interlaced);
 
 /* A frame the decoder never made, at time now: 1 a signal gap, 0 it waits (see
- * pin_siggap_expire()). With the waiting list full, -1: a dropped frame now. */
+ * pin_siggap_expire()). With the waiting list full, -1: not a signal gap, decided now. */
 int pin_siggap_missing(pin_siggap_t *g, double now);
 
 /* Waiting frames older than PIN_SIGGAP_BEFORE_S with no change after them: removed and returned,
- * as dropped frames. */
+ * as frames that are not signal gaps. */
 int pin_siggap_expire(pin_siggap_t *g, double now);
 
-/* Everything waiting, removed and returned as dropped (the capture ends, the input changes). */
+/* Everything waiting, removed and returned as not signal gaps (the capture ends, the input changes). */
 int pin_siggap_flush(pin_siggap_t *g);
 
 #ifdef __cplusplus

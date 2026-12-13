@@ -154,9 +154,6 @@ struct pin_session {
     /* why frames were dropped, for the log (log_drop(), the summary at a capture's end); reset
      * with the counters above */
     pin_drop_counts_t drops;
-    /* analog: frames the decoder made none for where the source's sync changed (pin_signal_gap.h),
-     * repeated in the file but not dropped; reset with the counters above */
-    uint64_t frames_signal_gap;
     pin_playdir_t playdir;      /* DV/HDV: is the deck playing forward (its own rewind at the tape end is not tape) */
     unsigned drop_lines;        /* log lines written about drops since then (capped) */
     int dv_prev_tape_err;       /* DV: the last frame to arrive had tape errors (STA / audio) */

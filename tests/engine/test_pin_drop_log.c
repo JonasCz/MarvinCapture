@@ -84,6 +84,15 @@ int main(void)
     }
     CHECK(strstr(pin_drop_hint(PIN_DROP_TRANSIT, 1), "tape") != NULL, "tape errors before: tape");
     CHECK(strstr(pin_drop_hint(PIN_DROP_TRANSIT, 0), "USB") != NULL, "clean before: the link");
+    /* analog: a frame the decoder never made is the source's doing, at a signal change or not */
+    CHECK(strstr(pin_drop_hint(PIN_DROP_ANALOG_MISSING, 0), "not a USB problem") != NULL, "missing: not USB");
+    CHECK(strstr(pin_drop_hint(PIN_DROP_ANALOG_SIGNAL, 0), "not a USB problem") != NULL, "signal: not USB");
+    memset(&c, 0, sizeof(c));
+    c.n[PIN_DROP_ANALOG_SIGNAL] = 3;
+    c.n[PIN_DROP_ANALOG_MISSING] = 1;
+    CHECK(pin_drop_summary(&c, buf, sizeof(buf)) == 4, "signal changes are dropped frames");
+    CHECK(strcmp(buf, "4 dropped: 1 repeated because the decoder made no frame, "
+                      "3 repeated where the signal changed") == 0, buf);
 
     if (g_failures) {
         printf("%d failure(s)\n", g_failures);

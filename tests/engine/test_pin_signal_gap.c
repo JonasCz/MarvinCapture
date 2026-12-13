@@ -18,7 +18,7 @@
 
 /* pin_signal_gap: a frame the decoder never made is a signal gap at a sync change (the player
  * transitions of 2026-12-12: 2-4 such frames each, the poll seeing the change up to 250 ms
- * after the gap), a dropped frame elsewhere. */
+ * after the gap), and lost from the source elsewhere. Both are dropped; this picks the cause. */
 
 #include "pin_signal_gap.h"
 
