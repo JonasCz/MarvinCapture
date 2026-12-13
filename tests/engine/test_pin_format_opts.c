@@ -55,7 +55,7 @@ int main(void)
         int hw = f == PIN_FMT_ANALOG_H264_MKV || f == PIN_FMT_ANALOG_HEVC_MKV ||
                  f == PIN_FMT_DV_H264_MKV || f == PIN_FMT_DV_HEVC_MKV;
         CHECK(o.has_quality == hw && o.has_deinterlace == hw, "quality / deinterlace: H.264 and HEVC only");
-        CHECK(o.has_ffv1_compression == (f == PIN_FMT_ANALOG_FFV1_MKV), "FFV1 compression: FFV1 only");
+        CHECK(!o.has_ffv1_compression, "FFV1 compression: never offered (always smallest)");
         CHECK((o.note[0] != 0) == hw, "note: the lossy formats");
         CHECK(pin_fmt_is_hwenc((pin_format_t)f) == hw, "is_hwenc");
         /* texts are filled for every format, so a GUI can lay out the panel once */
@@ -79,7 +79,7 @@ int main(void)
     get(PIN_FMT_DV_HEVC_MKV, &o);
     CHECK(strstr(o.note, "DV") != NULL, "DV note");
     get(PIN_FMT_ANALOG_FFV1_MKV, &o);
-    CHECK(o.ffv1_default == PIN_FFV1_FAST && strcmp(o.ffv1_fast_label, "Fast") == 0 &&
+    CHECK(o.ffv1_default == PIN_FFV1_SMALLEST && strcmp(o.ffv1_fast_label, "Fast") == 0 &&
           strcmp(o.ffv1_smaller_label, "Smaller") == 0 && strcmp(o.ffv1_smallest_label, "Smallest") == 0,
           "FFV1 levels");
     CHECK(strstr(o.ffv1_help, "lossless") != NULL && strstr(o.ffv1_help, "CPU") != NULL, "FFV1 help");
@@ -119,7 +119,7 @@ int main(void)
           "quality");
     CHECK(pin_fmt_clamp_deinterlace(0) == 0 && pin_fmt_clamp_deinterlace(1) == 1 &&
           pin_fmt_clamp_deinterlace(2) == PIN_DEINTERLACE_DEFAULT, "deinterlace");
-    CHECK(pin_fmt_clamp_ffv1(2) == 2 && pin_fmt_clamp_ffv1(3) == PIN_FFV1_FAST && pin_fmt_clamp_ffv1(-1) == 0,
+    CHECK(pin_fmt_clamp_ffv1(2) == 2 && pin_fmt_clamp_ffv1(3) == PIN_FFV1_SMALLEST && pin_fmt_clamp_ffv1(-1) == PIN_FFV1_SMALLEST,
           "ffv1");
 
     if (g_failures == 0)

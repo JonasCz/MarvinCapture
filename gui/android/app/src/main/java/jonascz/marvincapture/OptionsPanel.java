@@ -433,7 +433,7 @@ final class OptionsPanel extends LinearLayout {
         if (dvNameHelp != null) dvNameHelp.setText(nameHelpText(false));
     }
 
-    /** Format (+ its settings), aspect, scene split (DV / HDV), the two automatic stops. */
+    /** Format (+ its settings and display aspect ratio), scene split (DV / HDV), the two automatic stops. */
     private void kindBlock(LinearLayout parent, int kind) {
         Context c = getContext();
         String kk = Settings.kindKey(kind);
@@ -442,9 +442,10 @@ final class OptionsPanel extends LinearLayout {
         LinearLayout optionsBlock = Ui.column(c);
         Switch[] split = new Switch[1];
         Spinner[] aspect = new Spinner[1];
+        LinearLayout aspectBlock = Ui.column(c);
         // what scene split does, or why it is always on for this format (the core's text)
         TextView splitHelp = Ui.help(c, Core.formatSceneSplitHelp(Settings.format(kind)));
-        // why the aspect setting is off for raw .dv / .m2t, or what it does (the core's text)
+        // what the display aspect ratio does for the format (the core's text)
         TextView aspectHelp = Ui.help(c, Core.formatAspectHelp(Settings.format(kind)));
         if (formats.length == 0) {
             parent.addView(Ui.help(c, "Looking for the phone's video encoders…"));
@@ -465,6 +466,7 @@ final class OptionsPanel extends LinearLayout {
                 }
                 splitHelp.setText(Core.formatSceneSplitHelp(formats[i]));
                 if (aspect[0] != null) aspect[0].setEnabled(!locked && Settings.aspectAllowed(kind));
+                aspectBlock.setVisibility(Settings.aspectAllowed(kind) ? VISIBLE : GONE);
                 aspectHelp.setText(Core.formatAspectHelp(formats[i]));
                 refreshNameHelp();
                 CaptureService svc = host.service();
@@ -479,16 +481,19 @@ final class OptionsPanel extends LinearLayout {
         }
         parent.addView(optionsBlock, Ui.fillWidth());
 
-        // disabled for a format that stores no aspect (raw .dv / .m2t): the choice is kept, Auto applies
-        parent.addView(Ui.label(c, "Aspect ratio"));
+        // with the format's settings; hidden for a format that stores no aspect (raw .dv / .m2t): the choice
+        // is kept, Auto applies
+        aspectBlock.addView(Ui.label(c, "Display aspect ratio"));
         aspect[0] = lock(Ui.spinner(c, Arrays.asList("Auto", "4:3", "16:9"), Settings.aspect(kind), i -> {
             Settings.setInt("gui.aspect_" + kk, i);
             CaptureService svc = host.service();
             if (svc != null) svc.applyAspect();
             pushHint();
         }), () -> Settings.aspectAllowed(kind));
-        parent.addView(aspect[0], Ui.fillWidth());
-        parent.addView(aspectHelp);
+        aspectBlock.addView(aspect[0], Ui.fillWidth());
+        aspectBlock.addView(aspectHelp);
+        aspectBlock.setVisibility(Settings.aspectAllowed(kind) ? VISIBLE : GONE);
+        parent.addView(aspectBlock, Ui.fillWidth());
 
         if (kind != Core.KIND_ANALOG) {
             Switch sw = new Switch(c);
@@ -540,7 +545,7 @@ final class OptionsPanel extends LinearLayout {
         });
     }
 
-    /** The core's warning, note and settings (deinterlace, quality, FFV1 compression) of format f. */
+    /** The core's warning, note and settings (deinterlace, quality) of format f. */
     private void fillFormatOptions(LinearLayout block, int kind, int f) {
         Context c = getContext();
         block.removeAllViews();
@@ -618,16 +623,6 @@ final class OptionsPanel extends LinearLayout {
             });
         }
 
-        if (oi[Core.FO_HAS_FFV1] != 0) {
-            block.addView(Ui.label(c, ot[Core.FT_FFV1_LABEL]));
-            int v = Settings.ffv1() < 0 ? oi[Core.FO_FFV1_DEFAULT] : Settings.ffv1();
-            block.addView(lock(Ui.spinner(c, Arrays.asList(ot[Core.FT_FFV1_FAST], ot[Core.FT_FFV1_SMALLER],
-                    ot[Core.FT_FFV1_SMALLEST]), v, i -> {
-                Settings.setInt("gui.ffv1_compression", i);
-                pushHint();
-            })), Ui.fillWidth());
-            block.addView(Ui.help(c, ot[Core.FT_FFV1_HELP]));
-        }
     }
 
     private void pushHint() {

@@ -19,12 +19,11 @@ import Observation
 import CMarvinCore
 
 /// The format settings the user chose: deinterlace and quality per input kind (analog, DV; HDV shares the
-/// DV ones), FFV1 compression once. -1 = the format's own default (pin_format_options). Stored per device by
-/// WindowModel under the Android app's keys: gui.deinterlace_analog / _dv, gui.quality_analog / _dv,
-/// gui.ffv1_compression. Port of FormatChoices (Windows).
+/// DV ones). -1 = the format's own default (pin_format_options). Stored per device by WindowModel under the
+/// Android app's keys: gui.deinterlace_analog / _dv, gui.quality_analog / _dv. Port of FormatChoices (Windows).
 @MainActor @Observable
 final class FormatChoices {
-    enum Field { case deinterlaceAnalog, deinterlaceDv, qualityAnalog, qualityDv, ffv1Compression }
+    enum Field { case deinterlaceAnalog, deinterlaceDv, qualityAnalog, qualityDv }
 
     /// Called after a value changed (the window model saves it and updates the output hint).
     @ObservationIgnored var onChanged: ((Field) -> Void)?
@@ -33,7 +32,6 @@ final class FormatChoices {
     var deinterlaceDv = -1 { didSet { if deinterlaceDv != oldValue { onChanged?(.deinterlaceDv) } } }
     var qualityAnalog = -1 { didSet { if qualityAnalog != oldValue { onChanged?(.qualityAnalog) } } }
     var qualityDv = -1 { didSet { if qualityDv != oldValue { onChanged?(.qualityDv) } } }
-    var ffv1Compression = -1 { didSet { if ffv1Compression != oldValue { onChanged?(.ffv1Compression) } } }
 
     func deinterlace(analog: Bool) -> Int { analog ? deinterlaceAnalog : deinterlaceDv }
     func quality(analog: Bool) -> Int { analog ? qualityAnalog : qualityDv }
@@ -52,7 +50,6 @@ final class FormatChoices {
 struct FormatOptions {
     var hasQuality = false
     var hasDeinterlace = false
-    var hasFfv1 = false
 
     var qualityMin = 0
     var qualityMax = 0
@@ -69,22 +66,15 @@ struct FormatOptions {
     var keepFieldsHelp = ""
     var doubleRateHelp = ""
 
-    var ffv1Default = 0
-    var ffv1Label = ""
-    /// In pin_ffv1_compression_t order: fast, smaller, smallest.
-    var ffv1LevelLabels: [String] = []
-    var ffv1Help = ""
-
     var note = ""
 
-    var hasAny: Bool { hasQuality || hasDeinterlace || hasFfv1 }
+    var hasAny: Bool { hasQuality || hasDeinterlace }
 
     init() {}
 
     init(_ o: pin_format_options_t) {
         hasQuality = o.has_quality != 0
         hasDeinterlace = o.has_deinterlace != 0
-        hasFfv1 = o.has_ffv1_compression != 0
         qualityMin = Int(o.quality_min)
         qualityMax = Swift.max(Int(o.quality_min), Int(o.quality_max))
         qualityDefault = Int(o.quality_default)
@@ -98,10 +88,6 @@ struct FormatOptions {
         doubleRateLabel = cString(o.deinterlace_double_label)
         keepFieldsHelp = cString(o.deinterlace_keep_help)
         doubleRateHelp = cString(o.deinterlace_double_help)
-        ffv1Default = Int(o.ffv1_default)
-        ffv1Label = cString(o.ffv1_label)
-        ffv1LevelLabels = [cString(o.ffv1_fast_label), cString(o.ffv1_smaller_label), cString(o.ffv1_smallest_label)]
-        ffv1Help = cString(o.ffv1_help)
         note = cString(o.note)
     }
 }
@@ -166,15 +152,6 @@ final class FormatOptionsModel {
             return q < 0 ? options.qualityDefault : Swift.min(Swift.max(q, options.qualityMin), options.qualityMax)
         }
         set { choices.setQuality(analog: analog, newValue) }
-    }
-
-    /// The FFV1 compression shown (pin_ffv1_compression_t): the stored one, else the format's default.
-    var ffv1: Int {
-        get {
-            let c = choices.ffv1Compression
-            return c >= 0 && c < Int(PIN_FFV1_LEVEL_COUNT.rawValue) ? c : options.ffv1Default
-        }
-        set { choices.ffv1Compression = newValue }
     }
 
     /// The data rate the quality comes to ("About 2.9 GB per hour (6.4 Mbit/s)"), "" for a format without it.

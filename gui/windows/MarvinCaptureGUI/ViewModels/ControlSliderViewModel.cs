@@ -65,6 +65,11 @@ public sealed partial class ControlSliderViewModel : ObservableObject
         _onChanged = onChanged;
         Kind = Native.ControlKind(control);
         Help = Native.ControlHelp(control);
+        // label, range and default before a device reports its own (no device yet)
+        if (Native.ControlDefaults(control, out PinControlInfo info) == PinStatus.Ok)
+        {
+            LoadFrom(info);
+        }
     }
 
     public void LoadFrom(in PinControlInfo info)

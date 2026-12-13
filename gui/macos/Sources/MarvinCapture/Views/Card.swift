@@ -76,7 +76,8 @@ struct NumberField: View {
     @Binding var value: Int
     var range: ClosedRange<Int> = 0...600
     let help: String
-    var width: CGFloat = 60
+    /// The text field's width; nil fills the space the caller gives the field.
+    var width: CGFloat? = 60
     var accessibilityName: String?   // when `title` is a shortened label
 
     var body: some View {
@@ -89,6 +90,7 @@ struct NumberField: View {
                     .textFieldStyle(.roundedBorder)
                     .multilineTextAlignment(.trailing)
                     .frame(width: width)
+                    .frame(maxWidth: width == nil ? .infinity : nil)
                     .accessibilityLabel(accessibilityName ?? title)
                 Stepper("", value: clamped, in: range)
                     .labelsHidden()

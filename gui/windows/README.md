@@ -88,8 +88,8 @@ The gear button right of each format drop-down (analog, and DV / HDV in the
 per-kind options) opens a Flyout with the selected format's settings: for the
 H.264 / HEVC formats the interlaced-video choice (deinterlace to 50 / 60 fps, or
 keep the fields, whose help shows as a warning) and the quality slider (0 best
-... 51 smallest, like x264's CRF, with the data rate it comes to under it), for
-FFV1 the compression level (Fast, Smaller, Smallest, all lossless). Everything
+... 51 smallest, like x264's CRF, with the data rate it comes to under it), and,
+first, the display aspect ratio (Auto, 4:3, 16:9) for a format that stores one. Everything
 in it comes from the core: which parts apply (`pin_format_options()`, one
 control per `has_*` flag), labels, range, defaults and help texts, and the data
 rate line (`pin_format_quality_hint()`, for the signal's 50 / 60 Hz). The gear
@@ -99,9 +99,9 @@ warning InfoBar under the drop-down while it is selected.
 
 The choices are stored per device like the other options, under the Android
 app's keys: `gui.deinterlace_analog`, `gui.deinterlace_dv`, `gui.quality_analog`,
-`gui.quality_dv` (DV and HDV share the DV ones), `gui.ffv1_compression`; missing
+`gui.quality_dv` (DV and HDV share the DV ones); missing
 or -1 means the format's default. They go into `pin_capture_opts_t`'s
-`deinterlace`, `video_quality` and `ffv1_compression` for the input being
+`deinterlace` and `video_quality` for the input being
 captured, and are locked while capturing. Code: `FormatChoices` and
 `FormatOptionsViewModel` (`ViewModels/FormatOptionsViewModel.cs`),
 `Views/FormatOptionsView.xaml` (the Flyout content).
@@ -121,7 +121,7 @@ The core parses the command line (`pin_script_parse`), so every front-end
 accepts the same language, documented in [docs/cli.md](../../docs/cli.md):
 settings and actions processed left to right. The settings the window has
 fields for (`--device`, `--input`, `--std`, `--format`, `--aspect`, `--split`,
-`--deinterlace`, `--quality`, `--ffv1-compression`, the analog controls) are
+`--deinterlace`, `--quality`, the analog controls) are
 applied over the selected device's saved settings (`--aspect`, `--deinterlace`
 and `--quality` to the kinds the chosen input delivers);
 `--title` and `--keep-raw` have no field here and only affect the script's own
@@ -316,13 +316,14 @@ MarvinCaptureGUI/
   (`gui.window`, `gui.window_maximized`) and restored at start. A saved
   rectangle that no longer touches any monitor falls back to the centred
   default.
-- Aspect is set per kind (analog, DV, HDV) next to each format, and each file of a
+- Aspect ("Display aspect ratio") is set per kind (analog, DV, HDV) in each format's settings
+  Flyout (the gear; `FormatOptionsViewModel.SyncAspect` / `AspectChosen` connect it to the
+  owner's `AspectIndex` / `AnalogAspectIndex`), and each file of a
   capture gets its own kind's: `BuildCaptureOpts` puts the analog or DV tab's into
   `Aspect` and the HDV tab's into `AspectHdv`, so after a DV <-> HDV change the new
-  file does not take the other tab's. The drop-down is disabled while its format
-  stores no aspect (`PinFormatInfo.SupportsAspect` 0: raw `.dv`, HDV `.m2t`), with the
-  core's reason as its tooltip (`Native.FormatAspectHelp`, on a Grid around it, since a
-  disabled control shows none); the choice is kept and saved, but Auto is what goes
+  file does not take the other tab's. The drop-down is hidden while its format
+  stores no aspect (`PinFormatInfo.SupportsAspect` 0: raw `.dv`, HDV `.m2t`); the core's
+  text (`Native.FormatAspectHelp`) shows under it; the choice is kept and saved, but Auto is what goes
   into the capture options and the preview (`EffectiveAspect`, `AnalogEffectiveAspect`).
   The one for what is currently arriving also drives the preview (`pin_set_aspect`). The
   preview panel itself is sized to `pin_fit_rect`, so the window background

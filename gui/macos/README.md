@@ -87,8 +87,8 @@ The gear button right of each format picker (analog, and DV / HDV in the per-kin
 options) opens a popover with the selected format's settings: for the H.264 / HEVC
 formats the interlaced-video choice (deinterlace to 50 / 60 fps, or keep the fields,
 whose help shows as a warning) and the quality slider (0 best ... 51 smallest, like
-x264's CRF, with the data rate it comes to under it), for FFV1 the compression level
-(Fast, Smaller, Smallest, all lossless). Everything in it comes from the core: which
+x264's CRF, with the data rate it comes to under it), and, first, the display aspect ratio
+(Auto, 4:3, 16:9) for a format that stores one. Everything in it comes from the core: which
 parts apply (`pin_format_options()`, one control per `has_*` flag), labels, range,
 defaults and help texts, and the data-rate line (`pin_format_quality_hint()`, for the
 signal's 50 / 60 Hz). The gear is disabled for a format without settings (raw DV, AVI,
@@ -97,9 +97,9 @@ shows it in a warning banner under the picker while it is selected.
 
 The choices are stored per device like the other options, under the Android app's
 keys: `gui.deinterlace_analog`, `gui.deinterlace_dv`, `gui.quality_analog`,
-`gui.quality_dv` (DV and HDV share the DV ones), `gui.ffv1_compression`; missing or -1
+`gui.quality_dv` (DV and HDV share the DV ones); missing or -1
 means the format's default. They go into `pin_capture_opts_t`'s `deinterlace`,
-`video_quality` and `ffv1_compression` for the input being captured, and are locked
+`video_quality` for the input being captured, and are locked
 while capturing. Code: `Models/FormatOptionsModel.swift` (`FormatChoices`,
 `FormatOptionsModel`), `Views/Sidebar/FormatOptionsView.swift` (gear and popover).
 
@@ -116,7 +116,7 @@ The core parses the command line (`pin_script_parse`), so every front-end accept
 the same language, documented in [docs/cli.md](../../docs/cli.md): settings and
 actions processed left to right. The settings the window has fields for
 (`--device`, `--input`, `--std`, `--format`, `--aspect`, `--split`, `--deinterlace`,
-`--quality`, `--ffv1-compression`, the analog controls) are applied over the selected
+`--quality`, the analog controls) are applied over the selected
 device's saved settings (`--aspect`, `--deinterlace` and `--quality` to the kinds the
 chosen input delivers); `--title` and
 `--keep-raw` have no field here and only affect the script's own captures. If
@@ -243,11 +243,11 @@ files…" and quits once the core reports READY.
 ## Name, title and aspect
 
 As on Windows: the name field is also the files' title, always passed (`buildCaptureOpts`);
-the core stores it in each file whose format has one. Each kind has its own aspect picker
-(analog panel, DV and HDV options), and each file of a capture gets its own kind's:
+the core stores it in each file whose format has one. Each kind has its own display aspect ratio
+picker, in its format's settings popover (the gear right of the format picker), and each file of a capture gets its own kind's:
 `aspect` from the analog panel or the DV options, `aspect_hdv` from the HDV options, so
 a tape that switches between DV and HDV does not give the new file the other kind's. A
-picker is disabled while its format stores no aspect (`supports_aspect` 0: raw `.dv`,
+picker is hidden while its format stores no aspect (`supports_aspect` 0: raw `.dv`,
 HDV `.m2t`); the choice is kept and saved, but Auto goes into the capture options and
 the preview (`effectiveAspectIndex`, `analogEffectiveAspectIndex`). The tooltips of the
 name field and the pickers are the core's (`pin_format_title_help`,

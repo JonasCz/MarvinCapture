@@ -167,6 +167,13 @@ enum Pin {
         return pin_get_control(s, c, &info) == PIN_OK ? info : nil
     }
 
+    /// The control's label, range and default without a session.
+    static func controlDefaults(_ c: pin_control_t) -> pin_control_info_t? {
+        var info = pin_control_info_t()
+        info.size = UInt32(MemoryLayout<pin_control_info_t>.size)
+        return pin_control_defaults(c, &info) == PIN_OK ? info : nil
+    }
+
     @discardableResult
     static func setControl(_ s: Session, _ c: pin_control_t, _ value: Int) -> pin_status_t {
         pin_set_control(s, c, Int32(clamping: value))

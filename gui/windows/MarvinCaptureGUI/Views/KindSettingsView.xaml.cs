@@ -27,7 +27,6 @@ public sealed partial class KindSettingsView : UserControl
     }
 
     public string FormatAutomationName => $"{ViewModel.TabHeader} format";
-    public string AspectAutomationName => $"{ViewModel.TabHeader} aspect ratio";
     public string FormatSettingsAutomationName => $"{ViewModel.TabHeader} format settings";
     public string RetryAutomationName => $"{ViewModel.TabHeader}: retry bad sections";
     public string RetrySettingsAutomationName => $"{ViewModel.TabHeader} retry settings";

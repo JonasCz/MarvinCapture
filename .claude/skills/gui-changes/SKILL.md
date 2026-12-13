@@ -57,8 +57,8 @@ only a thin wrapper in `Core/Pin.swift`, if any). Prefer reusing an existing cal
   `gui.retry_ignore`; window, preroll, storage, mode, trigger and wind are automatic, CLI only; the check box `gui.retry_<kind>`). Aspect and title are
   per kind in the capture options too (`Aspect` = analog / DV files, `AspectHdv` = HDV
   files; the name always goes into `Title`, the core drops it where the format has none);
-  split, idle, duration and retry come from the tab of the kind arriving at the start. An
-  aspect drop-down is disabled while its format has no `SupportsAspect` (raw `.dv` /
+  split, idle, duration and retry come from the tab of the kind arriving at the start. The
+  aspect drop-down ("Display aspect ratio") is in the format's settings flyout (the gear), hidden while its format has no `SupportsAspect` (raw `.dv` /
   `.m2t`), and `EffectiveAspect` (Auto then) is what the capture and the preview get. The
   name and aspect tooltips are the core's (`pin_format_title_help`, `pin_format_aspect_help`).
   macOS and Android do the same (`effectiveAspectIndex`, `Settings.effectiveAspect`).
@@ -66,9 +66,9 @@ only a thin wrapper in `Core/Pin.swift`, if any). Prefer reusing an existing cal
   MKV always split; `SplitIntoScenes` keeps the user's choice), tooltip `SplitHelp`
   (`pin_format_scene_split_help`); macOS `splitChecked` / `splitHelp`, Android
   `Core.FMT_SPLIT_FORCED`.
-- Format settings (deinterlace, quality, FFV1 compression): `ViewModels/FormatOptionsViewModel.cs`
+- Format settings (display aspect ratio, deinterlace, quality; FFV1 compression is gone, always "smallest"): `ViewModels/FormatOptionsViewModel.cs`
   holds `FormatChoices` (the stored values, -1 = the format's default; keys
-  `gui.deinterlace_analog` / `_dv`, `gui.quality_analog` / `_dv`, `gui.ffv1_compression`, the
+  `gui.deinterlace_analog` / `_dv`, `gui.quality_analog` / `_dv`, the
   Android app's; DV and HDV share the DV ones; saved in `MainViewModel.OnFormatChoiceChanged`)
   and `FormatOptionsViewModel` (one per format drop-down: `MainViewModel.AnalogFormatOptions`,
   `KindSettingsViewModel.FormatOptions`; everything from `pin_format_options()`,

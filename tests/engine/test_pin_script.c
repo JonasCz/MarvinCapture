@@ -660,7 +660,7 @@ static void test_clone_and_text_range(void)
     pin_script_destroy(c);
 }
 
-/* --format keys of the H.264 / HEVC formats, --quality, --deinterlace, --ffv1-compression */
+/* --format keys of the H.264 / HEVC formats, --quality, --deinterlace; --ffv1-compression is gone */
 static void test_format_settings(void)
 {
     pin_script_t *sc = NULL;
@@ -670,29 +670,28 @@ static void test_format_settings(void)
     /* defaults when none is given */
     CHECK(PARSE(sc, err, "--capture", "a.dv", "--wait") == PIN_OK, "defaults");
     cap = find_step(sc, 0);
-    CHECK(cap && cap->cap.deinterlace == PIN_DEINTERLACE_DOUBLE_RATE && cap->cap.video_quality == 18 &&
-          cap->cap.ffv1_compression == PIN_FFV1_FAST, "default format settings");
+    CHECK(cap && cap->cap.deinterlace == PIN_DEINTERLACE_DOUBLE_RATE && cap->cap.video_quality == 18,
+          "default format settings");
     CHECK(!sc->initial.has_deinterlace && !sc->initial.has_video_quality && !sc->initial.has_ffv1_compression,
           "none given");
     pin_script_destroy(sc);
 
     /* given before the first action: in the initial settings and in the capture */
     CHECK(PARSE(sc, err, "-i", "composite", "--format", "hevc-mkv", "--quality", "23", "--deinterlace", "no",
-                "--ffv1-compression", "Smaller", "--capture", "tape", "--wait", "nosignal") == PIN_OK, "analog HEVC");
+                "--capture", "tape", "--wait", "nosignal") == PIN_OK, "analog HEVC");
     cap = find_step(sc, 0);
     CHECK(cap && cap->cap.format[PIN_KIND_ANALOG] == PIN_FMT_ANALOG_HEVC_MKV && cap->cap.video_quality == 23 &&
-          cap->cap.deinterlace == PIN_DEINTERLACE_KEEP_FIELDS && cap->cap.ffv1_compression == PIN_FFV1_SMALLER,
-          "settings reach the capture");
+          cap->cap.deinterlace == PIN_DEINTERLACE_KEEP_FIELDS, "settings reach the capture");
     CHECK(sc->initial.has_format_analog && sc->initial.format_analog == PIN_FMT_ANALOG_HEVC_MKV &&
           sc->initial.has_video_quality && sc->initial.video_quality == 23 && sc->initial.has_deinterlace &&
-          sc->initial.deinterlace == PIN_DEINTERLACE_KEEP_FIELDS && sc->initial.has_ffv1_compression &&
-          sc->initial.ffv1_compression == PIN_FFV1_SMALLER, "initial settings");
+          sc->initial.deinterlace == PIN_DEINTERLACE_KEEP_FIELDS && !sc->initial.has_ffv1_compression,
+          "initial settings");
     pin_script_destroy(sc);
 
     /* the format keys, each for its own signal; later settings for a later capture */
     CHECK(PARSE(sc, err, "--format", "dv-h264-mkv", "--capture", "a", "--wait", "--play", "--format",
                 "dv-hevc-mkv", "--format", "h264-mkv", "--deinterlace", "yes", "--quality", "0",
-                "--ffv1-compression", "smallest", "--capture", "b", "--wait") == PIN_OK, "DV keys");
+                "--capture", "b", "--wait") == PIN_OK, "DV keys");
     if (!sc)
         return;
     cap = find_step(sc, 0);
@@ -701,8 +700,7 @@ static void test_format_settings(void)
     cap = find_step(sc, 3);
     CHECK(cap && cap->cap.format[PIN_KIND_DV] == PIN_FMT_DV_HEVC_MKV &&
           cap->cap.format[PIN_KIND_ANALOG] == PIN_FMT_ANALOG_H264_MKV && cap->cap.video_quality == 0 &&
-          cap->cap.deinterlace == PIN_DEINTERLACE_DOUBLE_RATE && cap->cap.ffv1_compression == PIN_FFV1_SMALLEST,
-          "second capture");
+          cap->cap.deinterlace == PIN_DEINTERLACE_DOUBLE_RATE, "second capture");
     CHECK(sc->initial.has_format_dv && sc->initial.format_dv == PIN_FMT_DV_H264_MKV &&
           !sc->initial.has_video_quality, "only what came before the first action is initial");
     pin_script_destroy(sc);
@@ -716,13 +714,13 @@ static void test_format_settings(void)
     EXPECT_ERROR("--quality: expected a whole number from 0 to 51", "--quality", "-1", "--capture", "a.mkv");
     EXPECT_ERROR("--quality: expected a whole number", "--quality", "high", "--capture", "a.mkv");
     EXPECT_ERROR("--deinterlace: expected yes or no", "--deinterlace", "maybe", "--capture", "a.mkv");
-    EXPECT_ERROR("--ffv1-compression: expected fast, smaller or smallest", "--ffv1-compression", "max");
+    EXPECT_ERROR("unknown option \"--ffv1-compression\"", "--ffv1-compression", "smallest");
     EXPECT_ERROR("--quality needs a value", "--quality");
     EXPECT_ERROR("hevc-mkv", "--format", "h265-mkv");
     EXPECT_ERROR("put --quality before --capture a.mkv", "--capture", "a.mkv", "--quality", "20");
     const char *help = pin_script_help_text();
     CHECK(strstr(help, "--quality N") && strstr(help, "--deinterlace yes|no") &&
-          strstr(help, "--ffv1-compression fast|smaller|smallest") && strstr(help, "dv-hevc-mkv"),
+          !strstr(help, "--ffv1-compression") && strstr(help, "dv-hevc-mkv"),
           "help text");
 }
 

@@ -5,9 +5,9 @@ namespace PinnacleCapture.ViewModels;
 
 /// <summary>
 /// The format settings the user chose: deinterlace and quality per input kind (analog, DV; HDV
-/// shares the DV ones), FFV1 compression once. -1 = the format's own default (pin_format_options).
+/// shares the DV ones). -1 = the format's own default (pin_format_options).
 /// Stored per device by MainViewModel under the Android app's keys: gui.deinterlace_analog / _dv,
-/// gui.quality_analog / _dv, gui.ffv1_compression.
+/// gui.quality_analog / _dv.
 /// </summary>
 public sealed partial class FormatChoices : ObservableObject
 {
@@ -15,7 +15,6 @@ public sealed partial class FormatChoices : ObservableObject
     [ObservableProperty] private int _deinterlaceDv = -1;
     [ObservableProperty] private int _qualityAnalog = -1;
     [ObservableProperty] private int _qualityDv = -1;
-    [ObservableProperty] private int _ffv1Compression = -1;
 
     public int DeinterlaceFor(bool analog) => analog ? DeinterlaceAnalog : DeinterlaceDv;
     public int QualityFor(bool analog) => analog ? QualityAnalog : QualityDv;
@@ -98,11 +97,54 @@ public sealed partial class FormatOptionsViewModel : ObservableObject
     /// <summary>False while capturing: the settings apply at capture start.</summary>
     [ObservableProperty] private bool _isEditable = true;
 
-    /// <summary>The format has at least one setting (else the gear is disabled).</summary>
-    [ObservableProperty] private bool _hasAny;
+    /// <summary>The format has at least one setting of its own (deinterlace, quality).</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasSettings))]
+    private bool _hasAny;
     [ObservableProperty] private bool _hasDeinterlace;
     [ObservableProperty] private bool _hasQuality;
-    [ObservableProperty] private bool _hasFfv1;
+
+    /// <summary>The gear has something to show: the format's settings or the display aspect ratio (else it is disabled).</summary>
+    public bool HasSettings => HasAny || AspectEnabled;
+
+    // ---- display aspect ratio (PinAspect order: Auto, 4:3, 16:9). The value is the owner's (the kind's
+    // tab or the analog panel), which keeps it in step with SyncAspect and takes the user's choice
+    // through AspectChosen.
+
+    /// <summary>The format stores an aspect: the choice shows (else it is hidden; Auto applies).</summary>
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasSettings))]
+    private bool _aspectEnabled;
+    [ObservableProperty] private string _aspectHelp = "";
+    [ObservableProperty] private int _aspectIndex;
+    private bool _aspectSync;
+
+    /// <summary>The user picked another aspect.</summary>
+    public System.Action<int>? AspectChosen { get; set; }
+
+    partial void OnAspectIndexChanged(int value)
+    {
+        if (!_aspectSync && value >= 0)
+        {
+            AspectChosen?.Invoke(value);
+        }
+    }
+
+    /// <summary>Shows the owner's aspect choice, whether the format stores one, and the core's help for it.</summary>
+    public void SyncAspect(int index, bool enabled, string help)
+    {
+        _aspectSync = true;
+        try
+        {
+            AspectIndex = index;
+            AspectEnabled = enabled;
+            AspectHelp = help;
+        }
+        finally
+        {
+            _aspectSync = false;
+        }
+    }
 
     /// <summary>pin_format_warning(): shown next to the drop-down while the format is selected.</summary>
     [ObservableProperty]
@@ -168,26 +210,6 @@ public sealed partial class FormatOptionsViewModel : ObservableObject
 
     private int QualityValue => (int)Math.Round(Quality);
 
-    // ---- FFV1 compression (three levels in PinFfv1Compression order)
-
-    [ObservableProperty] private string _ffv1Label = "";
-    [ObservableProperty] private string _ffv1FastLabel = "";
-    [ObservableProperty] private string _ffv1SmallerLabel = "";
-    [ObservableProperty] private string _ffv1SmallestLabel = "";
-    [ObservableProperty] private string _ffv1Help = "";
-
-    /// <summary>The RadioButtons selection: a PinFfv1Compression.</summary>
-    [ObservableProperty] private int _ffv1Index = -1;
-
-    partial void OnFfv1IndexChanged(int value)
-    {
-        if (_applying || !HasFfv1 || value < 0)
-        {
-            return;
-        }
-        _choices.Ffv1Compression = value;
-    }
-
     // ----
 
     /// <summary>Re-reads the format's settings from the core and shows the stored choices (or the defaults).</summary>
@@ -201,8 +223,7 @@ public sealed partial class FormatOptionsViewModel : ObservableObject
             Warning = _format is PinFormat w ? Native.FormatWarning(w) : "";
             HasDeinterlace = ok && o.HasDeinterlace != 0;
             HasQuality = ok && o.HasQuality != 0;
-            HasFfv1 = ok && o.HasFfv1Compression != 0;
-            HasAny = HasDeinterlace || HasQuality || HasFfv1;
+            HasAny = HasDeinterlace || HasQuality;
             Note = ok ? o.Note : "";
             if (ok)
             {
@@ -224,14 +245,6 @@ public sealed partial class FormatOptionsViewModel : ObservableObject
                 int q = _choices.QualityFor(_analog);
                 Quality = q < 0 ? o.QualityDefault : Math.Max(o.QualityMin, Math.Min(q, o.QualityMax));
                 QualityHeader = $"{QualityLabel}: {QualityValue}";
-
-                Ffv1Label = o.Ffv1Label;
-                Ffv1FastLabel = o.Ffv1FastLabel;
-                Ffv1SmallerLabel = o.Ffv1SmallerLabel;
-                Ffv1SmallestLabel = o.Ffv1SmallestLabel;
-                Ffv1Help = o.Ffv1Help;
-                int c = _choices.Ffv1Compression;
-                Ffv1Index = c >= 0 && c < (int)PinFfv1Compression.LevelCount ? c : o.Ffv1Default;
             }
         }
         finally

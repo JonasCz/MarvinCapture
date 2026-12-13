@@ -53,9 +53,18 @@ public sealed partial class KindSettingsViewModel : ObservableObject
                               nameof(SplitForced), nameof(SplitChecked), nameof(SplitHelp))]
     private FormatItem? _selectedFormat;
 
-    partial void OnSelectedFormatChanged(FormatItem? value) => FormatOptions.Format = value?.Format;
+    partial void OnSelectedFormatChanged(FormatItem? value)
+    {
+        FormatOptions.Format = value?.Format;
+        SyncAspect();
+    }
 
-    /// <summary>The selected format's settings (deinterlace, quality, ...), behind the gear next to the drop-down.</summary>
+    partial void OnAspectIndexChanged(int value) => SyncAspect();
+
+    /// <summary>Shows this kind's aspect in the format settings (the gear's flyout).</summary>
+    private void SyncAspect() => FormatOptions?.SyncAspect(AspectIndex, AspectEnabled, AspectHelp);
+
+    /// <summary>The selected format's settings (display aspect ratio, deinterlace, quality), behind the gear next to the drop-down.</summary>
     public FormatOptionsViewModel FormatOptions { get; }
 
     /// <summary>A saved or command-line format that the list may not have yet: the H.264 / HEVC
@@ -143,7 +152,11 @@ public sealed partial class KindSettingsViewModel : ObservableObject
         Kind = kind;
         TabHeader = tabHeader;
         RetryOptions = retry;
-        FormatOptions = new FormatOptionsViewModel(choices, analog: false); // DV and HDV share the DV choices
+        FormatOptions = new FormatOptionsViewModel(choices, analog: false) // DV and HDV share the DV choices
+        {
+            AspectChosen = v => AspectIndex = v,   // the display aspect ratio, in the format's settings
+        };
+        SyncAspect();
     }
 
     /// <summary>(Re)fills the format list (after the encoder probe), keeping the selection or the

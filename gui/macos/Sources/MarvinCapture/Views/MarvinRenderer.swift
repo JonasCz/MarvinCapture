@@ -163,6 +163,12 @@ enum MarvinShaders {
 @MainActor
 final class MarvinMetalView: NSView {
     static let size = CGSize(width: 144, height: 120)
+    /// Room around the logo's x 0..64, y 5..58 (logo units: left, right, top, bottom) for what the
+    /// animation moves outside it: the tongue's tip as it bends and wobbles, the bob and the tilt.
+    /// MarvinIdleView makes the view this much larger than its layout size, so nothing is clipped.
+    static let margin: (left: CGFloat, right: CGFloat, top: CGFloat, bottom: CGFloat) = (8, 8, 4, 12)
+    /// The logo units per point for a layout size (the drawing's scale before the margin).
+    static func scale(for size: CGSize) -> CGFloat { min(size.width / 64, size.height / 53) }
 
     var animated = true { didSet { if animated != oldValue { updateRunning(); draw() } } }
 
@@ -253,11 +259,11 @@ final class MarvinMetalView: NSView {
 
     // MARK: drawing
 
-    /// The card's background, which the shader composites Marvin over.
+    /// The message box's background (the window background), which the shader composites Marvin over.
     private func backgroundSRGB() -> SIMD3<Float> {
         var out = SIMD3<Float>(repeating: 0.5)
         effectiveAppearance.performAsCurrentDrawingAppearance {
-            if let c = NSColor.controlBackgroundColor.usingColorSpace(.sRGB) {
+            if let c = NSColor.windowBackgroundColor.usingColorSpace(.sRGB) {
                 out = SIMD3(Float(c.redComponent), Float(c.greenComponent), Float(c.blueComponent))
             }
         }
@@ -292,13 +298,15 @@ final class MarvinMetalView: NSView {
     /// The shader's `Params`: 5 float4 (device pixel -> logo grid, scale, mouth, gaze, lid, groove opacity,
     /// background, point counts), then the tongue outline (24 float2) and groove (8 float2).
     private func params(_ pose: MarvinPose, scale: CGFloat) -> [Float] {
-        // The logo's x 0..64 and y 5..58 (body top to tongue tip) scaled into the view, the body bobbing
-        // and tilting about (32, 28); the shader wants the inverse, from device pixels.
+        // The logo's x 0..64 and y 5..58 (body top to tongue tip) plus the margin scaled into the view,
+        // the body bobbing and tilting about (32, 28); the shader wants the inverse, from device pixels.
         let w = bounds.width, h = bounds.height
-        let s = min(w / 64, h / 53)
+        let m = Self.margin
+        let bw = 64 + m.left + m.right, bh = 53 + m.top + m.bottom
+        let s = min(w / bw, h / bh)
         let drop = 2.5   // centres body plus tongue in the 64 grid
         let forward = CGAffineTransform.identity
-            .translatedBy(x: (w - 64 * s) / 2, y: (h - 53 * s) / 2 - 5 * s)
+            .translatedBy(x: (w - bw * s) / 2 + m.left * s, y: (h - bh * s) / 2 + m.top * s - 5 * s)
             .scaledBy(x: s, y: s)
             .translatedBy(x: 0, y: drop + pose.y)
             .translatedBy(x: 32, y: 28)

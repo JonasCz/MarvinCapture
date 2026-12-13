@@ -363,8 +363,6 @@ const char *pin_script_help_text(void)
         "                           hdv-mov and hdv-mkv are written live, every GOP decoded to check it: undamaged GOPs are copied; damaged ones (tape dropouts: a lost or flagged packet, or anything the decoder had to conceal) are encoded again from the decoded pictures as MPEG-2 of the same size and bit rate; lost pictures repeat the one before and lost audio is silence, so each file keeps the tape's length and its sync, with timestamps from 0. Frames re-encoded or with silenced audio count as errors. Not truly lossless: editors such as DaVinci Resolve take the files better, but can no longer tell where the damage was; for a truly lossless copy use hdv-ts. They always split into scenes, as with --split (each recording gets its own numbered file). If the computer cannot keep up (checking, or repairing a badly damaged tape), the capture stops (exit 4): use hdv-ts then.\n"
         "  --quality N              H.264 / HEVC: 0 (best, biggest files) to 51 (smallest), like x264's CRF: 6 steps up halve the size (default 18)\n"
         "  --deinterlace yes|no     H.264 / HEVC: yes (default) turns every field into a frame (bwdif), 25i into 50p and 29.97i into 59.94p; no keeps the fields, storing each interlaced frame as one progressive picture, which loses quality on motion\n"
-        "  --ffv1-compression fast|smaller|smallest\n"
-        "                           ffv1-mkv: fast (default) is the quickest; smaller (range coder) and smallest (range coder, large context model) save a few percent for more CPU time. All are lossless.\n"
         "  --aspect auto|4:3|16:9   (default auto) sets the display aspect ratio flag in the output file, for the formats that store one: avi, ffv1-mkv, h264-mkv, hevc-mkv, dv-avi, dv-mov, dv-h264-mkv, dv-hevc-mkv, hdv-mov, hdv-mkv, and the analog NUT stream on stdout. Raw .dv (dv) and .ts/.m2t (hdv-ts) files have no such flag and are unchanged: players take the aspect from the video itself. auto = from the stream for DV, 16:9 for HDV, 4:3 for analog.\n"
         "  --split                  scene split (DV/HDV): a confirmed timecode or recording-date break (HDV: or a jump of the camera's clock) starts a new file. Always on for hdv-mov and hdv-mkv. Files are named NAME-0001.EXT, NAME-0002.EXT, ... (NAME is the --capture path without its extension). A new file is only started once the new scene is at least 1 s and 1 MB long; shorter scraps are appended to the previous file.\n"
         "  --title T                metadata title, stored by avi, ffv1-mkv, h264-mkv, hevc-mkv, dv-avi, dv-mov, dv-h264-mkv, dv-hevc-mkv, hdv-mov, hdv-mkv and the analog NUT stream on stdout, and by raw .ts/.m2t (hdv-ts, also on stdout) as the DVB service name (ffprobe: the program's service_name; MediaInfo: \"Service name\"). Raw .dv (dv) files have no title. A tape that switches between DV and HDV gets it in each file whose format stores one.\n"
@@ -485,7 +483,6 @@ typedef struct {
     int overwrite;
     int deinterlace;
     int video_quality;
-    int ffv1_compression;
     int retry, retry_attempts, retry_window_s, retry_preroll_s, retry_trigger, retry_mode, retry_storage, retry_ignore_s, retry_wind;
     int started;
     int capture_open;
@@ -620,7 +617,6 @@ pin_status_t pin_script_parse_args(int argc, const char *const *argv, pin_script
         p.fmt[k] = k_default_format[k];
     p.deinterlace = PIN_DEINTERLACE_DEFAULT;
     p.video_quality = PIN_QUALITY_DEFAULT;
-    p.ffv1_compression = PIN_FFV1_DEFAULT;
 
     if (argc <= 0) {
         sc->help = 1;
@@ -677,7 +673,7 @@ pin_status_t pin_script_parse_args(int argc, const char *const *argv, pin_script
         const char *val = NULL;
         static const char *const value_opts[] = { "--device", "--log", "--input", "--std", "--format", "--aspect",
             "--title", "--brightness", "--contrast", "--saturation", "--hue", "--sharpness", "--audio-gain", "--sync-mode",
-            "--quality", "--deinterlace", "--ffv1-compression", "--retry-attempts", "--retry-window",
+            "--quality", "--deinterlace", "--retry-attempts", "--retry-window",
             "--retry-preroll", "--retry-on", "--retry-mode", "--retry-store", "--retry-ignore", "--retry-ignore-start", "--retry-wind" };
         int takes_value = 0;
         for (unsigned k = 0; k < sizeof(value_opts) / sizeof(value_opts[0]); k++)
@@ -799,14 +795,6 @@ pin_status_t pin_script_parse_args(int argc, const char *const *argv, pin_script
             else FAIL("--deinterlace: expected yes or no, got \"%s\"", val);
             p.deinterlace = d;
             if (!p.started) { sc->initial.has_deinterlace = 1; sc->initial.deinterlace = d; }
-        } else if (strcmp(name, "--ffv1-compression") == 0) {
-            int c;
-            if (ieq(val, "fast")) c = PIN_FFV1_FAST;
-            else if (ieq(val, "smaller")) c = PIN_FFV1_SMALLER;
-            else if (ieq(val, "smallest")) c = PIN_FFV1_SMALLEST;
-            else FAIL("--ffv1-compression: expected fast, smaller or smallest, got \"%s\"", val);
-            p.ffv1_compression = c;
-            if (!p.started) { sc->initial.has_ffv1_compression = 1; sc->initial.ffv1_compression = c; }
         } else if (strcmp(name, "--retry") == 0) {
             /* on, with the default number of re-reads (unless --retry-attempts gives one) */
             p.retry = 1;
@@ -1037,7 +1025,6 @@ pin_status_t pin_script_parse_args(int argc, const char *const *argv, pin_script
             c->overwrite = p.overwrite;
             c->deinterlace = p.deinterlace;
             c->video_quality = p.video_quality;
-            c->ffv1_compression = p.ffv1_compression;
             c->retry = p.retry;
             c->retry_attempts = p.retry_attempts;
             c->retry_window_s = p.retry_window_s;

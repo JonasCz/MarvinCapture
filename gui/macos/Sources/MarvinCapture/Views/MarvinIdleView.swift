@@ -32,7 +32,13 @@ struct MarvinIdleView: View {
     var size = MarvinMetalView.size
 
     var body: some View {
-        MarvinMetal(animated: !reduceMotion, size: size)
+        // The view is larger than `size` by the drawing's margin (the tongue's tip moves outside the
+        // logo's box) and laid out as `size`: the margin overlaps the neighbours in the window's colour.
+        let s = MarvinMetalView.scale(for: size), m = MarvinMetalView.margin
+        let drawn = CGSize(width: size.width + (m.left + m.right) * s, height: size.height + (m.top + m.bottom) * s)
+        MarvinMetal(animated: !reduceMotion, size: drawn)
+            .frame(width: drawn.width, height: drawn.height)
+            .padding(EdgeInsets(top: -m.top * s, leading: -m.left * s, bottom: -m.bottom * s, trailing: -m.right * s))
             .frame(width: size.width, height: size.height)
             .allowsHitTesting(false)
             .accessibilityHidden(true)

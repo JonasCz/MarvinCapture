@@ -192,6 +192,15 @@ public static unsafe partial class Native
     }
 
     [LibraryImport(Lib)]
+    private static partial PinStatus pin_control_defaults(PinControl c, ref PinControlInfo out_);
+    /// <summary>The control's label, range and default without a session.</summary>
+    public static PinStatus ControlDefaults(PinControl c, out PinControlInfo info)
+    {
+        info = PinControlInfo.Create();
+        return pin_control_defaults(c, ref info);
+    }
+
+    [LibraryImport(Lib)]
     private static partial PinStatus pin_set_control(SafeHandle s, PinControl c, int value);
     public static PinStatus SetControl(SafeHandle s, PinControl c, int value) => pin_set_control(s, c, value);
 

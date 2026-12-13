@@ -29,7 +29,6 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.ServiceConnection;
 import android.content.pm.PackageManager;
-import android.graphics.Color;
 import android.graphics.Insets;
 import android.graphics.Typeface;
 import android.animation.ValueAnimator;
@@ -93,6 +92,7 @@ public final class MainActivity extends Activity implements CaptureService.Liste
     private MainLayout root;
     private SurfaceView surface;
     private LinearLayout card, box, recBadge, banner, controls;
+    private GradientDrawable boxBg;
     private TextView cardText, countdownText, recText, bannerTitle, bannerText;
     private TextView statusShort, signalLine, framesLine, storageLine, caption;
     private ProgressBar cardProgress, countdownBar;
@@ -389,7 +389,7 @@ public final class MainActivity extends Activity implements CaptureService.Liste
 
         // preview: the surface, the no-video card, the REC badge (MainLayout.PreviewFrame)
         MainLayout.PreviewFrame preview = new MainLayout.PreviewFrame(this);
-        preview.setBackgroundColor(Color.BLACK);
+        preview.setBackgroundColor(Ui.PANEL);
         surface = new SurfaceView(this);
         surface.getHolder().addCallback(new SurfaceHolder.Callback() {
             @Override public void surfaceCreated(SurfaceHolder h) {}
@@ -402,20 +402,20 @@ public final class MainActivity extends Activity implements CaptureService.Liste
         });
         preview.addView(surface);
 
-        // the message layer: black while there is no picture (never the last frame of whatever showed
-        // before), with the one message box centred on it, or on a live picture without a signal (the
-        // analog decoder free-runs and sends dark frames). Whether the box shows and its text are the
-        // core's (pin_preview_message: it stays up through a device or input switch, and over a picture
-        // comes only after 1 s without a signal). The box is light in both themes.
+        // the message layer: the window background while there is no picture (never the last frame of
+        // whatever showed before), with the one message box centred on it, or on a live picture without a
+        // signal (the analog decoder free-runs and sends dark frames). Whether the box shows and its text
+        // are the core's (pin_preview_message: it stays up through a device or input switch, and over a
+        // picture comes only after 1 s without a signal). The box has the window background's colour too:
+        // without a picture it blends in, borderless; over one it gets a border.
         card = Ui.column(this);
         card.setGravity(Gravity.CENTER);
         int pad = Ui.dp(this, 20);
         card.setPadding(pad, pad, pad, pad);
         box = Ui.column(this);
         box.setGravity(Gravity.CENTER_HORIZONTAL);
-        GradientDrawable boxBg = new GradientDrawable();
-        boxBg.setColor(0xe0f9f9f9);
-        boxBg.setStroke(Math.max(1, Ui.dp(this, 1)), 0x24000000);
+        boxBg = new GradientDrawable();
+        boxBg.setColor(Ui.PANEL);
         boxBg.setCornerRadius(Ui.dp(this, 8));
         box.setBackground(boxBg);
         box.setPadding(Ui.dp(this, 20), Ui.dp(this, 14), Ui.dp(this, 20), Ui.dp(this, 16));
@@ -427,7 +427,7 @@ public final class MainActivity extends Activity implements CaptureService.Liste
         LinearLayout textArea = Ui.column(this);
         textArea.setGravity(Gravity.CENTER);
         textArea.setPadding(0, Ui.dp(this, 6), 0, 0);
-        cardText = Ui.text(this, "", 14, 0xff000000);
+        cardText = Ui.text(this, "", 14, Ui.TEXT);
         cardText.setGravity(Gravity.CENTER);
         cardText.setMaxLines(5);
         cardText.setEllipsize(android.text.TextUtils.TruncateAt.END);
@@ -435,7 +435,7 @@ public final class MainActivity extends Activity implements CaptureService.Liste
         cardProgress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
         cardProgress.setMax(100);
         textArea.addView(cardProgress, new LinearLayout.LayoutParams(Ui.dp(this, 220), -2));
-        countdownText = Ui.text(this, "", 14, 0xff000000);
+        countdownText = Ui.text(this, "", 14, Ui.TEXT);
         countdownText.setTypeface(Typeface.DEFAULT_BOLD);
         countdownText.setPadding(0, Ui.dp(this, 8), 0, 0);
         textArea.addView(countdownText, Ui.wrap());
@@ -692,7 +692,8 @@ public final class MainActivity extends Activity implements CaptureService.Liste
             if (why != null && state == Core.STATE_ERROR) why += "\n\nTap to try again.";
         }
         boolean showBox = why != null;
-        card.setBackgroundColor(video ? 0 : Color.BLACK);
+        card.setBackgroundColor(video ? 0 : Ui.PANEL);
+        boxBg.setStroke(video ? Math.max(1, Ui.dp(this, 1)) : 0, Ui.BOX_BORDER);
         show(card, !video || showBox);
         show(box, showBox);
         if (showBox) {
@@ -788,11 +789,10 @@ public final class MainActivity extends Activity implements CaptureService.Liste
         else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
     }
 
-    /** Status / navigation bar icons: dark ones on the light theme, except over a black picture. */
+    /** Status / navigation bar icons: dark ones on the light theme, except over a picture. */
     private void updateBars(boolean video) {
         // landscape: the picture is behind the bars; the status bar fades into the panel colour, so the theme's
-        // icons do; portrait: the bar is over the preview's black (black without a picture too)
-        video = true;
+        // icons do; portrait: the bar is over the picture, or over the window background without one
         boolean lib = library != null && library.isOpen();
         boolean land = root.isLandscape();
         boolean lightStatus = !Ui.dark && (lib || !(video && !land));

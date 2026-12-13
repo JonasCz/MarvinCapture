@@ -467,7 +467,7 @@ static void test_format_settings(void)
     CHECK(pin_format_options(PIN_FMT_ANALOG_H264_MKV, &o) == PIN_OK && o.has_quality && o.has_deinterlace &&
           !o.has_ffv1_compression && o.quality_default == 18, "H.264 options");
     CHECK(pin_format_options(PIN_FMT_ANALOG_FFV1_MKV, &o) == PIN_OK && !o.has_quality &&
-          o.has_ffv1_compression, "FFV1 options");
+          !o.has_ffv1_compression, "FFV1 options: none (always smallest)");
     CHECK(pin_format_options(PIN_FMT_COUNT, &o) == PIN_ERR_ARG, "unknown format");
     char h[128];
     pin_format_quality_hint(PIN_FMT_DV_H264_MKV, 18, PIN_DEINTERLACE_DOUBLE_RATE, 0, h, sizeof(h));
@@ -477,7 +477,7 @@ static void test_format_settings(void)
     memset(&d, 0, sizeof(d));
     pin_capture_opts_defaults(&d);
     CHECK(d.size == sizeof(d) && d.deinterlace == PIN_DEINTERLACE_DOUBLE_RATE && d.video_quality == 18 &&
-          d.ffv1_compression == PIN_FFV1_FAST && d.format_analog == PIN_FMT_ANALOG_AVI, "defaults");
+          d.ffv1_compression == PIN_FFV1_SMALLEST && d.format_analog == PIN_FMT_ANALOG_AVI, "defaults");
     CHECK(d.aspect == PIN_ASPECT_AUTO && d.aspect_hdv == PIN_ASPECT_AUTO, "defaults: both aspects AUTO");
 
     /* a caller compiled before the format settings: only its own bytes are written */
@@ -503,13 +503,13 @@ static void test_format_settings(void)
     for (size_t i = old4; i < sizeof(buf); i++)
         if (buf[i] != 0xAA)
             untouched = 0;
-    CHECK(oldo->size == old4 && oldo->ffv1_compression == PIN_FFV1_FAST && untouched,
+    CHECK(oldo->size == old4 && oldo->ffv1_compression == PIN_FFV1_SMALLEST && untouched,
           "size before aspect_hdv: filled, nothing written past it");
     oldo->aspect = PIN_ASPECT_16_9;
     pin_capture_opts_t imp;
     const pin_capture_opts_t *in = pin_capture_opts_import(oldo, &imp);
     CHECK(in == &imp && in->size == sizeof(imp) && in->aspect == PIN_ASPECT_16_9 &&
-          in->aspect_hdv == PIN_ASPECT_16_9 && in->ffv1_compression == PIN_FFV1_FAST,
+          in->aspect_hdv == PIN_ASPECT_16_9 && in->ffv1_compression == PIN_FFV1_SMALLEST,
           "size before aspect_hdv: aspect_hdv = aspect");
     memset(buf, 0xAA, sizeof(buf));
     oldo->size = (uint32_t)old;
@@ -526,14 +526,14 @@ static void test_format_settings(void)
     pin_script_t *sc = NULL;
     char err[256];
     const char *argv[] = { "-i", "svideo", "--quality", "23", "--deinterlace", "no",
-                           "--ffv1-compression", "smallest", "--format", "hevc-mkv" };
-    CHECK(pin_script_parse(10, argv, &sc, err, sizeof(err)) == PIN_OK, "parse");
+                           "--format", "hevc-mkv" };
+    CHECK(pin_script_parse(8, argv, &sc, err, sizeof(err)) == PIN_OK, "parse");
     pin_script_settings_t ss;
     memset(&ss, 0, sizeof(ss));
     ss.size = sizeof(ss);
     CHECK(pin_script_settings(sc, &ss) == PIN_OK && ss.has_video_quality && ss.video_quality == 23 &&
-          ss.has_deinterlace && ss.deinterlace == PIN_DEINTERLACE_KEEP_FIELDS && ss.has_ffv1_compression &&
-          ss.ffv1_compression == PIN_FFV1_SMALLEST && ss.has_format_analog &&
+          ss.has_deinterlace && ss.deinterlace == PIN_DEINTERLACE_KEEP_FIELDS && !ss.has_ffv1_compression &&
+          ss.has_format_analog &&
           ss.format_analog == PIN_FMT_ANALOG_HEVC_MKV, "script settings");
     const size_t old_ss = offsetof(pin_script_settings_t, has_deinterlace);
     unsigned char sbuf[sizeof(pin_script_settings_t) + 16];

@@ -162,6 +162,7 @@ public sealed partial class MainWindow : Window
 
     public static Visibility Collapsed(bool value) => value ? Visibility.Collapsed : Visibility.Visible;
     public static bool Both(bool a, bool b) => a && b;
+    public static double OpaqueIf(bool value) => value ? 1.0 : 0.0;
     public static string DevicePlaceholder(bool none) => none ? "No devices found" : "Select a device";
     public static Thickness PlayGlyphNudge(bool capturing) => capturing ? new Thickness(0) : new Thickness(2, 0, 0, 0);
     public static Visibility HasText(string text) => text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;

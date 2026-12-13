@@ -17,10 +17,21 @@
 import SwiftUI
 import CMarvinCore
 
-/// The gear right of a format picker: opens the format's settings in a popover; disabled when the
-/// selected format has none (raw DV, HDV, ...). The caller disables it while capturing.
+/// The display aspect ratio choice shown at the top of a format's settings (pin_aspect_t order:
+/// Auto, 4:3, 16:9); only for a format that stores one.
+struct AspectOption {
+    var selection: Binding<Int>
+    let enabled: Bool
+    let help: String
+    let accessibilityName: String
+}
+
+/// The gear right of a format picker: opens the format's settings (display aspect ratio, deinterlace,
+/// quality) in a popover; disabled when the selected format has none (raw DV, HDV, ...). The caller
+/// disables it while capturing.
 struct FormatOptionsButton: View {
     let options: FormatOptionsModel
+    let aspect: AspectOption
     let accessibilityName: String
     @State private var shown = false
 
@@ -28,12 +39,12 @@ struct FormatOptionsButton: View {
         Button { shown = true } label: {
             Image(systemName: "gearshape").frame(width: 18)
         }
-        .disabled(!options.options.hasAny)
+        .disabled(!options.options.hasAny && !aspect.enabled)
         .help("Format settings")
         .accessibilityLabel(accessibilityName)
-        .accessibilityHint("Deinterlacing, quality or compression of the selected format, where it has any")
+        .accessibilityHint("Display aspect ratio, deinterlacing or quality of the selected format, where it has any")
         .popover(isPresented: $shown, arrowEdge: .bottom) {
-            FormatOptionsView(options: options)
+            FormatOptionsView(options: options, aspect: aspect)
         }
     }
 }
@@ -43,10 +54,22 @@ struct FormatOptionsButton: View {
 /// Locked while capturing. Port of FormatOptionsView.xaml.
 struct FormatOptionsView: View {
     @Bindable var options: FormatOptionsModel
+    let aspect: AspectOption
 
     var body: some View {
         let o = options.options
         VStack(alignment: .leading, spacing: 14) {
+            if aspect.enabled {
+                Field("Display aspect ratio") {
+                    VStack(alignment: .leading, spacing: 8) {
+                        AspectPicker(selection: aspect.selection, label: aspect.accessibilityName, help: aspect.help)
+                            .pickerStyle(.segmented)
+                        Text(aspect.help).font(.caption).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
+
             if !o.note.isEmpty {
                 Text(o.note).font(.caption).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -101,23 +124,6 @@ struct FormatOptionsView: View {
                 }
             }
 
-            if o.hasFfv1 {
-                // three levels in pin_ffv1_compression_t order, all lossless
-                Field(o.ffv1Label) {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Picker(o.ffv1Label, selection: $options.ffv1) {
-                            ForEach(Array(o.ffv1LevelLabels.enumerated()), id: \.offset) { i, label in
-                                Text(label).tag(i)
-                            }
-                        }
-                        .pickerStyle(.radioGroup)
-                        .labelsHidden()
-                        .accessibilityLabel(o.ffv1Label)
-                        Text(o.ffv1Help).font(.caption).foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                }
-            }
         }
         .padding(16)
         .frame(width: 340, alignment: .leading)

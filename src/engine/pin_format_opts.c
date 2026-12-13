@@ -78,7 +78,7 @@ pin_status_t pin_fmt_options(pin_format_t f, pin_format_options_t *out)
     out->size = size;
 
     out->has_quality = out->has_deinterlace = pin_fmt_is_hwenc(f);
-    out->has_ffv1_compression = f == PIN_FMT_ANALOG_FFV1_MKV;
+    out->has_ffv1_compression = 0;   /* FFV1 is always written at PIN_FFV1_SMALLEST */
 
     out->quality_min = PIN_QUALITY_MIN;
     out->quality_max = PIN_QUALITY_MAX;
@@ -116,7 +116,7 @@ pin_status_t pin_fmt_options(pin_format_t f, pin_format_options_t *out)
          "All three are lossless and give back exactly the same picture. Smaller uses FFV1's range "
          "coder and Smallest also its large context model: usually a few percent smaller files, "
          "how much depends on the tape, for more CPU time (a computer that cannot keep up ends "
-         "the capture). Fast is the default.");
+         "the capture). Not offered any more: FFV1 is always written at Smallest.");
 
     if (pin_fmt_is_hwenc(f)) {
         if (is_dv(f))

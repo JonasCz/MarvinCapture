@@ -281,7 +281,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     /// <summary>A saved or command-line analog format the list may not have yet (see <see cref="RefreshFormats"/>).</summary>
     private PinFormat? _wantedAnalogFormat;
 
-    /// <summary>The format settings the user chose (deinterlace, quality, FFV1 compression), stored per device.</summary>
+    /// <summary>The format settings the user chose (deinterlace, quality), stored per device.</summary>
     public FormatChoices FormatChoices { get; } = new();
 
     /// <summary>How the retry of bad sections works, shared by the DV and HDV tabs (the gear next to the check box).</summary>
@@ -331,6 +331,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     partial void OnAnalogFormatChanged(FormatItem? value)
     {
         AnalogFormatOptions.Format = value?.Format;
+        SyncAnalogAspect();
         if (value is not null)
         {
             SaveSetting("gui.format_analog", ((int)value.Format).ToString(CultureInfo.InvariantCulture));
@@ -358,8 +359,12 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     /// <summary>Tooltip of the analog name field, from the core: whether the selected format stores the title.</summary>
     public string AnalogNameHelp => Native.FormatTitleHelp(PinInput.SVideo, AnalogFormat?.Format ?? PinFormat.Count, PinFormat.Count);
 
+    /// <summary>Shows the analog aspect in the format settings (the gear's flyout).</summary>
+    private void SyncAnalogAspect() => AnalogFormatOptions?.SyncAspect(AnalogAspectIndex, AnalogAspectEnabled, AnalogAspectHelp);
+
     partial void OnAnalogAspectIndexChanged(int value)
     {
+        SyncAnalogAspect();
         SaveSetting("gui.aspect_analog", value.ToString(CultureInfo.InvariantCulture));
         ApplyPreviewAspect();
     }
@@ -612,7 +617,10 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     {
         // The format lists stay empty until the encoder probe is done (ProbeEncoders, RefreshFormats):
         // listing them would run the probe on the UI thread.
-        AnalogFormatOptions = new FormatOptionsViewModel(FormatChoices, analog: true);
+        AnalogFormatOptions = new FormatOptionsViewModel(FormatChoices, analog: true)
+        {
+            AspectChosen = v => AnalogAspectIndex = v,   // the display aspect ratio, in the format's settings
+        };
         DvSettings = new KindSettingsViewModel(PinKind.Dv, "DV", FormatChoices, RetryOptions);
         HdvSettings = new KindSettingsViewModel(PinKind.Hdv, "HDV", FormatChoices, RetryOptions);
         KindTabs.Add(DvSettings);
@@ -705,7 +713,6 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             nameof(FormatChoices.DeinterlaceDv) => ("gui.deinterlace_dv", c.DeinterlaceDv),
             nameof(FormatChoices.QualityAnalog) => ("gui.quality_analog", c.QualityAnalog),
             nameof(FormatChoices.QualityDv) => ("gui.quality_dv", c.QualityDv),
-            nameof(FormatChoices.Ffv1Compression) => ("gui.ffv1_compression", c.Ffv1Compression),
             _ => ("", 0),
         };
         if (key.Length > 0)
@@ -1033,7 +1040,6 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         int quality = FormatChoices.QualityFor(analog);
         if (deinterlace >= 0) o.Deinterlace = deinterlace;
         if (quality >= 0) o.VideoQuality = quality;
-        if (FormatChoices.Ffv1Compression >= 0) o.Ffv1Compression = FormatChoices.Ffv1Compression;
         return o;
     }
 
@@ -1556,7 +1562,6 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             FormatChoices.DeinterlaceDv = LoadInt("gui.deinterlace_dv", -1);
             FormatChoices.QualityAnalog = LoadInt("gui.quality_analog", -1);
             FormatChoices.QualityDv = LoadInt("gui.quality_dv", -1);
-            FormatChoices.Ffv1Compression = LoadInt("gui.ffv1_compression", -1);
 
             // 0 / missing = the core's default (pin_retry_setting_range)
             var (_, _, da) = Native.RetrySettingRange(Native.RetrySetting.Attempts);
@@ -1605,7 +1610,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     /// <summary>
     /// Applies the settings a command line gave before its first action (pin_script_settings) over
     /// the loaded settings: input, standard, formats, aspect, split, the format settings
-    /// (deinterlace, quality, FFV1 compression) and the analog controls (which are applied when the
+    /// (deinterlace, quality) and the analog controls (which are applied when the
     /// device opens, like the saved ones). The title and --keep-raw have no
     /// field in this window; the script's own captures use them.
     /// </summary>
@@ -1651,10 +1656,6 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         if (l.HasVideoQuality != 0)
         {
             FormatChoices.SetQuality(analog, l.VideoQuality);
-        }
-        if (l.HasFfv1Compression != 0)
-        {
-            FormatChoices.Ffv1Compression = l.Ffv1Compression;
         }
         foreach (var slider in AllControls)
         {

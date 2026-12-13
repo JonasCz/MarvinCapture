@@ -273,7 +273,7 @@ directory), global (one device), cached in `Settings.java`: `gui.last_input`,
 `gui.std`, `gui.control_<n>`, `gui.format_<kind>`, `gui.aspect_<kind>`,
 `gui.split_dv|hdv`, `gui.idle_<kind>`, `gui.duration_<kind>` (kind = `analog`, `dv`,
 `hdv`), `gui.name_analog`, `gui.name_dv` (DV and HDV share it),
-`gui.deinterlace_analog|dv`, `gui.quality_analog|dv`, `gui.ffv1_compression`,
+`gui.deinterlace_analog|dv`, `gui.quality_analog|dv`,
 `gui.muted`, `gui.storage`, `gui.kind_tab`, `gui.keep_screen_on`, `gui.cpu_keep_busy`, `gui.audio_keepalive`. A format
 that is no longer offered (no encoder) falls back to the kind's default.
 

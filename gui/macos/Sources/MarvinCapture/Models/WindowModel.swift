@@ -689,7 +689,6 @@ final class WindowModel {
         case .deinterlaceDv: saveSetting("gui.deinterlace_dv", String(c.deinterlaceDv))
         case .qualityAnalog: saveSetting("gui.quality_analog", String(c.qualityAnalog))
         case .qualityDv: saveSetting("gui.quality_dv", String(c.qualityDv))
-        case .ffv1Compression: saveSetting("gui.ffv1_compression", String(c.ffv1Compression))
         }
         pushOutputHint()
     }
@@ -1095,7 +1094,6 @@ final class WindowModel {
         let quality = formatChoices.quality(analog: analog)
         if deinterlace >= 0 { o.deinterlace = Int32(clamping: deinterlace) }
         if quality >= 0 { o.video_quality = Int32(clamping: quality) }
-        if formatChoices.ffv1Compression >= 0 { o.ffv1_compression = Int32(clamping: formatChoices.ffv1Compression) }
         return o
     }
 
@@ -1500,8 +1498,8 @@ final class WindowModel {
     // MARK: command line
 
     /// Applies the settings a command line gave before its first action (pin_script_settings) over the
-    /// loaded settings: input, standard, formats, aspect, split, the format settings (deinterlace, quality,
-    /// FFV1 compression) and the analog controls (applied when the device opens, like the saved ones). The title and --keep-raw have no field in this window; the
+    /// loaded settings: input, standard, formats, aspect, split, the format settings (deinterlace, quality)
+    /// and the analog controls (applied when the device opens, like the saved ones). The title and --keep-raw have no field in this window; the
     /// script's own captures use them.
     func applyScriptSettings(_ l: pin_script_settings_t) {
         if l.has_input != 0 { inputIndex = Int(l.input.rawValue) }
@@ -1522,10 +1520,9 @@ final class WindowModel {
                 hdvSettings.aspectIndex = Int(l.aspect.rawValue)
             }
         }
-        // --deinterlace and --quality likewise (DV and HDV share theirs); --ffv1-compression is one setting.
+        // --deinterlace and --quality likewise (DV and HDV share theirs).
         if l.has_deinterlace != 0 { formatChoices.setDeinterlace(analog: analog, Int(l.deinterlace)) }
         if l.has_video_quality != 0 { formatChoices.setQuality(analog: analog, Int(l.video_quality)) }
-        if l.has_ffv1_compression != 0 { formatChoices.ffv1Compression = Int(l.ffv1_compression) }
         for slider in allSliders {
             if let v = l.value(for: slider.control) { saveSetting("gui.control_\(slider.control.rawValue)", String(v)) }
         }
@@ -1613,7 +1610,6 @@ final class WindowModel {
         formatChoices.deinterlaceDv = loadInt("gui.deinterlace_dv", -1)
         formatChoices.qualityAnalog = loadInt("gui.quality_analog", -1)
         formatChoices.qualityDv = loadInt("gui.quality_dv", -1)
-        formatChoices.ffv1Compression = loadInt("gui.ffv1_compression", -1)
 
         // 0 / missing = the core's default (pin_retry_setting_range)
         let ra = loadInt("gui.retry_attempts", 0)

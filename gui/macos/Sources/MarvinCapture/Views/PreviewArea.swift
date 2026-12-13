@@ -30,9 +30,9 @@ struct PreviewArea: View {
             ZStack {
                 ZStack {
                     PreviewView(model: model)
-                    // no picture (no device, preparing, no signal, a new device's first frames): black,
-                    // never the last frame of whatever showed before
-                    if !model.previewHasVideo { Color.black }
+                    // no picture (no device, preparing, no signal, a new device's first frames): the window
+                    // background, never the last frame of whatever showed before
+                    if !model.previewHasVideo { Color(nsColor: .windowBackgroundColor) }
                     if model.previewBoxVisible { PreviewMessageBox(model: model) }
                 }
                 .frame(width: CGFloat(Swift.max(1, fit.width)), height: CGFloat(Swift.max(1, fit.height)))
@@ -43,11 +43,11 @@ struct PreviewArea: View {
     }
 }
 
-/// The one message box, floating over the black or a live picture (the analog decoder free-runs without a
-/// signal and sends dark frames): Marvin, why there is no picture, the preparing progress, the no-signal
-/// countdown. Whether it shows and its text are the core's (pin_preview_message: it stays up through a
-/// device or input switch, and over a picture comes only after 1 s without a signal). Light in both
-/// appearances.
+/// The one message box, over the window background (no picture) or floating over a live picture (the
+/// analog decoder free-runs without a signal and sends dark frames): Marvin, why there is no picture, the
+/// preparing progress, the no-signal countdown. Whether it shows and its text are the core's
+/// (pin_preview_message: it stays up through a device or input switch, and over a picture comes only after
+/// 1 s without a signal). Its background is the window's, so without a picture it blends in, borderless.
 struct PreviewMessageBox: View {
     let model: WindowModel
 
@@ -82,13 +82,11 @@ struct PreviewMessageBox: View {
             }
             .frame(width: 360, height: 80)   // the text area: its content centred
         }
-        .foregroundStyle(.black)
-        .environment(\.colorScheme, .light)
         .padding(.horizontal, 20)
         .padding(.top, 14)
         .padding(.bottom, 16)
-        .background(Color(white: 0.976).opacity(0.88), in: RoundedRectangle(cornerRadius: 8))
-        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.black.opacity(0.14)))
+        .background(Color(nsColor: .windowBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
+        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(.separator).opacity(model.previewHasVideo ? 1 : 0))
         .padding(EdgeInsets(top: 16, leading: 16, bottom: 56, trailing: 16))
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
     }

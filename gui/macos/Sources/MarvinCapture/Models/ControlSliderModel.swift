@@ -59,6 +59,8 @@ final class ControlSliderModel: Identifiable {
         self.onChanged = onChanged
         kind = Pin.controlKind(control)
         help = Pin.controlHelp(control)
+        // label, range and default before a device reports its own (no device yet)
+        if let info = Pin.controlDefaults(control) { load(from: info) }
     }
 
     /// Audio gain is dB * 10, shown with one decimal; the decoder options' texts are the core's.

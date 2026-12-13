@@ -3,10 +3,28 @@
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
 
-    <!-- The settings of one output format, in the Flyout of the gear next to its drop-down. Built from
-         the core's pin_format_options() for the selected format: only the parts whose has_* flag is set,
-         with the core's labels, range and help texts. Locked while capturing. -->
+    <!-- The settings of one output format, in the Flyout of the gear next to its drop-down: the display
+         aspect ratio (for a format that stores one), then what the core's pin_format_options() gives for
+         the selected format: only the parts whose has_* flag is set, with the core's labels, range and help
+         texts. Locked while capturing. -->
     <StackPanel Spacing="12" Width="340">
+        <!-- display aspect ratio (PinAspect order) -->
+        <StackPanel Spacing="6" Visibility="{x:Bind Options.AspectEnabled, Mode=OneWay}">
+            <ComboBox Header="Display aspect ratio" HorizontalAlignment="Stretch"
+                      SelectedIndex="{x:Bind Options.AspectIndex, Mode=TwoWay}"
+                      IsEnabled="{x:Bind Options.IsEditable, Mode=OneWay}"
+                      AutomationProperties.Name="Display aspect ratio"
+                      AutomationProperties.HelpText="{x:Bind Options.AspectHelp, Mode=OneWay}">
+                <ComboBoxItem Content="Auto" />
+                <ComboBoxItem Content="4:3" />
+                <ComboBoxItem Content="16:9" />
+            </ComboBox>
+            <TextBlock Text="{x:Bind Options.AspectHelp, Mode=OneWay}"
+                       TextWrapping="Wrap"
+                       Style="{StaticResource CaptionTextBlockStyle}"
+                       Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+        </StackPanel>
+
         <TextBlock Text="{x:Bind Options.Note, Mode=OneWay}"
                    Visibility="{x:Bind Options.HasNote, Mode=OneWay}"
                    TextWrapping="Wrap"
@@ -54,22 +72,6 @@
                        TextWrapping="Wrap"
                        AutomationProperties.LiveSetting="Polite" />
             <TextBlock Text="{x:Bind Options.QualityHelp, Mode=OneWay}" Margin="0,4,0,0"
-                       TextWrapping="Wrap"
-                       Style="{StaticResource CaptionTextBlockStyle}"
-                       Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
-        </StackPanel>
-
-        <!-- FFV1 compression: three levels in pin_ffv1_compression_t order, all lossless -->
-        <StackPanel Spacing="6" Visibility="{x:Bind Options.HasFfv1, Mode=OneWay}">
-            <RadioButtons Header="{x:Bind Options.Ffv1Label, Mode=OneWay}"
-                          SelectedIndex="{x:Bind Options.Ffv1Index, Mode=TwoWay}"
-                          IsEnabled="{x:Bind Options.IsEditable, Mode=OneWay}"
-                          AutomationProperties.Name="{x:Bind Options.Ffv1Label, Mode=OneWay}">
-                <RadioButton Content="{x:Bind Options.Ffv1FastLabel, Mode=OneWay}" />
-                <RadioButton Content="{x:Bind Options.Ffv1SmallerLabel, Mode=OneWay}" />
-                <RadioButton Content="{x:Bind Options.Ffv1SmallestLabel, Mode=OneWay}" />
-            </RadioButtons>
-            <TextBlock Text="{x:Bind Options.Ffv1Help, Mode=OneWay}"
                        TextWrapping="Wrap"
                        Style="{StaticResource CaptionTextBlockStyle}"
                        Foreground="{ThemeResource TextFillColorSecondaryBrush}" />

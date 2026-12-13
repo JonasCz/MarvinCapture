@@ -31,7 +31,7 @@ import java.util.HashMap;
  *
  * Keys: gui.last_input, gui.std, gui.control_N, gui.format_KIND, gui.aspect_KIND, gui.name_analog,
  * gui.name_dv (DV and HDV share it), gui.split_dv / _hdv, gui.idle_KIND, gui.duration_KIND,
- * gui.deinterlace_analog / _dv, gui.quality_analog / _dv, gui.ffv1_compression, gui.muted,
+ * gui.deinterlace_analog / _dv, gui.quality_analog / _dv, gui.muted,
  * gui.keep_screen_on, gui.cpu_keep_busy, gui.audio_keepalive, gui.storage (volume id), gui.kind_tab, gui.deck_controls
  * (KIND = analog, dv, hdv).
  */
@@ -127,7 +127,6 @@ final class Settings {
         int q = getInt("gui.quality_" + kindKey(kind), -1);
         return q < 0 ? -1 : Math.min(q, QUALITY_MAX);
     }
-    static int ffv1() { return getInt("gui.ffv1_compression", -1); }
 
     static int clamp(int v, int lo, int hi) { return Math.max(lo, Math.min(hi, v)); }
 }

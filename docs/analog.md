@@ -658,8 +658,9 @@ the FLAC "subset" (levels above it use LPC orders up to 32, which some
 hardware players reject). The final STREAMINFO (total samples, MD5 of
 the audio) is written into the file when the capture ends.
 
-FFV1 compression (`pin_capture_opts_t.ffv1_compression`, `--ffv1-compression`): **fast**
-(default) is FFmpeg's default, Golomb-Rice coding with the small context model, the least
+FFV1 compression: the core always writes **smallest** (`pin_capture_opts_t.ffv1_compression` is
+ignored, and the GUIs' setting and `--ffv1-compression` are gone). The levels the sink still has:
+**fast** is FFmpeg's default, Golomb-Rice coding with the small context model, the least
 CPU; **smaller** is the range coder with a custom state table; **smallest** adds the large
 context model. All are lossless. On synthetic SD test pictures the range coder saved 2-11 %;
 the large context model, whose many contexts start afresh in each of the 16 slices of every

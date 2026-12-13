@@ -16,7 +16,7 @@
 
 import SwiftUI
 
-/// One kind's (DV or HDV) file options: format (its settings behind the gear), aspect, scene split, the two
+/// One kind's (DV or HDV) file options: format (its settings and display aspect ratio behind the gear), scene split, the two
 /// minute limits, the retry of bad sections (its settings behind the gear). Port of KindSettingsView.xaml.
 /// The caller disables the whole view while capturing.
 struct KindSettingsView: View {
@@ -24,31 +24,28 @@ struct KindSettingsView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .top, spacing: 8) {
-                Field("Format") {
-                    HStack(spacing: 4) {
-                        Picker("Format", selection: $settings.selectedFormat) {
-                            ForEach(settings.formats) { f in
-                                Text("\(f.label)  (.\(f.fileExtension.trimmingCharacters(in: CharacterSet(charactersIn: "."))))")
-                                    .tag(Optional(f))
-                            }
+            Field("Format") {
+                HStack(spacing: 4) {
+                    Picker("Format", selection: $settings.selectedFormat) {
+                        ForEach(settings.formats) { f in
+                            Text("\(f.label)  (.\(f.fileExtension.trimmingCharacters(in: CharacterSet(charactersIn: "."))))")
+                                .tag(Optional(f))
                         }
-                        .labelsHidden()
-                        .accessibilityLabel("\(settings.tabHeader) format")
-                        .help(settings.formatHelp)
-                        // the selected format's settings (deinterlace, quality, FFV1 compression), if it has any
-                        FormatOptionsButton(options: settings.formatOptions,
-                                            accessibilityName: "\(settings.tabHeader) format settings")
                     }
+                    .labelsHidden()
+                    .accessibilityLabel("\(settings.tabHeader) format")
+                    .help(settings.formatHelp)
+                    // the selected format's settings (display aspect ratio, deinterlace, quality), if it has
+                    // any; a format that stores no aspect (raw .dv / .m2t) hides it: the choice is kept, Auto applies
+                    FormatOptionsButton(
+                        options: settings.formatOptions,
+                        aspect: AspectOption(selection: $settings.aspectIndex, enabled: settings.aspectEnabled,
+                                             help: settings.aspectHelp,
+                                             accessibilityName: "\(settings.tabHeader) display aspect ratio"),
+                        accessibilityName: "\(settings.tabHeader) format settings")
                 }
-                Field("Aspect") {
-                    // disabled for a format that stores no aspect (raw .dv / .m2t): the choice is kept, Auto applies
-                    AspectPicker(selection: $settings.aspectIndex, label: "\(settings.tabHeader) aspect ratio",
-                                 help: settings.aspectHelp)
-                        .disabled(!settings.aspectEnabled)
-                }
-                .frame(width: 104)
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
             // the core's warning for the selected format (H.264 / HEVC: lossy)
             if !settings.formatOptions.warning.isEmpty {
                 InfoBannerContent(severity: .warning, title: "", message: settings.formatOptions.warning)
@@ -72,14 +69,14 @@ struct KindSettingsView: View {
                 .disabled(!settings.retryEnabled)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
-            // The stop fields' labels differ between the three GUIs on purpose: each is as long as its space allows.
-            HStack(alignment: .top, spacing: 8) {
-                NumberField(title: "No signal (min)", value: $settings.idleStopMinutes,
-                            help: "Ends the capture after this many minutes without signal or data (the end of the tape). The time a retry spends winding back does not count. 0 disables it (never stops automatically).",
-                            width: 64, accessibilityName: "Stop no signal (min)")
+            // The two stops, half the width each: Stop after left, Stop no signal right (same in all GUIs).
+            HStack(alignment: .top, spacing: 12) {
+                NumberField(title: "Stop after (mins)", value: $settings.maxDurationMinutes,
+                            help: "Ends the capture and stops the tape after this many minutes of capture, whether or not signal is present. The time a retry spends winding back and re-reading does not count. 0 disables it.", width: nil)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                NumberField(title: "Stop after (min)", value: $settings.maxDurationMinutes,
-                            help: "Ends the capture and stops the tape after this many minutes of capture, whether or not signal is present. The time a retry spends winding back and re-reading does not count. 0 disables it.", width: 64)
+                NumberField(title: "Stop no signal (mins)", value: $settings.idleStopMinutes,
+                            help: "Ends the capture after this many minutes without signal or data (the end of the tape). The time a retry spends winding back does not count. 0 disables it (never stops automatically).",
+                            width: nil)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
         }

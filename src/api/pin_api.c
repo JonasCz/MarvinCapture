@@ -561,6 +561,22 @@ void pin_format_control_value(pin_control_t c, int32_t value, char *out, size_t 
 
 const char *pin_control_help(pin_control_t c) { return pin_controls_help(c); }
 
+pin_status_t pin_control_defaults(pin_control_t c, pin_control_info_t *out)
+{
+    const pin_control_desc_t *d = pin_controls_desc(c);
+    if (!d || !out || out->size < sizeof(*out)) return PIN_ERR_ARG;
+    memset(out, 0, sizeof(*out));
+    out->size = sizeof(*out);
+    snprintf(out->label, sizeof(out->label), "%s", d->label);
+    out->min = d->min;
+    out->max = d->max;
+    out->step = d->step;
+    out->def = d->def;
+    out->value = d->def;
+    out->enabled = 1;
+    return PIN_OK;
+}
+
 pin_status_t pin_set_sync_mode(pin_session_t *s, pin_sync_mode_t mode)
 {
     WATCHED(pin_status_t, pin_session_set_sync_mode(s, mode));

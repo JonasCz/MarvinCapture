@@ -46,36 +46,32 @@ struct AnalogPanel: View {
                     nameHelp: model.analogNameHelp,
                     folderLabel: "Choose analog output folder",
                     onChooseFolder: { model.chooseOutputFolder() })
-                HStack(alignment: .top, spacing: 8) {
-                    Field("Format") {
-                        HStack(spacing: 4) {
-                            Picker("Format", selection: $m.analogFormat) {
-                                ForEach(model.analogFormats) { Text($0.label).tag(Optional($0)) }
-                            }
-                            .labelsHidden().accessibilityLabel("Analog format")
-                            // the selected format's settings (deinterlace, quality, FFV1 compression), if it has any
-                            FormatOptionsButton(options: model.analogFormatOptions, accessibilityName: "Analog format settings")
+                Field("Format") {
+                    HStack(spacing: 4) {
+                        Picker("Format", selection: $m.analogFormat) {
+                            ForEach(model.analogFormats) { Text($0.label).tag(Optional($0)) }
                         }
+                        .labelsHidden().accessibilityLabel("Analog format")
+                        // the selected format's settings (display aspect ratio, deinterlace, quality), if it has any
+                        FormatOptionsButton(
+                            options: model.analogFormatOptions,
+                            aspect: AspectOption(selection: $m.analogAspectIndex, enabled: model.analogAspectEnabled,
+                                                 help: model.analogAspectHelp, accessibilityName: "Analog display aspect ratio"),
+                            accessibilityName: "Analog format settings")
                     }
-                    Field("Aspect") {
-                        // disabled for a format that stores no aspect (none of the analog ones today)
-                        AspectPicker(selection: $m.analogAspectIndex, label: "Analog aspect ratio",
-                                     help: model.analogAspectHelp)
-                            .disabled(!model.analogAspectEnabled)
-                    }
-                    .frame(width: 104)
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
                 // the core's warning for the selected format (H.264 / HEVC: lossy)
                 if !model.analogFormatOptions.warning.isEmpty {
                     InfoBannerContent(severity: .warning, title: "", message: model.analogFormatOptions.warning)
                 }
-                // The stop fields' labels differ between the three GUIs on purpose: each is as long as its space allows.
+                // The two stops, half the width each: Stop after left, Stop no signal right (same in all GUIs).
                 HStack(alignment: .top, spacing: 12) {
-                    NumberField(title: "Stop no signal (min)", value: $m.analogIdleStopMinutes,
-                                help: "Stops the capture after this many minutes without signal. 0 disables it (never stops automatically).", width: 76)
+                    NumberField(title: "Stop after (mins)", value: $m.analogMaxDurationMinutes,
+                                help: "Stops the capture after this many minutes, whether or not signal is present. 0 disables it (never stops automatically).", width: nil)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                    NumberField(title: "Stop after (min)", value: $m.analogMaxDurationMinutes,
-                                help: "Stops the capture after this many minutes, whether or not signal is present. 0 disables it (never stops automatically).", width: 76)
+                    NumberField(title: "Stop no signal (mins)", value: $m.analogIdleStopMinutes,
+                                help: "Stops the capture after this many minutes without signal. 0 disables it (never stops automatically).", width: nil)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }

@@ -302,7 +302,7 @@ down minute by minute and a wobble of the rate does not make it jump back), for 
 previous capture, else the **nominal** one: DV and HDV 13 GB/h (about 25 Mbit/s),
 analog AVI from what the core writes (YUY2 720x576 at 25 fps or 720x480 at
 29.97 fps plus 48 kHz 16-bit stereo, about 21 MB/s), FFV1 30 GB/h (x 0.95 for the
-"smaller" and "smallest" compression levels), H.264 / HEVC from the quality setting
+"smallest" compression level FFV1 is always written at), H.264 / HEVC from the quality setting
 ([below](#h264--hevc-the-systems-video-encoder)).
 `est_rate_source` says which (0 / 1 / 2) and `est_bytes_per_hour` is the rate.
 An FFV1 capture saves its 10-minute average every minute and when it ends as
@@ -486,8 +486,8 @@ missing is refused (`PIN_ERR_CODEC`, the reason in `pin_check_output()`'s messag
 on the command line). An encoder that fails or hangs (no picture taken for 10 s) during a
 capture ends it with an error.
 
-**Settings for GUIs.** `pin_format_options()` says which of `deinterlace`, `video_quality`
-and `ffv1_compression` apply to a format, with ranges, defaults, labels and help texts;
+**Settings for GUIs.** `pin_format_options()` says which of `deinterlace` and `video_quality`
+apply to a format (`has_ffv1_compression` is always 0: FFV1 is always written at "smallest"), with ranges, defaults, labels and help texts;
 `pin_format_quality_hint()` is the size line under the quality control.
 
 **Testing without an encoder.** `PIN_HWENC_ENCODER=ffv1` (tests only) makes FFV1 stand in for

@@ -363,6 +363,9 @@ PIN_API pin_control_kind_t pin_control_kind(pin_control_t c);
 PIN_API void pin_format_control_value(pin_control_t c, int32_t value, char *out, size_t cap);
 /* What control c does, for a tooltip (static, English); "" for none. */
 PIN_API const char *pin_control_help(pin_control_t c);
+/* Control c's label, range and default without a session (value = def, enabled = 1), so a GUI
+ * can show its controls before a device is open. out->size must be set, like for pin_get_control. */
+PIN_API pin_status_t pin_control_defaults(pin_control_t c, pin_control_info_t *out);
 
 /* How the decoder follows the source's line sync (SAA7113 reg 0x08 HTC; the vendor's
  * "VCR mode"). VTR (the default) suits tapes: in tests on a worn VHS copy, fast locking
@@ -572,7 +575,7 @@ typedef struct {
     uint32_t size;
     int has_quality;            /* video_quality applies (H.264 / HEVC) */
     int has_deinterlace;        /* deinterlace applies (H.264 / HEVC) */
-    int has_ffv1_compression;   /* ffv1_compression applies (FFV1) */
+    int has_ffv1_compression;   /* always 0: FFV1 is always written at PIN_FFV1_SMALLEST (kept for the ABI) */
 
     /* video_quality: a slider or spin box from quality_min to quality_max in steps of 1,
      * quality_default preselected. Lower is better (bigger files), like x264's CRF; the encoder
@@ -593,7 +596,7 @@ typedef struct {
     char deinterlace_double_help[PIN_OPT_HELP_MAX];
 
     /* ffv1_compression: PIN_FFV1_LEVEL_COUNT choices in pin_ffv1_compression_t order. */
-    int ffv1_default;                               /* PIN_FFV1_FAST */
+    int ffv1_default;                               /* PIN_FFV1_SMALLEST; the ffv1_* fields are unused */
     char ffv1_label[PIN_NAME_MAX];                  /* "Compression" */
     char ffv1_fast_label[PIN_NAME_MAX];             /* "Fast" */
     char ffv1_smaller_label[PIN_NAME_MAX];          /* "Smaller" */
@@ -669,7 +672,7 @@ typedef struct {
      * old size and gets the defaults. */
     int deinterlace;            /* H.264 / HEVC: a pin_deinterlace_t (default DOUBLE_RATE) */
     int video_quality;          /* H.264 / HEVC: 0 (best) .. 51 (smallest), like a CRF (default 18) */
-    int ffv1_compression;       /* PIN_FMT_ANALOG_FFV1_MKV: a pin_ffv1_compression_t (default FAST) */
+    int ffv1_compression;       /* ignored: FFV1 is always written at PIN_FFV1_SMALLEST (kept for the ABI) */
     /* Appended field, ABI-compatible: the display aspect of HDV files (default AUTO), as `aspect`
      * is that of DV files, so each file of a tape that switches between DV and HDV gets its own
      * kind's, whichever kind the capture started on. A caller compiled before it passes the old
@@ -1510,7 +1513,8 @@ typedef struct {
     uint32_t controls_set;  /* bit (1 << pin_control_t) per control that was given */
     int32_t control_brightness, control_contrast, control_saturation;
     int32_t control_hue, control_sharpness, control_audio_gain;
-    /* Appended: --deinterlace, --quality, --ffv1-compression (pin_capture_opts_t's fields). A
+    /* Appended: --deinterlace, --quality, and the former --ffv1-compression (has_ffv1_compression
+     * is always 0 now) (pin_capture_opts_t's fields). A
      * caller compiled before them passes the old size and gets the old layout. */
     int has_deinterlace;    int deinterlace;
     int has_video_quality;  int video_quality;

@@ -586,6 +586,20 @@ static void test_text_lengths(void)
     CHECK(pin_check_text_lengths(NULL, NULL, why, sizeof(why)) == 1, "NULL path is not a length problem");
 }
 
+/* pin_control_defaults: a control's label and range without a session */
+static void test_control_defaults(void)
+{
+    pin_control_info_t i;
+    memset(&i, 0, sizeof(i));
+    i.size = sizeof(i);
+    CHECK(pin_control_defaults(PIN_CTL_BRIGHTNESS, &i) == PIN_OK, "brightness defaults");
+    CHECK_STR(i.label, "Brightness", "brightness label");
+    CHECK(i.min == 0 && i.max == 255 && i.value == i.def && i.enabled, "brightness range");
+    CHECK(pin_control_defaults(PIN_CTL_COUNT, &i) == PIN_ERR_ARG, "out of range");
+    i.size = 4;
+    CHECK(pin_control_defaults(PIN_CTL_HUE, &i) == PIN_ERR_ARG, "short struct");
+}
+
 int main(void)
 {
     test_state_and_short();
@@ -596,6 +610,7 @@ int main(void)
     test_devices();
     test_format_help();
     test_text_lengths();
+    test_control_defaults();
     if (g_failures) {
         printf("%d failure(s)\n", g_failures);
         return 1;

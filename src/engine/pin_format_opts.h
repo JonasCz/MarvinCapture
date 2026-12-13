@@ -38,7 +38,7 @@ extern "C" {
 #define PIN_QUALITY_MAX 51
 #define PIN_QUALITY_DEFAULT 18
 #define PIN_DEINTERLACE_DEFAULT PIN_DEINTERLACE_DOUBLE_RATE
-#define PIN_FFV1_DEFAULT PIN_FFV1_FAST
+#define PIN_FFV1_DEFAULT PIN_FFV1_SMALLEST   /* always: the setting is gone from the GUIs and the CLI */
 
 /* 1 for the four H.264 / HEVC formats. */
 int pin_fmt_is_hwenc(pin_format_t f);

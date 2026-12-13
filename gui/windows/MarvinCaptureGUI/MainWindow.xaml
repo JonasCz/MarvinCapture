@@ -241,76 +241,46 @@
                                             <FontIcon Glyph="&#xF12B;" FontSize="14" />
                                         </Button>
                                     </Grid>
-                                    <Grid ColumnSpacing="8">
+                                    <Grid ColumnSpacing="4">
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition Width="*" />
-                                            <ColumnDefinition Width="104" />
+                                            <ColumnDefinition Width="Auto" />
                                         </Grid.ColumnDefinitions>
-                                        <Grid ColumnSpacing="4">
-                                            <Grid.ColumnDefinitions>
-                                                <ColumnDefinition Width="*" />
-                                                <ColumnDefinition Width="Auto" />
-                                            </Grid.ColumnDefinitions>
-                                            <ComboBox Header="Format" HorizontalAlignment="Stretch"
-                                                      ItemsSource="{x:Bind VM.AnalogFormats}"
-                                                      SelectedItem="{x:Bind VM.AnalogFormat, Mode=TwoWay}"
-                                                      IsEnabled="{x:Bind VM.IsIdle, Mode=OneWay}"
-                                                      AutomationProperties.Name="Analog format">
-                                                <ComboBox.ItemTemplate>
-                                                    <DataTemplate x:DataType="vm:FormatItem">
-                                                        <TextBlock Text="{x:Bind Label}" TextTrimming="CharacterEllipsis" />
-                                                    </DataTemplate>
-                                                </ComboBox.ItemTemplate>
-                                            </ComboBox>
-                                            <!-- the selected format's settings (deinterlace, quality, FFV1 compression), if it has any -->
-                                            <Button Grid.Column="1" VerticalAlignment="Bottom" Width="36" Height="32" Padding="0"
-                                                    IsEnabled="{x:Bind local:MainWindow.Both(VM.AnalogFormatOptions.HasAny, VM.IsIdle), Mode=OneWay}"
-                                                    AutomationProperties.Name="Analog format settings"
-                                                    AutomationProperties.HelpText="Deinterlacing, quality or compression of the selected format, where it has any"
-                                                    ToolTipService.ToolTip="Format settings">
-                                                <FontIcon Glyph="&#xE713;" FontSize="14" />
-                                                <Button.Flyout>
-                                                    <Flyout x:Name="AnalogFormatFlyout" Placement="BottomEdgeAlignedRight" />
-                                                </Button.Flyout>
-                                            </Button>
-                                        </Grid>
-                                        <!-- disabled for a format that stores no aspect (none of the analog ones today); a disabled
-                                             control shows no tooltip, so the Grid around it carries the core's text -->
-                                        <Grid Grid.Column="1" Background="Transparent"
-                                              ToolTipService.ToolTip="{x:Bind VM.AnalogAspectHelp, Mode=OneWay}">
-                                            <ComboBox Header="Aspect" HorizontalAlignment="Stretch"
-                                                      SelectedIndex="{x:Bind VM.AnalogAspectIndex, Mode=TwoWay}"
-                                                      IsEnabled="{x:Bind local:MainWindow.Both(VM.AnalogAspectEnabled, VM.IsIdle), Mode=OneWay}"
-                                                      AutomationProperties.Name="Analog aspect ratio"
-                                                      AutomationProperties.HelpText="{x:Bind VM.AnalogAspectHelp, Mode=OneWay}">
-                                                <ComboBoxItem Content="Auto" />
-                                                <ComboBoxItem Content="4:3" />
-                                                <ComboBoxItem Content="16:9" />
-                                            </ComboBox>
-                                        </Grid>
+                                        <ComboBox Header="Format" HorizontalAlignment="Stretch"
+                                                  ItemsSource="{x:Bind VM.AnalogFormats}"
+                                                  SelectedItem="{x:Bind VM.AnalogFormat, Mode=TwoWay}"
+                                                  IsEnabled="{x:Bind VM.IsIdle, Mode=OneWay}"
+                                                  AutomationProperties.Name="Analog format">
+                                            <ComboBox.ItemTemplate>
+                                                <DataTemplate x:DataType="vm:FormatItem">
+                                                    <TextBlock Text="{x:Bind Label}" TextTrimming="CharacterEllipsis" />
+                                                </DataTemplate>
+                                            </ComboBox.ItemTemplate>
+                                        </ComboBox>
+                                        <!-- the selected format's settings (display aspect ratio, deinterlace, quality), if it has any -->
+                                        <Button Grid.Column="1" VerticalAlignment="Bottom" Width="36" Height="32" Padding="0"
+                                                IsEnabled="{x:Bind local:MainWindow.Both(VM.AnalogFormatOptions.HasSettings, VM.IsIdle), Mode=OneWay}"
+                                                AutomationProperties.Name="Analog format settings"
+                                                AutomationProperties.HelpText="Display aspect ratio, deinterlacing or quality of the selected format, where it has any"
+                                                ToolTipService.ToolTip="Format settings">
+                                            <FontIcon Glyph="&#xE713;" FontSize="14" />
+                                            <Button.Flyout>
+                                                <Flyout x:Name="AnalogFormatFlyout" Placement="BottomEdgeAlignedRight" />
+                                            </Button.Flyout>
+                                        </Button>
                                     </Grid>
                                     <!-- the core's warning for the selected format (H.264 / HEVC: lossy) -->
                                     <InfoBar Severity="Warning" IsClosable="False"
                                              IsOpen="{x:Bind VM.AnalogFormatOptions.HasWarning, Mode=OneWay}"
                                              Message="{x:Bind VM.AnalogFormatOptions.Warning, Mode=OneWay}" />
-                                    <!-- The stop fields' labels differ between the three GUIs on purpose: each is as long as its space allows. -->
-                                    <Grid ColumnSpacing="8">
+                                    <!-- The two stops, half the width each: Stop after left, Stop no signal right (same in all GUIs). -->
+                                    <Grid ColumnSpacing="12">
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition Width="*" />
                                             <ColumnDefinition Width="*" />
                                         </Grid.ColumnDefinitions>
                                         <NumberBox
-                                            Header="Stop no signal (min)"
-                                            Minimum="0" Maximum="600" SmallChange="1" LargeChange="5"
-                                            SpinButtonPlacementMode="Compact"
-                                            Value="{x:Bind VM.AnalogIdleStopMinutes, Mode=TwoWay}"
-                                            IsEnabled="{x:Bind VM.IsIdle, Mode=OneWay}"
-                                            AutomationProperties.Name="Stop analog capture after this many minutes without signal"
-                                            AutomationProperties.HelpText="Stops the capture after this many minutes without signal. 0 disables it (never stops automatically)."
-                                            ToolTipService.ToolTip="Stops the capture after this many minutes without signal. 0 disables it (never stops automatically)." />
-                                        <NumberBox
-                                            Grid.Column="1"
-                                            Header="Stop after (min)"
+                                            Header="Stop after (mins)"
                                             Minimum="0" Maximum="600" SmallChange="1" LargeChange="5"
                                             SpinButtonPlacementMode="Compact"
                                             Value="{x:Bind VM.AnalogMaxDurationMinutes, Mode=TwoWay}"
@@ -318,6 +288,16 @@
                                             AutomationProperties.Name="Stop analog capture after this many minutes, regardless of signal"
                                             AutomationProperties.HelpText="Stops the capture after this many minutes, whether or not signal is present. 0 disables it (never stops automatically)."
                                             ToolTipService.ToolTip="Stops the capture after this many minutes, whether or not signal is present. 0 disables it (never stops automatically)." />
+                                        <NumberBox
+                                            Grid.Column="1"
+                                            Header="Stop no signal (mins)"
+                                            Minimum="0" Maximum="600" SmallChange="1" LargeChange="5"
+                                            SpinButtonPlacementMode="Compact"
+                                            Value="{x:Bind VM.AnalogIdleStopMinutes, Mode=TwoWay}"
+                                            IsEnabled="{x:Bind VM.IsIdle, Mode=OneWay}"
+                                            AutomationProperties.Name="Stop analog capture after this many minutes without signal"
+                                            AutomationProperties.HelpText="Stops the capture after this many minutes without signal. 0 disables it (never stops automatically)."
+                                            ToolTipService.ToolTip="Stops the capture after this many minutes without signal. 0 disables it (never stops automatically)." />
                                     </Grid>
                                 </StackPanel>
                             </Border>
@@ -634,31 +614,34 @@
                  fills its swap chain exactly and the window background is the "letterbox". -->
             <Grid x:Name="PreviewHost" Grid.Column="1" Margin="4,4,16,16" SizeChanged="PreviewHost_SizeChanged">
                 <Grid x:Name="PreviewFrame" HorizontalAlignment="Center" VerticalAlignment="Center">
-                    <SwapChainPanel x:Name="PreviewPanel" AutomationProperties.Name="Video preview" />
-                    <!-- no picture (no device, preparing, no signal, a new device's first frames): black, never
-                         the last frame of whatever showed before -->
-                    <Rectangle Fill="Black"
-                               Visibility="{x:Bind local:MainWindow.Collapsed(VM.PreviewHasVideo), Mode=OneWay}" />
-                    <!-- The one message box, floating over the black or a live picture (the analog decoder
-                         free-runs without a signal and sends dark frames). Whether it shows and its text are the
-                         core's (pin_preview_message: it stays up through a device or input switch, and over a
-                         picture comes only after 1 s without a signal); light in both themes. -->
+                    <!-- no picture (no device, preparing, no signal, a new device's first frames): the swap chain
+                         is hidden, so the window background shows, never the last frame of whatever showed before -->
+                    <SwapChainPanel x:Name="PreviewPanel" AutomationProperties.Name="Video preview"
+                                    Opacity="{x:Bind local:MainWindow.OpaqueIf(VM.PreviewHasVideo), Mode=OneWay}" />
+                    <!-- The one message box, over the window background (no picture) or floating over a live
+                         picture (the analog decoder free-runs without a signal and sends dark frames). Whether it
+                         shows and its text are the core's (pin_preview_message: it stays up through a device or
+                         input switch, and over a picture comes only after 1 s without a signal). Without a picture
+                         it has no background or border of its own, so it blends into the window. -->
                     <!-- One fixed size whatever it says, so it does not jump as the text changes: the text area
                          below Marvin holds three lines (the longest texts take two at this width), or two and the
                          countdown, centred in it. -->
-                    <Border x:Name="PreviewBox" VerticalAlignment="Bottom" HorizontalAlignment="Center" Margin="16,16,16,56"
-                            Width="400" Padding="20,14,20,16" CornerRadius="8" Background="#E0F9F9F9"
-                            BorderBrush="#24000000" BorderThickness="1"
-                            Visibility="{x:Bind VM.PreviewBoxVisible, Mode=OneWay}">
+                    <Grid x:Name="PreviewBox" VerticalAlignment="Bottom" HorizontalAlignment="Center" Margin="16,16,16,56"
+                          Width="400" Visibility="{x:Bind VM.PreviewBoxVisible, Mode=OneWay}">
+                        <!-- the box's own background and border: only over a picture -->
+                        <Border CornerRadius="8" BorderThickness="1"
+                                Background="{ThemeResource SolidBackgroundFillColorBaseBrush}"
+                                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                                Visibility="{x:Bind VM.PreviewHasVideo, Mode=OneWay}" />
                         <!-- without video the taskbar thumbnail is a 4:3 crop with this box at its foot (UpdateThumbnailClip) -->
-                        <StackPanel Spacing="6">
+                        <StackPanel Spacing="6" Margin="20,14,20,16">
                             <!-- animated only while this box shows, see MainWindow.UpdateMarvinIdle -->
                             <controls:MarvinIdle x:Name="NoVideoMarvin" Width="108" Height="90" HorizontalAlignment="Center" />
                             <Grid Height="80">  <!-- the text area: its content centred -->
                                 <StackPanel Spacing="8" VerticalAlignment="Center">
                                     <TextBlock Text="{x:Bind VM.NoVideoText, Mode=OneWay}" HorizontalAlignment="Center"
                                                TextAlignment="Center" TextWrapping="Wrap" MaxLines="3" TextTrimming="CharacterEllipsis"
-                                               Style="{StaticResource BodyTextBlockStyle}" Foreground="Black" />
+                                               Style="{StaticResource BodyTextBlockStyle}" />
                                     <ProgressBar Width="240" HorizontalAlignment="Center"
                                                  Visibility="{x:Bind VM.ProgressVisible, Mode=OneWay}"
                                                  IsIndeterminate="{x:Bind VM.ProgressIndeterminate, Mode=OneWay}"
@@ -668,7 +651,7 @@
                                     <StackPanel Spacing="6" HorizontalAlignment="Center"
                                                 Visibility="{x:Bind VM.NoSignalCountdownVisible, Mode=OneWay}">
                                         <TextBlock Text="{x:Bind VM.NoSignalCountdownText, Mode=OneWay}" HorizontalAlignment="Center"
-                                                   Style="{StaticResource BodyStrongTextBlockStyle}" Foreground="Black" />
+                                                   Style="{StaticResource BodyStrongTextBlockStyle}" />
                                         <ProgressBar Width="240" HorizontalAlignment="Center"
                                                      Minimum="0" Maximum="1" Value="{x:Bind VM.NoSignalCountdownFraction, Mode=OneWay}"
                                                      AutomationProperties.Name="{x:Bind VM.NoSignalCountdownText, Mode=OneWay}" />
@@ -676,7 +659,7 @@
                                 </StackPanel>
                             </Grid>
                         </StackPanel>
-                    </Border>
+                    </Grid>
                 </Grid>
             </Grid>
         </Grid>

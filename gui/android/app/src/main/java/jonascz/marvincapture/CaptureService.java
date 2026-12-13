@@ -501,7 +501,7 @@ public final class CaptureService extends Service {
         int encKind = analog ? Core.KIND_ANALOG : Core.KIND_DV;
         o[Core.OPT_DEINTERLACE] = Settings.deinterlace(encKind);
         o[Core.OPT_VIDEO_QUALITY] = Settings.quality(encKind);
-        o[Core.OPT_FFV1] = Settings.ffv1();
+        o[Core.OPT_FFV1] = -1;   // not a setting any more: the core always writes FFV1 at "smallest"
         o[Core.OPT_START_DECK] = auto && !analog ? 1 : 0;
         o[Core.OPT_REWIND_FIRST] = auto && !analog ? 1 : 0;
         return p;

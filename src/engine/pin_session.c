@@ -786,7 +786,7 @@ static void rate_persist(pin_session_t *s)
     double bps = pin_rate_bytes_per_s(&s->rate_win, 30.0);
     if (bps <= 0) return;
     /* kept as the "fast" level's rate, so a later capture at another level scales it */
-    s->rate_save_bph = bps * 3600.0 / pin_est_ffv1_factor(s->capture_opts.ffv1_compression);
+    s->rate_save_bph = bps * 3600.0 / pin_est_ffv1_factor(PIN_FFV1_SMALLEST);
 }
 
 /* Writes what rate_persist() noted. Caller does NOT hold the lock. */
@@ -1839,7 +1839,7 @@ static void open_sink_for_scene(pin_session_t *s)
     params.colour_matrix = kind == PIN_KIND_HDV ? PIN_MATRIX_BT709 : PIN_MATRIX_BT601;
     params.deinterlace = pin_fmt_clamp_deinterlace(s->capture_opts.deinterlace);
     params.video_quality = pin_fmt_clamp_quality(s->capture_opts.video_quality);
-    params.ffv1_compression = pin_fmt_clamp_ffv1(s->capture_opts.ffv1_compression);
+    params.ffv1_compression = PIN_FFV1_SMALLEST;   /* always; pin_capture_opts_t.ffv1_compression is ignored */
 
     pin_status_t st = s->sink->open(s->sink, path, &params);
     s->files_opened++;
@@ -5850,7 +5850,7 @@ static double nominal_bytes_per_second(pin_session_t *s, pin_kind_t kind, pin_fo
     double rate = pin_est_rate(k, s->width, s->height, s->is_60hz, learned_ffv1_bph(s), measured_bps, source);
     /* the default and the learned FFV1 rate are the "fast" level's */
     if (k == PIN_EST_ANALOG_FFV1 && measured_bps <= 0)
-        rate *= pin_est_ffv1_factor(o ? pin_fmt_clamp_ffv1(o->ffv1_compression) : PIN_FFV1_DEFAULT);
+        rate *= pin_est_ffv1_factor(PIN_FFV1_SMALLEST);
     return rate;
 }
 
