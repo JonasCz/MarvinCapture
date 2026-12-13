@@ -822,7 +822,9 @@ static int queue_poll(struct queue *q, pinnacle_analog_raw_cb cb, void *user)
     return 0;
 }
 
-static void queue_free(struct queue *q, pinnacle_device_t *dev)
+/* Returns 0 when the queue was freed, -1 when it had to be leaked: then the struct itself must
+ * stay allocated too, since the slots libusb will still call back into live in it. */
+static int queue_free(struct queue *q, pinnacle_device_t *dev)
 {
     for (unsigned i = 0; i < q->depth; i++)
         if (q->slots[i].xfer && !atomic_load(&q->slots[i].done))
@@ -843,7 +845,7 @@ static void queue_free(struct queue *q, pinnacle_device_t *dev)
         if (q->slots[i].xfer && !atomic_load(&q->slots[i].done)) {
             pin_logf(PIN_LOG_WARN, "pinnacle: a cancelled USB transfer did not complete; "
                      "leaking the read queue instead of freeing it\n");
-            return;
+            return -1;
         }
     }
     for (unsigned i = 0; i < q->depth; i++) {
@@ -853,6 +855,7 @@ static void queue_free(struct queue *q, pinnacle_device_t *dev)
         libusb_free_transfer(q->slots[i].xfer);
     }
     memset(q, 0, sizeof(*q));
+    return 0;
 }
 
 /* Turns WinUSB's RAW_IO on (or back off) for one IN endpoint; see VIDEO_XFER
@@ -932,14 +935,11 @@ pinnacle_status_t pinnacle_analog_read_loop(pinnacle_analog_t *a, pinnacle_analo
             break;
     }
 out:
-    if (vq) {
-        queue_free(vq, dev);
+    /* a leaked queue keeps its struct: its slots are the completion callbacks' user_data */
+    if (vq && queue_free(vq, dev) == 0)
         free(vq);
-    }
-    if (aq) {
-        queue_free(aq, dev);
+    if (aq && queue_free(aq, dev) == 0)
         free(aq);
-    }
     if (raw_video)
         set_raw_io(dev, PINNACLE_EP_VIDEO_IN, vbytes, 0);
     if (raw_audio)
