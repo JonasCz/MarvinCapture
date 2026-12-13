@@ -55,6 +55,12 @@ int main(void)
     expect(&cfg, 0x0e, 0x89, "NTSC chroma, comb off");
     expect(&cfg, 0x10, 0x40, "NTSC V flag from VREF");
     expect(&cfg, 0x08, 0xe8, "60 Hz");
+    cfg.fixed_field_rate = 1;
+    expect(&cfg, 0x08, 0x68, "fixed 60 Hz: AUFD off, FSEL on");
+    cfg.standard = PINNACLE_STD_PAL;
+    expect(&cfg, 0x08, 0x28, "fixed 50 Hz: AUFD off, FSEL off");
+    cfg.fixed_field_rate = 0;
+    cfg.standard = PINNACLE_STD_NTSC;
     cfg.picture.comb_filter = 1;
     expect(&cfg, 0x0e, 0x81, "comb on");
 

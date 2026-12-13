@@ -93,6 +93,8 @@ void pinnacle_picture_defaults(pinnacle_picture_t *p);
 typedef struct {
     pinnacle_input_t input;
     pinnacle_std_t standard;
+    int fixed_field_rate;   /* reg 0x08 AUFD off, FSEL from the standard: a chosen standard (not
+                             * Auto) free-runs at its own field rate without a signal */
     pinnacle_picture_t picture;
 } pinnacle_analog_config_t;
 
@@ -133,6 +135,11 @@ pinnacle_status_t pinnacle_analog_set_standard(pinnacle_analog_t *a, pinnacle_st
  * caller restarts the capture (pinnacle_analog_start) afterwards. */
 pinnacle_status_t pinnacle_analog_set_input(pinnacle_analog_t *a, pinnacle_input_t input);
 pinnacle_status_t pinnacle_analog_set_picture(pinnacle_analog_t *a, const pinnacle_picture_t *p);
+/* Field rate: fixed (1) to the current standard's (SAA7113 reg 0x08 AUFD off, FSEL from the
+ * standard), or detected from the source (0, AUFD on). With AUFD on and no signal the decoder
+ * free-runs at 50 Hz whatever the standard; fixed, at the standard's own rate. Live: one register
+ * write, also while a capture runs. */
+pinnacle_status_t pinnacle_analog_set_fixed_field_rate(pinnacle_analog_t *a, int fixed);
 pinnacle_status_t pinnacle_analog_get_status(pinnacle_analog_t *a, pinnacle_analog_status_t *st);
 
 /* Line-in gain, in dB * 10 (e.g. -345 = -34.5 dB, 120 = +12.0 dB), the same

@@ -385,6 +385,10 @@ static void test_cli_examples(void)
     CHECK(sc->items[0].cap.format[2] == PIN_FMT_HDV_MOV && !sc->items[0].cap.split, ".mov: HDV MOV");
     expect_text(sc, 0, "capture tape.mov (HDV: split into scenes, as HDV MOV always is)");
     pin_script_destroy(sc);
+    /* ...but not after an analog -i: no HDV arrives there */
+    CHECK(PARSE(sc, err, "-i", "svideo", "--capture", "vhs.mkv", "--wait") == PIN_OK, "analog .mkv");
+    expect_text(sc, 0, "capture vhs.mkv");
+    pin_script_destroy(sc);
     CHECK(PARSE(sc, err, "--format", "hdv-mkv", "--split", "--capture", "tape", "--wait") == PIN_OK, "hdv-mkv");
     expect_text(sc, 0, "capture tape");
     pin_script_destroy(sc);

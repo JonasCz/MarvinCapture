@@ -232,7 +232,9 @@ uint8_t pinnacle_saa7113_reg(const pinnacle_analog_config_t *cfg, uint8_t reg)
     case 0x05:
         return p->video_agc ? 0x00 : (uint8_t)(video_gain_code(p->video_gain) & 0xff);
     case 0x08: {
-        /* bit7 AUFD (automatic field detection) is always on; bit6 FSEL (60 Hz when AUFD is
+        /* bit7 AUFD (automatic field detection) on for Auto, off when a standard was chosen
+         * (fixed_field_rate: without a signal the decoder then free-runs at that standard's field
+         * rate; with AUFD on it falls back to 50 Hz); bit6 FSEL (60 Hz when AUFD is
          * off); bit5 FOET, forced odd/even toggle; bits 4:3 HTC, 01 = VTR timing (tape
          * sources; the vendor default) or, with fast_lock, 11 = fast locking (the vendor's VCR
          * mode off; for stable sources: on a worn tape it lost no fewer frames and gave more
@@ -242,7 +244,7 @@ uint8_t pinnacle_saa7113_reg(const pinnacle_analog_config_t *cfg, uint8_t reg)
          * interlaced. Without it a worn tape whose sync makes the decoder drop INTL for a
          * moment loses a whole frame (presumably the FPGA waits for the field ID it expects);
          * with it, those frames come through (docs/analog.md, "Worn tapes"). */
-        uint8_t v = (uint8_t)(0x80 | 0x20 | (p->fast_lock ? 0x18 : 0x08));
+        uint8_t v = (uint8_t)((cfg->fixed_field_rate ? 0 : 0x80) | 0x20 | (p->fast_lock ? 0x18 : 0x08));
         return is60 ? (uint8_t)(v | 0x40) : v;
     }
     case 0x09: {
@@ -585,6 +587,12 @@ pinnacle_status_t pinnacle_analog_set_picture(pinnacle_analog_t *a, const pinnac
 {
     a->cfg.picture = *p;
     return saa_apply_picture(a);
+}
+
+pinnacle_status_t pinnacle_analog_set_fixed_field_rate(pinnacle_analog_t *a, int fixed)
+{
+    a->cfg.fixed_field_rate = fixed != 0;
+    return saa_write(a, 0x08, pinnacle_saa7113_reg(&a->cfg, 0x08));
 }
 
 /* AC'97 register 0x10 (Line In Volume): bits 12:8 = left gain, bits 4:0 =

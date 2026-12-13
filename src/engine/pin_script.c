@@ -1179,8 +1179,11 @@ pin_status_t pin_script_step_description(const pin_script_t *sc, int step, char 
 {
     if (!sc || !out || cap == 0 || step < 0 || step >= sc->nsteps)
         return PIN_ERR_ARG;
+    int analog_in = 0;   /* the last -i before this step was an analog one */
     for (int i = 0; i < sc->nitems; i++) {
         const pin_script_item_t *it = &sc->items[i];
+        if (it->kind == PIN_SITEM_INPUT)
+            analog_in = it->input != PIN_INPUT_DV;
         if (it->kind != PIN_SITEM_STEP || it->step != step)
             continue;
         switch (it->step_kind) {
@@ -1210,8 +1213,10 @@ pin_status_t pin_script_step_description(const pin_script_t *sc, int step, char 
         }
         case PIN_SSTEP_CAPTURE:
             snprintf(out, cap, "capture %s", it->cap.path);
-            /* HDV MOV / MKV always split into scenes: say so where --split was not given */
-            if (!it->cap.split && !it->cap.to_stdout && pin_fmt_always_splits(it->cap.format[PIN_KIND_HDV])) {
+            /* HDV MOV / MKV always split into scenes: say so where --split was not given, and not
+             * after an analog -i (no HDV can arrive there) */
+            if (!analog_in && !it->cap.split && !it->cap.to_stdout &&
+                pin_fmt_always_splits(it->cap.format[PIN_KIND_HDV])) {
                 size_t l = strlen(out);
                 snprintf(out + l, cap > l ? cap - l : 0, " (HDV: split into scenes, as HDV %s always is)",
                          it->cap.format[PIN_KIND_HDV] == PIN_FMT_HDV_MOV ? "MOV" : "MKV");

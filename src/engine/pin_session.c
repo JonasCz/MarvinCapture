@@ -4314,6 +4314,19 @@ typedef struct {
     int dbg_win_n, dbg_skipped;
 } analog_ctx_t;
 
+/* Every pixel the decoder's black (Y 0x10, Cb / Cr 0x80). Without a signal and with the field
+ * rate fixed at 60 Hz the SAA7113 sends exactly that, frame after frame (at 50 Hz it sends noise):
+ * those bit-exact repeats are not lost frames (analog_video_cb()). */
+static int yuyv_is_black(const pinnacle_video_frame_t *f)
+{
+    const uint8_t *p = f->yuyv;
+    size_t n = (size_t)f->width * f->height * 2;
+    for (size_t i = 0; i < n; i += 2)
+        if (p[i] != 0x10 || p[i + 1] != 0x80)
+            return 0;
+    return 1;
+}
+
 static int analog_video_cb(const pinnacle_video_frame_t *f, void *user)
 {
     analog_ctx_t *ctx = user;
@@ -4365,8 +4378,9 @@ static int analog_video_cb(const pinnacle_video_frame_t *f, void *user)
         }
     } else {
         /* a repeated frame is a dropped one, and so is one the device sent twice (a bit-exact
-         * duplicate of the frame before: the decoder or FPGA lost the frame and repeated) */
-        int lost = f->repeated || f->duplicate;
+         * duplicate of the frame before: the decoder or FPGA lost the frame and repeated), but not
+         * the decoder's flat black while it has no signal: that is the same every frame */
+        int lost = f->repeated || (f->duplicate && !(!has_signal && yuyv_is_black(f)));
         /* dropped only, not "with error": what the file gets is a whole, good picture (the
          * one before it), and an analog frame has nothing else that could be damaged */
         count_frame(s, 0, lost);
@@ -4519,7 +4533,33 @@ static int analog_tick(void *user)
     int should_stop = s->state == PIN_STATE_CAPTURING &&
                       (idle_stop || (s->capture_opts.max_duration_minutes > 0 &&
                                      s->elapsed_s > s->capture_opts.max_duration_minutes * 60.0));
+    /* A chosen standard not on the decoder yet (set while READY, say by the CLI right before its
+     * capture start): restart at it now, so a capture start posted with it waits for the restart
+     * (handle_inline_commands()) instead of starting at the old standard, as it did when only the
+     * next status poll (above) noticed. */
+    if (s->state == PIN_STATE_READY && s->requested_std != PIN_STD_AUTO &&
+        (pinnacle_std_t)(s->requested_std - 1) != s->analog.cfg.standard) {
+        s->analog_restart = 1;
+        s->analog_target_std = (pinnacle_std_t)(s->requested_std - 1);
+    }
+    /* The field rate is fixed to the standard while a capture runs, Auto too: the file's frame
+     * rate cannot change, and with automatic field detection the decoder free-runs at 50 Hz
+     * without a signal, so a 60 Hz capture would get a fill every fifth frame. Outside a capture
+     * Auto keeps the detection on, which is how it finds the source's 50 / 60 Hz.
+     * TODO: an Auto capture whose source changes standard partway through goes on at the first
+     * standard (with the rate fixed the decoder does not follow it). A new file in the new
+     * standard, as DV / HDV do (NAME-0002), would need the detection on during the capture
+     * (or FIDT still reporting with AUFD off, untested), a restart at the new standard while
+     * capturing, and the writer's format-change cut. */
+    int want_fixed = s->requested_std != PIN_STD_AUTO ||
+                     s->state == PIN_STATE_CAPTURING || s->state == PIN_STATE_STOPPING;
     pin_session_unlock(s);
+    /* not before a restart: that sets the field rate along with the new standard */
+    if (!s->analog_restart && want_fixed != s->analog.cfg.fixed_field_rate &&
+        pinnacle_analog_set_fixed_field_rate(&s->analog, want_fixed) == PINNACLE_OK)
+        pin_logf(PIN_LOG_DEBUG, "session: analog field rate %s\n",
+                 want_fixed ? (pinnacle_std_is_60hz(s->analog.cfg.standard) ? "fixed at 60 Hz" : "fixed at 50 Hz")
+                            : "detected from the source");
     rate_flush(s);
 
     if (handle_inline_commands(s, 0)) {
@@ -4592,6 +4632,7 @@ static void do_run_analog(pin_session_t *s, pin_input_t input, int reuse)
     pin_session_unlock(s);
     if (s->requested_std != PIN_STD_AUTO)
         cfg.standard = (pinnacle_std_t)(s->requested_std - 1); /* enums line up 1:1, see pin_std_t */
+    cfg.fixed_field_rate = s->requested_std != PIN_STD_AUTO;
 
     pinnacle_status_t pst = PINNACLE_OK;
     s->analog_valid = 0;
@@ -4603,6 +4644,7 @@ static void do_run_analog(pin_session_t *s, pin_input_t input, int reuse)
         pinnacle_progress(&s->dev, "Switching the input", -1);
         pinnacle_analog_t *a = &s->analog;
         a->cfg.picture = s->want_picture;
+        a->cfg.fixed_field_rate = cfg.fixed_field_rate;
         pst = pinnacle_analog_set_input(a, cfg.input);
         if (pst == PINNACLE_OK && s->requested_std != PIN_STD_AUTO)
             pst = pinnacle_analog_set_standard(a, cfg.standard);
@@ -4685,6 +4727,7 @@ static void do_run_analog(pin_session_t *s, pin_input_t input, int reuse)
             break;
         /* new standard: geometry and audio packet size are fixed at start */
         pinnacle_analog_stop(&s->analog);
+        s->analog.cfg.fixed_field_rate = s->requested_std != PIN_STD_AUTO;
         pinnacle_analog_set_standard(&s->analog, target);
         pin_session_lock(s);
         s->width = (int)s->analog.width;

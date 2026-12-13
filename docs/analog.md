@@ -373,6 +373,37 @@ nominal: otherwise a few seconds of free-running would bank several frames of cr
 the grid the free-run rate, and the next real loss after the signal came back would go
 unfilled (`test_freewheel_then_loss`).
 
+**Field rate (reg 0x08 AUFD).** With automatic field detection on (the vendor's setting, always),
+a decoder with no signal free-runs at 50 Hz whatever the standard: an NTSC capture then got a fill
+every fifth frame, about 6 "drops" a second (measured 2026-12-12, also on a cold unit that never
+saw a signal). The vendor's NTSC setting only sets FSEL, which AUFD overrides. So the field rate is
+fixed (AUFD off, FSEL from the standard, `pinnacle_analog_set_fixed_field_rate()`) whenever a
+standard was chosen, and in Auto while a capture runs (Auto finds the source's rate outside a
+capture, with AUFD on). Fixed, the free-run rate is exact: 59.94 Hz (333,693 ticks) and 25.00 Hz
+(400,031); the 1.4 % fast above was with AUFD on. At 60 Hz the decoder then sends flat black
+(Y 0x10, Cb/Cr 0x80), the same every frame: such bit-exact repeats are not counted as dropped
+while the decoder is unlocked (`analog_video_cb()`). At 50 Hz it sends noise as before. An Auto
+capture whose source changes standard partway through goes on at the first standard (TODO in
+`analog_tick()`: a new file, as DV does).
+
+Still to test on hardware (field rate, 2026-12-12):
+- An NTSC source (tape or player), Auto and forced NTSC: lock time and lost frames against the
+  AUFD-on build, on a good and a worn tape.
+- Auto NTSC capture, then the signal goes (stop the player): frames keep coming at 59.94 Hz, no
+  fills, no drops counted; and back to the signal.
+- The switch at capture start in Auto (AUFD off a moment after the capture begins): no lost or
+  torn frame at the start of the file, PAL and NTSC.
+- Wrong standard: PAL source with NTSC forced (and the reverse): what the picture and the lock bit
+  do now (it no longer locks vertically at 50 Hz), and whether FIDT (reg 0x1f bit 5) still reports
+  the source's rate with AUFD off (decides whether a standard change could split the file).
+- Auto capture started with no signal (so at 50 Hz), then an NTSC source starts: today it stays
+  50 Hz; what lands in the file.
+- PAL-M, PAL-60, NTSC-4.43 / NTSC-J forced: 60 Hz free-run as NTSC.
+- The GUIs (Windows, macOS, Android): standard menu changes while ready and during a capture, and
+  the "dropped" count during no-signal stretches.
+- The player transitions (lock to no signal and back) in PAL: still the 2-4 fills of the original
+  report (expected: they are real gaps, unchanged by this).
+
 ## Worn tapes (field ID, FOET)
 
 A third-generation VHS copy over composite (QR test tape, 2026-12-12) lost about one source frame
