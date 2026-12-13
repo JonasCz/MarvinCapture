@@ -768,7 +768,7 @@ public sealed partial class MainWindow : Window
     /// The taskbar thumbnail shows only the video area (ITaskbarList3::SetThumbnailClip, client
     /// pixels), or the whole window when no preview area is visible. Always 4:3, the shape of the
     /// thumbnail slot (the shell stretches another shape): a 16:9 picture is cropped at the sides.
-    /// Without video a 4:3 piece of the black with the message box at its foot. Cheap: the shell
+    /// Without video a 4:3 piece of the preview centred on the message box. Cheap: the shell
     /// is only called when the rectangle changes.
     /// </summary>
     private void UpdateThumbnailClip()
@@ -783,7 +783,7 @@ public sealed partial class MainWindow : Window
             double x0 = p.X, y0 = p.Y, x1 = p.X + PreviewFrame.ActualWidth, y1 = p.Y + PreviewFrame.ActualHeight;
             if (!VM.PreviewHasVideo && VM.PreviewBoxVisible && PreviewBox.ActualWidth >= 1 && PreviewBox.ActualHeight >= 1)
             {
-                // the box at the foot of a 4:3 piece of the black above it, moved inside the preview
+                // a 4:3 piece of the preview centred on the box, moved inside the preview
                 const double pad = 16;
                 var c = PreviewBox.TransformToVisual(RootGrid).TransformPoint(new Windows.Foundation.Point(0, 0));
                 double w = PreviewBox.ActualWidth + 2 * pad, h = w * 3 / 4;
@@ -792,8 +792,8 @@ public sealed partial class MainWindow : Window
                     h = PreviewBox.ActualHeight + 2 * pad;
                     w = h * 4 / 3;
                 }
-                double cx = c.X + PreviewBox.ActualWidth / 2, bottom = c.Y + PreviewBox.ActualHeight + pad;
-                double bl = Math.Clamp(cx - w / 2, x0, Math.Max(x0, x1 - w)), bt = Math.Clamp(bottom - h, y0, Math.Max(y0, y1 - h));
+                double cx = c.X + PreviewBox.ActualWidth / 2, cy = c.Y + PreviewBox.ActualHeight / 2;
+                double bl = Math.Clamp(cx - w / 2, x0, Math.Max(x0, x1 - w)), bt = Math.Clamp(cy - h / 2, y0, Math.Max(y0, y1 - h));
                 x0 = bl; y0 = bt;
                 x1 = Math.Min(x1, bl + w); y1 = Math.Min(y1, bt + h);
             }

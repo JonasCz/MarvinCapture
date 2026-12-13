@@ -626,14 +626,14 @@
                     <!-- One fixed size whatever it says, so it does not jump as the text changes: the text area
                          below Marvin holds three lines (the longest texts take two at this width), or two and the
                          countdown, centred in it. -->
-                    <Grid x:Name="PreviewBox" VerticalAlignment="Bottom" HorizontalAlignment="Center" Margin="16,16,16,56"
+                    <Grid x:Name="PreviewBox" VerticalAlignment="Center" HorizontalAlignment="Center" Margin="16"
                           Width="400" Visibility="{x:Bind VM.PreviewBoxVisible, Mode=OneWay}">
                         <!-- the box's own background and border: only over a picture -->
                         <Border CornerRadius="8" BorderThickness="1"
                                 Background="{ThemeResource SolidBackgroundFillColorBaseBrush}"
                                 BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
                                 Visibility="{x:Bind VM.PreviewHasVideo, Mode=OneWay}" />
-                        <!-- without video the taskbar thumbnail is a 4:3 crop with this box at its foot (UpdateThumbnailClip) -->
+                        <!-- without video the taskbar thumbnail is a 4:3 crop centred on this box (UpdateThumbnailClip) -->
                         <StackPanel Spacing="6" Margin="20,14,20,16">
                             <!-- animated only while this box shows, see MainWindow.UpdateMarvinIdle -->
                             <controls:MarvinIdle x:Name="NoVideoMarvin" Width="108" Height="90" HorizontalAlignment="Center" />

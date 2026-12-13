@@ -87,7 +87,7 @@ struct PreviewMessageBox: View {
         .padding(.bottom, 16)
         .background(Color(nsColor: .windowBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
         .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(.separator).opacity(model.previewHasVideo ? 1 : 0))
-        .padding(EdgeInsets(top: 16, leading: 16, bottom: 56, trailing: 16))
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+        .padding(16)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)   // centred in the preview
     }
 }
