@@ -51,12 +51,23 @@ Modern, native GUIs for Windows, Mac & Android, plus a flexible command-line app
 
 These boxes were variously sold as Pinnacle Studio MovieBox USB, Pinnacle Studio MovieBox HD, Pinnacle Studio MovieBox Ultimate, Pinnacle Studio MovieBox Plus, and possibly others, with variations in which combinations of hardware and software were included.
 
-The 710-USB/510-USB is supposedly the best for analog, according to some forum threads.
-
 Pinnacle also made some devices which are not supported:
 
 * **MovieBox DV**: Analog to DV converter box, lacking USB. This one has a square shape similar to the 700 and deluxe, in silver.
 * **MovieBox USB**, **Dazzle**: Analog to USB, no DV inputs. Also available in a square shape, or triangle with attached USB cable, don't buy any of these for use with this project.
+
+**Hardware details**:
+
+All devices I've looked are exactly the same hardware (710, "black beetle" I haven't looked inside myself, but it's likely the same, based on the unpopulated parts on the 510 it's the same just circuitry for the outputs added):
+* Video decoder SAA7113H
+* Audio ADC/DAC EMP202 (Capture, as well as output on devices that have output)
+* Agere FW323-06 (Classic), LFW3226-001 (500, 700), or LFW-3227-100 (510, 710 - beetle shaped devices). Functionally and interface-wise, these are all the same.
+* FPGA Cyclone EP1C3T144
+* USB Cypress Fx2lp, CY7C68013
+
+All use the same firmware (FPGA bitstream, uploaded on start), with the classic adding an upload of the Fx2 firmware on start which others have flashed. 
+
+Internal Board/PCB photos: [docs/images/internal-board-pcb-photos](docs/images/internal-board-pcb-photos).
 
 More details in [docs/hardware.md](docs/hardware.md). (of interesting note: the device implements a standard OHCI-1394 host controller on an FPGA, it can likely work with any Firewire-100 device and likely isn't limited to DV, although this project focuses on DV video)
 
