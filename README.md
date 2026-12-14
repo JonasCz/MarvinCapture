@@ -36,7 +36,7 @@ Modern, native GUIs for Windows, Mac & Android, plus a flexible command-line app
 * Deck control, FF, REW, Play, Pause, (DV/HDV)
 * Manual capture withoug use of deck control. (DV/HDV/analog)
 * Automatic capture, rewind tape, start playback and capture. (DV/HDV)
-* Playout: `MarvinPlayoutDV` plays DV/HDV files out over FireWire as a virtual deck ([docs/playout.md](docs/playout.md)); `MarvinPlayoutAnalog` plays uncompressed video and PCM audio out of the composite / S-Video / line outputs of a 700-USB class device ([docs/playout-analog.md](docs/playout-analog.md)).
+* Playout command line tools: `MarvinPlayoutDV` plays DV/HDV files out over FireWire as a virtual deck ([docs/playout.md](docs/playout.md)); `MarvinPlayoutAnalog` plays uncompressed video and PCM audio out of the composite / S-Video / line outputs on devices that have output ([docs/playout-analog.md](docs/playout-analog.md)).
 * Lots of status info, error % (DV/HDV), disk space info, full-quality live audio and video preview, and lots of other stuff.
 
 I use it for DV capture on Windows on a daily basis, so that part is well tested, other features are less tested.
