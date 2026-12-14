@@ -58,10 +58,11 @@ Pinnacle also made some devices which are not supported:
 
 **Hardware details**:
 
-All devices I've looked are exactly the same hardware (710, "black beetle" I haven't looked inside myself, but it's likely the same, based on the unpopulated parts on the 510 it's the same just circuitry for the outputs added):
+All devices I've looked are exactly the same hardware:
 * Video decoder SAA7113H
+* Video output DAC ADV7179 (classic, 700, 710). (Can be utilized for video out or test patterns with included MarvinPlayoutAnalog command line tool)
 * Audio ADC/DAC EMP202 (Capture, as well as output on devices that have output)
-* Agere FW323-06 (Classic), LFW3226-001 (500, 700), or LFW-3227-100 (510, 710 - beetle shaped devices). Functionally and interface-wise, these are all the same.
+* FireWire Agere FW323-06 (Classic), LFW3226-001 (500, 700), or LFW-3227-100 (510, 710 - beetle shaped devices). Functionally and interface-wise, these are all the same.
 * FPGA Cyclone EP1C3T144
 * USB Cypress Fx2lp, CY7C68013
 
