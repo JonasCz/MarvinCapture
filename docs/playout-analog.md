@@ -110,6 +110,26 @@ MarvinPlayoutAnalog --loop --hold -1 clip.nut
 - When the input is **late** (a slow pipe, a decoder that cannot keep up) the device shows the last
   frame again, with silence on the audio, and the status line counts it as *repeated*. A file that is
   read fast enough never repeats.
+- **Audio stays on the video clock.** The 700-USB plays the picture at the video encoder's crystal and
+  the sound at the AC'97 codec's clock, and the two are not locked: on the unit tested the codec runs
+  **2 to 15 ppm fast** against the encoder, changing from run to run (one 15-minute measurement
+  against the PC clock: video -10.2 ppm, audio -1.7 ppm, so audio +8.5 ppm; the device time of config
+  command `09` runs with the video, -10.7 ppm). Sent as is, each frame's audio with its frame, the
+  sound came out ever earlier against the picture: a QR/LTC test captured on a 500-USB (whose audio
+  clock is locked to the incoming video, so the capture side adds nothing) went from 0 to -0.74
+  frames (30 ms early) in an hour. The program now measures the difference while it plays, from how
+  much audio and video still wait to be taken by the device (both pipes take data only as fast as
+  they play it), and adds or drops **one sample** in a frame's audio whenever the sound has gained or
+  lost a sample against the picture: about one sample every 2.5 seconds at 8 ppm, inaudible (the
+  added sample is the mean of its neighbours; a dropped pair becomes its mean). The first 40 seconds
+  set the reference, so the A/V offset stays what it was at the start: in the same test over 30
+  minutes it stayed at -0.010 frames (±0.002) instead of drifting to -0.18 by minute 20. A jump of
+  the offset is repaired the same way: a USB stall that cost the device 20 ms of audio (audio 0.43
+  frames early at once) was back at -0.010 within 80 seconds. After about two minutes the status line
+  shows the samples added so far as a rate and a count (`audio clock +8.5 ppm (+250 samples)`; a
+  repaired jump counts in both), and the end summary gives the total. The logic is
+  `pinnacle_render_sync_*` in `src/core/pinnacle_render.c`, simulated over an hour in
+  `tests/test_render_sync.c`.
 - A **status line** shows the position, frames played and repeated while it runs (`--quiet` turns it
   off); an **end summary** gives the totals.
 - **Stopping.** Ctrl-C (or Ctrl-Break) stops cleanly: the device is stopped, then closed; a second

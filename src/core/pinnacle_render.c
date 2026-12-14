@@ -328,6 +328,92 @@ unsigned pinnacle_render_audio_samples(const pinnacle_render_config_t *c, uint64
     return (unsigned)((n + 1) * r * den / num - n * r * den / num);
 }
 
+/* --- audio clock tracking --------------------------------------------------- */
+
+void pinnacle_render_sync_init(pinnacle_render_sync_t *s)
+{
+    memset(s, 0, sizeof(*s));
+}
+
+void pinnacle_render_sync_observe(pinnacle_render_sync_t *s, double t, long long v_queued,
+                                  long long a_queued)
+{
+    double d = (double)(v_queued - a_queued + s->net);
+    if (!s->have) {
+        s->have = 1;
+        s->t_first = s->t_last = t;
+        s->d_last = d;
+        return;
+    }
+    double dt = t - s->t_last;
+    if (dt < 0)
+        dt = 0;
+    double age = t - s->t_first;
+    if (s->phase == 0 && age >= PINNACLE_RENDER_SYNC_SETTLE_S) {
+        s->phase = 1;
+        dt = 0;   /* the reference starts now */
+    }
+    if (s->phase == 1) {
+        s->ref_sum += s->d_last * dt;
+        s->ref_time += dt;
+        if (age >= PINNACLE_RENDER_SYNC_SETTLE_S + PINNACLE_RENDER_SYNC_REF_S && s->ref_time > 0) {
+            s->d0 = s->ref_sum / s->ref_time;
+            s->avg = s->d0;
+            s->phase = 2;
+        }
+    } else if (s->phase == 2 && dt > 0) {
+        s->avg += dt / (PINNACLE_RENDER_SYNC_TAU_S + dt) * (s->d_last - s->avg);
+    }
+    s->t_last = t;
+    s->d_last = d;
+}
+
+int pinnacle_render_sync_step(pinnacle_render_sync_t *s, unsigned max_step)
+{
+    if (s->phase != 2)
+        return 0;
+    double want = s->avg - s->d0;
+    long long target = (long long)(want < 0 ? want - 0.5 : want + 0.5);
+    long long diff = target - s->net;
+    if (diff > (long long)max_step)
+        diff = max_step;
+    if (diff < -(long long)max_step)
+        diff = -(long long)max_step;
+    s->net += diff;   /* the audio queue grows by diff as well: D stays as it is */
+    return (int)diff;
+}
+
+double pinnacle_render_sync_ppm(const pinnacle_render_sync_t *s, double t, unsigned rate)
+{
+    /* the reference is D at the middle of its window; the average lags by its time constant */
+    double span = t - PINNACLE_RENDER_SYNC_TAU_S -
+                  (s->t_first + PINNACLE_RENDER_SYNC_SETTLE_S + PINNACLE_RENDER_SYNC_REF_S / 2);
+    if (s->phase != 2 || span < 60 || !rate)
+        return 0;
+    return (s->avg - s->d0) / (span * rate) * 1e6;
+}
+
+unsigned pinnacle_render_adjust_audio(int16_t *dst, const int16_t *src, unsigned n, int delta)
+{
+    if (n < 2 || delta == 0) {
+        memmove(dst, src, (size_t)n * 4);
+        return n;
+    }
+    unsigned m = n / 2;   /* the change goes between frames m-1 and m */
+    if (delta > 0) {
+        memmove(dst, src, (size_t)m * 4);
+        for (int ch = 0; ch < 2; ch++)
+            dst[2 * m + ch] = (int16_t)(((int)src[2 * (m - 1) + ch] + src[2 * m + ch]) / 2);
+        memmove(dst + 2 * (m + 1), src + 2 * m, (size_t)(n - m) * 4);
+        return n + 1;
+    }
+    memmove(dst, src, (size_t)(m - 1) * 4);
+    for (int ch = 0; ch < 2; ch++)
+        dst[2 * (m - 1) + ch] = (int16_t)(((int)src[2 * (m - 1) + ch] + src[2 * m + ch]) / 2);
+    memmove(dst + 2 * m, src + 2 * (m + 1), (size_t)(n - m - 1) * 4);
+    return n - 1;
+}
+
 /* --- device access --------------------------------------------------------- */
 
 static pinnacle_status_t blk_write(pinnacle_render_t *r, uint8_t reg, uint8_t val)
@@ -696,6 +782,7 @@ struct oslot {
     struct libusb_transfer *xfer;
     atomic_int busy;   /* submitted, not yet completed */
     int failed, status, actual;
+    unsigned samples;  /* video: the audio samples that belong to the frame */
 };
 
 static void LIBUSB_CALL oslot_cb(struct libusb_transfer *x)
@@ -738,6 +825,16 @@ static unsigned oq_busy(const oqueue_t *q)
     for (unsigned i = 0; i < q->n; i++)
         b += atomic_load_explicit(&q->slots[i].busy, memory_order_acquire) ? 1 : 0;
     return b;
+}
+
+/* Audio samples still queued: those of the video frames (video) or the PCM itself. */
+static long long oq_queued_samples(const oqueue_t *q, int video)
+{
+    long long n = 0;
+    for (unsigned i = 0; i < q->n; i++)
+        if (atomic_load_explicit(&q->slots[i].busy, memory_order_acquire))
+            n += video ? q->slots[i].samples : (unsigned)q->slots[i].xfer->length / 4;
+    return n;
 }
 
 static int oq_failed(const oqueue_t *q)
@@ -867,7 +964,7 @@ pinnacle_status_t pinnacle_render_run(pinnacle_render_t *r, const pinnacle_rende
     uint64_t frame_no = 0;
     int ended = 0;
     if (!vq || !aq || !last || oq_init(vq, dev, PINNACLE_EP_RENDER_VIDEO, depth + 1, fbytes) ||
-        oq_init(aq, dev, PINNACLE_EP_RENDER_AUDIO, AQ_MAX, (size_t)max_samples * 4)) {
+        oq_init(aq, dev, PINNACLE_EP_RENDER_AUDIO, AQ_MAX, ((size_t)max_samples + 1) * 4)) {
         status = PINNACLE_ERR_USB_TRANSFER;
         goto out;
     }
@@ -891,9 +988,10 @@ pinnacle_status_t pinnacle_render_run(pinnacle_render_t *r, const pinnacle_rende
     double last_done = 0, sum_ms = 0;
     unsigned long sum_n = 0;
     unsigned prev_busy = 0;
-    double last_tick = now_ms();
+    double last_tick = now_ms(), last_sync_log = last_tick;
     int started = 0;
-
+    pinnacle_render_sync_t sync;
+    pinnacle_render_sync_init(&sync);
     while (!*stop_flag) {
         /* Fill the video queue up to depth (1 until the device runs: the vendor's smart start
          * has one in flight at first and starts with 2 frames queued). */
@@ -918,6 +1016,7 @@ pinnacle_status_t pinnacle_render_run(pinnacle_render_t *r, const pinnacle_rende
                 break;
             }
             pinnacle_render_pack_frame(c, last, counter++, vs->xfer->buffer);
+            vs->samples = pinnacle_render_audio_samples(c, frame_no);
             if (oq_submit(vq, vs, (int)fbytes)) {
                 status = PINNACLE_ERR_USB_TRANSFER;
                 goto stop;
@@ -928,7 +1027,8 @@ pinnacle_status_t pinnacle_render_run(pinnacle_render_t *r, const pinnacle_rende
             else
                 stats->frames_source++;
 
-            /* the frame's audio, or silence of its length for a repeat */
+            /* the frame's audio, or silence of its length for a repeat; a sample more or less
+             * now and then keeps it on the video clock (pinnacle_render_sync_t) */
             unsigned want_s = pinnacle_render_audio_samples(c, frame_no++);
             if (repeat || !pcm)
                 samples = 0;
@@ -940,10 +1040,14 @@ pinnacle_status_t pinnacle_render_run(pinnacle_render_t *r, const pinnacle_rende
                 if (!as) {
                     pin_logf(PIN_LOG_WARN, "pinnacle: render: audio queue full, %u samples dropped\n", n);
                 } else {
-                    if (repeat)
+                    int adj = n >= 2 ? pinnacle_render_sync_step(&sync, 1) : 0;
+                    if (repeat) {
+                        n = (unsigned)((int)n + adj);
                         memset(as->xfer->buffer, 0, (size_t)n * 4);
-                    else
-                        memcpy(as->xfer->buffer, pcm, (size_t)n * 4);
+                    } else {
+                        n = pinnacle_render_adjust_audio((int16_t *)as->xfer->buffer,
+                                                         (const int16_t *)pcm, n, adj);
+                    }
                     if (oq_submit(aq, as, (int)n * 4)) {
                         status = PINNACLE_ERR_USB_TRANSFER;
                         goto stop;
@@ -960,6 +1064,11 @@ pinnacle_status_t pinnacle_render_run(pinnacle_render_t *r, const pinnacle_rende
                 want = depth;
             }
         }
+        /* the queue levels right after a change: the tracking integrates them over time, so it
+         * looks at them after every submit and every completion (below), not on a time grid */
+        if (started)
+            pinnacle_render_sync_observe(&sync, now_ms() / 1000.0, oq_queued_samples(vq, 1),
+                                         oq_queued_samples(aq, 0));
         if (ended && oq_busy(vq) == 0 && oq_busy(aq) == 0)
             break;
 
@@ -993,6 +1102,20 @@ pinnacle_status_t pinnacle_render_run(pinnacle_render_t *r, const pinnacle_rende
         }
         prev_busy = busy;
         double t = now_ms();
+        if (started) {
+            pinnacle_render_sync_observe(&sync, t / 1000.0, oq_queued_samples(vq, 1),
+                                         oq_queued_samples(aq, 0));
+            stats->audio_adjust = sync.net;
+            stats->audio_clock_ppm = stats->audio_samples ? pinnacle_render_sync_ppm(&sync, t / 1000.0,
+                                                                                      c->audio_rate) : 0;
+            if (stats->audio_samples && t - last_sync_log >= 60000) {
+                last_sync_log = t;
+                pin_logf(PIN_LOG_DEBUG, "pinnacle: render: audio clock %+.2f ppm against the video, "
+                         "%lld samples adjusted, queues %lld video / %lld audio samples\n",
+                         stats->audio_clock_ppm, sync.net, oq_queued_samples(vq, 1),
+                         oq_queued_samples(aq, 0));
+            }
+        }
         if (src->tick && t - last_tick >= 20) {
             last_tick = t;
             if (src->tick(src->user))

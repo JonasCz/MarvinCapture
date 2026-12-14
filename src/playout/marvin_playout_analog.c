@@ -226,6 +226,9 @@ static void print_status(run_ctx_t *c, int final)
     if (s->frame_ms_avg > 0)
         fprintf(stderr, "  frame %.2f ms (%.1f..%.1f)", s->frame_ms_avg, s->frame_ms_min,
                 s->frame_ms_max);
+    if (s->audio_clock_ppm != 0)
+        fprintf(stderr, "  audio clock %+.1f ppm (%+lld samples)", s->audio_clock_ppm,
+                s->audio_adjust);
     fputc('\n', stderr);
     fflush(stderr);
 }
@@ -439,6 +442,11 @@ static int run(int argc, char **argv)
     fprintf(stderr, "%lu frames sent, %lu from the input, %lu repeated because the input was late; "
             "%lu audio samples (%lu silence)\n", stats.frames, stats.frames_source, under,
             stats.audio_samples, stats.audio_silence);
+    if (stats.audio_adjust || stats.audio_clock_ppm != 0)
+        fprintf(stderr, "Audio kept on the video clock: %lld samples %s (the device's audio clock "
+                "%+.1f ppm against its video clock)\n",
+                stats.audio_adjust < 0 ? -stats.audio_adjust : stats.audio_adjust,
+                stats.audio_adjust < 0 ? "dropped" : "added", stats.audio_clock_ppm);
     if (st != PINNACLE_OK) {
         fprintf(stderr, "error: playout failed: %s\n", pinnacle_strerror(st));
         code = EXIT_DEVICE;

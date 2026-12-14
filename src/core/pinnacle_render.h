@@ -129,6 +129,67 @@ void pinnacle_render_pack_frame(const pinnacle_render_config_t *cfg, const uint8
  * hold exactly floor(n * rate * 1001 / 30000) samples. */
 unsigned pinnacle_render_audio_samples(const pinnacle_render_config_t *cfg, uint64_t n);
 
+/* --- audio clock tracking ---------------------------------------------------------------
+ *
+ * The device plays the video at the encoder's crystal (27 MHz) and the audio at the AC'97
+ * codec's own clock; the two are not locked. The host sends each frame's audio with the frame,
+ * so a codec clock a few ppm off the video makes the audio run early (fast codec) or late against
+ * the picture over a long playout: on the 700-USB tested 2 to 15 ppm fast (it varies from run
+ * to run), 30 ms early after an hour. Both pipes are paced by the device (a bulk transfer
+ * completes once the FPGA has room for it), so what the host still has queued shows how far each
+ * pipe's consumption has gone:
+ *
+ *   E = (audio samples of the video frames still queued) - (audio samples still queued)
+ *
+ * stays constant while the two clocks agree and grows by the codec's excess, in samples, as it
+ * runs fast. E's time average (the queue levels step a transfer at a time, the average moves
+ * smoothly) after a settling time is the reference; from then on the host adds one sample to a
+ * frame's audio when the average has grown by a sample more than it has added so far, and drops
+ * one when it has shrunk. D = E + net (the samples added so far, less those dropped) is what the
+ * filter averages: adding a sample raises the audio queue by one and E falls by one, so D does
+ * not see the corrections and the loop cannot oscillate. The queue levels must be looked at
+ * right after each submit and each completion: sampled on a time grid, the staircase aliases.
+ * A jump of the offset (a USB stall can cost the device a field of audio) is repaired the same
+ * way, at most a sample per frame.
+ *
+ * pinnacle_render_run() uses this; it is here, pure, so it can be tested. */
+typedef struct {
+    double t_first, t_last;  /* seconds, of the first and the last observation */
+    double d_last;           /* D since t_last */
+    int have;
+    int phase;               /* 0 settling, 1 measuring the reference, 2 tracking */
+    double ref_sum, ref_time;
+    double d0;               /* the reference */
+    double avg;              /* D, exponentially averaged over time */
+    long long net;           /* samples added so far, less those dropped */
+} pinnacle_render_sync_t;
+
+#define PINNACLE_RENDER_SYNC_SETTLE_S 10.0   /* queues settle after the start */
+#define PINNACLE_RENDER_SYNC_REF_S    30.0   /* the reference is D's average over this */
+#define PINNACLE_RENDER_SYNC_TAU_S    20.0   /* time constant of the average while tracking */
+
+void pinnacle_render_sync_init(pinnacle_render_sync_t *s);
+
+/* The queue levels at time t (seconds, monotonic): v_queued = audio samples belonging to the
+ * video frames submitted and not completed, a_queued = audio samples submitted and not
+ * completed. Call whenever either changes (more often is fine). */
+void pinnacle_render_sync_observe(pinnacle_render_sync_t *s, double t, long long v_queued,
+                                  long long a_queued);
+
+/* Samples to add to (> 0) or drop from (< 0) the next frame's audio, at most max_step either
+ * way; counted as done. 0 until the reference is measured. */
+int pinnacle_render_sync_step(pinnacle_render_sync_t *s, unsigned max_step);
+
+/* Copies n stereo s16 sample frames from src to dst, adding (delta 1) or dropping (delta -1)
+ * one sample frame in the middle: an added one is the mean of its two neighbours, a dropped
+ * pair is replaced by its mean. dst gets n + delta frames. delta 0 is a copy. n >= 2 for a
+ * non-zero delta (else it is a copy and the function returns 0); returns the frames written. */
+/* The audio clock against the video's in ppm (+ = audio fast) as the tracking sees it at time t
+ * for rate Hz audio; 0 while it has under a minute of tracking to go by. */
+double pinnacle_render_sync_ppm(const pinnacle_render_sync_t *s, double t, unsigned rate);
+
+unsigned pinnacle_render_adjust_audio(int16_t *dst, const int16_t *src, unsigned n, int delta);
+
 typedef struct {
     pinnacle_device_t *dev;
     pinnacle_render_config_t cfg;
@@ -169,6 +230,11 @@ typedef struct {
     unsigned long audio_samples;   /* sample frames sent, silence included */
     unsigned long audio_silence;   /* of those, silence for repeated frames */
     unsigned video_inflight_min;   /* the least frames queued at the device once running */
+    long long audio_adjust;        /* samples added (> 0) or dropped (< 0) to keep the audio on
+                                    * the video clock (see pinnacle_render_sync_t) */
+    double audio_clock_ppm;        /* audio_adjust as a rate: the codec's clock against the
+                                    * video's (+ = audio fast), 0 until known; a jump the tracking
+                                    * repaired (a USB stall) counts in it as well */
     double frame_ms_min, frame_ms_max;  /* time between video completions once running */
     double frame_ms_avg;
 } pinnacle_render_stats_t;
