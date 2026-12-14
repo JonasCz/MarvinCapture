@@ -24,6 +24,7 @@
  */
 
 #include "pinnacle_render.h"
+#include "pinnacle_winusb.h"
 #include "pinnacle_cfg.h"
 #include "pin_log.h"
 #include "pin_thread_boost.h"
@@ -685,8 +686,10 @@ pinnacle_status_t pinnacle_render_apply(pinnacle_render_t *r, const pinnacle_ren
 #define VQ_MAX 8
 #define AQ_MAX 16
 /* A frame takes 40 ms; a transfer the device has not taken in this time means it stopped
- * taking data (a pending transfer with no timeout can also keep a killed process alive on
- * Windows until the device is unplugged). */
+ * taking data. On Windows the WinUSB driver keeps the same timeout on the two OUT pipes
+ * (pinnacle_winusb_pipe_timeout): libusb's own runs in the process, and a transfer left pending
+ * by a killed process otherwise keeps the process from ending and the device in use until it
+ * is unplugged. */
 #define XFER_TIMEOUT_MS 3000
 
 struct oslot {
@@ -867,6 +870,10 @@ pinnacle_status_t pinnacle_render_run(pinnacle_render_t *r, const pinnacle_rende
         oq_init(aq, dev, PINNACLE_EP_RENDER_AUDIO, AQ_MAX, (size_t)max_samples * 4)) {
         status = PINNACLE_ERR_USB_TRANSFER;
         goto out;
+    }
+    {
+        static const uint8_t eps[] = { PINNACLE_EP_RENDER_VIDEO, PINNACLE_EP_RENDER_AUDIO };
+        pinnacle_winusb_pipe_timeout(dev, eps, 2, XFER_TIMEOUT_MS);
     }
     /* black until the first frame: Y 16, Cb/Cr 128 */
     for (size_t i = 0; i < pic; i += 2) {

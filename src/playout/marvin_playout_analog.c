@@ -65,18 +65,38 @@ static void note_interrupt(void)
 }
 
 #if defined(_WIN32)
+static HANDLE g_finished;   /* set once the device is stopped and closed: the console handler waits for it */
+
 static BOOL WINAPI on_console_ctrl(DWORD type)
 {
     switch (type) {
     case CTRL_C_EVENT:
     case CTRL_BREAK_EVENT:
-    case CTRL_CLOSE_EVENT:
         note_interrupt();
+        return TRUE;
+    case CTRL_CLOSE_EVENT:
+    case CTRL_LOGOFF_EVENT:
+    case CTRL_SHUTDOWN_EVENT:
+        /* Windows ends the process when this handler returns (for a closed console window
+         * after 5 s at the latest): ask for the stop, then wait until main has stopped the
+         * device and closed it, so the stream is not cut off in the middle of a transfer. */
+        g_stop = 1;
+        if (g_finished)
+            WaitForSingleObject(g_finished, 4500);
         return TRUE;
     }
     return FALSE;
 }
-static void install_interrupt_handler(void) { SetConsoleCtrlHandler(on_console_ctrl, TRUE); }
+static void install_interrupt_handler(void)
+{
+    g_finished = CreateEventW(NULL, TRUE, FALSE, NULL);
+    SetConsoleCtrlHandler(on_console_ctrl, TRUE);
+}
+static void signal_finished(void)
+{
+    if (g_finished)
+        SetEvent(g_finished);
+}
 #else
 static void on_signal(int sig) { (void)sig; note_interrupt(); }
 static void install_interrupt_handler(void)
@@ -84,6 +104,7 @@ static void install_interrupt_handler(void)
     signal(SIGINT, on_signal);
     signal(SIGTERM, on_signal);
 }
+static void signal_finished(void) {}
 #endif
 
 static int g_debug;
@@ -220,7 +241,7 @@ static int src_tick(void *user)
     return g_stop;
 }
 
-int main(int argc, char **argv)
+static int run(int argc, char **argv)
 {
     char err[512] = "";
     pout_analog_opts_t o;
@@ -435,5 +456,12 @@ close_dev:
     analog_source_close(src);
     pinnacle_close(&dev);
     pinnacle_lock_release(lock);
+    return code;
+}
+
+int main(int argc, char **argv)
+{
+    int code = run(argc, argv);
+    signal_finished();
     return code;
 }

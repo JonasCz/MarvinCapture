@@ -112,7 +112,12 @@ MarvinPlayoutAnalog --loop --hold -1 clip.nut
   read fast enough never repeats.
 - A **status line** shows the position, frames played and repeated while it runs (`--quiet` turns it
   off); an **end summary** gives the totals.
-- Ctrl-C stops cleanly.
+- **Stopping.** Ctrl-C (or Ctrl-Break) stops cleanly: the device is stopped, then closed; a second
+  Ctrl-C quits at once. Closing the console window (or logging off) does the same stop before Windows
+  ends the program. A program that is killed instead (Task Manager, `taskkill /F`, `Stop-Process`)
+  leaves the device usable too: on Windows the WinUSB driver itself ends the transfers the device was
+  still being sent after 3 s, so the unit is free again about 3 s after the kill (it shows
+  `in use (pid 0)` meanwhile). Before, such a kill could leave it in use until it was unplugged.
 
 Exit codes (as in the help text): 0 ok, 1 usage error, 2 device or input error (no device, no
 encoder, no firmware, unreadable or unsupported input), 130 interrupted by Ctrl-C.

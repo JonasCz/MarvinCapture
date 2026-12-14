@@ -109,6 +109,11 @@ add_executable(test_p1394 test_p1394.c)
 target_link_libraries(test_p1394 PRIVATE pinnacle_core)
 add_test(NAME pinnacle_1394 COMMAND test_p1394)
 
+# pinnacle_winusb: finding libusb's WinUSB handle pair for the driver-side transfer timeout.
+add_executable(test_winusb test_winusb.c)
+target_link_libraries(test_winusb PRIVATE pinnacle_core)
+add_test(NAME pinnacle_winusb COMMAND test_winusb)
+
 add_executable(test_fx2 test_fx2.c)
 target_link_libraries(test_fx2 PRIVATE pinnacle_core)
 add_test(NAME pinnacle_fx2 COMMAND test_fx2)
