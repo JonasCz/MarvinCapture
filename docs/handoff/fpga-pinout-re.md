@@ -325,3 +325,19 @@ both CLK0 and FW322 pin 11): buzz it. Three or four continuity spot checks valid
 run every own `.rbf` through `solve_coded.py classify`/`pin_table.py` as a lint (no output driver outside the
 allow-list) before loading it; do not drive FD until SLOE is identified (strobes alone are safe while FD is
 tri-stated).
+
+### 12.2 Extended modes and board photos (2026-12-15, later)
+
+- Reference set `codedx` (60 designs, modes U I O B R Q P + C = LVCMOS bidir, K = 12 mA output, W = minimum
+  current output, S = bidir with IOE in/out/OE registers; 3.3-V PCI is not available on the EP1C3) adds
+  drive-strength bit groups in the replicated frames (holdout: 1-9 of 1970 bits wrong). Exact-match
+  classification (`solve_coded.py classify`) with these bits: ohci 1-7/144 = output (1 bit off: a setting
+  still outside the alphabet), capture 1-7/144 = IOE-registered output, capture 47-55 = inputs (1 off),
+  render 47-55 nearest to a minimum-current output (5 off: another drive/slew setting). This fits the photo
+  result that 47-55 is the SAA7113 VPO bus shared with the ADV7179.
+- Board photos (700-USB, top/bottom stitched and registered at 50 px/mm, `scripts/pcb/`, photos gitignored):
+  partial net list in `docs/handoff/board-nets-700usb.md`: **FD7..FD0 = U4 144, 1..7** (medium-high),
+  FLAGA = 141, FLAGB = 140, the 142/143 pair from the I2C side, VPO through 47-ohm packs RN5/RN6 to a bus
+  shared with the ADV7179, ST5 = ByteBlaster-style JTAG. The strobe traces land on six adjacent pads in
+  127..133, which conflicts with 129 not being driven in capture/render: settle by continuity.
+- Continuity probe sheet: `scripts/pcb/probe_sheet.py` -> `docs/board-photos-highres/probes/` (9 groups).
