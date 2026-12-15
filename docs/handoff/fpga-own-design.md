@@ -16,13 +16,14 @@ Ready-made Quartus pin assignments: [`fpga/common/marvin700_pins.qsf`](../../fpg
 - **The capture-side wiring is known and measured.** That covers the FX2 slave-FIFO bus, the three clocks,
   the SAA7113 video port and the AC'97 link (SYNC 61 and BIT_CLK 93 rechecked).
 - **Register access is plain I2C, as on the Deluxe** (2.6): the FPGA is a slave at 0xf0 on the bus with the
-  SAA7113 (0x4a) and ADV7179 (0x54), SCL = 142 (input only), SDA = 143. The FX2 is the master; one check
-  from header ST13 confirms its link to that bus (the first measurement found only the EEPROM and ST13).
+  SAA7113 (0x4a) and ADV7179 (0x54), SCL = 142 (input only), SDA = 143. The FX2 masters that bus without
+  the FPGA (the vendor sets up the decoder before any upload); a software-only cold-start test confirms it.
 - **No FX2 firmware change is needed to load a design.** The 700/510 EEPROM firmware loads any 78,422-byte
   passive-serial image through `pinnacle_fpga_load()`; Quartus 11.0 produces exactly that size. Designs that
   only use the slave FIFO (section 4, designs 1-3) need nothing else.
-- **PCI to the FW3226:** the control lines are measured (2.8); the AD/C/BE#/PAR set is pinned down by
-  counting; the bit order follows from a first config read. Four rechecks remain (section 6).
+- **PCI to the FW3226 is mapped** (2.8): control lines, C/BE#, GNT#, PCLK input and six AD anchors are
+  measured, the remaining 26 AD pads are known as a set, and their order follows from a first config read.
+  The FX2 owns the 1394 reset (PD2). One check left: the PCI clock source.
 
 ## 2. Pin map
 
@@ -104,22 +105,28 @@ playout design may drive them only after the SAA7113 outputs are tri-stated over
 | 61 | 10 | SYNC 48 kHz | out | M, B (10 k pull-down at the codec) | output, IOE register |
 | - | 11 | RESET# | (FX2 PD3) | M | |
 
-### 2.6 Register port and decoder/encoder I2C (third measurement)
+### 2.6 Register port and decoder/encoder I2C
 
 - **FPGA 142 = SCL** of the bus with the SAA7113 (SCL pin 24, via ~50 ohm) and the ADV7179 (SCLOCK pin 21)
-  [M]. **FPGA 143 = SDA** [B, I; SAA7113 23 / ADV7179 22 to confirm].
-- **The FPGA never drives SCL** [B, checked with Quartus]: an open-drain output, as a master would drive
-  SCL, configures the pad as an output. The vendor capture and render images configure 142 as an input
-  and 143 as an output; the ohci image leaves both unused. So the FPGA is an **I2C slave (0xf0)** on this
-  bus, and the master is the FX2, as on the Deluxe: plain I2C to 0x4a (SAA7113), 0x54 (ADV7179, ALSB low)
-  and 0xf0. No forwarding protocol is needed.
-- That contradicts "FX2 SCL/SDA reach only the EEPROM and ST13" [M, sessions 1-2]. Most likely the FX2 bus
-  reaches the decoder through series resistors (the 50 ohm on 142 is one), or the QFN pad was hard to probe.
-  Check from header ST13 (through-hole, easy): SCL/SDA against FPGA 142/143 and SAA7113 24/23, resistance mode.
-- FX2 PA3 -> 134 is then the "reset 0xf0" line (config opcodes 03/04 address 0xf0, a global net in the
-  vendor designs), and PA1 <- 133 an interrupt/status line from the FPGA, as in the classic firmware.
-- **For own designs:** implement an I2C slave at 0xf0 on 142 (input only) / 143 (open-drain). Leave 142
-  undriven: the FX2 owns SCL. The existing driver then sets up the decoder and encoder unchanged.
+  [M]. **FPGA 143 = SDA** [B, I; SAA7113 23 / ADV7179 22 not measured yet].
+- **The FPGA never drives SCL** [B, checked with Quartus]: an open-drain output, plain or with Cyclone's
+  open-drain option, configures the pad as an output. The vendor capture and render images configure 142
+  as an input and 143 as an output; the ohci image leaves both unused. So the FPGA is an **I2C slave at
+  0xf0** on this bus.
+- **The master is the FX2, without the FPGA's help** [vendor trace]: the vendor's cold boot writes the whole
+  SAA7113 table three times *before* the FPGA bitstream is uploaded (`src/core/protocol_data.h`). At that
+  point all FPGA pads are tri-stated.
+- The meter says the FX2 I2C (header ST13) does not reach 142 (500 k ohm, unpowered) [M]. The likely
+  explanation is an I2C buffer or FET switch between the FX2/EEPROM bus and the decoder bus, which is open
+  when unpowered. Candidates are the small parts next to the FX2 (U8, U5). Not settled.
+- **Safe test later (software only, no risk):** cold device, our existing driver. `power_up()` reads the
+  SAA7113 version over I2C before any FPGA design is loaded, and logs "video decoder at I2C 0x4a answered" or
+  "does not answer before the FPGA design is loaded". If it answers, the FX2 masters the bus directly and
+  our design only needs the 0xf0 slave. A pin-monitor design (all pads inputs, section 4) then shows 142/143
+  toggling during the host's I2C traffic. Nothing is driven, so nothing can clash.
+- FX2 PA3 -> 134 is the "reset 0xf0" line (config opcodes 03/04 address 0xf0, a global net in the vendor
+  designs), and PA1 <- 133 an interrupt/status line from the FPGA, as in the classic firmware.
+- **For own designs:** an I2C slave at 0xf0 on 142 (input only, never driven) and 143 (open-drain).
 
 ### 2.7 Pins to leave alone
 
@@ -131,25 +138,37 @@ playout design may drive them only after the SAA7113 outputs are tri-stated over
 
 ### 2.8 PCI to the FW3226 (1394 link + PHY, PCI 32-bit target/master)
 
-Measured [M] (FW3226 pin -> FPGA pin): FRAME# 37 -> **100**, IRDY# 39 -> **99**, TRDY# 40 -> **98**, DEVSEL# 41 ->
-**97**, STOP# 42 -> **96**, C/BE1# 47 -> **94**, C/BE2# 36 -> **91**, AD15 48 -> **85**, AD22 26 -> **109**, AD23 25 ->
-**110**, AD24 21 -> **112**, PCLK 11 -> **92 (CLK3, a dedicated clock input)**. INTA# 6 -> 124, shared with FX2 PA7
-[P, M on the FX2 side]. REQ# 9 has no direct FPGA connection [M].
+Measured [M] (FW3226 pin -> FPGA pin):
 
-**Pin set by counting [B + M].** The ohci image drives exactly 42 pads: 67-79, 82-85, 91, 94, 96-100, 103-114,
-119-123 and 125. Eight of them are the measured control lines (100, 99, 98, 97, 96, 94, 91, and C/BE3#, see
-below). That leaves **34 pads for 34 signals: AD[31:0], C/BE0# and PAR**. So PRST# and GNT# are probably not
-FPGA pins: the photo guess "PRST# 123, GNT# 122" contradicts the count, and the arbiter grant is probably
-tied active. **PCLK is an input to the FPGA**, so it comes from elsewhere: the FX2 CLKOUT (pin 54, 24/48
-MHz) is the obvious candidate, or the IFCLK net. The vendor ohci image clocks its PCI side from CLK3 (a
-global clock in the bitstream), which fits.
+| Signal | FW3226 | FPGA | | Signal | FW3226 | FPGA |
+|---|---|---|---|---|---|---|
+| FRAME# | 37 | 100 | | C/BE0# | 58 | **111** |
+| IRDY# | 39 | 99 | | C/BE1# | 47 | 94 |
+| TRDY# | 40 | 98 | | C/BE2# | 36 | 91 |
+| DEVSEL# | 41 | 97 | | C/BE3# | 23 | **75** (rechecked) |
+| STOP# | 42 | 96 | | GNT# | 8 | 125 |
+| PCLK | 11 | 92 (CLK3 input, rechecked) | | AD0 / AD1 | 69 / 68 | 67 / 68 |
+| AD15 | 48 | 85 | | AD22 / AD23 / AD24 | 26 / 25 / 21 | 109 / 110 / 112 |
+| PRST# | 7 | **FX2 PD2** (pin 47, 10 k pull-down) | | INTA# | 6 | 124 (+ FX2 PA7) |
+| REQ# | 9 | not to the FPGA | | | | |
 
-**Bit order from data.** The order of the 34 is then settled by test, not by more measuring. A config read
-with IDSEL on each AD line in turn (IDSEL is a resistor to one AD line) returns the FW3226's known IDs and
-class code 0x0C0010 in a scrambled order, which a script unscrambles. PAR is the even parity of AD and C/BE#.
-C/BE0# wrong only turns a config read into a write of read-only register 0, which is harmless.
+- The C/BE# lines are crossed (C/BE0# on 111, C/BE3# on 75); both are rechecked, so that is the layout.
+- **The FX2 owns the 1394 reset** (PD2 -> PRST#). A design never has to drive it.
+- **The FPGA is the arbiter** (GNT# on 125, an output in the ohci image). REQ# is not wired, so the design
+  grants the bus whenever it is idle.
+- **The PCI clock enters the FPGA on CLK3 (92)** and comes from outside the FPGA. With no oscillator on the
+  board, the FX2 CLKOUT (pin 54, 12/24/48 MHz) is the candidate: one check, FX2 54 against FPGA 92.
+- **The AD set by counting [B + M]:** the ohci image drives 42 pads (67-79, 82-85, 91, 94, 96-100, 103-114,
+  119-123, 125). Minus the 10 measured control pads (91, 94, 96-100, 75, 111, 125) that leaves **32 pads =
+  AD[31:0]**. PAR is then not among the driven pads: it is probably 126 (an input in the ohci image; a host
+  that never drives PAR only works with parity checking off, the reset default) or unconnected.
+- **Bit order from data:** a config read with IDSEL on each AD line in turn (IDSEL is a resistor to one AD
+  line) returns the FW3226's known IDs and class code 0x0C0010 in scrambled order, and a script unscrambles
+  it. Six AD lines are already measured as anchors (AD0/1/15/22/23/24).
+- One record looks like a slip: **GNT# (FW3226 8) <-> header ST13 SCL.** GNT# is driven by FPGA 125 and
+  ST13 SCL is the FX2's I2C. Recheck that it is not connected.
 
-
+## 3. Loading an own design
 
 1. **Toolchain:** Quartus II 11.0 Web Edition (the last with Cyclone I) in the OrbStack VM `re`
    (`~/altera/11.0/quartus/bin`, 32-bit, runs under qemu-i386; ~20 s per small compile). Setup notes in
@@ -205,16 +224,11 @@ vendor capture image drives on this same board": FD (144, 1-7), 127-132, 57, 61.
 tri-stated input (`marvin700_pins.qsf` sets that). That includes 133/134 (PA1/PA3, possibly the I2C bus),
 47-56 (shared video bus) and the PCI pads. Lint every image with `solve_coded.py classify` before loading.
 
-**Before building the video path: one check.** Header ST13 SCL/SDA against FPGA 142/143 (and SAA7113
-24/23), resistance mode. Expect a connection through the series resistors; then everything is plain I2C
-from the FX2 (2.6). In the net tracer's crucial list.
+**Before building the video path: nothing to measure.** The I2C question (2.6) is settled safely in
+software: a cold start with the existing driver shows whether the FX2 reaches the decoder without the FPGA.
 
-**Before building the 1394 path:** items 1-3 below, plus where PRST# (FW3226 7) and GNT# (8) go: the photos
-put them on FPGA 123/122, but the pin count (2.8) says they are not FPGA pins. If they are, two of the
-AD/C/BE#/PAR signals sit elsewhere. All of these are in the net tracer's crucial list.
-
-Done and confirmed in the second session: SYNC = 61, BIT_CLK = 93; the FX2 I2C was rechecked (EEPROM and
-header only).
+**Before building the 1394 path:** two checks (in the net tracer): FX2 54 (CLKOUT) against FPGA 92, and the
+GNT#-to-ST13 record (2.8). Items 1-3 below are done (third session).
 
 1. **C/BE3# (FW3226 pin 23) recorded on FPGA 75.** The order on the FW3226 side is AD24 (21, measured 112),
    C/BE3# (23), AD23 (25, measured 110), so C/BE3# belongs on **111**. The photos put C/BE0# (58) on 75.

@@ -144,7 +144,7 @@ def suggestions(fw):
         guess['AD[%d]' % (7 - i)] = p
     add(key('U3', 23), u4(111, 75)); add(key('U3', 58), u4(75))
     add(key('U3', 69), u4(67, 68)); add(key('U3', 68), u4(68, 67))
-    add(key('U3', 11), [key('FX2', 54), key('FX2', 13)] + u4(125, 92))
+    add(key('U3', 11), [key('FX2', 54), key('FX2', 13)] + u4(92))
     add(key('U3', 7), u4(123)); add(key('U3', 8), u4(122))
     add(key('U4', 142), [key('U6', 24)]); add(key('U4', 143), [key('U6', 23)])
     add(key('ST13', 'SCL'), u4(142) + [key('U6', 24), key('U7', 21)])
@@ -171,22 +171,11 @@ def suggestions(fw):
 # What to measure now.  crucial: needed for a first own design and not settled by photos + bitstream;
 # later: only for PCI/1394, playout or JTAG work; everything else is settled or safely guessable
 # (FX2 FD bus = U4 144,1-7 from photos + bitstream; FX2 strobes/flags/IFCLK measured).
-# Decoder/encoder I2C: FPGA 142 = SCL (measured to SAA7113 24 via 50 ohm and to ADV7179 21). The vendor designs
-# never drive 142, so the master is the FX2: confirm that the FX2 bus (easy probe point: header ST13) reaches it.
-CRUCIAL = {
-    'ST13:SCL': 'header SCL (= FX2 SCL) against U4 142 / SAA7113 24, resistance mode (expect tens-hundreds of ohm)',
-    'ST13:SDA': 'header SDA (= FX2 SDA) against U4 143 / SAA7113 23 / ADV7179 22',
-    'U4:143': 'SDA: against SAA7113 23 and ADV7179 22',
-}
+CRUCIAL = {}
 # 1394 / PCI: needed so an own 1394 design does not get stuck (fpga-own-design.md 2.8, section 6)
 CRUCIAL.update({
-    'U3:23': 'PCI C/BE3#: recorded on U4 75; expected U4 111 (between AD24 112 and AD23 110)',
-    'U3:58': 'PCI C/BE0#: photos say U4 75 (settles the C/BE3# conflict)',
-    'U3:69': 'PCI AD0 read 160k to a plane: probe U3 68/69/70 against U4 67/68',
-    'U3:68': 'PCI AD1: expected U4 68 (with the AD0 check)',
-    'U3:11': 'PCI clock (-> U4 92): source? FX2 54 CLKOUT, FX2 13 IFCLK or U4 125',
-    'U3:7': 'PCI PRST#: FPGA pin (123?) or tied to a reset network? (pin count says not FPGA)',
-    'U3:8': 'PCI GNT#: FPGA pin (122?) or tied low? (pin count says not FPGA)',
+    'U3:11': 'PCI clock -> U4 92 (measured): is the source FX2 54 (CLKOUT)?',
+    'U3:8': 'GNT# was recorded to header ST13 SCL as well as U4 125: recheck (expect no ST13 connection)',
 })
 LATER_PCI = {}
 _traced, _ = pci_candidates()

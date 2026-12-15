@@ -1,11 +1,13 @@
-# 700-USB continuity results (measured 2026-12-15, two sessions, board unpowered)
-# Exported from the net tracer (scripts/pcb/netapp); notes after "#". See fpga-own-design.md section 6
-# for the entries to recheck (U3:23 -> U4:75, U3:69, PD1/PD2 recorded against FPGA ground pins).
+# 700-USB continuity results (measured 2026-12-15, four sessions, board unpowered)
+# Exported from the net tracer (scripts/pcb/netapp); notes after "#". fpga-own-design.md has the analysis
+# (PD1/PD2 are recorded against FPGA ground pins = pull-downs; GNT# <-> ST13 SCL is a suspected slip).
 
 FX2:15 SCL               ST13:SCL SCL            
 FX2:16 SDA               ST13:SDA SDA            
 FX2:45 PD0               U6:40 CE                
 FX2:48 PD3               U1:11 RESET#            
+U3:7 PRSTN               FX2:47 PD2              
+U3:8 GNTN                ST13:SCL SCL            
 U4:13 DATA0              FX2:50 PD5              
 U4:14 nCONFIG            FX2:51 PD6              
 U4:16 CLK0               FX2:13 IFCLK              # 50 ohm
@@ -22,6 +24,8 @@ U4:55                    U6:12 VPO7
 U4:57                    U1:5 SDATA_OUT          
 U4:59                    U1:8 SDATA_IN           
 U4:61                    U1:10 SYNC              
+U4:67                    U3:69 AD[0]             
+U4:68                    U3:68 AD[1]             
 U4:75                    U3:23 CBEN[3]           
 U4:85                    U3:48 AD[15]            
 U4:86 CONF_DONE          FX2:33 PA0/INT0#        
@@ -37,8 +41,10 @@ U4:99                    U3:39 IRDYN
 U4:100 IO/DPCLK          U3:37 FRAMEN            
 U4:109                   U3:26 AD[22]            
 U4:110                   U3:25 AD[23]            
+U4:111                   U3:58 CBEN[0]           
 U4:112                   U3:21 AD[24]            
 U4:124                   FX2:40 PA7/FLAGD/SLCS#  
+U4:125                   U3:8 GNTN               
 U4:127                   FX2:1 RDY0/SLRD         
 U4:128                   FX2:2 RDY1/SLWR         
 U4:129                   FX2:39 PA6/PKTEND       
@@ -52,6 +58,9 @@ U4:138 GND               FX2:47 PD2
 U4:139                   FX2:31 CTL2/FLAGC       
 U4:140                   FX2:30 CTL1/FLAGB       
 U4:141                   FX2:29 CTL0/FLAGA       
+U4:142                   U6:24 SCL               
+U4:142                   U7:21 SCLOCK            
+U6:23 SDA                FX2:15 SCL              
 
 # Tested, no connection:
 FX2:1  FX2:2
@@ -67,4 +76,8 @@ U4:93: rechecked, correct
 U1:6: rechecked, pin 93 correct
 U1:10: connected to 61
 U3:9: no direct connection to fpga
-U3:69: goes to an internal plane or track via 160k resistor, not gnd
+U3:69: indeed 67
+U4:142: via 50 ohms
+U3:23: yes, 23 to 75 is correct
+U3:68: indeed connected to fpga 68
+U3:11: goes to fpga 92 verified
