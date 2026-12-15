@@ -164,9 +164,27 @@ CRUCIAL = {
     'U1:10': 'AC-link SYNC: expected U4 61 (bitstream)',
     'U1:6': 'BIT_CLK: recheck U4 93 (the tracer marker was half a pitch off before the chips.py fix)',
 }
-_traced, _pci_crucial = pci_candidates()
-for _k in _pci_crucial:
-    CRUCIAL[_k] = 'PCI ' + _traced.get(_k, ([], ''))[1]
+_traced, _ = pci_candidates()
+# Minimal PCI set: one end per bundle whose trace order is fixed (the rest follows; AD bit order is then
+# checked from a config read of the FW3226's known ID/class constants), plus every signal with no usable
+# photo route (via-routed, handshake, clock, arbiter). IDSEL (U3 24) is a resistor to an AD line: found
+# by trying the 32 AD bits in software. PAR (46) is not needed for a first config read.
+PCI_MIN = {
+    21: 'upper bundle end (AD24, expect U4 109); the other end is U4 124 = INTA#, already measured',
+    69: 'lower bundle end (AD0, expect U4 67)',
+    48: '48/49/50 group (AD15-13, expect U4 85)',
+    26: 'middle bundle end (AD22, expect U4 108, +-1)',
+    23: 'C/BE3#: via-routed',
+    25: 'AD23: via-routed (U4 125 or 111?)',
+    36: 'C/BE2#: via-routed',
+    37: 'FRAME#: via-routed',
+    39: 'IRDY#', 40: 'TRDY#', 41: 'DEVSEL#', 42: 'STOP#', 47: 'C/BE1#',
+    11: 'PCI clock: from U4 125, U4 92, or the FX2 IFCLK net?',
+    9: 'REQ#: inner layer (U4 126?)',
+}
+for _p, _why in PCI_MIN.items():
+    _c = _traced.get('U3:%d' % _p, ([], ''))[1]
+    CRUCIAL['U3:%d' % _p] = 'PCI ' + _why + ('. ' + _c if _c else '')
 LATER = {'U6:25': 'RTCO', 'U6:26': 'RTS0', 'U6:27': 'RTS1', 'U6:40': 'CE (from FX2 PD?)'}
 for p in (13, 14, 24, 86, 87):
     LATER['U4:%d' % p] = 'FPGA config pin (only for an own FX2 loader)'
