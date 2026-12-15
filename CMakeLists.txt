@@ -267,6 +267,7 @@ if(EXISTS ${CMAKE_SOURCE_DIR}/src/api/pin_api.c)
             ${CMAKE_SOURCE_DIR}/firmware/fpga-ohci.bin
             ${CMAKE_SOURCE_DIR}/firmware/fpga-capture.bin
             ${CMAKE_SOURCE_DIR}/firmware/fpga-render.bin
+            ${CMAKE_SOURCE_DIR}/firmware/fpga-rawcap.bin
             ${CMAKE_SOURCE_DIR}/firmware/fx2-marvin.bin
             ${CMAKE_SOURCE_DIR}/firmware/README.md
             $<TARGET_FILE_DIR:marvin-core>/firmware)
@@ -303,6 +304,22 @@ if(EXISTS ${CMAKE_SOURCE_DIR}/src/api/pin_api.c)
         set_target_properties(MarvinCaptureCLI PROPERTIES
             BUILD_WITH_INSTALL_RPATH ON
             INSTALL_RPATH "${_pin_cli_rpath}")
+    endif()
+
+    # MarvinRawCapture: raw SAA7113 ADC samples with our own FPGA design (docs/rawcap.md). Linked
+    # statically against the core like the playout programs; finds firmware/ next to itself.
+    add_executable(MarvinRawCapture src/cli/marvin_rawcap.c)
+    target_link_libraries(MarvinRawCapture PRIVATE pinnacle_devsel pinnacle_core pinnacle_engine_pure
+        Threads::Threads)
+    if(WIN32)
+        target_link_options(MarvinRawCapture PRIVATE -static-libgcc -Wl,-Bstatic -lwinpthread -Wl,-Bdynamic)
+    endif()
+    if(APPLE AND DEFINED _pin_libusb_id AND DEFINED _pin_libusb_name)
+        add_custom_command(TARGET MarvinRawCapture POST_BUILD
+            COMMAND install_name_tool -change ${_pin_libusb_id}
+                @loader_path/${_pin_libusb_name} $<TARGET_FILE:MarvinRawCapture>
+            COMMAND codesign --force --sign - $<TARGET_FILE:MarvinRawCapture>
+            VERBATIM)
     endif()
 
     # MarvinPlayoutDV: DV/HDV playout and the virtual deck, and MarvinPlayoutAnalog: analog

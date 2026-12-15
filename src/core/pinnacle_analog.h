@@ -150,6 +150,11 @@ pinnacle_status_t pinnacle_analog_set_picture(pinnacle_analog_t *a, const pinnac
 pinnacle_status_t pinnacle_analog_set_fixed_field_rate(pinnacle_analog_t *a, int fixed);
 pinnacle_status_t pinnacle_analog_get_status(pinnacle_analog_t *a, pinnacle_analog_status_t *st);
 
+/* Decoder reset and set-up for cfg (init table, standard, input, picture) without the capture
+ * block, for own FPGA designs. */
+pinnacle_status_t pinnacle_analog_decoder_setup(pinnacle_device_t *dev,
+                                               const pinnacle_analog_config_t *cfg);
+
 /* For analog playout: the decoder initialised and free-running at std's field rate. Its
  * line-locked clock runs the FPGA and the encoder (pinnacle_render.c). */
 pinnacle_status_t pinnacle_analog_decoder_freerun(pinnacle_device_t *dev, pinnacle_std_t std);

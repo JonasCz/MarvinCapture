@@ -8,6 +8,7 @@ The Studio 500-USB's FPGA has no flash: the host uploads one of three
 | `fpga-ohci.bin` | DV / HDV over FireWire |
 | `fpga-capture.bin` | Analog capture (composite / S-video + line audio) |
 | `fpga-render.bin` | Analog playout (composite / S-video + line audio out; `MarvinPlayoutAnalog`, 700-USB class) |
+| `fpga-rawcap.bin` | **Our own design** (not the vendor's): raw ADC samples + audio for `MarvinRawCapture`. Built from `fpga/rawcap` (docs/rawcap.md) |
 
 Every supported model (500/510/700/710 and MovieBox Deluxe) uses the same
 files: the vendor driver embeds one set of bitstreams for every PID except the

@@ -62,3 +62,4 @@ packaging/
 # --- Local reference material (not redistributable) -----------------------
 docs/board-photos-highres/
 docs/datasheets/
+fpga/rawcap/out/

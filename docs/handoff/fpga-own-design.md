@@ -211,11 +211,29 @@ Measured [M] (FW3226 pin -> FPGA pin):
    (`docs/analog.md`) so `pinnacle_analog_open()` works unchanged. Then add what the vendor design lacks
    (for example other formats, VBI lines, or a different audio rate).
 
+## 4a. Status (2026-12-15): rawcap built and working
+
+`fpga/rawcap` is designs 1 and 3 combined, plus audio (design 4): raw SAA7113 ADC samples (VIPB = 1)
+and AC'97 line-in, in 512-byte packets with a sequence number, on EP 0x82 in alt 3. It also has an I2C
+slave at 0xf0 for configuration. Host tool: `MarvinRawCapture` ([docs/rawcap.md](../rawcap.md)).
+Confirmed on the 700-USB:
+
+- **FD order** (144 = FD7, 1..7 = FD6..FD0): right. 56 M test-pattern bytes arrived in order.
+- **Flags:** FLAGB = full of the FIFOADR-selected FIFO, active-high; the strobes are active-high (the
+  classic-firmware values hold on the 700 firmware). After FIFO reset (opcode 08) the AUTOIN packets
+  are 512 bytes and aligned.
+- **I2C slave at 0xf0** on 142 (SCL, input) / 143 (SDA, open drain): the FX2's config opcodes 01/02
+  read and write it.
+- **VPO bit order** (2.4): right. The raw Y shows clean 864-sample lines and the picture.
+- **AC-link:** codec ready, 48 kHz frames, the AC'97 register path works. With no audio connected the
+  samples are only noise, so the level has not been checked.
+- **Rate:** 27.6 MB/s sustained (92 % of the 30 MB/s IFCLK ceiling) with no drops in 60 s.
+
 ## 5. Open points
 
 1. **The FX2-to-FPGA command protocol** (2.6): disassemble the EEPROM firmware. It is needed for a drop-in
    capture design and for decoder setup through the existing host code.
-2. Flag polarity and assignment on the 700 firmware: the classic-firmware values are assumed. Design 1 settles it.
+2. ~~Flag polarity and assignment on the 700 firmware~~: settled by rawcap (4a).
 3. ADV7179 (playout) lines: 54, 56 and maybe 58/60/62 [I], plus the encoder's clock and reset.
 4. PCI: the source of PCLK, the C/BE3# conflict and AD0 (section 6), then the bit order from a config read.
 5. The 500/510 boards: same FPGA pinout assumed (same images); spot-check FD and IFCLK on a 510.

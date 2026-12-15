@@ -29,6 +29,7 @@
 #        MarvinCaptureCLI           the command-line program
 #        MarvinPlayoutDV              plays DV/HDV files out as a virtual deck (docs/playout.md); it
 #                                   links the core statically and finds firmware/ next to itself
+#        MarvinRawCapture           raw SAA7113 ADC samples with the rawcap FPGA design (docs/rawcap.md)
 #        MarvinPlayoutAnalog        plays uncompressed video and PCM audio out of the analog outputs
 #                                   (docs/playout-analog.md); likewise static, finds firmware/ itself
 #        libmarvin-core.dylib       the core library (.so on Linux)
@@ -157,14 +158,14 @@ fi
 # --- 3. Assemble build/<os>-<arch>/dist ----------------------------------------------
 step "Assembling build/${PLATFORM}/dist"
 mkdir -p "${DIST}"
-cp -f "${CORE}/MarvinCaptureCLI" "${CORE}/MarvinPlayoutDV" "${CORE}/MarvinPlayoutAnalog" "${DIST}/"
+cp -f "${CORE}/MarvinCaptureCLI" "${CORE}/MarvinPlayoutDV" "${CORE}/MarvinPlayoutAnalog" "${CORE}/MarvinRawCapture" "${DIST}/"
 cp -f "${CORE}/${CORE_LIB}" "${DIST}/"
 [[ -n "${LIBUSB_LIB}" ]] && cp -f "${CORE}/${LIBUSB_LIB}" "${DIST}/"
 # After the libraries are in dist: the CLI loads them (a clean tree has no dist yet).
 "${ROOT}/scripts/sync-cli-help.sh" "${DIST}/MarvinCaptureCLI"   # help text -> docs/cli.md
 rm -rf "${DIST}/firmware"
 mkdir -p "${DIST}/firmware"
-cp -f "${ROOT}/firmware/fpga-ohci.bin" "${ROOT}/firmware/fpga-capture.bin" "${ROOT}/firmware/fpga-render.bin" \
+cp -f "${ROOT}/firmware/fpga-ohci.bin" "${ROOT}/firmware/fpga-capture.bin" "${ROOT}/firmware/fpga-render.bin" "${ROOT}/firmware/fpga-rawcap.bin" \
       "${ROOT}/firmware/fx2-marvin.bin" "${ROOT}/firmware/README.md" "${DIST}/firmware/"
 
 # --- 4. GUI --------------------------------------------------------------------------
@@ -240,7 +241,7 @@ fi
 
 # --- Check ---------------------------------------------------------------------------
 step "Checking build/${PLATFORM}/dist"
-expect=(MarvinCaptureCLI MarvinPlayoutDV MarvinPlayoutAnalog "${CORE_LIB}" ${LIBUSB_LIB}
+expect=(MarvinCaptureCLI MarvinPlayoutDV MarvinPlayoutAnalog MarvinRawCapture "${CORE_LIB}" ${LIBUSB_LIB}
         firmware/fpga-ohci.bin firmware/fpga-capture.bin firmware/fpga-render.bin firmware/fx2-marvin.bin firmware/README.md)
 [[ "${OS}" == macos && "${SKIP_GUI}" -eq 0 ]] && expect+=(MarvinCapture.app/Contents/MacOS/MarvinCapture
         MarvinCapture.app/Contents/Info.plist MarvinCapture.app/Contents/Resources/AppIcon.icns
