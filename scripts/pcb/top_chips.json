@@ -1,0 +1,181 @@
+{
+ "U4_EP1C3": {
+  "corners": [
+   [
+    1681,
+    2534
+   ],
+   [
+    2543,
+    2534
+   ],
+   [
+    2543,
+    3366
+   ],
+   [
+    1681,
+    3366
+   ]
+  ],
+  "body_mm": 20,
+  "pitch_mm": 0.5,
+  "pins_per_side": 36,
+  "foot_mm": 0.75,
+  "dot": [
+   1760,
+   2606
+  ],
+  "part": "EP1C3T144C8N Cyclone FPGA, TQFP-144",
+  "pkg": "QFP"
+ },
+ "U3_FW3226": {
+  "corners": [
+   [
+    3440,
+    1832
+   ],
+   [
+    4040,
+    1832
+   ],
+   [
+    4040,
+    2430
+   ],
+   [
+    3440,
+    2430
+   ]
+  ],
+  "body_mm": 14,
+  "pitch_mm": 0.5,
+  "pins_per_side": 25,
+  "foot_mm": 0.75,
+  "dot": [
+   3980,
+   2365
+  ],
+  "part": "Agere LFW3226-100 1394a link/PHY (FW3226), TQFP-100",
+  "pkg": "QFP"
+ },
+ "U6_SAA7113": {
+  "corners": [
+   [
+    4285,
+    4332
+   ],
+   [
+    4720,
+    4332
+   ],
+   [
+    4720,
+    4765
+   ],
+   [
+    4285,
+    4765
+   ]
+  ],
+  "body_mm": 10,
+  "pitch_mm": 0.8,
+  "pins_per_side": 11,
+  "foot_mm": 1.2,
+  "dot": [
+   4650,
+   4690
+  ],
+  "part": "Philips SAA7113H video decoder, QFP-44",
+  "pkg": "QFP"
+ },
+ "U1_EMP202": {
+  "corners": [
+   [
+    4685,
+    3265
+   ],
+   [
+    4980,
+    3265
+   ],
+   [
+    4980,
+    3565
+   ],
+   [
+    4685,
+    3565
+   ]
+  ],
+  "body_mm": 7,
+  "pitch_mm": 0.5,
+  "pins_per_side": 12,
+  "foot_mm": 0.75,
+  "dot": [
+   4722,
+   3528
+  ],
+  "part": "eMPIA EMP202 AC97 codec, LQFP-48",
+  "pkg": "QFP"
+ },
+ "FX2": {
+  "corners": [
+   [
+    1450,
+    1525
+   ],
+   [
+    1780,
+    1525
+   ],
+   [
+    1780,
+    1860
+   ],
+   [
+    1450,
+    1860
+   ]
+  ],
+  "body_mm": 8,
+  "dot": [
+   1740,
+   1558
+  ],
+  "part": "Cypress CY7C68013A-56LFXC (FX2LP), QFN-56",
+  "pins_per_side": 14,
+  "pitch_mm": 0.5,
+  "pkg": "QFN"
+ },
+ "U7_ADV7179": {
+  "corners": [
+   [
+    2795,
+    1095
+   ],
+   [
+    3035,
+    1095
+   ],
+   [
+    3035,
+    1330
+   ],
+   [
+    2795,
+    1330
+   ]
+  ],
+  "body_mm": 6,
+  "fit": false,
+  "dot": [
+   2820,
+   1305
+  ],
+  "part": "ADI ADV7179KCPZ video encoder, LFCSP-40",
+  "pins_per_side": 10,
+  "pitch_mm": 0.5,
+  "pkg": "QFN"
+ }
+}
