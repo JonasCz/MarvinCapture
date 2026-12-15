@@ -181,10 +181,11 @@ item 1).
 2. **PD1/PD2 recorded against FPGA pins 136/138.** Those are FPGA ground pins; the notes say "10 k to
    ground", so the entries mean "pulled down", not an FPGA connection. They are listed that way in
    `board-connections-700usb.txt`.
-3. **VPO bit order** is interleaved (47=3, 48=2, 49=4, 50=1, 51=5, 52=0, 53=6, 55=7). That is plausible for a
-   fan-out, but each measurement went through a 47 ohm pack: recheck two of them (e.g. VPO0 and VPO7) in
-   resistance mode to rule out a neighbour. Design 2 can also confirm the whole order: with the decoder
-   outputting a colour bar, SAV/EAV codes (FF 00 00 XY) show the bit order.
+3. **VPO bit order** is interleaved (47=3, 48=2, 49=4, 50=1, 51=5, 52=0, 53=6, 55=7). No measurement needed:
+   the pins are inputs, so a wrong order is harmless, and one raw capture settles it. Blanking carries
+   0x80/0x10 (bits 7 and 4). SAV/EAV codes `FF 00 00 XY` allow only 8 XY values (bit 7 = 1, bits 3-0 =
+   protection bits of F/V/H). Data never contains 00/FF. Brute-forcing all 8! = 40,320 permutations
+   against a capture leaves the right one, which is then fixed in the design.
 4. **SYNC (U1 10)** has no recorded FPGA end. Measure U1 10 against FPGA 61 (expected).
 5. **IFCLK series value** "50 ohm" is presumably a 47-51 ohm series resistor. That is fine, but an own design
    should not drive pin 16 (it is a dedicated input anyway).
