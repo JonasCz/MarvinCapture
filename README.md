@@ -21,25 +21,26 @@ Modern, native GUIs for Windows, Mac & Android, plus a flexible command-line app
 
 ![screenshot MacOS](docs/images/screenshot-mac.jpg)
 
-* Native applications for Mac/Windows
+**Apps & tools:**
+* Native applications for Mac/Windows/Android
 * Application for Android, (intended mostly for use with tapeless camcorder setups, does not have all features) ([screenshot](docs/images/MarvinCapture-android-screenshot.avif))
-* Command-line interface for Mac/Windows/Linux, exposing all features that the GUI has and designed for use in automated piplelines, exposing deck controls/capture actions, and timeouts. The GUI can also be launched via command line and given configuration and actions to execute.
-* Both sharing a user-space LibUSB based driver.
-* Support for multiple instances at a time, each instance can connect to a different device.
-* DV capture, (dv/avi/mov)
-* HDV capture, including devices which Pinnacle didn't market as supporting it. (ts/m2t/mov/mkv)
-* Composite / S-video capture, to uncompressed AVI or FFV1 + FLAC in MKV. YUY2 video (4:2:2, 8-bit) and 48 kHz stereo PCM, 16-bit.
-* Scene-splitting by timecode (DV/HDV)
-* Auto-stop (timeout) on no input signal signal (DV/HDV/analog)
-* Auto-stop after a time limit (DV/HDV/analog)
-* Retry of bad sections: damaged stretches of tape are wound back, read again and merged on the fly, keeping the best of every read (DV block by block, HDV GOP by GOP), into any output format. Close bad spots are re-read in one go; camera quirks (re-encoding, muted or copied audio) are recognised from the frames themselves. See [docs/retry.md](docs/retry.md). (DV/HDV)
-* Deck control, FF, REW, Play, Pause, (DV/HDV)
-* Manual capture withoug use of deck control. (DV/HDV/analog)
-* Automatic capture, rewind tape, start playback and capture. (DV/HDV)
-* Playout command line tools: `MarvinPlayoutDV` plays DV/HDV files out over FireWire as a virtual deck ([docs/playout.md](docs/playout.md)); `MarvinPlayoutAnalog` plays uncompressed video and PCM audio out of the composite / S-Video / line outputs on devices that have output ([docs/playout-analog.md](docs/playout-analog.md)).
-* Lots of status info, error % (DV/HDV), disk space info, full-quality live audio and video preview, and lots of other stuff.
+* Command-line interface for Mac/Windows/Linux, exposing all features that the GUI has and designed for automated use, exposing deck controls/capture actions, and timeouts. The GUI can also be launched via command line and given configuration and actions to execute.
+* Playout tools (`MarvinPlayoutDV` and `MarvinPlayoutAnalog`), for sending out DV, and analog on devices with outputs.
 
-I use it for DV capture on Windows on a daily basis, so that part is well tested, other features are less tested.
+**FireWire/DV**:
+* DV capture, (dv/avi/mov, lossless and non-lossless options)
+* HDV capture, including devices which Pinnacle didn't market as supporting it (ts/m2t/mov/mkv, lossless and non-lossless options)
+* Scene-splitting by timecode
+* Retry of bad sections: damaged stretches of tape are wound back, read again and merged on the fly
+* Deck control, FF, REW, Play, Pause
+* Automatic capture, rewind tape, start playback and capture until  recording end, or time limit
+
+**Analog**:
+* Composite / S-video capture, to uncompressed AVI or FFV1 + FLAC in MKV. YUY2 video (4:2:2, 8-bit) and 48 kHz stereo PCM, 16-bit.
+* Auto-stop (timeout) on no input signal signal.
+* Auto-stop after a time limit.
+
+I use it for DV capture on Windows on a daily basis, so that part is well tested, other features, notably analog, are less tested.
 
 ## Supported hardware:
 
