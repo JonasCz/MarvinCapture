@@ -122,7 +122,8 @@ playout design may drive them only after the SAA7113 outputs are tri-stated over
   against FX2 15 = SCL, but the adjacent FX2 pad 16 is SDA, so most likely SDA-SDA]. Header ST13 to FPGA 142
   read 500 k ohm, so how SCL reaches 142 (50 ohm to SAA7113 24) is not fully traced; the software test below
   settles it.
-- **Safe test later (software only, no risk):** cold device, our existing driver. `power_up()` reads the
+- **Done 2026-12-15 (5a): the decoder answers (version 0x11) before any design is loaded.** The test:
+  cold device, our existing driver. `power_up()` reads the
   SAA7113 version over I2C before any FPGA design is loaded, and logs "video decoder at I2C 0x4a answered" or
   "does not answer before the FPGA design is loaded". If it answers, the FX2 masters the bus directly and
   our design only needs the 0xf0 slave. A pin-monitor design (all pads inputs, section 4) then shows 142/143
@@ -218,6 +219,23 @@ Measured [M] (FW3226 pin -> FPGA pin):
 3. ADV7179 (playout) lines: 54, 56 and maybe 58/60/62 [I], plus the encoder's clock and reset.
 4. PCI: the source of PCLK, the C/BE3# conflict and AD0 (section 6), then the bit order from a config read.
 5. The 500/510 boards: same FPGA pinout assumed (same images); spot-check FD and IFCLK on a 510.
+
+## 5a. Hardware check with the vendor designs (2026-12-15, macOS, 700-USB behind a hub)
+
+All three vendor designs load and every IC answers through the existing tools:
+
+| Design | Command | Result |
+|---|---|---|
+| capture | `MarvinCaptureCLI --debug -i composite --wait wallclock=00:00:05` | upload 1.0 s, decoder table written, SAA7113 status 0x1f read (0xc0: no signal, 50 Hz), 128 frames of the read loop, exit 0 |
+| render | `MarvinPlayoutAnalog --debug --bars` | ADV7179 at 0x54 answers (regs 00..18 `05 90 00 08 ...`), bars at 40.00 ms/frame, 247 frames, 0 repeated |
+| ohci | `MarvinCaptureCLI --debug --rew --wait` | FW3226 link up: vendor status 0x81, config ROM read (GUID 36959603128d3000), self-ID done, node 0 of 1; exit 3 only because no camera was attached |
+
+**Cold-start I2C test (2.6): passed.** After a replug, the analog command as the first run went through
+`power_up()` (0c answered 01) and logged "video decoder at I2C 0x4a answered, chip version 11" **before**
+the FPGA upload. So the FX2 masters the decoder bus on its own; an own design needs only the 0xf0 slave on
+142/143 (and may leave the bus alone entirely if it needs no registers).
+
+The 700 has warm start disabled (`warm_ok`), so every run re-uploads (about 2-3 s).
 
 ## 6. Things that need rechecking (possible mistakes)
 
