@@ -49,6 +49,14 @@ def fw_names(md):
     return out
 
 
+# nets that can legitimately have several partners (shared buses, clocks, I2C, GPIO fan-out): these stay
+# suggested even after one connection has been found
+MULTI = ({'U6:%d' % p for p in (12, 13, 14, 15, 17, 19, 20, 21, 22)} | {'U4:%d' % p for p in range(47, 57)} |
+         {'U4:%d' % p for p in (16, 17, 92, 93, 142, 143)} |
+         {'FX2:%d' % p for p in [13, 15, 16, 42] + list(range(45, 53))} |
+         {'U7:%d' % p for p in range(1, 41)} | {'ST13:SCL', 'ST13:SDA', 'U1:11', 'U6:40'})
+
+
 def prio(k, chip, nm):
     if k in CRUCIAL:
         return 'crucial'
@@ -155,14 +163,14 @@ def main(fwmd, out):
             nm = names[chip].get(p, 'IO' if chip == 'U4' else '')
             pins.append({'id': key(chip, p), 'chip': chip, 'pin': p, 'name': nm,
                          'x': round(float(xy[0]), 1), 'y': round(float(xy[1]), 1), 'nx': float(n[0]), 'ny': float(n[1]),
-                         'prio': prio(key(chip, p), chip, nm), 'why': CRUCIAL.get(key(chip, p), LATER.get(key(chip, p), '')),
+                         'multi': key(chip, p) in MULTI, 'prio': prio(key(chip, p), chip, nm), 'why': CRUCIAL.get(key(chip, p), LATER.get(key(chip, p), '')),
                          'power': bool(re.match(r'^(VCC|VDD|VSS|Vss|GND|AGND|AVCC|VSSA|VDDA|PLLV|AVDD|DVDD|DVSS|AVSS)', nm))})
     for i in range(1, 11):
         col, row = (i - 1) % 2, (i - 1) // 2
-        pins.append({'id': key('ST5', i), 'chip': 'ST5', 'pin': i, 'name': '', 'prio': 'later', 'why': 'JTAG header', 'x': 3036 + col * 127,
+        pins.append({'id': key('ST5', i), 'chip': 'ST5', 'pin': i, 'name': '', 'prio': 'later', 'why': 'JTAG header', 'multi': False, 'x': 3036 + col * 127,
                      'y': 4990 + row * 127, 'nx': -1 if col == 0 else 1, 'ny': 0, 'power': False})
     for nm, x in (('SCL', 360), ('GND', 485), ('3V3', 610), ('SDA', 735)):
-        pins.append({'id': key('ST13', nm), 'chip': 'ST13', 'pin': nm, 'name': nm, 'prio': 'done', 'why': '', 'x': x, 'y': 2800,
+        pins.append({'id': key('ST13', nm), 'chip': 'ST13', 'pin': nm, 'name': nm, 'prio': 'done', 'why': '', 'multi': key('ST13', nm) in MULTI, 'x': x, 'y': 2800,
                      'nx': 0, 'ny': -1, 'power': nm in ('GND', '3V3')})
     # findings from the first continuity session (probe-list.md)
     found = [('FX2:13', 'U4:16', '50 ohm'), ('U4:134', 'FX2:36', ''), ('U4:132', 'FX2:35', ''),

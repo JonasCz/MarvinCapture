@@ -47,9 +47,11 @@
       <label><input type="checkbox" id="cAllSug"> show all suggestions</label>
     </div>
     <small>
-      Click a pin to select it. Click another pin to add / remove a connection to the selected one.
+      Click a pin to select it: its suggested partners show as green dashed wires and stay while you pan/zoom.
+      Click another pin to add / remove a connection. Suggestions already connected elsewhere are hidden
+      (except shared buses, clocks, I2C, GPIO).
       Right-click a pin to mark "tested: no connection" (again to clear). Shift-click selects without
-      connecting. Esc or a click on empty board clears. Drag to pan, wheel to zoom. Saved automatically.<br>
+      connecting. Esc or a click on an empty spot clears. Drag to pan, wheel to zoom. Saved automatically.<br>
       <span class="key" style="background:#3f3"></span>suggested partner
       <span class="key" style="background:#fc4"></span>connected
       <span class="key" style="background:#f55"></span>tested: no
@@ -136,6 +138,22 @@ function negsOf(id) {
   return out;
 }
 
+// suggestions minus pins already connected to something else (unless that pin may have several partners)
+let partnerMap = new Map();
+function rebuildPartners() {
+  partnerMap = new Map();
+  for (const c of db.connections) {
+    if (!partnerMap.has(c.a)) partnerMap.set(c.a, []); if (!partnerMap.has(c.b)) partnerMap.set(c.b, []);
+    partnerMap.get(c.a).push(c.b); partnerMap.get(c.b).push(c.a);
+  }
+}
+function takenBy(x, id) {
+  const ps = partnerMap.get(x) || [];
+  if (!ps.length || ps.includes(id) || (byId[x] && byId[x].multi)) return null;
+  return ps;
+}
+function sugOf(id) { return (suggest[id] || []).filter(x => !takenBy(x, id)); }
+
 function draw() {
   if (!data) return;
   const dpr = devicePixelRatio;
@@ -148,7 +166,8 @@ function draw() {
 
   const cons = conSet();
   const connected = new Set(); db.connections.forEach(c => { connected.add(c.a); connected.add(c.b); });
-  const sug = new Set(sel ? (suggest[sel] || []) : []);
+  rebuildPartners();
+  const sug = new Set(sel ? sugOf(sel) : []);
   const part = new Set(sel ? partnersOf(sel) : []);
   const negs = new Set(sel ? negsOf(sel) : []);
   const showAll = document.getElementById('cAllSug').checked;
@@ -164,16 +183,18 @@ function draw() {
       ctx.lineWidth = (hot ? 2.5 : 1.2) * dpr;
       ctx.beginPath(); ctx.moveTo(...toScr(A.x, A.y)); ctx.lineTo(...toScr(B.x, B.y)); ctx.stroke();
     }
-    if (sel) {
-      ctx.setLineDash([6 * dpr, 6 * dpr]); ctx.strokeStyle = 'rgba(80,255,80,0.6)'; ctx.lineWidth = 1.2 * dpr;
-      const S = byId[sel];
-      for (const id of sug) { if (part.has(id)) continue; const P = byId[id]; if (!P) continue; ctx.beginPath(); ctx.moveTo(...toScr(S.x, S.y)); ctx.lineTo(...toScr(P.x, P.y)); ctx.stroke(); }
-      ctx.setLineDash([]);
-    }
+  }
+  // selection ratsnest: stays until a click on an empty spot (or Esc)
+  if (sel && byId[sel]) {
+    const S = byId[sel];
+    ctx.setLineDash([7 * dpr, 5 * dpr]); ctx.strokeStyle = 'rgba(60,255,60,0.95)'; ctx.lineWidth = 2 * dpr;
+    for (const id of sug) { if (part.has(id)) continue; const P = byId[id]; if (!P) continue; ctx.beginPath(); ctx.moveTo(...toScr(S.x, S.y)); ctx.lineTo(...toScr(P.x, P.y)); ctx.stroke(); }
+    ctx.setLineDash([]); ctx.strokeStyle = '#fc4'; ctx.lineWidth = 3 * dpr;
+    for (const id of part) { const P = byId[id]; if (!P) continue; ctx.beginPath(); ctx.moveTo(...toScr(S.x, S.y)); ctx.lineTo(...toScr(P.x, P.y)); ctx.stroke(); }
   }
   // hover ratsnest: suggested partners (cyan dashed) and recorded connections (bright)
   const hov = hover && hover !== sel ? hover : null;
-  const hovSug = new Set(hov ? (suggest[hov] || []) : []), hovPart = new Set(hov ? partnersOf(hov) : []);
+  const hovSug = new Set(hov ? sugOf(hov) : []), hovPart = new Set(hov ? partnersOf(hov) : []);
   if (hov && byId[hov]) {
     const H = byId[hov];
     ctx.lineWidth = 2 * dpr; ctx.setLineDash([5 * dpr, 4 * dpr]); ctx.strokeStyle = 'rgba(0,230,255,0.9)';
@@ -269,7 +290,16 @@ function refresh() {
   if (sel) {
     const p = byId[sel]; selEl.textContent = sel; selEl.className = ''; nm.textContent = (p.name || '') + (p.why ? ' — ' + p.why : '') + (p.prio ? '  [' + p.prio + ']' : '');
     const part = new Set(partnersOf(sel)), neg = new Set(negsOf(sel));
-    for (const id of (suggest[sel] || [])) lS.appendChild(li(id, part.has(id) ? 'con' : neg.has(id) ? 'neg' : 'sug', part.has(id) ? '  ✓' : neg.has(id) ? '  ✗' : ''));
+    rebuildPartners();
+    for (const id of (suggest[sel] || [])) {
+      const t = takenBy(id, sel);
+      if (t) continue;
+      lS.appendChild(li(id, part.has(id) ? 'con' : neg.has(id) ? 'neg' : 'sug', part.has(id) ? '  ✓' : neg.has(id) ? '  ✗' : ''));
+    }
+    for (const id of (suggest[sel] || [])) {
+      const t = takenBy(id, sel);
+      if (t) lS.appendChild(li(id, 'dim', '  (taken: ' + t.join(', ') + ')'));
+    }
     for (const id of part) { const c = db.connections.find(c => key(c.a, c.b) === key(sel, id)); lC.appendChild(li(id, 'con', c && c.note ? '  (' + c.note + ')' : '')); }
     for (const id of neg) lN.appendChild(li(id, 'neg'));
     note.value = db.notes[sel] || ''; note.disabled = false;
@@ -285,6 +315,7 @@ const CHIPS = [['U4', 'U4 EP1C3 (FPGA)'], ['FX2', 'FX2 CY7C68013A'], ['U3', 'U3 
   ['U1', 'U1 EMP202'], ['U7', 'U7 ADV7179'], ['ST5', 'ST5 header'], ['ST13', 'ST13 header']];
 const openChips = new Set(['U4']);
 function renderPending() {
+  rebuildPartners();
   const box = document.getElementById('pend'); box.innerHTML = '';
   const f = document.getElementById('pFilter').value;
   const want = p => f === 'all' ? true : f === 'sug' ? (suggest[p.id] || []).length > 0 : f === 'later' ? p.prio === 'crucial' || p.prio === 'later' : p.prio === 'crucial';
@@ -300,8 +331,8 @@ function renderPending() {
     d.appendChild(sm);
     for (const p of list) {
       const e = document.createElement('span');
-      e.className = 'pp ' + (negAny.has(p.id) ? 'x' : (suggest[p.id] || []).length ? 's' : 'n');
-      e.textContent = p.pin; e.title = label(p.id) + (p.why ? '\n' + p.why : '') + ((suggest[p.id] || []).length ? '\nsuggested: ' + suggest[p.id].join(', ') : '');
+      e.className = 'pp ' + (negAny.has(p.id) ? 'x' : sugOf(p.id).length ? 's' : 'n');
+      e.textContent = p.pin; e.title = label(p.id) + (p.why ? '\n' + p.why : '') + (sugOf(p.id).length ? '\nsuggested: ' + sugOf(p.id).join(', ') : '');
       e.onmouseenter = () => { hover = p.id; draw(); };
       e.onmouseleave = () => { if (hover === p.id) { hover = null; draw(); } };
       e.onclick = () => { sel = p.id; refresh(); center(p.id); };
@@ -333,7 +364,7 @@ window.addEventListener('mousemove', e => {
   if (drag) { const dx = (e.clientX - drag[0]) * devicePixelRatio, dy = (e.clientY - drag[1]) * devicePixelRatio; if (Math.abs(dx) + Math.abs(dy) > 4) moved = true; ox = drag[2] + dx; oy = drag[3] + dy; draw(); }
   else if (e.target === cv) {
     const r = cv.getBoundingClientRect(); const p = pinAt((e.clientX - r.left) * devicePixelRatio, (e.clientY - r.top) * devicePixelRatio);
-    st.textContent = p ? label(p.id) + ((suggest[p.id] || []).length ? '  ->  ' + suggest[p.id].slice(0, 8).join(', ') + (suggest[p.id].length > 8 ? ' ...' : '') : '') : '';
+    const sg = p ? sugOf(p.id) : []; st.textContent = p ? label(p.id) + (sg.length ? '  ->  ' + sg.slice(0, 8).join(', ') + (sg.length > 8 ? ' ...' : '') : '') : '';
     const h = p ? p.id : null; if (h !== hover) { hover = h; draw(); }
   }
 });
@@ -341,7 +372,8 @@ window.addEventListener('mouseup', e => {
   if (!drag) return; drag = null; if (moved || e.button !== 0) return;
   const r = cv.getBoundingClientRect(); const p = pinAt((e.clientX - r.left) * devicePixelRatio, (e.clientY - r.top) * devicePixelRatio);
   if (!p) { sel = null; refresh(); return; }
-  if (!sel || e.shiftKey || sel === p.id) { sel = sel === p.id ? null : p.id; refresh(); return; }
+  if (sel === p.id) return;
+  if (!sel || e.shiftKey) { sel = p.id; refresh(); return; }
   toggleConn(sel, p.id);
 });
 cv.addEventListener('contextmenu', e => {
