@@ -1,0 +1,36 @@
+== per-region bit-mask histogram (1=ohci 2=capture 4=render, 7=all three) ==
+L_edge    frames 0-2  {1: 2, 2: 28, 3: 0, 4: 2, 5: 0, 6: 1, 7: 85}
+L_sparse  frames 3-15  {1: 49, 2: 27, 3: 1, 4: 0, 5: 0, 6: 0, 7: 0}
+L_ic      frames 16-22  {1: 26, 2: 90, 3: 1, 4: 10, 5: 4, 6: 0, 7: 0}
+R_ic      frames 915-921  {1: 203, 2: 78, 3: 13, 4: 29, 5: 4, 6: 0, 7: 3}
+R_sparse  frames 922-934  {1: 173, 2: 0, 3: 0, 4: 0, 5: 0, 6: 0, 7: 0}
+R_edge    frames 935-937  {1: 35, 2: 0, 3: 0, 4: 2, 5: 0, 6: 3, 7: 102}
+
+== left/right mirror check (bits common to all three designs) ==
+frame 0 (45 bits) vs 937 (54 bits): shared 45, left-only [], right-only [163, 172, 187, 331, 355, 531, 555, 596, 620]
+frame 1 (20 bits) vs 936 (24 bits): shared 20, left-only [], right-only [171, 347, 539, 612]
+frame 2 (20 bits) vs 935 (24 bits): shared 20, left-only [], right-only [171, 347, 539, 612]
+
+== design-exclusive bits in edge frames (candidate per-pad settings) ==
+  L_edge frame 0 ohci            [116, 172]
+  L_edge frame 0 capture         [257, 305, 360, 408, 570]
+  L_edge frame 0 render          [594, 601]
+  L_edge frame 0 capture+render  [180]
+  L_edge frame 1 capture         [40, 88, 209, 312, 353, 456, 577, 618, 625]
+  L_edge frame 2 capture         [33, 96, 136, 161, 201, 264, 304, 361, 401, 464, 504, 529, 569, 626]
+  R_edge frame 935 ohci            [33, 58, 92, 109, 136, 161, 195, 238, 255, 264, 298, 323, 327, 349, 366, 401, 423, 426, 432, 438, 477, 495, 504, 506, 529, 563, 586, 588, 606, 623]
+  R_edge frame 936 ohci            [498]
+  R_edge frame 937 ohci            [27, 64, 140, 329]
+  R_edge frame 937 render          [279, 471]
+  R_edge frame 937 capture+render  [116, 214, 582]
+
+== position clusters along the frame (gap <= 6 bits) of all bits in edge frames ==
+   (HYPOTHESIS: one cluster ~ one IOE slot or one row; needs Quartus reference designs to confirm)
+  L_edge: 37 clusters: 1-1 9-9 22-33 40-40 60-68 82-104 112-117 124-141 148-148 161-172 180-193 201-214 230-230 257-279 287-296 304-305 312-317 325-325 341-341 353-353 360-361 369-377 390-401 408-408 434-434 450-464 471-472 480-487 496-509 529-529 537-537 553-553 561-561 569-582 594-601 618-618 625-631
+  R_edge: 34 clusters: 1-1 9-9 22-33 58-68 82-92 100-117 124-141 148-148 161-172 185-195 206-206 214-214 230-230 238-238 255-255 263-279 287-298 317-331 341-355 366-377 390-401 423-438 450-450 458-463 471-487 495-509 529-539 553-563 574-574 582-588 596-598 606-612 620-623 631-631
+  L_sparse ohci     set bits  50, distinct offsets  40, clusters(gap<=6) 32
+  L_sparse capture  set bits  28, distinct offsets  20, clusters(gap<=6) 18
+  L_sparse render   set bits   0, distinct offsets   0, clusters(gap<=6) 0
+  R_sparse ohci     set bits 173, distinct offsets 143, clusters(gap<=6) 35
+  R_sparse capture  set bits   0, distinct offsets   0, clusters(gap<=6) 0
+  R_sparse render   set bits   0, distinct offsets   0, clusters(gap<=6) 0
