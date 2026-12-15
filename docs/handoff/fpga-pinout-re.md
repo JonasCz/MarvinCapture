@@ -16,6 +16,10 @@ read, **[I]** inference, **[H]** hypothesis. Nothing in this file reproduces the
   [V on the Deluxe firmware, I for the 500/510 EEPROM firmware, which we have not dumped].
 - **Quartus II 11.0/11.0sp1 Web Edition (free)** is the last free toolchain with Cyclone I [Q]. It is 32-bit x86;
   run it on the x86 Linux host or a VM. Our own design needs only the pin table, not the vendor bitstream.
+- **Update 2026-12-15 (section 12):** with Quartus 11.0 as an oracle the per-pad IOE configuration of the
+  vendor images is decoded exactly and a third of their routing is decoded; outputs, clocks and the FX2/PCI
+  pin groups are identified, inputs are partial. That is enough to start with safe input-only designs over
+  USB; JTAG is no longer the main route.
 - **Estimated effort:** boundary-scan pin table about one weekend once a JTAG adapter and header access exist;
   continuity for the rest a few hours; Quartus bring-up of a first blinking/streaming design a few days. A
   bit-exact decode of the vendor IOE bits (optional) is weeks.
@@ -227,3 +231,97 @@ Accepted changes to the plan above:
 - **Fallback with no decoding:** continuity for all QFP parts plus FX2-firmware toggling with SAMPLE for the QFN
   FX2; then bring up our own design incrementally with every pin an input until proven. This alone is
   sufficient; SAMPLE of the vendor images is a cross-check.
+
+## 12. Bitstream decode with Quartus as oracle (2026-12-15, second pass)
+
+Quartus II 11.0 Web Edition (Linux, `quartus_free_linux.sh` 3.2 GB, sha1 `7381f90b...`) runs in the arm64 OrbStack
+VM `re` under qemu-i386 (OrbStack's binfmt): i386 multiarch libs from archive.ubuntu.com, Cyclone device data
+unpacked from `devices/subscription/cyclone.qda` with `scripts/re/qda_extract.py`, the SSE check in
+`adm/qenv.sh` patched out. A compile (map+fit+asm) takes ~20 s; 8 run in parallel. Quartus images have the
+same 78,422-byte layout and CRCs as the vendor ones [V]. FAST FIT and LogicLock are not licensed in Web
+Edition (warnings only).
+
+**IOE bit map [V].** `gen_coded_designs.py` makes designs in which every one of the 100 user pads gets a random
+mode (unused, in, out, tri-state, bidir, IOE in-register, IOE out-register, pull-up, and in/out/bidir through a
+LAB register next to the pad); `solve_coded.py` finds for each config bit the one pad whose mode sequence
+explains it. 88 designs: ~16.5 bits per pad, **0 wrong bits on 6 held-out designs**. Bit groups: used (3),
+output driver (1), "not pure input" (6, in the replicated frames), IOE input register (~3), IOE output
+register (~2), pull-up (1). Tri-state/bidir/plain output are identical in IOE bits (OE comes through routing).
+The 4 replicated frames hold per-pad electrical settings (drive/standard, not decoded; the vendor values
+differ from Quartus 11 defaults) and probably the input delay chains, which Quartus 11 sets and the vendor
+images leave 0. Left/right-edge pads sit in frames 0-2 / 935-937; top/bottom pads in the LAB-column frames.
+
+**Vendor quirk [V].** The vendor's old Quartus reserved unused pads as inputs, so "IN" in the IOE bits does
+not mean used; pads with an output driver but no output route drive a constant.
+
+**Routing [V on held-out designs].** `quartus_cdb --back_annotate=routing` writes `.rcf` files that name every
+wire of every net. `rcf_parse.py` + `route_decode.py learn` assign config bits to routing-mux inputs from 356
+designs (coded, clock, placement-pinned sets: `gen_clock_designs.py`, `gen_place_designs.py`): held-out edge
+recall 0.96 / precision 0.98, pad input/output/OE routed found 92/74/92 % with **0 false positives**. But only
+**~33 % of the vendor images' routing muxes decode** (90 % for our own designs): the vendor logic uses mux
+inputs our designs never produced. So a mark is reliable, a missing mark proves nothing. Global-clock source
+muxes decode cleanly.
+
+Per-pad tables: `docs/handoff/fpga-re-data/vendor-ioe.txt` (`pin_table.py`: IOE + first-hop evidence) and
+`docs/handoff/fpga-re-data/vendor-routing.txt` (`route_decode.py apply`: direction, fanout, clocks).
+
+**What the vendor images say [V bits, I nets]:**
+
+| Pads | ohci | capture | render | Likely net |
+|---|---|---|---|---|
+| 1-7, 144 | out + OE (+ in) by routing; IOE bits match no mode exactly | out (IOE out-reg on 3, 4, 144) | in | FX2 FD[7:0] |
+| 127, 128, 130-133 | out | out | out | FX2 SLRD/SLWR/SLOE/FIFOADR[1:0]/PKTEND (6 strobes) |
+| 67-79, 82-85, 91, 94, 96-100, 103-114, 119-123, 125 (42 pads) | out + OE, many in (several via IOE in-reg) | unused | unused | PCI AD/C/BE#/PAR/FRAME#..STOP# to the FW3227 |
+| 124, 126 / 129 | in / out + OE | - | - | REQ#, INTA# / GNT# or RST# [H] |
+| 16 (CLK0) | global clock, >= 13 LABs | global clock | global clock | FX2 IFCLK 30 MHz |
+| 92 (CLK3) | global clock, no users decoded | - | - | unclear (may be a pattern coincidence) |
+| 134 (DPCLK) | in (IOE in-reg) | global clock | global clock | SAA7113 LLC 27 MHz [H: could be an enable/reset] |
+| 93 (CLK2) | - | global clock | global clock | EMP202 BIT_CLK 12.288 MHz |
+| 47-53, 55 | - | in on 48, 49, 51, 52, 53 | out | SAA7113 VPO[7:0] (capture) / same pads driven in render: **contention hazard** |
+| 57, 61 | - | out (IOE out-reg) | out | AC'97 SYNC / SDATA_OUT |
+| 143 | - | in + out + OE | in + out + OE | FPGA I2C SDA? [H] |
+| 59 | - | in | in | EMP202 SDATA_IN? [H] |
+| 139-142 | in (141 reg) | in (142 reg) | in | FX2 flags? [H] |
+
+Gaps: inputs are found only where the decoded third of the routing reaches them, so the SAA7113 VPO[7:0],
+the FX2 flags and the PCI target-side inputs are still incomplete; the net names are inferences from pin
+groups, clock use and the datasheets (FW322 07 pin table: `docs/handoff/fw322-07-pinout.md`, PCI 32-bit
+33 MHz, chip is a bus master, FPGA must be the PCI host and arbiter).
+
+Reproduce (VM, `R=scripts/re`): `gen_coded_designs.py OUT --designs 88 --seed 3`, `OUT/run_all.sh`,
+`solve_coded.py solve OUT db.json --holdout 6`, `route_coded.py build OUT db.json route.json --min 0.1`,
+`pin_table.py db.json route.json <images>`; for routing see the `route_decode.py` docstring.
+
+Notes on the table: CLK1 (pin 17) is the no-bit default of the global-clock mux and can never be seen. The
+two per-pad tables disagree on some OE marks; taking the union, every ohci pad in the PCI block has a dynamic
+OE (as PCI needs), so "output driver without route" there is a decoder miss, not a constant driver. The
+ohci pads 1-7/144 and the render "?" pads are in an IOE setting outside the reference alphabet (probably the
+3.3-V PCI standard or another drive), so their IOE "IN" is the nearest match, not a verdict.
+
+**PCI order guess [H, review].** The FPGA and FW322 sit side by side, so FW322 pins 13..69 should run along
+FPGA pins 125..67 in reverse; dropping IDSEL (resistor to an AD line), PERR# and SERR# leaves exactly 42
+signals for the 42 pads. Order-preserving guess (+-2): AD31-24 = 125, 123-119, 114, 113; C/BE3# 112;
+AD23-16 = 111-104; C/BE2# 103; FRAME#/IRDY#/TRDY#/DEVSEL#/STOP# = 100/99/98/97/96; PAR 94; C/BE1# 91;
+AD15-8 = 85-82, 79-76; C/BE0# 75; AD7-0 = 74-67. Decoded inputs cluster at 91-100 and pin 97 has the largest
+fanout, as a handshake input would. PCLK: no spare ohci output, so probably not from the FPGA (IFCLK may feed
+both CLK0 and FW322 pin 11): buzz it. Three or four continuity spot checks validate the whole table.
+
+### 12.1 Next steps (review by Fable folded in)
+
+1. Free: print mismatch counts/raw patterns for the "?" pads; add PCI standard, open drain and drive
+   strengths to the code alphabet, so ohci 1-7/144 and render 47-55 classify exactly.
+2. Routing coverage: dense reference designs (80-90 % LC fill, pad inputs fanned out to far LABs), or force
+   each pad's first-hop options with edited `.rcf` routing constraints.
+3. USB-only, no contention (needs the device):
+   a. our own image that drives only pads every vendor image drives (1-7, 144, 127, 128, 130-133) with static
+      binary codes (4-5 images); b. an FX2 RAM-loaded probe firmware (vendor request 0xA0) with all ports as
+      inputs reading PB/PA/flags over EP0 -> FD bit order and strobe identity (check CONF_DONE: an 8051 reset
+      may drop nCONFIG); c. an all-inputs FPGA image that muxes every pad (+ toggle detectors) onto FD,
+      selected by FX2 lines, while we toggle FX2 lines, enable VPO over I2C, reset the codec -> flags, VPO,
+      LLC, BIT_CLK, PD lines.
+4. Continuity only for the PCI order spot checks, PCLK and the CLK pins.
+
+**Safety rules for our own images:** unused pins "AS INPUT TRI-STATED"; never drive 47-62, 67-126 or 129;
+run every own `.rbf` through `solve_coded.py classify`/`pin_table.py` as a lint (no output driver outside the
+allow-list) before loading it; do not drive FD until SLOE is identified (strobes alone are safe while FD is
+tri-stated).
