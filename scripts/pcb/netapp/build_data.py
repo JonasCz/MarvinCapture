@@ -1,0 +1,145 @@
+"""Build pins.json for the net-tracing web app (netapp): every pad of every chip on the 700-USB board with its
+coordinate in top.png (50 px/mm), its name (where known) and the suggested partner pads.
+
+usage: python3 -I build_data.py FW322_PINOUT.md OUT.json
+
+Sources: ../chips.py (pad coordinates), the datasheet pin lists summarised below (paraphrased names only),
+docs/handoff/fw322-07-pinout.md (FW322 pin names), the bitstream / photo hypotheses of
+docs/handoff/fpga-pinout-re.md and board-nets-700usb.md (suggestions).
+"""
+import sys, os, re, json
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
+import chips
+
+U4_NAMES = {88: 'TCK', 89: 'TMS', 90: 'TDO', 95: 'TDI', 13: 'DATA0', 14: 'nCONFIG', 20: 'nCEO', 21: 'nCE',
+            22: 'MSEL0', 23: 'MSEL1', 24: 'DCLK', 86: 'CONF_DONE', 87: 'nSTATUS', 1: 'IO/INIT_DONE',
+            3: 'IO/CLKUSR', 12: 'IO/nCSO', 25: 'IO/ASDO', 143: 'IO/DEV_OE', 144: 'IO/DEV_CLRn',
+            16: 'CLK0', 17: 'CLK1', 93: 'CLK2', 92: 'CLK3', 15: 'VCCA_PLL1', 18: 'GNDA_PLL1', 19: 'GNDG_PLL1',
+            26: 'IO/PLL1_OUTp', 27: 'IO/PLL1_OUTn'}
+for p in (28, 10, 134, 119, 100, 82, 62, 47):
+    U4_NAMES[p] = U4_NAMES.get(p, 'IO') + '/DPCLK'
+for p in (46, 64, 117, 135):
+    U4_NAMES[p] = 'VCCINT'
+for p in (8, 29, 44, 66, 81, 102, 115, 137):
+    U4_NAMES[p] = 'VCCIO'
+for p in (9, 30, 43, 45, 63, 65, 80, 101, 116, 118, 136, 138):
+    U4_NAMES[p] = 'GND'
+
+FX2_NAMES = {1: 'RDY0/SLRD', 2: 'RDY1/SLWR', 3: 'AVCC', 4: 'XTALOUT', 5: 'XTALIN', 6: 'AGND', 7: 'AVCC',
+             8: 'D+', 9: 'D-', 10: 'AGND', 11: 'VCC', 12: 'GND', 13: 'IFCLK', 14: 'RESERVED', 15: 'SCL', 16: 'SDA',
+             17: 'VCC', 26: 'GND', 27: 'VCC', 28: 'GND', 29: 'CTL0/FLAGA', 30: 'CTL1/FLAGB', 31: 'CTL2/FLAGC',
+             32: 'VCC', 33: 'PA0/INT0#', 34: 'PA1/INT1#', 35: 'PA2/SLOE', 36: 'PA3/WU2', 37: 'PA4/FIFOADR0',
+             38: 'PA5/FIFOADR1', 39: 'PA6/PKTEND', 40: 'PA7/FLAGD/SLCS#', 41: 'GND', 42: 'RESET#', 43: 'VCC',
+             44: 'WAKEUP', 53: 'GND', 54: 'CLKOUT', 55: 'VCC', 56: 'GND'}
+for i in range(8):
+    FX2_NAMES[18 + i] = 'PB%d/FD%d' % (i, i)
+    FX2_NAMES[45 + i] = 'PD%d' % i
+
+U6_NAMES = {12: 'VPO7', 13: 'VPO6', 14: 'VPO5', 15: 'VPO4', 17: 'LLC', 19: 'VPO3', 20: 'VPO2', 21: 'VPO1',
+            22: 'VPO0', 25: 'RTCO', 26: 'RTS0', 27: 'RTS1', 32: 'XTALI', 40: 'CE'}
+U1_NAMES = {2: 'XTL-IN', 3: 'XTL-OUT', 5: 'SDATA_OUT', 6: 'BIT_CLK', 8: 'SDATA_IN', 10: 'SYNC', 11: 'RESET#'}
+
+
+def fw_names(md):
+    out = {}
+    for line in open(md):
+        m = re.match(r'^\|\s*(\d+)\s*\|\s*([^|]+?)\s*\|', line)
+        if m and int(m.group(1)) not in out:
+            out[int(m.group(1))] = m.group(2).replace('PCI_', '')
+    return out
+
+
+def key(c, p):
+    return '%s:%s' % (c, p)
+
+
+def suggestions(fw):
+    s = {}
+
+    def add(a, bs):
+        s.setdefault(a, [])
+        for b in bs:
+            if b not in s[a]:
+                s[a].append(b)
+            s.setdefault(b, [])
+            if a not in s[b]:
+                s[b].append(a)
+    u4 = lambda *ps: [key('U4', p) for p in ps]
+    for i, p in enumerate([7, 6, 5, 4, 3, 2, 1, 144]):
+        add(key('FX2', 18 + i), u4(p))
+    add(key('FX2', 13), u4(16))
+    for f, p in ((29, 141), (30, 140), (31, 139)):
+        add(key('FX2', f), u4(p))
+    for f, p in ((1, 127), (2, 128), (35, 132), (36, 134), (37, 130), (38, 131), (39, 129), (34, 133)):
+        add(key('FX2', f), u4(p))
+    add(key('FX2', 40), u4(*([p for p in range(119, 145) if p not in (135, 136, 137, 138)] + list(range(1, 8)) + [10, 11, 12])))
+    for cfg in (13, 14, 24, 86, 87):
+        add(key('U4', cfg), [key('FX2', p) for p in list(range(33, 41)) + list(range(45, 53))])
+    add(key('FX2', 15), [key('ST13', 'SCL')] + u4(142, 143))
+    add(key('FX2', 16), [key('ST13', 'SDA')] + u4(142, 143))
+    add(key('ST13', 'SCL'), u4(142, 143))
+    add(key('ST13', 'SDA'), u4(142, 143))
+    vpo = [12, 13, 14, 15, 19, 20, 21, 22]
+    for p in vpo + [25, 26, 27]:
+        add(key('U6', p), u4(47, 48, 49, 50, 51, 52, 53, 55, 54, 56))
+    add(key('U6', 17), u4(17, 92, 93, 62, 47, 28, 10))
+    add(key('U6', 40), [key('FX2', p) for p in range(45, 53)])
+    for p in (5, 6, 8, 10, 11):
+        add(key('U1', p), u4(57, 59, 61, 93, 58, 60))
+    for st, p in ((1, 88), (3, 90), (5, 89), (9, 95)):
+        add(key('ST5', st), u4(88, 89, 90, 95))
+    # PCI: order-preserving guess (fpga-pinout-re.md section 12)
+    guess = {'AD[31]': 125, 'AD[30]': 123, 'AD[29]': 122, 'AD[28]': 121, 'AD[27]': 120, 'AD[26]': 119,
+             'AD[25]': 114, 'AD[24]': 113, 'CBEN[3]': 112, 'CBEN[2]': 103, 'FRAMEN': 100, 'IRDYN': 99,
+             'TRDYN': 98, 'DEVSELN': 97, 'STOPN': 96, 'PAR': 94, 'CBEN[1]': 91, 'CBEN[0]': 75}
+    for i, p in enumerate(range(111, 103, -1)):
+        guess['AD[%d]' % (23 - i)] = p
+    for i, p in enumerate([85, 84, 83, 82, 79, 78, 77, 76]):
+        guess['AD[%d]' % (15 - i)] = p
+    for i, p in enumerate(range(74, 66, -1)):
+        guess['AD[%d]' % (7 - i)] = p
+    for n, name in fw.items():
+        if name in guess:
+            g = guess[name]
+            near = [q for q in range(g - 2, g + 3) if 67 <= q <= 125 and q not in (80, 81, 101, 102, 115, 116, 117, 118)]
+            add(key('U3', n), u4(g, *[q for q in near if q != g]))
+        elif name in ('REQN', 'INTAN', 'GNTN', 'PRSTN', 'IDSEL'):
+            add(key('U3', n), u4(124, 126) + [key('FX2', p) for p in range(45, 53)])
+        elif name == 'PCLK':
+            add(key('U3', n), u4(16, 17, 92, 93) + [key('FX2', 13), key('FX2', 54)])
+    return s
+
+
+def main(fwmd, out):
+    fw = fw_names(fwmd)
+    names = {'U4': U4_NAMES, 'FX2': FX2_NAMES, 'U6': U6_NAMES, 'U1': U1_NAMES, 'U3': fw, 'U7': {}}
+    pins = []
+    for chip in ('U4', 'FX2', 'U3', 'U1', 'U6', 'U7'):
+        for p, (xy, n) in chips.pins(chip).items():
+            nm = names[chip].get(p, 'IO' if chip == 'U4' else '')
+            pins.append({'id': key(chip, p), 'chip': chip, 'pin': p, 'name': nm,
+                         'x': round(float(xy[0]), 1), 'y': round(float(xy[1]), 1), 'nx': float(n[0]), 'ny': float(n[1]),
+                         'power': bool(re.match(r'^(V|GND|AGND|AVCC|Vss|VDD|VSSA|VDDA|PLLV)', nm))})
+    for i in range(1, 11):
+        col, row = (i - 1) % 2, (i - 1) // 2
+        pins.append({'id': key('ST5', i), 'chip': 'ST5', 'pin': i, 'name': '', 'x': 3036 + col * 127,
+                     'y': 4990 + row * 127, 'nx': -1 if col == 0 else 1, 'ny': 0, 'power': False})
+    for nm, x in (('SCL', 360), ('GND', 485), ('3V3', 610), ('SDA', 735)):
+        pins.append({'id': key('ST13', nm), 'chip': 'ST13', 'pin': nm, 'name': nm, 'x': x, 'y': 2800,
+                     'nx': 0, 'ny': -1, 'power': nm in ('GND', '3V3')})
+    # findings from the first continuity session (probe-list.md)
+    found = [('FX2:13', 'U4:16', '50 ohm'), ('U4:134', 'FX2:36', ''), ('U4:132', 'FX2:35', ''),
+             ('U4:131', 'FX2:38', ''), ('U4:130', 'FX2:37', ''), ('U4:129', 'FX2:39', ''), ('U4:128', 'FX2:2', ''),
+             ('U4:127', 'FX2:1', ''), ('FX2:29', 'U4:141', ''), ('FX2:30', 'U4:140', ''), ('FX2:31', 'U4:139', ''),
+             ('FX2:34', 'U4:133', '')]
+    notes = {'FX2:33': 'goes to the FPGA side of R64'}
+    json.dump({'pins': pins, 'suggest': suggestions(fw),
+               'found': [{'a': a, 'b': b, 'note': n} for a, b, n in found], 'notes': notes},
+              open(out, 'w'))
+    print('%d pins -> %s' % (len(pins), out))
+
+
+if __name__ == '__main__':
+    if len(sys.argv) != 3:
+        print(__doc__); sys.exit(1)
+    main(sys.argv[1], sys.argv[2])

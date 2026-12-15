@@ -1,0 +1,291 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>700-USB net tracer</title>
+<style>
+  html, body { margin: 0; height: 100%; font: 13px/1.35 system-ui, sans-serif; background: #111; color: #ddd; }
+  #wrap { display: flex; height: 100%; }
+  #view { flex: 1; position: relative; overflow: hidden; cursor: crosshair; }
+  canvas { position: absolute; inset: 0; }
+  #side { width: 340px; overflow-y: auto; background: #1b1b1b; border-left: 1px solid #333; padding: 10px; box-sizing: border-box; }
+  h2 { font-size: 14px; margin: 12px 0 6px; color: #fff; }
+  .row { display: flex; gap: 6px; align-items: center; margin: 4px 0; flex-wrap: wrap; }
+  button, input, select, textarea { font: inherit; background: #2a2a2a; color: #ddd; border: 1px solid #444; border-radius: 4px; padding: 3px 7px; }
+  button:hover { background: #383838; }
+  button.on { background: #2d5; color: #000; }
+  textarea { width: 100%; box-sizing: border-box; height: 48px; }
+  ul { list-style: none; padding: 0; margin: 0; }
+  li { padding: 2px 4px; border-radius: 3px; cursor: pointer; display: flex; justify-content: space-between; gap: 6px; }
+  li:hover { background: #2a2a2a; }
+  .sug { color: #5f5; } .con { color: #fc4; } .neg { color: #f66; } .dim { color: #888; }
+  #sel { font-size: 15px; color: #fff; font-weight: 600; }
+  #status { position: absolute; left: 8px; bottom: 6px; background: #000a; padding: 3px 8px; border-radius: 4px; pointer-events: none; }
+  .key { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 4px; vertical-align: middle; }
+  small { color: #999; }
+</style>
+</head>
+<body>
+<div id="wrap">
+  <div id="view"><canvas id="c"></canvas><div id="status">loading images...</div></div>
+  <div id="side">
+    <div class="row">
+      <button id="bTop" class="on">Top</button><button id="bBot">Bottom (mirrored)</button>
+      <label>blend <input id="blend" type="range" min="0" max="100" value="0" style="width:90px"></label>
+    </div>
+    <div class="row">
+      <input id="find" placeholder="jump to e.g. U4:134 or FX2:36" style="flex:1">
+      <button id="bFit">Fit</button>
+    </div>
+    <div class="row">
+      <label><input type="checkbox" id="cLines" checked> lines</label>
+      <label><input type="checkbox" id="cNames" checked> names</label>
+      <label><input type="checkbox" id="cAllSug"> show all suggestions</label>
+    </div>
+    <small>
+      Click a pin to select it. Click another pin to add / remove a connection to the selected one.
+      Right-click a pin to mark "tested: no connection" (again to clear). Shift-click selects without
+      connecting. Esc or a click on empty board clears. Drag to pan, wheel to zoom. Saved automatically.<br>
+      <span class="key" style="background:#3f3"></span>suggested partner
+      <span class="key" style="background:#fc4"></span>connected
+      <span class="key" style="background:#f55"></span>tested: no
+      <span class="key" style="background:#777"></span>other
+    </small>
+
+    <h2>Selected</h2>
+    <div id="sel" class="dim">none</div>
+    <div id="selname" class="dim"></div>
+    <h2>Suggested partners</h2><ul id="lSug"></ul>
+    <h2>Connected to</h2><ul id="lCon"></ul>
+    <h2>Tested, no connection</h2><ul id="lNeg"></ul>
+    <h2>Pin note</h2><textarea id="note" placeholder="e.g. goes to the FPGA side of R64"></textarea>
+    <h2>All connections (<span id="nAll">0</span>)</h2>
+    <div class="row"><button id="bExport">Export JSON</button><button id="bCopy">Copy as text</button></div>
+    <ul id="lAll"></ul>
+  </div>
+</div>
+<script>
+'use strict';
+const cv = document.getElementById('c'), ctx = cv.getContext('2d'), view = document.getElementById('view');
+const st = document.getElementById('status');
+let data, pins = [], byId = {}, suggest = {};
+let db = { connections: [], negatives: [], notes: {} };
+let sel = null;
+let scale = 0.1, ox = 0, oy = 0;
+const imgTop = new Image(), imgBot = new Image();
+let side = 'top', blend = 0, loaded = 0;
+
+const key = (a, b) => (a < b ? a + '|' + b : b + '|' + a);
+const conSet = () => new Set(db.connections.map(c => key(c.a, c.b)));
+const negSet = () => new Set(db.negatives.map(c => key(c.a, c.b)));
+
+async function init() {
+  data = await (await fetch('pins.json')).json();
+  pins = data.pins; pins.forEach(p => byId[p.id] = p); suggest = data.suggest;
+  const r = await (await fetch('api/connections', { cache: 'no-store' })).json();
+  if (r) db = Object.assign({ connections: [], negatives: [], notes: {} }, r);
+  else {
+    db.connections = data.found.map(f => ({ a: f.a, b: f.b, note: f.note || '', src: 'probe-list' }));
+    db.notes = Object.assign({}, data.notes);
+    save();
+  }
+  imgTop.onload = imgBot.onload = () => { loaded++; st.textContent = loaded < 2 ? 'loading bottom...' : ''; draw(); };
+  imgTop.src = 'top.jpg'; imgBot.src = 'bottom_mirrored.jpg';
+  resize(); fit(); refresh();
+}
+
+let saveTimer = null;
+function save() {
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(async () => {
+    try {
+      await fetch('api/connections', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(db, null, 1) });
+      st.textContent = 'saved ' + new Date().toLocaleTimeString();
+    } catch (e) { st.textContent = 'SAVE FAILED: ' + e; }
+  }, 300);
+}
+
+function resize() { cv.width = view.clientWidth * devicePixelRatio; cv.height = view.clientHeight * devicePixelRatio; cv.style.width = view.clientWidth + 'px'; cv.style.height = view.clientHeight + 'px'; draw(); }
+function fit() { const W = 7650, H = 7150; scale = Math.min(cv.width / W, cv.height / H); ox = (cv.width - W * scale) / 2; oy = (cv.height - H * scale) / 2; draw(); }
+const toScr = (x, y) => [x * scale + ox, y * scale + oy];
+const toImg = (x, y) => [(x - ox) / scale, (y - oy) / scale];
+
+function partnersOf(id) {
+  const out = [];
+  for (const c of db.connections) { if (c.a === id) out.push(c.b); else if (c.b === id) out.push(c.a); }
+  return out;
+}
+function negsOf(id) {
+  const out = [];
+  for (const c of db.negatives) { if (c.a === id) out.push(c.b); else if (c.b === id) out.push(c.a); }
+  return out;
+}
+
+function draw() {
+  if (!data) return;
+  const dpr = devicePixelRatio;
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.fillStyle = '#111'; ctx.fillRect(0, 0, cv.width, cv.height);
+  ctx.imageSmoothingEnabled = scale < 1.5;
+  const base = side === 'top' ? imgTop : imgBot, other = side === 'top' ? imgBot : imgTop;
+  if (base.complete && base.naturalWidth) ctx.drawImage(base, ox, oy, 7650 * scale, 7150 * scale);
+  if (blend > 0 && other.complete && other.naturalWidth) { ctx.globalAlpha = blend; ctx.drawImage(other, ox, oy, 7650 * scale, 7150 * scale); ctx.globalAlpha = 1; }
+
+  const cons = conSet();
+  const connected = new Set(); db.connections.forEach(c => { connected.add(c.a); connected.add(c.b); });
+  const sug = new Set(sel ? (suggest[sel] || []) : []);
+  const part = new Set(sel ? partnersOf(sel) : []);
+  const negs = new Set(sel ? negsOf(sel) : []);
+  const showAll = document.getElementById('cAllSug').checked;
+  const allSug = new Set(); if (showAll) Object.keys(suggest).forEach(k => allSug.add(k));
+
+  // lines
+  if (document.getElementById('cLines').checked) {
+    ctx.lineWidth = 1.5 * dpr;
+    for (const c of db.connections) {
+      const A = byId[c.a], B = byId[c.b]; if (!A || !B) continue;
+      const hot = sel && (c.a === sel || c.b === sel);
+      ctx.strokeStyle = hot ? '#fc4' : 'rgba(255,200,60,0.45)';
+      ctx.lineWidth = (hot ? 2.5 : 1.2) * dpr;
+      ctx.beginPath(); ctx.moveTo(...toScr(A.x, A.y)); ctx.lineTo(...toScr(B.x, B.y)); ctx.stroke();
+    }
+    if (sel) {
+      ctx.setLineDash([6 * dpr, 6 * dpr]); ctx.strokeStyle = 'rgba(80,255,80,0.6)'; ctx.lineWidth = 1.2 * dpr;
+      const S = byId[sel];
+      for (const id of sug) { if (part.has(id)) continue; const P = byId[id]; if (!P) continue; ctx.beginPath(); ctx.moveTo(...toScr(S.x, S.y)); ctx.lineTo(...toScr(P.x, P.y)); ctx.stroke(); }
+      ctx.setLineDash([]);
+    }
+  }
+  // pins
+  const r = Math.max(3 * dpr, 9 * scale);
+  const labels = scale * 25 > 11 * dpr;
+  const names = labels && document.getElementById('cNames').checked && scale * 25 > 46 * dpr;
+  ctx.font = `${Math.round(11 * dpr)}px system-ui, sans-serif`;
+  for (const p of pins) {
+    const [x, y] = toScr(p.x, p.y);
+    if (x < -50 || y < -50 || x > cv.width + 50 || y > cv.height + 50) continue;
+    let col = p.power ? 'rgba(120,120,120,0.5)' : 'rgba(170,170,170,0.85)', w = 1.2;
+    if (allSug.has(p.id)) { col = 'rgba(80,220,80,0.7)'; }
+    if (connected.has(p.id)) { col = '#fc4'; w = 1.6; }
+    if (sug.has(p.id)) { col = '#3f3'; w = 2.6; }
+    if (negs.has(p.id)) { col = '#f55'; w = 2.6; }
+    if (part.has(p.id)) { col = '#fa0'; w = 3; }
+    if (p.id === sel) { col = '#fff'; w = 3.2; }
+    ctx.strokeStyle = col; ctx.lineWidth = w * dpr;
+    ctx.beginPath(); ctx.arc(x, y, r, 0, 7); ctx.stroke();
+    if (connected.has(p.id) || p.id === sel) { ctx.fillStyle = p.id === sel ? 'rgba(255,255,255,0.35)' : 'rgba(255,200,60,0.35)'; ctx.fill(); }
+    if (negs.has(p.id)) { ctx.beginPath(); ctx.moveTo(x - r, y - r); ctx.lineTo(x + r, y + r); ctx.moveTo(x + r, y - r); ctx.lineTo(x - r, y + r); ctx.stroke(); }
+    if (labels) {
+      const stag = (typeof p.pin === 'number' && scale * 25 < 30 * dpr) ? (p.pin % 2) * 12 * dpr : 0;
+      const d = r + 6 * dpr + stag;
+      const t = (p.chip === 'U4' || p.chip === 'FX2' || p.chip === 'U3' || p.chip === 'U1' || p.chip === 'U6' || p.chip === 'U7') ? String(p.pin) : p.chip + ' ' + p.pin;
+      const txt = names && p.name && p.name !== 'IO' ? t + ' ' + p.name : t;
+      const tw = ctx.measureText(txt).width;
+      let tx = x + p.nx * d, ty = y + p.ny * d;
+      if (p.nx < 0) tx -= tw; else if (p.nx === 0) tx -= tw / 2;
+      if (p.ny < 0) ty -= 2 * dpr; else if (p.ny > 0) ty += 10 * dpr; else ty += 4 * dpr;
+      ctx.lineWidth = 3 * dpr; ctx.strokeStyle = 'rgba(0,0,0,0.85)'; ctx.strokeText(txt, tx, ty);
+      ctx.fillStyle = (p.id === sel) ? '#fff' : sug.has(p.id) ? '#6f6' : part.has(p.id) ? '#fc4' : negs.has(p.id) ? '#f77' : p.power ? '#888' : '#ddd';
+      ctx.fillText(txt, tx, ty);
+    }
+  }
+  // chip captions
+  ctx.font = `bold ${Math.round(14 * dpr)}px system-ui`;
+  for (const [c, x, y] of [['U4 EP1C3', 2373, 3691], ['FX2', 1810, 2233], ['U3 FW3226', 4258, 2758], ['U1 EMP202', 5506, 4263], ['U6 SAA7113', 5121, 5586], ['U7 ADV7179', 3315, 1677], ['ST5', 3100, 4900], ['ST13', 548, 2720]]) {
+    const [sx, sy] = toScr(x, y); ctx.lineWidth = 4 * dpr; ctx.strokeStyle = '#000'; ctx.strokeText(c, sx - 30 * dpr, sy); ctx.fillStyle = '#fff'; ctx.fillText(c, sx - 30 * dpr, sy);
+  }
+}
+
+function pinAt(mx, my) {
+  const [ix, iy] = toImg(mx, my);
+  let best = null, bd = Math.max(13, 10 * devicePixelRatio / scale);
+  for (const p of pins) { const d = Math.hypot(p.x - ix, p.y - iy); if (d < bd) { bd = d; best = p; } }
+  return best;
+}
+
+function label(id) { const p = byId[id]; return p ? `${id}${p.name && p.name !== 'IO' ? ' ' + p.name : ''}` : id; }
+
+function toggleConn(a, b) {
+  const k = key(a, b), i = db.connections.findIndex(c => key(c.a, c.b) === k);
+  if (i >= 0) { if (!confirm(`Remove connection ${label(a)} - ${label(b)}?`)) return; db.connections.splice(i, 1); }
+  else { db.connections.push({ a, b, note: '', t: Date.now() }); const j = db.negatives.findIndex(c => key(c.a, c.b) === k); if (j >= 0) db.negatives.splice(j, 1); }
+  save(); refresh();
+}
+function toggleNeg(a, b) {
+  const k = key(a, b), i = db.negatives.findIndex(c => key(c.a, c.b) === k);
+  if (i >= 0) db.negatives.splice(i, 1); else db.negatives.push({ a, b, t: Date.now() });
+  save(); refresh();
+}
+
+function center(id) { const p = byId[id]; if (!p) return; if (scale < 0.8 * devicePixelRatio) scale = 0.8 * devicePixelRatio; ox = cv.width / 2 - p.x * scale; oy = cv.height / 2 - p.y * scale; draw(); }
+
+function li(id, cls, extra) {
+  const el = document.createElement('li'); el.className = cls;
+  const s = document.createElement('span'); s.textContent = label(id) + (extra || ''); el.appendChild(s);
+  el.onclick = () => center(id);
+  return el;
+}
+
+function refresh() {
+  const selEl = document.getElementById('sel'), nm = document.getElementById('selname');
+  const lS = document.getElementById('lSug'), lC = document.getElementById('lCon'), lN = document.getElementById('lNeg'), lA = document.getElementById('lAll');
+  [lS, lC, lN, lA].forEach(e => e.innerHTML = '');
+  const note = document.getElementById('note');
+  if (sel) {
+    const p = byId[sel]; selEl.textContent = sel; selEl.className = ''; nm.textContent = p.name || '';
+    const part = new Set(partnersOf(sel)), neg = new Set(negsOf(sel));
+    for (const id of (suggest[sel] || [])) lS.appendChild(li(id, part.has(id) ? 'con' : neg.has(id) ? 'neg' : 'sug', part.has(id) ? '  ✓' : neg.has(id) ? '  ✗' : ''));
+    for (const id of part) { const c = db.connections.find(c => key(c.a, c.b) === key(sel, id)); lC.appendChild(li(id, 'con', c && c.note ? '  (' + c.note + ')' : '')); }
+    for (const id of neg) lN.appendChild(li(id, 'neg'));
+    note.value = db.notes[sel] || ''; note.disabled = false;
+  } else { selEl.textContent = 'none'; selEl.className = 'dim'; nm.textContent = ''; note.value = ''; note.disabled = true; }
+  document.getElementById('nAll').textContent = db.connections.length;
+  const sorted = db.connections.slice().sort((x, y) => (x.a + x.b).localeCompare(y.a + y.b, undefined, { numeric: true }));
+  for (const c of sorted) { const e = li(c.a, 'con'); e.firstChild.textContent = `${label(c.a)}  —  ${label(c.b)}${c.note ? '  (' + c.note + ')' : ''}`; e.onclick = () => { sel = c.a; refresh(); center(c.a); }; lA.appendChild(e); }
+  draw();
+}
+
+document.getElementById('note').oninput = e => { if (!sel) return; if (e.target.value) db.notes[sel] = e.target.value; else delete db.notes[sel]; save(); };
+
+// interaction
+let drag = null, moved = false;
+cv.addEventListener('mousedown', e => { drag = [e.clientX, e.clientY, ox, oy]; moved = false; });
+window.addEventListener('mousemove', e => {
+  if (drag) { const dx = (e.clientX - drag[0]) * devicePixelRatio, dy = (e.clientY - drag[1]) * devicePixelRatio; if (Math.abs(dx) + Math.abs(dy) > 4) moved = true; ox = drag[2] + dx; oy = drag[3] + dy; draw(); }
+  else { const r = cv.getBoundingClientRect(); const p = pinAt((e.clientX - r.left) * devicePixelRatio, (e.clientY - r.top) * devicePixelRatio); st.textContent = p ? label(p.id) : ''; }
+});
+window.addEventListener('mouseup', e => {
+  if (!drag) return; drag = null; if (moved || e.button !== 0) return;
+  const r = cv.getBoundingClientRect(); const p = pinAt((e.clientX - r.left) * devicePixelRatio, (e.clientY - r.top) * devicePixelRatio);
+  if (!p) { sel = null; refresh(); return; }
+  if (!sel || e.shiftKey || sel === p.id) { sel = sel === p.id ? null : p.id; refresh(); return; }
+  toggleConn(sel, p.id);
+});
+cv.addEventListener('contextmenu', e => {
+  e.preventDefault(); if (!sel) return;
+  const r = cv.getBoundingClientRect(); const p = pinAt((e.clientX - r.left) * devicePixelRatio, (e.clientY - r.top) * devicePixelRatio);
+  if (p && p.id !== sel) toggleNeg(sel, p.id);
+});
+cv.addEventListener('wheel', e => {
+  e.preventDefault(); const r = cv.getBoundingClientRect(); const mx = (e.clientX - r.left) * devicePixelRatio, my = (e.clientY - r.top) * devicePixelRatio;
+  const f = Math.exp(-e.deltaY * (e.ctrlKey ? 0.01 : 0.0015)); const ns = Math.min(8, Math.max(0.03, scale * f));
+  ox = mx - (mx - ox) * ns / scale; oy = my - (my - oy) * ns / scale; scale = ns; draw();
+}, { passive: false });
+window.addEventListener('keydown', e => { if (e.key === 'Escape') { sel = null; refresh(); } });
+window.addEventListener('resize', resize);
+const setSide = s => { side = s; document.getElementById('bTop').classList.toggle('on', s === 'top'); document.getElementById('bBot').classList.toggle('on', s !== 'top'); draw(); };
+document.getElementById('bTop').onclick = () => setSide('top');
+document.getElementById('bBot').onclick = () => setSide('bottom');
+document.getElementById('blend').oninput = e => { blend = e.target.value / 100; draw(); };
+document.getElementById('bFit').onclick = fit;
+['cLines', 'cNames', 'cAllSug'].forEach(id => document.getElementById(id).onchange = draw);
+document.getElementById('find').onkeydown = e => {
+  if (e.key !== 'Enter') return; let v = e.target.value.trim().toUpperCase().replace(/\s+/, ':');
+  const id = Object.keys(byId).find(k => k.toUpperCase() === v); if (id) { sel = id; refresh(); center(id); } else st.textContent = 'no pin ' + v;
+};
+document.getElementById('bExport').onclick = () => { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([JSON.stringify(db, null, 1)], { type: 'application/json' })); a.download = 'connections.json'; a.click(); };
+document.getElementById('bCopy').onclick = () => { const t = db.connections.map(c => `${label(c.a)} - ${label(c.b)}${c.note ? ' (' + c.note + ')' : ''}`).join('\n') + '\n' + Object.entries(db.notes).map(([k, v]) => `${k}: ${v}`).join('\n'); navigator.clipboard.writeText(t); st.textContent = 'copied'; };
+init();
+</script>
+</body>
+</html>
