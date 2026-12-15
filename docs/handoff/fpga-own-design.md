@@ -23,7 +23,7 @@ Ready-made Quartus pin assignments: [`fpga/common/marvin700_pins.qsf`](../../fpg
   only use the slave FIFO (section 4, designs 1-3) need nothing else.
 - **PCI to the FW3226 is mapped** (2.8): control lines, C/BE#, GNT#, PCLK input and six AD anchors are
   measured, the remaining 26 AD pads are known as a set, and their order follows from a first config read.
-  The FX2 owns the 1394 reset (PD2). One check left: the PCI clock source.
+  The FX2 owns the 1394 reset (PD2), and the PCI clock is the FX2's 30 MHz IFCLK. Nothing left to measure.
 
 ## 2. Pin map
 
@@ -35,11 +35,13 @@ ohci or render image) configures the pad [B].
 | FPGA pin | Net | Other end | Freq | Source | Vendor |
 |---|---|---|---|---|---|
 | 16 (CLK0) | IFCLK | FX2 pin 13 (~50 ohm series) | 30 MHz, FX2-driven (IFCONFIG 0xA3) | M, B | global clock in all three images |
+| 92 (CLK3) | PCI clock = IFCLK | FX2 pin 13 (~50 ohm) and FW3226 PCLK (pin 11) | 30 MHz | M | global clock in ohci |
 | 17 (CLK1) | LLC | SAA7113 pin 17 via R53 | 27 MHz (line-locked) | M | invisible in bitstreams (CLK1 is the mux default), consistent |
 | 93 (CLK2) | BIT_CLK | EMP202 pin 6 | 12.288 MHz, codec is master (24.576 MHz crystal) | M, B | global clock in capture and render |
 
 There is no FPGA oscillator. A design can run off IFCLK (always present when the FX2 runs) or use the PLL
-(PLL1, inputs CLK0/CLK1) to make other frequencies.
+(PLL1, inputs CLK0/CLK1) to make other frequencies. **The PCI bus runs on IFCLK too** (30 MHz, its own
+branch into CLK3), so FIFO and PCI logic can share one clock domain.
 
 ### 2.2 FX2 slave FIFO (8-bit, synchronous, IFCLK domain)
 
@@ -116,9 +118,10 @@ playout design may drive them only after the SAA7113 outputs are tri-stated over
 - **The master is the FX2, without the FPGA's help** [vendor trace]: the vendor's cold boot writes the whole
   SAA7113 table three times *before* the FPGA bitstream is uploaded (`src/core/protocol_data.h`). At that
   point all FPGA pads are tri-stated.
-- The meter says the FX2 I2C (header ST13) does not reach 142 (500 k ohm, unpowered) [M]. The likely
-  explanation is an I2C buffer or FET switch between the FX2/EEPROM bus and the decoder bus, which is open
-  when unpowered. Candidates are the small parts next to the FX2 (U8, U5). Not settled.
+- The meter confirms the FX2 bus reaches the decoder directly: FX2 I2C <-> SAA7113 pin 23 (SDA) [M; recorded
+  against FX2 15 = SCL, but the adjacent FX2 pad 16 is SDA, so most likely SDA-SDA]. Header ST13 to FPGA 142
+  read 500 k ohm, so how SCL reaches 142 (50 ohm to SAA7113 24) is not fully traced; the software test below
+  settles it.
 - **Safe test later (software only, no risk):** cold device, our existing driver. `power_up()` reads the
   SAA7113 version over I2C before any FPGA design is loaded, and logs "video decoder at I2C 0x4a answered" or
   "does not answer before the FPGA design is loaded". If it answers, the FX2 masters the bus directly and
@@ -147,7 +150,7 @@ Measured [M] (FW3226 pin -> FPGA pin):
 | TRDY# | 40 | 98 | | C/BE2# | 36 | 91 |
 | DEVSEL# | 41 | 97 | | C/BE3# | 23 | **75** (rechecked) |
 | STOP# | 42 | 96 | | GNT# | 8 | 125 |
-| PCLK | 11 | 92 (CLK3 input, rechecked) | | AD0 / AD1 | 69 / 68 | 67 / 68 |
+| PCLK | 11 | 92 (CLK3 input) **and FX2 13 (IFCLK, 50 ohm)** | | AD0 / AD1 | 69 / 68 | 67 / 68 |
 | AD15 | 48 | 85 | | AD22 / AD23 / AD24 | 26 / 25 / 21 | 109 / 110 / 112 |
 | PRST# | 7 | **FX2 PD2** (pin 47, 10 k pull-down) | | INTA# | 6 | 124 (+ FX2 PA7) |
 | REQ# | 9 | not to the FPGA | | | | |
@@ -156,8 +159,8 @@ Measured [M] (FW3226 pin -> FPGA pin):
 - **The FX2 owns the 1394 reset** (PD2 -> PRST#). A design never has to drive it.
 - **The FPGA is the arbiter** (GNT# on 125, an output in the ohci image). REQ# is not wired, so the design
   grants the bus whenever it is idle.
-- **The PCI clock enters the FPGA on CLK3 (92)** and comes from outside the FPGA. With no oscillator on the
-  board, the FX2 CLKOUT (pin 54, 12/24/48 MHz) is the candidate: one check, FX2 54 against FPGA 92.
+- **The PCI clock is the FX2's IFCLK** (30 MHz) [M]: FX2 13 -> 50 ohm -> FW3226 PCLK and FPGA 92 (CLK3).
+  So the 1394 chip only gets a clock while the FX2 drives IFCLK (internal clock, IFCONFIG bit 5 = 1).
 - **The AD set by counting [B + M]:** the ohci image drives 42 pads (67-79, 82-85, 91, 94, 96-100, 103-114,
   119-123, 125). Minus the 10 measured control pads (91, 94, 96-100, 75, 111, 125) that leaves **32 pads =
   AD[31:0]**. PAR is then not among the driven pads: it is probably 126 (an input in the ohci image; a host
@@ -165,8 +168,7 @@ Measured [M] (FW3226 pin -> FPGA pin):
 - **Bit order from data:** a config read with IDSEL on each AD line in turn (IDSEL is a resistor to one AD
   line) returns the FW3226's known IDs and class code 0x0C0010 in scrambled order, and a script unscrambles
   it. Six AD lines are already measured as anchors (AD0/1/15/22/23/24).
-- One record looks like a slip: **GNT# (FW3226 8) <-> header ST13 SCL.** GNT# is driven by FPGA 125 and
-  ST13 SCL is the FX2's I2C. Recheck that it is not connected.
+- GNT# is not connected to header ST13 (rechecked; the earlier record was a slip and is removed).
 
 ## 3. Loading an own design
 
@@ -227,8 +229,8 @@ tri-stated input (`marvin700_pins.qsf` sets that). That includes 133/134 (PA1/PA
 **Before building the video path: nothing to measure.** The I2C question (2.6) is settled safely in
 software: a cold start with the existing driver shows whether the FX2 reaches the decoder without the FPGA.
 
-**Before building the 1394 path:** two checks (in the net tracer): FX2 54 (CLKOUT) against FPGA 92, and the
-GNT#-to-ST13 record (2.8). Items 1-3 below are done (third session).
+**Before building the 1394 path: nothing left to measure.** The PCI clock source (IFCLK) and the GNT# record
+were settled in the fifth session; items 1-3 below are done.
 
 1. **C/BE3# (FW3226 pin 23) recorded on FPGA 75.** The order on the FW3226 side is AD24 (21, measured 112),
    C/BE3# (23), AD23 (25, measured 110), so C/BE3# belongs on **111**. The photos put C/BE0# (58) on 75.

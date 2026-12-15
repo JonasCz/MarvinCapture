@@ -65,7 +65,7 @@ set_location_assignment PIN_142 -to i2c_scl      ;# SAA7113 24 (50 ohm) + ADV717
 set_location_assignment PIN_143 -to i2c_sda      ;# SAA7113 23 / ADV7179 22 (inferred). Open-drain only
 
 # --- PCI to the FW3226 (only for an own 1394 design; measured lines) ---------------------------
-set_location_assignment PIN_92  -to pci_clk      ;# CLK3: PCLK input (also FW3226 pin 11); source not yet known
+set_location_assignment PIN_92  -to pci_clk      ;# CLK3: PCI clock = FX2 IFCLK 30 MHz (50 ohm), also FW3226 PCLK (pin 11)
 set_location_assignment PIN_100 -to pci_frame_n
 set_location_assignment PIN_99  -to pci_irdy_n
 set_location_assignment PIN_98  -to pci_trdy_n

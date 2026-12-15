@@ -1,13 +1,13 @@
-# 700-USB continuity results (measured 2026-12-15, four sessions, board unpowered)
-# Exported from the net tracer (scripts/pcb/netapp); notes after "#". fpga-own-design.md has the analysis
-# (PD1/PD2 are recorded against FPGA ground pins = pull-downs; GNT# <-> ST13 SCL is a suspected slip).
+# 700-USB continuity results (measured 2026-12-15, five sessions, board unpowered)
+# Exported from the net tracer (scripts/pcb/netapp); notes after "#". Analysis: fpga-own-design.md.
+# PD1/PD2 are recorded against FPGA ground pins = 10k pull-downs, not FPGA connections.
 
 FX2:15 SCL               ST13:SCL SCL            
 FX2:16 SDA               ST13:SDA SDA            
 FX2:45 PD0               U6:40 CE                
 FX2:48 PD3               U1:11 RESET#            
 U3:7 PRSTN               FX2:47 PD2              
-U3:8 GNTN                ST13:SCL SCL            
+U3:11 PCLK               FX2:13 IFCLK            
 U4:13 DATA0              FX2:50 PD5              
 U4:14 nCONFIG            FX2:51 PD6              
 U4:16 CLK0               FX2:13 IFCLK              # 50 ohm
@@ -63,21 +63,23 @@ U4:142                   U7:21 SCLOCK
 U6:23 SDA                FX2:15 SCL              
 
 # Tested, no connection:
-FX2:1  FX2:2
+FX2:1 RDY0/SLRD  FX2:2 RDY1/SLWR
+U3:8 GNTN  ST13:SCL SCL
 
 # Pin notes:
-FX2:33: goes to the FPGA side of R64
-FX2:13: 50 ohms, u4 16
-FX2:15: seems to only be connected to the scl header, and the eeprom.
-FX2:16: sda header, and eeprom, no connection to fpga 142 143
-FX2:46: 10k resistor to ground.
-FX2:47: via 10k resistor (103 labelled)
-U4:93: rechecked, correct
-U1:6: rechecked, pin 93 correct
-U1:10: connected to 61
-U3:9: no direct connection to fpga
-U3:69: indeed 67
+FX2:33 PA0/INT0#: goes to the FPGA side of R64
+FX2:13 IFCLK: 50 ohms, u4 16
+FX2:15 SCL: seems to only be connected to the scl header, and the eeprom.
+FX2:16 SDA: sda header, and eeprom, no connection to fpga 142 143
+FX2:46 PD1: 10k resistor to ground.
+FX2:47 PD2: via 10k resistor (103 labelled)
+U4:93 CLK2: rechecked, correct
+U1:6 BIT_CLK: rechecked, pin 93 correct
+U1:10 SYNC: connected to 61
+U3:9 REQN: no direct connection to fpga
+U3:69 AD[0]: indeed 67
 U4:142: via 50 ohms
-U3:23: yes, 23 to 75 is correct
-U3:68: indeed connected to fpga 68
-U3:11: goes to fpga 92 verified
+U3:23 CBEN[3]: yes, 23 to 75 is correct
+U3:68 AD[1]: indeed connected to fpga 68
+U3:11 PCLK: goes to fpga 92 verified, goes to fx2 via 50 ohms
+U6:23 SDA: measured against FX2 15 (SCL); FX2 16 (SDA) is the adjacent pad: probably SDA-SDA

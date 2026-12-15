@@ -173,10 +173,7 @@ def suggestions(fw):
 # (FX2 FD bus = U4 144,1-7 from photos + bitstream; FX2 strobes/flags/IFCLK measured).
 CRUCIAL = {}
 # 1394 / PCI: needed so an own 1394 design does not get stuck (fpga-own-design.md 2.8, section 6)
-CRUCIAL.update({
-    'U3:11': 'PCI clock -> U4 92 (measured): is the source FX2 54 (CLKOUT)?',
-    'U3:8': 'GNT# was recorded to header ST13 SCL as well as U4 125: recheck (expect no ST13 connection)',
-})
+# (fifth session: PCI clock = FX2 IFCLK, GNT# not on ST13: nothing crucial left)
 LATER_PCI = {}
 _traced, _ = pci_candidates()
 LATER = {'U6:25': 'RTCO', 'U6:26': 'RTS0', 'U6:27': 'RTS1', 'U6:40': 'CE (from FX2 PD?)'}
