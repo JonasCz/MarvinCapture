@@ -1708,7 +1708,7 @@ static void reset_frame_counters(pin_session_t *s)
 
 /* Whether what arrives now counts. During a capture only what has a file to go to does (not
  * what arrives between two passes, during a rewind, or before the file opens); with no capture
- * running everything does, so the totals say what the input brings ("since the app started").
+ * running everything does, so the totals say what the input brings (since the last capture or input switch).
  * Caller holds the lock. */
 static int counting(const pin_session_t *s)
 {
@@ -3571,11 +3571,26 @@ static void minutes_text(int n, char *out, size_t cap)
 /* After the USB stream loop ended without being asked to: tells a vanished
  * device from another USB failure, ends the capture and puts the session in
  * ERROR. Returns 1 if the device is gone. Caller does NOT hold the lock. */
-static int stream_failed(pin_session_t *s)
+static int stream_failed(pin_session_t *s, int lst)
 {
     int gone = !pinnacle_device_responds(&s->dev);
     const char *name = s->dev.model && s->dev.model->name ? s->dev.model->name : "capture device";
     char detail[PIN_TEXT_MAX];
+    /* everything the log needs to tell a pulled cable from a stall or a host-side fault: the
+     * core logged the failing transfer; this is the session around it */
+    pin_session_lock(s);
+    double now = pin_session_now();
+    pin_logf(PIN_LOG_ERROR, "session: USB stream failed (read loop status %d): device %s; state %d, "
+             "stream kind %d, %s; %.1f s since the last data, %.1f s since the pass began; "
+             "capture: %llu frames (%llu dropped, %llu with errors), last timecode %s; retry %s\n",
+             lst, gone ? "does not answer (gone)" : "still answers (the stream failed, not the device)",
+             (int)s->state, (int)s->stream_kind, s->sink ? "file open" : "no file open",
+             s->last_data_s > 0 ? now - s->last_data_s : -1.0,
+             s->stream_start_s > 0 ? now - s->stream_start_s : -1.0,
+             (unsigned long long)s->frames, (unsigned long long)s->frames_dropped,
+             (unsigned long long)s->frames_error, s->timecode[0] ? s->timecode : "none",
+             s->retry ? (pin_retry_busy(s->retry) ? "winding/re-reading" : "on, idle") : "off");
+    pin_session_unlock(s);
     if (gone)
         snprintf(detail, sizeof(detail), "the %s was disconnected", name);
     else
@@ -4295,7 +4310,11 @@ static void dv_tick(void *user)
         pin_logf(PIN_LOG_INFO, "session: the deck left PLAY by itself (now %s): the end of the tape\n",
                  s->deck == PIN_DECK_REWINDING ? "rewinding" : s->deck == PIN_DECK_STOPPED ? "stopped"
                  : s->deck == PIN_DECK_NO_TAPE ? "no tape" : "not playing forward");
-        capture_end(s, PIN_STOP_END_OF_TAPE, "the camera stopped or rewound by itself", 0);
+        capture_end(s, PIN_STOP_END_OF_TAPE,
+                    s->deck == PIN_DECK_REWINDING ? "the camera rewound the tape by itself"
+                    : s->deck == PIN_DECK_NO_TAPE  ? "the tape was ejected"
+                                                   : "the camera stopped at the end of the recording",
+                    0);
         set_state(s, PIN_STATE_READY);
     } else if (s->state == PIN_STATE_REWINDING && s->rewind_before_capture && s->rewind_failed) {
         /* The deck refused the REW or did not answer it (after the retries): the tape is not
@@ -4418,7 +4437,7 @@ static void do_run_dv(pin_session_t *s)
          * (device unplugged); otherwise loop_stop was set. */
         if (lst != PINNACLE_OK || !s->loop_stop) {
             dv_reassembler_finish(&reasm);
-            if (stream_failed(s))
+            if (stream_failed(s, (int)lst))
                 break; /* nothing left to stop on a device that is gone */
             pinnacle_stream_stop(&s->dev);
             break;
@@ -4900,7 +4919,7 @@ static void do_run_analog(pin_session_t *s, pin_input_t input, int reuse)
         pinnacle_status_t lst = pinnacle_analog_capture_loop(&s->analog, &sink, &stats, &s->loop_stop);
         if (lst != PINNACLE_OK && !s->loop_stop && !s->analog_restart) {
             s->analog_valid = 0;
-            device_gone = stream_failed(s);
+            device_gone = stream_failed(s, (int)lst);
             break;
         }
         pin_session_lock(s);
@@ -5146,7 +5165,7 @@ static int replay_run_ts(pin_session_t *s, FILE *f)
     free(pic);
 
     if (unplugged) {
-        stream_failed(s); /* the same path as a real unplug */
+        stream_failed(s, 0); /* the same path as a real unplug */
     } else {
         pin_session_lock(s);
         capture_end(s, PIN_STOP_USER, NULL, 0);
@@ -5306,7 +5325,7 @@ static int replay_run(pin_session_t *s)
 
     dv_reassembler_finish(&reasm);
     if (unplugged) {
-        stream_failed(s); /* the same path as a real unplug */
+        stream_failed(s, 0); /* the same path as a real unplug */
     } else {
         pin_session_lock(s);
         capture_end(s, PIN_STOP_USER, NULL, 0);
@@ -5602,6 +5621,7 @@ pin_status_t pin_session_open(const char *device_id, pin_session_t **out)
         return PIN_ERR_NOMEM;
     s->est_left_shown = -1;
     pin_str_copy(s->device_id, sizeof(s->device_id), resolved);
+    s->opened_by_id = pin_devsel_is_explicit_id(device_id);
     s->is_replay = strncmp(resolved, "replay:", 7) == 0;
     pthread_mutex_init(&s->mtx, NULL);
     pthread_cond_init(&s->cmd_posted, NULL);
@@ -6441,6 +6461,12 @@ static void status_fill_locked(pin_session_t *s, pin_status_snapshot_t *out)
         out->progress_percent = frac < 0 ? 0 : frac > 0.99 ? 99 : (int)(frac * 100);
     } else if (s->reconnecting) {
         snprintf(out->detail, sizeof(out->detail), "%s", s->step_text);
+    } else if (s->state == PIN_STATE_READY && !s->signal && out->stop_text[0] &&
+               pin_ui_stop_unasked(s->stop_reason, s->stop_no_video)) {
+        /* after a capture that stopped on its own the preview says why and what to do next,
+         * the same sentence as the status bar (pin_format_status_short()), until the next one */
+        pin_ui_stop_status_text(out->stop_text, s->stop_reason, s->input, s->signal,
+                                s->camera_present, s->deck, out->detail, sizeof(out->detail));
     } else if (!s->signal && s->input == PIN_INPUT_DV &&
                (s->state == PIN_STATE_READY || s->state == PIN_STATE_REWINDING ||
                 (s->state == PIN_STATE_CAPTURING &&
@@ -6449,6 +6475,14 @@ static void status_fill_locked(pin_session_t *s, pin_status_snapshot_t *out)
          * the generic "no signal" */
         snprintf(out->detail, sizeof(out->detail), "%s",
                  pin_ui_dv_no_signal_text(s->state, s->camera_present, s->deck));
+    } else if (!s->signal && s->input == PIN_INPUT_DV && s->state == PIN_STATE_CAPTURING &&
+               s->deck == PIN_DECK_PLAYING) {
+        /* playing, nothing arrives: the gap after the rewind-first, else a blank part or the
+         * end of the recording */
+        snprintf(out->detail, sizeof(out->detail), "%s",
+                 pin_ui_dv_playing_no_signal_text(
+                     s->capture_opts.start_deck && s->capture_opts.rewind_first && s->rewind_done,
+                     s->frames > 0, s->capture_opts.idle_stop_minutes > 0));
     } else if (s->state == PIN_STATE_READY && !s->signal && s->input != PIN_INPUT_DV) {
         snprintf(out->detail, sizeof(out->detail),
                  "No video signal on the %s input. Check the cable and that the source is running.",

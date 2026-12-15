@@ -157,6 +157,11 @@ log file"). "..." > "Open current log file" opens this window's file in Notepad+
 App Paths / install registry key or in Program Files), else Notepad; "Open log folder" opens
 Explorer with it selected (`pin_log_file_path`).
 
+"..." > "Relabel device" gives the selected unit a label (up to 40 characters, one line)
+shown in the device list and the window title in place of its serial. It is stored in the
+settings on this computer (`dev_<GUID>.label`, by the core: `pin_device_label`,
+`pin_device_label_set`); an empty field, or the undo button beside it, brings the serial back.
+
 ## Update check
 
 Right after start the GUI asks the core (`pin_update_refresh`, 5 s timeout, on a

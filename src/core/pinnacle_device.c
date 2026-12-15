@@ -385,6 +385,9 @@ int pinnacle_device_responds(pinnacle_device_t *dev)
     int rc = libusb_control_transfer(dev->handle, LIBUSB_ENDPOINT_IN | LIBUSB_REQUEST_TYPE_STANDARD |
                                      LIBUSB_RECIPIENT_DEVICE, LIBUSB_REQUEST_GET_STATUS, 0, 0,
                                      st, sizeof(st), 500);
+    if (rc != (int)sizeof(st))
+        pin_logf(PIN_LOG_WARN, "pinnacle: device does not answer GET_STATUS: %s\n",
+                 rc < 0 ? libusb_error_name(rc) : "short reply");
     return rc == (int)sizeof(st);
 }
 

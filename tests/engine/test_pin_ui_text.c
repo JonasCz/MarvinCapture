@@ -246,6 +246,58 @@ static void test_dv_no_signal_text(void)
           "playing without a picture: generic");
 }
 
+static void test_dv_playing_no_signal_text(void)
+{
+    const char *gap = pin_ui_dv_playing_no_signal_text(1, 0, 0);
+    CHECK(strstr(gap, "No signal yet.") == gap, "after the rewind, no frame yet");
+    CHECK(strstr(gap, "countdown") == NULL, "no countdown without the no-signal stop");
+    CHECK(strstr(pin_ui_dv_playing_no_signal_text(1, 0, 1), "countdown") != NULL,
+          "countdown with the no-signal stop");
+    const char *blank = pin_ui_dv_playing_no_signal_text(1, 1, 1);
+    CHECK(strstr(blank, "Tape playing, no signal.") == blank, "frames came: blank part or end");
+    CHECK(pin_ui_dv_playing_no_signal_text(0, 0, 1) == blank, "no rewind: blank part or end");
+    CHECK(strlen(pin_ui_dv_playing_no_signal_text(1, 0, 1)) < PIN_TEXT_MAX, "fits the detail");
+}
+
+static void test_stop_hint(void)
+{
+    CHECK(!pin_ui_stop_unasked(PIN_STOP_NONE, 0), "no capture yet");
+    CHECK(!pin_ui_stop_unasked(PIN_STOP_USER, 0), "the user's own stop");
+    CHECK(pin_ui_stop_unasked(PIN_STOP_USER, 1), "the user's stop without video");
+    CHECK(pin_ui_stop_unasked(PIN_STOP_END_OF_TAPE, 0), "end of tape");
+
+    CHECK_STR(pin_ui_stop_hint(PIN_STOP_END_OF_TAPE, PIN_INPUT_DV, 0, 1, PIN_DECK_STOPPED),
+              "Rewind and press Play to see the picture.", "end of tape, stopped");
+    CHECK_STR(pin_ui_stop_hint(PIN_STOP_NO_SIGNAL, PIN_INPUT_DV, 0, 1, PIN_DECK_STOPPED),
+              "Rewind and press Play to see the picture.", "no-signal stop, stopped");
+    CHECK_STR(pin_ui_stop_hint(PIN_STOP_TIME_LIMIT, PIN_INPUT_DV, 0, 1, PIN_DECK_STOPPED),
+              "Press Play to see the picture.", "time limit, stopped");
+    CHECK(strstr(pin_ui_stop_hint(PIN_STOP_END_OF_TAPE, PIN_INPUT_DV, 0, 1, PIN_DECK_REWINDING),
+                 "Rewinding the tape") != NULL, "the camera rewinds");
+    CHECK(strstr(pin_ui_stop_hint(PIN_STOP_END_OF_TAPE, PIN_INPUT_DV, 0, 1, PIN_DECK_NO_TAPE),
+                 "No tape") != NULL, "ejected");
+    CHECK(strstr(pin_ui_stop_hint(PIN_STOP_CAMERA_LOST, PIN_INPUT_DV, 0, 0, PIN_DECK_STOPPED),
+                 "No camera found") != NULL, "camera gone");
+    CHECK(strstr(pin_ui_stop_hint(PIN_STOP_NO_SIGNAL, PIN_INPUT_SVIDEO, 0, -1, PIN_DECK_UNKNOWN),
+                 "Check the cable") != NULL, "analog");
+    CHECK_STR(pin_ui_stop_hint(PIN_STOP_END_OF_TAPE, PIN_INPUT_DV, 1, 1, PIN_DECK_STOPPED), "",
+              "a signal: no hint");
+    CHECK_STR(pin_ui_stop_hint(PIN_STOP_DEVICE_LOST, PIN_INPUT_DV, 0, 1, PIN_DECK_STOPPED), "",
+              "device lost: no hint");
+
+    char b[PIN_TEXT_MAX];
+    pin_ui_stop_status_text("Capture stopped after capturing 5s.", PIN_STOP_END_OF_TAPE, PIN_INPUT_DV,
+                            0, 1, PIN_DECK_STOPPED, b, sizeof(b));
+    CHECK_STR(b, "Capture stopped after capturing 5s. Rewind and press Play to see the picture.",
+              "stop text + hint");
+    pin_ui_stop_status_text("Capture stopped after capturing 5s.", PIN_STOP_END_OF_TAPE, PIN_INPUT_DV,
+                            1, 1, PIN_DECK_STOPPED, b, sizeof(b));
+    CHECK_STR(b, "Capture stopped after capturing 5s.", "no hint: the stop text alone");
+    pin_ui_stop_status_text("Capture \xc3\xa9", PIN_STOP_END_OF_TAPE, PIN_INPUT_DV, 1, 1,
+                            PIN_DECK_STOPPED, b, 10);
+    CHECK_STR(b, "Capture ", "cut on a character boundary");
+}
+
 static void test_camera_vendor_name(void)
 {
     CHECK(strcmp(pin_ui_camera_vendor_name(0x080046), "Sony") == 0, "sony");
@@ -254,13 +306,41 @@ static void test_camera_vendor_name(void)
     CHECK(pin_ui_camera_vendor_name(0x123456) == NULL, "unknown");
 }
 
+static void test_device_label_clean(void)
+{
+    char b[256];
+    pin_ui_device_label_clean("  Sony\tDSR-11 \r\n deck  ", 40, b, sizeof(b));
+    CHECK_STR(b, "Sony DSR-11 deck", "controls to spaces, collapsed, trimmed");
+    pin_ui_device_label_clean("a\xc2\x85" "b\xe2\x80\xa8" "c\xc2\xa0" "d", 40, b, sizeof(b));
+    CHECK_STR(b, "a b c d", "NEL, LINE SEPARATOR, NBSP to spaces");
+    pin_ui_device_label_clean("ok\xff\xc3(\xed\xa0\x80!", 40, b, sizeof(b));
+    CHECK_STR(b, "ok(!", "invalid UTF-8 dropped");
+    pin_ui_device_label_clean("Cam\xc3\xa9ra \xe6\x97\xa5\xf0\x9f\x8e\xa5", 40, b, sizeof(b));
+    CHECK_STR(b, "Cam\xc3\xa9ra \xe6\x97\xa5\xf0\x9f\x8e\xa5", "UTF-8 kept");
+    pin_ui_device_label_clean("0123456789012345678901234567890123456789XYZ", 40, b, sizeof(b));
+    CHECK_STR(b, "0123456789012345678901234567890123456789", "cut to 40 characters");
+    pin_ui_device_label_clean("\xc3\xa9\xc3\xa9\xc3\xa9", 2, b, sizeof(b));
+    CHECK_STR(b, "\xc3\xa9\xc3\xa9", "counted in characters, not bytes");
+    pin_ui_device_label_clean("abcd efgh", 5, b, sizeof(b));
+    CHECK_STR(b, "abcd", "no trailing space after the cut");
+    pin_ui_device_label_clean("\xc3\xa9\xc3\xa9", 40, b, 4);
+    CHECK_STR(b, "\xc3\xa9", "buffer cut on a character boundary");
+    pin_ui_device_label_clean(" \n\t ", 40, b, sizeof(b));
+    CHECK_STR(b, "", "only spaces: empty");
+    pin_ui_device_label_clean(NULL, 40, b, sizeof(b));
+    CHECK_STR(b, "", "NULL: empty");
+}
+
 int main(void)
 {
     test_formats();
     test_next_file_number();
     test_rules();
     test_dv_no_signal_text();
+    test_dv_playing_no_signal_text();
+    test_stop_hint();
     test_camera_vendor_name();
+    test_device_label_clean();
     if (g_failures == 0)
         printf("test_pin_ui_text: all passed\n");
     return g_failures ? 1 : 0;

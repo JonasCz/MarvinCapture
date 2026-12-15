@@ -86,6 +86,73 @@ final class Alerts {
         _ = await ask(title: title, message: message, buttons: [Button(title: "OK")], bringForward: bringForward)
     }
 
+    /// An alert with a one-line text field under the message: returns the text when the first
+    /// button (the default) is clicked, nil for the other. `maxLength` limits the typed characters;
+    /// line breaks are not accepted. `reset` adds an undo button right of the field that puts
+    /// `reset.text` into it, with `reset.help` as its tooltip. Used by "Relabel Device…".
+    func askText(title: String, message: String, text: String, placeholder: String, maxLength: Int,
+                 reset: (text: String, help: String)? = nil, buttons: [Button]) async -> String? {
+        await acquire()
+        defer { release() }
+        bringToFront()
+
+        let alert = NSAlert()
+        alert.alertStyle = .informational
+        alert.messageText = title
+        alert.informativeText = message
+        for b in buttons { alert.addButton(withTitle: b.title) }
+        for (i, nb) in alert.buttons.enumerated() {
+            nb.keyEquivalent = i == 0 ? "\r" : (i == buttons.count - 1 && buttons.count > 1 ? "\u{1b}" : "")
+        }
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 300, height: 24))
+        field.stringValue = text
+        field.placeholderString = placeholder
+        field.formatter = SingleLineLimitFormatter(maxLength: maxLength)
+        field.usesSingleLineMode = true
+        field.lineBreakMode = .byTruncatingTail
+        field.cell?.isScrollable = true
+        field.setAccessibilityLabel("Device label")
+        var resetTarget: ClosureTarget?
+        if let reset {
+            let target = ClosureTarget {
+                field.stringValue = reset.text
+                field.window?.makeFirstResponder(field)
+                field.selectText(nil)
+            }
+            resetTarget = target
+            let image = NSImage(systemSymbolName: "arrow.uturn.backward", accessibilityDescription: reset.help)
+                ?? NSImage(size: NSSize(width: 16, height: 16))
+            let button = NSButton(image: image, target: target, action: #selector(ClosureTarget.fire(_:)))
+            button.bezelStyle = .rounded
+            button.toolTip = reset.help
+            button.setAccessibilityLabel(reset.help)
+            let row = NSStackView(views: [field, button])
+            row.orientation = .horizontal
+            row.spacing = 6
+            row.alignment = .centerY
+            field.translatesAutoresizingMaskIntoConstraints = false
+            field.widthAnchor.constraint(equalToConstant: 300).isActive = true
+            row.frame = NSRect(x: 0, y: 0, width: 300 + 6 + button.fittingSize.width,
+                               height: max(24, button.fittingSize.height))
+            alert.accessoryView = row
+        } else {
+            alert.accessoryView = field
+        }
+        alert.layout()
+        alert.window.initialFirstResponder = field
+
+        let r: NSApplication.ModalResponse
+        if let host = targetWindow ?? window {
+            // Select the text once the sheet is up, so typing replaces it.
+            DispatchQueue.main.async { field.selectText(nil) }
+            r = await alert.beginSheetModal(for: host)
+        } else {
+            r = alert.runModal()
+        }
+        withExtendedLifetime(resetTarget) {}   // NSButton holds its target weakly
+        return r == .alertFirstButtonReturn ? field.stringValue : nil
+    }
+
     // MARK: serialisation
 
     private func acquire() async {
@@ -113,4 +180,30 @@ final class Alerts {
         if !NSApp.isActive { NSApp.activate() }
         if !w.isKeyWindow { w.makeKeyAndOrderFront(nil) }
     }
+}
+
+/// Keeps a text field to one line of at most `maxLength` characters (the core cleans the text
+/// again before storing it).
+private final class SingleLineLimitFormatter: Formatter {
+    let maxLength: Int
+    init(maxLength: Int) { self.maxLength = maxLength; super.init() }
+    required init?(coder: NSCoder) { maxLength = 0; super.init(coder: coder) }
+
+    override func string(for obj: Any?) -> String? { obj as? String }
+    override func getObjectValue(_ obj: AutoreleasingUnsafeMutablePointer<AnyObject?>?, for string: String,
+                                 errorDescription error: AutoreleasingUnsafeMutablePointer<NSString?>?) -> Bool {
+        obj?.pointee = string as NSString
+        return true
+    }
+    override func isPartialStringValid(_ partial: String, newEditingString: AutoreleasingUnsafeMutablePointer<NSString?>?,
+                                       errorDescription error: AutoreleasingUnsafeMutablePointer<NSString?>?) -> Bool {
+        partial.count <= maxLength && !partial.contains(where: \.isNewline)
+    }
+}
+
+/// A target / action pair for a button that runs a closure.
+private final class ClosureTarget: NSObject {
+    let action: () -> Void
+    init(_ action: @escaping () -> Void) { self.action = action }
+    @objc func fire(_ sender: Any?) { action() }
 }

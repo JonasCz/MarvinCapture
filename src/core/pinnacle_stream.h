@@ -68,6 +68,9 @@ pinnacle_status_t pinnacle_stream_read_loop_ex(pinnacle_device_t *dev,
                                                 pinnacle_1394_t *link,
                                                 pinnacle_stream_tick_fn tick, void *tick_user);
 
+/* Name of a libusb_transfer_status value ("STALL", "NO_DEVICE", ...), for log lines. */
+const char *pinnacle_xfer_status_name(int status);
+
 #ifdef __cplusplus
 }
 #endif

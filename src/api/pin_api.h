@@ -288,6 +288,14 @@ typedef enum {
  * opened this way yet (see pin_device_fd_problem()). */
 PIN_API pin_status_t pin_open(const char *device_id, pin_session_t **out);
 
+/* The unit a session opened with device_id (the same string given to pin_open()) holds, as
+ * pin_enumerate() lists it (state PIN_DEV_OPEN_HERE; the serial from the lock record): 1 and
+ * *out filled (out->size set by the caller), 0 when this process has none open. With an id such
+ * as "usb:2-3" only that unit is looked at: no other unit is opened (pin_enumerate() may open
+ * free units for a moment, to read their serial and, on Windows, to check their driver). With
+ * NULL, "first" or a serial it lists the units as pin_enumerate() does. */
+PIN_API int pin_open_device_info(const char *device_id, pin_device_info_t *out);
+
 /* Stops any capture (finalising files), releases the device. Blocks until
  * done. Safe with NULL. */
 PIN_API void pin_close(pin_session_t *s);
@@ -935,7 +943,9 @@ typedef struct {
      * detail: one line saying what the session is doing or waiting for, in
      * plain English -- the current bring-up step while PREPARING ("Uploading
      * FPGA firmware (42%)"), and the reason there is no picture while READY
-     * without a signal ("No camera found ..."). Empty when there is nothing
+     * without a signal ("No camera found ..."); after a capture that ended on its
+     * own, the status bar's stop sentence with what to do next
+     * (pin_format_status_short()). Empty when there is nothing
      * to say. Shown in the preview pane and the status bar by every GUI.
      * progress_percent: 0..100 for the current PREPARING step if it has a
      * measurable length, else -1.
@@ -1679,7 +1689,9 @@ PIN_API void pin_format_state(const pin_status_snapshot_t *st, char *out, size_t
 
 /* The status bar's first line: while capturing the file name (no directory) and, while the
  * retry works on a section, "  ·  " + pin_format_retry_status(); while READY
- * after a capture that ended on its own or without video, the core's stop_text; "Error: "
+ * after a capture that ended on its own or without video, the core's stop_text and, without a
+ * signal, what to do to see the picture ("... Rewind and press Play to see the picture.", by
+ * the deck state now; the preview's detail says the same sentence); "Error: "
  * + the error text; "Preparing: " + detail; else pin_format_state(). behind_hub = the open
  * device sits behind a USB hub (pin_device_info_t.hub_depth > 0): READY then reads
  * "Ready (connection via USB hub detected, see readme)" and the function returns 1 (the
@@ -1718,7 +1730,7 @@ PIN_API int pin_preview_message(const pin_status_snapshot_t *st, int has_picture
 
 /* "Frames 1,234 · 2 err · 0 drop" (dropped = frames_dropped + write_dropped),
  * and its multi-line tooltip: totals (since capture start while capturing, else since
- * the app started), the current clip, and what counts as an error. */
+ * the last capture or input switch, which both zero them), the current clip, and what counts as an error. */
 PIN_API void pin_format_frames(const pin_status_snapshot_t *st, char *out, size_t cap);
 /* One line for the end of a capture: "Frames 1,234, with errors 2, dropped 0; 1.5 GB in 2 files"
  * (total_bytes_written, capture_files; "nothing written" when no file got video). */
@@ -1763,6 +1775,37 @@ PIN_API const char *pin_no_devices_hint(void);
 /* The short status while no session is open, from pin_devices_list()'s return value:
  * -1 "Looking for devices...", 0 "No device connected", more "No device open". Static. */
 PIN_API const char *pin_devices_list_text(int count);
+
+/* Device labels: a name the user gives a unit on this computer ("Sony DSR-11", "Canon XL1"),
+ * shown in device lists in place of its serial. Stored in the settings, per device
+ * (pin_device_settings_key(), key "label"), not on the device. serial and id are the
+ * pin_device_info_t fields; either may be "" but not both. */
+#define PIN_DEVICE_LABEL_MAX 40     /* characters (code points); up to 4 bytes each in UTF-8 */
+
+/* The text shown after the device's name in lists: its label if it has one, else its serial in
+ * upper case, else its id. */
+PIN_API void pin_device_label(const char *serial, const char *id, char *out, size_t cap);
+
+/* What a device without a label shows: the serial in upper case, else the id. Also what the
+ * relabel field starts with when there is no label. */
+PIN_API void pin_device_label_default(const char *serial, const char *id, char *out, size_t cap);
+
+/* The label as it would be stored (pin_device_label_set()): line breaks, tabs and other control
+ * characters become spaces, runs of spaces one, both ends trimmed, invalid UTF-8 dropped, cut to
+ * PIN_DEVICE_LABEL_MAX characters. A GUI can show it while the user types. */
+PIN_API void pin_device_label_clean(const char *label, char *out, size_t cap);
+
+/* Stores the label (cleaned as above). "", only spaces, or the default text
+ * (pin_device_label_default(), case ignored) removes it, so the device shows its serial again.
+ * PIN_ERR_ARG without serial and id, PIN_ERR_IO if the settings cannot be written. */
+PIN_API pin_status_t pin_device_label_set(const char *serial, const char *id, const char *label);
+
+/* The texts of the relabel dialog: its title ("Relabel device"), the explanation above the
+ * field and the tooltip of the button beside it that puts the default text
+ * (pin_device_label_default()) back. Static. */
+PIN_API const char *pin_device_label_title(void);
+PIN_API const char *pin_device_label_help(void);
+PIN_API const char *pin_device_label_reset_help(void);
 
 /* For a device opened from a file descriptor (pin_open("fd:<n>"), Android): returns 1 and a
  * sentence for the user when its model cannot be driven that way yet, else 0 and "". d is

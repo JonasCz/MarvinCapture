@@ -267,6 +267,34 @@ static void test_app_dirs(void)
         CHECK(pin_settings_get(k1, v, sizeof(v)) == PIN_OK && v[0] == 0, "the id's key is empty now");
     }
 
+    /* device labels: stored per device, the serial (upper case) when there is none */
+    {
+        char b[256];
+        pin_device_label("0123456789abcdef", "usb:7-1", b, sizeof(b));
+        CHECK(strcmp(b, "0123456789ABCDEF") == 0, "no label: the serial in upper case");
+        pin_device_label("", "usb:7-2", b, sizeof(b));
+        CHECK(strcmp(b, "usb:7-2") == 0, "no label, no serial: the id");
+        CHECK(pin_device_label_set("0123456789abcdef", "usb:7-1", " Sony\nDSR-11 ") == PIN_OK, "label set");
+        pin_device_label("0123456789ABCDEF", "usb:9-9", b, sizeof(b));
+        CHECK(strcmp(b, "Sony DSR-11") == 0, "label read back, cleaned, by serial on another port");
+        CHECK(pin_device_label_set("0123456789abcdef", "usb:7-1", "0123456789ABCDEF") == PIN_OK,
+              "label set to the serial");
+        pin_device_label("0123456789abcdef", "usb:7-1", b, sizeof(b));
+        CHECK(strcmp(b, "0123456789ABCDEF") == 0, "the serial again");
+        CHECK(pin_device_settings_key("0123456789abcdef", "usb:7-1", "label", b, sizeof(b)) == PIN_OK
+              && pin_settings_get(b, v, sizeof(v)) == PIN_OK && v[0] == 0, "label removed");
+        CHECK(pin_device_label_set("0123456789abcdef", "usb:7-1", "Canon") == PIN_OK
+              && pin_device_label_set("0123456789abcdef", "usb:7-1", " \t") == PIN_OK, "blank label");
+        pin_device_label("0123456789abcdef", "usb:7-1", b, sizeof(b));
+        CHECK(strcmp(b, "0123456789ABCDEF") == 0, "blank: the serial again");
+        CHECK(pin_device_label_set("", "", "x") == PIN_ERR_ARG, "no serial, no id");
+        pin_device_label_clean("a\r\nb", b, sizeof(b));
+        CHECK(strcmp(b, "a b") == 0, "clean");
+        CHECK(strcmp(pin_device_label_title(), "Relabel device") == 0, "title");
+        CHECK(strstr(pin_device_label_help(), "not on the device") != NULL, "help");
+        CHECK(strstr(pin_device_label_reset_help(), "serial") != NULL, "reset help");
+    }
+
 #if !defined(_WIN32)
     /* lock files in runtime_dir */
     pinnacle_lock_t *lk = NULL;

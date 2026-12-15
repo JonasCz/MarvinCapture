@@ -153,6 +153,7 @@ static void test_state_and_short(void)
 
     st = snap(PIN_STATE_READY);
     snprintf(st.stop_text, sizeof(st.stop_text), "Capture stopped after capturing 5s, because ...");
+    st.signal = 1;   /* a picture: no hint after the stop text */
     st.stop_reason = PIN_STOP_USER;
     pin_format_status_short(&st, 0, b, sizeof(b));
     CHECK_STR(b, "Ready", "the user's own stop is not shown");
@@ -166,6 +167,34 @@ static void test_state_and_short(void)
     st.stop_text[0] = 0;
     pin_format_status_short(&st, 0, b, sizeof(b));
     CHECK_STR(b, "Ready", "no text, no line");
+
+    /* no picture: the stop text says what to do next, by the deck state now */
+    st = snap(PIN_STATE_READY);
+    st.input = PIN_INPUT_DV;
+    st.camera_present = 1;
+    st.deck = PIN_DECK_STOPPED;
+    st.stop_reason = PIN_STOP_END_OF_TAPE;
+    snprintf(st.stop_text, sizeof(st.stop_text),
+             "Capture stopped after capturing 1h02m30s, because the camera stopped at the end of the "
+             "recording.");
+    pin_format_status_short(&st, 0, b, sizeof(b));
+    CHECK_STR(b, "Capture stopped after capturing 1h02m30s, because the camera stopped at the end of "
+                 "the recording. Rewind and press Play to see the picture.", "end of tape: rewind and play");
+    st.stop_reason = PIN_STOP_TIME_LIMIT;
+    pin_format_status_short(&st, 0, b, sizeof(b));
+    CHECK(strstr(b, " Press Play to see the picture.") != NULL, "time limit: play");
+    st.deck = PIN_DECK_REWINDING;
+    pin_format_status_short(&st, 0, b, sizeof(b));
+    CHECK(strstr(b, " Rewinding the tape.") != NULL, "the deck winds: says so");
+    st.camera_present = 0;
+    pin_format_status_short(&st, 0, b, sizeof(b));
+    CHECK(strstr(b, " No camera found.") != NULL, "camera gone");
+    st.input = PIN_INPUT_COMPOSITE;
+    pin_format_status_short(&st, 0, b, sizeof(b));
+    CHECK(strstr(b, " Check the cable") != NULL, "analog: the cable");
+    st.signal = 1;
+    pin_format_status_short(&st, 0, b, sizeof(b));
+    CHECK_STR(b, st.stop_text, "a signal: the stop text alone");
 }
 
 static void test_preview_message(void)
@@ -324,9 +353,9 @@ static void test_counters(void)
     st.clip_frames_error = 1;
     st.clip_frames_dropped = 3;
     pin_format_frames_detail(&st, b, sizeof(b));
-    CHECK_STR(b, "Total (since the app started)\nFrames: 1,234\nWith errors: 2\nDropped: 1,501\n\n"
+    CHECK_STR(b, "Total (since the last capture or input switch)\nFrames: 1,234\nWith errors: 2\nDropped: 1,501\n\n"
                  "Current clip\nFrames: 10\nWith errors: 1\nDropped: 3\n\n"
-                 "A frame has an error if the camera damaged or concealed it,\n"
+                 "A frame has an error if the camera reports it was damaged,\n"
                  "data was missing, or (HDV) it depends on a damaged picture.", "detail, idle");
     st.state = PIN_STATE_CAPTURING;
     pin_format_frames_detail(&st, b, sizeof(b));

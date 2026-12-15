@@ -213,7 +213,7 @@ with the same countdown line.
 ## Menus
 
 The menu bar (`App/MainMenu.swift`) has MarvinCapture, File (New Window, Choose
-Output Folder, Close), Capture (rebuilt for the current input each time it opens),
+Output Folder, Relabel Device, Close), Capture (rebuilt for the current input each time it opens),
 Deck, Input, View (mute, full screen), Window and Help (command-line help, project
 website). Enable rules are the model's, i.e. the core's, the same as for the
 buttons. The DV/HDV Capture menu has Manual Capture, Automatic Rewind & Capture, then Stop Capture (no deck command) and Stop Capture & Stop Tape (any capture, with a camera). About is in the MarvinCapture menu; New Window and Command-Line Help are in File and Help (there is no "…" button in the window).
@@ -262,6 +262,10 @@ The settings file is shared with the command-line program:
 `~/Library/Application Support/PinnacleOSS/settings.ini`. As on Windows, options
 are per device (`dev_<GUID>.gui.*`); the last used device and mute are global.
 The window frame is stored by AppKit, not in that file.
+
+File > Relabel Device… gives the selected unit a label (up to 40 characters, one line)
+shown in the device list in place of its serial: `dev_<GUID>.label`, read and written by the
+core (`pin_device_label`, `pin_device_label_set`); an empty field, or the undo button beside it, brings the serial back.
 
 ## Layout
 

@@ -438,6 +438,22 @@ enum Pin {
         return problem ? t : nil
     }
 
+    /// The text after the device's name in lists: its label, else the serial (upper case), else the id.
+    static func deviceLabel(serial: String, id: String) -> String { format { pin_device_label(serial, id, $0, $1) } }
+    /// What the device shows without a label.
+    static func deviceLabelDefault(serial: String, id: String) -> String {
+        format { pin_device_label_default(serial, id, $0, $1) }
+    }
+    /// Stores the label (cleaned by the core; "" or the serial removes it).
+    @discardableResult
+    static func setDeviceLabel(serial: String, id: String, _ label: String) -> pin_status_t {
+        pin_device_label_set(serial, id, label)
+    }
+    static var deviceLabelMax: Int { Int(PIN_DEVICE_LABEL_MAX) }
+    static func deviceLabelTitle() -> String { String(cString: pin_device_label_title()) }
+    static func deviceLabelHelp() -> String { String(cString: pin_device_label_help()) }
+    static func deviceLabelResetHelp() -> String { String(cString: pin_device_label_reset_help()) }
+
     static func setReplayFile(_ path: String?) { pin_set_replay_file(path) }
     static func devicesWait(timeoutMs: Int) -> Int { Int(pin_devices_wait(Int32(timeoutMs))) }
     static func devicesWake() { pin_devices_wake() }

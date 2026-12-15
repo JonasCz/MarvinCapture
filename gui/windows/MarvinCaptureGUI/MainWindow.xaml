@@ -154,6 +154,14 @@
                                     <FontIcon Glyph="&#xE712;" FontSize="14" />
                                     <Button.Flyout>
                                         <MenuFlyout Placement="BottomEdgeAlignedRight">
+                                            <MenuFlyoutItem Text="Relabel device" Click="RelabelDevice_Click"
+                                                            IsEnabled="{x:Bind local:MainWindow.HasDevice(VM.SelectedDevice), Mode=OneWay}"
+                                                            AutomationProperties.HelpText="Gives the selected device a name shown in the device list in place of its serial number">
+                                                <MenuFlyoutItem.Icon>
+                                                    <FontIcon Glyph="&#xE8AC;" />
+                                                </MenuFlyoutItem.Icon>
+                                            </MenuFlyoutItem>
+                                            <MenuFlyoutSeparator />
                                             <MenuFlyoutItem Text="New window" Click="NewWindow_Click"
                                                             AutomationProperties.HelpText="Opens another capture window, for example for a second device">
                                                 <MenuFlyoutItem.Icon>
@@ -757,9 +765,13 @@
 
                 <!-- frames: total (since capture start) / with error / dropped; clip numbers in the tooltip -->
                 <StackPanel Grid.Column="4" x:Name="StatusFramesHost" Margin="24,0,0,0" VerticalAlignment="Center">
+                    <!-- a ToolTip element, not a bound string: a new string every tick replaces the tooltip
+                         (it would never open while capturing); the element stays open and updates live -->
                     <StackPanel Style="{StaticResource StatusItemStyle}"
-                                ToolTipService.ToolTip="{x:Bind VM.FramesTip, Mode=OneWay}"
                                 AutomationProperties.Name="{x:Bind VM.FramesTip, Mode=OneWay}">
+                        <ToolTipService.ToolTip>
+                            <ToolTip Content="{x:Bind VM.FramesTip, Mode=OneWay}" />
+                        </ToolTipService.ToolTip>
                         <FontIcon Glyph="&#xE8B2;" Style="{StaticResource StatusIconStyle}" />
                         <TextBlock Text="{x:Bind VM.FramesTotalText, Mode=OneWay}" Style="{StaticResource StatusTextStyle}" />
                     </StackPanel>
@@ -769,8 +781,10 @@
                      (critical colour when the core says disk_low) -->
                 <StackPanel Grid.Column="5" x:Name="StatusStorageHost" Margin="24,0,0,0" VerticalAlignment="Center">
                     <StackPanel Style="{StaticResource StatusItemStyle}"
-                                ToolTipService.ToolTip="{x:Bind VM.StorageTip, Mode=OneWay}"
                                 AutomationProperties.Name="{x:Bind local:MainWindow.StorageName(VM.StorageTip, VM.DiskLow), Mode=OneWay}">
+                        <ToolTipService.ToolTip>
+                            <ToolTip Content="{x:Bind VM.StorageTip, Mode=OneWay}" />
+                        </ToolTipService.ToolTip>
                         <FontIcon Glyph="&#xEDA2;" Style="{StaticResource StatusIconStyle}"
                                   Visibility="{x:Bind local:MainWindow.Collapsed(VM.DiskLow), Mode=OneWay}" />
                         <FontIcon Glyph="&#xEDA2;" FontSize="12" Foreground="{ThemeResource SystemFillColorCriticalBrush}"
@@ -792,8 +806,10 @@
 
                 <!-- level meters: bar = current peak, tick = highest peak of the last 10 s -->
                 <Grid Grid.Column="6" x:Name="StatusMeters" Margin="24,0,0,0" ColumnSpacing="6" RowSpacing="1" VerticalAlignment="Center"
-                      AutomationProperties.Name="{x:Bind VM.AudioPeakText, Mode=OneWay}"
-                      ToolTipService.ToolTip="{x:Bind VM.AudioPeakText, Mode=OneWay}">
+                      AutomationProperties.Name="{x:Bind VM.AudioPeakText, Mode=OneWay}">
+                    <ToolTipService.ToolTip>
+                        <ToolTip Content="{x:Bind VM.AudioPeakText, Mode=OneWay}" />
+                    </ToolTipService.ToolTip>
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto" />
                         <RowDefinition Height="Auto" />

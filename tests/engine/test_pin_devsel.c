@@ -21,6 +21,7 @@
 
 #include "pin_devsel.h"
 #include "pinnacle_render.h"
+#include "../core/pinnacle_lock.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -44,8 +45,86 @@ static pin_device_info_t dev(const char *id, uint16_t pid, pin_dev_state_t st, c
     return d;
 }
 
+/* stands in for the short open that reads a free unit's GUID: counts who was asked */
+static int g_probes, g_probes_other;
+static int fake_prober(const char *id, uint32_t *hi, uint32_t *lo)
+{
+    g_probes++;
+    if (strcmp(id, "usb:91-3") != 0)
+        g_probes_other++;
+    *hi = 0x00112233;
+    *lo = 0x44556677;
+    return 1;
+}
+
+static pinnacle_enum_entry_t entry(const char *id, pinnacle_enum_state_t st)
+{
+    pinnacle_enum_entry_t e;
+    memset(&e, 0, sizeof(e));
+    snprintf(e.id, sizeof(e.id), "%s", id);
+    snprintf(e.name, sizeof(e.name), "Pinnacle Studio 510-USB");
+    e.vid = 0x2304;
+    e.pid = 0x0223;
+    e.state = st;
+    e.usb_address = 7;
+    return e;
+}
+
+/* The unit a session opened holds, for the CLI's "Device:" line: by usb: id no other unit is
+ * probed (opened to read its serial); by serial or by default the free units are, as before. */
+static void test_open_unit_info(void)
+{
+    CHECK(pin_devsel_is_explicit_id("usb:2-3"), "usb id");
+    CHECK(!pin_devsel_is_explicit_id(NULL) && !pin_devsel_is_explicit_id("") &&
+          !pin_devsel_is_explicit_id("first"), "default");
+    CHECK(!pin_devsel_is_explicit_id("0011223344556677") && !pin_devsel_is_explicit_id("0011223344aabbCC"),
+          "serial");
+    CHECK(!pin_devsel_is_explicit_id("replay:x.dv") && !pin_devsel_is_explicit_id("fd:5"), "replay / fd");
+
+    /* usb:91-3 is the unit this process holds (its lock, with the GUID published); 91-1 and
+     * 91-2 are free */
+    pinnacle_lock_t *lock = NULL;
+    if (pinnacle_lock_acquire("usb:91-3", &lock) != PINNACLE_OK) {
+        CHECK(0, "cannot take the test lock");
+        return;
+    }
+    pinnacle_lock_update(lock, PINNACLE_LOCK_READY, 0x0A0B0C0D, 0x01020304);
+    pinnacle_enum_entry_t e[3] = { entry("usb:91-1", PINNACLE_ENUM_READY),
+                                   entry("usb:91-2", PINNACLE_ENUM_READY),
+                                   entry("usb:91-3", PINNACLE_ENUM_IN_USE) };
+    pin_device_info_t d;
+
+    pin_devsel_set_prober(fake_prober);
+    g_probes = g_probes_other = 0;
+    CHECK(pin_devsel_open_unit_info(e, 3, "usb:91-3", &d) == 1, "found by id");
+    CHECK(!strcmp(d.id, "usb:91-3") && d.state == PIN_DEV_OPEN_HERE, "the open unit: %s %d", d.id, (int)d.state);
+    CHECK(!strcmp(d.serial, "0A0B0C0D01020304"), "serial from the lock record: %s", d.serial);
+    CHECK(g_probes == 0, "by usb: id nothing is probed (%d probes)", g_probes);
+
+    pin_devsel_set_prober(fake_prober);   /* clears the cache */
+    g_probes = g_probes_other = 0;
+    CHECK(pin_devsel_open_unit_info(e, 3, "0A0B0C0D01020304", &d) == 1 && !strcmp(d.id, "usb:91-3"),
+          "found by serial");
+    CHECK(g_probes_other == 2, "by serial the free units are probed as before (%d)", g_probes_other);
+
+    pin_devsel_set_prober(fake_prober);
+    g_probes = g_probes_other = 0;
+    CHECK(pin_devsel_open_unit_info(e, 3, NULL, &d) == 1 && !strcmp(d.id, "usb:91-3"), "found by default");
+    CHECK(g_probes_other == 2, "by default the free units are probed as before (%d)", g_probes_other);
+
+    pin_devsel_set_prober(fake_prober);
+    g_probes = 0;
+    CHECK(pin_devsel_open_unit_info(e, 3, "usb:91-1", &d) == 0, "a free unit named by id is not open here");
+    CHECK(g_probes == 0, "and is not probed either (%d)", g_probes);
+
+    pinnacle_lock_release(lock);
+    pin_devsel_set_prober(NULL);
+}
+
 int main(void)
 {
+    test_open_unit_info();
+
     /* the capability rule */
     CHECK(pinnacle_model_can_output(0x0212, PINNACLE_OUT_ANALOG), "700-USB analog");
     CHECK(pinnacle_model_can_output(0x0224, PINNACLE_OUT_ANALOG), "710-USB analog");

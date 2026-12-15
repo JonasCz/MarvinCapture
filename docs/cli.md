@@ -138,10 +138,7 @@ Examples:
 `MarvinPlayoutDV` is a separate program installed next to `MarvinCaptureCLI`. It plays DV or HDV
 files out over FireWire as a virtual deck, with the same left-to-right syntax
 (`--rew --wait --play --wait timecode=... --stop`) and wait conditions. See
-[playout.md](playout.md). `MarvinPlayoutAnalog` ([playout-analog.md](playout-analog.md)) plays
-uncompressed video out of the analog outputs. Both take `-d` / `--device` as above (an id or a
-serial; the first free device that can do the output when it is left out) and `--list-devices`,
-which adds a column for what this program's output needs (`DV out` / `analog out`).
+[playout.md](playout.md).
 
 ## Android (Termux)
 

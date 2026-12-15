@@ -32,6 +32,7 @@
 #include "../core/pinnacle_model.h"
 
 #include <stddef.h>
+#include <stdint.h>
 #include <stdio.h>
 
 #ifdef __cplusplus
@@ -43,6 +44,30 @@ extern "C" {
  * serial (the GUID the holder published in the lock record, else probed once per plug-in with a
  * short open of a free unit, cached; "" when not known). */
 void pin_devsel_fill_info(const pinnacle_enum_entry_t *e, pin_device_info_t *d);
+
+/* pin_devsel_fill_info() with probe 0: the serial only from the lock record or the cache, the
+ * unit is never opened. */
+void pin_devsel_fill_info_probe(const pinnacle_enum_entry_t *e, pin_device_info_t *d, int probe);
+
+/* 1 if want names a unit by its id as given (e.g. "usb:2-3"): not NULL/""/"first", not a
+ * serial, not "replay:..." or "fd:...". pin_open() uses such an id without looking at other
+ * units, and so do the lookups below. */
+int pin_devsel_is_explicit_id(const char *want);
+
+/* The unit this process has open (PIN_DEV_OPEN_HERE) among the n entries, for a session opened
+ * with want, in *out: 1 found, else 0. With an explicit id (pin_devsel_is_explicit_id) only the
+ * entry with that id is looked at and nothing is probed: no other unit is opened. Otherwise
+ * every entry is filled as pin_devsel_fill_info() does (which may probe free units' serials). */
+int pin_devsel_open_unit_info(const pinnacle_enum_entry_t *entries, int n, const char *want,
+                              pin_device_info_t *out);
+
+/* pin_devsel_list() that opens no unit (pinnacle_enumerate_quiet(), no serial probe). */
+int pin_devsel_list_quiet(pin_device_info_t *out, int max);
+
+/* Tests: fn stands in for the short open that reads a free unit's GUID (returns 1 and the GUID,
+ * 0 asked but no GUID, -1 not asked: busy or no open); NULL = the real probe. Clears the cache. */
+typedef int (*pin_devsel_prober_fn)(const char *id, uint32_t *guid_hi, uint32_t *guid_lo);
+void pin_devsel_set_prober(pin_devsel_prober_fn fn);
 
 /* The Marvin units on the USB bus (no replay device) as pin_device_info_t. Fills up to max,
  * returns how many exist (may be more than max). */

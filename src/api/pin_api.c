@@ -51,6 +51,7 @@
 #include "../core/pin_str.h"
 #include "../sinks/pin_hwenc.h"
 
+#include <ctype.h>
 #include <math.h>
 #include <stddef.h> /* offsetof */
 #include <pthread.h>
@@ -371,6 +372,25 @@ int pin_enumerate(pin_device_info_t *out, int max)
         }
     }
     return total_out;
+}
+
+int pin_open_device_info(const char *device_id, pin_device_info_t *out)
+{
+    if (!out)
+        return 0;
+    pinnacle_enum_entry_t entries[16];
+    int n;
+    if (pin_devsel_is_explicit_id(device_id)) {
+        n = pinnacle_enumerate_one(device_id, &entries[0]);   /* no other unit looked at */
+    } else {
+        n = pinnacle_enumerate(entries, 16);
+        n = keep_reenumerating(entries, n > 16 ? 16 : n);
+    }
+    pin_device_info_t d;
+    if (!pin_devsel_open_unit_info(entries, n, device_id, &d))
+        return 0;
+    device_info_store(out, 0, device_info_stride(out), &d);
+    return 1;
 }
 
 void pin_set_replay_file(const char *path) { pin_session_set_replay_file(path); }
@@ -1144,12 +1164,6 @@ void pin_format_state(const pin_status_snapshot_t *st, char *out, size_t cap)
     }
 }
 
-/* The last capture ended on its own (a limit, an error) or got no video, not by the user's stop. */
-static int stopped_unasked(const pin_status_snapshot_t *st)
-{
-    return (st->stop_reason != PIN_STOP_NONE && st->stop_reason != PIN_STOP_USER) || st->stop_no_video != 0;
-}
-
 #define PIN_HUB_READY_TEXT "Ready (connection via USB hub detected, see readme)"
 
 int pin_format_status_short(const pin_status_snapshot_t *st, int behind_hub, char *out, size_t cap)
@@ -1166,9 +1180,12 @@ int pin_format_status_short(const pin_status_snapshot_t *st, int behind_hub, cha
         pin_utf8_trim_end(out);
     } else if (st->state == PIN_STATE_PREPARING && st->detail[0]) {
         snprintf(out, cap, "Preparing: %s", st->detail);
-    } else if (st->state == PIN_STATE_READY && st->stop_text[0] && stopped_unasked(st)) {
-        /* why the last capture stopped (not after the user's own stop), until the next one */
-        pin_utf8_copy(out, cap, st->stop_text);
+    } else if (st->state == PIN_STATE_READY && st->stop_text[0] &&
+               pin_ui_stop_unasked(st->stop_reason, st->stop_no_video)) {
+        /* why the last capture stopped (not after the user's own stop) and what to do to see
+         * the picture, until the next one; the preview says the same (detail) */
+        pin_ui_stop_status_text(st->stop_text, st->stop_reason, st->input, st->signal,
+                                st->camera_present, st->deck, out, cap);
     } else if (st->state == PIN_STATE_STOPPING && file[0]) {
         /* the capture ended; the last file is being written out */
         snprintf(out, cap, "Finishing %s" ELLIPSIS, file);
@@ -1387,9 +1404,9 @@ void pin_format_frames_detail(const pin_status_snapshot_t *st, char *out, size_t
     snprintf(out, cap,
              "Total (since %s)\nFrames: %s\nWith errors: %s\nDropped: %s\n\n"
              "Current clip\nFrames: %s\nWith errors: %s\nDropped: %s\n\n"
-             "A frame has an error if the camera damaged or concealed it,\n"
+             "A frame has an error if the camera reports it was damaged,\n"
              "data was missing, or (HDV) it depends on a damaged picture.",
-             pin_state_is_capturing(st->state) ? "capture start" : "the app started",
+             pin_state_is_capturing(st->state) ? "capture start" : "the last capture or input switch",
              f, e, d, cf, ce, cd);
 }
 
@@ -1442,6 +1459,69 @@ void pin_device_display_name(const pin_device_info_t *d, char *out, size_t cap)
     if (!d || !out || cap == 0)
         return;
     snprintf(out, cap, "%s", d->name);
+}
+
+void pin_device_label_default(const char *serial, const char *id, char *out, size_t cap)
+{
+    if (!out || cap == 0)
+        return;
+    if (serial && *serial) {
+        size_t i = 0;
+        for (; serial[i] && i + 1 < cap; i++)
+            out[i] = (char)toupper((unsigned char)serial[i]);
+        out[i] = 0;
+    } else {
+        pin_utf8_copy(out, cap, id ? id : "");
+    }
+}
+
+void pin_device_label_clean(const char *label, char *out, size_t cap)
+{
+    pin_ui_device_label_clean(label, PIN_DEVICE_LABEL_MAX, out, cap);
+}
+
+void pin_device_label(const char *serial, const char *id, char *out, size_t cap)
+{
+    if (!out || cap == 0)
+        return;
+    out[0] = 0;
+    char key[256], v[256] = "";
+    if (pin_device_settings_key(serial, id, "label", key, sizeof(key)) == PIN_OK
+        && pin_settings_get(key, v, sizeof(v)) == PIN_OK && v[0]) {
+        pin_device_label_clean(v, out, cap);   /* the file may have been edited by hand */
+        if (out[0])
+            return;
+    }
+    pin_device_label_default(serial, id, out, cap);
+}
+
+pin_status_t pin_device_label_set(const char *serial, const char *id, const char *label)
+{
+    char key[256], clean[256], def[256];
+    if (pin_device_settings_key(serial, id, "label", key, sizeof(key)) != PIN_OK)
+        return PIN_ERR_ARG;
+    pin_device_label_clean(label, clean, sizeof(clean));
+    pin_device_label_default(serial, id, def, sizeof(def));
+    if (strcasecmp(clean, def) == 0)
+        clean[0] = 0;
+    return pin_settings_set(key, clean);
+}
+
+const char *pin_device_label_title(void)
+{
+    return "Relabel device";
+}
+
+const char *pin_device_label_help(void)
+{
+    return "Relabel this device. Replaces the device serial number with this text in the device "
+           "list, stored on this computer, not on the device. Use it for example to note what "
+           "camera or deck you have attached to this device.";
+}
+
+const char *pin_device_label_reset_help(void)
+{
+    return "Reset to the device serial number";
 }
 
 void pin_device_status_text(const pin_device_info_t *d, int capturing_here, char *out, size_t cap)

@@ -166,6 +166,7 @@ public sealed partial class MainWindow : Window
     public static string DevicePlaceholder(bool none) => none ? "No devices found" : "Select a device";
     public static Thickness PlayGlyphNudge(bool capturing) => capturing ? new Thickness(0) : new Thickness(2, 0, 0, 0);
     public static Visibility HasText(string text) => text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+    public static bool HasDevice(DeviceItemViewModel? d) => d is not null;
 
     public static double EnabledOpacity(bool enabled) => enabled ? 1.0 : 0.45;
     public static string StartStopName(bool capturing) => capturing ? "Stop capture" : "Start capture";
@@ -1198,6 +1199,77 @@ public sealed partial class MainWindow : Window
     }
 
     // ================================================================== menu
+
+    /// <summary>"Relabel device": a name for the selected unit, shown in the list in place of its serial
+    /// (stored in this computer's settings by the core, pin_device_label_set).</summary>
+    private async void RelabelDevice_Click(object sender, RoutedEventArgs e)
+    {
+        var dev = VM.SelectedDevice;
+        if (dev is null)
+        {
+            return;
+        }
+        string help, title, fallback, resetHelp;
+        try
+        {
+            help = Native.DeviceLabelHelp();
+            title = Native.DeviceLabelTitle();
+            resetHelp = Native.DeviceLabelResetHelp();
+            fallback = Native.DeviceLabelDefault(dev.Serial, dev.Id);
+        }
+        catch (Exception)
+        {
+            return;
+        }
+        var box = new TextBox
+        {
+            Text = dev.ShortId,
+            PlaceholderText = fallback,
+            MaxLength = Native.DeviceLabelMax,
+            AcceptsReturn = false,
+            TextWrapping = TextWrapping.NoWrap,
+        };
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(box, "Device label");
+        box.Loaded += (_, _) =>
+        {
+            box.Focus(FocusState.Programmatic);
+            box.SelectAll();
+        };
+        // Undo: puts the serial back (saved as such, that removes the label).
+        var reset = new Button
+        {
+            Content = new FontIcon { Glyph = "\uE7A7", FontSize = 14 },
+            VerticalAlignment = VerticalAlignment.Stretch,
+        };
+        ToolTipService.SetToolTip(reset, resetHelp);
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(reset, resetHelp);
+        reset.Click += (_, _) =>
+        {
+            box.Text = fallback;
+            box.Focus(FocusState.Programmatic);
+            box.SelectAll();
+        };
+        var row = new Grid { ColumnSpacing = 8 };
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        Grid.SetColumn(reset, 1);
+        row.Children.Add(box);
+        row.Children.Add(reset);
+        var panel = new StackPanel { Spacing = 12 };
+        panel.Children.Add(new TextBlock { Text = help, TextWrapping = TextWrapping.Wrap });
+        panel.Children.Add(row);
+        if (await ShowDialogAsync(title, panel, "Save", "Cancel") != ContentDialogResult.Primary)
+        {
+            return;
+        }
+        var status = Native.DeviceLabelSet(dev.Serial, dev.Id, box.Text);
+        if (status != PinStatus.Ok)
+        {
+            VM.ShowInfo("Could not save the label", Native.StrError(status), 3);
+            return;
+        }
+        VM.RefreshDevices();
+    }
 
     private void NewWindow_Click(object sender, RoutedEventArgs e)
     {

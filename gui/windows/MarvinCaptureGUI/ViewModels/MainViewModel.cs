@@ -832,7 +832,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         var fresh = infos.Select(i => new DeviceItemViewModel(i, IsCapturing && i.Id == _openedDeviceId)).ToList();
         bool same = fresh.Count == Devices.Count &&
                     fresh.Zip(Devices).All(p => p.First.Id == p.Second.Id && p.First.State == p.Second.State &&
-                                                p.First.IsCapturingHere == p.Second.IsCapturingHere);
+                                                p.First.IsCapturingHere == p.Second.IsCapturingHere &&
+                                                p.First.ShortId == p.Second.ShortId);
         if (!same)
         {
             Devices.Clear();

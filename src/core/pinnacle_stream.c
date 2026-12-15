@@ -392,6 +392,20 @@ pinnacle_status_t pinnacle_stream_stop(pinnacle_device_t *dev)
 #define DV_QUEUE_DEPTH 256
 #define DV_XFER_BYTES  16384
 
+const char *pinnacle_xfer_status_name(int status)
+{
+    switch (status) {
+    case LIBUSB_TRANSFER_COMPLETED: return "COMPLETED";
+    case LIBUSB_TRANSFER_ERROR:     return "ERROR";
+    case LIBUSB_TRANSFER_TIMED_OUT: return "TIMED_OUT";
+    case LIBUSB_TRANSFER_CANCELLED: return "CANCELLED";
+    case LIBUSB_TRANSFER_STALL:     return "STALL";
+    case LIBUSB_TRANSFER_NO_DEVICE: return "NO_DEVICE";
+    case LIBUSB_TRANSFER_OVERFLOW:  return "OVERFLOW";
+    default:                        return "unknown";
+    }
+}
+
 /* done / failed / submitted are written by the completion callback and read by the loop; on
  * some libusb backends the callback runs on libusb's own thread, so they are atomics and the
  * callback publishes done last (release), after status and failed. */
@@ -509,7 +523,7 @@ static void LIBUSB_CALL ep84_cb(struct libusb_transfer *xfer)
         return;
     }
     if (xfer->status != LIBUSB_TRANSFER_COMPLETED && xfer->status != LIBUSB_TRANSFER_TIMED_OUT) {
-        /* left to the read loop (see above) */
+        /* left to the read loop (see above); logged there */
         st->failed_status = xfer->status;
         atomic_store(&st->active, 0);
         return;
@@ -539,10 +553,18 @@ static void ep84_retry(pinnacle_device_t *dev, struct ep84_state *st,
         (now.tv_sec == next_try->tv_sec && now.tv_nsec < next_try->tv_nsec))
         return;
     st->fails++;
+    int hrc = 0;
     if (st->failed_status == LIBUSB_TRANSFER_STALL)
-        libusb_clear_halt(dev->handle, PINNACLE_EP_CMD_IN);
+        hrc = libusb_clear_halt(dev->handle, PINNACLE_EP_CMD_IN);
     st->carry_len = 0;
-    if (libusb_submit_transfer(xfer) == 0) {
+    int src = libusb_submit_transfer(xfer);
+    if (st->fails <= 3)
+        pin_logf(PIN_LOG_WARN, "pinnacle: EP 0x84 transfer failed (%s), failure %d in a row%s%s; "
+                 "resubmit: %s\n", pinnacle_xfer_status_name(st->failed_status), st->fails,
+                 st->failed_status == LIBUSB_TRANSFER_STALL ? ", clear halt: " : "",
+                 st->failed_status == LIBUSB_TRANSFER_STALL ? libusb_error_name(hrc) : "",
+                 libusb_error_name(src));
+    if (src == 0) {
         st->failed_status = 0;
         atomic_store(&st->active, 1);
     }
@@ -656,6 +678,9 @@ pinnacle_status_t pinnacle_stream_read_loop_ex(pinnacle_device_t *dev,
     struct timespec ep84_next_try = { 0, 0 };
 
     unsigned long completions = 0;
+    unsigned long long total_bytes = 0;
+    struct timespec t_start;
+    clock_gettime(CLOCK_MONOTONIC, &t_start);
     unsigned head = 0;
     int finished = (status != PINNACLE_OK);
 
@@ -689,8 +714,23 @@ pinnacle_status_t pinnacle_stream_read_loop_ex(pinnacle_device_t *dev,
 
             if (atomic_load_explicit(&slot->failed, memory_order_relaxed)) {
                 if (!*stop_flag && slot->status != LIBUSB_TRANSFER_CANCELLED) {
-                    pin_logf(PIN_LOG_ERROR, "pinnacle: EP 0x88 transfer failed (status %d)\n",
-                            slot->status);
+                    struct timespec tn;
+                    clock_gettime(CLOCK_MONOTONIC, &tn);
+                    double up = (double)(tn.tv_sec - t_start.tv_sec) +
+                                (double)(tn.tv_nsec - t_start.tv_nsec) / 1e9;
+                    unsigned nsub = 0, ndone = 0, nfail = 0;
+                    for (unsigned i = 0; i < allocated; i++) {
+                        nsub += atomic_load(&slots[i].submitted) ? 1u : 0u;
+                        ndone += atomic_load(&slots[i].done) ? 1u : 0u;
+                        nfail += atomic_load(&slots[i].failed) ? 1u : 0u;
+                    }
+                    pin_logf(PIN_LOG_ERROR, "pinnacle: EP 0x%02x transfer failed: %s (libusb status "
+                             "%d), %d byte(s) in that transfer, slot %u of %u; %.2f s into the "
+                             "stream, %lu transfers / %llu bytes delivered before it; queue: %u "
+                             "submitted, %u completed, %u failed; EP 0x84 failures in a row: %d\n",
+                             PINNACLE_EP_DV_IN, pinnacle_xfer_status_name(slot->status),
+                             slot->status, xfer->actual_length, head, allocated, up, completions,
+                             total_bytes, nsub, ndone, nfail, ep84.fails);
                     status = PINNACLE_ERR_USB_TRANSFER;
                 }
                 finished = 1;
@@ -700,6 +740,7 @@ pinnacle_status_t pinnacle_stream_read_loop_ex(pinnacle_device_t *dev,
             int n = xfer->actual_length;
             if (n > 0) {
                 completions++;
+                total_bytes += (unsigned long long)n;
 #if 0           /* EP88 debug: per-completion size and timing, raw dump */
                 if (debug) {
                     clock_gettime(CLOCK_MONOTONIC, &tnow);
@@ -745,8 +786,11 @@ pinnacle_status_t pinnacle_stream_read_loop_ex(pinnacle_device_t *dev,
                 head = (head + 1) % allocated;
                 break;
             }
-            if (libusb_submit_transfer(xfer) != 0) {
-                pin_logf(PIN_LOG_ERROR, "pinnacle: EP 0x88 transfer could not be resubmitted\n");
+            int subrc = libusb_submit_transfer(xfer);
+            if (subrc != 0) {
+                pin_logf(PIN_LOG_ERROR, "pinnacle: EP 0x%02x transfer could not be resubmitted: %s "
+                         "(slot %u, %lu transfers / %llu bytes delivered)\n", PINNACLE_EP_DV_IN,
+                         libusb_error_name(subrc), head, completions, total_bytes);
                 status = PINNACLE_ERR_USB_TRANSFER;
                 finished = 1;
                 break;

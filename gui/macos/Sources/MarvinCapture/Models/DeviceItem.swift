@@ -48,6 +48,7 @@ struct DeviceItem: Identifiable, Hashable {
         ownerPid = info.owner_pid
         serial = info.serialString
         hubDepth = Int(info.hub_depth)
+        shortId = Pin.deviceLabel(serial: serial, id: id)
         isCapturingHere = capturingHere
     }
 
@@ -61,8 +62,9 @@ struct DeviceItem: Identifiable, Hashable {
     /// Whether this process can open it (free, or already open here; the core's rule).
     var isUsable: Bool { unavailableReason == nil }
 
-    /// Stable id shown in the list: the full 1394 GUID once known, else the USB port id.
-    var shortId: String { serial.isEmpty ? id : serial.uppercased() }
+    /// Shown in the list after the name: the user's label (pin_device_label), else the full 1394
+    /// GUID once known, else the USB port id.
+    let shortId: String
     var displayName: String { "\(name) (\(shortId))" }
 
     var accessibilityName: String {
@@ -79,6 +81,8 @@ struct DeviceItem: Identifiable, Hashable {
         }
     }
 
-    /// What the list diff compares (the Windows rule: id, state and the capturing badge).
-    func sameRow(as o: DeviceItem) -> Bool { id == o.id && state == o.state && isCapturingHere == o.isCapturingHere }
+    /// What the list diff compares (the Windows rule: id, state, the capturing badge and the label).
+    func sameRow(as o: DeviceItem) -> Bool {
+        id == o.id && state == o.state && isCapturingHere == o.isCapturingHere && shortId == o.shortId
+    }
 }

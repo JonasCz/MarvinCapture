@@ -598,15 +598,11 @@ int main(int argc, char **argv)
         return 2;
     }
     {
-        pin_device_info_t devs[16];
-        for (int i = 0; i < 16; i++) {
-            memset(&devs[i], 0, sizeof(devs[i]));
-            devs[i].size = sizeof(devs[i]);
-        }
-        int n = pin_enumerate(devs, 16);
-        const pin_device_info_t *d = NULL;
-        for (int i = 0; i < n && i < 16; i++)
-            if (devs[i].state == PIN_DEV_OPEN_HERE) { d = &devs[i]; break; }
+        /* by usb: id only that unit is looked at, no other one is opened */
+        pin_device_info_t open_dev;
+        memset(&open_dev, 0, sizeof(open_dev));
+        open_dev.size = sizeof(open_dev);
+        const pin_device_info_t *d = pin_open_device_info(pin_script_device(sc), &open_dev) ? &open_dev : NULL;
         if (d)
             say("Device: %s (%s)%s%s", d->name, d->id, d->serial[0] ? ", serial " : "", d->serial);
         print_performance_recommendations(stderr, d && d->hub_depth > 0);

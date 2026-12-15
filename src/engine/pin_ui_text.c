@@ -24,6 +24,7 @@
 #include <string.h>
 
 #include "../core/pin_fs.h"
+#include "pin_stop.h"   /* pin_utf8_trim_end() */
 
 /* The core never calls setlocale(), so printf's "%.1f" always uses '.' here. */
 
@@ -251,6 +252,60 @@ const char *pin_ui_dv_no_signal_text(pin_state_t state, int camera_present, pin_
     return "No camera or deck signal. Put the camera in camera mode, or press Play on the deck.";
 }
 
+const char *pin_ui_dv_playing_no_signal_text(int rewound, int frames_seen, int idle_stop_on)
+{
+    if (rewound && !frames_seen)
+        return idle_stop_on
+            ? "No signal yet. The tape is rewound and playing; a short gap after the rewind is "
+              "normal. If it lasts, the tape may be blank, and the capture stops when the "
+              "countdown ends."
+            : "No signal yet. The tape is rewound and playing; a short gap after the rewind is "
+              "normal. If it lasts, the tape may be blank.";
+    return "Tape playing, no signal. This part of the tape may be blank, or the recording has ended.";
+}
+
+int pin_ui_stop_unasked(pin_stop_reason_t reason, int no_video)
+{
+    return (reason != PIN_STOP_NONE && reason != PIN_STOP_USER) || no_video != 0;
+}
+
+const char *pin_ui_stop_hint(pin_stop_reason_t reason, pin_input_t input, int signal,
+                             int camera_present, pin_deck_state_t deck)
+{
+    if (signal || reason == PIN_STOP_DEVICE_LOST)
+        return "";
+    if (input != PIN_INPUT_DV)
+        return "Check the cable and that the source is running.";
+    if (camera_present == 0)
+        return pin_ui_dv_no_signal_text(PIN_STATE_READY, camera_present, deck);
+    switch (deck) {
+    case PIN_DECK_STOPPED:
+    case PIN_DECK_PAUSED:
+        /* at the end of the recording (or on a blank part) Play alone shows nothing */
+        return reason == PIN_STOP_END_OF_TAPE || reason == PIN_STOP_NO_SIGNAL
+            ? "Rewind and press Play to see the picture."
+            : "Press Play to see the picture.";
+    case PIN_DECK_PLAYING: return pin_ui_dv_playing_no_signal_text(0, 1, 0);
+    default: return pin_ui_dv_no_signal_text(PIN_STATE_READY, camera_present, deck);
+    }
+}
+
+void pin_ui_stop_status_text(const char *stop_text, pin_stop_reason_t reason, pin_input_t input,
+                             int signal, int camera_present, pin_deck_state_t deck,
+                             char *out, size_t cap)
+{
+    if (!out || !cap)
+        return;
+    const char *hint = pin_ui_stop_hint(reason, input, signal, camera_present, deck);
+    if (!stop_text)
+        stop_text = "";
+    if (stop_text[0] && hint[0])
+        snprintf(out, cap, "%s %s", stop_text, hint);
+    else
+        snprintf(out, cap, "%s", stop_text[0] ? stop_text : hint);
+    pin_utf8_trim_end(out);
+}
+
 int pin_ui_capture_action_allowed(pin_state_t state, int deck_available, pin_capture_action_t action)
 {
     int can_stop = state == PIN_STATE_CAPTURING || state == PIN_STATE_REWINDING;
@@ -274,4 +329,69 @@ const char *pin_ui_camera_vendor_name(uint32_t vendor_id)
     case 0x0000f0: return "Samsung";
     }
     return NULL;
+}
+
+/* Decodes one UTF-8 character at s (n bytes left): its code point, or -1 for an invalid
+ * sequence (overlong, surrogate, beyond U+10FFFF, cut short). *len = bytes used (1 when invalid). */
+static long utf8_decode(const unsigned char *s, size_t n, size_t *len)
+{
+    *len = 1;
+    unsigned c = s[0];
+    if (c < 0x80)
+        return (long)c;
+    size_t k;
+    long cp, min;
+    if ((c & 0xe0) == 0xc0) { k = 2; cp = c & 0x1f; min = 0x80; }
+    else if ((c & 0xf0) == 0xe0) { k = 3; cp = c & 0x0f; min = 0x800; }
+    else if ((c & 0xf8) == 0xf0) { k = 4; cp = c & 0x07; min = 0x10000; }
+    else return -1;
+    if (n < k)
+        return -1;
+    for (size_t i = 1; i < k; i++) {
+        if ((s[i] & 0xc0) != 0x80)
+            return -1;
+        cp = (cp << 6) | (s[i] & 0x3f);
+    }
+    if (cp < min || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff))
+        return -1;
+    *len = k;
+    return cp;
+}
+
+void pin_ui_device_label_clean(const char *in, int max_chars, char *out, size_t cap)
+{
+    if (!out || cap == 0)
+        return;
+    out[0] = 0;
+    if (!in || max_chars <= 0)
+        return;
+    const unsigned char *s = (const unsigned char *)in;
+    size_t n = strlen(in), o = 0, last_end = 0; /* last_end: length without a trailing space */
+    int chars = 0, pending_space = 0;
+    for (size_t i = 0; i < n;) {
+        size_t len;
+        long cp = utf8_decode(s + i, n - i, &len);
+        const unsigned char *src = s + i;
+        i += len;
+        if (cp < 0)
+            continue;   /* invalid UTF-8: dropped */
+        if (cp <= 0x20 || cp == 0x7f || (cp >= 0x80 && cp <= 0x9f) || cp == 0x2028 || cp == 0x2029
+            || cp == 0xa0) {
+            pending_space = o > 0;   /* no leading space */
+            continue;
+        }
+        size_t need = len + (pending_space ? 1 : 0);
+        if (chars + (pending_space ? 1 : 0) + 1 > max_chars || o + need >= cap)
+            break;
+        if (pending_space) {
+            out[o++] = ' ';
+            chars++;
+            pending_space = 0;
+        }
+        memcpy(out + o, src, len);
+        o += len;
+        chars++;
+        last_end = o;
+    }
+    out[last_end] = 0;
 }

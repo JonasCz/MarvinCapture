@@ -92,6 +92,7 @@ final class MenuController: NSObject, NSMenuDelegate, NSMenuItemValidation {
         file.addItem(own("New Window", #selector(newWindow(_:)), key: "n"))
         file.addItem(.separator())
         file.addItem(own("Choose Output Folder…", #selector(chooseOutputFolder(_:))))
+        file.addItem(own("Relabel Device…", #selector(relabelDevice(_:))))
         file.addItem(.separator())
         // performClose goes to the window delegate, which runs the close-while-capturing flow.
         file.addItem(item("Close", #selector(NSWindow.performClose(_:)), key: "w"))
@@ -193,6 +194,25 @@ final class MenuController: NSObject, NSMenuDelegate, NSMenuItemValidation {
     @objc private func showAbout(_ sender: Any?) { About.show() }
     @objc private func newWindow(_ sender: Any?) { NewWindow.open(reportingTo: model) }
     @objc private func chooseOutputFolder(_ sender: Any?) { model?.chooseOutputFolder() }
+    /// "Relabel Device…": a name for the selected unit, shown in the device list in place of its
+    /// serial (stored in this computer's settings by the core, pin_device_label_set).
+    @objc private func relabelDevice(_ sender: Any?) {
+        guard let m = model, let dev = m.selectedDevice else { return }
+        Task { @MainActor in
+            let fallback = Pin.deviceLabelDefault(serial: dev.serial, id: dev.id)
+            guard let text = await Alerts.shared.askText(
+                title: Pin.deviceLabelTitle(), message: Pin.deviceLabelHelp(), text: dev.shortId,
+                placeholder: fallback, maxLength: Pin.deviceLabelMax,
+                reset: (fallback, Pin.deviceLabelResetHelp()),
+                buttons: [.init(title: "Save"), .init(title: "Cancel")]) else { return }
+            let st = Pin.setDeviceLabel(serial: dev.serial, id: dev.id, text)
+            if st != PIN_OK {
+                m.showInfo("Could not save the label", Pin.strerror(st), .error)
+                return
+            }
+            m.refreshDevices()
+        }
+    }
 
     @objc private func analogCapture(_ sender: Any?) { if let m = model { CaptureFlow.captureClicked(m) } }
     @objc private func manualCapture(_ sender: Any?) { if let m = model, !m.isCapturing { CaptureFlow.start(m, playFirst: false) } }
@@ -243,6 +263,7 @@ final class MenuController: NSObject, NSMenuDelegate, NSMenuItemValidation {
         item.state = .off
         switch action {
         case #selector(chooseOutputFolder(_:)): return m.isIdle
+        case #selector(relabelDevice(_:)): return m.hasSelectedDevice
         case #selector(analogCapture(_:)): return m.captureEnabled
         case #selector(manualCapture(_:)): return !m.isCapturing && m.playAndCaptureEnabled
         case #selector(automaticCapture(_:)): return !m.isCapturing && m.dvAutoCaptureEnabled

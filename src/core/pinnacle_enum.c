@@ -112,7 +112,10 @@ static pinnacle_enum_state_t classify_openability(libusb_device *dev)
 static pthread_mutex_t g_enum_mtx = PTHREAD_MUTEX_INITIALIZER;
 static libusb_context *g_enum_ctx;
 
-int pinnacle_enumerate(pinnacle_enum_entry_t *out, int max)
+/* only_id NULL: every unit; else only the unit with that id (no other unit is classified, so
+ * on Windows none is opened). classify 0: the state comes from the lock record alone (no
+ * throwaway open on Windows). */
+static int enumerate_units(pinnacle_enum_entry_t *out, int max, const char *only_id, int classify)
 {
     pthread_mutex_lock(&g_enum_mtx);
     if (!g_enum_ctx && libusb_init(&g_enum_ctx) != 0) {
@@ -147,6 +150,8 @@ int pinnacle_enumerate(pinnacle_enum_entry_t *out, int max)
         pinnacle_enum_entry_t entry;
         memset(&entry, 0, sizeof(entry));
         pinnacle_enum_build_id(list[i], entry.id, sizeof(entry.id));
+        if (only_id && strcmp(entry.id, only_id) != 0)
+            continue;
         snprintf(entry.name, sizeof(entry.name), "%s", model->name);
         entry.vid = desc.idVendor;
         entry.pid = desc.idProduct;
@@ -160,6 +165,8 @@ int pinnacle_enumerate(pinnacle_enum_entry_t *out, int max)
             if (pinnacle_lock_query(entry.id, &linfo) == PINNACLE_OK && linfo.held) {
                 entry.state = PINNACLE_ENUM_IN_USE;
                 entry.owner_pid = linfo.owner_pid;
+            } else if (!classify) {
+                entry.state = PINNACLE_ENUM_READY;
             } else {
 #if defined(_WIN32)
                 /* The throwaway open happens under the device's lock: a WinUSB device opens
@@ -194,4 +201,21 @@ int pinnacle_enumerate(pinnacle_enum_entry_t *out, int max)
         libusb_free_device_list(list, 1);
     pthread_mutex_unlock(&g_enum_mtx);
     return count;
+}
+
+int pinnacle_enumerate(pinnacle_enum_entry_t *out, int max)
+{
+    return enumerate_units(out, max, NULL, 1);
+}
+
+int pinnacle_enumerate_quiet(pinnacle_enum_entry_t *out, int max)
+{
+    return enumerate_units(out, max, NULL, 0);
+}
+
+int pinnacle_enumerate_one(const char *id, pinnacle_enum_entry_t *out)
+{
+    if (!id || !id[0] || !out)
+        return 0;
+    return enumerate_units(out, 1, id, 1) > 0 ? 1 : 0;
 }

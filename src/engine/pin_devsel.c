@@ -76,8 +76,24 @@ static guid_cache_entry_t *guid_cache_slot(const pinnacle_enum_entry_t *e)
  * run while another window is bringing the device up or capturing. Takes
  * a few milliseconds; a device that doesn't answer is just left without a
  * serial. */
+static pin_devsel_prober_fn g_prober;   /* tests: stands in for the open below */
+
+void pin_devsel_set_prober(pin_devsel_prober_fn fn)
+{
+    pthread_mutex_lock(&g_guid_cache_mtx);
+    g_prober = fn;
+    memset(g_guid_cache, 0, sizeof(g_guid_cache));
+    pthread_mutex_unlock(&g_guid_cache_mtx);
+}
+
 static void probe_guid(guid_cache_entry_t *c)
 {
+    if (g_prober) {
+        int r = g_prober(c->id, &c->guid_hi, &c->guid_lo);
+        c->probed = r >= 0;
+        c->guid_known = r > 0;
+        return;
+    }
     /* probed stays 0 until the device was really asked: a lock held by another window or a
      * failed open is not "no serial", and is tried again at the next enumeration */
     pinnacle_lock_t *lock = NULL;
@@ -101,6 +117,11 @@ static void probe_guid(guid_cache_entry_t *c)
 }
 
 void pin_devsel_fill_info(const pinnacle_enum_entry_t *e, pin_device_info_t *d)
+{
+    pin_devsel_fill_info_probe(e, d, 1);
+}
+
+void pin_devsel_fill_info_probe(const pinnacle_enum_entry_t *e, pin_device_info_t *d, int probe)
 {
     memset(d, 0, sizeof(*d));
     d->size = sizeof(*d);
@@ -141,7 +162,7 @@ void pin_devsel_fill_info(const pinnacle_enum_entry_t *e, pin_device_info_t *d)
         /* A probe that did not get through is tried again after a while, not at every
          * rescan of the device watcher (each opens the unit and flips its lock). */
         time_t now = time(NULL);
-        if (!c->probed && e->state == PINNACLE_ENUM_READY && !(pm && pm->fx2_firmware) &&
+        if (probe && !c->probed && e->state == PINNACLE_ENUM_READY && !(pm && pm->fx2_firmware) &&
             (c->last_try == 0 || now - c->last_try >= 30 || now < c->last_try)) {
             c->last_try = now;
             probe_guid(c);
@@ -160,6 +181,41 @@ int pin_devsel_list(pin_device_info_t *out, int max)
     int total = n > 16 ? 16 : n;
     for (int i = 0; i < total && i < max; i++)
         pin_devsel_fill_info(&entries[i], &out[i]);
+    return n;
+}
+
+int pin_devsel_is_explicit_id(const char *want)
+{
+    return want && want[0] && strcmp(want, "first") != 0 && !pin_devsel_looks_like_serial(want) &&
+           strncmp(want, "replay:", 7) != 0 && strncmp(want, "fd:", 3) != 0;
+}
+
+int pin_devsel_open_unit_info(const pinnacle_enum_entry_t *entries, int n, const char *want,
+                              pin_device_info_t *out)
+{
+    int probe = !pin_devsel_is_explicit_id(want);
+    int found = 0;
+    for (int i = 0; i < n; i++) {
+        pin_device_info_t d;
+        /* by id: that unit only (the open one: its serial is in its lock record) */
+        if (!probe && strcmp(entries[i].id, want) != 0)
+            continue;
+        pin_devsel_fill_info_probe(&entries[i], &d, probe);
+        if (d.state == PIN_DEV_OPEN_HERE && !found) {
+            *out = d;
+            found = 1;
+        }
+    }
+    return found;
+}
+
+int pin_devsel_list_quiet(pin_device_info_t *out, int max)
+{
+    pinnacle_enum_entry_t entries[16];
+    int n = pinnacle_enumerate_quiet(entries, 16);
+    int total = n > 16 ? 16 : n;
+    for (int i = 0; i < total && i < max; i++)
+        pin_devsel_fill_info_probe(&entries[i], &out[i], 0);
     return n;
 }
 

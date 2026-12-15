@@ -50,8 +50,8 @@ public sealed partial class DeviceItemViewModel
 
     public string Serial { get; }
 
-    /// <summary>Stable id shown in the list: the full 1394 GUID once known, else the USB port id.</summary>
-    public string ShortId => Serial.Length > 0 ? Serial.ToUpperInvariant() : Id;
+    /// <summary>Shown in the list after the name: the user's label (pin_device_label), else the full 1394 GUID once known, else the USB port id.</summary>
+    public string ShortId { get; }
 
     public string DisplayName => $"{Name} ({ShortId})";
 
@@ -94,5 +94,13 @@ public sealed partial class DeviceItemViewModel
         OwnerPid = info.OwnerPid;
         Serial = info.Serial;
         HubDepth = info.HubDepth;
+        try
+        {
+            ShortId = Native.DeviceLabel(Serial, Id);
+        }
+        catch (Exception)
+        {
+            ShortId = Serial.Length > 0 ? Serial.ToUpperInvariant() : Id;
+        }
     }
 }

@@ -69,10 +69,42 @@ int pin_ui_manual_capture_allowed(pin_state_t state, int deck_available, pin_dec
  * never NULL. */
 const char *pin_ui_dv_no_signal_text(pin_state_t state, int camera_present, pin_deck_state_t deck);
 
+/* Why the DV/HDV preview shows no picture while a capture runs and the deck plays: rewound
+ * (the capture's rewind-to-start has finished) with no frame yet says a short gap after the
+ * rewind is normal (and, idle_stop_on, that the no-signal countdown ends the capture); else
+ * "tape playing, no signal" (a blank part or the end of the recording). Static, never NULL. */
+const char *pin_ui_dv_playing_no_signal_text(int rewound, int frames_seen, int idle_stop_on);
+
+/* 1 if the last capture ended on its own (a limit, the end of the tape, an error) or got no
+ * video, not by the user's stop: the status bar and the preview then say why, until the next
+ * capture starts. reason / no_video as pin_status_snapshot_t.stop_reason / stop_no_video. */
+int pin_ui_stop_unasked(pin_stop_reason_t reason, int no_video);
+
+/* What to do next to see a picture after a capture that stopped on its own, by the input and
+ * the deck state now: stopped "Rewind and press Play to see the picture." (after the end of
+ * the tape or a no-signal stop; else "Press Play ..."), winding / no tape / no camera the
+ * pin_ui_dv_no_signal_text() sentence, analog "Check the cable ...". "" while a signal arrives
+ * and after PIN_STOP_DEVICE_LOST. Static, never NULL. */
+const char *pin_ui_stop_hint(pin_stop_reason_t reason, pin_input_t input, int signal,
+                             int camera_present, pin_deck_state_t deck);
+
+/* stop_text + " " + pin_ui_stop_hint(): the one sentence both the status bar
+ * (pin_format_status_short()) and the preview (pin_status_snapshot_t.detail) show after a
+ * capture that stopped on its own. Cut at a character boundary when it does not fit. */
+void pin_ui_stop_status_text(const char *stop_text, pin_stop_reason_t reason, pin_input_t input,
+                             int signal, int camera_present, pin_deck_state_t deck,
+                             char *out, size_t cap);
+
 /* The brand of a camera / deck by the IEEE company id (OUI) in its configuration ROM, for a
  * ROM without a textual vendor name (Sony's DSR decks, for one): "Sony", "Panasonic", "Canon",
  * "JVC", "Sharp", "Samsung"; NULL for another id. */
 const char *pin_ui_camera_vendor_name(uint32_t vendor_id);
+
+/* A device label (pin_device_label_set()) as stored and shown: every control character, line
+ * break, tab, C1 control and U+2028 / U+2029 becomes a space, invalid UTF-8 is dropped, runs of
+ * spaces become one, both ends are trimmed and the result is cut to max_chars characters (then
+ * trimmed again). out gets at most cap - 1 bytes, cut at a character boundary. */
+void pin_ui_device_label_clean(const char *in, int max_chars, char *out, size_t cap);
 
 #ifdef __cplusplus
 }

@@ -101,6 +101,8 @@ struct pin_session {
      * id string passed directly to pin_open(), which the ABI leaves
      * unbounded (a plain `const char *`), needs to survive intact here. */
     char device_id[PIN_PATH_MAX];
+    int opened_by_id;             /* pin_open() was given the unit's id (pin_devsel_is_explicit_id):
+                                     nothing looks at the other units (no probe, no open) */
     pinnacle_device_t dev;
     pinnacle_lock_t *lock;
     int lock_deferred;            /* the lock is taken by the worker once another holder in this

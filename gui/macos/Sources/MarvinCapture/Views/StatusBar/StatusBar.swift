@@ -124,6 +124,23 @@ private struct SignalItem: View {
     }
 }
 
+/// A tooltip whose text changes while capturing: AppKit drops the tooltip when the text changes,
+/// so it would never show. The text is held while the pointer is over the item, and follows again
+/// when it leaves.
+private struct HeldHelp: ViewModifier {
+    let text: String
+    @State private var held: String?
+    func body(content: Content) -> some View {
+        content
+            .help(held ?? text)
+            .onHover { inside in held = inside ? text : nil }
+    }
+}
+
+private extension View {
+    func heldHelp(_ text: String) -> some View { modifier(HeldHelp(text: text)) }
+}
+
 private struct FramesItem: View {
     let model: WindowModel
     var body: some View {
@@ -132,7 +149,7 @@ private struct FramesItem: View {
             Text(model.framesTotalText)
         }
         .fixedSize()
-        .help(model.framesTip)
+        .heldHelp(model.framesTip)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(model.framesTip)
     }
@@ -147,7 +164,7 @@ private struct StorageItem: View {
             Text(model.sizeText).foregroundStyle(model.diskLow ? Color.red : Color.secondary)
         }
         .fixedSize()
-        .help(model.storageTip)
+        .heldHelp(model.storageTip)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel((model.diskLow ? "Low disk space. " : "Storage: ") + model.storageTip)
     }
@@ -159,7 +176,7 @@ private struct FreeItem: View {
         Text(model.storageFreeText)
             .foregroundStyle(model.diskLow ? Color.red : Color.secondary)
             .fixedSize()
-            .help(model.storageTip)
+            .heldHelp(model.storageTip)
             .accessibilityHidden(true)   // StorageItem's label already carries the whole tip
     }
 }

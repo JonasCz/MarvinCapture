@@ -920,6 +920,69 @@ public static unsafe partial class Native
     /// <summary>The hint shown while no device is found (platform-specific).</summary>
     public static string NoDevicesHint() => PtrToUtf8(pin_no_devices_hint());
 
+    // ---- device labels (pin_device_label*) -----------------------------------------
+
+    /// <summary>PIN_DEVICE_LABEL_MAX: the longest label, in characters.</summary>
+    public const int DeviceLabelMax = 40;
+
+    [LibraryImport(Lib, StringMarshalling = StringMarshalling.Utf8)]
+    private static partial void pin_device_label(string serial, string id, byte* out_, nuint cap);
+
+    /// <summary>The text after the device's name in lists: its label, else the serial (upper case), else the id.</summary>
+    public static string DeviceLabel(string serial, string id)
+    {
+        const int cap = 256;
+        byte* buf = stackalloc byte[cap];
+        pin_device_label(serial, id, buf, (nuint)cap);
+        return Utf8Fixed.Get(buf, cap);
+    }
+
+    [LibraryImport(Lib, StringMarshalling = StringMarshalling.Utf8)]
+    private static partial void pin_device_label_default(string serial, string id, byte* out_, nuint cap);
+
+    /// <summary>What the device shows without a label: the serial (upper case), else the id.</summary>
+    public static string DeviceLabelDefault(string serial, string id)
+    {
+        const int cap = 256;
+        byte* buf = stackalloc byte[cap];
+        pin_device_label_default(serial, id, buf, (nuint)cap);
+        return Utf8Fixed.Get(buf, cap);
+    }
+
+    [LibraryImport(Lib, StringMarshalling = StringMarshalling.Utf8)]
+    private static partial void pin_device_label_clean(string label, byte* out_, nuint cap);
+
+    /// <summary>The label as it would be stored (control characters to spaces, trimmed, cut to the limit).</summary>
+    public static string DeviceLabelClean(string label)
+    {
+        const int cap = 256;
+        byte* buf = stackalloc byte[cap];
+        pin_device_label_clean(label, buf, (nuint)cap);
+        return Utf8Fixed.Get(buf, cap);
+    }
+
+    [LibraryImport(Lib, StringMarshalling = StringMarshalling.Utf8)]
+    private static partial PinStatus pin_device_label_set(string serial, string id, string label);
+
+    /// <summary>Stores the device's label (cleaned; "" or the serial removes it).</summary>
+    public static PinStatus DeviceLabelSet(string serial, string id, string label) => pin_device_label_set(serial, id, label);
+
+    [LibraryImport(Lib)]
+    private static partial nint pin_device_label_title();
+    [LibraryImport(Lib)]
+    private static partial nint pin_device_label_help();
+
+    /// <summary>The relabel dialog's title.</summary>
+    public static string DeviceLabelTitle() => PtrToUtf8(pin_device_label_title());
+    /// <summary>The explanation above the relabel field.</summary>
+    public static string DeviceLabelHelp() => PtrToUtf8(pin_device_label_help());
+
+    [LibraryImport(Lib)]
+    private static partial nint pin_device_label_reset_help();
+
+    /// <summary>Tooltip of the button that puts the serial back into the relabel field.</summary>
+    public static string DeviceLabelResetHelp() => PtrToUtf8(pin_device_label_reset_help());
+
     // ---- events -------------------------------------------------------------------
 
     [LibraryImport(Lib)]

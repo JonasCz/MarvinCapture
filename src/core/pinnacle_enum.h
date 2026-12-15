@@ -114,6 +114,17 @@ void pinnacle_enum_build_id(libusb_device *dev, char *out, size_t out_cap);
  * failure beyond trying again next poll). */
 int pinnacle_enumerate(pinnacle_enum_entry_t *out, int max);
 
+/* pinnacle_enumerate() of the one unit with this id: 1 and *out filled when it is on the bus,
+ * else 0. No other unit is looked at beyond its descriptor and port path (on Windows none is
+ * opened for the driver check), so a caller that names its unit by id never touches the
+ * others. */
+int pinnacle_enumerate_one(const char *id, pinnacle_enum_entry_t *out);
+
+/* pinnacle_enumerate() that opens no unit at all: a unit nobody holds (per its lock record) is
+ * READY, also one without a driver on Windows. For a message about the other units attached
+ * when the caller picked its own unit by id. */
+int pinnacle_enumerate_quiet(pinnacle_enum_entry_t *out, int max);
+
 #ifdef __cplusplus
 }
 #endif

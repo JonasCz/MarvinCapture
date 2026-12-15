@@ -25,6 +25,7 @@
 
 #include "pinnacle_analog.h"
 #include "pinnacle_cfg.h"
+#include "pinnacle_stream.h"
 #include "pin_cond.h"
 #include "pin_log.h"
 #include "pin_thread_boost.h"
@@ -862,14 +863,17 @@ static int queue_poll(struct queue *q, pinnacle_analog_raw_cb cb, void *user)
         struct slot *s = &q->slots[q->head];
         if (s->failed) {
             if (s->status != LIBUSB_TRANSFER_CANCELLED)
-                pin_logf(PIN_LOG_ERROR, "pinnacle: EP 0x%02x transfer failed (status %d)\n", q->ep,
-                        s->status);
+                pin_logf(PIN_LOG_ERROR, "pinnacle: EP 0x%02x transfer failed: %s (libusb status %d), "
+                         "slot %u of %u\n", q->ep, pinnacle_xfer_status_name(s->status), s->status,
+                         q->head, q->depth);
             return -1;
         }
         int r = cb(q->ep, s->xfer->buffer, (size_t)s->xfer->actual_length, user);
         atomic_store(&s->done, 0);
-        if (libusb_submit_transfer(s->xfer) != 0) {
-            pin_logf(PIN_LOG_ERROR, "pinnacle: EP 0x%02x transfer could not be resubmitted\n", q->ep);
+        int subrc = libusb_submit_transfer(s->xfer);
+        if (subrc != 0) {
+            pin_logf(PIN_LOG_ERROR, "pinnacle: EP 0x%02x transfer could not be resubmitted: %s "
+                     "(slot %u of %u)\n", q->ep, libusb_error_name(subrc), q->head, q->depth);
             s->failed = 1;
             s->status = LIBUSB_TRANSFER_ERROR;
             atomic_store(&s->done, 1);
