@@ -117,7 +117,14 @@ after a load. But the FX2's I2C pins (15/16) reach **only the EEPROM and header 
 - **FPGA 142/143 are most likely the FPGA's own I2C master to the SAA7113 (SDA pin 23, SCL pin 24) and
   probably the ADV7179** [P: both come from the decoder/encoder side; B: 143 in + out + OE, 142 input; I].
   Measure 142/143 against SAA7113 24/23 to confirm.
-- **The FX2-to-FPGA command link is FX2 PA3 -> FPGA 134 and FX2 PA1 <-> FPGA 133** [I]. These are the only
+- **Most likely the 700/510 firmware bit-bangs I2C on PA3 (SCL) and PA1 (SDA)** [I]. The same capture
+  image runs on the Deluxe, whose FX2 reaches the FPGA's 0xf0 slave over plain I2C, so the slave sits on the
+  same FPGA pins on every board. On the 700, the only FX2 lines that reach the FPGA outside the slave FIFO
+  are PA3 -> 134 and PA1 -> 133. In the bitstream, 134 is a global net (a slave clocked by SCL) and 133 has
+  an output driver (SDA). If PA3/PA1 also reach the SAA7113 (SCL 24 / SDA 23), that bus is the decoder's I2C
+  and the register port is plain I2C at 0xf0 on 133/134: no unknown protocol. Measure FX2 36/34 against
+  SAA7113 24/23 (in the net tracer).
+- Otherwise: **the FX2-to-FPGA command link is FX2 PA3 -> FPGA 134 and FX2 PA1 <-> FPGA 133** [I]. These are the only
   FX2 lines left that reach the FPGA outside the slave FIFO. PA3 drives a global net in the capture and
   render images, as a serial clock would; 133 has an output driver in all three. Config opcodes 03/04 with
   address 0xf0, read as "reset the capture block" in the classic firmware, toggle PA3. An alternative is

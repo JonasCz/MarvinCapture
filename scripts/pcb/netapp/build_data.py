@@ -55,7 +55,7 @@ MULTI = ({'U6:%d' % p for p in (12, 13, 14, 15, 17, 19, 20, 21, 22)} | {'U4:%d' 
          {'U4:%d' % p for p in (16, 17, 92, 93, 142, 143)} |
          {'FX2:%d' % p for p in [13, 15, 16, 42] + list(range(45, 53))} |
          {'U7:%d' % p for p in range(1, 41)} | {'ST13:SCL', 'ST13:SDA', 'U1:11', 'U6:40'} |
-         {'U4:124', 'U3:6', 'U4:125', 'U4:92', 'U3:11'})   # INTA# also reaches FX2 PA7; PCLK may loop back
+         {'U4:124', 'U3:6', 'U4:125', 'U4:92', 'U3:11', 'FX2:36', 'FX2:34', 'U4:133', 'U4:134'})   # INTA# also reaches FX2 PA7; PCLK may loop back
 
 
 def prio(k, chip, nm):
@@ -141,6 +141,7 @@ def suggestions(fw):
     add(key('U3', 69), u4(67, 68)); add(key('U3', 68), u4(68, 67))
     add(key('U3', 11), [key('FX2', 54), key('FX2', 13)] + u4(125, 92))
     add(key('U4', 142), [key('U6', 24)]); add(key('U4', 143), [key('U6', 23)])
+    add(key('FX2', 36), [key('U6', 24)]); add(key('FX2', 34), [key('U6', 23)])
     traced, _ = pci_candidates()
     for k, (ids, _) in traced.items():
         if ids:
@@ -169,6 +170,8 @@ CRUCIAL = {
     'U3:69': 'AD0 read 160k to a plane: probe 68/69/70 against U4 67/68 (was the probe on pin 70 = VIOS?)',
     'U3:68': 'AD1: expected U4 68 (with the AD0 check)',
     'U3:11': 'PCLK (-> U4 92): source? FX2 54 CLKOUT, FX2 13 IFCLK or U4 125',
+    'FX2:36': 'PA3 (-> U4 134): also SAA7113 SCL (24)? = bit-banged I2C bus (key test)',
+    'FX2:34': 'PA1 (-> U4 133): also SAA7113 SDA (23)?',
     'U4:142': 'decoder I2C SCL? against SAA7113 24 (and ADV7179 I2C)',
     'U4:143': 'decoder I2C SDA? against SAA7113 23 (and ADV7179 I2C)',
 }
