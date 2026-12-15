@@ -222,7 +222,9 @@ until it is set up over I2C. If the bus is on PA3/PA1, the existing driver sets 
 loaded. If it is on 142/143, our design must forward I2C first. These are the only items left in the net
 tracer's crucial list.
 
-**Later (own 1394 design only):** items 1-3 below.
+**Before building the 1394 path:** items 1-3 below, plus where PRST# (FW3226 7) and GNT# (8) go: the photos
+put them on FPGA 123/122, but the pin count (2.8) says they are not FPGA pins. If they are, two of the
+AD/C/BE#/PAR signals sit elsewhere. All of these are in the net tracer's crucial list.
 
 Done and confirmed in the second session: SYNC = 61, BIT_CLK = 93; the FX2 I2C was rechecked (EEPROM and
 header only).

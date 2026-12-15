@@ -140,6 +140,7 @@ def suggestions(fw):
     add(key('U3', 23), u4(111, 75)); add(key('U3', 58), u4(75))
     add(key('U3', 69), u4(67, 68)); add(key('U3', 68), u4(68, 67))
     add(key('U3', 11), [key('FX2', 54), key('FX2', 13)] + u4(125, 92))
+    add(key('U3', 7), u4(123)); add(key('U3', 8), u4(122))
     add(key('U4', 142), [key('U6', 24)]); add(key('U4', 143), [key('U6', 23)])
     add(key('FX2', 36), [key('U6', 24)]); add(key('FX2', 34), [key('U6', 23)])
     traced, _ = pci_candidates()
@@ -172,12 +173,17 @@ CRUCIAL = {
     'U4:142': 'only if FX2 36 does not reach SAA7113 24: is U4 142 the SAA7113 SCL?',
     'U4:143': 'only if FX2 34 does not reach SAA7113 23: is U4 143 the SAA7113 SDA?',
 }
-LATER_PCI = {
-    'U3:23': 'C/BE3# was recorded on U4 75; expected U4 111 (only for an own 1394 design)',
-    'U3:58': 'C/BE0#: photos say U4 75 (only for an own 1394 design)',
-    'U3:69': 'AD0 read 160k to a plane: probe 68/69/70 against U4 67/68 (only for 1394)',
-    'U3:11': 'PCLK (-> U4 92): source FX2 54 CLKOUT, FX2 13 IFCLK or U4 125? (only for 1394)',
-}
+# 1394 / PCI: needed so an own 1394 design does not get stuck (fpga-own-design.md 2.8, section 6)
+CRUCIAL.update({
+    'U3:23': 'PCI C/BE3#: recorded on U4 75; expected U4 111 (between AD24 112 and AD23 110)',
+    'U3:58': 'PCI C/BE0#: photos say U4 75 (settles the C/BE3# conflict)',
+    'U3:69': 'PCI AD0 read 160k to a plane: probe U3 68/69/70 against U4 67/68',
+    'U3:68': 'PCI AD1: expected U4 68 (with the AD0 check)',
+    'U3:11': 'PCI clock (-> U4 92): source? FX2 54 CLKOUT, FX2 13 IFCLK or U4 125',
+    'U3:7': 'PCI PRST#: FPGA pin (123?) or tied to a reset network? (pin count says not FPGA)',
+    'U3:8': 'PCI GNT#: FPGA pin (122?) or tied low? (pin count says not FPGA)',
+})
+LATER_PCI = {}
 _traced, _ = pci_candidates()
 LATER = {'U6:25': 'RTCO', 'U6:26': 'RTS0', 'U6:27': 'RTS1', 'U6:40': 'CE (from FX2 PD?)'}
 LATER.update(LATER_PCI)
