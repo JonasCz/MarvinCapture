@@ -1,0 +1,36 @@
+fpga-ohci.bin: CRC/structure errors: none
+fpga-capture.bin: CRC/structure errors: none
+fpga-render.bin: CRC/structure errors: none
+
+== whole-file and per-section byte entropy (bits/byte) and 1-bit density ==
+fpga-ohci.bin file H=3.42 ones=0.100; header 0..75 H=1.81 ones=0.765; blockA H=1.68 ones=0.228; replicated (de-rep) H=3.15 ones=0.176; main frames H=3.21 ones=0.087
+fpga-capture.bin file H=4.01 ones=0.124; header 0..75 H=1.00 ones=0.883; blockA H=1.80 ones=0.216; replicated (de-rep) H=1.31 ones=0.045; main frames H=3.90 ones=0.115
+fpga-render.bin file H=3.60 ones=0.106; header 0..75 H=1.81 ones=0.765; blockA H=1.69 ones=0.219; replicated (de-rep) H=1.61 ones=0.044; main frames H=3.46 ones=0.096
+
+== frame-period scan on main area (bit autocorrelation, top lags) ==
+fpga-ohci.bin top lags (bits): [656, 1312, 648, 664, 1968] -> 656 bits = 82 bytes; data area 78310 bytes = 955.0 x 82
+fpga-capture.bin top lags (bits): [656, 1312, 664, 648, 1968] -> 656 bits = 82 bytes; data area 78310 bytes = 955.0 x 82
+fpga-render.bin top lags (bits): [656, 1312, 664, 648, 1968] -> 656 bits = 82 bytes; data area 78310 bytes = 955.0 x 82
+
+== frame-level period (popcount autocorrelation over main frames) ==
+fpga-ohci.bin top frame lags: [30, 29, 31, 60, 28, 32]
+fpga-capture.bin top frame lags: [30, 29, 31, 60, 28, 32]
+fpga-render.bin top frame lags: [30, 31, 29, 60, 28, 32]
+
+== per-region statistics (popcount per design; pairwise Hamming; identical/zero frames) ==
+IO-L  edge frames 0-2            frames    3 popcount [87, 114, 88] common-to-all    85 exclusive [2, 28, 2] hamming {'0-1': 31, '0-2': 5, '1-2': 30} identical-frames 0 zero-frames 0
+IO-L  sparse 3-15                frames   13 popcount [50, 28, 0] common-to-all     0 exclusive [49, 27, 0] hamming {'0-1': 76, '0-2': 50, '1-2': 28} identical-frames 1 zero-frames 1
+IO-L? interconnect 16-22         frames    7 popcount [31, 91, 14] common-to-all     0 exclusive [26, 90, 10] hamming {'0-1': 120, '0-2': 37, '1-2': 105} identical-frames 0 zero-frames 0
+LAB L0..L11 (23..382)            frames  360 popcount [21382, 31896, 24096] common-to-all  5854 exclusive [9153, 18316, 10927] hamming {'0-1': 34784, '0-2': 27806, '1-2': 35618} identical-frames 0 zero-frames 0
+mid: M4K cfg/routing 383..418    frames   36 popcount [1031, 1365, 1270] common-to-all   302 exclusive [594, 663, 571] hamming {'0-1': 1654, '0-2': 1565, '1-2': 1369} identical-frames 0 zero-frames 0
+mid: zero block 419..536         frames  118 popcount [0, 0, 0] common-to-all     0 exclusive [0, 0, 0] hamming {'0-1': 0, '0-2': 0, '1-2': 0} identical-frames 118 zero-frames 118
+mid: 537..560                    frames   24 popcount [1379, 1321, 1522] common-to-all    63 exclusive [955, 863, 1055] hamming {'0-1': 2222, '0-2': 2405, '1-2': 2279} identical-frames 0 zero-frames 0
+LAB R0..R11 (561..914)           frames  354 popcount [27016, 33121, 29941] common-to-all  6109 exclusive [13185, 17632, 15292] hamming {'0-1': 39357, '0-2': 37857, '1-2': 40646} identical-frames 0 zero-frames 0
+IO-R? interconnect 915-921       frames    7 popcount [223, 94, 36] common-to-all     3 exclusive [203, 78, 29] hamming {'0-1': 285, '0-2': 245, '1-2': 124} identical-frames 0 zero-frames 0
+IO-R  sparse 922-934             frames   13 popcount [173, 0, 0] common-to-all     0 exclusive [173, 0, 0] hamming {'0-1': 173, '0-2': 173, '1-2': 0} identical-frames 1 zero-frames 1
+IO-R  edge frames 935-937        frames    3 popcount [137, 105, 107] common-to-all   102 exclusive [35, 0, 2] hamming {'0-1': 38, '0-2': 40, '1-2': 2} identical-frames 0 zero-frames 0
+
+== LAB column popcounts (30-frame columns, left base 23, right base 561) ==
+fpga-ohci.bin L [289, 285, 406, 1001, 1669, 1876, 1959, 2758, 2886, 2929, 2799, 2525] R [2162, 2504, 1886, 2350, 2571, 2506, 2328, 2238, 2534, 2172, 2180, 1761]
+fpga-capture.bin L [1949, 2185, 2173, 2263, 2469, 2391, 2528, 3192, 3104, 3276, 3257, 3109] R [2943, 2814, 2682, 2629, 2713, 2522, 2960, 2904, 3073, 2899, 2841, 2215]
+fpga-render.bin L [280, 342, 1016, 1457, 1827, 2031, 2377, 3214, 3072, 2635, 2880, 2965] R [2769, 2692, 2970, 2882, 2414, 2701, 2468, 2995, 2693, 2437, 1944, 1003]
