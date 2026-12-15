@@ -15,12 +15,9 @@ Ready-made Quartus pin assignments: [`fpga/common/marvin700_pins.qsf`](../../fpg
 
 - **The capture-side wiring is known and measured.** That covers the FX2 slave-FIFO bus, the three clocks,
   the SAA7113 video port and the AC'97 link (SYNC 61 and BIT_CLK 93 rechecked).
-- **The FX2's I2C does not reach the FPGA or the SAA7113** [M]: it goes only to the EEPROM and header ST13.
-  So the "I2C" the host sends to 0x4a (SAA7113) and 0xf0 (capture block) is forwarded by the EEPROM firmware
-  to the FPGA by another route, and the FPGA itself is the I2C master for the decoder (2.6). That forwarding
-  protocol is the one missing piece for a drop-in replacement of the vendor capture design. It needs the
-  EEPROM firmware: dump it (the FX2 reads it through config opcode `80`, or a clip on ST13) and disassemble it
-  with `scripts/re/dis8051.py`.
+- **Register access is plain I2C, as on the Deluxe** (2.6): the FPGA is a slave at 0xf0 on the bus with the
+  SAA7113 (0x4a) and ADV7179 (0x54), SCL = 142 (input only), SDA = 143. The FX2 is the master; one check
+  from header ST13 confirms its link to that bus (the first measurement found only the EEPROM and ST13).
 - **No FX2 firmware change is needed to load a design.** The 700/510 EEPROM firmware loads any 78,422-byte
   passive-serial image through `pinnacle_fpga_load()`; Quartus 11.0 produces exactly that size. Designs that
   only use the slave FIFO (section 4, designs 1-3) need nothing else.
@@ -107,30 +104,22 @@ playout design may drive them only after the SAA7113 outputs are tri-stated over
 | 61 | 10 | SYNC 48 kHz | out | M, B (10 k pull-down at the codec) | output, IOE register |
 | - | 11 | RESET# | (FX2 PD3) | M | |
 
-### 2.6 Register port and decoder I2C (corrected after the second measurement)
+### 2.6 Register port and decoder/encoder I2C (third measurement)
 
-The host addresses the SAA7113 (0x4a) and the capture block (0xf0) with config opcodes 01/02
-(`src/core/pinnacle_analog.c`, `docs/analog.md`), and `pinnacle_fpga_load()` polls a 1-byte read of 0xf0
-after a load. But the FX2's I2C pins (15/16) reach **only the EEPROM and header ST13**, and not FPGA 142/143
-[M]. So:
-
-- **FPGA 142/143 are most likely the FPGA's own I2C master to the SAA7113 (SDA pin 23, SCL pin 24) and
-  probably the ADV7179** [P: both come from the decoder/encoder side; B: 143 in + out + OE, 142 input; I].
-  Measure 142/143 against SAA7113 24/23 to confirm.
-- **Most likely the 700/510 firmware bit-bangs I2C on PA3 (SCL) and PA1 (SDA)** [I]. The same capture
-  image runs on the Deluxe, whose FX2 reaches the FPGA's 0xf0 slave over plain I2C, so the slave sits on the
-  same FPGA pins on every board. On the 700, the only FX2 lines that reach the FPGA outside the slave FIFO
-  are PA3 -> 134 and PA1 -> 133. In the bitstream, 134 is a global net (a slave clocked by SCL) and 133 has
-  an output driver (SDA). If PA3/PA1 also reach the SAA7113 (SCL 24 / SDA 23), that bus is the decoder's I2C
-  and the register port is plain I2C at 0xf0 on 133/134: no unknown protocol. Measure FX2 36/34 against
-  SAA7113 24/23 (in the net tracer).
-- Otherwise: **the FX2-to-FPGA command link is FX2 PA3 -> FPGA 134 and FX2 PA1 <-> FPGA 133** [I]. These are the only
-  FX2 lines left that reach the FPGA outside the slave FIFO. PA3 drives a global net in the capture and
-  render images, as a serial clock would; 133 has an output driver in all three. Config opcodes 03/04 with
-  address 0xf0, read as "reset the capture block" in the classic firmware, toggle PA3. An alternative is
-  that the 8051 writes the commands into the FIFO path. The EEPROM firmware decides; until it is
-  disassembled, own designs that need register access can use their own scheme over the FIFO (EP2/EP6 OUT
-  in alt 1/2).
+- **FPGA 142 = SCL** of the bus with the SAA7113 (SCL pin 24, via ~50 ohm) and the ADV7179 (SCLOCK pin 21)
+  [M]. **FPGA 143 = SDA** [B, I; SAA7113 23 / ADV7179 22 to confirm].
+- **The FPGA never drives SCL** [B, checked with Quartus]: an open-drain output, as a master would drive
+  SCL, configures the pad as an output. The vendor capture and render images configure 142 as an input
+  and 143 as an output; the ohci image leaves both unused. So the FPGA is an **I2C slave (0xf0)** on this
+  bus, and the master is the FX2, as on the Deluxe: plain I2C to 0x4a (SAA7113), 0x54 (ADV7179, ALSB low)
+  and 0xf0. No forwarding protocol is needed.
+- That contradicts "FX2 SCL/SDA reach only the EEPROM and ST13" [M, sessions 1-2]. Most likely the FX2 bus
+  reaches the decoder through series resistors (the 50 ohm on 142 is one), or the QFN pad was hard to probe.
+  Check from header ST13 (through-hole, easy): SCL/SDA against FPGA 142/143 and SAA7113 24/23, resistance mode.
+- FX2 PA3 -> 134 is then the "reset 0xf0" line (config opcodes 03/04 address 0xf0, a global net in the
+  vendor designs), and PA1 <- 133 an interrupt/status line from the FPGA, as in the classic firmware.
+- **For own designs:** implement an I2C slave at 0xf0 on 142 (input only) / 143 (open-drain). Leave 142
+  undriven: the FX2 owns SCL. The existing driver then sets up the decoder and encoder unchanged.
 
 ### 2.7 Pins to leave alone
 
@@ -216,11 +205,9 @@ vendor capture image drives on this same board": FD (144, 1-7), 127-132, 57, 61.
 tri-stated input (`marvin700_pins.qsf` sets that). That includes 133/134 (PA1/PA3, possibly the I2C bus),
 47-56 (shared video bus) and the PCI pads. Lint every image with `solve_coded.py classify` before loading.
 
-**Before building the video path: one question.** Where does the SAA7113's I2C come from? FX2 36/34
-(PA3/PA1) against SAA7113 24/23; if not there, FPGA 142/143 against them. The decoder outputs nothing
-until it is set up over I2C. If the bus is on PA3/PA1, the existing driver sets it up whichever design is
-loaded. If it is on 142/143, our design must forward I2C first. These are the only items left in the net
-tracer's crucial list.
+**Before building the video path: one check.** Header ST13 SCL/SDA against FPGA 142/143 (and SAA7113
+24/23), resistance mode. Expect a connection through the series resistors; then everything is plain I2C
+from the FX2 (2.6). In the net tracer's crucial list.
 
 **Before building the 1394 path:** items 1-3 below, plus where PRST# (FW3226 7) and GNT# (8) go: the photos
 put them on FPGA 123/122, but the pin count (2.8) says they are not FPGA pins. If they are, two of the

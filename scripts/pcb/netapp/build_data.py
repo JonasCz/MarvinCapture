@@ -37,6 +37,11 @@ for i in range(8):
 
 U6_NAMES = {12: 'VPO7', 13: 'VPO6', 14: 'VPO5', 15: 'VPO4', 17: 'LLC', 19: 'VPO3', 20: 'VPO2', 21: 'VPO1',
             22: 'VPO0', 23: 'SDA', 24: 'SCL', 25: 'RTCO', 26: 'RTS0', 27: 'RTS1', 32: 'XTALI', 40: 'CE'}
+U7_NAMES = {1: 'CLOCK', 2: 'VAA', 3: 'P5', 4: 'P6', 5: 'P7', 6: 'GND', 7: 'GND', 8: 'GND', 9: 'GND', 10: 'VAA',
+             11: 'GND', 12: 'GND', 13: 'HSYNC#', 14: 'FIELD/VSYNC#', 15: 'BLANK#', 16: 'ALSB', 17: 'GND', 18: 'VAA',
+             19: 'GND', 20: 'RESET#', 21: 'SCLOCK', 22: 'SDATA', 23: 'COMP', 24: 'DAC C', 25: 'VAA', 26: 'GND',
+             27: 'VAA', 28: 'DAC B', 29: 'DAC A', 30: 'VREF', 31: 'RSET', 32: 'SCRESET/RTC', 33: 'TTXREQ', 34: 'TTX',
+             35: 'P0', 36: 'P1', 37: 'P2', 38: 'P3', 39: 'P4', 40: 'GND'}
 U1_NAMES = {2: 'XTL-IN', 3: 'XTL-OUT', 5: 'SDATA_OUT', 6: 'BIT_CLK', 8: 'SDATA_IN', 10: 'SYNC', 11: 'RESET#'}
 
 
@@ -142,7 +147,9 @@ def suggestions(fw):
     add(key('U3', 11), [key('FX2', 54), key('FX2', 13)] + u4(125, 92))
     add(key('U3', 7), u4(123)); add(key('U3', 8), u4(122))
     add(key('U4', 142), [key('U6', 24)]); add(key('U4', 143), [key('U6', 23)])
-    add(key('FX2', 36), [key('U6', 24)]); add(key('FX2', 34), [key('U6', 23)])
+    add(key('ST13', 'SCL'), u4(142) + [key('U6', 24), key('U7', 21)])
+    add(key('ST13', 'SDA'), u4(143) + [key('U6', 23), key('U7', 22)])
+    add(key('U4', 143), [key('U6', 23), key('U7', 22)])
     traced, _ = pci_candidates()
     for k, (ids, _) in traced.items():
         if ids:
@@ -164,14 +171,12 @@ def suggestions(fw):
 # What to measure now.  crucial: needed for a first own design and not settled by photos + bitstream;
 # later: only for PCI/1394, playout or JTAG work; everything else is settled or safely guessable
 # (FX2 FD bus = U4 144,1-7 from photos + bitstream; FX2 strobes/flags/IFCLK measured).
-# The only checks needed before building (fpga-own-design.md section 6): where the SAA7113's I2C comes from.
-# Both answers are fine; they decide whether the existing driver can set up the decoder with our own design
-# loaded (bus on FX2 PA3/PA1) or whether our design must bridge I2C (bus on FPGA 142/143).
+# Decoder/encoder I2C: FPGA 142 = SCL (measured to SAA7113 24 via 50 ohm and to ADV7179 21). The vendor designs
+# never drive 142, so the master is the FX2: confirm that the FX2 bus (easy probe point: header ST13) reaches it.
 CRUCIAL = {
-    'FX2:36': 'PA3 (-> U4 134): does it also reach SAA7113 SCL (pin 24)? Resistance mode',
-    'FX2:34': 'PA1 (-> U4 133): does it also reach SAA7113 SDA (pin 23)?',
-    'U4:142': 'only if FX2 36 does not reach SAA7113 24: is U4 142 the SAA7113 SCL?',
-    'U4:143': 'only if FX2 34 does not reach SAA7113 23: is U4 143 the SAA7113 SDA?',
+    'ST13:SCL': 'header SCL (= FX2 SCL) against U4 142 / SAA7113 24, resistance mode (expect tens-hundreds of ohm)',
+    'ST13:SDA': 'header SDA (= FX2 SDA) against U4 143 / SAA7113 23 / ADV7179 22',
+    'U4:143': 'SDA: against SAA7113 23 and ADV7179 22',
 }
 # 1394 / PCI: needed so an own 1394 design does not get stuck (fpga-own-design.md 2.8, section 6)
 CRUCIAL.update({
@@ -195,7 +200,7 @@ for p in range(1, 11):
 
 def main(fwmd, out):
     fw = fw_names(fwmd)
-    names = {'U4': U4_NAMES, 'FX2': FX2_NAMES, 'U6': U6_NAMES, 'U1': U1_NAMES, 'U3': fw, 'U7': {}}
+    names = {'U4': U4_NAMES, 'FX2': FX2_NAMES, 'U6': U6_NAMES, 'U1': U1_NAMES, 'U3': fw, 'U7': U7_NAMES}
     pins = []
     for chip in ('U4', 'FX2', 'U3', 'U1', 'U6', 'U7'):
         for p, (xy, n) in chips.pins(chip).items():
@@ -209,7 +214,7 @@ def main(fwmd, out):
         pins.append({'id': key('ST5', i), 'chip': 'ST5', 'pin': i, 'name': '', 'prio': 'later', 'why': 'JTAG header', 'multi': False, 'x': 3036 + col * 127,
                      'y': 4990 + row * 127, 'nx': -1 if col == 0 else 1, 'ny': 0, 'power': False})
     for nm, x in (('SCL', 360), ('GND', 485), ('3V3', 610), ('SDA', 735)):
-        pins.append({'id': key('ST13', nm), 'chip': 'ST13', 'pin': nm, 'name': nm, 'prio': 'done', 'why': '', 'multi': key('ST13', nm) in MULTI, 'x': x, 'y': 2800,
+        pins.append({'id': key('ST13', nm), 'chip': 'ST13', 'pin': nm, 'name': nm, 'prio': prio(key('ST13', nm), 'ST13', nm), 'why': CRUCIAL.get(key('ST13', nm), ''), 'multi': key('ST13', nm) in MULTI, 'x': x, 'y': 2800,
                      'nx': 0, 'ny': -1, 'power': nm in ('GND', '3V3')})
     # findings from the first continuity session (probe-list.md)
     found = [('FX2:13', 'U4:16', '50 ohm'), ('U4:134', 'FX2:36', ''), ('U4:132', 'FX2:35', ''),
