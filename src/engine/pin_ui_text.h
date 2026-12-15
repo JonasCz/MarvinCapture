@@ -75,6 +75,12 @@ const char *pin_ui_dv_no_signal_text(pin_state_t state, int camera_present, pin_
  * "tape playing, no signal" (a blank part or the end of the recording). Static, never NULL. */
 const char *pin_ui_dv_playing_no_signal_text(int rewound, int frames_seen, int idle_stop_on);
 
+/* The error when the unit cannot be opened because something other than MarvinCapture has it
+ * open (no MarvinCapture lock on it, the USB open says busy): a program such as the vendor's
+ * capture software, or another driver. The device listing cannot see this (it opens no unit), so
+ * the unit was listed as ready. Static, never NULL. */
+const char *pin_ui_device_held_elsewhere_text(void);
+
 /* 1 if the last capture ended on its own (a limit, the end of the tape, an error) or got no
  * video, not by the user's stop: the status bar and the preview then say why, until the next
  * capture starts. reason / no_video as pin_status_snapshot_t.stop_reason / stop_no_video. */

@@ -121,8 +121,31 @@ static void test_open_unit_info(void)
     pin_devsel_set_prober(NULL);
 }
 
+/* the Windows driver check of the device listing (pinnacle_enum.c), without Windows: the port
+ * chain from a Plug and Play location path, and which driver services libusb can open */
+static void test_driver_check_parts(void)
+{
+    uint8_t p[8];
+    CHECK(pinnacle_enum_location_ports("PCIROOT(0)#PCI(1400)#USBROOT(0)#USB(2)#USB(1)", p, 8) == 2 &&
+          p[0] == 2 && p[1] == 1, "two ports");
+    CHECK(pinnacle_enum_location_ports("PCIROOT(0)#PCI(0801)#PCI(0004)#USBROOT(0)#USB(12)", p, 8) == 1 &&
+          p[0] == 12, "one port");
+    CHECK(pinnacle_enum_location_ports("ACPI(_SB_)#ACPI(PCI0)", p, 8) == -1, "not USB");
+    CHECK(pinnacle_enum_location_ports("PCIROOT(0)#USBROOT(0)#USB(x)", p, 8) == -1, "malformed");
+    CHECK(pinnacle_enum_location_ports(NULL, p, 8) == -1, "NULL");
+    CHECK(pinnacle_enum_service_state("WinUSB") == PINNACLE_ENUM_READY &&
+          pinnacle_enum_service_state("winusb") == PINNACLE_ENUM_READY &&
+          pinnacle_enum_service_state("libusbK") == PINNACLE_ENUM_READY &&
+          pinnacle_enum_service_state("libusb0") == PINNACLE_ENUM_READY, "libusb drivers");
+    CHECK(pinnacle_enum_service_state("MarvinAVS") == PINNACLE_ENUM_NO_DRIVER &&
+          pinnacle_enum_service_state("usbccgp") == PINNACLE_ENUM_NO_DRIVER &&
+          pinnacle_enum_service_state("") == PINNACLE_ENUM_NO_DRIVER &&
+          pinnacle_enum_service_state(NULL) == PINNACLE_ENUM_NO_DRIVER, "other or no driver");
+}
+
 int main(void)
 {
+    test_driver_check_parts();
     test_open_unit_info();
 
     /* the capability rule */

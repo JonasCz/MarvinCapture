@@ -18,7 +18,7 @@
 
 /*
  * Device enumeration: which Marvin-family (VID 0x2304) units are on the USB
- * bus right now, without opening any of them long-term. Cheap enough to
+ * bus right now, without opening any of them. Cheap enough to
  * call on every OS device-change notification or a 2 s GUI poll.
  *
  * Model support lives in one table (pinnacle_model_table) so adding a
@@ -48,14 +48,13 @@ typedef enum {
      * where we can tell (see below), openable. */
     PINNACLE_ENUM_READY = 0,
     /* pinnacle_lock_query() says another process holds it; owner_pid is
-     * that process's pid. This is the authoritative "in use" signal on
-     * every platform -- see pinnacle_enum.c for the Windows fallback used
-     * only when the lock itself can't explain an open failure. */
+     * that process's pid. The only "in use" signal: a unit another program
+     * holds without the lock is READY until an open of it fails. */
     PINNACLE_ENUM_IN_USE,
     /* Windows only: the device has no WinUSB/libusbK/libusb-win32 driver
      * bound, so libusb_open() can't succeed until it's bound (Zadig, or the
-     * future installer). Detected by a quick libusb_open() probe -- see
-     * pinnacle_enum.c for exactly which libusb error code this is and why.
+     * future installer). Detected from the driver Plug and Play bound to it,
+     * without opening it -- see pinnacle_enum.c.
      * Never produced on POSIX (there is no equivalent "wrong driver"
      * state there; a permissions problem is PINNACLE_ENUM_NO_PERMISSION
      * instead, and pinnacle_enumerate() doesn't probe for it -- see that
@@ -104,9 +103,10 @@ void pinnacle_enum_build_id(libusb_device *dev, char *out, size_t out_cap);
 /* Lists Marvin-family devices (VID 0x2304, any PID in pinnacle_model_table)
  * present on the bus right now. Uses its own long-lived libusb_context
  * (separate from any session's) and is serialised process-wide, so it may be
- * called from several threads. Never opens a device
- * for longer than a single probe call (Windows, unsupported-vs-no-driver
- * classification only -- see pinnacle_enum.c). Fills up to max entries in
+ * called from several threads. Never opens a device (Windows tells a unit
+ * without driver from Plug and Play, see pinnacle_enum.c; a unit another
+ * program holds without MarvinCapture's lock is READY: only an open can tell).
+ * Fills up to max entries in
  * out (each left untouched beyond that); returns how many devices exist,
  * which may be larger than max, or 0 if libusb itself couldn't be
  * initialised (indistinguishable here from "no devices": a GUI polling
@@ -115,15 +115,16 @@ void pinnacle_enum_build_id(libusb_device *dev, char *out, size_t out_cap);
 int pinnacle_enumerate(pinnacle_enum_entry_t *out, int max);
 
 /* pinnacle_enumerate() of the one unit with this id: 1 and *out filled when it is on the bus,
- * else 0. No other unit is looked at beyond its descriptor and port path (on Windows none is
- * opened for the driver check), so a caller that names its unit by id never touches the
- * others. */
+ * else 0. No other unit is looked at beyond its descriptor and port path. */
 int pinnacle_enumerate_one(const char *id, pinnacle_enum_entry_t *out);
 
-/* pinnacle_enumerate() that opens no unit at all: a unit nobody holds (per its lock record) is
- * READY, also one without a driver on Windows. For a message about the other units attached
- * when the caller picked its own unit by id. */
-int pinnacle_enumerate_quiet(pinnacle_enum_entry_t *out, int max);
+/* Windows driver check, hardware-free parts (exposed for the tests): the hub port chain in a
+ * Plug and Play location path ("PCIROOT(0)#PCI(1400)#USBROOT(0)#USB(2)#USB(1)" -> 2, 1) into
+ * ports (up to max), returning how many (-1: not a USB device path); and the state a device
+ * with that driver service gets: READY for WinUSB / libusbK / libusb0 (any case), else
+ * NO_DRIVER (NULL / "": none). */
+int pinnacle_enum_location_ports(const char *path, uint8_t *ports, int max);
+pinnacle_enum_state_t pinnacle_enum_service_state(const char *service);
 
 #ifdef __cplusplus
 }

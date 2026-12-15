@@ -61,7 +61,8 @@ int pin_devsel_is_explicit_id(const char *want);
 int pin_devsel_open_unit_info(const pinnacle_enum_entry_t *entries, int n, const char *want,
                               pin_device_info_t *out);
 
-/* pin_devsel_list() that opens no unit (pinnacle_enumerate_quiet(), no serial probe). */
+/* pin_devsel_list() that opens no unit: no serial probe (a serial only from a lock record or
+ * read earlier). */
 int pin_devsel_list_quiet(pin_device_info_t *out, int max);
 
 /* Tests: fn stands in for the short open that reads a free unit's GUID (returns 1 and the GUID,

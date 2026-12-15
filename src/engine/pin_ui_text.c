@@ -252,6 +252,12 @@ const char *pin_ui_dv_no_signal_text(pin_state_t state, int camera_present, pin_
     return "No camera or deck signal. Put the camera in camera mode, or press Play on the deck.";
 }
 
+const char *pin_ui_device_held_elsewhere_text(void)
+{
+    return "Something else is using this device: another program has it open (not MarvinCapture). "
+           "Close that program, or unplug the device and plug it back in, then try again.";
+}
+
 const char *pin_ui_dv_playing_no_signal_text(int rewound, int frames_seen, int idle_stop_on)
 {
     if (rewound && !frames_seen)

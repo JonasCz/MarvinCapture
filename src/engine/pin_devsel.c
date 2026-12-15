@@ -212,7 +212,7 @@ int pin_devsel_open_unit_info(const pinnacle_enum_entry_t *entries, int n, const
 int pin_devsel_list_quiet(pin_device_info_t *out, int max)
 {
     pinnacle_enum_entry_t entries[16];
-    int n = pinnacle_enumerate_quiet(entries, 16);
+    int n = pinnacle_enumerate(entries, 16);
     int total = n > 16 ? 16 : n;
     for (int i = 0; i < total && i < max; i++)
         pin_devsel_fill_info_probe(&entries[i], &out[i], 0);

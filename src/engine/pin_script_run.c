@@ -218,8 +218,8 @@ static int no_camera(run_t *r)
         memset(&devs[i], 0, sizeof(devs[i]));
         devs[i].size = sizeof(devs[i]);
     }
-    /* a unit picked by id: the others are listed without opening any (no serial probe, no
-     * driver check), as nothing else in such a session touches them */
+    /* a unit picked by id: the others are listed without opening any (no serial probe), as
+     * nothing else in such a session touches them */
     int total = r->s->opened_by_id ? pin_devsel_list_quiet(devs, 16) : pin_session_devices_enumerate(devs, 16);
     const pin_device_info_t *here = NULL;
     for (int i = 0; i < total && i < 16; i++)

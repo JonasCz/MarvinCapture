@@ -21,7 +21,17 @@
 #include "pinnacle_lock.h"
 #include "pin_log.h"
 
+#if defined(_WIN32)
+#include <windows.h>
+#include <initguid.h>
+#include <devpkey.h>
+#include <cfgmgr32.h>
+#include <wchar.h>
+#endif
+
 #include <pthread.h>
+#include <stdlib.h>
+#include <strings.h> /* strcasecmp */
 #include <stdio.h>
 #include <string.h>
 
@@ -54,53 +64,138 @@ void pinnacle_enum_build_id(libusb_device *dev, char *out, size_t out_cap)
     }
 }
 
-#if defined(_WIN32)
-/* A quick, throwaway libusb_open()/libusb_close() to tell a driverless
- * device from a genuinely openable one. Only called for a device the lock
- * already says nobody else holds (see pinnacle_enumerate() below), so an
- * ACCESS/BUSY here means something raced us between the lock query and
- * this probe (another process opening it right now) rather than the
- * common case -- IN_USE is still the right label for it.
- *
- * Research (2026-09-25): on Windows, libusb assigns a device with no
- * recognised driver (no WinUSB/libusbK/libusb-win32/HID) the internal
- * "unsupported" API backend, whose function table entries are NULL. Every
- * winusb_* entry point starts with CHECK_SUPPORTED_API(), which for a NULL
- * entry logs "unsupported API call ... (unrecognized device driver)" and
- * returns LIBUSB_ERROR_NOT_SUPPORTED -- see libusb/os/windows_winusb.h
- * (CHECK_SUPPORTED_API macro) and windows_winusb.c (winusb_open(), which
- * calls CHECK_SUPPORTED_API(priv->apib, open) before touching the device).
- * So libusb_open() on a driverless Windows device returns
- * LIBUSB_ERROR_NOT_SUPPORTED. Some real-world reports (e.g.
- * github.com/libusb/libusb issues #370, #1307) also see
- * LIBUSB_ERROR_NOT_FOUND for the same underlying "wrong/no driver"
- * condition (typically when Windows re-enumerates the device between
- * libusb's device list snapshot and the open call, which a missing driver
- * makes more likely to be observed); both are treated as NO_DRIVER here. */
-static pinnacle_enum_state_t classify_openability(libusb_device *dev)
+int pinnacle_enum_location_ports(const char *path, uint8_t *ports, int max)
 {
-    libusb_device_handle *h = NULL;
-    int rc = libusb_open(dev, &h);
-    if (rc == 0) {
-        libusb_close(h);
+    const char *p = path ? strstr(path, "USBROOT(") : NULL;
+    if (!p)
+        return -1;
+    p = strchr(p, ')');
+    int n = 0;
+    while (p && (p = strstr(p, "#USB(")) != NULL) {
+        p += 5;
+        unsigned v = 0;
+        int digits = 0;
+        while (*p >= '0' && *p <= '9') {
+            v = v * 10 + (unsigned)(*p++ - '0');
+            digits++;
+        }
+        if (!digits || *p != ')' || v > 255)
+            return -1;
+        if (n < max)
+            ports[n] = (uint8_t)v;
+        n++;
+    }
+    return n;
+}
+
+pinnacle_enum_state_t pinnacle_enum_service_state(const char *service)
+{
+    static const char *const ok[] = { "WinUSB", "libusbK", "libusb0" };
+    for (size_t i = 0; service && i < sizeof(ok) / sizeof(ok[0]); i++)
+        if (strcasecmp(service, ok[i]) == 0)
+            return PINNACLE_ENUM_READY;
+    return PINNACLE_ENUM_NO_DRIVER;
+}
+
+#if defined(_WIN32)
+/* Tells a driverless device from one libusb can open, without opening it: the driver Windows
+ * bound to it (its Plug and Play "Service") must be WinUSB, libusbK or libusb-win32, on the
+ * device itself or, for a composite device (usbccgp), on one of its interfaces. libusb gives a
+ * device with any other driver, or none, its "unsupported" backend and every open fails with
+ * NOT_SUPPORTED: that is NO_DRIVER. The device is found among the present USB devices with the
+ * same VID/PID by its hub port chain (DEVPKEY_Device_LocationPaths "...#USBROOT(0)#USB(2)#USB(1)",
+ * the same port numbers libusb_get_port_numbers() reports). Not found, or two devices of that
+ * model on the same ports of different controllers that disagree: READY (an open will tell).
+ * Whether another program has the device open cannot be seen this way (no Windows API says who
+ * holds a device): such a unit is READY here and its open fails with "in use". */
+static int devnode_string(DEVINST inst, const DEVPROPKEY *key, char *out, size_t cap)
+{
+    WCHAR buf[512];
+    DEVPROPTYPE type = 0;
+    ULONG size = sizeof(buf);
+    if (CM_Get_DevNode_PropertyW(inst, key, &type, (PBYTE)buf, &size, 0) != CR_SUCCESS ||
+        (type != DEVPROP_TYPE_STRING && type != DEVPROP_TYPE_STRING_LIST) || size < sizeof(WCHAR))
+        return 0;
+    buf[sizeof(buf) / sizeof(buf[0]) - 1] = 0;
+    size_t i = 0;
+    for (; buf[i] && i + 1 < cap; i++)   /* the first string; these are plain ASCII */
+        out[i] = buf[i] < 128 ? (char)buf[i] : '?';
+    out[i] = 0;
+    return 1;
+}
+
+static pinnacle_enum_state_t devnode_driver_state(DEVINST inst)
+{
+    char svc[64];
+    if (devnode_string(inst, &DEVPKEY_Device_Service, svc, sizeof(svc))) {
+        if (pinnacle_enum_service_state(svc) == PINNACLE_ENUM_READY)
+            return PINNACLE_ENUM_READY;
+        if (strcasecmp(svc, "usbccgp") == 0) {   /* composite: the interfaces' drivers */
+            DEVINST child;
+            if (CM_Get_Child(&child, inst, 0) == CR_SUCCESS) {
+                do {
+                    if (devnode_string(child, &DEVPKEY_Device_Service, svc, sizeof(svc)) &&
+                        pinnacle_enum_service_state(svc) == PINNACLE_ENUM_READY)
+                        return PINNACLE_ENUM_READY;
+                } while (CM_Get_Sibling(&child, child, 0) == CR_SUCCESS);
+            }
+        }
+    }
+    return PINNACLE_ENUM_NO_DRIVER;
+}
+
+static pinnacle_enum_state_t classify_driver(const pinnacle_enum_entry_t *e)
+{
+    if (e->port_count <= 0)
+        return PINNACLE_ENUM_READY;
+    ULONG len = 0;
+    const ULONG flags = CM_GETIDLIST_FILTER_ENUMERATOR | CM_GETIDLIST_FILTER_PRESENT;
+    if (CM_Get_Device_ID_List_SizeW(&len, L"USB", flags) != CR_SUCCESS || len == 0)
+        return PINNACLE_ENUM_READY;
+    WCHAR *ids = (WCHAR *)calloc(len, sizeof(WCHAR));
+    if (!ids)
+        return PINNACLE_ENUM_READY;
+    if (CM_Get_Device_ID_ListW(L"USB", ids, len, flags) != CR_SUCCESS) {
+        free(ids);
         return PINNACLE_ENUM_READY;
     }
-    if (rc == LIBUSB_ERROR_NOT_SUPPORTED || rc == LIBUSB_ERROR_NOT_FOUND)
-        return PINNACLE_ENUM_NO_DRIVER;
-    if (rc == LIBUSB_ERROR_ACCESS || rc == LIBUSB_ERROR_BUSY)
-        return PINNACLE_ENUM_IN_USE;
-    /* Some other transient libusb error: don't report a wrong, scarier
-     * state than we actually know. */
-    return PINNACLE_ENUM_READY;
+    WCHAR prefix[40];
+    _snwprintf(prefix, sizeof(prefix) / sizeof(prefix[0]), L"USB\\VID_%04X&PID_%04X\\", e->vid, e->pid);
+    prefix[sizeof(prefix) / sizeof(prefix[0]) - 1] = 0;
+    size_t plen = wcslen(prefix);
+    int found = 0;
+    pinnacle_enum_state_t state = PINNACLE_ENUM_READY;
+    for (WCHAR *id = ids; *id; id += wcslen(id) + 1) {
+        if (_wcsnicmp(id, prefix, plen) != 0)   /* also skips the "&MI_xx" interface nodes */
+            continue;
+        DEVINST inst;
+        if (CM_Locate_DevNodeW(&inst, id, CM_LOCATE_DEVNODE_NORMAL) != CR_SUCCESS)
+            continue;
+        char loc[512];
+        uint8_t ports[8];
+        if (!devnode_string(inst, &DEVPKEY_Device_LocationPaths, loc, sizeof(loc)))
+            continue;
+        int n = pinnacle_enum_location_ports(loc, ports, (int)sizeof(ports));
+        if (n != e->port_count || memcmp(ports, e->ports, (size_t)n) != 0)
+            continue;
+        pinnacle_enum_state_t st = devnode_driver_state(inst);
+        if (found && st != state) {
+            state = PINNACLE_ENUM_READY;   /* ambiguous: not guessed */
+            break;
+        }
+        state = st;
+        found = 1;
+    }
+    free(ids);
+    return state;
 }
 #else
-/* POSIX: never open here. The lock record above is authoritative for "in
- * use" (that's the whole point of pinnacle_lock.[ch]), and a permissions
- * problem is only meaningful once something actually tries to open the
- * device -- see PINNACLE_ENUM_NO_PERMISSION's doc comment. */
-static pinnacle_enum_state_t classify_openability(libusb_device *dev)
+/* POSIX: the lock record above is authoritative for "in use" (that's the whole point of
+ * pinnacle_lock.[ch]), and a permissions problem is only meaningful once something actually
+ * tries to open the device -- see PINNACLE_ENUM_NO_PERMISSION's doc comment. */
+static pinnacle_enum_state_t classify_driver(const pinnacle_enum_entry_t *e)
 {
-    (void)dev;
+    (void)e;
     return PINNACLE_ENUM_READY;
 }
 #endif
@@ -112,10 +207,8 @@ static pinnacle_enum_state_t classify_openability(libusb_device *dev)
 static pthread_mutex_t g_enum_mtx = PTHREAD_MUTEX_INITIALIZER;
 static libusb_context *g_enum_ctx;
 
-/* only_id NULL: every unit; else only the unit with that id (no other unit is classified, so
- * on Windows none is opened). classify 0: the state comes from the lock record alone (no
- * throwaway open on Windows). */
-static int enumerate_units(pinnacle_enum_entry_t *out, int max, const char *only_id, int classify)
+/* only_id NULL: every unit; else only the unit with that id. Opens no unit. */
+static int enumerate_units(pinnacle_enum_entry_t *out, int max, const char *only_id)
 {
     pthread_mutex_lock(&g_enum_mtx);
     if (!g_enum_ctx && libusb_init(&g_enum_ctx) != 0) {
@@ -165,30 +258,9 @@ static int enumerate_units(pinnacle_enum_entry_t *out, int max, const char *only
             if (pinnacle_lock_query(entry.id, &linfo) == PINNACLE_OK && linfo.held) {
                 entry.state = PINNACLE_ENUM_IN_USE;
                 entry.owner_pid = linfo.owner_pid;
-            } else if (!classify) {
-                entry.state = PINNACLE_ENUM_READY;
             } else {
-#if defined(_WIN32)
-                /* The throwaway open happens under the device's lock: a WinUSB device opens
-                 * in one process at a time, so an unlocked open here made another process's
-                 * open of the unit fail with "in use" when both ran at the same moment (two
-                 * CLIs started together, each listing the units after its own open). Held for
-                 * the open/close only; a lock taken meanwhile means in use. */
-                pinnacle_lock_t *lk = NULL;
-                pinnacle_status_t lst = pinnacle_lock_acquire(entry.id, &lk);
-                if (lst == PINNACLE_OK) {
-                    entry.state = classify_openability(list[i]);
-                    pinnacle_lock_release(lk);
-                } else if (lst == PINNACLE_ERR_BUSY) {
-                    entry.state = PINNACLE_ENUM_IN_USE;
-                    if (pinnacle_lock_query(entry.id, &linfo) == PINNACLE_OK && linfo.held)
-                        entry.owner_pid = linfo.owner_pid;
-                } else {
-                    entry.state = classify_openability(list[i]);
-                }
-#else
-                entry.state = classify_openability(list[i]);
-#endif
+                /* nothing is opened: the driver from Plug and Play (Windows), else READY */
+                entry.state = classify_driver(&entry);
             }
         }
 
@@ -205,17 +277,12 @@ static int enumerate_units(pinnacle_enum_entry_t *out, int max, const char *only
 
 int pinnacle_enumerate(pinnacle_enum_entry_t *out, int max)
 {
-    return enumerate_units(out, max, NULL, 1);
-}
-
-int pinnacle_enumerate_quiet(pinnacle_enum_entry_t *out, int max)
-{
-    return enumerate_units(out, max, NULL, 0);
+    return enumerate_units(out, max, NULL);
 }
 
 int pinnacle_enumerate_one(const char *id, pinnacle_enum_entry_t *out)
 {
     if (!id || !id[0] || !out)
         return 0;
-    return enumerate_units(out, 1, id, 1) > 0 ? 1 : 0;
+    return enumerate_units(out, 1, id) > 0 ? 1 : 0;
 }

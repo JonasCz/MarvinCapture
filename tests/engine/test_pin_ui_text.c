@@ -331,8 +331,16 @@ static void test_device_label_clean(void)
     CHECK_STR(b, "", "NULL: empty");
 }
 
+static void test_device_held_elsewhere_text(void)
+{
+    const char *t = pin_ui_device_held_elsewhere_text();
+    CHECK(t && strstr(t, "Something else is using this device") && strstr(t, "not MarvinCapture"),
+          "held elsewhere text");
+}
+
 int main(void)
 {
+    test_device_held_elsewhere_text();
     test_formats();
     test_next_file_number();
     test_rules();

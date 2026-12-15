@@ -5483,7 +5483,10 @@ static void *worker_main(void *arg)
                 if (pst != PINNACLE_OK) {
                     pin_session_lock(s);
                     char omsg[PIN_TEXT_MAX];
-                    snprintf(omsg, sizeof(omsg), "Cannot open the device: %s", pinnacle_strerror(pst));
+                    if (pst == PINNACLE_ERR_BUSY)   /* not our lock: another program has it */
+                        snprintf(omsg, sizeof(omsg), "%s", pin_ui_device_held_elsewhere_text());
+                    else
+                        snprintf(omsg, sizeof(omsg), "Cannot open the device: %s", pinnacle_strerror(pst));
                     set_error(s, pst == PINNACLE_ERR_BUSY ? PIN_ERR_BUSY
                                  : pst == PINNACLE_ERR_BAD_FD ? PIN_ERR_NOT_FOUND
                                  : pst == PINNACLE_ERR_FD_UNSUPPORTED ? PIN_ERR_ARG : PIN_ERR_USB, omsg);

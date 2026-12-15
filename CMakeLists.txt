@@ -81,8 +81,8 @@ if(APPLE OR ANDROID)
     endforeach()
 endif()
 if(WIN32)
-    # MMCSS, for the analog read loop's thread priority
-    target_link_libraries(pinnacle_core PUBLIC avrt powrprof)
+    # MMCSS, for the analog read loop's thread priority; cfgmgr32 for the driver check of the device listing
+    target_link_libraries(pinnacle_core PUBLIC avrt powrprof cfgmgr32)
 endif()
 
 # --- Hardware-free regression tests. ---

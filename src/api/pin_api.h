@@ -291,8 +291,8 @@ PIN_API pin_status_t pin_open(const char *device_id, pin_session_t **out);
 /* The unit a session opened with device_id (the same string given to pin_open()) holds, as
  * pin_enumerate() lists it (state PIN_DEV_OPEN_HERE; the serial from the lock record): 1 and
  * *out filled (out->size set by the caller), 0 when this process has none open. With an id such
- * as "usb:2-3" only that unit is looked at: no other unit is opened (pin_enumerate() may open
- * free units for a moment, to read their serial and, on Windows, to check their driver). With
+ * as "usb:2-3" only that unit is looked at: no other unit is opened (pin_enumerate() opens a
+ * free unit for a moment, once per plug-in, to read its serial). With
  * NULL, "first" or a serial it lists the units as pin_enumerate() does. */
 PIN_API int pin_open_device_info(const char *device_id, pin_device_info_t *out);
 
