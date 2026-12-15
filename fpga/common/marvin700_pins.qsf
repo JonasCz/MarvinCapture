@@ -42,8 +42,8 @@ set_location_assignment PIN_139 -to flagc        ;# FX2 CTL2/FLAGC (pin 31)
 set_location_assignment PIN_124 -to flagd        ;# FX2 PA7/FLAGD (pin 40) = also FW3226 INTA#: input only
 
 # --- FX2 GPIO ------------------------------------------------------------------------------------
-set_location_assignment PIN_134 -to fx2_pa3      ;# FX2 PA3 (pin 36): vendor "reset 0xf0" line, a global net in the vendor designs
-set_location_assignment PIN_133 -to fx2_pa1      ;# FX2 PA1/INT1# (pin 34): FPGA output in all vendor designs
+set_location_assignment PIN_134 -to fx2_pa3      ;# FX2 PA3 (pin 36): global net in the vendor designs; probably the FX2->FPGA command clock
+set_location_assignment PIN_133 -to fx2_pa1      ;# FX2 PA1/INT1# (pin 34): FPGA output in all vendor designs; probably command data/ack
 
 # --- SAA7113 video port (8-bit ITU-656, 47 ohm series packs RN5/RN6; shared with the ADV7179) -----
 set_location_assignment PIN_52  -to vpo[0]       ;# U6 pin 22
@@ -58,8 +58,19 @@ set_location_assignment PIN_55  -to vpo[7]       ;# U6 pin 12
 # --- EMP202 AC-link (codec is clock master: BIT_CLK comes from its crystal) ---------------------
 set_location_assignment PIN_57  -to ac_sdata_out ;# U1 pin 5 (FPGA output)
 set_location_assignment PIN_59  -to ac_sdata_in  ;# U1 pin 8 (FPGA input)
-set_location_assignment PIN_61  -to ac_sync      ;# U1 pin 10, 10k pull-down. INFERRED from the bitstream, recheck
+set_location_assignment PIN_61  -to ac_sync      ;# U1 pin 10 (10k pull-down at the codec)
 
-# --- register access: I2C slave (host uses FX2 I2C, address 0xf0 write / 0xf1 read) ------------
-set_location_assignment PIN_142 -to i2c_scl      ;# INFERRED (bitstream: registered input), recheck
-set_location_assignment PIN_143 -to i2c_sda      ;# INFERRED (bitstream: in + out + OE), drive open-drain only
+# --- decoder/encoder I2C: the FPGA is the master (the FX2's I2C only reaches the EEPROM) ---------
+set_location_assignment PIN_142 -to dec_scl      ;# INFERRED, to SAA7113 SCL (pin 24)? recheck
+set_location_assignment PIN_143 -to dec_sda      ;# INFERRED, to SAA7113 SDA (pin 23)? open-drain only
+
+# --- PCI to the FW3226 (only for an own 1394 design; measured lines) ---------------------------
+set_location_assignment PIN_92  -to pci_clk      ;# CLK3: PCLK input (also FW3226 pin 11); source not yet known
+set_location_assignment PIN_100 -to pci_frame_n
+set_location_assignment PIN_99  -to pci_irdy_n
+set_location_assignment PIN_98  -to pci_trdy_n
+set_location_assignment PIN_97  -to pci_devsel_n
+set_location_assignment PIN_96  -to pci_stop_n
+set_location_assignment PIN_94  -to pci_cbe_n[1]
+set_location_assignment PIN_91  -to pci_cbe_n[2]
+# AD[31:0], C/BE0#, C/BE3# and PAR: the 34 remaining ohci pads (fpga-own-design.md 2.8), order from data
