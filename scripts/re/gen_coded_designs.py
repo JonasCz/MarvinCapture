@@ -17,6 +17,8 @@ Modes:
   i   input into a private LAB register    o   output from a private LAB register
   b   bidir with private LAB registers for data in, data out and OE
       (i/o/b give the fitter a reason to put a register next to the pad: short, local first hops)
+  C   bidir, 3.3-V LVCMOS                  K   output, 12 mA (LVTTL)
+  W   output, minimum current strength     S   bidir with IOE input, output and OE registers
 --modes picks the alphabet (default UIOTBRQPiob); it is written to OUTDIR/modes.txt for the solvers.
 Writes OUTDIR/dNN/{top.v,top.qsf,top.qpf}, OUTDIR/code.csv (design,pin,mode) and OUTDIR/run_all.sh.
 """
@@ -49,19 +51,30 @@ set_location_assignment PIN_{clk} -to clk
 
 def verilog(modes):
     """modes: {pin: mode} without 'U'."""
-    ins = [p for p, m in modes.items() if m in 'IBRPib']
-    outs = [p for p, m in modes.items() if m in 'OTBQob']
-    W = max(len(ins), len(outs), 4) + 1
     ports, body, extra = ['input clk'], [], []
+    ins = [p for p, m in modes.items() if m in 'IBRPibCS']
+    outs = [p for p, m in modes.items() if m in 'OTBQobCKWS']
+    for p, m in modes.items():
+        if m == 'C':
+            extra.append('set_instance_assignment -name IO_STANDARD "3.3-V LVCMOS" -to p%d' % p)
+        if m == 'K':
+            extra.append('set_instance_assignment -name CURRENT_STRENGTH_NEW 12MA -to p%d' % p)
+        if m == 'W':
+            extra.append('set_instance_assignment -name CURRENT_STRENGTH_NEW "MINIMUM CURRENT" -to p%d' % p)
+    W = max(len(ins), len(outs), 4) + 1
     body.append('  reg [%d:0] s;' % (W - 1))
     terms = []
     for k, p in enumerate(ins):
         m = modes[p]
-        if m in 'Bb':
+        if m in 'BbCS':
             ports.append('inout p%d' % p)
         else:
             ports.append('input p%d' % p)
         if m == 'R':
+            body.append('  reg r%d; always @(posedge clk) r%d <= p%d;' % (p, p, p))
+            extra.append('set_instance_assignment -name FAST_INPUT_REGISTER ON -to r%d' % p)
+            terms.append('r%d' % p)
+        elif m == 'S':
             body.append('  reg r%d; always @(posedge clk) r%d <= p%d;' % (p, p, p))
             extra.append('set_instance_assignment -name FAST_INPUT_REGISTER ON -to r%d' % p)
             terms.append('r%d' % p)
@@ -80,13 +93,13 @@ def verilog(modes):
     for j, p in enumerate(outs):
         m = modes[p]
         a, b, c = j % W, (j + 1) % W, (j + 2) % W
-        if m == 'O':
+        if m in 'OKW':
             ports.append('output p%d' % p)
             body.append('  assign p%d = s[%d] ^ s[%d];' % (p, a, b))
         elif m == 'T':
             ports.append('output p%d' % p)
             body.append('  assign p%d = s[%d] ? (s[%d] ^ s[%d]) : 1\'bz;' % (p, c, a, b))
-        elif m == 'B':
+        elif m in 'BC':
             body.append('  assign p%d = s[%d] ? (s[%d] ^ s[%d]) : 1\'bz;' % (p, c, a, b))
         elif m in 'ob':
             if m == 'o':
@@ -96,6 +109,12 @@ def verilog(modes):
             body.append('  assign p%d = re%d ? ro%d : 1\'bz;' % (p, p, p) if m == 'b' else '  assign p%d = ro%d;' % (p, p))
             extra.append('set_instance_assignment -name FAST_OUTPUT_REGISTER OFF -to p%d' % p)
             extra.append('set_instance_assignment -name FAST_OUTPUT_ENABLE_REGISTER OFF -to p%d' % p)
+        elif m == 'S':
+            body.append('  reg ro%d, re%d; always @(posedge clk) begin ro%d <= s[%d] ^ s[%d]; re%d <= s[%d]; end'
+                        % (p, p, p, a, b, p, c))
+            body.append('  assign p%d = re%d ? ro%d : 1\'bz;' % (p, p, p))
+            extra.append('set_instance_assignment -name FAST_OUTPUT_REGISTER ON -to p%d' % p)
+            extra.append('set_instance_assignment -name FAST_OUTPUT_ENABLE_REGISTER ON -to p%d' % p)
         elif m == 'Q':
             ports.append('output reg p%d' % p)
             body.append('  always @(posedge clk) p%d <= s[%d] ^ s[%d];' % (p, a, b))
