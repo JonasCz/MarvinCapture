@@ -54,7 +54,8 @@ def fw_names(md):
 MULTI = ({'U6:%d' % p for p in (12, 13, 14, 15, 17, 19, 20, 21, 22)} | {'U4:%d' % p for p in range(47, 57)} |
          {'U4:%d' % p for p in (16, 17, 92, 93, 142, 143)} |
          {'FX2:%d' % p for p in [13, 15, 16, 42] + list(range(45, 53))} |
-         {'U7:%d' % p for p in range(1, 41)} | {'ST13:SCL', 'ST13:SDA', 'U1:11', 'U6:40'})
+         {'U7:%d' % p for p in range(1, 41)} | {'ST13:SCL', 'ST13:SDA', 'U1:11', 'U6:40'} |
+         {'U4:124', 'U3:6', 'U4:125', 'U4:92', 'U3:11'})   # INTA# also reaches FX2 PA7; PCLK may loop back
 
 
 def prio(k, chip, nm):
@@ -67,6 +68,24 @@ def prio(k, chip, nm):
 
 def key(c, p):
     return '%s:%s' % (c, p)
+
+
+PCI_JSON = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'pci_candidates.json')
+
+
+def pci_candidates():
+    """Photo-traced PCI candidates (board-nets-pci-700usb.md): {U3 pin id: ([partner ids], why)}."""
+    if not os.path.exists(PCI_JSON):
+        return {}, []
+    d = json.load(open(PCI_JSON))
+    out = {}
+    for k, v in d.items():
+        if k == 'crucial':
+            continue
+        ids = [c['to'] for c in v if re.match(r'^(U4|FX2|U3|U1|U6|U7):\d+$', c['to'])]
+        txt = '; '.join('%s (%s)' % (c['to'], c['conf']) for c in v)
+        out[k] = (ids, 'photo trace: ' + txt)
+    return out, d.get('crucial', [])
 
 
 def suggestions(fw):
@@ -118,7 +137,13 @@ def suggestions(fw):
         guess['AD[%d]' % (15 - i)] = p
     for i, p in enumerate(range(74, 66, -1)):
         guess['AD[%d]' % (7 - i)] = p
+    traced, _ = pci_candidates()
+    for k, (ids, _) in traced.items():
+        if ids:
+            add(k, ids)
     for n, name in fw.items():
+        if key('U3', n) in traced and traced[key('U3', n)][0]:
+            continue
         if name in guess:
             g = guess[name]
             near = [q for q in range(g - 2, g + 3) if 67 <= q <= 125 and q not in (80, 81, 101, 102, 115, 116, 117, 118)]
@@ -134,19 +159,14 @@ def suggestions(fw):
 # later: only for PCI/1394, playout or JTAG work; everything else is settled or safely guessable
 # (FX2 FD bus = U4 144,1-7 from photos + bitstream; FX2 strobes/flags/IFCLK measured).
 CRUCIAL = {
-    'U6:17': 'LLC 27 MHz: which FPGA clock pin (17/92/93?)',
-    'U1:6': 'AC-link BIT_CLK 12.288 MHz: which FPGA clock pin',
-    'U1:10': 'AC-link SYNC (FPGA output)', 'U1:5': 'AC-link SDATA_OUT (FPGA output)',
-    'U1:8': 'AC-link SDATA_IN (FPGA input)', 'U1:11': 'codec RESET#: FPGA or FX2?',
-    'FX2:33': 'PA0: via R64 to which FPGA pin?', 'FX2:40': 'PA7/FLAGD: which FPGA pin?',
-    'FX2:15': 'I2C SCL: confirms U4 142/143 pair', 'FX2:16': 'I2C SDA',
+    'FX2:15': 'I2C SCL: resistance mode against U4 142 and the SAA7113 SCL (series R expected)',
+    'FX2:16': 'I2C SDA: resistance mode against U4 143 and the SAA7113 SDA',
+    'U1:10': 'AC-link SYNC: expected U4 61 (bitstream)',
+    'U1:6': 'BIT_CLK: recheck U4 93 (the tracer marker was half a pitch off before the chips.py fix)',
 }
-for i, b in enumerate([7, 6, 5, 4]):
-    CRUCIAL['U6:%d' % (12 + i)] = 'VPO%d bit order on the FPGA' % b
-for i, b in enumerate([3, 2, 1, 0]):
-    CRUCIAL['U6:%d' % (19 + i)] = 'VPO%d bit order on the FPGA' % b
-for i in range(8):
-    CRUCIAL['FX2:%d' % (45 + i)] = 'PD%d: FPGA config/reset/mode line or SAA7113 CE?' % i
+_traced, _pci_crucial = pci_candidates()
+for _k in _pci_crucial:
+    CRUCIAL[_k] = 'PCI ' + _traced.get(_k, ([], ''))[1]
 LATER = {'U6:25': 'RTCO', 'U6:26': 'RTS0', 'U6:27': 'RTS1', 'U6:40': 'CE (from FX2 PD?)'}
 for p in (13, 14, 24, 86, 87):
     LATER['U4:%d' % p] = 'FPGA config pin (only for an own FX2 loader)'
@@ -163,7 +183,7 @@ def main(fwmd, out):
             nm = names[chip].get(p, 'IO' if chip == 'U4' else '')
             pins.append({'id': key(chip, p), 'chip': chip, 'pin': p, 'name': nm,
                          'x': round(float(xy[0]), 1), 'y': round(float(xy[1]), 1), 'nx': float(n[0]), 'ny': float(n[1]),
-                         'multi': key(chip, p) in MULTI, 'prio': prio(key(chip, p), chip, nm), 'why': CRUCIAL.get(key(chip, p), LATER.get(key(chip, p), '')),
+                         'multi': key(chip, p) in MULTI, 'prio': prio(key(chip, p), chip, nm), 'why': CRUCIAL.get(key(chip, p), LATER.get(key(chip, p), _traced.get(key(chip, p), ([], ''))[1])),
                          'power': bool(re.match(r'^(VCC|VDD|VSS|Vss|GND|AGND|AVCC|VSSA|VDDA|PLLV|AVDD|DVDD|DVSS|AVSS)', nm))})
     for i in range(1, 11):
         col, row = (i - 1) % 2, (i - 1) // 2

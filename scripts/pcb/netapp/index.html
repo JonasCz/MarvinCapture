@@ -26,7 +26,7 @@
   details { margin: 4px 0; } summary { cursor: pointer; color: #fff; }
   .pp { display: inline-block; min-width: 26px; text-align: center; margin: 1px; padding: 1px 3px; border-radius: 3px; background: #262626; cursor: pointer; }
   .pp:hover { background: #445; color: #fff; }
-  .pp.s { color: #5f5; } .pp.n { color: #888; } .pp.x { color: #f88; }
+  .pp.c { color: #fc4; } .pp.s { color: #5f5; } .pp.n { color: #888; } .pp.x { color: #f88; }
 </style>
 </head>
 <body>
@@ -36,6 +36,11 @@
     <div class="row">
       <button id="bTop" class="on">Top</button><button id="bBot">Bottom (mirrored)</button>
       <label>blend <input id="blend" type="range" min="0" max="100" value="0" style="width:90px"></label>
+    </div>
+    <div class="row">layer <select id="layer">
+      <option value="">photo</option>
+      <option value="_enh">enhanced (contrast, red channel)</option>
+      <option value="_seg">segmented copper (one colour per region)</option></select>
     </div>
     <div class="row">
       <input id="find" placeholder="jump to e.g. U4:134 or FX2:36" style="flex:1">
@@ -73,7 +78,7 @@
       <option value="all">all signal pins</option></select></div>
     <small>"Crucial" = needed for a first own design and not settled by photos + bitstream. Pins outside the
       filter are dimmed on the board.</small>
-    <small><span style="color:#5f5">green</span> = has suggested partners, <span style="color:#f88">red</span> = some
+    <small><span style="color:#5f5">green</span> = has suggested partners, <span style="color:#fc4">yellow</span> = connected, recheck; <span style="color:#f88">red</span> = some
       tested-no marks, grey = no suggestion. Hover = show its ratsnest; click = select and centre.</small>
     <div id="pend"></div>
     <h2>All connections (<span id="nAll">0</span>)</h2>
@@ -106,8 +111,8 @@ async function init() {
     db.notes = Object.assign({}, data.notes);
     save();
   }
-  imgTop.onload = imgBot.onload = () => { loaded++; st.textContent = loaded < 2 ? 'loading bottom...' : ''; draw(); };
-  imgTop.src = 'top.jpg'; imgBot.src = 'bottom_mirrored.jpg';
+  imgTop.onload = imgBot.onload = () => { loaded++; st.textContent = loaded < 2 ? 'loading images...' : ''; draw(); };
+  setLayer('');
   resize(); fit(); refresh();
 }
 
@@ -328,7 +333,8 @@ function renderPending() {
   const connected = new Set(); db.connections.forEach(c => { connected.add(c.a); connected.add(c.b); });
   const negAny = new Set(); db.negatives.forEach(c => { negAny.add(c.a); negAny.add(c.b); });
   for (const [chip, title] of CHIPS) {
-    const list = pins.filter(p => p.chip === chip && !p.power && !connected.has(p.id) && want(p));
+    // crucial pins stay listed even when connected: they are rechecks
+    const list = pins.filter(p => p.chip === chip && !p.power && want(p) && (!connected.has(p.id) || p.prio === 'crucial'));
     if (!list.length && f !== 'all') continue;
     const total = pins.filter(p => p.chip === chip && !p.power).length;
     const d = document.createElement('details'); d.open = openChips.has(chip);
@@ -337,7 +343,7 @@ function renderPending() {
     d.appendChild(sm);
     for (const p of list) {
       const e = document.createElement('span');
-      e.className = 'pp ' + (negAny.has(p.id) ? 'x' : sugOf(p.id).length ? 's' : 'n');
+      e.className = 'pp ' + (connected.has(p.id) ? 'c' : negAny.has(p.id) ? 'x' : sugOf(p.id).length ? 's' : 'n');
       e.textContent = p.pin; e.title = label(p.id) + (p.why ? '\n' + p.why : '') + (sugOf(p.id).length ? '\nsuggested: ' + sugOf(p.id).join(', ') : '');
       e.onmouseenter = () => { hover = p.id; draw(); };
       e.onmouseleave = () => { if (hover === p.id) { hover = null; draw(); } };
@@ -394,6 +400,11 @@ cv.addEventListener('wheel', e => {
 }, { passive: false });
 window.addEventListener('keydown', e => { if (e.key === 'Escape') { sel = null; refresh(); } });
 window.addEventListener('resize', resize);
+function setLayer(suffix) {
+  loaded = 0; st.textContent = 'loading images...';
+  imgTop.src = 'top' + suffix + '.jpg'; imgBot.src = 'bottom_mirrored' + suffix + '.jpg';
+}
+document.getElementById('layer').onchange = e => setLayer(e.target.value);
 const setSide = s => { side = s; document.getElementById('bTop').classList.toggle('on', s === 'top'); document.getElementById('bBot').classList.toggle('on', s !== 'top'); draw(); };
 document.getElementById('bTop').onclick = () => setSide('top');
 document.getElementById('bBot').onclick = () => setSide('bottom');

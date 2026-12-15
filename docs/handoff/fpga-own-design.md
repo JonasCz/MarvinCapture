@@ -54,7 +54,7 @@ There is no FPGA oscillator. A design can run off IFCLK (always present when the
 | 141 | 29 | FLAGA (CTL0) | in | M, P | |
 | 140 | 30 | FLAGB (CTL1) | in | M, P | |
 | 139 | 31 | FLAGC (CTL2) | in | M | |
-| 124 | 40 | FLAGD / SLCS# (PA7) | in | M | input in ohci |
+| 124 | 40 | FLAGD / SLCS# (PA7) | in | M | input in ohci. The same net is the FW3226 **INTA#** (U3 pin 6) [P], so PA7 is the 1394 interrupt to the 8051 and to the FPGA, not a FIFO flag. An own design must never drive it. |
 
 FIFOADR: 00 = EP2, 01 = EP4, 10 = EP6, 11 = EP8. Alt setting 3 (analog capture): EP2 = EP 0x82 video IN,
 EP6 = EP 0x86 audio IN, AUTOIN 512-byte packets; a short packet needs PKTEND. Flag assignment and polarity
@@ -115,7 +115,9 @@ item 1).
 
 ### 2.7 Pins to leave alone
 
-- **PCI to the FW3226**: about 42 pads in 67-79, 82-85, 91, 94, 96-100, 103-114, 119-123, 125 (+126) [B]. An
+- **PCI to the FW3226**: about 42 pads in 67-79, 82-85, 91, 94, 96-100, 103-114, 119-123, 125 (+126) [B];
+  photo trace in `board-nets-pci-700usb.md` (PRST# -> 123, GNT# -> 122, INTA# -> 124 shared with FX2 PA7,
+  AD/CBE bundles on 67-85, 103-114 and 119-121; continuity list in the net tracer). An
   own capture design must not drive them: their state while a non-PCI design runs (FW3226 reset level,
   pull-ups) is not known, so keep them as inputs.
 - **47-56 except as inputs**: shared video bus (2.4). 54 and 56 are not VPO lines; probably ADV7179 sync/clock [I].
@@ -189,5 +191,8 @@ item 1).
 4. **SYNC (U1 10)** has no recorded FPGA end. Measure U1 10 against FPGA 61 (expected).
 5. **IFCLK series value** "50 ohm" is presumably a 47-51 ohm series resistor. That is fine, but an own design
    should not drive pin 16 (it is a dedicated input anyway).
-6. **The FD bus order** (144 = FD7, 1..7 = FD6..FD0) rests on photos + bitstream only. Design 1 confirms it
+6. **BIT_CLK = FPGA 93** was clicked on a tracer marker that sat half a pitch off (`chips.py` had the
+   right-hand row of the FPGA at the wrong pitch; fixed). The bitstream agrees (CLK2 93 is a global clock
+   in capture/render), but measure U1 6 against 93 once. Pins 86/87 were within 0.3 pitch and are fine.
+7. **The FD bus order** (144 = FD7, 1..7 = FD6..FD0) rests on photos + bitstream only. Design 1 confirms it
    at no risk (FD is FPGA-driven in capture mode); measure FX2 18 against FPGA 7 if in doubt.
