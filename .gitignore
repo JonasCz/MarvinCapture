@@ -58,3 +58,7 @@ releases/
 
 # --- Packaging -------------------------------------------------------------
 packaging/
+
+# --- Local reference material (not redistributable) -----------------------
+docs/board-photos-highres/
+docs/datasheets/
