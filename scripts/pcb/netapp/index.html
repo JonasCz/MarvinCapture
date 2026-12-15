@@ -49,7 +49,7 @@
     <small>
       Click a pin to select it: its suggested partners show as green dashed wires and stay while you pan/zoom.
       Click another pin to add / remove a connection. Suggestions already connected elsewhere are hidden
-      (except shared buses, clocks, I2C, GPIO).
+      (shared buses, clocks, I2C and GPIO may have several partners, but only one per IC).
       Right-click a pin to mark "tested: no connection" (again to clear). Shift-click selects without
       connecting. Esc or a click on an empty spot clears. Drag to pan, wheel to zoom. Saved automatically.<br>
       <span class="key" style="background:#3f3"></span>suggested partner
@@ -147,9 +147,15 @@ function rebuildPartners() {
     partnerMap.get(c.a).push(c.b); partnerMap.get(c.b).push(c.a);
   }
 }
+// x is taken for id when x already connects to a pin on id's IC (a net reaches each IC at most once), or,
+// for a single-partner pin, when it connects to anything at all
 function takenBy(x, id) {
   const ps = partnerMap.get(x) || [];
-  if (!ps.length || ps.includes(id) || (byId[x] && byId[x].multi)) return null;
+  if (!ps.length || ps.includes(id)) return null;
+  const chip = byId[id] ? byId[id].chip : null;
+  const same = ps.filter(q => byId[q] && byId[q].chip === chip);
+  if (same.length) return same;
+  if (byId[x] && byId[x].multi) return null;
   return ps;
 }
 function sugOf(id) { return (suggest[id] || []).filter(x => !takenBy(x, id)); }
