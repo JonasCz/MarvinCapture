@@ -980,8 +980,8 @@ pinnacle_status_t pinnacle_render_run(pinnacle_render_t *r, const pinnacle_rende
 
     pin_thread_boost_t boost;
     pin_thread_boost(&boost);
-    pin_logf(PIN_LOG_INFO, "pinnacle: render loop: %u video transfers of %zu B queued\n", depth,
-             fbytes);
+    pin_logf(PIN_LOG_INFO, "pinnacle: render loop: %u video transfers of %zu B queued, thread priority %s\n",
+             depth, fbytes, pin_thread_boost_desc(&boost));
 
     if ((status = render_prepare(r)) != PINNACLE_OK)
         goto stop;

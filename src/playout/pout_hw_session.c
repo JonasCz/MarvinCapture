@@ -24,6 +24,7 @@
 #include "pout_avc.h"
 #include "pout_hw_link.h"
 #include "pout_session.h"
+#include "pin_thread_boost.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -408,7 +409,13 @@ int pout_hw_run(const pout_script_t *sc, pout_tape_t *tape, const char *device_i
                  "no bus manager?)", sc->channel);
         code = POUT_EXIT_DEVICE;
     } else {
+        /* The session loop paces the stream and answers the device's requests (EP 0x84): boosted
+         * like the capture read loops, so a loaded host does not let the IT queue run dry. */
+        pin_thread_boost_t boost;
+        pin_thread_boost(&boost);
+        pin_logf(PIN_LOG_INFO, "playout: session loop thread priority %s\n", pin_thread_boost_desc(&boost));
         code = pout_session_run(h.session, err, err_cap);
+        pin_thread_unboost(&boost);
     }
     /* the last writes can still fail after the script's end: that is a failed run, not exit 0 */
     if (pout_link_it_stop(h.link) != 0)

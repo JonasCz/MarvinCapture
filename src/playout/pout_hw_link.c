@@ -24,6 +24,7 @@
 #include "pinnacle_device.h"
 #include "pinnacle_enum.h"
 #include "pinnacle_lock.h"
+#include "pin_thread_boost.h"
 
 #include <pthread.h>
 #include <stdio.h>
@@ -592,6 +593,9 @@ int pout_link_cycle_timer(pout_link_t *k, uint32_t *cycle, unsigned *offset)
 static void *it_sender(void *arg)
 {
     pout_link_t *k = (pout_link_t *)arg;
+    /* time-critical like the session loop: a late write leaves a gap in the isochronous stream */
+    pin_thread_boost_t boost;
+    pin_thread_boost(&boost);
     pthread_mutex_lock(&k->it_mtx);
     for (;;) {
         while (k->q_count == 0 && !k->it_stop_thread)
@@ -621,6 +625,7 @@ static void *it_sender(void *arg)
         pthread_cond_broadcast(&k->it_cv);
     }
     pthread_mutex_unlock(&k->it_mtx);
+    pin_thread_unboost(&boost);
     return NULL;
 }
 
