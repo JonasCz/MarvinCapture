@@ -246,6 +246,8 @@ function li(id, cls, extra) {
   const el = document.createElement('li'); el.className = cls;
   const s = document.createElement('span'); s.textContent = label(id) + (extra || ''); el.appendChild(s);
   el.onclick = () => center(id);
+  el.onmouseenter = () => { hover = id; draw(); };
+  el.onmouseleave = () => { if (hover === id) { hover = null; draw(); } };
   return el;
 }
 
