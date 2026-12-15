@@ -64,7 +64,13 @@
     <h2>Tested, no connection</h2><ul id="lNeg"></ul>
     <h2>Pin note</h2><textarea id="note" placeholder="e.g. goes to the FPGA side of R64"></textarea>
     <h2>Pending: pins without a connection</h2>
-    <div class="row"><label><input type="checkbox" id="cPendSug" checked> only pins with suggestions</label></div>
+    <div class="row">show <select id="pFilter">
+      <option value="crucial" selected>crucial only (measure now)</option>
+      <option value="later">crucial + later (PCI, encoder, JTAG, config)</option>
+      <option value="sug">all pins with suggestions</option>
+      <option value="all">all signal pins</option></select></div>
+    <small>"Crucial" = needed for a first own design and not settled by photos + bitstream. Pins outside the
+      filter are dimmed on the board.</small>
     <small><span style="color:#5f5">green</span> = has suggested partners, <span style="color:#f88">red</span> = some
       tested-no marks, grey = no suggestion. Hover = show its ratsnest; click = select and centre.</small>
     <div id="pend"></div>
@@ -180,8 +186,11 @@ function draw() {
   const labels = scale * 25 > 11 * dpr;
   const names = labels && document.getElementById('cNames').checked && scale * 25 > 46 * dpr;
   ctx.font = `${Math.round(11 * dpr)}px system-ui, sans-serif`;
+  const focus = focusSet();
   for (const p of pins) {
     const [x, y] = toScr(p.x, p.y);
+    const dimmed = focus && !focus.has(p.id) && p.id !== sel && p.id !== hover && !sug.has(p.id) && !part.has(p.id) && !hovSug.has(p.id);
+    ctx.globalAlpha = dimmed ? 0.25 : 1;
     if (x < -50 || y < -50 || x > cv.width + 50 || y > cv.height + 50) continue;
     let col = p.power ? 'rgba(120,120,120,0.5)' : 'rgba(170,170,170,0.85)', w = 1.2;
     if (allSug.has(p.id)) { col = 'rgba(80,220,80,0.7)'; }
@@ -212,6 +221,7 @@ function draw() {
       ctx.fillText(txt, tx, ty);
     }
   }
+  ctx.globalAlpha = 1;
   // chip captions
   ctx.font = `bold ${Math.round(14 * dpr)}px system-ui`;
   for (const [c, x, y] of [['U4 EP1C3', 2373, 3691], ['FX2', 1810, 2233], ['U3 FW3226', 4258, 2758], ['U1 EMP202', 5506, 4263], ['U6 SAA7113', 5121, 5586], ['U7 ADV7179', 3315, 1677], ['ST5', 3100, 4900], ['ST13', 548, 2720]]) {
@@ -257,7 +267,7 @@ function refresh() {
   [lS, lC, lN, lA].forEach(e => e.innerHTML = '');
   const note = document.getElementById('note');
   if (sel) {
-    const p = byId[sel]; selEl.textContent = sel; selEl.className = ''; nm.textContent = p.name || '';
+    const p = byId[sel]; selEl.textContent = sel; selEl.className = ''; nm.textContent = (p.name || '') + (p.why ? ' — ' + p.why : '') + (p.prio ? '  [' + p.prio + ']' : '');
     const part = new Set(partnersOf(sel)), neg = new Set(negsOf(sel));
     for (const id of (suggest[sel] || [])) lS.appendChild(li(id, part.has(id) ? 'con' : neg.has(id) ? 'neg' : 'sug', part.has(id) ? '  ✓' : neg.has(id) ? '  ✗' : ''));
     for (const id of part) { const c = db.connections.find(c => key(c.a, c.b) === key(sel, id)); lC.appendChild(li(id, 'con', c && c.note ? '  (' + c.note + ')' : '')); }
@@ -276,11 +286,13 @@ const CHIPS = [['U4', 'U4 EP1C3 (FPGA)'], ['FX2', 'FX2 CY7C68013A'], ['U3', 'U3 
 const openChips = new Set(['U4']);
 function renderPending() {
   const box = document.getElementById('pend'); box.innerHTML = '';
-  const onlySug = document.getElementById('cPendSug').checked;
+  const f = document.getElementById('pFilter').value;
+  const want = p => f === 'all' ? true : f === 'sug' ? (suggest[p.id] || []).length > 0 : f === 'later' ? p.prio === 'crucial' || p.prio === 'later' : p.prio === 'crucial';
   const connected = new Set(); db.connections.forEach(c => { connected.add(c.a); connected.add(c.b); });
   const negAny = new Set(); db.negatives.forEach(c => { negAny.add(c.a); negAny.add(c.b); });
   for (const [chip, title] of CHIPS) {
-    const list = pins.filter(p => p.chip === chip && !p.power && !connected.has(p.id) && (!onlySug || (suggest[p.id] || []).length));
+    const list = pins.filter(p => p.chip === chip && !p.power && !connected.has(p.id) && want(p));
+    if (!list.length && f !== 'all') continue;
     const total = pins.filter(p => p.chip === chip && !p.power).length;
     const d = document.createElement('details'); d.open = openChips.has(chip);
     d.ontoggle = () => { if (d.open) openChips.add(chip); else openChips.delete(chip); };
@@ -289,7 +301,7 @@ function renderPending() {
     for (const p of list) {
       const e = document.createElement('span');
       e.className = 'pp ' + (negAny.has(p.id) ? 'x' : (suggest[p.id] || []).length ? 's' : 'n');
-      e.textContent = p.pin; e.title = label(p.id) + ((suggest[p.id] || []).length ? '\nsuggested: ' + suggest[p.id].join(', ') : '');
+      e.textContent = p.pin; e.title = label(p.id) + (p.why ? '\n' + p.why : '') + ((suggest[p.id] || []).length ? '\nsuggested: ' + suggest[p.id].join(', ') : '');
       e.onmouseenter = () => { hover = p.id; draw(); };
       e.onmouseleave = () => { if (hover === p.id) { hover = null; draw(); } };
       e.onclick = () => { sel = p.id; refresh(); center(p.id); };
@@ -298,7 +310,18 @@ function renderPending() {
     box.appendChild(d);
   }
 }
-document.getElementById('cPendSug').onchange = refresh;
+document.getElementById('pFilter').onchange = refresh;
+function focusSet() {
+  // pins in the current filter plus their suggested partners; everything else is drawn dimmed
+  const f = document.getElementById('pFilter').value;
+  if (f === 'all') return null;
+  const s = new Set();
+  for (const p of pins) {
+    const ok = f === 'sug' ? (suggest[p.id] || []).length > 0 : f === 'later' ? p.prio === 'crucial' || p.prio === 'later' : p.prio === 'crucial';
+    if (ok) { s.add(p.id); (suggest[p.id] || []).forEach(x => s.add(x)); }
+  }
+  return s;
+}
 
 document.getElementById('note').oninput = e => { if (!sel) return; if (e.target.value) db.notes[sel] = e.target.value; else delete db.notes[sel]; save(); };
 

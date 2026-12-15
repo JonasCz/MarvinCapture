@@ -49,6 +49,14 @@ def fw_names(md):
     return out
 
 
+def prio(k, chip, nm):
+    if k in CRUCIAL:
+        return 'crucial'
+    if k in LATER or chip in ('U3', 'U7', 'ST5'):
+        return 'later'
+    return 'done'
+
+
 def key(c, p):
     return '%s:%s' % (c, p)
 
@@ -82,10 +90,14 @@ def suggestions(fw):
     vpo = [12, 13, 14, 15, 19, 20, 21, 22]
     for p in vpo + [25, 26, 27]:
         add(key('U6', p), u4(47, 48, 49, 50, 51, 52, 53, 55, 54, 56))
-    add(key('U6', 17), u4(17, 92, 93, 62, 47, 28, 10))
+    add(key('U6', 17), u4(17, 93, 92, 62, 47, 28, 10))
     add(key('U6', 40), [key('FX2', p) for p in range(45, 53)])
-    for p in (5, 6, 8, 10, 11):
-        add(key('U1', p), u4(57, 59, 61, 93, 58, 60))
+    for p in (5, 8, 10, 11):
+        add(key('U1', p), u4(57, 59, 61, 58, 60, 143))
+    add(key('U1', 6), u4(93, 17, 92, 62))
+    for p in range(45, 53):
+        add(key('FX2', p), u4(14, 13, 24, 86, 87, 143, 144) + [key('U6', 40), key('U1', 11)])
+    add(key('FX2', 40), u4(126, 124, 125, 142))
     for st, p in ((1, 88), (3, 90), (5, 89), (9, 95)):
         add(key('ST5', st), u4(88, 89, 90, 95))
     # PCI: order-preserving guess (fpga-pinout-re.md section 12)
@@ -110,6 +122,30 @@ def suggestions(fw):
     return s
 
 
+# What to measure now.  crucial: needed for a first own design and not settled by photos + bitstream;
+# later: only for PCI/1394, playout or JTAG work; everything else is settled or safely guessable
+# (FX2 FD bus = U4 144,1-7 from photos + bitstream; FX2 strobes/flags/IFCLK measured).
+CRUCIAL = {
+    'U6:17': 'LLC 27 MHz: which FPGA clock pin (17/92/93?)',
+    'U1:6': 'AC-link BIT_CLK 12.288 MHz: which FPGA clock pin',
+    'U1:10': 'AC-link SYNC (FPGA output)', 'U1:5': 'AC-link SDATA_OUT (FPGA output)',
+    'U1:8': 'AC-link SDATA_IN (FPGA input)', 'U1:11': 'codec RESET#: FPGA or FX2?',
+    'FX2:33': 'PA0: via R64 to which FPGA pin?', 'FX2:40': 'PA7/FLAGD: which FPGA pin?',
+    'FX2:15': 'I2C SCL: confirms U4 142/143 pair', 'FX2:16': 'I2C SDA',
+}
+for i, b in enumerate([7, 6, 5, 4]):
+    CRUCIAL['U6:%d' % (12 + i)] = 'VPO%d bit order on the FPGA' % b
+for i, b in enumerate([3, 2, 1, 0]):
+    CRUCIAL['U6:%d' % (19 + i)] = 'VPO%d bit order on the FPGA' % b
+for i in range(8):
+    CRUCIAL['FX2:%d' % (45 + i)] = 'PD%d: FPGA config/reset/mode line or SAA7113 CE?' % i
+LATER = {'U6:25': 'RTCO', 'U6:26': 'RTS0', 'U6:27': 'RTS1', 'U6:40': 'CE (from FX2 PD?)'}
+for p in (13, 14, 24, 86, 87):
+    LATER['U4:%d' % p] = 'FPGA config pin (only for an own FX2 loader)'
+for p in range(1, 11):
+    LATER['ST5:%d' % p] = 'JTAG header'
+
+
 def main(fwmd, out):
     fw = fw_names(fwmd)
     names = {'U4': U4_NAMES, 'FX2': FX2_NAMES, 'U6': U6_NAMES, 'U1': U1_NAMES, 'U3': fw, 'U7': {}}
@@ -119,13 +155,14 @@ def main(fwmd, out):
             nm = names[chip].get(p, 'IO' if chip == 'U4' else '')
             pins.append({'id': key(chip, p), 'chip': chip, 'pin': p, 'name': nm,
                          'x': round(float(xy[0]), 1), 'y': round(float(xy[1]), 1), 'nx': float(n[0]), 'ny': float(n[1]),
+                         'prio': prio(key(chip, p), chip, nm), 'why': CRUCIAL.get(key(chip, p), LATER.get(key(chip, p), '')),
                          'power': bool(re.match(r'^(VCC|VDD|VSS|Vss|GND|AGND|AVCC|VSSA|VDDA|PLLV|AVDD|DVDD|DVSS|AVSS)', nm))})
     for i in range(1, 11):
         col, row = (i - 1) % 2, (i - 1) // 2
-        pins.append({'id': key('ST5', i), 'chip': 'ST5', 'pin': i, 'name': '', 'x': 3036 + col * 127,
+        pins.append({'id': key('ST5', i), 'chip': 'ST5', 'pin': i, 'name': '', 'prio': 'later', 'why': 'JTAG header', 'x': 3036 + col * 127,
                      'y': 4990 + row * 127, 'nx': -1 if col == 0 else 1, 'ny': 0, 'power': False})
     for nm, x in (('SCL', 360), ('GND', 485), ('3V3', 610), ('SDA', 735)):
-        pins.append({'id': key('ST13', nm), 'chip': 'ST13', 'pin': nm, 'name': nm, 'x': x, 'y': 2800,
+        pins.append({'id': key('ST13', nm), 'chip': 'ST13', 'pin': nm, 'name': nm, 'prio': 'done', 'why': '', 'x': x, 'y': 2800,
                      'nx': 0, 'ny': -1, 'power': nm in ('GND', '3V3')})
     # findings from the first continuity session (probe-list.md)
     found = [('FX2:13', 'U4:16', '50 ohm'), ('U4:134', 'FX2:36', ''), ('U4:132', 'FX2:35', ''),
