@@ -119,7 +119,7 @@ def main(fwmd, out):
             nm = names[chip].get(p, 'IO' if chip == 'U4' else '')
             pins.append({'id': key(chip, p), 'chip': chip, 'pin': p, 'name': nm,
                          'x': round(float(xy[0]), 1), 'y': round(float(xy[1]), 1), 'nx': float(n[0]), 'ny': float(n[1]),
-                         'power': bool(re.match(r'^(V|GND|AGND|AVCC|Vss|VDD|VSSA|VDDA|PLLV)', nm))})
+                         'power': bool(re.match(r'^(VCC|VDD|VSS|Vss|GND|AGND|AVCC|VSSA|VDDA|PLLV|AVDD|DVDD|DVSS|AVSS)', nm))})
     for i in range(1, 11):
         col, row = (i - 1) % 2, (i - 1) // 2
         pins.append({'id': key('ST5', i), 'chip': 'ST5', 'pin': i, 'name': '', 'x': 3036 + col * 127,
