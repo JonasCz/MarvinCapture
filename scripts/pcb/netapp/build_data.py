@@ -163,20 +163,24 @@ def suggestions(fw):
 # What to measure now.  crucial: needed for a first own design and not settled by photos + bitstream;
 # later: only for PCI/1394, playout or JTAG work; everything else is settled or safely guessable
 # (FX2 FD bus = U4 144,1-7 from photos + bitstream; FX2 strobes/flags/IFCLK measured).
-# Open rechecks after the second continuity session (fpga-own-design.md section 6)
+# The only checks needed before building (fpga-own-design.md section 6): where the SAA7113's I2C comes from.
+# Both answers are fine; they decide whether the existing driver can set up the decoder with our own design
+# loaded (bus on FX2 PA3/PA1) or whether our design must bridge I2C (bus on FPGA 142/143).
 CRUCIAL = {
-    'U3:23': 'C/BE3# was recorded on U4 75; expected U4 111 (between AD24 112 and AD23 110)',
-    'U3:58': 'C/BE0#: photos say U4 75; check (settles the C/BE3# conflict)',
-    'U3:69': 'AD0 read 160k to a plane: probe 68/69/70 against U4 67/68 (was the probe on pin 70 = VIOS?)',
-    'U3:68': 'AD1: expected U4 68 (with the AD0 check)',
-    'U3:11': 'PCLK (-> U4 92): source? FX2 54 CLKOUT, FX2 13 IFCLK or U4 125',
-    'FX2:36': 'PA3 (-> U4 134): also SAA7113 SCL (24)? = bit-banged I2C bus (key test)',
-    'FX2:34': 'PA1 (-> U4 133): also SAA7113 SDA (23)?',
-    'U4:142': 'decoder I2C SCL? against SAA7113 24 (and ADV7179 I2C)',
-    'U4:143': 'decoder I2C SDA? against SAA7113 23 (and ADV7179 I2C)',
+    'FX2:36': 'PA3 (-> U4 134): does it also reach SAA7113 SCL (pin 24)? Resistance mode',
+    'FX2:34': 'PA1 (-> U4 133): does it also reach SAA7113 SDA (pin 23)?',
+    'U4:142': 'only if FX2 36 does not reach SAA7113 24: is U4 142 the SAA7113 SCL?',
+    'U4:143': 'only if FX2 34 does not reach SAA7113 23: is U4 143 the SAA7113 SDA?',
+}
+LATER_PCI = {
+    'U3:23': 'C/BE3# was recorded on U4 75; expected U4 111 (only for an own 1394 design)',
+    'U3:58': 'C/BE0#: photos say U4 75 (only for an own 1394 design)',
+    'U3:69': 'AD0 read 160k to a plane: probe 68/69/70 against U4 67/68 (only for 1394)',
+    'U3:11': 'PCLK (-> U4 92): source FX2 54 CLKOUT, FX2 13 IFCLK or U4 125? (only for 1394)',
 }
 _traced, _ = pci_candidates()
 LATER = {'U6:25': 'RTCO', 'U6:26': 'RTS0', 'U6:27': 'RTS1', 'U6:40': 'CE (from FX2 PD?)'}
+LATER.update(LATER_PCI)
 for p in (13, 14, 24, 86, 87):
     LATER['U4:%d' % p] = 'FPGA config pin (only for an own FX2 loader)'
 for p in range(1, 11):

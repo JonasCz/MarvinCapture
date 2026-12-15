@@ -211,6 +211,19 @@ C/BE0# wrong only turns a config read into a write of read-only register 0, whic
 
 ## 6. Things that need rechecking (possible mistakes)
 
+**Before the first power-up with an own design: nothing.** Safety comes from the rule "drive only pads the
+vendor capture image drives on this same board": FD (144, 1-7), 127-132, 57, 61. Everything else stays a
+tri-stated input (`marvin700_pins.qsf` sets that). That includes 133/134 (PA1/PA3, possibly the I2C bus),
+47-56 (shared video bus) and the PCI pads. Lint every image with `solve_coded.py classify` before loading.
+
+**Before building the video path: one question.** Where does the SAA7113's I2C come from? FX2 36/34
+(PA3/PA1) against SAA7113 24/23; if not there, FPGA 142/143 against them. The decoder outputs nothing
+until it is set up over I2C. If the bus is on PA3/PA1, the existing driver sets it up whichever design is
+loaded. If it is on 142/143, our design must forward I2C first. These are the only items left in the net
+tracer's crucial list.
+
+**Later (own 1394 design only):** items 1-3 below.
+
 Done and confirmed in the second session: SYNC = 61, BIT_CLK = 93; the FX2 I2C was rechecked (EEPROM and
 header only).
 
