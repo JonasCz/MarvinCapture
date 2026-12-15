@@ -1,0 +1,51 @@
+# 700-USB continuity results (measured 2026-12-15, board unpowered)
+# Exported from the net tracer (scripts/pcb/netapp); one connection per line, notes after "#".
+
+FX2:15 SCL               ST13:SCL SCL            
+FX2:16 SDA               ST13:SDA SDA            
+FX2:45 PD0               U6:40 CE                
+FX2:48 PD3               U1:11 RESET#            
+U4:13 DATA0              FX2:50 PD5              
+U4:14 nCONFIG            FX2:51 PD6              
+U4:16 CLK0               FX2:13 IFCLK              # 50 ohm
+U4:17 CLK1               U6:17 LLC               
+U4:24 DCLK               FX2:49 PD4              
+U4:47 IO/DPCLK           U6:19 VPO3              
+U4:48                    U6:20 VPO2              
+U4:49                    U6:15 VPO4              
+U4:50                    U6:21 VPO1              
+U4:51                    U6:14 VPO5              
+U4:52                    U6:22 VPO0              
+U4:53                    U6:13 VPO6              
+U4:55                    U6:12 VPO7              
+U4:57                    U1:5 SDATA_OUT          
+U4:59                    U1:8 SDATA_IN           
+U4:86 CONF_DONE          FX2:33 PA0/INT0#        
+U4:87 nSTATUS            FX2:52 PD7              
+U4:93 CLK2               U1:6 BIT_CLK            
+U4:124                   FX2:40 PA7/FLAGD/SLCS#  
+U4:127                   FX2:1 RDY0/SLRD         
+U4:128                   FX2:2 RDY1/SLWR         
+U4:129                   FX2:39 PA6/PKTEND       
+U4:130                   FX2:37 PA4/FIFOADR0     
+U4:131                   FX2:38 PA5/FIFOADR1     
+U4:132                   FX2:35 PA2/SLOE         
+U4:133                   FX2:34 PA1/INT1#        
+U4:134 IO/DPCLK          FX2:36 PA3/WU2          
+U4:136 GND               FX2:46 PD1              
+U4:138 GND               FX2:47 PD2              
+U4:139                   FX2:31 CTL2/FLAGC       
+U4:140                   FX2:30 CTL1/FLAGB       
+U4:141                   FX2:29 CTL0/FLAGA       
+
+# Tested, no connection:
+FX2:1  FX2:2
+
+# Pin notes:
+FX2:33: goes to the FPGA side of R64
+FX2:13: 50 ohms, u4 16
+FX2:15: seems to only be connected to the scl header
+FX2:16: sda header
+FX2:46: 10k resistor to ground.
+FX2:47: via 10k resistor (103 labelled)
+U1:10: looks connected to ground through 10k resistor

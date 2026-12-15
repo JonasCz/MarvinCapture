@@ -1,0 +1,65 @@
+# Pin assignments for our own EP1C3T144C8 designs on the Pinnacle 700-USB ("Marvin-CR") board.
+# Source of every line: docs/handoff/fpga-own-design.md (continuity-measured unless marked).
+# Include from a project's .qsf with:   source ../common/marvin700_pins.qsf
+# Only declare the ports your design uses; unused pins stay tri-stated inputs (set below).
+#
+# Port names: lower case, active-low signals end in _n.
+
+set_global_assignment -name FAMILY Cyclone
+set_global_assignment -name DEVICE EP1C3T144C8
+set_global_assignment -name CYCLONE_CONFIGURATION_SCHEME "PASSIVE SERIAL"
+set_global_assignment -name USE_CONFIGURATION_DEVICE OFF
+set_global_assignment -name GENERATE_RBF_FILE ON
+set_global_assignment -name ON_CHIP_BITSTREAM_DECOMPRESSION OFF
+set_global_assignment -name RESERVE_ALL_UNUSED_PINS "AS INPUT TRI-STATED"
+set_global_assignment -name RESERVE_ASDO_AFTER_CONFIGURATION "USE AS REGULAR IO"
+set_global_assignment -name RESERVE_FLASH_NCE_AFTER_CONFIGURATION "USE AS REGULAR IO"
+set_global_assignment -name STRATIX_DEVICE_IO_STANDARD "3.3-V LVTTL"
+
+# --- clocks (dedicated clock inputs) ------------------------------------------------------------
+set_location_assignment PIN_16  -to ifclk        ;# FX2 IFCLK 30 MHz (FX2 pin 13, ~50 ohm series)
+set_location_assignment PIN_17  -to llc          ;# SAA7113 LLC 27 MHz (U6 pin 17 via R53)
+set_location_assignment PIN_93  -to ac_bitclk    ;# EMP202 BIT_CLK 12.288 MHz (U1 pin 6)
+
+# --- FX2 slave FIFO (8-bit, synchronous to IFCLK) ----------------------------------------------
+set_location_assignment PIN_7   -to fd[0]        ;# FX2 PB0 (pin 18)  photo + bitstream
+set_location_assignment PIN_6   -to fd[1]        ;# FX2 PB1 (pin 19)
+set_location_assignment PIN_5   -to fd[2]        ;# FX2 PB2 (pin 20)
+set_location_assignment PIN_4   -to fd[3]        ;# FX2 PB3 (pin 21)
+set_location_assignment PIN_3   -to fd[4]        ;# FX2 PB4 (pin 22)
+set_location_assignment PIN_2   -to fd[5]        ;# FX2 PB5 (pin 23)
+set_location_assignment PIN_1   -to fd[6]        ;# FX2 PB6 (pin 24)
+set_location_assignment PIN_144 -to fd[7]        ;# FX2 PB7 (pin 25)
+set_location_assignment PIN_127 -to slrd         ;# FX2 RDY0/SLRD (pin 1)
+set_location_assignment PIN_128 -to slwr         ;# FX2 RDY1/SLWR (pin 2)
+set_location_assignment PIN_132 -to sloe         ;# FX2 PA2/SLOE (pin 35)
+set_location_assignment PIN_130 -to fifoadr[0]   ;# FX2 PA4/FIFOADR0 (pin 37)
+set_location_assignment PIN_131 -to fifoadr[1]   ;# FX2 PA5/FIFOADR1 (pin 38)
+set_location_assignment PIN_129 -to pktend       ;# FX2 PA6/PKTEND (pin 39)
+set_location_assignment PIN_141 -to flaga        ;# FX2 CTL0/FLAGA (pin 29)
+set_location_assignment PIN_140 -to flagb        ;# FX2 CTL1/FLAGB (pin 30)
+set_location_assignment PIN_139 -to flagc        ;# FX2 CTL2/FLAGC (pin 31)
+set_location_assignment PIN_124 -to flagd        ;# FX2 PA7/FLAGD/SLCS# (pin 40)
+
+# --- FX2 GPIO ------------------------------------------------------------------------------------
+set_location_assignment PIN_134 -to fx2_pa3      ;# FX2 PA3 (pin 36): vendor "reset 0xf0" line, a global net in the vendor designs
+set_location_assignment PIN_133 -to fx2_pa1      ;# FX2 PA1/INT1# (pin 34): FPGA output in all vendor designs
+
+# --- SAA7113 video port (8-bit ITU-656, 47 ohm series packs RN5/RN6; shared with the ADV7179) -----
+set_location_assignment PIN_52  -to vpo[0]       ;# U6 pin 22
+set_location_assignment PIN_50  -to vpo[1]       ;# U6 pin 21
+set_location_assignment PIN_48  -to vpo[2]       ;# U6 pin 20
+set_location_assignment PIN_47  -to vpo[3]       ;# U6 pin 19
+set_location_assignment PIN_49  -to vpo[4]       ;# U6 pin 15
+set_location_assignment PIN_51  -to vpo[5]       ;# U6 pin 14
+set_location_assignment PIN_53  -to vpo[6]       ;# U6 pin 13
+set_location_assignment PIN_55  -to vpo[7]       ;# U6 pin 12
+
+# --- EMP202 AC-link (codec is clock master: BIT_CLK comes from its crystal) ---------------------
+set_location_assignment PIN_57  -to ac_sdata_out ;# U1 pin 5 (FPGA output)
+set_location_assignment PIN_59  -to ac_sdata_in  ;# U1 pin 8 (FPGA input)
+set_location_assignment PIN_61  -to ac_sync      ;# U1 pin 10, 10k pull-down. INFERRED from the bitstream, recheck
+
+# --- register access: I2C slave (host uses FX2 I2C, address 0xf0 write / 0xf1 read) ------------
+set_location_assignment PIN_142 -to i2c_scl      ;# INFERRED (bitstream: registered input), recheck
+set_location_assignment PIN_143 -to i2c_sda      ;# INFERRED (bitstream: in + out + OE), drive open-drain only
