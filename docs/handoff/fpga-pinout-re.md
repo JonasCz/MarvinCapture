@@ -341,3 +341,12 @@ tri-stated).
   shared with the ADV7179, ST5 = ByteBlaster-style JTAG. The strobe traces land on six adjacent pads in
   127..133, which conflicts with 129 not being driven in capture/render: settle by continuity.
 - Continuity probe sheet: `scripts/pcb/probe_sheet.py` -> `docs/board-photos-highres/probes/` (9 groups).
+
+## 13. Continuity results and own designs (2026-12-15)
+
+The continuity session (`fpga-re-data/board-connections-700usb.txt`) resolved the capture-side pin map:
+FX2 strobes/flags/GPIO, the FPGA configuration lines (FX2 port D: PD4 DCLK, PD5 DATA0, PD6 nCONFIG, PD7
+nSTATUS, PA0 CONF_DONE), the clocks (IFCLK -> CLK0 16, LLC -> CLK1 17, BIT_CLK -> CLK2 93), the SAA7113 VPO
+order and the AC'97 data lines. It agrees with the bitstream results everywhere they overlap. The pin map,
+loading procedure, first designs and the items to recheck are in **`fpga-own-design.md`**; Quartus pin
+assignments in `fpga/common/marvin700_pins.qsf`.
