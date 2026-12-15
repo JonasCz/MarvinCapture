@@ -67,6 +67,15 @@ static void test_opts(void)
     const char *a9[] = { "f" };
     CHECK(parse(&o, a9, 1, err) == 0 && o.rc.half_width == 0, "half width off by default");
     CHECK(strstr(pout_analog_help_text(), "--half-width") != NULL, "--half-width in the help");
+    /* --queue: 8 for a file or the bars, 4 for stdin, as given otherwise */
+    CHECK(parse(&o, a9, 1, err) == 0 && o.queue == POUT_ANALOG_QUEUE_FILE, "file queue %u", o.queue);
+    CHECK(parse(&o, a2, 3, err) == 0 && o.queue == POUT_ANALOG_QUEUE_FILE, "bars queue %u", o.queue);
+    const char *q1[] = { "-" };
+    CHECK(parse(&o, q1, 1, err) == 0 && o.queue == POUT_ANALOG_QUEUE_STDIN, "stdin queue %u", o.queue);
+    const char *q2[] = { "--queue", "2", "-" };
+    CHECK(parse(&o, q2, 3, err) == 0 && o.queue == 2, "--queue 2: %s", err);
+    const char *q3[] = { "--queue", "9", "f" };
+    CHECK(parse(&o, q3, 3, err) != 0, "--queue 9 accepted");
     /* -d / --device and --list-devices */
     const char *d1[] = { "-d", "usb:2-1", "f" };
     CHECK(parse(&o, d1, 3, err) == 0 && o.device && !strcmp(o.device, "usb:2-1") && !o.list_devices, "-d: %s", err);

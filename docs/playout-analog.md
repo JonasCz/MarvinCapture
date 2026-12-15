@@ -97,7 +97,7 @@ MarvinPlayoutAnalog --loop --hold -1 clip.nut
 | `--hold SEC` | after the end keep the last frame up SEC seconds (default 0; -1 = until Ctrl-C) |
 | `--duration SEC` | stop after SEC seconds of output |
 | `--prebuffer N` | frames read ahead before the output starts (default 25) |
-| `--queue N` | frames queued at the device, 1..8 (default 2, as the vendor) |
+| `--queue N` | frames queued at the device, 1..8 (default 8 for a file or `--bars`, 4 for stdin; the vendor uses 2) |
 | `--quiet` | no status line |
 | `--debug` | debug log |
 | `-h`, `--help`, `--version` | |
@@ -110,6 +110,12 @@ MarvinPlayoutAnalog --loop --hold -1 clip.nut
 - When the input is **late** (a slow pipe, a decoder that cannot keep up) the device shows the last
   frame again, with silence on the audio, and the status line counts it as *repeated*. A file that is
   read fast enough never repeats.
+- When the **host** is late instead (the program itself held up on a loaded PC, longer than the
+  `--queue` frames last) the device runs dry and outputs a **black frame** with a short glitch on
+  the audio. The status line does not see this (it is not *repeated*), and the picture falls a
+  frame behind the sound until the audio sync catches up. With the vendor's 2 frames (80 ms) a
+  busy PC did this about once every two minutes; the defaults (8 for a file, 4 for stdin) leave
+  room for the stalls seen.
 - **Audio stays on the video clock.** The 700-USB plays the picture at the video encoder's crystal and
   the sound at the AC'97 codec's clock, and the two are not locked: on the unit tested the codec runs
   **2 to 15 ppm fast** against the encoder, changing from run to run (one 15-minute measurement

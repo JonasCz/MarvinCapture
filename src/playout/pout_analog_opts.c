@@ -79,7 +79,8 @@ static const char HELP[] =
 "                       until Ctrl-C)\n"
 "  --duration SEC       stop after SEC seconds of output\n"
 "  --prebuffer N        frames read ahead before the output starts (default 25)\n"
-"  --queue N            frames queued at the device, 1..8 (default 2, as the vendor)\n"
+"  --queue N            frames queued at the device, 1..8 (default 8 for a file or --bars,\n"
+"                       4 for stdin)\n"
 "  --quiet              no status line\n"
 "  --debug              debug log\n"
 "  -h, --help, --version\n"
@@ -317,6 +318,12 @@ int pout_analog_opts_parse(pout_analog_opts_t *o, int argc, const char *const *a
     }
     if (o->help || o->version || o->list_devices)
         return 0;
+    /* The queue is the slack a stalled host has before the device runs dry and shows black
+     * (a loaded PC held the loop up to 85 ms; the vendor's 2 frames are 80 ms). A file or the
+     * bars cannot be late, so the most; stdin may be a live source, where each frame queued
+     * delays the picture a frame more. */
+    if (!o->queue)
+        o->queue = o->input && !strcmp(o->input, "-") ? POUT_ANALOG_QUEUE_STDIN : POUT_ANALOG_QUEUE_FILE;
     if (!o->input && !o->rc.colour_bars)
         FAIL("no INPUT given (a file, - for stdin, or --bars)");
     if (o->loop && o->input && !strcmp(o->input, "-"))

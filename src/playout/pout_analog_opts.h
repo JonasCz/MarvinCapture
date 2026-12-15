@@ -38,11 +38,15 @@ typedef struct {
     int loop;               /* play the file over and over */
     double hold_s;          /* after the end, keep the last frame up this long (-1 = until Ctrl-C) */
     double duration_s;      /* stop after this much output (0 = no limit) */
-    unsigned queue;         /* video transfers at the device (0 = 2) */
+    unsigned queue;         /* video transfers at the device; parse sets the default (below) */
     unsigned prebuffer;     /* frames read ahead before starting */
     int debug, quiet, help, version;
     int list_devices;       /* --list-devices: print the device list and exit (no INPUT needed) */
 } pout_analog_opts_t;
+
+/* --queue defaults: a file or --bars, stdin */
+#define POUT_ANALOG_QUEUE_FILE 8
+#define POUT_ANALOG_QUEUE_STDIN 4
 
 void pout_analog_opts_defaults(pout_analog_opts_t *o);
 
