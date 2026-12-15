@@ -113,9 +113,12 @@ MarvinPlayoutAnalog --loop --hold -1 clip.nut
 - When the **host** is late instead (the program itself held up on a loaded PC, longer than the
   `--queue` frames last) the device runs dry and outputs a **black frame** with a short glitch on
   the audio. The status line does not see this (it is not *repeated*), and the picture falls a
-  frame behind the sound until the audio sync catches up. With the vendor's 2 frames (80 ms) a
-  busy PC did this about once every two minutes; the defaults (8 for a file, 4 for stdin) leave
-  room for the stalls seen.
+  frame behind the sound until the audio sync catches up (at most a sample per frame, so a jump
+  of several frames takes minutes). On a heavily loaded PC this came in clusters: 20 black frames
+  in 45 min with 2 frames queued, 1 in an hour with 4 and 7 in an hour with 8. A transfer
+  completes only when the device takes it, and its completions were at most 94 ms apart, so the
+  stalls are in the USB transfer itself, which a deeper queue (the defaults: 8 for a file, 4 for
+  stdin) does not fully bridge.
 - **Audio stays on the video clock.** The 700-USB plays the picture at the video encoder's crystal and
   the sound at the AC'97 codec's clock, and the two are not locked: on the unit tested the codec runs
   **2 to 15 ppm fast** against the encoder, changing from run to run (one 15-minute measurement
