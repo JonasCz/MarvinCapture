@@ -4,6 +4,9 @@
 
 pub mod bench;
 pub mod decoder;
+mod lanes;
+mod pipeline;
+mod render;
 mod resample;
 
 use decoder::{Config, Decoder, Frame, Input, Standard};
@@ -84,6 +87,7 @@ fn to_config(c: &McdConfig) -> Config {
         tbc: c.flags & MCD_NO_TBC == 0,
         delay_line: c.flags & MCD_NO_DELAY_LINE == 0,
         force_colour: c.flags & MCD_FORCE_COLOUR != 0,
+        threads: 0,
     }
 }
 
@@ -163,7 +167,9 @@ pub unsafe extern "C" fn mcd_set_config(d: *mut McdDecoder, cfg: *const McdConfi
     })
 }
 
-/// Raw stream bytes in capture order. Returns the number of frames ready, -1 on error.
+/// Raw stream bytes in capture order. Returns the number of frames ready, -1 on error. The lines
+/// are rendered on worker threads, so a frame is ready a little after the input that completes
+/// it; len 0 waits for the rendering of everything pushed so far (at the end of a stream).
 #[no_mangle]
 pub unsafe extern "C" fn mcd_push(d: *mut McdDecoder, data: *const u8, len: usize) -> c_int {
     if d.is_null() || (data.is_null() && len > 0) {
@@ -171,7 +177,12 @@ pub unsafe extern "C" fn mcd_push(d: *mut McdDecoder, data: *const u8, len: usiz
     }
     let s = if len == 0 { &[][..] } else { std::slice::from_raw_parts(data, len) };
     guard(-1, || {
-        (*d).held = None;
+        if let Some(f) = (*d).held.take() {
+            (*d).dec.recycle(f);
+        }
+        if len == 0 {
+            (*d).dec.flush();
+        }
         (*d).dec.push(s);
         (*d).dec.frames_ready() as c_int
     })
@@ -185,6 +196,9 @@ pub unsafe extern "C" fn mcd_pull_frame(d: *mut McdDecoder, out: *mut McdFrame) 
     }
     guard(-1, || {
         let dd = &mut *d;
+        if let Some(f) = dd.held.take() {
+            dd.dec.recycle(f);
+        }
         dd.held = dd.dec.next_frame();
         match &dd.held {
             None => 0,
@@ -240,9 +254,10 @@ pub unsafe extern "C" fn mcd_gain_changed(d: *mut McdDecoder) {
     }
 }
 
-/// Decode `seconds` of synthetic PAL S-Video (made on the fly) on one thread; returns the speed
-/// as a multiple of real time (2.0 = twice as fast as needed), or a negative value on error.
+/// Decode `seconds` of synthetic PAL S-Video (made on the fly) with the threads a decoder made by
+/// mcd_create uses; returns the speed as a multiple of real time (2.0 = twice as fast as needed),
+/// or a negative value on error.
 #[no_mangle]
 pub extern "C" fn mcd_benchmark(seconds: f64) -> f64 {
-    guard(-1.0, || bench::run(seconds))
+    guard(-1.0, || bench::run(seconds, 0))
 }

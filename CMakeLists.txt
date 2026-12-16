@@ -305,6 +305,19 @@ if(EXISTS ${CMAKE_SOURCE_DIR}/src/api/pin_api.c)
                 set(_pin_dec_target_args --target x86_64-pc-windows-gnu)
                 set(_pin_dec_out_dir x86_64-pc-windows-gnu/release)
             endif()
+            # nightly's own cargo and rustc: `rustup run nightly cargo` can pick up another cargo
+            # (Homebrew's) from PATH, which then builds with that one's stable rustc
+            execute_process(COMMAND ${PIN_RUSTUP} which cargo --toolchain nightly
+                OUTPUT_VARIABLE _pin_dec_cargo OUTPUT_STRIP_TRAILING_WHITESPACE RESULT_VARIABLE _r1 ERROR_QUIET)
+            execute_process(COMMAND ${PIN_RUSTUP} which rustc --toolchain nightly
+                OUTPUT_VARIABLE _pin_dec_rustc OUTPUT_STRIP_TRAILING_WHITESPACE RESULT_VARIABLE _r2 ERROR_QUIET)
+            if(_r1 EQUAL 0 AND _r2 EQUAL 0)
+                set(_pin_dec_cargo_cmd ${_pin_dec_cargo})
+                set(_pin_dec_rustc_env RUSTC=${_pin_dec_rustc})
+            else()
+                set(_pin_dec_cargo_cmd ${PIN_RUSTUP} run nightly cargo)
+                set(_pin_dec_rustc_env "")
+            endif()
             set(_pin_dec_built ${CMAKE_SHARED_LIBRARY_PREFIX}marvindecode${CMAKE_SHARED_LIBRARY_SUFFIX})
             file(GLOB_RECURSE _pin_dec_sources CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/decode/ycdecode/src/*.rs)
             set(_pin_dec_outputs "")
@@ -319,8 +332,8 @@ if(EXISTS ${CMAKE_SOURCE_DIR}/src/api/pin_api.c)
                 set(_tdir ${CMAKE_BINARY_DIR}/ycdecode-${_lvl})
                 set(_out ${CMAKE_BINARY_DIR}/decoder/${_name})
                 add_custom_command(OUTPUT ${_out}
-                    COMMAND ${CMAKE_COMMAND} -E env "RUSTFLAGS=${_rflags}" CARGO_TARGET_DIR=${_tdir}
-                        ${PIN_RUSTUP} run nightly cargo build --release --lib ${_pin_dec_target_args}
+                    COMMAND ${CMAKE_COMMAND} -E env "RUSTFLAGS=${_rflags}" CARGO_TARGET_DIR=${_tdir} ${_pin_dec_rustc_env}
+                        ${_pin_dec_cargo_cmd} build --release --lib ${_pin_dec_target_args}
                     COMMAND ${CMAKE_COMMAND} -E copy ${_tdir}/${_pin_dec_out_dir}/${_pin_dec_built} ${_out}
                     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}/decode/ycdecode
                     DEPENDS ${_pin_dec_sources} ${CMAKE_SOURCE_DIR}/decode/ycdecode/Cargo.toml

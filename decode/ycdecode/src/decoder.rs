@@ -24,11 +24,14 @@
 //!   amplitude (a software AGC). The decoder also asks for front-end gain steps when the sync tips
 //!   or the white peaks clip (`Status::gain_step_db10`).
 
-use crate::resample::{Sinc, TAPS};
+use crate::pipeline::Pipeline;
+use crate::render::{lane_rotators, Chunk, Emit, LineJob, Op, C0, C1, CHUNK_LINES};
+use crate::resample::TAPS;
 use std::collections::VecDeque;
 use std::f64::consts::PI;
+use std::sync::Arc;
 
-pub const WIDTH: usize = 720;
+pub use crate::render::WIDTH;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Standard {
@@ -61,6 +64,8 @@ pub struct Config {
     pub delay_line: bool,
     /// Colour even when the burst is weak or missing.
     pub force_colour: bool,
+    /// Rendering threads: 0 = auto (the cores but one, at most 8), 1 = all on the caller's thread.
+    pub threads: usize,
 }
 
 impl Default for Config {
@@ -77,6 +82,7 @@ impl Default for Config {
             tbc: true,
             delay_line: true,
             force_colour: false,
+            threads: 0,
         }
     }
 }
@@ -87,7 +93,8 @@ pub const FRAME_NO_VLOCK: u32 = 4;
 pub const FRAME_NO_COLOUR: u32 = 8;
 
 pub struct Frame {
-    pub yuyv: Vec<u8>,
+    /// Shared with the repeats of the same frame.
+    pub yuyv: Arc<Vec<u8>>,
     pub width: usize,
     pub height: usize,
     /// Pair counter (from 0 at the first byte pushed) where the frame's first field starts.
@@ -163,12 +170,6 @@ fn geometry(std: Standard) -> Geometry {
     }
 }
 
-// grid window of the C samples a line keeps (burst + picture + filter margin)
-const C0: usize = 40;
-const C1: usize = 870;
-// chroma low-pass: 1.5 MHz at 13.5 MHz
-const LPF_TAPS: usize = 17;
-
 fn wrap(a: f64) -> f64 {
     let mut a = a % (2.0 * PI);
     if a > PI {
@@ -182,8 +183,8 @@ fn wrap(a: f64) -> f64 {
 pub struct Decoder {
     cfg: Config,
     g: Geometry,
-    sinc: Sinc,
-    lpf: [f32; LPF_TAPS],
+    pipe: Pipeline,
+    chunk: Chunk,
 
     // input
     carry: Option<u8>,
@@ -191,8 +192,8 @@ pub struct Decoder {
     phase: usize,
     phase_known: bool,
     det: Vec<u8>,
-    y: Vec<f32>,
-    c: Vec<f32>,
+    y: Vec<u8>,
+    c: Vec<u8>,
     base: u64,
 
     // levels
@@ -230,28 +231,30 @@ pub struct Decoder {
     burst_miss: u32,
     rzr: Vec<f32>,
     rzi: Vec<f32>,
+    zb: [[f32; 64]; 2],
+    yfb: Vec<f32>,
     phi: f64,
     s: f64,
     vote: f64,
     amp: f64,
     colour: bool,
-    prev_uv: Option<Vec<[f32; 2]>>,
+    /// The previous picture line is there for the delay line (its job, and its C samples).
+    prev_valid: bool,
+    last_row: Option<LineJob>,
+    last_row_c: Vec<u8>,
     prev_line_no: u64,
 
-    // scratch
-    yl: Vec<f32>,
-    zr: Vec<f32>,
-    zi: Vec<f32>,
-    uv: Vec<[f32; 2]>,
-
-    // frames
-    frame: Vec<u8>,
+    // frames (decided in the serial stage)
     frame_flags: u32,
     frame_start: u64,
     origin: Option<f64>,
     last_index: i64,
-    last_frame: Option<Vec<u8>>,
+    emitted: bool,
+    // frames (assembled from the rendered chunks, in order)
+    frame: Vec<u8>,
+    last_frame: Option<Arc<Vec<u8>>>,
     out: VecDeque<Frame>,
+    spare_frames: Vec<Vec<u8>>,
 
     // gain feedback
     st_lines: u64,
@@ -272,19 +275,8 @@ pub struct Decoder {
 impl Decoder {
     pub fn new(cfg: Config) -> Self {
         let g = geometry(cfg.standard);
-        let mut lpf = [0f32; LPF_TAPS];
-        let fc = 1.5 / 13.5;
-        let mut sum = 0.0;
-        for (i, t) in lpf.iter_mut().enumerate() {
-            let x = i as f64 - (LPF_TAPS / 2) as f64;
-            let s = if x == 0.0 { 2.0 * fc } else { (2.0 * PI * fc * x).sin() / (PI * x) };
-            let w = 0.54 + 0.46 * (PI * x / (LPF_TAPS / 2 + 1) as f64).cos();
-            *t = (s * w) as f32;
-            sum += s * w;
-        }
-        for t in lpf.iter_mut() {
-            *t /= sum as f32;
-        }
+        let mut pipe = Pipeline::new(cfg.threads);
+        let chunk = pipe.chunk();
         let height = g.act_lines * 2;
         let mut frame = vec![0u8; WIDTH * 2 * height];
         for px in frame.chunks_exact_mut(2) {
@@ -299,8 +291,8 @@ impl Decoder {
             phase_known: cfg.y_phase.is_some(),
             cfg,
             g,
-            sinc: Sinc::new(),
-            lpf,
+            pipe,
+            chunk,
             carry: None,
             pairs_in: 0,
             det: Vec::new(),
@@ -335,23 +327,25 @@ impl Decoder {
             burst_miss: 0,
             rzr: Vec::new(),
             rzi: Vec::new(),
+            zb: [[0.0; 64]; 2],
+            yfb: Vec::new(),
             phi: 0.0,
             s: 1.0,
             vote: 0.0,
             amp: 0.0,
             colour: false,
-            prev_uv: None,
+            prev_valid: false,
+            last_row: None,
+            last_row_c: Vec::new(),
             prev_line_no: 0,
-            yl: vec![0.0; WIDTH],
-            zr: vec![0.0; C1 - C0],
-            zi: vec![0.0; C1 - C0],
-            uv: vec![[0.0; 2]; WIDTH / 2],
-            frame,
             frame_flags: 0,
             frame_start: 0,
             origin: None,
             last_index: -1,
+            emitted: false,
+            frame,
             last_frame: None,
+            spare_frames: Vec::new(),
             out: VecDeque::new(),
             st_lines: 0,
             st_tip_n: 0,
@@ -368,17 +362,23 @@ impl Decoder {
         }
     }
 
+    /// Rendering threads in use (1: all on the caller's thread).
+    pub fn threads(&self) -> usize {
+        self.pipe.threads()
+    }
+
     pub fn config(&self) -> &Config {
         &self.cfg
     }
 
     /// Picture options can change while running; the standard, input and Y phase cannot.
     pub fn set_config(&mut self, cfg: Config) {
-        let (std, input, yp) = (self.cfg.standard, self.cfg.input, self.cfg.y_phase);
+        let (std, input, yp, th) = (self.cfg.standard, self.cfg.input, self.cfg.y_phase, self.cfg.threads);
         self.cfg = cfg;
         self.cfg.standard = std;
         self.cfg.input = input;
         self.cfg.y_phase = yp;
+        self.cfg.threads = th;
     }
 
     pub fn frame_size(&self) -> (usize, usize) {
@@ -417,6 +417,15 @@ impl Decoder {
         self.out.pop_front()
     }
 
+    /// A frame from `next_frame` that is done with: its buffer is used again (optional).
+    pub fn recycle(&mut self, f: Frame) {
+        if let Ok(buf) = Arc::try_unwrap(f.yuyv) {
+            if self.spare_frames.len() < 4 {
+                self.spare_frames.push(buf);
+            }
+        }
+    }
+
     pub fn frames_ready(&self) -> usize {
         self.out.len()
     }
@@ -437,6 +446,68 @@ impl Decoder {
             self.carry = Some(data[n]);
         }
         self.run();
+        self.collect(false);
+    }
+
+    /// Wait for the lines given to the rendering threads and take the frames they finish (frames
+    /// come out a few chunks later than the input that completes them otherwise).
+    pub fn flush(&mut self) {
+        self.dispatch();
+        self.collect(true);
+    }
+
+    /// Hand the chunk being filled to the renderers.
+    fn dispatch(&mut self) {
+        if self.chunk.ops.is_empty() {
+            return;
+        }
+        // the last picture line, for the delay line of the next chunk's first
+        if let Some(j) = self.chunk.jobs.last() {
+            self.last_row_c.clear();
+            self.last_row_c.extend_from_slice(&self.chunk.data[j.c_at as usize..(j.c_at + j.c_len) as usize]);
+            self.last_row = Some(j.clone());
+        }
+        let next = self.pipe.chunk();
+        let c = std::mem::replace(&mut self.chunk, next);
+        self.pipe.submit(c);
+    }
+
+    /// Rendered chunks, in order, into the frame; finished frames into the queue.
+    fn collect(&mut self, wait: bool) {
+        let row_bytes = WIDTH * 2;
+        while let Some(c) = self.pipe.next(wait) {
+            for op in &c.ops {
+                match op {
+                    Op::Row(i) => {
+                        let i = *i as usize;
+                        let r = c.jobs[i].frow as usize;
+                        self.frame[r * row_bytes..(r + 1) * row_bytes].copy_from_slice(&c.out[i * row_bytes..(i + 1) * row_bytes]);
+                    }
+                    Op::Emit(e) => {
+                        let height = self.g.act_lines * 2;
+                        if let Some(last) = &self.last_frame {
+                            for k in 0..e.repeats {
+                                self.out.push_back(Frame {
+                                    yuyv: last.clone(),
+                                    width: WIDTH,
+                                    height,
+                                    pair_pos: e.pair_pos,
+                                    index: e.repeat_from + k as u64,
+                                    flags: FRAME_REPEATED | e.flags,
+                                });
+                            }
+                        }
+                        let mut buf = self.spare_frames.pop().unwrap_or_default();
+                        buf.clear();
+                        buf.extend_from_slice(&self.frame);
+                        let f = Arc::new(buf);
+                        self.last_frame = Some(f.clone());
+                        self.out.push_back(Frame { yuyv: f, width: WIDTH, height, pair_pos: e.pair_pos, index: e.index, flags: e.flags });
+                    }
+                }
+            }
+            self.pipe.recycle(c);
+        }
     }
 
     fn push_pairs(&mut self, d: &[u8]) {
@@ -449,10 +520,8 @@ impl Decoder {
         };
         self.y.reserve(d.len() / 2);
         self.c.reserve(d.len() / 2);
-        for p in d.chunks_exact(2) {
-            self.y.push(p[py] as f32);
-            self.c.push(p[pc] as f32);
-        }
+        self.y.extend(d.chunks_exact(2).map(|p| p[py]));
+        self.c.extend(d.chunks_exact(2).map(|p| p[pc]));
         self.pairs_in += (d.len() / 2) as u64;
     }
 
@@ -494,13 +563,13 @@ impl Decoder {
     #[inline]
     fn yat(&self, pos: i64) -> f32 {
         let i = (pos - self.base as i64).clamp(0, self.y.len() as i64 - 1) as usize;
-        self.y[i]
+        self.y[i] as f32
     }
 
     #[inline]
     fn cat(&self, pos: i64) -> f32 {
         let i = (pos - self.base as i64).clamp(0, self.c.len() as i64 - 1) as usize;
-        self.c[i]
+        self.c[i] as f32
     }
 
     #[inline]
@@ -508,11 +577,30 @@ impl Decoder {
         (self.yat(pos - 1) + 2.0 * self.yat(pos) + self.yat(pos + 1)) * 0.25
     }
 
+    /// `yf(p)` for p in lo..hi into `out` (the same arithmetic, over a slice where it can).
+    fn fill_yf(&self, lo: i64, hi: i64, out: &mut Vec<f32>) {
+        out.clear();
+        let a = lo - 1 - self.base as i64;
+        let b = hi + 1 - self.base as i64;
+        if a >= 0 && b <= self.y.len() as i64 && lo < hi {
+            let y = &self.y[a as usize..b as usize];
+            out.extend(y.windows(3).map(|w| (w[0] as f32 + 2.0 * w[1] as f32 + w[2] as f32) * 0.25));
+        } else {
+            out.extend((lo..hi).map(|p| self.yf(p)));
+        }
+    }
+
     fn mean_y(&self, a: f64, b: f64) -> f32 {
         let (a, b) = (a as i64, b as i64);
         let mut s = 0f32;
-        for i in a..b {
-            s += self.yat(i);
+        let (ia, ib) = (a - self.base as i64, b - self.base as i64);
+        if ia >= 0 && ib <= self.y.len() as i64 && ia <= ib {
+            // integer sums: exact, so the same as adding the codes one by one as floats (< 2^24)
+            s = self.y[ia as usize..ib as usize].iter().map(|&v| v as u32).sum::<u32>() as f32;
+        } else {
+            for i in a..b {
+                s += self.yat(i);
+            }
         }
         s / (b - a).max(1) as f32
     }
@@ -522,7 +610,7 @@ impl Decoder {
     }
 
     /// The falling 0H crossing closest to `pred` within `w`, followed by a pulse.
-    fn find_edge(&self, pred: f64, w: f64) -> Option<f64> {
+    fn find_edge(&mut self, pred: f64, w: f64) -> Option<f64> {
         if !self.levels_ok {
             return None;
         }
@@ -530,9 +618,10 @@ impl Decoder {
         let lo = (pred - w).floor() as i64;
         let hi = (pred + w).ceil() as i64;
         let mut best: Option<f64> = None;
-        for i in lo..hi {
-            let a = self.yf(i);
-            let b = self.yf(i + 1);
+        let mut f = std::mem::take(&mut self.yfb);
+        self.fill_yf(lo, hi + 1, &mut f);
+        for (k, i) in (lo..hi).enumerate() {
+            let (a, b) = (f[k], f[k + 1]);
             if a >= sl && b < sl && self.mean_y((i + 6) as f64, (i + 22) as f64) < sl {
                 let t = i as f64 + ((a - sl) / (a - b)) as f64;
                 if best.map_or(true, |bt| (t - pred).abs() < (bt - pred).abs()) {
@@ -540,22 +629,29 @@ impl Decoder {
                 }
             }
         }
+        self.yfb = f;
         best
     }
 
     /// Search [from, to) for an hsync-shaped pulse (3-6.5 µs low), setting the levels from it.
     fn acquire(&mut self, from: f64, to: f64) -> Option<f64> {
         let (a, b) = (from as i64, to as i64);
+        // yf over everything the search reads: a - 12 .. b + 120
+        let mut f = std::mem::take(&mut self.yfb);
+        let f0 = a - 12;
+        self.fill_yf(f0, b + 121, &mut f);
+        let yf = |p: i64| f[(p - f0) as usize];
         let mut lo = f32::MAX;
         for i in a..b {
-            lo = lo.min(self.yf(i));
+            lo = lo.min(yf(i));
         }
         let thr = lo + 10.0;
         let mut i = a;
-        while i < b {
-            if self.yf(i) < thr && self.yf(i - 1) >= thr {
+        let mut found = None;
+        'scan: while i < b {
+            if yf(i) < thr && yf(i - 1) >= thr {
                 let mut run = 0;
-                while run < 120 && self.yf(i + run) < thr {
+                while run < 120 && yf(i + run) < thr {
                     run += 1;
                 }
                 if (40..=90).contains(&run) {
@@ -564,12 +660,10 @@ impl Decoder {
                     if blank - tip > 15.0 {
                         let sl = (tip + blank) * 0.5;
                         for j in (i - 12)..(i + 2) {
-                            let (p, q) = (self.yf(j), self.yf(j + 1));
+                            let (p, q) = (yf(j), yf(j + 1));
                             if p >= sl && q < sl {
-                                self.tip = tip;
-                                self.blank = blank;
-                                self.levels_ok = true;
-                                return Some(j as f64 + ((p - sl) / (p - q)) as f64);
+                                found = Some((tip, blank, j as f64 + ((p - sl) / (p - q)) as f64));
+                                break 'scan;
                             }
                         }
                     }
@@ -579,7 +673,12 @@ impl Decoder {
                 i += 1;
             }
         }
-        None
+        self.yfb = f;
+        let (tip, blank, t) = found?;
+        self.tip = tip;
+        self.blank = blank;
+        self.levels_ok = true;
+        Some(t)
     }
 
     fn run(&mut self) {
@@ -747,7 +846,7 @@ impl Decoder {
             self.decode_line(cur, nxt, if active { Some(row as usize) } else { None }, has_burst);
         } else {
             self.prev_beta = None;
-            self.prev_uv = None;
+            self.prev_valid = false;
         }
     }
 
@@ -758,7 +857,7 @@ impl Decoder {
         }
         self.field = field;
         self.fline = fline;
-        self.prev_uv = None;
+        self.prev_valid = false;
     }
 
     fn vsync(&mut self, field: usize, fline: i32) {
@@ -793,33 +892,19 @@ impl Decoder {
             self.stats.frames_dropped += 1;
             return;
         }
-        if let Some(last) = &self.last_frame {
-            let gap = (idx - self.last_index - 1).min(50);
-            for k in 0..gap {
-                self.out.push_back(Frame {
-                    yuyv: last.clone(),
-                    width: WIDTH,
-                    height: self.g.act_lines * 2,
-                    pair_pos: self.frame_start,
-                    index: (self.last_index + 1 + k) as u64,
-                    flags: FRAME_REPEATED | flags,
-                });
-                self.stats.frames_repeated += 1;
-                self.stats.frames_out += 1;
-            }
-        }
-        self.last_index = idx;
-        let f = Frame {
-            yuyv: self.frame.clone(),
-            width: WIDTH,
-            height: self.g.act_lines * 2,
-            pair_pos: self.frame_start,
+        let repeats = if self.emitted { (idx - self.last_index - 1).min(50) as u32 } else { 0 };
+        self.stats.frames_repeated += repeats as u64;
+        self.stats.frames_out += repeats as u64 + 1;
+        self.chunk.ops.push(Op::Emit(Emit {
+            repeats,
+            repeat_from: (self.last_index + 1) as u64,
             index: idx as u64,
+            pair_pos: self.frame_start,
             flags,
-        };
-        self.last_frame = Some(f.yuyv.clone());
-        self.out.push_back(f);
-        self.stats.frames_out += 1;
+        }));
+        self.dispatch();
+        self.emitted = true;
+        self.last_index = idx;
         self.frame_start = pos.max(0.0) as u64;
     }
 
@@ -830,11 +915,11 @@ impl Decoder {
         let (a0, a1) = (ix(cur + self.g.act_x0), ix(cur + self.g.act_x0 + WIDTH as f64));
         let tips = &self.y[t0..t1];
         self.st_tip_n += tips.len() as u64;
-        self.st_tip_clip += tips.iter().filter(|&&v| v <= 1.0).count() as u64;
+        self.st_tip_clip += tips.iter().map(|&v| (v <= 1) as u32).sum::<u32>() as u64;
         let act = &self.y[a0..a1];
         self.st_act_n += act.len() as u64;
-        self.st_white_clip += act.iter().filter(|&&v| v >= 254.0).count() as u64;
-        self.st_hi += act.iter().filter(|&&v| v >= 230.0).count() as u64;
+        self.st_white_clip += act.iter().map(|&v| (v >= 254) as u32).sum::<u32>() as u64;
+        self.st_hi += act.iter().map(|&v| (v >= 230) as u32).sum::<u32>() as u64;
         self.st_lines += 1;
         if self.gain_hold > 0 {
             self.gain_hold -= 1;
@@ -873,10 +958,23 @@ impl Decoder {
         self.st_hi = 0;
     }
 
+    /// Copy raw samples [from, from + len) into `dst`, clamped at the ends of what is kept (as
+    /// `yat` / `cat` read them).
+    fn copy_raw(src: &[u8], base: u64, from: i64, len: usize, dst: &mut Vec<u8>) {
+        let a = from - base as i64;
+        if a >= 0 && a as usize + len <= src.len() {
+            dst.extend_from_slice(&src[a as usize..a as usize + len]);
+        } else {
+            let last = src.len() as i64 - 1;
+            dst.extend((0..len as i64).map(|i| src[(a + i).clamp(0, last) as usize]));
+        }
+    }
+
+    /// The serial part of a line: the burst (phase, V switch, frequency, ACC) and the next line's
+    /// burst for the ramp. A picture line becomes a job for the renderers.
     fn decode_line(&mut self, cur: f64, nxt: f64, row: Option<usize>, has_burst: bool) {
         let step = (nxt - cur) / self.g.line;
         let x0 = self.g.act_x0 + self.cfg.h_offset as f64;
-        let base = self.base as f64;
 
         // chroma: demodulated in raw sample time against a continuous local carrier (a slow PLL on
         // the burst), then the baseband U/V resampled with the line's TBC map. The colour carrier of
@@ -899,30 +997,49 @@ impl Decoder {
         };
         let w = 2.0 * PI * self.f;
         let th0 = self.cph + w * (k0 as f64 - self.cph_pos);
-        let (mut cr, mut ci) = (th0.cos(), -th0.sin());
-        let (dr, di) = (w.cos(), -w.sin());
         let n = (k1 - k0) as usize;
-        self.rzr.resize(n, 0.0);
-        self.rzi.resize(n, 0.0);
-        for i in 0..n {
-            let v = (self.cat(k0 + i as i64) - dc) as f64;
-            self.rzr[i] = (v * cr) as f32;
-            self.rzi[i] = (v * ci) as f32;
-            let nr = cr * dr - ci * di;
-            ci = cr * di + ci * dr;
-            cr = nr;
+        let (b0, b1) = self.g.burst;
+        // the burst's grid samples need the demodulated C up to here (the renderers do the line)
+        // (whole blocks of 8 grid samples for the resampler; the extra ones are not used)
+        let nb = (b1 - b0 + 7) & !7;
+        let first = cstart + (b0 - C0) as f64 * step - k0 as f64;
+        let last = cstart + (b0 - C0 + nb - 1) as f64 * step - k0 as f64;
+        let need = ((last.floor() as i64 + TAPS as i64).max(0) as usize).min(n);
+        let d0 = ((first.floor() as i64) - (TAPS / 2) as i64 + 1).clamp(0, need as i64) as usize;
+        {
+            // four oscillators a step of 4 samples apart (independent chains)
+            let (cr, ci, _, _) = lane_rotators(-(th0 + w * d0 as f64), -w);
+            let (mut cr, mut ci) = ([cr[0], cr[1], cr[2], cr[3]], [ci[0], ci[1], ci[2], ci[3]]);
+            let (s4, c4) = (4.0 * w).sin_cos();
+            let (sr, si) = (c4, -s4);
+            self.rzr.resize(need, 0.0);
+            self.rzi.resize(need, 0.0);
+            let a = k0 - self.base as i64;
+            let direct = a >= 0 && (a as usize + need) <= self.c.len();
+            let mut i = d0;
+            while i < need {
+                for l in 0..4.min(need - i) {
+                    let raw = if direct { self.c[a as usize + i + l] as f32 } else { self.cat(k0 + (i + l) as i64) };
+                    let v = (raw - dc) as f64;
+                    self.rzr[i + l] = (v * cr[l]) as f32;
+                    self.rzi[i + l] = (v * ci[l]) as f32;
+                    (cr[l], ci[l]) = (cr[l] * sr - ci[l] * si, cr[l] * si + ci[l] * sr);
+                }
+                i += 4;
+            }
         }
-        self.sinc.line(&self.rzr, k0 as f64, cstart, step, &mut self.zr);
-        self.sinc.line(&self.rzi, k0 as f64, cstart, step, &mut self.zi);
         // the oscillator's phase moves on to the next line's start
         self.cph = wrap(self.cph + w * (nxt - self.cph_pos));
         self.cph_pos = nxt;
 
-        let (b0, b1) = self.g.burst;
         let (mut br, mut bi) = (0f64, 0f64);
-        for j in b0..b1 {
-            br += self.zr[j - C0] as f64;
-            bi += self.zi[j - C0] as f64;
+        {
+            let [zr, zi] = &mut self.zb;
+            self.pipe.kernels().sinc.run([&self.rzr, &self.rzi], k0 as f64, cstart, step, b0 - C0, [&mut zr[..nb], &mut zi[..nb]]);
+            for j in 0..b1 - b0 {
+                br += self.zb[0][j] as f64;
+                bi += self.zb[1][j] as f64;
+            }
         }
         br *= 2.0 / (b1 - b0) as f64;
         bi *= 2.0 / (b1 - b0) as f64;
@@ -984,13 +1101,21 @@ impl Decoder {
         if let Some(m_this) = meas_this {
             let nb0 = (nxt + b0 as f64 * step + delay) as i64;
             let nb1 = (nxt + b1 as f64 * step + delay) as i64;
-            let (mut nr, mut ni) = (0f64, 0f64);
-            for k in nb0..nb1 {
-                let v = (self.cat(k) - dc) as f64;
-                let th = self.cph + w * (k as f64 - self.cph_pos);
-                nr += v * th.cos();
-                ni -= v * th.sin();
+            let (mut nr, mut ni) = ([0f64; 4], [0f64; 4]);
+            let (co, si, _, _) = lane_rotators(self.cph + w * (nb0 as f64 - self.cph_pos), w);
+            let (mut co, mut si) = ([co[0], co[1], co[2], co[3]], [si[0], si[1], si[2], si[3]]);
+            let (sj, sr) = (4.0 * w).sin_cos();
+            let mut k = nb0;
+            while k < nb1 {
+                for l in 0..4.min((nb1 - k) as usize) {
+                    let v = (self.cat(k + l as i64) - dc) as f64;
+                    nr[l] += v * co[l];
+                    ni[l] -= v * si[l];
+                    (co[l], si[l]) = (co[l] * sr - si[l] * sj, co[l] * sj + si[l] * sr);
+                }
+                k += 4;
             }
+            let (nr, ni) = ((nr[0] + nr[1]) + (nr[2] + nr[3]), (ni[0] + ni[1]) + (ni[2] + ni[3]));
             let cnt = (nb1 - nb0).max(1) as f64;
             let (nr, ni) = (2.0 * nr / cnt, 2.0 * ni / cnt);
             if (nr * nr + ni * ni).sqrt() > 2.0 {
@@ -1013,63 +1138,65 @@ impl Decoder {
             None => return,
         };
 
-        // luma
-        self.sinc.line(&self.y, base, cur + x0 * step, step, &mut self.yl);
+        // the picture line, for the renderers
         let sync = (self.blank - self.tip).max(8.0);
-        let ky = 219.0 / (sync * 7.0 / 3.0) * self.cfg.contrast;
-        let yoff = 16.0 + self.cfg.brightness;
-
-        // U / V: low-pass at the even samples, rotate to the burst, V switch, delay line
-        let colour = self.colour || self.cfg.force_colour;
         let ampn = if self.amp > 1.0 { self.amp } else { 16.0 };
         let mv = 150.0 / ampn; // ADC codes -> mV of chroma (burst = 150 mV)
         let sat = self.cfg.saturation as f64;
-        let ku = (sat * mv / 0.493 * 112.0 / (0.886 * 700.0)) as f32;
-        let kv = (sat * mv / 0.877 * 112.0 / (0.701 * 700.0)) as f32;
-        let xs = x0 - C0 as f64; // index in zr of active sample 0 (grid units)
-        let half = (LPF_TAPS / 2) as isize;
-        for m in 0..WIDTH / 2 {
-            let k = (xs + 2.0 * m as f64).round() as isize;
-            let (mut a, mut b) = (0f32, 0f32);
-            for t in 0..LPF_TAPS as isize {
-                let i = (k + t - half).clamp(0, (C1 - C0) as isize - 1) as usize;
-                a += self.zr[i] * self.lpf[t as usize];
-                b += self.zi[i] * self.lpf[t as usize];
-            }
-            let (a, b) = (2.0 * a as f64, 2.0 * b as f64);
-            let (sp, cp) = (-(self.phi + ramp * (x0 + 2.0 * m as f64 - bc))).sin_cos();
-            // rotate by -phi: z' = V' - jU
-            let re = a * cp - b * sp;
-            let im = a * sp + b * cp;
-            let u = -im;
-            let v = if pal { self.s * re } else { re };
-            self.uv[m] = [u as f32, v as f32];
-        }
-        let use_prev = pal && self.cfg.delay_line && self.prev_uv.is_some();
-        let fr = &mut self.frame;
         let height = self.g.act_lines * 2;
-        let frow = (2 * row + self.field).min(height - 1);
-        let line = &mut fr[frow * WIDTH * 2..(frow + 1) * WIDTH * 2];
-        let prev = self.prev_uv.as_deref();
-        for m in 0..WIDTH / 2 {
-            let [mut u, mut v] = self.uv[m];
-            if use_prev {
-                let [pu, pv] = prev.unwrap()[m];
-                u = 0.5 * (u + pu);
-                v = 0.5 * (v + pv);
+        let y_start = cur + x0 * step;
+        let ya = y_start.floor() as i64 - TAPS as i64;
+        let yb = (y_start + (WIDTH - 1) as f64 * step).floor() as i64 + TAPS as i64 + 1;
+        let mut job = LineJob {
+            frow: (2 * row + self.field).min(height - 1) as u32,
+            y_at: 0,
+            y_len: (yb - ya) as u32,
+            y_pos0: ya as f64,
+            c_at: 0,
+            c_len: n as u32,
+            k0: k0 as f64,
+            y_start,
+            step,
+            cstart,
+            th0,
+            w,
+            dc,
+            phi: self.phi,
+            ramp,
+            bc,
+            x0,
+            s: self.s,
+            pal,
+            colour: self.colour || self.cfg.force_colour,
+            use_prev: pal && self.cfg.delay_line && self.prev_valid,
+            ku: (sat * mv / 0.493 * 112.0 / (0.886 * 700.0)) as f32,
+            kv: (sat * mv / 0.877 * 112.0 / (0.701 * 700.0)) as f32,
+            ky: 219.0 / (sync * 7.0 / 3.0) * self.cfg.contrast,
+            yoff: 16.0 + self.cfg.brightness,
+            blank: self.blank,
+        };
+        let ch = &mut self.chunk;
+        if ch.jobs.is_empty() && job.use_prev {
+            // the delay line needs the previous line's U/V: it comes along (chroma only)
+            if let Some(prev) = &self.last_row {
+                let mut ctx = prev.clone();
+                ctx.c_at = ch.data.len() as u32;
+                ctx.y_len = 0;
+                ch.data.extend_from_slice(&self.last_row_c);
+                ch.ctx = Some(ctx);
+            } else {
+                job.use_prev = false;
             }
-            let (cb, crv) = if colour { (128.0 + u * ku, 128.0 + v * kv) } else { (128.0, 128.0) };
-            let y0 = yoff + (self.yl[2 * m] - self.blank) * ky;
-            let y1 = yoff + (self.yl[2 * m + 1] - self.blank) * ky;
-            let o = &mut line[4 * m..4 * m + 4];
-            o[0] = y0.round().clamp(1.0, 254.0) as u8;
-            o[1] = cb.round().clamp(1.0, 254.0) as u8;
-            o[2] = y1.round().clamp(1.0, 254.0) as u8;
-            o[3] = crv.round().clamp(1.0, 254.0) as u8;
         }
-        match &mut self.prev_uv {
-            Some(p) => p.copy_from_slice(&self.uv),
-            None => self.prev_uv = Some(self.uv.clone()),
+        job.y_at = ch.data.len() as u32;
+        Self::copy_raw(&self.y, self.base, ya, job.y_len as usize, &mut ch.data);
+        job.c_at = ch.data.len() as u32;
+        Self::copy_raw(&self.c, self.base, k0, n, &mut ch.data);
+        ch.ops.push(Op::Row(ch.jobs.len() as u32));
+        ch.jobs.push(job);
+        self.prev_valid = true;
+        if ch.jobs.len() >= CHUNK_LINES {
+            self.dispatch();
         }
     }
 }

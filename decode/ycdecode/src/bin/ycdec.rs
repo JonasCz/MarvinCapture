@@ -2,9 +2,11 @@
 //!
 //!   ycdec IN.u8 [-o OUT.y4m|-] [--skip SEC] [-t SEC] [--y-phase even|odd] [--composite]
 //!         [--no-tbc] [--no-delay-line] [--chroma-delay N] [--hoffset N] [--stats] [--synth]
-//!         [--bench SEC]
+//!         [--bench SEC] [--threads N]
 //!
 //! Without -o only the statistics are printed. `--synth` decodes generated test video instead.
+//! `--threads N`: rendering threads (default: the cores but one, at most 8; 1 = one thread).
+//! `--bench` reports one thread and the threads given (or the default).
 
 use marvindecode::bench::Synth;
 use marvindecode::decoder::{Config, Decoder, Input};
@@ -21,6 +23,7 @@ fn main() {
     let mut stats = false;
     let mut synth = false;
     let mut synth_jitter = 2.0;
+    let mut bench: Option<f64> = None;
     let mut i = 0;
     let next = |i: &mut usize| -> String {
         *i += 1;
@@ -44,11 +47,8 @@ fn main() {
             "--stats" => stats = true,
             "--synth" => synth = true,
             "--synth-jitter" => synth_jitter = next(&mut i).parse().unwrap(),
-            "--bench" => {
-                let s: f64 = next(&mut i).parse().unwrap();
-                println!("{}: {:.2}x real time", unsafe { std::ffi::CStr::from_ptr(marvindecode::mcd_cpu_level()) }.to_string_lossy(), marvindecode::bench::run(s));
-                return;
-            }
+            "--bench" => bench = Some(next(&mut i).parse().unwrap()),
+            "--threads" => cfg.threads = next(&mut i).parse().unwrap(),
             a if !a.starts_with('-') => input = Some(a.to_string()),
             a => {
                 eprintln!("unknown option {a}");
@@ -56,6 +56,15 @@ fn main() {
             }
         }
         i += 1;
+    }
+    if let Some(s) = bench {
+        let level = unsafe { std::ffi::CStr::from_ptr(marvindecode::mcd_cpu_level()) }.to_string_lossy();
+        println!("{level}, 1 thread: {:.2}x real time", marvindecode::bench::run(s, 1));
+        let n = Decoder::new(Config { threads: cfg.threads, ..Config::default() }).threads();
+        if n > 1 {
+            println!("{level}, {n} threads: {:.2}x real time", marvindecode::bench::run(s, cfg.threads));
+        }
+        return;
     }
     if synth {
         cfg.y_phase = Some(0);
@@ -106,21 +115,7 @@ fn main() {
         }
         fed += n as u64;
         dec.push(&buf[..n]);
-        while let Some(fr) = dec.next_frame() {
-            frames += 1;
-            if let Some(o) = out.as_mut() {
-                let (yp, rest) = planes.split_at_mut(w * h);
-                let (up, vp) = rest.split_at_mut(w * h / 2);
-                for (k, px) in fr.yuyv.chunks_exact(4).enumerate() {
-                    yp[2 * k] = px[0];
-                    yp[2 * k + 1] = px[2];
-                    up[k] = px[1];
-                    vp[k] = px[3];
-                }
-                o.write_all(b"FRAME\n").unwrap();
-                o.write_all(&planes).unwrap();
-            }
-        }
+        drain(&mut dec, &mut out, &mut planes, &mut frames);
         if stats && fed / 27_000_000 > sec {
             sec = fed / 27_000_000;
             let s = dec.status();
@@ -131,6 +126,9 @@ fn main() {
             );
         }
     }
+    // the end: the frames still being rendered
+    dec.flush();
+    drain(&mut dec, &mut out, &mut planes, &mut frames);
     if let Some(o) = out.as_mut() {
         o.flush().unwrap();
     }
@@ -147,4 +145,25 @@ fn main() {
         s.frames_repeated,
         s.frames_dropped
     );
+}
+
+/// Frames ready into the y4m (planar 4:2:2).
+fn drain(dec: &mut Decoder, out: &mut Option<Box<dyn Write>>, planes: &mut [u8], frames: &mut u64) {
+    let (w, h) = dec.frame_size();
+    while let Some(fr) = dec.next_frame() {
+        *frames += 1;
+        if let Some(o) = out.as_mut() {
+            let (yp, rest) = planes.split_at_mut(w * h);
+            let (up, vp) = rest.split_at_mut(w * h / 2);
+            for (k, px) in fr.yuyv.chunks_exact(4).enumerate() {
+                yp[2 * k] = px[0];
+                yp[2 * k + 1] = px[2];
+                up[k] = px[1];
+                vp[k] = px[3];
+            }
+            o.write_all(b"FRAME\n").unwrap();
+            o.write_all(planes).unwrap();
+        }
+        dec.recycle(fr);
+    }
 }

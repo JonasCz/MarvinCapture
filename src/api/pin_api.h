@@ -409,7 +409,8 @@ PIN_API const char *pin_control_disabled_text(pin_control_t c);
  * 0 no (out: why). */
 PIN_API int pin_software_decoder_info(char *out, size_t cap);
 /* Decodes `seconds` of generated video with the software decoder (made on the fly, nothing
- * bundled) and returns its speed as a multiple of real time (one thread); < 0 if it cannot run.
+ * bundled) and returns its speed as a multiple of real time (with the threads a capture uses);
+ * < 0 if it cannot run.
  * Takes about seconds / speed; call it off the UI thread. */
 PIN_API double pin_software_decoder_benchmark(double seconds);
 

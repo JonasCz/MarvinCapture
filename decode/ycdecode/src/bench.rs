@@ -104,8 +104,9 @@ impl Synth {
     }
 }
 
-/// Speed of the decoder as a multiple of real time on `seconds` of synthetic video.
-pub fn run(seconds: f64) -> f64 {
+/// Speed of the decoder as a multiple of real time on `seconds` of synthetic video, with
+/// `threads` rendering threads (0 = auto, as a capture runs it; 1 = one thread).
+pub fn run(seconds: f64, threads: usize) -> f64 {
     let mut synth = Synth::new();
     synth.jitter = 1.5;
     synth.noise = 2.0;
@@ -115,14 +116,20 @@ pub fn run(seconds: f64) -> f64 {
     for _ in 0..5 {
         synth.frame(&mut chunk);
     }
-    let mut dec = Decoder::new(Config::default());
+    let mut dec = Decoder::new(Config { threads, ..Config::default() });
     let t0 = Instant::now();
     let mut done = 0;
     while done < frames {
         dec.push(&chunk);
-        while dec.next_frame().is_some() {}
+        while let Some(f) = dec.next_frame() {
+            dec.recycle(f);
+        }
         done += 5;
     }
+    dec.flush();
+    while let Some(f) = dec.next_frame() {
+            dec.recycle(f);
+        }
     let el = t0.elapsed().as_secs_f64();
     (done as f64 / 25.0) / el
 }

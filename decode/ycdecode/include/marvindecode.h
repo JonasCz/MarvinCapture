@@ -64,11 +64,15 @@ int mcd_config_defaults(mcd_config_t *cfg);           /* cfg->size set first */
 mcd_decoder_t *mcd_create(const mcd_config_t *cfg);
 void mcd_destroy(mcd_decoder_t *d);
 int mcd_set_config(mcd_decoder_t *d, const mcd_config_t *cfg); /* picture options while running */
-int mcd_push(mcd_decoder_t *d, const uint8_t *data, size_t len); /* raw bytes; frames ready or -1 */
+/* Raw bytes; returns the frames ready, or -1. Lines are rendered on worker threads (the cores but
+ * one, at most 8; env MARVINDECODE_THREADS), so a frame is ready up to about a frame after the
+ * input that completes it; len 0 waits for everything pushed so far (end of a stream).
+ * mcd_destroy stops the threads. */
+int mcd_push(mcd_decoder_t *d, const uint8_t *data, size_t len);
 int mcd_pull_frame(mcd_decoder_t *d, mcd_frame_t *out);         /* 1 got one, 0 none */
 int mcd_get_status(mcd_decoder_t *d, mcd_status_t *out);
 void mcd_gain_changed(mcd_decoder_t *d);
-double mcd_benchmark(double seconds);                 /* speed in multiples of real time */
+double mcd_benchmark(double seconds);                 /* speed in multiples of real time, threads as mcd_create */
 
 #ifdef __cplusplus
 }
