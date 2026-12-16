@@ -166,7 +166,7 @@ typedef struct {
     uint8_t fmt;
     uint64_t fill_samples;
     /* per-phase statistics (even / odd sample) */
-    uint64_t ph_n[2], ph_sum[2];
+    uint64_t ph_n[2], ph_sum[2], ph_low[2];   /* ph_low: samples below 32 (sync tips: Y only) */
     uint8_t ph_min[2], ph_max[2];
     uint64_t sample_index;
     /* test pattern check */
@@ -238,6 +238,7 @@ static void on_video(void *user, const uint8_t *s, size_t n)
         if (!w->ph_n[ph] || v > w->ph_max[ph]) w->ph_max[ph] = v;
         w->ph_n[ph]++;
         w->ph_sum[ph] += v;
+        w->ph_low[ph] += v < 32;
     }
     if (w->test_pattern)
         tp_check(w, s, n);
@@ -712,7 +713,7 @@ int main(int argc, char **argv)
                     w.ph_max[ph], (double)w.ph_sum[ph] / w.ph_n[ph]);
     if (cfg.analog.input == PINNACLE_INPUT_SVIDEO && !cfg.decimate && !cfg.test_pattern && w.ph_n[0] && w.ph_n[1])
         fprintf(stderr, "  Y is the %s sample of each pair (it has the sync tips)\n",
-                w.ph_min[0] < w.ph_min[1] ? "even" : "odd");
+                w.ph_low[0] > w.ph_low[1] ? "even" : "odd");
     if (cfg.test_pattern)
         fprintf(stderr, "test pattern: %llu checked, %llu wrong\n", (unsigned long long)w.tp_checked,
                 (unsigned long long)w.tp_errors);
@@ -771,9 +772,10 @@ int main(int argc, char **argv)
                     fprintf(f, "%s_samples: min %u max %u mean %.2f\n", ph ? "odd" : "even", w.ph_min[ph], w.ph_max[ph],
                             (double)w.ph_sum[ph] / w.ph_n[ph]);
             if (cfg.analog.input == PINNACLE_INPUT_SVIDEO && !cfg.decimate && w.ph_n[0] && w.ph_n[1])
-                /* Y reaches down to the sync tips, C stays around 128 */
-                fprintf(f, "y_phase: %s (guessed from the minima; the pair phase is set when the stream starts)\n",
-                        w.ph_min[0] < w.ph_min[1] ? "even" : "odd");
+                /* Y spends ~7 % of each line at the sync tips; C stays around 128 (it can touch 0 once, at a
+                 * glitch, so the minimum alone does not tell them apart) */
+                fprintf(f, "y_phase: %s (the phase with more samples below 32, the sync tips; the pair phase is set when the stream starts)\n",
+                        w.ph_low[0] > w.ph_low[1] ? "even" : "odd");
             fprintf(f, "video_samples: %llu\nfilled_samples: %llu\ndropped_pairs: %llu\nseq_gaps: %llu\n",
                     (unsigned long long)p->video_samples + w.fill_samples, (unsigned long long)w.fill_samples,
                     (unsigned long long)p->dropped_pairs, (unsigned long long)p->seq_gaps);
