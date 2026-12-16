@@ -47,6 +47,8 @@ typedef struct {
     int fifo_reg;       /* design register 04 (FX2 flag select / polarities), 0 = FLAGB active-high */
     int free_run;       /* SAA7113 0x08 HPLL = 1: horizontal PLL open, so LLC runs at its nominal
                          * rate from the decoder's crystal instead of following the input's lines */
+    int saa_extra_n;    /* extra SAA7113 register writes after the setup, for experiments */
+    uint8_t saa_extra[16][2];
 } pinnacle_rawcap_config_t;
 
 /* SAA7113 register 0x08 for cfg: the analog setting, with HPLL (bit 2) set for free_run. */

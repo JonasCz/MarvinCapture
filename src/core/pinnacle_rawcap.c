@@ -238,6 +238,11 @@ pinnacle_status_t pinnacle_rawcap_open(pinnacle_rawcap_t *r, pinnacle_device_t *
     if (cfg->free_run &&
         (st = pinnacle_i2c_write(dev, DECODER_ADDR, 0x08, pinnacle_rawcap_saa_reg08(cfg))) != PINNACLE_OK)
         return st;
+    for (int i = 0; i < cfg->saa_extra_n && i < 16; i++) {
+        pin_logf(PIN_LOG_INFO, "rawcap: SAA7113 reg %02x = %02x\n", cfg->saa_extra[i][0], cfg->saa_extra[i][1]);
+        if ((st = pinnacle_i2c_write(dev, DECODER_ADDR, cfg->saa_extra[i][0], cfg->saa_extra[i][1])) != PINNACLE_OK)
+            return st;
+    }
 
     if (cfg->audio) {
         pinnacle_progress(dev, "Initialising the audio codec", -1);

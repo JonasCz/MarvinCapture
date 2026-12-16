@@ -97,6 +97,7 @@ static void usage(void)
 "  --free-run            SAA7113 HPLL = 1: the horizontal PLL open, so the sample clock runs at\n"
 "                        its nominal rate from the decoder's crystal instead of following the\n"
 "                        input's line rate\n"
+"  --saa-reg RR=VV       write SAA7113 register RR (hex) after the setup; repeatable (experiments)\n"
 "Format:\n"
 "  --bits 8|7|6          bits per sample on the USB (default 8)\n"
 "  --round               reduce by rounding to nearest (default: truncate)\n"
@@ -497,6 +498,16 @@ int main(int argc, char **argv)
         else if (!strcmp(a, "--test-pattern")) cfg.test_pattern = 1;
         else if (!strcmp(a, "--adc-lsb")) cfg.adc_lsb = 1;
         else if (!strcmp(a, "--free-run")) cfg.free_run = 1;
+        else if (!strcmp(a, "--saa-reg")) {
+            NEEDV();
+            unsigned rg, vl;
+            if (sscanf(v, "%x=%x", &rg, &vl) != 2 || rg > 0xff || vl > 0xff || cfg.saa_extra_n >= 16) {
+                fprintf(stderr, "error: --saa-reg RR=VV (hex), at most 16\n");
+                return EXIT_USAGE;
+            }
+            cfg.saa_extra[cfg.saa_extra_n][0] = (uint8_t)rg;
+            cfg.saa_extra[cfg.saa_extra_n++][1] = (uint8_t)vl;
+        }
         else if (!strcmp(a, "-d")) { NEEDV(); device = v; }
         else if (!strcmp(a, "-t") || !strcmp(a, "--duration")) { NEEDV(); duration = atof(v); }
         else if (!strcmp(a, "-o")) { NEEDV(); base = v; }
@@ -769,6 +780,14 @@ int main(int argc, char **argv)
             fprintf(f, "audio_file: %s.wav\naudio_frames: %llu\n", base, (unsigned long long)p->audio_frames);
             fprintf(f, "free_run: %s (SAA7113 reg 0x08 = %02x)\n", cfg.free_run ? "yes, HPLL open" : "no, line-locked",
                     pinnacle_rawcap_saa_reg08(&cfg));
+            if (cfg.analog.picture.video_agc)
+                fprintf(f, "front_end_gain: AGC\n");
+            else
+                fprintf(f, "front_end_gain: fixed %.1f dB (SAA7113 0x03-0x05 = %02x %02x %02x)\n",
+                        cfg.analog.picture.video_gain / 10.0, pinnacle_saa7113_reg(&cfg.analog, 0x03),
+                        pinnacle_saa7113_reg(&cfg.analog, 0x04), pinnacle_saa7113_reg(&cfg.analog, 0x05));
+            for (int i = 0; i < cfg.saa_extra_n; i++)
+                fprintf(f, "saa7113_extra_write: %02x = %02x\n", cfg.saa_extra[i][0], cfg.saa_extra[i][1]);
             if (cfg.audio)
                 fprintf(f, "stamps_file: %s.stamps.csv (wav_frame, video_pair: the LLC/2 pair counter, from 0 at "
                         "stream start, at that WAV frame; video sample = pair x %d)\nclock_file: %s.clock.csv\n",

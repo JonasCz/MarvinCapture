@@ -32,6 +32,14 @@ runs at its nominal rate from the decoder's 24.576 MHz crystal and no longer fol
 mode. Measured against the host clock over 60 s (USB arrival times, so only good to some 10 ppm):
 free-running LLC +47 ppm, line-locked to the composite source -7 ppm.
 
+In free-run the decoder's clamp is mistimed too: its pulse (HCL, meant for the back porch) comes
+from the same open PLL and lands anywhere in the line, so the DC level wanders from line to line.
+On an NTSC tape with the AGC off at the minimum gain (-3 dB), 5.75 % of the Y samples sat at 0
+(sync tips clipped), against none line-locked at the same gain (sync tips at 14-17, peaks ~208).
+No fixed gain avoids it. `HLNRS` (0x03 bit 6, "reference select if unlocked") is no help: with it
+the luma ADC shows a flat level (~136) instead of the video. `--saa-reg RR=VV` writes any decoder
+register after the setup, for such experiments.
+
 ## Audio clock
 
 The audio codec (EMP202) has no crystal of its own, and its sample clock is derived from LLC: the
