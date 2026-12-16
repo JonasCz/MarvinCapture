@@ -65,11 +65,11 @@ enum ConsoleOutput {
     }
 
     static func write(event e: Pin.Event) {
-        let text = e.text.trimmingCharacters(in: .whitespacesAndNewlines)
         if e.kind == PIN_EVT_LOG {
+            let text = e.text.trimmingCharacters(in: .whitespacesAndNewlines)
             writeConsole("\(levelName(e.a)): \(text)")   // the core has written it to the log file itself
-        } else {
-            write("event \(kindName(e.kind)) a=\(e.a)" + (text.isEmpty ? "" : " \(text)"))
+        } else if let line = Pin.formatEvent(e) {
+            write(line)
         }
     }
 
@@ -94,28 +94,6 @@ enum ConsoleOutput {
         case 1: "info"
         case 2: "warning"
         default: "error"
-        }
-    }
-
-    /// The event kind as the C# enum prints it (State, FileOpened, ...).
-    private static func kindName(_ k: pin_event_kind_t) -> String {
-        switch k {
-        case PIN_EVT_STATE: "State"
-        case PIN_EVT_FILE_OPENED: "FileOpened"
-        case PIN_EVT_FILE_CLOSED: "FileClosed"
-        case PIN_EVT_SCENE: "Scene"
-        case PIN_EVT_RETRY: "Retry"
-        case PIN_EVT_DECK: "Deck"
-        case PIN_EVT_INPUT_FORMAT: "InputFormat"
-        case PIN_EVT_LOG: "Log"
-        case PIN_EVT_ERROR: "Error"
-        case PIN_EVT_DONE: "Done"
-        case PIN_EVT_DEVICES: "Devices"
-        case PIN_EVT_CAPTURE_ENDED: "CaptureEnded"
-        case PIN_EVT_STEP: "Step"
-        case PIN_EVT_NO_VIDEO: "NoVideo"
-        case PIN_EVT_MESSAGE: "Message"
-        default: "\(k.rawValue)"
         }
     }
 }

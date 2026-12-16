@@ -1226,6 +1226,13 @@ typedef struct {
  * are dropped first. s may be NULL for process-wide log events. */
 PIN_API int pin_poll_event(pin_session_t *s, pin_event_t *out);
 
+/* The event as a line for the log file and the console: "Deck: Playing", "Session: capturing",
+ * "File opened: PATH", "Capture ended: ...". Returns 1, or 0 (out "") for an event that needs no
+ * line: PIN_EVT_NO_VIDEO, whose sentence PIN_EVT_CAPTURE_ENDED has just given. PIN_EVENT_LINE_MAX
+ * bytes are enough. */
+#define PIN_EVENT_LINE_MAX (PIN_PATH_MAX + 128)
+PIN_API int pin_format_event(const pin_event_t *e, char *out, size_t cap);
+
 /* Minimum level for PIN_EVT_LOG (default 1 = info). The log file (pin_log_file_start()) gets
  * info and up, and debug lines too once this is 0. */
 PIN_API void pin_set_log_level(int level);

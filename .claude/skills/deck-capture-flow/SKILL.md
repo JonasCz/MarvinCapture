@@ -28,7 +28,7 @@ session engine"). The traps:
 - A stopped deck sends no data, so the stream kind (DV/HDV) stays unknown: PLAY
   must go out before waiting for it, and rewinding must not wait for it.
 - State flow with `start_deck` + `rewind_first`: READY -> REWINDING (REW, poll to
-  STOPPED) -> READY (PLAY sent, waiting for the first frame) -> CAPTURING.
+  STOPPED, then rest `PIN_DECK_REWIND_REST_S`) -> READY (PLAY sent, waiting for the first frame) -> CAPTURING.
 - Retry of bad sections (`docs/retry.md`, `pin_retry.c`): the state stays CAPTURING; the
   engine asks for a reverse search (PIN_RETRY_ACT_SEARCH, operand `pin_retry_search_operand()`,
   sent as bytes with `deck_send_bytes()`) / REW / PLAY / STOP in `retry_tick()` (dv_tick), marks

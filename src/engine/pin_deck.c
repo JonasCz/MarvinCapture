@@ -313,6 +313,19 @@ int pin_deck_rewind_finished(pin_deck_state_t deck, int cmd_in_flight, double cm
            now_s - cmd_done_s > 3.0;
 }
 
+int pin_deck_rewind_rested(pin_deck_state_t deck, int finished, double *rest_start_s, double now_s)
+{
+    if (deck != PIN_DECK_STOPPED) {
+        *rest_start_s = 0;
+        return 0;
+    }
+    if (!finished) /* a status poll in flight: the rest goes on */
+        return 0;
+    if (*rest_start_s <= 0)
+        *rest_start_s = now_s;
+    return now_s - *rest_start_s >= PIN_DECK_REWIND_REST_S;
+}
+
 pin_deck_answer_t pin_deck_judge_answer(const uint8_t *cmd, unsigned cmd_len, const uint8_t *resp,
                                         int resp_len, int attempt)
 {

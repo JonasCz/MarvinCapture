@@ -474,6 +474,16 @@ enum Pin {
         return Event(kind: e.kind, a: Int(e.a), text: cString(e.text))
     }
 
+    /// The event as a log line ("Deck: Playing", pin_format_event), or nil if it needs none.
+    static func formatEvent(_ event: Event) -> String? {
+        var e = makeEvent()
+        e.kind = event.kind
+        e.a = Int32(event.a)
+        setCString(&e.text, event.text)
+        var buf = [CChar](repeating: 0, count: Int(PIN_PATH_MAX) + 128)   // PIN_EVENT_LINE_MAX
+        return pin_format_event(&e, &buf, buf.count) != 0 ? String(cString: buf) : nil
+    }
+
     static func setLogLevel(_ level: Int) { pin_set_log_level(Int32(level)) }
 
     /// Starts the core's log file in the per-user temporary directory (macOS deletes old files there; the

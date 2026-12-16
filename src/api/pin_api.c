@@ -1652,6 +1652,86 @@ int pin_poll_event(pin_session_t *s, pin_event_t *out)
     WATCHED(int, pin_session_poll_event(s, out));
 }
 
+static const char *state_log_text(pin_state_t s)
+{
+    switch (s) {
+    case PIN_STATE_CLOSED: return "closed";
+    case PIN_STATE_PREPARING: return "preparing the device";
+    case PIN_STATE_READY: return "ready";
+    case PIN_STATE_CAPTURING: return "capturing";
+    case PIN_STATE_STOPPING: return "finishing the files";
+    case PIN_STATE_REWINDING: return "rewinding the tape before the capture";
+    case PIN_STATE_ERROR: return "error";
+    }
+    return "unknown state";
+}
+
+int pin_format_event(const pin_event_t *e, char *out, size_t cap)
+{
+    if (!out || !cap)
+        return 0;
+    out[0] = 0;
+    if (!e)
+        return 0;
+    const char *t = e->text;
+    switch (e->kind) {
+    case PIN_EVT_STATE:
+        snprintf(out, cap, "Session: %s", state_log_text((pin_state_t)e->a));
+        break;
+    case PIN_EVT_FILE_OPENED:
+        snprintf(out, cap, "File opened: %s", t);
+        break;
+    case PIN_EVT_FILE_CLOSED:
+        if (e->a == PIN_OK)
+            snprintf(out, cap, "File closed: %s", t);
+        else
+            snprintf(out, cap, "File closed with an error (%s): %s", pin_strerror((pin_status_t)e->a), t);
+        break;
+    case PIN_EVT_SCENE:
+        snprintf(out, cap, "Scene %d started", (int)e->a);
+        break;
+    case PIN_EVT_RETRY:     /* the text says "Retry" itself */
+        snprintf(out, cap, "%s", t[0] ? t : "Retry: idle");
+        break;
+    case PIN_EVT_DECK:
+        snprintf(out, cap, "Deck: %s",
+                 e->a == PIN_DECK_UNKNOWN ? "Unknown" : pin_deck_state_name((pin_deck_state_t)e->a));
+        break;
+    case PIN_EVT_INPUT_FORMAT:
+        snprintf(out, cap, "Input signal or format changed");
+        break;
+    case PIN_EVT_LOG:
+    case PIN_EVT_MESSAGE:
+        snprintf(out, cap, "%s", t);
+        break;
+    case PIN_EVT_ERROR:
+        snprintf(out, cap, "Error: %s", t[0] ? t : pin_strerror((pin_status_t)e->a));
+        break;
+    case PIN_EVT_DONE:
+        snprintf(out, cap, "Script finished, exit code %d%s%s", (int)e->a, t[0] ? ": " : "", t);
+        break;
+    case PIN_EVT_DEVICES:
+        snprintf(out, cap, "Device list changed");
+        break;
+    case PIN_EVT_CAPTURE_ENDED:
+        snprintf(out, cap, "Capture ended: %s", t);
+        break;
+    case PIN_EVT_STEP:
+        snprintf(out, cap, "Script step %d: %s", (int)e->a + 1, t);
+        break;
+    case PIN_EVT_NO_VIDEO:
+        return 0;
+    default:
+        snprintf(out, cap, "Event %d (%d)%s%s", (int)e->kind, (int)e->a, t[0] ? ": " : "", t);
+        break;
+    }
+    pin_utf8_trim_end(out);     /* a short buffer cuts the text: not inside a character */
+    size_t n = strlen(out);
+    while (n && (out[n - 1] == '\n' || out[n - 1] == '\r' || out[n - 1] == ' '))
+        out[--n] = 0;
+    return 1;
+}
+
 static int g_log_level = 1;
 
 void pin_set_log_level(int level)

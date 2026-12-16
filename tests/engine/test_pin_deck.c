@@ -202,6 +202,16 @@ int main(void)
         CHECK(!pin_deck_rewind_finished(PIN_DECK_STOPPED, 1, 10.0, 9.0, 20.0), "command in flight");
         /* a REW that failed leaves the answer time from before the rewind began */
         CHECK(!pin_deck_rewind_finished(PIN_DECK_STOPPED, 0, 5.0, 9.0, 20.0), "REW never accepted");
+
+        /* PLAY waits until the rewound deck has rested */
+        double rest = 0;
+        CHECK(!pin_deck_rewind_rested(PIN_DECK_REWINDING, 0, &rest, 50.0) && rest == 0, "winding: no rest");
+        CHECK(!pin_deck_rewind_rested(PIN_DECK_STOPPED, 0, &rest, 51.0) && rest == 0, "not finished yet");
+        CHECK(!pin_deck_rewind_rested(PIN_DECK_STOPPED, 1, &rest, 52.0) && rest == 52.0, "the rest begins");
+        CHECK(!pin_deck_rewind_rested(PIN_DECK_STOPPED, 0, &rest, 53.0) && rest == 52.0, "a poll in flight");
+        CHECK(!pin_deck_rewind_rested(PIN_DECK_STOPPED, 1, &rest, 54.0), "still resting");
+        CHECK(pin_deck_rewind_rested(PIN_DECK_STOPPED, 1, &rest, 54.5), "rested");
+        CHECK(!pin_deck_rewind_rested(PIN_DECK_REWINDING, 0, &rest, 55.0) && rest == 0, "moved again");
     }
 
     char buf[32];

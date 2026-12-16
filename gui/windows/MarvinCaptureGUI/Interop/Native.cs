@@ -1004,6 +1004,17 @@ public static unsafe partial class Native
     }
 
     [LibraryImport(Lib)]
+    private static partial int pin_format_event(in PinEvent e, byte* out_, nuint cap);
+
+    /// <summary>The event as a log line ("Deck: Playing", pin_format_event), or null if it needs none.</summary>
+    public static string? FormatEvent(in PinEvent e)
+    {
+        const int cap = PinLimits.PathMax + 128; // PIN_EVENT_LINE_MAX
+        byte* buf = stackalloc byte[cap];
+        return pin_format_event(in e, buf, (nuint)cap) != 0 ? Utf8Fixed.Get(buf, cap) : null;
+    }
+
+    [LibraryImport(Lib)]
     private static partial void pin_set_log_level(int level);
     public static void SetLogLevel(int level) => pin_set_log_level(level);
 

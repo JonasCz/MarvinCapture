@@ -519,6 +519,9 @@ the first line of the console output. On Windows "..." > "Open current log file"
 folder" open it (Notepad++ if installed, else Notepad; Explorer); on macOS the same two items
 are in the Help menu.
 
+What the session and the deck do is logged in words (`pin_format_event()`): `Deck: Rewinding`,
+`Session: capturing`, `File opened: ...`, `Capture ended: ...`.
+
 Every dropped frame of a capture gets a warning line: how many, what happened, where (the
 tape's timecode), the file, and what is likely wrong. For example:
 

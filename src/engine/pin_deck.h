@@ -155,6 +155,14 @@ void pin_deck_probe_answer(int i, int ok, const uint8_t *resp, int resp_len, cha
 int pin_deck_rewind_finished(pin_deck_state_t deck, int cmd_in_flight, double cmd_done_s,
                              double rewind_start_s, double now_s);
 
+/* How long the deck rests between the end of a rewind and the PLAY that follows it: a camera
+ * (Panasonic NV-GS17) accepted a PLAY sent at once and then stopped again 2 s later. */
+#define PIN_DECK_REWIND_REST_S 2.5
+/* 1 once the deck has rested that long. finished is pin_deck_rewind_finished()'s answer now;
+ * *rest_start_s is when it was first true (the caller sets it to 0 when the rewind starts). A
+ * deck that moves again starts the rest over. */
+int pin_deck_rewind_rested(pin_deck_state_t deck, int finished, double *rest_start_s, double now_s);
+
 /* The response code of an AV/C answer as a word: "ACCEPTED", "REJECTED", "NOT IMPLEMENTED",
  * "IMPLEMENTED" (0c: STABLE, the answer to a SPECIFIC INQUIRY of a command it has), "INTERIM",
  * ...; "no answer" for resp_len < 1. */

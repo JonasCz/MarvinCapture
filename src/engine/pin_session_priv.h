@@ -370,6 +370,7 @@ struct pin_session {
     pin_tapeend_t tapeend;        /* did the deck leave PLAY by itself (the end of the tape)? */
     int seek_active;              /* a script's --seek runs: ask TIME CODE every 0.2 s while no pictures come */
     double rewind_wait_start_s;   /* when the current rewind was started */
+    double rewind_rest_s;         /* when it was seen finished (pin_deck_rewind_rested()); 0: not yet */
 
     /* replay (virtual device) */
     int is_replay;

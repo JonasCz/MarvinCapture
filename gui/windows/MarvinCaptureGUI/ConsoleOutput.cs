@@ -149,7 +149,10 @@ internal static partial class ConsoleOutput
             }
             return;
         }
-        Write($"event {evt.Kind} a={evt.A}" + (evt.Text.Length > 0 ? $" {evt.Text.Trim()}" : ""));
+        if (Native.FormatEvent(in evt) is { } line)
+        {
+            Write(line);
+        }
     }
 
     /// <summary>A line for the console (if any) and the log file.</summary>

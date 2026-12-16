@@ -3745,6 +3745,7 @@ static void maybe_begin_capture(pin_session_t *s, uint16_t camera_node)
             s->rewind_before_capture = 1;
             s->rewind_failed = 0;
             s->rewind_wait_start_s = pin_session_now();
+            s->rewind_rest_s = 0;
             set_state(s, PIN_STATE_REWINDING);
             deck_send(s, camera_node, PIN_DECK_CMD_REW);
         }
@@ -4325,19 +4326,28 @@ static void dv_tick(void *user)
                     "the camera did not rewind the tape (it refused the command or did not answer)",
                     auto_stop_node(s, node));
         set_state(s, PIN_STATE_READY);
-    } else if (s->state == PIN_STATE_REWINDING && s->rewind_before_capture &&
-               pin_deck_rewind_finished(s->deck, s->deck_busy || s->deck_q_valid, s->deck_cmd_done_s,
-                                        s->rewind_wait_start_s, pin_session_now())) {
+    } else if (s->state == PIN_STATE_REWINDING && s->rewind_before_capture) {
         /* Rewind finished (BOT). A status query answered within a moment of
          * the REW command can still report the old "stopped", so the deck must
-         * also have had a few seconds since REW was acknowledged.
+         * also have had a few seconds since REW was acknowledged. It then rests for
+         * PIN_DECK_REWIND_REST_S (still REWINDING) before PLAY.
          * "Automatic rewind & capture": maybe_begin_capture() sends PLAY and opens the file
          * once the stream kind is known; READY meanwhile, as for any capture that is waiting
          * for its first data. */
-        s->rewind_before_capture = 0;
-        s->rewind_done = 1;
-        set_state(s, PIN_STATE_READY);
-        maybe_begin_capture(s, node);
+        double tn = pin_session_now(), rest_was = s->rewind_rest_s;
+        int finished = pin_deck_rewind_finished(s->deck, s->deck_busy || s->deck_q_valid,
+                                                s->deck_cmd_done_s, s->rewind_wait_start_s, tn);
+        int rested = pin_deck_rewind_rested(s->deck, finished, &s->rewind_rest_s, tn);
+        if (rest_was <= 0 && s->rewind_rest_s > 0)
+            pin_logf(PIN_LOG_INFO, "session: the tape is rewound; PLAY follows in %.1f s\n",
+                     PIN_DECK_REWIND_REST_S);
+        if (rested) {
+            pin_logf(PIN_LOG_INFO, "session: sending PLAY, waiting for the first picture\n");
+            s->rewind_before_capture = 0;
+            s->rewind_done = 1;
+            set_state(s, PIN_STATE_READY);
+            maybe_begin_capture(s, node);
+        }
     }
     pin_session_unlock(s);
     /* a capture that ended without the flush above (Stop, an error): see dv_reasm_discard() */

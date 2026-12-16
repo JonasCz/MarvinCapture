@@ -250,12 +250,16 @@ from the stream loop's tick hook, about every 100 ms). Rules that matter:
   overwrote the command before it was sent). `deck_send()` drops an in-flight
   status query, or queues behind an in-flight command.
 - **Automatic rewind & capture** (`start_deck` + `rewind_first`): REW at once
-  (no stream needed), poll the state until STOPPED (BOT), then PLAY, then open
+  (no stream needed), poll the state until STOPPED (BOT), wait 2.5 s, then PLAY, then open
   the file as soon as the first frame says DV or HDV (a stopped deck sends
   nothing, so the stream kind is unknown until PLAY: REW must not wait for it
-  and PLAY goes out right after BOT). BOT is accepted only 3 s after REW was
+  and PLAY does not wait for a stream either). BOT is accepted only 3 s after REW was
   acknowledged, because a status query right after REW can still say
-  "stopped". The session is REWINDING during the rewind, then internally READY
+  "stopped". The 2.5 s (`PIN_DECK_REWIND_REST_S`, `pin_deck_rewind_rested()`) let the
+  mechanism settle: a Panasonic NV-GS17 (2026-12-15) accepted a PLAY sent at once after a
+  44 s rewind and reported "stopped" 2 s later, so the capture ran into the no-signal
+  timeout. That the early PLAY was the cause is a guess, and the delay has not been tried on
+  the camera yet. The session is REWINDING during the rewind, then internally READY
   (PLAY sent, waiting for the first frame) before CAPTURING. The API reports
   CAPTURING for that gap (`visible_state()`: READY with `capture_want_start`),
   so no UI or script sees an idle session. `last_data_s` (no-signal timer) is

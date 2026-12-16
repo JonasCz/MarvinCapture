@@ -629,8 +629,38 @@ static void test_control_defaults(void)
     CHECK(pin_control_defaults(PIN_CTL_HUE, &i) == PIN_ERR_ARG, "short struct");
 }
 
+static const char *event_line(pin_event_kind_t kind, int a, const char *text)
+{
+    static char b[PIN_EVENT_LINE_MAX];
+    pin_event_t e;
+    memset(&e, 0, sizeof(e));
+    e.size = sizeof(e);
+    e.kind = kind;
+    e.a = a;
+    snprintf(e.text, sizeof(e.text), "%s", text);
+    return pin_format_event(&e, b, sizeof(b)) ? b : "(none)";
+}
+
+static void test_event_lines(void)
+{
+    CHECK_STR(event_line(PIN_EVT_DECK, PIN_DECK_STOPPED, ""), "Deck: Stopped", "deck");
+    CHECK_STR(event_line(PIN_EVT_DECK, PIN_DECK_UNKNOWN, ""), "Deck: Unknown", "deck unknown");
+    CHECK_STR(event_line(PIN_EVT_STATE, PIN_STATE_CAPTURING, ""), "Session: capturing", "state");
+    CHECK_STR(event_line(PIN_EVT_FILE_OPENED, 0, "a.avi"), "File opened: a.avi", "opened");
+    CHECK_STR(event_line(PIN_EVT_FILE_CLOSED, PIN_OK, "a.avi"), "File closed: a.avi", "closed");
+    CHECK_STR(event_line(PIN_EVT_FILE_CLOSED, PIN_ERR_USB, "a.avi"),
+              "File closed with an error (USB error): a.avi", "closed badly");
+    CHECK_STR(event_line(PIN_EVT_SCENE, 2, ""), "Scene 2 started", "scene");
+    CHECK_STR(event_line(PIN_EVT_STEP, 0, "rew"), "Script step 1: rew", "step");
+    CHECK_STR(event_line(PIN_EVT_DONE, 0, ""), "Script finished, exit code 0", "done");
+    CHECK_STR(event_line(PIN_EVT_ERROR, PIN_ERR_USB, ""), "Error: USB error", "error without text");
+    CHECK_STR(event_line(PIN_EVT_ERROR, PIN_ERR_USB, "gone\n"), "Error: gone", "line end trimmed");
+    CHECK_STR(event_line(PIN_EVT_NO_VIDEO, PIN_STOP_NO_SIGNAL, "x"), "(none)", "said already");
+}
+
 int main(void)
 {
+    test_event_lines();
     test_state_and_short();
     test_signal();
     test_preview_message();

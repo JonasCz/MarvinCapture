@@ -500,14 +500,11 @@ static void log_event(const pin_event_t *e)
         __android_log_print(prio, "marvin-core", "%s", e->text);
         return;   /* the core has written it to the log file itself */
     }
-    char line[PIN_TEXT_MAX + 64];
-    if (e->kind == PIN_EVT_ERROR) {
-        __android_log_print(ANDROID_LOG_ERROR, "marvin-core", "error %d: %s", e->a, e->text);
-        snprintf(line, sizeof(line), "event Error a=%d %s", e->a, e->text);
-    } else {
-        __android_log_print(ANDROID_LOG_DEBUG, "marvin-core", "event %d a=%d %s", (int)e->kind, e->a, e->text);
-        snprintf(line, sizeof(line), "event %d a=%d %s", (int)e->kind, e->a, e->text);
-    }
+    char line[PIN_EVENT_LINE_MAX];
+    if (!pin_format_event(e, line, sizeof(line)))
+        return;
+    __android_log_print(e->kind == PIN_EVT_ERROR ? ANDROID_LOG_ERROR : ANDROID_LOG_DEBUG,
+                        "marvin-core", "%s", line);
     pin_log_file_write(line);
 }
 
