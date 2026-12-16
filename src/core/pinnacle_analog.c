@@ -336,6 +336,26 @@ static pinnacle_status_t saa_apply_input(pinnacle_analog_t *a)
     return saa_write_regs(a, regs, sizeof(regs));
 }
 
+/* Decoder reset and full set-up for cfg (input, standard, picture), as the analog bring-up does,
+ * without the capture block: for own FPGA designs (pinnacle_rawcap.c). */
+pinnacle_status_t pinnacle_analog_decoder_setup(pinnacle_device_t *dev, const pinnacle_analog_config_t *cfg)
+{
+    pinnacle_analog_t a;
+    memset(&a, 0, sizeof(a));
+    a.dev = dev;
+    a.cfg = *cfg;
+    pinnacle_status_t st = pinnacle_cfg_chip_reset(dev, decoder_addr(dev));
+    if (st != PINNACLE_OK)
+        return st;
+    sleep_ms(60);
+    if ((st = saa_write_table(&a, saa7113_init, sizeof(saa7113_init) / sizeof(saa7113_init[0]))) != PINNACLE_OK ||
+        (st = saa_apply_standard(&a)) != PINNACLE_OK ||
+        (st = saa_apply_input(&a)) != PINNACLE_OK ||
+        (st = saa_apply_picture(&a)) != PINNACLE_OK)
+        return st;
+    return PINNACLE_OK;
+}
+
 /* For analog playout (pinnacle_render.c): the decoder's 27 MHz line-locked clock runs the FPGA
  * and the encoder, so it must be set up and free-running even though nothing is captured. What
  * the vendor does at render start (FUN_0001d2a8 with stream 2): the decoder at the output's

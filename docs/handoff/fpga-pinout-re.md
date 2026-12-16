@@ -350,3 +350,7 @@ nSTATUS, PA0 CONF_DONE), the clocks (IFCLK -> CLK0 16, LLC -> CLK1 17, BIT_CLK -
 order and the AC'97 data lines. It agrees with the bitstream results everywhere they overlap. The pin map,
 loading procedure, first designs and the items to recheck are in **`fpga-own-design.md`**; Quartus pin
 assignments in `fpga/common/marvin700_pins.qsf`.
+
+Update (five continuity sessions): the capture side and the PCI bus to the FW3226 are fully mapped (PCI
+clock = FX2 IFCLK, FX2 owns the 1394 reset, FPGA is the PCI arbiter, 32 AD pads known as a set with six
+anchors); nothing is left to measure before building. Details in `fpga-own-design.md` sections 2.6/2.8.

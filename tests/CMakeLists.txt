@@ -84,6 +84,11 @@ add_executable(test_saa7113_regs test_saa7113_regs.c)
 target_link_libraries(test_saa7113_regs PRIVATE pinnacle_core)
 add_test(NAME test_saa7113_regs COMMAND test_saa7113_regs)
 
+# The rawcap packet stream (src/core/rawcap_stream.c): unpacking, headers, gaps.
+add_executable(test_rawcap_stream test_rawcap_stream.c)
+target_link_libraries(test_rawcap_stream PRIVATE pinnacle_core)
+add_test(NAME test_rawcap_stream COMMAND test_rawcap_stream)
+
 add_executable(test_render_regs test_render_regs.c)
 target_link_libraries(test_render_regs PRIVATE pinnacle_core)
 add_test(NAME test_render_regs COMMAND test_render_regs)

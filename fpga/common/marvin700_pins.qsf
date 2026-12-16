@@ -39,11 +39,11 @@ set_location_assignment PIN_129 -to pktend       ;# FX2 PA6/PKTEND (pin 39)
 set_location_assignment PIN_141 -to flaga        ;# FX2 CTL0/FLAGA (pin 29)
 set_location_assignment PIN_140 -to flagb        ;# FX2 CTL1/FLAGB (pin 30)
 set_location_assignment PIN_139 -to flagc        ;# FX2 CTL2/FLAGC (pin 31)
-set_location_assignment PIN_124 -to flagd        ;# FX2 PA7/FLAGD (pin 40) = also FW3226 INTA#: input only
+set_location_assignment PIN_124 -to flagd        ;# FX2 PA7/FLAGD (pin 40) = also FW3226 INTA#: input only, never drive
 
 # --- FX2 GPIO ------------------------------------------------------------------------------------
-set_location_assignment PIN_134 -to fx2_pa3      ;# FX2 PA3 (pin 36): vendor "reset 0xf0" line, a global net in the vendor designs
-set_location_assignment PIN_133 -to fx2_pa1      ;# FX2 PA1/INT1# (pin 34): FPGA output in all vendor designs
+set_location_assignment PIN_134 -to fx2_pa3      ;# FX2 PA3 (pin 36): global net in the vendor designs; the 'reset 0xf0' line (opcodes 03/04)
+set_location_assignment PIN_133 -to fx2_pa1      ;# FX2 PA1/INT1# (pin 34): FPGA output in all vendor designs; interrupt/status to the 8051
 
 # --- SAA7113 video port (8-bit ITU-656, 47 ohm series packs RN5/RN6; shared with the ADV7179) -----
 set_location_assignment PIN_52  -to vpo[0]       ;# U6 pin 22
@@ -58,8 +58,29 @@ set_location_assignment PIN_55  -to vpo[7]       ;# U6 pin 12
 # --- EMP202 AC-link (codec is clock master: BIT_CLK comes from its crystal) ---------------------
 set_location_assignment PIN_57  -to ac_sdata_out ;# U1 pin 5 (FPGA output)
 set_location_assignment PIN_59  -to ac_sdata_in  ;# U1 pin 8 (FPGA input)
-set_location_assignment PIN_61  -to ac_sync      ;# U1 pin 10, 10k pull-down. INFERRED from the bitstream, recheck
+set_location_assignment PIN_61  -to ac_sync      ;# U1 pin 10 (10k pull-down at the codec)
 
-# --- register access: I2C slave (host uses FX2 I2C, address 0xf0 write / 0xf1 read) ------------
-set_location_assignment PIN_142 -to i2c_scl      ;# INFERRED (bitstream: registered input), recheck
-set_location_assignment PIN_143 -to i2c_sda      ;# INFERRED (bitstream: in + out + OE), drive open-drain only
+# --- I2C bus with the SAA7113 (0x4a) and ADV7179 (0x54); master = FX2; our slave address 0xf0 ------
+set_location_assignment PIN_142 -to i2c_scl      ;# SAA7113 24 (50 ohm) + ADV7179 21 (measured). INPUT ONLY, never drive
+set_location_assignment PIN_143 -to i2c_sda      ;# SAA7113 23 / ADV7179 22 (inferred). Open-drain only
+
+# --- PCI to the FW3226 (only for an own 1394 design; measured lines) ---------------------------
+set_location_assignment PIN_92  -to pci_clk      ;# CLK3: PCI clock = FX2 IFCLK 30 MHz (50 ohm), also FW3226 PCLK (pin 11)
+set_location_assignment PIN_100 -to pci_frame_n
+set_location_assignment PIN_99  -to pci_irdy_n
+set_location_assignment PIN_98  -to pci_trdy_n
+set_location_assignment PIN_97  -to pci_devsel_n
+set_location_assignment PIN_96  -to pci_stop_n
+set_location_assignment PIN_94  -to pci_cbe_n[1]
+set_location_assignment PIN_91  -to pci_cbe_n[2]
+set_location_assignment PIN_111 -to pci_cbe_n[0]
+set_location_assignment PIN_75  -to pci_cbe_n[3]
+set_location_assignment PIN_125 -to pci_gnt_n    ;# FPGA is the arbiter; REQ# is not wired; PRST# is FX2 PD2
+set_location_assignment PIN_67  -to pci_ad[0]
+set_location_assignment PIN_68  -to pci_ad[1]
+set_location_assignment PIN_85  -to pci_ad[15]
+set_location_assignment PIN_109 -to pci_ad[22]
+set_location_assignment PIN_110 -to pci_ad[23]
+set_location_assignment PIN_112 -to pci_ad[24]
+# Other AD bits: the remaining ohci pads 69-74, 76-79, 82-84, 103-108, 113-114, 119-123 (order from a
+# config read, fpga-own-design.md 2.8). PAR: probably 126 (unconfirmed).

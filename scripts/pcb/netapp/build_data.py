@@ -36,7 +36,12 @@ for i in range(8):
     FX2_NAMES[45 + i] = 'PD%d' % i
 
 U6_NAMES = {12: 'VPO7', 13: 'VPO6', 14: 'VPO5', 15: 'VPO4', 17: 'LLC', 19: 'VPO3', 20: 'VPO2', 21: 'VPO1',
-            22: 'VPO0', 25: 'RTCO', 26: 'RTS0', 27: 'RTS1', 32: 'XTALI', 40: 'CE'}
+            22: 'VPO0', 23: 'SDA', 24: 'SCL', 25: 'RTCO', 26: 'RTS0', 27: 'RTS1', 32: 'XTALI', 40: 'CE'}
+U7_NAMES = {1: 'CLOCK', 2: 'VAA', 3: 'P5', 4: 'P6', 5: 'P7', 6: 'GND', 7: 'GND', 8: 'GND', 9: 'GND', 10: 'VAA',
+             11: 'GND', 12: 'GND', 13: 'HSYNC#', 14: 'FIELD/VSYNC#', 15: 'BLANK#', 16: 'ALSB', 17: 'GND', 18: 'VAA',
+             19: 'GND', 20: 'RESET#', 21: 'SCLOCK', 22: 'SDATA', 23: 'COMP', 24: 'DAC C', 25: 'VAA', 26: 'GND',
+             27: 'VAA', 28: 'DAC B', 29: 'DAC A', 30: 'VREF', 31: 'RSET', 32: 'SCRESET/RTC', 33: 'TTXREQ', 34: 'TTX',
+             35: 'P0', 36: 'P1', 37: 'P2', 38: 'P3', 39: 'P4', 40: 'GND'}
 U1_NAMES = {2: 'XTL-IN', 3: 'XTL-OUT', 5: 'SDATA_OUT', 6: 'BIT_CLK', 8: 'SDATA_IN', 10: 'SYNC', 11: 'RESET#'}
 
 
@@ -55,7 +60,7 @@ MULTI = ({'U6:%d' % p for p in (12, 13, 14, 15, 17, 19, 20, 21, 22)} | {'U4:%d' 
          {'U4:%d' % p for p in (16, 17, 92, 93, 142, 143)} |
          {'FX2:%d' % p for p in [13, 15, 16, 42] + list(range(45, 53))} |
          {'U7:%d' % p for p in range(1, 41)} | {'ST13:SCL', 'ST13:SDA', 'U1:11', 'U6:40'} |
-         {'U4:124', 'U3:6', 'U4:125', 'U4:92', 'U3:11'})   # INTA# also reaches FX2 PA7; PCLK may loop back
+         {'U4:124', 'U3:6', 'U4:125', 'U4:92', 'U3:11', 'FX2:36', 'FX2:34', 'U4:133', 'U4:134'})   # INTA# also reaches FX2 PA7; PCLK may loop back
 
 
 def prio(k, chip, nm):
@@ -137,6 +142,14 @@ def suggestions(fw):
         guess['AD[%d]' % (15 - i)] = p
     for i, p in enumerate(range(74, 66, -1)):
         guess['AD[%d]' % (7 - i)] = p
+    add(key('U3', 23), u4(111, 75)); add(key('U3', 58), u4(75))
+    add(key('U3', 69), u4(67, 68)); add(key('U3', 68), u4(68, 67))
+    add(key('U3', 11), [key('FX2', 54), key('FX2', 13)] + u4(92))
+    add(key('U3', 7), u4(123)); add(key('U3', 8), u4(122))
+    add(key('U4', 142), [key('U6', 24)]); add(key('U4', 143), [key('U6', 23)])
+    add(key('ST13', 'SCL'), u4(142) + [key('U6', 24), key('U7', 21)])
+    add(key('ST13', 'SDA'), u4(143) + [key('U6', 23), key('U7', 22)])
+    add(key('U4', 143), [key('U6', 23), key('U7', 22)])
     traced, _ = pci_candidates()
     for k, (ids, _) in traced.items():
         if ids:
@@ -158,34 +171,13 @@ def suggestions(fw):
 # What to measure now.  crucial: needed for a first own design and not settled by photos + bitstream;
 # later: only for PCI/1394, playout or JTAG work; everything else is settled or safely guessable
 # (FX2 FD bus = U4 144,1-7 from photos + bitstream; FX2 strobes/flags/IFCLK measured).
-CRUCIAL = {
-    'FX2:15': 'I2C SCL: resistance mode against U4 142 and the SAA7113 SCL (series R expected)',
-    'FX2:16': 'I2C SDA: resistance mode against U4 143 and the SAA7113 SDA',
-    'U1:10': 'AC-link SYNC: expected U4 61 (bitstream)',
-    'U1:6': 'BIT_CLK: recheck U4 93 (the tracer marker was half a pitch off before the chips.py fix)',
-}
+CRUCIAL = {}
+# 1394 / PCI: needed so an own 1394 design does not get stuck (fpga-own-design.md 2.8, section 6)
+# (fifth session: PCI clock = FX2 IFCLK, GNT# not on ST13: nothing crucial left)
+LATER_PCI = {}
 _traced, _ = pci_candidates()
-# Minimal PCI set: one end per bundle whose trace order is fixed (the rest follows; AD bit order is then
-# checked from a config read of the FW3226's known ID/class constants), plus every signal with no usable
-# photo route (via-routed, handshake, clock, arbiter). IDSEL (U3 24) is a resistor to an AD line: found
-# by trying the 32 AD bits in software. PAR (46) is not needed for a first config read.
-PCI_MIN = {
-    21: 'upper bundle end (AD24, expect U4 109); the other end is U4 124 = INTA#, already measured',
-    69: 'lower bundle end (AD0, expect U4 67)',
-    48: '48/49/50 group (AD15-13, expect U4 85)',
-    26: 'middle bundle end (AD22, expect U4 108, +-1)',
-    23: 'C/BE3#: via-routed',
-    25: 'AD23: via-routed (U4 125 or 111?)',
-    36: 'C/BE2#: via-routed',
-    37: 'FRAME#: via-routed',
-    39: 'IRDY#', 40: 'TRDY#', 41: 'DEVSEL#', 42: 'STOP#', 47: 'C/BE1#',
-    11: 'PCI clock: from U4 125, U4 92, or the FX2 IFCLK net?',
-    9: 'REQ#: inner layer (U4 126?)',
-}
-for _p, _why in PCI_MIN.items():
-    _c = _traced.get('U3:%d' % _p, ([], ''))[1]
-    CRUCIAL['U3:%d' % _p] = 'PCI ' + _why + ('. ' + _c if _c else '')
 LATER = {'U6:25': 'RTCO', 'U6:26': 'RTS0', 'U6:27': 'RTS1', 'U6:40': 'CE (from FX2 PD?)'}
+LATER.update(LATER_PCI)
 for p in (13, 14, 24, 86, 87):
     LATER['U4:%d' % p] = 'FPGA config pin (only for an own FX2 loader)'
 for p in range(1, 11):
@@ -194,7 +186,7 @@ for p in range(1, 11):
 
 def main(fwmd, out):
     fw = fw_names(fwmd)
-    names = {'U4': U4_NAMES, 'FX2': FX2_NAMES, 'U6': U6_NAMES, 'U1': U1_NAMES, 'U3': fw, 'U7': {}}
+    names = {'U4': U4_NAMES, 'FX2': FX2_NAMES, 'U6': U6_NAMES, 'U1': U1_NAMES, 'U3': fw, 'U7': U7_NAMES}
     pins = []
     for chip in ('U4', 'FX2', 'U3', 'U1', 'U6', 'U7'):
         for p, (xy, n) in chips.pins(chip).items():
@@ -208,7 +200,7 @@ def main(fwmd, out):
         pins.append({'id': key('ST5', i), 'chip': 'ST5', 'pin': i, 'name': '', 'prio': 'later', 'why': 'JTAG header', 'multi': False, 'x': 3036 + col * 127,
                      'y': 4990 + row * 127, 'nx': -1 if col == 0 else 1, 'ny': 0, 'power': False})
     for nm, x in (('SCL', 360), ('GND', 485), ('3V3', 610), ('SDA', 735)):
-        pins.append({'id': key('ST13', nm), 'chip': 'ST13', 'pin': nm, 'name': nm, 'prio': 'done', 'why': '', 'multi': key('ST13', nm) in MULTI, 'x': x, 'y': 2800,
+        pins.append({'id': key('ST13', nm), 'chip': 'ST13', 'pin': nm, 'name': nm, 'prio': prio(key('ST13', nm), 'ST13', nm), 'why': CRUCIAL.get(key('ST13', nm), ''), 'multi': key('ST13', nm) in MULTI, 'x': x, 'y': 2800,
                      'nx': 0, 'ny': -1, 'power': nm in ('GND', '3V3')})
     # findings from the first continuity session (probe-list.md)
     found = [('FX2:13', 'U4:16', '50 ohm'), ('U4:134', 'FX2:36', ''), ('U4:132', 'FX2:35', ''),
