@@ -1,0 +1,77 @@
+/* marvindecode: the software video decoder for raw analog capture (decode/ycdecode, Rust).
+ * MarvinCapture loads it at run time (src/engine/pin_swdec.c); this header is the C ABI.
+ * Keep in step with src/lib.rs; MCD_ABI_VERSION changes with any struct or function. */
+
+#ifndef MARVINDECODE_H
+#define MARVINDECODE_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define MCD_ABI_VERSION 1u
+
+#define MCD_NO_TBC        1u   /* lines cut at the flywheel's prediction, not each one measured */
+#define MCD_NO_DELAY_LINE 2u   /* no PAL delay line */
+#define MCD_FORCE_COLOUR  4u   /* no colour killer */
+
+typedef struct {
+    uint32_t size;          /* sizeof(mcd_config_t) */
+    int standard;           /* 0 PAL, 1 NTSC (not done yet) */
+    int input;              /* 0 composite (not done yet), 1 S-Video */
+    int y_phase;            /* -1 find it from the sync tips, 0 / 1 the byte of each pair with Y */
+    float chroma_delay;     /* C against Y, samples */
+    float h_offset;         /* picture position, samples (positive: moves left) */
+    float saturation, contrast, brightness;  /* 1, 1, 0 = nominal; brightness in output codes */
+    uint32_t flags;         /* MCD_* */
+} mcd_config_t;
+
+#define MCD_FRAME_REPEATED  1u   /* a stand-in on the frame grid (the source gave none) */
+#define MCD_FRAME_NO_HLOCK  2u
+#define MCD_FRAME_NO_VLOCK  4u
+#define MCD_FRAME_NO_COLOUR 8u
+
+typedef struct {
+    uint32_t size;
+    int width, height;      /* 720 x 576 */
+    uint32_t flags;         /* MCD_FRAME_* */
+    const uint8_t *yuyv;    /* width * 2 bytes a row, both fields woven, top field first;
+                               valid until the next call on this decoder */
+    uint64_t pair_pos;      /* sample-pair counter where the frame starts */
+    uint64_t index;         /* position on the frame grid (625 x 864 pairs a frame) */
+} mcd_frame_t;
+
+typedef struct {
+    uint32_t size;
+    int y_phase;            /* -1 not known yet */
+    int h_locked, v_locked, colour;
+    int gain_step_db10;     /* front-end gain change the decoder asks for (0 none); cleared once read */
+    uint64_t pairs_in, lines, lines_coasted, frames_out, frames_repeated, frames_dropped;
+    float sync_tip, blanking, burst;   /* ADC codes */
+    float jitter_rms;       /* line jiggle the TBC removed, samples RMS (since the last call) */
+    float line_period;      /* samples */
+    float tip_clip, white_clip;        /* fractions clipped at the ADC's ends, last second */
+} mcd_status_t;
+
+typedef struct mcd_decoder mcd_decoder_t;
+
+uint32_t mcd_abi_version(void);
+const char *mcd_cpu_level(void);                      /* "x86-64-v3", "x86-64-v2", "aarch64" */
+int mcd_config_defaults(mcd_config_t *cfg);           /* cfg->size set first */
+mcd_decoder_t *mcd_create(const mcd_config_t *cfg);
+void mcd_destroy(mcd_decoder_t *d);
+int mcd_set_config(mcd_decoder_t *d, const mcd_config_t *cfg); /* picture options while running */
+int mcd_push(mcd_decoder_t *d, const uint8_t *data, size_t len); /* raw bytes; frames ready or -1 */
+int mcd_pull_frame(mcd_decoder_t *d, mcd_frame_t *out);         /* 1 got one, 0 none */
+int mcd_get_status(mcd_decoder_t *d, mcd_status_t *out);
+void mcd_gain_changed(mcd_decoder_t *d);
+double mcd_benchmark(double seconds);                 /* speed in multiples of real time */
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif

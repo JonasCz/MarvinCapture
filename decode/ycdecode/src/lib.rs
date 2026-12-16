@@ -1,0 +1,248 @@
+//! marvindecode: the software video decoder for MarvinCapture's raw analog capture (the rawcap
+//! FPGA design, SAA7113 in ADC bypass, line-locked). Rust, loaded by MarvinCapture at run time
+//! through the C ABI below (`include/marvindecode.h`); one build per CPU level.
+
+pub mod bench;
+pub mod decoder;
+mod resample;
+
+use decoder::{Config, Decoder, Frame, Input, Standard};
+use std::ffi::{c_char, c_int};
+use std::panic::{catch_unwind, AssertUnwindSafe};
+
+/// Bumped on any change of the C structs or functions.
+pub const MCD_ABI_VERSION: u32 = 1;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct McdConfig {
+    pub size: u32,
+    pub standard: c_int, // 0 PAL, 1 NTSC
+    pub input: c_int,    // 0 composite, 1 S-Video
+    pub y_phase: c_int,  // -1 find it, 0 / 1 the byte with Y
+    pub chroma_delay: f32,
+    pub h_offset: f32,
+    pub saturation: f32,
+    pub contrast: f32,
+    pub brightness: f32,
+    pub flags: u32, // MCD_NO_TBC, MCD_NO_DELAY_LINE, MCD_FORCE_COLOUR
+}
+
+pub const MCD_NO_TBC: u32 = 1;
+pub const MCD_NO_DELAY_LINE: u32 = 2;
+pub const MCD_FORCE_COLOUR: u32 = 4;
+
+#[repr(C)]
+pub struct McdFrame {
+    pub size: u32,
+    pub width: c_int,
+    pub height: c_int,
+    pub flags: u32,
+    pub yuyv: *const u8, // width * 2 bytes a row; valid until the next mcd_ call on this decoder
+    pub pair_pos: u64,
+    pub index: u64,
+}
+
+#[repr(C)]
+pub struct McdStatus {
+    pub size: u32,
+    pub y_phase: c_int,
+    pub h_locked: c_int,
+    pub v_locked: c_int,
+    pub colour: c_int,
+    pub gain_step_db10: c_int,
+    pub pairs_in: u64,
+    pub lines: u64,
+    pub lines_coasted: u64,
+    pub frames_out: u64,
+    pub frames_repeated: u64,
+    pub frames_dropped: u64,
+    pub sync_tip: f32,
+    pub blanking: f32,
+    pub burst: f32,
+    pub jitter_rms: f32,
+    pub line_period: f32,
+    pub tip_clip: f32,
+    pub white_clip: f32,
+}
+
+pub struct McdDecoder {
+    dec: Decoder,
+    held: Option<Frame>,
+}
+
+fn to_config(c: &McdConfig) -> Config {
+    Config {
+        standard: if c.standard == 1 { Standard::Ntsc } else { Standard::Pal },
+        input: if c.input == 0 { Input::Composite } else { Input::SVideo },
+        y_phase: if c.y_phase == 0 || c.y_phase == 1 { Some(c.y_phase as usize) } else { None },
+        chroma_delay: c.chroma_delay,
+        h_offset: c.h_offset,
+        saturation: c.saturation,
+        contrast: c.contrast,
+        brightness: c.brightness,
+        tbc: c.flags & MCD_NO_TBC == 0,
+        delay_line: c.flags & MCD_NO_DELAY_LINE == 0,
+        force_colour: c.flags & MCD_FORCE_COLOUR != 0,
+    }
+}
+
+fn guard<T>(fallback: T, f: impl FnOnce() -> T) -> T {
+    catch_unwind(AssertUnwindSafe(f)).unwrap_or(fallback)
+}
+
+#[no_mangle]
+pub extern "C" fn mcd_abi_version() -> u32 {
+    MCD_ABI_VERSION
+}
+
+/// The CPU level this build was made for ("x86-64-v3", "x86-64-v2", "aarch64", ...).
+#[no_mangle]
+pub extern "C" fn mcd_cpu_level() -> *const c_char {
+    let s: &'static [u8] = if cfg!(all(target_arch = "x86_64", target_feature = "avx2", target_feature = "fma")) {
+        b"x86-64-v3\0"
+    } else if cfg!(all(target_arch = "x86_64", target_feature = "sse4.2")) {
+        b"x86-64-v2\0"
+    } else if cfg!(target_arch = "x86_64") {
+        b"x86-64\0"
+    } else if cfg!(target_arch = "aarch64") {
+        b"aarch64\0"
+    } else {
+        b"other\0"
+    };
+    s.as_ptr() as *const c_char
+}
+
+/// Defaults into *cfg (cfg->size must be set).
+#[no_mangle]
+pub unsafe extern "C" fn mcd_config_defaults(cfg: *mut McdConfig) -> c_int {
+    if cfg.is_null() || (*cfg).size as usize != std::mem::size_of::<McdConfig>() {
+        return -1;
+    }
+    *cfg = McdConfig {
+        size: std::mem::size_of::<McdConfig>() as u32,
+        standard: 0,
+        input: 1,
+        y_phase: -1,
+        chroma_delay: 0.0,
+        h_offset: 0.0,
+        saturation: 1.0,
+        contrast: 1.0,
+        brightness: 0.0,
+        flags: 0,
+    };
+    0
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn mcd_create(cfg: *const McdConfig) -> *mut McdDecoder {
+    if cfg.is_null() || (*cfg).size as usize != std::mem::size_of::<McdConfig>() {
+        return std::ptr::null_mut();
+    }
+    let c = to_config(&*cfg);
+    guard(std::ptr::null_mut(), || Box::into_raw(Box::new(McdDecoder { dec: Decoder::new(c), held: None })))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn mcd_destroy(d: *mut McdDecoder) {
+    if !d.is_null() {
+        drop(Box::from_raw(d));
+    }
+}
+
+/// Picture options while running (the standard, input and Y phase stay as created).
+#[no_mangle]
+pub unsafe extern "C" fn mcd_set_config(d: *mut McdDecoder, cfg: *const McdConfig) -> c_int {
+    if d.is_null() || cfg.is_null() || (*cfg).size as usize != std::mem::size_of::<McdConfig>() {
+        return -1;
+    }
+    let c = to_config(&*cfg);
+    guard(-1, || {
+        (*d).dec.set_config(c);
+        0
+    })
+}
+
+/// Raw stream bytes in capture order. Returns the number of frames ready, -1 on error.
+#[no_mangle]
+pub unsafe extern "C" fn mcd_push(d: *mut McdDecoder, data: *const u8, len: usize) -> c_int {
+    if d.is_null() || (data.is_null() && len > 0) {
+        return -1;
+    }
+    let s = if len == 0 { &[][..] } else { std::slice::from_raw_parts(data, len) };
+    guard(-1, || {
+        (*d).held = None;
+        (*d).dec.push(s);
+        (*d).dec.frames_ready() as c_int
+    })
+}
+
+/// The next finished frame: 1 = *out filled, 0 = none.
+#[no_mangle]
+pub unsafe extern "C" fn mcd_pull_frame(d: *mut McdDecoder, out: *mut McdFrame) -> c_int {
+    if d.is_null() || out.is_null() || (*out).size as usize != std::mem::size_of::<McdFrame>() {
+        return -1;
+    }
+    guard(-1, || {
+        let dd = &mut *d;
+        dd.held = dd.dec.next_frame();
+        match &dd.held {
+            None => 0,
+            Some(f) => {
+                let o = &mut *out;
+                o.width = f.width as c_int;
+                o.height = f.height as c_int;
+                o.flags = f.flags;
+                o.yuyv = f.yuyv.as_ptr();
+                o.pair_pos = f.pair_pos;
+                o.index = f.index;
+                1
+            }
+        }
+    })
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn mcd_get_status(d: *mut McdDecoder, out: *mut McdStatus) -> c_int {
+    if d.is_null() || out.is_null() || (*out).size as usize != std::mem::size_of::<McdStatus>() {
+        return -1;
+    }
+    guard(-1, || {
+        let s = (*d).dec.status();
+        let o = &mut *out;
+        o.y_phase = s.y_phase;
+        o.h_locked = s.h_locked as c_int;
+        o.v_locked = s.v_locked as c_int;
+        o.colour = s.colour as c_int;
+        o.gain_step_db10 = s.gain_step_db10;
+        o.pairs_in = s.pairs_in;
+        o.lines = s.lines;
+        o.lines_coasted = s.lines_coasted;
+        o.frames_out = s.frames_out;
+        o.frames_repeated = s.frames_repeated;
+        o.frames_dropped = s.frames_dropped;
+        o.sync_tip = s.sync_tip;
+        o.blanking = s.blanking;
+        o.burst = s.burst;
+        o.jitter_rms = s.jitter_rms;
+        o.line_period = s.line_period;
+        o.tip_clip = s.tip_clip;
+        o.white_clip = s.white_clip;
+        0
+    })
+}
+
+/// The front-end gain changed: the level statistics start over.
+#[no_mangle]
+pub unsafe extern "C" fn mcd_gain_changed(d: *mut McdDecoder) {
+    if !d.is_null() {
+        (*d).dec.gain_changed();
+    }
+}
+
+/// Decode `seconds` of synthetic PAL S-Video (made on the fly) on one thread; returns the speed
+/// as a multiple of real time (2.0 = twice as fast as needed), or a negative value on error.
+#[no_mangle]
+pub extern "C" fn mcd_benchmark(seconds: f64) -> f64 {
+    guard(-1.0, || bench::run(seconds))
+}

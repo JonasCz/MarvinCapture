@@ -5,9 +5,7 @@ built here alongside the capture side so the two can change together: the captur
 (`BASE.u8`, `BASE.wav`, `BASE.txt`, `BASE.stamps.csv`, `BASE.clock.csv`), the Y/C pair order,
 free-run vs line-locked, and the decoder's needs feed back into the FPGA design and the CLI.
 
-Nothing of the decoder itself exists yet; this folder starts with the test captures and the
-tools used on them so far (moved in from a separate `y-c-decode-rs` folder, 2026-12-16).
-
+- `ycdecode/`: the decoder (Rust, a run-time loaded library + the `ycdec` tool); see its README.
 - `tools/cvbs_fixed.py`: runs cvbs-decode (from vhs-decode) with fixed black / sync-tip levels
   instead of its per-field auto sync. Run it with the vhs-decode venv's python:
   `python cvbs_fixed.py BLANK_CODE TIP_CODE <cvbs-decode args>`.

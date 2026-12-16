@@ -1,0 +1,125 @@
+//! Synthetic PAL S-Video for the benchmark and the tests: line-locked Y/C byte pairs (Y first)
+//! with colour bars, a moving ramp, optional line jitter and noise. Made on the fly, nothing bundled.
+
+use crate::decoder::{Config, Decoder};
+use std::f64::consts::PI;
+use std::time::Instant;
+
+pub struct Synth {
+    pub jitter: f64, // peak line-start jitter, samples
+    pub noise: f64,  // noise, codes peak
+    pub tip: f64,
+    pub blank: f64,
+    pub burst: f64, // burst amplitude, codes
+    line: u64,
+    phase: f64,
+    rng: u64,
+    jit_now: f64,
+}
+
+impl Synth {
+    pub fn new() -> Self {
+        Synth { jitter: 0.0, noise: 0.0, tip: 14.0, blank: 56.0, burst: 16.0, line: 0, phase: 0.3, rng: 0x9e3779b97f4a7c15, jit_now: 0.0 }
+    }
+
+    fn rnd(&mut self) -> f64 {
+        self.rng ^= self.rng << 13;
+        self.rng ^= self.rng >> 7;
+        self.rng ^= self.rng << 17;
+        (self.rng >> 11) as f64 / (1u64 << 53) as f64 * 2.0 - 1.0
+    }
+
+    /// The ideal signal at absolute time t (in 13.5 MHz samples from the start): (Y, C).
+    fn signal(&self, t_abs: f64) -> (f64, f64) {
+        const N: f64 = 864.0;
+        let fsc = (1135.0 / 4.0 + 1.0 / 625.0) / 864.0;
+        let white = self.blank + (self.blank - self.tip) * 7.0 / 3.0;
+        let labs = (t_abs / N).floor();
+        let t = t_abs - labs * N;
+        let ln = (labs as i64).rem_euclid(625) + 1; // line number 1..625
+        let frame = (labs as i64).div_euclid(625);
+        let vswitch = if (labs as i64) % 2 == 0 { 1.0 } else { -1.0 };
+        let half = N / 2.0;
+        let first = t < half;
+        let broad = matches!((ln, first), (1, _) | (2, _) | (3, true) | (313, false) | (314, _) | (315, _));
+        let eq = matches!((ln, first), (3, false) | (4, _) | (5, _) | (623, _) | (624, _) | (625, _) | (311, _) | (312, _) | (313, true) | (316, _) | (317, _) | (318, true));
+        // sync pulses with a ~200 ns rise time (a step sampled as-is has no sub-sample timing)
+        let pulse = |x: f64, w: f64| -> f64 {
+            let r = 1.4;
+            let a = ((x + r) / (2.0 * r)).clamp(0.0, 1.0);
+            let b = ((x - w + r) / (2.0 * r)).clamp(0.0, 1.0);
+            let s = |v: f64| 0.5 - 0.5 * (PI * v).cos();
+            s(a) - s(b)
+        };
+        let width = if broad { half - 63.0 } else if eq { 32.0 } else { 63.0 };
+        let (p0, p1) = if broad || eq { (pulse(t, width), pulse(t - half, width)) } else { (pulse(t, width), 0.0) };
+        // the previous line's pulse tail cannot reach this one; the next line's edge can start early
+        let p2 = pulse(t - N, 63.0);
+        let low = (p0 + p1 + p2).min(1.0);
+        let mut y = self.blank - (self.blank - self.tip) * low;
+        let carrier = 2.0 * PI * fsc * t_abs + self.phase;
+        let mut c = 128.0;
+        let active = !(ln <= 22 || (311..=335).contains(&ln) || ln >= 624) && (132.0..852.0).contains(&t);
+        if active {
+            let x = (t - 132.0) / 720.0;
+            let bar = ((x * 6.0) as usize).min(2);
+            let lum = if x < 0.5 { [1.0, 0.6, 0.5][bar] } else { ((x - 0.5) * 2.0 + frame as f64 * 0.01) % 1.0 };
+            y = self.blank + (white - self.blank) * lum;
+            if x < 0.5 {
+                // white, red-ish, blue-ish bars: U / V as fractions of white
+                let (u, v) = [(0.0, 0.0), (-0.1, 0.35), (0.3, -0.05)][bar];
+                let sc = self.burst / 0.2143; // the 150 mV burst is 0.2143 of the 700 mV white
+                c += sc * (u * carrier.sin() + vswitch * v * carrier.cos());
+            }
+        } else if (78.0..108.0).contains(&t) && !(ln <= 6 || (310..=318).contains(&ln) || ln >= 623) {
+            let sc = self.burst / 2f64.sqrt();
+            c += sc * (-carrier.sin() + vswitch * carrier.cos());
+        }
+        (y, c)
+    }
+
+    /// One frame (625 lines) of Y/C pairs appended to out, sampled on a clock whose line starts
+    /// are off by up to `jitter` samples (a line-locked PLL that does not follow every line).
+    pub fn frame(&mut self, out: &mut Vec<u8>) {
+        const N: usize = 864;
+        let l0 = self.line;
+        for l in 0..625u64 {
+            let j0 = self.jit_now;
+            let j1 = if self.jitter > 0.0 { self.rnd() * self.jitter } else { 0.0 };
+            self.jit_now = j1;
+            for k in 0..N {
+                let n = ((l0 + l) * N as u64 + k as u64) as f64;
+                let t = n + j0 + (j1 - j0) * k as f64 / N as f64;
+                let (y, c) = self.signal(t);
+                let ny = if self.noise > 0.0 { self.rnd() * self.noise } else { 0.0 };
+                let nc = if self.noise > 0.0 { self.rnd() * self.noise } else { 0.0 };
+                out.push((y + ny).round().clamp(0.0, 255.0) as u8);
+                out.push((c + nc).round().clamp(0.0, 255.0) as u8);
+            }
+        }
+        self.line += 625;
+    }
+}
+
+/// Speed of the decoder as a multiple of real time on `seconds` of synthetic video.
+pub fn run(seconds: f64) -> f64 {
+    let mut synth = Synth::new();
+    synth.jitter = 1.5;
+    synth.noise = 2.0;
+    let frames = (seconds * 25.0).ceil().max(5.0) as usize;
+    // a few frames, decoded over and over: making them is slower than decoding them
+    let mut chunk = Vec::new();
+    for _ in 0..5 {
+        synth.frame(&mut chunk);
+    }
+    let mut dec = Decoder::new(Config::default());
+    let t0 = Instant::now();
+    let mut done = 0;
+    while done < frames {
+        dec.push(&chunk);
+        while dec.next_frame().is_some() {}
+        done += 5;
+    }
+    let el = t0.elapsed().as_secs_f64();
+    (done as f64 / 25.0) / el
+}
