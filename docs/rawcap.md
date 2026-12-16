@@ -18,13 +18,30 @@ clamp, the anti-alias filter and the AGC (or the fixed `--gain`).
 
 - **S-Video:** the bus alternates between the Y and C ADCs, so the stream is Y C Y C ... at 27 MB/s.
   The summary and `BASE.txt` say which byte is Y.
-- **Composite:** only one ADC is used, but the bus still runs at LLC. Use `--decimate first|second`
-  to keep one byte per sample period (13.5 MB/s). Which byte of the pair holds the new value has
-  not been checked yet, because no composite source was connected.
+- **Composite:** only one ADC is used, but the bus still runs at LLC. Both bytes of each pair are
+  the same sample (checked 2026-12-16: identical in every pair of 1 M), so `--decimate first` and
+  `--decimate second` give the same 13.5 MB/s stream.
 
 Because the sample clock is line-locked, the samples follow the source's line rate. A source with
 an unstable time base (a VCR) moves the clock, not the samples within a line. If the decoder loses
 lock (`dec` shows `NOLOCK`), the clock runs free at its nominal rate.
+
+`--free-run` sets the SAA7113's HPLL bit (register 0x08 bit 2): the horizontal PLL is open, so LLC
+runs at its nominal rate from the decoder's 24.576 MHz crystal and no longer follows the input
+(software then has to find the lines). The decoder reports no lock (`dec` `c0`/`d0`/`48`) in this
+mode. Measured against the host clock over 60 s (USB arrival times, so only good to some 10 ppm):
+free-running LLC +47 ppm, line-locked to the composite source -7 ppm.
+
+## Audio clock
+
+The audio codec (EMP202) has no crystal of its own, and its sample clock is derived from LLC: the
+FPGA time-stamps every 125th audio frame with the video pair counter, and the ratio is exactly
+281.25 pairs per frame (13.5 MHz / 48 kHz, +-0.0000 ppm over 60 s, steps within 0.8 pairs, i.e.
+the stamp's own sampling) both line-locked and free-running, on composite and S-Video
+(2026-12-16, 700-USB). The EMP202 accepts a 27 MHz clock on XTL-IN (datasheet 4.5, XTL-OUT to
+ground), which fits. So audio and video cannot drift against each other in a raw capture, and in
+line-locked mode the audio clock follows the source's line rate (tape wow included) just as the
+video does.
 
 ## Usage
 
@@ -32,6 +49,7 @@ lock (`dec` shows `NOLOCK`), the clock runs free at its nominal rate.
 MarvinRawCapture -i svideo -o capture                       # full rate, 8 bits, Y/C + audio
 MarvinRawCapture -i svideo --bits 6 --round -o capture      # 20.6 MB/s instead of 27.6
 MarvinRawCapture -i composite --decimate first -o capture   # 13.5 MS/s, one ADC
+MarvinRawCapture -i svideo --free-run -o capture            # fixed sample clock (HPLL open)
 MarvinRawCapture --test-pattern -t 5                        # checks the USB path, no files
 ```
 
@@ -40,9 +58,15 @@ MarvinRawCapture --test-pattern -t 5                        # checks the USB pat
 - `BASE.u8`: video samples, one byte each, in capture order. Reduced samples are shifted back
   up, so a 6-bit value v is stored as v << 2. Samples the FPGA had to drop are filled with
   repeats of the last pair, so the time base stays right (the count is in the summary).
-- `BASE.wav`: 48 kHz stereo s16, the same length as the video. It is sampled by the codec's own
-  crystal, not by the line-locked clock.
-- `BASE.txt`: input, standard, sample rate, layout, Y phase and counters.
+- `BASE.wav`: 48 kHz stereo s16, the same length as the video. Its clock is derived from LLC
+  (see "Audio clock").
+- `BASE.txt`: input, standard, sample rate, layout, Y phase, counters, free-run and the measured
+  pairs per audio frame.
+- `BASE.stamps.csv`: one line per audio packet: `wav_frame` (index of its first frame in the WAV)
+  and `video_pair` (the LLC/2 pair counter at that frame, from 0 at stream start, unwrapped;
+  video sample = pair x 2, or x 1 decimated). Maps audio onto video exactly.
+- `BASE.clock.csv`: once a second, the host time, USB bytes, audio frames and the last stamp seen
+  on the USB (with its host arrival time), and the decoder status: both clocks against the host's.
 
 The status line shows the USB rate, the packet counts, the FPGA drops (`drops`), the sequence
 gaps, the FPGA FIFO fill and the decoder status (`dec`: SAA7113 register 0x1f).

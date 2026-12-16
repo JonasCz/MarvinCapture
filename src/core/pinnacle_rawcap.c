@@ -76,6 +76,12 @@ void pinnacle_rawcap_config_defaults(pinnacle_rawcap_config_t *cfg)
     cfg->bits = 8;
 }
 
+uint8_t pinnacle_rawcap_saa_reg08(const pinnacle_rawcap_config_t *cfg)
+{
+    uint8_t v = pinnacle_saa7113_reg(&cfg->analog, 0x08);
+    return (uint8_t)(cfg->free_run ? (v | 0x04) : (v & ~0x04));
+}
+
 uint8_t pinnacle_rawcap_format_reg(const pinnacle_rawcap_config_t *cfg)
 {
     uint8_t v = cfg->bits == 7 ? 1 : cfg->bits == 6 ? 2 : 0;
@@ -226,6 +232,11 @@ pinnacle_status_t pinnacle_rawcap_open(pinnacle_rawcap_t *r, pinnacle_device_t *
     uint8_t r11 = (uint8_t)(pinnacle_saa7113_reg(&cfg->analog, 0x11) | 0x0a);
     if ((st = pinnacle_i2c_write(dev, DECODER_ADDR, 0x11, r11)) != PINNACLE_OK ||
         (st = pinnacle_i2c_write(dev, DECODER_ADDR, 0x13, cfg->adc_lsb ? 0x80 : 0x00)) != PINNACLE_OK)
+        return st;
+    /* 0x08 bit 2 HPLL: with the horizontal PLL open the line-locked clock no longer follows the
+     * input, so LLC (and the sample rate) is the nominal one from the decoder's crystal */
+    if (cfg->free_run &&
+        (st = pinnacle_i2c_write(dev, DECODER_ADDR, 0x08, pinnacle_rawcap_saa_reg08(cfg))) != PINNACLE_OK)
         return st;
 
     if (cfg->audio) {

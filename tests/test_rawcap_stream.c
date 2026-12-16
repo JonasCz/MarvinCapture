@@ -18,6 +18,7 @@
 /* rawcap_stream.c: pack/unpack round trips at 8/7/6 bits, header fields, sequence gaps, drops,
  * audio packets. */
 
+#include "pinnacle_rawcap.h"
 #include "rawcap_stream.h"
 
 #include <stdio.h>
@@ -137,8 +138,20 @@ static void test_stream(void)
     CHECK(c.seq_gaps == 0);
 }
 
+/* --free-run: SAA7113 0x08 with HPLL (bit 2) set, the rest as the analog setting */
+static void test_free_run_reg(void)
+{
+    pinnacle_rawcap_config_t cfg;
+    pinnacle_rawcap_config_defaults(&cfg);
+    uint8_t locked = pinnacle_rawcap_saa_reg08(&cfg);
+    CHECK(!(locked & 0x04));
+    cfg.free_run = 1;
+    CHECK(pinnacle_rawcap_saa_reg08(&cfg) == (locked | 0x04));
+}
+
 int main(void)
 {
+    test_free_run_reg();
     test_roundtrip(8, 0);
     test_roundtrip(7, 1);
     test_roundtrip(6, 2);

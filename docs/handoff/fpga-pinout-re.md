@@ -101,8 +101,10 @@ Full notes: `scripts/re/` tools and the helper notes below. All **[V from the di
 ## 5. Other chips (datasheet facts)
 
 - **EMP202 [Q]:** XTL-IN 2, XTL-OUT 3, SDATA-OUT 5 (in), BIT-CLK 6 (out, 12.288 MHz), SDATA-IN 8 (out),
-  SYNC 10 (in, 48 kHz), RESET# 11. With a 24.576 MHz crystal the codec is the AC-link clock master: BIT_CLK is an
-  input to the FPGA, which drives SYNC, SDATA_OUT, RESET#.
+  SYNC 10 (in, 48 kHz), RESET# 11. The codec is the AC-link clock master: BIT_CLK is an input to the FPGA, which
+  drives SYNC, SDATA_OUT, RESET#. It has no crystal of its own; its clock is derived from the
+  SAA7113's LLC (the EMP202 takes 27 MHz on XTL-IN with XTL-OUT grounded; measured with rawcap,
+  docs/rawcap.md "Audio clock").
 - **SAA7113H [Q]:** VPO[7:4] pins 12-15, LLC 17 (27 MHz out), VPO[3:0] pins 19-22, RTCO 25, RTS0 26, RTS1 27,
   XTALI 32, CE 40 (reset, from FX2 PD0). RTS0 strap selects I2C address 0x4a.
 - **ADV7171 (700-USB) [Q]:** P7-P0 on pins 4,3,2,42,41,40,39,38 (P7..P0), CLOCK 44 (27 MHz), HSYNC 15,

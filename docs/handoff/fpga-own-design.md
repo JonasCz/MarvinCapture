@@ -37,7 +37,7 @@ ohci or render image) configures the pad [B].
 | 16 (CLK0) | IFCLK | FX2 pin 13 (~50 ohm series) | 30 MHz, FX2-driven (IFCONFIG 0xA3) | M, B | global clock in all three images |
 | 92 (CLK3) | PCI clock = IFCLK | FX2 pin 13 (~50 ohm) and FW3226 PCLK (pin 11) | 30 MHz | M | global clock in ohci |
 | 17 (CLK1) | LLC | SAA7113 pin 17 via R53 | 27 MHz (line-locked) | M | invisible in bitstreams (CLK1 is the mux default), consistent |
-| 93 (CLK2) | BIT_CLK | EMP202 pin 6 | 12.288 MHz, codec is master (24.576 MHz crystal) | M, B | global clock in capture and render |
+| 93 (CLK2) | BIT_CLK | EMP202 pin 6 | 12.288 MHz, codec is master; no crystal of its own: its clock is derived from LLC (rawcap time stamps: exactly 281.25 LLC/2 pairs per frame, docs/rawcap.md "Audio clock") | M, B | global clock in capture and render |
 
 There is no FPGA oscillator. A design can run off IFCLK (always present when the FX2 runs) or use the PLL
 (PLL1, inputs CLK0/CLK1) to make other frequencies. **The PCI bus runs on IFCLK too** (30 MHz, its own

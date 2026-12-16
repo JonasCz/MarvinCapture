@@ -81,7 +81,11 @@ static void usage(void)
 "Without -o it only shows the data rate and statistics. With -o it writes\n"
 "  BASE.u8    video samples, 8 bits each, in capture order (S-Video: Y and C alternate)\n"
 "  BASE.wav   audio, 48 kHz stereo s16\n"
-"  BASE.txt   what was captured: rates, format, counters\n"
+"  BASE.txt   what was captured: rates, format, counters, the audio/video clock ratio\n"
+"  BASE.stamps.csv  one line per audio packet: the WAV frame index of its first frame and the\n"
+"             video sample-pair index (LLC/2 clock) at that frame, so audio maps onto video\n"
+"  BASE.clock.csv   once a second: host time, audio frames and the last stamp seen on the USB,\n"
+"             and the decoder status (both clocks against the host's)\n"
 "\n"
 "Input:\n"
 "  -i composite|svideo   (default composite). Composite: one ADC; S-Video: Y and C ADCs, the\n"
@@ -90,6 +94,9 @@ static void usage(void)
 "                        sets the decoder's line-lock and so the sample clock (LLC/2 =\n"
 "                        864 x line rate for 50 Hz, 858 x for 60 Hz: 13.5 MHz)\n"
 "  --gain DB             fixed front-end gain -3..6 dB instead of the AGC\n"
+"  --free-run            SAA7113 HPLL = 1: the horizontal PLL open, so the sample clock runs at\n"
+"                        its nominal rate from the decoder's crystal instead of following the\n"
+"                        input's line rate\n"
 "Format:\n"
 "  --bits 8|7|6          bits per sample on the USB (default 8)\n"
 "  --round               reduce by rounding to nearest (default: truncate)\n"
@@ -143,8 +150,15 @@ static int ring_push(ring_t *r, const uint8_t *d, size_t n)
 typedef struct {
     ring_t ring;
     rawcap_parser_t parser;
-    FILE *video, *audio, *packets;
+    FILE *video, *audio, *packets, *stamps;
     uint64_t audio_bytes;
+    /* audio time stamps (video pair clock, unwrapped) against the WAV frame index: a least-squares
+     * line, x = frame index, y = pairs, both relative to the first stamp */
+    int st_have;
+    uint32_t st_last32;
+    uint64_t st_pairs, st_frames;
+    double st_x0, st_y0, st_n, st_sx, st_sy, st_sxx, st_sxy;
+    double st_dev_max;   /* largest |stamp step - 125 x nominal ratio| in pairs */
     uint8_t last[2];
     int have_last;
     int decimated, test_pattern;
@@ -260,7 +274,24 @@ static void on_gap(void *user, uint64_t pairs, int saturated)
 static void on_audio(void *user, const int16_t *lr, size_t frames, uint32_t ts)
 {
     writer_t *w = user;
-    (void)ts;
+    if (!w->st_have) {
+        w->st_have = 1;
+        w->st_pairs = ts;
+    } else {
+        uint32_t step = ts - w->st_last32;   /* the u32 wraps after ~318 s at 13.5 MHz */
+        double dev = (double)step - (double)frames * (13.5e6 / 48000.0);
+        if (dev < 0) dev = -dev;
+        if (dev > w->st_dev_max) w->st_dev_max = dev;
+        w->st_pairs += step;
+    }
+    w->st_last32 = ts;
+    double x = (double)w->st_frames, y = (double)w->st_pairs;
+    if (w->st_n == 0) { w->st_x0 = x; w->st_y0 = y; }
+    x -= w->st_x0; y -= w->st_y0;
+    w->st_n += 1; w->st_sx += x; w->st_sy += y; w->st_sxx += x * x; w->st_sxy += x * y;
+    if (w->stamps)
+        fprintf(w->stamps, "%llu,%llu\n", (unsigned long long)w->st_frames, (unsigned long long)w->st_pairs);
+    w->st_frames += frames;
     if (!w->audio)
         return;
     uint8_t b[RAWCAP_AUDIO_FRAMES * 4];
@@ -379,12 +410,31 @@ static int parse_std(const char *s, pinnacle_std_t *out)
 typedef struct {
     writer_t *w;
     double t_end;
+    /* seen by the USB thread, read by the main loop (once a second, a torn read only blurs one
+     * line of BASE.clock.csv) */
+    pthread_mutex_t mu;
+    uint64_t a_frames;        /* audio frames in the packets received so far */
+    uint32_t a_last_ts;       /* the last audio packet's stamp */
+    double a_last_t;          /* host time when that packet arrived */
 } cbctx_t;
 
 static int on_data(void *user, const uint8_t *d, size_t n)
 {
     cbctx_t *c = user;
     c->w->usb_bytes += n;
+    double now = -1;
+    for (size_t o = 0; o + RAWCAP_PACKET <= n; o += RAWCAP_PACKET) {
+        const uint8_t *p = d + o;
+        if (p[0] != 0x41)
+            continue;
+        if (now < 0)
+            now = mono_s();
+        pthread_mutex_lock(&c->mu);
+        c->a_frames += (uint32_t)(p[6] | (p[7] << 8));
+        c->a_last_ts = (uint32_t)(p[8] | (p[9] << 8) | (p[10] << 16) | ((uint32_t)p[11] << 24));
+        c->a_last_t = now;
+        pthread_mutex_unlock(&c->mu);
+    }
     ring_push(&c->w->ring, d, n);
     return 0;
 }
@@ -446,6 +496,7 @@ int main(int argc, char **argv)
         else if (!strcmp(a, "--no-video")) cfg.video = 0;
         else if (!strcmp(a, "--test-pattern")) cfg.test_pattern = 1;
         else if (!strcmp(a, "--adc-lsb")) cfg.adc_lsb = 1;
+        else if (!strcmp(a, "--free-run")) cfg.free_run = 1;
         else if (!strcmp(a, "-d")) { NEEDV(); device = v; }
         else if (!strcmp(a, "-t") || !strcmp(a, "--duration")) { NEEDV(); duration = atof(v); }
         else if (!strcmp(a, "-o")) { NEEDV(); base = v; }
@@ -535,7 +586,16 @@ int main(int argc, char **argv)
             snprintf(path, sizeof(path), "%s.wav", base);
             if (!(w.audio = fopen(path, "wb"))) { perror(path); code = EXIT_USAGE; goto out_dev; }
             wav_header(w.audio, 0);
+            snprintf(path, sizeof(path), "%s.stamps.csv", base);
+            if (!(w.stamps = fopen(path, "w"))) { perror(path); code = EXIT_USAGE; goto out_dev; }
+            fprintf(w.stamps, "wav_frame,video_pair\n");
         }
+    }
+    FILE *clockf = NULL;
+    if (base && cfg.audio) {
+        snprintf(path, sizeof(path), "%s.clock.csv", base);
+        if (!(clockf = fopen(path, "w"))) { perror(path); code = EXIT_USAGE; goto out_dev; }
+        fprintf(clockf, "host_s,usb_bytes,audio_frames,last_stamp_host_s,last_stamp_pair_u32,decoder_status\n");
     }
     if (packets_path && !(w.packets = fopen(packets_path, "wb"))) {
         perror(packets_path);
@@ -545,7 +605,10 @@ int main(int argc, char **argv)
 
     pthread_t wt, ut;
     pthread_create(&wt, NULL, writer_main, &w);
-    cbctx_t cb = { &w, 0 };
+    cbctx_t cb;
+    memset(&cb, 0, sizeof(cb));
+    cb.w = &w;
+    pthread_mutex_init(&cb.mu, NULL);
     /* the reads are queued before the design starts sending, so its first packets have somewhere
      * to go (the FX2 holds only 2 KB, the FPGA ~4 KB) */
     usb_thread_t ut_arg = { &r, &cb, PINNACLE_OK, transfers, transfer_kb * 1024 };
@@ -586,6 +649,16 @@ int main(int argc, char **argv)
             if (have_s)
                 fprintf(stderr, "  fifo %4u  dec %02x%s%s", s.fifo_words, s.decoder_status,
                         (s.decoder_status & 0x40) ? " NOLOCK" : "", s.llc_alive ? "" : " NO-LLC");
+            if (clockf) {
+                pthread_mutex_lock(&cb.mu);
+                uint64_t af = cb.a_frames;
+                uint32_t ats = cb.a_last_ts;
+                double at = cb.a_last_t;
+                pthread_mutex_unlock(&cb.mu);
+                fprintf(clockf, "%.6f,%llu,%llu,%.6f,%u,%s%02x\n", now - t0, (unsigned long long)b,
+                        (unsigned long long)af, at > 0 ? at - t0 : 0.0, ats, have_s ? "" : "-",
+                        have_s ? s.decoder_status : 0);
+            }
             fprintf(stderr, "   ");
             if (g_debug)
                 fprintf(stderr, "\n");
@@ -634,6 +707,19 @@ int main(int argc, char **argv)
                 (unsigned long long)w.tp_errors);
     fprintf(stderr, "audio: %llu frames (%.2f s)%s\n", (unsigned long long)p->audio_frames, p->audio_frames / 48000.0,
             p->audio_overflow ? ", OVERFLOW in the FPGA" : "");
+    /* pairs per audio frame from the stamps; nominal 13.5 MHz / 48 kHz = 281.25 */
+    double slope = 0, ppm = 0;
+    int have_slope = 0;
+    {
+        double d = w.st_n * w.st_sxx - w.st_sx * w.st_sx;
+        if (w.st_n >= 10 && d > 0) {
+            slope = (w.st_n * w.st_sxy - w.st_sx * w.st_sy) / d;
+            ppm = (slope / (13.5e6 / 48000.0) - 1) * 1e6;
+            have_slope = 1;
+            fprintf(stderr, "clocks: %.8f video pairs per audio frame (nominal 281.25): LLC/2 vs 48 kHz %+.4f ppm "
+                    "(%.0f stamps, largest step deviation %.1f pairs)\n", slope, ppm, w.st_n, w.st_dev_max);
+        }
+    }
     if (have_fin)
         fprintf(stderr, "design: %u packets sent, %u pairs dropped, status %02x\n", fin.packets, fin.dropped_pairs,
                 fin.status);
@@ -650,6 +736,10 @@ int main(int argc, char **argv)
         fclose(w.video);
     if (w.packets)
         fclose(w.packets);
+    if (w.stamps)
+        fclose(w.stamps);
+    if (clockf)
+        fclose(clockf);
     if (base) {
         snprintf(path, sizeof(path), "%s.txt", base);
         FILE *f = fopen(path, "w");
@@ -677,6 +767,16 @@ int main(int argc, char **argv)
                     (unsigned long long)p->video_samples + w.fill_samples, (unsigned long long)w.fill_samples,
                     (unsigned long long)p->dropped_pairs, (unsigned long long)p->seq_gaps);
             fprintf(f, "audio_file: %s.wav\naudio_frames: %llu\n", base, (unsigned long long)p->audio_frames);
+            fprintf(f, "free_run: %s (SAA7113 reg 0x08 = %02x)\n", cfg.free_run ? "yes, HPLL open" : "no, line-locked",
+                    pinnacle_rawcap_saa_reg08(&cfg));
+            if (cfg.audio)
+                fprintf(f, "stamps_file: %s.stamps.csv (wav_frame, video_pair: the LLC/2 pair counter, from 0 at "
+                        "stream start, at that WAV frame; video sample = pair x %d)\nclock_file: %s.clock.csv\n",
+                        base, cfg.decimate ? 1 : 2, base);
+            if (have_slope)
+                fprintf(f, "pairs_per_audio_frame: %.8f (nominal 281.25; %+.4f ppm)\nstamp_step_max_deviation_pairs: %.1f\n",
+                        slope, ppm, w.st_dev_max);
+            fprintf(f, "capture_seconds_host: %.3f\n", elapsed);
             fclose(f);
         }
     }
