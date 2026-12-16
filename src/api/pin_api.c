@@ -484,6 +484,8 @@ const char *pin_control_group(pin_control_t c, int software) { return pin_contro
 
 const char *pin_control_note(pin_control_t c) { return pin_controls_note(c); }
 
+const char *pin_control_disabled_text(pin_control_t c) { return pin_controls_disabled_text(c); }
+
 int pin_software_decoder_info(char *out, size_t cap)
 {
     char why[512];

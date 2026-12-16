@@ -1440,6 +1440,7 @@ final class WindowModel {
         case PIN_EVT_STATE:
             sessionState = pin_state_t(rawValue: UInt32(clamping: e.a))
             refreshDevices()   // badge: Open / Capturing
+            refreshControls()  // e.g. the decoder choice: greyed out only while capturing
             if sessionState == PIN_STATE_ERROR {
                 // e.g. the device was unplugged during a capture (the core finalised the files and
                 // reported the stop): release the dead session if its device is gone. Not inline: this

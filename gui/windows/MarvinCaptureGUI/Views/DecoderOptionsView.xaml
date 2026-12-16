@@ -20,6 +20,11 @@
             <TextBlock Text="{x:Bind VM.DecoderChoice.Note}" TextWrapping="Wrap"
                        Style="{StaticResource CaptionTextBlockStyle}"
                        Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+            <!-- greyed out while a capture runs: say so -->
+            <TextBlock Text="{x:Bind VM.DecoderChoice.DisabledText}" TextWrapping="Wrap"
+                       Visibility="{x:Bind VM.DecoderChoice.ShowDisabledText, Mode=OneWay}"
+                       Style="{StaticResource CaptionTextBlockStyle}"
+                       Foreground="{ThemeResource SystemFillColorCautionBrush}" />
         </StackPanel>
 
         <ComboBox Header="Video standard" HorizontalAlignment="Stretch"

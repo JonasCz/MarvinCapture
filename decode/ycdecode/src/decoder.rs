@@ -224,7 +224,12 @@ pub struct Decoder {
     // chroma
     f: f64,
     prev_beta: Option<f64>,
-    prev2_beta: Option<f64>,
+    cph: f64,
+    cph_pos: f64,
+    pll_on: bool,
+    burst_miss: u32,
+    rzr: Vec<f32>,
+    rzi: Vec<f32>,
     phi: f64,
     s: f64,
     vote: f64,
@@ -235,7 +240,6 @@ pub struct Decoder {
 
     // scratch
     yl: Vec<f32>,
-    cl: Vec<f32>,
     zr: Vec<f32>,
     zi: Vec<f32>,
     uv: Vec<[f32; 2]>,
@@ -325,7 +329,12 @@ impl Decoder {
             broad_start_line: 0,
             f,
             prev_beta: None,
-            prev2_beta: None,
+            cph: 0.0,
+            cph_pos: 0.0,
+            pll_on: false,
+            burst_miss: 0,
+            rzr: Vec::new(),
+            rzi: Vec::new(),
             phi: 0.0,
             s: 1.0,
             vote: 0.0,
@@ -334,7 +343,6 @@ impl Decoder {
             prev_uv: None,
             prev_line_no: 0,
             yl: vec![0.0; WIDTH],
-            cl: vec![0.0; C1 - C0],
             zr: vec![0.0; C1 - C0],
             zi: vec![0.0; C1 - C0],
             uv: vec![[0.0; 2]; WIDTH / 2],
@@ -487,6 +495,12 @@ impl Decoder {
     fn yat(&self, pos: i64) -> f32 {
         let i = (pos - self.base as i64).clamp(0, self.y.len() as i64 - 1) as usize;
         self.y[i]
+    }
+
+    #[inline]
+    fn cat(&self, pos: i64) -> f32 {
+        let i = (pos - self.base as i64).clamp(0, self.c.len() as i64 - 1) as usize;
+        self.c[i]
     }
 
     #[inline]
@@ -733,7 +747,6 @@ impl Decoder {
             self.decode_line(cur, nxt, if active { Some(row as usize) } else { None }, has_burst);
         } else {
             self.prev_beta = None;
-            self.prev2_beta = None;
             self.prev_uv = None;
         }
     }
@@ -865,31 +878,47 @@ impl Decoder {
         let x0 = self.g.act_x0 + self.cfg.h_offset as f64;
         let base = self.base as f64;
 
-        // chroma: resample, demodulate against the tracked carrier
-        let cstart = cur + C0 as f64 * step + self.cfg.chroma_delay as f64;
-        self.sinc.line(&self.c, base, cstart, step, &mut self.cl);
-        let (b0, b1) = self.g.burst;
+        // chroma: demodulated in raw sample time against a continuous local carrier (a slow PLL on
+        // the burst), then the baseband U/V resampled with the line's TBC map. The colour carrier of
+        // a VCR is crystal-stable and the line-locked sample clock follows the tape only slowly, so
+        // in raw time the burst is steady; in the TBC'd grid every line's timing error (a tenth of a
+        // sample is 12 degrees of carrier) would become hue noise.
+        let delay = self.cfg.chroma_delay as f64;
+        let cstart = cur + C0 as f64 * step + delay;
+        let cend = cur + C1 as f64 * step + delay;
+        let k0 = cstart.floor() as i64 - TAPS as i64;
+        let k1 = cend.ceil() as i64 + TAPS as i64;
         let dc = {
-            let mut s = 0f32;
+            let mut sum = 0f32;
             let mut n = 0;
             for j in (64..74).chain(112..128) {
-                s += self.cl[j - C0];
+                sum += self.cat((cur + j as f64 * step + delay) as i64);
                 n += 1;
             }
-            s / n as f32
+            sum / n as f32
         };
         let w = 2.0 * PI * self.f;
-        // carrier e^{-jwj} by recurrence, renormalised per line
-        let (mut cr, mut ci) = ((w * C0 as f64).cos(), -(w * C0 as f64).sin());
+        let th0 = self.cph + w * (k0 as f64 - self.cph_pos);
+        let (mut cr, mut ci) = (th0.cos(), -th0.sin());
         let (dr, di) = (w.cos(), -w.sin());
-        for k in 0..(C1 - C0) {
-            let v = (self.cl[k] - dc) as f64;
-            self.zr[k] = (v * cr) as f32;
-            self.zi[k] = (v * ci) as f32;
+        let n = (k1 - k0) as usize;
+        self.rzr.resize(n, 0.0);
+        self.rzi.resize(n, 0.0);
+        for i in 0..n {
+            let v = (self.cat(k0 + i as i64) - dc) as f64;
+            self.rzr[i] = (v * cr) as f32;
+            self.rzi[i] = (v * ci) as f32;
             let nr = cr * dr - ci * di;
             ci = cr * di + ci * dr;
             cr = nr;
         }
+        self.sinc.line(&self.rzr, k0 as f64, cstart, step, &mut self.zr);
+        self.sinc.line(&self.rzi, k0 as f64, cstart, step, &mut self.zi);
+        // the oscillator's phase moves on to the next line's start
+        self.cph = wrap(self.cph + w * (nxt - self.cph_pos));
+        self.cph_pos = nxt;
+
+        let (b0, b1) = self.g.burst;
         let (mut br, mut bi) = (0f64, 0f64);
         for j in b0..b1 {
             br += self.zr[j - C0] as f64;
@@ -899,16 +928,16 @@ impl Decoder {
         bi *= 2.0 / (b1 - b0) as f64;
         let amp = (br * br + bi * bi).sqrt();
         let beta = bi.atan2(br);
-        let d_line = 2.0 * PI * self.f * self.g.line;
         let consecutive = self.prev_line_no + 1 == self.line_no;
         self.prev_line_no = self.line_no;
         let pal = self.cfg.standard == Standard::Pal;
         let valid = has_burst && amp > 2.0;
-        // PAL V switch: alternates line by line; the burst swing (+-45 deg) votes on the phase
+        // PAL V switch: alternates line by line; the burst swing (+-45 deg, so -90 / +90 from one
+        // line to the next against a continuous carrier) votes on its phase
         self.s = -self.s;
         if valid && consecutive {
             if let Some(pb) = self.prev_beta {
-                let d = wrap(beta - pb - d_line);
+                let d = wrap(beta - pb);
                 let meas = if d < 0.0 { 1.0 } else { -1.0 };
                 self.vote = self.vote * 0.9 + if meas == self.s { 0.1 } else { -0.1 };
                 if self.vote < -0.3 {
@@ -916,26 +945,63 @@ impl Decoder {
                     self.vote = 0.3;
                 }
             }
-            if let Some(pb2) = self.prev2_beta {
-                let e2 = wrap(beta - pb2 - 2.0 * d_line);
-                let df = 0.02 * e2 / (2.0 * PI * 2.0 * self.g.line);
-                self.f = (self.f + df).clamp(self.g.fsc * 0.995, self.g.fsc * 1.005);
+        }
+        let mut meas_this = None;
+        if valid {
+            // the carrier's phase against the oscillator, from this burst
+            let meas_phi = if pal { beta - PI / 2.0 + PI / 4.0 * self.s } else { beta - PI };
+            meas_this = Some(meas_phi);
+            if !self.pll_on {
+                self.phi = meas_phi;
+                self.pll_on = true;
+            } else {
+                // A tape's carrier phase wanders by tens of degrees over a few lines even in raw
+                // time (measured on VHS): the phase follows each burst almost fully (a little
+                // smoothing against noise), the frequency slowly, so the drift stays small.
+                let e = wrap(meas_phi - self.phi);
+                self.phi = wrap(self.phi + 0.8 * e);
+                self.f = (self.f + 0.002 * e / (2.0 * PI * self.g.line)).clamp(self.g.fsc * 0.995, self.g.fsc * 1.005);
+            }
+            self.amp += 0.05 * (amp - self.amp);
+            self.burst_miss = 0;
+        } else if has_burst {
+            self.burst_miss += 1;
+            if self.burst_miss > 50 {
+                self.pll_on = false;
             }
         }
-        let pred_phi = self.phi + d_line;
-        if valid {
-            let meas_phi = if pal { beta - PI / 2.0 + PI / 4.0 * self.s } else { beta - PI };
-            self.phi = if consecutive { pred_phi + 0.9 * wrap(meas_phi - pred_phi) } else { meas_phi };
-            self.amp += 0.05 * (amp - self.amp);
-        } else {
-            self.phi = pred_phi;
-        }
-        self.phi = wrap(self.phi);
-        if self.debug && std::env::var_os("YCDEC_CHROMA").is_some() && self.fline >= 100 && self.fline < 108 {
+        if self.debug && std::env::var_os("YCDEC_CHROMA").is_some() && self.fline >= 20 && self.fline < 300 {
             eprintln!("f{} l{} s{:+} amp{:.1} beta{:+.1} phi{:+.1} f{:.6} vote{:.2}", self.field, self.fline, self.s, amp, beta.to_degrees(), self.phi.to_degrees(), self.f, self.vote);
         }
-        self.prev2_beta = if valid && consecutive { self.prev_beta } else { None };
         self.prev_beta = if valid { Some(beta) } else { None };
+
+        // The carrier's frequency within this line: the next line's burst (its samples are in
+        // already) against this one gives the phase change over the line, ramped in across it.
+        // Without it a line whose frequency is off drifts in hue towards its end, which the delay
+        // line turns into dark bands in saturated colour.
+        let bc = (b0 + b1) as f64 / 2.0;
+        let mut ramp = 0.0;
+        if let Some(m_this) = meas_this {
+            let nb0 = (nxt + b0 as f64 * step + delay) as i64;
+            let nb1 = (nxt + b1 as f64 * step + delay) as i64;
+            let (mut nr, mut ni) = (0f64, 0f64);
+            for k in nb0..nb1 {
+                let v = (self.cat(k) - dc) as f64;
+                let th = self.cph + w * (k as f64 - self.cph_pos);
+                nr += v * th.cos();
+                ni -= v * th.sin();
+            }
+            let cnt = (nb1 - nb0).max(1) as f64;
+            let (nr, ni) = (2.0 * nr / cnt, 2.0 * ni / cnt);
+            if (nr * nr + ni * ni).sqrt() > 2.0 {
+                let bn = ni.atan2(nr);
+                let m_next = if pal { bn - PI / 2.0 - PI / 4.0 * self.s } else { bn - PI };
+                let d = wrap(m_next - m_this);
+                if d.abs() < PI / 2.0 {
+                    ramp = d / self.g.line;
+                }
+            }
+        }
         if self.amp > 4.0 {
             self.colour = true;
         } else if self.amp < 2.5 {
@@ -955,7 +1021,6 @@ impl Decoder {
 
         // U / V: low-pass at the even samples, rotate to the burst, V switch, delay line
         let colour = self.colour || self.cfg.force_colour;
-        let (sp, cp) = (-self.phi).sin_cos();
         let ampn = if self.amp > 1.0 { self.amp } else { 16.0 };
         let mv = 150.0 / ampn; // ADC codes -> mV of chroma (burst = 150 mV)
         let sat = self.cfg.saturation as f64;
@@ -972,6 +1037,7 @@ impl Decoder {
                 b += self.zi[i] * self.lpf[t as usize];
             }
             let (a, b) = (2.0 * a as f64, 2.0 * b as f64);
+            let (sp, cp) = (-(self.phi + ramp * (x0 + 2.0 * m as f64 - bc))).sin_cos();
             // rotate by -phi: z' = V' - jU
             let re = a * cp - b * sp;
             let im = a * sp + b * cp;

@@ -253,6 +253,13 @@ const char *pin_controls_group(pin_control_t c, int software)
     }
 }
 
+const char *pin_controls_disabled_text(pin_control_t c)
+{
+    if (c == PIN_CTL_DECODER)
+        return "Can be changed when the capture has ended: the picture restarts with the other decoder.";
+    return "";
+}
+
 const char *pin_controls_note(pin_control_t c)
 {
     if (c == PIN_CTL_DECODER)

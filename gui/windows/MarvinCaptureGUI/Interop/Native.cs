@@ -253,6 +253,11 @@ public static unsafe partial class Native
     /// <summary>A note shown under the control itself, else "".</summary>
     public static string ControlNote(PinControl c) => PtrToUtf8(pin_control_note(c));
 
+    [LibraryImport(Lib)]
+    private static partial nint pin_control_disabled_text(PinControl c);
+    /// <summary>Why the control may be greyed out, shown under it while it is; "" for none.</summary>
+    public static string ControlDisabledText(PinControl c) => PtrToUtf8(pin_control_disabled_text(c));
+
     // ---- deck -------------------------------------------------------------
 
     [LibraryImport(Lib)]

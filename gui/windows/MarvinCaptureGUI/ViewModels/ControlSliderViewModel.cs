@@ -23,6 +23,10 @@ public sealed partial class ControlSliderViewModel : ObservableObject
     /// <summary>A note shown under the control (pin_control_note), else "".</summary>
     public string Note { get; }
     public bool HasNote => Note.Length > 0;
+    /// <summary>Why it is greyed out (pin_control_disabled_text), shown while it is; "" for none.</summary>
+    public string DisabledText { get; }
+    public bool ShowDisabledText => !IsEnabled && DisabledText.Length > 0;
+    partial void OnIsEnabledChanged(bool value) => OnPropertyChanged(nameof(ShowDisabledText));
     /// <summary>A choice's items, min..max (pin_format_control_value).</summary>
     public ObservableCollection<string> Choices { get; } = new();
     private readonly System.Action<PinControl, int> _onChanged;
@@ -70,6 +74,7 @@ public sealed partial class ControlSliderViewModel : ObservableObject
         Kind = Native.ControlKind(control);
         Help = Native.ControlHelp(control);
         Note = Native.ControlNote(control);
+        DisabledText = Native.ControlDisabledText(control);
         // label, range and default before a device reports its own (no device yet)
         if (Native.ControlDefaults(control, out PinControlInfo info) == PinStatus.Ok)
         {

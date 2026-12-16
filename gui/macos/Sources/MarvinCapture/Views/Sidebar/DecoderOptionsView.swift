@@ -75,6 +75,13 @@ struct DecoderOptionsView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
+                if !decoder.isEnabled {
+                    // greyed out while a capture runs: say so
+                    Text(String(cString: pin_control_disabled_text(PIN_CTL_DECODER)))
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
             Section {
                 Picker("Video standard", selection: $m.selectedStandard) {

@@ -16,8 +16,12 @@ What it does (src/decoder.rs has the details):
   fields coast at 312 / 313 lines and frames keep coming, on a fixed grid of the pair counter
   (625 x 864 pairs a frame): repeats fill gaps, early frames are dropped. Audio needs nothing: its
   clock is derived from the same LLC (1920 audio frames a frame).
-- **PAL S-Video chroma.** Burst phase per line, carrier frequency tracked burst to burst, V switch
-  from the burst swing, U/V low-pass, PAL delay line, ACC from the burst amplitude, colour killer.
+- **PAL S-Video chroma.** Demodulated in raw sample time, not in the TBC'd grid: a VCR's colour
+  carrier is crystal-stable and the line-locked clock follows the tape only slowly, so the burst is
+  steady there, while in the grid every line's timing error (0.1 sample = 12 degrees) becomes hue
+  noise. Phase from every burst (tapes wander tens of degrees over a few lines), ramped across the
+  line from the next line's burst, frequency tracked slowly; only the baseband U/V gets the TBC.
+  V switch from the burst swing, U/V low-pass, PAL delay line, ACC, colour killer.
 - **Levels and gain feedback.** Luma scaled from the sync amplitude; the decoder asks for front-end
   gain steps (`gain_step_db10`) when sync tips or white peaks clip.
 
@@ -31,4 +35,4 @@ target/release/ycdec --bench 10                                         # speed,
 YCDEC_DEBUG=1 target/release/ycdec ...                                  # missed / jumped lines
 ```
 
-Measured (M1 Pro, one thread): 4.2x real time on the PAL tape captures.
+Measured (M1 Pro, one thread): about 3.4x real time.

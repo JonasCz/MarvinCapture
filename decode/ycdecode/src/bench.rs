@@ -29,8 +29,10 @@ impl Synth {
         (self.rng >> 11) as f64 / (1u64 << 53) as f64 * 2.0 - 1.0
     }
 
-    /// The ideal signal at absolute time t (in 13.5 MHz samples from the start): (Y, C).
-    fn signal(&self, t_abs: f64) -> (f64, f64) {
+    /// The signal at sample time `t_clock` of a picture whose time base is at `t_abs` (both in
+    /// 13.5 MHz samples from the start): sync, luma and the colour content follow the picture's
+    /// (jittered) time base, the colour carrier the stable clock, as from a VCR: (Y, C).
+    fn signal(&self, t_abs: f64, t_clock: f64) -> (f64, f64) {
         const N: f64 = 864.0;
         let fsc = (1135.0 / 4.0 + 1.0 / 625.0) / 864.0;
         let white = self.blank + (self.blank - self.tip) * 7.0 / 3.0;
@@ -57,7 +59,7 @@ impl Synth {
         let p2 = pulse(t - N, 63.0);
         let low = (p0 + p1 + p2).min(1.0);
         let mut y = self.blank - (self.blank - self.tip) * low;
-        let carrier = 2.0 * PI * fsc * t_abs + self.phase;
+        let carrier = 2.0 * PI * fsc * t_clock + self.phase;
         let mut c = 128.0;
         let active = !(ln <= 22 || (311..=335).contains(&ln) || ln >= 624) && (132.0..852.0).contains(&t);
         if active {
@@ -78,8 +80,9 @@ impl Synth {
         (y, c)
     }
 
-    /// One frame (625 lines) of Y/C pairs appended to out, sampled on a clock whose line starts
-    /// are off by up to `jitter` samples (a line-locked PLL that does not follow every line).
+    /// One frame (625 lines) of Y/C pairs appended to out. The picture's lines start up to
+    /// `jitter` samples off (a VCR's time base error, which the line-locked clock does not follow
+    /// line by line); the colour carrier stays on the clock, as a VCR's reconverted colour does.
     pub fn frame(&mut self, out: &mut Vec<u8>) {
         const N: usize = 864;
         let l0 = self.line;
@@ -90,7 +93,7 @@ impl Synth {
             for k in 0..N {
                 let n = ((l0 + l) * N as u64 + k as u64) as f64;
                 let t = n + j0 + (j1 - j0) * k as f64 / N as f64;
-                let (y, c) = self.signal(t);
+                let (y, c) = self.signal(t, n);
                 let ny = if self.noise > 0.0 { self.rnd() * self.noise } else { 0.0 };
                 let nc = if self.noise > 0.0 { self.rnd() * self.noise } else { 0.0 };
                 out.push((y + ny).round().clamp(0.0, 255.0) as u8);

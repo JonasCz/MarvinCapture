@@ -60,5 +60,6 @@ const char *pin_controls_choice_words(pin_control_t c);
 int pin_controls_option_list(int software, pin_control_t *out, int cap);
 const char *pin_controls_group(pin_control_t c, int software);
 const char *pin_controls_note(pin_control_t c);
+const char *pin_controls_disabled_text(pin_control_t c);
 
 #endif /* PIN_CONTROLS_H */

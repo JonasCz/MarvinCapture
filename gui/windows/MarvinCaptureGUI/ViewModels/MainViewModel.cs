@@ -1415,6 +1415,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             case PinEventKind.State:
                 SessionState = (PinState)evt.A;
                 RefreshDevices(); // badge: Open / Capturing
+                RefreshControls(); // e.g. the decoder choice: greyed out only while capturing
                 break;
             case PinEventKind.Step:
             case PinEventKind.Message:

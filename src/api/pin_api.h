@@ -402,6 +402,9 @@ PIN_API int pin_decoder_option_list(int software, pin_control_t *out, int cap);
 PIN_API const char *pin_control_group(pin_control_t c, int software);
 /* A note a GUI shows under control c itself (not a tooltip), else "". */
 PIN_API const char *pin_control_note(pin_control_t c);
+/* Why control c may be greyed out (pin_control_info_t.enabled 0), for a GUI to show under it while
+ * it is; "" for controls whose reason is plain from the label. */
+PIN_API const char *pin_control_disabled_text(pin_control_t c);
 /* Whether the software decoder library can be loaded here: 1 yes (out: its CPU level and file),
  * 0 no (out: why). */
 PIN_API int pin_software_decoder_info(char *out, size_t cap);

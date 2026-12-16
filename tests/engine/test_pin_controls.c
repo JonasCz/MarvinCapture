@@ -94,6 +94,7 @@ int main(void)
     expect_text(PIN_CTL_SW_H_POSITION, 4, "+4 px");
     CHECK(pin_controls_desc(PIN_CTL_DECODER)->def == 0, "hardware by default");
     CHECK(*pin_controls_note(PIN_CTL_DECODER) && !*pin_controls_note(PIN_CTL_VIDEO_AGC), "note");
+    CHECK(*pin_controls_disabled_text(PIN_CTL_DECODER), "the decoder choice says why it is greyed out");
     for (int sw = 0; sw < 2; sw++) {
         pin_control_t list[PIN_CTL_COUNT];
         int n = pin_controls_option_list(sw, list, PIN_CTL_COUNT);
