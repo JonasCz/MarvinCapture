@@ -382,3 +382,26 @@ pinnacle_status_t pinnacle_rawcap_read_loop(pinnacle_rawcap_t *r, unsigned trans
         st = PINNACLE_ERR_USB_TRANSFER;
     return st;
 }
+
+pinnacle_status_t pinnacle_rawcap_set_video_gain(pinnacle_rawcap_t *r, int agc, int db10)
+{
+    r->cfg.analog.picture.video_agc = agc != 0;
+    r->cfg.analog.picture.video_gain = db10 < -30 ? -30 : db10 > 60 ? 60 : db10;
+    static const uint8_t regs[] = { 0x03, 0x04, 0x05 };
+    for (size_t i = 0; i < sizeof(regs); i++) {
+        pinnacle_status_t st = pinnacle_i2c_write(r->dev, DECODER_ADDR, regs[i],
+                                                  pinnacle_saa7113_reg(&r->cfg.analog, regs[i]));
+        if (st != PINNACLE_OK)
+            return st;
+    }
+    return PINNACLE_OK;
+}
+
+pinnacle_status_t pinnacle_rawcap_set_audio_gain(pinnacle_rawcap_t *r, int32_t db_tenths)
+{
+    if (db_tenths > 120) db_tenths = 120;
+    if (db_tenths < -345) db_tenths = -345;
+    int idx = (120 - db_tenths) / 15;
+    idx = idx < 0 ? 0 : idx > 31 ? 31 : idx;
+    return pinnacle_rawcap_ac97_write(r, 0x10, (uint16_t)(((unsigned)idx << 8) | (unsigned)idx));
+}

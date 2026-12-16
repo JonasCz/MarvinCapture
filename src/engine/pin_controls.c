@@ -72,7 +72,30 @@ static const pin_control_desc_t g_ctl[PIN_CTL_COUNT] = {
                                  "The detail size that Sharpness works on. A lower frequency sharpens "
                                  "coarser detail, which suits VHS. Composite only: S-Video always uses "
                                  "4.1 MHz." },
+    [PIN_CTL_DECODER] = { "Decoder", 0, 1, 1, 0, PIN_CTL_KIND_CHOICE, "decoder",
+                          "Hardware: the video decoder chip makes the picture, as with the manufacturer's "
+                          "driver. Software: the raw samples come over USB and this program decodes them, "
+                          "with line and frame time base correction. Software needs a 700-USB class "
+                          "device and does PAL S-Video for now; the picture restarts when it changes." },
+    [PIN_CTL_SW_AUTO_GAIN] = { "Automatic video gain", 0, 1, 1, 1, PIN_CTL_KIND_TOGGLE, "auto-gain",
+                               "The decoder sets the input gain from what it measures, slowly: sync tips "
+                               "clear of the bottom of the converter, white peaks clear of the top. Turn it "
+                               "off for the fixed gain below." },
+    [PIN_CTL_SW_TBC] = { "Line time base correction", 0, 1, 1, 1, PIN_CTL_KIND_TOGGLE, "tbc",
+                         "Measures where every line starts and straightens it, which removes the line "
+                         "jiggle of a VCR. The decoder chip's line lock does the rough part." },
+    [PIN_CTL_SW_DELAY_LINE] = { "PAL delay line", 0, 1, 1, 1, PIN_CTL_KIND_TOGGLE, "delay-line",
+                                "Averages the colour of neighbouring lines, which cancels hue errors "
+                                "(PAL's own correction). Off keeps more vertical colour detail." },
+    [PIN_CTL_SW_CHROMA_DELAY] = { "Colour delay", -40, 40, 5, 0, PIN_CTL_KIND_SLIDER, "chroma-delay",
+                                  "Moves the colour against the brightness, in tenths of a pixel, so "
+                                  "colour that sits beside the outlines lines up again." },
+    [PIN_CTL_SW_H_POSITION] = { "Horizontal position", -40, 40, 1, 0, PIN_CTL_KIND_SLIDER, "h-position",
+                                "Moves the picture left or right, in pixels." },
 };
+
+static const char *const g_decoder[] = { "Hardware", "Software" };
+static const char *const g_decoder_words[] = { "hardware", "software" };
 
 static const char *const g_bandwidth[] = { "Narrow (620 kHz)", "Nominal (800 kHz)", "Medium (920 kHz)",
                                           "Wide (1000 kHz)" };
@@ -112,6 +135,7 @@ static const char *const *choice_names(pin_control_t c, int words)
     case PIN_CTL_COLOUR_BANDWIDTH: return words ? g_bandwidth_words : g_bandwidth;
     case PIN_CTL_COLOUR_LOCK:      return words ? g_lock_words : g_lock;
     case PIN_CTL_PEAKING_CENTRE:   return words ? g_centre_words : g_centre;
+    case PIN_CTL_DECODER:          return words ? g_decoder_words : g_decoder;
     default:                       return NULL;
     }
 }
@@ -127,7 +151,9 @@ void pin_controls_value_text(pin_control_t c, int32_t value, char *out, size_t c
         snprintf(out, cap, "%s", names[value - d->min]);
     else if (c == PIN_CTL_AUDIO_GAIN || c == PIN_CTL_VIDEO_GAIN)
         snprintf(out, cap, value == 0 ? "0.0 dB" : "%+.1f dB", value / 10.0);
-    else if (c == PIN_CTL_LUMA_DELAY)
+    else if (c == PIN_CTL_SW_CHROMA_DELAY)
+        snprintf(out, cap, value == 0 ? "0.0 px" : "%+.1f px", value / 10.0);
+    else if (c == PIN_CTL_LUMA_DELAY || c == PIN_CTL_SW_H_POSITION)
         snprintf(out, cap, value == 0 ? "0 px" : "%+d px", (int)value);
     else
         snprintf(out, cap, "%d", (int)value);
@@ -184,6 +210,53 @@ const char *pin_controls_choice_words(pin_control_t c)
     case PIN_CTL_COLOUR_BANDWIDTH: return "narrow|nominal|medium|wide";
     case PIN_CTL_COLOUR_LOCK:      return "auto|nominal|fast";
     case PIN_CTL_PEAKING_CENTRE:   return "4.1|3.8|2.9|2.6";
+    case PIN_CTL_DECODER:          return "hardware|software";
     default:                       return "";
     }
+}
+
+static const pin_control_t g_hw_list[] = {
+    PIN_CTL_DECODER, PIN_CTL_VIDEO_AGC, PIN_CTL_VIDEO_GAIN, PIN_CTL_WHITE_PEAK, PIN_CTL_COLOUR_AGC,
+    PIN_CTL_COLOUR_GAIN, PIN_CTL_FORCE_COLOUR, PIN_CTL_COLOUR_BANDWIDTH, PIN_CTL_COLOUR_LOCK,
+    PIN_CTL_COMB_FILTER, PIN_CTL_LUMA_DELAY, PIN_CTL_PREFILTER, PIN_CTL_PEAKING_CENTRE,
+};
+static const pin_control_t g_sw_list[] = {
+    PIN_CTL_DECODER, PIN_CTL_SW_AUTO_GAIN, PIN_CTL_VIDEO_GAIN, PIN_CTL_SW_TBC, PIN_CTL_FORCE_COLOUR,
+    PIN_CTL_SW_DELAY_LINE, PIN_CTL_SW_CHROMA_DELAY, PIN_CTL_SW_H_POSITION,
+};
+
+int pin_controls_option_list(int software, pin_control_t *out, int cap)
+{
+    const pin_control_t *l = software ? g_sw_list : g_hw_list;
+    int n = software ? (int)(sizeof(g_sw_list) / sizeof(g_sw_list[0])) : (int)(sizeof(g_hw_list) / sizeof(g_hw_list[0]));
+    for (int i = 0; i < n && out && i < cap; i++)
+        out[i] = l[i];
+    return n;
+}
+
+const char *pin_controls_group(pin_control_t c, int software)
+{
+    if (software) {
+        switch (c) {
+        case PIN_CTL_SW_AUTO_GAIN: return "Video level";
+        case PIN_CTL_SW_TBC:       return "Time base";
+        case PIN_CTL_FORCE_COLOUR: return "Colour";
+        case PIN_CTL_SW_H_POSITION: return "Picture";
+        default:                   return "";
+        }
+    }
+    switch (c) {
+    case PIN_CTL_VIDEO_AGC:  return "Video level";
+    case PIN_CTL_COLOUR_AGC: return "Colour";
+    case PIN_CTL_LUMA_DELAY: return "Luma";
+    default:                 return "";
+    }
+}
+
+const char *pin_controls_note(pin_control_t c)
+{
+    if (c == PIN_CTL_DECODER)
+        return "Software provides line & frame TBC functions, hardware uses the video decoder IC for "
+               "processing, like the manufacturer driver does.";
+    return "";
 }

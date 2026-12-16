@@ -16,9 +16,13 @@ public sealed partial class ControlSliderViewModel : ObservableObject
     public bool IsChoice => Kind == PinControlKind.Choice;
     /// <summary>The core's help text, for the tooltip ("" for none).</summary>
     public string Help { get; }
-    /// <summary>A decoder option starts a new group in the Additional options flyout: its header, else "".</summary>
-    public string GroupHeader { get; init; } = "";
+    /// <summary>A decoder option starts a new group in the Additional options flyout: its header, else ""
+    /// (the core's, pin_control_group; it depends on the decoder chosen).</summary>
+    [ObservableProperty] [NotifyPropertyChangedFor(nameof(HasGroupHeader))] private string _groupHeader = "";
     public bool HasGroupHeader => GroupHeader.Length > 0;
+    /// <summary>A note shown under the control (pin_control_note), else "".</summary>
+    public string Note { get; }
+    public bool HasNote => Note.Length > 0;
     /// <summary>A choice's items, min..max (pin_format_control_value).</summary>
     public ObservableCollection<string> Choices { get; } = new();
     private readonly System.Action<PinControl, int> _onChanged;
@@ -65,6 +69,7 @@ public sealed partial class ControlSliderViewModel : ObservableObject
         _onChanged = onChanged;
         Kind = Native.ControlKind(control);
         Help = Native.ControlHelp(control);
+        Note = Native.ControlNote(control);
         // label, range and default before a device reports its own (no device yet)
         if (Native.ControlDefaults(control, out PinControlInfo info) == PinStatus.Ok)
         {

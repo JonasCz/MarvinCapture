@@ -120,6 +120,14 @@ Copy-Item (Join-Path $core 'MarvinPlayoutDV.exe') $dist -Force   # links the cor
 Copy-Item (Join-Path $core 'MarvinPlayoutAnalog.exe') $dist -Force   # likewise
 Copy-Item (Join-Path $core 'MarvinRawCapture.exe') $dist -Force   # likewise (docs\rawcap.md)
 Copy-Item (Join-Path $core 'marvin-core.dll') $dist -Force
+# The software video decoder, one DLL per CPU level (x86-64-v3 / v2); only built when rustup with a
+# nightly toolchain and the x86_64-pc-windows-gnu target is there (CMake option PIN_BUILD_DECODER).
+$decoderDlls = Get-ChildItem -Path $core -Filter 'marvindecode-*.dll' -ErrorAction SilentlyContinue
+if ($decoderDlls) {
+    $decoderDlls | ForEach-Object { Copy-Item $_.FullName $dist -Force }
+} else {
+    Write-Host "note: no software decoder DLL (rustup / nightly / x86_64-pc-windows-gnu missing?); the Software decoder choice will say so"
+}
 Copy-Item (Join-Path $core 'libusb-1.0.dll') $dist -Force
 Copy-Item (Join-Path $ucrt 'libwinpthread-1.dll') $dist -Force
 # The CLI needs the DLLs copied above to start, so its help text is read only now.

@@ -30,9 +30,9 @@ struct DecoderOptionsRow: View {
             Button { shown = true } label: {
                 Image(systemName: "gearshape").frame(width: 18)
             }
-            .help("Video standard and decoder options")
+            .help("Decoder, video standard and decoder options")
             .accessibilityLabel("Additional options")
-            .accessibilityHint("Video standard, video and colour gain, colour bandwidth, comb filter, luma delay and sharpening")
+            .accessibilityHint("Hardware or software decoder, video standard, and the decoder's options")
             .popover(isPresented: $shown, arrowEdge: .bottom) {
                 DecoderOptionsView(model: model)
             }
@@ -40,9 +40,10 @@ struct DecoderOptionsRow: View {
     }
 }
 
-/// The popover: the video standard (locked while capturing), then the decoder's options in groups (live,
-/// like the sliders), each shown as the core says (pin_control_kind) with the core's labels, value texts
-/// and help.
+/// The popover: the decoder choice (hardware / software) with its note, the video standard (locked while
+/// capturing), then the chosen decoder's options in groups (live, like the sliders; the core's list,
+/// pin_decoder_option_list), each shown as the core says (pin_control_kind) with the core's labels, value
+/// texts, group headers and help.
 struct DecoderOptionsView: View {
     let model: WindowModel
 
@@ -50,7 +51,8 @@ struct DecoderOptionsView: View {
     private var groups: [(header: String, options: [ControlSliderModel])] {
         var out: [(header: String, options: [ControlSliderModel])] = []
         for o in model.decoderOptions {
-            if !o.groupHeader.isEmpty || out.isEmpty { out.append((o.groupHeader, [])) }
+            let header = model.decoderGroupHeader(o)
+            if !header.isEmpty || out.isEmpty { out.append((header, [])) }
             out[out.count - 1].options.append(o)
         }
         return out
@@ -58,7 +60,22 @@ struct DecoderOptionsView: View {
 
     var body: some View {
         @Bindable var m = model
+        @Bindable var decoder = model.decoderChoice
         Form {
+            Section {
+                // hardware or software decoder; the options below are that decoder's
+                Picker(decoder.label, selection: $decoder.value) {
+                    ForEach(Array(decoder.choices.enumerated()), id: \.offset) { i, name in
+                        Text(name).tag(decoder.min + i)
+                    }
+                }
+                .disabled(!decoder.isEnabled)
+                .help(decoder.help)
+                Text(String(cString: pin_control_note(PIN_CTL_DECODER)))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             Section {
                 Picker("Video standard", selection: $m.selectedStandard) {
                     ForEach(model.standards) { Text($0.name).tag(Optional($0)) }

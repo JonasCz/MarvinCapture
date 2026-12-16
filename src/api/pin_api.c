@@ -39,6 +39,7 @@
 #include "../engine/pin_stop.h"
 #include "../engine/pin_ui_text.h"
 #include "../engine/pin_controls.h"
+#include "../engine/pin_swdec.h"
 #include "../engine/pin_update.h"
 #include "../engine/pin_usb_topology.h"
 #include "../engine/pin_devsel.h"
@@ -473,6 +474,34 @@ void pin_format_control_value(pin_control_t c, int32_t value, char *out, size_t 
 }
 
 const char *pin_control_help(pin_control_t c) { return pin_controls_help(c); }
+
+int pin_decoder_option_list(int software, pin_control_t *out, int cap)
+{
+    return pin_controls_option_list(software, out, cap);
+}
+
+const char *pin_control_group(pin_control_t c, int software) { return pin_controls_group(c, software); }
+
+const char *pin_control_note(pin_control_t c) { return pin_controls_note(c); }
+
+int pin_software_decoder_info(char *out, size_t cap)
+{
+    char why[512];
+    const pin_swdec_t *lib = pin_session_swdec(why, sizeof(why));
+    if (out && cap) {
+        if (lib)
+            snprintf(out, cap, "%s (%s)", lib->cpu_level(), lib->path);
+        else
+            snprintf(out, cap, "%s", why);
+    }
+    return lib != NULL;
+}
+
+double pin_software_decoder_benchmark(double seconds)
+{
+    const pin_swdec_t *lib = pin_session_swdec(NULL, 0);
+    return lib ? lib->benchmark(seconds) : -1.0;
+}
 
 pin_status_t pin_control_defaults(pin_control_t c, pin_control_info_t *out)
 {

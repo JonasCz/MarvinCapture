@@ -226,6 +226,33 @@ public static unsafe partial class Native
     /// <summary>What the control does, for a tooltip; "" for none.</summary>
     public static string ControlHelp(PinControl c) => PtrToUtf8(pin_control_help(c));
 
+    [LibraryImport(Lib)]
+    private static partial int pin_decoder_option_list(int software, PinControl* out_, int cap);
+    /// <summary>The Additional options in display order for the hardware or the software decoder:
+    /// <see cref="PinControl.Decoder"/> first, then that decoder's options.</summary>
+    public static PinControl[] DecoderOptionList(bool software)
+    {
+        const int cap = (int)PinControl.Count;
+        PinControl* buf = stackalloc PinControl[cap];
+        int n = pin_decoder_option_list(software ? 1 : 0, buf, cap);
+        var list = new PinControl[System.Math.Min(n, cap)];
+        for (int i = 0; i < list.Length; i++)
+        {
+            list[i] = buf[i];
+        }
+        return list;
+    }
+
+    [LibraryImport(Lib)]
+    private static partial nint pin_control_group(PinControl c, int software);
+    /// <summary>The header of the group the option starts in that list, else "".</summary>
+    public static string ControlGroup(PinControl c, bool software) => PtrToUtf8(pin_control_group(c, software ? 1 : 0));
+
+    [LibraryImport(Lib)]
+    private static partial nint pin_control_note(PinControl c);
+    /// <summary>A note shown under the control itself, else "".</summary>
+    public static string ControlNote(PinControl c) => PtrToUtf8(pin_control_note(c));
+
     // ---- deck -------------------------------------------------------------
 
     [LibraryImport(Lib)]

@@ -253,20 +253,52 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
     public ControlSliderViewModel AudioGain { get; }
 
-    /// <summary>The decoder's further options (PinControl.FirstDecoderOption .. Count - 1), in the
-    /// Additional options flyout under the video standard.</summary>
+    /// <summary>The Additional options shown in the flyout under the video standard: the chosen
+    /// decoder's options (the decoder choice itself is <see cref="DecoderChoice"/>) (the core's list, <see cref="Native.DecoderOptionList"/>).</summary>
     public ObservableCollection<ControlSliderViewModel> DecoderOptions { get; } = new();
 
-    /// <summary>Every control: the sliders, the audio gain and the decoder options.</summary>
-    private IEnumerable<ControlSliderViewModel> AllControls => PictureSliders.Append(AudioGain).Concat(DecoderOptions);
+    /// <summary>Every decoder option (PinControl.FirstDecoderOption .. Count - 1), shown or not.</summary>
+    private readonly Dictionary<PinControl, ControlSliderViewModel> _decoderOptionsAll = new();
 
-    /// <summary>Sets every decoder option back to its default (the video standard stays).</summary>
+    /// <summary>Every control: the sliders, the audio gain and the decoder options.</summary>
+    private IEnumerable<ControlSliderViewModel> AllControls => PictureSliders.Append(AudioGain).Concat(_decoderOptionsAll.Values);
+
+    private bool _decoderListSoftware = true; // forces the first build
+
+    /// <summary>Hardware or software decoder: at the top of the flyout, with its note.</summary>
+    public ControlSliderViewModel DecoderChoice => _decoderOptionsAll[PinControl.Decoder];
+
+    /// <summary>Shows the options of the decoder chosen now (hardware or software).</summary>
+    private void RebuildDecoderOptions()
+    {
+        bool sw = _decoderOptionsAll.TryGetValue(PinControl.Decoder, out var d) && d.Value != 0;
+        if (sw == _decoderListSoftware && DecoderOptions.Count > 0)
+        {
+            return;
+        }
+        _decoderListSoftware = sw;
+        DecoderOptions.Clear();
+        foreach (var c in Native.DecoderOptionList(sw))
+        {
+            if (c != PinControl.Decoder && _decoderOptionsAll.TryGetValue(c, out var o))
+            {
+                o.GroupHeader = Native.ControlGroup(c, sw);
+                DecoderOptions.Add(o);
+            }
+        }
+    }
+
+    /// <summary>Sets every option shown back to its default (the video standard and the decoder
+    /// choice stay).</summary>
     [RelayCommand]
     private void ResetDecoderOptions()
     {
-        foreach (var o in DecoderOptions)
+        foreach (var o in DecoderOptions.ToList())
         {
-            o.Value = o.Def;
+            if (o.Control != PinControl.Decoder)
+            {
+                o.Value = o.Def;
+            }
         }
     }
 
@@ -636,17 +668,9 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         AudioGain = new ControlSliderViewModel(PinControl.AudioGain, OnSliderChanged) { IsDb = true };
         for (var c = PinControl.FirstDecoderOption; c < PinControl.Count; c++)
         {
-            DecoderOptions.Add(new ControlSliderViewModel(c, OnSliderChanged)
-            {
-                GroupHeader = c switch
-                {
-                    PinControl.VideoAgc => "Video level",
-                    PinControl.ColourAgc => "Colour",
-                    PinControl.LumaDelay => "Luma",
-                    _ => "",
-                },
-            });
+            _decoderOptionsAll[c] = new ControlSliderViewModel(c, OnSliderChanged);
         }
+        RebuildDecoderOptions();
 
         Standards.Add(new StdItem(PinStd.Auto, "Auto"));
         for (int i = 1; i < (int)PinStd.Count; i++)
@@ -684,6 +708,10 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             {
                 RefreshControls();
             }
+        }
+        if (c == PinControl.Decoder)
+        {
+            RebuildDecoderOptions();
         }
         SaveSetting($"gui.control_{(int)c}", value.ToString(CultureInfo.InvariantCulture));
     }
@@ -942,6 +970,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
                 slider.LoadFrom(in info);
             }
         }
+        RebuildDecoderOptions();
     }
 
     public void CloseSession()

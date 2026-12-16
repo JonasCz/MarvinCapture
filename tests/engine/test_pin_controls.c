@@ -84,6 +84,31 @@ int main(void)
     CHECK(!pin_controls_parse_value(PIN_CTL_VIDEO_GAIN, "61", &v), "out of range");
     CHECK(!pin_controls_parse_value(PIN_CTL_VIDEO_GAIN, "1.5", &v), "not a whole number");
 
+    /* the decoder choice and the software decoder's options */
+    CHECK(pin_controls_from_option("decoder", &c) && c == PIN_CTL_DECODER, "decoder option");
+    CHECK(pin_controls_parse_value(PIN_CTL_DECODER, "software", &v) && v == 1, "decoder software");
+    CHECK(pin_controls_parse_value(PIN_CTL_DECODER, "Hardware", &v) && v == 0, "decoder hardware");
+    CHECK(pin_controls_from_option("tbc", &c) && c == PIN_CTL_SW_TBC, "tbc option");
+    expect_text(PIN_CTL_DECODER, 1, "Software");
+    expect_text(PIN_CTL_SW_CHROMA_DELAY, -15, "-1.5 px");
+    expect_text(PIN_CTL_SW_H_POSITION, 4, "+4 px");
+    CHECK(pin_controls_desc(PIN_CTL_DECODER)->def == 0, "hardware by default");
+    CHECK(*pin_controls_note(PIN_CTL_DECODER) && !*pin_controls_note(PIN_CTL_VIDEO_AGC), "note");
+    for (int sw = 0; sw < 2; sw++) {
+        pin_control_t list[PIN_CTL_COUNT];
+        int n = pin_controls_option_list(sw, list, PIN_CTL_COUNT);
+        CHECK(n > 2 && n <= PIN_CTL_COUNT && list[0] == PIN_CTL_DECODER, "the decoder choice comes first");
+        int seen_sw = 0, seen_hw_only = 0;
+        for (int i = 0; i < n; i++) {
+            CHECK(list[i] >= PIN_CTL_FIRST_DECODER_OPTION, "only Additional options");
+            seen_sw |= list[i] > PIN_CTL_DECODER;
+            seen_hw_only |= list[i] == PIN_CTL_WHITE_PEAK || list[i] == PIN_CTL_COMB_FILTER;
+        }
+        CHECK(sw ? seen_sw && !seen_hw_only : !seen_sw && seen_hw_only, "each decoder its own options");
+        CHECK(*pin_controls_group(list[1], sw), "the first option opens a group");
+    }
+    CHECK(pin_controls_option_list(1, NULL, 0) > 0, "count without a buffer");
+
     if (g_failures) {
         printf("%d failure(s)\n", g_failures);
         return 1;

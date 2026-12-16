@@ -84,6 +84,11 @@ pinnacle_status_t pinnacle_rawcap_stop(pinnacle_rawcap_t *r);
 
 pinnacle_status_t pinnacle_rawcap_get_status(pinnacle_rawcap_t *r, pinnacle_rawcap_status_t *st);
 
+/* Live front-end changes while streaming: the SAA7113's video gain (regs 0x03-0x05; agc 0 = the
+ * fixed db10, -30..60) and the codec's line-in gain (dB x 10, as pinnacle_analog_set_audio_gain). */
+pinnacle_status_t pinnacle_rawcap_set_video_gain(pinnacle_rawcap_t *r, int agc, int db10);
+pinnacle_status_t pinnacle_rawcap_set_audio_gain(pinnacle_rawcap_t *r, int32_t db_tenths);
+
 pinnacle_status_t pinnacle_rawcap_ac97_write(pinnacle_rawcap_t *r, uint8_t reg, uint16_t val);
 pinnacle_status_t pinnacle_rawcap_ac97_read(pinnacle_rawcap_t *r, uint8_t reg, uint16_t *val);
 

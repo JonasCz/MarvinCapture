@@ -105,6 +105,11 @@ pin_status_t pin_session_set_app_dirs(const char *config_dir, const char *runtim
  * firmware/ next to the executable. PIN_OK: *out is an existing file of the
  * right size. PIN_ERR_FIRMWARE: *why (optional) says what is wrong and which
  * directories were searched. */
+/* The software decoder library (pin_swdec.h), looked for next to the core library; NULL if it
+ * cannot be loaded (why says so). */
+struct pin_swdec;
+const struct pin_swdec *pin_session_swdec(char *why, size_t why_cap);
+
 pin_status_t pin_session_firmware_path(const pinnacle_model_t *model, pin_kind_t for_kind,
                                        char *out, size_t out_size, char *why, size_t why_size);
 

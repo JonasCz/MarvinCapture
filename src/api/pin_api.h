@@ -354,6 +354,15 @@ typedef enum {
     PIN_CTL_LUMA_DELAY,     /* luma against colour, pixels, -4..3 (default 0) */
     PIN_CTL_PREFILTER,      /* toggle: luma prefilter (default off) */
     PIN_CTL_PEAKING_CENTRE, /* choice 0..3: sharpening centre 4.1 (default), 3.8, 2.9, 2.6 MHz; composite only */
+    /* Which decoder makes the picture, and the software decoder's options. Appended here so the
+     * numbers above (and settings saved by them) stay; pin_decoder_option_list() gives the
+     * display order. */
+    PIN_CTL_DECODER,        /* choice: 0 hardware (the SAA7113, default), 1 software (decode/ycdecode) */
+    PIN_CTL_SW_AUTO_GAIN,   /* toggle: the software decoder steers the front-end gain (default on), else PIN_CTL_VIDEO_GAIN */
+    PIN_CTL_SW_TBC,         /* toggle: line time base correction (default on) */
+    PIN_CTL_SW_DELAY_LINE,  /* toggle: PAL delay line (default on) */
+    PIN_CTL_SW_CHROMA_DELAY, /* colour against brightness, tenths of a pixel, -40..40 (default 0) */
+    PIN_CTL_SW_H_POSITION,  /* picture position, pixels, -40..40 (default 0) */
     PIN_CTL_COUNT
 } pin_control_t;
 
@@ -385,6 +394,22 @@ PIN_API pin_control_kind_t pin_control_kind(pin_control_t c);
 PIN_API void pin_format_control_value(pin_control_t c, int32_t value, char *out, size_t cap);
 /* What control c does, for a tooltip (static, English); "" for none. */
 PIN_API const char *pin_control_help(pin_control_t c);
+/* The controls of the Additional options, in display order, for the hardware (software = 0) or
+ * the software decoder: PIN_CTL_DECODER first, then that decoder's options. Returns the count
+ * (at most PIN_CTL_COUNT; fills up to cap). No session needed. */
+PIN_API int pin_decoder_option_list(int software, pin_control_t *out, int cap);
+/* The header of the group control c starts in that list ("Video level", "Colour", ...), else "". */
+PIN_API const char *pin_control_group(pin_control_t c, int software);
+/* A note a GUI shows under control c itself (not a tooltip), else "". */
+PIN_API const char *pin_control_note(pin_control_t c);
+/* Whether the software decoder library can be loaded here: 1 yes (out: its CPU level and file),
+ * 0 no (out: why). */
+PIN_API int pin_software_decoder_info(char *out, size_t cap);
+/* Decodes `seconds` of generated video with the software decoder (made on the fly, nothing
+ * bundled) and returns its speed as a multiple of real time (one thread); < 0 if it cannot run.
+ * Takes about seconds / speed; call it off the UI thread. */
+PIN_API double pin_software_decoder_benchmark(double seconds);
+
 /* Control c's label, range and default without a session (value = def, enabled = 1), so a GUI
  * can show its controls before a device is open. out->size must be set, like for pin_get_control. */
 PIN_API pin_status_t pin_control_defaults(pin_control_t c, pin_control_info_t *out);

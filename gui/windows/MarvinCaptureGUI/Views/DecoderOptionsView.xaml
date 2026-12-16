@@ -5,9 +5,23 @@
     xmlns:vm="using:PinnacleCapture.ViewModels">
 
     <!-- The analog panel's Additional options, in the Flyout of the gear under the sliders: the video
-         standard (locked while capturing) and the decoder's further options (live, like the sliders), each
-         shown as the core says (pin_control_kind) with the core's labels, value texts and help. -->
+         standard (locked while capturing), the decoder choice (hardware / software) and that decoder's
+         options (live, like the sliders; the list is the core's, pin_decoder_option_list), each shown as
+         the core says (pin_control_kind) with the core's labels, value texts, group headers, notes and help. -->
     <StackPanel Spacing="12" Width="340">
+        <!-- hardware or software decoder; the options below are that decoder's -->
+        <StackPanel Spacing="4" Background="Transparent" ToolTipService.ToolTip="{x:Bind VM.DecoderChoice.Help}">
+            <ComboBox Header="{x:Bind VM.DecoderChoice.Label, Mode=OneWay}" HorizontalAlignment="Stretch"
+                      ItemsSource="{x:Bind VM.DecoderChoice.Choices}"
+                      SelectedIndex="{x:Bind VM.DecoderChoice.ChoiceIndex, Mode=TwoWay}"
+                      IsEnabled="{x:Bind VM.DecoderChoice.IsEnabled, Mode=OneWay}"
+                      AutomationProperties.Name="Decoder"
+                      AutomationProperties.HelpText="{x:Bind VM.DecoderChoice.Help}" />
+            <TextBlock Text="{x:Bind VM.DecoderChoice.Note}" TextWrapping="Wrap"
+                       Style="{StaticResource CaptionTextBlockStyle}"
+                       Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+        </StackPanel>
+
         <ComboBox Header="Video standard" HorizontalAlignment="Stretch"
                   ItemsSource="{x:Bind VM.Standards}"
                   SelectedItem="{x:Bind VM.SelectedStandard, Mode=TwoWay}"
@@ -33,7 +47,7 @@
                 <DataTemplate x:DataType="vm:ControlSliderViewModel">
                     <!-- the tooltip sits on the panel: a disabled control shows none -->
                     <StackPanel Spacing="2" Background="Transparent" ToolTipService.ToolTip="{x:Bind Help}">
-                        <TextBlock Text="{x:Bind GroupHeader}" Visibility="{x:Bind HasGroupHeader}"
+                        <TextBlock Text="{x:Bind GroupHeader, Mode=OneWay}" Visibility="{x:Bind HasGroupHeader, Mode=OneWay}"
                                    Margin="0,6,0,2" Style="{StaticResource BodyStrongTextBlockStyle}" />
 
                         <!-- toggle: label left, switch right -->
@@ -96,6 +110,11 @@
                                 <FontIcon Glyph="&#xE7A7;" FontSize="14" />
                             </Button>
                         </Grid>
+
+                        <!-- a note under the control itself (the decoder choice says what each does) -->
+                        <TextBlock Text="{x:Bind Note}" Visibility="{x:Bind HasNote}" TextWrapping="Wrap"
+                                   Style="{StaticResource CaptionTextBlockStyle}"
+                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                     </StackPanel>
                 </DataTemplate>
             </ItemsControl.ItemTemplate>

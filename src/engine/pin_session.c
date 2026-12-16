@@ -47,6 +47,12 @@
 #include "../core/pin_str.h"
 #include "../core/pin_log.h"
 #include "../core/pin_fs.h"
+#include "../core/pinnacle_rawcap.h"
+#include "pin_swdec.h"
+#include "pin_rawsrc.h"
+
+/* a software decoder option as the user set it (session locked) */
+#define SW_OPT(s, c) ((s)->sw_opts[(c) - PIN_CTL_DECODER])
 #include "../sinks/sinks_internal.h"
 #include "../sinks/pin_stdout.h"
 #include "../sinks/pin_hwenc.h"
@@ -467,6 +473,9 @@ static long long file_size(const char *path)
 /* Every bitstream (fpga-ohci.bin, fpga-capture.bin) is exactly this long. */
 #define PIN_BITSTREAM_BYTES 78422
 
+static pin_status_t firmware_path_named(const char *name, char *out, size_t out_size, char *why,
+                                       size_t why_size);
+
 pin_status_t pin_session_firmware_path(const pinnacle_model_t *model, pin_kind_t for_kind,
                                        char *out, size_t out_size, char *why, size_t why_size)
 {
@@ -478,6 +487,18 @@ pin_status_t pin_session_firmware_path(const pinnacle_model_t *model, pin_kind_t
             snprintf(why, why_size, "no FPGA bitstream known for this device model");
         return PIN_ERR_FIRMWARE;
     }
+    return firmware_path_named(name, out, out_size, why, why_size);
+}
+
+const struct pin_swdec *pin_session_swdec(char *why, size_t why_cap)
+{
+    char dir[PIN_PATH_MAX];
+    return pin_swdec_load(lib_dir(dir, sizeof(dir)) == 0 ? dir : NULL, why, why_cap);
+}
+
+static pin_status_t firmware_path_named(const char *name, char *out, size_t out_size, char *why,
+                                       size_t why_size)
+{
     enum { MAX_DIRS = 4 };
     char dirs[MAX_DIRS][PIN_PATH_MAX];
     int ndirs = 0;
@@ -3786,6 +3807,13 @@ static int handle_inline_commands(pin_session_t *s, uint16_t camera_node)
         pthread_mutex_unlock(&s->mtx);
         return 0;
     }
+    if (kind == PIN_CMD_CAPTURE_START && s->input != PIN_INPUT_DV &&
+        (SW_OPT(s, PIN_CTL_DECODER) != 0) != (s->sw_running != 0)) {
+        /* the other decoder was chosen and comes up first (the tick switches while READY): the
+         * capture starts on it */
+        pthread_mutex_unlock(&s->mtx);
+        return 0;
+    }
     /* Taken before it runs: ending a capture releases the lock while the
      * files finish (closer_drain_unlocked()), and a command posted then
      * must stay pending, not be cleared with this one. */
@@ -4592,6 +4620,65 @@ static int analog_video_cb(const pinnacle_video_frame_t *f, void *user)
     return s->loop_stop ? 1 : 0;
 }
 
+/* The part of a tick both analog paths share (session locked): idle time, elapsed time, file
+ * and writer status, the capture guard, and whether the capture has to stop. */
+static void analog_housekeeping_locked(pin_session_t *s, double now, int *idle_stop_out, int *should_stop_out)
+{
+    /* Idle: time since the last real (non-repeated) frame with a signal. */
+    if (!s->signal)
+        s->idle_s = now - s->last_data_s;
+    if (s->state == PIN_STATE_CAPTURING && s->capture_start_s > 0)
+        s->elapsed_s = now - s->capture_start_s;
+    closer_collect_counts(s);
+    if (s->writer) {
+        pin_writer_stats_t wst;
+        pin_writer_get_stats(s->writer, &wst);
+        s->writer_backlog = wst.backlog_bytes;
+        s->writer_backlog_max = wst.backlog_high_water;
+        /* See the analog tick handler's identical comment above sst: prefer
+         * the sink's actual on-disk byte count over the writer's raw,
+         * pre-encode push count. */
+        if (s->sink && s->sink->get_status) {
+            pin_sink_status_t sst;
+            s->sink->get_status(s->sink, &sst);
+            s->bytes_written = sst.bytes_written;
+        } else {
+            s->bytes_written = wst.bytes_pushed;
+        }
+        file_announce(s);
+        rate_sample(s);
+    }
+    if (s->writer || s->open_fail_pending)
+        capture_guard(s, 0);
+    int idle_stop = s->capture_opts.idle_stop_minutes > 0 &&
+                    now - s->last_data_s > s->capture_opts.idle_stop_minutes * 60.0;
+    int should_stop = s->state == PIN_STATE_CAPTURING &&
+                      (idle_stop || (s->capture_opts.max_duration_minutes > 0 &&
+                                     s->elapsed_s > s->capture_opts.max_duration_minutes * 60.0));
+    *idle_stop_out = idle_stop;
+    *should_stop_out = should_stop;
+}
+
+/* Ends the capture the housekeeping said has to stop (no lock held). */
+static void analog_stop_check(pin_session_t *s, int idle_stop, int should_stop)
+{
+    if (should_stop) {
+        pin_session_lock(s);
+        char mins[32], detail[PIN_TEXT_MAX];
+        if (idle_stop) {
+            minutes_text(s->capture_opts.idle_stop_minutes, mins, sizeof(mins));
+            snprintf(detail, sizeof(detail), "there was no video signal for %s", mins);
+        } else {
+            minutes_text(s->capture_opts.max_duration_minutes, mins, sizeof(mins));
+            snprintf(detail, sizeof(detail), "the time limit of %s was reached", mins);
+        }
+        capture_end(s, idle_stop ? PIN_STOP_NO_SIGNAL : PIN_STOP_TIME_LIMIT, detail, 0);
+        set_state(s, PIN_STATE_READY);
+        pin_session_unlock(s);
+        rate_flush(s);
+    }
+}
+
 /* Runs at least every 50 ms whether or not frames arrive: without an input
  * signal the SAA7113 sends nothing at all, so commands, signal / standard
  * polling and the idle timeout must not depend on analog_video_cb(). */
@@ -4704,37 +4791,8 @@ static int analog_tick(void *user)
                      s->requested_std == PIN_STD_PAL_M;
     }
 
-    /* Idle: time since the last real (non-repeated) frame with a signal. */
-    if (!s->signal)
-        s->idle_s = now - s->last_data_s;
-    if (s->state == PIN_STATE_CAPTURING && s->capture_start_s > 0)
-        s->elapsed_s = now - s->capture_start_s;
-    closer_collect_counts(s);
-    if (s->writer) {
-        pin_writer_stats_t wst;
-        pin_writer_get_stats(s->writer, &wst);
-        s->writer_backlog = wst.backlog_bytes;
-        s->writer_backlog_max = wst.backlog_high_water;
-        /* See the analog tick handler's identical comment above sst: prefer
-         * the sink's actual on-disk byte count over the writer's raw,
-         * pre-encode push count. */
-        if (s->sink && s->sink->get_status) {
-            pin_sink_status_t sst;
-            s->sink->get_status(s->sink, &sst);
-            s->bytes_written = sst.bytes_written;
-        } else {
-            s->bytes_written = wst.bytes_pushed;
-        }
-        file_announce(s);
-        rate_sample(s);
-    }
-    if (s->writer || s->open_fail_pending)
-        capture_guard(s, 0);
-    int idle_stop = s->capture_opts.idle_stop_minutes > 0 &&
-                    now - s->last_data_s > s->capture_opts.idle_stop_minutes * 60.0;
-    int should_stop = s->state == PIN_STATE_CAPTURING &&
-                      (idle_stop || (s->capture_opts.max_duration_minutes > 0 &&
-                                     s->elapsed_s > s->capture_opts.max_duration_minutes * 60.0));
+    int idle_stop = 0, should_stop = 0;
+    analog_housekeeping_locked(s, now, &idle_stop, &should_stop);
     /* A chosen standard not on the decoder yet (set while READY, say by the CLI right before its
      * capture start): restart at it now, so a capture start posted with it waits for the restart
      * (handle_inline_commands()) instead of starting at the old standard, as it did when only the
@@ -4777,21 +4835,13 @@ static int analog_tick(void *user)
     }
     if (s->analog_restart)
         return 1;
-    if (should_stop) {
-        pin_session_lock(s);
-        char mins[32], detail[PIN_TEXT_MAX];
-        if (idle_stop) {
-            minutes_text(s->capture_opts.idle_stop_minutes, mins, sizeof(mins));
-            snprintf(detail, sizeof(detail), "there was no video signal for %s", mins);
-        } else {
-            minutes_text(s->capture_opts.max_duration_minutes, mins, sizeof(mins));
-            snprintf(detail, sizeof(detail), "the time limit of %s was reached", mins);
-        }
-        capture_end(s, idle_stop ? PIN_STOP_NO_SIGNAL : PIN_STOP_TIME_LIMIT, detail, 0);
-        set_state(s, PIN_STATE_READY);
-        pin_session_unlock(s);
-        rate_flush(s);
-    }
+    pin_session_lock(s);
+    if (s->state == PIN_STATE_READY && SW_OPT(s, PIN_CTL_DECODER))
+        s->decoder_restart = 1;   /* the software decoder: another design, a new bring-up */
+    pin_session_unlock(s);
+    if (s->decoder_restart)
+        return 1;
+    analog_stop_check(s, idle_stop, should_stop);
     return s->loop_stop ? 1 : 0;
 }
 
@@ -4927,7 +4977,7 @@ static void do_run_analog(pin_session_t *s, pin_input_t input, int reuse)
     int device_gone = 0;
     for (;;) {
         pinnacle_status_t lst = pinnacle_analog_capture_loop(&s->analog, &sink, &stats, &s->loop_stop);
-        if (lst != PINNACLE_OK && !s->loop_stop && !s->analog_restart) {
+        if (lst != PINNACLE_OK && !s->loop_stop && !s->analog_restart && !s->decoder_restart) {
             s->analog_valid = 0;
             device_gone = stream_failed(s, (int)lst);
             break;
@@ -4935,7 +4985,7 @@ static void do_run_analog(pin_session_t *s, pin_input_t input, int reuse)
         pin_session_lock(s);
         /* a capture start waits for the restart (handle_inline_commands()); an input switch or
          * close does not */
-        int restart = s->analog_restart && !s->loop_stop && !superseded(s);
+        int restart = s->analog_restart && !s->decoder_restart && !s->loop_stop && !superseded(s);
         pinnacle_std_t target = s->analog_target_std;
         s->analog_restart = 0;
         pin_session_unlock(s);
@@ -4969,6 +5019,226 @@ static void do_run_analog(pin_session_t *s, pin_input_t input, int reuse)
     if (!device_gone)
         pinnacle_analog_stop(&s->analog);
 }
+
+/* ========================================================================
+ * analog, software decoder (pin_rawsrc.c: the rawcap design + decode/ycdecode)
+ * ==================================================================== */
+
+/* The source's options from the session's controls (session locked). The picture sliders keep
+ * their hardware units: brightness 128, contrast and saturation 64 are nominal. */
+static void sw_opts_locked(pin_session_t *s, pin_input_t input, const pin_swdec_t *lib, pin_rawsrc_opts_t *o)
+{
+    memset(o, 0, sizeof(*o));
+    o->svideo = input == PIN_INPUT_SVIDEO;
+    o->auto_gain = SW_OPT(s, PIN_CTL_SW_AUTO_GAIN) != 0;
+    o->gain_db10 = o->auto_gain ? -30 : s->want_picture.video_gain;
+    o->audio_gain_db10 = s->want_gain_db10;
+    o->dec.size = sizeof(o->dec);
+    if (lib)
+        lib->config_defaults(&o->dec);
+    const pinnacle_picture_t *p = &s->want_picture;
+    o->dec.brightness = (float)(p->brightness - 128);
+    o->dec.contrast = (float)p->contrast / 64.0f;
+    o->dec.saturation = (float)p->saturation / 64.0f;
+    o->dec.chroma_delay = SW_OPT(s, PIN_CTL_SW_CHROMA_DELAY) / 10.0f;
+    o->dec.h_offset = (float)-SW_OPT(s, PIN_CTL_SW_H_POSITION);
+    o->dec.flags = (SW_OPT(s, PIN_CTL_SW_TBC) ? 0 : MCD_NO_TBC) |
+                   (SW_OPT(s, PIN_CTL_SW_DELAY_LINE) ? 0 : MCD_NO_DELAY_LINE) |
+                   (p->force_colour ? MCD_FORCE_COLOUR : 0);
+}
+
+typedef struct {
+    analog_ctx_t a;          /* the hardware path's callbacks work on this part */
+    pin_input_t input;
+    const pin_swdec_t *lib;
+    int gain_start;          /* auto gain's start (kept across restarts of the stream) */
+    int last_gain;
+} sw_ctx_t;
+
+static int sw_tick(void *user)
+{
+    sw_ctx_t *ctx = user;
+    pin_session_t *s = ctx->a.s;
+    double now = pin_session_now();
+
+    pin_session_lock(s);
+    int dirty = s->ctl_dirty_picture || s->ctl_dirty_gain;
+    s->ctl_dirty_picture = 0;
+    s->ctl_dirty_gain = 0;
+    pin_rawsrc_opts_t o;
+    sw_opts_locked(s, ctx->input, ctx->lib, &o);
+    pin_session_unlock(s);
+    if (dirty)
+        pin_rawsrc_set_opts(s->rawsrc, &o);
+
+    pin_rawsrc_status_t rst;
+    int have_status = 0;
+    if (now - ctx->a.last_status_s >= 0.25) {
+        ctx->a.last_status_s = now;
+        pin_rawsrc_get_status(s->rawsrc, &rst);
+        have_status = 1;
+        if (rst.gain_db10 != ctx->last_gain) {
+            ctx->last_gain = rst.gain_db10;
+            ctx->gain_start = rst.gain_db10;
+        }
+    }
+
+    pin_session_lock(s);
+    if (!s->stream_kind_known) {
+        s->stream_kind = PIN_KIND_ANALOG;
+        s->stream_kind_known = 1;
+        s->width = 720;
+        s->height = 576;
+        maybe_begin_capture(s, 0);
+    }
+    analog_missing(s, 0, pin_siggap_expire(&ctx->a.gap, now));
+    if (have_status) {
+        int locked = rst.dec.h_locked && rst.dec.v_locked;
+        int bits = (locked ? 1 : 0) | (rst.dec.colour ? 2 : 0);
+        if (bits != ctx->a.dbg_status) {
+            pin_logf(PIN_LOG_DEBUG, "session: software decoder %s, %s (sync tip %.1f, blanking %.1f, "
+                     "burst %.1f, line jitter %.2f, gain %+.1f dB); about output frame %u\n",
+                     locked ? "locked" : "NOT locked", rst.dec.colour ? "colour" : "no colour",
+                     rst.dec.sync_tip, rst.dec.blanking, rst.dec.burst, rst.dec.jitter_rms,
+                     rst.gain_db10 / 10.0, (unsigned)ctx->a.video_index);
+            ctx->a.dbg_status = bits;
+        }
+        if (s->signal != locked)
+            pin_session_push_event(s, PIN_EVT_INPUT_FORMAT, 0, NULL);
+        s->signal = locked;
+        ctx->a.locked = locked;
+        analog_missing(s, pin_siggap_status(&ctx->a.gap, now, locked, 1), 0);
+    }
+    /* PAL only for now: the standard is what the decoder does */
+    s->is_60hz = 0;
+    s->detected_std = PIN_STD_PAL;
+    int idle_stop = 0, should_stop = 0;
+    analog_housekeeping_locked(s, now, &idle_stop, &should_stop);
+    if (s->state == PIN_STATE_READY && !SW_OPT(s, PIN_CTL_DECODER))
+        s->decoder_restart = 1;   /* back to the hardware decoder: its design, a new bring-up */
+    pin_session_unlock(s);
+    rate_flush(s);
+
+    if (handle_inline_commands(s, 0)) {
+        s->loop_stop = 1;
+        rate_flush(s);
+        return 1;
+    }
+    if (s->decoder_restart)
+        return 1;
+    analog_stop_check(s, idle_stop, should_stop);
+    return s->loop_stop ? 1 : 0;
+}
+
+static void do_run_analog_sw(pin_session_t *s, pin_input_t input)
+{
+    char why[PIN_TEXT_MAX], fw[PIN_PATH_MAX];
+    s->analog_valid = 0;   /* the rawcap design replaces Capture */
+    const pin_swdec_t *lib = pin_session_swdec(why, sizeof(why));
+    if (!lib) {
+        char msg[PIN_TEXT_MAX];
+        snprintf(msg, sizeof(msg), "Software decoder: %s", why);
+        worker_error(s, PIN_ERR_FIRMWARE, msg);
+        return;
+    }
+    if (s->requested_std != PIN_STD_AUTO && s->requested_std != PIN_STD_PAL) {
+        worker_error(s, PIN_ERR_ARG, "The software decoder does PAL only for now: choose the hardware "
+                                     "decoder for other standards");
+        return;
+    }
+    if (input != PIN_INPUT_SVIDEO) {
+        worker_error(s, PIN_ERR_ARG, "The software decoder does S-Video only for now: choose the hardware "
+                                     "decoder for the composite input");
+        return;
+    }
+    if (firmware_path_named(PINNACLE_RAWCAP_BITSTREAM, fw, sizeof(fw), why, sizeof(why)) != PIN_OK) {
+        worker_error(s, PIN_ERR_FIRMWARE, why);
+        return;
+    }
+    pin_rawsrc_opts_t o;
+    pin_session_lock(s);
+    sw_opts_locked(s, input, lib, &o);
+    s->ctl_dirty_picture = 0;
+    s->ctl_dirty_gain = 0;
+    s->is_60hz = 0;
+    s->detected_std = PIN_STD_PAL;
+    pin_session_unlock(s);
+
+    pin_logf(PIN_LOG_DEBUG, "session: analog bring-up with the software decoder (%s), FPGA bitstream %s\n",
+             lib->cpu_level(), fw);
+    pinnacle_status_t pst = PINNACLE_OK;
+    pin_rawsrc_t *src = pin_rawsrc_open(&s->dev, fw, lib, &o, &pst);
+    if (!src) {
+        set_init_error(s, pst, fw);
+        return;
+    }
+    s->rawsrc = src;
+    s->sw_running = 1;
+    pinnacle_lock_update(s->lock, PINNACLE_LOCK_READY, s->dev.guid_hi, s->dev.guid_lo);
+    pin_session_lock(s);
+    s->width = 720;
+    s->height = 576;
+    pin_session_unlock(s);
+    worker_ready(s);
+
+    sw_ctx_t ctx;
+    memset(&ctx, 0, sizeof(ctx));
+    ctx.a.s = s;
+    ctx.a.dbg_status = -1;
+    ctx.a.locked = -1;
+    ctx.input = input;
+    ctx.lib = lib;
+    ctx.last_gain = o.gain_db10;
+    pin_siggap_init(&ctx.a.gap);
+    pinnacle_capture_sink_t sink = { .video = analog_video_cb, .audio = analog_audio_cb,
+                                     .tick = sw_tick, .user = &ctx };
+    s->loop_stop = 0;
+    s->last_data_s = pin_session_now();
+    pinnacle_status_t lst = pin_rawsrc_run(src, &sink, &s->loop_stop);
+    int device_gone = 0;
+    if (lst != PINNACLE_OK && !s->loop_stop && !s->decoder_restart)
+        device_gone = stream_failed(s, (int)lst);
+
+    pin_session_lock(s);
+    capture_end(s, PIN_STOP_USER, NULL, 0);
+    pin_session_unlock(s);
+    rate_flush(s);
+    (void)device_gone;
+    s->sw_running = 0;
+    s->rawsrc = NULL;
+    pin_rawsrc_close(src);
+}
+
+/* The analog input with the decoder the user chose; again with the other one when the choice
+ * changes while READY. */
+static void do_run_analog_any(pin_session_t *s, pin_input_t input, int reuse)
+{
+    for (;;) {
+        pin_session_lock(s);
+        int sw = SW_OPT(s, PIN_CTL_DECODER) != 0;
+        s->decoder_restart = 0;
+        pin_session_unlock(s);
+        if (sw)
+            do_run_analog_sw(s, input);
+        else
+            do_run_analog(s, input, reuse);
+        pin_session_lock(s);
+        int again = s->decoder_restart && !s->loop_stop && !superseded(s) && s->state != PIN_STATE_ERROR;
+        s->decoder_restart = 0;
+        if (again) {
+            strncpy(s->step_text, "Switching the decoder", sizeof(s->step_text) - 1);
+            s->progress_pct = -1;
+            set_state(s, PIN_STATE_PREPARING);
+        }
+        pin_session_unlock(s);
+        if (!again)
+            return;
+        pin_logf(PIN_LOG_DEBUG, "session: switching to the %s decoder\n", sw ? "hardware" : "software");
+        reuse = 0;
+        s->analog_valid = 0;
+    }
+}
+
 
 /* ========================================================================
  * replay (virtual device)
@@ -5529,7 +5799,7 @@ static void *worker_main(void *arg)
             } else {
                 /* S-Video <-> composite needs no new bring-up when the analog design is
                  * still up from the last run on this device. */
-                do_run_analog(s, cmd.input, s->analog_valid && s->dev.handle != NULL);
+                do_run_analog_any(s, cmd.input, s->analog_valid && s->dev.handle != NULL);
             }
             /* returning here means the loop was told to stop (new
              * SET_INPUT, or CLOSE): go back to the top and process it. */
@@ -5658,6 +5928,8 @@ pin_status_t pin_session_open(const char *device_id, pin_session_t **out)
     s->mon_buf = calloc(s->mon_cap_frames * 2, sizeof(int16_t));
     pinnacle_analog_config_defaults(&s->analog.cfg);
     pinnacle_picture_defaults(&s->want_picture);
+    for (int c = PIN_CTL_DECODER; c < PIN_CTL_COUNT; c++)
+        s->sw_opts[c - PIN_CTL_DECODER] = pin_controls_desc((pin_control_t)c)->def;
 
     if (!s->closer || !s->mon_buf) {
         session_free_parts(s);
@@ -5875,6 +6147,14 @@ static int *picture_field(pinnacle_picture_t *p, pin_control_t c)
     }
 }
 
+/* Where control c keeps its value: the picture fields, or the software decoder's options. */
+static int *ctl_field(pin_session_t *s, pin_control_t c)
+{
+    if (c >= PIN_CTL_DECODER && c < PIN_CTL_COUNT)
+        return &s->sw_opts[c - PIN_CTL_DECODER];
+    return picture_field(&s->want_picture, c);
+}
+
 /* Whether control c does anything now (session locked): hue and the comb filter exist for
  * NTSC only (the chosen standard, or with Auto the detected one), the colour options not for
  * SECAM, a fixed gain only while its AGC is off, the white peak limiter only with the AGC, the
@@ -5885,7 +6165,19 @@ static int control_enabled(const pin_session_t *s, pin_control_t c)
     int ntsc = std == PIN_STD_NTSC || std == PIN_STD_NTSC_443 || std == PIN_STD_NTSC_J ||
                (std == PIN_STD_AUTO && s->is_60hz);
     const pinnacle_picture_t *p = &s->want_picture;
+    if (SW_OPT(s, PIN_CTL_DECODER)) {
+        /* the software decoder: PAL, no hue; its own gain control; the choice itself not while a
+         * capture runs (the picture restarts) */
+        switch (c) {
+        case PIN_CTL_HUE:
+        case PIN_CTL_SHARPNESS:   return 0;
+        case PIN_CTL_VIDEO_GAIN:  return !SW_OPT(s, PIN_CTL_SW_AUTO_GAIN);
+        case PIN_CTL_DECODER:     return s->state != PIN_STATE_CAPTURING && s->state != PIN_STATE_STOPPING;
+        default:                  return 1;
+        }
+    }
     switch (c) {
+    case PIN_CTL_DECODER:          return s->state != PIN_STATE_CAPTURING && s->state != PIN_STATE_STOPPING;
     case PIN_CTL_HUE:
     case PIN_CTL_COMB_FILTER:      return ntsc;
     case PIN_CTL_VIDEO_GAIN:       return !p->video_agc;
@@ -5909,7 +6201,7 @@ pin_status_t pin_session_get_control(pin_session_t *s, pin_control_t c, pin_cont
     strncpy(out->label, d->label, sizeof(out->label) - 1);
     out->min = d->min; out->max = d->max; out->step = d->step; out->def = d->def;
     pin_session_lock(s);
-    int *f = picture_field(&s->want_picture, c);
+    int *f = ctl_field(s, c);
     out->value = f ? *f : c == PIN_CTL_AUDIO_GAIN ? s->want_gain_db10 : d->def;
     out->enabled = control_enabled(s, c);
     pin_session_unlock(s);
@@ -5921,11 +6213,16 @@ pin_status_t pin_session_set_control(pin_session_t *s, pin_control_t c, int32_t 
     if (!s || !pin_controls_desc(c)) return PIN_ERR_ARG;
     value = pin_controls_clamp(c, value);
     pin_session_lock(s);
+    if (c == PIN_CTL_DECODER && value != SW_OPT(s, PIN_CTL_DECODER) &&
+        (s->state == PIN_STATE_CAPTURING || s->state == PIN_STATE_STOPPING)) {
+        pin_session_unlock(s);
+        return PIN_ERR_STATE;   /* the picture would restart in the middle of the file */
+    }
     if (c == PIN_CTL_AUDIO_GAIN) {
         s->want_gain_db10 = value;
         s->ctl_dirty_gain = 1;
     } else {
-        *picture_field(&s->want_picture, c) = value;
+        *ctl_field(s, c) = value;
         s->ctl_dirty_picture = 1; /* the worker applies it (analog_tick) */
     }
     pin_session_unlock(s);

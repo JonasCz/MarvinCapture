@@ -211,6 +211,11 @@ struct pin_session {
      * the device was left in that state: an input switch to the other analog input only
      * needs the decoder input changed. Cleared whenever the design may have changed. */
     int analog_valid;
+    /* the software decoder (PIN_CTL_DECODER .. PIN_CTL_COUNT - 1 as the user set them) */
+    int sw_opts[PIN_CTL_COUNT - PIN_CTL_DECODER];
+    int decoder_restart;          /* analog: the decoder choice changed; bring the input up again */
+    int sw_running;               /* analog: the software path runs (rawsrc valid) */
+    struct pin_rawsrc *rawsrc;
 
     /* capture pipeline (only valid while CAPTURING) */
     pin_capture_opts_t capture_opts;

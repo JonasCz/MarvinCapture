@@ -100,6 +100,14 @@ public enum PinControl : int
     LumaDelay,
     Prefilter,
     PeakingCentre,
+    // which decoder, and the software decoder's options (appended; display order from
+    // pin_decoder_option_list)
+    Decoder,
+    SwAutoGain,
+    SwTbc,
+    SwDelayLine,
+    SwChromaDelay,
+    SwHPosition,
     Count,
     FirstDecoderOption = VideoAgc,
 }

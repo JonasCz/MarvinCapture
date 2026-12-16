@@ -310,12 +310,31 @@ final class WindowModel {
 
     let pictureSliders: [ControlSliderModel]
     let audioGain: ControlSliderModel
-    /// The decoder's further options (PIN_CTL_VIDEO_AGC ... PIN_CTL_COUNT - 1), in the Additional options
-    /// popover under the video standard.
-    let decoderOptions: [ControlSliderModel]
-    private var allSliders: [ControlSliderModel] { pictureSliders + [audioGain] + decoderOptions }
+    /// Every decoder option (PIN_CTL_VIDEO_AGC ... PIN_CTL_COUNT - 1), shown or not.
+    let allDecoderOptions: [ControlSliderModel]
+    private var allSliders: [ControlSliderModel] { pictureSliders + [audioGain] + allDecoderOptions }
 
-    /// Sets every decoder option back to its default (the video standard stays).
+    /// Hardware or software decoder: at the top of the Additional options popover, with its note.
+    var decoderChoice: ControlSliderModel { allDecoderOptions.first { $0.control == PIN_CTL_DECODER }! }
+    var softwareDecoder: Bool { decoderChoice.value != 0 }
+
+    /// The chosen decoder's options in display order (the core's list, pin_decoder_option_list),
+    /// under the video standard; the decoder choice itself is `decoderChoice`.
+    var decoderOptions: [ControlSliderModel] {
+        let sw = softwareDecoder
+        var list = [pin_control_t](repeating: PIN_CTL_DECODER, count: Int(PIN_CTL_COUNT.rawValue))
+        let n = Int(pin_decoder_option_list(sw ? 1 : 0, &list, Int32(list.count)))
+        return list.prefix(n).compactMap { c in
+            c == PIN_CTL_DECODER ? nil : allDecoderOptions.first { $0.control == c }
+        }
+    }
+
+    /// The header of the group an option starts in the list of the decoder chosen now, else "".
+    func decoderGroupHeader(_ o: ControlSliderModel) -> String {
+        String(cString: pin_control_group(o.control, softwareDecoder ? 1 : 0))
+    }
+
+    /// Sets every option shown back to its default (the video standard and the decoder choice stay).
     func resetDecoderOptions() {
         for o in decoderOptions { o.resetToDefault() }
     }
@@ -658,11 +677,8 @@ final class WindowModel {
         pictureSliders = [PIN_CTL_BRIGHTNESS, PIN_CTL_CONTRAST, PIN_CTL_SATURATION, PIN_CTL_HUE, PIN_CTL_SHARPNESS]
             .map { ControlSliderModel($0, onChanged: forward) }
         audioGain = ControlSliderModel(PIN_CTL_AUDIO_GAIN, isDb: true, onChanged: forward)
-        decoderOptions = (PIN_CTL_VIDEO_AGC.rawValue..<PIN_CTL_COUNT.rawValue).map { raw in
-            let c = pin_control_t(rawValue: raw)
-            let header = c == PIN_CTL_VIDEO_AGC ? "Video level" : c == PIN_CTL_COLOUR_AGC ? "Colour"
-                : c == PIN_CTL_LUMA_DELAY ? "Luma" : ""
-            return ControlSliderModel(c, groupHeader: header, onChanged: forward)
+        allDecoderOptions = (PIN_CTL_VIDEO_AGC.rawValue..<PIN_CTL_COUNT.rawValue).map { raw in
+            ControlSliderModel(pin_control_t(rawValue: raw), onChanged: forward)
         }
         onSlider = { [unowned self] c, v in MainActor.assumeIsolated { self.sliderChanged(c, v) } }
 

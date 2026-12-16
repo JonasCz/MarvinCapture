@@ -56,4 +56,9 @@ int pin_controls_parse_value(pin_control_t c, const char *text, int32_t *out);
 /* The command-line keywords of a choice, "narrow|nominal|medium|wide"; "" for other kinds. */
 const char *pin_controls_choice_words(pin_control_t c);
 
+/* pin_decoder_option_list(), pin_control_group(), pin_control_note() (pin_api.h). */
+int pin_controls_option_list(int software, pin_control_t *out, int cap);
+const char *pin_controls_group(pin_control_t c, int software);
+const char *pin_controls_note(pin_control_t c);
+
 #endif /* PIN_CONTROLS_H */

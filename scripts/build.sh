@@ -161,6 +161,13 @@ mkdir -p "${DIST}"
 cp -f "${CORE}/MarvinCaptureCLI" "${CORE}/MarvinPlayoutDV" "${CORE}/MarvinPlayoutAnalog" "${CORE}/MarvinRawCapture" "${DIST}/"
 cp -f "${CORE}/${CORE_LIB}" "${DIST}/"
 [[ -n "${LIBUSB_LIB}" ]] && cp -f "${CORE}/${LIBUSB_LIB}" "${DIST}/"
+# the software video decoder (optional: only when rustup was there; one per CPU level on x86-64)
+DECODER_LIBS=()
+for f in "${CORE}"/libmarvindecode*."${LIB_EXT}"; do
+    [[ -e "${f}" ]] && DECODER_LIBS+=("${f}")
+done
+[[ ${#DECODER_LIBS[@]} -gt 0 ]] && cp -f "${DECODER_LIBS[@]}" "${DIST}/"
+[[ ${#DECODER_LIBS[@]} -eq 0 ]] && echo "note: no software decoder library (rustup / nightly missing?); the Software decoder choice will say so"
 # After the libraries are in dist: the CLI loads them (a clean tree has no dist yet).
 "${ROOT}/scripts/sync-cli-help.sh" "${DIST}/MarvinCaptureCLI"   # help text -> docs/cli.md
 rm -rf "${DIST}/firmware"
@@ -199,6 +206,7 @@ else
     mkdir -p "${APP}/Contents/MacOS" "${APP}/Contents/Frameworks" "${APP}/Contents/Resources"
     cp -f "${GUI_BIN}" "${APP}/Contents/MacOS/MarvinCapture"
     cp -f "${CORE}/${CORE_LIB}" "${CORE}/${LIBUSB_LIB}" "${APP}/Contents/Frameworks/"
+    [[ ${#DECODER_LIBS[@]} -gt 0 ]] && cp -f "${DECODER_LIBS[@]}" "${APP}/Contents/Frameworks/"
     cp -R "${DIST}/firmware" "${APP}/Contents/Resources/firmware"   # not in Frameworks: non-code files there break codesign
     cp -f "${ICON_ICNS}" "${APP}/Contents/Resources/AppIcon.icns"
 

@@ -42,6 +42,18 @@ add_compile_options(-Wall -Wextra)
 # build whose binaries cannot run on the build machine: scripts/build-android-native.sh.
 option(PIN_BUILD_TESTS "Build the ctest suite" ON)
 
+# The software video decoder (decode/ycdecode, Rust nightly through rustup): a library the core
+# loads at run time, so it is optional; without it the "Software" decoder choice says it is not
+# installed. On x86-64 it is built twice, for x86-64-v3 and x86-64-v2 (src/engine/pin_swdec.c
+# picks one by the CPU).
+if(ANDROID)
+    set(_pin_decoder_default OFF)
+else()
+    set(_pin_decoder_default ON)
+endif()
+option(PIN_BUILD_DECODER "Build the software video decoder library (needs rustup with a nightly toolchain)"
+    ${_pin_decoder_default})
+
 # The release version: "version" of the top-level VERSION file (JSON; the same file
 # is published for the update check, see src/engine/pin_update_net.c).
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/VERSION)
@@ -126,8 +138,11 @@ if(EXISTS ${CMAKE_SOURCE_DIR}/src/engine/pin_session.c)
         src/engine/pin_devices_wait.c
         src/engine/pin_update_net.c
         src/engine/pin_diag.c
+        src/engine/pin_swdec.c
+        src/engine/pin_rawsrc.c
     )
-    target_include_directories(pinnacle_engine PUBLIC ${CMAKE_SOURCE_DIR}/src/engine)
+    target_include_directories(pinnacle_engine PUBLIC ${CMAKE_SOURCE_DIR}/src/engine
+        ${CMAKE_SOURCE_DIR}/decode/ycdecode/include)
     target_link_libraries(pinnacle_engine PUBLIC pinnacle_devsel pinnacle_core pinnacle_sinks
         pinnacle_engine_pure Threads::Threads)
     if(WIN32)
@@ -271,6 +286,56 @@ if(EXISTS ${CMAKE_SOURCE_DIR}/src/api/pin_api.c)
             ${CMAKE_SOURCE_DIR}/firmware/fx2-marvin.bin
             ${CMAKE_SOURCE_DIR}/firmware/README.md
             $<TARGET_FILE_DIR:marvin-core>/firmware)
+
+    if(PIN_BUILD_DECODER)
+        find_program(PIN_RUSTUP rustup)
+        if(NOT PIN_RUSTUP)
+            message(WARNING "rustup not found: the software video decoder is not built "
+                            "(install rustup and a nightly toolchain, or set PIN_BUILD_DECODER=OFF)")
+        else()
+            if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
+                set(_pin_dec_levels x86-64-v3 x86-64-v2)
+            else()
+                set(_pin_dec_levels native)
+            endif()
+            # cargo's own target for MinGW (MSYS2): the GNU ABI, like the rest of the build
+            set(_pin_dec_target_args "")
+            set(_pin_dec_out_dir release)
+            if(WIN32 AND MINGW)
+                set(_pin_dec_target_args --target x86_64-pc-windows-gnu)
+                set(_pin_dec_out_dir x86_64-pc-windows-gnu/release)
+            endif()
+            set(_pin_dec_built ${CMAKE_SHARED_LIBRARY_PREFIX}marvindecode${CMAKE_SHARED_LIBRARY_SUFFIX})
+            file(GLOB_RECURSE _pin_dec_sources CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/decode/ycdecode/src/*.rs)
+            set(_pin_dec_outputs "")
+            foreach(_lvl IN LISTS _pin_dec_levels)
+                if(_lvl STREQUAL "native")
+                    set(_name ${CMAKE_SHARED_LIBRARY_PREFIX}marvindecode${CMAKE_SHARED_LIBRARY_SUFFIX})
+                    set(_rflags "")
+                else()
+                    set(_name ${CMAKE_SHARED_LIBRARY_PREFIX}marvindecode-${_lvl}${CMAKE_SHARED_LIBRARY_SUFFIX})
+                    set(_rflags "-C target-cpu=${_lvl}")
+                endif()
+                set(_tdir ${CMAKE_BINARY_DIR}/ycdecode-${_lvl})
+                set(_out ${CMAKE_BINARY_DIR}/decoder/${_name})
+                add_custom_command(OUTPUT ${_out}
+                    COMMAND ${CMAKE_COMMAND} -E env "RUSTFLAGS=${_rflags}" CARGO_TARGET_DIR=${_tdir}
+                        ${PIN_RUSTUP} run nightly cargo build --release --lib ${_pin_dec_target_args}
+                    COMMAND ${CMAKE_COMMAND} -E copy ${_tdir}/${_pin_dec_out_dir}/${_pin_dec_built} ${_out}
+                    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}/decode/ycdecode
+                    DEPENDS ${_pin_dec_sources} ${CMAKE_SOURCE_DIR}/decode/ycdecode/Cargo.toml
+                    COMMENT "Building the software video decoder (${_lvl})"
+                    VERBATIM)
+                list(APPEND _pin_dec_outputs ${_out})
+            endforeach()
+            add_custom_target(marvindecode ALL DEPENDS ${_pin_dec_outputs})
+            # next to the core library, where pin_session_swdec() looks
+            add_custom_command(TARGET marvindecode POST_BUILD
+                COMMAND ${CMAKE_COMMAND} -E copy_if_different ${_pin_dec_outputs} $<TARGET_FILE_DIR:marvin-core>
+                VERBATIM)
+            add_dependencies(marvindecode marvin-core)
+        endif()
+    endif()
 
     add_executable(MarvinCaptureCLI src/cli/marvin_capture_cli.c)
     target_link_libraries(MarvinCaptureCLI PRIVATE marvin-core)
