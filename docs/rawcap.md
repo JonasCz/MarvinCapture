@@ -94,6 +94,26 @@ in the output.
 
 ## Not done (yet)
 
+- **Y/C order changes from stream to stream (to fix).** In S-Video mode the pair phase is set when
+  the stream starts, so Y is the odd byte in one capture and the even byte in the next; only the
+  summary and `BASE.txt` say which. Files should always have the same order. Options: the design
+  finds the phase itself (Y has the sync tips: compare the two phases' minima over a few lines
+  and swap) and reports it in a register and the packet header, or the host looks at the first
+  lines and swaps the bytes before writing.
+- **A usable clamp in free-run (to solve).** The SAA7113 has no clamp input: the clamp pulse (HCL)
+  comes from its own horizontal PLL, so with HPLL open it lands anywhere in the line and the
+  level wanders (see above). The FPGA cannot time it. Ideas, none tried:
+  - Line-locked capture (HPLL closed, clamp right) and the timebase left to software (a TBC). The
+    audio follows LLC too, so the stamps still map it exactly. Simplest, but the sample clock
+    then carries the tape's jitter, which is what free-run was meant to avoid.
+  - A host decoder that finds the syncs and feeds their timing and drift back, so something
+    clamps only at the back porch: on this board that would have to be the host closing and
+    opening HPLL over I2C at the right moments (the PLL then pulls the clock while it is closed)
+    or the decoder's line frequency set to follow the measured drift; the SAA7113 offers no way
+    to place the clamp pulse directly.
+  - A slower, gentler PLL instead of an open one (HTC, 0x08 bits 4:3: TV / VTR / fast time
+    constants), trading some jitter for a correctly timed clamp.
+  - Hardware: a separate clamp before the SAA7113 input, or a different ADC.
 - **Leaving out the horizontal blanking.** The design would have to find the syncs in the raw
   samples itself, because VIPB mode gives no timing codes. With a poor input (lost sync) whole
   lines would then come out wrong, which a software decoder cannot repair. The full rate fits, so
