@@ -178,7 +178,7 @@ Measured:
 | **EP2 + EP6** | **works** after the pin-map correction (owner's re-measurement 2026-12-17: 130 = PKTEND, 131 = FIFOADR0, 133 = SLOE; 132 = FIFOADR1 shown by `fifo-probe`: EP2 and EP6 each fill after 4 packets, EP4/EP8 swallow). Before, 130 (PKTEND) was taken for FIFOADR0 and SLOE floated. 500: 288,256 packets on each endpoint at 29.48 MB/s, 0 CRC errors, 0 lost, every test record correct |
 | Dual-EP vs EP2-only, 1 ms host stall every 20 ms at 24.8 MB/s offered | 5,043 vs 5,614 records dropped (10 % fewer), all whole and counted, 0 packets lost. Same 29.5 MB/s ceiling either way: the gain is slack, as expected, not rate |
 | Pad 129 | inferred PA1/INT1# (FX2 output): stays an input. Reads a steady 1 |
-| Alt 1 (PRST# released, PCI pads) | deferred; asked the owner again after the measurement (FireWire unplugged now) |
+| Alt 1 (PRST# released, PCI pads), 500, FireWire unplugged | done: every PCI pad (AD, C/BE#, FRAME#, IRDY#, TRDY#, DEVSEL#, STOP#, GNT#, 126) reads a steady 1 with no edges in alt 3 (PRST# low) and in alt 1 (PRST# released), 3 s each; the FW3226 stays off the bus, PCI clock 30.000 MHz; back to alt 3 cleanly. **Not decisive about pull-ups:** pads that go nowhere (10-42) read 1 too, so an undriven input on this FPGA settles high and the pull-up variant could not tell more. Decision for phase 1: the dv image turns on the FPGA's weak pull-ups on the PCI control lines (harmless if the board has its own) |
 
 ### Phase 1: shared PCI layer
 

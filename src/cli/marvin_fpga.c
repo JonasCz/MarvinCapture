@@ -801,7 +801,7 @@ static int cmd_parse(const char *path, const opts_t *o)
 /* ------------------------------------------------------------------ pin monitor */
 
 /* Pin monitor image (design d, fpga/pinmon/README.md). Monitor stream (type 6) records:
- *   type 1, snapshot, 114 bytes, every 1 ms: u32 uptime (IFCLK), u16 snapshot number, u8 trace
+ *   type 1, snapshot, 113 bytes, every 1 ms: u32 uptime (IFCLK), u16 snapshot number, u8 trace
  *     state (b0 armed, b1 after trigger, b2 done, b3 sending), u8 frequency pad index, 11 bytes of
  *     levels (bit i = pad i), 4 x u16 frequency counts of the last 10 ms gate, saturating (LLC / 8,
  *     BIT_CLK / 8, PCI clock / 8, the selected pad), 87 edge counters (u8, wrapping)
@@ -812,8 +812,8 @@ static int cmd_parse(const char *path, const opts_t *o)
  * force, b2 resend, b3 stop) / state, 29 capture number, 2a-2b trigger address, 30 pad count, 31
  * snapshot length, 40.. the newest snapshot (a pointer write of 40 latches it). */
 
-#define PM_SNAP_LEN 114
-#define PM_NPADS 87
+#define PM_SNAP_LEN 113
+#define PM_NPADS 86
 #define PM_R_SNAP_ON 0x20
 #define PM_R_FSEL 0x21
 #define PM_R_TGROUP 0x22
@@ -828,30 +828,31 @@ static int cmd_parse(const char *path, const opts_t *o)
 
 /* The pin monitor's pads by index, and its four trace groups (channel -> pin): fpga/pinmon/pads.md,
  * made by fpga/pinmon/gen_pads.py. Keep in step with it. */
-static const struct { uint8_t pin; const char *net; } pm_pads[87] = {
+static const struct { uint8_t pin; const char *net; } pm_pads[86] = {
     { 10, "" }, { 11, "" }, { 12, "" }, { 25, "" }, { 26, "" }, { 27, "" }, { 28, "" }, { 31, "" },
     { 32, "" }, { 33, "" }, { 34, "" }, { 35, "" }, { 36, "" }, { 37, "" }, { 38, "" }, { 39, "" },
     { 40, "" }, { 41, "" }, { 42, "" }, { 47, "VPO3" }, { 48, "VPO2" }, { 49, "VPO4" }, { 50, "VPO1" },
     { 51, "VPO5" }, { 52, "VPO0" }, { 53, "VPO6" }, { 54, "enc?" }, { 55, "VPO7" }, { 56, "enc?" },
-    { 57, "AC SDATA_OUT" }, { 58, "?" }, { 59, "AC SDATA_IN" }, { 60, "?" }, { 61, "AC SYNC" }, { 62, "?" },
-    { 67, "AD0" }, { 68, "AD1" }, { 69, "AD?" }, { 70, "AD?" }, { 71, "AD?" }, { 72, "AD?" }, { 73, "AD?" },
-    { 74, "AD?" }, { 75, "C/BE3#" }, { 76, "AD?" }, { 77, "AD?" }, { 78, "AD?" }, { 79, "AD?" },
-    { 82, "AD?" }, { 83, "AD?" }, { 84, "AD?" }, { 85, "AD15" }, { 91, "C/BE2#" }, { 94, "C/BE1#" },
-    { 96, "STOP#" }, { 97, "DEVSEL#" }, { 98, "TRDY#" }, { 99, "IRDY#" }, { 100, "FRAME#" }, { 103, "AD?" },
-    { 104, "AD?" }, { 105, "AD?" }, { 106, "AD?" }, { 107, "AD?" }, { 108, "AD?" }, { 109, "AD22" },
-    { 110, "AD23" }, { 111, "C/BE0#" }, { 112, "AD24" }, { 113, "AD?" }, { 114, "AD?" }, { 119, "AD?" },
-    { 120, "AD?" }, { 121, "AD?" }, { 122, "AD?" }, { 123, "AD?" }, { 124, "FLAGD/INTA#" }, { 125, "GNT#" },
-    { 126, "PAR?" }, { 129, "PKTEND" }, { 133, "FX2 PA1" }, { 134, "FX2 PA3" }, { 139, "FLAGC" },
-    { 140, "FLAGB" }, { 141, "FLAGA" }, { 142, "SCL" }, { 143, "SDA" },
+    { 57, "AC SDATA_OUT" }, { 58, "?" }, { 59, "AC SDATA_IN" }, { 60, "?" }, { 61, "AC SYNC" },
+    { 62, "?" }, { 67, "AD0" }, { 68, "AD1" }, { 69, "AD?" }, { 70, "AD?" }, { 71, "AD?" },
+    { 72, "AD?" }, { 73, "AD?" }, { 74, "AD?" }, { 75, "C/BE3#" }, { 76, "AD?" }, { 77, "AD?" },
+    { 78, "AD?" }, { 79, "AD?" }, { 82, "AD?" }, { 83, "AD?" }, { 84, "AD?" }, { 85, "AD15" },
+    { 91, "C/BE2#" }, { 94, "C/BE1#" }, { 96, "STOP#" }, { 97, "DEVSEL#" }, { 98, "TRDY#" },
+    { 99, "IRDY#" }, { 100, "FRAME#" }, { 103, "AD?" }, { 104, "AD?" }, { 105, "AD?" }, { 106, "AD?" },
+    { 107, "AD?" }, { 108, "AD?" }, { 109, "AD22" }, { 110, "AD23" }, { 111, "C/BE0#" },
+    { 112, "AD24" }, { 113, "AD?" }, { 114, "AD?" }, { 119, "AD?" }, { 120, "AD?" }, { 121, "AD?" },
+    { 122, "AD?" }, { 123, "AD?" }, { 124, "FLAGD/INTA#" }, { 125, "GNT#" }, { 126, "PAR?" },
+    { 129, "PA1? (inferred)" }, { 134, "FX2 PA3" }, { 139, "FLAGC" }, { 140, "FLAGB" },
+    { 141, "FLAGA" }, { 142, "SCL" }, { 143, "SDA" },
 };
 
 static const uint8_t pm_groups[4][36] = {
-    { 142, 143, 133, 134, 124, 129, 141, 140, 139, 52, 50, 48, 47, 49, 51, 53, 55, 54,
+    { 142, 143, 35, 134, 124, 129, 141, 140, 139, 52, 50, 48, 47, 49, 51, 53, 55, 54,
       56, 58, 60, 62, 57, 59, 61, 10, 11, 12, 25, 26, 27, 28, 31, 32, 33, 34 },
     { 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 82, 83, 84, 85, 91,
       94, 96, 97, 98, 99, 100, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114 },
     { 119, 120, 121, 122, 123, 125, 126, 100, 99, 98, 97, 96, 111, 94, 91, 75, 124, 35,
-      36, 37, 38, 39, 40, 41, 42, 142, 143, 133, 134, 129, 141, 140, 139, 54, 56, 58 },
+      36, 37, 38, 39, 40, 41, 42, 142, 143, 60, 134, 129, 141, 140, 139, 54, 56, 58 },
     { 67, 68, 69, 70, 71, 72, 73, 74, 76, 77, 78, 79, 82, 83, 84, 85, 103, 104,
       105, 106, 107, 108, 109, 110, 112, 113, 114, 119, 120, 121, 122, 123, 100, 99, 98, 97 },
 };
