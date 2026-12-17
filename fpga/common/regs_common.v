@@ -3,15 +3,21 @@
 // passed out (img_wr/img_addr/img_wdata), reads come from img_rd_data (selected by `ptr`).
 //
 //   00 R  magic 0x4D        01 R  design id        02 R  format version (1)     03 R  HDL revision
-//   04 RW control: b0 streams enabled, b1 test source on, b7:4 image bits
-//   05 RW FX2: b1:0 full flag (0 B, 1 A, 2 C), b2 flags active-low, b3 strobes active-low, b4 EP2 only
-//   06 R  b3:0 FLAGA..FLAGD now, b4 a stream overflowed since the last read (cleared by reading)
+//   04 RW control: b0 streams enabled, b1 test source on, b7:4 image bits. Interlock: streams run
+//         only while FX2 PA3 (pin 134) is low: stream_en = b0 & ~PA3 (synchronised). The vendor
+//         firmware sets PA3 = 1 in alt 0 and on every SET_CONFIGURATION, 0 in alt 3, so an image left
+//         streaming can never strobe SLWR into the alt-0 (bitstream) OUT FIFO.
+//   05 RW FX2: b1:0 full flag (0 B, 1 A, 2 C), b4 EP2 only; other bits read 0 (polarities are fixed:
+//         flags and strobes active-high, SLRD/SLOE never asserted)
+//   06 R  b3:0 FLAGA..FLAGD now, b4 a stream overflowed since the last read (cleared by reading),
+//         b5 FX2 PA3 (pin 134) now: 1 = streams held off by the interlock
 //   07 RW test record payload length in 4-byte units minus one      08 RW test rate (0 = fast, n us)
 //   0c-0f packets sent, 10-13 records dropped, 14-17 uptime (IFCLK cycles): u32 LE, latched when the
 //   low byte (0c / 10 / 14) is read, so one I2C read of four bytes is consistent.
 module regs_common #(
     parameter [7:0] DESIGN_ID = 8'h0e,
-    parameter [7:0] HDL_REV   = 8'h01
+    parameter [7:0] HDL_REV   = 8'h01,
+    parameter integer I2C_TIMEOUT = 1500000     // 50 ms of SCL inactivity mid-transfer frees the bus
 ) (
     input  wire       clk,
     input  wire       rst,
@@ -21,6 +27,8 @@ module regs_common #(
     output wire       sda_low,
     // common registers
     output reg  [7:0] ctrl,
+    input  wire       pa3,            // FX2 PA3 pin (134), synchronised here
+    output wire       stream_en,      // reg 04 b0 and PA3 low: the only enable the stream logic may use
     output reg  [7:0] fx2cfg,
     output reg  [7:0] tlen,
     output reg  [7:0] trate,
@@ -41,18 +49,21 @@ module regs_common #(
     wire [7:0] wr_addr, wr_data;
     reg  [7:0] rd;
 
-    i2c_slave #(.ADDR(7'h78)) u_i2c (
-        .clk(clk), .scl_in(scl_in), .sda_in(sda_in), .sda_low(sda_low),
+    i2c_slave #(.ADDR(7'h78), .TIMEOUT(I2C_TIMEOUT)) u_i2c (
+        .clk(clk), .rst(rst), .scl_in(scl_in), .sda_in(sda_in), .sda_low(sda_low),
         .wr_en(wr_en), .wr_addr(wr_addr), .wr_data(wr_data), .ptr(ptr), .rd_data(rd),
         .rd_stb(rd_stb), .ptr_wr(ptr_wr));
 
     reg [3:0]  fl1, fl2;
+    reg        pa3_1, pa3_2;
+    assign stream_en = ctrl[0] && !pa3_2 && !rst;
     reg        ovf;
     reg [31:0] pkts, drops;
     reg [23:0] l_pkts, l_drops, l_up;
 
     always @(posedge clk) begin
         fl1 <= flags; fl2 <= fl1;
+        pa3_1 <= pa3; pa3_2 <= pa3_1;
         img_wr <= 1'b0;
         if (rst) begin
             ctrl <= 8'd0; fx2cfg <= 8'd0; tlen <= 8'd0; trate <= 8'd0;
@@ -68,7 +79,7 @@ module regs_common #(
                     img_wr <= 1'b1; img_addr <= wr_addr; img_wdata <= wr_data;
                 end else case (wr_addr[4:0])
                 5'h04: ctrl   <= wr_data;
-                5'h05: fx2cfg <= wr_data;
+                5'h05: fx2cfg <= wr_data & 8'h13;
                 5'h07: tlen   <= wr_data;
                 5'h08: trate  <= wr_data;
                 default: ;
@@ -83,7 +94,7 @@ module regs_common #(
     end
 
     // synthesis translate_off
-    initial begin ctrl = 8'd0; fx2cfg = 8'd0; end    // power-up value of the FPGA registers
+    initial begin ctrl = 8'd0; fx2cfg = 8'd0; pa3_1 = 1'b1; pa3_2 = 1'b1; end    // power-up value of the FPGA registers
     // synthesis translate_on
 
     always @(*) begin
@@ -95,7 +106,7 @@ module regs_common #(
         5'h03: rd = HDL_REV;
         5'h04: rd = ctrl;
         5'h05: rd = fx2cfg;
-        5'h06: rd = {3'd0, ovf, fl2};
+        5'h06: rd = {2'd0, pa3_2, ovf, fl2};
         5'h07: rd = tlen;
         5'h08: rd = trate;
         5'h0c: rd = pkts[7:0];

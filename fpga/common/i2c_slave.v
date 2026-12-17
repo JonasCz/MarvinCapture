@@ -5,8 +5,15 @@
 // byte at `ptr` is loaded for transmission (rd_data is sampled at the end of that cycle), so a
 // register file can latch other bytes at the same clock edge; ptr_wr pulses when the pointer is
 // written.
-module i2c_slave #(parameter [6:0] ADDR = 7'h78) (
+// rst (synchronous) and a bus timeout: when a transfer is in progress and SCL has not changed for
+// TIMEOUT clocks (default 1,500,000 = 50 ms at 30 MHz), the slave goes idle and releases SDA, so a
+// master that abandons a read while we hold SDA low cannot leave the bus stuck.
+module i2c_slave #(
+    parameter [6:0]   ADDR    = 7'h78,
+    parameter integer TIMEOUT = 1500000
+) (
     input  wire       clk,
+    input  wire       rst,
     input  wire       scl_in,
     input  wire       sda_in,
     output reg        sda_low,
@@ -41,14 +48,22 @@ module i2c_slave #(parameter [6:0] ADDR = 7'h78) (
     reg [3:0] bc;
     reg [7:0] sr, tx;
     reg       rw, first, mack;
+    reg [20:0] tmo_cnt;
+    wire      tmo = (tmo_cnt == TIMEOUT - 1);
+    always @(posedge clk)
+        if (rst || st == S_IDLE || scl != scl_d || tmo) tmo_cnt <= 21'd0;
+        else tmo_cnt <= tmo_cnt + 21'd1;
 
     // rd_data is loaded into the shift register in exactly the cycles where rd_stb is high
-    assign rd_stb = !start && !stop && fall && ((st == S_AACK && rw) || (st == S_RACK && mack));
+    assign rd_stb = !rst && !tmo && !start && !stop && fall && ((st == S_AACK && rw) || (st == S_RACK && mack));
 
     always @(posedge clk) begin
         wr_en <= 1'b0;
         ptr_wr <= 1'b0;
-        if (start) begin
+        if (rst || tmo) begin
+            st <= S_IDLE; sda_low <= 1'b0; first <= 1'b0; bc <= 4'd0;
+            if (rst) ptr <= 8'd0;
+        end else if (start) begin
             st <= S_ADDR; bc <= 4'd0; sda_low <= 1'b0;
         end else if (stop) begin
             st <= S_IDLE; sda_low <= 1'b0;
@@ -91,6 +106,6 @@ module i2c_slave #(parameter [6:0] ADDR = 7'h78) (
     end
     // synthesis translate_off
     initial begin st = 0; sda_low = 0; scl = 1; sda = 1; scl_d = 1; sda_d = 1; scl_h = 4'hf; sda_h = 4'hf;
-                  scl_s = 3'b111; sda_s = 3'b111; ptr = 0; wr_en = 0; ptr_wr = 0; first = 0; end
+                  scl_s = 3'b111; sda_s = 3'b111; ptr = 0; wr_en = 0; ptr_wr = 0; first = 0; tmo_cnt = 0; end
     // synthesis translate_on
 endmodule

@@ -8,23 +8,56 @@ registers: [stream-format.md](../../docs/handoff/stream-format.md); pin map:
 
 ## Safety
 
-Driven pads, and nothing else: **FD 144, 1-7** (only while streams are enabled, register 04 b0),
-**127 SLRD, 128 SLWR, 130/131 FIFOADR, 132 SLOE** (held inactive / 00 or 10), **143 SDA** (open drain:
-driven low or released). SCL (142) is an input. All other pads are plain inputs (no IOE register, no
-pull-up), unused ones are reserved as tri-stated inputs. PKTEND (129), FLAGD/INTA# (124), PA1/PA3
-(133/134), the shared video bus (47-62) and every PCI pad are only read.
+Driven pads, and nothing else: **FD 144, 1-7** (only while streams are enabled), **127 SLRD, 128 SLWR,
+130/131 FIFOADR, 132 SLOE**, **143 SDA** (open drain: driven low or released). SCL (142) is an input.
+All other pads are plain inputs (no IOE register, no pull-up in `pinmon.rbf`), unused ones are
+reserved as tri-stated inputs. PKTEND (129), FLAGD/INTA# (124), PA1/PA3 (133/134), the shared video
+bus (47-62) and every PCI pad are only read.
 
-Build: `fpga/pinmon/build.sh` (Quartus II 11.0 in the OrbStack VM `re`, as rawcap). It then runs the
-lint on the Mac and only on PASS writes `out/pinmon.rbf.lint`:
+- SLRD and SLOE are always 0 (inactive; there is no polarity option, so SLOE can never be asserted
+  while FD drives). SLWR is active-high and pulses only while streams are enabled.
+- FIFOADR is 00 or 10. It changes one IFCLK after the last SLWR of a packet (FX2 hold time tFAH) and
+  at least 5 IFCLK before the next SLWR (setup tSFA); the simulation model checks both.
+- All outputs have the minimum drive strength (4 mA, `CURRENT_STRENGTH_NEW "MINIMUM CURRENT"`); FD has
+  no output-enable register (OE is static while streaming).
+- Registers power up 0 (`ALLOW_POWER_UP_DONT_CARE OFF`, to be kept in every own image) and a power-on
+  reset holds everything for 16 IFCLK.
+- The I2C slave gives up a transfer (goes idle, releases SDA) when SCL has not changed for 50 ms.
+
+**Streams run only in alt setting 3.** Register 04 b0 enables them, but only while FX2 PA3 (pin 134,
+synchronised) is low: the vendor firmware sets PA3 = 1 in alt 0 and on every SET_CONFIGURATION, and 0
+in alt 3. When PA3 goes high the streams stop within 3 IFCLK: the packet in progress is aborted, FD is
+tri-stated, SLWR stays low, the record FIFOs are flushed and the sequence numbers restart (a new stream
+session, as when b0 is cleared); b0 keeps its value, and register 06 b5 shows PA3. So an image left
+streaming can never strobe SLWR into the alt-0 (bitstream) OUT FIFO. The host should still set b0 only
+in alt 3 and clear it before changing the alt setting. The snapshot over I2C works in every alt setting.
+
+**Pull-up variant:** `build.sh pu` builds `out/pinmon_pu.rbf`, the same design with weak pull-ups on 42
+of the 43 PCI pads (`pinmon_pullups.qsf`, generated). Comparing PCI levels between the two images tells
+floating lines (they follow the pull-up) from driven or pulled ones. Pad 109 (AD22) has no pull-up in
+the variant: the lint's reference set counts a routing-multiplexer bit (F:900:82, which unrelated routes
+set in some builds) as part of pad 109's pull-up pattern, so a real pull-up there never classifies
+exactly.
+
+## Build and lint
+
+`fpga/pinmon/build.sh [pu]` (Quartus II 11.0 in the OrbStack VM `re`, as rawcap) writes
+`out/<image>.rbf` and the reports `out/<image>.*.rpt`, then runs the lint (bitstream classification and
+the fit report's pin table); only on PASS it writes `out/<image>.rbf.lint`:
 
 ```
-python3 scripts/re/lint_rbf.py fpga/pinmon/out/pinmon.rbf 1,2,3,4,5,6,7,144,127,128,130,131,132,143
+python3 scripts/re/lint_rbf.py fpga/pinmon/out/pinmon.rbf --allow 1,2,3,4,5,6,7,144,127,128,130,131,132 --od 143
+python3 scripts/re/lint_rbf.py fpga/pinmon/out/pinmon_pu.rbf --allow 1,2,3,4,5,6,7,144,127,128,130,131,132 --od 143 \
+    --pullup 67,68,69,70,71,72,73,74,75,76,77,78,79,82,83,84,85,91,94,96,97,98,99,100,103,104,105,106,107,108,110,111,112,113,114,119,120,121,122,123,125,126
 ```
 
-**Lint (what it took to pass).** `solve_coded.py classify` knows each pad by ~20 configuration bits
-learnt from coded reference designs, and the lint wants an exact match. Some of those bits are
-routing multiplexers next to the IOE that the reference designs only ever set in one mode (registered
-input, or bidir with IOE registers). A dense design with 87 inputs uses such multiplexers for ordinary
+Results (seed 6): `PASS: pinmon.rbf (100 pads classified, fit report checked; ...)` (crc 3d43bf74) and
+`PASS: pinmon_pu.rbf (...)` (crc 690a4f5f).
+
+**What it takes to pass.** `solve_coded.py classify` knows each pad by ~20 configuration bits learnt
+from coded reference designs, and the lint wants an exact match. Some of those bits are routing
+multiplexers next to the IOE that the reference designs only ever set in one mode (registered input,
+bidir with IOE registers, pull-up). A dense design with 87 inputs uses such multiplexers for ordinary
 routes, so pads that are plain inputs (every output-driver and "not a pure input" bit at its input
 value) came out as "no exact match" on 1-2 bits:
 
@@ -34,34 +67,33 @@ value) came out as "no exact match" on 1-2 bits:
   the fitter seed (18 seeds tried).
 - `s1[i]` (first stage) is placed in the LAB next to its pad (`pinmon_pads.qsf`, generated by
   `gen_pads.py`, with two exceptions in `S1_LOC`), and the 84 single-destination pad nets have fixed
-  routes (`pinmon_routes.rcf`, `ROUTING_BACK_ANNOTATION_FILE`). That leaves at most one pad whose bits
-  are set by an unrelated core net routed past its IOE.
+  routes (`pinmon_routes.rcf`, `ROUTING_BACK_ANNOTATION_FILE`). That leaves at most one or two pads
+  whose bits are set by an unrelated core net routed past the IOE, depending on the seed.
 
-With these constraints the remaining misses depend on the seed: of seeds 2-9, seeds 6 and 9 classified
-every pad exactly; `pinmon.qsf` sets SEED 6. Result: `PASS: pinmon.rbf (100 pads checked; driving or
-unclear, all allowed: 1,2,3,4,5,6,7,127,128,130,131,132,143,144)`. A misclassified pad in these
-builds never had an output-driver or "not a pure input" bit set: only bits whose reference-set value
-is 1 for registered-input / bidir-with-registers modes. **Any change to the design can move routes
-again**: `build.sh` lints every build; if it fails, try other seeds (and, if a pad's own route is the
-cause, regenerate `pinmon_routes.rcf`) rather than loosening the lint.
+`pinmon.qsf` sets SEED 6 (for the current design seeds 6, 12 and 15 of 6 and 9-15 were clean). **Any
+change to the design can move routes again**: build.sh lints every build; if it fails, run
+`fpga/pinmon/seed_search.sh [pu] SEED...` (parallel fits in the VM, prints the pads the bitstream gate
+would reject per seed), set a clean seed, and rebuild both images. Do not loosen the lint.
 
 ## Resources and timing (v1)
 
-Quartus II 11.0, EP1C3T144C8, seed 6:
+Quartus II 11.0, EP1C3T144C8, seed 6 (pinmon and pinmon_pu alike):
 
 | | Used |
 |---|---|
-| Logic elements | 2,763 / 2,910 (95 %): pinmon logic 1,513, pkt_in 725 (of which the two record FIFOs 98 + 112, CRC 8), regs_common 375 (I2C slave 102), testsrc 150 |
-| Registers | 1,690 |
+| Logic elements | 2,798 / 2,910 (96 %): pinmon logic 1,511, pkt_in 731 (of which the two record FIFOs 101 + 112, CRC 8), regs_common 405 (I2C slave 130), testsrc 151 |
+| Registers | 1,700 |
 | M4K | 13 / 13: trace 8 (2 x 512 x 36), snapshot pages 1, edge counters 1, monitor FIFO 1, test FIFO 2 |
 | Global clocks | 4: IFCLK, LLC, BIT_CLK, PCI clock |
 
-Timing (TimeQuest, slow model): setup slack IFCLK 7.46 ns (Fmax 38.7 MHz at 30 MHz), LLC 33.4, PCI clock
-31.8, BIT_CLK 79.8 ns; hold slack >= 0.86 ns everywhere. The clock domains meet only through
-synchronisers (set_clock_groups -asynchronous). The monitored pads are asynchronous inputs (not
-constrained); FLAGA-C have the FX2 input delays, FD/SLWR/FIFOADR the FX2 output delays (`pinmon.sdc`).
+Timing (TimeQuest, slow model, outputs at 4 mA): setup slack IFCLK 7.95 ns (Fmax 39.4 MHz at 30 MHz),
+LLC 33.5, PCI clock 31.9, BIT_CLK 79.8 ns; hold slack >= 0.86 ns everywhere. The clock domains meet
+only through synchronisers (set_clock_groups -asynchronous). The monitored pads are asynchronous inputs
+(not constrained); FLAGA-C have the FX2 input delays, FD/SLWR/FIFOADR the FX2 output delays
+(`pinmon.sdc`).
 
-Simulation: `fpga/sim/run.sh` (tb_pinmon: snapshots, frequencies, trace, the I2C copy, test records).
+Simulation: `fpga/sim/run.sh` (tb_pinmon: snapshots, frequencies, trace, the I2C copy, test records, the
+PA3 interlock aborting a packet mid-stream and a second stream session after it).
 
 ## Streams
 
@@ -124,7 +156,8 @@ and 1023 - `pre` after it. The trigger is taken only once `pre` samples have bee
 arm, so all 1024 samples are from this capture. Channels are synchronised levels (2 IFCLK late,
 same delay for all). The chunks are sent once when the capture completes (records wait for room in
 the monitor FIFO, they are never dropped for lack of room; they are sent when streams are enabled,
-also later), and again on command (register 28 b2). Arming or stopping while chunks are being sent
+also later), and again on command (register 28 b2). A chunk is written only when the monitor FIFO has room for it and
+for a snapshot, so snapshots are never pushed out; at the snapshot rate the 16 chunks take about 16 ms. Arming or stopping while chunks are being sent
 abandons the chunk in progress (it is not committed).
 
 ### Test record: stream 1, record type 1
@@ -136,6 +169,9 @@ attempt every n us, dropped whole when there is no room, the counter value is th
 ## Registers (I2C 0xf0)
 
 00-1f: common registers, stream-format.md section 4 (00 = 0x4D, 01 = 0x0D, 02 = 1, 03 = HDL revision 1).
+Register 05 keeps only b1:0 (full flag: 0 FLAGB, 1 FLAGA, 2 FLAGC) and b4 (EP2 only); b2/b3 (flag and
+strobe polarity) were removed and read 0: polarities are fixed active-high (measured with rawcap).
+Register 04 b0 is effective only while PA3 (pin 134) is low (see Safety); register 06 b5 = PA3 now.
 Image registers (reset values in brackets):
 
 | Reg | R/W | Meaning |

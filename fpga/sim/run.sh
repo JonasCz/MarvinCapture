@@ -39,6 +39,7 @@ check() {    # name, command...
     tail -1 "$name.txt" | sed 's/^/      /'
 }
 
+rm -f ./*.vvp ./*.log ./*.txt     # no stale outputs: a bench that does not build must not be checked
 echo "== unit benches"
 bench tb_crc tb_crc.log "$here/tb_crc.v" "$c/crc32_8.v"
 bench tb_rec_out tb_rec_out.log "$here/tb_rec_out.v" "$c/rec_out.v"
@@ -46,7 +47,7 @@ bench tb_regs tb_regs.log "$here/tb_regs.v" "$c/regs_common.v" "$c/i2c_slave.v"
 
 run_stream() {   # tag, extra iverilog args
     tag=$1; shift
-    mkdir -p "$tag"
+    rm -rf "$tag"; mkdir -p "$tag"
     if ! "$IV" -g2001 "$@" -o "$tag/tb_stream.vvp" "$here/tb_stream.v" "$c/pkt_in.v" "$c/rec_fifo.v" \
             "$c/crc32_8.v" "$c/testsrc.v" "$c/fx2_model.v" > "$tag/build.txt" 2>&1; then
         cat "$tag/build.txt"; result "tb_stream $tag (compile)" 1; return

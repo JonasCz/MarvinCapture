@@ -8,10 +8,12 @@
 //   - SLWR while the addressed FIFO has all four buffers committed (a write into a full FIFO)
 //   - SLWR with FIFOADR 01/11, FD not driven (x/z) during SLWR, SLRD or SLOE active
 //   - FIFOADR changed while the previously addressed FIFO holds a partial packet (not 512-aligned)
+//   - FIFOADR setup/hold around SLWR (FX2 tSFA 25 ns, tFAH 10 ns): FIFOADR must have the same value
+//     at the clock edge before, at, and after every edge that samples SLWR high (registered pins
+//     change just after an edge, so a change on the sampling edge itself is a hold violation)
 // Every packet the host takes is written to `file` as "P <ep 2|6> <cycle> <1024 hex digits>".
 module fx2_model #(
-    parameter integer FLAG_DLY   = 4,
-    parameter integer STROBE_LOW = 0
+    parameter integer FLAG_DLY   = 4
 ) (
     input  wire       ifclk,
     input  wire [7:0] fd,
@@ -24,6 +26,7 @@ module fx2_model #(
     output wire       flagc,
     output wire       flagd,
     // host behaviour (driven by the testbench)
+    input  wire       fifo_rst,       // FX2 FIFO reset (an alt-setting change): partial packets discarded
     input  wire       stall_all,
     input  wire       stall_ep2,
     input  wire       stall_ep6,
@@ -48,9 +51,11 @@ module fx2_model #(
         begin fh = $fopen(name, "w"); end
     endtask
 
-    wire wr  = slwr ^ STROBE_LOW[0];
-    wire rdx = slrd ^ STROBE_LOW[0];
-    wire oex = sloe ^ STROBE_LOW[0];
+    wire wr  = slwr;                // strobes active-high (vendor firmware)
+    wire rdx = slrd;
+    wire oex = sloe;
+    reg  [1:0] adr_prev = 2'b00;
+    reg        wr_prev  = 1'b0;
 
     assign flagb = pipe_full[FLAG_DLY-1];
     assign flagc = pipe_empty[FLAG_DLY-1];
@@ -67,8 +72,19 @@ module fx2_model #(
             if (errors < 20) $display("ERROR fx2_model: SLRD/SLOE active at cycle %0d", cycle);
             errors = errors + 1;
         end
+        if (wr === 1'b1 && fifoadr !== adr_prev) begin
+            $display("ERROR fx2_model: FIFOADR setup: changed at the edge before SLWR at cycle %0d", cycle);
+            errors = errors + 1;
+        end
+        if (wr_prev === 1'b1 && fifoadr !== adr_prev) begin
+            $display("ERROR fx2_model: FIFOADR hold: changed on the edge that sampled SLWR at cycle %0d", cycle);
+            errors = errors + 1;
+        end
+        adr_prev = fifoadr;
+        wr_prev  = wr;
+        if (fifo_rst === 1'b1) begin fill[0] = 0; fill[1] = 0; end
         if (fifoadr !== last_adr) begin
-            if (fill[epi(last_adr)] != 0) begin
+            if (fill[epi(last_adr)] != 0 && fifo_rst !== 1'b1) begin
                 $display("ERROR fx2_model: FIFOADR changed with %0d bytes of a packet in EP%0d at cycle %0d",
                          fill[epi(last_adr)], epi(last_adr) ? 6 : 2, cycle);
                 errors = errors + 1;

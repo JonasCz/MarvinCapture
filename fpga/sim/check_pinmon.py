@@ -37,23 +37,28 @@ def near(v, want, tol):
 def main(a):
     if len(a) != 3:
         print(__doc__); return 2
-    pk = [l.split() for l in open(a[1]) if l.startswith('P ')]
     stats = collections.Counter()
-    per = cs.parse_packets(pk, 0xd, {6: 0, 7: 1}, 0, stats)
-    mon, dsum0, _ = cs.reassemble(per[0], 0, 0, stats)
-    test, dsum1, _ = cs.reassemble(per[1], 0, 1, stats)
-    cs.check_test_records(test, 0, None, 0)
-    if not test:
-        err('no test records')
+    sess = cs.sessions(a[1], 'P')                  # "N" = streams restarted (the PA3 interlock case)
+    mon, test, dsum0, dsum1, bounds = [], [], 0, 0, []
+    for sn, pk in enumerate(sess):
+        per = cs.parse_packets(pk, 0xd, {6: 0, 7: 1}, sn, stats)
+        m, d0, _ = cs.reassemble(per[0], sn, 0, stats)
+        t, d1, _ = cs.reassemble(per[1], sn, 1, stats)
+        cs.check_test_records(t, sn, None, 0)
+        if not t:
+            err('session %d: no test records' % sn)
+        mon += [(sn, r) for r in m]; test += t; dsum0 += d0; dsum1 += d1
+    print('%d stream sessions' % len(sess))
     snaps, chunks = [], []
-    for r in mon:
+    for sn, r in mon:
         t, ln = r[0] >> 4, ((r[0] & 15) << 8) | r[1]
         if ln != len(r) - 2:
             err('record length field %d, %d bytes' % (ln, len(r) - 2))
         if t == 1:
             if ln != 114:
                 err('snapshot length %d' % ln)
-            snaps.append(snap_fields(r[2:]))
+            f = snap_fields(r[2:]); f['session'] = sn
+            snaps.append(f)
         elif t == 2:
             if ln != 328:
                 err('trace record length %d' % ln)
@@ -66,6 +71,8 @@ def main(a):
         err('only %d snapshots' % len(snaps))
     # --- snapshots
     for a_, b_ in zip(snaps, snaps[1:]):
+        if a_['session'] != b_['session']:
+            continue
         if b_['num'] != (a_['num'] + 1) & 0xffff:
             err('snapshot number %d after %d' % (b_['num'], a_['num']))
         if not near(b_['uptime'] - a_['uptime'], 30000, 450):
@@ -82,9 +89,11 @@ def main(a):
         err('pad 58 level 0 after the trigger edge')
     if last['cnt'][IDX[54]] != 40:
         err('pad 54: counter %d, want 40' % last['cnt'][IDX[54]])
+    if last['cnt'][IDX[134]] != 2 * (len(sess) - 1):
+        err('pad 134 (PA3): counter %d, want %d' % (last['cnt'][IDX[134]], 2 * (len(sess) - 1)))
     if last['cnt'][IDX[58]] != 1:
         err('pad 58: counter %d, want 1' % last['cnt'][IDX[58]])
-    quiet = [i for i, p in enumerate(gp.PADS) if p not in (54, 58, 133, 47, 142, 143, 139, 140, 141, 124)]
+    quiet = [i for i, p in enumerate(gp.PADS) if p not in (54, 58, 133, 134, 47, 142, 143, 139, 140, 141, 124)]
     if any(last['cnt'][i] for i in quiet):
         err('edges on quiet pads: %s' % [gp.PADS[i] for i in quiet if last['cnt'][i]])
     f = last['freq']
@@ -132,7 +141,9 @@ def main(a):
         if len(blob) != 114:
             err('I2C snapshot %d bytes' % len(blob)); continue
         sf = snap_fields(blob)
-        same = [s for s in snaps if s['num'] == sf['num']]
+        same = [dict(s) for s in snaps if s['num'] == sf['num']]
+        for s_ in same:
+            del s_['session']
         if not same:
             err('I2C snapshot %d not in the stream' % sf['num'])
         elif same[0] != sf:

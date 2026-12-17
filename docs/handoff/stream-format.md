@@ -27,8 +27,9 @@ transfers it keeps queued, as before.
 
 A packet starts only while the "full" flag of the addressed FIFO is clear (default FLAGB, active
 high; quad buffers, so clear = at least one free 512-byte buffer), then all 512 bytes are written
-on consecutive IFCLK cycles. After a FIFOADR change or a packet the FPGA waits at least 4 IFCLK
-before it trusts the flag again. In alt 3 the flags belong to the FIFO that FIFOADR selects, so
+on consecutive IFCLK cycles. FIFOADR changes one IFCLK after the last SLWR of a packet (FX2 hold
+time tFAH) and stays stable for at least 5 IFCLK before the next SLWR (setup tSFA). After a FIFOADR
+change or a packet the FPGA waits at least 4 IFCLK before it trusts the flag again. In alt 3 the flags belong to the FIFO that FIFOADR selects, so
 the FPGA sees one endpoint's "full" at a time: after a packet it addresses the other endpoint,
 waits, and writes there if it has room; otherwise it addresses the first one again, and so on,
 until one has room. PKTEND is never used. Register 0x05 b4 selects single-endpoint
@@ -83,9 +84,9 @@ Writes through config opcode 01, reads through opcode 02. Image registers start 
 | 01 | R | design id (as in the packet header) |
 | 02 | R | format version (1) |
 | 03 | R | HDL revision of the image |
-| 04 | RW | control: b0 streams enabled (0 = FD tri-stated, FIFOs flushed, sequence numbers reset), b1 test source on. Image bits from b4 |
-| 05 | RW | FX2: b1:0 "full" flag (0 = FLAGB, 1 = FLAGA, 2 = FLAGC), b2 flags active-low, b3 strobes active-low, b4 single endpoint (EP2 only) |
-| 06 | R | b0-b3 FLAGA..FLAGD now, b4 a stream overflowed since the last read (cleared by reading) |
+| 04 | RW | control: b0 streams enabled (0 = FD tri-stated, FIFOs flushed, sequence numbers reset), b1 test source on. Image bits from b4. **Interlock:** streams run only while FX2 PA3 (pin 134, synchronised) is low: effective enable = b0 and not PA3. The vendor firmware sets PA3 = 1 in alt 0 and on every SET_CONFIGURATION and 0 in alt 3, so an image left streaming stops at once (packet in progress aborted, FD tri-stated, no SLWR) and can never write into the alt-0 bitstream FIFO; b0 itself keeps its value. Set b0 only in alt 3 |
+| 05 | RW | FX2: b1:0 "full" flag (0 = FLAGB, 1 = FLAGA, 2 = FLAGC), b4 single endpoint (EP2 only). Other bits read 0: flags and strobes are fixed active-high (measured with rawcap), SLRD/SLOE are never asserted |
+| 06 | R | b0-b3 FLAGA..FLAGD now, b4 a stream overflowed since the last read (cleared by reading), b5 FX2 PA3 (pin 134) now: 1 = streams held off by the interlock |
 | 07 | RW | test source: record payload length in 4-byte units (0 = 4 bytes ... 255 = 1020) |
 | 08 | RW | test source rate: 0 = as fast as possible, n = one record every n x 1 us |
 | 0c-0f | R | packets sent, u32 LE (all streams) |

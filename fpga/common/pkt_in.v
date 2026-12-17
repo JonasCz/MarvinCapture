@@ -23,10 +23,16 @@
 // FX2 side (section 1 of the spec): whole packets to EP2 (FIFOADR 00) or EP6 (FIFOADR 10). After
 // each packet the other endpoint is addressed; a packet starts only when the "full" flag of the
 // addressed FIFO is clear, else the other endpoint is addressed, and so on. After every FIFOADR change
-// and every packet the flag is ignored for SETTLE cycles (counted from the state machine: the pins
-// lag by 2 cycles and the flag register by 1, so SETTLE = 7 leaves 5 IFCLK for the FX2 flag).
-// single_ep = EP2 only. FD is driven only while `en`; SLRD/SLOE are held inactive; PKTEND is not
-// a port of this block (never driven).
+// and every packet the flag is ignored for SETTLE cycles (counted from the state machine: FIFOADR
+// reaches the pins 3 cycles after the state machine changes it, and the flag register adds 1, so
+// SETTLE = 8 leaves 5 IFCLK for the FX2 flag).
+// FIFOADR timing: it reaches the pins one IFCLK after the SLWR stage, so it never changes on the edge
+// at which the FX2 samples the last SLWR of a packet (FX2 tFAH 10 ns hold), and it is stable for
+// SETTLE cycles before the next SLWR (tSFA 25 ns setup).
+// Polarities are fixed to the vendor firmware's (and rawcap's, measured): flags and strobes active
+// high. SLRD and SLOE are held at 0 (inactive) by construction: SLOE active while FD drives would be
+// bus contention. single_ep = EP2 only. FD is driven and SLWR can pulse only while `en`; PKTEND is
+// not a port of this block (never driven).
 module pkt_in #(
     parameter integer      N         = 2,
     parameter [4*N-1:0]    STYPES    = 8'h67,       // stream i type = STYPES[4i+3:4i]
@@ -34,15 +40,13 @@ module pkt_in #(
     parameter [3:0]        DESIGN_ID = 4'he,
     parameter [3:0]        FMT_VER   = 4'h1,
     parameter integer      FLUSH     = 30000,       // 1 ms at 30 MHz
-    parameter integer      SETTLE    = 7
+    parameter integer      SETTLE    = 8
 ) (
     input  wire            clk,
     input  wire            rst,
     input  wire            en,             // reg 04 b0: streams enabled
     // reg 05
     input  wire [1:0]      flag_sel,       // 0 = FLAGB, 1 = FLAGA, 2 = FLAGC
-    input  wire            flag_low,       // flags active-low
-    input  wire            strobe_low,     // strobes active-low
     input  wire            single_ep,      // EP2 only
     // FX2 pins
     input  wire            flaga,
@@ -73,9 +77,9 @@ module pkt_in #(
     reg full_r;
     always @(posedge clk) begin
         case (flag_sel)
-        2'd1:    full_r <= flaga ^ flag_low;
-        2'd2:    full_r <= flagc ^ flag_low;
-        default: full_r <= flagb ^ flag_low;
+        2'd1:    full_r <= flaga;
+        2'd2:    full_r <= flagc;
+        default: full_r <= flagb;
         endcase
     end
 
@@ -188,6 +192,7 @@ module pkt_in #(
     reg  [31:0] crc;
     reg  [7:0]  ob;
     reg         owe, oep;
+    reg         oep2;                       // FIFOADR one stage behind SLWR (hold after the last SLWR)
     reg  [7:0]  b;
     wire [31:0] crc_nx;
     crc32_8 u_crc (.crc_in((k == 10'd0) ? 32'hffffffff : crc), .d(b), .crc_out(crc_nx));
@@ -240,16 +245,17 @@ module pkt_in #(
     end
 
     // synthesis translate_off
-    initial begin owe = 1'b0; slwr = 1'b0; fd_oe = 1'b0; pkt_sent = 1'b0; end
+    initial begin owe = 1'b0; slwr = 1'b0; fd_oe = 1'b0; pkt_sent = 1'b0; oep2 = 1'b0; end
     // synthesis translate_on
 
     // ------------------------------------------------------------ pin stage (IOE registers)
     always @(posedge clk) begin
         fd_oe   <= en && !rst;
         fd_out  <= ob;
-        slwr    <= owe ^ strobe_low;
-        slrd    <= strobe_low;
-        sloe    <= strobe_low;
-        fifoadr <= {oep, 1'b0};
+        slwr    <= owe && en && !rst;        // no SLWR pulse once streams are disabled
+        slrd    <= 1'b0;
+        sloe    <= 1'b0;
+        oep2    <= oep;
+        fifoadr <= {oep2, 1'b0};
     end
 endmodule

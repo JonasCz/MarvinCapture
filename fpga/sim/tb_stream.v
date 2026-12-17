@@ -30,7 +30,7 @@ module tb_stream;
 
     pkt_in #(.N(2), .STYPES(8'h73), .AWS(8'hAA), .DESIGN_ID(4'he)) dut (
         .clk(clk), .rst(rst), .en(en),
-        .flag_sel(2'd0), .flag_low(1'b0), .strobe_low(1'b0), .single_ep(single),
+        .flag_sel(2'd0), .single_ep(single),
         .flaga(flaga), .flagb(flagb), .flagc(flagc),
         .fd_out(fd_out), .fd_oe(fd_oe), .slwr(slwr), .slrd(slrd), .sloe(sloe), .fifoadr(fifoadr),
         .p_start(p_start), .p_len(p_len), .p_ok(p_ok), .p_en(p_en), .p_data(p_data),
@@ -39,7 +39,7 @@ module tb_stream;
     fx2_model #(.FLAG_DLY(FLAG_DLY)) fx2 (
         .ifclk(clk), .fd(fd), .slwr(slwr), .slrd(slrd), .sloe(sloe), .fifoadr(fifoadr),
         .flaga(flaga), .flagb(flagb), .flagc(flagc), .flagd(flagd),
-        .stall_all(stall_all), .stall_ep2(stall_ep2), .stall_ep6(stall_ep6), .host_cyc(host_cyc));
+        .fifo_rst(1'b0), .stall_all(stall_all), .stall_ep2(stall_ep2), .stall_ep6(stall_ep6), .host_cyc(host_cyc));
 
     // stream 1: test source
     testsrc u_ts (

@@ -34,9 +34,18 @@ module tb_pinmon;
     fx2_model #(.FLAG_DLY(1)) fx2 (
         .ifclk(ifclk), .fd(fd), .slwr(slwr), .slrd(slrd), .sloe(sloe), .fifoadr(fifoadr),
         .flaga(flaga), .flagb(flagb), .flagc(flagc), .flagd(flagd),
-        .stall_all(1'b0), .stall_ep2(1'b0), .stall_ep6(1'b0), .host_cyc(16'd300));
+        .fifo_rst(pv[134]), .stall_all(1'b0), .stall_ep2(1'b0), .stall_ep6(1'b0), .host_cyc(16'd300));
 
     `include "i2c_master.vh"
+
+    // PA3 interlock: from 4 IFCLK after pad 134 goes high until it goes low, SLWR must stay low and
+    // FD must not be driven (the FX2 model resets its FIFOs while 134 is high, as an alt change would)
+    integer pa3_cnt = 0, pa3_bad = 0, slwr_seen = 0;
+    always @(posedge ifclk) begin
+        pa3_cnt <= pv[134] ? pa3_cnt + 1 : 0;
+        if (pa3_cnt >= 4 && (slwr !== 1'b0 || fd !== 8'bzzzzzzzz)) pa3_bad = pa3_bad + 1;
+        if (pv[134] && slwr === 1'b1) slwr_seen = slwr_seen + 1;
+    end
 
     // 100 kHz on pad 133
     initial forever begin #5000 pv[133] = ~pv[133]; end
@@ -64,7 +73,20 @@ module tb_pinmon;
         for (j = 0; j < 40; j = j + 1) begin #3000 pv[54] = ~pv[54]; end
         #200000;
         pv[58] = 1;                             // trace trigger
-        #20000000;                              // 20 ms
+        #8000000;                               // 8 ms of streaming
+        // PA3 high mid-stream (as on SET_CONFIGURATION / alt 0): streams stop at once, packet aborted
+        while (dut.rd_pend) @(posedge ifclk);  // after the trace records went out (and their flush)
+        #2500000;
+        @(posedge ifclk); while (!(dut.u_pkt.st == 1'b1 && dut.u_pkt.k > 10'd100)) @(posedge ifclk);
+        #1 pv[134] = 1;
+        #300000;                                // the host drains the complete packets meanwhile
+        i2c_read(8'h06, 1);
+        if (!(rbuf[0] & 8'h20)) begin $display("ERROR reg 06 b5 not set with PA3 high"); fails = fails + 1; end
+        $fwrite(fx2.fh, "N\n");                 // new stream session after the interlock
+        pv[134] = 0;
+        $display("  PA3 interlock: %0d SLWR cycles after PA3 rose (pipeline), %0d violations", slwr_seen, pa3_bad);
+        if (pa3_bad != 0 || slwr_seen > 3) begin $display("ERROR PA3 interlock"); fails = fails + 1; end
+        #12000000;                              // 12 ms
         // snapshot over I2C: the pointer write of 0x40 latches it; read in two parts
         i2c_read(8'h40, 60);
         for (j = 0; j < 60; j = j + 1) $fwrite(fh, "%02x", rbuf[j]);

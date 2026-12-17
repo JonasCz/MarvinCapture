@@ -36,12 +36,14 @@ module pinmon (
     localparam integer GATE    = 300000;     // frequency gate, 10 ms
 
     // ------------------------------------------------------------------ power-on reset
-    reg [3:0] por;
+    // Registers power up 0 (ALLOW_POWER_UP_DONT_CARE OFF in the .qsf), so rst is high for the first
+    // 16 IFCLK after configuration, then stays low (por[4] set, the counter stops).
+    reg [4:0] por;
     // synthesis translate_off
-    initial por = 4'd0;
+    initial por = 5'd0;
     // synthesis translate_on
-    wire rst = ~&por;
-    always @(posedge ifclk) if (rst) por <= por + 4'd1;
+    wire rst = !por[4];
+    always @(posedge ifclk) if (rst) por <= por + 5'd1;
 
     // ------------------------------------------------------------------ pads
     reg  [86:0] lvl;                          // synchronised levels (index = README "Pads")
@@ -94,20 +96,21 @@ module pinmon (
     wire       sda_low;
     wire [7:0] ctrl, fx2cfg, tlen, trate, img_addr, img_wdata, ptr;
     wire [31:0] uptime;
-    wire       img_wr, rd_stb, ptr_wr, pkt_sent;
+    wire       img_wr, rd_stb, ptr_wr, pkt_sent, stream_en;
     wire [1:0] p_drop;
     reg  [7:0] img_rd;
     assign i2c_sda = sda_low ? 1'b0 : 1'bz;
 
     regs_common #(.DESIGN_ID({4'd0, DESIGN_ID}), .HDL_REV(HDL_REV)) u_regs (
         .clk(ifclk), .rst(rst), .scl_in(pin_142), .sda_in(i2c_sda), .sda_low(sda_low),
-        .ctrl(ctrl), .fx2cfg(fx2cfg), .tlen(tlen), .trate(trate),
+        .ctrl(ctrl), .pa3(pin_134), .stream_en(stream_en), .fx2cfg(fx2cfg), .tlen(tlen), .trate(trate),
         .flags({pin_124, pin_139, pin_140, pin_141}),
         .pkt_pulse(pkt_sent), .drop_n({2'd0, p_drop[0]} + {2'd0, p_drop[1]}), .uptime(uptime),
         .img_wr(img_wr), .img_addr(img_addr), .img_wdata(img_wdata), .img_rd_data(img_rd),
         .ptr(ptr), .rd_stb(rd_stb), .ptr_wr(ptr_wr));
 
-    wire en = ctrl[0];
+    // streams enabled (reg 04 b0) and not held off by the PA3 interlock (regs_common)
+    wire en = stream_en;
 
     // image registers
     reg        snap_on;
@@ -276,7 +279,9 @@ module pinmon (
     reg  [2:0]  bk;                           // byte of the current trace sample
     wire        snap_en = en && snap_on;
     wire        m_start = (wst == W_SSTART) ? snap_en : (wst == W_TSTART);
-    wire [12:0] m_len   = (wst == W_SSTART) ? 13'd116 : 13'd330;
+    // record lengths; while idle the trace waits for room for a chunk plus a snapshot (330 + 116), so
+    // a trace readout never pushes out a snapshot
+    wire [12:0] m_len   = (wst == W_SSTART) ? 13'd116 : (wst == W_TSTART) ? 13'd330 : 13'd446;
     wire        m_ok;
     reg         m_en, m_commit, m_abort;
     reg  [7:0]  m_data;
@@ -399,7 +404,7 @@ module pinmon (
 
     pkt_in #(.N(2), .STYPES(8'h76), .AWS(8'hA9), .DESIGN_ID(DESIGN_ID)) u_pkt (
         .clk(ifclk), .rst(rst), .en(en),
-        .flag_sel(fx2cfg[1:0]), .flag_low(fx2cfg[2]), .strobe_low(fx2cfg[3]), .single_ep(fx2cfg[4]),
+        .flag_sel(fx2cfg[1:0]), .single_ep(fx2cfg[4]),
         .flaga(pin_141), .flagb(pin_140), .flagc(pin_139),
         .fd_out(fd_out), .fd_oe(fd_oe), .slwr(slwr), .slrd(slrd), .sloe(sloe), .fifoadr(fifoadr),
         .p_start(p_start), .p_len(p_len), .p_ok(p_ok), .p_en(p_en), .p_data(p_data),

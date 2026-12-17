@@ -1,25 +1,42 @@
 #!/bin/sh
-# Builds pinmon.rbf with Quartus II 11.0 in the OrbStack VM "re" (as fpga/rawcap/build.sh), then runs
-# the safety lint on the Mac (scripts/re/lint_rbf.py; writes out/pinmon.rbf.lint on PASS).
-# Output: fpga/pinmon/out/pinmon.rbf (78,422 bytes) + reports.
+# Builds the pin monitor with Quartus II 11.0 in the OrbStack VM "re" (as fpga/rawcap/build.sh), then
+# runs the safety lint on the Mac (scripts/re/lint_rbf.py; on PASS it writes out/<image>.rbf.lint).
+#   fpga/pinmon/build.sh        -> out/pinmon.rbf     (all monitored pads plain inputs)
+#   fpga/pinmon/build.sh pu     -> out/pinmon_pu.rbf  (the same with weak pull-ups on the 43 PCI pads,
+#                                  pinmon_pullups.qsf, to tell floating PCI lines from pulled-up ones)
+# Each .rbf is 78,422 bytes; the Quartus reports land next to it as out/<image>.*.rpt.
 set -e
 here="$(cd "$(dirname "$0")" && pwd)"
 repo="$(cd "$here/../.." && pwd)"
+img=pinmon
+[ "${1:-}" = "pu" ] && img=pinmon_pu
 orb -m re bash -c "
 set -e
 Q=\$HOME/altera/11.0/quartus/bin
-rm -rf /tmp/pinmon && mkdir -p /tmp/pinmon/pinmon
-cp '$here'/pinmon.v '$here'/pinmon_pads.vh '$here'/pinmon.sdc '$here'/pinmon.qsf '$here'/pinmon_pads.qsf '$here'/pinmon_routes.rcf '$here'/pinmon.qpf /tmp/pinmon/pinmon/
-cp '$here'/../common/crc32_8.v '$here'/../common/rec_fifo.v '$here'/../common/pkt_in.v '$here'/../common/i2c_slave.v '$here'/../common/regs_common.v '$here'/../common/testsrc.v /tmp/pinmon/pinmon/
-cd /tmp/pinmon/pinmon
-\$Q/quartus_map pinmon > build.log 2>&1 || { tail -40 build.log; exit 1; }
-\$Q/quartus_fit pinmon >> build.log 2>&1 || { tail -40 build.log; exit 1; }
-\$Q/quartus_asm pinmon >> build.log 2>&1 || { tail -40 build.log; exit 1; }
-\$Q/quartus_sta pinmon >> build.log 2>&1 || true
+d=/tmp/$img/pinmon
+rm -rf /tmp/$img && mkdir -p \$d
+cp '$here'/pinmon.v '$here'/pinmon_pads.vh '$here'/pinmon.sdc '$here'/pinmon.qsf '$here'/pinmon_pads.qsf '$here'/pinmon_routes.rcf \$d/
+cp '$here'/../common/crc32_8.v '$here'/../common/rec_fifo.v '$here'/../common/pkt_in.v '$here'/../common/i2c_slave.v '$here'/../common/regs_common.v '$here'/../common/testsrc.v \$d/
+cd \$d
+# the revision is named after the image (outputs $img.rbf, $img.fit.rpt, ...); top level stays pinmon
+mv pinmon.qsf $img.qsf.tmp && mv $img.qsf.tmp $img.qsf
+printf 'QUARTUS_VERSION = \"11.0\"\nPROJECT_REVISION = \"$img\"\n' > $img.qpf
+if [ $img = pinmon_pu ]; then cp '$here'/pinmon_pullups.qsf .; echo 'source pinmon_pullups.qsf' >> $img.qsf; fi
+\$Q/quartus_map $img > build.log 2>&1 || { tail -40 build.log; exit 1; }
+\$Q/quartus_fit $img >> build.log 2>&1 || { tail -40 build.log; exit 1; }
+\$Q/quartus_asm $img >> build.log 2>&1 || { tail -40 build.log; exit 1; }
+\$Q/quartus_sta $img >> build.log 2>&1 || true
 mkdir -p '$here'/out
-cp output_files/pinmon.rbf build.log '$here'/out/ 2>/dev/null || cp pinmon.rbf build.log '$here'/out/
+f=output_files/$img.rbf; [ -f \$f ] || f=$img.rbf
+cp \$f '$here'/out/
+cp build.log '$here'/out/$img.build.log
 cp output_files/*.rpt '$here'/out/ 2>/dev/null || cp *.rpt '$here'/out/ 2>/dev/null || true
 "
-ls -l "$here/out/pinmon.rbf"
-rm -f "$here/out/pinmon.rbf.lint"
-python3 "$repo/scripts/re/lint_rbf.py" "$here/out/pinmon.rbf" 1,2,3,4,5,6,7,144,127,128,130,131,132,143
+ls -l "$here/out/$img.rbf"
+rm -f "$here/out/$img.rbf.lint"
+PCI=67,68,69,70,71,72,73,74,75,76,77,78,79,82,83,84,85,91,94,96,97,98,99,100,103,104,105,106,107,108,110,111,112,113,114,119,120,121,122,123,125,126
+if [ $img = pinmon_pu ]; then
+    python3 "$repo/scripts/re/lint_rbf.py" "$here/out/$img.rbf" --allow 1,2,3,4,5,6,7,144,127,128,130,131,132 --od 143 --pullup $PCI
+else
+    python3 "$repo/scripts/re/lint_rbf.py" "$here/out/$img.rbf" --allow 1,2,3,4,5,6,7,144,127,128,130,131,132 --od 143
+fi

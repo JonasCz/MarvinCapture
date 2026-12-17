@@ -50,9 +50,18 @@ set_global_assignment -name ROUTING_BACK_ANNOTATION_FILE pinmon_routes.rcf
 # Any change to the design can move routes: build.sh lints every build; if it fails, try other seeds.
 set_global_assignment -name SEED 6
 
+# Every register powers up 0 as written (the POR counter and the inactive strobes rely on it); keep
+# this in every own image.
+set_global_assignment -name ALLOW_POWER_UP_DONT_CARE OFF
 set_instance_assignment -name FAST_OUTPUT_REGISTER ON -to fd
-set_instance_assignment -name FAST_OUTPUT_ENABLE_REGISTER ON -to fd
 set_instance_assignment -name FAST_OUTPUT_REGISTER ON -to slwr
+# No FAST_OUTPUT_ENABLE_REGISTER on fd: OE is static while streaming. Minimum drive on every output.
+set_instance_assignment -name CURRENT_STRENGTH_NEW "MINIMUM CURRENT" -to fd
+set_instance_assignment -name CURRENT_STRENGTH_NEW "MINIMUM CURRENT" -to slwr
+set_instance_assignment -name CURRENT_STRENGTH_NEW "MINIMUM CURRENT" -to slrd
+set_instance_assignment -name CURRENT_STRENGTH_NEW "MINIMUM CURRENT" -to sloe
+set_instance_assignment -name CURRENT_STRENGTH_NEW "MINIMUM CURRENT" -to fifoadr
+set_instance_assignment -name CURRENT_STRENGTH_NEW "MINIMUM CURRENT" -to i2c_sda
 # No FAST_INPUT_REGISTER on the monitored pads: IOE input registers clocked by IFCLK in some IOE
 # groups do not match the lint's trained patterns exactly (README, "Lint"), so they stay plain inputs.
 set_instance_assignment -name FAST_INPUT_REGISTER OFF -to pin_*

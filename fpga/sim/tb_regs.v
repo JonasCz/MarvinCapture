@@ -10,6 +10,7 @@ module tb_regs;
     wire sda_bus = m_sda & ~sda_low;
     reg [3:0] flags = 4'b1010;
     reg pkt = 0; reg [2:0] dn = 0;
+    reg pa3 = 0; wire stream_en;
     wire [7:0] ctrl, fx2cfg, tlen, trate, img_addr, img_wdata, ptr;
     wire [31:0] uptime; wire img_wr, rd_stb, ptr_wr;
     integer fails = 0, j;
@@ -18,7 +19,7 @@ module tb_regs;
 
     regs_common #(.DESIGN_ID(8'h0d), .HDL_REV(8'h07)) dut (
         .clk(clk), .rst(rst), .scl_in(m_scl), .sda_in(sda_bus), .sda_low(sda_low),
-        .ctrl(ctrl), .fx2cfg(fx2cfg), .tlen(tlen), .trate(trate), .flags(flags),
+        .ctrl(ctrl), .pa3(pa3), .stream_en(stream_en), .fx2cfg(fx2cfg), .tlen(tlen), .trate(trate), .flags(flags),
         .pkt_pulse(pkt), .drop_n(dn), .uptime(uptime),
         .img_wr(img_wr), .img_addr(img_addr), .img_wdata(img_wdata), .img_rd_data(img_rd),
         .ptr(ptr), .rd_stb(rd_stb), .ptr_wr(ptr_wr));
@@ -42,12 +43,22 @@ module tb_regs;
         expect(rbuf[0], 8'h4d, "magic"); expect(rbuf[1], 8'h0d, "design id"); expect(rbuf[2], 8'h01, "version");
         expect(rbuf[3], 8'h07, "revision"); expect(rbuf[4], 8'h00, "ctrl after reset"); expect(rbuf[6], 8'h0a, "reg 06 flags");
         $display("  id regs: %02x %02x %02x %02x", rbuf[0], rbuf[1], rbuf[2], rbuf[3]);
-        wbuf[0] = 8'h03; wbuf[1] = 8'h1a; wbuf[2] = 8'hee; wbuf[3] = 8'h3c; wbuf[4] = 8'h05;
+        wbuf[0] = 8'h03; wbuf[1] = 8'h1f; wbuf[2] = 8'hee; wbuf[3] = 8'h3c; wbuf[4] = 8'h05;
         i2c_write(8'h04, 5);
         i2c_read(8'h04, 5);
-        expect(rbuf[0], 8'h03, "reg 04"); expect(rbuf[1], 8'h1a, "reg 05"); expect(rbuf[3], 8'h3c, "reg 07"); expect(rbuf[4], 8'h05, "reg 08");
-        expect(ctrl, 8'h03, "ctrl port"); expect(fx2cfg, 8'h1a, "fx2cfg port"); expect(tlen, 8'h3c, "tlen port"); expect(trate, 8'h05, "trate port");
+        expect(rbuf[0], 8'h03, "reg 04"); expect(rbuf[1], 8'h13, "reg 05 (b2, b3 read 0)"); expect(rbuf[3], 8'h3c, "reg 07"); expect(rbuf[4], 8'h05, "reg 08");
+        expect(ctrl, 8'h03, "ctrl port"); expect(fx2cfg, 8'h13, "fx2cfg port"); expect(tlen, 8'h3c, "tlen port"); expect(trate, 8'h05, "trate port");
         $display("  RW regs ok");
+        // PA3 interlock: stream_en = reg 04 b0 and PA3 low; reg 06 b5 shows PA3
+        if (stream_en !== 1'b1) begin $display("ERROR stream_en low with b0 set and PA3 low"); fails = fails + 1; end
+        pa3 = 1; repeat (4) @(posedge clk);
+        if (stream_en !== 1'b0) begin $display("ERROR stream_en high with PA3 high"); fails = fails + 1; end
+        i2c_read(8'h06, 1); expect(rbuf[0] & 8'h20, 8'h20, "reg 06 b5 (PA3 high)");
+        i2c_read(8'h04, 1); expect(rbuf[0], 8'h03, "reg 04 kept while PA3 high");
+        pa3 = 0; repeat (4) @(posedge clk);
+        if (stream_en !== 1'b1) begin $display("ERROR stream_en not back after PA3 low"); fails = fails + 1; end
+        i2c_read(8'h06, 1); expect(rbuf[0] & 8'h20, 8'h00, "reg 06 b5 (PA3 low)");
+        $display("  PA3 interlock ok");
         // counters: a packet every cycle, a drop every other cycle
         @(posedge clk); pkt <= 1;
         i2c_read(8'h0c, 4);
@@ -74,6 +85,22 @@ module tb_regs;
         i2c_read(8'h3e, 4);
         expect(rbuf[0], 8'h3e ^ 8'h5a, "image read 3e"); expect(rbuf[3], 8'h41 ^ 8'h5a, "image read 41");
         $display("  image register pass-through ok");
+        // bus timeout: the master abandons a read while the slave holds SDA low (bit 7 of 0x4d is 0)
+        begin : abandon
+            reg ack;
+            i2c_start; i2c_byte_w(8'hf0, ack); i2c_byte_w(8'h00, ack);
+            i2c_start; i2c_byte_w(8'hf1, ack);          // SCL is left low here, the slave drives bit 7
+            #(10 * T);
+            if (sda_low !== 1'b1) begin $display("ERROR timeout test: slave not holding SDA low"); fails = fails + 1; end
+            repeat (1500000 - 2000) @(posedge clk);
+            if (sda_low !== 1'b1) begin $display("ERROR timeout: SDA released before 50 ms"); fails = fails + 1; end
+            repeat (3000) @(posedge clk);
+            if (sda_low !== 1'b0) begin $display("ERROR timeout: SDA still held low after 50 ms"); fails = fails + 1; end
+            else $display("  abandoned read: SDA released after 50 ms of SCL inactivity");
+            m_sda = 1; #(T); m_scl = 1; #(4 * T);       // master gives SCL back
+            i2c_read(8'h00, 2);
+            expect(rbuf[0], 8'h4d, "read after the timeout"); expect(rbuf[1], 8'h0d, "read after the timeout");
+        end
         if (fails) $display("TB FAIL"); else $display("TB PASS");
         $finish;
     end
