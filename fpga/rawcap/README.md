@@ -10,7 +10,7 @@ Build: `fpga/rawcap/build.sh`. It runs Quartus II 11.0 in the OrbStack VM `re` a
 it on a board (fpga-own-design.md section 3):
 
 ```
-orb -m re python3 -I scripts/re/solve_coded.py classify ~/fpga/dbx.json fpga/rawcap/out/rawcap.rbf
+python3 scripts/re/lint_rbf.py fpga/rawcap/out/rawcap.rbf --allow 1,2,3,4,5,6,7,144,127,128,130,131,132,57,61 --od 143
 ```
 
 Only these pads may drive: FD 1-7/144, 127/128/130-132, 57, 61, and 143 (open drain).

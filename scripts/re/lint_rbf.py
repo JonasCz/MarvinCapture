@@ -2,69 +2,157 @@
 """Safety lint for our own FPGA images (own-bitstreams-plan.md, phase 0).
 
 usage (on the Mac; the classifier runs in the OrbStack VM "re"):
-  python3 scripts/re/lint_rbf.py IMAGE.rbf PIN[,PIN...]     e.g. 1,2,3,4,5,6,7,144,127,128,130,131,132,143
+  python3 scripts/re/lint_rbf.py IMAGE.rbf --allow PINS [--od PINS] [--pullup PINS] [--fit FIT.rpt]
 
-Runs `solve_coded.py classify ~/fpga/dbx.json IMAGE.rbf` and checks every pad: a pad outside the
-allow-list must classify as U (unused), I (input), R (registered input) or P (input with pull-up),
-with an exact match. Anything else (an output mode, or no exact match) fails the lint. On success
-it writes IMAGE.rbf.lint holding the CRC-32 of the image (hex), which the host tool checks before
-loading. Exit 0 = pass, 1 = fail, 2 = usage / classifier error.
+  PINS is a comma list, e.g. --allow 1,2,3,4,5,6,7,144,127,128,130,131,132 --od 143
+
+Two independent gates; both must pass.
+
+1. Bitstream gate: `solve_coded.py classify ~/fpga/dbx.json IMAGE.rbf`. A pad outside --allow/--od must
+   classify, with an exact match, as U (unused), I (input) or R (registered input); P (input with weak
+   pull-up) only for pads in --pullup.
+2. Fit-report gate (IMAGE's Quartus .fit.rpt, default: next to the .rbf, same base name): every output
+   or bidir pin must be in --allow or --od; every --od pin must be open drain; no pin has bus hold; a weak
+   pull-up only on --pullup pads; in the "All Package Pins" table no pad outside the lists is an output
+   or bidir.
+
+On success it writes IMAGE.rbf.lint:
+  line 1: CRC-32 of the image (lowercase hex), line 2: allow=..., line 3: od=..., line 4: pullup=...
+The host tool checks it before loading. Exit 0 = pass, 1 = fail, 2 = usage / tool error.
 """
 import os, re, subprocess, sys, zlib
 
-SAFE = set('UIRP')
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 
-def main(argv):
-    if len(argv) != 3:
-        print(__doc__)
-        return 2
-    rbf = os.path.abspath(argv[1])
-    allow = {int(x) for x in argv[2].split(',') if x.strip()}
-    data = open(rbf, 'rb').read()
-    if len(data) != 78422:
-        print('FAIL: %s is %d bytes, not 78,422' % (rbf, len(data)))
-        return 1
-    cmd = 'cd %s && python3 -I scripts/re/solve_coded.py classify ~/fpga/dbx.json %s' % (
-        sh(REPO), sh(rbf))
+def pins(s):
+    return sorted({int(x) for x in s.split(',') if x.strip()}) if s else []
+
+
+def sh(s):
+    return "'" + s.replace("'", "'\\''") + "'"
+
+
+def classify_gate(rbf, allow, od, pullup, errs):
+    cmd = 'cd %s && python3 -I scripts/re/solve_coded.py classify ~/fpga/dbx.json %s' % (sh(REPO), sh(rbf))
     r = subprocess.run(['orb', '-m', 're', 'bash', '-c', cmd], capture_output=True, text=True)
     if r.returncode != 0:
-        print(r.stdout + r.stderr)
-        return 2
-    bad, seen, drivers = [], 0, []
+        raise SystemExit(print(r.stdout + r.stderr) or 2)
+    seen = 0
     for line in r.stdout.splitlines():
         m = re.match(r'\s+PIN_(\d+)\s+(\S)\s', line)
         if not m:
             continue
         seen += 1
         pin, mode = int(m.group(1)), m.group(2)
-        exact = 'NO EXACT MATCH' not in line
-        if pin in allow:
-            if mode not in SAFE or not exact:
-                drivers.append(pin)
+        if pin in allow or pin in od:
             continue
-        if mode not in SAFE or not exact:
-            bad.append(line.strip())
+        ok = set('UIR') | (set('P') if pin in pullup else set())
+        if mode not in ok or 'NO EXACT MATCH' in line:
+            errs.append('bitstream: ' + line.strip())
     if seen < 90:
-        print('FAIL: classifier listed only %d pads' % seen)
-        print(r.stdout[-2000:])
+        errs.append('bitstream: classifier listed only %d pads' % seen)
+    return seen
+
+
+def tables(rpt):
+    """Yield (table title, list of row dicts) for the pin tables of a Quartus fit report."""
+    lines = open(rpt, errors='replace').read().splitlines()
+    i = 0
+    while i < len(lines):
+        m = re.match(r';\s*(Input Pins|Output Pins|Bidir Pins|All Package Pins)\s*;', lines[i])
+        if not m:
+            i += 1
+            continue
+        title, i = m.group(1), i + 1
+        while i < len(lines) and not lines[i].startswith('; '):
+            i += 1
+        head = [c.strip() for c in lines[i].strip().strip(';').split(';')]
+        i += 1
+        rows = []
+        while i < len(lines) and (lines[i].startswith('+') or lines[i].startswith('; ')):
+            if lines[i].startswith('; '):
+                rows.append(dict(zip(head, [c.strip() for c in lines[i].strip().strip(';').split(';')])))
+            elif rows:
+                break
+            i += 1
+        yield title, rows
+
+
+def fit_gate(rpt, allow, od, pullup, errs):
+    if not os.path.exists(rpt):
+        errs.append('fit report missing: %s' % rpt)
+        return
+    found = set()
+    for title, rows in tables(rpt):
+        found.add(title)
+        for r in rows:
+            if title == 'All Package Pins':
+                loc = r.get('Location', '')
+                m = re.match(r'(?:PIN_)?(\d+)$', loc)
+                if not m:
+                    continue
+                pin, d = int(m.group(1)), r.get('Dir.', '').lower()
+                if r.get('Pin Name/Usage', '')[:1] in '^#~':   # dedicated config/JTAG pins
+                    continue
+                if d in ('output', 'bidir') and pin not in allow and pin not in od:
+                    errs.append('fit: pad %d is %s (%s)' % (pin, d, r.get('Pin Name/Usage')))
+                continue
+            try:
+                pin = int(r.get('Pin #', ''))
+            except ValueError:
+                continue
+            name = r.get('Name')
+            if title in ('Output Pins', 'Bidir Pins') and pin not in allow and pin not in od:
+                errs.append('fit: %s %d (%s) is not allowed to drive' % (title[:-5].lower(), pin, name))
+            if pin in od and r.get('Open Drain', 'no') != 'yes':
+                errs.append('fit: pad %d (%s) must be open drain' % (pin, name))
+            if r.get('Bus Hold', 'no') != 'no':
+                errs.append('fit: pad %d (%s) has bus hold' % (pin, name))
+            if r.get('Weak Pull Up', 'Off') != 'Off' and pin not in pullup:
+                errs.append('fit: pad %d (%s) has a weak pull-up' % (pin, name))
+    for t in ('Input Pins', 'All Package Pins'):
+        if t not in found:
+            errs.append('fit: table "%s" not found in %s' % (t, rpt))
+
+
+def main(argv):
+    if len(argv) < 2 or argv[1].startswith('-'):
+        print(__doc__)
         return 2
-    if bad:
-        print('FAIL: %s: pads outside the allow-list that are not plain inputs:' % os.path.basename(rbf))
-        for b in bad:
-            print('  ' + b)
+    rbf = os.path.abspath(argv[1])
+    opt = {'--allow': '', '--od': '', '--pullup': '', '--fit': ''}
+    a = argv[2:]
+    while a:
+        if a[0] not in opt or len(a) < 2:
+            print(__doc__)
+            return 2
+        opt[a[0]], a = a[1], a[2:]
+    allow, od, pullup = pins(opt['--allow']), pins(opt['--od']), pins(opt['--pullup'])
+    if not allow:
+        print('--allow is required')
+        return 2
+    rpt = opt['--fit'] or re.sub(r'\.rbf$', '.fit.rpt', rbf)
+    data = open(rbf, 'rb').read()
+    errs = []
+    if len(data) != 78422:
+        errs.append('%s is %d bytes, not 78,422' % (rbf, len(data)))
+    seen = classify_gate(rbf, set(allow), set(od), set(pullup), errs)
+    fit_gate(rpt, set(allow), set(od), set(pullup), errs)
+    lint = rbf + '.lint'
+    if errs:
+        if os.path.exists(lint):
+            os.remove(lint)
+        print('FAIL: %s' % os.path.basename(rbf))
+        for e in errs:
+            print('  ' + e)
         return 1
     crc = '%08x' % (zlib.crc32(data) & 0xffffffff)
-    open(rbf + '.lint', 'w').write(crc + '\n')
-    print('PASS: %s (%d pads checked; driving or unclear, all allowed: %s); wrote %s.lint (crc %s)' % (
-        os.path.basename(rbf), seen, ','.join(map(str, sorted(drivers))) or 'none',
-        os.path.basename(rbf), crc))
+    j = lambda l: ','.join(map(str, l))
+    open(lint, 'w').write('%s\nallow=%s\nod=%s\npullup=%s\n' % (crc, j(allow), j(od), j(pullup)))
+    print('PASS: %s (%d pads classified, fit report checked; allow %s, od %s, pullup %s); wrote %s (crc %s)' % (
+        os.path.basename(rbf), seen, j(allow), j(od) or '-', j(pullup) or '-', os.path.basename(lint), crc))
     return 0
-
-
-def sh(s):
-    return "'" + s.replace("'", "'\\''") + "'"
 
 
 if __name__ == '__main__':
