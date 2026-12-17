@@ -83,6 +83,11 @@ static void usage(void)
 "                 its CRC-32; --force loads it anyway. Checks register 00 = 0x4D and, with\n"
 "                 --design, the design id (hex: 1 dv, 2 acap, 3 aplay, d pinmon, e test)\n"
 "  regs           the common registers 00-17, decoded\n"
+"  fifo-probe [--fill F,..] [--probe P,..]\n"
+"                 pin monitor debug image (register 2c): in one process, for each fill setting\n"
+"                 F of 2c (default 01,03,05,07): FIFO reset, 2c = F, streams on for 50 ms with no\n"
+"                 reads queued, streams off, packets sent; then 2c = each P, register 06 (flags).\n"
+"                 Ends with 2c = 0 and a FIFO reset\n"
 "  cold-check     op 06 (is a design running?) and, if so, registers 00-07 at I2C 0xf0;\n"
 "                 changes nothing (no alt setting, no write)\n"
 "  reset ADDR, release ADDR\n"
@@ -161,6 +166,7 @@ typedef struct {
     int fsel_pin;                 /* -1 = leave */
     unsigned group, div, chan, mode, pre;
     double wait_secs;
+    const char *fill, *probe;     /* fifo-probe */
     int trig_pin;                 /* -1: --chan given (or none) */
 } opts_t;
 
@@ -210,6 +216,8 @@ static int parse_opts(int argc, char **argv, int i, opts_t *o, const char **pos,
         }
         else if (!strcmp(a, "--pre")) { NEEDV(); o->pre = (unsigned)atoi(v); }
         else if (!strcmp(a, "--wait")) { NEEDV(); o->wait_secs = atof(v); }
+        else if (!strcmp(a, "--fill")) { NEEDV(); o->fill = v; }
+        else if (!strcmp(a, "--probe")) { NEEDV(); o->probe = v; }
         else if (!strcmp(a, "--design")) {
             NEEDV();
             if (parse_hex(v, 0xf, &o->design)) { fprintf(stderr, "error: --design HEX (1..e)\n"); return -1; }
@@ -1367,6 +1375,116 @@ static int cmd_cold_check(devctx_t *d)
     return EXIT_OK;
 }
 
+/* ------------------------------------------------------------------ fifo-probe */
+
+#define PM_R_FIFOADR_DBG 0x2c   /* pinmon debug: b0 force the FIFOADR pins, b1 = pin 130, b2 = pin 131 */
+
+static int parse_byte_list(const char *v, uint8_t *out, unsigned *n, unsigned max)
+{
+    *n = 0;
+    char buf[256];
+    snprintf(buf, sizeof(buf), "%s", v);
+    for (char *t = strtok(buf, ","); t; t = strtok(NULL, ",")) {
+        unsigned b;
+        if (*n >= max || parse_hex(t, 0xff, &b))
+            return -1;
+        out[(*n)++] = (uint8_t)b;
+    }
+    return *n ? 0 : -1;
+}
+
+static void fp_flags(uint8_t f, char *out, size_t cap)
+{
+    snprintf(out, cap, "%02x A%d B%d C%d", f, f & 1, (f >> 1) & 1, (f >> 2) & 1);
+}
+
+/* All in this one process (closing the device releases the interface: alt change, PA3 interlock and
+ * a FIFO reset): for each fill setting F of register 2c, fill with streams on and no reads queued,
+ * count the packets the image sent, then look at the flags with each probe setting P. */
+static int cmd_fifo_probe(devctx_t *d, const uint8_t *fill, unsigned nfill, const uint8_t *probe, unsigned nprobe)
+{
+    if (d->f.design != PIN_FPKT_DESIGN_PINMON) {
+        fprintf(stderr, "error: the running image is design %x, not the pin monitor debug image (d)\n", d->f.design);
+        return EXIT_DEVICE;
+    }
+    pinnacle_fpkt_t *f = &d->f;
+    int code = EXIT_OK, failed = 0;
+    uint32_t sent[16] = { 0 };
+    uint8_t after[16] = { 0 }, flags[16][16];
+    memset(flags, 0xff, sizeof(flags));
+    uint8_t r2c = 0;
+#define FP_DO(x) do { if ((x) != PINNACLE_OK) { failed = 1; goto cleanup; } } while (0)
+    FP_DO(pinnacle_fpkt_read(f, PM_R_FIFOADR_DBG, &r2c, 1));
+    fprintf(stderr, "register 2c = %02x at start\n", r2c);
+    FP_DO(pinnacle_fpkt_write_reg(f, PIN_FPKT_REG_CTRL, 0));
+    FP_DO(pinnacle_fpkt_write_reg(f, PIN_FPKT_REG_FX2, 0));   /* full flag = FLAGB, both endpoints */
+    FP_DO(pinnacle_cfg_op(f->dev, 0x08, 0x00, NULL));
+    for (unsigned i = 0; i < nfill; i++) {
+        uint32_t p0 = 0, p1 = 0;
+        uint8_t fl = 0;
+        FP_DO(pinnacle_cfg_op(f->dev, 0x08, 0x00, NULL));
+        FP_DO(pinnacle_fpkt_write_reg(f, PM_R_FIFOADR_DBG, fill[i]));
+        FP_DO(pinnacle_fpkt_read_u32(f, PIN_FPKT_REG_PACKETS, &p0));
+        FP_DO(pinnacle_fpkt_write_reg(f, PIN_FPKT_REG_CTRL, PIN_FPKT_CTRL_STREAMS));
+        sleep_ms(50);
+        FP_DO(pinnacle_fpkt_write_reg(f, PIN_FPKT_REG_CTRL, 0));
+        FP_DO(pinnacle_fpkt_read_u32(f, PIN_FPKT_REG_PACKETS, &p1));
+        FP_DO(pinnacle_fpkt_read(f, PIN_FPKT_REG_FLAGS, &fl, 1));
+        sent[i] = p1 - p0;
+        after[i] = fl;
+        for (unsigned j = 0; j < nprobe; j++) {
+            FP_DO(pinnacle_fpkt_write_reg(f, PM_R_FIFOADR_DBG, probe[j]));
+            sleep_ms(2);
+            FP_DO(pinnacle_fpkt_read(f, PIN_FPKT_REG_FLAGS, &flags[i][j], 1));
+        }
+    }
+cleanup:
+    if (failed) {
+        fprintf(stderr, "error: a register access or FIFO reset failed; cleaning up\n");
+        code = EXIT_DEVICE;
+    }
+    /* always: streams off, 2c = 0, FIFO reset */
+    if (pinnacle_fpkt_write_reg(f, PIN_FPKT_REG_CTRL, 0) != PINNACLE_OK ||
+        pinnacle_fpkt_write_reg(f, PM_R_FIFOADR_DBG, 0) != PINNACLE_OK ||
+        pinnacle_cfg_op(f->dev, 0x08, 0x00, NULL) != PINNACLE_OK) {
+        fprintf(stderr, "error: cleanup (04 = 0, 2c = 0, FIFO reset) failed\n");
+        code = EXIT_DEVICE;
+    }
+#undef FP_DO
+    printf("fill 2c | packets sent in 50 ms | reg 06 after fill | reg 06 with probe 2c =");
+    for (unsigned j = 0; j < nprobe; j++)
+        printf(" | %02x", probe[j]);
+    printf("\n");
+    for (unsigned i = 0; i < nfill; i++) {
+        char a[32];
+        fp_flags(after[i], a, sizeof(a));
+        printf("     %02x | %21u | %17s", fill[i], sent[i], a);
+        for (unsigned j = 0; j < nprobe; j++) {
+            char b[32];
+            if (flags[i][j] == 0xff)
+                snprintf(b, sizeof(b), "-");
+            else
+                fp_flags(flags[i][j], b, sizeof(b));
+            printf(" | %s", b);
+        }
+        printf("\n");
+    }
+    printf("(2c: b0 force, b1 = pin 130, b2 = pin 131; reg 06: b0 FLAGA, b1 FLAGB, b2 FLAGC, b3 FLAGD)\n");
+    uint8_t up = 0, c[2] = { 0xff, 0xff };
+    if (pinnacle_cfg_op(f->dev, 0x06, 0x00, &up) == PINNACLE_OK)
+        printf("op 06 at the end: %02x\n", up);
+    if (pinnacle_fpkt_read(f, PIN_FPKT_REG_CTRL, c, 1) == PINNACLE_OK &&
+        pinnacle_fpkt_read(f, PM_R_FIFOADR_DBG, c + 1, 1) == PINNACLE_OK)
+        printf("at exit: register 04 = %02x (streams %s), 2c = %02x\n", c[0], (c[0] & 1) ? "ON" : "off", c[1]);
+    else {
+        printf("at exit: could not read registers 04 / 2c back\n");
+        code = EXIT_DEVICE;
+    }
+    if (c[0] & 1)
+        code = EXIT_DEVICE;
+    return code;
+}
+
 /* ------------------------------------------------------------------ main */
 
 int main(int argc, char **argv)
@@ -1432,6 +1550,8 @@ int main(int argc, char **argv)
     unsigned reg = 0, n = 1;
     uint8_t wbytes[64];
     unsigned nw = 0;
+    uint8_t fp_fill[16] = { 0x01, 0x03, 0x05, 0x07 }, fp_probe[16] = { 0x01, 0x03, 0x05, 0x07 };
+    unsigned nfill = 4, nprobe = 4;
     if (is_load) {
         if (npos != 1) { fprintf(stderr, "error: load IMAGE.rbf\n"); return EXIT_USAGE; }
         o.image = pos[0];
@@ -1462,6 +1582,13 @@ int main(int argc, char **argv)
     } else if (!strcmp(cmd, "reset") || !strcmp(cmd, "release")) {
         if (npos != 1 || parse_hex(pos[0], 0xff, &reg) || (reg != 0xf0 && reg != 0x4a && reg != 0xf2)) {
             fprintf(stderr, "error: %s ADDR: f0 (FPGA, FX2 PA3), 4a (SAA7113) or f2 (codec) only\n", cmd);
+            return EXIT_USAGE;
+        }
+    } else if (!strcmp(cmd, "fifo-probe")) {
+        if (npos) { fprintf(stderr, "error: fifo-probe takes no arguments\n"); return EXIT_USAGE; }
+        if ((o.fill && parse_byte_list(o.fill, fp_fill, &nfill, 16)) ||
+            (o.probe && parse_byte_list(o.probe, fp_probe, &nprobe, 16))) {
+            fprintf(stderr, "error: --fill / --probe: comma lists of hex bytes, up to 16\n");
             return EXIT_USAGE;
         }
     } else if (!strcmp(cmd, "cold-check")) {
@@ -1515,6 +1642,8 @@ int main(int argc, char **argv)
         code = EXIT_DEVICE;
     } else if (!strcmp(cmd, "regs")) {
         code = cmd_regs(&d);
+    } else if (!strcmp(cmd, "fifo-probe")) {
+        code = cmd_fifo_probe(&d, fp_fill, nfill, fp_probe, nprobe);
     } else if (is_rd) {
         code = cmd_rd(&d, reg, n);
     } else if (is_wr) {

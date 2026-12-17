@@ -155,6 +155,30 @@ registers 0x00-0x1f). Steps:
    ~27-28 MB/s) and forced stalls give counted whole-packet loss only. On the 700: the ADV7179 pins
    (54, 56, 58, 60, 62) while the host writes encoder registers.
 
+#### Phase 0 results (2026-12-17, macOS, 500-USB direct, 700-USB behind a hub)
+
+Built: `fpga/common` (packetizer, CRC-32, record FIFO, I2C slave + common registers, test source,
+OUT parser, FX2 model), `fpga/sim` (all benches pass), `fpga/pinmon` (2,857 / 2,910 LEs, 13 / 13 M4K,
+IFCLK slack 7.7 ns), the two-gate lint, `src/engine/pin_fpkt` (tests in `test_pin_fpkt`),
+`src/core/pinnacle_fpkt`, `MarvinFpgaTool` ([../fpga-tool.md](../fpga-tool.md)). Reviewed by Fable before
+hardware; its findings are fixed (no strobe polarity bits, FIFOADR hold, power-up reset, I2C timeout,
+**PA3 interlock**: streams run only while FX2 PA3 is low, i.e. in alt 3).
+
+Measured:
+
+| Test | Result |
+|---|---|
+| Load + registers, 500 and 700 | ok: magic 0x4D, design 0xd, uptime at 30 MHz, FLAGB/C = EP2 not full / empty |
+| Clocks on the 500 | LLC 26.997 MHz, BIT_CLK 12.286 MHz, PCI clock 30.000 MHz: same clock wiring as the 700 |
+| PA3 -> 134 on the 500 | follows the alt setting (alt 0: 1, alt 3: 0) |
+| FD on the 500 | **confirmed**: 2,496 packets, 0 CRC errors, 0 lost |
+| Output drive | **4 mA ("minimum current") does not work on this board**: FD read as all 0x00 (and FIFOADR misbehaved). All outputs stay at 24 mA, as in rawcap |
+| Rate, EP2 only, 700 via hub | **29.5 MB/s** (98 % of the 30 MB/s IFCLK ceiling) with 100-248-byte test records, 0 errors. 496-byte records: 21 MB/s, limited by the test source's 1 KB FIFO, not by USB |
+| Forced host stalls (20 ms every 500 ms) at 24.8 MB/s offered | 218,471 records dropped, every one whole and counted by the FPGA; 0 packets lost, 0 records broken |
+| **EP2 + EP6** | **does not work yet.** Pad 130 high has no effect (packets still land in EP2); pad 131 high selects a FIFO that reads "empty, never full" and swallows the data (`fifo-probe`, image `pinmon_dbg`, register 0x2c override). The vendor capture image does get audio into EP 0x86 on the same 500, so EP6 works under this firmware: our addressing is wrong. Continuity measurement of FX2 PA1-PA6 / SLRD / SLWR against FPGA 124-134 is the next step (owner) |
+| Pads 129 (PKTEND) / 133 (PA1) | read a steady 1 on both boxes, like every undriven pad; PA1 should be low after power-up. Part of the same measurement |
+| Alt 1 (PRST# released, PCI pads) | deferred until after the measurement (owner) |
+
 ### Phase 1: shared PCI layer
 
 - FPGA = PCI host, arbiter (GNT# parked on the FW3226) and target. All PCI pins in IOE registers,
