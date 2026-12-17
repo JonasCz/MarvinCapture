@@ -83,3 +83,6 @@ U3:23 CBEN[3]: yes, 23 to 75 is correct
 U3:68 AD[1]: indeed connected to fpga 68
 U3:11 PCLK: goes to fpga 92 verified, goes to fx2 via 50 ohms
 U6:23 SDA: measured against FX2 15 (SCL); FX2 16 (SDA) is the adjacent pad: probably SDA-SDA
+U3:44 PCI_PERRN          10k ("103") resistor, probably to 3.3 V; not to the FPGA (photos 2026-12-17)
+U3:45 PCI_SERRN          10k ("103") resistor, probably to 3.3 V; not to the FPGA (photos 2026-12-17)
+U3:9  PCI_REQN           not connected (photos 2026-12-17)

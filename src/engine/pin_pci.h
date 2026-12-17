@@ -122,11 +122,14 @@ enum {
     PIN_PCI_R_TCNT = 0x4e,      /* u16 LE: samples written since the arm (saturates at 512) */
     PIN_PCI_R_TBASE = 0x50,     /* u16 LE: first sample of the window */
     PIN_PCI_R_TTRIG = 0x52,     /* u16 LE: address of the trigger sample */
+    PIN_PCI_R_PARFLIP = 0x54,   /* revision 3, test only: b0 invert the address-phase PAR, b1 the write data's
+                                 * PAR, of the next entry (cleared when its reply is in) */
     PIN_PCI_R_TWIN = 0x58,      /* 6 samples x 9 bytes from TBASE */
 };
 #define PIN_PCI_PROBE_TAG0 0x50   /* 'P' */
 #define PIN_PCI_PROBE_TAG1 0x43   /* 'C' */
-#define PIN_PCI_PROBE_REV  2     /* the newest revision this host knows; 1 is still handled (no PAR) */
+#define PIN_PCI_PROBE_REV  3     /* the newest revision this host knows; 1 is still handled (no PAR); 3 adds
+                                  * register 54 (PAR inversion for one entry, test only) */
 #define PIN_PCI_TRACE_DEPTH 512
 #define PIN_PCI_TWIN_SAMPLES 6
 #define PIN_PCI_SAMPLE_BYTES 9

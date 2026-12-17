@@ -163,9 +163,7 @@ Common setup: `MarvinFpgaTool load fpga/pinmon/out/pinmon.rbf --design d` (alt 3
 `01 <addr> <n> <sub> <data...>` (n = 1 + data bytes), I2C read `02 <addr> <nr> <nw> <sub>`, reset assert
 `03 <addr>`, release `04 <addr>` (`fx2-vendor-firmware.md` section 6).
 
-**Tool additions needed** (MarvinFpgaTool): `i2c-wr ADDR SUB BYTE...` and `i2c-rd ADDR SUB N` for 0x4a and
-0x54 (ops 01/02), `reset 54` / `release 54` (today only f0, 4a, f2 are allowed), and for E9 a trace armed
-across a switch to alt 1. For E8, a pciprobe option that inverts PAR on one address or data phase.
+**Tool additions:** done (2026-12-17), see 3.1.
 
 | # | Board | Question | Steps | Read-out |
 |---|---|---|---|---|
@@ -178,6 +176,59 @@ across a switch to alt 1. For E8, a pciprobe option that inverts PAR on one addr
 | **E7** | 700 + TV or the 500 capturing | ADV7179 P0-P7 order (and SCRESET/RTC) | At the first aplay bring-up: SAA7113 VPO off first (`01 4a 02 11 04`), then a 656 test frame with a horizontal luma ramp (Y = 16..235 across the line, Cb = Cr = 128), captured on the 500 (or seen on a waveform monitor); or earlier, loop-through with the vendor capture image: encoder as E5 with MR2 = 0x06 (RTC genlock) and FSC 0 (`01 54 05 09 00 00 00 00`) | A monotonic ramp = P[i] = VPO[i]; a swapped bit pair gives a sawtooth whose step size names the two bits. Loop-through: a correct picture = same; colour locked with MR2 = 0x06 = RTCO reaches SCRESET/RTC |
 | **E8** | 500 or 700, pciprobe | FW3226 PERR#/SERR# on pad 126? | pciprobe session (`--trace`, pad 126 is in the trace): config write Command (offset 0x04) = 0x0142 (memory, parity response, SERR# enable); one memory read with the address PAR inverted (FW3226: target abort + SERR#); one memory write to a harmless OHCI register (e.g. ATRetries) with the data PAR inverted (PERR# two clocks after the data phase); Command = 0 | A one-clock low pulse on 126 after the bad address = SERR#; after the bad data = PERR#. Nothing on 126: both are pull-ups only (or on another unknown pad: a pciprobe variant can add the 25 pads to the trace) |
 | **E9** | 500 or 700, pinmon | Does the FW3226 read its serial ROM over the FX2/FPGA I2C bus? | Arm a trace on 142 falling (`trace --group 0 --trig-pin 142 --mode fall`), switch to alt 1 (PRST# released: the first PCI reset release loads the ROM) with no host I2C traffic, back to alt 3, collect the trace. Also compare the GUID from op `80 03 08` with the config-ROM GUID the dv/ohci path reads | SCL/SDA activity right after PRST# release = the FW3226 ROM shares the bus (the 0xf0 slave must ignore it, the host must not talk then). None = own EEPROM or none |
+
+### 3.1 Command sequences (MarvinFpgaTool, `T` below; build 2026-12-17)
+
+Tool additions: `i2c-wr ADDR SUB BYTE..` / `i2c-rd ADDR SUB [N]` (hex; 4a and 54 only; config ops 01 /
+02; the core's guard still refuses 0xA0-0xAF and 0x10), `reset 54` / `release 54` (ADV7179, PD1),
+`trace ... --alt1 S` (E9) with an I2C decode of 142/143, and pciprobe revision 3 with the `pci` ops
+`badpar-a` / `badpar-d` (E8). None of the I2C / reset commands needs an FPGA image or changes the alt
+setting. Hex everywhere; a `;` separates commands.
+
+**E1** (pin monitor loaded; once without and once with a composite source):
+`T load fpga/pinmon/out/pinmon.rbf --design d` ; `T pinmon --secs 3` ; `T pinmon --i2c --alt 1 --secs 3`
+
+**E2** (pin monitor loaded; levels from `pinmon --secs 2`, edges/s for RTCO):
+`T i2c-rd 4a 11 2` (note 11/12 to restore) ; `T i2c-wr 4a 12 22` ;
+`T i2c-wr 4a 11 0c` ; `T pinmon --secs 2` ; `T i2c-wr 4a 11 2c` ; `T pinmon --secs 2` ;
+`T i2c-wr 4a 11 8c` ; `T pinmon --secs 2` ; `T i2c-wr 4a 11 08` ; `T pinmon --secs 2` ;
+`T i2c-wr 4a 11 0c` ; `T pinmon --secs 2` ; optional with a source: `T i2c-wr 4a 12 b7` ; `T pinmon --secs 2` ;
+restore: `T i2c-wr 4a 12 02` ; `T i2c-wr 4a 11 0c`
+
+**E3** (pin monitor loaded): `T pinmon --secs 2` (LLC 27.0 MHz, BIT_CLK 12.288 MHz) ; `T reset 4a` ;
+`T pinmon --secs 2` ; `T release 4a` ; `T pinmon --secs 2` ; if BIT_CLK stays 0: `T reset f2` ;
+`T release f2` ; `T pinmon --secs 2`. (CE release resets the SAA7113's registers: load the capture image
+or run MarvinCaptureCLI before using video again.)
+
+**E4** (700): `T i2c-wr 54 01 10` ; `T i2c-rd 54 01` (10) ; `T reset 54` ; `T release 54` ; `sleep 0.05` ;
+`T i2c-rd 54 01` (58 = RESET on PD1; 10 = not).
+
+**E5** (700, pin monitor loaded, TV or the 500 capturing): `T reset 54` ; `T release 54` ;
+`T i2c-wr 54 00 01 10 00 08 00` ; `T i2c-wr 54 07 08` ; `T i2c-wr 54 08 00` ; `T i2c-wr 54 09 cb 8a 09 2a` ;
+`T i2c-wr 54 01 90` ; `T i2c-wr 54 07 88` ; `T i2c-wr 54 07 08` ; look ; `T reset 4a` ; look ; `T release 4a`.
+
+**E6** (after E5 shows a clock): `T i2c-wr 54 01 10` ; `T i2c-wr 54 07 01` ; `T i2c-wr 54 07 81` ;
+`T i2c-wr 54 07 01` ; `T pinmon --secs 2` ; restore `T i2c-wr 54 07 08` ; `T i2c-wr 54 07 88` ; `T i2c-wr 54 07 08`.
+
+**E7** (later, aplay bring-up; loop-through variant now): encoder as E5, then `T i2c-wr 54 02 06` ;
+`T i2c-wr 54 09 00 00 00 00` ; SAA7113 VPO off for the aplay test frame: `T i2c-wr 4a 11 04`.
+
+**E8** (pciprobe revision 3, FireWire unplugged): `T load fpga/pciprobe/out/pciprobe.rbf` ;
+`T pci cfgwr 10 ffffffff cfgwr 4 142:3 memrd fffff000 badpar-a memrd fffff008 memrd fffff008 badpar-d memwr fffff008 0 memrd fffff008 cfgrd 4 cfgwr 4 0:3 --trace /tmp/e8.txt --post 500 --change`.
+Command = 0142 (memory, parity response, SERR# enable); the read with the inverted address PAR should
+target-abort, the write with the inverted data PAR completes; `cfgrd 4` shows the status error bits
+(15 detected parity error, 14 signaled system error). In /tmp/e8.txt look at column p126 two clocks after
+each bad phase (low pulse = PERR# / SERR# on 126). PRST# on the way to alt 3 resets everything.
+
+**E9** (pin monitor loaded, no other program using the unit):
+`T trace --out /tmp/e9.vcd --group 0 --div 59 --trig-pin 142 --mode fall --pre 512 --alt1 2`.
+Arms (streams off; 2 us per sample, 1 ms before the trigger so the arming write's own trailing SCL
+edges cannot trigger it), alt 1 for 2 s with no I2C from the tool, alt 3, collects the trace and decodes
+the I2C bytes in it. First address f0 = nothing happened in alt 1 (the collection's own register write
+triggered); a0-af = an EEPROM read during alt 1 (the FW3226's serial ROM, or the FX2's). The capture is
+not reset by the alt switch: only the power-on reset and register 28 b3 stop it; the PA3 interlock and
+register 04 only pause the stream writer, which resumes at the same chunk (pinmon.v). GUID compare: the
+vendor path's config-ROM GUID (MarvinCaptureCLI --debug, ohci image) against EEPROM 0x1FE8.
 
 Already settled by hardware, kept for reference: decoder answers before any FPGA image (FX2 masters the bus),
 ADV7179 answers at 0x54, line out works (`MarvinPlayoutAnalog`), LLC / BIT_CLK / PCI clock frequencies,

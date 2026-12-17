@@ -81,7 +81,7 @@ module tb_pci;
     always @(posedge clk) syn_data <= 32'h5a000000 | {syn_addr, 2'b00};
 
     pci_core #(.TGT_BASE(TB), .WD_CLKS(100)) dut (
-        .clk(clk), .rst(rst), .off(1'b0), .dbg(),
+        .clk(clk), .rst(rst), .off(1'b0), .par_flip(2'b00), .dbg(),
         .c_start(c_start), .c_valid(c_valid), .c_data(c_data), .c_ready(c_ready),
         .p_start(p_start), .p_len(p_len), .p_ok(p_ok_en), .p_en(p_en), .p_data(p_data),
         .p_commit(p_commit), .p_abort(p_abort),

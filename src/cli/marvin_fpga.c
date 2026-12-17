@@ -25,6 +25,7 @@
 
 #include "pin_devsel.h"
 #include "pin_fpkt.h"
+#include "pin_i2cdec.h"
 #include "pin_log.h"
 #include "pin_pci.h"
 #include "pinnacle_cfg.h"
@@ -94,8 +95,11 @@ static void usage(void)
 "  cold-check     op 06 (is a design running?) and, if so, registers 00-07 at I2C 0xf0;\n"
 "                 changes nothing (no alt setting, no write)\n"
 "  reset ADDR, release ADDR\n"
-"                 config op 03 / 04 for f0 (FPGA reset, FX2 PA3), 4a (SAA7113) or f2 (codec)\n"
-"                 only; prints FX2 port D from the reply\n"
+"                 config op 03 / 04 for f0 (FPGA reset, FX2 PA3), 4a (SAA7113), 54 (ADV7179,\n"
+"                 FX2 PD1) or f2 (codec) only; prints FX2 port D from the reply\n"
+"  i2c-wr ADDR SUB BYTE.. , i2c-rd ADDR SUB [N]\n"
+"                 I2C write / read (config ops 01 / 02, hex) for 4a (SAA7113) and 54 (ADV7179)\n"
+"                 only: up to 59 bytes from sub-address SUB on; no alt change, no FPGA image needed\n"
 "  rd REG [N]     N registers (default 1) from REG on (hex), one I2C read per 60\n"
 "  wr REG BYTE..  write bytes (hex) from REG on (register 05 b2/b3 refused)\n"
 "  stream         receive packets: per-stream counters, records\n"
@@ -117,11 +121,13 @@ static void usage(void)
 "                 polled over I2C (edge counts are then only 'toggling or not'); --alt N\n"
 "                 selects alt setting N meanwhile (1: the DV setting, PCI reset released)\n"
 "  trace --out FILE.vcd [--group G] [--div N] [--trig-pin P | --chan C] [--mode M] [--pre N]\n"
-"        [--wait S]\n"
+"        [--wait S] [--alt1 S]\n"
 "                 pin monitor image: a triggered trace of the 36 pads of group G (0..3) as a\n"
 "                 VCD file, 1024 samples, one every N+1 IFCLK (default 0: 33 ns); trigger on\n"
 "                 pin P / channel C with mode now|rise|fall|edge|high|low (default now), N\n"
-"                 samples before it (default 512); forced after S seconds (default 5)\n"
+"                 samples before it (default 512); forced after S seconds (default 5).\n"
+"                 --alt1 S: arm with the streams off, alt 1 for S seconds (PRST# released, no I2C\n"
+"                 from the tool), alt 3, then collect (E9). Groups with 142/143: I2C decoded\n"
 "  pci-status     pciprobe image (design e): control, status word, fault, switched-off reasons,\n"
 "                 the bus lines now, tunnel counters (alt 3; no PCI cycle)\n"
 "  pci-off        switch the PCI layer off (register 3b, then control 0)\n"
@@ -141,7 +147,8 @@ static void usage(void)
 "                 both restored), then LPS off. Prints the map as qsf lines (--out FILE)\n"
 "  pci OP.. [--par] [--no-retry] [--trhfa MS] [--trace FILE ...]\n"
 "                 PCI session running the ops in order (hex, AD in pad order as on the pads):\n"
-"                 cfgrd A, cfgwr A D[:BE], memrd A, memwr A D[:BE], status, delay N (IFCLK, hex, <= 1000000)\n"
+"                 cfgrd A, cfgwr A D[:BE], memrd A, memwr A D[:BE], status, delay N (IFCLK, hex, <= 1000000),\n"
+"                 badpar-a / badpar-d (revision 3: the next op's address / write data PAR inverted)\n"
 "                 raw as typed; --par: the parity handling of pci-scan (the address used is printed)\n"
 "  pci-trace [--out FILE]\n"
 "                 the trace buffer as it is (text, or VCD for FILE.vcd)\n"
@@ -202,6 +209,7 @@ typedef struct {
     /* PCI (pciprobe) */
     unsigned trhfa_ms;            /* 0: default */
     int mem, change, noretry, lps;
+    double alt1_secs;             /* trace: arm, then alt 1 for this long, back to alt 3, collect (E9) */
     int no_par, use_par;          /* pci-scan --no-par; pci --par */
     unsigned repeat;
     const char *trace;            /* --trace FILE: arm before the ops, write after */
@@ -261,6 +269,7 @@ static int parse_opts(int argc, char **argv, int i, opts_t *o, const char **pos,
         else if (!strcmp(a, "--trhfa")) { NEEDV(); o->trhfa_ms = (unsigned)atoi(v); }
         else if (!strcmp(a, "--mem")) o->mem = 1;
         else if (!strcmp(a, "--lps")) { o->lps = 1; o->mem = 1; }
+        else if (!strcmp(a, "--alt1")) { NEEDV(); o->alt1_secs = atof(v); }
         else if (!strcmp(a, "--change")) o->change = 1;
         else if (!strcmp(a, "--no-retry")) o->noretry = 1;
         else if (!strcmp(a, "--no-par")) o->no_par = 1;
@@ -1397,6 +1406,38 @@ static int cmd_trace(devctx_t *d, const opts_t *o)
     g_pm = m;
     memset(&g_tr, 0, sizeof(g_tr));
     g_tr.o = o;
+    if (o->alt1_secs > 0) {
+        /* E9: arm now (streams off), alt 1 for alt1_secs with no I2C traffic of ours, alt 3 again, then
+         * collect. The capture survives: it is reset only by the power-on reset and register 28 b3 (stop);
+         * the PA3 interlock and register 04 only stop the stream writer, which resumes at the same chunk
+         * (pinmon.v, trace capture / monitor-stream writer). */
+        uint8_t capno = 0, r[2] = { 0xff, 0xff };
+        if (pinnacle_fpkt_read(&d->f, PIN_FPKT_REG_CTRL, r, 2) != PINNACLE_OK || r[0] != 0 || (r[1] & 0x08) ||
+            pinnacle_fpkt_read(&d->f, PM_R_TCMD + 1, &capno, 1) != PINNACLE_OK) {
+            fprintf(stderr, "error: not switching to alt 1: register 04 = %02x, 05 = %02x (04 must be 00)\n", r[0], r[1]);
+            free(m);
+            return EXIT_DEVICE;
+        }
+        m->tcap_want = (uint8_t)(capno + 1);
+        m->tgot = 0;
+        if (pinnacle_fpkt_write_reg(&d->f, PM_R_TCMD, 0x01) != PINNACLE_OK) {
+            free(m);
+            return EXIT_DEVICE;
+        }
+        g_tr.armed = 1;
+        fprintf(stderr, "Armed (capture %u); alt setting 1 for %.1f s (PRST# released), no I2C from here\n",
+                (uint8_t)(capno + 1), o->alt1_secs);
+        int alt_ok = libusb_set_interface_alt_setting(d->dev.handle, PINNACLE_INTERFACE_NUM, 1) == 0;
+        if (alt_ok)
+            sleep_ms((unsigned)(o->alt1_secs * 1000));
+        if (libusb_set_interface_alt_setting(d->dev.handle, PINNACLE_INTERFACE_NUM, 3) != 0 || !alt_ok) {
+            fprintf(stderr, "error: alt setting change failed\n");
+            free(m);
+            return EXIT_DEVICE;
+        }
+        fprintf(stderr, "Alt setting 3 again; collecting the trace (if it has not triggered yet, our own register "
+                        "traffic triggers it now: then the first transfer decodes as f0)\n");
+    }
     opts_t oo = *o;
     oo.secs = o->wait_secs + 10;   /* the forced trigger comes after wait_secs; then 16 records */
     int bad = 0;
@@ -1410,6 +1451,31 @@ static int cmd_trace(devctx_t *d, const opts_t *o)
         fprintf(stderr, "Capture %u%s: writing %s\n", m->tcapno, m->tforced ? " (forced)" : "", o->vcd);
         if (pm_write_vcd(m, o->vcd) != 0 && code == EXIT_OK)
             code = EXIT_USAGE;
+        /* I2C decode when the group has SCL (142) and SDA (143) */
+        int cs = -1, cd = -1;
+        for (int ch = 0; ch < 36; ch++) {
+            if (pm_groups[m->tgroup][ch] == 142) cs = ch;
+            if (pm_groups[m->tgroup][ch] == 143) cd = ch;
+        }
+        if (cs >= 0 && cd >= 0) {
+            static uint8_t scl[1024], sda[1024];
+            static char txt[8192];
+            for (unsigned k = 0; k < 1024; k++) {
+                const uint8_t *b = m->tbuf[k];
+                uint64_t v = (uint64_t)b[0] | (uint64_t)b[1] << 8 | (uint64_t)b[2] << 16 | (uint64_t)b[3] << 24 |
+                             (uint64_t)(b[4] & 0xf) << 32;
+                scl[k] = (uint8_t)(v >> cs & 1);
+                sda[k] = (uint8_t)(v >> cd & 1);
+            }
+            pin_i2cdec_stats_t ist;
+            pin_i2cdec(scl, sda, 1024, txt, sizeof(txt), &ist);
+            printf("I2C in the trace (142 SCL / 143 SDA): %s\n", ist.bytes || ist.starts ? txt : "(no activity)");
+            if (ist.first_addr >= 0)
+                printf("first address byte %02x at sample %u (trigger at %u): %s\n", ist.first_addr, ist.first_sample,
+                       m->tpre, (ist.first_addr & 0xfe) == 0xf0 ? "our own register slave (0xf0)"
+                                : (ist.first_addr & 0xf0) == 0xa0 ? "an EEPROM (0xa0-0xaf): FW3226 ROM or the FX2's"
+                                                                  : "another device");
+        }
     }
     if (code == EXIT_OK && bad)
         code = EXIT_CHECK;
@@ -1420,8 +1486,45 @@ static int cmd_trace(devctx_t *d, const opts_t *o)
 
 /* ------------------------------------------------------------------ reset / release / cold-check */
 
+/* I2C to the decoder (4a) or encoder (54) through the FX2's config ops: "01 addr n sub data.." (write,
+ * reply "01 01 .." when acknowledged) and "02 addr nr 01 sub" (read, reply "02 01 data.."). Only these two
+ * addresses (main() checks); the core's guard (pinnacle_cfg_guard.h) refuses EEPROM addresses anyway. */
+static int cmd_i2c_wr(devctx_t *d, uint8_t addr, uint8_t sub, const uint8_t *b, unsigned n)
+{
+    uint8_t req[64], reply[64];
+    req[0] = 0x01;
+    req[1] = addr;
+    req[2] = (uint8_t)(n + 1);
+    req[3] = sub;
+    memcpy(req + 4, b, n);
+    int len = 0;
+    if (pinnacle_cfg_xfer(&d->dev, req, (int)(4 + n), reply, sizeof(reply), &len) != PINNACLE_OK || len < 2 ||
+        reply[1] != 0x01) {
+        fprintf(stderr, "error: I2C write %02x sub %02x: not acknowledged\n", addr, sub);
+        return EXIT_DEVICE;
+    }
+    printf("i2c %02x: wrote %u byte(s) from %02x\n", addr, n, sub);
+    return EXIT_OK;
+}
+
+static int cmd_i2c_rd(devctx_t *d, uint8_t addr, uint8_t sub, unsigned n)
+{
+    uint8_t req[5] = { 0x02, addr, (uint8_t)n, 0x01, sub }, reply[64];
+    int len = 0;
+    if (pinnacle_cfg_xfer(&d->dev, req, sizeof(req), reply, sizeof(reply), &len) != PINNACLE_OK ||
+        len < (int)n + 2 || reply[1] != 0x01) {
+        fprintf(stderr, "error: I2C read %02x sub %02x: not acknowledged\n", addr, sub);
+        return EXIT_DEVICE;
+    }
+    printf("i2c %02x [%02x]:", addr, sub);
+    for (unsigned i = 0; i < n; i++)
+        printf(" %02x", reply[2 + i]);
+    printf("\n");
+    return EXIT_OK;
+}
+
 /* Config op 03 (assert) or 04 (release) for one chip: f0 = the FPGA's reset line (FX2 PA3), 4a = the
- * SAA7113, f2 = the AC'97 codec (PD3). The reply's second byte is the FX2's port D. */
+ * SAA7113, 54 = the ADV7179 (PD1), f2 = the AC'97 codec (PD3). The reply's second byte is the FX2's port D. */
 static int cmd_reset(devctx_t *d, uint8_t op, uint8_t addr)
 {
     uint8_t iod = 0;
@@ -1982,11 +2085,11 @@ static int pci_parse_ops(const char **pos, int npos)
         const char *op = pos[i];
         int args = !strcmp(op, "cfgrd") || !strcmp(op, "memrd") || !strcmp(op, "delay") ? 1
                    : !strcmp(op, "cfgwr") || !strcmp(op, "memwr")                        ? 2
-                   : !strcmp(op, "status")                                              ? 0
+                   : !strcmp(op, "status") || !strcmp(op, "badpar-a") || !strcmp(op, "badpar-d") ? 0
                                                                                         : -1;
         if (args < 0 || i + args >= npos) {
             fprintf(stderr, "error: pci: bad op or missing value at '%s' (cfgrd A, cfgwr A D[:BE], memrd A, "
-                            "memwr A D[:BE], status, delay N)\n", op);
+                            "memwr A D[:BE], status, delay N, badpar-a, badpar-d)\n", op);
             return -1;
         }
         for (int k = 1; k <= args; k++) {
@@ -2025,6 +2128,20 @@ static int body_ops(pinnacle_pciprobe_t *p, const opts_t *o, const char **pos, i
         unsigned a = 0, dv = 0, be = 0xf;
         pin_pci_reply_t r;
         pinnacle_status_t st;
+        if (!strcmp(op, "badpar-a") || !strcmp(op, "badpar-d")) {
+            /* E8: the next op's address (a) or write data (d) phase gets inverted PAR (revision 3) */
+            if (p->rev < 3) {
+                fprintf(stderr, "error: %s needs pciprobe revision 3 (running: %u)\n", op, p->rev);
+                return EXIT_USAGE;
+            }
+            uint8_t cur = 0;
+            if (pinnacle_fpkt_read(p->f, PIN_PCI_R_PARFLIP, &cur, 1) != PINNACLE_OK ||
+                pinnacle_fpkt_write_reg(p->f, PIN_PCI_R_PARFLIP, (uint8_t)(cur | (op[7] == 'a' ? 1 : 2))) != PINNACLE_OK)
+                return EXIT_DEVICE;
+            printf("%-8s the next op's %s PAR is inverted\n", op, op[7] == 'a' ? "address" : "write data");
+            i++;
+            continue;
+        }
         if (!strcmp(op, "status")) {
             pin_pci_entry_t e = { .op = PIN_PCI_OP_STATUS };
             if ((st = pinnacle_pciprobe_entry(p, &e, &r)) != PINNACLE_OK)
@@ -2142,6 +2259,8 @@ int main(int argc, char **argv)
     unsigned reg = 0, n = 1;
     uint8_t wbytes[64];
     unsigned nw = 0;
+    uint8_t i2c_addr = 0, i2c_sub = 0;
+    unsigned i2c_n = 0;
     uint8_t fp_fill[16] = { 0x01, 0x03, 0x05, 0x07 }, fp_probe[16] = { 0x01, 0x03, 0x05, 0x07 };
     unsigned nfill = 4, nprobe = 4;
     if (is_load) {
@@ -2172,9 +2291,34 @@ int main(int argc, char **argv)
             return EXIT_USAGE;
         }
     } else if (!strcmp(cmd, "reset") || !strcmp(cmd, "release")) {
-        if (npos != 1 || parse_hex(pos[0], 0xff, &reg) || (reg != 0xf0 && reg != 0x4a && reg != 0xf2)) {
-            fprintf(stderr, "error: %s ADDR: f0 (FPGA, FX2 PA3), 4a (SAA7113) or f2 (codec) only\n", cmd);
+        if (npos != 1 || parse_hex(pos[0], 0xff, &reg) ||
+            (reg != 0xf0 && reg != 0x4a && reg != 0x54 && reg != 0xf2)) {
+            fprintf(stderr, "error: %s ADDR: f0 (FPGA, FX2 PA3), 4a (SAA7113), 54 (ADV7179, FX2 PD1) or f2 (codec) "
+                    "only\n", cmd);
             return EXIT_USAGE;
+        }
+    } else if (!strcmp(cmd, "i2c-wr") || !strcmp(cmd, "i2c-rd")) {
+        int w = cmd[4] == 'w';
+        unsigned a = 0, sb = 0, v = 0;
+        if (npos < 2 || parse_hex(pos[0], 0xff, &a) || parse_hex(pos[1], 0xff, &sb) || (a != 0x4a && a != 0x54) ||
+            (w && (npos < 3 || npos - 2 > 59)) || (!w && npos > 3)) {
+            fprintf(stderr, "error: i2c-wr ADDR SUB BYTE.. / i2c-rd ADDR SUB [N] (hex; ADDR 4a or 54 only, up to 59 "
+                    "bytes)\n");
+            return EXIT_USAGE;
+        }
+        i2c_addr = (uint8_t)a;
+        i2c_sub = (uint8_t)sb;
+        if (w) {
+            for (int k = 2; k < npos; k++) {
+                if (parse_hex(pos[k], 0xff, &v)) { fprintf(stderr, "error: %s is not a hex byte\n", pos[k]); return EXIT_USAGE; }
+                wbytes[nw++] = (uint8_t)v;
+            }
+        } else {
+            i2c_n = 1;
+            if (npos == 3 && (parse_hex(pos[2], 59, &i2c_n) || !i2c_n)) {
+                fprintf(stderr, "error: i2c-rd N: 1..3b (hex)\n");
+                return EXIT_USAGE;
+            }
         }
     } else if (!strcmp(cmd, "fifo-probe")) {
         if (npos) { fprintf(stderr, "error: fifo-probe takes no arguments\n"); return EXIT_USAGE; }
@@ -2195,6 +2339,10 @@ int main(int argc, char **argv)
                !strcmp(cmd, "pinmon") || !strcmp(cmd, "trace")) {
         if (npos) { fprintf(stderr, "error: %s takes no arguments (%s)\n", cmd, pos[0]); return EXIT_USAGE; }
         if (!strcmp(cmd, "trace") && !o.out) { fprintf(stderr, "error: trace --out FILE.vcd\n"); return EXIT_USAGE; }
+        if (o.alt1_secs != 0 && (strcmp(cmd, "trace") || o.alt1_secs < 0 || o.alt1_secs > 60)) {
+            fprintf(stderr, "error: --alt1 S (0 < S <= 60) only with trace\n");
+            return EXIT_USAGE;
+        }
         if (!strcmp(cmd, "trace")) {
             o.vcd = o.out;
             o.out = NULL;
@@ -2238,6 +2386,10 @@ int main(int argc, char **argv)
     int code;
     if (is_load) {
         code = cmd_load(&d, &o);
+    } else if (!strcmp(cmd, "i2c-wr")) {
+        code = cmd_i2c_wr(&d, i2c_addr, i2c_sub, wbytes, nw);
+    } else if (!strcmp(cmd, "i2c-rd")) {
+        code = cmd_i2c_rd(&d, i2c_addr, i2c_sub, i2c_n);
     } else if (!strcmp(cmd, "reset") || !strcmp(cmd, "release")) {
         code = cmd_reset(&d, cmd[2] == 's' ? 0x03 : 0x04, (uint8_t)reg);
     } else if (!strcmp(cmd, "cold-check")) {

@@ -39,6 +39,7 @@ module pci_core #(
     input  wire        clk,
     input  wire        rst,
     input  wire        off,             // switch the layer off now (see above)
+    input  wire [1:0]  par_flip,        // test only: invert the master's address (b0) / write data (b1) PAR
     // command bytes
     input  wire        c_start,
     input  wire        c_valid,
@@ -132,7 +133,7 @@ module pci_core #(
         .m_req(m_req), .m_gnt(m_gnt), .gnt_n(gnt_o), .fw_may_master(fw_may), .state(arb_state));
 
     pci_master #(.RETRY_MAX(RETRY_MAX), .RETRY_GAP(RETRY_GAP), .WD_CLKS(WD_CLKS), .LOC_AW(RAM_AW)) u_m (
-        .clk(clk), .rst(rst), .kill(kill), .pci_en(pci_en),
+        .clk(clk), .rst(rst), .kill(kill), .pci_en(pci_en), .par_flip(par_flip),
         .e_valid(e_valid), .e_ready(e_ready), .e_op(ent[7:0]), .e_cmd(ent[11:8]), .e_be(ent[15:12]),
         .e_tag(ent[23:16]), .e_flags(ent[31:24]), .e_addr(ent[63:32]), .e_data(ent[95:64]),
         .r_valid(r_valid), .r_ready(r_ready), .r_tag(r_tag), .r_status(r_status),

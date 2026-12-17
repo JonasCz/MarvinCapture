@@ -41,6 +41,8 @@ module pci_master #(
     input  wire        rst,
     input  wire        kill,             // fault: release everything now, refuse PCI ops
     input  wire        pci_en,
+    input  wire [1:0]  par_flip,         // test only (pciprobe register 54): b0 inverts the address-phase
+                                         // PAR, b1 the write data's PAR, of the cycles while set
     // entry in
     input  wire        e_valid,
     output wire        e_ready,
@@ -183,7 +185,7 @@ module pci_master #(
         S_ADDR: begin                     // this edge is the address phase
             frame_o <= 1'b1; irdy_o <= 1'b0; cbe_o <= ~be;
             // PAR for the address phase, valid at A+1: even parity over AD and C/BE#
-            par_o <= ^{addr, cmd}; par_oe <= 1'b1; par_data <= ^{data, ~be};
+            par_o <= ^{addr, cmd} ^ par_flip[0]; par_oe <= 1'b1; par_data <= ^{data, ~be} ^ par_flip[1];
             if (is_write) ad_o <= data; else ad_oe <= 1'b0;
             nd <= 8'd0; dseen <= 1'b0; dlat <= 3'd0;
             st <= S_DATA;

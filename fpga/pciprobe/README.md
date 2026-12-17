@@ -18,6 +18,11 @@ and the host matched each address to the floating PAR (docs/handoff/phase1-pci.m
 in revision 2: the master's fault kill ends a running delay (op 2); fault code 7 = PAR readback; the
 trace has PAR (bit 58) and our PAR enable (59), the time stamp is 12 bits (71:60).
 
+**Revision 3** (2026-12-17) adds register 54 for the PERR#/SERR# experiment (board-unknowns.md E8),
+test only and 0 after reset: b0 inverts the address-phase PAR, b1 the write data's PAR, of the next
+tunnel entry; it clears itself when that entry's reply is in. The readback check compares with the
+inverted value, so it raises no fault. Host: `pci ... badpar-a` / `badpar-d` before an op.
+
 ## Safety
 
 **Driven pads (the lint allow-list, `pads.sh`), and nothing else:**
@@ -89,6 +94,7 @@ interrupt is visible only as configuration Status bit 3 (INT_STATUS), which `pci
 | 4e-4f | R | samples written since the arm (saturates at 512) |
 | 50-51 | RW | window base (sample address) |
 | 52-53 | R | address of the trigger sample |
+| 54 | RW | revision 3, test only: b0 invert the address PAR, b1 the write-data PAR, of the next entry (self-clearing) |
 | 58-8d | R | window: 6 samples x 9 bytes from the base |
 
 Control (op 3 data): b0 enable, b3 clear the fault, b4 readback check off (debug only; b1/b2 are
@@ -138,7 +144,7 @@ python3 scripts/re/lint_rbf.py fpga/pciprobe/out/pciprobe.rbf \
 `--tristate` (fit-report check): every PCI pad the image may drive has an output enable (Output Enable
 Register = yes or an Output Enable Source), so none of them can be a constant driver.
 
-Result (HDL revision 2, seed 1): `PASS: pciprobe.rbf (100 pads classified, fit report checked; ... tristate ...,125,129)`,
+Result (HDL revision 3, seed 3, crc 4e0b4bf8; seeds 3, 6, 8, 10 of 1-12 clean). Revision 2 (seed 1): `PASS: pciprobe.rbf (100 pads classified, fit report checked; ... tristate ...,125,129)`,
 crc d5b536b6. Revision 2: seeds 1, 4, 5, 6, 9 of 1-12 clean, the others fail the bitstream gate on pad 50
 (unused, 1 bit off) and/or 126 (input, 2 bits off). Revision 1 (crc 6cdaf023) used seed 2. Any change to the design can move routes: re-run the seed
 search if build.sh fails, do not loosen the lint. MarvinFpgaTool loads an image as pciprobe (`--design

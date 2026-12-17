@@ -187,9 +187,9 @@ module tb_pciprobe;
         repeat (40) @(posedge clk);
         // ---------------- identity
         i2c_read(8'h00, 4);
-        if (rbuf[0] != 8'h4d || rbuf[1] != 8'h0e || rbuf[2] != 8'h01 || rbuf[3] != 8'h02) fail("common identity");
+        if (rbuf[0] != 8'h4d || rbuf[1] != 8'h0e || rbuf[2] != 8'h01 || rbuf[3] != 8'h03) fail("common identity");
         i2c_read(8'h20, 3);
-        if (rbuf[0] != 8'h50 || rbuf[1] != 8'h43 || rbuf[2] != 8'h02) fail("image tag 'PC' / revision 2");
+        if (rbuf[0] != 8'h50 || rbuf[1] != 8'h43 || rbuf[2] != 8'h03) fail("image tag 'PC' / revision 3");
         i2c_read(8'h41, 1); if (!rbuf[0][6]) fail("register 41 b6 (drives PAR) not set");
         // alt 0 -> alt 1: PA3 low, then PRST# released
         pa3 = 0;
@@ -254,6 +254,19 @@ module tb_pciprobe;
         if (from_pad(rd) != 32'hfffff800) fail("BAR0 sizing");
         else $display("  BAR0 sizing mask %08x", from_pad(rd));
         cfg_wr(8'h10, 32'h0, 4'hf);
+        // ---------------- revision 3: register 54 inverts PAR for one entry (E8)
+        fw.par_quiet = 1; mask = 1;
+        wr1(8'h54, 8'h01); cfg_rd(8'h00);
+        if (st != 2) fail("inverted address PAR: target abort expected");
+        if (fw.n_par_addr != 1) fail("inverted address PAR not seen by the model");
+        rd1(8'h54, b); if (b != 0) fail("register 54 not cleared after the entry");
+        cfg_rd(8'h00); if (st != 0) fail("PAR right again after the inverted one");
+        wr1(8'h54, 8'h02); cfg_wr(8'h3c, 32'h0, 4'h1);
+        if (st != 0 || fw.n_par_data != 1) fail("inverted write-data PAR not seen by the model");
+        status(sw); if (sw[4]) fail("a fault from the PAR inversion (readback must follow the inverted value)");
+        $display("  PAR inversion: address -> target abort, write data -> %0d data parity error(s) at the model", fw.n_par_data);
+        fw.n_par_addr = 0; fw.n_par_data = 0; fw.par_quiet = 0;
+        repeat (20) @(posedge clk); mask = 0;
         // ---------------- off by FX2 PA3 (alt change) in the middle of a hung cycle
         fw.hang = 1;
         fork

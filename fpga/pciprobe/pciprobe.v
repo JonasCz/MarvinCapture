@@ -5,7 +5,9 @@
 // The PCI tunnel master of fpga/common/pci_core.v (HAS_TARGET = 0, ALLOW_PARK = 0) and its arbiter,
 // reachable over I2C only (entry registers, go, reply registers): no FX2 FIFO, no alt-setting
 // dependency besides PRST# (released by the FX2 in alt 1 only). GNT# is never asserted (the FW3226
-// can never master), the target does not exist (TRDY#/DEVSEL#/STOP# are inputs). Revision 2 drives PAR
+// can never master), the target does not exist (TRDY#/DEVSEL#/STOP# are inputs). Revision 3 adds
+// register 54 (test only, 0 after reset): b0 inverts the address-phase PAR, b1 the write data's PAR, of
+// the next tunnel entry (cleared when its reply is in): for the PERR#/SERR# experiment (E8). Revision 2 drives PAR
 // (129) as the master: address phase and write data, one clock behind AD (pci_master.v); register 41 b6 = 1.
 //
 // SAFETY: driven pads, and nothing else:
@@ -52,7 +54,7 @@ module pciprobe #(
     input  wire        pci_inta_n,            // 124 (= FX2 FLAGD): input only
     input  wire        pci_p126               // 126 (not PAR; REQ#?): input only
 );
-    localparam [7:0] HDL_REV = 8'h02;
+    localparam [7:0] HDL_REV = 8'h03;
 
     assign slrd = 1'b0; assign slwr = 1'b0; assign pktend = 1'b0; assign sloe = 1'b0;
     assign fifoadr = 2'b00;
@@ -99,9 +101,10 @@ module pciprobe #(
     wire        trdy_o, trdy_oe, devsel_o, devsel_oe, stop_o, stop_oe, gnt_o;
     wire        par_o, par_oe;
     wire        off;
+    reg  [1:0]  par_flip;                     // register 54 (revision 3, test only, 0 after reset)
 
     pci_core #(.WD_CLKS(WD_CLKS), .HAS_TARGET(0), .ALLOW_PARK(0)) u_pci (
-        .clk(ifclk), .rst(rst), .off(off),
+        .clk(ifclk), .rst(rst), .off(off), .par_flip(par_flip),
         .c_start(c_start), .c_valid(c_valid), .c_data(c_data), .c_ready(c_ready),
         .p_start(p_start), .p_len(p_len), .p_ok(1'b1), .p_en(p_en), .p_data(p_data),
         .p_commit(p_commit), .p_abort(p_abort),
@@ -165,6 +168,7 @@ module pciprobe #(
         if (img_wr && img_addr >= 8'h24 && img_addr <= 8'h2f) ent[img_addr - 8'h24] <= img_wdata;
         if (rst) begin
             fst <= 2'd0; busy <= 1'b0; go_ign <= 1'b0; gocnt <= 8'd0; donecnt <= 8'd0; c_valid <= 1'b0;
+            par_flip <= 2'b00;
             ri <= 4'd0;
         end else begin
             if (img_wr && img_addr == 8'h30) begin
@@ -188,7 +192,9 @@ module pciprobe #(
                 if (ri < 4'd10) rb[ri] <= p_data;
                 ri <= ri + 4'd1;
             end
+            if (img_wr && img_addr == 8'h54) par_flip <= img_wdata[1:0];
             if (p_commit_d && rb[0] == 8'h10 && rb[1] == 8'd8) begin
+                par_flip <= 2'b00;            // one entry only
                 for (k = 0; k < 8; k = k + 1) rep[k] <= rb[k + 2];
                 donecnt <= donecnt + 8'd1;
                 busy <= 1'b0; fst <= 2'd0;
@@ -345,6 +351,7 @@ module pciprobe #(
         8'h51: img_rd = {7'd0, t_base[8]};
         8'h52: img_rd = t_trig[7:0];
         8'h53: img_rd = {7'd0, t_trig[8]};
+        8'h54: img_rd = {6'd0, par_flip};
         default: img_rd = 8'h00;
         endcase
     end
