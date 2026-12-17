@@ -1,0 +1,80 @@
+// tb_regs: regs_common + i2c_slave through an I2C master model (400 kHz): identity, RW registers,
+// latched 32-bit counters, overflow flag cleared by reading, flags, image register pass-through.
+`timescale 1ns/1ps
+module tb_regs;
+    localparam T = 625;            // quarter of a 400 kHz bit
+    reg clk = 0; always #16.667 clk = ~clk;
+    reg rst = 1;
+    reg m_scl = 1, m_sda = 1;
+    wire sda_low;
+    wire sda_bus = m_sda & ~sda_low;
+    reg [3:0] flags = 4'b1010;
+    reg pkt = 0; reg [2:0] dn = 0;
+    wire [7:0] ctrl, fx2cfg, tlen, trate, img_addr, img_wdata, ptr;
+    wire [31:0] uptime; wire img_wr, rd_stb, ptr_wr;
+    integer fails = 0, j;
+    reg [7:0] wbuf [0:63]; reg [7:0] rbuf [0:63];
+    wire [7:0] img_rd = ptr ^ 8'h5a;
+
+    regs_common #(.DESIGN_ID(8'h0d), .HDL_REV(8'h07)) dut (
+        .clk(clk), .rst(rst), .scl_in(m_scl), .sda_in(sda_bus), .sda_low(sda_low),
+        .ctrl(ctrl), .fx2cfg(fx2cfg), .tlen(tlen), .trate(trate), .flags(flags),
+        .pkt_pulse(pkt), .drop_n(dn), .uptime(uptime),
+        .img_wr(img_wr), .img_addr(img_addr), .img_wdata(img_wdata), .img_rd_data(img_rd),
+        .ptr(ptr), .rd_stb(rd_stb), .ptr_wr(ptr_wr));
+
+    `include "i2c_master.vh"
+
+    // image writes seen
+    reg [7:0] iw [0:255]; integer niw = 0;
+    always @(posedge clk) if (img_wr) begin iw[img_addr] = img_wdata; niw = niw + 1; end
+    // value of the packet counter when 0x0c is read (the latch point)
+    reg [31:0] at_latch;
+    always @(posedge clk) if (rd_stb && ptr == 8'h0c) at_latch = dut.pkts;
+
+    task expect(input [7:0] got, input [7:0] want, input [8*24-1:0] what);
+        begin if (got !== want) begin $display("ERROR %0s: %02x, want %02x", what, got, want); fails = fails + 1; end end
+    endtask
+
+    initial begin
+        repeat (10) @(posedge clk); rst = 0;
+        i2c_read(8'h00, 9);
+        expect(rbuf[0], 8'h4d, "magic"); expect(rbuf[1], 8'h0d, "design id"); expect(rbuf[2], 8'h01, "version");
+        expect(rbuf[3], 8'h07, "revision"); expect(rbuf[4], 8'h00, "ctrl after reset"); expect(rbuf[6], 8'h0a, "reg 06 flags");
+        $display("  id regs: %02x %02x %02x %02x", rbuf[0], rbuf[1], rbuf[2], rbuf[3]);
+        wbuf[0] = 8'h03; wbuf[1] = 8'h1a; wbuf[2] = 8'hee; wbuf[3] = 8'h3c; wbuf[4] = 8'h05;
+        i2c_write(8'h04, 5);
+        i2c_read(8'h04, 5);
+        expect(rbuf[0], 8'h03, "reg 04"); expect(rbuf[1], 8'h1a, "reg 05"); expect(rbuf[3], 8'h3c, "reg 07"); expect(rbuf[4], 8'h05, "reg 08");
+        expect(ctrl, 8'h03, "ctrl port"); expect(fx2cfg, 8'h1a, "fx2cfg port"); expect(tlen, 8'h3c, "tlen port"); expect(trate, 8'h05, "trate port");
+        $display("  RW regs ok");
+        // counters: a packet every cycle, a drop every other cycle
+        @(posedge clk); pkt <= 1;
+        i2c_read(8'h0c, 4);
+        if ({rbuf[3], rbuf[2], rbuf[1], rbuf[0]} !== at_latch) begin
+            $display("ERROR packet counter read %08x, value at the latch %08x", {rbuf[3], rbuf[2], rbuf[1], rbuf[0]}, at_latch); fails = fails + 1;
+        end else $display("  packet counter latched consistently: %0d", at_latch);
+        i2c_read(8'h14, 4);
+        if ({rbuf[3], rbuf[2], rbuf[1], rbuf[0]} > uptime || {rbuf[3], rbuf[2], rbuf[1], rbuf[0]} + 5000 < uptime) begin
+            $display("ERROR uptime %0d now %0d", {rbuf[3], rbuf[2], rbuf[1], rbuf[0]}, uptime); fails = fails + 1;
+        end else $display("  uptime %0d ok", {rbuf[3], rbuf[2], rbuf[1], rbuf[0]});
+        pkt <= 0;
+        // overflow flag
+        i2c_read(8'h06, 1); expect(rbuf[0] & 8'h10, 8'h00, "overflow before");
+        @(posedge clk); dn <= 3; @(posedge clk); dn <= 0;
+        i2c_read(8'h06, 1); expect(rbuf[0] & 8'h10, 8'h10, "overflow set");
+        i2c_read(8'h06, 1); expect(rbuf[0] & 8'h10, 8'h00, "overflow cleared by reading");
+        i2c_read(8'h10, 4); expect(rbuf[0], 8'h03, "drop counter");
+        $display("  overflow flag and drop counter ok");
+        // image registers
+        for (j = 0; j < 4; j = j + 1) wbuf[j] = 8'h90 + j;
+        i2c_write(8'h20, 4);
+        expect(iw[8'h20], 8'h90, "image write 20"); expect(iw[8'h23], 8'h93, "image write 23");
+        if (niw != 4) begin $display("ERROR %0d image writes", niw); fails = fails + 1; end
+        i2c_read(8'h3e, 4);
+        expect(rbuf[0], 8'h3e ^ 8'h5a, "image read 3e"); expect(rbuf[3], 8'h41 ^ 8'h5a, "image read 41");
+        $display("  image register pass-through ok");
+        if (fails) $display("TB FAIL"); else $display("TB PASS");
+        $finish;
+    end
+endmodule

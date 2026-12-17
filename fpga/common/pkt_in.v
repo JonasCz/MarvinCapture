@@ -1,0 +1,255 @@
+// pkt_in: multi-stream IN packetizer for the FX2 slave FIFO (docs/handoff/stream-format.md).
+//
+// N streams, each with its own record FIFO (rec_fifo), stream type, u32 sequence, drop counter and
+// "first packet" flag. Producers write whole records into their stream's FIFO (rec_fifo semantics:
+// start / bytes / commit, or dropped whole when there is no room). This block cuts the record
+// streams into 512-byte packets:
+//
+//   0      b7:4 stream type, b1 first packet since (re)start, b0 records dropped since the previous packet
+//   1      b7:4 design id, b3:0 format version (1)
+//   2-5    u32 LE per-stream sequence
+//   6-7    u16 LE: b9:0 offset of the first record boundary (relative to byte 8, 0x3ff = none),
+//          b15:10 records dropped since this stream's previous packet (saturating at 63)
+//   8-507  500 bytes of the stream's records; 0x00 pad bytes after a 1 ms flush
+//   508-511 CRC-32 (zlib) over bytes 0-507, LE
+//
+// A stream is ready when it has 500 committed bytes, or committed bytes that have waited FLUSH IFCLK
+// cycles (then the packet is completed with 0x00 pads). Lower stream index = higher priority.
+// The offset is known before the payload is sent because the block tracks, per stream, where it is
+// in the current record (state 0: at a boundary, 1: after header byte 0, 2: in the payload with
+// `rem` bytes left); in state 1 it peeks at the head byte (length bits 7:0) through the show-ahead
+// FIFO output.
+//
+// FX2 side (section 1 of the spec): whole packets to EP2 (FIFOADR 00) or EP6 (FIFOADR 10). After
+// each packet the other endpoint is addressed; a packet starts only when the "full" flag of the
+// addressed FIFO is clear, else the other endpoint is addressed, and so on. After every FIFOADR change
+// and every packet the flag is ignored for SETTLE cycles (counted from the state machine: the pins
+// lag by 2 cycles and the flag register by 1, so SETTLE = 7 leaves 5 IFCLK for the FX2 flag).
+// single_ep = EP2 only. FD is driven only while `en`; SLRD/SLOE are held inactive; PKTEND is not
+// a port of this block (never driven).
+module pkt_in #(
+    parameter integer      N         = 2,
+    parameter [4*N-1:0]    STYPES    = 8'h67,       // stream i type = STYPES[4i+3:4i]
+    parameter [4*N-1:0]    AWS       = 8'h99,       // stream i FIFO = 2^AWS[4i+3:4i] bytes (9 = one M4K)
+    parameter [3:0]        DESIGN_ID = 4'he,
+    parameter [3:0]        FMT_VER   = 4'h1,
+    parameter integer      FLUSH     = 30000,       // 1 ms at 30 MHz
+    parameter integer      SETTLE    = 7
+) (
+    input  wire            clk,
+    input  wire            rst,
+    input  wire            en,             // reg 04 b0: streams enabled
+    // reg 05
+    input  wire [1:0]      flag_sel,       // 0 = FLAGB, 1 = FLAGA, 2 = FLAGC
+    input  wire            flag_low,       // flags active-low
+    input  wire            strobe_low,     // strobes active-low
+    input  wire            single_ep,      // EP2 only
+    // FX2 pins
+    input  wire            flaga,
+    input  wire            flagb,
+    input  wire            flagc,
+    output reg  [7:0]      fd_out,
+    output reg             fd_oe,
+    output reg             slwr,
+    output reg             slrd,
+    output reg             sloe,
+    output reg  [1:0]      fifoadr,
+    // producers (flattened per stream)
+    input  wire [N-1:0]    p_start,
+    input  wire [13*N-1:0] p_len,
+    output wire [N-1:0]    p_ok,
+    input  wire [N-1:0]    p_en,
+    input  wire [8*N-1:0]  p_data,
+    input  wire [N-1:0]    p_commit,
+    input  wire [N-1:0]    p_abort,
+    // status
+    output reg             pkt_sent,       // pulse per packet
+    output wire [N-1:0]    p_drop,         // pulse per dropped record, per stream
+    output reg             ep_now          // 0 = EP2, 1 = EP6 (FSM side)
+);
+    wire clr = rst || !en;
+
+    // ------------------------------------------------------------ flag input
+    reg full_r;
+    always @(posedge clk) begin
+        case (flag_sel)
+        2'd1:    full_r <= flaga ^ flag_low;
+        2'd2:    full_r <= flagc ^ flag_low;
+        default: full_r <= flagb ^ flag_low;
+        endcase
+    end
+
+    // ------------------------------------------------------------ central state (declared early)
+    localparam S_SEL = 1'b0, S_PKT = 1'b1;
+    reg        st;
+    reg [9:0]  k;
+    reg [3:0]  sc;
+    reg [2:0]  cur;
+    reg [8:0]  budget;
+    wire       start;                       // a packet starts this cycle (for stream `sel`)
+    reg  [2:0] sel;
+    wire       popping = (st == S_PKT) && (k >= 10'd8) && (k < 10'd508) && (budget != 9'd0);
+
+    // ------------------------------------------------------------ per-stream blocks
+    wire [N-1:0]    ready;
+    wire [12*N-1:0] avail_b;
+    wire [8*N-1:0]  q_b;
+    wire [32*N-1:0] seq_b;
+    wire [6*N-1:0]  dcnt_b;
+    wire [N-1:0]    first_b;
+    wire [10*N-1:0] off_b;
+
+    genvar i;
+    generate for (i = 0; i < N; i = i + 1) begin : g
+        localparam integer AW = AWS[4*i+3:4*i];
+        wire [AW:0] avail;
+        wire [7:0]  q;
+        wire        pop = popping && (cur == i);
+        wire        me_start = start && (sel == i);
+
+        rec_fifo #(.AW(AW)) u_fifo (
+            .clk(clk), .clr(clr),
+            .wr_start(p_start[i]), .wr_len(p_len[13*i+12:13*i]), .wr_ok(p_ok[i]),
+            .wr_en(p_en[i]), .wr_data(p_data[8*i+7:8*i]),
+            .wr_commit(p_commit[i]), .wr_abort(p_abort[i]), .drop(p_drop[i]), .open(),
+            .rd_avail(avail), .rd_pop(pop), .rd_q(q));
+
+        // flush timer: committed data waiting without a packet
+        reg [15:0] tmr;
+        wire       expired = tmr >= FLUSH - 1;
+        always @(posedge clk) begin
+            if (clr || avail == 0 || me_start) tmr <= 16'd0;
+            else if (!expired) tmr <= tmr + 16'd1;
+        end
+        assign ready[i] = (avail >= 500) || (avail != 0 && expired);
+
+        // sequence, first flag, drops since the previous packet
+        reg [31:0] seq;
+        reg        first;
+        reg [5:0]  dcnt;
+        always @(posedge clk) begin
+            if (clr) begin
+                seq <= 32'd0; first <= 1'b1; dcnt <= 6'd0;
+            end else if (me_start) begin
+                seq <= seq + 32'd1; first <= 1'b0; dcnt <= p_drop[i] ? 6'd1 : 6'd0;
+            end else if (p_drop[i] && dcnt != 6'd63)
+                dcnt <= dcnt + 6'd1;
+        end
+
+        // record position (see the header comment)
+        reg [1:0]  pst;
+        reg [3:0]  phi;
+        reg [11:0] rem;
+        always @(posedge clk) begin
+            if (clr) begin
+                pst <= 2'd0;
+            end else if (pop) begin
+                case (pst)
+                2'd0: if (q != 8'd0) begin phi <= q[3:0]; pst <= 2'd1; end
+                2'd1: if ({phi, q} == 12'd0) pst <= 2'd0;
+                      else begin rem <= {phi, q}; pst <= 2'd2; end
+                default: begin rem <= rem - 12'd1; if (rem == 12'd1) pst <= 2'd0; end
+                endcase
+            end
+        end
+        wire [12:0] t1 = {1'b0, phi, q} + 13'd1;
+        assign off_b[10*i+9:10*i] =
+            (pst == 2'd0) ? 10'd0 :
+            (pst == 2'd1) ? ((t1 < 13'd500) ? t1[9:0] : 10'h3ff) :
+                            ((rem < 12'd500) ? rem[9:0] : 10'h3ff);
+
+        assign avail_b[12*i+11:12*i] = avail;
+        assign q_b[8*i+7:8*i]        = q;
+        assign seq_b[32*i+31:32*i]   = seq;
+        assign dcnt_b[6*i+5:6*i]     = dcnt;
+        assign first_b[i]            = first;
+    end endgenerate
+
+    // ------------------------------------------------------------ stream choice (lowest index first)
+    reg any;
+    integer j;
+    always @(*) begin
+        any = 1'b0; sel = 3'd0;
+        for (j = N - 1; j >= 0; j = j - 1)
+            if (ready[j]) begin any = 1'b1; sel = j; end
+    end
+
+    assign start = (st == S_SEL) && (sc == 4'd0) && any && !full_r && !(single_ep && ep_now);
+
+    wire [11:0] s_avail = avail_b[12*sel +: 12];
+    wire [31:0] s_seq   = seq_b[32*sel +: 32];
+    wire [5:0]  s_dcnt  = dcnt_b[6*sel +: 6];
+    wire [9:0]  s_off   = off_b[10*sel +: 10];
+    wire [3:0]  s_type  = STYPES[4*sel +: 4];
+    wire [7:0]  c_q     = q_b[8*cur +: 8];
+
+    // ------------------------------------------------------------ packet state machine
+    reg  [63:0] hdr;
+    reg  [31:0] crc;
+    reg  [7:0]  ob;
+    reg         owe, oep;
+    reg  [7:0]  b;
+    wire [31:0] crc_nx;
+    crc32_8 u_crc (.crc_in((k == 10'd0) ? 32'hffffffff : crc), .d(b), .crc_out(crc_nx));
+
+    always @(*) begin
+        if (k < 10'd8)        b = hdr[63:56];
+        else if (k < 10'd508) b = (budget != 9'd0) ? c_q : 8'h00;
+        else case (k[1:0])
+            2'd0:    b = ~crc[7:0];
+            2'd1:    b = ~crc[15:8];
+            2'd2:    b = ~crc[23:16];
+            default: b = ~crc[31:24];
+        endcase
+    end
+
+    always @(posedge clk) begin
+        owe <= 1'b0;
+        pkt_sent <= 1'b0;
+        oep <= ep_now;
+        if (clr) begin
+            st <= S_SEL; k <= 10'd0; sc <= SETTLE; ep_now <= 1'b0;
+        end else if (st == S_SEL) begin
+            if (sc != 4'd0) sc <= sc - 4'd1;
+            else if (single_ep && ep_now) begin
+                ep_now <= 1'b0; sc <= SETTLE;
+            end else if (start) begin
+                cur <= sel;
+                hdr <= {s_type, 2'b00, first_b[sel], s_dcnt != 6'd0,
+                        DESIGN_ID, FMT_VER,
+                        s_seq[7:0], s_seq[15:8], s_seq[23:16], s_seq[31:24],
+                        s_off[7:0], s_dcnt, s_off[9:8]};
+                budget <= (s_avail >= 12'd500) ? 9'd500 : s_avail[8:0];
+                k <= 10'd0;
+                st <= S_PKT;
+            end else if (any && full_r && !single_ep) begin
+                ep_now <= ~ep_now; sc <= SETTLE;
+            end
+        end else begin
+            owe <= 1'b1;
+            ob  <= b;
+            if (k < 10'd508) crc <= crc_nx;
+            if (k < 10'd8) hdr <= {hdr[55:0], 8'h00};
+            if (popping) budget <= budget - 9'd1;
+            k <= k + 10'd1;
+            if (k == 10'd511) begin
+                st <= S_SEL; sc <= SETTLE; pkt_sent <= 1'b1;
+                ep_now <= single_ep ? 1'b0 : ~ep_now;
+            end
+        end
+    end
+
+    // synthesis translate_off
+    initial begin owe = 1'b0; slwr = 1'b0; fd_oe = 1'b0; pkt_sent = 1'b0; end
+    // synthesis translate_on
+
+    // ------------------------------------------------------------ pin stage (IOE registers)
+    always @(posedge clk) begin
+        fd_oe   <= en && !rst;
+        fd_out  <= ob;
+        slwr    <= owe ^ strobe_low;
+        slrd    <= strobe_low;
+        sloe    <= strobe_low;
+        fifoadr <= {oep, 1'b0};
+    end
+endmodule

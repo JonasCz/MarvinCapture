@@ -1,0 +1,1380 @@
+/* Pinnacle Studio 500-USB open driver
+ * Copyright (C) 2026 Jonas Cz.
+ *
+ * This program is free software: you can redistribute it and/or modify it
+ * under the terms of the GNU Affero General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or (at your
+ * option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful, but WITHOUT
+ * ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
+ * FITNESS FOR A PARTICULAR PURPOSE. See the GNU Affero General Public License
+ * for more details.
+ *
+ * You should have received a copy of the GNU Affero General Public License
+ * along with this program. If not, see <https://www.gnu.org/licenses/>.
+ */
+
+/* MarvinFpgaTool: developer tool for our own FPGA images (docs/fpga-tool.md): load an image (after
+ * the lint gate), read and write the common and image registers, receive the packet stream from
+ * EP 0x82 + EP 0x86 (docs/handoff/stream-format.md) with per-stream statistics, the test-source
+ * rate test with forced host stalls, and the pin monitor (fpga/pinmon/README.md).
+ *
+ * The USB thread runs pinnacle_fpkt_read_loop() and feeds pin_fpkt directly (CRC, merge,
+ * records); the main thread prints the status once a second. */
+
+#include "pin_devsel.h"
+#include "pin_fpkt.h"
+#include "pin_log.h"
+#include "pinnacle_cfg.h"
+#include "pinnacle_enum.h"
+#include "pinnacle_fpkt.h"
+#include "pinnacle_lock.h"
+
+#include <pthread.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+#define EXIT_OK 0
+#define EXIT_USAGE 1
+#define EXIT_DEVICE 2
+#define EXIT_CHECK 4   /* ran, but the data was not as expected (CRC errors, loss, bad test records) */
+
+static volatile int g_stop;
+static int g_debug;
+
+static void on_signal(int sig) { (void)sig; g_stop = 1; }
+
+static void log_sink(pin_log_level_t level, const char *msg, void *user)
+{
+    (void)user;
+    if (level == PIN_LOG_DEBUG && !g_debug)
+        return;
+    fwrite(msg, 1, strlen(msg), stderr);
+}
+
+static uint64_t mono_ms(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000u + (uint64_t)ts.tv_nsec / 1000000u;
+}
+
+static void sleep_ms(unsigned ms)
+{
+    struct timespec ts = { .tv_sec = ms / 1000, .tv_nsec = (long)(ms % 1000) * 1000000L };
+    nanosleep(&ts, NULL);
+}
+
+static void usage(void)
+{
+    fprintf(stderr,
+"MarvinFpgaTool: developer tool for our own FPGA images (docs/fpga-tool.md).\n"
+"\n"
+"Usage: MarvinFpgaTool [-d ID] [--debug] COMMAND [options]\n"
+"\n"
+"Commands (all but load and parse work on the image that is running now):\n"
+"  load IMAGE.rbf [--force] [--design N]\n"
+"                 load an image: refused unless IMAGE.rbf.lint (scripts/re/lint_rbf.py) holds\n"
+"                 its CRC-32; --force loads it anyway. Checks register 00 = 0x4D and, with\n"
+"                 --design, the design id (hex: 1 dv, 2 acap, 3 aplay, d pinmon, e test)\n"
+"  regs           the common registers 00-17, decoded\n"
+"  rd REG [N]     N registers (default 1) from REG on (hex), one I2C read per 60\n"
+"  wr REG BYTE..  write bytes (hex) from REG on\n"
+"  stream         receive packets: per-stream counters, records\n"
+"      --secs N        stop after N seconds (default: Ctrl-C)\n"
+"      --ctrl HEX      register 04 while streaming (default 01: streams on)\n"
+"      --dump N        print the first N records of each stream (hex)\n"
+"      --out FILE      write every record: u8 stream, u8 record type, u16 LE length, payload\n"
+"      --raw FILE      write every transfer: u8 endpoint (0x82 / 0x86), 3 zero bytes, u32 LE\n"
+"                      length, the bytes (input for the parse command)\n"
+"  rate --len L --secs N [--rate US] [--stall MS:EVERY_MS]\n"
+"                 test-source rate test: records of L bytes (4..1020, multiple of 4), one\n"
+"                 every US microseconds (default 0 = flat out); every record is checked\n"
+"                 (counter and contents). --stall: every EVERY_MS ms the host stops\n"
+"                 resubmitting reads for MS ms (losses must be whole packets, counted)\n"
+"  pinmon [--secs N] [--fsel PIN] [--i2c [--alt N]]\n"
+"                 pin monitor image (design d): clock frequencies once a second, then per pad\n"
+"                 the level, the share of time high and the edges per second. --fsel: the pad\n"
+"                 the fourth frequency meter measures. --i2c: streams off, the snapshots are\n"
+"                 polled over I2C (edge counts are then only 'toggling or not'); --alt N\n"
+"                 selects alt setting N meanwhile (1: the DV setting, PCI reset released)\n"
+"  trace --out FILE.vcd [--group G] [--div N] [--trig-pin P | --chan C] [--mode M] [--pre N]\n"
+"        [--wait S]\n"
+"                 pin monitor image: a triggered trace of the 36 pads of group G (0..3) as a\n"
+"                 VCD file, 1024 samples, one every N+1 IFCLK (default 0: 33 ns); trigger on\n"
+"                 pin P / channel C with mode now|rise|fall|edge|high|low (default now), N\n"
+"                 samples before it (default 512); forced after S seconds (default 5)\n"
+"  parse RAWFILE [--dump N] [--out FILE] [--vcd FILE]\n"
+"                 offline: run a --raw file through the parser and print the counters (and the\n"
+"                 pin monitor's table; --vcd writes a whole trace found in it)\n"
+"\n"
+"Common stream options (stream, rate, pinmon, trace):\n"
+"  --ep2-only          single-endpoint mode: register 05 b4 set, reads on EP 0x82 only\n"
+"  --transfers N       transfers queued per endpoint (default 16)\n"
+"  --transfer-kb N     size of each (default 64; a transfer completes when full)\n"
+"  --timeout MS        give up a missing packet after MS ms (default 1000)\n"
+"Global:\n"
+"  -d ID               device id or serial (default: the first free unit)\n"
+"  --debug             debug log\n"
+"\n"
+"Exit codes: 0 ok, 1 usage, 2 device error, 4 the data was not as expected.\n");
+}
+
+/* ------------------------------------------------------------------ argument helpers */
+
+static int parse_hex(const char *s, unsigned max, unsigned *v)
+{
+    char *end = NULL;
+    unsigned long x = strtoul(s, &end, 16);
+    if (!*s || *end || x > max)
+        return -1;
+    *v = (unsigned)x;
+    return 0;
+}
+
+typedef struct {
+    int ep2_only;
+    unsigned transfers, transfer_kb, timeout_ms;
+    unsigned transfer_bytes;      /* 0: transfer_kb x 1024 */
+    int have_transfer_kb;
+    double secs;
+    unsigned ctrl;
+    unsigned dump;
+    const char *out, *raw, *vcd;
+    unsigned len, rate_us, stall_ms, stall_every;
+    int have_len;
+    const char *image;
+    int force;
+    unsigned design;
+    /* pinmon / trace */
+    int i2c_only, alt;
+    int fsel_pin;                 /* -1 = leave */
+    unsigned group, div, chan, mode, pre;
+    double wait_secs;
+    int trig_pin;                 /* -1: --chan given (or none) */
+} opts_t;
+
+/* Parses the options after the command; positional arguments go to pos[]. */
+static int parse_opts(int argc, char **argv, int i, opts_t *o, const char **pos, int *npos, int maxpos)
+{
+    for (; i < argc; i++) {
+        const char *a = argv[i], *v = i + 1 < argc ? argv[i + 1] : NULL;
+#define NEEDV() do { if (!v) { fprintf(stderr, "error: %s needs a value\n", a); return -1; } i++; } while (0)
+        if (!strcmp(a, "--ep2-only")) o->ep2_only = 1;
+        else if (!strcmp(a, "--transfers")) { NEEDV(); o->transfers = (unsigned)atoi(v); }
+        else if (!strcmp(a, "--transfer-kb")) { NEEDV(); o->transfer_kb = (unsigned)atoi(v); o->have_transfer_kb = 1; }
+        else if (!strcmp(a, "--timeout")) { NEEDV(); o->timeout_ms = (unsigned)atoi(v); }
+        else if (!strcmp(a, "--secs")) { NEEDV(); o->secs = atof(v); }
+        else if (!strcmp(a, "--ctrl")) {
+            NEEDV();
+            if (parse_hex(v, 0xff, &o->ctrl)) { fprintf(stderr, "error: --ctrl HEX\n"); return -1; }
+        } else if (!strcmp(a, "--dump")) { NEEDV(); o->dump = (unsigned)atoi(v); }
+        else if (!strcmp(a, "--out")) { NEEDV(); o->out = v; }
+        else if (!strcmp(a, "--raw")) { NEEDV(); o->raw = v; }
+        else if (!strcmp(a, "--vcd")) { NEEDV(); o->vcd = v; }
+        else if (!strcmp(a, "--len")) { NEEDV(); o->len = (unsigned)atoi(v); o->have_len = 1; }
+        else if (!strcmp(a, "--rate")) { NEEDV(); o->rate_us = (unsigned)atoi(v); }
+        else if (!strcmp(a, "--stall")) {
+            NEEDV();
+            if (sscanf(v, "%u:%u", &o->stall_ms, &o->stall_every) != 2 || !o->stall_ms ||
+                o->stall_every <= o->stall_ms) {
+                fprintf(stderr, "error: --stall MS:EVERY_MS (EVERY_MS > MS > 0)\n");
+                return -1;
+            }
+        } else if (!strcmp(a, "--force")) o->force = 1;
+        else if (!strcmp(a, "--i2c")) o->i2c_only = 1;
+        else if (!strcmp(a, "--alt")) { NEEDV(); o->alt = atoi(v); }
+        else if (!strcmp(a, "--fsel")) { NEEDV(); o->fsel_pin = atoi(v); }
+        else if (!strcmp(a, "--group")) { NEEDV(); o->group = (unsigned)atoi(v); }
+        else if (!strcmp(a, "--div")) { NEEDV(); o->div = (unsigned)atoi(v); }
+        else if (!strcmp(a, "--chan")) { NEEDV(); o->chan = (unsigned)atoi(v); }
+        else if (!strcmp(a, "--trig-pin")) { NEEDV(); o->trig_pin = atoi(v); }
+        else if (!strcmp(a, "--mode")) {
+            NEEDV();
+            static const char *m[] = { "now", "rise", "fall", "edge", "high", "low" };
+            o->mode = 99;
+            for (unsigned k = 0; k < 6; k++)
+                if (!strcmp(v, m[k]))
+                    o->mode = k;
+            if (o->mode == 99) { fprintf(stderr, "error: --mode now|rise|fall|edge|high|low\n"); return -1; }
+        }
+        else if (!strcmp(a, "--pre")) { NEEDV(); o->pre = (unsigned)atoi(v); }
+        else if (!strcmp(a, "--wait")) { NEEDV(); o->wait_secs = atof(v); }
+        else if (!strcmp(a, "--design")) {
+            NEEDV();
+            if (parse_hex(v, 0xf, &o->design)) { fprintf(stderr, "error: --design HEX (1..e)\n"); return -1; }
+        } else if (a[0] == '-' && a[1] == '-') {
+            fprintf(stderr, "error: unknown option %s (--help)\n", a);
+            return -1;
+        } else {
+            if (*npos >= maxpos) {
+                fprintf(stderr, "error: too many arguments at %s\n", a);
+                return -1;
+            }
+            pos[(*npos)++] = a;
+        }
+#undef NEEDV
+    }
+    return 0;
+}
+
+/* ------------------------------------------------------------------ device */
+
+typedef struct {
+    pinnacle_lock_t *lock;
+    pinnacle_device_t dev;
+    pinnacle_fpkt_t f;
+    int open;
+} devctx_t;
+
+static int dev_open(devctx_t *d, const char *want)
+{
+    memset(d, 0, sizeof(*d));
+    char id[PINNACLE_ENUM_ID_MAX] = "", err[512];
+    pin_device_info_t info;
+    if (pin_devsel_choose(PINNACLE_OUT_DV, want, id, sizeof(id), &info, err, sizeof(err)) != 0) {
+        fprintf(stderr, "error: %s\n", err);
+        return -1;
+    }
+    pinnacle_status_t st = pinnacle_lock_acquire(id, &d->lock);
+    if (st != PINNACLE_OK) {
+        fprintf(stderr, "error: the device %s is %s\n", id, st == PINNACLE_ERR_BUSY ? "in use" : "not lockable");
+        return -1;
+    }
+    if ((st = pinnacle_open_by_id(&d->dev, id)) != PINNACLE_OK) {
+        fprintf(stderr, "error: cannot open %s: %s\n", id, pinnacle_strerror(st));
+        pinnacle_lock_release(d->lock);
+        return -1;
+    }
+    d->open = 1;
+    fprintf(stderr, "Device: %s (%s)\n", d->dev.model ? d->dev.model->name : info.name, id);
+    return 0;
+}
+
+static void dev_close(devctx_t *d)
+{
+    if (d->open)
+        pinnacle_close(&d->dev);
+    if (d->lock)
+        pinnacle_lock_release(d->lock);
+    memset(d, 0, sizeof(*d));
+}
+
+static int dev_attach(devctx_t *d, unsigned design)
+{
+    pinnacle_status_t st = pinnacle_fpkt_attach(&d->f, &d->dev, design);
+    if (st != PINNACLE_OK) {
+        fprintf(stderr, "error: no own image running (load one first): %s\n", pinnacle_strerror(st));
+        return -1;
+    }
+    fprintf(stderr, "Image: design %x, format %u, HDL revision %u\n", d->f.design, d->f.version, d->f.revision);
+    return 0;
+}
+
+/* ------------------------------------------------------------------ load / regs / rd / wr */
+
+static int cmd_load(devctx_t *d, const opts_t *o)
+{
+    int lint = 0, why = 0;
+    uint32_t crc = 0;
+    int lr = pin_fpkt_lint_check(o->image, &crc);
+    fprintf(stderr, "Image file: %s (CRC-32 %08x): %s\n", o->image, crc, pin_fpkt_lint_text(lr));
+    if (lr != PIN_FPKT_LINT_OK && !o->force) {
+        fprintf(stderr, "error: not loaded. Run scripts/re/lint_rbf.py on it first (or --force)\n");
+        return EXIT_USAGE;
+    }
+    pinnacle_status_t st = pinnacle_fpkt_open(&d->f, &d->dev, o->image, o->design, o->force, &lint, &why);
+    if (st != PINNACLE_OK) {
+        fprintf(stderr, "error: %s\n",
+                why == PINNACLE_FPKT_OPEN_LINT ? pin_fpkt_lint_text(lint)
+                : why == PINNACLE_FPKT_OPEN_NOT_OWN ? "the image is loaded but is not one of ours (register 00)"
+                : why == PINNACLE_FPKT_OPEN_DESIGN ? "the image is loaded but has another design id"
+                : pinnacle_strerror(st));
+        return EXIT_DEVICE;
+    }
+    fprintf(stderr, "Loaded: design %x, format %u, HDL revision %u\n", d->f.design, d->f.version, d->f.revision);
+    return EXIT_OK;
+}
+
+static int cmd_regs(devctx_t *d)
+{
+    uint8_t r[0x18];
+    if (pinnacle_fpkt_read(&d->f, 0x00, r, sizeof(r)) != PINNACLE_OK) {
+        fprintf(stderr, "error: register read failed\n");
+        return EXIT_DEVICE;
+    }
+#define U32(o) ((uint32_t)r[o] | (uint32_t)r[(o) + 1] << 8 | (uint32_t)r[(o) + 2] << 16 | (uint32_t)r[(o) + 3] << 24)
+    static const char *flagname[] = { "FLAGB", "FLAGA", "FLAGC", "?" };
+    printf("00 magic      %02x%s\n", r[0], r[0] == PIN_FPKT_MAGIC ? " (own image)" : " (NOT an own image)");
+    printf("01 design     %02x\n", r[1]);
+    printf("02 version    %02x\n", r[2]);
+    printf("03 revision   %02x\n", r[3]);
+    printf("04 control    %02x: streams %s, test source %s, image bits %x\n", r[4], (r[4] & 1) ? "on" : "off",
+           (r[4] & 2) ? "on" : "off", r[4] >> 4);
+    printf("05 fx2        %02x: full = %s, flags active-%s, strobes active-%s, %s\n", r[5], flagname[r[5] & 3],
+           (r[5] & 4) ? "low" : "high", (r[5] & 8) ? "low" : "high", (r[5] & 0x10) ? "EP2 only" : "EP2 + EP6");
+    printf("06 flags      %02x: A%d B%d C%d D%d%s\n", r[6], r[6] & 1, (r[6] >> 1) & 1, (r[6] >> 2) & 1,
+           (r[6] >> 3) & 1, (r[6] & 0x10) ? ", a stream OVERFLOWED" : "");
+    printf("07 test len   %02x: %u bytes\n", r[7], r[7] ? r[7] * 4u : 4u);
+    if (r[8])
+        printf("08 test rate  %02x: one record every %u us\n", r[8], r[8]);
+    else
+        printf("08 test rate  00: flat out\n");
+    printf("0c packets    %u\n", U32(0x0c));
+    printf("10 dropped    %u\n", U32(0x10));
+    printf("14 uptime     %u IFCLK cycles (%.3f s at 30 MHz)\n", U32(0x14), U32(0x14) / 30e6);
+#undef U32
+    return EXIT_OK;
+}
+
+static int cmd_rd(devctx_t *d, unsigned reg, unsigned n)
+{
+    uint8_t buf[256];
+    for (unsigned done = 0; done < n;) {
+        unsigned k = n - done > PINNACLE_FPKT_MAX_IO ? PINNACLE_FPKT_MAX_IO : n - done;
+        if (pinnacle_fpkt_read(&d->f, (uint8_t)(reg + done), buf + done, k) != PINNACLE_OK) {
+            fprintf(stderr, "error: register read failed\n");
+            return EXIT_DEVICE;
+        }
+        done += k;
+    }
+    for (unsigned i = 0; i < n; i++)
+        printf("%s%02x%s", i % 16 == 0 ? "" : " ", buf[i], i % 16 == 15 || i + 1 == n ? "\n" : "");
+    return EXIT_OK;
+}
+
+/* ------------------------------------------------------------------ streaming */
+
+typedef struct {
+    pin_fpkt_t *p;
+    pthread_mutex_t mu;
+    FILE *out, *raw;
+    unsigned dump;
+    unsigned dumped[PIN_FPKT_STREAMS];
+    int write_error;
+    /* rate test */
+    int rate_mode;
+    unsigned want_len;
+    int have_counter;
+    uint32_t counter;
+    uint64_t test_records, test_bad, test_missing, test_wrong_len, other_records;
+    uint64_t payload_bytes;
+    /* pin monitor */
+    void (*on_record_extra)(void *ctx, unsigned stream, unsigned rtype, const uint8_t *p, unsigned len);
+    void *extra_ctx;
+} sctx_t;
+
+static void on_record(void *user, unsigned stream, unsigned rtype, const uint8_t *payload, unsigned len)
+{
+    sctx_t *c = user;
+    c->payload_bytes += len;
+    if (c->dump && c->dumped[stream] < c->dump) {
+        c->dumped[stream]++;
+        printf("stream %u record %u len %u:", stream, rtype, len);
+        for (unsigned i = 0; i < len && i < 32; i++)
+            printf(" %02x", payload[i]);
+        printf("%s\n", len > 32 ? " .." : "");
+    }
+    if (c->out) {
+        uint8_t h[4] = { (uint8_t)stream, (uint8_t)rtype, (uint8_t)len, (uint8_t)(len >> 8) };
+        if (fwrite(h, 1, 4, c->out) != 4 || fwrite(payload, 1, len, c->out) != len)
+            c->write_error = 1;
+    }
+    if (c->rate_mode) {
+        if (stream != PIN_FPKT_ST_TEST || rtype != 1) {
+            c->other_records++;
+            return;
+        }
+        uint32_t cnt = 0;
+        c->test_records++;
+        if (len != c->want_len)
+            c->test_wrong_len++;
+        if (!pin_fpkt_test_record_ok(payload, len, &cnt)) {
+            c->test_bad++;
+            if (len < 4)
+                return;
+        }
+        if (c->have_counter && cnt != c->counter + 1)
+            c->test_missing += (uint32_t)(cnt - c->counter - 1);
+        c->counter = cnt;
+        c->have_counter = 1;
+    }
+    if (c->on_record_extra)
+        c->on_record_extra(c->extra_ctx, stream, rtype, payload, len);
+}
+
+static int on_data(void *user, unsigned ep, const uint8_t *data, size_t len)
+{
+    sctx_t *c = user;
+    pthread_mutex_lock(&c->mu);
+    if (c->raw) {
+        uint8_t h[8] = { ep ? 0x86 : 0x82, 0, 0, 0, (uint8_t)len, (uint8_t)(len >> 8), (uint8_t)(len >> 16),
+                         (uint8_t)(len >> 24) };
+        if (fwrite(h, 1, 8, c->raw) != 8 || fwrite(data, 1, len, c->raw) != len)
+            c->write_error = 1;
+    }
+    pin_fpkt_feed(c->p, ep, data, len, mono_ms());
+    pthread_mutex_unlock(&c->mu);
+    return 0;
+}
+
+static void on_tick(void *user)
+{
+    sctx_t *c = user;
+    pthread_mutex_lock(&c->mu);
+    pin_fpkt_poll(c->p, mono_ms());
+    pthread_mutex_unlock(&c->mu);
+}
+
+typedef struct {
+    devctx_t *d;
+    sctx_t *c;
+    pinnacle_fpkt_loop_cfg_t cfg;
+    pinnacle_fpkt_loop_stats_t stats;
+    pinnacle_status_t st;
+} usb_arg_t;
+
+static void *usb_main(void *arg)
+{
+    usb_arg_t *u = arg;
+    u->st = pinnacle_fpkt_read_loop(&u->d->f, &u->cfg, on_data, u->c, &g_stop, &u->stats);
+    return NULL;
+}
+
+static const char *stream_name(unsigned s)
+{
+    static const char *n[] = { "status", "iso", "async", "video", "audio", "raw", "monitor", "test" };
+    return s < 8 ? n[s] : "reserved";
+}
+
+/* Prints the counters; returns 1 if anything is wrong (CRC errors, loss, framing). */
+static int print_stats(const pin_fpkt_stats_t *s, FILE *fp)
+{
+    int bad = 0;
+    fprintf(fp, "packets: EP 0x82 %llu, EP 0x86 %llu; CRC errors %llu / %llu; bad headers %llu; short bytes %llu\n",
+            (unsigned long long)s->packets[0], (unsigned long long)s->packets[1],
+            (unsigned long long)s->crc_errors[0], (unsigned long long)s->crc_errors[1],
+            (unsigned long long)s->bad_headers, (unsigned long long)s->short_bytes);
+    if (s->crc_errors[0] || s->crc_errors[1] || s->bad_headers || s->short_bytes)
+        bad = 1;
+    for (unsigned i = 0; i < PIN_FPKT_STREAMS; i++) {
+        const pin_fpkt_stream_stats_t *t = &s->stream[i];
+        if (!t->packets && !t->lost && !t->duplicates)
+            continue;
+        fprintf(fp, "stream %u (%s): %llu packets, %llu lost in %llu runs (%llu given up by time/window), "
+                "%llu duplicate, %llu restarts; %llu records (%llu bytes), %llu pad bytes; dropped by the FPGA "
+                "%llu%s; framing errors %llu, broken records %llu, skipped %llu bytes; held max %u\n",
+                i, stream_name(i), (unsigned long long)t->packets, (unsigned long long)t->lost,
+                (unsigned long long)t->loss_events, (unsigned long long)t->lost_by_timeout,
+                (unsigned long long)t->duplicates, (unsigned long long)t->restarts, (unsigned long long)t->records,
+                (unsigned long long)t->record_bytes, (unsigned long long)t->pad_bytes,
+                (unsigned long long)t->dropped, t->drop_saturated ? " (or more: saturated counts)" : "",
+                (unsigned long long)t->framing_errors, (unsigned long long)t->broken_records,
+                (unsigned long long)t->skipped_bytes, t->held_max);
+        if (t->lost || t->framing_errors)
+            bad = 1;
+    }
+    return bad;
+}
+
+/* Runs a streaming session: reads queued, then register 04 = ctrl, until secs or Ctrl-C. */
+static int run_stream(devctx_t *d, const opts_t *o, sctx_t *c, uint8_t ctrl, int *bad_out,
+                      int (*poll)(devctx_t *d, sctx_t *c, double t, int second))
+{
+    pinnacle_status_t st;
+    uint8_t fx2 = 0;
+    if (pinnacle_fpkt_read(&d->f, PIN_FPKT_REG_FX2, &fx2, 1) != PINNACLE_OK)
+        return EXIT_DEVICE;
+    uint8_t want = (uint8_t)(o->ep2_only ? (fx2 | PIN_FPKT_FX2_EP2_ONLY) : (fx2 & ~PIN_FPKT_FX2_EP2_ONLY));
+    if (want != fx2 && pinnacle_fpkt_write_reg(&d->f, PIN_FPKT_REG_FX2, want) != PINNACLE_OK)
+        return EXIT_DEVICE;
+
+    pin_fpkt_config_t pc;
+    memset(&pc, 0, sizeof(pc));
+    pc.expect_design = d->f.design;
+    pc.endpoints = o->ep2_only ? 1 : 2;
+    pc.timeout_ms = o->timeout_ms;
+    pc.on_record = on_record;
+    pc.user = c;
+    c->p = pin_fpkt_new(&pc);
+    if (!c->p) {
+        fprintf(stderr, "error: out of memory\n");
+        return EXIT_DEVICE;
+    }
+    pthread_mutex_init(&c->mu, NULL);
+
+    usb_arg_t u;
+    memset(&u, 0, sizeof(u));
+    u.d = d;
+    u.c = c;
+    u.cfg.transfers = o->transfers;
+    u.cfg.transfer_bytes = o->transfer_bytes ? o->transfer_bytes : o->transfer_kb * 1024;
+    u.cfg.ep2_only = o->ep2_only;
+    u.cfg.stall_ms = o->stall_ms;
+    u.cfg.stall_every_ms = o->stall_every;
+    u.cfg.tick = on_tick;
+    g_stop = 0;
+    pthread_t ut;
+    pthread_create(&ut, NULL, usb_main, &u);
+    sleep_ms(100);   /* the reads are queued before the image starts sending */
+    int code = EXIT_OK;
+    if ((st = pinnacle_fpkt_start(&d->f, ctrl)) != PINNACLE_OK) {
+        fprintf(stderr, "error: cannot start the streams: %s\n", pinnacle_strerror(st));
+        g_stop = 1;
+        code = EXIT_DEVICE;
+    }
+    uint64_t t0 = mono_ms(), tl = t0, bytes_l = 0;
+    while (!g_stop) {
+        sleep_ms(100);
+        uint64_t now = mono_ms();
+        if (o->secs > 0 && now - t0 >= (uint64_t)(o->secs * 1000))
+            break;
+        int second = now - tl >= 1000;
+        if (poll && poll(d, c, (now - t0) / 1000.0, second))
+            break;
+        if (second) {
+            pthread_mutex_lock(&c->mu);
+            pin_fpkt_stats_t s = *pin_fpkt_stats(c->p);
+            pthread_mutex_unlock(&c->mu);
+            uint64_t b = s.bytes[0] + s.bytes[1];
+            uint64_t lost = 0, pk = 0;
+            for (int i = 0; i < PIN_FPKT_STREAMS; i++) {
+                lost += s.stream[i].lost;
+                pk += s.stream[i].packets;
+            }
+            fprintf(stderr, "%6.1f s  %6.2f MB/s  packets %llu (82: %llu, 86: %llu)  CRC err %llu  lost %llu\n",
+                    (now - t0) / 1000.0, (b - bytes_l) / ((now - tl) / 1000.0) / 1e6, (unsigned long long)pk,
+                    (unsigned long long)s.packets[0], (unsigned long long)s.packets[1],
+                    (unsigned long long)(s.crc_errors[0] + s.crc_errors[1]), (unsigned long long)lost);
+            bytes_l = b;
+            tl = now;
+        }
+    }
+    double elapsed = (mono_ms() - t0) / 1000.0;
+    /* the test source off first (the image flushes what it holds within 1 ms), then the streams
+     * off, then give the last packets a moment to arrive */
+    if (ctrl & PIN_FPKT_CTRL_TEST) {
+        pinnacle_fpkt_write_reg(&d->f, PIN_FPKT_REG_CTRL, (uint8_t)(ctrl & ~PIN_FPKT_CTRL_TEST));
+        sleep_ms(50);
+    }
+    pinnacle_fpkt_stop(&d->f);
+    sleep_ms(50);
+    g_stop = 1;
+    pthread_join(ut, NULL);
+    if (u.st != PINNACLE_OK) {
+        fprintf(stderr, "error: USB read: %s\n", pinnacle_strerror(u.st));
+        code = EXIT_DEVICE;
+    }
+    pin_fpkt_flush(c->p);
+    const pin_fpkt_stats_t *s = pin_fpkt_stats(c->p);
+    uint64_t total = s->bytes[0] + s->bytes[1];
+    fprintf(stderr, "\n%.1f s, %.2f MB on the USB (%.2f MB/s), %.2f MB of record payload (%.2f MB/s)\n", elapsed,
+            total / 1e6, elapsed > 0 ? total / elapsed / 1e6 : 0, c->payload_bytes / 1e6,
+            elapsed > 0 ? c->payload_bytes / elapsed / 1e6 : 0);
+    fprintf(stderr, "transfers: EP 0x82 %llu, EP 0x86 %llu; forced stalls %llu; longest time with no read queued: "
+            "%u / %u ms\n", (unsigned long long)u.stats.transfers[0], (unsigned long long)u.stats.transfers[1],
+            (unsigned long long)u.stats.stalls, u.stats.max_queue_empty_ms[0], u.stats.max_queue_empty_ms[1]);
+    int bad = print_stats(s, stderr);
+    uint32_t pk = 0, dr = 0;
+    uint8_t fl = 0;
+    if (pinnacle_fpkt_read_u32(&d->f, PIN_FPKT_REG_PACKETS, &pk) == PINNACLE_OK &&
+        pinnacle_fpkt_read_u32(&d->f, PIN_FPKT_REG_DROPPED, &dr) == PINNACLE_OK &&
+        pinnacle_fpkt_read(&d->f, PIN_FPKT_REG_FLAGS, &fl, 1) == PINNACLE_OK)
+        fprintf(stderr, "image: %u packets sent, %u records dropped (since configuration)%s\n", pk, dr,
+                (fl & 0x10) ? ", a stream overflowed" : "");
+    if (c->write_error) {
+        fprintf(stderr, "error: writing the output failed\n");
+        bad = 1;
+    }
+    if (bad_out)
+        *bad_out = bad;
+    return code;
+}
+
+static int cmd_stream(devctx_t *d, const opts_t *o)
+{
+    sctx_t c;
+    memset(&c, 0, sizeof(c));
+    c.dump = o->dump;
+    if (o->out && !(c.out = fopen(o->out, "wb"))) { perror(o->out); return EXIT_USAGE; }
+    if (o->raw && !(c.raw = fopen(o->raw, "wb"))) { perror(o->raw); return EXIT_USAGE; }
+    int bad = 0;
+    int code = run_stream(d, o, &c, (uint8_t)(o->ctrl ? o->ctrl : PIN_FPKT_CTRL_STREAMS), &bad, NULL);
+    if (c.out)
+        fclose(c.out);
+    if (c.raw)
+        fclose(c.raw);
+    pin_fpkt_free(c.p);
+    return code != EXIT_OK ? code : bad ? EXIT_CHECK : EXIT_OK;
+}
+
+static int cmd_rate(devctx_t *d, const opts_t *o)
+{
+    if (!o->have_len || o->len < 4 || o->len > 1020 || o->len % 4) {
+        fprintf(stderr, "error: rate needs --len L (4..1020, a multiple of 4)\n");
+        return EXIT_USAGE;
+    }
+    if (o->rate_us > 255) {
+        fprintf(stderr, "error: --rate 0..255 (us)\n");
+        return EXIT_USAGE;
+    }
+    if (pinnacle_fpkt_write_reg(&d->f, PIN_FPKT_REG_TEST_LEN, (uint8_t)(o->len / 4)) != PINNACLE_OK ||
+        pinnacle_fpkt_write_reg(&d->f, PIN_FPKT_REG_TEST_RATE, (uint8_t)o->rate_us) != PINNACLE_OK)
+        return EXIT_DEVICE;
+    sctx_t c;
+    memset(&c, 0, sizeof(c));
+    c.rate_mode = 1;
+    c.want_len = o->len;
+    c.dump = o->dump;
+    if (o->raw && !(c.raw = fopen(o->raw, "wb"))) { perror(o->raw); return EXIT_USAGE; }
+    fprintf(stderr, "Rate test: %u-byte test records, %s%s\n", o->len, o->rate_us ? "paced" : "flat out",
+            o->stall_ms ? ", forced host stalls" : "");
+    if (o->stall_ms)
+        fprintf(stderr, "  stall %u ms every %u ms with %u x %u KB queued per endpoint\n", o->stall_ms,
+                o->stall_every, o->transfers, o->transfer_kb);
+    int bad = 0;
+    int code = run_stream(d, o, &c, PIN_FPKT_CTRL_STREAMS | PIN_FPKT_CTRL_TEST, &bad, NULL);
+    if (c.raw)
+        fclose(c.raw);
+    const pin_fpkt_stream_stats_t *t = &pin_fpkt_stats(c.p)->stream[PIN_FPKT_ST_TEST];
+    fprintf(stderr, "test records: %llu received, %llu with bad contents, %llu of the wrong length, %llu missing "
+            "by the counter (the FPGA reports %llu dropped%s; %llu packets lost, %llu records broken by it), "
+            "%llu records of other streams\n",
+            (unsigned long long)c.test_records, (unsigned long long)c.test_bad,
+            (unsigned long long)c.test_wrong_len, (unsigned long long)c.test_missing,
+            (unsigned long long)t->dropped, t->drop_saturated ? "+" : "", (unsigned long long)t->lost,
+            (unsigned long long)t->broken_records, (unsigned long long)c.other_records);
+    if (c.test_bad || c.test_wrong_len || !c.test_records)
+        bad = 1;
+    /* missing records must be explained: dropped in the FPGA (whole records, counted in the packet
+     * headers), or in lost packets. More reported than missing can be drops after the last record
+     * received. */
+    if (!t->lost && !t->drop_saturated && c.test_missing > t->dropped) {
+        fprintf(stderr, "MISMATCH: %llu records missing by the counter, only %llu reported dropped\n",
+                (unsigned long long)c.test_missing, (unsigned long long)t->dropped);
+        bad = 1;
+    } else if (!t->lost && c.test_missing < t->dropped) {
+        fprintf(stderr, "note: %llu more records reported dropped than missing (dropped after the last one "
+                "received?)\n", (unsigned long long)(t->dropped - c.test_missing));
+    }
+    pin_fpkt_free(c.p);
+    return code != EXIT_OK ? code : bad ? EXIT_CHECK : EXIT_OK;
+}
+
+/* ------------------------------------------------------------------ parse (offline) */
+
+typedef struct pm pm_t;
+static pm_t *pm_new(void);
+static void pm_record(void *ctx, unsigned stream, unsigned rtype, const uint8_t *p, unsigned len);
+static void pm_report_offline(pm_t *m, const char *vcd);
+
+static int cmd_parse(const char *path, const opts_t *o)
+{
+    FILE *fp = fopen(path, "rb");
+    if (!fp) {
+        perror(path);
+        return EXIT_USAGE;
+    }
+    sctx_t c;
+    memset(&c, 0, sizeof(c));
+    c.dump = o->dump;
+    if (o->out && !(c.out = fopen(o->out, "wb"))) { perror(o->out); fclose(fp); return EXIT_USAGE; }
+    pin_fpkt_config_t pc;
+    memset(&pc, 0, sizeof(pc));
+    pc.endpoints = o->ep2_only ? 1 : 2;
+    pc.timeout_ms = 0xffffffffu;   /* no clock offline: the two-endpoint rule and the flush only */
+    pc.on_record = on_record;
+    pc.user = &c;
+    c.p = pin_fpkt_new(&pc);
+    pm_t *m = pm_new();
+    c.on_record_extra = pm_record;
+    c.extra_ctx = m;
+    uint8_t h[8], *buf = NULL;
+    size_t cap = 0;
+    int code = EXIT_OK;
+    while (fread(h, 1, 8, fp) == 8) {
+        size_t len = (size_t)h[4] | (size_t)h[5] << 8 | (size_t)h[6] << 16 | (size_t)h[7] << 24;
+        if ((h[0] != 0x82 && h[0] != 0x86) || len > (64u << 20)) {
+            fprintf(stderr, "error: %s is not a --raw file\n", path);
+            code = EXIT_USAGE;
+            break;
+        }
+        if (len > cap) {
+            cap = len;
+            buf = realloc(buf, cap);
+        }
+        if (fread(buf, 1, len, fp) != len) {
+            fprintf(stderr, "warning: %s ends in the middle of a transfer\n", path);
+            break;
+        }
+        pin_fpkt_feed(c.p, h[0] == 0x86, buf, len, 0);
+    }
+    fclose(fp);
+    free(buf);
+    pin_fpkt_flush(c.p);
+    int bad = print_stats(pin_fpkt_stats(c.p), stdout);
+    pm_report_offline(m, o->vcd);
+    free(m);
+    if (c.out)
+        fclose(c.out);
+    pin_fpkt_free(c.p);
+    return code != EXIT_OK ? code : bad ? EXIT_CHECK : EXIT_OK;
+}
+
+/* ------------------------------------------------------------------ pin monitor */
+
+/* Pin monitor image (design d, fpga/pinmon/README.md). Monitor stream (type 6) records:
+ *   type 1, snapshot, 114 bytes, every 1 ms: u32 uptime (IFCLK), u16 snapshot number, u8 trace
+ *     state (b0 armed, b1 after trigger, b2 done, b3 sending), u8 frequency pad index, 11 bytes of
+ *     levels (bit i = pad i), 4 x u16 frequency counts of the last 10 ms gate, saturating (LLC / 8,
+ *     BIT_CLK / 8, PCI clock / 8, the selected pad), 87 edge counters (u8, wrapping)
+ *   type 2, trace chunk, 328 bytes: u16 first sample, u16 pre-trigger samples, u8 group, u8 capture
+ *     number, u8 divider, u8 forced, then 64 samples x 5 bytes (36 bits LE)
+ * Registers: 20 snapshots on, 21 frequency pad, 22 trace group, 23 divider (sample every n + 1
+ * IFCLK), 24 trigger channel, 25 trigger mode, 26-27 pre-trigger samples, 28 command (b0 arm, b1
+ * force, b2 resend, b3 stop) / state, 29 capture number, 2a-2b trigger address, 30 pad count, 31
+ * snapshot length, 40.. the newest snapshot (a pointer write of 40 latches it). */
+
+#define PM_SNAP_LEN 114
+#define PM_NPADS 87
+#define PM_R_SNAP_ON 0x20
+#define PM_R_FSEL 0x21
+#define PM_R_TGROUP 0x22
+#define PM_R_TDIV 0x23
+#define PM_R_TCHAN 0x24
+#define PM_R_TMODE 0x25
+#define PM_R_TPRE 0x26
+#define PM_R_TCMD 0x28
+#define PM_R_NPADS 0x30
+#define PM_R_SNAPLEN 0x31
+#define PM_R_SNAP 0x40
+
+/* The pin monitor's pads by index, and its four trace groups (channel -> pin): fpga/pinmon/pads.md,
+ * made by fpga/pinmon/gen_pads.py. Keep in step with it. */
+static const struct { uint8_t pin; const char *net; } pm_pads[87] = {
+    { 10, "" }, { 11, "" }, { 12, "" }, { 25, "" }, { 26, "" }, { 27, "" }, { 28, "" }, { 31, "" },
+    { 32, "" }, { 33, "" }, { 34, "" }, { 35, "" }, { 36, "" }, { 37, "" }, { 38, "" }, { 39, "" },
+    { 40, "" }, { 41, "" }, { 42, "" }, { 47, "VPO3" }, { 48, "VPO2" }, { 49, "VPO4" }, { 50, "VPO1" },
+    { 51, "VPO5" }, { 52, "VPO0" }, { 53, "VPO6" }, { 54, "enc?" }, { 55, "VPO7" }, { 56, "enc?" },
+    { 57, "AC SDATA_OUT" }, { 58, "?" }, { 59, "AC SDATA_IN" }, { 60, "?" }, { 61, "AC SYNC" }, { 62, "?" },
+    { 67, "AD0" }, { 68, "AD1" }, { 69, "AD?" }, { 70, "AD?" }, { 71, "AD?" }, { 72, "AD?" }, { 73, "AD?" },
+    { 74, "AD?" }, { 75, "C/BE3#" }, { 76, "AD?" }, { 77, "AD?" }, { 78, "AD?" }, { 79, "AD?" },
+    { 82, "AD?" }, { 83, "AD?" }, { 84, "AD?" }, { 85, "AD15" }, { 91, "C/BE2#" }, { 94, "C/BE1#" },
+    { 96, "STOP#" }, { 97, "DEVSEL#" }, { 98, "TRDY#" }, { 99, "IRDY#" }, { 100, "FRAME#" }, { 103, "AD?" },
+    { 104, "AD?" }, { 105, "AD?" }, { 106, "AD?" }, { 107, "AD?" }, { 108, "AD?" }, { 109, "AD22" },
+    { 110, "AD23" }, { 111, "C/BE0#" }, { 112, "AD24" }, { 113, "AD?" }, { 114, "AD?" }, { 119, "AD?" },
+    { 120, "AD?" }, { 121, "AD?" }, { 122, "AD?" }, { 123, "AD?" }, { 124, "FLAGD/INTA#" }, { 125, "GNT#" },
+    { 126, "PAR?" }, { 129, "PKTEND" }, { 133, "FX2 PA1" }, { 134, "FX2 PA3" }, { 139, "FLAGC" },
+    { 140, "FLAGB" }, { 141, "FLAGA" }, { 142, "SCL" }, { 143, "SDA" },
+};
+
+static const uint8_t pm_groups[4][36] = {
+    { 142, 143, 133, 134, 124, 129, 141, 140, 139, 52, 50, 48, 47, 49, 51, 53, 55, 54,
+      56, 58, 60, 62, 57, 59, 61, 10, 11, 12, 25, 26, 27, 28, 31, 32, 33, 34 },
+    { 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 82, 83, 84, 85, 91,
+      94, 96, 97, 98, 99, 100, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114 },
+    { 119, 120, 121, 122, 123, 125, 126, 100, 99, 98, 97, 96, 111, 94, 91, 75, 124, 35,
+      36, 37, 38, 39, 40, 41, 42, 142, 143, 133, 134, 129, 141, 140, 139, 54, 56, 58 },
+    { 67, 68, 69, 70, 71, 72, 73, 74, 76, 77, 78, 79, 82, 83, 84, 85, 103, 104,
+      105, 106, 107, 108, 109, 110, 112, 113, 114, 119, 120, 121, 122, 123, 100, 99, 98, 97 },
+};
+
+
+static int pm_index_of_pin(int pin)
+{
+    for (int i = 0; i < PM_NPADS; i++)
+        if (pm_pads[i].pin == pin)
+            return i;
+    return -1;
+}
+
+typedef struct {
+    uint32_t uptime;
+    uint16_t no;
+    uint8_t tstate, fsel;
+    uint8_t lvl[11];
+    uint32_t freq[4];
+    uint8_t edges[PM_NPADS];
+} pm_snap_t;
+
+static void pm_parse_snap(const uint8_t *p, pm_snap_t *s)
+{
+    s->uptime = (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
+    s->no = (uint16_t)(p[4] | p[5] << 8);
+    s->tstate = p[6];
+    s->fsel = p[7];
+    memcpy(s->lvl, p + 8, 11);
+    for (int k = 0; k < 4; k++)
+        s->freq[k] = (uint32_t)p[19 + 2 * k] | (uint32_t)p[20 + 2 * k] << 8;
+    memcpy(s->edges, p + 27, PM_NPADS);
+}
+
+static int pm_level(const pm_snap_t *s, int i)
+{
+    return (s->lvl[i >> 3] >> (i & 7)) & 1;
+}
+
+struct pm {
+    int have;
+    pm_snap_t first, last;
+    uint64_t snaps, snap_gaps;
+    uint64_t edges[PM_NPADS];   /* summed deltas */
+    unsigned max_delta[PM_NPADS];
+    uint64_t high[PM_NPADS];    /* snapshots with the pad high */
+    /* trace */
+    uint8_t tbuf[1024][5];
+    uint16_t tgot;              /* chunk bitmap */
+    unsigned tpre, tgroup, tdiv, tforced, tcapno;
+    int tcap_want;              /* capture number to collect (-1: any) */
+    uint64_t other;
+};
+
+static pm_t *pm_new(void)
+{
+    pm_t *m = calloc(1, sizeof(*m));
+    if (m)
+        m->tcap_want = -1;
+    return m;
+}
+
+static void pm_add_snap(pm_t *m, const pm_snap_t *s, int edges_valid)
+{
+    if (m->have) {
+        if ((uint16_t)(s->no - m->last.no) != 1)
+            m->snap_gaps++;
+        for (int i = 0; i < PM_NPADS; i++) {
+            unsigned d = (uint8_t)(s->edges[i] - m->last.edges[i]);
+            if (edges_valid) {
+                m->edges[i] += d;
+                if (d > m->max_delta[i])
+                    m->max_delta[i] = d;
+            } else if (d && !m->max_delta[i]) {
+                m->max_delta[i] = d;
+            }
+        }
+    } else {
+        m->first = *s;
+    }
+    for (int i = 0; i < PM_NPADS; i++)
+        m->high[i] += pm_level(s, i);
+    m->last = *s;
+    m->have = 1;
+    m->snaps++;
+}
+
+static void pm_record(void *ctx, unsigned stream, unsigned rtype, const uint8_t *p, unsigned len)
+{
+    pm_t *m = ctx;
+    if (stream != PIN_FPKT_ST_MONITOR) {
+        m->other++;
+        return;
+    }
+    if (rtype == 1 && len == PM_SNAP_LEN) {
+        pm_snap_t s;
+        pm_parse_snap(p, &s);
+        pm_add_snap(m, &s, 1);
+    } else if (rtype == 2 && len == 8 + 64 * 5) {
+        unsigned first = (unsigned)(p[0] | p[1] << 8);
+        if (first % 64 || first >= 1024)
+            return;
+        if (m->tcap_want >= 0 && p[5] != m->tcap_want)
+            return;
+        m->tpre = (unsigned)(p[2] | p[3] << 8);
+        m->tgroup = p[4] & 3;
+        m->tcapno = p[5];
+        m->tdiv = p[6];
+        m->tforced = p[7];
+        memcpy(m->tbuf[first], p + 8, 64 * 5);
+        m->tgot |= (uint16_t)(1u << (first / 64));
+    } else {
+        m->other++;
+    }
+}
+
+static void pm_print_freqs(const pm_snap_t *s)
+{
+    /* LLC, BIT_CLK and the PCI clock are divided by 8 before counting; the pad counts its own rising
+     * edges (as seen at 30 MHz); gate 10 ms */
+    int fi = s->fsel < PM_NPADS ? s->fsel : 0;
+    printf("LLC %.4f MHz  BIT_CLK %.4f MHz  PCI clock %.4f MHz  pin %u (%s): %.1f kHz%s\n",
+           s->freq[0] * 800 / 1e6, s->freq[1] * 800 / 1e6, s->freq[2] * 800 / 1e6, pm_pads[fi].pin,
+           pm_pads[fi].net, s->freq[3] * 100 / 1e3,
+           (s->freq[0] == 0xffff || s->freq[1] == 0xffff || s->freq[2] == 0xffff || s->freq[3] == 0xffff)
+               ? " (a counter saturated)" : "");
+}
+
+static void pm_print_table(const pm_t *m, int i2c_only)
+{
+    double secs = (uint32_t)(m->last.uptime - m->first.uptime) / 30e6;
+    printf("%llu snapshots over %.3f s (%llu gaps)\n", (unsigned long long)m->snaps, secs,
+           (unsigned long long)m->snap_gaps);
+    pm_print_freqs(&m->last);
+    printf("idx pin net           level high%%  %s\n", i2c_only ? "edges (lower bound, polled)" : "edges/s");
+    for (int i = 0; i < PM_NPADS; i++) {
+        printf("%3d %3u %-13s %d   %5.1f  ", i, pm_pads[i].pin, pm_pads[i].net, pm_level(&m->last, i),
+               m->snaps ? 100.0 * m->high[i] / m->snaps : 0.0);
+        if (i2c_only)
+            printf("%s\n", m->max_delta[i] ? "toggling" : "-");
+        else if (secs > 0)
+            printf("%.0f%s\n", m->edges[i] / secs, m->max_delta[i] >= 200 ? " (fast: the 8-bit counters wrap past 255 edges per ms; use --fsel)" : "");
+        else
+            printf("-\n");
+    }
+}
+
+static int pm_check(devctx_t *d)
+{
+    if (d->f.design != PIN_FPKT_DESIGN_PINMON) {
+        fprintf(stderr, "error: the running image is design %x, not the pin monitor (d)\n", d->f.design);
+        return -1;
+    }
+    uint8_t v[2];
+    if (pinnacle_fpkt_read(&d->f, PM_R_NPADS, v, 2) != PINNACLE_OK)
+        return -1;
+    if (v[0] != PM_NPADS || v[1] != PM_SNAP_LEN) {
+        fprintf(stderr, "error: the image has %u pads / %u-byte snapshots, this tool knows %u / %u\n", v[0], v[1],
+                PM_NPADS, PM_SNAP_LEN);
+        return -1;
+    }
+    return 0;
+}
+
+static int pm_set_fsel(devctx_t *d, int pin)
+{
+    if (pin < 0)
+        return 0;
+    int i = pm_index_of_pin(pin);
+    if (i < 0) {
+        fprintf(stderr, "error: pin %d is not monitored\n", pin);
+        return -1;
+    }
+    return pinnacle_fpkt_write_reg(&d->f, PM_R_FSEL, (uint8_t)i) == PINNACLE_OK ? 0 : -1;
+}
+
+static pm_t *g_pm;
+
+static int pm_poll(devctx_t *d, sctx_t *c, double t, int second)
+{
+    (void)d;
+    (void)t;
+    if (!second)
+        return 0;
+    pthread_mutex_lock(&c->mu);
+    pm_snap_t s = g_pm->last;
+    int have = g_pm->have;
+    pthread_mutex_unlock(&c->mu);
+    if (have)
+        pm_print_freqs(&s);
+    return 0;
+}
+
+static int cmd_pinmon(devctx_t *d, const opts_t *o)
+{
+    if (pm_check(d) || pm_set_fsel(d, o->fsel_pin))
+        return EXIT_DEVICE;
+    pm_t *m = pm_new();
+    if (!m)
+        return EXIT_DEVICE;
+    int code = EXIT_OK;
+    if (o->i2c_only) {
+        /* streams off; the snapshots are read over I2C (works in any alt setting) */
+        if (pinnacle_fpkt_stop(&d->f) != PINNACLE_OK) {
+            free(m);
+            return EXIT_DEVICE;
+        }
+        if (o->alt != 3) {
+            fprintf(stderr, "Selecting alt setting %d\n", o->alt);
+            if (libusb_set_interface_alt_setting(d->dev.handle, PINNACLE_INTERFACE_NUM, o->alt) != 0) {
+                fprintf(stderr, "error: cannot select alt setting %d\n", o->alt);
+                free(m);
+                return EXIT_DEVICE;
+            }
+        }
+        double secs = o->secs > 0 ? o->secs : 2;
+        uint64_t t0 = mono_ms(), tl = t0;
+        while (!g_stop && mono_ms() - t0 < (uint64_t)(secs * 1000)) {
+            uint8_t b[PM_SNAP_LEN];
+            if (pinnacle_fpkt_read(&d->f, PM_R_SNAP, b, 60) != PINNACLE_OK ||
+                pinnacle_fpkt_read(&d->f, PM_R_SNAP + 60, b + 60, PM_SNAP_LEN - 60) != PINNACLE_OK) {
+                code = EXIT_DEVICE;
+                break;
+            }
+            pm_snap_t s;
+            pm_parse_snap(b, &s);
+            pm_add_snap(m, &s, 0);
+            if (mono_ms() - tl >= 1000) {
+                pm_print_freqs(&s);
+                tl = mono_ms();
+            }
+            sleep_ms(20);
+        }
+        if (o->alt != 3)
+            libusb_set_interface_alt_setting(d->dev.handle, PINNACLE_INTERFACE_NUM, 3);
+        if (m->have)
+            pm_print_table(m, 1);
+        free(m);
+        return code;
+    }
+    if (pinnacle_fpkt_write_reg(&d->f, PM_R_SNAP_ON, 1) != PINNACLE_OK) {
+        free(m);
+        return EXIT_DEVICE;
+    }
+    sctx_t c;
+    memset(&c, 0, sizeof(c));
+    c.dump = o->dump;
+    c.on_record_extra = pm_record;
+    c.extra_ctx = m;
+    m->tcap_want = -1;
+    g_pm = m;
+    if (o->raw && !(c.raw = fopen(o->raw, "wb"))) { perror(o->raw); free(m); return EXIT_USAGE; }
+    opts_t oo = *o;
+    if (oo.secs <= 0)
+        oo.secs = 3;
+    int bad = 0;
+    code = run_stream(d, &oo, &c, PIN_FPKT_CTRL_STREAMS, &bad, pm_poll);
+    if (c.raw)
+        fclose(c.raw);
+    if (m->have)
+        pm_print_table(m, 0);
+    else
+        fprintf(stderr, "error: no snapshots received\n");
+    if (code == EXIT_OK && (bad || !m->have))
+        code = EXIT_CHECK;
+    pin_fpkt_free(c.p);
+    free(m);
+    return code;
+}
+
+/* --- trace ---------------------------------------------------------------- */
+
+static void vcd_id(char *out, int k)
+{
+    /* identifiers A..Z, a..z (37 used: no '$', which starts VCD keywords) */
+    out[0] = (char)(k < 26 ? 'A' + k : 'a' + (k - 26));
+    out[1] = 0;
+}
+
+static int pm_write_vcd(const pm_t *m, const char *path)
+{
+    FILE *f = fopen(path, "w");
+    if (!f) {
+        perror(path);
+        return -1;
+    }
+    double ns = (m->tdiv + 1) * (1000.0 / 30.0);
+    fprintf(f, "$comment MarvinFpgaTool trace: pin monitor group %u, capture %u, one sample every %u IFCLK "
+               "(%.1f ns), trigger at sample %u%s $end\n", m->tgroup, m->tcapno, m->tdiv + 1, ns, m->tpre,
+            m->tforced ? " (forced)" : "");
+    fprintf(f, "$timescale 1ns $end\n$scope module pinmon $end\n");
+    char id[4];
+    for (int ch = 0; ch < 36; ch++) {
+        int pin = pm_groups[m->tgroup][ch], i = pm_index_of_pin(pin);
+        char name[64];
+        snprintf(name, sizeof(name), "p%03d_%s", pin, i >= 0 ? pm_pads[i].net : "");
+        for (char *q = name; *q; q++)
+            if (*q == ' ' || *q == '/' || *q == '#' || *q == '?' || *q == '(' || *q == ')')
+                *q = *q == '#' ? 'n' : '_';
+        size_t n = strlen(name);
+        while (n && name[n - 1] == '_')
+            name[--n] = 0;
+        vcd_id(id, ch);
+        fprintf(f, "$var wire 1 %s %s $end\n", id, name);
+    }
+    vcd_id(id, 36);
+    fprintf(f, "$var wire 1 %s trigger $end\n", id);
+    fprintf(f, "$upscope $end\n$enddefinitions $end\n");
+    uint64_t prev = 0;
+    for (unsigned k = 0; k < 1024; k++) {
+        const uint8_t *b = m->tbuf[k];
+        uint64_t v = (uint64_t)b[0] | (uint64_t)b[1] << 8 | (uint64_t)b[2] << 16 | (uint64_t)b[3] << 24 |
+                     (uint64_t)(b[4] & 0xf) << 32;
+        int trig = k == m->tpre;
+        int trig_change = k == 0 || k == m->tpre || k == m->tpre + 1;
+        if (k && v == prev && !trig_change)
+            continue;
+        fprintf(f, "#%llu\n", (unsigned long long)(k * ns + 0.5));
+        for (int ch = 0; ch < 36; ch++)
+            if (!k || ((v ^ prev) >> ch & 1)) {
+                vcd_id(id, ch);
+                fprintf(f, "%d%s\n", (int)(v >> ch & 1), id);
+            }
+        if (trig_change) {
+            vcd_id(id, 36);
+            fprintf(f, "%d%s\n", trig, id);
+        }
+        prev = v;
+    }
+    fprintf(f, "#%llu\n", (unsigned long long)(1024 * ns + 0.5));
+    int err = ferror(f);
+    if (fclose(f) != 0 || err) {
+        fprintf(stderr, "error: writing %s failed\n", path);
+        return -1;
+    }
+    return 0;
+}
+
+static void pm_report_offline(pm_t *m, const char *vcd)
+{
+    if (m->have)
+        pm_print_table(m, 0);
+    if (m->tgot)
+        printf("trace: capture %u, chunks %04x%s\n", m->tcapno, m->tgot, m->tgot == 0xffff ? " (whole)" : "");
+    if (vcd) {
+        if (m->tgot == 0xffff && pm_write_vcd(m, vcd) == 0)
+            printf("wrote %s\n", vcd);
+        else if (m->tgot != 0xffff)
+            fprintf(stderr, "error: no whole trace in the file, no VCD written\n");
+    }
+}
+
+typedef struct {
+    const opts_t *o;
+    int armed, forced;
+    double t_arm;
+} trace_state_t;
+static trace_state_t g_tr;
+
+static int trace_poll(devctx_t *d, sctx_t *c, double t, int second)
+{
+    (void)second;
+    if (!g_tr.armed) {
+        /* arm once the stream runs (a new capture number is expected) */
+        uint8_t capno = 0;
+        if (pinnacle_fpkt_read(&d->f, PM_R_TCMD + 1, &capno, 1) != PINNACLE_OK)
+            return 1;
+        pthread_mutex_lock(&c->mu);
+        g_pm->tcap_want = (uint8_t)(capno + 1);
+        g_pm->tgot = 0;
+        pthread_mutex_unlock(&c->mu);
+        if (pinnacle_fpkt_write_reg(&d->f, PM_R_TCMD, 0x01) != PINNACLE_OK)
+            return 1;
+        g_tr.armed = 1;
+        g_tr.t_arm = t;
+        fprintf(stderr, "Armed (capture %u)\n", (uint8_t)(capno + 1));
+        return 0;
+    }
+    pthread_mutex_lock(&c->mu);
+    uint16_t got = g_pm->tgot;
+    pthread_mutex_unlock(&c->mu);
+    if (got == 0xffff)
+        return 1;
+    if (!g_tr.forced && t - g_tr.t_arm >= g_tr.o->wait_secs) {
+        fprintf(stderr, "No trigger after %.1f s: forcing\n", g_tr.o->wait_secs);
+        if (pinnacle_fpkt_write_reg(&d->f, PM_R_TCMD, 0x02) != PINNACLE_OK)
+            return 1;
+        g_tr.forced = 1;
+    }
+    return 0;
+}
+
+static int cmd_trace(devctx_t *d, const opts_t *o)
+{
+    if (pm_check(d))
+        return EXIT_DEVICE;
+    unsigned chan = o->chan;
+    if (o->group > 3 || o->div > 255 || o->pre > 1023) {
+        fprintf(stderr, "error: --group 0..3, --div 0..255, --pre 0..1023\n");
+        return EXIT_USAGE;
+    }
+    if (o->trig_pin >= 0) {
+        int found = -1;
+        for (int ch = 0; ch < 36; ch++)
+            if (pm_groups[o->group][ch] == o->trig_pin)
+                found = ch;
+        if (found < 0) {
+            fprintf(stderr, "error: pin %d is not in trace group %u\n", o->trig_pin, o->group);
+            return EXIT_USAGE;
+        }
+        chan = (unsigned)found;
+    }
+    if (chan > 35) {
+        fprintf(stderr, "error: --chan 0..35\n");
+        return EXIT_USAGE;
+    }
+    uint8_t regs[8] = { 0 /* 20: snapshots off while tracing */, 0 /* 21: keep */, (uint8_t)o->group,
+                        (uint8_t)o->div, (uint8_t)chan, (uint8_t)o->mode, (uint8_t)o->pre, (uint8_t)(o->pre >> 8) };
+    uint8_t fsel = 0;
+    if (pinnacle_fpkt_read(&d->f, PM_R_FSEL, &fsel, 1) != PINNACLE_OK)
+        return EXIT_DEVICE;
+    regs[1] = fsel;
+    if (pinnacle_fpkt_write_reg(&d->f, PM_R_TCMD, 0x08) != PINNACLE_OK ||   /* stop an old capture */
+        pinnacle_fpkt_write(&d->f, PM_R_SNAP_ON, regs, sizeof(regs)) != PINNACLE_OK)
+        return EXIT_DEVICE;
+    fprintf(stderr, "Trace: group %u, one sample every %u IFCLK (%.1f ns, %.1f us in all), trigger pin %u "
+            "(channel %u) %s, %u samples before it\n", o->group, o->div + 1, (o->div + 1) * 1000.0 / 30,
+            1024 * (o->div + 1) / 30.0, pm_groups[o->group][chan], chan,
+            (const char *[]){ "now", "rise", "fall", "edge", "high", "low" }[o->mode], o->pre);
+    pm_t *m = pm_new();
+    if (!m)
+        return EXIT_DEVICE;
+    sctx_t c;
+    memset(&c, 0, sizeof(c));
+    c.dump = o->dump;
+    c.on_record_extra = pm_record;
+    c.extra_ctx = m;
+    m->tcap_want = 0x1000;   /* none until armed */
+    g_pm = m;
+    memset(&g_tr, 0, sizeof(g_tr));
+    g_tr.o = o;
+    opts_t oo = *o;
+    oo.secs = o->wait_secs + 10;   /* the forced trigger comes after wait_secs; then 16 records */
+    int bad = 0;
+    int code = run_stream(d, &oo, &c, PIN_FPKT_CTRL_STREAMS, &bad, trace_poll);
+    pinnacle_fpkt_write_reg(&d->f, PM_R_SNAP_ON, 1);
+    if (m->tgot != 0xffff) {
+        fprintf(stderr, "error: the trace did not arrive whole (chunks %04x)\n", m->tgot);
+        if (code == EXIT_OK)
+            code = EXIT_CHECK;
+    } else {
+        fprintf(stderr, "Capture %u%s: writing %s\n", m->tcapno, m->tforced ? " (forced)" : "", o->vcd);
+        if (pm_write_vcd(m, o->vcd) != 0 && code == EXIT_OK)
+            code = EXIT_USAGE;
+    }
+    if (code == EXIT_OK && bad)
+        code = EXIT_CHECK;
+    pin_fpkt_free(c.p);
+    free(m);
+    return code;
+}
+
+/* ------------------------------------------------------------------ main */
+
+int main(int argc, char **argv)
+{
+    const char *device = NULL;
+    int i = 1;
+    for (; i < argc; i++) {
+        const char *a = argv[i];
+        if (!strcmp(a, "-h") || !strcmp(a, "--help")) { usage(); return EXIT_OK; }
+        else if (!strcmp(a, "-d")) {
+            if (i + 1 >= argc) { fprintf(stderr, "error: -d needs a value\n"); return EXIT_USAGE; }
+            device = argv[++i];
+        } else if (!strcmp(a, "--debug")) g_debug = 1;
+        else break;
+    }
+    if (i >= argc) {
+        usage();
+        return EXIT_USAGE;
+    }
+    const char *cmd = argv[i++];
+    opts_t o;
+    memset(&o, 0, sizeof(o));
+    o.transfers = 16;
+    o.transfer_kb = 64;
+    o.timeout_ms = 1000;
+    o.alt = 3;
+    o.fsel_pin = -1;
+    o.trig_pin = -1;
+    o.pre = 512;
+    o.wait_secs = 5;
+    const char *pos[64];
+    int npos = 0;
+    /* -d and --debug may also come after the command */
+    for (int k = i; k < argc; k++) {
+        if (!strcmp(argv[k], "-d") && k + 1 < argc) {
+            device = argv[k + 1];
+            memmove(&argv[k], &argv[k + 2], (size_t)(argc - k - 2) * sizeof(char *));
+            argc -= 2;
+            k--;
+        } else if (!strcmp(argv[k], "--debug")) {
+            g_debug = 1;
+            memmove(&argv[k], &argv[k + 1], (size_t)(argc - k - 1) * sizeof(char *));
+            argc--;
+            k--;
+        }
+    }
+    if (parse_opts(argc, argv, i, &o, pos, &npos, 64) != 0)
+        return EXIT_USAGE;
+    if (o.transfers < 1 || o.transfers > 256 || o.transfer_kb < 1 || o.transfer_kb > 4096) {
+        fprintf(stderr, "error: --transfers 1..256, --transfer-kb 1..4096\n");
+        return EXIT_USAGE;
+    }
+    pin_log_set_sink(log_sink, NULL);
+    signal(SIGINT, on_signal);
+    signal(SIGTERM, on_signal);
+
+    if (!strcmp(cmd, "parse")) {
+        if (npos != 1) { fprintf(stderr, "error: parse RAWFILE\n"); return EXIT_USAGE; }
+        return cmd_parse(pos[0], &o);
+    }
+
+    int is_load = !strcmp(cmd, "load"), is_rd = !strcmp(cmd, "rd"), is_wr = !strcmp(cmd, "wr");
+    unsigned reg = 0, n = 1;
+    uint8_t wbytes[64];
+    unsigned nw = 0;
+    if (is_load) {
+        if (npos != 1) { fprintf(stderr, "error: load IMAGE.rbf\n"); return EXIT_USAGE; }
+        o.image = pos[0];
+    } else if (is_rd) {
+        if (npos < 1 || npos > 2 || parse_hex(pos[0], 0xff, &reg) ||
+            (npos == 2 && (parse_hex(pos[1], 0x100, &n) || n < 1)) || reg + n > 0x100) {
+            fprintf(stderr, "error: rd REG [N] (hex, N 1..100)\n");
+            return EXIT_USAGE;
+        }
+    } else if (is_wr) {
+        if (npos < 2 || npos - 1 > PINNACLE_FPKT_MAX_IO || parse_hex(pos[0], 0xff, &reg)) {
+            fprintf(stderr, "error: wr REG BYTE.. (hex, up to %d bytes)\n", PINNACLE_FPKT_MAX_IO);
+            return EXIT_USAGE;
+        }
+        for (int k = 1; k < npos; k++) {
+            unsigned b;
+            if (parse_hex(pos[k], 0xff, &b)) {
+                fprintf(stderr, "error: %s is not a hex byte\n", pos[k]);
+                return EXIT_USAGE;
+            }
+            wbytes[nw++] = (uint8_t)b;
+        }
+    } else if (!strcmp(cmd, "regs") || !strcmp(cmd, "stream") || !strcmp(cmd, "rate") ||
+               !strcmp(cmd, "pinmon") || !strcmp(cmd, "trace")) {
+        if (npos) { fprintf(stderr, "error: %s takes no arguments (%s)\n", cmd, pos[0]); return EXIT_USAGE; }
+        if (!strcmp(cmd, "trace") && !o.out) { fprintf(stderr, "error: trace --out FILE.vcd\n"); return EXIT_USAGE; }
+        if (!strcmp(cmd, "trace")) {
+            o.vcd = o.out;
+            o.out = NULL;
+        }
+        if ((!strcmp(cmd, "pinmon") || !strcmp(cmd, "trace")) && !o.have_transfer_kb) {
+            /* slow streams: a read completes only when full, so one packet each */
+            o.transfer_bytes = 512;
+            o.transfers = 64;
+        }
+    } else {
+        fprintf(stderr, "error: unknown command %s (--help)\n", cmd);
+        return EXIT_USAGE;
+    }
+    if (is_load && pin_fpkt_lint_check(o.image, NULL) != PIN_FPKT_LINT_OK && !o.force) {
+        uint32_t crc = 0;
+        int lr = pin_fpkt_lint_check(o.image, &crc);
+        fprintf(stderr, "error: %s: %s; not loaded (--force to load it anyway)\n", o.image, pin_fpkt_lint_text(lr));
+        return EXIT_USAGE;
+    }
+
+    devctx_t d;
+    if (dev_open(&d, device) != 0)
+        return EXIT_DEVICE;
+    int code;
+    if (is_load) {
+        code = cmd_load(&d, &o);
+    } else if (dev_attach(&d, o.design) != 0) {
+        code = EXIT_DEVICE;
+    } else if (!strcmp(cmd, "regs")) {
+        code = cmd_regs(&d);
+    } else if (is_rd) {
+        code = cmd_rd(&d, reg, n);
+    } else if (is_wr) {
+        code = pinnacle_fpkt_write(&d.f, (uint8_t)reg, wbytes, nw) == PINNACLE_OK ? EXIT_OK : EXIT_DEVICE;
+    } else if (!strcmp(cmd, "stream")) {
+        code = cmd_stream(&d, &o);
+    } else if (!strcmp(cmd, "rate")) {
+        code = cmd_rate(&d, &o);
+    } else if (!strcmp(cmd, "pinmon")) {
+        code = cmd_pinmon(&d, &o);
+    } else {
+        code = cmd_trace(&d, &o);
+    }
+    dev_close(&d);
+    return code;
+}

@@ -17,6 +17,7 @@
  */
 
 #include "pinnacle_cfg.h"
+#include "pinnacle_cfg_guard.h"
 #include "pin_fs.h"
 #include "pinnacle_analog.h"
 #include "pin_log.h"
@@ -66,6 +67,11 @@ pinnacle_status_t pinnacle_cfg_xfer(pinnacle_device_t *dev, const uint8_t *req, 
     uint8_t scratch[64];
     int n = 0;
 
+    if (pinnacle_cfg_request_forbidden(req, req_len)) {
+        pin_logf(PIN_LOG_ERROR, "pinnacle: refused config request %02x %02x: it could write the "
+                 "FX2 boot EEPROM\n", req[0], req_len > 1 ? req[1] : 0);
+        return PINNACLE_ERR_USB_TRANSFER;
+    }
     int rc = libusb_bulk_transfer(dev->handle, PINNACLE_EP_CONFIG_OUT, (uint8_t *)req, req_len,
                                    &n, CFG_TIMEOUT_MS);
     if (rc != 0 || n != req_len) {

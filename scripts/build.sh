@@ -30,6 +30,7 @@
 #        MarvinPlayoutDV              plays DV/HDV files out as a virtual deck (docs/playout.md); it
 #                                   links the core statically and finds firmware/ next to itself
 #        MarvinRawCapture           raw SAA7113 ADC samples with the rawcap FPGA design (docs/rawcap.md)
+#        MarvinFpgaTool             developer tool for our own FPGA images (docs/fpga-tool.md)
 #        MarvinPlayoutAnalog        plays uncompressed video and PCM audio out of the analog outputs
 #                                   (docs/playout-analog.md); likewise static, finds firmware/ itself
 #        libmarvin-core.dylib       the core library (.so on Linux)
@@ -158,7 +159,7 @@ fi
 # --- 3. Assemble build/<os>-<arch>/dist ----------------------------------------------
 step "Assembling build/${PLATFORM}/dist"
 mkdir -p "${DIST}"
-cp -f "${CORE}/MarvinCaptureCLI" "${CORE}/MarvinPlayoutDV" "${CORE}/MarvinPlayoutAnalog" "${CORE}/MarvinRawCapture" "${DIST}/"
+cp -f "${CORE}/MarvinCaptureCLI" "${CORE}/MarvinPlayoutDV" "${CORE}/MarvinPlayoutAnalog" "${CORE}/MarvinRawCapture" "${CORE}/MarvinFpgaTool" "${DIST}/"
 cp -f "${CORE}/${CORE_LIB}" "${DIST}/"
 [[ -n "${LIBUSB_LIB}" ]] && cp -f "${CORE}/${LIBUSB_LIB}" "${DIST}/"
 # the software video decoder (optional: only when rustup was there; one per CPU level on x86-64)

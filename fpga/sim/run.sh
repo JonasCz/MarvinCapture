@@ -1,0 +1,75 @@
+#!/bin/sh
+# Runs every testbench of the common HDL and the pin monitor with iverilog (Icarus Verilog 12+:
+# brew install icarus-verilog) and the Python checkers. Exit status non-zero on any failure.
+# Output files go to fpga/sim/out/. Takes about 2-3 minutes.
+#   fpga/sim/run.sh            all benches
+#   fpga/sim/run.sh quick      skip the second seed / flag-delay variant of tb_stream
+set -u
+here="$(cd "$(dirname "$0")" && pwd)"
+c="$here/../common"
+p="$here/../pinmon"
+IV="${IVERILOG:-iverilog}"
+VVP="${VVP:-vvp}"
+command -v "$IV" >/dev/null 2>&1 || IV=/opt/homebrew/bin/iverilog
+command -v "$VVP" >/dev/null 2>&1 || VVP=/opt/homebrew/bin/vvp
+mkdir -p "$here/out"
+cd "$here/out" || exit 2
+fail=0
+summary=""
+
+result() {   # name, status
+    if [ "$2" -eq 0 ]; then summary="$summary
+PASS  $1"; else summary="$summary
+FAIL  $1"; fail=1; fi
+}
+
+bench() {    # name, log, then iverilog arguments; passes if the log has "TB PASS" and no ERROR
+    name=$1; log=$2; shift 2
+    if ! "$IV" -g2001 -I"$here" -I"$p" -o "$name.vvp" "$@" > "$name.build.txt" 2>&1; then
+        cat "$name.build.txt"; result "$name (compile)" 1; return 1
+    fi
+    "$VVP" -n "$name.vvp" > "$log" 2>&1
+    if grep -q "TB PASS" "$log" && ! grep -q "ERROR" "$log"; then result "$name" 0
+    else grep -E "ERROR|FAIL" "$log" | head -20; result "$name" 1; fi
+}
+
+check() {    # name, command...
+    name=$1; shift
+    if "$@" > "$name.txt" 2>&1; then result "$name" 0; else tail -20 "$name.txt"; result "$name" 1; fi
+    tail -1 "$name.txt" | sed 's/^/      /'
+}
+
+echo "== unit benches"
+bench tb_crc tb_crc.log "$here/tb_crc.v" "$c/crc32_8.v"
+bench tb_rec_out tb_rec_out.log "$here/tb_rec_out.v" "$c/rec_out.v"
+bench tb_regs tb_regs.log "$here/tb_regs.v" "$c/regs_common.v" "$c/i2c_slave.v"
+
+run_stream() {   # tag, extra iverilog args
+    tag=$1; shift
+    mkdir -p "$tag"
+    if ! "$IV" -g2001 "$@" -o "$tag/tb_stream.vvp" "$here/tb_stream.v" "$c/pkt_in.v" "$c/rec_fifo.v" \
+            "$c/crc32_8.v" "$c/testsrc.v" "$c/fx2_model.v" > "$tag/build.txt" 2>&1; then
+        cat "$tag/build.txt"; result "tb_stream $tag (compile)" 1; return
+    fi
+    (cd "$tag" && "$VVP" -n tb_stream.vvp > tb_stream.log 2>&1)
+    if grep -q "TB PASS" "$tag/tb_stream.log" && ! grep -q "ERROR" "$tag/tb_stream.log"; then result "tb_stream $tag" 0
+    else grep -E "ERROR|FAIL" "$tag/tb_stream.log" | head -20; result "tb_stream $tag" 1; fi
+    grep "payload rate" "$tag/tb_stream.log" | sed 's/^/     /'
+    check "check_stream_$tag" python3 "$here/check_stream.py" "$tag/packets.txt" "$tag/producer.txt" 0xe 0:3,1:7
+}
+
+echo "== packetizer + FX2 model (tb_stream)"
+run_stream dly4
+check mutate_check python3 "$here/mutate_check.py" dly4/packets.txt dly4/producer.txt 0xe 0:3,1:7
+if [ "${1:-}" != "quick" ]; then
+    run_stream dly1_seed2 -Ptb_stream.FLAG_DLY=1 -Ptb_stream.SEED=2
+fi
+
+echo "== pin monitor image (tb_pinmon)"
+bench tb_pinmon tb_pinmon.log "$here/tb_pinmon.v" "$p/pinmon.v" "$c/crc32_8.v" "$c/rec_fifo.v" "$c/pkt_in.v" \
+    "$c/i2c_slave.v" "$c/regs_common.v" "$c/testsrc.v" "$c/fx2_model.v"
+check check_pinmon python3 "$here/check_pinmon.py" pinmon_packets.txt pinmon_i2c.txt
+
+echo "$summary"
+if [ $fail -ne 0 ]; then echo "SIM FAIL"; exit 1; fi
+echo "SIM PASS"

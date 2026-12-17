@@ -39,6 +39,7 @@
 - [playout.md](playout.md): MarvinPlayoutDV, DV/HDV playout and a virtual deck over files (usage, timing model, test plan).
 - [playout-analog.md](playout-analog.md): MarvinPlayoutAnalog, analog (composite / S-Video / line audio) playout from uncompressed video (usage, limits, USB bandwidth).
 - [rawcap.md](rawcap.md): MarvinRawCapture, raw SAA7113 ADC samples (bypass mode) and line audio with our own FPGA design, for software decoders (700-USB).
+- [fpga-tool.md](fpga-tool.md): MarvinFpgaTool, the developer tool for our own FPGA images (load with the lint gate, registers, the EP 0x82 + 0x86 packet stream, rate and stall tests, pin monitor); the stream format is [handoff/stream-format.md](handoff/stream-format.md).
 - [handoff/analog-playout-re.md](handoff/analog-playout-re.md), [handoff/adv717x-reference.md](handoff/adv717x-reference.md): the reverse engineering and the ADV7179 encoder reference behind it.
 - [handoff/playout-feasibility.md](handoff/playout-feasibility.md): the vendor-driver analysis behind it (isochronous
   transmit on EP 0x06, AV/C target), analog playout; the device side has not run on hardware.

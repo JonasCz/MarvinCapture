@@ -400,6 +400,22 @@ if(EXISTS ${CMAKE_SOURCE_DIR}/src/api/pin_api.c)
             VERBATIM)
     endif()
 
+    # MarvinFpgaTool: developer tool for our own FPGA images (docs/fpga-tool.md): load with the lint
+    # gate, registers, the EP 0x82 + 0x86 packet stream, rate test, pin monitor. Not in the GUIs.
+    add_executable(MarvinFpgaTool src/cli/marvin_fpga.c)
+    target_link_libraries(MarvinFpgaTool PRIVATE pinnacle_devsel pinnacle_core pinnacle_engine_pure
+        Threads::Threads)
+    if(WIN32)
+        target_link_options(MarvinFpgaTool PRIVATE -static-libgcc -Wl,-Bstatic -lwinpthread -Wl,-Bdynamic)
+    endif()
+    if(APPLE AND DEFINED _pin_libusb_id AND DEFINED _pin_libusb_name)
+        add_custom_command(TARGET MarvinFpgaTool POST_BUILD
+            COMMAND install_name_tool -change ${_pin_libusb_id}
+                @loader_path/${_pin_libusb_name} $<TARGET_FILE:MarvinFpgaTool>
+            COMMAND codesign --force --sign - $<TARGET_FILE:MarvinFpgaTool>
+            VERBATIM)
+    endif()
+
     # MarvinPlayoutDV: DV/HDV playout and the virtual deck, and MarvinPlayoutAnalog: analog
     # playout from uncompressed video (docs/playout-analog.md), separate programs
     # (src/playout, docs/playout.md).

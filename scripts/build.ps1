@@ -119,6 +119,7 @@ Copy-Item (Join-Path $core 'MarvinCaptureCLI.exe') $dist -Force
 Copy-Item (Join-Path $core 'MarvinPlayoutDV.exe') $dist -Force   # links the core statically, finds firmware\ next to itself
 Copy-Item (Join-Path $core 'MarvinPlayoutAnalog.exe') $dist -Force   # likewise
 Copy-Item (Join-Path $core 'MarvinRawCapture.exe') $dist -Force   # likewise (docs\rawcap.md)
+Copy-Item (Join-Path $core 'MarvinFpgaTool.exe') $dist -Force     # developer tool for own FPGA images (docs\fpga-tool.md)
 Copy-Item (Join-Path $core 'marvin-core.dll') $dist -Force
 # The software video decoder, one DLL per CPU level (x86-64-v3 / v2); only built when rustup with a
 # nightly toolchain and the x86_64-pc-windows-gnu target is there (CMake option PIN_BUILD_DECODER).

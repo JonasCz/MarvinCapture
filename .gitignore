@@ -63,6 +63,8 @@ packaging/
 docs/board-photos-highres/
 docs/datasheets/
 fpga/rawcap/out/
+fpga/pinmon/out/
+fpga/sim/out/
 
 # --- Decoder test captures (decode/captures) ---------------------------------
 # Raw captures (GBs) stay local; only the folders' README.txt files are committed.
