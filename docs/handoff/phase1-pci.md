@@ -335,3 +335,79 @@ with off reason b3 (GNT# readback: pad 125 is not GNT#), or any USB / enumeratio
    order (pciprobe.qsf), lint, load; `pci-scan` must now return 581111c1 directly and `pci-discover
    --mem` must solve every non-guessed bit as identity. Then step 3 of section 9 (Command, OHCI reads
    in true order) with `pci` ops.
+
+### First hardware results on the 500 (2026-12-17, pciprobe crc 6cdaf023, FireWire unplugged)
+
+Every session ended clean (no fault, control 01 at the end, back to alt 3); the six control lines idle
+high, pad 124 (FLAGD) 0. The first configuration read ever (`cfgrd 00000004`) returned 02900000
+(Status 0290, Command 0) with DEVSEL# at edge 2 and TRDY# + STOP# together (disconnect with data):
+a textbook trace. Then, over several sessions, the same addresses alternated between ok and **target
+abort** (DEVSEL# at edge 2, then STOP# without TRDY#, AD not driven by the chip): e.g. 00000004 TA,
+00000000 ok 581111c1, 80000004 ok, 80000008 ok 0c001061, 80000010 ok 00000000.
+
+**Interpretation (fits every read):**
+
+- **Address parity.** PAR is not driven. Every result fits "the FW3226 target-aborts when AD + C/BE#
+  + PAR of the address phase has odd parity" (Command bit 6 is 0, so per PCI 2.2 it should ignore it;
+  it does not), with PAR keeping the level the FW3226 last drove: after an ok read, parity(data) (C/BE#
+  of the data phase 0000). Session E checked step by step: start PAR 0; 80000004 (even) ok, data
+  02900000 -> PAR 1; 80000000 (odd) ok -> 581111c1 -> PAR 0; 00000000 ok; 80000008 ok (0c001061 -> 0);
+  80000010 ok (0 -> 0); 00000004 (odd) TA. Sessions C/D the same. `tests/engine/test_pin_pci.c`
+  replays these against the model. Bit 31 is not special: it only flips the parity.
+- **IDSEL is not on an AD line we drive**: 00000000 (no AD pad high) is claimed. It is strapped or
+  driven from elsewhere, so a type 0 configuration cycle is always selected; there is no IDSEL scan to
+  do. The discovery now starts with that read and only scans when it master-aborts.
+- **All 32 pads are AD lines** driven by the FW3226 in read data phases: each reads 0 in some ok read
+  (581111c1 has 22 zeros), while an undriven pad reads 1. So 123 is not PRST# (high in alt 1) and not a
+  directly driven IDSEL.
+- **The AD order:** every ok read came back exactly as the data sheet value in pad order. With the
+  address decoding (pads 2/3/4 select registers 04/08/10) that proves AD0-4, AD15, AD20, AD22-25 and
+  leaves the rest consistent with the pad-order guess; the discovery solves the rest.
+- **PAR has to be driven** for the dv image: memory cycles have fixed addresses (no filler bit), the
+  FW3226 as a master checks our target's read data, and the floating-PAR trick depends on charge being
+  held for milliseconds. The PAR pad is not known: 126 is the candidate (input in the vendor image).
+  Check in a pciprobe trace: in the clock after a successful read's data phase, `p126` should equal the
+  data's parity (581111c1 -> 0, 02900000 -> 1) and keep it. Driving it needs a new image with 126 in the
+  allow-list, a review, and the lint.
+
+**Host changes:** `pin_pci_par_cycle` (src/engine/pin_pci.c) predicts PAR and makes each configuration
+address match it with a filler pad (AD15, else AD22/23/24), retries once with the other parity after a
+target abort, and puts "setter" configuration reads before memory cycles. `pci-scan` (rewritten: no-pad
+read, per-pad ok/TA/MA counts, `--repeat`, `--no-par`), `pci-discover` (IDSEL strapped or scanned) and
+`pci --par` use it.
+
+**Next read-only steps (no write, no memory cycle):**
+
+1. `pci cfgrd 0 cfgrd 8000 cfgrd 0 cfgrd 4 cfgrd 8004 cfgrd 4 cfgrd 8004 cfgrd 0 cfgrd 8000 cfgrd 8 cfgrd 8008
+   --trace /tmp/par.txt --post 500 --change`: raw, pad 15 (AD15, ignored by the decode) as the parity
+   flip. The rule to check: an address phase is accepted iff parity(address) = PAR (C/BE# 1010 is even),
+   and after an ok read PAR = parity(its data). So: exactly one of the first two is ok (PAR 0 after
+   either); `0` ok; `4` TA; `8004` ok, with Status bit 11 (signaled target abort) now probably set:
+   0a900000 (even: PAR 0) -> the next `4` TA again (with 02900000 it would be ok); `8004` ok; `0` ok;
+   `8000` TA; `8` TA; `8008` ok 0c001061. Every line must follow from the one before it by the rule.
+   In the trace, check p126 one clock after each ok read's data phase (= that data's parity if 126 is PAR).
+2. `pci-scan --repeat 3 --trace /tmp/scan.txt --change`: "no pad" ok; pads 2-7 "another register",
+   pads 8-10 master abort (function number) or IDs, the rest IDs; 0 target aborts left after the retries.
+3. `pci-discover --out /tmp/admap-cfg.txt --trace /tmp/disc.txt --trig fault,off` (configuration reads
+   plus the one BAR0 all-ones write the plan allows; `--mem` only after review).
+
+### 12.x Hardware results, 2026-12-17 (500-USB, FireWire unplugged, pciprobe crc 6cdaf023)
+
+- Every session ended clean: no fault, layer off, alt 3. Waveforms in the trace follow PCI 2.2 (DEVSEL#
+  on edge 2 = medium decode, TRDY# + STOP# together = disconnect with data, AD turnaround correct).
+- **FW3226 identity:** register 0 = 0x581111C1 (Agere FW322), 08 = 0x0C001061 (class 0C0010, revision
+  0x61), 04 = 0x02900000 after reset, BAR0 = 0 before sizing.
+- **IDSEL is strapped:** a type-0 read with no AD pad high is claimed. No IDSEL pad exists.
+- **Address parity:** PAR is never driven by us, and the FW3226 target-aborts every address phase
+  with odd parity (even with Command bit 6 off; Status then shows bits 15 and 11, 0x8A90). The PAR
+  line holds the level the FW3226 last drove (the parity of its last read data; 0 after a target
+  abort). Pad 126 stays 1 through odd-parity data, so **126 is not PAR**; PAR probably does not
+  reach the FPGA at all (the vendor image never drives it either). The host predicts PAR and fixes
+  config addresses with an ignored filler bit (AD15/22-24); memory cycles need setter reads.
+  Raw test (11 reads) and `pci-scan --repeat 3` (93 cycles, 0 mispredictions) confirm the rule.
+- **AD order:** the scan matches the pad-order guess exactly (pads 2-7 register bits, 8-10 function
+  bits = master abort, 11-31 ignored). `pci-discover` (config only) proves 19 of 32 AD lines; the
+  other 13 are pad-order guesses, consistent with every read so far.
+- Open: `pci-discover --mem` (writes OHCI scratch registers, restores them; needs the owner's OK)
+  to prove the rest; for the dv image, data parity on DMA reads from our target is ignored by the
+  FW3226 while Parity Error Response is off, so not driving PAR is workable.

@@ -180,6 +180,41 @@ uint32_t pin_pcimap_to_pad(const pin_pcimap_t *m, uint32_t v, int *ok);
 /* pad order -> true value; *ok = 0 when a set pad's bit is not known (may be NULL) */
 uint32_t pin_pcimap_from_pad(const pin_pcimap_t *m, uint32_t v, int *ok);
 
+/* ------------------------------------------------------------------ address parity
+
+Measured on the 500 (2026-12-17): PAR is not driven (pciprobe has no PAR pad), and the FW3226
+target-aborts a cycle whose address phase has wrong parity (DEVSEL# at edge 2, then STOP# without
+TRDY#), Command bit 6 off or not. The undriven PAR line keeps the level last driven on it, which is the
+FW3226's PAR after its last read data phase: parity(data) ^ parity(C/BE# of that data phase). So the
+host predicts PAR and makes each address phase match it:
+  - configuration cycles: a filler pad, one of the measured anchors AD15 / AD22 / AD23 / AD24 (above
+    AD10, so a type 0 configuration decode ignores it; IDSEL is not on them), set or cleared;
+  - other cycles (fixed addresses): first a "setter" configuration read whose data has the parity
+    wanted (reads of registers 00, 04, 08, ... until one fits).
+A target abort is retried once with the other parity. pin_pci_par_cycle does all this around a
+callback that runs one raw cycle. */
+
+int pin_pci_parity32(uint32_t v);
+
+typedef struct {
+    int known, value;          /* the PAR level predicted for the next address phase */
+    unsigned cycles, flips, retries, setters, mispredicts;
+    uint32_t cfg_base;         /* set by the caller: added to setter reads (the IDSEL pad, if IDSEL is on an
+                                * AD line: pin_pcidisc_cfg_base) */
+    uint32_t setter_addr[2];   /* a configuration read that left PAR = 0 / 1 */
+    int setter_ok[2];
+} pin_pci_par_t;
+
+/* runs one raw cycle; returns 0, or nonzero on a transport error (the PCI result is in *r) */
+typedef int (*pin_pci_cycle_fn)(void *user, uint8_t cmd, uint8_t be, uint8_t flags, uint32_t addr,
+                                uint32_t data, pin_pci_reply_t *r);
+
+/* One cycle with the parity handling above. filler: 1 = a configuration cycle that may get a filler
+ * pad, 0 = none (a setter read first if needed). *sent (may be NULL) = the address actually used on
+ * the last attempt. Returns the callback's error, else 0 (r->status: the result after any retry). */
+int pin_pci_par_cycle(pin_pci_par_t *p, pin_pci_cycle_fn fn, void *user, uint8_t cmd, uint8_t be, uint8_t flags,
+                      uint32_t addr, uint32_t data, int filler, pin_pci_reply_t *r, uint32_t *sent);
+
 /* ------------------------------------------------------------------ AD order discovery */
 
 /* What the FW3226 is expected to contain: configuration space defaults from the FW322 data sheets
@@ -195,6 +230,7 @@ typedef struct {
 typedef struct {
     uint8_t cmd, be, flags;
     uint32_t addr, data;      /* pad order */
+    int filler;               /* configuration cycle: pin_pci_par_cycle may set a filler pad (see there) */
     char what[64];            /* for the log */
 } pin_pci_req_t;
 
@@ -202,7 +238,8 @@ typedef struct {
     pin_pcidisc_opts_t opt;
     pin_pcimap_t map;
     int stage, idx, sub;
-    int idsel_pad;
+    int idsel_pad;             /* -1: none found */
+    int idsel_strapped;        /* a type 0 cycle with no AD pad high is claimed: IDSEL is not on an AD line */
     uint32_t id_data;
     uint8_t cls[PIN_PCI_NAD];  /* 0 -, 1 register number (AD2-7), 2 function (AD8-10), 3 ignored (high) */
     int r_pad[6], nr, nf;
@@ -227,6 +264,8 @@ void pin_pcidisc_init(pin_pcidisc_t *d, const pin_pcidisc_opts_t *o);
  * -1: failed (d->msg). */
 int pin_pcidisc_next(pin_pcidisc_t *d, pin_pci_req_t *req);
 void pin_pcidisc_reply(pin_pcidisc_t *d, unsigned status, uint32_t data);
+/* the address bits every configuration cycle needs (the IDSEL pad, or 0 when IDSEL is strapped) */
+uint32_t pin_pcidisc_cfg_base(const pin_pcidisc_t *d);
 /* number of pads solved (32 = the whole map) */
 int pin_pcidisc_solved(const pin_pcidisc_t *d);
 /* qsf lines for marvin700_pins.qsf ("set_location_assignment PIN_n -to pci_ad[b]"). Solved bits as

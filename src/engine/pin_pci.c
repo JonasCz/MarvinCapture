@@ -184,6 +184,123 @@ void pin_pci_sample_decode(const uint8_t b[PIN_PCI_SAMPLE_BYTES], pin_pci_sample
 #undef SB
 }
 
+/* ------------------------------------------------------------------ address parity */
+
+int pin_pci_parity32(uint32_t v)
+{
+    v ^= v >> 16;
+    v ^= v >> 8;
+    v ^= v >> 4;
+    v ^= v >> 2;
+    v ^= v >> 1;
+    return (int)(v & 1);
+}
+
+/* the PAR level an address phase needs: even parity over AD, C/BE# (= the command) and PAR */
+static int par_need(uint32_t addr, uint8_t cmd)
+{
+    return pin_pci_parity32(addr) ^ pin_pci_parity32(cmd & 0xfu);
+}
+
+static const int g_filler_pads[4] = { 15, 22, 23, 24 };
+
+static int run_raw(pin_pci_par_t *p, pin_pci_cycle_fn fn, void *user, uint8_t cmd, uint8_t be, uint8_t flags,
+                   uint32_t a, uint32_t data, pin_pci_reply_t *r)
+{
+    p->cycles++;
+    int rc = fn(user, cmd, be, flags, a, data, r);
+    if (rc)
+        return rc;
+    if (r->status == PIN_PCI_ST_OK) {
+        if (p->known && p->value != par_need(a, cmd))
+            p->mispredicts++;
+        if (!(cmd & 1))   /* a read: the target drove PAR for its data phase */
+            p->value = pin_pci_parity32(r->data) ^ pin_pci_parity32((uint32_t)(~be & 0xfu));
+        else              /* a write: nobody drives PAR; it kept the level the address phase needed */
+            p->value = par_need(a, cmd);
+        p->known = 1;
+    } else if (r->status == PIN_PCI_ST_TABORT) {
+        p->value = !par_need(a, cmd);   /* (if parity was the reason) */
+        p->known = 1;
+    }
+    return 0;
+}
+
+static int cfg_with_filler(pin_pci_par_t *p, pin_pci_cycle_fn fn, void *user, uint8_t cmd, uint8_t be,
+                           uint8_t flags, uint32_t addr, uint32_t data, pin_pci_reply_t *r, uint32_t *sent)
+{
+    int fpad = -1;
+    for (int i = 0; i < 4; i++)
+        if (!(addr >> g_filler_pads[i] & 1)) {
+            fpad = g_filler_pads[i];
+            break;
+        }
+    uint32_t a = addr;
+    if (fpad >= 0 && p->known && par_need(a, cmd) != p->value) {
+        a ^= 1u << fpad;
+        p->flips++;
+    }
+    int rc = run_raw(p, fn, user, cmd, be, flags, a, data, r);
+    if (!rc && r->status == PIN_PCI_ST_TABORT && fpad >= 0) {
+        a ^= 1u << fpad;
+        p->retries++;
+        rc = run_raw(p, fn, user, cmd, be, flags, a, data, r);
+    }
+    if (sent)
+        *sent = a;
+    return rc;
+}
+
+int pin_pci_par_cycle(pin_pci_par_t *p, pin_pci_cycle_fn fn, void *user, uint8_t cmd, uint8_t be, uint8_t flags,
+                      uint32_t addr, uint32_t data, int filler, pin_pci_reply_t *r, uint32_t *sent)
+{
+    if (filler)
+        return cfg_with_filler(p, fn, user, cmd, be, flags, addr, data, r, sent);
+    int rc = 0;
+    for (int attempt = 0; attempt < 2; attempt++) {
+        int want = par_need(addr, cmd);
+        /* setter reads until PAR = want: first the address that gave that parity last time, then
+         * configuration reads with one or two of the pads 2..31 high (whatever registers they select) */
+        for (int t = -1; t < 30 + 30 * 29 / 2 && (!p->known || p->value != want); t++) {
+            uint32_t sa;
+            if (t < 0) {
+                if (!p->setter_ok[want])
+                    continue;
+                sa = p->setter_addr[want];
+            } else if (t < 30) {
+                sa = 1u << (t + 2);
+            } else {
+                int q = t - 30, i = 2;   /* pair number q of the pairs 2 <= i < j <= 31 */
+                while (i < 31 && q >= 31 - i) {
+                    q -= 31 - i;
+                    i++;
+                }
+                if (i >= 31)
+                    break;
+                sa = 1u << i | 1u << (i + 1 + q);
+            }
+            pin_pci_reply_t sr;
+            p->setters++;
+            if ((rc = cfg_with_filler(p, fn, user, PIN_PCI_CMD_CFG_RD, 0xf, PIN_PCI_FLAGS_CFG, sa | p->cfg_base, 0, &sr,
+                                      NULL)))
+                return rc;
+            if (sr.status == PIN_PCI_ST_OK) {
+                p->setter_addr[p->value] = sa;
+                p->setter_ok[p->value] = 1;
+            }
+        }
+        if ((rc = run_raw(p, fn, user, cmd, be, flags, addr, data, r)))
+            return rc;
+        if (r->status != PIN_PCI_ST_TABORT)
+            break;
+        p->retries++;
+        p->value = !want;   /* force the other way: the setter runs again */
+    }
+    if (sent)
+        *sent = addr;
+    return rc;
+}
+
 /* ------------------------------------------------------------------ map */
 
 static int popcount32(uint32_t v)
@@ -507,7 +624,7 @@ void pin_pcidisc_init(pin_pcidisc_t *d, const pin_pcidisc_opts_t *o)
         d->opt = *o;
     pin_pcimap_init(&d->map);
     d->idsel_pad = -1;
-    d->idx = 2;   /* the scan skips the AD0/AD1 anchors (they would make a type 1 / reserved cycle) */
+    d->idx = -1;  /* first a read with no AD pad high; the scan (if needed) skips the AD0/AD1 anchors */
 }
 
 static void req_cfg(pin_pci_req_t *r, int wr, uint32_t addr, uint32_t data, uint8_t be, const char *what)
@@ -515,6 +632,7 @@ static void req_cfg(pin_pci_req_t *r, int wr, uint32_t addr, uint32_t data, uint
     r->cmd = wr ? PIN_PCI_CMD_CFG_WR : PIN_PCI_CMD_CFG_RD;
     r->be = be;
     r->flags = PIN_PCI_FLAGS_CFG;
+    r->filler = 1;
     r->addr = addr;
     r->data = data;
     snprintf(r->what, sizeof(r->what), "%s", what);
@@ -530,6 +648,8 @@ static void req_mem(pin_pci_req_t *r, int wr, uint32_t addr, uint32_t data, cons
     snprintf(r->what, sizeof(r->what), "%s", what);
 }
 
+#define IDS(d) ((d)->idsel_pad >= 0 ? 1u << (d)->idsel_pad : 0u)
+
 /* pad-order address of config register `reg` (true order), from the solved pads; -1 if unknown */
 static int cfg_addr(const pin_pcidisc_t *d, unsigned reg, uint32_t *addr)
 {
@@ -537,7 +657,7 @@ static int cfg_addr(const pin_pcidisc_t *d, unsigned reg, uint32_t *addr)
     uint32_t a = pin_pcimap_to_pad(&d->map, reg, &ok);
     if (!ok)
         return -1;
-    *addr = a | 1u << d->idsel_pad;
+    *addr = a | IDS(d);
     return 0;
 }
 
@@ -636,20 +756,29 @@ int pin_pcidisc_next(pin_pcidisc_t *d, pin_pci_req_t *req)
     for (;;) {
         switch (d->stage) {
         case D_SCAN:
+            if (d->idx < 0) {
+                req_cfg(req, 0, 0, 0, 0xf, "register 0 with no AD pad high (IDSEL strapped?)");
+                break;
+            }
             if (d->idx < PIN_PCI_NAD) {
                 char w[64];
                 snprintf(w, sizeof(w), "IDSEL scan: pad %d (FPGA %u)", d->idx, pin_pci_ad_pin[d->idx]);
                 req_cfg(req, 0, 1u << d->idx, 0, 0xf, w);
                 break;
             }
-            if (d->idsel_pad < 0)
-                return dfail(d, "IDSEL scan: no pad answered (PRST# released? alt 1, Trhfa waited?)");
-            if (pin_pcimap_restrict(&d->map, (unsigned)d->idsel_pad, 0xfffff800u) < 0)
-                return dfail(d, "IDSEL pad %d is an anchor below AD11", d->idsel_pad);
+            if (d->idsel_strapped) {
+                dlog(d, "IDSEL: not on an AD line (a cycle with no AD pad high is claimed); IDs read %08x "
+                     "(pad order)\n", d->id_data);
+            } else {
+                if (d->idsel_pad < 0)
+                    return dfail(d, "IDSEL scan: no pad answered (PRST# released? alt 1, Trhfa waited?)");
+                if (pin_pcimap_restrict(&d->map, (unsigned)d->idsel_pad, 0xfffff800u) < 0)
+                    return dfail(d, "IDSEL pad %d is an anchor below AD11", d->idsel_pad);
+                dlog(d, "IDSEL: pad %d (FPGA %u); IDs read %08x (pad order)\n", d->idsel_pad,
+                     pin_pci_ad_pin[d->idsel_pad], d->id_data);
+            }
             if (apply(d, d->id_data, 0x581111c1, 0xffffffffu, "IDs (register 0)"))
                 return -1;
-            dlog(d, "IDSEL: pad %d (FPGA %u); IDs read %08x (pad order)\n", d->idsel_pad,
-                 pin_pci_ad_pin[d->idsel_pad], d->id_data);
             d->stage = D_SINGLE;
             d->idx = 0;
             continue;
@@ -658,8 +787,8 @@ int pin_pcidisc_next(pin_pcidisc_t *d, pin_pci_req_t *req)
                 d->idx++;
             if (d->idx < PIN_PCI_NAD) {
                 char w[64];
-                snprintf(w, sizeof(w), "register-number pads: IDSEL + pad %d", d->idx);
-                req_cfg(req, 0, 1u << d->idsel_pad | 1u << d->idx, 0, 0xf, w);
+                snprintf(w, sizeof(w), "register-number pads: pad %d", d->idx);
+                req_cfg(req, 0, IDS(d) | 1u << d->idx, 0, 0xf, w);
                 break;
             }
             {
@@ -699,7 +828,7 @@ int pin_pcidisc_next(pin_pcidisc_t *d, pin_pci_req_t *req)
             while (d->idx < 64 && popcount32((uint32_t)d->idx) < 2)
                 d->idx++;
             if (d->idx < 64) {
-                uint32_t a = 1u << d->idsel_pad;
+                uint32_t a = IDS(d);
                 for (int i = 0; i < 6; i++)
                     if (d->idx >> i & 1)
                         a |= 1u << d->r_pad[i];
@@ -856,7 +985,7 @@ int pin_pcidisc_next(pin_pcidisc_t *d, pin_pci_req_t *req)
             int p19 = pin_pcimap_pad_of(im, 19), p2 = pin_pcimap_pad_of(im, 2);
             if (p19 >= 0 && p2 >= 0)
                 for (int o = 0; o < d->nobs; o++)
-                    if (d->obs[o].addr == (1u << d->idsel_pad | 1u << p2)) {
+                    if (d->obs[o].addr == (IDS(d) | 1u << p2)) {
                         d->int_status = (int)(d->obs[o].data >> p19 & 1);
                         dlog(d, "Status INT_STATUS (INTA# pending) at the register-number probe: %d%s\n", d->int_status,
                              im == &d->guess ? " (AD19 from the guess)" : "");
@@ -876,6 +1005,18 @@ void pin_pcidisc_reply(pin_pcidisc_t *d, unsigned status, uint32_t data)
 {
     switch (d->stage) {
     case D_SCAN:
+        if (d->idx < 0) {
+            if (status == PIN_PCI_ST_OK) {
+                d->idsel_strapped = 1;
+                d->id_data = data;
+                d->idx = PIN_PCI_NAD;   /* no scan */
+            } else if (status == PIN_PCI_ST_MABORT) {
+                d->idx = 2;
+            } else {
+                dfail(d, "register 0 with no AD pad high: %s (with both address parities)", pin_pci_status_text(status));
+            }
+            return;
+        }
         if (status == PIN_PCI_ST_OK) {
             if (d->idsel_pad >= 0) {
                 dfail(d, "IDSEL scan: pads %d and %d both answer", d->idsel_pad, d->idx);
@@ -1027,6 +1168,11 @@ void pin_pcidisc_reply(pin_pcidisc_t *d, unsigned status, uint32_t data)
     default:
         return;
     }
+}
+
+uint32_t pin_pcidisc_cfg_base(const pin_pcidisc_t *d)
+{
+    return IDS(d);
 }
 
 int pin_pcidisc_solved(const pin_pcidisc_t *d)

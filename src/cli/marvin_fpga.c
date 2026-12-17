@@ -125,17 +125,21 @@ static void usage(void)
 "  pci-status     pciprobe image (design e): control, status word, fault, switched-off reasons,\n"
 "                 the bus lines now, tunnel counters (alt 3; no PCI cycle)\n"
 "  pci-off        switch the PCI layer off (register 3b, then control 0)\n"
-"  pci-scan [--trhfa MS] [--trace FILE [--trig T] [--post N] [--change]]\n"
-"                 PCI session (below): the IDSEL scan, a configuration read of register 0 with each\n"
-"                 AD pad (2..31, pad order) high alone; exactly one pad must answer\n"
+"  pci-scan [--no-par] [--repeat N] [--trhfa MS] [--trace FILE [--trig T] [--post N] [--change]]\n"
+"                 PCI session (below): configuration reads with no AD pad high, then with each AD\n"
+"                 pad (2..31, pad order) high alone, N times each; counts ok / target abort /\n"
+"                 master abort and classifies the pads. Address parity is matched to the predicted\n"
+"                 PAR (PAR is not driven; filler pad AD15/22/23/24, retry on target abort) unless\n"
+"                 --no-par\n"
 "  pci-discover [--mem] [--out FILE] [--trhfa MS] [--trace FILE ...]\n"
 "                 PCI session: the AD bit-order discovery (docs/handoff/phase1-pci.md section 7):\n"
 "                 scan, register-number pads, all 64 register combinations, BAR0 sizing; --mem also\n"
 "                 the memory stage (interrupt line, Command = memory enable, IntMaskClear, OHCI\n"
 "                 registers read or written and restored). Prints the map as qsf lines (--out FILE)\n"
-"  pci OP.. [--no-retry] [--trhfa MS] [--trace FILE ...]\n"
+"  pci OP.. [--par] [--no-retry] [--trhfa MS] [--trace FILE ...]\n"
 "                 PCI session running the ops in order (hex, AD in pad order as on the pads):\n"
 "                 cfgrd A, cfgwr A D[:BE], memrd A, memwr A D[:BE], status, delay N (IFCLK, hex, <= 1000000)\n"
+"                 raw as typed; --par: the parity handling of pci-scan (the address used is printed)\n"
 "  pci-trace [--out FILE]\n"
 "                 the trace buffer as it is (text, or VCD for FILE.vcd)\n"
 "                 PCI session = image check, streams off, layer off and unfaulted, alt 1 (the FX2\n"
@@ -195,6 +199,8 @@ typedef struct {
     /* PCI (pciprobe) */
     unsigned trhfa_ms;            /* 0: default */
     int mem, change, noretry;
+    int no_par, use_par;          /* pci-scan --no-par; pci --par */
+    unsigned repeat;
     const char *trace;            /* --trace FILE: arm before the ops, write after */
     unsigned trig_mask, post;
 } opts_t;
@@ -253,6 +259,9 @@ static int parse_opts(int argc, char **argv, int i, opts_t *o, const char **pos,
         else if (!strcmp(a, "--mem")) o->mem = 1;
         else if (!strcmp(a, "--change")) o->change = 1;
         else if (!strcmp(a, "--no-retry")) o->noretry = 1;
+        else if (!strcmp(a, "--no-par")) o->no_par = 1;
+        else if (!strcmp(a, "--par")) o->use_par = 1;
+        else if (!strcmp(a, "--repeat")) { NEEDV(); o->repeat = (unsigned)atoi(v); }
         else if (!strcmp(a, "--trace")) { NEEDV(); o->trace = v; }
         else if (!strcmp(a, "--post")) { NEEDV(); o->post = (unsigned)atoi(v); }
         else if (!strcmp(a, "--trig")) {
@@ -1798,30 +1807,101 @@ static int pci_session(devctx_t *d, const opts_t *o, pci_body_fn body, const cha
     return code;
 }
 
+/* raw cycle for the parity executor (pin_pci_par_cycle) */
+static int probe_cycle_cb(void *user, uint8_t cmd, uint8_t be, uint8_t flags, uint32_t addr, uint32_t data,
+                          pin_pci_reply_t *r)
+{
+    if (pinnacle_pciprobe_cycle((pinnacle_pciprobe_t *)user, cmd, be, flags, addr, data, r) != PINNACLE_OK)
+        return -1;
+    if (g_debug)
+        fprintf(stderr, "    cycle cmd %x be %x addr %08x data %08x -> %s, data %08x\n", cmd, be, addr, data,
+                pin_pci_status_text(r->status), r->data);
+    return 0;
+}
+
+/* one configuration read: with the parity handling (filler pad, retry on target abort), or raw */
+static int scan_read(pinnacle_pciprobe_t *p, pin_pci_par_t *par, int raw, uint32_t addr, pin_pci_reply_t *r,
+                     uint32_t *sent)
+{
+    if (raw) {
+        *sent = addr;
+        return probe_cycle_cb(p, PIN_PCI_CMD_CFG_RD, 0xf, PIN_PCI_FLAGS_CFG, addr, 0, r);
+    }
+    return pin_pci_par_cycle(par, probe_cycle_cb, p, PIN_PCI_CMD_CFG_RD, 0xf, PIN_PCI_FLAGS_CFG, addr, 0, 1, r, sent);
+}
+
+/* The pad scan. PAR is not driven and the FW3226 target-aborts address-parity errors (src/engine/pin_pci.h),
+ * so each read gets the parity handling unless --no-par. First register 0 with no AD pad high: if the
+ * FW3226 claims it, IDSEL is not on an AD line (strapped). Then per pad 2..31 a read with that pad
+ * alone (and --repeat N times): ok / master abort / target abort counts, the data; classes:
+ * "IDs" (data = register 0's: an address bit the decode ignores, or IDSEL), "other register"
+ * (a register-number pad AD2-7), "master abort" (function number AD8-10, or IDSEL when not strapped). */
 static int body_scan(pinnacle_pciprobe_t *p, const opts_t *o, const char **pos, int npos)
 {
-    (void)o;
     (void)pos;
     (void)npos;
-    int hits = 0;
-    printf("IDSEL scan: type 0 configuration read of register 0 with one AD pad high (pad order, FPGA pin)\n");
-    for (unsigned k = 2; k < PIN_PCI_NAD && !g_stop; k++) {
-        pin_pci_reply_t r;
-        if (pinnacle_pciprobe_cycle(p, PIN_PCI_CMD_CFG_RD, 0xf, PIN_PCI_FLAGS_CFG, 1u << k, 0, &r) != PINNACLE_OK)
-            return EXIT_DEVICE;
-        char w[32];
-        snprintf(w, sizeof(w), "pad %2u (%3u)", k, pin_pci_ad_pin[k]);
-        if (r.status == PIN_PCI_ST_OK) {
-            hits++;
-            printf("%s: ANSWERS, DEVSEL# edge %u, data (pad order) %08x\n", w, r.lat & 7, r.data);
-        } else {
-            printf("%s: %s\n", w, pin_pci_status_text(r.status));
-            if (r.status != PIN_PCI_ST_MABORT)
-                return EXIT_CHECK;   /* refused / fault: stop at once */
+    pin_pci_par_t par;
+    memset(&par, 0, sizeof(par));
+    int raw = o->no_par, rep = o->repeat ? (int)o->repeat : 1;
+    pin_pci_reply_t r;
+    uint32_t sent, id = 0;
+    int have_id = 0, nok = 0, nta = 0, nma = 0;
+    printf("pad scan: configuration reads with one AD pad high (pad order, FPGA pin), %s, %d time%s each\n",
+           raw ? "raw (no parity handling)" : "address parity matched to the predicted PAR (filler pad AD15/22/23/24, "
+                                              "retry on target abort)", rep, rep > 1 ? "s" : "");
+    for (int k = -1; k < (int)PIN_PCI_NAD && !g_stop; k++) {
+        if (k == 0 || k == 1)
+            continue;   /* AD0/AD1: type 1 / reserved */
+        int ok = 0, ta = 0, ma = 0, other = 0;
+        uint32_t d0 = 0, rtry0 = par.retries;
+        for (int i = 0; i < rep; i++) {
+            if (scan_read(p, &par, raw, k < 0 ? 0 : 1u << k, &r, &sent))
+                return EXIT_DEVICE;
+            if (r.status == PIN_PCI_ST_OK) {
+                if (!ok)
+                    d0 = r.data;
+                else if (r.data != d0)
+                    other++;
+                ok++;
+            } else if (r.status == PIN_PCI_ST_TABORT) {
+                ta++;
+            } else if (r.status == PIN_PCI_ST_MABORT) {
+                ma++;
+            } else {
+                printf("pad %2d: %s: stopped\n", k, pin_pci_status_text(r.status));
+                return EXIT_CHECK;
+            }
         }
+        nok += ok > 0;
+        nta += ta > 0 && !ok;
+        nma += ma == rep;
+        char w[32];
+        if (k < 0)
+            snprintf(w, sizeof(w), "no pad      ");
+        else
+            snprintf(w, sizeof(w), "pad %2d (%3u)", k, pin_pci_ad_pin[k]);
+        printf("%s: ok %d, target abort %d, master abort %d", w, ok, ta, ma);
+        if (!raw && par.retries != rtry0)
+            printf(" (%u parity retries)", par.retries - rtry0);
+        if (ok) {
+            printf(", data %08x%s", d0, other ? " (CHANGES between repeats)" : "");
+            if (k < 0) {
+                id = d0;
+                have_id = 1;
+                printf("  <- claimed with no AD pad high: IDSEL is not on an AD line");
+            } else if (have_id) {
+                printf("  %s", d0 == id ? "IDs (ignored address bit)" : "another register (AD2-7?)");
+            }
+        } else if (ma == rep) {
+            printf("  %s", k < 0 ? "(IDSEL on an AD line: the pad that answers is it)" : "(function number AD8-10, or not IDSEL)");
+        }
+        printf("\n");
     }
-    printf("%d pad(s) answered (exactly one expected: the IDSEL line)\n", hits);
-    return hits == 1 ? EXIT_OK : EXIT_CHECK;
+    if (!raw)
+        printf("parity: %u cycles, %u filler flips, %u retries after a target abort, %u mispredictions\n",
+               par.cycles, par.flips, par.retries, par.mispredicts);
+    printf("pads with an ok read: %d, only target aborts: %d, only master aborts: %d\n", nok, nta, nma);
+    return EXIT_OK;
 }
 
 static int body_discover(pinnacle_pciprobe_t *p, const opts_t *o, const char **pos, int npos)
@@ -1832,10 +1912,13 @@ static int body_discover(pinnacle_pciprobe_t *p, const opts_t *o, const char **p
     pin_pcidisc_opts_t opt = { .mem = o->mem };
     pin_pcidisc_init(&dd, &opt);
     pin_pci_req_t rq;
+    pin_pci_par_t par;
+    memset(&par, 0, sizeof(par));
     int rc, n = 0;
     while (!g_stop && (rc = pin_pcidisc_next(&dd, &rq)) == 1) {
         pin_pci_reply_t r;
-        if (pinnacle_pciprobe_cycle(p, rq.cmd, rq.be, rq.flags, rq.addr, rq.data, &r) != PINNACLE_OK)
+        par.cfg_base = pin_pcidisc_cfg_base(&dd);
+        if (pin_pci_par_cycle(&par, probe_cycle_cb, p, rq.cmd, rq.be, rq.flags, rq.addr, rq.data, rq.filler, &r, NULL))
             return EXIT_DEVICE;
         n++;
         if (g_debug || r.status > PIN_PCI_ST_MABORT)
@@ -1852,7 +1935,8 @@ static int body_discover(pinnacle_pciprobe_t *p, const opts_t *o, const char **p
     if (g_stop)
         return EXIT_CHECK;
     printf("%s", dd.log);
-    printf("%d PCI cycles\n", n);
+    printf("%d entries, %u PCI cycles (parity: %u filler flips, %u retries after a target abort, %u setter reads, "
+           "%u mispredictions)\n", n, par.cycles, par.flips, par.retries, par.setters, par.mispredicts);
     if (rc < 0) {
         printf("discovery FAILED: %s\n", dd.msg);
         return EXIT_CHECK;
@@ -1920,6 +2004,8 @@ static int pci_parse_ops(const char **pos, int npos)
 
 static int body_ops(pinnacle_pciprobe_t *p, const opts_t *o, const char **pos, int npos)
 {
+    static pin_pci_par_t ops_par;
+    memset(&ops_par, 0, sizeof(ops_par));
     for (int i = 0; i < npos && !g_stop;) {
         const char *op = pos[i];
         unsigned a = 0, dv = 0, be = 0xf;
@@ -1958,9 +2044,14 @@ static int body_ops(pinnacle_pciprobe_t *p, const opts_t *o, const char **pos, i
         }
         uint8_t cmd = cfg ? (wr ? PIN_PCI_CMD_CFG_WR : PIN_PCI_CMD_CFG_RD) : (wr ? PIN_PCI_CMD_MEM_WR : PIN_PCI_CMD_MEM_RD);
         uint8_t flags = (uint8_t)((cfg ? PIN_PCI_FLAGS_CFG : 0) | (o->noretry ? PIN_PCI_FLAGS_NO_RETRY : 0));
-        if ((st = pinnacle_pciprobe_cycle(p, cmd, (uint8_t)be, flags, a, dv, &r)) != PINNACLE_OK)
+        uint32_t sent = a;
+        if (o->use_par) {
+            if (pin_pci_par_cycle(&ops_par, probe_cycle_cb, p, cmd, (uint8_t)be, flags, a, dv, cfg, &r, &sent))
+                return EXIT_DEVICE;
+        } else if ((st = pinnacle_pciprobe_cycle(p, cmd, (uint8_t)be, flags, a, dv, &r)) != PINNACLE_OK) {
             return EXIT_DEVICE;
-        pci_print_reply(op, a, &r);
+        }
+        pci_print_reply(op, sent, &r);
         if (r.status > PIN_PCI_ST_RETRY) {
             fprintf(stderr, "error: %s; the remaining ops are not run\n", pin_pci_status_text(r.status));
             return EXIT_CHECK;

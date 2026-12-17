@@ -64,6 +64,8 @@ typedef struct {
     uint8_t intline;
     uint32_t atr, busopt, fair, irmatch, romhdr, romhdr0, intevent, intmask;
     int irq_risk, int_status, stuck_mask;
+    int par_check, par;        /* address parity: target abort on a mismatch; PAR keeps the last level */
+    unsigned n_ta;
     uint32_t intevent0;
     uint32_t salt;
     int bad_class;             /* the chip differs from the model */
@@ -107,7 +109,11 @@ static void chip_init(chip_t *c, int fn_decode, int size_bits)
     }
     for (int k = 0; k < 32; k++)
         c->pad_of_bit[c->bit_of_pad[k]] = k;
-    c->idsel_bit = 11 + (int)(rnd() % 21);
+    c->idsel_bit = (rnd() & 1) ? -1 : 11 + (int)(rnd() % 21);   /* -1: IDSEL strapped (as measured) */
+    while (c->idsel_bit == 15 || (c->idsel_bit >= 22 && c->idsel_bit <= 24))   /* not on a parity filler */
+        c->idsel_bit = 11 + (int)(rnd() % 21);
+    c->par_check = 1;
+    c->par = (int)(rnd() & 1);
     c->fn_decode = fn_decode;
     c->size_bits = size_bits;
     c->salt = rnd();
@@ -125,7 +131,7 @@ static void chip_init(chip_t *c, int fn_decode, int size_bits)
     c->intevent = c->intevent0 = rnd() & 0x6fff833fu;
 }
 
-static int chip_cycle(chip_t *c, uint8_t cmd, uint8_t be, uint32_t addr_pad, uint32_t data_pad, uint32_t *out)
+static int chip_cycle_raw(chip_t *c, uint8_t cmd, uint8_t be, uint32_t addr_pad, uint32_t data_pad, uint32_t *out)
 {
     uint32_t a = to_true(c, addr_pad), d = to_true(c, data_pad);
     uint32_t bem = 0;
@@ -134,8 +140,8 @@ static int chip_cycle(chip_t *c, uint8_t cmd, uint8_t be, uint32_t addr_pad, uin
             bem |= 0xffu << (8 * i);
     *out = 0xffffffffu;
     if (cmd == PIN_PCI_CMD_CFG_RD || cmd == PIN_PCI_CMD_CFG_WR) {
-        int hit = (a >> c->idsel_bit & 1) && (a & 3) == 0;
-        if (c->two_idsel && (a >> (c->idsel_bit == 31 ? 30 : 31) & 1) && (a & 3) == 0)
+        int hit = (c->idsel_bit < 0 || (a >> c->idsel_bit & 1)) && (a & 3) == 0;
+        if (c->two_idsel && c->idsel_bit >= 0 && (a >> (c->idsel_bit == 31 ? 30 : 31) & 1) && (a & 3) == 0)
             hit = 1;
         if (!hit)
             return PIN_PCI_ST_MABORT;
@@ -211,21 +217,51 @@ static int chip_cycle(chip_t *c, uint8_t cmd, uint8_t be, uint32_t addr_pad, uin
     return PIN_PCI_ST_BADOP;
 }
 
+static int chip_cycle(chip_t *c, uint8_t cmd, uint8_t be, uint32_t addr_pad, uint32_t data_pad, uint32_t *out)
+{
+    chip_t keep = *c;
+    int st = chip_cycle_raw(c, cmd, be, addr_pad, data_pad, out);
+    if (!c->par_check || st == PIN_PCI_ST_MABORT)
+        return st;
+    int need = pin_pci_parity32(addr_pad) ^ pin_pci_parity32(cmd & 0xfu);
+    if (need != keep.par) {
+        unsigned n = keep.n_ta + 1;
+        *c = keep;
+        c->n_ta = n;
+        *out = 0xffffffffu;
+        return PIN_PCI_ST_TABORT;
+    }
+    if (st == PIN_PCI_ST_OK && !(cmd & 1))
+        c->par = pin_pci_parity32(*out) ^ pin_pci_parity32((uint32_t)(~be & 0xfu));
+    return st;
+}
+
+static int cyc_cb(void *user, uint8_t cmd, uint8_t be, uint8_t flags, uint32_t addr, uint32_t data, pin_pci_reply_t *r)
+{
+    (void)flags;
+    memset(r, 0, sizeof(*r));
+    r->status = (uint8_t)chip_cycle((chip_t *)user, cmd, be, addr, data, &r->data);
+    return 0;
+}
+
 /* runs the discovery; returns pin_pcidisc_next's final value, *cycles = number of cycles */
 static int run_disc(chip_t *c, pin_pcidisc_t *d, int mem, int *cycles)
 {
     pin_pcidisc_opts_t o = { .mem = mem };
     pin_pcidisc_init(d, &o);
     pin_pci_req_t r;
+    pin_pci_par_t par;
+    memset(&par, 0, sizeof(par));
     int rc, n = 0;
     while ((rc = pin_pcidisc_next(d, &r)) == 1) {
-        uint32_t data;
-        int st = chip_cycle(c, r.cmd, r.be, r.addr, r.data, &data);
-        pin_pcidisc_reply(d, (unsigned)st, data);
+        pin_pci_reply_t rep;
+        par.cfg_base = pin_pcidisc_cfg_base(d);
+        pin_pci_par_cycle(&par, cyc_cb, c, r.cmd, r.be, r.flags, r.addr, r.data, r.filler, &rep, NULL);
+        pin_pcidisc_reply(d, rep.status, rep.data);
         if (++n > 10000)
             return -2;
     }
-    *cycles = n;
+    *cycles = (int)par.cycles;
     return rc;
 }
 
@@ -331,6 +367,7 @@ static void test_discovery(void)
     CHECK(strstr(d.msg, "IntMask") != NULL, "message names IntMask");
     CHECK(!(c.intevent & 0x6fff833fu & ~c.intevent0), "no IntEvent bit set after a failed IntMaskClear");
     chip_init(&c, 1, 12);
+    c.idsel_bit = 20;
     c.two_idsel = 1;
     CHECKEQ(run_disc(&c, &d, 0, &cyc), -1, "two pads answering the scan are refused");
     CHECK(strstr(d.msg, "both answer") != NULL, "message names the two pads");
@@ -430,8 +467,68 @@ static void test_lint(void)
     CHECK(!pin_pci_lint_pciprobe_ok(&l, why, sizeof(why)), "a pull-up on AD refused");
 }
 
+/* the 500's first PCI reads (2026-12-17, pciprobe crc 6cdaf023), replayed against the parity model:
+ * identity pad order, IDSEL strapped, PAR undriven and keeping its level */
+static void test_measured_parity(void)
+{
+    chip_t c;
+    chip_init(&c, 1, 12);
+    for (int k = 0; k < 32; k++)
+        c.bit_of_pad[k] = c.pad_of_bit[k] = k;
+    c.idsel_bit = -1;
+    c.cfg[2] = 0x0c001061;
+    c.cfg[1] = 0x02900000;
+    c.int_status = 0;
+    struct { uint32_t a; int st; uint32_t d; } e[] = {   /* session E, PAR 0 at the start */
+        { 0x80000004, PIN_PCI_ST_OK, 0x02900000 }, { 0x80000000, PIN_PCI_ST_OK, 0x581111c1 },
+        { 0x00000000, PIN_PCI_ST_OK, 0x581111c1 }, { 0x80000008, PIN_PCI_ST_OK, 0x0c001061 },
+        { 0x80000010, PIN_PCI_ST_OK, 0x00000000 }, { 0x00000004, PIN_PCI_ST_TABORT, 0 },
+    };
+    c.par = 0;
+    for (unsigned i = 0; i < sizeof(e) / sizeof(e[0]); i++) {
+        uint32_t d = 0;
+        int st = chip_cycle(&c, PIN_PCI_CMD_CFG_RD, 0xf, e[i].a, 0, &d);
+        CHECKEQ(st, e[i].st, "session E status");
+        if (st == PIN_PCI_ST_OK)
+            CHECKEQ(d, e[i].d, "session E data");
+    }
+    /* sessions C/D: PAR 0 at the start: 4 TA, 4 TA, 0 ok */
+    c.par = 0;
+    uint32_t d;
+    CHECKEQ(chip_cycle(&c, PIN_PCI_CMD_CFG_RD, 0xf, 4, 0, &d), PIN_PCI_ST_TABORT, "C: 4 TA");
+    CHECKEQ(chip_cycle(&c, PIN_PCI_CMD_CFG_RD, 0xf, 4, 0, &d), PIN_PCI_ST_TABORT, "C: 4 TA again");
+    CHECKEQ(chip_cycle(&c, PIN_PCI_CMD_CFG_RD, 0xf, 0, 0, &d), PIN_PCI_ST_OK, "C: 0 ok");
+    /* the executor: every register read works, with at most one retry each, whatever PAR was */
+    for (int start = 0; start < 2; start++) {
+        pin_pci_par_t par;
+        memset(&par, 0, sizeof(par));
+        c.par = start;
+        int bad = 0;
+        for (unsigned reg = 0; reg < 0x40; reg += 4) {
+            pin_pci_reply_t r;
+            pin_pci_par_cycle(&par, cyc_cb, &c, PIN_PCI_CMD_CFG_RD, 0xf, PIN_PCI_FLAGS_CFG, reg, 0, 1, &r, NULL);
+            bad += r.status != PIN_PCI_ST_OK;
+        }
+        CHECKEQ(bad, 0, "executor: all configuration reads ok");
+        CHECK(par.retries <= 1, "executor: at most the first read retried");
+        /* memory reads through the setter */
+        pin_pci_reply_t r;
+        pin_pci_par_cycle(&par, cyc_cb, &c, PIN_PCI_CMD_CFG_WR, 0xf, PIN_PCI_FLAGS_CFG, 0x10, 0x80000000u, 1, &r, NULL);
+        pin_pci_par_cycle(&par, cyc_cb, &c, PIN_PCI_CMD_CFG_WR, 0x3, PIN_PCI_FLAGS_CFG, 0x04, 0x2, 1, &r, NULL);
+        int mbad = 0;
+        for (unsigned off = 0; off < 0x40; off += 4) {
+            pin_pci_par_cycle(&par, cyc_cb, &c, PIN_PCI_CMD_MEM_RD, 0xf, 0, 0x80000000u | off, 0, 0, &r, NULL);
+            mbad += r.status != PIN_PCI_ST_OK;
+        }
+        CHECKEQ(mbad, 0, "executor: memory reads ok through setter reads");
+        printf("parity executor (PAR %d at start): %u cycles, %u filler flips, %u retries, %u setter reads\n",
+               start, par.cycles, par.flips, par.retries, par.setters);
+    }
+}
+
 int main(void)
 {
+    test_measured_parity();
     test_coding();
     test_lint();
     test_map();

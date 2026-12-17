@@ -71,9 +71,9 @@ other tools. `MarvinFpgaTool --help` lists everything.
 | `trace --out FILE.vcd [--group G] [--div N] [--trig-pin P \| --chan C] [--mode M] [--pre N] [--wait S]` | Pin monitor image: a triggered trace of the 36 pads of group G (0..3, `fpga/pinmon/pads.md`), 1024 samples, one every N+1 IFCLK (default 0: 33 ns per sample, 34 us in all). Trigger on pin P (or channel C of the group), mode `now`, `rise`, `fall`, `edge`, `high` or `low` (default `now`), with N samples before it (default 512); forced if it has not come after S seconds (default 5). Snapshots are off while it runs. The VCD has one wire per pad (named by pin and net) and a `trigger` wire. |
 | `pci-status` | pciprobe image: control register, status word (fault, code), why the layer was last switched off, the bus lines and pads now, tunnel counters, trace state. No PCI cycle, no alt change beyond the usual alt 3. |
 | `pci-off` | Switch the layer off (register 3b, then control 0 through the tunnel). |
-| `pci-scan [--trhfa MS] [--trace FILE ...]` | PCI session: the IDSEL scan, a type 0 configuration read of register 0 with one AD pad (2..31, pad order) high at a time; prints status, DEVSEL# edge and data per pad. Exactly one pad must answer (exit 4 otherwise); stops at the first status other than ok / master abort. |
+| `pci-scan [--no-par] [--repeat N] [--trhfa MS] [--trace FILE ...]` | PCI session: a configuration read with no AD pad high (claimed = IDSEL is not on an AD line, as on the 500), then one per AD pad (2..31, pad order) alone, N times each: ok / target abort / master abort counts, the data, a class (IDs = an ignored address bit, another register = AD2-7, master abort = function number or not IDSEL). Address parity is matched to the predicted PAR (below) unless `--no-par`. |
 | `pci-discover [--mem] [--out FILE] [--trhfa MS] [--trace FILE ...]` | PCI session: the AD bit-order discovery (`pin_pcidisc` in src/engine/pin_pci.c, docs/handoff/phase1-pci.md section 7): scan, the register-number pads, all 64 combinations of them, BAR0 sizing (one configuration write of all ones). `--mem` adds writes: interrupt line ff and back, Command = memory enable, IntMaskClear, OHCI registers (Version, GUID_ROM, BusID read; ATRetries, BusOptions, FairnessControl all ones and back; ConfigROMhdr per byte lane and back; IntEvent set and cleared), the AD9/AD10 echo test (IR context 0 ContextMatch), Command = 0. Prints the findings and the map as qsf lines (`--out FILE`); open bits with their candidates and, if the pad-order guess fits them, the guess marked GUESS. Exit 0 only when all 32 are solved. |
-| `pci OP... [--no-retry] [--trhfa MS] [--trace FILE ...]` | PCI session running the ops in order (hex; addresses and data as on the AD pads, i.e. pad order): `cfgrd A`, `cfgwr A D[:BE]`, `memrd A`, `memwr A D[:BE]`, `status` (op 6), `delay N` (IFCLK, hex, up to 1000000 = 2^24, 0.56 s: the image cannot stop a running delay). Configuration ops get 4 address-stepping clocks. Stops at the first fault / refusal. |
+| `pci OP... [--no-retry] [--trhfa MS] [--trace FILE ...]` | PCI session running the ops in order (hex; addresses and data as on the AD pads, i.e. pad order): `cfgrd A`, `cfgwr A D[:BE]`, `memrd A`, `memwr A D[:BE]`, `status` (op 6), `delay N` (IFCLK, hex, up to 1000000 = 2^24, 0.56 s: the image cannot stop a running delay). Configuration ops get 4 address-stepping clocks. Raw as typed (a target abort is printed and the next op runs); `--par` applies the parity handling and prints the address actually used. Stops at the first fault / refusal. |
 | `pci-trace [--out FILE]` | The trace buffer as it is: a table (stdout or FILE) or a VCD (FILE.vcd). `--trace FILE` on the session commands arms the trace before the first cycle (`--trig tunnel,frame,fault,off`, default `tunnel`; `--post N` samples after the trigger, default 384; `--change`: only samples that differ) and writes it after the session. |
 | `parse RAWFILE [--dump N] [--out FILE] [--vcd FILE] [--ep2-only]` | Offline, no device: runs a `--raw` file through the parser; for a pin monitor stream also the pad table, and `--vcd` writes a whole trace found in it. |
 
@@ -127,6 +127,13 @@ MarvinFpgaTool pinmon --secs 5 --fsel 54                     # 500: FD/IFCLK con
 MarvinFpgaTool pinmon --i2c --alt 1 --secs 2                 # PCI pads with PRST# released
 MarvinFpgaTool trace --out /tmp/i2c.vcd --group 0 --div 29 --trig-pin 143 --mode fall --pre 100
 ```
+
+**Address parity.** pciprobe drives no PAR, and the FW3226 target-aborts a cycle whose address
+parity is wrong (measured on the 500, 2026-12-17). The undriven PAR line keeps the level the FW3226
+last drove (the parity of its last read data). `pci-scan`, `pci-discover` and `pci --par` predict it
+and match each configuration address with a filler pad (the measured anchors AD15/22/23/24, ignored
+by a type 0 configuration decode), retrying once with the other parity after a target abort; memory
+cycles get a "setter" configuration read first (`pin_pci_par_cycle`, src/engine/pin_pci.h).
 
 PCI bring-up with pciprobe (the full sequence with expected results: fpga/pciprobe/README.md and
 docs/handoff/phase1-pci.md section 12):
