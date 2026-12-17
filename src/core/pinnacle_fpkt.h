@@ -48,12 +48,22 @@ enum {
     PINNACLE_FPKT_OPEN_FAILED = 2,   /* load or bring-up failed (st says why) */
     PINNACLE_FPKT_OPEN_NOT_OWN = 3,  /* loaded, but register 00 is not 0x4D */
     PINNACLE_FPKT_OPEN_DESIGN = 4,   /* loaded, but not the expected design id */
+    PINNACLE_FPKT_OPEN_ALLOW = 5,    /* refused: expect_design is the pin monitor (0xD) and the
+                                      * .lint allows pads beyond its own (pin_fpkt_lint_pinmon_ok) */
 };
+
+/* The rule: register 04 b0 (streams on, FD driven) only while the interface is in alt 3. So
+ * before any alt setting change: if a design is running (op 06) and register 00 at 0xf0 reads
+ * 0x4D, register 04 = 0. A design that is not ours is left alone. *was_own (may be NULL) = 1 when
+ * an own image was found. Changes no alt setting. */
+pinnacle_status_t pinnacle_fpkt_quiesce(pinnacle_device_t *dev, int *was_own);
 
 /* Power-up if cold (as pinnacle_rawcap), loads image (alt 0, pinnacle_fpga_load), alt 3, reads
  * registers 00-03 and checks the magic and, with expect_design != 0, the design id. Unless force,
  * the image must pass pin_fpkt_lint_check() first (*lint_result gets its result; may be NULL).
- * *why (may be NULL) gets a PINNACLE_FPKT_OPEN_* value. The image's streams stay off. */
+ * With expect_design 0xD the .lint's pad lists must pass pin_fpkt_lint_pinmon_ok() (always when the
+ * .lint has lists; force only skips it for a .lint without them). pinnacle_fpkt_quiesce() runs
+ * before the load. *why (may be NULL) gets a PINNACLE_FPKT_OPEN_* value. The image's streams stay off. */
 pinnacle_status_t pinnacle_fpkt_open(pinnacle_fpkt_t *f, pinnacle_device_t *dev, const char *image,
                                      unsigned expect_design, int force, int *lint_result, int *why);
 

@@ -15,13 +15,30 @@ other tools. `MarvinFpgaTool --help` lists everything.
 
 ## Safety
 
-- **The lint gate.** `load` refuses an image unless `IMAGE.rbf.lint` exists and holds the CRC-32 of the
-  image. `scripts/re/lint_rbf.py IMAGE.rbf ALLOW` writes that file only when every pad outside the
-  image's allow-list classifies as an input or unused (every `fpga/<image>/build.sh` runs it). `--force`
-  loads anyway: only for an image you have checked by other means.
+- **The lint gate.** `load` refuses an image unless `IMAGE.rbf.lint` exists and its first line holds
+  the CRC-32 of the image (lowercase hex). `scripts/re/lint_rbf.py` writes that file only when every
+  pad outside the image's allow-list classifies as an input or unused (every `fpga/<image>/build.sh`
+  runs it). The next lines are the pad lists the image was linted against: `allow=<pins>` (may drive),
+  `od=<pins>` (open drain), `pullup=<pins>` (comma lists, may be empty); `load` prints them. The
+  check runs before the device is opened. `--force` loads an image without a matching `.lint` anyway:
+  only for an image you have checked by other means.
+- **The pin monitor's pads.** An image loaded as the pin monitor (`--design d`, or a file named
+  `pinmon*.rbf`) is refused unless its `.lint` lists show `allow` within FD 1-7, 144 and 127, 128,
+  130, 131, 132 and `od` within 143, forced or not (`--force` only gets past a `.lint` without lists).
+  If an image turns out to be design d after a load without that check, the tool stops with an error
+  (its streams are off) and the `.lint` is checked then.
+- **Streams only in alt 3.** Register 04 b0 (streams on: the image drives FD) may be 1 only while the
+  interface is in alt setting 3. Before any alt setting change (`load`: alt 0 for the upload; every
+  other command: alt 3) the core checks for a running own image (op 06, then register 00 at 0xf0 =
+  0x4D) and writes register 04 = 0 first (`pinnacle_fpkt_quiesce`). `pinmon --i2c --alt N` reads back
+  04 = 00 and 05 b3 = 0 before it leaves alt 3, and selects alt 3 again on every way out.
+- **Register 05** is written whole when streaming starts (flag select 0 = FLAGB, b4 from
+  `--ep2-only`), never kept from an earlier run; `wr` refuses to set its b2/b3 (polarity bits, being
+  removed from the HDL).
 - **The FX2 boot EEPROM is never written.** The core refuses (in `pinnacle_cfg_xfer`, so for every
-  program) config opcode `81` (the firmware's EEPROM write), opcode `01` to I2C 0xA0-0xAF and opcode
-  `02` to 0xA0-0xAF with more than the two address bytes in its write phase
+  program) config opcode `81` (the firmware's EEPROM write), opcode `01` to I2C 0xA0-0xAF, opcode
+  `02` to 0xA0-0xAF with more than the two address bytes in its write phase, and opcode `01` to the
+  firmware's pseudo-address 0x10 (it writes FX2 port D directly)
   ([handoff/fx2-vendor-firmware.md](handoff/fx2-vendor-firmware.md) sections 6 and 12). The register
   commands of this tool only ever address the FPGA at I2C 0xf0.
 
@@ -31,16 +48,18 @@ other tools. `MarvinFpgaTool --help` lists everything.
 |---|---|
 | `load IMAGE.rbf [--force] [--design N]` | Power-up if the unit is cold, load the image (alt 0), alt 3, check register 00 = 0x4D and, with `--design`, the design id (hex: 1 dv, 2 acap, 3 aplay, d pinmon, e test). The streams stay off. |
 | `regs` | The common registers 00-17, decoded. |
+| `cold-check` | Op 06 (is a design running?) and, if so, registers 00-07 at I2C 0xf0. Changes nothing: no alt setting, no write (opening the device claims the interface as every tool does). |
+| `reset ADDR`, `release ADDR` | Config op 03 / 04 for one chip, only `f0` (the FPGA's reset, FX2 PA3), `4a` (SAA7113) or `f2` (AC'97 codec, PD3); prints FX2 port D from the reply. For the PA3 and codec reset checks. |
 | `rd REG [N]` | N bytes (default 1) from register REG on (hex), one I2C read per 60 bytes. |
 | `wr REG BYTE...` | Write bytes (hex) from REG on (auto-increment). |
 | `stream [--secs N] [--ctrl HEX] [--dump N] [--out FILE] [--raw FILE]` | Receive the stream with register 04 = HEX (default 01): a status line per second, then per-stream counters. `--dump N` prints the first N records of each stream; `--out` writes every record as `u8 stream, u8 record type, u16 LE length, payload`; `--raw` writes every transfer as `u8 endpoint (0x82 / 0x86), 3 zero bytes, u32 LE length, data` for `parse`. |
 | `rate --len L --secs N [--rate US] [--stall MS:EVERY_MS]` | Test-source rate test (registers 07, 08, 04 b1): records of L bytes (4..1020, a multiple of 4; register 07 = L / 4), one every US microseconds (0 = as fast as the image's FIFO takes them: never dropped, the image waits; n: one attempt every n us, dropped whole and counted when there is no room). Every test record is checked (length, contents, counter continuity), records missing by the counter are compared with the drop counts in the packet headers. `--stall`: every EVERY_MS ms the host stops resubmitting its reads for MS ms. |
-| `pinmon [--secs N] [--fsel PIN] [--i2c [--alt N]]` | Pin monitor image (design d, [fpga/pinmon/README.md](../fpga/pinmon/README.md)): the snapshots (one per ms on the monitor stream); once a second the frequencies of LLC, BIT_CLK, the PCI clock and the pad `--fsel` selects (a pin number), at the end per pad: level, share of snapshots high, edges per second. `--i2c`: the streams stay off and the newest snapshot is polled over I2C (register 0x40), so it also works in another alt setting: `--alt 1` selects the DV alt setting (PCI reset released) meanwhile and goes back to 3 at the end. Edge counts are then only "toggling or not" (8-bit counters, polled every ~20 ms). |
+| `pinmon [--secs N] [--fsel PIN] [--i2c [--alt N]]` | Pin monitor image (design d, [fpga/pinmon/README.md](../fpga/pinmon/README.md)): the snapshots (one per ms on the monitor stream); once a second the frequencies of LLC, BIT_CLK, the PCI clock and the pad `--fsel` selects (a pin number), at the end per pad: level, share of snapshots high, edges per second. `--i2c`: the streams stay off and the newest snapshot is polled over I2C (register 0x40), so it also works in another alt setting: `--alt 0` or `--alt 1` (only these; 1 is the DV alt setting, PCI reset released) is selected meanwhile, after register 04 = 00 and 05 b3 = 0 are read back, and alt 3 again at the end. Edge counts are then only "toggling or not" (8-bit counters, polled every ~20 ms). |
 | `trace --out FILE.vcd [--group G] [--div N] [--trig-pin P \| --chan C] [--mode M] [--pre N] [--wait S]` | Pin monitor image: a triggered trace of the 36 pads of group G (0..3, `fpga/pinmon/pads.md`), 1024 samples, one every N+1 IFCLK (default 0: 33 ns per sample, 34 us in all). Trigger on pin P (or channel C of the group), mode `now`, `rise`, `fall`, `edge`, `high` or `low` (default `now`), with N samples before it (default 512); forced if it has not come after S seconds (default 5). Snapshots are off while it runs. The VCD has one wire per pad (named by pin and net) and a `trigger` wire. |
 | `parse RAWFILE [--dump N] [--out FILE] [--vcd FILE] [--ep2-only]` | Offline, no device: runs a `--raw` file through the parser; for a pin monitor stream also the pad table, and `--vcd` writes a whole trace found in it. |
 
-Every command but `load` and `parse` works on the image that is running (a `load` in an earlier run);
-it checks register 00 first.
+`regs`, `rd`, `wr`, `stream`, `rate`, `pinmon` and `trace` work on the image that is running (a `load`
+in an earlier run): they switch its streams off, select alt 3 and check register 00.
 
 Stream options (`stream`, `rate`, `pinmon`, `trace`):
 

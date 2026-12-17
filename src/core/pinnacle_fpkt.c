@@ -162,6 +162,30 @@ static pinnacle_status_t read_ident(pinnacle_fpkt_t *f, unsigned expect_design, 
     return PINNACLE_OK;
 }
 
+pinnacle_status_t pinnacle_fpkt_quiesce(pinnacle_device_t *dev, int *was_own)
+{
+    uint8_t up = 0, magic = 0;
+    if (was_own)
+        *was_own = 0;
+    pinnacle_status_t st = pinnacle_cfg_op(dev, 0x06, 0x00, &up);
+    if (st != PINNACLE_OK)
+        return st;
+    if (up != 0x01)
+        return PINNACLE_OK;
+    /* a design that does not answer at 0xf0, or answers with another register 00, is not ours */
+    if (pinnacle_i2c_read(dev, PINNACLE_FPKT_I2C, PIN_FPKT_REG_MAGIC, &magic) != PINNACLE_OK ||
+        magic != PIN_FPKT_MAGIC)
+        return PINNACLE_OK;
+    if (was_own)
+        *was_own = 1;
+    if ((st = pinnacle_i2c_write(dev, PINNACLE_FPKT_I2C, PIN_FPKT_REG_CTRL, 0)) != PINNACLE_OK) {
+        pin_logf(PIN_LOG_ERROR, "fpkt: cannot switch the running image's streams off\n");
+        return st;
+    }
+    pin_logf(PIN_LOG_DEBUG, "fpkt: an own image was running: streams off (register 04 = 0)\n");
+    return PINNACLE_OK;
+}
+
 pinnacle_status_t pinnacle_fpkt_open(pinnacle_fpkt_t *f, pinnacle_device_t *dev, const char *image,
                                      unsigned expect_design, int force, int *lint_result, int *why)
 {
@@ -169,7 +193,8 @@ pinnacle_status_t pinnacle_fpkt_open(pinnacle_fpkt_t *f, pinnacle_device_t *dev,
     f->dev = dev;
     if (why)
         *why = PINNACLE_FPKT_OPEN_FAILED;
-    int lint = pin_fpkt_lint_check(image, NULL);
+    pin_fpkt_lint_t lt;
+    int lint = pin_fpkt_lint_read(image, &lt);
     if (lint_result)
         *lint_result = lint;
     if (lint == PIN_FPKT_LINT_NO_IMAGE)
@@ -183,10 +208,24 @@ pinnacle_status_t pinnacle_fpkt_open(pinnacle_fpkt_t *f, pinnacle_device_t *dev,
         }
         pin_logf(PIN_LOG_WARN, "fpkt: %s: %s; loading anyway (forced)\n", image, pin_fpkt_lint_text(lint));
     }
+    /* the pin monitor drives only the FX2 write side and SDA: a lint that allows more is refused,
+     * forced or not; without lists only when forced */
+    if (expect_design == PIN_FPKT_DESIGN_PINMON && lint == PIN_FPKT_LINT_OK && (lt.has_lists || !force)) {
+        char whytext[200];
+        if (!pin_fpkt_lint_pinmon_ok(&lt, whytext, sizeof(whytext))) {
+            pin_logf(PIN_LOG_ERROR, "fpkt: %s: not loaded as the pin monitor: %s\n", image, whytext);
+            if (why)
+                *why = PINNACLE_FPKT_OPEN_ALLOW;
+            return PINNACLE_ERR_BITSTREAM_READ;
+        }
+    }
 
     pinnacle_status_t st;
     uint8_t up = 0;
     pinnacle_progress(dev, "Checking the device", -1);
+    /* an own image's streams off before any alt setting change (register 04 b0 only in alt 3) */
+    if ((st = pinnacle_fpkt_quiesce(dev, NULL)) != PINNACLE_OK)
+        return st;
     if ((st = pinnacle_cfg_op(dev, 0x06, 0x00, &up)) != PINNACLE_OK)
         return st;
     if (up != 0x01) {
@@ -216,6 +255,8 @@ pinnacle_status_t pinnacle_fpkt_attach(pinnacle_fpkt_t *f, pinnacle_device_t *de
         pin_logf(PIN_LOG_ERROR, "fpkt: no FPGA design is running\n");
         return PINNACLE_ERR_NOT_READY;
     }
+    if ((st = pinnacle_fpkt_quiesce(dev, NULL)) != PINNACLE_OK)
+        return st;
     if (libusb_set_interface_alt_setting(dev->handle, PINNACLE_INTERFACE_NUM, PINNACLE_ALT_SETTING_CAPTURE) != 0)
         return PINNACLE_ERR_USB_TRANSFER;
     return read_ident(f, expect_design, NULL);

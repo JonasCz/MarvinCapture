@@ -23,6 +23,8 @@
  *                     whole 24xx address block)
  *   02 a8 nr nw ..    an I2C read whose write phase has more than the two address bytes
  *                     (nw > 2 to 0xA0-0xAF): the extra bytes would be data, a write cycle
+ *   01 10 ..          the firmware's pseudo-device 0x10: writes FX2 port D (FPGA configuration,
+ *                     resets) directly, behind the firmware's back
  *
  * pinnacle_cfg_xfer() refuses them. Header-only so the hardware-free tests can check it. */
 
@@ -36,6 +38,8 @@ static inline int pinnacle_cfg_request_forbidden(const uint8_t *req, int len)
     if (len < 1)
         return 0;
     if (req[0] == 0x81)
+        return 1;
+    if (req[0] == 0x01 && len >= 2 && req[1] == 0x10)
         return 1;
     if (len >= 2 && (req[1] & 0xf0) == 0xa0) {
         if (req[0] == 0x01)

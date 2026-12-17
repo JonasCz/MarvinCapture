@@ -76,14 +76,20 @@ static void usage(void)
 "\n"
 "Usage: MarvinFpgaTool [-d ID] [--debug] COMMAND [options]\n"
 "\n"
-"Commands (all but load and parse work on the image that is running now):\n"
+"Commands (regs, rd, wr, stream, rate, pinmon, trace work on the image that is running now;\n"
+"they first switch its streams off, then select alt 3):\n"
 "  load IMAGE.rbf [--force] [--design N]\n"
 "                 load an image: refused unless IMAGE.rbf.lint (scripts/re/lint_rbf.py) holds\n"
 "                 its CRC-32; --force loads it anyway. Checks register 00 = 0x4D and, with\n"
 "                 --design, the design id (hex: 1 dv, 2 acap, 3 aplay, d pinmon, e test)\n"
 "  regs           the common registers 00-17, decoded\n"
+"  cold-check     op 06 (is a design running?) and, if so, registers 00-07 at I2C 0xf0;\n"
+"                 changes nothing (no alt setting, no write)\n"
+"  reset ADDR, release ADDR\n"
+"                 config op 03 / 04 for f0 (FPGA reset, FX2 PA3), 4a (SAA7113) or f2 (codec)\n"
+"                 only; prints FX2 port D from the reply\n"
 "  rd REG [N]     N registers (default 1) from REG on (hex), one I2C read per 60\n"
-"  wr REG BYTE..  write bytes (hex) from REG on\n"
+"  wr REG BYTE..  write bytes (hex) from REG on (register 05 b2/b3 refused)\n"
 "  stream         receive packets: per-stream counters, records\n"
 "      --secs N        stop after N seconds (default: Ctrl-C)\n"
 "      --ctrl HEX      register 04 while streaming (default 01: streams on)\n"
@@ -277,26 +283,86 @@ static int dev_attach(devctx_t *d, unsigned design)
 
 /* ------------------------------------------------------------------ load / regs / rd / wr */
 
+static void print_pads(const char *name, const uint8_t *p, unsigned n)
+{
+    fprintf(stderr, "  %-7s", name);
+    if (!n)
+        fprintf(stderr, " (none)");
+    for (unsigned i = 0; i < n; i++)
+        fprintf(stderr, "%s%u", i ? "," : " ", p[i]);
+    fprintf(stderr, "\n");
+}
+
+/* 1 if the image file name says it is the pin monitor (pinmon*.rbf) */
+static int named_pinmon(const char *path)
+{
+    const char *b = path;
+    for (const char *q = path; *q; q++)
+        if (*q == '/' || *q == '\\')
+            b = q + 1;
+    return !strncmp(b, "pinmon", 6);
+}
+
+/* The lint result and its pad lists; for a pin monitor image (--design d or pinmon*.rbf) also the
+ * pin monitor's own rule. Returns 0 to go on with the load. */
+static int lint_report(const opts_t *o, int pinmon)
+{
+    pin_fpkt_lint_t lt;
+    int lr = pin_fpkt_lint_read(o->image, &lt);
+    fprintf(stderr, "Image file: %s (CRC-32 %08x): %s\n", o->image, lt.image_crc, pin_fpkt_lint_text(lr));
+    if (lr == PIN_FPKT_LINT_NO_IMAGE)
+        return -1;
+    if (lr == PIN_FPKT_LINT_OK) {
+        if (lt.has_lists) {
+            fprintf(stderr, "Pads the image may drive (from the .lint):\n");
+            print_pads("allow", lt.allow, lt.nallow);
+            print_pads("od", lt.od, lt.nod);
+            print_pads("pullup", lt.pullup, lt.npullup);
+        } else {
+            fprintf(stderr, "The .lint has no pad lists (old format)\n");
+        }
+    } else if (!o->force) {
+        fprintf(stderr, "error: not loaded. Run scripts/re/lint_rbf.py on it first (or --force)\n");
+        return -1;
+    }
+    if (pinmon && lr == PIN_FPKT_LINT_OK && (lt.has_lists || !o->force)) {
+        char why[200];
+        if (!pin_fpkt_lint_pinmon_ok(&lt, why, sizeof(why))) {
+            fprintf(stderr, "error: not loaded as the pin monitor: %s\n", why);
+            return -1;
+        }
+        fprintf(stderr, "Pad lists are within the pin monitor's own\n");
+    }
+    return 0;
+}
+
 static int cmd_load(devctx_t *d, const opts_t *o)
 {
     int lint = 0, why = 0;
-    uint32_t crc = 0;
-    int lr = pin_fpkt_lint_check(o->image, &crc);
-    fprintf(stderr, "Image file: %s (CRC-32 %08x): %s\n", o->image, crc, pin_fpkt_lint_text(lr));
-    if (lr != PIN_FPKT_LINT_OK && !o->force) {
-        fprintf(stderr, "error: not loaded. Run scripts/re/lint_rbf.py on it first (or --force)\n");
-        return EXIT_USAGE;
-    }
-    pinnacle_status_t st = pinnacle_fpkt_open(&d->f, &d->dev, o->image, o->design, o->force, &lint, &why);
+    unsigned design = o->design;   /* main() made it d for a pinmon*.rbf and ran lint_report() */
+    pinnacle_status_t st = pinnacle_fpkt_open(&d->f, &d->dev, o->image, design, o->force, &lint, &why);
     if (st != PINNACLE_OK) {
         fprintf(stderr, "error: %s\n",
                 why == PINNACLE_FPKT_OPEN_LINT ? pin_fpkt_lint_text(lint)
+                : why == PINNACLE_FPKT_OPEN_ALLOW ? "the .lint allows more pads than the pin monitor's"
                 : why == PINNACLE_FPKT_OPEN_NOT_OWN ? "the image is loaded but is not one of ours (register 00)"
                 : why == PINNACLE_FPKT_OPEN_DESIGN ? "the image is loaded but has another design id"
                 : pinnacle_strerror(st));
         return EXIT_DEVICE;
     }
-    fprintf(stderr, "Loaded: design %x, format %u, HDL revision %u\n", d->f.design, d->f.version, d->f.revision);
+    fprintf(stderr, "Loaded: design %x, format %u, HDL revision %u (streams off)\n", d->f.design, d->f.version,
+            d->f.revision);
+    if (d->f.design == PIN_FPKT_DESIGN_PINMON && design != PIN_FPKT_DESIGN_PINMON) {
+        /* not checked before the load (no --design d, another name): check now, streams are off */
+        pin_fpkt_lint_t lt;
+        char why2[200];
+        if (pin_fpkt_lint_read(o->image, &lt) != PIN_FPKT_LINT_OK || !pin_fpkt_lint_pinmon_ok(&lt, why2, sizeof(why2))) {
+            fprintf(stderr, "error: this is the pin monitor, but its .lint does not confirm its pads (%s). Its "
+                    "streams are off; load another image, and use --design d next time\n",
+                    lt.has_lists ? why2 : "no pad lists");
+            return EXIT_CHECK;
+        }
+    }
     return EXIT_OK;
 }
 
@@ -486,11 +552,10 @@ static int run_stream(devctx_t *d, const opts_t *o, sctx_t *c, uint8_t ctrl, int
                       int (*poll)(devctx_t *d, sctx_t *c, double t, int second))
 {
     pinnacle_status_t st;
-    uint8_t fx2 = 0;
-    if (pinnacle_fpkt_read(&d->f, PIN_FPKT_REG_FX2, &fx2, 1) != PINNACLE_OK)
-        return EXIT_DEVICE;
-    uint8_t want = (uint8_t)(o->ep2_only ? (fx2 | PIN_FPKT_FX2_EP2_ONLY) : (fx2 & ~PIN_FPKT_FX2_EP2_ONLY));
-    if (want != fx2 && pinnacle_fpkt_write_reg(&d->f, PIN_FPKT_REG_FX2, want) != PINNACLE_OK)
+    /* register 05 written whole every time (never a stale value): flag select 0 = FLAGB, both
+     * endpoints or EP2 only */
+    uint8_t fx2 = (uint8_t)(o->ep2_only ? PIN_FPKT_FX2_EP2_ONLY : 0);
+    if (pinnacle_fpkt_write_reg(&d->f, PIN_FPKT_REG_FX2, fx2) != PINNACLE_OK)
         return EXIT_DEVICE;
 
     pin_fpkt_config_t pc;
@@ -987,11 +1052,20 @@ static int cmd_pinmon(devctx_t *d, const opts_t *o)
             return EXIT_DEVICE;
         }
         if (o->alt != 3) {
+            /* register 04 b0 only in alt 3: check that the streams are off and register 05 b3 (strobe
+             * polarity) is clear before leaving it */
+            uint8_t r[2] = { 0xff, 0xff };
+            if (pinnacle_fpkt_read(&d->f, PIN_FPKT_REG_CTRL, r, 2) != PINNACLE_OK || r[0] != 0 || (r[1] & 0x08)) {
+                fprintf(stderr, "error: not switching to alt %d: register 04 = %02x, 05 = %02x (04 must be 00, "
+                        "05 b3 clear)\n", o->alt, r[0], r[1]);
+                free(m);
+                return EXIT_DEVICE;
+            }
             fprintf(stderr, "Selecting alt setting %d\n", o->alt);
             if (libusb_set_interface_alt_setting(d->dev.handle, PINNACLE_INTERFACE_NUM, o->alt) != 0) {
                 fprintf(stderr, "error: cannot select alt setting %d\n", o->alt);
-                free(m);
-                return EXIT_DEVICE;
+                code = EXIT_DEVICE;
+                g_stop = 1;   /* skip the loop; alt 3 is selected again below */
             }
         }
         double secs = o->secs > 0 ? o->secs : 2;
@@ -1012,8 +1086,14 @@ static int cmd_pinmon(devctx_t *d, const opts_t *o)
             }
             sleep_ms(20);
         }
-        if (o->alt != 3)
-            libusb_set_interface_alt_setting(d->dev.handle, PINNACLE_INTERFACE_NUM, 3);
+        if (o->alt != 3) {
+            if (libusb_set_interface_alt_setting(d->dev.handle, PINNACLE_INTERFACE_NUM, 3) != 0) {
+                fprintf(stderr, "error: cannot select alt setting 3 again\n");
+                code = EXIT_DEVICE;
+            } else {
+                fprintf(stderr, "Alt setting 3 again\n");
+            }
+        }
         if (m->have)
             pm_print_table(m, 1);
         free(m);
@@ -1241,6 +1321,52 @@ static int cmd_trace(devctx_t *d, const opts_t *o)
     return code;
 }
 
+/* ------------------------------------------------------------------ reset / release / cold-check */
+
+/* Config op 03 (assert) or 04 (release) for one chip: f0 = the FPGA's reset line (FX2 PA3), 4a = the
+ * SAA7113, f2 = the AC'97 codec (PD3). The reply's second byte is the FX2's port D. */
+static int cmd_reset(devctx_t *d, uint8_t op, uint8_t addr)
+{
+    uint8_t iod = 0;
+    if (pinnacle_cfg_op(&d->dev, op, addr, &iod) != PINNACLE_OK) {
+        fprintf(stderr, "error: config op %02x %02x failed\n", op, addr);
+        return EXIT_DEVICE;
+    }
+    printf("%s %02x: done, FX2 port D = %02x\n", op == 0x03 ? "reset (asserted)" : "released", addr, iod);
+    return EXIT_OK;
+}
+
+/* Op 06 and, with a design running, registers 00-07 at 0xf0: no alt setting change, no write. */
+static int cmd_cold_check(devctx_t *d)
+{
+    uint8_t up = 0;
+    if (pinnacle_cfg_op(&d->dev, 0x06, 0x00, &up) != PINNACLE_OK) {
+        fprintf(stderr, "error: op 06 failed\n");
+        return EXIT_DEVICE;
+    }
+    printf("op 06: %02x (%s)\n", up, up == 0x01 ? "a design is running" : "no design running: cold");
+    if (up != 0x01)
+        return EXIT_OK;
+    pinnacle_fpkt_t f;
+    memset(&f, 0, sizeof(f));
+    f.dev = &d->dev;
+    uint8_t r[8];
+    if (pinnacle_fpkt_read(&f, 0x00, r, sizeof(r)) != PINNACLE_OK) {
+        printf("I2C 0xf0: no answer (not one of ours, or a design without the register block)\n");
+        return EXIT_OK;
+    }
+    printf("I2C 0xf0 regs 00-07:");
+    for (int i = 0; i < 8; i++)
+        printf(" %02x", r[i]);
+    printf("\n");
+    if (r[0] == PIN_FPKT_MAGIC)
+        printf("own image: design %x, format %u, HDL revision %u; control %02x (streams %s), fx2 %02x\n", r[1],
+               r[2], r[3], r[4], (r[4] & 1) ? "ON" : "off", r[5]);
+    else
+        printf("register 00 is not %02x: not one of our images\n", PIN_FPKT_MAGIC);
+    return EXIT_OK;
+}
+
 /* ------------------------------------------------------------------ main */
 
 int main(int argc, char **argv)
@@ -1328,6 +1454,18 @@ int main(int argc, char **argv)
             }
             wbytes[nw++] = (uint8_t)b;
         }
+        /* register 05 b2/b3 (flag and strobe polarity) are going away in the HDL: never set them */
+        if (reg <= PIN_FPKT_REG_FX2 && reg + nw > PIN_FPKT_REG_FX2 && (wbytes[PIN_FPKT_REG_FX2 - reg] & 0x0c)) {
+            fprintf(stderr, "error: refused: register 05 b2/b3 (polarity) must stay 0\n");
+            return EXIT_USAGE;
+        }
+    } else if (!strcmp(cmd, "reset") || !strcmp(cmd, "release")) {
+        if (npos != 1 || parse_hex(pos[0], 0xff, &reg) || (reg != 0xf0 && reg != 0x4a && reg != 0xf2)) {
+            fprintf(stderr, "error: %s ADDR: f0 (FPGA, FX2 PA3), 4a (SAA7113) or f2 (codec) only\n", cmd);
+            return EXIT_USAGE;
+        }
+    } else if (!strcmp(cmd, "cold-check")) {
+        if (npos) { fprintf(stderr, "error: cold-check takes no arguments\n"); return EXIT_USAGE; }
     } else if (!strcmp(cmd, "regs") || !strcmp(cmd, "stream") || !strcmp(cmd, "rate") ||
                !strcmp(cmd, "pinmon") || !strcmp(cmd, "trace")) {
         if (npos) { fprintf(stderr, "error: %s takes no arguments (%s)\n", cmd, pos[0]); return EXIT_USAGE; }
@@ -1335,6 +1473,14 @@ int main(int argc, char **argv)
         if (!strcmp(cmd, "trace")) {
             o.vcd = o.out;
             o.out = NULL;
+        }
+        if (o.alt != 3 && (strcmp(cmd, "pinmon") || !o.i2c_only)) {
+            fprintf(stderr, "error: --alt only with pinmon --i2c\n");
+            return EXIT_USAGE;
+        }
+        if (o.alt != 0 && o.alt != 1 && o.alt != 3) {
+            fprintf(stderr, "error: --alt 0 or 1\n");
+            return EXIT_USAGE;
         }
         if ((!strcmp(cmd, "pinmon") || !strcmp(cmd, "trace")) && !o.have_transfer_kb) {
             /* slow streams: a read completes only when full, so one packet each */
@@ -1345,11 +1491,14 @@ int main(int argc, char **argv)
         fprintf(stderr, "error: unknown command %s (--help)\n", cmd);
         return EXIT_USAGE;
     }
-    if (is_load && pin_fpkt_lint_check(o.image, NULL) != PIN_FPKT_LINT_OK && !o.force) {
-        uint32_t crc = 0;
-        int lr = pin_fpkt_lint_check(o.image, &crc);
-        fprintf(stderr, "error: %s: %s; not loaded (--force to load it anyway)\n", o.image, pin_fpkt_lint_text(lr));
-        return EXIT_USAGE;
+    if (is_load) {
+        /* the lint gate before the device is opened */
+        if (!o.design && named_pinmon(o.image)) {
+            o.design = PIN_FPKT_DESIGN_PINMON;
+            fprintf(stderr, "Taken as the pin monitor by its name: design d expected\n");
+        }
+        if (lint_report(&o, o.design == PIN_FPKT_DESIGN_PINMON) != 0)
+            return EXIT_USAGE;
     }
 
     devctx_t d;
@@ -1358,6 +1507,10 @@ int main(int argc, char **argv)
     int code;
     if (is_load) {
         code = cmd_load(&d, &o);
+    } else if (!strcmp(cmd, "reset") || !strcmp(cmd, "release")) {
+        code = cmd_reset(&d, cmd[2] == 's' ? 0x03 : 0x04, (uint8_t)reg);
+    } else if (!strcmp(cmd, "cold-check")) {
+        code = cmd_cold_check(&d);
     } else if (dev_attach(&d, o.design) != 0) {
         code = EXIT_DEVICE;
     } else if (!strcmp(cmd, "regs")) {

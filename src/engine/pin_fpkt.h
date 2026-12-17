@@ -195,16 +195,37 @@ const pin_fpkt_stats_t *pin_fpkt_stats(const pin_fpkt_t *f);
  * in *counter (may be NULL), 0 if not. */
 int pin_fpkt_test_record_ok(const uint8_t *payload, unsigned len, uint32_t *counter);
 
-/* The lint gate: IMAGE.lint must exist and hold the lowercase hex CRC-32 of the image
- * (scripts/re/lint_rbf.py writes it). */
+/* The lint gate: IMAGE.rbf.lint (scripts/re/lint_rbf.py writes it only when the image passes) must
+ * exist and its first line hold the lowercase hex CRC-32 of the image. Then, one per line (each may
+ * be missing in an old file; lists may be empty; other keys are ignored):
+ *   allow=<pads>    pads the image may drive (push-pull)
+ *   od=<pads>       open-drain pads
+ *   pullup=<pads>   pads with a pull-up
+ * <pads> = comma-separated pin numbers. */
 enum {
     PIN_FPKT_LINT_OK = 0,
     PIN_FPKT_LINT_NO_IMAGE = -1,   /* cannot read the image */
     PIN_FPKT_LINT_MISSING = -2,    /* no IMAGE.lint */
     PIN_FPKT_LINT_MISMATCH = -3,   /* the .lint is for another image (or unreadable text) */
 };
+#define PIN_FPKT_LINT_MAX_PADS 160
+typedef struct {
+    uint32_t image_crc;     /* computed from the image */
+    uint32_t lint_crc;      /* line 1 of the .lint */
+    int has_lists;          /* an allow= line was there */
+    unsigned nallow, nod, npullup;
+    uint8_t allow[PIN_FPKT_LINT_MAX_PADS], od[PIN_FPKT_LINT_MAX_PADS], pullup[PIN_FPKT_LINT_MAX_PADS];
+} pin_fpkt_lint_t;
+
+/* Reads the image and its .lint into *l; returns a PIN_FPKT_LINT_* value. */
+int pin_fpkt_lint_read(const char *image_path, pin_fpkt_lint_t *l);
+/* The .lint text against an image CRC (the part of pin_fpkt_lint_read() after the file reads). */
+int pin_fpkt_lint_parse(const char *text, uint32_t image_crc, pin_fpkt_lint_t *l);
 /* crc_out (may be NULL) receives the image's CRC-32 when the image was read. */
 int pin_fpkt_lint_check(const char *image_path, uint32_t *crc_out);
+/* 1 if the lists allow nothing beyond the pin monitor's pads: allow within FD 1-7, 144 and 127,
+ * 128, 130, 131, 132; od within 143. 0 (and why, may be NULL) otherwise, also without lists. */
+int pin_fpkt_lint_pinmon_ok(const pin_fpkt_lint_t *l, char *why, size_t cap);
 const char *pin_fpkt_lint_text(int result);
 
 #ifdef __cplusplus

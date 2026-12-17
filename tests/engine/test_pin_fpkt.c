@@ -851,8 +851,37 @@ static void test_lint(void)
     fclose(fp);
     CHECK(pin_fpkt_lint_check(img, NULL) == PIN_FPKT_LINT_MISMATCH, "lint: garbage");
     CHECK(pin_fpkt_lint_check("no_such_image.rbf", NULL) == PIN_FPKT_LINT_NO_IMAGE, "lint: no image");
+
+    /* the four-line format */
+    pin_fpkt_lint_t l;
+    fp = fopen(lint, "w");
+    fprintf(fp, "%08x\nallow=1,2,3,4,5,6,7,144,127,128,130,131,132\nod=143\npullup=\n", crc);
+    fclose(fp);
+    CHECK(pin_fpkt_lint_read(img, &l) == PIN_FPKT_LINT_OK, "lint4: ok");
+    CHECK(l.has_lists && l.nallow == 13 && l.allow[7] == 144 && l.nod == 1 && l.od[0] == 143 && l.npullup == 0,
+          "lint4: lists");
+    char why[200];
+    CHECK(pin_fpkt_lint_pinmon_ok(&l, why, sizeof(why)), "lint4: pinmon allowed");
+    CHECK(pin_fpkt_lint_check(img, NULL) == PIN_FPKT_LINT_OK, "lint4: check accepts it");
     remove(lint);
     remove(img);
+
+    /* text parser */
+    CHECK(pin_fpkt_lint_parse("0000abcd\r\nallow=1, 2,144\r\nod=\r\npullup=7\r\n", 0xabcd, &l) == PIN_FPKT_LINT_OK &&
+          l.nallow == 3 && l.allow[2] == 144 && l.nod == 0 && l.npullup == 1, "lint parse: CRLF, spaces");
+    CHECK(pin_fpkt_lint_parse("0000abcd\nallow=1,2,54\nod=143\n", 0xabcd, &l) == PIN_FPKT_LINT_OK &&
+          !pin_fpkt_lint_pinmon_ok(&l, why, sizeof(why)), "lint parse: pinmon refused, pad 54 driven");
+    CHECK(pin_fpkt_lint_parse("0000abcd\nallow=1,2\nod=143,142\n", 0xabcd, &l) == PIN_FPKT_LINT_OK &&
+          !pin_fpkt_lint_pinmon_ok(&l, NULL, 0), "lint parse: pinmon refused, 142 open drain");
+    CHECK(pin_fpkt_lint_parse("0000abcd\n", 0xabcd, &l) == PIN_FPKT_LINT_OK && !l.has_lists &&
+          !pin_fpkt_lint_pinmon_ok(&l, NULL, 0), "lint parse: old format, no lists: pinmon refused");
+    CHECK(pin_fpkt_lint_parse("0000abcd\nallow=1,x\n", 0xabcd, &l) == PIN_FPKT_LINT_MISMATCH, "lint parse: bad list");
+    CHECK(pin_fpkt_lint_parse("0000abcd\nallow=1,,2\n", 0xabcd, &l) == PIN_FPKT_LINT_MISMATCH, "lint parse: empty item");
+    CHECK(pin_fpkt_lint_parse("0000abcd\nnonsense\n", 0xabcd, &l) == PIN_FPKT_LINT_MISMATCH, "lint parse: no key");
+    CHECK(pin_fpkt_lint_parse("0000abcd\nallow=\nfuture=1\n", 0xabcd, &l) == PIN_FPKT_LINT_OK && l.has_lists &&
+          l.nallow == 0 && pin_fpkt_lint_pinmon_ok(&l, NULL, 0), "lint parse: empty allow, unknown key");
+    CHECK(pin_fpkt_lint_parse("0000abce\nallow=1\n", 0xabcd, &l) == PIN_FPKT_LINT_MISMATCH, "lint parse: crc");
+    CHECK(pin_fpkt_lint_parse("", 0xabcd, &l) == PIN_FPKT_LINT_MISMATCH, "lint parse: empty");
 }
 
 static void test_cfg_guard(void)
@@ -873,6 +902,11 @@ static void test_cfg_guard(void)
     CHECK(!pinnacle_cfg_request_forbidden(fpga_w, sizeof(fpga_w)), "guard: FPGA write allowed");
     CHECK(!pinnacle_cfg_request_forbidden(saa_w, sizeof(saa_w)), "guard: SAA7113 write allowed");
     CHECK(!pinnacle_cfg_request_forbidden(ee_rd80, sizeof(ee_rd80)), "guard: 80 read allowed");
+    const uint8_t portd[] = { 0x01, 0x10, 0x03, 0x00, 0x00, 0x40 };
+    const uint8_t rd10[] = { 0x02, 0x10, 0x01, 0x01, 0x00 };
+    CHECK(pinnacle_cfg_request_forbidden(portd, sizeof(portd)), "guard: 01 10 (FX2 port D)");
+    CHECK(pinnacle_cfg_request_forbidden(portd, 2), "guard: 01 10, short");
+    CHECK(!pinnacle_cfg_request_forbidden(rd10, sizeof(rd10)), "guard: 02 10 is not a write");
 }
 
 int main(void)

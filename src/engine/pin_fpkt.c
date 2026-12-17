@@ -561,8 +561,102 @@ int pin_fpkt_test_record_ok(const uint8_t *payload, unsigned len, uint32_t *coun
     return 1;
 }
 
-int pin_fpkt_lint_check(const char *image_path, uint32_t *crc_out)
+/* "1,2,3" (may be empty) into out[]; 0 ok, -1 malformed (not 1..255 numbers, too many) */
+static int parse_pad_list(const char *p, const char *end, uint8_t *out, unsigned *n)
 {
+    *n = 0;
+    while (p < end && isspace((unsigned char)*p))
+        p++;
+    while (p < end && isspace((unsigned char)end[-1]))
+        end--;
+    if (p == end)
+        return 0;
+    for (;;) {
+        unsigned v = 0, digits = 0;
+        while (p < end && *p == ' ')
+            p++;
+        while (p < end && isdigit((unsigned char)*p)) {
+            v = v * 10 + (unsigned)(*p++ - '0');
+            if (++digits > 3)
+                return -1;
+        }
+        while (p < end && *p == ' ')
+            p++;
+        if (!digits || v < 1 || v > 255 || *n >= PIN_FPKT_LINT_MAX_PADS)
+            return -1;
+        out[(*n)++] = (uint8_t)v;
+        if (p == end)
+            return 0;
+        if (*p++ != ',')
+            return -1;
+    }
+}
+
+int pin_fpkt_lint_parse(const char *text, uint32_t image_crc, pin_fpkt_lint_t *l)
+{
+    memset(l, 0, sizeof(*l));
+    l->image_crc = image_crc;
+    const char *p = text;
+    int line = 0;
+    while (*p) {
+        const char *e = p;
+        while (*e && *e != '\n')
+            e++;
+        const char *le = e;
+        if (le > p && le[-1] == '\r')
+            le--;
+        if (line == 0) {
+            const char *a = p, *b;
+            while (a < le && isspace((unsigned char)*a))
+                a++;
+            b = a;
+            while (b < le && isxdigit((unsigned char)*b))
+                b++;
+            const char *c = b;
+            while (c < le && isspace((unsigned char)*c))
+                c++;
+            if (b - a != 8 || c != le)
+                return PIN_FPKT_LINT_MISMATCH;
+            char hex[9];
+            memcpy(hex, a, 8);
+            hex[8] = 0;
+            l->lint_crc = (uint32_t)strtoul(hex, NULL, 16);
+        } else {
+            const char *eq = p;
+            while (eq < le && *eq != '=')
+                eq++;
+            int blank = 1;
+            for (const char *q = p; q < le; q++)
+                if (!isspace((unsigned char)*q))
+                    blank = 0;
+            if (blank) {
+                /* empty line: ignored */
+            } else if (eq == le) {
+                return PIN_FPKT_LINT_MISMATCH;
+            } else if ((size_t)(eq - p) == 5 && !memcmp(p, "allow", 5)) {
+                if (parse_pad_list(eq + 1, le, l->allow, &l->nallow))
+                    return PIN_FPKT_LINT_MISMATCH;
+                l->has_lists = 1;
+            } else if ((size_t)(eq - p) == 2 && !memcmp(p, "od", 2)) {
+                if (parse_pad_list(eq + 1, le, l->od, &l->nod))
+                    return PIN_FPKT_LINT_MISMATCH;
+            } else if ((size_t)(eq - p) == 6 && !memcmp(p, "pullup", 6)) {
+                if (parse_pad_list(eq + 1, le, l->pullup, &l->npullup))
+                    return PIN_FPKT_LINT_MISMATCH;
+            }
+            /* other keys: ignored (later additions) */
+        }
+        line++;
+        p = *e ? e + 1 : e;
+    }
+    if (line == 0)
+        return PIN_FPKT_LINT_MISMATCH;
+    return l->lint_crc == image_crc ? PIN_FPKT_LINT_OK : PIN_FPKT_LINT_MISMATCH;
+}
+
+int pin_fpkt_lint_read(const char *image_path, pin_fpkt_lint_t *l)
+{
+    memset(l, 0, sizeof(*l));
     FILE *fp = pin_fs_fopen(image_path, "rb");
     if (!fp)
         return PIN_FPKT_LINT_NO_IMAGE;
@@ -575,8 +669,7 @@ int pin_fpkt_lint_check(const char *image_path, uint32_t *crc_out)
     fclose(fp);
     if (err)
         return PIN_FPKT_LINT_NO_IMAGE;
-    if (crc_out)
-        *crc_out = crc;
+    l->image_crc = crc;
 
     size_t plen = strlen(image_path);
     char *lp = malloc(plen + 6);
@@ -588,24 +681,61 @@ int pin_fpkt_lint_check(const char *image_path, uint32_t *crc_out)
     free(lp);
     if (!fp)
         return PIN_FPKT_LINT_MISSING;
-    char text[64];
+    char text[4096];
     n = fread(text, 1, sizeof(text) - 1, fp);
+    int more = fgetc(fp) != EOF;
     fclose(fp);
+    if (more)
+        return PIN_FPKT_LINT_MISMATCH;   /* not a lint file */
     text[n] = 0;
-    char *p = text;
-    while (*p && isspace((unsigned char)*p))
-        p++;
-    char *q = p;
-    while (isxdigit((unsigned char)*q))
-        q++;
-    char *end = q;
-    while (*end && isspace((unsigned char)*end))
-        end++;
-    if (q - p != 8 || *end)
-        return PIN_FPKT_LINT_MISMATCH;
-    *q = 0;
-    uint32_t want = (uint32_t)strtoul(p, NULL, 16);
-    return want == crc ? PIN_FPKT_LINT_OK : PIN_FPKT_LINT_MISMATCH;
+    if (strlen(text) != n)
+        return PIN_FPKT_LINT_MISMATCH;   /* binary */
+    return pin_fpkt_lint_parse(text, crc, l);
+}
+
+int pin_fpkt_lint_check(const char *image_path, uint32_t *crc_out)
+{
+    pin_fpkt_lint_t l;
+    int r = pin_fpkt_lint_read(image_path, &l);
+    if (crc_out && r != PIN_FPKT_LINT_NO_IMAGE)
+        *crc_out = l.image_crc;
+    return r;
+}
+
+static int in_set(uint8_t v, const uint8_t *set, unsigned n)
+{
+    for (unsigned i = 0; i < n; i++)
+        if (set[i] == v)
+            return 1;
+    return 0;
+}
+
+int pin_fpkt_lint_pinmon_ok(const pin_fpkt_lint_t *l, char *why, size_t cap)
+{
+    static const uint8_t allow_ok[] = { 1, 2, 3, 4, 5, 6, 7, 144, 127, 128, 130, 131, 132 };
+    static const uint8_t od_ok[] = { 143 };
+    if (why && cap)
+        why[0] = 0;
+    if (!l->has_lists) {
+        if (why)
+            snprintf(why, cap, "the .lint file has no allow= list (lint it again with the current lint_rbf.py)");
+        return 0;
+    }
+    for (unsigned i = 0; i < l->nallow; i++)
+        if (!in_set(l->allow[i], allow_ok, sizeof(allow_ok))) {
+            if (why)
+                snprintf(why, cap, "pad %u is in the allow list (the pin monitor may drive only FD 144, 1-7 and "
+                         "127, 128, 130, 131, 132)", l->allow[i]);
+            return 0;
+        }
+    for (unsigned i = 0; i < l->nod; i++)
+        if (!in_set(l->od[i], od_ok, sizeof(od_ok))) {
+            if (why)
+                snprintf(why, cap, "pad %u is in the open-drain list (the pin monitor's only one is 143, SDA)",
+                         l->od[i]);
+            return 0;
+        }
+    return 1;
 }
 
 const char *pin_fpkt_lint_text(int result)
