@@ -30,7 +30,7 @@ module tb_stream;
 
     pkt_in #(.N(2), .STYPES(8'h73), .AWS(8'hAA), .DESIGN_ID(4'he)) dut (
         .clk(clk), .rst(rst), .en(en),
-        .flag_sel(2'd0), .single_ep(single),
+        .flag_sel(2'd0), .single_ep(single), .adr_force(1'b0), .adr_val(2'b00),
         .flaga(flaga), .flagb(flagb), .flagc(flagc),
         .fd_out(fd_out), .fd_oe(fd_oe), .slwr(slwr), .slrd(slrd), .sloe(sloe), .fifoadr(fifoadr),
         .p_start(p_start), .p_len(p_len), .p_ok(p_ok), .p_en(p_en), .p_data(p_data),

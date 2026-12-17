@@ -18,8 +18,12 @@ bus (47-62) and every PCI pad are only read.
   while FD drives). SLWR is active-high and pulses only while streams are enabled.
 - FIFOADR is 00 or 10. It changes one IFCLK after the last SLWR of a packet (FX2 hold time tFAH) and
   at least 5 IFCLK before the next SLWR (setup tSFA); the simulation model checks both.
-- All outputs have the minimum drive strength (4 mA, `CURRENT_STRENGTH_NEW "MINIMUM CURRENT"`); FD has
-  no output-enable register (OE is static while streaming).
+- All outputs drive at the default 24 mA, as rawcap. `CURRENT_STRENGTH_NEW "MINIMUM CURRENT"` (4 mA)
+  broke the FX2 side on the 500 and the 700: on FD (crc 3d43bf74) the FX2 read every byte as 0x00
+  while SLWR and the flags worked; with only FD at 24 mA (crc a74165db) EP2 worked (10.45 MB/s, 205,952
+  packets, 0 CRC errors) but every EP6 packet vanished, consistent with FIFOADR not reaching its levels.
+  The cause is not understood (fit report and bitstream show the pins as enabled outputs). FD has no
+  output-enable register (OE is static while streaming).
 - Registers power up 0 (`ALLOW_POWER_UP_DONT_CARE OFF`, to be kept in every own image) and a power-on
   reset holds everything for 16 IFCLK.
 - The I2C slave gives up a transfer (goes idle, releases SDA) when SCL has not changed for 50 ms.
@@ -39,6 +43,22 @@ the variant: the lint's reference set counts a routing-multiplexer bit (F:900:82
 set in some builds) as part of pad 109's pull-up pattern, so a real pull-up there never classifies
 exactly.
 
+**FIFOADR swap variant (diagnostic):** `SEED=22 build.sh swap` builds `out/pinmon_swap.rbf`, the same
+design with FIFOADR0 on 131 and FIFOADR1 on 130 (crc 3eace62c, lint PASS). On the 500, `pinmon.rbf` (crc c5c6406c, FIFOADR0 on
+130 and FIFOADR1 on 131 as in fpga-own-design.md) sent half its packets to "EP6" (registers 18-1b),
+none arrived on 0x86 and EP6 never reported full: the FX2 apparently saw another (disabled)
+endpoint. The vendor capture image, which uses EP2 and EP6 in alt 3 (so FIFOADR1 toggles and
+FIFOADR0 is constant), has an IOE output register on 130 and a plain output on 131 (classify: 130 Q,
+131 O; vendor-ioe.txt: 130 OUT+ro, 131 OUT), the same split as SLWR 128 (registered) and SLRD 127
+(constant, plain). That points to 130 = FIFOADR1, i.e. the pin map has the two swapped.
+
+**FIFOADR experiments (2026-12-17).** `pinmon.rbf` (crc c5c6406c, 130 = FIFOADR0, 131 = FIFOADR1 per the
+pin map): packets with 131 high vanished, the FX2 never reported "full". `pinmon_swap.rbf` (crc 3eace62c):
+packets with 130 high arrived on 0x82 like the others. So pin 130 seems not to address anything, and
+131 high selects an endpoint that does not deliver. Register 2c sets the two pins directly for
+the next tests (README of the host tool / the report for the procedure). `build.sh dbg` builds
+`out/pinmon_dbg.rbf`, the same design under its own name (`SEED=19 build.sh dbg`: crc 7042a040, lint PASS).
+
 ## Build and lint
 
 `fpga/pinmon/build.sh [pu]` (Quartus II 11.0 in the OrbStack VM `re`, as rawcap) writes
@@ -51,8 +71,8 @@ python3 scripts/re/lint_rbf.py fpga/pinmon/out/pinmon_pu.rbf --allow 1,2,3,4,5,6
     --pullup 67,68,69,70,71,72,73,74,75,76,77,78,79,82,83,84,85,91,94,96,97,98,99,100,103,104,105,106,107,108,110,111,112,113,114,119,120,121,122,123,125,126
 ```
 
-Results (seed 6): `PASS: pinmon.rbf (100 pads classified, fit report checked; ...)` (crc 3d43bf74) and
-`PASS: pinmon_pu.rbf (...)` (crc 690a4f5f).
+Results (seed 14): `PASS: pinmon.rbf (100 pads classified, fit report checked; ...)` (crc c5c6406c) and
+`PASS: pinmon_pu.rbf (...)` (crc 918fb047).
 
 **What it takes to pass.** `solve_coded.py classify` knows each pad by ~20 configuration bits learnt
 from coded reference designs, and the lint wants an exact match. Some of those bits are routing
@@ -70,24 +90,25 @@ value) came out as "no exact match" on 1-2 bits:
   routes (`pinmon_routes.rcf`, `ROUTING_BACK_ANNOTATION_FILE`). That leaves at most one or two pads
   whose bits are set by an unrelated core net routed past the IOE, depending on the seed.
 
-`pinmon.qsf` sets SEED 6 (for the current design seeds 6, 12 and 15 of 6 and 9-15 were clean). **Any
+`pinmon.qsf` sets SEED 14 (for the current design, all outputs at 24 mA, seeds 14 and 19 of 9, 12, 14,
+15 and 17-20 were clean, for both images). **Any
 change to the design can move routes again**: build.sh lints every build; if it fails, run
 `fpga/pinmon/seed_search.sh [pu] SEED...` (parallel fits in the VM, prints the pads the bitstream gate
 would reject per seed), set a clean seed, and rebuild both images. Do not loosen the lint.
 
 ## Resources and timing (v1)
 
-Quartus II 11.0, EP1C3T144C8, seed 6 (pinmon and pinmon_pu alike):
+Quartus II 11.0, EP1C3T144C8, seed 14:
 
 | | Used |
 |---|---|
-| Logic elements | 2,798 / 2,910 (96 %): pinmon logic 1,511, pkt_in 731 (of which the two record FIFOs 101 + 112, CRC 8), regs_common 405 (I2C slave 130), testsrc 151 |
-| Registers | 1,700 |
+| Logic elements | 2,857 / 2,910 (98 %): pinmon logic 1,508, pkt_in 729 (of which the two record FIFOs 98 + 112, CRC 7), regs_common 468 (I2C slave 130), testsrc 152 |
+| Registers | 1,765 |
 | M4K | 13 / 13: trace 8 (2 x 512 x 36), snapshot pages 1, edge counters 1, monitor FIFO 1, test FIFO 2 |
 | Global clocks | 4: IFCLK, LLC, BIT_CLK, PCI clock |
 
-Timing (TimeQuest, slow model, outputs at 4 mA): setup slack IFCLK 7.95 ns (Fmax 39.4 MHz at 30 MHz),
-LLC 33.5, PCI clock 31.9, BIT_CLK 79.8 ns; hold slack >= 0.86 ns everywhere. The clock domains meet
+Timing (TimeQuest, slow model, all outputs at 24 mA): setup slack IFCLK 7.74 ns (Fmax 39.1 MHz at
+30 MHz), LLC 32.8, PCI clock 31.4, BIT_CLK 79.8 ns; hold slack >= 0.86 ns everywhere. The clock domains meet
 only through synchronisers (set_clock_groups -asynchronous). The monitored pads are asynchronous inputs
 (not constrained); FLAGA-C have the FX2 input delays, FD/SLWR/FIFOADR the FX2 output delays
 (`pinmon.sdc`).
@@ -172,6 +193,8 @@ attempt every n us, dropped whole when there is no room, the counter value is th
 Register 05 keeps only b1:0 (full flag: 0 FLAGB, 1 FLAGA, 2 FLAGC) and b4 (EP2 only); b2/b3 (flag and
 strobe polarity) were removed and read 0: polarities are fixed active-high (measured with rawcap).
 Register 04 b0 is effective only while PA3 (pin 134) is low (see Safety); register 06 b5 = PA3 now.
+Registers 18-1b: packets sent to EP6 (u32, latched with 0x0c; EP2 = 0c-0f minus 18-1b), to compare
+with what the host received on each endpoint.
 Image registers (reset values in brackets):
 
 | Reg | R/W | Meaning |
@@ -187,6 +210,7 @@ Image registers (reset values in brackets):
 | 28 | R | trace status (as snapshot offset 6) |
 | 29 | R | capture number (+1 per completed capture) |
 | 2a, 2b | R | ring address of the trigger sample, u16 LE (debug) |
+| 2c | RW | FIFOADR debug override [0]: b0 = 1 forces the FIFOADR pins for every packet (no EP2/EP6 alternation; packets count as EP2 in 18-1b): b1 = level of pin 130, b2 = level of pin 131. The pins follow it at once, also while streams are off (flags then show the selected FIFO). Change it only while streams are off |
 | 30 | R | number of pads: 87 |
 | 31 | R | snapshot length: 114 |
 | 40-b1 | R | the latched snapshot (114 bytes, layout as the record payload) |

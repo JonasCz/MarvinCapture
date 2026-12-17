@@ -98,6 +98,26 @@ module tb_pinmon;
         if (rbuf[0] != 8'h04 || rbuf[1] != 1) begin $display("ERROR trace status"); fails = fails + 1; end
         wr1(8'h04, 8'h01);                      // test source off
         #3000000;
+        wr1(8'h04, 8'h00);                      // streams off, let the host drain the FX2
+        #2000000;
+        begin : epcount
+            integer tot, e6;
+            i2c_read(8'h0c, 4); tot = {rbuf[3], rbuf[2], rbuf[1], rbuf[0]};
+            i2c_read(8'h18, 4); e6 = {rbuf[3], rbuf[2], rbuf[1], rbuf[0]};
+            // the image counts packets of both sessions; the model counts what the host took (all, after
+            // the drain) plus the one packet aborted by the PA3 case
+            $display("  packets sent: %0d, to EP6 %0d (host took EP2 %0d, EP6 %0d)", tot, e6, fx2.pkts2, fx2.pkts6);
+            if (e6 != fx2.pkts6 || tot - e6 != fx2.pkts2) begin $display("ERROR per-endpoint packet counters"); fails = fails + 1; end
+        end
+        // FIFOADR debug override (register 2c): b1 -> pin 130 = fifoadr[0], b2 -> pin 131 = fifoadr[1]
+        wr1(8'h2c, 8'h05); #2000;
+        if (fifoadr !== 2'b10) begin $display("ERROR override 05: fifoadr %b", fifoadr); fails = fails + 1; end
+        wr1(8'h2c, 8'h03); #2000;
+        if (fifoadr !== 2'b01) begin $display("ERROR override 03: fifoadr %b", fifoadr); fails = fails + 1; end
+        i2c_read(8'h2c, 1); if (rbuf[0] != 8'h03) begin $display("ERROR reg 2c reads %02x", rbuf[0]); fails = fails + 1; end
+        wr1(8'h2c, 8'h00); #2000;
+        if (fifoadr !== 2'b00) begin $display("ERROR override off: fifoadr %b", fifoadr); fails = fails + 1; end
+        $display("  FIFOADR override (reg 2c) ok");
         $fclose(fh); $fclose(fx2.fh);
         $display("packets EP2 %0d EP6 %0d, model errors %0d", fx2.pkts2, fx2.pkts6, fx2.errors);
         if (fx2.errors != 0 || fails != 0) $display("TB FAIL"); else $display("TB PASS");

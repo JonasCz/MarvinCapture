@@ -14,6 +14,8 @@
 //   07 RW test record payload length in 4-byte units minus one      08 RW test rate (0 = fast, n us)
 //   0c-0f packets sent, 10-13 records dropped, 14-17 uptime (IFCLK cycles): u32 LE, latched when the
 //   low byte (0c / 10 / 14) is read, so one I2C read of four bytes is consistent.
+//   18-1b packets sent to EP6, u32 LE, latched whole when 0c is read (so EP2 = 0c-0f minus 18-1b,
+//   consistent: read 0c first). 1c-1f reserved.
 module regs_common #(
     parameter [7:0] DESIGN_ID = 8'h0e,
     parameter [7:0] HDL_REV   = 8'h01,
@@ -34,6 +36,7 @@ module regs_common #(
     output reg  [7:0] trate,
     input  wire [3:0] flags,          // FLAGA..FLAGD pins (synchronised here)
     input  wire       pkt_pulse,
+    input  wire       pkt_ep6,        // with pkt_pulse: the packet went to EP6
     input  wire [2:0] drop_n,         // records dropped this cycle (all streams)
     output reg  [31:0] uptime,
     // image registers (0x20 and up)
@@ -58,7 +61,7 @@ module regs_common #(
     reg        pa3_1, pa3_2;
     assign stream_en = ctrl[0] && !pa3_2 && !rst;
     reg        ovf;
-    reg [31:0] pkts, drops;
+    reg [31:0] pkts, drops, pkts6, l_pkts6;
     reg [23:0] l_pkts, l_drops, l_up;
 
     always @(posedge clk) begin
@@ -67,10 +70,11 @@ module regs_common #(
         img_wr <= 1'b0;
         if (rst) begin
             ctrl <= 8'd0; fx2cfg <= 8'd0; tlen <= 8'd0; trate <= 8'd0;
-            ovf <= 1'b0; pkts <= 32'd0; drops <= 32'd0; uptime <= 32'd0;
+            ovf <= 1'b0; pkts <= 32'd0; pkts6 <= 32'd0; drops <= 32'd0; uptime <= 32'd0;
         end else begin
             uptime <= uptime + 32'd1;
             if (pkt_pulse) pkts <= pkts + 32'd1;
+            if (pkt_pulse && pkt_ep6) pkts6 <= pkts6 + 32'd1;
             drops <= drops + {29'd0, drop_n};
             if (drop_n != 3'd0) ovf <= 1'b1;
             else if (rd_stb && ptr == 8'h06) ovf <= 1'b0;
@@ -87,7 +91,7 @@ module regs_common #(
             end
         end
         if (rd_stb) begin
-            if (ptr == 8'h0c) l_pkts  <= pkts[31:8];
+            if (ptr == 8'h0c) begin l_pkts <= pkts[31:8]; l_pkts6 <= pkts6; end
             if (ptr == 8'h10) l_drops <= drops[31:8];
             if (ptr == 8'h14) l_up    <= uptime[31:8];
         end
@@ -121,6 +125,10 @@ module regs_common #(
         5'h15: rd = l_up[7:0];
         5'h16: rd = l_up[15:8];
         5'h17: rd = l_up[23:16];
+        5'h18: rd = l_pkts6[7:0];
+        5'h19: rd = l_pkts6[15:8];
+        5'h1a: rd = l_pkts6[23:16];
+        5'h1b: rd = l_pkts6[31:24];
         default: rd = 8'h00;
         endcase
     end

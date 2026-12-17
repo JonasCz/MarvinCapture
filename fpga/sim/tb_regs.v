@@ -10,6 +10,8 @@ module tb_regs;
     wire sda_bus = m_sda & ~sda_low;
     reg [3:0] flags = 4'b1010;
     reg pkt = 0; reg [2:0] dn = 0;
+    reg ep6 = 0;
+    always @(posedge clk) ep6 <= ~ep6;      // every other packet to EP6
     reg pa3 = 0; wire stream_en;
     wire [7:0] ctrl, fx2cfg, tlen, trate, img_addr, img_wdata, ptr;
     wire [31:0] uptime; wire img_wr, rd_stb, ptr_wr;
@@ -20,7 +22,7 @@ module tb_regs;
     regs_common #(.DESIGN_ID(8'h0d), .HDL_REV(8'h07)) dut (
         .clk(clk), .rst(rst), .scl_in(m_scl), .sda_in(sda_bus), .sda_low(sda_low),
         .ctrl(ctrl), .pa3(pa3), .stream_en(stream_en), .fx2cfg(fx2cfg), .tlen(tlen), .trate(trate), .flags(flags),
-        .pkt_pulse(pkt), .drop_n(dn), .uptime(uptime),
+        .pkt_pulse(pkt), .pkt_ep6(ep6), .drop_n(dn), .uptime(uptime),
         .img_wr(img_wr), .img_addr(img_addr), .img_wdata(img_wdata), .img_rd_data(img_rd),
         .ptr(ptr), .rd_stb(rd_stb), .ptr_wr(ptr_wr));
 
@@ -30,8 +32,8 @@ module tb_regs;
     reg [7:0] iw [0:255]; integer niw = 0;
     always @(posedge clk) if (img_wr) begin iw[img_addr] = img_wdata; niw = niw + 1; end
     // value of the packet counter when 0x0c is read (the latch point)
-    reg [31:0] at_latch;
-    always @(posedge clk) if (rd_stb && ptr == 8'h0c) at_latch = dut.pkts;
+    reg [31:0] at_latch, at_latch6;
+    always @(posedge clk) if (rd_stb && ptr == 8'h0c) begin at_latch = dut.pkts; at_latch6 = dut.pkts6; end
 
     task expect(input [7:0] got, input [7:0] want, input [8*24-1:0] what);
         begin if (got !== want) begin $display("ERROR %0s: %02x, want %02x", what, got, want); fails = fails + 1; end end
@@ -65,6 +67,10 @@ module tb_regs;
         if ({rbuf[3], rbuf[2], rbuf[1], rbuf[0]} !== at_latch) begin
             $display("ERROR packet counter read %08x, value at the latch %08x", {rbuf[3], rbuf[2], rbuf[1], rbuf[0]}, at_latch); fails = fails + 1;
         end else $display("  packet counter latched consistently: %0d", at_latch);
+        i2c_read(8'h18, 4);
+        if ({rbuf[3], rbuf[2], rbuf[1], rbuf[0]} !== at_latch6 || at_latch6 == 0) begin
+            $display("ERROR EP6 packet counter read %08x, value at the 0x0c latch %08x", {rbuf[3], rbuf[2], rbuf[1], rbuf[0]}, at_latch6); fails = fails + 1;
+        end else $display("  EP6 packet counter latched with 0x0c: %0d of %0d", at_latch6, at_latch);
         i2c_read(8'h14, 4);
         if ({rbuf[3], rbuf[2], rbuf[1], rbuf[0]} > uptime || {rbuf[3], rbuf[2], rbuf[1], rbuf[0]} + 5000 < uptime) begin
             $display("ERROR uptime %0d now %0d", {rbuf[3], rbuf[2], rbuf[1], rbuf[0]}, uptime); fails = fails + 1;

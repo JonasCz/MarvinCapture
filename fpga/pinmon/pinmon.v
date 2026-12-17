@@ -96,7 +96,7 @@ module pinmon (
     wire       sda_low;
     wire [7:0] ctrl, fx2cfg, tlen, trate, img_addr, img_wdata, ptr;
     wire [31:0] uptime;
-    wire       img_wr, rd_stb, ptr_wr, pkt_sent, stream_en;
+    wire       img_wr, rd_stb, ptr_wr, pkt_sent, stream_en, pkt_ep;
     wire [1:0] p_drop;
     reg  [7:0] img_rd;
     assign i2c_sda = sda_low ? 1'b0 : 1'bz;
@@ -105,7 +105,7 @@ module pinmon (
         .clk(ifclk), .rst(rst), .scl_in(pin_142), .sda_in(i2c_sda), .sda_low(sda_low),
         .ctrl(ctrl), .pa3(pin_134), .stream_en(stream_en), .fx2cfg(fx2cfg), .tlen(tlen), .trate(trate),
         .flags({pin_124, pin_139, pin_140, pin_141}),
-        .pkt_pulse(pkt_sent), .drop_n({2'd0, p_drop[0]} + {2'd0, p_drop[1]}), .uptime(uptime),
+        .pkt_pulse(pkt_sent), .pkt_ep6(pkt_ep), .drop_n({2'd0, p_drop[0]} + {2'd0, p_drop[1]}), .uptime(uptime),
         .img_wr(img_wr), .img_addr(img_addr), .img_wdata(img_wdata), .img_rd_data(img_rd),
         .ptr(ptr), .rd_stb(rd_stb), .ptr_wr(ptr_wr));
 
@@ -121,13 +121,15 @@ module pinmon (
     reg  [2:0] tmode;
     reg  [9:0] tpre;
     reg        cmd_arm, cmd_force, cmd_resend, cmd_stop;
+    reg  [2:0] adr_dbg;                       // 2c: b0 force FIFOADR, b1 pin 130 level, b2 pin 131 level
     always @(posedge ifclk) begin
         cmd_arm <= 1'b0; cmd_force <= 1'b0; cmd_resend <= 1'b0; cmd_stop <= 1'b0;
         if (rst) begin
-            snap_on <= 1'b1; fsel <= 7'd0; tg_sel <= 2'd0; tdiv <= 8'd0; tch <= 6'd0; tmode <= 3'd0; tpre <= 10'd512;
+            snap_on <= 1'b1; adr_dbg <= 3'd0; fsel <= 7'd0; tg_sel <= 2'd0; tdiv <= 8'd0; tch <= 6'd0; tmode <= 3'd0; tpre <= 10'd512;
         end else if (img_wr) begin
             case (img_addr)
             8'h20: snap_on <= img_wdata[0];
+            8'h2c: adr_dbg <= img_wdata[2:0];
             8'h21: fsel    <= (img_wdata > 8'd86) ? 7'd86 : img_wdata[6:0];
             8'h22: tg_sel  <= img_wdata[1:0];
             8'h23: tdiv    <= img_wdata;
@@ -405,10 +407,11 @@ module pinmon (
     pkt_in #(.N(2), .STYPES(8'h76), .AWS(8'hA9), .DESIGN_ID(DESIGN_ID)) u_pkt (
         .clk(ifclk), .rst(rst), .en(en),
         .flag_sel(fx2cfg[1:0]), .single_ep(fx2cfg[4]),
+        .adr_force(adr_dbg[0]), .adr_val({adr_dbg[2], adr_dbg[1]}),
         .flaga(pin_141), .flagb(pin_140), .flagc(pin_139),
         .fd_out(fd_out), .fd_oe(fd_oe), .slwr(slwr), .slrd(slrd), .sloe(sloe), .fifoadr(fifoadr),
         .p_start(p_start), .p_len(p_len), .p_ok(p_ok), .p_en(p_en), .p_data(p_data),
-        .p_commit(p_commit), .p_abort(p_abort), .pkt_sent(pkt_sent), .p_drop(p_drop), .ep_now(ep_now));
+        .p_commit(p_commit), .p_abort(p_abort), .pkt_sent(pkt_sent), .pkt_ep(pkt_ep), .p_drop(p_drop), .ep_now(ep_now));
 
     // ------------------------------------------------------------------ image register reads
     always @(*) begin
@@ -426,6 +429,7 @@ module pinmon (
         8'h29: img_rd = capno;
         8'h2a: img_rd = trig_a[7:0];
         8'h2b: img_rd = {6'd0, trig_a[9:8]};
+        8'h2c: img_rd = {5'd0, adr_dbg};
         8'h30: img_rd = 8'd87;
         8'h31: img_rd = SNAP_LEN;
         default: img_rd = 8'h00;

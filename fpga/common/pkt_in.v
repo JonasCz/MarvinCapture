@@ -48,6 +48,10 @@ module pkt_in #(
     // reg 05
     input  wire [1:0]      flag_sel,       // 0 = FLAGB, 1 = FLAGA, 2 = FLAGC
     input  wire            single_ep,      // EP2 only
+    // debug: FIFOADR pins forced to adr_val for every packet (no alternation; packets counted as EP2).
+    // Change adr_val only while streams are off (no FIFOADR setup/hold guarantee otherwise).
+    input  wire            adr_force,
+    input  wire [1:0]      adr_val,
     // FX2 pins
     input  wire            flaga,
     input  wire            flagb,
@@ -68,6 +72,7 @@ module pkt_in #(
     input  wire [N-1:0]    p_abort,
     // status
     output reg             pkt_sent,       // pulse per packet
+    output reg             pkt_ep,         // with pkt_sent: 0 = the packet went to EP2, 1 = EP6
     output wire [N-1:0]    p_drop,         // pulse per dropped record, per stream
     output reg             ep_now          // 0 = EP2, 1 = EP6 (FSM side)
 );
@@ -178,7 +183,8 @@ module pkt_in #(
             if (ready[j]) begin any = 1'b1; sel = j; end
     end
 
-    assign start = (st == S_SEL) && (sc == 4'd0) && any && !full_r && !(single_ep && ep_now);
+    wire   one_ep = single_ep || adr_force;
+    assign start = (st == S_SEL) && (sc == 4'd0) && any && !full_r && !(one_ep && ep_now);
 
     wire [11:0] s_avail = avail_b[12*sel +: 12];
     wire [31:0] s_seq   = seq_b[32*sel +: 32];
@@ -216,7 +222,7 @@ module pkt_in #(
             st <= S_SEL; k <= 10'd0; sc <= SETTLE; ep_now <= 1'b0;
         end else if (st == S_SEL) begin
             if (sc != 4'd0) sc <= sc - 4'd1;
-            else if (single_ep && ep_now) begin
+            else if (one_ep && ep_now) begin
                 ep_now <= 1'b0; sc <= SETTLE;
             end else if (start) begin
                 cur <= sel;
@@ -227,7 +233,7 @@ module pkt_in #(
                 budget <= (s_avail >= 12'd500) ? 9'd500 : s_avail[8:0];
                 k <= 10'd0;
                 st <= S_PKT;
-            end else if (any && full_r && !single_ep) begin
+            end else if (any && full_r && !one_ep) begin
                 ep_now <= ~ep_now; sc <= SETTLE;
             end
         end else begin
@@ -238,8 +244,8 @@ module pkt_in #(
             if (popping) budget <= budget - 9'd1;
             k <= k + 10'd1;
             if (k == 10'd511) begin
-                st <= S_SEL; sc <= SETTLE; pkt_sent <= 1'b1;
-                ep_now <= single_ep ? 1'b0 : ~ep_now;
+                st <= S_SEL; sc <= SETTLE; pkt_sent <= 1'b1; pkt_ep <= ep_now;
+                ep_now <= one_ep ? 1'b0 : ~ep_now;
             end
         end
     end
@@ -256,6 +262,6 @@ module pkt_in #(
         slrd    <= 1'b0;
         sloe    <= 1'b0;
         oep2    <= oep;
-        fifoadr <= {oep2, 1'b0};
+        fifoadr <= adr_force ? adr_val : {oep2, 1'b0};
     end
 endmodule

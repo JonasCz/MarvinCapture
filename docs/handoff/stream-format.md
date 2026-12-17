@@ -92,7 +92,8 @@ Writes through config opcode 01, reads through opcode 02. Image registers start 
 | 0c-0f | R | packets sent, u32 LE (all streams) |
 | 10-13 | R | records dropped, u32 LE (all streams) |
 | 14-17 | R | IFCLK cycles since configuration, u32 LE (uptime, 30 MHz) |
-| 18-1f | - | reserved |
+| 18-1b | R | packets sent to EP6, u32 LE, latched whole when 0x0c is read: packets to EP2 = (0c-0f) - (18-1b), consistent when 0x0c is read first |
+| 1c-1f | - | reserved |
 
 Multi-byte counters are latched when register 0x0c (resp. 0x10, 0x14) is read, so one I2C read
 returns a consistent value.
