@@ -1,4 +1,4 @@
-# pciprobe AD discovery (config + memory stages): 24 of 32 solved
+# pciprobe AD discovery (config + memory + LPS stages): 32 of 32 solved
 IDSEL: not on an AD line (a cycle with no AD pad high is claimed); IDs read 581111c1 (pad order)
 single probes: 6 register-number pads, 3 function pads, 21 ignored
 AD2-7 (register number): pads 2=AD2 3=AD3 4=AD4 5=AD5 6=AD6 7=AD7
@@ -7,11 +7,20 @@ memory: BusOptions (max_rec RW, Lnk_spd 010) read ffffffff (pad order): does not
 memory: ConfigROMhdr byte lanes read ffffffff (pad order): does not fit, ignored
 memory: ConfigROMhdr byte lanes read ffffffff (pad order): does not fit, ignored
 memory: ConfigROMhdr byte lanes read ffffffff (pad order): does not fit, ignored
-memory: IntEvent (settable bits) read 4ffb033f (pad order): does not fit, ignored
-AD9/AD10: echo 00000000: pad 9 = AD9
-solved 24 of 32 pads
-the pad-order guess fits the 8 open pads
-Status INT_STATUS (INTA# pending) at the register-number probe: 0 (AD19 from the guess)
+lps: HCControlSet with pads 00080000 (AD19 = LPS among them)
+lps: HCControl reads 00880000 (pad order)
+lps: SCLK after 1 reads (BusOptions 0000a002)
+lps: ConfigROMhdr byte lane read ffffffff (pad order): does not fit, ignored
+lps: ConfigROMhdr byte lane read ffffffff (pad order): does not fit, ignored
+lps: ConfigROMhdr byte lane read ffffffff (pad order): does not fit, ignored
+lps: PHY register 14 (page 1) read 8e230e00 (pad order): does not fit, ignored
+lps: PHY register 15 (page 1) read 8f610f00 (pad order): does not fit, ignored
+lps: LPS off; solved 32 of 32
+verify: register 00 = 581111c1
+verify: register 08 = 0c001061
+verify: register 34 = 00000044
+solved 32 of 32 pads
+Status INT_STATUS (INTA# pending) at the register-number probe: 0
 set_location_assignment PIN_67  -to pci_ad[0]
 set_location_assignment PIN_68  -to pci_ad[1]
 set_location_assignment PIN_69  -to pci_ad[2]
@@ -25,26 +34,14 @@ set_location_assignment PIN_77  -to pci_ad[9]
 set_location_assignment PIN_78  -to pci_ad[10]
 set_location_assignment PIN_79  -to pci_ad[11]
 set_location_assignment PIN_82  -to pci_ad[12]
-# pci_ad[13]: not solved; pads 83 108
-# GUESS (pad order, unverified):
 set_location_assignment PIN_83  -to pci_ad[13]
-# pci_ad[14]: not solved; pads 84 123
-# GUESS (pad order, unverified):
 set_location_assignment PIN_84  -to pci_ad[14]
 set_location_assignment PIN_85  -to pci_ad[15]
 set_location_assignment PIN_103 -to pci_ad[16]
-# pci_ad[17]: not solved; pads 83 104 108 121
-# GUESS (pad order, unverified):
 set_location_assignment PIN_104 -to pci_ad[17]
-# pci_ad[18]: not solved; pads 84 105 106 123
-# GUESS (pad order, unverified):
 set_location_assignment PIN_105 -to pci_ad[18]
-# pci_ad[19]: not solved; pads 84 105 106 123
-# GUESS (pad order, unverified):
 set_location_assignment PIN_106 -to pci_ad[19]
 set_location_assignment PIN_107 -to pci_ad[20]
-# pci_ad[21]: not solved; pads 83 104 108 121
-# GUESS (pad order, unverified):
 set_location_assignment PIN_108 -to pci_ad[21]
 set_location_assignment PIN_109 -to pci_ad[22]
 set_location_assignment PIN_110 -to pci_ad[23]
@@ -53,10 +50,6 @@ set_location_assignment PIN_113 -to pci_ad[25]
 set_location_assignment PIN_114 -to pci_ad[26]
 set_location_assignment PIN_119 -to pci_ad[27]
 set_location_assignment PIN_120 -to pci_ad[28]
-# pci_ad[29]: not solved; pads 83 104 108 121
-# GUESS (pad order, unverified):
 set_location_assignment PIN_121 -to pci_ad[29]
 set_location_assignment PIN_122 -to pci_ad[30]
-# pci_ad[31]: not solved; pads 84 105 106 123
-# GUESS (pad order, unverified):
 set_location_assignment PIN_123 -to pci_ad[31]

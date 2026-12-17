@@ -229,6 +229,10 @@ void pin_pcidisc_cfg_model(unsigned reg, uint32_t *value, uint32_t *known);
 typedef struct {
     int mem;                  /* also the memory stage (writes: interrupt line, Command = memory
                                * enable, OHCI scratch registers, restored after) */
+    int lps;                  /* also the link-power stage (needs mem): HCControl LPS on, wait for SCLK,
+                               * ConfigROMhdr byte lanes, PHY register reads through PhyControl, PHY
+                               * writes only to register 7 (page select, 1 then 0) and register 4
+                               * (Pwr_class bit 2, toggled and restored), LPS off */
 } pin_pcidisc_opts_t;
 
 typedef struct {
@@ -252,6 +256,9 @@ typedef struct {
     uint32_t sizing, saved;    /* BAR0 read after all ones; a register's value before a probe write */
     int size_bits;
     int echo_pad[2];
+    uint32_t lps_set;          /* pads written to HCControlSet / HCControlClear (the candidates of AD19) */
+    int lps_poll;
+    int phy4;                  /* PHY register 4 as read (true byte), -1 unknown */
     int hyp_ok;                /* consistent assignments of the register-number pads */
     pin_pcimap_t guess;        /* the map completed with the pad-order guess (pciprobe.qsf), if that fits */
     uint32_t guessed;          /* AD bits taken from the guess (0: none, or no guess fits) */

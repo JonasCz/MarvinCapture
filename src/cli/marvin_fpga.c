@@ -131,11 +131,14 @@ static void usage(void)
 "                 master abort and classifies the pads. Address parity is matched to the predicted\n"
 "                 PAR (PAR is not driven; filler pad AD15/22/23/24, retry on target abort) unless\n"
 "                 --no-par\n"
-"  pci-discover [--mem] [--out FILE] [--trhfa MS] [--trace FILE ...]\n"
+"  pci-discover [--mem [--lps]] [--out FILE] [--trhfa MS] [--trace FILE ...]\n"
 "                 PCI session: the AD bit-order discovery (docs/handoff/phase1-pci.md section 7):\n"
 "                 scan, register-number pads, all 64 register combinations, BAR0 sizing; --mem also\n"
 "                 the memory stage (interrupt line, Command = memory enable, IntMaskClear, OHCI\n"
-"                 registers read or written and restored). Prints the map as qsf lines (--out FILE)\n"
+"                 registers read or written and restored). --lps (implies --mem) also powers the\n"
+"                 link (HCControl LPS) for the link-core registers and PHY register reads through\n"
+"                 PhyControl (PHY writes only: register 7 page select, register 4 Pwr_class bit 2,\n"
+"                 both restored), then LPS off. Prints the map as qsf lines (--out FILE)\n"
 "  pci OP.. [--par] [--no-retry] [--trhfa MS] [--trace FILE ...]\n"
 "                 PCI session running the ops in order (hex, AD in pad order as on the pads):\n"
 "                 cfgrd A, cfgwr A D[:BE], memrd A, memwr A D[:BE], status, delay N (IFCLK, hex, <= 1000000)\n"
@@ -198,7 +201,7 @@ typedef struct {
     int trig_pin;                 /* -1: --chan given (or none) */
     /* PCI (pciprobe) */
     unsigned trhfa_ms;            /* 0: default */
-    int mem, change, noretry;
+    int mem, change, noretry, lps;
     int no_par, use_par;          /* pci-scan --no-par; pci --par */
     unsigned repeat;
     const char *trace;            /* --trace FILE: arm before the ops, write after */
@@ -257,6 +260,7 @@ static int parse_opts(int argc, char **argv, int i, opts_t *o, const char **pos,
         else if (!strcmp(a, "--probe")) { NEEDV(); o->probe = v; }
         else if (!strcmp(a, "--trhfa")) { NEEDV(); o->trhfa_ms = (unsigned)atoi(v); }
         else if (!strcmp(a, "--mem")) o->mem = 1;
+        else if (!strcmp(a, "--lps")) { o->lps = 1; o->mem = 1; }
         else if (!strcmp(a, "--change")) o->change = 1;
         else if (!strcmp(a, "--no-retry")) o->noretry = 1;
         else if (!strcmp(a, "--no-par")) o->no_par = 1;
@@ -1914,7 +1918,7 @@ static int body_discover(pinnacle_pciprobe_t *p, const opts_t *o, const char **p
     (void)pos;
     (void)npos;
     static pin_pcidisc_t dd;
-    pin_pcidisc_opts_t opt = { .mem = o->mem };
+    pin_pcidisc_opts_t opt = { .mem = o->mem, .lps = o->lps };
     pin_pcidisc_init(&dd, &opt);
     pin_pci_req_t rq;
     pin_pci_par_t par;
@@ -1962,8 +1966,9 @@ static int body_discover(pinnacle_pciprobe_t *p, const opts_t *o, const char **p
             perror(o->out);
             return EXIT_USAGE;
         }
-        fprintf(fp, "# pciprobe AD discovery (%s stage%s): %d of 32 solved\n%s%s", o->mem ? "config + memory" : "config",
-                o->mem ? "s" : "", solved, dd.log, q);
+        fprintf(fp, "# pciprobe AD discovery (%s stage%s): %d of 32 solved\n%s%s",
+                o->lps ? "config + memory + LPS" : o->mem ? "config + memory" : "config", o->mem ? "s" : "", solved,
+                dd.log, q);
         fclose(fp);
         fprintf(stderr, "Written to %s\n", o->out);
     }

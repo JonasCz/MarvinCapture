@@ -63,6 +63,10 @@ typedef struct {
     uint32_t bar0;
     uint8_t intline;
     uint32_t atr, busopt, fair, irmatch, romhdr, romhdr0, intevent, intmask;
+    /* link core: needs SCLK, i.e. HCControl LPS (bit 19); without it these read ffffffff */
+    uint32_t hcc, phyctl;
+    uint8_t phy[8], phy4_0;
+    int phy_page, bad_hc, bad_phy;
     int irq_risk, int_status, stuck_mask;
     int par_check, par;        /* address parity: target abort on a mismatch; PAR keeps the last level */
     unsigned n_ta;
@@ -126,9 +130,15 @@ static void chip_init(chip_t *c, int fn_decode, int size_bits)
     c->cfg[0x04 / 4] = 0x02900000 | (rnd() & 0x80000000u);   /* maybe a detected parity error */
     c->busopt = 0x0000a002;
     c->romhdr = c->romhdr0 = rnd();
+    static const uint8_t phy[8] = { 0x00, 0x3f, 0xe2, 0x40, 0x80, 0x10, 0x00, 0x00 };
+    memcpy(c->phy, phy, 8);
+    c->phy[0] = (uint8_t)(rnd() & 0xff);
+    c->phy[4] |= (uint8_t)(rnd() & 1);   /* PC2 pin */
+    c->phy4_0 = c->phy[4];
+    c->hcc = 0;
     c->intmask = rnd();       /* undefined after reset (data sheet) */
     c->int_status = (int)(rnd() & 1);   /* Status bit 3: INTA# pending, live */
-    c->intevent = c->intevent0 = rnd() & 0x6fff833fu;
+    c->intevent = c->intevent0 = rnd() & 0x4ffb033fu;
 }
 
 static int chip_cycle_raw(chip_t *c, uint8_t cmd, uint8_t be, uint32_t addr_pad, uint32_t data_pad, uint32_t *out)
@@ -174,6 +184,49 @@ static int chip_cycle_raw(chip_t *c, uint8_t cmd, uint8_t be, uint32_t addr_pad,
             return PIN_PCI_ST_MABORT;
         uint32_t off = a & ((1u << c->size_bits) - 1u) & ~3u;
         uint32_t *rw = NULL, mask = 0;
+        int sclk = (c->hcc >> 19) & 1;
+        if (!sclk && (off == 0x018 || off == 0x020 || (off >= 0x0e0 && off <= 0x0f0))) {
+            if (cmd == PIN_PCI_CMD_MEM_RD)
+                *out = 0xffffffffu;
+            return PIN_PCI_ST_OK;   /* no SCLK: the link core does not answer (as on the 500) */
+        }
+        if (off == 0x050 || off == 0x054) {
+            if (cmd == PIN_PCI_CMD_MEM_WR) {
+                uint32_t v = d & bem;
+                if (off == 0x050) {
+                    if (v & (3u << 16))
+                        c->bad_hc++;      /* softReset or linkEnable: never */
+                    c->hcc |= v & 0xc0cc0000u;
+                } else {
+                    c->hcc &= ~v;
+                }
+            } else {
+                *out = to_pad(c, c->hcc);
+            }
+            return PIN_PCI_ST_OK;
+        }
+        if (off == 0x0ec) {
+            if (cmd == PIN_PCI_CMD_MEM_WR) {
+                unsigned r = (d >> 8) & 15;
+                if (d >> 14 & 1) {        /* wrReg */
+                    if (r == 4)
+                        c->phy[4] = (uint8_t)d;
+                    else if (r == 7)
+                        c->phy_page = (d >> 5) & 7;
+                    else
+                        c->bad_phy++;
+                    c->phyctl = (c->phyctl & 0xffff0000u) | (d & 0x0fffu);
+                } else if (d >> 15 & 1) { /* rdReg */
+                    static const uint8_t p1[8] = { 0x01, 0x00, 0x00, 0x60, 0x1d, 0x03, 0x22, 0x74 };
+                    uint8_t v = r < 7 ? c->phy[r] : r == 7 ? (uint8_t)(c->phy_page << 5)
+                              : c->phy_page == 1 ? p1[r - 8] : 0xf0;
+                    c->phyctl = 1u << 31 | r << 24 | (uint32_t)v << 16 | (d & 0x0fffu);
+                }
+            } else {
+                *out = to_pad(c, c->phyctl);
+            }
+            return PIN_PCI_ST_OK;
+        }
         switch (off) {
         case 0x008: rw = &c->atr; mask = 0xfff; break;
         case 0x020: rw = &c->busopt; mask = 0xf8fff000u; break;   /* reserved 31:27, 23:16 writable too */
@@ -185,7 +238,7 @@ static int chip_cycle_raw(chip_t *c, uint8_t cmd, uint8_t be, uint32_t addr_pad,
         }
         if (cmd == PIN_PCI_CMD_MEM_WR) {
             c->writes++;
-            if (off == 0x080) c->intevent |= d & bem & 0x6fff833fu;
+            if (off == 0x080) c->intevent |= d & bem & 0x4ffb033fu;   /* as read on the 500 */
             if (off == 0x084) c->intevent &= ~(d & bem);
             if (off == 0x088) c->intmask |= d & bem;
             if (off == 0x08c && !c->stuck_mask) c->intmask &= ~(d & bem);
@@ -249,7 +302,7 @@ static unsigned g_last_flips;
 static int g_par_off;   /* run the discovery as with pciprobe revision 2 (PAR driven: no parity handling) */
 static int run_disc(chip_t *c, pin_pcidisc_t *d, int mem, int *cycles)
 {
-    pin_pcidisc_opts_t o = { .mem = mem };
+    pin_pcidisc_opts_t o = { .mem = mem >= 1, .lps = mem >= 2 };   /* mem: 0 config, 1 + memory, 2 + LPS */
     pin_pcidisc_init(d, &o);
     pin_pci_req_t r;
     pin_pci_par_t par;
@@ -282,9 +335,10 @@ static int wrong_pads(const chip_t *c, const pin_pcidisc_t *d)
 static void test_discovery(void)
 {
     int minc = 99, sumc = 0, runs = 0, maxcyc = 0, wrong = 0, notall = 0, fails = 0, mem_min = 99, maxc = 0;
-    for (int it = 0; it < 400; it++) {
+    int mem_max = 0, lps_min = 99;
+    for (int it = 0; it < 600; it++) {
         chip_t c;
-        int mem = it & 1, fn = (it >> 1) & 1, size = (it % 7 == 0) ? 11 : 12;
+        int mem = it % 3, fn = (it / 3) & 1, size = (it % 7 == 0) ? 11 : 12;
         chip_init(&c, fn, size);
         pin_pcidisc_t d;
         int cyc = 0;
@@ -301,13 +355,22 @@ static void test_discovery(void)
         for (unsigned b = 0; b < 32; b++)
             if (pin_pcimap_pad_of(&d.map, b) < 0)
                 open_bits |= 1u << b;
-        if (mem && (open_bits & ~0x002e0000u)) {   /* only AD17/18/19/21 may stay open */
+        if (mem == 2 && open_bits) {   /* the LPS stage must solve every pad */
             if (notall++ < 3) {
                 char q[4096];
                 pin_pcidisc_qsf(&d, q, sizeof(q));
-                printf("FAIL run %d: memory stage solved %d of 32 (open %08x)\n%s%s", it, n, open_bits, d.log, q);
+                printf("FAIL run %d: LPS stage solved %d of 32 (open %08x)\n%s%s", it, n, open_bits, d.log, q);
             }
             g_failures++;
+        }
+        if (mem == 2) {
+            lps_min = n < lps_min ? n : lps_min;
+            CHECKEQ(c.hcc >> 19 & 1, 0, "LPS cleared at the end");
+            CHECKEQ(c.hcc & (3u << 16), 0, "softReset / linkEnable never set");
+            CHECKEQ(c.bad_hc, 0, "no HCControlSet with softReset / linkEnable");
+            CHECKEQ(c.bad_phy, 0, "PHY writes only to registers 4 and 7");
+            CHECKEQ(c.phy[4], c.phy4_0, "PHY register 4 restored");
+            CHECKEQ(c.phy_page, 0, "PHY page select restored");
         }
         if (mem && c.writes && (c.atr != 0 || c.fair != 0 || c.busopt != 0x0000a002 || c.irmatch != 0 ||
                                 c.romhdr != c.romhdr0))
@@ -317,7 +380,7 @@ static void test_discovery(void)
         if (mem) {
             CHECKEQ(c.command, 0, "Command restored to 0");
             CHECKEQ(c.intmask, 0, "IntMask cleared");
-            CHECKEQ(c.intevent & 0x6fff833fu, 0, "IntEvent cleared after the probe");
+            CHECKEQ(c.intevent & 0x4ffb033fu, 0, "IntEvent cleared after the probe");
             CHECK(!c.irq_risk, "IntEvent set while masterIntEnable was on");
         }
         CHECKEQ(c.intline, 0, "interrupt line restored");
@@ -326,15 +389,45 @@ static void test_discovery(void)
             maxc = n > maxc ? n : maxc;
             sumc += n;
             runs++;
-        } else {
+        } else if (mem == 1) {
             mem_min = n < mem_min ? n : mem_min;
+            mem_max = n > mem_max ? n : mem_max;
         }
         maxcyc = cyc > maxcyc ? cyc : maxcyc;
     }
     CHECKEQ(wrong, 0, "pads assigned wrongly");
-    printf("discovery: 400 runs; config stage alone solves %d..%d pads (mean %.1f); with the memory stage "
-           "%d..32 (only AD17/21, AD18/19 left open); at most %d cycles\n", minc, maxc,
-           runs ? (double)sumc / runs : 0.0, mem_min, maxcyc);
+    printf("discovery: 600 runs; config stage alone solves %d..%d pads (mean %.1f); + memory stage %d..%d "
+           "(link core without SCLK); + LPS stage %d..32; at most %d cycles\n", minc, maxc,
+           runs ? (double)sumc / runs : 0.0, mem_min, mem_max, lps_min, maxcyc);
+
+    /* the 500's case: identity order, PAR driven, IDSEL strapped: the memory stage leaves groups open
+     * (on the board: AD13/17/21/29 and AD14/18/19/31), the LPS stage solves them */
+    {
+        chip_t c;
+        pin_pcidisc_t d;
+        int cyc;
+        g_par_off = 1;
+        chip_init(&c, 1, 12);
+        for (int k = 0; k < 32; k++)
+            c.bit_of_pad[k] = c.pad_of_bit[k] = k;
+        c.idsel_bit = -1;
+        c.par_check = 0;
+        CHECKEQ(run_disc(&c, &d, 1, &cyc), 0, "500 case, memory stage");
+        int n_mem = pin_pcidisc_solved(&d);
+        chip_init(&c, 1, 12);
+        for (int k = 0; k < 32; k++)
+            c.bit_of_pad[k] = c.pad_of_bit[k] = k;
+        c.idsel_bit = -1;
+        c.par_check = 0;
+        CHECKEQ(run_disc(&c, &d, 2, &cyc), 0, "500 case, LPS stage");
+        CHECKEQ(pin_pcidisc_solved(&d), 32, "500 case: LPS solves all 32");
+        CHECKEQ(wrong_pads(&c, &d), 0, "500 case: no wrong pad");
+        printf("500 case (identity): memory stage %d of 32, LPS stage %d of 32 in %d cycles\n", n_mem,
+               pin_pcidisc_solved(&d), cyc);
+        if (getenv("PCI_LOG"))
+            printf("%s", d.log);
+        g_par_off = 0;
+    }
 
     /* revision 2 (PAR driven, so no parity errors): the same results with no filler, retry or setter */
     {

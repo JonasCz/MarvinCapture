@@ -514,7 +514,7 @@ void pin_pcidisc_cfg_model(unsigned reg, uint32_t *value, uint32_t *known)
 
 enum {
     D_SCAN, D_SINGLE, D_COMBO, D_SOLVE_R, D_BAR_WR, D_BAR_RD, D_INT_WR, D_INT_RD, D_INT_RST, D_CMD_ON,
-    D_MEM, D_ECHO, D_CMD_OFF, D_VERIFY, D_DONE, D_FAILED,
+    D_MEM, D_ECHO, D_LPS, D_CMD_OFF, D_VERIFY, D_DONE, D_FAILED,
 };
 
 /* the memory stage: OHCI registers (FW322 07 T100 data sheet section 5). Kinds:
@@ -542,7 +542,8 @@ static const memprobe_t g_mem[] = {
     { 0x020, 1, 0x0000f002, 0x0000ffff, "BusOptions (max_rec RW, Lnk_spd 010)" },
     { 0x0dc, 1, 0x000000ff, 0xffffffff, "FairnessControl (pri_req RW 7:0)" },
     { 0x018, 2, 0, 0, "ConfigROMhdr byte lanes" },
-    { 0x080, 3, 0x6fff833f, 0xffffff3f, "IntEvent (settable bits)" },
+    /* bits 29, 18, 15 did not set on the 500 (read 4ffb033f): unknown */
+    { 0x080, 3, 0x6fff833f, 0xdffb7f3f, "IntEvent (settable bits)" },
 };
 #define NMEM ((int)(sizeof(g_mem) / sizeof(g_mem[0])))
 
@@ -766,6 +767,267 @@ static int pair_9_10(const pin_pcidisc_t *d, int *p, int *q)
     return n == 2;
 }
 
+/* ------------------------------------------------------------------ the link-power (LPS) stage
+ *
+ * Without SCLK (link not powered) the link-core registers read ffffffff and ignore writes, so the
+ * memory stage cannot tell some AD lines apart (on the 500: {AD13, 17, 21, 29} and {AD14, 18, 19, 31}).
+ * With LPS:
+ *   - HCControlSet (050) gets the pads that may be AD19 (LPS). Allowed only when none of them may be
+ *     AD16 (softReset) or AD17 (linkEnable); the others it may set are harmless with the link disabled
+ *     (postedWriteEnable 18, BIBimageValid 31, a reserved bit). HCControlClear (054) with the same
+ *     pads at the end.
+ *   - wait for SCLK: BusOptions (020) stops reading ffffffff (at most 40 reads);
+ *   - ConfigROMhdr (018) byte lanes, as in the memory stage (now writable), and restored;
+ *   - PHY registers 1-5 read through PhyControl (0EC): rdDone (31) = 1, rdAddr (27:24), rdData (23:16)
+ *     against the FW322 data sheet values (reg 1 3F, 2 E2, 3 40, 4 80|PC2, 5 Pwr_fail/Timeout open);
+ *   - PHY register 7 = 20 (vendor identification page), registers 8-15 read (compliance 01, vendor ID
+ *     00 60 1D, product ID 03 22 7x), register 7 = 00 again;
+ *   - if AD18/AD19 are still open: PHY register 4 Pwr_class bit 2 toggled, read back, restored.
+ * PHY writes never touch registers 1 (RHB, IBR, gap count) or 5 or a port register. Every step is a
+ * soft check: a value that does not fit is logged and ignored. */
+#define L_SET 0
+#define L_HC 1
+#define L_POLL 2
+#define L_LANES 3
+#define L_PHY0 4
+#define L_PAGE1 5
+#define L_PWR 6
+#define L_CLEAR 7
+#define L_END 8
+
+static const memprobe_t g_lanes = { 0x018, 2, 0, 0, "ConfigROMhdr byte lanes (SCLK)" };
+static const uint8_t g_phy0_reg[5] = { 1, 2, 3, 4, 5 };
+static const uint8_t g_phy0_val[5] = { 0x3f, 0xe2, 0x40, 0x80, 0x00 };
+static const uint8_t g_phy0_msk[5] = { 0xff, 0xff, 0xff, 0xfe, 0xe3 };
+static const uint8_t g_phy1_val[8] = { 0x01, 0x00, 0x00, 0x60, 0x1d, 0x03, 0x22, 0x70 };
+static const uint8_t g_phy1_msk[8] = { 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xf0 };
+
+/* pad-order PhyControl word: rdReg (15) or wrReg (14), regAddr (11:8), wrData (7:0); -1 if a pad is unknown */
+static int phy_cmd(const pin_pcidisc_t *d, int wr, unsigned reg, unsigned val, uint32_t *out)
+{
+    int ok;
+    *out = pin_pcimap_to_pad(&d->map, (wr ? 1u << 14 : 1u << 15) | (reg & 15u) << 8 | (val & 0xffu), &ok);
+    return ok ? 0 : -1;
+}
+
+static void soft_apply(pin_pcidisc_t *d, uint32_t pad_val, uint32_t v, uint32_t k, const char *what)
+{
+    pin_pcimap_t keep = d->map;
+    if (pin_pcimap_value(&d->map, pad_val, v, k) < 0 || pin_pcimap_propagate(&d->map) < 0) {
+        d->map = keep;
+        dlog(d, "lps: %s read %08x (pad order): does not fit, ignored\n", what, pad_val);
+    }
+}
+
+static int lps_next(pin_pcidisc_t *d, pin_pci_req_t *req)
+{
+    uint32_t a, w;
+    char t[64];
+    for (;;) {
+        switch (d->sub) {
+        case L_SET: {
+            uint32_t set = 0;
+            int unsafe = 0;
+            for (unsigned k = 0; k < PIN_PCI_NAD; k++)
+                if (d->map.cand[k] >> 19 & 1) {
+                    set |= 1u << k;
+                    unsafe |= (d->map.cand[k] & (3u << 16)) != 0;
+                }
+            if (!set || unsafe || mem_addr(d, 0x050, &a) || mem_addr(d, 0x054, &w)) {
+                dlog(d, "lps: skipped (the pads that may be AD19 may also be AD16/AD17, or offsets unknown)\n");
+                return 0;
+            }
+            d->lps_set = set;
+            d->phy4 = -1;
+            dlog(d, "lps: HCControlSet with pads %08x (AD19 = LPS among them)\n", set);
+            req_mem(req, 1, a, set, "lps: HCControlSet (LPS)");
+            return 1;
+        }
+        case L_HC:
+            mem_addr(d, 0x050, &a);
+            req_mem(req, 0, a, 0, "lps: HCControl read");
+            return 1;
+        case L_POLL:
+            if (mem_addr(d, 0x020, &a)) {
+                d->sub = L_CLEAR;
+                continue;
+            }
+            req_mem(req, 0, a, 0, "lps: wait for SCLK (BusOptions)");
+            return 1;
+        case L_LANES: {
+            int wr, rd_apply;
+            uint8_t be;
+            unsigned off;
+            uint32_t data, v, k;
+            if (!mem_step(&g_lanes, d->idx, d->saved, &off, &wr, &be, &data, &rd_apply, &v, &k) ||
+                mem_addr(d, off, &a)) {
+                d->sub = L_PHY0;
+                d->idx = 0;
+                continue;
+            }
+            req_mem(req, wr, a, data, wr ? "lps: write ConfigROMhdr" : "lps: read ConfigROMhdr");
+            req->be = be;
+            return 1;
+        }
+        case L_PHY0:
+            if (d->idx >= 10 || mem_addr(d, 0x0ec, &a)) {
+                d->sub = L_PAGE1;
+                d->idx = 0;
+                continue;
+            }
+            if (d->idx & 1) {
+                snprintf(t, sizeof(t), "lps: PhyControl read (PHY register %u)", g_phy0_reg[d->idx / 2]);
+                req_mem(req, 0, a, 0, t);
+            } else {
+                if (phy_cmd(d, 0, g_phy0_reg[d->idx / 2], 0, &w)) {
+                    dlog(d, "lps: PHY reads skipped (PhyControl command pads unknown)\n");
+                    d->sub = L_PAGE1;
+                    d->idx = 0;
+                    continue;
+                }
+                snprintf(t, sizeof(t), "lps: PHY register %u read command", g_phy0_reg[d->idx / 2]);
+                req_mem(req, 1, a, w, t);
+            }
+            return 1;
+        case L_PAGE1:
+            /* idx 0: reg 7 = 20; 1..16: read pairs for 8..15; 17: reg 7 = 00 */
+            if (d->idx > 17 || mem_addr(d, 0x0ec, &a)) {
+                d->sub = L_PWR;
+                d->idx = 0;
+                continue;
+            }
+            if (d->idx == 0 || d->idx == 17) {
+                if (phy_cmd(d, 1, 7, d->idx ? 0x00 : 0x20, &w)) {
+                    dlog(d, "lps: PHY page 1 skipped (wrReg pad unknown)\n");
+                    d->sub = L_PWR;
+                    d->idx = 0;
+                    continue;
+                }
+                req_mem(req, 1, a, w, d->idx ? "lps: PHY register 7 = 00 (page 0)" : "lps: PHY register 7 = 20 (page 1)");
+            } else {
+                unsigned r = 8 + (unsigned)(d->idx - 1) / 2;
+                if ((d->idx - 1) & 1) {
+                    snprintf(t, sizeof(t), "lps: PhyControl read (PHY register %u)", r);
+                    req_mem(req, 0, a, 0, t);
+                } else {
+                    phy_cmd(d, 0, r, 0, &w);
+                    snprintf(t, sizeof(t), "lps: PHY register %u read command", r);
+                    req_mem(req, 1, a, w, t);
+                }
+            }
+            return 1;
+        case L_PWR: {
+            int p18 = pin_pcimap_pad_of(&d->map, 18), p19 = pin_pcimap_pad_of(&d->map, 19);
+            if ((p18 >= 0 && p19 >= 0) || d->phy4 < 0 || d->idx > 3 || mem_addr(d, 0x0ec, &a)) {
+                d->sub = L_CLEAR;
+                continue;
+            }
+            int bad = 0;
+            if (d->idx == 0)
+                bad = phy_cmd(d, 1, 4, (unsigned)d->phy4 | 0x04, &w);
+            else if (d->idx == 1)
+                bad = phy_cmd(d, 0, 4, 0, &w);
+            else if (d->idx == 3)
+                bad = phy_cmd(d, 1, 4, (unsigned)d->phy4, &w);
+            if (bad) {
+                d->sub = L_CLEAR;
+                continue;
+            }
+            if (d->idx == 2)
+                req_mem(req, 0, a, 0, "lps: PhyControl read (PHY register 4, Pwr_class bit 2 set)");
+            else
+                req_mem(req, 1, a, w, d->idx == 0 ? "lps: PHY register 4 Pwr_class bit 2 on"
+                                      : d->idx == 1 ? "lps: PHY register 4 read command"
+                                                    : "lps: PHY register 4 restored");
+            return 1;
+        }
+        case L_CLEAR:
+            if (!d->lps_set || mem_addr(d, 0x054, &a))
+                return 0;
+            req_mem(req, 1, a, d->lps_set, "lps: HCControlClear (LPS off)");
+            return 1;
+        default:
+            return 0;
+        }
+    }
+}
+
+static void lps_reply(pin_pcidisc_t *d, uint32_t data)
+{
+    switch (d->sub) {
+    case L_SET:
+        d->sub = L_HC;
+        return;
+    case L_HC:
+        dlog(d, "lps: HCControl reads %08x (pad order)\n", data);
+        d->sub = L_POLL;
+        d->lps_poll = 0;
+        return;
+    case L_POLL:
+        if (data != 0xffffffffu) {
+            dlog(d, "lps: SCLK after %d reads (BusOptions %08x)\n", d->lps_poll + 1, data);
+            d->sub = L_LANES;
+            d->idx = 0;
+        } else if (++d->lps_poll >= 40) {
+            dlog(d, "lps: no SCLK (BusOptions still ffffffff): LPS off again\n");
+            d->sub = L_CLEAR;
+        }
+        return;
+    case L_LANES: {
+        int wr, rd_apply;
+        uint8_t be;
+        unsigned off;
+        uint32_t wd, v, k;
+        mem_step(&g_lanes, d->idx, d->saved, &off, &wr, &be, &wd, &rd_apply, &v, &k);
+        if (!wr && d->idx == 0)
+            d->saved = data;
+        if (!wr && rd_apply)
+            soft_apply(d, data, v, k, "ConfigROMhdr byte lane");
+        d->idx++;
+        return;
+    }
+    case L_PHY0:
+        if (d->idx & 1) {
+            int i = d->idx / 2;
+            uint32_t v = 1u << 31 | (uint32_t)g_phy0_reg[i] << 24 | (uint32_t)g_phy0_val[i] << 16;
+            uint32_t k = 0xff000000u | (uint32_t)g_phy0_msk[i] << 16;
+            char t[48];
+            snprintf(t, sizeof(t), "PHY register %u", g_phy0_reg[i]);
+            soft_apply(d, data, v, k, t);
+            if (g_phy0_reg[i] == 4) {
+                int p16 = pin_pcimap_pad_of(&d->map, 16);
+                d->phy4 = p16 < 0 ? -1 : (int)(0x80u | (data >> p16 & 1u));
+            }
+        }
+        d->idx++;
+        return;
+    case L_PAGE1:
+        if (d->idx >= 1 && d->idx <= 16 && ((d->idx - 1) & 1)) {
+            int i = (d->idx - 1) / 2;
+            uint32_t v = 1u << 31 | (uint32_t)(8 + i) << 24 | (uint32_t)g_phy1_val[i] << 16;
+            uint32_t k = 0xff000000u | (uint32_t)g_phy1_msk[i] << 16;
+            char t[48];
+            snprintf(t, sizeof(t), "PHY register %d (page 1)", 8 + i);
+            soft_apply(d, data, v, k, t);
+        }
+        d->idx++;
+        return;
+    case L_PWR:
+        if (d->idx == 2) {
+            uint32_t v = 1u << 31 | 4u << 24 | (uint32_t)(d->phy4 | 0x04) << 16;
+            soft_apply(d, data, v, 0xffff0000u, "PHY register 4 with Pwr_class bit 2");
+        }
+        d->idx++;
+        return;
+    case L_CLEAR:
+        dlog(d, "lps: LPS off; solved %d of 32\n", pin_pcimap_propagate(&d->map));
+        d->sub = L_END;
+        return;
+    default:
+        return;
+    }
+}
+
 int pin_pcidisc_next(pin_pcidisc_t *d, pin_pci_req_t *req)
 {
     memset(req, 0, sizeof(*req));
@@ -937,7 +1199,8 @@ int pin_pcidisc_next(pin_pcidisc_t *d, pin_pci_req_t *req)
             int p, q;
             if (d->sub == 0) {
                 if (!pair_9_10(d, &p, &q)) {
-                    d->stage = D_CMD_OFF;
+                    d->stage = d->opt.lps ? D_LPS : D_CMD_OFF;
+                    d->sub = d->idx = 0;
                     continue;
                 }
                 d->echo_pad[0] = p;
@@ -955,6 +1218,16 @@ int pin_pcidisc_next(pin_pcidisc_t *d, pin_pci_req_t *req)
                 req_mem(req, 0, a, 0, "AD9/AD10: read it back");
             else
                 req_mem(req, 1, a, 0, "AD9/AD10: write 0 (restore)");
+            break;
+        }
+        case D_LPS: {
+            int r = lps_next(d, req);
+            if (r < 0)
+                return -1;
+            if (r == 0) {
+                d->stage = D_CMD_OFF;
+                continue;
+            }
             break;
         }
         case D_VERIFY: {
@@ -1162,8 +1435,13 @@ void pin_pcidisc_reply(pin_pcidisc_t *d, unsigned status, uint32_t data)
             }
             dlog(d, "AD9/AD10: echo %08x: pad %d = AD%d\n", data, p, pin_pcimap_bit_of(&d->map, (unsigned)p));
         }
-        if (++d->sub == 3)
-            d->stage = D_CMD_OFF;
+        if (++d->sub == 3) {
+            d->stage = d->opt.lps ? D_LPS : D_CMD_OFF;
+            d->sub = d->idx = 0;
+        }
+        return;
+    case D_LPS:
+        lps_reply(d, data);
         return;
     case D_CMD_OFF:
         d->stage = D_VERIFY;

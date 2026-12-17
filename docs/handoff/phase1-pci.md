@@ -469,3 +469,48 @@ IR ContextMatch echo. BusOptions / ConfigROMhdr read ffffffff (link-core registe
 IntEvent read 4ffb033f (more settable bits than the model expects): both ignored by the solver.
 Map: [fpga-re-data/pci-admap-500-2026-12-17.txt](fpga-re-data/pci-admap-500-2026-12-17.txt). The last 8
 need a step with LPS on (PHY register reads), to be done in the dv image bring-up.
+
+### 12.z2 The LPS stage (`pci-discover --lps`, host only, 2026-12-17)
+
+Without SCLK the link-core registers read ffffffff and ignore writes (BusOptions, ConfigROMhdr on the
+500), so `--mem` left {AD13, AD17, AD21, AD29} (pads 83, 104, 108, 121) and {AD14, AD18, AD19, AD31}
+(pads 84, 105, 106, 123) open. The owner approved powering the link. `--lps` (implies `--mem`; runs
+after the memory stage while Command = memory enable, before Command = 0):
+
+| Step | Register (offset) | Write / read | Separates |
+|---|---|---|---|
+| 1 | HCControlSet (050) | write: the pads that may be AD19 (LPS). Refused when one of them may be AD16 (softReset) or AD17 (linkEnable); the others it can hit are harmless with the link disabled: postedWriteEnable (18), BIBimageValid (31), a reserved bit (14) | - |
+| 2 | HCControl (050) | read (logged) | - |
+| 3 | BusOptions (020) | read until not ffffffff (SCLK), at most 40 | - |
+| 4 | ConfigROMhdr (018) | read; per byte lane 1..3: write 0, write ff in that lane only, read; write the old value | 13/14 (lane 1) from 17-21 (lane 2) from 29/31 (lane 3) |
+| 5 | PhyControl (0EC) | per PHY register 1-5: write rdReg + address, read: rdDone 1 (bit 31), rdAddr (27:24), rdData (23:16) = 3F, E2, 40, 80/81 (PC2), Pwr_fail/Timeout open | 31 (rdDone) from 18/19; 29 = 0 |
+| 6 | PhyControl (0EC) | PHY register 7 = 20 (page 1); registers 8-15 read: 01 00 00 60 1D 03 22 7x; register 7 = 00 | 17 from 21 (60, 03, 7x) |
+| 7 | PhyControl (0EC) | only if AD18/19 are still open: PHY register 4 Pwr_class bit 2 set, read, old value back | 18 from 19 |
+| 8 | HCControlClear (054) | write: the same pads (LPS, postedWriteEnable, BIBimageValid off) | - |
+
+Never written: HCControl softReset/linkEnable, any context's ContextControl, LinkControl, NodeID, PHY
+registers 1 (RHB, IBR, gap count) and 5, any port register. A FireWire cable stays unplugged. PRST# on
+the way back to alt 3 resets everything else. Every check is soft (a value that does not fit is logged
+and ignored). In the emulated chip (`test_pin_pci`: link core dead until LPS, PHY registers as in the
+data sheet) the LPS stage solves all 32 pads in every run (200 random permutations, and the 500's case:
+identity order, memory stage 26 of 32, LPS 32 of 32 in 172 cycles). Also widened: the IntEvent model
+(bits 29, 18, 15 did not set on the 500: unknown now).
+
+Command (500, FireWire unplugged, pciprobe revision 2 loaded):
+
+`MarvinFpgaTool pci-discover --lps --out /tmp/admap-lps.txt --trace /tmp/lps.txt --trig fault,off`
+
+Expect: the memory-stage lines as before, then "lps: HCControlSet with pads 800c4000" (pads 84, 105, 106,
+123 in pad order: pad indices 14, 18, 19, 31), "lps: SCLK after n reads", no
+"does not fit" for the PHY registers, "lps: LPS off; solved 32 of 32", the three verify lines, exit 0,
+no fault. Abort on any fault or "lps: skipped".
+
+### 12.z3 `pci-discover --lps` on hardware (2026-12-17, 500-USB, rev 2, owner-approved)
+
+**All 32 AD lines proven; the map equals the pad-order assignment in `marvin700_pins.qsf`** (no
+change needed). LPS set by HCControlSet with one pad (AD19, already solved by the memory stage),
+HCControl read 0x00880000, SCLK at once (BusOptions 0x0000A002), PHY reads matched, LPS off at the end,
+verify reads 00 = 581111C1, 08 = 0C001061, 34 = 00000044 (capabilities pointer). No fault, layer off,
+alt 3. Still ignored: ConfigROMhdr byte lanes (ffffffff even with SCLK) and PHY page 1 registers 14/15
+(8E230E00 / 8F610F00). The AD order is closed; the PCI pin map is complete except PERR#, SERR#, REQ#
+(not used by the design).
