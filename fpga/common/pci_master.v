@@ -128,6 +128,8 @@ module pci_master #(
             st <= S_IDLE; m_req <= 1'b0; r_valid <= 1'b0;
             release_all; irdy_oe <= 1'b0;
         end else if (kill && st != S_IDLE && st != S_REPLY && st != S_DELAY) begin
+            // TODO (next image build): let kill end S_DELAY too (reply status 4); pciprobe revision 1
+            // does not, so the host caps op 2 delays at 2^24 IFCLK
             // fault: let go at once (no s/t/s courtesy: the bus is already in an unknown state)
             release_all; irdy_oe <= 1'b0; m_req <= 1'b0;
             r_status <= ST_WD; r_data <= 32'hffffffff; r_valid <= 1'b1; st <= S_REPLY;

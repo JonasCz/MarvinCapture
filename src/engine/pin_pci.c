@@ -360,7 +360,8 @@ void pin_pcidisc_cfg_model(unsigned reg, uint32_t *value, uint32_t *known)
     uint32_t v = 0, k = 0xffffffffu;   /* reserved registers read 0 */
     switch (reg & 0xfc) {
     case 0x00: v = 0x581111c1; break;                       /* device 5811, vendor 11c1 */
-    case 0x04: v = 0x02900000; k = 0x07ffffff; break;       /* status 0290 (error bits unknown), command 0 */
+    case 0x04: v = 0x02900000; k = 0x07f7ffff; break;       /* status 0290 (error bits and bit 3 INT_STATUS,
+                                                             * live and undefined after reset, unknown), command 0 */
     case 0x08: v = 0x0c001000; k = 0xffffff00; break;       /* class 0c0010, revision unknown (6x / 7x) */
     case 0x0c: v = 0; k = 0xffff0000; break;                /* BIST, header type 0; latency / cache line: EEPROM */
     case 0x10: v = 0; break;                                /* BAR0 after reset */
@@ -390,7 +391,8 @@ enum {
  *     all ones with only that lane enabled, read (ones exactly in that byte); write the first value back
  *   3 IntEvent: write all ones to IntEventSet (80), read, write all ones to IntEventClear (84)
  *   4 write all ones (IntMaskClear: masterIntEnable and every mask bit off; IntMask is undefined
- *     after reset, and INTA# shares the net with the FX2's FLAGD in alt 1) */
+ *     after reset, and INTA# shares the net with the FX2's FLAGD in alt 1)
+ *   5 read; must be exactly `value` (else the discovery stops: IntMask did not clear) */
 typedef struct {
     uint16_t off;
     uint8_t kind;
@@ -399,6 +401,7 @@ typedef struct {
 } memprobe_t;
 static const memprobe_t g_mem[] = {
     { 0x08c, 4, 0, 0, "IntMaskClear" },
+    { 0x088, 5, 0, 0xffffffff, "IntMask read back (must be 0)" },
     { 0x000, 0, 0x00010000, 0xfeffff0f, "Version (major 01, reserved bits)" },
     { 0x004, 0, 0x00000000, 0x7d00ff00, "GUID_ROM (reserved bits)" },
     { 0x01c, 0, 0x31333934, 0xffffffff, "BusID \"1394\"" },
@@ -444,6 +447,8 @@ static int mem_step(const memprobe_t *p, int sub, uint32_t saved, unsigned *off,
     case 4:
         *wr = 1;
         *data = 0xffffffffu;
+        return sub == 0;
+    case 5:
         return sub == 0;
     default:
         break;
@@ -844,6 +849,19 @@ int pin_pcidisc_next(pin_pcidisc_t *d, pin_pci_req_t *req)
                     dlog(d, "the pad-order guess does not fit the open pads\n");
                 }
             }
+            /* Status bit 3 (INT_STATUS, dword bit 19) from the reading of register 04: the only view of
+             * the FW3226's INTA# (the pad carries the FX2's FLAGD in alt 1) */
+            d->int_status = -1;
+            const pin_pcimap_t *im = pin_pcimap_pad_of(&d->map, 19) < 0 && d->guess_ok ? &d->guess : &d->map;
+            int p19 = pin_pcimap_pad_of(im, 19), p2 = pin_pcimap_pad_of(im, 2);
+            if (p19 >= 0 && p2 >= 0)
+                for (int o = 0; o < d->nobs; o++)
+                    if (d->obs[o].addr == (1u << d->idsel_pad | 1u << p2)) {
+                        d->int_status = (int)(d->obs[o].data >> p19 & 1);
+                        dlog(d, "Status INT_STATUS (INTA# pending) at the register-number probe: %d%s\n", d->int_status,
+                             im == &d->guess ? " (AD19 from the guess)" : "");
+                        break;
+                    }
             return 0;
         }
         default:
@@ -953,6 +971,10 @@ void pin_pcidisc_reply(pin_pcidisc_t *d, unsigned status, uint32_t data)
         mem_step(p, d->sub, d->saved, &off, &wr, &be, &wdata, &rd_apply, &v, &k);
         if (!wr && d->sub == 0 && (p->kind == 1 || p->kind == 2))
             d->saved = data;
+        if (p->kind == 5 && data != p->value) {
+            dfail(d, "%s: reads %08x (pad order) after IntMaskClear: the IntEvent probe is not run", p->name, data);
+            return;
+        }
         if (!wr && rd_apply) {
             /* a soft check: OHCI registers in the link core may not answer before the link is
              * powered (no SCLK); a contradiction drops this probe instead of the whole map */

@@ -187,6 +187,14 @@ pinnacle_status_t pinnacle_pciprobe_begin(pinnacle_pciprobe_t *p, pinnacle_fpkt_
     }
     pin_logf(PIN_LOG_INFO, "pciprobe: alt setting 1 (PRST# released), then %u ms (Trhfa)\n",
              trhfa_ms ? trhfa_ms : PINNACLE_PCIPROBE_TRHFA_MS);
+    /* alt 3 first, then alt 1: PRST# is low in alt 3, so the FW3226 always gets a fresh reset pulse
+     * (also when an earlier run left the interface in alt 1) */
+    if (libusb_set_interface_alt_setting(f->dev->handle, PINNACLE_INTERFACE_NUM, PINNACLE_ALT_SETTING_CAPTURE) != 0) {
+        if (why)
+            snprintf(why, cap, "cannot select alt setting 3");
+        return PINNACLE_ERR_USB_TRANSFER;
+    }
+    sleep_ms(10);
     if (libusb_set_interface_alt_setting(f->dev->handle, PINNACLE_INTERFACE_NUM, PINNACLE_ALT_SETTING_OPERATIONAL) != 0) {
         if (why)
             snprintf(why, cap, "cannot select alt setting 1");
@@ -206,9 +214,10 @@ pinnacle_status_t pinnacle_pciprobe_begin(pinnacle_pciprobe_t *p, pinnacle_fpkt_
         pinnacle_pciprobe_end(p);
         return PINNACLE_ERR_NOT_READY;
     }
-    if (!(s.lines & 0x01) || !(s.lines & 0x02)) {
+    if ((s.lines & 0x3f) != 0x3f) {
         if (why)
-            snprintf(why, cap, "FRAME#/IRDY# are not idle (lines %02x): something is on the bus", s.lines);
+            snprintf(why, cap, "the bus is not idle (lines %02x: b0 FRAME# b1 IRDY# b2 TRDY# b3 DEVSEL# b4 STOP# "
+                     "b5 GNT#, all must be 1): something is on the bus", s.lines);
         pinnacle_pciprobe_end(p);
         return PINNACLE_ERR_NOT_READY;
     }

@@ -135,7 +135,7 @@ static void usage(void)
 "                 registers read or written and restored). Prints the map as qsf lines (--out FILE)\n"
 "  pci OP.. [--no-retry] [--trhfa MS] [--trace FILE ...]\n"
 "                 PCI session running the ops in order (hex, AD in pad order as on the pads):\n"
-"                 cfgrd A, cfgwr A D[:BE], memrd A, memwr A D[:BE], status, delay N (IFCLK)\n"
+"                 cfgrd A, cfgwr A D[:BE], memrd A, memwr A D[:BE], status, delay N (IFCLK, hex, <= 1000000)\n"
 "  pci-trace [--out FILE]\n"
 "                 the trace buffer as it is (text, or VCD for FILE.vcd)\n"
 "                 PCI session = image check, streams off, layer off and unfaulted, alt 1 (the FX2\n"
@@ -1610,7 +1610,8 @@ static void pci_print_state(const pinnacle_pciprobe_state_t *s)
            (s->ctl & 2) ? ", GNT# parked" : "", (s->ctl & 0x10) ? ", readback check OFF" : "");
     printf("status       %08x: %s, fault code %u (%s), arbiter %s\n", s->stat, ps.fault ? "FAULT" : "no fault",
            ps.fault_code, pin_pci_fault_text(ps.fault_code), arb[ps.arb_state & 3]);
-    printf("live         %02x: PA3 %d, fault %d, GNT# driven %d, INTA# (124) %d, pad 126 %d, keep-alive expired %d\n",
+    printf("live         %02x: PA3 %d, fault %d, GNT# driven %d, pad 124 (alt 1: FX2 FLAGD = EP8 full, expect 0) %d, "
+           "pad 126 %d, keep-alive expired %d\n",
            s->live, s->live & 1, (s->live >> 1) & 1, (s->live >> 2) & 1, (s->live >> 3) & 1, (s->live >> 4) & 1,
            (s->live >> 5) & 1);
     printf("switched off %02x:%s%s%s%s%s (since the last enable)\n", s->off_why, s->off_why ? "" : " never",
@@ -1658,7 +1659,7 @@ static void pci_trace_text(FILE *fp, const pin_pci_sample_t *s, unsigned n, int 
     fprintf(fp, "# pciprobe trace: %u samples, trigger at %d. t = IFCLK cycles from the first sample. Pins: 1 = high.\n"
                 "# oe: a=AD c=C/BE# f=FRAME# i=IRDY# g=GNT# driven by the FPGA; AD/C/BE# as on the pads (pad order)\n",
             n, trig);
-    fprintf(fp, "#  idx      t  FRAME IRDY TRDY DEVSEL STOP GNT INTA p126 C/BE#  AD        oe     master arb en flt pa3\n");
+    fprintf(fp, "#  idx      t  FRAME IRDY TRDY DEVSEL STOP GNT p124 p126 C/BE#  AD        oe     master arb en flt pa3\n");
     uint64_t t = 0;
     for (unsigned i = 0; i < n; i++) {
         if (i)
@@ -1683,7 +1684,7 @@ static int pci_trace_vcd(const char *path, const pin_pci_sample_t *s, unsigned n
         perror(path);
         return -1;
     }
-    static const char *names[] = { "FRAME_n", "IRDY_n", "TRDY_n", "DEVSEL_n", "STOP_n", "GNT_n", "INTA_n", "pad126",
+    static const char *names[] = { "FRAME_n", "IRDY_n", "TRDY_n", "DEVSEL_n", "STOP_n", "GNT_n", "pad124_FLAGD", "pad126",
                                    "ad_oe", "cbe_oe", "frame_oe", "irdy_oe", "gnt_oe", "fault", "enabled", "pa3" };
     fprintf(fp, "$timescale 1ns $end\n$scope module pciprobe $end\n");
     for (int i = 0; i < 16; i++)
@@ -1904,9 +1905,11 @@ static int pci_parse_ops(const char **pos, int npos)
                     return -1;
                 }
             }
-            if (parse_hex(b, 0xffffffffu, &v) || (!strcmp(op, "delay") && v > 30000000u)) {
+            /* delay: at most 2^24 IFCLK (0.56 s); the image's master cannot be stopped in a delay
+             * (pci_master's kill does not end S_DELAY yet), and the keep-alive is 2.2 s */
+            if (parse_hex(b, 0xffffffffu, &v) || (!strcmp(op, "delay") && v > 0x1000000u)) {
                 fprintf(stderr, "error: pci: '%s' is not a hex value%s\n", pos[i + k],
-                        !strcmp(op, "delay") ? " (delay up to 1c9c380 = 1 s)" : "");
+                        !strcmp(op, "delay") ? " (delay up to 1000000 = 2^24 IFCLK, 0.56 s)" : "");
                 return -1;
             }
         }

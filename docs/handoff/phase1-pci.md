@@ -285,6 +285,15 @@ trigger and pre-trigger history.
   after BAR0 / Command (or set the Command register's Interrupt Disable bit 10 once its pad is known).
 - **Status bit 15 (detected parity error)** will probably set: PAR is never driven. Harmless while
   Command bit 6 stays 0; the discovery does not rely on that bit.
+- **Pad 124 in alt 1 is the FX2's FLAGD = EP8 full (active-high, expected 0)**, so the FPGA cannot see
+  INTA#. The only view of a pending FW3226 interrupt is configuration Status bit 3 (INT_STATUS, dword
+  bit 19): `pci-discover` prints it once AD2 and AD19 are known (AD19 possibly from the guess). The
+  discovery model treats that bit as unknown (live, undefined after reset).
+- **`pci_master`'s kill does not end S_DELAY** (op 2): a running delay cannot be stopped. The host caps
+  delays at 2^24 IFCLK; the next build should let kill end S_DELAY too (not changed in revision 1).
+- **Cold alt 0:** FIFOPINPOLAR resets to active-low until the first alt 1/2/3, so in alt 0 after a cold
+  start the FX2 strobes pciprobe holds at 0 count as asserted. The FX2 is the bitstream loader there and
+  pciprobe drives no FD; the dv image must not drive FD in alt 0 either (it streams only in alt 1).
 - `pci_arb`'s `gnt_n` powers up 0 (ALLOW_POWER_UP_DONT_CARE OFF): harmless in pciprobe (GNT# is only
   driven while enabled), but an image that always drives GNT# needs it gated the same way or a
   power-up-high register.
@@ -299,7 +308,8 @@ with off reason b3 (GNT# readback: pad 125 is not GNT#), or any USB / enumeratio
 1. `load fpga/pciprobe/out/pciprobe.rbf` -> "Pad lists are within pciprobe's own", design e, HDL
    revision 1. `regs`: uptime counting. `pci-status`: control 00, PA3 0, FRAME#..STOP# and GNT# read 1.
    Abort: other design, control lines low.
-2. `pci status` (a session with no bus cycle: alt 1, Trhfa, PA3 low and FRAME#/IRDY# idle checked,
+2. `pci status` (a session with no bus cycle: alt 3 for 10 ms, alt 1, Trhfa, PA3 low and all six
+   control lines (FRAME#, IRDY#, TRDY#, DEVSEL#, STOP#, GNT#) high checked,
    layer on, op 6, off, alt 3). Expect "layer enabled", status word with fault 0, "At the end: control
    01, no fault", "PCI session ended". This is the first time GNT# is driven (high). Abort: begin
    refused (PA3 high in alt 1, a control line low), off reason b3.

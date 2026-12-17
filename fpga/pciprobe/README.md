@@ -15,7 +15,7 @@ read `P` `C` and 22 the HDL revision (1), so the host can tell it from other tes
 
 | Pads | What | When |
 |---|---|---|
-| 127 SLRD, 128 SLWR, 130 PKTEND, 131 FIFOADR0, 132 FIFOADR1, 133 SLOE | constant 0 | always: SLRD/SLWR/SLOE inactive in every alt setting (active-high); FIFOADR 00 = EP2, an OUT FIFO in alt 1 and alt 0, so PKTEND cannot commit anything whatever its polarity (0x3D says active-high; fx2-vendor-firmware.md says active-low in alt 1) |
+| 127 SLRD, 128 SLWR, 130 PKTEND, 131 FIFOADR0, 132 FIFOADR1, 133 SLOE | constant 0 | always: inactive in alt 1/2/3 (FIFOPINPOLAR 0x3D: all four active-high, PKTEND included). Caveat, cold alt 0: FIFOPINPOLAR resets to active-low until the first alt 1/2/3, so 0 counts as asserted there; harmless here (FIFOADR 00 = EP2, the bitstream OUT FIFO, read by the FX2's CPU; no FD driven), and the dv image must not drive FD in alt 0 |
 | 143 SDA | open drain | I2C slave 0xf0 |
 | AD (32 pads), C/BE# 75 91 94 111, FRAME# 100, IRDY# 99 | PCI master, IOE registers | only during a tunnel cycle, only while the layer is enabled (control b0), after 16 idle bus edges (pci_arb) |
 | GNT# 125 | constant high (never parked: `ALLOW_PARK = 0`) | only while the layer is enabled; weak pull-up otherwise |
@@ -50,7 +50,9 @@ asserted (the FW3226 is in reset, tri-stated): cycles would master-abort; the ho
 off outside alt 1, and the PCI state is lost on every alt change.
 
 The FW3226's IntMask is undefined after reset (data sheet): `pci-discover --mem` clears it
-(IntMaskClear) before it sets anything in the OHCI registers, so INTA# (shared with FLAGD) stays high.
+(IntMaskClear, read back as 0) before it sets anything in the OHCI registers. Pad 124 cannot show
+INTA#: in alt 1 it carries the FX2's FLAGD (EP8 full, active-high, expected 0); the FW3226's pending
+interrupt is visible only as configuration Status bit 3 (INT_STATUS), which `pci-discover` prints.
 
 ## Registers (image part; 00-1f are the common ones)
 
@@ -65,7 +67,7 @@ The FW3226's IntMask is undefined after reset (data sheet): `pci-discover --mem`
 | 3b | W/R | W any: switch the layer off. R: why it was switched off since the last enable (table above) |
 | 3c-3f | R | status word LE (latched when 3c is read): b3:0 fault code, b4 fault, b6:5 arbiter, then target counters (0) |
 | 40 | R | control register (b0 enabled; b1/b2 always 0 here; b4 readback check off) |
-| 41 | R | b0 PA3, b1 fault, b2 GNT# driven, b3 INTA# (124), b4 pad 126, b5 keep-alive expired |
+| 41 | R | b0 PA3, b1 fault, b2 GNT# driven, b3 pad 124 (INTA# / FX2 FLAGD; in alt 1 FLAGD = EP8 full, expected 0), b4 pad 126, b5 keep-alive expired |
 | 42 | R | b0 FRAME# b1 IRDY# b2 TRDY# b3 DEVSEL# b4 STOP# b5 GNT# (pin levels; reading 42 latches 43-47) |
 | 43 | R | C/BE# pads (b3:0) |
 | 44-47 | R | AD pads LE (pad order) |
@@ -96,7 +98,7 @@ after it; the samples before it are the pre-trigger history (up to 511). Sample 
 |---|---|
 | 31:0 | AD pads (pad order) |
 | 35:32 | C/BE# pads |
-| 36-43 | FRAME#, IRDY#, TRDY#, DEVSEL#, STOP#, GNT#, INTA# (124), pad 126 (levels) |
+| 36-43 | FRAME#, IRDY#, TRDY#, DEVSEL#, STOP#, GNT#, pad 124 (FX2 FLAGD in alt 1), pad 126 (levels) |
 | 44-48 | we drive: AD, C/BE#, FRAME#, IRDY#, GNT# |
 | 49-51 | fault, layer enabled, PA3 |
 | 53:52 | arbiter state (0 off, 1 FW3226 granted, 2 revoking, 3 tunnel master) |
@@ -117,8 +119,12 @@ The lint (`pads.sh` holds the lists):
 ```
 python3 scripts/re/lint_rbf.py fpga/pciprobe/out/pciprobe.rbf \
   --allow 127,128,130,131,132,133,67,68,69,70,71,72,73,74,75,76,77,78,79,82,83,84,85,91,94,99,100,103,104,105,106,107,108,109,110,111,112,113,114,119,120,121,122,123,125 \
-  --od 143 --pullup 96,97,98,99,100,125
+  --od 143 --pullup 96,97,98,99,100,125 \
+  --tristate 67,68,69,70,71,72,73,74,75,76,77,78,79,82,83,84,85,91,94,99,100,103,104,105,106,107,108,109,110,111,112,113,114,119,120,121,122,123,125
 ```
+
+`--tristate` (fit-report check): every PCI pad the image may drive has an output enable (Output Enable
+Register = yes or an Output Enable Source), so none of them can be a constant driver.
 
 Result (HDL revision 1, seed 2): `PASS: pciprobe.rbf (100 pads classified, fit report checked; ...)`.
 Seeds 2, 3, 4, 5, 7, 9, 11, 12 of 1-13 were clean; seed 1 failed the bitstream gate on pads 50 (unused,

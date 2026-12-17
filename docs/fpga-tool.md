@@ -34,8 +34,9 @@ other tools. `MarvinFpgaTool --help` lists everything.
   is off after configuration).
 - **PCI only inside a session, only in alt 1.** The `pci-*` session commands check the image (design
   e, registers 20/21 = `PC`, revision), streams off, the layer off and unfaulted, then select alt 1
-  (the FX2 releases PRST# only there), wait Trhfa (1.2 s, `--trhfa`), check PA3 low and FRAME#/IRDY#
-  idle, and enable the layer. On every way out: control 0 through the tunnel, the image's "off"
+  (the FX2 releases PRST# only there), wait Trhfa (1.2 s, `--trhfa`), check PA3 low and every control
+  line idle (FRAME#, IRDY#, TRDY#, DEVSEL#, STOP#, GNT# all high), and enable the layer. It selects
+  alt 3 for 10 ms before alt 1, so PRST# always pulses. On every way out: control 0 through the tunnel, the image's "off"
   register 3b, alt 3 (PRST# asserted), control read back as 0. `pinnacle_fpkt_quiesce` also writes 3b
   when it finds pciprobe, so every other command switches the layer off too. The image switches it
   off by itself on PA3 high and after 2.2 s without an I2C access (fpga/pciprobe/README.md).
@@ -72,7 +73,7 @@ other tools. `MarvinFpgaTool --help` lists everything.
 | `pci-off` | Switch the layer off (register 3b, then control 0 through the tunnel). |
 | `pci-scan [--trhfa MS] [--trace FILE ...]` | PCI session: the IDSEL scan, a type 0 configuration read of register 0 with one AD pad (2..31, pad order) high at a time; prints status, DEVSEL# edge and data per pad. Exactly one pad must answer (exit 4 otherwise); stops at the first status other than ok / master abort. |
 | `pci-discover [--mem] [--out FILE] [--trhfa MS] [--trace FILE ...]` | PCI session: the AD bit-order discovery (`pin_pcidisc` in src/engine/pin_pci.c, docs/handoff/phase1-pci.md section 7): scan, the register-number pads, all 64 combinations of them, BAR0 sizing (one configuration write of all ones). `--mem` adds writes: interrupt line ff and back, Command = memory enable, IntMaskClear, OHCI registers (Version, GUID_ROM, BusID read; ATRetries, BusOptions, FairnessControl all ones and back; ConfigROMhdr per byte lane and back; IntEvent set and cleared), the AD9/AD10 echo test (IR context 0 ContextMatch), Command = 0. Prints the findings and the map as qsf lines (`--out FILE`); open bits with their candidates and, if the pad-order guess fits them, the guess marked GUESS. Exit 0 only when all 32 are solved. |
-| `pci OP... [--no-retry] [--trhfa MS] [--trace FILE ...]` | PCI session running the ops in order (hex; addresses and data as on the AD pads, i.e. pad order): `cfgrd A`, `cfgwr A D[:BE]`, `memrd A`, `memwr A D[:BE]`, `status` (op 6), `delay N` (IFCLK, up to 1 s). Configuration ops get 4 address-stepping clocks. Stops at the first fault / refusal. |
+| `pci OP... [--no-retry] [--trhfa MS] [--trace FILE ...]` | PCI session running the ops in order (hex; addresses and data as on the AD pads, i.e. pad order): `cfgrd A`, `cfgwr A D[:BE]`, `memrd A`, `memwr A D[:BE]`, `status` (op 6), `delay N` (IFCLK, hex, up to 1000000 = 2^24, 0.56 s: the image cannot stop a running delay). Configuration ops get 4 address-stepping clocks. Stops at the first fault / refusal. |
 | `pci-trace [--out FILE]` | The trace buffer as it is: a table (stdout or FILE) or a VCD (FILE.vcd). `--trace FILE` on the session commands arms the trace before the first cycle (`--trig tunnel,frame,fault,off`, default `tunnel`; `--post N` samples after the trigger, default 384; `--change`: only samples that differ) and writes it after the session. |
 | `parse RAWFILE [--dump N] [--out FILE] [--vcd FILE] [--ep2-only]` | Offline, no device: runs a `--raw` file through the parser; for a pin monitor stream also the pad table, and `--vcd` writes a whole trace found in it. |
 

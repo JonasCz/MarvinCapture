@@ -2,7 +2,7 @@
 """Safety lint for our own FPGA images (own-bitstreams-plan.md, phase 0).
 
 usage (on the Mac; the classifier runs in the OrbStack VM "re"):
-  python3 scripts/re/lint_rbf.py IMAGE.rbf --allow PINS [--od PINS] [--pullup PINS] [--fit FIT.rpt]
+  python3 scripts/re/lint_rbf.py IMAGE.rbf --allow PINS [--od PINS] [--pullup PINS] [--tristate PINS] [--fit FIT.rpt]
 
   PINS is a comma list, e.g. --allow 1,2,3,4,5,6,7,144,127,128,130,131,132 --od 143
 
@@ -14,7 +14,8 @@ Two independent gates; both must pass.
 2. Fit-report gate (IMAGE's Quartus .fit.rpt, default: next to the .rbf, same base name): every output
    or bidir pin must be in --allow or --od; every --od pin must be open drain; no pin has bus hold; a weak
    pull-up only on --pullup pads; in the "All Package Pins" table no pad outside the lists is an output
-   or bidir.
+   or bidir; every --tristate pad (allowed pads that must never be driven permanently, e.g. PCI) has an
+   output enable: "Output Enable Register" = yes or a non-empty "Output Enable Source" (or is an input).
 
 On success it writes IMAGE.rbf.lint:
   line 1: CRC-32 of the image (lowercase hex), line 2: allow=..., line 3: od=..., line 4: pullup=...
@@ -79,11 +80,12 @@ def tables(rpt):
         yield title, rows
 
 
-def fit_gate(rpt, allow, od, pullup, errs):
+def fit_gate(rpt, allow, od, pullup, errs, tristate=frozenset()):
     if not os.path.exists(rpt):
         errs.append('fit report missing: %s' % rpt)
         return
     found = set()
+    ts_ok = set()
     for title, rows in tables(rpt):
         found.add(title)
         for r in rows:
@@ -111,6 +113,16 @@ def fit_gate(rpt, allow, od, pullup, errs):
                 errs.append('fit: pad %d (%s) has bus hold' % (pin, name))
             if r.get('Weak Pull Up', 'Off') != 'Off' and pin not in pullup:
                 errs.append('fit: pad %d (%s) has a weak pull-up' % (pin, name))
+            if title in ('Output Pins', 'Bidir Pins') and pin in tristate:
+                oer = r.get('Output Enable Register', 'no') == 'yes'
+                src = r.get('Output Enable Source', '-') not in ('', '-')
+                ts_ok.add(pin)
+                if not (oer or src):
+                    errs.append('fit: pad %d (%s) must be tri-statable but has no output enable' % (pin, name))
+            elif title == 'Input Pins' and pin in tristate:
+                ts_ok.add(pin)   # an input never drives
+    for pin in sorted(set(tristate) - ts_ok):
+        errs.append('fit: --tristate pad %d not found in the pin tables' % pin)
     for t in ('Input Pins', 'All Package Pins'):
         if t not in found:
             errs.append('fit: table "%s" not found in %s' % (t, rpt))
@@ -121,7 +133,7 @@ def main(argv):
         print(__doc__)
         return 2
     rbf = os.path.abspath(argv[1])
-    opt = {'--allow': '', '--od': '', '--pullup': '', '--fit': ''}
+    opt = {'--allow': '', '--od': '', '--pullup': '', '--tristate': '', '--fit': ''}
     a = argv[2:]
     while a:
         if a[0] not in opt or len(a) < 2:
@@ -129,6 +141,7 @@ def main(argv):
             return 2
         opt[a[0]], a = a[1], a[2:]
     allow, od, pullup = pins(opt['--allow']), pins(opt['--od']), pins(opt['--pullup'])
+    tristate = pins(opt['--tristate'])
     if not allow:
         print('--allow is required')
         return 2
@@ -138,7 +151,7 @@ def main(argv):
     if len(data) != 78422:
         errs.append('%s is %d bytes, not 78,422' % (rbf, len(data)))
     seen = classify_gate(rbf, set(allow), set(od), set(pullup), errs)
-    fit_gate(rpt, set(allow), set(od), set(pullup), errs)
+    fit_gate(rpt, set(allow), set(od), set(pullup), errs, set(tristate))
     lint = rbf + '.lint'
     if errs:
         if os.path.exists(lint):
@@ -150,8 +163,9 @@ def main(argv):
     crc = '%08x' % (zlib.crc32(data) & 0xffffffff)
     j = lambda l: ','.join(map(str, l))
     open(lint, 'w').write('%s\nallow=%s\nod=%s\npullup=%s\n' % (crc, j(allow), j(od), j(pullup)))
-    print('PASS: %s (%d pads classified, fit report checked; allow %s, od %s, pullup %s); wrote %s (crc %s)' % (
-        os.path.basename(rbf), seen, j(allow), j(od) or '-', j(pullup) or '-', os.path.basename(lint), crc))
+    print('PASS: %s (%d pads classified, fit report checked; allow %s, od %s, pullup %s%s); wrote %s (crc %s)' % (
+        os.path.basename(rbf), seen, j(allow), j(od) or '-', j(pullup) or '-',
+        (', tristate ' + j(tristate)) if tristate else '', os.path.basename(lint), crc))
     return 0
 
 

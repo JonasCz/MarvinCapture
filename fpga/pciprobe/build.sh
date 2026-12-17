@@ -31,4 +31,4 @@ ls -l "$here/out/$img.rbf"
 rm -f "$here/out/$img.rbf.lint"
 . "$here/pads.sh"
 python3 "$repo/scripts/re/lint_rbf.py" "$here/out/$img.rbf" --allow "$PCIPROBE_ALLOW" --od "$PCIPROBE_OD" \
-    --pullup "$PCIPROBE_PULLUP"
+    --pullup "$PCIPROBE_PULLUP" --tristate "$PCIPROBE_TRISTATE"

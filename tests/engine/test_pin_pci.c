@@ -63,7 +63,8 @@ typedef struct {
     uint32_t bar0;
     uint8_t intline;
     uint32_t atr, busopt, fair, irmatch, romhdr, romhdr0, intevent, intmask;
-    int irq_risk;
+    int irq_risk, int_status, stuck_mask;
+    uint32_t intevent0;
     uint32_t salt;
     int bad_class;             /* the chip differs from the model */
     int two_idsel;             /* a second pad answers the scan */
@@ -120,7 +121,8 @@ static void chip_init(chip_t *c, int fn_decode, int size_bits)
     c->busopt = 0x0000a002;
     c->romhdr = c->romhdr0 = rnd();
     c->intmask = rnd();       /* undefined after reset (data sheet) */
-    c->intevent = rnd() & 0x6fff833fu;
+    c->int_status = (int)(rnd() & 1);   /* Status bit 3: INTA# pending, live */
+    c->intevent = c->intevent0 = rnd() & 0x6fff833fu;
 }
 
 static int chip_cycle(chip_t *c, uint8_t cmd, uint8_t be, uint32_t addr_pad, uint32_t data_pad, uint32_t *out)
@@ -153,7 +155,7 @@ static int chip_cycle(chip_t *c, uint8_t cmd, uint8_t be, uint32_t addr_pad, uin
         if (r == 0 && c->bad_class)
             v ^= 0x00010000;
         if (r == 1)
-            v = (v & 0xffff0000u) | c->command;
+            v = (v & 0xfff70000u) | c->command | (uint32_t)c->int_status << 19;
         if (r == 4)
             v = c->bar0;
         if (r == 15)
@@ -180,7 +182,7 @@ static int chip_cycle(chip_t *c, uint8_t cmd, uint8_t be, uint32_t addr_pad, uin
             if (off == 0x080) c->intevent |= d & bem & 0x6fff833fu;
             if (off == 0x084) c->intevent &= ~(d & bem);
             if (off == 0x088) c->intmask |= d & bem;
-            if (off == 0x08c) c->intmask &= ~(d & bem);
+            if (off == 0x08c && !c->stuck_mask) c->intmask &= ~(d & bem);
             if (off == 0x080 && c->intmask >> 31) c->irq_risk = 1;   /* events set while interrupts were possible */
             if (rw)
                 *rw = (*rw & ~(mask & bem)) | (d & mask & bem);
@@ -270,6 +272,8 @@ static void test_discovery(void)
         if (mem && c.writes && (c.atr != 0 || c.fair != 0 || c.busopt != 0x0000a002 || c.irmatch != 0 ||
                                 c.romhdr != c.romhdr0))
             CHECK(0, "a probed OHCI register was not restored");
+        if (d.int_status >= 0 && pin_pcimap_pad_of(&d.map, 19) >= 0)
+            CHECKEQ(d.int_status, c.int_status, "INT_STATUS as read");
         if (mem) {
             CHECKEQ(c.command, 0, "Command restored to 0");
             CHECKEQ(c.intmask, 0, "IntMask cleared");
@@ -306,6 +310,7 @@ static void test_discovery(void)
         for (unsigned k = 0; k < 32; k++)
             good &= pin_pcimap_bit_of(d.guess_ok ? &d.guess : &d.map, k) == (int)k;
         CHECK(good, "guess map = identity");
+        CHECKEQ(d.int_status, c.int_status, "INT_STATUS (Status bit 3) reported, AD19 from the guess");
         char q[4096];
         pin_pcidisc_qsf(&d, q, sizeof(q));
         CHECK(strstr(q, "GUESS") != NULL || d.guessed == 0, "qsf marks guessed bits");
@@ -319,6 +324,12 @@ static void test_discovery(void)
     chip_init(&c, 1, 12);
     c.bad_class = 1;
     CHECKEQ(run_disc(&c, &d, 0, &cyc), -1, "IDs that differ from 5811/11c1 are refused");
+    chip_init(&c, 1, 12);
+    c.stuck_mask = 1;
+    c.intmask |= 0x80000001u;
+    CHECKEQ(run_disc(&c, &d, 1, &cyc), -1, "IntMask that does not clear stops the memory stage");
+    CHECK(strstr(d.msg, "IntMask") != NULL, "message names IntMask");
+    CHECK(!(c.intevent & 0x6fff833fu & ~c.intevent0), "no IntEvent bit set after a failed IntMaskClear");
     chip_init(&c, 1, 12);
     c.two_idsel = 1;
     CHECKEQ(run_disc(&c, &d, 0, &cyc), -1, "two pads answering the scan are refused");

@@ -110,7 +110,7 @@ enum {
                                  * the last enable): b0 PA3, b1 keep-alive, b2 host, b3 GNT# readback */
     PIN_PCI_R_STAT = 0x3c,      /* status word LE (latched when 3c is read) */
     PIN_PCI_R_CTL = 0x40,       /* control register now */
-    PIN_PCI_R_LIVE = 0x41,      /* b0 PA3, b1 fault, b2 GNT# driven, b3 INTA# (124), b4 pad 126, b5 keep-alive expired */
+    PIN_PCI_R_LIVE = 0x41,      /* b0 PA3, b1 fault, b2 GNT# driven, b3 pad 124 (FX2 FLAGD in alt 1: EP8 full, expect 0), b4 pad 126, b5 keep-alive expired */
     PIN_PCI_R_LINES = 0x42,     /* b0 FRAME# b1 IRDY# b2 TRDY# b3 DEVSEL# b4 STOP# b5 GNT#; latches 43-47 */
     PIN_PCI_R_CBE = 0x43,       /* C/BE# pads (b3:0) */
     PIN_PCI_R_AD = 0x44,        /* AD pads LE (pad order) */
@@ -146,7 +146,7 @@ int pin_pci_lint_pciprobe_ok(const pin_fpkt_lint_t *l, char *why, size_t cap);
 typedef struct {
     uint32_t ad;              /* pads, pad order */
     uint8_t cbe;              /* C/BE# pads */
-    uint8_t frame, irdy, trdy, devsel, stop, gnt, inta, p126;   /* pin levels (1 = high) */
+    uint8_t frame, irdy, trdy, devsel, stop, gnt, inta, p126;   /* pin levels (1 = high); inta = pad 124, FX2 FLAGD in alt 1 */
     uint8_t ad_oe, cbe_oe, frame_oe, irdy_oe, gnt_oe;           /* we drive */
     uint8_t fault, enabled, pa3, arb_state, m_state;
     uint16_t ts;              /* IFCLK counter, 14 bits */
@@ -215,6 +215,7 @@ typedef struct {
     pin_pcimap_t guess;        /* the map completed with the pad-order guess (pciprobe.qsf), if that fits */
     uint32_t guessed;          /* AD bits taken from the guess (0: none, or no guess fits) */
     int guess_ok;
+    int int_status;            /* config Status bit 3 (INTA# pending) as read; -1 when AD2/AD19 are not known (AD19 may come from the guess) */
     pin_pci_req_t last;
     char msg[512];             /* why it failed, or notes */
     char log[4096];            /* findings, one per line */
