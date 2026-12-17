@@ -52,7 +52,7 @@ starts. If a packet is the first after a lost one, the host resynchronises at th
 **Stream types:** 0 status, 1 1394 isochronous, 2 1394 async/event, 3 video, 4 audio, 5 raw
 samples, 6 monitor/trace, 7 test pattern. 8-15 reserved.
 
-**Design ids:** 1 dv, 2 acap, 3 aplay, 0xD pinmon, 0xE test. 0 and 0xF are never used.
+**Design ids:** 1 dv, 2 acap, 3 aplay, 0xD pinmon, 0xE test (so far: pciprobe, tag `PC` at registers 20/21). 0 and 0xF are never used.
 
 ## 3. Records
 

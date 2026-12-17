@@ -27,6 +27,18 @@ other tools. `MarvinFpgaTool --help` lists everything.
   130, 131, 132 and `od` within 143, forced or not (`--force` only gets past a `.lint` without lists).
   If an image turns out to be design d after a load without that check, the tool stops with an error
   (its streams are off) and the `.lint` is checked then.
+- **pciprobe's pads.** An image loaded as pciprobe (`--design e`, or a file named `pciprobe*.rbf`)
+  needs a passing `.lint` whose lists are within pciprobe's own (`fpga/pciprobe/pads.sh`: the FX2
+  control pads, AD, C/BE#, FRAME#, IRDY#, GNT#; od 143; pull-ups 96-100, 125), and `--force` does not
+  get past that. A design e image loaded under another name is checked after the load (its PCI layer
+  is off after configuration).
+- **PCI only inside a session, only in alt 1.** The `pci-*` session commands check the image (design
+  e, registers 20/21 = `PC`, revision), streams off, the layer off and unfaulted, then select alt 1
+  (the FX2 releases PRST# only there), wait Trhfa (1.2 s, `--trhfa`), check PA3 low and FRAME#/IRDY#
+  idle, and enable the layer. On every way out: control 0 through the tunnel, the image's "off"
+  register 3b, alt 3 (PRST# asserted), control read back as 0. `pinnacle_fpkt_quiesce` also writes 3b
+  when it finds pciprobe, so every other command switches the layer off too. The image switches it
+  off by itself on PA3 high and after 2.2 s without an I2C access (fpga/pciprobe/README.md).
 - **Streams only in alt 3.** Register 04 b0 (streams on: the image drives FD) may be 1 only while the
   interface is in alt setting 3. Before any alt setting change (`load`: alt 0 for the upload; every
   other command: alt 3) the core checks for a running own image (op 06, then register 00 at 0xf0 =
@@ -46,7 +58,7 @@ other tools. `MarvinFpgaTool --help` lists everything.
 
 | Command | What it does |
 |---|---|
-| `load IMAGE.rbf [--force] [--design N]` | Power-up if the unit is cold, load the image (alt 0), alt 3, check register 00 = 0x4D and, with `--design`, the design id (hex: 1 dv, 2 acap, 3 aplay, d pinmon, e test). The streams stay off. |
+| `load IMAGE.rbf [--force] [--design N]` | Power-up if the unit is cold, load the image (alt 0), alt 3, check register 00 = 0x4D and, with `--design`, the design id (hex: 1 dv, 2 acap, 3 aplay, d pinmon, e test / pciprobe). The streams stay off. |
 | `regs` | The common registers 00-17, decoded. |
 | `cold-check` | Op 06 (is a design running?) and, if so, registers 00-07 at I2C 0xf0. Changes nothing: no alt setting, no write (opening the device claims the interface as every tool does). |
 | `reset ADDR`, `release ADDR` | Config op 03 / 04 for one chip, only `f0` (the FPGA's reset, FX2 PA3), `4a` (SAA7113) or `f2` (AC'97 codec, PD3); prints FX2 port D from the reply. For the PA3 and codec reset checks. |
@@ -56,6 +68,12 @@ other tools. `MarvinFpgaTool --help` lists everything.
 | `rate --len L --secs N [--rate US] [--stall MS:EVERY_MS]` | Test-source rate test (registers 07, 08, 04 b1): records of L bytes (4..1020, a multiple of 4; register 07 = L / 4), one every US microseconds (0 = as fast as the image's FIFO takes them: never dropped, the image waits; n: one attempt every n us, dropped whole and counted when there is no room). Every test record is checked (length, contents, counter continuity), records missing by the counter are compared with the drop counts in the packet headers. `--stall`: every EVERY_MS ms the host stops resubmitting its reads for MS ms. |
 | `pinmon [--secs N] [--fsel PIN] [--i2c [--alt N]]` | Pin monitor image (design d, [fpga/pinmon/README.md](../fpga/pinmon/README.md)): the snapshots (one per ms on the monitor stream); once a second the frequencies of LLC, BIT_CLK, the PCI clock and the pad `--fsel` selects (a pin number), at the end per pad: level, share of snapshots high, edges per second. `--i2c`: the streams stay off and the newest snapshot is polled over I2C (register 0x40), so it also works in another alt setting: `--alt 0` or `--alt 1` (only these; 1 is the DV alt setting, PCI reset released) is selected meanwhile, after register 04 = 00 and 05 b3 = 0 are read back, and alt 3 again at the end. Edge counts are then only "toggling or not" (8-bit counters, polled every ~20 ms). |
 | `trace --out FILE.vcd [--group G] [--div N] [--trig-pin P \| --chan C] [--mode M] [--pre N] [--wait S]` | Pin monitor image: a triggered trace of the 36 pads of group G (0..3, `fpga/pinmon/pads.md`), 1024 samples, one every N+1 IFCLK (default 0: 33 ns per sample, 34 us in all). Trigger on pin P (or channel C of the group), mode `now`, `rise`, `fall`, `edge`, `high` or `low` (default `now`), with N samples before it (default 512); forced if it has not come after S seconds (default 5). Snapshots are off while it runs. The VCD has one wire per pad (named by pin and net) and a `trigger` wire. |
+| `pci-status` | pciprobe image: control register, status word (fault, code), why the layer was last switched off, the bus lines and pads now, tunnel counters, trace state. No PCI cycle, no alt change beyond the usual alt 3. |
+| `pci-off` | Switch the layer off (register 3b, then control 0 through the tunnel). |
+| `pci-scan [--trhfa MS] [--trace FILE ...]` | PCI session: the IDSEL scan, a type 0 configuration read of register 0 with one AD pad (2..31, pad order) high at a time; prints status, DEVSEL# edge and data per pad. Exactly one pad must answer (exit 4 otherwise); stops at the first status other than ok / master abort. |
+| `pci-discover [--mem] [--out FILE] [--trhfa MS] [--trace FILE ...]` | PCI session: the AD bit-order discovery (`pin_pcidisc` in src/engine/pin_pci.c, docs/handoff/phase1-pci.md section 7): scan, the register-number pads, all 64 combinations of them, BAR0 sizing (one configuration write of all ones). `--mem` adds writes: interrupt line ff and back, Command = memory enable, IntMaskClear, OHCI registers (Version, GUID_ROM, BusID read; ATRetries, BusOptions, FairnessControl all ones and back; ConfigROMhdr per byte lane and back; IntEvent set and cleared), the AD9/AD10 echo test (IR context 0 ContextMatch), Command = 0. Prints the findings and the map as qsf lines (`--out FILE`); open bits with their candidates and, if the pad-order guess fits them, the guess marked GUESS. Exit 0 only when all 32 are solved. |
+| `pci OP... [--no-retry] [--trhfa MS] [--trace FILE ...]` | PCI session running the ops in order (hex; addresses and data as on the AD pads, i.e. pad order): `cfgrd A`, `cfgwr A D[:BE]`, `memrd A`, `memwr A D[:BE]`, `status` (op 6), `delay N` (IFCLK, up to 1 s). Configuration ops get 4 address-stepping clocks. Stops at the first fault / refusal. |
+| `pci-trace [--out FILE]` | The trace buffer as it is: a table (stdout or FILE) or a VCD (FILE.vcd). `--trace FILE` on the session commands arms the trace before the first cycle (`--trig tunnel,frame,fault,off`, default `tunnel`; `--post N` samples after the trigger, default 384; `--change`: only samples that differ) and writes it after the session. |
 | `parse RAWFILE [--dump N] [--out FILE] [--vcd FILE] [--ep2-only]` | Offline, no device: runs a `--raw` file through the parser; for a pin monitor stream also the pad table, and `--vcd` writes a whole trace found in it. |
 
 `regs`, `rd`, `wr`, `stream`, `rate`, `pinmon` and `trace` work on the image that is running (a `load`
@@ -107,6 +125,18 @@ MarvinFpgaTool parse /tmp/s.raw
 MarvinFpgaTool pinmon --secs 5 --fsel 54                     # 500: FD/IFCLK confirmed if this runs clean
 MarvinFpgaTool pinmon --i2c --alt 1 --secs 2                 # PCI pads with PRST# released
 MarvinFpgaTool trace --out /tmp/i2c.vcd --group 0 --div 29 --trig-pin 143 --mode fall --pre 100
+```
+
+PCI bring-up with pciprobe (the full sequence with expected results: fpga/pciprobe/README.md and
+docs/handoff/phase1-pci.md section 12):
+
+```sh
+MarvinFpgaTool load fpga/pciprobe/out/pciprobe.rbf          # design e, lint lists checked
+MarvinFpgaTool pci-status
+MarvinFpgaTool pci status                                    # session: alt 1, enable, op 6, off, alt 3
+MarvinFpgaTool pci-scan --trace /tmp/scan.vcd
+MarvinFpgaTool pci-discover --out /tmp/admap.txt
+MarvinFpgaTool pci-discover --mem --out /tmp/admap.txt
 ```
 
 The forced-stall test needs a short queue (`--transfers 2 --transfer-kb 16`): reads already queued keep

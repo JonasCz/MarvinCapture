@@ -26,10 +26,12 @@
 #include "pin_devsel.h"
 #include "pin_fpkt.h"
 #include "pin_log.h"
+#include "pin_pci.h"
 #include "pinnacle_cfg.h"
 #include "pinnacle_enum.h"
 #include "pinnacle_fpkt.h"
 #include "pinnacle_lock.h"
+#include "pinnacle_pciprobe.h"
 
 #include <pthread.h>
 #include <signal.h>
@@ -81,7 +83,8 @@ static void usage(void)
 "  load IMAGE.rbf [--force] [--design N]\n"
 "                 load an image: refused unless IMAGE.rbf.lint (scripts/re/lint_rbf.py) holds\n"
 "                 its CRC-32; --force loads it anyway. Checks register 00 = 0x4D and, with\n"
-"                 --design, the design id (hex: 1 dv, 2 acap, 3 aplay, d pinmon, e test)\n"
+"                 --design, the design id (hex: 1 dv, 2 acap, 3 aplay, d pinmon, e test/pciprobe).\n"
+"                 pciprobe*.rbf or --design e: only with a .lint within pciprobe's pads\n"
 "  regs           the common registers 00-17, decoded\n"
 "  fifo-probe [--fill F,..] [--probe P,..]\n"
 "                 pin monitor debug image (register 2c): in one process, for each fill setting\n"
@@ -119,6 +122,27 @@ static void usage(void)
 "                 VCD file, 1024 samples, one every N+1 IFCLK (default 0: 33 ns); trigger on\n"
 "                 pin P / channel C with mode now|rise|fall|edge|high|low (default now), N\n"
 "                 samples before it (default 512); forced after S seconds (default 5)\n"
+"  pci-status     pciprobe image (design e): control, status word, fault, switched-off reasons,\n"
+"                 the bus lines now, tunnel counters (alt 3; no PCI cycle)\n"
+"  pci-off        switch the PCI layer off (register 3b, then control 0)\n"
+"  pci-scan [--trhfa MS] [--trace FILE [--trig T] [--post N] [--change]]\n"
+"                 PCI session (below): the IDSEL scan, a configuration read of register 0 with each\n"
+"                 AD pad (2..31, pad order) high alone; exactly one pad must answer\n"
+"  pci-discover [--mem] [--out FILE] [--trhfa MS] [--trace FILE ...]\n"
+"                 PCI session: the AD bit-order discovery (docs/handoff/phase1-pci.md section 7):\n"
+"                 scan, register-number pads, all 64 register combinations, BAR0 sizing; --mem also\n"
+"                 the memory stage (interrupt line, Command = memory enable, IntMaskClear, OHCI\n"
+"                 registers read or written and restored). Prints the map as qsf lines (--out FILE)\n"
+"  pci OP.. [--no-retry] [--trhfa MS] [--trace FILE ...]\n"
+"                 PCI session running the ops in order (hex, AD in pad order as on the pads):\n"
+"                 cfgrd A, cfgwr A D[:BE], memrd A, memwr A D[:BE], status, delay N (IFCLK)\n"
+"  pci-trace [--out FILE]\n"
+"                 the trace buffer as it is (text, or VCD for FILE.vcd)\n"
+"                 PCI session = image check, streams off, layer off and unfaulted, alt 1 (the FX2\n"
+"                 releases PRST#), --trhfa MS (default 1200), layer on; afterwards always: layer\n"
+"                 off, alt 3 (PRST# asserted: the FW3226's state is lost). --trace FILE arms the\n"
+"                 trace first (--trig tunnel,frame,fault,off; default tunnel; --post N samples after\n"
+"                 the trigger, default 384; --change: only samples that differ) and writes it after\n"
 "  parse RAWFILE [--dump N] [--out FILE] [--vcd FILE]\n"
 "                 offline: run a --raw file through the parser and print the counters (and the\n"
 "                 pin monitor's table; --vcd writes a whole trace found in it)\n"
@@ -168,7 +192,14 @@ typedef struct {
     double wait_secs;
     const char *fill, *probe;     /* fifo-probe */
     int trig_pin;                 /* -1: --chan given (or none) */
+    /* PCI (pciprobe) */
+    unsigned trhfa_ms;            /* 0: default */
+    int mem, change, noretry;
+    const char *trace;            /* --trace FILE: arm before the ops, write after */
+    unsigned trig_mask, post;
 } opts_t;
+
+static int parse_trig(const char *v, unsigned *mask);
 
 /* Parses the options after the command; positional arguments go to pos[]. */
 static int parse_opts(int argc, char **argv, int i, opts_t *o, const char **pos, int *npos, int maxpos)
@@ -218,6 +249,16 @@ static int parse_opts(int argc, char **argv, int i, opts_t *o, const char **pos,
         else if (!strcmp(a, "--wait")) { NEEDV(); o->wait_secs = atof(v); }
         else if (!strcmp(a, "--fill")) { NEEDV(); o->fill = v; }
         else if (!strcmp(a, "--probe")) { NEEDV(); o->probe = v; }
+        else if (!strcmp(a, "--trhfa")) { NEEDV(); o->trhfa_ms = (unsigned)atoi(v); }
+        else if (!strcmp(a, "--mem")) o->mem = 1;
+        else if (!strcmp(a, "--change")) o->change = 1;
+        else if (!strcmp(a, "--no-retry")) o->noretry = 1;
+        else if (!strcmp(a, "--trace")) { NEEDV(); o->trace = v; }
+        else if (!strcmp(a, "--post")) { NEEDV(); o->post = (unsigned)atoi(v); }
+        else if (!strcmp(a, "--trig")) {
+            NEEDV();
+            if (parse_trig(v, &o->trig_mask)) { fprintf(stderr, "error: --trig tunnel,frame,fault,off|none\n"); return -1; }
+        }
         else if (!strcmp(a, "--design")) {
             NEEDV();
             if (parse_hex(v, 0xf, &o->design)) { fprintf(stderr, "error: --design HEX (1..e)\n"); return -1; }
@@ -311,6 +352,35 @@ static int named_pinmon(const char *path)
     return !strncmp(b, "pinmon", 6);
 }
 
+static int named_prefix(const char *path, const char *prefix)
+{
+    const char *b = path;
+    for (const char *q = path; *q; q++)
+        if (*q == '/' || *q == '\\')
+            b = q + 1;
+    return !strncmp(b, prefix, strlen(prefix));
+}
+
+/* pciprobe (design e) drives PCI pads: it is loaded only with a passing .lint whose pad lists are
+ * within its own (pin_pci_lint_pciprobe_ok), --force or not. Returns 0 to go on. */
+static int pciprobe_lint_ok(const char *image)
+{
+    pin_fpkt_lint_t lt;
+    char why[200];
+    int lr = pin_fpkt_lint_read(image, &lt);
+    if (lr != PIN_FPKT_LINT_OK) {
+        fprintf(stderr, "error: not loaded as pciprobe: %s (--force does not apply to PCI images)\n",
+                pin_fpkt_lint_text(lr));
+        return -1;
+    }
+    if (!pin_pci_lint_pciprobe_ok(&lt, why, sizeof(why))) {
+        fprintf(stderr, "error: not loaded as pciprobe: %s\n", why);
+        return -1;
+    }
+    fprintf(stderr, "Pad lists are within pciprobe's own (fpga/pciprobe/pads.sh)\n");
+    return 0;
+}
+
 /* The lint result and its pad lists; for a pin monitor image (--design d or pinmon*.rbf) also the
  * pin monitor's own rule. Returns 0 to go on with the load. */
 static int lint_report(const opts_t *o, int pinmon)
@@ -360,6 +430,11 @@ static int cmd_load(devctx_t *d, const opts_t *o)
     }
     fprintf(stderr, "Loaded: design %x, format %u, HDL revision %u (streams off)\n", d->f.design, d->f.version,
             d->f.revision);
+    if (d->f.design == PIN_FPKT_DESIGN_TEST && design != PIN_FPKT_DESIGN_TEST && pciprobe_lint_ok(o->image) != 0) {
+        fprintf(stderr, "error: a design e image is running whose .lint is not pciprobe's; its PCI layer is off "
+                        "after loading. Load another image, and use --design e next time\n");
+        return EXIT_CHECK;
+    }
     if (d->f.design == PIN_FPKT_DESIGN_PINMON && design != PIN_FPKT_DESIGN_PINMON) {
         /* not checked before the load (no --design d, another name): check now, streams are off */
         pin_fpkt_lint_t lt;
@@ -1486,6 +1561,412 @@ cleanup:
     return code;
 }
 
+/* ------------------------------------------------------------------ PCI (pciprobe image) */
+
+/* trigger names for --trig: tunnel cycle, FRAME# falling (any master), fault, switched off */
+static int parse_trig(const char *v, unsigned *mask)
+{
+    char buf[128];
+    snprintf(buf, sizeof(buf), "%s", v);
+    *mask = 0;
+    for (char *t = strtok(buf, ","); t; t = strtok(NULL, ",")) {
+        if (!strcmp(t, "tunnel")) *mask |= 1;
+        else if (!strcmp(t, "frame")) *mask |= 2;
+        else if (!strcmp(t, "fault")) *mask |= 4;
+        else if (!strcmp(t, "off")) *mask |= 8;
+        else if (!strcmp(t, "none")) ;
+        else return -1;
+    }
+    return 0;
+}
+
+static void pci_print_reply(const char *what, uint32_t addr, const pin_pci_reply_t *r)
+{
+    printf("%-8s %08x: %s", what, addr, pin_pci_status_text(r->status));
+    if (r->lat & 7)
+        printf(", DEVSEL# edge %u", r->lat & 7);
+    printf(", end edge %u", r->lat >> 3);
+    if (r->retries)
+        printf(", %u retries", r->retries);
+    printf(", data %08x\n", r->data);
+}
+
+static int pci_check_image(devctx_t *d)
+{
+    char why[200];
+    if (pinnacle_pciprobe_check(&d->f, why, sizeof(why))) {
+        fprintf(stderr, "error: %s\n", why);
+        return -1;
+    }
+    return 0;
+}
+
+static void pci_print_state(const pinnacle_pciprobe_state_t *s)
+{
+    pin_pci_stat_t ps;
+    pin_pci_stat_decode(s->stat, &ps);
+    static const char *arb[] = { "off", "FW3226 granted", "revoking", "tunnel master" };
+    printf("control      %02x: layer %s%s%s\n", s->ctl, (s->ctl & 1) ? "ENABLED" : "off",
+           (s->ctl & 2) ? ", GNT# parked" : "", (s->ctl & 0x10) ? ", readback check OFF" : "");
+    printf("status       %08x: %s, fault code %u (%s), arbiter %s\n", s->stat, ps.fault ? "FAULT" : "no fault",
+           ps.fault_code, pin_pci_fault_text(ps.fault_code), arb[ps.arb_state & 3]);
+    printf("live         %02x: PA3 %d, fault %d, GNT# driven %d, INTA# (124) %d, pad 126 %d, keep-alive expired %d\n",
+           s->live, s->live & 1, (s->live >> 1) & 1, (s->live >> 2) & 1, (s->live >> 3) & 1, (s->live >> 4) & 1,
+           (s->live >> 5) & 1);
+    printf("switched off %02x:%s%s%s%s%s (since the last enable)\n", s->off_why, s->off_why ? "" : " never",
+           (s->off_why & 1) ? " PA3" : "", (s->off_why & 2) ? " keep-alive" : "", (s->off_why & 4) ? " host" : "",
+           (s->off_why & 8) ? " GNT#-readback" : "");
+    printf("bus now      FRAME# %d IRDY# %d TRDY# %d DEVSEL# %d STOP# %d GNT# %d, C/BE# %x, AD (pad order) %08x\n",
+           s->lines & 1, (s->lines >> 1) & 1, (s->lines >> 2) & 1, (s->lines >> 3) & 1, (s->lines >> 4) & 1,
+           (s->lines >> 5) & 1, s->cbe & 0xf, s->ad);
+    printf("tunnel       %u started, %u done%s%s\n", s->gocnt, s->donecnt, (s->state & 1) ? ", BUSY" : "",
+           (s->state & 2) ? ", a start was ignored (busy)" : "");
+    printf("trace        %s%s%s%s\n", (s->tctl & 1) ? "armed" : "", (s->tctl & 2) ? "post-trigger" : "",
+           (s->tctl & 4) ? "done" : "", !(s->tctl & 7) ? "idle" : "");
+}
+
+static int cmd_pci_status(devctx_t *d)
+{
+    if (pci_check_image(d))
+        return EXIT_DEVICE;
+    pinnacle_pciprobe_t p = { .f = &d->f };
+    pinnacle_pciprobe_state_t s;
+    if (pinnacle_pciprobe_read_state(&p, &s) != PINNACLE_OK) {
+        fprintf(stderr, "error: register read failed\n");
+        return EXIT_DEVICE;
+    }
+    pci_print_state(&s);
+    return EXIT_OK;
+}
+
+static int cmd_pci_off(devctx_t *d)
+{
+    if (pci_check_image(d))
+        return EXIT_DEVICE;
+    if (pinnacle_pciprobe_off(&d->f) != PINNACLE_OK) {
+        fprintf(stderr, "error: switching the layer off failed\n");
+        return EXIT_DEVICE;
+    }
+    printf("PCI layer off\n");
+    return cmd_pci_status(d);
+}
+
+/* --- trace output ---------------------------------------------------------- */
+
+static void pci_trace_text(FILE *fp, const pin_pci_sample_t *s, unsigned n, int trig)
+{
+    fprintf(fp, "# pciprobe trace: %u samples, trigger at %d. t = IFCLK cycles from the first sample. Pins: 1 = high.\n"
+                "# oe: a=AD c=C/BE# f=FRAME# i=IRDY# g=GNT# driven by the FPGA; AD/C/BE# as on the pads (pad order)\n",
+            n, trig);
+    fprintf(fp, "#  idx      t  FRAME IRDY TRDY DEVSEL STOP GNT INTA p126 C/BE#  AD        oe     master arb en flt pa3\n");
+    uint64_t t = 0;
+    for (unsigned i = 0; i < n; i++) {
+        if (i)
+            t += (uint16_t)((s[i].ts - s[i - 1].ts) & 0x3fff);
+        char oe[6] = "-----";
+        if (s[i].ad_oe) oe[0] = 'a';
+        if (s[i].cbe_oe) oe[1] = 'c';
+        if (s[i].frame_oe) oe[2] = 'f';
+        if (s[i].irdy_oe) oe[3] = 'i';
+        if (s[i].gnt_oe) oe[4] = 'g';
+        fprintf(fp, "%s%4u %7llu  %5u %4u %4u %6u %4u %3u %4u %4u     %x  %08x  %s  %-6s %3u %2u %3u %3u\n",
+                (int)i == trig ? ">" : " ", i, (unsigned long long)t, s[i].frame, s[i].irdy, s[i].trdy, s[i].devsel,
+                s[i].stop, s[i].gnt, s[i].inta, s[i].p126, s[i].cbe, s[i].ad, oe,
+                pin_pci_master_state_text(s[i].m_state), s[i].arb_state, s[i].enabled, s[i].fault, s[i].pa3);
+    }
+}
+
+static int pci_trace_vcd(const char *path, const pin_pci_sample_t *s, unsigned n)
+{
+    FILE *fp = fopen(path, "w");
+    if (!fp) {
+        perror(path);
+        return -1;
+    }
+    static const char *names[] = { "FRAME_n", "IRDY_n", "TRDY_n", "DEVSEL_n", "STOP_n", "GNT_n", "INTA_n", "pad126",
+                                   "ad_oe", "cbe_oe", "frame_oe", "irdy_oe", "gnt_oe", "fault", "enabled", "pa3" };
+    fprintf(fp, "$timescale 1ns $end\n$scope module pciprobe $end\n");
+    for (int i = 0; i < 16; i++)
+        fprintf(fp, "$var wire 1 %c %s $end\n", 'a' + i, names[i]);
+    fprintf(fp, "$var wire 4 q CBE_n $end\n$var wire 32 r AD_padorder $end\n$var wire 4 s master_state $end\n"
+                "$var wire 2 t arb_state $end\n$upscope $end\n$enddefinitions $end\n");
+    uint64_t t = 0;
+    for (unsigned i = 0; i < n; i++) {
+        if (i)
+            t += (uint16_t)((s[i].ts - s[i - 1].ts) & 0x3fff);
+        const pin_pci_sample_t *x = &s[i];
+        uint8_t v[16] = { x->frame, x->irdy, x->trdy, x->devsel, x->stop, x->gnt, x->inta, x->p126, x->ad_oe,
+                          x->cbe_oe, x->frame_oe, x->irdy_oe, x->gnt_oe, x->fault, x->enabled, x->pa3 };
+        fprintf(fp, "#%llu\n", (unsigned long long)(t * 100 / 3));
+        for (int k = 0; k < 16; k++)
+            fprintf(fp, "%u%c\n", v[k], 'a' + k);
+        fprintf(fp, "b");
+        for (int k = 3; k >= 0; k--)
+            fputc('0' + ((x->cbe >> k) & 1), fp);
+        fprintf(fp, " q\nb");
+        for (int k = 31; k >= 0; k--)
+            fputc('0' + ((x->ad >> k) & 1), fp);
+        fprintf(fp, " r\nb");
+        for (int k = 3; k >= 0; k--)
+            fputc('0' + ((x->m_state >> k) & 1), fp);
+        fprintf(fp, " s\nb%u%u t\n", (x->arb_state >> 1) & 1, x->arb_state & 1);
+    }
+    fclose(fp);
+    return 0;
+}
+
+static int pci_trace_dump(pinnacle_pciprobe_t *p, const char *out)
+{
+    static pin_pci_sample_t s[PIN_PCI_TRACE_DEPTH];
+    unsigned n = 0;
+    int trig = -1;
+    if (pinnacle_pciprobe_trace_read(p, s, PIN_PCI_TRACE_DEPTH, &n, &trig) != PINNACLE_OK) {
+        fprintf(stderr, "error: trace read failed\n");
+        return -1;
+    }
+    size_t l = out ? strlen(out) : 0;
+    if (out && l > 4 && !strcmp(out + l - 4, ".vcd")) {
+        if (pci_trace_vcd(out, s, n))
+            return -1;
+        fprintf(stderr, "Trace: %u samples (trigger at %d) written to %s\n", n, trig, out);
+        return 0;
+    }
+    FILE *fp = out ? fopen(out, "w") : stdout;
+    if (!fp) {
+        perror(out);
+        return -1;
+    }
+    pci_trace_text(fp, s, n, trig);
+    if (out) {
+        fclose(fp);
+        fprintf(stderr, "Trace: %u samples (trigger at %d) written to %s\n", n, trig, out);
+    }
+    return 0;
+}
+
+static int cmd_pci_trace(devctx_t *d, const opts_t *o)
+{
+    if (pci_check_image(d))
+        return EXIT_DEVICE;
+    pinnacle_pciprobe_t p = { .f = &d->f };
+    return pci_trace_dump(&p, o->out) ? EXIT_DEVICE : EXIT_OK;
+}
+
+/* --- sessions ---------------------------------------------------------------- */
+
+typedef int (*pci_body_fn)(pinnacle_pciprobe_t *p, const opts_t *o, const char **pos, int npos);
+
+/* begin (checks, alt 1, Trhfa, enable), arm the trace if asked, body, end (off, alt 3), the trace */
+static int pci_session(devctx_t *d, const opts_t *o, pci_body_fn body, const char **pos, int npos)
+{
+    if (pci_check_image(d))
+        return EXIT_DEVICE;
+    pinnacle_pciprobe_t p;
+    char why[256];
+    if (pinnacle_pciprobe_begin(&p, &d->f, o->trhfa_ms, why, sizeof(why)) != PINNACLE_OK) {
+        fprintf(stderr, "error: PCI session not started: %s\n", why);
+        pinnacle_pciprobe_end(&p);
+        return EXIT_DEVICE;
+    }
+    fprintf(stderr, "PCI session: alt 1, layer enabled\n");
+    int code = EXIT_OK;
+    if (o->trace && pinnacle_pciprobe_trace_arm(&p, (uint8_t)o->trig_mask, o->post, o->change) != PINNACLE_OK) {
+        fprintf(stderr, "error: trace arm failed\n");
+        code = EXIT_DEVICE;
+    }
+    if (code == EXIT_OK)
+        code = body(&p, o, pos, npos);
+    /* the state at the end of the body, before the layer goes off */
+    pinnacle_pciprobe_state_t s;
+    if (pinnacle_pciprobe_read_state(&p, &s) == PINNACLE_OK) {
+        pin_pci_stat_t ps;
+        pin_pci_stat_decode(s.stat, &ps);
+        fprintf(stderr, "At the end: control %02x, %s (code %u: %s), switched-off reasons %02x\n", s.ctl,
+                ps.fault ? "FAULT" : "no fault", ps.fault_code, pin_pci_fault_text(ps.fault_code), s.off_why);
+        if (ps.fault && code == EXIT_OK)
+            code = EXIT_CHECK;
+    }
+    if (pinnacle_pciprobe_end(&p) != PINNACLE_OK) {
+        fprintf(stderr, "error: ending the PCI session failed: check with pci-status; pci-off\n");
+        code = EXIT_DEVICE;
+    } else {
+        fprintf(stderr, "PCI session ended: layer off, alt 3\n");
+    }
+    if (o->trace && pci_trace_dump(&p, o->trace))
+        code = EXIT_DEVICE;
+    return code;
+}
+
+static int body_scan(pinnacle_pciprobe_t *p, const opts_t *o, const char **pos, int npos)
+{
+    (void)o;
+    (void)pos;
+    (void)npos;
+    int hits = 0;
+    printf("IDSEL scan: type 0 configuration read of register 0 with one AD pad high (pad order, FPGA pin)\n");
+    for (unsigned k = 2; k < PIN_PCI_NAD && !g_stop; k++) {
+        pin_pci_reply_t r;
+        if (pinnacle_pciprobe_cycle(p, PIN_PCI_CMD_CFG_RD, 0xf, PIN_PCI_FLAGS_CFG, 1u << k, 0, &r) != PINNACLE_OK)
+            return EXIT_DEVICE;
+        char w[32];
+        snprintf(w, sizeof(w), "pad %2u (%3u)", k, pin_pci_ad_pin[k]);
+        if (r.status == PIN_PCI_ST_OK) {
+            hits++;
+            printf("%s: ANSWERS, DEVSEL# edge %u, data (pad order) %08x\n", w, r.lat & 7, r.data);
+        } else {
+            printf("%s: %s\n", w, pin_pci_status_text(r.status));
+            if (r.status != PIN_PCI_ST_MABORT)
+                return EXIT_CHECK;   /* refused / fault: stop at once */
+        }
+    }
+    printf("%d pad(s) answered (exactly one expected: the IDSEL line)\n", hits);
+    return hits == 1 ? EXIT_OK : EXIT_CHECK;
+}
+
+static int body_discover(pinnacle_pciprobe_t *p, const opts_t *o, const char **pos, int npos)
+{
+    (void)pos;
+    (void)npos;
+    static pin_pcidisc_t dd;
+    pin_pcidisc_opts_t opt = { .mem = o->mem };
+    pin_pcidisc_init(&dd, &opt);
+    pin_pci_req_t rq;
+    int rc, n = 0;
+    while (!g_stop && (rc = pin_pcidisc_next(&dd, &rq)) == 1) {
+        pin_pci_reply_t r;
+        if (pinnacle_pciprobe_cycle(p, rq.cmd, rq.be, rq.flags, rq.addr, rq.data, &r) != PINNACLE_OK)
+            return EXIT_DEVICE;
+        n++;
+        if (g_debug || r.status > PIN_PCI_ST_MABORT)
+            fprintf(stderr, "  %-52s %s %08x be %x -> %s %08x\n", rq.what,
+                    rq.cmd == PIN_PCI_CMD_CFG_WR || rq.cmd == PIN_PCI_CMD_MEM_WR ? "W" : "R", rq.addr, rq.be,
+                    pin_pci_status_text(r.status), r.data);
+        if (r.status > PIN_PCI_ST_MABORT) {
+            fprintf(stderr, "error: %s: %s; stopped\n", rq.what, pin_pci_status_text(r.status));
+            printf("%s", dd.log);
+            return EXIT_CHECK;
+        }
+        pin_pcidisc_reply(&dd, r.status, r.data);
+    }
+    if (g_stop)
+        return EXIT_CHECK;
+    printf("%s", dd.log);
+    printf("%d PCI cycles\n", n);
+    if (rc < 0) {
+        printf("discovery FAILED: %s\n", dd.msg);
+        return EXIT_CHECK;
+    }
+    static char q[8192];
+    pin_pcidisc_qsf(&dd, q, sizeof(q));
+    int solved = pin_pcidisc_solved(&dd);
+    printf("AD map (%d of 32 solved%s), for fpga/common/marvin700_pins.qsf:\n%s", solved,
+           solved < 32 ? (dd.guess_ok ? ", the rest from the pad-order guess: VERIFY" : ", the guess does not fit")
+                       : "",
+           q);
+    if (o->out) {
+        FILE *fp = fopen(o->out, "w");
+        if (!fp) {
+            perror(o->out);
+            return EXIT_USAGE;
+        }
+        fprintf(fp, "# pciprobe AD discovery (%s stage%s): %d of 32 solved\n%s%s", o->mem ? "config + memory" : "config",
+                o->mem ? "s" : "", solved, dd.log, q);
+        fclose(fp);
+        fprintf(stderr, "Written to %s\n", o->out);
+    }
+    return solved == 32 ? EXIT_OK : EXIT_CHECK;
+}
+
+/* pci OP..: cfgrd A | cfgwr A D[:BE] | memrd A | memwr A D[:BE] | status | delay N (hex, pad order) */
+static int pci_parse_ops(const char **pos, int npos)
+{
+    for (int i = 0; i < npos;) {
+        const char *op = pos[i];
+        int args = !strcmp(op, "cfgrd") || !strcmp(op, "memrd") || !strcmp(op, "delay") ? 1
+                   : !strcmp(op, "cfgwr") || !strcmp(op, "memwr")                        ? 2
+                   : !strcmp(op, "status")                                              ? 0
+                                                                                        : -1;
+        if (args < 0 || i + args >= npos) {
+            fprintf(stderr, "error: pci: bad op or missing value at '%s' (cfgrd A, cfgwr A D[:BE], memrd A, "
+                            "memwr A D[:BE], status, delay N)\n", op);
+            return -1;
+        }
+        for (int k = 1; k <= args; k++) {
+            unsigned v;
+            char b[32];
+            snprintf(b, sizeof(b), "%s", pos[i + k]);
+            char *c = strchr(b, ':');
+            if (c) {
+                unsigned be;
+                *c = 0;
+                if (k != 2 || parse_hex(c + 1, 0xf, &be)) {
+                    fprintf(stderr, "error: pci: '%s': :BE only on write data (hex 0..f)\n", pos[i + k]);
+                    return -1;
+                }
+            }
+            if (parse_hex(b, 0xffffffffu, &v) || (!strcmp(op, "delay") && v > 30000000u)) {
+                fprintf(stderr, "error: pci: '%s' is not a hex value%s\n", pos[i + k],
+                        !strcmp(op, "delay") ? " (delay up to 1c9c380 = 1 s)" : "");
+                return -1;
+            }
+        }
+        i += 1 + args;
+    }
+    return 0;
+}
+
+static int body_ops(pinnacle_pciprobe_t *p, const opts_t *o, const char **pos, int npos)
+{
+    for (int i = 0; i < npos && !g_stop;) {
+        const char *op = pos[i];
+        unsigned a = 0, dv = 0, be = 0xf;
+        pin_pci_reply_t r;
+        pinnacle_status_t st;
+        if (!strcmp(op, "status")) {
+            pin_pci_entry_t e = { .op = PIN_PCI_OP_STATUS };
+            if ((st = pinnacle_pciprobe_entry(p, &e, &r)) != PINNACLE_OK)
+                return EXIT_DEVICE;
+            pin_pci_stat_t ps;
+            pin_pci_stat_decode(r.data, &ps);
+            printf("status   %08x: fault %d code %u (%s), arbiter %u\n", r.data, ps.fault, ps.fault_code,
+                   pin_pci_fault_text(ps.fault_code), ps.arb_state);
+            i++;
+            continue;
+        }
+        parse_hex(pos[i + 1], 0xffffffffu, &a);
+        if (!strcmp(op, "delay")) {
+            pin_pci_entry_t e = { .op = PIN_PCI_OP_DELAY, .data = a };
+            if ((st = pinnacle_pciprobe_entry(p, &e, &r)) != PINNACLE_OK)
+                return EXIT_DEVICE;
+            printf("delay    %u IFCLK\n", a);
+            i += 2;
+            continue;
+        }
+        int wr = !strcmp(op, "cfgwr") || !strcmp(op, "memwr"), cfg = op[0] == 'c';
+        if (wr) {
+            char b[32];
+            snprintf(b, sizeof(b), "%s", pos[i + 2]);
+            char *c = strchr(b, ':');
+            if (c) {
+                *c = 0;
+                parse_hex(c + 1, 0xf, &be);
+            }
+            parse_hex(b, 0xffffffffu, &dv);
+        }
+        uint8_t cmd = cfg ? (wr ? PIN_PCI_CMD_CFG_WR : PIN_PCI_CMD_CFG_RD) : (wr ? PIN_PCI_CMD_MEM_WR : PIN_PCI_CMD_MEM_RD);
+        uint8_t flags = (uint8_t)((cfg ? PIN_PCI_FLAGS_CFG : 0) | (o->noretry ? PIN_PCI_FLAGS_NO_RETRY : 0));
+        if ((st = pinnacle_pciprobe_cycle(p, cmd, (uint8_t)be, flags, a, dv, &r)) != PINNACLE_OK)
+            return EXIT_DEVICE;
+        pci_print_reply(op, a, &r);
+        if (r.status > PIN_PCI_ST_RETRY) {
+            fprintf(stderr, "error: %s; the remaining ops are not run\n", pin_pci_status_text(r.status));
+            return EXIT_CHECK;
+        }
+        i += wr ? 3 : 2;
+    }
+    return g_stop ? EXIT_CHECK : EXIT_OK;
+}
+
 /* ------------------------------------------------------------------ main */
 
 int main(int argc, char **argv)
@@ -1516,6 +1997,8 @@ int main(int argc, char **argv)
     o.trig_pin = -1;
     o.pre = 512;
     o.wait_secs = 5;
+    o.trig_mask = 1;
+    o.post = 384;
     const char *pos[64];
     int npos = 0;
     /* -d and --debug may also come after the command */
@@ -1594,6 +2077,12 @@ int main(int argc, char **argv)
         }
     } else if (!strcmp(cmd, "cold-check")) {
         if (npos) { fprintf(stderr, "error: cold-check takes no arguments\n"); return EXIT_USAGE; }
+    } else if (!strcmp(cmd, "pci-status") || !strcmp(cmd, "pci-off") || !strcmp(cmd, "pci-trace") ||
+               !strcmp(cmd, "pci-scan") || !strcmp(cmd, "pci-discover")) {
+        if (npos) { fprintf(stderr, "error: %s takes no arguments (%s)\n", cmd, pos[0]); return EXIT_USAGE; }
+    } else if (!strcmp(cmd, "pci")) {
+        if (!npos) { fprintf(stderr, "error: pci OP.. (cfgrd A, cfgwr A D[:BE], memrd A, memwr A D[:BE], status, delay N)\n"); return EXIT_USAGE; }
+        if (pci_parse_ops(pos, npos)) return EXIT_USAGE;
     } else if (!strcmp(cmd, "regs") || !strcmp(cmd, "stream") || !strcmp(cmd, "rate") ||
                !strcmp(cmd, "pinmon") || !strcmp(cmd, "trace")) {
         if (npos) { fprintf(stderr, "error: %s takes no arguments (%s)\n", cmd, pos[0]); return EXIT_USAGE; }
@@ -1627,6 +2116,12 @@ int main(int argc, char **argv)
         }
         if (lint_report(&o, o.design == PIN_FPKT_DESIGN_PINMON) != 0)
             return EXIT_USAGE;
+        if (!o.design && named_prefix(o.image, "pciprobe")) {
+            o.design = PIN_FPKT_DESIGN_TEST;
+            fprintf(stderr, "Taken as pciprobe by its name: design e expected\n");
+        }
+        if (o.design == PIN_FPKT_DESIGN_TEST && pciprobe_lint_ok(o.image) != 0)
+            return EXIT_USAGE;
     }
 
     devctx_t d;
@@ -1641,6 +2136,18 @@ int main(int argc, char **argv)
         code = cmd_cold_check(&d);
     } else if (dev_attach(&d, o.design) != 0) {
         code = EXIT_DEVICE;
+    } else if (!strcmp(cmd, "pci-status")) {
+        code = cmd_pci_status(&d);
+    } else if (!strcmp(cmd, "pci-off")) {
+        code = cmd_pci_off(&d);
+    } else if (!strcmp(cmd, "pci-trace")) {
+        code = cmd_pci_trace(&d, &o);
+    } else if (!strcmp(cmd, "pci-scan")) {
+        code = pci_session(&d, &o, body_scan, pos, npos);
+    } else if (!strcmp(cmd, "pci-discover")) {
+        code = pci_session(&d, &o, body_discover, pos, npos);
+    } else if (!strcmp(cmd, "pci")) {
+        code = pci_session(&d, &o, body_ops, pos, npos);
     } else if (!strcmp(cmd, "regs")) {
         code = cmd_regs(&d);
     } else if (!strcmp(cmd, "fifo-probe")) {

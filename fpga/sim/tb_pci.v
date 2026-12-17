@@ -79,7 +79,7 @@ module tb_pci;
     always @(posedge clk) syn_data <= 32'h5a000000 | {syn_addr, 2'b00};
 
     pci_core #(.TGT_BASE(TB), .WD_CLKS(100)) dut (
-        .clk(clk), .rst(rst),
+        .clk(clk), .rst(rst), .off(1'b0), .dbg(),
         .c_start(c_start), .c_valid(c_valid), .c_data(c_data), .c_ready(c_ready),
         .p_start(p_start), .p_len(p_len), .p_ok(p_ok_en), .p_en(p_en), .p_data(p_data),
         .p_commit(p_commit), .p_abort(p_abort),
@@ -297,7 +297,7 @@ module tb_pci;
                 fail("event order/content under concurrency");
             $display("  concurrent: 40 DMA quadlets and 10 tunnel reads, %0d DMA transactions", fw.dma_restarts + 1);
             // ---------------- back-pressure: record FIFO full, the target retries, nothing lost
-            e0 = n_ev; n_before = dut.u_t.n_retries;
+            e0 = n_ev; n_before = dut.g_tgt.u_t.n_retries;
             p_ok_en = 0;
             for (i = 0; i < 10; i = i + 1) fw.dma_data[i] = 32'h44440000 + i;
             dma(1, TB + 32'h20200, 10, 4'hf);
@@ -305,8 +305,8 @@ module tb_pci;
             p_ok_en = 1;
             dma_wait; repeat (200) @(posedge clk);
             if (n_ev - e0 != 10) fail("events lost under back-pressure");
-            if (dut.u_t.n_retries == n_before) fail("no target retry under back-pressure");
-            $display("  back-pressure: %0d target retries, 10/10 events", dut.u_t.n_retries - n_before);
+            if (dut.g_tgt.u_t.n_retries == n_before) fail("no target retry under back-pressure");
+            $display("  back-pressure: %0d target retries, 10/10 events", dut.g_tgt.u_t.n_retries - n_before);
             // ---------------- watchdog: a target that claims and never answers
             fw.hang = 1; mem_rd(BAR);
             if (st != 4) fail("watchdog status");

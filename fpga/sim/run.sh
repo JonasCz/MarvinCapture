@@ -1,5 +1,5 @@
 #!/bin/sh
-# Runs every testbench of the common HDL, the pin monitor and the PCI layer with iverilog (Icarus Verilog 12+:
+# Runs every testbench of the common HDL, the pin monitor, the PCI layer and the pciprobe image with iverilog (Icarus Verilog 12+:
 # brew install icarus-verilog) and the Python checkers. Exit status non-zero on any failure.
 # Output files go to fpga/sim/out/. Takes about 2-3 minutes.
 #   fpga/sim/run.sh            all benches
@@ -84,6 +84,10 @@ if [ "${1:-}" != "quick" ]; then
     pci_bench tb_pci_fast -Ptb_pci.DEVSEL_CLK=1 -Ptb_pci.TW=0
     pci_bench tb_pci_slow -Ptb_pci.DEVSEL_CLK=3 -Ptb_pci.TW=3
 fi
+
+echo "== PCI bring-up image (tb_pciprobe: fpga/pciprobe over I2C, scrambled AD pads)"
+bench tb_pciprobe tb_pciprobe.log "$here/tb_pciprobe.v" "$here/../pciprobe/pciprobe.v" "$here/pci_model.v" \
+    "$c/pci_core.v" "$c/pci_master.v" "$c/pci_arb.v" "$c/pci_target.v" "$c/i2c_slave.v" "$c/regs_common.v"
 
 echo "$summary"
 if [ $fail -ne 0 ]; then echo "SIM FAIL"; exit 1; fi

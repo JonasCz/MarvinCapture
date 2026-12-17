@@ -64,6 +64,7 @@ docs/board-photos-highres/
 docs/datasheets/
 fpga/rawcap/out/
 fpga/pinmon/out/
+fpga/pciprobe/out/
 fpga/sim/out/
 
 # --- Decoder test captures (decode/captures) ---------------------------------

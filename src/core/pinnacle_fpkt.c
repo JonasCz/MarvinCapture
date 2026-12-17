@@ -183,6 +183,18 @@ pinnacle_status_t pinnacle_fpkt_quiesce(pinnacle_device_t *dev, int *was_own)
         return st;
     }
     pin_logf(PIN_LOG_DEBUG, "fpkt: an own image was running: streams off (register 04 = 0)\n");
+    /* the pciprobe image (design e, registers 20/21 'PC'): its PCI layer off too, through its "off"
+     * register 3b (fpga/pciprobe/README.md) */
+    uint8_t design = 0, t0 = 0, t1 = 0;
+    if (pinnacle_i2c_read(dev, PINNACLE_FPKT_I2C, PIN_FPKT_REG_DESIGN, &design) == PINNACLE_OK &&
+        design == PIN_FPKT_DESIGN_TEST && pinnacle_i2c_read(dev, PINNACLE_FPKT_I2C, 0x20, &t0) == PINNACLE_OK &&
+        pinnacle_i2c_read(dev, PINNACLE_FPKT_I2C, 0x21, &t1) == PINNACLE_OK && t0 == 'P' && t1 == 'C') {
+        if ((st = pinnacle_i2c_write(dev, PINNACLE_FPKT_I2C, 0x3b, 0)) != PINNACLE_OK) {
+            pin_logf(PIN_LOG_ERROR, "fpkt: cannot switch the pciprobe image's PCI layer off\n");
+            return st;
+        }
+        pin_logf(PIN_LOG_DEBUG, "fpkt: pciprobe: PCI layer off (register 3b)\n");
+    }
     return PINNACLE_OK;
 }
 

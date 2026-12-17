@@ -84,7 +84,8 @@ module pci_master #(
     output reg         frame_oe,
     output reg         irdy_o,
     output reg         irdy_oe,
-    output wire        busy               // an entry is in progress (for the core's status)
+    output wire        busy,              // an entry is in progress (for the core's status)
+    output wire [3:0]  state              // the state register (debug trace)
 );
     localparam S_IDLE = 4'd0, S_BUS = 4'd1, S_STEP = 4'd2, S_ADDR = 4'd3, S_DATA = 4'd4,
                S_END = 4'd5, S_GAP = 4'd6, S_REPLY = 4'd7, S_DELAY = 4'd8, S_LOC = 4'd9,
@@ -104,6 +105,7 @@ module pci_master #(
 
     assign e_ready = (st == S_IDLE) && !rst;
     assign busy    = (st != S_IDLE);
+    assign state   = st;
     wire is_write  = cmd[0];      // 0111 mem write, 1011 cfg write, 0011 io write, 1111 MWI
 
     // synthesis translate_off

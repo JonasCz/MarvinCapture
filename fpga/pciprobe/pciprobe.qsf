@@ -1,0 +1,111 @@
+# PCI bring-up image (design id 0xE, tag 'PC') for the 500/700-USB. Build: fpga/pciprobe/build.sh
+# README.md has the driven-pad list, the registers and the lint invocation.
+set_global_assignment -name FAMILY Cyclone
+set_global_assignment -name DEVICE EP1C3T144C8
+set_global_assignment -name CYCLONE_CONFIGURATION_SCHEME "PASSIVE SERIAL"
+set_global_assignment -name USE_CONFIGURATION_DEVICE OFF
+set_global_assignment -name GENERATE_RBF_FILE ON
+set_global_assignment -name ON_CHIP_BITSTREAM_DECOMPRESSION OFF
+set_global_assignment -name RESERVE_ALL_UNUSED_PINS "AS INPUT TRI-STATED"
+set_global_assignment -name RESERVE_ASDO_AFTER_CONFIGURATION "USE AS REGULAR IO"
+set_global_assignment -name RESERVE_FLASH_NCE_AFTER_CONFIGURATION "USE AS REGULAR IO"
+set_global_assignment -name STRATIX_DEVICE_IO_STANDARD "3.3-V LVTTL"
+set_global_assignment -name TOP_LEVEL_ENTITY pciprobe
+set_global_assignment -name VERILOG_FILE pciprobe.v
+set_global_assignment -name VERILOG_FILE pci_core.v
+set_global_assignment -name VERILOG_FILE pci_master.v
+set_global_assignment -name VERILOG_FILE pci_arb.v
+set_global_assignment -name VERILOG_FILE pci_target.v
+set_global_assignment -name VERILOG_FILE i2c_slave.v
+set_global_assignment -name VERILOG_FILE regs_common.v
+set_global_assignment -name SDC_FILE pciprobe.sdc
+set_global_assignment -name SEARCH_PATH .
+# Every register powers up 0 as written (power-on reset, inactive outputs); keep in every own image.
+set_global_assignment -name ALLOW_POWER_UP_DONT_CARE OFF
+# Fitter seed (seed_search.sh): the lint's bitstream gate must classify every pad exactly. Seeds 2, 3, 4,
+# 5, 7, 9, 11 and 12 of 2-13 were clean for HDL revision 1; 1 failed (pads 50, 126).
+set_global_assignment -name SEED 2
+
+# --- clock: IFCLK (FX2 pin 13), also the PCI clock (the FW3226's PCLK branch reaches pad 92, unused)
+set_location_assignment PIN_16  -to ifclk
+# --- FX2: control pads held at 0 (inactive), FD (144, 1-7) not used; PA3 and SCL inputs, SDA open drain
+set_location_assignment PIN_127 -to slrd
+set_location_assignment PIN_128 -to slwr
+set_location_assignment PIN_130 -to pktend
+set_location_assignment PIN_131 -to fifoadr[0]
+set_location_assignment PIN_132 -to fifoadr[1]
+set_location_assignment PIN_133 -to sloe
+set_location_assignment PIN_134 -to fx2_pa3
+set_location_assignment PIN_142 -to i2c_scl
+set_location_assignment PIN_143 -to i2c_sda
+# --- PCI (docs/handoff/fpga-own-design.md 2.8). C/BE# crossed as measured.
+set_location_assignment PIN_100 -to pci_frame_n
+set_location_assignment PIN_99  -to pci_irdy_n
+set_location_assignment PIN_98  -to pci_trdy_n
+set_location_assignment PIN_97  -to pci_devsel_n
+set_location_assignment PIN_96  -to pci_stop_n
+set_location_assignment PIN_111 -to pci_cbe_n[0]
+set_location_assignment PIN_94  -to pci_cbe_n[1]
+set_location_assignment PIN_91  -to pci_cbe_n[2]
+set_location_assignment PIN_75  -to pci_cbe_n[3]
+set_location_assignment PIN_125 -to pci_gnt_n
+set_location_assignment PIN_124 -to pci_inta_n
+set_location_assignment PIN_126 -to pci_p126
+# AD in PAD ORDER for the bit-order discovery (phase1-pci.md section 7): the six measured anchors at
+# their bits, the other 26 AD pads in ascending pad number on the remaining bits (which is also the
+# bundle-order guess of board-nets-pci-700usb.md for AD2-14). Measured: AD0 67, AD1 68, AD15 85,
+# AD22 109, AD23 110, AD24 112. The host knows this table
+# (src/engine/pin_pci.c) and unscrambles; the dv image gets the true order once it is solved.
+set_location_assignment PIN_67  -to pci_ad[0]
+set_location_assignment PIN_68  -to pci_ad[1]
+set_location_assignment PIN_69  -to pci_ad[2]
+set_location_assignment PIN_70  -to pci_ad[3]
+set_location_assignment PIN_71  -to pci_ad[4]
+set_location_assignment PIN_72  -to pci_ad[5]
+set_location_assignment PIN_73  -to pci_ad[6]
+set_location_assignment PIN_74  -to pci_ad[7]
+set_location_assignment PIN_76  -to pci_ad[8]
+set_location_assignment PIN_77  -to pci_ad[9]
+set_location_assignment PIN_78  -to pci_ad[10]
+set_location_assignment PIN_79  -to pci_ad[11]
+set_location_assignment PIN_82  -to pci_ad[12]
+set_location_assignment PIN_83  -to pci_ad[13]
+set_location_assignment PIN_84  -to pci_ad[14]
+set_location_assignment PIN_85  -to pci_ad[15]
+set_location_assignment PIN_103 -to pci_ad[16]
+set_location_assignment PIN_104 -to pci_ad[17]
+set_location_assignment PIN_105 -to pci_ad[18]
+set_location_assignment PIN_106 -to pci_ad[19]
+set_location_assignment PIN_107 -to pci_ad[20]
+set_location_assignment PIN_108 -to pci_ad[21]
+set_location_assignment PIN_109 -to pci_ad[22]
+set_location_assignment PIN_110 -to pci_ad[23]
+set_location_assignment PIN_112 -to pci_ad[24]
+set_location_assignment PIN_113 -to pci_ad[25]
+set_location_assignment PIN_114 -to pci_ad[26]
+set_location_assignment PIN_119 -to pci_ad[27]
+set_location_assignment PIN_120 -to pci_ad[28]
+set_location_assignment PIN_121 -to pci_ad[29]
+set_location_assignment PIN_122 -to pci_ad[30]
+set_location_assignment PIN_123 -to pci_ad[31]
+# --- I/O: weak pull-ups on the PCI control lines (and GNT#, undriven while the layer is off)
+set_instance_assignment -name WEAK_PULL_UP_RESISTOR ON -to pci_frame_n
+set_instance_assignment -name WEAK_PULL_UP_RESISTOR ON -to pci_irdy_n
+set_instance_assignment -name WEAK_PULL_UP_RESISTOR ON -to pci_trdy_n
+set_instance_assignment -name WEAK_PULL_UP_RESISTOR ON -to pci_devsel_n
+set_instance_assignment -name WEAK_PULL_UP_RESISTOR ON -to pci_stop_n
+set_instance_assignment -name WEAK_PULL_UP_RESISTOR ON -to pci_gnt_n
+# Every PCI output and output enable in the IOE (all are registers of pci_core). No IOE input
+# registers: the PCI layer decides at the edge that samples a pin (as PCI wants), so the inputs go
+# straight to LE logic (timing in pciprobe.sdc). All outputs at the default 24 mA (4 mA failed in
+# phase 0).
+set_instance_assignment -name FAST_OUTPUT_REGISTER ON -to pci_ad
+set_instance_assignment -name FAST_OUTPUT_REGISTER ON -to pci_cbe_n
+set_instance_assignment -name FAST_OUTPUT_REGISTER ON -to pci_frame_n
+set_instance_assignment -name FAST_OUTPUT_REGISTER ON -to pci_irdy_n
+set_instance_assignment -name FAST_OUTPUT_REGISTER ON -to pci_gnt_n
+set_instance_assignment -name FAST_OUTPUT_ENABLE_REGISTER ON -to pci_ad
+set_instance_assignment -name FAST_OUTPUT_ENABLE_REGISTER ON -to pci_cbe_n
+set_instance_assignment -name FAST_OUTPUT_ENABLE_REGISTER ON -to pci_frame_n
+set_instance_assignment -name FAST_OUTPUT_ENABLE_REGISTER ON -to pci_irdy_n
+set_instance_assignment -name FAST_OUTPUT_ENABLE_REGISTER ON -to pci_gnt_n

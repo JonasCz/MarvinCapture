@@ -3,7 +3,9 @@
 Date: 2026-12-17. Part of [own-bitstreams-plan.md](own-bitstreams-plan.md) (phase 1). Board facts:
 [fpga-own-design.md](fpga-own-design.md) 2.7/2.8; FX2 facts: [fx2-vendor-firmware.md](fx2-vendor-firmware.md)
 section 5; packet and record framing: [stream-format.md](stream-format.md). Status: **HDL written and
-simulated (`fpga/common/pci_*.v`, `fpga/sim/tb_pci.v`), no image, no hardware test yet.**
+simulated (`fpga/common/pci_*.v`, `fpga/sim/tb_pci.v`); the bring-up image `fpga/pciprobe` and its host
+side (`MarvinFpgaTool pci-*`, the AD discovery in `src/engine/pin_pci.c`) built, linted and simulated
+(section 12); no hardware test yet.**
 Guesses are marked **(guess)**.
 
 ## 1. Alt setting and USB scheme
@@ -214,7 +216,7 @@ the scrambled pads.
 ## 10. What is left in phase 1 after the HDL blocks
 
 - FX2 side: `pkt_in` parameters (FIFOADR codes, fixed flags, hold/idle), `fx2_rd`, `rec_out` PAD0.
-- `pciprobe` image (I2C tunnel window, lint list above) and later the dv top level.
+- ~~`pciprobe` image~~ (done, section 12) and later the dv top level.
 - Host: pure C in `src/engine` (entry encoding, reply/event parsing, the AD-order solver) with tests
   in `tests/engine`; USB transport in `src/core`; `MarvinFpgaTool pci ...` commands for the steps of
   section 9; then `pinnacle_1394.c` behind a transport interface (vendor messages today, tunnel
@@ -237,3 +239,89 @@ Synthesis check (Quartus 11.0, EP1C3T144C8, pci_core in a test wrapper with real
 other ports behind a shift register): **1,257 LEs (43 %), one M4K** (the RAM is an `altsyncram`
 with byte enables for Quartus, a behavioural model for iverilog), worst setup slack 17.7 ns at
 30 MHz (register-to-register; the I/O timing still needs SDC constraints in the image).
+
+## 12. The pciprobe image and host tool (2026-12-17)
+
+Built: `fpga/pciprobe` ([README](../../fpga/pciprobe/README.md): pads, registers, trace format),
+design id 0xE with tag `PC`. `pci_core` got three parameters/ports for it: `HAS_TARGET = 0` (no target:
+TRDY#/DEVSEL#/STOP# are inputs, no M4K), `ALLOW_PARK = 0` (control b1 ignored: GNT# is never asserted,
+the FW3226 can never master), an `off` input (FX2 PA3 high, a 2.2 s host keep-alive, a host "off"
+register, GNT# readback: master released at the next edge, control b0 cleared, fault code 6) and a
+`dbg` port for the trace. Tunnel over I2C (entry 24-2f, go 30, reply 33-3a), a 512 x 72 trace (8 M4K)
+of every PCI pin, our output enables and the master/arbiter state, every clock or change-only, with a
+trigger and pre-trigger history.
+
+- **Lint:** PASS, allow = 127, 128, 130-133, the 32 AD pads, C/BE# 75/91/94/111, IRDY# 99, FRAME#
+  100, GNT# 125; od 143; pull-ups 96-100, 125 (seed 2). The host refuses to load a design e image
+  whose `.lint` lists go beyond that, `--force` or not.
+- **Resources / timing:** 1,999 LEs (69 %), 8 M4K; setup slack 9.8 ns, hold 0.82 ns at 30 MHz with
+  PCI 2.2 I/O constraints (Tval 2-11 ns, Tsu 7 ns, Th 0: the FW322 data sheets give none). Every PCI
+  output and output enable sits in an IOE register; inputs do not (the layer reacts at the sampling
+  edge; an input register would cost a clock and change the protocol).
+- **Simulation:** `tb_pciprobe` (fpga/sim/run.sh): the whole image over I2C, scrambled AD pads,
+  `pci_check` on every edge; 0 checker errors (list in the README).
+- **Host:** `src/engine/pin_pci.{c,h}` (entries, replies, status word, trace samples, the pciprobe lint
+  rule, the AD map solver and the discovery procedure; `tests/engine/test_pin_pci.c` runs it 400 times
+  against an emulated FW322 with random pad permutations), `src/core/pinnacle_pciprobe.{c,h}` (tunnel
+  over I2C with a start-count check against repeated I2C writes, the session: checks, alt 1, Trhfa,
+  enable / off, alt 3), `MarvinFpgaTool pci-status | pci-off | pci-scan | pci-discover [--mem] | pci
+  OP.. | pci-trace` ([../fpga-tool.md](../fpga-tool.md)).
+
+**Findings while building the discovery (from the FW322 07 T100 / 06 data sheets):**
+
+- **BAR0 is 4 KB** (sizing reads 0xFFFFF000; the OHCI registers in the lower 2 KB, vendor registers
+  above), not 2 KB as `pci_model.v` has it. The discovery takes the size from the number of zero bits.
+- **Configuration reads alone fix only 15-19 pads** in simulation (AD2-7 by address decoding, the rest
+  where the IDs, status, class code, capability pointer and BAR sizing give unique signatures). With the
+  memory stage (`--mem`: IntMaskClear, OHCI constants, writable-bit masks, per-byte-lane writes, the
+  AD9/AD10 echo test) 28-32. **AD17/AD21 and AD18/AD19 cannot be told apart before the link is powered**:
+  they have the same value in every register readable or writable without LPS (all constants, all
+  writable masks, and they share a byte lane). The tool then offers the pad-order guess (the bundle order
+  of the board photos) for them, marked GUESS; it is checked in step 5 (PHY register reads through
+  PhyControl return rdAddr in bits 27:24 and rdData in 23:16) or by any DMA address later.
+- **IntMask and IntEvent are undefined after a hardware reset** ("XXXX 0XXXh"). INTA# shares the net
+  with the FX2's FLAGD output in alt 1, so the FW3226 might pull it low as soon as PRST# is released,
+  whatever we do. The memory stage clears IntMask first thing; the dv image must do the same right
+  after BAR0 / Command (or set the Command register's Interrupt Disable bit 10 once its pad is known).
+- **Status bit 15 (detected parity error)** will probably set: PAR is never driven. Harmless while
+  Command bit 6 stays 0; the discovery does not rely on that bit.
+- `pci_arb`'s `gnt_n` powers up 0 (ALLOW_POWER_UP_DONT_CARE OFF): harmless in pciprobe (GNT# is only
+  driven while enabled), but an image that always drives GNT# needs it gated the same way or a
+  power-up-high register.
+
+### Hardware test sequence for pciprobe (recommended)
+
+500-USB (or 700), FireWire unplugged, the other box disconnected. After every step `MarvinFpgaTool
+pci-status` must show control 00, no fault, GNT# not driven. **Abort at once** on fault codes 2-5
+(readback: another driver on a line we drive; keep the trace, do not repeat), code 1 (watchdog), code 6
+with off reason b3 (GNT# readback: pad 125 is not GNT#), or any USB / enumeration error (power cycle).
+
+1. `load fpga/pciprobe/out/pciprobe.rbf` -> "Pad lists are within pciprobe's own", design e, HDL
+   revision 1. `regs`: uptime counting. `pci-status`: control 00, PA3 0, FRAME#..STOP# and GNT# read 1.
+   Abort: other design, control lines low.
+2. `pci status` (a session with no bus cycle: alt 1, Trhfa, PA3 low and FRAME#/IRDY# idle checked,
+   layer on, op 6, off, alt 3). Expect "layer enabled", status word with fault 0, "At the end: control
+   01, no fault", "PCI session ended". This is the first time GNT# is driven (high). Abort: begin
+   refused (PA3 high in alt 1, a control line low), off reason b3.
+3. `pci cfgrd 00000004 --trace /tmp/first.txt` (one configuration read with only pad 2 high: almost
+   certainly not IDSEL) -> "master abort (no DEVSEL#)", end edge 5, data ffffffff, no fault. The trace:
+   FRAME#/IRDY#/AD/C/BE# driven high-then-address for 5 clocks (4 stepping), FRAME# low one clock with
+   C/BE# = a, IRDY# low, DEVSEL#/TRDY#/STOP# high throughout, everything released, IRDY# driven high
+   one clock before release. Abort: any fault, any DEVSEL#/TRDY#/STOP# low (pad 2 would then be IDSEL:
+   fine, but look at the trace first).
+4. `pci-scan --trace /tmp/scan.vcd` -> exactly one pad answers (DEVSEL# edge 2, medium, per the data
+   sheet's status), the others master-abort, no retries; its data has 10 one bits and the anchors read
+   AD0 = 1, AD1 = AD15 = AD22 = AD23 = AD24 = 0 (0x581111C1). Abort: none or several answer, retries,
+   any fault.
+5. `pci-discover --out /tmp/admap-cfg.txt` (configuration reads + one BAR0 all-ones write) -> 6
+   register-number pads, 3 (or 0) function pads, "AD2-7 ... " (unique), "BAR0 sizing: 4 KB", 15-19 of 32
+   solved, exit 4 (expected). Abort: "discovery FAILED" (the chip differs from the data sheet model:
+   keep the output, no guessing), any fault.
+6. `pci-discover --mem --out /tmp/admap.txt --trace /tmp/disc.txt --trig fault,off` -> 28-32 solved,
+   the AD9/AD10 echo line, the open bits (AD17/21, AD18/19) with GUESS lines. "does not fit, ignored"
+   lines mean an OHCI register did not answer as the data sheet says (probably a link-core register
+   without SCLK): note which. Abort: any fault (the trace then shows it), FAILED.
+7. Put the solved (and guessed) lines into `fpga/common/marvin700_pins.qsf`, rebuild pciprobe with that
+   order (pciprobe.qsf), lint, load; `pci-scan` must now return 581111c1 directly and `pci-discover
+   --mem` must solve every non-guessed bit as identity. Then step 3 of section 9 (Command, OHCI reads
+   in true order) with `pci` ops.

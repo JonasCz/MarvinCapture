@@ -17,16 +17,26 @@
 // Fault (sticky until cleared by control b3): master watchdog, or a driven pin that reads back
 // different from what we drive (another driver on the line). On a fault every PCI output enable
 // drops at the next edge, GNT# goes high and PCI ops are refused (status 5).
+// `off` (from the image: FX2 PA3 high, host keep-alive expired, a host "off" command, ...): while it
+// is high the master and target let go at once (as on a fault), GNT# goes high and control b0 is
+// cleared; if b0 was set, the fault is raised with code 6, so the host sees that the layer was
+// switched off under it.
+// HAS_TARGET = 0 builds no target (no M4K; TRDY#/DEVSEL#/STOP# never driven, ops 4/5 return 0, control
+// b2 ignored); ALLOW_PARK = 0 ignores control b1 (GNT# is never asserted, the FW3226 can never
+// master). The pciprobe bring-up image uses both.
 module pci_core #(
     parameter [31:0]  TGT_BASE = 32'h0100_0000,
     parameter integer RAM_AW   = 7,
     parameter integer RETRY_MAX = 255,
     parameter integer RETRY_GAP = 16,
     parameter integer WD_CLKS   = 255,
-    parameter integer IDLE_START = 16
+    parameter integer IDLE_START = 16,
+    parameter integer HAS_TARGET = 1,
+    parameter integer ALLOW_PARK = 1
 ) (
     input  wire        clk,
     input  wire        rst,
+    input  wire        off,             // switch the layer off now (see above)
     // command bytes
     input  wire        c_start,
     input  wire        c_valid,
@@ -47,6 +57,7 @@ module pci_core #(
     output wire [31:0] stat_word,
     output reg         fault,
     output reg  [7:0]  ctl,
+    output wire [5:0]  dbg,             // {master state[3:0], arbiter state[1:0]} (trace)
     // PCI pins
     input  wire [31:0] ad_i,
     output wire [31:0] ad_o,
@@ -72,6 +83,7 @@ module pci_core #(
     output wire        gnt_o
 );
     assign p_abort = 1'b0;
+    wire kill    = fault || off;
     wire pci_en  = ctl[0];
     wire park_fw = ctl[1];
     wire tgt_en  = ctl[2];
@@ -105,14 +117,16 @@ module pci_core #(
     wire [31:0] ev_addr, ev_data; wire [3:0] ev_be;
     wire [15:0] n_reads, n_writes, n_retries;
     wire        t_active;
+    wire [3:0]  m_state;
+    assign dbg = {m_state, arb_state};
 
     pci_arb #(.IDLE_START(IDLE_START)) u_arb (
-        .clk(clk), .rst(rst), .en(pci_en), .park_fw(park_fw), .fault(fault),
+        .clk(clk), .rst(rst), .en(pci_en), .park_fw(park_fw), .fault(kill),
         .frame_n(frame_i), .irdy_n(irdy_i), .trdy_n(trdy_i), .devsel_n(devsel_i), .stop_n(stop_i),
         .m_req(m_req), .m_gnt(m_gnt), .gnt_n(gnt_o), .fw_may_master(fw_may), .state(arb_state));
 
     pci_master #(.RETRY_MAX(RETRY_MAX), .RETRY_GAP(RETRY_GAP), .WD_CLKS(WD_CLKS), .LOC_AW(RAM_AW)) u_m (
-        .clk(clk), .rst(rst), .kill(fault), .pci_en(pci_en),
+        .clk(clk), .rst(rst), .kill(kill), .pci_en(pci_en),
         .e_valid(e_valid), .e_ready(e_ready), .e_op(ent[7:0]), .e_cmd(ent[11:8]), .e_be(ent[15:12]),
         .e_tag(ent[23:16]), .e_flags(ent[31:24]), .e_addr(ent[63:32]), .e_data(ent[95:64]),
         .r_valid(r_valid), .r_ready(r_ready), .r_tag(r_tag), .r_status(r_status),
@@ -123,10 +137,12 @@ module pci_core #(
         .stat_word(stat_word), .wd_fault(wd_fault),
         .ad_i(ad_i), .frame_n(frame_i), .irdy_n(irdy_i), .trdy_n(trdy_i), .devsel_n(devsel_i), .stop_n(stop_i),
         .ad_o(m_ad_o), .ad_oe(m_ad_oe), .cbe_o(cbe_o), .cbe_oe(cbe_oe),
-        .frame_o(frame_o), .frame_oe(frame_oe), .irdy_o(irdy_o), .irdy_oe(irdy_oe), .busy(m_busy));
+        .frame_o(frame_o), .frame_oe(frame_oe), .irdy_o(irdy_o), .irdy_oe(irdy_oe), .busy(m_busy),
+        .state(m_state));
 
+    generate if (HAS_TARGET != 0) begin : g_tgt
     pci_target #(.TGT_BASE(TGT_BASE), .RAM_AW(RAM_AW)) u_t (
-        .clk(clk), .rst(rst), .kill(fault), .en(tgt_en && fw_may && pci_en),
+        .clk(clk), .rst(rst), .kill(kill), .en(tgt_en && fw_may && pci_en),
         .ad_i(ad_i), .cbe_i(cbe_i), .frame_n(frame_i), .irdy_n(irdy_i),
         .ad_o(t_ad_o), .ad_oe(t_ad_oe), .trdy_o(trdy_o), .trdy_oe(trdy_oe),
         .devsel_o(devsel_o), .devsel_oe(devsel_oe), .stop_o(stop_o), .stop_oe(stop_oe),
@@ -134,9 +150,18 @@ module pci_core #(
         .loc_we(loc_we), .loc_re(loc_re), .loc_addr(loc_addr), .loc_wdata(loc_wdata), .loc_rdata(loc_rdata),
         .ev_valid(ev_valid), .ev_take(ev_take), .ev_addr(ev_addr), .ev_be(ev_be), .ev_data(ev_data),
         .n_reads(n_reads), .n_writes(n_writes), .n_retries(n_retries), .active(t_active));
+    end else begin : g_notgt
+        assign t_ad_o = 32'd0; assign t_ad_oe = 1'b0;
+        assign trdy_o = 1'b1; assign trdy_oe = 1'b0; assign devsel_o = 1'b1; assign devsel_oe = 1'b0;
+        assign stop_o = 1'b1; assign stop_oe = 1'b0;
+        assign syn_addr = 14'd0; assign loc_rdata = 32'd0;
+        assign ev_valid = 1'b0; assign ev_addr = 32'd0; assign ev_be = 4'd0; assign ev_data = 32'd0;
+        assign n_reads = 16'd0; assign n_writes = 16'd0; assign n_retries = 16'd0; assign t_active = 1'b0;
+    end endgenerate
 
     // AD is the only pin with two possible drivers inside the FPGA; the arbiter keeps them apart
-    assign ad_o  = m_ad_oe ? m_ad_o : t_ad_o;
+    // (without a target: the master's registers straight to the pads, so they fit the IOE registers)
+    assign ad_o  = (HAS_TARGET != 0 && !m_ad_oe) ? t_ad_o : m_ad_o;
     assign ad_oe = m_ad_oe || t_ad_oe;
 
     // ---------------------------------------------------------------- control + fault
@@ -151,8 +176,12 @@ module pci_core #(
         if (rst) begin
             ctl <= 8'd0; fault <= 1'b0; fault_code <= 4'd0;
         end else begin
-            if (ctl_wr) ctl <= {3'd0, ctl_data[4], 1'b0, ctl_data[2:0]};
-            if (ctl_wr && ctl_data[3]) begin
+            if (ctl_wr) ctl <= {3'd0, ctl_data[4], 1'b0, (HAS_TARGET != 0) && ctl_data[2],
+                                (ALLOW_PARK != 0) && ctl_data[1], ctl_data[0]};
+            if (off) ctl[0] <= 1'b0;
+            if (off && ctl[0] && !fault) begin
+                fault <= 1'b1; fault_code <= 4'd6;
+            end else if (ctl_wr && ctl_data[3]) begin
                 fault <= 1'b0; fault_code <= 4'd0;
             end else if (!fault) begin
                 if (wd_fault)                    begin fault <= 1'b1; fault_code <= 4'd1; end
