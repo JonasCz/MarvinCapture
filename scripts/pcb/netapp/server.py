@@ -1,7 +1,7 @@
 """Local server for the net-tracing web app: static files from APPDIR plus /api/connections (GET/POST JSON,
 stored in APPDIR/connections.json, a backup copy kept per save).
 
-usage: python3 -I server.py APPDIR [--port 8765]      (binds 127.0.0.1 only)
+usage: python3 -I server.py APPDIR [--port 8765] [--host 0.0.0.0]   (default host 127.0.0.1)
 """
 import sys, os, json, time, shutil
 from http.server import ThreadingHTTPServer, SimpleHTTPRequestHandler
@@ -53,6 +53,7 @@ if __name__ == '__main__':
     if len(sys.argv) < 2:
         print(__doc__); sys.exit(1)
     port = int(sys.argv[sys.argv.index('--port') + 1]) if '--port' in sys.argv else 8765
-    srv = ThreadingHTTPServer(('127.0.0.1', port), make_handler(os.path.abspath(sys.argv[1])))
-    print('serving %s on http://127.0.0.1:%d' % (sys.argv[1], port), flush=True)
+    host = sys.argv[sys.argv.index('--host') + 1] if '--host' in sys.argv else '127.0.0.1'
+    srv = ThreadingHTTPServer((host, port), make_handler(os.path.abspath(sys.argv[1])))
+    print('serving %s on http://%s:%d' % (sys.argv[1], host, port), flush=True)
     srv.serve_forever()
