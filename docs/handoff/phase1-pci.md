@@ -458,3 +458,14 @@ phase (0 for address 0x00, 1 for 0x04) and release it; the FW3226 drives PAR one
 data (1 after 0x02900000, 0 after 0x581111C1 / 0x0C001061). `pci-scan --repeat 3`: 93 cycles, 0 target
 aborts, no parity handling; `pci-discover` (config only): 90 cycles, BAR0 = 4 KB, 19 of 32 AD lines
 proven (the rest still pad-order guesses), no fault.
+
+### 12.z `pci-discover --mem` on hardware (2026-12-17, 500-USB, rev 2, owner-approved)
+
+129 PCI cycles, no fault, no target abort, layer off and alt 3 at the end; touched registers restored
+(and PRST# on the way to alt 3). **24 of 32 AD lines proven**; the pad-order guess fits the other 8,
+which fall into two groups the chip cannot tell apart before link power: {AD13, AD17, AD21, AD29} on
+pads {83, 104, 108, 121} and {AD14, AD18, AD19, AD31} on pads {84, 105, 106, 123}. AD9 confirmed by the
+IR ContextMatch echo. BusOptions / ConfigROMhdr read ffffffff (link-core registers, need SCLK / LPS),
+IntEvent read 4ffb033f (more settable bits than the model expects): both ignored by the solver.
+Map: [fpga-re-data/pci-admap-500-2026-12-17.txt](fpga-re-data/pci-admap-500-2026-12-17.txt). The last 8
+need a step with LPS on (PHY register reads), to be done in the dv image bring-up.
