@@ -31,8 +31,16 @@
   .pr.act { outline: 2px solid #ff0; } .pr .t { cursor: pointer; font-weight: 600; color: #fff; }
   .pr button { padding: 0 6px; } .pr button.sel { background: #2d5; color: #000; } .pr button.selbad { background: #f55; color: #000; }
   .pr input { width: 60px; padding: 0 4px; } .pr small { display: block; }
-  #probeCtx p { margin: 4px 0; }
+  #probeCtx p { margin: 4px 0; } #probeList { max-height: 45vh; overflow-y: auto; }
   .pp.c { color: #fc4; } .pp.s { color: #5f5; } .pp.n { color: #888; } .pp.x { color: #f88; }
+  #wireBox { border: 1px solid #365; border-radius: 5px; padding: 4px 8px; margin: 6px 0; background: #1a221d; }
+  #wireBox input { width: 100%; box-sizing: border-box; } #wireBox .half { width: 48%; }
+  #wList { max-height: 230px; overflow-y: auto; }
+  .wi { margin: 2px 0; padding: 2px 4px; background: #232323; border-left: 3px solid #fc4; border-radius: 3px; }
+  .wi.meas { border-left-color: #4f8; } .wi.edit { background: #2c2c3a; }
+  .wi button { padding: 0 5px; } .wi .tx { cursor: pointer; }
+  #wConf { background: #3a2a10; border: 1px solid #fa0; border-radius: 4px; padding: 4px 6px; margin: 4px 0; display: none; }
+  #wMsg { color: #fc4; min-height: 1em; }
 </style>
 </head>
 <body>
@@ -69,6 +77,17 @@
       <span class="key" style="background:#777"></span>other
     </small>
 
+    <div id="wireBox">
+      <details open><summary>Edit wiring (<span id="wN">0</span> edits since load)</summary>
+      <small>Add: type <b>U4 130 - FX2 39</b> (FPGA = U4; pin ids as in the find box) or click pin A, then pin B on the board
+        (ohms / note below are applied). Saved as measured (green lines).</small>
+      <input id="wText" placeholder="U4 130 - FX2 39">
+      <div class="row"><input id="wOhm" class="half" placeholder="ohms (optional)"><input id="wNote" class="half" placeholder="note (optional)"></div>
+      <div class="row"><button id="wAdd">Add connection</button><button id="wUndo">Undo</button><button id="wCopy">Copy edits</button></div>
+      <div id="wMsg"></div><div id="wConf"></div>
+      <input id="wFilter" placeholder="filter all connections (blank = those touching selected / highlighted pins)">
+      <div id="wList"></div></details>
+    </div>
     <div id="probeBox" style="display:none">
       <h2>Probe plan (board unpowered)</h2>
       <div class="row"><label><input type="checkbox" id="cProbe"> probe mode (show only these pins)</label></div>
@@ -208,10 +227,11 @@ function draw() {
     ctx.lineWidth = 1.5 * dpr;
     for (const c of db.connections) {
       const A = byId[c.a], B = byId[c.b]; if (!A || !B) continue;
-      if (PM.on && !(PM.set.has(c.a) && PM.set.has(c.b))) continue;
+      const meas = c.src === 'measured';
+      if (PM.on && !meas && !(PM.set.has(c.a) && PM.set.has(c.b))) continue;
       const hot = sel && (c.a === sel || c.b === sel);
-      ctx.strokeStyle = hot ? '#fc4' : 'rgba(255,200,60,0.45)';
-      ctx.lineWidth = (hot ? 2.5 : 1.2) * dpr;
+      ctx.strokeStyle = meas ? (hot ? '#4f8' : 'rgba(70,255,140,0.8)') : hot ? '#fc4' : 'rgba(255,200,60,0.45)';
+      ctx.lineWidth = (meas ? (hot ? 4 : 2.6) : hot ? 2.5 : 1.2) * dpr;
       ctx.beginPath(); ctx.moveTo(...toScr(A.x, A.y)); ctx.lineTo(...toScr(B.x, B.y)); ctx.stroke();
     }
   }
@@ -291,13 +311,14 @@ async function initProbes() {
   db.probes = db.probes || {};
   PM.on = /[?&]probe=1/.test(location.search);
   document.getElementById('probeBox').style.display = '';
-  if (PM.on) { const sd = document.getElementById('side'); sd.insertBefore(document.getElementById('probeBox'), sd.firstChild); }
+  if (PM.on) { const sd = document.getElementById('side'); sd.insertBefore(document.getElementById('probeBox'), sd.firstChild); sd.insertBefore(document.getElementById('wireBox'), sd.firstChild); }
   document.getElementById('cProbe').checked = PM.on;
   document.getElementById('cProbe').onchange = e => { PM.on = e.target.checked; if (PM.on) fitSet(); refresh(); };
   document.getElementById('probeCtx').innerHTML = PM.data.context.map(t => '<p><small>' + t.replace(/&/g, '&amp;').replace(/</g, '&lt;') + '</small></p>').join('');
   document.getElementById('bPrCopy').onclick = () => {
     const lines = [];
     for (const g of PM.data.groups) for (const p of g.probes) { const r = db.probes[pkey(p)]; if (r) lines.push(`${p.a} - ${p.b}: ${r.r}${r.ohm ? ' ' + r.ohm : ''} (expected ${p.expect})${okOf(p, r) === false ? '  MISMATCH' : ''}`); }
+    const et = editsText(); if (et) lines.push('', et);
     navigator.clipboard.writeText(lines.join('\n')); st.textContent = 'copied ' + lines.length + ' results';
   };
 }
@@ -374,11 +395,11 @@ function drawProbe(dpr) {
   }
   const rr = Math.max(8 * dpr, 13 * scale);
   ctx.font = `bold ${Math.round(13 * dpr)}px system-ui, sans-serif`;
-  for (const id of PM.set) {
+  for (const id of new Set([...PM.set, ...extraPins()])) {
     const p = byId[id]; if (!p) continue;
     const [x, y] = toScr(p.x, p.y);
     const isAct = act && (act.a === id || act.b === id || (PM.data.refs[act.b] || []).includes(id));
-    const col = PM.refs.has(id) ? '#8f8' : p.chip === 'U4' ? '#f0f' : '#0ff';
+    const col = !PM.set.has(id) ? '#fa0' : PM.refs.has(id) ? '#8f8' : p.chip === 'U4' ? '#f0f' : '#0ff';
     ctx.strokeStyle = col; ctx.lineWidth = (isAct ? 5 : 3) * dpr;
     ctx.beginPath(); ctx.arc(x, y, rr * (isAct ? 1.4 : 1), 0, 7); ctx.stroke();
     const txt = p.chip === 'U4' ? String(p.pin) : (isAct ? `${p.pin} ${p.name.split('/')[0]}` : String(p.pin));
@@ -402,10 +423,9 @@ function pinAt(mx, my) {
 function label(id) { const p = byId[id]; return p ? `${id}${p.name && p.name !== 'IO' ? ' ' + p.name : ''}` : id; }
 
 function toggleConn(a, b) {
-  const k = key(a, b), i = db.connections.findIndex(c => key(c.a, c.b) === k);
-  if (i >= 0) { if (!confirm(`Remove connection ${label(a)} - ${label(b)}?`)) return; db.connections.splice(i, 1); }
-  else { db.connections.push({ a, b, note: '', t: Date.now() }); const j = db.negatives.findIndex(c => key(c.a, c.b) === k); if (j >= 0) db.negatives.splice(j, 1); }
-  save(); refresh();
+  const k = key(a, b), rec = db.connections.find(c => key(c.a, c.b) === k);
+  if (rec) { if (!confirm(`Remove connection ${label(a)} - ${label(b)}?`)) return; snapshot(); removeRec(rec); save(); refresh(); return; }
+  requestWire({ a, b, ohm: document.getElementById('wOhm').value.trim(), note: document.getElementById('wNote').value.trim(), replacing: null });
 }
 function toggleNeg(a, b) {
   const k = key(a, b), i = db.negatives.findIndex(c => key(c.a, c.b) === k);
@@ -448,7 +468,7 @@ function refresh() {
   } else { selEl.textContent = 'none'; selEl.className = 'dim'; nm.textContent = ''; note.value = ''; note.disabled = true; }
   document.getElementById('nAll').textContent = db.connections.length;
   const sorted = db.connections.slice().sort((x, y) => (x.a + x.b).localeCompare(y.a + y.b, undefined, { numeric: true }));
-  renderPending(); renderProbes();
+  renderPending(); renderProbes(); renderWire();
   for (const c of sorted) { const e = li(c.a, 'con'); e.firstChild.textContent = `${label(c.a)}  —  ${label(c.b)}${c.note ? '  (' + c.note + ')' : ''}`; e.onclick = () => { sel = c.a; refresh(); center(c.a); }; lA.appendChild(e); }
   draw();
 }
@@ -486,7 +506,7 @@ function renderPending() {
 }
 document.getElementById('pFilter').onchange = refresh;
 function focusSet() {
-  if (PM.on) return PM.set;
+  if (PM.on) return new Set([...PM.set, ...extraPins()]);
   // pins in the current filter plus their suggested partners; everything else is drawn dimmed
   const f = document.getElementById('pFilter').value;
   if (f === 'all') return null;
@@ -549,6 +569,174 @@ document.getElementById('find').onkeydown = e => {
 };
 document.getElementById('bExport').onclick = () => { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([JSON.stringify(db, null, 1)], { type: 'application/json' })); a.download = 'connections.json'; a.click(); };
 document.getElementById('bCopy').onclick = () => { const t = db.connections.map(c => `${label(c.a)} - ${label(c.b)}${c.note ? ' (' + c.note + ')' : ''}`).join('\n') + '\n' + Object.entries(db.notes).map(([k, v]) => `${k}: ${v}`).join('\n'); navigator.clipboard.writeText(t); st.textContent = 'copied'; };
+
+// ---- wiring editor (add / edit / delete / undo, edit log for the export) --------------------------------------
+const WE = { edits: [], undo: [], pend: null, editing: null };
+const isMeasured = c => c.src === 'measured' || (!!c.t && c.src !== 'probe-list');
+const recInfo = c => ({ a: c.a, b: c.b, ohm: c.ohm || '', note: c.note || '', src: c.src || (c.t ? 'measured' : '') });
+const fmtRec = r => `${label(r.a)} - ${label(r.b)}${r.ohm ? ' ' + r.ohm + (/\d$/.test(r.ohm) ? ' ohm' : '') : ''}${r.note ? ' (' + r.note + ')' : ''}`;
+function extraPins() { const s = new Set(); for (const e of WE.edits) for (const o of [e.old, e.new]) if (o) { if (byId[o.a]) s.add(o.a); if (byId[o.b]) s.add(o.b); } return s; }
+function snapshot() {
+  WE.undo.push({ c: JSON.stringify(db.connections), n: JSON.stringify(db.negatives), p: JSON.stringify(db.probes || {}), e: WE.edits.length });
+  if (WE.undo.length > 100) WE.undo.shift();
+}
+function undoEdit() {
+  const s = WE.undo.pop(); if (!s) { wmsg('nothing to undo'); return; }
+  db.connections = JSON.parse(s.c); db.negatives = JSON.parse(s.n); db.probes = JSON.parse(s.p); WE.edits.length = s.e;
+  WE.pend = null; WE.editing = null; wmsg('undone'); save(); refresh();
+}
+function wmsg(t) { document.getElementById('wMsg').textContent = t || ''; }
+function logEdit(type, o, n) { WE.edits.push({ type, old: o, new: n, t: Date.now() }); }
+// plan rows whose pair was edited follow the edit: connected -> beep, removed -> open
+function syncRows(a, b, kind, ohm) {
+  if (!PM.data) return;
+  for (const g of PM.data.groups) for (const p of g.probes)
+    if (byId[p.b] && key(p.a, p.b) === key(a, b)) db.probes[pkey(p)] = { r: kind, ohm: ohm || '', t: Date.now(), via: 'edit' };
+}
+function setNeg(a, b, on) {
+  const k = key(a, b), j = db.negatives.findIndex(c => key(c.a, c.b) === k);
+  if (on && j < 0) db.negatives.push({ a, b, t: Date.now() }); else if (!on && j >= 0) db.negatives.splice(j, 1);
+}
+function removeRec(r) {   // caller took the snapshot
+  const i = db.connections.indexOf(r); if (i < 0) return;
+  db.connections.splice(i, 1); setNeg(r.a, r.b, true); syncRows(r.a, r.b, 'open'); logEdit('remove', recInfo(r), null);
+}
+function deleteConn(r) {
+  if (isMeasured(r) && !confirm(`Delete measured connection ${fmtRec(r)}?\n(it stays recorded as "tested: no")`)) return;
+  snapshot(); removeRec(r); WE.editing = null; save(); refresh();
+}
+function conflictsFor(a, b, self) {
+  const out = [];
+  for (const [x, y] of [[a, b], [b, a]]) {
+    const X = byId[x], Y = byId[y]; if (!X || !Y || X.multi || X.power || Y.power) continue;
+    for (const c of db.connections) {
+      if (c === self) continue;
+      const o = c.a === x ? c.b : c.b === x ? c.a : null;
+      if (!o || o === y || !byId[o] || byId[o].chip !== Y.chip || out.includes(c)) continue;
+      out.push(c);
+    }
+  }
+  return out;
+}
+function requestWire(w) {
+  if (w.a === w.b) { wmsg('same pin twice'); return; }
+  const dup = db.connections.find(c => c !== w.replacing && key(c.a, c.b) === key(w.a, w.b));
+  const conf = conflictsFor(w.a, w.b, w.replacing).filter(c => c !== dup);
+  wmsg('');
+  if (conf.length) { WE.pend = { w, conf }; renderWire(); return; }
+  commitWire(w, []);
+}
+function commitWire(w, remove) {
+  snapshot(); WE.pend = null;
+  for (const r of remove) if (r !== w.replacing) removeRec(r);
+  const now = Date.now(), dup = db.connections.find(c => c !== w.replacing && key(c.a, c.b) === key(w.a, w.b));
+  let target = w.replacing || dup;
+  if (w.replacing && dup) { removeRec(dup); }   // editing onto an existing pair: the old duplicate goes
+  if (target) {
+    const old = recInfo(target), moved = key(old.a, old.b) !== key(w.a, w.b);
+    const ohm = w.ohm !== undefined ? w.ohm : old.ohm, note = w.note !== undefined ? w.note : old.note;
+    const measuredNow = moved || ohm !== old.ohm || !isMeasured(target) && !w.replacing;
+    Object.assign(target, { a: w.a, b: w.b, ohm, note });
+    if (!ohm) delete target.ohm;
+    if (measuredNow) { target.src = 'measured'; target.t = now; }
+    if (moved) { setNeg(old.a, old.b, true); syncRows(old.a, old.b, 'open'); }
+    setNeg(w.a, w.b, false); syncRows(w.a, w.b, 'beep', ohm);
+    logEdit('change', old, recInfo(target));
+  } else {
+    const rec = { a: w.a, b: w.b, note: w.note || '', src: 'measured', t: now }; if (w.ohm) rec.ohm = w.ohm;
+    db.connections.push(rec); setNeg(w.a, w.b, false); syncRows(w.a, w.b, 'beep', w.ohm); logEdit('add', null, recInfo(rec));
+    document.getElementById('wOhm').value = ''; document.getElementById('wNote').value = '';
+  }
+  WE.editing = null; sel = w.a; save(); refresh();
+  if (byId[w.b]) fitSet([w.a, w.b]);
+}
+function parsePin(s) {
+  s = s.trim().replace(/^FPGA\b\s*/i, 'U4 '); if (!s) return null;
+  const v = (s.includes(':') ? s : s.replace(/\s+/, ':')).toUpperCase();
+  return Object.keys(byId).find(k => k.toUpperCase() === v) || null;
+}
+function parsePair(t) {
+  const parts = t.split(/\s*(?:<->|->|=>|—|–|=|>|\bto\b|-)\s*/i).filter(x => x.trim());
+  if (parts.length !== 2) return null;
+  const a = parsePin(parts[0]), b = parsePin(parts[1]); return a && b ? [a, b] : { bad: parts.filter((x, i) => !(i ? b : a)) };
+}
+function editsText() {
+  if (!WE.edits.length) return '';
+  const L = ['WIRING EDITS since load (' + WE.edits.length + '):'];
+  for (const e of WE.edits) {
+    if (e.type === 'add') L.push('ADDED   ' + fmtRec(e.new));
+    else if (e.type === 'remove') L.push('REMOVED ' + fmtRec(e.old) + (e.old.src ? '  [was ' + e.old.src + ']' : ''));
+    else L.push('CHANGED ' + fmtRec(e.old) + '  ->  ' + fmtRec(e.new) + (e.old.src ? '  [was ' + e.old.src + ']' : ''));
+  }
+  return L.join('\n');
+}
+function wbtn(t, f) { const b = document.createElement('button'); b.textContent = t; b.onclick = f; return b; }
+function highlighted() {
+  const s = new Set(); if (sel) s.add(sel);
+  if (PM.on && PM.act) { s.add(PM.act.a); refPts(PM.act.b).forEach(q => s.add(q.id)); s.add(PM.act.b); }
+  return s;
+}
+function renderWire() {
+  document.getElementById('wN').textContent = WE.edits.length;
+  const un = document.getElementById('wUndo'); un.disabled = !WE.undo.length; un.textContent = 'Undo' + (WE.undo.length ? ' (' + WE.undo.length + ')' : '');
+  // conflict panel
+  const cf = document.getElementById('wConf'); cf.innerHTML = '';
+  if (WE.pend) {
+    const { w, conf } = WE.pend; cf.style.display = 'block';
+    const h = document.createElement('div'); h.innerHTML = '<b>Conflict</b> adding ' + esc(fmtRec(w)) + ': a net reaches each chip once, but already recorded:'; cf.appendChild(h);
+    for (const c of conf) { const d = document.createElement('div'); d.textContent = ' - ' + fmtRec(c) + (isMeasured(c) ? '  [MEASURED]' : '  [probe-list, not measured]'); d.style.color = isMeasured(c) ? '#f88' : '#fc4'; cf.appendChild(d); }
+    const un2 = conf.filter(c => !isMeasured(c)), row = document.createElement('div'); row.className = 'row';
+    if (un2.length) row.appendChild(wbtn(`Remove old unmeasured (${un2.length}) and add`, () => commitWire(w, un2)));
+    row.appendChild(wbtn('Add anyway', () => commitWire(w, [])));
+    row.appendChild(wbtn('Cancel', () => { WE.pend = null; renderWire(); }));
+    cf.appendChild(row);
+    if (conf.some(isMeasured)) { const n = document.createElement('small'); n.textContent = 'Measured records are never removed automatically: delete them from the list below if they are wrong.'; cf.appendChild(n); }
+  } else cf.style.display = 'none';
+  // list
+  const L = document.getElementById('wList'); L.innerHTML = '';
+  const f = document.getElementById('wFilter').value.trim().toLowerCase(), H = highlighted();
+  let list;
+  if (f) list = db.connections.filter(c => (fmtRec(c) + ' ' + c.a + ' ' + c.b + ' ' + (c.src || '')).toLowerCase().includes(f));
+  else list = db.connections.filter(c => H.has(c.a) || H.has(c.b));
+  if (WE.editing && !list.includes(WE.editing) && db.connections.includes(WE.editing)) list.push(WE.editing);
+  if (!list.length) { L.innerHTML = '<small class="dim">' + (f ? 'no match' : 'no connections on the selected / highlighted pins (select a pin or use the filter)') + '</small>'; return; }
+  for (const c of list) {
+    const d = document.createElement('div'); d.className = 'wi' + (isMeasured(c) ? ' meas' : '') + (WE.editing === c ? ' edit' : '');
+    if (WE.editing === c) {
+      const ia = document.createElement('input'), ib = document.createElement('input'), io = document.createElement('input'), inn = document.createElement('input');
+      ia.value = c.a; ib.value = c.b; io.value = c.ohm || ''; inn.value = c.note || ''; io.placeholder = 'ohms'; inn.placeholder = 'note';
+      ia.className = ib.className = 'half'; io.className = inn.className = 'half';
+      const r1 = document.createElement('div'); r1.className = 'row'; r1.append(ia, ib);
+      const r2 = document.createElement('div'); r2.className = 'row'; r2.append(io, inn);
+      const r3 = document.createElement('div'); r3.className = 'row';
+      r3.append(wbtn('Save', () => {
+        const na = parsePin(ia.value), nb = parsePin(ib.value); if (!na || !nb) { wmsg('unknown pin: ' + (na ? ib.value : ia.value)); return; }
+        requestWire({ a: na, b: nb, ohm: io.value.trim(), note: inn.value.trim(), replacing: c });
+      }), wbtn('Cancel', () => { WE.editing = null; renderWire(); }));
+      d.append(r1, r2, r3);
+    } else {
+      const tx = document.createElement('span'); tx.className = 'tx'; tx.textContent = fmtRec(c) + (isMeasured(c) ? '' : '  [unmeasured]');
+      tx.onclick = () => { fitSet([c.a, c.b]); sel = c.a; refresh(); };
+      tx.onmouseenter = () => { hover = c.a; draw(); }; tx.onmouseleave = () => { hover = null; draw(); };
+      d.append(tx, document.createTextNode(' '), wbtn('edit', () => { WE.editing = c; renderWire(); }), wbtn('delete', () => deleteConn(c)));
+    }
+    L.appendChild(d);
+  }
+}
+const esc = t => t.replace(/&/g, '&amp;').replace(/</g, '&lt;');
+document.getElementById('wAdd').onclick = () => {
+  const r = parsePair(document.getElementById('wText').value);
+  if (!r) { wmsg('type two pins, e.g. U4 130 - FX2 39'); return; }
+  if (r.bad) { wmsg('unknown pin: ' + r.bad.join(', ')); return; }
+  document.getElementById('wText').value = '';
+  requestWire({ a: r[0], b: r[1], ohm: document.getElementById('wOhm').value.trim(), note: document.getElementById('wNote').value.trim(), replacing: null });
+};
+document.getElementById('wText').onkeydown = e => { if (e.key === 'Enter') document.getElementById('wAdd').onclick(); e.stopPropagation(); };
+['wOhm', 'wNote', 'wFilter'].forEach(id => document.getElementById(id).onkeydown = e => { e.stopPropagation(); });
+document.getElementById('wFilter').oninput = renderWire;
+document.getElementById('wUndo').onclick = undoEdit;
+document.getElementById('wCopy').onclick = () => { navigator.clipboard.writeText(editsText() || '(no edits)'); wmsg('copied ' + WE.edits.length + ' edits'); };
+
 init();
 </script>
 </body>
