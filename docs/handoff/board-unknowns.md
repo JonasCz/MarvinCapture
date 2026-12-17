@@ -268,3 +268,16 @@ deployed `pins.json`).
   switch (our own traffic edges, no valid address). The FW3226 does not read an I2C ROM on this bus; the
   GUID comes from the FX2 boot EEPROM (op 80 03), as the vendor driver does.
 - Still open, need the 700: E1, E2, E4-E7 (encoder clock, reset, pixel bus, RTS pins, PA1, unknown pads).
+
+## 6. Owner's measurements (2026-12-17, 700, unpowered)
+
+- **ADV7179 CLOCK (U7 pin 1) = LLC:** U7 1, FPGA 17 (CLK1) and SAA7113 17 (LLC) are one net, with the
+  ~50 ohm series resistor. The encoder runs on the decoder's line-locked clock, so aplay runs in the
+  LLC domain; the SAA7113 must be powered and clocking (free-running from its crystal) during playout.
+  Probe group 1 and the clock part of E5 are settled; no PLL output on pads 26/27 is needed.
+- **ADV7179 HSYNC:** pulled to a supply rail through 10 k, not to the FPGA. Consistent with the vendor
+  set-up: slave Mode 0, timing from EAV/SAV in the pixel stream (TR0 = 0x08). E6 is not needed.
+- **FX2 PA1 (34):** drives the front LED through a transistor; it does not reach the FPGA. The old
+  probe-list record FX2 34 - FPGA 133 is wrong (133 is SLOE). Probe group 3 is settled.
+- Remaining, all software on the 700, no probing: E1 (which unmapped FPGA pads carry anything), E2 (SAA7113
+  RTS0/RTS1/RTCO), E4 (ADV7179 RESET on FX2 PD1), E5/E7 (bars out, pixel-bus bit order).
