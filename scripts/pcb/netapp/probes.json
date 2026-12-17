@@ -1,26 +1,19 @@
 {
  "context": [
-  "Board UNPOWERED. Multimeter in continuity (beep) mode; resistance mode where a series resistor (47-100 ohm) may sit in the path.",
-  "Why: our image drives FPGA 130 (mapped FX2 PA4/FIFOADR0, pin 37) and 131 (PA5/FIFOADR1, pin 38). On hardware the FX2 ignores 130; 131 high selects an endpoint that swallows data; 129 (PA6/PKTEND, pin 39) and 133 (PA1, pin 34) read a steady 1 although the firmware drives PA1 low. Suspect: the net list for 127-133 is wrong (the trace group fans out at the FPGA; board-nets-700usb.md rates the per-pin order \"low\").",
-  "FX2 numbering is QFN56 (CY7C68013A-56LFXC, 0.5 mm pitch, 14 pins per side; pin 1 top side right end, counter-clockwise; datasheet 38-08032 Table 11 / QFN pin diagram): SLRD 1, SLWR 2, PA0 33, PA1 34, PA2 35, PA3 36, PA4 37, PA5 38, PA6 39, PA7 40, VCC 32, GND 41. SSOP56 numbering differs (PA0 = 40 ... PA5 = 45, SLRD = 8, SLWR = 9): do not use it.",
-  "Probe a pad on the QFN pin itself or its trace stub; hold one lead on the FPGA pad and touch the listed FX2 pins in turn. Record \"beep\" or \"open\" (and ohms if not 0), then the row turns green (as expected) or red (mismatch)."
+  "Board UNPOWERED, 700-USB. Continuity (beep) mode; resistance mode where noted (series resistors, pull resistors).",
+  "This list holds only what software cannot settle. Everything else (SAA7113 RTS0/RTS1/RTCO, codec clock, ADV7179 RESET and pixel bus, FW3226 PERR#/SERR#/ROM, the FX2 PA1 pad if it is on the FPGA at all) is a pin-monitor or register experiment in docs/handoff/board-unknowns.md (E1-E9). Group 3 is conditional on E1; group 1 on E5.",
+  "U7 = ADV7179 (LFCSP-40, pin 1 bottom-left at the index dot, counter-clockwise; U7 21 SCLOCK <-> FPGA 142 is measured, which confirms the orientation). VAA = U7 pin 2 or 10 (the encoder supply, behind ferrite L5). GND = U7 pin 6, FX2 41 or FPGA 9.",
+  "FX2 numbering is QFN56 (pin 1 top side right end, counter-clockwise): PA1 = 34. Click a row to zoom to the pair; record beep/open (and ohms if not 0). Rows turn green (as expected), red (mismatch) or blue (recorded, no expectation)."
  ],
- "fx2_names": {
-  "1": "RDY0/SLRD",
-  "2": "RDY1/SLWR",
-  "33": "PA0",
-  "34": "PA1",
-  "35": "PA2/SLOE",
-  "36": "PA3",
-  "37": "PA4/FIFOADR0",
-  "38": "PA5/FIFOADR1",
-  "39": "PA6/PKTEND",
-  "40": "PA7/FLAGD"
- },
  "refs": {
   "GND": [
+   "U7:6",
    "FX2:41",
    "U4:9"
+  ],
+  "VAA": [
+   "U7:2",
+   "U7:10"
   ],
   "3V3": [
    "FX2:32",
@@ -29,601 +22,145 @@
  },
  "groups": [
   {
-   "title": "1. FPGA 130 (our FIFOADR0)",
+   "title": "1. ADV7179 CLOCK: where does it come from? (700, needed unless E5 shows CLOCK = LLC)",
    "probes": [
     {
-     "a": "U4:130",
-     "b": "FX2:37",
-     "expect": "beep",
-     "why": ""
+     "a": "U7:1",
+     "b": "U4:26",
+     "expect": "?",
+     "why": "ADV7179 CLOCK is a chip input: software can only see whether it is LLC (E5); the playout clock data (video on the FX2 crystal, audio on the SAA7113 crystal) points to an FPGA PLL output, and an unknown pad cannot be driven to find out. A series resistor (R29, marked 101 = 100 ohm, left of U7) may sit in the path: read ohms, 0-150 ohm counts as connected | U4 26 = PLL1_OUTp, the only PLL output pads of the EP1C3",
+     "board": "700"
     },
     {
-     "a": "U4:130",
-     "b": "FX2:38",
-     "expect": "open",
-     "why": ""
+     "a": "U7:1",
+     "b": "U4:27",
+     "expect": "?",
+     "why": "PLL1_OUTn",
+     "board": "700"
     },
     {
-     "a": "U4:130",
-     "b": "FX2:39",
-     "expect": "open",
-     "why": ""
+     "a": "U7:1",
+     "b": "U4:17",
+     "expect": "?",
+     "why": "FPGA CLK1 = LLC on the FPGA side of R53",
+     "board": "700"
+    },
+    {
+     "a": "U7:1",
+     "b": "U6:17",
+     "expect": "?",
+     "why": "SAA7113 LLC pin itself (the decoder side of R53)",
+     "board": "700"
     }
    ]
   },
   {
-   "title": "2. FPGA 131 (our FIFOADR1)",
+   "title": "2. ADV7179 HSYNC / FIELD / BLANK: tied to a rail? (700, before E6)",
    "probes": [
     {
-     "a": "U4:131",
-     "b": "FX2:37",
-     "expect": "open",
-     "why": ""
+     "a": "U7:13",
+     "b": "VAA",
+     "expect": "R",
+     "why": "Safety check before E6 (encoder in main mode drives these pins). In the current slave mode they are inputs, so a pin monitor cannot tell a hard tie to a rail from a pull-up or an FPGA pad. 0-10 ohm = hard tie (then E6 must not run); kilohms = pull resistor, note the value; open = fine",
+     "board": "700"
     },
     {
-     "a": "U4:131",
-     "b": "FX2:38",
-     "expect": "beep",
-     "why": ""
-    },
-    {
-     "a": "U4:131",
-     "b": "FX2:39",
-     "expect": "open",
-     "why": ""
-    }
-   ]
-  },
-  {
-   "title": "3. FPGA 129 (our PKTEND)",
-   "probes": [
-    {
-     "a": "U4:129",
-     "b": "FX2:37",
-     "expect": "open",
-     "why": ""
-    },
-    {
-     "a": "U4:129",
-     "b": "FX2:38",
-     "expect": "open",
-     "why": ""
-    },
-    {
-     "a": "U4:129",
-     "b": "FX2:39",
-     "expect": "beep",
-     "why": ""
-    }
-   ]
-  },
-  {
-   "title": "4. FPGA 133 (PA1, reads steady 1)",
-   "probes": [
-    {
-     "a": "U4:133",
-     "b": "FX2:34",
-     "expect": "beep",
-     "why": ""
-    },
-    {
-     "a": "U4:133",
-     "b": "FX2:35",
-     "expect": "open",
-     "why": ""
-    }
-   ]
-  },
-  {
-   "title": "5. FPGA 132 (SLOE)",
-   "probes": [
-    {
-     "a": "U4:132",
-     "b": "FX2:35",
-     "expect": "beep",
-     "why": ""
-    }
-   ]
-  },
-  {
-   "title": "6. Pull resistors on 130 / 131",
-   "probes": [
-    {
-     "a": "U4:130",
+     "a": "U7:13",
      "b": "GND",
      "expect": "R",
-     "why": "resistance to any ground (e.g. U4:9, FX2:41): a pull-down shows kilohms; note the value"
+     "why": "",
+     "board": "700"
     },
     {
-     "a": "U4:130",
-     "b": "3V3",
+     "a": "U7:14",
+     "b": "VAA",
      "expect": "R",
-     "why": "resistance to 3.3 V (FX2:32 VCC or U4:8 VCCIO): a pull-up shows kilohms; note the value"
+     "why": "",
+     "board": "700"
     },
     {
-     "a": "U4:131",
+     "a": "U7:14",
      "b": "GND",
      "expect": "R",
-     "why": "resistance to any ground (e.g. U4:9, FX2:41): a pull-down shows kilohms; note the value"
+     "why": "",
+     "board": "700"
     },
     {
-     "a": "U4:131",
-     "b": "3V3",
+     "a": "U7:15",
+     "b": "VAA",
      "expect": "R",
-     "why": "resistance to 3.3 V (FX2:32 VCC or U4:8 VCCIO): a pull-up shows kilohms; note the value"
+     "why": "",
+     "board": "700"
+    },
+    {
+     "a": "U7:15",
+     "b": "GND",
+     "expect": "R",
+     "why": "",
+     "board": "700"
     }
    ]
   },
   {
-   "title": "7. The rest of the matrix (9 FPGA pads x 10 FX2 pins)",
+   "title": "3. FX2 PA1: only if E1 shows an unknown FPGA pad held low (700)",
    "probes": [
     {
-     "a": "U4:124",
-     "b": "FX2:1",
-     "expect": "open",
-     "why": ""
+     "a": "FX2:34",
+     "b": "U4:10",
+     "expect": "?",
+     "why": "FX2 PA1 can only change state with opcode 0c, which stops IFCLK or unconfigures the FPGA, so no pin monitor can watch it. The photos lose its trace at vias near the FPGA top-left corner (pads 10-12)",
+     "board": "700"
     },
     {
-     "a": "U4:124",
-     "b": "FX2:2",
-     "expect": "open",
-     "why": ""
+     "a": "FX2:34",
+     "b": "U4:11",
+     "expect": "?",
+     "why": "",
+     "board": "700"
     },
     {
-     "a": "U4:124",
-     "b": "FX2:33",
-     "expect": "open",
-     "why": ""
-    },
+     "a": "FX2:34",
+     "b": "U4:12",
+     "expect": "?",
+     "why": "",
+     "board": "700"
+    }
+   ]
+  },
+  {
+   "title": "Done: measured by the owner 2026-12-17",
+   "probes": [
     {
-     "a": "U4:124",
-     "b": "FX2:34",
-     "expect": "open",
-     "why": ""
-    },
-    {
-     "a": "U4:124",
-     "b": "FX2:35",
-     "expect": "open",
-     "why": ""
-    },
-    {
-     "a": "U4:124",
-     "b": "FX2:36",
-     "expect": "open",
-     "why": ""
-    },
-    {
-     "a": "U4:124",
-     "b": "FX2:37",
-     "expect": "open",
-     "why": ""
-    },
-    {
-     "a": "U4:124",
-     "b": "FX2:38",
-     "expect": "open",
-     "why": ""
-    },
-    {
-     "a": "U4:124",
+     "a": "U4:130",
      "b": "FX2:39",
-     "expect": "open",
-     "why": ""
-    },
-    {
-     "a": "U4:124",
-     "b": "FX2:40",
      "expect": "beep",
-     "why": ""
+     "why": "PA6/PKTEND",
+     "board": "700",
+     "result": "beep"
     },
     {
-     "a": "U4:127",
-     "b": "FX2:1",
+     "a": "U4:131",
+     "b": "FX2:37",
      "expect": "beep",
-     "why": ""
+     "why": "PA4/FIFOADR0",
+     "board": "700",
+     "result": "beep"
     },
     {
-     "a": "U4:127",
-     "b": "FX2:2",
-     "expect": "open",
-     "why": ""
-    },
-    {
-     "a": "U4:127",
-     "b": "FX2:33",
-     "expect": "open",
-     "why": ""
-    },
-    {
-     "a": "U4:127",
-     "b": "FX2:34",
-     "expect": "open",
-     "why": ""
-    },
-    {
-     "a": "U4:127",
+     "a": "U4:133",
      "b": "FX2:35",
-     "expect": "open",
-     "why": ""
-    },
-    {
-     "a": "U4:127",
-     "b": "FX2:36",
-     "expect": "open",
-     "why": ""
-    },
-    {
-     "a": "U4:127",
-     "b": "FX2:37",
-     "expect": "open",
-     "why": ""
-    },
-    {
-     "a": "U4:127",
-     "b": "FX2:38",
-     "expect": "open",
-     "why": ""
-    },
-    {
-     "a": "U4:127",
-     "b": "FX2:39",
-     "expect": "open",
-     "why": ""
-    },
-    {
-     "a": "U4:127",
-     "b": "FX2:40",
-     "expect": "open",
-     "why": ""
-    },
-    {
-     "a": "U4:128",
-     "b": "FX2:1",
-     "expect": "open",
-     "why": ""
-    },
-    {
-     "a": "U4:128",
-     "b": "FX2:2",
      "expect": "beep",
-     "why": ""
-    },
-    {
-     "a": "U4:128",
-     "b": "FX2:33",
-     "expect": "open",
-     "why": ""
-    },
-    {
-     "a": "U4:128",
-     "b": "FX2:34",
-     "expect": "open",
-     "why": ""
-    },
-    {
-     "a": "U4:128",
-     "b": "FX2:35",
-     "expect": "open",
-     "why": ""
-    },
-    {
-     "a": "U4:128",
-     "b": "FX2:36",
-     "expect": "open",
-     "why": ""
-    },
-    {
-     "a": "U4:128",
-     "b": "FX2:37",
-     "expect": "open",
-     "why": ""
-    },
-    {
-     "a": "U4:128",
-     "b": "FX2:38",
-     "expect": "open",
-     "why": ""
-    },
-    {
-     "a": "U4:128",
-     "b": "FX2:39",
-     "expect": "open",
-     "why": ""
-    },
-    {
-     "a": "U4:128",
-     "b": "FX2:40",
-     "expect": "open",
-     "why": ""
+     "why": "PA2/SLOE",
+     "board": "700",
+     "result": "beep"
     },
     {
      "a": "U4:129",
-     "b": "FX2:1",
-     "expect": "open",
-     "why": ""
-    },
-    {
-     "a": "U4:129",
-     "b": "FX2:2",
-     "expect": "open",
-     "why": ""
-    },
-    {
-     "a": "U4:129",
-     "b": "FX2:33",
-     "expect": "open",
-     "why": ""
-    },
-    {
-     "a": "U4:129",
-     "b": "FX2:34",
-     "expect": "open",
-     "why": ""
-    },
-    {
-     "a": "U4:129",
-     "b": "FX2:35",
-     "expect": "open",
-     "why": ""
-    },
-    {
-     "a": "U4:129",
-     "b": "FX2:36",
-     "expect": "open",
-     "why": ""
-    },
-    {
-     "a": "U4:129",
-     "b": "FX2:40",
-     "expect": "open",
-     "why": ""
-    },
-    {
-     "a": "U4:130",
-     "b": "FX2:1",
-     "expect": "open",
-     "why": ""
-    },
-    {
-     "a": "U4:130",
-     "b": "FX2:2",
-     "expect": "open",
-     "why": ""
-    },
-    {
-     "a": "U4:130",
-     "b": "FX2:33",
-     "expect": "open",
-     "why": ""
-    },
-    {
-     "a": "U4:130",
-     "b": "FX2:34",
-     "expect": "open",
-     "why": ""
-    },
-    {
-     "a": "U4:130",
-     "b": "FX2:35",
-     "expect": "open",
-     "why": ""
-    },
-    {
-     "a": "U4:130",
-     "b": "FX2:36",
-     "expect": "open",
-     "why": ""
-    },
-    {
-     "a": "U4:130",
-     "b": "FX2:40",
-     "expect": "open",
-     "why": ""
-    },
-    {
-     "a": "U4:131",
-     "b": "FX2:1",
-     "expect": "open",
-     "why": ""
-    },
-    {
-     "a": "U4:131",
-     "b": "FX2:2",
-     "expect": "open",
-     "why": ""
-    },
-    {
-     "a": "U4:131",
-     "b": "FX2:33",
-     "expect": "open",
-     "why": ""
-    },
-    {
-     "a": "U4:131",
-     "b": "FX2:34",
-     "expect": "open",
-     "why": ""
-    },
-    {
-     "a": "U4:131",
-     "b": "FX2:35",
-     "expect": "open",
-     "why": ""
-    },
-    {
-     "a": "U4:131",
-     "b": "FX2:36",
-     "expect": "open",
-     "why": ""
-    },
-    {
-     "a": "U4:131",
-     "b": "FX2:40",
-     "expect": "open",
-     "why": ""
-    },
-    {
-     "a": "U4:132",
-     "b": "FX2:1",
-     "expect": "open",
-     "why": ""
-    },
-    {
-     "a": "U4:132",
-     "b": "FX2:2",
-     "expect": "open",
-     "why": ""
-    },
-    {
-     "a": "U4:132",
-     "b": "FX2:33",
-     "expect": "open",
-     "why": ""
-    },
-    {
-     "a": "U4:132",
-     "b": "FX2:34",
-     "expect": "open",
-     "why": ""
-    },
-    {
-     "a": "U4:132",
-     "b": "FX2:36",
-     "expect": "open",
-     "why": ""
-    },
-    {
-     "a": "U4:132",
-     "b": "FX2:37",
-     "expect": "open",
-     "why": ""
-    },
-    {
-     "a": "U4:132",
-     "b": "FX2:38",
-     "expect": "open",
-     "why": ""
-    },
-    {
-     "a": "U4:132",
-     "b": "FX2:39",
-     "expect": "open",
-     "why": ""
-    },
-    {
-     "a": "U4:132",
-     "b": "FX2:40",
-     "expect": "open",
-     "why": ""
-    },
-    {
-     "a": "U4:133",
-     "b": "FX2:1",
-     "expect": "open",
-     "why": ""
-    },
-    {
-     "a": "U4:133",
-     "b": "FX2:2",
-     "expect": "open",
-     "why": ""
-    },
-    {
-     "a": "U4:133",
-     "b": "FX2:33",
-     "expect": "open",
-     "why": ""
-    },
-    {
-     "a": "U4:133",
-     "b": "FX2:36",
-     "expect": "open",
-     "why": ""
-    },
-    {
-     "a": "U4:133",
-     "b": "FX2:37",
-     "expect": "open",
-     "why": ""
-    },
-    {
-     "a": "U4:133",
-     "b": "FX2:38",
-     "expect": "open",
-     "why": ""
-    },
-    {
-     "a": "U4:133",
-     "b": "FX2:39",
-     "expect": "open",
-     "why": ""
-    },
-    {
-     "a": "U4:133",
-     "b": "FX2:40",
-     "expect": "open",
-     "why": ""
-    },
-    {
-     "a": "U4:134",
-     "b": "FX2:1",
-     "expect": "open",
-     "why": ""
-    },
-    {
-     "a": "U4:134",
-     "b": "FX2:2",
-     "expect": "open",
-     "why": ""
-    },
-    {
-     "a": "U4:134",
-     "b": "FX2:33",
-     "expect": "open",
-     "why": ""
-    },
-    {
-     "a": "U4:134",
-     "b": "FX2:34",
-     "expect": "open",
-     "why": ""
-    },
-    {
-     "a": "U4:134",
-     "b": "FX2:35",
-     "expect": "open",
-     "why": ""
-    },
-    {
-     "a": "U4:134",
-     "b": "FX2:36",
+     "b": "U3:46",
      "expect": "beep",
-     "why": ""
-    },
-    {
-     "a": "U4:134",
-     "b": "FX2:37",
-     "expect": "open",
-     "why": ""
-    },
-    {
-     "a": "U4:134",
-     "b": "FX2:38",
-     "expect": "open",
-     "why": ""
-    },
-    {
-     "a": "U4:134",
-     "b": "FX2:39",
-     "expect": "open",
-     "why": ""
-    },
-    {
-     "a": "U4:134",
-     "b": "FX2:40",
-     "expect": "open",
-     "why": ""
+     "why": "FW3226 PCI_PAR (no pull-up on the board)",
+     "board": "700",
+     "result": "beep"
     }
    ]
   }

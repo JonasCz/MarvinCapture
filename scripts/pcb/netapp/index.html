@@ -301,7 +301,8 @@ async function initProbes() {
     navigator.clipboard.writeText(lines.join('\n')); st.textContent = 'copied ' + lines.length + ' results';
   };
 }
-function okOf(p, r) { return p.expect === 'R' ? null : (r.r === p.expect); }
+function okOf(p, r) { return (p.expect === 'R' || p.expect === '?') ? null : (r.r === p.expect); }
+const prRes = p => db.probes[pkey(p)] || (p.result ? { r: p.result, fixed: true } : null);
 function refPts(b) { return PM.data.refs[b] ? PM.data.refs[b].map(id => byId[id]).filter(Boolean) : (byId[b] ? [byId[b]] : []); }
 function fitSet(ids) {
   const ps = [...(ids || PM.set)].map(i => byId[i]).filter(Boolean); if (!ps.length) return;
@@ -323,7 +324,7 @@ function setProbe(p, r) {
   }
   save(); refresh();
 }
-const openGroups = new Set([0, 1, 2, 3, 4, 5]);
+const openGroups = new Set([0, 1, 2]);
 function renderProbes() {
   if (!PM.data) return;
   const box = document.getElementById('probeList'); box.innerHTML = '';
@@ -335,26 +336,27 @@ function renderProbes() {
     let gd = 0;
     for (const p of g.probes) {
       nAll++;
-      const r = db.probes[pkey(p)], ok = r ? okOf(p, r) : null;
+      const r = prRes(p), ok = r ? okOf(p, r) : null;
       if (r) { nDone++; gd++; if (ok === false) nBad++; }
       const row = document.createElement('div');
       row.className = 'pr' + (r ? (ok === true ? ' ok' : ok === false ? ' bad' : ' val') : '') + (PM.act === p ? ' act' : '');
-      const nm = id => { const q = byId[id]; return q ? (q.chip === 'FX2' ? `FX2 ${q.pin} ${q.name}` : `FPGA ${q.pin}`) : id; };
+      const CH = { U4: 'FPGA', U3: 'FW3226', U6: 'SAA7113', U7: 'ADV7179', U1: 'EMP202' };
+      const nm = id => { const q = byId[id]; return q ? (q.chip === 'U4' ? `FPGA ${q.pin}${q.name && q.name !== 'IO' ? ' ' + q.name : ''}` : `${CH[q.chip] || q.chip} ${q.pin} ${q.name}`) : id; };
       const t = document.createElement('span'); t.className = 't';
       t.textContent = `${nm(p.a)}  ↔  ${byId[p.b] ? nm(p.b) : p.b}`;
       t.onclick = () => { PM.act = p; sel = p.a; fitSet([p.a, ...(byId[p.b] ? [p.b] : refPts(p.b).map(q => q.id))]); refresh(); };
       row.appendChild(t);
-      const exp = p.expect === 'R' ? 'expect: note the resistance' : 'expect: ' + p.expect.toUpperCase();
+      const exp = (p.board ? '[' + p.board + '] ' : '') + (r && r.fixed ? 'measured: ' + r.r.toUpperCase() : p.expect === 'R' ? 'expect: note the resistance' : p.expect === '?' ? 'expect: unknown, record what you find' : 'expect: ' + p.expect.toUpperCase());
       const rec = byId[p.b] && db.connections.some(c => key(c.a, c.b) === key(p.a, p.b)) ? ' | record: connected' : '';
       const sm2 = document.createElement('small'); sm2.textContent = exp + rec + (p.why ? ' | ' + p.why : ''); row.appendChild(sm2);
-      for (const v of ['beep', 'open']) {
+      if (!(r && r.fixed)) for (const v of ['beep', 'open']) {
         const b = document.createElement('button'); b.textContent = v;
         if (r && r.r === v) b.className = ok === false ? 'selbad' : 'sel';
         b.onclick = () => setProbe(p, r && r.r === v ? null : v); row.appendChild(b);
       }
       const o = document.createElement('input'); o.placeholder = 'ohms'; o.value = r && r.ohm ? r.ohm : '';
       o.onchange = () => { const k = pkey(p); db.probes[k] = Object.assign(db.probes[k] || { r: 'value' }, { ohm: o.value, t: Date.now() }); save(); refresh(); };
-      row.appendChild(document.createTextNode(' ')); row.appendChild(o);
+      if (!(r && r.fixed)) { row.appendChild(document.createTextNode(' ')); row.appendChild(o); }
       d.appendChild(row);
     }
     sm.textContent = `${g.title}  (${gd}/${g.probes.length})`;

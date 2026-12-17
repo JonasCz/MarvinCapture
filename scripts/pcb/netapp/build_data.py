@@ -35,14 +35,13 @@ for i in range(8):
     FX2_NAMES[18 + i] = 'PB%d/FD%d' % (i, i)
     FX2_NAMES[45 + i] = 'PD%d' % i
 
-U6_NAMES = {12: 'VPO7', 13: 'VPO6', 14: 'VPO5', 15: 'VPO4', 17: 'LLC', 19: 'VPO3', 20: 'VPO2', 21: 'VPO1',
-            22: 'VPO0', 23: 'SDA', 24: 'SCL', 25: 'RTCO', 26: 'RTS0', 27: 'RTS1', 32: 'XTALI', 40: 'CE'}
+U6_NAMES = {1: 'AI22', 2: 'VSSA1', 3: 'VDDA1', 4: 'AI11', 5: 'AI1D', 6: 'AGND', 7: 'AI12', 8: 'TRST', 9: 'AOUT', 10: 'VDDA0', 11: 'VSSA0', 12: 'VPO7', 13: 'VPO6', 14: 'VPO5', 15: 'VPO4', 16: 'VSSDE1', 17: 'LLC', 18: 'VDDDE1', 19: 'VPO3', 20: 'VPO2', 21: 'VPO1', 22: 'VPO0', 23: 'SDA', 24: 'SCL', 25: 'RTCO', 26: 'RTS0', 27: 'RTS1', 28: 'VSSDI', 29: 'VDDDI', 30: 'VSSDA', 31: 'XTAL', 32: 'XTALI', 33: 'VDDDA', 34: 'VDDDE2', 35: 'VSSDE2', 36: 'TDO', 37: 'TCK', 38: 'TDI', 39: 'TMS', 40: 'CE', 41: 'VSSA2', 42: 'VDDA2', 43: 'AI21', 44: 'AI2D'}   # SAA7113H QFP-44, datasheet section 7
 U7_NAMES = {1: 'CLOCK', 2: 'VAA', 3: 'P5', 4: 'P6', 5: 'P7', 6: 'GND', 7: 'GND', 8: 'GND', 9: 'GND', 10: 'VAA',
              11: 'GND', 12: 'GND', 13: 'HSYNC#', 14: 'FIELD/VSYNC#', 15: 'BLANK#', 16: 'ALSB', 17: 'GND', 18: 'VAA',
              19: 'GND', 20: 'RESET#', 21: 'SCLOCK', 22: 'SDATA', 23: 'COMP', 24: 'DAC C', 25: 'VAA', 26: 'GND',
              27: 'VAA', 28: 'DAC B', 29: 'DAC A', 30: 'VREF', 31: 'RSET', 32: 'SCRESET/RTC', 33: 'TTXREQ', 34: 'TTX',
              35: 'P0', 36: 'P1', 37: 'P2', 38: 'P3', 39: 'P4', 40: 'GND'}
-U1_NAMES = {2: 'XTL-IN', 3: 'XTL-OUT', 5: 'SDATA_OUT', 6: 'BIT_CLK', 8: 'SDATA_IN', 10: 'SYNC', 11: 'RESET#'}
+U1_NAMES = {1: 'DVDD1', 2: 'XTL-IN', 3: 'XTL-OUT', 4: 'DVSS1', 5: 'SDATA_OUT', 6: 'BIT_CLK', 7: 'DVSS2', 8: 'SDATA_IN', 9: 'DVDD2', 10: 'SYNC', 11: 'RESET#', 12: 'PC_BEEP', 13: 'PHONE', 14: 'AUX_L', 15: 'AUX_R', 16: 'VIDEO_L', 17: 'VIDEO_R', 18: 'CD_L', 19: 'CD_GND', 20: 'CD_R', 21: 'MIC1', 22: 'MIC2', 23: 'LINE_IN_L', 24: 'LINE_IN_R', 25: 'AVDD1', 26: 'AVSS1', 27: 'VREF', 28: 'VREFOUT', 29: 'AFILT1', 30: 'AFILT2', 31: 'NC', 32: 'CAP2', 33: 'NC', 34: 'NC', 35: 'LINE_OUT_L', 36: 'LINE_OUT_R', 37: 'MONO_OUT', 38: 'AVDD2', 39: 'HP_OUT_L', 40: 'HP_COMM', 41: 'HP_OUT_R', 42: 'AVSS2', 43: 'GPIO0', 44: 'GPIO1', 45: 'ID0', 46: 'ID1', 47: 'EAPD', 48: 'SPDIFOUT'}   # EMP202 LQFP-48, datasheet section 4
 
 
 def fw_names(md):
