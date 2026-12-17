@@ -1,0 +1,12 @@
+
+== composite
+  MED                                  Rice 4.109  +k/class 4.109  +pair-mode 4.125 | H0 4.311  idealAC 4.019
+  LS 4h+3ab 4 classes /16              Rice 3.928  +k/class 3.892  +pair-mode 3.951 | H0 4.140  idealAC 3.837
+  LS 8h+7ab 1 class /32                Rice 3.750  +k/class 3.750  +pair-mode 3.772 | H0 3.855  idealAC 3.677
+  LS 8h+7ab 4 classes /32              Rice 3.623  +k/class 3.618  +pair-mode 3.654 | H0 3.735  idealAC 3.556
+  NEAR=1 LS 8h+7ab 1 class             Rice 2.526  +k/class 2.526  +pair-mode 2.536 | H0 2.553  idealAC 2.424 | maxerr 1 PSNR 50.0 dB
+  NEAR=1 LS 8h+7ab 4 classes           Rice 2.356  +k/class 2.350  +pair-mode 2.363 | H0 2.404  idealAC 2.268 | maxerr 1 PSNR 50.0 dB
+  NEAR=1 MED                           Rice 2.668  +k/class 2.668  +pair-mode 2.669 | H0 2.819  idealAC 2.563 | maxerr 1 PSNR 50.0 dB
+  NEAR=2 LS 8h+7ab 1 class             Rice 2.173  +k/class 2.173  +pair-mode 2.162 | H0 2.137  idealAC 2.025 | maxerr 2 PSNR 45.2 dB
+  NEAR=2 LS 8h+7ab 4 classes           Rice 2.017  +k/class 2.012  +pair-mode 1.998 | H0 1.995  idealAC 1.870 | maxerr 2 PSNR 45.2 dB
+  NEAR=2 MED                           Rice 2.137  +k/class 2.137  +pair-mode 2.137 | H0 2.229  idealAC 2.011 | maxerr 2 PSNR 45.2 dB

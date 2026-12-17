@@ -1,0 +1,13 @@
+
+== bars good C
+  U-LS4 float                        H0 2.482 | Rice 2.501 cap8 2.582 w8 2.339 w16 2.406 exp4 2.402 | LOCO+bias 2.482 ctx16 2.335 | AC k-ctx 2.418 e-ctx 2.265
+  U-LS4 /16                          H0 2.542 | Rice 2.546 cap8 2.621 w8 2.391 w16 2.457 exp4 2.454 | LOCO+bias 2.526 ctx16 2.392 | AC k-ctx 2.467 e-ctx 2.321
+  U-LS4 /8                           H0 2.741 | Rice 2.684 cap8 2.720 w8 2.627 w16 2.660 exp4 2.618 | LOCO+bias 2.666 ctx16 2.604 | AC k-ctx 2.609 e-ctx 2.513
+  U-LS2 /16                          H0 2.831 | Rice 3.345 cap8 3.352 w8 3.386 w16 3.343 exp4 3.317 | LOCO+bias 2.766 ctx16 2.746 | AC k-ctx 2.680 e-ctx 2.650
+  U-LS8 /32                          H0 2.652 | Rice 2.600 cap8 2.618 w8 2.610 w16 2.600 exp4 2.599 | LOCO+bias 2.614 ctx16 2.640 | AC k-ctx 2.501 e-ctx 2.516
+  U-LS16 float                       H0 2.207 | Rice 2.258 cap8 2.292 w8 2.227 w16 2.238 exp4 2.249 | LOCO+bias 2.334 ctx16 2.332 | AC k-ctx 2.188 e-ctx 2.157
+  U-LS4 4-class(amplitude) /16       H0 2.519 | Rice 2.531 cap8 2.587 w8 2.432 w16 2.469 exp4 2.429 | LOCO+bias 2.466 ctx16 2.397 | AC k-ctx 2.422 e-ctx 2.288
+  const 128                          H0 5.307 | Rice 5.022 cap8 5.058 w8 4.776 w16 4.863 exp4 4.938 | LOCO+bias 5.239 ctx16 4.756 | AC k-ctx 4.575 e-ctx 4.368
+  switch(LS4/16, 128) decay 1/8      H0 2.534 | Rice 2.543 cap8 2.613 w8 2.387 w16 2.455 exp4 2.450 | LOCO+bias 2.524 ctx16 2.385 | AC k-ctx 2.459 e-ctx 2.311
+  switch(LS4, 128, LS8) decay 1/16   H0 2.392 | Rice 2.389 cap8 2.427 w8 2.340 w16 2.358 exp4 2.349 | LOCO+bias 2.379 ctx16 2.353 | AC k-ctx 2.334 e-ctx 2.291
+  blend(LS4, 128, LS8) inv-sq        H0 2.429 | Rice 2.414 cap8 2.454 w8 2.360 w16 2.387 exp4 2.367 | LOCO+bias 2.397 ctx16 2.365 | AC k-ctx 2.348 e-ctx 2.294

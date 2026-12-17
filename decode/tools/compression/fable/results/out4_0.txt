@@ -1,0 +1,16 @@
+
+== VHS vhs.u8 Y
+  MED, window-32 Rice (baseline)       Rice 3.633   (the caller's coder: 32-sample window)
+  MED                                  Rice 3.516  +k/class 3.516  +pair-mode 3.551 | H0 3.665  idealAC 3.423
+  LS 4h+3ab 1 class /8                 Rice 3.485  +k/class 3.485  +pair-mode 3.522 | H0 3.666  idealAC 3.385
+  LS 4h+3ab 4 classes /8               Rice 3.264  +k/class 3.237  +pair-mode 3.287 | H0 3.350  idealAC 3.176
+  switch(MED, 4-class LS)              Rice 3.298  +k/class 3.275  +pair-mode 3.326 | H0 3.386  idealAC 3.212
+  1-D: left                            Rice 3.788  +k/class 3.788  +pair-mode 3.809 | H0 4.021  idealAC 3.472
+  1-D: LS 4h 1 class /8                Rice 3.622  +k/class 3.622  +pair-mode 3.649 | H0 3.824  idealAC 3.359
+  1-D: LS 4h 4 classes /8              Rice 3.606  +k/class 3.514  +pair-mode 3.627 | H0 3.800  idealAC 3.366
+  NEAR=1 MED                           Rice 2.188  +k/class 2.188  +pair-mode 2.208 | H0 2.264  idealAC 2.090 | maxerr 1 PSNR 50.0 dB
+  NEAR=1 4-class LS                    Rice 2.033  +k/class 2.016  +pair-mode 2.036 | H0 2.046  idealAC 1.923 | maxerr 1 PSNR 50.0 dB
+  NEAR=1 switch(MED,4-class LS)        Rice 2.057  +k/class 2.044  +pair-mode 2.063 | H0 2.073  idealAC 1.953 | maxerr 1 PSNR 50.0 dB
+  NEAR=2 MED                           Rice 1.793  +k/class 1.793  +pair-mode 1.789 | H0 1.754  idealAC 1.640 | maxerr 2 PSNR 45.1 dB
+  NEAR=2 4-class LS                    Rice 1.768  +k/class 1.763  +pair-mode 1.726 | H0 1.704  idealAC 1.593 | maxerr 2 PSNR 45.2 dB
+  NEAR=2 switch(MED,4-class LS)        Rice 1.735  +k/class 1.733  +pair-mode 1.710 | H0 1.663  idealAC 1.576 | maxerr 2 PSNR 45.1 dB

@@ -1,0 +1,8 @@
+
+== NTSC tape C (NTSC set)
+  LS4 1 class /16                      Rice 1.766  +k/class 1.766  +pair-mode 1.812 | H0 1.687  idealAC 1.649
+  LS4 4 amplitude classes /16          Rice 1.768  +k/class 1.780  +pair-mode 1.814 | H0 1.699  idealAC 1.655
+  NEAR=1 LS4 1 class                   Rice 1.207  +k/class 1.207  +pair-mode 0.928 | H0 0.764  idealAC 0.733 | maxerr 1 PSNR 50.3 dB
+  NEAR=1 LS4 4 classes                 Rice 1.199  +k/class 1.199  +pair-mode 0.906 | H0 0.752  idealAC 0.713 | maxerr 1 PSNR 50.3 dB
+  NEAR=2 LS4 1 class                   Rice 1.103  +k/class 1.103  +pair-mode 0.637 | H0 0.470  idealAC 0.448 | maxerr 2 PSNR 46.3 dB
+  NEAR=2 LS4 4 classes                 Rice 1.090  +k/class 1.090  +pair-mode 0.584 | H0 0.429  idealAC 0.397 | maxerr 2 PSNR 46.4 dB

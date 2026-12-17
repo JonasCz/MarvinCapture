@@ -1,0 +1,9 @@
+
+== composite
+  U-LS 4h+3ab float                  H0 4.216 | Rice 4.108 cap8 4.164 w8 4.044 w16 4.049 exp4 4.031 | LOCO+bias 4.164 ctx16 3.972 | AC k-ctx 4.000 e-ctx 3.885
+  U-LS 8h float                      H0 4.093 | Rice 4.094 cap8 4.127 w8 4.053 w16 4.055 exp4 4.020 | LOCO+bias 4.132 ctx16 3.971 | AC k-ctx 3.974 e-ctx 3.876
+  U-LS 8h /32                        H0 4.140 | Rice 4.139 cap8 4.171 w8 4.065 w16 4.086 exp4 4.049 | LOCO+bias 4.151 ctx16 3.974 | AC k-ctx 4.008 e-ctx 3.866
+  U-LS 8h+7ab float                  H0 3.841 | Rice 3.816 cap8 3.859 w8 3.811 w16 3.802 exp4 3.761 | LOCO+bias 3.873 ctx16 3.750 | AC k-ctx 3.725 e-ctx 3.668
+  U-LS 8h+7ab /32                    H0 3.855 | Rice 3.824 cap8 3.869 w8 3.815 w16 3.808 exp4 3.770 | LOCO+bias 3.871 ctx16 3.755 | AC k-ctx 3.735 e-ctx 3.677
+  U-LS 8h+7ab /16                    H0 3.911 | Rice 3.857 cap8 3.908 w8 3.832 w16 3.834 exp4 3.794 | LOCO+bias 3.880 ctx16 3.765 | AC k-ctx 3.761 e-ctx 3.690
+  U-LS 16h+7ab float                 H0 3.831 | Rice 3.807 cap8 3.850 w8 3.809 w16 3.792 exp4 3.754 | LOCO+bias 3.864 ctx16 3.748 | AC k-ctx 3.717 e-ctx 3.668

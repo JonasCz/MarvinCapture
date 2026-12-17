@@ -1,0 +1,8 @@
+
+== DVD C
+  LS4 1 class /16                      Rice 1.952  +k/class 1.952  +pair-mode 1.969 | H0 1.800  idealAC 1.728
+  LS4 4 amplitude classes /16          Rice 1.871  +k/class 1.857  +pair-mode 1.892 | H0 1.748  idealAC 1.675
+  NEAR=1 LS4 1 class                   Rice 1.148  +k/class 1.148  +pair-mode 0.613 | H0 0.501  idealAC 0.418 | maxerr 1 PSNR 50.8 dB
+  NEAR=1 LS4 4 classes                 Rice 1.096  +k/class 1.089  +pair-mode 0.456 | H0 0.343  idealAC 0.251 | maxerr 1 PSNR 50.9 dB
+  NEAR=2 LS4 1 class                   Rice 1.072  +k/class 1.072  +pair-mode 0.432 | H0 0.283  idealAC 0.227 | maxerr 2 PSNR 46.7 dB
+  NEAR=2 LS4 4 classes                 Rice 1.044  +k/class 1.043  +pair-mode 0.349 | H0 0.190  idealAC 0.139 | maxerr 2 PSNR 48.1 dB

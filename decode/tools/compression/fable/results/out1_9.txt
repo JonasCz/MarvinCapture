@@ -1,0 +1,31 @@
+
+== DVD C
+  left                                           H0 1.949  Rice 2.149  idealAC(e-ctx) 1.710  (+above-ctx 1.704)
+  MED                                            H0 1.724  Rice 1.896  idealAC(e-ctx) 1.586  (+above-ctx 1.592)
+  LS 4 horiz                                     H0 1.763  Rice 1.905  idealAC(e-ctx) 1.685  (+above-ctx 1.664)
+  LS 8 horiz                                     H0 1.961  Rice 2.024  idealAC(e-ctx) 1.884  (+above-ctx 1.864)
+  LS 16 horiz                                    H0 1.920  Rice 1.998  idealAC(e-ctx) 1.852  (+above-ctx 1.829)
+  LS 32 horiz                                    H0 1.913  Rice 1.994  idealAC(e-ctx) 1.852  (+above-ctx 1.827)
+  LS 4h + 3 above                                H0 1.776  Rice 1.892  idealAC(e-ctx) 1.719  (+above-ctx 1.698)
+  LS 8h + 7 above                                H0 1.884  Rice 1.972  idealAC(e-ctx) 1.822  (+above-ctx 1.802)
+  LS 16h + 7 above                               H0 1.870  Rice 1.966  idealAC(e-ctx) 1.810  (+above-ctx 1.789)
+  ARMA 1h+0ab, MA 1                              H0 1.519  Rice 2.021  idealAC(e-ctx) 1.277  (+above-ctx 1.238)
+      w: -0.460 0.007
+  ARMA 1h+0ab, MA 2                              H0 1.493  Rice 9.000  idealAC(e-ctx) 1.499  (+above-ctx 1.499)
+  ARMA 2h+0ab, MA 1                              H0 2.218  Rice 3.080  idealAC(e-ctx) 1.893  (+above-ctx 1.855)
+  ARMA 2h+0ab, MA 2                              H0 1.965  Rice 2.263  idealAC(e-ctx) 1.726  (+above-ctx 1.703)
+      w: -0.856 -1.039 0.677 0.565
+  ARMA 4h+0ab, MA 2                              H0 1.901  Rice 2.011  idealAC(e-ctx) 1.816  (+above-ctx 1.799)
+  ARMA 4h+0ab, MA 4                              H0 1.907  Rice 2.428  idealAC(e-ctx) 1.805  (+above-ctx 1.773)
+  ARMA 4h+3ab, MA 2                              H0 1.907  Rice 2.011  idealAC(e-ctx) 1.847  (+above-ctx 1.832)
+      w: -0.390 -0.167 0.757 0.270 0.159 0.157 0.162 -0.125 -0.427
+  ARMA 4h+3ab, MA 4                              H0 1.900  Rice 1.992  idealAC(e-ctx) 1.838  (+above-ctx 1.823)
+  ARMA 8h+7ab, MA 4                              H0 1.889  Rice 1.985  idealAC(e-ctx) 1.827  (+above-ctx 1.808)
+  NLMS 16 horiz mu=0.002                         H0 1.814  Rice 1.957  idealAC(e-ctx) 1.577  (+above-ctx 1.557)
+  NLMS 16 horiz mu=0.005                         H0 1.815  Rice 1.954  idealAC(e-ctx) 1.578  (+above-ctx 1.559)
+  NLMS 16 horiz mu=0.020                         H0 1.819  Rice 1.949  idealAC(e-ctx) 1.587  (+above-ctx 1.567)
+  NLMS 32 horiz mu=.005                          H0 1.824  Rice 1.917  idealAC(e-ctx) 1.609  (+above-ctx 1.584)
+  NLMS 8h+7 above mu=.005                        H0 1.746  Rice 1.960  idealAC(e-ctx) 1.534  (+above-ctx 1.512)
+  LS16h+7ab -> NLMS32 on residual                H0 1.745  Rice 1.855  idealAC(e-ctx) 1.632  (+above-ctx 1.603)
+  LS16h+7ab -> NLMS256 on residual               H0 1.781  Rice 1.893  idealAC(e-ctx) 1.730  (+above-ctx 1.705)
+  blend(NLMS2D, LS2D, cascade) inv-sq err        H0 1.693  Rice 1.827  idealAC(e-ctx) 1.608  (+above-ctx 1.581)

@@ -1,0 +1,16 @@
+
+== DVD Y
+  MED, window-32 Rice (baseline)       Rice 1.863   (the caller's coder: 32-sample window)
+  MED                                  Rice 1.852  +k/class 1.852  +pair-mode 1.868 | H0 1.745  idealAC 1.666
+  LS 4h+3ab 1 class /8                 Rice 2.812  +k/class 2.812  +pair-mode 2.827 | H0 2.694  idealAC 2.325
+  LS 4h+3ab 4 classes /8               Rice 2.569  +k/class 2.231  +pair-mode 2.571 | H0 2.416  idealAC 2.053
+  switch(MED, 4-class LS)              Rice 1.857  +k/class 1.837  +pair-mode 1.854 | H0 1.743  idealAC 1.654
+  1-D: left                            Rice 2.977  +k/class 2.977  +pair-mode 3.003 | H0 2.444  idealAC 1.987
+  1-D: LS 4h 1 class /8                Rice 3.150  +k/class 3.150  +pair-mode 3.152 | H0 2.801  idealAC 2.253
+  1-D: LS 4h 4 classes /8              Rice 3.021  +k/class 2.668  +pair-mode 3.020 | H0 2.597  idealAC 2.090
+  NEAR=1 MED                           Rice 1.248  +k/class 1.248  +pair-mode 0.775 | H0 0.702  idealAC 0.550 | maxerr 1 PSNR 50.7 dB
+  NEAR=1 4-class LS                    Rice 1.625  +k/class 1.460  +pair-mode 1.176 | H0 1.110  idealAC 0.764 | maxerr 1 PSNR 50.7 dB
+  NEAR=1 switch(MED,4-class LS)        Rice 1.300  +k/class 1.283  +pair-mode 0.876 | H0 0.829  idealAC 0.668 | maxerr 1 PSNR 50.2 dB
+  NEAR=2 MED                           Rice 1.167  +k/class 1.167  +pair-mode 0.608 | H0 0.503  idealAC 0.388 | maxerr 2 PSNR 45.3 dB
+  NEAR=2 4-class LS                    Rice 1.439  +k/class 1.357  +pair-mode 0.971 | H0 0.952  idealAC 0.657 | maxerr 2 PSNR 46.3 dB
+  NEAR=2 switch(MED,4-class LS)        Rice 1.342  +k/class 1.330  +pair-mode 1.018 | H0 0.970  idealAC 0.818 | maxerr 2 PSNR 44.5 dB

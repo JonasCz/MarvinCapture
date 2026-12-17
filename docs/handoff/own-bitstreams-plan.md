@@ -79,7 +79,7 @@ retried. Our measurement: rawcap at 27.6 MB/s through a hub for 60 s with no dro
 | S-Video, 6 bit | 20.3 MB/s | yes |
 | Composite (one byte per pair), 8 bit | 13.5 MB/s | yes |
 | S-Video, blanking at lower resolution | about 24 MB/s at 8 bit **(guess)** | marginal. Burst and the sync edge must keep full resolution (the software decoder uses both), so only the sync tip and the back porch can be thinned. That needs a line-sync detector in the FPGA |
-| S-Video, lossless DPCM + Rice code | typically 1.5-2x smaller **(guess)** | usually, but noise (a blank VHS) is the worst case and needs a fallback. A few hundred LEs |
+| S-Video, lossless prediction + Rice code | 3.0-3.5x smaller on VHS (measured, [compression-study.md](compression-study.md)) | usually, but noise (a blank VHS) is the worst case and needs a fallback. A few hundred LEs |
 
 **Decision: bulk only.** No iso alt setting, no study. Instead, lossless compression in acap (section 4,
 phase 4) cuts the rate and makes the buffers last longer in a host stall. Separately, an **IFCLK of 48 MHz** in the analog
@@ -247,6 +247,9 @@ Measured:
   layers (predictor, context modelling, entropy coder) so it can be cut back to a simpler variant
   when another feature needs the space. Line/record
   boundaries reset the predictor so a lost USB packet costs only its records.
+  **Measured 2026-12-17** ([compression-study.md](compression-study.md)): lossless 3.0-3.5x on raw
+  S-Video from VHS (composite 2.0-2.2x, YUY2 2.6-3.0x) with an activity-classified predictor + adaptive
+  Rice, about 3.1 b/sample being the noise ceiling; near-lossless NEAR=1 as an optional mode.
 - Audio: measured locked to LLC with rawcap on a nominal source; still re-check with an off-speed VCR.
 - The 48 MHz IFCLK.
 - Tests: rawcap's test pattern, line numbering and field order on a still, VCR stop/start/unplug (audio 100 %
