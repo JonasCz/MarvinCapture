@@ -15,6 +15,14 @@ python3 scripts/re/lint_rbf.py fpga/rawcap/out/rawcap.rbf --allow 1,2,3,4,5,6,7,
 
 Only these pads may drive: FD 1-7/144, 127/128/130-132, 57, 61, and 143 (open drain).
 
+**Pin map caveat (2026-12-17).** rawcap's port names follow the old map. The owner re-measured the FX2
+control pads: 130 is PKTEND (FX2 PA6), 131 is FIFOADR0 (PA4), 133 is SLOE (PA2), and 132 is
+FIFOADR1 (PA5, inferred). The image built from this tree drives `fifoadr` = 00 on 130/131 and `sloe` = 0
+on 132, so PKTEND and FIFOADR0 are held low and FIFOADR1 stays low: EP2, correct by luck. SLOE (133)
+is not driven and floats (the FX2 reads it as inactive in practice). `fpga/common/marvin700_pins.qsf` now
+has the corrected map, so a rebuild of rawcap from the current tree would put `sloe` on 133 and
+`fifoadr` on 131/132; revisit rawcap's ports (add `pktend`) before rebuilding it.
+
 Resources (v1): 1,663 of 2,910 LEs and 11 of 13 M4K blocks. Timing is met at 30 MHz IFCLK and
 27 MHz LLC with the I/O delays in `rawcap.sdc` (worst setup slack 9.0 ns, hold slack 0.8 ns).
 

@@ -712,7 +712,7 @@ static int in_set(uint8_t v, const uint8_t *set, unsigned n)
 
 int pin_fpkt_lint_pinmon_ok(const pin_fpkt_lint_t *l, char *why, size_t cap)
 {
-    static const uint8_t allow_ok[] = { 1, 2, 3, 4, 5, 6, 7, 144, 127, 128, 130, 131, 132 };
+    static const uint8_t allow_ok[] = { 1, 2, 3, 4, 5, 6, 7, 144, 127, 128, 130, 131, 132, 133 };
     static const uint8_t od_ok[] = { 143 };
     if (why && cap)
         why[0] = 0;
@@ -725,7 +725,7 @@ int pin_fpkt_lint_pinmon_ok(const pin_fpkt_lint_t *l, char *why, size_t cap)
         if (!in_set(l->allow[i], allow_ok, sizeof(allow_ok))) {
             if (why)
                 snprintf(why, cap, "pad %u is in the allow list (the pin monitor may drive only FD 144, 1-7 and "
-                         "127, 128, 130, 131, 132)", l->allow[i]);
+                         "127, 128, 130, 131, 132, 133)", l->allow[i]);
             return 0;
         }
     for (unsigned i = 0; i < l->nod; i++)

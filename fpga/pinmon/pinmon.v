@@ -3,11 +3,11 @@
 // registers: docs/handoff/stream-format.md.
 //
 // SAFETY: the only outputs are FD (144, 1-7; driven only while streams are enabled), SLRD 127,
-// SLWR 128, FIFOADR 130/131, SLOE 132 and SDA 143 (open drain: driven low or released). Every
+// SLWR 128, PKTEND 130 (held 0), FIFOADR0 131, FIFOADR1 132, SLOE 133 (held 0) and SDA 143 (open drain: driven low or released). Every
 // other pad is an input (the monitored pads, the four clock inputs); unused pads are reserved as
 // tri-stated inputs by the .qsf. Check with scripts/re/lint_rbf.py before loading (build.sh does).
 //
-// Per monitored pad (87, gen_pads.py): 2-FF synchronised level and an 8-bit
+// Per monitored pad (86, gen_pads.py): 2-FF synchronised level and an 8-bit
 // wrapping counter of both edges, in the IFCLK domain (kept in an M4K, see "Edge counters"). Frequency meters: LLC (17), BIT_CLK (93), PCI
 // clock (92), each divided by 8 in its own domain (only the divider's MSB crosses, through 2 FFs),
 // and one register-selected pad; rising edges counted per 10 ms gate. Every 1 ms a snapshot (uptime,
@@ -25,11 +25,13 @@ module pinmon (
     output wire       slwr,
     output wire       sloe,
     output wire [1:0] fifoadr,
+    output wire       pktend,
 `define PINMON_PORTS
 `include "pinmon_pads.vh"
 `undef PINMON_PORTS
     inout  wire       i2c_sda
 );
+    localparam integer NP      = `PINMON_NPADS;   // monitored pads (gen_pads.py)
     localparam [3:0] DESIGN_ID = 4'hd;
     localparam [7:0] HDL_REV   = 8'h01;
     localparam integer MS      = 30000;      // IFCLK per ms
@@ -46,32 +48,32 @@ module pinmon (
     always @(posedge ifclk) if (rst) por <= por + 5'd1;
 
     // ------------------------------------------------------------------ pads
-    reg  [86:0] lvl;                          // synchronised levels (index = README "Pads")
+    reg  [NP-1:0] lvl;                          // synchronised levels (index = README "Pads")
 `include "pinmon_pads.vh"
-    reg  [86:0] s1;
+    reg  [NP-1:0] s1;
     always @(posedge ifclk) begin
         s1  <= pads_raw;                      // first synchroniser stage (in LEs: see README "Lint")
         lvl <= s1;
     end
     // Edge counters: 8-bit wrapping counters in an M4K, updated by a scan that visits one pad per
-    // IFCLK (each pad every 87 cycles = 2.9 us). Between visits each pad counts its edges in a 2-bit
+    // IFCLK (each pad every 86 cycles = 2.9 us). Between visits each pad counts its edges in a 2-bit
     // saturating counter, so up to 3 edges per 2.9 us are counted exactly; faster toggling counts 3
     // per visit (the frequency meter covers fast pads). `tok` is a one-hot ring at the scan position.
-    reg  [86:0]   er;                         // lvl changes at this clock edge (second stage, like lvl)
-    reg  [86:0]   tok;
-    reg  [2*87-1:0] pcv;                      // pending edges, pad i at [2i+1:2i]
+    reg  [NP-1:0] er;                         // lvl changes at this clock edge (second stage, like lvl)
+    reg  [NP-1:0] tok;
+    reg  [2*NP-1:0] pcv;                      // pending edges, pad i at [2i+1:2i]
     reg  [6:0]    sidx;                       // scan position (= the pad whose tok bit is set)
     always @(posedge ifclk) begin
         er <= s1 ^ lvl;
         if (rst) begin
-            tok <= 87'd1; sidx <= 7'd0;
+            tok <= {{(NP-1){1'b0}}, 1'b1}; sidx <= 7'd0;
         end else begin
-            tok <= {tok[85:0], tok[86]};
-            sidx <= (sidx == 7'd86) ? 7'd0 : sidx + 7'd1;
+            tok <= {tok[NP-2:0], tok[NP-1]};
+            sidx <= (sidx == NP - 1) ? 7'd0 : sidx + 7'd1;
         end
     end
     genvar gi;
-    generate for (gi = 0; gi < 87; gi = gi + 1) begin : g_pend
+    generate for (gi = 0; gi < NP; gi = gi + 1) begin : g_pend
         always @(posedge ifclk)
             if (rst)          pcv[2*gi+1:2*gi] <= 2'd0;
             else if (tok[gi]) pcv[2*gi+1:2*gi] <= {1'b0, er[gi]};
@@ -80,7 +82,7 @@ module pinmon (
     // counter RAM: read the next pad's count one cycle ahead, write count + pending at the visit
     reg  [7:0] cmem [0:127];
     reg  [7:0] cq;
-    wire [6:0] sidx_nx = rst ? 7'd0 : (sidx == 7'd86) ? 7'd0 : sidx + 7'd1;
+    wire [6:0] sidx_nx = rst ? 7'd0 : (sidx == NP - 1) ? 7'd0 : sidx + 7'd1;
     wire [1:0] pend_now = pcv[2*sidx +: 2];
     wire [7:0] cnt_now  = cq + {6'd0, pend_now};   // the count of pad sidx after this visit
     always @(posedge ifclk) begin
@@ -130,7 +132,7 @@ module pinmon (
             case (img_addr)
             8'h20: snap_on <= img_wdata[0];
             8'h2c: adr_dbg <= img_wdata[2:0];
-            8'h21: fsel    <= (img_wdata > 8'd86) ? 7'd86 : img_wdata[6:0];
+            8'h21: fsel    <= (img_wdata > NP - 1) ? NP - 1 : img_wdata[6:0];
             8'h22: tg_sel  <= img_wdata[1:0];
             8'h23: tdiv    <= img_wdata;
             8'h24: tch     <= (img_wdata > 8'd35) ? 6'd35 : img_wdata[5:0];
@@ -273,7 +275,7 @@ module pinmon (
     always @(posedge ifclk) sq <= smem[{pg_r, soff[6:0]}];
 
     // ------------------------------------------------------------------ monitor-stream writer
-    localparam [7:0] SNAP_LEN = 8'd114, TRC_LEN_LO = 8'h48;   // trace payload 328 = 0x148
+    localparam [7:0] SNAP_LEN = 27 + NP, TRC_LEN_LO = 8'h48;   // trace payload 328 = 0x148
     reg  [14:0] mscnt;
     reg         snap_req, wf;                 // wf: the open record is going to the FIFO
     reg  [15:0] snapno;
@@ -283,14 +285,14 @@ module pinmon (
     wire        m_start = (wst == W_SSTART) ? snap_en : (wst == W_TSTART);
     // record lengths; while idle the trace waits for room for a chunk plus a snapshot (330 + 116), so
     // a trace readout never pushes out a snapshot
-    wire [12:0] m_len   = (wst == W_SSTART) ? 13'd116 : (wst == W_TSTART) ? 13'd330 : 13'd446;
+    wire [12:0] m_len   = (wst == W_SSTART) ? SNAP_LEN + 2 : (wst == W_TSTART) ? 13'd330 : 13'd330 + SNAP_LEN + 2;
     wire        m_ok;
     reg         m_en, m_commit, m_abort;
     reg  [7:0]  m_data;
 
     // snapshot byte mux (si = byte index of the 118-byte payload)
     wire [6:0]  si = wi[6:0] - 7'd2;
-    wire [87:0] lvl88 = {1'b0, lvl};
+    wire [87:0] lvl88 = {{(88-NP){1'b0}}, lvl};
     reg  [7:0]  sb;
     always @(*) begin
         if (si < 7'd4)       sb = snap_up[8*si[1:0] +: 8];
@@ -338,7 +340,7 @@ module pinmon (
             else mscnt <= mscnt + 15'd1;
 
             // I2C latch: a pointer write of 0x40 takes the newest complete snapshot
-            if (ptr_wr && ptr == 8'h40 && !(wst == W_SNAP && wi == 9'd115)) pg_r <= pg_l;
+            if (ptr_wr && ptr == 8'h40 && !(wst == W_SNAP && wi == SNAP_LEN + 1)) pg_r <= pg_l;
 
             case (wst)
             W_IDLE:                             // (wait while the last byte / commit is in flight)
@@ -353,7 +355,7 @@ module pinmon (
                 m_data <= (wi == 9'd0) ? 8'h10 : (wi == 9'd1) ? SNAP_LEN : sb;
                 if (wi >= 9'd2) smem[{pg_g, si}] <= sb;
                 wi <= wi + 9'd1;
-                if (wi == 9'd115) begin
+                if (wi == SNAP_LEN + 1) begin
                     m_commit <= wf; wst <= W_IDLE; snapno <= snapno + 16'd1;
                     pg_l <= pg_g;
                     if (ptr_wr && ptr == 8'h40) pg_r <= pg_g;
@@ -390,6 +392,7 @@ module pinmon (
     wire [15:0] p_data;
     wire       ep_now;
     assign fd = fd_oe ? fd_out : 8'bzzzzzzzz;
+    assign pktend = 1'b0;                     // PKTEND (FX2 PA6, pin 130): never asserted (active-high in alt 3)
 
     assign p_start[0] = m_start;
     assign p_len[12:0] = m_len;
@@ -430,7 +433,7 @@ module pinmon (
         8'h2a: img_rd = trig_a[7:0];
         8'h2b: img_rd = {6'd0, trig_a[9:8]};
         8'h2c: img_rd = {5'd0, adr_dbg};
-        8'h30: img_rd = 8'd87;
+        8'h30: img_rd = NP;
         8'h31: img_rd = SNAP_LEN;
         default: img_rd = 8'h00;
         endcase

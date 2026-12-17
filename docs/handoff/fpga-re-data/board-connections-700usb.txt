@@ -47,11 +47,11 @@ U4:124                   FX2:40 PA7/FLAGD/SLCS#
 U4:125                   U3:8 GNTN               
 U4:127                   FX2:1 RDY0/SLRD         
 U4:128                   FX2:2 RDY1/SLWR         
-U4:129                   FX2:39 PA6/PKTEND       
-U4:130                   FX2:37 PA4/FIFOADR0     
-U4:131                   FX2:38 PA5/FIFOADR1     
-U4:132                   FX2:35 PA2/SLOE         
-U4:133                   FX2:34 PA1/INT1#        
+U4:129                   FX2:34 PA1/INT1#        (inferred 2026-12-17)
+U4:130                   FX2:39 PA6/PKTEND       (measured 2026-12-17)
+U4:131                   FX2:37 PA4/FIFOADR0     (measured 2026-12-17)
+U4:132                   FX2:38 PA5/FIFOADR1     (hardware test 2026-12-17)
+U4:133                   FX2:35 PA2/SLOE         (measured 2026-12-17)
 U4:134 IO/DPCLK          FX2:36 PA3/WU2          
 U4:136 GND               FX2:46 PD1              
 U4:138 GND               FX2:47 PD2              

@@ -36,20 +36,25 @@ set_location_assignment PIN_3   -to fd[4]
 set_location_assignment PIN_2   -to fd[5]
 set_location_assignment PIN_1   -to fd[6]
 set_location_assignment PIN_144 -to fd[7]
+# FX2 control pads, measured 2026-12-17 by the owner (130, 131, 133) / inferred (132):
+# 127 SLRD (FX2 1), 128 SLWR (FX2 2), 130 PKTEND = PA6 (FX2 39), 131 FIFOADR0 = PA4 (FX2 37),
+# 132 FIFOADR1 = PA5 (FX2 38, inferred), 133 SLOE = PA2 (FX2 35). All six are outputs of the vendor
+# capture image; ours holds SLRD, SLOE and PKTEND at 0 (inactive).
 set_location_assignment PIN_127 -to slrd
 set_location_assignment PIN_128 -to slwr
-set_location_assignment PIN_130 -to fifoadr[0]
-set_location_assignment PIN_131 -to fifoadr[1]
-set_location_assignment PIN_132 -to sloe
+set_location_assignment PIN_130 -to pktend
+set_location_assignment PIN_131 -to fifoadr[0]
+set_location_assignment PIN_132 -to fifoadr[1]
+set_location_assignment PIN_133 -to sloe
 set_location_assignment PIN_143 -to i2c_sda
 source pinmon_pads.qsf
 # Fixed routes for the pad input nets (pinmon_routes.rcf; README.md, "Lint")
 set_global_assignment -name ROUTING_BACK_ANNOTATION_MODE NORMAL
 set_global_assignment -name ROUTING_BACK_ANNOTATION_FILE pinmon_routes.rcf
-# Fitter seed: with the constraints above (all outputs 24 mA), seeds 14 and 19 of 9, 12, 14, 15, 17-20
-# classified every pad exactly (README, "Build and lint"; fpga/pinmon/seed_search.sh).
+# Fitter seed: for the corrected FX2 pin map (86 pads), seed 9 of 9, 12, 14, 15, 19, 21-23 classified every
+# pad exactly (README, "Build and lint"; fpga/pinmon/seed_search.sh).
 # Any change to the design can move routes: build.sh lints every build; if it fails, try other seeds.
-set_global_assignment -name SEED 14
+set_global_assignment -name SEED 9
 
 # Every register powers up 0 as written (the POR counter and the inactive strobes rely on it); keep
 # this in every own image.

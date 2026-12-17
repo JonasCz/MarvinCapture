@@ -9,12 +9,21 @@ registers: [stream-format.md](../../docs/handoff/stream-format.md); pin map:
 ## Safety
 
 Driven pads, and nothing else: **FD 144, 1-7** (only while streams are enabled), **127 SLRD, 128 SLWR,
-130/131 FIFOADR, 132 SLOE**, **143 SDA** (open drain: driven low or released). SCL (142) is an input.
-All other pads are plain inputs (no IOE register, no pull-up in `pinmon.rbf`), unused ones are
-reserved as tri-stated inputs. PKTEND (129), FLAGD/INTA# (124), PA1/PA3 (133/134), the shared video
-bus (47-62) and every PCI pad are only read.
+130 PKTEND, 131 FIFOADR0, 132 FIFOADR1, 133 SLOE**, **143 SDA** (open drain: driven low or released).
+These are the six FX2 control pads the vendor capture image drives. SCL (142) is an input. All other
+pads are plain inputs (no IOE register, no pull-up in `pinmon.rbf`), unused ones are reserved as
+tri-stated inputs. FLAGD/INTA# (124), PA1/INT1# (129, an FX2 output), PA3 (134), the shared video bus
+(47-62) and every PCI pad are only read.
 
-- SLRD and SLOE are always 0 (inactive; there is no polarity option, so SLOE can never be asserted
+**FX2 control pads, corrected 2026-12-17.** The owner re-measured (visible traces, 700): FPGA 130 ->
+FX2 39 (PA6/PKTEND), FX2 37 (PA4/FIFOADR0) -> FPGA 131, FX2 35 (PA2/SLOE) -> FPGA 133. Inferred from
+that and the vendor capture image (which drives 127, 128, 130-133): 132 = PA5/FIFOADR1 (FX2 38) and
+129 = PA1/INT1# (FX2 34). The old map (130 FIFOADR0, 131 FIFOADR1, 132 SLOE, 129 PKTEND) explains the
+failed EP6 tests: 131 high selected EP4 (disabled in alt 3, packets swallowed), 130 high only pulsed
+PKTEND (no effect on full packets), and SLOE floated. `fpga/common/marvin700_pins.qsf` has the
+corrected map.
+
+- SLRD, SLOE and PKTEND are always 0 (inactive; there is no polarity option, so SLOE can never be asserted
   while FD drives). SLWR is active-high and pulses only while streams are enabled.
 - FIFOADR is 00 or 10. It changes one IFCLK after the last SLWR of a packet (FX2 hold time tFAH) and
   at least 5 IFCLK before the next SLWR (setup tSFA); the simulation model checks both.
@@ -43,21 +52,11 @@ the variant: the lint's reference set counts a routing-multiplexer bit (F:900:82
 set in some builds) as part of pad 109's pull-up pattern, so a real pull-up there never classifies
 exactly.
 
-**FIFOADR swap variant (diagnostic):** `SEED=22 build.sh swap` builds `out/pinmon_swap.rbf`, the same
-design with FIFOADR0 on 131 and FIFOADR1 on 130 (crc 3eace62c, lint PASS). On the 500, `pinmon.rbf` (crc c5c6406c, FIFOADR0 on
-130 and FIFOADR1 on 131 as in fpga-own-design.md) sent half its packets to "EP6" (registers 18-1b),
-none arrived on 0x86 and EP6 never reported full: the FX2 apparently saw another (disabled)
-endpoint. The vendor capture image, which uses EP2 and EP6 in alt 3 (so FIFOADR1 toggles and
-FIFOADR0 is constant), has an IOE output register on 130 and a plain output on 131 (classify: 130 Q,
-131 O; vendor-ioe.txt: 130 OUT+ro, 131 OUT), the same split as SLWR 128 (registered) and SLRD 127
-(constant, plain). That points to 130 = FIFOADR1, i.e. the pin map has the two swapped.
-
-**FIFOADR experiments (2026-12-17).** `pinmon.rbf` (crc c5c6406c, 130 = FIFOADR0, 131 = FIFOADR1 per the
-pin map): packets with 131 high vanished, the FX2 never reported "full". `pinmon_swap.rbf` (crc 3eace62c):
-packets with 130 high arrived on 0x82 like the others. So pin 130 seems not to address anything, and
-131 high selects an endpoint that does not deliver. Register 2c sets the two pins directly for
-the next tests (README of the host tool / the report for the procedure). `build.sh dbg` builds
-`out/pinmon_dbg.rbf`, the same design under its own name (`SEED=19 build.sh dbg`: crc 7042a040, lint PASS).
+**FIFOADR experiments (2026-12-17), with the old pin map.** `pinmon.rbf` crc c5c6406c (130 =
+"FIFOADR0", 131 = "FIFOADR1"): packets sent with 131 high vanished, the FX2 never reported full.
+`pinmon_swap.rbf` crc 3eace62c (the two exchanged): packets sent with 130 high arrived on 0x82. Both
+fit the corrected map above. Register 2c (FIFOADR override) stays in the design for tests;
+`build.sh dbg` builds the same design as `out/pinmon_dbg.rbf`.
 
 ## Build and lint
 
@@ -66,18 +65,19 @@ the next tests (README of the host tool / the report for the procedure). `build.
 the fit report's pin table); only on PASS it writes `out/<image>.rbf.lint`:
 
 ```
-python3 scripts/re/lint_rbf.py fpga/pinmon/out/pinmon.rbf --allow 1,2,3,4,5,6,7,144,127,128,130,131,132 --od 143
-python3 scripts/re/lint_rbf.py fpga/pinmon/out/pinmon_pu.rbf --allow 1,2,3,4,5,6,7,144,127,128,130,131,132 --od 143 \
+python3 scripts/re/lint_rbf.py fpga/pinmon/out/pinmon.rbf --allow 1,2,3,4,5,6,7,144,127,128,130,131,132,133 --od 143
+python3 scripts/re/lint_rbf.py fpga/pinmon/out/pinmon_pu.rbf --allow 1,2,3,4,5,6,7,144,127,128,130,131,132,133 --od 143 \
     --pullup 67,68,69,70,71,72,73,74,75,76,77,78,79,82,83,84,85,91,94,96,97,98,99,100,103,104,105,106,107,108,110,111,112,113,114,119,120,121,122,123,125,126
 ```
 
-Results (seed 14): `PASS: pinmon.rbf (100 pads classified, fit report checked; ...)` (crc c5c6406c) and
-`PASS: pinmon_pu.rbf (...)` (crc 918fb047).
+Results (seed 9, corrected FX2 pin map): `PASS: pinmon.rbf (100 pads classified, fit report checked;
+allow 1,2,3,4,5,6,7,127,128,130,131,132,133,144, od 143, ...)` (crc e90864b1) and `PASS: pinmon_pu.rbf (...)`
+(crc bd41949a).
 
 **What it takes to pass.** `solve_coded.py classify` knows each pad by ~20 configuration bits learnt
 from coded reference designs, and the lint wants an exact match. Some of those bits are routing
 multiplexers next to the IOE that the reference designs only ever set in one mode (registered input,
-bidir with IOE registers, pull-up). A dense design with 87 inputs uses such multiplexers for ordinary
+bidir with IOE registers, pull-up). A dense design with 86-87 inputs uses such multiplexers for ordinary
 routes, so pads that are plain inputs (every output-driver and "not a pure input" bit at its input
 value) came out as "no exact match" on 1-2 bits:
 
@@ -90,25 +90,25 @@ value) came out as "no exact match" on 1-2 bits:
   routes (`pinmon_routes.rcf`, `ROUTING_BACK_ANNOTATION_FILE`). That leaves at most one or two pads
   whose bits are set by an unrelated core net routed past the IOE, depending on the seed.
 
-`pinmon.qsf` sets SEED 14 (for the current design, all outputs at 24 mA, seeds 14 and 19 of 9, 12, 14,
-15 and 17-20 were clean, for both images). **Any
+`pinmon.qsf` sets SEED 9 (for the current design, seed 9 of 9, 12, 14, 15, 19 and 21-23 was clean, for both
+images). **Any
 change to the design can move routes again**: build.sh lints every build; if it fails, run
 `fpga/pinmon/seed_search.sh [pu] SEED...` (parallel fits in the VM, prints the pads the bitstream gate
 would reject per seed), set a clean seed, and rebuild both images. Do not loosen the lint.
 
 ## Resources and timing (v1)
 
-Quartus II 11.0, EP1C3T144C8, seed 14:
+Quartus II 11.0, EP1C3T144C8, seed 9:
 
 | | Used |
 |---|---|
-| Logic elements | 2,857 / 2,910 (98 %): pinmon logic 1,508, pkt_in 729 (of which the two record FIFOs 98 + 112, CRC 7), regs_common 468 (I2C slave 130), testsrc 152 |
-| Registers | 1,765 |
+| Logic elements | 2,858 / 2,910 (98 %) |
+| Registers | 1,763 |
 | M4K | 13 / 13: trace 8 (2 x 512 x 36), snapshot pages 1, edge counters 1, monitor FIFO 1, test FIFO 2 |
 | Global clocks | 4: IFCLK, LLC, BIT_CLK, PCI clock |
 
-Timing (TimeQuest, slow model, all outputs at 24 mA): setup slack IFCLK 7.74 ns (Fmax 39.1 MHz at
-30 MHz), LLC 32.8, PCI clock 31.4, BIT_CLK 79.8 ns; hold slack >= 0.86 ns everywhere. The clock domains meet
+Timing (TimeQuest, slow model, all outputs at 24 mA): setup slack IFCLK 6.98 ns, LLC 33.6, PCI clock
+30.8, BIT_CLK 80.0 ns; hold slack >= 0.86 ns everywhere. The clock domains meet
 only through synchronisers (set_clock_groups -asynchronous). The monitored pads are asynchronous inputs
 (not constrained); FLAGA-C have the FX2 input delays, FD/SLWR/FIFOADR the FX2 output delays
 (`pinmon.sdc`).
@@ -130,9 +130,9 @@ payload with 124-byte records (the ceiling: 500 bytes per 512 + 8 IFCLK).
 
 ## Records (all values little-endian)
 
-### Snapshot: stream 0, record type 1, payload 114 bytes
+### Snapshot: stream 0, record type 1, payload 113 bytes
 
-The same 114 bytes are readable over I2C at 0x40-0xb1 (below).
+The same 113 bytes are readable over I2C at 0x40-0xb0 (below).
 
 | Offset | Size | Field |
 |---|---|---|
@@ -140,15 +140,15 @@ The same 114 bytes are readable over I2C at 0x40-0xb1 (below).
 | 4 | u16 | snapshot number (+1 per ms, wraps; counts also while streams are off) |
 | 6 | u8 | trace status: b0 armed (recording, waiting for the trigger), b1 triggered (recording the rest), b2 done, b3 records pending/being sent |
 | 7 | u8 | pad index of frequency meter 3 (register 21) |
-| 8 | 11 bytes | levels: bit i of byte i/8 (LSB first) = synchronised level of pad index i; bit 87 = 0 |
+| 8 | 11 bytes | levels: bit i of byte i/8 (LSB first) = synchronised level of pad index i; bits 86, 87 = 0 |
 | 19 | 4 x u16 | frequency meters, edges per 10 ms gate (the last complete gate): [0] LLC (pin 17) / 8, [1] BIT_CLK (pin 93) / 8, [2] PCI clock (pin 92) / 8, [3] the selected pad (rising edges, not divided). Saturate at 65535. **f = n x 800 Hz** for [0]-[2], **f = n x 100 Hz** for [3] |
-| 27 | 87 x u8 | edge counters, pad index order: both edges, wrapping (see below) |
+| 27 | 86 x u8 | edge counters, pad index order: both edges, wrapping (see below) |
 
 The trace status bits and the snapshot fields are sampled while the snapshot is written (about 120
-IFCLK); the counters are sampled in index order within 87 IFCLK.
+IFCLK); the counters are sampled in index order within 86 IFCLK.
 
 **Edge counters:** 8-bit counters kept in an M4K and updated by a scan that visits each pad every
-87 IFCLK (2.9 us). Between visits a pad counts its edges in a 2-bit saturating counter, so the
+86 IFCLK (2.9 us). Between visits a pad counts its edges in a 2-bit saturating counter, so the
 count is exact while a pad has at most 3 edges per 2.9 us (toggle rates up to about 500 kHz, e.g.
 I2C, FX2 GPIO, resets); faster pads count 3 per 2.9 us (about 1.03 M per s). Use frequency meter 3
 for a fast pad. Activity between two snapshots = difference mod 256.
@@ -210,15 +210,15 @@ Image registers (reset values in brackets):
 | 28 | R | trace status (as snapshot offset 6) |
 | 29 | R | capture number (+1 per completed capture) |
 | 2a, 2b | R | ring address of the trigger sample, u16 LE (debug) |
-| 2c | RW | FIFOADR debug override [0]: b0 = 1 forces the FIFOADR pins for every packet (no EP2/EP6 alternation; packets count as EP2 in 18-1b): b1 = level of pin 130, b2 = level of pin 131. The pins follow it at once, also while streams are off (flags then show the selected FIFO). Change it only while streams are off |
-| 30 | R | number of pads: 87 |
-| 31 | R | snapshot length: 114 |
-| 40-b1 | R | the latched snapshot (114 bytes, layout as the record payload) |
+| 2c | RW | FIFOADR debug override [0]: b0 = 1 forces the FIFOADR pins for every packet (no EP2/EP6 alternation; packets count as EP2 in 18-1b): b1 = FIFOADR0 (pin 131), b2 = FIFOADR1 (pin 132): 0x01 = EP2, 0x05 = EP6, 0x03 = EP4, 0x07 = EP8 (EP4/EP8 are disabled in alt 3). The pins follow it at once, also while streams are off (flags then show the selected FIFO). Change it only while streams are off |
+| 30 | R | number of pads: 86 |
+| 31 | R | snapshot length: 113 |
+| 40-b0 | R | the latched snapshot (113 bytes, layout as the record payload) |
 
 **Reading the snapshot over I2C** (works without streams, e.g. in alt 1): a pointer write of
 exactly 0x40 latches the newest complete snapshot (three pages in an M4K: the one being written,
-the newest complete one, the one I2C reads). Then read up to 114 bytes; reads continue from the
-latched copy at any pointer 0x41-0xb1, so a second read starting at e.g. 0x7c (config opcode 02 reads
+the newest complete one, the one I2C reads). Then read up to 113 bytes; reads continue from the
+latched copy at any pointer 0x41-0xb0, so a second read starting at e.g. 0x7c (config opcode 02 reads
 up to 60 bytes) returns the same snapshot. Snapshots are taken every 1 ms also while streams are off.
 
 **Trace procedure:** set 22-27, write 28 = 0x01 (arm), enable streams (04 b0) at any time; when
@@ -226,7 +226,7 @@ status (28) b2 is set the 16 chunks are (or will be) on stream 0.
 
 ## Pads
 
-87 monitored pads, index = position in this list (gen_pads.py, the single source; it also writes
+86 monitored pads, index = position in this list (gen_pads.py, the single source; it also writes
 `pinmon_pads.vh`, `pinmon_pads.qsf` and the testbench connections). "AD (order unknown)": one of the
 26 unmapped PCI AD lines. Not monitored: the clock inputs 16 (IFCLK), 17, 92, 93 (frequency meters
 instead) and the driven pads.
@@ -313,20 +313,19 @@ instead) and the driven pads.
 | 76 | 124 | FLAGD/INTA# |
 | 77 | 125 | GNT# |
 | 78 | 126 | PAR? |
-| 79 | 129 | PKTEND |
-| 80 | 133 | FX2 PA1 |
-| 81 | 134 | FX2 PA3 |
-| 82 | 139 | FLAGC |
-| 83 | 140 | FLAGB |
-| 84 | 141 | FLAGA |
-| 85 | 142 | SCL |
-| 86 | 143 | SDA |
+| 79 | 129 | FX2 PA1/INT1# (inferred) |
+| 80 | 134 | FX2 PA3 |
+| 81 | 139 | FLAGC |
+| 82 | 140 | FLAGB |
+| 83 | 141 | FLAGA |
+| 84 | 142 | SCL |
+| 85 | 143 | SDA |
 
-**Group 0** (bit = channel): 0: 142, 1: 143, 2: 133, 3: 134, 4: 124, 5: 129, 6: 141, 7: 140, 8: 139, 9: 52, 10: 50, 11: 48, 12: 47, 13: 49, 14: 51, 15: 53, 16: 55, 17: 54, 18: 56, 19: 58, 20: 60, 21: 62, 22: 57, 23: 59, 24: 61, 25: 10, 26: 11, 27: 12, 28: 25, 29: 26, 30: 27, 31: 28, 32: 31, 33: 32, 34: 33, 35: 34
+**Group 0** (bit = channel): 0: 142, 1: 143, 2: 35, 3: 134, 4: 124, 5: 129, 6: 141, 7: 140, 8: 139, 9: 52, 10: 50, 11: 48, 12: 47, 13: 49, 14: 51, 15: 53, 16: 55, 17: 54, 18: 56, 19: 58, 20: 60, 21: 62, 22: 57, 23: 59, 24: 61, 25: 10, 26: 11, 27: 12, 28: 25, 29: 26, 30: 27, 31: 28, 32: 31, 33: 32, 34: 33, 35: 34
 
 **Group 1** (bit = channel): 0: 67, 1: 68, 2: 69, 3: 70, 4: 71, 5: 72, 6: 73, 7: 74, 8: 75, 9: 76, 10: 77, 11: 78, 12: 79, 13: 82, 14: 83, 15: 84, 16: 85, 17: 91, 18: 94, 19: 96, 20: 97, 21: 98, 22: 99, 23: 100, 24: 103, 25: 104, 26: 105, 27: 106, 28: 107, 29: 108, 30: 109, 31: 110, 32: 111, 33: 112, 34: 113, 35: 114
 
-**Group 2** (bit = channel): 0: 119, 1: 120, 2: 121, 3: 122, 4: 123, 5: 125, 6: 126, 7: 100, 8: 99, 9: 98, 10: 97, 11: 96, 12: 111, 13: 94, 14: 91, 15: 75, 16: 124, 17: 35, 18: 36, 19: 37, 20: 38, 21: 39, 22: 40, 23: 41, 24: 42, 25: 142, 26: 143, 27: 133, 28: 134, 29: 129, 30: 141, 31: 140, 32: 139, 33: 54, 34: 56, 35: 58
+**Group 2** (bit = channel): 0: 119, 1: 120, 2: 121, 3: 122, 4: 123, 5: 125, 6: 126, 7: 100, 8: 99, 9: 98, 10: 97, 11: 96, 12: 111, 13: 94, 14: 91, 15: 75, 16: 124, 17: 35, 18: 36, 19: 37, 20: 38, 21: 39, 22: 40, 23: 41, 24: 42, 25: 142, 26: 143, 27: 60, 28: 134, 29: 129, 30: 141, 31: 140, 32: 139, 33: 54, 34: 56, 35: 58
 
 **Group 3** (bit = channel): 0: 67, 1: 68, 2: 69, 3: 70, 4: 71, 5: 72, 6: 73, 7: 74, 8: 76, 9: 77, 10: 78, 11: 79, 12: 82, 13: 83, 14: 84, 15: 85, 16: 103, 17: 104, 18: 105, 19: 106, 20: 107, 21: 108, 22: 109, 23: 110, 24: 112, 25: 113, 26: 114, 27: 119, 28: 120, 29: 121, 30: 122, 31: 123, 32: 100, 33: 99, 34: 98, 35: 97
 

@@ -50,16 +50,16 @@ branch into CLK3), so FIFO and PCI logic can share one clock domain.
 | 7, 6, 5, 4, 3, 2, 1, 144 | 18-25 | FD0 .. FD7 (PB0-PB7) | bidir | P (bundle order), B | outputs with IOE output register |
 | 127 | 1 | SLRD | out | M | output |
 | 128 | 2 | SLWR | out | M | output |
-| 132 | 35 | SLOE (PA2) | out | M | output |
-| 130 | 37 | FIFOADR0 (PA4) | out | M | output |
-| 131 | 38 | FIFOADR1 (PA5) | out | M | output |
-| 129 | 39 | PKTEND (PA6) | out | M | ohci only |
+| 133 | 35 | SLOE (PA2) | out | M (owner, 2026-12-17) | output. Must be driven low (inactive) by every own image; floating it risks the FX2 driving FD |
+| 131 | 37 | FIFOADR0 (PA4) | out | M (owner, 2026-12-17); hardware: 131 high = EP4 | output |
+| 132 | 38 | FIFOADR1 (PA5) | out | hardware 2026-12-17 (EP6 reached with 132 high) | output |
+| 130 | 39 | PKTEND (PA6) | out | M (owner, 2026-12-17) | output; own images hold it low (inactive) |
 | 141 | 29 | FLAGA (CTL0) | in | M, P | |
 | 140 | 30 | FLAGB (CTL1) | in | M, P | |
 | 139 | 31 | FLAGC (CTL2) | in | M | |
 | 124 | 40 | FLAGD / SLCS# (PA7) | in | M | input in ohci. The same net is the FW3226 **INTA#** (U3 pin 6) [P], so PA7 is the 1394 interrupt to the 8051 and to the FPGA, not a FIFO flag. An own design must never drive it. |
 
-FIFOADR: 00 = EP2, 01 = EP4, 10 = EP6, 11 = EP8. Alt setting 3 (analog capture): EP2 = EP 0x82 video IN,
+**Correction 2026-12-17:** the earlier map (130 = FIFOADR0, 131 = FIFOADR1, 129 = PKTEND, 132 = SLOE, 133 = PA1) was a probe list, not measurements; the owner's re-measurement and the pin-monitor FIFO tests give the table above. FIFOADR: 00 = EP2, 01 = EP4, 10 = EP6, 11 = EP8. Alt setting 3 (analog capture): EP2 = EP 0x82 video IN,
 EP6 = EP 0x86 audio IN, AUTOIN 512-byte packets; a short packet needs PKTEND. Flag assignment and polarity
 per alt setting are from the classic (Deluxe) firmware (`fpga-pinout-re.md` section 4): in alt 2/3,
 FLAGA/B/C = programmable / full / empty of the FIFO selected by FIFOADR, active-high. Check them once on the
@@ -70,7 +70,7 @@ FLAGA/B/C = programmable / full / empty of the FIFO selected by FIFOADR, active-
 | Net | FX2 pin | Goes to | Source | Notes |
 |---|---|---|---|---|
 | PA3 | 36 | FPGA 134 (DPCLK) | M, B | A global net in capture/render, a registered input in ohci: the "reset 0xf0" line (config opcodes 03/04 addr 0xf0 assert/release it). Use it as the design reset; active-high in the Deluxe firmware [I]. |
-| PA1 / INT1# | 34 | FPGA 133 | M, B | An FPGA output in all three images: an interrupt/status line to the 8051. Leave it as an input until its meaning is known. |
+| PA1 / INT1# | 34 | FPGA 129 (inferred: the pad left over, driven by the ohci image only) | I | An FPGA output in all three images: an interrupt/status line to the 8051. Leave it as an input until its meaning is known. |
 | PA0 / INT0# | 33 | FPGA 86 CONF_DONE (R64 pull-up on the FPGA side) | M | Loader status |
 | PD0 | 45 | SAA7113 CE (pin 40) | M | Opcodes 03/04 addr 0x4a |
 | PD1, PD2 | 46, 47 | 10 k to ground | M | Unused straps (on the Deluxe these were "mode lines") |

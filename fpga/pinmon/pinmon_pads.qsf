@@ -79,7 +79,6 @@ set_location_assignment PIN_124 -to pin_124
 set_location_assignment PIN_125 -to pin_125
 set_location_assignment PIN_126 -to pin_126
 set_location_assignment PIN_129 -to pin_129
-set_location_assignment PIN_133 -to pin_133
 set_location_assignment PIN_134 -to pin_134
 set_location_assignment PIN_139 -to pin_139
 set_location_assignment PIN_140 -to pin_140
@@ -165,10 +164,9 @@ set_location_assignment LC_X16_Y13_N0 -to s1[76]
 set_location_assignment LC_X16_Y13_N1 -to s1[77]
 set_location_assignment LC_X16_Y13_N2 -to s1[78]
 set_location_assignment LC_X12_Y13_N2 -to s1[79]
-set_location_assignment LC_X8_Y13_N1 -to s1[80]
-set_location_assignment LC_X8_Y13_N2 -to s1[81]
-set_location_assignment LC_X6_Y13_N0 -to s1[82]
-set_location_assignment LC_X6_Y13_N1 -to s1[83]
-set_location_assignment LC_X4_Y13_N0 -to s1[84]
-set_location_assignment LC_X4_Y13_N1 -to s1[85]
-set_location_assignment LC_X2_Y13_N0 -to s1[86]
+set_location_assignment LC_X8_Y13_N2 -to s1[80]
+set_location_assignment LC_X6_Y13_N0 -to s1[81]
+set_location_assignment LC_X6_Y13_N1 -to s1[82]
+set_location_assignment LC_X4_Y13_N0 -to s1[83]
+set_location_assignment LC_X4_Y13_N1 -to s1[84]
+set_location_assignment LC_X2_Y13_N0 -to s1[85]

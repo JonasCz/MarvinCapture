@@ -26,7 +26,7 @@ def snap_fields(p):
         'trace': p[6], 'fsel': p[7],
         'lvl': int.from_bytes(p[8:19], 'little'),
         'freq': [int.from_bytes(p[19 + 2 * i:21 + 2 * i], 'little') for i in range(4)],
-        'cnt': list(p[27:114]),
+        'cnt': list(p[27:27 + len(gp.PADS)]),
     }
 
 
@@ -55,7 +55,7 @@ def main(a):
         if ln != len(r) - 2:
             err('record length field %d, %d bytes' % (ln, len(r) - 2))
         if t == 1:
-            if ln != 114:
+            if ln != 27 + len(gp.PADS):
                 err('snapshot length %d' % ln)
             f = snap_fields(r[2:]); f['session'] = sn
             snaps.append(f)
@@ -77,9 +77,9 @@ def main(a):
             err('snapshot number %d after %d' % (b_['num'], a_['num']))
         if not near(b_['uptime'] - a_['uptime'], 30000, 450):
             err('snapshot uptime step %d' % (b_['uptime'] - a_['uptime']))
-        d133 = (b_['cnt'][IDX[133]] - a_['cnt'][IDX[133]]) & 0xff
-        if not near(d133, 200, 3):
-            err('pad 133 (100 kHz): %d edges between snapshots, want ~200' % d133)
+        d129 = (b_['cnt'][IDX[129]] - a_['cnt'][IDX[129]]) & 0xff
+        if not near(d129, 200, 3):
+            err('pad 129 (100 kHz): %d edges between snapshots, want ~200' % d129)
     last = snaps[-1]
     if not (last['lvl'] >> IDX[47]) & 1:
         err('pad 47 level 0, driven high')
@@ -93,7 +93,7 @@ def main(a):
         err('pad 134 (PA3): counter %d, want %d' % (last['cnt'][IDX[134]], 2 * (len(sess) - 1)))
     if last['cnt'][IDX[58]] != 1:
         err('pad 58: counter %d, want 1' % last['cnt'][IDX[58]])
-    quiet = [i for i, p in enumerate(gp.PADS) if p not in (54, 58, 133, 134, 47, 142, 143, 139, 140, 141, 124)]
+    quiet = [i for i, p in enumerate(gp.PADS) if p not in (54, 58, 129, 134, 47, 142, 143, 139, 140, 141, 124)]
     if any(last['cnt'][i] for i in quiet):
         err('edges on quiet pads: %s' % [gp.PADS[i] for i in quiet if last['cnt'][i]])
     f = last['freq']
@@ -102,7 +102,7 @@ def main(a):
     for v, want, name in ((f[0], 33750, 'LLC'), (f[1], 15360, 'BIT_CLK'), (f[2], 37500, 'PCI clock'), (f[3], 1000, 'pad')):
         if not near(v, want, 2):
             err('%s meter %d, want %d' % (name, v, want))
-    if last['fsel'] != IDX[133]:
+    if last['fsel'] != IDX[129]:
         err('frequency pad index %d' % last['fsel'])
     if last['trace'] != 0x04:
         err('trace status in the snapshot %02x' % last['trace'])
@@ -122,23 +122,23 @@ def main(a):
                 if v >> 36:
                     err('trace sample bits 39:36 set'); break
                 samples.append(v)
-        ch58, ch133, ch47 = gp.GROUPS[0].index(58), gp.GROUPS[0].index(133), gp.GROUPS[0].index(47)
+        ch58, ch129, ch47 = gp.GROUPS[0].index(58), gp.GROUPS[0].index(129), gp.GROUPS[0].index(47)
         b58 = [(s >> ch58) & 1 for s in samples]
         if any(b58[:100]) or not all(b58[100:]):
             err('trace: pad 58 should be 0 for samples 0-99 and 1 from 100 (trigger), got first 1 at %s'
                 % (b58.index(1) if 1 in b58 else None))
         if not all((s >> ch47) & 1 for s in samples):
             err('trace: pad 47 not high in every sample')
-        b133 = [(s >> ch133) & 1 for s in samples]
-        edges = [i for i in range(1, 1024) if b133[i] != b133[i - 1]]
+        b129 = [(s >> ch129) & 1 for s in samples]
+        edges = [i for i in range(1, 1024) if b129[i] != b129[i - 1]]
         gaps = [y - x for x, y in zip(edges, edges[1:])]
         if not gaps or min(gaps) < 74 or max(gaps) > 76:
-            err('trace: pad 133 edges every %s samples, want 75 (5 us at IFCLK/2)' % sorted(set(gaps)))
-        print('trace: 1024 samples, trigger at 100, pad 133 edge spacing %s samples' % sorted(set(gaps)))
+            err('trace: pad 129 edges every %s samples, want 75 (5 us at IFCLK/2)' % sorted(set(gaps)))
+        print('trace: 1024 samples, trigger at 100, pad 129 edge spacing %s samples' % sorted(set(gaps)))
     # --- I2C copy
     i2c = [bytes.fromhex(l.strip()) for l in open(a[2]) if l.strip()]
     for blob in i2c:
-        if len(blob) != 114:
+        if len(blob) != 27 + len(gp.PADS):
             err('I2C snapshot %d bytes' % len(blob)); continue
         sf = snap_fields(blob)
         same = [dict(s) for s in snaps if s['num'] == sf['num']]

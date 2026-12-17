@@ -175,9 +175,10 @@ Measured:
 | Output drive | **4 mA ("minimum current") does not work on this board**: FD read as all 0x00 (and FIFOADR misbehaved). All outputs stay at 24 mA, as in rawcap |
 | Rate, EP2 only, 700 via hub | **29.5 MB/s** (98 % of the 30 MB/s IFCLK ceiling) with 100-248-byte test records, 0 errors. 496-byte records: 21 MB/s, limited by the test source's 1 KB FIFO, not by USB |
 | Forced host stalls (20 ms every 500 ms) at 24.8 MB/s offered | 218,471 records dropped, every one whole and counted by the FPGA; 0 packets lost, 0 records broken |
-| **EP2 + EP6** | **does not work yet.** Pad 130 high has no effect (packets still land in EP2); pad 131 high selects a FIFO that reads "empty, never full" and swallows the data (`fifo-probe`, image `pinmon_dbg`, register 0x2c override). The vendor capture image does get audio into EP 0x86 on the same 500, so EP6 works under this firmware: our addressing is wrong. Continuity measurement of FX2 PA1-PA6 / SLRD / SLWR against FPGA 124-134 is the next step (owner) |
-| Pads 129 (PKTEND) / 133 (PA1) | read a steady 1 on both boxes, like every undriven pad; PA1 should be low after power-up. Part of the same measurement |
-| Alt 1 (PRST# released, PCI pads) | deferred until after the measurement (owner) |
+| **EP2 + EP6** | **works** after the pin-map correction (owner's re-measurement 2026-12-17: 130 = PKTEND, 131 = FIFOADR0, 133 = SLOE; 132 = FIFOADR1 shown by `fifo-probe`: EP2 and EP6 each fill after 4 packets, EP4/EP8 swallow). Before, 130 (PKTEND) was taken for FIFOADR0 and SLOE floated. 500: 288,256 packets on each endpoint at 29.48 MB/s, 0 CRC errors, 0 lost, every test record correct |
+| Dual-EP vs EP2-only, 1 ms host stall every 20 ms at 24.8 MB/s offered | 5,043 vs 5,614 records dropped (10 % fewer), all whole and counted, 0 packets lost. Same 29.5 MB/s ceiling either way: the gain is slack, as expected, not rate |
+| Pad 129 | inferred PA1/INT1# (FX2 output): stays an input. Reads a steady 1 |
+| Alt 1 (PRST# released, PCI pads) | deferred; asked the owner again after the measurement (FireWire unplugged now) |
 
 ### Phase 1: shared PCI layer
 

@@ -453,27 +453,21 @@ signal_name = pin_129 {	#IOC_X12_Y14_N2
 	LOCAL_INTERCONNECT:X12Y13S0I29;
 	dest = ( s1[79], SYNCH_DATA ), route_port = DATAC;	#LC_X12_Y13_N2
 }
-signal_name = pin_133 {	#IOC_X8_Y14_N1
-	IO_DATAIN:X8Y14S1I1;
-	C4:X8Y10S0I14;
-	LOCAL_INTERCONNECT:X8Y13S0I18;
-	dest = ( s1[80], SYNCH_DATA ), route_port = DATAC;	#LC_X8_Y13_N1
-}
 signal_name = pin_134 {	#IOC_X8_Y14_N2
 	IO_DATAIN:X8Y14S2I0;
 	C4:X7Y11S0I19;
 	LOCAL_INTERCONNECT:X8Y13S0I7;
-	dest = ( s1[81], SYNCH_DATA ), route_port = DATAC;	#LC_X8_Y13_N2
+	dest = ( s1[80], SYNCH_DATA ), route_port = DATAC;	#LC_X8_Y13_N2
 }
 signal_name = pin_139 {	#IOC_X6_Y14_N0
 	IO_DATAIN:X6Y14S0I1;
 	C4:X5Y11S0I10;
 	LOCAL_INTERCONNECT:X6Y13S0I24;
-	dest = ( s1[82], SYNCH_DATA ), route_port = DATAC;	#LC_X6_Y13_N0
+	dest = ( s1[81], SYNCH_DATA ), route_port = DATAC;	#LC_X6_Y13_N0
 }
 signal_name = pin_142 {	#IOC_X4_Y14_N1
 	IO_DATAIN:X4Y14S1I1;
 	C4:X3Y11S0I19;
 	LOCAL_INTERCONNECT:X4Y13S0I7;
-	dest = ( s1[85], SYNCH_DATA ), route_port = DATAC;	#LC_X4_Y13_N1
+	dest = ( s1[84], SYNCH_DATA ), route_port = DATAC;	#LC_X4_Y13_N1
 }

@@ -1,0 +1,217 @@
+// pci_core: the shared PCI layer of the "dv" image (docs/handoff/phase1-pci.md): tunnel master,
+// arbiter, target, the entry assembler (command bytes from the OUT record parser), the record
+// serializer (replies and DMA-write events into one stream FIFO), the control register and the
+// readback fault check. Pins are split into in / out / oe; the image top level makes the pads.
+//
+// Command bytes (c_*): the payload of tunnel records (rec_out tag 1), 12-byte entries:
+//   0 op, 1 b7:4 byte enables (active high) b3:0 PCI command, 2 tag, 3 flags, 4-7 addr LE, 8-11 data LE
+// c_start (with the record header) restarts the entry assembly, so a short record cannot shift
+// the next one.
+// Records out (stream type 2, "1394 async/event"; the p_* producer port of a rec_fifo):
+//   type 1 reply  (8 bytes): tag, status, retries, lat, data u32 LE
+//   type 2 event  (9 bytes): addr u32 LE, byte enables, data u32 LE      (one DMA write quadlet)
+//   type 3 event+ (4 bytes): data u32 LE: address = previous event's + 4, byte enables 0xf
+// Control (op 3 data): b0 PCI layer enabled, b1 GNT# parked on the FW3226, b2 target enabled,
+// b3 clear the fault (not stored), b4 readback check off (debug). Reset value 0: nothing driven
+// but GNT# (high).
+// Fault (sticky until cleared by control b3): master watchdog, or a driven pin that reads back
+// different from what we drive (another driver on the line). On a fault every PCI output enable
+// drops at the next edge, GNT# goes high and PCI ops are refused (status 5).
+module pci_core #(
+    parameter [31:0]  TGT_BASE = 32'h0100_0000,
+    parameter integer RAM_AW   = 7,
+    parameter integer RETRY_MAX = 255,
+    parameter integer RETRY_GAP = 16,
+    parameter integer WD_CLKS   = 255,
+    parameter integer IDLE_START = 16
+) (
+    input  wire        clk,
+    input  wire        rst,
+    // command bytes
+    input  wire        c_start,
+    input  wire        c_valid,
+    input  wire [7:0]  c_data,
+    output wire        c_ready,
+    // record producer port (rec_fifo)
+    output wire        p_start,
+    output wire [12:0] p_len,
+    input  wire        p_ok,
+    output reg         p_en,
+    output reg  [7:0]  p_data,
+    output reg         p_commit,
+    output wire        p_abort,
+    // synthesized region of the target
+    output wire [15:2] syn_addr,
+    input  wire [31:0] syn_data,
+    // status
+    output wire [31:0] stat_word,
+    output reg         fault,
+    output reg  [7:0]  ctl,
+    // PCI pins
+    input  wire [31:0] ad_i,
+    output wire [31:0] ad_o,
+    output wire        ad_oe,
+    input  wire [3:0]  cbe_i,
+    output wire [3:0]  cbe_o,
+    output wire        cbe_oe,
+    input  wire        frame_i,
+    output wire        frame_o,
+    output wire        frame_oe,
+    input  wire        irdy_i,
+    output wire        irdy_o,
+    output wire        irdy_oe,
+    input  wire        trdy_i,
+    output wire        trdy_o,
+    output wire        trdy_oe,
+    input  wire        devsel_i,
+    output wire        devsel_o,
+    output wire        devsel_oe,
+    input  wire        stop_i,
+    output wire        stop_o,
+    output wire        stop_oe,
+    output wire        gnt_o
+);
+    assign p_abort = 1'b0;
+    wire pci_en  = ctl[0];
+    wire park_fw = ctl[1];
+    wire tgt_en  = ctl[2];
+    wire chk_off = ctl[4];
+
+    // ---------------------------------------------------------------- entry assembler
+    reg [95:0] ent;
+    reg [3:0]  eidx;
+    wire       e_valid = (eidx == 4'd12);
+    wire       e_ready;
+    assign c_ready = !e_valid;
+    always @(posedge clk) begin
+        if (rst || c_start) eidx <= 4'd0;
+        else if (e_valid) begin if (e_ready) eidx <= 4'd0; end
+        else if (c_valid) begin ent <= {c_data, ent[95:8]}; eidx <= eidx + 4'd1; end
+    end
+    // ent[7:0] = byte 0 once 12 bytes are in
+
+    // ---------------------------------------------------------------- blocks
+    wire        m_req, m_gnt, fw_may;
+    wire [1:0]  arb_state;
+    wire        r_valid; reg r_ready;
+    wire [7:0]  r_tag, r_status, r_retries, r_lat;
+    wire [31:0] r_data;
+    wire        ctl_wr; wire [31:0] ctl_data;
+    wire        loc_we, loc_re; wire [RAM_AW-1:0] loc_addr; wire [31:0] loc_wdata, loc_rdata;
+    wire        wd_fault, m_busy;
+    wire [31:0] m_ad_o; wire m_ad_oe;
+    wire [31:0] t_ad_o; wire t_ad_oe;
+    wire        ev_valid; reg ev_take;
+    wire [31:0] ev_addr, ev_data; wire [3:0] ev_be;
+    wire [15:0] n_reads, n_writes, n_retries;
+    wire        t_active;
+
+    pci_arb #(.IDLE_START(IDLE_START)) u_arb (
+        .clk(clk), .rst(rst), .en(pci_en), .park_fw(park_fw), .fault(fault),
+        .frame_n(frame_i), .irdy_n(irdy_i), .trdy_n(trdy_i), .devsel_n(devsel_i), .stop_n(stop_i),
+        .m_req(m_req), .m_gnt(m_gnt), .gnt_n(gnt_o), .fw_may_master(fw_may), .state(arb_state));
+
+    pci_master #(.RETRY_MAX(RETRY_MAX), .RETRY_GAP(RETRY_GAP), .WD_CLKS(WD_CLKS), .LOC_AW(RAM_AW)) u_m (
+        .clk(clk), .rst(rst), .kill(fault), .pci_en(pci_en),
+        .e_valid(e_valid), .e_ready(e_ready), .e_op(ent[7:0]), .e_cmd(ent[11:8]), .e_be(ent[15:12]),
+        .e_tag(ent[23:16]), .e_flags(ent[31:24]), .e_addr(ent[63:32]), .e_data(ent[95:64]),
+        .r_valid(r_valid), .r_ready(r_ready), .r_tag(r_tag), .r_status(r_status),
+        .r_retries(r_retries), .r_lat(r_lat), .r_data(r_data),
+        .m_req(m_req), .m_gnt(m_gnt),
+        .ctl_wr(ctl_wr), .ctl_data(ctl_data),
+        .loc_we(loc_we), .loc_re(loc_re), .loc_addr(loc_addr), .loc_wdata(loc_wdata), .loc_rdata(loc_rdata),
+        .stat_word(stat_word), .wd_fault(wd_fault),
+        .ad_i(ad_i), .frame_n(frame_i), .irdy_n(irdy_i), .trdy_n(trdy_i), .devsel_n(devsel_i), .stop_n(stop_i),
+        .ad_o(m_ad_o), .ad_oe(m_ad_oe), .cbe_o(cbe_o), .cbe_oe(cbe_oe),
+        .frame_o(frame_o), .frame_oe(frame_oe), .irdy_o(irdy_o), .irdy_oe(irdy_oe), .busy(m_busy));
+
+    pci_target #(.TGT_BASE(TGT_BASE), .RAM_AW(RAM_AW)) u_t (
+        .clk(clk), .rst(rst), .kill(fault), .en(tgt_en && fw_may && pci_en),
+        .ad_i(ad_i), .cbe_i(cbe_i), .frame_n(frame_i), .irdy_n(irdy_i),
+        .ad_o(t_ad_o), .ad_oe(t_ad_oe), .trdy_o(trdy_o), .trdy_oe(trdy_oe),
+        .devsel_o(devsel_o), .devsel_oe(devsel_oe), .stop_o(stop_o), .stop_oe(stop_oe),
+        .syn_addr(syn_addr), .syn_data(syn_data),
+        .loc_we(loc_we), .loc_re(loc_re), .loc_addr(loc_addr), .loc_wdata(loc_wdata), .loc_rdata(loc_rdata),
+        .ev_valid(ev_valid), .ev_take(ev_take), .ev_addr(ev_addr), .ev_be(ev_be), .ev_data(ev_data),
+        .n_reads(n_reads), .n_writes(n_writes), .n_retries(n_retries), .active(t_active));
+
+    // AD is the only pin with two possible drivers inside the FPGA; the arbiter keeps them apart
+    assign ad_o  = m_ad_oe ? m_ad_o : t_ad_o;
+    assign ad_oe = m_ad_oe || t_ad_oe;
+
+    // ---------------------------------------------------------------- control + fault
+    reg [3:0] fault_code;
+    // readback: a pin we drove during the clock before this edge must read what we drove
+    wire mis_ad   = ad_oe && (ad_i != ad_o);
+    wire mis_cbe  = cbe_oe && (cbe_i != cbe_o);
+    wire mis_fi   = (frame_oe && (frame_i != frame_o)) || (irdy_oe && (irdy_i != irdy_o));
+    wire mis_tgt  = (trdy_oe && (trdy_i != trdy_o)) || (devsel_oe && (devsel_i != devsel_o)) ||
+                    (stop_oe && (stop_i != stop_o));
+    always @(posedge clk) begin
+        if (rst) begin
+            ctl <= 8'd0; fault <= 1'b0; fault_code <= 4'd0;
+        end else begin
+            if (ctl_wr) ctl <= {3'd0, ctl_data[4], 1'b0, ctl_data[2:0]};
+            if (ctl_wr && ctl_data[3]) begin
+                fault <= 1'b0; fault_code <= 4'd0;
+            end else if (!fault) begin
+                if (wd_fault)                    begin fault <= 1'b1; fault_code <= 4'd1; end
+                else if (!chk_off && mis_ad)     begin fault <= 1'b1; fault_code <= 4'd2; end
+                else if (!chk_off && mis_cbe)    begin fault <= 1'b1; fault_code <= 4'd3; end
+                else if (!chk_off && mis_fi)     begin fault <= 1'b1; fault_code <= 4'd4; end
+                else if (!chk_off && mis_tgt)    begin fault <= 1'b1; fault_code <= 4'd5; end
+            end
+        end
+    end
+    assign stat_word = {n_reads[7:0], n_writes[7:0], n_retries[7:0],
+                        t_active, arb_state, fault, fault_code};
+
+    // ---------------------------------------------------------------- record serializer
+    localparam Z_IDLE = 2'd0, Z_ARM = 2'd1, Z_WR = 2'd2;
+    reg [1:0]  zst;
+    reg [87:0] zb;              // record bytes, byte 0 in [7:0]
+    reg [3:0]  zlen, zi;        // total record bytes, index
+    reg [31:0] last_ev;
+    reg        last_ok;
+    assign p_len   = {9'd0, zlen};
+    assign p_start = (zst == Z_ARM) && p_ok;
+    wire   cont    = last_ok && (ev_be == 4'hf) && (ev_addr == last_ev + 32'd4);
+
+    // synthesis translate_off
+    initial begin zst = Z_IDLE; p_en = 1'b0; p_commit = 1'b0; r_ready = 1'b0; ev_take = 1'b0; end
+    // synthesis translate_on
+
+    always @(posedge clk) begin
+        r_ready <= 1'b0; ev_take <= 1'b0; p_en <= 1'b0; p_commit <= 1'b0;
+        if (rst) begin
+            zst <= Z_IDLE; last_ok <= 1'b0;
+        end else case (zst)
+        Z_IDLE: begin
+            if (r_valid && !r_ready) begin
+                zb <= {8'd0, r_data, r_lat, r_retries, r_status, r_tag, 8'd8, 8'h10};
+                zlen <= 4'd10; r_ready <= 1'b1; zst <= Z_ARM;
+            end else if (ev_valid && !ev_take) begin
+                if (cont) begin
+                    zb <= {40'd0, ev_data, 8'd4, 8'h30}; zlen <= 4'd6;
+                end else begin
+                    zb <= {ev_data, 4'd0, ev_be, ev_addr, 8'd9, 8'h20}; zlen <= 4'd11;
+                end
+                last_ev <= ev_addr; last_ok <= (ev_be == 4'hf);
+                ev_take <= 1'b1; zst <= Z_ARM;
+            end
+        end
+        Z_ARM: if (p_ok) begin zi <= 4'd0; zst <= Z_WR; end
+        default: begin
+            p_en <= 1'b1; p_data <= zb[7:0]; zb <= {8'd0, zb[87:8]};
+            zi <= zi + 4'd1;
+            if (zi == zlen - 4'd1) begin p_commit <= 1'b1; zst <= Z_IDLE; end
+        end
+        endcase
+    end
+
+    // synthesis translate_off
+    always @(posedge clk) if (m_ad_oe && t_ad_oe) begin
+        $display("ERROR pci_core: master and target both enable AD at %0t", $time);
+    end
+    // synthesis translate_on
+endmodule

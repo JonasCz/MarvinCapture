@@ -32,7 +32,7 @@ time tFAH) and stays stable for at least 5 IFCLK before the next SLWR (setup tSF
 change or a packet the FPGA waits at least 4 IFCLK before it trusts the flag again. In alt 3 the flags belong to the FIFO that FIFOADR selects, so
 the FPGA sees one endpoint's "full" at a time: after a packet it addresses the other endpoint,
 waits, and writes there if it has room; otherwise it addresses the first one again, and so on,
-until one has room. PKTEND is never used. Register 0x05 b4 selects single-endpoint
+until one has room. PKTEND (pad 130) and SLOE (pad 133) are driven constantly inactive (low). Register 0x05 b4 selects single-endpoint
 mode (EP2 only) for debugging.
 
 ## 2. Packet (512 bytes)

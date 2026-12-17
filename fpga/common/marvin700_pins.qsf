@@ -30,12 +30,17 @@ set_location_assignment PIN_3   -to fd[4]        ;# FX2 PB4 (pin 22)
 set_location_assignment PIN_2   -to fd[5]        ;# FX2 PB5 (pin 23)
 set_location_assignment PIN_1   -to fd[6]        ;# FX2 PB6 (pin 24)
 set_location_assignment PIN_144 -to fd[7]        ;# FX2 PB7 (pin 25)
+# 130/131/133 re-measured 2026-12-17 by the owner (visible traces on the 700): FPGA 130 -> FX2 39,
+# FX2 37 -> FPGA 131, FX2 35 -> FPGA 133. 132 (PA5) and 129 (PA1) are inferred from that and from the
+# vendor capture image driving 127, 128, 130, 131, 132, 133. The earlier map (130 FIFOADR0, 131
+# FIFOADR1, 132 SLOE, 129 PKTEND) was wrong: with it, "EP6" packets went to EP4 (disabled) and SLOE
+# floated.
 set_location_assignment PIN_127 -to slrd         ;# FX2 RDY0/SLRD (pin 1)
 set_location_assignment PIN_128 -to slwr         ;# FX2 RDY1/SLWR (pin 2)
-set_location_assignment PIN_132 -to sloe         ;# FX2 PA2/SLOE (pin 35)
-set_location_assignment PIN_130 -to fifoadr[0]   ;# FX2 PA4/FIFOADR0 (pin 37)
-set_location_assignment PIN_131 -to fifoadr[1]   ;# FX2 PA5/FIFOADR1 (pin 38)
-set_location_assignment PIN_129 -to pktend       ;# FX2 PA6/PKTEND (pin 39)
+set_location_assignment PIN_133 -to sloe         ;# FX2 PA2/SLOE (pin 35)        measured 2026-12-17
+set_location_assignment PIN_131 -to fifoadr[0]   ;# FX2 PA4/FIFOADR0 (pin 37)    measured 2026-12-17
+set_location_assignment PIN_132 -to fifoadr[1]   ;# FX2 PA5/FIFOADR1 (pin 38)    inferred
+set_location_assignment PIN_130 -to pktend       ;# FX2 PA6/PKTEND (pin 39)      measured 2026-12-17
 set_location_assignment PIN_141 -to flaga        ;# FX2 CTL0/FLAGA (pin 29)
 set_location_assignment PIN_140 -to flagb        ;# FX2 CTL1/FLAGB (pin 30)
 set_location_assignment PIN_139 -to flagc        ;# FX2 CTL2/FLAGC (pin 31)
@@ -43,7 +48,7 @@ set_location_assignment PIN_124 -to flagd        ;# FX2 PA7/FLAGD (pin 40) = als
 
 # --- FX2 GPIO ------------------------------------------------------------------------------------
 set_location_assignment PIN_134 -to fx2_pa3      ;# FX2 PA3 (pin 36): global net in the vendor designs; the 'reset 0xf0' line (opcodes 03/04)
-set_location_assignment PIN_133 -to fx2_pa1      ;# FX2 PA1/INT1# (pin 34): FPGA output in all vendor designs; interrupt/status to the 8051
+set_location_assignment PIN_129 -to fx2_pa1      ;# FX2 PA1/INT1# (pin 34), inferred 2026-12-17 (was 133): an FX2 output (OEA bit 1): keep it an INPUT
 
 # --- SAA7113 video port (8-bit ITU-656, 47 ohm series packs RN5/RN6; shared with the ADV7179) -----
 set_location_assignment PIN_52  -to vpo[0]       ;# U6 pin 22

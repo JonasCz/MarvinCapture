@@ -1,9 +1,10 @@
 #!/bin/sh
-# Runs every testbench of the common HDL and the pin monitor with iverilog (Icarus Verilog 12+:
+# Runs every testbench of the common HDL, the pin monitor and the PCI layer with iverilog (Icarus Verilog 12+:
 # brew install icarus-verilog) and the Python checkers. Exit status non-zero on any failure.
 # Output files go to fpga/sim/out/. Takes about 2-3 minutes.
 #   fpga/sim/run.sh            all benches
-#   fpga/sim/run.sh quick      skip the second seed / flag-delay variant of tb_stream
+#   fpga/sim/run.sh quick      skip the second seed / flag-delay variant of tb_stream and the
+#                              fast/slow DEVSEL# variants of tb_pci
 set -u
 here="$(cd "$(dirname "$0")" && pwd)"
 c="$here/../common"
@@ -70,6 +71,19 @@ echo "== pin monitor image (tb_pinmon)"
 bench tb_pinmon tb_pinmon.log "$here/tb_pinmon.v" "$p/pinmon.v" "$c/crc32_8.v" "$c/rec_fifo.v" "$c/pkt_in.v" \
     "$c/i2c_slave.v" "$c/regs_common.v" "$c/testsrc.v" "$c/fx2_model.v"
 check check_pinmon python3 "$here/check_pinmon.py" pinmon_packets.txt pinmon_i2c.txt
+
+echo "== PCI layer (tb_pci: tunnel master, arbiter, target, FW3226 model, contention checker)"
+pci_bench() {   # name, then extra iverilog arguments (the path may contain spaces: no word splitting)
+    n=$1; shift
+    bench "$n" "$n.log" "$@" "$here/tb_pci.v" "$here/pci_model.v" "$c/pci_core.v" "$c/pci_master.v" \
+        "$c/pci_arb.v" "$c/pci_target.v"
+}
+pci_bench tb_pci_scramble -Ptb_pci.SCRAMBLE=1
+pci_bench tb_pci
+if [ "${1:-}" != "quick" ]; then
+    pci_bench tb_pci_fast -Ptb_pci.DEVSEL_CLK=1 -Ptb_pci.TW=0
+    pci_bench tb_pci_slow -Ptb_pci.DEVSEL_CLK=3 -Ptb_pci.TW=3
+fi
 
 echo "$summary"
 if [ $fail -ne 0 ]; then echo "SIM FAIL"; exit 1; fi

@@ -1,0 +1,184 @@
+// pci_target: the FPGA as "host memory" for the FW3226's DMA (docs/handoff/phase1-pci.md section 5).
+//
+// Claims memory cycles (Memory Read 0110, Write 0111, Read Multiple 1100, Read Line 1110, Write and
+// Invalidate 1111) with addr[31:18] == TGT_BASE[31:18], medium DEVSEL# (sampled at A+2), while `en`
+// (the FW3226 may be mastering and the target is enabled). Regions by addr[17:16]:
+//   0  synthesized: read data from the image through syn_addr / syn_data (descriptors made of
+//      constants and registers); writes forwarded as events
+//   1  RAM: one M4K (2^RAM_AW quadlets, mirrored over the region), read and written by the chip;
+//      writes are stored AND forwarded as events; the host fills it through the tunnel (loc_*)
+//   2  write-through: writes forwarded as events, reads return 0
+//   3  not claimed (the FW3226 sees a master abort)
+// Every data phase is the last one: TRDY# and STOP# are asserted together (disconnect with data),
+// so a burst becomes a series of single-quadlet transactions. A write is accepted only when the
+// event slot is free (else Retry: STOP# without TRDY#, nothing lost); the slot is emptied by the
+// core's record serializer (ev_take). Reads take one wait state (RAM latency).
+// Outputs are registers (IOE output registers in a fit). DEVSEL#/TRDY#/STOP# are driven high for
+// one clock before they are released (sustained tri-state); AD is driven on reads only, from the
+// clock after the turnaround (A+1) until the clock after the last data phase.
+module pci_target #(
+    parameter [31:0]  TGT_BASE = 32'h0100_0000,
+    parameter integer RAM_AW   = 7
+) (
+    input  wire        clk,
+    input  wire        rst,
+    input  wire        kill,
+    input  wire        en,
+    // pins (raw, sampled at the edge)
+    input  wire [31:0] ad_i,
+    input  wire [3:0]  cbe_i,
+    input  wire        frame_n,
+    input  wire        irdy_n,
+    output reg  [31:0] ad_o,
+    output reg         ad_oe,
+    output reg         trdy_o,
+    output reg         trdy_oe,
+    output reg         devsel_o,
+    output reg         devsel_oe,
+    output reg         stop_o,
+    output reg         stop_oe,
+    // synthesized region
+    output reg  [15:2] syn_addr,          // valid from the edge after the address phase
+    input  wire [31:0] syn_data,          // needed one clock later
+    // local RAM port (tunnel ops 4/5; only while the target is idle)
+    input  wire        loc_we,
+    input  wire        loc_re,
+    input  wire [RAM_AW-1:0] loc_addr,
+    input  wire [31:0] loc_wdata,
+    output wire [31:0] loc_rdata,
+    // event slot (one DMA write quadlet)
+    output reg         ev_valid,
+    input  wire        ev_take,
+    output reg  [31:0] ev_addr,
+    output reg  [3:0]  ev_be,
+    output reg  [31:0] ev_data,
+    // counters
+    output reg  [15:0] n_reads,
+    output reg  [15:0] n_writes,
+    output reg  [15:0] n_retries,
+    output wire        active
+);
+    localparam T_IDLE = 3'd0, T_DEC = 3'd1, T_RD1 = 3'd2, T_DATA = 3'd3, T_END = 3'd4, T_WAIT = 3'd5;
+    reg [2:0]  st;
+    reg [31:0] addr;
+    reg [3:0]  cmd;
+    reg        frame_q, irdy_q;          // previous edge
+    reg        wr;
+    assign active = (st != T_IDLE);
+
+    // ---------------------------------------------------------------- RAM (simple dual port)
+`ifdef __ICARUS__
+    reg [31:0] ram [0:(1 << RAM_AW) - 1];
+`endif
+    reg [31:0] ram_q;
+    wire       t_xfer  = (st == T_DATA) && !irdy_n && !trdy_o;
+    wire       t_ramwr = t_xfer && wr && (addr[17:16] == 2'd1);
+    wire [RAM_AW-1:0] wa = loc_we ? loc_addr : addr[RAM_AW+1:2];
+    wire [31:0]       wd = loc_we ? loc_wdata : ad_i;
+    wire [3:0]        wb = loc_we ? 4'hf : ~cbe_i;
+    wire [RAM_AW-1:0] ra = loc_re ? loc_addr : addr[RAM_AW+1:2];
+`ifdef __ICARUS__
+    // simulation model of the M4K below
+    always @(posedge clk) begin
+        if (loc_we || t_ramwr) begin
+            if (wb[0]) ram[wa][7:0]   <= wd[7:0];
+            if (wb[1]) ram[wa][15:8]  <= wd[15:8];
+            if (wb[2]) ram[wa][23:16] <= wd[23:16];
+            if (wb[3]) ram[wa][31:24] <= wd[31:24];
+        end
+        ram_q <= ram[ra];
+    end
+`else
+    // Quartus 11.0 does not infer byte enables from Verilog-2001: one M4K, simple dual port, x32
+    // with byte enables, read address registered, output unregistered (same timing as above)
+    wire [31:0] ram_qw;
+    always @(*) ram_q = ram_qw;
+    altsyncram #(
+        .operation_mode("DUAL_PORT"), .intended_device_family("Cyclone"), .ram_block_type("M4K"),
+        .width_a(32), .widthad_a(RAM_AW), .numwords_a(1 << RAM_AW), .width_byteena_a(4),
+        .width_b(32), .widthad_b(RAM_AW), .numwords_b(1 << RAM_AW),
+        .address_reg_b("CLOCK0"), .outdata_reg_b("UNREGISTERED"),
+        .read_during_write_mode_mixed_ports("DONT_CARE"), .lpm_type("altsyncram")
+    ) u_ram (
+        .clock0(clk), .wren_a(loc_we || t_ramwr), .address_a(wa), .data_a(wd), .byteena_a(wb),
+        .address_b(ra), .q_b(ram_qw));
+`endif
+    assign loc_rdata = ram_q;
+
+    wire mem_cmd = (cbe_i == 4'b0110) || (cbe_i == 4'b0111) || (cbe_i == 4'b1100) ||
+                   (cbe_i == 4'b1110) || (cbe_i == 4'b1111);
+    wire hit = (addr[31:18] == TGT_BASE[31:18]) && (addr[17:16] != 2'd3);
+
+    // synthesis translate_off
+    initial begin
+        st = T_IDLE; ad_oe = 1'b0; trdy_oe = 1'b0; devsel_oe = 1'b0; stop_oe = 1'b0;
+        trdy_o = 1'b1; devsel_o = 1'b1; stop_o = 1'b1; ev_valid = 1'b0; frame_q = 1'b1; irdy_q = 1'b1;
+    end
+    // synthesis translate_on
+
+    always @(posedge clk) begin
+        frame_q <= frame_n;
+        irdy_q  <= irdy_n;
+        if (ev_take) ev_valid <= 1'b0;
+        if (rst || kill) begin
+            st <= T_IDLE; ad_oe <= 1'b0; trdy_oe <= 1'b0; devsel_oe <= 1'b0; stop_oe <= 1'b0;
+            trdy_o <= 1'b1; devsel_o <= 1'b1; stop_o <= 1'b1;
+            if (rst) begin ev_valid <= 1'b0; n_reads <= 16'd0; n_writes <= 16'd0; n_retries <= 16'd0; end
+        end else case (st)
+        T_IDLE: begin
+            // address phase: FRAME# asserted now, bus idle at the previous edge
+            if (!frame_n && frame_q && irdy_q) begin
+                addr <= ad_i; syn_addr <= ad_i[15:2];
+                wr <= cbe_i[0];
+                st <= (en && mem_cmd) ? T_DEC : T_WAIT;
+            end
+        end
+        T_DEC: begin                         // edge A+1: claim (DEVSEL# sampled at A+2)
+            if (hit) begin
+                devsel_o <= 1'b0; devsel_oe <= 1'b1;
+                trdy_oe <= 1'b1; stop_oe <= 1'b1;
+                if (wr) begin
+                    stop_o <= 1'b0;          // disconnect with data, or retry
+                    if (!ev_valid || ev_take) trdy_o <= 1'b0;
+                    else n_retries <= n_retries + 16'd1;
+                    st <= T_DATA;
+                end else begin
+                    ad_oe <= 1'b1;           // after the turnaround clock (A..A+1)
+                    st <= T_RD1;
+                end
+            end else st <= T_WAIT;
+        end
+        T_RD1: begin                         // edge A+2: RAM data (read at A+1) available
+            case (addr[17:16])
+            2'd0:    ad_o <= syn_data;
+            2'd1:    ad_o <= ram_q;
+            default: ad_o <= 32'd0;
+            endcase
+            trdy_o <= 1'b0; stop_o <= 1'b0;
+            st <= T_DATA;
+        end
+        T_DATA: begin
+            if (t_xfer) begin
+                trdy_o <= 1'b1;              // one quadlet per transaction
+                if (wr) begin
+                    ev_valid <= 1'b1; ev_addr <= addr; ev_be <= ~cbe_i; ev_data <= ad_i;
+                    n_writes <= n_writes + 16'd1;
+                end else n_reads <= n_reads + 16'd1;
+            end
+            // last data phase complete (FRAME# deasserted, IRDY# asserted, TRDY# or STOP#), or the
+            // master went away (bus idle)
+            if ((frame_n && !irdy_n && (t_xfer || !stop_o)) || (frame_n && irdy_n)) begin
+                devsel_o <= 1'b1; trdy_o <= 1'b1; stop_o <= 1'b1; ad_oe <= 1'b0;
+                st <= T_END;
+            end
+        end
+        T_END: begin                         // signals were driven high for one clock
+            devsel_oe <= 1'b0; trdy_oe <= 1'b0; stop_oe <= 1'b0;
+            st <= T_IDLE;
+        end
+        default: begin                       // T_WAIT: not ours; wait for the bus to go idle
+            if (frame_n && irdy_n) st <= T_IDLE;
+        end
+        endcase
+    end
+endmodule
