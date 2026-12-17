@@ -1,0 +1,200 @@
+# Own bitstreams for every mode: plan
+
+Date: 2026-12-17. Status: plan only, nothing built beyond `fpga/rawcap`. Facts about the board:
+[fpga-own-design.md](fpga-own-design.md). Facts about the vendor design: [../protocol.md](../protocol.md),
+[playout-feasibility.md](playout-feasibility.md), [analog-playout-re.md](analog-playout-re.md). Architecture
+review by a Fable advisor is folded in. Guesses are marked **(guess)**.
+
+**Principle:** the vendor design gives us facts (pins, chip set-up, what works), not a model. The FPGA, the
+FX2 firmware and the USB format are designed for what our host app needs. There is no compatibility
+with the vendor protocol in either direction.
+
+## 1. Decisions taken
+
+| Topic | Decision |
+|---|---|
+| FX2 firmware | Our own, **RAM-loaded only** (vendor request 0xA0, as the Deluxe path in `pinnacle_fx2.c` already does). The EEPROM is never written. The serial/GUID is still read from the EEPROM (24LC64 at I2C 0x51) and exposed as today |
+| RAM | Cyclone I has no LUT-RAM. All buffering is the 13 M4K (6.5 KB as bytes; the 9th bits are used as tag bits). Rule: **no M4K for anything but stream buffers**: descriptors are synthesized from logic, commands are read straight from the FX2 FIFO. LEs are not minimised for their own sake: they only have to fit and meet timing |
+| Images | **Three** (decided 2026-12-17): **"dv"** (1394: DV/HDV capture + playout + async/AV/C, shared PCI layer), **"acap"** (analog capture: SAA7113 BT.656 and raw mode, mode register) and **"aplay"** (analog playout). Shared HDL where it makes sense (`fpga/common`: packetizer, CRC, I2C slave, FX2 FIFO, AC'97). Three images leave LEs free for compression in acap |
+| Design identity | Every image can be identified both ways: a design-id/version register at 0xf0, and the design id + version in **every** IN packet header (section 2), so the host knows from the stream alone what is loaded |
+| Compression | Lossless compression in the FPGA where it pays: acap (BT.656 and raw). It also stretches the FX2/FPGA buffers in time during host stalls. Not for DV/HDV (already compressed); there the goal is minimum framing overhead instead (section 4, phase 2) |
+| Packet check | u32 sequence counter + **CRC-32** per packet |
+| Sync loss | **Audio-clock timeline**: the FPGA sends every line the decoder emits, tagged; the host counts frame slots from the audio sample count and repeats the last good frame for any slot without a complete good frame |
+| Analog capture content | Active video only (720 x 576/480, 4:2:2, 8 bit). The line window is a register, so VBI lines can be added later without new logic |
+| rawcap | Merged into the analog image as a mode |
+| Encoder pins | Found with the pin-monitor design (section 4, phase 0) |
+| Specs | OHCI 1.1, IEEE 1394a, IEC 61883 are in `/Volumes/MediaArchive/shared_dev_temp/dv-standards`; PCI 2.2 in `../pci-standards`; chip datasheets in `docs/datasheets` |
+| USB transfer type | **Bulk only** (decided 2026-12-17). Isochronous is not pursued; section 3 keeps the reasoning |
+
+## 2. Common stream format
+
+**IN (device to host), every stream:** fixed 512-byte packets, aligned to USB packets (AUTOIN, no PKTEND).
+
+| Bytes | Field |
+|---|---|
+| 0 | b7:4 stream type (1394 iso, 1394 event/async, video, audio, raw, status), b3:0 flags (overflow since the last packet, ...) |
+| 1 | b7:4 design id (dv / acap / aplay / test images), b3:0 format version |
+| 2-5 | u32 sequence, per stream (22 h to wrap at the raw rate) |
+| 6-7 | b9:0 offset of the first record start in this packet (0x3ff = none), b15:10 saturating count of records dropped |
+| 8-507 | continuous record stream; records carry their own length. A pad record fills a packet flushed by a ~1 ms timer |
+| 508-511 | CRC-32 over bytes 0-507 |
+
+No end marker: fixed length + CRC make it redundant. The pointer field means a lost packet costs the
+records in it, not the rest of the frame. The CRC covers what USB's CRC doesn't: the FD bus to the FX2,
+clock-domain FIFOs and the PCI path.
+
+**OUT (playout):** bulk OUT can't lose data and the FPGA only reads when it has room, so: a plain record
+stream `[magic][flags + seq8][u16 length/tag][payload]`. A wrong magic or seq sets a sticky framing error
+and the FPGA discards until the host resets the stream. Status (underruns, fill level, errors) comes back
+on an IN endpoint, which our own FX2 firmware provides in every mode.
+
+**Registers:** I2C slave at 0xf0 as today, plus a design-id/version register in every image (the host
+refuses an image it doesn't expect).
+
+## 3. USB: bulk or isochronous
+
+| | Bulk | Isochronous (high-speed, high-bandwidth) |
+|---|---|---|
+| Max rate | FX2 ceiling: 30 MB/s at IFCLK 30 MHz, about 40 MB/s at 48 MHz | 3 x 1024 bytes per microframe = 24.576 MB/s, and that bandwidth is reserved on the bus |
+| Errors on the wire | retried by the host controller | lost (no retry). The wire is rarely the cause: with a good cable that is about 1e-12 BER |
+| Host late | data backs up into FX2 + FPGA buffers, then drains with the 30-50 % headroom above the stream rate; overflow is counted by the FPGA | no catch-up: a missed service interval is lost. But the controller runs a queued schedule by itself, so it is the same "keep enough transfers queued" duty as bulk |
+| Other devices on the bus | can starve us (a webcam's iso reservation comes first) | guaranteed bandwidth; the device may be refused if the bus is too full |
+| OS support | trivial everywhere | libusb/macOS fine; WinUSB only Windows 8.1+; Android's Java USB API has none (needs usbfs through libusb with the fd) |
+
+What others do: most consumer USB 2.0 capture sticks (em28xx, stk1160, usbtv, UVC webcams) use
+isochronous; em28xx also has a bulk mode and some products ship with it. Devices that send compressed
+streams (HD PVR and similar) use bulk. **(Guess, from memory, not checked.)** Loss on iso in practice is
+mostly host-side: some xHCI controllers and some SoC controllers (Raspberry Pi's dwc_otg is known for it)
+miss microframes under load; on a good PC it is rare.
+
+Why the vendor probably chose bulk: more throughput, the Windows driver is simpler, and bulk errors get
+retried. Our measurement: rawcap at 27.6 MB/s through a hub for 60 s with no drops, on bulk.
+
+**Rawcap and the iso ceiling (about 24.0 MB/s of payload after our 12 bytes per 512):**
+
+| Rawcap stream | Rate | Fits iso? |
+|---|---|---|
+| S-Video (Y and C), 8 bit | 27.0 MB/s | no |
+| S-Video, 7 bit | 23.6 MB/s | just (2 % margin: too tight) |
+| S-Video, 6 bit | 20.3 MB/s | yes |
+| Composite (one byte per pair), 8 bit | 13.5 MB/s | yes |
+| S-Video, blanking at lower resolution | about 24 MB/s at 8 bit **(guess)** | marginal. Burst and the sync edge must keep full resolution (the software decoder uses both), so only the sync tip and the back porch can be thinned. That needs a line-sync detector in the FPGA |
+| S-Video, lossless DPCM + Rice code | typically 1.5-2x smaller **(guess)** | usually, but noise (a blank VHS) is the worst case and needs a fallback. A few hundred LEs |
+
+**Decision: bulk only.** No iso alt setting, no study. Instead, lossless compression in acap (section 4,
+phase 4) cuts the rate and makes the buffers last longer in a host stall. Separately, an **IFCLK of 48 MHz** in the analog
+image raises the bulk ceiling from 30 to about 40 MB/s, which gives rawcap 8-bit S-Video real headroom.
+Check first that the FW3226 tolerates a 48 MHz PCLK while held in reset (PCLK = IFCLK on this board).
+
+## 4. Phases (one subagent each, in order)
+
+Each phase ends with a hardware test on the two boxes (700: analog out, FireWire to the 500; 500: analog
+in), a doc update and a commit. Every image goes through the `solve_coded.py classify` lint before it is
+loaded.
+
+### Phase 0: platform (before PCI)
+
+- **FX2 firmware** (RAM-loaded): slave FIFO, endpoint set per mode (an IN status endpoint everywhere, big
+  quad/1024-byte buffers on the stream endpoints), the config channel opcodes the host uses (I2C master,
+  reset lines, loader), EEPROM serial read, IFCLK 30/48 MHz (bulk only). FPGA loading
+  stays on PD4-PD7. Host: download it, then re-open, as the Deluxe path does.
+- **Common HDL blocks** with simulation (iverilog/Verilator in the VM): IN packetizer + CRC-32, OUT record
+  parser, I2C slave and register file, FX2 slave-FIFO model, later a PCI bus model with a contention checker.
+- **Pin monitor / logic analyser image**: all pads inputs, per-pad level + edge counter, a triggered trace
+  of ~40 pads into the M4Ks. Uses: confirm FD/IFCLK on the **500** (first own image there), find the
+  ADV7179 clock/sync/data pins (render set-up over I2C from the host, encoder register writes, bars), see
+  whether the PCI lines float or are pulled up with PRST# released.
+- Host: load an arbitrary .rbf per mode (CLI/dev option), and a test tool for the new packet format.
+
+### Phase 1: shared PCI layer
+
+- FPGA = PCI host, arbiter (GNT# parked on the FW3226) and target. All PCI pins in IOE registers,
+  single-quadlet reads with disconnect, burst writes accepted, PAR not driven (parity checks stay off).
+- **Master = a transaction tunnel:** a host command is {PCI command, address, data}; the FPGA runs one cycle
+  and replies. The host does configuration and all OHCI register access; the FPGA has no init sequencer.
+- **AD bit order:** a config read of register 0 with a one-hot address works whatever the permutation;
+  try each AD pad as IDSEL, the one that answers with DEVSEL# is it; unscramble with the known IDs, class
+  0x0C0010, the six measured anchors and walking ones through writable registers.
+- **Target ("host memory")**, three regions, 2-3 address bits of decode: synthesized descriptors (constants
+  + a few registers), one M4K of real RAM (AT descriptors and packet, config ROM), and write-through
+  (every chip DMA write goes to USB: iso data to the stream, everything else as event records).
+- No interrupts: IntMask = 0, INTA# (shared with FX2 PA7) never asserts. The host learns of bus resets from
+  the forwarded self-ID buffer and polls IntEvent.
+- Port the host's 1394 stack (`pinnacle_1394.c` and friends) onto the tunnel. Tests: link up, self-ID,
+  each box reads the other's config ROM, an AT/AR round trip, a bus reset during traffic.
+
+### Phase 2: DV/HDV capture
+
+- IR into the FPGA: start with buffer-fill + isochHeader (known to work on this chip), committing whole
+  packets only; then try packet-per-buffer (less logic). Back-pressure by PCI Retry, so the FW3226's own
+  4 KB IR FIFO becomes extra buffer.
+- Strip the OHCI header/trailer and the empty CIP-only packets. **Minimise the overhead** (owner's
+  priority): the CIP header's information (FMT for DV/HDV switches, DBC for 1394-side loss) must reach the
+  host, but not 8 bytes per packet. Idea to evaluate: the FPGA checks DBC continuity and FMT/DBS itself and
+  sends a short record tag (1-2 bytes: length class + "as expected") per packet, and the full CIP header
+  only when something changes or breaks (DBC jump, FMT switch, first packet). SYT and the cycle time are
+  not needed for capture (send them only on change or every Nth packet if the host wants timing). Target:
+  well under 1 % framing overhead inside the 512-byte packets, plus the 12-byte packet header/CRC (2.3 %).
+  Vendor: about 15 % plus empty packets.
+- Async (AV/C, deck control) runs on its own FIFO and endpoint, so the vendor's "command channel blocks
+  while EP 0x88 has a backlog" goes away.
+- Tests: a camcorder or deck against a vendor-image capture of the same tape, byte-compared; forced host
+  stalls of 1/5/20 ms give counted whole-packet loss, never misalignment; a DV/HDV switch; an hours-long soak.
+
+### Phase 3: DV/HDV playout (+ the virtual deck)
+
+- The host sends `[len][CIP + payload]` records, empty packets included; DBC/SYT are its job.
+- The IT buffer is a ring in M4K (shared with the IR buffer, re-allocated by mode); synthesized OUTPUT_MORE_
+  IMMEDIATE + OUTPUT_LAST descriptors point into it. A packet is freed on its status writeback.
+- Flow control: the FPGA stops reading the OUT endpoint, the FX2 NAKs. Pacing is the 1394 cycle clock.
+  Start with cycleMatch for a known first cycle (**guess** that the FW3226 honours it).
+- Underrun: send a zero-length packet for that cycle, count it, report it; never let the context run dry.
+- The AT response context (virtual deck answering AV/C) is in this image from the start.
+- Tests: 700 transmits, 500 captures (vendor image first, then ours); a camcorder in VTR mode; forced underruns.
+
+### Phase 4: analog capture image "acap" (SAA7113 BT.656 + raw mode + compression)
+
+- Line records: parse EAV/SAV, send per active line `[F, V, line in field, flags] + 1440 bytes`. Long lines
+  truncated, short ones padded with 0x00 (illegal in video) and flagged. No gating on "field complete".
+- Field-start records carry a 32-bit IFCLK time stamp (crystal, always running).
+- Overflow drops whole lines, counted.
+- Audio: its own endpoint, FIFO and sequence, priority on the FD bus, packets by sample count (e.g. 120
+  stereo samples), time-stamped. So it flows with no video, with video overflow and through sync loss.
+- Host: frame slots from the audio sample count (exactly 1920 PAL / 1601.6 NTSC per frame); a slot without
+  a complete good frame repeats the last good one. Never a dropped slot.
+- Raw mode (rawcap) as a mode of the same image, now in the common packet format.
+- **Lossless compression** for both modes, chosen by register: per-component DPCM (left neighbour, or
+  a median/MED predictor) + Golomb-Rice codes with an adaptive k per short block, and an escape to raw
+  for blocks that don't compress (bounded worst case, e.g. noise on a blank tape). Expected 1.5-2x
+  **(guess; measure on real captures first: prototype the coder on the host against existing rawcap and
+  BT.656 recordings before writing HDL)**. Host decoding must be cheap enough for Android. Line/record
+  boundaries reset the predictor so a lost USB packet costs only its records.
+- Audio: measured locked to LLC with rawcap on a nominal source; still re-check with an off-speed VCR.
+- The 48 MHz IFCLK.
+- Tests: rawcap's test pattern, line numbering and field order on a still, VCR stop/start/unplug (audio 100 %
+  continuous, zero uncounted frames), forced stalls, an off-speed source.
+
+### Phase 5: analog playout image "aplay" (700/710 only; the 500/510 have no encoder)
+
+- The FPGA generates the full BT.656 raster on LLC (free-running from the SAA7113 crystal, VPO tri-stated
+  over I2C). The ADV7179 takes timing from EAV/SAV (vendor TR0 set-up), so only its clock and reset matter.
+  If LLC isn't the encoder's clock, the PLL makes 27 MHz from IFCLK.
+- Host lines are tagged with timeline position; late lines are dropped, early ones wait, so the picture
+  never shifts. Underrun: replay the last line (still in the ring) and count it.
+- Audio: records with a first-sample index; play, pad with silence or discard against a running sample
+  counter, so A/V sync survives an underrun without the host.
+- Tests: 700 out into 500 in, bars and a frame-counter pattern, forced underruns, a flash-and-beep clip.
+
+## 5. Risks
+
+- **PCI bus contention** during bring-up: simulation with a contention checker, the lint, drive only
+  after an observed idle, a small trace buffer in early PCI images.
+- **FW3226 behaviour** under Retry, disconnect-every-read, cycleMatch and packet-per-buffer: untested on this
+  chip. Buffer-fill is the known-good fallback.
+- **IFCLK reaches the FPGA twice** (16 and 92): use one global, constrain against it; C8 timing needs IOE
+  registers.
+- **Our FX2 firmware** replaces unknowns (flags per alt, PA1, PA7, the "2 writes then NAK" behaviour) with
+  our own choices, but it is new code: a bad build means a power cycle, never a brick (RAM only).
+- **The 500** is assumed wired like the 700; the pin monitor confirms it before anything drives.
+- **Audio locked to LLC**: measured with rawcap on a nominal source; the off-speed check is in phase 4.
+- **6.5 KB is ~0.3 ms of analog video**: reliability still rests on the host keeping transfers queued.
