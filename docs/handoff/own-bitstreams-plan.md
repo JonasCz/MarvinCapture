@@ -13,7 +13,7 @@ with the vendor protocol in either direction.
 
 | Topic | Decision |
 |---|---|
-| FX2 firmware | Our own, **RAM-loaded only** (vendor request 0xA0, as the Deluxe path in `pinnacle_fx2.c` already does). The EEPROM is never written. The serial/GUID is still read from the EEPROM (24LC64 at I2C 0x51) and exposed as today |
+| FX2 firmware | **The vendor EEPROM firmware stays** (decided 2026-12-17, replaces "our own, RAM-loaded"): it cannot run host code ([fx2-vendor-firmware.md](fx2-vendor-firmware.md) section 11) and the EEPROM is never written. Streams use alt 3, **EP2 and EP6 together** (alternating where both have room; 2 x 2 KB quad AUTOIN = all 4 KB of FX2 buffer, twice the slack for polling gaps, no change to how often the host must read), playout alt 2 (EP2/EP6 OUT quad). IFCLK stays 30 MHz (IFCONFIG is the firmware's), status travels as a stream type in the same packets. Spec: [stream-format.md](stream-format.md) |
 | RAM | Cyclone I has no LUT-RAM. All buffering is the 13 M4K (6.5 KB as bytes; the 9th bits are used as tag bits). Rule: **no M4K for anything but stream buffers**: descriptors are synthesized from logic, commands are read straight from the FX2 FIFO. LEs are not minimised for their own sake: they only have to fit and meet timing |
 | Images | **Three** (decided 2026-12-17): **"dv"** (1394: DV/HDV capture + playout + async/AV/C, shared PCI layer), **"acap"** (analog capture: SAA7113 BT.656 and raw mode, mode register) and **"aplay"** (analog playout). Shared HDL where it makes sense (`fpga/common`: packetizer, CRC, I2C slave, FX2 FIFO, AC'97). Three images leave LEs free for compression in acap |
 | Design identity | Every image can be identified both ways: a design-id/version register at 0xf0, and the design id + version in **every** IN packet header (section 2), so the host knows from the stream alone what is loaded |
@@ -94,10 +94,7 @@ loaded.
 
 ### Phase 0: platform (before PCI)
 
-- **FX2 firmware** (RAM-loaded): slave FIFO, endpoint set per mode (an IN status endpoint everywhere, big
-  quad/1024-byte buffers on the stream endpoints), the config channel opcodes the host uses (I2C master,
-  reset lines, loader), EEPROM serial read, IFCLK 30/48 MHz (bulk only). FPGA loading
-  stays on PD4-PD7. Host: download it, then re-open, as the Deluxe path does.
+- ~~**FX2 firmware** (RAM-loaded)~~: dropped, the vendor firmware stays (see the decision below).
 - **Common HDL blocks** with simulation (iverilog/Verilator in the VM): IN packetizer + CRC-32, OUT record
   parser, I2C slave and register file, FX2 slave-FIFO model, later a PCI bus model with a contention checker.
 - **Pin monitor / logic analyser image**: all pads inputs, per-pad level + edge counter, a triggered trace
@@ -120,8 +117,43 @@ Deluxe-style download does not apply as is. What is known so far:
   writing CPUCS. The two images differ in the PID and the serial. The 1394 GUID is at EEPROM 0x1FE8,
   outside the code, so our own firmware (or the host) can read it with the same random read.
 
-Open: how to start our own firmware without writing the EEPROM. This is the owner's decision (see the
-status report); until then phase 0 continues with the vendor firmware, as rawcap does (alt 3, EP 0x82).
+**Decided (owner, 2026-12-17): no own FX2 firmware.** The vendor firmware stays; one stream gets the
+FX2's whole 4 KB by alternating EP2/EP6 (above). The 48 MHz IFCLK is dropped with it (IFCONFIG is the
+firmware's): the bulk ceiling stays 30 MB/s.
+
+#### Phase 0 work plan (2026-12-17)
+
+Interface contract: [stream-format.md](stream-format.md) (packet, records, EP alternation, common
+registers 0x00-0x1f). Steps:
+
+1. **Lint gate** `scripts/re/lint_rbf.py IMAGE.rbf ALLOW` runs `solve_coded.py classify` in the VM and
+   fails if any pad outside the image's allow-list is not an input/unused (modes U, I, R, P with an exact
+   match). Every `fpga/<image>/build.sh` runs it and writes `out/<image>.rbf.lint` (the file's CRC-32);
+   the host test tool refuses an image without a matching `.lint` file unless forced.
+2. **Common HDL** in `fpga/common` (Verilog-2001, Quartus 11.0 + iverilog): `crc32_8.v`, `rec_fifo.v`
+   (M4K record FIFO with commit/drop), `pkt_in.v` (multi-stream IN packetizer: header, offset, pad/flush,
+   CRC, EP2/EP6 alternation, FX2 write side), `i2c_slave.v` + `regs_common.v` (registers 0x00-0x1f),
+   `testsrc.v` (test records), `rec_out.v` (OUT record parser for phases 3/5), `fx2_model.v` (simulation:
+   quad buffers per EP, flags, a host that drains with stalls). Testbenches in `fpga/sim`, run by
+   `fpga/sim/run.sh` with iverilog on the Mac; they check every packet (CRC, sequence, offsets, records)
+   against the spec, including forced host stalls and overflow.
+3. **Pin monitor image** `fpga/pinmon` (design id 0xD). Drives only FD 144/1-7, 127, 128, 130, 131, 132 and
+   143 (open drain): the allow-list of rawcap and of the vendor capture image, which every model loads.
+   Per monitored pad (all other user pads): synchronised level + 8-bit edge counter; frequency meters for
+   CLK1 (LLC), CLK2 (BIT_CLK), CLK3 (PCI clock) and one register-selected pad; a triggered trace of 36 pads
+   (four hard-wired groups) into 8 M4K (1024 samples, IFCLK / n, pre-trigger). Snapshots go out every
+   1 ms as monitor records and are also readable over I2C, so alt 1 (PRST# released) can be checked too.
+   Includes the test source for rate tests.
+4. **Host:** `src/engine/pin_fpkt.{c,h}` (pure C: CRC-32, packet check, per-stream reassembly into records,
+   loss counting, EP2/EP6 merge, image load with the lint check) with tests in `tests/engine`; dev tool
+   `MarvinFpgaTool` (`src/cli/marvin_fpga.c`): `load`, `regs`/`rd`/`wr`, `stream` (stats + record dump),
+   `rate` (test source, forced stalls), `pinmon` (levels, edge rates, frequencies), `trace` (VCD file).
+5. **Review** (Fable) of the HDL and the image's pad usage before it goes on hardware.
+6. **Hardware tests**, the 500 first: the pin monitor loads, packets arrive with good CRC on both
+   endpoints (confirms FD and IFCLK on the 500); 142/143 toggle with I2C traffic; 134 follows opcode
+   03/04 0xf0; LLC/BIT_CLK frequencies; PCI pads with PRST# low and high (alt 1); rate test (expect
+   ~27-28 MB/s) and forced stalls give counted whole-packet loss only. On the 700: the ADV7179 pins
+   (54, 56, 58, 60, 62) while the host writes encoder registers.
 
 ### Phase 1: shared PCI layer
 

@@ -42,6 +42,9 @@
 - [handoff/analog-playout-re.md](handoff/analog-playout-re.md), [handoff/adv717x-reference.md](handoff/adv717x-reference.md): the reverse engineering and the ADV7179 encoder reference behind it.
 - [handoff/playout-feasibility.md](handoff/playout-feasibility.md): the vendor-driver analysis behind it (isochronous
   transmit on EP 0x06, AV/C target), analog playout; the device side has not run on hardware.
+- [handoff/fx2-vendor-firmware.md](handoff/fx2-vendor-firmware.md): the 500/700-USB FX2 EEPROM
+  firmware disassembly: EP0/EP1 protocol, FPGA loader, port pins, and why our own FX2 code
+  cannot be loaded through it.
 
 **Elsewhere**
 
