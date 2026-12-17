@@ -106,6 +106,23 @@ loaded.
   whether the PCI lines float or are pulled up with PRST# released.
 - Host: load an arbitrary .rbf per mode (CLI/dev option), and a test tool for the new packet format.
 
+**Finding (2026-12-17): the FX2 core's 0xA0 loader is not reachable on the 500/700.** With the vendor
+EEPROM firmware running, 0xA0 requests are answered by that firmware (RENUM = 1): reads of CPUCS
+(0xE600) return 0xf4 / 0xdf and reads of 0x0000 return bytes that change between calls, so the
+Deluxe-style download does not apply as is. What is known so far:
+
+- The vendor config opcode `02 a nr nw sub..` is a plain I2C read (up to 60 bytes per reply). With
+  `02 a2 nr 02 hi lo` (a random read: two address bytes, no data byte, so no EEPROM write cycle) both
+  24LC64 EEPROMs were read in full. Copies, outside git (vendor copyright):
+  `/Volumes/MediaArchive/shared_dev_temp/fx2-eeprom/ee700.bin` and `ee500.bin`.
+- Layout: C2 boot header `c2 04 23 <pid> 02 00 00 41` (VID 0x2304, PID 0x0212 / 0x0213, config 0x41),
+  then the code in records of 0x3ff bytes at 0x0000 .. 0x13fb (5,581 bytes in all) and a last record
+  writing CPUCS. The two images differ in the PID and the serial. The 1394 GUID is at EEPROM 0x1FE8,
+  outside the code, so our own firmware (or the host) can read it with the same random read.
+
+Open: how to start our own firmware without writing the EEPROM. This is the owner's decision (see the
+status report); until then phase 0 continues with the vendor firmware, as rawcap does (alt 3, EP 0x82).
+
 ### Phase 1: shared PCI layer
 
 - FPGA = PCI host, arbiter (GNT# parked on the FW3226) and target. All PCI pins in IOE registers,
@@ -167,7 +184,11 @@ loaded.
   a median/MED predictor) + Golomb-Rice codes with an adaptive k per short block, and an escape to raw
   for blocks that don't compress (bounded worst case, e.g. noise on a blank tape). Expected 1.5-2x
   **(guess; measure on real captures first: prototype the coder on the host against existing rawcap and
-  BT.656 recordings before writing HDL)**. Host decoding must be cheap enough for Android. Line/record
+  BT.656 recordings before writing HDL)**. Host decoding must be cheap enough for Android.
+  **Owner (2026-12-17):** first measure how much logic is left in acap (LEs, M4K) once the capture
+  paths are in, then design the best coder that fits, creatively, not only DPCM + Rice; build it in
+  layers (predictor, context modelling, entropy coder) so it can be cut back to a simpler variant
+  when another feature needs the space. Line/record
   boundaries reset the predictor so a lost USB packet costs only its records.
 - Audio: measured locked to LLC with rawcap on a nominal source; still re-check with an off-speed VCR.
 - The 48 MHz IFCLK.
