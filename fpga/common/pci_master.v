@@ -18,6 +18,9 @@
 //   D      first edge (> A) with TRDY# or STOP# asserted, or the master-abort / watchdog limit:
 //          IRDY# = 1, AD, C/BE#, FRAME# released
 //   D+1    IRDY# released (sustained tri-state: driven high for one clock first)
+// PAR (even parity over AD[31:0] and C/BE#[3:0], one clock behind them): driven from A to A+1 for
+// the address phase; on a write from A+1 to D+1 with the data's parity; on a read released at A+1
+// (the target drives it one clock after its data).
 // Results: TRDY# with DEVSEL# = ok (read data latched at D); STOP# without TRDY# = retry (or
 // disconnect without data: same thing for a single data phase): retried automatically up to
 // RETRY_MAX times with the bus released for RETRY_GAP clocks in between (the FW3226 may need it;
@@ -84,6 +87,8 @@ module pci_master #(
     output reg         frame_oe,
     output reg         irdy_o,
     output reg         irdy_oe,
+    output reg         par_o,             // PAR (master: address phase, write data phases)
+    output reg         par_oe,
     output wire        busy,              // an entry is in progress (for the core's status)
     output wire [3:0]  state              // the state register (debug trace)
 );
@@ -102,6 +107,7 @@ module pci_master #(
     reg [2:0]  dlat;
     reg        dseen;
     reg [7:0]  res;               // result of the PCI attempt (ST_*)
+    reg        par_data;          // parity of the write data and its byte enables
 
     assign e_ready = (st == S_IDLE) && !rst;
     assign busy    = (st != S_IDLE);
@@ -111,14 +117,14 @@ module pci_master #(
     // synthesis translate_off
     initial begin
         st = S_IDLE; ad_oe = 1'b0; cbe_oe = 1'b0; frame_oe = 1'b0; irdy_oe = 1'b0;
-        frame_o = 1'b1; irdy_o = 1'b1; m_req = 1'b0; r_valid = 1'b0;
+        frame_o = 1'b1; irdy_o = 1'b1; m_req = 1'b0; r_valid = 1'b0; par_oe = 1'b0; par_o = 1'b0;
     end
     // synthesis translate_on
 
     task release_all;
         begin
             ad_oe <= 1'b0; cbe_oe <= 1'b0; frame_oe <= 1'b0; frame_o <= 1'b1;
-            irdy_o <= 1'b1;
+            irdy_o <= 1'b1; par_oe <= 1'b0;
         end
     endtask
 
@@ -127,9 +133,8 @@ module pci_master #(
         if (rst) begin
             st <= S_IDLE; m_req <= 1'b0; r_valid <= 1'b0;
             release_all; irdy_oe <= 1'b0;
-        end else if (kill && st != S_IDLE && st != S_REPLY && st != S_DELAY) begin
-            // TODO (next image build): let kill end S_DELAY too (reply status 4); pciprobe revision 1
-            // does not, so the host caps op 2 delays at 2^24 IFCLK
+        end else if (kill && st != S_IDLE && st != S_REPLY) begin
+            // (also ends a delay, op 2: since pciprobe revision 2)
             // fault: let go at once (no s/t/s courtesy: the bus is already in an unknown state)
             release_all; irdy_oe <= 1'b0; m_req <= 1'b0;
             r_status <= ST_WD; r_data <= 32'hffffffff; r_valid <= 1'b1; st <= S_REPLY;
@@ -177,12 +182,19 @@ module pci_master #(
         end
         S_ADDR: begin                     // this edge is the address phase
             frame_o <= 1'b1; irdy_o <= 1'b0; cbe_o <= ~be;
+            // PAR for the address phase, valid at A+1: even parity over AD and C/BE#
+            par_o <= ^{addr, cmd}; par_oe <= 1'b1; par_data <= ^{data, ~be};
             if (is_write) ad_o <= data; else ad_oe <= 1'b0;
             nd <= 8'd0; dseen <= 1'b0; dlat <= 3'd0;
             st <= S_DATA;
         end
         S_DATA: begin
             nd <= nd + 8'd1;              // nd + 1 = edges after A, this one included
+            // PAR from A+1: the write data's parity (held to the clock after the last data phase), or
+            // released on a read (the target drives PAR one clock after its data: turnaround)
+            if (nd == 8'd0) begin
+                if (is_write) par_o <= par_data; else par_oe <= 1'b0;
+            end
             if (!devsel_n && !dseen) begin
                 dseen <= 1'b1; dlat <= (nd >= 8'd3) ? 3'd4 : nd[2:0] + 3'd1;
             end
@@ -202,6 +214,7 @@ module pci_master #(
         end
         S_END: begin                      // IRDY# was driven high for one clock: release it
             irdy_oe <= 1'b0;
+            par_oe <= 1'b0;               // a write's PAR covered the last data phase up to here
             m_req <= 1'b0;
             r_lat[2:0] <= dseen ? dlat : 3'd0;
             if (res == ST_RETRY && !flags[0] && r_retries != RETRY_MAX[7:0]) begin

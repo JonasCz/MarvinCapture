@@ -37,6 +37,8 @@ module pci_target #(
     output reg         devsel_oe,
     output reg         stop_o,
     output reg         stop_oe,
+    output reg         par_o,             // PAR for our read data: one clock behind AD
+    output reg         par_oe,
     // synthesized region
     output reg  [15:2] syn_addr,          // valid from the edge after the address phase
     input  wire [31:0] syn_data,          // needed one clock later
@@ -113,8 +115,15 @@ module pci_target #(
     initial begin
         st = T_IDLE; ad_oe = 1'b0; trdy_oe = 1'b0; devsel_oe = 1'b0; stop_oe = 1'b0;
         trdy_o = 1'b1; devsel_o = 1'b1; stop_o = 1'b1; ev_valid = 1'b0; frame_q = 1'b1; irdy_q = 1'b1;
+        par_oe = 1'b0; par_o = 1'b0;
     end
     // synthesis translate_on
+
+    // PAR one clock behind the AD we drive (with the master's C/BE# of that clock)
+    always @(posedge clk) begin
+        par_o  <= ^{ad_o, cbe_i};
+        par_oe <= ad_oe && !rst && !kill;
+    end
 
     always @(posedge clk) begin
         frame_q <= frame_n;

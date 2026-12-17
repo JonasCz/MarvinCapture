@@ -128,7 +128,8 @@ MarvinFpgaTool pinmon --i2c --alt 1 --secs 2                 # PCI pads with PRS
 MarvinFpgaTool trace --out /tmp/i2c.vcd --group 0 --div 29 --trig-pin 143 --mode fall --pre 100
 ```
 
-**Address parity.** pciprobe drives no PAR, and the FW3226 target-aborts a cycle whose address
+**Address parity.** pciprobe revision 1 drives no PAR (revision 2 drives PAR on 129: the host sees register
+41 b6 and switches all of the following off), and the FW3226 target-aborts a cycle whose address
 parity is wrong (measured on the 500, 2026-12-17). The undriven PAR line keeps the level the FW3226
 last drove (the parity of its last read data). `pci-scan`, `pci-discover` and `pci --par` predict it
 and match each configuration address with a filler pad (the measured anchors AD15/22/23/24, ignored

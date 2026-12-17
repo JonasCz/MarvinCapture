@@ -48,7 +48,7 @@ set_location_assignment PIN_124 -to flagd        ;# FX2 PA7/FLAGD (pin 40) = als
 
 # --- FX2 GPIO ------------------------------------------------------------------------------------
 set_location_assignment PIN_134 -to fx2_pa3      ;# FX2 PA3 (pin 36): global net in the vendor designs; the 'reset 0xf0' line (opcodes 03/04)
-set_location_assignment PIN_129 -to fx2_pa1      ;# FX2 PA1/INT1# (pin 34), inferred 2026-12-17 (was 133): an FX2 output (OEA bit 1): keep it an INPUT
+# FX2 PA1/INT1# (pin 34): its FPGA pad is not known (129, inferred earlier, is PCI PAR: measured 2026-12-17)
 
 # --- SAA7113 video port (8-bit ITU-656, 47 ohm series packs RN5/RN6; shared with the ADV7179) -----
 set_location_assignment PIN_52  -to vpo[0]       ;# U6 pin 22
@@ -80,6 +80,7 @@ set_location_assignment PIN_94  -to pci_cbe_n[1]
 set_location_assignment PIN_91  -to pci_cbe_n[2]
 set_location_assignment PIN_111 -to pci_cbe_n[0]
 set_location_assignment PIN_75  -to pci_cbe_n[3]
+set_location_assignment PIN_129 -to pci_par      ;# FW3226 46 PCI_PAR, measured 2026-12-17 (the vendor ohci image drives 129)
 set_location_assignment PIN_125 -to pci_gnt_n    ;# FPGA is the arbiter; REQ# is not wired; PRST# is FX2 PD2
 set_location_assignment PIN_67  -to pci_ad[0]
 set_location_assignment PIN_68  -to pci_ad[1]
@@ -88,4 +89,5 @@ set_location_assignment PIN_109 -to pci_ad[22]
 set_location_assignment PIN_110 -to pci_ad[23]
 set_location_assignment PIN_112 -to pci_ad[24]
 # Other AD bits: the remaining ohci pads 69-74, 76-79, 82-84, 103-108, 113-114, 119-123 (order from a
-# config read, fpga-own-design.md 2.8). PAR: probably 126 (unconfirmed).
+# config read, fpga-own-design.md 2.8). PAR: 129 (measured); 126 is not PAR (it stays 1 through
+# odd-parity read data, 2026-12-17).

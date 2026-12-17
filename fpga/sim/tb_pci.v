@@ -41,16 +41,18 @@ module tb_pci;
     // ------------------------------------------------------------ bus
     wire [31:0] ad;
     wire [3:0]  cbe_n;
-    wire frame_n, irdy_n, trdy_n, devsel_n, stop_n;
+    wire frame_n, irdy_n, trdy_n, devsel_n, stop_n, par;
     pullup (frame_n); pullup (irdy_n); pullup (trdy_n); pullup (devsel_n); pullup (stop_n);
     wire gnt_n;
-    reg  inj = 0;                                // readback-fault test: overpower IRDY#
+    reg  inj = 0, inj_par = 0;                   // readback-fault tests: overpower IRDY# / PAR
     assign (supply0, supply1) irdy_n = inj ? 1'b1 : 1'bz;
 
     wire [31:0] f_ad_o, f_ad_i; wire f_ad_oe;
     wire [3:0] f_cbe_o; wire f_cbe_oe;
     wire f_frame_o, f_frame_oe, f_irdy_o, f_irdy_oe, f_trdy_o, f_trdy_oe;
-    wire f_devsel_o, f_devsel_oe, f_stop_o, f_stop_oe;
+    wire f_devsel_o, f_devsel_oe, f_stop_o, f_stop_oe, f_par_o, f_par_oe;
+    assign par = f_par_oe ? f_par_o : 1'bz;
+    assign (supply0, supply1) par = inj_par ? ~f_par_o : 1'bz;
     // pad j of the FPGA <-> true AD bit P[j]
     wire [31:0] perm_drive;
     genvar gj;
@@ -89,20 +91,21 @@ module tb_pci;
         .irdy_i(irdy_n), .irdy_o(f_irdy_o), .irdy_oe(f_irdy_oe),
         .trdy_i(trdy_n), .trdy_o(f_trdy_o), .trdy_oe(f_trdy_oe),
         .devsel_i(devsel_n), .devsel_o(f_devsel_o), .devsel_oe(f_devsel_oe),
-        .stop_i(stop_n), .stop_o(f_stop_o), .stop_oe(f_stop_oe), .gnt_o(gnt_n));
+        .stop_i(stop_n), .stop_o(f_stop_o), .stop_oe(f_stop_oe),
+        .par_i(par), .par_o(f_par_o), .par_oe(f_par_oe), .gnt_o(gnt_n));
 
-    wire m_ad, m_cbe, m_frame, m_irdy, m_trdy, m_devsel, m_stop;
+    wire m_ad, m_cbe, m_frame, m_irdy, m_trdy, m_devsel, m_stop, m_par;
     fw3226_model #(.DEVSEL_CLK(DEVSEL_CLK), .TW(TW)) fw (
         .clk(clk), .prst_n(prst_n), .ad(ad), .cbe_n(cbe_n), .frame_n(frame_n), .irdy_n(irdy_n),
-        .trdy_n(trdy_n), .devsel_n(devsel_n), .stop_n(stop_n), .gnt_n(gnt_n), .idsel(ad[IDSEL_BIT]),
+        .trdy_n(trdy_n), .devsel_n(devsel_n), .stop_n(stop_n), .par(par), .gnt_n(gnt_n), .idsel(ad[IDSEL_BIT]),
         .oe_ad(m_ad), .oe_cbe(m_cbe), .oe_frame(m_frame), .oe_irdy(m_irdy), .oe_trdy(m_trdy),
-        .oe_devsel(m_devsel), .oe_stop(m_stop));
+        .oe_devsel(m_devsel), .oe_stop(m_stop), .oe_par(m_par));
 
     reg mask = 0;
     pci_check chk (.clk(clk), .mask(mask), .ad(ad), .cbe_n(cbe_n), .frame_n(frame_n), .irdy_n(irdy_n),
-        .trdy_n(trdy_n), .devsel_n(devsel_n), .stop_n(stop_n), .gnt_n(gnt_n),
-        .oe_a({f_stop_oe, f_devsel_oe, f_trdy_oe, f_irdy_oe, f_frame_oe, f_cbe_oe, f_ad_oe}),
-        .oe_b({m_stop, m_devsel, m_trdy, m_irdy, m_frame, m_cbe, m_ad}));
+        .trdy_n(trdy_n), .devsel_n(devsel_n), .stop_n(stop_n), .gnt_n(gnt_n), .par(par),
+        .oe_a({f_par_oe, f_stop_oe, f_devsel_oe, f_trdy_oe, f_irdy_oe, f_frame_oe, f_cbe_oe, f_ad_oe}),
+        .oe_b({m_par, m_stop, m_devsel, m_trdy, m_irdy, m_frame, m_cbe, m_ad}));
 
     // ------------------------------------------------------------ command feeder
     reg [7:0] cq [0:65535]; integer cqn = 0, cqi = 0;
@@ -199,7 +202,7 @@ module tb_pci;
         // nothing driven before the PCI layer is enabled
         for (i = 0; i < 100; i = i + 1) begin
             @(posedge clk);
-            if (f_ad_oe || f_cbe_oe || f_frame_oe || f_irdy_oe || f_trdy_oe || f_devsel_oe || f_stop_oe || gnt_n !== 1'b1)
+            if (f_ad_oe || f_cbe_oe || f_frame_oe || f_irdy_oe || f_trdy_oe || f_devsel_oe || f_stop_oe || f_par_oe || gnt_n !== 1'b1)
                 fail("a pin driven before enable");
         end
         mem_rd(BAR);
@@ -312,7 +315,7 @@ module tb_pci;
             if (st != 4) fail("watchdog status");
             repeat (5) @(posedge clk);
             if (!fault) fail("fault not set by the watchdog");
-            if (f_ad_oe || f_cbe_oe || f_frame_oe || f_irdy_oe || f_trdy_oe || f_devsel_oe || f_stop_oe || gnt_n !== 1'b1)
+            if (f_ad_oe || f_cbe_oe || f_frame_oe || f_irdy_oe || f_trdy_oe || f_devsel_oe || f_stop_oe || f_par_oe || gnt_n !== 1'b1)
                 fail("pins driven while faulted");
             fw.hang = 0;
             mem_rd(BAR); if (st != 5) fail("PCI op not refused while faulted");
@@ -332,6 +335,21 @@ module tb_pci;
             if (!fault || dut.fault_code != 4'd4) fail("readback fault (IRDY#)");
             else $display("  readback fault detected, code %0d", dut.fault_code);
             ctlw(32'h9); mem_rd(BAR); if (st != 0) fail("recovery after the readback fault");
+            // ---------------- PAR readback: something else drives PAR during a write data phase
+            fork
+                mem_wr(BAR + 32'h18, 32'h12345678, 4'hf);
+                begin
+                    while (!(f_par_oe && f_irdy_oe && f_irdy_o == 1'b0 && dut.u_m.nd != 0)) @(posedge clk);
+                    mask = 1; fw.par_quiet = 1; #1 inj_par = 1; @(posedge clk); #1 inj_par = 0;
+                    repeat (10) @(posedge clk); mask = 0; fw.par_quiet = 0;
+                end
+            join
+            if (!fault || dut.fault_code != 4'd7) fail("readback fault (PAR)");
+            else $display("  PAR readback fault detected, code %0d", dut.fault_code);
+            ctlw(32'h9); mem_rd(BAR); if (st != 0) fail("recovery after the PAR readback fault");
+            if (fw.n_par_addr != 0) fail("address parity errors seen by the model");
+            $display("  parity: %0d address / %0d write-data errors seen by the model",
+                     fw.n_par_addr, fw.n_par_data);
         end
 
         repeat (50) @(posedge clk);

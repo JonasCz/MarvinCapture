@@ -2,7 +2,7 @@
 // every edge and the host's side done over I2C only (entry registers, go, reply registers), as
 // MarvinFpgaTool does it. The AD pads reach the model in a scrambled order (anchors kept), as on the
 // board before the bit order is known (docs/handoff/phase1-pci.md section 7).
-// Covered: identity registers; FX2 pads constant 0; no PCI pad driven before the layer is enabled
+// Covered (revision 2: PAR driven on 129 and checked by the model and pci_check): identity registers; FX2 pads constant 0; no PCI pad driven before the layer is enabled
 // (and GNT# only while enabled); refusal while disabled; park/target bits masked; IDSEL scan,
 // unscrambled IDs, class code, BAR0 sizing through the scrambled pads; the trace (every-clock and
 // change-only modes, trigger on the tunnel cycle, read back over I2C); switch-off by FX2 PA3, by the
@@ -34,8 +34,9 @@ module tb_pciprobe;
     // ------------------------------------------------------------ bus
     wire [31:0] ad, pad_ad;
     wire [3:0]  cbe_n;
-    wire frame_n, irdy_n, trdy_n, devsel_n, stop_n, gnt_n;
+    wire frame_n, irdy_n, trdy_n, devsel_n, stop_n, gnt_n, par;
     pullup (frame_n); pullup (irdy_n); pullup (trdy_n); pullup (devsel_n); pullup (stop_n); pullup (gnt_n);
+    pullup (par);                                // undriven PAR floats on the board; 1 here, not X
     pullup (cbe_n[0]); pullup (cbe_n[1]); pullup (cbe_n[2]); pullup (cbe_n[3]);
     reg  inj_gnt = 0;
     assign (supply0, supply1) gnt_n = inj_gnt ? 1'b0 : 1'bz;
@@ -62,21 +63,21 @@ module tb_pciprobe;
         .ifclk(clk), .slrd(slrd), .slwr(slwr), .pktend(pktend), .fifoadr(fifoadr), .sloe(sloe),
         .fx2_pa3(pa3), .i2c_scl(m_scl), .i2c_sda(sda),
         .pci_ad(pad_ad), .pci_cbe_n(cbe_n), .pci_frame_n(frame_n), .pci_irdy_n(irdy_n),
-        .pci_trdy_n(trdy_n), .pci_devsel_n(devsel_n), .pci_stop_n(stop_n), .pci_gnt_n(gnt_n),
+        .pci_trdy_n(trdy_n), .pci_devsel_n(devsel_n), .pci_stop_n(stop_n), .pci_gnt_n(gnt_n), .pci_par(par),
         .pci_inta_n(inta_n), .pci_p126(p126));
 
-    wire m_ad, m_cbe, m_frame, m_irdy, m_trdy, m_devsel, m_stop;
+    wire m_ad, m_cbe, m_frame, m_irdy, m_trdy, m_devsel, m_stop, m_par;
     fw3226_model #(.DEVSEL_CLK(2), .TW(1)) fw (
         .clk(clk), .prst_n(prst_n), .ad(ad), .cbe_n(cbe_n), .frame_n(frame_n), .irdy_n(irdy_n),
-        .trdy_n(trdy_n), .devsel_n(devsel_n), .stop_n(stop_n), .gnt_n(gnt_n), .idsel(ad[IDSEL_BIT]),
+        .trdy_n(trdy_n), .devsel_n(devsel_n), .stop_n(stop_n), .par(par), .gnt_n(gnt_n), .idsel(ad[IDSEL_BIT]),
         .oe_ad(m_ad), .oe_cbe(m_cbe), .oe_frame(m_frame), .oe_irdy(m_irdy), .oe_trdy(m_trdy),
-        .oe_devsel(m_devsel), .oe_stop(m_stop));
+        .oe_devsel(m_devsel), .oe_stop(m_stop), .oe_par(m_par));
 
     reg mask = 1;                                // checks start once the bus has a defined state
     pci_check chk (.clk(clk), .mask(mask), .ad(ad), .cbe_n(cbe_n), .frame_n(frame_n), .irdy_n(irdy_n),
-        .trdy_n(trdy_n), .devsel_n(devsel_n), .stop_n(stop_n), .gnt_n(gnt_n),
-        .oe_a({3'b000, dut.irdy_oe, dut.frame_oe, dut.cbe_oe, dut.ad_oe}),
-        .oe_b({m_stop, m_devsel, m_trdy, m_irdy, m_frame, m_cbe, m_ad}));
+        .trdy_n(trdy_n), .devsel_n(devsel_n), .stop_n(stop_n), .gnt_n(gnt_n), .par(par),
+        .oe_a({dut.par_oe, 3'b000, dut.irdy_oe, dut.frame_oe, dut.cbe_oe, dut.ad_oe}),
+        .oe_b({m_par, m_stop, m_devsel, m_trdy, m_irdy, m_frame, m_cbe, m_ad}));
 
     reg [7:0] wbuf [0:63]; reg [7:0] rbuf [0:63];
     `include "i2c_master.vh"
@@ -88,7 +89,7 @@ module tb_pciprobe;
     // driven PCI pads only while the layer is enabled (control b0, as sampled by the core)
     integer drv_bad = 0;
     always @(posedge clk) if (!dut.rst && !dut.ctl[0] && !dut.ctl0_d && !dut.off &&
-        (dut.ad_oe || dut.cbe_oe || dut.frame_oe || dut.irdy_oe || dut.gnt_oe)) drv_bad = drv_bad + 1;
+        (dut.ad_oe || dut.cbe_oe || dut.frame_oe || dut.irdy_oe || dut.gnt_oe || dut.par_oe)) drv_bad = drv_bad + 1;
 
     // ------------------------------------------------------------ host side (I2C)
     reg [7:0] done_exp = 0;
@@ -186,9 +187,10 @@ module tb_pciprobe;
         repeat (40) @(posedge clk);
         // ---------------- identity
         i2c_read(8'h00, 4);
-        if (rbuf[0] != 8'h4d || rbuf[1] != 8'h0e || rbuf[2] != 8'h01 || rbuf[3] != 8'h01) fail("common identity");
+        if (rbuf[0] != 8'h4d || rbuf[1] != 8'h0e || rbuf[2] != 8'h01 || rbuf[3] != 8'h02) fail("common identity");
         i2c_read(8'h20, 3);
-        if (rbuf[0] != 8'h50 || rbuf[1] != 8'h43 || rbuf[2] != 8'h01) fail("image tag 'PC' / revision");
+        if (rbuf[0] != 8'h50 || rbuf[1] != 8'h43 || rbuf[2] != 8'h02) fail("image tag 'PC' / revision 2");
+        i2c_read(8'h41, 1); if (!rbuf[0][6]) fail("register 41 b6 (drives PAR) not set");
         // alt 0 -> alt 1: PA3 low, then PRST# released
         pa3 = 0;
         repeat (40) @(posedge clk);
@@ -296,7 +298,9 @@ module tb_pciprobe;
         ctlw(32'h0);
         if (drv_bad) begin $display("  %0d clocks", drv_bad); fail("a PCI pad driven while the layer was off"); end
         repeat (50) @(posedge clk);
-        $display("checker errors %0d, tb failures %0d", chk.errors, fails);
+        if (fw.n_par_addr != 0 || fw.n_par_data != 0) fail("parity errors seen by the model");
+        $display("checker errors %0d, tb failures %0d, model parity errors %0d / %0d", chk.errors, fails,
+                 fw.n_par_addr, fw.n_par_data);
         if (chk.errors == 0 && fails == 0) $display("TB PASS"); else $display("TB FAIL");
         $finish;
     end

@@ -17,11 +17,14 @@
 //   idle bus. In reset (prst_n low) everything is released.
 //
 // pci_check: per clock edge, from the output enables of every agent:
-//   1 two agents enable the same signal group (AD, C/BE#, FRAME#, IRDY#, TRDY#, DEVSEL#, STOP#)
+//   1 two agents enable the same signal group (AD, C/BE#, FRAME#, IRDY#, TRDY#, DEVSEL#, STOP#, PAR)
 //   2 a group changes owner without one clock with no driver (turnaround)
 //   3 a sustained tri-state signal (FRAME#..STOP#) released without being driven high the clock before
 //   4 X or Z on FRAME#/IRDY#/TRDY#/DEVSEL#/STOP#/GNT#; X/Z on AD/C/BE# in an address phase, on
 //     C/BE# while IRDY# is asserted, on AD at a data transfer
+//   5 PAR, while driven, not the even parity of AD + C/BE# at the edge before
+// The model's target checks address parity (target abort on an error, as the real FW3226) and write
+// data parity, and drives PAR for its read data; each error prints ERROR fw3226_model.
 // Each prints "ERROR pci_check ..." and counts in `errors`. `mask` suspends all checks (for the
 // fault-injection test).
 `timescale 1ns/1ps
@@ -41,9 +44,11 @@ module fw3226_model #(
     inout  wire        trdy_n,
     inout  wire        devsel_n,
     inout  wire        stop_n,
+    inout  wire        par,
     input  wire        gnt_n,
     input  wire        idsel,
-    output reg         oe_ad, oe_cbe, oe_frame, oe_irdy, oe_trdy, oe_devsel, oe_stop
+    output reg         oe_ad, oe_cbe, oe_frame, oe_irdy, oe_trdy, oe_devsel, oe_stop,
+    output reg         oe_par
 );
     reg [31:0] ad_o; reg [3:0] cbe_o;
     reg frame_o, irdy_o, trdy_o, devsel_o, stop_o;
@@ -54,6 +59,8 @@ module fw3226_model #(
     assign trdy_n   = oe_trdy   ? trdy_o   : 1'bz;
     assign devsel_n = oe_devsel ? devsel_o : 1'bz;
     assign stop_n   = oe_stop   ? stop_o   : 1'bz;
+    reg par_o;
+    assign par      = oe_par    ? par_o    : 1'bz;
 
     // ------------------------------------------------------------ state visible to the bench
     reg [15:0] command;
@@ -62,7 +69,9 @@ module fw3226_model #(
     reg [31:0] rom_hdr, hcc, intmask;
     integer    retry_next;
     reg        hang;
+    reg        par_quiet;      // a parity-error test: count, do not print ERROR
     integer    n_cfg, n_mem, n_retried;
+    integer    n_par_addr, n_par_data;   // parity errors seen as target (address phase / write data)
     // DMA job
     reg        dma_go, dma_wr, dma_done, dma_err;
     reg [31:0] dma_addr;
@@ -72,6 +81,7 @@ module fw3226_model #(
 
     initial begin
         oe_ad = 0; oe_cbe = 0; oe_frame = 0; oe_irdy = 0; oe_trdy = 0; oe_devsel = 0; oe_stop = 0;
+        oe_par = 0; par_o = 0; n_par_addr = 0; n_par_data = 0; par_quiet = 0;
         frame_o = 1; irdy_o = 1; trdy_o = 1; devsel_o = 1; stop_o = 1; ad_o = 0; cbe_o = 0;
         command = 0; lat_timer = 0; int_line = 0; bar0 = 0; rom_hdr = 0; hcc = 0; intmask = 0;
         retry_next = 0; hang = 0; n_cfg = 0; n_mem = 0; n_retried = 0;
@@ -144,6 +154,13 @@ module fw3226_model #(
     localparam Y_IDLE = 0, Y_CLAIM = 1, Y_DATA = 2, Y_END = 3, Y_WAIT = 4;
     integer ys = Y_IDLE, k;
     reg [31:0] t_addr; reg [3:0] t_cmd; reg t_cfg, t_wr, t_xfer;
+    reg a_par, t_perr, w_par, w_chk;
+
+    // PAR for our read data, one clock behind AD (target only, not while the master stub parks)
+    always @(posedge clk) begin
+        par_o  <= ^{ad, cbe_n};
+        oe_par <= prst_n && oe_ad && !m_owns;
+    end
 
     always @(posedge clk) begin
         if (!prst_n) begin
@@ -153,6 +170,7 @@ module fw3226_model #(
         end else case (ys)
         Y_IDLE: if (frame_n === 1'b0 && frame_q === 1'b1 && irdy_q === 1'b1 && !m_owns) begin
             t_addr = ad; t_cmd = cbe_n; t_wr = cbe_n[0];
+            a_par = ^{ad, cbe_n}; t_perr = 0; w_chk = 0;
             t_cfg = (idsel === 1'b1) && (ad[1:0] == 2'b00) && (cbe_n == 4'b1010 || cbe_n == 4'b1011);
             if (t_cfg || ((cbe_n == 4'b0110 || cbe_n == 4'b0111 || cbe_n == 4'b1100 || cbe_n == 4'b1110 ||
                            cbe_n == 4'b1111) && command[1] && ad[31:11] == bar0[31:11])) begin
@@ -164,11 +182,19 @@ module fw3226_model #(
         end
         Y_CLAIM: begin
             k = k + 1;                                   // this edge is A + k
+            if (k == 1 && par !== a_par) begin
+                // address parity error: like the real FW3226 (measured on the 500), claim and
+                // target-abort, whatever Command bit 6 says
+                t_perr = 1; n_par_addr = n_par_addr + 1;
+                if (!par_quiet) $display("ERROR fw3226_model: address parity error (AD %08x C/BE# %b PAR %b) at %0t", t_addr, t_cmd, par, $time);
+            end
             if (k == DEVSEL_CLK - 1) begin
                 devsel_o <= 0; oe_devsel <= 1; oe_trdy <= 1; oe_stop <= 1;
             end
-            if (!t_wr && k >= 1 && k >= DEVSEL_CLK - 1) oe_ad <= 1;
-            if (k >= DEVSEL_CLK - 1 + TW && !hang) begin
+            if (!t_wr && k >= 1 && k >= DEVSEL_CLK - 1 && !t_perr) oe_ad <= 1;
+            if (t_perr && k >= DEVSEL_CLK) begin
+                devsel_o <= 1; stop_o <= 0; ys = Y_DATA;   // target abort: STOP# without DEVSEL#
+            end else if (k >= DEVSEL_CLK - 1 + TW && !hang) begin
                 if (retry_next > 0) begin
                     retry_next = retry_next - 1; n_retried = n_retried + 1;
                     stop_o <= 0;
@@ -189,6 +215,7 @@ module fw3226_model #(
                 trdy_o <= 1;
                 if (t_wr) begin
                     if (t_cfg) cfg_wr(t_addr[7:0], ad, ~cbe_n); else mem_wr(t_addr[10:0], ad, ~cbe_n);
+                    w_par = ^{ad, cbe_n}; w_chk = 1;     // checked at the next edge
                 end
                 if (t_cfg) n_cfg = n_cfg + 1; else n_mem = n_mem + 1;
                 if (frame_n === 1'b0) stop_o <= 0;
@@ -198,7 +225,14 @@ module fw3226_model #(
                 devsel_o <= 1; trdy_o <= 1; stop_o <= 1; oe_ad <= 0; ys = Y_END;
             end
         end
-        Y_END: begin oe_devsel <= 0; oe_trdy <= 0; oe_stop <= 0; ys = Y_IDLE; end
+        Y_END: begin
+            oe_devsel <= 0; oe_trdy <= 0; oe_stop <= 0; ys = Y_IDLE;
+            if (w_chk && par !== w_par) begin
+                n_par_data = n_par_data + 1;
+                if (!par_quiet) $display("ERROR fw3226_model: write data parity error (PAR %b, expected %b) at %0t", par, w_par, $time);
+            end
+            w_chk = 0;
+        end
         default: if (bus_idle) ys = Y_IDLE;              // Y_WAIT
         endcase
     end
@@ -273,16 +307,19 @@ module pci_check (
     input  wire [31:0] ad,
     input  wire [3:0]  cbe_n,
     input  wire        frame_n, irdy_n, trdy_n, devsel_n, stop_n, gnt_n,
-    input  wire [6:0]  oe_a,       // agent A (FPGA): {stop, devsel, trdy, irdy, frame, cbe, ad}
-    input  wire [6:0]  oe_b        // agent B (FW3226 model)
+    input  wire        par,
+    input  wire [7:0]  oe_a,       // agent A (FPGA): {par, stop, devsel, trdy, irdy, frame, cbe, ad}
+    input  wire [7:0]  oe_b        // agent B (FW3226 model)
 );
     integer errors = 0, g, cyc = 0;
-    reg [1:0] own [0:6];           // 0 none, 1 A, 2 B, previous edge
+    reg [1:0] own [0:7];           // 0 none, 1 A, 2 B, previous edge
     reg [6:0] prev_val;            // signal values at the previous edge (s/t/s groups)
     reg frame_q = 1, irdy_q = 1;
-    reg [8*8-1:0] gname [0:6];
+    reg [35:0] adcbe_q;            // AD and C/BE# at the previous edge (PAR covers them)
+    reg [8*8-1:0] gname [0:7];
     initial begin
-        for (g = 0; g < 7; g = g + 1) own[g] = 0;
+        for (g = 0; g < 8; g = g + 1) own[g] = 0;
+        gname[7] = "PAR";
         prev_val = 7'h7f;
         gname[0] = "AD"; gname[1] = "C/BE#"; gname[2] = "FRAME#"; gname[3] = "IRDY#";
         gname[4] = "TRDY#"; gname[5] = "DEVSEL#"; gname[6] = "STOP#";
@@ -301,12 +338,12 @@ module pci_check (
         cyc = cyc + 1;
         val = {stop_n, devsel_n, trdy_n, irdy_n, frame_n, 2'b11};
         if (!mask) begin
-            for (g = 0; g < 7; g = g + 1) begin
+            for (g = 0; g < 8; g = g + 1) begin
                 o = (oe_a[g] ? 2'd1 : 2'd0) | (oe_b[g] ? 2'd2 : 2'd0);
                 if (o == 2'd3) err("two drivers on", g);
                 else begin
                     if (o != 0 && own[g] != 0 && o != own[g]) err("no turnaround on", g);
-                    if (g >= 2 && o == 0 && own[g] != 0 && prev_val[g] !== 1'b1)
+                    if (g >= 2 && g <= 6 && o == 0 && own[g] != 0 && prev_val[g] !== 1'b1)
                         err("released while asserted (s/t/s)", g);
                 end
             end
@@ -323,12 +360,19 @@ module pci_check (
                 if (errors < 30) $display("ERROR pci_check: X/Z on C/BE# with IRDY# asserted at cycle %0d", cyc);
                 errors = errors + 1;
             end
+            // PAR, when someone drives it: defined, and the even parity of AD + C/BE# one edge before
+            if ((oe_a[7] || oe_b[7]) && (par !== ^adcbe_q)) begin
+                if (errors < 30) $display("ERROR pci_check: PAR %b, expected %b (AD/C/BE# %h at the edge before) at cycle %0d",
+                    par, ^adcbe_q, adcbe_q, cyc);
+                errors = errors + 1;
+            end
             if (irdy_n === 1'b0 && trdy_n === 1'b0 && ^ad === 1'bx) begin
                 if (errors < 30) $display("ERROR pci_check: X/Z on AD at a data transfer at cycle %0d", cyc);
                 errors = errors + 1;
             end
         end
-        for (g = 0; g < 7; g = g + 1) own[g] = (oe_a[g] ? 2'd1 : 2'd0) | (oe_b[g] ? 2'd2 : 2'd0);
+        for (g = 0; g < 8; g = g + 1) own[g] = (oe_a[g] ? 2'd1 : 2'd0) | (oe_b[g] ? 2'd2 : 2'd0);
+        adcbe_q = {cbe_n, ad};
         prev_val = val;
         frame_q = frame_n; irdy_q = irdy_n;
     end

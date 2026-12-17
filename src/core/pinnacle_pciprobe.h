@@ -41,7 +41,11 @@ typedef struct {
     int in_alt1;            /* begin selected alt 1 */
     int enabled;            /* begin enabled the layer */
     unsigned entries;       /* entries run */
+    unsigned rev;           /* the image's HDL revision (register 22), set by begin; 2+ drives PAR */
 } pinnacle_pciprobe_t;
+
+/* register 22: pciprobe's HDL revision (0 if the read fails). Revision 2 drives PAR (pad 129). */
+unsigned pinnacle_pciprobe_rev(pinnacle_fpkt_t *f);
 
 /* 0 if the running image (f, attached) is pciprobe with the revision this host knows; else why. */
 int pinnacle_pciprobe_check(pinnacle_fpkt_t *f, char *why, size_t cap);

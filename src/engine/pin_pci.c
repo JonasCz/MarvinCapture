@@ -90,6 +90,7 @@ const char *pin_pci_fault_text(unsigned code)
     case 4: return "FRAME#/IRDY# readback";
     case 5: return "TRDY#/DEVSEL#/STOP# readback";
     case 6: return "switched off while enabled (PA3, keep-alive, host or GNT# readback)";
+    case 7: return "PAR readback (another driver on PAR)";
     }
     return "?";
 }
@@ -123,9 +124,9 @@ static int in_list(unsigned v, const uint8_t *s, size_t n)
 
 int pin_pci_lint_pciprobe_ok(const pin_fpkt_lint_t *l, char *why, size_t cap)
 {
-    static const uint8_t other[] = { 127, 128, 130, 131, 132, 133, 75, 91, 94, 111, 99, 100, 125 };
+    static const uint8_t other[] = { 127, 128, 130, 131, 132, 133, 75, 91, 94, 111, 99, 100, 125, 129 };
     static const uint8_t od_ok[] = { 143 };
-    static const uint8_t pu_ok[] = { 96, 97, 98, 99, 100, 125 };
+    static const uint8_t pu_ok[] = { 96, 97, 98, 99, 100, 125, 129 };
     if (why && cap)
         why[0] = 0;
     if (!l->has_lists) {
@@ -137,7 +138,7 @@ int pin_pci_lint_pciprobe_ok(const pin_fpkt_lint_t *l, char *why, size_t cap)
         if (!in_list(l->allow[i], pin_pci_ad_pin, PIN_PCI_NAD) && !in_list(l->allow[i], other, sizeof(other))) {
             if (why)
                 snprintf(why, cap, "pad %u is in the allow list (pciprobe may drive only the FX2 control pads, "
-                         "AD, C/BE#, FRAME#, IRDY# and GNT#)", l->allow[i]);
+                         "AD, C/BE#, FRAME#, IRDY#, GNT# and PAR)", l->allow[i]);
             return 0;
         }
     for (unsigned i = 0; i < l->nod; i++)
@@ -149,13 +150,13 @@ int pin_pci_lint_pciprobe_ok(const pin_fpkt_lint_t *l, char *why, size_t cap)
     for (unsigned i = 0; i < l->npullup; i++)
         if (!in_list(l->pullup[i], pu_ok, sizeof(pu_ok))) {
             if (why)
-                snprintf(why, cap, "pad %u has a pull-up (pciprobe's are 96-100 and 125)", l->pullup[i]);
+                snprintf(why, cap, "pad %u has a pull-up (pciprobe's are 96-100, 125 and 129)", l->pullup[i]);
             return 0;
         }
     return 1;
 }
 
-void pin_pci_sample_decode(const uint8_t b[PIN_PCI_SAMPLE_BYTES], pin_pci_sample_t *s)
+void pin_pci_sample_decode(const uint8_t b[PIN_PCI_SAMPLE_BYTES], unsigned rev, pin_pci_sample_t *s)
 {
     uint64_t hi = (uint64_t)b[4] | (uint64_t)b[5] << 8 | (uint64_t)b[6] << 16 | (uint64_t)b[7] << 24 |
                   (uint64_t)b[8] << 32;   /* sample bits 32..71 */
@@ -180,7 +181,16 @@ void pin_pci_sample_decode(const uint8_t b[PIN_PCI_SAMPLE_BYTES], pin_pci_sample
     s->pa3 = SB(51);
     s->arb_state = (uint8_t)((hi >> (52 - 32)) & 3);
     s->m_state = (uint8_t)((hi >> (54 - 32)) & 15);
-    s->ts = (uint16_t)((hi >> (58 - 32)) & 0x3fff);
+    if (rev >= 2) {
+        s->par = SB(58);
+        s->par_oe = SB(59);
+        s->ts_mask = 0xfff;
+        s->ts = (uint16_t)((hi >> (60 - 32)) & 0xfff);
+    } else {
+        s->par = s->par_oe = 0;
+        s->ts_mask = 0x3fff;
+        s->ts = (uint16_t)((hi >> (58 - 32)) & 0x3fff);
+    }
 #undef SB
 }
 
@@ -254,6 +264,12 @@ static int cfg_with_filler(pin_pci_par_t *p, pin_pci_cycle_fn fn, void *user, ui
 int pin_pci_par_cycle(pin_pci_par_t *p, pin_pci_cycle_fn fn, void *user, uint8_t cmd, uint8_t be, uint8_t flags,
                       uint32_t addr, uint32_t data, int filler, pin_pci_reply_t *r, uint32_t *sent)
 {
+    if (p->off) {   /* the image drives PAR: no filler, no setter, no retry */
+        p->cycles++;
+        if (sent)
+            *sent = addr;
+        return fn(user, cmd, be, flags, addr, data, r);
+    }
     if (filler)
         return cfg_with_filler(p, fn, user, cmd, be, flags, addr, data, r, sent);
     int rc = 0;

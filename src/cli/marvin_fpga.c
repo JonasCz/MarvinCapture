@@ -926,7 +926,7 @@ static const struct { uint8_t pin; const char *net; } pm_pads[86] = {
     { 107, "AD?" }, { 108, "AD?" }, { 109, "AD22" }, { 110, "AD23" }, { 111, "C/BE0#" },
     { 112, "AD24" }, { 113, "AD?" }, { 114, "AD?" }, { 119, "AD?" }, { 120, "AD?" }, { 121, "AD?" },
     { 122, "AD?" }, { 123, "AD?" }, { 124, "FLAGD/INTA#" }, { 125, "GNT#" }, { 126, "PAR?" },
-    { 129, "PA1? (inferred)" }, { 134, "FX2 PA3" }, { 139, "FLAGC" }, { 140, "FLAGB" },
+    { 129, "PAR" }, { 134, "FX2 PA3" }, { 139, "FLAGC" }, { 140, "FLAGB" },
     { 141, "FLAGA" }, { 142, "SCL" }, { 143, "SDA" },
 };
 
@@ -1620,9 +1620,9 @@ static void pci_print_state(const pinnacle_pciprobe_state_t *s)
     printf("status       %08x: %s, fault code %u (%s), arbiter %s\n", s->stat, ps.fault ? "FAULT" : "no fault",
            ps.fault_code, pin_pci_fault_text(ps.fault_code), arb[ps.arb_state & 3]);
     printf("live         %02x: PA3 %d, fault %d, GNT# driven %d, pad 124 (alt 1: FX2 FLAGD = EP8 full, expect 0) %d, "
-           "pad 126 %d, keep-alive expired %d\n",
+           "pad 126 %d, keep-alive expired %d, image drives PAR %d\n",
            s->live, s->live & 1, (s->live >> 1) & 1, (s->live >> 2) & 1, (s->live >> 3) & 1, (s->live >> 4) & 1,
-           (s->live >> 5) & 1);
+           (s->live >> 5) & 1, (s->live >> 6) & 1);
     printf("switched off %02x:%s%s%s%s%s (since the last enable)\n", s->off_why, s->off_why ? "" : " never",
            (s->off_why & 1) ? " PA3" : "", (s->off_why & 2) ? " keep-alive" : "", (s->off_why & 4) ? " host" : "",
            (s->off_why & 8) ? " GNT#-readback" : "");
@@ -1666,22 +1666,23 @@ static int cmd_pci_off(devctx_t *d)
 static void pci_trace_text(FILE *fp, const pin_pci_sample_t *s, unsigned n, int trig)
 {
     fprintf(fp, "# pciprobe trace: %u samples, trigger at %d. t = IFCLK cycles from the first sample. Pins: 1 = high.\n"
-                "# oe: a=AD c=C/BE# f=FRAME# i=IRDY# g=GNT# driven by the FPGA; AD/C/BE# as on the pads (pad order)\n",
+                "# oe: a=AD c=C/BE# f=FRAME# i=IRDY# g=GNT# p=PAR driven by the FPGA (PAR: revision 2); AD/C/BE# as on the pads (pad order)\n",
             n, trig);
-    fprintf(fp, "#  idx      t  FRAME IRDY TRDY DEVSEL STOP GNT p124 p126 C/BE#  AD        oe     master arb en flt pa3\n");
+    fprintf(fp, "#  idx      t  FRAME IRDY TRDY DEVSEL STOP GNT p124 p126 PAR C/BE#  AD        oe      master arb en flt pa3\n");
     uint64_t t = 0;
     for (unsigned i = 0; i < n; i++) {
         if (i)
-            t += (uint16_t)((s[i].ts - s[i - 1].ts) & 0x3fff);
-        char oe[6] = "-----";
+            t += (uint16_t)((s[i].ts - s[i - 1].ts) & s[i].ts_mask);
+        char oe[7] = "------";
         if (s[i].ad_oe) oe[0] = 'a';
         if (s[i].cbe_oe) oe[1] = 'c';
         if (s[i].frame_oe) oe[2] = 'f';
         if (s[i].irdy_oe) oe[3] = 'i';
         if (s[i].gnt_oe) oe[4] = 'g';
-        fprintf(fp, "%s%4u %7llu  %5u %4u %4u %6u %4u %3u %4u %4u     %x  %08x  %s  %-6s %3u %2u %3u %3u\n",
+        if (s[i].par_oe) oe[5] = 'p';
+        fprintf(fp, "%s%4u %7llu  %5u %4u %4u %6u %4u %3u %4u %4u %3u     %x  %08x  %s  %-6s %3u %2u %3u %3u\n",
                 (int)i == trig ? ">" : " ", i, (unsigned long long)t, s[i].frame, s[i].irdy, s[i].trdy, s[i].devsel,
-                s[i].stop, s[i].gnt, s[i].inta, s[i].p126, s[i].cbe, s[i].ad, oe,
+                s[i].stop, s[i].gnt, s[i].inta, s[i].p126, s[i].par, s[i].cbe, s[i].ad, oe,
                 pin_pci_master_state_text(s[i].m_state), s[i].arb_state, s[i].enabled, s[i].fault, s[i].pa3);
     }
 }
@@ -1699,11 +1700,12 @@ static int pci_trace_vcd(const char *path, const pin_pci_sample_t *s, unsigned n
     for (int i = 0; i < 16; i++)
         fprintf(fp, "$var wire 1 %c %s $end\n", 'a' + i, names[i]);
     fprintf(fp, "$var wire 4 q CBE_n $end\n$var wire 32 r AD_padorder $end\n$var wire 4 s master_state $end\n"
-                "$var wire 2 t arb_state $end\n$upscope $end\n$enddefinitions $end\n");
+                "$var wire 2 t arb_state $end\n$var wire 1 u PAR $end\n$var wire 1 v par_oe $end\n"
+                "$upscope $end\n$enddefinitions $end\n");
     uint64_t t = 0;
     for (unsigned i = 0; i < n; i++) {
         if (i)
-            t += (uint16_t)((s[i].ts - s[i - 1].ts) & 0x3fff);
+            t += (uint16_t)((s[i].ts - s[i - 1].ts) & s[i].ts_mask);
         const pin_pci_sample_t *x = &s[i];
         uint8_t v[16] = { x->frame, x->irdy, x->trdy, x->devsel, x->stop, x->gnt, x->inta, x->p126, x->ad_oe,
                           x->cbe_oe, x->frame_oe, x->irdy_oe, x->gnt_oe, x->fault, x->enabled, x->pa3 };
@@ -1719,7 +1721,7 @@ static int pci_trace_vcd(const char *path, const pin_pci_sample_t *s, unsigned n
         fprintf(fp, " r\nb");
         for (int k = 3; k >= 0; k--)
             fputc('0' + ((x->m_state >> k) & 1), fp);
-        fprintf(fp, " s\nb%u%u t\n", (x->arb_state >> 1) & 1, x->arb_state & 1);
+        fprintf(fp, " s\nb%u%u t\n%uu\n%uv\n", (x->arb_state >> 1) & 1, x->arb_state & 1, x->par, x->par_oe);
     }
     fclose(fp);
     return 0;
@@ -1842,13 +1844,16 @@ static int body_scan(pinnacle_pciprobe_t *p, const opts_t *o, const char **pos, 
     (void)npos;
     pin_pci_par_t par;
     memset(&par, 0, sizeof(par));
+    par.off = p->rev >= 2;
     int raw = o->no_par, rep = o->repeat ? (int)o->repeat : 1;
     pin_pci_reply_t r;
     uint32_t sent, id = 0;
     int have_id = 0, nok = 0, nta = 0, nma = 0;
     printf("pad scan: configuration reads with one AD pad high (pad order, FPGA pin), %s, %d time%s each\n",
-           raw ? "raw (no parity handling)" : "address parity matched to the predicted PAR (filler pad AD15/22/23/24, "
-                                              "retry on target abort)", rep, rep > 1 ? "s" : "");
+           raw ? "raw (no parity handling)"
+           : par.off ? "PAR driven by the image (revision 2): no parity handling"
+                     : "address parity matched to the predicted PAR (filler pad AD15/22/23/24, retry on target abort)",
+           rep, rep > 1 ? "s" : "");
     for (int k = -1; k < (int)PIN_PCI_NAD && !g_stop; k++) {
         if (k == 0 || k == 1)
             continue;   /* AD0/AD1: type 1 / reserved */
@@ -1914,6 +1919,9 @@ static int body_discover(pinnacle_pciprobe_t *p, const opts_t *o, const char **p
     pin_pci_req_t rq;
     pin_pci_par_t par;
     memset(&par, 0, sizeof(par));
+    par.off = p->rev >= 2;
+    fprintf(stderr, "pciprobe revision %u: %s\n", p->rev,
+            par.off ? "the image drives PAR, no parity handling" : "PAR undriven, parity handling on");
     int rc, n = 0;
     while (!g_stop && (rc = pin_pcidisc_next(&dd, &rq)) == 1) {
         pin_pci_reply_t r;
@@ -2006,6 +2014,7 @@ static int body_ops(pinnacle_pciprobe_t *p, const opts_t *o, const char **pos, i
 {
     static pin_pci_par_t ops_par;
     memset(&ops_par, 0, sizeof(ops_par));
+    ops_par.off = p->rev >= 2;
     for (int i = 0; i < npos && !g_stop;) {
         const char *op = pos[i];
         unsigned a = 0, dv = 0, be = 0xf;

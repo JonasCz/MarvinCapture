@@ -66,7 +66,7 @@ NAMES = {
     100: 'FRAME#', 99: 'IRDY#', 98: 'TRDY#', 97: 'DEVSEL#', 96: 'STOP#',
     111: 'C/BE0#', 94: 'C/BE1#', 91: 'C/BE2#', 75: 'C/BE3#', 125: 'GNT#', 126: 'PAR?',
     67: 'AD0', 68: 'AD1', 85: 'AD15', 109: 'AD22', 110: 'AD23', 112: 'AD24',
-    124: 'FLAGD/INTA#', 129: 'FX2 PA1/INT1# (inferred)', 134: 'FX2 PA3',
+    124: 'FLAGD/INTA#', 129: 'PCI PAR (measured 2026-12-17)', 134: 'FX2 PA3',
     139: 'FLAGC', 140: 'FLAGB', 141: 'FLAGA', 142: 'SCL', 143: 'SDA',
 }
 PCI_CTRL = {75, 91, 94, 96, 97, 98, 99, 100, 111, 125, 126}

@@ -12,7 +12,7 @@ Driven pads, and nothing else: **FD 144, 1-7** (only while streams are enabled),
 130 PKTEND, 131 FIFOADR0, 132 FIFOADR1, 133 SLOE**, **143 SDA** (open drain: driven low or released).
 These are the six FX2 control pads the vendor capture image drives. SCL (142) is an input. All other
 pads are plain inputs (no IOE register, no pull-up in `pinmon.rbf`), unused ones are reserved as
-tri-stated inputs. FLAGD/INTA# (124), PA1/INT1# (129, an FX2 output), PA3 (134), the shared video bus
+tri-stated inputs. FLAGD/INTA# (124), PCI PAR (129; earlier taken for FX2 PA1/INT1#), PA3 (134), the shared video bus
 (47-62) and every PCI pad are only read.
 
 **FX2 control pads, corrected 2026-12-17.** The owner re-measured (visible traces, 700): FPGA 130 ->
@@ -313,7 +313,7 @@ instead) and the driven pads.
 | 76 | 124 | FLAGD/INTA# |
 | 77 | 125 | GNT# |
 | 78 | 126 | PAR? |
-| 79 | 129 | FX2 PA1/INT1# (inferred) |
+| 79 | 129 | PCI PAR (measured 2026-12-17; was taken for FX2 PA1/INT1#) |
 | 80 | 134 | FX2 PA3 |
 | 81 | 139 | FLAGC |
 | 82 | 140 | FLAGB |

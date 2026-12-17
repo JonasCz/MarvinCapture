@@ -411,3 +411,50 @@ read, per-pad ok/TA/MA counts, `--repeat`, `--no-par`), `pci-discover` (IDSEL st
 - Open: `pci-discover --mem` (writes OHCI scratch registers, restores them; needs the owner's OK)
   to prove the rest; for the dv image, data parity on DMA reads from our target is ignored by the
   FW3226 while Parity Error Response is off, so not driving PAR is workable.
+
+### pciprobe revision 2: PAR driven (2026-12-17)
+
+The owner measured **FW3226 pin 46 (PCI_PAR) -> FPGA 129** (no pull-up on the board). 129 had been
+taken for FX2 PA1/INT1# (inferred); PA1's FPGA pad is now unknown. 126 is not PAR (it stayed 1 through
+odd-parity read data). Revision 2 (crc d5b536b6, seed 1, lint PASS with 129 in allow, pull-up and
+tristate):
+
+- `pci_master` drives PAR (even parity over AD + C/BE#, one clock behind): address phase A..A+1;
+  writes A+1..D+1 with the data's parity; reads release it at A+1 (the target drives it one clock after
+  its data). Its fault kill now also ends a delay (op 2). `pci_target` (dv image) drives PAR for its read
+  data. `pci_core`: PAR readback is fault code 7.
+- Simulation: `fw3226_model` checks address parity (target abort, like the chip) and write-data parity,
+  drives PAR on its read data; `pci_check` checks PAR one clock behind AD/C/BE# plus contention and
+  turnaround. Two mutations (inverted address parity; PAR not released on reads) are caught. All benches
+  pass with 0 parity errors.
+- Host: register 41 b6 = 1 (revision 2) turns the parity workaround off (`pin_pci_par_t.off`):
+  `pci-scan`, `pci-discover` and `pci --par` then run every cycle exactly as asked (0 filler flips,
+  retries, setter reads). Revision 1 is still handled as before.
+- 2,025 LEs (70 %), 8 M4K, setup slack 12.7 ns, hold 0.82 ns.
+
+**Commands for revision 2 (500, FireWire unplugged):**
+
+1. `MarvinFpgaTool load fpga/pciprobe/out/pciprobe.rbf` (design e, HDL revision 2), `pci-status`: live
+   b6 "image drives PAR 1", control 00.
+2. `MarvinFpgaTool pci cfgrd 0 cfgrd 4 cfgrd 8 cfgrd c cfgrd 10 cfgrd 8000 cfgrd 8004 --trace /tmp/par2.txt
+   --post 500 --change`: every read ok (581111c1, 0290xxxx, 0c001061, 00000000, 00000000, 581111c1,
+   0290xxxx), no target abort, no fault. In the trace: PAR (p) driven one clock after each address phase,
+   then released; the FW3226 drives PAR one clock after its data (= that data's parity).
+3. `MarvinFpgaTool pci-scan --repeat 3 --trace /tmp/scan2.txt --change`: "PAR driven by the image", every
+   pad ok or master abort, no target aborts, the `parity:` line all zeros (no handling).
+4. `MarvinFpgaTool pci-discover --out /tmp/admap-cfg2.txt --trace /tmp/disc2.txt --trig fault,off`
+   (configuration reads + the one BAR0 all-ones write): 0 filler flips / retries / setter reads in its
+   summary line, the same 19-ish solved pads as with revision 1.
+5. Only after that and a review: `pci-discover --mem` (writes, restored) for the remaining pads.
+
+Abort on: any fault (code 7 = PAR readback: something else drives 129), a target abort (now a real
+error, not parity), off reason b3.
+
+### 12.y Revision 2 on hardware (2026-12-17, 500-USB, crc d5b536b6): PAR driven on pad 129
+
+PAR = FW3226 pin 46 -> FPGA 129 (owner's measurement). With PAR driven, every config read is ok with
+no target abort (raw: 00, 04, 08, 0c, 10, 8000, 8004). Trace: we drive PAR one clock after the address
+phase (0 for address 0x00, 1 for 0x04) and release it; the FW3226 drives PAR one clock after its read
+data (1 after 0x02900000, 0 after 0x581111C1 / 0x0C001061). `pci-scan --repeat 3`: 93 cycles, 0 target
+aborts, no parity handling; `pci-discover` (config only): 90 cycles, BAR0 = 4 KB, 19 of 32 AD lines
+proven (the rest still pad-order guesses), no fault.

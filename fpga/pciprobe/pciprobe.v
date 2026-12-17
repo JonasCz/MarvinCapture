@@ -5,7 +5,8 @@
 // The PCI tunnel master of fpga/common/pci_core.v (HAS_TARGET = 0, ALLOW_PARK = 0) and its arbiter,
 // reachable over I2C only (entry registers, go, reply registers): no FX2 FIFO, no alt-setting
 // dependency besides PRST# (released by the FX2 in alt 1 only). GNT# is never asserted (the FW3226
-// can never master), the target does not exist (TRDY#/DEVSEL#/STOP# are inputs), PAR is not driven.
+// can never master), the target does not exist (TRDY#/DEVSEL#/STOP# are inputs). Revision 2 drives PAR
+// (129) as the master: address phase and write data, one clock behind AD (pci_master.v); register 41 b6 = 1.
 //
 // SAFETY: driven pads, and nothing else:
 //   - 127 SLRD, 128 SLWR, 130 PKTEND, 131 FIFOADR0, 132 FIFOADR1, 133 SLOE: constant 0 (inactive
@@ -14,13 +15,14 @@
 //   - 143 SDA: open drain (I2C slave 0xf0).
 //   - PCI, only while the layer is enabled (control b0, written through the tunnel, op 3) and not
 //     switched off: AD (32 pads, pad order of pciprobe_pads.qsf), C/BE# 75/91/94/111, FRAME# 100,
-//     IRDY# 99 during a tunnel cycle, after 16 idle bus edges (pci_arb); GNT# 125 driven high while
+//     IRDY# 99 during a tunnel cycle, after 16 idle bus edges (pci_arb), PAR 129 one clock behind them
+//     (released on reads at A+1: the target drives it then); GNT# 125 driven high while
 //     enabled (weak pull-up otherwise). Weak pull-ups on FRAME#, IRDY#, TRDY#, DEVSEL#, STOP#, GNT#.
 // The layer is switched off at once (pci_core `off`: master released at the next edge, control b0
 // cleared, fault code 6 if it was on) by: FX2 PA3 high (pin 134: alt 0, SET_CONFIGURATION), no I2C
 // access for 2^LEASE_BITS IFCLK (2.2 s: host keep-alive), a write to register 3b (host "off"), or
 // GNT# reading back other than driven. Faults (watchdog, readback of any driven PCI pin) as pci_core.
-// Never driven: 124 (INTA# = FX2 FLAGD), 126 (PAR or REQ#), 129 (FX2 PA1), 134, 142, 92.
+// Never driven: 124 (INTA# = FX2 FLAGD), 126 (REQ#? not PAR: measured), 134, 142, 92.
 //
 // Trace: 512 x 72 bits (8 M4K) of the PCI pins and the layer's state, every IFCLK or only on change,
 // with a trigger (tunnel cycle start, FRAME# falling, fault, off, or forced) and pre-trigger samples;
@@ -46,10 +48,11 @@ module pciprobe #(
     input  wire        pci_devsel_n,
     input  wire        pci_stop_n,
     inout  wire        pci_gnt_n,
+    inout  wire        pci_par,               // 129: PAR (FW3226 pin 46, measured 2026-12-17)
     input  wire        pci_inta_n,            // 124 (= FX2 FLAGD): input only
-    input  wire        pci_p126               // 126 (PAR or REQ#): input only
+    input  wire        pci_p126               // 126 (not PAR; REQ#?): input only
 );
-    localparam [7:0] HDL_REV = 8'h01;
+    localparam [7:0] HDL_REV = 8'h02;
 
     assign slrd = 1'b0; assign slwr = 1'b0; assign pktend = 1'b0; assign sloe = 1'b0;
     assign fifoadr = 2'b00;
@@ -94,6 +97,7 @@ module pciprobe #(
     wire [3:0]  cbe_o; wire cbe_oe;
     wire        frame_o, frame_oe, irdy_o, irdy_oe;
     wire        trdy_o, trdy_oe, devsel_o, devsel_oe, stop_o, stop_oe, gnt_o;
+    wire        par_o, par_oe;
     wire        off;
 
     pci_core #(.WD_CLKS(WD_CLKS), .HAS_TARGET(0), .ALLOW_PARK(0)) u_pci (
@@ -107,7 +111,8 @@ module pciprobe #(
         .irdy_i(pci_irdy_n), .irdy_o(irdy_o), .irdy_oe(irdy_oe),
         .trdy_i(pci_trdy_n), .trdy_o(trdy_o), .trdy_oe(trdy_oe),
         .devsel_i(pci_devsel_n), .devsel_o(devsel_o), .devsel_oe(devsel_oe),
-        .stop_i(pci_stop_n), .stop_o(stop_o), .stop_oe(stop_oe), .gnt_o(gnt_o));
+        .stop_i(pci_stop_n), .stop_o(stop_o), .stop_oe(stop_oe),
+        .par_i(pci_par), .par_o(par_o), .par_oe(par_oe), .gnt_o(gnt_o));
 
     // pads: every output and output enable is a register of pci_core (IOE registers in the fit);
     // TRDY#/DEVSEL#/STOP# are inputs here (no target), so trdy_o.. are unused
@@ -115,6 +120,7 @@ module pciprobe #(
     assign pci_cbe_n   = cbe_oe   ? cbe_o   : 4'bz;
     assign pci_frame_n = frame_oe ? frame_o : 1'bz;
     assign pci_irdy_n  = irdy_oe  ? irdy_o  : 1'bz;
+    assign pci_par     = par_oe   ? par_o   : 1'bz;   // the master's PAR (address, write data)
 
     // GNT#: driven (high: never parked) only while the layer is enabled
     reg gnt_oe;
@@ -208,19 +214,19 @@ module pciprobe #(
     end
 
     // ------------------------------------------------------------------ trace
-    reg  [13:0] ts;
+    reg  [11:0] ts;
     reg  [71:0] tsamp, tprev;
     reg         off_q;
     always @(posedge ifclk) begin
-        ts <= ts + 14'd1;
+        ts <= ts + 12'd1;
         off_q <= off;
         tprev <= tsamp;
-        tsamp <= {ts, dbg[5:2], dbg[1:0], pa3_s, ctl[0], fault, gnt_oe, irdy_oe, frame_oe, cbe_oe, ad_oe,
+        tsamp <= {ts, par_oe, pci_par, dbg[5:2], dbg[1:0], pa3_s, ctl[0], fault, gnt_oe, irdy_oe, frame_oe, cbe_oe, ad_oe,
                   pci_p126, pci_inta_n, pci_gnt_n, pci_stop_n, pci_devsel_n, pci_trdy_n, pci_irdy_n, pci_frame_n,
                   pci_cbe_n, pci_ad};
     end
     // control
-    reg        t_mode;                        // 1: write a sample only when bits 57:0 change (or ts wraps)
+    reg        t_mode;                        // 1: write a sample only when bits 59:0 change (or ts wraps)
     reg  [3:0] t_mask;                        // trigger: b0 tunnel cycle (FRAME# enable rises), b1 FRAME#
                                               // falls on the pin, b2 fault rises, b3 the layer switched off
     reg  [9:0] t_post;                        // samples after the trigger (1..512)
@@ -249,7 +255,7 @@ module pciprobe #(
     end
     wire trig_ev = (t_mask[0] && tsamp[46] && !tprev[46]) || (t_mask[1] && !tsamp[32+4] && tprev[32+4]) ||
                    (t_mask[2] && tsamp[49] && !tprev[49]) || (t_mask[3] && off && !off_q);
-    wire t_changed = (tsamp[57:0] != tprev[57:0]) || (tsamp[71:58] == 14'd0) || t_first;
+    wire t_changed = (tsamp[59:0] != tprev[59:0]) || (tsamp[71:60] == 12'd0) || t_first;
     wire t_wr = (t_st == 2'd1 || t_st == 2'd2) && (!t_mode || t_changed);
     reg  [71:0] tmem [0:511];
     reg  [71:0] tq;
@@ -323,7 +329,7 @@ module pciprobe #(
         8'h3e: img_rd = l_stat[23:16];
         8'h3f: img_rd = l_stat[31:24];
         8'h40: img_rd = ctl;
-        8'h41: img_rd = {2'd0, lease_exp, p126_s, inta_s, gnt_oe, fault, pa3_s};
+        8'h41: img_rd = {1'b0, 1'b1, lease_exp, p126_s, inta_s, gnt_oe, fault, pa3_s};   // b6: drives PAR
         8'h42: img_rd = {2'd0, gnt_s, lines};
         8'h43: img_rd = {4'd0, l_cbe};
         8'h44: img_rd = l_ad[7:0];  8'h45: img_rd = l_ad[15:8]; 8'h46: img_rd = l_ad[23:16]; 8'h47: img_rd = l_ad[31:24];

@@ -15,7 +15,9 @@
 // b3 clear the fault (not stored), b4 readback check off (debug). Reset value 0: nothing driven
 // but GNT# (high).
 // Fault (sticky until cleared by control b3): master watchdog, or a driven pin that reads back
-// different from what we drive (another driver on the line). On a fault every PCI output enable
+// different from what we drive (another driver on the line; codes 2 AD, 3 C/BE#, 4 FRAME#/IRDY#,
+// 5 TRDY#/DEVSEL#/STOP#, 7 PAR). PAR: the master's (address and write data) and the target's (read
+// data), each one clock behind AD (pci_master.v, pci_target.v). On a fault every PCI output enable
 // drops at the next edge, GNT# goes high and PCI ops are refused (status 5).
 // `off` (from the image: FX2 PA3 high, host keep-alive expired, a host "off" command, ...): while it
 // is high the master and target let go at once (as on a fault), GNT# goes high and control b0 is
@@ -80,6 +82,9 @@ module pci_core #(
     input  wire        stop_i,
     output wire        stop_o,
     output wire        stop_oe,
+    input  wire        par_i,
+    output wire        par_o,
+    output wire        par_oe,
     output wire        gnt_o
 );
     assign p_abort = 1'b0;
@@ -113,6 +118,7 @@ module pci_core #(
     wire        wd_fault, m_busy;
     wire [31:0] m_ad_o; wire m_ad_oe;
     wire [31:0] t_ad_o; wire t_ad_oe;
+    wire        m_par_o, m_par_oe, t_par_o, t_par_oe;
     wire        ev_valid; reg ev_take;
     wire [31:0] ev_addr, ev_data; wire [3:0] ev_be;
     wire [15:0] n_reads, n_writes, n_retries;
@@ -137,7 +143,8 @@ module pci_core #(
         .stat_word(stat_word), .wd_fault(wd_fault),
         .ad_i(ad_i), .frame_n(frame_i), .irdy_n(irdy_i), .trdy_n(trdy_i), .devsel_n(devsel_i), .stop_n(stop_i),
         .ad_o(m_ad_o), .ad_oe(m_ad_oe), .cbe_o(cbe_o), .cbe_oe(cbe_oe),
-        .frame_o(frame_o), .frame_oe(frame_oe), .irdy_o(irdy_o), .irdy_oe(irdy_oe), .busy(m_busy),
+        .frame_o(frame_o), .frame_oe(frame_oe), .irdy_o(irdy_o), .irdy_oe(irdy_oe),
+        .par_o(m_par_o), .par_oe(m_par_oe), .busy(m_busy),
         .state(m_state));
 
     generate if (HAS_TARGET != 0) begin : g_tgt
@@ -146,6 +153,7 @@ module pci_core #(
         .ad_i(ad_i), .cbe_i(cbe_i), .frame_n(frame_i), .irdy_n(irdy_i),
         .ad_o(t_ad_o), .ad_oe(t_ad_oe), .trdy_o(trdy_o), .trdy_oe(trdy_oe),
         .devsel_o(devsel_o), .devsel_oe(devsel_oe), .stop_o(stop_o), .stop_oe(stop_oe),
+        .par_o(t_par_o), .par_oe(t_par_oe),
         .syn_addr(syn_addr), .syn_data(syn_data),
         .loc_we(loc_we), .loc_re(loc_re), .loc_addr(loc_addr), .loc_wdata(loc_wdata), .loc_rdata(loc_rdata),
         .ev_valid(ev_valid), .ev_take(ev_take), .ev_addr(ev_addr), .ev_be(ev_be), .ev_data(ev_data),
@@ -154,6 +162,7 @@ module pci_core #(
         assign t_ad_o = 32'd0; assign t_ad_oe = 1'b0;
         assign trdy_o = 1'b1; assign trdy_oe = 1'b0; assign devsel_o = 1'b1; assign devsel_oe = 1'b0;
         assign stop_o = 1'b1; assign stop_oe = 1'b0;
+        assign t_par_o = 1'b0; assign t_par_oe = 1'b0;
         assign syn_addr = 14'd0; assign loc_rdata = 32'd0;
         assign ev_valid = 1'b0; assign ev_addr = 32'd0; assign ev_be = 4'd0; assign ev_data = 32'd0;
         assign n_reads = 16'd0; assign n_writes = 16'd0; assign n_retries = 16'd0; assign t_active = 1'b0;
@@ -163,6 +172,8 @@ module pci_core #(
     // (without a target: the master's registers straight to the pads, so they fit the IOE registers)
     assign ad_o  = (HAS_TARGET != 0 && !m_ad_oe) ? t_ad_o : m_ad_o;
     assign ad_oe = m_ad_oe || t_ad_oe;
+    assign par_o  = (HAS_TARGET != 0 && !m_par_oe) ? t_par_o : m_par_o;
+    assign par_oe = m_par_oe || t_par_oe;
 
     // ---------------------------------------------------------------- control + fault
     reg [3:0] fault_code;
@@ -170,6 +181,7 @@ module pci_core #(
     wire mis_ad   = ad_oe && (ad_i != ad_o);
     wire mis_cbe  = cbe_oe && (cbe_i != cbe_o);
     wire mis_fi   = (frame_oe && (frame_i != frame_o)) || (irdy_oe && (irdy_i != irdy_o));
+    wire mis_par  = par_oe && (par_i != par_o);
     wire mis_tgt  = (trdy_oe && (trdy_i != trdy_o)) || (devsel_oe && (devsel_i != devsel_o)) ||
                     (stop_oe && (stop_i != stop_o));
     always @(posedge clk) begin
@@ -189,6 +201,7 @@ module pci_core #(
                 else if (!chk_off && mis_cbe)    begin fault <= 1'b1; fault_code <= 4'd3; end
                 else if (!chk_off && mis_fi)     begin fault <= 1'b1; fault_code <= 4'd4; end
                 else if (!chk_off && mis_tgt)    begin fault <= 1'b1; fault_code <= 4'd5; end
+                else if (!chk_off && mis_par)    begin fault <= 1'b1; fault_code <= 4'd7; end
             end
         end
     end

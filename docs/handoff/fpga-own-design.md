@@ -70,7 +70,7 @@ FLAGA/B/C = programmable / full / empty of the FIFO selected by FIFOADR, active-
 | Net | FX2 pin | Goes to | Source | Notes |
 |---|---|---|---|---|
 | PA3 | 36 | FPGA 134 (DPCLK) | M, B | A global net in capture/render, a registered input in ohci: the "reset 0xf0" line (config opcodes 03/04 addr 0xf0 assert/release it). Use it as the design reset; active-high in the Deluxe firmware [I]. |
-| PA1 / INT1# | 34 | FPGA 129 (inferred: the pad left over, driven by the ohci image only) | I | An FPGA output in all three images: an interrupt/status line to the 8051. Leave it as an input until its meaning is known. |
+| PA1 / INT1# | 34 | **not known** (129, inferred earlier, is PCI PAR: measured 2026-12-17) | I | An interrupt/status line to the 8051 in the vendor design. Its FPGA pad is open. |
 | PA0 / INT0# | 33 | FPGA 86 CONF_DONE (R64 pull-up on the FPGA side) | M | Loader status |
 | PD0 | 45 | SAA7113 CE (pin 40) | M | Opcodes 03/04 addr 0x4a |
 | PD1, PD2 | 46, 47 | 10 k to ground | M | Unused straps (on the Deluxe these were "mode lines") |
@@ -154,6 +154,7 @@ Measured [M] (FW3226 pin -> FPGA pin):
 | PCLK | 11 | 92 (CLK3 input) **and FX2 13 (IFCLK, 50 ohm)** | | AD0 / AD1 | 69 / 68 | 67 / 68 |
 | AD15 | 48 | 85 | | AD22 / AD23 / AD24 | 26 / 25 / 21 | 109 / 110 / 112 |
 | PRST# | 7 | **FX2 PD2** (pin 47, 10 k pull-down) | | INTA# | 6 | 124 (+ FX2 PA7) |
+| PAR | 46 | **129** (measured 2026-12-17; no pull-up on the board) | | | | |
 | REQ# | 9 | not to the FPGA | | | | |
 
 - The C/BE# lines are crossed (C/BE0# on 111, C/BE3# on 75); both are rechecked, so that is the layout.
@@ -164,8 +165,10 @@ Measured [M] (FW3226 pin -> FPGA pin):
   So the 1394 chip only gets a clock while the FX2 drives IFCLK (internal clock, IFCONFIG bit 5 = 1).
 - **The AD set by counting [B + M]:** the ohci image drives 42 pads (67-79, 82-85, 91, 94, 96-100, 103-114,
   119-123, 125). Minus the 10 measured control pads (91, 94, 96-100, 75, 111, 125) that leaves **32 pads =
-  AD[31:0]**. PAR is then not among the driven pads: it is probably 126 (an input in the ohci image; a host
-  that never drives PAR only works with parity checking off, the reset default) or unconnected.
+  AD[31:0]**. **PAR is 129** (measured 2026-12-17; the ohci image drives 129 too, so it is the 43rd driven
+  pad when the count includes it). 126 is not PAR: it stayed 1 through odd-parity read data. The FW3226
+  target-aborts an address phase with wrong parity whatever Command bit 6 says, so a host must drive PAR
+  (pciprobe revision 2 does; revision 1 matched the floating PAR from the host, phase1-pci.md section 12).
 - **Bit order from data:** a config read with IDSEL on each AD line in turn (IDSEL is a resistor to one AD
   line) returns the FW3226's known IDs and class code 0x0C0010 in scrambled order, and a script unscrambles
   it. Six AD lines are already measured as anchors (AD0/1/15/22/23/24).

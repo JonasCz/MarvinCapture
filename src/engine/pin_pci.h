@@ -88,7 +88,7 @@ const char *pin_pci_status_text(unsigned status);
 /* status word (op 6, pciprobe registers 3c-3f) */
 typedef struct {
     unsigned fault_code;   /* 0 none, 1 watchdog, 2 AD, 3 C/BE#, 4 FRAME#/IRDY#, 5 TRDY#/DEVSEL#/STOP# readback,
-                            * 6 switched off while enabled (PA3, keep-alive, host, GNT# readback) */
+                            * 6 switched off while enabled (PA3, keep-alive, host, GNT# readback), 7 PAR readback */
     int fault;
     unsigned arb_state;    /* 0 off, 1 FW3226 granted, 2 revoking, 3 tunnel master */
     int target_busy;
@@ -110,7 +110,7 @@ enum {
                                  * the last enable): b0 PA3, b1 keep-alive, b2 host, b3 GNT# readback */
     PIN_PCI_R_STAT = 0x3c,      /* status word LE (latched when 3c is read) */
     PIN_PCI_R_CTL = 0x40,       /* control register now */
-    PIN_PCI_R_LIVE = 0x41,      /* b0 PA3, b1 fault, b2 GNT# driven, b3 pad 124 (FX2 FLAGD in alt 1: EP8 full, expect 0), b4 pad 126, b5 keep-alive expired */
+    PIN_PCI_R_LIVE = 0x41,      /* b0 PA3, b1 fault, b2 GNT# driven, b3 pad 124 (FX2 FLAGD in alt 1: EP8 full, expect 0), b4 pad 126, b5 keep-alive expired, b6 the image drives PAR (revision 2) */
     PIN_PCI_R_LINES = 0x42,     /* b0 FRAME# b1 IRDY# b2 TRDY# b3 DEVSEL# b4 STOP# b5 GNT#; latches 43-47 */
     PIN_PCI_R_CBE = 0x43,       /* C/BE# pads (b3:0) */
     PIN_PCI_R_AD = 0x44,        /* AD pads LE (pad order) */
@@ -126,7 +126,7 @@ enum {
 };
 #define PIN_PCI_PROBE_TAG0 0x50   /* 'P' */
 #define PIN_PCI_PROBE_TAG1 0x43   /* 'C' */
-#define PIN_PCI_PROBE_REV  1
+#define PIN_PCI_PROBE_REV  2     /* the newest revision this host knows; 1 is still handled (no PAR) */
 #define PIN_PCI_TRACE_DEPTH 512
 #define PIN_PCI_TWIN_SAMPLES 6
 #define PIN_PCI_SAMPLE_BYTES 9
@@ -138,8 +138,8 @@ extern const uint8_t pin_pci_ad_pin[PIN_PCI_NAD];
 int pin_pci_is_anchor(unsigned pad);
 
 /* 1 if the .lint's pad lists are within pciprobe's own (fpga/pciprobe/pads.sh): allow = FX2 127,
- * 128, 130-133, the 32 AD pads, C/BE# 75/91/94/111, IRDY# 99, FRAME# 100, GNT# 125; od 143;
- * pull-ups on 96-100, 125. 0 (and why) otherwise, also without lists. */
+ * 128, 130-133, the 32 AD pads, C/BE# 75/91/94/111, IRDY# 99, FRAME# 100, GNT# 125, PAR 129; od 143;
+ * pull-ups on 96-100, 125, 129. 0 (and why) otherwise, also without lists. */
 int pin_pci_lint_pciprobe_ok(const pin_fpkt_lint_t *l, char *why, size_t cap);
 
 /* one trace sample (9 bytes as read from the window) */
@@ -149,9 +149,12 @@ typedef struct {
     uint8_t frame, irdy, trdy, devsel, stop, gnt, inta, p126;   /* pin levels (1 = high); inta = pad 124, FX2 FLAGD in alt 1 */
     uint8_t ad_oe, cbe_oe, frame_oe, irdy_oe, gnt_oe;           /* we drive */
     uint8_t fault, enabled, pa3, arb_state, m_state;
-    uint16_t ts;              /* IFCLK counter, 14 bits */
+    uint8_t par, par_oe;      /* revision 2: PAR (129) level, we drive it; 0 for revision 1 */
+    uint16_t ts;              /* IFCLK counter: 14 bits (revision 1), 12 bits (revision 2) */
+    uint16_t ts_mask;         /* 0x3fff / 0xfff */
 } pin_pci_sample_t;
-void pin_pci_sample_decode(const uint8_t b[PIN_PCI_SAMPLE_BYTES], pin_pci_sample_t *s);
+/* rev: the image's HDL revision (register 22): 2 moved the time stamp to bits 71:60 and put PAR in 58/59 */
+void pin_pci_sample_decode(const uint8_t b[PIN_PCI_SAMPLE_BYTES], unsigned rev, pin_pci_sample_t *s);
 const char *pin_pci_master_state_text(unsigned st);
 
 /* ------------------------------------------------------------------ AD bit-order map */
@@ -197,6 +200,7 @@ callback that runs one raw cycle. */
 int pin_pci_parity32(uint32_t v);
 
 typedef struct {
+    int off;                   /* the image drives PAR (pciprobe revision 2): run every cycle as asked */
     int known, value;          /* the PAR level predicted for the next address phase */
     unsigned cycles, flips, retries, setters, mispredicts;
     uint32_t cfg_base;         /* set by the caller: added to setter reads (the IDSEL pad, if IDSEL is on an
@@ -209,7 +213,7 @@ typedef struct {
 typedef int (*pin_pci_cycle_fn)(void *user, uint8_t cmd, uint8_t be, uint8_t flags, uint32_t addr,
                                 uint32_t data, pin_pci_reply_t *r);
 
-/* One cycle with the parity handling above. filler: 1 = a configuration cycle that may get a filler
+/* One cycle with the parity handling above (none when p->off). filler: 1 = a configuration cycle that may get a filler
  * pad, 0 = none (a setter read first if needed). *sent (may be NULL) = the address actually used on
  * the last attempt. Returns the callback's error, else 0 (r->status: the result after any retry). */
 int pin_pci_par_cycle(pin_pci_par_t *p, pin_pci_cycle_fn fn, void *user, uint8_t cmd, uint8_t be, uint8_t flags,

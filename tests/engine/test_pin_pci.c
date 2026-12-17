@@ -245,6 +245,8 @@ static int cyc_cb(void *user, uint8_t cmd, uint8_t be, uint8_t flags, uint32_t a
 }
 
 /* runs the discovery; returns pin_pcidisc_next's final value, *cycles = number of cycles */
+static unsigned g_last_flips;
+static int g_par_off;   /* run the discovery as with pciprobe revision 2 (PAR driven: no parity handling) */
 static int run_disc(chip_t *c, pin_pcidisc_t *d, int mem, int *cycles)
 {
     pin_pcidisc_opts_t o = { .mem = mem };
@@ -252,6 +254,7 @@ static int run_disc(chip_t *c, pin_pcidisc_t *d, int mem, int *cycles)
     pin_pci_req_t r;
     pin_pci_par_t par;
     memset(&par, 0, sizeof(par));
+    par.off = g_par_off;
     int rc, n = 0;
     while ((rc = pin_pcidisc_next(d, &r)) == 1) {
         pin_pci_reply_t rep;
@@ -262,6 +265,7 @@ static int run_disc(chip_t *c, pin_pcidisc_t *d, int mem, int *cycles)
             return -2;
     }
     *cycles = (int)par.cycles;
+    g_last_flips = par.flips + par.retries + par.setters;
     return rc;
 }
 
@@ -331,6 +335,25 @@ static void test_discovery(void)
     printf("discovery: 400 runs; config stage alone solves %d..%d pads (mean %.1f); with the memory stage "
            "%d..32 (only AD17/21, AD18/19 left open); at most %d cycles\n", minc, maxc,
            runs ? (double)sumc / runs : 0.0, mem_min, maxcyc);
+
+    /* revision 2 (PAR driven, so no parity errors): the same results with no filler, retry or setter */
+    {
+        int bad = 0, extra = 0;
+        g_par_off = 1;
+        for (int it = 0; it < 40; it++) {
+            chip_t c;
+            pin_pcidisc_t d;
+            int cyc;
+            chip_init(&c, it & 1, 12);
+            c.par_check = 0;
+            if (run_disc(&c, &d, (it >> 1) & 1, &cyc) != 0 || wrong_pads(&c, &d))
+                bad++;
+            extra += (int)g_last_flips;
+        }
+        g_par_off = 0;
+        CHECKEQ(bad, 0, "revision 2 discovery");
+        CHECKEQ(extra, 0, "revision 2: no filler flips, retries or setter reads");
+    }
 
     /* the truth is pciprobe's pad order (the bundle-order guess): the guess fills the open bits */
     {
@@ -430,9 +453,16 @@ static void test_coding(void)
     for (int i = 0; i < 5; i++)
         smp[4 + i] = (uint8_t)(hi >> (8 * i));
     pin_pci_sample_t t;
-    pin_pci_sample_decode(smp, &t);
+    pin_pci_sample_decode(smp, 1, &t);
     CHECK(t.ad == 0x89abcdef && t.cbe == 0xa && t.frame == 0 && t.irdy == 1 && t.frame_oe == 1 &&
           t.enabled == 1 && t.m_state == 3 && t.ts == 0x1234 && t.ad_oe == 0 && t.pa3 == 0, "trace sample");
+    /* revision 2: PAR level 58, PAR driven 59, time stamp 71:60 */
+    hi = 0xa | 1ull << (37 - 32) | 1ull << (46 - 32) | 1ull << (50 - 32) | 3ull << (54 - 32) | 1ull << (58 - 32) |
+         0ull << (59 - 32) | 0xabcull << (60 - 32);
+    for (int i = 0; i < 5; i++)
+        smp[4 + i] = (uint8_t)(hi >> (8 * i));
+    pin_pci_sample_decode(smp, 2, &t);
+    CHECK(t.par == 1 && t.par_oe == 0 && t.ts == 0xabc && t.ts_mask == 0xfff && t.m_state == 3, "trace sample rev 2");
 }
 
 static void test_lint(void)
@@ -442,14 +472,14 @@ static void test_lint(void)
     char why[200];
     CHECK(!pin_pci_lint_pciprobe_ok(&l, why, sizeof(why)), "no lists: refused");
     l.has_lists = 1;
-    static const uint8_t allow[] = { 127, 128, 130, 131, 132, 133, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77,
+    static const uint8_t allow[] = { 127, 128, 129, 130, 131, 132, 133, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77,
                                      78, 79, 82, 83, 84, 85, 91, 94, 99, 100, 103, 104, 105, 106, 107, 108, 109,
                                      110, 111, 112, 113, 114, 119, 120, 121, 122, 123, 125 };
     memcpy(l.allow, allow, sizeof(allow));
     l.nallow = sizeof(allow);
     l.od[0] = 143;
     l.nod = 1;
-    static const uint8_t pu[] = { 96, 97, 98, 99, 100, 125 };
+    static const uint8_t pu[] = { 96, 97, 98, 99, 100, 125, 129 };
     memcpy(l.pullup, pu, sizeof(pu));
     l.npullup = sizeof(pu);
     CHECK(pin_pci_lint_pciprobe_ok(&l, why, sizeof(why)), "pciprobe's own lists pass");
@@ -521,6 +551,18 @@ static void test_measured_parity(void)
             mbad += r.status != PIN_PCI_ST_OK;
         }
         CHECKEQ(mbad, 0, "executor: memory reads ok through setter reads");
+        /* with PAR driven by the image (revision 2) the executor runs every cycle as asked */
+        {
+            pin_pci_par_t po;
+            memset(&po, 0, sizeof(po));
+            po.off = 1;
+            chip_t c2 = c;
+            c2.par_check = 0;   /* a driven PAR is always right */
+            uint32_t sent = 0;
+            pin_pci_par_cycle(&po, cyc_cb, &c2, PIN_PCI_CMD_CFG_RD, 0xf, PIN_PCI_FLAGS_CFG, 4, 0, 1, &r, &sent);
+            CHECK(r.status == PIN_PCI_ST_OK && sent == 4 && po.cycles == 1 && po.flips == 0 && po.setters == 0,
+                  "executor off: no filler, no setter");
+        }
         printf("parity executor (PAR %d at start): %u cycles, %u filler flips, %u retries, %u setter reads\n",
                start, par.cycles, par.flips, par.retries, par.setters);
     }
