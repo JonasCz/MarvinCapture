@@ -255,3 +255,16 @@ All needed chips are in `pins.json` with pad geometry: U4 (FPGA), FX2, U3 (FW322
 (ADV7179, LFCSP-40, orientation confirmed by the measured U7 21 - FPGA 142), U1 (EMP202). The SAA7113 and
 EMP202 pin names were mostly blank; they are now filled from the data sheets (`build_data.py` and the
 deployed `pins.json`).
+
+## 5. Results (2026-12-17, 500-USB)
+
+- **E3 (codec clock): settled.** Pin monitor: with the SAA7113 in reset (`reset 4a`, CE low) LLC and
+  BIT_CLK both read 0 MHz; after `release 4a` both are back (26.997 / 12.286 MHz). The EMP202 is clocked
+  from the decoder's LLC, so audio is locked to the video clock by hardware.
+- **E8 (PERR#/SERR# to pad 126): not run, settled by photos.** Owner: FW3226 44 (PERR#) and 45 (SERR#)
+  each go to a 10 k resistor, not to the FPGA; REQ# (9) is not connected. Pad 126 stays unmapped.
+- **E9 (FW3226 serial ROM on the shared I2C bus): no.** Four traces armed on SCL (142) across 0-2 s of
+  alt 1 (PRST# released): two showed no I2C activity at all, two showed only fragments at the alt
+  switch (our own traffic edges, no valid address). The FW3226 does not read an I2C ROM on this bus; the
+  GUID comes from the FX2 boot EEPROM (op 80 03), as the vendor driver does.
+- Still open, need the 700: E1, E2, E4-E7 (encoder clock, reset, pixel bus, RTS pins, PA1, unknown pads).
