@@ -26,6 +26,12 @@
   details { margin: 4px 0; } summary { cursor: pointer; color: #fff; }
   .pp { display: inline-block; min-width: 26px; text-align: center; margin: 1px; padding: 1px 3px; border-radius: 3px; background: #262626; cursor: pointer; }
   .pp:hover { background: #445; color: #fff; }
+  .pr { margin: 3px 0; padding: 3px 5px; border-radius: 4px; background: #232323; border-left: 4px solid #555; }
+  .pr.ok { border-left-color: #3c3; } .pr.bad { border-left-color: #f33; background: #3a2020; } .pr.val { border-left-color: #39f; }
+  .pr.act { outline: 2px solid #ff0; } .pr .t { cursor: pointer; font-weight: 600; color: #fff; }
+  .pr button { padding: 0 6px; } .pr button.sel { background: #2d5; color: #000; } .pr button.selbad { background: #f55; color: #000; }
+  .pr input { width: 60px; padding: 0 4px; } .pr small { display: block; }
+  #probeCtx p { margin: 4px 0; }
   .pp.c { color: #fc4; } .pp.s { color: #5f5; } .pp.n { color: #888; } .pp.x { color: #f88; }
 </style>
 </head>
@@ -63,6 +69,16 @@
       <span class="key" style="background:#777"></span>other
     </small>
 
+    <div id="probeBox" style="display:none">
+      <h2>Probe plan (board unpowered)</h2>
+      <div class="row"><label><input type="checkbox" id="cProbe"> probe mode (show only these pins)</label></div>
+      <div id="probeCtx"></div>
+      <small><span class="key" style="background:#f0f"></span>FPGA U4 pad <span class="key" style="background:#0ff"></span>FX2 pin
+        <span class="key" style="background:#8f8"></span>GND / 3.3 V reference. Click a row title to zoom to the pair (yellow line).
+        Result buttons: <b>beep</b> = continuity, <b>open</b> = none. Row colour: green = as the current map expects, red = MISMATCH.</small>
+      <div class="row"><button id="bPrCopy">Copy results as text</button> <span class="dim" id="prSum"></span></div>
+      <div id="probeList"></div>
+    </div>
     <h2>Selected</h2>
     <div id="sel" class="dim">none</div>
     <div id="selname" class="dim"></div>
@@ -96,6 +112,7 @@ let sel = null, hover = null;
 let scale = 0.1, ox = 0, oy = 0;
 const imgTop = new Image(), imgBot = new Image();
 let side = 'top', blend = 0, loaded = 0;
+const PM = { on: false, data: null, set: new Set(), refs: new Set(), act: null };
 
 const key = (a, b) => (a < b ? a + '|' + b : b + '|' + a);
 const conSet = () => new Set(db.connections.map(c => key(c.a, c.b)));
@@ -105,15 +122,17 @@ async function init() {
   data = await (await fetch('pins.json', { cache: 'no-store' })).json();
   pins = data.pins; pins.forEach(p => byId[p.id] = p); suggest = data.suggest;
   const r = await (await fetch('api/connections', { cache: 'no-store' })).json();
-  if (r) db = Object.assign({ connections: [], negatives: [], notes: {} }, r);
+  if (r) db = Object.assign({ connections: [], negatives: [], notes: {}, probes: {} }, r);
   else {
     db.connections = data.found.map(f => ({ a: f.a, b: f.b, note: f.note || '', src: 'probe-list' }));
     db.notes = Object.assign({}, data.notes);
+    db.probes = {};
     save();
   }
+  await initProbes();
   imgTop.onload = imgBot.onload = () => { loaded++; st.textContent = loaded < 2 ? 'loading images...' : ''; draw(); };
   setLayer('');
-  resize(); fit(); refresh();
+  resize(); if (PM.on) fitSet(); else fit(); refresh();
 }
 
 let saveTimer = null;
@@ -189,6 +208,7 @@ function draw() {
     ctx.lineWidth = 1.5 * dpr;
     for (const c of db.connections) {
       const A = byId[c.a], B = byId[c.b]; if (!A || !B) continue;
+      if (PM.on && !(PM.set.has(c.a) && PM.set.has(c.b))) continue;
       const hot = sel && (c.a === sel || c.b === sel);
       ctx.strokeStyle = hot ? '#fc4' : 'rgba(255,200,60,0.45)';
       ctx.lineWidth = (hot ? 2.5 : 1.2) * dpr;
@@ -254,10 +274,119 @@ function draw() {
     }
   }
   ctx.globalAlpha = 1;
+  if (PM.on) drawProbe(dpr);
   // chip captions
   ctx.font = `bold ${Math.round(14 * dpr)}px system-ui`;
   for (const [c, x, y] of [['U4 EP1C3', 2373, 3691], ['FX2', 1810, 2233], ['U3 FW3226', 4258, 2758], ['U1 EMP202', 5506, 4263], ['U6 SAA7113', 5121, 5586], ['U7 ADV7179', 3315, 1677], ['ST5', 3100, 4900], ['ST13', 548, 2720]]) {
     const [sx, sy] = toScr(x, y); ctx.lineWidth = 4 * dpr; ctx.strokeStyle = '#000'; ctx.strokeText(c, sx - 30 * dpr, sy); ctx.fillStyle = '#fff'; ctx.fillText(c, sx - 30 * dpr, sy);
+  }
+}
+
+// ---- probe plan -------------------------------------------------------------------------------------------
+const pkey = p => p.a + '>' + p.b;
+async function initProbes() {
+  try { PM.data = await (await fetch('probes.json', { cache: 'no-store' })).json(); } catch (e) { return; }
+  for (const g of PM.data.groups) for (const p of g.probes) { PM.set.add(p.a); if (byId[p.b]) PM.set.add(p.b); }
+  for (const k of Object.keys(PM.data.refs)) PM.data.refs[k].forEach(id => { PM.set.add(id); PM.refs.add(id); });
+  db.probes = db.probes || {};
+  PM.on = /[?&]probe=1/.test(location.search);
+  document.getElementById('probeBox').style.display = '';
+  if (PM.on) { const sd = document.getElementById('side'); sd.insertBefore(document.getElementById('probeBox'), sd.firstChild); }
+  document.getElementById('cProbe').checked = PM.on;
+  document.getElementById('cProbe').onchange = e => { PM.on = e.target.checked; if (PM.on) fitSet(); refresh(); };
+  document.getElementById('probeCtx').innerHTML = PM.data.context.map(t => '<p><small>' + t.replace(/&/g, '&amp;').replace(/</g, '&lt;') + '</small></p>').join('');
+  document.getElementById('bPrCopy').onclick = () => {
+    const lines = [];
+    for (const g of PM.data.groups) for (const p of g.probes) { const r = db.probes[pkey(p)]; if (r) lines.push(`${p.a} - ${p.b}: ${r.r}${r.ohm ? ' ' + r.ohm : ''} (expected ${p.expect})${okOf(p, r) === false ? '  MISMATCH' : ''}`); }
+    navigator.clipboard.writeText(lines.join('\n')); st.textContent = 'copied ' + lines.length + ' results';
+  };
+}
+function okOf(p, r) { return p.expect === 'R' ? null : (r.r === p.expect); }
+function refPts(b) { return PM.data.refs[b] ? PM.data.refs[b].map(id => byId[id]).filter(Boolean) : (byId[b] ? [byId[b]] : []); }
+function fitSet(ids) {
+  const ps = [...(ids || PM.set)].map(i => byId[i]).filter(Boolean); if (!ps.length) return;
+  const x0 = Math.min(...ps.map(p => p.x)) - 160, x1 = Math.max(...ps.map(p => p.x)) + 160;
+  const y0 = Math.min(...ps.map(p => p.y)) - 160, y1 = Math.max(...ps.map(p => p.y)) + 160;
+  scale = Math.min(cv.width / (x1 - x0), cv.height / (y1 - y0), 3 * devicePixelRatio);
+  ox = cv.width / 2 - (x0 + x1) / 2 * scale; oy = cv.height / 2 - (y0 + y1) / 2 * scale; draw();
+}
+function setProbe(p, r) {
+  const k = pkey(p);
+  if (r === null) delete db.probes[k];
+  else {
+    db.probes[k] = Object.assign(db.probes[k] || {}, { r, t: Date.now() });
+    if (byId[p.b]) {   // keep the connection / "tested: no" records in step with the measurement
+      const kk = key(p.a, p.b), ci = db.connections.findIndex(c => key(c.a, c.b) === kk), ni = db.negatives.findIndex(c => key(c.a, c.b) === kk);
+      if (r === 'beep') { if (ci < 0) db.connections.push({ a: p.a, b: p.b, note: 'probe plan', t: Date.now() }); if (ni >= 0) db.negatives.splice(ni, 1); }
+      else { if (ci >= 0) db.connections.splice(ci, 1); if (ni < 0) db.negatives.push({ a: p.a, b: p.b, t: Date.now() }); }
+    }
+  }
+  save(); refresh();
+}
+const openGroups = new Set([0, 1, 2, 3, 4, 5]);
+function renderProbes() {
+  if (!PM.data) return;
+  const box = document.getElementById('probeList'); box.innerHTML = '';
+  let nDone = 0, nBad = 0, nAll = 0;
+  PM.data.groups.forEach((g, gi) => {
+    const d = document.createElement('details'); d.open = openGroups.has(gi);
+    d.ontoggle = () => { if (d.open) openGroups.add(gi); else openGroups.delete(gi); };
+    const sm = document.createElement('summary'); d.appendChild(sm);
+    let gd = 0;
+    for (const p of g.probes) {
+      nAll++;
+      const r = db.probes[pkey(p)], ok = r ? okOf(p, r) : null;
+      if (r) { nDone++; gd++; if (ok === false) nBad++; }
+      const row = document.createElement('div');
+      row.className = 'pr' + (r ? (ok === true ? ' ok' : ok === false ? ' bad' : ' val') : '') + (PM.act === p ? ' act' : '');
+      const nm = id => { const q = byId[id]; return q ? (q.chip === 'FX2' ? `FX2 ${q.pin} ${q.name}` : `FPGA ${q.pin}`) : id; };
+      const t = document.createElement('span'); t.className = 't';
+      t.textContent = `${nm(p.a)}  ↔  ${byId[p.b] ? nm(p.b) : p.b}`;
+      t.onclick = () => { PM.act = p; sel = p.a; fitSet([p.a, ...(byId[p.b] ? [p.b] : refPts(p.b).map(q => q.id))]); refresh(); };
+      row.appendChild(t);
+      const exp = p.expect === 'R' ? 'expect: note the resistance' : 'expect: ' + p.expect.toUpperCase();
+      const rec = byId[p.b] && db.connections.some(c => key(c.a, c.b) === key(p.a, p.b)) ? ' | record: connected' : '';
+      const sm2 = document.createElement('small'); sm2.textContent = exp + rec + (p.why ? ' | ' + p.why : ''); row.appendChild(sm2);
+      for (const v of ['beep', 'open']) {
+        const b = document.createElement('button'); b.textContent = v;
+        if (r && r.r === v) b.className = ok === false ? 'selbad' : 'sel';
+        b.onclick = () => setProbe(p, r && r.r === v ? null : v); row.appendChild(b);
+      }
+      const o = document.createElement('input'); o.placeholder = 'ohms'; o.value = r && r.ohm ? r.ohm : '';
+      o.onchange = () => { const k = pkey(p); db.probes[k] = Object.assign(db.probes[k] || { r: 'value' }, { ohm: o.value, t: Date.now() }); save(); refresh(); };
+      row.appendChild(document.createTextNode(' ')); row.appendChild(o);
+      d.appendChild(row);
+    }
+    sm.textContent = `${g.title}  (${gd}/${g.probes.length})`;
+    box.appendChild(d);
+  });
+  document.getElementById('prSum').textContent = `${nDone}/${nAll} measured, ${nBad} mismatch`;
+}
+function drawProbe(dpr) {
+  const act = PM.act;
+  if (act) {
+    const A = byId[act.a], Bs = refPts(act.b);
+    ctx.strokeStyle = '#ff0'; ctx.lineWidth = 4 * dpr; ctx.setLineDash(byId[act.b] ? [] : [8 * dpr, 6 * dpr]);
+    for (const B of Bs) { ctx.beginPath(); ctx.moveTo(...toScr(A.x, A.y)); ctx.lineTo(...toScr(B.x, B.y)); ctx.stroke(); }
+    ctx.setLineDash([]);
+  }
+  const rr = Math.max(8 * dpr, 13 * scale);
+  ctx.font = `bold ${Math.round(13 * dpr)}px system-ui, sans-serif`;
+  for (const id of PM.set) {
+    const p = byId[id]; if (!p) continue;
+    const [x, y] = toScr(p.x, p.y);
+    const isAct = act && (act.a === id || act.b === id || (PM.data.refs[act.b] || []).includes(id));
+    const col = PM.refs.has(id) ? '#8f8' : p.chip === 'U4' ? '#f0f' : '#0ff';
+    ctx.strokeStyle = col; ctx.lineWidth = (isAct ? 5 : 3) * dpr;
+    ctx.beginPath(); ctx.arc(x, y, rr * (isAct ? 1.4 : 1), 0, 7); ctx.stroke();
+    const txt = p.chip === 'U4' ? String(p.pin) : (isAct ? `${p.pin} ${p.name.split('/')[0]}` : String(p.pin));
+    const stag = p.chip === 'U4' ? (p.pin % 2) * 14 * dpr : 0, d = rr + 6 * dpr + stag;
+    const tw = ctx.measureText(txt).width;
+    let tx = x + p.nx * d, ty = y + p.ny * d;
+    if (p.nx < 0) tx -= tw; else if (p.nx === 0) tx -= tw / 2;
+    if (p.ny < 0) ty -= 2 * dpr; else if (p.ny > 0) ty += 11 * dpr; else ty += 4 * dpr;
+    ctx.lineWidth = 4 * dpr; ctx.strokeStyle = 'rgba(0,0,0,0.9)'; ctx.strokeText(txt, tx, ty);
+    ctx.fillStyle = col; ctx.fillText(txt, tx, ty);
   }
 }
 
@@ -317,7 +446,7 @@ function refresh() {
   } else { selEl.textContent = 'none'; selEl.className = 'dim'; nm.textContent = ''; note.value = ''; note.disabled = true; }
   document.getElementById('nAll').textContent = db.connections.length;
   const sorted = db.connections.slice().sort((x, y) => (x.a + x.b).localeCompare(y.a + y.b, undefined, { numeric: true }));
-  renderPending();
+  renderPending(); renderProbes();
   for (const c of sorted) { const e = li(c.a, 'con'); e.firstChild.textContent = `${label(c.a)}  —  ${label(c.b)}${c.note ? '  (' + c.note + ')' : ''}`; e.onclick = () => { sel = c.a; refresh(); center(c.a); }; lA.appendChild(e); }
   draw();
 }
@@ -355,6 +484,7 @@ function renderPending() {
 }
 document.getElementById('pFilter').onchange = refresh;
 function focusSet() {
+  if (PM.on) return PM.set;
   // pins in the current filter plus their suggested partners; everything else is drawn dimmed
   const f = document.getElementById('pFilter').value;
   if (f === 'all') return null;

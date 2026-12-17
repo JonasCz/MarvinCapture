@@ -1,0 +1,631 @@
+{
+ "context": [
+  "Board UNPOWERED. Multimeter in continuity (beep) mode; resistance mode where a series resistor (47-100 ohm) may sit in the path.",
+  "Why: our image drives FPGA 130 (mapped FX2 PA4/FIFOADR0, pin 37) and 131 (PA5/FIFOADR1, pin 38). On hardware the FX2 ignores 130; 131 high selects an endpoint that swallows data; 129 (PA6/PKTEND, pin 39) and 133 (PA1, pin 34) read a steady 1 although the firmware drives PA1 low. Suspect: the net list for 127-133 is wrong (the trace group fans out at the FPGA; board-nets-700usb.md rates the per-pin order \"low\").",
+  "FX2 numbering is QFN56 (CY7C68013A-56LFXC, 0.5 mm pitch, 14 pins per side; pin 1 top side right end, counter-clockwise; datasheet 38-08032 Table 11 / QFN pin diagram): SLRD 1, SLWR 2, PA0 33, PA1 34, PA2 35, PA3 36, PA4 37, PA5 38, PA6 39, PA7 40, VCC 32, GND 41. SSOP56 numbering differs (PA0 = 40 ... PA5 = 45, SLRD = 8, SLWR = 9): do not use it.",
+  "Probe a pad on the QFN pin itself or its trace stub; hold one lead on the FPGA pad and touch the listed FX2 pins in turn. Record \"beep\" or \"open\" (and ohms if not 0), then the row turns green (as expected) or red (mismatch)."
+ ],
+ "fx2_names": {
+  "1": "RDY0/SLRD",
+  "2": "RDY1/SLWR",
+  "33": "PA0",
+  "34": "PA1",
+  "35": "PA2/SLOE",
+  "36": "PA3",
+  "37": "PA4/FIFOADR0",
+  "38": "PA5/FIFOADR1",
+  "39": "PA6/PKTEND",
+  "40": "PA7/FLAGD"
+ },
+ "refs": {
+  "GND": [
+   "FX2:41",
+   "U4:9"
+  ],
+  "3V3": [
+   "FX2:32",
+   "U4:8"
+  ]
+ },
+ "groups": [
+  {
+   "title": "1. FPGA 130 (our FIFOADR0)",
+   "probes": [
+    {
+     "a": "U4:130",
+     "b": "FX2:37",
+     "expect": "beep",
+     "why": ""
+    },
+    {
+     "a": "U4:130",
+     "b": "FX2:38",
+     "expect": "open",
+     "why": ""
+    },
+    {
+     "a": "U4:130",
+     "b": "FX2:39",
+     "expect": "open",
+     "why": ""
+    }
+   ]
+  },
+  {
+   "title": "2. FPGA 131 (our FIFOADR1)",
+   "probes": [
+    {
+     "a": "U4:131",
+     "b": "FX2:37",
+     "expect": "open",
+     "why": ""
+    },
+    {
+     "a": "U4:131",
+     "b": "FX2:38",
+     "expect": "beep",
+     "why": ""
+    },
+    {
+     "a": "U4:131",
+     "b": "FX2:39",
+     "expect": "open",
+     "why": ""
+    }
+   ]
+  },
+  {
+   "title": "3. FPGA 129 (our PKTEND)",
+   "probes": [
+    {
+     "a": "U4:129",
+     "b": "FX2:37",
+     "expect": "open",
+     "why": ""
+    },
+    {
+     "a": "U4:129",
+     "b": "FX2:38",
+     "expect": "open",
+     "why": ""
+    },
+    {
+     "a": "U4:129",
+     "b": "FX2:39",
+     "expect": "beep",
+     "why": ""
+    }
+   ]
+  },
+  {
+   "title": "4. FPGA 133 (PA1, reads steady 1)",
+   "probes": [
+    {
+     "a": "U4:133",
+     "b": "FX2:34",
+     "expect": "beep",
+     "why": ""
+    },
+    {
+     "a": "U4:133",
+     "b": "FX2:35",
+     "expect": "open",
+     "why": ""
+    }
+   ]
+  },
+  {
+   "title": "5. FPGA 132 (SLOE)",
+   "probes": [
+    {
+     "a": "U4:132",
+     "b": "FX2:35",
+     "expect": "beep",
+     "why": ""
+    }
+   ]
+  },
+  {
+   "title": "6. Pull resistors on 130 / 131",
+   "probes": [
+    {
+     "a": "U4:130",
+     "b": "GND",
+     "expect": "R",
+     "why": "resistance to any ground (e.g. U4:9, FX2:41): a pull-down shows kilohms; note the value"
+    },
+    {
+     "a": "U4:130",
+     "b": "3V3",
+     "expect": "R",
+     "why": "resistance to 3.3 V (FX2:32 VCC or U4:8 VCCIO): a pull-up shows kilohms; note the value"
+    },
+    {
+     "a": "U4:131",
+     "b": "GND",
+     "expect": "R",
+     "why": "resistance to any ground (e.g. U4:9, FX2:41): a pull-down shows kilohms; note the value"
+    },
+    {
+     "a": "U4:131",
+     "b": "3V3",
+     "expect": "R",
+     "why": "resistance to 3.3 V (FX2:32 VCC or U4:8 VCCIO): a pull-up shows kilohms; note the value"
+    }
+   ]
+  },
+  {
+   "title": "7. The rest of the matrix (9 FPGA pads x 10 FX2 pins)",
+   "probes": [
+    {
+     "a": "U4:124",
+     "b": "FX2:1",
+     "expect": "open",
+     "why": ""
+    },
+    {
+     "a": "U4:124",
+     "b": "FX2:2",
+     "expect": "open",
+     "why": ""
+    },
+    {
+     "a": "U4:124",
+     "b": "FX2:33",
+     "expect": "open",
+     "why": ""
+    },
+    {
+     "a": "U4:124",
+     "b": "FX2:34",
+     "expect": "open",
+     "why": ""
+    },
+    {
+     "a": "U4:124",
+     "b": "FX2:35",
+     "expect": "open",
+     "why": ""
+    },
+    {
+     "a": "U4:124",
+     "b": "FX2:36",
+     "expect": "open",
+     "why": ""
+    },
+    {
+     "a": "U4:124",
+     "b": "FX2:37",
+     "expect": "open",
+     "why": ""
+    },
+    {
+     "a": "U4:124",
+     "b": "FX2:38",
+     "expect": "open",
+     "why": ""
+    },
+    {
+     "a": "U4:124",
+     "b": "FX2:39",
+     "expect": "open",
+     "why": ""
+    },
+    {
+     "a": "U4:124",
+     "b": "FX2:40",
+     "expect": "beep",
+     "why": ""
+    },
+    {
+     "a": "U4:127",
+     "b": "FX2:1",
+     "expect": "beep",
+     "why": ""
+    },
+    {
+     "a": "U4:127",
+     "b": "FX2:2",
+     "expect": "open",
+     "why": ""
+    },
+    {
+     "a": "U4:127",
+     "b": "FX2:33",
+     "expect": "open",
+     "why": ""
+    },
+    {
+     "a": "U4:127",
+     "b": "FX2:34",
+     "expect": "open",
+     "why": ""
+    },
+    {
+     "a": "U4:127",
+     "b": "FX2:35",
+     "expect": "open",
+     "why": ""
+    },
+    {
+     "a": "U4:127",
+     "b": "FX2:36",
+     "expect": "open",
+     "why": ""
+    },
+    {
+     "a": "U4:127",
+     "b": "FX2:37",
+     "expect": "open",
+     "why": ""
+    },
+    {
+     "a": "U4:127",
+     "b": "FX2:38",
+     "expect": "open",
+     "why": ""
+    },
+    {
+     "a": "U4:127",
+     "b": "FX2:39",
+     "expect": "open",
+     "why": ""
+    },
+    {
+     "a": "U4:127",
+     "b": "FX2:40",
+     "expect": "open",
+     "why": ""
+    },
+    {
+     "a": "U4:128",
+     "b": "FX2:1",
+     "expect": "open",
+     "why": ""
+    },
+    {
+     "a": "U4:128",
+     "b": "FX2:2",
+     "expect": "beep",
+     "why": ""
+    },
+    {
+     "a": "U4:128",
+     "b": "FX2:33",
+     "expect": "open",
+     "why": ""
+    },
+    {
+     "a": "U4:128",
+     "b": "FX2:34",
+     "expect": "open",
+     "why": ""
+    },
+    {
+     "a": "U4:128",
+     "b": "FX2:35",
+     "expect": "open",
+     "why": ""
+    },
+    {
+     "a": "U4:128",
+     "b": "FX2:36",
+     "expect": "open",
+     "why": ""
+    },
+    {
+     "a": "U4:128",
+     "b": "FX2:37",
+     "expect": "open",
+     "why": ""
+    },
+    {
+     "a": "U4:128",
+     "b": "FX2:38",
+     "expect": "open",
+     "why": ""
+    },
+    {
+     "a": "U4:128",
+     "b": "FX2:39",
+     "expect": "open",
+     "why": ""
+    },
+    {
+     "a": "U4:128",
+     "b": "FX2:40",
+     "expect": "open",
+     "why": ""
+    },
+    {
+     "a": "U4:129",
+     "b": "FX2:1",
+     "expect": "open",
+     "why": ""
+    },
+    {
+     "a": "U4:129",
+     "b": "FX2:2",
+     "expect": "open",
+     "why": ""
+    },
+    {
+     "a": "U4:129",
+     "b": "FX2:33",
+     "expect": "open",
+     "why": ""
+    },
+    {
+     "a": "U4:129",
+     "b": "FX2:34",
+     "expect": "open",
+     "why": ""
+    },
+    {
+     "a": "U4:129",
+     "b": "FX2:35",
+     "expect": "open",
+     "why": ""
+    },
+    {
+     "a": "U4:129",
+     "b": "FX2:36",
+     "expect": "open",
+     "why": ""
+    },
+    {
+     "a": "U4:129",
+     "b": "FX2:40",
+     "expect": "open",
+     "why": ""
+    },
+    {
+     "a": "U4:130",
+     "b": "FX2:1",
+     "expect": "open",
+     "why": ""
+    },
+    {
+     "a": "U4:130",
+     "b": "FX2:2",
+     "expect": "open",
+     "why": ""
+    },
+    {
+     "a": "U4:130",
+     "b": "FX2:33",
+     "expect": "open",
+     "why": ""
+    },
+    {
+     "a": "U4:130",
+     "b": "FX2:34",
+     "expect": "open",
+     "why": ""
+    },
+    {
+     "a": "U4:130",
+     "b": "FX2:35",
+     "expect": "open",
+     "why": ""
+    },
+    {
+     "a": "U4:130",
+     "b": "FX2:36",
+     "expect": "open",
+     "why": ""
+    },
+    {
+     "a": "U4:130",
+     "b": "FX2:40",
+     "expect": "open",
+     "why": ""
+    },
+    {
+     "a": "U4:131",
+     "b": "FX2:1",
+     "expect": "open",
+     "why": ""
+    },
+    {
+     "a": "U4:131",
+     "b": "FX2:2",
+     "expect": "open",
+     "why": ""
+    },
+    {
+     "a": "U4:131",
+     "b": "FX2:33",
+     "expect": "open",
+     "why": ""
+    },
+    {
+     "a": "U4:131",
+     "b": "FX2:34",
+     "expect": "open",
+     "why": ""
+    },
+    {
+     "a": "U4:131",
+     "b": "FX2:35",
+     "expect": "open",
+     "why": ""
+    },
+    {
+     "a": "U4:131",
+     "b": "FX2:36",
+     "expect": "open",
+     "why": ""
+    },
+    {
+     "a": "U4:131",
+     "b": "FX2:40",
+     "expect": "open",
+     "why": ""
+    },
+    {
+     "a": "U4:132",
+     "b": "FX2:1",
+     "expect": "open",
+     "why": ""
+    },
+    {
+     "a": "U4:132",
+     "b": "FX2:2",
+     "expect": "open",
+     "why": ""
+    },
+    {
+     "a": "U4:132",
+     "b": "FX2:33",
+     "expect": "open",
+     "why": ""
+    },
+    {
+     "a": "U4:132",
+     "b": "FX2:34",
+     "expect": "open",
+     "why": ""
+    },
+    {
+     "a": "U4:132",
+     "b": "FX2:36",
+     "expect": "open",
+     "why": ""
+    },
+    {
+     "a": "U4:132",
+     "b": "FX2:37",
+     "expect": "open",
+     "why": ""
+    },
+    {
+     "a": "U4:132",
+     "b": "FX2:38",
+     "expect": "open",
+     "why": ""
+    },
+    {
+     "a": "U4:132",
+     "b": "FX2:39",
+     "expect": "open",
+     "why": ""
+    },
+    {
+     "a": "U4:132",
+     "b": "FX2:40",
+     "expect": "open",
+     "why": ""
+    },
+    {
+     "a": "U4:133",
+     "b": "FX2:1",
+     "expect": "open",
+     "why": ""
+    },
+    {
+     "a": "U4:133",
+     "b": "FX2:2",
+     "expect": "open",
+     "why": ""
+    },
+    {
+     "a": "U4:133",
+     "b": "FX2:33",
+     "expect": "open",
+     "why": ""
+    },
+    {
+     "a": "U4:133",
+     "b": "FX2:36",
+     "expect": "open",
+     "why": ""
+    },
+    {
+     "a": "U4:133",
+     "b": "FX2:37",
+     "expect": "open",
+     "why": ""
+    },
+    {
+     "a": "U4:133",
+     "b": "FX2:38",
+     "expect": "open",
+     "why": ""
+    },
+    {
+     "a": "U4:133",
+     "b": "FX2:39",
+     "expect": "open",
+     "why": ""
+    },
+    {
+     "a": "U4:133",
+     "b": "FX2:40",
+     "expect": "open",
+     "why": ""
+    },
+    {
+     "a": "U4:134",
+     "b": "FX2:1",
+     "expect": "open",
+     "why": ""
+    },
+    {
+     "a": "U4:134",
+     "b": "FX2:2",
+     "expect": "open",
+     "why": ""
+    },
+    {
+     "a": "U4:134",
+     "b": "FX2:33",
+     "expect": "open",
+     "why": ""
+    },
+    {
+     "a": "U4:134",
+     "b": "FX2:34",
+     "expect": "open",
+     "why": ""
+    },
+    {
+     "a": "U4:134",
+     "b": "FX2:35",
+     "expect": "open",
+     "why": ""
+    },
+    {
+     "a": "U4:134",
+     "b": "FX2:36",
+     "expect": "beep",
+     "why": ""
+    },
+    {
+     "a": "U4:134",
+     "b": "FX2:37",
+     "expect": "open",
+     "why": ""
+    },
+    {
+     "a": "U4:134",
+     "b": "FX2:38",
+     "expect": "open",
+     "why": ""
+    },
+    {
+     "a": "U4:134",
+     "b": "FX2:39",
+     "expect": "open",
+     "why": ""
+    },
+    {
+     "a": "U4:134",
+     "b": "FX2:40",
+     "expect": "open",
+     "why": ""
+    }
+   ]
+  }
+ ]
+}
