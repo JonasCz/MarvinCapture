@@ -172,7 +172,7 @@ Measured [M] (FW3226 pin -> FPGA pin):
 - **Bit order from data:** a config read with IDSEL on each AD line in turn (IDSEL is a resistor to one AD
   line) returns the FW3226's known IDs and class code 0x0C0010 in scrambled order, and a script unscrambles
   it. Six AD lines are already measured as anchors (AD0/1/15/22/23/24).
-- **PERR# (FW3226 44) and SERR# (45):** each has a "103" (10 k) resistor, probably a pull-up to 3.3 V; no trace to the FPGA seen (owner, photos, 2026-12-17). Not used by our designs. **REQ# (9):** not connected to anything (photos, 2026-12-17).
+- **PERR# (FW3226 44) and SERR# (45):** each has a "103" (10 k) resistor, probably a pull-up to 3.3 V; no trace to the FPGA seen (owner, photos, 2026-12-17). Not used by our designs. **REQ# (9):** not connected: no trace leaves the pin, neither outward nor under the IC (owner, photos, confirmed 2026-12-17). The FPGA arbiter must park GNT# on the FW3226 for it to master.
 - GNT# is not connected to header ST13 (rechecked; the earlier record was a slip and is removed).
 
 ## 3. Loading an own design
