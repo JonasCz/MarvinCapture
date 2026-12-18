@@ -279,7 +279,22 @@ static void test_event_loss(void)
     CHECK(T.ar[1].packets == 1, "nothing half-parsed");
     CHECK(p1394_read_quadlet(&l, CAMERA, P1394_CSR_CONFIG_ROM + 4, &v) == 0 && v == 0x31333934u,
           "resynchronised at the next packet boundary");
-    printf("ok: a lost event record costs one packet\n");
+    CHECK(T.events_type3_dropped > 0, "type 3 records after the loss were dropped until a type 2");
+
+    /* a type 3 straight after a loss (before any type 2) is dropped; a type 2 starts the run again */
+    unsigned long d0 = T.events_type3_dropped, ev0 = T.events;
+    uint8_t q[9] = { 0x78, 0x56, 0x34, 0x12 };
+    p1394_tunnel_stream_loss(&l);
+    p1394_tunnel_record(&l, 3, q, 4);
+    CHECK(T.events_type3_dropped == d0 + 1 && T.events == ev0, "type 3 right after a loss is dropped");
+    /* notices (type 4) do not touch the sequence: INTA# change, then a fault */
+    uint8_t n1[6] = { 1, 0, 0x10, 0, 0, 0 }, n2[6] = { 2, 0x35, 0x20, 0, 0, 0 };
+    p1394_tunnel_record(&l, 4, n1, 6);
+    CHECK(T.notices == 1 && T.inta_changes == 1 && T.inta_level == 0 && T.notice_uptime == 0x10, "INTA# notice");
+    p1394_tunnel_record(&l, 4, n2, 6);
+    CHECK(T.notices == 2 && T.fault_notices == 1 && T.last_fault == 0x35, "fault notice");
+    CHECK(T.events == ev0, "notices are not events");
+    printf("ok: a lost event record costs one packet; type 3 skipped until a type 2; notices\n");
 }
 
 static void test_header_last(void)
@@ -300,7 +315,8 @@ static void test_header_last(void)
 static struct {
     uint8_t reg[256];
     int double_start;
-    unsigned long writes;
+    int dv;                  /* 1: the dv image (entry starts at the 12th byte, 24-2f; go ignored) */
+    unsigned long writes, starts;
 } I2C;
 
 static int i2c_write(void *user, uint8_t reg, const uint8_t *buf, unsigned n)
@@ -312,9 +328,13 @@ static int i2c_write(void *user, uint8_t reg, const uint8_t *buf, unsigned n)
         if (a >= 256)
             return -1;
         int port_end = a == P1394_I2C_R_PORT + 11u;      /* the 12th byte of a port entry */
+        int ent_end = I2C.dv && a == P1394_I2C_R_ENTRY + 11u;   /* dv: 2f completes an entry */
         if (a >= P1394_I2C_R_PORT && a < P1394_I2C_R_PORT + 12u)
             I2C.reg[a] = buf[i];
-        if (a == P1394_I2C_R_GO || port_end) {
+        if (ent_end)
+            I2C.reg[a] = buf[i];
+        if ((!I2C.dv && a == P1394_I2C_R_GO) || ent_end || port_end) {
+            I2C.starts++;
             pin_pci_entry_t e;
             pin_pci_reply_t r;
             const uint8_t *b = I2C.reg + (port_end ? P1394_I2C_R_PORT : P1394_I2C_R_ENTRY);
@@ -334,6 +354,8 @@ static int i2c_write(void *user, uint8_t reg, const uint8_t *buf, unsigned n)
             I2C.reg[P1394_I2C_R_DONE]++;
             continue;
         }
+        if (I2C.dv && (a == P1394_I2C_R_GO || a == P1394_I2C_R_DONE))
+            continue;                /* dv: 30 (go) ignored, 31 read only */
         I2C.reg[a] = buf[i];
     }
     return 0;
@@ -373,6 +395,19 @@ static void test_i2c(void)
     unsigned long before = s.entries;
     CHECK(p1394_reg_read(&l, P1394_OHCI_BUS_OPTIONS, &v) == 0 && s.entries == before + 1, "over the queue port");
     s.use_port = 0;
+
+    /* the dv image: 24-2f entry port, go at 30 ignored; 13 bytes in one write = one entry, and 12 bytes
+     * plus a separate go write = one entry (a go that started an entry would count twice here) */
+    I2C.dv = 1;
+    before = s.entries;
+    unsigned long st = I2C.starts;
+    CHECK(p1394_reg_read(&l, P1394_OHCI_BUS_OPTIONS, &v) == 0 && s.entries == before + 1 && I2C.starts == st + 1,
+          "dv: 13-byte write, one entry");
+    s.split_go = 1;
+    st = I2C.starts;
+    CHECK(p1394_reg_read(&l, P1394_OHCI_BUS_OPTIONS, &v) == 0 && I2C.starts == st + 1, "dv: 12 bytes + go, one entry");
+    s.split_go = 0;
+    I2C.dv = 0;
 
     I2C.double_start = 1;
     CHECK(p1394_reg_read(&l, P1394_OHCI_BUS_OPTIONS, &v) != 0, "an entry started twice is refused");

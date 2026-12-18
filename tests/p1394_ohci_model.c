@@ -550,7 +550,8 @@ int p1394_ohci_poll(void *user, pinnacle_1394_t *l, unsigned timeout_ms)
         m->events_total++;
         if (m->drop_event_at > 0 && --m->drop_event_at == 0) {
             p1394_tunnel_stream_loss(l);              /* what the stream parser reports */
-            have_next = 0;                            /* the FPGA's next record after a loss is a type 2 (GUESS) */
+            /* the FPGA's serializer may go on with a type 3 (address = previous + 4): the host must
+             * drop type 3 until the next type 2 (dv-image.md 2); have_next stays */
             continue;
         }
         p1394_tunnel_record(l, rtype, rec, len);

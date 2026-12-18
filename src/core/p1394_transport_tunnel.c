@@ -393,6 +393,9 @@ void p1394_tunnel_record(pinnacle_1394_t *l, unsigned rtype, const uint8_t *p, u
         t->ev_valid = 1;
         p1394_tunnel_dma_write(t, addr, p[4], get32(p + 5));
     } else if (rtype == 3 && len >= 4) {
+        /* address = the previous event + 4. After a lost packet, or events the image discarded
+         * while streams were off, the record before it is not known: drop type 3 until the next
+         * type 2 (stream_loss clears ev_valid) */
         if (!t->ev_valid) {
             t->events_type3_dropped++;
             return;
@@ -400,6 +403,18 @@ void p1394_tunnel_record(pinnacle_1394_t *l, unsigned rtype, const uint8_t *p, u
         uint32_t addr = t->ev_next;
         t->ev_next += 4;
         p1394_tunnel_dma_write(t, addr, 0xf, get32(p));
+    } else if (rtype == 4 && len >= 6) {
+        /* notice: kind, arg, u32 uptime. kind 1 = INTA# changed (arg = new level), kind 2 = fault
+         * (arg = off reasons b7:4, fault code b3:0). Does not touch the event sequence. */
+        t->notices++;
+        t->notice_uptime = get32(p + 2);
+        if (p[0] == 1) {
+            t->inta_level = p[1] & 1;
+            t->inta_changes++;
+        } else if (p[0] == 2) {
+            t->fault_notices++;
+            t->last_fault = p[1];
+        }
     }
 }
 
@@ -728,8 +743,10 @@ void p1394_tunnel_reply_decode(const uint8_t in[8], pin_pci_reply_t *r)
     r->data = get32(in + 4);
 }
 
-/* pinnacle_pciprobe_entry()'s protocol over any I2C access: check nothing is running, write the
- * entry and "go" in one transfer, poll the done count, require exactly one start (an I2C write
+/* pinnacle_pciprobe_entry()'s protocol over any I2C access (dv image: 24-2f is the entry port, one
+ * entry per 12 bytes, the go byte at 30 is ignored, 30 counts entries handed to the core and 31
+ * replies, so the protocol is the same): check nothing is running, write the entry and "go" in one
+ * transfer, poll the done count, require exactly one start (an I2C write
  * repeated after a lost acknowledge would run the entry twice), read the reply, check its tag. */
 static int i2c_entry(void *user, pin_pci_entry_t *e, pin_pci_reply_t *r)
 {
@@ -747,7 +764,7 @@ static int i2c_entry(void *user, pin_pci_entry_t *e, pin_pci_reply_t *r)
     if (s->use_port) {                             /* dv queue port: the entry alone starts it */
         if (s->bus.write(s->bus.user, s->reg_port, buf, 12) != 0)
             return -1;
-    } else if (s->reg_go != s->reg_entry + 12) {   /* not contiguous: entry, then go */
+    } else if (s->split_go || s->reg_go != s->reg_entry + 12) {   /* entry, then go (dv: ignored) */
         uint8_t go = 1;
         if (s->bus.write(s->bus.user, s->reg_entry, buf, 12) != 0 ||
             s->bus.write(s->bus.user, s->reg_go, &go, 1) != 0)

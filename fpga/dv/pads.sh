@@ -1,5 +1,5 @@
 # The dv image's pad lists for the lint (sourced by build.sh and seed_search.sh). The host's copy
-# (a pin_pci lint rule for design 1, like pin_pci_lint_pciprobe_ok) is still to be written.
+# is src/engine/pin_pci.c pin_pci_lint_dv_ok (like pin_pci_lint_pciprobe_ok): keep in step; the host refuses a design 1 image whose .lint lists more.
 # allow: FD 1-7, 144; FX2 127 SLRD, 128 SLWR, 130 PKTEND, 131 FIFOADR0, 132 FIFOADR1, 133 SLOE;
 #        AD (32), C/BE# 75 91 94 111, STOP# 96, DEVSEL# 97, TRDY# 98, IRDY# 99, FRAME# 100, GNT# 125, PAR 129
 # od:    143 SDA

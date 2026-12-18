@@ -494,6 +494,25 @@ static int pciprobe_lint_ok(const char *image)
     return 0;
 }
 
+/* The dv image (design 1) drives PCI pads and FD: same rule, its own lists (pin_pci_lint_dv_ok). */
+static int dv_lint_ok(const char *image)
+{
+    pin_fpkt_lint_t lt;
+    char why[200];
+    int lr = pin_fpkt_lint_read(image, &lt);
+    if (lr != PIN_FPKT_LINT_OK) {
+        fprintf(stderr, "error: not loaded as the dv image: %s (--force does not apply to PCI images)\n",
+                pin_fpkt_lint_text(lr));
+        return -1;
+    }
+    if (!pin_pci_lint_dv_ok(&lt, why, sizeof(why))) {
+        fprintf(stderr, "error: not loaded as the dv image: %s\n", why);
+        return -1;
+    }
+    fprintf(stderr, "Pad lists are within the dv image's own (fpga/dv/pads.sh)\n");
+    return 0;
+}
+
 /* The lint result and its pad lists; for a pin monitor image (--design d or pinmon*.rbf) also the
  * pin monitor's own rule. Returns 0 to go on with the load. */
 static int lint_report(const opts_t *o, int pinmon)
@@ -546,6 +565,11 @@ static int cmd_load(devctx_t *d, const opts_t *o)
     if (d->f.design == PIN_FPKT_DESIGN_TEST && design != PIN_FPKT_DESIGN_TEST && pciprobe_lint_ok(o->image) != 0) {
         fprintf(stderr, "error: a design e image is running whose .lint is not pciprobe's; its PCI layer is off "
                         "after loading. Load another image, and use --design e next time\n");
+        return EXIT_CHECK;
+    }
+    if (d->f.design == PIN_FPKT_DESIGN_DV && design != PIN_FPKT_DESIGN_DV && dv_lint_ok(o->image) != 0) {
+        fprintf(stderr, "error: a design 1 image is running whose .lint is not the dv image's; its PCI layer is "
+                        "off after loading. Load another image, and use --design 1 next time\n");
         return EXIT_CHECK;
     }
     if (d->f.design == PIN_FPKT_DESIGN_PINMON && design != PIN_FPKT_DESIGN_PINMON) {
@@ -2820,6 +2844,8 @@ static int cmd_fw(const char *cmd, const char *device, opts_t *o, const char **p
             return EXIT_USAGE;
         if (o->design == PIN_FPKT_DESIGN_TEST && pciprobe_lint_ok(o->image) != 0)
             return EXIT_USAGE;
+        if (o->design == PIN_FPKT_DESIGN_DV && dv_lint_ok(o->image) != 0)
+            return EXIT_USAGE;
     } else {
         fprintf(stderr, "error: unknown command %s (--help)\n", cmd);
         return EXIT_USAGE;
@@ -3124,6 +3150,12 @@ int main(int argc, char **argv)
             fprintf(stderr, "Taken as pciprobe by its name: design e expected\n");
         }
         if (o.design == PIN_FPKT_DESIGN_TEST && pciprobe_lint_ok(o.image) != 0)
+            return EXIT_USAGE;
+        if (!o.design && named_prefix(o.image, "dv")) {
+            o.design = PIN_FPKT_DESIGN_DV;
+            fprintf(stderr, "Taken as the dv image by its name: design 1 expected\n");
+        }
+        if (o.design == PIN_FPKT_DESIGN_DV && dv_lint_ok(o.image) != 0)
             return EXIT_USAGE;
     }
 

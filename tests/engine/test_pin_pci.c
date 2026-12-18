@@ -590,6 +590,36 @@ static void test_lint(void)
     CHECK(!pin_pci_lint_pciprobe_ok(&l, why, sizeof(why)), "a pull-up on AD refused");
 }
 
+static void test_lint_dv(void)
+{
+    pin_fpkt_lint_t l;
+    memset(&l, 0, sizeof(l));
+    char why[200];
+    CHECK(!pin_pci_lint_dv_ok(&l, why, sizeof(why)), "dv: no lists refused");
+    l.has_lists = 1;
+    /* fpga/dv/pads.sh DV_ALLOW / DV_OD / DV_PULLUP */
+    static const uint8_t allow[] = { 1, 2, 3, 4, 5, 6, 7, 144, 127, 128, 130, 131, 132, 133,
+        67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 82, 83, 84, 85, 91, 94, 96, 97, 98, 99, 100,
+        103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 119, 120, 121, 122, 123, 125, 129 };
+    memcpy(l.allow, allow, sizeof(allow));
+    l.nallow = sizeof(allow);
+    l.od[0] = 143;
+    l.nod = 1;
+    static const uint8_t pu[] = { 96, 97, 98, 99, 100, 125, 129 };
+    memcpy(l.pullup, pu, sizeof(pu));
+    l.npullup = sizeof(pu);
+    CHECK(pin_pci_lint_dv_ok(&l, why, sizeof(why)), "dv's own lists pass");
+    CHECK(!pin_pci_lint_pciprobe_ok(&l, why, sizeof(why)), "...and are more than pciprobe's");
+    l.allow[l.nallow++] = 124;
+    CHECK(!pin_pci_lint_dv_ok(&l, why, sizeof(why)) && strstr(why, "124"), "dv: 124 (INTA#) refused");
+    l.nallow--;
+    l.allow[l.nallow++] = 126;
+    CHECK(!pin_pci_lint_dv_ok(&l, why, sizeof(why)), "dv: 126 refused");
+    l.nallow--;
+    l.pullup[l.npullup++] = 67;
+    CHECK(!pin_pci_lint_dv_ok(&l, why, sizeof(why)), "dv: a pull-up on AD refused");
+}
+
 /* the 500's first PCI reads (2026-12-17, pciprobe crc 6cdaf023), replayed against the parity model:
  * identity pad order, IDSEL strapped, PAR undriven and keeping its level */
 static void test_measured_parity(void)
@@ -666,6 +696,7 @@ int main(void)
     test_measured_parity();
     test_coding();
     test_lint();
+    test_lint_dv();
     test_map();
     test_discovery();
     if (g_failures) {

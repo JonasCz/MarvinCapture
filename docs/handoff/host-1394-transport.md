@@ -127,16 +127,15 @@ All in `p1394_tunnel_config_t`, defaulted by `p1394_tunnel_config_default()`:
 | Region 1 layout | 000 config ROM (38 q) - 0a0 AT req block (48) - 0d0 AT rsp block (48) - 100 AR req desc (2 x 16) - 120 AR rsp desc (2 x 16) - 140 AT req payload (128) - 1c0 AT rsp payload (64) | host's choice |
 | Region 2 | write-through, reads 0; 0000 self-ID buffer (2 KB), 1000 AR req buffers 2 x 8 KB, 5000 AR rsp 2 x 8 KB | agrees with phase1-pci §5 |
 | Region 3 | not claimed (master abort) | agrees |
-| Events | stream type 2: record 2 (9 bytes: addr, be, data LE), record 3 (4 bytes, addr + 4); one record per FW3226 write quadlet, in bus order | agrees; also record 1 (replies) and 4 (notices: INTA# change, fault) on the same stream, ignored by the transport |
-| After a stream loss | the next event is a type 2 | (guess) |
+| Events | stream type 2: record 2 (9 bytes: addr, be, data LE), record 3 (4 bytes, addr + 4); one record per FW3226 write quadlet, in bus order | agrees; also record 1 (replies, ignored by the transport) and **4 (notices, 6 bytes: kind, arg, u32 uptime; kind 1 = INTA# changed, arg = new level; kind 2 = fault, arg = off reasons b7:4 + code b3:0)**, counted by the transport (`notices`, `inta_level`, `last_fault`), not part of the event sequence |
+| After a stream loss | **skip type 3 until the next type 2**: the serializer may continue a lost packet with a type 3 (address = previous + 4), and the same after events were discarded with streams off | confirmed (dv-image.md 2); `p1394_tunnel_stream_loss` clears the run, call it also when streams are (re)started |
 | Byte enables | whole quadlets everywhere we point the FW3226 | (guess) |
-| I2C tunnel | 24-2f entry + 30 go in one write; 30 / 31 started / done counts; 33-3a last reply | kept; **plus a queue port a0-ff** (`use_port = 1` writes the 12 bytes there, no go) |
-| Streams | events need streams on | **events are discarded while register 04 b0 is off** (or held with register 55 b0): the host must select alt 3, enable streams and read the stream before `p1394_link_init` |
+| I2C tunnel | 24-2f entry port: **12 bytes = one entry**, a 13th (go, 30) byte is ignored; 12 bytes + a separate go write is also one entry; 30 counts entries **handed to the core**, 31 replies, 33-3a the last reply | the transport writes 13 bytes in one transfer (or 12 + go with `split_go`); both give exactly one start. Queue port a0-ff (`use_port = 1`, up to 8 entries per write, no go) |
+| Streams | events need streams on | **events are discarded and counted (90-91) while streams are off** (register 55 b0 = hold them with Retry instead): the host must select alt 3, enable streams and read the stream before `p1394_link_init` |
 
-**Conflict to settle (dv owner):** in the dv_core draft `port_wr` also matches writes to 24-2f, so
-pciprobe's one-transfer "entry + go" queues the entry once through the port and again on the go:
-`acc` (30) steps by 2 and the host's I2C protocol refuses it ("started 2 times"). Either drop 24-2f
-from `port_wr`, or the host uses the port (`use_port = 1`); the transport supports both.
+The earlier "conflict" (24-2f also matching the queue port, so entry + go queued twice) is resolved in
+the final register map: there is no staging copy and no second path; the check "started exactly once"
+in `i2c_entry` still holds.
 
 ## 6. OHCI behaviour the model assumes (check on the FW3226)
 
@@ -160,7 +159,7 @@ on the AT response context, async AV/C, a missing node, **bus reset between requ
 (read fails at once, topology again, next read works; an AT packet sent while busReset is set is
 flushed), AR buffers of 64 bytes wrapping about a dozen times with re-arm, a lost event record (one packet lost,
 resync at the next boundary), self-ID header written last, and the I2C entry protocol (staging + go,
-queue port, a doubly-started entry refused). Bring-up costs 111 entries (4 config, 50 memory, 54 RAM
+queue port, the dv entry port with 13 bytes and with 12 + go, a doubly-started entry refused; a type 3 right after a loss dropped; type 4 notices). Bring-up costs 111 entries (4 config, 50 memory, 54 RAM
 writes): at ~3 I2C transfers per entry over the vendor ops, about a second.
 
 ## 8. Hardware tests this enables (handoff 6.1 item 6)

@@ -144,6 +144,9 @@ int pin_pci_is_anchor(unsigned pad);
  * 128, 130-133, the 32 AD pads, C/BE# 75/91/94/111, IRDY# 99, FRAME# 100, GNT# 125, PAR 129; od 143;
  * pull-ups on 96-100, 125, 129. 0 (and why) otherwise, also without lists. */
 int pin_pci_lint_pciprobe_ok(const pin_fpkt_lint_t *l, char *why, size_t cap);
+/* The same for the dv image (design 1, fpga/dv/pads.sh): pciprobe's plus FD 1-7 and 144, TRDY# 98,
+ * DEVSEL# 97, STOP# 96 (the target). */
+int pin_pci_lint_dv_ok(const pin_fpkt_lint_t *l, char *why, size_t cap);
 
 /* one trace sample (9 bytes as read from the window) */
 typedef struct {

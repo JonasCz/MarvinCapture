@@ -120,6 +120,11 @@ typedef struct {
     uint32_t ev_next;
     int ev_valid;
 
+    /* notice records (type 4) */
+    unsigned long notices, inta_changes, fault_notices;
+    unsigned inta_level, last_fault;   /* last INTA# level; last fault arg (off reasons b7:4, code b3:0) */
+    uint32_t notice_uptime;
+
     /* self-ID buffer shadow; valid[i]: quadlet i written since the current reset's first packet */
     uint32_t selfid[512];
     uint8_t selfid_valid[512];
@@ -137,12 +142,14 @@ void p1394_tunnel_attach(pinnacle_1394_t *l, p1394_tunnel_t *t, const p1394_tunn
 
 /* One record of stream type 2 (stream-format.md / phase1-pci.md §2): rtype 2 event (9 bytes:
  * addr u32 LE, byte enables, data u32 LE), 3 event+ (4 bytes: data, at the previous address + 4).
- * Record type 1 (entry replies) is the io's business and ignored here. */
+ * Record type 1 (entry replies) is the io's business and ignored here; type 4 (notices) is counted
+ * (notices, inta_level, last_fault). */
 void p1394_tunnel_record(pinnacle_1394_t *l, unsigned rtype, const uint8_t *payload, unsigned len);
 /* The same with pin_fpkt_record_fn's signature (user = the pinnacle_1394_t); other streams ignored. */
 void p1394_tunnel_on_fpkt_record(void *user, unsigned stream, unsigned rtype, const uint8_t *payload,
                                  unsigned len);
-/* Records of stream type 2 were lost: type-3 records are dropped until the next type 2, and the
+/* Records of stream type 2 were lost (or streams were just (re)started, events may have been
+ * discarded before): type-3 records are dropped until the next type 2, and the
  * AR reassembly waits for the next packet boundary. */
 void p1394_tunnel_stream_loss(pinnacle_1394_t *l);
 /* One DMA write quadlet of the FW3226 (what an event record carries). */
@@ -167,7 +174,7 @@ typedef struct {
 /* Tunnel registers on that slave: pciprobe's (fpga/pciprobe/README.md); the dv image draft
  * (fpga/dv/dv_core.v) keeps them and adds a queue port at 0xa0. */
 #define P1394_I2C_R_ENTRY 0x24    /* 12 entry bytes, then 0x30 */
-#define P1394_I2C_R_GO    0x30    /* W: start; R: entries started / accepted (8 bit) */
+#define P1394_I2C_R_GO    0x30    /* W: start (dv: ignored); R: entries started (dv: handed to the core), 8 bit */
 #define P1394_I2C_R_DONE  0x31    /* R: entries completed (8 bit) */
 #define P1394_I2C_R_REPLY 0x33    /* 8 bytes: the last reply */
 #define P1394_I2C_R_PORT  0xa0    /* dv: queue port, whole 12-byte entries, no go */
@@ -177,6 +184,7 @@ typedef struct {
     uint8_t tag;
     uint8_t reg_entry, reg_go, reg_reply;   /* the registers above, changeable (done = go + 1) */
     uint8_t reg_port;
+    int split_go;            /* 1: write the 12 entry bytes, then go separately (dv: same single entry) */
     int use_port;            /* 1: write the entry to reg_port (dv queue port) instead of entry + go */
     unsigned long entries;
 } p1394_tunnel_i2c_io_t;

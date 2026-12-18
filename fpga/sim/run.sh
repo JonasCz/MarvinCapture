@@ -4,8 +4,13 @@
 # Output files go to fpga/sim/out/. Takes about 2-3 minutes.
 #   fpga/sim/run.sh            all benches
 #   fpga/sim/run.sh quick      skip the second seed / flag-delay variant of tb_stream and the
-#                              fast/slow DEVSEL# variants of tb_pci
+#                              fast/slow DEVSEL# variants of tb_pci; skips the image runners (below)
+#   fpga/sim/run.sh dv         only the dv image's runner (run_dv.sh, ~6 min); `dv quick` ~1 min
+# Image runners: a full run also runs run_<name>.sh of every image listed in RUNNERS (each is its own
+# script with its own out/<name>/ and exit status; `quick` as the first argument is passed on).
+# To hook one in, add its name to RUNNERS.
 set -u
+RUNNERS="dv"
 here="$(cd "$(dirname "$0")" && pwd)"
 c="$here/../common"
 p="$here/../pinmon"
@@ -13,6 +18,13 @@ IV="${IVERILOG:-iverilog}"
 VVP="${VVP:-vvp}"
 command -v "$IV" >/dev/null 2>&1 || IV=/opt/homebrew/bin/iverilog
 command -v "$VVP" >/dev/null 2>&1 || VVP=/opt/homebrew/bin/vvp
+quick=0; only=""
+for a in "$@"; do
+    case "$a" in
+    quick) quick=1 ;;
+    *) case " $RUNNERS " in *" $a "*) only="$only $a" ;; *) echo "unknown argument $a (quick, $RUNNERS)" >&2; exit 2 ;; esac ;;
+    esac
+done
 mkdir -p "$here/out"
 cd "$here/out" || exit 2
 fail=0
@@ -40,6 +52,7 @@ check() {    # name, command...
     tail -1 "$name.txt" | sed 's/^/      /'
 }
 
+run_base() {
 rm -f ./*.vvp ./*.log ./*.txt     # no stale outputs: a bench that does not build must not be checked
 echo "== unit benches"
 bench tb_crc tb_crc.log "$here/tb_crc.v" "$c/crc32_8.v"
@@ -63,7 +76,7 @@ run_stream() {   # tag, extra iverilog args
 echo "== packetizer + FX2 model (tb_stream)"
 run_stream dly4
 check mutate_check python3 "$here/mutate_check.py" dly4/packets.txt dly4/producer.txt 0xe 0:3,1:7
-if [ "${1:-}" != "quick" ]; then
+if [ "$quick" -eq 0 ]; then
     run_stream dly1_seed2 -Ptb_stream.FLAG_DLY=1 -Ptb_stream.SEED=2
 fi
 
@@ -80,7 +93,7 @@ pci_bench() {   # name, then extra iverilog arguments (the path may contain spac
 }
 pci_bench tb_pci_scramble -Ptb_pci.SCRAMBLE=1
 pci_bench tb_pci
-if [ "${1:-}" != "quick" ]; then
+if [ "$quick" -eq 0 ]; then
     pci_bench tb_pci_fast -Ptb_pci.DEVSEL_CLK=1 -Ptb_pci.TW=0
     pci_bench tb_pci_slow -Ptb_pci.DEVSEL_CLK=3 -Ptb_pci.TW=3
 fi
@@ -88,6 +101,25 @@ fi
 echo "== PCI bring-up image (tb_pciprobe: fpga/pciprobe over I2C, scrambled AD pads)"
 bench tb_pciprobe tb_pciprobe.log "$here/tb_pciprobe.v" "$here/../pciprobe/pciprobe.v" "$here/pci_model.v" \
     "$c/pci_core.v" "$c/pci_master.v" "$c/pci_arb.v" "$c/pci_target.v" "$c/i2c_slave.v" "$c/regs_common.v"
+
+}
+
+run_image() {   # name: run_<name>.sh in its own directory out/<name>/; its summary is shown, one line here
+    n=$1
+    echo "== image runner $n (run_$n.sh)"
+    if [ "$quick" -eq 1 ]; then sh "$here/run_$n.sh" quick; else sh "$here/run_$n.sh"; fi
+    result "image $n (run_$n.sh)" $?
+}
+
+if [ -z "$only" ]; then
+    run_base
+    cd "$here/out" || exit 2
+    if [ "$quick" -eq 0 ]; then
+        for n in $RUNNERS; do run_image "$n"; done
+    fi
+else
+    for n in $only; do run_image "$n"; done
+fi
 
 echo "$summary"
 if [ $fail -ne 0 ]; then echo "SIM FAIL"; exit 1; fi

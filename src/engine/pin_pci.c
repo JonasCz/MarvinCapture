@@ -156,6 +156,44 @@ int pin_pci_lint_pciprobe_ok(const pin_fpkt_lint_t *l, char *why, size_t cap)
     return 1;
 }
 
+/* The dv image (design 1): fpga/dv/pads.sh DV_ALLOW / DV_OD / DV_PULLUP. Beyond pciprobe's it may
+ * drive FD (1-7, 144), TRDY# 98, DEVSEL# 97 and STOP# 96 (target), the AD pads, C/BE#, IRDY#,
+ * FRAME#, GNT# and PAR. Keep in step with pads.sh. */
+int pin_pci_lint_dv_ok(const pin_fpkt_lint_t *l, char *why, size_t cap)
+{
+    static const uint8_t other[] = { 1, 2, 3, 4, 5, 6, 7, 144, 127, 128, 130, 131, 132, 133,
+                                     75, 91, 94, 111, 96, 97, 98, 99, 100, 125, 129 };
+    static const uint8_t od_ok[] = { 143 };
+    static const uint8_t pu_ok[] = { 96, 97, 98, 99, 100, 125, 129 };
+    if (why && cap)
+        why[0] = 0;
+    if (!l->has_lists) {
+        if (why)
+            snprintf(why, cap, "the .lint file has no allow= list (lint it again with the current lint_rbf.py)");
+        return 0;
+    }
+    for (unsigned i = 0; i < l->nallow; i++)
+        if (!in_list(l->allow[i], pin_pci_ad_pin, PIN_PCI_NAD) && !in_list(l->allow[i], other, sizeof(other))) {
+            if (why)
+                snprintf(why, cap, "pad %u is in the allow list (the dv image may drive only FD, the FX2 control "
+                         "pads, AD, C/BE#, FRAME#, IRDY#, TRDY#, DEVSEL#, STOP#, GNT# and PAR)", l->allow[i]);
+            return 0;
+        }
+    for (unsigned i = 0; i < l->nod; i++)
+        if (!in_list(l->od[i], od_ok, sizeof(od_ok))) {
+            if (why)
+                snprintf(why, cap, "pad %u is in the open-drain list (the dv image's only one is 143, SDA)", l->od[i]);
+            return 0;
+        }
+    for (unsigned i = 0; i < l->npullup; i++)
+        if (!in_list(l->pullup[i], pu_ok, sizeof(pu_ok))) {
+            if (why)
+                snprintf(why, cap, "pad %u has a pull-up (the dv image's are 96-100, 125 and 129)", l->pullup[i]);
+            return 0;
+        }
+    return 1;
+}
+
 void pin_pci_sample_decode(const uint8_t b[PIN_PCI_SAMPLE_BYTES], unsigned rev, pin_pci_sample_t *s)
 {
     uint64_t hi = (uint64_t)b[4] | (uint64_t)b[5] << 8 | (uint64_t)b[6] << 16 | (uint64_t)b[7] << 24 |
