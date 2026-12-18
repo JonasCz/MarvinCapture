@@ -120,25 +120,23 @@ static int put_record(pin_aplay_writer_t *w, unsigned tag, const uint8_t *pre, s
     return 0;
 }
 
-int pin_aplay_add_line(pin_aplay_writer_t *w, uint32_t tl, const uint8_t *pixels, size_t n)
+int pin_aplay_add_line(pin_aplay_writer_t *w, uint32_t tl, const int16_t *lr, size_t n_samples,
+                       const uint8_t *pixels, size_t n_pixels)
 {
-    uint8_t t[4];
-    if (n > PIN_APLAY_LINE_BYTES || (n && !pixels)) return -1;
-    put_u32(t, tl);
-    return put_record(w, PIN_APLAY_TAG_LINE, t, 4, pixels, n, w->cfg.clip);
-}
-
-int pin_aplay_add_audio(pin_aplay_writer_t *w, uint32_t first_index, const int16_t *lr, size_t k)
-{
-    uint8_t t[4 + 4 * PIN_APLAY_MAX_AUDIO];
+    uint8_t t[PIN_APLAY_LINE_HDR + 4 * PIN_APLAY_REC_MAX_SAMPLES];
     size_t i;
-    if (k > PIN_APLAY_MAX_AUDIO || (k && !lr)) return -1;
-    put_u32(t, first_index);
-    for (i = 0; i < 2 * k; i++) {
-        t[4 + 2 * i] = (uint8_t)((uint16_t)lr[i] & 0xff);
-        t[5 + 2 * i] = (uint8_t)((uint16_t)lr[i] >> 8);
+    if (n_samples > PIN_APLAY_REC_MAX_SAMPLES || n_pixels > PIN_APLAY_LINE_BYTES) return -1;
+    if ((n_samples && !lr) || (n_pixels && !pixels)) return -1;
+    if (PIN_APLAY_LINE_HDR + 4 * n_samples + n_pixels > PIN_APLAY_MAX_PAYLOAD) return -1;
+    put_u32(t, tl);
+    t[4] = (uint8_t)n_samples;
+    t[5] = 0;
+    for (i = 0; i < 2 * n_samples; i++) {
+        t[PIN_APLAY_LINE_HDR + 2 * i] = (uint8_t)((uint16_t)lr[i] & 0xff);
+        t[PIN_APLAY_LINE_HDR + 2 * i + 1] = (uint8_t)((uint16_t)lr[i] >> 8);
     }
-    return put_record(w, PIN_APLAY_TAG_AUDIO, t, 4 + 4 * k, NULL, 0, 0);
+    return put_record(w, PIN_APLAY_TAG_LINE, t, PIN_APLAY_LINE_HDR + 4 * n_samples, pixels,
+                      n_pixels, w->cfg.clip);
 }
 
 int pin_aplay_add_raw(pin_aplay_writer_t *w, unsigned tag, const uint8_t *payload, size_t len)
@@ -208,10 +206,40 @@ int pin_aplay_content_tl(int ntsc, const pin_aplay_window_t *win, uint32_t frame
     return 0;
 }
 
+uint64_t pin_aplay_sample_index(int ntsc, uint64_t tl)
+{
+    return tl * (ntsc ? 3432u : 3456u) / 1125u;
+}
+
+unsigned pin_aplay_line_samples(int ntsc, uint64_t tl)
+{
+    return (unsigned)(pin_aplay_sample_index(ntsc, tl + 1) - pin_aplay_sample_index(ntsc, tl));
+}
+
 uint32_t pin_aplay_audio_index(int ntsc, uint32_t frame)
 {
-    if (!ntsc) return frame * 1920u;
-    return (uint32_t)(((uint64_t)frame * 8008u) / 5u);
+    return (uint32_t)pin_aplay_sample_index(ntsc, (uint64_t)frame * pin_aplay_lpf(ntsc));
+}
+
+/* ------------------------------------------------------------------ pixel bus interlock */
+
+int pin_aplay_pixoe_allowed(uint8_t saa_reg11_readback)
+{
+    return (saa_reg11_readback & 0x08) ? 0 : 1;
+}
+
+int pin_aplay_check_ctrl_write(uint8_t new_ctrl20, uint8_t saa_reg11_readback)
+{
+    if ((new_ctrl20 & PIN_APLAY_CTRL_PIXOE) && !pin_aplay_pixoe_allowed(saa_reg11_readback))
+        return -1;
+    return 0;
+}
+
+int pin_aplay_check_saa_write(uint8_t reg, uint8_t value, uint8_t ctrl20_readback)
+{
+    if (reg == PIN_APLAY_SAA_REG_OUTCTL && (value & 0x08) && (ctrl20_readback & PIN_APLAY_CTRL_PIXOE))
+        return -1;
+    return 0;
 }
 
 /* ------------------------------------------------------------------ status */
@@ -239,8 +267,8 @@ int pin_aplay_status_decode(pin_aplay_status_t *st, const uint8_t *b, size_t len
     st->lines_underrun = get_u32(b + 16);
     st->lines_early = get_u32(b + 20);
     st->lines_late = get_u32(b + 24);
-    st->audio_silence = get_u32(b + 28);
-    st->audio_late = get_u32(b + 32);
+    st->audio_empty = get_u32(b + 28);
+    st->audio_filled = get_u32(b + 32);
     st->records = get_u32(b + 36);
     st->out_packets = get_u32(b + 40);
     st->audio_fifo = (uint16_t)(b[44] | (b[45] << 8));
@@ -290,19 +318,19 @@ static void dispatch(pin_aplay_model_t *m)
 {
     const uint8_t *p = m->pay;
     unsigned len = m->plen;
-    if (m->tag == PIN_APLAY_TAG_LINE && len >= 4) {
-        size_t n = len - 4, i;
-        if (n > PIN_APLAY_LINE_BYTES) n = PIN_APLAY_LINE_BYTES;
-        for (i = 0; i < n; i++) {
-            uint8_t v = p[4 + i];
+    if (m->tag == PIN_APLAY_TAG_LINE && len >= PIN_APLAY_LINE_HDR) {
+        size_t ns = p[4], i, nv;
+        if (PIN_APLAY_LINE_HDR + 4 * ns > len) ns = (len - PIN_APLAY_LINE_HDR) / 4;
+        nv = len - PIN_APLAY_LINE_HDR - 4 * ns;
+        if (nv > PIN_APLAY_LINE_BYTES) nv = PIN_APLAY_LINE_BYTES;
+        for (i = 0; i < 2 * ns; i++)
+            m->smp[i] = (int16_t)(uint16_t)(p[PIN_APLAY_LINE_HDR + 2 * i] |
+                                            (p[PIN_APLAY_LINE_HDR + 2 * i + 1] << 8));
+        for (i = 0; i < nv; i++) {
+            uint8_t v = p[PIN_APLAY_LINE_HDR + 4 * ns + i];
             m->pix[i] = v == 0x00 ? 0x01 : (v == 0xFF ? 0xFE : v);
         }
-        if (m->cfg.on_line) m->cfg.on_line(m->cfg.user, get_u32(p), m->pix, n);
-    } else if (m->tag == PIN_APLAY_TAG_AUDIO && len >= 4) {
-        size_t k = (len - 4) / 4, i;
-        for (i = 0; i < 2 * k; i++)
-            m->smp[i] = (int16_t)(uint16_t)(p[4 + 2 * i] | (p[5 + 2 * i] << 8));
-        if (m->cfg.on_audio) m->cfg.on_audio(m->cfg.user, get_u32(p), m->smp, k);
+        if (m->cfg.on_line) m->cfg.on_line(m->cfg.user, get_u32(p), m->smp, ns, m->pix, nv);
     }
 }
 

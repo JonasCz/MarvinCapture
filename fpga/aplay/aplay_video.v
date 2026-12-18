@@ -8,10 +8,12 @@
 // are read here only while it is full (wt[k] != rt[k] after synchronisation), so they are stable.
 module aplay_video #(
     parameter integer NSLOT   = 3,
-    parameter integer LB      = 1440,     // bytes per line slot
+    parameter integer LB      = 1440,     // video bytes per line slot
+    parameter integer SS      = 1472,     // slot stride: video, then up to 8 samples (32 bytes)
     parameter integer NEGEDGE = 1,        // pixel bus launched on the falling LLC edge (hold margin)
     parameter integer TW      = 24,       // timeline (TL) width: tags compared modulo 2^TW
-    parameter integer CW      = 16        // event counter width (wrap; the host extends them)
+    parameter integer CW      = 16,       // event counter width (wrap; the host extends them)
+    parameter integer HAS_PAT = 1         // 0: no bars / frame-counter patterns (LE budget of aplay_si)
 ) (
     input  wire         llc,
     // from IFCLK (unsynchronised)
@@ -25,12 +27,17 @@ module aplay_video #(
     input  wire [NSLOT-1:0] wt_a,         // slot fill toggles
     input  wire [TW*NSLOT-1:0] tags,
     input  wire [11*NSLOT-1:0] lens,
+    input  wire [4*NSLOT-1:0]  nsm,       // samples per slot (0..8)
     input  wire         snap_req_a,
     // slot RAM write port (IFCLK)
     input  wire         wclk,
     input  wire         we,
     input  wire [12:0]  waddr,
     input  wire [7:0]   wdata,
+    // samples of the lines played, to the AC'97 side (write side of the LLC -> BIT_CLK FIFO)
+    output reg          a_we,
+    output reg  [31:0]  a_wd,
+    input  wire [7:0]   a_used,           // FIFO fill (write side view)
     // to IFCLK (synchronised there)
     output reg  [NSLOT-1:0] rt,           // slot free toggles
     output reg          snap_ack,
@@ -40,7 +47,8 @@ module aplay_video #(
     output reg          playing_o,
     // snapshot (stable after snap_ack)
     output reg  [TW-1:0] h_tl,
-    output reg  [CW-1:0] h_played, h_under, h_early, h_late,
+    output reg  [CW-1:0] h_played, h_under, h_early, h_late, h_fill,
+    output reg  [7:0]   h_afill,          // audio FIFO fill at the snapshot
     output reg  [7:0]   h_misc,           // b1:0 queued, b4 shown, b5 F, b6 PIXOE, b7 playing
     // pixel bus
     output wire [7:0]   pix,
@@ -117,23 +125,36 @@ module aplay_video #(
     end
 
     // ------------------------------------------------------------ line player
-    // The slots are not a ring: the IFCLK side fills any free slot, and the player picks by tag. Queued
-    // = full and not the slot on screen (kept for repeats). Any queued line with tag < TL is late and is
-    // dropped (one per cycle, at any time, so a backlog after a host stall never blocks the stream);
-    // at the decision of a content line a queued line with tag = TL is played (the old line's slot is
-    // freed), else a queued line means "early" and no line "underrun"; both repeat the last line.
+    // One record per timeline line (aplay-image.md 3.3): TL tag, that line's audio samples, and video
+    // for content lines. The slots are not a ring: the IFCLK side fills any free slot, the player picks
+    // by tag. Queued = full, not the slot on screen (kept for video repeats) and not being copied.
+    // Queued lines with tag < TL are late and are dropped at any time (one per cycle). At the start of
+    // every line while playing: a queued line with tag = TL is played: its samples go to the audio FIFO;
+    // on a content line it also becomes the line on screen (the old one is freed), on other lines its
+    // slot is freed after the copy. Else (early / underrun) the last video line is repeated and the
+    // line's audio slot is filled with silence: n_nom samples from the same accumulator the host uses
+    // (A(tl) = floor(tl * 2HT / 1125)), so audio never shifts against video.
     reg [1:0]  shown;
     reg        shown_v;
     reg        dec;                       // deciding the current line
-    reg [CW-1:0] c_played, c_under, c_early, c_late;
+    reg [CW-1:0] c_played, c_under, c_early, c_late, c_fill;
     wire [NSLOT-1:0] full = wts ^ rt;
     reg  [NSLOT-1:0] qd, late, ontime;
     reg  [1:0]  li, oi;                   // lowest late / on-time slot
+    reg         cp_on, cp_sil, cp_free, cp_v;   // copying samples / silence; free the slot after
+    reg  [1:0]  cp_bq;
+    reg  [7:0]  q;                        // slot RAM read data (video or sample bytes)
+    reg  [1:0]  cp_slot;
+    reg  [3:0]  cp_n;                     // samples
+    reg  [5:0]  cp_b;                     // byte (sample copy) / sample (silence) counter
+    reg  [31:0] cp_w;                     // sample assembler
+    reg  [10:0] acc;                      // sample-phase accumulator, half-LLC units mod 1125
+    reg  [2:0]  n_nom;                    // samples of the current line (3 or 4)
     integer k;
     always @(*) begin
         li = 2'd0; oi = 2'd0;
         for (k = NSLOT - 1; k >= 0; k = k - 1) begin
-            qd[k]     = full[k] && !(shown_v && shown == k);
+            qd[k]     = full[k] && !(shown_v && shown == k) && !(cp_on && !cp_sil && cp_slot == k);
             late[k]   = qd[k] && tl_diff(tags[TW*k +: TW], tl);
             ontime[k] = qd[k] && (tags[TW*k +: TW] == tl);
             if (late[k]) li = k;
@@ -144,21 +165,52 @@ module aplay_video #(
         reg [TW-1:0] d;
         begin d = t - now; tl_diff = d[TW-1]; end
     endfunction
+    wire [12:0] acc2 = {2'd0, acc} + (ntsc ? 13'd3432 : 13'd3456);
     always @(posedge llc) begin
+        a_we <= 1'b0;
         if (flush) begin
-            rt <= {NSLOT{1'b0}}; shown <= 2'd0; shown_v <= 1'b0; dec <= 1'b0;
-            c_played <= 0; c_under <= 0; c_early <= 0; c_late <= 0;
+            rt <= {NSLOT{1'b0}}; shown <= 2'd0; shown_v <= 1'b0; dec <= 1'b0; cp_on <= 1'b0; cp_v <= 1'b0;
+            c_played <= 0; c_under <= 0; c_early <= 0; c_late <= 0; c_fill <= 0; acc <= 11'd0; n_nom <= 3'd3;
         end else begin
-            if (h == 11'd3 && playing && lc) dec <= 1'b1;
+            if (!playing) begin acc <= 11'd0; n_nom <= 3'd3; end
+            else if (h == 11'd2) begin    // samples of line tl: A(tl+1) - A(tl)
+                if (acc2 >= 13'd4500) begin acc <= acc2 - 13'd4500; n_nom <= 3'd4; end
+                else begin acc <= acc2 - 13'd3375; n_nom <= 3'd3; end
+            end
+            if (h == 11'd3 && playing) dec <= 1'b1;
+            // sample copy: the slot's sample bytes (after its video) through the slot RAM's read port,
+            // one byte per cycle, data one cycle after the address; silence: one zero sample per cycle
+            cp_v <= cp_on && !cp_sil && (cp_b < {cp_n, 2'b00});
+            cp_bq <= cp_b[1:0];
+            if (cp_v) begin
+                cp_w <= {q, cp_w[31:8]};
+                if (cp_bq == 2'd3) begin a_we <= 1'b1; a_wd <= {q, cp_w[31:8]}; end
+            end
+            if (cp_on) begin
+                if (cp_sil ? (cp_b < {2'b00, cp_n}) : (cp_b < {cp_n, 2'b00})) begin
+                    cp_b <= cp_b + 6'd1;
+                    if (cp_sil) begin a_we <= 1'b1; a_wd <= 32'd0; c_fill <= c_fill + 1'b1; end
+                end else begin
+                    cp_on <= 1'b0;
+                    if (cp_free) rt[cp_slot] <= ~rt[cp_slot];
+                end
+            end
             if (playing && late != 0) begin                    // late: drop
                 rt[li] <= ~rt[li]; c_late <= c_late + 1'b1;
-            end else if (dec) begin
+            end else if (dec && !cp_on) begin
                 dec <= 1'b0;
+                cp_on <= 1'b1; cp_b <= 6'd0;
                 if (ontime != 0) begin                          // on time: play it
-                    if (shown_v) rt[shown] <= ~rt[shown];
-                    shown <= oi; shown_v <= 1'b1; c_played <= c_played + 1'b1;
-                end else if (qd != 0) c_early <= c_early + 1'b1;   // early: wait, repeat the last
-                else c_under <= c_under + 1'b1;                   // empty: repeat the last
+                    c_played <= c_played + 1'b1;
+                    cp_sil <= 1'b0; cp_slot <= oi; cp_n <= nsm[4*oi +: 4];
+                    if (lc) begin
+                        if (shown_v) rt[shown] <= ~rt[shown];
+                        shown <= oi; shown_v <= 1'b1; cp_free <= 1'b0;
+                    end else cp_free <= 1'b1;
+                end else begin                                  // early / underrun: repeat + silence
+                    if (qd != 0) c_early <= c_early + 1'b1; else c_under <= c_under + 1'b1;
+                    cp_sil <= 1'b1; cp_free <= 1'b0; cp_n <= {1'b0, n_nom};
+                end
             end
         end
     end
@@ -173,19 +225,21 @@ module aplay_video #(
     always @(posedge llc) begin
         if (s_snap[1] != snap_ack) begin
             h_tl <= tl; h_played <= c_played; h_under <= c_under; h_early <= c_early; h_late <= c_late;
+            h_fill <= c_fill; h_afill <= a_used;
             h_misc <= {playing, s_oe[1], lf, shown_v, 2'd0, nfull - {1'b0, shown_v}};
             snap_ack <= s_snap[1];
         end
     end
 
     // ------------------------------------------------------------ slot RAM
-    reg [7:0] vram [0:NSLOT*LB-1];
+    reg [7:0] vram [0:NSLOT*SS-1];
     always @(posedge wclk) if (we) vram[waddr] <= wdata;
     wire [10:0] x   = h - ACT;            // active byte index (valid when h >= ACT)
     wire        act = (h >= ACT);
-    wire [12:0] base = (shown == 2'd0) ? 13'd0 : (shown == 2'd1) ? LB : 2 * LB;
-    reg  [7:0]  q;
-    always @(posedge llc) q <= vram[base + {2'd0, x}];
+    wire [12:0] base  = (shown == 2'd0) ? 13'd0 : (shown == 2'd1) ? SS : 2 * SS;
+    wire [12:0] cbase = (cp_slot == 2'd0) ? LB : (cp_slot == 2'd1) ? SS + LB : 2 * SS + LB;
+    // one read port: the sample copy (in horizontal blanking, h < ~45) or the video of the line on screen
+    always @(posedge llc) q <= vram[cp_on ? cbase + {7'd0, cp_b} : base + {2'd0, x}];
     wire [10:0] slen = lens[11*shown +: 11];
 
     // ------------------------------------------------------------ pattern
@@ -225,7 +279,7 @@ module aplay_video #(
         else py = 8'd126;
     end
     reg [7:0] pat;
-    always @(*) case (vsrc)
+    always @(*) case ((HAS_PAT != 0 || vsrc == 3'd2) ? vsrc : 3'd4)
         3'd1: pat = isy ? by : (iscr ? bcr : bcb);
         3'd2: pat = isy ? rampy : 8'd128;
         3'd3: pat = isy ? py : 8'd128;
@@ -267,7 +321,7 @@ module aplay_video #(
     // synthesis translate_off
     initial begin
         h = 0; ln = 1; fcnt = 0; fmod = 0; playing = 0; tl = 0; rt = 0; shown = 0; shown_v = 0;
-        dec = 0; snap_ack = 0; field_tog = 0; tl0_tog = 0; flash = 0; s_flush = 2'b11; s_run = 0; s_oe = 0;
+        dec = 0; cp_on = 0; cp_v = 0; a_we = 0; acc = 0; n_nom = 3; c_fill = 0; snap_ack = 0; field_tog = 0; tl0_tog = 0; flash = 0; s_flush = 2'b11; s_run = 0; s_oe = 0;
         s_snap = 0; wt1 = 0; wts = 0; oer = 0; lif = 0; lf = 0; lv = 1; lc = 0;
         c_played = 0; c_under = 0; c_early = 0; c_late = 0;
     end

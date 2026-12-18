@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
 """Checks the logs of tb_aplay (fpga/sim/run_aplay.sh). Usage: check_aplay.py RUNDIR MODE [STATUS_IN 1/0]
 
-MODE 0 (host playout scenario, fpga/sim/aplay_gen.c):
-  - every content line after the timeline start is either the host line for exactly this TL (played,
-    with the sent length), or a repeat of the previous content line (black before the first played
-    line); never a line at the wrong TL, never a line that was sent behind the stall (late);
-  - every line sent on time (kind 0) is played; counters in the status block (I2C) match the output:
-    played, underrun + early = repeats, late = lines behind the stall, early >= 1 (the missing line);
-  - audio: every frame of the AC-link while playing carries either silence or exactly sample S
-    (L = g(S), R = h(S)); every sent sample before the latch is played or (late record only)
-    discarded; status counters match; S tracks TL (48000 / 15625 samples per line);
+MODE 0 (host playout scenario, fpga/sim/aplay_gen.c: one line record per TL, audio inside):
+  - every content line after the timeline start is either the host line for exactly this TL (shown,
+    with the sent length), or a repeat of the previous content line (black before the first shown
+    line); never a line at the wrong TL, never a line sent behind the stall (late);
+  - status counters (all timeline lines): played = on-time records, played + underrun + early = TL,
+    late = records due before the stall release, early >= 1, underrun >= 8;
+  - audio: every AC-link frame while playing is silence or a sample that was sent; sample index minus
+    frame index is one constant (A/V lock); no sample of a late line; every sample of an on-time line
+    is played; silent frames = status silence fill + empty frames; S tracks A(TL);
   - sticky framing error code 1 (the corrupted record); status IN packets: CRC, design id 3, stream 0,
     status records (type 1, 48 bytes, version 1) with non-decreasing TL.
 MODE 1/2: frames were observed (the bench checks the raster and the pattern); MODE 2 also the tone.
@@ -84,19 +84,17 @@ def main():
     st = bytes(int(x, 16) for x in tb["STATUS"])
     s_tl, s_s = u32(st, 4), u32(st, 8)
     s_played, s_under, s_early, s_late = u32(st, 12), u32(st, 16), u32(st, 20), u32(st, 24)
-    s_sil, s_disc, s_recs, s_bytes = u32(st, 28), u32(st, 32), u32(st, 36), u32(st, 40)
+    s_empty, s_fill, s_recs, s_bytes = u32(st, 28), u32(st, 32), u32(st, 36), u32(st, 40)
     flags = st[1]
 
+    # sent: one line record per TL: (n_pixels, kind, n_samples, first_sample)
     sent = {}
-    sent_audio = []
     for l in open(os.path.join(d, "aplay_sent.txt")):
         f = l.split()
         if f[0] == "L":
-            sent[int(f[1])] = (int(f[2]), int(f[3]))
-        else:
-            sent_audio.append(tuple(int(x) for x in f[1:]))
+            sent[int(f[1])] = tuple(int(x) for x in f[2:6])
 
-    # ---------------------------------------------------------------- video
+    # ---------------------------------------------------------------- video (content lines)
     if run_frame is None:
         errs.append("no RUN marker")
         run_frame = 1 << 30
@@ -115,7 +113,7 @@ def main():
         if kind == 1 and tlc == tl:
             if tl not in sent:
                 errs.append("TL %d played but never sent" % tl)
-            elif sent[tl][1] != 0:
+            elif sent[tl][1] in (1, 2):
                 errs.append("TL %d played although it was sent late/corrupted" % tl)
             elif sent[tl][0] != n:
                 errs.append("TL %d played with %d good bytes, sent %d" % (tl, n, sent[tl][0]))
@@ -127,23 +125,36 @@ def main():
             repeats += 1
         else:
             errs.append("TL %d: wrong content (kind %d, tlc %d, n %d, previous %s)" % (tl, kind, tlc, n, prev))
-    for tl, (n, kind) in sent.items():
-        if kind == 0 and tl < s_tl and tl not in played:
-            errs.append("TL %d sent on time but not played" % tl)
-    nlate = sum(1 for tl, (n, k) in sent.items() if k == 1)
-    if s_played != len(played):
-        errs.append("status played %d, seen %d" % (s_played, len(played)))
-    if s_under + s_early != repeats:
-        errs.append("status underrun %d + early %d != repeats seen %d" % (s_under, s_early, repeats))
-    if s_late != nlate:
-        errs.append("status late %d, lines due before the stall release %d" % (s_late, nlate))
+    for tl, (n, kind, ns, a0) in sent.items():
+        if kind == 0 and n > 0 and tl < s_tl and tl not in played:
+            errs.append("content TL %d sent on time but not shown" % tl)
+    # every timeline line counts now (content or not): lines decided = TL now (+- the current one)
+    # kind 3 (due just after the stall release): may be late or not
+    exp_played = sum(1 for tl, v in sent.items() if v[1] == 0 and tl < s_tl)
+    n3 = sum(1 for tl, v in sent.items() if v[1] == 3 and tl < s_tl)
+    nlate = sum(1 for tl, v in sent.items() if v[1] == 1)
+    if not (exp_played - 1 <= s_played <= exp_played + n3 + 1):
+        errs.append("status played %d, on-time records before TL %d: %d (+ up to %d)" % (s_played, s_tl, exp_played, n3))
+    if abs(s_played + s_under + s_early - s_tl) > 1:
+        errs.append("played %d + underrun %d + early %d != lines %d" % (s_played, s_under, s_early, s_tl))
+    if not (nlate <= s_late <= nlate + n3):
+        errs.append("status late %d, lines due before the stall release %d (+ up to %d)" % (s_late, nlate, n3))
+    if s_played + s_late + s_under + s_early < s_tl - 1 or s_played + s_late > exp_played + nlate + n3 + 1:
+        errs.append("line accounting off")
     if s_early < 1 or s_under < 8:
         errs.append("expected early >= 1 and underrun >= 8: %d %d" % (s_early, s_under))
     if not (flags & 2) or ((flags >> 2) & 3) != 1:
         errs.append("framing error flags %02x (want error, code 1)" % flags)
 
-    # ---------------------------------------------------------------- audio
-    sil, ok, seen = 0, 0, set()
+    # ---------------------------------------------------------------- audio (per line)
+    # the AC-link carries exactly the samples of the lines played, silence for the others, so the
+    # sample index n and the AC'97 frame index S differ by one constant (A/V lock, never shifted)
+    lookup, owner = {}, {}
+    for tl, (n, kind, ns, a0) in sent.items():
+        for i in range(a0, a0 + ns):
+            lookup[(g(i), h(i))] = i
+            owner[i] = (tl, kind)
+    sil, ok, seen, offs = 0, 0, set(), set()
     for l in open(os.path.join(d, "aplay_audio.txt")):
         f = l.split()
         on, s, L, R = int(f[2]), int(f[3]), int(f[4], 16), int(f[5], 16)
@@ -151,32 +162,34 @@ def main():
             continue
         if L == 0 and R == 0:
             sil += 1
-        elif L == g(s) and R == h(s):
-            ok += 1
-            seen.add(s)
-        else:
-            errs.append("audio frame S=%d: %04x %04x, want %04x %04x or silence" % (s, L, R, g(s), h(s)))
-            if len(errs) > 30:
+            continue
+        n = lookup.get((L, R))
+        if n is None:
+            errs.append("audio frame S=%d: %04x %04x is no sample that was sent" % (s, L, R))
+            break
+        offs.add(n - s)
+        if n in seen:
+            errs.append("audio sample %d played twice" % n)
+        if owner[n][1] in (1, 2):
+            errs.append("audio sample %d of a late line (TL %d) played" % (n, owner[n][0]))
+        seen.add(n)
+        ok += 1
+    if len(offs) != 1:
+        errs.append("audio not locked to the timeline: sample - frame offsets %s" % sorted(offs)[:8])
+    off = min(offs) if offs else 0
+    for tl, (n, kind, ns, a0) in sent.items():
+        if kind == 0 and a0 + ns - off < s_s - 8:
+            missing = [i for i in range(a0, a0 + ns) if i not in seen]
+            if missing:
+                errs.append("samples %s of on-time TL %d not played" % (missing, tl))
                 break
-    late_missing = 0
-    for first, k, kind in sent_audio:
-        for n in range(first, first + k):
-            if n >= s_s:
-                continue
-            if n not in seen:
-                if kind == 1:
-                    late_missing += 1
-                else:
-                    errs.append("audio sample %d sent on time, not played" % n)
-                    break
-    if s_sil != sil:
-        errs.append("status silence %d, seen %d" % (s_sil, sil))
-    if s_disc != late_missing or s_disc == 0:
-        errs.append("status discarded %d, late samples not played %d (want equal, > 0)" % (s_disc, late_missing))
-    if sil < 960:
-        errs.append("expected >= 960 silent frames (missing record), saw %d" % sil)
-    if abs(s_s - s_tl * 48000 / 15625) > 8:
-        errs.append("S %d does not track TL %d" % (s_s, s_tl))
+    if abs(sil - (s_fill + s_empty)) > 8:
+        errs.append("silent frames %d vs status fill %d + empty %d" % (sil, s_fill, s_empty))
+    if s_fill < 30:
+        errs.append("expected silence fill for the missing lines, got %d" % s_fill)
+    a_tl = s_tl * 3456 // 1125
+    if not (0 <= a_tl - (s_s + off) <= 24):
+        errs.append("S %d (+ offset %d) does not track TL %d (A = %d)" % (s_s, off, s_tl, a_tl))
 
     # ---------------------------------------------------------------- status IN
     pk = []
@@ -214,9 +227,10 @@ def main():
     if si and recs < 4:
         errs.append("only %d status records on the IN stream" % recs)
 
-    report(errs, "played %d, repeats %d (underrun %d, early %d), late %d; audio ok %d, silence %d, "
-           "discarded %d; %d status records, %d IN packets; records %d, OUT packets %d"
-           % (len(played), repeats, s_under, s_early, s_late, ok, sil, s_disc, recs, len(pk), s_recs, s_bytes))
+    report(errs, "lines played %d (content %d), underrun %d, early %d, late %d, content repeats %d; audio "
+           "ok %d, silent %d (fill %d, empty %d), offset %d; %d status records, %d IN packets; records %d, "
+           "OUT packets %d" % (s_played, len(played), s_under, s_early, s_late, repeats, ok, sil, s_fill,
+                               s_empty, off, recs, len(pk), s_recs, s_bytes))
 
 
 def report(errs, summary):

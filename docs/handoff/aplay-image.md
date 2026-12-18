@@ -21,9 +21,11 @@ new), benches `fpga/sim/tb_aplay*.v` + `fpga/sim/run_aplay.sh`, host record writ
 - Plays **host lines** that come over the OUT endpoints (alt 2: EP 0x02 + EP 0x06, quad 512) as
   records tagged with their **timeline position**; late lines are dropped, early lines wait, an
   empty queue replays the last line; every case is counted.
-- Plays **host audio** over the AC-link (EMP202, slots 3/4, 48 kHz) from records carrying the index
-  of their first sample; played, padded with silence or discarded against a running sample counter
-  that starts with the video timeline, so A/V sync survives underruns without the host.
+- Plays **host audio** over the AC-link (EMP202, slots 3/4, 48 kHz): **every line record carries
+  that line's samples** (3 or 4; the codec runs from LLC, so a line is exactly 3.072 / 3.0507 sample
+  periods). A line that plays sends its samples to the AC-link; a line that does not (late, early,
+  missing) sends silence for its share, so A/V sync is fixed by construction (owner's per-line A/V
+  record idea, 2026-12-18; replaced separate audio records with a first-sample index).
 - **Built-in test sources**, no host stream needed: 75 % colour bars, a luma ramp (E7 bit-order
   check), a frame-counter pattern with a white flash every N frames, a 1 kHz tone and a beep on the
   flash frames.
@@ -40,13 +42,16 @@ new), benches `fpga/sim/tb_aplay*.v` + `fpga/sim/run_aplay.sh`, host record writ
 | 130 | PKTEND | held 0 | allow-listed |
 | 131, 132 | FIFOADR0/1 | yes | allow-listed |
 | 133 | SLOE | yes (high while the OUT reader owns the bus) | allow-listed. SLOE is never high while the FPGA drives FD (arbiter: 2 dead cycles each way, checked in simulation) |
-| 57 | AC SDATA_OUT | yes, 0 while the AC-link is off (reg 20 b4) | driven by rawcap too (proven) |
-| 61 | AC SYNC | yes, 0 while the AC-link is off | driven by rawcap too (proven) |
+| 57 | AC SDATA_OUT | yes; ANDed with reg 20 b4 (IFCLK domain), so 0 when the link is off even with BIT_CLK stopped | driven by rawcap too (proven). **Host: clear reg 20 b4 before any codec reset (FX2 PD3)**: SDATA_OUT high at RESET# release puts the EMP202 into ATE test mode |
+| 61 | AC SYNC | yes; ANDed with reg 20 b4 like SDATA_OUT | driven by rawcap too (proven) |
 | 143 | SDA | open drain | as every image |
-| **47-53, 55** | **ADV7179 P0-P7 = SAA7113 VPO** | **NEW: only while reg 20 b1 (PIXOE) = 1; powers up 0** (output enable from a register in the LLC domain, cleared by the power-on reset and whenever streams/the image are reset) | **Needs an independent review before the first load.** The SAA7113 drives the same net: the host must tri-state its VPO first (`01 4a 02 11 04`, i.e. register 0x11 = 0x04) and keep LLC running. Two outputs on one net = contention (47 ohm series packs RN5/RN6 limit the current, but do not rely on it) |
+| **47-53, 55** | **ADV7179 P0-P7 = SAA7113 VPO** | **NEW: only while reg 20 b1 (PIXOE) = 1; powers up 0.** The pad enable is the LLC-domain output-enable register AND the IFCLK-domain bit, so clearing b1 releases the bus even with LLC stopped. b1 (with b0 RUN and b4 AC-link) is cleared by the power-on reset and whenever FX2 PA3 goes high (SET_CONFIGURATION, alt 0: the common interlock line); not by reg 04 b0 (the pattern test runs with streams off) | **Needs an independent review before the first load.** The SAA7113 drives the same net: the host must tri-state its VPO first (`01 4a 02 11 04`, i.e. register 0x11 = 0x04) and keep LLC running. Two outputs on one net = contention (47 ohm series packs RN5/RN6 limit the current, but do not rely on it) |
 
 Inputs: 16 IFCLK, 17 LLC, 93 BIT_CLK, 59 SDATA_IN, 139-141 FLAGA-C, 134 PA3, 142 SCL (**input only,
 forever**). Pad 124 (FLAGD = INTA#) is not used. Everything else is reserved as tri-stated input.
+The lint's bitstream gate classifies pads, not the PLL's dedicated outputs (26/27, PLL1_OUT): the
+image uses the PLL internally only (`compensate_clock` CLK0, no external output), as the fit report
+shows; the gate does not model those two pads.
 Lint (`fpga/aplay/build.sh` runs it): default image `--allow 127,128,130,131,132,133,57,61,47,48,49,
 50,51,52,53,55 --od 143 --tristate 47,48,49,50,51,52,53,55`; `aplay_si` adds FD (1-7, 144) to
 `--allow` and `--tristate`. **New pads against the allow-lists so far: 47-53, 55 (pixel bus); 57/61
@@ -89,9 +94,8 @@ until the stream is reset (reg 04 b0 off/on, or reg 25 b0). Records span packets
 | Tag | Record | Payload |
 |---|---|---|
 | 0 | pad | ignored. Fills a chunk to its end: with r bytes left, a pad of length r - 5 (r >= 5) or r - 5 + 512 (r < 5, it runs into the next packet) |
-| 1 | video line | u32 LE **TL** (timeline line number, 3.3), then the line's bytes Cb0 Y0 Cr0 Y1 Cb1 ... (1440 for a full line). Fewer bytes: the rest of the line is black; more: the extra bytes are discarded. Bytes 0x00 / 0xFF (BT.656 timing codes) are clipped to 0x01 / 0xFE. Length < 4: ignored |
-| 2 | audio | u32 LE **first-sample index** (3.4), then k stereo samples, each s16 LE left, s16 LE right; k = (length - 4) / 4 (a remainder is discarded). Up to 1022 samples per record. Length < 4: ignored |
-| 3-15 | reserved | ignored (read and discarded) |
+| 1 | **line** (one per timeline line) | u32 LE **TL** (3.3); u8 **n** = stereo samples carried (0..255; the FPGA plays the first 8, drops the rest); u8 flags (reserved, 0); n x (s16 LE left, s16 LE right); then the video bytes Cb0 Y0 Cr0 Y1 Cb1 ... (1440 for a full line; only used on content lines, 0 on the others). Fewer video bytes: the rest of the line is black; more: discarded. Video bytes 0x00 / 0xFF (BT.656 timing codes) are clipped to 0x01 / 0xFE (samples are not). Length = 6 + 4n + video; < 6: ignored |
+| 2-15 | reserved | ignored (read and discarded). Tag 2 was the separate audio record of the first version |
 
 ### 3.3 Video timeline
 
@@ -107,43 +111,74 @@ until the stream is reset (reg 04 b0 off/on, or reg 25 b0). Records span packets
   the window are black.
 - Tags are compared **modulo 2^24** (TL counter and tags 24 bits in this build: 17.9 min of lines; the
   host sends the low 24 bits correctly, the upper byte is ignored).
-- **Queued lines with tag < TL are late and are dropped at any time** (one per LLC clock, also in
-  blanking and in non-content lines, so a backlog after a host stall never blocks the lines behind
-  it; counted). At the start (EAV) of each content line: a queued line with **tag = TL** is played
-  (counted) and the previous line's slot is freed; else a queued line means **early** (it waits; the
-  last line is repeated, counted as "early"); no queued line = **underrun** (the last line is
-  repeated, counted; black if no line was ever shown).
-- The queue is **3 line slots** (9 M4K): one holds the line on screen (for repeats), two wait. The
-  slots are not a ring: the writer takes any free slot and the player picks by tag (a ring
-  deadlocked when late drops emptied the queue onto the slot on screen; found in simulation). The
-  host keeps the OUT stream fed in timeline order; early lines in the queue block the stream (by
-  design: "early lines wait").
-- **Records before RUN = 1 are discarded** (video and audio): set RUN first, then send.
+- The host sends **one line record for every timeline line**, blanking lines included (those carry
+  audio only).
+- **Queued lines with tag < TL are late and are dropped at any time** (one per LLC clock, so a backlog
+  after a host stall never blocks the lines behind it; counted). At the start of **every** line
+  while playing (h = 3): a queued line with **tag = TL** is played (counted): its samples go to the
+  AC-link FIFO; on a content line its video becomes the line on screen and the previous one's slot is
+  freed; on other lines its slot is freed after the copy. Else a queued line means **early** (it
+  waits) and no queued line **underrun**; both count, repeat the last video line on a content line
+  (black if none was shown yet) and **insert silence for the line's audio share** (3.4). The four
+  line counters cover all timeline lines: played + underrun + early = TL.
+- The queue is **3 line slots** in 9 M4K (slot = 1440 video bytes + 32 sample bytes): one holds the
+  line on screen (for repeats), two wait. The slots are not a ring: the writer takes any free slot
+  and the player picks by tag (a ring deadlocked when late drops emptied the queue onto the slot on
+  screen; found in simulation). Early lines block the stream (by design: "early lines wait").
+- **Records before RUN = 1 are discarded**: set RUN first, then send.
 - Source register 21 b2:0 replaces the output by a test pattern; the player keeps running (lines are
   consumed and counted as usual).
 
-### 3.4 Audio timeline
+### 3.4 Audio: per line
 
-- **S** counts AC'97 frames (48 kHz) from the run start: S = 0 is the first AC-link frame that
-  starts after TL 0 begins (0.2-21 us later). The codec must run at a fixed 48 kHz (AC'97 0x2A
-  VRA = 0) so every frame takes one sample; reg 20 b5 instead honours the codec's SLOTREQ bits
-  (VRA on: S counts only frames in which the codec takes a sample) **(guess: untested)**.
-- Per frame: the next queued sample has index N (record index + position). **N < S**: late, discarded
-  (counted); **N = S**: played; **N > S**: silence this frame (counted), the sample waits; **no
-  sample queued**: silence (counted). So a record that arrives after its time is cut, not shifted, and
-  an underrun never moves the audio against the video.
-- Audio FIFO: 256 x 33 bit (2 M4K: 255 samples = 5.3 ms). An audio record waits in the OUT stream
-  while the FIFO is full, and **the lines behind it wait too**. So the host must send audio in
-  timeline order with the video, in small records (the bench: 192 samples, each sent just before the
-  first line that plays after its first sample). A record far ahead (the first bench version sent
-  960 samples per record) stalls the video until the audio has played down, and the lines arrive
-  late. The S counter is 24 bits (5.8 min), indices compared modulo 2^24.
+- The codec runs from LLC, so the AC'97 frame rate is locked to the raster: one sample = 562.5 LLC,
+  a line = 3.072 (PAL) / 3.0507 (NTSC) samples. **Line TL carries samples A(TL) .. A(TL+1) - 1 with
+  A(TL) = floor(TL x 2HT / 1125)** (2HT = 3456 PAL, 3432 NTSC): 3 or 4 per line, a pattern repeating
+  every 125 (PAL) / 375 (NTSC) lines. `pin_aplay_sample_index()` / `pin_aplay_line_samples()`.
+  The format does not depend on the ratio (n is in the record): the host may trim n against the FIFO
+  fill in the status block if the codec's rate turns out not to be exactly LLC / 562.5 **(guess:
+  measured locked with rawcap, exact ratio not measured)**.
+- The LLC side copies the samples of each **played** line into a 128-sample FIFO to the AC-link;
+  for a line that does not play (underrun, early, or its record late/missing) it inserts **n_nom
+  silent samples, n_nom from the same accumulator** (A(TL+1) - A(TL)), counted as "silence fill". So
+  the audio always matches the lines on the timeline and can never shift against the video.
+- The AC-link side starts taking samples when the timeline plays and 6 samples are queued (absorbs
+  the phase between line starts and AC'97 frames: ~2 lines, 0.13 ms of audio latency), then one per
+  AC'97 frame. An empty FIFO gives a silent frame, counted as "audio empty" (should stay 0: the
+  fill keeps the FIFO fed). The codec must run at a fixed 48 kHz (AC'97 0x2A VRA = 0); reg 20 b5
+  honours SLOTREQ instead **(guess: untested)**. S counts the frames taken since the start (24 bits).
+- Gone with this (first version): the separate audio records with a first-sample index, the 1 KB
+  IFCLK-side audio FIFO, the per-sample late/early logic and the host rule "small audio records in
+  timeline order".
+
+### 3.5 Compressed video (owner, 2026-12-18: planned, not built yet)
+
+The record format is ready for it: flags b1:0 of a line record = video coding, 0 = raw (the only
+coding the image decodes; 1-3 show the line black today). The plan, from
+[compression-study.md](compression-study.md) turned around:
+- **Decoder on the IFCLK side**, between the record parser and the slot RAM (the slot holds decoded
+  Cb Y Cr Y bytes, so the LLC side does not change). It only has to keep up with the line rate
+  (21 MB/s of decoded bytes against 48 M symbols/s of IFCLK), not with LLC.
+- **The host encoder can be as good as the decoder allows**: it may search per line for the best
+  parameters (predictor set, initial Rice k, run mode on/off) and signal them in the line header,
+  costing the FPGA nothing; only the decode structure is fixed: per lane (Y, Cb, Cr) a predictor
+  over the decoded neighbours, an adaptive Rice/Golomb code (exp-decay k), escape to raw for a bad
+  line. Vertical prediction needs the line above (same field): 2-3 spare M4K exist (10 of 13 used).
+- **Budget:** the study estimates 100-300 LEs for the activity-classified predictor, 50 for run mode,
+  plus ~100-150 for a one-symbol-per-cycle Rice decoder; free in the default image: **~170 LEs**
+  (2737 of 2910 used). So a horizontal-DPCM + Rice decoder fits about as is; the stronger predictors
+  need space (candidates to drop: the bars / frame-counter test patterns ~100 LEs, the 16-bit status
+  counter widths). Gain for playout: USB time and host-queue stall margin (2.5-3x on tape-like
+  material); bandwidth itself is not short (21 MB/s needed at 48 MHz IFCLK).
+- Next step (needs an owner go): fix the coding together with acap's coder so one host library
+  encodes for aplay and decodes acap, then the decoder HDL against a C reference model in
+  `src/engine/pin_aplay`, as the record parser was done.
 
 ## 4. Registers (I2C 0xf0; 00-1f common, stream-format.md section 4)
 
 | Reg | R/W | Meaning (power-up value) |
 |---|---|---|
-| 20 | RW | control (0x00): b0 RUN (start the timeline at the next frame; 0 = stop, queued lines and audio flushed), b1 PIXOE (drive the pixel bus, pads 47-53/55), b2 NTSC (0 = PAL), b3 STATIN (status IN stream, see 5), b4 AC-link on (SYNC/SDATA_OUT; 0 = both held low), b5 honour SLOTREQ |
+| 20 | RW | control (0x00): b0 RUN (start the timeline at the next frame; 0 = stop, queued lines and audio flushed), b1 PIXOE (drive the pixel bus, pads 47-53/55; preconditions in 6), b2 NTSC (0 = PAL), b3 STATIN (status IN stream, see 5), b4 AC-link on (SYNC/SDATA_OUT; 0 = both held low), b5 honour SLOTREQ. FX2 PA3 high clears b0, b1, b4 |
 | 21 | RW | sources (0x00): b2:0 video: 0 host lines, 1 75 % bars, 2 luma ramp (Y 16..235 over 720 pixels, Cb = Cr = 128), 3 frame counter + flash, 4-7 black. b5:4 audio: 0 host, 1 1 kHz tone (-12 dBFS square), 2 beep (1 kHz) during flash frames, 3 silence |
 | 22 | RW | FX2 OUT (0x00): b0 EP2 only, b2:1 empty flag (0 FLAGC, 1 FLAGA, 2 FLAGB), b3 empty flag active-low |
 | 23 | RW | chunk length in packets minus 1 (31) |
@@ -151,7 +186,7 @@ until the stream is reset (reg 04 b0 off/on, or reg 25 b0). Records span packets
 | 25 | W | commands (self-clearing): b0 reset the OUT parser (clears the framing error; next seq8 = 0; queued lines/audio flushed), b1 latch the status block (40-6f), b2 start the AC'97 command in 26-28 |
 | 26 | RW | AC'97 command: b6:0 codec register, b7 1 = read |
 | 27, 28 | RW | AC'97 write data, low / high byte |
-| 29 | R | b0 AC'97 command busy, b1 codec ready (SDATA_IN slot 0 b15), b2 status latch busy |
+| 29 | R | b0 AC'97 command busy, b1 codec ready (SDATA_IN slot 0 b15), b2 status latch busy, b3 SLRD PLL locked (1 also in the 30 MHz build, which has no PLL). While the PLL is unlocked the OUT reader is held in reset (no SLRD) |
 | 2a, 2b | R | AC'97 read data, low / high |
 | 2c-2d, 2e-2f | RW | content window field 1: first, last frame line (u16 LE, 0 = default) |
 | 30-31, 32-33 | RW | content window field 2: first, last (0 = default) |
@@ -173,15 +208,15 @@ Multi-bit settings (b2 of 20, 21, 22, 23, 2c-34) take effect cleanly only while 
 | 3 | b1:0 lines queued (0..3), b4 a line is on screen |
 | 4-7 | TL now (24 bits used) |
 | 8-11 | S now (24 bits used) |
-| 12-15 | lines played |
-| 16-19 | lines repeated: queue empty (underrun) |
-| 20-23 | lines repeated: a queued line early |
-| 24-27 | lines dropped late |
-| 28-31 | audio frames of silence while playing (underrun or early) |
-| 32-35 | audio samples discarded late |
+| 12-15 | lines played (all timeline lines; played + underrun + early = TL) |
+| 16-19 | lines not played: queue empty (underrun) |
+| 20-23 | lines not played: a queued line early |
+| 24-27 | line records dropped late |
+| 28-31 | audio empty: AC'97 frames silent because the audio FIFO was empty while playing (should stay 0) |
+| 32-35 | silence fill: silent samples inserted for lines that did not play |
 | 36-39 | records parsed |
 | 40-43 | OUT packets (512 bytes) read from the FX2 |
-| 44-45 | audio FIFO fill (33-bit words, as the writer sees it) |
+| 44-45 | audio FIFO fill (samples, LLC side, at the latch) |
 | 46-47 | 0 |
 
 All u32/u16 LE. **The counters are 16 bits in this build** (bytes 2-3 of each u32 are 0; they wrap:
@@ -198,17 +233,31 @@ IN) — needs re-enumeration. The FPGA side of (c) is built (reg 20 b3, `fx2_bus
 
 ## 6. Host side
 
-`src/engine/pin_aplay.{c,h}`: builds the OUT byte stream (records, seq8, pads to the chunk end,
-chunk alternation EP2/EP6), timeline helpers (frame/field/line -> TL, content windows), status-block
-decoding; `tests/engine/test_pin_aplay.c` round-trips it through a C model of the FPGA parser
-(`rec_out` + the chunk merge + the record dispatcher, as in 3.2).
+`src/engine/pin_aplay.{c,h}`: builds the OUT byte stream (one line record per TL with its samples
+and, on content lines, its video; seq8, pads to the chunk end, chunk alternation EP2/EP6), the
+timeline and sample helpers (`pin_aplay_tl`, `pin_aplay_content_tl`, `pin_aplay_sample_index`,
+`pin_aplay_line_samples`), status-block decoding and the **PIXOE interlock checks**
+(`pin_aplay_pixoe_allowed`, `pin_aplay_check_ctrl_write`, `pin_aplay_check_saa_write`: refuse reg 20
+b1 = 1 unless SAA7113 0x11 reads back with bit 3 (OEYC) clear, and refuse SAA 0x11 bit 3 = 1 while
+reg 20 b1 reads back set). **Where to enforce:** `MarvinFpgaTool wr 20 ..` and `i2c-wr 4a 11 ..`
+(read both registers back right before the write, call the check, refuse with a message), and later
+the session code that drives aplay. Not wired into the tool yet. `tests/engine/test_pin_aplay.c`
+round-trips the writer through a C model of the FPGA parser and covers the checks.
 
-Host set-up for a first test (no host stream needed): ADV7179 reset (`03 54`, `04 54`, 50 ms), MR0-4
-and TR0 per [analog-playout-re.md](analog-playout-re.md) section 6 with **TR0 = 0x08** (subordinate
-Mode 0, BLANK input off) and MR1 = 0x10 (DACs on), FSC per standard, TR07 toggle; SAA7113 free-running
-with VPO off (`0x11 = 0x04`; vendor render start: RMW 0x08 |= 0x04); then reg 21 = 0x01 (bars),
-reg 20 = 0x02 (PIXOE) [+ 0x04 for NTSC]; then the TR07 toggle once more. AC'97 (reg 20 b4 = 1):
-codec reset release (FX2 PD3), 0x2A = 0 (VRA off), 0x18 = 0x0808 (PCM out unmuted), 0x02 master.
+**Precondition sequence before PIXOE** (first hardware test, no host stream; `T` = MarvinFpgaTool):
+1. SAA7113 out of reset with LLC running (`T release 4a`; decoder set-up), then its VPO off:
+   `T i2c-wr 4a 11 04`, and `T i2c-rd 4a 11` must read bit 3 = 0.
+2. ADV7179: reset (`T reset 54`, `T release 54`, 50 ms), MR0-4 and TR0 per
+   [analog-playout-re.md](analog-playout-re.md) section 6 with **TR0 = 0x08** (subordinate Mode 0,
+   BLANK input off), MR1 = 0x10 (DACs on), FSC per standard.
+3. `T load fpga/aplay/out/aplay.rbf --design 3` (alt 3 after the load); `T wr 04 00`, `T wr 20 00`
+   (streams off, AC-link off).
+4. `T wr 21 01` (bars; `21 02` = luma ramp for E7), `T wr 20 02` (PIXOE; + 04 for NTSC), then the
+   ADV7179 TR07 toggle (`T i2c-wr 54 07 88`, `T i2c-wr 54 07 08`).
+5. Turn-off: `T wr 20 00`, `T wr 25 02` (latch), status byte 1 b6 (PIXOE) must read 0 **before** any
+   write that sets SAA 0x11 bit 3 (VPO on again).
+AC'97 (reg 20 b4 = 1 only with the codec out of reset; clear b4 before `reset f2`): codec reset
+release (FX2 PD3), 0x2A = 0 (VRA off), 0x18 = 0x0808 (PCM out unmuted), 0x02 master.
 
 ## 7. Untested, needs the hardware
 
@@ -217,21 +266,38 @@ codec reset release (FX2 PD3), 0x2A = 0 (VRA off), 0x18 = 0x0808 (PCM out unmute
   top one; the pixel-bus timing (launched on the falling LLC edge against the ADV7179's 3.5 / 4 ns
   setup / hold: about half a period of margin, board skew between the two LLC loads unknown).
 - **SLRD at 48 MHz** (section 8): the FX2 data sheet leaves a 2.13 ns window (tSRD 18.7 ns, tRDH 0
-  with the FX2 sourcing IFCLK). Met by launching SLRD from a PLL copy of IFCLK that leads it by
-  1.11 ns (`SLRD_PS` = "19723"), but only with +0.19 ns (slow model setup) / +0.14 ns (fast model
-  hold) and **board trace delays not modelled**. Plan for the first hardware run: if bytes go
-  missing or double (framing errors with a known-good stream), rebuild with other `SLRD_PS` values
-  (each 0.5 ns step moves setup and hold slack by 0.5 ns in opposite directions) and keep the middle
-  of the working range. At 30 MHz the window is 14.6 ns wide, but the PLL is compiled for a 48 MHz
-  input: a 30 MHz image needs `INCLK_PS` = 33333 and its own `SLRD_PS`.
+  with the FX2 sourcing IFCLK). Met by launching SLRD from a PLL copy of IFCLK that leads it
+  (`SLRD_PS`, default "19723" = 1.11 ns lead): +0.19 ns slow-model setup, +0.14 ns fast-model hold,
+  **board trace delays not modelled** (they add to the SLRD arrival: eat setup, add hold, so more lead
+  is the likely direction). Variants built and linted (`fpga/aplay/slrd_sweep.sh`, PLL steps ~186 ps):
+
+  | Image | lead | slow setup / hold | fast setup / hold |
+  |---|---|---|---|
+  | `aplay.rbf` (`SLRD_PS` 19723) | 1.11 ns | +0.19 / +1.94 | +1.99 / +0.14 |
+  | `aplay_ps19350.rbf` | 1.48 ns | +0.56 / +1.57 | +2.37 / -0.23 |
+  | `aplay_ps18980.rbf` | 1.85 ns | +0.94 / +1.20 | +2.74 / -0.61 |
+  | `aplay_ps18600.rbf` | 2.23 ns | +1.31 / +0.83 | +3.11 / -0.98 |
+  | `aplay30.rbf` (30 MHz, no PLL) | - | +8.56 / +6.07 | +12.11 / +2.52 |
+
+  **Tuning procedure (first hardware run):** pattern image off, streams on with a **pad-only stream**
+  (tag-0 records only: every byte is checked by the parser, nothing is played) at full rate for ~10 s
+  per image; read reg 29 b3 (PLL locked), the status block (flags b1 framing error, OUT packets at
+  40-43) and compare the packet count with what the host sent. Try 19723, 19350, 18980, 18600 (and
+  further down / up while it works); keep the middle of the working range and put it into `aplay.v`.
+  If none works at 48 MHz: `aplay30.rbf` with the firmware at 30 MHz (the PLL does not lock below
+  ~35 MHz input, so that build has none).
 - FIFOADR switch mid-packet between the two OUT FIFOs only happens with the status-IN variant
   (a partly read packet stays in its FIFO: (guess) from the TRM's FIFO model).
-- AC-link PCM out, 48 kHz fixed rate, SLOTREQ handling (reg 20 b5, guess), the codec start-up sequence;
-  S = 0 alignment with TL 0 (simulated: within one AC'97 frame).
-- The SAA7113 must keep LLC running in free-run with VPO off: if LLC stops, the pixel bus and the
-  timeline stop (the output enable stays as it was).
+- AC-link PCM out, 48 kHz fixed rate, SLOTREQ handling (reg 20 b5, guess), the codec start-up
+  sequence; whether the codec's sample rate is exactly LLC / 562.5 (else the host trims n per line
+  against the FIFO fill, 3.4).
+- The SAA7113 must keep LLC running in free-run with VPO off: if LLC stops, the timeline stops; the
+  pixel bus is released by clearing reg 20 b1 even then (simulated).
 
 ## 8. Results (2026-12-18, no hardware)
+
+(Per-line A/V records and the review fixes applied the same day: see "Changes after the review"
+at the end of this section; the first build's numbers are kept for comparison.)
 
 **Build** (`fpga/aplay/build.sh`, Quartus 11.0 in VM `re`, seed 1, both images pass both lint gates):
 
@@ -266,3 +332,28 @@ Bugs the bench found (fixed): a slot ring deadlock (late drops emptied the queue
 screen while the writer waited for that slot), late lines only dropped at decisions (a stall
 backlog then made every following line late), audio records too large/early stalling the video
 (a host-side rule now, 3.4).
+
+### Changes after the review and the per-line audio rework (2026-12-18, second session)
+
+| Image | LEs | M4K | IFCLK 48 MHz (slow; fast model) | LLC | BIT_CLK |
+|---|---|---|---|---|---|
+| `aplay.rbf` before (committed 76ab9a9) | 2553 (88 %) | 11 | setup +0.19 / hold +0.82; +1.99 / +0.14 | +6.7 | +34.0 |
+| `aplay.rbf` now | **2737 (94 %)** | **10** | setup +0.19 / hold +0.82; +1.99 / +0.14 (SLRD) | +6.1 | +34.4 |
+| `aplay30.rbf` (new, 30 MHz, no PLL) | 2730 (94 %) | 10 | SLRD +8.6 / +6.1; +12.1 / +2.5 (at 30 MHz) | | |
+| `aplay_ps19350/18980/18600.rbf` (new) | as `aplay.rbf` | 10 | table in section 7 | | |
+| `aplay_si.rbf` | **does not fit** (292 of 291 LABs, even without the bars / frame-counter patterns and the tone) | | | | |
+
+All images that fit pass both lint gates (seed 1). Audio went from a 2-M4K IFCLK FIFO + per-sample
+timeline logic to samples in the video slots (32 bytes each, read through the slot RAM's port in
+blanking) + a 1-M4K LLC -> BIT_CLK FIFO: one M4K less; LEs rose with the review fixes (pad gating,
+PA3 clearing, PLL-lock hold-off), the copy/fill logic and an `fx2_out_rd` fix.
+
+Simulation (`fpga/sim/run_aplay.sh`, all four runs pass): 4 PAL frames of line records for every TL
+with their audio; 2444 lines played (55 content lines shown), 77 underrun, 12 early, 44 late; audio
+7508 samples played at a constant sample-to-frame offset (A/V lock), 268 silent frames = 273 fill
+samples (the FIFO latency accounts for the difference), 0 empty-FIFO frames; plus the SAA7113 VPO
+contention check, pad release with LLC / BIT_CLK stopped, PA3 clearing reg 20, reg 29 b3.
+**Bug found by the status-IN run and fixed in `fx2_out_rd.v`**: a bus release requested exactly at
+a packet end skipped the packet count and the endpoint switch (EP2/EP6 order lost); now the finished
+packet is accounted first.
+

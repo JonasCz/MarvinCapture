@@ -17,9 +17,10 @@
 
 /* Host side of the analog playout FPGA image "aplay" (docs/handoff/aplay-image.md), hardware-free:
  *  - the OUT record writer: builds the byte stream of records (magic, flags, seq8, tag/length;
- *    lines, audio, pads) and hands it out in chunks of chunk_packets x 512 bytes, each tagged with
+ *    line records with their audio, pads) and hands it out in chunks of chunk_packets x 512 bytes, each tagged with
  *    the bulk OUT endpoint it must be sent on (0x02, 0x06, 0x02, ...; section 3.1, 3.2);
- *  - timeline helpers (frame/line -> TL, content windows, audio sample index; 3.3, 3.4);
+ *  - timeline helpers (frame/line -> TL, content windows, audio samples per line; 3.3, 3.4);
+ *  - the interlock checks for the pixel bus (ADV7179 PIXOE vs SAA7113 VPO outputs);
  *  - the decoder of the 48-byte status block (section 5);
  *  - pin_aplay_model_*: a C reference model of the FPGA's OUT path (fpga/aplay, fpga/common/
  *    fx2_out_rd.v chunk merge, fpga/common/rec_out.v parser, record dispatcher), for tests and tools.
@@ -41,11 +42,18 @@ extern "C" {
 #define PIN_APLAY_MAGIC         0xA5
 #define PIN_APLAY_TAG_PAD       0
 #define PIN_APLAY_TAG_LINE      1
-#define PIN_APLAY_TAG_AUDIO     2
+                                 /* tag 2 is reserved (ignored by the FPGA, like 3..15) */
 #define PIN_APLAY_HDR           5        /* record header bytes */
 #define PIN_APLAY_LINE_BYTES    1440     /* Cb Y Cr Y x 360: one active line */
 #define PIN_APLAY_MAX_PAYLOAD   4095
-#define PIN_APLAY_MAX_AUDIO     1022     /* stereo samples per audio record */
+#define PIN_APLAY_REC_MAX_SAMPLES 255   /* stereo samples a line record can carry (u8 n) */
+#define PIN_APLAY_LINE_MAX_SAMPLES 8     /* stereo samples per line the FPGA plays (rest dropped) */
+#define PIN_APLAY_LINE_HDR      6        /* line payload header: u32 TL, u8 n, u8 flags */
+/* flags b1:0 = video coding of the line: 0 raw (the only one the image decodes so far; any other value
+ * shows the line black). 1-3 are reserved for compressed video (host-side encoder, FPGA decoder: planned,
+ * docs/handoff/aplay-image.md 3.5). Other flag bits reserved, 0. */
+#define PIN_APLAY_LINE_CODING_MASK 0x03
+#define PIN_APLAY_LINE_CODING_RAW  0x00
 #define PIN_APLAY_PACKET        512
 #define PIN_APLAY_DEF_CHUNK     32       /* packets per chunk (reg 23 = 31) */
 #define PIN_APLAY_MAX_CHUNK     4096
@@ -99,6 +107,9 @@ extern "C" {
 #define PIN_APLAY_AC_READY      0x02
 #define PIN_APLAY_STAT_BUSY     0x04
 
+/* Interlock: the ADV7179 pixel bus (reg 20 b1 PIXOE) shares pads with the SAA7113 VPO outputs. */
+#define PIN_APLAY_SAA_REG_OUTCTL 0x11    /* SAA7113 register 0x11; bit 3 = OEYC (VPO output enable) */
+
 /* ------------------------------------------------------------------ writer */
 
 /* Called once per complete chunk: ep = 0x02 or 0x06 (the bulk OUT endpoint to send it on), data =
@@ -137,20 +148,23 @@ void pin_aplay_free(pin_aplay_writer_t *w);
  * 0x02, bytes not yet handed out are discarded. Counters restart. */
 void pin_aplay_reset(pin_aplay_writer_t *w);
 
-/* Video line record: payload = u32 LE tl + n bytes (n <= 1440; fewer = rest black). Returns 0, or
- * -1 for n > 1440 / NULL pixels. The FPGA compares tags modulo 2^24 (24-bit TL counter). */
-int pin_aplay_add_line(pin_aplay_writer_t *w, uint32_t tl, const uint8_t *pixels, size_t n);
+/* Line record (tag 1), one for EVERY timeline line (all 625/525 lines per frame; blanking lines
+ * carry audio only). Payload: u32 LE tl (the FPGA compares the low 24 bits), u8 n = n_samples,
+ * u8 flags (0), n x (s16 LE left, s16 LE right), then n_pixels video bytes Cb Y Cr Y ... (fewer
+ * than 1440 = rest black, more are discarded by the FPGA; 0x00/0xFF are clipped to 0x01/0xFE by the
+ * FPGA, and also here when cfg.clip). Video bytes only matter on content-window lines; other
+ * lines send n_pixels = 0. Record length 6 + 4n + v <= 4095.
+ * lr: 2 * n_samples values (L, R, ...), may be NULL if n_samples == 0; pixels may be NULL if
+ * n_pixels == 0. The FPGA plays only the first PIN_APLAY_LINE_MAX_SAMPLES (8) samples of a line and
+ * drops the rest; the default is n_samples = pin_aplay_line_samples(ntsc, tl) (3 or 4), but the
+ * host may deviate (e.g. to trim drift). For lines whose record is not played (underrun, early,
+ * late) the FPGA inserts silence with exactly that default count, so audio never shifts against
+ * video. Records before RUN are discarded. Returns 0, or -1 for n_samples > 255, n_pixels > 1440,
+ * NULL data or a record over 4095 bytes. */
+int pin_aplay_add_line(pin_aplay_writer_t *w, uint32_t tl, const int16_t *lr, size_t n_samples,
+                       const uint8_t *pixels, size_t n_pixels);
 
-/* Audio record: payload = u32 LE index of the first sample + k stereo samples (L, R, s16 LE;
- * lr points to 2*k values). k <= 1022 (0 is allowed). Returns 0 or -1.
- * Stream order matters: the FPGA's audio FIFO holds only 255 samples and the record parser waits
- * on it, so lines behind an audio record wait too. Send audio in timeline order with the lines, in
- * small records (~192 samples), each just before the first line that plays after its first sample
- * (docs/handoff/aplay-image.md 3.4; fpga/sim/aplay_gen.c does this). Records before RUN are
- * discarded. */
-int pin_aplay_add_audio(pin_aplay_writer_t *w, uint32_t first_index, const int16_t *lr, size_t k);
-
-/* Any record (tests): tag 0..15, len <= 4095 (payload may be NULL only if len == 0). */
+/* Any record (tests; tag 2 is reserved/ignored): tag 0..15, len <= 4095 (payload may be NULL only if len == 0). */
 int pin_aplay_add_raw(pin_aplay_writer_t *w, unsigned tag, const uint8_t *payload, size_t len);
 
 /* Pads the stream with pad records up to the next chunk boundary and hands the chunk out (no-op
@@ -184,9 +198,36 @@ unsigned pin_aplay_window_lines(const pin_aplay_window_t *win, int field);
 int pin_aplay_content_tl(int ntsc, const pin_aplay_window_t *win, uint32_t frame, int field,
                          unsigned idx, uint32_t *tl);
 
-/* Index S of the first audio sample (48 kHz) of a frame: PAL frame*1920, NTSC frame*8008/5
- * (floored, exact integer math; a frame holds 1601.6 samples, 5 frames 8008). */
+/* Index of the first audio sample (48 kHz) of timeline line tl: A(tl) = floor(tl * HT2 / 1125) with
+ * HT2 = 3456 (PAL) or 3432 (NTSC): 2 * 1728 / 2 * 1716 half-clocks per line of the 27 MHz LLC, 1125
+ * half-clocks per sample. Exact 64-bit math. Line tl carries samples A(tl) .. A(tl+1)-1. */
+uint64_t pin_aplay_sample_index(int ntsc, uint64_t tl);
+
+/* Samples carried by timeline line tl by default: A(tl+1) - A(tl) (3 or 4). */
+unsigned pin_aplay_line_samples(int ntsc, uint64_t tl);
+
+/* Index of the first audio sample of a frame = pin_aplay_sample_index(ntsc, frame * LPF): PAL
+ * frame*1920, NTSC floor(frame*8008/5). */
 uint32_t pin_aplay_audio_index(int ntsc, uint32_t frame);
+
+/* ------------------------------------------------------------------ pixel bus interlock */
+
+/* The ADV7179 pixel bus (reg 20 b1 PIXOE) shares pads with the SAA7113 VPO outputs; both driving
+ * at once is a bus conflict. The vendor sets SAA7113 reg 0x11 = 0x0c (bit 3 set), so after a
+ * decoder set-up the default is "VPO on" and PIXOE must stay off.
+ * The caller (MarvinFpgaTool `wr 20 ..` and `i2c-wr 4a 11 ..`, and later the session code) must
+ * read BOTH registers back right before the write (SAA7113 reg 0x11 via I2C, FPGA reg 20) and call
+ * these checks; a nonzero result means: do not write. */
+
+/* 1 if bit 3 (OEYC) of the SAA7113 reg 0x11 readback is clear (PIXOE may be enabled), else 0. */
+int pin_aplay_pixoe_allowed(uint8_t saa_reg11_readback);
+
+/* 0 = ok; -1 if new_ctrl20 sets PIXOE (b1) while SAA7113 reg 0x11 bit 3 is set. */
+int pin_aplay_check_ctrl_write(uint8_t new_ctrl20, uint8_t saa_reg11_readback);
+
+/* 0 = ok; -1 if reg == 0x11 and value has bit 3 set while ctrl20_readback (FPGA reg 20) has PIXOE
+ * (b1) set. Other registers are never refused. */
+int pin_aplay_check_saa_write(uint8_t reg, uint8_t value, uint8_t ctrl20_readback);
 
 /* ------------------------------------------------------------------ status block */
 
@@ -200,9 +241,12 @@ typedef struct {
     /* tl and s: 24-bit counters in this build; the event counters below: 16 bits (upper bytes 0),
      * wrapping: poll often enough and extend on the host */
     uint32_t lines_played, lines_underrun, lines_early, lines_late;
-    uint32_t audio_silence, audio_late;
+    /* lines_*: count ALL timeline lines (blanking too). audio_empty: AC'97 frames output silent
+     * because the audio FIFO was empty while playing; audio_filled: silence samples inserted for
+     * lines without a played record */
+    uint32_t audio_empty, audio_filled;
     uint32_t records, out_packets;  /* OUT packets (512 bytes) read from the FX2 */
-    uint16_t audio_fifo;
+    uint16_t audio_fifo;         /* samples in the line-to-AC'97 FIFO */
 } pin_aplay_status_t;
 
 /* Decodes the 48-byte block (section 5). Returns 0, -1 for NULL / len < 48, -2 for version != 1. */
@@ -213,15 +257,17 @@ int pin_aplay_status_decode(pin_aplay_status_t *st, const uint8_t *block, size_t
 /* Reference model of the OUT path of fpga/aplay: chunk merge (fx2_out_rd.v), record parser
  * (rec_out.v: sticky error, code 1 = magic, 2 = sequence; once in error every byte is consumed
  * and discarded) and dispatcher. */
-typedef void (*pin_aplay_model_line_fn)(void *user, uint32_t tl, const uint8_t *pix, size_t n);
-typedef void (*pin_aplay_model_audio_fn)(void *user, uint32_t first_index, const int16_t *lr,
-                                         size_t k);
+/* One call per line record with payload >= 6 bytes. lr = the n_samples stereo samples as sent (all
+ * of them; the FPGA plays the first 8), pix = video bytes clipped (0x00->0x01, 0xFF->0xFE), at
+ * most 1440. A record whose n claims more samples than the payload holds is delivered with the
+ * samples that are complete and no video (the FPGA behaviour is unspecified there). */
+typedef void (*pin_aplay_model_line_fn)(void *user, uint32_t tl, const int16_t *lr,
+                                        size_t n_samples, const uint8_t *pix, size_t n_pix);
 
 typedef struct {
     int chunk_packets;           /* 0 = 32 */
     int single_ep;
-    pin_aplay_model_line_fn on_line;    /* tl, pixels clipped (0x00->0x01, 0xFF->0xFE), n <= 1440 */
-    pin_aplay_model_audio_fn on_audio;  /* k = (len - 4) / 4 */
+    pin_aplay_model_line_fn on_line;
     void *user;
 } pin_aplay_model_config_t;
 
@@ -236,7 +282,7 @@ typedef struct {
     unsigned tag, plen, got;
     uint8_t pay[PIN_APLAY_MAX_PAYLOAD];
     uint8_t pix[PIN_APLAY_LINE_BYTES];
-    int16_t smp[2 * (PIN_APLAY_MAX_PAYLOAD / 4)];
+    int16_t smp[2 * PIN_APLAY_REC_MAX_SAMPLES];
     int err, err_code;
     uint8_t seq_exp;
     uint32_t rec_count;          /* records parsed (headers accepted) */

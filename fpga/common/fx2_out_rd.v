@@ -113,8 +113,11 @@ module fx2_out_rd #(
                 else if (!ef_r) begin left <= 10'd512; st <= S_RD; end
             end
             S_RD: begin
-                if (rel_req) begin st <= S_DRN; dc <= 2'd0; end
-                else if (left == 10'd0 && idle_pins) begin   // the last request has been sampled
+                // a finished packet is accounted first, also under rel_req (S_ADR then releases): a
+                // release at the packet end used to skip the count and the endpoint switch (found with
+                // the status-IN arbiter in simulation)
+                if (left == 10'd0) begin
+                    if (idle_pins) begin                     // the last request has been sampled
                     // packet requested completely: next packet of this turn, or the other endpoint
                     packets <= packets + 32'd1;
                     if (pk == chunk) begin
@@ -122,7 +125,8 @@ module fx2_out_rd #(
                         if (!single_ep) ep <= ~ep;
                     end else pk <= pk + 8'd1;
                     st <= S_ADR; sc <= SETTLE;
-                end
+                    end
+                end else if (rel_req) begin st <= S_DRN; dc <= 2'd0; end
             end
             default: begin                // S_DRN: bytes in flight land, then SLOE off, 2 more cycles
                 if (idle_pins) begin

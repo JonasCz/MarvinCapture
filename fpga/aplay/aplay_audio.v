@@ -1,25 +1,28 @@
 // aplay_audio: the BIT_CLK side of aplay (docs/handoff/aplay-image.md section 3.4): AC-link
 // controller (frame timing, SYNC, slot 0 tag, codec register commands in slots 1/2, PCM out in slots
-// 3/4) and the sample player against the running sample counter S.
+// 3/4) and the sample player.
 //
 // AC-link timing as fpga/rawcap's ac97_link (proven on the 700 with codec register reads/writes):
 // 256-bit frames at 48 kHz; SYNC and SDATA_OUT change on the rising edge, SDATA_IN is sampled on the
 // falling edge; slot 0 bit 15 is the bit after the rising edge that raises SYNC.
 //
-// Player: the FIFO (aplay_afifo, read side here) holds header words {1, first index} and sample words
-// {0, R16, L16}. N = index of the sample at the head. Continuously (outside the frame-start cycle):
-// a header sets N and is popped; a sample with N < S (late) is popped and counted as discarded. At
-// the frame start: a sample with N = S is played (popped), anything else gives silence (counted). S
-// counts the frames that take a sample (all frames; with `slotreq` only those the codec requested).
+// Player: the FIFO (aplay_afifo, LLC -> BIT_CLK) holds {R16, L16}: exactly the samples of the lines
+// played, and silence for the lines that were not (aplay_video), so it stays in step with the video by
+// construction (the codec runs from LLC). While the timeline plays, consumption starts once PREFILL
+// samples are queued (absorbs the phase between line starts and AC'97 frames; ~2 lines of latency);
+// then one sample per AC'97 frame (with `slotreq`: per frame the codec asked for). An empty FIFO gives
+// silence, counted (a real dropout: the line path already fills missing lines). S counts the frames
+// that took a sample since the start.
 module aplay_audio #(
     parameter integer TW = 24,            // sample counter width (indices compared modulo 2^TW)
-    parameter integer CW = 16             // event counter width
+    parameter integer CW = 16,            // event counter width
+    parameter integer PREFILL = 6,
+    parameter integer HAS_TONE = 1        // 0: no tone / beep test sources (LE budget of aplay_si)
 ) (
     input  wire        bitclk,
     // from IFCLK / LLC (unsynchronised)
     input  wire        link_a,            // AC-link on
     input  wire        flush_a,
-    input  wire        tl0_tog_a,         // toggles at TL 0 (aplay_video)
     input  wire        playing_a,         // the video timeline runs
     input  wire        flash_a,
     input  wire [1:0]  asrc,              // 0 host, 1 tone, 2 beep on flash, 3 silence
@@ -31,7 +34,8 @@ module aplay_audio #(
     input  wire        snap_req_a,
     // FIFO read side
     input  wire        f_empty,
-    input  wire [32:0] f_q,
+    input  wire [31:0] f_q,
+    input  wire [7:0]  f_used,            // read side fill
     output wire        f_pop,
     // AC-link pins
     output reg         sync,
@@ -43,11 +47,11 @@ module aplay_audio #(
     output reg         codec_ready,
     output reg         snap_ack,
     output reg  [TW-1:0] h_s,
-    output reg  [CW-1:0] h_sil, h_disc
+    output reg  [CW-1:0] h_empty
 );
-    reg [1:0] s_link, s_flush, s_tl0, s_play, s_flash, s_cmd, s_snap;
+    reg [1:0] s_link, s_flush, s_play, s_flash, s_cmd, s_snap;
     always @(posedge bitclk) begin
-        s_link <= {s_link[0], link_a}; s_flush <= {s_flush[0], flush_a}; s_tl0 <= {s_tl0[0], tl0_tog_a};
+        s_link <= {s_link[0], link_a}; s_flush <= {s_flush[0], flush_a};
         s_play <= {s_play[0], playing_a}; s_flash <= {s_flash[0], flash_a}; s_cmd <= {s_cmd[0], cmd_tog_a};
         s_snap <= {s_snap[0], snap_req_a};
     end
@@ -83,17 +87,14 @@ module aplay_audio #(
     reg        parse, last95, req_next;
 
     // ------------------------------------------------------------ player state
-    reg [TW-1:0] S, N;
-    reg [CW-1:0] c_sil, c_disc;
-    reg        nv, aplay_on, tl0_seen;
+    reg [TW-1:0] S;
+    reg [CW-1:0] c_empty;
+    reg        aplay_on;
     reg [5:0]  tone;
-    wire       hdr  = f_q[32];
-    wire [TW-1:0] dN = N - S;
     wire       want = !(slotreq_en) || req_next;      // this frame takes a sample
     wire       host = (asrc == 2'd0);
-    wire       bg_pop = aplay_on && host && !fstart && !f_empty && (hdr || !nv || dN[TW-1]);
-    wire       fs_play = aplay_on && host && fstart && want && !f_empty && !hdr && nv && dN == 0;
-    assign f_pop = bg_pop || fs_play;
+    wire       fs_play = aplay_on && host && fstart && want && !f_empty;
+    assign f_pop = fs_play;
 
     always @(posedge bitclk) begin
         bc   <= c_n;
@@ -117,27 +118,21 @@ module aplay_audio #(
             pv <= link && want;
             tone <= (tone == 6'd47) ? 6'd0 : tone + 6'd1;
             sl <= 16'd0; sr <= 16'd0;
-            if (asrc == 2'd1 || (asrc == 2'd2 && s_flash[1])) begin
+            if (HAS_TONE != 0 && (asrc == 2'd1 || (asrc == 2'd2 && s_flash[1]))) begin
                 sl <= (tone < 6'd24) ? 16'h2000 : 16'he000; sr <= (tone < 6'd24) ? 16'h2000 : 16'he000;
             end else if (fs_play) begin
                 sl <= f_q[15:0]; sr <= f_q[31:16];
             end
-            if (aplay_on && host && want) begin
-                if (fs_play) N <= N + 1'b1;
-                else c_sil <= c_sil + 1'b1;
-            end
+            if (aplay_on && host && want && f_empty) c_empty <= c_empty + 1'b1;
             if (aplay_on && want) S <= S + 1'b1;
-        end else if (bg_pop) begin
-            if (hdr) begin N <= f_q[TW-1:0]; nv <= 1'b1; end
-            else if (nv) begin N <= N + 1'b1; c_disc <= c_disc + 1'b1; end
         end
 
-        // timeline start: S = 0 is the first frame that starts after TL 0 is seen here
+        // start: the timeline plays and PREFILL samples are queued
         if (flush || !s_play[1]) begin
-            aplay_on <= 1'b0; tl0_seen <= s_tl0[1]; S <= 0; nv <= 1'b0;
-            if (flush) begin c_sil <= 0; c_disc <= 0; end
-        end else if (s_tl0[1] != tl0_seen) begin
-            tl0_seen <= s_tl0[1]; aplay_on <= 1'b1; S <= 0;
+            aplay_on <= 1'b0; S <= 0;
+            if (flush) c_empty <= 0;
+        end else if (!aplay_on && f_used >= PREFILL) begin
+            aplay_on <= 1'b1; S <= 0;
         end
 
         // SDATA_IN slots 0..4
@@ -154,15 +149,15 @@ module aplay_audio #(
         end
 
         if (s_snap[1] != snap_ack) begin
-            h_s <= S; h_sil <= c_sil; h_disc <= c_disc; snap_ack <= s_snap[1];
+            h_s <= S; h_empty <= c_empty; snap_ack <= s_snap[1];
         end
     end
 
     // synthesis translate_off
     initial begin
         bc = 0; cact = 0; crw = 0; waiting = 0; seen = 0; ack_tog = 0; snap_ack = 0; sync = 0; sdo = 0;
-        S = 0; N = 0; nv = 0; aplay_on = 0; tl0_seen = 0; c_sil = 0; c_disc = 0; tone = 0; pv = 0;
-        s_link = 0; s_flush = 2'b11; s_tl0 = 0; s_play = 0; s_flash = 0; s_cmd = 0; s_snap = 0; req_next = 0;
+        S = 0; aplay_on = 0; c_empty = 0; tone = 0; pv = 0;
+        s_link = 0; s_flush = 2'b11; s_play = 0; s_flash = 0; s_cmd = 0; s_snap = 0; req_next = 0;
         codec_ready = 0; dpos = 8'hff; last95 = 0; parse = 0; sl = 0; sr = 0;
     end
     // synthesis translate_on

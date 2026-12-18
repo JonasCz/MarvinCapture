@@ -1,5 +1,5 @@
 // aplay_afifo: dual-clock FIFO in M4K (gray-coded pointers, 2-FF synchronisers), for the audio path
-// of aplay (IFCLK writes, BIT_CLK reads). Depth 2^AW words of W bits.
+// of aplay (LLC writes the samples of the lines played, BIT_CLK reads). Depth 2^AW words of W bits.
 //
 // Write side: w_full, w_en (ignored when full), w_used (words in the FIFO as the writer sees them;
 // may over-count by the synchroniser delay). Read side: r_empty, r_q = the head word (show-ahead: the
@@ -20,6 +20,7 @@ module aplay_afifo #(parameter integer W = 33, parameter integer AW = 8) (
     input  wire          r_clr,
     input  wire          r_pop,
     output wire          r_empty,
+    output wire [AW:0]   r_used,           // words in the FIFO as the reader sees them (may under-count)
     output reg  [W-1:0]  r_q
 );
     reg [W-1:0] mem [0:(1<<AW)-1];
@@ -50,6 +51,7 @@ module aplay_afifo #(parameter integer W = 33, parameter integer AW = 8) (
 
     // ------------------------------------------------ read side
     assign r_empty = (wpg_s2 == rpg);
+    assign r_used  = gray2bin(wpg_s2) - rp;
     wire        rd    = r_pop && !r_empty && !r_clr;
     wire [AW:0] rp_nx = r_clr ? {(AW+1){1'b0}} : rp + (rd ? 1'b1 : 1'b0);
     always @(posedge rclk) begin

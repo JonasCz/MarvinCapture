@@ -15,11 +15,21 @@ module tb_aplay;
     parameter integer SI = 1;             // build the status-IN path
     localparam T = 625;                   // quarter of a 400 kHz I2C bit
     reg ifclk = 0, llc = 0, bclk = 0;
+    reg llc_run = 1, bclk_run = 1;        // MODE 2 stops LLC / BIT_CLK for the release tests
     always #10.4165 ifclk = ~ifclk;          // 48 MHz (our FX2 firmware)
-    always #18.5185 llc = ~llc;
-    always #40.690 bclk = ~bclk;
+    always #18.5185 if (llc_run) llc = ~llc;
+    always #40.690 if (bclk_run) bclk = ~bclk;
+    reg chk_en = 1;                       // BT.656 checker and audio log on
+    integer fails = 0, j, k, fh, fa, ft;
 
     wire [7:0] fd, vpo;
+    // the SAA7113's VPO outputs on the same net: on at power-up, off before PIXOE (i2c-wr 4a 11 04)
+    reg  saa_oe = 1;
+    assign vpo = saa_oe ? 8'h55 : 8'hzz;
+    wire dut_drv = (dut.pix_oe === 1'b1) && (dut.pixoe === 1'b1);
+    always @(posedge ifclk or posedge llc) if (saa_oe && dut_drv) begin
+        $display("ERROR pixel bus contention: SAA7113 VPO and the FPGA both drive at %0t", $time); fails = fails + 1;
+    end
     wire slrd, slwr, sloe, pktend, flaga, flagb, flagc, ac_sync, ac_sdo;
     wire [1:0] fifoadr;
     reg  pa3 = 0, ac_sdi = 0;
@@ -28,7 +38,6 @@ module tb_aplay;
     assign sda = m_sda ? 1'bz : 1'b0;
     pullup (sda);
     wire sda_bus = sda;
-    integer fails = 0, j, k, fh, fa, ft;
     reg [7:0] wbuf [0:63]; reg [7:0] rbuf [0:63];
     reg go = 0, t0 = 0;
 
@@ -65,7 +74,7 @@ module tb_aplay;
                 end
                 rd_pend = obits[255] && obits[254] && obits[255-16];
                 rd_idx  = obits[255-17 -: 7];
-                if (on_prev || MODE == 2)
+                if (chk_en && (on_prev || MODE == 2))
                     $fwrite(fa, "A %0d %0d %0d %04x %04x %0d\n", aframes, on_prev, s_prev,
                             obits[255-56 -: 16], obits[255-76 -: 16], obits[255-3] & obits[255-4]);
                 aframes = aframes + 1;
@@ -140,7 +149,7 @@ module tb_aplay;
         end
     endtask
     always @(posedge llc) begin
-        if (vpo !== 8'hzz && ^vpo !== 1'bx) begin
+        if (chk_en && dut_drv && vpo !== 8'hzz && ^vpo !== 1'bx) begin
             bytes_since = bytes_since + 1;
             if (cst == 0 && vpo == 8'hff) cst = 1;
             else if (cst == 1) cst = (vpo == 8'h00) ? 2 : 0;
@@ -210,7 +219,9 @@ module tb_aplay;
         if (rbuf[0] != 8'h4d || rbuf[1] != 8'h03 || rbuf[2] != 8'h01) begin $display("ERROR identity %02x %02x %02x", rbuf[0], rbuf[1], rbuf[2]); fails = fails + 1; end
         i2c_read(8'h20, 5);
         if (rbuf[0] != 0 || rbuf[3] != 31 || rbuf[4] != 3) begin $display("ERROR power-up registers"); fails = fails + 1; end
-        if (vpo !== 8'hzz) begin $display("ERROR pixel bus driven at power-up"); fails = fails + 1; end
+        if (dut_drv) begin $display("ERROR pixel bus driven at power-up"); fails = fails + 1; end
+        saa_oe = 0;                                     // host: SAA7113 0x11 = 0x04 (VPO off) before PIXOE
+        #1000;
         if (MODE == 0) begin
             wbuf[0] = 8'd23; wbuf[1] = 8'd0; wbuf[2] = 8'd30; wbuf[3] = 8'd0;
             wbuf[4] = 8'd80; wbuf[5] = 8'd1; wbuf[6] = 8'd87; wbuf[7] = 8'd1;     // 336 = 0x150, 343 = 0x157
@@ -242,6 +253,24 @@ module tb_aplay;
         end else begin
             wr1(8'h21, 8'h12); wr1(8'h20, 8'h12);       // ramp + tone, PIXOE, AC-link
             #(NFRAMES * 40 * 1000000.0);
+            // release tests (review items 1-3): pads must let go with the LLC / BIT_CLK stopped
+            chk_en = 0;
+            llc_run = 0; #1000;
+            wr1(8'h20, 8'h10); #2000;                  // PIXOE off with LLC stopped
+            if (vpo !== 8'hzz) begin $display("ERROR pixel bus still driven with LLC stopped"); fails = fails + 1; end
+            bclk_run = 0; #1000;
+            wr1(8'h20, 8'h00); #2000;                  // AC-link off with BIT_CLK stopped
+            if (ac_sync !== 1'b0 || ac_sdo !== 1'b0) begin $display("ERROR AC-link pads not low with BIT_CLK stopped"); fails = fails + 1; end
+            llc_run = 1; bclk_run = 1; #5000;
+            wr1(8'h20, 8'h13); #20000;                 // RUN, PIXOE, AC-link again
+            if (vpo === 8'hzz) begin $display("ERROR pixel bus not driven after PIXOE"); fails = fails + 1; end
+            pa3 = 1; #2000;                            // SET_CONFIGURATION / alt 0: PA3 high
+            if (vpo !== 8'hzz || ac_sync !== 1'b0 || ac_sdo !== 1'b0) begin $display("ERROR PA3 high did not release the pads"); fails = fails + 1; end
+            i2c_read(8'h20, 1);
+            if (rbuf[0] != 8'h00) begin $display("ERROR reg 20 = %02x after PA3 high (want RUN, PIXOE, AC-link cleared)", rbuf[0]); fails = fails + 1; end
+            pa3 = 0;
+            i2c_read(8'h29, 1);
+            if (rbuf[0][3] != 1'b1) begin $display("ERROR reg 29 b3 (PLL locked) = 0"); fails = fails + 1; end
         end
         $fwrite(ft, "FX2ERR %0d\nCHKERR %0d\nFAILS %0d\n", fx2.errors, cerr, fails);
         if (fx2.errors == 0 && cerr == 0 && fails == 0) $display("TB PASS (bench checks; run check_aplay.py)");

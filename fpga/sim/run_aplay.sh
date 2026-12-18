@@ -50,8 +50,8 @@ run() {   # name, mode, chunk, frames, status-IN path built (1/0)
 run host_pal 0 2 4
 if [ "${1:-}" != "quick" ]; then
     run host_pal_noin 0 1 4 0
-    run bars_ntsc 1 1 2
-    run ramp_pal 2 1 2
+    run bars_ntsc 1 1 2 0
+    run ramp_pal 2 1 2 0
 fi
 echo "$summary"
 if [ $fail -ne 0 ]; then echo "SIM FAIL"; exit 1; fi

@@ -16,9 +16,9 @@
  */
 
 /* pin_aplay: the OUT record writer round-tripped through the C model of the FPGA parser (random
- * mixes of lines, audio, raw and pad records, flushes at random points, chunk sizes 1/2/32 and
+ * mixes of line records with audio, raw and pad records, flushes at random points, chunk sizes 1/2/32 and
  * single endpoint, the two endpoints delivered in random interleavings), pads of every remainder,
- * framing errors, the timeline helpers and the status block decoder. */
+ * framing errors, the timeline helpers, the pixel bus interlock and the status block decoder. */
 
 #include "pin_aplay.h"
 
@@ -96,11 +96,10 @@ static void chunks_free(chunks_t *cs)
 /* ------------------------------------------------------------------ expected events */
 
 typedef struct {
-    int audio;
-    uint32_t idx;
-    size_t n;            /* line bytes or audio samples */
+    uint32_t tl;
+    size_t ns, nv;       /* samples, video bytes */
     uint8_t pix[PIN_APLAY_LINE_BYTES];
-    int16_t smp[2 * 1023];
+    int16_t smp[2 * PIN_APLAY_REC_MAX_SAMPLES];
 } ev_t;
 
 typedef struct {
@@ -119,42 +118,28 @@ static ev_t *ev_add(evs_t *e)
     return &e->ev[e->n++];
 }
 
-static void exp_line(evs_t *e, uint32_t tl, const uint8_t *p, size_t n)
+static void exp_line(evs_t *e, uint32_t tl, const int16_t *lr, size_t ns, const uint8_t *p, size_t nv)
 {
     ev_t *v = ev_add(e);
     size_t i;
-    if (n > PIN_APLAY_LINE_BYTES) n = PIN_APLAY_LINE_BYTES;
-    v->idx = tl;
-    v->n = n;
-    for (i = 0; i < n; i++) v->pix[i] = p[i] == 0 ? 1 : (p[i] == 0xFF ? 0xFE : p[i]);
+    if (nv > PIN_APLAY_LINE_BYTES) nv = PIN_APLAY_LINE_BYTES;
+    v->tl = tl;
+    v->ns = ns;
+    v->nv = nv;
+    if (ns) memcpy(v->smp, lr, ns * 4);
+    for (i = 0; i < nv; i++) v->pix[i] = p[i] == 0 ? 1 : (p[i] == 0xFF ? 0xFE : p[i]);
 }
 
-static void exp_audio(evs_t *e, uint32_t idx, const int16_t *lr, size_t k)
-{
-    ev_t *v = ev_add(e);
-    v->audio = 1;
-    v->idx = idx;
-    v->n = k;
-    if (k) memcpy(v->smp, lr, k * 4);
-}
-
-static void got_line(void *user, uint32_t tl, const uint8_t *pix, size_t n)
+static void got_line(void *user, uint32_t tl, const int16_t *lr, size_t ns, const uint8_t *pix,
+                     size_t nv)
 {
     evs_t *e = (evs_t *)user;
     if (e->next >= e->n) { e->bad = 1; e->next++; return; }
     {
         const ev_t *v = &e->ev[e->next++];
-        if (v->audio || v->idx != tl || v->n != n || memcmp(v->pix, pix, n) != 0) e->bad = 1;
-    }
-}
-
-static void got_audio(void *user, uint32_t idx, const int16_t *lr, size_t k)
-{
-    evs_t *e = (evs_t *)user;
-    if (e->next >= e->n) { e->bad = 1; e->next++; return; }
-    {
-        const ev_t *v = &e->ev[e->next++];
-        if (!v->audio || v->idx != idx || v->n != k || memcmp(v->smp, lr, k * 4) != 0) e->bad = 1;
+        if (v->tl != tl || v->ns != ns || v->nv != nv || memcmp(v->smp, lr, ns * 4) != 0 ||
+            memcmp(v->pix, pix, nv) != 0)
+            e->bad = 1;
     }
 }
 
@@ -209,7 +194,7 @@ static void run_roundtrip(const char *name, int chunk_packets, int single_ep, in
     chunks_t cs = {0};
     evs_t ev = {0};
     uint8_t buf[PIN_APLAY_MAX_PAYLOAD];
-    int16_t smp[2 * 1023];
+    int16_t smp[2 * PIN_APLAY_REC_MAX_SAMPLES];
     int i;
     size_t k;
 
@@ -223,53 +208,46 @@ static void run_roundtrip(const char *name, int chunk_packets, int single_ep, in
 
     for (i = 0; i < nops; i++) {
         unsigned op = rnd() % 100;
-        if (op < 45) {
-            size_t n = (rnd() % 10 < 4) ? PIN_APLAY_LINE_BYTES : rnd() % (PIN_APLAY_LINE_BYTES + 1);
+        if (op < 50) {
+            /* line record: 0..12 samples, 0..1440 video bytes (blanking lines: none) */
+            size_t ns = rnd() % 13;
+            size_t n = (rnd() % 10 < 3) ? PIN_APLAY_LINE_BYTES : (rnd() % 4 == 0) ? 0 : rnd() % (PIN_APLAY_LINE_BYTES + 1);
             uint32_t tl = rnd();
-            rand_bytes(buf, n);
-            CHECKEQ(pin_aplay_add_line(&w, tl, buf, n), 0, "add_line");
-            exp_line(&ev, tl, buf, n);
-        } else if (op < 70) {
-            uint32_t r = rnd() % 8, idx = rnd();
             size_t j;
-            k = r == 0 ? 0 : r == 1 ? 1 : r == 2 ? PIN_APLAY_MAX_AUDIO : rnd() % 1023;
-            for (j = 0; j < 2 * k; j++) smp[j] = (int16_t)rnd();
-            CHECKEQ(pin_aplay_add_audio(&w, idx, smp, k), 0, "add_audio");
-            exp_audio(&ev, idx, smp, k);
+            for (j = 0; j < 2 * ns; j++) smp[j] = (int16_t)rnd();
+            rand_bytes(buf, n);
+            CHECKEQ(pin_aplay_add_line(&w, tl, ns ? smp : NULL, ns, n ? buf : NULL, n), 0, "add_line");
+            exp_line(&ev, tl, smp, ns, buf, n);
+        } else if (op < 70) {
+            /* line records with an unusual sample count, raw bytes (0..255 samples) */
+            size_t ns = (rnd() & 1) ? PIN_APLAY_REC_MAX_SAMPLES : rnd() % 256;
+            size_t v = rnd() % 3000;
+            size_t len = 6 + 4 * ns + v;
+            size_t j;
+            if (len > PIN_APLAY_MAX_PAYLOAD) len = PIN_APLAY_MAX_PAYLOAD;
+            v = len - 6 - 4 * ns;
+            rand_bytes(buf, len);
+            buf[4] = (uint8_t)ns;
+            CHECKEQ(pin_aplay_add_raw(&w, PIN_APLAY_TAG_LINE, buf, len), 0, "raw line");
+            for (j = 0; j < 2 * ns; j++) smp[j] = (int16_t)(uint16_t)(buf[6 + 2 * j] | buf[7 + 2 * j] << 8);
+            exp_line(&ev, (uint32_t)buf[0] | (uint32_t)buf[1] << 8 | (uint32_t)buf[2] << 16 |
+                              (uint32_t)buf[3] << 24,
+                     smp, ns, buf + 6 + 4 * ns, v);
         } else if (op < 80) {
-            /* reserved tags (3..15), ignored by the FPGA */
+            /* reserved tags (2..15, tag 2 = the old audio record), ignored by the FPGA */
             size_t n = (rnd() & 3) == 0 ? rnd() % 4096 : rnd() % 64;
             rand_bytes(buf, n);
-            CHECKEQ(pin_aplay_add_raw(&w, 3 + rnd() % 13, buf, n), 0, "raw reserved");
+            CHECKEQ(pin_aplay_add_raw(&w, 2 + rnd() % 14, buf, n), 0, "raw reserved");
         } else if (op < 85) {
             /* hand-made pads */
             size_t n = rnd() % 700;
             memset(buf, 0, n);
             CHECKEQ(pin_aplay_add_raw(&w, PIN_APLAY_TAG_PAD, buf, n), 0, "raw pad");
-        } else if (op < 90) {
-            /* line records the FPGA truncates (> 1440) or ignores (< 4) */
-            size_t n = (rnd() & 1) ? 4 + PIN_APLAY_LINE_BYTES + 1 + rnd() % 2500 : rnd() % 4;
-            rand_bytes(buf, n);
-            CHECKEQ(pin_aplay_add_raw(&w, PIN_APLAY_TAG_LINE, buf, n), 0, "raw line");
-            if (n >= 4) {
-                uint32_t tl = (uint32_t)buf[0] | (uint32_t)buf[1] << 8 | (uint32_t)buf[2] << 16 |
-                              (uint32_t)buf[3] << 24;
-                exp_line(&ev, tl, buf + 4, n - 4);
-            }
         } else if (op < 95) {
-            /* audio with a stray tail (k = (len - 4) / 4) or shorter than the index */
-            size_t n = (rnd() & 1) ? 4 + 4 * (rnd() % 20) + rnd() % 4 : rnd() % 4;
+            /* line payloads shorter than 6 bytes: ignored */
+            size_t n = rnd() % 6;
             rand_bytes(buf, n);
-            CHECKEQ(pin_aplay_add_raw(&w, PIN_APLAY_TAG_AUDIO, buf, n), 0, "raw audio");
-            if (n >= 4) {
-                uint32_t idx = (uint32_t)buf[0] | (uint32_t)buf[1] << 8 | (uint32_t)buf[2] << 16 |
-                               (uint32_t)buf[3] << 24;
-                size_t j;
-                k = (n - 4) / 4;
-                for (j = 0; j < 2 * k; j++)
-                    smp[j] = (int16_t)(uint16_t)(buf[4 + 2 * j] | buf[5 + 2 * j] << 8);
-                exp_audio(&ev, idx, smp, k);
-            }
+            CHECKEQ(pin_aplay_add_raw(&w, PIN_APLAY_TAG_LINE, buf, n), 0, "raw short line");
         } else {
             CHECKEQ(pin_aplay_flush(&w), 0, "flush");
         }
@@ -288,13 +266,12 @@ static void run_roundtrip(const char *name, int chunk_packets, int single_ep, in
     mc.chunk_packets = chunk_packets;
     mc.single_ep = single_ep;
     mc.on_line = got_line;
-    mc.on_audio = got_audio;
     mc.user = &ev;
     CHECKEQ(pin_aplay_model_init(&m, &mc), 0, "model init");
     deliver(&m, &cs);
 
     if (ev.bad) printf("  (%s: event mismatch)\n", name);
-    CHECK(!ev.bad, "every line/audio record identical and in order");
+    CHECK(!ev.bad, "every line record identical and in order");
     CHECKEQ(ev.next, ev.n, "event count");
     CHECKEQ(m.err, 0, "no framing error");
     CHECKEQ(m.rec_count, w.records, "records parsed = records written");
@@ -418,9 +395,9 @@ static void test_pads(void)
 /* ------------------------------------------------------------------ framing errors */
 
 typedef struct { int lines; } cnt_t;
-static void cnt_line(void *u, uint32_t tl, const uint8_t *p, size_t n)
+static void cnt_line(void *u, uint32_t tl, const int16_t *lr, size_t ns, const uint8_t *p, size_t n)
 {
-    (void)tl; (void)p; (void)n;
+    (void)tl; (void)lr; (void)ns; (void)p; (void)n;
     ((cnt_t *)u)->lines++;
 }
 
@@ -444,7 +421,7 @@ static void test_errors(void)
         CHECKEQ(pin_aplay_init(&w, &cfg), 0, "init");
         for (i = 0; i < 40; i++) {
             if (i == 10 && mode == 1) w.seq += 1;          /* skip one record's number */
-            CHECKEQ(pin_aplay_add_line(&w, (uint32_t)i, px, sizeof px), 0, "line");
+            CHECKEQ(pin_aplay_add_line(&w, (uint32_t)i, NULL, 0, px, sizeof px), 0, "line");
         }
         pin_aplay_flush(&w);
         if (mode == 2) {
@@ -452,8 +429,8 @@ static void test_errors(void)
             cs.c[0].data[0] = 0x5a;
         }
         if (mode == 0) {
-            /* corrupt the magic of the 11th record: header 5 + 104 payload = 109 bytes each */
-            size_t off = 109 * 10, ch = (size_t)2 * PIN_APLAY_PACKET;
+            /* corrupt the magic of the 11th record: header 5 + 6 + 100 payload = 111 bytes each */
+            size_t off = 111 * 10, ch = (size_t)2 * PIN_APLAY_PACKET;
             cs.c[off / ch].data[off % ch] ^= 0x01;
         }
         memset(&mc, 0, sizeof mc);
@@ -477,7 +454,7 @@ static void test_errors(void)
             int lines = cnt.lines;
             chunks_clear(&cs);
             pin_aplay_reset(&w);
-            for (i = 0; i < 30; i++) pin_aplay_add_line(&w, 1000 + (uint32_t)i, px, sizeof px);
+            for (i = 0; i < 30; i++) pin_aplay_add_line(&w, 1000 + (uint32_t)i, NULL, 0, px, sizeof px);
             pin_aplay_flush(&w);
             /* the writer restarts at chunk 0 -> EP 0x02, the model continues at its own chunk */
             for (i = 0; i < (int)cs.n; i++)
@@ -492,7 +469,7 @@ static void test_errors(void)
         CHECKEQ(m.seq_exp, 0, "reset: seq8 0");
         chunks_clear(&cs);
         pin_aplay_reset(&w);
-        pin_aplay_add_line(&w, 7, px, sizeof px);
+        pin_aplay_add_line(&w, 7, NULL, 0, px, sizeof px);
         pin_aplay_flush(&w);
         for (i = 0; i < (int)cs.n; i++) pin_aplay_model_feed(&m, cs.c[i].ep, cs.c[i].data, cs.c[i].len);
         CHECKEQ(m.err, 0, "good stream after reset");
@@ -536,6 +513,33 @@ static void test_timeline(void)
     CHECKEQ(pin_aplay_content_tl(1, &ntsc, 0, 0, 240, &tl), -1, "past the window");
     CHECKEQ(pin_aplay_content_tl(1, &ntsc, 0, 2, 0, &tl), -1, "bad field");
 
+    /* samples per line: A(tl) = floor(tl * HT2 / 1125) */
+    CHECKEQ(pin_aplay_sample_index(0, 0), 0, "pal A(0)");
+    CHECKEQ(pin_aplay_sample_index(0, 1), 3, "pal A(1)");
+    CHECKEQ(pin_aplay_sample_index(0, 2), 6, "pal A(2)");
+    CHECKEQ(pin_aplay_sample_index(0, 125), 384, "pal A(125)");
+    CHECKEQ(pin_aplay_sample_index(0, 625), 1920, "pal A(625)");
+    CHECKEQ(pin_aplay_sample_index(1, 375), 1144, "ntsc A(375)");
+    CHECKEQ(pin_aplay_sample_index(1, 525), 1601, "ntsc A(525)");
+    CHECKEQ(pin_aplay_sample_index(1, 1), 3, "ntsc A(1)");
+    CHECKEQ(pin_aplay_sample_index(0, 1ull << 40), (1ull << 40) * 3456 / 1125, "pal 64-bit");
+    {
+        int ntsc;
+        for (ntsc = 0; ntsc < 2; ntsc++) {
+            uint64_t t, sum = 0;
+            unsigned n3 = 0, n4 = 0;
+            for (t = 0; t < 125; t++) {
+                unsigned ns = pin_aplay_line_samples(ntsc, t);
+                CHECK(ns == 3 || ns == 4, "3 or 4 samples per line");
+                CHECKEQ(pin_aplay_sample_index(ntsc, t) + ns, pin_aplay_sample_index(ntsc, t + 1), "contiguous");
+                sum += ns;
+                if (ns == 3) n3++; else n4++;
+            }
+            CHECKEQ(sum, ntsc ? 3432u * 125 / 1125 : 384, "125 lines");
+            CHECK(n3 + n4 == 125, "count");
+        }
+        CHECKEQ(pin_aplay_line_samples(0, 0), 3, "pal line 0");
+    }
     CHECKEQ(pin_aplay_audio_index(0, 0), 0, "pal audio 0");
     CHECKEQ(pin_aplay_audio_index(0, 3), 5760, "pal audio 3");
     CHECKEQ(pin_aplay_audio_index(1, 0), 0, "ntsc audio 0");
@@ -578,8 +582,8 @@ static void test_status(void)
     CHECKEQ(s.lines_underrun, 0x04080C10u, "underrun");
     CHECKEQ(s.lines_early, 0x050A0F14u, "early");
     CHECKEQ(s.lines_late, 0x060C1218u, "late");
-    CHECKEQ(s.audio_silence, 0x070E151Cu, "silence");
-    CHECKEQ(s.audio_late, 0x08101820u, "audio late");
+    CHECKEQ(s.audio_empty, 0x070E151Cu, "audio empty");
+    CHECKEQ(s.audio_filled, 0x08101820u, "audio filled");
     CHECKEQ(s.records, 0x09121B24u, "records");
     CHECKEQ(s.out_packets, 0x0A141E28u, "out packets");
     CHECKEQ(s.audio_fifo, 0x0134, "fifo");
@@ -593,35 +597,72 @@ static void test_status(void)
     CHECK(!s.playing && !s.framing_error && !s.ntsc, "idle flags");
 }
 
+static void test_interlock(void)
+{
+    unsigned v, c;
+    CHECKEQ(pin_aplay_pixoe_allowed(0x00), 1, "reg11 = 0: allowed");
+    CHECKEQ(pin_aplay_pixoe_allowed(0x08), 0, "reg11 bit 3: refused");
+    CHECKEQ(pin_aplay_pixoe_allowed(0x0c), 0, "vendor 0x0c: refused");
+    CHECKEQ(pin_aplay_pixoe_allowed(0xf7), 1, "all but bit 3: allowed");
+    CHECKEQ(pin_aplay_check_ctrl_write(0x03, 0x0c), -1, "PIXOE on while VPO on");
+    CHECKEQ(pin_aplay_check_ctrl_write(0x02, 0x08), -1, "PIXOE alone while VPO on");
+    CHECKEQ(pin_aplay_check_ctrl_write(0x01, 0x0c), 0, "PIXOE off while VPO on");
+    CHECKEQ(pin_aplay_check_ctrl_write(0x00, 0x0c), 0, "ctrl 0 while VPO on");
+    CHECKEQ(pin_aplay_check_ctrl_write(0x03, 0x04), 0, "PIXOE on, VPO off");
+    CHECKEQ(pin_aplay_check_ctrl_write(0x02, 0x00), 0, "PIXOE on, reg11 = 0");
+    CHECKEQ(pin_aplay_check_saa_write(0x11, 0x0c, 0x03), -1, "VPO on while PIXOE on");
+    CHECKEQ(pin_aplay_check_saa_write(0x11, 0x08, 0x02), -1, "bit 3 only while PIXOE on");
+    CHECKEQ(pin_aplay_check_saa_write(0x11, 0x04, 0x03), 0, "VPO stays off");
+    CHECKEQ(pin_aplay_check_saa_write(0x11, 0x0c, 0x01), 0, "VPO on, PIXOE off");
+    CHECKEQ(pin_aplay_check_saa_write(0x11, 0x0c, 0x00), 0, "VPO on, ctrl 0");
+    CHECKEQ(pin_aplay_check_saa_write(0x10, 0xff, 0xff), 0, "other register never refused");
+    CHECKEQ(pin_aplay_check_saa_write(0x12, 0x08, 0x02), 0, "reg 0x12 not refused");
+    /* exhaustive: both checks refuse exactly the PIXOE + bit 3 combination */
+    for (v = 0; v < 256; v++)
+        for (c = 0; c < 256; c++) {
+            int bad = (v & 8) && (c & 2);
+            CHECKEQ(pin_aplay_check_ctrl_write((uint8_t)c, (uint8_t)v), bad ? -1 : 0, "ctrl check");
+            CHECKEQ(pin_aplay_check_saa_write(0x11, (uint8_t)v, (uint8_t)c), bad ? -1 : 0, "saa check");
+        }
+}
+
 static void test_api(void)
 {
     pin_aplay_writer_t w;
     pin_aplay_config_t cfg;
     chunks_t cs = {0};
     uint8_t px[8] = {0x00, 0xFF, 0x10, 0, 0, 0, 0, 0xFF};
-    int16_t smp[4] = {1, -2, 0x1234, -0x1234};
+    uint8_t big[1441] = {0};
+    int16_t smp[2 * 256] = {1, -2, 0x1234, -0x1234};
     pin_aplay_config_default(&cfg);
     CHECKEQ(pin_aplay_init(&w, &cfg), -1, "callback required");
     cfg.on_chunk = on_chunk;
     cfg.user = &cs;
-    cfg.chunk_packets = 1;
+    cfg.chunk_packets = 4;
     cfg.clip = 1;
     CHECKEQ(pin_aplay_init(&w, &cfg), 0, "init");
-    CHECKEQ(pin_aplay_add_line(&w, 0x11223344, px, 1441), -1, "line too long");
-    CHECKEQ(pin_aplay_add_audio(&w, 0, smp, 1023), -1, "too many samples");
+    CHECKEQ(pin_aplay_add_line(&w, 0x11223344, NULL, 0, big, 1441), -1, "line too long");
+    CHECKEQ(pin_aplay_add_line(&w, 0, smp, 256, NULL, 0), -1, "too many samples");
+    CHECKEQ(pin_aplay_add_line(&w, 0, NULL, 1, NULL, 0), -1, "samples NULL");
+    CHECKEQ(pin_aplay_add_line(&w, 0, NULL, 0, NULL, 5), -1, "pixels NULL");
     CHECKEQ(pin_aplay_add_raw(&w, 16, px, 1), -1, "bad tag");
     CHECKEQ(pin_aplay_add_raw(&w, 1, px, 4096), -1, "payload too long");
-    CHECKEQ(pin_aplay_add_line(&w, 0x11223344, px, sizeof px), 0, "line");
-    CHECKEQ(pin_aplay_add_audio(&w, 0x55667788, smp, 2), 0, "audio");
+    CHECKEQ(w.len, 0, "refused calls write nothing");
+    CHECKEQ(pin_aplay_add_line(&w, 0x11223344, smp, 2, px, sizeof px), 0, "line");
+    CHECKEQ(pin_aplay_add_line(&w, 0x00556677, smp, 255, NULL, 0), 0, "255 samples");
+    CHECKEQ(pin_aplay_add_line(&w, 0x01020304, NULL, 0, NULL, 0), 0, "empty line");
     /* exact bytes of the first records */
     {
-        static const uint8_t l[] = {0xA5, 0, 0, 12, 0x10, 0x44, 0x33, 0x22, 0x11,
+        static const uint8_t l[] = {0xA5, 0, 0, 6 + 8 + 8, 0x10, 0x44, 0x33, 0x22, 0x11, 2, 0,
+                                    1, 0, 0xFE, 0xFF, 0x34, 0x12, 0xCC, 0xED,
                                     0x01, 0xFE, 0x10, 1, 1, 1, 1, 0xFE};
-        static const uint8_t a[] = {0xA5, 0, 1, 12, 0x20, 0x88, 0x77, 0x66, 0x55,
-                                    1, 0, 0xFE, 0xFF, 0x34, 0x12, 0xCC, 0xED};
-        CHECKEQ(w.len, sizeof l + sizeof a, "pending bytes");
-        CHECK(memcmp(w.buf, l, sizeof l) == 0, "line record bytes (clipped by the host)");
-        CHECK(memcmp(w.buf + sizeof l, a, sizeof a) == 0, "audio record bytes");
+        static const uint8_t e[] = {0xA5, 0, 2, 6, 0x10, 0x04, 0x03, 0x02, 0x01, 0, 0};
+        CHECKEQ(w.len, sizeof l + (5 + 6 + 4 * 255) + sizeof e, "pending bytes");
+        CHECK(memcmp(w.buf + w.len - sizeof e, e, sizeof e) == 0, "empty line record bytes");
+        CHECK(memcmp(w.buf, l, sizeof l) == 0, "line record bytes (video clipped by the host)");
+        CHECKEQ(w.buf[sizeof l + 3], (6 + 4 * 255) & 0xff, "255-sample record length lo");
+        CHECKEQ(w.buf[sizeof l + 4], 0x10 | ((6 + 4 * 255) >> 8), "length hi");
+        CHECKEQ(w.buf[sizeof l + 9], 255, "255-sample record n");
     }
     pin_aplay_flush(&w);
     CHECKEQ(cs.n, 1, "one chunk");
@@ -643,6 +684,7 @@ int main(void)
 {
     test_timeline();
     test_status();
+    test_interlock();
     test_api();
     test_pads();
     test_errors();

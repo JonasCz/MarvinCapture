@@ -52,8 +52,14 @@ module aplay #(
     localparam [7:0] HDL_REV   = 8'h01;
     localparam integer NSLOT = 3;
     localparam integer LB    = 1440;
+    localparam integer SS    = 1472;   // slot stride: 1440 video bytes, then 8 samples (32 bytes)
     localparam integer TW    = 24;     // TL / sample index width (compared modulo 2^24)
     localparam integer CW    = 16;     // event counter width (status block: upper bytes 0)
+`ifdef APLAY_NO_PLL
+    localparam integer SLRD_LAT = 1;
+`else
+    localparam integer SLRD_LAT = 2;
+`endif
 
     // ------------------------------------------------------------------ power-on reset
     reg [4:0] por;
@@ -85,8 +91,11 @@ module aplay #(
     reg  [15:0] r_acdat;
     reg  [9:0] r_w1a, r_w1b, r_w2a, r_w2b;
     reg        cmd_pclr, cmd_snap, ac_req_tog;
+    reg  [1:0] s_pa3;                     // FX2 PA3 (SET_CONFIGURATION, alt 0): clears RUN, PIXOE, AC-link
+    always @(posedge ifclk) s_pa3 <= {s_pa3[0], fx2_pa3};
     always @(posedge ifclk) begin
         cmd_pclr <= 1'b0; cmd_snap <= 1'b0;
+        if (s_pa3[1]) r_ctl <= r_ctl & 8'hec;
         if (rst) begin
             r_ctl <= 8'h00; r_src <= 8'h00; r_out <= 8'h00; r_chunk <= 8'd31; r_stat <= 8'h03;
             r_acidx <= 8'h00; r_acdat <= 16'h0000; r_flash <= 8'd50;
@@ -121,7 +130,11 @@ module aplay #(
     wire link   = r_ctl[4];
 
     // ------------------------------------------------------------------ resets / flushes (IFCLK)
-    wire rd_clr = rst || !stream_en;                  // FX2 reader
+    wire pll_locked;
+    reg  [1:0] s_lock;
+    always @(posedge ifclk) s_lock <= {s_lock[0], pll_locked};
+    wire locked = s_lock[1];
+    wire rd_clr = rst || !stream_en || !locked;       // FX2 reader (held off while the SLRD PLL is unlocked)
     reg  [5:0] pcs, vfs;                              // stretchers (>= 32 IFCLK, see aplay_afifo)
     wire pclr_now = rd_clr || cmd_pclr;
     always @(posedge ifclk) begin
@@ -142,7 +155,7 @@ module aplay #(
     wire [31:0] out_bytes, out_pkts;
     wire       slrd_i;                    // SLRD before the re-timing register
     // skid buffer: 8 (full rate); 4 in the status-IN variant (LE budget; ~80 % of the read rate = 38 MB/s at 48 MHz)
-    fx2_out_rd #(.SLRD_LAT(2), .SKID((STATUS_IN != 0) ? 4 : 8)) u_rd (
+    fx2_out_rd #(.SLRD_LAT(SLRD_LAT), .SKID((STATUS_IN != 0) ? 4 : 8)) u_rd (
         .clk(ifclk), .clr(rd_clr), .single_ep(r_out[0]), .chunk(r_chunk),
         .grant(rd_grant), .rel_req(rd_rel_req), .released(rd_released),
         .fd_in(fd_in), .ef(ef), .sloe(rd_sloe), .slrd(rd_slrd), .fifoadr(rd_fifoadr),
@@ -186,9 +199,12 @@ module aplay #(
     // SLRD re-timing (48 MHz: the FX2 wants SLRD in a 2.1 ns window after its IFCLK edge, tSRD 18.7 ns /
     // tRDH 0): one more register, clocked by a PLL copy of IFCLK that leads it by 20833 - SLRD_PS ps.
     // fx2_out_rd runs with SLRD_LAT = 2 to match. In simulation the PLL is IFCLK itself.
-    wire ifclk_o, pll_locked;
+    wire ifclk_o;
 `ifdef APLAY_SIM
     assign ifclk_o = ifclk;
+    assign pll_locked = 1'b1;
+`elsif APLAY_NO_PLL
+    assign ifclk_o = ifclk;               // 30 MHz build: SLRD straight from fx2_out_rd's register
     assign pll_locked = 1'b1;
 `else
     wire [5:0] pll_clk;
@@ -199,12 +215,16 @@ module aplay #(
     ) u_pll (.inclk({1'b0, ifclk}), .clk(pll_clk), .locked(pll_locked));
     assign ifclk_o = pll_clk[0];
 `endif
+`ifdef APLAY_NO_PLL
+    assign slrd = slrd_i;
+`else
     reg slrd_o;
     // synthesis translate_off
     initial slrd_o = 1'b0;
     // synthesis translate_on
     always @(posedge ifclk_o) slrd_o <= slrd_i && pll_locked;
     assign slrd = slrd_o;
+`endif
 
 `ifdef APLAY_STATUS_IN
     assign fd = fd_oe ? fd_o : 8'hzz;
@@ -228,15 +248,21 @@ module aplay #(
         .err(perr), .err_code(perr_code), .seq_exp(seq_exp), .rec_count(rec_count));
 
     // ------------------------------------------------------------------ dispatcher (IFCLK)
-    localparam M_SKIP = 2'd0, M_VID = 2'd1, M_AUD = 2'd2;
-    reg  [1:0]  mode;
+    // Line record (tag 1): u32 TL, u8 n samples, u8 flags, n x {s16 L, s16 R}, then video bytes.
+    // The slot is reserved at TL byte 3 (the parser waits there for a free slot); the first 8 samples
+    // go to the slot audio RAM, the rest are dropped; video bytes go to the slot RAM (max 1440, 00/FF
+    // clipped). Both go into the slot RAM: video at slot*SS, samples at slot*SS + 1440. The slot is
+    // handed to the LLC side at the last byte. Other tags: read and discarded.
+    localparam M_SKIP = 1'b0, M_LINE = 1'b1;
+    reg         mode;
     reg  [11:0] j;                        // payload byte index
-    reg  [10:0] npix;
-    reg  [31:0] ab;                       // byte assembler (TL / index / sample)
+    reg  [11:0] vstart;                   // first video byte (6 + 4n)
+    reg  [31:0] ab;                       // byte assembler (TL / sample)
     reg  [NSLOT-1:0] wt;
     reg  [1:0]  wslot;
     reg  [TW*NSLOT-1:0] tags;
     reg  [11*NSLOT-1:0] lens;
+    reg  [4*NSLOT-1:0]  nsm;
     wire [NSLOT-1:0] rt_a;
     reg  [NSLOT-1:0] rt1, rts;
     always @(posedge ifclk) begin rt1 <= rt_a; rts <= rt1; end
@@ -245,103 +271,104 @@ module aplay #(
     wire slot_free = (sfree != 0);
     wire [1:0] wsel = sfree[0] ? 2'd0 : sfree[1] ? 2'd1 : 2'd2;
 
-    wire [1:0]  nmode = (!run || vflush || hdr_len < 12'd4) ? M_SKIP :
-                        (hdr_tag == 4'd1) ? M_VID : (hdr_tag == 4'd2) ? M_AUD : M_SKIP;
-    wire [1:0]  m  = hdr_stb ? nmode : mode;
+    wire        nmode = (!run || vflush || hdr_len < 12'd6 || hdr_tag != 4'd1) ? M_SKIP : M_LINE;
+    wire        m  = hdr_stb ? nmode : mode;
     wire [11:0] jj = hdr_stb ? 12'd0 : j;
-    wire [10:0] npix_n = (hdr_len - 12'd4 > 12'd1440) ? 11'd1440 : hdr_len[10:0] - 11'd4;
-
-    wire        a_full;
-    wire [8:0]  a_used;
-    reg         a_we;
-    reg  [32:0] a_wd;
-    wire [11:0] pj = jj - 12'd4;          // pixel / sample byte index
-    always @(*) begin
-        case (m)
-        M_VID:   r_ready = (jj == 12'd3) ? slot_free : 1'b1;
-        M_AUD:   r_ready = (jj == 12'd3 || (jj >= 12'd4 && pj[1:0] == 2'd3)) ? !a_full : 1'b1;
-        default: r_ready = 1'b1;
-        endcase
-    end
+    always @(*) r_ready = (m == M_LINE && jj == 12'd3) ? slot_free : 1'b1;
     wire take = r_valid && r_ready;
     wire [7:0] clipd = (r_data == 8'h00) ? 8'h01 : (r_data == 8'hff) ? 8'hfe : r_data;
+    wire [11:0] vs_n = 12'd6 + {2'd0, r_data, 2'b00};          // at byte 4: 6 + 4n
+    wire [11:0] vlen = (hdr_len > vs_n) ? hdr_len - vs_n : 12'd0;
+    wire [11:0] sb   = jj - 12'd6;                              // sample byte index
+    wire [11:0] pj   = jj - vstart;                             // video byte index
     reg        v_we;
     reg [12:0] v_wa;
     reg [7:0]  v_wd;
-    wire [12:0] sbase = (wslot == 2'd0) ? 13'd0 : (wslot == 2'd1) ? LB : 2 * LB;
+    wire [12:0] sbase = (wslot == 2'd0) ? 13'd0 : (wslot == 2'd1) ? SS : 2 * SS;
 
     always @(posedge ifclk) begin
-        v_we <= 1'b0; a_we <= 1'b0;
-        if (hdr_stb) begin mode <= nmode; j <= 12'd0; npix <= npix_n; end
+        v_we <= 1'b0;
+        if (hdr_stb) begin mode <= nmode; j <= 12'd0; end
         if (vflush) begin
             wt <= {NSLOT{1'b0}}; wslot <= 2'd0; mode <= M_SKIP;
         end else if (take) begin
             j <= jj + 12'd1;
             ab <= {r_data, ab[31:8]};
-            if (m == M_VID) begin
+            if (m == M_LINE) begin
                 if (jj == 12'd3) begin
                     wslot <= wsel;
                     tags[TW*wsel +: TW] <= {r_data, ab[31:8]};
-                    lens[11*wsel +: 11] <= hdr_stb ? npix_n : npix;
                 end
-                if (jj >= 12'd4 && pj < 12'd1440) begin
-                    v_we <= 1'b1; v_wa <= sbase + {1'b0, pj}; v_wd <= clipd;   // wslot set at byte 3
+                if (jj == 12'd4) begin
+                    vstart <= vs_n;
+                    nsm[4*wslot +: 4] <= (r_data > 8'd8) ? 4'd8 : r_data[3:0];
+                    lens[11*wslot +: 11] <= (vlen > 12'd1440) ? 11'd1440 : vlen[10:0];
                 end
-                if (r_last) begin
-                    if (jj == 12'd3) wt[wsel] <= ~wt[wsel];       // a line of 0 pixels
-                    else wt[wslot] <= ~wt[wslot];
+                if (jj == 12'd5 && r_data[1:0] != 2'd0)               // flags b1:0 = video coding:
+                    lens[11*wslot +: 11] <= 11'd0;                       // only 0 (raw) so far: else black
+                if (jj >= 12'd6 && jj < vstart && sb < 12'd32) begin        // samples 0..7, raw bytes
+                    v_we <= 1'b1; v_wa <= sbase + 13'd1440 + {1'b0, sb}; v_wd <= r_data;
                 end
-            end else if (m == M_AUD) begin
-                if (jj == 12'd3) begin a_we <= 1'b1; a_wd <= {1'b1, r_data, ab[31:8]}; end
-                else if (jj >= 12'd4 && pj[1:0] == 2'd3) begin a_we <= 1'b1; a_wd <= {1'b0, r_data, ab[31:8]}; end
+                if (jj >= 12'd6 && jj >= vstart && pj < 12'd1440) begin
+                    v_we <= 1'b1; v_wa <= sbase + {1'b0, pj}; v_wd <= clipd;
+                end
+                if (r_last) wt[wslot] <= ~wt[wslot];
             end
         end
     end
 
-    // ------------------------------------------------------------------ audio FIFO
-    wire        a_empty, a_pop;
-    wire [32:0] a_q;
-    wire        vflush_b;
-    reg  [1:0]  s_vfb;
+    // ------------------------------------------------------------------ audio FIFO (LLC -> BIT_CLK)
+    wire        a_empty, a_pop, a_we;
+    wire [31:0] a_q, a_wd;
+    wire [7:0]  a_used, a_rused;
+    reg  [1:0]  s_vfl, s_vfb;
+    always @(posedge llc) s_vfl <= {s_vfl[0], vflush};
     always @(posedge ac_bitclk) s_vfb <= {s_vfb[0], vflush};
-    assign vflush_b = s_vfb[1];
-    aplay_afifo #(.W(33), .AW(8)) u_afifo (
-        .wclk(ifclk), .w_clr(vflush), .w_en(a_we), .w_data(a_wd), .w_full(a_full), .w_used(a_used),
-        .rclk(ac_bitclk), .r_clr(vflush_b), .r_pop(a_pop), .r_empty(a_empty), .r_q(a_q));
+    aplay_afifo #(.W(32), .AW(7)) u_afifo (
+        .wclk(llc), .w_clr(s_vfl[1]), .w_en(a_we), .w_data(a_wd), .w_full(), .w_used(a_used),
+        .rclk(ac_bitclk), .r_clr(s_vfb[1]), .r_pop(a_pop), .r_empty(a_empty), .r_used(a_rused), .r_q(a_q));
 
     // ------------------------------------------------------------------ LLC side
     wire        v_snap_ack, field_tog, tl0_tog, flash, playing;
     wire [TW-1:0] h_tl;
-    wire [CW-1:0] h_played, h_under, h_early, h_late;
+    wire [CW-1:0] h_played, h_under, h_early, h_late, h_fill;
+    wire [7:0]  h_afill;
     wire [7:0]  h_misc;
     wire [7:0]  pix;
     wire        pix_oe;
     reg         snap_req;
-    aplay_video #(.NSLOT(NSLOT), .LB(LB), .NEGEDGE(NEGEDGE), .TW(TW), .CW(CW)) u_video (
+    aplay_video #(.NSLOT(NSLOT), .LB(LB), .SS(SS), .HAS_PAT(STATUS_IN == 0), .NEGEDGE(NEGEDGE), .TW(TW), .CW(CW)) u_video (
         .llc(llc), .flush_a(vflush), .run_a(run), .pixoe_a(pixoe), .ntsc(ntsc), .vsrc(r_src[2:0]),
         .w1a(r_w1a), .w1b(r_w1b), .w2a(r_w2a), .w2b(r_w2b), .flash_per(r_flash),
-        .wt_a(wt), .tags(tags), .lens(lens), .snap_req_a(snap_req),
+        .wt_a(wt), .tags(tags), .lens(lens), .nsm(nsm), .snap_req_a(snap_req),
         .wclk(ifclk), .we(v_we), .waddr(v_wa), .wdata(v_wd),
+.a_we(a_we), .a_wd(a_wd), .a_used(a_used),
         .rt(rt_a), .snap_ack(v_snap_ack), .field_tog(field_tog), .tl0_tog(tl0_tog), .flash(flash),
         .playing_o(playing),
-        .h_tl(h_tl), .h_played(h_played), .h_under(h_under), .h_early(h_early), .h_late(h_late),
+        .h_tl(h_tl), .h_played(h_played), .h_under(h_under), .h_early(h_early), .h_late(h_late), .h_fill(h_fill), .h_afill(h_afill),
         .h_misc(h_misc), .pix(pix), .pix_oe(pix_oe));
-    assign vpo = pix_oe ? pix : 8'hzz;
+    // the pads also need the IFCLK-domain bit: if LLC stops, clearing reg 20 b1 still releases the bus
+    assign vpo = (pix_oe && pixoe) ? pix : 8'hzz;
 
     // ------------------------------------------------------------------ BIT_CLK side
     wire        a_snap_ack, ac_ack_tog, codec_ready;
     wire [15:0] ac_rdata;
     wire [TW-1:0] h_s;
-    wire [CW-1:0] h_sil, h_disc;
-    aplay_audio #(.TW(TW), .CW(CW)) u_audio (
-        .bitclk(ac_bitclk), .link_a(link), .flush_a(vflush), .tl0_tog_a(tl0_tog), .playing_a(playing),
+    wire [CW-1:0] h_empty;
+    wire        ac_sync_r, ac_sdo_r;
+    aplay_audio #(.TW(TW), .CW(CW), .HAS_TONE(STATUS_IN == 0)) u_audio (
+        .bitclk(ac_bitclk), .link_a(link), .flush_a(vflush), .playing_a(playing),
         .flash_a(flash), .asrc(r_src[5:4]), .slotreq_en(r_ctl[5]),
         .cmd_tog_a(ac_req_tog), .cmd_rw(r_acidx[7]), .cmd_idx(r_acidx[6:0]), .cmd_data(r_acdat),
         .snap_req_a(snap_req),
-        .f_empty(a_empty), .f_q(a_q), .f_pop(a_pop),
-        .sync(ac_sync), .sdo(ac_sdata_out), .sdi(ac_sdata_in),
+        .f_empty(a_empty), .f_q(a_q), .f_used(a_rused), .f_pop(a_pop),
+        .sync(ac_sync_r), .sdo(ac_sdo_r), .sdi(ac_sdata_in),
         .ack_tog(ac_ack_tog), .rd_data(ac_rdata), .codec_ready(codec_ready),
-        .snap_ack(a_snap_ack), .h_s(h_s), .h_sil(h_sil), .h_disc(h_disc));
+        .snap_ack(a_snap_ack), .h_s(h_s), .h_empty(h_empty));
+    // AND with the IFCLK-domain enable: if the codec is reset (BIT_CLK stops) the pads still go low
+    // when the host clears reg 20 b4 (EMP202: SDATA_OUT high at RESET# release = ATE test mode)
+    assign ac_sync      = ac_sync_r && link;
+    assign ac_sdata_out = ac_sdo_r && link;
 
     // ------------------------------------------------------------------ status snapshot (IFCLK)
     reg  [2:0] s_vack, s_aack, s_ack, s_rdy, s_fld;
@@ -385,8 +412,8 @@ module aplay #(
     // counters from LLC / BIT_CLK: the snapshot; IFCLK values (flags, seq, records, packets, fill): live
     wire [7:0]   st_flags = {h_misc[5], h_misc[6], s_rdy[2], ntsc, perr_code, perr, h_misc[7]};
     wire [15:0]  z16 = 16'd0;
-    wire [383:0] sv = {z16, 7'd0, a_used, z16, out_pkts[15:0], z16, rec_count[15:0],
-                       z16, h_disc, z16, h_sil, z16, h_late, z16, h_early, z16, h_under, z16, h_played,
+    wire [383:0] sv = {z16, 8'd0, h_afill, z16, out_pkts[15:0], z16, rec_count[15:0],
+                       z16, h_fill, z16, h_empty, z16, h_late, z16, h_early, z16, h_under, z16, h_played,
                        8'd0, h_s, 8'd0, h_tl, {3'd0, h_misc[4], 2'd0, h_misc[1:0]}, seq_exp, st_flags, 8'd1};
     wire [5:0]  si  = emit_on ? (sidx - 6'd2) : (ptr[5:0] - 6'd0);
     assign      sbyte = sv[8*si +: 8];
@@ -396,7 +423,7 @@ module aplay #(
         8'h20: img_rd = r_ctl;    8'h21: img_rd = r_src;    8'h22: img_rd = r_out;
         8'h23: img_rd = r_chunk;  8'h24: img_rd = r_stat;
         8'h26: img_rd = r_acidx;  8'h27: img_rd = r_acdat[7:0];  8'h28: img_rd = r_acdat[15:8];
-        8'h29: img_rd = {5'd0, snap_busy, s_rdy[2], ac_busy};
+        8'h29: img_rd = {4'd0, locked, snap_busy, s_rdy[2], ac_busy};
         8'h2a: img_rd = ac_rdata[7:0];   8'h2b: img_rd = ac_rdata[15:8];
         8'h2c: img_rd = r_w1a[7:0]; 8'h2d: img_rd = {6'd0, r_w1a[9:8]};
         8'h2e: img_rd = r_w1b[7:0]; 8'h2f: img_rd = {6'd0, r_w1b[9:8]};
@@ -410,7 +437,7 @@ module aplay #(
     // synthesis translate_off
     initial begin
         r_ctl = 0; snap_req = 0; snap_busy = 0; emit_on = 0; emit_pend = 0; wt = 0; wslot = 0; mode = 0;
-        pcs = 0; vfs = 0; v_we = 0; a_we = 0; s_vfb = 2'b11; tags = 0; lens = 0; rt1 = 0; rts = 0;
+        pcs = 0; vfs = 0; v_we = 0; s_vfb = 2'b11; s_vfl = 2'b11; s_pa3 = 0; s_lock = 0; nsm = 0; tags = 0; lens = 0; rt1 = 0; rts = 0;
     end
     // synthesis translate_on
 endmodule
