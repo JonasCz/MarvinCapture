@@ -356,10 +356,23 @@ just answers (the chosen design, handoff-2026-12-17.md §8.7); with other descri
 **Nothing is written to the EEPROM:** a power cycle (or the reset button / replug) boots the vendor
 image again from the EEPROM. The 8051 code RAM is 16 KB (0x0000-0x3FFF); the vendor image is 5.6 KB.
 
-**Status: documents only, untested on this board.** First hardware check (read-only, reversible):
+**Status: tested on hardware 2026-12-18 (below).** First hardware check (read-only, reversible):
 CPUCS := 1, upload 0x0000-0x15CC with 0xC0/0xA0 and compare it with `ee700.bin` (the C2 records),
 CPUCS := 0 (the vendor firmware resumes from 0x0000 with RAM, SFRs and port latches as they were; if it
 misbehaves, replug). A byte-exact match proves the route.
+
+**Measured 2026-12-18 (700 and 500, `MarvinFpgaTool fx2-verify` / `fx2-dump`, raw output in
+`build/hw-tests-2026-12-18/02-*`):** the route works on both boxes. 0x0000-0x15CC read back over 0xA0
+with the 8051 held: **5581 bytes, exactly one differs on each box: 0x0121 = 07** (image 02; the HISPEED
+handler's patch, §2, as expected for a high-speed link); 0x007D equals the image (02). Everything above
+0x15CC is unwritten power-up RAM (~10.5 k non-zero bytes, different on the two boxes); nothing else of
+the code range is changed at run time. **After CPUCS = 0 the vendor firmware drops off the bus and
+re-enumerates** on its own (the open handle gets LIBUSB_ERROR_IO / NO_DEVICE on the next `f8`; within
+~3 s the unit is listed again under the same id and answers `f8 65`, no replug needed). Likely cause
+(inference): the restarted init finds RENUM = 1, skips the first DISCON, then waits ~0.75 s for a SETUP
+that never comes on an already-configured device and takes its "disconnect and retry" path (§2). So
+`fx2-verify` exits 4 ("no f8 answer after") although the route is fine; a loaded FPGA image is lost.
+Our firmware does not do this: its takeover keeps the handle (fx2-own-firmware.md §14).
 
 **What it would open** (owner, 2026-12-18: try it first, then use it if it works — plan in
 handoff-2026-12-17.md §8.7, which keeps the vendor descriptors): PRST# in alt 3 / alt 2, a free endpoint layout if one re-enumerates (any of the 12 configurations in §5; e.g. capture

@@ -2,7 +2,8 @@
 
 One script runs the experiments step by step: `scripts/hw/board_map_700.py` (python3, no dependencies).
 The command sequences are those of [board-unknowns.md](board-unknowns.md) section 3.1; the questions and
-"done when" are in the handoff section 4. Prepared offline on 2026-12-18; **never run against a device yet**.
+"done when" are in the handoff section 4. Prepared offline on 2026-12-18; **first run on hardware 2026-12-18** (E1, E2, E4, E5; results in
+[board-unknowns.md](board-unknowns.md) section 7).
 
 ## Before you start
 
@@ -68,3 +69,14 @@ Copy the verdicts into board-unknowns.md sections 5/6, update `fpga-own-design.m
 `fpga/common/marvin700_pins.qsf`. Unconfirmed assumptions in the parser: the real `pinmon` table follows
 the `printf` formats in `pm_print_table` (checked against the source only); the `--list-devices` check is a
 substring match of the id in its output.
+
+## First hardware run (2026-12-18, 700 = usb:1-1.3 behind a hub, 500 = usb:0-1)
+
+- The parser and the whitelist worked unchanged on the real output (86 pads per table, 25 unknown pads
+  classified; `--parse` agrees); no fixture change was needed.
+- Answers can be piped (`printf '\ns\n\nn\n\n' | python3 -I scripts/hw/board_map_700.py ... --only E1,E2,E4`);
+  E5 needs a look at the captures between its two y/N questions (run it with stdin from a FIFO).
+  Homebrew ffmpeg was broken on this Mac (libjxl), so the frames were checked by decoding one YUY2 frame
+  of the uncompressed AVI by hand (720 x 576).
+- E2 printed `regs 11/12 read 00 00`: normal after a replug before any capture image has run.
+- `--bin-dir` pointed at a copy of a HEAD build; the script must be run from the repo root (it does `cwd=ROOT`).

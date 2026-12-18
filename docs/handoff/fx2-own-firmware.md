@@ -463,3 +463,30 @@ file with the images is committed by the host side and checked against `fx2fw/` 
   our opcodes need their own allow-list there.
 - `pinnacle_device.c` `read_guid_a0` on the Deluxe keeps reading the same bytes (descriptor layout kept).
 - `.gitignore`: `fx2fw/build/` is covered by `fx2fw/.gitignore`.
+
+## 14. First hardware run (2026-12-18, 700-USB usb:1-1.3 behind a hub, macOS, firmware 0.2)
+
+Raw output: `build/hw-tests-2026-12-18/07-*` .. `14-*` (not in git).
+
+- `fw-desc-check --minimal` and `--full` on the 700 **and** the 500: descriptors identical (336 bytes), OK.
+- `fw-load --minimal --yes`: compare 3161 bytes 0 differ, CPUCS = 0, SET_CONFIGURATION 1 + SET_INTERFACE 0
+  OK, 0 stale EP1 replies, PROBE answers `MCFW` 1.1 / 0.2 minimal. **No re-enumeration, the handle stayed
+  valid.** Reported: high speed, configuration 1, alt 0, alt mask 0d, IFCONFIG **a3** (30 MHz, inherited
+  from the vendor), I2CTL **01** (400 kHz), CPUCS **12**, REVID 01.
+- From new processes: `fw-probe` ours, `fw-info` MCIB with the GUID read before the load
+  (36959603128d3000, PID 0212), `fw-echo` identical, `fw-ports` NOT_BUILT (minimal, as designed).
+- `fw-load --full --reload --yes` over the minimal image: OK, features 1f. `fw-ports`: IOA 29 IOD cb OEA 8a
+  OED 7f, PRST# held; `fw-fpga-status`: CONF_DONE 1 (the pin monitor loaded under the vendor firmware
+  survived both takeovers: no nCONFIG glitch). **`--reload` loses the GUID**: the info block then holds
+  0000000000000000 (no vendor firmware to read it from), and `MarvinCaptureCLI` lists the 700 with
+  serial `-` — keep the GUID from the first load (copy the old info block) or always reload from the
+  vendor state.
+- `fw-fpga-load fpga/dv/out/dv.rbf`: 78,422 bytes over EP1 in ~1.0 s wall time for the whole command
+  (~80+ KB/s, below the 185 KB/s estimate), IFCLK 30 MHz, PRST# released after the load, CONF_DONE 1,
+  dv answers (4d 01 01 02). Ports after: IOA 09 IOD cf.
+- `fw-alt 3`, `fw-line fpga-blk low` (IOA 01, PA3 low), then the dv image over `fw-i2c-rd/-wr f0`: works
+  (dv-image.md section 8). **Every tool open sends SET_CONFIGURATION, so the next process is in alt 0
+  again** (`fw-probe` shows alt 0); PA3 / PRST# set by the line op stay as set. The dv tests therefore
+  ran in alt 0 with PA3 low, streams off.
+- End state: our full firmware running, dv loaded at control 0, PRST# held (`fw-line prst low`). **A replug
+  brings the vendor firmware back** (not done yet: needs the owner).

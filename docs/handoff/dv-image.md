@@ -187,3 +187,42 @@ control b0; after control 1: **42 = all control lines and GNT# high** (bits 0-5 
 TRDY#, DEVSEL#, STOP#, GNT#); **3c-3f: no fault** (3c b4 = 0, code 0); **06: PA3 low** (the
 interlock; 8f b2 = 0). Any fault: read 3b (reasons) and 3c (code) before clearing.
 
+
+## 8. Hardware results (2026-12-18, HDL revision 2, `out/dv.rbf` crc 9fd63f9d, FireWire unplugged)
+
+Raw output: `build/hw-tests-2026-12-18/05-*`, `10-*` .. `14-*` (not in git). Register reads are
+`rd` (vendor firmware) or `fw-i2c-rd f0 N SUB`; entries are 12-byte writes to 24 (`fw-i2c-wr f0 24 ...`),
+each followed by a read of 30-3a.
+
+**Step 1, 500-USB, vendor firmware, alt 3 (PRST# held), control 0:** `load --design 1`: lint ok, pad
+lists within dv's own, FPGA up in ~1 s, design 1 format 1 HDL revision 2. Watch list: **40 = 00, 41 = 40**
+(b6 drives PAR, b2 GNT# not driven), **42 = 3f** (FRAME#..STOP#, GNT# high), 43 = 0f, AD ffffffff,
+**3b-3f = 0** (no fault, no off reason), 8f = 00 (interlock not blocking, PA3 low), 90-91 = 0, 92-93 = 1
+(one INTA# edge at start-up), 94 = 2a (42 entries). Register 06 = 04 (FLAGC only). **PASS.**
+
+**Step 1 again, 700-USB, our firmware 0.2 (`fw-fpga-load`, PRST# released, PA3 low):** the same values
+(92-93 = 2). **PASS.** Then, each step clean before the next (owner's go-ahead, 2026-12-18):
+
+| Step | Entry | Result |
+|---|---|---|
+| Layer on | op 3 data 1 | 40 = 01, **41 = 44** (GNT# driven), 42 = 3f, no fault |
+| Config read 00 | op 1, cmd a, BE f, 4 stepping clocks | **581111c1**, status 0, lat 1a (DEVSEL# medium) |
+| Config read 08 | | **0c001061** (class 0c0010, rev 61) |
+| Config read 04 | | 02900000 (status 0290, Command 0) |
+| Config read 10 (BAR0) | | 00000000 |
+| BAR0 := 02000000 | cmd b | ok; read back 02000000; **41 b7 = 0** (outside the target window) |
+| Command := 0002 (memory) | cmd b, BE 3 | ok; read back 02900002 |
+| Mem read 000 Version | cmd 6 | **00010000** (OHCI 1.0, GUID_ROM 0), lat 42 |
+| Mem read 004 / 01c / 024 / 028 | | 0 / **31333934 ("1394")** / 0 / 0 (GUID registers empty before a load) |
+| Mem write 08c IntMaskClear ffffffff | cmd 7 | ok (lat 12); IntMaskSet (088) reads 0 |
+| Mem read 080 IntEventSet / 050 HCControlSet | | 40000000 / 00800000 (programPhyEnable; LPS off) |
+| Park | op 3 data 3 | 40 = 03, **42 = 1f** (GNT# low to the FW3226), 3c = 20 (arbiter state parked), the FW3226 drives AD = ffffffff, C/BE# = f while parked; no fault |
+| Cycles while parked | cfg 00, mem 01c | 581111c1, 31333934: the revoke/regrant works |
+| Target on | op 3 data 7 | 40 = 07, no fault; mem read 000 still 00010000 (Bus Master Enable stays 0: no DMA yet) |
+| Layer off | op 3 data 0 | 40 = 00, 41 = 40, 42 = 3f; 3b-3f 0, 57/8e/90 0 throughout |
+
+Observations: with the layer on but not parked, AD and C/BE# float at the last driven value (read 00 /
+00008000 after cycles), which is why parking matters. Every reply had retries 0. The keep-alive was
+never tripped (one shell loop, ~0.1 s per tool call). Not done yet: streams on + the queue port with
+replies from the stream, Command bus-master, LPS / link bring-up (the host transport), anything with
+FireWire connected. End state on the 700: dv at control 0, PRST# held.

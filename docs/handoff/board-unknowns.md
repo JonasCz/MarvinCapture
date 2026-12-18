@@ -281,3 +281,38 @@ deployed `pins.json`).
   probe-list record FX2 34 - FPGA 133 is wrong (133 is SLOE). Probe group 3 is settled.
 - Remaining, all software on the 700, no probing: E1 (which unmapped FPGA pads carry anything), E2 (SAA7113
   RTS0/RTS1/RTCO), E4 (ADV7179 RESET on FX2 PD1), E5/E7 (bars out, pixel-bus bit order).
+
+## 7. Results (2026-12-18, 700-USB, software only)
+
+Run with `scripts/hw/board_map_700.py` (vendor FX2 firmware, pin monitor `pinmon.rbf` crc e90864b1); raw
+output in `build/hw-tests-2026-12-18/04-boardmap-*` (not in git). No video source on the 700's inputs, so
+E1 part 2 ("with a source") and the optional E2 step (12 = b7) were skipped.
+
+- **E1 (unmapped pads): all 25 read a steady 1 with no edges** (10-12, 25-28, 31-42, 54, 56, 58, 60, 62,
+  126), in alt 3 and in alt 1 (PRST# released), no source. None is a clock or sync; none is held low (no
+  PA1 candidate, consistent with PA1 = LED, section 6). Undriven pads read 1, so "floating or pulled up";
+  the with-source run is still open (only a sync/clock from the SAA7113 with a picture could show up).
+  Alt 3 -> alt 1 changed only the known FX2 lines: FLAGA/FLAGC/FLAGD stop toggling (streams), SCL/SDA
+  show the `--i2c` polling.
+- **E2 (SAA7113 RTS0 / RTS1 / RTCO): no FPGA pad follows any of them.** 0x12 = 22, then 0x11 = 0c / 2c /
+  8c / 08 / 0c: no pad of the whole pin-monitor set (86 pads) changed level or edge rate (VPO0 52 and
+  FLAGA 141 vary by < 1 %, noise). RTS0, RTS1 and RTCO go elsewhere (RTCO most likely to the ADV7179
+  SCRESET/RTC, as guessed) or nowhere. Note: after a replug, with no capture image run, SAA7113 0x11 /
+  0x12 read **00 00** (not 0c 02: the decoder is unprogrammed until a capture image starts); the script
+  restores 0c / 02 regardless.
+- **E4: ADV7179 RESET is on FX2 PD1 — yes.** MR1 written 10, read 10; `reset 54` (port D c9) / `release
+  54` (port D cb); MR1 reads **58** (the reset value).
+- **E5: encoder colour bars with the pin monitor (no clock pad driven), captured on the 500: yes**; with
+  the SAA7113 held in reset (LLC off) the 500 sees **no signal** (black, Y 26-27, Cb/Cr 128). Confirms the
+  owner's measurement: ADV7179 CLOCK = LLC; nothing but I2C + LLC is needed for the encoder to run.
+  Captures: `e5-bars-pinmon.avi` (201 frames, 0 errors; 75 % bars, white Y 235), `e5-bars-llc-off.avi`.
+- **Clocks (pin monitor, SAA7113 free-running, no source):** LLC 26.9960-26.9968 MHz, BIT_CLK 12.2864
+  MHz, PCI clock (IFCLK) 30.0000 MHz. BIT_CLK / LLC = 0.455119 = 512/1125 (0.455111) within the counter's
+  resolution: the AC'97 frame rate is **LLC x 2/1125 = 48.000 kHz at LLC = 27 MHz**, i.e. **3.072 samples
+  per PAL line** (1728 LLC per line / 562.5 LLC per sample), locked to the video clock. Not 3.375 (that
+  would need BIT_CLK = LLC / 2 = 13.5 MHz). With a source LLC follows the source, and audio with it.
+- **I2C dumps (vendor firmware, after E2/E4/E5 restore):** SAA7113 00-1f: `11 00 00 00 00 00 00 00 00 00
+  00 00 00 00 00 0f 00 0c 02 00 ... 00 d0` (version 0x11; status 0x1f = d0: no horizontal lock, no
+  source). ADV7179 00-19 after reset: `00 58 00 00 10 00 00 00 00 16 7c f0 21 00 ...` (MR0 00 = NTSC,
+  MR1 58, FSC 21f07c16 = the NTSC default).
+- Left: E1 with a source (needs a picture into the 700), E7 (pixel-bus order, at the aplay bring-up).
