@@ -42,36 +42,58 @@
 #define BOARD_HS_POWER          0xC8
 
 /* FPGA passive-serial pins (fx2-vendor-firmware.md section 8): PD6 nCONFIG,
- * PD7 nSTATUS (in), PA0 CONF_DONE (in), PD4 DCLK, PD5 DATA0 (bit-bang). */
+ * PD7 nSTATUS (in), PA0 CONF_DONE (in), PD4 DCLK, PD5 DATA0.
+ * Every IOD write is a whole-byte write built from the latch shadow (ports.c,
+ * fpga.c): no bit op on a PDx pin anywhere (a bit op is a read-modify-write
+ * of the whole port from the PINS, TRM 13.2: a misread PD6 during switching
+ * noise would latch nCONFIG low mid-stream; static_check.py refuses them).
+ * nCONFIG low/high and the loader's OE set-up go through ports_iod_raw (the
+ * only whole-byte path that may write PD6 = 0). */
 #define FPGA_LOADER_UART1       0
-/* Single-bit writes (TRM 13.2/15: "writing a register bit writes the port
- * latch"); whole-byte IOD writes go through the shadow (ports.c), which keeps
- * PD4/PD5 in step here and always writes PD6 = 1 (BOARD_IOD_FORCE). */
-#define FPGA_OE_SETUP()         do { PD4 = 0; PD5 = 0; sh_iod &= (uint8_t)~0x30; OED |= 0x30; } while (0)
-#define FPGA_NCONFIG_LOW()      do { PD6 = 0; OED |= 0x40; } while (0)
-#define FPGA_NCONFIG_HIGH()     do { PD6 = 1; OED |= 0x40; } while (0)
+#define FPGA_OE_SETUP()         do { ports_iod_raw((uint8_t)(sh_iod & (uint8_t)~0x30)); \
+                                     ports_write(PORT_OED, (uint8_t)(OED | 0x30)); } while (0)
+#define FPGA_NCONFIG_LOW()      do { ports_iod_raw((uint8_t)(sh_iod & (uint8_t)~0x40)); \
+                                     ports_write(PORT_OED, (uint8_t)(OED | 0x40)); } while (0)
+#define FPGA_NCONFIG_HIGH()     do { ports_iod_raw((uint8_t)(sh_iod | 0x40)); \
+                                     ports_write(PORT_OED, (uint8_t)(OED | 0x40)); } while (0)
 #define FPGA_NSTATUS()          (PD7)
 #define FPGA_CONF_DONE()        (PA0)
 
+/* FPGA / analog power enable on PA1, active LOW (hardware finding 2026-12-18,
+ * 700, A/B in one plug cycle: PA1 = 0 -> powered; the front LED only shows
+ * that rail). Vendor: boot PA1 = 1 (off), `0c 01` -> 0, `0c 00` -> 1. Guess:
+ * the same on the 500 / 510 / 710 (one image for all four). Only the POWER
+ * op (power.c, through ports_pwr) ever changes PA1 or its OE bit; ports_write
+ * keeps both from the shadow (pol_keep_pwr), no ISR touches IOA. */
+#define BOARD_HAS_PWR_EN        1
+#define PWR_EN_BIT              0x02 /* PA1 */
+/* POWER_UP: the vendor `0c 01` (0x11B3) waits EZUSB_Delay(250) between PA1 = 0
+ * and the release of PD0 / PD1 (measured on the 700: the whole op 253 ms). */
+#ifndef POWER_SETTLE_MS
+#define POWER_SETTLE_MS         250
+#endif
+/* IFCONFIG the vendor `0c 00` writes: IFCLK not driven out (IFCLKOE = 0), so
+ * no clock reaches the unpowered FPGA / FW3226. */
+#define POWER_DOWN_IFCONFIG     0xDF
+
 /* Port write policy (EP1 PORT_WRITE / LINE). A bit may be changed by the host
  * only if it is set here. Everything else is refused, nothing is written.
- *  IOA: PA3 (FPGA I2C-block reset). PA1 (front LED through a transistor,
- *       measured on the 700) is not host-writable since protocol 1.2: the LED
- *       engine (led.c) owns it on the 700/510/710 and it is never driven on
- *       the 500 (no LED there; the net is unknown). PA0 = CONF_DONE input;
- *       PA2/PA4-PA7 = slave-FIFO pins (SLOE, FIFOADR, PKTEND, FLAGD).
+ *  IOA: PA3 (FPGA I2C-block reset). PA1 is the FPGA / analog power enable
+ *       (below): never host-writable, only the POWER op moves it. PA0 =
+ *       CONF_DONE input; PA2/PA4-PA7 = slave-FIFO pins (SLOE, FIFOADR, PKTEND, FLAGD).
  *  IOD: PD0 SAA7113 CE, PD1 0x54 reset, PD2 FW3226 PRST#, PD3 codec reset.
  *       PD4/PD5/PD6 belong to the FPGA loader; PD6 = nCONFIG is never driven LOW
- *       here (only FPGA_BEGIN pulses it; whole-byte writes force it to 1); PD7 = nSTATUS input.
+ *       here (only FPGA_BEGIN and POWER_UP/DOWN: whole-byte writes force it to 1); PD7 = nSTATUS input.
  *  OEA/OED: the same output bits; OE of the inputs (PA0, PD7) can never be
  *       set; OE of PD4-PD6 only by the FPGA loader. */
 #define POLICY_IOA_WR  0x08
 #define POLICY_IOD_WR  0x0F
 /* Bits forced to 1 in every whole-byte IOD write (shadow, ports.c): PD6 =
  * nCONFIG, so a misread pin (TRM 13.2: IOx reads return pin levels) can never
- * re-latch it low. fpga_begin drives it low, with a single-bit write; a
- * takeover inside the vendor's own nCONFIG-low window (`0c 01` .. op 05) is
- * ended by the first whole-byte IOD write, which releases it (ports.c). */
+ * re-latch it low. fpga_begin and the POWER op drive it low through
+ * ports_iod_raw; a takeover inside the vendor's own nCONFIG-low window
+ * (`0c 01` .. op 05), or a POWER_UP (which leaves nCONFIG low, as the vendor),
+ * is ended by the first whole-byte IOD write, which releases it (ports.c). */
 #define BOARD_IOD_FORCE 0x40
 #define POLICY_OEA_WR  0x08
 #define POLICY_OED_WR  0x0F
@@ -90,24 +112,8 @@
 #define LINE_CODEC_RST_BIT  0x08
 #define LINE_FPGA_BLK_PORT  PORT_IOA
 #define LINE_FPGA_BLK_BIT   0x08
-#define LINE_AUX_PORT       0xFF     /* 1.2: PA1 belongs to the LED engine (700/510/710) */
+#define LINE_AUX_PORT       0xFF     /* PA1 = power enable: POWER op only (1.3) */
 #define LINE_AUX_BIT        0x00
-
-/* Front LED on PA1 through a transistor (board-unknowns.md, 700). Active LOW:
- * the vendor drives PA1 = 0 while running ("LED on solid", after `0c 01`) and 1
- * after `0c 00` / at boot (guess from those states, not measured). Board
- * families (owner 2026-12-18): 500; 700; 510 / 710 (the 510 is a 710 without
- * the video-out parts). 700, 510 and 710 have the LED, the 500 has none. They
- * share this image, so led.c starts only when the RAM descriptor's idProduct
- * (patched by the host per unit) is 0x0212, 0x0223 or 0x0224; on the 500
- * (0x0213) PA1 is never written. Never touches OEA (the vendor leaves PA1 an
- * output). */
-#define BOARD_HAS_LED           1
-#define LED_ACTIVE_LOW          1
-#define LED_PID_HI              0x02
-#define LED_PID_A               0x12   /* 700-USB */
-#define LED_PID_B               0x23   /* 510-USB */
-#define LED_PID_C               0x24   /* 710-USB */
 
 #elif BOARD == BOARD_DELUXE
 #define BOARD_NAME_ID           1
@@ -191,23 +197,15 @@
 #define LINE_AUX_BIT        0x00
 
 /* The Deluxe's LED hangs on a power rail, not on the FX2 (owner checked
- * 2026-12-18): no LED engine on this board. FX2 pin 79 (WAKEUP) goes somewhere
- * unknown: we never enable WAKEUP-pin wake-up (WAKEUPCS is never written, the
- * CPU never suspends). */
-#define BOARD_HAS_LED           0
+ * 2026-12-18). No PA1 power enable known on this board (PA1 is not an output):
+ * no POWER op (NOT_BUILT), FPGA loads not gated. FX2 pin 79 (WAKEUP) goes
+ * somewhere unknown: we never enable WAKEUP-pin wake-up (WAKEUPCS is never
+ * written, the CPU never suspends). */
+#define BOARD_HAS_PWR_EN        0
+#define PWR_EN_BIT              0x00
 
 #else
 #error "unknown BOARD"
-#endif
-
-/* LED engine built: boards with an LED, full variant (the minimal image
- * writes no port at all). The host unit test (no VARIANT_FULL) counts as full. */
-#ifndef LED_ENGINE
-#if BOARD_HAS_LED && (!defined(VARIANT_FULL) || VARIANT_FULL)
-#define LED_ENGINE 1
-#else
-#define LED_ENGINE 0
-#endif
 #endif
 
 #endif

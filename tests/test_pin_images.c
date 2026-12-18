@@ -84,11 +84,11 @@ static void make_table(void)
     pin_sha256_hex(img_dv2, 100, h_dv2);
     pin_sha256_hex(img_acap, 100, h_acap);
     pin_sha256_hex(img_acap, 100, h_fx2);
-    tab[0] = (pin_image_entry_t){ "dv", PIN_IMAGE_FPGA, 0x1, "fpga/dv/out/dv.rbf", 100, h_dv };
-    tab[1] = (pin_image_entry_t){ "dv_alt", PIN_IMAGE_FPGA, 0x1, "fpga/dv/out/dv_alt.rbf", 100, h_dv2 };
-    tab[2] = (pin_image_entry_t){ "acap", PIN_IMAGE_FPGA, 0x2, "fpga/acap/out/acap.rbf", 100, h_acap };
+    tab[0] = (pin_image_entry_t){ "dv", PIN_IMAGE_FPGA, 0x1, "fpga/dv/out/dv.rbf", 100, h_dv, 30, 1 };
+    tab[1] = (pin_image_entry_t){ "dv_alt", PIN_IMAGE_FPGA, 0x1, "fpga/dv/out/dv_alt.rbf", 100, h_dv2, 30, 1 };
+    tab[2] = (pin_image_entry_t){ "acap", PIN_IMAGE_FPGA, 0x2, "fpga/acap/out/acap.rbf", 100, h_acap, 48, 0 };
     /* an FX2 image with the same bytes as acap: never taken for a bitstream */
-    tab[3] = (pin_image_entry_t){ "fx2", PIN_IMAGE_FX2FW, 0, "src/core/fx2fw_images/x.c", 100, h_fx2 };
+    tab[3] = (pin_image_entry_t){ "fx2", PIN_IMAGE_FX2FW, 0, "src/core/fx2fw_images/x.c", 100, h_fx2, 0, 0 };
 }
 
 static void test_verify_table(void)

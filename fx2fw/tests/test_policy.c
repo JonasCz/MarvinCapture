@@ -61,9 +61,9 @@ static void test_ports(void)
     CHECK(!(pol_port_writable(PORT_OED) & 0xF0));
     CHECK(!(pol_port_writable(PORT_OEA) & 0x01));  /* PA0 CONF_DONE input */
     CHECK(pol_port_writable(PORT_IOD) == 0x0F);    /* PD0-PD3 incl. PRST# */
-    CHECK(!(pol_port_writable(PORT_IOA) & 0x02));  /* 1.2: PA1 = LED engine */
+    CHECK(!(pol_port_writable(PORT_IOA) & 0x02));  /* PA1 = power enable: POWER op only */
     CHECK(!(pol_port_writable(PORT_OEA) & 0x02));
-    CHECK(LED_ENGINE == 1);                        /* host build counts as full */
+    CHECK(PWR_EN_BIT == 0x02 && BOARD_HAS_PWR_EN == 1);
 #else
     CHECK(pol_port_write_check(args, 3) == FX2FW_ST_OK); /* Deluxe PD6 is a mode line */
     CHECK(pol_port_writable(PORT_IOE) == 0 && pol_port_writable(PORT_OEE) == 0); /* loader port */
@@ -84,7 +84,7 @@ static void test_lines(void)
     CHECK(pol_line(FX2FW_LINE_ENC_RST, &p, &b) == FX2FW_ST_OK && b == 0x02);
     CHECK(pol_line(FX2FW_LINE_CODEC_RST, &p, &b) == FX2FW_ST_OK && b == 0x08);
     CHECK(pol_line(FX2FW_LINE_FPGA_BLK, &p, &b) == FX2FW_ST_OK && p == PORT_IOA && b == 0x08);
-    /* 1.2: PA1 belongs to the LED engine (700/710) or is never driven (500/510, Deluxe) */
+    /* PA1 (power enable on the 500/510/700/710; not an output on the Deluxe): no line */
     CHECK(pol_line(FX2FW_LINE_AUX, &p, &b) == FX2FW_ST_BAD_ARG);
     CHECK(pol_line(FX2FW_LINE_COUNT, &p, &b) == FX2FW_ST_BAD_ARG);
     CHECK(pol_line(0xFF, &p, &b) == FX2FW_ST_BAD_ARG);
@@ -202,11 +202,11 @@ static void test_lengths(void)
     CHECK(pol_req_len(FX2FW_OP_FPGA_BEGIN, 8) == FX2FW_ST_BAD_LEN);
     CHECK(pol_req_len(FX2FW_OP_FPGA_DATA, 64) == FX2FW_ST_OK);
     CHECK(pol_req_len(FX2FW_OP_PORT_WRITE, 6) == FX2FW_ST_OK);
-    /* 1.2 LED: kind flags repeat, + 1..29 RAW steps of 2 bytes */
-    CHECK(pol_req_len(FX2FW_OP_LED, 4) == FX2FW_ST_BAD_LEN);
-    CHECK(pol_req_len(FX2FW_OP_LED, 5) == FX2FW_ST_OK);
-    CHECK(pol_req_len(FX2FW_OP_LED, 63) == FX2FW_ST_OK);
-    CHECK(pol_req_len(FX2FW_OP_LED, 64) == FX2FW_ST_BAD_LEN);
+    /* 1.3: the LED op is gone (UNKNOWN_OP); POWER takes one action byte */
+    CHECK(pol_req_len(0x46, 5) == FX2FW_ST_UNKNOWN_OP);
+    CHECK(pol_req_len(FX2FW_OP_POWER, 3) == FX2FW_ST_OK);
+    CHECK(pol_req_len(FX2FW_OP_POWER, 2) == FX2FW_ST_BAD_LEN);
+    CHECK(pol_req_len(FX2FW_OP_POWER, 4) == FX2FW_ST_BAD_LEN);
     /* none of the vendor opcodes is ours: a vendor command sent to us is answered UNKNOWN */
     {
         static const uint8_t vendor_ops[] = { 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09,
@@ -221,6 +221,52 @@ static void test_lengths(void)
     }
 }
 
+/* PA1 = the FPGA / analog power enable (active low): no generic write can move
+ * it (LINE, PORT_WRITE: policy masks; ports_write / pa3_hold: pol_keep_pwr),
+ * and the ops that drive pins into the powered section need it on. */
+static void test_power(void)
+{
+    int v, cur, op;
+    uint8_t args[3], p, b, l;
+    /* ports_write keeps the PA1 bit of the current shadow / OEA, whatever it is given */
+    for (v = 0; v < 256; v++)
+        for (cur = 0; cur < 256; cur += 0x55) {
+            uint8_t r = pol_keep_pwr((uint8_t)v, (uint8_t)cur);
+            CHECK((r & PWR_EN_BIT) == (cur & PWR_EN_BIT));
+            CHECK((r & (uint8_t)~PWR_EN_BIT) == (v & (uint8_t)~PWR_EN_BIT));
+        }
+    /* pa3_hold (IOA | PA3) and LINE fpga-blk keep PA1 at the inherited level */
+    CHECK(pol_keep_pwr(0x08, 0x00) == 0x08);                             /* PA1 stays 0 (on) */
+    CHECK(pol_keep_pwr(0x08, 0x02) == (uint8_t)(0x08 | PWR_EN_BIT));    /* PA1 stays 1 (off) */
+    CHECK(pol_keep_pwr(pol_port_apply(0x0A, 0x08, 0x00), 0x0A) == 0x02); /* LINE fpga-blk low */
+    /* PORT_WRITE / LINE: no host write of PA1 or its OE, on any board */
+    for (op = PORT_IOA; op <= PORT_OEA; op += PORT_OEA - PORT_IOA) {
+        args[0] = (uint8_t)op; args[1] = 0x02; args[2] = 0x00;
+        CHECK(pol_port_write_check(args, 1) == FX2FW_ST_REFUSED);
+    }
+    for (l = 0; l < FX2FW_LINE_COUNT; l++)
+        if (pol_line(l, &p, &b) == FX2FW_ST_OK)
+            CHECK(!((p == PORT_IOA || p == PORT_OEA) && (b & 0x02)));
+#if BOARD_HAS_PWR_EN
+    CHECK(pol_pwr_state(0x8A, 0x01) == FX2FW_PWR_ON);       /* vendor after `0c 01` */
+    CHECK(pol_pwr_state(0x02, 0x0B) == FX2FW_PWR_OFF);      /* vendor boot: PA1 = 1, driven */
+    CHECK(pol_pwr_state(0x88, 0x00) == FX2FW_PWR_UNKNOWN);  /* PA1 not driven */
+    /* FPGA load (and every pin-driving op) refused while the power is not on */
+    for (op = 0; op < 256; op++) {
+        int need = op == FX2FW_OP_LINE || op == FX2FW_OP_PORT_WRITE || op == FX2FW_OP_IFCLK ||
+                   op == FX2FW_OP_FPGA_BEGIN;
+        CHECK(pol_needs_power((uint8_t)op) == need);
+    }
+    CHECK(!pol_needs_power(FX2FW_OP_POWER) && !pol_needs_power(FX2FW_OP_PROBE) &&
+          !pol_needs_power(FX2FW_OP_I2C_READ) && !pol_needs_power(FX2FW_OP_FPGA_STATUS));
+#else
+    CHECK(pol_pwr_state(0x88, 0x00) == FX2FW_PWR_NA && pol_pwr_state(0xFF, 0xFF) == FX2FW_PWR_NA);
+    for (op = 0; op < 256; op++)
+        CHECK(!pol_needs_power((uint8_t)op));
+    CHECK(pol_keep_pwr(0x5A, 0xA5) == 0x5A);                /* no power bit: a plain write */
+#endif
+}
+
 int main(void)
 {
     test_i2c();
@@ -231,6 +277,7 @@ int main(void)
     test_ifclk_interlocks();
     test_iod_latch();
     test_lengths();
+    test_power();
     printf("test_policy (BOARD=%d): %s\n", BOARD, fails ? "FAILED" : "OK");
     return fails ? 1 : 0;
 }

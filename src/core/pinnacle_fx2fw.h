@@ -46,6 +46,7 @@
 
 #include "pinnacle_device.h"
 #include "pinnacle_fx2ram.h"
+#include "pin_images.h"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -107,6 +108,10 @@ typedef struct {
      * host mirror of the PRST# / IFCLK interlock */
     int ifc_known, ports_known;
     int features;              /* FX2FW_FEAT_* from the last good PROBE, -1 unknown */
+    int power;                 /* FX2FW_PWR_* from the last PROBE / POWER reply, -1 unknown */
+    unsigned power_settle_ms;  /* host wait after POWER_UP (default 250; the firmware's own
+                                  250 ms come first; tests set 0) */
+    void (*sleep_ms)(unsigned ms); /* NULL = real sleep (power settle / cycle waits) */
     uint8_t ifc;
     uint8_t ports[7];
 } pinnacle_fx2fw_t;
@@ -131,18 +136,30 @@ typedef struct {
     uint8_t proto_major, proto_minor, fw_major, fw_minor;
     uint8_t variant, board, usb_flags, config, alt, alt_mask, features, fpga_state;
     uint8_t ifconfig, i2ctl, cpucs, revid;
+    uint8_t power;             /* 1.3: FX2FW_PWR_* (inherited state on the 500/700, NA on the Deluxe) */
     /* Deluxe: PC6 = USB 5 V (VBUS) through a divider (owner measured 2026-12-18): 1 present,
      * 0 absent, -1 = no VBUS sense (500/700). Informational only: the firmware already drops
      * the D+ pull-up without VBUS, as the vendor does (FX2FW_USBF_VBUS). */
     int vbus;
 } pinnacle_fx2fw_probe_t;
 
-/* f8 with a fresh tag. Our answer (op f8, our tag, status OK, "MCFW", 23 bytes) -> OK, fills p,
+/* f8 with a fresh tag. Our answer (op f8, our tag, status OK, "MCFW", 24 bytes) -> OK, fills p,
  * sets c->board / c->variant. A 2-byte f8 answer is the vendor's: reading goes on for
  * vendor_wait_ms (our tagged reply may come after a stale vendor one); if none comes ->
  * ERR_VENDOR (p->vendor_version). Nothing -> ERR_TIMEOUT. */
 pinnacle_fx2fw_err_t pinnacle_fx2fw_probe(pinnacle_fx2fw_t *c, unsigned vendor_wait_ms,
                                           pinnacle_fx2fw_probe_t *p);
+
+/* Every open of our firmware (hardware run 2, 2026-12-18): drain EP1 IN, PROBE, then PA3 high
+ * (LINE fpga-blk: the FPGA's I2C block held, our images clear their outputs) before anything else.
+ * The firmware raises PA3 on SET_CONFIGURATION and on a bus reset, but macOS answers an unchanged
+ * SET_CONFIGURATION itself (fx2-own-firmware.md 15.2), so the host guarantees it; callers that
+ * stream lower it afterwards (LINE fpga-blk low). Not raised by the minimal image (no ports) or
+ * while the FPGA / analog power is off (nothing is driven into the unpowered FPGA; the firmware's
+ * own reset rule latches it). Returns the probe's result. */
+pinnacle_fx2fw_err_t pinnacle_fx2fw_open(pinnacle_fx2fw_t *c, unsigned vendor_wait_ms, pinnacle_fx2fw_probe_t *p);
+/* The PA3 part of it (also the takeover's last step): 1 raised, 0 not applicable, -1 failed. */
+int pinnacle_fx2fw_raise_pa3(pinnacle_fx2fw_t *c);
 
 pinnacle_fx2fw_err_t pinnacle_fx2fw_echo(pinnacle_fx2fw_t *c, const uint8_t *in, int n, uint8_t *out);
 /* The 32-byte host info block (FX2FW_INFO_*). */
@@ -178,46 +195,31 @@ pinnacle_fx2fw_err_t pinnacle_fx2fw_i2c_read(pinnacle_fx2fw_t *c, uint8_t addr8,
 /* fast: 0 = 100 kHz, 1 = 400 kHz; *i2ctl the new I2CTL (may be NULL). */
 pinnacle_fx2fw_err_t pinnacle_fx2fw_i2c_speed(pinnacle_fx2fw_t *c, int fast, uint8_t *i2ctl);
 
-/* Front LED (protocol 1.2; fx2-own-firmware.md section 5a). The firmware runs it only on the
- * 700/510/710 (PROBE feature FX2FW_FEAT_LED); elsewhere the op answers NOT_BUILT (ERR_STATUS).
- * kind FX2FW_LED_AUTO / BUILTIN / RAW / STATUS, flags FX2FW_LED_F_*, repeat = loops before the
- * pattern hands back to the firmware (0 = until replaced). data: BUILTIN the id (1 byte), RAW
- * 2 * nsteps bytes of (level, ctl) steps (no ctl 0). st (may be NULL): the reply. Checked on the
- * host first (ERR_ARG, nothing sent). */
+/* FPGA / analog power (protocol 1.3; fx2-own-firmware.md section 5a). PA1 is the power enable
+ * of the FPGA and the analog section on the 500/510/700/710 (active low; 700 measured, the rest
+ * a guess); the Deluxe has none (PROBE without FX2FW_FEAT_POWER, the op answers NOT_BUILT).
+ * action FX2FW_PWR_UP / DOWN / STATUS. UP is the vendor `0c 01` (the reply comes after the
+ * firmware's 250 ms settle; the client then waits power_settle_ms more), DOWN the vendor
+ * `0c 00` (outputs safe first, then the rail off). Both answer STATE in a streaming alt or
+ * during an FPGA load; while the power is not on the firmware refuses LINE, PORT_WRITE, IFCLK
+ * and FPGA_BEGIN (STATE). st (may be NULL): the reply. */
 typedef struct {
-    uint8_t running;  /* the pattern now running (FX2FW_LED_*, FX2FW_LED_NONE right after a change) */
-    uint8_t host;     /* the host's pattern, FX2FW_LED_NONE = none (AUTO) */
-    uint8_t level;    /* 0..255 perceptual */
-    uint8_t state;    /* FX2FW_LED_S_* */
-} pinnacle_fx2fw_led_state_t;
-pinnacle_fx2fw_err_t pinnacle_fx2fw_led(pinnacle_fx2fw_t *c, uint8_t kind, uint8_t flags, uint8_t repeat,
-                                        const uint8_t *data, int n, pinnacle_fx2fw_led_state_t *st);
-pinnacle_fx2fw_err_t pinnacle_fx2fw_led_pattern(pinnacle_fx2fw_t *c, uint8_t id, uint8_t flags, uint8_t repeat,
-                                                pinnacle_fx2fw_led_state_t *st);
-pinnacle_fx2fw_err_t pinnacle_fx2fw_led_raw(pinnacle_fx2fw_t *c, const uint8_t *steps, int nsteps, uint8_t flags,
-                                            uint8_t repeat, pinnacle_fx2fw_led_state_t *st);
-/* 1 if the last PROBE reported a running LED engine. */
-int pinnacle_fx2fw_has_led(const pinnacle_fx2fw_t *c);
-/* "off", "on", ... "err-i2c", "raw", "none" */
-const char *pinnacle_fx2fw_led_pattern_name(uint8_t id);
-
-/* App states the LED shows (the policy is a table in the core; GUIs and the CLI only name the
- * state). IDLE hands the LED back to the firmware (on, breathe after ~10 s without requests). */
-typedef enum {
-    PINNACLE_LED_APP_IDLE = 0,
-    PINNACLE_LED_APP_CAPTURE,         /* on, dark dips with the data flow */
-    PINNACLE_LED_APP_CAPTURE_ERRORS,  /* "warn": on with two quick dark flicks, + dips */
-    PINNACLE_LED_APP_PLAYOUT,         /* fast soft wave, + dips */
-    PINNACLE_LED_APP_DECK_WIND,       /* 0.5 s blink while the deck winds / seeks */
-    PINNACLE_LED_APP_NOTICE,          /* 3 heartbeats, then back (e.g. capture finished) */
-    PINNACLE_LED_APP_COUNT
-} pinnacle_led_app_state_t;
-/* The table row: 0, or -1 for an unknown state. Any pointer may be NULL. */
-int pinnacle_fx2fw_led_for_app_state(pinnacle_led_app_state_t s, uint8_t *kind, uint8_t *id, uint8_t *flags,
-                                     uint8_t *repeat);
-const char *pinnacle_fx2fw_led_app_state_name(pinnacle_led_app_state_t s);
-/* Shows an app state; OK without sending anything when the unit has no LED engine. */
-pinnacle_fx2fw_err_t pinnacle_fx2fw_led_app_state(pinnacle_fx2fw_t *c, pinnacle_led_app_state_t s);
+    uint8_t state;            /* FX2FW_PWR_OFF / ON / UNKNOWN / NA */
+    uint8_t ioa, oea, iod, oed;
+} pinnacle_fx2fw_power_t;
+pinnacle_fx2fw_err_t pinnacle_fx2fw_power(pinnacle_fx2fw_t *c, uint8_t action, pinnacle_fx2fw_power_t *st);
+pinnacle_fx2fw_err_t pinnacle_fx2fw_power_up(pinnacle_fx2fw_t *c, pinnacle_fx2fw_power_t *st);
+pinnacle_fx2fw_err_t pinnacle_fx2fw_power_down(pinnacle_fx2fw_t *c, pinnacle_fx2fw_power_t *st);
+/* A full hardware reset of the FPGA and the analog section without a replug (owner idea
+ * 2026-12-18): DOWN, off_ms with the rail off (0 = PINNACLE_FX2FW_POWER_OFF_MS), UP. The way out
+ * of a stuck FPGA (FPGA_FAIL, nSTATUS low); the FPGA is unconfigured afterwards (load an image).
+ * Also what a vendor-restore should call to cut the rail. */
+#define PINNACLE_FX2FW_POWER_OFF_MS 500    /* (guess) long enough for the rails to discharge */
+pinnacle_fx2fw_err_t pinnacle_fx2fw_power_cycle(pinnacle_fx2fw_t *c, unsigned off_ms, pinnacle_fx2fw_power_t *st);
+/* 1 if the last PROBE reported the POWER op (FX2FW_FEAT_POWER). */
+int pinnacle_fx2fw_has_power(const pinnacle_fx2fw_t *c);
+/* "off", "on", "unknown", "n/a" */
+const char *pinnacle_fx2fw_power_name(uint8_t state);
 
 /* FPGA passive-serial loader. */
 typedef struct {
@@ -255,6 +257,12 @@ int pinnacle_fx2fw_ifclk_for_design(unsigned design);
  * stays held (acap / aplay at 48 MHz, pinmon, pciprobe whose sessions drive PRST# themselves). */
 int pinnacle_fx2fw_release_prst_for_design(unsigned design);
 
+/* The IFCLK selector for one image and whether PRST# is released after its load: from the image's
+ * manifest entry (pin_images.h ifclk_mhz / release_prst: per IMAGE, hardware run 2: aplay30 is
+ * design 3 at 30 MHz), or for an unlisted development image (listed NULL) from its design's row
+ * above. Never a release at 48 MHz. */
+int pinnacle_fx2fw_image_clock(const pin_image_entry_t *listed, unsigned design, int *release_prst);
+
 /* PRST# / IFCLK interlock (owner, 2026-12-18; enforced by the firmware, mirrored here): the
  * FW3226's PCLK is the IFCLK net (<= 33 MHz), so 48 MHz only while the FW3226 is held in reset
  * (PRST# = PD2 driven low), and PRST# is never released while IFCLK is 48 MHz. The client refuses
@@ -264,7 +272,9 @@ int pinnacle_fx2fw_release_prst_for_design(unsigned design);
  * first if it does not know). 1 = PRST# known held. */
 int pinnacle_fx2fw_prst_held(const pinnacle_fx2fw_t *c);
 
-/* An image by its design id with the interlock order: PRST# asserted, FPGA load with the image's
+/* An image with the interlock order (IFCLK / PRST# per image: pinnacle_fx2fw_image_clock): power on first if the board has a power
+ * enable and it is not on (from cold the vendor boot leaves PA1 = 1: the FPGA is unpowered;
+ * pinnacle_fx2fw_power_up, its settle included), PRST# asserted, FPGA load with the image's
  * IFCLK (pinnacle_fx2fw_ifclk_for_design, switched while nCONFIG is low), then PRST# released
  * only for images that need it (dv, at 30 MHz); a 48 MHz image never releases it.
  * Identity first (nothing sent otherwise): the bytes must be listed in the image manifest for

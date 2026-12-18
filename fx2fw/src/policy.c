@@ -167,6 +167,38 @@ uint8_t pol_iod_latch(uint8_t v)
 
 #endif
 
+
+uint8_t pol_pwr_state(uint8_t oea, uint8_t ioa_latch)
+{
+#if BOARD_HAS_PWR_EN
+    if (!(oea & PWR_EN_BIT))
+        return FX2FW_PWR_UNKNOWN;
+    return (ioa_latch & PWR_EN_BIT) ? FX2FW_PWR_OFF : FX2FW_PWR_ON; /* active low */
+#else
+    (void)oea;
+    (void)ioa_latch;
+    return FX2FW_PWR_NA;
+#endif
+}
+
+#if !defined(VARIANT_FULL) || VARIANT_FULL
+uint8_t pol_keep_pwr(uint8_t v, uint8_t cur)
+{
+    return (uint8_t)((v & (uint8_t)~PWR_EN_BIT) | (cur & PWR_EN_BIT));
+}
+
+uint8_t pol_needs_power(uint8_t op)
+{
+#if BOARD_HAS_PWR_EN
+    return (uint8_t)(op == FX2FW_OP_LINE || op == FX2FW_OP_PORT_WRITE || op == FX2FW_OP_IFCLK ||
+                     op == FX2FW_OP_FPGA_BEGIN);
+#else
+    (void)op;
+    return 0;
+#endif
+}
+#endif
+
 uint8_t pol_req_len(uint8_t op, uint8_t len)
 {
     uint8_t lo, hi;
@@ -187,7 +219,7 @@ uint8_t pol_req_len(uint8_t op, uint8_t len)
     case FX2FW_OP_FPGA_BEGIN:   lo = 9; hi = 9; break;
     case FX2FW_OP_FPGA_DATA:    lo = 3; hi = 64; break; /* 1..62 data bytes */
     case FX2FW_OP_FPGA_END:     lo = 4; hi = 4; break;
-    case FX2FW_OP_LED:          lo = 5; hi = 5 + 2 * FX2FW_LED_MAX_STEPS; break; /* kind flags repeat [data] */
+    case FX2FW_OP_POWER:        lo = 3; hi = 3; break; /* action */
     default: return FX2FW_ST_UNKNOWN_OP;
     }
     return (len < lo || len > hi) ? FX2FW_ST_BAD_LEN : FX2FW_ST_OK;

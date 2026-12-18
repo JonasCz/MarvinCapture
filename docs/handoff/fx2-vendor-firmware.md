@@ -39,7 +39,7 @@ Tools: `scripts/re/dis8051.py` with entry points listed in
   normal polarity, **synchronous slave FIFO** [Q]) when streaming starts; UART0 19.2k mode 1
   (0x14CB), SCON1=0x20 (UART1 mode 0 set up but **unused**: the QFN56 has no port C/E pins);
   REVCTL=0x03; PORTACFG=0x80 (**PA7 = FLAGD**); PORTECFG=0x18 (vestigial, no port E on QFN56);
-  **OEA=0x02, OEB=0, OED=0** and **PA1 driven 1**; EP1OUTCFG=EP1INCFG=0xA0 (bulk); EP1 OUT
+  **OEA=0x02, OEB=0, OED=0** and **PA1 driven 1** (FPGA / analog power off, §9); EP1OUTCFG=EP1INCFG=0xA0 (bulk); EP1 OUT
   armed; I2C interrupt engine enabled (EI2C).
 - 0x10A6: reads EEPROM[0x0003..0x0004] (the PID low/high bytes of the C2 header, i.e. the
   **model byte**) into XDATA 0xE034/0xE035 and mirrors them to 0xE06A/0xE06B. No reader of
@@ -240,7 +240,7 @@ retry; **unknown opcodes also get no reply**.
 | 07 | 0x0389 | high-speed probe | `07 01` iff USBCS.7 (HSM) |
 | 08 | 0x03A7 | FIFORESET all FIFOs (0x0BD2) | `08` (1 byte) |
 | 09 | 0x0419 | copy 9 bytes XDATA 0xE000→EP1INBUF via autopointers | `09` + 8 bytes from 0xE001-0xE008 |
-| 0c | 0x043F | buf[1]==0 → 0x13EB: IFCONFIG=0xDF, OEA=0x02, **OED=0** (all PD pins hi-Z), PD2/PA3/PD0/PD1/PD3 low, PA1=1. buf[1]!=0 → 0x11B3: **IFCONFIG=0xA3, OEA=0x8A, OED=0x7F**, PD2=0, PA3=1, PD0/1/3=0, PA1=0, PD4/5/6=0, **~150 ms delay**, then PA3=0, PD0=1, PD1=1 | `0c 01` (2 bytes) |
+| 0c | 0x043F | buf[1]==0 → 0x13EB (in this order): IFCONFIG=0xDF; PD2/PD0/PD1/PD3 low, PA3 **high** (SETB, corrected 2026-12-18); OEA=0x02, OEB=0, **OED=0** (all PD pins hi-Z); PA1=1 (**power off**). buf[1]!=0 → 0x11B3: **IFCONFIG=0xA3, OEA=0x8A, OED=0x7F**, PD2=0, PA3=1, PD0/1/3=0, PA1=0 (**FPGA / analog power on**, §9), PD4/5/6=0, **EZUSB_Delay(250) = 250 ms** (0x10EE, R6:R7 = 0x00FA; corrected 2026-12-18, was "~150 ms"; the op measured 253 ms), then PA3=0, PD0=1, PD1=1 | `0c 01` (2 bytes) |
 | 80 | 0x045E | `80 idx 08`: read 8 bytes from the **boot EEPROM** (I2C 7-bit 0x51): idx 0 → word 0x1FF8, idx 1 → 0x1FF0, idx 3 → **0x1FE8 (the 1394 GUID)**, idx 2 → word `buf[2]*256+buf[3]`, count buf[4]; into EP1INBUF+4 | 20 bytes: `80 idx st 00 <8 data>` |
 | 81 | 0x04F2 | **EEPROM WRITE** (see §12 hazard): same word-address scheme, data = up to 32 bytes from the packet (idx 2: buf[4] bytes from buf[5..]) staged at 0xE00B+ | `81 idx st` (3 bytes) |
 | e0 | 0x03B8 | echo | `e0 <buf[1]>` |
@@ -281,7 +281,7 @@ OED=0x7F** — that is why skipping the vendor bring-up breaks the bitstream loa
 
 | Pin | boot (OED=0, latch) | after `0c 01` (0x11B3) | alt 1 | alt 2/3 | opcodes |
 |---|---|---|---|---|---|
-| PA1 | out, 1 | out, **0** | 0 | 0 | only 0c 00 restores 1 |
+| PA1 | out, 1 (**power off**) | out, **0** (**power on**) | 0 | 0 | only 0c 00 restores 1 — **the FPGA / analog power enable, active low** (correction below) |
 | PA3 | 1 (FPGA I2C-block reset asserted) | 1 → 0 after delay | 0 | 0 | 03 f0 asserts, 04 f0 releases (alt 0 only) |
 | PA0 | in (CONF_DONE) | in | in | in | 06 reads |
 | PD0 | 0 (hi-Z) | 0 → **1** after delay (SAA7113 CE released [I]) | 1 | 1 | 03/04 4a |
@@ -292,10 +292,18 @@ OED=0x7F** — that is why skipping the vendor bring-up breaks the bitstream loa
 | PD6 | 0 (hi-Z) | 0 (nCONFIG asserted) | out | out | 05 pulses |
 | PD7 | in (nSTATUS) | in | in | in | 05 polls |
 
+**Correction (2026-12-18, hardware A/B on the 700 in one plug cycle):** PA1 is **not an LED output** (as
+board-unknowns.md and our firmware 0.3 had it) but the **power enable of the FPGA and the analog section,
+active low**: PA1 = 0 -> powered. The front LED only shows that rail, so it is not separately controllable on
+the 700. With PA1 = 1 (vendor boot state) nSTATUS stays low and no load works; a PWM on PA1 (our 0.3 LED
+engine) browned out the FPGA (CONF_DONE dropped, nSTATUS low). `0c 01` = power-up (with nCONFIG held low
+across the 250 ms settle), `0c 00` = power-down (outputs hi-Z, IFCLK off, then PA1 = 1). Assumed the same
+on the 500 / 510 / 710 (unmeasured). Our firmware's POWER op replays both (fx2-own-firmware.md §5a).
+
 Rules to keep for a replacement firmware: after power-up, SAA7113 CE (PD0) and the codec
 reset (PD3) must be released (high) once, PD2 high only for DV/OHCI streaming (alt 1),
-PA3 high keeps the FPGA capture block in reset. PD1/PA1/PD2/PD4/PD5/PD6 and the reset/CE pins
-are FX2 outputs to other chips; **PD7 and PA0 are inputs driven by the FPGA**. `0c 00`
+PA3 high keeps the FPGA capture block in reset. PA1 switches the FPGA / analog power (never PWM it).
+PD1/PD2/PD4/PD5/PD6 and the reset/CE pins are FX2 outputs to other chips; **PD7 and PA0 are inputs driven by the FPGA**. `0c 00`
 returns all of port D to hi-Z; do that before long idle or the FPGA floats unconfigured [I].
 
 ## 10. Explaining the documented oddities [V unless noted]

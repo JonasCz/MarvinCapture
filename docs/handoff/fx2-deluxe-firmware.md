@@ -209,7 +209,7 @@ marked there).
 | mode line "PD6" | (nCONFIG) | PD6 | 97 | out | low? (guess) | 1 in alts 0/2/3, 0 in alt 1 |
 | PD4 | (DCLK) | PD4 | 95 | out | – | always 0 |
 | PD7 | (nSTATUS in) | PD7 | 98 | **out**, latch 0 | – | never written (only op 01/0x10) |
-| LED | PA1 (measured, 700) | **none on PA1**: PA1 not an output (OEA = 0x88) | 68 | in | – | — **the Deluxe LED hangs on a power rail, not controllable (owner checked 2026-12-18)** |
+| LED | 700: none of its own — PA1 is the FPGA / analog power enable (measured 2026-12-18), the LED shows that rail | **none on PA1**: PA1 not an output (OEA = 0x88) | 68 | in | – | — **the Deluxe LED hangs on a power rail, not controllable (owner checked 2026-12-18)** |
 | WAKEUP | – | pin 79 | 79 | in | – | goes somewhere unknown (owner 2026-12-18, open); our firmware never enables WAKEUP-pin wake-up (WAKEUPCS never written, no suspend) |
 | VBUS sense (USB 5 V) | – (bus-powered) | **PC6** | 63 | in (OEC = 0) | high = VBUS present (**measured by the owner 2026-12-18**: the USB 5 V rail through a resistor divider; earlier guess "external power brick" was wrong) | low -> USBCS.DISCON = 1 (0x08CF): the standard self-powered VBUS sense (no D+ pull-up without VBUS) |
 | FLAGD | PA7 | PA7 | 74 | alt fn | – | PORTACFG = 0x80 |

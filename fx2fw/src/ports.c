@@ -8,20 +8,16 @@
  * function, an input). All whole-byte writes of these ports therefore go
  * through here and are made from a shadow of the latch. static_check.py fails
  * the build on any other whole-byte IOA/IOD/IOE write (except the Deluxe cold
- * init and the LED ISR, which writes IOA from sh_ioa) and on any read-modify-
- * write of them (orl/anl/xrl/inc/dec, or a bit op on PAx: none anywhere; on PDx
- * only the FPGA loader's PD4-PD6 in the main loop, never in an interrupt).
+ * init and the FPGA loader's shift loop, which writes IOD from sh_iod), on any
+ * read-modify-write of them (orl/anl/xrl/inc/dec, or a bit op on any PAx / PDx
+ * pin: none anywhere) and on any port write in an interrupt function.
  *
- * Interrupt rule (LED ISR, led.c): an ISR may write IOA only as `sh_ioa` with
- * its own bit (PA1) replaced, and it never writes sh_ioa. ports_write stores
- * the shadow before it writes the port (static_check.py checks the order), so
- * an ISR pass between the two writes the new shadow, one before them is
- * overwritten by the main loop's write: never a stale shadow over a newer write.
- *
- * PA1 in sh_ioa: 700/510/710: LED off (led_start), the ISR replaces it on every
- * pass. 500 (no LED): the takeover pin read, deliberately: PA1 is an output
- * there (vendor), so the pin is the latch and whole-byte IOA writes (LINE
- * fpga-blk, pa3_hold) re-latch the same level: PA1 is never changed.
+ * PA1 (500/510/700/710) is the FPGA / analog power enable, active low
+ * (board.h). Its shadow bit starts as the takeover pin read (PA1 is a vendor
+ * output, so the pin is the latch: the inherited level) and only ports_pwr
+ * (called by power.c) changes it or its OE bit; ports_write keeps both
+ * (pol_keep_pwr), whatever the caller passes. So LINE, PORT_WRITE, pa3_hold
+ * and the OE path re-latch the inherited PA1 level, never another one.
  *
  * What the shadow knows (sh_known_a / sh_known_d, bit = 1: shadow == latch):
  *  - 500/700 takeover: the latch cannot be read. The shadow starts from the
@@ -34,10 +30,11 @@
  * shadow value (never a stale vendor latch). The PRST# interlock counts PD2
  * as held only if the bit is known (pol_prst_held).
  *
- * The 500/700's PD6 (nCONFIG) is forced to 1 in every whole-byte IOD write
- * (pol_iod_latch); fpga_begin drives it low with a single-bit write. If the
- * takeover lands while the vendor holds nCONFIG low (between its `0c 01` and
- * op 05), the first whole-byte IOD write releases nCONFIG: harmless (the FPGA
+ * The 500/700's PD6 (nCONFIG) is forced to 1 in every ports_write IOD write
+ * (pol_iod_latch); fpga_begin and power.c drive it low through ports_iod_raw.
+ * If the takeover lands while the vendor holds nCONFIG low (between its
+ * `0c 01` and op 05), or after our POWER_UP (which leaves it low, as the
+ * vendor), the first ports_write IOD releases nCONFIG: harmless (the FPGA
  * waits for a configuration, CONF_DONE stays low; FPGA_BEGIN pulses it again).
  */
 #include "fw.h"
@@ -61,7 +58,7 @@ void ports_init(void)
     sh_known_d = 0xFF;
 #else
     /* takeover: best guess from the pins, nothing known until written
-     * (PA1 keeps this takeover level on the 500, see above) */
+     * (PA1: the inherited power-enable level, see above) */
     sh_ioa = IOA;
     sh_iod = pol_iod_latch(IOD);
     sh_known_a = 0;
@@ -83,13 +80,14 @@ uint8_t ports_latch(uint8_t id)
     }
 }
 
-/* IOA, IOD, OEA, OED only; other ids are ignored. */
+/* IOA, IOD, OEA, OED only; other ids are ignored. PA1 and its OE bit are
+ * kept as they are (pol_keep_pwr): only ports_pwr moves them. */
 void ports_write(uint8_t id, uint8_t v)
 {
     switch (id) {
     case PORT_IOA:
-        sh_ioa = v;   /* shadow first: the LED ISR writes IOA from it (see above) */
-        IOA = v;
+        sh_ioa = pol_keep_pwr(v, sh_ioa);   /* shadow first, then the port from it */
+        IOA = sh_ioa;
         sh_known_a = 0xFF;
         break;
     case PORT_IOD:
@@ -98,6 +96,7 @@ void ports_write(uint8_t id, uint8_t v)
         sh_known_d = 0xFF;
         break;
     case PORT_OEA:
+        v = pol_keep_pwr(v, OEA);
         if (v & (uint8_t)~OEA) { /* a driver turns on: it drives the shadow */
             IOA = sh_ioa;
             sh_known_a = 0xFF;
@@ -114,6 +113,32 @@ void ports_write(uint8_t id, uint8_t v)
     default: break;
     }
 }
+
+/* IOD exactly as given, PD6 (nCONFIG) included: only the nCONFIG / OE set-up
+ * of the FPGA loader (board.h FPGA_*) and power.c call it. */
+#if BOARD == BOARD_MARVIN56
+void ports_iod_raw(uint8_t v)
+{
+    sh_iod = v;
+    IOD = sh_iod;
+    sh_known_d = 0xFF;
+}
+#endif
+
+#if BOARD_HAS_PWR_EN
+/* The power enable (PA1, active low): off = 1 -> PA1 = 1. Latch first, then
+ * its driver (never a glitch to the other level). power.c only. */
+void ports_pwr(uint8_t off)
+{
+    if (off)
+        sh_ioa |= PWR_EN_BIT;
+    else
+        sh_ioa &= (uint8_t)~PWR_EN_BIT;
+    IOA = sh_ioa;
+    sh_known_a = 0xFF;
+    OEA |= PWR_EN_BIT;
+}
+#endif
 
 #if BOARD == BOARD_DELUXE
 void ports_ioe(uint8_t v)

@@ -79,6 +79,18 @@ uint8_t pol_fpga_flags(uint8_t flags, uint8_t *sel);
 /* Value actually latched by a whole-byte write of v to IOD (BOARD_IOD_FORCE). */
 uint8_t pol_iod_latch(uint8_t v);
 
+/* Power enable (PA1 on the 500/510/700/710, board.h PWR_EN_BIT; 0 on the Deluxe).
+ * The value ports_write latches for IOA / OEA: v with the power-enable bit taken
+ * from cur (the shadow / OEA as they are), so no generic write (LINE, PORT_WRITE,
+ * pa3_hold, the OE path) can ever move PA1 or its driver: only ports_pwr can. */
+uint8_t pol_keep_pwr(uint8_t v, uint8_t cur);
+/* FX2FW_PWR_* from OEA and the IOA latch: OFF (PA1 driven 1), ON (driven 0),
+ * UNKNOWN (not driven), NA (no power enable on this board). */
+uint8_t pol_pwr_state(uint8_t oea, uint8_t ioa_latch);
+/* 1 if op needs the power on (boards with a power enable): LINE, PORT_WRITE,
+ * IFCLK, FPGA_BEGIN drive pins / clocks into the powered section. */
+uint8_t pol_needs_power(uint8_t op);
+
 /* Length check for a request: FX2FW_ST_OK / FX2FW_ST_BAD_LEN / FX2FW_ST_UNKNOWN_OP. */
 uint8_t pol_req_len(uint8_t op, uint8_t len);
 

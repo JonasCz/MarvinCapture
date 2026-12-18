@@ -51,15 +51,15 @@ void fw_main(void)
 #endif
 #if VARIANT_FULL
     ports_init();  /* latch shadows from the inherited (or cold-init) values */
+#if BOARD_HAS_PWR_EN
+    power_init();  /* the inherited PA1 power state: read, never written */
+#endif
 #endif
 #if VARIANT_FULL && I2C_START_400K
     I2CTL = bm400KHZ;
 #endif
     ep1_start();
     usb_start();   /* endpoint set-up, FIFORESET, USB interrupts (+ re-enumeration) */
-#if LED_ENGINE
-    led_start();   /* 700/510/710 only (descriptor PID): Timer 2 PWM on PA1 */
-#endif
     EA = 1;
 
     for (;;) {
@@ -67,9 +67,6 @@ void fw_main(void)
         ep1_poll();
 #if VARIANT_FULL
         fpga_poll();
-#endif
-#if LED_ENGINE
-        led_poll();
 #endif
 #if BOARD_PWR_SENSE
         /* PC6 = VBUS through a divider (owner measured 2026-12-18): no VBUS -> D+ pull-up off (USB 2.0

@@ -228,11 +228,11 @@ static void usage(void)
 "  fw-fpga-status / fw-fpga-abort\n"
 "  fw-alt N       SET_INTERFACE N (lasts only until the next tool invocation opens the unit)\n"
 
-"  fw-led PATTERN [dips] [repeat N]   front LED (700/510/710; proto 1.2): off|on|breathe|blink|heartbeat|\n"
-"                 warn|wave|dim; auto (the firmware's own states), status; app STATE (the core's\n"
-"                 policy: idle|capture|capture-errors|playout|deck-wind|notice); raw LEVEL CTL [..] (hex\n"
-"                 steps, CTL 01-7f hold ticks of 8 ms, 81-ff ramp by CTL&7f a tick). dips: dark dips with\n"
-"                 the data flow; repeat N (decimal): N loops, then back to auto\n"
+"  fw-power up|down|status|cycle [--off-ms N]   FPGA / analog power (PA1, active low; 500/510/700/710,\n"
+"                 proto 1.3; the Deluxe has none). up = the vendor `0c 01` (resets / nCONFIG held, 250 ms\n"
+"                 settle), down = `0c 00` (outputs safe, then the rail off); refused in a streaming alt or\n"
+"                 during a load. cycle = down, N ms off (default 500, a guess), up: a hardware reset of the\n"
+"                 FPGA and the analog section without a replug (the FPGA is unconfigured afterwards)\n"
 "  Each invocation opens the unit with SET_CONFIGURATION: it starts in alt 0, and with our full\n"
 "  firmware (0.3) PA3 is raised (FPGA I2C block held: no 0xf0 access; aplay clears RUN / PIXOE /\n"
 "  AC-link). Only `fw-line fpga-blk low` and --pa3-low lower PA3 (vendor firmware: release f0 and\n"
@@ -306,6 +306,7 @@ typedef struct {
     int no_guid, reload, use_ep2, invert, alt_given, have_clocks, have_pulse, desc_only;
     int pa3_low;                  /* fw-*: LINE fpga-blk low after the open (and after --alt) */
     unsigned clocks, pulse;
+    unsigned off_ms;              /* fw-power cycle --off-ms (0 = the core's default) */
 } opts_t;
 
 static int parse_trig(const char *v, unsigned *mask);
@@ -351,6 +352,7 @@ static int parse_opts(int argc, char **argv, int i, opts_t *o, const char **pos,
         else if (!strcmp(a, "--invert")) o->invert = 1;
         else if (!strcmp(a, "--clocks")) { NEEDV(); o->clocks = (unsigned)atoi(v); o->have_clocks = 1; }
         else if (!strcmp(a, "--pulse")) { NEEDV(); o->pulse = (unsigned)atoi(v); o->have_pulse = 1; }
+        else if (!strcmp(a, "--off-ms")) { NEEDV(); o->off_ms = (unsigned)atoi(v); }
         else if (!strcmp(a, "--fsel")) { NEEDV(); o->fsel_pin = atoi(v); }
         else if (!strcmp(a, "--group")) { NEEDV(); o->group = (unsigned)atoi(v); }
         else if (!strcmp(a, "--div")) { NEEDV(); o->div = (unsigned)atoi(v); }
@@ -2905,6 +2907,8 @@ static void fw_print_probe(const pinnacle_fx2fw_probe_t *p)
            (p->i2ctl & 0x01) ? "400" : "100", p->cpucs, p->revid);
     if (p->vbus >= 0)
         printf("  USB power (VBUS sense, PC6): %s\n", p->vbus ? "present" : "absent");
+    if (p->power != FX2FW_PWR_NA)
+        printf("  FPGA / analog power (PA1): %s\n", pinnacle_fx2fw_power_name(p->power));
 }
 
 /* The image for fw-load / fw-desc-check: --ihx FILE, else the embedded one for the unit's board. */
@@ -3063,26 +3067,34 @@ static int fw_fpga_load(devctx_t *d, pinnacle_fx2fw_t *c, opts_t *o)
     }
     (void)d;
     unsigned design = o->design;
-    int sel = pinnacle_fx2fw_ifclk_for_design(design);
-    printf("Design %x: IFCLK %s MHz, PRST# %s after the load\n", design, (sel & FX2FW_IFCLK_48MHZ) ? "48" : "30",
-           pinnacle_fx2fw_release_prst_for_design(design) ? "released" : "held");
+    /* IFCLK / PRST# per IMAGE from its manifest entry (core: pinnacle_fx2fw_image_clock) */
+    const pin_image_entry_t *listed = NULL;
+    char why[600];
+    if (pin_image_verify("bitstream", design, rbf, (size_t)n, &listed, why, sizeof(why)) != PIN_IMAGE_OK)
+        listed = NULL;
+    int release = 0, sel = pinnacle_fx2fw_image_clock(listed, design, &release);
+    printf("%s %s: IFCLK %s MHz, PRST# %s after the load\n", listed ? "Image" : "Design",
+           listed ? listed->name : pin_image_design_name(design), (sel & FX2FW_IFCLK_48MHZ) ? "48" : "30",
+           release ? "released" : "held");
     pinnacle_fx2fw_fpga_t st;
     const char *base = strrchr(o->image, '/');
     base = base ? base + 1 : o->image;
-    if (design == PIN_FPKT_DESIGN_APLAY || design == PIN_FPKT_DESIGN_ACAP) {
-        size_t bl = strlen(base);
-        if (bl > 6 && !strcmp(base + bl - 6, "30.rbf")) {
-            /* the 30 MHz builds (aplay30, acap30): the core's table says 48 for the design; identity and lint
-             * were checked above (image_identity / lint_report). PRST# held. */
-            printf("30 MHz build by its name: IFCLK 30 MHz instead, PRST# held\n");
-            pinnacle_fx2fw_err_t e = pinnacle_fx2fw_line(c, FX2FW_LINE_PRST, FX2FW_LEVEL_LOW, NULL);
-            if (!e)
-                e = pinnacle_fx2fw_fpga_load(c, rbf, (uint32_t)n, o->use_ep2, 0, (uint16_t)(o->have_pulse ? o->pulse : 50),
-                                             (uint16_t)(o->have_clocks ? o->clocks : 300), fw_progress, NULL, &st);
-            printf("FPGA: state %u, nSTATUS %u, CONF_DONE %u, shifted %u\nRESULT: %s\n", st.state, st.nstatus, st.conf_done,
-                   (unsigned)st.shifted, e == PINNACLE_FX2FW_OK ? "OK" : pinnacle_fx2fw_strerror(e));
-            return e == PINNACLE_FX2FW_OK ? EXIT_OK : EXIT_DEVICE;
-        }
+    size_t bl = strlen(base);
+    if (!listed && (sel & FX2FW_IFCLK_48MHZ) && bl > 6 && !strcmp(base + bl - 6, "30.rbf")) {
+        /* an unlisted development build named *30 (--dev-image; identity and lint were checked above):
+         * the listed images carry their clock in the manifest, this one only in its name. PRST# held. */
+        printf("30 MHz development build by its name: IFCLK 30 MHz instead, PRST# held\n");
+        pinnacle_fx2fw_err_t e = PINNACLE_FX2FW_OK;
+        if (pinnacle_fx2fw_has_power(c))
+            e = pinnacle_fx2fw_power_up(c, NULL);    /* cold: the vendor boot left the FPGA unpowered */
+        if (!e)
+            e = pinnacle_fx2fw_line(c, FX2FW_LINE_PRST, FX2FW_LEVEL_LOW, NULL);
+        if (!e)
+            e = pinnacle_fx2fw_fpga_load(c, rbf, (uint32_t)n, o->use_ep2, 0, (uint16_t)(o->have_pulse ? o->pulse : 50),
+                                         (uint16_t)(o->have_clocks ? o->clocks : 300), fw_progress, NULL, &st);
+        printf("FPGA: state %u, nSTATUS %u, CONF_DONE %u, shifted %u\nRESULT: %s\n", st.state, st.nstatus, st.conf_done,
+               (unsigned)st.shifted, e == PINNACLE_FX2FW_OK ? "OK" : pinnacle_fx2fw_strerror(e));
+        return e == PINNACLE_FX2FW_OK ? EXIT_OK : EXIT_DEVICE;
     }
     pinnacle_fx2fw_err_t e = pinnacle_fx2fw_load_image(c, design, o->dev_image, rbf, (uint32_t)n, o->use_ep2,
                                                        (uint16_t)(o->have_pulse ? o->pulse : 50),
@@ -3094,8 +3106,9 @@ static int fw_fpga_load(devctx_t *d, pinnacle_fx2fw_t *c, opts_t *o)
     return e == PINNACLE_FX2FW_OK ? EXIT_OK : EXIT_DEVICE;
 }
 
-/* LINE names / numbers 0-4. Line 5 (aux, PA1) is gone since firmware 1.2 / 0.3: PA1 is the LED
- * engine's (fw-led), the firmware answers it BAD_ARG; refused here before anything is sent. */
+/* LINE names / numbers 0-4. Line 5 (aux, PA1) is gone since firmware 0.3 / protocol 1.2: PA1 is
+ * the FPGA / analog power enable (fw-power), the firmware answers it BAD_ARG; refused here before
+ * anything is sent. */
 static int fw_line_id(const char *s, unsigned *v)
 {
     static const char *names[] = { "saa-ce", "enc-rst", "prst", "codec-rst", "fpga-blk" };
@@ -3233,77 +3246,17 @@ static int aplay_guard(aplay_ctx_t *a, int kind, uint8_t reg, const uint8_t *b, 
     return -1;
 }
 
-/* fw-led arguments (no device needed): a pattern name, auto, status, app STATE or raw steps, then
- * "dips" / "repeat N" in any order. */
-typedef struct {
-    int app;                   /* pinnacle_led_app_state_t, or -1 */
-    uint8_t kind, flags, repeat;
-    uint8_t data[2 * FX2FW_LED_MAX_STEPS];
-    int n;
-} fw_led_t;
-
-static int fw_led_args(const char **pos, int npos, fw_led_t *l)
+/* fw-power argument: up / down / status / cycle (no device needed). -1 = unknown. */
+static int fw_power_arg(const char *a)
 {
-    memset(l, 0, sizeof(*l));
-    l->app = -1;
-    if (npos < 1)
-        return -1;
-    int i = 1;
-    unsigned v;
-    if (!strcmp(pos[0], "auto")) {
-        l->kind = FX2FW_LED_AUTO;
-    } else if (!strcmp(pos[0], "status")) {
-        l->kind = FX2FW_LED_STATUS;
-    } else if (!strcmp(pos[0], "app")) {
-        if (npos < 2)
-            return -1;
-        for (int s = 0; s < PINNACLE_LED_APP_COUNT; s++)
-            if (!strcmp(pos[1], pinnacle_fx2fw_led_app_state_name((pinnacle_led_app_state_t)s)))
-                l->app = s;
-        if (l->app < 0)
-            return -1;
-        i = 2;
-    } else if (!strcmp(pos[0], "raw")) {
-        l->kind = FX2FW_LED_RAW;
-        while (i < npos && strcmp(pos[i], "dips") && strcmp(pos[i], "repeat")) {
-            if (l->n >= 2 * FX2FW_LED_MAX_STEPS || parse_hex(pos[i], 0xff, &v))
-                return -1;
-            l->data[l->n++] = (uint8_t)v;
-            i++;
-        }
-        if (l->n < 2 || (l->n & 1))
-            return -1;
-        for (int k = 1; k < l->n; k += 2)
-            if (!l->data[k])
-                return -1;     /* CTL 00 is the end marker, the firmware's */
-    } else {
-        int id = -1;
-        for (unsigned k = 0; k < FX2FW_LED_HOST_IDS; k++)
-            if (!strcmp(pos[0], pinnacle_fx2fw_led_pattern_name((uint8_t)k)))
-                id = (int)k;
-        if (id < 0)
-            return -1;
-        l->kind = FX2FW_LED_BUILTIN;
-        l->data[0] = (uint8_t)id;
-        l->n = 1;
-    }
-    for (; i < npos; i++) {
-        if (!strcmp(pos[i], "dips")) {
-            l->flags |= FX2FW_LED_F_DIPS;
-        } else if (!strcmp(pos[i], "repeat") && i + 1 < npos) {
-            char *end = NULL;
-            unsigned long r = strtoul(pos[i + 1], &end, 10);   /* decimal: a count */
-            if (!*pos[i + 1] || *end || r > 255)
-                return -1;
-            l->repeat = (uint8_t)r;
-            i++;
-        } else {
-            return -1;
-        }
-    }
-    if (l->app >= 0 && (l->flags || l->repeat))
-        return -1;             /* the policy table decides those */
-    return 0;
+    return !strcmp(a, "up") ? 1 : !strcmp(a, "down") ? 0 : !strcmp(a, "status") ? 2 : !strcmp(a, "cycle") ? 3 : -1;
+}
+
+static void fw_print_power(const pinnacle_fx2fw_power_t *ps)
+{
+    printf("Power: %s (PA1 %s, IOA %02x OEA %02x IOD %02x OED %02x)\n", pinnacle_fx2fw_power_name(ps->state),
+           !(ps->oea & 0x02) ? "not driven" : (ps->ioa & 0x02) ? "high = off" : "low = on", ps->ioa, ps->oea,
+           ps->iod, ps->oed);
 }
 
 /* ------------------------------------------------------------------ fw-aplay-out */
@@ -3626,7 +3579,6 @@ static int cmd_fw(const char *cmd, const char *device, opts_t *o, const char **p
     uint8_t bytes[64];
     int nb = 0;
     unsigned a = 0, b = 0;
-    fw_led_t led;
     int need_ours = 1;
     if (!strcmp(cmd, "fw-load")) {
         if (npos) { fprintf(stderr, "error: fw-load takes no arguments (--ihx FILE for a file)\n"); return EXIT_USAGE; }
@@ -3673,12 +3625,12 @@ static int cmd_fw(const char *cmd, const char *device, opts_t *o, const char **p
         a = !strcmp(pos[0], "400");
     } else if (!strcmp(cmd, "fw-alt")) {
         if (npos != 1 || parse_hex(pos[0], 3, &a)) { fprintf(stderr, "error: fw-alt N (0..3)\n"); return EXIT_USAGE; }
-    } else if (!strcmp(cmd, "fw-led")) {
-        if (fw_led_args(pos, npos, &led) != 0) {
-            fprintf(stderr, "error: fw-led off|on|breathe|blink|heartbeat|warn|wave|dim|auto|status|app STATE|"
-                    "raw LEVEL CTL [..] [dips] [repeat N] (--help)\n");
+    } else if (!strcmp(cmd, "fw-power")) {
+        if (npos != 1 || fw_power_arg(pos[0]) < 0) {
+            fprintf(stderr, "error: fw-power up|down|status|cycle [--off-ms N]\n");
             return EXIT_USAGE;
         }
+        if (o->off_ms > 10000) { fprintf(stderr, "error: --off-ms 0..10000\n"); return EXIT_USAGE; }
     } else if (!strcmp(cmd, "fw-stream")) {
         if (npos) { fprintf(stderr, "error: fw-stream takes no arguments\n"); return EXIT_USAGE; }
     } else if (!strcmp(cmd, "fw-aplay-out")) {
@@ -3731,8 +3683,14 @@ static int cmd_fw(const char *cmd, const char *device, opts_t *o, const char **p
         dev_close(&d);
         return code;
     }
-    pinnacle_fx2fw_drain(&c, 20, 8);
-    pinnacle_fx2fw_err_t e = pinnacle_fx2fw_probe(&c, 150, &p);
+    /* fw-probe only looks; everything else opens our firmware (PA3 raised first: pinnacle_fx2fw_open) */
+    pinnacle_fx2fw_err_t e;
+    if (!strcmp(cmd, "fw-probe")) {
+        pinnacle_fx2fw_drain(&c, 20, 8);
+        e = pinnacle_fx2fw_probe(&c, 150, &p);
+    } else {
+        e = pinnacle_fx2fw_open(&c, 150, &p);
+    }
     if (!strcmp(cmd, "fw-probe")) {
         if (e == PINNACLE_FX2FW_OK)
             fw_print_probe(&p);
@@ -3828,21 +3786,18 @@ static int cmd_fw(const char *cmd, const char *device, opts_t *o, const char **p
                    st.nstatus, st.conf_done, st.overrun, (unsigned)st.remaining, (unsigned)st.shifted);
     } else if (!strcmp(cmd, "fw-fpga-abort")) {
         e = pinnacle_fx2fw_fpga_abort(&c);
-    } else if (!strcmp(cmd, "fw-led")) {
-        pinnacle_fx2fw_led_state_t ls;
-        if (!pinnacle_fx2fw_has_led(&c) && led.app < 0) {
-            printf("LED: no LED engine on this unit (500, Deluxe or the minimal image)\n");
-        } else if (led.app >= 0) {
-            e = pinnacle_fx2fw_led_app_state(&c, (pinnacle_led_app_state_t)led.app);
-            if (!e)
-                printf("LED: app state %s%s\n", pinnacle_fx2fw_led_app_state_name((pinnacle_led_app_state_t)led.app),
-                       pinnacle_fx2fw_has_led(&c) ? "" : " (no LED on this unit: nothing sent)");
-        } else if (!(e = pinnacle_fx2fw_led(&c, led.kind, led.flags, led.repeat, led.data, led.n, &ls))) {
-            printf("LED: host pattern %s, running %s, level %u%s%s%s\n", pinnacle_fx2fw_led_pattern_name(ls.host),
-                   pinnacle_fx2fw_led_pattern_name(ls.running), ls.level,
-                   (ls.state & FX2FW_LED_S_SUSPEND) ? ", USB suspended" : "",
-                   (ls.state & FX2FW_LED_S_I2C_ERR) ? ", I2C bus error" : "",
-                   (ls.state & FX2FW_LED_S_ACTIVE) ? ", data flowing" : "");
+    } else if (!strcmp(cmd, "fw-power")) {
+        pinnacle_fx2fw_power_t ps;
+        int act = fw_power_arg(pos[0]);
+        if (!pinnacle_fx2fw_has_power(&c)) {
+            printf("Power: no power enable op on this unit (Deluxe or the minimal image)\n");
+        } else if (act == 3) {
+            printf("Power cycle: down, %u ms off, up\n", o->off_ms ? o->off_ms : PINNACLE_FX2FW_POWER_OFF_MS);
+            if (!(e = pinnacle_fx2fw_power_cycle(&c, o->off_ms, &ps)))
+                fw_print_power(&ps);
+        } else if (!(e = act == 1 ? pinnacle_fx2fw_power_up(&c, &ps) : act == 0 ? pinnacle_fx2fw_power_down(&c, &ps)
+                                  : pinnacle_fx2fw_power(&c, FX2FW_PWR_STATUS, &ps))) {
+            fw_print_power(&ps);
         }
     } else if (!strcmp(cmd, "fw-alt")) {
         int rc = libusb_set_interface_alt_setting(d.dev.handle, PINNACLE_INTERFACE_NUM, (int)a);

@@ -140,11 +140,17 @@ uint8_t usb_set_ifclk(uint8_t sel)
  * host's SET_CONFIGURATION right after the load raises it). Latch first, then
  * the driver (ports.c: the OE enable latches IOA from the shadow). The host
  * lowers it with LINE fpga-blk low to stream. The IOA byte write latches the
- * whole shadow: on the 500 its PA1 bit is the takeover level (an output, so
- * no change), on the 700/510/710 LED off until the next LED ISR pass (ports.c). */
+ * whole shadow; its PA1 (power enable) bit is kept by ports_write (the
+ * inherited level, or the last POWER op). While the power is not on only the
+ * latch is set: PA3 is not driven into the unpowered FPGA (the vendor's boot
+ * state: PA3 latch 1, OEA 0x02); POWER_UP drives it. */
 static void pa3_hold(void)
 {
     ports_write(PORT_IOA, (uint8_t)(sh_ioa | LINE_FPGA_BLK_BIT));
+#if BOARD_HAS_PWR_EN
+    if (pwr_state != FX2FW_PWR_ON)
+        return;
+#endif
     ports_write(PORT_OEA, (uint8_t)(OEA | LINE_FPGA_BLK_BIT));
 }
 #endif
@@ -169,9 +175,15 @@ static void deluxe_alt_lines(uint8_t alt)
         v |= 0x40;
     ports_write(PORT_IOD, v);
 #else
-    PD4 = 0;
-    PD5 = (alt <= 1) ? 1 : 0;
-    PD6 = (alt != 1) ? 1 : 0;
+    /* minimal: nothing else writes IOD after the cold init, so the latch is
+     * BOARD_IOD_INIT with these three bits: a whole-byte write from that
+     * constant, no bit op (a bit op re-latches the port from its pins) */
+    uint8_t v = (uint8_t)(BOARD_IOD_INIT & 0x8F);
+    if (alt <= 1)
+        v |= 0x20;
+    if (alt != 1)
+        v |= 0x40;
+    IOD = v;
 #endif
 }
 #endif
@@ -466,9 +478,6 @@ void usb_poll(void)
 #if VARIANT_FULL
         fpga_abort();
         pa3_hold();
-#endif
-#if LED_ENGINE
-        led_host = FX2FW_LED_NONE; /* bus reset: the host's pattern is stale */
 #endif
     }
     if (ev & EV_HS)

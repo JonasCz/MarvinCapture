@@ -8,7 +8,8 @@
  * Pins per board.h: 500/700 PD4 DCLK / PD5 DATA0 bit-bang, PD6 nCONFIG, PD7
  * nSTATUS, PA0 CONF_DONE; Deluxe UART1 mode 0 (TXD1 = DCLK, PE4 = DATA0),
  * PE5 nCONFIG, PE7 nSTATUS, PE6 CONF_DONE.
- * This is the only code that writes nCONFIG.
+ * nCONFIG is written only here and by power.c (POWER_UP / DOWN hold it low).
+ * PA1 (power enable) is never touched by the loader (static during a load).
  */
 #include "fw.h"
 
@@ -17,7 +18,7 @@ __data uint8_t fpga_reply_len;
 static __data uint8_t fpga_src_ep2;
 static __data uint8_t fpga_overrun;
 static __xdata uint32_t fpga_remaining;
-__xdata uint32_t fpga_shifted; /* also read by led.c (load progress) */
+__xdata uint32_t fpga_shifted;
 
 /* shift_cnt bytes from shift_src out to the FPGA */
 static const __xdata uint8_t * __data shift_src;
@@ -51,8 +52,18 @@ static void fpga_clocks(uint16_t n)
         uart1_byte(0xFF);
 }
 #else
-/* PD5 = DATA0, PD4 = DCLK, LSB first: 7 cycles a bit (~0.58 us at 48 MHz),
- * ~65 cycles a byte = ~185 KB/s (vendor: ~115 KB/s). */
+/* PD5 = DATA0, PD4 = DCLK, LSB first. No bit op on a port pin (a SETB/CLR/MOV
+ * on PDx is a read-modify-write of the whole port from the PINS, TRM 13.2: a
+ * PD6 misread during switching noise would latch nCONFIG low mid-stream).
+ * Every edge is a whole-byte `mov _IOD, rN` of one of four values built from
+ * the latch shadow sh_iod (PD6 forced 1, PD4 / PD5 per edge), so the latch
+ * only ever gets the shadow's bits. Per bit: rrc a; jc; mov (data, DCLK low);
+ * mov (DCLK high) = 1 + 3 + 2 + 2 = 8 cycles (the old bit ops: 7). Two copies
+ * of the 8-bit sequence (X: after a 0 bit, Y: after a 1 bit) so no path takes
+ * an extra jump. DATA0 is set 2 cycles (167 ns) before the DCLK rise and
+ * changes with the next falling edge >= 4 cycles after it (Cyclone tDSU 10 ns,
+ * tDH 0 ns). ~73 cycles a byte = ~163 KB/s (old ~185 KB/s, vendor ~115 KB/s).
+ * DCLK is left low (r2) at the end. Called from the main loop only. */
 /* __naked: sdcc cannot see which registers the asm uses and keeps caller
  * values in them across the call (found in the simulator), so everything
  * used is saved here. Called from bank 0 code only. */
@@ -63,8 +74,22 @@ static void fpga_shift(void) __naked
     push psw
     push dpl
     push dph
+    push ar2
+    push ar3
+    push ar4
+    push ar5
     push ar6
     push ar7
+    mov a, _sh_iod      ; the four IOD values, from the latch shadow
+    anl a, #0x8f        ; PD4 / PD5 / PD6 cleared ...
+    orl a, #0x40        ; ... PD6 = nCONFIG forced high
+    mov r2, a           ; DCLK 0, DATA0 0
+    orl a, #0x20
+    mov r3, a           ; DCLK 0, DATA0 1
+    orl a, #0x10
+    mov r5, a           ; DCLK 1, DATA0 1
+    anl a, #0xdf
+    mov r4, a           ; DCLK 1, DATA0 0
     mov dpl, _shift_src
     mov dph, (_shift_src + 1)
     mov r6, _shift_cnt
@@ -78,43 +103,104 @@ static void fpga_shift(void) __naked
 00002$:
     movx a, @dptr
     inc dptr
-    rrc a
-    mov _PD5, c
-    setb _PD4
-    clr _PD4
-    rrc a
-    mov _PD5, c
-    setb _PD4
-    clr _PD4
-    rrc a
-    mov _PD5, c
-    setb _PD4
-    clr _PD4
-    rrc a
-    mov _PD5, c
-    setb _PD4
-    clr _PD4
-    rrc a
-    mov _PD5, c
-    setb _PD4
-    clr _PD4
-    rrc a
-    mov _PD5, c
-    setb _PD4
-    clr _PD4
-    rrc a
-    mov _PD5, c
-    setb _PD4
-    clr _PD4
-    rrc a
-    mov _PD5, c
-    setb _PD4
-    clr _PD4
+    rrc a               ; bit 0 -> C
+    jc 00020$
+00030$:
+    mov _IOD, r2        ; DATA0 = 0, DCLK low
+    mov _IOD, r4        ; DCLK rises (data set up 2 cycles before)
+00011$:
+    rrc a               ; bit 1 -> C
+    jc 00021$
+00031$:
+    mov _IOD, r2        ; DATA0 = 0, DCLK low
+    mov _IOD, r4        ; DCLK rises (data set up 2 cycles before)
+00012$:
+    rrc a               ; bit 2 -> C
+    jc 00022$
+00032$:
+    mov _IOD, r2        ; DATA0 = 0, DCLK low
+    mov _IOD, r4        ; DCLK rises (data set up 2 cycles before)
+00013$:
+    rrc a               ; bit 3 -> C
+    jc 00023$
+00033$:
+    mov _IOD, r2        ; DATA0 = 0, DCLK low
+    mov _IOD, r4        ; DCLK rises (data set up 2 cycles before)
+00014$:
+    rrc a               ; bit 4 -> C
+    jc 00024$
+00034$:
+    mov _IOD, r2        ; DATA0 = 0, DCLK low
+    mov _IOD, r4        ; DCLK rises (data set up 2 cycles before)
+00015$:
+    rrc a               ; bit 5 -> C
+    jc 00025$
+00035$:
+    mov _IOD, r2        ; DATA0 = 0, DCLK low
+    mov _IOD, r4        ; DCLK rises (data set up 2 cycles before)
+00016$:
+    rrc a               ; bit 6 -> C
+    jc 00026$
+00036$:
+    mov _IOD, r2        ; DATA0 = 0, DCLK low
+    mov _IOD, r4        ; DCLK rises (data set up 2 cycles before)
+00017$:
+    rrc a               ; bit 7 -> C
+    jc 00027$
+00037$:
+    mov _IOD, r2        ; DATA0 = 0, DCLK low
+    mov _IOD, r4        ; DCLK rises (data set up 2 cycles before)
+00008$:
     djnz r6, 00002$
     djnz r7, 00002$
+    sjmp 00009$
+00020$:
+    mov _IOD, r3        ; DATA0 = 1, DCLK low
+    mov _IOD, r5        ; DCLK rises
+    rrc a               ; bit 1 -> C
+    jnc 00031$
+00021$:
+    mov _IOD, r3        ; DATA0 = 1, DCLK low
+    mov _IOD, r5        ; DCLK rises
+    rrc a               ; bit 2 -> C
+    jnc 00032$
+00022$:
+    mov _IOD, r3        ; DATA0 = 1, DCLK low
+    mov _IOD, r5        ; DCLK rises
+    rrc a               ; bit 3 -> C
+    jnc 00033$
+00023$:
+    mov _IOD, r3        ; DATA0 = 1, DCLK low
+    mov _IOD, r5        ; DCLK rises
+    rrc a               ; bit 4 -> C
+    jnc 00034$
+00024$:
+    mov _IOD, r3        ; DATA0 = 1, DCLK low
+    mov _IOD, r5        ; DCLK rises
+    rrc a               ; bit 5 -> C
+    jnc 00035$
+00025$:
+    mov _IOD, r3        ; DATA0 = 1, DCLK low
+    mov _IOD, r5        ; DCLK rises
+    rrc a               ; bit 6 -> C
+    jnc 00036$
+00026$:
+    mov _IOD, r3        ; DATA0 = 1, DCLK low
+    mov _IOD, r5        ; DCLK rises
+    rrc a               ; bit 7 -> C
+    jnc 00037$
+00027$:
+    mov _IOD, r3        ; DATA0 = 1, DCLK low
+    mov _IOD, r5        ; DCLK rises
+    sjmp 00008$
 00009$:
+    mov _IOD, r2        ; DCLK low, IOD = the shadow (PD4 / PD5 0, PD6 1)
     pop ar7
     pop ar6
+    pop ar5
+    pop ar4
+    pop ar3
+    pop ar2
     pop dph
     pop dpl
     pop psw
@@ -123,13 +209,16 @@ static void fpga_shift(void) __naked
     __endasm;
 }
 
+/* DATA0 high, n DCLK pulses; whole-byte IOD writes from the shadow, as above. */
 static void fpga_clocks(uint16_t n)
 {
-    PD5 = 1;
+    uint8_t lo = (uint8_t)((sh_iod & 0x8F) | 0x60); /* nCONFIG 1, DATA0 1, DCLK 0 */
+    uint8_t hi = (uint8_t)(lo | 0x10);
     while (n--) {
-        PD4 = 1;
-        PD4 = 0;
+        IOD = hi;
+        IOD = lo;
     }
+    IOD = (uint8_t)((sh_iod & 0x8F) | 0x40);       /* back to the shadow: DCLK / DATA0 low */
 }
 #endif
 

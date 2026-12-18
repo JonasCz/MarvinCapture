@@ -1,7 +1,9 @@
 # Our own FX2 firmware (`fx2fw/`): design, EP1 protocol, load procedure, review checklist
 
-Date: 2026-12-18. Status: **built and simulated, never run on hardware.** Firmware 0.3, protocol 1.2
-(front-LED engine §5a, PA3 on bus reset / SET_CONFIGURATION §5b, PC6 = VBUS on the Deluxe). Implements handoff-2026-12-17.md
+Date: 2026-12-18. Status: fw 0.2 / 0.3 run on the 700 and the 500 (§14, §15); **firmware 0.4, protocol 1.3
+built and simulated, not yet run** (PA1 = FPGA / analog power enable: POWER op §5a, the 0.3 LED engine
+removed; RMW-free FPGA loader; PA3 on bus reset / SET_CONFIGURATION §5b plus the host's raise on every
+open; PC6 = VBUS on the Deluxe). Implements handoff-2026-12-17.md
 §8.7 steps 2 ("minimal") and 3 ("full") for the 500/510/700/710 (QFN56 CY7C68013A, takeover without
 re-enumeration) and the MovieBox Deluxe (100-pin CY7C68013, original FX2, re-enumerates). Facts about the
 vendor firmware: [fx2-vendor-firmware.md](fx2-vendor-firmware.md) (700/500),
@@ -25,14 +27,11 @@ with our own register header (no fx2lib).
 | `fx2fw/src/fpga.c` | Cyclone PS loader: bit-bang (500/700) / UART1 mode 0 (Deluxe) (full only) |
 | `fx2fw/src/ports.c` | port latch shadows: the only whole-byte IOA/IOD/IOE writer (full only; review fix S1) |
 | `fx2fw/src/delay.c` | busy-wait delays |
-| `fx2fw/src/led.c` | front LED (700/510/710, full only): Timer 2 PWM ISR on PA1, state priority, EP1 LED op (§5a) |
-| `fx2fw/src/led_pat.c/.h` | LED pattern engine, pure logic (step tables, ramps, gamma), host-testable |
-| `fx2fw/tests/test_led.c` | host unit test of `led_pat.c` (tables, timing, ramps, repeat, gamma, a C model of the ISR) |
-| `fx2fw/tools/led_vector.py` | points the Timer 2 vector 0x002B of the generated `startup.asm` at `_led_isr` (LED builds only) |
+| `fx2fw/src/power.c` | FPGA / analog power enable (PA1, 500/510/700/710 full only): POWER op = the vendor `0c 01` / `0c 00` (§5a); the only code that moves PA1 (through `ports_pwr`) |
 | `fx2fw/tests/test_policy.c` | host unit test of `policy.c`, built for both boards |
 | `fx2fw/tools/mkimage.py` | .ihx -> flat `.bin` + C array; memory-map and start-up checks, XINIT/XISEG/PSEG empty (fails the build) |
-| `fx2fw/tools/static_check.py` | audits the compiled asm: which function writes ports / I2C / IFCONFIG; whole-byte IOx only via the shadow (shadow stored before the port write); no read-modify-write of IOA/IOD/IOE (byte RMW or PAx bit op anywhere; PDx bit ops only the FPGA loader's PD4-PD6, never in an ISR); the LED ISR's IOA write = `sh_ioa` with PA1 replaced; I2C last-byte read right after STOP (fails the build); `--selftest` seeds 8 violations, each must be caught |
-| `fx2fw/tools/sim_test.py` | runs an image in ucsim (`s51`) and checks start-up, EP0, alts, EP1 replies |
+| `fx2fw/tools/static_check.py` | audits the compiled asm: which function writes ports / I2C / IFCONFIG; whole-byte IOx only from the shadow (shadow stored before the port write; the FPGA loader's IOD values built from `sh_iod`, never a pin read); **no read-modify-write of IOA/IOD/IOE anywhere** (byte RMW, or a bit op on any PAx / PDx pin, the loader included); no port write in any interrupt function; PA1 (power enable): the IOA shadow stored only by `ports_init` / `ports_pwr` / `ports_write` (after `pol_keep_pwr`), `ports_pwr` called only from `power.c`; I2C last-byte read right after STOP (fails the build); `--selftest` seeds 13 violations, each must be caught |
+| `fx2fw/tools/sim_test.py` | runs an image in ucsim (`s51`) and checks start-up, EP0, alts, EP1 replies, the POWER_UP / DOWN register sequence (breakpoints at `ports_pwr` / `delay_ms`), PA1 kept by every generic write, PA1 static through an FPGA load |
 | `scripts/re/fx2_desc_extract.py` | extracts the descriptors from `ee700.bin`, emits `startup.asm` (vectors, descriptors, info block, and what sdcc would put in a C `main()` module: area order, GSFINAL jump, RAM-clear/XINIT hooks, stack), `--check`, `--verify-bin`, `--compare` |
 
 Outputs per image in `fx2fw/build/<board>-<variant>/` (git-ignored): `fx2fw.ihx`, `fx2fw.bin` (flat RAM
@@ -130,10 +129,10 @@ self-powered bit from the current-speed config's bmAttributes (700: HS 0 / FS 1,
 |---|---|---|
 | EP0 + descriptors + alts (EPxCFG/FIFO regs) | yes | yes |
 | EP1 ops | PROBE, ECHO, INFO; the others answer `NOT_BUILT` | all |
-| port / OE writes | **none** on the 500/700 (Deluxe: the cold init, §9) | only via PORT_WRITE / LINE (policy) and the FPGA loader |
+| port / OE writes | **none** on the 500/700 (Deluxe: the cold init, §9) | only via PORT_WRITE / LINE (policy), the FPGA loader and POWER (§5a) |
 | IFCONFIG | never written | **never at start-up or on alt changes** (inherited); only the IFCLK op (FPGA unconfigured) and FPGA_BEGIN with `SET_IFCLK` (nCONFIG low); 48 MHz only with PRST# held (§5) |
 | I2C | **no I2C code linked at all** | allow-list 0x4A / 0x54 / 0xF0 |
-| front LED (PA1) | none (LED op `NOT_BUILT`) | 500/700 build: LED engine, started only for PID 0212 / 0223 / 0224 (§5a); Deluxe: none |
+| FPGA / analog power (PA1) | none (POWER `NOT_BUILT`; PROBE reports the inherited state) | 500/510/700/710: POWER op (§5a); Deluxe: none (no PA1 output) |
 | PA3 on bus reset / SET_CONFIGURATION | not touched | driven high (§5b) |
 
 `static_check.py` proves the "none" rows on the compiled code: marvin56-minimal writes exactly one of the
@@ -149,11 +148,11 @@ One map per board since 0.3 (the Deluxe's CY7C68013-100AC has 8 KB main RAM, own
 | Range | Use |
 |---|---|
 | 0x0000-0x0002 | reset vector `LJMP __sdcc_gsinit_startup` |
-| 0x0003-0x005B | other 8051 vectors: `RETI` (none is enabled); **0x0043 `LJMP _usb_isr`** (INT2, no autovectoring: we write INTSETUP = 0 because the vendor left AV2EN set, which would rewrite byte 0x0045 of our jump); **marvin56-full only: 0x002B `LJMP _led_isr`** (Timer 2, `tools/led_vector.py`) |
+| 0x0003-0x005B | other 8051 vectors: `RETI` (none is enabled); **0x0043 `LJMP _usb_isr`** (INT2, no autovectoring: we write INTSETUP = 0 because the vendor left AV2EN set, which would rewrite byte 0x0045 of our jump); (0.3's Timer 2 LED vector is gone: every image keeps all other vectors RETI) |
 | 0x0060-0x01AF | descriptor block, vendor addresses (INT6 vector 0x0063 lies inside, never enabled — same as the vendor image) |
 | 0x01B0-0x01CF | **host info block** (32 bytes, §8) |
 | 0x01D0-0x1DFF (Deluxe) / 0x01D0-0x3DFF (500/700) | code (sdcc HOME/GSINIT/CSEG/CONST; `-Wl-bHOME=0x01D0` keeps relocatable code off the absolute areas — the linker does **not** avoid them by itself, found 2026-12-18) |
-| 0x1E00-0x1FFF (Deluxe) / 0x3E00-0x3FFF (500/700, since 0.3) | xdata variables (`--xram-size 0x200`; Deluxe 136 bytes used, marvin56-full 200) |
+| 0x1E00-0x1FFF (Deluxe) / 0x3E00-0x3FFF (500/700, since 0.3) | xdata variables (`--xram-size 0x200`; 136 bytes used in both full images) |
 | 0xE000-0xE1FF | unused (scratch RAM; the host loader may use it, we don't) |
 | IRAM | registers, data, stack (>= 178 bytes free in full) |
 
@@ -161,39 +160,31 @@ Image sizes (what the host writes, `pinnacle_fx2_download`, 512-byte blocks from
 
 | Image | Bytes | Limit |
 |---|---|---|
-| marvin56-full | 8410 (LED engine ~1.1 KB) | 15872 (0x3E00, FX2LP) |
-| marvin56-minimal | 3173 | 15872 |
-| deluxe-full | 7499 (181 B left) | 7680 (0x1E00) |
-| deluxe-minimal | 3298 | 7680 |
+| marvin56-full | 7971 | 15872 (0x3E00, FX2LP) |
+| marvin56-minimal | 3213 | 15872 |
+| deluxe-full | 7543 (137 B left) | 7680 (0x1E00) |
+| deluxe-minimal | 3316 | 7680 |
 
-(Firmware 0.3. Before the LED engine: 7280 / 3161 / 7457 / 3286.) **Two maps since 0.3:** the 500/510/700/710
-(FX2LP CY7C68013A, 16 KB) build has code up to 0x3DFF and xdata at 0x3E00-0x3FFF (`--ram-top 0x4000`); the
-Deluxe (original FX2, 8 KB) keeps code up to 0x1DFF and xdata at 0x1E00-0x1FFF. Moved for the LED engine,
-which exists only in the marvin56-full image; the host already loads up to 0x4000 for these units
-(`PINNACLE_FX2RAM_CODE_END_LP`). Deluxe full headroom: 181 bytes (`--opt-code-size` did not shrink anything,
-checked 2026-12-18); past that: split or drop there.
+(Firmware 0.4. 0.3 with the LED engine: 8410 / 3173 / 7499 / 3298.) **Two maps since 0.3:** the
+500/510/700/710 (FX2LP CY7C68013A, 16 KB) build has code up to 0x3DFF and xdata at 0x3E00-0x3FFF
+(`--ram-top 0x4000`); the Deluxe (original FX2, 8 KB) keeps code up to 0x1DFF and xdata at 0x1E00-0x1FFF.
+marvin56-full (power op, the two-copy RMW-free shift loop) is still over 0x1E00, so the split stays; the
+host loads up to 0x4000 for these units (`PINNACLE_FX2RAM_CODE_END_LP`). Deluxe full headroom: 137 bytes
+(`--opt-code-size` did not shrink anything; the lever there stays the host queue depth).
 
-`mkimage.py` fails the build if the image passes the code limit, xdata leaves its window or the part's RAM
-(`--ram-top`: 0x2000 Deluxe, 0x4000 FX2LP), code overlaps the descriptor or info block, the image does not start with LJMP (the core's
-`pinnacle_fx2_validate`), or the stack has < 32 bytes. The image never contains xdata or anything at
-0xE000+; xdata is initialised by the sdcc start-up.
+## 5. EP1 protocol (version 1.3) — for the host implementation
 
-**Owner's question (2026-12-18): can the spare RAM (12 KB on the A part, ~1 KB on the Deluxe) buffer
-packets when the host stalls? And does the Deluxe have less than 4 KB of endpoint buffer?** The endpoint
-buffers are separate silicon: both the FX2 and the FX2LP have the same 4 KB of endpoint RAM (8 x 512) next
-to the 8 / 16 KB main RAM, so the Deluxe has the same 4 KB of FIFO. Main RAM as an overflow buffer does not
-work for streaming: in AUTOIN slave-FIFO mode the data goes FPGA -> endpoint buffer -> USB without the 8051;
-to park a packet in main RAM the 8051 must copy it (MOVX with the two autopointers is ~4-5 instruction
-cycles a byte = ~2.5 MB/s at best, and the FIFO must be switched to manual commit), which is below the DV
-rate (3.6 MB/s) and far below raw analog. And it would add at most ~9 KB = ~2.5 ms at DV, while the host
-transfer queue already covers ~0.5 s (handoff §8.7). The lever stays the host queue depth.
-
-## 5. EP1 protocol (version 1.2) — for the host implementation
+**1.3 vs 1.2 (firmware 0.4, 2026-12-18; no compatibility kept).** (a) The LED op 46 and `FX2FW_FEAT_LED`
+(b5) are **removed** (op 46 answers `UNKNOWN_OP`, the host guard refuses it): PA1 is the FPGA / analog
+power enable, not an LED (§5a; the 0.3 PWM on PA1 browned out the FPGA, §15.1). (b) New op `48 POWER`
+(§5a) and feature bit b6 `FX2FW_FEAT_POWER`. (c) PROBE gains data[20] = power state (reply 24 bytes).
+(d) While the power is not on, LINE, PORT_WRITE, IFCLK and FPGA_BEGIN answer `STATE`. (e) PA1 and its OE
+bit stay out of every generic write (LINE 5 `BAD_ARG`, PORT_WRITE bit 1 `REFUSED`, as in 1.2).
 
 **1.2 vs 1.1 (firmware 0.3; app, firmware and bitstreams ship together, owner: no compatibility kept).**
-(a) New op `46 LED` (§5a); PROBE feature bit b5 `FX2FW_FEAT_LED` = the LED engine runs on this unit.
+(a) New op `46 LED` (removed again in 1.3); PROBE feature bit b5 `FX2FW_FEAT_LED`.
 (b) PA1 is no longer host-writable on any board: LINE 5 (`aux`) answers `BAD_ARG`, PORT_WRITE of IOA/OEA
-bit 1 `REFUSED` (the LED engine owns PA1 on the 700/510/710; on the 500 it is never driven). (c) PROBE usb
+bit 1 `REFUSED` (1.3: PA1 is the power enable, moved only by POWER). (c) PROBE usb
 flag b3 renamed `FX2FW_USBF_VBUS` (was `EXT_POWER`, same bit): Deluxe PC6 is the USB 5 V rail through a
 divider (owner measured 2026-12-18), not the power brick; informational. (d) PA3 is driven high on a USB bus
 reset and on SET_CONFIGURATION (§5b).
@@ -230,10 +221,10 @@ changed), `05 NACK` (I2C), `06 BUS` (I2C bus error / timeout ~50 ms), `07 STATE`
 
 | op | name | request args | reply data (after status) | variants |
 |---|---|---|---|---|
-| F8 | PROBE | — | 20 bytes: `'M' 'C' 'F' 'W'`, proto major (1), minor (1), fw major, minor, variant (0 min / 1 full), board (0 marvin56 / 1 deluxe), usb flags (b0 high speed, b1 configured, b2 VBUS sense present (Deluxe), b3 VBUS present (Deluxe PC6 high)), configuration, alt, alt mask, features (b0 ports, b1 I2C, b2 FPGA, b3 IFCLK, b4 IFCLK at FPGA load, b5 LED engine running), FPGA state, IFCONFIG, I2CTL, CPUCS, REVID — reply length 23 | both |
+| F8 | PROBE | — | 21 bytes: `'M' 'C' 'F' 'W'`, proto major (1), minor (1), fw major, minor, variant (0 min / 1 full), board (0 marvin56 / 1 deluxe), usb flags (b0 high speed, b1 configured, b2 VBUS sense present (Deluxe), b3 VBUS present (Deluxe PC6 high)), configuration, alt, alt mask, features (b0 ports, b1 I2C, b2 FPGA, b3 IFCLK, b4 IFCLK at FPGA load, b6 POWER op), FPGA state, IFCONFIG, I2CTL, CPUCS, REVID, power state (1.3: 0 off, 1 on, 2 unknown = PA1 not driven, ff n/a = Deluxe) — reply length 24 | both |
 | 47 | ECHO | 0..61 bytes | the same bytes | both |
 | 45 | INFO | — | the 32-byte host info block (§8) | both |
-| 46 | LED | `kind` `flags` `repeat` [data]: kind 0 AUTO, 1 BUILTIN (data = pattern id 0..7), 2 RAW (data = 1..29 steps of 2 bytes), 3 STATUS; 5..63 bytes (§5a) | 4 bytes (OK only): running pattern, host pattern (ff = none), level, state bits (b0 suspended, b1 I2C bus error, b2 data flowing) | full, 700/510/710 (else `NOT_BUILT`) |
+| 48 | POWER | `action`: 0 DOWN, 1 UP, 2 STATUS (3-byte request; §5a) | 5 bytes (every status the op reaches): power state, IOA latch, OEA, IOD latch, OED. UP replies after the 250 ms settle; `STATE` outside alt 0 or during a load | full, 500/510/700/710 (else `NOT_BUILT`) |
 | 40 | PORT_READ | — | 7 bytes: IOA, IOD, OEA, OED, IOE, OEE, IOC (the last three 0 on the 500/700) | full |
 | 41 | PORT_WRITE | `n`, then n x (`port` `mask` `value`), n = 1..20, length must be 3 + 3n | as PORT_READ, after the writes | full |
 | 42 | LINE | `line` `level` (0 low, 1 high, 2 float = OE off) | as PORT_READ | full |
@@ -250,7 +241,7 @@ changed), `05 NACK` (I2C), `06 BUS` (I2C bus error / timeout ~50 ms), `07 STATE`
 
 Opcodes 40-64 deliberately avoid the vendor's (01-09, 0c, 80, 81, e0): a command sent to the vendor
 firmware by mistake is ignored by it. **PROBE shares F8 with the vendor's version op**: send `f8 <tag>`;
-the vendor replies 2 bytes (`f8 65` 700/500, `f8 6f` Deluxe), ours 23 bytes starting `f8 <tag> 00 'MCFW'`.
+the vendor replies 2 bytes (`f8 65` 700/500, `f8 6f` Deluxe), ours 24 bytes starting `f8 <tag> 00 'MCFW'`.
 That is how the host tells the firmwares apart after a replug.
 
 **Ports and lines (full).** PORT_WRITE checks the whole list first (all-or-nothing) against
@@ -259,13 +250,14 @@ That is how the host tells the firmwares apart after a replug.
 
 | | IOA | IOD | OEA | OED | IOE/OEE/IOC |
 |---|---|---|---|---|---|
-| 500/510/700/710 | 0x08 (PA3; PA1 = LED engine since 1.2) | 0x0F (PD0-PD3) | 0x08 | 0x0F | — |
+| 500/510/700/710 | 0x08 (PA3; PA1 = power enable: POWER op only) | 0x0F (PD0-PD3) | 0x08 | 0x0F | — |
 | Deluxe | 0x08 (PA3) | 0xFF (PD4-7 are unknown mode lines there) | 0x08 | — (stays 0xFF) | — |
 
 So on the 500/700 **PD6 = nCONFIG, its OE and PD4/PD5 (DCLK/DATA) can only change through FPGA_BEGIN**,
 and the inputs PA0 (CONF_DONE) / PD7 (nSTATUS) can never be made outputs. Lines (LINE op): 0 SAA7113 CE
 PD0, 1 0x54 reset PD1, 2 **PRST# PD2** (1 = released), 3 codec reset PD3, 4 FPGA I2C-block reset PA3
-(**1 = held**), 5 PA1 (since 1.2 absent on both boards -> BAD_ARG: the LED engine's). LINE drives latch then OE.
+(**1 = held**), 5 PA1 (since 1.2 absent on both boards -> BAD_ARG; 1.3: the power enable). LINE drives latch then OE.
+1.3: LINE / PORT_WRITE / IFCLK / FPGA_BEGIN answer `STATE` while the power is not on (`pol_needs_power`).
 
 **IFCLK and the FW3226 (full; owner 2026-12-18).** IFCLK is also the FW3226's PCI clock (PCLK, max 33 MHz;
 measured: fpga-own-design.md §2.1) and the clock the running FPGA image was built for (vendor 30 MHz,
@@ -284,10 +276,13 @@ made from shadow latches (`ports.c`) and never from a read. 500/700: initialised
 pin values, every bit **unknown until written** (an OE = 0 bit reads whatever the pin floats at); Deluxe:
 the cold-init constants. An OE bit is never set (0 -> 1) without first latching the port from the shadow,
 so a newly driven pin drives the shadow value. PORT_WRITE / LINE compute from the shadow; PORT_READ still
-reports the pins. On the 500/700 every IOD byte write has bit 6 (nCONFIG) = 1; FPGA_BEGIN drives it low
-(single-bit write). If the takeover lands inside the vendor's own nCONFIG-low window (between `0c 01` and
-op 05), the first whole-byte IOD write releases nCONFIG (harmless: CONF_DONE stays low). Triples with
-mask 0 write nothing.
+reports the pins. On the 500/700 every `ports_write` IOD byte has bit 6 (nCONFIG) = 1; FPGA_BEGIN and
+POWER drive it low through `ports_iod_raw` (a whole byte from the shadow, no bit op: 0.4 has **no bit op
+on any port pin**, static_check). If the takeover lands inside the vendor's own nCONFIG-low window
+(between `0c 01` and op 05), or after our POWER_UP (which leaves it low, as the vendor), the first
+`ports_write` IOD releases nCONFIG (harmless: CONF_DONE stays low). PA1's shadow bit starts as the
+inherited level and `ports_write` keeps it and OEA.1 whatever it is given (`pol_keep_pwr`); only
+`ports_pwr` (POWER) changes them. Triples with mask 0 write nothing.
 
 **I2C (full).** 8-bit addresses 0x4A/0x4B, 0x54/0x55, 0xF0/0xF1 only (`I2C_ALLOW_*` build switches); the
 range 0xA0-0xAF is refused twice (allow-list and again at the START), a compile-time `#error` stops an
@@ -309,132 +304,87 @@ FPGA_STATUS until remaining == 0
 FPGA_END clocks                      -> extra DCLKs, then CONF_DONE; OK iff CONF_DONE high
 ```
 
-500/700: PD5 = DATA0, PD4 = DCLK, LSB first, ~7 instruction cycles a bit, ~185 KB/s (~0.4 s for the
-78 KB vendor-size `.rbf`; vendor ~115 KB/s). Deluxe: UART1 mode 0 at CLKOUT/4, ~1 MB/s, TI wait bounded.
+500/700: PD5 = DATA0, PD4 = DCLK, LSB first. **0.4: no bit ops** (a SETB/CLR/MOV on a PDx pin is a
+read-modify-write of all of port D from the pins, TRM 13.2: a PD6 misread in switching noise would latch
+nCONFIG low mid-stream). Every edge is a whole-byte `mov _IOD, rN` of one of four values built from
+`sh_iod` (PD6 forced 1, PD4 / PD5 per edge); two copies of the 8-bit sequence (after a 0 bit / after a
+1 bit) so no path pays an extra jump: 8 cycles a bit (0.3: 7), ~73 a byte, **~163 KB/s** (0.3 ~185 KB/s,
+vendor ~115 KB/s; ~0.5 s for the 78 KB `.rbf`). DATA0 is set 2 cycles (167 ns) before the DCLK rise and
+changes with the next falling edge >= 4 cycles after it (Cyclone tDSU 10 ns, tDH 0 ns). PA1 is not
+touched during a load (sim: PA1 static through BEGIN / DATA / END). **PA3 during a load:** the vendor loads
+with PA3 = 0 (its `0c 01` releases it), ours may load with PA3 high (raised on SET_CONFIGURATION, bus reset
+and by the host on every open). That does not matter: PA3 is an input of the FPGA design (its I2C block
+reset), and while nCONFIG is low / the FPGA configures there is no design; the Cyclone's user I/O are
+tri-stated with weak pull-ups until CONF_DONE + init, so PA3 high is just a level on an unused pad. Deluxe: UART1 mode 0 at CLKOUT/4, ~1 MB/s, TI wait bounded.
 `clocks` (guess): the Cyclone needs DCLK edges after CONF_DONE only with some init settings — 16-300 is
 harmless; measure.
 
-## 5a. Front LED (protocol 1.2, firmware 0.3; owner 2026-12-18)
+## 5a. FPGA / analog power: PA1 and the POWER op (protocol 1.3, firmware 0.4)
 
-The vendor firmware just holds the LED on. Ours shows states with PWM patterns, without touching the USB
-path. **Where:** PA1 drives the front LED through a transistor (board-unknowns.md, 700), **active low**
-(guess from the vendor states: PA1 = 0 while running = "on solid", 1 at boot / after `0c 00`; confirm on
-the 700). Board families (owner): 500; 700; 510 / 710 (**the 510 is a 710 without the video-out parts**).
-The 700, 510 and 710 have the LED, the 500 has none; they share one image, so `led_start` starts the
-engine only when the RAM descriptor's idProduct (patched by the host per unit, §8) is **0x0212, 0x0223 or
-0x0224**; on the 500 (0x0213) Timer 2 is stopped (`led_start` clears ET2 and T2CON on every unit before the
-PID check, not relying on reset values) and **PA1 is never changed**: whole-byte IOA writes (LINE fpga-blk,
-`pa3_hold`) latch the shadow, whose PA1 bit is deliberately the takeover pin level (an output there, so the
-same level the vendor left). The Deluxe's LED hangs on a power rail (owner checked): compiled out there. The minimal image has no
-engine either (it writes no port). OEA is never written by the engine (the vendor leaves PA1 an output).
+**Finding (2026-12-18, 700, A/B in one plug cycle; §15.1):** FX2 **PA1 is the power enable of the FPGA
+and the analog section, active low** (PA1 = 0 -> powered). The front LED only shows that rail, so it is
+**not separately controllable** on the 700 (510 / 710: unknown, owner to confirm; the 500 has no LED; PA1
+is taken as the power enable on all four, one image, a guess outside the 700). The vendor: boot PA1 = 1
+(off), `0c 01` (0x11B3) powers up, `0c 00` (0x13EB) powers down. The 0.3 LED engine's PWM on PA1
+browned out the FPGA (CONF_DONE dropped, nSTATUS low), so 0.4 removes it (code, op 46, the core's
+app-state table, `fw-led`). The Deluxe's LED hangs on a power rail and its PA1 is no output: no POWER op.
 
-**Two halves, so nothing on the USB path waits for the LED:**
+**Rules (firmware, `power.c`, `ports.c`, `ep1.c`):** PA1 and OEA.1 change only in `ports_pwr`, called
+only from `power.c` (static_check); every other IOA / OEA write keeps them (`pol_keep_pwr`); no ISR writes
+any port. The **takeover never moves PA1**: `power_init` reads the state from OEA and the inherited latch
+(PROBE data[20]). While the power is not on (OFF, or UNKNOWN = PA1 not driven), LINE, PORT_WRITE, IFCLK
+and FPGA_BEGIN answer `STATE` (nothing driven into unpowered chips), and `pa3_hold` (bus reset /
+SET_CONFIGURATION) only latches PA3 (vendor boot state: PA3 latch 1, OEA 0x02). UP / DOWN answer `STATE`
+outside alt 0 (streaming) or while a load is active; UP when on, DOWN when off: OK, nothing changed.
 
-1. **Timer 2 ISR, 10 kHz** (vector 0x002B, `led_isr`, hand-written asm): first-order delta-sigma
-   `acc += duty; PA1 = !carry`, plus an 8 ms tick flag (÷80). 15 instructions, only ACC/PSW, its own
-   direct bytes and IOA: interrupt entry (LCALL 4 + LJMP 4 cycles) + body 30 cycles = **~38 cycles = 3.2 µs**
-   (+5 on tick passes), i.e. **~3.2 % of the 8051** (12 M cycles/s at 48 MHz). Timer 2 set up explicitly:
-   T2CON 04 (16-bit auto-reload), CKCON.T2M = 0 (CLKOUT/12, MD bits kept), RCAP2 = 65536 - 400.
-   **PA1 is written as a whole IOA byte from the shadow**: `mov a,_sh_ioa; mov acc.1,c; mov _IOA,a`, never
-   `mov PA1,c`: IOx reads return the pins (TRM 13.2), so a bit op re-latches PA0/PA2-PA7 from their pins
-   10,000 times a second (review of 0.3: PA3 floated between `ports_write`'s `IOA = sh_ioa` and `OEA = v`
-   would be latched at its floating level, then driven low while the shadow says high). The ISR only reads
-   `sh_ioa`; `ports_write` stores the shadow before the port (`static_check` checks the order), so an ISR
-   pass lands either before the store (the main loop's IOA write follows and wins) or after it (it writes
-   the new shadow): never a stale shadow over a newer write. The shadow's PA1 bit on the 700/510/710 is
-   LED off (`led_start`): a main-loop IOA write shows it until the next ISR pass (<= 100 µs, invisible).
-   From the first ISR pass the whole IOA latch equals the shadow (`led_start` marks all IOA bits known). Delta-sigma instead of PWM:
-   the pulses are spread (duty d/256 gives d evenly spaced pulses per 25.6 ms), so even dim levels flicker
-   at >= 100 Hz from duty 4 up; the dimmest level used (suspend, duty 9) pulses at ~350 Hz.
-2. **`led_poll`** from the main loop, once per tick (8 ms): picks the pattern by priority, steps the
-   engine (`led_pat.c`), writes one duty byte the ISR reads (atomic byte, no lock). A few hundred cycles
-   every 8 ms, no waits, no I2C, no EP0/EP1 access.
+**POWER_UP** = the vendor `0c 01`. Vendor (disassembly of `ee700.bin` 0x11B3, and the readback in §15.1:
+IOD 03, IOA 74, OEA 8a, OED 7f, IFCONFIG a3, 253 ms): IFCONFIG = 0xA3; OEA = 0x8A; OEB = 0; OED = 0x7F;
+PD2 = 0, PA3 = 1, PD0 = PD1 = PD3 = 0, **PA1 = 0**, PD4 = PD5 = PD6 = 0; `EZUSB_Delay(250)` (0x10EE with
+R6:R7 = 0x00FA; the "~150 ms" in fx2-vendor-firmware.md §6 was wrong); PA3 = 0, PD0 = 1, PD1 = 1. Ours, latch
+before driver:
 
-**USB safety argument.** The streaming data never passes the CPU (AUTOIN/AUTOOUT slave FIFOs). The USB ISR
-(INT2) only sets flags; its latency grows by at most one LED ISR (3.2 µs, same priority, both short), and
-the work it flags runs in the main loop on a millisecond scale (EP0 has a 500 ms / 5 s host timeout). The
-main loop loses ~3.2 % (FPGA EP2 load ~3.2 % slower; delays in `delay.c` are minimums and stay minimums).
-A blocked main loop (an FPGA shift of 512 bytes ~2.8 ms, a 61-byte I2C write ~6 ms) only delays the
-pattern; the PWM itself keeps running. Nothing in the engine touches endpoint, FIFO or interface
-registers except one **read-and-clear of EPIRQ bits EP2/EP6** (never enabled as interrupts; we use no
-EPIRQ bit anywhere else) and one read of USBFRAMEL.
+1. IOD latch: PD0-PD6 low (PRST#, SAA CE, encoder and codec resets held, DCLK / DATA0 low, **nCONFIG low**:
+   the FPGA stays unconfigured while its rails come up), PD7 as it was
+2. PA3 latch high, then OEA.3 on (FPGA I2C block held)
+3. OED = 0x7F (the vendor value: PD0-PD6 driven)
+4. **PA1 = 0** (latch, then OEA.1)
+5. `delay_ms(POWER_SETTLE_MS)` = 250 ms (the vendor's delay; the EP1 reply waits for it, the host waits
+   `power_settle_ms` = 250 ms more)
+6. PD0 / PD1 released (SAA7113 CE, ADV717x reset), as the vendor
 
-**Firmware states (priority, highest first):**
+On purpose different: IFCONFIG is not written (FPGA_BEGIN sets the image's IFCLK while nCONFIG is low,
+PRST# held: the interlock); PA3 stays high (§5b; `LINE fpga-blk low` releases it); OEA PA7 (FLAGD, an
+alternate function) and OEB (port B = FD in FIFO mode) are not touched. nCONFIG stays low until
+FPGA_BEGIN, as the vendor keeps it low until its op 05. Sim: breakpoints at `ports_pwr` and `delay_ms`
+show steps 1-3 done before PA1 = 0, the 250 ms argument, PD0 / PD1 only after the delay.
 
-| State | Detected by | Pattern |
-|---|---|---|
-| USB suspend | no new SOF (USBFRAMEL unchanged) for 3 ticks (24 ms; USB says > 3 ms idle) | DIM: steady, level 48 (duty 9/256 = 3.5 %) |
-| FPGA load failed | `fpga_state == ERROR` (nSTATUS timeout, CONF_DONE low); cleared by the next load | ERR_FPGA: 3 fast blinks (80 ms), 0.8 s pause |
-| I2C bus error | last I2C op answered `BUS`; cleared by the next I2C op that gets through (OK / NACK) | ERR_I2C: 2 fast blinks, 0.8 s pause |
-| FPGA load running | `fpga_state == ACTIVE` | LOAD: pulse whose rate follows the bytes shifted: slew 3 + bytes/4 KB (max 31) per tick, ~1.2 s per pulse at the start to ~0.13 s at ~110 KB |
-| host pattern | LED op BUILTIN / RAW | the host's (until AUTO, a bus reset, or its repeat count) |
-| streaming alt (1-3) | `usb_alt != 0` | ON with activity dips |
-| no host request for ~10 s (also right after the takeover) | EP1 requests reset a 256 ms counter | BREATHE: 16..255..16, ~4 s |
-| otherwise | | ON (as the vendor) |
+**POWER_DOWN** = the vendor `0c 00` (0x13EB: IFCONFIG = 0xDF; PD2 = 0, PA3 = 1, PD0 = PD1 = PD3 = 0;
+OEA = 0x02, OEB = 0, OED = 0; PA1 = 1), outputs safe first: (1) PD0-PD6 latched low (PRST# held, nCONFIG
+low = FPGA unconfigured), (2) PA3 latch high, (3) IFCONFIG = 0xDF (IFCLK not driven out: no clock into a
+dead FPGA / FW3226; PRST# already held), (4) OED = 0, OEA PA3 / PA7 off (nothing driven into the unpowered
+parts), (5) **PA1 = 1**; loader state IDLE.
 
-**Activity dips** (built-in for the streaming alt, flag `FX2FW_LED_F_DIPS` for host patterns): every 32nd
-tick on which EPIRQ showed an EP2/EP6 packet, the output drops to a quarter for 3 ticks (24 ms): a calm
-~4 Hz flicker while data flows, steady when it stops. **Guess:** that EPIRQ latches in AUTOIN/AUTOOUT mode
-with EPIE = 0 (TRM: IRQ bits latch independent of the enables); if not, there are simply no dips.
+**POWER cycle = hardware reset without a replug** (owner idea 2026-12-18): DOWN, the rail off for
+`off_ms` (default `PINNACLE_FX2FW_POWER_OFF_MS` = 500 ms, a guess: long enough for the rails to
+discharge), UP. Resets the FPGA and the analog section (a stuck FPGA after `FPGA_FAIL`, nSTATUS low); the
+FPGA is unconfigured afterwards. Host-side sequence (`pinnacle_fx2fw_power_cycle`), no firmware op. A
+vendor-restore (writes the vendor C2 image back into RAM; planned separately) should call
+`pinnacle_fx2fw_power_down` first to cut the rail too.
 
-**Pattern engine** (`led_pat.c`, host-tested): a pattern is a table of 2-byte steps `(level, ctl)`; level is
-perceptual 0..255, the duty is `level² / 256` (one 8×8 MUL; at least 1 for a non-zero level). ctl 01-7f:
-jump to level, hold ctl ticks; 81-ff: ramp toward level by ctl & 7f per tick from wherever the level is,
-show the target one tick, next step; 80: ramp at the dynamic rate (FPGA load); 00: end of table (loops;
-`repeat` loops then hands back). No division anywhere. Tables are read through one `__xdata` pointer, the
-built-in ones too: the FX2's RAM is one memory seen as code and data (usb.c reads the descriptors the same
-way); the simulator copies the image into xram for that. Built-in patterns (ids in `fx2fw_proto.h`): 0 OFF,
-1 ON, 2 BREATHE, 3 BLINK (0.5 s), 4 HEARTBEAT (~1 s lub-dub), 5 WARN (on, two quick dark flicks every
-~0.76 s), 6 WAVE (fast soft wave 0x50..0xff, ~0.37 s), 7 DIM — the host may set 0..7 — and the firmware's
-8 LOAD, 9 ERR_FPGA, 10 ERR_I2C; 11 is kept free (identify: dropped for now, owner 2026-12-18); 15 = the
-host's RAW table.
+**Host (core, `pinnacle_fx2fw.c/.h`):** `pinnacle_fx2fw_power(c, action, st)`, `_power_up` (STATUS first:
+already on = no UP, no wait; else UP + `power_settle_ms`), `_power_down`, `_power_cycle(c, off_ms, st)`,
+`_has_power` (PROBE `FX2FW_FEAT_POWER`), `_power_name`; PROBE `power`. **`pinnacle_fx2fw_load_image`
+powers up first** when the unit has the op and the power is not on (a cold unit: the vendor boot leaves
+PA1 = 1, loads then time out with nSTATUS low, §15.1). CLI: `MarvinFpgaTool fw-power up|down|status|cycle
+[--off-ms N]`; `fw-probe` prints the state.
 
-**LED op** (`46`): `[46 tag kind flags repeat data..]`. kind 0 AUTO (drop the host pattern), 1 BUILTIN
-(data = id < 8, 6 bytes), 2 RAW (1..29 steps, no ctl 00, the firmware appends the end marker; checked
-before raw[] is touched, since it may be running), 3 STATUS. Reply (OK only) 4 bytes: running id (ff right
-after a change: it restarts at the next tick, also for the same id), host id (ff = none), level, state bits.
-`NOT_BUILT` = no engine on this unit. A host pattern survives until AUTO, a new pattern, its repeat count,
-or a USB bus reset (a stale "capturing" after an app crash ends with the next replug / re-open).
-
-**Host side** (`src/core/pinnacle_fx2fw.c/.h`): `pinnacle_fx2fw_led()`, `_led_pattern()`, `_led_raw()`,
-`_has_led()` (PROBE `FX2FW_FEAT_LED`), host checks mirroring the firmware (ERR_ARG, nothing sent); the
-**app-state policy table** in the core, `pinnacle_fx2fw_led_app_state(c, PINNACLE_LED_APP_*)`, sends nothing
-on a unit without the engine:
-
-| App state | LED |
-|---|---|
-| idle | AUTO (firmware: on while the host talks, breathe after ~10 s quiet, its own load/error/suspend) |
-| capture | ON + dips |
-| capture with errors | WARN + dips |
-| playout | WAVE + dips |
-| deck winding / seeking | BLINK |
-| notice (e.g. capture finished) | HEARTBEAT × 3, then back |
-
-Not wired into the session engine yet (the app still runs the vendor firmware); `MarvinFpgaTool fw-led
-off|on|breathe|blink|heartbeat|warn|wave|dim|auto|status|app STATE|raw LEVEL CTL [..] [dips] [repeat N]`.
-
-**Cost:** marvin56-full +1.1 KB (led.c ~0.6 KB, led_pat.c ~0.3 KB + 85 B of tables, ep1/usb hooks), 19
-bytes direct RAM + 1 bit, 64 bytes xdata, stack 133 B left; minimal / Deluxe images: +12 B each (the length rule of
-the new op; they answer `NOT_BUILT`). **Tests:** `fx2fw/tests/test_led.c` (every table: starts, ends,
-periods, blink counts of the two error patterns, ramps one level a tick, the dynamic rate 3 vs 31, repeat
-count, RAW semantics, monotonic gamma, and a C model of the ISR: exactly d lit periods of 256 for every
-duty, gaps <= 256/d + 1); `sim_test.py` (s51, real ISR on the real image): vector 0x002B = LJMP
-`_led_isr`, Timer 2 running (T2CON 04, ET2), PA1 lit in exactly 254 / 127 / 9 of 256 ISR periods for host
-ON / a RAW level 0xB5 / the suspend DIM (no SOF), the other IOA bits never move, the LED op's argument
-refusals, ECHO and GET_DESCRIPTOR answered with the timer interrupt running, PID 0213: PA1 untouched,
-Timer 2 off (also when T2CON / ET2 start non-zero), `NOT_BUILT`, no `FEAT_LED`; PID 0223 / 0224: engine on;
-CKCON.T2M cleared from 1 (MD bits kept); AUTO / STATUS longer than 5 bytes refused (as the host).
-**IOA latch vs pins** (review of 0.3): `sim_test.py led_latch_case` holds PA3's pin low outside (s51
-port = latch AND outside pins), forces the ISR (TF2) exactly between `pa3_hold`'s `IOA = sh_ioa` and
-`OEA = v`: the latch keeps PA3 = 1 while the pin reads 0, then drives it; a stray latch bit (PA5) is put
-back to the shadow by the next pass (fails with the old `mov PA1,c`). s51's bit ops read the latch, so
-the FX2 pin-read hazard itself is shown by `fx2fw/tests/test_ports_isr.c`, a model with FX2 semantics
-(pin = OE ? latch : outside): every interleaving of ISR passes with `pa3_hold` (and a lone LINE write)
-leaves PA3 latched and driven high with the shadow ISR; the old bit-op ISR and a port-before-shadow
-`ports_write` fail. The sim's CONF_DONE changes now go through the outside pins (the ISR rewrites the
-latch). `static_check.py`: no IOA RMW anywhere, IOA written by the ISR only as `sh_ioa` with PA1
-replaced, `--selftest`; host client tests (`test_fx2fw_client.c`: op layouts, host refusals, the policy table,
-a 500 / minimal / Deluxe unit sends nothing).
+**Tests:** `test_policy` (PA1 never host-writable, `pol_keep_pwr` keeps it, `pol_pwr_state`, exactly
+LINE / PORT_WRITE / IFCLK / FPGA_BEGIN need the power); `sim_test` power cases (cold vendor state: takeover
+leaves PA1, ops refused, SET_CONFIGURATION only latches PA3, the UP / DOWN sequences above, a load keeps
+PA1 static, DOWN refused in alt 3) and PA1-keep cases (LINE, PORT_WRITE, SET_CONFIGURATION, bus reset keep
+the inherited PA1 and OEA.1, powered and undriven); `static_check` (PA1 shadow / `ports_pwr` rule, no port
+write in any ISR, no bit op on any port pin); `test_fx2fw_client` (op layout, host refusals, load_image
+powers up and waits, cycle timing, DOWN refused while streaming, PA3 raised on open but not when off).
 
 ## 5b. PA3 on bus reset and SET_CONFIGURATION (owner 2026-12-18; full images)
 
@@ -445,7 +395,11 @@ FPGA images clear their outputs (aplay PIXOE and AC-link, the dv layer) while PA
 re-opened host never leaves an image driving. **Never on SET_INTERFACE** (alts never move pins, the
 earlier rule stays) and **not at the takeover itself** (`usb_start`): the running image may be mid-operation
 and the takeover must not glitch anything; the host's SET_CONFIGURATION right after the load (§8 step 6)
-raises it, and the host lowers it with `LINE fpga-blk low` before streaming. OEA.3: the vendor leaves it on
+raises it, and the host lowers it with `LINE fpga-blk low` before streaming. **On macOS the
+SET_CONFIGURATION never reaches the firmware** (IOKit answers an unchanged configuration itself, §15.2), so
+**the host raises PA3 itself on every open of our firmware** (`pinnacle_fx2fw_open`: drain, PROBE, LINE
+fpga-blk high, before anything else; also the takeover's last step) — except while the power is off (then
+only the firmware's latch, nothing driven). The firmware's bus-reset raise stays. OEA.3: the vendor leaves it on
 after `0c 01` (0x8A) but off at its boot (0x02) — `pa3_hold` turns it on in both cases; the Deluxe cold init
 already drives PA3 high (OEA 0x88). The minimal images do not do this (they write no port; Deluxe minimal:
 only the cold init). Sim (both full images): PA3 stays as inherited at the takeover (OEA untouched),
@@ -496,10 +450,10 @@ SET_INTERFACE 2/3, LINE codec-reset high, LINE FPGA-block-reset low, LINE PRST# 
 4. Pending USB interrupts: a SETUP that arrived while the 8051 was held (SUDAV) is **kept** and answered
    (unless it is the core's own 0xA0 request: dropped); everything read is cleared (EXIF.4, USBIRQ =
    the value read, so a request arriving meanwhile stays pending; EPIRQ). Then USBIE, EUSB, EA.
-5. LED engine (marvin56-full): Timer 2 started only for PID 0212 / 0223 / 0224 (§5a); PA3 is **not**
-   raised here (§5b).
-6. Main loop: USB events (ISR only flags them), EP1, FPGA EP2 drain, LED tick. Suspend is not entered (no
-   low-power mode; the LED shows it dim).
+5. Power state read from OEA / the IOA latch (`power_init`, full 500/700; PA1 never written here); PA3 is
+   **not** raised here (§5b).
+6. Main loop: USB events (ISR only flags them), EP1, FPGA EP2 drain. Suspend is not entered (no
+   low-power mode).
 
 ## 8. Load procedure for the host (core)
 
@@ -519,7 +473,9 @@ SET_INTERFACE 2/3, LINE codec-reset high, LINE FPGA-block-reset low, LINE PRST# 
 6. Immediately: SET_CONFIGURATION(1), SET_INTERFACE(0, wanted alt) — both reset toggles on both sides.
 7. Drain EP1 IN once (short timeout) and send PROBE with a fresh tag; accept only `f8 <tag> 00 'MCFW'`.
    No reply within ~100 ms -> power-cycle/replug brings the vendor firmware back (the EEPROM is untouched).
-8. From now on only our protocol. Load our FPGA image in alt 0 and choose its IFCLK there: FPGA_BEGIN with
+8. From now on only our protocol. Every later open: `pinnacle_fx2fw_open` (drain, PROBE, PA3 high, §5b).
+   From cold (vendor boot, PA1 = 1) POWER_UP first (`load_image` does it, §5a). Load our FPGA image in alt 0
+   and choose its IFCLK there (per image, from its manifest entry): FPGA_BEGIN with
    `SET_IFCLK` (30 MHz for images that use PCI / the FW3226; 48 MHz only for images that don't, with
    PRST# held low first — the firmware refuses otherwise). Before streaming (alt 2/3): LINE ops for
    PD3/PA3/PRST# (PRST# release is refused at 48 MHz).
@@ -567,21 +523,18 @@ inputs cannot be driven in the 8052 model).
   happy being clocked at 48 MHz while in reset is assumed, not measured. Whether our FPGA images meet
   timing at 48 MHz is an FPGA-side check.
 - Port shadows: initialised from pin reads at takeover (an output pin reading differently from its latch at
-  that moment would be latched as read, once). Single-bit port writes (PD4/PD5/PD6 in the loader, SETB/CLR)
-  are taken to write only that bit's latch (TRM §13.2 / IOD register text); not verified on silicon.
+  that moment would be latched as read, once; PA1 too: the power enable keeps that level). 0.4 has no
+  single-bit port writes at all.
 - SYNCDELAY sized for internal IFCLK >= 30 MHz; an external/stopped IFCLK would need more.
 - Suspend not implemented (bus-powered compliance: the 700 claims 400 mA bus power at HS; suspend
   current limits ignored, as before? The vendor did enter idle on suspend).
-- `delay_us` is approximate (~17 % long), nSTATUS timeout ~10-12 ms; the LED ISR adds ~3.2 % on top.
-- LED: polarity (active low) is a guess from the vendor's PA1 states; the activity dips rely on EPIRQ
-  latching EP2/EP6 packets with EPIE = 0 in auto mode (unverified; worst case no dips); USBFRAMEL as the
-  suspend detector assumes the frame counter stops without SOFs (TRM). The 500's PA1 net is unknown: never
-  changed by us (PID gate): a whole-byte IOA write (LINE fpga-blk, `pa3_hold`) latches the shadow, whose
-  PA1 bit is deliberately the pin level at takeover (an output there, so the same level).
-- FX2 port bit ops: whether the FX2 core's SETB/CLR/MOV bit on IOx reads the pins (as TRM 13.2 says for
-  byte reads) is not measured; we assume it does. The FPGA loader's PD4-PD6 bit-bang (main loop only, no
-  ISR writes IOD; every OED enable re-latches IOD from the shadow first) and the Deluxe minimal image's
-  alt mode lines (OED = 0xFF, pin = latch) are the only port bit ops left (`static_check`).
+- `delay_us` is approximate (~17 % long), nSTATUS timeout ~10-12 ms.
+- PA1 = power enable is measured on the 700 only; on the 500 / 510 / 710 it is a guess (same image). The
+  POWER_UP blocks the main loop for the 250 ms settle (EP0 / EP1 answered after it, as the vendor);
+  the 500 ms power-cycle off time is a guess.
+- FX2 port bit ops: whether SETB/CLR/MOV bit on IOx reads the pins (as TRM 13.2 says for byte reads) is not
+  measured; 0.4 assumes it does and has none left (the loader and the Deluxe minimal alt mode lines write
+  whole bytes; `static_check` refuses any).
 
 ## 11. Mandatory independent review before the first load (checklist)
 
@@ -589,13 +542,13 @@ Reviewer gets the source, this doc and the two vendor-firmware docs — not our 
 
 - [ ] No code path writes I2C address bytes 0xA0-0xAF (i2c.c `i2c_addr`, policy.c, compile-time guard);
       no EEPROM op exists; minimal links no I2C code (`static_check` output).
-- [ ] On the 500/700 nothing but `fpga_begin` writes PD6 or OED bit 6; minimal writes no port/OE register
+- [ ] On the 500/700 nothing but `fpga_begin` and `power.c` (through `ports_iod_raw`) writes PD6 low; minimal writes no port/OE register
       at all; start-up writes no port register (`static_check`, `sim_test` "start-up keeps").
-- [ ] INTSETUP is cleared before EUSB/EA; vector 0x0043 is a plain LJMP; all other vectors RETI except
-      0x002B = LJMP `_led_isr` in marvin56-full (Timer 2; ISR saves ACC/PSW only, touches IOA and its bytes).
-- [ ] PA1 changed only by `led_isr`, as a whole IOA byte from `sh_ioa` (no RMW of IOA/IOD/IOE anywhere but the
-      loader's PD4-PD6), and only after `led_start` saw PID 0212 / 0223 / 0224 (`static_check`,
-      sim PID 0213 case, `test_ports_isr`); PA3 raised only on bus reset / SET_CONFIGURATION, never on SET_INTERFACE or at start-up.
+- [ ] INTSETUP is cleared before EUSB/EA; vector 0x0043 is a plain LJMP; all other vectors RETI.
+- [ ] PA1 (power enable) and OEA.1 changed only by `ports_pwr` from `power.c` (POWER op), never at takeover;
+      no RMW of IOA/IOD/IOE anywhere (`static_check`, sim power / PA1-keep cases); PA3 raised only on bus
+      reset / SET_CONFIGURATION (and by the host's LINE on open), never on SET_INTERFACE or at start-up.
+- [ ] POWER_UP / DOWN order as §5a; pin-driving ops refused while the power is off.
 - [ ] Descriptor bytes 0x0060-0x01AF identical to the device (`--verify-bin`, plus the host-side compare).
 - [ ] Code does not overlap 0x0060-0x01CF; image < 0x1E00; xdata in 0x1E00-0x1FFF (`mkimage.py`).
 - [ ] EP0: every request either ACKs (HSNAK cleared) or STALLs; SUDPTR only to even addresses; GET_STATUS
@@ -628,9 +581,10 @@ file with the images is committed by the host side and checked against `fx2fw/` 
 6. ~~**Generated images in git**~~ committed generated C file, host side (decided).
 7. ~~**Deluxe**~~ decided 2026-12-18: PD4-PD6 per-alt pattern kept as vendor; PC6 = VBUS sense (owner
    measured), vendor DISCON kept (`DELUXE_PWR_SENSE=1`), state reported in PROBE (`FX2FW_USBF_VBUS`).
-8. Suspend: implement real suspend (idle) or leave as is? (The LED shows suspend dim; ~0.3 mA of LED.)
-9. LED: confirm active-low on the 700 (fw-led on / off); the 510 / 710 LED on PA1 like the 700 (assumed
-   from the shared board family); patterns and the app-state table are a first proposal.
+8. Suspend: implement real suspend (idle) or leave as is?
+9. PA1 = power enable on the 510 / 710 (and the 500)? Measured on the 700 only; the LED there just shows
+   the rail. Does the 510 / 710 LED hang on PA1 too (then not controllable), or somewhere else?
+   Power-cycle off time 500 ms: enough?
 10. PA3 in the minimal images: not raised there (they write no port). OK?
 
 ## 13. Changes needed outside `fx2fw/` (for the lead / core agent)
@@ -641,11 +595,12 @@ file with the images is committed by the host side and checked against `fx2fw/` 
   (`pinnacle_cfg_guard.h`) refuses vendor op 81 / EEPROM-range writes — keep it for the vendor firmware;
   our opcodes need their own allow-list there.
 - `pinnacle_device.c` `read_guid_a0` on the Deluxe keeps reading the same bytes (descriptor layout kept).
-- 1.2 (done in this change): `pinnacle_cfg_guard.h` allows op 46; the host port mirror drops PA1; the LED
-  client + app-state table; PROBE `vbus` (was `ext_power`). **Pending for the lead:** regenerate the image
-  manifest (`python3 -I scripts/images-manifest.py`, the FX2 hashes changed; ctests `pin_images` and
-  `images_manifest_current` fail until then) and wire `pinnacle_fx2fw_led_app_state` into the session
-  engine once the app runs our firmware.
+- 1.2: `pinnacle_cfg_guard.h` allowed op 46; the host port mirror dropped PA1; LED client + app-state table
+  (all removed again in 1.3); PROBE `vbus` (was `ext_power`).
+- 1.3 (done in this change): the guard allows op 48 (POWER) and refuses 46; the core power functions,
+  `load_image` powers up first, `pinnacle_fx2fw_open` raises PA3; the IFCLK / PRST# policy per image in the
+  manifest (`pin_images.h` `ifclk_mhz` / `release_prst`, `scripts/images-manifest.py`,
+  `pinnacle_fx2fw_image_clock`: aplay30 is design 3 at 30 MHz); manifest and embedded images regenerated.
 - `.gitignore`: `fx2fw/build/` is covered by `fx2fw/.gitignore`.
 
 ## 14. First hardware run (2026-12-18, 700-USB usb:1-1.3 behind a hub, macOS, firmware 0.2)
@@ -690,6 +645,8 @@ Raw output: `build/hw-tests-2026-12-18/07-*` .. `14-*` (not in git).
   So our firmware, taking over a cold unit, has no FPGA power. Needed: a power-up op (PA1 = 0, OED 7f,
   the `0c 01` levels and its ~150 ms wait) before the first load, and a power-down (`0c 00`). Until then
   the host runs the vendor `0c 01` before the takeover (or a load under the vendor firmware).
+  **Done in 0.4 / 1.3:** the POWER op (§5a; the vendor wait is `EZUSB_Delay(250)`, not ~150 ms), and
+  `pinnacle_fx2fw_load_image` powers up first.
 - **The LED engine (0.3) must go:** its PWM on PA1 browned out the FPGA (CONF_DONE dropped at the takeover,
   every later load failed with nSTATUS low; a load in that state shifted all 78,422 bytes and ended
   FPGA_FAIL). Same image built without the engine (`make NOLED=1 EXTRA_CFLAGS=-DLED_ENGINE=0`, Makefile

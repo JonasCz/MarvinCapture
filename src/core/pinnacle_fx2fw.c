@@ -71,7 +71,7 @@ static void sleep_real(unsigned ms)
 
 /* fx2fw/src/board.h POLICY_*_WR, in port id order IOA IOD OEA OED IOE OEE IOC. */
 static const uint8_t pol_wr[2][PINNACLE_FX2FW_NPORTS] = {
-    { 0x08, 0x0F, 0x08, 0x0F, 0x00, 0x00, 0x00 },   /* marvin56 (1.2: PA1 = the LED engine's) */
+    { 0x08, 0x0F, 0x08, 0x0F, 0x00, 0x00, 0x00 },   /* marvin56 (PA1 = power enable: POWER op only) */
     { 0x08, 0xFF, 0x08, 0x00, 0x00, 0x00, 0x00 },   /* Deluxe */
 };
 /* fx2fw/src/board.h LINE_*: port id, bit (bit 0 = absent) */
@@ -178,25 +178,8 @@ static pinnacle_fx2fw_err_t host_check(const pinnacle_fx2fw_t *c, const uint8_t 
         return PINNACLE_FX2FW_OK;
     case FX2FW_OP_FPGA_DATA: lo = 3; break;
     case FX2FW_OP_FPGA_END: lo = hi = 4; break;
-    case FX2FW_OP_LED:                                  /* led.c led_op */
-        if (len < 5)
-            return PINNACLE_FX2FW_ERR_ARG;
-        switch (r[2]) {
-        case FX2FW_LED_AUTO:
-        case FX2FW_LED_STATUS:
-            return len == 5 ? PINNACLE_FX2FW_OK : PINNACLE_FX2FW_ERR_ARG;
-        case FX2FW_LED_BUILTIN:
-            return len == 6 && r[5] < FX2FW_LED_HOST_IDS ? PINNACLE_FX2FW_OK : PINNACLE_FX2FW_ERR_ARG;
-        case FX2FW_LED_RAW:
-            if (len < 7 || len > 5 + 2 * FX2FW_LED_MAX_STEPS || !(len & 1))
-                return PINNACLE_FX2FW_ERR_ARG;
-            for (int i = 6; i < len; i += 2)
-                if (!r[i])
-                    return PINNACLE_FX2FW_ERR_ARG;  /* ctl 0 is the end marker, the firmware's */
-            return PINNACLE_FX2FW_OK;
-        default:
-            return PINNACLE_FX2FW_ERR_ARG;
-        }
+    case FX2FW_OP_POWER:                                /* power.c power_op */
+        return len == 3 && r[2] <= FX2FW_PWR_STATUS ? PINNACLE_FX2FW_OK : PINNACLE_FX2FW_ERR_ARG;
     default: break;
     }
     return len < lo || len > hi ? PINNACLE_FX2FW_ERR_ARG : PINNACLE_FX2FW_OK;
@@ -214,6 +197,8 @@ void pinnacle_fx2fw_init(pinnacle_fx2fw_t *c, const pinnacle_fx2fw_io_t *io)
     c->board = PINNACLE_FX2FW_BOARD_UNKNOWN;
     c->variant = -1;
     c->features = -1;
+    c->power = -1;
+    c->power_settle_ms = 250;
     c->last_status = 0xff;
     /* start the tags somewhere that is not the vendor's f8 answers (65 / 6f), so a reply
      * dump is easy to read; correctness does not depend on it */
@@ -320,6 +305,7 @@ static void parse_probe(const uint8_t *d, pinnacle_fx2fw_probe_t *p)
     p->i2ctl = d[17];
     p->cpucs = d[18];
     p->revid = d[19];
+    p->power = d[20];
     /* Deluxe PC6 = USB 5 V through a divider (owner measured 2026-12-18): informational only */
     p->vbus = -1;
     if (p->usb_flags & FX2FW_USBF_PWR_SENSE)
@@ -363,6 +349,7 @@ pinnacle_fx2fw_err_t pinnacle_fx2fw_probe(pinnacle_fx2fw_t *c, unsigned vendor_w
             c->ifc = p->ifconfig;
             c->ifc_known = 1;
             c->features = p->features;
+            c->power = p->power;
             c->board = p->board <= 1 ? (int)p->board : PINNACLE_FX2FW_BOARD_UNKNOWN;
             c->variant = p->variant <= 1 ? (int)p->variant : -1;
             return PINNACLE_FX2FW_OK;
@@ -611,102 +598,133 @@ pinnacle_fx2fw_err_t pinnacle_fx2fw_i2c_speed(pinnacle_fx2fw_t *c, int fast, uin
     return simple(c, FX2FW_OP_I2C_SPEED, &a, 1, i2ctl, i2ctl ? 1 : 0, 1, NULL);
 }
 
-/* ------------------------------------------------------------------ LED (protocol 1.2) */
+/* ------------------------------------------------------------------ open */
 
-int pinnacle_fx2fw_has_led(const pinnacle_fx2fw_t *c)
+int pinnacle_fx2fw_raise_pa3(pinnacle_fx2fw_t *c)
 {
-    return c && c->features >= 0 && (c->features & FX2FW_FEAT_LED) != 0;
+    if (!c || c->variant != PINNACLE_FX2FW_FULL)
+        return 0;
+    if (pinnacle_fx2fw_has_power(c) && c->power != FX2FW_PWR_ON)
+        return 0;              /* nothing is driven into the unpowered FPGA; the firmware latched PA3 */
+    pinnacle_fx2fw_err_t e = pinnacle_fx2fw_line(c, FX2FW_LINE_FPGA_BLK, FX2FW_LEVEL_HIGH, NULL);
+    if (e)
+        pin_logf(PIN_LOG_WARN, "fx2fw: PA3 not raised after the open: %s\n", pinnacle_fx2fw_strerror(e));
+    return e ? -1 : 1;
 }
 
-pinnacle_fx2fw_err_t pinnacle_fx2fw_led(pinnacle_fx2fw_t *c, uint8_t kind, uint8_t flags, uint8_t repeat,
-                                        const uint8_t *data, int n, pinnacle_fx2fw_led_state_t *st)
+pinnacle_fx2fw_err_t pinnacle_fx2fw_open(pinnacle_fx2fw_t *c, unsigned vendor_wait_ms, pinnacle_fx2fw_probe_t *p)
 {
-    if (n < 0 || n > 2 * FX2FW_LED_MAX_STEPS || (n && !data))
+    if (!c)
         return PINNACLE_FX2FW_ERR_ARG;
-    uint8_t args[3 + 2 * FX2FW_LED_MAX_STEPS], d[4];
-    args[0] = kind;
-    args[1] = flags;
-    args[2] = repeat;
-    if (n)
-        memcpy(args + 3, data, (size_t)n);
-    pinnacle_fx2fw_err_t e = simple(c, FX2FW_OP_LED, args, 3 + n, d, sizeof(d), sizeof(d), NULL);
-    if (!e && st) {
-        st->running = d[0];
-        st->host = d[1];
-        st->level = d[2];
-        st->state = d[3];
+    pinnacle_fx2fw_drain(c, 20, 8);
+    pinnacle_fx2fw_err_t e = pinnacle_fx2fw_probe(c, vendor_wait_ms, p);
+    if (e == PINNACLE_FX2FW_OK)
+        pinnacle_fx2fw_raise_pa3(c);
+    return e;
+}
+
+/* ------------------------------------------------------------------ power (protocol 1.3) */
+
+int pinnacle_fx2fw_has_power(const pinnacle_fx2fw_t *c)
+{
+    return c && c->features >= 0 && (c->features & FX2FW_FEAT_POWER) != 0;
+}
+
+const char *pinnacle_fx2fw_power_name(uint8_t state)
+{
+    switch (state) {
+    case FX2FW_PWR_OFF: return "off";
+    case FX2FW_PWR_ON: return "on";
+    case FX2FW_PWR_UNKNOWN: return "unknown";
+    case FX2FW_PWR_NA: return "n/a";
+    default: return "?";
+    }
+}
+
+static void host_sleep(pinnacle_fx2fw_t *c, unsigned ms)
+{
+    if (!ms)
+        return;
+    if (c->sleep_ms)
+        c->sleep_ms(ms);
+    else
+        sleep_real(ms);
+}
+
+pinnacle_fx2fw_err_t pinnacle_fx2fw_power(pinnacle_fx2fw_t *c, uint8_t action, pinnacle_fx2fw_power_t *st)
+{
+    if (!c || action > FX2FW_PWR_STATUS)
+        return PINNACLE_FX2FW_ERR_ARG;
+    uint8_t d[5] = { 0 };
+    int got = 0;
+    /* UP: the reply comes after the firmware's 250 ms settle */
+    unsigned saved = c->timeout_ms;
+    if (action == FX2FW_PWR_UP && c->timeout_ms < 2000)
+        c->timeout_ms = 2000;
+    pinnacle_fx2fw_err_t e = simple(c, FX2FW_OP_POWER, &action, 1, d, sizeof(d), -1, &got);
+    c->timeout_ms = saved;
+    if (got == 5) {
+        c->power = d[0];
+        if (st) {
+            st->state = d[0];
+            st->ioa = d[1];
+            st->oea = d[2];
+            st->iod = d[3];
+            st->oed = d[4];
+        }
+    }
+    if (action != FX2FW_PWR_STATUS) {
+        /* the ports moved (UP / DOWN), DOWN also stopped IFCLK (IFCONFIG 0xDF): read again */
+        c->ports_known = 0;
+        if (action == FX2FW_PWR_DOWN)
+            c->ifc_known = 0;
+    }
+    if (!e && got != 5)
+        e = PINNACLE_FX2FW_ERR_PROTO;
+    return e;
+}
+
+pinnacle_fx2fw_err_t pinnacle_fx2fw_power_up(pinnacle_fx2fw_t *c, pinnacle_fx2fw_power_t *st)
+{
+    pinnacle_fx2fw_power_t tmp;
+    if (!st)
+        st = &tmp;
+    /* the state first (a cached one may be stale): already on = no change, no wait */
+    pinnacle_fx2fw_err_t e = pinnacle_fx2fw_power(c, FX2FW_PWR_STATUS, st);
+    if (e || st->state == FX2FW_PWR_ON)
+        return e;
+    e = pinnacle_fx2fw_power(c, FX2FW_PWR_UP, st);
+    if (!e) {
+        if (st->state != FX2FW_PWR_ON)
+            return PINNACLE_FX2FW_ERR_PROTO;
+        host_sleep(c, c->power_settle_ms);
+        pin_logf(PIN_LOG_INFO, "fx2fw: FPGA / analog power on (PA1 = 0)\n");
     }
     return e;
 }
 
-pinnacle_fx2fw_err_t pinnacle_fx2fw_led_pattern(pinnacle_fx2fw_t *c, uint8_t id, uint8_t flags, uint8_t repeat,
-                                                pinnacle_fx2fw_led_state_t *st)
+pinnacle_fx2fw_err_t pinnacle_fx2fw_power_down(pinnacle_fx2fw_t *c, pinnacle_fx2fw_power_t *st)
 {
-    if (id >= FX2FW_LED_HOST_IDS)
+    pinnacle_fx2fw_power_t tmp;
+    if (!st)
+        st = &tmp;
+    pinnacle_fx2fw_err_t e = pinnacle_fx2fw_power(c, FX2FW_PWR_DOWN, st);
+    if (!e && st->state != FX2FW_PWR_OFF)
+        return PINNACLE_FX2FW_ERR_PROTO;
+    if (!e)
+        pin_logf(PIN_LOG_INFO, "fx2fw: FPGA / analog power off (PA1 = 1)\n");
+    return e;
+}
+
+pinnacle_fx2fw_err_t pinnacle_fx2fw_power_cycle(pinnacle_fx2fw_t *c, unsigned off_ms, pinnacle_fx2fw_power_t *st)
+{
+    if (!c)
         return PINNACLE_FX2FW_ERR_ARG;
-    return pinnacle_fx2fw_led(c, FX2FW_LED_BUILTIN, flags, repeat, &id, 1, st);
-}
-
-pinnacle_fx2fw_err_t pinnacle_fx2fw_led_raw(pinnacle_fx2fw_t *c, const uint8_t *steps, int nsteps, uint8_t flags,
-                                            uint8_t repeat, pinnacle_fx2fw_led_state_t *st)
-{
-    if (nsteps < 1 || nsteps > FX2FW_LED_MAX_STEPS || !steps)
-        return PINNACLE_FX2FW_ERR_ARG;
-    return pinnacle_fx2fw_led(c, FX2FW_LED_RAW, flags, repeat, steps, 2 * nsteps, st);
-}
-
-/* App state -> pattern (owner 2026-12-18: the policy lives in the core). AUTO hands the LED back
- * to the firmware: on while the host talks, a slow breathe after ~10 s without requests, its own
- * load / error / suspend patterns above everything. */
-static const struct {
-    uint8_t kind, id, flags, repeat;
-} led_policy[PINNACLE_LED_APP_COUNT] = {
-    [PINNACLE_LED_APP_IDLE]       = { FX2FW_LED_AUTO, 0, 0, 0 },
-    [PINNACLE_LED_APP_CAPTURE]    = { FX2FW_LED_BUILTIN, FX2FW_LED_ON, FX2FW_LED_F_DIPS, 0 },
-    [PINNACLE_LED_APP_CAPTURE_ERRORS] = { FX2FW_LED_BUILTIN, FX2FW_LED_WARN, FX2FW_LED_F_DIPS, 0 },
-    [PINNACLE_LED_APP_PLAYOUT]    = { FX2FW_LED_BUILTIN, FX2FW_LED_WAVE, FX2FW_LED_F_DIPS, 0 },
-    [PINNACLE_LED_APP_DECK_WIND]  = { FX2FW_LED_BUILTIN, FX2FW_LED_BLINK, 0, 0 },
-    [PINNACLE_LED_APP_NOTICE]     = { FX2FW_LED_BUILTIN, FX2FW_LED_HEARTBEAT, 0, 3 },
-};
-
-int pinnacle_fx2fw_led_for_app_state(pinnacle_led_app_state_t s, uint8_t *kind, uint8_t *id, uint8_t *flags,
-                                     uint8_t *repeat)
-{
-    if ((unsigned)s >= PINNACLE_LED_APP_COUNT)
-        return -1;
-    if (kind) *kind = led_policy[s].kind;
-    if (id) *id = led_policy[s].id;
-    if (flags) *flags = led_policy[s].flags;
-    if (repeat) *repeat = led_policy[s].repeat;
-    return 0;
-}
-
-const char *pinnacle_fx2fw_led_app_state_name(pinnacle_led_app_state_t s)
-{
-    static const char *names[PINNACLE_LED_APP_COUNT] = { "idle", "capture", "capture-errors", "playout",
-                                                         "deck-wind", "notice" };
-    return (unsigned)s < PINNACLE_LED_APP_COUNT ? names[s] : "?";
-}
-
-pinnacle_fx2fw_err_t pinnacle_fx2fw_led_app_state(pinnacle_fx2fw_t *c, pinnacle_led_app_state_t s)
-{
-    uint8_t kind, id, flags, repeat;
-    if (!c || pinnacle_fx2fw_led_for_app_state(s, &kind, &id, &flags, &repeat))
-        return PINNACLE_FX2FW_ERR_ARG;
-    if (!pinnacle_fx2fw_has_led(c))
-        return PINNACLE_FX2FW_OK;   /* 500, Deluxe, minimal, or not probed: nothing to show it on */
-    if (kind == FX2FW_LED_AUTO)
-        return pinnacle_fx2fw_led(c, kind, 0, 0, NULL, 0, NULL);
-    return pinnacle_fx2fw_led(c, kind, flags, repeat, &id, 1, NULL);
-}
-
-const char *pinnacle_fx2fw_led_pattern_name(uint8_t id)
-{
-    static const char *names[] = { "off", "on", "breathe", "blink", "heartbeat", "warn", "wave", "dim",
-                                   "load", "err-fpga", "err-i2c" };
-    if (id < sizeof(names) / sizeof(names[0]))
-        return names[id];
-    return id == FX2FW_LED_RAWID ? "raw" : id == FX2FW_LED_NONE ? "none" : "?";
+    pinnacle_fx2fw_err_t e = pinnacle_fx2fw_power_down(c, st);
+    if (e)
+        return e;
+    host_sleep(c, off_ms ? off_ms : PINNACLE_FX2FW_POWER_OFF_MS);
+    return pinnacle_fx2fw_power_up(c, st);
 }
 
 static uint32_t get_u32(const uint8_t *p)
@@ -850,10 +868,26 @@ pinnacle_fx2fw_err_t pinnacle_fx2fw_load_image(pinnacle_fx2fw_t *c, unsigned des
         pin_logf(PIN_LOG_WARN, "fx2fw: an unlisted bitstream, loaded as a development image (design %x)\n", design);
     }
     /* always an explicit IFCLK (>= 0): BEGIN carries SET_IFCLK on every load, so an inherited
-     * IFCONFIG with IFCLK not driven out (vendor boot 0xDF) never leaves the image without a clock */
-    int sel = pinnacle_fx2fw_ifclk_for_design(design);
+     * IFCONFIG with IFCLK not driven out (vendor boot 0xDF) never leaves the image without a clock.
+     * The IFCLK and the PRST# release come from the IMAGE's manifest entry (aplay30 is design 3 at
+     * 30 MHz); an unlisted development image falls back to its design's row. */
+    int release = 0;
+    int sel = pinnacle_fx2fw_image_clock(listed, design, &release);
+    /* 0: power. From cold the vendor boot leaves PA1 = 1 (FPGA and analog section unpowered:
+     * the firmware refuses the load). Board with a power enable: on first, settle included. */
+    pinnacle_fx2fw_err_t e;
+    if (c->features < 0 || c->power < 0) {
+        e = pinnacle_fx2fw_probe(c, 50, NULL);
+        if (e)
+            return e;
+    }
+    if (pinnacle_fx2fw_has_power(c) && c->power != FX2FW_PWR_ON) {
+        e = pinnacle_fx2fw_power_up(c, NULL);
+        if (e)
+            return e;
+    }
     /* 1: the FW3226 into reset (allowed at any IFCLK) */
-    pinnacle_fx2fw_err_t e = pinnacle_fx2fw_line(c, FX2FW_LINE_PRST, FX2FW_LEVEL_LOW, NULL);
+    e = pinnacle_fx2fw_line(c, FX2FW_LINE_PRST, FX2FW_LEVEL_LOW, NULL);
     if (e)
         return e;
     /* 2: the load, IFCLK switched for this image while nCONFIG is low */
@@ -861,9 +895,26 @@ pinnacle_fx2fw_err_t pinnacle_fx2fw_load_image(pinnacle_fx2fw_t *c, unsigned des
     if (e)
         return e;
     /* 3: release only for an image that needs the FW3226 and runs at 30 MHz */
-    if (pinnacle_fx2fw_release_prst_for_design(design))
+    if (release)
         e = pinnacle_fx2fw_line(c, FX2FW_LINE_PRST, FX2FW_LEVEL_HIGH, NULL);
     return e;
+}
+
+int pinnacle_fx2fw_image_clock(const pin_image_entry_t *listed, unsigned design, int *release_prst)
+{
+    int sel, rel;
+    if (listed && listed->kind == PIN_IMAGE_FPGA) {
+        sel = listed->ifclk_mhz == 48 ? FX2FW_IFCLK_48MHZ : 0;   /* 0 (not set) = 30 MHz, the safe value */
+        rel = listed->release_prst != 0;
+    } else {
+        sel = pinnacle_fx2fw_ifclk_for_design(listed ? listed->design : design);
+        rel = pinnacle_fx2fw_release_prst_for_design(listed ? listed->design : design);
+    }
+    if (sel & FX2FW_IFCLK_48MHZ)
+        rel = 0;               /* the FW3226 is never released at 48 MHz */
+    if (release_prst)
+        *release_prst = rel;
+    return sel;
 }
 
 /* How the IFCLK choice reaches the firmware for one load: FPGA_BEGIN carries it
@@ -1343,6 +1394,9 @@ pinnacle_fx2fw_err_t pinnacle_fx2fw_takeover(pinnacle_fx2fw_t *c, pinnacle_fx2ra
     if (!o->skip_reset_state && hio->reset_state && rep->reset_state_ok && rep->probe.alt != o->want_alt)
         pin_logf(PIN_LOG_WARN, "fx2fw: takeover: the firmware reports alt %u, %d was set\n", rep->probe.alt,
                  o->want_alt);
+    /* 8: PA3 high (the image's outputs off): the SET_CONFIGURATION above may never reach the
+     * firmware (macOS answers it itself, fx2-own-firmware.md 15.2) */
+    pinnacle_fx2fw_raise_pa3(c);
     rep->stage = PINNACLE_FX2FW_STAGE_DONE;
     return PINNACLE_FX2FW_OK;
 }

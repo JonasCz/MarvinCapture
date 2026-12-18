@@ -28,9 +28,14 @@ it treats two PIDs alike they share a row's behaviour here.
   host, FW323 PHY; its LED is driven straight from a power rail (not controllable); FX2 PC6 (pin 63)
   senses USB 5 V through a resistor divider.
 - **500** (`0213`): no video out, no LED.
-- **700** (`0212`): video out (ADV7179), LED on FX2 PA1.
+- **700** (`0212`): video out (ADV7179). **FX2 PA1 = the FPGA / analog power enable, active low** (A/B
+  measured 2026-12-18): vendor boot PA1 = 1 (unpowered), its `0c 01` sets PA1 = 0, `0c 00` back to 1.
+  The front LED only shows that rail: it is **not separately controllable** (a PWM on PA1 browned out
+  the FPGA). Our firmware switches it with its POWER op (`MarvinFpgaTool fw-power`).
 - **510 / 710** (`0223` / `0224`): very similar to each other — **the 510 is the 710 with the video-out
-  parts not populated**. Both have an LED.
+  parts not populated**. Both have an LED; whether it, too, only shows a PA1 power rail is unknown
+  (owner to confirm). PA1 is treated as the power enable on all four EEPROM-booted models (one firmware
+  image; a guess for the 500 / 510 / 710).
 
 The other PIDs in the vendor driver (`0x20a`, `0x20b`, `0x211`
 Pro) are not in the INF's list for this driver and are not handled.

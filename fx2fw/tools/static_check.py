@@ -6,25 +6,29 @@ WRITES a port / OE / I2C / IFCONFIG / port-config register, by module and
 function. Fails if a write appears outside the modules allowed to make it:
 
   minimal, 500/700 : no such write anywhere (ports, I2C, IFCONFIG untouched)
-  minimal, Deluxe  : only the board cold init (main) and the alt mode lines (usb)
-  full             : nCONFIG (PD6 on the 500/700, IOE on the Deluxe) only in fpga;
-                     PA1 (500/700 front LED) only in the LED ISR (led.c led_isr);
-                     I2CS/I2DAT only in i2c; whole-port writes only in ep1
-                     (policy-checked), fpga and main (Deluxe cold init)
-                     -- now: IOA/IOD/IOE whole-byte writes only from the latch
-                     shadow (ports.c), IFCONFIG only in usb_ifconfig_write;
-                     i2c_read reads the last byte right after STOP (TRM 13.5.4)
+  minimal, Deluxe  : only the board cold init (main) and the alt mode lines
+                     (usb, one whole-byte IOD write from a constant)
+  full             : I2CS/I2DAT only in i2c; IFCONFIG only in usb_ifconfig_write;
+                     whole-byte IOA/IOD/IOE only from the latch shadow: IOA in
+                     ports_write / ports_pwr, IOD in ports_write / ports_iod_raw
+                     and the FPGA loader's fpga_shift / fpga_clocks (which must
+                     build their values from _sh_iod and never read _IOD), IOE in
+                     ports_ioe; OEA in ports_write / ports_pwr, OED in ports_write
+                     (+ the Deluxe cold init); i2c_read reads the last byte
+                     right after STOP (TRM 13.5.4)
 
 Read-modify-write of IOA/IOD/IOE (IOx reads return the PINS, TRM 13.2, so an
 RMW re-latches every other bit from its pin): orl/anl/xrl/inc/dec/xch on the
-byte are refused everywhere; bit ops (setb/clr/cpl/mov bit,c/jbc) on PAx are
-refused everywhere (PA1 is written by the LED ISR as `mov a,_sh_ioa; mov
-acc.1,c; mov _IOA,a`, checked); bit ops on PDx only for the 500/700 FPGA
-loader's PD4-PD6 (fpga, main loop: no ISR writes IOD, and ports_write re-latches
-IOD from the shadow before any OED enable) and the Deluxe minimal image's alt
-mode lines PD4-PD6 (no shadow there, OED = 0xFF: pin = latch); any port write
-in an interrupt function (one with RETI) other than the LED ISR's is refused.
-ports_write must store the shadow before the port write (the LED ISR reads it).
+byte and bit ops (setb/clr/cpl/mov bit,c/jbc) on ANY PAx / PDx pin are refused
+everywhere, the FPGA loader included (it writes whole bytes from the shadow).
+No port write at all in an interrupt function (one with RETI).
+ports_write must store the IOA shadow before the port write.
+
+PA1 = the FPGA / analog power enable (500/510/700/710, active low): its shadow
+bit and OE bit change only in ports_pwr, which only power.c calls. So: stores
+to _sh_ioa only in ports_init, ports_pwr and ports_write (there each right
+after `lcall _pol_keep_pwr`, which keeps PA1; ports_write calls it for the
+IOA and the OEA path); `lcall _ports_pwr` only from the power module.
 
 Usage: static_check.py BUILD_DIR BOARD(0|1) VARIANT(full|minimal) [-v]
        static_check.py --selftest BUILD_DIR   (marvin56-full build: each seeded
@@ -132,14 +136,21 @@ def i2c_last_read_check(path):
 
 SELFTESTS = [
     # (name, file, old text, new text): each must make the check fail
-    ('LED ISR bit op on PA1 (RMW of IOA)', 'led.asm', 'mov _IOA, a', 'mov _PA1, c'),
-    ('LED ISR IOA not from the shadow', 'led.asm', 'mov a, _sh_ioa', 'mov a, _led_acc'),
-    ('ports_write IOA before the shadow store', 'ports.asm', '\tmov\t_sh_ioa,r7\n', '\tnop\n'),
+    ('ports_write IOA before the shadow store', 'ports.asm', '\tmov\t_sh_ioa,dpl\n',
+     '\tmov\t_IOA,dpl\n\tmov\t_sh_ioa,dpl\n'),
     ('byte RMW of IOD', 'usb.asm', '\tret\n', '\torl\t_IOD,#0x01\n\tret\n'),
     ('byte RMW of IOA', 'usb.asm', '\tret\n', '\tanl\t_IOA,#0xfe\n\tret\n'),
     ('bit op on PA3', 'usb.asm', '\tret\n', '\tsetb\t_PA3\n\tret\n'),
-    ('bit op on PD2 outside the loader', 'ep1.asm', '\tret\n', '\tclr\t_PD2\n\tret\n'),
-    ('loader bit op in an ISR', 'led.asm', 'clr _TF2', 'clr _TF2\n\tsetb _PD4'),
+    ('bit op on PD2', 'ep1.asm', '\tret\n', '\tclr\t_PD2\n\tret\n'),
+    ('loader bit op on PD4 (DCLK)', 'fpga.asm', 'mov _IOD, r4', 'setb _PD4'),
+    ('loader bit op on PD5 (DATA0)', 'fpga.asm', 'mov _IOD, r3', 'mov _PD5, c'),
+    ('loader IOD not from the shadow', 'fpga.asm', 'mov a, _sh_iod', 'mov a, _IOD'),
+    ('port write in an ISR', 'usb.asm', '\treti\n', '\tmov\t_IOA,_sh_ioa\n\treti\n'),
+    ('PA1 shadow bit set outside ports_pwr', 'usb.asm', '\tret\n', '\torl\t_sh_ioa,#0x02\n\tret\n'),
+    ('ports_write IOA without pol_keep_pwr', 'ports.asm', '\tlcall\t_pol_keep_pwr\n\tmov\t_sh_ioa,dpl',
+     '\tnop\n\tmov\t_sh_ioa,dpl'),
+    ('ports_pwr called outside power.c', 'usb.asm', '\tret\n', '\tlcall\t_ports_pwr\n\tret\n'),
+    ('OEA written outside ports', 'usb.asm', '\tret\n', '\torl\t_OEA,#0x02\n\tret\n'),
 ]
 
 
@@ -189,32 +200,50 @@ def main():
             rmws += [(mod,) + r for r in rmw]
             hists.update({(mod, fn): h for fn, h in hist.items()})
     bad = []
-    for mod, func, tgt, s, kind in rmws:
-        ok = False
-        if kind == 'bit' and tgt in ('_PD4', '_PD5', '_PD6') and (mod, func) not in isrs:
-            ok = (board == 0 and variant == 'full' and mod == 'fpga') or \
-                 (board == 1 and variant == 'minimal' and mod == 'usb' and func == '_deluxe_alt_lines')
-        if verbose or not ok:
-            print(f'{"OK " if ok else "BAD"} RMW ({kind}) {mod}.{func}: {s}')
-        if not ok:
-            bad.append((mod, func, f'read-modify-write of a port latch: {s}'))
+    for mod, func, tgt, s, kind in rmws:   # no exception: every RMW of a port latch is refused
+        print(f'BAD RMW ({kind}) {mod}.{func}: {s}')
+        bad.append((mod, func, f'read-modify-write of a port latch: {s}'))
     for (mod, func) in sorted(isrs):
         for mod2, func2, tgt, s in writes:
-            if (mod2, func2) == (mod, func) and tgt in SFR_PORTS | BITS and \
-                    not (mod == 'led' and func == '_led_isr' and tgt == '_IOA'):
+            if (mod2, func2) == (mod, func) and tgt in SFR_PORTS | BITS:
                 print(f'BAD port write in an interrupt function {mod}.{func}: {s}')
                 bad.append((mod, func, s))
-    # the LED ISR's IOA write: from the shadow, only PA1 replaced
+    # PA1 (power enable): the IOA shadow is stored only by ports_init / ports_pwr /
+    # ports_write (there right after pol_keep_pwr); ports_pwr is called only from power.c
+    sh_store = ('mov', 'orl', 'anl', 'xrl', 'inc', 'dec', 'xch', 'setb', 'clr', 'cpl')
+    for (mod, func), h in hists.items():
+        for i, (ins, ops, s) in enumerate(h):
+            if ins in sh_store and ops and (ops[0] == '_sh_ioa' or ops[0].startswith('_sh_ioa.')):
+                ok = mod == 'ports' and func in ('_ports_init', '_ports_pwr')
+                if mod == 'ports' and func == '_ports_write':
+                    ok = i > 0 and h[i - 1][0] == 'lcall' and h[i - 1][1] == ['_pol_keep_pwr']
+                if not ok:
+                    print(f'BAD {mod}.{func}: IOA shadow (PA1 = power enable) stored outside the power path: {s}')
+                    bad.append((mod, func, s))
+            if ins in ('lcall', 'acall', 'ljmp', 'ajmp') and ops == ['_ports_pwr'] and mod != 'power':
+                print(f'BAD {mod}.{func}: ports_pwr (PA1 = power enable) called outside power.c: {s}')
+                bad.append((mod, func, s))
+    if board == 0 and variant == 'full':
+        pw = hists.get(('ports', '_ports_write'), [])
+        if sum(1 for ins, ops, _ in pw if ins == 'lcall' and ops == ['_pol_keep_pwr']) < 2:
+            print('BAD ports._ports_write: IOA and OEA paths must both go through pol_keep_pwr (PA1)')
+            bad.append(('ports', '_ports_write', 'pol_keep_pwr'))
+        # the loader's IOD values come from the shadow, never from a pin read
+        for fn in ('_fpga_shift', '_fpga_clocks'):
+            h = hists.get(('fpga', fn), [])
+            if not any('_sh_iod' in ops for _, ops, _ in h):
+                print(f'BAD fpga.{fn}: IOD not built from _sh_iod')
+                bad.append(('fpga', fn, 'no _sh_iod'))
+            for ins, ops, s in h:
+                if '_IOD' in ops[1:] or (ins != 'mov' and ops and ops[0] == '_IOD'):
+                    print(f'BAD fpga.{fn}: IOD read: {s}')
+                    bad.append(('fpga', fn, s))
     for (mod, func), h in hists.items():
         for i, (ins, ops, s) in enumerate(h):
             if ins != 'mov' or not ops or ops[0] != '_IOA':
                 continue
             prev = [(x[0], x[1]) for x in h[max(0, i - 2):i]]
-            if mod == 'led' and func == '_led_isr':
-                if ops[1:] != ['a'] or prev != [('mov', ['a', '_sh_ioa']), ('mov', ['acc.1', 'c'])]:
-                    print(f'BAD led._led_isr: IOA not written as sh_ioa with PA1 replaced: {s}')
-                    bad.append((mod, func, s))
-            elif mod == 'ports' and func == '_ports_write':
+            if mod == 'ports' and func == '_ports_write':
                 # shadow first: either straight from sh_ioa, or right after storing the value in it
                 if ops[1:] != ['_sh_ioa'] and (not prev or prev[-1] != ('mov', ['_sh_ioa'] + ops[1:])):
                     print(f'BAD ports._ports_write: IOA written without the shadow stored first: {s}')
@@ -233,29 +262,28 @@ def main():
                 ok = mod == 'i2c'
             elif tgt == '_I2CTL':
                 ok = mod in ('ep1', 'main')
-            elif board == 0 and tgt == '_PD6':
-                ok = mod == 'fpga'
             elif board == 1 and tgt == '_IOE':
                 ok = (mod == 'ports' and func == '_ports_ioe') or (mod == 'main' and func == '_board_cold_init')
             elif board == 1 and tgt == '_OEE':
                 ok = mod == 'fpga' or (mod == 'main' and func == '_board_cold_init')
-            elif tgt in ('_IOA', '_IOD'):
-                # S1: whole-byte latch writes only from the shadow (ports.c); the
-                # LED ISR writes IOA from sh_ioa (checked below)
+            elif tgt == '_IOA':
+                # S1: whole-byte latch writes only from the shadow (ports.c)
+                ok = (mod == 'ports' and func in ('_ports_write', '_ports_pwr')) or \
+                     (board == 1 and mod == 'main' and func == '_board_cold_init')
+            elif tgt == '_IOD':
+                ok = (mod == 'ports' and func in ('_ports_write', '_ports_iod_raw')) or \
+                     (board == 0 and mod == 'fpga' and func in ('_fpga_shift', '_fpga_clocks')) or \
+                     (board == 1 and mod == 'main' and func == '_board_cold_init')
+            elif tgt == '_OEA':
+                ok = (mod == 'ports' and func in ('_ports_write', '_ports_pwr')) or \
+                     (board == 1 and mod == 'main' and func == '_board_cold_init')
+            elif tgt == '_OED':
                 ok = (mod == 'ports' and func == '_ports_write') or \
-                     (board == 1 and mod == 'main' and func == '_board_cold_init') or \
-                     (board == 0 and tgt == '_IOA' and mod == 'led' and func == '_led_isr')
-            elif tgt in ('_OEA', '_OED'):
-                ok = (mod == 'ports' and func == '_ports_write') or mod == 'fpga' or \
-                     (mod == 'main' and func == '_board_cold_init')
-            elif tgt in ('_PD4', '_PD5'):
-                ok = mod == 'fpga' or (board == 1 and mod in ('main', 'usb'))
+                     (board == 1 and mod == 'main' and func == '_board_cold_init')
             elif tgt == '_IOE':
                 ok = False   # 500/700: never
-            elif tgt.startswith('_PA'):
-                ok = False   # RMW of IOA (PA1: the LED ISR writes IOA from the shadow)
-            elif tgt.startswith('_PD'):
-                ok = False   # full Deluxe: IOD only through ports_write
+            elif tgt.startswith('_PA') or tgt.startswith('_PD'):
+                ok = False   # a bit op = RMW of the port (TRM 13.2): never
             elif tgt == '_IFCONFIG':
                 # B1: one writer (IFCLK op / FPGA_BEGIN), never start-up or alt code
                 ok = (mod == 'usb' and func == '_usb_ifconfig_write') or \

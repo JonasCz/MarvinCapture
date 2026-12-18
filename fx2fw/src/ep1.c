@@ -158,9 +158,8 @@ static void op_probe(void)
 #if VARIANT_FULL
     d[14] = FX2FW_FEAT_PORTS | FX2FW_FEAT_I2C | FX2FW_FEAT_FPGA | FX2FW_FEAT_IFCLK |
             FX2FW_FEAT_IFCLK_AT_LOAD;
-#if LED_ENGINE
-    if (ET2) /* the LED engine runs on this unit (led.c) */
-        d[14] |= FX2FW_FEAT_LED;
+#if BOARD_HAS_PWR_EN
+    d[14] |= FX2FW_FEAT_POWER;
 #endif
     d[15] = fpga_state;
 #else
@@ -171,6 +170,11 @@ static void op_probe(void)
     d[17] = I2CTL;
     d[18] = CPUCS;
     d[19] = REVID;
+#if VARIANT_FULL
+    d[20] = pol_pwr_state(OEA, sh_ioa);
+#else
+    d[20] = pol_pwr_state(OEA, IOA); /* minimal: no shadow; PA1 is a vendor output, pin = latch */
+#endif
     rep_len = FX2FW_PROBE_LEN;
 }
 
@@ -181,6 +185,11 @@ static uint8_t dispatch(uint8_t len)
     st = pol_req_len(op, len);
     if (st != FX2FW_ST_OK)
         return st;
+#if VARIANT_FULL && BOARD_HAS_PWR_EN
+    /* nothing is driven into the unpowered FPGA / analog parts (POWER_UP first) */
+    if (pol_needs_power(op) && pwr_state != FX2FW_PWR_ON)
+        return FX2FW_ST_STATE;
+#endif
 
     switch (op) {
     case FX2FW_OP_PROBE:
@@ -227,9 +236,6 @@ static uint8_t dispatch(uint8_t len)
         if (st == FX2FW_ST_OK)
             rep_len = (uint8_t)(3 + nr);
     i2c_done:
-#if LED_ENGINE
-        led_i2c_err = (uint8_t)(st == FX2FW_ST_BUS); /* LED error pattern until an I2C op gets through */
-#endif
         return st;
     }
     case FX2FW_OP_I2C_SPEED:
@@ -250,13 +256,12 @@ static uint8_t dispatch(uint8_t len)
     case FX2FW_OP_FPGA_ABORT:
         fpga_abort();
         return FX2FW_ST_OK;
-#endif
-#if LED_ENGINE
-    case FX2FW_OP_LED:
-        st = led_op(&req[2], len, &rep[3]);
-        if (st == FX2FW_ST_OK)
-            rep_len = FX2FW_LED_REPLY_LEN;
+#if BOARD_HAS_PWR_EN
+    case FX2FW_OP_POWER:
+        st = power_op(req[2], &rep[3]);
+        rep_len = FX2FW_POWER_REPLY_LEN;
         return st;
+#endif
 #endif
     default:
         return FX2FW_ST_NOT_BUILT;
@@ -290,9 +295,6 @@ void ep1_poll(void)
     for (i = 0; i < len; i++)
         req[i] = EP1OUTBUF[i];
     EP1OUTBC = 0; SYNCDELAY; /* re-arm */
-#if LED_ENGINE
-    led_quiet = 0; /* host activity: no idle breathe */
-#endif
 
     rep[0] = len ? req[0] : 0;
     rep[1] = (len > 1) ? req[1] : 0;

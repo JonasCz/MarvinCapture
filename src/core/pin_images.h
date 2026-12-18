@@ -46,6 +46,11 @@ typedef struct {
     const char *file;     /* where it is built, relative to the source tree */
     uint32_t size;        /* bytes */
     const char *sha256;   /* 64 lowercase hex digits */
+    /* FPGA: the clock / reset policy of the IMAGE (not of its design id: aplay30 is design 3 at
+     * 30 MHz; scripts/images-manifest.py). ifclk_mhz 30 or 48 (0 = not set: 30, the safe value);
+     * release_prst 1 = PRST# released after the load (dv only, at 30 MHz). FX2 entries: 0, 0. */
+    unsigned ifclk_mhz;
+    int release_prst;
 } pin_image_entry_t;
 
 /* The generated manifest (src/core/pin_images_manifest.c). */

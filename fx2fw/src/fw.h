@@ -39,21 +39,16 @@ extern __data uint8_t sh_known_d;
 void ports_init(void);
 uint8_t ports_latch(uint8_t id);
 void ports_write(uint8_t id, uint8_t v);
+#if BOARD == BOARD_MARVIN56
+void ports_iod_raw(uint8_t v);
+#endif
+#if BOARD_HAS_PWR_EN
+void ports_pwr(uint8_t off);
+#endif
 #if BOARD == BOARD_DELUXE
 extern __data uint8_t sh_ioe;
 void ports_ioe(uint8_t v);
 #endif
-#endif
-
-#if LED_ENGINE
-/* led.c: front LED engine (700/510/710 at run time) */
-extern __data uint8_t led_quiet;
-extern __data uint8_t led_i2c_err;
-extern __data uint8_t led_host;
-void led_isr(void) __interrupt(5) __naked;
-void led_start(void);
-void led_poll(void);
-uint8_t led_op(const __xdata uint8_t *r, uint8_t len, __xdata uint8_t *o);
 #endif
 
 /* ep1.c */
@@ -75,6 +70,13 @@ uint8_t fpga_end(const __xdata uint8_t *args, __xdata uint8_t *out);
 uint8_t fpga_status(__xdata uint8_t *out);
 void fpga_abort(void);
 void fpga_poll(void);
+
+#if BOARD_HAS_PWR_EN
+/* power.c: FPGA / analog power enable (PA1); the Deluxe has none (POWER NOT_BUILT) */
+extern __data uint8_t pwr_state;
+void power_init(void);
+uint8_t power_op(uint8_t action, __xdata uint8_t *out);
+#endif
 #endif
 
 #endif

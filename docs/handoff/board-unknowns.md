@@ -277,7 +277,7 @@ deployed `pins.json`).
   Probe group 1 and the clock part of E5 are settled; no PLL output on pads 26/27 is needed.
 - **ADV7179 HSYNC:** pulled to a supply rail through 10 k, not to the FPGA. Consistent with the vendor
   set-up: slave Mode 0, timing from EAV/SAV in the pixel stream (TR0 = 0x08). E6 is not needed.
-- **FX2 PA1 (34):** drives the front LED through a transistor; it does not reach the FPGA. The old
+- **FX2 PA1 (34):** ~~drives the front LED through a transistor~~ superseded 2026-12-18: the FPGA / analog power enable (active low, section 8 below); the LED only shows that rail. It does not reach the FPGA. The old
   probe-list record FX2 34 - FPGA 133 is wrong (133 is SLOE). Probe group 3 is settled.
 - Remaining, all software on the 700, no probing: E1 (which unmapped FPGA pads carry anything), E2 (SAA7113
   RTS0/RTS1/RTCO), E4 (ADV7179 RESET on FX2 PD1), E5/E7 (bars out, pixel-bus bit order).

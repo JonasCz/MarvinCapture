@@ -23,18 +23,23 @@ import os
 import re
 import sys
 
-# (name, design id, file): the bitstreams we ship. Experiments (aplay_ps*, dv_48, *_dbg, acap_all)
-# are not listed: MarvinFpgaTool --dev-image loads those.
+# (name, design id, file, IFCLK MHz, PRST# released after the load): the bitstreams we ship.
+# Experiments (aplay_ps*, dv_48, *_dbg, acap_all) are not listed: MarvinFpgaTool --dev-image loads
+# those. The IFCLK belongs to the IMAGE, not the design id (hardware run 2, 2026-12-18: aplay30 is
+# design 3 and must load at 30 MHz): *30 -> 30 MHz; dv -> 30 MHz (its PCI target, the FW3226,
+# takes IFCLK as PCLK, <= 33 MHz) with PRST# released after the load; acap / aplay -> 48 MHz with
+# PRST# held (the FW3226 never sees 48 MHz out of reset); pinmon / pciprobe -> 30 MHz, held (the
+# pciprobe sessions drive PRST# themselves).
 FPGA = [
-    ("dv", 0x1, "fpga/dv/out/dv.rbf"),
-    ("acap", 0x2, "fpga/acap/out/acap.rbf"),
-    ("acap30", 0x2, "fpga/acap/out/acap30.rbf"),
-    ("acap_gen", 0x2, "fpga/acap/out/acap_gen.rbf"),
-    ("aplay", 0x3, "fpga/aplay/out/aplay.rbf"),
-    ("aplay30", 0x3, "fpga/aplay/out/aplay30.rbf"),
-    ("pinmon", 0xD, "fpga/pinmon/out/pinmon.rbf"),
-    ("pinmon_pu", 0xD, "fpga/pinmon/out/pinmon_pu.rbf"),
-    ("pciprobe", 0xE, "fpga/pciprobe/out/pciprobe.rbf"),
+    ("dv", 0x1, "fpga/dv/out/dv.rbf", 30, 1),
+    ("acap", 0x2, "fpga/acap/out/acap.rbf", 48, 0),
+    ("acap30", 0x2, "fpga/acap/out/acap30.rbf", 30, 0),
+    ("acap_gen", 0x2, "fpga/acap/out/acap_gen.rbf", 48, 0),
+    ("aplay", 0x3, "fpga/aplay/out/aplay.rbf", 48, 0),
+    ("aplay30", 0x3, "fpga/aplay/out/aplay30.rbf", 30, 0),
+    ("pinmon", 0xD, "fpga/pinmon/out/pinmon.rbf", 30, 0),
+    ("pinmon_pu", 0xD, "fpga/pinmon/out/pinmon_pu.rbf", 30, 0),
+    ("pciprobe", 0xE, "fpga/pciprobe/out/pciprobe.rbf", 30, 0),
 ]
 # (name, file): the embedded FX2 firmware images (C arrays of the image bytes)
 FX2FW = [
@@ -56,7 +61,8 @@ const pin_image_entry_t pin_images_manifest[] = {
 """
 
 ENTRY_RE = re.compile(
-    r'\{ "([^"]+)", (PIN_IMAGE_FPGA|PIN_IMAGE_FX2FW), 0x([0-9a-f]+), "([^"]+)", (\d+)u,\s*"([0-9a-f]{64})" \}')
+    r'\{ "([^"]+)", (PIN_IMAGE_FPGA|PIN_IMAGE_FX2FW), 0x([0-9a-f]+), "([^"]+)", (\d+)u,\s*"([0-9a-f]{64})"'
+    r'(?:, (\d+), (\d+))? \}')
 
 
 def fx2fw_bytes(path):
@@ -76,41 +82,52 @@ def read_manifest(path):
         return out
     with open(path, "r", encoding="ascii") as f:
         for m in ENTRY_RE.finditer(f.read()):
-            name, kind, design, file, size, sha = m.groups()
-            out[(kind, name)] = (name, kind, int(design, 16), file, int(size), sha)
+            name, kind, design, file, size, sha, mhz, prst = m.groups()
+            # the clock policy always comes from FPGA above (an old manifest has none)
+            pol = image_policy(name) if kind == "PIN_IMAGE_FPGA" else (0, 0)
+            out[(kind, name)] = (name, kind, int(design, 16), file, int(size), sha) + pol
     return out
+
+
+def image_policy(name):
+    """(IFCLK MHz, PRST# released) of a listed bitstream; (0, 0) for anything else."""
+    for n, _, _, mhz, prst in FPGA:
+        if n == name:
+            return (mhz, prst)
+    return (0, 0)
 
 
 def current(root):
     """(entries present now, number of .rbf present)"""
     entries = []
     nrbf = 0
-    for name, design, rel in FPGA:
+    for name, design, rel, mhz, prst in FPGA:
         p = os.path.join(root, rel)
         if os.path.isfile(p):
             with open(p, "rb") as f:
                 data = f.read()
-            entries.append((name, "PIN_IMAGE_FPGA", design, rel, len(data), hashlib.sha256(data).hexdigest()))
+            entries.append((name, "PIN_IMAGE_FPGA", design, rel, len(data), hashlib.sha256(data).hexdigest(),
+                            mhz, prst))
             nrbf += 1
     for name, rel in FX2FW:
         p = os.path.join(root, rel)
         if os.path.isfile(p):
             data = fx2fw_bytes(p)
-            entries.append((name, "PIN_IMAGE_FX2FW", 0, rel, len(data), hashlib.sha256(data).hexdigest()))
+            entries.append((name, "PIN_IMAGE_FX2FW", 0, rel, len(data), hashlib.sha256(data).hexdigest(), 0, 0))
     return entries, nrbf
 
 
 def render(entries):
     lines = [HEADER]
-    for name, kind, design, rel, size, sha in entries:
-        lines.append(f'    {{ "{name}", {kind}, 0x{design:x}, "{rel}", {size}u,\n      "{sha}" }},\n')
+    for name, kind, design, rel, size, sha, mhz, prst in entries:
+        lines.append(f'    {{ "{name}", {kind}, 0x{design:x}, "{rel}", {size}u,\n      "{sha}", {mhz}, {prst} }},\n')
     lines.append("};\n")
     lines.append("const unsigned pin_images_manifest_count = sizeof(pin_images_manifest) / sizeof(pin_images_manifest[0]);\n")
     return "".join(lines)
 
 
 def order_key(e):
-    names = [n for n, _, _ in FPGA] + [n for n, _ in FX2FW]
+    names = [f[0] for f in FPGA] + [n for n, _ in FX2FW]
     return (e[1] != "PIN_IMAGE_FPGA", names.index(e[0]) if e[0] in names else len(names), e[0])
 
 
@@ -141,7 +158,7 @@ def main():
         return bad
 
     merged = {(e[1], e[0]): e for e in now}
-    listed = {("PIN_IMAGE_FPGA", n) for n, _, _ in FPGA} | {("PIN_IMAGE_FX2FW", n) for n, _ in FX2FW}
+    listed = {("PIN_IMAGE_FPGA", f[0]) for f in FPGA} | {("PIN_IMAGE_FX2FW", n) for n, _ in FX2FW}
     kept = [k for k in old if k not in merged and k in listed]
     for k in kept:
         merged[k] = old[k]

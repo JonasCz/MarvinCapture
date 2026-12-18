@@ -27,7 +27,8 @@ HOME_LOC  := 0x01D0
 
 ifeq ($(BOARD),marvin56)
 # FX2LP (CY7C68013A, 16 KB): xdata at the top of the 16 KB, code below it. Moved up
-# from the shared 0x1E00 map for the LED engine (fx2-own-firmware.md section 4).
+# from the shared 0x1E00 map in fw 0.3; fw 0.4 (power op, RMW-free loader, no LED
+# engine) is ~8.0 KB, still over 0x1E00 (fx2-own-firmware.md section 4).
 CODE_SIZE := 0x3E00
 XRAM_LOC  := 0x3E00
 RAM_TOP   := 0x4000
@@ -53,13 +54,9 @@ else
 $(error VARIANT must be full or minimal)
 endif
 
-# LED engine (src/led.c, led_pat.c): boards with an LED, full variant (board.h
-# LED_ENGINE). Its Timer 2 vector 0x002B is patched into the generated
-# startup.asm (RETI -> LJMP _led_isr); every other image keeps all RETIs.
-LED := 0
+# FPGA / analog power enable (src/power.c): the 500/510/700/710 full image only
 ifeq ($(BOARD)-$(VARIANT),marvin56-full)
-LED := 1
-SRCS += led.c led_pat.c
+SRCS += power.c
 endif
 
 OUT    := build/$(BOARD)-$(VARIANT)
@@ -80,11 +77,8 @@ one: $(OUT)/$(NAME).c
 $(OUT):
 	mkdir -p $@
 
-$(OUT)/startup.asm: $(EEPROM) $(EXTRACT) tools/led_vector.py | $(OUT)
+$(OUT)/startup.asm: $(EEPROM) $(EXTRACT) | $(OUT)
 	$(PYTHON) -I $(EXTRACT) $(EEPROM) --check --asm $@ $(DESC_PATCH)
-ifeq ($(LED),1)
-	$(PYTHON) -I tools/led_vector.py $@
-endif
 
 $(OUT)/startup.rel: $(OUT)/startup.asm
 	$(SDAS) -plosgff $@ $<
@@ -108,19 +102,9 @@ build/test_policy_%: tests/test_policy.c src/policy.c src/policy.h src/board.h i
 	mkdir -p build
 	$(CC) -std=c99 -Wall -Wextra -Werror -Iinclude -Isrc -DBOARD=$* -o $@ tests/test_policy.c src/policy.c
 
-build/test_led: tests/test_led.c src/led_pat.c src/led_pat.h include/fx2fw_proto.h
-	mkdir -p build
-	$(CC) -std=c99 -Wall -Wextra -Werror -Iinclude -Isrc -o $@ tests/test_led.c src/led_pat.c
-
-build/test_ports_isr: tests/test_ports_isr.c
-	mkdir -p build
-	$(CC) -std=c99 -Wall -Wextra -Werror -o $@ tests/test_ports_isr.c
-
-test: build/test_policy_0 build/test_policy_1 build/test_led build/test_ports_isr all
+test: build/test_policy_0 build/test_policy_1 all
 	./build/test_policy_0
 	./build/test_policy_1
-	./build/test_led
-	./build/test_ports_isr
 	$(PYTHON) -I tools/static_check.py --selftest build/marvin56-full
 	$(PYTHON) -I $(EXTRACT) $(EEPROM) --check --compare ../docs/datasheets/fx2-eeprom/ee500.bin
 	@# mkimage.py must refuse a non-empty XINIT (the start-up would write __XPAGE to SFR 0xA0 = IOC)
