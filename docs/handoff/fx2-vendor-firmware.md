@@ -360,8 +360,8 @@ CPUCS := 1, upload 0x0000-0x15CC with 0xC0/0xA0 and compare it with `ee700.bin` 
 CPUCS := 0 (the vendor firmware resumes from 0x0000 with RAM, SFRs and port latches as they were; if it
 misbehaves, replug). A byte-exact match proves the route.
 
-**What it would open** (owner decision of 2026-12-17 "no own FX2 firmware" was taken on the old §11 and
-is for the owner to revisit): free endpoint layout (any of the 12 configurations in §5; e.g. capture
+**What it would open** (owner, 2026-12-18: try it first, then use it if it works — plan in
+handoff-2026-12-17.md §8.7): free endpoint layout (any of the 12 configurations in §5; e.g. capture
 IN on EP2+EP6 quad with a command OUT elsewhere, PRST# under our control in any layout, no alt-1
 2 x 1 KB IN limit), 48 MHz IFCLK (the 30 MB/s IFCLK ceiling goes; USB HS bulk then limits, ~40+ MB/s
 [I]), GPIF, interrupt/iso endpoints with 1024-byte packets, a faster FPGA loader. Costs: we write and
