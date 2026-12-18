@@ -1,7 +1,7 @@
 # Our own FX2 firmware (`fx2fw/`): design, EP1 protocol, load procedure, review checklist
 
-Date: 2026-12-18. Status: fw 0.2 / 0.3 run on the 700 and the 500 (§14, §15); **firmware 0.4, protocol 1.3
-built and simulated, not yet run** (PA1 = FPGA / analog power enable: POWER op §5a, the 0.3 LED engine
+Date: 2026-12-18. Status: fw 0.2 / 0.3 run on the 700 and the 500 (§14, §15); fw 0.4 run on the 700 / 500 (§16) and
+**on the MovieBox Deluxe (§18, first run of the Deluxe build: works)**; firmware 0.4, protocol 1.3 (PA1 = FPGA / analog power enable: POWER op §5a, the 0.3 LED engine
 removed; RMW-free FPGA loader; PA3 on bus reset / SET_CONFIGURATION §5b plus the host's raise on every
 open; PC6 = VBUS on the Deluxe). Implements handoff-2026-12-17.md
 §8.7 steps 2 ("minimal") and 3 ("full") for the 500/510/700/710 (QFN56 CY7C68013A, takeover without
@@ -512,8 +512,8 @@ without VBUS); its state is reported in PROBE usb flags b2/b3 (`FX2FW_USBF_VBUS`
 `DELUXE_PWR_SENSE=0`), informational only. **LED: hangs on a power rail, not controllable** (owner checked
 2026-12-18): no LED engine on the Deluxe. **FX2 pin 79 (WAKEUP)** goes somewhere unknown (open): the
 firmware never writes WAKEUPCS and never suspends the CPU, so no WAKEUP-pin wake-up is enabled. The vendor's per-alt PD4/PD5/PD6 mode-line pattern is kept (`DELUXE_ALT_LINES=1`,
-owner 2026-12-18; roles unknown; in the full build it goes through the IOD shadow); loader on UART1 (TXD1 DCLK, PE4 DATA0), nCONFIG PE5, nSTATUS PE7 and CONF_DONE PE6 (both role
-guesses). Descriptors: PID 0x0206, HS bmAttributes 0xC0, bMaxPower 0. I2C refuses 0xA0/0xA1 (its C0 EEPROM
+owner 2026-12-18; roles unknown; in the full build it goes through the IOD shadow); loader on UART1 (TXD1 DCLK, PE4 DATA0), nCONFIG PE5, nSTATUS PE7 and CONF_DONE PE6 (roles
+measured on the device, §18). Descriptors: PID 0x0206, HS bmAttributes 0xC0, bMaxPower 0. I2C refuses 0xA0/0xA1 (its C0 EEPROM
 at 0x50) like everything in 0xA0-0xAF. Fits 8 KB (7.3 KB full, code limit 0x1E00). Simulator: start-up (incl. the 1.5 s DISCON
 pulse), SET_CONFIGURATION, EP0, alts and EP1 checked; the FPGA path only to the nSTATUS timeout (port E
 inputs cannot be driven in the 8052 model).
@@ -528,7 +528,7 @@ inputs cannot be driven in the 8052 model).
   (discarded).
 - I2C engine mid-transaction at the CPU reset (vendor ISR-driven): our first transaction waits for STOP
   (bounded) and returns `BUS` if the engine is stuck; no automatic bus recovery (no clocking-out of SDA).
-- nSTATUS / CONF_DONE pin roles on the Deluxe are guesses; on the 700 they are from the vendor code.
+- nSTATUS / CONF_DONE pin roles: Deluxe measured (§18); on the 700 they are from the vendor code.
 - IFCLK changes: only while the FPGA is unconfigured or held in nCONFIG (no runt pulse can reach running
   logic) and never at takeover; FIFOs NAKALLed and reset around the write. 48 MHz overclocks the FW3226's
   PCI clock (max 33 MHz): allowed only with PRST# held, enforced by the firmware; whether the FW3226 is
@@ -769,3 +769,30 @@ alt 3 -> POWER_DOWN `STATE`, nothing written, power still on; minimal (no POWER 
 of ours (23-byte PROBE) -> no op sent, loaded; the vendor -> restarted with only the probe sent; silent ->
 refused, `--force` loads; read-back mismatch -> held, "Replug"; a non-C2 image refused. `test_fx2ram`:
 0223 / 0224 have no dump.
+
+## 18. First run of the Deluxe build (2026-12-18, fw 0.4 / protocol 1.3, MovieBox Deluxe; raw output `build/hw-tests-2026-12-18-r9/`)
+
+Details and the board facts it settled: [fx2-deluxe-firmware.md](fx2-deluxe-firmware.md) section 12. Summary:
+
+- **Load path (§8 Deluxe):** `fw-load --minimal` / `--full` from the vendor state: descriptor compare
+  identical, read-back 0 differ, CPUCS = 0, the unit re-enumerates and is back at the same port path
+  after ~2 s; the next process probes `MCFW`, board Deluxe, VBUS (PC6) present, REVID 04, CPUCS 10.
+  Descriptors seen by the host equal the vendor's byte for byte (device, qualifier, both configurations,
+  strings 0-2); GET_STATUS reports self-powered (vendor: 0) and string 3 STALLs (vendor: 2 junk bytes),
+  both as §2 says. The GUID stash (INFO) works with the constant Deluxe GUID.
+- **Back to the vendor without a replug:** any normal core bring-up (its `07 00` probe gets no `07 01`
+  from ours) RAM-loads the vendor firmware again; done from the minimal and the full image.
+- **Cold init:** ports exactly the vendor's TD_Init / first-poll values (IOA 7f read, OEA 88, IOD 6b,
+  OED ff, IOE 1f / OEE 20, PRST# held, nCONFIG low). **POWER:** none on the Deluxe, as designed (host
+  refuses, firmware `NOT_BUILT`, PA1 an input); the board's FPGA / analog rails are on from plug-in. So
+  `fw-power cycle` does not exist there; the FW323's write-once GUID and a wedged analog chip need a
+  replug.
+- **FPGA loader (UART1 mode 0):** pinmon, dv and aplay load (CONF_DONE 1, 78,422 shifted, 300 extra
+  DCLKs); dv over EP2 in 0.57 s for the whole command, pinmon over EP1 1.38 s. nSTATUS = PE7, CONF_DONE
+  = PE6 confirmed (FPGA_BEGIN without data: PE7 1, PE6 0). IFCLK per image as on the 500 (aplay 48 MHz
+  with PRST# held; dv 30 MHz, PRST# released).
+- **I2C at 100 kHz** (inherited, the vendor never writes I2CTL): works (0x4a, 0x54, 0xf0), but the dv
+  tunnel's config ROM reads take 2.7 s vs 1.3 s on the 500 (400 kHz). Open point 4 of §12 (start at
+  400 kHz) matters for the Deluxe.
+- **Mode lines PD5 / PD6** (kept per alt, `DELUXE_ALT_LINES`): forcing the vendor's other patterns with
+  PORT_WRITE changed nothing observable on audio / composite while aplay played.

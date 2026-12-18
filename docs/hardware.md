@@ -102,6 +102,20 @@ in the config channel and flags it by `cr_config = 0` in the model table:
   below it (0x78 `ff`, 0x7A `01`, 0x7C `09`, 0x7E `a4`), consistent with "0xA0 reads start on an even
   address". Every Deluxe therefore publishes this same GUID; two on one bus would collide.
 
+  **Bench, 2026-12-18 (round 9, our FX2 firmware 0.4 on the Deluxe; `build/hw-tests-2026-12-18-r9/`,
+  details in [handoff/fx2-deluxe-firmware.md](handoff/fx2-deluxe-firmware.md) section 12):** our Deluxe
+  images (minimal and full) RAM-load and re-enumerate (~2 s) with descriptors byte-identical to the
+  vendor's; the core's `07 00` probe gets no `07 01` from ours, so any normal bring-up RAM-loads the
+  vendor firmware again (no replug needed). Board facts measured: **FX2 PE7 = FPGA nSTATUS, PE6 =
+  CONF_DONE** (the UART1 loader on TXD1 / PE4 works, ~0.6 s per image over EP2); REVID 04; the
+  **FPGA side equals the 500's** (pin monitor: FD bus and both FIFO endpoints error-free, every pad at
+  the same level; LLC 27 MHz; only difference: the AC'97 BIT_CLK runs, 12.288 MHz, as the Deluxe's
+  vendor boot releases the codec reset); **the ADV717x encoder answers at I2C 0x54** (the 500 NACKs);
+  the **FW323 PHY has 3 ports** (self-ID); the FW323's GUID registers keep the vendor-written value
+  until power is lost (no power switch on this board: replug). Our aplay image plays bars and audio on
+  both channels (500-captured, -24 dBFS, 68-74 dB separation), identical in channel mapping to the
+  vendor playout.
+
 **510-USB** (`0223`): in every PID branch of the vendor driver that was found,
 `0x223` is handled exactly like `0x213`: same capability word, same embedded
 bitstreams (OHCI, Render, Capture; only `0x211`, the Pro, has its own files),

@@ -176,7 +176,8 @@ nCONFIG low >= 40 µs.
   and for < 256. The host must send full 512-byte packets with only the final one short (78,422 mod 512 = 86).
 - nCONFIG = **PE5** (held low from TD_Init, IOE = 0, until the first op 05; whole-byte IOE writes 0x004F /
   0x130C, only PE5 is an output). Status inputs **PE7** (op 05) and **PE6** (op 06). By analogy with the 700
-  (05 checks nSTATUS, 06 CONF_DONE): **PE7 = nSTATUS, PE6 = CONF_DONE** (guess; both inputs, OEE bits 6/7 = 0).
+  (05 checks nSTATUS, 06 CONF_DONE): **PE7 = nSTATUS, PE6 = CONF_DONE** (both inputs, OEE bits 6/7 = 0; **measured
+  2026-12-18, section 12**).
 - Consequence of the reset-on-boot: every load of this image (each plug-in) wipes the FPGA.
 
 ## 8. I2C [V]
@@ -200,8 +201,8 @@ marked there).
 | FPGA nCONFIG | PD6 | **PE5** | 91 | out (OEE.5) | low | low from boot (0x096B), op 05 pulse (0x004E/0x130C) |
 | FPGA DCLK | PD4 (bit-bang) | **TXD1** (UART1 mode-0 clock) | 42 | out | rising edge | SCON1 = 0x20 (0x07FA) |
 | FPGA DATA0 | PD5 (bit-bang) | **PE4 = RXD1OUT** | 90 | out (PORTECFG.4) | – | SBUF1 writes (0x0FDD) |
-| FPGA nSTATUS | PD7 in | **PE7** in (guess role) | 93 | in | low | op 05 (0x12F2) |
-| FPGA CONF_DONE | PA0 in | **PE6** in (guess role) | 92 | in | high | op 06 (0x12FB) |
+| FPGA nSTATUS | PD7 in | **PE7** in (measured, §12) | 93 | in | low | op 05 (0x12F2) |
+| FPGA CONF_DONE | PA0 in | **PE6** in (measured, §12) | 92 | in | high | op 06 (0x12FB) |
 | FW32x PRST# | PD2 | PD2 | 82 | out | low | 1 only in alt 1 (0x0A79) |
 | SAA7113 CE (I2C 0x4a) | PD0 | PD0 | 80 | out | low = held | 0 at 0x08EC, 1 at 0x09B5; ops 03/04 4a |
 | 0x54 chip reset (ADV717x) | PD1 | PD1 | 81 | out | low | 0 at 0x08EE, 1 at 0x09B7; ops 03/04 54 |
@@ -239,8 +240,8 @@ Proposed `#define`s for `fx2fw` (names are suggestions; values verified as above
 #define BOARD_IFCONFIG_BOOT     0xA3 /* 30 MHz IFCLK out, sync slave FIFO, from TD_Init */
 #define FPGA_NCONFIG_LOW()      (IOE &= ~0x20)
 #define FPGA_NCONFIG_HIGH()     (IOE |=  0x20)
-#define FPGA_NSTATUS()          ((IOE & 0x80) != 0)   /* PE7, role guess */
-#define FPGA_CONF_DONE()        ((IOE & 0x40) != 0)   /* PE6, role guess */
+#define FPGA_NSTATUS()          ((IOE & 0x80) != 0)   /* PE7 (measured, section 12) */
+#define FPGA_CONF_DONE()        ((IOE & 0x40) != 0)   /* PE6 (measured, section 12) */
 #define FPGA_LOADER_UART1       1    /* SCON1 = 0x20 (mode 0, CLKOUT/4); byte -> SBUF1, LSB first; wait TI or >= 32 CLKOUT */
 #define PWR_SENSE()             ((IOC & 0x40) != 0)   /* PC6: 0 -> USBCS |= DISCON */
 #define HAS_LED_PA1             0
@@ -272,7 +273,7 @@ attach (the host already re-opens by port path, `pinnacle_ensure_fx2`); release 
 ## 10. Corrections to earlier notes
 
 - `scripts/re/annotate.py` 0x03CE says "reply 05 01 iff PE7 still low" — correct; fpga-pinout-re.md §4 lists
-  PE7/PE6 as nSTATUS/CONF_DONE [I] — consistent with this doc (still a guess).
+  PE7/PE6 as nSTATUS/CONF_DONE [I] — consistent with this doc (measured 2026-12-18, section 12).
 - annotate.py calls PD4/PD5/PD6 "control lines" and fpga-pinout-re.md "mode lines to the FPGA [I]": on the
   Deluxe they cannot be the FPGA's dedicated config pins (those are on PE5/TXD1/PE4), and since every model runs
   the same bitstreams they reach either FPGA pads those bitstreams ignore or other parts (LEDs, switches).
@@ -284,15 +285,97 @@ attach (the host already re-opens by port path, `pinnacle_ensure_fx2`); release 
 
 1. ~~Chip revision~~ **Answered 2026-12-18 (owner, board photo): CY7C68013-100AC, the original FX2, 8 KB main RAM.** Was: Read REVID (0xE60A) with 0xA0 under the vendor
    image, or check the marking. Decides `BOARD_RAM_TOP`.
-2. PE7/PE6 roles (nSTATUS vs CONF_DONE): continuity FX2 pins 93/92 to FPGA pins 87/86 (nSTATUS 87,
+2. ~~PE7/PE6 roles~~ **answered 2026-12-18 by behaviour (section 12): PE7 = nSTATUS, PE6 = CONF_DONE.** Was: (nSTATUS vs CONF_DONE): continuity FX2 pins 93/92 to FPGA pins 87/86 (nSTATUS 87,
    CONF_DONE 86 per fpga-pinout-re.md §9); TXD1 (42) -> FPGA DCLK (24), PE4 (90) -> DATA0 (13), PE5 (91) -> nCONFIG (14).
-3. Where PD4/PD5/PD6/PD7 go (FPGA pads? analog switch? not the LED: it hangs on a power rail, owner
+3. (Section 12: PD5 / PD6 in the vendor's alt patterns do not affect the audio line-out or the composite
+   output while aplay plays.) Where PD4/PD5/PD6/PD7 go (FPGA pads? analog switch? not the LED: it hangs on a power rail, owner
    2026-12-18) and whether anything else hangs on PA0/PA1.
 4. ~~PC6~~ answered 2026-12-18 (owner, measured): the USB 5 V (VBUS) rail through a resistor divider,
    high = VBUS present. Reported as PROBE usb flag `FX2FW_USBF_VBUS` (informational).
 8. FX2 pin 79 (WAKEUP): goes somewhere unknown (owner 2026-12-18). Our firmware never enables the
    WAKEUP-pin wake-up.
-5. The GUID the core logs for a Deluxe today should be `ff400100 0902a400` (section 2).
+5. ~~The GUID~~ measured (round 8): `ffff0101 0909a4a4` on every Deluxe (section 2).
 6. PRST# on PD2 (FX2 pin 82) to the FW323-06's PCI reset; codec reset (PD3) to the STAC9751 RESET#; PD1 to the
    ADV7179 RESET.
 7. The C0 EEPROM part and content (read 0x50 bytes 0-7 with op 02: `02 a0 08 01 00`; read only).
+
+## 12. Hardware: our Deluxe firmware on the device (round 9, 2026-12-18)
+
+First run of `fx2fw` BOARD=deluxe (firmware 0.4, protocol 1.3) on a real MovieBox Deluxe (CY7C68013-100AC,
+macOS, behind a hub, `usb:1-1.3`), with the 500 (our firmware 0.4) as the second box: Deluxe analog outs
+to the 500's inputs, FireWire between them. Raw output `build/hw-tests-2026-12-18-r9/` (numbers below
+are its file prefixes; `descdump.c` / `ep1.c` there are the small libusb helpers used for the raw
+descriptor dump and the EP1 role test). See also [fx2-own-firmware.md](fx2-own-firmware.md) section 18.
+
+- **Load / re-enumeration (01-07):** `fw-desc-check` identical (336 bytes) for both images; `fw-load
+  --minimal` and later `--full` from the vendor state: 0 of 3316 / 7543 bytes differ on read-back, the unit
+  leaves USB and is back at the same port after ~2 s. PROBE: `MCFW` 1.3 / 0.4, board Deluxe, high speed,
+  configuration 1, alt 0, alt mask 0d, IFCONFIG a3, I2CTL 00 (100 kHz), **CPUCS 10** (48 MHz, CLKOUT off,
+  inherited; the 500 reads 12), **REVID 04**, **VBUS (PC6) present**; features 00 (minimal) / 1f (full).
+  INFO holds the GUID `ffff01010909a4a4` read from the vendor firmware before the load; ECHO identical;
+  minimal PORT_READ `NOT_BUILT` as designed.
+- **Descriptors as the host sees them (01 vs 04, libusb GET_DESCRIPTOR):** device, qualifier, HS
+  configuration (164 bytes), other-speed (32) and strings 0-2 byte-identical to the vendor's. Two
+  differences, both documented behaviour of ours (fx2-own-firmware.md section 2): GET_STATUS(device)
+  `01 00` (self-powered, as bmAttributes C0 says; the vendor answers `00 00`), and string index 3 (not
+  referenced: iSerialNumber = 0) STALLs (the vendor returns 2 junk bytes `02 0c`). GET_CONFIGURATION 1
+  in both.
+- **Back to the vendor without a replug (05, 23):** the core's normal bring-up (`MarvinCaptureCLI -i
+  composite`, `MarvinPlayoutAnalog`) sends `07 00`; ours answers it with tag 00 (no `07 01`), so
+  `pinnacle_ensure_fx2` RAM-loads `fx2-marvin.bin` and the unit comes back on the vendor firmware
+  (`f8 6f`), from the minimal and from the full image. **No replug is ever needed on the Deluxe.**
+- **Ports after the full image's cold init (07):** IOA 7f (PA3 latch high, OEA 88), IOD 6b, OED ff, IOE 1f /
+  OEE 20 (PE5 nCONFIG low, PE6 / PE7 low), IOC ff — the vendor's TD_Init + first-poll values (section 3),
+  so the cold init drives nothing the vendor does not. The vendor-loaded FPGA image is cleared by it
+  (nCONFIG low from boot, as the vendor's own boot does).
+- **POWER on the Deluxe (08, 12):** no power op: the host refuses `fw-power` before sending (feature b6
+  clear: "no power enable op on this unit"), the firmware answers a raw `48 tag 02` with `NOT_BUILT`; PA1
+  stays an input (OEA 88). The FPGA and the analog parts are powered from plug-in: nSTATUS rises as soon
+  as nCONFIG is released, the SAA7113 / ADV717x / codec answer without any power-up. Consequence: no
+  `fw-power cycle` on this board (a stuck FPGA is cleared by the next FPGA load's nCONFIG pulse; a stuck
+  analog chip or the FW323's write-once GUID needs a replug).
+- **FPGA load over UART1 (09, 12, 13): works; PE7 = nSTATUS, PE6 = CONF_DONE (measured).** pinmon over EP1:
+  1.38 s for the whole command (500, same command: 1.23 s; EP1 round trips dominate); dv over EP2
+  (`--ep2`, the CPU-drained UART1 path): **0.57 s for the whole command** (78,422 bytes, open included).
+  Both: CONF_DONE 1, shifted 78,422, 300 extra DCLKs. Role test with raw EP1 (12): pinmon running ->
+  IOE ff; FPGA_BEGIN with no data (nCONFIG pulsed and released) -> **IOE bf: PE7 = 1 (nSTATUS back high
+  after the reset), PE6 = 0 (CONF_DONE low, unconfigured)**, BEGIN's reply nSTATUS 1 / CONF_DONE 0; the
+  successful loads (BEGIN waits for PE7 high before any data, END checks PE6) say the same. FPGA_ABORT
+  left it so; the next load OK.
+- **FPGA side = the 500's (10, 11):** pinmon on both boxes, the same `fw-stream --alt 3 --pa3-low` 3 s run:
+  EP 0x82 and 0x86 1152 packets each, 0 CRC errors, 0 lost (FD bus, SLWR / FIFOADR / PKTEND / flags all
+  work); register 00-07 `4d 0d 01 01 ...`. The 86-pad table is identical level for level, including FLAGA
+  (~50 %) / FLAGC / FLAGD edge rates, PA3 (134) low, the PCI pads all high, SCL / SDA high; LLC 27.0 MHz
+  on both. Only differences: **BIT_CLK 12.287 MHz on the Deluxe** (0 on the 500, whose codec reset our
+  firmware holds) and AC SDATA_IN (59) 0 on the Deluxe vs 1 on the 500 — both just the codec running
+  (the Deluxe's PD3 is released from boot). The owner's premise (same FPGA wiring on all models) holds as
+  far as the pin monitor sees.
+- **I2C (16):** **0x54 answers on the Deluxe** (ADV717x: registers 00-07 `00 58 00 00 10 00 00 00` at
+  power-up; the 500 NACKs 0x54); SAA7113 at 0x4a (register 00 = 11, 1f = d0).
+- **FireWire, both boxes on dv (14, 15):** `fw-1394` both ways: link-up ~0.7 s on the Deluxe (500:
+  0.36 s), 2 nodes, config ROM reads 38/38 quadlets equal to our ROM both ways, FCP write delivered and
+  answered (no AV/C target yet, timeout as on the 500/700), bus resets handled, 0 AR errors. **The FW323
+  is a 3-port PHY**: its self-ID shows three port fields (`ports off off off` alone, `child off off` /
+  `parent off off` with the 500), the 500's FW3226 two. The Deluxe's ROM reads take ~2.7 s vs 1.3 s on
+  the 500: I2CTL is 100 kHz there (inherited from the vendor) vs 400 kHz on the 500 — the tunnel is I2C
+  bound; `fw-i2c-speed 400` or `I2C_START_400K` would close the gap. **GUID:** the FW323 keeps
+  `0101ffff a4a40909` (the vendor-swapped constant Deluxe GUID, written by the vendor OHCI path in round
+  8) — write-once until power loss, and the Deluxe has no power op, so only a replug frees it; ours
+  would publish `a4a40909 0101ffff`. Both are the same bogus constant for every Deluxe (section 2):
+  a unique Deluxe GUID needs an owner decision.
+- **aplay on the Deluxe (18-23):** aplay (48 MHz IFCLK, PRST# held) loads; VPO off, encoder set up as on
+  the 700 (registers read back `01 10 00 08 00 00 00 08 00`), AC'97 ready (29 = 0a), codec 2a / 18 / 02 / 04
+  written and read back. Image generator (21 = 11, 20 = 12): the 500 (vendor path) captures clean **75 %
+  bars** (`19-frame.png`) and the 1 kHz tone on **both channels**, -20.9 / -20.8 dBFS, no 10 ms dropout
+  (21). Host line stream (`fw-aplay-out --fill lines --ctrl 12`, scratch build with L 1 kHz / R 2 kHz,
+  `hw9-tool-patch.diff`): 989,152 packets, FPGA read all, 0 framing errors, 0 underrun while sending;
+  500 L = 2 kHz, R = 1 kHz at -24 dBFS, 68-74 dB separation, correlation 0.001 (22). **The vendor
+  playout of a L 1 kHz / R 2 kHz file gives the same mapping** (500 L 2 kHz, R 1 kHz, 23), so the L/R
+  cross is in the cabling (left from the round-4 cable swap), not in aplay. Mode lines (20): forcing PD5 =
+  0 or PD6 = 0 (the vendor's alt 2/3 and alt 1 patterns) for 10 s each changed nothing on audio (1 kHz on
+  both, constant level). One oddity: the very first capture (19), right after `fx2-restore-vendor` on the
+  500, had video but **silent audio** on both channels; the identical repeat (21) and every later run
+  were fine — not reproduced, cause unknown (500 analog first bring-up after a restore, or the Deluxe
+  codec's first AC-link start).
+- **End state:** Deluxe on the vendor firmware (RAM-loaded by `MarvinPlayoutAnalog`), the 500 on our
+  firmware 0.4 with dv loaded (GUID kept).
