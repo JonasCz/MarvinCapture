@@ -146,3 +146,15 @@ add_executable(test_fx2ram test_fx2ram.c)
 target_link_libraries(test_fx2ram PRIVATE pinnacle_core)
 target_compile_definitions(test_fx2ram PRIVATE FX2RAM_EEPROM_DIR="${CMAKE_SOURCE_DIR}/docs/datasheets/fx2-eeprom")
 add_test(NAME pinnacle_fx2ram COMMAND test_fx2ram)
+
+# The host 1394 stack's transports (docs/handoff/host-1394-transport.md): the vendor transport sends
+# exactly the EP 0x02 bytes it sent before the transport split (golden hash against an emulator of
+# the vendor image), and the tunnel transport brings an OHCI link up and runs transactions against a
+# model of the dv image's PCI layer + FW3226 (link-up, self-IDs, config ROM read, bus reset
+# mid-transaction, AR wrap, lost events, the I2C entry protocol).
+add_executable(test_p1394_vendor test_p1394_vendor.c p1394_vendor_emu.c)
+target_link_libraries(test_p1394_vendor PRIVATE pinnacle_core)
+add_test(NAME pinnacle_1394_vendor COMMAND test_p1394_vendor)
+add_executable(test_p1394_tunnel test_p1394_tunnel.c p1394_ohci_model.c)
+target_link_libraries(test_p1394_tunnel PRIVATE pinnacle_core)
+add_test(NAME pinnacle_1394_tunnel COMMAND test_p1394_tunnel)

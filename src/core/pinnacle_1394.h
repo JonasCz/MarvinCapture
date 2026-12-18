@@ -19,6 +19,10 @@
 /*
  * IEEE 1394 link layer over the Pinnacle's USB tunnel.
  *
+ * Since 2026-12-18 the stack sits on a transport (p1394_transport.h): the vendor one described
+ * here (the default; the EP 0x02 / EP 0x84 functions below are its own) or the PCI tunnel of our
+ * dv image (p1394_transport_tunnel.h). docs/handoff/host-1394-transport.md.
+ *
  * The FPGA is an OHCI-1394 controller whose registers and DMA RAM are reached
  * through messages on EP 0x02 (see docs/protocol.md). This
  * module turns that into ordinary 1394 operations: OHCI register access,
@@ -79,7 +83,9 @@ extern "C" {
  * during the call, copy it. */
 typedef int (*p1394_request_fn)(void *user, const uint8_t *rec, unsigned len, unsigned ack);
 
-typedef struct {
+struct p1394_transport_ops;
+
+typedef struct pinnacle_1394 {
     pinnacle_device_t *dev;
     uint16_t local_node;       /* 0xffc0 | our node number, from NodeID */
     int node_count;            /* from SelfIDCount */
@@ -135,6 +141,15 @@ typedef struct {
     p1394_request_fn req_fn;   /* see p1394_set_request_handler(); NULL = log requests as unexpected */
     void *req_user;
     int rom_avc_unit;          /* 1: publish the AV/C unit directory (set after p1394_init, before p1394_link_init) */
+
+    /* How register cycles, AT packets and received traffic reach the link (p1394_transport.h).
+     * p1394_init() selects the vendor transport (EP 0x02 / EP 0x84); p1394_set_transport() another. */
+    const struct p1394_transport_ops *tp;
+    void *tp_ctx;
+    /* Bus resets the transport reported (p1394_rx_bus_reset; the vendor transport reports none):
+     * a request still waiting for its response gives up when this changes. */
+    unsigned bus_resets;
+    int bus_generation;        /* self-ID generation of the last one, -1 unknown */
 } pinnacle_1394_t;
 
 void p1394_init(pinnacle_1394_t *l, pinnacle_device_t *dev);
@@ -160,10 +175,11 @@ void p1394_config_rom_build(uint32_t rom[P1394_ROM_WORDS], uint32_t guid_hi, uin
 uint16_t p1394_rom_crc16(const uint32_t *q, unsigned n);
 
 /* Reads EP 0x84 once (up to timeout_ms) and processes what arrived.
- * Returns the number of bytes read, 0 on timeout, <0 on a USB error. */
+ * Returns the number of bytes read, 0 on timeout, <0 on a USB error.
+ * (Any transport: waits for and processes incoming traffic through l->tp->pump.) */
 int p1394_pump(pinnacle_1394_t *l, unsigned timeout_ms);
 
-int p1394_send(pinnacle_1394_t *l, const uint8_t *msg, int len);    /* raw EP 0x02 */
+int p1394_send(pinnacle_1394_t *l, const uint8_t *msg, int len);    /* raw EP 0x02 (vendor transport only) */
 int p1394_reg_write(pinnacle_1394_t *l, uint16_t ohci_off, uint32_t val);
 int p1394_reg_read(pinnacle_1394_t *l, uint16_t ohci_off, uint32_t *val);
 

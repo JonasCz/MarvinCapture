@@ -1,0 +1,801 @@
+/*
+ * Pinnacle Studio 500-USB open driver
+ * Copyright (C) 2026 Jonas Cz.
+ *
+ * This program is free software: you can redistribute it and/or modify it
+ * under the terms of the GNU Affero General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or (at your
+ * option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful, but WITHOUT
+ * ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
+ * FITNESS FOR A PARTICULAR PURPOSE. See the GNU Affero General Public License
+ * for more details.
+ *
+ * You should have received a copy of the GNU Affero General Public License
+ * along with this program. If not, see <https://www.gnu.org/licenses/>.
+ */
+
+/*
+ * The tunnel transport (p1394_transport_tunnel.h, docs/handoff/host-1394-transport.md).
+ *
+ * Host memory as the FW3226 sees it (defaults of p1394_tunnel_config_default, all GUESSES until
+ * fpga/dv fixes them):
+ *
+ *   region 1 (tgt_base + 0x10000, RAM, 512 bytes, op 4 writes it, the FW3226 reads it; its writes are
+ *   stored and forwarded):
+ *     0x000 config ROM (38 quadlets, big-endian)     0x0a0 AT request block (48)
+ *     0x0d0 AT response block (48)                   0x100 AR request descriptors (2 x 16)
+ *     0x120 AR response descriptors (2 x 16)         0x140 AT request payload (128)
+ *     0x1c0 AT response payload (64)
+ *   region 2 (tgt_base + 0x20000, write-through: forwarded as events, reads 0):
+ *     0x0000 self-ID buffer (2 KB)  0x1000 AR request buffers (2 x 8 KB)  0x5000 AR response (2 x 8 KB)
+ *
+ * AT packets go out one at a time, cold-started from one descriptor block per context, as the
+ * vendor transport does: ContextControlClear run, descriptors into the RAM, CommandPtr, run|wake.
+ * Their xferStatus writeback is an event at the block's last descriptor. AR packets are rebuilt
+ * from the write-through quadlets in write order (a packet may cross from one buffer into the
+ * other); after a loss the next resCount writeback (which the HC makes after every packet) gives
+ * the next packet boundary.
+ */
+
+#include "p1394_transport_tunnel.h"
+#include "pin_log.h"
+
+#include <string.h>
+
+static void put32(uint8_t *p, uint32_t v)
+{
+    p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); p[2] = (uint8_t)(v >> 16); p[3] = (uint8_t)(v >> 24);
+}
+
+static uint32_t get32(const uint8_t *p)
+{
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+static uint32_t bswap32(uint32_t w)
+{
+    return (w >> 24) | ((w >> 8) & 0xff00u) | ((w << 8) & 0xff0000u) | (w << 24);
+}
+
+static p1394_tunnel_t *T(pinnacle_1394_t *l)
+{
+    return (p1394_tunnel_t *)l->tp_ctx;
+}
+
+/* OHCI descriptor control words (OHCI 1.1 7.1 / 8.1; the vendor's values) */
+#define DESC_OUTPUT_MORE_IMM  0x02000000u   /* cmd 0, key 2 (immediate) */
+#define DESC_OUTPUT_LAST_IMM  0x120c0000u   /* cmd 1, key 2, b = 3 */
+#define DESC_OUTPUT_LAST      0x100c0000u   /* cmd 1, b = 3 */
+#define DESC_INPUT_MORE_AR    0x280c0000u   /* cmd 2, s = 1, b = 3 */
+
+#define FALLBACK_GUID_HI 0xfb82ad03u        /* the vendor transport's, for a device without a GUID */
+#define FALLBACK_GUID_LO 0x128d3000u
+
+void p1394_tunnel_config_default(p1394_tunnel_config_t *c)
+{
+    memset(c, 0, sizeof(*c));
+    c->pci_setup = 1;
+    c->cfg_base = 0;                 /* IDSEL strapped (handoff section 5) */
+    c->bar0 = 0x02000000u;           /* GUESS: any 4 KB aligned address outside the target window */
+    c->tgt_base = 0x01000000u;       /* phase1-pci.md §5 TGT_BASE default */
+    c->ram_size = 512;               /* one M4K, 128 quadlets (phase1-pci.md §5) */
+    c->rom_off = 0x000;
+    c->atreq_off = 0x0a0;
+    c->atrsp_off = 0x0d0;
+    c->arreq_desc_off = 0x100;
+    c->arrsp_desc_off = 0x120;
+    c->atreq_pay_off = 0x140;
+    c->atrsp_pay_off = 0x1c0;
+    c->atrsp_pay_max = 64;
+    c->selfid_off = 0x0000;
+    c->arreq_buf_off = 0x1000;
+    c->arrsp_buf_off = 0x5000;
+    c->ar_buf_size = 0x2000;
+    c->cycle_master = 1;
+    c->bib_image_valid = 1;          /* GUESS: OHCI 1.1 answers config ROM reads only with it set */
+    c->phy_disable_ports = 0x06;     /* the vendor's: ports 1 and 2 (only port 0 has a socket) */
+    c->at_retries = 0x40000fffu;     /* the vendor's */
+    c->lps_tries = 40;
+}
+
+static uint32_t r1(const p1394_tunnel_t *t) { return t->cfg.tgt_base + 0x10000u; }
+static uint32_t r2(const p1394_tunnel_t *t) { return t->cfg.tgt_base + 0x20000u; }
+
+/* --- entries ---------------------------------------------------------------------------------- */
+
+static int run(p1394_tunnel_t *t, pin_pci_entry_t *e, pin_pci_reply_t *r, const char *what)
+{
+    t->entries++;
+    if (t->io.entry(t->io.user, e, r) != 0) {
+        t->entry_failures++;
+        pin_logf(PIN_LOG_ERROR, "p1394 tunnel: no reply to %s\n", what);
+        return -1;
+    }
+    if (r->status != PIN_PCI_ST_OK) {
+        t->cycle_errors++;
+        t->last_status = r->status;
+        pin_logf(PIN_LOG_ERROR, "p1394 tunnel: %s: status %u (pin_pci_status_text)\n", what, r->status);
+        return -1;
+    }
+    return 0;
+}
+
+static int mem_cycle(p1394_tunnel_t *t, int wr, uint32_t addr, uint32_t *val)
+{
+    pin_pci_entry_t e = { .op = PIN_PCI_OP_CYCLE, .cmd = wr ? PIN_PCI_CMD_MEM_WR : PIN_PCI_CMD_MEM_RD,
+                          .be = 0xf, .addr = addr, .data = wr ? *val : 0 };
+    pin_pci_reply_t r;
+    if (run(t, &e, &r, wr ? "memory write" : "memory read") != 0)
+        return -1;
+    if (!wr)
+        *val = r.data;
+    return 0;
+}
+
+int p1394_tunnel_cfg_write(p1394_tunnel_t *t, unsigned reg, uint32_t val)
+{
+    pin_pci_entry_t e = { .op = PIN_PCI_OP_CYCLE, .cmd = PIN_PCI_CMD_CFG_WR, .be = 0xf,
+                          .flags = PIN_PCI_FLAGS_CFG, .addr = t->cfg.cfg_base | reg, .data = val };
+    pin_pci_reply_t r;
+    return run(t, &e, &r, "configuration write");
+}
+
+int p1394_tunnel_cfg_read(p1394_tunnel_t *t, unsigned reg, uint32_t *val)
+{
+    pin_pci_entry_t e = { .op = PIN_PCI_OP_CYCLE, .cmd = PIN_PCI_CMD_CFG_RD, .be = 0xf,
+                          .flags = PIN_PCI_FLAGS_CFG, .addr = t->cfg.cfg_base | reg };
+    pin_pci_reply_t r;
+    if (run(t, &e, &r, "configuration read") != 0)
+        return -1;
+    *val = r.data;
+    return 0;
+}
+
+int p1394_tunnel_ram_write(p1394_tunnel_t *t, uint32_t off, uint32_t val)
+{
+    if (off + 4 > t->cfg.ram_size)
+        return -1;
+    pin_pci_entry_t e = { .op = PIN_PCI_OP_RAM_WR, .be = 0xf, .addr = off, .data = val };
+    pin_pci_reply_t r;
+    return run(t, &e, &r, "RAM write");
+}
+
+int p1394_tunnel_ctl(p1394_tunnel_t *t, uint8_t ctl)
+{
+    pin_pci_entry_t e = { .op = PIN_PCI_OP_CTL, .data = ctl };
+    pin_pci_reply_t r;
+    return run(t, &e, &r, "control write");
+}
+
+static int tun_reg_write(pinnacle_1394_t *l, uint16_t off, uint32_t val)
+{
+    p1394_tunnel_t *t = T(l);
+    return mem_cycle(t, 1, t->cfg.bar0 + off, &val);
+}
+
+static int tun_reg_read_send(pinnacle_1394_t *l, uint16_t off)
+{
+    p1394_tunnel_t *t = T(l);
+    uint32_t v = 0;
+    if (mem_cycle(t, 0, t->cfg.bar0 + off, &v) != 0)
+        return -1;
+    p1394_rx_reg_reply(l, off, v);
+    return 0;
+}
+
+static int rd(pinnacle_1394_t *l, uint16_t off, uint32_t *v)
+{
+    return p1394_reg_read(l, off, v);
+}
+
+/* --- PHY (OHCI 1.1 5.12) ------------------------------------------------------------------------ */
+
+static int tun_phy_read(pinnacle_1394_t *l, unsigned reg, uint8_t *val)
+{
+    uint32_t v = 0;
+    if (p1394_reg_write(l, P1394_OHCI_PHY_CONTROL, P1394_PHY_RD_REG | (reg << 8)) != 0)
+        return -1;
+    for (int i = 0; i < 10; i++) {
+        if (rd(l, P1394_OHCI_PHY_CONTROL, &v) != 0)
+            return -1;
+        if ((v & P1394_PHY_RD_DONE) && ((v >> 24) & 0xf) == reg) {
+            *val = (uint8_t)(v >> 16);
+            return 0;
+        }
+        p1394_sleep_ms(1);
+    }
+    pin_logf(PIN_LOG_ERROR, "p1394 tunnel: PHY register %u read: no rdDone (PhyControl %08x)\n", reg, v);
+    return -1;
+}
+
+static int tun_phy_write(pinnacle_1394_t *l, unsigned reg, uint8_t val, unsigned delay_ms)
+{
+    uint32_t v = 0;
+    if (delay_ms)
+        p1394_sleep_ms(delay_ms);
+    if (p1394_reg_write(l, P1394_OHCI_PHY_CONTROL, P1394_PHY_WR_REG | (reg << 8) | val) != 0)
+        return -1;
+    for (int i = 0; i < 10; i++) {          /* wrReg clears when the PHY has taken it */
+        if (rd(l, P1394_OHCI_PHY_CONTROL, &v) != 0)
+            return -1;
+        if (!(v & P1394_PHY_WR_REG))
+            return 0;
+        p1394_sleep_ms(1);
+    }
+    pin_logf(PIN_LOG_ERROR, "p1394 tunnel: PHY register %u write: wrReg stays set\n", reg);
+    return -1;
+}
+
+/* --- receiving: event records -> DMA writes ------------------------------------------------------ */
+
+static void ar_reset(p1394_tunnel_t *t, int c, int resync)
+{
+    t->ar[c].len = 0;
+    t->ar[c].next = 0;
+    t->ar[c].resync = resync;
+}
+
+static uint32_t ar_buf(const p1394_tunnel_t *t, int c, int k)
+{
+    return r2(t) + (c ? t->cfg.arrsp_buf_off : t->cfg.arreq_buf_off) + (uint32_t)k * t->cfg.ar_buf_size;
+}
+
+/* Hands every complete AR record in the reassembly buffer up. */
+static void ar_parse(p1394_tunnel_t *t, int c)
+{
+    pinnacle_1394_t *l = t->l;
+    while (t->ar[c].len >= 4) {
+        uint8_t *b = t->ar[c].buf;
+        uint32_t q0 = get32(b);
+        unsigned tcode = (q0 >> 4) & 0xf;
+        int block = tcode == P1394_TC_WRITE_BLOCK || tcode == P1394_TC_READ_BLOCK_RESP ||
+                    tcode == P1394_TC_LOCK || tcode == P1394_TC_LOCK_RESP;
+        if (block && t->ar[c].len < 16)
+            return;
+        unsigned n = p1394_ar_record_len(q0, block ? get32(b + 12) : 0);
+        if (n == 0 || n > sizeof(t->ar[c].buf)) {
+            t->ar[c].errors++;
+            pin_logf(PIN_LOG_WARN, "p1394 tunnel: AR %s stream lost sync (quadlet %08x)\n",
+                     c ? "response" : "request", q0);
+            ar_reset(t, c, 1);
+            return;
+        }
+        if (t->ar[c].len < n)
+            return;
+        t->ar[c].packets++;
+        if (tcode == P1394_TC_PHY && !c) {
+            unsigned evt = (get32(b + n - 4) >> 16) & 0x1f;
+            if (evt == P1394_EVT_BUS_RESET) {
+                /* OHCI 1.1 8.4.2.3: the synthesized bus-reset packet, generation in quadlet 2 23:16 */
+                t->reset_pending = 1;
+                p1394_rx_bus_reset(l, (int)((get32(b + 8) >> 16) & 0xff));
+            }
+        }
+        p1394_rx_ar_packet(l, c, b, n);
+        t->ar[c].len -= n;
+        memmove(b, b + n, t->ar[c].len);
+    }
+}
+
+static void ar_quadlet(p1394_tunnel_t *t, int c, uint32_t addr, uint32_t data)
+{
+    if (t->ar[c].resync == 1)
+        return;                                   /* waiting for a boundary */
+    if (t->ar[c].resync == 2) {
+        if (addr != t->ar[c].sync)
+            return;
+        t->ar[c].resync = 0;
+        t->ar[c].len = 0;
+    } else if (t->ar[c].next && addr != t->ar[c].next) {
+        t->ar[c].errors++;
+        pin_logf(PIN_LOG_WARN, "p1394 tunnel: AR %s write at %08x, expected %08x: resynchronising\n",
+                 c ? "response" : "request", addr, t->ar[c].next);
+        ar_reset(t, c, 1);
+        return;
+    }
+    if (t->ar[c].len + 4 > sizeof(t->ar[c].buf)) {
+        t->ar[c].errors++;
+        ar_reset(t, c, 1);
+        return;
+    }
+    put32(t->ar[c].buf + t->ar[c].len, data);
+    t->ar[c].len += 4;
+    uint32_t next = addr + 4;
+    for (int k = 0; k < 2; k++)                   /* the end of one buffer: the other one follows */
+        if (next == ar_buf(t, c, k) + t->cfg.ar_buf_size)
+            next = ar_buf(t, c, k ^ 1);
+    t->ar[c].next = next;
+    ar_parse(t, c);
+}
+
+/* An AR descriptor's status/resCount writeback (quadlet 3): the buffer is filled up to
+ * reqCount - resCount, which is a packet boundary. */
+static void ar_desc_status(p1394_tunnel_t *t, int c, int k, uint32_t q3)
+{
+    unsigned res = q3 & 0xffff;
+    uint32_t at = ar_buf(t, c, k) + (t->cfg.ar_buf_size - res);
+    if (res == 0) {
+        at = ar_buf(t, c, k ^ 1);
+        t->rearm |= 1u << (2 * c + k);            /* full: give it back to the HC (pump / at_send) */
+    }
+    if (t->ar[c].resync == 1) {
+        t->ar[c].resync = 2;
+        t->ar[c].sync = at;
+        t->ar[c].len = 0;
+    }
+}
+
+static void selfid_write(p1394_tunnel_t *t, unsigned i, uint32_t data)
+{
+    if (i >= 512)
+        return;
+    if (i == 1) {
+        /* the first self-ID quadlet of a new reset: what the previous one left is stale (the
+         * header, quadlet 0, may come before or after the packets: GUESS, either works) */
+        memset(t->selfid_valid + 1, 0, sizeof(t->selfid_valid) - 1);
+    }
+    t->selfid[i] = data;
+    t->selfid_valid[i] = 1;
+    if (i == 0) {
+        t->reset_pending = 1;
+        p1394_rx_bus_reset(t->l, (int)((data >> 16) & 0xff));
+    }
+}
+
+void p1394_tunnel_dma_write(p1394_tunnel_t *t, uint32_t addr, unsigned be, uint32_t data)
+{
+    const p1394_tunnel_config_t *c = &t->cfg;
+    t->events++;
+    (void)be;   /* the FW3226 writes whole quadlets everywhere we point it (GUESS; partial lanes kept as is) */
+
+    if (addr >= r1(t) && addr < r1(t) + c->ram_size) {
+        uint32_t o = addr - r1(t);
+        if (t->at_status_pci && addr == t->at_status_pci) {
+            t->at_status_pci = 0;
+            p1394_rx_at_status(t->l, (int)((data >> 16) & 0x1f));
+            return;
+        }
+        for (int ctx = 0; ctx < 2; ctx++) {
+            uint32_t d = ctx ? c->arrsp_desc_off : c->arreq_desc_off;
+            for (int k = 0; k < 2; k++)
+                if (o == d + 16u * (unsigned)k + 12u) {
+                    ar_desc_status(t, ctx, k, data);
+                    return;
+                }
+        }
+        return;   /* other RAM writes (e.g. the xferStatus of a packet we gave up on) */
+    }
+    if (addr >= r2(t) && addr < r2(t) + 0x10000u) {
+        uint32_t o = addr - r2(t);
+        if (o >= c->selfid_off && o < c->selfid_off + 2048u) {
+            selfid_write(t, (o - c->selfid_off) / 4, data);
+            return;
+        }
+        for (int ctx = 0; ctx < 2; ctx++) {
+            uint32_t b = ctx ? c->arrsp_buf_off : c->arreq_buf_off;
+            if (o >= b && o < b + 2 * c->ar_buf_size) {
+                ar_quadlet(t, ctx, addr, data);
+                return;
+            }
+        }
+    }
+    t->unknown_writes++;
+}
+
+void p1394_tunnel_record(pinnacle_1394_t *l, unsigned rtype, const uint8_t *p, unsigned len)
+{
+    p1394_tunnel_t *t = T(l);
+    if (rtype == 2 && len >= 9) {
+        uint32_t addr = get32(p);
+        t->ev_next = addr + 4;
+        t->ev_valid = 1;
+        p1394_tunnel_dma_write(t, addr, p[4], get32(p + 5));
+    } else if (rtype == 3 && len >= 4) {
+        if (!t->ev_valid) {
+            t->events_type3_dropped++;
+            return;
+        }
+        uint32_t addr = t->ev_next;
+        t->ev_next += 4;
+        p1394_tunnel_dma_write(t, addr, 0xf, get32(p));
+    }
+}
+
+void p1394_tunnel_on_fpkt_record(void *user, unsigned stream, unsigned rtype, const uint8_t *payload,
+                                 unsigned len)
+{
+    if (stream == 2)
+        p1394_tunnel_record((pinnacle_1394_t *)user, rtype, payload, len);
+}
+
+void p1394_tunnel_stream_loss(pinnacle_1394_t *l)
+{
+    p1394_tunnel_t *t = T(l);
+    t->ev_valid = 0;
+    for (int c = 0; c < 2; c++)
+        ar_reset(t, c, 1);
+}
+
+/* --- pump, AT ------------------------------------------------------------------------------------- */
+
+static int ar_desc_write(p1394_tunnel_t *t, int c, int k)
+{
+    const p1394_tunnel_config_t *cf = &t->cfg;
+    uint32_t d = c ? cf->arrsp_desc_off : cf->arreq_desc_off;
+    uint32_t q[4] = { DESC_INPUT_MORE_AR | cf->ar_buf_size, ar_buf(t, c, k),
+                      (r1(t) + d + 16u * (unsigned)(k ^ 1)) | 1u, cf->ar_buf_size };
+    for (int i = 0; i < 4; i++)
+        if (p1394_tunnel_ram_write(t, d + 16u * (unsigned)k + 4u * (unsigned)i, q[i]) != 0)
+            return -1;
+    return 0;
+}
+
+/* Gives full AR buffers back: resCount = reqCount again. (OHCI 8.4.2: software recycles a buffer
+ * by restoring resCount; the HC reads it when it branches there.) */
+static void do_rearm(p1394_tunnel_t *t)
+{
+    for (int b = 0; b < 4 && t->rearm; b++) {
+        if (!(t->rearm & (1u << b)))
+            continue;
+        t->rearm &= ~(1u << b);
+        int c = b / 2, k = b % 2;
+        uint32_t d = c ? t->cfg.arrsp_desc_off : t->cfg.arreq_desc_off;
+        p1394_tunnel_ram_write(t, d + 16u * (unsigned)k + 12u, t->cfg.ar_buf_size);
+    }
+}
+
+static int tun_pump(pinnacle_1394_t *l, unsigned timeout_ms)
+{
+    p1394_tunnel_t *t = T(l);
+    do_rearm(t);
+    if (!t->io.poll) {
+        p1394_sleep_ms(timeout_ms < 5 ? timeout_ms : 5);
+        return 0;
+    }
+    int n = t->io.poll(t->io.user, l, timeout_ms);
+    do_rearm(t);
+    return n;
+}
+
+static int tun_at_send(pinnacle_1394_t *l, const uint32_t hdr[4], unsigned hdr_len, const uint8_t *payload,
+                       unsigned plen)
+{
+    p1394_tunnel_t *t = T(l);
+    const p1394_tunnel_config_t *c = &t->cfg;
+    unsigned tcode = (hdr[0] >> 4) & 0xf;
+    int rsp = p1394_tcode_is_response(tcode);
+    uint16_t ctx = rsp ? P1394_OHCI_CTX_ATRSP : P1394_OHCI_CTX_ATREQ;
+    uint32_t blk = rsp ? c->atrsp_off : c->atreq_off;
+    uint32_t pay = rsp ? c->atrsp_pay_off : c->atreq_pay_off;
+    unsigned pay_max = rsp ? c->atrsp_pay_max : 128;
+
+    if (plen > pay_max)
+        return -1;
+    do_rearm(t);
+    /* OHCI 1.1 7.2.3: after a bus reset the HC sends nothing until busReset is cleared */
+    if (t->reset_pending) {
+        if (p1394_reg_write(l, P1394_OHCI_INT_EVENT_CLEAR, P1394_INT_BUS_RESET) != 0)
+            return -1;
+        t->reset_pending = 0;
+    }
+    uint32_t d[12];
+    unsigned nq, z;
+    uint32_t status_off;
+    if (!payload) {
+        d[0] = DESC_OUTPUT_LAST_IMM | hdr_len; d[1] = 0; d[2] = 0; d[3] = 0;
+        memcpy(&d[4], hdr, 16);
+        nq = 8; z = 2; status_off = 0x0c;
+    } else {
+        d[0] = DESC_OUTPUT_MORE_IMM | 16; d[1] = 0; d[2] = 0; d[3] = 0;
+        memcpy(&d[4], hdr, 16);
+        d[8] = DESC_OUTPUT_LAST | plen; d[9] = r1(t) + pay; d[10] = 0; d[11] = 0;
+        nq = 12; z = 3; status_off = 0x2c;
+    }
+    if (p1394_reg_write(l, ctx + P1394_OHCI_CTX_CLEAR, P1394_CTX_RUN) != 0)
+        return -1;
+    for (unsigned i = 0; i < nq; i++)
+        if (p1394_tunnel_ram_write(t, blk + 4 * i, d[i]) != 0)
+            return -1;
+    for (unsigned i = 0; payload && i < (plen + 3) / 4; i++) {
+        uint8_t q[4] = { 0, 0, 0, 0 };
+        memcpy(q, payload + 4 * i, plen - 4 * i < 4 ? plen - 4 * i : 4);
+        if (p1394_tunnel_ram_write(t, pay + 4 * i, get32(q)) != 0)   /* memory bytes = wire order */
+            return -1;
+    }
+    t->at_status_pci = r1(t) + blk + status_off;
+    l->at_status_addr = 1;   /* "in flight"; the real address is t->at_status_pci */
+    if (p1394_reg_write(l, ctx + P1394_OHCI_CTX_CMDPTR, (r1(t) + blk) | z) != 0 ||
+        p1394_reg_write(l, ctx + P1394_OHCI_CTX_SET, P1394_CTX_RUN | P1394_CTX_WAKE) != 0) {
+        t->at_status_pci = 0;
+        return -1;
+    }
+    return 0;
+}
+
+static int tun_self_ids(pinnacle_1394_t *l, const uint32_t **q, unsigned *n)
+{
+    p1394_tunnel_t *t = T(l);
+    unsigned i = 0;
+    while (i < 512 && t->selfid_valid[i])
+        i++;
+    *q = t->selfid;
+    *n = i;
+    return i ? 0 : -1;
+}
+
+/* --- link bring-up (OHCI 1.1 5.7, 5.9, 11; Linux firewire-ohci ohci_enable as a cross-check) --- */
+
+static int step(pinnacle_1394_t *l, const char *what)
+{
+    l->step = what;
+    return 0;
+}
+
+static int pci_setup(p1394_tunnel_t *t)
+{
+    pinnacle_1394_t *l = t->l;
+    step(l, "enabling the PCI layer");
+    if (p1394_tunnel_ctl(t, PIN_PCI_CTL_CLEAR_FAULT) != 0 || p1394_tunnel_ctl(t, PIN_PCI_CTL_ENABLE) != 0)
+        return -1;
+    step(l, "PCI configuration (BAR0, Command)");
+    if (p1394_tunnel_cfg_write(t, 0x04, 0) != 0 ||                       /* Command: all off */
+        p1394_tunnel_cfg_write(t, 0x10, t->cfg.bar0) != 0 ||
+        p1394_tunnel_cfg_write(t, 0x04, 0x0002) != 0)                     /* memory space */
+        return -1;
+    /* IntMask = 0 at once: INTA# shares the FX2 FLAGD net (phase1-pci.md §6) */
+    if (p1394_reg_write(l, P1394_OHCI_INT_MASK_CLEAR, 0xffffffffu) != 0)
+        return -1;
+    step(l, "PCI bus master on, GNT# parked, target on");
+    if (p1394_tunnel_cfg_write(t, 0x04, 0x0006) != 0 ||                   /* + bus master */
+        p1394_tunnel_ctl(t, PIN_PCI_CTL_ENABLE | PIN_PCI_CTL_PARK | PIN_PCI_CTL_TARGET) != 0)
+        return -1;
+    return 0;
+}
+
+static int tun_link_init(pinnacle_1394_t *l)
+{
+    p1394_tunnel_t *t = T(l);
+    const p1394_tunnel_config_t *c = &t->cfg;
+    uint32_t v = 0;
+    uint8_t phy = 0;
+
+    memset(t->selfid_valid, 0, sizeof(t->selfid_valid));
+    for (int k = 0; k < 2; k++)
+        ar_reset(t, k, 0);
+    t->rearm = 0;
+    t->reset_pending = 0;
+    t->at_status_pci = 0;
+    t->ev_valid = 0;
+
+    if (c->pci_setup && pci_setup(t) != 0)
+        return -1;
+
+    step(l, "resetting the OHCI link controller");
+    if (p1394_reg_write(l, P1394_OHCI_HC_CONTROL_SET, P1394_HC_SOFT_RESET) != 0)
+        return -1;
+    for (int i = 0;; i++) {
+        if (rd(l, P1394_OHCI_HC_CONTROL_SET, &v) != 0)
+            return -1;
+        if (!(v & P1394_HC_SOFT_RESET))
+            break;
+        if (i >= 20)
+            return -1;
+        p1394_sleep_ms(1);
+    }
+    if (p1394_reg_write(l, P1394_OHCI_INT_MASK_CLEAR, 0xffffffffu) != 0 ||
+        p1394_reg_write(l, P1394_OHCI_INT_EVENT_CLEAR, 0xffffffffu) != 0)
+        return -1;
+
+    step(l, "link power on (LPS), waiting for SCLK");
+    if (p1394_reg_write(l, P1394_OHCI_HC_CONTROL_SET, P1394_HC_LPS) != 0)
+        return -1;
+    for (unsigned i = 0;; i++) {
+        uint32_t bo = 0xffffffffu;
+        if (rd(l, P1394_OHCI_HC_CONTROL_SET, &v) != 0 || rd(l, P1394_OHCI_BUS_OPTIONS, &bo) != 0)
+            return -1;
+        if ((v & P1394_HC_LPS) && bo != 0xffffffffu)   /* link registers answer: SCLK runs (12.z3) */
+            break;
+        if (i + 1 >= c->lps_tries)
+            return -1;
+        p1394_sleep_ms(2);
+    }
+
+    step(l, "programming the link controller");
+    /* payloads in wire byte order (as the vendor), no posted writes, no physical requests */
+    if (p1394_reg_write(l, P1394_OHCI_HC_CONTROL_CLEAR, P1394_HC_NO_BYTE_SWAP | P1394_HC_POSTED_WRITE) != 0 ||
+        p1394_reg_write(l, P1394_OHCI_LINK_CONTROL_CLEAR, 0xffffffffu) != 0 ||
+        p1394_reg_write(l, P1394_OHCI_LINK_CONTROL_SET, P1394_LC_RCV_SELF_ID | P1394_LC_RCV_PHY_PKT |
+                        P1394_LC_CYCLE_TIMER | (c->cycle_master ? P1394_LC_CYCLE_MASTER : 0)) != 0 ||
+        p1394_reg_write(l, P1394_OHCI_ASYNC_REQ_FILTER_HI_CLEAR, 0xffffffffu) != 0 ||
+        p1394_reg_write(l, P1394_OHCI_ASYNC_REQ_FILTER_LO_CLEAR, 0xffffffffu) != 0 ||
+        p1394_reg_write(l, P1394_OHCI_ASYNC_REQ_FILTER_HI_SET, 0x80000000u) != 0 ||   /* all nodes */
+        p1394_reg_write(l, P1394_OHCI_PHYS_REQ_FILTER_HI_CLEAR, 0xffffffffu) != 0 ||
+        p1394_reg_write(l, P1394_OHCI_PHYS_REQ_FILTER_LO_CLEAR, 0xffffffffu) != 0 ||
+        p1394_reg_write(l, P1394_OHCI_ATRETRIES, c->at_retries) != 0 ||
+        p1394_reg_write(l, P1394_OHCI_SELF_ID_BUFFER, r2(t) + c->selfid_off) != 0)
+        return -1;
+
+    step(l, "writing the configuration ROM");
+    uint32_t guid_hi = l->dev && l->dev->have_guid ? l->dev->guid_hi : FALLBACK_GUID_HI;
+    uint32_t guid_lo = l->dev && l->dev->have_guid ? l->dev->guid_lo : FALLBACK_GUID_LO;
+    uint32_t rom[P1394_ROM_WORDS];
+    p1394_config_rom_build(rom, guid_hi, guid_lo, l->rom_avc_unit);
+    for (unsigned i = 0; i < P1394_ROM_WORDS; i++)
+        if (p1394_tunnel_ram_write(t, c->rom_off + 4 * i, bswap32(rom[i])) != 0)   /* stored big-endian */
+            return -1;
+    if (p1394_reg_write(l, P1394_OHCI_CONFIG_ROM_HDR, rom[0]) != 0 ||
+        p1394_reg_write(l, P1394_OHCI_BUS_OPTIONS, rom[2]) != 0 ||
+        p1394_reg_write(l, P1394_OHCI_GUID_HI, guid_hi) != 0 ||      /* write-once / read-only on some HCs */
+        p1394_reg_write(l, P1394_OHCI_GUID_LO, guid_lo) != 0 ||
+        p1394_reg_write(l, P1394_OHCI_CONFIG_ROM_MAP, r1(t) + c->rom_off) != 0)
+        return -1;
+
+    step(l, "starting the async receive contexts");
+    for (int ctx = 0; ctx < 2; ctx++) {
+        uint16_t base = ctx ? P1394_OHCI_CTX_ARRSP : P1394_OHCI_CTX_ARREQ;
+        uint32_t d = ctx ? c->arrsp_desc_off : c->arreq_desc_off;
+        if (ar_desc_write(t, ctx, 0) != 0 || ar_desc_write(t, ctx, 1) != 0 ||
+            p1394_reg_write(l, base + P1394_OHCI_CTX_CLEAR, P1394_CTX_RUN) != 0 ||
+            p1394_reg_write(l, base + P1394_OHCI_CTX_CMDPTR, (r1(t) + d) | 1u) != 0 ||
+            p1394_reg_write(l, base + P1394_OHCI_CTX_SET, P1394_CTX_RUN) != 0)
+            return -1;
+        t->ar[ctx].next = ar_buf(t, ctx, 0);
+    }
+
+    step(l, "enabling the link");
+    if (p1394_reg_write(l, P1394_OHCI_INT_EVENT_CLEAR, 0xffffffffu) != 0 ||
+        p1394_reg_write(l, P1394_OHCI_HC_CONTROL_SET, P1394_HC_LINK_ENABLE | P1394_HC_LPS |
+                        (c->bib_image_valid ? P1394_HC_BIB_VALID : 0)) != 0)
+        return -1;
+
+    step(l, "configuring the FireWire PHY");
+    /* register 4: link active (7) + contender (6), as Linux and the vendor */
+    if (p1394_phy_read(l, 4, &phy) != 0 || p1394_phy_write(l, 4, (uint8_t)(phy | 0xc0), 0) != 0)
+        return -1;
+    for (unsigned port = 0; port < 8; port++) {
+        if (!(c->phy_disable_ports & (1u << port)))
+            continue;
+        /* page 0 (port status) of port n, register 8 bit 0 = disabled (1394a 4.3.6.3) */
+        if (p1394_phy_write(l, 7, (uint8_t)port, 0) != 0 || p1394_phy_write(l, 8, 0x01, 0) != 0)
+            return -1;
+    }
+
+    step(l, "resetting the FireWire bus");
+    if (p1394_phy_read(l, 1, &phy) != 0)
+        phy = 0x3f;
+    if (p1394_phy_write(l, 1, (uint8_t)(phy | 0x7f), 0) != 0)   /* IBR + gap count 63, RHB as it was */
+        return -1;
+    p1394_sleep_ms(12);
+    step(l, "waiting for the FireWire bus to come up (no valid node ID)");
+    while (p1394_pump(l, 5) > 0)
+        ;
+    if (p1394_read_topology(l) != 0)
+        return -1;
+    if (p1394_reg_write(l, P1394_OHCI_INT_EVENT_CLEAR, P1394_INT_BUS_RESET) != 0)
+        return -1;
+    t->reset_pending = 0;
+    return 0;
+}
+
+const p1394_transport_ops_t p1394_tunnel_ops = {
+    .name = "tunnel",
+    .reg_write = tun_reg_write,
+    .reg_read_send = tun_reg_read_send,
+    .pump = tun_pump,
+    .at_send = tun_at_send,
+    .link_init = tun_link_init,
+    .phy_read = tun_phy_read,
+    .phy_write = tun_phy_write,
+    .ir_start = NULL,          /* phase 2 (the IR path into M4K) */
+    .ir_stop = NULL,
+    .self_ids = tun_self_ids,
+};
+
+void p1394_tunnel_attach(pinnacle_1394_t *l, p1394_tunnel_t *t, const p1394_tunnel_io_t *io,
+                         const p1394_tunnel_config_t *cfg)
+{
+    memset(t, 0, sizeof(*t));
+    if (cfg)
+        t->cfg = *cfg;
+    else
+        p1394_tunnel_config_default(&t->cfg);
+    if (io)
+        t->io = *io;
+    t->l = l;
+    p1394_set_transport(l, &p1394_tunnel_ops, t);
+}
+
+/* --- the I2C entry protocol ------------------------------------------------------------------ */
+
+void p1394_tunnel_entry_encode(const pin_pci_entry_t *e, uint8_t out[12])
+{
+    out[0] = e->op;
+    out[1] = (uint8_t)((e->be & 0xf) << 4 | (e->cmd & 0xf));
+    out[2] = e->tag;
+    out[3] = e->flags;
+    put32(out + 4, e->addr);
+    put32(out + 8, e->data);
+}
+
+void p1394_tunnel_reply_decode(const uint8_t in[8], pin_pci_reply_t *r)
+{
+    r->tag = in[0];
+    r->status = in[1];
+    r->retries = in[2];
+    r->lat = in[3];
+    r->data = get32(in + 4);
+}
+
+/* pinnacle_pciprobe_entry()'s protocol over any I2C access: check nothing is running, write the
+ * entry and "go" in one transfer, poll the done count, require exactly one start (an I2C write
+ * repeated after a lost acknowledge would run the entry twice), read the reply, check its tag. */
+static int i2c_entry(void *user, pin_pci_entry_t *e, pin_pci_reply_t *r)
+{
+    p1394_tunnel_i2c_io_t *s = user;
+    uint8_t cnt[2], buf[13], rep[3], rb[8];
+    if (s->bus.read(s->bus.user, s->reg_go, cnt, 2) != 0)
+        return -1;
+    if (cnt[0] != cnt[1]) {
+        pin_logf(PIN_LOG_ERROR, "p1394 tunnel: an entry is still running (started %u, done %u)\n", cnt[0], cnt[1]);
+        return -1;
+    }
+    e->tag = ++s->tag;
+    p1394_tunnel_entry_encode(e, buf);
+    buf[12] = 0x01;
+    if (s->use_port) {                             /* dv queue port: the entry alone starts it */
+        if (s->bus.write(s->bus.user, s->reg_port, buf, 12) != 0)
+            return -1;
+    } else if (s->reg_go != s->reg_entry + 12) {   /* not contiguous: entry, then go */
+        uint8_t go = 1;
+        if (s->bus.write(s->bus.user, s->reg_entry, buf, 12) != 0 ||
+            s->bus.write(s->bus.user, s->reg_go, &go, 1) != 0)
+            return -1;
+    } else if (s->bus.write(s->bus.user, s->reg_entry, buf, 13) != 0) {
+        return -1;
+    }
+    uint8_t want = (uint8_t)(cnt[1] + 1);
+    int done = 0;
+    for (int tries = 0; tries < 100; tries++) {
+        if (s->bus.read(s->bus.user, s->reg_go, rep, 2) != 0)
+            return -1;
+        if (rep[1] == want) {
+            done = 1;
+            break;
+        }
+        p1394_sleep_ms(tries < 10 ? 1 : 10);
+    }
+    if (!done) {
+        pin_logf(PIN_LOG_ERROR, "p1394 tunnel: no reply to entry %u (op %u)\n", e->tag, e->op);
+        return -1;
+    }
+    if (rep[0] != want) {
+        pin_logf(PIN_LOG_ERROR, "p1394 tunnel: entry %u was started %u times\n", e->tag,
+                 (unsigned)(uint8_t)(rep[0] - cnt[0]));
+        return -1;
+    }
+    if (s->bus.read(s->bus.user, s->reg_reply, rb, 8) != 0)
+        return -1;
+    p1394_tunnel_reply_decode(rb, r);
+    if (r->tag != e->tag) {
+        pin_logf(PIN_LOG_ERROR, "p1394 tunnel: reply tag %u, expected %u\n", r->tag, e->tag);
+        return -1;
+    }
+    s->entries++;
+    return 0;
+}
+
+void p1394_tunnel_io_i2c(p1394_tunnel_io_t *io, p1394_tunnel_i2c_io_t *s, const p1394_tunnel_i2c_t *bus)
+{
+    memset(s, 0, sizeof(*s));
+    s->bus = *bus;
+    s->reg_entry = P1394_I2C_R_ENTRY;
+    s->reg_go = P1394_I2C_R_GO;
+    s->reg_port = P1394_I2C_R_PORT;
+    s->reg_reply = P1394_I2C_R_REPLY;
+    memset(io, 0, sizeof(*io));
+    io->entry = i2c_entry;
+    io->poll = NULL;
+    io->user = s;
+}

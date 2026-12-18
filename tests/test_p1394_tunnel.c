@@ -1,0 +1,395 @@
+/*
+ * Pinnacle Studio 500-USB open driver
+ * Copyright (C) 2026 Jonas Cz.
+ *
+ * This program is free software: you can redistribute it and/or modify it
+ * under the terms of the GNU Affero General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or (at your
+ * option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful, but WITHOUT
+ * ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
+ * FITNESS FOR A PARTICULAR PURPOSE. See the GNU Affero General Public License
+ * for more details.
+ *
+ * You should have received a copy of the GNU Affero General Public License
+ * along with this program. If not, see <https://www.gnu.org/licenses/>.
+ */
+
+/* The tunnel transport (p1394_transport_tunnel.c) against the OHCI / dv-image model
+ * (p1394_ohci_model.c), no device: link bring-up from cold (PCI set-up, soft reset, LPS, config ROM,
+ * AR contexts, link enable, PHY, bus reset, topology), self-ID parsing, a config ROM read and the
+ * camera's identity (quadlet read request / response), plug locks, AV/C with the owed write
+ * response on the AT response context, async AV/C, a bus reset between a request and its response,
+ * AR buffers that wrap and are given back, a lost event record, the self-ID header written last,
+ * and the same bring-up over the I2C entry protocol. Also the generic helpers (self-ID parser, AR
+ * record lengths). */
+
+#include "p1394_ohci_model.h"
+#include "p1394_transport_tunnel.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define CHECK(cond, msg)                                                          \
+    do {                                                                          \
+        if (!(cond)) {                                                            \
+            fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, msg);         \
+            exit(1);                                                              \
+        }                                                                         \
+    } while (0)
+
+#define CAMERA 0xffc0u
+
+static p1394_ohci_model_t M;
+static p1394_tunnel_t T;
+static pinnacle_device_t DEV;
+
+static void setup(pinnacle_1394_t *l, const p1394_tunnel_config_t *cfg)
+{
+    p1394_ohci_model_init(&M, cfg);
+    memset(&DEV, 0, sizeof(DEV));
+    DEV.have_guid = 1;
+    DEV.guid_hi = 0x0e733500u;
+    DEV.guid_lo = 0x128d3000u;
+    p1394_init(l, &DEV);
+    p1394_tunnel_io_t io = { .entry = p1394_ohci_entry, .poll = p1394_ohci_poll, .user = &M };
+    p1394_tunnel_attach(l, &T, &io, cfg);
+}
+
+/* --- helpers --------------------------------------------------------------------------------- */
+
+static uint32_t sid0(unsigned phy, int link, unsigned gap, int c, unsigned p0, unsigned p1, unsigned p2)
+{
+    return 0x80000000u | (phy << 24) | ((unsigned)link << 22) | (gap << 16) | (2u << 14) |
+           ((unsigned)c << 11) | (p0 << 6) | (p1 << 4) | (p2 << 2);
+}
+
+static void test_selfid_parse(void)
+{
+    p1394_selfids_t s;
+    uint32_t q[16];
+    unsigned n = 0;
+    q[n++] = 0x00050000u;                                          /* generation 5 */
+    uint32_t p[3] = { sid0(0, 1, 63, 0, 2, 1, 1), sid0(1, 0, 63, 0, 2, 3, 1), sid0(2, 1, 63, 1, 3, 3, 0) };
+    for (int i = 0; i < 3; i++) {
+        q[n++] = p[i];
+        q[n++] = ~p[i];
+    }
+    CHECK(p1394_selfid_parse(q, n, &s) == 0, "three nodes parse");
+    CHECK(s.generation == 5 && s.node_count == 3 && s.root == 2, "count, root");
+    CHECK(s.irm == 2 && s.gap_count == 63 && s.consistent_gap, "IRM = highest contender with link on");
+    CHECK(s.node[0].ports[0] == 2 && s.node[2].ports[1] == 3 && s.node[1].link_active == 0, "fields");
+
+    /* an extended packet (#1, n = 0) for node 1: ports 3.. */
+    uint32_t ext = 0x80000000u | (1u << 24) | 0x00800000u | (0u << 20) | (3u << 16) | (2u << 14);
+    uint32_t q2[16];
+    unsigned m = 0;
+    q2[m++] = 0x00060000u;
+    q2[m++] = p[0]; q2[m++] = ~p[0];
+    q2[m++] = p[1]; q2[m++] = ~p[1];
+    q2[m++] = ext;  q2[m++] = ~ext;
+    q2[m++] = p[2]; q2[m++] = ~p[2];
+    CHECK(p1394_selfid_parse(q2, m, &s) == 0 && s.node_count == 3, "an extended packet is not a node");
+    CHECK(s.node[1].ports[3] == 3 && s.node[1].ports[4] == 2 && s.node[1].nports == 11, "its ports");
+
+    q[4] ^= 1;                                                     /* a broken inverse */
+    CHECK(p1394_selfid_parse(q, n, &s) != 0 && s.errors >= 1, "an inverse mismatch is an error");
+    q[4] ^= 1;
+    q[3] = sid0(2, 1, 63, 0, 2, 1, 1);                             /* phy 2 where 1 should be */
+    q[4] = ~q[3];
+    CHECK(p1394_selfid_parse(q, n, &s) != 0, "phy_IDs out of order");
+    CHECK(p1394_selfid_parse(q, 1, &s) != 0, "no packets");
+    printf("ok: self-ID parsing\n");
+}
+
+static void test_ar_len(void)
+{
+    CHECK(p1394_ar_record_len(P1394_TC_READ_QUADLET << 4, 0) == 16, "quadlet read request");
+    CHECK(p1394_ar_record_len(P1394_TC_WRITE_RESP << 4, 0) == 16, "write response");
+    CHECK(p1394_ar_record_len(P1394_TC_READ_QUADLET_RESP << 4, 0) == 20, "quadlet read response");
+    CHECK(p1394_ar_record_len(P1394_TC_WRITE_BLOCK << 4, 5u << 16) == 16 + 8 + 4, "block, padded");
+    CHECK(p1394_ar_record_len(P1394_TC_PHY << 4, 0) == 16, "PHY / bus-reset packet");
+    CHECK(p1394_ar_record_len(0x8u << 4, 0) == 0, "cycle start never comes");
+    CHECK(p1394_tcode_is_response(P1394_TC_WRITE_RESP) && !p1394_tcode_is_response(P1394_TC_LOCK), "kinds");
+    printf("ok: AR record lengths\n");
+}
+
+/* --- link bring-up ---------------------------------------------------------------------------- */
+
+static void test_link_up(void)
+{
+    static pinnacle_1394_t l;
+    setup(&l, NULL);
+    CHECK(p1394_link_init(&l) == 0, "link init");
+    CHECK(M.command == 6 && M.bar0 == T.cfg.bar0, "PCI: memory + bus master, BAR0");
+    CHECK((M.ctl & (PIN_PCI_CTL_ENABLE | PIN_PCI_CTL_PARK | PIN_PCI_CTL_TARGET)) == 7, "layer, GNT# parked, target");
+    CHECK(M.int_mask == 0, "IntMask stays 0");
+    CHECK((M.hc & (P1394_HC_LPS | P1394_HC_LINK_ENABLE | P1394_HC_BIB_VALID)) ==
+          (P1394_HC_LPS | P1394_HC_LINK_ENABLE | P1394_HC_BIB_VALID), "LPS, linkEnable, BIBimageValid");
+    CHECK(!(M.hc & P1394_HC_NO_BYTE_SWAP), "payloads in wire order");
+    CHECK((M.link_ctl & P1394_LC_RCV_SELF_ID) && (M.ctx[2].ctl & P1394_CTX_RUN) && (M.ctx[3].ctl & P1394_CTX_RUN),
+          "self-IDs on, both AR contexts run");
+    CHECK(M.selfid_buf == T.cfg.tgt_base + 0x20000u + T.cfg.selfid_off, "self-ID buffer in region 2");
+    CHECK(l.local_node == 0xffc1 && l.node_count == 2, "node 1 of 2");
+    CHECK(l.bus_resets == 1 && l.bus_generation == (int)M.gen, "the reset was seen");
+    CHECK(!(M.int_event & P1394_INT_BUS_RESET), "busReset cleared");
+    CHECK(M.phy[4] == 0xc0 && M.phy[7] == 2 && M.phy[8] == 1, "PHY: link active + contender, ports disabled");
+    CHECK(M.dma_aborts == 0 && M.master_aborts == 0, "no aborts on either side");
+
+    /* the config ROM as the camera reads it */
+    uint32_t rom[P1394_ROM_WORDS];
+    p1394_config_rom_build(rom, DEV.guid_hi, DEV.guid_lo, 0);
+    for (unsigned i = 0; i < P1394_ROM_WORDS; i++) {
+        uint32_t v = 0;
+        CHECK(p1394_ohci_remote_read_rom(&M, i, &v) == 0, "ROM readable");
+        CHECK(v == rom[i], "our ROM, word by word");
+    }
+    CHECK(M.rom_map == T.cfg.tgt_base + 0x10000u + T.cfg.rom_off, "ConfigROMmap in region 1");
+
+    /* the self-IDs themselves */
+    const uint32_t *q;
+    unsigned n;
+    p1394_selfids_t s;
+    CHECK(p1394_tunnel_ops.self_ids(&l, &q, &n) == 0 && n == 5, "five self-ID quadlets");
+    CHECK(p1394_selfid_parse(q, n, &s) == 0 && s.root == 1 && s.irm == 1, "we are root and IRM");
+    printf("ok: link bring-up (%lu entries: %lu config, %lu memory, %lu RAM)\n", M.entries, M.cfg_cycles,
+           M.mem_cycles, M.ram_writes);
+}
+
+/* --- transactions ------------------------------------------------------------------------------ */
+
+static void test_transactions(void)
+{
+    static pinnacle_1394_t l;
+    uint32_t v = 0;
+    setup(&l, NULL);
+    CHECK(p1394_link_init(&l) == 0, "link init");
+
+    CHECK(p1394_read_quadlet(&l, CAMERA, P1394_CSR_CONFIG_ROM, &v) == 0 && v == 0x04040000u,
+          "config ROM quadlet 0 of the camera");
+    CHECK(p1394_read_quadlet(&l, CAMERA, P1394_CSR_CONFIG_ROM + 12, &v) == 0 && v == 0x00008500u, "GUID hi");
+    uint16_t node = 0;
+    uint32_t ompr = 0;
+    CHECK(p1394_find_camera(&l, &node, &ompr) == 0 && node == CAMERA && ompr == 0x80ff003fu, "the camera's oMPR");
+    uint32_t vid = 0, mid = 0;
+    char vn[32], mn[32];
+    CHECK(p1394_read_identity(&l, CAMERA, &vid, &mid, vn, sizeof vn, mn, sizeof mn) == 0, "identity");
+    CHECK(vid == 0x85 && mid == 0x123 && strcmp(vn, "Canon") == 0, "vendor, model, name");
+
+    /* locks (AT payload path: OUTPUT_MORE-Immediate + OUTPUT_LAST) */
+    uint32_t pcr = 0;
+    CHECK(p1394_connect(&l, CAMERA, &pcr) == 0 && ((pcr >> 24) & 0x3f) == 1, "connect");
+    CHECK(((M.cam_pcr[1] >> 24) & 0x3f) == 1, "the camera's oPCR counts us");
+    CHECK(p1394_disconnect(&l, CAMERA, &pcr) == 0 && ((M.cam_pcr[1] >> 24) & 0x3f) == 0, "disconnect");
+
+    /* AV/C: the response is a block write to us acked pending: a write response is owed and goes
+     * out on the AT response context */
+    unsigned long rsp0 = M.at_packets[1];
+    uint8_t r[64];
+    const uint8_t st[4] = { 0x01, 0x20, 0xd0, 0x7f };
+    const uint8_t tc[8] = { 0x01, 0x20, 0x51, 0x71, 0xff, 0xff, 0xff, 0xff };
+    CHECK(p1394_avc(&l, CAMERA, st, 4, r, sizeof r, 1000) == 4 && r[0] == 0x0c, "AV/C quadlet");
+    CHECK(p1394_avc(&l, CAMERA, tc, 8, r, sizeof r, 1000) == 8 && r[0] == 0x0c && r[3] == 0x71, "AV/C block");
+    CHECK(l.n_owed == 0 && M.at_packets[1] >= rsp0 + 2, "write responses sent on AT response");
+
+    /* async AV/C (the streaming path) */
+    const uint8_t play[4] = { 0x00, 0x20, 0xc3, 0x75 };
+    CHECK(p1394_avc_begin(&l, CAMERA, play, 4) == 0, "begin");
+    int rl = 0;
+    for (int i = 0; i < 100 && rl == 0; i++) {
+        p1394_pump(&l, 1);
+        rl = p1394_avc_poll(&l, r, sizeof r);
+    }
+    CHECK(rl == 4 && r[0] == 0x09, "async AV/C accepted");
+    for (int i = 0; i < 10 && (l.n_owed || l.at_async); i++) {
+        p1394_pump(&l, 1);
+        p1394_async_service(&l);
+    }
+    CHECK(l.n_owed == 0 && l.at_async == 0, "owed write response done");
+
+    /* a node that is not there */
+    CHECK(p1394_read_quadlet(&l, 0xffc5, P1394_CSR_CONFIG_ROM, &v) != 0, "no ack from a missing node");
+    CHECK(M.dma_aborts == 0 && T.ar[0].errors == 0 && T.ar[1].errors == 0, "clean");
+    printf("ok: quadlet reads, identity, locks, AV/C (%lu AR responses)\n", T.ar[1].packets);
+}
+
+static void test_bus_reset_mid_transaction(void)
+{
+    static pinnacle_1394_t l;
+    uint32_t v = 0;
+    setup(&l, NULL);
+    CHECK(p1394_link_init(&l) == 0, "link init");
+    unsigned resets = l.bus_resets;
+
+    M.reset_instead_of_response = 1;
+    unsigned long long t0 = p1394_now_ms();
+    CHECK(p1394_read_quadlet(&l, CAMERA, P1394_CSR_CONFIG_ROM, &v) != 0, "the read fails");
+    unsigned long long dt = p1394_now_ms() - t0;
+    CHECK(l.bus_resets == resets + 1, "the reset is reported");
+    CHECK(dt < 150, "at once, not after the response timeout");
+    CHECK(T.reset_pending, "busReset still to be cleared");
+
+    /* the next transaction clears busReset first (else the HC would flush it) */
+    CHECK(p1394_read_topology(&l) == 0 && l.node_count == 2, "topology again");
+    CHECK(p1394_read_quadlet(&l, CAMERA, P1394_CSR_CONFIG_ROM, &v) == 0 && v == 0x04040000u, "reads again");
+    CHECK(M.at_flushed == 0, "nothing was flushed");
+
+    /* without clearing it (the transport's rule broken on purpose) the HC flushes */
+    p1394_ohci_bus_reset(&M);
+    T.reset_pending = 0;
+    while (p1394_pump(&l, 1) > 0)
+        ;
+    CHECK(l.bus_resets == resets + 2, "a reset from the other side is reported too");
+    T.reset_pending = 0;   /* the event set it again: break the rule once more */
+    CHECK(p1394_read_quadlet(&l, CAMERA, P1394_CSR_CONFIG_ROM, &v) != 0 && M.at_flushed == 1,
+          "an AT packet during busReset is flushed");
+    printf("ok: bus reset between request and response (failed after %llu ms)\n", dt);
+}
+
+static void test_ar_wrap(void)
+{
+    static pinnacle_1394_t l;
+    p1394_tunnel_config_t cfg;
+    p1394_tunnel_config_default(&cfg);
+    cfg.ar_buf_size = 64;       /* 3 responses per buffer: packets cross buffers, buffers come back */
+    setup(&l, &cfg);
+    CHECK(p1394_link_init(&l) == 0, "link init");
+    for (int i = 0; i < 40; i++) {
+        uint32_t v = 0;
+        CHECK(p1394_read_quadlet(&l, CAMERA, P1394_CSR_CONFIG_ROM + 4u * (unsigned)(i % 5), &v) == 0, "read");
+        CHECK(v == M.cam_rom[i % 5], "value");
+    }
+    CHECK(M.ar_overruns == 0 && T.ar[1].errors == 0 && T.ar[1].packets == 40, "every buffer was given back");
+    printf("ok: AR buffers wrap and are re-armed\n");
+}
+
+static void test_event_loss(void)
+{
+    static pinnacle_1394_t l;
+    uint32_t v = 0;
+    setup(&l, NULL);
+    CHECK(p1394_link_init(&l) == 0, "link init");
+    /* the response's events: xferStatus of the request first (poll 1), then on the next poll the
+     * five AR quadlets and the descriptor writeback; lose the second AR quadlet */
+    CHECK(p1394_read_quadlet(&l, CAMERA, P1394_CSR_CONFIG_ROM, &v) == 0, "a read first");
+    M.drop_event_at = 3;  /* counted over the records of the polls that follow: status, q0, q1 */
+    CHECK(p1394_read_quadlet(&l, CAMERA, P1394_CSR_CONFIG_ROM, &v) != 0, "the damaged response is lost");
+    CHECK(T.ar[1].packets == 1, "nothing half-parsed");
+    CHECK(p1394_read_quadlet(&l, CAMERA, P1394_CSR_CONFIG_ROM + 4, &v) == 0 && v == 0x31333934u,
+          "resynchronised at the next packet boundary");
+    printf("ok: a lost event record costs one packet\n");
+}
+
+static void test_header_last(void)
+{
+    static pinnacle_1394_t l;
+    setup(&l, NULL);
+    M.header_last = 1;
+    CHECK(p1394_link_init(&l) == 0 && l.node_count == 2 && l.bus_resets == 1, "self-ID header after the packets");
+    p1394_ohci_bus_reset(&M);
+    while (p1394_pump(&l, 1) > 0)
+        ;
+    CHECK(p1394_read_topology(&l) == 0 && l.node_count == 2 && l.bus_resets == 2, "and again");
+    printf("ok: self-ID header written last\n");
+}
+
+/* --- the I2C entry protocol, over a fake image register file ------------------------------------ */
+
+static struct {
+    uint8_t reg[256];
+    int double_start;
+    unsigned long writes;
+} I2C;
+
+static int i2c_write(void *user, uint8_t reg, const uint8_t *buf, unsigned n)
+{
+    (void)user;
+    I2C.writes++;
+    for (unsigned i = 0; i < n; i++) {
+        unsigned a = (unsigned)reg + i;
+        if (a >= 256)
+            return -1;
+        int port_end = a == P1394_I2C_R_PORT + 11u;      /* the 12th byte of a port entry */
+        if (a >= P1394_I2C_R_PORT && a < P1394_I2C_R_PORT + 12u)
+            I2C.reg[a] = buf[i];
+        if (a == P1394_I2C_R_GO || port_end) {
+            pin_pci_entry_t e;
+            pin_pci_reply_t r;
+            const uint8_t *b = I2C.reg + (port_end ? P1394_I2C_R_PORT : P1394_I2C_R_ENTRY);
+            e.op = b[0];
+            e.be = b[1] >> 4;
+            e.cmd = b[1] & 0xf;
+            e.tag = b[2];
+            e.flags = b[3];
+            e.addr = (uint32_t)b[4] | (uint32_t)b[5] << 8 | (uint32_t)b[6] << 16 | (uint32_t)b[7] << 24;
+            e.data = (uint32_t)b[8] | (uint32_t)b[9] << 8 | (uint32_t)b[10] << 16 | (uint32_t)b[11] << 24;
+            p1394_ohci_entry(&M, &e, &r);
+            uint8_t *o = I2C.reg + P1394_I2C_R_REPLY;
+            o[0] = r.tag; o[1] = r.status; o[2] = r.retries; o[3] = r.lat;
+            o[4] = (uint8_t)r.data; o[5] = (uint8_t)(r.data >> 8); o[6] = (uint8_t)(r.data >> 16);
+            o[7] = (uint8_t)(r.data >> 24);
+            I2C.reg[P1394_I2C_R_GO] += I2C.double_start ? 2 : 1;
+            I2C.reg[P1394_I2C_R_DONE]++;
+            continue;
+        }
+        I2C.reg[a] = buf[i];
+    }
+    return 0;
+}
+
+static int i2c_read(void *user, uint8_t reg, uint8_t *buf, unsigned n)
+{
+    (void)user;
+    if ((unsigned)reg + n > 256)
+        return -1;
+    memcpy(buf, I2C.reg + reg, n);
+    return 0;
+}
+
+static void test_i2c(void)
+{
+    static pinnacle_1394_t l;
+    static p1394_tunnel_i2c_io_t s;
+    p1394_ohci_model_init(&M, NULL);
+    memset(&I2C, 0, sizeof(I2C));
+    p1394_init(&l, &DEV);
+    p1394_tunnel_i2c_t bus = { .write = i2c_write, .read = i2c_read, .user = NULL };
+    p1394_tunnel_io_t io;
+    p1394_tunnel_io_i2c(&io, &s, &bus);   /* register access only: no event path (io.poll NULL) */
+    p1394_tunnel_attach(&l, &T, &io, NULL);
+    uint32_t v = 0;
+    CHECK(p1394_tunnel_ctl(&T, PIN_PCI_CTL_ENABLE) == 0, "control over I2C");
+    CHECK(p1394_tunnel_cfg_read(&T, 0, &v) == 0 && v == 0x581111c1u, "a configuration read over I2C");
+    CHECK(p1394_tunnel_cfg_write(&T, 0x10, T.cfg.bar0) == 0 && p1394_tunnel_cfg_write(&T, 0x04, 2) == 0, "BAR0");
+    CHECK(p1394_reg_write(&l, P1394_OHCI_HC_CONTROL_SET, P1394_HC_LPS) == 0, "LPS");
+    CHECK(p1394_reg_read(&l, P1394_OHCI_BUS_OPTIONS, &v) == 0 && v == 0, "a link register answers");
+    uint8_t phy = 0;
+    CHECK(p1394_phy_read(&l, 4, &phy) == 0 && phy == 0x80, "PHY register 4 through PhyControl");
+    CHECK(s.entries >= 7 && s.tag == s.entries, "every entry went over I2C, tags in order");
+
+    s.use_port = 1;                                  /* the dv image's queue port */
+    unsigned long before = s.entries;
+    CHECK(p1394_reg_read(&l, P1394_OHCI_BUS_OPTIONS, &v) == 0 && s.entries == before + 1, "over the queue port");
+    s.use_port = 0;
+
+    I2C.double_start = 1;
+    CHECK(p1394_reg_read(&l, P1394_OHCI_BUS_OPTIONS, &v) != 0, "an entry started twice is refused");
+    printf("ok: I2C entry protocol (%lu entries, %lu I2C writes)\n", s.entries, I2C.writes);
+}
+
+int main(void)
+{
+    test_selfid_parse();
+    test_ar_len();
+    test_link_up();
+    test_transactions();
+    test_bus_reset_mid_transaction();
+    test_ar_wrap();
+    test_event_loss();
+    test_header_last();
+    test_i2c();
+    printf("all p1394 tunnel tests passed\n");
+    return 0;
+}

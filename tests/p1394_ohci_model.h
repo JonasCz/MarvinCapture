@@ -1,0 +1,92 @@
+/*
+ * Pinnacle Studio 500-USB open driver
+ * Copyright (C) 2026 Jonas Cz.
+ *
+ * This program is free software: you can redistribute it and/or modify it
+ * under the terms of the GNU Affero General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or (at your
+ * option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful, but WITHOUT
+ * ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
+ * FITNESS FOR A PARTICULAR PURPOSE. See the GNU Affero General Public License
+ * for more details.
+ *
+ * You should have received a copy of the GNU Affero General Public License
+ * along with this program. If not, see <https://www.gnu.org/licenses/>.
+ */
+
+/* A behavioural model of what the tunnel transport talks to: the dv image's PCI layer (tunnel
+ * entries, control register, target regions as the transport's config describes them) and an
+ * OHCI 1.1 link (FW3226) with its PHY on a two-node bus whose other node is a camera with a
+ * config ROM, an oMPR/oPCR and an FCP unit. The FW3226's DMA goes through the target: descriptor
+ * fetches read region 1, every write becomes an event record (stream type 2, record types 2 / 3)
+ * that p1394_ohci_poll() feeds to p1394_tunnel_record(). The camera answers on the next poll, so
+ * a test can make a bus reset happen between a request and its response.
+ *
+ * Only what the stack uses is modelled; OHCI behaviour that the real chip may do differently is
+ * marked GUESS in docs/handoff/host-1394-transport.md. */
+
+#ifndef P1394_OHCI_MODEL_H
+#define P1394_OHCI_MODEL_H
+
+#include "p1394_transport_tunnel.h"
+
+#include <stdint.h>
+
+#define MODEL_EVENTS 16384
+
+typedef struct {
+    p1394_tunnel_config_t map;     /* the addresses the image decodes (the transport's config) */
+
+    /* PCI layer + target */
+    uint8_t ctl;
+    uint32_t command, bar0;
+    uint8_t ram[4096];
+    unsigned long entries, cfg_cycles, mem_cycles, ram_writes, master_aborts, dma_aborts;
+
+    /* OHCI */
+    uint32_t hc, int_event, int_mask, link_ctl, node_id, selfid_buf, selfid_count;
+    uint32_t rom_hdr, bus_opts, guid_hi, guid_lo, rom_map, at_retries, phy_ctl;
+    uint32_t areq_filter_hi;
+    struct { uint32_t ctl, cmdptr; } ctx[4];      /* AT req, AT rsp, AR req, AR rsp */
+    struct { uint32_t desc; int have; uint32_t req, data, branch, res; } ar[2];
+    unsigned long ar_overruns, at_flushed, at_packets[2];
+    uint8_t phy[16];
+    unsigned gen;
+    int local_phy, remote_phy;
+
+    /* the camera */
+    uint32_t cam_rom[32];
+    uint32_t cam_pcr[2];                          /* oMPR, oPCR[0] */
+    struct { int kind; unsigned tl, tcode; uint32_t off; uint32_t data; uint8_t frame[64]; unsigned flen; } pend[8];
+    int npend;
+    unsigned cam_tl;
+
+    /* events not yet polled */
+    struct { uint32_t addr, data; uint8_t be; } ev[MODEL_EVENTS];
+    unsigned nev;
+    unsigned long events_total;
+
+    /* test knobs */
+    int reset_instead_of_response;  /* the next camera response is replaced by a bus reset */
+    int header_last;                /* self-ID header written after the packets */
+    int drop_event_at;              /* > 0: the n-th event record from now is lost */
+} p1394_ohci_model_t;
+
+/* map: the transport's config (NULL = defaults). */
+void p1394_ohci_model_init(p1394_ohci_model_t *m, const p1394_tunnel_config_t *map);
+
+/* p1394_tunnel_io_t callbacks: user = the model */
+int p1394_ohci_entry(void *user, pin_pci_entry_t *e, pin_pci_reply_t *r);
+int p1394_ohci_poll(void *user, pinnacle_1394_t *l, unsigned timeout_ms);
+
+/* The camera reads quadlet off of our config ROM (0xf0000400 + 4 i) the way the HC answers it:
+ * the bus info block from registers, the rest from host memory at ConfigROMmap. -1 when the HC
+ * would refuse (link off, BIBimageValid clear). */
+int p1394_ohci_remote_read_rom(p1394_ohci_model_t *m, unsigned i, uint32_t *val);
+
+/* A bus reset started on the camera's side (cable plugged, say). */
+void p1394_ohci_bus_reset(p1394_ohci_model_t *m);
+
+#endif
