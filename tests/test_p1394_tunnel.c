@@ -124,6 +124,7 @@ static void test_link_up(void)
     setup(&l, NULL);
     CHECK(p1394_link_init(&l) == 0, "link init");
     CHECK(M.command == 6 && M.bar0 == T.cfg.bar0, "PCI: memory + bus master, BAR0");
+    CHECK(M.latency_timer == 0, "FW3226 latency timer 0");
     CHECK((M.ctl & (PIN_PCI_CTL_ENABLE | PIN_PCI_CTL_PARK | PIN_PCI_CTL_TARGET)) == 7, "layer, GNT# parked, target");
     CHECK(M.int_mask == 0, "IntMask stays 0");
     CHECK((M.hc & (P1394_HC_LPS | P1394_HC_LINK_ENABLE | P1394_HC_BIB_VALID)) ==
@@ -138,9 +139,17 @@ static void test_link_up(void)
     CHECK(M.phy[4] == 0xc0 && M.phy[7] == 2 && M.phy[8] == 1, "PHY: link active + contender, ports disabled");
     CHECK(M.dma_aborts == 0 && M.master_aborts == 0, "no aborts on either side");
 
+    /* the GUID in IEEE order through PCI config 70/74 (the stash 0e733500 128d3000 is the EUI-64
+     * least significant byte first; OUI 00308d) */
+    uint32_t gh, gl;
+    p1394_tunnel_guid_ieee(&DEV, &gh, &gl);
+    CHECK(gh == 0x00308d12u && gl == 0x0035730eu, "IEEE order");
+    CHECK(M.cfg_guid[0] == gh && M.cfg_guid[1] == gl && !T.guid_locked, "config 70/74 written");
+    CHECK(T.guid_hi == gh && T.guid_lo == gl, "the GUID published");
+
     /* the config ROM as the camera reads it */
     uint32_t rom[P1394_ROM_WORDS];
-    p1394_config_rom_build(rom, DEV.guid_hi, DEV.guid_lo, 0);
+    p1394_config_rom_build(rom, gh, gl, 0);
     for (unsigned i = 0; i < P1394_ROM_WORDS; i++) {
         uint32_t v = 0;
         CHECK(p1394_ohci_remote_read_rom(&M, i, &v) == 0, "ROM readable");
@@ -415,6 +424,126 @@ static void test_i2c(void)
     printf("ok: I2C entry protocol (%lu entries, %lu I2C writes)\n", s.entries, I2C.writes);
 }
 
+/* --- round 4 (host-1394-transport.md section 10) ------------------------------------------------ */
+
+/* PCI config 70/74 already written since power-up (the vendor driver ran: it writes the IEEE halves
+ * swapped): the write is ignored, the transport reports it and builds the ROM with the held GUID so
+ * the bus info block's CRC matches what remote nodes read */
+static void test_guid_locked(void)
+{
+    static pinnacle_1394_t l;
+    setup(&l, NULL);
+    uint32_t gh, gl;
+    p1394_tunnel_guid_ieee(&DEV, &gh, &gl);
+    M.cfg_guid[0] = gl;   /* the vendor's: 70 = bswap(stash hi), 74 = bswap(stash lo) */
+    M.cfg_guid[1] = gh;
+    M.cfg_guid_set[0] = M.cfg_guid_set[1] = 1;
+    CHECK(p1394_link_init(&l) == 0, "link init goes on");
+    CHECK(T.guid_locked == 1 && T.guid_hi == gl && T.guid_lo == gh, "held GUID reported");
+    uint32_t rom[P1394_ROM_WORDS];
+    p1394_config_rom_build(rom, gl, gh, 0);
+    for (unsigned i = 0; i < P1394_ROM_WORDS; i++) {
+        uint32_t v = 0;
+        CHECK(p1394_ohci_remote_read_rom(&M, i, &v) == 0 && v == rom[i], "ROM consistent with the held GUID");
+    }
+    /* after a power cycle (70/74 free again) ours goes in */
+    setup(&l, NULL);
+    CHECK(p1394_link_init(&l) == 0 && !T.guid_locked && M.cfg_guid[0] == gh, "free again: ours");
+    printf("ok: GUID through PCI config 70/74, write-once detected\n");
+}
+
+/* Write responses on the AT response context carry an expiry timeStamp (CycleTimer + 1 s); the model
+ * drops one whose time has passed (evt_timeout), as the FW3226 did with timeStamp 0 */
+static void test_rsp_timestamp(void)
+{
+    static pinnacle_1394_t l;
+    uint8_t r[64];
+    const uint8_t st[4] = { 0x01, 0x20, 0xd0, 0x7f };
+    setup(&l, NULL);
+    CHECK(p1394_link_init(&l) == 0, "link init");
+    unsigned long rsp0 = M.at_packets[1];
+    CHECK(p1394_avc(&l, CAMERA, st, 4, r, sizeof r, 1000) == 4, "AV/C");
+    CHECK(M.at_packets[1] == rsp0 + 1 && M.at_timeouts == 0, "the write response went out");
+    M.cycles = 7 * 8000u + 7990u;                    /* the seconds field wraps 7 -> 0 */
+    CHECK(p1394_avc(&l, CAMERA, st, 4, r, sizeof r, 1000) == 4, "AV/C near the wrap");
+    CHECK(M.at_packets[1] == rsp0 + 2 && M.at_timeouts == 0, "sent across the wrap");
+
+    /* expiry = now (what timeStamp 0 amounts to): dropped */
+    p1394_tunnel_config_t cfg;
+    p1394_tunnel_config_default(&cfg);
+    cfg.rsp_timeout_cycles = 0;
+    setup(&l, &cfg);
+    CHECK(p1394_link_init(&l) == 0, "link init");
+    p1394_avc(&l, CAMERA, st, 4, r, sizeof r, 300);
+    CHECK(M.at_timeouts >= 1, "an expired response is never sent");
+    printf("ok: AT response timeStamp = cycle timer + 1 s\n");
+}
+
+/* An earlier session's AR DMA write completes when GNT# is parked again (before the soft reset): its
+ * quadlet and resCount writeback must not become the new reassembly's sync point */
+static void test_stale_dma(void)
+{
+    static pinnacle_1394_t l;
+    setup(&l, NULL);
+    uint32_t r1 = T.cfg.tgt_base + 0x10000u, r2 = T.cfg.tgt_base + 0x20000u;
+    M.stale[0].addr = r2 + T.cfg.arreq_buf_off + 0x2ec;
+    M.stale[0].data = 0x12345678u;
+    M.stale[1].addr = r1 + T.cfg.arreq_desc_off + 12;      /* descriptor 0 writeback, resCount */
+    M.stale[1].data = (0x8000u << 16) | (T.cfg.ar_buf_size - 0x2f0);
+    M.nstale = 2;
+    CHECK(p1394_link_init(&l) == 0 && l.node_count == 2, "link init");
+    CHECK(T.stale_events == 2 && T.ar[0].errors == 0, "the stale writes were dropped");
+    uint8_t r[64];
+    const uint8_t st[4] = { 0x01, 0x20, 0xd0, 0x7f };
+    CHECK(p1394_avc(&l, CAMERA, st, 4, r, sizeof r, 1000) == 4, "AV/C: the FCP response arrives on AR request");
+    CHECK(T.ar[0].errors == 0 && T.ar[0].packets >= 2, "AR request in step");
+    printf("ok: stale DMA of an earlier session dropped at link init\n");
+}
+
+/* The dv layer switches itself off after 2.2 s without I2C; a host that only pumps keeps it on */
+static void test_keepalive(void)
+{
+    static pinnacle_1394_t l;
+    p1394_tunnel_config_t cfg;
+    p1394_tunnel_config_default(&cfg);
+    cfg.keepalive_ms = 20;                    /* scaled: the model's limit is 80 ms instead of 2.2 s */
+    setup(&l, &cfg);
+    M.keepalive_limit_ms = 80;
+    CHECK(p1394_link_init(&l) == 0, "link init");
+    unsigned long long t0 = p1394_now_ms();
+    unsigned long r41 = M.reg41_reads;
+    while (p1394_now_ms() - t0 < 300) {
+        p1394_pump(&l, 10);                   /* the model's poll returns at once: idle in between */
+        p1394_sleep_ms(10);
+    }
+    unsigned long kreads = M.reg41_reads - r41;
+    CHECK(!M.keepalive_expired && T.keepalives >= 5 && kreads >= 5, "kept on by register reads");
+    uint32_t v = 0;
+    CHECK(p1394_read_quadlet(&l, CAMERA, P1394_CSR_CONFIG_ROM, &v) == 0, "still works");
+
+    /* one long pump: cut into keep-alive pieces */
+    p1394_pump(&l, 0);
+    CHECK(!M.keepalive_expired, "a zero pump is fine");
+
+    /* without it the layer goes off */
+    cfg.keepalive_ms = 0;
+    setup(&l, &cfg);
+    M.keepalive_limit_ms = 80;
+    CHECK(p1394_link_init(&l) == 0, "link init");
+    p1394_sleep_ms(150);
+    p1394_pump(&l, 10);
+    CHECK(p1394_read_quadlet(&l, CAMERA, P1394_CSR_CONFIG_ROM, &v) != 0 && M.keepalive_expired, "switched off");
+
+    /* the keep-alive read notices a layer that went off */
+    cfg.keepalive_ms = 20;
+    setup(&l, &cfg);
+    M.keepalive_limit_ms = 80;
+    CHECK(p1394_link_init(&l) == 0, "link init");
+    p1394_sleep_ms(150);
+    CHECK(p1394_tunnel_keepalive(&l) == -1 && T.layer_off && (T.status41 & P1394_DV_ST_KEEPALIVE), "reported");
+    printf("ok: keep-alive (%lu register reads in 300 ms idle)\n", kreads);
+}
+
 static void test_dv_image(void)
 {
     static pinnacle_1394_t l;
@@ -433,7 +562,7 @@ static void test_dv_image(void)
     M.gnt_timeouts = 100;
     CHECK(p1394_tunnel_cfg_read(&T, 0, &v) != 0, "unbounded status 7 fails");
     CHECK(T.last_status == PIN_PCI_ST_NOGRANT && T.cycle_errors == 1, "last_status 7");
-    CHECK(M.gnt_timeouts == 100 - 1 - (int)cfg.gnt_retries, "bounded: exactly gnt_retries repeats");
+    CHECK(M.gnt_timeouts == 100u - 1u - cfg.gnt_retries, "bounded: exactly gnt_retries repeats");
     
     /* a full bring-up with a few timeouts on the way */
     setup(&l, &cfg);
@@ -477,6 +606,10 @@ int main(void)
     test_header_last();
     test_i2c();
     test_dv_image();
+    test_guid_locked();
+    test_rsp_timestamp();
+    test_stale_dma();
+    test_keepalive();
     printf("all p1394 tunnel tests passed\n");
     return 0;
 }

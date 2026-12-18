@@ -76,8 +76,9 @@ unchanged. Change those constants only for an intended change of the vendor path
 `p1394_link_init()` with the tunnel (each step names itself in `l->step`):
 
 1. **PCI set-up** (`cfg.pci_setup`, default on): control = clear fault, then enable; config Command = 0,
-   BAR0 = `cfg.bar0`, Command = memory; **IntMaskClear = all at once** (INTA# shares FX2 FLAGD,
+   **latency timer 0** (config 0c = 0), BAR0 = `cfg.bar0`, Command = memory; **IntMaskClear = all at once** (INTA# shares FX2 FLAGD,
    phase1-pci §6); Command = memory + bus master; control = enable | park GNT# | target.
+   Then (any `pci_setup`) the **GUID into PCI config 70 / 74** (`cfg.guid_cfg`, section 11).
 2. **OHCI**: HCControl softReset, poll until it clears; IntMask / IntEvent clear; **LPS**, then poll
    HCControl.LPS and BusOptions != ffffffff (SCLK; on the 500 it came at once, phase1-pci 12.z3).
 3. HCControlClear noByteSwapData + postedWriteEnable (payloads in wire order like the vendor; no
@@ -86,7 +87,8 @@ unchanged. Change those constants only for an intended change of the vendor path
    to an address outside the target); ATRetries (vendor value); SelfIDBuffer = region 2.
 4. **Config ROM**: `p1394_config_rom_build` (same ROM as the vendor path, `rom_avc_unit` honoured),
    big-endian into the target RAM, ConfigROMhdr / BusOptions / GUID registers, ConfigROMmap.
-5. **AR contexts**: two INPUT_MORE descriptors each (buffer-fill, branch to each other, Z = 1), run.
+5. **Stale DMA dropped** (pump until quiet, every event discarded and counted in `stale_events`), the AR
+   reassembly reset (section 11). **AR contexts**: two INPUT_MORE descriptors each (buffer-fill, branch to each other, Z = 1), run.
 6. IntEvent clear; HCControlSet **linkEnable** | LPS | **BIBimageValid** (guess: OHCI 1.1 answers
    config ROM reads only with it).
 7. **PHY** (through PhyControl): reg 4 |= link active + contender; ports in `phy_disable_ports`
@@ -158,7 +160,8 @@ in `i2c_entry` still holds.
 - AT packets during IntEvent.busReset are flushed (evt_flushed 0x0f).
 - BIBimageValid needed for remote config ROM reads (OHCI 1.1); ConfigROMhdr / BusOptions are also
   written directly (OHCI 1.0 style) so either behaviour works.
-- GUIDHi / GUIDLo may be read-only (loaded from the FW322's own GUID ROM, if any); written anyway.
+- GUIDHi / GUIDLo are read-only on the FW3226 (seen, round 4): they show PCI config 70 / 74, which the
+  transport writes (section 11); the OHCI writes are kept for other HCs.
 
 ## 7. Tests (no hardware)
 
@@ -171,7 +174,7 @@ on the AT response context, async AV/C, a missing node, **bus reset between requ
 (read fails at once, topology again, next read works; an AT packet sent while busReset is set is
 flushed), AR buffers of 64 bytes wrapping about a dozen times with re-arm, a lost event record (one packet lost,
 resync at the next boundary), self-ID header written last, and the I2C entry protocol (staging + go,
-queue port, the dv entry port with 13 bytes and with 12 + go, a doubly-started entry refused; a type 3 right after a loss dropped; type 4 notices). Bring-up costs 111 entries (4 config, 50 memory, 54 RAM
+queue port, the dv entry port with 13 bytes and with 12 + go, a doubly-started entry refused; a type 3 right after a loss dropped; type 4 notices). Bring-up costs 115 entries (8 config: + latency timer, GUID 70/74 written and read back; 50 memory, 54 RAM
 writes): at ~3 I2C transfers per entry over the vendor ops, about a second.
 
 ## 8. Hardware tests this enables (handoff 6.1 item 6)
@@ -186,8 +189,9 @@ sections 5 and 6 there.
 
 ## 9. Not done / next
 
-- The EP1 I2C binding for our firmware (ops 0x50 / 0x51) and wiring `p1394_tunnel_on_fpkt_record` into
-  the alt-3 stream reader (`pinnacle_fpkt_read_loop`); both belong with the firmware's host side.
+- ~~The EP1 I2C binding and the stream wiring~~: `p1394_transport_i2c_fx2fw` (core) and, for the tool,
+  `MarvinFpgaTool fw-1394` / `fw-script` (section 11). The session engine still needs its own wiring (a
+  thread-safe record queue like the tool's `f1394_poll`, ideally moved into the core).
 - Batching: the queue port takes up to 8 entries per I2C write; `at_send` (up to ~20 entries) and the
   ROM upload would gain most. Needs reply records (type 1) on the stream instead of polling 31.
 - `ir_start` / `ir_stop` for the tunnel (phase 2: the IR rings in the synthesized region / M4K).
@@ -219,7 +223,7 @@ fe/f6 connected; ports 1 = f8, 2 = 00).
   the expected ROM. **70/74 are write-once until the FW3226 loses power**: after the vendor had run, the
   700 kept the vendor's byte-swapped value (`03969536 00308d12`, also what a remote node reads) and ignored
   ours until `fw-power cycle`. **To do in `pci_setup`: cfg write 70 = guid_hi, 74 = guid_lo (unswapped),
-  read back, warn when it differs (power-cycle needed).**
+  read back, warn when it differs (power-cycle needed).** (Done, section 11, in IEEE order.)
 - **Bus reset during traffic: pass.** One box reading continuously while the other issued 18 bus resets
   (IBR, 1.3 s apart): each reset failed exactly the read in flight (xferStatus 03 missing ack, or 12 and the
   response never came), the generation change was seen (`bus_resets`), `p1394_read_topology` ok, the next
@@ -249,3 +253,46 @@ fe/f6 connected; ports 1 = f8, 2 = 00).
   response (received, rcode 0, with the timeStamp fix); no FCP response (no AV/C responder in our image or
   host), so `p1394_avc` times out (400 ms). Answer latency from the passive host: ~30 ms per write
   response (one AT packet = ~20 tunnel entries over I2C).
+
+## 11. Round-4 fixes in the transport, and the tool path (2026-12-18, no hardware yet)
+
+Ported from the round-4 scratch build (`hw4-tool-patch.diff`, `hw4_p1394.inc`), each with a model test in
+`tests/test_p1394_tunnel.c` (the model `tests/p1394_ohci_model.c` now has a cycle timer, write-once
+config 70/74 with read-only GUIDHi/Lo, AT response expiry, pending DMA released when GNT# is parked, and
+the layer's keep-alive):
+
+| Fix | Transport | Test (model) |
+|---|---|---|
+| **Stale AR DMA at link init** | `tun_link_init`, right before the AR contexts start: pump until quiet with `draining` set (every event dropped, `stale_events`), then `ar_reset` both contexts, `rearm` / `at_status_pci` cleared | `test_stale_dma`: a quadlet at AR req + 2ec and a resCount writeback pending at park; without the fix exactly the hardware message ("AR request write at 010212ec, expected 01021000") and the AV/C response is lost; with it 2 stale events, 0 AR errors |
+| **AT response timeStamp** | `tun_at_send`: response tcodes read CycleTimer (one extra entry) and set the immediate descriptor's timeStamp (quadlet 3, low 16 bits: seconds 15:13, cycle 12:0; Linux puts it there too) = now + `rsp_timeout_cycles` (8000 = 1 s, what round 4 ran), wrapping at 8 s | `test_rsp_timestamp`: the model drops a response whose time has passed (evt_timeout 0a), as the FW3226 did with 0; owed write responses go out, also across the 7 -> 0 seconds wrap; with expiry = now they are dropped |
+| **GUID through PCI config 70/74** | `program_guid` after `pci_setup` (`cfg.guid_cfg`, default on): write 70 = hi, 74 = lo, read back; another value held -> `guid_locked`, a warning naming `fw-power cycle`, and the link runs with the held GUID: **the ROM is built from what the chip publishes** (the bus info CRC covers the GUID) | `test_guid_locked`, `test_link_up` |
+| **Keep-alive** | any I2C access (entry, image register read) stamps `last_io_ms`; `p1394_pump` reads register 41 when the slave was idle for `keepalive_ms` (500, well below the layer's 2^26 IFCLK = 2.2 s) and cuts a long wait into pieces of that length; `p1394_tunnel_keepalive()` for a caller that idles without pumping. 41 b5 (keep-alive expired) or b1 (fault) -> `layer_off`, an error: bring the link up again | `test_keepalive` (scaled: 20 ms reads vs an 80 ms limit): idle pumping keeps the layer on, without reads it goes off, a read after it reports it |
+| Latency timer 0 | `pci_setup` writes config 0c = 0 (handoff 8.12 to-do; round 4 did it by hand) | `test_link_up` |
+
+**GUID order (decided).** The 8 bytes the device stores (vendor config op `80 03`, our firmware's INFO)
+are the EUI-64 **least significant byte first**: `fb 82 ad 03 12 8d 30 00` on the 500, `36 95 96 03 12 8d
+30 00` on the 700; the constant tail is the OUI `00 30 8d` (Pinnacle). `dev->guid_hi / _lo` keep them as
+read (`fb82ad03 128d3000`), which the vendor ROM image and the vendor transport use unchanged.
+`p1394_tunnel_guid_ieee()` gives the IEEE order: hi = `00308d12`, lo = `03ad82fb` (node_vendor_ID 00308d,
+chip_id_hi 12, chip_id_lo 03ad82fb); the tunnel writes that into 70/74 and builds its ROM with it (module
+vendor id 00308d). **The vendor differs twice:** its ROM image uses the stored form (vendor id `fb82ad`),
+and it writes 70 = bswap(stored hi), 74 = bswap(stored lo) = the IEEE halves swapped, so a vendor-driven
+box publishes `03969536 00308d12` (700) in its bus info block. Round 4 wrote the stored form unswapped
+(`fb82ad03 128d3000`); the next run publishes `00308d12 03ad82fb` (500) / `00308d12 03969536` (700).
+
+**Tool path.** `MarvinFpgaTool fw-1394 up|rom NODE|avc NODE BYTE..|idle SECS|reset` and `fw-script FILE`
+([../fpga-tool.md](../fpga-tool.md) "fw-1394 and fw-script"): alt 3, PA3 low, 55 = 03, streams on, the
+EP1 I2C binding, stream-2 records through a mutex-guarded queue into `io.poll` (a stream-2 loss or a queue
+overflow calls `p1394_tunnel_stream_loss`), PHY ports not disabled (round 4), everything in one process.
+This replaces the hand wiring of `hw4_p1394.inc`.
+
+**Hardware check to run** (both boxes fw 0.4 full, cable between them; per box, at the same time):
+`MarvinFpgaTool -d <700> fw-script a.txt` and `MarvinFpgaTool -d <500> fw-script b.txt` with the two
+scripts of fpga-tool.md. Expect: `link_init ok`, 2 nodes, `GUID 00308d12 ...` "published" (no
+"keeps GUID" warning after the `fw-power cycle`), the other box's ROM 38 / 38 and "38 / 38 equal to our
+ROM", identity vendor 00308d; AV/C: the FCP write acked (event 12) and answered with a write response
+(the passive box prints "answered 1 owed write response"), then a timeout (no responder); the `sleep 3000`
+with the link up survives (keep-alive reads counted, no "layer is off"); after `reset` the next ROM read
+works; stale events / AR errors 0 or reported, events discarded (90) 0, no fault. Then once without
+`fw-power cycle` after the vendor driver ran on a box: the "keeps GUID" warning, and the other box reads
+the held GUID with a consistent ROM.

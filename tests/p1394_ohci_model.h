@@ -77,6 +77,20 @@ typedef struct {
     int bar0_in_window;             /* register 41 b7: set by a BAR0 write inside the target window */
     unsigned bar0_writes;
     int drop_event_at;              /* > 0: the n-th event record from now is lost */
+
+    /* round 4 (host-1394-transport.md section 10) */
+    uint32_t cycles;                /* the cycle timer in 125 us cycles mod 8 s (64000); + cycles_per_entry each entry */
+    unsigned cycles_per_entry;      /* init 20 (~2.5 ms per I2C entry) */
+    unsigned long at_timeouts;      /* AT responses dropped: timeStamp already passed (evt_timeout) */
+    uint32_t cfg_guid[2];           /* PCI config 70 / 74 (mirrored at 80 / 84): GUIDHi / GUIDLo read them */
+    int cfg_guid_set[2];            /* written since power-up: write-once (set it to model an earlier writer) */
+    struct { uint32_t addr, data; } stale[4];   /* DMA writes pending from an earlier session: they */
+    unsigned nstale;                            /* complete when GNT# is parked again */
+    unsigned keepalive_limit_ms;    /* > 0: the layer switches off after this long without an I2C access */
+    unsigned long long last_access_ms;
+    int keepalive_expired;          /* register 41 b5 */
+    unsigned long reg41_reads;
+    unsigned latency_timer;         /* PCI config 0x0d (writable bits f8; init 0x40) */
 } p1394_ohci_model_t;
 
 /* map: the transport's config (NULL = defaults). */

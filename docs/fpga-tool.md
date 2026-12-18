@@ -120,6 +120,8 @@ other tools. `MarvinFpgaTool --help` lists everything.
 | `fw-power up\|down\|status\|cycle [--off-ms N]` | FPGA / analog power (FX2 PA1, active low; 500/510/700/710, protocol 1.3; the Deluxe has none). `up` = the vendor `0c 01` (resets and nCONFIG held, PA1 = 0, 250 ms settle, PD0 / PD1 released), `down` = `0c 00` (PRST# held, nCONFIG low, IFCLK off, outputs off, then PA1 = 1); both refused in a streaming alt or during a load. `cycle` = down, N ms off (default 500, a guess), up: a hardware reset of the FPGA and the analog section without a replug (the FPGA is unconfigured afterwards). handoff/fx2-own-firmware.md 5a. |
 | `fw-fpga-status`, `fw-fpga-abort`, `fw-alt N` | Loader state (nSTATUS, CONF_DONE, remaining, shifted); stop the loader (never touches nCONFIG); SET_INTERFACE N (lasts until the next invocation's open: use `--alt N` on the command that needs it). |
 | `fw-stream [stream options] [--script FILE] --alt 3 --pa3-low` | `stream` with the image's registers through our firmware's I2C op (05 and 04 written, FIFORESET op, the same counters and `--out` / `--raw` files). `--transfer-kb 0` = 512-byte reads (a slow stream's packets arrive at once). `--script FILE`: run once the streams are on, one command per line (hex): `w REG B..`, `r REG N`, `s MS`, `e OP B1 FLAGS ADDR DATA` (one dv tunnel entry through 24, reply from 30-3a; a status other than 0 stops the script unless the line ends with `!`), `q E ; E ..` (up to 5 entries in one write to the queue port a0), `poll ADDR MASK VAL MS` (memory reads until the masked value matches); at the end the dv layer is switched off (control 0, 3b). |
+| `fw-1394 up\|rom NODE [--len N]\|avc NODE BYTE..\|idle SECS\|reset` | The host 1394 stack (`src/core/pinnacle_1394.c`) over the dv image's PCI tunnel (`p1394_transport_tunnel.c`), in this one process: alt 3, PA3 low, the dv image checked (00-01), register 55 = 03 (events held while streams are off, fault notices), streams on with 64 x 512-byte reads; tunnel entries go through the EP1 I2C op (`p1394_tunnel_i2c_fx2fw`), stream-2 records (the FW3226's DMA writes) through a queue to the stack. Then `p1394_link_init` (latency timer 0, BAR0, the GUID into PCI config 70/74, OHCI bring-up, PHY, bus reset) and the topology (self-IDs per node, root, IRM). `up`: only that. `rom`: NODE's config ROM by quadlet reads (default 38 = our ROM's size), compared with `p1394_config_rom_build` for the GUID it carries, and `p1394_read_identity`. `avc`: one FCP command (`p1394_avc`, 1 s), the response bytes or a timeout with the FCP write's xferStatus. `idle`: serves the bus for SECS (incoming requests printed, owed write responses, bus resets with the new topology, the keep-alive; counters every 5 s). `reset`: a bus reset (IBR) and the new topology. NODE: 0-62, `ffcN`, or `other` (the first node that is not us). At the end: link off (linkEnable, LPS), the layer off (control 0, 3b), streams off, the stream counters. Below: "fw-1394 and fw-script". |
+| `fw-script FILE` | `fw-*` commands, one per line, in one process: no SET_CONFIGURATION, PA3 or image reset between them. Below. |
 | `fw-aplay-out [--fill pad\|lines] [--secs N] [--ctrl HEX] [--ep2-only] [--transfers N] --alt 2 --pa3-low` | aplay OUT stream test: 16 KB chunks alternately on EP 0x02 / 0x06 (`pin_aplay` writer). `pad`: pad records only (the SLRD sweep, aplay-image.md 7). `lines`: one line record per timeline line (generated picture + 1 kHz tone), RUN plus the `--ctrl` bits of register 20 (02 PIXOE, 10 AC-link; the interlocks apply). The status block is polled every 200 ms (16-bit counters extended on the host); OK = the FPGA read exactly the packets the host sent and no framing error. Register 20 and 04 are cleared at the end. |
 | `parse RAWFILE [--dump N] [--out FILE] [--vcd FILE] [--ep2-only]` | Offline, no device: runs a `--raw` file through the parser; for a pin monitor stream also the pad table, and `--vcd` writes a whole trace found in it. |
 
@@ -241,6 +243,44 @@ Images: the four generated C arrays in `src/core/fx2fw_images/` are committed (o
 built into the core (`cmake/fx2fw_images.cmake`); `scripts/fx2fw-embed.sh` regenerates them from
 `fx2fw/` (sdcc 4.6), `scripts/fx2fw-embed.sh --check` (the ctest `fx2fw_images_current`, skipped without
 sdcc 4.6) fails when they differ from what `fx2fw/` builds now. A file can always be given with `--ihx`.
+
+### fw-1394 and fw-script
+
+Every tool invocation opens the unit with SET_CONFIGURATION, which raises PA3 (the image's I2C block
+held, the dv layer off) and drops the link: a FireWire session lives only inside one process. `fw-1394`
+does one operation in one run (bring-up included, ~0.3 s); `fw-script FILE` runs a sequence.
+
+Script lines are the `fw-*` commands as on the command line (the `fw-` may be left out), `#` starts a
+comment, `sleep MS` waits (and serves the bus while the link is up: owed write responses, bus resets,
+keep-alive). A failing line stops the script unless it ends with ` !`. All `fw-1394` lines share one link
+(the first one brings it up). Any other line except `fw-i2c-rd`, `fw-i2c-wr`, `fw-info`, `fw-ports`,
+`fw-echo`, `fw-fpga-status` takes the link and the streams down first (`fw-power`, `fw-fpga-load`,
+`fw-alt`, ...). Not in a script: `fw-load`, `fw-desc-check`, `fw-probe`, `fw-stream`, `fw-aplay-out`.
+`--alt N` / `--pa3-low` work per line. At the end (or Ctrl-C) the link, the layer and the streams go off.
+
+What the transport does on its own (handoff/host-1394-transport.md 11): the GUID in IEEE order into PCI
+config 70/74 (write-once per power-up: if another value is held, e.g. after the vendor driver ran, the
+run goes on with that GUID and prints a warning; `fw-power cycle` + `fw-fpga-load` free it); a keep-alive
+read of register 41 whenever the I2C slave was idle for 500 ms (the dv layer switches itself off after
+2.2 s without I2C); write responses with an expiry timeStamp; stale DMA of an earlier session dropped.
+
+Two boxes, the cable between them (one process per box, run at the same time):
+
+```
+# a.txt, the passive box                    # b.txt, the box that asks
+fw-power cycle                              fw-power cycle
+fw-fpga-load fpga/dv/out/dv.rbf             fw-fpga-load fpga/dv/out/dv.rbf
+fw-1394 up                                  sleep 3000
+fw-1394 idle 40                             fw-1394 up
+                                            fw-1394 rom other
+                                            fw-1394 avc other 01 ff 30 ff ff ff ff ff !
+                                            sleep 3000
+                                            fw-1394 rom other
+                                            fw-1394 reset
+                                            fw-1394 rom other
+
+MarvinFpgaTool -d <700> fw-script a.txt     MarvinFpgaTool -d <500> fw-script b.txt
+```
 
 First hardware run (500/700, minimal image, nothing else open on the unit):
 

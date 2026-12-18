@@ -99,6 +99,17 @@ void p1394_tunnel_config_default(p1394_tunnel_config_t *c)
     c->at_retries = 0x40000fffu;     /* the vendor's */
     c->lps_tries = 40;
     c->gnt_retries = 5;              /* status 7 = bus not granted in ~2.2 ms, nothing driven: safe to repeat */
+    c->guid_cfg = 1;                 /* FW3226: GUID through PCI config 70/74 (round 4) */
+    c->rsp_timeout_cycles = 8000;    /* 1 s: tested on hardware (round 4); Linux uses its split timeout */
+    c->keepalive_ms = 500;           /* well below the dv layer's 2.2 s; one 1-byte I2C read */
+}
+
+void p1394_tunnel_guid_ieee(const pinnacle_device_t *dev, uint32_t *hi, uint32_t *lo)
+{
+    uint32_t h = dev && dev->have_guid ? dev->guid_hi : FALLBACK_GUID_HI;
+    uint32_t w = dev && dev->have_guid ? dev->guid_lo : FALLBACK_GUID_LO;
+    *hi = bswap32(w);
+    *lo = bswap32(h);
 }
 
 static uint32_t r1(const p1394_tunnel_t *t) { return t->cfg.tgt_base + 0x10000u; }
@@ -117,6 +128,7 @@ static const char *status_name(unsigned s)
 static int run(p1394_tunnel_t *t, pin_pci_entry_t *e, pin_pci_reply_t *r, const char *what)
 {
     t->entries++;
+    t->last_io_ms = p1394_now_ms();   /* an entry is I2C traffic: it feeds the image's keep-alive */
     if (t->io.entry(t->io.user, e, r) != 0) {
         t->entry_failures++;
         pin_logf(PIN_LOG_ERROR, "p1394 tunnel: no reply to %s\n", what);
@@ -193,6 +205,39 @@ int p1394_tunnel_ctl(p1394_tunnel_t *t, uint8_t ctl)
     pin_pci_entry_t e = { .op = PIN_PCI_OP_CTL, .data = ctl };
     pin_pci_reply_t r;
     return run(t, &e, &r, "control write");
+}
+
+/* An image register read (I2C), counted as keep-alive traffic. */
+static int img_read(p1394_tunnel_t *t, uint8_t reg, uint8_t *buf, unsigned n)
+{
+    t->last_io_ms = p1394_now_ms();
+    return t->io.reg_read(t->io.user, reg, buf, n);
+}
+
+static int keepalive(p1394_tunnel_t *t)
+{
+    if (!t->cfg.keepalive_ms || !t->io.reg_read)
+        return 0;
+    if (t->last_io_ms && p1394_now_ms() - t->last_io_ms < t->cfg.keepalive_ms)
+        return 0;
+    uint8_t st = 0;
+    t->keepalives++;
+    if (img_read(t, P1394_DV_R_STATUS, &st, 1) != 0) {
+        pin_logf(PIN_LOG_ERROR, "p1394 tunnel: keep-alive read of register 41 failed\n");
+        return -1;
+    }
+    t->status41 = st;
+    if ((st & (P1394_DV_ST_KEEPALIVE | P1394_DV_ST_FAULT)) && !t->layer_off) {
+        t->layer_off = 1;
+        pin_logf(PIN_LOG_ERROR, "p1394 tunnel: the dv PCI layer is off (41 = %02x:%s%s); bring the link up again\n", st,
+                 (st & P1394_DV_ST_KEEPALIVE) ? " keep-alive expired" : "", (st & P1394_DV_ST_FAULT) ? " fault" : "");
+    }
+    return t->layer_off ? -1 : 1;
+}
+
+int p1394_tunnel_keepalive(pinnacle_1394_t *l)
+{
+    return keepalive(T(l));
 }
 
 static int tun_reg_write(pinnacle_1394_t *l, uint16_t off, uint32_t val)
@@ -373,6 +418,10 @@ static void selfid_write(p1394_tunnel_t *t, unsigned i, uint32_t data)
 void p1394_tunnel_dma_write(p1394_tunnel_t *t, uint32_t addr, unsigned be, uint32_t data)
 {
     const p1394_tunnel_config_t *c = &t->cfg;
+    if (t->draining) {
+        t->stale_events++;    /* left from an earlier session: no context of ours is running yet */
+        return;
+    }
     t->events++;
     (void)be;   /* the FW3226 writes whole quadlets everywhere we point it (GUESS; partial lanes kept as is) */
 
@@ -487,17 +536,48 @@ static void do_rearm(p1394_tunnel_t *t)
     }
 }
 
+/* Waits for event records. A long wait is cut into pieces of at most keepalive_ms with the
+ * keep-alive read between them, so a host that only pumps keeps the dv layer on. */
 static int tun_pump(pinnacle_1394_t *l, unsigned timeout_ms)
 {
     p1394_tunnel_t *t = T(l);
     do_rearm(t);
+    keepalive(t);
     if (!t->io.poll) {
         p1394_sleep_ms(timeout_ms < 5 ? timeout_ms : 5);
+        keepalive(t);
         return 0;
     }
-    int n = t->io.poll(t->io.user, l, timeout_ms);
-    do_rearm(t);
+    unsigned left = timeout_ms;
+    int n;
+    for (;;) {
+        unsigned chunk = left;
+        if (t->cfg.keepalive_ms && chunk > t->cfg.keepalive_ms)
+            chunk = t->cfg.keepalive_ms;
+        n = t->io.poll(t->io.user, l, chunk);
+        do_rearm(t);
+        keepalive(t);
+        if (n != 0 || chunk >= left)
+            break;
+        left -= chunk;
+    }
     return n;
+}
+
+/* AT response expiry (OHCI 1.1 7.1.5.3): the HC drops a response whose timeStamp (seconds 15:13,
+ * cycle 12:0) has passed (evt_timeout); 0 is "passed" most of the time. Now (CycleTimer) +
+ * rsp_timeout_cycles. -1 if the cycle timer cannot be read. */
+static int rsp_timestamp(pinnacle_1394_t *l, uint32_t *ts)
+{
+    uint32_t ct = 0;
+    if (rd(l, P1394_OHCI_CYCLE_TIMER, &ct) != 0)
+        return -1;
+    uint32_t cyc = ((ct >> 25) & 7u) * 8000u + ((ct >> 12) & 0x1fffu);
+    if (((ct >> 12) & 0x1fffu) >= 8000u)
+        cyc = ((ct >> 25) & 7u) * 8000u;      /* not a valid count: whole seconds */
+    cyc = (cyc + T(l)->cfg.rsp_timeout_cycles) % 64000u;
+    *ts = ((cyc / 8000u) << 13) | (cyc % 8000u);
+    return 0;
 }
 
 static int tun_at_send(pinnacle_1394_t *l, const uint32_t hdr[4], unsigned hdr_len, const uint8_t *payload,
@@ -514,6 +594,9 @@ static int tun_at_send(pinnacle_1394_t *l, const uint32_t hdr[4], unsigned hdr_l
 
     if (plen > pay_max)
         return -1;
+    uint32_t ts = 0;
+    if (rsp && rsp_timestamp(l, &ts) != 0)
+        return -1;
     do_rearm(t);
     /* OHCI 1.1 7.2.3: after a bus reset the HC sends nothing until busReset is cleared */
     if (t->reset_pending) {
@@ -525,11 +608,11 @@ static int tun_at_send(pinnacle_1394_t *l, const uint32_t hdr[4], unsigned hdr_l
     unsigned nq, z;
     uint32_t status_off;
     if (!payload) {
-        d[0] = DESC_OUTPUT_LAST_IMM | hdr_len; d[1] = 0; d[2] = 0; d[3] = 0;
+        d[0] = DESC_OUTPUT_LAST_IMM | hdr_len; d[1] = 0; d[2] = 0; d[3] = ts;   /* timeStamp: responses */
         memcpy(&d[4], hdr, 16);
         nq = 8; z = 2; status_off = 0x0c;
     } else {
-        d[0] = DESC_OUTPUT_MORE_IMM | 16; d[1] = 0; d[2] = 0; d[3] = 0;
+        d[0] = DESC_OUTPUT_MORE_IMM | 16; d[1] = 0; d[2] = 0; d[3] = ts;   /* (Linux: in the first descriptor) */
         memcpy(&d[4], hdr, 16);
         d[8] = DESC_OUTPUT_LAST | plen; d[9] = r1(t) + pay; d[10] = 0; d[11] = 0;
         nq = 12; z = 3; status_off = 0x2c;
@@ -583,7 +666,7 @@ static int check_identity(p1394_tunnel_t *t)
     if (!t->io.reg_read)
         return 0;
     step(t->l, "checking the image identity");
-    if (t->io.reg_read(t->io.user, P1394_DV_R_IDENT, id, 2) != 0) {
+    if (img_read(t, P1394_DV_R_IDENT, id, 2) != 0) {
         pin_logf(PIN_LOG_ERROR, "p1394 tunnel: cannot read the image identity\n");
         return -1;
     }
@@ -605,7 +688,7 @@ static int program_bar0(p1394_tunnel_t *t)
             return -1;
         if (!t->io.reg_read)
             return 0;
-        if (t->io.reg_read(t->io.user, P1394_DV_R_STATUS, &st, 1) != 0)
+        if (img_read(t, P1394_DV_R_STATUS, &st, 1) != 0)
             return -1;
         if (!(st & P1394_DV_ST_BAR0_IN_WINDOW))
             return 0;
@@ -622,6 +705,34 @@ static int program_bar0(p1394_tunnel_t *t)
     }
 }
 
+/* The FW3226 takes its GUID from PCI config 70 (hi) / 74 (lo) (mirrored at 80 / 84); OHCI GUIDHi/Lo
+ * (024/028) only show it. 70/74 are write-once until the chip loses power: read back, and if another
+ * value is held go on with that one (the ROM is built from what the chip publishes). */
+static int program_guid(p1394_tunnel_t *t)
+{
+    uint32_t hi, lo, rh = 0, rl = 0;
+    p1394_tunnel_guid_ieee(t->l->dev, &hi, &lo);
+    t->guid_hi = hi;
+    t->guid_lo = lo;
+    t->guid_locked = 0;
+    if (!t->cfg.guid_cfg)
+        return 0;
+    step(t->l, "GUID into PCI configuration 70/74");
+    if (p1394_tunnel_cfg_write(t, 0x70, hi) != 0 || p1394_tunnel_cfg_write(t, 0x74, lo) != 0 ||
+        p1394_tunnel_cfg_read(t, 0x70, &rh) != 0 || p1394_tunnel_cfg_read(t, 0x74, &rl) != 0)
+        return -1;
+    if (rh != hi || rl != lo) {
+        t->guid_locked = 1;
+        t->guid_hi = rh;
+        t->guid_lo = rl;
+        pin_logf(PIN_LOG_WARN, "p1394 tunnel: the FW3226 keeps GUID %08x %08x (PCI config 70/74 are write-once until "
+                 "it loses power; written since, e.g. by the vendor driver, which swaps the halves), not ours %08x %08x. "
+                 "Run `MarvinFpgaTool fw-power cycle` (then load the dv image again) to publish ours; going on with "
+                 "the held one\n", rh, rl, hi, lo);
+    }
+    return 0;
+}
+
 static int pci_setup(p1394_tunnel_t *t)
 {
     if (check_identity(t) != 0)
@@ -630,8 +741,12 @@ static int pci_setup(p1394_tunnel_t *t)
     step(l, "enabling the PCI layer");
     if (p1394_tunnel_ctl(t, PIN_PCI_CTL_CLEAR_FAULT) != 0 || p1394_tunnel_ctl(t, PIN_PCI_CTL_ENABLE) != 0)
         return -1;
-    step(l, "PCI configuration (BAR0, Command)");
+    step(l, "PCI configuration (latency timer, BAR0, Command)");
     if (p1394_tunnel_cfg_write(t, 0x04, 0) != 0 ||                       /* Command: all off */
+        /* latency timer 0 (0x0d; the dword's other bytes: cache line 0, header type read-only, BIST
+         * not started): once GNT# goes away the FW3226 ends a burst at once (PCI 2.2 3.5.4), so our
+         * tunnel gets the bus back quickly (handoff 8.12; round 4 ran with it) */
+        p1394_tunnel_cfg_write(t, 0x0c, 0) != 0 ||
         program_bar0(t) != 0 ||
         p1394_tunnel_cfg_write(t, 0x04, 0x0002) != 0)                     /* memory space */
         return -1;
@@ -660,7 +775,10 @@ static int tun_link_init(pinnacle_1394_t *l)
     t->at_status_pci = 0;
     t->ev_valid = 0;
 
+    t->layer_off = 0;
     if (c->pci_setup && pci_setup(t) != 0)
+        return -1;
+    if (program_guid(t) != 0)
         return -1;
 
     step(l, "resetting the OHCI link controller");
@@ -709,8 +827,8 @@ static int tun_link_init(pinnacle_1394_t *l)
         return -1;
 
     step(l, "writing the configuration ROM");
-    uint32_t guid_hi = l->dev && l->dev->have_guid ? l->dev->guid_hi : FALLBACK_GUID_HI;
-    uint32_t guid_lo = l->dev && l->dev->have_guid ? l->dev->guid_lo : FALLBACK_GUID_LO;
+    /* the GUID the chip publishes in the bus info block (program_guid): the bus info CRC covers it */
+    uint32_t guid_hi = t->guid_hi, guid_lo = t->guid_lo;
     uint32_t rom[P1394_ROM_WORDS];
     p1394_config_rom_build(rom, guid_hi, guid_lo, l->rom_avc_unit);
     for (unsigned i = 0; i < P1394_ROM_WORDS; i++)
@@ -718,10 +836,24 @@ static int tun_link_init(pinnacle_1394_t *l)
             return -1;
     if (p1394_reg_write(l, P1394_OHCI_CONFIG_ROM_HDR, rom[0]) != 0 ||
         p1394_reg_write(l, P1394_OHCI_BUS_OPTIONS, rom[2]) != 0 ||
-        p1394_reg_write(l, P1394_OHCI_GUID_HI, guid_hi) != 0 ||      /* write-once / read-only on some HCs */
-        p1394_reg_write(l, P1394_OHCI_GUID_LO, guid_lo) != 0 ||
+        p1394_reg_write(l, P1394_OHCI_GUID_HI, guid_hi) != 0 ||      /* read-only on the FW3226 (config 70/74 */
+        p1394_reg_write(l, P1394_OHCI_GUID_LO, guid_lo) != 0 ||      /* set them); other HCs: write-once */
         p1394_reg_write(l, P1394_OHCI_CONFIG_ROM_MAP, r1(t) + c->rom_off) != 0)
         return -1;
+
+    /* A DMA write of an earlier session's AR context can still be pending and completes once GNT# is
+     * parked (round 4): its quadlet and resCount writeback would make the reassembly resync on a stale
+     * boundary and miss every packet of the new contexts. Nothing of ours runs yet: drop all events
+     * that came so far, then start the reassembly clean. */
+    step(l, "discarding DMA writes of an earlier session");
+    t->draining = 1;
+    while (p1394_pump(l, 5) > 0)
+        ;
+    t->draining = 0;
+    for (int k = 0; k < 2; k++)
+        ar_reset(t, k, 0);
+    t->rearm = 0;
+    t->at_status_pci = 0;
 
     step(l, "starting the async receive contexts");
     for (int ctx = 0; ctx < 2; ctx++) {

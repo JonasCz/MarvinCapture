@@ -65,7 +65,9 @@ typedef struct {
 
 /* dv image registers the transport reads (docs/handoff/dv-image.md section 3) */
 #define P1394_DV_R_IDENT   0x20   /* 'D', 'V', HDL revision, build options */
-#define P1394_DV_R_STATUS  0x41   /* b7: BAR0 inside the target window */
+#define P1394_DV_R_STATUS  0x41   /* status: b1 fault, b5 keep-alive expired, b7 BAR0 inside the target window */
+#define P1394_DV_ST_FAULT          0x02   /* b1: fault */
+#define P1394_DV_ST_KEEPALIVE      0x20   /* b5: keep-alive expired (no I2C for 2.2 s: the layer switched off) */
 #define P1394_DV_ST_BAR0_IN_WINDOW 0x80
 
 /* --- the memory map and bring-up choices ---------------------------------------------------- */
@@ -99,6 +101,12 @@ typedef struct {
     uint32_t at_retries;      /* ATRetries */
     unsigned gnt_retries;     /* repeats of an entry answered status 7 (grant timeout: nothing was driven) */
     unsigned lps_tries;       /* reads of HCControl / BusOptions waiting for SCLK after LPS */
+    /* round 4 (host-1394-transport.md section 10) */
+    int guid_cfg;             /* 1: the GUID goes into the FW3226's PCI config 70 (hi) / 74 (lo), write-once
+                               * per power-up; its OHCI GUIDHi/Lo (024/028) are read-only */
+    unsigned rsp_timeout_cycles;  /* AT response expiry: CycleTimer + this many 125 us cycles (8000 = 1 s) */
+    unsigned keepalive_ms;    /* image register read (41) when the I2C slave was idle this long; the dv
+                               * layer switches itself off after 2^26 IFCLK (2.2 s) without I2C. 0 = off */
 } p1394_tunnel_config_t;
 
 void p1394_tunnel_config_default(p1394_tunnel_config_t *c);
@@ -143,6 +151,24 @@ typedef struct {
     unsigned last_status;        /* status of the last failed cycle (pin_pci reply status) */
     unsigned long gnt_timeouts;  /* replies with status 7 (retried; counted per reply) */
     unsigned bar0_relocations;   /* BAR0 moved because 41 b7 said it was inside the target window */
+
+    /* link_init: DMA writes still in flight from an earlier session (an AR context of the last run
+     * completes its write once GNT# is parked again) are discarded before the AR contexts start */
+    int draining;
+    unsigned long stale_events;
+
+    /* the GUID the FW3226 publishes (IEEE order: hi = node_vendor_ID << 8 | chip_id_hi), read back
+     * from PCI config 70/74. guid_locked: 70/74 already held another value (written since the
+     * FW3226's power-up, e.g. by the vendor driver): only a power cycle (fw-power cycle) frees them;
+     * the link runs with the held GUID (our ROM is built with it, so its CRC stays right). */
+    uint32_t guid_hi, guid_lo;
+    int guid_locked;
+
+    /* keep-alive (cfg.keepalive_ms): time of the last I2C access, reads done, last register 41 */
+    unsigned long long last_io_ms;
+    unsigned long keepalives;
+    uint8_t status41;
+    int layer_off;               /* 41 b5 (keep-alive expired) or b1 (fault) seen: link_init again */
 } p1394_tunnel_t;
 
 extern const p1394_transport_ops_t p1394_tunnel_ops;
@@ -165,6 +191,21 @@ void p1394_tunnel_on_fpkt_record(void *user, unsigned stream, unsigned rtype, co
 void p1394_tunnel_stream_loss(pinnacle_1394_t *l);
 /* One DMA write quadlet of the FW3226 (what an event record carries). */
 void p1394_tunnel_dma_write(p1394_tunnel_t *t, uint32_t addr, unsigned be, uint32_t data);
+
+/* Keep-alive: reads image register 41 if no I2C access happened for cfg.keepalive_ms (p1394_pump
+ * does this by itself, also while it waits). A caller that idles without pumping calls this at
+ * least every ~1 s. 1 = a read was done, 0 = not needed, -1 = the read failed or the layer is off
+ * (t->layer_off; 41 in t->status41). */
+int p1394_tunnel_keepalive(pinnacle_1394_t *l);
+
+/* The device's GUID (pinnacle_read_guid: the vendor config op 80 03, or our firmware's INFO) in
+ * IEEE 1394 order. The 8 stored bytes are the EUI-64 least significant byte first (fb 82 ad 03 12 8d
+ * 30 00 on the 500: OUI 00308d, Pinnacle); dev->guid_hi / _lo hold them as read (fb82ad03 128d3000),
+ * which is what the vendor's ROM image and the vendor transport use. The FW3226 gets hi = 00308d12,
+ * lo = 03ad82fb. (The vendor driver writes 70 = bswap(guid_hi), 74 = bswap(guid_lo), i.e. the IEEE
+ * halves swapped: a remote node reads 03ad82fb 00308d12 from a vendor-driven box.) No GUID: the
+ * vendor transport's fallback. */
+void p1394_tunnel_guid_ieee(const pinnacle_device_t *dev, uint32_t *hi, uint32_t *lo);
 
 /* Raw access for tools and tests (0 or -1): one PCI configuration cycle, local RAM write, control. */
 int p1394_tunnel_cfg_write(p1394_tunnel_t *t, unsigned reg, uint32_t val);

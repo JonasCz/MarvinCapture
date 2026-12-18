@@ -20,6 +20,8 @@
 
 #include <string.h>
 
+#include "p1394_transport.h"   /* p1394_now_ms */
+
 #define CAM_FCP_RESP 1
 #define CAM_READ     2
 #define CAM_LOCK     3
@@ -328,8 +330,18 @@ static void at_run(p1394_ohci_model_t *m, int c)
     } else {
         /* the request / response context must carry the right kind of packet */
         int is_rsp = p1394_tcode_is_response(tcode);
-        evt = is_rsp != (c == 1) ? 0x0e /* evt_unknown */ : cam_receive(m, hdr, pay, plen);
-        m->at_packets[c]++;
+        /* AT response: the immediate descriptor's timeStamp (seconds 15:13, cycle 12:0) is when it
+         * expires (OHCI 7.1.5.3); one already passed (or more than 4 s ahead) is dropped */
+        uint32_t ts = dma_read(m, d + 12) & 0xffffu;
+        uint32_t when = ((ts >> 13) & 7u) * 8000u + (ts & 0x1fffu);
+        uint32_t ahead = (when + 64000u - m->cycles % 64000u) % 64000u;
+        if (c == 1 && (ahead == 0 || ahead > 32000u)) {
+            evt = 0x0a;   /* evt_timeout: never sent */
+            m->at_timeouts++;
+        } else {
+            evt = is_rsp != (c == 1) ? 0x0e /* evt_unknown */ : cam_receive(m, hdr, pay, plen);
+            m->at_packets[c]++;
+        }
     }
     dma_write(m, status_at, (0x8000u | evt) << 16);
     m->ctx[c].ctl &= ~P1394_CTX_ACTIVE;
@@ -348,8 +360,9 @@ static uint32_t reg_read(p1394_ohci_model_t *m, unsigned off)
     case 0x018: return m->rom_hdr;
     case 0x01c: return 0x31333934u;
     case 0x020: return m->bus_opts;
-    case 0x024: return m->guid_hi;
-    case 0x028: return m->guid_lo;
+    case 0x024: return m->cfg_guid[0];     /* FW3226: read-only, from PCI config 70 / 74 */
+    case 0x028: return m->cfg_guid[1];
+    case 0x0f0: return ((m->cycles / 8000u) << 25) | ((m->cycles % 8000u) << 12);
     case 0x034: return m->rom_map;
     case 0x050: case 0x054: return m->hc;
     case 0x064: return m->selfid_buf;
@@ -399,7 +412,7 @@ static void reg_write(p1394_ohci_model_t *m, unsigned off, uint32_t v)
     case 0x008: m->at_retries = v; return;
     case 0x018: m->rom_hdr = v; return;
     case 0x020: m->bus_opts = v; return;
-    case 0x024: m->guid_hi = v; return;
+    case 0x024: m->guid_hi = v; return;   /* ignored: GUIDHi / GUIDLo read config 70 / 74 */
     case 0x028: m->guid_lo = v; return;
     case 0x034: m->rom_map = v & ~0x3ffu; return;
     case 0x064: m->selfid_buf = v & ~0x7ffu; return;
@@ -452,16 +465,43 @@ static void reg_write(p1394_ohci_model_t *m, unsigned off, uint32_t v)
 
 /* --- the tunnel ------------------------------------------------------------------------------ */
 
+/* Any I2C access to the image: the keep-alive switches the layer off if the last one is too old. */
+static void i2c_access(p1394_ohci_model_t *m)
+{
+    unsigned long long now = p1394_now_ms();
+    if (m->keepalive_limit_ms && m->last_access_ms && (m->ctl & PIN_PCI_CTL_ENABLE) &&
+        now - m->last_access_ms > m->keepalive_limit_ms) {
+        m->ctl = 0;                    /* switched off (soft): cycles refused until enabled again */
+        m->keepalive_expired = 1;
+    }
+    m->last_access_ms = now;
+}
+
 int p1394_ohci_entry(void *user, pin_pci_entry_t *e, pin_pci_reply_t *r)
 {
     p1394_ohci_model_t *m = user;
     memset(r, 0, sizeof(*r));
     r->tag = e->tag;
     m->entries++;
+    i2c_access(m);
+    m->cycles = (m->cycles + m->cycles_per_entry) % 64000u;
     switch (e->op) {
-    case PIN_PCI_OP_CTL:
+    case PIN_PCI_OP_CTL: {
+        int parked = (m->ctl & PIN_PCI_CTL_PARK) != 0;
         m->ctl = (uint8_t)(e->data & ~PIN_PCI_CTL_CLEAR_FAULT);
+        if (e->data & PIN_PCI_CTL_CLEAR_FAULT)
+            m->keepalive_expired = 0;
+        if (!parked && (m->ctl & PIN_PCI_CTL_PARK) && m->nstale) {
+            /* the earlier session's pending writes go through as soon as the bus is granted */
+            uint32_t cmd = m->command;
+            m->command |= 4;
+            for (unsigned i = 0; i < m->nstale; i++)
+                dma_write(m, m->stale[i].addr, m->stale[i].data);
+            m->command = cmd;
+            m->nstale = 0;
+        }
         return 0;
+    }
     case PIN_PCI_OP_RAM_WR:
         if (e->addr + 4 > m->map.ram_size) {
             r->status = PIN_PCI_ST_BADOP;
@@ -501,6 +541,16 @@ int p1394_ohci_entry(void *user, pin_pci_entry_t *e, pin_pci_reply_t *r)
         else if (reg == 0x04) {
             if (wr) m->command = e->data & 0xffff;
             r->data = m->command;
+        } else if (reg == 0x0c) {
+            if (wr) m->latency_timer = (e->data >> 8) & 0xf8;
+            r->data = m->latency_timer << 8;
+        } else if (reg == 0x70 || reg == 0x74 || reg == 0x80 || reg == 0x84) {
+            int k = (reg & 4) ? 1 : 0;
+            if (wr && !m->cfg_guid_set[k]) {   /* write-once per power-up */
+                m->cfg_guid[k] = e->data;
+                m->cfg_guid_set[k] = 1;
+            }
+            r->data = m->cfg_guid[k];
         } else if (reg == 0x10) {
             if (wr) {
                 m->bar0 = e->data & 0xfffff000u;
@@ -533,13 +583,16 @@ int p1394_ohci_entry(void *user, pin_pci_entry_t *e, pin_pci_reply_t *r)
 int p1394_ohci_reg_read(void *user, uint8_t reg, uint8_t *buf, unsigned n)
 {
     p1394_ohci_model_t *m = user;
+    i2c_access(m);
+    if (reg <= 0x41 && reg + n > 0x41)
+        m->reg41_reads++;
     for (unsigned i = 0; i < n; i++) {
         unsigned a = reg + i;
         uint8_t v = 0;
         if (a == 0x20) v = m->ident_id[0];
         else if (a == 0x21) v = m->ident_id[1];
         else if (a == 0x22) v = (uint8_t)m->ident_rev;
-        else if (a == 0x41) v = m->bar0_in_window ? 0x80 : 0;
+        else if (a == 0x41) v = (uint8_t)((m->bar0_in_window ? 0x80 : 0) | (m->keepalive_expired ? 0x20 : 0));
         buf[i] = v;
     }
     return 0;
@@ -618,6 +671,9 @@ void p1394_ohci_model_init(p1394_ohci_model_t *m, const p1394_tunnel_config_t *m
     m->local_phy = 1;
     m->remote_phy = 0;
     m->cam_tl = 20;
+    m->cycles = 3 * 8000u + 100u;      /* any time; 0 would hide a missing response timeStamp */
+    m->cycles_per_entry = 20;
+    m->latency_timer = 0x40;
     static const uint32_t rom[] = {
         0x04040000, 0x31333934, 0xf000a002, 0x00008500, 0x12345678,  /* bus info block */
         0x00030000, 0x03000085, 0x81000003, 0x17000123,              /* root dir: vendor, leaf, model */
