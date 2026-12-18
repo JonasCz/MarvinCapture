@@ -153,3 +153,9 @@ target_sources(pinnacle_engine_pure PRIVATE pin_codec.c)
 if(PIN_BUILD_TESTS)
     pinnacle_engine_test(test_pin_codec)
 endif()
+
+# acap / araw capture outputs (MarvinFpgaTool fw-acap-capture): .u8 / .wav writers, tally, registers
+target_sources(pinnacle_engine_pure PRIVATE pin_acapout.c)
+if(PIN_BUILD_TESTS)
+    pinnacle_engine_test(test_pin_acapout)
+endif()

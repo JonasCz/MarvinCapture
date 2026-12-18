@@ -155,6 +155,13 @@ pinnacle_status_t pinnacle_analog_get_status(pinnacle_analog_t *a, pinnacle_anal
 pinnacle_status_t pinnacle_analog_decoder_setup(pinnacle_device_t *dev,
                                                const pinnacle_analog_config_t *cfg);
 
+/* The register writes of pinnacle_analog_decoder_setup after its chip reset, in order, as
+ * (register, value) pairs: for a host whose I2C goes another way (our FX2 firmware's I2C op,
+ * MarvinFpgaTool fw-acap-capture). Writes at most cap pairs; returns the number of pairs
+ * (<= PINNACLE_SAA7113_SETUP_MAX). */
+#define PINNACLE_SAA7113_SETUP_MAX 80
+size_t pinnacle_analog_decoder_regs(const pinnacle_analog_config_t *cfg, uint8_t (*out)[2], size_t cap);
+
 /* For analog playout: the decoder initialised and free-running at std's field rate. Its
  * line-locked clock runs the FPGA and the encoder (pinnacle_render.c). */
 pinnacle_status_t pinnacle_analog_decoder_freerun(pinnacle_device_t *dev, pinnacle_std_t std);

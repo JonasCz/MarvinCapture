@@ -119,6 +119,40 @@ int main(void)
     expect(&cfg, 0x02, 0xc9, "S-video");
     expect(&cfg, 0x09, 0x80 | 0x40 | 0x02, "S-video: trap bypassed, no band-pass choice");
 
+    /* the set-up as a register list (pinnacle_analog_decoder_regs): init table, standard, input,
+     * picture; the last write of a register is the configured value */
+    {
+        pinnacle_analog_config_t c2;
+        pinnacle_analog_config_defaults(&c2);
+        c2.input = PINNACLE_INPUT_SVIDEO;
+        c2.standard = PINNACLE_STD_NTSC;
+        uint8_t regs[PINNACLE_SAA7113_SETUP_MAX][2];
+        size_t n = pinnacle_analog_decoder_regs(&c2, regs, PINNACLE_SAA7113_SETUP_MAX);
+        uint8_t small[4][2];
+        if (n != 71 || n > PINNACLE_SAA7113_SETUP_MAX || pinnacle_analog_decoder_regs(&c2, small, 4) != n) {
+            printf("FAIL decoder_regs: %zu pairs, want 71\n", n);
+            g_failures++;
+        } else {
+            if (regs[0][0] != 0x01 || regs[0][1] != 0x08 || regs[n - 1][0] != 0x11 || regs[n - 1][1] != 0x0c) {
+                printf("FAIL decoder_regs: first %02x=%02x last %02x=%02x\n", regs[0][0], regs[0][1], regs[n - 1][0],
+                       regs[n - 1][1]);
+                g_failures++;
+            }
+            static const uint8_t check[] = { 0x02, 0x03, 0x08, 0x09, 0x0e, 0x0f, 0x10, 0x11, 0x40, 0x5a };
+            for (size_t k = 0; k < sizeof(check); k++) {
+                int last = -1;
+                for (size_t i = 0; i < n; i++)
+                    if (regs[i][0] == check[k])
+                        last = regs[i][1];
+                int want = check[k] == 0x40 ? 0x82 : check[k] == 0x5a ? 0x0a : pinnacle_saa7113_reg(&c2, check[k]);
+                if (last != want) {
+                    printf("FAIL decoder_regs: last write of %02x = %02x, want %02x\n", check[k], last, want);
+                    g_failures++;
+                }
+            }
+        }
+    }
+
     if (g_failures) {
         printf("%d failure(s)\n", g_failures);
         return 1;

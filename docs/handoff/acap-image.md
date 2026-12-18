@@ -207,8 +207,8 @@ the first coded records are 1-D until MED has its L samples: bench `coder_late`)
 signal, composite) = phase unknown: code with 2a b3 = 0 (Y taken as the 1st byte; the default, still
 lossless, only less compression) and keep watching; `pin_acap` delivers Y first whenever it knows the
 phase (`raw_y_first`, flag `PIN_ACAP_RAW_SWAPPED`), else the bytes as they came (`PHASE_UNKNOWN`).
-Within a stream the phase cannot change (the LLC side always moves whole pairs). Not wired into a
-capture session yet (MarvinFpgaTool / the app): the functions are in the core.
+Within a stream the phase cannot change (the LLC side always moves whole pairs). Wired into
+`MarvinFpgaTool fw-acap-capture` (section 13); not in the app yet.
 
 **Why one interleaved bitstream** (and not one per lane): both lanes are coded at once; a second
 lane would have to be staged and copied behind the first at the line's end (up to 450 cycles: with
@@ -389,3 +389,45 @@ checked per field by a script.
   keeps sending EAV/SAV in free-run (black, Y 26), so **no SYNTH lines**; field structure, 3.072
   samples/line and the audio unchanged. SYNTH needs LLC or EAV to stop (not tested).
 - Not yet: S-Video, NTSC, raw mode, forced host stalls, VCR start/stop.
+
+## 13. Usage: `MarvinFpgaTool fw-acap-capture` (host side, 2026-12-18; not yet run on hardware)
+
+One process with our FX2 firmware (`fw-load --full` first): `src/cli/marvin_fpga.c` (`fw_acap_capture`),
+the pure parts in `src/engine/pin_acapout.{c,h}` (`tests/engine/test_pin_acapout.c`).
+
+```
+MarvinFpgaTool fw-acap-capture fpga/acap/out/acap.rbf --input composite --secs 5 --out cap   # cap.avi + cap.wav
+MarvinFpgaTool fw-acap-capture fpga/acap/out/araw.rbf --input svideo --secs 5 --out raw      # raw.u8 / .wav / .txt
+MarvinFpgaTool fw-acap-capture fpga/acap/out/araw.rbf --input svideo --coder off --out raw   # uncoded (27 MB/s)
+MarvinFpgaTool fw-acap-capture --input composite --secs 2                                    # the running image, no files
+```
+
+Steps: the image (`pinnacle_fx2fw_load_image`: manifest identity, IFCLK 48 MHz with PRST# held, power-up
+when cold), alt 3, PA3 low, registers 00-03 (design 2 or 4), 3d / 3e; streams and coder off; SAA7113
+CE pulsed low (5 ms, then 60 ms) and the vendor bring-up's writes (`pinnacle_analog_decoder_regs`:
+init table, standard, input, picture; composite `02 = c0`, S-Video `c9`), araw then `11 |= 0a` (VIPB,
+ADC bypass) and `13 = 00`; image registers 20-2b (`pin_acapout_image_regs`: araw `20 = 01`, composite
+`09` = decimated, one byte per pair; `--test-pattern` acap `20 b1`); the codec out of reset (PD3 low 5 ms,
+high: our power-up leaves it held), register 30 b0 polled up to 1 s, then MarvinRawCapture's AC'97
+set-up through 2c-2f (record source stereo mix, line-in 0 dB); then the stream as `fw-stream`
+(FIFORESET, 04 = 01; `--transfers` / `--transfer-kb` apply), records into `pin_acap`.
+
+- **araw S-Video coder:** starts off; each 100 ms the main thread reads `pin_acap_raw_phase` and writes
+  2a = `pin_acap_coder_reg(3, ntsc, phase)` once it is known (MED + LS4; printed with the time), or
+  after 0.5 s without a phase with b3 = 0 (rewritten if the phase shows up later). Composite (decimated)
+  and `--coder off`: never on. The coded records are decoded in the USB thread (`-O2`: ~0.3 s CPU per
+  second of capture on an M-series Mac; a Debug + ASan build is ~3x too slow for the full rate: use the
+  release build).
+- **Outputs (`--out BASE`):** acap: `BASE.avi` (OpenDML, YUY2 = the UYVY frames byte-swapped, one per
+  slot from `pin_acap`, the audio interleaved before each frame as it arrived; `--yuv`: `BASE.yuv`, raw UYVY 720 x 576 / 480
+  frames), `BASE.wav`. araw: `BASE.u8` (docs/rawcap.md: one byte per sample, Y first; records before the
+  phase was known are held, up to 16 MiB, and written Y first once it is; a record lost in transport is
+  filled with repeats of the last pair; never-known phase: the bytes as they came, said in `BASE.txt`),
+  `BASE.wav` (continuous: the lost samples as silence, from the sample index), `BASE.txt` (rawcap's keys
+  plus records, lost records, the coder register and ratio, the measured LLC pairs per audio sample).
+- **Summary:** records (malformed), samples per record with the 0-7 histogram; BT.656: field starts,
+  lines per field per F (min..max), video lines, stubs, VDROP, SYNTH, RESYNC, frames and slots; raw:
+  records, lost, VDROP, coded / 2-D, the ratio (decoded / coded payload bytes, lane-set header included),
+  undecodable, the phase and when the coder went on, LLC pairs per sample; audio received, filled,
+  jumps, SOVF / not ready / invalid. Exit 4 (`CHECK`) on packet loss, framing errors, malformed or
+  undecodable records, audio jumps or a write error.

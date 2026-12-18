@@ -296,3 +296,38 @@ with the link up survives (keep-alive reads counted, no "layer is off"); after `
 works; stale events / AR errors 0 or reported, events discarded (90) 0, no fault. Then once without
 `fw-power cycle` after the vendor driver ran on a box: the "keeps GUID" warning, and the other box reads
 the held GUID with a consistent ROM.
+
+### 11.1 Hardware results of the round-4 fixes (2026-12-18 round 5)
+
+Raw output `build/hw-tests-2026-12-18-r5/` (scripts `a.txt` ... `g-*.txt` there too). Tool from HEAD 7d53925,
+both boxes fw 0.4 full, `dv.rbf` (sha 75e6e0ee...), cable between them, one process per box at the same time.
+
+- **fpga-tool.md's a.txt / b.txt (02): pass.** `fw-power cycle` + load + `up`: link_init ok in 337 / 360 ms,
+  2 nodes, consistent root / IRM; **GUID "published" in IEEE order on both** (500 `00308d12 03ad82fb`, 700
+  `00308d12 03969536`, no lock warning after the power cycle). `rom other` 38 / 38, "38 / 38 equal to our
+  ROM", identity vendor 00308d (also after `reset`). AV/C UNIT INFO: the FCP write acked pending (12), the
+  passive box "answered 1 owed write response in 36 ms", then the expected timeout. `sleep 3000` and
+  `idle 40` with the link up: keep-alive reads ~2/s, the layer stayed on (3b 00, no notices).
+- **20+ rounds, both directions (03, 06): pass, the round-4 failures did not recur.** 25 x (`rom other` +
+  `avc`) 500 -> 700 and 25 x 700 -> 500: 50 / 50 ROMs 38 / 38 equal, 50 / 50 FCP writes answered by the
+  other box (30-42 ms each), 0 write-response losses, AR req / rsp errors 0 (1175 responses per run),
+  no resync message, events discarded (90) 0, no fault, 0 stream loss. `idle 10` right after `up` and between
+  rounds: the layer stays on. **Stale DMA at init is real and handled:** runs started without a power cycle
+  after an earlier session drained 8-160 stale events (`stale N` after link_init), and AR errors stayed 0.
+- **Bus resets during reads (04, 05): transport pass, tool bug found.** The 500 sent 20 resets 1.3 s apart
+  while the 700 ran 30 x (`rom other !` + `avc !`). With HEAD's tool the asker never re-read the topology
+  between `rom` / `avc` lines (only `sleep` / `idle` / `reset` do), so once the reset swapped node numbers
+  `other` resolved to its own node (ffc0): every request after that failed at once with evt_missing_ack (03),
+  the script raced through in ~2 s. **Fix (not committed; `f1394-topology-refresh.diff` there):** in
+  `f1394_cmd`, before resolving NODE, pump once and re-read the topology when `bus_resets` changed. With
+  it (05): the asker saw all 20 resets (21 with its own init), each failed exactly the quadlet in flight (19
+  reads: evt 12 = no response, or 03 = missing ack during the reset), the next read worked, 30 / 30 FCP
+  writes acked; the resetting box served 29 FCP writes and 22 resets with 0 AR errors.
+- **GUID lock (09-11): pass.** 700: `fx2-restore-vendor`, the vendor driver (`MarvinCaptureCLI` DV,
+  vendor ohci bitstream, 8 s), `fw-load --full`, `fw-fpga-load dv` **without** a power cycle: the warning
+  "the FW3226 keeps GUID 03969536 00308d12 ... not ours 00308d12 03969536", link up with the held GUID; the
+  500 read the 700's ROM 38 / 38 with bus info `03969536 00308d12` and **equal to our ROM for that GUID**
+  (node vendor id 039695: the vendor's byte order), FCP write answered. Then `fw-power cycle` + load: the
+  700 publishes `00308d12 03969536` again and the 500 reads it 38 / 38.
+
+Left in place: both boxes on fw 0.4 with dv loaded (700 GUID ours after the last power cycle).

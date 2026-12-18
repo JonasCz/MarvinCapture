@@ -336,6 +336,31 @@ static pinnacle_status_t saa_apply_input(pinnacle_analog_t *a)
     return saa_write_regs(a, regs, sizeof(regs));
 }
 
+size_t pinnacle_analog_decoder_regs(const pinnacle_analog_config_t *cfg, uint8_t (*out)[2], size_t cap)
+{
+    /* the order of the analog bring-up: init table, standard (saa_apply_standard), input
+     * (saa_apply_input), picture (saa_apply_picture) */
+    static const uint8_t std_regs[] = { 0x0e, 0x0f, 0x10, 0x08 };
+    static const uint8_t in_regs[] = { 0x02, 0x09 };
+    static const uint8_t pic_regs[] = { 0x09, 0x08, 0x0a, 0x0b, 0x0c, 0x0d, 0x03, 0x04, 0x05,
+                                        0x0e, 0x0f, 0x10, 0x11 };
+    int is60 = pinnacle_std_is_60hz(cfg->standard);
+    size_t n = 0;
+#define PUT(r, v) do { if (n < cap) { out[n][0] = (uint8_t)(r); out[n][1] = (uint8_t)(v); } n++; } while (0)
+    for (size_t i = 0; i < sizeof(saa7113_init) / sizeof(saa7113_init[0]); i++)
+        PUT(saa7113_init[i].reg, saa7113_init[i].val);
+    for (size_t i = 0; i < sizeof(std_regs); i++)
+        PUT(std_regs[i], pinnacle_saa7113_reg(cfg, std_regs[i]));
+    PUT(0x40, is60 ? 0x82 : 0x02);
+    PUT(0x5a, is60 ? 0x0a : 0x07);
+    for (size_t i = 0; i < sizeof(in_regs); i++)
+        PUT(in_regs[i], pinnacle_saa7113_reg(cfg, in_regs[i]));
+    for (size_t i = 0; i < sizeof(pic_regs); i++)
+        PUT(pic_regs[i], pinnacle_saa7113_reg(cfg, pic_regs[i]));
+#undef PUT
+    return n;
+}
+
 /* Decoder reset and full set-up for cfg (input, standard, picture), as the analog bring-up does,
  * without the capture block: for own FPGA designs (pinnacle_rawcap.c). */
 pinnacle_status_t pinnacle_analog_decoder_setup(pinnacle_device_t *dev, const pinnacle_analog_config_t *cfg)
@@ -348,11 +373,11 @@ pinnacle_status_t pinnacle_analog_decoder_setup(pinnacle_device_t *dev, const pi
     if (st != PINNACLE_OK)
         return st;
     sleep_ms(60);
-    if ((st = saa_write_table(&a, saa7113_init, sizeof(saa7113_init) / sizeof(saa7113_init[0]))) != PINNACLE_OK ||
-        (st = saa_apply_standard(&a)) != PINNACLE_OK ||
-        (st = saa_apply_input(&a)) != PINNACLE_OK ||
-        (st = saa_apply_picture(&a)) != PINNACLE_OK)
-        return st;
+    uint8_t regs[PINNACLE_SAA7113_SETUP_MAX][2];
+    size_t n = pinnacle_analog_decoder_regs(cfg, regs, PINNACLE_SAA7113_SETUP_MAX);
+    for (size_t i = 0; i < n && i < PINNACLE_SAA7113_SETUP_MAX; i++)
+        if ((st = saa_write(&a, regs[i][0], regs[i][1])) != PINNACLE_OK)
+            return st;
     return PINNACLE_OK;
 }
 
