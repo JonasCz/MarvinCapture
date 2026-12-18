@@ -31,6 +31,7 @@
 #include "pinnacle_cfg.h"
 #include "pinnacle_enum.h"
 #include "pinnacle_fpkt.h"
+#include "pinnacle_fx2ram.h"
 #include "pinnacle_lock.h"
 #include "pinnacle_pciprobe.h"
 
@@ -48,6 +49,7 @@
 
 static volatile int g_stop;
 static int g_debug;
+static const char *g_argv0;
 
 static void on_signal(int sig) { (void)sig; g_stop = 1; }
 
@@ -157,6 +159,23 @@ static void usage(void)
 "                 off, alt 3 (PRST# asserted: the FW3226's state is lost). --trace FILE arms the\n"
 "                 trace first (--trig tunnel,frame,fault,off; default tunnel; --post N samples after\n"
 "                 the trigger, default 384; --change: only samples that differ) and writes it after\n"
+"  fx2-verify [--image FILE] [--force]\n"
+"                 FX2 RAM check, read-only (handoff 8.7 step 1): f8 probe, 8051 held (0xA0 CPUCS = 1),\n"
+"                 the image's code range read back over 0xA0 and compared with the C2 EEPROM image,\n"
+"                 CPUCS = 0, the vendor firmware must answer f8 again. Default image by PID:\n"
+"                 docs/datasheets/fx2-eeprom/ee700.bin (0212) / ee500.bin (0213), looked up from\n"
+"                 the current directory and the tool's upwards; --force: go on with a PID mismatch\n"
+"                 or no f8 answer before\n"
+"  fx2-dump FILE [--range START:LEN]\n"
+"                 hold the 8051, read FX2 RAM (default 0000 to the end of the code RAM; hex,\n"
+"                 START even, one RAM range: 0000-3fff or e000-e1ff), release, write it raw to FILE\n"
+"  fx2-load FILE.ihx --yes [--expect HEX]\n"
+"                 load our own FX2 firmware into RAM (steps 2-3): hold, write the Intel HEX\n"
+"                 segments, read back and compare, release, print the f8 answer (--expect: must\n"
+"                 be HEX). REPLACES THE RUNNING FX2 FIRMWARE until the unit is replugged (RAM only,\n"
+"                 the EEPROM is never written); a failed write or read-back leaves the 8051 held:\n"
+"                 replug. Refused without --yes\n"
+"      --chunk N       fx2-*: bytes per 0xA0 transfer (even, 2..4096, default 512)\n"
 "  parse RAWFILE [--dump N] [--out FILE] [--vcd FILE]\n"
 "                 offline: run a --raw file through the parser and print the counters (and the\n"
 "                 pin monitor's table; --vcd writes a whole trace found in it)\n"
@@ -214,6 +233,9 @@ typedef struct {
     unsigned repeat;
     const char *trace;            /* --trace FILE: arm before the ops, write after */
     unsigned trig_mask, post;
+    /* fx2-verify / fx2-dump / fx2-load */
+    int yes, have_range, expect_version;
+    unsigned chunk, range_start, range_len;
 } opts_t;
 
 static int parse_trig(const char *v, unsigned *mask);
@@ -280,6 +302,34 @@ static int parse_opts(int argc, char **argv, int i, opts_t *o, const char **pos,
         else if (!strcmp(a, "--trig")) {
             NEEDV();
             if (parse_trig(v, &o->trig_mask)) { fprintf(stderr, "error: --trig tunnel,frame,fault,off|none\n"); return -1; }
+        }
+        else if (!strcmp(a, "--yes")) o->yes = 1;
+        else if (!strcmp(a, "--image")) { NEEDV(); o->image = v; }
+        else if (!strcmp(a, "--chunk")) {
+            NEEDV();
+            o->chunk = (unsigned)atoi(v);
+            if (o->chunk < 2 || o->chunk > PINNACLE_FX2RAM_CHUNK_MAX || (o->chunk & 1)) {
+                fprintf(stderr, "error: --chunk N (even, 2..4096)\n");
+                return -1;
+            }
+        } else if (!strcmp(a, "--expect")) {
+            NEEDV();
+            unsigned x;
+            if (parse_hex(v, 0xff, &x)) { fprintf(stderr, "error: --expect HEX (one byte)\n"); return -1; }
+            o->expect_version = (int)x;
+        } else if (!strcmp(a, "--range")) {
+            NEEDV();
+            char *colon = strchr(v, ':');
+            char head[16];
+            if (!colon || (size_t)(colon - v) >= sizeof(head)) { fprintf(stderr, "error: --range START:LEN (hex)\n"); return -1; }
+            memcpy(head, v, (size_t)(colon - v));
+            head[colon - v] = 0;
+            if (parse_hex(head, 0xffff, &o->range_start) || parse_hex(colon + 1, 0x10000, &o->range_len) ||
+                !o->range_len) {
+                fprintf(stderr, "error: --range START:LEN (hex)\n");
+                return -1;
+            }
+            o->have_range = 1;
         }
         else if (!strcmp(a, "--design")) {
             NEEDV();
@@ -2192,12 +2242,251 @@ static int body_ops(pinnacle_pciprobe_t *p, const opts_t *o, const char **pos, i
     return g_stop ? EXIT_CHECK : EXIT_OK;
 }
 
+/* ------------------------------------------------------------------ FX2 RAM (fx2-verify / fx2-dump / fx2-load) */
+
+/* Reads a whole file into buf (cap bytes; a longer file is an error). Returns the length or -1. */
+static long read_whole(const char *path, uint8_t *buf, size_t cap)
+{
+    FILE *f = fopen(path, "rb");
+    if (!f)
+        return -1;
+    size_t n = fread(buf, 1, cap, f);
+    int more = fgetc(f) != EOF;
+    fclose(f);
+    return more ? -1 : (long)n;
+}
+
+/* docs/datasheets/fx2-eeprom/<name> from the current directory and the tool's directory, each
+ * and up to five parents. 0 and the path in out if found. */
+static int find_eeprom_image(const char *name, char *out, size_t cap)
+{
+    char bases[2][1024];
+    snprintf(bases[0], sizeof(bases[0]), ".");
+    bases[1][0] = 0;
+    if (g_argv0) {
+        size_t dl = 0;
+        for (const char *q = g_argv0; *q; q++)
+            if (*q == '/' || *q == '\\')
+                dl = (size_t)(q - g_argv0);
+        if (dl && dl < sizeof(bases[1])) {
+            memcpy(bases[1], g_argv0, dl);
+            bases[1][dl] = 0;
+        }
+    }
+    for (int b = 0; b < 2; b++) {
+        if (!bases[b][0])
+            continue;
+        char up[64] = "";
+        for (int k = 0; k <= 5; k++) {
+            snprintf(out, cap, "%s/%sdocs/datasheets/fx2-eeprom/%s", bases[b], up, name);
+            FILE *f = fopen(out, "rb");
+            if (f) {
+                fclose(f);
+                return 0;
+            }
+            strcat(up, "../");
+        }
+    }
+    return -1;
+}
+
+static void fx2_print_report(const pinnacle_fx2ram_report_t *r)
+{
+    printf("Compared %u bytes (range %04x-%04x): %u differ, %u unexpected%s\n", r->cmp.compared, r->first,
+           r->end ? r->end - 1u : 0u, r->cmp.mismatches, r->cmp.unexpected,
+           r->cmp.missing ? " (some image bytes not compared)" : "");
+    for (unsigned k = 0; k < r->cmp.ndiffs; k++)
+        printf("  %04x: image %02x, RAM %02x%s\n", r->diffs[k].addr, r->diffs[k].want, r->diffs[k].got,
+               r->diffs[k].expected ? "  (expected: patched by the running firmware)" : "");
+    if (r->cmp.mismatches > r->cmp.ndiffs)
+        printf("  ... %u more\n", r->cmp.mismatches - r->cmp.ndiffs);
+}
+
+static int fx2_session(devctx_t *d, const opts_t *o, pinnacle_fx2ram_t *s)
+{
+    if (pinnacle_fx2ram_attach(s, &d->dev, d->lock) != PINNACLE_FX2RAM_OK) {
+        fprintf(stderr, "error: cannot use the device for FX2 RAM access\n");
+        return -1;
+    }
+    if (o->chunk)
+        s->chunk = o->chunk;
+    fprintf(stderr, "FX2 code RAM: 0000-%04x, %u bytes per 0xA0 transfer\n", s->code_end - 1u, s->chunk);
+    return 0;
+}
+
+static int cmd_fx2_verify(devctx_t *d, const opts_t *o)
+{
+    uint16_t pid = d->dev.model->pid;
+    char path[1200];
+    if (o->image) {
+        snprintf(path, sizeof(path), "%s", o->image);
+    } else {
+        const char *name = pinnacle_fx2ram_eeprom_name(pid);
+        if (!name) {
+            fprintf(stderr, "error: no EEPROM dump known for PID %04x: give --image FILE (a C2 image)\n", pid);
+            return EXIT_USAGE;
+        }
+        if (find_eeprom_image(name, path, sizeof(path)) != 0) {
+            fprintf(stderr, "error: docs/datasheets/fx2-eeprom/%s not found from here: give --image FILE\n", name);
+            return EXIT_USAGE;
+        }
+    }
+    static uint8_t raw[0x10000];
+    long n = read_whole(path, raw, sizeof(raw));
+    if (n < 0) {
+        fprintf(stderr, "error: cannot read %s (or larger than 64 KB)\n", path);
+        return EXIT_USAGE;
+    }
+    pinnacle_fx2ram_t s;
+    if (fx2_session(d, o, &s) != 0)
+        return EXIT_DEVICE;
+    pinnacle_fx2ram_image_t *img = pinnacle_fx2ram_image_new();
+    if (!img)
+        return EXIT_DEVICE;
+    char why[200] = "";
+    if (pinnacle_fx2ram_parse_c2(raw, (size_t)n, s.code_end, img, why, sizeof(why)) != PINNACLE_FX2RAM_OK) {
+        fprintf(stderr, "error: %s: %s\n", path, why);
+        free(img);
+        return EXIT_USAGE;
+    }
+    uint32_t first, end;
+    pinnacle_fx2ram_extent(img, 0, 0x10000, &first, &end);
+    printf("Image %s: C2, VID %04x PID %04x DID %04x config %02x, %u records, code %04x-%04x, then CPUCS = %02x\n",
+           path, img->vid, img->pid, img->did, img->config, img->nrecords, (unsigned)first, (unsigned)end - 1u,
+           img->cpucs_value);
+    if (img->pid != pid && !o->force) {
+        fprintf(stderr, "error: the image is for PID %04x, the unit is %04x (--force to compare anyway)\n",
+                img->pid, pid);
+        free(img);
+        return EXIT_USAGE;
+    }
+    uint8_t v = 0;
+    if (pinnacle_cfg_op(&d->dev, 0xf8, 0x00, &v) == PINNACLE_OK) {
+        printf("Before: f8 answers %02x\n", v);
+    } else if (!o->force) {
+        fprintf(stderr, "error: the unit does not answer f8 (version) now; not touching it (--force to go on)\n");
+        free(img);
+        return EXIT_DEVICE;
+    } else {
+        printf("Before: no f8 answer (--force)\n");
+    }
+    pinnacle_fx2ram_report_t r;
+    pinnacle_fx2ram_err_t e = pinnacle_fx2ram_verify(&s, img, pinnacle_fx2ram_vendor_volatile,
+                                                     pinnacle_fx2ram_vendor_volatile_count, -1, &r);
+    free(img);
+    fx2_print_report(&r);
+    printf("CPUCS = 0 %s\n", r.released ? "written (8051 running)" : "NOT written: replug the unit");
+    if (r.version_ok)
+        printf("After: f8 answers %02x%s\n", r.version, r.version == v ? "" : " (differs from before)");
+    else
+        printf("After: no f8 answer: replug the unit\n");
+    if (e == PINNACLE_FX2RAM_OK && r.version_ok && r.version == v) {
+        printf("RESULT: match. The 0xA0 RAM route works on this unit.\n");
+        return EXIT_OK;
+    }
+    printf("RESULT: %s\n", pinnacle_fx2ram_strerror(e ? e : PINNACLE_FX2RAM_ERR_MISMATCH));
+    return e == PINNACLE_FX2RAM_ERR_IO ? EXIT_DEVICE : EXIT_CHECK;
+}
+
+static int cmd_fx2_dump(devctx_t *d, const opts_t *o, const char *file)
+{
+    pinnacle_fx2ram_t s;
+    if (fx2_session(d, o, &s) != 0)
+        return EXIT_DEVICE;
+    uint32_t start = o->have_range ? o->range_start : 0, len = o->have_range ? o->range_len : s.code_end;
+    if (pinnacle_fx2ram_range_ok(s.code_end, start, len) != 0 || (start & 1)) {
+        fprintf(stderr, "error: --range %04x:%x: START even, inside 0000-%04x or e000-e1ff\n", (unsigned)start,
+                (unsigned)len, s.code_end - 1u);
+        return EXIT_USAGE;
+    }
+    static uint8_t buf[0x10000];
+    pinnacle_fx2ram_err_t e = pinnacle_fx2ram_dump(&s, (uint16_t)start, buf, len);
+    if (e != PINNACLE_FX2RAM_OK) {
+        fprintf(stderr, "error: %s%s\n", pinnacle_fx2ram_strerror(e),
+                s.held ? " (CPUCS = 0 failed: replug the unit)" : "");
+        return EXIT_DEVICE;
+    }
+    FILE *f = fopen(file, "wb");
+    if (!f || fwrite(buf, 1, len, f) != len) {
+        fprintf(stderr, "error: cannot write %s\n", file);
+        if (f)
+            fclose(f);
+        return EXIT_DEVICE;
+    }
+    fclose(f);
+    printf("Wrote %u bytes of FX2 RAM %04x-%04x to %s\n", (unsigned)len, (unsigned)start,
+           (unsigned)(start + len - 1), file);
+    uint8_t v;
+    if (pinnacle_cfg_op(&d->dev, 0xf8, 0x00, &v) == PINNACLE_OK)
+        printf("After: f8 answers %02x\n", v);
+    else
+        printf("After: no f8 answer: replug the unit\n");
+    return EXIT_OK;
+}
+
+static int cmd_fx2_load(devctx_t *d, const opts_t *o, const char *file)
+{
+    static char text[1 << 20];
+    long n = read_whole(file, (uint8_t *)text, sizeof(text) - 1);
+    if (n < 0) {
+        fprintf(stderr, "error: cannot read %s (or larger than 1 MB)\n", file);
+        return EXIT_USAGE;
+    }
+    pinnacle_fx2ram_t s;
+    if (fx2_session(d, o, &s) != 0)
+        return EXIT_DEVICE;
+    pinnacle_fx2ram_image_t *img = pinnacle_fx2ram_image_new();
+    if (!img)
+        return EXIT_DEVICE;
+    char why[200] = "";
+    if (pinnacle_fx2ram_parse_ihx(text, (size_t)n, s.code_end, img, why, sizeof(why)) != PINNACLE_FX2RAM_OK) {
+        fprintf(stderr, "error: %s: %s\n", file, why);
+        free(img);
+        return EXIT_USAGE;
+    }
+    uint32_t pos = 0, len, total = 0;
+    uint16_t a;
+    printf("Image %s: Intel HEX, %u records\n", file, img->nrecords);
+    while (pinnacle_fx2ram_next_segment(img, &pos, &a, &len)) {
+        printf("  segment %04x-%04x (%u bytes)\n", a, (unsigned)(a + len - 1), (unsigned)len);
+        total += len;
+    }
+    uint8_t v = 0;
+    if (pinnacle_cfg_op(&d->dev, 0xf8, 0x00, &v) == PINNACLE_OK)
+        printf("Before: f8 answers %02x\n", v);
+    else
+        printf("Before: no f8 answer\n");
+    printf("Loading %u bytes into FX2 RAM: this REPLACES the running FX2 firmware until the unit is\n"
+           "replugged (RAM only; the boot EEPROM is not written).\n", (unsigned)total);
+    pinnacle_fx2ram_report_t r;
+    pinnacle_fx2ram_err_t e = pinnacle_fx2ram_load(&s, img, o->expect_version, &r);
+    free(img);
+    fx2_print_report(&r);
+    if (!r.released && !s.held) {
+        printf("Nothing was written (the 8051 was not held): %s\n", pinnacle_fx2ram_strerror(e));
+        return EXIT_DEVICE;
+    }
+    if (!r.released) {
+        printf("CPUCS = 0 NOT written: the 8051 stays held in reset. Replug the unit.\n");
+        printf("RESULT: %s\n", pinnacle_fx2ram_strerror(e));
+        return e == PINNACLE_FX2RAM_ERR_MISMATCH ? EXIT_CHECK : EXIT_DEVICE;
+    }
+    printf("CPUCS = 0 written: our firmware runs from 0000\n");
+    if (r.version_ok)
+        printf("After: f8 answers %02x\n", r.version);
+    else
+        printf("After: no f8 answer\n");
+    printf("RESULT: %s\n", pinnacle_fx2ram_strerror(e));
+    return e == PINNACLE_FX2RAM_OK ? EXIT_OK : EXIT_CHECK;
+}
+
 /* ------------------------------------------------------------------ main */
 
 int main(int argc, char **argv)
 {
     const char *device = NULL;
     int i = 1;
+    g_argv0 = argv[0];
     for (; i < argc; i++) {
         const char *a = argv[i];
         if (!strcmp(a, "-h") || !strcmp(a, "--help")) { usage(); return EXIT_OK; }
@@ -2224,6 +2513,7 @@ int main(int argc, char **argv)
     o.wait_secs = 5;
     o.trig_mask = 1;
     o.post = 384;
+    o.expect_version = -1;
     const char *pos[64];
     int npos = 0;
     /* -d and --debug may also come after the command */
@@ -2360,6 +2650,17 @@ int main(int argc, char **argv)
             o.transfer_bytes = 512;
             o.transfers = 64;
         }
+    } else if (!strcmp(cmd, "fx2-verify")) {
+        if (npos) { fprintf(stderr, "error: fx2-verify takes no arguments (%s)\n", pos[0]); return EXIT_USAGE; }
+    } else if (!strcmp(cmd, "fx2-dump")) {
+        if (npos != 1) { fprintf(stderr, "error: fx2-dump FILE [--range START:LEN]\n"); return EXIT_USAGE; }
+    } else if (!strcmp(cmd, "fx2-load")) {
+        if (npos != 1) { fprintf(stderr, "error: fx2-load FILE.ihx --yes\n"); return EXIT_USAGE; }
+        if (!o.yes) {
+            fprintf(stderr, "fx2-load replaces the running FX2 firmware in RAM until the unit is replugged\n"
+                    "(the boot EEPROM is not written). Add --yes to do it.\n");
+            return EXIT_USAGE;
+        }
     } else {
         fprintf(stderr, "error: unknown command %s (--help)\n", cmd);
         return EXIT_USAGE;
@@ -2394,6 +2695,12 @@ int main(int argc, char **argv)
         code = cmd_reset(&d, cmd[2] == 's' ? 0x03 : 0x04, (uint8_t)reg);
     } else if (!strcmp(cmd, "cold-check")) {
         code = cmd_cold_check(&d);
+    } else if (!strcmp(cmd, "fx2-verify")) {
+        code = cmd_fx2_verify(&d, &o);
+    } else if (!strcmp(cmd, "fx2-dump")) {
+        code = cmd_fx2_dump(&d, &o, pos[0]);
+    } else if (!strcmp(cmd, "fx2-load")) {
+        code = cmd_fx2_load(&d, &o, pos[0]);
     } else if (dev_attach(&d, o.design) != 0) {
         code = EXIT_DEVICE;
     } else if (!strcmp(cmd, "pci-status")) {

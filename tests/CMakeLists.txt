@@ -139,3 +139,10 @@ add_executable(test_reassembler_blocks test_reassembler_blocks.c)
 target_link_libraries(test_reassembler_blocks PRIVATE pinnacle_core pinnacle_engine_pure)
 add_test(NAME test_reassembler_blocks COMMAND test_reassembler_blocks)
 set_tests_properties(test_reassembler_blocks PROPERTIES TIMEOUT 300)
+
+# pinnacle_fx2ram: FX2 RAM loader over 0xA0 (C2 / Intel HEX parsing on the real EEPROM dumps,
+# the CPUCS rules, a fake FX2 for the hold / write / read / release sequence).
+add_executable(test_fx2ram test_fx2ram.c)
+target_link_libraries(test_fx2ram PRIVATE pinnacle_core)
+target_compile_definitions(test_fx2ram PRIVATE FX2RAM_EEPROM_DIR="${CMAKE_SOURCE_DIR}/docs/datasheets/fx2-eeprom")
+add_test(NAME pinnacle_fx2ram COMMAND test_fx2ram)

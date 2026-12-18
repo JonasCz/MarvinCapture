@@ -54,6 +54,16 @@ other tools. `MarvinFpgaTool --help` lists everything.
   firmware's pseudo-address 0x10 (it writes FX2 port D directly)
   ([handoff/fx2-vendor-firmware.md](handoff/fx2-vendor-firmware.md) sections 6 and 12). The register
   commands of this tool only ever address the FPGA at I2C 0xf0.
+- **FX2 RAM (`fx2-*`).** These use only the EZ-USB core's own request 0xA0 (RAM up/download, handled
+  by the FX2 silicon, not by the firmware; it cannot reach the EEPROM), through
+  `src/core/pinnacle_fx2ram.c`, which enforces: no RAM read or write unless this run wrote CPUCS
+  (0xE600) = 1 first; CPUCS is the only register ever written, one byte, 1 or 0; every transfer lies
+  inside one host-reachable RAM range (code 0x0000-0x3FFF on the FX2LP, 0x0000-0x1FFF on the
+  Deluxe's FX2 (guess), scratch 0xE000-0xE1FF); reads start on an even address. `fx2-verify` and
+  `fx2-dump` only read and always write CPUCS = 0 at the end. `fx2-load` needs `--yes`; if a write or
+  the read-back fails it leaves the 8051 **held in reset** (half-written code never runs): replug the
+  unit, the vendor firmware boots again from its EEPROM. Nothing else in the process talks to the
+  unit meanwhile (the tool holds the unit's lock and opens no stream).
 
 ## Commands
 
@@ -76,6 +86,9 @@ other tools. `MarvinFpgaTool --help` lists everything.
 | `pci-discover [--mem [--lps]] [--out FILE] [--trhfa MS] [--trace FILE ...]` | PCI session: the AD bit-order discovery (`pin_pcidisc` in src/engine/pin_pci.c, docs/handoff/phase1-pci.md section 7): scan, the register-number pads, all 64 combinations of them, BAR0 sizing (one configuration write of all ones). `--mem` adds writes: interrupt line ff and back, Command = memory enable, IntMaskClear, OHCI registers (Version, GUID_ROM, BusID read; ATRetries, BusOptions, FairnessControl all ones and back; ConfigROMhdr per byte lane and back; IntEvent set and cleared), the AD9/AD10 echo test (IR context 0 ContextMatch), Command = 0. `--lps` (implies `--mem`, owner-approved 2026-12-17) adds the link-power stage: HCControlSet (050) with the pads that may be AD19 (LPS; refused if any of them may be softReset AD16 or linkEnable AD17), wait for SCLK (BusOptions stops reading ffffffff, at most 40 reads), ConfigROMhdr per byte lane and back, PHY registers 1-5 and (page 1) 8-15 read through PhyControl (0EC), PHY writes only to register 7 (page select 20, then 00) and register 4 (Pwr_class bit 2 on, then the old value), HCControlClear (054) with the same pads; every check soft. Prints the findings and the map as qsf lines (`--out FILE`); open bits with their candidates and, if the pad-order guess fits them, the guess marked GUESS. Exit 0 only when all 32 are solved. |
 | `pci OP... [--no-retry] [--trhfa MS] [--trace FILE ...]` | PCI session running the ops in order (hex; addresses and data as on the AD pads, i.e. pad order): `cfgrd A`, `cfgwr A D[:BE]`, `memrd A`, `memwr A D[:BE]`, `status` (op 6), `delay N` (IFCLK, hex, up to 1000000 = 2^24, 0.56 s), `badpar-a` / `badpar-d` (pciprobe revision 3: the next op's address / write data PAR inverted, E8). Configuration ops get 4 address-stepping clocks. Raw as typed (a target abort is printed and the next op runs); `--par` applies the parity handling and prints the address actually used. Stops at the first fault / refusal. |
 | `pci-trace [--out FILE]` | The trace buffer as it is: a table (stdout or FILE) or a VCD (FILE.vcd). `--trace FILE` on the session commands arms the trace before the first cycle (`--trig tunnel,frame,fault,off`, default `tunnel`; `--post N` samples after the trigger, default 384; `--change`: only samples that differ) and writes it after the session. |
+| `fx2-verify [--image FILE] [--force] [--chunk N]` | Read-only check of the FX2 RAM route (handoff-2026-12-17.md section 8.7 step 1): `f8` must answer (the vendor firmware runs; `--force` goes on without), CPUCS = 1, the code range of the C2 image (from its records: 0x0000-0x15CC for ee700/ee500) read back over 0xA0 in N-byte transfers (default 512), compared, CPUCS = 0, `f8` must answer again with the same value. Image by PID: `docs/datasheets/fx2-eeprom/ee700.bin` (0212) or `ee500.bin` (0213), found from the current directory or the tool's directory upwards; other models need `--image` (510/710: no dump yet; the Deluxe has no EEPROM firmware). An image for another PID is refused unless `--force`. Bytes the running vendor firmware patches in its own RAM (the descriptor type bytes 0x007D / 0x0121, switched between 02 and 07 by its USBRESET / HISPEED handlers) are listed as expected, not failures. Exit 0 only for a match and the same `f8` answer; 4 for a mismatch or no answer after. |
+| `fx2-dump FILE [--range START:LEN] [--chunk N]` | CPUCS = 1, read FX2 RAM (default the whole code RAM; hex START even, inside 0000-3fff or e000-e1ff), CPUCS = 0, write the bytes raw to FILE. Then the `f8` answer. |
+| `fx2-load FILE.ihx --yes [--expect HEX] [--chunk N]` | Our own FX2 firmware (steps 2-3): parse the Intel HEX (sdcc `.ihx`; checksums, RAM ranges, an LJMP at 0000 required; a C2 or raw binary is refused), CPUCS = 1, write each segment, read all back and compare, CPUCS = 0, then the `f8` answer (`--expect HEX`: must be that value). **Replaces the running FX2 firmware until the unit is replugged** (RAM only; the EEPROM is never written). On a failed write or read-back the 8051 stays held: replug. |
 | `parse RAWFILE [--dump N] [--out FILE] [--vcd FILE] [--ep2-only]` | Offline, no device: runs a `--raw` file through the parser; for a pin monitor stream also the pad table, and `--vcd` writes a whole trace found in it. |
 
 `regs`, `rd`, `wr`, `stream`, `rate`, `pinmon` and `trace` work on the image that is running (a `load`
@@ -136,6 +149,13 @@ last drove (the parity of its last read data). `pci-scan`, `pci-discover` and `p
 and match each configuration address with a filler pad (the measured anchors AD15/22/23/24, ignored
 by a type 0 configuration decode), retrying once with the other parity after a target abort; memory
 cycles get a "setter" configuration read first (`pin_pci_par_cycle`, src/engine/pin_pci.h).
+
+FX2 RAM route, step 1 (read-only; a 700 here, `-d` picks the unit):
+
+```sh
+MarvinFpgaTool --debug fx2-verify                            # expect RESULT: match, f8 65 before and after
+MarvinFpgaTool fx2-dump /tmp/fx2ram-700.bin                  # the whole 16 KB, for the record
+```
 
 PCI bring-up with pciprobe (the full sequence with expected results: fpga/pciprobe/README.md and
 docs/handoff/phase1-pci.md section 12):

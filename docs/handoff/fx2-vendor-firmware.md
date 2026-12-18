@@ -13,7 +13,7 @@ Reference Manual 001-13670 Rev. \*G, **[AN]** = AN50963 (FX1/FX2LP boot options)
 
 ## 1. The image
 
-Cypress **C2 boot format** [V]: 8-byte header `c2 <VID 0423h> <PID 0212/0213h> <DID 0002h> 00 41`
+Cypress **C2 boot format** [V]: 8-byte header `c2 <VID 2304h> <PID 0212/0213h> <DID 0000h> 41` (bytes `c2 04 23 12 02 00 00 41`, little-endian; corrected 2026-12-18)
 (config **0x41**: bit0 = 400 kHz boot I2C; **bit6 = DISCON = 1 — the part powers up with the
 internal 1.5 kΩ D+ pull-up disconnected**, TRM 3.5; consequence in §12), then records
 `[len(b7=last) | addr16 | data]`: five 0x3FF-byte records at 0x0000, 0x03FF, 0x07FE, 0x0BFD,
