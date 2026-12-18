@@ -145,3 +145,9 @@ target_sources(pinnacle_engine_pure PRIVATE pin_codec.c)
 if(PIN_BUILD_TESTS)
     pinnacle_engine_test(test_pin_codec)
 endif()
+
+# aplay (analog playout image) host record writer
+target_sources(pinnacle_engine_pure PRIVATE pin_aplay.c)
+if(PIN_BUILD_TESTS)
+    pinnacle_engine_test(test_pin_aplay)
+endif()
