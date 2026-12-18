@@ -88,6 +88,20 @@ in the config channel and flags it by `cr_config = 0` in the model table:
   unit that never comes back fails bring-up with `PINNACLE_ERR_NO_FX2_FIRMWARE`.
   The 500/510 boot from EEPROM and never need this.
 
+  **Bench, 2026-12-18 (hardware round 8, `build/hw-tests-2026-12-18-r8/`, vendor path only):** a
+  second Deluxe unit on macOS, behind a hub (`usb:1-1.3`). Cold it enumerates as 2304:0206 with no
+  product string; the `07` probe fails (`LIBUSB_ERROR_NOT_FOUND`), `fx2-marvin.bin` (4,944 bytes) goes
+  down in 110 ms and the unit answers again after 1.8 s, same PID and port, iProduct "Pinnacle High
+  Speed USB Device", bcdDevice 0, no serial string (the device list keeps showing `-`). Then: SAA7113
+  at `0x4a` (chip version 11), Capture bitstream and analog bring-up clean; OHCI bitstream and 1394
+  link clean; Render bitstream + `MarvinPlayoutAnalog` play out with **both audio channels**;
+  `MarvinPlayoutDV` (virtual deck) transmits DV PAL and NTSC bit-exactly to a 500-USB.
+  **The GUID it publishes is the constant `ffff0101 0909a4a4`** (config ROM quadlets 3-4), not the
+  `ff400100 0902a400` predicted from the RAM contents ([handoff/fx2-deluxe-firmware.md](handoff/fx2-deluxe-firmware.md)
+  section 2): every single-byte `0xA0` read at an odd address returns the byte of the even address
+  below it (0x78 `ff`, 0x7A `01`, 0x7C `09`, 0x7E `a4`), consistent with "0xA0 reads start on an even
+  address". Every Deluxe therefore publishes this same GUID; two on one bus would collide.
+
 **510-USB** (`0223`): in every PID branch of the vendor driver that was found,
 `0x223` is handled exactly like `0x213`: same capability word, same embedded
 bitstreams (OHCI, Render, Capture; only `0x211`, the Pro, has its own files),

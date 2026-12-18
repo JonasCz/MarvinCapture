@@ -182,3 +182,9 @@ encoder's registers).
 - **Audio** goes out on bulk EP 0x06 as raw s16le stereo.
 - The video encoder (ADV7179) is at I2C address 0x54; the program sets the standard, filters and the
   other options above through it.
+- **MovieBox Deluxe (2026-12-18, `build/hw-tests-2026-12-18-r8/` 05):** a 30 s PAL clip (bars, left 1 kHz,
+  right 2 kHz, s16 48 kHz) played with `--loop` and captured on a 500-USB (vendor firmware, composite, 12 s):
+  750 frames, 0 repeated, 0 audio silence; **both channels arrive**, each a clean single tone (the other tone
+  -65 dB), levels within 0.2 dB of each other, no dropout in any 10 ms block. On the bench cabling the Deluxe's
+  left tone arrives on the 500's right channel and vice versa (the cables were swapped in round 4). The silent
+  right channel seen with the 700-USB was that unit's fault.

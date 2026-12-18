@@ -350,3 +350,61 @@ regression) and the transmit stand-in (700 on the vendor firmware + MarvinPlayou
   quadlets, 0 packets, stop clean. Not even empty packets: alone on the bus nobody talks, and whether our
   root node is cycle master was not checked (with the playout box as root, playout.md "No cycle master",
   the source is the cycle master).
+
+### 13.1 Hardware round 8 (2026-12-18; raw output `build/hw-tests-2026-12-18-r8/`)
+
+Tool from HEAD 64ae8ed (Release, worktree), dv revision 3 (crc 0c5ee4a4), our fw 0.4 full on the 500 (0213,
+`usb:0-1`). **Source: a MovieBox Deluxe** (0206, `usb:1-1.3`, vendor FX2 firmware RAM-loaded by the core)
+running the vendor-path `MarvinPlayoutDV` virtual deck (`MarvinPlayoutDV -d usb:1-1.3 FILE`, no actions) with
+`pal60.dv` (1,500 frames) and `tests/data/dv-ntsc-32k.dv` (150 frames). The 500 found it as the source
+(oMPR 3f000001, vendor id `ffff01`), connected p2p on oPCR[0] (channel 63, S100, payload 122 quadlets) and
+drove it with AV/C PLAY / STOP (ACCEPTED in 65-90 ms). Files: `08` raw, `10`-`12` parsed, `13`/`16` pauses;
+`*-compare.txt` = per-frame MD5 against the source file.
+
+- **Step 4, raw bring-up (`--raw`, 0.2 s, PAL): `RESULT: raw layout as assumed`.** 1,637 packets (1,535 DV of
+  488 bytes, 102 empty of 8), 0 gaps. **Q1:** header `01e87fa0` (len 488, tag 1, ch 63, tcode a, sy 0), trailer
+  = xferStatus 31:16 with run + timeStamp 15:0 (first `84110261`), as assumed. **Q2:** payload in wire order
+  (AD[7:0] first): 1,535 / 1,535 CIPs and DIF IDs as written, 0 byte-reversed. **Q3:** every packet's event code
+  is `11` ack_complete (ContextControl c0008411 while running). **Q5:** every packet starts at buffer offset 0
+  (the FW3226 re-reads the descriptor per packet; harmless). 0 DBC breaks, one packet per cycle. CIP from the
+  playout: `01 78 00 dbc 80 80 ff ff` (SID 1, DBS 120, FMT 00, FDF 80 = 625/50, SYT ffff).
+- **Step 5, parsed captures: bit-exact.**
+  - PAL, 30 s (`10-pal`): 717 frames, 25.01 / s, 3.600 MB/s; **frames 0-715 identical to tape frames 0-715**;
+    frame 716 is the one cut by the stop (1,200 of 1,800 blocks, the rest zero-filled; it is what makes the
+    result `CHECK`). 0 DBC breaks, 0 USB loss, 0 damage; framing overhead **0.417 %** (2.827 % with the USB
+    packets), as simulated.
+  - PAL again in the same playout session (`11`, 10 s): 216 frames = tape 728-943 identical, last one cut.
+  - **NTSC (`12`, 9 s): 150 / 150 frames identical, `RESULT: OK`** (29.96 / s; the tape end stops the stream,
+    nothing repeated, the last tape frame arrives too).
+  - **Cycle master:** in the `10`/`11` session the 500 (our image) was root (Deluxe `NodeID 0x8000ffc0`) and the
+    stream ran: our root node is cycle master (round 7's open point). In `08`/`12`/`13` the Deluxe was root.
+- **Step 6, forced read pauses** (`--pause-ms N`, once a second):
+  - **1 ms (`13-pause1`, 15 s): lossless** (342 frames = tape 0-341, last one cut; 0 DBC breaks; 9a counting).
+  - **5 ms (`13-pause5`, `16-pause5b`) and 20 ms (`13-pause20`): mostly lossless, but 1-2 times per run the
+    image's parser desyncs (99 b0).** Pattern every time: the record rate drops to ~1,100 / s for about 0.85 s,
+    then 99 = 03, the tool restarts IR, a full CIP comes and the stream is clean again; the other pauses (5 ms
+    and 20 ms alike) lose nothing. Events: 5 ms at 3.15 s and 7.2 s; 5 ms (second run, 25 s) only at 3.15 s;
+    20 ms at 3.16 s and ~10.4 s. Each costs **~23 frames (0.9 s)** of tape (16-pause5b: tape 22-45; 13-pause20:
+    730-752 and 933-954), once only ~1.5 frames (13-pause5 at 7.2 s). The 8-bit DBC hides it: the summary
+    counts only one break of 129-225 blocks.
+  - **Alignment:** every DIF block in every captured frame is at its right place (block-by-block search over the
+    source: 0 foreign blocks) **except one block per desync**: its first 4-24 bytes are right, the rest is a
+    repeated quadlet `0014xxxx` (`00144233`, `0014d2ed`: looks like an xferStatus with run clear + time stamp)
+    and is not flagged (0 bad records). So **Q4: when the FW3226's IR FIFO overflows the packet is cut, the
+    record's tail is filled with that quadlet, and the context then delivers nothing for ~0.85 s until the
+    image's desync**; it does not go dead (ContextControl stays c0008411) and the restart recovers it. A raw
+    dump of the event was not possible (`--raw` refuses `--pause-ms`).
+  - **pin_dvrec merges frames across the gap:** the frame open at the desync is completed with blocks of the
+    first frame after it (13-pause5 frame 24 = tape 377 + 399; 13-pause20 frame 23 = 730 + 752; 204 = 933 +
+    954): a frame boundary is missed when more than a frame is lost. After an IR restart the reassembler should
+    flush the open frame.
+  - **Tool hang:** every run that had an IR restart hung at the end in `f1394_end` -> `f1394_stream_off` ->
+    `pthread_join` (the USB thread stays in `libusb_handle_events` inside `pinnacle_fpkt_read_loop`; SIGINT does
+    not help); killed, so the summaries of `13-pause5` / `13-pause20` are missing and their `.dv` files end at
+    40 MiB (unflushed). `16-pause5b` ran under `script` (line-buffered) up to the hang. Runs without a restart
+    end normally. `fw-power cycle` brought the 500 back each time.
+- **Playout side (vendor `MarvinPlayoutDV` on the Deluxe):** once, the second connection of one playout session
+  failed: the 500 connected oPCR[0], the deck said "transmitting", then `EP 0x06 write failed (-1 of 26820 bytes,
+  usb -7)` and the program exited (the Deluxe was root, `0xc000ffc1`); the 500's AV/C PLAY then got no answer
+  (`09-pal`, 0 records). Not reproduced in the next session (two captures in a row fine, the 500 root then).
+  playout.md "Hardware test results" has the same failure from its first session.

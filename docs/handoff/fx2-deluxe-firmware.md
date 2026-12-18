@@ -65,7 +65,9 @@ Byte diff of 0x0060-0x01AF against `ee700.bin` (`fx2_portmap.py --desc-diff`) â€
   ISR; 07 at full speed). Every Deluxe therefore reports the same GUID `0xff400100:0x0902a400`. **Consequence
   for our firmware:** a Deluxe build either keeps these 8 bytes at 0x0078 (simplest: keep the vendor
   descriptor layout at 0x0060) or the core switches the Deluxe to a fixed/derived GUID. To compare on the device:
-  the GUID the CLI logs for a Deluxe today.
+  the GUID the CLI logs for a Deluxe today. **Measured 2026-12-18 (round 8): `ffff0101 0909a4a4`**: the
+  even-address bytes of the prediction, each twice (a single-byte 0xA0 read at an odd address returns the
+  byte below it); still a constant for every Deluxe ([../hardware.md](../hardware.md), MovieBox Deluxe).
 
 ## 3. Boot, USB attach, main loop [V]
 

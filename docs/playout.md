@@ -335,6 +335,11 @@ Still wrong or untested:
   sets the s bit to make the stream fail).
 - IT status writebacks with the s bit (why they stall) and the FPGA's IT events are not understood;
   not needed with s off.
+- **MovieBox Deluxe as the player (2026-12-18, `build/hw-tests-2026-12-18-r8/`):** virtual deck with a 60 s PAL
+  and a 5 s NTSC file, captured by a 500-USB running our own dv image (`MarvinFpgaTool fw-dv-capture --play`):
+  PAL 716 / 716 whole frames identical, NTSC 150 / 150 identical (the last tape frame included), AV/C PLAY / STOP
+  ACCEPTED. Once the second connection in one session failed as in the first session above (`EP 0x06 write
+  failed (-1 of 26820 bytes, usb -7)`, exit), with the Deluxe as root; not reproduced afterwards.
 - Steps 2 (camcorder as receiver), 3 (replug), 7 (mixed tape), 8 (record) not done, nor HDV to a
   real camcorder (step 6 used the second Marvin) or the HDV RAM-overlap TODO; the
   Windows MSDV / dvgrab controller of step 4 neither.
