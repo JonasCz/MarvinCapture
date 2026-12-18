@@ -122,6 +122,8 @@ other tools. `MarvinFpgaTool --help` lists everything.
 | `fw-stream [stream options] [--script FILE] --alt 3 --pa3-low` | `stream` with the image's registers through our firmware's I2C op (05 and 04 written, FIFORESET op, the same counters and `--out` / `--raw` files). `--transfer-kb 0` = 512-byte reads (a slow stream's packets arrive at once). `--script FILE`: run once the streams are on, one command per line (hex): `w REG B..`, `r REG N`, `s MS`, `e OP B1 FLAGS ADDR DATA` (one dv tunnel entry through 24, reply from 30-3a; a status other than 0 stops the script unless the line ends with `!`), `q E ; E ..` (up to 5 entries in one write to the queue port a0), `poll ADDR MASK VAL MS` (memory reads until the masked value matches); at the end the dv layer is switched off (control 0, 3b). |
 | `fw-acap-capture [IMAGE.rbf] [--input composite\|svideo] [--std pal\|ntsc] [--coder on\|off] [--secs N] [--out BASE] [--yuv] [--test-pattern]` | Analog capture with the `acap` or `araw` image in one process ([handoff/acap-image.md](handoff/acap-image.md) section 13): IMAGE loaded as `fw-fpga-load` does (manifest and lint gates, only design 2 / 4; without IMAGE the running image is used), alt 3, PA3 low, the SAA7113 reset (CE) and set up over I2C as the vendor bring-up (`pinnacle_analog_decoder_regs`; araw: 0x11 VIPB + OEYC, ADC bypass), the image registers (`pin_acapout_image_regs`; araw composite decimated), the codec out of reset (PD3) and set up through 2c-2f, then the stream (as `fw-stream`, default 10 s) through `pin_acap`. araw S-Video: coder off at the start, register 2a = `pin_acap_coder_reg(3, ntsc, phase)` as soon as the host knows the Y / C phase (after 0.5 s without one: Y taken as the 1st byte). Outputs with `--out BASE`: acap `BASE.avi` (YUY2 + audio; `--yuv`: `BASE.yuv`, raw UYVY frames) and `BASE.wav`; araw `BASE.u8` (the rawcap format, Y first, lost records filled with the last pair), `BASE.wav`, `BASE.txt`. Summary: records, lines per field, samples per line / record, VDROP / SYNTH, audio fill, coder ratio and phase; exit 4 on loss, malformed or undecodable records. |
 | `fw-1394 up\|rom NODE [--len N]\|avc NODE BYTE..\|idle SECS\|reset` | The host 1394 stack (`src/core/pinnacle_1394.c`) over the dv image's PCI tunnel (`p1394_transport_tunnel.c`), in this one process: alt 3, PA3 low, the dv image checked (00-01), register 55 = 03 (events held while streams are off, fault notices), streams on with 64 x 512-byte reads; tunnel entries go through the EP1 I2C op (`p1394_tunnel_i2c_fx2fw`), stream-2 records (the FW3226's DMA writes) through a queue to the stack. Then `p1394_link_init` (latency timer 0, BAR0, the GUID into PCI config 70/74, OHCI bring-up, PHY, bus reset) and the topology (self-IDs per node, root, IRM). `up`: only that. `rom`: NODE's config ROM by quadlet reads (default 38 = our ROM's size), compared with `p1394_config_rom_build` for the GUID it carries, and `p1394_read_identity`. `avc`: one FCP command (`p1394_avc`, 1 s), the response bytes or a timeout with the FCP write's xferStatus. `idle`: serves the bus for SECS (incoming requests printed, owed write responses, bus resets with the new topology, the keep-alive; counters every 5 s). `reset`: a bus reset (IBR) and the new topology. NODE: 0-62, `ffcN`, or `other` (the first node that is not us). At the end: link off (linkEnable, LPS), the layer off (control 0, 3b), streams off, the stream counters. Below: "fw-1394 and fw-script". |
+| `fw-dv-capture [IMAGE.rbf] [--out PATH] [--secs N] [--play] [--node NODE] [--channel N] [--pause-ms N] [--transfers N] [--raw FILE] [--dump N]` | DV / HDV capture with the dv image's IR path (HDL revision 3, [handoff/phase2-dv-capture.md](handoff/phase2-dv-capture.md)) in one process: IMAGE loaded as `fw-fpga-load` does (design 1 only; without IMAGE the running dv is used, revision < 3 refused), the link as `fw-1394 up`, the source (the first other node answering an oMPR read, or `--node`) and its identity, our point-to-point connection on its oPCR[0] (released at the end), IR on the oPCR's channel (off-line or no oPCR: 63; `--channel` overrides), `--play`: AV/C PLAY (`pin_deck`) after the start and STOP at the end. Below: "fw-dv-capture". |
+| `dv-raw FILE [--dump N]` | Offline, no device: decodes a `fw-dv-capture --raw` dump (the open questions' answers, the first N packets). |
 | `fw-script FILE` | `fw-*` commands, one per line, in one process: no SET_CONFIGURATION, PA3 or image reset between them. Below. |
 | `fw-aplay-out [--fill pad\|lines] [--secs N] [--ctrl HEX] [--ep2-only] [--transfers N] --alt 2 --pa3-low` | aplay OUT stream test: 16 KB chunks alternately on EP 0x02 / 0x06 (`pin_aplay` writer). `pad`: pad records only (the SLRD sweep, aplay-image.md 7). `lines`: one line record per timeline line (generated picture + 1 kHz tone), RUN plus the `--ctrl` bits of register 20 (02 PIXOE, 10 AC-link; the interlocks apply). The status block is polled every 200 ms (16-bit counters extended on the host); OK = the FPGA read exactly the packets the host sent and no framing error. Register 20 and 04 are cleared at the end. |
 | `parse RAWFILE [--dump N] [--out FILE] [--vcd FILE] [--ep2-only]` | Offline, no device: runs a `--raw` file through the parser; for a pin monitor stream also the pad table, and `--vcd` writes a whole trace found in it. |
@@ -245,6 +247,43 @@ built into the core (`cmake/fx2fw_images.cmake`); `scripts/fx2fw-embed.sh` regen
 `fx2fw/` (sdcc 4.6), `scripts/fx2fw-embed.sh --check` (the ctest `fx2fw_images_current`, skipped without
 sdcc 4.6) fails when they differ from what `fx2fw/` builds now. A file can always be given with `--ihx`.
 
+### fw-dv-capture
+
+Phase 2's hardware test tool (handoff/phase2-dv-capture.md section 12). One process, our full firmware,
+the dv image (revision 3, the manifest's `dv`):
+
+- **Parsed capture** (default, `--secs` 10): the image's stream-1 records go through `pin_dvrec` into
+  `PATH.dv` (whole DIF frames by block ID, missing blocks zero-filled: what the app's raw DV sink
+  writes) or `PATH.m2t` (188-byte TS packets, SPH stripped, as the app's .m2t); `--out x.dv` / `x.m2t` /
+  `x` all give the base `x`; without `--out` nothing is written. A USB-side loss on stream 1 (pin_fpkt
+  lost / FPGA-dropped / framing) is told to `pin_dvrec` before the next record. Live: pin_dvrec's events
+  (format, DBC break with the blocks lost, bad status, USB loss, byte order; the first 40) and a line a
+  second: records / s, MB/s, frames, DBC breaks, USB lost / dropped, registers 99 / 9a and the IR
+  ContextControl. A desync (99 b0) or a dead / stopped context restarts IR (stop, 98 = 0, 1, start) and
+  resets pin_dvrec. A bus reset: topology again and our connection restored (a lock with the plug's own
+  value). Summary (`pin_dvcap_summary`): frames, DBC breaks (1394 side) vs stream-1 packets lost / records
+  dropped (USB side), empty packets skipped (estimated: 8000 cycles / s - data packets, DV only),
+  framing overhead (records: 2-byte headers + full CIPs; with the 512-byte USB packets), throughput.
+  `RESULT: OK` (exit 0) only without any loss or damage, else `CHECK` (exit 4).
+- **`--pause-ms N`** (1-500): the USB reads pause N ms once a second (pinnacle_fpkt_read_loop's forced
+  stall, stream 0 included); 4 x 512-byte reads stay queued (~0.5 ms of DV) unless `--transfers N`.
+  1 ms must be lossless, 5 / 20 ms give counted DBC breaks and partial frames, never misalignment.
+- **`--raw FILE`** (`--secs` default 0.2): register 98 b2: the image sends the FW3226's unparsed IR writes
+  (header, payload, trailer quadlets) as events on stream 0; the transport hands each to `ir_raw_fn`,
+  which writes `OFF DATA` lines (hex; `gap` where stream-0 events were lost) to FILE and feeds the
+  decoder (`pin_dvcap_raw`). The report answers the open questions: Q1 header / trailer layout (a
+  header value with tcode a, trailer xferStatus with run), Q2 payload byte order (CIPs and DIF IDs as
+  written vs byte-reversed per quadlet), Q3 the xferStatus event codes, Q5 descriptor re-reads (packets
+  at offset 0 vs packed across the 4 KB buffer end), plus DBC / cycle continuity; `--dump N` packets
+  (default 8) and up to 12 odd ones are printed. `RESULT: raw layout as assumed` or `CHECK`. With
+  `--play`, PLAY goes out 2 s before the window opens. `dv-raw FILE` decodes a dump again offline.
+
+```
+MarvinFpgaTool fw-dv-capture fpga/dv/out/dv.rbf --raw dvraw.txt --play       # bring-up (step 4)
+MarvinFpgaTool fw-dv-capture --play --secs 60 --out tape1                    # tape1.dv (step 5)
+MarvinFpgaTool fw-dv-capture --play --secs 20 --pause-ms 5 --out stall5      # back-pressure (step 6)
+```
+
 ### fw-1394 and fw-script
 
 Every tool invocation opens the unit with SET_CONFIGURATION, which raises PA3 (the image's I2C block
@@ -256,7 +295,8 @@ comment, `sleep MS` waits (and serves the bus while the link is up: owed write r
 keep-alive). A failing line stops the script unless it ends with ` !`. All `fw-1394` lines share one link
 (the first one brings it up). Any other line except `fw-i2c-rd`, `fw-i2c-wr`, `fw-info`, `fw-ports`,
 `fw-echo`, `fw-fpga-status` takes the link and the streams down first (`fw-power`, `fw-fpga-load`,
-`fw-alt`, ...). Not in a script: `fw-load`, `fw-desc-check`, `fw-probe`, `fw-stream`, `fw-aplay-out`.
+`fw-alt`, ...). Not in a script: `fw-load`, `fw-desc-check`, `fw-probe`, `fw-stream`, `fw-aplay-out`,
+`fw-acap-capture`, `fw-dv-capture`.
 `--alt N` / `--pa3-low` work per line. At the end (or Ctrl-C) the link, the layer and the streams go off.
 
 What the transport does on its own (handoff/host-1394-transport.md 11): the GUID in IEEE order into PCI

@@ -352,6 +352,11 @@ numbers: phase2-dv-capture.md section 11.
 
 ### 12.5 Promoting it
 
+**Done (2026-12-18):** revision 3 is now `out/dv.rbf` and the manifest's `dv` (sha256 4aa8f8f8...,
+lint crc 0c5ee4a4, re-linted: PASS); revision 2 is `out/dv_rev2.rbf` (out of the manifest). Details:
+phase2-dv-capture.md section 11. dv.qsf has SEED 7 (the seed the promoted image was built with), not 4.
+What follows is the recipe as planned.
+
 `out/dv.rbf` is still revision 2 (crc 9fd63f9d, hardware-tested, in the manifest). To make revision 3 the
 dv image: `fpga/dv/build.sh` (writes `out/dv.rbf` with seed 4), `python3 -I scripts/images-manifest.py`,
 rebuild the tools. Until then `MarvinFpgaTool --dev-image fpga/dv/out/dv_p2.rbf` loads it (its .lint

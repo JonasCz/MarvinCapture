@@ -27,7 +27,10 @@
 #include "pin_acap.h"
 #include "pin_acapout.h"
 #include "pin_aplay.h"
+#include "pin_deck.h"
 #include "pin_devsel.h"
+#include "pin_dvcap.h"
+#include "pin_dvrec.h"
 #include "pin_fpkt.h"
 #include "pin_fs.h"
 #include "pin_i2cdec.h"
@@ -260,10 +263,23 @@ static void usage(void)
 "                 (hex bytes), the response or a timeout; idle: serve the bus SECS (owed write responses, bus\n"
 "                 resets, keep-alive); reset: a bus reset. NODE 0-62, ffcN or other. Link, layer, streams off\n"
 "                 at the end. Needs dv loaded (fw-fpga-load) and our full firmware\n"
+"  fw-dv-capture [IMAGE.rbf] [--out PATH] [--secs N] [--play] [--node NODE] [--channel N] [--pause-ms N]\n"
+"                [--transfers N] [--raw FILE] [--dump N]\n"
+"                 DV / HDV capture with the dv image (phase 2, IR) in one process: loads IMAGE (or uses the\n"
+"                 running dv), link up as fw-1394 up, the source (the first other node with an oMPR, or\n"
+"                 --node) connected on its oPCR[0], IR on the oPCR's channel (else 63; --channel overrides),\n"
+"                 --play: AV/C PLAY after the start, STOP at the end. Stream 1 -> pin_dvrec -> PATH.dv\n"
+"                 (whole DIF frames, as the app's raw DV sink) / PATH.m2t (188-byte TS packets); a status\n"
+"                 line a second, then the summary: frames, DBC breaks (1394 side) vs USB loss, empty packets\n"
+"                 skipped, framing overhead, throughput. --pause-ms N: the USB reads pause N ms once a\n"
+"                 second (stall test; 4 transfers queued unless --transfers). --raw FILE: the image's raw\n"
+"                 IR mode instead (register 98 b2; --secs default 0.2): every FW3226 write quadlet to FILE\n"
+"                 and decoded (header / trailer layout, byte order, event codes; --dump N packets shown)\n"
+"  dv-raw FILE [--dump N]  offline: decode a fw-dv-capture --raw dump\n"
 "  fw-script FILE fw-* commands, one per line, in one process (no PA3 / image reset in between): fw-1394\n"
 "                 lines share one link; `sleep MS` serves the bus while it is up; a line ending in ' !' goes\n"
 "                 on after a failure. Not in a script: fw-load / -desc-check / -probe / -stream / -aplay-out /\n"
-"                 -acap-capture\n"
+"                 -acap-capture / -dv-capture\n"
 
 "  fw-power up|down|status|cycle [--off-ms N]   FPGA / analog power (PA1, active low; 500/510/700/710,\n"
 "                 proto 1.3; the Deluxe has none). up = the vendor `0c 01` (resets / nCONFIG held, 250 ms\n"
@@ -347,6 +363,11 @@ typedef struct {
     /* fw-acap-capture */
     const char *input, *coder, *std_name, *gain;
     int test_pattern, yuv;
+    /* fw-dv-capture */
+    int play, channel;            /* channel -1 = from the oPCR / 63 */
+    unsigned pause_ms;
+    int have_transfers, have_secs;
+    const char *node;
 } opts_t;
 
 static int parse_trig(const char *v, unsigned *mask);
@@ -358,10 +379,10 @@ static int parse_opts(int argc, char **argv, int i, opts_t *o, const char **pos,
         const char *a = argv[i], *v = i + 1 < argc ? argv[i + 1] : NULL;
 #define NEEDV() do { if (!v) { fprintf(stderr, "error: %s needs a value\n", a); return -1; } i++; } while (0)
         if (!strcmp(a, "--ep2-only")) o->ep2_only = 1;
-        else if (!strcmp(a, "--transfers")) { NEEDV(); o->transfers = (unsigned)atoi(v); }
+        else if (!strcmp(a, "--transfers")) { NEEDV(); o->transfers = (unsigned)atoi(v); o->have_transfers = 1; }
         else if (!strcmp(a, "--transfer-kb")) { NEEDV(); o->transfer_kb = (unsigned)atoi(v); o->have_transfer_kb = 1; }
         else if (!strcmp(a, "--timeout")) { NEEDV(); o->timeout_ms = (unsigned)atoi(v); }
-        else if (!strcmp(a, "--secs")) { NEEDV(); o->secs = atof(v); }
+        else if (!strcmp(a, "--secs")) { NEEDV(); o->secs = atof(v); o->have_secs = 1; }
         else if (!strcmp(a, "--ctrl")) {
             NEEDV();
             if (parse_hex(v, 0xff, &o->ctrl)) { fprintf(stderr, "error: --ctrl HEX\n"); return -1; }
@@ -398,6 +419,19 @@ static int parse_opts(int argc, char **argv, int i, opts_t *o, const char **pos,
         else if (!strcmp(a, "--gain")) { NEEDV(); o->gain = v; }
         else if (!strcmp(a, "--std")) { NEEDV(); o->std_name = v; }
         else if (!strcmp(a, "--test-pattern")) o->test_pattern = 1;
+        else if (!strcmp(a, "--play")) o->play = 1;
+        else if (!strcmp(a, "--node")) { NEEDV(); o->node = v; }
+        else if (!strcmp(a, "--channel")) {
+            NEEDV();
+            char *e;
+            long ch = strtol(v, &e, 10);
+            if (*e || ch < 0 || ch > 63) { fprintf(stderr, "error: --channel 0..63\n"); return -1; }
+            o->channel = (int)ch;
+        } else if (!strcmp(a, "--pause-ms")) {
+            NEEDV();
+            o->pause_ms = (unsigned)atoi(v);
+            if (o->pause_ms < 1 || o->pause_ms > 500) { fprintf(stderr, "error: --pause-ms 1..500\n"); return -1; }
+        }
         else if (!strcmp(a, "--yuv")) o->yuv = 1;
         else if (!strcmp(a, "--fsel")) { NEEDV(); o->fsel_pin = atoi(v); }
         else if (!strcmp(a, "--group")) { NEEDV(); o->group = (unsigned)atoi(v); }
@@ -4323,12 +4357,24 @@ static struct {
     p1394_tunnel_i2c_io_t s;
     unsigned long incoming;
     unsigned resets_seen;
+    /* fw-dv-capture: stream-1 records (stream thread, sc.mu held), stream-2 loss notice (main thread),
+     * USB read set-up (0 = fw-1394's 64 x 512 bytes), the final pin_fpkt counters (kept at streams off) */
+    pin_fpkt_record_fn iso_fn;
+    void *iso_user;
+    void (*on_async_loss)(void);
+    unsigned transfers, stall_ms, stall_every_ms;
+    pin_fpkt_stats_t last_stats;
+    int have_last_stats;
 } F;
 
 /* stream thread, c->mu held */
 static void f1394_on_record(void *ctx, unsigned stream, unsigned rtype, const uint8_t *p, unsigned len)
 {
     (void)ctx;
+    if (stream == PIN_FPKT_ST_ISO && F.iso_fn) {
+        F.iso_fn(F.iso_user, stream, rtype, p, len);
+        return;
+    }
     if (stream != PIN_FPKT_ST_ASYNC || len > sizeof(g_fq[0].d))
         return;
     unsigned n = (g_fq_head + 1) % F1394_Q;
@@ -4367,6 +4413,8 @@ static int f1394_poll(void *user, pinnacle_1394_t *l, unsigned timeout_ms)
                    (unsigned long long)lost);
             F.lost_seen = lost;
             p1394_tunnel_stream_loss(l);
+            if (F.on_async_loss)
+                F.on_async_loss();
         }
         for (unsigned i = 0; i < n; i++)
             p1394_tunnel_record(l, loc[i].rt, loc[i].d, loc[i].len);
@@ -4439,8 +4487,10 @@ static int f1394_stream_on(void)
     memset(&F.u, 0, sizeof(F.u));
     F.u.d = d;
     F.u.c = &F.sc;
-    F.u.cfg.transfers = 64;
+    F.u.cfg.transfers = F.transfers ? F.transfers : 64;
     F.u.cfg.transfer_bytes = 512;          /* a read completes per packet: records reach the stack at once */
+    F.u.cfg.stall_ms = F.stall_ms;         /* fw-dv-capture --pause-ms */
+    F.u.cfg.stall_every_ms = F.stall_every_ms;
     F.u.cfg.tick = on_tick;
     g_stop = 0;
     pthread_create(&F.ut, NULL, usb_main, &F.u);
@@ -4466,6 +4516,8 @@ static void f1394_stream_off(void)
     pthread_join(F.ut, NULL);
     g_stop = stop;
     pin_fpkt_flush(F.sc.p);
+    F.last_stats = *pin_fpkt_stats(F.sc.p);
+    F.have_last_stats = 1;
     int bad = print_stats(pin_fpkt_stats(F.sc.p), stdout);
     uint8_t ev[2] = { 0, 0 };
     rs_rd(F.d, 0x90, ev, 2);
@@ -4750,6 +4802,563 @@ static int f1394_cmd(const opts_t *o, const char **pos, int npos)
     return EXIT_OK;
 }
 
+/* ------------------------------------------------------------------ fw-dv-capture (phase 2: IR into the dv image) */
+
+/* DV / HDV capture with the dv image (HDL revision 3, docs/handoff/phase2-dv-capture.md), one process:
+ * the fw-1394 link (f1394_up: alt 3, PA3 low, streams on, link_init), the source on its oPCR[0]
+ * (p1394_find_camera / p1394_connect, as the app's pinnacle_stream_start), p1394_ir_start on its
+ * channel (else 63), AV/C PLAY / STOP through pin_deck. The image's records of stream 1 go, in the
+ * stream thread (F.sc.mu held), through pin_dvrec into PATH.dv (whole DIF frames, missing blocks
+ * zero-filled: what the app's raw DV sink writes) / PATH.m2t (188-byte TS packets); a stream-1 loss
+ * on USB (pin_fpkt lost / FPGA-dropped / framing) is reported to pin_dvrec before the next record.
+ * The main thread serves the bus (pump, owed responses, bus resets, keep-alive) and once a second
+ * reads the parser's status (99 desync, 9a) and the IR ContextControl (dead / not running: the
+ * context is restarted, pin_dvrec reset). --raw: register 98 b2 instead; the FW3226's raw writes come
+ * back as events (stream 0), p1394_tunnel_t.ir_raw_fn hands each quadlet to the dump file and the
+ * decoder (pin_dvcap_raw). Ctrl-C ends the capture cleanly (its own flag: the bus stays served). */
+
+typedef struct {
+    pin_dvrec_t *rec;
+    char base[1024];              /* output path without extension; "" = nothing written */
+    FILE *fdv, *fts;
+    int write_error;
+    uint64_t dv_bytes, ts_bytes, frames_written;
+    int fmt;                      /* last CIP format (FORMAT event), -1 none */
+    uint64_t s1_bad_seen;         /* stream-1 lost + dropped + framing errors already reported */
+    uint64_t first_ms, last_ms;   /* first / last stream-1 record */
+    unsigned printed;
+    uint64_t t0;
+    /* raw mode (main thread) */
+    pin_dvcap_raw_t *raw;
+    FILE *fraw;
+    unsigned dump, odd_printed;
+} dvcap_t;
+
+static dvcap_t *g_dvc;
+static volatile int g_dvc_stop;
+static void dvc_on_signal(int sig) { (void)sig; g_dvc_stop = 1; }
+
+static double dvc_t(const dvcap_t *x) { return (double)(mono_ms() - x->t0) / 1000.0; }
+
+static FILE *dvc_open(dvcap_t *x, const char *ext)
+{
+    char path[1100];
+    snprintf(path, sizeof(path), "%s.%s", x->base, ext);
+    FILE *f = pin_fs_fopen(path, "wb");
+    if (!f) {
+        perror(path);
+        x->write_error = 1;
+        return NULL;
+    }
+    setvbuf(f, NULL, _IOFBF, 4 << 20);
+    printf("%6.2f s  writing %s\n", dvc_t(x), path);
+    return f;
+}
+
+/* pin_dvrec callbacks: stream thread */
+static void dvc_on_frame(void *user, const uint8_t *frame, unsigned len, unsigned missing, unsigned flags)
+{
+    dvcap_t *x = user;
+    (void)missing;
+    (void)flags;
+    if (!x->base[0] || x->write_error || (!x->fdv && !(x->fdv = dvc_open(x, "dv"))))
+        return;
+    if (fwrite(frame, 1, len, x->fdv) != len)
+        x->write_error = 1;
+    x->dv_bytes += len;
+    x->frames_written++;
+}
+
+static void dvc_on_ts(void *user, const uint8_t *ts, uint32_t sph)
+{
+    dvcap_t *x = user;
+    (void)sph;
+    if (!x->base[0] || x->write_error || (!x->fts && !(x->fts = dvc_open(x, "m2t"))))
+        return;
+    if (fwrite(ts, 1, PIN_DVREC_TS_PACKET, x->fts) != PIN_DVREC_TS_PACKET)
+        x->write_error = 1;
+    x->ts_bytes += PIN_DVREC_TS_PACKET;
+}
+
+static void dvc_on_event(void *user, const pin_dvrec_event_t *ev)
+{
+    dvcap_t *x = user;
+    const pin_dvrec_cip_t *c = &ev->cip;
+    if (ev->kind == PIN_DVREC_EV_FORMAT)
+        x->fmt = (int)c->fmt;
+    if (x->printed >= 40) {
+        if (x->printed++ == 40)
+            printf("%6.2f s  (further pin_dvrec events are counted only)\n", dvc_t(x));
+        return;
+    }
+    x->printed++;
+    unsigned long long r = (unsigned long long)ev->record;
+    switch (ev->kind) {
+    case PIN_DVREC_EV_FORMAT:
+        printf("%6.2f s  format: FMT %02x (%s), FDF %02x%s, DBS %u, FN %u, SPH %u, SID %u, DBC %u (record %llu)\n",
+               dvc_t(x), c->fmt, c->fmt == PIN_DVREC_FMT_DV ? "DV" : c->fmt == PIN_DVREC_FMT_MPEG2TS ? "MPEG-2 TS" : "?",
+               c->fdf, c->fmt == PIN_DVREC_FMT_DV ? ((c->fdf & 0x80) ? " 625/50" : " 525/60") : "", c->dbs, c->fn, c->sph,
+               c->sid, c->dbc, r);
+        break;
+    case PIN_DVREC_EV_DBC_BREAK:
+        printf("%6.2f s  DBC break: %u data block(s) lost on the 1394 side (record %llu, DBC now %u)\n", dvc_t(x),
+               ev->blocks_lost, r, c->dbc);
+        break;
+    case PIN_DVREC_EV_BAD_STATUS:
+        printf("%6.2f s  record type 3: the previous packet had a bad xferStatus (record %llu)\n", dvc_t(x), r);
+        break;
+    case PIN_DVREC_EV_USB_LOSS:
+        printf("%6.2f s  USB-side loss on stream 1: DBC unknown until the next full CIP\n", dvc_t(x));
+        break;
+    case PIN_DVREC_EV_BYTE_ORDER:
+        printf("%6.2f s  CIP with swapped EOH bits (record %llu): the payload byte order is wrong\n", dvc_t(x), r);
+        break;
+    default:
+        printf("%6.2f s  bad record: type %u, %u bytes (record %llu)\n", dvc_t(x), ev->rtype, ev->len, r);
+        break;
+    }
+}
+
+/* F.iso_fn: stream thread, F.sc.mu held */
+static void dvc_on_iso(void *user, unsigned stream, unsigned rtype, const uint8_t *p, unsigned len)
+{
+    dvcap_t *x = user;
+    const pin_fpkt_stream_stats_t *s = &pin_fpkt_stats(F.sc.p)->stream[PIN_FPKT_ST_ISO];
+    uint64_t bad = s->lost + s->dropped + s->framing_errors;
+    if (bad != x->s1_bad_seen) {
+        x->s1_bad_seen = bad;
+        pin_dvrec_loss(x->rec);
+    }
+    x->last_ms = mono_ms();
+    if (!x->first_ms)
+        x->first_ms = x->last_ms;
+    pin_dvrec_on_record(x->rec, stream, rtype, p, len);
+}
+
+/* raw mode: main thread (the pump) */
+static void dvc_raw_packet(void *user, const pin_dvcap_raw_packet_t *p)
+{
+    dvcap_t *x = user;
+    int odd = p->truncated || p->event != 0x11 || !p->run || p->header_swapped ||
+              (p->len > 8 && p->cip_rc != 0);
+    if (!p->truncated && p->index < x->dump) {
+        pin_dvcap_raw_packet_print(stdout, p);
+    } else if (odd && x->odd_printed < 12) {
+        x->odd_printed++;
+        pin_dvcap_raw_packet_print(stdout, p);
+    }
+}
+
+static void dvc_raw_fn(void *user, uint32_t off, uint32_t data)
+{
+    dvcap_t *x = user;
+    if (x->fraw)
+        pin_dvcap_dump_quadlet(x->fraw, off, data);
+    pin_dvcap_raw_feed(x->raw, off, data);
+}
+
+static void dvc_async_loss(void)
+{
+    dvcap_t *x = g_dvc;
+    if (x && x->raw) {
+        if (x->fraw)
+            pin_dvcap_dump_gap(x->fraw);
+        pin_dvcap_raw_gap(x->raw);
+    }
+}
+
+static void dvc_print_opcr(const char *what, uint32_t v)
+{
+    printf("fw-dv-capture: %s %08x (on-line %u, broadcast %u, point-to-point %u, channel %u, rate S%u, payload %u "
+           "quadlets)\n", what, v, v >> 31, (v >> 30) & 1, (v >> 24) & 0x3f, (v >> 16) & 0x3f, 100u << ((v >> 14) & 3),
+           v & 0x3ff);
+}
+
+/* The source: --node, else the first other node with an oMPR; connected on its oPCR[0] (else the
+ * oPCR read for its channel). *node = 0: none. */
+static void dvc_source(const opts_t *o, uint16_t *node, int *connected, uint32_t *opcr, int *have_opcr)
+{
+    uint32_t ompr = 0;
+    *node = 0;
+    *connected = *have_opcr = 0;
+    *opcr = 0;
+    if (o->node) {
+        if (f1394_node(o->node, node) != 0) {
+            printf("fw-dv-capture: --node %s: no such node\n", o->node);
+            *node = 0;
+            return;
+        }
+        if (p1394_read_quadlet(&F.l, *node, P1394_CSR_OMPR, &ompr) != 0)
+            printf("fw-dv-capture: node %04x has no oMPR (not an AV/C output device?)\n", *node);
+    } else if (p1394_find_camera(&F.l, node, &ompr) != 0) {
+        printf("fw-dv-capture: no other node answers an oMPR read: no source; listening anyway\n");
+        *node = 0;
+        return;
+    }
+    uint32_t vid = 0, mid = 0;
+    char vn[64] = "", mn[64] = "";
+    p1394_read_identity(&F.l, *node, &vid, &mid, vn, sizeof vn, mn, sizeof mn);
+    printf("fw-dv-capture: source node %u (%04x): vendor %06x '%s', model %06x '%s', oMPR %08x\n", *node & 0x3f, *node,
+           vid, vn, mid, mn, ompr);
+    if (p1394_connect(&F.l, *node, opcr) == 0) {
+        *connected = *have_opcr = 1;
+        dvc_print_opcr("connected on oPCR[0], now", *opcr);
+    } else if (p1394_read_quadlet(&F.l, *node, P1394_CSR_OPCR(0), opcr) == 0) {
+        *have_opcr = 1;
+        dvc_print_opcr("connecting FAILED; oPCR[0]", *opcr);
+    } else {
+        printf("fw-dv-capture: oPCR[0] of %04x cannot be read\n", *node);
+    }
+}
+
+static void dvc_deck(uint16_t node, pin_deck_cmd_t cmd, const char *name)
+{
+    uint8_t resp[64];
+    int rl = 0;
+    uint64_t t0 = mono_ms();
+    pin_status_t st = pin_deck_cmd_sync(&F.l, node, cmd, resp, sizeof resp, &rl);
+    printf("fw-dv-capture: AV/C %s to %04x: %s after %llu ms (%s)", name, node, st == PIN_OK ? "accepted" : "FAILED",
+           (unsigned long long)(mono_ms() - t0), pin_deck_answer_name(resp, st == PIN_OK || rl > 0 ? rl : 0));
+    for (int i = 0; i < rl && i < 8; i++)
+        printf(" %02x", resp[i]);
+    printf("\n");
+}
+
+/* a bus reset during the capture: the topology again, and our connection restored (IEC 61883-1:
+ * within 1 s, a lock with the plug's own value) */
+static void dvc_bus_reset(uint16_t node, int connected)
+{
+    F.resets_seen = F.l.bus_resets;
+    int tr = p1394_read_topology(&F.l);
+    printf("fw-dv-capture: bus reset (%u so far): topology %s, %d node(s)\n", F.l.bus_resets, tr ? "FAILED" : "read",
+           F.l.node_count);
+    if (!connected || !node)
+        return;
+    uint32_t cur = 0, old = 0;
+    if (p1394_read_quadlet(&F.l, node, P1394_CSR_OPCR(0), &cur) != 0 ||
+        p1394_compare_swap(&F.l, node, P1394_CSR_OPCR(0), cur, cur, &old) != 0 || old != cur)
+        printf("fw-dv-capture: restoring the connection on %04x FAILED (node IDs may have changed)\n", node);
+    else
+        dvc_print_opcr("connection restored, oPCR[0]", cur);
+}
+
+static int fw_dv_capture(devctx_t *d, pinnacle_fx2fw_t *c, opts_t *o)
+{
+    int code = EXIT_OK, raw = o->raw != NULL, started = 0, connected = 0, have_opcr = 0;
+    double secs = o->have_secs ? o->secs : raw ? 0.2 : 10.0;
+    uint16_t node = 0;
+    uint32_t opcr = 0;
+    unsigned restarts = 0;
+    uint64_t t_start = 0, t_end = 0;
+
+    /* 1. the image (manifest / lint gated in fw_args) */
+    if (o->image && (code = fw_fpga_load(d, c, o)) != EXIT_OK)
+        return code;
+    dvcap_t *x = calloc(1, sizeof(*x));
+    if (!x)
+        return EXIT_DEVICE;
+    x->fmt = -1;
+    x->dump = o->dump ? o->dump : raw ? 8 : 0;
+    if (o->out && !raw) {
+        snprintf(x->base, sizeof(x->base), "%s", o->out);
+        size_t bl = strlen(x->base);
+        static const char *const ext[] = { ".dv", ".m2t", ".ts" };
+        for (unsigned k = 0; k < 3; k++) {
+            size_t el = strlen(ext[k]);
+            if (bl > el && !strcmp(x->base + bl - el, ext[k]))
+                x->base[bl - el] = 0;
+        }
+    }
+    pin_dvrec_config_t rc;
+    memset(&rc, 0, sizeof(rc));
+    rc.on_frame = dvc_on_frame;
+    rc.on_ts = dvc_on_ts;
+    rc.on_event = dvc_on_event;
+    rc.user = x;
+    if (!(x->rec = pin_dvrec_new(&rc))) {
+        free(x);
+        return EXIT_DEVICE;
+    }
+    g_dvc = x;
+    g_dvc_stop = 0;
+    F.iso_fn = dvc_on_iso;
+    F.iso_user = x;
+    F.on_async_loss = dvc_async_loss;
+    if (o->pause_ms) {
+        F.stall_ms = o->pause_ms;
+        F.stall_every_ms = 1000;
+        F.transfers = o->have_transfers ? o->transfers : 4;   /* the queued reads would absorb a short pause */
+    } else if (o->have_transfers) {
+        F.transfers = o->transfers;
+    }
+    signal(SIGINT, dvc_on_signal);
+    signal(SIGTERM, dvc_on_signal);
+    x->t0 = mono_ms();
+
+    /* 2. link up (fw-1394 up), the image must have the IR path (revision 3) */
+    if (f1394_up() != 0) {
+        code = EXIT_DEVICE;
+        goto done;
+    }
+    if (d->f.revision < 3) {
+        printf("fw-dv-capture: the running dv image is HDL revision %u: no IR path (revision 3: fpga/dv/out/dv.rbf)\n",
+               d->f.revision);
+        code = EXIT_DEVICE;
+        goto done;
+    }
+    pthread_mutex_lock(&F.sc.mu);
+    F.sc.dump = raw ? 0 : o->dump;
+    pthread_mutex_unlock(&F.sc.mu);
+
+    /* 3. the source and the channel */
+    dvc_source(o, &node, &connected, &opcr, &have_opcr);
+    int why = 0;
+    unsigned ch = pin_dvcap_channel(o->channel, have_opcr, opcr, &why);
+    printf("fw-dv-capture: channel %u (%s)\n", ch, why == PIN_DVCAP_CH_OVERRIDE ? "--channel"
+           : why == PIN_DVCAP_CH_OPCR ? "the source's oPCR[0]" : "broadcast: no on-line oPCR");
+    if (why == PIN_DVCAP_CH_OVERRIDE && have_opcr && (opcr >> 31) && ((opcr >> 16) & 0x3f) != ch)
+        printf("fw-dv-capture: note: the source's oPCR[0] names channel %u\n", (opcr >> 16) & 0x3f);
+    if (o->play && !node)
+        printf("fw-dv-capture: --play: no source node: no AV/C\n");
+
+    /* 4. raw mode set-up: the dump, the decoder, the transport's raw hook; PLAY first (the tape runs
+     * when the short window opens) */
+    if (raw) {
+        if (!(x->fraw = pin_fs_fopen(o->raw, "w"))) {
+            perror(o->raw);
+            code = EXIT_USAGE;
+            goto stop;   /* the connection is released there */
+        }
+        fprintf(x->fraw, "# MarvinFpgaTool fw-dv-capture --raw: dv image raw IR mode (register 98 b2), channel %u, "
+                "dv HDL revision %u\n# one line per FW3226 write quadlet into region 2 + 0xF000: OFFSET DATA (hex, "
+                "AD[7:0] = the low byte); \"gap\" = events lost. Decode: MarvinFpgaTool dv-raw FILE\n", ch,
+                d->f.revision);
+        x->raw = malloc(sizeof(*x->raw));
+        if (!x->raw) {
+            code = EXIT_DEVICE;
+            goto stop;
+        }
+        pin_dvcap_raw_init(x->raw, dvc_raw_packet, x);
+        F.t.cfg.ir_raw = 1;
+        F.t.ir_raw_fn = dvc_raw_fn;
+        F.t.ir_raw_user = x;
+        if (o->play && node) {
+            dvc_deck(node, PIN_DECK_CMD_PLAY, "PLAY");
+            f1394_service(2000);   /* the tape up to speed before the window opens */
+        }
+    } else {
+        F.t.cfg.ir_raw = 0;
+    }
+
+    /* 5. IR on */
+    if (p1394_ir_start(&F.l, ch) != 0) {
+        printf("fw-dv-capture: IR start FAILED (%s): ContextControl %08x\n", F.l.step ? F.l.step : "",
+               F.t.ir_ctl_read);
+        code = EXIT_DEVICE;
+        goto stop;
+    }
+    started = 1;
+    t_start = mono_ms();
+    x->t0 = t_start;
+    {
+        uint8_t s99 = 0, p9a = 0;
+        p1394_tunnel_ir_status(&F.l, &s99, &p9a);
+        printf("fw-dv-capture: IR context %u on channel %u%s: ContextControl %08x, 99 = %02x, 9a = %02x\n",
+               F.t.cfg.ir_context, ch, raw ? " (raw mode)" : "", F.t.ir_ctl_read, s99, p9a);
+    }
+    if (!raw && o->play && node)
+        dvc_deck(node, PIN_DECK_CMD_PLAY, "PLAY");
+
+    /* 6. receive: serve the bus; a status line a second (parsed mode) */
+    uint64_t tl = mono_ms(), rec_l = 0, data_l = 0;
+    while (!g_dvc_stop && !g_stop && mono_ms() - t_start < (uint64_t)(secs * 1000)) {
+        if (p1394_pump(&F.l, raw ? 5 : 20) < 0 && g_stop)
+            break;
+        if (F.l.n_owed)
+            p1394_answer_owed(&F.l);
+        if (F.l.bus_resets != F.resets_seen)
+            dvc_bus_reset(node, connected);
+        if (F.t.layer_off) {
+            printf("fw-dv-capture: the image's layer went off (41 = %02x): capture ended\n", F.t.status41);
+            code = EXIT_DEVICE;
+            break;
+        }
+        uint64_t now = mono_ms();
+        if (raw || now - tl < 1000)
+            continue;
+        pthread_mutex_lock(&F.sc.mu);
+        pin_dvrec_stats_t rs = *pin_dvrec_stats(x->rec);
+        pin_fpkt_stream_stats_t s1 = pin_fpkt_stats(F.sc.p)->stream[PIN_FPKT_ST_ISO];
+        pthread_mutex_unlock(&F.sc.mu);
+        uint8_t s99 = 0, p9a = 0;
+        uint32_t ctl = 0;
+        int sr = p1394_tunnel_ir_status(&F.l, &s99, &p9a);
+        int cr = p1394_reg_read(&F.l, P1394_OHCI_IR_CTX(F.t.cfg.ir_context) + P1394_OHCI_CTX_SET, &ctl);
+        double dt = (double)(now - tl) / 1000.0;
+        printf("%6.1f s  records %llu (%.0f / s), %.3f MB/s, frames %llu (partial %llu), TS %llu | DBC breaks %llu "
+               "(%llu blocks) | USB lost %llu, dropped %llu | 99 %02x 9a %02x, IR %08x\n",
+               (double)(now - t_start) / 1000.0, (unsigned long long)rs.records, (double)(rs.records - rec_l) / dt,
+               (double)(rs.data_bytes - data_l) / dt / 1e6, (unsigned long long)rs.frames,
+               (unsigned long long)rs.partial_frames, (unsigned long long)rs.ts_packets,
+               (unsigned long long)rs.dbc_breaks, (unsigned long long)rs.blocks_lost, (unsigned long long)s1.lost,
+               (unsigned long long)s1.dropped, s99, p9a, ctl);
+        fflush(stdout);
+        rec_l = rs.records;
+        data_l = rs.data_bytes;
+        tl = now;
+        if ((sr == 0 && (s99 & P1394_DV_IR_DESYNC)) ||
+            (cr == 0 && ((ctl & P1394_IR_CTX_DEAD) || !(ctl & P1394_IR_CTX_RUN)))) {
+            printf("fw-dv-capture: %s: IR restarted (stop the context, 98 = 0, 1, start)\n",
+                   (s99 & P1394_DV_IR_DESYNC) ? "parser desync (99 b0)" : "IR context dead / not running");
+            p1394_ir_stop(&F.l);
+            int rr = p1394_ir_start(&F.l, ch);
+            pthread_mutex_lock(&F.sc.mu);
+            pin_dvrec_reset(x->rec);
+            pthread_mutex_unlock(&F.sc.mu);
+            restarts++;
+            if (rr != 0) {
+                printf("fw-dv-capture: IR restart FAILED: ContextControl %08x\n", F.t.ir_ctl_read);
+                code = EXIT_DEVICE;
+                started = 0;
+                break;
+            }
+        }
+    }
+    t_end = mono_ms();
+    if (g_dvc_stop)
+        printf("fw-dv-capture: stopped (signal)\n");
+
+stop:
+    /* 7. IR off, the deck stopped, the last events drained, the plug released, link and streams off */
+    if (started) {
+        int sr = p1394_ir_stop(&F.l);
+        uint8_t s99 = 0, p9a = 0;
+        p1394_tunnel_ir_status(&F.l, &s99, &p9a);
+        printf("fw-dv-capture: IR stop %s; 99 = %02x, 9a = %02x\n", sr ? "FAILED" : "ok", s99, p9a);
+    }
+    if (o->play && node)
+        dvc_deck(node, PIN_DECK_CMD_STOP, "STOP (WIND stop)");
+    if (raw) {
+        uint64_t t0 = mono_ms();
+        while (mono_ms() - t0 < 200)
+            p1394_pump(&F.l, 10);
+        F.t.ir_raw_fn = NULL;
+        F.t.cfg.ir_raw = 0;
+    }
+    if (connected) {
+        uint32_t v = 0;
+        if (p1394_disconnect(&F.l, node, &v) == 0)
+            dvc_print_opcr("released oPCR[0], now", v);
+        else
+            printf("fw-dv-capture: releasing oPCR[0] FAILED\n");
+    }
+done:
+    f1394_end();
+    F.iso_fn = NULL;
+    F.on_async_loss = NULL;
+    signal(SIGINT, on_signal);
+    signal(SIGTERM, on_signal);
+    pin_dvrec_flush(x->rec);
+    if (x->fdv && fclose(x->fdv) != 0)
+        x->write_error = 1;
+    if (x->fts && fclose(x->fts) != 0)
+        x->write_error = 1;
+
+    if (raw && x->raw) {
+        pin_dvcap_raw_finish(x->raw);
+        if (x->fraw && fclose(x->fraw) != 0)
+            x->write_error = 1;
+        x->fraw = NULL;
+        printf("fw-dv-capture: %lu raw quadlets from the transport, dump %s\n", F.t.ir_raw_quadlets, o->raw);
+        int ok = pin_dvcap_raw_report(stdout, &x->raw->st);
+        printf("RESULT: %s\n", code != EXIT_OK ? "FAILED" : ok ? "raw layout as assumed" : "CHECK (see the answers above)");
+        if (code == EXIT_OK && !ok)
+            code = EXIT_CHECK;
+    } else if (started || t_end) {
+        pin_dvcap_sum_in_t in;
+        memset(&in, 0, sizeof(in));
+        in.secs = t_end > t_start ? (double)(t_end - t_start) / 1000.0 : 0;
+        in.data_secs = x->last_ms > x->first_ms ? (double)(x->last_ms - x->first_ms) / 1000.0 : 0;
+        in.rec = pin_dvrec_stats(x->rec);
+        if (F.have_last_stats) {
+            const pin_fpkt_stream_stats_t *s1 = &F.last_stats.stream[PIN_FPKT_ST_ISO];
+            in.s1_packets = s1->packets;
+            in.s1_lost = s1->lost;
+            in.s1_dropped = s1->dropped;
+            in.s1_framing_errors = s1->framing_errors;
+            in.s1_records = s1->records;
+            in.s1_record_bytes = s1->record_bytes;
+            in.s1_pad_bytes = s1->pad_bytes;
+            in.usb_bytes = F.last_stats.bytes[0] + F.last_stats.bytes[1];
+        }
+        pin_dvcap_sum_t s;
+        pin_dvcap_summary(&in, x->fmt, &s);
+        pin_dvcap_summary_print(stdout, &in, &s);
+        if (o->pause_ms)
+            printf("fw-dv-capture: forced read pauses: %llu x %u ms (%u x 512-byte reads stay queued: ~%.1f ms of "
+                   "DV absorbed by them)\n", (unsigned long long)F.u.stats.stalls, o->pause_ms, F.u.cfg.transfers,
+                   F.u.cfg.transfers * 512.0 / 3.7e3);
+        if (restarts)
+            printf("fw-dv-capture: IR restarted %u time(s)\n", restarts);
+        if (x->base[0])
+            printf("fw-dv-capture: written: %llu DV frame(s) (%llu bytes) to %s.dv, %llu bytes of TS to %s.m2t\n",
+                   (unsigned long long)x->frames_written, (unsigned long long)x->dv_bytes, x->base,
+                   (unsigned long long)x->ts_bytes, x->base);
+        else
+            printf("fw-dv-capture: no --out: nothing written\n");
+        if (x->write_error)
+            printf("fw-dv-capture: writing the output FAILED\n");
+        printf("RESULT: %s\n", code != EXIT_OK ? "FAILED" : s.clean && !x->write_error ? "OK (no loss, no damage)"
+               : "CHECK (loss or damage above)");
+        if (code == EXIT_OK && (!s.clean || x->write_error))
+            code = EXIT_CHECK;
+    }
+    g_dvc = NULL;
+    free(x->raw);
+    pin_dvrec_free(x->rec);
+    free(x);
+    F.transfers = F.stall_ms = F.stall_every_ms = 0;
+    return code;
+}
+
+/* dv-raw FILE: a --raw dump decoded offline */
+static int cmd_dv_raw(const char *path, const opts_t *o)
+{
+    FILE *fp = pin_fs_fopen(path, "r");
+    if (!fp) {
+        perror(path);
+        return EXIT_USAGE;
+    }
+    dvcap_t x;
+    memset(&x, 0, sizeof(x));
+    x.dump = o->dump ? o->dump : 8;
+    pin_dvcap_raw_t *d = malloc(sizeof(*d));
+    if (!d) {
+        fclose(fp);
+        return EXIT_DEVICE;
+    }
+    pin_dvcap_raw_init(d, dvc_raw_packet, &x);
+    char line[256];
+    unsigned long bad = 0, ln = 0;
+    while (fgets(line, sizeof line, fp)) {
+        uint32_t off, q;
+        ln++;
+        int k = pin_dvcap_dump_parse(line, &off, &q);
+        if (k == 1)
+            pin_dvcap_raw_feed(d, off, q);
+        else if (k == 2)
+            pin_dvcap_raw_gap(d);
+        else if (k < 0 && bad++ < 3)
+            fprintf(stderr, "%s:%lu: not a dump line\n", path, ln);
+    }
+    fclose(fp);
+    pin_dvcap_raw_finish(d);
+    int ok = pin_dvcap_raw_report(stdout, &d->st);
+    free(d);
+    printf("RESULT: %s\n", ok ? "raw layout as assumed" : "CHECK (see the answers above)");
+    return ok ? EXIT_OK : EXIT_CHECK;
+}
+
 /* the fw-* arguments, checked before the device is opened (also per line of fw-script) */
 typedef struct {
     uint8_t bytes[64];
@@ -4867,6 +5476,33 @@ static int fw_args(const char *cmd, opts_t *o, const char **pos, int npos, fw_ar
             fprintf(stderr, "error: fw-1394 up | rom NODE [--len N] | avc NODE BYTE.. | idle SECS | reset\n"
                     "       (NODE: 0-62, ffcN or other)\n");
             return EXIT_USAGE;
+        }
+    } else if (!strcmp(cmd, "fw-dv-capture")) {
+        uint16_t nd;
+        if (npos > 1) { fprintf(stderr, "error: fw-dv-capture [IMAGE.rbf] [options]\n"); return EXIT_USAGE; }
+        if (o->alt_given || o->pa3_low) {
+            fprintf(stderr, "error: fw-dv-capture selects alt 3 and lowers PA3 itself\n");
+            return EXIT_USAGE;
+        }
+        if (o->raw && (o->out || o->pause_ms)) {
+            fprintf(stderr, "error: --raw FILE is the raw IR dump: not with --out / --pause-ms\n");
+            return EXIT_USAGE;
+        }
+        if (o->have_secs && (o->secs <= 0 || o->secs > 86400)) { fprintf(stderr, "error: --secs 0..86400\n"); return EXIT_USAGE; }
+        if (o->node && f1394_node(o->node, &nd) != 0) {
+            fprintf(stderr, "error: --node 0-62, ffcN or other\n");
+            return EXIT_USAGE;
+        }
+        if (npos == 1) {
+            /* the gates of fw-fpga-load, for the dv design only */
+            o->image = pos[0];
+            if (o->design && o->design != PIN_FPKT_DESIGN_DV) {
+                fprintf(stderr, "error: fw-dv-capture needs the dv image (design 1)\n");
+                return EXIT_USAGE;
+            }
+            o->design = PIN_FPKT_DESIGN_DV;
+            if (image_identity(o) != 0 || lint_report(o, 0) != 0 || dv_lint_ok(o->image) != 0)
+                return EXIT_USAGE;
         }
     } else if (!strcmp(cmd, "fw-script")) {
         if (npos != 1) { fprintf(stderr, "error: fw-script FILE\n"); return EXIT_USAGE; }
@@ -5029,6 +5665,8 @@ static int fw_exec(devctx_t *d, pinnacle_fx2fw_t *c, const char *cmd, opts_t *o,
         return code;
     } else if (!strcmp(cmd, "fw-1394")) {
         return f1394_cmd(o, pos, npos);
+    } else if (!strcmp(cmd, "fw-dv-capture")) {
+        return fw_dv_capture(d, c, o);
     }
     return fw_result(c, e);
 }
@@ -5038,7 +5676,7 @@ static void opts_default(opts_t *o);
 /* fw-script FILE: fw-* commands, one per line, in this one process (# comments; the "fw-" prefix may be
  * left out; a line ending in " !" goes on after a failure). Also: sleep MS (serves the bus while the
  * link is up). Not in a script: fw-load, fw-desc-check, fw-probe, fw-stream, fw-aplay-out, fw-acap-capture,
- * fw-script.
+ * fw-dv-capture, fw-script.
  * fw-1394 lines share one link (brought up by the first); any other line except fw-i2c-rd / -wr,
  * fw-info / -ports / -echo / -fpga-status takes the link and the streams down first. */
 static int fw_script(devctx_t *d, pinnacle_fx2fw_t *c, const char *file)
@@ -5049,7 +5687,7 @@ static int fw_script(devctx_t *d, pinnacle_fx2fw_t *c, const char *file)
         return EXIT_USAGE;
     }
     static const char *const refused[] = { "fw-load", "fw-desc-check", "fw-probe", "fw-stream", "fw-aplay-out",
-                                           "fw-acap-capture", "fw-script" };
+                                           "fw-acap-capture", "fw-dv-capture", "fw-script" };
     static const char *const keep[] = { "fw-1394", "fw-i2c-rd", "fw-i2c-wr", "fw-info", "fw-ports", "fw-echo",
                                         "fw-fpga-status" };
     char line[1024], cmdbuf[64];
@@ -5233,6 +5871,7 @@ static void opts_default(opts_t *o)
     o->post = 384;
     o->expect_version = -1;
     o->fw_variant = -1;
+    o->channel = -1;
 }
 
 int main(int argc, char **argv)
@@ -5285,6 +5924,10 @@ int main(int argc, char **argv)
     if (!strcmp(cmd, "parse")) {
         if (npos != 1) { fprintf(stderr, "error: parse RAWFILE\n"); return EXIT_USAGE; }
         return cmd_parse(pos[0], &o);
+    }
+    if (!strcmp(cmd, "dv-raw")) {
+        if (npos != 1) { fprintf(stderr, "error: dv-raw FILE [--dump N]\n"); return EXIT_USAGE; }
+        return cmd_dv_raw(pos[0], &o);
     }
 
     if (!strncmp(cmd, "fw-", 3))

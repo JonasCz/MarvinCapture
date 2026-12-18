@@ -6,8 +6,9 @@ Date: 2026-12-18. Part of [own-bitstreams-plan.md](own-bitstreams-plan.md) (phas
 transport ([host-1394-transport.md](host-1394-transport.md)). Guesses are marked **(guess)**.
 Status: **plan (sections 1-8) written first, then built: HDL (dv revision 3, `fpga/dv/dv_ir.v`),
 simulation (`tb_dv_ir`), host side (IR context programming in the tunnel transport, the record parser
-`pin_dvrec`), Quartus build + lint (sections 9-12).** Nothing tested on hardware (no device in this
-session); the hardware test plan is section 12.
+`pin_dvrec`), Quartus build + lint (sections 9-12); revision 3 promoted to THE dv image
+(`fpga/dv/out/dv.rbf`, in the manifest; section 11); the test tool `MarvinFpgaTool fw-dv-capture`
+(section 12).** Nothing tested on hardware (no device in this session); the hardware test plan is section 12.
 
 ## 1. Goal and the decisions it rests on
 
@@ -259,7 +260,14 @@ Per entity: pkt_in 763 (two streams; the IR stream's 4 KB rec_fifo 136), pci_cor
 regs_common 355, dv_ir 238, dv_core's own 439. No unconstrained paths, no critical warnings. Seeds
 (lint, pad 50 one bit off as before): 2, 4, 7 clean, 3, 5, 8, 9 not; seed 4 failed to route one netlist
 variant at 2,9xx LEs, so the trims below leave ~60 LEs of routing room. `out/dv.rbf` (revision 2,
-crc 9fd63f9d) is untouched.
+crc 9fd63f9d) was untouched by the build.
+
+**Promoted (2026-12-18, owner's rule: no revisions, the core ships exactly one dv image):** the lint was
+run again on `dv_p2.rbf` (both gates + tristate with `fpga/dv/pads.sh`: PASS, crc 0c5ee4a4, pad lists
+identical to revision 2's), the build outputs `dv_p2.*` renamed to `out/dv.*` (dv.qsf already has SEED 7,
+so `fpga/dv/build.sh` builds the same netlist), `python3 -I scripts/images-manifest.py` (only the dv entry
+changed: sha256 4aa8f8f8..., 78,422 bytes). Revision 2 is kept as `out/dv_rev2.rbf` (not in the manifest:
+`--dev-image` loads it for a regression comparison). All 130 ctests pass.
 
 Trim history (fitter LEs; revision 2 = 2,592 / 2,910):
 
@@ -278,13 +286,31 @@ stall buffer).
 
 ## 12. Hardware test plan (owner's DV camcorder / deck as the source; HDV only if a source exists)
 
-Needs tool support in `MarvinFpgaTool` (another agent's file): an `fw-dv-capture` built like `fw-1394`
-(link init, `p1394_ir_start(channel)` with the channel from the camera's oPCR or 63, stream 1 through
-`pin_fpkt` into `pin_dvrec`, `pin_dvrec_loss` on stream-1 loss, a .dv / .ts file, `p1394_ir_stop`,
-statistics once a second, optional `--raw` = `cfg.ir_raw` dumping `ir_raw_fn` quadlets, optional
-forced read pauses `--stall-ms N`).
+The tool: `MarvinFpgaTool fw-dv-capture` (docs/fpga-tool.md "fw-dv-capture"; pure parts in
+`src/engine/pin_dvcap.{c,h}` + `tests/engine/test_pin_dvcap.c`): link up as `fw-1394 up`, the source
+(first other node with an oMPR, or `--node`) connected on its oPCR[0], `p1394_ir_start` on the oPCR's
+channel (else 63; `--channel N`), stream 1 through `pin_fpkt` into `pin_dvrec` (`pin_dvrec_loss` on
+stream-1 loss), `PATH.dv` / `PATH.m2t` (`--out`), `--play` (AV/C PLAY, STOP at the end), a status line
+a second (99, 9a, ContextControl; desync / dead context -> IR restart), the summary (frames, DBC breaks
+vs USB loss, empty packets, framing overhead, throughput); `--pause-ms N` forced read pauses; `--raw
+FILE` = `cfg.ir_raw`, the `ir_raw_fn` quadlets dumped and decoded (Q1-Q3, Q5); `dv-raw FILE` decodes a
+dump offline. Before each step: `fw-power cycle` frees the GUID (fw-1394 notes), so a step is:
 
-1. **Load and identity** (`--dev-image fpga/dv/out/dv_p2.rbf`, or after promotion, dv-image.md 12.5):
+```
+T=build/<dir>/MarvinFpgaTool          # the box with the camera on its FireWire port
+$T fw-power cycle
+$T fw-dv-capture fpga/dv/out/dv.rbf --raw raw1.txt --play          # step 4 (loads the image)
+$T fw-dv-capture --play --secs 60 --out tape1                      # step 5 (the image still loaded)
+$T fw-dv-capture --play --secs 20 --pause-ms 1 --out p1            # step 6: 1 / 5 / 20
+$T fw-dv-capture --play --secs 3600 --out soak                     # step 7
+```
+
+The second box may stay on the bus: with its link off it is only a repeater, and our host stack answers
+no read requests, so `p1394_find_camera` (oMPR reads) passes over it (one read timeout); a box running
+MarvinPlayoutDV's virtual deck does answer: unplug it or give `--node N` (the node numbers are printed
+with the topology).
+
+1. **Load and identity** (`fw-fpga-load fpga/dv/out/dv.rbf`, revision 3 since the promotion):
    20-23 = 44 56 03 01, 94 = 20, 98-9a = 00; the step-1 watch list of dv-image.md 7.
 2. **Phase-1 regression**: round 4 again (`fw-1394`, two boxes): link-up, config ROM 38/38, bus resets,
    0 entry failures / grant timeouts / lost events (the LEAN trims and the slot queue must not show).

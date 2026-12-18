@@ -1,0 +1,176 @@
+/* Pinnacle Studio 500-USB open driver
+ * Copyright (C) 2026 Jonas Cz.
+ *
+ * This program is free software: you can redistribute it and/or modify it
+ * under the terms of the GNU Affero General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or (at your
+ * option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful, but WITHOUT
+ * ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
+ * FITNESS FOR A PARTICULAR PURPOSE. See the GNU Affero General Public License
+ * for more details.
+ *
+ * You should have received a copy of the GNU Affero General Public License
+ * along with this program. If not, see <https://www.gnu.org/licenses/>.
+ */
+
+/* The pure parts of MarvinFpgaTool fw-dv-capture (docs/fpga-tool.md, docs/handoff/phase2-dv-capture.md
+ * section 12): the receive channel from the source's oPCR, the capture summary (framing overhead,
+ * 1394-side vs USB-side loss, throughput), and the decoder of the dv image's raw IR mode (register
+ * 98 b2: the FW3226's buffer-fill + isochHeader writes, header / payload / trailer quadlets as they
+ * were written, handed over by p1394_tunnel_t.ir_raw_fn) with its dump file format. The raw decoder
+ * answers the phase-2 open questions 1-3 and 5: the header and trailer layout, the payload byte
+ * order and the xferStatus event codes, and whether every packet starts a buffer (descriptor re-read). */
+
+#ifndef PIN_DVCAP_H
+#define PIN_DVCAP_H
+
+#include "pin_dvrec.h"
+
+#include <stdint.h>
+#include <stdio.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* --- the channel ------------------------------------------------------------------------------ */
+
+#define PIN_DVCAP_BROADCAST_CHANNEL 63
+
+enum { PIN_DVCAP_CH_OVERRIDE = 0, PIN_DVCAP_CH_OPCR, PIN_DVCAP_CH_BROADCAST };
+
+/* The IR channel: override (0-63; -1 = none) wins; else the oPCR's channel (bits 21:16) when an oPCR
+ * was read (have_opcr) and it is on-line (bit 31); else 63, the DV broadcast channel. *why (may be
+ * NULL) gets PIN_DVCAP_CH_*. */
+unsigned pin_dvcap_channel(int override, int have_opcr, uint32_t opcr, int *why);
+
+/* --- the capture summary ----------------------------------------------------------------------- */
+
+typedef struct {
+    double secs;                   /* receive time (IR start to stop) */
+    double data_secs;              /* first to last record (0: use secs): the rates and the empty-packet
+                                    * estimate, so a deck that starts late does not count as empties */
+    const pin_dvrec_stats_t *rec;  /* pin_dvrec's counters */
+    /* pin_fpkt, stream 1 */
+    uint64_t s1_packets, s1_lost, s1_dropped, s1_framing_errors, s1_records, s1_record_bytes, s1_pad_bytes;
+    uint64_t usb_bytes;            /* bytes read on both endpoints, every stream */
+} pin_dvcap_sum_in_t;
+
+typedef struct {
+    int fmt;                       /* PIN_DVREC_FMT_DV / _MPEG2TS of the last CIP, -1 none */
+    double data_mb_s, usb_mb_s, frames_s, ts_s;
+    /* framing overhead over the data bytes (DIF blocks / source packets): the records' own (2-byte
+     * headers + full CIPs) and with the 512-byte USB packets of stream 1 (12-byte header + CRC and
+     * the flush padding) */
+    double record_overhead_pct, usb_overhead_pct;
+    /* empty (CIP-only) packets the image skipped: DV sends one packet per 125 us cycle, so
+     * 8000 / s - data packets; an estimate (0 for HDV / no data) */
+    uint64_t empty_est;
+    /* loss: 1394 side = DBC breaks (data blocks; for DV one block = one packet), USB side =
+     * stream-1 packets lost + records the FPGA dropped */
+    uint64_t lost_1394_blocks, lost_usb_packets, lost_usb_records;
+    int clean;                     /* no loss, no desync-type damage (bad records, byte order, partial frames) */
+} pin_dvcap_sum_t;
+
+void pin_dvcap_summary(const pin_dvcap_sum_in_t *in, int fmt, pin_dvcap_sum_t *out);
+
+/* The summary as text lines ("fw-dv-capture: " prefixed). */
+void pin_dvcap_summary_print(FILE *fp, const pin_dvcap_sum_in_t *in, const pin_dvcap_sum_t *s);
+
+/* --- the raw IR mode decoder -------------------------------------------------------------------- */
+
+#define PIN_DVCAP_RAW_BUF      4096u      /* the raw buffer (region 2 + 0xF000) */
+#define PIN_DVCAP_RAW_MAX_LEN  4096u      /* longest dataLength taken as a header */
+
+/* One packet as the FW3226 wrote it (buffer-fill + isochHeader, OHCI 1.1 10.6). */
+typedef struct {
+    uint64_t index;                /* packets since the start */
+    uint32_t off;                  /* buffer offset of its header quadlet */
+    uint32_t header;               /* the header quadlet as written (a value) */
+    unsigned len, tag, channel, tcode, sy;
+    int header_swapped;            /* 1: the header only made sense byte-swapped (taken so) */
+    uint32_t trailer;              /* xferStatus 31:16 (ContextControl 15:0), timeStamp 15:0 */
+    unsigned xfer_status, event, run, timestamp, cycle;   /* cycle = timeStamp 12:0 */
+    int truncated;                 /* a gap cut the payload short (no trailer seen) */
+    /* payload bytes as AD[7:0] first (wire order if the FW3226 does not swap), up to len */
+    const uint8_t *payload;
+    unsigned payload_len;
+    /* the CIP read in that order (cip_rc) and with each quadlet byte-reversed (cip_rc_swapped):
+     * pin_dvrec_cip_parse's 0 ok / 1 swapped / -1 bad; -2 = no CIP (len < 8) */
+    int cip_rc, cip_rc_swapped;
+    pin_dvrec_cip_t cip;
+} pin_dvcap_raw_packet_t;
+
+typedef struct {
+    uint64_t quadlets, packets, empty, data, truncated;
+    uint64_t bad_headers;          /* quadlets skipped looking for a header */
+    uint64_t gaps;                 /* offset jumps / pin_dvcap_raw_gap(): events lost on the way */
+    uint64_t header_swapped;
+    uint64_t at_buffer_start;      /* packets whose header was at offset 0 */
+    uint64_t descriptor_wraps;     /* packets that continued from offset 0xffc to 0 */
+    uint64_t cip_wire, cip_swapped, cip_bad;      /* data packets' CIP: ok as written / ok byte-reversed / neither */
+    uint64_t dif_ok_wire, dif_ok_swapped;          /* DV: first DIF block ID valid as written / byte-reversed */
+    uint64_t run_clear;            /* trailers without b31 (run) */
+    uint64_t events[32];           /* xferStatus event codes */
+    uint64_t dbc_breaks;           /* DBC not continuous across data packets (as written) */
+    uint64_t cycle_jumps;          /* timeStamp cycle not +1 from the previous packet (mod 8000) */
+    uint64_t channels;             /* bit n: channel n seen */
+    unsigned tags;                 /* bit n: tag n seen */
+    unsigned len_min, len_max;     /* data packets' dataLength */
+    uint64_t len_hist[4];          /* dataLength 8 / 488 (DV) / 8 + k * 192 (HDV) / other */
+    uint32_t first_header, first_trailer, first_data_header, first_data_trailer;
+    uint8_t first_cip[8];
+} pin_dvcap_raw_stats_t;
+
+typedef void (*pin_dvcap_raw_packet_fn)(void *user, const pin_dvcap_raw_packet_t *p);
+
+typedef struct {
+    pin_dvcap_raw_stats_t st;
+    pin_dvcap_raw_packet_fn on_packet;
+    void *user;
+    /* state */
+    int state;                     /* 0 header, 1 payload, 2 trailer */
+    int have_off;
+    uint32_t next_off;
+    pin_dvcap_raw_packet_t cur;
+    unsigned need;                 /* payload quadlets still to come */
+    uint8_t buf[PIN_DVCAP_RAW_MAX_LEN + 4];
+    unsigned nbuf;
+    int have_prev_dbc, have_prev_cycle;
+    unsigned prev_dbc_next, prev_cycle;
+    uint32_t pkt_first_off;
+} pin_dvcap_raw_t;
+
+void pin_dvcap_raw_init(pin_dvcap_raw_t *d, pin_dvcap_raw_packet_fn fn, void *user);
+/* One raw IR write: off = offset in the 4 KB raw buffer, q = the quadlet (AD[7:0] = its low byte). */
+void pin_dvcap_raw_feed(pin_dvcap_raw_t *d, uint32_t off, uint32_t q);
+/* Events were lost (a stream-0 loss): the packet in progress ends truncated, the next header is searched. */
+void pin_dvcap_raw_gap(pin_dvcap_raw_t *d);
+/* End: a packet in progress is delivered truncated. */
+void pin_dvcap_raw_finish(pin_dvcap_raw_t *d);
+
+/* The answers to the open questions from the counters, as text lines. Returns 1 if the layout is as
+ * phase2-dv-capture.md section 2.3 assumes (headers parse unswapped, CIPs in wire order, trailers
+ * with run set, ack_complete on every packet), 0 if anything differs. */
+int pin_dvcap_raw_report(FILE *fp, const pin_dvcap_raw_stats_t *s);
+
+/* One packet as a line (header, trailer, CIP, first payload bytes). */
+void pin_dvcap_raw_packet_print(FILE *fp, const pin_dvcap_raw_packet_t *p);
+
+/* OHCI event code name ("ack_complete", "evt_overrun", ...; "?" if reserved). */
+const char *pin_dvcap_event_name(unsigned code);
+
+/* --- the raw dump file (text): "# ..." comment lines, "OFF DATA" (3 + 8 hex digits) per quadlet,
+ * "gap" where events were lost. */
+void pin_dvcap_dump_quadlet(FILE *fp, uint32_t off, uint32_t q);
+void pin_dvcap_dump_gap(FILE *fp);
+/* A dump line: 1 = a quadlet (*off, *q), 2 = a gap, 0 = comment / blank, -1 = not a dump line. */
+int pin_dvcap_dump_parse(const char *line, uint32_t *off, uint32_t *q);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* PIN_DVCAP_H */

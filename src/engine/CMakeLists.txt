@@ -161,3 +161,9 @@ target_sources(pinnacle_engine_pure PRIVATE pin_acapout.c)
 if(PIN_BUILD_TESTS)
     pinnacle_engine_test(test_pin_acapout)
 endif()
+
+# fw-dv-capture's pure parts (MarvinFpgaTool): IR channel, capture summary, raw IR decoder + dump file
+target_sources(pinnacle_engine_pure PRIVATE pin_dvcap.c)
+if(PIN_BUILD_TESTS)
+    pinnacle_engine_test(test_pin_dvcap)
+endif()
