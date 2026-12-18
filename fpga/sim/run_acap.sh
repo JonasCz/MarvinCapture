@@ -41,7 +41,7 @@ bench() {
     # shellcheck disable=SC2086
     if python3 "$here/check_acap.py" "$d" $cargs > "$d/check.txt" 2>&1; then result "$n" 0
     else head -20 "$d/check.txt"; result "$n" 1; fi
-    grep -E "^  (lines|fields|lines_dropped|chunks|raw_gaps|audio_blocks|audio_gaps|pkt_drops3|pkt_drops4|flagged_..):" "$d/check.txt" | tr '\n' ' ' | sed 's/^/     /'; echo
+    grep -E "^  (records|lines|stubs|synth|vdrop|records_dropped|raw_records|samples|samples_lost|pkt_drops|flagged_..):" "$d/check.txt" | tr '\n' ' ' | sed 's/^/     /'; echo
 }
 
 # stimulus files: a path without spaces (they travel in vvp plusargs and word-split checker args)
@@ -56,7 +56,7 @@ else AUD=""; AUDC=""; echo "note: no WAV, codec model sends a counter"; fi
 
 # 1. generator (PAL), defaults, invalid codec slots
 bench gen "" "+mode=02 +run=45000 +inv=500 $AUD" "--gen pal --inv 500 $AUDC"
-# 2. raw S-Video bars, both bytes of each pair (27 MB/s)
+# 2. raw S-Video bars, both bytes of each pair (27 MB/s), 432-pair records
 if [ -f "$U8" ]; then
     [ -f "$S/raw.bin" ] || python3 "$here/gen_acap_stim.py" raw "$U8" 1600000000 1600000 "$S/raw.bin"
     bench raw "" "+stim=$S/raw.bin +mode=01 +run=40000 $AUD" "--stim $S/raw.bin --raw $AUDC"
@@ -68,19 +68,19 @@ if [ -f "$U8" ]; then
     bench raw_deci30 "-Ptb_acap.IFCLK_MHZ=30 -Ptb_acap.HOST_CYC=300" "+stim=$S/raw.bin +mode=19 +run=25000 $AUD" \
         "--stim $S/raw.bin --raw --deci --keep2 $AUDC"
 fi
-# 4. BT.656 from real frames with injected faults; one host stall (whole lines dropped, counted)
+# 4. BT.656 from real frames with injected faults; one host stall (video dropped, audio stubs go on)
 if [ -f "$AVI" ]; then
     [ -f "$S/bt656.bin" ] || python3 "$here/gen_acap_stim.py" bt656 "$AVI" 40 3 "$S/bt656.bin" --faults
-    bench bt656 "" "+stim=$S/bt656.bin +run=100000 +stall_at=70000 +stall=1500 $AUD" \
-        "--stim $S/bt656.bin --faults --expect-drops $AUDC"
-    # 5. the same at 30 MHz IFCLK (vendor-firmware clock), no stall. (With +seg=1440, one record per
-    #    line, the 2 KB FIFO drops every other line: measured 416 of ~834; acap-image.md section 2.1.)
-    bench bt656_30 "-Ptb_acap.IFCLK_MHZ=30 -Ptb_acap.HOST_CYC=300" "+stim=$S/bt656.bin +run=75000 $AUD" \
-        "--stim $S/bt656.bin --faults $AUDC"
+    bench bt656 "" "+stim=$S/bt656.bin +run=100000 +stall_at=70000 +stall=3000 $AUD" \
+        "--stim $S/bt656.bin --faults --expect-vdrop $AUDC"
+    # 5. one frame at 30 MHz IFCLK, then the source stops (VPO 0x80): synthetic lines, audio goes on
+    [ -f "$S/bt656_1.bin" ] || python3 "$here/gen_acap_stim.py" bt656 "$AVI" 40 1 "$S/bt656_1.bin"
+    bench bt656_30_synth "-Ptb_acap.IFCLK_MHZ=30 -Ptb_acap.HOST_CYC=300" "+stim=$S/bt656_1.bin +run=50000 $AUD" \
+        "--stim $S/bt656_1.bin --synth $AUDC"
 else summary="$summary
 SKIP  bt656 (no $AVI)"; fi
-# 6. generator NTSC, 360-byte segments, 60-sample audio blocks, restart mid-stream (two sessions)
-bench gen_ntsc "" "+mode=06 +seg=360 +nblk=60 +run=40000 +restart=20000 $AUD" "--gen ntsc --seg 360 --nblk 60 $AUDC"
+# 6. generator NTSC (858 pairs per line), restart mid-stream (two sessions)
+bench gen_ntsc "" "+mode=06 +lpairs=858 +run=40000 +restart=20000 $AUD" "--gen ntsc --lpairs 858 $AUDC"
 
 echo "$summary"
 if [ $fail -ne 0 ]; then echo "SIM FAIL"; exit 1; fi

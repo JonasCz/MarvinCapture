@@ -1,64 +1,65 @@
-// acap_llc: the LLC side of acap (docs/handoff/acap-image.md section 4). BT.656 parser or raw
-// sampler, writing 18-bit words into the clock-crossing FIFO (afifo):
+// acap_llc: the LLC side of acap, format version 2 (docs/handoff/acap-image.md sections 1, 2, 4).
+// BT.656 parser or raw sampler, cutting the LLC time line into line periods and writing 18-bit
+// words into the clock-crossing FIFO (afifo):
 //
 //   [17:16] 00 data pair (b15:8 first byte, b7:0 second)    01 single data byte (b7:0)
 //           10 control: b15:8 code, b7:0 argument           11 parameter (16 bits)
-//   codes:  1 LINE   arg b0 F, b1 V, b2 PROT(SAV); 1 parameter: line in field (b10:0, 0x7ff unknown)
-//           2 END    arg = line flags known here: b2 NOEAV, b3 PROT (the line's EAV or SAV),
-//                    b4 FVCHG (F/V of the SAV differ from the line's own EAV, which precedes it), b6 LOST
-//           3 FIELD  arg b0 F, b1 V, b3 first field start; parameters: vt[15:0], vt[31:16],
-//                    lines in the previous field
-//           4 RAWSYNC parameters vt[15:0], vt[31:16]: data resumes at pair vt + 2
+//   codes:  1 BND  a line period starts. arg b0 F, b1 V, b2 PROT (its EAV), b3 SYNTH (made by the
+//                  timer: no EAV), b4 FSTART (F changed), b5 RESYNC (first EAV after synthetic
+//                  lines), b6 line number known, b7 RAW. BT.656: one parameter follows: the line
+//                  number (b10:0). Raw: no parameter; b2 then means "data of the previous period
+//                  lost" (LOST).
+//           2 END  (BT.656) the flags of the period that ends: b2 NOEAV, b3 PROT, b4 FVCHG, b6 LOST
 //
-// Byte counter bc counts every byte at the input stage since reset; vt = bc >> 1 (LLC/2 pairs, the
-// rawcap time base). FIELD's vt = the pair of the EAV's XY byte. Data uses at most every other
-// cycle; control words go out in the cycles without a data word. Data is written only while the
-// FIFO has room for 8 more words (the rest is kept for control words); when data finds no room the
-// line ends LOST, and new lines start only once the FIFO is below a quarter.
+// BT.656: a period starts at an EAV, or after line_pairs + 32 pairs without one (synthetic line);
+// data = the bytes between the period's SAV and the next EAV (a second SAV or the timer ends them:
+// NOEAV). Raw: a period is raw_pairs pairs, counted from the stream start (the BND goes into the free
+// cycle before the period's first data word). Data uses at most every other cycle; control words go
+// out in the cycles without data. Data is written only while the FIFO has room for 8 more words;
+// when data finds no room the period's data ends (LOST), and data starts again only in a period that
+// begins with the FIFO below a quarter.
 module acap_llc #(parameter integer CDC_AW = 8) (
     input  wire        clk,
-    input  wire        arst,           // async: video side off
+    input  wire        arst,           // async: streams off
     input  wire [7:0]  vpo,            // from the IOE input register
-    input  wire        m_raw,          // quasi-static mode bits (synchronised here)
+    input  wire        m_raw,          // quasi-static (synchronised here)
     input  wire        m_test,
     input  wire        m_ntsc,
     input  wire        m_deci,
     input  wire        m_keep2,
+    input  wire [10:0] line_pairs,     // quasi-static
+    input  wire [9:0]  raw_pairs,      // quasi-static, even
     // FIFO write port
     output reg         w_en,
     output reg  [17:0] w_data,
     input  wire [CDC_AW:0] w_used,
-    input  wire        w_rst,          // the FIFO's write side is in reset
-    // to the BIT_CLK domain (audio stamps)
-    output reg  [15:0] vt_gray,        // low 16 bits of vt, Gray code (audio stamps)
+    input  wire        w_rst,
     output wire        alive            // LLC / 512 (for the "LLC running" detector)
 );
     localparam integer DEPTH = 1 << CDC_AW;
 
-    // reset: async assert, sync release
     reg [1:0] rs;
     always @(posedge clk or posedge arst)
         if (arst) rs <= 2'b11; else rs <= {rs[0], 1'b0};
     wire rst = rs[1] || w_rst;
 
-    // quasi-static mode bits
-    reg [4:0] ms1, ms2;
-    always @(posedge clk) begin ms1 <= {m_keep2, m_deci, m_ntsc, m_test, m_raw}; ms2 <= ms1; end
+    reg [4:0]  ms1, ms2;
+    reg [10:0] lp1, lp2;
+    reg [9:0]  rp1, rp2;
+    always @(posedge clk) begin
+        ms1 <= {m_keep2, m_deci, m_ntsc, m_test, m_raw}; ms2 <= ms1;
+        lp1 <= line_pairs; lp2 <= lp1;
+        rp1 <= raw_pairs;  rp2 <= rp1;
+    end
     wire raw = ms2[0], test = ms2[1], ntsc = ms2[2], deci = ms2[3], keep2 = ms2[4];
 
-
-    // input byte
     wire [7:0] gq;
     acap_gen656 u_gen (.clk(clk), .rst(rst || !test), .ntsc(ntsc), .q(gq));
     wire [7:0] b_in = test ? gq : vpo;
 
-    reg [32:0] bc;                         // byte index of b_in
-    wire [31:0] vt = bc[32:1];
+    reg [8:0] bc;                           // byte counter: bc[0] = byte of the pair
+    always @(posedge clk) if (rst) bc <= 9'd0; else bc <= bc + 9'd1;
     assign alive = bc[8];
-    always @(posedge clk) begin
-        if (rst) bc <= 33'd0; else bc <= bc + 33'd1;
-        vt_gray <= vt[15:0] ^ (vt[15:0] >> 1);
-    end
 
     wire room_data = w_used < DEPTH - 8;
     wire room_ctl  = w_used < DEPTH - 1;
@@ -66,8 +67,8 @@ module acap_llc #(parameter integer CDC_AW = 8) (
 
     // ------------------------------------------------------------ BT.656 parser
     reg [7:0] h0, h1, h2, h3, h4;
-    reg       a0, a1, a2, a3, a4;          // tag: byte is active-line data
-    reg       act;
+    reg       a0, a1, a2, a3, a4;           // tag: byte is line data
+    reg       act;                          // data of this period flowing
     wire      code = (h3 == 8'hff) && (h2 == 8'h00) && (h1 == 8'h00) && !raw;
     wire      cf = h0[6], cv = h0[5], chh = h0[4];
     wire      prot_ok = h0[7] && (h0[3] == (cv ^ chh)) && (h0[2] == (cf ^ chh)) &&
@@ -75,201 +76,172 @@ module acap_llc #(parameter integer CDC_AW = 8) (
     wire      eav = code && chh;
     wire      sav = code && !chh;
 
-    reg [10:0] lcnt;                       // line in field (EAVs since the field start)
-    reg        lknown, fknown, fprev, ffirst;
-    reg [10:0] dcnt;                       // data bytes of the current line
-    reg        l_f, l_v, l_prot, l_lost, skipping;
-    reg        e_f, e_v, e_prot, l_fvc;              // F/V/protection of the last EAV (it starts the line)
-    reg [7:0]  e_flags;                    // END argument being built
+    reg [10:0] lcnt;                        // line in field
+    reg        lknown, fknown, fprev, synth_run;
+    reg [1:0]  synth_n;                     // synthetic lines in a row (saturating)
+    reg        e_f, e_v, e_prot;            // this period's EAV
+    reg        had_sav, l_prot, l_fvc, l_lost, l_noeav, skipping;
+    reg [10:0] pt;                          // pairs since the period started
     reg        pf_have;
     reg [7:0]  pf_b;
 
-    // sequencer
-    localparam Q_IDLE = 4'd0, Q_W1 = 4'd1, Q_FL = 4'd2, Q_END = 4'd3, Q_FLD = 4'd4, Q_P1 = 4'd5,
-               Q_P2 = 4'd6, Q_P3 = 4'd7, Q_LINE = 4'd8, Q_LP = 4'd9, Q_RS = 4'd10, Q_RP1 = 4'd11,
-               Q_RP2 = 4'd12;
-    reg [3:0]  q;
-    reg        fld_pend;
-    reg [7:0]  fld_arg;
-    reg [31:0] pv;                         // FIELD's vt (BT.656) or RAWSYNC's resume pair (raw)
-    reg [15:0] fld_lines;
-    reg [7:0]  line_arg;
-    reg [10:0] line_no;
-    reg        end_pend;                   // an END (e_flags) is to be sent by the sequence
+    // line timer (BT.656): no EAV for line_pairs + 32 pairs
+    wire       pair_end = bc[0];
+    wire       tmo = !raw && pair_end && (pt == lp2 + 11'd31);
 
-    // data word of this cycle (BT.656: from the pair former; raw: from the sampler)
+    // sequencer: END, BND, line number
+    localparam Q_IDLE = 3'd0, Q_W1 = 3'd1, Q_FL = 3'd2, Q_END = 3'd3, Q_BND = 3'd4, Q_P = 3'd5;
+    reg [2:0]  q;
+    reg [7:0]  e_flags, b_arg;
+    reg [10:0] b_no;
+
+    // raw
+    reg [9:0]  rcnt;                        // pair in the period
+    reg        r_have, r_lost, r_bnd, r_plost;  // r_bnd: a BND that could not go out at once
+    reg [7:0]  r_b;
+    wire       r_first = !bc[0] && rcnt == 10'd0;   // first byte of a period's first pair
+
+    // data word of this cycle
     reg        d_push;
     reg [17:0] d_word;
-
-    // raw sampler state
-    reg        r_sync;                     // waiting to (re)send RAWSYNC; data not written
-    reg        r_wait;                     // RAWSYNC sent: data resumes at pair r_resume
-    reg        r_have;
-    reg [7:0]  r_b;
-
-    // raw data flows once the pair announced by RAWSYNC begins (equality: no wrap problem)
-    reg  [1:0] r_ps;                       // pair starts seen since RAWSYNC (data resumes at the 2nd)
-    wire       r_go   = !r_sync && (!r_wait || (r_ps == 2'd1 && !bc[0]));
-    wire       out_b  = a4;                // h4 is active data this cycle
-    wire [10:0] dcnt_nx = dcnt + 11'd1;
-    wire       noeav = act && out_b && (dcnt == 11'd2047);   // 2048-byte limit
-
+    wire       out_b = a4;
+    wire       r_keep = deci ? (bc[0] == keep2) : 1'b1;
     always @(*) begin
         d_push = 1'b0; d_word = 18'd0;
         if (!raw) begin
             if (out_b && pf_have && !l_lost && room_data) begin d_push = 1'b1; d_word = {2'b00, pf_b, h4}; end
-        end else if (r_go) begin
-            if (!deci) begin
-                if (bc[0] && r_have) begin d_push = 1'b1; d_word = {2'b00, r_b, b_in}; end
-            end else if (bc[0] == keep2 && r_have) begin
-                d_push = 1'b1; d_word = {2'b00, r_b, b_in};
-            end
+        end else if (!r_lost && r_have && r_keep && (deci || bc[0]) && room_data && !r_bnd) begin
+            d_push = 1'b1; d_word = {2'b00, r_b, b_in};
         end
     end
-    wire d_want = !raw ? (out_b && pf_have && !l_lost) :
-                  (r_go && (deci ? (bc[0] == keep2) : bc[0]) && r_have);
-    wire d_fail = d_want && !room_data;
+    wire d_fail = !raw ? (out_b && pf_have && !l_lost && !room_data)
+                       : (!r_lost && r_have && r_keep && (deci || bc[0]) && (!room_data || r_bnd));
 
-    // control word of the sequencer
+    // control word of this cycle
     reg        c_push;
     reg [17:0] c_word;
     always @(*) begin
         c_push = 1'b0; c_word = 18'd0;
-        case (q)
-        Q_FL:   if (pf_have) begin c_push = 1'b1; c_word = {2'b01, 8'h00, pf_b}; end
-        Q_END:  begin c_push = 1'b1; c_word = {2'b10, 8'd2, e_flags}; end
-        Q_FLD:  begin c_push = 1'b1; c_word = {2'b10, 8'd3, fld_arg}; end
-        Q_P1:   begin c_push = 1'b1; c_word = {2'b11, pv[15:0]}; end
-        Q_P2:   begin c_push = 1'b1; c_word = {2'b11, pv[31:16]}; end
-        Q_P3:   begin c_push = 1'b1; c_word = {2'b11, fld_lines}; end
-        Q_LINE: begin c_push = 1'b1; c_word = {2'b10, 8'd1, line_arg}; end
-        Q_LP:   begin c_push = 1'b1; c_word = {2'b11, 5'd0, line_no}; end
-        Q_RS:   if (below_q) begin c_push = 1'b1; c_word = {2'b10, 8'd4, 8'd0}; end
-        Q_RP1:  begin c_push = 1'b1; c_word = {2'b11, pv[15:0]}; end
-        Q_RP2:  begin c_push = 1'b1; c_word = {2'b11, pv[31:16]}; end
+        if (raw) begin
+            if (r_first || r_bnd) begin
+                c_push = 1'b1; c_word = {2'b10, 8'd1, 1'b1, 4'd0, r_first ? r_lost : r_plost, 2'b00};
+            end
+        end else case (q)
+        Q_FL:  if (pf_have) begin c_push = 1'b1; c_word = {2'b01, 8'h00, pf_b}; end
+        Q_END: begin c_push = 1'b1; c_word = {2'b10, 8'd2, e_flags}; end
+        Q_BND: begin c_push = 1'b1; c_word = {2'b10, 8'd1, b_arg}; end
+        Q_P:   begin c_push = 1'b1; c_word = {2'b11, 5'd0, b_no}; end
         default: ;
         endcase
     end
-    wire c_go = c_push && !d_push && room_ctl;     // the control word is written this cycle
+    wire c_go = c_push && !d_push && room_ctl;
 
     always @(posedge clk) begin
-        w_en <= 1'b0;
-        if (d_push) begin w_en <= 1'b1; w_data <= d_word; end
+        w_en <= 1'b0;                        // nothing from a reset cycle (no ghost word at the release)
+        if (rst) ;
+        else if (d_push) begin w_en <= 1'b1; w_data <= d_word; end
         else if (c_go) begin w_en <= 1'b1; w_data <= c_word; end
     end
+
+    // a period boundary (BT.656): an EAV, or the timer
+    wire bnd = eav || tmo;
 
     always @(posedge clk) begin
         if (rst) begin
             h0 <= 8'h80; h1 <= 8'h80; h2 <= 8'h80; h3 <= 8'h80; h4 <= 8'h80;
             a0 <= 1'b0; a1 <= 1'b0; a2 <= 1'b0; a3 <= 1'b0; a4 <= 1'b0; act <= 1'b0;
-            lcnt <= 11'd0; lknown <= 1'b0; fknown <= 1'b0; ffirst <= 1'b1; e_prot <= 1'b0; e_f <= 1'b0; e_v <= 1'b0;
-            dcnt <= 11'd0; l_lost <= 1'b0; skipping <= 1'b0; pf_have <= 1'b0;
-            q <= raw ? Q_RS : Q_IDLE; fld_pend <= 1'b0;
-            r_sync <= 1'b1; r_wait <= 1'b0; r_have <= 1'b0;
+            lcnt <= 11'd0; lknown <= 1'b0; fknown <= 1'b0; synth_run <= 1'b0; synth_n <= 2'd0;
+            e_f <= 1'b0; e_v <= 1'b0; e_prot <= 1'b0; had_sav <= 1'b1; skipping <= 1'b0;
+            l_prot <= 1'b0; l_fvc <= 1'b0; l_lost <= 1'b0; l_noeav <= 1'b0;
+            pf_have <= 1'b0; pt <= 11'd0; q <= Q_IDLE;
+            rcnt <= 10'd0; r_have <= 1'b0; r_lost <= 1'b0; r_bnd <= 1'b0;
         end else if (!raw) begin
             // ---------------- BT.656
             h0 <= b_in; h1 <= h0; h2 <= h1; h3 <= h2; h4 <= h3;
-            a1 <= a0 && !eav && !sav && !noeav;
-            a2 <= a1 && !eav && !sav && !noeav;
-            a3 <= a2 && !eav && !sav && !noeav;
-            a4 <= a3 && !eav && !sav && !noeav;
-            // pair former (h4 / a4 = output byte)
-            if (out_b && !noeav) begin
-                dcnt <= dcnt_nx;
+            a1 <= a0 && !bnd && !sav;
+            a2 <= a1 && !bnd && !sav;
+            a3 <= a2 && !bnd && !sav;
+            a4 <= a3 && !bnd && !sav;
+            if (pair_end) pt <= pt + 11'd1;
+            // pair former (h4 / a4 = the data byte leaving the delay line)
+            if (out_b) begin
                 if (d_fail) l_lost <= 1'b1;
                 if (!l_lost && !d_fail) begin
                     if (pf_have) pf_have <= 1'b0; else begin pf_have <= 1'b1; pf_b <= h4; end
                 end
             end
             if (q == Q_FL && c_go) pf_have <= 1'b0;
-            if (noeav) begin
-                // the line ran 2048 bytes without an EAV: end it
-                act <= 1'b0; a0 <= 1'b0;
-                e_flags <= {1'b0, l_lost, 1'b0, 1'b0, l_prot, 1'b1, 2'b00};
+            if (bnd && q == Q_IDLE) begin
+                // the period that ends: its flags; the new one: F/V, number, flags
+                e_flags <= {1'b0, l_lost || (skipping && !had_sav), 1'b0, l_fvc, l_prot, l_noeav || (act && tmo), 2'b00};
+                a0 <= 1'b0; act <= 1'b0; pt <= 11'd0; had_sav <= 1'b0; l_lost <= 1'b0; l_noeav <= 1'b0;
                 if (l_lost) skipping <= 1'b1;
-                q <= Q_W1;
-            end else if (eav) begin
-                a0 <= 1'b0; act <= 1'b0;
-                if (act) begin
-                    e_flags <= {1'b0, l_lost, 1'b0, l_fvc, l_prot, 1'b0, 2'b00};
-                    if (l_lost) skipping <= 1'b1;
-                end
-                // line / field counting
-                if (prot_ok) begin
-                    if (fknown && cf != fprev) begin
-                        fld_pend <= 1'b1;
-                        fld_arg <= {4'd0, ffirst, 1'b0, cv, cf};
-                        pv <= vt;                  // the pair after the XY's (a constant offset)
-                        fld_lines <= ffirst ? 16'd0 : {5'd0, lcnt} + 16'd1;
-                        ffirst <= 1'b0;
+                if (eav) begin
+                    e_f <= cf; e_v <= cv; e_prot <= !prot_ok; l_prot <= !prot_ok; l_fvc <= 1'b0;
+                    synth_run <= 1'b0;
+                    synth_n <= 2'd0;
+                    if (synth_run && synth_n[1]) begin
+                        // the first EAV after 2+ synthetic lines: line numbers unknown until the next F
+                        // change (one synthetic line just stands in for one missed EAV: counting goes on)
+                        lknown <= 1'b0;
+                        b_no <= 11'h7ff;
+                        b_arg <= {1'b0, 1'b0, 1'b1, 1'b0, 1'b0, !prot_ok, cv, cf};
+                    end else if (prot_ok && fknown && cf != fprev) begin
                         lcnt <= 11'd0; lknown <= 1'b1;
-                    end else if (lcnt != 11'h7fe)
-                        lcnt <= lcnt + 11'd1;
-                    fprev <= cf; fknown <= 1'b1;
-                end else if (lcnt != 11'h7fe)
-                    lcnt <= lcnt + 11'd1;
-                e_f <= cf; e_v <= cv; e_prot <= !prot_ok;
-                // end sequence: wait, flush, END (if a line was open), FIELD (if F changed)
-                if (act || (prot_ok && fknown && cf != fprev)) q <= Q_W1;
+                        b_no <= 11'd0;
+                        b_arg <= {1'b0, 1'b1, synth_run, 1'b1, 1'b0, !prot_ok, cv, cf};
+                    end else begin
+                        if (lcnt != 11'h7fe) lcnt <= lcnt + 11'd1;
+                        b_no <= lknown ? lcnt + 11'd1 : 11'h7ff;
+                        b_arg <= {1'b0, lknown, synth_run, 1'b0, 1'b0, !prot_ok, cv, cf};
+                    end
+                    if (prot_ok) begin fprev <= cf; fknown <= 1'b1; end
+                end else begin
+                    // synthetic line: F/V as before, the count goes on
+                    synth_run <= 1'b1; l_prot <= 1'b0; l_fvc <= 1'b0;
+                    if (synth_n != 2'd3) synth_n <= synth_n + 2'd1;
+                    if (lcnt != 11'h7fe) lcnt <= lcnt + 11'd1;
+                    b_no <= lknown ? lcnt + 11'd1 : 11'h7ff;
+                    b_arg <= {1'b0, lknown, 1'b0, 1'b0, 1'b1, 1'b0, e_v, e_f};
+                end
+                q <= Q_W1;
             end else if (sav) begin
                 if (act) begin
-                    // SAV without an EAV: end the open line, skip this one
-                    act <= 1'b0; a0 <= 1'b0;
-                    e_flags <= {1'b0, l_lost, 1'b0, l_fvc, l_prot, 1'b1, 2'b00};
-                    if (l_lost) skipping <= 1'b1;
-                    q <= Q_W1;
-                end else if (q == Q_IDLE && !(skipping && !below_q) && room_ctl) begin
-                    act <= 1'b1; a0 <= 1'b1;
-                    l_f <= cf; l_v <= cv; l_prot <= !prot_ok || e_prot; l_lost <= 1'b0; dcnt <= 11'd0;
+                    // a second SAV in the period (EAV missing): the data ends here
+                    act <= 1'b0; a0 <= 1'b0; l_noeav <= 1'b1;
+                end else if (!had_sav && !(skipping && !below_q)) begin
+                    act <= 1'b1; a0 <= 1'b1; had_sav <= 1'b1; skipping <= 1'b0;
+                    l_prot <= l_prot || !prot_ok;
                     l_fvc <= (cf != e_f) || (cv != e_v);
-                    skipping <= 1'b0;
-                    line_arg <= {5'd0, !prot_ok || e_prot, cv, cf};
-                    line_no <= lknown ? lcnt : 11'h7ff;
-                    q <= Q_LINE;
-                end else
-                    a0 <= 1'b0;
+                end else begin
+                    a0 <= 1'b0; had_sav <= 1'b1;
+                end
             end else
                 a0 <= act;
-            // sequencer
             case (q)
-            Q_W1:   q <= Q_FL;
-            Q_FL:   if (!pf_have || c_go) q <= (end_pend ? Q_END : (fld_pend ? Q_FLD : Q_IDLE));
-            Q_END:  if (c_go) q <= fld_pend ? Q_FLD : Q_IDLE;
-            Q_FLD:  if (c_go) q <= Q_P1;
-            Q_P1:   if (c_go) q <= Q_P2;
-            Q_P2:   if (c_go) q <= Q_P3;
-            Q_P3:   if (c_go) begin q <= Q_IDLE; fld_pend <= 1'b0; end
-            Q_LINE: if (c_go) q <= Q_LP;
-            Q_LP:   if (c_go) q <= Q_IDLE;
-            default: if (q != Q_IDLE) q <= Q_IDLE;
+            Q_W1:  q <= Q_FL;
+            Q_FL:  if (!pf_have || c_go) q <= Q_END;
+            Q_END: if (c_go) q <= Q_BND;
+            Q_BND: if (c_go) q <= Q_P;
+            Q_P:   if (c_go) q <= Q_IDLE;
+            default: ;                       // Q_IDLE (a boundary above may have started the sequence)
             endcase
         end else begin
-            // ---------------- raw
-            if (r_go) r_wait <= 1'b0;
-            if (r_wait && !bc[0] && r_ps != 2'd2) r_ps <= r_ps + 2'd1;
+            // ---------------- raw: periods of raw_pairs pairs
+            if (bc[0]) rcnt <= (rcnt == rp2 - 10'd1) ? 10'd0 : rcnt + 10'd1;
+            if (r_first) begin
+                // a period starts; its BND goes out in this (data-free) cycle
+                if (!c_go) begin r_bnd <= 1'b1; r_plost <= r_lost; end
+                r_lost <= r_lost && !below_q;        // after a loss, data again once the FIFO drained
+            end else if (r_bnd && c_go)
+                r_bnd <= 1'b0;
+            if (d_fail) r_lost <= 1'b1;
             if (d_push) r_have <= 1'b0;
-            else if (r_go && (deci ? (bc[0] == keep2) : !bc[0])) begin
-                // first byte of a word: full mode the pair's first byte; decimated a kept byte
-                if (!deci || !r_have) begin r_have <= 1'b1; r_b <= b_in; end
-            end
-            if (d_fail) begin r_sync <= 1'b1; r_have <= 1'b0; q <= Q_RS; end
-            case (q)
-            Q_RS:  if (c_go) begin pv <= vt; r_wait <= 1'b1; r_ps <= 2'd0; q <= Q_RP1; end
-            Q_RP1: if (c_go) q <= Q_RP2;
-            Q_RP2: if (c_go) begin q <= Q_IDLE; r_sync <= 1'b0; r_have <= 1'b0; end
-            default: ;
-            endcase
+            else if (r_keep && !(deci ? r_have : bc[0])) begin r_have <= 1'b1; r_b <= b_in; end
         end
     end
 
-    // END is sent only when a line was open (e_flags loaded at the same time)
-    always @(posedge clk) begin
-        if (rst) end_pend <= 1'b0;
-        else if (!raw && (noeav || (eav && act) || (sav && act))) end_pend <= 1'b1;
-        else if (q == Q_END && c_go) end_pend <= 1'b0;
-    end
-
     // synthesis translate_off
-    initial begin rs = 2'b11; q = 0; end
+    initial begin rs = 2'b11; q = 0; bc = 0; end
     // synthesis translate_on
 endmodule

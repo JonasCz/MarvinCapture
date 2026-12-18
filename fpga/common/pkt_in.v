@@ -40,7 +40,8 @@ module pkt_in #(
     parameter [3:0]        DESIGN_ID = 4'he,
     parameter [3:0]        FMT_VER   = 4'h1,
     parameter integer      FLUSH     = 30000,       // 1 ms at 30 MHz
-    parameter integer      SETTLE    = 8
+    parameter integer      SETTLE    = 8,
+    parameter integer      PATCH     = 0            // rec_fifo PATCH variant (p_off / p_clen used)
 ) (
     input  wire            clk,
     input  wire            rst,
@@ -68,6 +69,8 @@ module pkt_in #(
     output wire [N-1:0]    p_ok,
     input  wire [N-1:0]    p_en,
     input  wire [8*N-1:0]  p_data,
+    input  wire [13*N-1:0] p_off,          // PATCH only (leave unconnected otherwise)
+    input  wire [13*N-1:0] p_clen,         // PATCH only
     input  wire [N-1:0]    p_commit,
     input  wire [N-1:0]    p_abort,
     // status
@@ -101,7 +104,7 @@ module pkt_in #(
 
     // ------------------------------------------------------------ per-stream blocks
     wire [N-1:0]    ready;
-    wire [12*N-1:0] avail_b;
+    wire [13*N-1:0] avail_b;               // 13 bits: a 4 KB FIFO (AW = 12) can hold 4096
     wire [8*N-1:0]  q_b;
     wire [32*N-1:0] seq_b;
     wire [6*N-1:0]  dcnt_b;
@@ -116,10 +119,11 @@ module pkt_in #(
         wire        pop = popping && (cur == i);
         wire        me_start = start && (sel == i);
 
-        rec_fifo #(.AW(AW)) u_fifo (
+        rec_fifo #(.AW(AW), .PATCH(PATCH)) u_fifo (
             .clk(clk), .clr(clr),
             .wr_start(p_start[i]), .wr_len(p_len[13*i+12:13*i]), .wr_ok(p_ok[i]),
             .wr_en(p_en[i]), .wr_data(p_data[8*i+7:8*i]),
+            .wr_off(p_off[13*i+12:13*i]), .wr_clen(p_clen[13*i+12:13*i]),
             .wr_commit(p_commit[i]), .wr_abort(p_abort[i]), .drop(p_drop[i]), .open(),
             .rd_avail(avail), .rd_pop(pop), .rd_q(q));
 
@@ -167,7 +171,7 @@ module pkt_in #(
             (pst == 2'd1) ? ((t1 < 13'd500) ? t1[9:0] : 10'h3ff) :
                             ((rem < 12'd500) ? rem[9:0] : 10'h3ff);
 
-        assign avail_b[12*i+11:12*i] = avail;
+        assign avail_b[13*i+12:13*i] = avail;
         assign q_b[8*i+7:8*i]        = q;
         assign seq_b[32*i+31:32*i]   = seq;
         assign dcnt_b[6*i+5:6*i]     = dcnt;
@@ -186,7 +190,7 @@ module pkt_in #(
     wire   one_ep = single_ep || adr_force;
     assign start = (st == S_SEL) && (sc == 4'd0) && any && !full_r && !(one_ep && ep_now);
 
-    wire [11:0] s_avail = avail_b[12*sel +: 12];
+    wire [12:0] s_avail = avail_b[13*sel +: 13];
     wire [31:0] s_seq   = seq_b[32*sel +: 32];
     wire [5:0]  s_dcnt  = dcnt_b[6*sel +: 6];
     wire [9:0]  s_off   = off_b[10*sel +: 10];
@@ -230,7 +234,7 @@ module pkt_in #(
                         DESIGN_ID, FMT_VER,
                         s_seq[7:0], s_seq[15:8], s_seq[23:16], s_seq[31:24],
                         s_off[7:0], s_dcnt, s_off[9:8]};
-                budget <= (s_avail >= 12'd500) ? 9'd500 : s_avail[8:0];
+                budget <= (s_avail >= 13'd500) ? 9'd500 : s_avail[8:0];
                 k <= 10'd0;
                 st <= S_PKT;
             end else if (any && full_r && !one_ep) begin

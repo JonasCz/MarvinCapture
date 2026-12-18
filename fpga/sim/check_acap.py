@@ -1,19 +1,20 @@
 #!/usr/bin/env python3
-"""Check an acap simulation (tb_acap.v) against a reference model of docs/handoff/acap-image.md.
+"""Check an acap simulation (tb_acap.v) against a reference model of docs/handoff/acap-image.md,
+format version 2 (one record per line period, with that period's audio).
 
 usage: check_acap.py DIR [--stim FILE | --gen pal|ntsc] [--audio FILE] [--raw] [--deci] [--keep2]
-                     [--line N] [--seg N] [--nblk N] [--chunk16 N] [--inv N] [--expect-drops]
-                     [--faults]
+                     [--line N] [--lpairs N] [--rawp N] [--inv N] [--expect-vdrop] [--faults] [--synth]
   DIR holds packets.txt and tb.txt. The stimulus is the VPO byte file (BT.656 or raw), or the
   internal generator's raster (--gen) recomputed here.
 
-Checks: every packet (length, CRC, design id 2, stream type, sequence merge of EP2/EP6 without gaps,
-first flag, offsets, pads only at the end); records reassembled per stream; video: every line record
-against the reference line (data, F/V, line number, flags, segment layout and lengths), missing lines
-== the drop counts in byte 3 and the registers, field records (F, counter, lines in the previous
-field, vt at a constant offset from the stimulus position of the EAV); raw: every chunk against the
-stimulus at its vt, vt continuity; audio: sample index continuity, every sample against the codec
-model's input, invalid-slot flags, vt stamps 281.25 pairs per sample. Exit 0 = pass.
+Checks: every packet (length, CRC, design id 2, stream type 3, sequence merge of EP2/EP6 without
+gaps, first flag, offsets); records reassembled; every record against the reference period
+sequence (BT.656: EAV-to-EAV periods and synthetic ones after line_pairs + 32 pairs without an EAV;
+raw: fixed periods): flags, line numbers, field counter, payload bytes (truncated / padded),
+line flags; VDROP stubs and dropped records accounted; audio: the sample index runs on exactly
+(gaps only where records are missing), every sample equals the codec model's input at its index,
+invalid-slot flags, and each record's samples belong to its period (index vs period start within
++-2 samples). Exit 0 = pass.
 """
 import sys, zlib, collections
 
@@ -32,6 +33,9 @@ def arg(name, default=None, conv=str):
     return default
 
 
+PAIRS_PER_SAMPLE = 281.25
+
+
 # ------------------------------------------------------------------ packets -> records
 def read_packets(path):
     sess, cur = [], []
@@ -48,7 +52,7 @@ def read_packets(path):
 
 
 def records(pk, stats):
-    per = collections.defaultdict(list)
+    lst = []
     for ep, cyc, d in pk:
         if len(d) != 512:
             err('packet length %d' % len(d)); continue
@@ -56,102 +60,141 @@ def records(pk, stats):
             err('CRC at cycle %d' % cyc); continue
         if d[1] != 0x21:
             err('byte 1 = %02x (design 2, version 1)' % d[1])
-        st = d[0] >> 4
-        if st not in (3, 4):
-            err('stream type %d' % st); continue
-        per[st].append((int.from_bytes(d[2:6], 'little'), ep, d))
-    out = {}
-    for st, lst in per.items():
-        lst.sort(key=lambda t: t[0])
-        recs, buf, drops = [], bytearray(), 0
-        for i, (seq, ep, d) in enumerate(lst):
-            if seq != i:
-                err('stream %d: sequence %d at position %d (gap or duplicate)' % (st, seq, i)); break
-            if bool(d[0] & 2) != (i == 0):
-                err('stream %d: first flag wrong on seq %d' % (st, seq))
-            w = int.from_bytes(d[6:8], 'little')
-            off, dc = w & 0x3ff, w >> 10
-            if bool(d[0] & 1) != (dc != 0):
-                err('stream %d: drop flag / count mismatch seq %d' % (st, seq))
-            drops += dc
-            stats['ep%d' % ep] += 1
-            # the offset must point at the first record boundary in this packet
-            buf_before = len(buf)
-            buf += d[8:508]
-            recs.append((buf_before, off))
-        # parse the record stream
-        pos, recl, bounds = 0, [], set()
-        while pos < len(buf):
-            bounds.add(pos)
-            if buf[pos] == 0:
-                pos += 1; continue
-            if pos + 2 > len(buf):
-                break
-            t, n = buf[pos] >> 4, ((buf[pos] & 15) << 8) | buf[pos + 1]
-            if pos + 2 + n > len(buf):
-                stats['tail_partial_record%d' % st] += 1; break   # cut by streams off: normal
-            recl.append((t, bytes(buf[pos + 2:pos + 2 + n])))
-            pos += 2 + n
-        for start, off in recs:
-            first = next((b - start for b in range(start, start + 500) if b in bounds), 0x3ff)
-            if first != off:
-                err('stream %d: offset field %d, first boundary %d' % (st, off, first)); break
-        # pads only as a run to the end of a packet
-        out[st] = (recl, drops)
-        stats['records%d' % st] = len(recl)
-        stats['pkt_drops%d' % st] = drops
-    return out
+        if d[0] >> 4 != 3:
+            err('stream type %d' % (d[0] >> 4)); continue
+        lst.append((int.from_bytes(d[2:6], 'little'), ep, d))
+        stats['ep%d' % ep] += 1
+    lst.sort(key=lambda t: t[0])
+    buf, starts, drops = bytearray(), [], 0
+    for i, (seq, ep, d) in enumerate(lst):
+        if seq != i:
+            err('sequence %d at position %d' % (seq, i)); break
+        if bool(d[0] & 2) != (i == 0):
+            err('first flag wrong on seq %d' % seq)
+        w = int.from_bytes(d[6:8], 'little')
+        off, dc = w & 0x3ff, w >> 10
+        if bool(d[0] & 1) != (dc != 0):
+            err('drop flag / count mismatch seq %d' % seq)
+        drops += dc
+        starts.append((len(buf), off, dc))
+        buf += d[8:508]
+    pos, recl, bounds, pads = 0, [], {}, set()
+    while pos < len(buf):
+        if buf[pos] == 0:
+            pads.add(pos); pos += 1; continue
+        if pos + 2 > len(buf):
+            break
+        t, n = buf[pos] >> 4, ((buf[pos] & 15) << 8) | buf[pos + 1]
+        if pos + 2 + n > len(buf):
+            stats['tail_partial_record'] += 1; break
+        bounds[pos] = len(recl)
+        recl.append([t, bytes(buf[pos + 2:pos + 2 + n]), 0])
+        pos += 2 + n
+    for start, off, dc in starts:
+        if start + 500 > pos:
+            break                                 # the parse stopped earlier (a record cut at the end)
+        fb = next((b - start for b in range(start, start + 500) if b in bounds or b in pads), 0x3ff)
+        if fb != off:
+            err('offset field %d, first boundary %d' % (off, fb)); break
+        # the drop count belongs before the first record that starts in this packet (or a later one)
+        if dc:
+            nb = next((b for b in range(start, len(buf)) if b in bounds), None)
+            if nb is not None:
+                recl[bounds[nb]][2] += dc
+    stats['pkt_drops'] += drops
+    return recl
 
 
-# ------------------------------------------------------------------ BT.656 reference (acap_llc + acap_vprod)
-def ref656(s, start):
-    """Lines and fields as acap_llc produces them from byte index `start` on."""
-    lines, fields = [], []
-    act = fknown = lknown = False
-    fprev = e_f = e_v = 0
-    e_prot = False
-    lcnt, ffirst = 0, True
+def parse(r):
+    b = r[1]
+    if r[0] != 1 or len(b) < 7:
+        err('record type %d length %d' % (r[0], len(b))); return None
+    n = b[5] & 7
+    plen = len(b) - 7 - 4 * n
+    if plen < 0:
+        err('record too short for %d samples' % n); return None
+    smp = [(int.from_bytes(b[7 + plen + 4 * k:9 + plen + 4 * k], 'little'),
+            int.from_bytes(b[9 + plen + 4 * k:11 + plen + 4 * k], 'little')) for k in range(n)]
+    return dict(f=b[0] & 1, v=b[0] >> 1 & 1, fstart=b[0] >> 2 & 1, synth=b[0] >> 3 & 1, resync=b[0] >> 4 & 1,
+                vdrop=b[0] >> 5 & 1, pay=b[0] >> 6 & 1, raw=b[0] >> 7, w12=int.from_bytes(b[1:3], 'little'),
+                first=int.from_bytes(b[3:5], 'little'), n=n, sovf=b[5] >> 3 & 1, nrdy=b[5] >> 4 & 1,
+                inval=b[5] >> 5 & 1, lfl=b[6], payload=b[7:7 + plen], smp=smp, drops=r[2])
+
+
+# ------------------------------------------------------------------ BT.656 reference (acap_llc)
+def ref656(s, start, lpairs):
+    """Line periods as acap_llc cuts them from byte index `start` on: list of dicts (start byte,
+    F, V, flags, line number, data)."""
+    per = []
+    fknown = lknown = synth_run = False
+    synth_n = 0
+    fprev = 0
+    lcnt = 0
     cur = None
     i = start + 3
     n = len(s)
+    last_b = None
+    limit = 2 * (lpairs + 32)
+
+    def close(c, noeav):
+        if c is None:
+            return
+        c['noeav'] = c['noeav'] or noeav
+        per.append(c)
+
     while i < n:
+        # the timer: no boundary for line_pairs + 32 pairs
+        if last_b is not None and i - last_b >= limit:
+            act = cur is not None and cur['act']
+            close(cur, act)
+            if lcnt != 0x7fe:
+                lcnt += 1
+            cur = dict(start=i, f=cur['f'] if cur else 0, v=cur['v'] if cur else 0, fstart=0, synth=1,
+                       resync=0, lno=lcnt if lknown else 0x7ff, prot=False, fvc=False, act=False,
+                       had_sav=False, data=bytearray(), noeav=False, lknown=lknown)
+            synth_run = True
+            synth_n += 1
+            last_b = i
         if s[i - 3] == 0xff and s[i - 2] == 0 and s[i - 1] == 0:
             x = s[i]
             f, v, h = x >> 6 & 1, x >> 5 & 1, x >> 4 & 1
-            ok = (x & 0x80) and ((x >> 3 & 1) == v ^ h) and ((x >> 2 & 1) == f ^ h) and \
-                 ((x >> 1 & 1) == f ^ v) and ((x & 1) == f ^ v ^ h)
-            if cur is not None:
+            ok = bool(x & 0x80) and ((x >> 3 & 1) == v ^ h) and ((x >> 2 & 1) == f ^ h) and \
+                ((x >> 1 & 1) == f ^ v) and ((x & 1) == f ^ v ^ h)
+            if cur is not None and cur['act']:
                 cur['data'] = cur['data'][:-3]          # the FF 00 00 of this code
             if h:
-                if cur is not None:
-                    cur['end'] = 'eav'; lines.append(cur); cur = None
-                if ok:
-                    if fknown and f != fprev:
-                        fields.append(dict(xy=i, f=f, v=v, first=ffirst, prev=0 if ffirst else lcnt + 1))
-                        ffirst = False; lcnt = 0; lknown = True
-                    elif lcnt != 0x7fe:
-                        lcnt += 1
-                    fprev = f; fknown = True
+                close(cur, False)
+                long_loss = synth_run and synth_n >= 2
+                fs = ok and fknown and f != fprev and not long_loss
+                synth_n = 0
+                if long_loss:
+                    lknown = False                # numbers unknown until the next F change
+                elif fs:
+                    lcnt = 0; lknown = True
                 elif lcnt != 0x7fe:
                     lcnt += 1
-                e_f, e_v, e_prot = f, v, not ok
-            else:
-                if cur is not None:
-                    cur['end'] = 'sav'; cur['noeav'] = True; lines.append(cur); cur = None
-                else:
-                    cur = dict(f=f, v=v, prot=(not ok) or e_prot, fvc=(f != e_f or v != e_v),
-                               lno=lcnt if lknown else 0x7ff, fld=len(fields) - 1, data=bytearray(),
-                               noeav=False, end=None, sav=i)
+                cur = dict(start=i, f=f, v=v, fstart=int(fs), synth=0, resync=int(synth_run),
+                           lno=(lcnt if lknown else 0x7ff), prot=not ok, fvc=False, act=False,
+                           had_sav=False, data=bytearray(), noeav=False, lknown=lknown)
+                if ok:
+                    fprev = f; fknown = True
+                synth_run = False
+                last_b = i
+            elif cur is not None:
+                if cur['act']:
+                    cur['act'] = False; cur['noeav'] = True
+                elif not cur['had_sav']:
+                    cur['act'] = True; cur['had_sav'] = True
+                    cur['prot'] = cur['prot'] or not ok
+                    cur['fvc'] = f != cur['f'] or v != cur['v']
+                    if cur['synth']:
+                        cur['fvc'] = False
             i += 1
             continue
-        if cur is not None:
+        if cur is not None and cur['act']:
             cur['data'].append(s[i])
-            if len(cur['data']) >= 2048:
-                # acap_llc ends the line after 2047 data bytes (the 2048th is dropped)
-                cur['data'] = cur['data'][:2047]; cur['noeav'] = True; cur['end'] = 'limit'
-                lines.append(cur); cur = None
         i += 1
-    return lines, fields
+    return per
 
 
 def gen656(ntsc, nframes):
@@ -173,8 +216,162 @@ def gen656(ntsc, nframes):
             out += bytes([0xff, 0, 0, xy(0)])
             base = (fc + 3 * (ln - 1)) % 254
             out += bytes(1 + (base + k) % 254 for k in range(1440))
-            assert len(out) % tot == 0
     return bytes(out)
+
+
+# ------------------------------------------------------------------ checks
+def check_656(recs, per, line_len, stats, faults, sn):
+    """recs: parsed records of one session; per: reference periods (from the LLC start)."""
+    j = 0
+    fc = 31
+    skipped = 0
+    for k, r in enumerate(recs):
+        # records dropped whole: the drop count comes in a later packet header, so realign by content
+        def match(x):
+            return (x['f'], x['v'], x['fstart'], x['synth'], x['lno']) == \
+                   (r['f'], r['v'], r['fstart'], r['synth'], r['w12'] & 0x7ff)
+        if j < len(per) and not match(per[j]):
+            jj = next((t for t in range(j + 1, min(len(per), j + 300)) if match(per[t])), None)
+            if jj is not None:
+                for t in range(j, jj):
+                    fc = (fc + per[t]['fstart']) & 31
+                skipped += jj - j; j = jj
+        if j >= len(per):
+            err('record %d beyond the reference (%d periods)' % (k, len(per))); return
+        x = per[j]; j += 1
+        if x['fstart']:
+            fc = (fc + 1) & 31
+        want_pay = x['lknown'] and not x['v'] and not x['synth']
+        for key in ('f', 'v', 'fstart', 'synth', 'resync'):
+            if r[key] != x[key]:
+                err('record %d (period at byte %d): %s %d, reference %d' % (k, x['start'], key, r[key], x[key])); break
+        lno = r['w12'] & 0x7ff
+        if lno != x['lno'] or (x['lknown'] and (r['w12'] >> 11) != fc):
+            err('record %d: line %d field %d, reference %d / %d' % (k, lno, r['w12'] >> 11, x['lno'], fc))
+        if r['raw']:
+            err('record %d: RAW flag in BT.656 mode' % k)
+        if r['pay'] != (want_pay and not r['vdrop']) or (r['vdrop'] and not want_pay):
+            err('record %d: payload %d vdrop %d, window wants %d' % (k, r['pay'], r['vdrop'], want_pay))
+        stats['vdrop'] += r['vdrop']
+        stats['synth'] += r['synth']
+        n = len(x['data'])
+        lf = (0x04 if x['noeav'] else 0) | (0x08 if x['prot'] else 0) | (0x10 if x['fvc'] else 0)
+        if r['pay']:
+            stats['lines'] += 1
+            exp = bytes(x['data'][:line_len]) + bytes(max(0, line_len - n))
+            if n < line_len:
+                lf |= 0x01
+            if n > line_len:
+                lf |= 0x02
+            if r['payload'] != exp:
+                if len(r['payload']) != len(exp):
+                    err('record %d: payload %d bytes, expected %d' % (k, len(r['payload']), len(exp)))
+                else:
+                    d = next(i for i in range(len(exp)) if r['payload'][i] != exp[i])
+                    err('record %d (line F%d %d): payload differs at byte %d' % (k, x['f'], x['lno'], d))
+        else:
+            stats['stubs'] += 1
+            if r['payload']:
+                err('record %d: payload bytes without the PAYLOAD flag' % k)
+        # no payload: SHORT / LONG are not applied; the LLC flags still are
+        if r['lfl'] != lf and not (x['synth'] and r['lfl'] & ~0x04 == lf & ~0x04):
+            err('record %d (line F%d %d%s): line flags %02x, expected %02x'
+                % (k, x['f'], x['lno'], ' synth' if x['synth'] else '', r['lfl'], lf))
+        if r['lfl'] and r['pay']:
+            stats['flagged_%02x' % r['lfl']] += 1
+        r['pstart'] = x['start']
+    stats['records_dropped'] += skipped
+    if faults:
+        want = {0x01, 0x02, 0x08}
+        seen = {int(k[8:], 16) for k in stats if k.startswith('flagged_')}
+        if not want <= seen:
+            err('fault lines: flags seen %s, want at least %s' % (sorted(seen), sorted(want)))
+
+
+def check_raw(recs, stim, deci, keep2, rawp, stats):
+    off = None
+    for k, r in enumerate(recs):
+        if not r['raw']:
+            err('record %d without RAW' % k); continue
+        cnt = r['w12']
+        stats['raw_records'] += 1
+        if r['drops']:
+            stats['records_dropped'] += r['drops']
+        if not r['pay']:
+            stats['vdrop'] += r['vdrop']
+            continue
+        data = r['payload']
+        if len(data) != (rawp if deci else 2 * rawp):
+            err('raw record %d: %d bytes' % (k, len(data))); continue
+        if off is None:
+            sel = (lambda o: bytes(stim[o + 2 * i + keep2] for i in range(64))) if deci else (lambda o: stim[o:o + 64])
+            c = [o for o in range(0, min(len(stim) - 4 * len(data), 300000)) if sel(o) == data[:64]]
+            if not c:
+                err('first raw record not found in the stimulus'); return
+            off = c[0] - 2 * rawp * cnt
+            stats['raw_offset'] = off
+        b = off + 2 * rawp * cnt
+        exp = bytes(stim[b + 2 * i + keep2] for i in range(rawp)) if deci else stim[b:b + 2 * rawp]
+        if r['lfl'] & 0x40:
+            stats['raw_lost'] += 1
+        elif data != exp:
+            err('raw record %d (counter %d) differs from the stimulus' % (k, cnt))
+        r['pstart'] = b
+
+
+def check_audio(recs, aud, inv, stats):
+    def a(fr):
+        if aud is None:
+            return (fr & 0xffff, ~fr & 0xffff)
+        o = 4 * fr
+        return (int.from_bytes(aud[o:o + 2], 'little'), int.from_bytes(aud[o + 2:o + 4], 'little')) \
+            if 0 <= o and o + 4 <= len(aud) else (0, 0)
+    f0 = None
+    nxt = None
+    idx_ext = None
+    fit = None
+    for k, r in enumerate(recs):
+        if r['nrdy']:
+            err('record %d: codec not ready' % k)
+        if r['sovf']:
+            err('record %d: sample overflow' % k)
+        if nxt is not None:
+            gap = (r['first'] - nxt) & 0xffff
+            if gap:
+                stats['samples_lost'] += gap
+            idx_ext += gap
+        else:
+            idx_ext = r['first']
+        stats['samples'] += r['n']
+        stats['n%d' % r['n']] += 1
+        if r['n'] and f0 is None:
+            for c in range(0, 30000):
+                if all(a(c + q) == r['smp'][q] for q in range(min(r['n'], 4))) and \
+                        all(a(c + q) != (0, 0) or True for q in range(1)):
+                    f0 = c - idx_ext; break
+            if f0 is None:
+                err('first samples not found in the codec input'); return
+            stats['audio_f0'] = f0
+        bad = 0
+        for q, s in enumerate(r['smp']):
+            fr = f0 + idx_ext + q
+            invalid = inv <= fr < inv + 5
+            bad += invalid
+            if s != ((0, 0) if invalid else a(fr)):
+                err('record %d sample %d (index %d): %s, want %s' % (k, q, idx_ext + q, s, a(fr))); break
+        if bool(r['inval']) != (bad > 0):
+            err('record %d: invalid flag %d, invalid samples %d' % (k, r['inval'], bad))
+        stats['audio_invalid'] += bad
+        # the samples belong to this record's period: index vs period start (pairs / 281.25)
+        if 'pstart' in r:
+            e = (r['pstart'] / 2) / PAIRS_PER_SAMPLE - idx_ext
+            if fit is None:
+                fit = e
+            elif abs(e - fit) > 2.0:
+                err('record %d: first sample index %d is %.1f samples off its period' % (k, idx_ext, e - fit))
+                fit = e
+        idx_ext += r['n']
+        nxt = (r['first'] + r['n']) & 0xffff
 
 
 def main():
@@ -186,255 +383,45 @@ def main():
         if p and p[0] == 'REG':
             tb[p[1]] = int(p[2])
         elif p and p[0] in ('LLCSTART', 'CODEC'):
-            tb[p[0]] = int(p[1])
-    sess = read_packets(d + '/packets.txt')
-    if len(sess) != 1:
-        print('note: %d sessions; checking each' % len(sess))
+            tb.setdefault(p[0], int(p[1]))
     raw, deci, keep2 = '--raw' in sys.argv, '--deci' in sys.argv, '--keep2' in sys.argv
     line_len = arg('--line', 1440, int)
-    seg_len = arg('--seg', 720, int)
-    nblk = arg('--nblk', 120, int)
-    chunk = arg('--chunk16', 40, int) * 16
+    lpairs = arg('--lpairs', 864, int)
+    rawp = arg('--rawp', 432, int)
     inv = arg('--inv', -100, int)
     gen = arg('--gen')
     stimf = arg('--stim')
     audf = arg('--audio')
     stim = gen656(gen == 'ntsc', 8) if gen else (open(stimf, 'rb').read() if stimf else b'')
     aud = open(audf, 'rb').read() if audf else None
-    tot_dsince = 0
-    tot_lflag = 0
+    sess = read_packets(d + '/packets.txt')
+    tot_drops = 0
     for sn, pk in enumerate(sess):
-        R = records(pk, stats)
-        # ---------------------------------------------------------- video
-        vrec, vdrops = R.get(3, ([], 0))
+        recs = [x for x in (parse(r) for r in records(pk, stats)) if x is not None]
+        stats['records'] += len(recs)
+        tot_drops += sum(r['drops'] for r in recs)
         if raw:
-            check_raw(vrec, stim, deci, keep2, chunk, stats)
+            check_raw(recs, stim, deci, keep2, rawp, stats)
         elif stim:
-            a, b = check_656(vrec, stim, tb, gen, line_len, seg_len, stats, sn, '--faults' in sys.argv)
-            tot_dsince += a; tot_lflag += b
-        # ---------------------------------------------------------- audio
-        arec, adrops = R.get(4, ([], 0))
-        check_audio(arec, aud, nblk, inv, stats, adrops)
-    if not raw and stim and len(sess) == 1:
-        if stats['pkt_drops3'] != tot_dsince:
-            err('video packet drop counts %d, lines dropped in byte 3: %d' % (stats['pkt_drops3'], tot_dsince))
-    tot_pkt_drops = stats['pkt_drops3'] + stats['pkt_drops4']
-    if len(sess) == 1 and tb.get('drops') != tot_pkt_drops:
-        err('register drops %s, packet header drop counts %d' % (tb.get('drops'), tot_pkt_drops))
-    if '--expect-drops' in sys.argv and tot_pkt_drops == 0:
-        err('expected drops (host stall) but saw none')
+            start = 0 if gen else tb.get('LLCSTART', 0)
+            per = ref656(stim + bytes([0x80]) * 1500000, max(0, start), lpairs)
+            check_656(recs, per, line_len, stats, '--faults' in sys.argv, sn)
+        check_audio(recs, aud, inv, stats)
+    if '--expect-vdrop' in sys.argv and stats['vdrop'] == 0:
+        err('expected VDROP stubs (host stall) but saw none')
+    if '--synth' in sys.argv and stats['synth'] == 0:
+        err('expected synthetic lines but saw none')
+    if not raw and len(sess) == 1 and stats['records_dropped'] != stats['pkt_drops']:
+        err('records missing %d, packet drop counts %d' % (stats['records_dropped'], stats['pkt_drops']))
+    if len(sess) == 1 and tb.get('drops') != stats['pkt_drops']:
+        err('register drops %s, packet header drop counts %d' % (tb.get('drops'), stats['pkt_drops']))
+    if stats['records'] == 0:
+        err('no records')
     for k in sorted(stats):
-        print('  %s: %d' % (k, stats[k]))
+        print('  %s: %s' % (k, stats[k]))
     if errs:
         print('CHECK FAIL (%d errors)' % len(errs)); sys.exit(1)
     print('CHECK PASS')
-
-
-def check_656(vrec, stim, tb, gen, line_len, seg_len, stats, sn, faults):
-    start = 0 if gen else tb.get('LLCSTART', 0)
-    if sn > 0:
-        print('  (session %d: line content checked against the reference by field match only)' % sn)
-    rlines, rfields = ref656(stim + bytes([0x80]) * 4200, max(0, start))   # the bench drives 0x80 after the file
-    # received field records
-    rf = [r for t, r in vrec if t == 2]
-    fl = []
-    for r in rf:
-        if len(r) != 13:
-            err('field record length %d' % len(r)); continue
-        fl.append(dict(f=r[0] & 1, v=r[0] >> 1 & 1, first=r[0] >> 3 & 1, cnt=int.from_bytes(r[1:3], 'little'),
-                       vt=int.from_bytes(r[3:7], 'little'), prev=int.from_bytes(r[7:9], 'little'),
-                       ts=int.from_bytes(r[9:13], 'little')))
-    stats['fields'] += len(fl)
-    off = None
-    # map field counter -> reference field index (session 0: counter k = reference field k)
-    base = 0
-    if sn > 0 and fl:
-        # find the reference field with the same vt spacing: match by F and the stimulus position
-        base = None
-    for k, x in enumerate(fl):
-        if base is None:
-            break
-        j = x['cnt'] + base
-        if j >= len(rfields):
-            err('field %d beyond the reference' % x['cnt']); break
-        y = rfields[j]
-        if x['f'] != y['f'] or x['v'] != y['v']:
-            err('field %d F/V %d/%d, reference %d/%d' % (x['cnt'], x['f'], x['v'], y['f'], y['v']))
-        if x['first'] != y['first'] or (not y['first'] and x['prev'] != y['prev']):
-            err('field %d first/lines %d/%d, reference %d/%d' % (x['cnt'], x['first'], x['prev'], y['first'], y['prev']))
-        o = y['xy'] - 2 * x['vt']
-        if off is None:
-            off = o
-        elif abs(o - off) > 1:
-            err('field %d: vt offset %d, first field %d' % (x['cnt'], o, off))
-    if fl and [x['cnt'] for x in fl] != list(range(fl[0]['cnt'], fl[0]['cnt'] + len(fl))) and '--expect-drops' not in sys.argv:
-        err('field counter not contiguous: %s' % [x['cnt'] for x in fl][:10])
-    # line segments -> lines
-    got, cur, dsince, nflag = [], None, 0, 0
-    for t, r in vrec:
-        if t != 1:
-            continue
-        b0 = r[0]
-        f, v, first, last, idx = b0 & 1, b0 >> 1 & 1, b0 >> 2 & 1, b0 >> 3 & 1, b0 >> 4
-        lno = int.from_bytes(r[1:3], 'little') & 0x7ff
-        fc5 = r[2] >> 3
-        if first:
-            if cur is not None:
-                # cut by overflow after a segment: counted like a dropped line (byte 3 of this one)
-                stats['lines_cut'] += 1
-            cur = dict(f=f, v=v, lno=lno, fc5=fc5, data=bytearray(), nseg=0, drop=r[3])
-            dsince += r[3]
-        elif cur is None or idx != cur['nseg'] or lno != cur['lno']:
-            if cur is None and idx != 0:
-                continue                          # the rest of a cut line? (never expected)
-            err('segment out of order (line %d idx %d)' % (lno, idx)); cur = None; continue
-        elif r[3] != 0:
-            err('byte 3 nonzero in a later segment')
-        data = r[4:-1] if last else r[4:]
-        exp_len = min(seg_len, line_len - len(cur['data']))
-        if len(data) != exp_len:
-            err('line %d seg %d: %d data bytes, expected %d' % (lno, idx, len(data), exp_len))
-        if bool(last) != (len(cur['data']) + len(data) >= line_len):
-            err('line %d seg %d: last bit wrong' % (lno, idx))
-        cur['data'] += data
-        cur['nseg'] += 1
-        if last:
-            cur['flags'] = r[-1]
-            got.append(cur); cur = None
-    stats['lines'] += len(got)
-    # reference lines accepted by the window (default: V = 0, known line number)
-    exp = [x for x in rlines if x['lno'] != 0x7ff and not x['v'] and x['fld'] >= 0]
-    for x in exp:
-        n = len(x['data'])
-        dd = bytes(x['data'][:line_len]) + bytes(max(0, line_len - n))
-        fl_ = (0x04 if x['noeav'] else 0) | (0x08 if x['prot'] else 0) | (0x10 if x['fvc'] else 0)
-        if n < line_len:
-            fl_ |= 0x01
-        if n > line_len:
-            fl_ |= 0x02
-        x['exp'] = dd; x['eflags'] = fl_
-    # match in order
-    j = 0
-    missing = 0
-    for g in got:
-        while j < len(exp) and not (exp[j]['lno'] == g['lno'] and (exp[j]['fld'] & 31) == g['fc5'] and exp[j]['f'] == g['f']):
-            missing += 1; j += 1
-        if j >= len(exp):
-            err('line record (F %d, line %d, field %d) not in the reference' % (g['f'], g['lno'], g['fc5'])); break
-        x = exp[j]; j += 1
-        if missing != g['drop'] and sn == 0:
-            err('line %d: %d lines missing before it, byte 3 says %d' % (g['lno'], missing, g['drop']))
-        stats['lines_dropped'] += missing
-        missing = 0
-        if g['data'] != x['exp']:
-            k = next(i for i in range(min(len(g['data']), len(x['exp']))) if g['data'][i] != x['exp'][i]) \
-                if len(g['data']) == len(x['exp']) else -1
-            err('line F%d %d (field %d): data differs at byte %d' % (g['f'], g['lno'], x['fld'], k))
-        if g['flags'] != x['eflags']:
-            err('line F%d %d (field %d): flags %02x, expected %02x' % (g['f'], g['lno'], x['fld'], g['flags'], x['eflags']))
-        if g['flags']:
-            nflag += 1
-            stats['flagged_%02x' % g['flags']] += 1
-    if faults:
-        want = {0x01, 0x02, 0x08, 0x06}
-        seen = {int(k[8:], 16) for k in stats if k.startswith('flagged_')}
-        if not want <= seen:
-            err('fault lines: flags seen %s, want at least %s' % (sorted(seen), sorted(want)))
-    return dsince, nflag
-
-
-def check_raw(vrec, stim, deci, keep2, chunk, stats):
-    off, prev = None, None
-    for t, r in vrec:
-        if t != 3:
-            err('record type %d in raw mode' % t); continue
-        vt, fl, data = int.from_bytes(r[0:4], 'little'), r[4], r[5:]
-        stats['chunks'] += 1
-        if len(data) != chunk:
-            err('chunk length %d' % len(data))
-        if (fl & 3) != (deci | keep2 << 1):
-            err('chunk flags %02x' % fl)
-        if off is None:
-            # locate the first chunk in the stimulus
-            sel = (lambda o: bytes(stim[o + 2 * k + keep2] for k in range(64))) if deci else (lambda o: stim[o:o + 64])
-            cands = [o for o in range(0, min(len(stim) - 4 * chunk, 200000)) if sel(o) == data[:64]]
-            if not cands:
-                err('first chunk not found in the stimulus'); return
-            off = cands[0] - 2 * vt
-            stats['raw_offset'] = off
-        if deci:
-            exp = bytes(stim[off + 2 * (vt + k) + keep2] for k in range(len(data)))
-        else:
-            exp = stim[off + 2 * vt: off + 2 * vt + len(data)]
-        if data != exp:
-            err('chunk at vt %d differs from the stimulus' % vt)
-        if prev is not None:
-            step = chunk if deci else chunk // 2
-            if vt != prev + step:
-                stats['raw_gaps'] += 1
-                if (vt - prev) % step:
-                    err('chunk vt %d not a whole number of chunks after %d' % (vt, prev))
-        prev = vt
-
-
-def check_audio(arec, aud, nblk, inv, stats, adrops):
-    f0, previ, prevvt = None, None, None
-    for t, r in arec:
-        if t != 1:
-            err('audio record type %d' % t); continue
-        if len(r) != 14 + 4 * nblk:
-            err('audio record length %d' % len(r)); continue
-        idx, vt, ts = (int.from_bytes(r[i:i + 4], 'little') for i in (0, 4, 8))
-        g = vt & 0xffff                          # vt[15:0] in Gray code, bytes 6-7 zero
-        if vt >> 16:
-            err('audio vt bytes 6-7 not zero')
-        vt = g
-        while g:
-            g >>= 1; vt ^= g
-        if prevvt is not None:                   # unwrap with the nominal 281.25 pairs per sample
-            pred = prevvt + (idx - previ) * 281.25
-            vt = vt + 65536 * round((pred - vt) / 65536)
-        smp = [(int.from_bytes(r[12 + 4 * k:14 + 4 * k], 'little'), int.from_bytes(r[14 + 4 * k:16 + 4 * k], 'little'))
-               for k in range(nblk)]
-        flags, nbad = r[-2], r[-1]
-        stats['audio_blocks'] += 1
-        if idx % nblk:
-            err('audio block index %d not a multiple of %d' % (idx, nblk))
-        if previ is not None and idx != previ + nblk:
-            stats['audio_gaps'] += 1
-        if prevvt is not None and previ is not None:
-            dv = vt - prevvt
-            want = (idx - previ) * 281.25
-            if abs(dv - want) > 2:
-                err('audio vt step %d for %d samples (want %.1f)' % (dv, idx - previ, want))
-        previ, prevvt = idx, vt
-        # codec model frame numbers: find f0 = codec frame of sample index 0
-        if aud is not None:
-            def a(fr):
-                o = 4 * fr
-                return (int.from_bytes(aud[o:o + 2], 'little'), int.from_bytes(aud[o + 2:o + 4], 'little')) \
-                    if o + 4 <= len(aud) else (0, 0)
-        else:
-            def a(fr):
-                return (fr & 0xffff, ~fr & 0xffff)
-        if f0 is None:
-            for c in range(0, 20000):
-                if all(a(c + k) == smp[k] for k in range(min(nblk, 8))):
-                    f0 = c - idx; break
-            if f0 is None:
-                err('first audio block not found in the codec input'); return
-            stats['audio_f0'] = f0
-        bad = 0
-        for k in range(nblk):
-            fr = f0 + idx + k
-            invalid = inv <= fr < inv + 5
-            want = (0, 0) if invalid else a(fr)
-            bad += invalid
-            if smp[k] != want:
-                err('audio sample %d: %s, want %s' % (idx + k, smp[k], want)); break
-        if nbad != bad or bool(flags & 2) != (bad > 0) or (flags & 1):
-            err('audio block %d: flags %02x count %d, want invalid %d' % (idx, flags, nbad, bad))
-        stats['audio_invalid'] += bad
 
 
 if __name__ == '__main__':

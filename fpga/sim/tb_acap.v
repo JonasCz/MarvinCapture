@@ -4,8 +4,8 @@
 // plusargs: +stim=FILE   bytes for VPO, one per LLC (none: VPO = 0x80, e.g. with the generator)
 //           +audio=FILE  s16 L, R per AC-link frame for the codec model (none: a counter pattern)
 //           +mode=HEX    image register 20 (default 00)    +line=N  register 21-22 (default 1440)
-//           +seg=N       register 23-24 (default: keep)    +nblk=N  register 2a (default: keep)
-//           +chunk=N     register 2b (default: keep)       +run=US  streaming time (default 50000)
+//           +lpairs=N    register 23-24 line_pairs (default: keep 864)
+//           +rawp4=N     register 2b raw_pairs / 4 (default: keep 108)  +run=US  streaming time (default 50000)
 //           +stall_at=US +stall=US  host stall (no packets taken) after stall_at us of streaming
 //           +inv=N       codec marks slots 3/4 invalid in frames N..N+4
 //           +restart=US  streams off and on again after US of streaming (a new session)
@@ -107,7 +107,7 @@ module tb_acap;
     always @(posedge ifclk) if (!dut.rst && (pktend !== 1'b0 || sloe !== 1'b0 || slrd !== 1'b0)) pk_bad = pk_bad + 1;
 
     reg [8*256-1:0] stimname, audname;
-    integer mode = 0, line = 1440, seg = -1, nblk = -1, chunk = -1, run_us = 50000, stall_at = -1,
+    integer mode = 0, line = 1440, seg = -1, chunk = -1, run_us = 50000, stall_at = -1,
             stall_us = 0, restart = -1;
 
     task rd16(input [7:0] r, input [8*8-1:0] name);
@@ -121,9 +121,8 @@ module tb_acap;
         if ($value$plusargs("audio=%s", audname)) af = $fopen(audname, "rb");
         if (!$value$plusargs("mode=%h", mode)) mode = 0;
         if (!$value$plusargs("line=%d", line)) line = 1440;
-        if (!$value$plusargs("seg=%d", seg)) seg = -1;
-        if (!$value$plusargs("nblk=%d", nblk)) nblk = -1;
-        if (!$value$plusargs("chunk=%d", chunk)) chunk = -1;
+        if (!$value$plusargs("lpairs=%d", seg)) seg = -1;
+        if (!$value$plusargs("rawp4=%d", chunk)) chunk = -1;
         if (!$value$plusargs("run=%d", run_us)) run_us = 50000;
         if (!$value$plusargs("stall_at=%d", stall_at)) stall_at = -1;
         if (!$value$plusargs("stall=%d", stall_us)) stall_us = 0;
@@ -132,14 +131,13 @@ module tb_acap;
         #200000;
         i2c_read(8'h00, 4);
         $display("  id: %02x %02x %02x %02x", rbuf[0], rbuf[1], rbuf[2], rbuf[3]);
-        if (rbuf[0] != 8'h4d || rbuf[1] != 8'h02 || rbuf[2] != 8'h01) begin $display("ERROR identity registers"); fails = fails + 1; end
+        if (rbuf[0] != 8'h4d || rbuf[1] != 8'h02 || rbuf[2] != 8'h01 || rbuf[3] != 8'h02) begin $display("ERROR identity registers"); fails = fails + 1; end
         i2c_read(8'h20, 12);
         $display("  defaults 20-2b: %02x %02x%02x %02x%02x %02x%02x %02x%02x %02x %02x %02x", rbuf[0], rbuf[2], rbuf[1],
                  rbuf[4], rbuf[3], rbuf[6], rbuf[5], rbuf[8], rbuf[7], rbuf[9], rbuf[10], rbuf[11]);
         wr1(8'h20, mode);
         wbuf[0] = line[7:0]; wbuf[1] = line[15:8]; i2c_write(8'h21, 2);
         if (seg >= 0) begin wbuf[0] = seg[7:0]; wbuf[1] = seg[15:8]; i2c_write(8'h23, 2); end
-        if (nblk >= 0) wr1(8'h2a, nblk);
         if (chunk >= 0) wr1(8'h2b, chunk);
         i2c_read(8'h20, 12);
         for (j = 0; j < 12; j = j + 1) $fwrite(fh, "R%02x %02x\n", 8'h20 + j, rbuf[j]);

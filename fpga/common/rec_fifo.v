@@ -13,7 +13,13 @@
 // rd_q is valid when rd_avail > 0. clr empties the FIFO and cancels an open record.
 //
 // Depth 2^AW bytes (AW = 9: one M4K as 512 x 8; AW = 10: two M4K).
-module rec_fifo #(parameter AW = 9) (
+//
+// PATCH = 1 (acap): the producer writes the open record in any order: each byte goes to the record's
+// start + wr_off, and wr_commit takes the record's real length wr_clen (header included, <= wr_len).
+// So a record's length and header can be written last ("length at commit"), and parts of fixed size
+// can be filled out of order. wr_len only checks for room (an upper bound). With PATCH = 0 wr_off and
+// wr_clen are ignored (sequential writes, the length is what was written).
+module rec_fifo #(parameter AW = 9, parameter PATCH = 0) (
     input  wire          clk,
     input  wire          clr,
     // producer
@@ -22,6 +28,8 @@ module rec_fifo #(parameter AW = 9) (
     output wire          wr_ok,
     input  wire          wr_en,
     input  wire [7:0]    wr_data,
+    input  wire [12:0]   wr_off,        // PATCH: offset of this byte in the open record
+    input  wire [12:0]   wr_clen,       // PATCH: the record's length, with wr_commit
     input  wire          wr_commit,
     input  wire          wr_abort,
     output reg           drop,
@@ -47,8 +55,9 @@ module rec_fifo #(parameter AW = 9) (
 
     assign rd_avail = cpv - rp;
 
+    wire [AW:0] waddr = (PATCH != 0) ? cp + wr_off[AW:0] : wp;   // cp = start of the open record
     always @(posedge clk) begin
-        if (we) mem[wp[AW-1:0]] <= wr_data;
+        if (we) mem[waddr[AW-1:0]] <= wr_data;
         rd_q <= mem[rp_nx[AW-1:0]];
     end
 
@@ -67,17 +76,25 @@ module rec_fifo #(parameter AW = 9) (
                 wp <= cp; open <= 1'b0;
             end else begin
                 wp <= wp_nx;
-                if (wr_commit && open) begin cp <= wp_nx; open <= 1'b0; end
+                if (wr_commit && open) begin cp <= (PATCH != 0) ? cp + wr_clen[AW:0] : wp_nx; open <= 1'b0; end
             end
         end
     end
 
     // synthesis translate_off
+    reg [12:0] rlen;
+    always @(posedge clk) if (wr_start) rlen <= wr_len;
     always @(posedge clk) begin
         if (!clr && rd_pop && rd_avail == 0) begin
             $display("ERROR rec_fifo %m: pop from an empty FIFO at %0t", $time); $stop;
         end
-        if (!clr && we && used == DEPTH) begin
+        if (PATCH != 0 && !clr && we && wr_off >= rlen) begin
+            $display("ERROR rec_fifo %m: write at offset %0d beyond the reserved %0d at %0t", wr_off, rlen, $time); $stop;
+        end
+        if (PATCH != 0 && !clr && wr_commit && open && wr_clen > rlen) begin
+            $display("ERROR rec_fifo %m: commit length %0d beyond the reserved %0d at %0t", wr_clen, rlen, $time); $stop;
+        end
+        if (PATCH == 0 && !clr && we && used == DEPTH) begin
             $display("ERROR rec_fifo %m: write into a full FIFO (record longer than reserved) at %0t", $time); $stop;
         end
         if (!clr && wr_start && wr_en) begin
