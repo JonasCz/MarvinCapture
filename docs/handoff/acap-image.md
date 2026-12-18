@@ -247,3 +247,28 @@ The fx2_model checks the FD/SLWR/FIFOADR timing rules and the PA3 interlock thro
    coder scope with that budget; the generator then stays in the `gen` bring-up image.
 2. Stub reserve (128 bytes) vs whole-line admission margin (section 1, "Overflow").
 3. Raw period 432 pairs (two records per line period) because of the 4 KB FIFO.
+
+## 12. Hardware results (2026-12-18, 500-USB, fw 0.3, `acap.rbf` at 48 MHz; raw output `build/hw-tests-2026-12-18-r2/` 17-21)
+
+Our firmware on the 500 (`fw-load --full`, after the vendor capture session had powered it up), `fw-fpga-load
+acap.rbf` (48 MHz, PRST# held), design 2 rev 2, reg 30 = 05 (codec ready, BIT_CLK running; b3 "LLC
+running" read 0 although video arrives: check that bit), SAA7113 left as the vendor set it (composite,
+0x11 = 0c). Source: the 700's aplay colour bars (+ its 1 kHz tone). Captured with `MarvinFpgaTool fw-stream
+--alt 3 --pa3-low --secs 4 --out FILE` (the `stream` command with registers through our firmware), records
+checked per field by a script.
+
+- **Streaming:** 21.5 MB/s, 63,536 records in 4.1 s, 0 lost / CRC / framing errors, 0 dropped, no VDROP,
+  SYNTH, RESYNC, SOVF or line flags.
+- **Line records / fields:** 312 and 313 lines per field alternating; FSTART fields F = 1, 0, 1, ...,
+  field counter +1 per field. F = 0 field: lines 0-311, V = 1 on 24 lines, **active 22-309 (288)**; F = 1:
+  lines 0-312, V = 1 on 25, **active 23-310 (288)**; payload 1440 bytes on exactly the active lines, stubs
+  elsewhere. Matches the generator numbering assumed in section 2.
+- **Video:** line 150 bars 175/128/127, 159/44/141, 131/156/44, 114/73/57, 88/183/197, 71/99/211,
+  44/211/114, 26/128/128 (as the vendor capture of the same signal).
+- **Audio per line: 3.0720 samples per line exactly** (3072 in 1000 lines; 3/4 pattern, no sample-index
+  gap over 195,183 samples): **281.25 LLC pairs per sample confirmed on acap itself.** The 700's tone
+  came through at 1000.0 Hz (L peak 3556; R silent, cabling, board-unknowns.md 8).
+- **No input** (the 700's PIXOE off, its tone still on; SAA status 1f c0 instead of 81): the SAA7113
+  keeps sending EAV/SAV in free-run (black, Y 26), so **no SYNTH lines**; field structure, 3.072
+  samples/line and the audio unchanged. SYNTH needs LLC or EAV to stop (not tested).
+- Not yet: S-Video, NTSC, raw mode, forced host stalls, VCR start/stop.

@@ -226,3 +226,31 @@ Observations: with the layer on but not parked, AD and C/BE# float at the last d
 never tripped (one shell loop, ~0.1 s per tool call). Not done yet: streams on + the queue port with
 replies from the stream, Command bus-master, LPS / link bring-up (the host transport), anything with
 FireWire connected. End state on the 700: dv at control 0, PRST# held.
+
+## 9. Hardware results, streams on (2026-12-18, 700-USB, fw 0.3 without the LED engine; raw output `build/hw-tests-2026-12-18-r2/` 22-23)
+
+`fw-fpga-load dv.rbf` (30 MHz, PRST# released), then `MarvinFpgaTool fw-stream --alt 3 --pa3-low
+--transfer-kb 0 --transfers 64 --script FILE`: streams on (512-byte reads, so every reply packet arrives at
+once), the script's entries through the entry port 24 (reply read back over I2C 30-3a) or the queue port
+a0, the layer switched off at the end (control 0 + 3b). Each step clean before the next:
+
+- **Replies on stream 0:** every entry's type-1 record arrived, tags strictly +1 (30 and 192 entries in two
+  runs), data equal to the I2C copy; 0 lost / CRC / framing errors.
+- **Queue port:** 5 / 3 / 4 entries in one I2C write each (61 bytes is the most our firmware's I2C write
+  takes: 1 + 5 x 12; 73 bytes were refused): all executed in order, 30 = 31 after each, 57 / 8e = 0.
+- **Latency timer (config 0x0D):** writable bits f8 (0xff read back f8); **set to 0** and read back 0.
+- **Command = 0006** (memory + bus master): 02900006.
+- **OHCI bring-up without a cable:** softReset done in < 3 ms; LPS: HCControl 00880000, BusOptions a002 at
+  once; PHY registers through PhyControl: 1 = 3f, 2 = e2, 4 = 80, 5 = 10, rdDone in < 4 ms; **register 0
+  never gives rdDone** (3 tries; the transport never reads it). SelfIDBuffer := 01020000 (the target's
+  write-through region), LinkControl rcvSelfID, linkEnable: NodeID c000ffc0 (iDValid, root, node 0).
+  PHY register 1 := 7f (IBR): SelfIDCount 0001000c (generation 1, 3 quadlets), IntEvent 00030000 (busReset
+  + selfIDComplete).
+- **Bus mastering into our target works:** the FW3226's self-ID DMA arrived as events on stream 0: type 2
+  `01020004 = 807f8052` (self-ID packet: node 0, link active, gap 3f, S400), type 3 `7f807fad` (its
+  inverse), type 2 `01020000 = 00010000` (header, generation 1, written last); target write count 3
+  (3c-3f = 20 01 03 00), events lost 0.
+- Cleanup: linkEnable and LPS cleared, control 0, 3b; PRST# held at the end.
+- Pad 124 counted 182 falling edges (92-93) with IntMask 0: FX2 FLAGD, not INTA# (board-unknowns.md 8).
+- **Next needs the FireWire cable:** a second node's self-ID, AR/AT, the config ROM, a camera.
+

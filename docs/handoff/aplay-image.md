@@ -357,3 +357,47 @@ contention check, pad release with LLC / BIT_CLK stopped, PA3 clearing reg 20, r
 a packet end skipped the packet count and the endpoint switch (EP2/EP6 order lost); now the finished
 packet is accounted first.
 
+
+## 9. Hardware results (2026-12-18, 700-USB, fw 0.3 without the LED engine; raw output `build/hw-tests-2026-12-18-r2/` 10-16)
+
+Set-up: `fw-fpga-load aplay.rbf` (IFCLK 48 MHz, PRST# held), SAA7113 `4a 11 = 04` read back 04, ADV7179
+reset by `enc-rst` low/high, `54 00 01 10 00 08 00`, `07 08`, `08 00`, `09 cb 8a 09 2a` (read back), then
+`f0 04 00`, `20 00`, `21 xx`, `20 02` (the tool's interlock read SAA 0x11 first: "aplay runs", allowed),
+TR0 toggle `07 88` / `07 08`. Captured on the 500 with the vendor path (`MarvinCaptureCLI -i composite /
+svideo --capture`), YUY2 720 x 576 analysed per pixel.
+
+- **Colour bars (21 = 01): correct.** Y/Cb/Cr per bar on three rows: 175/128/127, 159/44/141, 131/156/44,
+  114/72/58, 89/184/197, 72/100/211, 44/211/113, 26/128/128 (sent 180/128/128 ... 16/128/128: chroma
+  exact, luma through the composite path ~0.9x + 11). 252 frames, 0 errors.
+- **Luma ramp (21 = 02, S-Video): monotonic** (0 negative steps over 84 blocks of 8 pixels, steps 1.7-2.6,
+  27 -> 222.5), Cb = Cr = 128: **the pixel-bus bit order P0-P7 is right (E7 settled).**
+- **Frame counter (21 = 03):** counts +1 per captured frame, the same value on both fields of each frame
+  (capture frames = aplay frames); the white flash every 50 frames exactly (frames 31 and 81); the field
+  band shows F = 0 lines on the even capture rows (F = 0 = top field); the moving bar steps 8 pixels/frame.
+- Turn-off per section 6: `20 00`, latch, status byte 1 = 00 (PIXOE 0).
+- **SLRD sweep (pad-only stream, `MarvinFpgaTool fw-aplay-out --alt 2 --pa3-low --fill pad --secs 10`):
+  every image works**, with 0 framing errors and the FPGA's OUT packet count equal to the host's:
+
+  | Image | lead | host rate | packets (host = FPGA) |
+  |---|---|---|---|
+  | `aplay.rbf` (19723) | 1.11 ns | 40.80 MB/s | 796,896 |
+  | `aplay_ps19350` | 1.48 ns | 40.49 MB/s | 790,880 |
+  | `aplay_ps18980` | 1.85 ns | 40.51 MB/s | 791,328 |
+  | `aplay_ps18600` | 2.23 ns | 40.69 MB/s | 794,688 |
+  | `aplay30` (30 MHz, no PLL) | - | 29.31 MB/s | 572,512 |
+
+  The working range covers the whole sweep (1.11-2.23 ns lead), so its edges were not found; the middle
+  of the tested range is ~19160 (1.67 ns lead). The PLL locks at 48 MHz (reg 29 = 08). **40.8 MB/s of OUT
+  data** at 48 MHz: the image reads faster than any playout needs (PAL lines ~22 MB/s). `aplay30` is
+  listed in the manifest as design 3, so the core's per-design table loads it at 48 MHz; the tool now
+  loads `*30.rbf` at 30 MHz (a core fix: an IFCLK per image, not per design).
+- **Real stream (`fw-aplay-out --fill lines --ctrl 12`, RUN + PIXOE + AC-link):** host lines (luma ramp,
+  red and blue bands, a bar moving 6 pixels/frame) + a 1 kHz tone (L = R, -12 dBFS) at 21.1 MB/s for
+  22 s: 343,694 lines played, **0 underrun / early / late while the host was sending**, audio FIFO 3-6
+  samples, audio empty 0; at the end 992 underruns + 140 late (the host had stopped), packets equal
+  (906,816), no framing error. The 500 captured the picture as sent (bands, ramp 27 -> 223, bar steps 6)
+  and the tone at **exactly 1000.00 Hz with no dropout in 8 s** (1 ms windows). The right audio channel
+  arrives silent at the 500 (also with acap): cabling/board, not aplay (board-unknowns.md 8).
+- AC'97 set-up through 26-28 (AC-link on with 20 = 10 first): codec ready (29 = 0a), 0x2a = 0000, 0x18 =
+  0808, 0x02 = 0000 read back; 0x7c/0x7e read ffff (vendor ID not readable this way, or the read path).
+- Not yet: NTSC, the status-IN variant, a long run, an off-speed reference.

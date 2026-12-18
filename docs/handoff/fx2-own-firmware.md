@@ -674,3 +674,48 @@ Raw output: `build/hw-tests-2026-12-18/07-*` .. `14-*` (not in git).
   ran in alt 0 with PA3 low, streams off.
 - End state: our full firmware running, dv loaded at control 0, PRST# held (`fw-line prst low`). **A replug
   brings the vendor firmware back** (not done yet: needs the owner).
+
+## 15. Second hardware run (2026-12-18, fw 0.3; raw output `build/hw-tests-2026-12-18-r2/` 03-09)
+
+### 15.1 Cold power-up gap
+
+- **What the vendor power-up changes** (`0c 01`, read with the vendor ops and right after a takeover):
+  before (cold boot) IOD 00 (port D undriven, OED 0; nCONFIG floats, so the FPGA's nSTATUS / PD5-PD7
+  read 0 or 1 at random), CONF_DONE 0, IFCONFIG df (IFCLK not driven out), OEA 02, **PA1 = 1**. The op
+  takes 253 ms; afterwards IOD 03 (PD0 SAA CE and PD1 ADV reset released, PD2 PRST# low, PD3 codec reset
+  low, **PD4-PD6 low: nCONFIG held low until the first load**), IOA 74 (**PA1 = 0**, PA3 = 0), OEA 8a,
+  OED 7f, IFCONFIG a3 (30 MHz out), CPUCS 12; IOD stays 03 for the next 1.5 s (polled every 250 ms).
+- **PA1 is the FPGA/analog power enable, active low** (board-unknowns.md 8): with PA1 = 1 nSTATUS stays
+  low and FPGA_BEGIN times out (6 tries, nCONFIG pulses 50 µs to 60 ms, all PD lines driven as `0c 01`).
+  So our firmware, taking over a cold unit, has no FPGA power. Needed: a power-up op (PA1 = 0, OED 7f,
+  the `0c 01` levels and its ~150 ms wait) before the first load, and a power-down (`0c 00`). Until then
+  the host runs the vendor `0c 01` before the takeover (or a load under the vendor firmware).
+- **The LED engine (0.3) must go:** its PWM on PA1 browned out the FPGA (CONF_DONE dropped at the takeover,
+  every later load failed with nSTATUS low; a load in that state shifted all 78,422 bytes and ended
+  FPGA_FAIL). Same image built without the engine (`make NOLED=1 EXTRA_CFLAGS=-DLED_ENGINE=0`, Makefile
+  patched in a scratch copy) loaded pinmon, aplay (48 MHz), aplay30, dv (30 MHz) and acap without a
+  failure. The "3 flashes, pause" the owner saw was ERR_FPGA, i.e. the engine reporting the failure it
+  caused. On the 500 the engine never started (PID 0213), and acap loaded there with the embedded 0.3.
+- A/B in one plug cycle: vendor `load pinmon` → fw 0.2 (`--ihx`, built from ed60f59) load OK → 0.3 without
+  LED (`--reload --ihx`) load OK → embedded 0.3 (LED) → FPGA unconfigured at once, load FPGA_FAIL → 0.2
+  again: TIMEOUT (PA1 still 1) → raw LINE aux low (PA1 = 0): nSTATUS high, load OK.
+
+### 15.2 SET_CONFIGURATION never reaches the firmware on macOS
+
+Section 5b's "PA3 raised on SET_CONFIGURATION" does not happen on this Mac: after `fw-line fpga-blk low`,
+every later process still finds PA3 low (IOA bit 3 = 0). A test program (libusb 1.0.30): SET_INTERFACE 3,
+then a raw SET_CONFIGURATION(1) control transfer → GET_INTERFACE still 3 (the firmware's handler resets
+to alt 0, so the request never arrived: IOKit answers it itself when the configuration is already 1);
+`libusb_set_configuration(1)` → alt 0, but PA3 still low (the alt 0 comes from the darwin backend's
+interface release/claim, not from the device). So on macOS PA3 is raised only by a USB bus reset (not
+tested). Consequence: the "crashed host leaves no image driving" rule needs the host to raise PA3 itself
+on open (or a firmware watchdog), at least on macOS. Every tool run here relied on `--pa3-low`, and the
+state carried over between processes.
+
+### 15.3 Other results
+
+- Takeover of the 700 from the vendor state: GUID kept (36959603128d3000), protocol 1.2 / 0.3; `fw-led
+  status` before the failure: "running on", then breathe after ~10 s quiet (as designed). PA3 can be
+  driven high and low by LINE (IOA 7e / 74).
+- FPGA loads over EP1, 78,422 bytes: ~1 s per load, every load OK once PA1 = 0 (pinmon, aplay x2, the
+  three SLRD sweep images, aplay30, dv on the 700; acap on the 500).

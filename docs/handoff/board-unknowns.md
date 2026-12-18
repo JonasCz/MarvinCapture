@@ -109,7 +109,7 @@ experiment, Pg = section 4 probe group).
 
 | Pin | Belief | Source | Needed by | Settle |
 |---|---|---|---|---|
-| 34 PA1/INT1# | an FX2 output (OEA = 0x8A): 1 at boot, 0 after op 0c 01 (power up), 1 after 0c 00. Looks like an active-low power or LED enable, maybe not on the FPGA at all. Its trace ends at vias near the FPGA top-left corner (photo) | V, P, I | all images: never drive its pad | E1, then Pg3 only if a pad reads 0 |
+| 34 PA1/INT1# | **FPGA/analog power enable, active low (measured 2026-12-18, 700; section 8)**; the front LED only shows it. FX2 output (OEA = 0x8A): 1 at boot (power off), 0 after op 0c 01 (power up), 1 after 0c 00 | V, **H** | every FPGA load: PA1 = 0 first; never PWM'd | **settled (700)**; 500: assumed the same (its PA1 = 0 after the vendor bring-up, IOA 29) |
 | 33 PA0 | CONF_DONE (86) | M | - | settled |
 | 36 PA3 | FPGA 134 | M, H | - | settled |
 | 40 PA7 | FPGA 124 (FLAGD / INTA#) | M | - | settled |
@@ -316,3 +316,26 @@ E1 part 2 ("with a source") and the optional E2 step (12 = b7) were skipped.
   source). ADV7179 00-19 after reset: `00 58 00 00 10 00 00 00 00 16 7c f0 21 00 ...` (MR0 00 = NTSC,
   MR1 58, FSC 21f07c16 = the NTSC default).
 - Left: E1 with a source (needs a picture into the 700), E7 (pixel-bus order, at the aplay bring-up).
+
+## 8. Hardware facts (2026-12-18, second run, 700 + 500; raw output `build/hw-tests-2026-12-18-r2/`)
+
+- **FX2 PA1 = power enable for the FPGA / analog section, active low** (700). Shown in one plug cycle:
+  with PA1 = 1 the FPGA holds nSTATUS low and no load starts (FPGA_BEGIN times out on nSTATUS, also with
+  a 60 ms nCONFIG pulse and every port D line driven as `0c 01` does); a LINE PA1 = 0 (fw 0.2) brought
+  nSTATUS high at once and the next load worked. Firmware 0.3's LED PWM on PA1 browned the FPGA out: right
+  after the takeover CONF_DONE dropped (IOA 09 -> 7c) and nSTATUS went low (IOD eb -> 6b); a load then
+  shifted all 78,422 bytes and ended with CONF_DONE 0 (FPGA_FAIL). The same 0.3 built without the LED
+  engine loads fine. The LED just follows the rail ("on solid while running"), so it is not separately
+  controllable on the 700. Cold vendor boot leaves PA1 = 1 (IOD 00, CONF_DONE 0): **our firmware needs a
+  power-up (PA1 = 0, then the load) before any FPGA load from a cold unit** (fx2-own-firmware.md 15).
+- Vendor `0c 01` measured: 253 ms for the reply; afterwards IOD 03 (PD0/PD1 high, **nCONFIG PD6 held low
+  until the load**), IOA 74 (PA1 0, PA3 0), OEA 8a, OED 7f, IFCONFIG a3, CPUCS 12.
+- **ADV7179 pixel bus order P0-P7 = as the qsf (E7 settled):** aplay's luma ramp captured by the 500 is
+  monotonic, 0 negative steps over 84 blocks of 8 pixels, step 1.7-2.6 (aplay-image.md 9).
+- **Audio right channel:** the 500 captures the 700's left channel only (1 kHz on L, R peak 2-9 counts),
+  both with the vendor capture path and with acap: the right channel is missing in the cabling, the 700's
+  output or the 500's input (owner to check the cable).
+- **Pad 124 (FLAGD / INTA#)** toggles in alt 3 under our firmware (dv: 182 falling edges in ~6 s with
+  IntMask 0, so not the FW3226): PORTACFG bit 7 (FLAGD on PA7) is inherited from the vendor. If INTA# is
+  ever to be used, the firmware must make PA7 an input (PORTACFG.7 = 0) in alt 3.
+

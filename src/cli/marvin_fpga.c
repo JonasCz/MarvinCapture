@@ -52,6 +52,7 @@
 #define EXIT_CHECK 4   /* ran, but the data was not as expected (CRC errors, loss, bad test records) */
 
 static volatile int g_stop;
+static const char *g_script;   /* fw-stream --script FILE */
 static int g_debug;
 static const char *g_argv0;
 
@@ -216,6 +217,10 @@ static void usage(void)
 "  fw-i2c-wr ADDR BYTE..  /  fw-i2c-rd ADDR N [WBYTE..]   ADDR 4a, 54 or f0 (8-bit), hex; the first\n"
 "                 byte written is the sub-address / register. aplay interlocks as i2c-wr / wr\n"
 "  fw-i2c-speed 100|400\n"
+"  fw-stream [stream options] --alt 3 --pa3-low: as stream, registers through our firmware\n"
+"  fw-aplay-out [--fill pad|lines] [--secs N] [--ctrl HEX] [--ep2-only] [--transfers N] --alt 2 --pa3-low\n"
+"                 aplay OUT stream test (alt 2): pad records only (SLRD sweep) or generated lines + tone\n"
+"                 (RUN + --ctrl bits, interlocks apply); status every 200 ms, packet count compared\n"
 "  fw-fpga-load IMAGE.rbf [--design X] [--ep2] [--clocks N] [--pulse US] [--force] [--dev-image]\n"
 "                 manifest and lint gates as load; PRST# asserted, the image's IFCLK (dv 30 MHz, acap / aplay\n"
 "                 48 MHz), PS load, PRST# released only for dv. --design or the file name\n"
@@ -363,6 +368,7 @@ static int parse_opts(int argc, char **argv, int i, opts_t *o, const char **pos,
         else if (!strcmp(a, "--pre")) { NEEDV(); o->pre = (unsigned)atoi(v); }
         else if (!strcmp(a, "--wait")) { NEEDV(); o->wait_secs = atof(v); }
         else if (!strcmp(a, "--fill")) { NEEDV(); o->fill = v; }
+        else if (!strcmp(a, "--script")) { NEEDV(); g_script = v; }
         else if (!strcmp(a, "--probe")) { NEEDV(); o->probe = v; }
         else if (!strcmp(a, "--trhfa")) { NEEDV(); o->trhfa_ms = (unsigned)atoi(v); }
         else if (!strcmp(a, "--mem")) o->mem = 1;
@@ -432,7 +438,25 @@ typedef struct {
     pinnacle_device_t dev;
     pinnacle_fpkt_t f;
     int open;
+    pinnacle_fx2fw_t *fw;         /* fw-stream: register access through our firmware (I2C op) */
 } devctx_t;
+
+/* register access for run_stream: the vendor config ops, or our firmware's I2C op (fw-stream) */
+static int rs_wr(devctx_t *d, uint8_t reg, uint8_t v)
+{
+    if (!d->fw)
+        return pinnacle_fpkt_write_reg(&d->f, reg, v) == PINNACLE_OK ? 0 : -1;
+    uint8_t b[2] = { reg, v };
+    int acked = 0;
+    return pinnacle_fx2fw_i2c_write(d->fw, PINNACLE_FPKT_I2C, b, 2, &acked) == PINNACLE_FX2FW_OK && acked == 2 ? 0 : -1;
+}
+
+static int rs_rd(devctx_t *d, uint8_t reg, uint8_t *v, unsigned n)
+{
+    if (!d->fw)
+        return pinnacle_fpkt_read(&d->f, reg, v, n) == PINNACLE_OK ? 0 : -1;
+    return pinnacle_fx2fw_i2c_read(d->fw, PINNACLE_FPKT_I2C, &reg, 1, v, (int)n) == PINNACLE_FX2FW_OK ? 0 : -1;
+}
 
 static int dev_open(devctx_t *d, const char *want)
 {
@@ -846,7 +870,7 @@ static int run_stream(devctx_t *d, const opts_t *o, sctx_t *c, uint8_t ctrl, int
     /* register 05 written whole every time (never a stale value): flag select 0 = FLAGB, both
      * endpoints or EP2 only */
     uint8_t fx2 = (uint8_t)(o->ep2_only ? PIN_FPKT_FX2_EP2_ONLY : 0);
-    if (pinnacle_fpkt_write_reg(&d->f, PIN_FPKT_REG_FX2, fx2) != PINNACLE_OK)
+    if (rs_wr(d, PIN_FPKT_REG_FX2, fx2) != 0)
         return EXIT_DEVICE;
 
     pin_fpkt_config_t pc;
@@ -868,7 +892,7 @@ static int run_stream(devctx_t *d, const opts_t *o, sctx_t *c, uint8_t ctrl, int
     u.d = d;
     u.c = c;
     u.cfg.transfers = o->transfers;
-    u.cfg.transfer_bytes = o->transfer_bytes ? o->transfer_bytes : o->transfer_kb * 1024;
+    u.cfg.transfer_bytes = o->transfer_bytes ? o->transfer_bytes : o->transfer_kb ? o->transfer_kb * 1024 : 512;
     u.cfg.ep2_only = o->ep2_only;
     u.cfg.stall_ms = o->stall_ms;
     u.cfg.stall_every_ms = o->stall_every;
@@ -878,7 +902,13 @@ static int run_stream(devctx_t *d, const opts_t *o, sctx_t *c, uint8_t ctrl, int
     pthread_create(&ut, NULL, usb_main, &u);
     sleep_ms(100);   /* the reads are queued before the image starts sending */
     int code = EXIT_OK;
-    if ((st = pinnacle_fpkt_start(&d->f, ctrl)) != PINNACLE_OK) {
+    if (d->fw) {
+        st = rs_wr(d, PIN_FPKT_REG_CTRL, 0) || pinnacle_fx2fw_fifo_reset(d->fw) != PINNACLE_FX2FW_OK ||
+             rs_wr(d, PIN_FPKT_REG_CTRL, ctrl) ? PINNACLE_ERR_USB_TRANSFER : PINNACLE_OK;
+    } else {
+        st = pinnacle_fpkt_start(&d->f, ctrl);
+    }
+    if (st != PINNACLE_OK) {
         fprintf(stderr, "error: cannot start the streams: %s\n", pinnacle_strerror(st));
         g_stop = 1;
         code = EXIT_DEVICE;
@@ -914,10 +944,10 @@ static int run_stream(devctx_t *d, const opts_t *o, sctx_t *c, uint8_t ctrl, int
     /* the test source off first (the image flushes what it holds within 1 ms), then the streams
      * off, then give the last packets a moment to arrive */
     if (ctrl & PIN_FPKT_CTRL_TEST) {
-        pinnacle_fpkt_write_reg(&d->f, PIN_FPKT_REG_CTRL, (uint8_t)(ctrl & ~PIN_FPKT_CTRL_TEST));
+        rs_wr(d, PIN_FPKT_REG_CTRL, (uint8_t)(ctrl & ~PIN_FPKT_CTRL_TEST));
         sleep_ms(50);
     }
-    pinnacle_fpkt_stop(&d->f);
+    rs_wr(d, PIN_FPKT_REG_CTRL, 0);
     sleep_ms(50);
     g_stop = 1;
     pthread_join(ut, NULL);
@@ -937,9 +967,10 @@ static int run_stream(devctx_t *d, const opts_t *o, sctx_t *c, uint8_t ctrl, int
     int bad = print_stats(s, stderr);
     uint32_t pk = 0, dr = 0;
     uint8_t fl = 0;
-    if (pinnacle_fpkt_read_u32(&d->f, PIN_FPKT_REG_PACKETS, &pk) == PINNACLE_OK &&
-        pinnacle_fpkt_read_u32(&d->f, PIN_FPKT_REG_DROPPED, &dr) == PINNACLE_OK &&
-        pinnacle_fpkt_read(&d->f, PIN_FPKT_REG_FLAGS, &fl, 1) == PINNACLE_OK)
+    uint8_t b4[4];
+    if (rs_rd(d, PIN_FPKT_REG_PACKETS, b4, 4) == 0 && ((pk = b4[0] | b4[1] << 8 | (uint32_t)b4[2] << 16 | (uint32_t)b4[3] << 24), 1) &&
+        rs_rd(d, PIN_FPKT_REG_DROPPED, b4, 4) == 0 && ((dr = b4[0] | b4[1] << 8 | (uint32_t)b4[2] << 16 | (uint32_t)b4[3] << 24), 1) &&
+        rs_rd(d, PIN_FPKT_REG_FLAGS, &fl, 1) == 0)
         fprintf(stderr, "image: %u packets sent, %u records dropped (since configuration)%s\n", pk, dr,
                 (fl & 0x10) ? ", a stream overflowed" : "");
     if (c->write_error) {
@@ -951,6 +982,161 @@ static int run_stream(devctx_t *d, const opts_t *o, sctx_t *c, uint8_t ctrl, int
     return code;
 }
 
+/* ------------------------------------------------------------------ fw-stream --script (dv tunnel) */
+
+/* A script run while the streams are on (fw-stream --script FILE), one command per line ('#' comments):
+ *   w REG B..            I2C write to 0xf0 from REG
+ *   r REG N              I2C read, printed
+ *   s MS                 sleep
+ *   e OP B1 FL ADDR DATA one tunnel entry through the entry port 24 (tag automatic); waits for the
+ *                        reply (31 = entries handed over), prints 33-3a; stops the script on a status != 0
+ *                        unless the line ends with '!'
+ *   q OP B1 FL ADDR DATA [; OP ...]  up to 8 entries in one write to the queue port a0; waits until 31 = 30
+ *   poll ADDR MASK VAL MS   memory read (op 1, BE f, cmd 6) of ADDR until (data & MASK) == VAL or MS passed
+ * Hex everywhere. */
+static int g_script_done;
+static uint8_t g_tag;
+
+static int sc_entry_wait(devctx_t *d, uint8_t want31, uint8_t *rep)
+{
+    for (int k = 0; k < 400; k++) {
+        uint8_t v[11];
+        if (rs_rd(d, 0x30, v, 11) != 0)
+            return -1;
+        if (v[1] == want31) {
+            memcpy(rep, v + 3, 8);
+            return 0;
+        }
+        sleep_ms(2);
+    }
+    return -2;
+}
+
+static int sc_entry(devctx_t *d, uint8_t op, uint8_t b1, uint8_t fl, uint32_t addr, uint32_t data, uint8_t *rep, int quiet)
+{
+    uint8_t c31;
+    if (rs_rd(d, 0x31, &c31, 1) != 0)
+        return -1;
+    uint8_t e[13] = { 0x24, op, b1, ++g_tag, fl, (uint8_t)addr, (uint8_t)(addr >> 8), (uint8_t)(addr >> 16),
+                      (uint8_t)(addr >> 24), (uint8_t)data, (uint8_t)(data >> 8), (uint8_t)(data >> 16), (uint8_t)(data >> 24) };
+    int acked = 0;
+    if (pinnacle_fx2fw_i2c_write(d->fw, PINNACLE_FPKT_I2C, e, 13, &acked) != PINNACLE_FX2FW_OK || acked != 13)
+        return -1;
+    int r = sc_entry_wait(d, (uint8_t)(c31 + 1), rep);
+    if (!quiet)
+        printf("  entry op %x %02x fl %02x addr %08x data %08x -> %s tag %02x status %u retries %u lat %02x data %08x\n",
+               op, b1, fl, addr, data, r ? "NO REPLY" : "", rep[0], rep[1], rep[2], rep[3],
+               rep[4] | rep[5] << 8 | (uint32_t)rep[6] << 16 | (uint32_t)rep[7] << 24);
+    return r;
+}
+
+static int sc_run(devctx_t *d)
+{
+    FILE *fp = fopen(g_script, "r");
+    if (!fp) { perror(g_script); return -1; }
+    char line[512];
+    int rc = 0;
+    while (!rc && !g_stop && fgets(line, sizeof(line), fp)) {
+        char *h = strchr(line, '#');
+        if (h) *h = 0;
+        char *tok[80];
+        int n = 0;
+        for (char *t = strtok(line, " \t\r\n"); t && n < 80; t = strtok(NULL, " \t\r\n"))
+            tok[n++] = t;
+        if (!n) continue;
+        unsigned long v[80];
+        int force = 0;
+        for (int i = 1; i < n; i++) {
+            if (!strcmp(tok[i], "!")) { force = 1; v[i] = 0; continue; }
+            v[i] = strtoul(tok[i], NULL, 16);
+        }
+        if (!strcmp(tok[0], "w") && n >= 3) {
+            uint8_t b[64];
+            for (int i = 1; i < n && i < 64; i++) b[i - 1] = (uint8_t)v[i];
+            int acked = 0;
+            pinnacle_fx2fw_i2c_write(d->fw, PINNACLE_FPKT_I2C, b, n - 1, &acked);
+            printf("w %02lx: %d of %d acked\n", v[1], acked, n - 1);
+            if (acked != n - 1) rc = -1;
+        } else if (!strcmp(tok[0], "r") && n == 3) {
+            uint8_t b[64];
+            if (rs_rd(d, (uint8_t)v[1], b, (unsigned)v[2]) != 0) { rc = -1; break; }
+            printf("r %02lx:", v[1]);
+            for (unsigned long i = 0; i < v[2]; i++) printf(" %02x", b[i]);
+            printf("\n");
+        } else if (!strcmp(tok[0], "s") && n == 2) {
+            sleep_ms((unsigned)v[1]);
+        } else if (!strcmp(tok[0], "e") && n >= 6) {
+            uint8_t rep[8];
+            int r = sc_entry(d, (uint8_t)v[1], (uint8_t)v[2], (uint8_t)v[3], (uint32_t)v[4], (uint32_t)v[5], rep, 0);
+            if (r || (rep[1] && !force)) rc = -1;
+        } else if (!strcmp(tok[0], "q")) {
+            uint8_t b[1 + 96];
+            int ne = 0, i = 1;
+            b[0] = 0xa0;
+            while (i + 4 < n && ne < 5) {
+                uint8_t *e = b + 1 + 12 * ne;
+                uint32_t a = (uint32_t)v[i + 3], dd = (uint32_t)v[i + 4];
+                e[0] = (uint8_t)v[i]; e[1] = (uint8_t)v[i + 1]; e[2] = ++g_tag; e[3] = (uint8_t)v[i + 2];
+                for (int k = 0; k < 4; k++) { e[4 + k] = (uint8_t)(a >> (8 * k)); e[8 + k] = (uint8_t)(dd >> (8 * k)); }
+                ne++;
+                i += 5;
+                if (i < n && !strcmp(tok[i], ";")) i++;
+            }
+            uint8_t c30;
+            rs_rd(d, 0x30, &c30, 1);
+            int acked = 0;
+            pinnacle_fx2fw_i2c_write(d->fw, PINNACLE_FPKT_I2C, b, 1 + 12 * ne, &acked);
+            uint8_t rep[8];
+            int r = sc_entry_wait(d, (uint8_t)(c30 + ne), rep);
+            uint8_t st[3];
+            rs_rd(d, 0x30, st, 3);
+            printf("q: %d entries in one write (%d of %d bytes acked): %s, 30 = %02x 31 = %02x 32 = %02x, last reply tag %02x status %u data %08x\n",
+                   ne, acked, 1 + 12 * ne, r ? "NOT all replied" : "all replied", st[0], st[1], st[2], rep[0], rep[1],
+                   rep[4] | rep[5] << 8 | (uint32_t)rep[6] << 16 | (uint32_t)rep[7] << 24);
+            if (r) rc = -1;
+        } else if (!strcmp(tok[0], "poll") && n >= 5) {
+            uint64_t t0 = mono_ms();
+            uint8_t rep[8];
+            uint32_t dv = 0;
+            int ok = 0, tries = 0;
+            while (mono_ms() - t0 < v[4]) {
+                tries++;
+                if (sc_entry(d, 1, 0xf6, 0, (uint32_t)v[1], 0, rep, 1) || rep[1]) break;
+                dv = rep[4] | rep[5] << 8 | (uint32_t)rep[6] << 16 | (uint32_t)rep[7] << 24;
+                if ((dv & v[2]) == v[3]) { ok = 1; break; }
+                sleep_ms(5);
+            }
+            printf("poll %08lx & %08lx == %08lx: %s after %d reads (%llu ms), last %08x\n", v[1], v[2], v[3],
+                   ok ? "yes" : "NO", tries, (unsigned long long)(mono_ms() - t0), dv);
+            if (!ok && !force) rc = -1;
+        } else {
+            printf("script: bad line '%s'\n", tok[0]);
+            rc = -1;
+        }
+        fflush(stdout);
+    }
+    fclose(fp);
+    if (rc) printf("script stopped (rc %d)\n", rc);
+    return rc;
+}
+
+static int sc_poll(devctx_t *d, sctx_t *c, double t, int second)
+{
+    (void)c; (void)second;
+    if (g_script_done)
+        return t > g_script_done + 1.0;
+    if (t < 0.3)
+        return 0;
+    int rc = sc_run(d);
+    /* switch the layer off whatever happened (control 0 through the tunnel, then 3b) */
+    uint8_t rep[8];
+    sc_entry(d, 3, 0, 0, 0, 0, rep, 1);
+    rs_wr(d, 0x3b, 0);
+    printf("script end: layer off%s\n", rc ? " (after an error)" : "");
+    g_script_done = (int)t + 1;
+    return 0;
+}
+
 static int cmd_stream(devctx_t *d, const opts_t *o)
 {
     sctx_t c;
@@ -959,7 +1145,7 @@ static int cmd_stream(devctx_t *d, const opts_t *o)
     if (o->out && !(c.out = fopen(o->out, "wb"))) { perror(o->out); return EXIT_USAGE; }
     if (o->raw && !(c.raw = fopen(o->raw, "wb"))) { perror(o->raw); return EXIT_USAGE; }
     int bad = 0;
-    int code = run_stream(d, o, &c, (uint8_t)(o->ctrl ? o->ctrl : PIN_FPKT_CTRL_STREAMS), &bad, NULL);
+    int code = run_stream(d, o, &c, (uint8_t)(o->ctrl ? o->ctrl : PIN_FPKT_CTRL_STREAMS), &bad, g_script ? sc_poll : NULL);
     if (c.out)
         fclose(c.out);
     if (c.raw)
@@ -2881,6 +3067,23 @@ static int fw_fpga_load(devctx_t *d, pinnacle_fx2fw_t *c, opts_t *o)
     printf("Design %x: IFCLK %s MHz, PRST# %s after the load\n", design, (sel & FX2FW_IFCLK_48MHZ) ? "48" : "30",
            pinnacle_fx2fw_release_prst_for_design(design) ? "released" : "held");
     pinnacle_fx2fw_fpga_t st;
+    const char *base = strrchr(o->image, '/');
+    base = base ? base + 1 : o->image;
+    if (design == PIN_FPKT_DESIGN_APLAY || design == PIN_FPKT_DESIGN_ACAP) {
+        size_t bl = strlen(base);
+        if (bl > 6 && !strcmp(base + bl - 6, "30.rbf")) {
+            /* the 30 MHz builds (aplay30, acap30): the core's table says 48 for the design; identity and lint
+             * were checked above (image_identity / lint_report). PRST# held. */
+            printf("30 MHz build by its name: IFCLK 30 MHz instead, PRST# held\n");
+            pinnacle_fx2fw_err_t e = pinnacle_fx2fw_line(c, FX2FW_LINE_PRST, FX2FW_LEVEL_LOW, NULL);
+            if (!e)
+                e = pinnacle_fx2fw_fpga_load(c, rbf, (uint32_t)n, o->use_ep2, 0, (uint16_t)(o->have_pulse ? o->pulse : 50),
+                                             (uint16_t)(o->have_clocks ? o->clocks : 300), fw_progress, NULL, &st);
+            printf("FPGA: state %u, nSTATUS %u, CONF_DONE %u, shifted %u\nRESULT: %s\n", st.state, st.nstatus, st.conf_done,
+                   (unsigned)st.shifted, e == PINNACLE_FX2FW_OK ? "OK" : pinnacle_fx2fw_strerror(e));
+            return e == PINNACLE_FX2FW_OK ? EXIT_OK : EXIT_DEVICE;
+        }
+    }
     pinnacle_fx2fw_err_t e = pinnacle_fx2fw_load_image(c, design, o->dev_image, rbf, (uint32_t)n, o->use_ep2,
                                                        (uint16_t)(o->have_pulse ? o->pulse : 50),
                                                        (uint16_t)(o->have_clocks ? o->clocks : 300), fw_progress, NULL, &st);
@@ -3103,6 +3306,320 @@ static int fw_led_args(const char **pos, int npos, fw_led_t *l)
     return 0;
 }
 
+/* ------------------------------------------------------------------ fw-aplay-out */
+
+/* aplay OUT stream test (aplay-image.md sections 3 and 7): our firmware in alt 2 (EP 0x02 / 0x06 bulk
+ * OUT), PA3 low, the aplay image loaded. --fill pad: pad records only (the SLRD sweep: every byte goes
+ * through the parser, nothing is played); --fill lines: one line record per timeline line with a
+ * generated picture (luma ramp, a moving white bar, a coloured top band) and a 1 kHz tone, RUN set
+ * (plus --ctrl bits, e.g. 02 PIXOE, 10 AC-link: the interlocks apply). Status polled every 200 ms
+ * (16-bit counters extended on the host); at the end the FPGA's OUT packet count is compared with
+ * the packets the host had accepted. */
+#define AO_MAXQ 64
+#define AO_MAXX 32
+typedef struct ao_s ao_t;
+typedef struct {
+    ao_t *a;
+    struct libusb_transfer *t;
+    int e;
+    uint8_t *buf;
+} ao_x_t;
+struct ao_s {
+    pin_aplay_writer_t w;
+    size_t chunk;
+    uint8_t *q[2][AO_MAXQ];
+    unsigned qh[2], qn[2];
+    ao_x_t x[2][AO_MAXX];
+    unsigned nx, inflight;
+    int lines, stop, err, single;
+    uint32_t tl, recs;
+    pin_aplay_window_t win;
+    uint64_t sent[2];
+    uint8_t pad[4096];
+    uint8_t pix[PIN_APLAY_LINE_BYTES];
+};
+
+static void ao_on_chunk(void *user, int ep, const uint8_t *data, size_t len)
+{
+    ao_t *a = user;
+    int e = ep == PIN_APLAY_EP_B;
+    if (a->qn[e] >= AO_MAXQ) { a->err = 1; return; }
+    uint8_t *b = malloc(len);
+    if (!b) { a->err = 1; return; }
+    memcpy(b, data, len);
+    a->q[e][(a->qh[e] + a->qn[e]++) % AO_MAXQ] = b;
+}
+
+static void ao_line(ao_t *a)
+{
+    uint32_t tl = a->tl++, lpf = pin_aplay_lpf(0), frame = tl / lpf, line = tl % lpf + 1;
+    unsigned n = pin_aplay_line_samples(0, tl);
+    uint64_t s0 = pin_aplay_sample_index(0, tl);
+    int16_t lr[16];
+    for (unsigned k = 0; k < n; k++) {      /* 1 kHz square-ish sine, -12 dBFS: 48 samples per period */
+        uint64_t s = s0 + k;
+        static const int16_t sine[48] = {
+            0, 1069, 2120, 3135, 4096, 4987, 5793, 6500, 7094, 7568, 7913, 8122, 8192, 8122, 7913, 7568,
+            7094, 6500, 5793, 4987, 4096, 3135, 2120, 1069, 0, -1069, -2120, -3135, -4096, -4987, -5793,
+            -6500, -7094, -7568, -7913, -8122, -8192, -8122, -7913, -7568, -7094, -6500, -5793, -4987,
+            -4096, -3135, -2120, -1069 };
+        lr[2 * k] = lr[2 * k + 1] = sine[s % 48];
+    }
+    int field = -1;
+    for (int f = 0; f < 2; f++)
+        if (line >= a->win.first[f] && line <= a->win.last[f])
+            field = f;
+    size_t np = 0;
+    if (field >= 0) {
+        unsigned row = line - a->win.first[field];      /* 0.. ~287 */
+        unsigned bar = (frame * 6) % 720;
+        for (unsigned x = 0; x < 720; x++) {
+            uint8_t y = (uint8_t)(16 + x * 219 / 719);
+            if (x >= bar && x < bar + 24)
+                y = 235;
+            uint8_t cb = 128, cr = 128;
+            if (row < 48) { cb = 90; cr = 240; y = 81; }        /* red band */
+            else if (row >= 240) { cb = 240; cr = 110; y = 41; } /* blue band */
+            if (x & 1) a->pix[2 * x] = cr; else a->pix[2 * x] = cb;
+            a->pix[2 * x + 1] = y;
+        }
+        np = PIN_APLAY_LINE_BYTES;
+    }
+    if (pin_aplay_add_line(&a->w, tl, lr, n, np ? a->pix : NULL, np) != 0)
+        a->err = 1;
+}
+
+static uint8_t *ao_get(ao_t *a, int e)
+{
+    while (!a->qn[e] && !a->err) {
+        if (a->lines)
+            ao_line(a);
+        else if (pin_aplay_add_raw(&a->w, PIN_APLAY_TAG_PAD, a->pad, 600 + (a->recs++ * 397u) % 3400u) != 0)
+            a->err = 1;
+    }
+    if (a->err)
+        return NULL;
+    uint8_t *b = a->q[e][a->qh[e]];
+    a->qh[e] = (a->qh[e] + 1) % AO_MAXQ;
+    a->qn[e]--;
+    return b;
+}
+
+static void LIBUSB_CALL ao_cb(struct libusb_transfer *t)
+{
+    ao_x_t *x = t->user_data;
+    ao_t *a = x->a;
+    a->inflight--;
+    free(x->buf);
+    x->buf = NULL;
+    if (t->status != LIBUSB_TRANSFER_COMPLETED || t->actual_length != t->length) {
+        if (!a->stop)
+            fprintf(stderr, "EP %02x: transfer %s (%d of %d bytes)\n", t->endpoint,
+                    t->status == LIBUSB_TRANSFER_TIMED_OUT ? "timed out" : "failed", t->actual_length, t->length);
+        a->err = 2;
+        a->sent[x->e] += (uint64_t)t->actual_length;
+        return;
+    }
+    a->sent[x->e] += (uint64_t)t->length;
+    if (a->stop || a->err)
+        return;
+    if (!(x->buf = ao_get(a, x->e)))
+        return;
+    t->buffer = x->buf;
+    if (libusb_submit_transfer(t) == 0)
+        a->inflight++;
+    else
+        a->err = 2;
+}
+
+static int ao_rd(pinnacle_fx2fw_t *c, uint8_t reg, uint8_t *v, int n)
+{
+    return pinnacle_fx2fw_i2c_read(c, PINNACLE_FPKT_I2C, &reg, 1, v, n) == PINNACLE_FX2FW_OK ? 0 : -1;
+}
+
+static int ao_wr(pinnacle_fx2fw_t *c, uint8_t reg, uint8_t v)
+{
+    uint8_t b[2] = { reg, v };
+    int acked = 0;
+    return pinnacle_fx2fw_i2c_write(c, PINNACLE_FPKT_I2C, b, 2, &acked) == PINNACLE_FX2FW_OK && acked == 2 ? 0 : -1;
+}
+
+typedef struct {
+    uint64_t pk, played, under, early, late, aempty, afill;
+    uint16_t l_pk, l_played, l_under, l_early, l_late, l_aempty, l_afill;
+    int have;
+} ao_ext_t;
+
+static void ao_ext1(uint64_t *tot, uint16_t *last, uint32_t raw, int have)
+{
+    uint16_t r = (uint16_t)raw;
+    if (have) *tot += (uint16_t)(r - *last);
+    else *tot = r;
+    *last = r;
+}
+
+static int ao_status(pinnacle_fx2fw_t *c, ao_ext_t *x, pin_aplay_status_t *st)
+{
+    uint8_t blk[PIN_APLAY_STATUS_BYTES];
+    if (ao_wr(c, PIN_APLAY_REG_CMD, PIN_APLAY_CMD_LATCH) || ao_rd(c, PIN_APLAY_REG_STATUS, blk, sizeof(blk)) ||
+        pin_aplay_status_decode(st, blk, sizeof(blk)))
+        return -1;
+    ao_ext1(&x->pk, &x->l_pk, st->out_packets, x->have);
+    ao_ext1(&x->played, &x->l_played, st->lines_played, x->have);
+    ao_ext1(&x->under, &x->l_under, st->lines_underrun, x->have);
+    ao_ext1(&x->early, &x->l_early, st->lines_early, x->have);
+    ao_ext1(&x->late, &x->l_late, st->lines_late, x->have);
+    ao_ext1(&x->aempty, &x->l_aempty, st->audio_empty, x->have);
+    ao_ext1(&x->afill, &x->l_afill, st->audio_filled, x->have);
+    x->have = 1;
+    return 0;
+}
+
+static double ao_now(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return ts.tv_sec + ts.tv_nsec / 1e9;
+}
+
+static int fw_aplay_out(devctx_t *d, pinnacle_fx2fw_t *c, aplay_ctx_t *ap, const opts_t *o)
+{
+    uint8_t id[2], r29 = 0;
+    if (ao_rd(c, 0x00, id, 2) || id[0] != 0x4d || id[1] != PIN_FPKT_DESIGN_APLAY) {
+        printf("error: the aplay image does not answer at 0xf0 (registers 00/01; PA3 low? --pa3-low)\n");
+        return EXIT_DEVICE;
+    }
+    int lines = o->fill && !strcmp(o->fill, "lines");
+    uint8_t ctrl = (uint8_t)(o->ctrl & ~PIN_APLAY_CTRL_RUN) | (lines ? PIN_APLAY_CTRL_RUN : 0);
+    if (lines && aplay_guard(ap, 0, PIN_APLAY_REG_CTRL, &ctrl, 1) != 0)
+        return EXIT_CHECK;
+    ao_t *a = calloc(1, sizeof(*a));
+    if (!a) return EXIT_DEVICE;
+    a->lines = lines;
+    a->single = o->ep2_only;
+    a->win = pin_aplay_default_window(0);
+    pin_aplay_config_t cfg;
+    pin_aplay_config_default(&cfg);
+    cfg.single_ep = o->ep2_only;
+    cfg.on_chunk = ao_on_chunk;
+    cfg.user = a;
+    if (pin_aplay_init(&a->w, &cfg) != 0) { free(a); return EXIT_DEVICE; }
+    a->chunk = (size_t)PIN_APLAY_DEF_CHUNK * PIN_APLAY_PACKET;
+    a->nx = o->transfers > AO_MAXX ? AO_MAXX : o->transfers;
+    int code = EXIT_OK;
+    if (ao_wr(c, 0x04, 0) || ao_wr(c, PIN_APLAY_REG_CTRL, 0) ||
+        ao_wr(c, PIN_APLAY_REG_FX2OUT, o->ep2_only ? PIN_APLAY_FX2OUT_EP2ONLY : 0) ||
+        ao_wr(c, PIN_APLAY_REG_CHUNK, PIN_APLAY_DEF_CHUNK - 1) || ao_wr(c, PIN_APLAY_REG_CMD, PIN_APLAY_CMD_RESET) ||
+        (lines && ao_wr(c, PIN_APLAY_REG_SRC, 0x00)) || ao_rd(c, PIN_APLAY_REG_AC_STAT, &r29, 1)) {
+        printf("error: register set-up failed\n");
+        code = EXIT_DEVICE;
+        goto out;
+    }
+    printf("aplay: %s stream, %s, reg 29 = %02x (SLRD PLL %s), reg 20 = %02x\n", lines ? "line" : "pad-only",
+           o->ep2_only ? "EP 0x02 only" : "EP 0x02 + 0x06", r29, (r29 & 0x08) ? "locked" : "NOT locked", ctrl);
+    if (lines && ao_wr(c, PIN_APLAY_REG_CTRL, ctrl)) { code = EXIT_DEVICE; goto out; }
+    if (ao_wr(c, 0x04, 0x01)) { code = EXIT_DEVICE; goto out; }
+    for (unsigned k = 0; k < a->nx && !a->err; k++)
+        for (int e = 0; e < (a->single ? 1 : 2); e++) {
+            ao_x_t *x = &a->x[e][k];
+            x->a = a;
+            x->e = e;
+            x->t = libusb_alloc_transfer(0);
+            x->buf = ao_get(a, e);
+            if (!x->t || !x->buf) { a->err = 1; break; }
+            libusb_fill_bulk_transfer(x->t, d->dev.handle, e ? PIN_APLAY_EP_B : PIN_APLAY_EP_A, x->buf,
+                                      (int)a->chunk, ao_cb, x, 2000);
+            if (libusb_submit_transfer(x->t) == 0) a->inflight++;
+            else a->err = 2;
+        }
+    ao_ext_t ex;
+    memset(&ex, 0, sizeof(ex));
+    pin_aplay_status_t st;
+    memset(&st, 0, sizeof(st));
+    double t0 = ao_now(), tpoll = t0, tprint = t0 + 1, secs = o->secs > 0 ? o->secs : 10;
+    uint64_t lastsent = 0;
+    int ferr = 0;
+    while (!g_stop && !a->err && ao_now() - t0 < secs) {
+        struct timeval tv = { 0, 20000 };
+        libusb_handle_events_timeout_completed(d->dev.usb_ctx, &tv, NULL);
+        double now = ao_now();
+        if (now >= tpoll + 0.2) {
+            tpoll = now;
+            if (ao_status(c, &ex, &st) == 0 && st.framing_error)
+                ferr = 1;
+        }
+        if (now >= tprint) {
+            tprint += 1;
+            uint64_t s = a->sent[0] + a->sent[1];
+            printf("%5.1f s  host %6.2f MB/s, %8llu pk | FPGA %8llu pk, flags %02x%s, TL %u played %llu under %llu early %llu late %llu, aud empty %llu fill %llu fifo %u\n",
+                   now - t0, (s - lastsent) / 1e6, (unsigned long long)(s / 512), (unsigned long long)ex.pk,
+                   st.flags, st.framing_error ? " FRAMING" : "", (unsigned)st.tl, (unsigned long long)ex.played,
+                   (unsigned long long)ex.under, (unsigned long long)ex.early, (unsigned long long)ex.late,
+                   (unsigned long long)ex.aempty, (unsigned long long)ex.afill, st.audio_fifo);
+            fflush(stdout);
+            lastsent = s;
+        }
+    }
+    a->stop = 1;
+    double tw = ao_now();
+    while (a->inflight && ao_now() - tw < 3) {
+        struct timeval tv = { 0, 20000 };
+        libusb_handle_events_timeout_completed(d->dev.usb_ctx, &tv, NULL);
+    }
+    int stuck = a->inflight != 0;
+    if (stuck) {
+        for (int e = 0; e < 2; e++)
+            for (unsigned k = 0; k < a->nx; k++)
+                if (a->x[e][k].buf && a->x[e][k].t)
+                    libusb_cancel_transfer(a->x[e][k].t);
+        tw = ao_now();
+        while (a->inflight && ao_now() - tw < 2) {
+            struct timeval tv = { 0, 20000 };
+            libusb_handle_events_timeout_completed(d->dev.usb_ctx, &tv, NULL);
+        }
+    }
+    struct timespec ms50 = { 0, 50000000 };
+    nanosleep(&ms50, NULL);
+    int sok = ao_status(c, &ex, &st) == 0;
+    if (sok && st.framing_error)
+        ferr = 1;
+    ao_rd(c, PIN_APLAY_REG_AC_STAT, &r29, 1);
+    ao_wr(c, PIN_APLAY_REG_CTRL, 0);
+    ao_wr(c, 0x04, 0);
+    uint64_t hpk = (a->sent[0] + a->sent[1]) / 512;
+    double el = tw - t0;
+    printf("Host: %llu packets accepted (%llu on 0x02, %llu on 0x06) in %.1f s = %.2f MB/s%s\n",
+           (unsigned long long)hpk, (unsigned long long)(a->sent[0] / 512), (unsigned long long)(a->sent[1] / 512), el,
+           el > 0 ? hpk * 512 / el / 1e6 : 0, stuck ? ", transfers stuck (cancelled)" : "");
+    if (sok)
+        printf("FPGA: %llu OUT packets read, records %u (16 bit), framing error %d (code %d), seq next %02x, reg 29 = %02x (PLL %s)\n"
+               "      TL %u, played %llu, underrun %llu, early %llu, late %llu, audio empty %llu, silence fill %llu\n",
+               (unsigned long long)ex.pk, (unsigned)st.records, st.framing_error, st.err_code, st.seq_next, r29,
+               (r29 & 0x08) ? "locked" : "NOT locked", (unsigned)st.tl, (unsigned long long)ex.played,
+               (unsigned long long)ex.under, (unsigned long long)ex.early, (unsigned long long)ex.late,
+               (unsigned long long)ex.aempty, (unsigned long long)ex.afill);
+    int match = sok && ex.pk == hpk;
+    printf("RESULT: %s (packets %s, framing %s%s)\n", match && !ferr && a->err != 1 && !stuck ? "OK" : "FAIL",
+           match ? "match" : "differ", ferr ? "ERROR" : "clean", a->err == 2 ? ", a transfer failed" : "");
+    if (!(match && !ferr && !stuck && a->err != 1))
+        code = EXIT_CHECK;
+out:
+    for (int e = 0; e < 2; e++) {
+        for (unsigned k = 0; k < AO_MAXX; k++) {
+            if (a->x[e][k].t && !a->x[e][k].buf)
+                libusb_free_transfer(a->x[e][k].t);
+            else if (a->x[e][k].t && !a->inflight) {
+                free(a->x[e][k].buf);
+                libusb_free_transfer(a->x[e][k].t);
+            }
+        }
+        while (a->qn[e]) { free(a->q[e][a->qh[e]]); a->qh[e] = (a->qh[e] + 1) % AO_MAXQ; a->qn[e]--; }
+    }
+    pin_aplay_free(&a->w);
+    if (!a->inflight) free(a);
+    return code;
+}
+
 static int cmd_fw(const char *cmd, const char *device, opts_t *o, const char **pos, int npos)
 {
     /* argument checks before the device is opened */
@@ -3160,6 +3677,14 @@ static int cmd_fw(const char *cmd, const char *device, opts_t *o, const char **p
         if (fw_led_args(pos, npos, &led) != 0) {
             fprintf(stderr, "error: fw-led off|on|breathe|blink|heartbeat|warn|wave|dim|auto|status|app STATE|"
                     "raw LEVEL CTL [..] [dips] [repeat N] (--help)\n");
+            return EXIT_USAGE;
+        }
+    } else if (!strcmp(cmd, "fw-stream")) {
+        if (npos) { fprintf(stderr, "error: fw-stream takes no arguments\n"); return EXIT_USAGE; }
+    } else if (!strcmp(cmd, "fw-aplay-out")) {
+        if (npos) { fprintf(stderr, "error: fw-aplay-out takes no arguments\n"); return EXIT_USAGE; }
+        if (o->fill && strcmp(o->fill, "pad") && strcmp(o->fill, "lines")) {
+            fprintf(stderr, "error: --fill pad|lines\n");
             return EXIT_USAGE;
         }
     } else if (!strcmp(cmd, "fw-fpga-load")) {
@@ -3323,6 +3848,28 @@ static int cmd_fw(const char *cmd, const char *device, opts_t *o, const char **p
         int rc = libusb_set_interface_alt_setting(d.dev.handle, PINNACLE_INTERFACE_NUM, (int)a);
         printf("SET_INTERFACE %u: %s\n", a, rc ? libusb_error_name(rc) : "OK");
         e = rc ? PINNACLE_FX2FW_ERR_IO : PINNACLE_FX2FW_OK;
+    } else if (!strcmp(cmd, "fw-stream")) {
+        uint8_t id[4];
+        if (pinnacle_fx2fw_i2c_read(&c, PINNACLE_FPKT_I2C, (const uint8_t[]){ 0 }, 1, id, 4) != PINNACLE_FX2FW_OK ||
+            id[0] != PIN_FPKT_MAGIC) {
+            printf("error: no own image answers at 0xf0 (PA3 low? --pa3-low; alt 3? --alt 3)\n");
+            code = EXIT_DEVICE;
+        } else {
+            d.f.dev = &d.dev;
+            d.f.magic = id[0];
+            d.f.design = id[1];
+            d.f.version = id[2];
+            d.f.revision = id[3];
+            d.fw = &c;
+            fprintf(stderr, "Image: design %x, format %u, HDL revision %u (registers through our firmware)\n", id[1], id[2], id[3]);
+            code = cmd_stream(&d, o);
+        }
+        dev_close(&d);
+        return code;
+    } else if (!strcmp(cmd, "fw-aplay-out")) {
+        code = fw_aplay_out(&d, &c, &ap, o);
+        dev_close(&d);
+        return code;
     } else if (!strcmp(cmd, "fw-fpga-load")) {
         code = fw_fpga_load(&d, &c, o);
         dev_close(&d);
@@ -3415,7 +3962,7 @@ int main(int argc, char **argv)
     }
     if (parse_opts(argc, argv, i, &o, pos, &npos, 64) != 0)
         return EXIT_USAGE;
-    if (o.transfers < 1 || o.transfers > 256 || o.transfer_kb < 1 || o.transfer_kb > 4096) {
+    if (o.transfers < 1 || o.transfers > 256 || o.transfer_kb > 4096) {
         fprintf(stderr, "error: --transfers 1..256, --transfer-kb 1..4096\n");
         return EXIT_USAGE;
     }
