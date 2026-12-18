@@ -254,3 +254,19 @@ a0, the layer switched off at the end (control 0 + 3b). Each step clean before t
 - Pad 124 counted 182 falling edges (92-93) with IntMask 0: FX2 FLAGD, not INTA# (board-unknowns.md 8).
 - **Next needs the FireWire cable:** a second node's self-ID, AR/AT, the config ROM, a camera.
 
+
+## 10. Hardware results, round 3 (2026-12-18, fw 0.4; raw output `build/hw-tests-2026-12-18-r3/` 08-10)
+
+- **The FireWire cable was not connected** (or no PHY at the other end): on both boxes the PHY port
+  registers (page 0) read port 0 = f8, port 1 = f8 (child, **not connected**, no bias), port 2 = 00 (reg 2
+  = e2: 2 ports); with both boxes' FW3226 out of reset and both running the bring-up at the same time,
+  each is alone: NodeID c000ffc0, SelfIDCount 0002000c (one self-ID). The 2-node steps (config ROM read,
+  AR/AT, bus reset during traffic) are still open.
+- **dv on the 500 with our firmware:** the whole link bring-up (latency timer 0, BAR0, bus master, soft
+  reset, LPS, PHY reads, self-ID DMA into the target, IBR) runs as on the 700: identical values, 0 lost /
+  framing errors, reply tags strictly +1.
+- **PHY register 0:** the read request is taken (PhyControl rdReg clears, rdAddr keeps the previous
+  register: reads 08000000 / 013f0000) but rdDone never comes (515 ms, before and after a working reg 1
+  read). Likely the FW3226's link consumes a status transfer for register 0 as the PHY-ID update (NodeID)
+  instead of a register-read completion. Not needed: Physical_ID / root come from NodeID (c000ffc0).
+  The transport must never poll rdDone for register 0 (it doesn't).

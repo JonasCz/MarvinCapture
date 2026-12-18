@@ -401,3 +401,12 @@ svideo --capture`), YUY2 720 x 576 analysed per pixel.
 - AC'97 set-up through 26-28 (AC-link on with 20 = 10 first): codec ready (29 = 0a), 0x2a = 0000, 0x18 =
   0808, 0x02 = 0000 read back; 0x7c/0x7e read ffff (vendor ID not readable this way, or the read path).
 - Not yet: NTSC, the status-IN variant, a long run, an off-speed reference.
+
+**Round 3 (2026-12-18, fw 0.4; raw output `build/hw-tests-2026-12-18-r3/` 11-12): right channel.**
+No register or stream returns what the image puts on SDATA_OUT, so slot 4 could not be read back
+directly (acap was not used on the 500: being rebuilt). Checked instead: the HDL sends the tone and
+host samples with **slot 3 and 4 valid tags both = pv and sr = sl** for the tone (`aplay_audio.v`); the
+700's codec registers after a power cycle are at their reset values (02/04/06 = 8000, 18 = 8808, 26 = 000f,
+28 = 0601, 2c/32 = bb80) and **L/R are symmetric**; writes read back per channel (02 := 001f -> 001f,
+1f00 -> 1f00). Nothing on the 700 side points to the right channel. Still open: the cable / the 500's
+input (owner), or a capture of the 700's codec output with something else.

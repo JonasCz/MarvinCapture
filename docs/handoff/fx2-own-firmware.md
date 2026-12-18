@@ -676,3 +676,29 @@ state carried over between processes.
   driven high and low by LINE (IOA 7e / 74).
 - FPGA loads over EP1, 78,422 bytes: ~1 s per load, every load OK once PA1 = 0 (pinmon, aplay x2, the
   three SLRD sweep images, aplay30, dv on the 700; acap on the 500).
+
+## 16. Third hardware run (2026-12-18, fw 0.4 / protocol 1.3; raw output `build/hw-tests-2026-12-18-r3/` 01-14)
+
+- **Reload over 0.3 needs a host shim:** the 1.3 host refuses fw 0.3's 23-byte PROBE reply
+  (`FX2FW_PROBE_LEN` is 24 now: "malformed reply"), so `fw-load --reload` cannot read the stashed GUID from
+  a running 0.3. Done with a scratch patch (accept 23 bytes, power = n/a; not committed). Not needed from
+  the vendor state or over 0.4. `fw-load --full --reload --yes` then OK on both, **GUIDs kept** (700
+  36959603128d3000, 500 fb82ad03128d3000), descriptors identical, features 5f, power "on" (inherited).
+- **`fw-power` on the 700:** down 0.03 s (IOA 0b OEA 02 IOD 80 OED 00 in the reply; FPGA nSTATUS 0
+  CONF_DONE 0; I2C 4a NACK); up **0.58 s** wall (250 ms firmware + 250 ms host; IOD 83 OED 7f, nCONFIG
+  held: nSTATUS 0 until the load); then `fw-fpga-load pinmon` cold: OK in 1.3 s, 00/01 = 4d 0d.
+  `fw-power cycle` (1.08 s with 500 ms off; also `--off-ms 200`) with pinmon / dv loaded: image gone
+  (CONF_DONE 0, f0 NACK), the next `fw-fpga-load` (dv, pinmon) OK. **Replaces the replug for FPGA trouble.**
+  After UP OEA is 0a (vendor 8a: PA7 is not re-enabled after a DOWN; FLAGD is an alternate function, no
+  effect seen).
+- **500: PA1 = power confirmed.** Same as the 700: after DOWN the PA2-PA6 pull-ups collapse (IOA 7e right
+  after, 02 within 0.5 s; IOD 70 -> 00), i.e. the rail they hang on goes away; the SAA7113 NACKs while off
+  and comes back with its reset values (status 08 c0 33 -> 00 00 00); CONF_DONE/nSTATUS 0; cold
+  `fw-fpga-load pinmon` OK (1.06 s), cycle clears it, dv reloads OK.
+- **IFCLK per image (700):** aplay30 -> IFCONFIG a3 (30 MHz), PRST# held; aplay -> e3 (48 MHz), PRST#
+  held; dv -> a3, PRST# released. All as the manifest says.
+- **Host PA3 raise on open works on macOS** (closes 15.2): aplay reg 20 = 10 (AC-link) written with PA3
+  low; the next ordinary open drives PA3 high (IOA 01 -> 09) and reg 20 reads 00 afterwards. Side effect:
+  multi-process register sequences that need an image bit to survive (aplay 20 b4 for codec commands)
+  are cleared between tool calls; they must run in one process (here: a scratch env switch that skips
+  the raise).
