@@ -32,7 +32,6 @@ FPGA = [
     ("acap_gen", 0x2, "fpga/acap/out/acap_gen.rbf"),
     ("aplay", 0x3, "fpga/aplay/out/aplay.rbf"),
     ("aplay30", 0x3, "fpga/aplay/out/aplay30.rbf"),
-    ("aplay_si", 0x3, "fpga/aplay/out/aplay_si.rbf"),
     ("pinmon", 0xD, "fpga/pinmon/out/pinmon.rbf"),
     ("pinmon_pu", 0xD, "fpga/pinmon/out/pinmon_pu.rbf"),
     ("pciprobe", 0xE, "fpga/pciprobe/out/pciprobe.rbf"),
