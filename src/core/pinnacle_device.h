@@ -82,6 +82,7 @@ typedef struct {
     int have_guid;
     uint32_t guid_hi, guid_lo;  /* the 1394 EUI-64 our node publishes */
     uint8_t id0[8];             /* the block at index 0; meaning unknown */
+    int fw_kind;                /* EP1 firmware, cached by pinnacle_read_guid: 0 not probed, 1 vendor, 2 ours */
     /* Optional bring-up progress: step is a short sentence, percent 0..100 or
      * -1 when the step has no measurable length. Called from the thread that
      * runs the bring-up. Survives pinnacle_open*(), which clears the rest, only

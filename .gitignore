@@ -65,6 +65,9 @@ docs/datasheets/
 fpga/rawcap/out/
 fpga/pinmon/out/
 fpga/pciprobe/out/
+fpga/dv/out/
+fpga/acap/out/
+fpga/aplay/out/
 fpga/sim/out/
 
 # --- Decoder test captures (decode/captures) ---------------------------------

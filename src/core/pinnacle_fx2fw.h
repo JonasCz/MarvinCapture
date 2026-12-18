@@ -147,6 +147,14 @@ pinnacle_fx2fw_err_t pinnacle_fx2fw_echo(pinnacle_fx2fw_t *c, const uint8_t *in,
 /* The 32-byte host info block (FX2FW_INFO_*). */
 pinnacle_fx2fw_err_t pinnacle_fx2fw_info(pinnacle_fx2fw_t *c, uint8_t info[32]);
 
+/* The 1394 GUID, firmware-aware. *kind caches what runs (0 = not probed yet, 1 = vendor, 2 = ours):
+ * unknown -> one cheap probe (200 ms per read, 20 ms vendor wait; c->timeout_ms is restored).
+ * Ours: the GUID from the INFO block (8 bytes at FX2FW_INFO_OFF_GUID), returns 1; an all-zero or
+ * unmarked block -> ERR_PROTO. Vendor: returns 0 and sends nothing more; the caller reads it with
+ * its own op (80 03 08), which our firmware refuses (UNKNOWN_OP, a ~8 s wait on the host). A probe
+ * that gets no answer returns 0 without caching, so the caller's vendor path decides. */
+int pinnacle_fx2fw_guid(pinnacle_fx2fw_t *c, int *kind, uint8_t guid[8]);
+
 /* Port ids: 0 IOA, 1 IOD, 2 OEA, 3 OED, 4 IOE, 5 OEE, 6 IOC; ports[7] in that order. */
 #define PINNACLE_FX2FW_NPORTS 7
 pinnacle_fx2fw_err_t pinnacle_fx2fw_port_read(pinnacle_fx2fw_t *c, uint8_t ports[7]);

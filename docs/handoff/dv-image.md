@@ -1,0 +1,143 @@
+# The dv image (design id 1, tag `DV`): phase 1, the shared PCI layer
+
+Date: 2026-12-18. Status: **HDL written, simulated, built and linted; nothing tested on hardware.**
+Plan: [handoff-2026-12-17.md](handoff-2026-12-17.md) 6.1 items 2-4 and 8.7; PCI layer:
+[phase1-pci.md](phase1-pci.md); packets and records: [stream-format.md](stream-format.md); host side:
+[host-1394-transport.md](host-1394-transport.md). Guesses are marked **(guess)**.
+
+Files: `fpga/dv/dv.v` (top level: pads, the synthesized-region source), `fpga/dv/dv_core.v` (everything
+else, with the extension ports for phases 2/3), `fpga/dv/dv_trace.v` (pciprobe's trace as a module),
+`dv.qsf` / `dv.sdc` / `pads.sh` / `build.sh` / `seed_search.sh`; bench `fpga/sim/tb_dv.v`, runner
+`fpga/sim/run_dv.sh`. The common modules (`pci_core` with `HAS_TARGET = 1`, `ALLOW_PARK = 1`,
+`pkt_in`, `rec_fifo`, `regs_common`, `testsrc`) are used unchanged.
+
+## 1. What it is (own FX2 firmware, handoff 8.7)
+
+- **Alt 3 only.** IN data on EP2 + EP6 quad AUTOIN through `pkt_in` (as pinmon), PRST# released by
+  our firmware. No alt-1 FIFO path, no FD reads, SLOE/SLRD/PKTEND held 0.
+- **Commands over I2C only** (slave 0xf0, from the FX2, which forwards EP1 OUT): tunnel entries go
+  into a command queue (M4K, 42 entries); the feeder hands them to `pci_core` one at a time.
+- **Replies, DMA-write events and notices** go out as records on stream 0 (stream type 2) in the
+  common packet format (CRC, sequence, design id 1). The last reply is also readable over I2C (33-3a),
+  so the image works with streams off (bring-up, pciprobe-style host code).
+- **Target ("host memory")** at `TGT_BASE` = 0x0100_0000, regions by addr[17:16]: 0 synthesized
+  (phase 1: `0x5A000000 | offset`, a pattern the host can check; phase 2: the IR descriptors), 1 RAM
+  (one M4K, 128 quadlets, filled with ops 4/5; DMA writes stored and forwarded), 2 write-through
+  (forwarded, reads 0), 3 not claimed. Single-quadlet disconnect, Retry for back-pressure, PAR one
+  clock after read data (all `pci_target`).
+- **GNT# parked on the FW3226 only when the host sets control b1** (op 3); target only with b2.
+
+## 2. Host interface decisions (reconciled with host-1394-transport.md 5)
+
+| Item | dv image | Host transport |
+|---|---|---|
+| Entry + go | **24-2f are the entry port**: the 12 bytes written there form one queue entry; the 13th byte (go, 30) is accepted and ignored. One 13-byte write = **one** entry; 12 bytes + a separate go write = one entry too. Simulated with the host's exact check (30 = 31 after each entry). There is no staging copy, so nothing can be queued twice | either mode works; `use_port` not needed |
+| Queue port | a0-ff: up to 8 entries (96 bytes) per I2C write; an I2C transaction that ends inside an entry drops it (8e counts) | `use_port = 1` writes there |
+| 30 / 31 | 30 = entries **handed to the core** (8 bit), 31 = replies (8 bit). A queue flush (write 56) never counts, so 30 = 31 whenever nothing is queued or running | the "started exactly once" check holds |
+| 32 | b0 busy (queue not empty or an entry running), b1 the last entry was dropped (queue full), b2 queue not empty | - |
+| Events while streams are off | **discarded and counted** (90-91, u16) by default; register 55 b0 = hold them instead (the target answers Retry until streams run; nothing lost, but a tunnel reply queued behind a held event waits too, so the I2C-only path can stall) | enables alt 3 + streams before link init. Before control b1 (park) the FW3226 cannot master at all, so no event can exist before the host has streams on; the counter shows any that were lost. Hold mode is for the host to choose once its stream reader is proven |
+| After a lost packet | the core's serializer may continue with a type 3 record (address = previous + 4). **The host must drop type-3 records until the next type 2** (phase1-pci.md 2). The same happens after events were discarded with streams off | §5 row "after a stream loss: the next event is a type 2" is **wrong**: change it to "skip type 3 until a type 2" |
+| Records on stream 0 | 1 reply (8 B), 2 event (9 B), 3 event+ (4 B), **4 notice** (6 B: kind, arg, u32 uptime): kind 1 = INTA# (pad 124) changed, arg = new level; kind 2 = fault, arg = off reasons b7:4 + fault code b3:0. Notices only with 55 b1 (fault) / b2 (INTA#) and streams on | ignores 1 and 4 (fine) |
+| BAR0 | host's choice; anything outside `TGT_BASE`'s 256 KB window (0x0200_0000 is fine) | agrees |
+| Region 1 RAM | 512 bytes (RAM_AW 7); op 4/5 address = byte offset | agrees |
+
+## 3. Registers (image part; 00-1f common, stream-format.md 4)
+
+| Reg | R/W | Meaning |
+|---|---|---|
+| 20-23 | R | `D`, `V`, HDL revision (1), build options: b7 trace, b6 test source, b2:0 extension streams |
+| 24-2f | W | entry port (12 bytes = one entry; read 0) |
+| 30 | W/R | W: ignored (pciprobe's go). R: entries handed to the core |
+| 31 | R | replies (entries completed) |
+| 32 | R | b0 busy, b1 last entry dropped (queue full), b2 queue not empty |
+| 33-3a | R | the last reply: tag, status, retries, lat, data LE |
+| 3b | W/R | W any: switch the layer off. R: why (sticky since enable): b0 interlock, b1 keep-alive, b2 host, b3 GNT# readback |
+| 3c-3f | R | status word LE (live; pci_core: fault code, fault, arbiter, target busy, target retry/write/read counts) |
+| 40 | R | control (op 3): b0 layer, b1 GNT# parked, b2 target, b4 readback check off |
+| 41 | R | b0 interlock blocking, b1 fault, b2 GNT# driven, b3 pad 124 (INTA#), b5 keep-alive expired, b6 drives PAR (1) |
+| 42-47 | R | live pins: FRAME#..STOP#, GNT# (42), C/BE# (43), AD LE (44-47), sampled each clock |
+| 48-53, 58-8d | | the trace (only `build.sh dbg`; layout as pciprobe, sample bit 43 = our target drives, trigger mask b4 = target starts driving) |
+| 54 | RW | test only: invert the next entry's address (b0) / write-data (b1) PAR, as pciprobe rev. 3 |
+| 55 | RW | b0 hold events while streams are off, b1 fault notices, b2 INTA# notices |
+| 56 | W/R | W any: flush the queue. R: entries waiting |
+| 57 | W/R | W any: clear 57 and 8e. R: entries dropped (queue full, saturating) |
+| 8e | R | partial entries dropped (saturating) |
+| 8f | R | b0 INTA# (debounced), b1 streams running, b2 interlock blocking |
+| 90-91 | W/R | events discarded while streams were off, u16 (W 90: clear) |
+| 92-93 | R | INTA# falling edges, u16 |
+| 94 | R | queue capacity in entries (42) |
+| 98-9f | | extension registers (phases 2/3: `x_wr` / `x_rd_data` ports) |
+| a0-ff | W | queue port (8 entries per write) |
+
+Keep-alive (2^26 IFCLK without any I2C access to 0xf0 while the layer is on: 2.2 s at 30 MHz), host
+off, GNT# readback and the interlock switch the layer off as in pciprobe (fault code 6). GNT# is driven
+high for one clock before it is released when the layer goes off while parked.
+
+## 4. Policies
+
+- **Interlock (`ILOCK` parameter):** 1 (default) = the vendor firmware's rule, streams and the PCI layer
+  only while FX2 PA3 is low; 2 = PA3 high allows; 0 = none. Our firmware may signal "streaming allowed"
+  differently: **owner/firmware decision**. The same signal switches the PCI layer off (an alt change
+  may pulse PRST#).
+- **INTA# (pad 124):** never driven. The host clears IntMask right after BAR0/Command (simulated) and
+  polls IntEvent. The image debounces pad 124 (8 clocks), counts falling edges (92-93) and can send a
+  notice; useful only if our firmware leaves PA7 an input (in the vendor's alt 1 it is FLAGD).
+  **Firmware decision**: PA7 as input in alt 3, then INTA# could replace polling later.
+- **Cold alt 0:** no FD, no SLWR unless streams run, and streams never run while the interlock blocks.
+- **IFCLK = 30 MHz in the dv mode, always.** IFCLK is also the FW3226's PCI clock (one FX2 net,
+  measured: fpga-own-design.md), and the FW322 data sheets rate PCI_PCLK at 33 MHz max. So the FX2
+  firmware must set IFCLK to 30 MHz before the dv image is used, even if it starts the other modes at
+  48 MHz (an IFCONFIG change per mode; **firmware item**). The image itself also closes timing at
+  48 MHz (below), so a clock mistake would not corrupt the FX2 side, but the PCI bus would be out of
+  spec.
+
+## 5. Phases 2/3: where they plug in
+
+`dv_core` parameters `NX` (0-5 extension streams), `X_STYPES`, `X_AWS` (stream type and FIFO size
+each) and ports `x_start/x_len/x_ok/x_en/x_data/x_commit/x_abort/x_drop/x_clr` (rec_fifo producer
+ports, flattened); streams 1..NX sit after stream 0 (lower index = higher priority; swap if IR must
+win). `syn_addr`/`syn_data` give the synthesized region (IR/IT descriptors). Registers 98-9f go out
+on `x_wr/x_addr/x_wdata/x_ptr/x_rd_data`. M4K allocation: target RAM `RAM_AW`, stream 0 `EV_AW`,
+queue `Q_AW`, test source `TEST_AW`, trace `TRACE_AW`. A burst write path for iso data into M4K
+(phase 2) needs a change in `pci_target` (a new region or a sink port): that is a common-module change.
+
+## 6. Results (2026-12-18, HDL revision 1)
+
+**Simulation** (`fpga/sim/run_dv.sh`, ~6 min; `quick` = the default variant only): `tb_dv` with the
+image as built (no trace, no test source), the same at IFCLK 48 MHz, with trace + test source, and
+with the model at fast DEVSEL# / 0 wait states and slow / 3 wait states. All PASS with 0 pci_check
+errors, 0 parity errors, 0 fx2_model errors; per variant `check_stream.py` (every committed record in
+CRC-checked packets, sequence/offset/first flag; design id 1) and a check that the write-through
+events (TB + 0x20040.., first quadlet BE 0x3) are in the packets. Covered: see the header of
+`tb_dv.v`; numbers: 8 DMA reads of RAM = 8 transactions (disconnect each); 40 DMA writes + 10 queued
+reads interleaved; back-pressure (USB host stalled, 4 x 200 quadlets): ~3,400 target Retries, 800/800
+events in order; held mode: ~4,300 Retries, 3/3 events once streams run; queue: 42 entries waiting, the excess
+dropped and counted, partial entry counted, flush; PA3 high during DMA: every PCI pad released within
+4 clocks, GNT# driven high before release; keep-alive, host off, watchdog, recovery.
+Note: iverilog's model of the target RAM starts as X (the M4K starts as 0), so the bench only DMA-reads
+quadlets it has written.
+
+**Build** (Quartus 11.0, VM `re`, `fpga/dv/build.sh`):
+
+| Image | IFCLK | LEs | M4K | Setup / hold slack | Fmax (reg-reg) | Lint |
+|---|---|---|---|---|---|---|
+| `out/dv.rbf` (seed 7) | 30 MHz (the dv mode) | 2,545 / 2,910 (87 %) | 3 / 13 (target RAM, stream 0, queue) | **12.0 / 0.82 ns** | 47.0 MHz | PASS, both gates + tristate, crc 0e388406 |
+| `out/dv_48.rbf` (`MHZ=48`, seed 2) | 48 MHz (margin check only) | 2,543 | 3 | 2.3 / 0.82 ns | 54.0 MHz | PASS, crc b700d4ba |
+| `build.sh dbg` (trace) | - | does not fit (~3,500 before packing; the trace costs ~360 LEs, 8 M4K) | | | | |
+
+No unconstrained paths. The lint is seed-sensitive as for pciprobe: at 30 MHz seeds 3 and 7 of 2-9
+are clean (the others fail on pad 50, unused, 1 bit off); at 48 MHz seeds 2, 4, 5 of 1-8.
+Resource notes: the first draft (staged entry registers + copy, reply buffer, latched status, trace
+and test source) needed 3,506 LEs; the trace and the test source (~400 LEs with its stream) are now
+build options, off by default. 10 M4K are free for phase 2 (IR buffer); ~365 LEs are free, which is
+tight for the IR path (header strip, CIP/DBC checks, a burst write path): phase 2 will need the space
+back from somewhere (candidates: `regs_common` 32-bit counters, the reply registers once the host
+reads replies from the stream only, the I2C-only bring-up path).
+
+**Not tested (needs hardware):** everything. First steps for the bring-up, in order: load (design 1)
+with the vendor firmware in alt 3 and PRST# released by the op-01 override or our firmware; `regs`;
+the pciprobe sequence (cfg reads, BAR0, Command, IntMask clear) through 24-30; streams on and the
+same through the queue port with replies from the stream; then control 7 and the host transport's
+link bring-up (self-ID as write-through events). Unknowns: whether 124 is usable as INTA# in alt 3
+(firmware), the FW3226's behaviour on single-quadlet disconnects for its DMA (simulated with our
+model only), Retry storms under real back-pressure.

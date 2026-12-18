@@ -22,6 +22,7 @@
 #include "pinnacle_cfg.h"
 #include "pinnacle_enum.h"
 #include "pinnacle_fx2.h"
+#include "pinnacle_fx2fw.h"
 #include "pinnacle_1394.h"
 #include "protocol_data.h"
 
@@ -552,6 +553,24 @@ pinnacle_status_t pinnacle_read_guid(pinnacle_device_t *dev, uint32_t *guid_hi, 
         *guid_hi = dev->guid_hi;
         *guid_lo = dev->guid_lo;
         return PINNACLE_OK;
+    }
+    /* Our own FX2 firmware refuses the vendor op (and the host would wait ~8 s): ask it for the
+     * GUID its INFO block carries instead. The vendor firmware keeps the op below. */
+    {
+        pinnacle_fx2fw_t fw;
+        uint8_t g[8];
+        pinnacle_fx2fw_attach(&fw, dev);
+        int r = pinnacle_fx2fw_guid(&fw, &dev->fw_kind, g);
+        if (r < 0)
+            return PINNACLE_ERR_USB_TRANSFER;
+        if (r > 0) {
+            dev->guid_hi = ((uint32_t)g[0] << 24) | ((uint32_t)g[1] << 16) | ((uint32_t)g[2] << 8) | g[3];
+            dev->guid_lo = ((uint32_t)g[4] << 24) | ((uint32_t)g[5] << 16) | ((uint32_t)g[6] << 8) | g[7];
+            dev->have_guid = 1;
+            *guid_hi = dev->guid_hi;
+            *guid_lo = dev->guid_lo;
+            return PINNACLE_OK;
+        }
     }
     pinnacle_status_t st = config_exchange(dev, req, sizeof(req));
     if (st != PINNACLE_OK)

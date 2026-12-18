@@ -449,6 +449,45 @@ static void test_vendor_probe(void)
     CHECK(pinnacle_fx2fw_probe(&c, 10, &p) == PINNACLE_FX2FW_ERR_TIMEOUT);
 }
 
+/* pinnacle_fx2fw_guid: pinnacle_read_guid's firmware check. With our firmware the GUID comes from
+ * the INFO block and the vendor op (80 03 08, which our firmware refuses after an ~8 s wait) is
+ * never needed; with the vendor firmware nothing but one probe is sent and the answer is cached. */
+static void test_guid(void)
+{
+    fw_t f;
+    pinnacle_fx2fw_t c;
+    uint8_t g[8] = { 0 };
+    int kind = 0;
+    const uint8_t want[8] = { 0x08, 0x00, 0x28, 0x00, 0x01, 0x02, 0x03, 0x04 };
+
+    fw_new(&f, M_OURS, 0);
+    memcpy(f.info, "MCIB", 4);
+    memcpy(f.info + FX2FW_INFO_OFF_GUID, want, 8);
+    client(&c, &f);
+    CHECK(pinnacle_fx2fw_guid(&c, &kind, g) == 1);
+    CHECK(kind == 2 && !memcmp(g, want, 8));
+    CHECK(f.outs == 2);                       /* PROBE + INFO, nothing else */
+    memset(g, 0, 8);
+    CHECK(pinnacle_fx2fw_guid(&c, &kind, g) == 1 && !memcmp(g, want, 8));
+    CHECK(f.outs == 3);                       /* cached kind: INFO only, no second probe */
+    CHECK(c.timeout_ms != 200);               /* the short timeout was only for the probe */
+
+    memset(f.info + FX2FW_INFO_OFF_GUID, 0, 8);   /* takeover found no GUID */
+    CHECK(pinnacle_fx2fw_guid(&c, &kind, g) < 0);
+
+    fw_new(&f, M_VENDOR, 0);
+    client(&c, &f);
+    kind = 0;
+    CHECK(pinnacle_fx2fw_guid(&c, &kind, g) == 0 && kind == 1);
+    CHECK(f.outs == 1);                       /* one probe; the caller's vendor op follows */
+    CHECK(pinnacle_fx2fw_guid(&c, &kind, g) == 0 && f.outs == 1);   /* cached: nothing sent */
+
+    fw_new(&f, M_SILENT, 0);
+    client(&c, &f);
+    kind = 0;
+    CHECK(pinnacle_fx2fw_guid(&c, &kind, g) == 0 && kind == 0);     /* unknown: not cached */
+}
+
 static void test_client_full(void)
 {
     fw_t f;
@@ -975,6 +1014,7 @@ int main(void)
     test_guard();
     test_mirror();
     test_vendor_probe();
+    test_guid();
     test_client_full();
     test_client_minimal();
     test_tunnel_i2c();

@@ -408,6 +408,34 @@ pinnacle_fx2fw_err_t pinnacle_fx2fw_info(pinnacle_fx2fw_t *c, uint8_t info[32])
     return simple(c, FX2FW_OP_INFO, NULL, 0, info, FX2FW_INFO_LEN, FX2FW_INFO_LEN, NULL);
 }
 
+int pinnacle_fx2fw_guid(pinnacle_fx2fw_t *c, int *kind, uint8_t guid[8])
+{
+    if (*kind == 1)
+        return 0;
+    if (*kind == 0) {
+        unsigned saved = c->timeout_ms;
+        c->timeout_ms = 200;
+        pinnacle_fx2fw_probe_t p;
+        pinnacle_fx2fw_err_t e = pinnacle_fx2fw_probe(c, 20, &p);
+        c->timeout_ms = saved;
+        if (e == PINNACLE_FX2FW_ERR_VENDOR) {
+            *kind = 1;
+            return 0;
+        }
+        if (e != PINNACLE_FX2FW_OK)
+            return 0;               /* unknown: not cached, the caller's vendor path decides */
+        *kind = 2;
+    }
+    uint8_t info[FX2FW_INFO_LEN];
+    if (pinnacle_fx2fw_info(c, info) != PINNACLE_FX2FW_OK || memcmp(info, FX2FW_INFO_MAGIC, 4) != 0)
+        return -1;
+    static const uint8_t zero[8];
+    if (memcmp(info + FX2FW_INFO_OFF_GUID, zero, 8) == 0)
+        return -1;                  /* the takeover found none (no_guid, or the read failed) */
+    memcpy(guid, info + FX2FW_INFO_OFF_GUID, 8);
+    return 1;
+}
+
 #define PRST_BIT 0x04          /* PD2 = FX2FW_LINE_PRST on both boards */
 #define IFC_48   0x40          /* IFCONFIG 3048MHZ */
 
@@ -1247,6 +1275,7 @@ static int dev_guid(void *user, uint8_t guid[8])
 static int dev_reset_state(void *user, int config, int alt)
 {
     pinnacle_device_t *dev = user;
+    dev->fw_kind = 0; /* the firmware may have just been replaced */
     /* Linux refuses SET_CONFIGURATION while an interface is claimed (EBUSY), so release first */
     if (dev->interface_claimed) {
         libusb_release_interface(dev->handle, PINNACLE_INTERFACE_NUM);
