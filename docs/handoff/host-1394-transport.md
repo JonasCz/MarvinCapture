@@ -192,3 +192,60 @@ sections 5 and 6 there.
   ROM upload would gain most. Needs reply records (type 1) on the stream instead of polling 31.
 - `ir_start` / `ir_stop` for the tunnel (phase 2: the IR rings in the synthesized region / M4K).
 - No tunnel transport in the session engine or the GUIs yet; `p1394_send_it` stays vendor-only.
+
+## 10. Hardware results: two nodes, our dv image on both boxes (2026-12-18 round 4)
+
+Raw output `build/hw-tests-2026-12-18-r4/` 09-29 (the scratch test command and its patch are there too:
+`hw4_p1394.inc`, `hw4-tool-patch.diff`). Set-up: fw 0.4 full on both (`fx2-restore-vendor` then `fw-load
+--full` again, GUIDs kept), `fw-fpga-load dv.rbf` (30 MHz, PRST# released), then per box one process:
+`fw-stream --alt 3 --pa3-low --transfer-kb 0 --transfers 64 --script` whose script ran `p1394_link_init`
+over the tunnel transport with `p1394_tunnel_i2c_fx2fw` and the stream's type-2 records fed to
+`p1394_tunnel_record` (that is the missing EP1 binding + stream wiring of section 9, done by hand in the
+tool). FW3226 latency timer 0 first. `phy_disable_ports` = 0 (the cable is on PHY port 0: page 0 reg 8 =
+fe/f6 connected; ports 1 = f8, 2 = 00).
+
+- **Link-up on both: pass.** `p1394_link_init` 107 entries, ~280 ms; HCControl 008a0000, LinkControl
+  00300600. **Self-ID: 2 nodes on each box, identical buffers** (`807f8890` node 0 / `817f88d2` node 1:
+  link active, gap 3f, S400, one port connected), NodeID / root consistent (the root is the node with
+  bit 30, the other sees it as not root; who is root changes with each reset).
+- **Config ROM reads both ways: pass.** Quadlet read requests via AT, responses via AR: 38 / 38 quadlets
+  per round, ~28 ms per quadlet (I2C-bound), 20+ rounds per box with 0 failures, AR response 800 packets,
+  0 errors, 0 stream loss / CRC / framing, events lost (90) 0, no fault (3c b4 = 0, 3b = 00).
+  `p1394_read_identity` works (vendor id = the GUID's top 24 bits; our ROM has no model key).
+- **GUID: the OHCI GUIDHi/GUIDLo registers (024/028) cannot be written on the FW3226** (before or after
+  LPS, after a rail power cycle: they stay 0), so the remote bus-info block read 0 for quadlets 3-4. **They
+  are set through PCI configuration registers 70 (hi) / 74 (lo)** (mirrored at 80 / 84; the vendor does the
+  same, startup.md row 15): written there, 024/028 follow at once and the other box reads 38 / 38 equal to
+  the expected ROM. **70/74 are write-once until the FW3226 loses power**: after the vendor had run, the
+  700 kept the vendor's byte-swapped value (`03969536 00308d12`, also what a remote node reads) and ignored
+  ours until `fw-power cycle`. **To do in `pci_setup`: cfg write 70 = guid_hi, 74 = guid_lo (unswapped),
+  read back, warn when it differs (power-cycle needed).**
+- **Bus reset during traffic: pass.** One box reading continuously while the other issued 18 bus resets
+  (IBR, 1.3 s apart): each reset failed exactly the read in flight (xferStatus 03 missing ack, or 12 and the
+  response never came), the generation change was seen (`bus_resets`), `p1394_read_topology` ok, the next
+  reads worked; also single resets from either side. No fault, no stream loss.
+- **Bug found and fixed in the test build: stale AR DMA at link_init.** A DMA write pending from the
+  previous session's AR context completed as soon as GNT# was parked (before the soft reset): the AR request
+  reassembly went into resync, took the old context's resCount writeback as its boundary and never matched
+  the new context's writes (every later request lost, "AR request write at 010212ec, expected 01021000").
+  Fix (to port to `tun_link_init`): drain the events and `ar_reset(t, k, 0)` both contexts right before
+  starting the AR contexts. With it no resync was seen again.
+- **Bug found: AT response timeStamp.** Write responses on the AT response context went out with descriptor
+  timeStamp 0: 11 of 16 ended evt_timeout (0x0a) and never reached the requester (it depends on the cycle
+  timer). With timeStamp = CycleTimer seconds + 1 s / cycle count (test fix in `tun_at_send`, one extra
+  tunnel read): 14 / 14 ack_complete and all received (rcode 0). Proper fix: request trailer timeStamp +
+  the split timeout (OHCI 7.1.5.3, as Linux), or the vendor's way (responses on the AT request context).
+- **Idle host vs the keep-alive:** a host that only waits (10 ms polls with no I2C) let the dv layer switch
+  itself off after 2.2 s (3b = 02, fault notice 26, soft). The transport must touch an image register at
+  least every ~1 s while the link is up (the test reads 41).
+- **Vendor reference: pass.** The 700 back on the vendor firmware (`fx2-restore-vendor`, no replug) running
+  the vendor ohci bitstream via `MarvinCaptureCLI` (DV capture, no camera; it re-inits the link every ~3.3 s):
+  the 500 (ours) read its config ROM 38 / 38, equal to `p1394_config_rom_build` except the bus-info GUID,
+  which the vendor writes byte-swapped (`03969536 00308d12`); the vendor box sent quadlet reads of oMPR
+  (fffff0000900) to us (logged, unanswered: "no camera answered").
+- **AV/C between the boxes (FCP): as expected.** UNIT INFO (`01 ff 30 ff ff ff ff ff`) and SUBUNIT INFO
+  from one box: the block write to FCP_COMMAND is acked pending (xferStatus 12), arrives at the other box's
+  AR request context (tcode 1, offset fffff0000b00, the 8 bytes intact), the core owes and sends a write
+  response (received, rcode 0, with the timeStamp fix); no FCP response (no AV/C responder in our image or
+  host), so `p1394_avc` times out (400 ms). Answer latency from the passive host: ~30 ms per write
+  response (one AT packet = ~20 tunnel entries over I2C).

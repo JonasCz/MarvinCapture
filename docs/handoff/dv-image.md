@@ -270,3 +270,26 @@ a0, the layer switched off at the end (control 0 + 3b). Each step clean before t
   read). Likely the FW3226's link consumes a status transfer for register 0 as the PHY-ID update (NodeID)
   instead of a register-read completion. Not needed: Physical_ID / root come from NodeID (c000ffc0).
   The transport must never poll rdDone for register 0 (it doesn't).
+
+
+## 11. Hardware results, round 4: FireWire connected, dv on both boxes (2026-12-18, fw 0.4; raw output `build/hw-tests-2026-12-18-r4/` 09-30)
+
+Details and the host-side findings: [host-1394-transport.md](host-1394-transport.md) section 10. The image
+side:
+
+- **Two-node bus works with the image unchanged (rev 2, crc 9fd63f9d).** Cable on PHY port 0 of each box
+  (page 0 reg 8 = fe / f6: connected, bias). Self-ID: 2 nodes on both, identical self-ID buffers in the
+  target (DMA into region 2), NodeID / root consistent.
+- **Bus mastering under real traffic:** per box ~8,900-9,800 tunnel entries and ~5,600-6,200 FW3226 DMA
+  writes per 25-35 s run (AR packets, descriptor writebacks, AT xferStatus, self-IDs); **0 entry failures,
+  0 grant timeouts, 0 retries reported as faults, events lost (90-91) 0 with hold mode (55 = 03), 0 stream
+  loss / CRC / framing errors**, 3c b4 = 0 and 3b = 00 at the end of every run.
+- Config ROM reads both ways (the FW3226 serves the ROM from our target RAM, region 1): 38 / 38 quadlets,
+  identical to the host's ROM once the GUID is set through PCI config 70/74.
+- 18 bus resets during reads: no fault, no lost event.
+- **Keep-alive works as designed:** an idle host (no I2C for > 2.2 s) had the layer switched off softly
+  (3b = 02, notice kind 2 arg 26); nothing else went wrong. The host must poll a register.
+- **PCI config space of the FW3226** (whole 00-fc read through the tunnel): 00 581111c1, 04 02900006,
+  08 0c001061, 10 BAR0, 2c 581111c1 (subsystem), 34 44 (capability pointer), 3c 180c0100, 44 7e020001
+  (power management capability), **70/74 and 80/84 = the GUID** (write-once per power-up), the rest 0.
+- End state: both boxes fw 0.4, dv loaded, layer off (40 = 00, 41 = 40, 42 = 3f), PRST# released, 30 MHz.

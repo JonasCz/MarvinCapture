@@ -410,3 +410,19 @@ host samples with **slot 3 and 4 valid tags both = pv and sr = sl** for the tone
 28 = 0601, 2c/32 = bb80) and **L/R are symmetric**; writes read back per channel (02 := 001f -> 001f,
 1f00 -> 1f00). Nothing on the 700 side points to the right channel. Still open: the cable / the 500's
 input (owner), or a capture of the 700's codec output with something else.
+
+**Round 4 (2026-12-18, after the owner swapped the two audio cables L/R; raw output
+`build/hw-tests-2026-12-18-r4/` 03-08): the right channel is the 700's right output, not aplay and not the
+500.** The host tone was made distinct per channel (scratch build of `fw-aplay-out --fill lines`: L 1 kHz,
+R 2 kHz, -12 dBFS), codec 02/04 := 0000, 18 := 0808 in one process (`fw-script`; with fw 0.4 every tool
+run raises PA3 and so drops 20 b4, which made a separate-process codec write fail with 29 b1 = 0). Played
+26 s, packets equal (1,072,352), 0 framing errors; captured 12 s on the 500 with the vendor path
+(`fx2-restore-vendor`, then `MarvinCaptureCLI -i composite`): **500 R = 1 kHz at -23.7 dBFS RMS (the
+700's L output), 500 L = silence (-83.8 dBFS, no 2 kHz above the noise)**, no dropout in 10 ms windows;
+ffmpeg astats agrees. Before the swap 500 L carried the signal and 500 R was silent, so the silent side
+followed the swap: **both 500 inputs work; the 700's right output path is dead.** The vendor reference
+says the same: the 700 back on the vendor firmware (`fx2-restore-vendor`) playing an AVI with L 1 kHz / R
+2 kHz through `MarvinPlayoutAnalog` gave the identical capture (500 R 1 kHz -24.1 dBFS, 500 L silent), so
+our image is cleared. Left for the owner: the 700's R line-out (codec pin / jack / board trace), or the
+cable if that same cable stayed on the 700's R jack through the swap. The codec's PC-beep register (0a)
+does not take writes (0300 reads back 0000), so the codec cannot generate a test signal by itself.
