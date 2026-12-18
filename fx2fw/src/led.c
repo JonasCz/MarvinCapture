@@ -4,17 +4,30 @@
  *
  * Two halves, so nothing on the USB path waits for the LED:
  *  - Timer 2 ISR, 10 kHz: first-order delta-sigma on PA1 (acc += duty; PA1 =
- *    carry), plus an 8 ms tick flag. 13 instructions, ~33 cycles (~2.8 us),
- *    touches only ACC/PSW and its own direct bytes: ~2.8 % CPU, adds <= 2.8 us
- *    to the INT2 latency (the USB ISR only sets flags; EP0/EP1 work is in the
- *    main loop at ms scale; the streaming data never passes the CPU).
+ *    carry), plus an 8 ms tick flag. 15 instructions, ~38 cycles (~3.2 us),
+ *    touches only ACC/PSW, its own direct bytes and IOA: ~3.2 % CPU, adds
+ *    <= 3.2 us to the INT2 latency (the USB ISR only sets flags; EP0/EP1 work
+ *    is in the main loop at ms scale; the streaming data never passes the CPU).
+ *    IOA is written as a whole byte FROM THE SHADOW (sh_ioa, bit 1 replaced by
+ *    the PWM bit), never by a bit op on PA1: IOx reads return the pins (TRM
+ *    13.2), so `mov PA1,c` would re-latch PA0/PA2-PA7 from their pins 10,000
+ *    times a second (ports.c: e.g. PA3 floated between ports_write's IOA and
+ *    OEA writes would be latched at its floating level and then driven).
+ *    Race with the main loop: the ISR only reads sh_ioa; ports_write stores
+ *    sh_ioa BEFORE it writes IOA (static_check.py checks the order), so an ISR
+ *    pass either lands before the shadow store (the main loop's IOA write that
+ *    follows wins) or after it (the ISR writes the new shadow already): the
+ *    ISR never puts an older shadow over a newer main-loop write. A main-loop
+ *    IOA write puts sh_ioa's PA1 (= LED off, set by led_start) on the pin
+ *    until the next ISR pass, <= 100 us: invisible.
  *  - led_poll, from the main loop once per tick: picks the pattern by
  *    priority, steps the engine (led_pat.c), writes the duty byte. No waits,
  *    no I2C, a few hundred cycles every 8 ms. A main loop blocked for longer
  *    (FPGA shift, I2C op) only delays the pattern; the PWM keeps running.
  * Runs only on the 700/510/710 (RAM descriptor idProduct 0x0212/0x0223/0x0224,
- * patched by the host per unit): on the 500 (0x0213) the timer is never
- * started and PA1 is never written. Never writes OEA. fx2-own-firmware.md 5a.
+ * patched by the host per unit): on the 500 (0x0213) the timer is stopped and
+ * PA1 is never changed (whole-byte IOA writes latch the shadow's PA1 = its
+ * takeover level, ports.c). Never writes OEA. fx2-own-firmware.md 5a.
  */
 #include "fw.h"
 
@@ -49,7 +62,9 @@ void led_isr(void) __interrupt(5) __naked
 #if LED_ACTIVE_LOW
     cpl c
 #endif
-    mov _PA1, c
+    mov a, _sh_ioa
+    mov acc.1, c
+    mov _IOA, a
     djnz _led_div, 00001$
     mov _led_div, #LED_TICK_DIV
     setb _led_tick
@@ -68,12 +83,25 @@ void led_start(void)
     led_host = FX2FW_LED_NONE;
     cur = FX2FW_LED_NONE;
     led_quiet = LED_QUIET_IDLE; /* just taken over: breathe until the host talks */
+    /* Timer 2 off and its interrupt disabled on every unit, whatever the
+     * reset values or the vendor left (EA is still 0 here) */
+    ET2 = 0;
+    T2CON = 0;                  /* TR2 = 0, TF2 = 0, EXF2 = 0, no capture / baud modes */
     if (fx2fw_desc[11] != LED_PID_HI || (lo != LED_PID_A && lo != LED_PID_B && lo != LED_PID_C))
-        return;                 /* 500: PA1 never written */
+        return;                 /* 500: PA1 never changed */
+    /* the ISR latches the whole shadow from its first pass on: every bit known;
+     * PA1 in the shadow = LED off (what a main-loop IOA write shows for <= 100 us) */
+#if LED_ACTIVE_LOW
+    sh_ioa |= 0x02;
+#else
+    sh_ioa &= (uint8_t)~0x02;
+#endif
+    sh_known_a = 0xFF;
     led_div = LED_TICK_DIV;
+    CKCON &= (uint8_t)~0x20;    /* T2M = 0: Timer 2 counts CLKOUT/12 (MD bits kept) */
     RCAP2L = TL2 = (uint8_t)LED_RELOAD;
     RCAP2H = TH2 = (uint8_t)(LED_RELOAD >> 8);
-    T2CON = 0x04;               /* TR2, 16-bit auto-reload, CLKOUT/12 (CKCON.T2M = 0) */
+    T2CON = 0x04;               /* TR2, 16-bit auto-reload */
     ET2 = 1;                    /* runs once EA is set */
 }
 
@@ -146,8 +174,11 @@ uint8_t led_op(const __xdata uint8_t *r, uint8_t len, __xdata uint8_t *o)
     uint8_t i, c, k = r[0];
     if (!ET2)
         return FX2FW_ST_NOT_BUILT;
-    if (k == FX2FW_LED_AUTO) {
-        led_host = FX2FW_LED_NONE;
+    if (k == FX2FW_LED_AUTO || k == FX2FW_LED_STATUS) {
+        if (len != 5)
+            return FX2FW_ST_BAD_ARG; /* as the host (pinnacle_fx2fw.c) */
+        if (k == FX2FW_LED_AUTO)
+            led_host = FX2FW_LED_NONE;
     } else if (k == FX2FW_LED_BUILTIN || k == FX2FW_LED_RAW) {
         if (k == FX2FW_LED_BUILTIN) {
             if (len != 6 || r[3] >= FX2FW_LED_HOST_IDS)
@@ -169,7 +200,7 @@ uint8_t led_op(const __xdata uint8_t *r, uint8_t len, __xdata uint8_t *o)
         hflags = r[1];
         hrep = r[2];
         cur = FX2FW_LED_NONE;   /* restart at the next tick, also for the same id */
-    } else if (k != FX2FW_LED_STATUS) {
+    } else {
         return FX2FW_ST_BAD_ARG;
     }
     o[0] = cur;

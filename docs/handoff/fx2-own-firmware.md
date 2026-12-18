@@ -31,7 +31,7 @@ with our own register header (no fx2lib).
 | `fx2fw/tools/led_vector.py` | points the Timer 2 vector 0x002B of the generated `startup.asm` at `_led_isr` (LED builds only) |
 | `fx2fw/tests/test_policy.c` | host unit test of `policy.c`, built for both boards |
 | `fx2fw/tools/mkimage.py` | .ihx -> flat `.bin` + C array; memory-map and start-up checks, XINIT/XISEG/PSEG empty (fails the build) |
-| `fx2fw/tools/static_check.py` | audits the compiled asm: which function writes ports / I2C / IFCONFIG; whole-byte IOx only via the shadow; I2C last-byte read right after STOP (fails the build) |
+| `fx2fw/tools/static_check.py` | audits the compiled asm: which function writes ports / I2C / IFCONFIG; whole-byte IOx only via the shadow (shadow stored before the port write); no read-modify-write of IOA/IOD/IOE (byte RMW or PAx bit op anywhere; PDx bit ops only the FPGA loader's PD4-PD6, never in an ISR); the LED ISR's IOA write = `sh_ioa` with PA1 replaced; I2C last-byte read right after STOP (fails the build); `--selftest` seeds 8 violations, each must be caught |
 | `fx2fw/tools/sim_test.py` | runs an image in ucsim (`s51`) and checks start-up, EP0, alts, EP1 replies |
 | `scripts/re/fx2_desc_extract.py` | extracts the descriptors from `ee700.bin`, emits `startup.asm` (vectors, descriptors, info block, and what sdcc would put in a C `main()` module: area order, GSFINAL jump, RAM-clear/XINIT hooks, stack), `--check`, `--verify-bin`, `--compare` |
 
@@ -322,16 +322,28 @@ path. **Where:** PA1 drives the front LED through a transistor (board-unknowns.m
 the 700). Board families (owner): 500; 700; 510 / 710 (**the 510 is a 710 without the video-out parts**).
 The 700, 510 and 710 have the LED, the 500 has none; they share one image, so `led_start` starts the
 engine only when the RAM descriptor's idProduct (patched by the host per unit, §8) is **0x0212, 0x0223 or
-0x0224**; on the 500 (0x0213) Timer 2 never runs and **PA1 is never written** (it stays as the vendor left
-it). The Deluxe's LED hangs on a power rail (owner checked): compiled out there. The minimal image has no
+0x0224**; on the 500 (0x0213) Timer 2 is stopped (`led_start` clears ET2 and T2CON on every unit before the
+PID check, not relying on reset values) and **PA1 is never changed**: whole-byte IOA writes (LINE fpga-blk,
+`pa3_hold`) latch the shadow, whose PA1 bit is deliberately the takeover pin level (an output there, so the
+same level the vendor left). The Deluxe's LED hangs on a power rail (owner checked): compiled out there. The minimal image has no
 engine either (it writes no port). OEA is never written by the engine (the vendor leaves PA1 an output).
 
 **Two halves, so nothing on the USB path waits for the LED:**
 
 1. **Timer 2 ISR, 10 kHz** (vector 0x002B, `led_isr`, hand-written asm): first-order delta-sigma
-   `acc += duty; PA1 = !carry`, plus an 8 ms tick flag (÷80). 13 instructions, only ACC/PSW and its own
-   direct bytes: interrupt entry (LCALL 4 + LJMP 4 cycles) + body 26 cycles = **~34 cycles = 2.8 µs**
-   (+5 on tick passes), i.e. **~2.8 % of the 8051** (12 M cycles/s at 48 MHz). Delta-sigma instead of PWM:
+   `acc += duty; PA1 = !carry`, plus an 8 ms tick flag (÷80). 15 instructions, only ACC/PSW, its own
+   direct bytes and IOA: interrupt entry (LCALL 4 + LJMP 4 cycles) + body 30 cycles = **~38 cycles = 3.2 µs**
+   (+5 on tick passes), i.e. **~3.2 % of the 8051** (12 M cycles/s at 48 MHz). Timer 2 set up explicitly:
+   T2CON 04 (16-bit auto-reload), CKCON.T2M = 0 (CLKOUT/12, MD bits kept), RCAP2 = 65536 - 400.
+   **PA1 is written as a whole IOA byte from the shadow**: `mov a,_sh_ioa; mov acc.1,c; mov _IOA,a`, never
+   `mov PA1,c`: IOx reads return the pins (TRM 13.2), so a bit op re-latches PA0/PA2-PA7 from their pins
+   10,000 times a second (review of 0.3: PA3 floated between `ports_write`'s `IOA = sh_ioa` and `OEA = v`
+   would be latched at its floating level, then driven low while the shadow says high). The ISR only reads
+   `sh_ioa`; `ports_write` stores the shadow before the port (`static_check` checks the order), so an ISR
+   pass lands either before the store (the main loop's IOA write follows and wins) or after it (it writes
+   the new shadow): never a stale shadow over a newer write. The shadow's PA1 bit on the 700/510/710 is
+   LED off (`led_start`): a main-loop IOA write shows it until the next ISR pass (<= 100 µs, invisible).
+   From the first ISR pass the whole IOA latch equals the shadow (`led_start` marks all IOA bits known). Delta-sigma instead of PWM:
    the pulses are spread (duty d/256 gives d evenly spaced pulses per 25.6 ms), so even dim levels flicker
    at >= 100 Hz from duty 4 up; the dimmest level used (suspend, duty 9) pulses at ~350 Hz.
 2. **`led_poll`** from the main loop, once per tick (8 ms): picks the pattern by priority, steps the
@@ -339,9 +351,9 @@ engine either (it writes no port). OEA is never written by the engine (the vendo
    every 8 ms, no waits, no I2C, no EP0/EP1 access.
 
 **USB safety argument.** The streaming data never passes the CPU (AUTOIN/AUTOOUT slave FIFOs). The USB ISR
-(INT2) only sets flags; its latency grows by at most one LED ISR (2.8 µs, same priority, both short), and
+(INT2) only sets flags; its latency grows by at most one LED ISR (3.2 µs, same priority, both short), and
 the work it flags runs in the main loop on a millisecond scale (EP0 has a 500 ms / 5 s host timeout). The
-main loop loses ~2.8 % (FPGA EP2 load ~2.8 % slower; delays in `delay.c` are minimums and stay minimums).
+main loop loses ~3.2 % (FPGA EP2 load ~3.2 % slower; delays in `delay.c` are minimums and stay minimums).
 A blocked main loop (an FPGA shift of 512 bytes ~2.8 ms, a 61-byte I2C write ~6 ms) only delays the
 pattern; the PWM itself keeps running. Nothing in the engine touches endpoint, FIFO or interface
 registers except one **read-and-clear of EPIRQ bits EP2/EP6** (never enabled as interrupts; we use no
@@ -410,8 +422,18 @@ duty, gaps <= 256/d + 1); `sim_test.py` (s51, real ISR on the real image): vecto
 `_led_isr`, Timer 2 running (T2CON 04, ET2), PA1 lit in exactly 254 / 127 / 9 of 256 ISR periods for host
 ON / a RAW level 0xB5 / the suspend DIM (no SOF), the other IOA bits never move, the LED op's argument
 refusals, ECHO and GET_DESCRIPTOR answered with the timer interrupt running, PID 0213: PA1 untouched,
-Timer 2 off, `NOT_BUILT`, no `FEAT_LED`; PID 0223 / 0224: engine on; `static_check.py`: PA1 written only
-by `led._led_isr`; host client tests (`test_fx2fw_client.c`: op layouts, host refusals, the policy table,
+Timer 2 off (also when T2CON / ET2 start non-zero), `NOT_BUILT`, no `FEAT_LED`; PID 0223 / 0224: engine on;
+CKCON.T2M cleared from 1 (MD bits kept); AUTO / STATUS longer than 5 bytes refused (as the host).
+**IOA latch vs pins** (review of 0.3): `sim_test.py led_latch_case` holds PA3's pin low outside (s51
+port = latch AND outside pins), forces the ISR (TF2) exactly between `pa3_hold`'s `IOA = sh_ioa` and
+`OEA = v`: the latch keeps PA3 = 1 while the pin reads 0, then drives it; a stray latch bit (PA5) is put
+back to the shadow by the next pass (fails with the old `mov PA1,c`). s51's bit ops read the latch, so
+the FX2 pin-read hazard itself is shown by `fx2fw/tests/test_ports_isr.c`, a model with FX2 semantics
+(pin = OE ? latch : outside): every interleaving of ISR passes with `pa3_hold` (and a lone LINE write)
+leaves PA3 latched and driven high with the shadow ISR; the old bit-op ISR and a port-before-shadow
+`ports_write` fail. The sim's CONF_DONE changes now go through the outside pins (the ISR rewrites the
+latch). `static_check.py`: no IOA RMW anywhere, IOA written by the ISR only as `sh_ioa` with PA1
+replaced, `--selftest`; host client tests (`test_fx2fw_client.c`: op layouts, host refusals, the policy table,
 a 500 / minimal / Deluxe unit sends nothing).
 
 ## 5b. PA3 on bus reset and SET_CONFIGURATION (owner 2026-12-18; full images)
@@ -550,12 +572,16 @@ inputs cannot be driven in the 8052 model).
 - SYNCDELAY sized for internal IFCLK >= 30 MHz; an external/stopped IFCLK would need more.
 - Suspend not implemented (bus-powered compliance: the 700 claims 400 mA bus power at HS; suspend
   current limits ignored, as before? The vendor did enter idle on suspend).
-- `delay_us` is approximate (~17 % long), nSTATUS timeout ~10-12 ms; the LED ISR adds ~2.8 % on top.
+- `delay_us` is approximate (~17 % long), nSTATUS timeout ~10-12 ms; the LED ISR adds ~3.2 % on top.
 - LED: polarity (active low) is a guess from the vendor's PA1 states; the activity dips rely on EPIRQ
   latching EP2/EP6 packets with EPIE = 0 in auto mode (unverified; worst case no dips); USBFRAMEL as the
   suspend detector assumes the frame counter stops without SOFs (TRM). The 500's PA1 net is unknown: never
-  driven by us (PID gate), but a whole-byte IOA write (LINE fpga-blk, `pa3_hold`) re-latches PA1 from the
-  shadow taken from the pin at takeover (an output there, so the same level).
+  changed by us (PID gate): a whole-byte IOA write (LINE fpga-blk, `pa3_hold`) latches the shadow, whose
+  PA1 bit is deliberately the pin level at takeover (an output there, so the same level).
+- FX2 port bit ops: whether the FX2 core's SETB/CLR/MOV bit on IOx reads the pins (as TRM 13.2 says for
+  byte reads) is not measured; we assume it does. The FPGA loader's PD4-PD6 bit-bang (main loop only, no
+  ISR writes IOD; every OED enable re-latches IOD from the shadow first) and the Deluxe minimal image's
+  alt mode lines (OED = 0xFF, pin = latch) are the only port bit ops left (`static_check`).
 
 ## 11. Mandatory independent review before the first load (checklist)
 
@@ -566,9 +592,10 @@ Reviewer gets the source, this doc and the two vendor-firmware docs — not our 
 - [ ] On the 500/700 nothing but `fpga_begin` writes PD6 or OED bit 6; minimal writes no port/OE register
       at all; start-up writes no port register (`static_check`, `sim_test` "start-up keeps").
 - [ ] INTSETUP is cleared before EUSB/EA; vector 0x0043 is a plain LJMP; all other vectors RETI except
-      0x002B = LJMP `_led_isr` in marvin56-full (Timer 2; ISR saves ACC/PSW only, touches PA1 and its bytes).
-- [ ] PA1 written only by `led_isr`, and only after `led_start` saw PID 0212 / 0223 / 0224 (`static_check`,
-      sim PID 0213 case); PA3 raised only on bus reset / SET_CONFIGURATION, never on SET_INTERFACE or at start-up.
+      0x002B = LJMP `_led_isr` in marvin56-full (Timer 2; ISR saves ACC/PSW only, touches IOA and its bytes).
+- [ ] PA1 changed only by `led_isr`, as a whole IOA byte from `sh_ioa` (no RMW of IOA/IOD/IOE anywhere but the
+      loader's PD4-PD6), and only after `led_start` saw PID 0212 / 0223 / 0224 (`static_check`,
+      sim PID 0213 case, `test_ports_isr`); PA3 raised only on bus reset / SET_CONFIGURATION, never on SET_INTERFACE or at start-up.
 - [ ] Descriptor bytes 0x0060-0x01AF identical to the device (`--verify-bin`, plus the host-side compare).
 - [ ] Code does not overlap 0x0060-0x01CF; image < 0x1E00; xdata in 0x1E00-0x1FFF (`mkimage.py`).
 - [ ] EP0: every request either ACKs (HSNAK cleared) or STALLs; SUDPTR only to even addresses; GET_STATUS

@@ -139,7 +139,9 @@ uint8_t usb_set_ifclk(uint8_t sel)
  * the takeover itself (usb_start: the running image may be mid-operation; the
  * host's SET_CONFIGURATION right after the load raises it). Latch first, then
  * the driver (ports.c: the OE enable latches IOA from the shadow). The host
- * lowers it with LINE fpga-blk low to stream. */
+ * lowers it with LINE fpga-blk low to stream. The IOA byte write latches the
+ * whole shadow: on the 500 its PA1 bit is the takeover level (an output, so
+ * no change), on the 700/510/710 LED off until the next LED ISR pass (ports.c). */
 static void pa3_hold(void)
 {
     ports_write(PORT_IOA, (uint8_t)(sh_ioa | LINE_FPGA_BLK_BIT));

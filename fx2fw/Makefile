@@ -112,10 +112,16 @@ build/test_led: tests/test_led.c src/led_pat.c src/led_pat.h include/fx2fw_proto
 	mkdir -p build
 	$(CC) -std=c99 -Wall -Wextra -Werror -Iinclude -Isrc -o $@ tests/test_led.c src/led_pat.c
 
-test: build/test_policy_0 build/test_policy_1 build/test_led all
+build/test_ports_isr: tests/test_ports_isr.c
+	mkdir -p build
+	$(CC) -std=c99 -Wall -Wextra -Werror -o $@ tests/test_ports_isr.c
+
+test: build/test_policy_0 build/test_policy_1 build/test_led build/test_ports_isr all
 	./build/test_policy_0
 	./build/test_policy_1
 	./build/test_led
+	./build/test_ports_isr
+	$(PYTHON) -I tools/static_check.py --selftest build/marvin56-full
 	$(PYTHON) -I $(EXTRACT) $(EEPROM) --check --compare ../docs/datasheets/fx2-eeprom/ee500.bin
 	@# mkimage.py must refuse a non-empty XINIT (the start-up would write __XPAGE to SFR 0xA0 = IOC)
 	sed 's/00000000  l_XINIT/00000004  l_XINIT/' build/marvin56-full/fx2fw.map > build/neg_xinit.map

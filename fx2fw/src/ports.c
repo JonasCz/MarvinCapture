@@ -8,7 +8,20 @@
  * function, an input). All whole-byte writes of these ports therefore go
  * through here and are made from a shadow of the latch. static_check.py fails
  * the build on any other whole-byte IOA/IOD/IOE write (except the Deluxe cold
- * init).
+ * init and the LED ISR, which writes IOA from sh_ioa) and on any read-modify-
+ * write of them (orl/anl/xrl/inc/dec, or a bit op on PAx: none anywhere; on PDx
+ * only the FPGA loader's PD4-PD6 in the main loop, never in an interrupt).
+ *
+ * Interrupt rule (LED ISR, led.c): an ISR may write IOA only as `sh_ioa` with
+ * its own bit (PA1) replaced, and it never writes sh_ioa. ports_write stores
+ * the shadow before it writes the port (static_check.py checks the order), so
+ * an ISR pass between the two writes the new shadow, one before them is
+ * overwritten by the main loop's write: never a stale shadow over a newer write.
+ *
+ * PA1 in sh_ioa: 700/510/710: LED off (led_start), the ISR replaces it on every
+ * pass. 500 (no LED): the takeover pin read, deliberately: PA1 is an output
+ * there (vendor), so the pin is the latch and whole-byte IOA writes (LINE
+ * fpga-blk, pa3_hold) re-latch the same level: PA1 is never changed.
  *
  * What the shadow knows (sh_known_a / sh_known_d, bit = 1: shadow == latch):
  *  - 500/700 takeover: the latch cannot be read. The shadow starts from the
@@ -47,7 +60,8 @@ void ports_init(void)
     sh_known_a = 0xFF;
     sh_known_d = 0xFF;
 #else
-    /* takeover: best guess from the pins, nothing known until written */
+    /* takeover: best guess from the pins, nothing known until written
+     * (PA1 keeps this takeover level on the 500, see above) */
     sh_ioa = IOA;
     sh_iod = pol_iod_latch(IOD);
     sh_known_a = 0;
@@ -74,7 +88,7 @@ void ports_write(uint8_t id, uint8_t v)
 {
     switch (id) {
     case PORT_IOA:
-        sh_ioa = v;
+        sh_ioa = v;   /* shadow first: the LED ISR writes IOA from it (see above) */
         IOA = v;
         sh_known_a = 0xFF;
         break;

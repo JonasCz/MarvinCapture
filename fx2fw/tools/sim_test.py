@@ -264,6 +264,7 @@ def led_cases(d):
     # ---- 700 (PID 0x0212, the build default) ----
     s = base_session(d, ioa=0x00)
     img = load_image_xram(s, d)
+    s.sets(0x8E, 0x23)                               # CKCON: T2M = 1 (not the reset value), MD = 3
     isr = s.sym['_led_isr']
     reti = isr + img[isr:isr + 40].index(0x32)        # first RETI byte of the ISR
     if img[0x2B] != 0x02 or (img[0x2C] << 8 | img[0x2D]) != isr:
@@ -271,12 +272,15 @@ def led_cases(d):
     s.run_to_loop()
     s.read('t2con', 'sfr', 0xC8)
     s.read('ie', 'sfr', 0xA8)
+    s.read('ckcon', 'sfr', 0x8E)
     ep1_on(s, [0xF8, 0x70], 'probe', 23)
     ep1_on(s, [0x46, 0x71, 3, 0, 0], 'status', 7)
     ep1_on(s, [0x46, 0x72, 1, 1, 0, 8], 'bad_id', 3)                 # 8 = firmware's LOAD: refused
     ep1_on(s, [0x46, 0x73, 2, 0, 0, 0x80, 0x00], 'bad_raw', 3)       # ctl 0 in a step
     ep1_on(s, [0x46, 0x74, 2, 0, 0, 0x80, 0x05, 0x10], 'raw_even', 3)
     ep1_on(s, [0x46, 0x75, 9, 0, 0], 'bad_kind', 3)
+    ep1_on(s, [0x46, 0x7B, 3, 0, 0, 0], 'status_long', 3)          # STATUS / AUTO: exactly 5 bytes
+    ep1_on(s, [0x46, 0x7C, 0, 0, 0, 0, 0, 0], 'auto_long', 3)
     ep1_on(s, [0x46, 0x76, 1, 0, 0, 1], 'on', 7)                     # host: ON
     # PWM: ON = level 255 -> duty 254 -> 254 of 256 ISR periods with the LED lit (PA1 low)
     s.cmds.append(f'clear {s.sym["_ep1_poll"]:#x}')
@@ -308,6 +312,7 @@ def led_cases(d):
     res, out = s.go()
 
     chk('Timer 2 running (TR2, auto-reload)', res.get('t2con'), [0x04])
+    chk('CKCON.T2M cleared (CLKOUT/12), MD bits kept', res.get('ckcon'), [0x03])
     chk('ET2 and EA set', [(res.get('ie') or [0])[0] & 0xA0], [0xA0])
     chk('probe: FEAT_LED, proto 1.2', [(res.get('probe') or [0] * 23)[17], (res.get('probe') or [0] * 23)[8]],
         [0x3F, 0x02])
@@ -317,6 +322,8 @@ def led_cases(d):
     chk('RAW ctl 0 refused', res.get('bad_raw'), [0x46, 0x73, 0x03])
     chk('RAW odd byte count refused', res.get('raw_even'), [0x46, 0x74, 0x03])
     chk('unknown kind refused', res.get('bad_kind'), [0x46, 0x75, 0x03])
+    chk('STATUS with 6 bytes refused', res.get('status_long'), [0x46, 0x7B, 0x03])
+    chk('AUTO with 8 bytes refused', res.get('auto_long'), [0x46, 0x7C, 0x03])
     chk('BUILTIN ON: restart pending, host = ON', (res.get('on') or [])[:5], [0x46, 0x76, 0x00, 0xFF, 0x01])
     chk('RAW accepted, host = RAWID', (res.get('raw') or [])[:5], [0x46, 0x77, 0x00, 0xFF, 0x0F])
     for key, want in (('on_pa1', 254), ('raw_pa1', 127), ('dim_pa1', 9)):
@@ -336,11 +343,13 @@ def led_cases(d):
     chk('AUTO: host pattern dropped', (res.get('auto') or [])[:3] + (res.get('auto') or [0] * 5)[4:5],
         [0x46, 0x7A, 0x00, 0xFF])
 
-    # ---- 500 (PID 0x0213): no LED, PA1 and Timer 2 untouched ----
+    # ---- 500 (PID 0x0213): no LED, PA1 untouched, Timer 2 stopped explicitly ----
     s = base_session(d, ioa=0x02)
     load_image_xram(s, d)
     s.cmds.append('set memory rom 0x6a 0x13')
     s.setx(0x6A, 0x13)
+    s.sets(0xC8, 0x84)                               # review #2: T2CON (TR2, TF2) and ET2 not at
+    s.sets(0xA8, 0x20)                               # their reset values: led_start clears them
     s.run_to_loop()
     ep1_on(s, [0xF8, 0x80], 'probe', 23)
     ep1_on(s, [0x46, 0x81, 1, 0, 0, 1], 'led', 4)
@@ -367,6 +376,75 @@ def led_cases(d):
         res, out = s.go()
         chk(f'PID 02{pid_lo:02x}: Timer 2 on, LED op OK', (res.get('t2con') or []) + (res.get('led') or [])[2:3],
             [0x04, 0x00])
+    return fails
+
+
+def rst_addr(d, mod, pattern):
+    """Code address of the first instruction in build/<mod>.rst matching pattern."""
+    for ln in open(f'{d}/{mod}.rst'):
+        m = re.match(r'\s+([0-9A-F]{6})\s.*?\d+\s+(\S.*)$', ln)
+        if m and re.search(pattern, m.group(2)):
+            return int(m.group(1), 16)
+    raise RuntimeError(f'{pattern} not found in {mod}.rst')
+
+
+def led_latch_case(d):
+    """Review fw 0.3 #1: the LED ISR writes IOA from the shadow, never a
+    read-modify-write of the pins. Pin != latch modelled with s51's outside
+    pins (port value = latch AND outside; `dump sfr` shows the pins, `info hw
+    port[0]` the latch): PA3's pin is held low outside (a floating PA3 read as
+    0) while pa3_hold raises it. The ISR is forced (TF2) exactly between
+    ports_write's IOA and OEA writes (the window the review names): the latch
+    must keep PA3 = 1 (the shadow), with the pin still reading 0, and drive it
+    after the OEA write. A stray latch bit (PA5, not in the shadow) is put back
+    to the shadow by the next ISR pass (a bit op would keep it)."""
+    fails = []
+    s = base_session(d, ioa=0x00, oea=0x02)          # vendor boot: PA3 latch 0, OEA.3 off
+    load_image_xram(s, d)
+    s.cmds.append('set hw port[0] 0xf7')             # PA3 pin pulled low outside
+    img = open(f'{d}/fx2fw.bin', 'rb').read()
+    isr = s.sym['_led_isr']
+    reti = isr + img[isr:isr + 40].index(0x32)
+    ioa_wr = rst_addr(d, 'ports', r'mov\s+_IOA,_sh_ioa')          # the OE path: IOA = sh_ioa; OEA = v
+    oea_wr = rst_addr(d, 'ports', r'mov\s+_OEA,_ports_write_PARM_2')
+    s.run_to_loop()
+    s.cmds.append(f'break {ioa_wr:#x}')
+    s.setx(X['EP0CS'], 0x00)
+    s.setx(X['SETUPDAT'], 0x00, 0x09, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00)   # SET_CONFIGURATION
+    s.seti(s.sym['_usb_ev'], 0x01)
+    s.run_to_loop()                                  # stops at pa3_hold's OE path IOA write
+    s.read('oea_before', 'sfr', SFR['OEA'])
+    s.cmds.append('set memory sfr 0xc8 0x84')        # TF2: taken after the IOA write, before the OEA write
+    s.cmds.append(f'break {reti:#x}')
+    s.run_to_loop()                                  # in the ISR, IOA written
+    s.read('oea_isr', 'sfr', SFR['OEA'])
+    s.cmds.append('info hw port[0]')                 # latch #1
+    s.cmds.append(f'clear {ioa_wr:#x}')
+    s.cmds.append(f'clear {reti:#x}')
+    s.run_to_loop()                                  # back at ep1_poll
+    s.read('oea_after', 'sfr', SFR['OEA'])
+    s.cmds.append('info hw port[0]')                 # latch #2
+    s.cmds.append('set memory sfr 0x80 0x2a')        # stray PA5 in the latch, not in the shadow
+    s.cmds.append(f'clear {s.sym["_ep1_poll"]:#x}')
+    s.cmds.append(f'break {reti:#x}')
+    s.run_to_loop()                                  # the next ISR pass
+    s.cmds.append('info hw port[0]')                 # latch #3
+    res, out = s.go()
+    latch = [int(m.group(1), 16) for m in re.finditer(r'P0\s+[01]{8} 0x([0-9a-f]{2})\s+\d+ . \(Value in SFR', out)]
+    pins = [int(m.group(1), 16) for m in re.finditer(r'Port0\s+[01]{8} 0x([0-9a-f]{2})', out)]
+
+    def chk(name, got, want):
+        if got != want:
+            fails.append(f'LED latch {name}: got {[hex(x) for x in (got or [])]} want {[hex(x) for x in want]}')
+    chk('stopped between IOA and OEA writes (OEA.3 still off)', res.get('oea_before'), [0x02])
+    chk('ISR ran inside the window', res.get('oea_isr'), [0x02])
+    if len(latch) != 3 or len(pins) != 3:
+        fails.append(f'LED latch: {len(latch)} latch / {len(pins)} pin reads (want 3)')
+        return fails
+    chk('ISR in the window: latch = shadow (PA3 1), pin PA3 still 0', [latch[0] & ~0x02 & 0xFF, pins[0] & 0x08],
+        [0x08, 0x00])
+    chk('after the OEA write: driven, latch PA3 = 1', res.get('oea_after') + [latch[1] & ~0x02 & 0xFF], [0x0A, 0x08])
+    chk('stray latch bit put back to the shadow by the ISR', [latch[2] & ~0x02 & 0xFF], [0x08])
     return fails
 
 
@@ -558,7 +636,9 @@ def main():
     # takeover (PA0 = CONF_DONE reads high on the 500/700): IFCLK refused.
     ep1([0x43, 0x44, 0x00], 'ifclk_live', 4)
     s.read('ifc_live', 'xram', X['IFCONFIG'])
-    s.sets(SFR['IOA'], 0x00)                     # CONF_DONE low: FPGA unconfigured
+    # inputs change through s51's outside pins (port = latch AND pins), not the
+    # latch: the LED ISR rewrites the IOA latch from its shadow 10,000 times/s
+    s.cmds.append('set hw port[0] 0xfe')         # CONF_DONE (PA0) low: FPGA unconfigured
     ep1([0x43, 0x45, 0x04], 'ifclk_bad', 3)
     ep1([0x42, 0x46, 2, 1], 'il_rel30', 10)      # PRST# release at 30 MHz: ok
     ep1([0x43, 0x56, 0x02], 'il_inv_rel', 4)     # re-review 3: ANY IFCONFIG change needs PRST# held
@@ -591,7 +671,7 @@ def main():
         s.read('fpga_48rel_ifc', 'xram', X['IFCONFIG'])
         read_ports('ports_48rel')
         ep1([0x42, 0x54, 2, 0], 'fb_hold', 10)
-        s.sets(SFR['IOA'], 0x01)                 # CONF_DONE reads high again (end of load)
+        s.cmds.append('set hw port[0] 0xff')     # CONF_DONE reads high again (end of load)
         # FPGA load over EP1 at 48 MHz (switched while nCONFIG is low); nSTATUS
         # reads high in the simulator (pins float high)
         ep1([0x60, 0x40, 4, 0, 0, 0, 0x06, 50, 0], 'fpga_begin', 5)
@@ -758,6 +838,7 @@ def main():
         fails += startup_a0_case(d)
     if board == 0 and full:
         fails += led_cases(d)
+        fails += led_latch_case(d)
         fails += shadow_cases(d)
         fails += ifc_df_cases(d)
     if board == 1 and full:
