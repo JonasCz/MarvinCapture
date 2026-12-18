@@ -23,6 +23,15 @@ it treats two PIDs alike they share a row's behaviour here.
 | <a href="images/710-usb.jpg"><img src="images/710-usb.jpg" width="80" alt="MovieBox Plus 710-USB"></a> | `0224` | Marvin-710 | **MovieBox Plus / 710-USB** | supported, tested |
 | <a href="images/moviebox-deluxe.jpg"><img src="images/moviebox-deluxe.jpg" width="80" alt="MovieBox Deluxe"></a> | `0206` | Marvin-classic | **MovieBox Deluxe** | supported, tested; the host downloads its FX2 firmware (see below) |
 
+**Board families** (owner, 2026-12-18): four.
+- **Classic** = MovieBox Deluxe (`0206`): 100-pin FX2 (CY7C68013, 8 KB RAM), firmware RAM-loaded by the
+  host, FW323 PHY; its LED is driven straight from a power rail (not controllable); FX2 PC6 (pin 63)
+  senses USB 5 V through a resistor divider.
+- **500** (`0213`): no video out, no LED.
+- **700** (`0212`): video out (ADV7179), LED on FX2 PA1.
+- **510 / 710** (`0223` / `0224`): very similar to each other — **the 510 is the 710 with the video-out
+  parts not populated**. Both have an LED.
+
 The other PIDs in the vendor driver (`0x20a`, `0x20b`, `0x211`
 Pro) are not in the INF's list for this driver and are not handled.
 
