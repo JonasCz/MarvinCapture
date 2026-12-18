@@ -19,6 +19,9 @@ Modes:
       (i/o/b give the fitter a reason to put a register next to the pad: short, local first hops)
   C   bidir, 3.3-V LVCMOS                  K   output, 12 mA (LVTTL)
   W   output, minimum current strength     S   bidir with IOE input, output and OE registers
+  drive/slew sweep (rbf_drive.py), all plain combinational LVTTL outputs:
+  D   4 mA      E   8 mA      G   16 mA      H   24 mA (explicit; O is the 24 mA default)
+  L   slow slew, 24 mA         M   slow slew, minimum current
 --modes picks the alphabet (default UIOTBRQPiob); it is written to OUTDIR/modes.txt for the solvers.
 Writes OUTDIR/dNN/{top.v,top.qsf,top.qpf}, OUTDIR/code.csv (design,pin,mode) and OUTDIR/run_all.sh.
 """
@@ -29,6 +32,7 @@ USER_IO = ([1, 2, 3, 4, 5, 6, 7, 10, 11, 12, 25, 26, 27, 28] + list(range(31, 43
            list(range(119, 135)) + [139, 140, 141, 142, 143, 144])
 MODES = 'UIOTBRQPiob'
 CLK_PIN = 16
+DRIVE = {'D': '4MA', 'E': '8MA', 'G': '16MA', 'H': '24MA'}
 
 QSF = '''set_global_assignment -name FAMILY Cyclone
 set_global_assignment -name DEVICE {device}
@@ -53,14 +57,18 @@ def verilog(modes):
     """modes: {pin: mode} without 'U'."""
     ports, body, extra = ['input clk'], [], []
     ins = [p for p, m in modes.items() if m in 'IBRPibCS']
-    outs = [p for p, m in modes.items() if m in 'OTBQobCKWS']
+    outs = [p for p, m in modes.items() if m in 'OTBQobCKWSDEGHLM']
     for p, m in modes.items():
         if m == 'C':
             extra.append('set_instance_assignment -name IO_STANDARD "3.3-V LVCMOS" -to p%d' % p)
         if m == 'K':
             extra.append('set_instance_assignment -name CURRENT_STRENGTH_NEW 12MA -to p%d' % p)
-        if m == 'W':
+        if m in 'WM':
             extra.append('set_instance_assignment -name CURRENT_STRENGTH_NEW "MINIMUM CURRENT" -to p%d' % p)
+        if m in DRIVE:
+            extra.append('set_instance_assignment -name CURRENT_STRENGTH_NEW %s -to p%d' % (DRIVE[m], p))
+        if m in 'LM':
+            extra.append('set_instance_assignment -name SLOW_SLEW_RATE ON -to p%d' % p)
     W = max(len(ins), len(outs), 4) + 1
     body.append('  reg [%d:0] s;' % (W - 1))
     terms = []
@@ -93,7 +101,7 @@ def verilog(modes):
     for j, p in enumerate(outs):
         m = modes[p]
         a, b, c = j % W, (j + 1) % W, (j + 2) % W
-        if m in 'OKW':
+        if m in 'OKWDEGHLM':
             ports.append('output p%d' % p)
             body.append('  assign p%d = s[%d] ^ s[%d];' % (p, a, b))
         elif m == 'T':

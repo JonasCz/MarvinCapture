@@ -160,3 +160,53 @@ support (Deluxe, 500, 700; 510/710 when available), because the coupling is in t
 
 Every A/B goes through the normal safety review and lint (the lint needs the per-image drive table or a
 temporary `--lowdrive` extension first).
+
+## 7. What the vendor bitstreams use (decoded 2026-12-18)
+
+The drive strength and slew rate are visible in the bitstream: per pad 7 drive bits + 1 slew bit in the
+4 replicated frames. Bit map from a 66-design Quartus 11.0 sweep (every user pad at 4/8/12/16/24 mA,
+minimum current, slow slew; `gen_coded_designs.py --modes UIOWDEKGHLM`, `solve_coded.py solve`,
+`scripts/re/rbf_drive.py build`), stored in `fpga-re-data/drive-bits.json`. Checked against the fit
+reports of 6 held-out sweep designs and all 19 own images in `fpga/*/out` (incl. 57/61 at 4 mA in
+acap/aplay): 0 mismatches. Each drive setting has its own pattern; MINIMUM CURRENT = 4 mA. Every vendor
+output pad decodes to an exact sweep pattern. Full table: `fpga-re-data/vendor-drive.txt`
+(`rbf_drive.py decode`); `rbf_drive.py verify IMAGE.rbf FIT.rpt` checks an own image.
+
+| Bus (pads) | ohci (DV/PCI) | capture | render (playout) | ours today |
+|---|---|---|---|---|
+| FD 1-7, 144 | 24 mA fast (bidir, IOE OE reg) | **24 mA slow** | input | 24 mA fast (acap/araw/dv), input (aplay) |
+| SLRD/SLWR/PKTEND/FIFOADR/SLOE 127, 128, 130-133 | 24 mA fast | **24 mA slow** | **4 mA slow** | 24 mA fast |
+| PCI AD/C/BE#/controls (42 pads), PAR 129, GNT# 125 | **24 mA fast** | - | - | 24 mA fast (dv) |
+| VPO 47-53, 55 | input | input | **4 mA slow** | 24 mA fast (aplay) |
+| AC-link SDATA_OUT 57 / SYNC 61 | - | **24 mA slow** | **4 mA slow** | 4 mA fast |
+| I2C SDA 143 (open drain) | unused | 24 mA slow | 24 mA fast | 24 mA fast |
+
+Caveats: the vendor's IFCLK is 30 MHz (ours 48 MHz in acap/araw/aplay). The slew bit means nothing on
+inputs (the vendor tool writes 0 on every pad of capture; Quartus 11 writes 1 on inputs). Capture 76/78
+and render 67-74/76/78 (PCI pads, unused by those modes) have a configured buffer with a registered OE,
+probably never enabled. The vendor never uses 8, 12 or 16 mA: only maximum and minimum current.
+
+What it means for the "medium current on all boards" proposal:
+
+- **The vendor does not use a medium current; it uses slew rate.** Its knob against coupling is slow
+  slew (capture: everything slow at 24 mA; render: minimum current and slow), and fast only where PCI
+  timing needs it. That fits section 4: 12 mA fast is almost as fast an edge as 24 mA (+0.18 ns in the
+  model), so "medium" changes the edge, i.e. the coupling, little; slow slew changes it most (+2.4 ns).
+- **The vendor's AC-link at 24 mA slow works on the 500** (the vendor driver captures fine there), so
+  round 11's culprit was the fast edge as much as the current. Ours (4 mA fast) is fine; 4 mA slow (as
+  render) costs nothing at 12.288 MHz.
+- **PCI: the vendor uses 24 mA fast** on every board, like our dv. So 24 mA there is vendor-proven; the
+  16 mA (Altera's figure) A/B in section 6 is optional, not a fix.
+- **VPO: the vendor drives it at 4 mA slow.** That backs the aplay recommendation (section 5) and adds
+  slow slew: tCO +3.67 ns against +6.1 ns llc slack, so it fits on paper.
+- **FD / FIFO strobes at 48 MHz must stay fast** (slow slew +2.38 ns > acap's +1.95 ns slack; phase 0
+  broke at 4 mA). The vendor's 24 mA slow / 4 mA slow there is at 30 MHz. Our 30 MHz images (acap30,
+  aplay30) could copy it.
+- **SDA:** the vendor keeps 24 mA (slow in capture); our 4 mA proposal is not vendor-backed but harmless
+  (I2C needs 3 mA). Slow slew there is free.
+- **Board independence:** one vendor image per mode runs on every model, so "the same per-bus setting
+  on every board" is what is vendor-proven, not "one setting for all buses". Suggested per bus: PCI 24 mA
+  fast; FD/strobes 24 mA fast at 48 MHz (24 mA slow at 30 MHz); VPO, AC-link 4 mA slow; SDA slow (4 or
+  24 mA). Implementation: drive + slew columns in the lint's per-image table (the fit report already
+  has "Slow Slew Rate"; `rbf_drive.py` can check the bitstream side), then the section 6 A/Bs with
+  "slow" variants.

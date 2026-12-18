@@ -249,8 +249,8 @@ LAB register next to the pad); `solve_coded.py` finds for each config bit the on
 explains it. 88 designs: ~16.5 bits per pad, **0 wrong bits on 6 held-out designs**. Bit groups: used (3),
 output driver (1), "not pure input" (6, in the replicated frames), IOE input register (~3), IOE output
 register (~2), pull-up (1). Tri-state/bidir/plain output are identical in IOE bits (OE comes through routing).
-The 4 replicated frames hold per-pad electrical settings (drive/standard, not decoded; the vendor values
-differ from Quartus 11 defaults) and probably the input delay chains, which Quartus 11 sets and the vendor
+The 4 replicated frames hold per-pad electrical settings (drive strength and slew: decoded 2026-12-18,
+`scripts/re/rbf_drive.py`, `fpga-re-data/vendor-drive.txt`, crosstalk-audit.md section 7) and probably the input delay chains, which Quartus 11 sets and the vendor
 images leave 0. Left/right-edge pads sit in frames 0-2 / 935-937; top/bottom pads in the LAB-column frames.
 
 **Vendor quirk [V].** The vendor's old Quartus reserved unused pads as inputs, so "IN" in the IOE bits does
