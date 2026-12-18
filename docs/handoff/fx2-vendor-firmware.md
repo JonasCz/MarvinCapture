@@ -348,9 +348,10 @@ core answering 0xA0 under a running renumerated firmware. Reads (0xC0/0xA0) must
 **RENUM (stays 1)**, data toggles and stall bits, and **"the I/O ports retain their configurations and
 values"** — so PD6/nCONFIG, OED and the FPGA's configuration stay as they were: an FPGA image loaded
 through the vendor firmware keeps running across the swap. USB interrupt enables are cleared, pending
-requests stay pending. The new firmware owns EP0 from its first instruction (RENUM = 1) and normally
-re-enumerates (DISCON pulse) with its own descriptors; it must re-establish the port state it needs
-without glitching PD6 (§9).
+requests stay pending. The new firmware owns EP0 from its first instruction (RENUM = 1). With
+byte-identical descriptors it **need not re-enumerate**: the host's handle stays valid and the new code
+just answers (the chosen design, handoff-2026-12-17.md §8.7); with other descriptors it must re-enumerate
+(DISCON pulse). Either way it must keep the port state without glitching PD6 (§9).
 
 **Nothing is written to the EEPROM:** a power cycle (or the reset button / replug) boots the vendor
 image again from the EEPROM. The 8051 code RAM is 16 KB (0x0000-0x3FFF); the vendor image is 5.6 KB.
@@ -361,7 +362,7 @@ CPUCS := 0 (the vendor firmware resumes from 0x0000 with RAM, SFRs and port latc
 misbehaves, replug). A byte-exact match proves the route.
 
 **What it would open** (owner, 2026-12-18: try it first, then use it if it works — plan in
-handoff-2026-12-17.md §8.7): free endpoint layout (any of the 12 configurations in §5; e.g. capture
+handoff-2026-12-17.md §8.7, which keeps the vendor descriptors): PRST# in alt 3 / alt 2, a free endpoint layout if one re-enumerates (any of the 12 configurations in §5; e.g. capture
 IN on EP2+EP6 quad with a command OUT elsewhere, PRST# under our control in any layout, no alt-1
 2 x 1 KB IN limit), 48 MHz IFCLK (the 30 MB/s IFCLK ceiling goes; USB HS bulk then limits, ~40+ MB/s
 [I]), GPIF, interrupt/iso endpoints with 1024-byte packets, a faster FPGA loader. Costs: we write and

@@ -126,7 +126,7 @@ FX2's whole 4 KB by alternating EP2/EP6 (above). The 48 MHz IFCLK is dropped wit
 firmware's): the bulk ceiling stays 30 MB/s. **Premise changed 2026-12-18:** the decision rested on
 "cannot be replaced without writing the EEPROM", which the TRM refutes (RAM load over 0xA0, see the
 finding above). **Owner, 2026-12-18: try our own RAM-loaded FX2 firmware first; if it works, use it** (steps,
-identity and re-enumeration: handoff-2026-12-17.md §8.7). The vendor firmware stays as the fallback
+design: vendor descriptors kept, no re-enumeration; handoff-2026-12-17.md §8.7). The vendor firmware stays as the fallback
 until ours is proven.
 
 #### Phase 0 work plan (2026-12-17)
