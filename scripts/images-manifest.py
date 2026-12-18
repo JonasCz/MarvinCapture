@@ -29,12 +29,15 @@ import sys
 # design 3 and must load at 30 MHz): *30 -> 30 MHz; dv -> 30 MHz (its PCI target, the FW3226,
 # takes IFCLK as PCLK, <= 33 MHz) with PRST# released after the load; acap / araw / aplay -> 48 MHz with
 # PRST# held (the FW3226 never sees 48 MHz out of reset); pinmon / pciprobe -> 30 MHz, held (the
-# pciprobe sessions drive PRST# themselves).
+# pciprobe sessions drive PRST# themselves). acap / araw clock LLC straight from the pin; acap_pll /
+# araw_pll (build.sh LLC_PLL=1) through PLL1, kept for the VCR comparison (acap-image.md section 12).
 FPGA = [
     ("dv", 0x1, "fpga/dv/out/dv.rbf", 30, 1),
     ("acap", 0x2, "fpga/acap/out/acap.rbf", 48, 0),
     ("acap30", 0x2, "fpga/acap/out/acap30.rbf", 30, 0),
     ("araw", 0x4, "fpga/acap/out/araw.rbf", 48, 0),
+    ("acap_pll", 0x2, "fpga/acap/out/acap_pll.rbf", 48, 0),
+    ("araw_pll", 0x4, "fpga/acap/out/araw_pll.rbf", 48, 0),
     ("araw30", 0x4, "fpga/acap/out/araw30.rbf", 30, 0),
     ("aplay", 0x3, "fpga/aplay/out/aplay.rbf", 48, 0),
     ("aplay30", 0x3, "fpga/aplay/out/aplay30.rbf", 30, 0),

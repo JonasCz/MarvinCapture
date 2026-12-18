@@ -102,12 +102,14 @@ if [ -f "$U8" ]; then
     bench codec_reset_ungated "$RAW" "+stim=$S/raw.bin +mode=01 +run=6000 +codec_reset=2 $AUD" "--stim $S/raw.bin --raw $RAWC $AUDC"
 fi
 # 2c. araw: LLC glitches at the FPGA pin (an extra edge every 20000 periods, a missing one every
-# 150000: the 500's fault, docs/rawcap.md "Y/C order"); through PLL1 every record is byte-exact (no
-# slip). raw_glitch_direct: the same with the old direct LLC clock and no slip guard must slip (the
-# check must fail); raw_slipguard: direct clock, glitch edges only, with araw's slip guard: each slip
-# is undone within a few records (SLIP flag) and the records match again at the same offset
+# 150000: the 500's fault before round 11's drive fix, docs/rawcap.md "Y/C order"); araw_pll
+# (LLC_PLL=1): every record is byte-exact (no slip). raw_glitch_direct: the direct clock (the default
+# since round 11) without the slip guard must slip (the check must fail); raw_slipguard: the default
+# araw (direct clock + slip guard), glitch edges only: each slip is undone within a few records (SLIP
+# flag) and the records match again at the same offset
+PLL="-Ptb_acap.LLC_PLL=1"
 if [ -f "$U8" ]; then
-    bench raw_glitch "$RAW" "+stim=$S/raw.bin +mode=01 +run=6000 +llc_glitch=20000 +llc_miss=150000 $AUD" \
+    bench raw_glitch "$RAW $PLL" "+stim=$S/raw.bin +mode=01 +run=6000 +llc_glitch=20000 +llc_miss=150000 $AUD" \
         "--stim $S/raw.bin --raw $RAWC $AUDC"
     if [ -z "$only" ] || [ "$only" = raw_glitch_direct ]; then
         d="$here/out/acap_raw_glitch_direct"; summary0="$summary"; fail0=$fail
@@ -119,13 +121,13 @@ if [ -f "$U8" ]; then
             result "raw_glitch_direct (direct LLC slips: expected)" 0
         else result "raw_glitch_direct (direct LLC did not slip)" 1; fi
     fi
-    bench raw_slipguard "$RAW -Ptb_acap.LLC_PLL=0" "+stim=$S/raw.bin +mode=01 +run=6000 +llc_glitch=20000 $AUD" \
+    bench raw_slipguard "$RAW" "+stim=$S/raw.bin +mode=01 +run=6000 +llc_glitch=20000 $AUD" \
         "--stim $S/raw.bin --raw $RAWC --slip-guard $AUDC"
-    # LLC stops for 300 us (SAA7113 reset): PLL unlocked, LLC side held, restart with CLK (line flag b7)
-    bench raw_llcstop "$RAW" "+stim=$S/raw.bin +mode=01 +run=6000 +llc_stop_at=2000 +llc_stop=300 $AUD" \
+    # araw_pll: LLC stops for 300 us (SAA7113 reset): PLL unlocked, LLC side held, restart with CLK (line flag b7)
+    bench raw_llcstop "$RAW $PLL" "+stim=$S/raw.bin +mode=01 +run=6000 +llc_stop_at=2000 +llc_stop=300 $AUD" \
         "--stim $S/raw.bin --raw $RAWC --llc-stop $AUDC"
     # ... for 2 ms (longer than the record TIMEOUT)
-    bench raw_llcstop_long "$RAW" "+stim=$S/raw.bin +mode=01 +run=7000 +llc_stop_at=2000 +llc_stop=2000 $AUD" \
+    bench raw_llcstop_long "$RAW $PLL" "+stim=$S/raw.bin +mode=01 +run=7000 +llc_stop_at=2000 +llc_stop=2000 $AUD" \
         "--stim $S/raw.bin --raw $RAWC --llc-stop $AUDC"
 fi
 if [ "${1:-}" = "quick" ]; then echo "$summary"; [ $fail -eq 0 ] && echo "SIM PASS" || echo "SIM FAIL"; exit $fail; fi
@@ -198,12 +200,12 @@ if [ -f "$AVI" ]; then
     [ -f "$S/bt656_1.bin" ] || python3 "$here/gen_acap_stim.py" bt656 "$AVI" 40 1 "$S/bt656_1.bin"
     bench bt656_30_synth "-Ptb_acap.IFCLK_MHZ=30 -Ptb_acap.HOST_CYC=300" "+stim=$S/bt656_1.bin +run=50000 $AUD" \
         "--stim $S/bt656_1.bin --synth $AUDC"
-    # BT.656 with LLC glitches through PLL1: no LONG lines (the direct clock: LONG lines, see below)
-    bench bt656_glitch "" "+stim=$S/bt656_1.bin +run=25000 +llc_glitch=15000 +llc_miss=120000 $AUD" \
+    # acap_pll: BT.656 with LLC glitches through PLL1: no LONG lines (the direct clock: LONG lines, see below)
+    bench bt656_glitch "$PLL" "+stim=$S/bt656_1.bin +run=25000 +llc_glitch=15000 +llc_miss=120000 $AUD" \
         "--stim $S/bt656_1.bin $AUDC"
     if [ -z "$only" ] || [ "$only" = bt656_glitch_direct ]; then
         d="$here/out/acap_bt656_glitch_direct"; summary0="$summary"; fail0=$fail
-        bench bt656_glitch_direct "-Ptb_acap.LLC_PLL=0" "+stim=$S/bt656_1.bin +run=25000 +llc_glitch=15000 $AUD" \
+        bench bt656_glitch_direct "" "+stim=$S/bt656_1.bin +run=25000 +llc_glitch=15000 $AUD" \
             "--stim $S/bt656_1.bin $AUDC" > /dev/null
         summary="$summary0"; fail=$fail0
         if grep -q "line flags 02, expected 00" "$d/check.txt" 2>/dev/null; then

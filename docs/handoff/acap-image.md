@@ -9,7 +9,10 @@ records, owner's design of 2026-12-18, handoff §8.10): built, simulated against
 checked on hardware (section 12, still the combined image). araw and its line coder (section 6):
 built, bit-exact in simulation, not yet on hardware.** **HDL rev 4 (2026-12-18, simulation only):
 the LLC domain is clocked through PLL1 (the 500's LLC glitch, section 4) and araw has a raw slip
-guard.** IFCLK 48 MHz is the
+guard.** **Round 11 (2026-12-18): the glitch's cause was SDATA_OUT at 24 mA (section 12); pads 57 / 61
+now drive at minimum current in every image, LLC straight from the pin is the default again (`acap`,
+`acap30`, `araw`), PLL1 is the build option `LLC_PLL=1` (`acap_pll`, `araw_pll`) for the VCR
+comparison.** IFCLK 48 MHz is the
 primary clock (owner, 2026-12-18; own FX2 firmware), 30 MHz a build variant. Plan of record:
 [own-bitstreams-plan.md](own-bitstreams-plan.md) phase 4, [handoff-2026-12-17.md](handoff-2026-12-17.md)
 §6.4. Packet format and common registers: [stream-format.md](stream-format.md) (unchanged; this file
@@ -129,12 +132,12 @@ the generator on (acap).
 | 2c | W | | AC'97 register index (7 bits); keep 2c-2e unchanged until the command completes |
 | 2d / 2e | W | | AC'97 data low / high |
 | 2f | W | | AC'97 command: b0 write, b1 read (poll 30 b1) |
-| 30 | R | | b0 codec ready, b1 AC'97 command busy, b2 BIT_CLK running, b3 LLC running (rev 4: PLL1 locked on LLC, filtered: ~85 us locked to set, 8 IFCLK unlocked to clear; the direct-clock build `LLC_PLL=0`: an LLC edge in the last 80 us) |
+| 30 | R | | b0 codec ready, b1 AC'97 command busy, b2 BIT_CLK running, b3 LLC running (the default direct-clock images: an LLC edge in the last 80 us; the `_pll` images (`LLC_PLL=1`): PLL1 locked on LLC, filtered: ~85 us locked to set, 8 IFCLK unlocked to clear) |
 | 31 / 32 | R | | AC'97 read result low / high |
 | 33 | R | | build: b3:0 `AW_V` |
 | 34 | R | | (rev 3) highest fill of the LLC-to-IFCLK FIFO in the last stream, words (255 = 255 or more; 248 = full: data lost); cleared at the stream start, kept after it (read it after the stream) |
-| 35 | R | | (rev 4) PLL1 in the last stream: b3:0 lock drops (PLL `locked` fell, any length; 15 = 15 or more), b7:4 LLC-side restarts (unlocked > 8 IFCLK: the LLC side was held and restarted, the next record has CLK). Cleared at the stream start, kept after it. 0 = the LLC clock was clean all stream |
-| 3d | R | | build: b0 generator, b1 raw mode, b2 BT.656 mode, b3 LLC through PLL1 (rev 4: acap 0d, araw 0a) |
+| 35 | R | | (rev 4, `_pll` images; always 0 in the direct-clock images) PLL1 in the last stream: b3:0 lock drops (PLL `locked` fell, any length; 15 = 15 or more), b7:4 LLC-side restarts (unlocked > 8 IFCLK: the LLC side was held and restarted, the next record has CLK). Cleared at the stream start, kept after it. 0 = the LLC clock was clean all stream |
+| 3d | R | | build: b0 generator, b1 raw mode, b2 BT.656 mode, b3 LLC through PLL1 (acap 05, araw 02; acap_pll 0d, araw_pll 0a) |
 | 3e | R | | coder id: araw 1 = the line coder of section 6; acap 0 (none) |
 
 21-2f read as 0. HDL revision (register 03) 3 = the AC-link gate, register 34 and the raw STRAY / LONG flags; a rev-2 image ignores 20 b6 (its AC-link is never gated). Rev 4 = LLC through PLL1 (register 30 b3 = locked, 35, 3d b3, line flag b7 CLK) and araw's slip guard (raw line flag b3 SLIP). Drops are counted by common register 10-13 and in the stream (VDROP, packet drop
@@ -142,7 +145,12 @@ counts, sample-index and line gaps). Codec set-up through 2c-2f as rawcap; its R
 
 ## 4. Design
 
-- **LLC clock (rev 4, `acap.v`):** the LLC domain runs on PLL1's copy of LLC, not on the pin. On the
+- **LLC clock (`acap.v` `LLC_PLL`; round 11):** the default images (`acap`, `acap30`, `araw`) clock the
+  LLC domain straight from pin 17 again: the glitch below was SDATA_OUT at 24 mA coupling onto LLC
+  (section 12, round 11), gone with pads 57 / 61 at minimum current, and the direct clock cannot lose
+  lock on a VCR's line-phase steps. VPO timing direct (acap): setup +7.51 ns. The PLL1 clock below is
+  the build option `LLC_PLL=1` (`acap_pll`, `araw_pll`), kept for the VCR comparison.
+  **PLL1 (rev 4, `_pll` images):** the LLC domain runs on PLL1's copy of LLC, not on the pin. On the
   500 the LLC net carries an extra (rarely a missing) edge while the AC'97 codec runs ([../rawcap.md](../rawcap.md)
   "Y/C order"); clocked from the pin, the VPO register took one SAA7113 byte twice (raw: the Y/C pairing
   slipped; BT.656: LONG lines). LLC is on pin 17 = CLK1, a dedicated input of PLL1 (Cyclone: PLL1 takes
@@ -162,8 +170,7 @@ counts, sample-index and line gaps). Codec set-up through 2c-2f as rawcap; its R
   the IFCLK side reads on: the open record ends at the next BND as SHORT, or by TIMEOUT). When `lk_ok`
   returns inside a stream, the next record opened gets line flag b7 CLK and register 35 counts it. A PLL
   unlocked with no lock in sight gets `areset` for 256 IFCLK every 2^18 (5.5 ms), so a relock after a long
-  stop starts from a reset PLL. `LLC_PLL = 0` builds the old direct clock (comparison; 30 b3 then = LLC
-  edges seen).
+  stop starts from a reset PLL. With `LLC_PLL = 0` (the default) 30 b3 = LLC edges seen, 35 stays 0.
   **Timing (STA, araw seed 2):** VPO: valid from tPD 22 ns after an LLC edge to tOHD 4 ns after the next
   (datasheet, rise / fall times included), constrained with +-1.5 ns for the board (47 ohm RN5 / RN6 on
   VPO, R53 on LLC with three loads; skew not measured): input delay max 23.5 / min 2.5 at Tcy 35 ns (the
@@ -172,8 +179,8 @@ counts, sample-index and line gaps). Codec set-up through 2c-2f as rawcap; its R
   +8.0 ns** (at 37 ns: +7.2 / +8.0; without the board allowance +6.7 / +9.5): the window sits nearly
   centred, so phase 0 stays (the PLL can only be re-phased per build: `LLC_PS` in ps, ~154 ps steps; no
   run-time phase register on Cyclone I). LLC-domain logic: fmax 77.8 MHz (27 needed).
-- **Slip guard (rev 4, araw, `acap_llc.v` `SLIP`; raw with both bytes, off when decimated):** defence in
-  depth behind the PLL. Per lane of the pair a run counter of bytes below 0x30; the 24th in a row is a
+- **Slip guard (rev 4, araw, `acap_llc.v` `SLIP`; raw with both bytes, off when decimated):** a cheap
+  defence (+38 LEs) against a remaining LLC glitch, in both araw builds (the direct one and araw_pll). Per lane of the pair a run counter of bytes below 0x30; the 24th in a row is a
   sync tip (Y; chroma swings around 0x80 at the subcarrier and never stays low that long). The first tip
   fixes the Y lane; a tip in the other lane on two lines in a row means the pairing slipped: the next
   first byte of a pair (not a period's first) is dropped (the byte counter holds one cycle), so pairs are
@@ -200,8 +207,10 @@ counts, sample-index and line gaps). Codec set-up through 2c-2f as rawcap; its R
 - **BIT_CLK domain** (`ac97_cap.v`): AC-link frames, codec commands, one sample per frame handed over
   by a toggle + holding registers (stable >= 14 us; IFCLK reads them directly).
 - **Pads:** drive only FD 144/1-7, 127 SLRD (0), 128 SLWR, 130 PKTEND (0), 131/132 FIFOADR, 133 SLOE
-  (0), 57 SDATA_OUT, 61 SYNC, 143 SDA (open drain); 142 SCL input only; PCI pads unused. Lint:
-  `--allow 1,2,3,4,5,6,7,144,127,128,130,131,132,133,57,61 --od 143`.
+  (0), 57 SDATA_OUT, 61 SYNC, 143 SDA (open drain); 142 SCL input only; PCI pads unused. Drive:
+  57 / 61 at minimum current (4 mA, `acap.qsf`; round 11), every other output 24 mA. Lint:
+  `--allow 1,2,3,4,5,6,7,144,127,128,130,131,132,133,57,61 --od 143 --lowdrive 57,61` (`--lowdrive`:
+  exactly these pads at minimum current, all other outputs must be 24 mA; `scripts/re/lint_rbf.py`).
 
 ## 5. Rates (PAL)
 
@@ -288,6 +297,11 @@ FIFO now (not changed: register 2b).
 
 | Image (`fpga/acap/build.sh`) | Contents | LEs | M4K | IFCLK slack | Lint |
 |---|---|---|---|---|---|
+| **`acap`** rev 4, round 11 (48 MHz) | direct LLC, pads 57 / 61 at minimum current | **2,349 / 2,910 (81 %)**, 0 PLL | 9 / 13 | +1.95 ns; VPO setup +7.51 ns | PASS (seed 4, crc 66a83044) |
+| **`acap30`** round 11 | the same at 30 MHz | 2,350 | 9 | +14.8 ns at 30 MHz | PASS (seed 9, crc 042e4967) |
+| **`araw`** rev 4, round 11 (48 MHz) | direct LLC + slip guard, 57 / 61 minimum current | **2,786 / 2,910 (96 %)**: 124 LEs free | 13 / 13 | +2.09 ns | PASS (seed 7, crc f4ca8ae8; seeds 1, 2, 3, 5 fail on pad 50, 6 passes) |
+| **`acap_pll`** round 11 (`LLC_PLL=1`) | PLL1 clock (rev 4's), 57 / 61 minimum current | 2,339, 1 / 1 PLL | 9 / 13 | +2.25 ns | PASS (seed 4, crc c130dd99) |
+| **`araw_pll`** round 11 (`LLC_PLL=1 build.sh raw`) | PLL1 + slip guard, 57 / 61 minimum current | 2,780 | 13 / 13 | +2.14 ns | PASS (seed 2, crc b95015f7) |
 | **`acap`** rev 4 (48 MHz) | rev 3 + LLC through PLL1 (lock filter, register 35, CLK flag) | **2,339 / 2,910 (80 %)**, 1 / 1 PLL | 9 / 13 | +2.25 ns (ifclk fmax 53.8 MHz); VPO +5.21 / hold +8.0 ns | PASS (seed 4, crc ac77ba12; 5 fails) |
 | **`acap30`** rev 4 | | 2,340 | 9 | +14.9 ns at 30 MHz | PASS (seed 9, crc 5b171f5d; 5, 4 fail) |
 | **`araw`** rev 4 (48 MHz) | rev 3 + LLC through PLL1 + **slip guard** | **2,780 / 2,910 (96 %)**: 130 LEs free; PLL part +43, slip guard +38 (`SLIP_GUARD=0`: 2,742) | 13 / 13 | +2.14 ns (ifclk fmax 53.5 MHz); VPO as acap | PASS (seed 2, crc d417727c) |
@@ -321,9 +335,10 @@ section 10; or a PAL-only image). Codec ratios per configuration: section 8.
 ## 8. Build, simulation, results
 
 - **Build:** `fpga/acap/build.sh [30|raw]` (Quartus 11.0 in the VM `re`, through FEX-Emu:
-  `fpga/tools/quartus`; then the two-gate lint, `out/<image>.rbf.lint`). `SEED=n`, `TAG=_x`, `PARAMS=`
-  (rev 4: `PARAMS="LLC_PLL=0"` the direct LLC clock, `SLIP_GUARD=0`; the PLL phase `LLC_PS` is a string
-  parameter in ps, edit acap.v). Default seeds per image: acap 4, acap30 9, araw 2.
+  `fpga/tools/quartus`; then the two-gate lint, `out/<image>.rbf.lint`). `LLC_PLL=1` builds the PLL1
+  images (`acap_pll`, `araw_pll`; round 11: direct LLC is the default). `SEED=n`, `TAG=_x`, `PARAMS=`
+  (`SLIP_GUARD=0`; the PLL phase `LLC_PS` is a string parameter in ps, edit acap.v). Default seeds
+  per image: acap 4, acap30 9, araw 7, acap_pll 4, araw_pll 2.
 - **Simulation:** `fpga/sim/run_acap.sh [quick] [only NAME]` (iverilog, ~25 min). Stimulus generated
   from the local captures into `$TMPDIR/acap_stim` (`gen_acap_stim.py`); `check_acap.py` is an
   independent Python reference of the period cutting (EAV, timer, raw periods), the payloads, the
@@ -368,16 +383,18 @@ changes 10 ns after LLC (SAA7113 tPD). PLL1 is `fpga/sim/acap_pll_model.v` (`-DA
 output at the reference period with zero delay, the phase reference following the input with a gain of
 1/8, an edge more than 12 % early ignored, a missing one filled, locked after 64 periods, unlocked after
 two missing edges (then free-running, as the VCO). It stands for what a PLL does with single edges, not
-for the loop dynamics (the real loop: section 4).
+for the loop dynamics (the real loop: section 4). Round 11: `tb_acap`'s `LLC_PLL` default is 0 like the
+images', so every other bench runs the direct clock; the PLL benches pass `-Ptb_acap.LLC_PLL=1`
+(`acap_pll` / `araw_pll`), and raw_slipguard is now the default araw.
 
 | Bench | Image, LLC | Faults | Result |
 |---|---|---|---|
-| raw_glitch | araw, PLL | extra edge every 20,000 periods, missing every 150,000 (13 + 2 at the pin) | 208 records byte-exact at their counter, register 35 = 0 |
+| raw_glitch | araw_pll | extra edge every 20,000 periods, missing every 150,000 (13 + 2 at the pin) | 208 records byte-exact at their counter, register 35 = 0 |
 | raw_glitch_direct | araw, direct, no guard (`LLC_PLL=0 SLIP_GUARD=0`) | extra edges | **slips: 40 records differ** (the hardware symptom; the bench requires it) |
-| raw_slipguard | araw, direct, guard | extra edges | 9 slips undone (SLIP flag), 28 records before the fixes one byte off (all within 6 records of a SLIP), every record after each fix exact at its counter |
-| raw_llcstop / raw_llcstop_long | araw, PLL | LLC stopped 0.3 / 2 ms | the cut record SHORT / TIMEOUT, the next CLK (b7), exact again from there; register 35 = 11 (1 drop, 1 restart); no record from the free-running PLL |
-| bt656_glitch | acap, PLL | extra edges every 15,000, missing every 120,000 (52 + 7) | 399 records, 105 lines exact, no LONG, register 35 = 0 |
-| bt656_glitch_direct | acap, direct | extra edges | 11 LONG lines (the bench requires them) |
+| raw_slipguard | araw (direct + guard) | extra edges | 9 slips undone (SLIP flag), 28 records before the fixes one byte off (all within 6 records of a SLIP), every record after each fix exact at its counter |
+| raw_llcstop / raw_llcstop_long | araw_pll | LLC stopped 0.3 / 2 ms | the cut record SHORT / TIMEOUT, the next CLK (b7), exact again from there; register 35 = 11 (1 drop, 1 restart); no record from the free-running PLL |
+| bt656_glitch | acap_pll | extra edges every 15,000, missing every 120,000 (52 + 7) | 399 records, 105 lines exact, no LONG, register 35 = 0 |
+| bt656_glitch_direct | acap (direct) | extra edges | 11 LONG lines (the bench requires them) |
 
 All benches run the image they belong to (`tb_acap` parameters `DESIGN`, `HAS_656`, `HAS_RAW`,
 `HAS_GEN`: acap for gen / bt656 / gen_ntsc, araw for raw / raw_deci30 / coder_*). Host Y / C phase on
@@ -412,7 +429,7 @@ MED: 2.81x) less ~2 % for 432-pair records and their header.
 - VCR stop/start/unplug: SYNTH / RESYNC on real signals, audio continuous; forced host stalls (how
   long audio survives with the 128-byte reserve).
 - LLC stopping (SAA7113 reset): TIMEOUT closes the record; simulated only in normal running.
-- **Rev 4, LLC through PLL1:** that PLL1 runs on the 500 from CLK1 (aplay runs PLL1 from CLK0 on the
+- **Rev 4, LLC through PLL1 (`acap_pll`, `araw_pll` since round 11):** that PLL1 runs on the 500 from CLK1 (aplay runs PLL1 from CLK0 on the
   700, so VCCA_PLL1 is powered on the family); register 30 b3 after configuration and after each
   SAA7113 CE pulse; **register 35 per run** (00 = clean; drops without restarts = lock-detector
   flicker); with the codec running on the 500: 0 Y/C flips (araw, coder off) and 0 LONG lines (acap,
@@ -665,6 +682,26 @@ from the pin, seed 2).
   direct LLC: with the coupling gone both are clean on bars; the direct clock cannot lose lock on a VCR's
   steps, PLL1 filters any rest (1 LONG in 60 s direct, 0 with PLL1) and survived the relock proxy. Decide
   on a real VHS run with both images (r11b / r11c are ready for it).
+
+**Round 11 follow-up (2026-12-18, no device): the fix in the images.** `acap.qsf` / `aplay.qsf` set
+`CURRENT_STRENGTH_NEW "MINIMUM CURRENT"` on `ac_sdata_out` (pad 57) and `ac_sync` (61); the fit reports
+show `4mA` on exactly these two, 24 mA everywhere else. The lint checks drive strength now
+(`--lowdrive 57,61`; rule change documented in `scripts/re/lint_rbf.py`: only 57 / 61 may be at minimum
+current, every other output must be 24 mA, since 4 mA broke FD / FIFOADR at 48 MHz). Default clock again
+direct LLC (`acap`, `acap30`, `araw` = r11c's configuration); PLL1 as `LLC_PLL=1` (`acap_pll`,
+`araw_pll` = r11b's), both in the manifest; araw's slip guard stays in both. Builds and benches: section
+7 and 8. **Hardware confirmation (to schedule):**
+1. 500, Deluxe vendor bars into it, `fw-acap-capture` with `acap` (direct): **40 gated codec resets x 10 s
+   captures with the codec running** (audio on): register 35 = 00, 0 SHORT / LONG lines, audio 0
+   not-ready / invalid; then one 300 s capture (the 523 s run on the 700 is the reference).
+2. The same with `acap_pll` (40 x 10 s + 300 s): additionally 0 lock drops (35 = 00).
+3. `araw` and `araw_pll`, S-Video, coder on: 20 resets x 10 s each: 0 SLIP records, coded records
+   bit-exact (the host's check), 0 Y/C flips.
+4. aplay on the Deluxe / 700 (57 / 61 at 4 mA now): codec starts and PCM out still clean (10 starts).
+5. **VHS comparison (when a VCR is available):** the same tape section (with head-switch steps, a
+   pause / play, a search) captured with `acap` and `acap_pll`, then `araw` / `araw_pll`: LONG / SHORT
+   lines, CLK records and register 35 per run, SLIP records; pick the default from that (direct if both
+   are clean: simpler, cannot lose lock).
 
 ## 13. Usage: `MarvinFpgaTool fw-acap-capture` (host side, 2026-12-18; not yet run on hardware)
 

@@ -18,7 +18,8 @@
 //                        (the VPO stimulus) does not see it
 //           +llc_miss=N  one LLC rising edge missing at the FPGA pin every N periods
 //           +llc_stop_at=US +llc_stop=US  LLC stops (low) for US after US of streaming (SAA7113 reset)
-// LLC_PLL (parameter): the image's LLC clock through PLL1 (1, acap_pll_model.v) or direct (0);
+// LLC_PLL (parameter): the image's LLC clock direct from the pin (0, the default images) or through
+// PLL1 (1, the _pll images; acap_pll_model.v);
 // SLIP_GUARD: araw's raw slip guard (acap_llc.v) built (1) or not.
 // Writes packets.txt (fx2_model) and tb.txt (LLCSTART, codec frame counts, registers at the end).
 `timescale 1ns/1ps
@@ -29,7 +30,7 @@ module tb_acap;
     // HAS_GEN=0: raw + line coder); line-coder build options as the images have them
     parameter integer DESIGN = 2, HAS_656 = 1, HAS_GEN = 1, HAS_RAW = 0;
     parameter integer CODER_2D = 1, CODER_CSETS = 3, CODER_DECI = 0;
-    parameter integer LLC_PLL = 1, SLIP_GUARD = 1;
+    parameter integer LLC_PLL = 0, SLIP_GUARD = 1;
     localparam T = 1250;                     // quarter of a 200 kHz I2C bit
     localparam real IFH = 500.0 / IFCLK_MHZ;
     reg ifclk = 0, llc = 0, bclk_osc = 0;

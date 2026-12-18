@@ -13,19 +13,26 @@
 // included) stays a tri-stated input (.qsf). Lint before loading (build.sh does).
 //
 // Clock domains: ifclk (FX2 IFCLK: registers, producers, packetizer), lclk (LLC, the SAA7113's 27 MHz,
-// through PLL1: VPO, parser, generator), ac_bitclk (EMP202 12.288 MHz: AC-link). Crossings: afifo
-// (LLC words), toggle + holding registers (audio samples, AC'97 commands), 2-FF synchronisers
+// straight from pin 17 or through PLL1 (LLC_PLL): VPO, parser, generator), ac_bitclk (EMP202
+// 12.288 MHz: AC-link). Crossings: afifo (LLC words), toggle + holding registers (audio samples, AC'97 commands), 2-FF synchronisers
 // (quasi-static mode bits, status, PLL lock).
 //
-// LLC through PLL1 (rev 4, LLC_PLL = 1): on the 500 the LLC net carries an extra (rarely a missing)
-// edge while the AC'97 codec runs (docs/rawcap.md "Y/C order"): clocked directly, the LLC side then
-// takes one VPO byte twice (raw: the Y/C pairing slips by a byte; BT.656: LONG lines). LLC is on pin 17
+// LLC clock (round 11, 2026-12-18): on the 500 the LLC net carried an extra (rarely a missing) edge
+// while the AC'97 codec ran (docs/rawcap.md "Y/C order"); clocked directly, the LLC side then took one
+// VPO byte twice (raw: the Y/C pairing slips by a byte; BT.656: LONG lines). Root cause: SDATA_OUT
+// (pad 57) at 24 mA coupling onto LLC; the fix is SDATA_OUT / SYNC at minimum current (acap.qsf), and
+// with it the direct clock is clean (acap-image.md section 12, round 11). So the default is again
+// LLC straight from pin 17 (LLC_PLL = 0: acap, acap30, araw); register 35 then stays 0 and 30 b3 means
+// "an LLC edge in the last 80 us". The PLL build (LLC_PLL = 1: build.sh LLC_PLL=1 -> acap_pll,
+// araw_pll) stays for the VHS comparison (a VCR's head-switch steps: the direct clock cannot lose
+// lock, PLL1 filters a remaining glitch).
+// PLL1 (rev 4, LLC_PLL = 1): LLC is on pin 17
 // = CLK1, a dedicated PLL1 input; the PLL's phase detector turns a single extra or missing reference
 // edge into a short phase error that the loop filter averages, so the LLC domain gets a clean 27 MHz
 // clock (x1, normal mode: compensated to the VPO input registers, phase LLC_PS). While the PLL is not
 // locked (LLC stopped: SAA7113 in reset, no clock yet) its output free-runs, so the LLC side is held in
 // reset then (lock filtered in IFCLK: lk_ok); a restart inside a stream flags the next record (line
-// flags b7 CLK) and is counted (register 35). LLC_PLL = 0 builds the old direct clock (comparison).
+// flags b7 CLK) and is counted (register 35). Register 3d b3 tells the builds apart.
 module acap #(
     parameter integer AW_V     = 12,       // record FIFO: 2^AW_V bytes (12 = 4 KB = 8 M4K): whole lines + reserve
     parameter integer CDC_AW   = 8,        // LLC -> IFCLK FIFO: 2^CDC_AW x 18 (8 = 1 M4K)
@@ -38,7 +45,7 @@ module acap #(
     parameter integer CODER_2D = 1,        // line coder: MED on Y (2 M4K ring buffer)
     parameter integer CODER_CSETS = 3,     // line coder: chroma LS4 sets, b0 PAL, b1 NTSC
     parameter integer CODER_DECI = 0,      // line coder: one-lane (decimated) records too
-    parameter integer LLC_PLL  = 1,        // LLC domain clocked through PLL1 (0: straight from pin 17)
+    parameter integer LLC_PLL  = 0,        // LLC domain straight from pin 17 (1: through PLL1, the _pll images)
     parameter integer SLIP_GUARD = 1,      // raw slip guard in the LLC side (araw; acap_llc.v)
     parameter         LLC_PS   = "0"       // PLL output phase vs LLC at the VPO registers (ps; acap.sdc)
 ) (
@@ -136,7 +143,7 @@ module acap #(
     reg on;                                  // registered: also drives the LLC side's async reset
     always @(posedge ifclk) on <= stream_en;
 
-    // ------------------------------------------------------------------ LLC clock (PLL1)
+    // ------------------------------------------------------------------ LLC clock (direct or PLL1)
     wire lclk, pll_locked;
     reg  pll_areset;
     generate if (LLC_PLL != 0) begin : g_pll

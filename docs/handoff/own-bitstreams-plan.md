@@ -181,7 +181,7 @@ Measured:
 | Clocks on the 500 | LLC 26.997 MHz, BIT_CLK 12.286 MHz, PCI clock 30.000 MHz: same clock wiring as the 700 |
 | PA3 -> 134 on the 500 | follows the alt setting (alt 0: 1, alt 3: 0) |
 | FD on the 500 | **confirmed**: 2,496 packets, 0 CRC errors, 0 lost |
-| Output drive | **4 mA ("minimum current") does not work on this board**: FD read as all 0x00 (and FIFOADR misbehaved). All outputs stay at 24 mA, as in rawcap |
+| Output drive | **4 mA ("minimum current") does not work on this board**: FD read as all 0x00 (and FIFOADR misbehaved). All outputs stay at 24 mA, as in rawcap. **Exception (round 11, 2026-12-18):** the AC-link outputs 57 (SDATA_OUT) and 61 (SYNC) at minimum current in acap / araw / aplay: at 24 mA SDATA_OUT couples onto LLC on the 500 (acap-image.md section 12); the lint (`--lowdrive 57,61`) allows exactly these two at minimum current and requires 24 mA on every other output |
 | Rate, EP2 only, 700 via hub | **29.5 MB/s** (98 % of the 30 MB/s IFCLK ceiling) with 100-248-byte test records, 0 errors. 496-byte records: 21 MB/s, limited by the test source's 1 KB FIFO, not by USB |
 | Forced host stalls (20 ms every 500 ms) at 24.8 MB/s offered | 218,471 records dropped, every one whole and counted by the FPGA; 0 packets lost, 0 records broken |
 | **EP2 + EP6** | **works** after the pin-map correction (owner's re-measurement 2026-12-17: 130 = PKTEND, 131 = FIFOADR0, 133 = SLOE; 132 = FIFOADR1 shown by `fifo-probe`: EP2 and EP6 each fill after 4 packets, EP4/EP8 swallow). Before, 130 (PKTEND) was taken for FIFOADR0 and SLOE floated. 500: 288,256 packets on each endpoint at 29.48 MB/s, 0 CRC errors, 0 lost, every test record correct |

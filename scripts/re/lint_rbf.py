@@ -2,7 +2,8 @@
 """Safety lint for our own FPGA images (own-bitstreams-plan.md, phase 0).
 
 usage (on the Mac; the classifier runs in the OrbStack VM "re"):
-  python3 scripts/re/lint_rbf.py IMAGE.rbf --allow PINS [--od PINS] [--pullup PINS] [--tristate PINS] [--fit FIT.rpt]
+  python3 scripts/re/lint_rbf.py IMAGE.rbf --allow PINS [--od PINS] [--pullup PINS] [--tristate PINS]
+                                 [--lowdrive PINS] [--fit FIT.rpt]
 
   PINS is a comma list, e.g. --allow 1,2,3,4,5,6,7,144,127,128,130,131,132 --od 143
 
@@ -16,12 +17,27 @@ Two independent gates; both must pass.
    pull-up only on --pullup pads; in the "All Package Pins" table no pad outside the lists is an output
    or bidir; every --tristate pad (allowed pads that must never be driven permanently, e.g. PCI) has an
    output enable: "Output Enable Register" = yes or a non-empty "Output Enable Source" (or is an input).
+   Drive strength: every output or bidir pad drives at 24 mA ("Current Strength" 24mA), except the pads
+   in --lowdrive, which must be at minimum current. --lowdrive may only name the AC-link outputs 57
+   (SDATA_OUT) and 61 (SYNC) (LOWDRIVE_OK).
+
+Drive-strength rule (rule change 2026-12-18, hardware round 11): "outputs at 24 mA only" came from
+phase 0, where minimum current (4 mA) on FD / FIFOADR (48 MHz IFCLK bus into the FX2) broke the FIFO
+interface. On the 500 the AC'97 SDATA_OUT at 24 mA couples onto the LLC input (pad 17) and glitches the
+LLC clock; at minimum current it does not (docs/handoff/acap-image.md section 12, round 11). The AC-link
+is slow (BIT_CLK 12.288 MHz, one CMOS load through 100 ohm), so 4 mA is ample there. Hence: exactly pads
+57 and 61 may (and in acap / araw / aplay, via --lowdrive, must) be at minimum current; every other
+output stays at 24 mA.
 
 On success it writes IMAGE.rbf.lint:
   line 1: CRC-32 of the image (lowercase hex), line 2: allow=..., line 3: od=..., line 4: pullup=...
 The host tool checks it before loading. Exit 0 = pass, 1 = fail, 2 = usage / tool error.
 """
 import os, re, subprocess, sys, zlib
+
+# the only pads that may drive at minimum current (AC-link SDATA_OUT, SYNC; see the docstring)
+LOWDRIVE_OK = frozenset({57, 61})
+DRIVE_STD = '24mA'
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -80,12 +96,19 @@ def tables(rpt):
         yield title, rows
 
 
-def fit_gate(rpt, allow, od, pullup, errs, tristate=frozenset()):
+def is_min_current(cs):
+    """Quartus' "Current Strength" text for the "MINIMUM CURRENT" setting."""
+    c = cs.lower().replace(' ', '')
+    return 'minimum' in c or c == '4ma'
+
+
+def fit_gate(rpt, allow, od, pullup, errs, tristate=frozenset(), lowdrive=frozenset()):
     if not os.path.exists(rpt):
         errs.append('fit report missing: %s' % rpt)
         return
     found = set()
     ts_ok = set()
+    low_ok = set()
     for title, rows in tables(rpt):
         found.add(title)
         for r in rows:
@@ -113,6 +136,14 @@ def fit_gate(rpt, allow, od, pullup, errs, tristate=frozenset()):
                 errs.append('fit: pad %d (%s) has bus hold' % (pin, name))
             if r.get('Weak Pull Up', 'Off') != 'Off' and pin not in pullup:
                 errs.append('fit: pad %d (%s) has a weak pull-up' % (pin, name))
+            if title in ('Output Pins', 'Bidir Pins'):
+                cs = r.get('Current Strength', '')
+                if pin in lowdrive:
+                    low_ok.add(pin)
+                    if not is_min_current(cs):
+                        errs.append('fit: pad %d (%s) must be at minimum current, is %s' % (pin, name, cs or '?'))
+                elif cs.replace(' ', '') != DRIVE_STD:
+                    errs.append('fit: pad %d (%s) drives at %s, not %s' % (pin, name, cs or '?', DRIVE_STD))
             if title in ('Output Pins', 'Bidir Pins') and pin in tristate:
                 oer = r.get('Output Enable Register', 'no') == 'yes'
                 src = r.get('Output Enable Source', '-') not in ('', '-')
@@ -123,6 +154,8 @@ def fit_gate(rpt, allow, od, pullup, errs, tristate=frozenset()):
                 ts_ok.add(pin)   # an input never drives
     for pin in sorted(set(tristate) - ts_ok):
         errs.append('fit: --tristate pad %d not found in the pin tables' % pin)
+    for pin in sorted(set(lowdrive) - low_ok):
+        errs.append('fit: --lowdrive pad %d is not an output in the pin tables' % pin)
     for t in ('Input Pins', 'All Package Pins'):
         if t not in found:
             errs.append('fit: table "%s" not found in %s' % (t, rpt))
@@ -133,7 +166,7 @@ def main(argv):
         print(__doc__)
         return 2
     rbf = os.path.abspath(argv[1])
-    opt = {'--allow': '', '--od': '', '--pullup': '', '--tristate': '', '--fit': ''}
+    opt = {'--allow': '', '--od': '', '--pullup': '', '--tristate': '', '--lowdrive': '', '--fit': ''}
     a = argv[2:]
     while a:
         if a[0] not in opt or len(a) < 2:
@@ -141,9 +174,12 @@ def main(argv):
             return 2
         opt[a[0]], a = a[1], a[2:]
     allow, od, pullup = pins(opt['--allow']), pins(opt['--od']), pins(opt['--pullup'])
-    tristate = pins(opt['--tristate'])
+    tristate, lowdrive = pins(opt['--tristate']), pins(opt['--lowdrive'])
     if not allow:
         print('--allow is required')
+        return 2
+    if set(lowdrive) - LOWDRIVE_OK:
+        print('--lowdrive may only name pads %s' % ','.join(map(str, sorted(LOWDRIVE_OK))))
         return 2
     rpt = opt['--fit'] or re.sub(r'\.rbf$', '.fit.rpt', rbf)
     data = open(rbf, 'rb').read()
@@ -151,7 +187,7 @@ def main(argv):
     if len(data) != 78422:
         errs.append('%s is %d bytes, not 78,422' % (rbf, len(data)))
     seen = classify_gate(rbf, set(allow), set(od), set(pullup), errs)
-    fit_gate(rpt, set(allow), set(od), set(pullup), errs, set(tristate))
+    fit_gate(rpt, set(allow), set(od), set(pullup), errs, set(tristate), set(lowdrive))
     lint = rbf + '.lint'
     if errs:
         if os.path.exists(lint):
@@ -163,9 +199,10 @@ def main(argv):
     crc = '%08x' % (zlib.crc32(data) & 0xffffffff)
     j = lambda l: ','.join(map(str, l))
     open(lint, 'w').write('%s\nallow=%s\nod=%s\npullup=%s\n' % (crc, j(allow), j(od), j(pullup)))
-    print('PASS: %s (%d pads classified, fit report checked; allow %s, od %s, pullup %s%s); wrote %s (crc %s)' % (
+    print('PASS: %s (%d pads classified, fit report checked; allow %s, od %s, pullup %s%s%s); wrote %s (crc %s)' % (
         os.path.basename(rbf), seen, j(allow), j(od) or '-', j(pullup) or '-',
-        (', tristate ' + j(tristate)) if tristate else '', os.path.basename(lint), crc))
+        (', tristate ' + j(tristate)) if tristate else '',
+        (', minimum current ' + j(lowdrive)) if lowdrive else '', os.path.basename(lint), crc))
     return 0
 
 

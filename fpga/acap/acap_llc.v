@@ -19,7 +19,7 @@
 // when data finds no room the period's data ends (LOST), and data starts again only in a period that
 // begins with the FIFO below a quarter.
 //
-// Slip guard (SLIP = 1, araw; raw mode with both bytes; defence in depth behind the PLL, acap.v): the
+// Slip guard (SLIP = 1, araw; raw mode with both bytes; cheap defence against a remaining LLC glitch on the direct clock, and behind PLL1 in araw_pll; acap.v): the
 // sync tip (24 bytes in a row below 0x30 in one lane of the pair: Y; chroma alternates around 0x80 and
 // never stays low that long) fixes which lane is Y. A tip in the other lane on two lines in a row means
 // the pairing slipped by a byte (an extra or missing LLC edge): the next first byte of a pair (not a

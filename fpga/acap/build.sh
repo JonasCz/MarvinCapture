@@ -6,21 +6,34 @@
 #   fpga/acap/build.sh 30       -> out/acap30.rbf   the same timed at 30 MHz, FLUSH for 30 MHz
 #   fpga/acap/build.sh raw      -> out/araw.rbf     design 4: raw mode + per-line audio + line coder (MED + LS4), 48 MHz
 #   fpga/acap/build.sh raw30    -> out/araw30.rbf   the same timed at 30 MHz (the coder is for 48 MHz)
+#   LLC_PLL=1 fpga/acap/build.sh [30|raw|raw30]  -> out/acap_pll.rbf, acap30_pll, araw_pll, araw30_pll:
+#                               the LLC domain through PLL1 (rev 4's clock) instead of straight from pin 17
+#                               (the default again since round 11; register 3d b3 = 1 in the _pll images)
 #   SEED=n fpga/acap/build.sh   overrides the fitter seed (the lint is seed-sensitive)
 #   PARAMS="CODER_2D=0" fpga/acap/build.sh raw   top-level parameters (budget variants)
 # Each .rbf is 78,422 bytes; reports land in out/<image>.*.rpt, the timing summary in
-# out/<image>.sta.summary.
+# out/<image>.sta.summary. Every image drives SDATA_OUT (57) and SYNC (61) at minimum current
+# (acap.qsf; the lint's --lowdrive requires it), every other output at 24 mA.
 set -e
 here="$(cd "$(dirname "$0")" && pwd)"
 repo="$(cd "$here/../.." && pwd)"
 img=acap; sdc=acap.sdc; hz=48000000
-SEED0="${SEED:-}"                        # lint-passing seeds (rev 4, LLC through PLL1): acap 4 (5 fails), acap30 9 (5, 4 fail), araw 2
-SEED="${SEED:-4}"
 RAWP="DESIGN=4 HAS_656=0 HAS_RAW=1 HAS_GEN=0"
 case "${1:-}" in
-30) img=acap30; sdc=acap30.sdc; hz=30000000; [ -z "$SEED0" ] && SEED=9 ;;
-raw) img=araw; PARAMS="$RAWP ${PARAMS:-}"; [ -z "$SEED0" ] && SEED=2 ;;
+30) img=acap30; sdc=acap30.sdc; hz=30000000 ;;
+raw) img=araw; PARAMS="$RAWP ${PARAMS:-}" ;;
 raw30) img=araw30; sdc=acap30.sdc; hz=30000000; PARAMS="$RAWP ${PARAMS:-}" ;;
+esac
+if [ "${LLC_PLL:-0}" = 1 ]; then img=${img}_pll; PARAMS="LLC_PLL=1 ${PARAMS:-}"; fi
+# lint-passing seeds (round 11: AC-link pads at minimum current; direct LLC unless _pll; the lint is
+# seed-sensitive: acap 4, acap30 9, acap_pll 4, araw_pll 2 pass on the first try)
+case $img in
+acap) SEED="${SEED:-4}" ;;
+acap30) SEED="${SEED:-9}" ;;
+araw) SEED="${SEED:-7}" ;;                 # direct LLC: seeds 1, 2, 3, 5 fail (pad 50), 6, 7 pass
+acap_pll) SEED="${SEED:-4}" ;;
+araw_pll) SEED="${SEED:-2}" ;;
+*) SEED="${SEED:-4}" ;;
 esac
 img="$img${TAG:-}"                       # TAG=_x: a separate image name (parallel builds)
 orb -m re bash -c "
@@ -52,4 +65,5 @@ cp output_files/*.rpt '$here'/out/ 2>/dev/null || cp *.rpt '$here'/out/ 2>/dev/n
 ls -l "$here/out/$img.rbf"
 grep -A12 "Fitter Resource Usage Summary\|; Total logic elements" "$here/out/$img.fit.rpt" | grep -E "Total logic elements|Total memory bits|M4K" | head -4 || true
 rm -f "$here/out/$img.rbf.lint"
-python3 "$repo/scripts/re/lint_rbf.py" "$here/out/$img.rbf" --allow 1,2,3,4,5,6,7,144,127,128,130,131,132,133,57,61 --od 143
+python3 "$repo/scripts/re/lint_rbf.py" "$here/out/$img.rbf" --allow 1,2,3,4,5,6,7,144,127,128,130,131,132,133,57,61 --od 143 \
+    --lowdrive 57,61

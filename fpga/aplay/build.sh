@@ -12,6 +12,7 @@
 #   SEED=n fpga/aplay/build.sh [si|30]  overrides the fitter seed of aplay.qsf for this build
 # Driven pads (docs/handoff/aplay-image.md section 2): FX2 1-7, 144, 127, 128, 130-133; AC-link 57, 61;
 # SDA 143 (open drain); NEW: the pixel bus 47-53, 55 (output enable = reg 20 b1, powers up off).
+# Drive: 57 / 61 (AC-link) at minimum current (aplay.qsf, round 11), every other output at 24 mA (lint).
 set -e
 here="$(cd "$(dirname "$0")" && pwd)"
 repo="$(cd "$here/../.." && pwd)"
@@ -61,8 +62,8 @@ ALLOW=1,2,3,4,5,6,7,144,127,128,130,131,132,133,57,61,47,48,49,50,51,52,53,55
 if [ "${1:-}" != si ]; then
     # FD is an input here: not in the allow list, so the lint proves it is never driven
     python3 "$repo/scripts/re/lint_rbf.py" "$here/out/$img.rbf" --allow 127,128,130,131,132,133,57,61,47,48,49,50,51,52,53,55 \
-        --od 143 --tristate 47,48,49,50,51,52,53,55
+        --od 143 --tristate 47,48,49,50,51,52,53,55 --lowdrive 57,61
 else
     python3 "$repo/scripts/re/lint_rbf.py" "$here/out/$img.rbf" --allow "$ALLOW" --od 143 \
-        --tristate 1,2,3,4,5,6,7,144,47,48,49,50,51,52,53,55
+        --tristate 1,2,3,4,5,6,7,144,47,48,49,50,51,52,53,55 --lowdrive 57,61
 fi
