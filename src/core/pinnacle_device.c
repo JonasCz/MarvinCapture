@@ -656,6 +656,41 @@ static pinnacle_status_t fx2_reopen(pinnacle_device_t *dev, const char *id)
     return PINNACLE_OK;
 }
 
+int pinnacle_device_port(pinnacle_device_t *dev, char *id, size_t cap, int *usb_address)
+{
+    if (!dev || !dev->handle || dev->from_fd || !id || cap < 2)
+        return -1;
+    libusb_device *ud = libusb_get_device(dev->handle);
+    pinnacle_enum_build_id(ud, id, cap);
+    if (usb_address)
+        *usb_address = libusb_get_device_address(ud);
+    return 0;
+}
+
+int pinnacle_port_present(pinnacle_device_t *dev, const char *id, int *usb_address)
+{
+    libusb_device *match = NULL;
+    const pinnacle_model_t *model = NULL;
+    if (!dev || !dev->usb_ctx || !id || find_device(dev->usb_ctx, id, &match, &model) != PINNACLE_OK)
+        return 0;
+    if (usb_address)
+        *usb_address = libusb_get_device_address(match);
+    libusb_unref_device(match);
+    return 1;
+}
+
+pinnacle_status_t pinnacle_reopen_at_port(pinnacle_device_t *dev, const char *id)
+{
+    if (!dev || !dev->usb_ctx || !id || dev->from_fd)
+        return PINNACLE_ERR_NOT_FOUND;
+    fx2_drop_handle(dev);
+    dev->fw_kind = 0;
+    pinnacle_status_t st = fx2_reopen(dev, id);
+    if (st != PINNACLE_OK)
+        fx2_drop_handle(dev);
+    return st;
+}
+
 pinnacle_status_t pinnacle_ensure_fx2(pinnacle_device_t *dev, const char *any_firmware_path)
 {
     if (!dev || !dev->model || !dev->model->fx2_firmware)

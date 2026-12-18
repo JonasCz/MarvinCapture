@@ -1210,14 +1210,33 @@ pinnacle_fx2fw_err_t pinnacle_fx2fw_takeover(pinnacle_fx2fw_t *c, pinnacle_fx2ra
     memset(&rep->probe, 0, sizeof(rep->probe));
     rep->probe.vendor_version = rep->vendor_version;
 
-    /* 2: GUID with the vendor firmware (section 12 item 5) */
+    /* 2: the GUID (section 12 item 5): with the vendor firmware its op 80 03 08; on a reload over
+     * ours the GUID the running firmware's INFO block holds (no vendor firmware to ask). An all-zero
+     * GUID is "none" (pinnacle_fx2fw_guid) and never stashed: a reload whose INFO has none is
+     * refused unless the caller asked for no GUID, so a reload cannot silently lose it. */
     rep->stage = PINNACLE_FX2FW_STAGE_GUID;
-    if (o->read_guid && rep->vendor_before && hio->read_guid) {
-        if (hio->read_guid(hio->user, rep->guid) == 0)
+    static const uint8_t zero8[8] = { 0 };
+    if (o->read_guid && rep->ours_before) {
+        uint8_t info[FX2FW_INFO_LEN];
+        if (pinnacle_fx2fw_info(c, info) == PINNACLE_FX2FW_OK && !memcmp(info, FX2FW_INFO_MAGIC, 4) &&
+            memcmp(info + FX2FW_INFO_OFF_GUID, zero8, 8) != 0) {
+            memcpy(rep->guid, info + FX2FW_INFO_OFF_GUID, 8);
             rep->guid_ok = 1;
-        else
-            pin_logf(PIN_LOG_WARN, "fx2fw: takeover: the vendor firmware did not give the GUID; the info "
+            rep->guid_src = PINNACLE_FX2FW_GUID_FROM_INFO;
+        } else if (!o->compare_only) {
+            return fail(rep, PINNACLE_FX2FW_ERR_REFUSED, "reload: the running firmware's info block holds no GUID "
+                        "(it was loaded without one), and a reload cannot read it from the vendor firmware; not "
+                        "loading. Replug (the vendor firmware comes back) and load again, or load with no GUID");
+        }
+    } else if (o->read_guid && rep->vendor_before && hio->read_guid) {
+        if (hio->read_guid(hio->user, rep->guid) == 0 && memcmp(rep->guid, zero8, 8) != 0) {
+            rep->guid_ok = 1;
+            rep->guid_src = PINNACLE_FX2FW_GUID_FROM_VENDOR;
+        } else {
+            memset(rep->guid, 0, 8);
+            pin_logf(PIN_LOG_WARN, "fx2fw: takeover: the vendor firmware did not give a GUID; the info "
                      "block gets none\n");
+        }
     }
 
     /* 3: patch from the live descriptors, compare */

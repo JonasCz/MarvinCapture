@@ -626,6 +626,98 @@ static void test_interlock(void)
         }
 }
 
+/* The guard layer (pin_aplay_guard_*): what the tool calls around `wr 20`, `i2c-wr 4a 11` and the
+ * codec reset line; reads back only when the write needs it, refuses on a failed readback. */
+typedef struct {
+    int saa_ok, ctrl_ok;
+    uint8_t saa, ctrl;
+    int saa_reads, ctrl_reads;
+} gfake_t;
+
+static int g_rd_saa(void *u, uint8_t *v)
+{
+    gfake_t *f = u;
+    f->saa_reads++;
+    *v = f->saa;
+    return f->saa_ok ? 0 : -1;
+}
+
+static int g_rd_ctrl(void *u, uint8_t *v)
+{
+    gfake_t *f = u;
+    f->ctrl_reads++;
+    *v = f->ctrl;
+    return f->ctrl_ok ? 0 : -1;
+}
+
+static void test_guard(void)
+{
+    gfake_t f = { 1, 1, 0x0c, 0x00, 0, 0 };
+    pin_aplay_guard_io_t io = { g_rd_saa, g_rd_ctrl, &f };
+    char why[300];
+    uint8_t b[4];
+
+    /* wr 20 02 with VPO on: refused, after one SAA read */
+    b[0] = 0x02;
+    CHECKEQ(pin_aplay_guard_fpga_write(0x20, b, 1, &io, why, sizeof(why)), PIN_APLAY_GUARD_REFUSED, "wr 20 02, VPO on");
+    CHECK(f.saa_reads == 1 && strstr(why, "PIXOE") != NULL, "SAA read back, message");
+    /* VPO off: allowed */
+    f.saa = 0x04;
+    CHECKEQ(pin_aplay_guard_fpga_write(0x20, b, 1, &io, why, sizeof(why)), PIN_APLAY_GUARD_OK, "wr 20 02, VPO off");
+    CHECK(why[0] == 0, "no message when allowed");
+    /* PIXOE off: no read at all */
+    f.saa = 0x0c;
+    f.saa_reads = 0;
+    b[0] = 0x11;
+    CHECKEQ(pin_aplay_guard_fpga_write(0x20, b, 1, &io, why, sizeof(why)), PIN_APLAY_GUARD_OK, "wr 20 11");
+    CHECKEQ(f.saa_reads, 0, "no readback without PIXOE");
+    /* a run that covers 0x20 from below: wr 1f 00 02 */
+    b[0] = 0x00; b[1] = 0x02;
+    CHECKEQ(pin_aplay_guard_fpga_write(0x1f, b, 2, &io, why, sizeof(why)), PIN_APLAY_GUARD_REFUSED, "wr 1f 00 02");
+    /* runs that end before or start after 0x20 */
+    CHECKEQ(pin_aplay_guard_fpga_write(0x1e, b, 2, &io, why, sizeof(why)), PIN_APLAY_GUARD_OK, "wr 1e 00 02");
+    CHECKEQ(pin_aplay_guard_fpga_write(0x21, b, 2, &io, why, sizeof(why)), PIN_APLAY_GUARD_OK, "wr 21 00 02");
+    /* a failed SAA read refuses */
+    f.saa_ok = 0;
+    b[0] = 0x02;
+    CHECKEQ(pin_aplay_guard_fpga_write(0x20, b, 1, &io, why, sizeof(why)), PIN_APLAY_GUARD_NO_READ, "SAA unreadable");
+    CHECK(strstr(why, "could not be read") != NULL, "readback message");
+    f.saa_ok = 1;
+    CHECKEQ(pin_aplay_guard_fpga_write(0x20, b, 1, NULL, why, sizeof(why)), PIN_APLAY_GUARD_NO_READ, "no io");
+
+    /* i2c-wr 4a 11 0c with PIXOE on: refused after one reg 20 read */
+    f.ctrl = 0x03;
+    b[0] = 0x0c;
+    CHECKEQ(pin_aplay_guard_saa_write(0x11, b, 1, &io, why, sizeof(why)), PIN_APLAY_GUARD_REFUSED, "4a 11 0c, PIXOE on");
+    CHECK(f.ctrl_reads == 1 && strstr(why, "VPO") != NULL, "reg 20 read back, message");
+    f.ctrl = 0x01;
+    CHECKEQ(pin_aplay_guard_saa_write(0x11, b, 1, &io, why, sizeof(why)), PIN_APLAY_GUARD_OK, "4a 11 0c, PIXOE off");
+    /* bit 3 clear: no read */
+    f.ctrl = 0x03;
+    f.ctrl_reads = 0;
+    b[0] = 0x04;
+    CHECKEQ(pin_aplay_guard_saa_write(0x11, b, 1, &io, why, sizeof(why)), PIN_APLAY_GUARD_OK, "4a 11 04");
+    CHECKEQ(f.ctrl_reads, 0, "no readback with VPO off");
+    /* a block write from 0x10 covering 0x11 */
+    b[0] = 0x00; b[1] = 0x0c; b[2] = 0x00;
+    CHECKEQ(pin_aplay_guard_saa_write(0x10, b, 3, &io, why, sizeof(why)), PIN_APLAY_GUARD_REFUSED, "4a 10 00 0c 00");
+    CHECKEQ(pin_aplay_guard_saa_write(0x12, b, 3, &io, why, sizeof(why)), PIN_APLAY_GUARD_OK, "4a 12 ..");
+    CHECKEQ(pin_aplay_guard_saa_write(0x0f, b, 2, &io, why, sizeof(why)), PIN_APLAY_GUARD_OK, "4a 0f 00 0c");
+    f.ctrl_ok = 0;
+    CHECKEQ(pin_aplay_guard_saa_write(0x11, b + 1, 1, &io, why, sizeof(why)), PIN_APLAY_GUARD_NO_READ, "reg 20 unreadable");
+
+    /* codec reset: only with b4 = 0 */
+    f.ctrl_ok = 1;
+    f.ctrl = 0x10;
+    CHECKEQ(pin_aplay_guard_codec_reset(&io, why, sizeof(why)), PIN_APLAY_GUARD_REFUSED, "codec reset, AC-link on");
+    CHECK(strstr(why, "b4") != NULL, "codec message");
+    f.ctrl = 0xef;
+    CHECKEQ(pin_aplay_guard_codec_reset(&io, why, sizeof(why)), PIN_APLAY_GUARD_OK, "codec reset, b4 = 0");
+    f.ctrl_ok = 0;
+    CHECKEQ(pin_aplay_guard_codec_reset(&io, why, sizeof(why)), PIN_APLAY_GUARD_NO_READ, "codec reset, unreadable");
+    CHECKEQ(pin_aplay_guard_codec_reset(&io, NULL, 0), PIN_APLAY_GUARD_NO_READ, "why may be NULL");
+}
+
 static void test_api(void)
 {
     pin_aplay_writer_t w;
@@ -685,6 +777,7 @@ int main(void)
     test_timeline();
     test_status();
     test_interlock();
+    test_guard();
     test_api();
     test_pads();
     test_errors();

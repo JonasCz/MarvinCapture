@@ -459,6 +459,126 @@ static void test_session(const pinnacle_fx2ram_image_t *vendor, const pinnacle_f
     CHECK(pinnacle_fx2ram_dump(&s, 1, d, 2) == PINNACLE_FX2RAM_ERR_ALIGN);
 }
 
+/* ------------------------------------------------------------------ after the release */
+
+/* A unit on a time line (ms, advanced by the sleeps): off the bus from t_leave to t_back, then
+ * under address new_addr; the firmware answers f8 from t_fw on. t_leave < 0: never leaves. */
+typedef struct {
+    unsigned now;
+    int t_leave, t_back, t_fw;
+    int old_addr, new_addr;
+    int handle_new;            /* the current handle was opened after t_back */
+    int reopens, reopen_fail_until, versions, old_alive_calls;
+} unit_t;
+
+static int u_gone(const unit_t *u) { return u->t_leave >= 0 && (int)u->now >= u->t_leave && (int)u->now < u->t_back; }
+static int u_renumd(const unit_t *u) { return u->t_leave >= 0 && (int)u->now >= u->t_back; }
+
+static int u_present(void *user, int *addr)
+{
+    unit_t *u = user;
+    if (u_gone(u))
+        return 0;
+    *addr = u_renumd(u) ? u->new_addr : u->old_addr;
+    return 1;
+}
+
+static int u_old_alive(void *user)
+{
+    unit_t *u = user;
+    u->old_alive_calls++;
+    return !(u->t_leave >= 0 && (int)u->now >= u->t_leave);
+}
+
+static int u_reopen(void *user)
+{
+    unit_t *u = user;
+    u->reopens++;
+    if (u_gone(u) || (int)u->now < u->reopen_fail_until)
+        return 1;
+    u->handle_new = 1;
+    return 0;
+}
+
+static int u_version(void *user, uint8_t *v)
+{
+    unit_t *u = user;
+    u->versions++;
+    /* the old handle dies when the unit leaves; a new one works once the firmware is up */
+    if (u->t_leave >= 0 && (int)u->now >= u->t_leave && !u->handle_new)
+        return 1;
+    if ((int)u->now < u->t_fw)
+        return 1;
+    *v = 0x65;
+    return 0;
+}
+
+static void u_sleep(void *user, unsigned ms) { ((unit_t *)user)->now += ms; }
+
+static void test_wait_back(const pinnacle_fx2ram_image_t *vendor)
+{
+    pinnacle_fx2ram_back_t b;
+    unit_t u;
+    pinnacle_fx2ram_back_io_t io = { u_present, u_old_alive, u_reopen, u_version, u_sleep, &u };
+
+    /* as measured: gone ~0.3 s after the release, back after ~3 s under a new address */
+    memset(&u, 0, sizeof(u));
+    u.t_leave = 300; u.t_back = 3000; u.t_fw = 3100; u.old_addr = 5; u.new_addr = 6;
+    CHECK(pinnacle_fx2ram_wait_back(&io, 5, 10000, 4000, 250, &b) == PINNACLE_FX2RAM_OK);
+    CHECK(b.back && b.reenumerated && b.seen_gone && b.reopened && b.version_ok && b.version == 0x65);
+    CHECK(b.waited_ms >= 3100 && b.waited_ms <= 3500);
+
+    /* back under the same address, never seen gone (the poll missed it): the dead old handle tells */
+    memset(&u, 0, sizeof(u));
+    u.t_leave = 100; u.t_back = 200; u.t_fw = 1000; u.old_addr = u.new_addr = 5;
+    CHECK(pinnacle_fx2ram_wait_back(&io, 5, 10000, 4000, 250, &b) == PINNACLE_FX2RAM_OK);
+    CHECK(b.back && b.reenumerated && !b.seen_gone && b.waited_ms < 4000);
+
+    /* the re-open fails at first (the OS has not finished): retried */
+    memset(&u, 0, sizeof(u));
+    u.t_leave = 300; u.t_back = 2000; u.t_fw = 2000; u.old_addr = 5; u.new_addr = 7; u.reopen_fail_until = 2600;
+    CHECK(pinnacle_fx2ram_wait_back(&io, 5, 10000, 4000, 250, &b) == PINNACLE_FX2RAM_OK);
+    CHECK(b.back && b.reenumerated && u.reopens >= 2 && b.waited_ms >= 2600);
+
+    /* no re-enumeration: the old handle answers, probed only after the grace time */
+    memset(&u, 0, sizeof(u));
+    u.t_leave = -1; u.t_fw = 0; u.old_addr = u.new_addr = 5;
+    CHECK(pinnacle_fx2ram_wait_back(&io, 5, 10000, 4000, 250, &b) == PINNACLE_FX2RAM_OK);
+    CHECK(b.back && !b.reenumerated && !b.reopened && u.reopens == 0 && b.waited_ms == 4000);
+
+    /* never comes back: bounded */
+    memset(&u, 0, sizeof(u));
+    u.t_leave = 300; u.t_back = 1000000; u.t_fw = 0; u.old_addr = 5; u.new_addr = 6;
+    CHECK(pinnacle_fx2ram_wait_back(&io, 5, 10000, 4000, 250, &b) == PINNACLE_FX2RAM_ERR_NO_ANSWER);
+    CHECK(!b.back && b.seen_gone && b.waited_ms == 10000);
+
+    /* back on the bus but the firmware never answers: bounded, re-opened each round */
+    memset(&u, 0, sizeof(u));
+    u.t_leave = 300; u.t_back = 2000; u.t_fw = 1000000; u.old_addr = 5; u.new_addr = 6;
+    CHECK(pinnacle_fx2ram_wait_back(&io, 5, 10000, 4000, 250, &b) == PINNACLE_FX2RAM_ERR_NO_ANSWER);
+    CHECK(!b.back && b.reenumerated && u.reopens > 10);
+    CHECK(pinnacle_fx2ram_wait_back(NULL, 5, 10000, 4000, 250, &b) == PINNACLE_FX2RAM_ERR_ARG);
+
+    /* fx2-verify's split: the compare runs with no f8 probe on the old handle (io.version NULL),
+     * so a matching RAM is OK on its own; the re-enumeration is followed separately */
+    static fake_t f;
+    pinnacle_fx2ram_t s;
+    pinnacle_fx2ram_report_t rep;
+    fake_reset(&f);
+    memcpy(f.ram, vendor->mem, 0x4000);
+    f.ram[0x0121] = 0x07;
+    f.version_answers = 0;                 /* the old handle is dead after the release */
+    pinnacle_fx2ram_io_t fio = { fake_out, fake_in, NULL, fake_sleep, &f };
+    pinnacle_fx2ram_init(&s, &fio, PINNACLE_FX2RAM_CODE_END_LP);
+    CHECK(pinnacle_fx2ram_verify(&s, vendor, pinnacle_fx2ram_vendor_volatile, pinnacle_fx2ram_vendor_volatile_count,
+                                 -1, &rep) == PINNACLE_FX2RAM_OK);
+    CHECK(rep.released && !rep.version_ok && f.version_calls == 0 && rep.cmp.unexpected == 0);
+    /* with the probe on the old handle (the old behaviour) the same unit is a false failure */
+    session(&s, &f);
+    CHECK(pinnacle_fx2ram_verify(&s, vendor, pinnacle_fx2ram_vendor_volatile, pinnacle_fx2ram_vendor_volatile_count,
+                                 -1, &rep) == PINNACLE_FX2RAM_ERR_NO_ANSWER);
+}
+
 int main(void)
 {
     pinnacle_fx2ram_image_t *img = pinnacle_fx2ram_image_new(), *img5 = pinnacle_fx2ram_image_new(),
@@ -470,6 +590,7 @@ int main(void)
     test_ihx(ihx);
     test_compare(img);
     test_session(img, ihx);
+    test_wait_back(img);
     free(img);
     free(img5);
     free(ihx);

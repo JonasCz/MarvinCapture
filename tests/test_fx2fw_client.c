@@ -937,11 +937,18 @@ static int d_getdesc(void *user, uint8_t type, uint8_t index, uint16_t langid, u
 
 static int d_hs(void *user) { (void)user; return 1; }
 
+static int g_vendor_guid_zero;     /* the vendor op answers, but with an all-zero GUID */
+static int g_vendor_guid_calls;
+
 static int d_guid(void *user, uint8_t g[8])
 {
     (void)user;
     static const uint8_t v[8] = { 0x00, 0x11, 0x06, 0x00, 0xde, 0xad, 0xbe, 0xef };
-    memcpy(g, v, 8);
+    g_vendor_guid_calls++;
+    if (g_vendor_guid_zero)
+        memset(g, 0, 8);
+    else
+        memcpy(g, v, 8);
     return 0;
 }
 
@@ -1043,6 +1050,7 @@ static void test_takeover_marvin56(pinnacle_fx2ram_image_t *ee700, pinnacle_fx2r
         printf("  %s\n", rep.msg);
     CHECK(e == PINNACLE_FX2FW_OK);
     CHECK(rep.vendor_before && rep.vendor_version == 0x65 && rep.guid_ok && rep.desc_ok && rep.desc_bytes > 300);
+    CHECK(rep.guid_src == PINNACLE_FX2FW_GUID_FROM_VENDOR);
     CHECK(rep.load.released && rep.reset_state_ok && rep.probe_ok && rep.probe.board == 0);
     CHECK(rep.drained >= 1);
     CHECK(d->reset_calls == 1 && d->reset_cfg == 1 && d->reset_alt == 3 && rep.probe.alt == 3);
@@ -1102,6 +1110,44 @@ static void test_takeover_marvin56(pinnacle_fx2ram_image_t *ee700, pinnacle_fx2r
     rig(&r, d, ee700, M_OURS);
     CHECK(pinnacle_fx2fw_takeover(&r.c, &r.ram, &r.hio, ours, &o, &rep) == PINNACLE_FX2FW_OK && rep.ours_before &&
           d->norder == 0);
+
+    /* reload over ours: the GUID comes from the running firmware's INFO block (no vendor op: the
+     * vendor firmware is not there to ask), and the new info block keeps it */
+    static const uint8_t old_guid[8] = { 0x08, 0x00, 0x28, 0x00, 0x12, 0x34, 0x56, 0x78 };
+    rig(&r, d, ee700, M_OURS);
+    memcpy(d->fw.info, FX2FW_INFO_MAGIC, 4);
+    memcpy(d->fw.info + FX2FW_INFO_OFF_GUID, old_guid, 8);
+    o.reload = 1;
+    g_vendor_guid_calls = 0;
+    e = pinnacle_fx2fw_takeover(&r.c, &r.ram, &r.hio, ours, &o, &rep);
+    if (e)
+        printf("  %s\n", rep.msg);
+    CHECK(e == PINNACLE_FX2FW_OK && rep.ours_before && rep.guid_ok && rep.guid_src == PINNACLE_FX2FW_GUID_FROM_INFO);
+    CHECK(!memcmp(rep.guid, old_guid, 8) && g_vendor_guid_calls == 0);
+    CHECK(!memcmp(d->ram + FX2FW_INFO_ADDR + FX2FW_INFO_OFF_GUID, old_guid, 8));
+    CHECK(!memcmp(d->fw.info + FX2FW_INFO_OFF_GUID, old_guid, 8));
+    CHECK(!strcmp(d->order, "HwrRS"));
+
+    /* reload over ours whose INFO holds no GUID: refused before the CPU is touched (never an
+     * all-zero GUID stashed) */
+    rig(&r, d, ee700, M_OURS);
+    memcpy(d->fw.info, FX2FW_INFO_MAGIC, 4);
+    e = pinnacle_fx2fw_takeover(&r.c, &r.ram, &r.hio, ours, &o, &rep);
+    CHECK(e == PINNACLE_FX2FW_ERR_REFUSED && d->norder == 0 && !rep.vendor_gone && strstr(rep.msg, "no GUID"));
+    /* ... unless no GUID was asked for */
+    rig(&r, d, ee700, M_OURS);
+    o.read_guid = 0;
+    e = pinnacle_fx2fw_takeover(&r.c, &r.ram, &r.hio, ours, &o, &rep);
+    CHECK(e == PINNACLE_FX2FW_OK && !rep.guid_ok && rep.guid_src == PINNACLE_FX2FW_GUID_FROM_NONE);
+    o.read_guid = 1;
+    o.reload = 0;
+
+    /* the vendor op answers with an all-zero GUID: not taken as one */
+    rig(&r, d, ee700, M_VENDOR);
+    g_vendor_guid_zero = 1;
+    e = pinnacle_fx2fw_takeover(&r.c, &r.ram, &r.hio, ours, &o, &rep);
+    g_vendor_guid_zero = 0;
+    CHECK(e == PINNACLE_FX2FW_OK && !rep.guid_ok && rep.guid_src == PINNACLE_FX2FW_GUID_FROM_NONE);
 
     /* read-back mismatch: held, replug message */
     rig(&r, d, ee700, M_VENDOR);

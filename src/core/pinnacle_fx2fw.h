@@ -350,7 +350,8 @@ typedef struct {
     int board;                 /* the unit's board (pinnacle_fx2fw_board_for_model) */
     int image_board;           /* the image's board (blob), UNKNOWN for a file: not checked */
     uint16_t pid;              /* the PID the unit enumerated with */
-    int read_guid;             /* 1 (default): GUID read with the vendor firmware into the info block */
+    int read_guid;             /* 1 (default): the GUID into the info block: read with the vendor firmware, or
+                                  on a reload over ours taken from its INFO block (refused if that has none) */
     int load_config, load_alt; /* the state at load time, for the info block (default 1 / 0) */
     int want_alt;              /* SET_INTERFACE after the load (default 0) */
     int skip_reset_state;      /* 1: no SET_CONFIGURATION / SET_INTERFACE after the load */
@@ -375,11 +376,16 @@ typedef enum {
     PINNACLE_FX2FW_STAGE_DONE,
 } pinnacle_fx2fw_stage_t;
 
+#define PINNACLE_FX2FW_GUID_FROM_NONE   0
+#define PINNACLE_FX2FW_GUID_FROM_VENDOR 1   /* the vendor op 80 03 08 */
+#define PINNACLE_FX2FW_GUID_FROM_INFO   2   /* reload: the running firmware's INFO block */
+
 typedef struct {
     pinnacle_fx2fw_stage_t stage;  /* the last stage entered */
     int vendor_before, ours_before;
     uint8_t vendor_version;
-    int guid_ok;
+    int guid_ok;                   /* a non-zero GUID was found (an all-zero one is never stashed) */
+    int guid_src;                  /* PINNACLE_FX2FW_GUID_FROM_* */
     uint8_t guid[8];
     int high_speed;
     uint16_t live_pid;

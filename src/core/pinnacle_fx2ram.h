@@ -237,6 +237,45 @@ pinnacle_fx2ram_err_t pinnacle_fx2ram_dump(pinnacle_fx2ram_t *s, uint16_t addr, 
 pinnacle_fx2ram_err_t pinnacle_fx2ram_load(pinnacle_fx2ram_t *s, const pinnacle_fx2ram_image_t *img,
                                            int expect_version, pinnacle_fx2ram_report_t *rep);
 
+/* ------------------------------------------------------------------ after CPUCS = 0: following the unit */
+
+/* After a release the vendor firmware runs its start-up again and RE-ENUMERATES by itself (measured
+ * 2026-12-18 on the 500 and the 700: drops off USB, back after ~3 s under the same port-path id).
+ * The handle from before is then dead, so an f8 probe on it fails although nothing is wrong; and
+ * its start-up puts port D back to inputs: any FPGA image is lost. pinnacle_fx2ram_wait_back
+ * follows the unit: it polls the port every step until the unit is off the bus or shows up under
+ * a new address (or the old handle stops answering), then re-opens it there and probes f8 on the
+ * new handle; a unit that stays (same address, old handle alive) is probed on the old handle
+ * once grace_ms have passed. Bounded by timeout_ms. */
+typedef struct {
+    int (*present)(void *user, int *usb_address);  /* 1: a unit is at the port path (and its address) */
+    int (*old_alive)(void *user);                  /* 1: the handle from before the release answers */
+    int (*reopen)(void *user);                     /* drop the handle, open the unit at the port path; 0 ok */
+    int (*version)(void *user, uint8_t *ver);      /* f8 on the current handle; 0 ok */
+    void (*sleep_ms)(void *user, unsigned ms);     /* NULL = real sleep */
+    void *user;
+} pinnacle_fx2ram_back_io_t;
+
+typedef struct {
+    int back;                  /* the unit answers f8 again */
+    int reenumerated;          /* it left the bus / came back as a new device and was re-opened */
+    int seen_gone;             /* it was off the bus at least once */
+    int reopened;              /* the handle now in use is a new one (the old one is closed) */
+    unsigned waited_ms;
+    int version_ok;
+    uint8_t version;
+} pinnacle_fx2ram_back_t;
+
+#define PINNACLE_FX2RAM_BACK_TIMEOUT_MS 10000u
+#define PINNACLE_FX2RAM_BACK_GRACE_MS    4000u
+#define PINNACLE_FX2RAM_BACK_STEP_MS      250u
+
+/* OK when the unit answers f8 again (out->back), ERR_NO_ANSWER after timeout_ms. old_address: the
+ * unit's USB address before the release. */
+pinnacle_fx2ram_err_t pinnacle_fx2ram_wait_back(const pinnacle_fx2ram_back_io_t *io, int old_address,
+                                                unsigned timeout_ms, unsigned grace_ms, unsigned step_ms,
+                                                pinnacle_fx2ram_back_t *out);
+
 /* ------------------------------------------------------------------ device glue */
 
 /* Builds a session on an open device: 0xA0 control transfers on dev->handle, the f8 probe over
@@ -247,6 +286,13 @@ pinnacle_fx2ram_err_t pinnacle_fx2ram_load(pinnacle_fx2ram_t *s, const pinnacle_
  * session engine): while the 8051 is held, EP1/EP2 transfers would hang. ERR_ARG on a bad dev. */
 pinnacle_fx2ram_err_t pinnacle_fx2ram_attach(pinnacle_fx2ram_t *s, pinnacle_device_t *dev,
                                              pinnacle_lock_t *lock);
+
+/* pinnacle_fx2ram_wait_back on an open device: id / old_address from pinnacle_device_port, taken
+ * BEFORE the release. dev->handle may change (re-opened at the same port path); on failure dev may
+ * be left without a handle (pinnacle_close is still safe). The caller keeps its pinnacle_lock,
+ * which is per port path, across it. */
+pinnacle_fx2ram_err_t pinnacle_fx2ram_wait_back_dev(pinnacle_device_t *dev, const char *id, int old_address,
+                                                    unsigned timeout_ms, pinnacle_fx2ram_back_t *out);
 
 #ifdef __cplusplus
 }

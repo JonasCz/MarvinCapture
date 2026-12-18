@@ -20,6 +20,7 @@
 
 #include "pin_aplay.h"
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -240,6 +241,82 @@ int pin_aplay_check_saa_write(uint8_t reg, uint8_t value, uint8_t ctrl20_readbac
     if (reg == PIN_APLAY_SAA_REG_OUTCTL && (value & 0x08) && (ctrl20_readback & PIN_APLAY_CTRL_PIXOE))
         return -1;
     return 0;
+}
+
+static void guard_why(char *why, size_t whylen, const char *msg, uint8_t v)
+{
+    if (why && whylen)
+        snprintf(why, whylen, msg, v);
+}
+
+int pin_aplay_guard_fpga_write(uint8_t reg, const uint8_t *b, unsigned n, const pin_aplay_guard_io_t *io,
+                               char *why, size_t whylen)
+{
+    if (why && whylen)
+        why[0] = 0;
+    if (!b || reg > PIN_APLAY_REG_CTRL || (unsigned)reg + n <= PIN_APLAY_REG_CTRL)
+        return PIN_APLAY_GUARD_OK;                 /* reg 0x20 not written */
+    uint8_t ctrl = b[PIN_APLAY_REG_CTRL - reg];
+    if (!(ctrl & PIN_APLAY_CTRL_PIXOE))
+        return PIN_APLAY_GUARD_OK;
+    uint8_t saa = 0;
+    if (!io || !io->read_saa11 || io->read_saa11(io->user, &saa) != 0) {
+        guard_why(why, whylen, "aplay interlock: reg 20 = %02x sets PIXOE, but SAA7113 0x11 could not be read "
+                  "back; not written", ctrl);
+        return PIN_APLAY_GUARD_NO_READ;
+    }
+    if (pin_aplay_check_ctrl_write(ctrl, saa) != 0) {
+        if (why && whylen)
+            snprintf(why, whylen, "aplay interlock: reg 20 = %02x sets PIXOE while SAA7113 0x11 reads %02x (bit 3, "
+                     "VPO on: both would drive the pixel bus); write 4a 11 with bit 3 clear first; not written",
+                     ctrl, saa);
+        return PIN_APLAY_GUARD_REFUSED;
+    }
+    return PIN_APLAY_GUARD_OK;
+}
+
+int pin_aplay_guard_saa_write(uint8_t sub, const uint8_t *b, unsigned n, const pin_aplay_guard_io_t *io,
+                              char *why, size_t whylen)
+{
+    if (why && whylen)
+        why[0] = 0;
+    if (!b || sub > PIN_APLAY_SAA_REG_OUTCTL || (unsigned)sub + n <= PIN_APLAY_SAA_REG_OUTCTL)
+        return PIN_APLAY_GUARD_OK;
+    uint8_t v = b[PIN_APLAY_SAA_REG_OUTCTL - sub];
+    if (!(v & 0x08))
+        return PIN_APLAY_GUARD_OK;
+    uint8_t ctrl = 0;
+    if (!io || !io->read_ctrl20 || io->read_ctrl20(io->user, &ctrl) != 0) {
+        guard_why(why, whylen, "aplay interlock: SAA7113 0x11 = %02x turns VPO on, but FPGA reg 20 could not be "
+                  "read back; not written", v);
+        return PIN_APLAY_GUARD_NO_READ;
+    }
+    if (pin_aplay_check_saa_write(PIN_APLAY_SAA_REG_OUTCTL, v, ctrl) != 0) {
+        if (why && whylen)
+            snprintf(why, whylen, "aplay interlock: SAA7113 0x11 = %02x turns VPO on while FPGA reg 20 reads %02x "
+                     "(PIXOE on: both would drive the pixel bus); wr 20 with b1 clear first; not written", v, ctrl);
+        return PIN_APLAY_GUARD_REFUSED;
+    }
+    return PIN_APLAY_GUARD_OK;
+}
+
+int pin_aplay_guard_codec_reset(const pin_aplay_guard_io_t *io, char *why, size_t whylen)
+{
+    if (why && whylen)
+        why[0] = 0;
+    uint8_t ctrl = 0;
+    if (!io || !io->read_ctrl20 || io->read_ctrl20(io->user, &ctrl) != 0) {
+        if (why && whylen)
+            snprintf(why, whylen, "aplay interlock: the codec reset line changes only with reg 20 b4 = 0, and reg 20 "
+                     "could not be read back; not changed");
+        return PIN_APLAY_GUARD_NO_READ;
+    }
+    if (ctrl & PIN_APLAY_CTRL_AC) {
+        guard_why(why, whylen, "aplay interlock: reg 20 reads %02x (b4, AC-link on): clear b4 (wr 20 with b4 = 0) "
+                  "before the codec reset line changes; not changed", ctrl);
+        return PIN_APLAY_GUARD_REFUSED;
+    }
+    return PIN_APLAY_GUARD_OK;
 }
 
 /* ------------------------------------------------------------------ status */

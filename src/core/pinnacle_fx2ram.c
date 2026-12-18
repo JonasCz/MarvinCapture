@@ -682,6 +682,72 @@ pinnacle_fx2ram_err_t pinnacle_fx2ram_load(pinnacle_fx2ram_t *s, const pinnacle_
     return probe_version(s, expect_version, rep);
 }
 
+/* ------------------------------------------------------------------ after CPUCS = 0 */
+
+pinnacle_fx2ram_err_t pinnacle_fx2ram_wait_back(const pinnacle_fx2ram_back_io_t *io, int old_address,
+                                                unsigned timeout_ms, unsigned grace_ms, unsigned step_ms,
+                                                pinnacle_fx2ram_back_t *out)
+{
+    pinnacle_fx2ram_back_t dummy;
+    if (!out)
+        out = &dummy;
+    memset(out, 0, sizeof(*out));
+    if (!io || !io->present || !io->reopen || !io->version)
+        return PINNACLE_FX2RAM_ERR_ARG;
+    if (!step_ms)
+        step_ms = PINNACLE_FX2RAM_BACK_STEP_MS;
+    int have_handle = 0;   /* a re-opened handle that is still worth probing */
+    while (out->waited_ms < timeout_ms) {
+        if (io->sleep_ms) {
+            io->sleep_ms(io->user, step_ms);
+        } else {
+            struct timespec ts = { .tv_sec = step_ms / 1000, .tv_nsec = (long)(step_ms % 1000) * 1000000L };
+            nanosleep(&ts, NULL);
+        }
+        out->waited_ms += step_ms;
+        int addr = -1;
+        if (!io->present(io->user, &addr)) {
+            out->seen_gone = 1;
+            have_handle = 0;
+            continue;
+        }
+        if (!out->reenumerated &&
+            (out->seen_gone || addr != old_address || (io->old_alive && !io->old_alive(io->user)))) {
+            out->reenumerated = 1;
+            pin_logf(PIN_LOG_DEBUG, "fx2ram: the unit re-enumerated (%s, address %d -> %d) after %u ms\n",
+                     out->seen_gone ? "left the bus" : "new device", old_address, addr, out->waited_ms);
+        }
+        if (out->reenumerated) {
+            if (!have_handle) {
+                if (io->reopen(io->user) != 0)
+                    continue;          /* not ready to be opened yet */
+                have_handle = 1;
+                out->reopened = 1;
+            }
+            uint8_t v = 0;
+            if (io->version(io->user, &v) == 0) {
+                out->back = out->version_ok = 1;
+                out->version = v;
+                return PINNACLE_FX2RAM_OK;
+            }
+            have_handle = 0;           /* open again next round: the firmware may not have been up */
+            continue;
+        }
+        /* same device, old handle alive: no re-enumeration (yet); probe once the grace time passed */
+        if (out->waited_ms >= grace_ms) {
+            uint8_t v = 0;
+            if (io->version(io->user, &v) == 0) {
+                out->back = out->version_ok = 1;
+                out->version = v;
+                return PINNACLE_FX2RAM_OK;
+            }
+        }
+    }
+    pin_logf(PIN_LOG_ERROR, "fx2ram: the unit did not answer f8 again within %u ms (%s)\n", timeout_ms,
+             out->seen_gone ? "it left the bus" : "it never left the bus");
+    return PINNACLE_FX2RAM_ERR_NO_ANSWER;
+}
+
 /* ------------------------------------------------------------------ device glue */
 
 #define FX2RAM_TIMEOUT_MS 1000
@@ -730,4 +796,52 @@ pinnacle_fx2ram_err_t pinnacle_fx2ram_attach(pinnacle_fx2ram_t *s, pinnacle_devi
     uint16_t code_end = dev->model->fx2_firmware ? PINNACLE_FX2RAM_CODE_END_FX2 : PINNACLE_FX2RAM_CODE_END_LP;
     pinnacle_fx2ram_init(s, &io, code_end);
     return PINNACLE_FX2RAM_OK;
+}
+
+typedef struct {
+    pinnacle_device_t *dev;
+    const char *id;
+} back_ctx_t;
+
+static int back_present(void *user, int *addr)
+{
+    back_ctx_t *b = user;
+    return pinnacle_port_present(b->dev, b->id, addr);
+}
+
+static int back_old_alive(void *user)
+{
+    /* GET_STATUS on the handle from before: answered by the FX2 core, firmware or not */
+    back_ctx_t *b = user;
+    if (!b->dev->handle)
+        return 0;
+    uint8_t st[2];
+    return libusb_control_transfer(b->dev->handle, LIBUSB_ENDPOINT_IN | LIBUSB_REQUEST_TYPE_STANDARD |
+                                   LIBUSB_RECIPIENT_DEVICE, LIBUSB_REQUEST_GET_STATUS, 0, 0, st, sizeof(st),
+                                   300) == (int)sizeof(st);
+}
+
+static int back_reopen(void *user)
+{
+    back_ctx_t *b = user;
+    return pinnacle_reopen_at_port(b->dev, b->id) == PINNACLE_OK ? 0 : 1;
+}
+
+static int back_version(void *user, uint8_t *ver)
+{
+    back_ctx_t *b = user;
+    if (!b->dev->handle)
+        return 1;
+    return dev_version(b->dev, ver);
+}
+
+pinnacle_fx2ram_err_t pinnacle_fx2ram_wait_back_dev(pinnacle_device_t *dev, const char *id, int old_address,
+                                                    unsigned timeout_ms, pinnacle_fx2ram_back_t *out)
+{
+    if (!dev || !id || !id[0])
+        return PINNACLE_FX2RAM_ERR_ARG;
+    back_ctx_t b = { dev, id };
+    pinnacle_fx2ram_back_io_t io = { back_present, back_old_alive, back_reopen, back_version, NULL, &b };
+    return pinnacle_fx2ram_wait_back(&io, old_address, timeout_ms, PINNACLE_FX2RAM_BACK_GRACE_MS,
+                                     PINNACLE_FX2RAM_BACK_STEP_MS, out);
 }

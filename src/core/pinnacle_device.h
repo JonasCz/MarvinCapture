@@ -31,6 +31,7 @@
 #include "pinnacle_model.h"
 
 #include <libusb-1.0/libusb.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #ifdef __cplusplus
@@ -166,6 +167,18 @@ void pinnacle_close(pinnacle_device_t *dev);
  * (unplugged, powered off). For telling a vanished device from a transfer
  * that failed for another reason. */
 int pinnacle_device_responds(pinnacle_device_t *dev);
+
+/* Following a unit across a re-enumeration on the same port (the FX2 dropped off USB and came
+ * back, e.g. the vendor firmware after a 0xA0 CPUCS release). pinnacle_device_port: the open
+ * unit's port-path id ("usb:<bus>-<port>..", as pinnacle_enumerate reports) and USB address
+ * (0 ok, -1 for an "fd:N" unit, which cannot be found again). pinnacle_port_present: 1 and the
+ * address when a supported unit is at that port path now, else 0. pinnacle_reopen_at_port:
+ * drops dev's handle (closed, interface released) and opens the unit at that port path again
+ * (SET_CONFIGURATION 1, claim), as the tail of pinnacle_open_by_id; dev->usb_ctx, the progress /
+ * cancel hooks and the rest of dev are kept, the cached firmware kind is cleared. */
+int pinnacle_device_port(pinnacle_device_t *dev, char *id, size_t cap, int *usb_address);
+int pinnacle_port_present(pinnacle_device_t *dev, const char *id, int *usb_address);
+pinnacle_status_t pinnacle_reopen_at_port(pinnacle_device_t *dev, const char *id);
 
 /* Reads the unit's 1394 GUID ("80 03 08" on the config channel) and nothing
  * else, so a device list can show a stable per-unit id before anyone has

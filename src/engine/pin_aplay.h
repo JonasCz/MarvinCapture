@@ -229,6 +229,34 @@ int pin_aplay_check_ctrl_write(uint8_t new_ctrl20, uint8_t saa_reg11_readback);
  * (b1) set. Other registers are never refused. */
 int pin_aplay_check_saa_write(uint8_t reg, uint8_t value, uint8_t ctrl20_readback);
 
+/* The interlocks for a tool or session write on a unit running aplay, with the readbacks done
+ * here, right before the write, and only when the write needs them. Each read callback returns
+ * 0 and the value, nonzero when the read failed (the write is then refused: never guess). */
+typedef struct {
+    int (*read_saa11)(void *user, uint8_t *v);   /* SAA7113 (I2C 0x4a) register 0x11 */
+    int (*read_ctrl20)(void *user, uint8_t *v);  /* FPGA (I2C 0xf0) register 0x20 */
+    void *user;
+} pin_aplay_guard_io_t;
+
+#define PIN_APLAY_GUARD_OK        0
+#define PIN_APLAY_GUARD_REFUSED  -1   /* the interlock says no */
+#define PIN_APLAY_GUARD_NO_READ  -2   /* the readback the check needs failed: refused too */
+
+/* An FPGA register write of n bytes from reg (auto-increment): when it covers reg 0x20 with PIXOE
+ * (b1) set, SAA7113 0x11 is read back and pin_aplay_check_ctrl_write decides. why (may be NULL)
+ * gets one line for the user when refused. */
+int pin_aplay_guard_fpga_write(uint8_t reg, const uint8_t *b, unsigned n, const pin_aplay_guard_io_t *io,
+                               char *why, size_t whylen);
+
+/* A SAA7113 write of n bytes from sub-address sub (auto-increment): when it covers 0x11 with bit 3
+ * (OEYC, VPO on) set, FPGA reg 0x20 is read back and pin_aplay_check_saa_write decides. */
+int pin_aplay_guard_saa_write(uint8_t sub, const uint8_t *b, unsigned n, const pin_aplay_guard_io_t *io,
+                              char *why, size_t whylen);
+
+/* Any change of the AC'97 codec reset line (FX2 PD3; release or assert): only while reg 0x20 b4
+ * (AC-link) reads back 0, so the codec leaves (or enters) reset with the image's AC-link pads off. */
+int pin_aplay_guard_codec_reset(const pin_aplay_guard_io_t *io, char *why, size_t whylen);
+
 /* ------------------------------------------------------------------ status block */
 
 typedef struct {
