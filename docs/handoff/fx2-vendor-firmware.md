@@ -33,7 +33,7 @@ Tools: `scripts/re/dis8051.py` with entry points listed in
 - Reset vector 0x0000 → LJMP 0x0DDB: clear IRAM 0x00-0x7F, SP=0x4B, Keil C51 init-data
   interpreter at 0x0E22 over table 0x15A2 (clears IRAM 0x04-0x07, zeroes 0x17-0x1A = a
   32-bit counter), LJMP main at **0x06AE**.
-- main (0x06AE) → init 0x0B2E: **CPUCS = (CPUCS&0xE7)|0x10 = 24 MHz clock**; **IFCONFIG = 0xDF**
+- main (0x06AE) → init 0x0B2E: **CPUCS = (CPUCS&0xE7)|0x10 = 48 MHz clock** (CLKSPD = 10b; corrected 2026-12-18, was "24 MHz"); **IFCONFIG = 0xDF**
   (IFCLK internal, 48 MHz, output enabled, inverted, ASYNC slave-FIFO mode [Q: bit names;
   effect of 0xDF at boot unclear, I]) — replaced by **0xA3** (internal **30 MHz** IFCLK out,
   normal polarity, **synchronous slave FIFO** [Q]) when streaming starts; UART0 19.2k mode 1
@@ -72,7 +72,7 @@ Tools: `scripts/re/dis8051.py` with entry points listed in
 - HS config @0x007C, total length 0xA4, 1 interface (class FF), bus-powered, bMaxPower
   c8/96; alt 0 = 3 EPs (01 OUT, 81 IN, 02 OUT), alt 1 = 6 EPs (+84, 06, 88), alt 2 = 4 EPs
   (01, 81, 02, 06), alt 3 = 4 EPs (01, 81, **82 IN, 86 IN**) — all bulk 512.
-- FS config @0x0120, total 0x20, alt 0 only, EP 01/81/02 at 64 bytes.
+- FS config @0x0120, total 0x20, alt 0 only, EP 01/81 at 64 bytes (total 0x20 = config 9 + interface 9 + two endpoints 14; corrected 2026-12-18, was "01/81/02").
 - Strings @0x0140: 0 = 0x0409; 1 = "Pinnacle Systems, Inc."; 2 = "Pinnacle High Speed USB Device".
 
 ## 4. EP0: what the firmware answers [V]
