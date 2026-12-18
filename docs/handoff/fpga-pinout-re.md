@@ -82,7 +82,7 @@ Full notes: `scripts/re/` tools and the helper notes below. All **[V from the di
   if PE6 high (PE7/PE6 = nSTATUS/CONF_DONE [I]). The Deluxe photo shows a **CY7C68013-100AC (100-pin TQFP)** FX2, which has port E; the 500/510 have the **QFN56**
   (no port E, no PC) so **their FPGA configuration path and PC6/PE pins must differ** from this firmware
   [V from photos, I for the consequence]. The Deluxe board also has an Agere FW323-06 (3-port), an ADV7179, a
-  SigmaTel STAC9751 AC'97 codec, a large TSOP memory next to the FPGA and the same keyed 2x5 header `ST5`.
+  SigmaTel STAC9751 AC'97 codec, an **unpopulated** TSOP footprint next to the FPGA (owner, 2026-12-18: no chip fitted) and the same keyed 2x5 header `ST5`.
 - **Config channel (EP1 0x01/0x81)** is 8051 code: opcodes 01/02 = hardware I2C master (100 kHz) to SAA7113 0x4a,
   EEPROM 0xA0 and an **I2C slave inside the FPGA at 0xF0**; 03/04 = reset lines (0x4a->PD0, 0x54->PD1, 0xf2->PD3
   active-low; 0xf0->PA3 active-high); 05/06 loader status; 07 = high-speed check; 08 FIFO reset; 09 reads
