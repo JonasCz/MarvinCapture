@@ -114,6 +114,60 @@ static void test_ifclk(void)
     CHECK(pol_ifconfig(0x80, &v) == FX2FW_ST_BAD_ARG);
 }
 
+/* B1 + owner 2026-12-18: IFCLK only while the FPGA is unconfigured; 48 MHz
+ * only while PRST# (PD2) is driven low; releasing PRST# refused at 48 MHz. */
+static void test_ifclk_interlocks(void)
+{
+    uint8_t v = 0x55;
+    const uint8_t held_iod = 0xCB, held_oed = 0x7F;   /* PD2 latch 0, OE on (vendor state) */
+    const uint8_t rel_iod = 0xCF;                     /* PD2 latch 1 */
+    CHECK(pol_prst_held(held_iod, held_oed));
+    CHECK(!pol_prst_held(rel_iod, held_oed));
+    CHECK(!pol_prst_held(held_iod, 0x7B));            /* OE off: floating, not held */
+    /* 30 MHz: PRST# state irrelevant */
+    CHECK(pol_prst_ok(0xA3, rel_iod, held_oed));
+    CHECK(pol_prst_ok(0xA3, held_iod, 0x00));
+    /* 48 MHz: only with PRST# held */
+    CHECK(pol_prst_ok(0xE3, held_iod, held_oed));
+    CHECK(!pol_prst_ok(0xE3, rel_iod, held_oed));
+    CHECK(!pol_prst_ok(0xE3, held_iod, 0x7B));
+    /* the IFCLK op / FPGA_BEGIN check */
+    CHECK(pol_ifclk_check(FX2FW_IFCLK_48MHZ, 0, held_iod, held_oed, &v) == FX2FW_ST_OK && v == 0xE3);
+    v = 0x55;
+    CHECK(pol_ifclk_check(FX2FW_IFCLK_48MHZ, 0, rel_iod, held_oed, &v) == FX2FW_ST_REFUSED && v == 0x55);
+    CHECK(pol_ifclk_check(0, 0, rel_iod, held_oed, &v) == FX2FW_ST_OK && v == 0xA3);
+    v = 0x55;
+    CHECK(pol_ifclk_check(0, 1, held_iod, held_oed, &v) == FX2FW_ST_STATE && v == 0x55);   /* FPGA live */
+    CHECK(pol_ifclk_check(FX2FW_IFCLK_48MHZ, 1, held_iod, held_oed, &v) == FX2FW_ST_STATE);
+    CHECK(pol_ifclk_check(0x04, 0, held_iod, held_oed, &v) == FX2FW_ST_BAD_ARG);
+    /* FPGA_BEGIN flags */
+    {
+        uint8_t sel = 0;
+        CHECK(pol_fpga_flags(0, &sel) == FX2FW_ST_OK && sel == POL_IFCLK_KEEP);
+        CHECK(pol_fpga_flags(FX2FW_FPGA_SRC_EP2, &sel) == FX2FW_ST_OK && sel == POL_IFCLK_KEEP);
+        CHECK(pol_fpga_flags(FX2FW_FPGA_SET_IFCLK, &sel) == FX2FW_ST_OK && sel == 0);
+        CHECK(pol_fpga_flags(FX2FW_FPGA_SET_IFCLK | (FX2FW_IFCLK_48MHZ << FX2FW_FPGA_IFCLK_SHIFT), &sel)
+              == FX2FW_ST_OK && sel == FX2FW_IFCLK_48MHZ);
+        CHECK(pol_fpga_flags(0x0F, &sel) == FX2FW_ST_OK && sel == FX2FW_IFCLK_VALID);
+        CHECK(pol_fpga_flags(FX2FW_IFCLK_48MHZ << FX2FW_FPGA_IFCLK_SHIFT, &sel) == FX2FW_ST_BAD_ARG);
+        CHECK(pol_fpga_flags(0x10, &sel) == FX2FW_ST_BAD_ARG);
+        CHECK(pol_fpga_flags(0x80, &sel) == FX2FW_ST_BAD_ARG);
+    }
+}
+
+/* S1: whole-byte IOD writes latch from the shadow; on the 500/700 PD6 (nCONFIG) is always 1. */
+static void test_iod_latch(void)
+{
+    int v;
+    for (v = 0; v < 256; v++) {
+#if BOARD == BOARD_MARVIN56
+        CHECK(pol_iod_latch((uint8_t)v) == (uint8_t)(v | 0x40));
+#else
+        CHECK(pol_iod_latch((uint8_t)v) == (uint8_t)v);   /* Deluxe nCONFIG is PE5 (IOE shadow) */
+#endif
+    }
+}
+
 static void test_lengths(void)
 {
     int op;
@@ -150,6 +204,8 @@ int main(void)
     test_lines();
     test_alts();
     test_ifclk();
+    test_ifclk_interlocks();
+    test_iod_latch();
     test_lengths();
     printf("test_policy (BOARD=%d): %s\n", BOARD, fails ? "FAILED" : "OK");
     return fails ? 1 : 0;

@@ -2,8 +2,8 @@
 # MarvinCapture FX2 firmware - .ihx -> flat RAM image + C array, with memory-map checks.
 # Copyright (C) 2026 Jonas Cz.  SPDX-License-Identifier: AGPL-3.0-or-later
 """Usage (from the Makefile):
-  mkimage.py fx2fw.ihx --map fx2fw.map --name NAME --code-size 0x1C00 --xram-loc 0x1C00
-             --xram-size 0x400 --bin out.bin --c out.c --h out.h
+  mkimage.py fx2fw.ihx --map fx2fw.map --name NAME --code-size 0x1E00 --xram-loc 0x1E00
+             --xram-size 0x200 --bin out.bin --c out.c --h out.h
 
 Checks (exit 1 on failure):
   - every byte of the image lies in 0x0000..code-size-1 (never in the xdata
@@ -13,6 +13,8 @@ Checks (exit 1 on failure):
   - the descriptor block 0x0060-0x01AF and the info block 0x01B0-0x01CF are
     not overlapped by code (they are ABS areas: the linker does not stop it);
   - the start-up has its GSFINAL jump to fw_main (we have no C main());
+  - XINIT / XISEG / PSEG are empty (else the start-up writes __XPAGE to SFR
+    0xA0 = IOC);
   - XSEG lies inside the xram window; the stack has >= 32 bytes of IRAM (.mem).
 """
 import argparse
@@ -87,6 +89,18 @@ def main():
             for lo, hi in (DESC, INFO):
                 if addr < hi and addr + size > lo:
                     err.append(f'code area {name} {addr:#06x}+{size:#x} overlaps {lo:#06x}-{hi - 1:#06x}')
+    # Initialised xdata (XINIT/XISEG) or pdata (PSEG) would make the sdcc
+    # start-up run its xdata copy / clear loops, which load __XPAGE into SFR
+    # 0xA0 - on the FX2 that is IOC (port C latch). Keep them empty.
+    # Empty areas are not in the area table: read the linker's l_<area> lengths.
+    maptxt = open(a.map).read()
+    for name in ('XINIT', 'XISEG', 'PSEG'):
+        m = re.search(r'^\s*C:\s+([0-9A-F]{8})\s+l_' + name + r'\s*$', maptxt, re.M)
+        if not m:
+            err.append(f'l_{name} not found in the map (cannot prove it is empty)')
+        elif int(m.group(1), 16):
+            err.append(f'{name} is {int(m.group(1), 16)} bytes: the start-up would write __XPAGE '
+                       'to SFR 0xA0 (IOC)')
     if ar.get('GSFINAL', (0, 0))[1] < 3:
         err.append('no GSFINAL jump: the start-up would fall through into the first function')
     xs = ar.get('XSEG', (a.xram_loc, 0))

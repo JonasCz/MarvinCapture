@@ -429,3 +429,7 @@ if(EXISTS ${CMAKE_SOURCE_DIR}/src/api/pin_api.c)
     endif()
 endif()
 
+
+# Our own FX2 firmware: fx2fw/include on the core's include path, the committed image arrays
+# (src/core/fx2fw_images, scripts/fx2fw-embed.sh). See the file.
+include(${CMAKE_SOURCE_DIR}/cmake/fx2fw_images.cmake)

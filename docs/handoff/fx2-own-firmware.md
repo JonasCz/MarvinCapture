@@ -22,10 +22,11 @@ with our own register header (no fx2lib).
 | `fx2fw/src/ep1.c` | EP1 command dispatcher |
 | `fx2fw/src/i2c.c` | polled I2C master with timeouts (full only) |
 | `fx2fw/src/fpga.c` | Cyclone PS loader: bit-bang (500/700) / UART1 mode 0 (Deluxe) (full only) |
+| `fx2fw/src/ports.c` | port latch shadows: the only whole-byte IOA/IOD/IOE writer (full only; review fix S1) |
 | `fx2fw/src/delay.c` | busy-wait delays |
 | `fx2fw/tests/test_policy.c` | host unit test of `policy.c`, built for both boards |
-| `fx2fw/tools/mkimage.py` | .ihx -> flat `.bin` + C array; memory-map and start-up checks (fails the build) |
-| `fx2fw/tools/static_check.py` | audits the compiled asm: which function writes ports / I2C / IFCONFIG (fails the build) |
+| `fx2fw/tools/mkimage.py` | .ihx -> flat `.bin` + C array; memory-map and start-up checks, XINIT/XISEG/PSEG empty (fails the build) |
+| `fx2fw/tools/static_check.py` | audits the compiled asm: which function writes ports / I2C / IFCONFIG; whole-byte IOx only via the shadow; I2C last-byte read right after STOP (fails the build) |
 | `fx2fw/tools/sim_test.py` | runs an image in ucsim (`s51`) and checks start-up, EP0, alts, EP1 replies |
 | `scripts/re/fx2_desc_extract.py` | extracts the descriptors from `ee700.bin`, emits `startup.asm` (vectors, descriptors, info block, and what sdcc would put in a C `main()` module: area order, GSFINAL jump, RAM-clear/XINIT hooks, stack), `--check`, `--verify-bin`, `--compare` |
 
@@ -62,6 +63,19 @@ through into whichever function the linker put first (the 500/700 build worked b
 cleared (after a takeover it holds the vendor's values) — `startup.asm` now supplies both and `mkimage.py`
 checks the jump.
 
+**Review fixes (2026-12-18, independent review B1, S1-S5, nits; no hardware).** All in `make test`:
+
+| Finding | Fix | Test |
+|---|---|---|
+| B1 IFCONFIG written at start-up and on every alt (IFCLK = FW3226 PCLK, max 33 MHz; running FPGA built for 30 MHz) | never written at start-up / alt / SET_CONFIGURATION; one writer `usb_ifconfig_write` (usb.c), reached only from the IFCLK op (FPGA unconfigured) and FPGA_BEGIN with `SET_IFCLK` (nCONFIG low); `IFCLK_DEFAULT` removed (`#error` if given); the Deluxe cold init now drives nCONFIG (PE5) low before its IFCONFIG write | sim: IFCONFIG 0xA3 after start, alt 0/2/3, SET_CONFIGURATION; static_check: IFCONFIG writer list |
+| owner: 48 MHz only with the FW3226 in reset | policy `pol_prst_ok`: 48 MHz refused unless PD2 latch (shadow) low and OED.2 on; LINE / PORT_WRITE that would release PRST# refused at 48 MHz | test_policy + sim (both boards): 48 with PRST# released -> REFUSED, release at 48 -> REFUSED (LINE high, PORT_WRITE, mixed list; OE-off counts as released in test_policy), 30 MHz -> both OK |
+| S1 whole-byte IOx writes re-latch pin reads | latch shadows in `ports.c` (initialised from the inherited values), every IOA/IOD/IOE byte write from the shadow; 500/700 IOD bit 6 (nCONFIG) forced 1; Deluxe IOE (PE5 nCONFIG) shadow bit 5 changed only by the loader | sim: PD6 pin reads low, PORT_WRITE latches 0xCF from the shadow; static_check fails any other IOA/IOD/IOE byte write |
+| S2 BERR -> STOP -> endless STOP wait | BERR: no STOP (the engine already floated the bus, TRM 13.5.2.1); next transaction skips the STOP wait when BERR is set and re-STARTs (TRM 13.5.3 step 1 = the recovery attempt); every wait bounded; reply `BUS` | sim: BERR -> BUS with STOP clear; STOP+BERR stuck -> START attempted (I2DAT = address) |
+| S3 last read ~13 cycles after STOP | `I2CS |= STOP; last = I2DAT;` — 2 instructions apart | static_check checks the compiled sequence |
+| S4 data byte with START still set | `put_byte` returns `BUS` if I2CS.START is set | sim: data byte never reaches I2DAT |
+| S5 FPGA_BEGIN in any alt | alt 0 only (`STATE`) | sim: alt 3 -> STATE |
+| nits | `USBIRQ = irq` (only the bits read); a pending SUDAV for the core's own 0xA0 request is dropped at start-up; mkimage fails on non-empty XINIT/XISEG/PSEG (sdcc start-up would load `__XPAGE` into SFR 0xA0 = IOC) | sim: USBIRQ, 0xA0 SETUP not STALLed; make test: negative mkimage run |
+
 ## 2. What is byte-identical to the vendor, and how
 
 The descriptor block lives at **the vendor's own RAM addresses**, 0x0060-0x01AF (device 0x0060, qualifier
@@ -94,11 +108,12 @@ self-powered bit from the current-speed config's bmAttributes (700: HS 0 / FS 1,
 | EP0 + descriptors + alts (EPxCFG/FIFO regs) | yes | yes |
 | EP1 ops | PROBE, ECHO, INFO; the others answer `NOT_BUILT` | all |
 | port / OE writes | **none** on the 500/700 (Deluxe: the cold init, §9) | only via PORT_WRITE / LINE (policy) and the FPGA loader |
-| IFCONFIG | never written | at start-up (48 MHz), on every alt change and on the IFCLK op |
+| IFCONFIG | never written | **never at start-up or on alt changes** (inherited); only the IFCLK op (FPGA unconfigured) and FPGA_BEGIN with `SET_IFCLK` (nCONFIG low); 48 MHz only with PRST# held (§5) |
 | I2C | **no I2C code linked at all** | allow-list 0x4A / 0x54 / 0xF0 |
 
 `static_check.py` proves the "none" rows on the compiled code: marvin56-minimal writes exactly one of the
-audited registers, CPUCS (clock speed, same value as the vendor). Board switch: `BOARD=marvin56` (default) or
+audited registers, CPUCS (clock speed, same value as the vendor). For full it proves: IFCONFIG only in
+`usb_ifconfig_write` (+ the Deluxe cold init), IOA/IOD/IOE whole bytes only in `ports.c` (+ Deluxe cold init). Board switch: `BOARD=marvin56` (default) or
 `BOARD=deluxe` (Makefile), i.e. `-DBOARD=0/1`; port maps in `src/board.h` from the two vendor-firmware docs.
 
 ## 4. Memory map
@@ -111,8 +126,8 @@ One map for both boards (the Deluxe's CY7C68013-100AC has 8 KB main RAM, owner c
 | 0x0003-0x005B | other 8051 vectors: `RETI` (none is enabled); **0x0043 `LJMP _usb_isr`** (INT2, no autovectoring: we write INTSETUP = 0 because the vendor left AV2EN set, which would rewrite byte 0x0045 of our jump) |
 | 0x0060-0x01AF | descriptor block, vendor addresses (INT6 vector 0x0063 lies inside, never enabled — same as the vendor image) |
 | 0x01B0-0x01CF | **host info block** (32 bytes, §8) |
-| 0x01D0-0x1BFF | code (sdcc HOME/GSINIT/CSEG/CONST/XINIT; `-Wl-bHOME=0x01D0` keeps relocatable code off the absolute areas — the linker does **not** avoid them by itself, found 2026-12-18) |
-| 0x1C00-0x1FFF | xdata variables (`--xram-loc 0x1C00 --xram-size 0x400`; 136 bytes used) |
+| 0x01D0-0x1DFF | code (sdcc HOME/GSINIT/CSEG/CONST; `-Wl-bHOME=0x01D0` keeps relocatable code off the absolute areas — the linker does **not** avoid them by itself, found 2026-12-18) |
+| 0x1E00-0x1FFF | xdata variables (`--xram-loc 0x1E00 --xram-size 0x200`; 136 bytes used). Moved up from 0x1C00 with the review fixes (code grew) |
 | 0x2000-0x3FFF | unused (FX2LP only) |
 | 0xE000-0xE1FF | unused (scratch RAM; the host loader may use it, we don't) |
 | IRAM | registers, data, stack (>= 178 bytes free in full) |
@@ -121,15 +136,17 @@ Image sizes (what the host writes, `pinnacle_fx2_download`, 512-byte blocks from
 
 | Image | Bytes | Limit |
 |---|---|---|
-| marvin56-full | 6377 (0x0000-0x18E8) | 7168 (0x1C00) |
-| marvin56-minimal | 3545 | 7168 |
-| deluxe-full | 6518 | 7168 |
-| deluxe-minimal | 3664 | 7168 |
+| marvin56-full | 7098 (0x0000-0x1BB9) | 7680 (0x1E00) |
+| marvin56-minimal | 3157 | 7680 |
+| deluxe-full | 7286 | 7680 |
+| deluxe-minimal | 3287 | 7680 |
 
-Headroom for the full build: ~850 bytes before 0x1C00. If it grows past that, the 500/700 build can move
-the xdata window up (16 KB part), the Deluxe build cannot (8 KB): shrink or split there.
+(After the review fixes; before: 6377 / 3545 / 6518 / 3664. Minimal shrank: the full-only policy code is
+no longer linked into it.) Headroom for the full build: ~390 bytes (Deluxe) before 0x1E00. If it grows past
+that, the 500/700 build can move the xdata window up (16 KB part), the Deluxe build cannot (8 KB): shrink
+(e.g. `--opt-code-size`) or split there.
 
-`mkimage.py` fails the build if the image passes 0x1C00, xdata leaves 0x1C00-0x1FFF (i.e. above the
+`mkimage.py` fails the build if the image passes 0x1E00, xdata leaves 0x1E00-0x1FFF (i.e. above the
 Deluxe's 8 KB), code overlaps the descriptor or info block, the image does not start with LJMP (the core's
 `pinnacle_fx2_validate`), or the stack has < 32 bytes. The image never contains xdata or anything at
 0xE000+; xdata is initialised by the sdcc start-up.
@@ -144,7 +161,17 @@ cycles a byte = ~2.5 MB/s at best, and the FIFO must be switched to manual commi
 rate (3.6 MB/s) and far below raw analog. And it would add at most ~9 KB = ~2.5 ms at DV, while the host
 transfer queue already covers ~0.5 s (handoff §8.7). The lever stays the host queue depth.
 
-## 5. EP1 protocol (version 1.0) — for the host implementation
+## 5. EP1 protocol (version 1.1) — for the host implementation
+
+**1.1 vs 1.0 (review fixes, backward compatible for a 1.0 host):** request/reply layouts unchanged; no new
+status code. (a) FPGA_BEGIN flags gain `SET_IFCLK` (b1) and an IFCLK selector in b3:2 (a 1.0 host sends 0
+there); PROBE feature bit b4 `IFCLK_AT_LOAD` and minor = 1 announce it. (b) FPGA_BEGIN now answers `STATE`
+outside alt 0 (was: EP1 path in any alt). (c) IFCLK op answers `STATE` while CONF_DONE is high or a load is
+active, `REFUSED` for 48 MHz with PRST# released; it is no longer "stored for the next alt change".
+(d) LINE / PORT_WRITE answer `REFUSED` when the result would release PRST# while IFCLK is 48 MHz.
+(e) PROBE usb-flags byte (data[10]) gains `FX2FW_USBF_PWR_SENSE` (b2: the board senses external power —
+Deluxe only; 0 on the 500/700 = not applicable) and `FX2FW_USBF_EXT_POWER` (b3: Deluxe PC6 high = power
+brick present). INFO is unchanged (it returns the host's own block verbatim, 32 bytes).
 
 Constants: `fx2fw/include/fx2fw_proto.h` (include it in the core). EP1 OUT 0x01 / EP1 IN 0x81, bulk,
 64 bytes at both speeds. **One request per packet, exactly one reply per request**, always (unlike the
@@ -166,18 +193,18 @@ changed), `05 NACK` (I2C), `06 BUS` (I2C bus error / timeout ~50 ms), `07 STATE`
 
 | op | name | request args | reply data (after status) | variants |
 |---|---|---|---|---|
-| F8 | PROBE | — | 20 bytes: `'M' 'C' 'F' 'W'`, proto major (1), minor (0), fw major, minor, variant (0 min / 1 full), board (0 marvin56 / 1 deluxe), usb flags (b0 high speed, b1 configured), configuration, alt, alt mask, features (b0 ports, b1 I2C, b2 FPGA, b3 IFCLK), FPGA state, IFCONFIG, I2CTL, CPUCS, REVID — reply length 23 | both |
+| F8 | PROBE | — | 20 bytes: `'M' 'C' 'F' 'W'`, proto major (1), minor (1), fw major, minor, variant (0 min / 1 full), board (0 marvin56 / 1 deluxe), usb flags (b0 high speed, b1 configured, b2 power sense present (Deluxe), b3 external power present (Deluxe PC6 high)), configuration, alt, alt mask, features (b0 ports, b1 I2C, b2 FPGA, b3 IFCLK, b4 IFCLK at FPGA load), FPGA state, IFCONFIG, I2CTL, CPUCS, REVID — reply length 23 | both |
 | 47 | ECHO | 0..61 bytes | the same bytes | both |
 | 45 | INFO | — | the 32-byte host info block (§8) | both |
 | 40 | PORT_READ | — | 7 bytes: IOA, IOD, OEA, OED, IOE, OEE, IOC (the last three 0 on the 500/700) | full |
 | 41 | PORT_WRITE | `n`, then n x (`port` `mask` `value`), n = 1..20, length must be 3 + 3n | as PORT_READ, after the writes | full |
 | 42 | LINE | `line` `level` (0 low, 1 high, 2 float = OE off) | as PORT_READ | full |
-| 43 | IFCLK | `sel`: b0 48 MHz (else 30), b1 invert (IFCLKPOL), other bits must be 0. Stored (used at every alt change) and applied now: if IFCONFIG changes, FIFOs NAKALL -> IFCONFIG -> FIFORESET (OUT buffers re-armed, FIFO contents lost) | IFCONFIG | full |
+| 43 | IFCLK | `sel`: b0 48 MHz (else 30), b1 invert (IFCLKPOL), other bits must be 0. Only while the FPGA is unconfigured (CONF_DONE low, no load active), else `STATE`; 48 MHz only with PRST# held, else `REFUSED`. If IFCONFIG changes: NAKALL -> IFCONFIG -> FIFORESET (OUT buffers re-armed, FIFO contents lost). Never re-applied on alt changes | IFCONFIG (also on errors) | full |
 | 44 | FIFO_RESET | — | — | full |
 | 50 | I2C_WRITE | `addr8` `data[0..61]` (0 data = address probe) | number of data bytes ACKed | full |
 | 51 | I2C_READ | `addr8` `nr` (1..61) `w[0..8]` (written first, then repeated START + read) | `nr` bytes | full |
 | 52 | I2C_SPEED | 0 = 100 kHz, 1 = 400 kHz | I2CTL | full |
-| 60 | FPGA_BEGIN | `len32` `flags` (b0 = also take data from EP2 OUT) `pulse16` (nCONFIG low, µs; < 40 -> 50) — 9-byte request | nSTATUS, CONF_DONE | full |
+| 60 | FPGA_BEGIN | `len32` `flags` `pulse16` (nCONFIG low, µs; < 40 -> 50) — 9-byte request. flags: b0 also take data from EP2 OUT (high speed); b1 `SET_IFCLK`: switch IFCLK while nCONFIG is low to the selector in b3:2 (IFCLK op `sel` << 2; a selector without b1 = `BAD_ARG`). **Alt 0 only** (`STATE`). 48 MHz with PRST# released -> `REFUSED` before nCONFIG moves | nSTATUS, CONF_DONE | full |
 | 61 | FPGA_DATA | 1..62 data bytes (must not exceed the remaining length) | remaining (u32) | full |
 | 62 | FPGA_END | `clocks16` extra DCLK cycles | 12 bytes: state, nSTATUS, CONF_DONE, EP2 overrun, remaining (u32), shifted (u32); status `FPGA_FAIL` if CONF_DONE low, `STATE` if bytes remain | full |
 | 63 | FPGA_STATUS | — | same 12 bytes | full |
@@ -202,17 +229,37 @@ and the inputs PA0 (CONF_DONE) / PD7 (nSTATUS) can never be made outputs. Lines 
 PD0, 1 0x54 reset PD1, 2 **PRST# PD2** (1 = released), 3 codec reset PD3, 4 FPGA I2C-block reset PA3
 (**1 = held**), 5 PA1 (700 LED; absent on the Deluxe -> BAD_ARG). LINE drives latch then OE.
 
+**IFCLK and the FW3226 (full; owner 2026-12-18).** IFCLK is also the FW3226's PCI clock (PCLK, max 33 MHz;
+measured: fpga-own-design.md §2.1) and the clock the running FPGA image was built for (vendor 30 MHz,
+IFCONFIG 0xA3). So the firmware keeps the inherited IFCONFIG and the **host chooses the IFCLK per FPGA image
+at FPGA-load time** (FPGA_BEGIN `SET_IFCLK`, switched while nCONFIG is low, so no FPGA logic sees the switch;
+or the IFCLK op while the FPGA is unconfigured). **48 MHz is possible only for FPGA images that don't use
+PCI, with the FW3226 held in PRST#**, and the firmware enforces it: 48 MHz is refused unless PRST# (PD2, both
+boards) is driven low (shadow latch PD2 = 0 and OED.2 = 1), and while IFCONFIG says 48 MHz any LINE /
+PORT_WRITE whose result would release PRST# (PD2 high or OE off) is refused (whole request, nothing
+changed). Going back to 30 MHz is always allowed while the FPGA is unconfigured.
+
+**Ports: latch shadows (review S1).** IOx reads return pin levels (TRM §13.2), so whole-byte port writes are
+made from shadow latches (`ports.c`, initialised once from the inherited values) and never from a read.
+PORT_WRITE / LINE compute from the shadow; PORT_READ still reports the pins. On the 500/700 every IOD byte
+write has bit 6 (nCONFIG) = 1; only FPGA_BEGIN drives it low (single-bit write). Triples with mask 0 write
+nothing.
+
 **I2C (full).** 8-bit addresses 0x4A/0x4B, 0x54/0x55, 0xF0/0xF1 only (`I2C_ALLOW_*` build switches); the
 range 0xA0-0xAF is refused twice (allow-list and again at the START), a compile-time `#error` stops an
 allow-list containing it. There is no EEPROM read or write op at all. Polled, every wait bounded (~50 ms),
-so a stuck bus returns `BUS` instead of hanging the firmware (the vendor hangs). Default speed: inherited
+so a stuck bus returns `BUS` instead of hanging the firmware (the vendor hangs). After a bus error (BERR)
+no STOP is set (the engine has already released the bus); the next transaction re-STARTs without waiting
+for STOP (TRM §13.5.3 step 1) — that is the recovery attempt; `BUS` again means the bus is still held. A
+data byte is never written while I2CS.START is still set; the last read byte is taken right after STOP. Default speed: inherited
 (vendor never writes I2CTL = 100 kHz); `I2C_START_400K=1` or I2C_SPEED raises it.
 
-**FPGA load (full).** Either over EP1 (FPGA_DATA, 62 bytes per round trip, any alt, also full speed) or,
-with flag b0 in alt 0 at high speed, over **EP2 OUT** (512-byte packets, CPU-drained, the vendor's path):
+**FPGA load (full).** Alt 0 only. Either over EP1 (FPGA_DATA, 62 bytes per round trip, also full speed) or,
+with flag b0 at high speed, over **EP2 OUT** (512-byte packets, CPU-drained, the vendor's path):
 
 ```
 FPGA_BEGIN len flags=1 pulse=50     -> nCONFIG low >= 40 us, high, wait nSTATUS high (<= ~10 ms), wait 60 us
+           (flags=0x07: the same at 48 MHz IFCLK, PRST# must be held; 0x03: at 30 MHz)
 bulk OUT 0x02: the .rbf (any packet sizes; total = len; excess is dropped and flagged "overrun")
 FPGA_STATUS until remaining == 0
 FPGA_END clocks                      -> extra DCLKs, then CONF_DONE; OK iff CONF_DONE high
@@ -231,7 +278,7 @@ All from the vendor's alt handlers (fx2-vendor-firmware.md §5, re-read from the
 | | alt 0 | alt 1 (refused by default, `ALT_MASK=0x0F` enables) | alt 2 | alt 3 |
 |---|---|---|---|---|
 | first | all EPxFIFOCFG = 0 | same | same | same |
-| IFCONFIG (full only) | **0xE3** (48 MHz, default) or 0xA3 after IFCLK op 0 | same | same | same |
+| IFCONFIG | **not written** (inherited, vendor 0xA3) | same | same | same |
 | EP2/4/6/8 CFG | A2 / 00 / 00 / 00 | A2 / E0 / A2 / E0 | A0 / 00 / A0 / 00 | E0 / 00 / E0 / 00 |
 | PINFLAGSAB / CD | untouched | D8 / FA | 00 / 80 | 00 / 00 |
 | FIFOPINPOLAR | untouched | 3D | 3F | 3F |
@@ -253,22 +300,18 @@ SET_INTERFACE 2/3, LINE codec-reset high, LINE FPGA-block-reset low, LINE PRST# 
 1. EA = 0; CPUCS 48 MHz; REVCTL; AUTOPTRSETUP. **IOA/IOB/IOD/OEA/OED/I2CTL/PORTACFG are not
    written** (ports keep their values across the CPU reset, TRM §7.4; PD6 = nCONFIG must not glitch, so the
    FPGA keeps its configuration).
-   **IFCONFIG (full only) := 0xE3, 48 MHz from the start** (owner 2026-12-18), if it differs from the
-   inherited value (vendor: 0xA3 after `0c 01`, 0xDF before). Sequence: FIFORESET = NAKALL, IFCONFIG,
-   SYNCDELAY, then the alt set-up's FIFORESET sequence (step 3) releases NAKALL. The TRM documents no
-   glitch-free switch of the internal 30/48 MHz mux (§15.5.2, Figure 15-1; §9.2.3 only says the internal
-   clock is 30 or 48 MHz and IFCLKOE drives it on the pin), so a short/runt IFCLK pulse on the pin is
-   possible during the switch. The FD bus itself is not driven by the FX2 in slave-FIFO mode unless the
-   FPGA asserts SLOE, and NAKALL keeps the USB side out, so the only exposure is FPGA logic clocked from
-   IFCLK: **the host loads the firmware with streams stopped, and our FPGA images must treat an IFCLK
-   change like a reset** (they are (re)loaded after the takeover anyway — vendor bitstreams are not
-   supported). Minimal: IFCONFIG is never written.
+   **IFCONFIG is not written either** (review B1, replacing the earlier "48 MHz from the start"): IFCLK
+   is the FW3226's PCI clock (max 33 MHz) and the clock of the FPGA image running at takeover (built for
+   30 MHz), so the inherited value stays (vendor: 0xA3 after `0c 01`). The TRM documents no glitch-free
+   switch of the internal 30/48 MHz mux (§15.5.2), so IFCLK changes only while the FPGA is unconfigured
+   (§5). Latch shadows for IOA/IOD are read here once (`ports_init`, full only).
 2. EP1 set-up; EP1 OUT re-armed, discarding any packet the vendor left.
 3. INTSETUP = 0. Configuration := 1, alt := 0, or the values in the info block if its flag is set. Apply
    that alt (endpoint/FIFO registers + FIFORESET); **data toggles are not touched** (only SET_INTERFACE /
    SET_CONFIGURATION / CLEAR_FEATURE reset them, as USB requires).
-4. Pending USB interrupts: a SETUP that arrived while the 8051 was held (SUDAV) is **kept** and answered;
-   everything else is cleared (EXIF.4, USBIRQ, EPIRQ). Then USBIE, EUSB, EA.
+4. Pending USB interrupts: a SETUP that arrived while the 8051 was held (SUDAV) is **kept** and answered
+   (unless it is the core's own 0xA0 request: dropped); everything read is cleared (EXIF.4, USBIRQ =
+   the value read, so a request arriving meanwhile stays pending; EPIRQ). Then USBIE, EUSB, EA.
 5. Main loop: USB events (ISR only flags them), EP1, FPGA EP2 drain. Suspend is ignored (no low-power mode).
 
 ## 8. Load procedure for the host (core)
@@ -289,8 +332,10 @@ SET_INTERFACE 2/3, LINE codec-reset high, LINE FPGA-block-reset low, LINE PRST# 
 6. Immediately: SET_CONFIGURATION(1), SET_INTERFACE(0, wanted alt) — both reset toggles on both sides.
 7. Drain EP1 IN once (short timeout) and send PROBE with a fresh tag; accept only `f8 <tag> 00 'MCFW'`.
    No reply within ~100 ms -> power-cycle/replug brings the vendor firmware back (the EEPROM is untouched).
-8. From now on only our protocol. Before streaming (alt 2/3): LINE ops for PD3/PA3/PRST#; IFCLK op only to
-   leave 48 MHz (with streams stopped: it resets the FIFOs).
+8. From now on only our protocol. Load our FPGA image in alt 0 and choose its IFCLK there: FPGA_BEGIN with
+   `SET_IFCLK` (30 MHz for images that use PCI / the FW3226; 48 MHz only for images that don't, with
+   PRST# held low first — the firmware refuses otherwise). Before streaming (alt 2/3): LINE ops for
+   PD3/PA3/PRST# (PRST# release is refused at 48 MHz).
 
 Deluxe: the same image load, but our firmware re-enumerates (DISCON 1.5 s, `RENUM_DISCON_MS`), so the core
 re-opens by port path as `pinnacle_ensure_fx2` does today; no info-block state needed (configuration 0 at
@@ -303,9 +348,11 @@ From fx2-deluxe-firmware.md §9: cold init like the vendor TD_Init (PA3 = 1, PD0
 **nCONFIG held low until the host loads the FPGA**, SCON1 0x20, first-poll values PD6 = PD5 = 1, PD4 = 0,
 PD3 = 1, PD2 = 0); re-enumeration (USBCS DISCON | RENUM, 1.5 s, then connect; no retry loop — vendor
 retries if no SETUP arrives, guess: not needed); **PC6 power-sense gate** in the main loop (PC6 low ->
-DISCON, polarity guess; build flag `DELUXE_PWR_SENSE`, default 1 = vendor behaviour, owner checking the
-board); the vendor's per-alt PD4/PD5/PD6 mode-line pattern (`DELUXE_ALT_LINES=1`, roles
-unknown); loader on UART1 (TXD1 DCLK, PE4 DATA0), nCONFIG PE5, nSTATUS PE7 and CONF_DONE PE6 (both role
+DISCON, as the vendor; build flag `DELUXE_PWR_SENSE`, default 1 = vendor behaviour). Owner 2026-12-18: PC6
+sits on a resistor divider from the external power brick (to be confirmed with a meter; the USB 5 V
+probably goes to pin 26 through another divider); its state is reported in PROBE usb flags b2/b3 (also with
+`DELUXE_PWR_SENSE=0`). The vendor's per-alt PD4/PD5/PD6 mode-line pattern is kept (`DELUXE_ALT_LINES=1`,
+owner 2026-12-18; roles unknown; in the full build it goes through the IOD shadow); loader on UART1 (TXD1 DCLK, PE4 DATA0), nCONFIG PE5, nSTATUS PE7 and CONF_DONE PE6 (both role
 guesses). Descriptors: PID 0x0206, HS bmAttributes 0xC0, bMaxPower 0. I2C refuses 0xA0/0xA1 (its C0 EEPROM
 at 0x50) like everything in 0xA0-0xAF. Fits 8 KB (6.5 KB full). Simulator: start-up (incl. the 1.5 s DISCON
 pulse), SET_CONFIGURATION, EP0, alts and EP1 checked; the FPGA path only to the nSTATUS timeout (port E
@@ -322,9 +369,14 @@ inputs cannot be driven in the 8052 model).
 - I2C engine mid-transaction at the CPU reset (vendor ISR-driven): our first transaction waits for STOP
   (bounded) and returns `BUS` if the engine is stuck; no automatic bus recovery (no clocking-out of SDA).
 - nSTATUS / CONF_DONE pin roles on the Deluxe are guesses; on the 700 they are from the vendor code.
-- IFCLK changes (start-up to 48 MHz, IFCLK op): FIFOs are NAKALLed and reset around the write, but a runt
-  IFCLK pulse is possible (no documented glitch-free switch); only with streams stopped. Whether our FPGA
-  images run their FIFO logic from IFCLK at 48 MHz with timing margin is an FPGA-side check.
+- IFCLK changes: only while the FPGA is unconfigured or held in nCONFIG (no runt pulse can reach running
+  logic) and never at takeover; FIFOs NAKALLed and reset around the write. 48 MHz overclocks the FW3226's
+  PCI clock (max 33 MHz): allowed only with PRST# held, enforced by the firmware; whether the FW3226 is
+  happy being clocked at 48 MHz while in reset is assumed, not measured. Whether our FPGA images meet
+  timing at 48 MHz is an FPGA-side check.
+- Port shadows: initialised from pin reads at takeover (an output pin reading differently from its latch at
+  that moment would be latched as read, once). Single-bit port writes (PD4/PD5/PD6 in the loader, SETB/CLR)
+  are taken to write only that bit's latch (TRM §13.2 / IOD register text); not verified on silicon.
 - SYNCDELAY sized for internal IFCLK >= 30 MHz; an external/stopped IFCLK would need more.
 - Suspend not implemented (bus-powered compliance: the 700 claims 400 mA bus power at HS; suspend
   current limits ignored, as before? The vendor did enter idle on suspend).
@@ -340,31 +392,37 @@ Reviewer gets the source, this doc and the two vendor-firmware docs — not our 
       at all; start-up writes no port register (`static_check`, `sim_test` "start-up keeps").
 - [ ] INTSETUP is cleared before EUSB/EA; vector 0x0043 is a plain LJMP; all other vectors RETI.
 - [ ] Descriptor bytes 0x0060-0x01AF identical to the device (`--verify-bin`, plus the host-side compare).
-- [ ] Code does not overlap 0x0060-0x01CF; image < 0x1C00; xdata in 0x1C00-0x1FFF (`mkimage.py`).
+- [ ] Code does not overlap 0x0060-0x01CF; image < 0x1E00; xdata in 0x1E00-0x1FFF (`mkimage.py`).
 - [ ] EP0: every request either ACKs (HSNAK cleared) or STALLs; SUDPTR only to even addresses; GET_STATUS
       / feature on unknown endpoints STALL; SET_INTERFACE validates interface 0 and the alt mask.
 - [ ] Alt register values match §6 and the vendor disassembly; FIFORESET sequence; OUT arming counts.
 - [ ] `__naked` functions save every register they touch; ISR does no calls and only sets flags.
 - [ ] Every loop waiting on hardware is bounded except the main loop (I2C, nSTATUS, UART1 TI).
+- [ ] IFCONFIG never written at start-up / alt / config; only via the IFCLK op (FPGA unconfigured) or
+      FPGA_BEGIN (nCONFIG low); 48 MHz only with PRST# held; PRST# release refused at 48 MHz.
+- [ ] Whole-byte IOA/IOD/IOE writes only from the shadows (`ports.c`); 500/700 IOD bit 6 always 1 there.
+- [ ] I2C: no STOP after BERR, bounded waits, START checked before data bytes, last read right after STOP.
 - [ ] PORT_WRITE all-or-nothing; LINE refuses OE changes outside the policy.
 - [ ] Load procedure (§8): CPUCS = 1 before any code write; patch + compare before load.
 
 ## 12. Decisions / open points for the owner
 
-Decided by the owner 2026-12-18: (1) alt plan accepted; (3) IFCLK 48 MHz from the start (done: start-up
-and every alt change, IFCLK op to drop to 30); (5) GUID stash in the info block accepted; (6) a generated C
+Decided by the owner 2026-12-18: (1) alt plan accepted; (3) IFCLK: ~~48 MHz from the start~~ superseded
+after the review (B1) and the PCLK measurement: IFCONFIG inherited; the host picks 30/48 MHz per FPGA image
+at FPGA-load time; 48 MHz only for images that don't use PCI, with the FW3226 held in PRST# (firmware
+interlock, owner-confirmed); (5) GUID stash in the info block accepted; (6) a generated C
 file with the images is committed by the host side and checked against `fx2fw/` when sdcc is present
 (output paths and determinism: §1). Still open:
 
 1. ~~**Alt usage**~~ accepted.
 2. **Pins in alts**: our alts don't touch PRST#/PA3/PD3; the host sets them with LINE. OK, or should
    alt 2/3 set PD3 = 1 / PA3 = 0 like the vendor (one build switch away)?
-3. ~~**IFCLK default**~~ 48 MHz (decided).
+3. ~~**IFCLK default**~~ inherited; per image at FPGA load, 48 MHz only with PRST# held (decided).
 4. **I2C default speed**: inherited 100 kHz, host raises to 400. Or start at 400 (`I2C_START_400K=1`)?
 5. ~~**GUID after takeover**~~ info-block stash (decided).
 6. ~~**Generated images in git**~~ committed generated C file, host side (decided).
-7. **Deluxe** (open, owner checking the board): the vendor's PD4-PD6 per-alt pattern (`DELUXE_ALT_LINES`,
-   default 1) and the PC6 DISCON gate (`DELUXE_PWR_SENSE`, default 1) — both build flags, default = vendor.
+7. ~~**Deluxe**~~ decided 2026-12-18: PD4-PD6 per-alt pattern kept as vendor; PC6 = external power brick
+   sense (meter check pending), vendor DISCON kept (`DELUXE_PWR_SENSE=1`), state reported in PROBE.
 8. Suspend: implement real suspend (idle) or leave as is?
 
 ## 13. Changes needed outside `fx2fw/` (for the lead / core agent)

@@ -89,6 +89,16 @@ other tools. `MarvinFpgaTool --help` lists everything.
 | `fx2-verify [--image FILE] [--force] [--chunk N]` | Read-only check of the FX2 RAM route (handoff-2026-12-17.md section 8.7 step 1): `f8` must answer (the vendor firmware runs; `--force` goes on without), CPUCS = 1, the code range of the C2 image (from its records: 0x0000-0x15CC for ee700/ee500) read back over 0xA0 in N-byte transfers (default 512), compared, CPUCS = 0, `f8` must answer again with the same value. Image by PID: `docs/datasheets/fx2-eeprom/ee700.bin` (0212) or `ee500.bin` (0213), found from the current directory or the tool's directory upwards; other models need `--image` (510/710: no dump yet; the Deluxe has no EEPROM firmware). An image for another PID is refused unless `--force`. Bytes the running vendor firmware patches in its own RAM (the descriptor type bytes 0x007D / 0x0121, switched between 02 and 07 by its USBRESET / HISPEED handlers) are listed as expected, not failures. Exit 0 only for a match and the same `f8` answer; 4 for a mismatch or no answer after. |
 | `fx2-dump FILE [--range START:LEN] [--chunk N]` | CPUCS = 1, read FX2 RAM (default the whole code RAM; hex START even, inside 0000-3fff or e000-e1ff), CPUCS = 0, write the bytes raw to FILE. Then the `f8` answer. |
 | `fx2-load FILE.ihx --yes [--expect HEX] [--chunk N]` | Our own FX2 firmware (steps 2-3): parse the Intel HEX (sdcc `.ihx`; checksums, RAM ranges, an LJMP at 0000 required; a C2 or raw binary is refused), CPUCS = 1, write each segment, read all back and compare, CPUCS = 0, then the `f8` answer (`--expect HEX`: must be that value). **Replaces the running FX2 firmware until the unit is replugged** (RAM only; the EEPROM is never written). On a failed write or read-back the 8051 stays held: replug. |
+| `fw-desc-check [--minimal\|--full] [--ihx FILE]` | **Read-only.** The own-firmware image's descriptor block (0x0060-0x01AF) with the PID and HS bmAttributes / bMaxPower patched from the device's own descriptors, compared byte for byte with what the device returns for GET_DESCRIPTOR (device, qualifier, both configurations, strings). Nothing is written. The first hardware step for our firmware. |
+| `fw-load [--minimal\|--full] [--ihx FILE] [--alt N] [--no-guid] [--reload] --yes` | Our own FX2 firmware, takeover without re-enumeration (handoff/fx2-own-firmware.md section 8): the vendor answers `f8` (2 bytes), the GUID is read with the vendor firmware into the image's info block (`--no-guid`: not), PID / power patched from the live descriptors, the descriptor compare (**refused on any difference**), CPUCS = 1, write, read back, CPUCS = 0, SET_CONFIGURATION 1 + SET_INTERFACE N (default 0), stale EP1 replies drained, our PROBE must answer `MCFW` for the right board. Default image: the embedded minimal one for the unit's board; `--full`, or a file with `--ihx`. On any failure after the first RAM write: replug the unit (the EEPROM is never written). On the Deluxe our firmware re-enumerates: run `fw-probe` again after ~2 s. Exit 4 for a descriptor / model mismatch. |
+| `fw-probe` | Which firmware answers `f8`: the vendor's (its version byte) or ours (protocol, variant, board, USB state, alt, features, FPGA loader state, IFCONFIG, I2CTL, CPUCS, REVID). Changes nothing (opening claims the interface and sends SET_CONFIGURATION, as every command). |
+| `fw-info` | Our firmware's host info block: magic, configuration / alt at load time, the GUID and PID stashed by `fw-load`. |
+| `fw-echo BYTE...`, `fw-ports`, `fw-fifo-reset` | EP1 round trip; PORT_READ (IOA IOD OEA OED IOE OEE IOC, and what PRST# is doing); FIFORESET. |
+| `fw-port-write PORT MASK VALUE...`, `fw-line LINE LEVEL` | Port writes (hex triples, port 0 IOA, 1 IOD, 2 OEA, 3 OED) and named lines (`saa-ce`, `enc-rst`, `prst`, `codec-rst`, `fpga-blk`, `aux`; `low`, `high`, `float`) under the firmware's policy (fx2fw/src/board.h), checked on the host first: a refused request is not sent. PD6 (nCONFIG) and the FPGA config pins are never writable here. |
+| `fw-ifclk 30\|48 [--invert]` | IFCLK op. Interlock (firmware and host): 48 MHz only while PRST# (PD2) is driven low; PRST# is never released at 48 MHz. Firmware 1.1 accepts the op only while the FPGA is unconfigured; the normal way is `fw-fpga-load`. |
+| `fw-i2c-wr ADDR BYTE...`, `fw-i2c-rd ADDR N [WBYTE...]`, `fw-i2c-speed 100\|400` | I2C through our firmware, 8-bit addresses `4a`, `54`, `f0` only (0xA0-0xAF and everything else refused on the host and in the firmware); write: the bytes as given (first byte = sub-address); read: up to 8 bytes written, then N (1..3d) read. |
+| `fw-fpga-load IMAGE.rbf [--design X] [--ep2] [--clocks N] [--pulse US] [--force]` | Load an FPGA image with our firmware's PS loader, after the same lint gate as `load`. Per image (design from `--design` or the file name `dv*`, `acap*`, `aplay*`, `pinmon*`, `pciprobe*`): PRST# asserted, then FPGA_BEGIN with the image's IFCLK (switched while nCONFIG is low: dv / pciprobe / pinmon 30 MHz, acap / aplay 48 MHz), the data over EP1 (62 bytes per round trip) or `--ep2` (EP 0x02, alt 0, high speed), FPGA_END with N extra DCLKs (default 300, guess), and PRST# released only for dv. Unknown design: 30 MHz, PRST# held. |
+| `fw-fpga-status`, `fw-fpga-abort`, `fw-alt N` | Loader state (nSTATUS, CONF_DONE, remaining, shifted); stop the loader (never touches nCONFIG); SET_INTERFACE N. |
 | `parse RAWFILE [--dump N] [--out FILE] [--vcd FILE] [--ep2-only]` | Offline, no device: runs a `--raw` file through the parser; for a pin monitor stream also the pad table, and `--vcd` writes a whole trace found in it. |
 
 `regs`, `rd`, `wr`, `stream`, `rate`, `pinmon` and `trace` work on the image that is running (a `load`
@@ -175,3 +185,31 @@ waits for room and nothing is dropped; with `--rate n` a record that finds no ro
 counted. The expected result is counted loss of whole records only (the drop counts in the packet
 headers match the gaps in the record counter), never a lost packet, a CRC or a framing error. Keep test
 records at or below about 500 bytes (the pin monitor's test FIFO is 1 KB, fpga/pinmon/README.md).
+
+## Our own FX2 firmware (`fw-*`)
+
+The host side is `src/core/pinnacle_fx2fw.[ch]` (EP1 client, takeover), the 1394 tunnel's I2C over it
+`src/core/p1394_transport_i2c_fx2fw.[ch]`, tests `tests/test_fx2fw_client.c` (built per board, the fake
+device uses the firmware's own `fx2fw/src/policy.c`). The `fw-*` commands list the units without the
+GUID probe the other commands do (that probe sends vendor config ops, which our firmware answers
+UNKNOWN_OP). Every command but `fw-load`, `fw-desc-check` and `fw-probe` needs our firmware running.
+
+Images: the four generated C arrays in `src/core/fx2fw_images/` are committed (owner, 2026-12-18) and
+built into the core (`cmake/fx2fw_images.cmake`); `scripts/fx2fw-embed.sh` regenerates them from
+`fx2fw/` (sdcc 4.6), `scripts/fx2fw-embed.sh --check` (the ctest `fx2fw_images_current`, skipped without
+sdcc 4.6) fails when they differ from what `fx2fw/` builds now. A file can always be given with `--ihx`.
+
+First hardware run (500/700, minimal image, nothing else open on the unit):
+
+```
+MarvinFpgaTool --debug fw-probe                  # Firmware: vendor (f8 answers 65)
+MarvinFpgaTool --debug fw-desc-check             # Descriptors: identical (... bytes compared), RESULT: OK
+MarvinFpgaTool --debug fw-load --minimal --yes   # ... CPUCS = 0 written, SET_CONFIGURATION 1 + SET_INTERFACE 0: OK,
+                                                 # Firmware: ours (MCFW) ... minimal ..., RESULT: OK
+MarvinFpgaTool --debug fw-probe                  # again, from a new process: ours, configuration 1, alt 0
+MarvinFpgaTool --debug fw-info                   # MCIB, the GUID read before the load
+MarvinFpgaTool --debug fw-echo 01 02 03          # Echo: 3 bytes back, identical
+```
+
+Then replug and run `fw-probe` once more: the vendor firmware is back.
+

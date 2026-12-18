@@ -23,13 +23,24 @@ void delay_ms(uint16_t ms);
 /* usb.c */
 extern __data uint8_t usb_config;
 extern __data uint8_t usb_alt;
-extern __data uint8_t ifclk_sel;
 void usb_start(void);
 void usb_poll(void);
 void usb_fifo_reset(void);
 uint8_t usb_high_speed(void);
 #if VARIANT_FULL
 uint8_t usb_set_ifclk(uint8_t sel);
+void usb_ifconfig_write(uint8_t ifc);
+
+/* ports.c: latch shadows (TRM 13.2: IOx reads return the pins) */
+extern __data uint8_t sh_ioa;
+extern __data uint8_t sh_iod;
+void ports_init(void);
+uint8_t ports_latch(uint8_t id);
+void ports_write(uint8_t id, uint8_t v);
+#if BOARD == BOARD_DELUXE
+extern __data uint8_t sh_ioe;
+void ports_ioe(uint8_t v);
+#endif
 #endif
 
 /* ep1.c */

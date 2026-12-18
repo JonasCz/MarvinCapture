@@ -23,11 +23,14 @@
 #define ALT_MASK 0x0D
 #endif
 
-/* IFCLK selector (FX2FW_IFCLK_*: 0 = 30 MHz like the vendor, 1 = 48 MHz),
- * applied at start-up and on every alt change (full variant only). Owner
- * 2026-12-18: 48 MHz from the start; the IFCLK op can drop it to 30 MHz. */
-#ifndef IFCLK_DEFAULT
-#define IFCLK_DEFAULT 1
+/* IFCLK: there is no compile-time default any more. IFCONFIG is inherited
+ * (vendor 0xA3, 30 MHz) and never written at start-up or on alt changes: it is
+ * the FW3226's PCI clock (max 33 MHz) and the running FPGA image was built for
+ * it. The host picks the IFCLK per FPGA image at FPGA_BEGIN time
+ * (FX2FW_FPGA_SET_IFCLK) or with the IFCLK op while the FPGA is unconfigured.
+ * docs/handoff/fx2-own-firmware.md sections 5 and 7. */
+#ifdef IFCLK_DEFAULT
+#error "IFCLK_DEFAULT was removed: IFCLK is inherited; the host switches it at FPGA load"
 #endif
 
 /* 1: write I2CTL = 400 kHz at start. 0: keep the inherited rate (the vendor

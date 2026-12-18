@@ -50,4 +50,41 @@ static inline int pinnacle_cfg_request_forbidden(const uint8_t *req, int len)
     return 0;
 }
 
+/* Our own FX2 firmware (fx2fw/, docs/handoff/fx2-own-firmware.md section 5) speaks a different
+ * protocol on the same endpoints: [op] [tag] [args..], 2..64 bytes. Its requests go through
+ * this allow-list instead (pinnacle_fx2fw.c checks it before every send):
+ *
+ *   - only our opcodes (values as in fx2fw/include/fx2fw_proto.h; tests/test_fx2fw_client.c checks
+ *     they agree): f8 47 45 (both variants), 40-44, 50-52, 60-64 (full);
+ *   - I2C ops (50, 51): the 8-bit address in req[2] must be 0x4A/0x4B, 0x54/0x55 or 0xF0/0xF1, the
+ *     same allow-list as the firmware; 0xA0-0xAF (the boot EEPROM's block) and 0x10 never;
+ *   - everything the vendor guard above refuses stays refused (no opcode of ours collides with it,
+ *     so this only matters if someone edits the list).
+ *
+ * There is no EEPROM op in our protocol at all. Returns 1 = refuse. */
+static inline int pinnacle_fx2fw_request_forbidden(const uint8_t *req, int len)
+{
+    if (!req || len < 2 || len > 64)
+        return 1;
+    if (pinnacle_cfg_request_forbidden(req, len))
+        return 1;
+    switch (req[0]) {
+    case 0xf8: case 0x47: case 0x45:                       /* PROBE ECHO INFO */
+    case 0x40: case 0x41: case 0x42: case 0x43: case 0x44: /* PORT_READ PORT_WRITE LINE IFCLK FIFO_RESET */
+    case 0x52:                                             /* I2C_SPEED */
+    case 0x60: case 0x61: case 0x62: case 0x63: case 0x64: /* FPGA_BEGIN DATA END STATUS ABORT */
+        return 0;
+    case 0x50: case 0x51: {                                /* I2C_WRITE I2C_READ */
+        if (len < 3)
+            return 1;
+        uint8_t a = (uint8_t)(req[2] & 0xfe);
+        if ((a & 0xf0) == 0xa0 || a == 0x10)
+            return 1;
+        return !(a == 0x4a || a == 0x54 || a == 0xf0);
+    }
+    default:
+        return 1;
+    }
+}
+
 #endif /* PINNACLE_CFG_GUARD_H */

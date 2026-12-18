@@ -35,6 +35,7 @@
 #define BOARD_RENUMERATE        0
 #define BOARD_COLD_INIT         0    /* ports inherited, never initialised by us */
 #define BOARD_PWR_SENSE         0
+#define BOARD_HAS_PWR_PIN       0    /* no external-power sense: reported as n/a */
 /* Build-time descriptor patch (the host patches 0x006A/0x006B/0x0083/0x0084 per model anyway). */
 #define BOARD_DEFAULT_PID       0x0212
 #define BOARD_HS_ATTR           0x80
@@ -43,7 +44,10 @@
 /* FPGA passive-serial pins (fx2-vendor-firmware.md section 8): PD6 nCONFIG,
  * PD7 nSTATUS (in), PA0 CONF_DONE (in), PD4 DCLK, PD5 DATA0 (bit-bang). */
 #define FPGA_LOADER_UART1       0
-#define FPGA_OE_SETUP()         do { PD4 = 0; PD5 = 0; OED |= 0x30; } while (0)
+/* Single-bit writes (TRM 13.2/15: "writing a register bit writes the port
+ * latch"); whole-byte IOD writes go through the shadow (ports.c), which keeps
+ * PD4/PD5 in step here and always writes PD6 = 1 (BOARD_IOD_FORCE). */
+#define FPGA_OE_SETUP()         do { PD4 = 0; PD5 = 0; sh_iod &= (uint8_t)~0x30; OED |= 0x30; } while (0)
 #define FPGA_NCONFIG_LOW()      do { PD6 = 0; OED |= 0x40; } while (0)
 #define FPGA_NCONFIG_HIGH()     do { PD6 = 1; OED |= 0x40; } while (0)
 #define FPGA_NSTATUS()          (PD7)
@@ -61,6 +65,10 @@
  *       set; OE of PD4-PD6 only by the FPGA loader. */
 #define POLICY_IOA_WR  0x0A
 #define POLICY_IOD_WR  0x0F
+/* Bits forced to 1 in every whole-byte IOD write (shadow, ports.c): PD6 =
+ * nCONFIG, so a misread pin (TRM 13.2: IOx reads return pin levels) can never
+ * re-latch it low. Only fpga_begin drives it low, with a single-bit write. */
+#define BOARD_IOD_FORCE 0x40
 #define POLICY_OEA_WR  0x0A
 #define POLICY_OED_WR  0x0F
 #define POLICY_IOE_WR  0x00
@@ -86,12 +94,13 @@
 #define BOARD_TAKEOVER          0
 #define BOARD_RENUMERATE        1    /* blank FX2 boots from the C0 EEPROM: we DISCON/RENUM */
 #define BOARD_COLD_INIT         1    /* we own the port set-up, as the vendor TD_Init does */
-/* PC6 low -> DISCON, as the vendor image does (guess: external-power sense;
- * owner checking the board). -DDELUXE_PWR_SENSE=0 turns it off. */
+/* PC6 low -> DISCON, as the vendor image does. PC6 senses the external power
+ * brick through a resistor divider (owner 2026-12-18, to be confirmed with a meter). -DDELUXE_PWR_SENSE=0 turns it off. */
 #ifndef DELUXE_PWR_SENSE
 #define DELUXE_PWR_SENSE 1
 #endif
 #define BOARD_PWR_SENSE         DELUXE_PWR_SENSE
+#define BOARD_HAS_PWR_PIN       1    /* PC6, reported in PROBE/INFO flags even with DELUXE_PWR_SENSE=0 */
 #define BOARD_DEFAULT_PID       0x0206
 #define BOARD_HS_ATTR           0xC0 /* self-powered */
 #define BOARD_HS_POWER          0x00
@@ -109,8 +118,10 @@
  * (LSB first, CLKOUT/4), nSTATUS PE7 (guess), CONF_DONE PE6 (guess). */
 #define FPGA_LOADER_UART1       1
 #define FPGA_OE_SETUP()         do { } while (0)
-#define FPGA_NCONFIG_LOW()      do { IOE &= (unsigned char)~0x20; OEE |= 0x20; } while (0)
-#define FPGA_NCONFIG_HIGH()     do { IOE |= 0x20; OEE |= 0x20; } while (0)
+/* IOE is written only from its shadow (ports.c ports_ioe), and bit 5 of the
+ * shadow is changed only here (cold init: 0 = held). */
+#define FPGA_NCONFIG_LOW()      do { ports_ioe((uint8_t)(sh_ioe & (uint8_t)~0x20)); OEE |= 0x20; } while (0)
+#define FPGA_NCONFIG_HIGH()     do { ports_ioe((uint8_t)(sh_ioe | 0x20)); OEE |= 0x20; } while (0)
 #define FPGA_NSTATUS()          ((IOE & 0x80) != 0)
 #define FPGA_CONF_DONE()        ((IOE & 0x40) != 0)
 #define PWR_SENSE()             ((IOC & 0x40) != 0)
@@ -120,6 +131,7 @@
  * PA1 is not an output here (OEA = 0x88). Port E belongs to the loader. */
 #define POLICY_IOA_WR  0x08
 #define POLICY_IOD_WR  0xFF
+#define BOARD_IOD_FORCE 0x00 /* PD6 is a mode line here; nCONFIG is PE5 (IOE shadow) */
 #define POLICY_OEA_WR  0x08
 #define POLICY_OED_WR  0x00
 #define POLICY_IOE_WR  0x00

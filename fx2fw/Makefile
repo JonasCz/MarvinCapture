@@ -22,9 +22,9 @@ EXTRACT := ../scripts/re/fx2_desc_extract.py
 # Memory map (docs/handoff/fx2-own-firmware.md section 4). One map for both
 # boards, so every image fits the original FX2 of the Deluxe (CY7C68013-100AC, confirmed
 # from a board photo: 8 KB main RAM 0x0000-0x1FFF); mkimage.py fails the build otherwise.
-CODE_SIZE := 0x1C00
-XRAM_LOC  := 0x1C00
-XRAM_SIZE := 0x0400
+CODE_SIZE := 0x1E00
+XRAM_LOC  := 0x1E00
+XRAM_SIZE := 0x0200
 HOME_LOC  := 0x01D0
 
 ifeq ($(BOARD),marvin56)
@@ -38,7 +38,7 @@ $(error BOARD must be marvin56 or deluxe)
 endif
 ifeq ($(VARIANT),full)
 VFULL := 1
-SRCS := main.c usb.c ep1.c policy.c delay.c i2c.c fpga.c
+SRCS := main.c usb.c ep1.c policy.c delay.c i2c.c fpga.c ports.c
 else ifeq ($(VARIANT),minimal)
 VFULL := 0
 SRCS := main.c usb.c ep1.c policy.c delay.c
@@ -93,6 +93,13 @@ test: build/test_policy_0 build/test_policy_1 all
 	./build/test_policy_0
 	./build/test_policy_1
 	$(PYTHON) -I $(EXTRACT) $(EEPROM) --check --compare ../docs/datasheets/fx2-eeprom/ee500.bin
+	@# mkimage.py must refuse a non-empty XINIT (the start-up would write __XPAGE to SFR 0xA0 = IOC)
+	sed 's/00000000  l_XINIT/00000004  l_XINIT/' build/marvin56-full/fx2fw.map > build/neg_xinit.map
+	cp build/marvin56-full/fx2fw.mem build/neg_xinit.mem
+	! $(PYTHON) -I tools/mkimage.py build/marvin56-full/fx2fw.ihx --map build/neg_xinit.map --name neg \
+	  --code-size $(CODE_SIZE) --xram-loc $(XRAM_LOC) --xram-size $(XRAM_SIZE) \
+	  --bin build/neg.bin --c build/neg.c --h build/neg.h > build/neg_xinit.log
+	grep -q 'XINIT is 4 bytes' build/neg_xinit.log
 	$(PYTHON) -I tools/sim_test.py build/marvin56-full 0 full
 	$(PYTHON) -I tools/sim_test.py build/marvin56-minimal 0 minimal
 	$(PYTHON) -I tools/sim_test.py build/deluxe-full 1 full

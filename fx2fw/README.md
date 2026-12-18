@@ -15,7 +15,7 @@ Design, memory map, EP1 protocol (byte layouts), register values, load procedure
 make            # 4 images: build/{marvin56,deluxe}-{full,minimal}/
 make test       # host unit tests, descriptor + memory checks, static write audit, ucsim run of all four images
 make BOARD=deluxe VARIANT=minimal one
-make EXTRA_CFLAGS="-DIFCLK_DEFAULT=1 -DI2C_START_400K=1"   # build switches: src/config.h
+make EXTRA_CFLAGS="-DI2C_START_400K=1"   # build switches: src/config.h
 ```
 
 Requirements: sdcc 4.x (`sdcc`, `sdas8051`), python3, a host C compiler, `s51` (ucsim) for the simulator.
@@ -23,7 +23,8 @@ Requirements: sdcc 4.x (`sdcc`, `sdas8051`), python3, a host C compiler, `s51` (
 - `minimal`: descriptors, EP0, EP1 PROBE/ECHO/INFO. Writes no port, OE, IFCONFIG or I2C register on the
   500/700 (the Deluxe still needs its cold port set-up).
 - `full`: + port/line control under a safety policy, I2C to 0x4A/0x54/0xF0 only (never 0xA0-0xAF), FPGA
-  passive-serial loader, IFCLK 30/48 MHz.
+  passive-serial loader, IFCLK 30/48 MHz (never at start-up or on alt changes: only by the host while the
+  FPGA is unconfigured, 48 MHz only with the FW3226 held in PRST#).
 
 The descriptors come from `docs/datasheets/fx2-eeprom/ee700.bin` via `scripts/re/fx2_desc_extract.py`,
 which also verifies them in every built image. Licence: AGPL-3.0-or-later.

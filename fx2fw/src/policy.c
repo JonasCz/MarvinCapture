@@ -23,6 +23,8 @@ uint8_t pol_i2c_allowed(uint8_t addr8)
     return (uint8_t)(a == I2C_ALLOW_A || a == I2C_ALLOW_B || a == I2C_ALLOW_C);
 }
 
+/* Full-variant logic: not linked into the minimal images (the host test builds it all). */
+#if !defined(VARIANT_FULL) || VARIANT_FULL
 uint8_t pol_port_writable(uint8_t port)
 {
     switch (port) {
@@ -82,6 +84,8 @@ uint8_t pol_line(uint8_t line, uint8_t *port, uint8_t *bit)
     return FX2FW_ST_OK;
 }
 
+#endif
+
 uint8_t pol_alt_allowed(uint8_t alt, uint8_t high_speed, uint8_t alt_mask)
 {
     if (!high_speed)
@@ -91,6 +95,8 @@ uint8_t pol_alt_allowed(uint8_t alt, uint8_t high_speed, uint8_t alt_mask)
     return (uint8_t)((alt_mask >> alt) & 1);
 }
 
+/* Full-variant logic: not linked into the minimal images (the host test builds it all). */
+#if !defined(VARIANT_FULL) || VARIANT_FULL
 uint8_t pol_ifconfig(uint8_t sel, uint8_t *ifconfig)
 {
     uint8_t v = 0xA3; /* internal IFCLK, output on, sync slave FIFO (vendor 0xA3) */
@@ -103,6 +109,52 @@ uint8_t pol_ifconfig(uint8_t sel, uint8_t *ifconfig)
     *ifconfig = v;
     return FX2FW_ST_OK;
 }
+
+uint8_t pol_prst_held(uint8_t iod, uint8_t oed)
+{
+    return (uint8_t)(!(iod & LINE_PRST_BIT) && (oed & LINE_PRST_BIT));
+}
+
+uint8_t pol_prst_ok(uint8_t ifconfig, uint8_t iod, uint8_t oed)
+{
+    if (!(ifconfig & 0x40)) /* 3048MHZ = 0: 30 MHz */
+        return 1;
+    return pol_prst_held(iod, oed);
+}
+
+uint8_t pol_ifclk_check(uint8_t sel, uint8_t fpga_live, uint8_t iod, uint8_t oed, uint8_t *ifconfig)
+{
+    uint8_t v;
+    if (pol_ifconfig(sel, &v) != FX2FW_ST_OK)
+        return FX2FW_ST_BAD_ARG;
+    if (fpga_live)
+        return FX2FW_ST_STATE;
+    if (!pol_prst_ok(v, iod, oed))
+        return FX2FW_ST_REFUSED;
+    *ifconfig = v;
+    return FX2FW_ST_OK;
+}
+
+uint8_t pol_fpga_flags(uint8_t flags, uint8_t *sel)
+{
+    if (flags & (uint8_t)~FX2FW_FPGA_FLAGS_VALID)
+        return FX2FW_ST_BAD_ARG;
+    if (flags & FX2FW_FPGA_SET_IFCLK) {
+        *sel = (uint8_t)((flags >> FX2FW_FPGA_IFCLK_SHIFT) & FX2FW_IFCLK_VALID);
+    } else {
+        if (flags & (FX2FW_IFCLK_VALID << FX2FW_FPGA_IFCLK_SHIFT))
+            return FX2FW_ST_BAD_ARG; /* a selector without SET_IFCLK: host bug */
+        *sel = POL_IFCLK_KEEP;
+    }
+    return FX2FW_ST_OK;
+}
+
+uint8_t pol_iod_latch(uint8_t v)
+{
+    return (uint8_t)(v | BOARD_IOD_FORCE);
+}
+
+#endif
 
 uint8_t pol_req_len(uint8_t op, uint8_t len)
 {

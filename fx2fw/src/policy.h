@@ -45,6 +45,25 @@ uint8_t pol_alt_allowed(uint8_t alt, uint8_t high_speed, uint8_t alt_mask);
 /* IFCONFIG value for an IFCLK selector; FX2FW_ST_OK or FX2FW_ST_BAD_ARG. */
 uint8_t pol_ifconfig(uint8_t sel, uint8_t *ifconfig);
 
+/* 1 if PRST# (FW3226 PCI reset, PD2 on both boards) is held: latch low AND
+ * output enabled. iod = the IOD shadow latch (not a pin read), oed = OED. */
+uint8_t pol_prst_held(uint8_t iod, uint8_t oed);
+/* 1 if this IFCONFIG / PRST# combination is allowed: IFCLK is also the
+ * FW3226's PCI clock (max 33 MHz), so 48 MHz only with PRST# held. */
+uint8_t pol_prst_ok(uint8_t ifconfig, uint8_t iod, uint8_t oed);
+/* May IFCLK change to selector sel? fpga_live = 1 if the FPGA is (or may be)
+ * running a design (CONF_DONE high or a load active). Returns FX2FW_ST_OK
+ * (and *ifconfig), FX2FW_ST_BAD_ARG, FX2FW_ST_REFUSED (48 MHz with PRST#
+ * released) or FX2FW_ST_STATE (FPGA live). */
+uint8_t pol_ifclk_check(uint8_t sel, uint8_t fpga_live, uint8_t iod, uint8_t oed, uint8_t *ifconfig);
+/* FPGA_BEGIN flags: FX2FW_ST_OK / FX2FW_ST_BAD_ARG; *sel = IFCLK selector or
+ * POL_IFCLK_KEEP when FX2FW_FPGA_SET_IFCLK is not set. */
+#define POL_IFCLK_KEEP 0xFF
+uint8_t pol_fpga_flags(uint8_t flags, uint8_t *sel);
+
+/* Value actually latched by a whole-byte write of v to IOD (BOARD_IOD_FORCE). */
+uint8_t pol_iod_latch(uint8_t v);
+
 /* Length check for a request: FX2FW_ST_OK / FX2FW_ST_BAD_LEN / FX2FW_ST_UNKNOWN_OP. */
 uint8_t pol_req_len(uint8_t op, uint8_t len);
 

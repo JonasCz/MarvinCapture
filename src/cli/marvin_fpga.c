@@ -32,6 +32,8 @@
 #include "pinnacle_enum.h"
 #include "pinnacle_fpkt.h"
 #include "pinnacle_fx2ram.h"
+#include "pinnacle_fx2fw.h"
+#include "fx2fw_proto.h"
 #include "pinnacle_lock.h"
 #include "pinnacle_pciprobe.h"
 
@@ -176,6 +178,31 @@ static void usage(void)
 "                 the EEPROM is never written); a failed write or read-back leaves the 8051 held:\n"
 "                 replug. Refused without --yes\n"
 "      --chunk N       fx2-*: bytes per 0xA0 transfer (even, 2..4096, default 512)\n"
+"Our own FX2 firmware (fx2fw/, docs/handoff/fx2-own-firmware.md; RAM only, a replug restores the vendor's):\n"
+"  fw-desc-check [--minimal|--full] [--ihx FILE]\n"
+"                 read-only: the image's descriptors (PID / power patched from the device) against\n"
+"                 what the device returns for GET_DESCRIPTOR\n"
+"  fw-load [--minimal|--full] [--ihx FILE] [--alt N] [--no-guid] [--reload] --yes\n"
+"                 takeover: vendor probe, GUID read (--no-guid: not), descriptor compare (refused on\n"
+"                 a difference), hold / write / read back / release, SET_CONFIGURATION +\n"
+"                 SET_INTERFACE N (default 0), probe. Default: the embedded minimal image\n"
+"  fw-probe       which firmware runs (f8): the vendor's or ours, with our probe fields\n"
+"  fw-info        the host info block (GUID / PID / state stashed at the load)\n"
+"  fw-echo BYTE.. EP1 round trip\n"
+"  fw-ports       PORT_READ (IOA IOD OEA OED IOE OEE IOC)\n"
+"  fw-port-write PORT MASK VALUE [..]   hex triples; port 0 IOA 1 IOD 2 OEA 3 OED (policy: board.h)\n"
+"  fw-line LINE LEVEL                   LINE saa-ce|enc-rst|prst|codec-rst|fpga-blk|aux or 0-5,\n"
+"                                       LEVEL low|high|float\n"
+"  fw-ifclk 30|48 [--invert]            (48 only while PRST# is held; PRST# never released at 48)\n"
+"  fw-fifo-reset\n"
+"  fw-i2c-wr ADDR BYTE..  /  fw-i2c-rd ADDR N [WBYTE..]   ADDR 4a, 54 or f0 (8-bit), hex\n"
+"  fw-i2c-speed 100|400\n"
+"  fw-fpga-load IMAGE.rbf [--design X] [--ep2] [--clocks N] [--pulse US] [--force]\n"
+"                 lint gate as load; PRST# asserted, the image's IFCLK (dv 30 MHz, acap / aplay\n"
+"                 48 MHz), PS load, PRST# released only for dv. --design or the file name\n"
+"                 (dv*, acap*, aplay*, pinmon*, pciprobe*) gives the image\n"
+"  fw-fpga-status / fw-fpga-abort\n"
+"  fw-alt N       SET_INTERFACE N\n"
 "  parse RAWFILE [--dump N] [--out FILE] [--vcd FILE]\n"
 "                 offline: run a --raw file through the parser and print the counters (and the\n"
 "                 pin monitor's table; --vcd writes a whole trace found in it)\n"
@@ -236,6 +263,11 @@ typedef struct {
     /* fx2-verify / fx2-dump / fx2-load */
     int yes, have_range, expect_version;
     unsigned chunk, range_start, range_len;
+    /* fw-* (our own FX2 firmware) */
+    int fw_variant;               /* -1 default (minimal), 0 --minimal, 1 --full */
+    const char *ihx;
+    int no_guid, reload, use_ep2, invert, alt_given, have_clocks, have_pulse, desc_only;
+    unsigned clocks, pulse;
 } opts_t;
 
 static int parse_trig(const char *v, unsigned *mask);
@@ -269,7 +301,16 @@ static int parse_opts(int argc, char **argv, int i, opts_t *o, const char **pos,
             }
         } else if (!strcmp(a, "--force")) o->force = 1;
         else if (!strcmp(a, "--i2c")) o->i2c_only = 1;
-        else if (!strcmp(a, "--alt")) { NEEDV(); o->alt = atoi(v); }
+        else if (!strcmp(a, "--alt")) { NEEDV(); o->alt = atoi(v); o->alt_given = 1; }
+        else if (!strcmp(a, "--minimal")) o->fw_variant = 0;
+        else if (!strcmp(a, "--full")) o->fw_variant = 1;
+        else if (!strcmp(a, "--ihx")) { NEEDV(); o->ihx = v; }
+        else if (!strcmp(a, "--no-guid")) o->no_guid = 1;
+        else if (!strcmp(a, "--reload")) o->reload = 1;
+        else if (!strcmp(a, "--ep2")) o->use_ep2 = 1;
+        else if (!strcmp(a, "--invert")) o->invert = 1;
+        else if (!strcmp(a, "--clocks")) { NEEDV(); o->clocks = (unsigned)atoi(v); o->have_clocks = 1; }
+        else if (!strcmp(a, "--pulse")) { NEEDV(); o->pulse = (unsigned)atoi(v); o->have_pulse = 1; }
         else if (!strcmp(a, "--fsel")) { NEEDV(); o->fsel_pin = atoi(v); }
         else if (!strcmp(a, "--group")) { NEEDV(); o->group = (unsigned)atoi(v); }
         else if (!strcmp(a, "--div")) { NEEDV(); o->div = (unsigned)atoi(v); }
@@ -2480,6 +2521,407 @@ static int cmd_fx2_load(devctx_t *d, const opts_t *o, const char *file)
     return e == PINNACLE_FX2RAM_OK ? EXIT_OK : EXIT_CHECK;
 }
 
+/* ------------------------------------------------------------------ our own FX2 firmware (fw-*) */
+
+/* Like dev_open, but the device list is taken without the GUID probe: that probe sends vendor
+ * config ops (80 03 08) which our firmware answers UNKNOWN_OP, so every open would wait for
+ * pinnacle_cfg_xfer's stale-reply reads to time out. */
+static int fw_dev_open(devctx_t *d, const char *want)
+{
+    memset(d, 0, sizeof(*d));
+    pin_device_info_t devs[16];
+    char err[512];
+    int n = pin_devsel_list_quiet(devs, 16), idx = -1;
+    if (n > 16)
+        n = 16;
+    if (pin_devsel_pick(devs, n, PINNACLE_OUT_DV, want, &idx, err, sizeof(err)) != 0) {
+        fprintf(stderr, "error: %s\n", err);
+        return -1;
+    }
+    pinnacle_status_t st = pinnacle_lock_acquire(devs[idx].id, &d->lock);
+    if (st != PINNACLE_OK) {
+        fprintf(stderr, "error: the device %s is %s\n", devs[idx].id, st == PINNACLE_ERR_BUSY ? "in use" : "not lockable");
+        return -1;
+    }
+    if ((st = pinnacle_open_by_id(&d->dev, devs[idx].id)) != PINNACLE_OK) {
+        fprintf(stderr, "error: cannot open %s: %s\n", devs[idx].id, pinnacle_strerror(st));
+        pinnacle_lock_release(d->lock);
+        d->lock = NULL;
+        return -1;
+    }
+    d->open = 1;
+    fprintf(stderr, "Device: %s (%s)\n", d->dev.model ? d->dev.model->name : devs[idx].name, devs[idx].id);
+    return 0;
+}
+
+static const char *fw_board_name(int b)
+{
+    return b == PINNACLE_FX2FW_BOARD_MARVIN56 ? "500/510/700/710" : b == PINNACLE_FX2FW_BOARD_DELUXE ? "Deluxe" : "?";
+}
+
+static void fw_print_ports(const uint8_t *p)
+{
+    printf("Ports: IOA %02x IOD %02x OEA %02x OED %02x IOE %02x OEE %02x IOC %02x  (PRST# PD2 %s)\n", p[0], p[1],
+           p[2], p[3], p[4], p[5], p[6],
+           !(p[3] & 0x04) ? "not driven" : (p[1] & 0x04) ? "high = released" : "low = held");
+}
+
+static void fw_print_probe(const pinnacle_fx2fw_probe_t *p)
+{
+    printf("Firmware: ours (MCFW), protocol %u.%u, firmware %u.%u, %s, board %s\n", p->proto_major, p->proto_minor,
+           p->fw_major, p->fw_minor, p->variant ? "full" : "minimal", fw_board_name(p->board));
+    printf("  USB: %s speed, %s, configuration %u, alt %u (alt mask %02x)\n", (p->usb_flags & 1) ? "high" : "full",
+           (p->usb_flags & 2) ? "configured" : "not configured", p->config, p->alt, p->alt_mask);
+    printf("  features %02x, FPGA loader state %u, IFCONFIG %02x (%s MHz), I2CTL %02x (%s kHz), CPUCS %02x, REVID %02x\n",
+           p->features, p->fpga_state, p->ifconfig, (p->ifconfig & 0x40) ? "48" : "30", p->i2ctl,
+           (p->i2ctl & 0x01) ? "400" : "100", p->cpucs, p->revid);
+    if (p->ext_power >= 0)
+        printf("  external power supply: %s\n", p->ext_power ? "present" : "UNPLUGGED");
+}
+
+/* The image for fw-load / fw-desc-check: --ihx FILE, else the embedded one for the unit's board. */
+static pinnacle_fx2ram_image_t *fw_image(const devctx_t *d, const opts_t *o, int board, int *image_board)
+{
+    uint16_t code_end = board == PINNACLE_FX2FW_BOARD_DELUXE ? PINNACLE_FX2RAM_CODE_END_FX2 : PINNACLE_FX2RAM_CODE_END_LP;
+    (void)d;
+    pinnacle_fx2ram_image_t *img = pinnacle_fx2ram_image_new();
+    if (!img)
+        return NULL;
+    *image_board = PINNACLE_FX2FW_BOARD_UNKNOWN;
+    if (o->ihx) {
+        static char text[1 << 20];
+        long n = read_whole(o->ihx, (uint8_t *)text, sizeof(text) - 1);
+        char why[200] = "";
+        if (n < 0 || pinnacle_fx2ram_parse_ihx(text, (size_t)n, code_end, img, why, sizeof(why)) != PINNACLE_FX2RAM_OK) {
+            fprintf(stderr, "error: %s: %s\n", o->ihx, n < 0 ? "cannot read" : why);
+            free(img);
+            return NULL;
+        }
+        printf("Image: %s (Intel HEX, %u records; board not checked)\n", o->ihx, img->nrecords);
+        return img;
+    }
+    int variant = o->fw_variant < 0 ? PINNACLE_FX2FW_MINIMAL : o->fw_variant;
+    const pinnacle_fx2fw_blob_t *b = pinnacle_fx2fw_embedded(board, variant);
+    if (!b) {
+        fprintf(stderr, "error: no embedded %s image for the %s in this build (scripts/fx2fw-embed.sh), give --ihx "
+                "fx2fw/build/<board>-<variant>/fx2fw.ihx\n", variant ? "full" : "minimal", fw_board_name(board));
+        free(img);
+        return NULL;
+    }
+    if (pinnacle_fx2fw_image_from_blob(b, code_end, img) != PINNACLE_FX2FW_OK) {
+        fprintf(stderr, "error: the embedded image %s does not fit this unit's RAM\n", b->name);
+        free(img);
+        return NULL;
+    }
+    *image_board = b->board;
+    printf("Image: embedded %s (%u bytes)\n", b->name, (unsigned)b->len);
+    return img;
+}
+
+static int fw_takeover(devctx_t *d, const opts_t *o, int compare_only)
+{
+    int board = pinnacle_fx2fw_board_for_model(d->dev.model), image_board;
+    pinnacle_fx2ram_image_t *img = fw_image(d, o, board, &image_board);
+    if (!img)
+        return EXIT_USAGE;
+    pinnacle_fx2ram_t ram;
+    if (fx2_session(d, o, &ram) != 0) {
+        free(img);
+        return EXIT_DEVICE;
+    }
+    pinnacle_fx2fw_t c;
+    pinnacle_fx2fw_host_io_t hio;
+    pinnacle_fx2fw_attach(&c, &d->dev);
+    pinnacle_fx2fw_host_io(&hio, &d->dev);
+    pinnacle_fx2fw_takeover_opts_t to;
+    pinnacle_fx2fw_takeover_defaults(&to);
+    to.board = board;
+    to.image_board = image_board;
+    to.pid = d->dev.model ? d->dev.model->pid : 0;
+    to.read_guid = !o->no_guid;
+    to.want_alt = o->alt_given ? o->alt : 0;
+    to.compare_only = compare_only;
+    to.reload = o->reload;
+    if (!compare_only)
+        printf("Loading our FX2 firmware into RAM: this REPLACES the running FX2 firmware until the unit is\n"
+               "replugged (RAM only; the boot EEPROM is not written).\n");
+    pinnacle_fx2fw_takeover_report_t r;
+    pinnacle_fx2fw_err_t e = pinnacle_fx2fw_takeover(&c, &ram, &hio, img, &to, &r);
+    free(img);
+    if (r.vendor_before)
+        printf("Before: vendor firmware (f8 answers %02x)\n", r.vendor_version);
+    else if (r.ours_before)
+        printf("Before: our firmware already runs\n");
+    if (r.stage >= PINNACLE_FX2FW_STAGE_GUID && to.read_guid && r.vendor_before)
+        printf("GUID: %s%02x%02x%02x%02x%02x%02x%02x%02x\n", r.guid_ok ? "" : "(not read) ", r.guid[0], r.guid[1],
+               r.guid[2], r.guid[3], r.guid[4], r.guid[5], r.guid[6], r.guid[7]);
+    if (r.stage >= PINNACLE_FX2FW_STAGE_DESCRIPTORS && r.live_pid) {
+        printf("Device: PID %04x, %s speed, HS bmAttributes %02x bMaxPower %02x%s\n", r.live_pid,
+               r.high_speed ? "high" : "full", r.hs_attr, r.hs_power,
+               r.power_unexpected ? " (not the values expected for this model: used anyway)" : "");
+        printf("Descriptors: %s (%u bytes compared)\n", r.desc_ok ? "identical" : "DIFFERENT", r.desc_bytes);
+    }
+    if (r.stage >= PINNACLE_FX2FW_STAGE_LOAD && !compare_only && !r.ours_before) {
+        fx2_print_report(&r.load);
+        printf("CPUCS = 0 %s\n", r.load.released ? "written: our firmware runs from 0000" : "NOT written");
+    }
+    if (r.stage >= PINNACLE_FX2FW_STAGE_RESET_STATE && !r.reenumerating && !compare_only && !r.ours_before)
+        printf("SET_CONFIGURATION 1 + SET_INTERFACE %d: %s (%u stale EP1 replies drained)\n", to.want_alt,
+               r.reset_state_ok ? "OK" : "failed", r.drained);
+    if (r.probe_ok)
+        fw_print_probe(&r.probe);
+    if (r.msg[0])
+        printf("%s\n", r.msg);
+    printf("RESULT: %s\n", pinnacle_fx2fw_strerror(e));
+    if (e == PINNACLE_FX2FW_OK)
+        return EXIT_OK;
+    return e == PINNACLE_FX2FW_ERR_DESC || e == PINNACLE_FX2FW_ERR_MODEL ? EXIT_CHECK : EXIT_DEVICE;
+}
+
+static int fw_hex_list(const char **pos, int from, int npos, uint8_t *out, int max)
+{
+    int n = 0;
+    for (int k = from; k < npos; k++) {
+        unsigned v;
+        if (n >= max || parse_hex(pos[k], 0xff, &v)) {
+            fprintf(stderr, "error: %s is not a hex byte (or too many)\n", pos[k]);
+            return -1;
+        }
+        out[n++] = (uint8_t)v;
+    }
+    return n;
+}
+
+static int fw_result(pinnacle_fx2fw_t *c, pinnacle_fx2fw_err_t e)
+{
+    if (e == PINNACLE_FX2FW_OK)
+        return EXIT_OK;
+    if (e == PINNACLE_FX2FW_ERR_STATUS)
+        printf("The firmware answered %s\n", pinnacle_fx2fw_status_name(c->last_status));
+    else
+        printf("error: %s\n", pinnacle_fx2fw_strerror(e));
+    return e == PINNACLE_FX2FW_ERR_ARG || e == PINNACLE_FX2FW_ERR_REFUSED ? EXIT_USAGE : EXIT_DEVICE;
+}
+
+static void fw_progress(void *user, uint32_t done, uint32_t total)
+{
+    (void)user;
+    if (done == total || (done & 0x3fff) < 62)
+        fprintf(stderr, "\r  %u / %u bytes", (unsigned)done, (unsigned)total);
+    if (done == total)
+        fprintf(stderr, "\n");
+}
+
+static unsigned fw_design_by_name(const char *path)
+{
+    if (named_pinmon(path)) return 0xD;
+    if (named_prefix(path, "pciprobe")) return 0xE;
+    if (named_prefix(path, "aplay")) return 0x3;
+    if (named_prefix(path, "acap")) return 0x2;
+    if (named_prefix(path, "dv")) return 0x1;
+    return 0;
+}
+
+static int fw_fpga_load(devctx_t *d, pinnacle_fx2fw_t *c, opts_t *o)
+{
+    static uint8_t rbf[1 << 20];
+    long n = read_whole(o->image, rbf, sizeof(rbf));
+    if (n <= 0) {
+        fprintf(stderr, "error: cannot read %s (or larger than 1 MB)\n", o->image);
+        return EXIT_USAGE;
+    }
+    (void)d;
+    unsigned design = o->design;
+    int sel = pinnacle_fx2fw_ifclk_for_design(design);
+    printf("Design %x: IFCLK %s MHz, PRST# %s after the load\n", design, (sel & FX2FW_IFCLK_48MHZ) ? "48" : "30",
+           pinnacle_fx2fw_release_prst_for_design(design) ? "released" : "held");
+    pinnacle_fx2fw_fpga_t st;
+    pinnacle_fx2fw_err_t e = pinnacle_fx2fw_load_image(c, design, rbf, (uint32_t)n, o->use_ep2,
+                                                       (uint16_t)(o->have_pulse ? o->pulse : 50),
+                                                       (uint16_t)(o->have_clocks ? o->clocks : 300), fw_progress, NULL, &st);
+    printf("FPGA: state %u, nSTATUS %u, CONF_DONE %u, overrun %u, remaining %u, shifted %u\n", st.state, st.nstatus,
+           st.conf_done, st.overrun, (unsigned)st.remaining, (unsigned)st.shifted);
+    printf("RESULT: %s\n", e == PINNACLE_FX2FW_OK ? "OK" : e == PINNACLE_FX2FW_ERR_STATUS ?
+           pinnacle_fx2fw_status_name(c->last_status) : pinnacle_fx2fw_strerror(e));
+    return e == PINNACLE_FX2FW_OK ? EXIT_OK : EXIT_DEVICE;
+}
+
+static int fw_line_id(const char *s, unsigned *v)
+{
+    static const char *names[FX2FW_LINE_COUNT] = { "saa-ce", "enc-rst", "prst", "codec-rst", "fpga-blk", "aux" };
+    for (unsigned i = 0; i < FX2FW_LINE_COUNT; i++)
+        if (!strcmp(s, names[i])) {
+            *v = i;
+            return 0;
+        }
+    return parse_hex(s, FX2FW_LINE_COUNT - 1, v);
+}
+
+static int cmd_fw(const char *cmd, const char *device, opts_t *o, const char **pos, int npos)
+{
+    /* argument checks before the device is opened */
+    uint8_t bytes[64];
+    int nb = 0;
+    unsigned a = 0, b = 0;
+    int need_ours = 1;
+    if (!strcmp(cmd, "fw-load")) {
+        if (npos) { fprintf(stderr, "error: fw-load takes no arguments (--ihx FILE for a file)\n"); return EXIT_USAGE; }
+        if (!o->yes) {
+            fprintf(stderr, "fw-load replaces the running FX2 firmware in RAM until the unit is replugged\n"
+                    "(the boot EEPROM is not written). Add --yes to do it.\n");
+            return EXIT_USAGE;
+        }
+        if (o->alt_given && (o->alt < 0 || o->alt > 3)) { fprintf(stderr, "error: --alt 0..3\n"); return EXIT_USAGE; }
+        need_ours = 0;
+    } else if (!strcmp(cmd, "fw-desc-check") || !strcmp(cmd, "fw-probe")) {
+        if (npos) { fprintf(stderr, "error: %s takes no arguments\n", cmd); return EXIT_USAGE; }
+        need_ours = 0;
+    } else if (!strcmp(cmd, "fw-info") || !strcmp(cmd, "fw-ports") || !strcmp(cmd, "fw-fifo-reset") ||
+               !strcmp(cmd, "fw-fpga-status") || !strcmp(cmd, "fw-fpga-abort")) {
+        if (npos) { fprintf(stderr, "error: %s takes no arguments\n", cmd); return EXIT_USAGE; }
+    } else if (!strcmp(cmd, "fw-echo")) {
+        if ((nb = fw_hex_list(pos, 0, npos, bytes, 61)) < 0) return EXIT_USAGE;
+    } else if (!strcmp(cmd, "fw-port-write")) {
+        if (npos < 3 || npos % 3 || npos > 60) { fprintf(stderr, "error: fw-port-write PORT MASK VALUE [..] (hex)\n"); return EXIT_USAGE; }
+        if ((nb = fw_hex_list(pos, 0, npos, bytes, 60)) < 0) return EXIT_USAGE;
+    } else if (!strcmp(cmd, "fw-line")) {
+        if (npos != 2 || fw_line_id(pos[0], &a)) { fprintf(stderr, "error: fw-line LINE LEVEL\n"); return EXIT_USAGE; }
+        if (!strcmp(pos[1], "low") || !strcmp(pos[1], "0")) b = FX2FW_LEVEL_LOW;
+        else if (!strcmp(pos[1], "high") || !strcmp(pos[1], "1")) b = FX2FW_LEVEL_HIGH;
+        else if (!strcmp(pos[1], "float") || !strcmp(pos[1], "2")) b = FX2FW_LEVEL_FLOAT;
+        else { fprintf(stderr, "error: LEVEL low|high|float\n"); return EXIT_USAGE; }
+    } else if (!strcmp(cmd, "fw-ifclk")) {
+        if (npos != 1 || (strcmp(pos[0], "30") && strcmp(pos[0], "48"))) { fprintf(stderr, "error: fw-ifclk 30|48 [--invert]\n"); return EXIT_USAGE; }
+        a = (!strcmp(pos[0], "48") ? FX2FW_IFCLK_48MHZ : 0) | (o->invert ? FX2FW_IFCLK_INVERT : 0);
+    } else if (!strcmp(cmd, "fw-i2c-wr")) {
+        if (npos < 1 || parse_hex(pos[0], 0xff, &a) || (nb = fw_hex_list(pos, 1, npos, bytes, 61)) < 0) {
+            fprintf(stderr, "error: fw-i2c-wr ADDR BYTE.. (hex)\n");
+            return EXIT_USAGE;
+        }
+    } else if (!strcmp(cmd, "fw-i2c-rd")) {
+        if (npos < 2 || parse_hex(pos[0], 0xff, &a) || parse_hex(pos[1], 61, &b) || !b ||
+            (nb = fw_hex_list(pos, 2, npos, bytes, 8)) < 0) {
+            fprintf(stderr, "error: fw-i2c-rd ADDR N [WBYTE..] (hex, N 1..3d, up to 8 bytes written)\n");
+            return EXIT_USAGE;
+        }
+    } else if (!strcmp(cmd, "fw-i2c-speed")) {
+        if (npos != 1 || (strcmp(pos[0], "100") && strcmp(pos[0], "400"))) { fprintf(stderr, "error: fw-i2c-speed 100|400\n"); return EXIT_USAGE; }
+        a = !strcmp(pos[0], "400");
+    } else if (!strcmp(cmd, "fw-alt")) {
+        if (npos != 1 || parse_hex(pos[0], 3, &a)) { fprintf(stderr, "error: fw-alt N (0..3)\n"); return EXIT_USAGE; }
+    } else if (!strcmp(cmd, "fw-fpga-load")) {
+        if (npos != 1) { fprintf(stderr, "error: fw-fpga-load IMAGE.rbf\n"); return EXIT_USAGE; }
+        o->image = pos[0];
+        if (!o->design)
+            o->design = fw_design_by_name(o->image);
+        if (!o->design)
+            fprintf(stderr, "Design unknown (no --design, no known file name): IFCLK 30 MHz, PRST# held\n");
+        if (lint_report(o, o->design == PIN_FPKT_DESIGN_PINMON) != 0)
+            return EXIT_USAGE;
+        if (o->design == PIN_FPKT_DESIGN_TEST && pciprobe_lint_ok(o->image) != 0)
+            return EXIT_USAGE;
+    } else {
+        fprintf(stderr, "error: unknown command %s (--help)\n", cmd);
+        return EXIT_USAGE;
+    }
+
+    devctx_t d;
+    if (fw_dev_open(&d, device) != 0)
+        return EXIT_DEVICE;
+    int code = EXIT_OK;
+    pinnacle_fx2fw_t c;
+    pinnacle_fx2fw_attach(&c, &d.dev);
+    pinnacle_fx2fw_probe_t p;
+    if (!strcmp(cmd, "fw-load") || !strcmp(cmd, "fw-desc-check")) {
+        code = fw_takeover(&d, o, cmd[3] == 'd');
+        dev_close(&d);
+        return code;
+    }
+    pinnacle_fx2fw_drain(&c, 20, 8);
+    pinnacle_fx2fw_err_t e = pinnacle_fx2fw_probe(&c, 150, &p);
+    if (!strcmp(cmd, "fw-probe")) {
+        if (e == PINNACLE_FX2FW_OK)
+            fw_print_probe(&p);
+        else if (e == PINNACLE_FX2FW_ERR_VENDOR)
+            printf("Firmware: vendor (f8 answers %02x)\n", p.vendor_version);
+        else
+            printf("Firmware: no answer to f8 (%s)\n", pinnacle_fx2fw_strerror(e));
+        dev_close(&d);
+        return e == PINNACLE_FX2FW_OK || e == PINNACLE_FX2FW_ERR_VENDOR ? EXIT_OK : EXIT_DEVICE;
+    }
+    if (need_ours && e != PINNACLE_FX2FW_OK) {
+        fprintf(stderr, "error: our firmware does not run on this unit (%s): MarvinFpgaTool fw-load --yes first\n",
+                pinnacle_fx2fw_strerror(e));
+        dev_close(&d);
+        return EXIT_DEVICE;
+    }
+    uint8_t buf[64], ports[7];
+    if (!strcmp(cmd, "fw-info")) {
+        e = pinnacle_fx2fw_info(&c, buf);
+        if (!e) {
+            int ok = !memcmp(buf, FX2FW_INFO_MAGIC, 4);
+            printf("Info block: %s, version %u, flags %02x, configuration %u, alt %u at load time\n",
+                   ok ? "MCIB" : "not filled in", buf[FX2FW_INFO_OFF_VERSION], buf[FX2FW_INFO_OFF_FLAGS],
+                   buf[FX2FW_INFO_OFF_CONFIG], buf[FX2FW_INFO_OFF_ALT]);
+            const uint8_t *g = buf + FX2FW_INFO_OFF_GUID;
+            printf("GUID: %02x%02x%02x%02x%02x%02x%02x%02x, PID %04x\n", g[0], g[1], g[2], g[3], g[4], g[5], g[6],
+                   g[7], buf[FX2FW_INFO_OFF_PID] | buf[FX2FW_INFO_OFF_PID + 1] << 8);
+        }
+    } else if (!strcmp(cmd, "fw-echo")) {
+        e = pinnacle_fx2fw_echo(&c, bytes, nb, buf);
+        if (!e)
+            printf("Echo: %d bytes back, identical\n", nb);
+    } else if (!strcmp(cmd, "fw-ports")) {
+        if (!(e = pinnacle_fx2fw_port_read(&c, ports)))
+            fw_print_ports(ports);
+    } else if (!strcmp(cmd, "fw-port-write")) {
+        if (!(e = pinnacle_fx2fw_port_write(&c, bytes, nb / 3, ports)))
+            fw_print_ports(ports);
+    } else if (!strcmp(cmd, "fw-line")) {
+        if (!(e = pinnacle_fx2fw_line(&c, (uint8_t)a, (uint8_t)b, ports)))
+            fw_print_ports(ports);
+    } else if (!strcmp(cmd, "fw-ifclk")) {
+        uint8_t ifc;
+        if (!(e = pinnacle_fx2fw_ifclk(&c, (uint8_t)a, &ifc)))
+            printf("IFCONFIG %02x (%s MHz%s)\n", ifc, (ifc & 0x40) ? "48" : "30", (ifc & 0x10) ? ", inverted" : "");
+    } else if (!strcmp(cmd, "fw-fifo-reset")) {
+        e = pinnacle_fx2fw_fifo_reset(&c);
+    } else if (!strcmp(cmd, "fw-i2c-wr")) {
+        int acked = 0;
+        e = pinnacle_fx2fw_i2c_write(&c, (uint8_t)a, bytes, nb, &acked);
+        printf("I2C %02x: %d of %d bytes acknowledged\n", a, acked, nb);
+    } else if (!strcmp(cmd, "fw-i2c-rd")) {
+        if (!(e = pinnacle_fx2fw_i2c_read(&c, (uint8_t)a, bytes, nb, buf, (int)b))) {
+            printf("I2C %02x:", a);
+            for (unsigned k = 0; k < b; k++)
+                printf(" %02x", buf[k]);
+            printf("\n");
+        }
+    } else if (!strcmp(cmd, "fw-i2c-speed")) {
+        uint8_t i2ctl;
+        if (!(e = pinnacle_fx2fw_i2c_speed(&c, (int)a, &i2ctl)))
+            printf("I2CTL %02x\n", i2ctl);
+    } else if (!strcmp(cmd, "fw-fpga-status")) {
+        pinnacle_fx2fw_fpga_t st;
+        if (!(e = pinnacle_fx2fw_fpga_status(&c, &st)))
+            printf("FPGA: state %u, nSTATUS %u, CONF_DONE %u, overrun %u, remaining %u, shifted %u\n", st.state,
+                   st.nstatus, st.conf_done, st.overrun, (unsigned)st.remaining, (unsigned)st.shifted);
+    } else if (!strcmp(cmd, "fw-fpga-abort")) {
+        e = pinnacle_fx2fw_fpga_abort(&c);
+    } else if (!strcmp(cmd, "fw-alt")) {
+        int rc = libusb_set_interface_alt_setting(d.dev.handle, PINNACLE_INTERFACE_NUM, (int)a);
+        printf("SET_INTERFACE %u: %s\n", a, rc ? libusb_error_name(rc) : "OK");
+        e = rc ? PINNACLE_FX2FW_ERR_IO : PINNACLE_FX2FW_OK;
+    } else if (!strcmp(cmd, "fw-fpga-load")) {
+        code = fw_fpga_load(&d, &c, o);
+        dev_close(&d);
+        return code;
+    }
+    code = fw_result(&c, e);
+    dev_close(&d);
+    return code;
+}
+
 /* ------------------------------------------------------------------ main */
 
 int main(int argc, char **argv)
@@ -2514,6 +2956,7 @@ int main(int argc, char **argv)
     o.trig_mask = 1;
     o.post = 384;
     o.expect_version = -1;
+    o.fw_variant = -1;
     const char *pos[64];
     int npos = 0;
     /* -d and --debug may also come after the command */
@@ -2544,6 +2987,9 @@ int main(int argc, char **argv)
         if (npos != 1) { fprintf(stderr, "error: parse RAWFILE\n"); return EXIT_USAGE; }
         return cmd_parse(pos[0], &o);
     }
+
+    if (!strncmp(cmd, "fw-", 3))
+        return cmd_fw(cmd, device, &o, pos, npos);
 
     int is_load = !strcmp(cmd, "load"), is_rd = !strcmp(cmd, "rd"), is_wr = !strcmp(cmd, "wr");
     unsigned reg = 0, n = 1;

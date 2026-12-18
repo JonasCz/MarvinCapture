@@ -158,3 +158,24 @@ add_test(NAME pinnacle_1394_vendor COMMAND test_p1394_vendor)
 add_executable(test_p1394_tunnel test_p1394_tunnel.c p1394_ohci_model.c)
 target_link_libraries(test_p1394_tunnel PRIVATE pinnacle_core)
 add_test(NAME pinnacle_1394_tunnel COMMAND test_p1394_tunnel)
+
+# pinnacle_fx2fw: the host side of our own FX2 firmware (docs/handoff/fx2-own-firmware.md): EP1
+# client against a fake device that answers as the firmware does, its refuse decisions taken by the
+# firmware's own fx2fw/src/policy.c, built once per board; the host policy mirror against board.h;
+# the takeover against a fake FX2 with the real ee700.bin / ee500.bin descriptors (and the embedded
+# images); the 1394 tunnel's I2C binding.
+foreach(_fx2fw_board 0 1)
+    add_executable(test_fx2fw_client_b${_fx2fw_board} test_fx2fw_client.c ${CMAKE_SOURCE_DIR}/fx2fw/src/policy.c)
+    target_link_libraries(test_fx2fw_client_b${_fx2fw_board} PRIVATE pinnacle_core)
+    target_include_directories(test_fx2fw_client_b${_fx2fw_board} PRIVATE ${CMAKE_SOURCE_DIR}/fx2fw/src)
+    target_compile_definitions(test_fx2fw_client_b${_fx2fw_board} PRIVATE BOARD=${_fx2fw_board}
+        FX2RAM_EEPROM_DIR="${CMAKE_SOURCE_DIR}/docs/datasheets/fx2-eeprom")
+    add_test(NAME pinnacle_fx2fw_client_b${_fx2fw_board} COMMAND test_fx2fw_client_b${_fx2fw_board})
+endforeach()
+
+# The committed own-FX2-firmware images (src/core/fx2fw_images) are what fx2fw/ builds now (sdcc 4.6;
+# skipped without it). scripts/fx2fw-embed.sh regenerates them.
+if(NOT WIN32)
+    add_test(NAME fx2fw_images_current COMMAND bash ${CMAKE_SOURCE_DIR}/scripts/fx2fw-embed.sh --check)
+    set_tests_properties(fx2fw_images_current PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
+endif()

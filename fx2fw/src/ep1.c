@@ -40,18 +40,6 @@ static uint8_t port_get(uint8_t id)
     }
 }
 
-/* Only reached for bits the policy allows (pol_port_write_check). */
-static void port_set(uint8_t id, uint8_t v)
-{
-    switch (id) {
-    case PORT_IOA: IOA = v; break;
-    case PORT_IOD: IOD = v; break;
-    case PORT_OEA: OEA = v; break;
-    case PORT_OED: OED = v; break;
-    default: break;
-    }
-}
-
 static void put_ports(void)
 {
     uint8_t i;
@@ -60,17 +48,32 @@ static void put_ports(void)
     rep_len = 3 + PORT_COUNT;
 }
 
+/* Whole-byte writes go through the latch shadows (ports.c), never from a pin
+ * read. Interlock: while IFCLK is 48 MHz the result must keep PRST# held. */
 static uint8_t op_port_write(uint8_t len)
 {
-    uint8_t n = req[2], i, st;
+    uint8_t n = req[2], i, st, iod, oed;
     if (n == 0 || len != (uint8_t)(3 + 3 * n))
         return FX2FW_ST_BAD_LEN;
     st = pol_port_write_check(&req[3], n);
     if (st != FX2FW_ST_OK)
         return st;
+    /* dry run of IOD/OED for the PRST# interlock (all-or-nothing) */
+    iod = sh_iod;
+    oed = OED;
     for (i = 0; i < n; i++) {
         uint8_t id = req[3 + 3 * i];
-        port_set(id, pol_port_apply(port_get(id), req[4 + 3 * i], req[5 + 3 * i]));
+        if (id == PORT_IOD)
+            iod = pol_iod_latch(pol_port_apply(iod, req[4 + 3 * i], req[5 + 3 * i]));
+        else if (id == PORT_OED)
+            oed = pol_port_apply(oed, req[4 + 3 * i], req[5 + 3 * i]);
+    }
+    if (!pol_prst_ok(IFCONFIG, iod, oed))
+        return FX2FW_ST_REFUSED;
+    for (i = 0; i < n; i++) {
+        uint8_t id = req[3 + 3 * i];
+        if (req[4 + 3 * i]) /* mask 0 (also the ports no host may write): no write */
+            ports_write(id, pol_port_apply(ports_latch(id), req[4 + 3 * i], req[5 + 3 * i]));
     }
     put_ports();
     return FX2FW_ST_OK;
@@ -78,27 +81,50 @@ static uint8_t op_port_write(uint8_t len)
 
 static uint8_t op_line(void)
 {
-    uint8_t port, bit, oe, st, level = req[3];
+    uint8_t port, bit, oe, st, lat, oev, level = req[3];
     st = pol_line(req[2], &port, &bit);
     if (st != FX2FW_ST_OK)
         return st;
     if (level > FX2FW_LEVEL_FLOAT)
         return FX2FW_ST_BAD_ARG;
     oe = (port == PORT_IOA) ? PORT_OEA : PORT_OED;
+    oev = ports_latch(oe);
     /* changing the OE bit needs the OE policy; driving an already-enabled output does not */
-    if ((level == FX2FW_LEVEL_FLOAT || !(port_get(oe) & bit)) && !(pol_port_writable(oe) & bit))
+    if ((level == FX2FW_LEVEL_FLOAT || !(oev & bit)) && !(pol_port_writable(oe) & bit))
         return FX2FW_ST_REFUSED;
+    lat = ports_latch(port);
     if (level == FX2FW_LEVEL_FLOAT) {
-        port_set(oe, (uint8_t)(port_get(oe) & (uint8_t)~bit));
+        oev &= (uint8_t)~bit;
     } else {
-        /* latch first, then enable the driver: no glitch to the other level */
-        port_set(port, pol_port_apply(port_get(port), bit, level ? bit : 0));
-        port_set(oe, (uint8_t)(port_get(oe) | bit));
+        lat = pol_port_apply(lat, bit, level ? bit : 0);
+        oev |= bit;
     }
+    if (port == PORT_IOD && !pol_prst_ok(IFCONFIG, pol_iod_latch(lat), oev))
+        return FX2FW_ST_REFUSED; /* would release PRST# at 48 MHz */
+    /* latch first, then the driver: no glitch to the other level */
+    if (level != FX2FW_LEVEL_FLOAT)
+        ports_write(port, lat);
+    ports_write(oe, oev);
     put_ports();
     return FX2FW_ST_OK;
 }
 #endif
+
+/* FX2FW_USBF_*: speed, configured, external-power sense (Deluxe PC6, owner
+ * 2026-12-18: senses the power brick through a divider; reported whatever
+ * DELUXE_PWR_SENSE says about the disconnect). */
+static uint8_t usb_flags(void)
+{
+    uint8_t f = usb_high_speed() ? FX2FW_USBF_HIGH_SPEED : 0;
+    if (usb_config)
+        f |= FX2FW_USBF_CONFIGURED;
+#if BOARD_HAS_PWR_PIN
+    f |= FX2FW_USBF_PWR_SENSE;
+    if (PWR_SENSE())
+        f |= FX2FW_USBF_EXT_POWER;
+#endif
+    return f;
+}
 
 static void op_probe(void)
 {
@@ -113,12 +139,13 @@ static void op_probe(void)
     d[7] = FW_VERSION_MINOR;
     d[8] = VARIANT_FULL ? FX2FW_VARIANT_FULL : FX2FW_VARIANT_MINIMAL;
     d[9] = BOARD_NAME_ID;
-    d[10] = (uint8_t)(usb_high_speed() | (usb_config ? 0x02 : 0));
+    d[10] = usb_flags();
     d[11] = usb_config;
     d[12] = usb_alt;
     d[13] = ALT_MASK;
 #if VARIANT_FULL
-    d[14] = FX2FW_FEAT_PORTS | FX2FW_FEAT_I2C | FX2FW_FEAT_FPGA | FX2FW_FEAT_IFCLK;
+    d[14] = FX2FW_FEAT_PORTS | FX2FW_FEAT_I2C | FX2FW_FEAT_FPGA | FX2FW_FEAT_IFCLK |
+            FX2FW_FEAT_IFCLK_AT_LOAD;
     d[15] = fpga_state;
 #else
     d[14] = 0;
@@ -151,7 +178,7 @@ static uint8_t dispatch(uint8_t len)
     case FX2FW_OP_INFO:
         for (i = 0; i < FX2FW_INFO_LEN; i++)
             rep[3 + i] = fx2fw_info[i];
-        rep_len = 3 + FX2FW_INFO_LEN;
+        rep_len = 3 + FX2FW_INFO_LEN; /* the block as the host wrote it; power state: PROBE */
         return FX2FW_ST_OK;
 #if VARIANT_FULL
     case FX2FW_OP_PORT_READ:

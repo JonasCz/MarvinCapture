@@ -16,6 +16,11 @@
  * host loads the FPGA. */
 static void board_cold_init(void)
 {
+    /* nCONFIG (PE5) low first: IFCONFIG is written below only while the FPGA
+     * is held unconfigured (a reload over a running image may find it
+     * configured); the vendor TD_Init wrote IFCONFIG before. */
+    IOE = 0;
+    OEE = BOARD_OEE;
     PA3 = 1;
     PD0 = 0;
     PD1 = 0;
@@ -27,8 +32,6 @@ static void board_cold_init(void)
     OEB = 0;
     OEC = BOARD_OEC;
     OED = BOARD_OED;
-    IOE = 0;
-    OEE = BOARD_OEE;
     SCON1 = 0x20;
     PD0 = 1;
     PD1 = 1;
@@ -50,6 +53,9 @@ void fw_main(void)
 #if BOARD_COLD_INIT
     board_cold_init();
 #endif
+#if VARIANT_FULL
+    ports_init();  /* latch shadows from the inherited (or cold-init) values */
+#endif
 #if VARIANT_FULL && I2C_START_400K
     I2CTL = bm400KHZ;
 #endif
@@ -64,7 +70,7 @@ void fw_main(void)
         fpga_poll();
 #endif
 #if BOARD_PWR_SENSE
-        /* no external power -> leave the bus, as the vendor does (PC6, guess) */
+        /* no external power (PC6 low: brick sense via a divider, owner 2026-12-18) -> leave the bus, as the vendor does */
         if (PWR_SENSE())
             USBCS &= (uint8_t)~0x08;
         else

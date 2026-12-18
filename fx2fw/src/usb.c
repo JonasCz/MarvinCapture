@@ -26,7 +26,6 @@
 
 __data uint8_t usb_config;
 __data uint8_t usb_alt;
-__data uint8_t ifclk_sel = IFCLK_DEFAULT;
 static __data uint8_t remote_wakeup;
 volatile __data uint8_t usb_ev; /* global only so the simulator test can inject events */
 
@@ -102,34 +101,32 @@ void usb_fifo_reset(void)
 }
 
 #if VARIANT_FULL
-/* Switch IFCONFIG with the FIFOs held. The TRM gives no glitch-free procedure
- * for the internal 30/48 MHz IFCLK mux (15.5.2, Figure 15-1), so: NAKALL (the
- * host side is NAKed), write, sync delay; the caller then runs a FIFORESET
- * sequence, which also releases NAKALL. Skipped when nothing changes. A runt
- * IFCLK pulse on the pin is still possible: the FPGA must not be mid-transfer
- * (host: streams stopped; our images treat a clock change like a reset). */
-static uint8_t ifclk_write(uint8_t sel)
+/* The only IFCONFIG write outside the Deluxe cold init (static_check.py).
+ * Never called at start-up or on alt changes (IFCONFIG is inherited: IFCLK is
+ * the FW3226's PCI clock and the running FPGA image's clock). Callers: the
+ * IFCLK op (FPGA unconfigured) and fpga_begin (nCONFIG low), so nothing
+ * clocked by IFCLK is running. The TRM gives no glitch-free procedure for the
+ * internal 30/48 MHz mux (15.5.2), hence: NAKALL, write, FIFORESET sequence
+ * (releases NAKALL, re-arms OUT). Skipped when nothing changes. */
+void usb_ifconfig_write(uint8_t ifc)
 {
-    uint8_t ifc;
-    if (pol_ifconfig(sel, &ifc) != FX2FW_ST_OK)
-        return 0;
     if (IFCONFIG == ifc)
-        return 0;
+        return;
     FIFORESET = bmNAKALL; SYNCDELAY;
     IFCONFIG = ifc; SYNCDELAY;
-    return 1;
+    usb_fifo_reset();
 }
 
-/* EP1 IFCLK op: store the selector, switch now, reset/re-arm the FIFOs. */
+/* EP1 IFCLK op: only while the FPGA is unconfigured (CONF_DONE low, no load
+ * active); 48 MHz only with PRST# held (policy.c). */
 uint8_t usb_set_ifclk(uint8_t sel)
 {
-    uint8_t ifc;
-    if (pol_ifconfig(sel, &ifc) != FX2FW_ST_OK)
-        return FX2FW_ST_BAD_ARG;
-    ifclk_sel = sel;
-    if (ifclk_write(sel))
-        usb_fifo_reset();
-    return FX2FW_ST_OK;
+    uint8_t ifc = 0, st;
+    st = pol_ifclk_check(sel, (uint8_t)(FPGA_CONF_DONE() || fpga_state == FX2FW_FPGA_ACTIVE),
+                         sh_iod, OED, &ifc);
+    if (st == FX2FW_ST_OK)
+        usb_ifconfig_write(ifc);
+    return st;
 }
 #endif
 
@@ -144,9 +141,19 @@ static void fifocfg_manual(void)
 #if BOARD == BOARD_DELUXE && DELUXE_ALT_LINES
 static void deluxe_alt_lines(uint8_t alt)
 {
+#if VARIANT_FULL
+    /* through the IOD shadow, so a later host IOD write keeps the pattern */
+    uint8_t v = (uint8_t)(sh_iod & 0x8F);
+    if (alt <= 1)
+        v |= 0x20;
+    if (alt != 1)
+        v |= 0x40;
+    ports_write(PORT_IOD, v);
+#else
     PD4 = 0;
     PD5 = (alt <= 1) ? 1 : 0;
     PD6 = (alt != 1) ? 1 : 0;
+#endif
 }
 #endif
 
@@ -156,10 +163,7 @@ static void deluxe_alt_lines(uint8_t alt)
 static void apply_alt(uint8_t alt)
 {
     usb_alt = alt;
-    fifocfg_manual();
-#if VARIANT_FULL
-    (void)ifclk_write(ifclk_sel); /* every alt below ends with a FIFORESET sequence */
-#endif
+    fifocfg_manual(); /* IFCONFIG: never written here (inherited) */
     switch (alt) {
     case 1:
         EP2CFG = 0xA2; SYNCDELAY; EP4CFG = 0xE0; SYNCDELAY;
@@ -396,11 +400,7 @@ void usb_start(void)
             alt = 0;
     }
 #endif
-#if VARIANT_FULL
-    /* IFCLK from the start (owner 2026-12-18: 48 MHz default); NAKALL until
-     * the FIFORESET inside apply_alt. Minimal: IFCONFIG never written. */
-    (void)ifclk_write(ifclk_sel);
-#endif
+    /* IFCONFIG is not written (inherited; see usb_ifconfig_write). */
     apply_alt(alt);         /* FIFORESET included; data toggles untouched */
     desc_speed(usb_high_speed());
 
@@ -408,9 +408,11 @@ void usb_start(void)
      * a SETUP that arrived while the 8051 was held: it is still waiting. */
     irq = USBIRQ;
     EXIF &= (uint8_t)~bmEXIF_USBINT;
-    USBIRQ = 0xFF;
+    USBIRQ = irq;           /* clear what was read: a request arriving now stays pending */
     EPIRQ = 0xFF;
     usb_ev = (irq & bmSUDAV) ? EV_SUDAV : 0;
+    if (SETUPDAT[1] == 0xA0)
+        usb_ev = 0;         /* the core's own loader request (the one that started us): not ours */
     EPIE = 0;
     USBIE = bmSUDAV | bmSUSP | bmURES | bmHSGRANT;
 #if BOARD_RENUMERATE

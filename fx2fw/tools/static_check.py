@@ -10,6 +10,9 @@ function. Fails if a write appears outside the modules allowed to make it:
   full             : nCONFIG (PD6 on the 500/700, IOE on the Deluxe) only in fpga;
                      I2CS/I2DAT only in i2c; whole-port writes only in ep1
                      (policy-checked), fpga and main (Deluxe cold init)
+                     -- now: IOA/IOD/IOE whole-byte writes only from the latch
+                     shadow (ports.c), IFCONFIG only in usb_ifconfig_write;
+                     i2c_read reads the last byte right after STOP (TRM 13.5.4)
 
 Usage: static_check.py BUILD_DIR BOARD(0|1) VARIANT(full|minimal) [-v]
 """
@@ -52,6 +55,31 @@ def scan(path):
             yield func, tgt, s
 
 
+def i2c_last_read_check(path):
+    """S3 (TRM 13.5.4 step 14): in _i2c_read the last byte must be read from
+    I2DAT in the instruction right after the STOP write (only the DPTR load in
+    between). Returns a list of problems."""
+    ins = []
+    func = '?'
+    for ln in open(path):
+        s = ln.split(';')[0].strip()
+        m = re.match(r'^(_\w+):$', s)
+        if m:
+            func = m.group(1)
+            continue
+        if s and not s.endswith('$:') and func == '_i2c_read':
+            ins.append(re.sub(r'\s+', ' ', s))
+    stops = [i for i in range(3, len(ins))
+             if ins[i] == 'movx @dptr,a' and ins[i - 1] in ('orl acc,#0x40', 'orl a,#0x40')
+             and ins[i - 3] == 'mov dptr,#_I2CS']
+    if len(stops) != 1:
+        return [f'i2c_read: expected one STOP write, found {len(stops)}']
+    i = stops[0]
+    if ins[i + 1:i + 3] != ['mov dptr,#_I2DAT', 'movx a,@dptr']:
+        return [f'i2c_read: last I2DAT read not right after STOP: {ins[i + 1:i + 4]}']
+    return []
+
+
 def main():
     d, board, variant = sys.argv[1], int(sys.argv[2]), sys.argv[3]
     verbose = '-v' in sys.argv
@@ -78,17 +106,25 @@ def main():
                 ok = mod in ('ep1', 'main')
             elif board == 0 and tgt == '_PD6':
                 ok = mod == 'fpga'
-            elif board == 1 and tgt in ('_IOE', '_OEE'):
+            elif board == 1 and tgt == '_IOE':
+                ok = (mod == 'ports' and func == '_ports_ioe') or (mod == 'main' and func == '_board_cold_init')
+            elif board == 1 and tgt == '_OEE':
                 ok = mod == 'fpga' or (mod == 'main' and func == '_board_cold_init')
-            elif tgt in ('_IOA', '_IOD', '_OEA', '_OED'):
-                ok = mod == 'ep1' and func == '_port_set' or mod == 'fpga' or \
+            elif tgt in ('_IOA', '_IOD'):
+                # S1: whole-byte latch writes only from the shadow (ports.c)
+                ok = (mod == 'ports' and func == '_ports_write') or \
+                     (board == 1 and mod == 'main' and func == '_board_cold_init')
+            elif tgt in ('_OEA', '_OED'):
+                ok = (mod == 'ports' and func == '_ports_write') or mod == 'fpga' or \
                      (mod == 'main' and func == '_board_cold_init')
             elif tgt in ('_PD4', '_PD5'):
                 ok = mod == 'fpga' or (board == 1 and mod in ('main', 'usb'))
             elif tgt.startswith('_PD') or tgt.startswith('_PA'):
                 ok = board == 1 and (mod == 'main' or (mod == 'usb' and func == '_deluxe_alt_lines'))
             elif tgt == '_IFCONFIG':
-                ok = mod in ('ep1', 'usb') or (mod == 'main' and func == '_board_cold_init')
+                # B1: one writer (IFCLK op / FPGA_BEGIN), never start-up or alt code
+                ok = (mod == 'usb' and func == '_usb_ifconfig_write') or \
+                     (board == 1 and mod == 'main' and func == '_board_cold_init')
             elif tgt in ('_SCON1', '_SBUF1', '_TI1'):
                 ok = board == 1 and (mod == 'fpga' or (mod == 'main' and func == '_board_cold_init'))
             elif tgt in ('_PORTACFG', '_PORTCCFG', '_PORTECFG'):
@@ -97,6 +133,10 @@ def main():
             print(f'{"OK " if ok else "BAD"} {mod}.{func}: {s}')
         if not ok:
             bad.append((mod, func, s))
+    if variant == 'full':
+        for prob in i2c_last_read_check(os.path.join(d, 'i2c.asm')):
+            print('BAD', prob)
+            bad.append(('i2c', '_i2c_read', prob))
     summary = {}
     for mod, func, tgt, s in writes:
         summary.setdefault(tgt, set()).add(f'{mod}.{func}')

@@ -84,6 +84,30 @@ class Session:
         return res, out
 
 
+def startup_a0_case(d):
+    """Nit: a SUDAV pending at start-up for the core's own 0xA0 request (the
+    one that released the CPU) is dropped, not answered with a STALL."""
+    s = Session(os.path.abspath(f'{d}/fx2fw.ihx'), f'{d}/fx2fw.map')
+    img = open(f'{d}/fx2fw.bin', 'rb').read()
+    for a in range(0x60, 0x1D0, 16):
+        s.setx(a, *img[a:a + 16])
+    for k, v in dict(IOA=0x01, IOD=0xCB, OEA=0x8A, OED=0x7F).items():
+        s.sets(SFR[k], v)
+    s.setx(X['IFCONFIG'], 0xA3)
+    s.setx(X['EP0CS'], 0x00)
+    s.setx(X['USBCS'], 0x80)
+    s.setx(X['EP1OUTCS'], 0x02)
+    s.setx(X['USBIRQ'], 0x01)
+    s.setx(X['SETUPDAT'], 0x40, 0xA0, 0x00, 0xE6, 0x00, 0x00, 0x01, 0x00)  # CPUCS write
+    s.run_to_loop()
+    s.run_to_loop()
+    s.read('ep0cs', 'xram', X['EP0CS'])
+    res, out = s.go()
+    if res.get('ep0cs') != [0x00]:
+        return [f'pending 0xA0 SETUP at start-up: EP0CS {res.get("ep0cs")} (want 0x00: dropped)']
+    return []
+
+
 def main():
     d, board, variant = sys.argv[1], int(sys.argv[2]), sys.argv[3]
     full = variant == 'full'
@@ -123,6 +147,7 @@ def main():
     s.read('ep2cfg0', 'xram', X['EP2CFG'], 4)
     s.read('desc_type', 'xram', 0x007D)
     s.read('desc_type_fs', 'xram', 0x0121)
+    s.read('usbirq0', 'xram', X['USBIRQ'])
 
     # ---- EP1 PROBE ----
     def ep1(req, key, n=64):
@@ -145,6 +170,10 @@ def main():
     ep1([0x51, 0x39, 0xA3, 0x08], 'i2c_eeprom_rd', 3)
     ep1([0x41, 0x3A, 1, 1, 0x40, 0x00], 'pw_pd6', 3)
     read_ports('ports_pd6')
+    if board == 0 and full:
+        # S1: the PD6 pin reads low (misread / loaded pin); a whole-byte IOD
+        # write must latch from the shadow (0xCB) with PD6 forced to 1
+        s.sets(SFR['IOD'], 0x8B)
     ep1([0x41, 0x3B, 1, 1, 0x04, 0x04], 'pw_pd2', 10)
     ep1([0x42, 0x3C, 2, 0], 'line_prst0', 10)
     ep1([0x99, 0x3D], 'unknown', 3)
@@ -168,6 +197,13 @@ def main():
     s.read('alt3_ifc', 'xram', X['IFCONFIG'])
     s.read('alt3_ep0cs', 'xram', X['EP0CS'])
     read_ports('ports_alt3')
+    setup([0x01, 0x0B, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00])
+    s.read('alt2_ifc', 'xram', X['IFCONFIG'])
+    setup([0x01, 0x0B, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00])
+    s.read('alt0_ifc', 'xram', X['IFCONFIG'])
+    setup([0x00, 0x09, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00])  # SET_CONFIGURATION again (alt 0)
+    s.read('cfg_ifc', 'xram', X['IFCONFIG'])
+    setup([0x01, 0x0B, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00])
     setup([0x01, 0x0B, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00])
     s.read('alt1_ep0cs', 'xram', X['EP0CS'])
     setup([0x81, 0x0A, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00])
@@ -183,16 +219,65 @@ def main():
     setup([0x80, 0x06, 0x00, 0x07, 0x00, 0x00, 0xFF, 0x00])  # other speed at HS
     s.read('oth', 'xram', X['SUDPTRH'], 2)
 
-    ep1([0x43, 0x44, 0x00], 'ifclk30', 4)      # drop to 30 MHz
+    # ---- B1 + PRST# interlock (owner 2026-12-18). The FPGA is configured at
+    # takeover (PA0 = CONF_DONE reads high on the 500/700): IFCLK refused.
+    ep1([0x43, 0x44, 0x00], 'ifclk_live', 4)
+    s.read('ifc_live', 'xram', X['IFCONFIG'])
+    s.sets(SFR['IOA'], 0x00)                     # CONF_DONE low: FPGA unconfigured
     ep1([0x43, 0x45, 0x04], 'ifclk_bad', 3)
+    ep1([0x42, 0x46, 2, 1], 'il_rel30', 10)      # PRST# release at 30 MHz: ok
+    ep1([0x43, 0x47, 0x01], 'il_48rel', 4)       # 48 MHz with PRST# released: refused
+    s.read('ifc_48rel', 'xram', X['IFCONFIG'])
+    ep1([0x42, 0x48, 2, 0], 'il_hold', 10)       # hold PRST#
+    ep1([0x43, 0x49, 0x01], 'il_48', 4)          # 48 MHz with PRST# held: ok
+    ep1([0x42, 0x4A, 2, 1], 'il_rel48', 10)      # LINE release at 48 MHz: refused
+    ep1([0x41, 0x4B, 1, 1, 0x04, 0x04], 'il_pw48', 3)   # PORT_WRITE PD2 = 1 at 48: refused
+    ep1([0x41, 0x4C, 2, 1, 0x01, 0x01, 1, 0x04, 0x04], 'il_pw48b', 3)  # all-or-nothing
+    s.read('il_iod48', 'sfr', SFR['IOD'])
+    ep1([0x41, 0x4D, 1, 1, 0x01, 0x00], 'il_pw48ok', 10)  # other IOD bits at 48: ok
+    setup([0x01, 0x0B, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00])  # alt change at 48 MHz
+    s.read('alt0_ifc48', 'xram', X['IFCONFIG'])
+    ep1([0x43, 0x4E, 0x00], 'ifclk30', 4)        # back to 30 MHz
+    ep1([0x42, 0x4F, 2, 1], 'il_rel30b', 10)     # release at 30 MHz: ok again
+    s.read('il_iod30', 'sfr', SFR['IOD'])
+    ep1([0x42, 0x50, 2, 0], 'il_hold2', 10)
+    ep1([0x41, 0x51, 1, 1, 0x01, 0x01], 'il_pd0', 10)  # PD0 back high
 
     if full:
-        # FPGA load over EP1 (nSTATUS reads high in the simulator: pins float high)
-        ep1([0x60, 0x40, 4, 0, 0, 0, 0, 50, 0], 'fpga_begin', 5)
+        # S5: FPGA_BEGIN in alt 3 -> STATE, nothing touched
+        setup([0x01, 0x0B, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00])
+        ep1([0x60, 0x3E, 4, 0, 0, 0, 0, 50, 0], 'fpga_alt3', 3)
+        setup([0x01, 0x0B, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00])
+        ep1([0x60, 0x3F, 4, 0, 0, 0, 0x04, 50, 0], 'fpga_badflags', 3)  # selector without SET_IFCLK
+        ep1([0x42, 0x52, 2, 1], 'fb_rel', 10)                         # PRST# released ...
+        ep1([0x60, 0x53, 4, 0, 0, 0, 0x06, 50, 0], 'fpga_48rel', 3)    # ... 48 MHz load refused
+        s.read('fpga_48rel_ifc', 'xram', X['IFCONFIG'])
+        read_ports('ports_48rel')
+        ep1([0x42, 0x54, 2, 0], 'fb_hold', 10)
+        s.sets(SFR['IOA'], 0x01)                 # CONF_DONE reads high again (end of load)
+        # FPGA load over EP1 at 48 MHz (switched while nCONFIG is low); nSTATUS
+        # reads high in the simulator (pins float high)
+        ep1([0x60, 0x40, 4, 0, 0, 0, 0x06, 50, 0], 'fpga_begin', 5)
+        s.read('fpga_begin_ifc', 'xram', X['IFCONFIG'])
         read_ports('ports_fpga')
         ep1([0x61, 0x41, 0xA5, 0x5A, 0xFF, 0x00], 'fpga_data', 7)
         ep1([0x61, 0x42, 0x01], 'fpga_over', 3)
         ep1([0x62, 0x43, 0x10, 0x00], 'fpga_end', 15)
+        ep1([0x43, 0x55, 0x00], 'ifclk_after', 4)   # configured again: refused (500/700)
+
+        # ---- I2C engine faults (I2CS is plain memory in the model: preset it) ----
+        def i2c_case(key, i2cs, req, n=4):
+            s.setx(X['I2CS'], i2cs)
+            s.setx(X['I2DAT'], 0x00)
+            ep1(req, key, n)
+            s.read(key + '_i2cs', 'xram', X['I2CS'])
+            s.read(key + '_i2dat', 'xram', X['I2DAT'])
+        # S2: BERR during the address byte -> BUS, no STOP set
+        i2c_case('i2c_berr', 0x05, [0x50, 0x60, 0x4A, 0x11])
+        # S2: STOP still pending from an old bus error: recovery attempt, not a lock-out
+        i2c_case('i2c_stuck', 0x45, [0x50, 0x61, 0x4A, 0x11])
+        # S4: START still set after the address byte: the data byte must not go out
+        i2c_case('i2c_start', 0x03, [0x50, 0x62, 0x4A, 0x99])
 
     res, out = s.go()
     if not res.get('ports0.IOD'):
@@ -208,7 +293,9 @@ def main():
         for k, v in inherited.items():
             expect(f'start-up keeps {k}', [sfr('ports0', k)], [v])
         # full: 48 MHz from the start (IFCLK_DEFAULT = 1); minimal: never written
-        expect('IFCONFIG at start', res['ifc0'], [0xE3 if full else 0xA3])
+        # B1: inherited, never written at start-up (both variants)
+        expect('IFCONFIG at start', res['ifc0'], [0xA3])
+        expect('USBIRQ: only the bits read are cleared', res['usbirq0'], [0x01])
     expect('INTSETUP cleared', res['intsetup'], [0x00])
     if board == 0:  # takeover keeps a pending SETUP; the Deluxe re-enumerates and drops it
         expect('pending GET_DESCRIPTOR(device) -> SUDPTR 0x0060', res['sudptr'], [0x00, 0x60])
@@ -225,6 +312,11 @@ def main():
     expect('echo', res['echo'], [0x47, 0x34, 0x00, 1, 2, 3])
     expect('vendor op 01 -> UNKNOWN', res['vendorop'], [0x01, 0x35, 0x01])
     expect('info magic', res['info'][:7], [0x45, 0x36, 0x00] + [ord(c) for c in 'MCIB'])
+    # usb flags (1.1): 500/700 HS + configured (takeover), power sense n/a;
+    # Deluxe HS, not configured yet, PC6 sense present and high (s51 reads SFR 0xA0 as 0xFF)
+    want_flags = 0x03 if board == 0 else 0x0D
+    expect('probe usb flags', [p[13]], [want_flags])
+    expect('INFO reply length 35', res['info_len'], [35])
     expect('unknown op', res['unknown'], [0x99, 0x3D, 0x01])
     expect('short request', res['short'], [0x60, 0x00, 0x02])
     if full:
@@ -236,7 +328,7 @@ def main():
             expect('PORT_WRITE PD6 refused', res['pw_pd6'], [0x41, 0x3A, 0x04])
             expect('IOD unchanged after refused write', [sfr('ports_pd6', 'IOD')], [0xCB])
             expect('PORT_WRITE PD2 ok', res['pw_pd2'][:3], [0x41, 0x3B, 0x00])
-            expect('PRST# released (IOD)', [res['pw_pd2'][3 + 1]], [0xCF])
+            expect('PRST# released, from the shadow, PD6 forced 1 (IOD)', [res['pw_pd2'][3 + 1]], [0xCF])
             expect('LINE PRST low', res['line_prst0'][:3], [0x42, 0x3C, 0x00])
             expect('LINE PRST low (IOD)', [res['line_prst0'][3 + 1]], [0xCB])
     else:
@@ -249,7 +341,10 @@ def main():
     expect('alt 3 PINFLAGS', res['alt3_flags'], [0x00, 0x00])
     expect('alt 3 FIFOPINPOLAR', res['alt3_polar'], [0x3F])
     expect('alt 3 AUTOINLEN', res['alt3_inlen'], [0x02, 0x00])
-    expect('alt 3 IFCONFIG', res['alt3_ifc'], [0xE3 if full else 0xA3])
+    expect('alt 3 IFCONFIG inherited', res['alt3_ifc'], [0xA3])
+    expect('alt 2 IFCONFIG inherited', res['alt2_ifc'], [0xA3])
+    expect('alt 0 IFCONFIG inherited', res['alt0_ifc'], [0xA3])
+    expect('SET_CONFIGURATION IFCONFIG inherited', res['cfg_ifc'], [0xA3])
     expect('alt 3 accepted (HSNAK, no stall)', [res['alt3_ep0cs'][0] & 0x01], [0])
     if board == 0:
         expect('alt 3 leaves IOD', [sfr('ports_alt3', 'IOD')], [0xCB])
@@ -276,10 +371,47 @@ def main():
         expect('FPGA_END header (CONF_DONE high in sim)', fe[:3], [0x62, 0x43, 0x00])
         expect('FPGA_END shifted 4', fe[11:15], [4, 0, 0, 0])
     if full:
-        expect('IFCLK op -> 30 MHz', res['ifclk30'], [0x43, 0x44, 0x00, 0xA3])
+        expect('probe proto 1.1', p[7:9], [1, 1])
+        expect('probe features incl. IFCLK_AT_LOAD', [p[17]], [0x1F])
+        if board == 0:
+            expect('IFCLK op refused while CONF_DONE high', res['ifclk_live'], [0x43, 0x44, 0x07, 0xA3])
+            expect('IFCLK op refused after the load (CONF_DONE high)', res['ifclk_after'], [0x43, 0x55, 0x07, 0xE3])
+        else:  # Deluxe: CONF_DONE (PE6) reads low in the model
+            expect('IFCLK op ok, FPGA unconfigured', res['ifclk_live'], [0x43, 0x44, 0x00, 0xA3])
+        expect('IFCLK unchanged', res['ifc_live'], [0xA3])
         expect('IFCLK op bad selector', res['ifclk_bad'], [0x43, 0x45, 0x03])
+        expect('PRST# release at 30 MHz ok', res['il_rel30'][:3], [0x42, 0x46, 0x00])
+        expect('48 MHz with PRST# released refused', res['il_48rel'], [0x43, 0x47, 0x04, 0xA3])
+        expect('IFCONFIG stays 30 MHz', res['ifc_48rel'], [0xA3])
+        expect('PRST# hold ok', res['il_hold'][:3], [0x42, 0x48, 0x00])
+        expect('48 MHz with PRST# held ok', res['il_48'], [0x43, 0x49, 0x00, 0xE3])
+        expect('LINE PRST# release at 48 MHz refused', res['il_rel48'][:3], [0x42, 0x4A, 0x04])
+        expect('PORT_WRITE PD2 at 48 MHz refused', res['il_pw48'], [0x41, 0x4B, 0x04])
+        expect('PORT_WRITE list with PD2 at 48 MHz refused', res['il_pw48b'], [0x41, 0x4C, 0x04])
+        expect('PRST# still held, PD0 untouched', [res['il_iod48'][0] & 0x05], [0x01])
+        expect('other IOD bits at 48 MHz ok', res['il_pw48ok'][:3], [0x41, 0x4D, 0x00])
+        expect('alt change keeps 48 MHz', res['alt0_ifc48'], [0xE3])
+        expect('IFCLK op -> 30 MHz', res['ifclk30'], [0x43, 0x4E, 0x00, 0xA3])
+        expect('PRST# release at 30 MHz ok again', res['il_rel30b'][:3], [0x42, 0x4F, 0x00])
+        expect('PRST# released (pin)', [res['il_iod30'][0] & 0x04], [0x04])
+        expect('FPGA_BEGIN in alt 3 refused', res['fpga_alt3'], [0x60, 0x3E, 0x07])
+        expect('FPGA_BEGIN selector without SET_IFCLK', res['fpga_badflags'], [0x60, 0x3F, 0x03])
+        expect('FPGA_BEGIN 48 MHz with PRST# released refused', res['fpga_48rel'], [0x60, 0x53, 0x04])
+        expect('... IFCONFIG unchanged', res['fpga_48rel_ifc'], [0xA3])
+        if board == 0:
+            expect('... nCONFIG untouched (PD6 high)', [sfr('ports_48rel', 'IOD') & 0x40], [0x40])
+        expect('FPGA_BEGIN switched IFCLK to 48 MHz', res['fpga_begin_ifc'], [0xE3])
+        expect('I2C BERR -> BUS', res['i2c_berr'][:3], [0x50, 0x60, 0x06])
+        expect('I2C BERR: STOP not set', [res['i2c_berr_i2cs'][0] & 0x40], [0x00])
+        expect('I2C stuck STOP + BERR: BUS', res['i2c_stuck'][:3], [0x50, 0x61, 0x06])
+        expect('I2C stuck STOP + BERR: recovery START attempted', res['i2c_stuck_i2dat'], [0x4A])
+        expect('I2C START still set: BUS', res['i2c_start'], [0x50, 0x62, 0x06, 0x00])
+        expect('I2C START still set: data byte not sent', res['i2c_start_i2dat'], [0x4A])
     else:
-        expect('IFCLK op not built', res['ifclk30'][:3], [0x43, 0x44, 0x09])
+        expect('IFCLK op not built', res['ifclk30'][:3], [0x43, 0x4E, 0x09])
+        expect('IFCONFIG never written (minimal)', res['ifc_48rel'], [0xA3])
+    if board == 0:
+        fails += startup_a0_case(d)
     name = f'{d.rstrip("/").split("/")[-1]}'
     if fails:
         for f in fails:
