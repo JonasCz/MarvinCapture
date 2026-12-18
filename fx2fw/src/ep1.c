@@ -49,11 +49,13 @@ static void put_ports(void)
 }
 
 /* Whole-byte writes go through the latch shadows (ports.c), never from a pin
- * read. Interlock: while IFCLK is 48 MHz the result must keep PRST# held. */
+ * read. Interlock: while IFCLK is driven out at 48 MHz the result must keep
+ * PRST# held (and known: ports.c). */
 static uint8_t op_port_write(uint8_t len)
 {
-    uint8_t n = req[2], i, st, iod, oed;
-    if (n == 0 || len != (uint8_t)(3 + 3 * n))
+    uint8_t n = req[2], i, st, iod, oed, known;
+    /* bound n first: 3 + 3 * n wraps in 8 bits (n = 105 -> 62) */
+    if (n == 0 || n > (FX2FW_MAX_PKT - 3) / 3 || len != (uint8_t)(3 + 3 * n))
         return FX2FW_ST_BAD_LEN;
     st = pol_port_write_check(&req[3], n);
     if (st != FX2FW_ST_OK)
@@ -61,14 +63,22 @@ static uint8_t op_port_write(uint8_t len)
     /* dry run of IOD/OED for the PRST# interlock (all-or-nothing) */
     iod = sh_iod;
     oed = OED;
+    known = sh_known_d;
     for (i = 0; i < n; i++) {
-        uint8_t id = req[3 + 3 * i];
-        if (id == PORT_IOD)
-            iod = pol_iod_latch(pol_port_apply(iod, req[4 + 3 * i], req[5 + 3 * i]));
-        else if (id == PORT_OED)
-            oed = pol_port_apply(oed, req[4 + 3 * i], req[5 + 3 * i]);
+        uint8_t id = req[3 + 3 * i], m = req[4 + 3 * i];
+        if (!m)
+            continue; /* not written (below) */
+        if (id == PORT_IOD) {
+            iod = pol_iod_latch(pol_port_apply(iod, m, req[5 + 3 * i]));
+            known = 0xFF; /* the whole shadow is latched */
+        } else if (id == PORT_OED) {
+            uint8_t v = pol_port_apply(oed, m, req[5 + 3 * i]);
+            if (v & (uint8_t)~oed)
+                known = 0xFF; /* ports_write latches IOD from the shadow first */
+            oed = v;
+        }
     }
-    if (!pol_prst_ok(IFCONFIG, iod, oed))
+    if (!pol_prst_ok(IFCONFIG, iod, oed, known))
         return FX2FW_ST_REFUSED;
     for (i = 0; i < n; i++) {
         uint8_t id = req[3 + 3 * i];
@@ -99,7 +109,9 @@ static uint8_t op_line(void)
         lat = pol_port_apply(lat, bit, level ? bit : 0);
         oev |= bit;
     }
-    if (port == PORT_IOD && !pol_prst_ok(IFCONFIG, pol_iod_latch(lat), oev))
+    /* after this op the IOD shadow is fully known (latch or OE write) */
+    if (port == PORT_IOD && !pol_prst_ok(IFCONFIG, pol_iod_latch(lat), oev,
+                                         (level != FX2FW_LEVEL_FLOAT) ? 0xFF : sh_known_d))
         return FX2FW_ST_REFUSED; /* would release PRST# at 48 MHz */
     /* latch first, then the driver: no glitch to the other level */
     if (level != FX2FW_LEVEL_FLOAT)

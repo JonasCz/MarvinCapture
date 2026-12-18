@@ -343,6 +343,16 @@ static void test_session(const pinnacle_fx2ram_image_t *vendor, const pinnacle_f
     CHECK(pinnacle_fx2ram_write(&s, 0x100, buf, 4) == PINNACLE_FX2RAM_ERR_NOT_HELD);
     CHECK(pinnacle_fx2ram_hold(&s2) == 0 && pinnacle_fx2ram_release(&s2) == 0);
     CHECK(f.violations == 0);
+    /* re-review: a failed CPUCS = 0 write keeps `held` (retry possible), a later release works */
+    fake_reset(&f);
+    session(&s, &f);
+    CHECK(pinnacle_fx2ram_hold(&s) == 0 && f.cpucs == 1);
+    f.fail_out_at = f.out_calls;
+    CHECK(pinnacle_fx2ram_release(&s) != 0 && f.cpucs == 1);
+    CHECK(pinnacle_fx2ram_write(&s, 0x100, buf, 4) == 0);         /* still held: access allowed */
+    CHECK(pinnacle_fx2ram_release(&s) == 0 && f.cpucs == 0);
+    CHECK(pinnacle_fx2ram_release(&s) == PINNACLE_FX2RAM_ERR_NOT_HELD);
+    CHECK(f.violations == 0);
 
     /* step 1: verify against a unit running the vendor image (FS config type patched to 07) */
     fake_reset(&f);

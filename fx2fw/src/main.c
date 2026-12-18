@@ -18,12 +18,15 @@ static void board_cold_init(void)
 {
     /* nCONFIG (PE5) low first: IFCONFIG is written below only while the FPGA
      * is held unconfigured (a reload over a running image may find it
-     * configured); the vendor TD_Init wrote IFCONFIG before. */
+     * configured); the vendor TD_Init wrote IFCONFIG before. Whole-byte port
+     * writes from constants (BOARD_IO*_INIT): the shadows (ports.c) start
+     * exact, not from pin reads. */
     IOE = 0;
     OEE = BOARD_OEE;
-    PA3 = 1;
-    PD0 = 0;
-    PD1 = 0;
+    IOA = BOARD_IOA_INIT;            /* PA3 = 1 (vendor: PA3 = 1) */
+    IOD = BOARD_IOD_PRE;             /* PD0/PD1 low (vendor), PD2 = PRST# low ... */
+    OED = BOARD_OED;                 /* ... and driven: held across the IFCONFIG write */
+    delay_us(5);                     /* nCONFIG / PRST# settled before IFCLK moves */
     IFCONFIG = BOARD_IFCONFIG_BOOT; SYNCDELAY;
     PORTACFG = BOARD_PORTACFG; SYNCDELAY;
     PORTCCFG = BOARD_PORTCCFG; SYNCDELAY;
@@ -31,15 +34,8 @@ static void board_cold_init(void)
     OEA = BOARD_OEA;
     OEB = 0;
     OEC = BOARD_OEC;
-    OED = BOARD_OED;
     SCON1 = 0x20;
-    PD0 = 1;
-    PD1 = 1;
-    PD6 = 1;
-    PD5 = 1;
-    PD4 = 0;
-    PD3 = 1;
-    PD2 = 0;
+    IOD = BOARD_IOD_INIT;            /* vendor first TD_Poll pass: PD0/1/3/5/6 = 1, PD2/PD4 = 0 */
 }
 #endif
 

@@ -108,6 +108,125 @@ def startup_a0_case(d):
     return []
 
 
+def base_session(d, ioa=0x00, iod=0xCB, oea=0x8A, oed=0x7F, ifc=0xA3):
+    """A 500/700 takeover state (vendor after `0c 01` unless overridden);
+    IOA = 0x00: CONF_DONE (PA0) low, FPGA unconfigured."""
+    s = Session(os.path.abspath(f'{d}/fx2fw.ihx'), f'{d}/fx2fw.map')
+    img = open(f'{d}/fx2fw.bin', 'rb').read()
+    for a in range(0x60, 0x1D0, 16):
+        s.setx(a, *img[a:a + 16])
+    for k, v in dict(IOA=ioa, IOD=iod, OEA=oea, OED=oed).items():
+        s.sets(SFR[k], v)
+    s.setx(X['IFCONFIG'], ifc)
+    s.setx(X['EP0CS'], 0x00)
+    s.setx(X['USBCS'], 0x80)
+    s.setx(X['EP1OUTCS'], 0x02)
+    s.setx(X['USBIRQ'], 0x00)
+    return s
+
+
+def ep1_on(s, req, key, n=64):
+    s.setx(X['EP1OUTBUF'], *req)
+    s.setx(X['EP1OUTBC'], len(req))
+    s.setx(X['EP1OUTCS'], 0x00)
+    s.setx(X['EP1INCS'], 0x00)
+    s.run_to_loop()
+    s.setx(X['EP1OUTCS'], 0x02)
+    s.read(key, 'xram', X['EP1INBUF'], n)
+
+
+def shadow_cases(d):
+    """Re-review 1 (500/700 full): the shadow is unknown until written; an OE
+    enable latches the shadow first; PD2 counts as held only when known."""
+    fails = []
+    # (a) vendor state, PRST# held by the vendor: not "held" for us until written
+    s = base_session(d)
+    s.run_to_loop()
+    ep1_on(s, [0x43, 0x01, 0x01], 'a48', 4)          # 48 MHz: refused, shadow unknown
+    ep1_on(s, [0x42, 0x02, 2, 0], 'ahold', 10)       # LINE PRST# low: latch written
+    ep1_on(s, [0x43, 0x03, 0x01], 'a48b', 4)         # now ok
+    # (b) PRST# floated (OED.2 = 0): the pin reads 0, the vendor latch may be 1
+    s2 = base_session(d, oed=0x7B)
+    s2.run_to_loop()
+    s2.sets(SFR['IOD'], 0xCF)                        # model: the PD2 latch is 1 (pin was pulled low)
+    ep1_on(s2, [0x43, 0x01, 0x01], 'b48', 4)         # OE off: refused
+    ep1_on(s2, [0x41, 0x02, 1, 3, 0x04, 0x04], 'boe', 10)  # PORT_WRITE OED.2 = 1
+    s2.read('b_iod', 'sfr', SFR['IOD'])
+    ep1_on(s2, [0x43, 0x03, 0x01], 'b48b', 4)        # shadow (PD2 = 0) driven and known: ok
+    res, out = s.go()
+    res2, out2 = s2.go()
+    def chk(name, got, want):
+        if got != want:
+            fails.append(f'{name}: got {[hex(x) for x in (got or [])]} want {[hex(x) for x in want]}')
+    chk('takeover: 48 MHz refused, PD2 shadow not written by us', res.get('a48'), [0x43, 0x01, 0x04, 0xA3])
+    chk('LINE PRST# low ok', (res.get('ahold') or [])[:3], [0x42, 0x02, 0x00])
+    chk('48 MHz ok after LINE PRST# low', res.get('a48b'), [0x43, 0x03, 0x00, 0xE3])
+    chk('floated PRST#: 48 MHz refused', res2.get('b48'), [0x43, 0x01, 0x04, 0xA3])
+    chk('PORT_WRITE OED.2 ok', (res2.get('boe') or [])[:3], [0x41, 0x02, 0x00])
+    chk('OE enable latched the shadow first (PD2 = 0 driven, not the stale 1)', res2.get('b_iod'), [0xCB])
+    chk('48 MHz ok after the OE enable (PD2 known low)', res2.get('b48b'), [0x43, 0x03, 0x00, 0xE3])
+    return fails
+
+
+def ifc_df_cases(d):
+    """Re-review 3 (500/700 full): inherited vendor boot IFCONFIG 0xDF (48 MHz
+    select, IFCLK output OFF, before `0c 01`) is not "48 MHz"; FPGA_BEGIN
+    without SET_IFCLK is refused (no clock for the image)."""
+    fails = []
+    s = base_session(d, ifc=0xDF, oed=0x00, iod=0x8B, oea=0x02)
+    s.run_to_loop()
+    ep1_on(s, [0x42, 0x01, 2, 1], 'rel', 10)          # PRST# release: allowed (no 48 MHz out)
+    ep1_on(s, [0x60, 0x02, 4, 0, 0, 0, 0x00, 50, 0], 'begin_keep', 3)
+    s.read('begin_keep_ifc', 'xram', X['IFCONFIG'])
+    s.read('begin_keep_iod', 'sfr', SFR['IOD'])
+    ep1_on(s, [0x43, 0x03, 0x00], 'ifc30_rel', 4)    # 0xDF -> 0xA3 with PRST# released: refused
+    ep1_on(s, [0x42, 0x04, 2, 0], 'hold', 10)
+    ep1_on(s, [0x43, 0x05, 0x00], 'ifc30', 4)        # with PRST# held: ok
+    res, out = s.go()
+    def chk(name, got, want):
+        if got != want:
+            fails.append(f'{name}: got {[hex(x) for x in (got or [])]} want {[hex(x) for x in want]}')
+    chk('0xDF: PRST# release allowed', (res.get('rel') or [])[:3], [0x42, 0x01, 0x00])
+    chk('0xDF: FPGA_BEGIN without SET_IFCLK -> STATE', res.get('begin_keep'), [0x60, 0x02, 0x07])
+    chk('0xDF: IFCONFIG untouched', res.get('begin_keep_ifc'), [0xDF])
+    chk('0xDF: nCONFIG untouched (PD6 high)', [(res.get('begin_keep_iod') or [0])[0] & 0x40], [0x40])
+    chk('0xDF -> 30 MHz with PRST# released refused', res.get('ifc30_rel'), [0x43, 0x03, 0x04, 0xDF])
+    chk('0xDF -> 30 MHz with PRST# held ok', res.get('ifc30'), [0x43, 0x05, 0x00, 0xA3])
+    return fails
+
+
+def deluxe_shadow_case(d):
+    """Re-review 2 (Deluxe full): the shadows are the cold-init constants, not
+    pin reads: a stale-1 PD2 pin at ports_init must not release PRST# on the
+    first alt mode-line write."""
+    s = Session(os.path.abspath(f'{d}/fx2fw.ihx'), f'{d}/fx2fw.map')
+    img = open(f'{d}/fx2fw.bin', 'rb').read()
+    for a in range(0x60, 0x1D0, 16):
+        s.setx(a, *img[a:a + 16])
+    s.setx(X['USBCS'], 0x80)
+    s.setx(X['EP1OUTCS'], 0x02)
+    s.setx(X['USBIRQ'], 0x00)
+    s.cmds.append(f'break {s.sym["_ports_init"]:#x}')
+    s.run_to_loop()                                  # stops at ports_init (after the cold init)
+    s.read('cold_iod', 'sfr', SFR['IOD'])
+    s.read('cold_ioa', 'sfr', SFR['IOA'])
+    s.read('cold_oed', 'sfr', SFR['OED'])
+    s.sets(SFR['IOD'], 0xFF)                         # pins still settling: read back as 1
+    s.sets(SFR['IOA'], 0xFF)
+    s.run_to_loop()                                  # -> main loop (alt 0 mode lines written)
+    s.read('iod', 'sfr', SFR['IOD'])
+    s.read('ioa_ok', 'sfr', SFR['IOA'])
+    res, out = s.go()
+    fails = []
+    if res.get('cold_iod') != [0x6B] or res.get('cold_ioa') != [0x08] or res.get('cold_oed') != [0xFF]:
+        fails.append(f'Deluxe cold init ports: IOD {res.get("cold_iod")} IOA {res.get("cold_ioa")} '
+                     f'OED {res.get("cold_oed")} (want 0x6B 0x08 0xFF)')
+    # alt 0: PD5 = 1, PD6 = 1, PD4 = 0 from the shadow 0x6B -> 0x6B; PD2 stays 0
+    if res.get('iod') != [0x6B]:
+        fails.append(f'Deluxe alt-0 mode lines from the shadow: IOD {res.get("iod")} (want 0x6B, PD2 held)')
+    return fails
+
+
 def main():
     d, board, variant = sys.argv[1], int(sys.argv[2]), sys.argv[3]
     full = variant == 'full'
@@ -132,6 +251,7 @@ def main():
     for a in range(0x60, 0x1D0, 16):
         s.setx(a, *img[a:a + 16])
     s.setx(X['IFCONFIG'], 0xA3)
+    s.setx(X['FIFOPINPOLAR'], 0x00)              # cold-start reset value (all active-low)
     s.setx(X['I2DAT'], 0x00)
     s.setx(X['EP0CS'], 0x00)
     s.setx(X['USBCS'], 0x80)                     # high speed
@@ -148,6 +268,7 @@ def main():
     s.read('desc_type', 'xram', 0x007D)
     s.read('desc_type_fs', 'xram', 0x0121)
     s.read('usbirq0', 'xram', X['USBIRQ'])
+    s.read('polar0', 'xram', X['FIFOPINPOLAR'])
 
     # ---- EP1 PROBE ----
     def ep1(req, key, n=64):
@@ -201,6 +322,7 @@ def main():
     s.read('alt2_ifc', 'xram', X['IFCONFIG'])
     setup([0x01, 0x0B, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00])
     s.read('alt0_ifc', 'xram', X['IFCONFIG'])
+    s.read('alt0_polar', 'xram', X['FIFOPINPOLAR'])
     setup([0x00, 0x09, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00])  # SET_CONFIGURATION again (alt 0)
     s.read('cfg_ifc', 'xram', X['IFCONFIG'])
     setup([0x01, 0x0B, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00])
@@ -226,6 +348,8 @@ def main():
     s.sets(SFR['IOA'], 0x00)                     # CONF_DONE low: FPGA unconfigured
     ep1([0x43, 0x45, 0x04], 'ifclk_bad', 3)
     ep1([0x42, 0x46, 2, 1], 'il_rel30', 10)      # PRST# release at 30 MHz: ok
+    ep1([0x43, 0x56, 0x02], 'il_inv_rel', 4)     # re-review 3: ANY IFCONFIG change needs PRST# held
+    ep1([0x41, 0x57, 105] + [0] * 59, 'pw_wrap', 3)  # nit: n = 105 -> 3 + 3n = 318 = 62 (mod 256)
     ep1([0x43, 0x47, 0x01], 'il_48rel', 4)       # 48 MHz with PRST# released: refused
     s.read('ifc_48rel', 'xram', X['IFCONFIG'])
     ep1([0x42, 0x48, 2, 0], 'il_hold', 10)       # hold PRST#
@@ -297,6 +421,9 @@ def main():
         expect('IFCONFIG at start', res['ifc0'], [0xA3])
         expect('USBIRQ: only the bits read are cleared', res['usbirq0'], [0x01])
     expect('INTSETUP cleared', res['intsetup'], [0x00])
+    # dv review: SLOE active-high in alt 0 too (FX2 never drives FD while SLOE is low)
+    expect('FIFOPINPOLAR 0x3F at start-up (alt 0)', res['polar0'], [0x3F])
+    expect('FIFOPINPOLAR 0x3F after SET_INTERFACE alt 0', res['alt0_polar'], [0x3F])
     if board == 0:  # takeover keeps a pending SETUP; the Deluxe re-enumerates and drops it
         expect('pending GET_DESCRIPTOR(device) -> SUDPTR 0x0060', res['sudptr'], [0x00, 0x60])
     expect('SET_CONFIGURATION accepted', [res['setcfg_ep0cs'][0] & 0x01], [0])
@@ -381,6 +508,8 @@ def main():
         expect('IFCLK unchanged', res['ifc_live'], [0xA3])
         expect('IFCLK op bad selector', res['ifclk_bad'], [0x43, 0x45, 0x03])
         expect('PRST# release at 30 MHz ok', res['il_rel30'][:3], [0x42, 0x46, 0x00])
+        expect('30 MHz inverted with PRST# released refused', res['il_inv_rel'], [0x43, 0x56, 0x04, 0xA3])
+        expect('PORT_WRITE n = 105 (length wraps) -> BAD_LEN', res['pw_wrap'], [0x41, 0x57, 0x02])
         expect('48 MHz with PRST# released refused', res['il_48rel'], [0x43, 0x47, 0x04, 0xA3])
         expect('IFCONFIG stays 30 MHz', res['ifc_48rel'], [0xA3])
         expect('PRST# hold ok', res['il_hold'][:3], [0x42, 0x48, 0x00])
@@ -412,6 +541,11 @@ def main():
         expect('IFCONFIG never written (minimal)', res['ifc_48rel'], [0xA3])
     if board == 0:
         fails += startup_a0_case(d)
+    if board == 0 and full:
+        fails += shadow_cases(d)
+        fails += ifc_df_cases(d)
+    if board == 1 and full:
+        fails += deluxe_shadow_case(d)
     name = f'{d.rstrip("/").split("/")[-1]}'
     if fails:
         for f in fails:

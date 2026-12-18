@@ -437,7 +437,7 @@ int pinnacle_fx2fw_guid(pinnacle_fx2fw_t *c, int *kind, uint8_t guid[8])
 }
 
 #define PRST_BIT 0x04          /* PD2 = FX2FW_LINE_PRST on both boards */
-#define IFC_48   0x40          /* IFCONFIG 3048MHZ */
+#define IFC_OUT48 0xE0         /* IFCONFIG IFCLKSRC | 3048MHZ | IFCLKOE: 48 MHz actually driven out */
 
 int pinnacle_fx2fw_prst_held(const pinnacle_fx2fw_t *c)
 {
@@ -452,12 +452,13 @@ static void note_ports(pinnacle_fx2fw_t *c, const uint8_t *p, pinnacle_fx2fw_err
     }
 }
 
-/* knows IFCONFIG, probing once if needed; 1 = at 48 MHz or unknown */
+/* knows IFCONFIG, probing once if needed; 1 = IFCLK driven out at 48 MHz, or unknown.
+ * The vendor boot value 0xDF (48 MHz select, IFCLKOE = 0) is not 48 MHz on the pin. */
 static int maybe_48(pinnacle_fx2fw_t *c)
 {
     if (!c->ifc_known)
         pinnacle_fx2fw_probe(c, 50, NULL);
-    return !c->ifc_known || (c->ifc & IFC_48);
+    return !c->ifc_known || (c->ifc & IFC_OUT48) == IFC_OUT48;
 }
 
 pinnacle_fx2fw_err_t pinnacle_fx2fw_port_read(pinnacle_fx2fw_t *c, uint8_t ports[7])
@@ -516,17 +517,27 @@ pinnacle_fx2fw_err_t pinnacle_fx2fw_line(pinnacle_fx2fw_t *c, uint8_t line, uint
     return e;
 }
 
+/* The firmware's interlock, checked here first: ANY IFCONFIG change (not only to 48 MHz)
+ * needs PRST# held (a 30 MHz switch or inversion is a runt PCLK edge for a live FW3226).
+ * 1 = the change would be refused. The firmware also wants PD2 written by us since the
+ * takeover (its shadow), which the host cannot see: it may still answer REFUSED. */
+static int ifclk_change_needs_prst(pinnacle_fx2fw_t *c, uint8_t sel)
+{
+    uint8_t v = (uint8_t)(0xA3 | ((sel & FX2FW_IFCLK_48MHZ) ? 0x40 : 0) | ((sel & FX2FW_IFCLK_INVERT) ? 0x10 : 0));
+    if (c->ifc_known && c->ifc == v)
+        return 0;
+    if (!c->ports_known)
+        pinnacle_fx2fw_port_read(c, NULL);
+    return !pinnacle_fx2fw_prst_held(c);
+}
+
 pinnacle_fx2fw_err_t pinnacle_fx2fw_ifclk(pinnacle_fx2fw_t *c, uint8_t sel, uint8_t *ifconfig)
 {
     if (!c)
         return PINNACLE_FX2FW_ERR_ARG;
-    if ((sel & FX2FW_IFCLK_48MHZ) && !(sel & (uint8_t)~FX2FW_IFCLK_VALID)) {
-        if (!c->ports_known)
-            pinnacle_fx2fw_port_read(c, NULL);
-        if (!pinnacle_fx2fw_prst_held(c)) {
-            pin_logf(PIN_LOG_ERROR, "fx2fw: IFCLK 48 MHz refused: PRST# (PD2) is not known to be held low\n");
-            return PINNACLE_FX2FW_ERR_REFUSED;
-        }
+    if (!(sel & (uint8_t)~FX2FW_IFCLK_VALID) && ifclk_change_needs_prst(c, sel)) {
+        pin_logf(PIN_LOG_ERROR, "fx2fw: IFCLK change refused: PRST# (PD2) is not known to be held low\n");
+        return PINNACLE_FX2FW_ERR_REFUSED;
     }
     uint8_t v = 0;
     pinnacle_fx2fw_err_t e = simple(c, FX2FW_OP_IFCLK, &sel, 1, &v, 1, 1, NULL);
@@ -603,14 +614,10 @@ pinnacle_fx2fw_err_t pinnacle_fx2fw_fpga_begin(pinnacle_fx2fw_t *c, uint32_t len
 #ifdef FX2FW_FPGA_SET_IFCLK
     int set_ifc = (flags & FX2FW_FPGA_SET_IFCLK) != 0;
     uint8_t sel = (uint8_t)((flags >> FX2FW_FPGA_IFCLK_SHIFT) & FX2FW_IFCLK_VALID);
-    if (set_ifc && (sel & FX2FW_IFCLK_48MHZ)) {
-        /* the interlock: 48 MHz only with PRST# held */
-        if (!c->ports_known)
-            pinnacle_fx2fw_port_read(c, NULL);
-        if (!pinnacle_fx2fw_prst_held(c)) {
-            pin_logf(PIN_LOG_ERROR, "fx2fw: FPGA load at 48 MHz refused: PRST# (PD2) is not known to be held low\n");
-            return PINNACLE_FX2FW_ERR_REFUSED;
-        }
+    if (set_ifc && ifclk_change_needs_prst(c, sel)) {
+        /* the interlock: an IFCLK change only with PRST# held */
+        pin_logf(PIN_LOG_ERROR, "fx2fw: FPGA load with an IFCLK change refused: PRST# (PD2) is not known to be held low\n");
+        return PINNACLE_FX2FW_ERR_REFUSED;
     }
 #endif
     pinnacle_fx2fw_err_t e = simple(c, FX2FW_OP_FPGA_BEGIN, args, 7, d, 2, -1, &got);
@@ -718,6 +725,8 @@ pinnacle_fx2fw_err_t pinnacle_fx2fw_load_image(pinnacle_fx2fw_t *c, unsigned des
 {
     if (!c)
         return PINNACLE_FX2FW_ERR_ARG;
+    /* always an explicit IFCLK (>= 0): BEGIN carries SET_IFCLK on every load, so an inherited
+     * IFCONFIG with IFCLK not driven out (vendor boot 0xDF) never leaves the image without a clock */
     int sel = pinnacle_fx2fw_ifclk_for_design(design);
     /* 1: the FW3226 into reset (allowed at any IFCLK) */
     pinnacle_fx2fw_err_t e = pinnacle_fx2fw_line(c, FX2FW_LINE_PRST, FX2FW_LEVEL_LOW, NULL);

@@ -45,17 +45,32 @@ uint8_t pol_alt_allowed(uint8_t alt, uint8_t high_speed, uint8_t alt_mask);
 /* IFCONFIG value for an IFCLK selector; FX2FW_ST_OK or FX2FW_ST_BAD_ARG. */
 uint8_t pol_ifconfig(uint8_t sel, uint8_t *ifconfig);
 
+/* IFCONFIG bits: IFCLKSRC (7, internal), 3048MHZ (6), IFCLKOE (5, IFCLK pin driven). */
+#define POL_IFC_SRC 0x80
+#define POL_IFC_48  0x40
+#define POL_IFC_OE  0x20
+/* 1 if the FX2 drives IFCLK out (internal source, IFCLKOE). The vendor boot value
+ * 0xDF (fx2-vendor-firmware.md section 2, before its `0c 01`) does NOT. */
+uint8_t pol_ifclk_out(uint8_t ifconfig);
+/* 1 if IFCLK is actually driven out at 48 MHz (internal, 3048MHZ, IFCLKOE). */
+uint8_t pol_ifclk_out48(uint8_t ifconfig);
 /* 1 if PRST# (FW3226 PCI reset, PD2 on both boards) is held: latch low AND
- * output enabled. iod = the IOD shadow latch (not a pin read), oed = OED. */
-uint8_t pol_prst_held(uint8_t iod, uint8_t oed);
+ * output enabled AND the shadow bit known (written by us, not a pin read at
+ * takeover). iod = the IOD shadow latch, oed = OED, known = the shadow's
+ * known-bit mask (ports.c). */
+uint8_t pol_prst_held(uint8_t iod, uint8_t oed, uint8_t known);
 /* 1 if this IFCONFIG / PRST# combination is allowed: IFCLK is also the
- * FW3226's PCI clock (max 33 MHz), so 48 MHz only with PRST# held. */
-uint8_t pol_prst_ok(uint8_t ifconfig, uint8_t iod, uint8_t oed);
+ * FW3226's PCI clock (max 33 MHz), so an IFCLK driven out at 48 MHz only with
+ * PRST# held. */
+uint8_t pol_prst_ok(uint8_t ifconfig, uint8_t iod, uint8_t oed, uint8_t known);
 /* May IFCLK change to selector sel? fpga_live = 1 if the FPGA is (or may be)
- * running a design (CONF_DONE high or a load active). Returns FX2FW_ST_OK
- * (and *ifconfig), FX2FW_ST_BAD_ARG, FX2FW_ST_REFUSED (48 MHz with PRST#
- * released) or FX2FW_ST_STATE (FPGA live). */
-uint8_t pol_ifclk_check(uint8_t sel, uint8_t fpga_live, uint8_t iod, uint8_t oed, uint8_t *ifconfig);
+ * running a design (CONF_DONE high or a load active); cur = IFCONFIG now.
+ * ANY change of IFCONFIG needs PRST# held (a 30 MHz switch or inversion gives
+ * a live FW3226 a runt PCLK edge); writing the current value needs nothing.
+ * Returns FX2FW_ST_OK (and *ifconfig), FX2FW_ST_BAD_ARG, FX2FW_ST_REFUSED
+ * (a change with PRST# not held) or FX2FW_ST_STATE (FPGA live). */
+uint8_t pol_ifclk_check(uint8_t sel, uint8_t fpga_live, uint8_t cur, uint8_t iod, uint8_t oed, uint8_t known,
+                        uint8_t *ifconfig);
 /* FPGA_BEGIN flags: FX2FW_ST_OK / FX2FW_ST_BAD_ARG; *sel = IFCLK selector or
  * POL_IFCLK_KEEP when FX2FW_FPGA_SET_IFCLK is not set. */
 #define POL_IFCLK_KEEP 0xFF

@@ -6,7 +6,7 @@
 #define FX2FW_CONFIG_H
 
 #define FW_VERSION_MAJOR 0
-#define FW_VERSION_MINOR 1
+#define FW_VERSION_MINOR 2
 
 /* VARIANT_FULL = 1: ports, I2C, FPGA loader, IFCLK.  0 = "minimal" (handoff
  * 8.7 step 2): descriptors + EP0 + EP1 PROBE/ECHO/INFO only, ports and
@@ -31,6 +31,13 @@
  * docs/handoff/fx2-own-firmware.md sections 5 and 7. */
 #ifdef IFCLK_DEFAULT
 #error "IFCLK_DEFAULT was removed: IFCLK is inherited; the host switches it at FPGA load"
+#endif
+
+/* FIFOPINPOLAR in alt 0 (and so at start-up): the vendor's streaming value
+ * 0x3F (alts 2/3; alt 1 0x3D): SLOE/SLRD/SLWR/PKTEND/EF/FF active-high, so
+ * SLOE low = FX2 does not drive FD. The vendor never wrote it in alt 0. */
+#ifndef FIFOPINPOLAR_IDLE
+#define FIFOPINPOLAR_IDLE 0x3F
 #endif
 
 /* 1: write I2CTL = 400 kHz at start. 0: keep the inherited rate (the vendor

@@ -34,6 +34,8 @@ void usb_ifconfig_write(uint8_t ifc);
 /* ports.c: latch shadows (TRM 13.2: IOx reads return the pins) */
 extern __data uint8_t sh_ioa;
 extern __data uint8_t sh_iod;
+extern __data uint8_t sh_known_a; /* bit 1: shadow == latch (written by us) */
+extern __data uint8_t sh_known_d;
 void ports_init(void);
 uint8_t ports_latch(uint8_t id);
 void ports_write(uint8_t id, uint8_t v);

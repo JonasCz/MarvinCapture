@@ -438,6 +438,19 @@ pinnacle_fx2ram_err_t pinnacle_fx2ram_release(pinnacle_fx2ram_t *s)
     if (!s->held)
         return PINNACLE_FX2RAM_ERR_NOT_HELD;
     pinnacle_fx2ram_err_t e = cpucs_write(s, 0);
+    if (e) {
+        /* the 8051 may still be held: keep `held`, so the caller can retry the release (and RAM
+         * access stays allowed). The process lock is dropped all the same: a unit that no
+         * longer answers must not block every later session in this process. */
+        if (s->in_use) {
+            pthread_mutex_lock(&g_mu);
+            g_busy = 0;
+            pthread_mutex_unlock(&g_mu);
+            s->in_use = 0;
+        }
+        pin_logf(PIN_LOG_ERROR, "fx2ram: CPUCS = 0 failed (8051 may still be held)\n");
+        return e;
+    }
     s->held = 0;
     if (s->in_use) {
         pthread_mutex_lock(&g_mu);

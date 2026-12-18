@@ -110,26 +110,37 @@ uint8_t pol_ifconfig(uint8_t sel, uint8_t *ifconfig)
     return FX2FW_ST_OK;
 }
 
-uint8_t pol_prst_held(uint8_t iod, uint8_t oed)
+uint8_t pol_ifclk_out(uint8_t ifconfig)
 {
-    return (uint8_t)(!(iod & LINE_PRST_BIT) && (oed & LINE_PRST_BIT));
+    return (uint8_t)((ifconfig & (POL_IFC_SRC | POL_IFC_OE)) == (POL_IFC_SRC | POL_IFC_OE));
 }
 
-uint8_t pol_prst_ok(uint8_t ifconfig, uint8_t iod, uint8_t oed)
+uint8_t pol_ifclk_out48(uint8_t ifconfig)
 {
-    if (!(ifconfig & 0x40)) /* 3048MHZ = 0: 30 MHz */
+    return (uint8_t)((ifconfig & (POL_IFC_SRC | POL_IFC_48 | POL_IFC_OE)) == (POL_IFC_SRC | POL_IFC_48 | POL_IFC_OE));
+}
+
+uint8_t pol_prst_held(uint8_t iod, uint8_t oed, uint8_t known)
+{
+    return (uint8_t)(!(iod & LINE_PRST_BIT) && (oed & LINE_PRST_BIT) && (known & LINE_PRST_BIT));
+}
+
+uint8_t pol_prst_ok(uint8_t ifconfig, uint8_t iod, uint8_t oed, uint8_t known)
+{
+    if (!pol_ifclk_out48(ifconfig)) /* 30 MHz, or no IFCLK driven out (0xDF) */
         return 1;
-    return pol_prst_held(iod, oed);
+    return pol_prst_held(iod, oed, known);
 }
 
-uint8_t pol_ifclk_check(uint8_t sel, uint8_t fpga_live, uint8_t iod, uint8_t oed, uint8_t *ifconfig)
+uint8_t pol_ifclk_check(uint8_t sel, uint8_t fpga_live, uint8_t cur, uint8_t iod, uint8_t oed, uint8_t known,
+                        uint8_t *ifconfig)
 {
     uint8_t v;
     if (pol_ifconfig(sel, &v) != FX2FW_ST_OK)
         return FX2FW_ST_BAD_ARG;
     if (fpga_live)
         return FX2FW_ST_STATE;
-    if (!pol_prst_ok(v, iod, oed))
+    if (v != cur && !pol_prst_held(iod, oed, known))
         return FX2FW_ST_REFUSED;
     *ifconfig = v;
     return FX2FW_ST_OK;

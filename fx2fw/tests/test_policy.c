@@ -114,32 +114,51 @@ static void test_ifclk(void)
     CHECK(pol_ifconfig(0x80, &v) == FX2FW_ST_BAD_ARG);
 }
 
-/* B1 + owner 2026-12-18: IFCLK only while the FPGA is unconfigured; 48 MHz
- * only while PRST# (PD2) is driven low; releasing PRST# refused at 48 MHz. */
+/* B1 + owner 2026-12-18: IFCLK only while the FPGA is unconfigured; any
+ * IFCONFIG change only while PRST# (PD2) is driven low by us (known shadow
+ * bit); releasing PRST# refused while IFCLK is driven out at 48 MHz. */
 static void test_ifclk_interlocks(void)
 {
     uint8_t v = 0x55;
     const uint8_t held_iod = 0xCB, held_oed = 0x7F;   /* PD2 latch 0, OE on (vendor state) */
     const uint8_t rel_iod = 0xCF;                     /* PD2 latch 1 */
-    CHECK(pol_prst_held(held_iod, held_oed));
-    CHECK(!pol_prst_held(rel_iod, held_oed));
-    CHECK(!pol_prst_held(held_iod, 0x7B));            /* OE off: floating, not held */
-    /* 30 MHz: PRST# state irrelevant */
-    CHECK(pol_prst_ok(0xA3, rel_iod, held_oed));
-    CHECK(pol_prst_ok(0xA3, held_iod, 0x00));
-    /* 48 MHz: only with PRST# held */
-    CHECK(pol_prst_ok(0xE3, held_iod, held_oed));
-    CHECK(!pol_prst_ok(0xE3, rel_iod, held_oed));
-    CHECK(!pol_prst_ok(0xE3, held_iod, 0x7B));
-    /* the IFCLK op / FPGA_BEGIN check */
-    CHECK(pol_ifclk_check(FX2FW_IFCLK_48MHZ, 0, held_iod, held_oed, &v) == FX2FW_ST_OK && v == 0xE3);
+    const uint8_t K = 0xFF, U = 0x00;                 /* shadow known / unknown (takeover) */
+    CHECK(pol_prst_held(held_iod, held_oed, K));
+    CHECK(!pol_prst_held(rel_iod, held_oed, K));
+    CHECK(!pol_prst_held(held_iod, 0x7B, K));          /* OE off: floating, not held */
+    CHECK(!pol_prst_held(held_iod, held_oed, U));      /* re-review 1: a pin read is not "held" */
+    CHECK(!pol_prst_held(held_iod, held_oed, 0xFB));   /* only the PD2 known bit counts */
+    CHECK(pol_prst_held(held_iod, held_oed, 0x04));
+    /* re-review 3: what counts as "48 MHz": IFCLK actually driven out */
+    CHECK(pol_ifclk_out48(0xE3) && pol_ifclk_out48(0xF3));
+    CHECK(!pol_ifclk_out48(0xDF));                    /* vendor boot value: IFCLKOE = 0 */
+    CHECK(!pol_ifclk_out48(0x63));                    /* external IFCLK source */
+    CHECK(!pol_ifclk_out48(0xA3));
+    CHECK(pol_ifclk_out(0xA3) && pol_ifclk_out(0xE3) && !pol_ifclk_out(0xDF) && !pol_ifclk_out(0x23));
+    /* 30 MHz (or no IFCLK out): PRST# state irrelevant */
+    CHECK(pol_prst_ok(0xA3, rel_iod, held_oed, K));
+    CHECK(pol_prst_ok(0xA3, held_iod, 0x00, U));
+    CHECK(pol_prst_ok(0xDF, rel_iod, held_oed, U));
+    /* 48 MHz: only with PRST# held and known */
+    CHECK(pol_prst_ok(0xE3, held_iod, held_oed, K));
+    CHECK(!pol_prst_ok(0xE3, rel_iod, held_oed, K));
+    CHECK(!pol_prst_ok(0xE3, held_iod, 0x7B, K));
+    CHECK(!pol_prst_ok(0xE3, held_iod, held_oed, U));
+    /* the IFCLK op / FPGA_BEGIN check: any change needs PRST# held */
+    CHECK(pol_ifclk_check(FX2FW_IFCLK_48MHZ, 0, 0xA3, held_iod, held_oed, K, &v) == FX2FW_ST_OK && v == 0xE3);
     v = 0x55;
-    CHECK(pol_ifclk_check(FX2FW_IFCLK_48MHZ, 0, rel_iod, held_oed, &v) == FX2FW_ST_REFUSED && v == 0x55);
-    CHECK(pol_ifclk_check(0, 0, rel_iod, held_oed, &v) == FX2FW_ST_OK && v == 0xA3);
+    CHECK(pol_ifclk_check(FX2FW_IFCLK_48MHZ, 0, 0xA3, rel_iod, held_oed, K, &v) == FX2FW_ST_REFUSED && v == 0x55);
+    CHECK(pol_ifclk_check(FX2FW_IFCLK_48MHZ, 0, 0xA3, held_iod, held_oed, U, &v) == FX2FW_ST_REFUSED);
+    CHECK(pol_ifclk_check(0, 0, 0xA3, rel_iod, held_oed, K, &v) == FX2FW_ST_OK && v == 0xA3); /* no change */
     v = 0x55;
-    CHECK(pol_ifclk_check(0, 1, held_iod, held_oed, &v) == FX2FW_ST_STATE && v == 0x55);   /* FPGA live */
-    CHECK(pol_ifclk_check(FX2FW_IFCLK_48MHZ, 1, held_iod, held_oed, &v) == FX2FW_ST_STATE);
-    CHECK(pol_ifclk_check(0x04, 0, held_iod, held_oed, &v) == FX2FW_ST_BAD_ARG);
+    CHECK(pol_ifclk_check(FX2FW_IFCLK_INVERT, 0, 0xA3, rel_iod, held_oed, K, &v) == FX2FW_ST_REFUSED && v == 0x55);
+    CHECK(pol_ifclk_check(0, 0, 0xDF, rel_iod, held_oed, K, &v) == FX2FW_ST_REFUSED);  /* 0xDF -> 0xA3 */
+    CHECK(pol_ifclk_check(0, 0, 0xDF, held_iod, held_oed, K, &v) == FX2FW_ST_OK && v == 0xA3);
+    CHECK(pol_ifclk_check(0, 0, 0xE3, held_iod, held_oed, K, &v) == FX2FW_ST_OK && v == 0xA3);
+    v = 0x55;
+    CHECK(pol_ifclk_check(0, 1, 0xE3, held_iod, held_oed, K, &v) == FX2FW_ST_STATE && v == 0x55);   /* FPGA live */
+    CHECK(pol_ifclk_check(FX2FW_IFCLK_48MHZ, 1, 0xA3, held_iod, held_oed, K, &v) == FX2FW_ST_STATE);
+    CHECK(pol_ifclk_check(0x04, 0, 0xA3, held_iod, held_oed, K, &v) == FX2FW_ST_BAD_ARG);
     /* FPGA_BEGIN flags */
     {
         uint8_t sel = 0;

@@ -150,8 +150,9 @@ static void put_pins(__xdata uint8_t *o)
 /* args: len (4, LE), flags, nCONFIG low time in us (2, LE; 0 = 50 us).
  * Alt 0 only (alts 1-3 hand EP2/EP6 to the slave FIFO; the FPGA is about to
  * be reset under them). flags FX2FW_FPGA_SET_IFCLK: IFCLK is switched while
- * nCONFIG is low, so no FPGA logic sees the switch; 48 MHz only with PRST#
- * held (checked before nCONFIG moves: a refusal changes nothing). */
+ * nCONFIG is low, so no FPGA logic sees the switch; any IFCONFIG change only
+ * with PRST# held (checked before nCONFIG moves: a refusal changes nothing).
+ * Without SET_IFCLK the inherited IFCONFIG must drive IFCLK out (else STATE). */
 uint8_t fpga_begin(const __xdata uint8_t *args, __xdata uint8_t *out)
 {
     uint32_t len = (uint32_t)args[0] | ((uint32_t)args[1] << 8) |
@@ -170,9 +171,12 @@ uint8_t fpga_begin(const __xdata uint8_t *args, __xdata uint8_t *out)
     if ((flags & FX2FW_FPGA_SRC_EP2) && !usb_high_speed())
         return FX2FW_ST_STATE;
     if (sel != POL_IFCLK_KEEP) {
-        uint8_t st = pol_ifclk_check(sel, 0, sh_iod, OED, &ifc); /* 0: nCONFIG goes low first */
+        /* 0: nCONFIG goes low first; any IFCONFIG change needs PRST# held */
+        uint8_t st = pol_ifclk_check(sel, 0, IFCONFIG, sh_iod, OED, sh_known_d, &ifc);
         if (st != FX2FW_ST_OK)
             return st;
+    } else if (!pol_ifclk_out(IFCONFIG)) {
+        return FX2FW_ST_STATE; /* IFCLK not driven out (vendor boot 0xDF): the image would get no clock */
     }
     if (pulse < 40)
         pulse = 50;
@@ -184,8 +188,10 @@ uint8_t fpga_begin(const __xdata uint8_t *args, __xdata uint8_t *out)
 #endif
     FPGA_OE_SETUP();
     FPGA_NCONFIG_LOW();
-    if (sel != POL_IFCLK_KEEP)
+    if (sel != POL_IFCLK_KEEP) {
+        delay_us(5);             /* nCONFIG low has reached the FPGA */
         usb_ifconfig_write(ifc); /* FPGA held in reset: nothing clocked by IFCLK runs */
+    }
     while (pulse >= 200) {
         delay_us(200);
         pulse -= 200;

@@ -59,15 +59,17 @@
  *       PA0 = CONF_DONE input; PA2/PA4-PA7 = slave-FIFO pins (SLOE, FIFOADR,
  *       PKTEND, FLAGD).
  *  IOD: PD0 SAA7113 CE, PD1 0x54 reset, PD2 FW3226 PRST#, PD3 codec reset.
- *       PD4/PD5/PD6 belong to the FPGA loader; PD6 = nCONFIG is NEVER written
- *       here (only FPGA_BEGIN pulses it); PD7 = nSTATUS input.
+ *       PD4/PD5/PD6 belong to the FPGA loader; PD6 = nCONFIG is never driven LOW
+ *       here (only FPGA_BEGIN pulses it; whole-byte writes force it to 1); PD7 = nSTATUS input.
  *  OEA/OED: the same output bits; OE of the inputs (PA0, PD7) can never be
  *       set; OE of PD4-PD6 only by the FPGA loader. */
 #define POLICY_IOA_WR  0x0A
 #define POLICY_IOD_WR  0x0F
 /* Bits forced to 1 in every whole-byte IOD write (shadow, ports.c): PD6 =
  * nCONFIG, so a misread pin (TRM 13.2: IOx reads return pin levels) can never
- * re-latch it low. Only fpga_begin drives it low, with a single-bit write. */
+ * re-latch it low. fpga_begin drives it low, with a single-bit write; a
+ * takeover inside the vendor's own nCONFIG-low window (`0c 01` .. op 05) is
+ * ended by the first whole-byte IOD write, which releases it (ports.c). */
 #define BOARD_IOD_FORCE 0x40
 #define POLICY_OEA_WR  0x0A
 #define POLICY_OED_WR  0x0F
@@ -113,6 +115,15 @@
 #define BOARD_OED               0xFF
 #define BOARD_OEE               0x20 /* PE5 = nCONFIG; PE6/PE7 inputs */
 #define BOARD_IFCONFIG_BOOT     0xA3
+/* Port latches the cold init writes (whole bytes, so the shadows are exact):
+ * IOD first 0x00 (PD0/PD1 held as the vendor's PD0 = PD1 = 0, and PD2 =
+ * PRST# held across the IFCONFIG write), after the OE set-up 0x6B = the
+ * vendor's first TD_Poll pass (PD0 = PD1 = 1, PD2 = 0, PD3 = 1, PD4 = 0,
+ * PD5 = PD6 = 1, PD7 = 0); IOA 0x08 = PA3 high (FPGA I2C block held), the
+ * other PA bits are inputs / FLAGD. fx2-deluxe-firmware.md section 3. */
+#define BOARD_IOD_PRE           0x00
+#define BOARD_IOD_INIT          0x6B
+#define BOARD_IOA_INIT          0x08
 
 /* FPGA: nCONFIG PE5, DCLK TXD1 + DATA0 PE4/RXD1OUT via UART1 mode 0
  * (LSB first, CLKOUT/4), nSTATUS PE7 (guess), CONF_DONE PE6 (guess). */

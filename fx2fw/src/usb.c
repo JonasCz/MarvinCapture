@@ -118,12 +118,12 @@ void usb_ifconfig_write(uint8_t ifc)
 }
 
 /* EP1 IFCLK op: only while the FPGA is unconfigured (CONF_DONE low, no load
- * active); 48 MHz only with PRST# held (policy.c). */
+ * active); any change only with PRST# held (policy.c). */
 uint8_t usb_set_ifclk(uint8_t sel)
 {
     uint8_t ifc = 0, st;
     st = pol_ifclk_check(sel, (uint8_t)(FPGA_CONF_DONE() || fpga_state == FX2FW_FPGA_ACTIVE),
-                         sh_iod, OED, &ifc);
+                         IFCONFIG, sh_iod, OED, sh_known_d, &ifc);
     if (st == FX2FW_ST_OK)
         usb_ifconfig_write(ifc);
     return st;
@@ -164,6 +164,13 @@ static void apply_alt(uint8_t alt)
 {
     usb_alt = alt;
     fifocfg_manual(); /* IFCONFIG: never written here (inherited) */
+    /* Every alt, alt 0 included (the vendor left alt 0 untouched: reset value
+     * 0x00 after a cold start, all active-low): SLOE active-high first, so the
+     * FX2 never drives FD while an FPGA image holds SLOE low (our images do).
+     * Written with the FIFOs in manual mode, before the FIFORESET of the alt;
+     * the TRM (9.3, 15.15) attaches no condition beyond the SYNCDELAY. Alt 1
+     * then sets the vendor's 0x3D (EF active-low; SLOE stays active-high). */
+    FIFOPINPOLAR = FIFOPINPOLAR_IDLE; SYNCDELAY;
     switch (alt) {
     case 1:
         EP2CFG = 0xA2; SYNCDELAY; EP4CFG = 0xE0; SYNCDELAY;
@@ -406,9 +413,9 @@ void usb_start(void)
 
     /* Pending requests survive the CPU reset (TRM 7.4). Clear them, but keep
      * a SETUP that arrived while the 8051 was held: it is still waiting. */
+    EXIF &= (uint8_t)~bmEXIF_USBINT; /* first: a request landing after the read below re-raises INT2 */
     irq = USBIRQ;
-    EXIF &= (uint8_t)~bmEXIF_USBINT;
-    USBIRQ = irq;           /* clear what was read: a request arriving now stays pending */
+    USBIRQ = irq;           /* clear what was read: a request arriving now stays pending (ISR) */
     EPIRQ = 0xFF;
     usb_ev = (irq & bmSUDAV) ? EV_SUDAV : 0;
     if (SETUPDAT[1] == 0xA0)

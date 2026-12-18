@@ -52,9 +52,8 @@
 #define FX2FW_ST_UNKNOWN_OP  0x01
 #define FX2FW_ST_BAD_LEN     0x02
 #define FX2FW_ST_BAD_ARG     0x03
-#define FX2FW_ST_REFUSED     0x04 /* safety policy: nothing was changed (also: IFCLK change
-                                    * while the FPGA is configured, 48 MHz while PRST# is
-                                    * released, PRST# release at 48 MHz) */
+#define FX2FW_ST_REFUSED     0x04 /* safety policy: nothing was changed (also: an IFCLK
+                                    * change while PRST# is not held, PRST# release at 48 MHz) */
 #define FX2FW_ST_NACK        0x05 /* I2C: address or data byte not acknowledged */
 #define FX2FW_ST_BUS         0x06 /* I2C: bus error / timeout */
 #define FX2FW_ST_STATE       0x07 /* wrong state (e.g. no FPGA load active) */
@@ -107,9 +106,13 @@
  * stays, vendor 0xA3 = 30 MHz). It changes only (a) with the IFCLK op, accepted
  * only while the FPGA is unconfigured (CONF_DONE low) and no load is active, or
  * (b) inside FPGA_BEGIN with FX2FW_FPGA_SET_IFCLK, while nCONFIG is low.
- * IFCLK is also the FW3226's PCI clock (max 33 MHz): 48 MHz is refused
- * (REFUSED) unless PRST# (PD2) is driven low, and while IFCLK is 48 MHz a
- * LINE / PORT_WRITE that would release PRST# is refused. */
+ * IFCLK is also the FW3226's PCI clock (max 33 MHz): any IFCONFIG change
+ * (fw 0.2: not only to 48 MHz) is refused (REFUSED) unless PRST# (PD2) is
+ * driven low and was written by us since the takeover, and while IFCLK is
+ * driven out at 48 MHz (IFCONFIG & 0xE0 == 0xE0; the vendor boot value 0xDF
+ * is not) a LINE / PORT_WRITE that would release PRST# is refused.
+ * FPGA_BEGIN without FX2FW_FPGA_SET_IFCLK answers STATE while IFCLK is not
+ * driven out (the image would get no clock): the host always sends it. */
 #define FX2FW_IFCLK_48MHZ  0x01 /* else 30 MHz */
 #define FX2FW_IFCLK_INVERT 0x02 /* IFCLKPOL */
 #define FX2FW_IFCLK_VALID  0x03
