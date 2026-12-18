@@ -390,6 +390,61 @@ checked per field by a script.
   samples/line and the audio unchanged. SYNTH needs LLC or EAV to stop (not tested).
 - Not yet: S-Video, NTSC, raw mode, forced host stalls, VCR start/stop.
 
+**Round 6 (2026-12-18, fw 0.4, `MarvinFpgaTool fw-acap-capture` (section 13) on the 500, Release build of
+857e618; raw output `build/hw-tests-2026-12-18-r6/`).** Source: the 700 with `aplay.rbf` (built-in bars /
+luma ramp / frame counter + 1 kHz tone, one `fw-script` kept alive per pattern; the codec must be taken out
+of reset (`fw-line codec-rst`) after a power cycle, else reg 29 b1 = 0), later the 700 on the vendor
+firmware playing real content (`MarvinPlayoutAnalog --loop`, the QR test-disc capture
+`decode/captures/marvincapture-GUI-tests/analog-hardware-decoder-0001.avi`).
+
+- **acap, test pattern:** 21.5 MB/s, 0 errors; 50 frames of the `--yuv` file **byte-exact** against the
+  generator formula (+3 per line in a field, +1 per frame, rows interleaved F = 0 first); the first slot
+  is black (no complete frame yet).
+- **acap, 700 composite / S-Video:** `.avi` (YUY2 + PCM) reads in ffmpeg. Bars (composite) 176/128/128,
+  160/45/142, 132/156/45, 115/73/58, 89/184/197, 72/100/211, 45/211/114, 27/128/128 (as round 2); luma ramp
+  (S-Video) monotonic, 0 negative steps, 26.9 -> 222.3, Cb = Cr = 128; frame counter: every frame that was
+  not a repeat = frame index + const (+1 per frame, none lost), both fields equal, flash every 50.
+  312 / 313 lines per field, 3.0720 samples per line, 0 VDROP / SYNTH. **The SAA7113 AGC re-settles in every
+  run** (CE is pulsed): luma ramps up over the first ~1.9 s (bar 0: 134 -> 176).
+- **Composite only: LONG lines** (flag b1, 1440 bytes reached before EAV): 0-18 per 4-5 s in most runs,
+  970 in one run (S-Video: 0 in every run). **pin_acap then drops the whole frame** (`max_bad_rows` 0):
+  the slot is a repeat, or black before the first good frame (one run: all 100 slots black). Suggest
+  accepting LONG-only rows (data truncated, not missing).
+- **AC'97 BIT_CLK missing after the codec reset (5 of ~40 runs):** reg 30 = 08 / 09 / 0b, "AC'97 write
+  ... still busy" (exit 2) or no audio; `fw-power cycle` recovers. Cause (likely): `ac97_cap` keeps SYNC / SDATA_OUT as
+  BIT_CLK-domain registers without a gate, so when the host pulses PD3 they freeze wherever BIT_CLK stopped;
+  SYNC or SDATA_OUT high at RESET# release = test mode (aplay gates both with reg 20 b4 for this reason).
+  Fix: the same gate in acap / araw (or skip the PD3 pulse when the codec already answers).
+- **araw S-Video, coder off:** 28.1 MB/s, 0 lost / VDROP over many runs (one run on a loaded host: 19
+  packets lost, 251 records); `.u8` decodes with `ycdec` (yph 0, H/V/C locked, jitter 0.03, line 863.99;
+  bars after decoding 182/128/127 ... 15/128/128) — but the sync tips clip at 0 (`tipclip` 0.999, ycdec
+  asks for -5 dB: the vendor gain is too high for ADC bypass). Composite (decimated): 14.3 MB/s, 0 lost,
+  13.5 MS/s, phase unknown as expected.
+- **araw coder, losslessness: confirmed on hardware.** A coded stream recorded with `fw-stream --raw`
+  (2a = 03) replayed through `test_pin_acap --design 4`: **94,437 coded records re-encoded bit-exact by
+  `pin_acap_code_raw`, 0 mismatches**, 0 undecodable. Ratio on bars 3.37-3.43x (9.2 MB/s on the USB), equal
+  to the golden model over a coder-off file of the same signal (3.415x); coded vs coder-off `.u8`: means /
+  std equal to 0.06 codes.
+- **Y / C phase does change within a stream** (section 6 says it cannot). (a) Coder off, real content
+  (vendor playout): 2 clean flips in 5 s in VPO-order records with no line flag (27 phase settings in a 10 s
+  capture); none on aplay's bars (4 x 5 s). So the SAA7113's pair order itself moves on some input
+  disturbance. (b) **Coder on: records with SHORT (b0) and LOST (b6)** (7 + 1 in 4 s on bars; coder off:
+  0 in 20 s) and phase flips after them: the coder's hold lets the LLC -> IFCLK FIFO lose bytes (an FPGA
+  bug). (c) The host then rewrites 2a, and in some runs this **oscillates** (phase set 409 times in 10 s on
+  real content, 1061 in 3.6 s once): ratio 1.92x instead of 2.88x (golden model over the coder-off file of
+  the same content); the `.u8` stays Y first except ~1 % of line windows written before re-detection. In
+  the 1061 run **the stream stopped after 3.6 s** (no records, no error) and the tool still said RESULT OK.
+- **Audio:** 3.0720 samples per line (acap), 281.25 pairs per sample (araw, 281.2495-281.2567), the tone
+  at 999.93-1000.08 Hz, -20.7 dBFS, no 1 ms dropout, on the 500's **right** input (the cables are swapped
+  since round 4; left: -72 .. -84 dBFS, 15.625 kHz line crosstalk). Every acap run fills 1-2 samples at
+  the stream start (a gap before the first record).
+- **Forced host stalls** (SIGSTOP of the tool; 16 x 64 KB per endpoint queued): 50 ms: nothing lost
+  (acap and araw decimated). 150 ms: acap 71 ms of audio lost (3404 samples, 9 VDROP stubs: whole records
+  dropped once the 4 KB FIFO is full), araw 523 records. 500 ms: ~0.42 s lost. Audio always resumes at the
+  exact index (silence filled, 0 jumps), frame slots stay at 25/s.
+- Tool: `fw-script` splits lines at spaces (an image path with a space fails: `fw-fpga-load IMAGE.rbf` usage error); the summary has no per-flag
+  line counts (a scratch patch printed them; `build/hw-tests-2026-12-18-r6/scripts/r6-debug-patch.diff`).
+
 ## 13. Usage: `MarvinFpgaTool fw-acap-capture` (host side, 2026-12-18; not yet run on hardware)
 
 One process with our FX2 firmware (`fw-load --full` first): `src/cli/marvin_fpga.c` (`fw_acap_capture`),
