@@ -612,6 +612,60 @@ capture). The images load as design 2 / 4 rev 4, 3d = 0d / 0a, IFCLK 48.01 MHz. 
   the summary (scratch patch above).
 - Not done: the rev-3 A/B (no rev-3 `.rbf` kept; an `LLC_PLL = 0` build of rev 4 would serve).
 
+**Round 11 (2026-12-18, the two codec-start states on the 500; raw output `build/hw-tests-2026-12-18-r11/`).**
+500 with fw 0.4, acap rev 4 composite, source: the Deluxe's vendor `MarvinPlayoutAnalog --bars`. Tool: a
+scratch study mode in `fw-acap-capture` (`r11-scratch.diff`: env `R11=1`; per iteration a **gated** codec
+reset (gate closed, PD3 low 5 ms, gate opened once BIT_CLK runs, then the AC'97 init), then 10 x 100 ms
+windows with streams on (no USB reads), register 35 read per window; AC'97 registers 00-7e; SAA status
+1f; test actions in between). Scratch images (not committed, `rbf/` there): `acap_r11a` = rev 4 + register
+20 b7 holding SDATA_OUT low and 2a b7 holding SYNC low; `acap_r11b` = rev 4 with **SDATA_OUT / SYNC (pads
+57 / 61) at 4 mA** (minimum current) instead of 24 mA; `acap_r11c` = r11b with `LLC_PLL = 0` (LLC straight
+from the pin, seed 2).
+
+- **Root cause: the FPGA's SDATA_OUT output switching couples into LLC.** With the stock drive (24 mA)
+  gated resets gave the bad state in **27 of 135** (20 %) (03: 11/40, 05: 4/25, 08: 2/30, 10: 10/40); each bad
+  state persists (re-measured 1 s and more later: same level, 28-150 drops/s), i.e. it is set at the reset.
+  In a bad state: **SDATA_OUT held low: 0 drops** (10: 40/40 resets clean with SDO low, the 10 bad ones go
+  back to their level as soon as SDO switches again); **SYNC held low (SDO still switching): still bad**
+  (08: 2/2); both held low: 0 (05: 4/4). With SYNC low the codec sends no frames, so the codec's own
+  SDATA_IN is not the source either; and **the codec's state is not**: AC'97 registers 00-7e are identical in
+  bad and clean starts (`6a90 ... 26 = 000f, 28 = 0601` (ID 00, XTL-OUT grounded, 27 MHz strap), `6c = 0002,
+  6e = 1000`); power-down bits (26 = 2000 PR5, 0f00, 8000 EAPD), register reset (00) change nothing; BIT_CLK
+  starts in 0-2 ms and audio runs at exactly 48 kHz in both states (3.0720 samples per line; the lower
+  "LLC pairs per sample" of round 10's bad files is pairs lost in the LLC-side restarts, not a rate change).
+  The SAA7113 stays locked (1f = 81) in both: the SAA itself is undisturbed, only what the FPGA's CLK1
+  input sees. LLC had been running and locked for seconds before every reset, so "release RESET# only once
+  LLC is stable" is already the case and does not make it deterministic.
+- **Why per reset (inference, not measured):** the codec's PLL makes BIT_CLK = LLC x 512/1125, phase-locked,
+  but its frame counter starts at an arbitrary BIT_CLK at RESET# release, so SDATA_OUT's few edges per frame
+  (the frame-valid tag bit; commands only during set-up) sit at a fixed, reset-dependent phase against the
+  LLC edges. When one lands within a few ns of an LLC edge, the 24 mA edge puts a glitch on the FPGA's LLC
+  input (an extra edge: the round-6 slips; rev 4: PLL1 loses lock). ~25 % of the possible phases are bad.
+- **Fix: SDATA_OUT and SYNC at minimum current (4 mA).** `acap_r11b`: **0 of 120 gated resets bad** (11:
+  40/40 clean also with SDO switching; 12: 80/80, 0 lock drops in 800 windows), BIT_CLK started every time;
+  3 x 10 s captures after a fresh reset: register 35 = 00, 0 SHORT / LONG / CLK, 750/751 slots good,
+  audio 0 not-ready / invalid. 4 mA is ample for the AC-link (12.288 MHz into one CMOS input through the
+  100 ohm row; the 4 mA failures were FD / FIFOADR at 48 MHz). **Direct LLC (`acap_r11c`, no PLL) + 4 mA:
+  20 resets x 3 s captures: 0 SHORT, 1 LONG line in 60 s in total** (stock direct clock in a bad state: up
+  to ~400 LONG lines per second). Holding SDATA_OUT low after the codec set-up (r11a 20 b7) also works for
+  capture (5 s acap in a bad state: 35 = 00, audio clean), but drive strength fixes it for aplay too, whose
+  SDATA_OUT carries PCM. No retry loop needed.
+- **LLC steps (VHS proxy):** PLL1 (r11b) while the SAA7113 input is switched to an unconnected one
+  (02 = c2: horizontal lock lost, 1f = 40, free-run) for 2 / 10 / 100 ms and back (relock; HTC is already
+  VTR mode, 08 = a8): **130 lock losses / relocks of the SAA7113, 0 PLL1 lock drops.** This is a proxy: the
+  free-run and locked LLC differ little in frequency here; head-switch steps of a real VCR (line phase jumps
+  of several us, ~50/s) are untested; that needs a VCR (or the 700 / Deluxe playing a tape) into the 500.
+- **Ungated reset (the round-10 method, `fw-line codec-rst` while the image runs):** 04: BIT_CLK never
+  started after 39 of 40 such resets (SDATA_OUT frozen high at RESET# release = test mode, round 6); those
+  "clean" results only mean no codec clock. Always reset with the gate closed.
+- **The 700** never showed it (0 in 20 segments, round 6): same image and drive, so its board routes
+  SDATA_OUT farther from the LLC net / its loads (note only, not checked).
+- Recommendation: 4 mA on pads 57 and 61 in acap, araw (same `acap.qsf`; araw not run with it yet) and aplay
+  (`set_instance_assignment -name CURRENT_STRENGTH_NEW "MINIMUM CURRENT"`); keep the gated reset. PLL1 vs
+  direct LLC: with the coupling gone both are clean on bars; the direct clock cannot lose lock on a VCR's
+  steps, PLL1 filters any rest (1 LONG in 60 s direct, 0 with PLL1) and survived the relock proxy. Decide
+  on a real VHS run with both images (r11b / r11c are ready for it).
+
 ## 13. Usage: `MarvinFpgaTool fw-acap-capture` (host side, 2026-12-18; not yet run on hardware)
 
 One process with our FX2 firmware (`fw-load --full` first): `src/cli/marvin_fpga.c` (`fw_acap_capture`),

@@ -89,6 +89,7 @@ experiment, Pg = section 4 probe group).
 | 35/36 LINE_OUT | the audio out jacks (top edge, ST1) | H (MarvinPlayoutAnalog: master 0x02 on, HP 0x04 muted, sound captured) | - | settled |
 | 23/24 LINE_IN | the audio in jacks (ST2) | H (capture) | - | settled |
 | 39/41 HP_OUT, 37 MONO_OUT | unused or parallel; not needed | I | - | not needed |
+| 5 SDATA_OUT (FPGA 57) | **couples into LLC on the 500** (round 11): with 24 mA drive its edges glitch the FPGA's LLC input in ~25 % of codec starts (phase set at RESET#); 4 mA (minimum current) on pads 57 / 61: 0 of 120. Codec registers equal in both states; strap 28 = 0601 (ID 00, XTL-OUT grounded: 27 MHz mode, datasheet 4.5) | H (acap-image.md 12, round 11) | acap, araw, aplay (drive strength) | settled (mechanism: inference) |
 | 43/44 GPIO0/1, 47 EAPD, 48 SPDIFOUT | unknown; defaults work (EAPD 0 = amplifier on). If ever needed: rawcap's codec bridge (regs 08-0b) writes 0x4C/0x54/0x74 | I | - | not needed |
 | 12-22 other analog in | unused | I | - | not needed |
 
