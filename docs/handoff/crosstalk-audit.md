@@ -1,0 +1,162 @@
+# Crosstalk / drive-strength audit of our FPGA images
+
+Date: 2026-12-18. Read-only analysis (no device, no HDL change). Trigger: hardware round 11
+(handoff-2026-12-17.md): on the 500, SDATA_OUT (pad 57) at 24 mA coupled onto the LLC clock and glitched
+it; minimum current (4 mA) on pads 57 / 61 fixed it. Question: where else could an output's drive or
+switching disturb a clock or another sensitive input?
+
+**Owner constraint:** board layout differs between the models (Deluxe, 500, 700, 510/710). The round-11
+coupling showed on the 500 and never on the 700 with the same image. So the recommendations below rest
+on what is the same on every board: the **EP1C3T144 package** (pad order, banks, VCCIO/GND pads), the
+**chips' own pinouts** (which pins of the SAA7113 / EMP202 / ADV7179 sit next to each other: every board
+has to route those pins out side by side) and **signal speed / load**. Board trace data (700 photos,
+`docs/board-photos-highres/netapp`) is used only as an example and marked "per-model".
+
+Sources: the fit reports `fpga/*/out/*.fit.rpt` (Output / Bidir / Input / All Package Pins tables),
+`fpga/*/*.sdc` and `.sta.rpt`, `fpga/common/marvin700_pins.qsf`, Cyclone Device Handbook
+(`docs/datasheets/EP1C3T144C8N.PDF`: Table 2-11, 8-5, 4-42..4-45, Table 2-12 note 1),
+board-unknowns.md, board-nets-700usb.md, acap-image.md 12.
+
+## 1. Clock inputs and fast outputs per image
+
+Every output in every current image is 3.3-V LVTTL, fast slew, 24 mA, except pads 57 / 61 (4 mA) in
+acap / acap30 / acap_pll / araw / araw_pll / aplay / aplay30 / aplay_ps*. No image uses slow slew, no
+image drives a PLL_OUT pad (aplay's PLL1 runs from IFCLK internally, only for the SLRD launch clock).
+
+| Image | Clock inputs (pad, global) | Fast outputs (pads, domain, worst toggle rate) |
+|---|---|---|
+| acap, acap30, araw (+ _pll) | 16 IFCLK 48/30 MHz, 17 LLC 27 MHz, 93 BIT_CLK 12.288 MHz | FD 1-7,144 (IFCLK, up to 24 MHz data), SLWR 128, FIFOADR 131/132, PKTEND 130, SLRD 127, SLOE 133 (static 0); SDATA_OUT 57 / SYNC 61 (BIT_CLK, 4 mA); SDA 143 open drain (I2C) |
+| aplay (+30, ps*) | 16, 17, 93 | SLRD 127 (PLL copy of IFCLK), FIFOADR, SLWR/PKTEND/SLOE; **VPO 47-53,55 driven (LLC domain, 27 MHz launch, 8 lines, 24 mA)**; 57/61 at 4 mA; SDA 143. FD 1-7,144 are inputs |
+| dv (rev 2/3, dv_48) | 16 IFCLK = PCI clock (30 MHz; 48 in dv_48). 92 (PCI clock net) and 93 unused ("GND+") | FD + FX2 controls as above; **PCI: AD 67-79, 82-85, 103-114, 119-123, C/BE# 75/91/94/111, FRAME# 100, IRDY# 99, TRDY#/DEVSEL#/STOP# 96-98, GNT# 125, PAR 129, all 24 mA, IFCLK domain**; SDA 143 |
+| pciprobe | 16 | as dv (TRDY#/DEVSEL#/STOP# inputs) |
+| pinmon (+_pu) | 16, 17, 92, 93 (all inputs; it measures them) | FD (IFCLK), FX2 controls, SDA |
+| rawcap (obsolete) | 16 | old pin map (130-132 wrong), **57 / 61 at 24 mA**: do not load again without a rebuild |
+
+## 2. Package map (identical on every model)
+
+```
+left  (bank 1, row I/O):  1-7 FD | 8 VCCIO1 | 9 GND | 10-12 unused | 13 DATA0 | 14 nCONFIG | 15 VCCA_PLL1 |
+                          16 IFCLK (CLK0) | 17 LLC (CLK1) | 18 GNDA_PLL1 | 19 GNDG_PLL1 | 20-24 config | 25-28 unused
+bottom (bank 4, column):  44 VCCIO4 45 GND 46 VCCINT | 47-53,55 VPO | 54,56 unused | 57 SDATA_OUT | 58 | 59 SDATA_IN |
+                          60 | 61 SYNC | 62 | 63 GND 64 VCCINT 65 GND 66 VCCIO4 | 67-72 PCI AD0-5
+right  (bank 3, row I/O): 73-79 AD/CBE3 | 80 GND 81 VCCIO3 | 82-85 AD | 86-90 config/JTAG | 91 C/BE2# |
+                          92 PCI clock net (CLK3) | 93 BIT_CLK (CLK2) | 94 C/BE1# | 95 TDI | 96-100 STOP#..FRAME# | 101 GND 102 VCCIO3 | 103-108 AD
+top    (bank 2, column):  109-114 AD/CBE0 | 115 VCCIO2 116 GND 117 VCCINT 118 GND | 119-123 AD | 124 FLAGD/INTA# |
+                          125 GNT# | 126 | 127 SLRD 128 SLWR 129 PAR 130 PKTEND 131/132 FIFOADR 133 SLOE |
+                          134 PA3 | 135 VCCINT 136 GND 137 VCCIO2 138 GND | 139-141 FLAGC..A | 142 SCL | 143 SDA | 144 FD7
+```
+
+Two facts follow:
+
+- **LLC (17) has no output anywhere near it on the package**: its neighbours are IFCLK (16, an input)
+  and PLL supply pads. The round-11 coupling therefore did not happen at the FPGA pins; it happened on
+  the board, and the only place every board shares is the **EMP202 pinout**: pin 2 XTL_IN (= LLC, the
+  codec runs from LLC), 5 SDATA_OUT, 6 BIT_CLK, 8 SDATA_IN, 10 SYNC all leave one corner of the codec,
+  and on the 700 through one row of 100-ohm resistors. That is why it is board-dependent (500 yes, 700
+  no) and why the drive-strength fix is the robust one.
+- **Two clock pairs sit next to each other in the package: 16/17 (IFCLK / LLC) and 92/93 (PCI clock =
+  IFCLK net / BIT_CLK).** Both members of each pair are driven by other chips (FX2, SAA7113, EMP202),
+  so our drive settings cannot change that; it is the vendor's pin choice too.
+
+## 3. Risk ranking
+
+Ranking by: aggressor drive and edge rate, number of simultaneous edges, package distance (pads, power
+pads between), whether the victim is a clock (one glitch = a false edge) or a sampled data input (only
+hurts near the sampling edge), and whether the chips' own pinouts force the nets side by side on every
+board.
+
+| # | Aggressor (ours) | Victim | Why | Images | Status / evidence |
+|---|---|---|---|---|---|
+| 1 | **VPO 47-55, 8 lines, 24 mA, LLC domain** | **LLC** at the SAA7113 (pin 17 sits between VPO7-4 on 12-15 and VPO3-0 on 19-22; R53 between RN5 and RN6 on the 700) and at the ADV7179 (CLOCK pin 1; its P bus is the same 8 nets) | The closest analogue of round 11, but 8 simultaneous edges instead of one, on every board (the SAA7113 pinout forces LLC between the VPO pins). Edges land ~tCO after the LLC rise, inside LLC's high phase: a dip there is a false rising edge at the ADV7179 / FPGA | aplay | Not seen on the 700 (252 bar frames, 0 errors, aplay-image.md 9). **Not tested on the 500 / Deluxe.** Needs an A/B, per model |
+| 2 | PCI AD / C/BE# / controls, up to 39 lines, 24 mA, IFCLK domain | **PCLK of the FW3226** (the IFCLK net reaches FPGA pad 92 as a stub: C/BE2# 91 and C/BE1# 94 are its package neighbours) and the FPGA's own IFCLK (16, far away on the package) | Many simultaneous edges at max drive; PCI clock is shared with the FX2 FIFO clock. 24 mA is above Altera's own PCI recommendation for EP1C3 (**LVTTL 16 mA**, Handbook Table 2-12 note 1) | dv, pciprobe | 700 and 500: 0 faults, 0 target aborts in ~15,000 tunnel + DMA cycles (dv-image.md 11, 13). A/B recommended before calling it robust |
+| 3 | Codec BIT_CLK (12.288 MHz, the codec drives it) | PCI clock net at pad 92 (its package neighbour) | Not our drive; in dv the codec keeps running if the SAA7113 clocks | dv | Mitigation without HDL: hold the codec (FX2 PD3 RESET#) or the SAA7113 (`03 4a`, stops LLC and BIT_CLK) in reset while dv runs. Optional A/B |
+| 4 | FD 1-7,144, 8 lines, 24 mA, IFCLK | IFCLK pad 16 (9 pads away, VCCIO1 8 + GND 9 between); SCL 142 / SDA 143 (pad 144 FD7 is next to SDA) | 8 simultaneous edges at 48 MHz; but on the package well separated from 16 | acap, araw, dv, pinmon | Measured clean: CRC-checked streams at 29.5 MB/s, 0 CRC errors on both boxes. Must stay fast (4 mA broke it) |
+| 5 | SDA 143 open drain, 24 mA sink | SCL 142 (next pad), FD7 144 | Fast falling edge on a slow pulled-up bus; I2C needs only 3 mA sink | all | The FPGA's own I2C input has a 4-sample filter (`i2c_slave.v`); FX2 / SAA7113 / ADV7179 see the edge unfiltered. No failures seen. Low risk, easy fix |
+| 6 | VPO 47-55 driven (aplay) | SDATA_IN 59 (sampled on BIT_CLK falling) | 2-4 pads apart, same bank 4 | aplay | Codec reads / slot tags would show it. Low risk; covered by the aplay A/B |
+| 7 | SDATA_OUT 57 / SYNC 61 | LLC (codec XTL_IN), BIT_CLK (codec pin 6, next to pin 5 SDATA_OUT), VPO 55 / SDATA_IN 59 | Round 11 | acap, araw, aplay | **Fixed** (4 mA), lint-enforced. rawcap still has 24 mA (obsolete) |
+| 8 | IFCLK (FX2) | LLC (package neighbours 16/17) | clock-to-clock, not ours | acap, araw, aplay | acap clean after round 11 (1 LONG line / 60 s / 20 resets on the 500); nothing to change |
+| 9 | FIFOADR / SLRD / SLWR / PKTEND / SLOE 127-133 | FLAG inputs 139-141, PA3 134 | 24 mA next to FLAG inputs (sampled on IFCLK); SLOE/PKTEND static | all | Clean so far (FIFO works at 48 MHz). Keep |
+
+SAA7113 VPO sampled on LLC (acap/araw): the SAA drives it, we only receive; the only FPGA outputs in
+bank 4 there are 57 / 61, now at 4 mA. Nothing else to do. PCI AD vs PCLK in dv: AD/C/BE#/PAR are
+launched on IFCLK and sampled by the FW3226 one clock later: a coupled glitch on AD only matters near
+the sampling edge, a glitch on PCLK always matters, hence row 2 targets PCLK.
+
+## 4. What the Cyclone I offers (Handbook Table 2-11 / 8-5 and 4-42..4-45)
+
+- **Current strength, 3.3-V LVTTL: 4, 8, 12, 16, 24 mA** (24 = default). 3.3-V LVCMOS: 2, 4, 8, 12 mA.
+  Quartus "MINIMUM CURRENT" = 4 mA for LVTTL; numeric values via `CURRENT_STRENGTH_NEW "12MA"` etc.
+- **Slew-rate control: yes**, per pin (`SLOW_SLEW_RATE ON`; the fit reports already have a "Slow Slew
+  Rate" column, "no" everywhere). Quartus 11 may call it "Slow Slew Rate" in the assignment editor.
+- **Timing cost (speed grade -8, 10 pF timing-model load, relative to LVTTL 24 mA fast):**
+
+| Setting | tCO adder | vs 24 mA fast |
+|---|---|---|
+| 24 mA fast | -1,291 ps | 0 |
+| 16 mA fast | -1,065 | +0.23 ns |
+| 12 mA fast | -1,116 | +0.18 ns |
+| 8 mA fast | -452 | +0.84 ns |
+| 4 mA fast | 0 | +1.29 ns |
+| 24 mA slow slew | +1,089 | +2.38 ns |
+| 4 mA slow slew | +2,380 | +3.67 ns |
+
+  The model uses 10 pF; real board loads are larger and the real slowdown at 4 mA is bigger (that is
+  what broke FD / FIFOADR at 48 MHz: the edge, not the +1.3 ns, ran out of margin). **12 mA is almost as
+  fast as 24 mA in the model (+0.18 ns) with half the current**, so it is the obvious middle setting.
+- **Slack today:** acap ifclk +1.95 ns (48 MHz), araw +2.09, aplay ifclk +0.19 (FD input path, not
+  outputs) and llc +6.1, dv ifclk +8.0 ns at 30 MHz. So at 48 MHz FD/FIFOADR/SLWR could take 12 mA
+  on paper but not 4 or 8 mA; dv's PCI at 30 MHz has room for 8-16 mA; aplay's VPO (LLC, 37 ns period,
+  output delay -max 3.5) has room for 4-8 mA.
+- **PCI 2.2 (3.3 V):** the spec gives V/I curves and a slew window (1-4 V/ns into its test load), not a
+  mA figure; a point-to-point bus to one FW3226 on a few cm of trace does not need reflected-wave
+  switching. Altera states EP1C3 meets PCI with **LVTTL 16 mA** (+ an external clamp diode for full
+  compliance). 24 mA fast is the setting most likely to exceed 4 V/ns. 30 MHz PCI timing: Tval 2-11 ns,
+  Tsu 7 ns: met with 8 ns of slack.
+
+## 5. Recommendations
+
+Per pad (robust on every board, by package adjacency and speed; board-specific items marked):
+
+| Pads | Images | Now | Recommend | Hardware A/B needed? |
+|---|---|---|---|---|
+| 57 SDATA_OUT, 61 SYNC | acap, araw, aplay | 4 mA | keep 4 mA | done (round 11) |
+| 47-53,55 VPO (driven) | aplay | 24 mA | **4 mA** (or 8 mA) | **yes, on every model** (row 1) |
+| 143 SDA (open drain) | all | 24 mA | 4 mA (4 mA guarantees VOL 0.45 V at 4 mA; I2C needs 3 mA) | short check |
+| PCI AD/CBE/PAR/controls/GNT# | dv, pciprobe | 24 mA | **16 mA** (Altera's EP1C3 PCI setting); try 12 / 8 mA | yes (row 2) |
+| FD 1-7,144, SLWR 128, FIFOADR 131/132 | all | 24 mA | keep 24 mA; 12 mA only after an A/B | optional |
+| SLRD 127 | aplay, others | 24 mA | keep 24 mA (aplay launches it with a tuned PLL phase) | no |
+| SLOE 133, PKTEND 130 (static or rare) | all | 24 mA | 4 mA is harmless (static 0 / a few edges) but gains little; keep for simplicity | no |
+| rawcap | - | 57/61 at 24 mA, old pin map | retire (remove from the manifest if still listed) | - |
+
+**Rule change proposal:** "minimum current unless a pad is proven to need more", with the explicit
+exceptions FD 1-7/144, SLWR, SLRD, FIFOADR (48 MHz FIFO bus: 24 mA, measured) and, until the A/B, PCI.
+Today the lint enforces the opposite (24 mA everywhere except 57/61). Implementing it means
+`lint_rbf.py` takes a per-image drive table (pad -> expected current) instead of `--lowdrive 57,61`,
+plus the .qsf assignments. Do it per image after the A/B below, not as one sweep: the lesson of phase 0
+is that a pad at too low a drive fails silently until hardware runs.
+
+Per-model check needed: rows 1 and 2 (and anything that passes on one box) must be run on each model we
+support (Deluxe, 500, 700; 510/710 when available), because the coupling is in the board traces.
+
+## 6. Concrete A/B tests (each: same image built twice, only the drive changes)
+
+1. **aplay VPO (row 1).** Build `aplay` and `aplay_vpo4` (VPO pads 4 mA). On each box: colour bars and
+   the test ramp for 60 s into the other box's composite input, 10 codec starts. Count: framing errors,
+   capture errors / dropped frames on the capturing box, visible horizontal tears (a false LLC edge at
+   the ADV7179 shifts a line), codec ready / slot tags (aplay status). Also run acap on the same box
+   while aplay is NOT loaded as a baseline. Pass: 4 mA no worse than 24 mA, and no errors.
+2. **dv PCI (row 2).** Build `dv` at 24 / 16 / 8 mA on the PCI pads. Two-box FireWire run as round 4
+   (25-35 s, bus resets, config ROM reads, then a DV capture from the other box's playout). Count:
+   target aborts (the FW3226 target-aborts on any address parity mismatch: a free bit-error detector),
+   FW3226 PCI Status bits 15 (detected parity error) / 11 (signalled target abort) read at the end,
+   tunnel entry failures, grant timeouts, DV frame errors (dv_error stats). Also `dv_48` (48 MHz IFCLK)
+   with 16 mA to see the margin. Pass: 0 everywhere at the lower setting.
+3. **SDA (row 5).** `acap` with SDA 4 mA: 10,000 register write/read-back loops over I2C (FX2 tool),
+   plus SAA7113 / ADV7179 reads in the same loop. Pass: 0 mismatches / NAKs.
+4. **FD at 12 mA (optional).** `acap_fd12`: 10 min stream at 48 MHz, CRC errors and lost records = 0;
+   then the same at 30 MHz. Only if we want the "minimum unless needed" rule to cover FD.
+5. **Codec / SAA in reset during dv (row 3, optional).** dv run with the codec held in reset vs
+   running: compare target aborts and DV errors.
+
+Every A/B goes through the normal safety review and lint (the lint needs the per-image drive table or a
+temporary `--lowdrive` extension first).
