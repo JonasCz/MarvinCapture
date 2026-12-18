@@ -57,6 +57,7 @@ add_library(pinnacle_engine_pure STATIC
     pin_update.c
     pin_exe_dir.c
     pin_fpkt.c
+    pin_acap.c
     pin_pci.c
     pin_i2cdec.c
 )
@@ -121,6 +122,7 @@ if(PIN_BUILD_TESTS)
     pinnacle_engine_test(test_pin_update)
     pinnacle_engine_test(test_pin_retry)
     pinnacle_engine_test(test_pin_fpkt)
+    pinnacle_engine_test(test_pin_acap)
     pinnacle_engine_test(test_pin_pci)
     pinnacle_engine_test(test_pin_i2cdec)
     # also check the recordings the fixture-setup test pin_test_data makes at test time
@@ -140,14 +142,14 @@ endif()
 # so neither add_subdirectory() order (src/engine first or src/sinks first)
 # lets both live in the same file without one seeing the other too early.
 
-# acap lossless line codec, reference model + host decoder (docs/handoff/codec-reference.md)
-target_sources(pinnacle_engine_pure PRIVATE pin_codec.c)
-if(PIN_BUILD_TESTS)
-    pinnacle_engine_test(test_pin_codec)
-endif()
-
 # aplay (analog playout image) host record writer
 target_sources(pinnacle_engine_pure PRIVATE pin_aplay.c)
 if(PIN_BUILD_TESTS)
     pinnacle_engine_test(test_pin_aplay)
+endif()
+
+# acap lossless line codec, reference model + host decoder (docs/handoff/codec-reference.md)
+target_sources(pinnacle_engine_pure PRIVATE pin_codec.c)
+if(PIN_BUILD_TESTS)
+    pinnacle_engine_test(test_pin_codec)
 endif()

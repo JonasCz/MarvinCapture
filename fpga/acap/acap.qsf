@@ -1,0 +1,28 @@
+# acap: analog capture image (design id 2). Build: fpga/acap/build.sh (Quartus II 11.0, VM "re").
+source marvin700_pins.qsf
+set_global_assignment -name TOP_LEVEL_ENTITY acap
+set_global_assignment -name VERILOG_FILE acap.v
+set_global_assignment -name VERILOG_FILE acap_llc.v
+set_global_assignment -name VERILOG_FILE acap_gen656.v
+set_global_assignment -name VERILOG_FILE acap_vprod.v
+set_global_assignment -name VERILOG_FILE acap_aprod.v
+set_global_assignment -name VERILOG_FILE acap_coder.v
+set_global_assignment -name VERILOG_FILE afifo.v
+set_global_assignment -name VERILOG_FILE ac97_cap.v
+set_global_assignment -name VERILOG_FILE crc32_8.v
+set_global_assignment -name VERILOG_FILE rec_fifo.v
+set_global_assignment -name VERILOG_FILE pkt_in.v
+set_global_assignment -name VERILOG_FILE i2c_slave.v
+set_global_assignment -name VERILOG_FILE regs_common.v
+set_global_assignment -name SDC_FILE acap.sdc
+set_global_assignment -name SEARCH_PATH .
+set_global_assignment -name SEED 3
+# seed 3: the lint classifies every pad exactly (seeds 1, 2: pad 50, an IOE input register, 1 bit off)
+set_global_assignment -name CYCLONE_OPTIMIZATION_TECHNIQUE AREA
+set_global_assignment -name AUTO_RESOURCE_SHARING ON
+# Every register powers up 0 as written (POR counter, inactive strobes); keep in every own image.
+set_global_assignment -name ALLOW_POWER_UP_DONT_CARE OFF
+set_instance_assignment -name FAST_OUTPUT_REGISTER ON -to fd
+set_instance_assignment -name FAST_OUTPUT_REGISTER ON -to slwr
+set_instance_assignment -name FAST_INPUT_REGISTER ON -to vpo
+# All outputs at the default drive (24 mA): "minimum current" broke FD and FIFOADR on hardware.
