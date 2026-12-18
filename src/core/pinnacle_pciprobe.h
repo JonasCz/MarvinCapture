@@ -41,13 +41,10 @@ typedef struct {
     int in_alt1;            /* begin selected alt 1 */
     int enabled;            /* begin enabled the layer */
     unsigned entries;       /* entries run */
-    unsigned rev;           /* the image's HDL revision (register 22), set by begin; 2+ drives PAR */
 } pinnacle_pciprobe_t;
 
-/* register 22: pciprobe's HDL revision (0 if the read fails). Revision 2 drives PAR (pad 129). */
-unsigned pinnacle_pciprobe_rev(pinnacle_fpkt_t *f);
-
-/* 0 if the running image (f, attached) is pciprobe with the revision this host knows; else why. */
+/* 0 if the running image (f, attached) is pciprobe (design e, tag 'PC'; no revision is checked: the
+ * bitstream's identity is its hash, pin_images.h) with its streams off; else why. */
 int pinnacle_pciprobe_check(pinnacle_fpkt_t *f, char *why, size_t cap);
 
 /* One tunnel entry over I2C (e->tag is set here). Fails (PINNACLE_ERR_USB_TRANSFER) when the reply

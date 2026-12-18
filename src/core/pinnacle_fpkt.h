@@ -50,7 +50,13 @@ enum {
     PINNACLE_FPKT_OPEN_DESIGN = 4,   /* loaded, but not the expected design id */
     PINNACLE_FPKT_OPEN_ALLOW = 5,    /* refused: expect_design is the pin monitor (0xD) and the
                                       * .lint allows pads beyond its own (pin_fpkt_lint_pinmon_ok) */
+    PINNACLE_FPKT_OPEN_IMAGE = 6,    /* refused: not a bitstream this build ships (pin_images.h) */
 };
+
+/* pinnacle_fpkt_open flags */
+#define PINNACLE_FPKT_FORCE     0x1u   /* load without a matching .lint (listed images only) */
+#define PINNACLE_FPKT_DEV_IMAGE 0x2u   /* developer tool: an image not in the manifest, only with a
+                                        * passing .lint (FORCE does not apply to it) */
 
 /* The rule: register 04 b0 (streams on, FD driven) only while the interface is in alt 3. So
  * before any alt setting change: if a design is running (op 06) and register 00 at 0xf0 reads
@@ -59,13 +65,16 @@ enum {
 pinnacle_status_t pinnacle_fpkt_quiesce(pinnacle_device_t *dev, int *was_own);
 
 /* Power-up if cold (as pinnacle_rawcap), loads image (alt 0, pinnacle_fpga_load), alt 3, reads
- * registers 00-03 and checks the magic and, with expect_design != 0, the design id. Unless force,
- * the image must pass pin_fpkt_lint_check() first (*lint_result gets its result; may be NULL).
+ * registers 00-03 and checks the magic and, with expect_design != 0, the design id. The image must
+ * first be listed in the manifest for expect_design (pin_image_verify_file; 0 = any of ours, the
+ * listed design is then expected) unless flags has PINNACLE_FPKT_DEV_IMAGE; an unlisted image then
+ * needs a passing .lint. Unless flags has PINNACLE_FPKT_FORCE, the image must pass
+ * pin_fpkt_lint_check() (*lint_result gets its result; may be NULL).
  * With expect_design 0xD the .lint's pad lists must pass pin_fpkt_lint_pinmon_ok() (always when the
  * .lint has lists; force only skips it for a .lint without them). pinnacle_fpkt_quiesce() runs
  * before the load. *why (may be NULL) gets a PINNACLE_FPKT_OPEN_* value. The image's streams stay off. */
 pinnacle_status_t pinnacle_fpkt_open(pinnacle_fpkt_t *f, pinnacle_device_t *dev, const char *image,
-                                     unsigned expect_design, int force, int *lint_result, int *why);
+                                     unsigned expect_design, unsigned flags, int *lint_result, int *why);
 
 /* For an image that is already running (loaded by an earlier run): alt 3, registers 00-03,
  * PINNACLE_ERR_NOT_READY if the magic is not 0x4D (no own image) or the design is not

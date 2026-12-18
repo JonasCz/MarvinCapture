@@ -66,7 +66,6 @@ typedef struct {
 /* dv image registers the transport reads (docs/handoff/dv-image.md section 3) */
 #define P1394_DV_R_IDENT   0x20   /* 'D', 'V', HDL revision, build options */
 #define P1394_DV_R_STATUS  0x41   /* b7: BAR0 inside the target window */
-#define P1394_DV_HDL_REV   2      /* the one revision this transport knows */
 #define P1394_DV_ST_BAR0_IN_WINDOW 0x80
 
 /* --- the memory map and bring-up choices ---------------------------------------------------- */
@@ -144,7 +143,6 @@ typedef struct {
     unsigned last_status;        /* status of the last failed cycle (pin_pci reply status) */
     unsigned long gnt_timeouts;  /* replies with status 7 (retried; counted per reply) */
     unsigned bar0_relocations;   /* BAR0 moved because 41 b7 said it was inside the target window */
-    unsigned hdl_rev;            /* the image's HDL revision, read at bring-up (0 = not read) */
 } p1394_tunnel_t;
 
 extern const p1394_transport_ops_t p1394_tunnel_ops;

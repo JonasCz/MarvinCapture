@@ -415,7 +415,7 @@ static void test_i2c(void)
     printf("ok: I2C entry protocol (%lu entries, %lu I2C writes)\n", s.entries, I2C.writes);
 }
 
-static void test_dv_rev2(void)
+static void test_dv_image(void)
 {
     static pinnacle_1394_t l;
     p1394_tunnel_config_t cfg;
@@ -439,7 +439,7 @@ static void test_dv_rev2(void)
     setup(&l, &cfg);
     M.gnt_timeouts = 2;
     CHECK(p1394_link_init(&l) == 0, "link_init survives grant timeouts");
-    CHECK(T.hdl_rev == 2 && T.gnt_timeouts == 2, "HDL revision 2 accepted");
+    CHECK(T.gnt_timeouts == 2, "two grant timeouts counted");
 
     /* BAR0 inside the window: relocated */
     cfg.bar0 = cfg.tgt_base + 0x1000;
@@ -449,18 +449,20 @@ static void test_dv_rev2(void)
     CHECK(T.cfg.bar0 != cfg.bar0 && (T.cfg.bar0 >> 18) != (cfg.tgt_base >> 18) && M.bar0 == T.cfg.bar0,
           "BAR0 outside the window now");
 
-    /* unknown revision / wrong image: refused */
+    /* identity: only the design is checked ('D', 'V'); the HDL revision byte is not (no revisions
+     * are tracked: the bitstream's hash is checked before it is loaded, pin_images.h) */
     p1394_tunnel_config_default(&cfg);
     setup(&l, &cfg);
-    M.ident_rev = 3;
-    CHECK(p1394_link_init(&l) != 0 && T.hdl_rev == 3 && M.cfg_cycles == 0, "HDL revision 3 refused before any PCI cycle");
-    setup(&l, &cfg);
-    M.ident_rev = 1;
-    CHECK(p1394_link_init(&l) != 0, "HDL revision 1 refused");
+    M.ident_rev = 7;
+    CHECK(p1394_link_init(&l) == 0, "any HDL revision byte of the dv image is accepted");
     setup(&l, &cfg);
     M.ident_id[0] = 'P';
-    CHECK(p1394_link_init(&l) != 0, "another image refused");
-    printf("ok: dv revision 2 (grant timeout retry, BAR0 flag, identity)\n");
+    M.ident_id[1] = 'C';
+    CHECK(p1394_link_init(&l) != 0 && M.cfg_cycles == 0, "pciprobe's identity refused before any PCI cycle");
+    setup(&l, &cfg);
+    M.ident_id[1] = 'X';
+    CHECK(p1394_link_init(&l) != 0 && M.cfg_cycles == 0, "another design refused before any PCI cycle");
+    printf("ok: dv image (grant timeout retry, BAR0 flag, design identity)\n");
 }
 
 int main(void)
@@ -474,7 +476,7 @@ int main(void)
     test_event_loss();
     test_header_last();
     test_i2c();
-    test_dv_rev2();
+    test_dv_image();
     printf("all p1394 tunnel tests passed\n");
     return 0;
 }

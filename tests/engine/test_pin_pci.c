@@ -539,23 +539,18 @@ static void test_coding(void)
     pin_pci_stat_decode(0x03020156, &s);   /* reads 3, writes 2, retries 1, b7 0, arb 2, fault 1, code 6 */
     CHECK(s.fault_code == 6 && s.fault && s.arb_state == 2 && !s.target_busy && s.n_retries == 1 &&
           s.n_writes == 2 && s.n_reads == 3, "status word");
-    /* a trace sample: AD 0x89abcdef, C/BE# 0xa, FRAME# 0, IRDY# 1, ..., frame_oe 1, m_state 3, ts 0x1234 */
+    /* a trace sample (the current layout: PAR level 58, PAR driven 59, time stamp 71:60): AD 0x89abcdef,
+     * C/BE# 0xa, FRAME# 0, IRDY# 1, ..., frame_oe 1, m_state 3, PAR 1, ts 0xabc */
     uint64_t hi = 0xa | 0ull << (36 - 32) | 1ull << (37 - 32) | 1ull << (46 - 32) | 1ull << (50 - 32) |
-                  3ull << (54 - 32) | 0x1234ull << (58 - 32);
+                  3ull << (54 - 32) | 1ull << (58 - 32) | 0ull << (59 - 32) | 0xabcull << (60 - 32);
     uint8_t smp[9] = { 0xef, 0xcd, 0xab, 0x89 };
     for (int i = 0; i < 5; i++)
         smp[4 + i] = (uint8_t)(hi >> (8 * i));
     pin_pci_sample_t t;
-    pin_pci_sample_decode(smp, 1, &t);
+    pin_pci_sample_decode(smp, &t);
     CHECK(t.ad == 0x89abcdef && t.cbe == 0xa && t.frame == 0 && t.irdy == 1 && t.frame_oe == 1 &&
-          t.enabled == 1 && t.m_state == 3 && t.ts == 0x1234 && t.ad_oe == 0 && t.pa3 == 0, "trace sample");
-    /* revision 2: PAR level 58, PAR driven 59, time stamp 71:60 */
-    hi = 0xa | 1ull << (37 - 32) | 1ull << (46 - 32) | 1ull << (50 - 32) | 3ull << (54 - 32) | 1ull << (58 - 32) |
-         0ull << (59 - 32) | 0xabcull << (60 - 32);
-    for (int i = 0; i < 5; i++)
-        smp[4 + i] = (uint8_t)(hi >> (8 * i));
-    pin_pci_sample_decode(smp, 2, &t);
-    CHECK(t.par == 1 && t.par_oe == 0 && t.ts == 0xabc && t.ts_mask == 0xfff && t.m_state == 3, "trace sample rev 2");
+          t.enabled == 1 && t.m_state == 3 && t.ad_oe == 0 && t.pa3 == 0, "trace sample");
+    CHECK(t.par == 1 && t.par_oe == 0 && t.ts == 0xabc && t.ts_mask == 0xfff, "trace sample PAR and time stamp");
 }
 
 static void test_lint(void)

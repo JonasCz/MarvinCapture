@@ -30,17 +30,9 @@ static void sleep_ms(unsigned ms)
     nanosleep(&ts, NULL);
 }
 
-unsigned pinnacle_pciprobe_rev(pinnacle_fpkt_t *f)
-{
-    uint8_t r = 0;
-    if (pinnacle_fpkt_read(f, PIN_PCI_R_TAG + 2, &r, 1) != PINNACLE_OK)
-        return 0;
-    return r;
-}
-
 int pinnacle_pciprobe_check(pinnacle_fpkt_t *f, char *why, size_t cap)
 {
-    uint8_t t[3] = { 0 }, ctrl = 0xff;
+    uint8_t t[2] = { 0 }, ctrl = 0xff;
     if (why && cap)
         why[0] = 0;
     if (f->design != PIN_FPKT_DESIGN_TEST) {
@@ -48,7 +40,7 @@ int pinnacle_pciprobe_check(pinnacle_fpkt_t *f, char *why, size_t cap)
             snprintf(why, cap, "the running image is design %x, not pciprobe (e)", f->design);
         return -1;
     }
-    if (pinnacle_fpkt_read(f, PIN_PCI_R_TAG, t, 3) != PINNACLE_OK ||
+    if (pinnacle_fpkt_read(f, PIN_PCI_R_TAG, t, 2) != PINNACLE_OK ||
         pinnacle_fpkt_read(f, PIN_FPKT_REG_CTRL, &ctrl, 1) != PINNACLE_OK) {
         if (why)
             snprintf(why, cap, "register read failed");
@@ -57,11 +49,6 @@ int pinnacle_pciprobe_check(pinnacle_fpkt_t *f, char *why, size_t cap)
     if (t[0] != PIN_PCI_PROBE_TAG0 || t[1] != PIN_PCI_PROBE_TAG1) {
         if (why)
             snprintf(why, cap, "design e, but registers 20/21 are %02x %02x, not 'PC': another test image", t[0], t[1]);
-        return -1;
-    }
-    if (t[2] < 1 || t[2] > PIN_PCI_PROBE_REV) {
-        if (why)
-            snprintf(why, cap, "pciprobe HDL revision %u, this tool knows 1..%u", t[2], PIN_PCI_PROBE_REV);
         return -1;
     }
     if (ctrl & 1) {
@@ -175,7 +162,6 @@ pinnacle_status_t pinnacle_pciprobe_begin(pinnacle_pciprobe_t *p, pinnacle_fpkt_
         why[0] = 0;
     if (pinnacle_pciprobe_check(f, why, cap))
         return PINNACLE_ERR_NOT_READY;
-    p->rev = pinnacle_pciprobe_rev(f);
     /* the layer off and the fault cleared before anything changes */
     pinnacle_status_t st = pinnacle_pciprobe_ctl(p, PIN_PCI_CTL_CLEAR_FAULT);
     pinnacle_pciprobe_state_t s;
@@ -324,7 +310,7 @@ pinnacle_status_t pinnacle_pciprobe_trace_read(pinnacle_pciprobe_t *p, pin_pci_s
             (st = pinnacle_fpkt_read(p->f, PIN_PCI_R_TWIN, w, sizeof(w))) != PINNACLE_OK)
             return st;
         for (unsigned j = 0; j < PIN_PCI_TWIN_SAMPLES && i + j < cnt; j++) {
-            pin_pci_sample_decode(w + j * PIN_PCI_SAMPLE_BYTES, p->rev ? p->rev : pinnacle_pciprobe_rev(p->f), &s[i + j]);
+            pin_pci_sample_decode(w + j * PIN_PCI_SAMPLE_BYTES, &s[i + j]);
             if (triggered && (base + j) % PIN_PCI_TRACE_DEPTH == tr)
                 *trig = (int)(i + j);
         }

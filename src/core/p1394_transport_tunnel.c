@@ -574,26 +574,21 @@ static int step(pinnacle_1394_t *l, const char *what)
     return 0;
 }
 
-/* The dv image's identity (20-23: 'D', 'V', HDL revision). Unknown revisions are refused: the
- * register meanings below are those of revision 2. */
+/* The dv image's identity (20-21: 'D', 'V'): the image running is the dv image at all. No
+ * revision is checked (owner, 2026-12-18): app and bitstream ship together, and the bitstream's
+ * identity is its hash, checked before it is loaded (pin_images.h). */
 static int check_identity(p1394_tunnel_t *t)
 {
-    uint8_t id[4];
+    uint8_t id[2];
     if (!t->io.reg_read)
         return 0;
     step(t->l, "checking the image identity");
-    if (t->io.reg_read(t->io.user, P1394_DV_R_IDENT, id, 4) != 0) {
+    if (t->io.reg_read(t->io.user, P1394_DV_R_IDENT, id, 2) != 0) {
         pin_logf(PIN_LOG_ERROR, "p1394 tunnel: cannot read the image identity\n");
         return -1;
     }
     if (id[0] != 'D' || id[1] != 'V') {
         pin_logf(PIN_LOG_ERROR, "p1394 tunnel: the loaded image is not the dv image (identity %02x %02x)\n", id[0], id[1]);
-        return -1;
-    }
-    t->hdl_rev = id[2];
-    if (id[2] != P1394_DV_HDL_REV) {
-        pin_logf(PIN_LOG_ERROR, "p1394 tunnel: dv image HDL revision %u is not supported (this host knows %u)\n",
-                 id[2], P1394_DV_HDL_REV);
         return -1;
     }
     return 0;

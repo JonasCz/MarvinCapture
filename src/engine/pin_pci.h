@@ -129,8 +129,6 @@ enum {
 };
 #define PIN_PCI_PROBE_TAG0 0x50   /* 'P' */
 #define PIN_PCI_PROBE_TAG1 0x43   /* 'C' */
-#define PIN_PCI_PROBE_REV  3     /* the newest revision this host knows; 1 is still handled (no PAR); 3 adds
-                                  * register 54 (PAR inversion for one entry, test only) */
 #define PIN_PCI_TRACE_DEPTH 512
 #define PIN_PCI_TWIN_SAMPLES 6
 #define PIN_PCI_SAMPLE_BYTES 9
@@ -156,12 +154,13 @@ typedef struct {
     uint8_t frame, irdy, trdy, devsel, stop, gnt, inta, p126;   /* pin levels (1 = high); inta = pad 124, FX2 FLAGD in alt 1 */
     uint8_t ad_oe, cbe_oe, frame_oe, irdy_oe, gnt_oe;           /* we drive */
     uint8_t fault, enabled, pa3, arb_state, m_state;
-    uint8_t par, par_oe;      /* revision 2: PAR (129) level, we drive it; 0 for revision 1 */
-    uint16_t ts;              /* IFCLK counter: 14 bits (revision 1), 12 bits (revision 2) */
-    uint16_t ts_mask;         /* 0x3fff / 0xfff */
+    uint8_t par, par_oe;      /* PAR (129) level, we drive it */
+    uint16_t ts;              /* IFCLK counter, 12 bits */
+    uint16_t ts_mask;         /* 0xfff */
 } pin_pci_sample_t;
-/* rev: the image's HDL revision (register 22): 2 moved the time stamp to bits 71:60 and put PAR in 58/59 */
-void pin_pci_sample_decode(const uint8_t b[PIN_PCI_SAMPLE_BYTES], unsigned rev, pin_pci_sample_t *s);
+/* The current pciprobe layout: PAR in bits 58/59, the time stamp in 71:60 (no older layouts: the
+ * host and the bitstream ship together) */
+void pin_pci_sample_decode(const uint8_t b[PIN_PCI_SAMPLE_BYTES], pin_pci_sample_t *s);
 const char *pin_pci_master_state_text(unsigned st);
 
 /* ------------------------------------------------------------------ AD bit-order map */

@@ -67,7 +67,6 @@ typedef struct {
     int stale_next;         /* push a reply with another tag before the next real one */
     int swallow_next;       /* answer nothing to the next request */
     int nack_next;          /* next I2C op: NACK */
-    int proto10;            /* behave as protocol 1.0 (no IFCLK at FPGA_BEGIN) */
 } fw_t;
 
 static void push(fw_t *f, const uint8_t *b, int n)
@@ -118,7 +117,7 @@ static uint8_t dispatch(fw_t *f, const uint8_t *req, int len, uint8_t *rep, int 
         d[4] = FX2FW_PROTO_MAJOR; d[5] = FX2FW_PROTO_MINOR; d[6] = 1; d[7] = 0;
         d[8] = (uint8_t)f->variant; d[9] = BOARD; d[10] = (uint8_t)(1 | (f->config ? 2 : 0));
         d[11] = f->config; d[12] = f->alt; d[13] = 0x0D;
-        d[14] = f->variant ? (f->proto10 ? 0x0F : 0x1F) : 0;
+        d[14] = f->variant ? 0x1F : 0;
         d[16] = f->ifconfig; d[17] = f->i2ctl; d[18] = 0x12; d[19] = 4;
         *n = FX2FW_PROBE_LEN;
         return 0;
@@ -621,13 +620,19 @@ static void test_client_full(void)
         rbf[i] = (uint8_t)i;
     pinnacle_fx2fw_fpga_t fs;
     int ifclk_before = f.ifclk_ops;
+    /* image identity (pin_images.h): bytes not in the manifest are refused before anything is sent,
+     * unless loaded as a development image (MarvinFpgaTool --dev-image; these test bytes) */
+    outs = f.outs;
+    CHECK(pinnacle_fx2fw_load_image(&c, 2, 0, rbf, 1000, 0, 50, 300, NULL, NULL, &fs) == PINNACLE_FX2FW_ERR_IMAGE);
+    CHECK(pinnacle_fx2fw_load_image(&c, 0, 0, rbf, 1000, 0, 50, 300, NULL, NULL, &fs) == PINNACLE_FX2FW_ERR_IMAGE);
+    CHECK(f.outs == outs);
     /* acap (design 2): PRST# asserted, 48 MHz, PRST# stays held */
-    CHECK(pinnacle_fx2fw_load_image(&c, 2, rbf, 1000, 0, 50, 300, NULL, NULL, &fs) == PINNACLE_FX2FW_OK);
+    CHECK(pinnacle_fx2fw_load_image(&c, 2, 1, rbf, 1000, 0, 50, 300, NULL, NULL, &fs) == PINNACLE_FX2FW_OK);
     CHECK(fs.state == FX2FW_FPGA_IDLE && fs.remaining == 0 && fs.shifted == 1000 && fs.conf_done == 1);
     CHECK(f.ifclk_ops == ifclk_before + 1 && f.ifconfig == 0xE3);
     CHECK((f.port[3] & 4) && !(f.port[1] & 4));
     /* dv (design 1): 30 MHz, PRST# released after the load */
-    CHECK(pinnacle_fx2fw_load_image(&c, 1, rbf, 1000, 0, 50, 300, NULL, NULL, &fs) == PINNACLE_FX2FW_OK);
+    CHECK(pinnacle_fx2fw_load_image(&c, 1, 1, rbf, 1000, 0, 50, 300, NULL, NULL, &fs) == PINNACLE_FX2FW_OK);
     CHECK(f.ifconfig == 0xA3 && (f.port[1] & 4));
     CHECK(pinnacle_fx2fw_release_prst_for_design(1) && !pinnacle_fx2fw_release_prst_for_design(2) &&
           !pinnacle_fx2fw_release_prst_for_design(3) && !pinnacle_fx2fw_release_prst_for_design(0xE));
@@ -637,21 +642,10 @@ static void test_client_full(void)
     outs = f.outs;
     CHECK(pinnacle_fx2fw_fpga_begin(&c, 10, FX2FW_FPGA_SET_IFCLK | (FX2FW_IFCLK_48MHZ << FX2FW_FPGA_IFCLK_SHIFT), 50,
                                     NULL, NULL) == PINNACLE_FX2FW_ERR_REFUSED && f.outs == outs);
-    /* firmware 1.0: the IFCLK op before BEGIN */
-    {
-        fw_t f2;
-        pinnacle_fx2fw_t c2;
-        fw_new(&f2, M_OURS, 1);
-        f2.proto10 = 1;
-        client(&c2, &f2);
-        CHECK(pinnacle_fx2fw_probe(&c2, 10, NULL) == PINNACLE_FX2FW_OK && c2.features == 0x0F);
-        CHECK(pinnacle_fx2fw_load_image(&c2, 2, rbf, 100, 0, 50, 300, NULL, NULL, &fs) == PINNACLE_FX2FW_OK);
-        CHECK(f2.ifconfig == 0xE3 && f2.ifclk_ops == 1 && f2.violations == 0);
-    }
     /* re-review 3: load_image always sends SET_IFCLK (also for a design not in the table) */
-    CHECK(pinnacle_fx2fw_load_image(&c, 9, rbf, 100, 0, 50, 300, NULL, NULL, &fs) == PINNACLE_FX2FW_OK);
+    CHECK(pinnacle_fx2fw_load_image(&c, 9, 1, rbf, 100, 0, 50, 300, NULL, NULL, &fs) == PINNACLE_FX2FW_OK);
     CHECK(f.begin_flags >= 0 && (f.begin_flags & FX2FW_FPGA_SET_IFCLK) && f.ifconfig == 0xA3);
-    CHECK(pinnacle_fx2fw_load_image(&c, 1, rbf, 100, 0, 50, 300, NULL, NULL, &fs) == PINNACLE_FX2FW_OK);
+    CHECK(pinnacle_fx2fw_load_image(&c, 1, 1, rbf, 100, 0, 50, 300, NULL, NULL, &fs) == PINNACLE_FX2FW_OK);
     CHECK((f.begin_flags & FX2FW_FPGA_SET_IFCLK) && !(f.begin_flags & (FX2FW_IFCLK_VALID << FX2FW_FPGA_IFCLK_SHIFT)));
     /* inherited vendor boot IFCONFIG 0xDF (48 MHz select, IFCLK output off): not "48 MHz" for the
      * PRST# interlock; a BEGIN without SET_IFCLK is refused; load_image switches it while held */
@@ -667,7 +661,7 @@ static void test_client_full(void)
         int outs3 = f3.outs;
         /* a 30 MHz switch with PRST# released: refused by the client before anything is sent */
         CHECK(pinnacle_fx2fw_ifclk(&c3, 0, NULL) == PINNACLE_FX2FW_ERR_REFUSED && f3.outs == outs3);
-        CHECK(pinnacle_fx2fw_load_image(&c3, 1, rbf, 100, 0, 50, 300, NULL, NULL, &fs) == PINNACLE_FX2FW_OK);
+        CHECK(pinnacle_fx2fw_load_image(&c3, 1, 1, rbf, 100, 0, 50, 300, NULL, NULL, &fs) == PINNACLE_FX2FW_OK);
         CHECK(f3.ifconfig == 0xA3 && (f3.begin_flags & FX2FW_FPGA_SET_IFCLK) && (f3.port[1] & 4));
         CHECK(f3.violations == 0);
     }

@@ -18,6 +18,7 @@
 #include "pinnacle_fpkt.h"
 
 #include "../engine/pin_fpkt.h"   /* the lint check and the register map (pure, linked by the caller) */
+#include "pin_images.h"
 #include "pin_log.h"
 #include "pinnacle_analog.h"      /* PINNACLE_ALT_SETTING_CAPTURE, PINNACLE_EP_VIDEO_IN / AUDIO_IN */
 #include "pinnacle_cfg.h"
@@ -154,8 +155,6 @@ static pinnacle_status_t read_ident(pinnacle_fpkt_t *f, unsigned expect_design, 
             *why = PINNACLE_FPKT_OPEN_DESIGN;
         return PINNACLE_ERR_NOT_READY;
     }
-    if (f->version != PIN_FPKT_VERSION)
-        pin_logf(PIN_LOG_WARN, "fpkt: format version %u (this host knows %u)\n", f->version, PIN_FPKT_VERSION);
     pin_logf(PIN_LOG_INFO, "fpkt: design %x, format %u, HDL revision %u\n", f->design, f->version, f->revision);
     if (why)
         *why = PINNACLE_FPKT_OPEN_OK;
@@ -199,7 +198,7 @@ pinnacle_status_t pinnacle_fpkt_quiesce(pinnacle_device_t *dev, int *was_own)
 }
 
 pinnacle_status_t pinnacle_fpkt_open(pinnacle_fpkt_t *f, pinnacle_device_t *dev, const char *image,
-                                     unsigned expect_design, int force, int *lint_result, int *why)
+                                     unsigned expect_design, unsigned flags, int *lint_result, int *why)
 {
     memset(f, 0, sizeof(*f));
     f->dev = dev;
@@ -211,6 +210,29 @@ pinnacle_status_t pinnacle_fpkt_open(pinnacle_fpkt_t *f, pinnacle_device_t *dev,
         *lint_result = lint;
     if (lint == PIN_FPKT_LINT_NO_IMAGE)
         return PINNACLE_ERR_BITSTREAM_READ;
+    /* identity: one of the bitstreams this build ships, for this design (no revisions) */
+    int force = (flags & PINNACLE_FPKT_FORCE) != 0;
+    const pin_image_entry_t *listed = NULL;
+    char idwhy[600];
+    int idr = pin_image_verify_file(image, expect_design, &listed, idwhy, sizeof(idwhy));
+    if (idr == PIN_IMAGE_OK) {
+        if (!expect_design)
+            expect_design = listed->design;
+    } else if (!(flags & PINNACLE_FPKT_DEV_IMAGE) || idr == PIN_IMAGE_UNREADABLE) {
+        pin_logf(PIN_LOG_ERROR, "fpkt: %s\n", idwhy);
+        if (why)
+            *why = PINNACLE_FPKT_OPEN_IMAGE;
+        return PINNACLE_ERR_BITSTREAM_READ;
+    } else if (lint != PIN_FPKT_LINT_OK) {
+        pin_logf(PIN_LOG_ERROR, "fpkt: %s: not in the image manifest, and a development image needs a passing "
+                 ".lint: %s; not loaded\n", image, pin_fpkt_lint_text(lint));
+        if (why)
+            *why = PINNACLE_FPKT_OPEN_LINT;
+        return PINNACLE_ERR_BITSTREAM_READ;
+    } else {
+        pin_logf(PIN_LOG_WARN, "fpkt: %s: not in the image manifest; loaded as a development image (.lint ok)\n",
+                 image);
+    }
     if (lint != PIN_FPKT_LINT_OK) {
         if (!force) {
             pin_logf(PIN_LOG_ERROR, "fpkt: %s: %s; not loaded\n", image, pin_fpkt_lint_text(lint));

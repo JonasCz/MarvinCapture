@@ -75,6 +75,7 @@ typedef enum {
     PINNACLE_FX2FW_ERR_MODEL,     /* takeover: wrong PID / board / image for this unit */
     PINNACLE_FX2FW_ERR_LOAD,      /* takeover: the RAM load failed (see the report: maybe still held) */
     PINNACLE_FX2FW_ERR_NO_IMAGE,  /* the wanted image is not embedded in this build */
+    PINNACLE_FX2FW_ERR_IMAGE,     /* load_image: not a bitstream this build ships (pin_images.h; nothing sent) */
 } pinnacle_fx2fw_err_t;
 
 const char *pinnacle_fx2fw_strerror(pinnacle_fx2fw_err_t e);
@@ -224,8 +225,13 @@ int pinnacle_fx2fw_prst_held(const pinnacle_fx2fw_t *c);
 
 /* An image by its design id with the interlock order: PRST# asserted, FPGA load with the image's
  * IFCLK (pinnacle_fx2fw_ifclk_for_design, switched while nCONFIG is low), then PRST# released
- * only for images that need it (dv, at 30 MHz); a 48 MHz image never releases it. */
-pinnacle_fx2fw_err_t pinnacle_fx2fw_load_image(pinnacle_fx2fw_t *c, unsigned design, const uint8_t *data,
+ * only for images that need it (dv, at 30 MHz); a 48 MHz image never releases it.
+ * Identity first (nothing sent otherwise): the bytes must be listed in the image manifest for
+ * design (pin_image_verify; design 0 = any of ours, the listed design is then used), else
+ * ERR_IMAGE with the reason logged. dev_image (MarvinFpgaTool --dev-image only; the caller has
+ * checked the image's .lint) loads an unlisted image as design. */
+pinnacle_fx2fw_err_t pinnacle_fx2fw_load_image(pinnacle_fx2fw_t *c, unsigned design, int dev_image,
+                                               const uint8_t *data,
                                                uint32_t len, int use_ep2, uint16_t pulse_us, uint16_t clocks,
                                                void (*progress)(void *user, uint32_t done, uint32_t total),
                                                void *progress_user, pinnacle_fx2fw_fpga_t *st);

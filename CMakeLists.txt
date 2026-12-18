@@ -405,6 +405,15 @@ if(EXISTS ${CMAKE_SOURCE_DIR}/src/api/pin_api.c)
     add_executable(MarvinFpgaTool src/cli/marvin_fpga.c)
     target_link_libraries(MarvinFpgaTool PRIVATE pinnacle_devsel pinnacle_core pinnacle_engine_pure
         Threads::Threads)
+    if(PIN_BUILD_TESTS AND UNIX)
+        # the image gates (manifest identity, --dev-image, .lint) without a device
+        find_program(PIN_TEST_PYTHON3_TOOL python3)
+        if(PIN_TEST_PYTHON3_TOOL)
+            add_test(NAME fpga_tool_image_gate
+                COMMAND sh ${CMAKE_SOURCE_DIR}/tests/check_fpga_image_gate.sh $<TARGET_FILE:MarvinFpgaTool>
+                        ${CMAKE_SOURCE_DIR} ${PIN_TEST_PYTHON3_TOOL})
+        endif()
+    endif()
     if(WIN32)
         target_link_options(MarvinFpgaTool PRIVATE -static-libgcc -Wl,-Bstatic -lwinpthread -Wl,-Bdynamic)
     endif()

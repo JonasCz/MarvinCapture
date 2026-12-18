@@ -26,6 +26,7 @@
 #include "pin_devsel.h"
 #include "pin_fpkt.h"
 #include "pin_i2cdec.h"
+#include "pin_images.h"
 #include "pin_log.h"
 #include "pin_pci.h"
 #include "pinnacle_cfg.h"
@@ -85,11 +86,17 @@ static void usage(void)
 "\n"
 "Commands (regs, rd, wr, stream, rate, pinmon, trace work on the image that is running now;\n"
 "they first switch its streams off, then select alt 3):\n"
-"  load IMAGE.rbf [--force] [--design N]\n"
-"                 load an image: refused unless IMAGE.rbf.lint (scripts/re/lint_rbf.py) holds\n"
-"                 its CRC-32; --force loads it anyway. Checks register 00 = 0x4D and, with\n"
-"                 --design, the design id (hex: 1 dv, 2 acap, 3 aplay, d pinmon, e test/pciprobe).\n"
+"  load IMAGE.rbf [--force] [--design N] [--dev-image]\n"
+"                 load an image: refused unless it is one this build ships (its SHA-256 is in the\n"
+"                 image manifest, src/core/pin_images_manifest.c) for its design, and unless\n"
+"                 IMAGE.rbf.lint (scripts/re/lint_rbf.py) holds its CRC-32; --force loads a listed\n"
+"                 image without the .lint. --dev-image: an unlisted image, only with a passing\n"
+"                 .lint. Checks register 00 = 0x4D and the design id (--design, else the file name\n"
+"                 or the manifest; hex: 1 dv, 2 acap, 3 aplay, d pinmon, e test/pciprobe).\n"
 "                 pciprobe*.rbf or --design e: only with a .lint within pciprobe's pads\n"
+"  image-check IMAGE.rbf [--design N] [--force] [--dev-image]\n"
+"                 the gates of load (manifest identity, .lint) without a device: exit 0 if load\n"
+"                 would go on to the device\n"
 "  regs           the common registers 00-17, decoded\n"
 "  fifo-probe [--fill F,..] [--probe P,..]\n"
 "                 pin monitor debug image (register 2c): in one process, for each fill setting\n"
@@ -152,7 +159,7 @@ static void usage(void)
 "  pci OP.. [--par] [--no-retry] [--trhfa MS] [--trace FILE ...]\n"
 "                 PCI session running the ops in order (hex, AD in pad order as on the pads):\n"
 "                 cfgrd A, cfgwr A D[:BE], memrd A, memwr A D[:BE], status, delay N (IFCLK, hex, <= 1000000),\n"
-"                 badpar-a / badpar-d (revision 3: the next op's address / write data PAR inverted)\n"
+"                 badpar-a / badpar-d (the next op's address / write data PAR inverted)\n"
 "                 raw as typed; --par: the parity handling of pci-scan (the address used is printed)\n"
 "  pci-trace [--out FILE]\n"
 "                 the trace buffer as it is (text, or VCD for FILE.vcd)\n"
@@ -197,8 +204,8 @@ static void usage(void)
 "  fw-fifo-reset\n"
 "  fw-i2c-wr ADDR BYTE..  /  fw-i2c-rd ADDR N [WBYTE..]   ADDR 4a, 54 or f0 (8-bit), hex\n"
 "  fw-i2c-speed 100|400\n"
-"  fw-fpga-load IMAGE.rbf [--design X] [--ep2] [--clocks N] [--pulse US] [--force]\n"
-"                 lint gate as load; PRST# asserted, the image's IFCLK (dv 30 MHz, acap / aplay\n"
+"  fw-fpga-load IMAGE.rbf [--design X] [--ep2] [--clocks N] [--pulse US] [--force] [--dev-image]\n"
+"                 manifest and lint gates as load; PRST# asserted, the image's IFCLK (dv 30 MHz, acap / aplay\n"
 "                 48 MHz), PS load, PRST# released only for dv. --design or the file name\n"
 "                 (dv*, acap*, aplay*, pinmon*, pciprobe*) gives the image\n"
 "  fw-fpga-status / fw-fpga-abort\n"
@@ -244,6 +251,7 @@ typedef struct {
     int have_len;
     const char *image;
     int force;
+    int dev_image;                /* load / fw-fpga-load: an image not in the manifest (.lint must pass) */
     unsigned design;
     /* pinmon / trace */
     int i2c_only, alt;
@@ -300,6 +308,7 @@ static int parse_opts(int argc, char **argv, int i, opts_t *o, const char **pos,
                 return -1;
             }
         } else if (!strcmp(a, "--force")) o->force = 1;
+        else if (!strcmp(a, "--dev-image")) o->dev_image = 1;
         else if (!strcmp(a, "--i2c")) o->i2c_only = 1;
         else if (!strcmp(a, "--alt")) { NEEDV(); o->alt = atoi(v); o->alt_given = 1; }
         else if (!strcmp(a, "--minimal")) o->fw_variant = 0;
@@ -513,6 +522,40 @@ static int dv_lint_ok(const char *image)
     return 0;
 }
 
+/* The image's identity (pin_images.h): one this build ships, listed in the manifest for o->design
+ * (0: any; o->design then becomes the listed one). No revisions: app, firmware and bitstreams ship
+ * together. An unlisted image only with --dev-image and a passing .lint (--force does not apply to
+ * it); an image listed for another design is refused either way. Returns 0 to go on. */
+static int image_identity(opts_t *o)
+{
+    const pin_image_entry_t *m = NULL;
+    char why[600];
+    int r = pin_image_verify_file(o->image, o->design, &m, why, sizeof(why));
+    if (r == PIN_IMAGE_OK) {
+        fprintf(stderr, "Image identity: %s (design %x), sha256 %.16s..., listed in this build's manifest\n",
+                m->name, m->design, m->sha256);
+        o->design = m->design;
+        return 0;
+    }
+    fprintf(stderr, "error: %s\n", why);
+    if (r == PIN_IMAGE_UNREADABLE || r == PIN_IMAGE_OTHER_DESIGN)
+        return -1;
+    if (!o->dev_image) {
+        fprintf(stderr, "Not loaded. (Developers: --dev-image loads an unlisted image if its .lint passes.)\n");
+        return -1;
+    }
+    pin_fpkt_lint_t lt;
+    int lr = pin_fpkt_lint_read(o->image, &lt);
+    if (lr != PIN_FPKT_LINT_OK) {
+        fprintf(stderr, "error: not loaded: --dev-image needs a passing .lint: %s (--force does not apply)\n",
+                pin_fpkt_lint_text(lr));
+        return -1;
+    }
+    fprintf(stderr, "--dev-image: loading it as a development image (not in the manifest; its .lint passes)\n");
+    o->force = 0;
+    return 0;
+}
+
 /* The lint result and its pad lists; for a pin monitor image (--design d or pinmon*.rbf) also the
  * pin monitor's own rule. Returns 0 to go on with the load. */
 static int lint_report(const opts_t *o, int pinmon)
@@ -550,10 +593,12 @@ static int cmd_load(devctx_t *d, const opts_t *o)
 {
     int lint = 0, why = 0;
     unsigned design = o->design;   /* main() made it d for a pinmon*.rbf and ran lint_report() */
-    pinnacle_status_t st = pinnacle_fpkt_open(&d->f, &d->dev, o->image, design, o->force, &lint, &why);
+    unsigned flags = (o->force ? PINNACLE_FPKT_FORCE : 0u) | (o->dev_image ? PINNACLE_FPKT_DEV_IMAGE : 0u);
+    pinnacle_status_t st = pinnacle_fpkt_open(&d->f, &d->dev, o->image, design, flags, &lint, &why);
     if (st != PINNACLE_OK) {
         fprintf(stderr, "error: %s\n",
-                why == PINNACLE_FPKT_OPEN_LINT ? pin_fpkt_lint_text(lint)
+                why == PINNACLE_FPKT_OPEN_IMAGE ? "not a bitstream this build of MarvinCapture ships"
+                : why == PINNACLE_FPKT_OPEN_LINT ? pin_fpkt_lint_text(lint)
                 : why == PINNACLE_FPKT_OPEN_ALLOW ? "the .lint allows more pads than the pin monitor's"
                 : why == PINNACLE_FPKT_OPEN_NOT_OWN ? "the image is loaded but is not one of ours (register 00)"
                 : why == PINNACLE_FPKT_OPEN_DESIGN ? "the image is loaded but has another design id"
@@ -1888,7 +1933,7 @@ static int cmd_pci_off(devctx_t *d)
 static void pci_trace_text(FILE *fp, const pin_pci_sample_t *s, unsigned n, int trig)
 {
     fprintf(fp, "# pciprobe trace: %u samples, trigger at %d. t = IFCLK cycles from the first sample. Pins: 1 = high.\n"
-                "# oe: a=AD c=C/BE# f=FRAME# i=IRDY# g=GNT# p=PAR driven by the FPGA (PAR: revision 2); AD/C/BE# as on the pads (pad order)\n",
+                "# oe: a=AD c=C/BE# f=FRAME# i=IRDY# g=GNT# p=PAR driven by the FPGA; AD/C/BE# as on the pads (pad order)\n",
             n, trig);
     fprintf(fp, "#  idx      t  FRAME IRDY TRDY DEVSEL STOP GNT p124 p126 PAR C/BE#  AD        oe      master arb en flt pa3\n");
     uint64_t t = 0;
@@ -2066,14 +2111,14 @@ static int body_scan(pinnacle_pciprobe_t *p, const opts_t *o, const char **pos, 
     (void)npos;
     pin_pci_par_t par;
     memset(&par, 0, sizeof(par));
-    par.off = p->rev >= 2;
+    par.off = 1;   /* pciprobe drives PAR */
     int raw = o->no_par, rep = o->repeat ? (int)o->repeat : 1;
     pin_pci_reply_t r;
     uint32_t sent, id = 0;
     int have_id = 0, nok = 0, nta = 0, nma = 0;
     printf("pad scan: configuration reads with one AD pad high (pad order, FPGA pin), %s, %d time%s each\n",
            raw ? "raw (no parity handling)"
-           : par.off ? "PAR driven by the image (revision 2): no parity handling"
+           : par.off ? "PAR driven by the image: no parity handling"
                      : "address parity matched to the predicted PAR (filler pad AD15/22/23/24, retry on target abort)",
            rep, rep > 1 ? "s" : "");
     for (int k = -1; k < (int)PIN_PCI_NAD && !g_stop; k++) {
@@ -2141,9 +2186,7 @@ static int body_discover(pinnacle_pciprobe_t *p, const opts_t *o, const char **p
     pin_pci_req_t rq;
     pin_pci_par_t par;
     memset(&par, 0, sizeof(par));
-    par.off = p->rev >= 2;
-    fprintf(stderr, "pciprobe revision %u: %s\n", p->rev,
-            par.off ? "the image drives PAR, no parity handling" : "PAR undriven, parity handling on");
+    par.off = 1;   /* pciprobe drives PAR: no parity handling */
     int rc, n = 0;
     while (!g_stop && (rc = pin_pcidisc_next(&dd, &rq)) == 1) {
         pin_pci_reply_t r;
@@ -2237,18 +2280,14 @@ static int body_ops(pinnacle_pciprobe_t *p, const opts_t *o, const char **pos, i
 {
     static pin_pci_par_t ops_par;
     memset(&ops_par, 0, sizeof(ops_par));
-    ops_par.off = p->rev >= 2;
+    ops_par.off = 1;   /* pciprobe drives PAR */
     for (int i = 0; i < npos && !g_stop;) {
         const char *op = pos[i];
         unsigned a = 0, dv = 0, be = 0xf;
         pin_pci_reply_t r;
         pinnacle_status_t st;
         if (!strcmp(op, "badpar-a") || !strcmp(op, "badpar-d")) {
-            /* E8: the next op's address (a) or write data (d) phase gets inverted PAR (revision 3) */
-            if (p->rev < 3) {
-                fprintf(stderr, "error: %s needs pciprobe revision 3 (running: %u)\n", op, p->rev);
-                return EXIT_USAGE;
-            }
+            /* E8: the next op's address (a) or write data (d) phase gets inverted PAR */
             uint8_t cur = 0;
             if (pinnacle_fpkt_read(p->f, PIN_PCI_R_PARFLIP, &cur, 1) != PINNACLE_OK ||
                 pinnacle_fpkt_write_reg(p->f, PIN_PCI_R_PARFLIP, (uint8_t)(cur | (op[7] == 'a' ? 1 : 2))) != PINNACLE_OK)
@@ -2760,7 +2799,7 @@ static int fw_fpga_load(devctx_t *d, pinnacle_fx2fw_t *c, opts_t *o)
     printf("Design %x: IFCLK %s MHz, PRST# %s after the load\n", design, (sel & FX2FW_IFCLK_48MHZ) ? "48" : "30",
            pinnacle_fx2fw_release_prst_for_design(design) ? "released" : "held");
     pinnacle_fx2fw_fpga_t st;
-    pinnacle_fx2fw_err_t e = pinnacle_fx2fw_load_image(c, design, rbf, (uint32_t)n, o->use_ep2,
+    pinnacle_fx2fw_err_t e = pinnacle_fx2fw_load_image(c, design, o->dev_image, rbf, (uint32_t)n, o->use_ep2,
                                                        (uint16_t)(o->have_pulse ? o->pulse : 50),
                                                        (uint16_t)(o->have_clocks ? o->clocks : 300), fw_progress, NULL, &st);
     printf("FPGA: state %u, nSTATUS %u, CONF_DONE %u, overrun %u, remaining %u, shifted %u\n", st.state, st.nstatus,
@@ -2838,6 +2877,8 @@ static int cmd_fw(const char *cmd, const char *device, opts_t *o, const char **p
         o->image = pos[0];
         if (!o->design)
             o->design = fw_design_by_name(o->image);
+        if (image_identity(o) != 0)
+            return EXIT_USAGE;
         if (!o->design)
             fprintf(stderr, "Design unknown (no --design, no known file name): IFCLK 30 MHz, PRST# held\n");
         if (lint_report(o, o->design == PIN_FPKT_DESIGN_PINMON) != 0)
@@ -2948,6 +2989,35 @@ static int cmd_fw(const char *cmd, const char *device, opts_t *o, const char **p
     return code;
 }
 
+/* load / image-check: the identity gate (manifest) and the lint gates, before any device is opened.
+ * The design comes from --design, else the file name (pinmon*, pciprobe*, dv*), else the manifest.
+ * Returns 0 to go on. */
+static int load_gates(opts_t *o)
+{
+    /* the identity and lint gates before the device is opened */
+    if (!o->design && named_pinmon(o->image)) {
+        o->design = PIN_FPKT_DESIGN_PINMON;
+        fprintf(stderr, "Taken as the pin monitor by its name: design d expected\n");
+    }
+    if (!o->design && named_prefix(o->image, "pciprobe")) {
+        o->design = PIN_FPKT_DESIGN_TEST;
+        fprintf(stderr, "Taken as pciprobe by its name: design e expected\n");
+    }
+    if (!o->design && named_prefix(o->image, "dv")) {
+        o->design = PIN_FPKT_DESIGN_DV;
+        fprintf(stderr, "Taken as the dv image by its name: design 1 expected\n");
+    }
+    if (image_identity(o) != 0)
+        return EXIT_USAGE;
+    if (lint_report(o, o->design == PIN_FPKT_DESIGN_PINMON) != 0)
+        return EXIT_USAGE;
+    if (o->design == PIN_FPKT_DESIGN_TEST && pciprobe_lint_ok(o->image) != 0)
+        return EXIT_USAGE;
+    if (o->design == PIN_FPKT_DESIGN_DV && dv_lint_ok(o->image) != 0)
+        return EXIT_USAGE;
+    return 0;
+}
+
 /* ------------------------------------------------------------------ main */
 
 int main(int argc, char **argv)
@@ -3025,8 +3095,8 @@ int main(int argc, char **argv)
     unsigned i2c_n = 0;
     uint8_t fp_fill[16] = { 0x01, 0x03, 0x05, 0x07 }, fp_probe[16] = { 0x01, 0x03, 0x05, 0x07 };
     unsigned nfill = 4, nprobe = 4;
-    if (is_load) {
-        if (npos != 1) { fprintf(stderr, "error: load IMAGE.rbf\n"); return EXIT_USAGE; }
+    if (is_load || !strcmp(cmd, "image-check")) {
+        if (npos != 1) { fprintf(stderr, "error: %s IMAGE.rbf\n", cmd); return EXIT_USAGE; }
         o.image = pos[0];
     } else if (is_rd) {
         if (npos < 1 || npos > 2 || parse_hex(pos[0], 0xff, &reg) ||
@@ -3137,26 +3207,13 @@ int main(int argc, char **argv)
         fprintf(stderr, "error: unknown command %s (--help)\n", cmd);
         return EXIT_USAGE;
     }
-    if (is_load) {
-        /* the lint gate before the device is opened */
-        if (!o.design && named_pinmon(o.image)) {
-            o.design = PIN_FPKT_DESIGN_PINMON;
-            fprintf(stderr, "Taken as the pin monitor by its name: design d expected\n");
-        }
-        if (lint_report(&o, o.design == PIN_FPKT_DESIGN_PINMON) != 0)
+    if (is_load && load_gates(&o) != 0)
+        return EXIT_USAGE;
+    if (!strcmp(cmd, "image-check")) {
+        if (load_gates(&o) != 0)
             return EXIT_USAGE;
-        if (!o.design && named_prefix(o.image, "pciprobe")) {
-            o.design = PIN_FPKT_DESIGN_TEST;
-            fprintf(stderr, "Taken as pciprobe by its name: design e expected\n");
-        }
-        if (o.design == PIN_FPKT_DESIGN_TEST && pciprobe_lint_ok(o.image) != 0)
-            return EXIT_USAGE;
-        if (!o.design && named_prefix(o.image, "dv")) {
-            o.design = PIN_FPKT_DESIGN_DV;
-            fprintf(stderr, "Taken as the dv image by its name: design 1 expected\n");
-        }
-        if (o.design == PIN_FPKT_DESIGN_DV && dv_lint_ok(o.image) != 0)
-            return EXIT_USAGE;
+        printf("OK: %s passes the identity and lint gates (design %x)\n", o.image, o.design);
+        return EXIT_OK;
     }
 
     devctx_t d;

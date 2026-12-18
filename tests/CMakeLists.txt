@@ -179,3 +179,22 @@ if(NOT WIN32)
     add_test(NAME fx2fw_images_current COMMAND bash ${CMAKE_SOURCE_DIR}/scripts/fx2fw-embed.sh --check)
     set_tests_properties(fx2fw_images_current PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 300)
 endif()
+
+# Image identity (src/core/pin_images.h; owner, 2026-12-18: no revisions, the core holds the hash of
+# every image it ships and refuses others): SHA-256, the check and its messages, the built-in
+# manifest against the embedded FX2 images and the .rbf files when built here; the generator
+# (scripts/images-manifest.py) round trip on a scratch tree; and the committed manifest against the
+# images present (skipped when no .rbf is built here: fpga/*/out is gitignored).
+add_executable(test_pin_images test_pin_images.c)
+target_link_libraries(test_pin_images PRIVATE pinnacle_core)
+target_compile_definitions(test_pin_images PRIVATE PIN_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
+add_test(NAME pin_images COMMAND test_pin_images)
+find_program(PIN_TEST_PYTHON3 python3)
+if(PIN_TEST_PYTHON3)
+    add_test(NAME images_manifest_generator
+        COMMAND ${PIN_TEST_PYTHON3} -I ${CMAKE_SOURCE_DIR}/tests/test_images_manifest.py
+                ${CMAKE_SOURCE_DIR}/scripts/images-manifest.py)
+    add_test(NAME images_manifest_current
+        COMMAND ${PIN_TEST_PYTHON3} -I ${CMAKE_SOURCE_DIR}/scripts/images-manifest.py --check)
+    set_tests_properties(images_manifest_current PROPERTIES SKIP_RETURN_CODE 77)
+endif()

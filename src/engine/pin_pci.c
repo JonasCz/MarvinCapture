@@ -195,7 +195,7 @@ int pin_pci_lint_dv_ok(const pin_fpkt_lint_t *l, char *why, size_t cap)
     return 1;
 }
 
-void pin_pci_sample_decode(const uint8_t b[PIN_PCI_SAMPLE_BYTES], unsigned rev, pin_pci_sample_t *s)
+void pin_pci_sample_decode(const uint8_t b[PIN_PCI_SAMPLE_BYTES], pin_pci_sample_t *s)
 {
     uint64_t hi = (uint64_t)b[4] | (uint64_t)b[5] << 8 | (uint64_t)b[6] << 16 | (uint64_t)b[7] << 24 |
                   (uint64_t)b[8] << 32;   /* sample bits 32..71 */
@@ -220,16 +220,10 @@ void pin_pci_sample_decode(const uint8_t b[PIN_PCI_SAMPLE_BYTES], unsigned rev, 
     s->pa3 = SB(51);
     s->arb_state = (uint8_t)((hi >> (52 - 32)) & 3);
     s->m_state = (uint8_t)((hi >> (54 - 32)) & 15);
-    if (rev >= 2) {
-        s->par = SB(58);
-        s->par_oe = SB(59);
-        s->ts_mask = 0xfff;
-        s->ts = (uint16_t)((hi >> (60 - 32)) & 0xfff);
-    } else {
-        s->par = s->par_oe = 0;
-        s->ts_mask = 0x3fff;
-        s->ts = (uint16_t)((hi >> (58 - 32)) & 0x3fff);
-    }
+    s->par = SB(58);
+    s->par_oe = SB(59);
+    s->ts_mask = 0xfff;
+    s->ts = (uint16_t)((hi >> (60 - 32)) & 0xfff);
 #undef SB
 }
 

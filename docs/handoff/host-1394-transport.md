@@ -133,13 +133,13 @@ All in `p1394_tunnel_config_t`, defaulted by `p1394_tunnel_config_default()`:
 | I2C tunnel | 24-2f entry port: **12 bytes = one entry**, a 13th (go, 30) byte is ignored; 12 bytes + a separate go write is also one entry; 30 counts entries **handed to the core**, 31 replies, 33-3a the last reply | the transport writes 13 bytes in one transfer (or 12 + go with `split_go`); both give exactly one start. Queue port a0-ff (`use_port = 1`, up to 8 entries per write, no go) |
 | Streams | events need streams on | **events are discarded and counted (90-91) while streams are off** (register 55 b0 = hold them with Retry instead): the host must select alt 3, enable streams and read the stream before `p1394_link_init` |
 
-### HDL revision 2 (dv-image.md section 7), handled by the transport
+### The dv image's PCI-safety features (dv-image.md section 7), handled by the transport
 
 | Item | Host behaviour | Test |
 |---|---|---|
-| Reply status 7 (grant timeout: not granted within `GNT_CLKS` ~2.2 ms, nothing driven, no fault) | retryable transient: `run()` repeats the same entry up to `gnt_retries` (default 5, 1/1/5/5/5 ms apart; each reply counted in `gnt_timeouts`), then fails with a clear "bus not granted" error and `last_status` = 7 (`PIN_PCI_ST_NOGRANT`, `pin_pci_status_text`) | `test_dv_rev2` |
-| Register 41 b7 (BAR0 inside the target window; flag only) | after each BAR0 write the transport reads 41 through `io.reg_read`; if set it moves BAR0 to the next candidate outside the 256 KB window (0x0200_0000, 0x0400_0000, ...) and rewrites it (`bar0_relocations`), error when none | `test_dv_rev2` |
-| Identity 20-23 | read first in `pci_setup`: must be `D`,`V`, HDL revision 2 (`hdl_rev`); any other revision or image is refused before a PCI cycle, with the revision in the message | `test_dv_rev2` |
+| Reply status 7 (grant timeout: not granted within `GNT_CLKS` ~2.2 ms, nothing driven, no fault) | retryable transient: `run()` repeats the same entry up to `gnt_retries` (default 5, 1/1/5/5/5 ms apart; each reply counted in `gnt_timeouts`), then fails with a clear "bus not granted" error and `last_status` = 7 (`PIN_PCI_ST_NOGRANT`, `pin_pci_status_text`) | `test_dv_image` |
+| Register 41 b7 (BAR0 inside the target window; flag only) | after each BAR0 write the transport reads 41 through `io.reg_read`; if set it moves BAR0 to the next candidate outside the 256 KB window (0x0200_0000, 0x0400_0000, ...) and rewrites it (`bar0_relocations`), error when none | `test_dv_image` |
+| Identity 20-21 | read first in `pci_setup`: must be `D`,`V` (the dv image at all); another image is refused before a PCI cycle. No revision is checked (owner, 2026-12-18): the bitstream's identity is its SHA-256, checked against the core's manifest before it is loaded (`src/core/pin_images.h`) | `test_dv_image` |
 | Events cut off when streams stop | counted in 90-91 by the image; the transport has no use for the count (it already resyncs on type 2) | - |
 
 `io.reg_read` is NULL for transports without image registers (identity and BAR0 checks are skipped);

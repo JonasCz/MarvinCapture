@@ -20,6 +20,7 @@
 
 #include "pinnacle_fx2fw.h"
 #include "pinnacle_cfg_guard.h"
+#include "pin_images.h"
 #include "pin_log.h"
 #include "fx2fw_proto.h"
 
@@ -44,6 +45,7 @@ const char *pinnacle_fx2fw_strerror(pinnacle_fx2fw_err_t e)
     case PINNACLE_FX2FW_ERR_MODEL: return "wrong image or unit";
     case PINNACLE_FX2FW_ERR_LOAD: return "RAM load failed";
     case PINNACLE_FX2FW_ERR_NO_IMAGE: return "image not built into this program";
+    case PINNACLE_FX2FW_ERR_IMAGE: return "not a bitstream this build ships";
     }
     return "?";
 }
@@ -346,9 +348,6 @@ pinnacle_fx2fw_err_t pinnacle_fx2fw_probe(pinnacle_fx2fw_t *c, unsigned vendor_w
             c->ifc = p->ifconfig;
             c->ifc_known = 1;
             c->features = p->features;
-            if (p->proto_major != FX2FW_PROTO_MAJOR)
-                pin_logf(PIN_LOG_WARN, "fx2fw: firmware protocol %u.%u, this host knows %u.%u\n", p->proto_major,
-                         p->proto_minor, FX2FW_PROTO_MAJOR, FX2FW_PROTO_MINOR);
             c->board = p->board <= 1 ? (int)p->board : PINNACLE_FX2FW_BOARD_UNKNOWN;
             c->variant = p->variant <= 1 ? (int)p->variant : -1;
             return PINNACLE_FX2FW_OK;
@@ -718,13 +717,25 @@ int pinnacle_fx2fw_release_prst_for_design(unsigned design)
     return 0;
 }
 
-pinnacle_fx2fw_err_t pinnacle_fx2fw_load_image(pinnacle_fx2fw_t *c, unsigned design, const uint8_t *data,
+pinnacle_fx2fw_err_t pinnacle_fx2fw_load_image(pinnacle_fx2fw_t *c, unsigned design, int dev_image,
+                                               const uint8_t *data,
                                                uint32_t len, int use_ep2, uint16_t pulse_us, uint16_t clocks,
                                                void (*progress)(void *user, uint32_t done, uint32_t total),
                                                void *progress_user, pinnacle_fx2fw_fpga_t *st)
 {
-    if (!c)
+    if (!c || !data)
         return PINNACLE_FX2FW_ERR_ARG;
+    /* identity: one of the bitstreams this build ships (no revisions; pin_images.h) */
+    const pin_image_entry_t *listed = NULL;
+    char why[600];
+    if (pin_image_verify("bitstream", design, data, len, &listed, why, sizeof(why)) == PIN_IMAGE_OK) {
+        design = listed->design;
+    } else if (!dev_image) {
+        pin_logf(PIN_LOG_ERROR, "fx2fw: %s\n", why);
+        return PINNACLE_FX2FW_ERR_IMAGE;
+    } else {
+        pin_logf(PIN_LOG_WARN, "fx2fw: an unlisted bitstream, loaded as a development image (design %x)\n", design);
+    }
     /* always an explicit IFCLK (>= 0): BEGIN carries SET_IFCLK on every load, so an inherited
      * IFCONFIG with IFCLK not driven out (vendor boot 0xDF) never leaves the image without a clock */
     int sel = pinnacle_fx2fw_ifclk_for_design(design);
@@ -742,24 +753,19 @@ pinnacle_fx2fw_err_t pinnacle_fx2fw_load_image(pinnacle_fx2fw_t *c, unsigned des
     return e;
 }
 
-/* How the IFCLK choice reaches the firmware for one load. Protocol 1.1: FPGA_BEGIN carries it
- * (FX2FW_FPGA_SET_IFCLK | selector << FX2FW_FPGA_IFCLK_SHIFT, switched while nCONFIG is low).
- * A 1.0 firmware (probe without FX2FW_FEAT_IFCLK_AT_LOAD) gets the IFCLK op right before BEGIN.
- * Returns the extra BEGIN flag bits. */
-static pinnacle_fx2fw_err_t fx2fw_begin_ifclk(pinnacle_fx2fw_t *c, int ifclk_sel, uint8_t *flags)
+/* How the IFCLK choice reaches the firmware for one load: FPGA_BEGIN carries it
+ * (FX2FW_FPGA_SET_IFCLK | selector << FX2FW_FPGA_IFCLK_SHIFT, switched while nCONFIG is low). The
+ * firmware is always the one built with this host (no protocol revisions are tracked). Returns the
+ * extra BEGIN flag bits. */
+static pinnacle_fx2fw_err_t fx2fw_begin_ifclk(int ifclk_sel, uint8_t *flags)
 {
     *flags = 0;
     if (ifclk_sel < 0)
         return PINNACLE_FX2FW_OK;
     if (ifclk_sel & ~FX2FW_IFCLK_VALID)
         return PINNACLE_FX2FW_ERR_ARG;
-#ifdef FX2FW_FPGA_SET_IFCLK
-    if (c->features < 0 || (c->features & FX2FW_FEAT_IFCLK_AT_LOAD)) {
-        *flags = (uint8_t)(FX2FW_FPGA_SET_IFCLK | (ifclk_sel << FX2FW_FPGA_IFCLK_SHIFT));
-        return PINNACLE_FX2FW_OK;
-    }
-#endif
-    return pinnacle_fx2fw_ifclk(c, (uint8_t)ifclk_sel, NULL);
+    *flags = (uint8_t)(FX2FW_FPGA_SET_IFCLK | (ifclk_sel << FX2FW_FPGA_IFCLK_SHIFT));
+    return PINNACLE_FX2FW_OK;
 }
 
 pinnacle_fx2fw_err_t pinnacle_fx2fw_fpga_load(pinnacle_fx2fw_t *c, const uint8_t *data, uint32_t len,
@@ -774,7 +780,7 @@ pinnacle_fx2fw_err_t pinnacle_fx2fw_fpga_load(pinnacle_fx2fw_t *c, const uint8_t
     if (!c || !data || !len || (use_ep2 && !c->io.ep2_out))
         return PINNACLE_FX2FW_ERR_ARG;
     uint8_t ns = 0, cd = 0, fl = 0;
-    pinnacle_fx2fw_err_t e = fx2fw_begin_ifclk(c, ifclk_sel, &fl);
+    pinnacle_fx2fw_err_t e = fx2fw_begin_ifclk(ifclk_sel, &fl);
     if (e)
         return e;
     fl |= use_ep2 ? FX2FW_FPGA_SRC_EP2 : 0;
