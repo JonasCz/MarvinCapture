@@ -430,3 +430,7 @@ says the same: the 700 back on the vendor firmware (`fx2-restore-vendor`) playin
 our image is cleared. Left for the owner: the 700's R line-out (codec pin / jack / board trace), or the
 cable if that same cable stayed on the 700's R jack through the swap. The codec's PC-beep register (0a)
 does not take writes (0300 reads back 0000), so the codec cannot generate a test signal by itself.
+
+**Round 12 (2026-12-18): not run.** The aplay check with pads 57 / 61 at 4 mA (10 gated codec starts on the
+Deluxe, bars + tone captured on the 500, channel mapping) was planned but the round was stopped early
+(the drive settings will change again; acap-image.md section 12, round 12). Still open on hardware.

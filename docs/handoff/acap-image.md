@@ -703,6 +703,37 @@ direct LLC (`acap`, `acap30`, `araw` = r11c's configuration); PLL1 as `LLC_PLL=1
    lines, CLK records and register 35 per run, SLIP records; pick the default from that (direct if both
    are clean: simpler, cannot lose lock).
 
+**Round 12 (2026-12-18, partial: stopped early by the owner because the drive settings will change again;
+raw output `build/hw-tests-2026-12-18-r12/`).** HEAD 1a48d6c images (57 / 61 at 4 mA; `acap` direct LLC,
+`acap_pll` PLL1), Release `MarvinFpgaTool` of HEAD, 500 with fw 0.4. Source: the Deluxe on the vendor
+firmware, `MarvinPlayoutAnalog --loop` of the round-6 real clip (QR test disc, moving). Each run: a
+separate `fw-line codec-rst low` (holds RESET#), then `fw-acap-capture --input composite --secs 10`, which
+finds BIT_CLK stopped and does its own **gated** reset ("after a reset" in all 81 acap / acap_pll runs);
+summaries `*-summary.txt`.
+
+- **`acap` (direct), 40 resets x 10 s (`11-acap-reset-*`):** 40/40 RESULT OK, 0 SHORT, 0 CLK, CDC FIFO
+  max fill 4; **LONG lines 9 in 400 s** (6 runs with 1-3, used truncated, no frame lost), audio 0 jumps /
+  SOVF / not ready / invalid (the 0-3 filled samples at the start are the start-up). "repeated 1" in some
+  runs is the incomplete last frame at the stop, not mid-stream.
+- **`acap` 300 s (`12-acap-300s-1.txt`):** 7,501 slots, 7,499 good; **0 SHORT / LONG / CLK**, audio
+  14,402,651 samples, 0 gaps / jumps. RESULT CHECK only for one host-side USB hiccup at ~50 s (21 packets
+  lost, 8 broken records, 7 VDROP, 2 repeated slots) while another job (OrbStack ~790 % CPU) loaded the Mac;
+  not an image event. (IFCLK reads 5.09 MHz: the known uptime-counter wrap on runs > 89 s.)
+- **`acap_pll`, 40 resets x 10 s (`14-acap_pll-reset-*`) + the load run (`13-...`):** 39/40 clean
+  (35 = 00); **2 of 41 runs had one single event each**: register 35 = 12 (2 lock drops, 1 LLC-side
+  restart), 1 SHORT line, 1 malformed record, 2 repeated slots, 2 filled audio samples, CDC FIFO 248
+  (full during the restart). One event per 10 s run, never the round-10 "bad state" (70-110/s); the clean
+  runs show 35 = 00 for the whole run. Not caused by the codec start state (single events mid-run, e.g. at
+  6-7 s).
+- **Reading so far:** the 4 mA fix holds: no bad codec start in 81 gated resets with either clock. Both
+  builds still see rare single LLC disturbances on this moving source: direct as an isolated LONG line
+  (harmless, used truncated), PLL1 as a lock drop + restart (costs a SHORT line, a malformed record and a
+  repeated frame). So on this evidence **direct is the better default** (its failure mode is cheaper);
+  PLL1 stays the VCR comparison build. Whether the residual events are left-over coupling (other pads still
+  at 24 mA) or the source is open.
+- **Not run:** acap_pll 300 s, araw / araw_pll (20 resets, coder on, re-encode check), aplay on the Deluxe
+  with 57 / 61 at 4 mA, the L / R mapping (an L 1 kHz / R 2 kHz test clip was prepared, not played).
+
 ## 13. Usage: `MarvinFpgaTool fw-acap-capture` (host side, 2026-12-18; not yet run on hardware)
 
 One process with our FX2 firmware (`fw-load --full` first): `src/cli/marvin_fpga.c` (`fw_acap_capture`),
