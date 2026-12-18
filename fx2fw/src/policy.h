@@ -28,6 +28,17 @@ uint8_t pol_i2c_is_eeprom(uint8_t addr8);
 /* 1 if the host may address addr8 (read or write). Never true for the EEPROM range. */
 uint8_t pol_i2c_allowed(uint8_t addr8);
 
+#if BOARD == BOARD_DELUXE
+/* The one EEPROM exception, Deluxe build only (docs/handoff/fx2-deluxe-firmware.md section 8):
+ * a READ of the C0 ID EEPROM at 7-bit 0x50 (8-bit 0xA0 / 0xA1), which holds the unit's 1394
+ * GUID at 0x74-0x7B. Only as a random read with exactly one sub-address byte (nw == 1): that
+ * byte only sets the 24C01's address pointer, no data byte is ever sent, so no write cycle can
+ * start. 1 if addr8 / nw is that read. Never true on the 500/510/700/710 build (there the
+ * function does not exist), never for 0x51-0x57, never for I2C_WRITE (i2c_write does not ask). */
+#define POL_EE_ID_ADDR8 0xA0
+uint8_t pol_i2c_ee_read_ok(uint8_t addr8, uint8_t nw);
+#endif
+
 /* Bits of a port the host may change (0 for unknown ports). */
 uint8_t pol_port_writable(uint8_t port);
 /* Check a PORT_WRITE argument list: n triples (port, mask, value) at args.

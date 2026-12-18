@@ -1825,7 +1825,7 @@ PIN_API const char *pin_devices_list_text(int count);
  * one way every list, status text and log summary shows it. The label number has 18 decimal
  * digits, of which only the last 8 are in the GUID (its low word), so it shows as "..." and those
  * digits: GUID 00308D1203AD82FB, label 241000845161702907 -> "...61702907". A GUID that is not
- * unique to the unit (every MovieBox Deluxe reports FFFF01010909A4A4 today) gets " (not unique)"
+ * unique to the unit (FFFF01010909A4A4, the constant a MovieBox Deluxe reports when its ID EEPROM could not be read) gets " (not unique)"
  * after it. Anything else (e.g. "" or "REPLAY") is copied as is. -d / pin_open() take it back
  * (the digits, with or without the "...", or the whole label number). */
 PIN_API void pin_format_serial(const char *serial, char *out, size_t cap);

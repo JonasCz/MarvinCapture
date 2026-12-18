@@ -196,7 +196,9 @@ pinnacle_fx2fw_err_t pinnacle_fx2fw_line(pinnacle_fx2fw_t *c, uint8_t line, uint
 pinnacle_fx2fw_err_t pinnacle_fx2fw_ifclk(pinnacle_fx2fw_t *c, uint8_t sel, uint8_t *ifconfig);
 pinnacle_fx2fw_err_t pinnacle_fx2fw_fifo_reset(pinnacle_fx2fw_t *c);
 
-/* I2C, 8-bit addresses 0x4A / 0x54 / 0xF0 only (else ERR_REFUSED, nothing sent).
+/* I2C, 8-bit addresses 0x4A / 0x54 / 0xF0 only (else ERR_REFUSED, nothing sent); one read-only
+ * exception on the Deluxe build: read of 0xA0 (its ID EEPROM) with nw = 1, nr <= 16
+ * (pinnacle_fx2fw_ee_read_ok), needing c->board from a PROBE.
  * write: 0..61 data bytes (0 = address probe), *acked = data bytes ACKed (may be NULL).
  * read: nw (0..8) bytes written first, then nr (1..61) read. */
 pinnacle_fx2fw_err_t pinnacle_fx2fw_i2c_write(pinnacle_fx2fw_t *c, uint8_t addr8, const uint8_t *data, int n,

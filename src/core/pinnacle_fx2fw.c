@@ -124,7 +124,7 @@ int pinnacle_fx2fw_line_map(int board, uint8_t line, uint8_t *port, uint8_t *bit
  * firmware would answer BAD_LEN / BAD_ARG / REFUSED is not sent at all. */
 static pinnacle_fx2fw_err_t host_check(const pinnacle_fx2fw_t *c, const uint8_t *r, int len)
 {
-    if (pinnacle_fx2fw_request_forbidden(r, len))
+    if (!pinnacle_fx2fw_ee_read_ok(c->board, r, len) && pinnacle_fx2fw_request_forbidden(r, len))
         return PINNACLE_FX2FW_ERR_REFUSED;
     int lo = 2, hi = 64;
     switch (r[0]) {
@@ -1290,7 +1290,8 @@ pinnacle_fx2fw_err_t pinnacle_fx2fw_takeover(pinnacle_fx2fw_t *c, pinnacle_fx2ra
     memset(&rep->probe, 0, sizeof(rep->probe));
     rep->probe.vendor_version = rep->vendor_version;
 
-    /* 2: the GUID (section 12 item 5): with the vendor firmware its op 80 03 08; on a reload over
+    /* 2: the GUID (section 12 item 5): with the vendor firmware pinnacle_read_guid (op 80 03 08;
+     * the Deluxe: its ID EEPROM through op 02); on a reload over
      * ours the GUID the running firmware's INFO block holds (no vendor firmware to ask). An all-zero
      * GUID is "none" (pinnacle_fx2fw_guid) and never stashed: a reload whose INFO has none is
      * refused unless the caller asked for no GUID, so a reload cannot silently lose it. */

@@ -23,6 +23,13 @@ uint8_t pol_i2c_allowed(uint8_t addr8)
     return (uint8_t)(a == I2C_ALLOW_A || a == I2C_ALLOW_B || a == I2C_ALLOW_C);
 }
 
+#if BOARD == BOARD_DELUXE && (!defined(VARIANT_FULL) || VARIANT_FULL) /* i2c.c: full only */
+uint8_t pol_i2c_ee_read_ok(uint8_t addr8, uint8_t nw)
+{
+    return (uint8_t)((addr8 & 0xFE) == POL_EE_ID_ADDR8 && nw == 1);
+}
+#endif
+
 /* Full-variant logic: not linked into the minimal images (the host test builds it all). */
 #if !defined(VARIANT_FULL) || VARIANT_FULL
 uint8_t pol_port_writable(uint8_t port)

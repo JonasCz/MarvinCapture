@@ -31,6 +31,15 @@ static void test_i2c(void)
     CHECK(!pol_i2c_allowed(0x10));                           /* the vendor's port pseudo-device */
     CHECK(!pol_i2c_allowed(0x00));                           /* general call */
     CHECK(n_allowed == 6);
+#if BOARD == BOARD_DELUXE
+    /* the one read-only EEPROM exception: the ID EEPROM 0x50 (8-bit 0xA0/0xA1), one sub-address
+     * byte; no other address, no other write-phase length */
+    for (a = 0; a < 256; a++) {
+        uint8_t nw;
+        for (nw = 0; nw <= 8; nw++)
+            CHECK(pol_i2c_ee_read_ok((uint8_t)a, nw) == ((a == 0xA0 || a == 0xA1) && nw == 1));
+    }
+#endif
 }
 
 static void test_ports(void)

@@ -100,7 +100,15 @@ in the config channel and flags it by `cr_config = 0` in the model table:
   `ff400100 0902a400` predicted from the RAM contents ([handoff/fx2-deluxe-firmware.md](handoff/fx2-deluxe-firmware.md)
   section 2): every single-byte `0xA0` read at an odd address returns the byte of the even address
   below it (0x78 `ff`, 0x7A `01`, 0x7C `09`, 0x7E `a4`), consistent with "0xA0 reads start on an even
-  address". Every Deluxe therefore publishes this same GUID; two on one bus would collide.
+  address". Every Deluxe therefore published this same GUID; two on one bus would collide.
+  **Fixed in the core (2026-12-18, round 10 finding, not yet run on the device):** the unit's own GUID is
+  in its small C0 ID EEPROM (24C01 at I2C 0x50): low word at 0x74 (repeated at 0x7C), high word
+  `00308d12` at 0x78, both big-endian; 0x70 holds the box label's first 9 digits. The core reads it
+  read-only (vendor firmware: I2C op 02 random reads; our firmware: its Deluxe build's one read-only
+  EEPROM exception) and uses it for the device list / `-d` (`...42523646` for label
+  `203560741542523646`), the lock record, our firmware's INFO stash and the 1394 GUID (FW323 PCI config
+  70/74). If the read fails it falls back to the constant, shown "(not unique)"
+  ([handoff/fx2-deluxe-firmware.md](handoff/fx2-deluxe-firmware.md) section 2).
 
   **Bench, 2026-12-18 (round 9, our FX2 firmware 0.4 on the Deluxe; `build/hw-tests-2026-12-18-r9/`,
   details in [handoff/fx2-deluxe-firmware.md](handoff/fx2-deluxe-firmware.md) section 12):** our Deluxe

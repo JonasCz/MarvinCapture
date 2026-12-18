@@ -94,14 +94,18 @@ int pin_devsel_table_text(char *out, size_t cap, const pin_device_info_t *devs, 
  * "...", or the whole 18-digit label number). */
 int pin_devsel_looks_like_serial(const char *s);
 
-/* The GUID every MovieBox Deluxe reports today (config ROM quadlets 3-4): not unique to a unit. */
+/* The constant GUID a MovieBox Deluxe reports when its ID EEPROM could not be read (FX2 RAM 0x78,
+ * the same on every unit; pinnacle_read_guid falls back to it): not unique to a unit. The unit's
+ * real GUID is in that EEPROM (pinnacle_deluxe_guid_parse) and shows like any other. */
 #define PIN_DEVSEL_DELUXE_GUID "FFFF01010909A4A4"
 
 /* The serial as on the device's box label. The label number has 18 decimal digits; its last 8
  * are the GUID's low word (500-USB: label 241000845161702907, GUID 00308d12 03ad82fb, 0x03ad82fb
  * = 61702907), the first 10 are not in the GUID. So a 16-hex serial shows as "..." + the low word
- * in decimal, at least 8 digits ("...61702907"), with " (not unique)" after it for the GUID all
- * MovieBox Deluxe units share. Anything else (e.g. "" or "REPLAY") is copied as is. */
+ * in decimal, at least 8 digits ("...61702907"), with " (not unique)" after it for the fallback GUID all
+ * MovieBox Deluxe units share (PIN_DEVSEL_DELUXE_GUID). The first 10 label digits are not shown:
+ * the 500/700 store none of them; the Deluxe's EEPROM holds the first 9 but not the 10th, which
+ * is no check digit of a common scheme (Luhn, EAN 3/1, mod 11 tried on both labels). Anything else (e.g. "" or "REPLAY") is copied as is. */
 void pin_devsel_serial_text(const char *serial, char *out, size_t cap);
 
 /* 0 for a 16-hex serial known to be shared by several units (PIN_DEVSEL_DELUXE_GUID), else 1. */

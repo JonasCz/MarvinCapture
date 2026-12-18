@@ -225,6 +225,15 @@ int main(void)
         CHECK(!strcmp(b, "...00000007"), "zero-padded: %s", b);
         pin_devsel_serial_text("ffff01010909a4a4", b, sizeof(b));
         CHECK(!strcmp(b, "...16908287 (not unique)"), "Deluxe constant flagged: %s", b);
+        /* the Deluxe's GUID from its ID EEPROM (00308d12:0288dbfe, label 203560741542523646), in the
+         * stored order pinnacle_deluxe_guid_parse gives (tests/test_fx2fw_client.c) */
+        pin_devsel_serial_text("FEDB8802128D3000", b, sizeof(b));
+        CHECK(!strcmp(b, "...42523646"), "Deluxe from its EEPROM: %s", b);
+        CHECK(pin_devsel_serial_unique("FEDB8802128D3000"), "Deluxe EEPROM GUID is unique");
+        CHECK(pin_devsel_serial_matches("FEDB8802128D3000", "42523646") &&
+              pin_devsel_serial_matches("FEDB8802128D3000", "...42523646") &&
+              pin_devsel_serial_matches("FEDB8802128D3000", "203560741542523646") &&
+              !pin_devsel_serial_matches("FEDB8802128D3000", "61702907"), "Deluxe -d by label");
         CHECK(!pin_devsel_serial_unique("FFFF01010909A4A4") && pin_devsel_serial_unique("00308D1203AD82FB"),
               "unique");
         pin_devsel_serial_text("REPLAY", b, sizeof(b));

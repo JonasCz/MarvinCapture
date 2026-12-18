@@ -29,6 +29,7 @@
  *    ee700.bin / ee500.bin, SET_CONFIGURATION/INTERFACE), with the embedded images when built in;
  *  - the 1394 tunnel's I2C binding. */
 
+#include "pinnacle_device.h"
 #include "pinnacle_fx2fw.h"
 #include "pinnacle_cfg_guard.h"
 #include "p1394_transport_i2c_fx2fw.h"
@@ -57,6 +58,8 @@ typedef struct {
     int outs, violations, ep2_bytes;
     uint8_t port[7];
     uint8_t regs[3][256];   /* 0x4A, 0x54, 0xF0 */
+    uint8_t ee[128];        /* Deluxe: the C0 ID EEPROM at 0x50 (read-only exception) */
+    int ee_reads;
     uint8_t ptr[3];
     uint8_t ifconfig, i2ctl, config, alt;
     uint8_t info[32];
@@ -224,6 +227,16 @@ static uint8_t dispatch(fw_t *f, const uint8_t *req, int len, uint8_t *rep, int 
         uint8_t nr = req[3];
         if (nr == 0 || nr > 61)
             return FX2FW_ST_BAD_ARG;
+#if BOARD == 1
+        /* i2c.c: the Deluxe build's ID EEPROM read (policy.c pol_i2c_ee_read_ok) */
+        if (pol_i2c_ee_read_ok(req[2], (uint8_t)(len - 4))) {
+            for (int i = 0; i < nr; i++)
+                rep[3 + i] = f->ee[(req[4] + i) & 0x7f];
+            f->ee_reads++;
+            *n = 3 + nr;
+            return 0;
+        }
+#endif
         int d = dev_index(req[2]);
         if (!pol_i2c_allowed(req[2]) || d < 0)
             return FX2FW_ST_REFUSED;
@@ -445,6 +458,34 @@ static void test_guard(void)
     /* the vendor guard is unchanged */
     const uint8_t v81[2] = { 0x81, 0 }, vw10[5] = { 0x01, 0x10, 2, 0, 0 }, vwa2[5] = { 0x01, 0xa2, 2, 0, 0 },
                   vra2[5] = { 0x02, 0xa2, 1, 3, 0 }, vra2ok[5] = { 0x02, 0xa2, 1, 2, 0 }, v4a[5] = { 0x01, 0x4a, 2, 0, 0 };
+    /* the Deluxe's C0 ID EEPROM (0xA0, 1-byte addressing): one sub-address byte only */
+    const uint8_t vra0ok[5] = { 0x02, 0xa0, 8, 1, 0x74 }, vra0bad[6] = { 0x02, 0xa0, 8, 2, 0, 0x74 },
+                  vra1bad[6] = { 0x02, 0xa1, 8, 2, 0, 0x74 };
+    CHECK(!pinnacle_cfg_request_forbidden(vra0ok, 5));
+    CHECK(pinnacle_cfg_request_forbidden(vra0bad, 6));
+    CHECK(pinnacle_cfg_request_forbidden(vra1bad, 6));
+    /* our firmware: the one read-only exception, Deluxe board only, exactly `51 tag a0 nr sub` */
+    const uint8_t ee_ok[5] = { FX2FW_OP_I2C_READ, 0x11, 0xa0, 12, 0x74 };
+    const uint8_t ee_a1[5] = { FX2FW_OP_I2C_READ, 0x11, 0xa1, 12, 0x74 };
+    const uint8_t ee_nw0[4] = { FX2FW_OP_I2C_READ, 0x11, 0xa0, 12 };
+    const uint8_t ee_nw2[6] = { FX2FW_OP_I2C_READ, 0x11, 0xa0, 12, 0x00, 0x74 };
+    const uint8_t ee_big[5] = { FX2FW_OP_I2C_READ, 0x11, 0xa0, 17, 0x74 };
+    const uint8_t ee_wr[5] = { FX2FW_OP_I2C_WRITE, 0x11, 0xa0, 0x74, 0x55 };
+    const uint8_t ee_a2[5] = { FX2FW_OP_I2C_READ, 0x11, 0xa2, 12, 0x74 };
+    CHECK(pinnacle_fx2fw_ee_read_ok(1, ee_ok, 5));
+    CHECK(!pinnacle_fx2fw_ee_read_ok(0, ee_ok, 5));
+    CHECK(!pinnacle_fx2fw_ee_read_ok(-1, ee_ok, 5));
+    CHECK(!pinnacle_fx2fw_ee_read_ok(1, ee_a1, 5));
+    CHECK(!pinnacle_fx2fw_ee_read_ok(1, ee_nw0, 4));
+    CHECK(!pinnacle_fx2fw_ee_read_ok(1, ee_nw2, 6));
+    CHECK(!pinnacle_fx2fw_ee_read_ok(1, ee_big, 5));
+    CHECK(!pinnacle_fx2fw_ee_read_ok(1, ee_wr, 5));
+    CHECK(!pinnacle_fx2fw_ee_read_ok(1, ee_a2, 5));
+    CHECK(pinnacle_fx2fw_request_forbidden(ee_ok, 5));   /* the general guard still refuses it */
+#if BOARD == 1
+    /* every request the host exception lets through, the firmware's policy allows too */
+    CHECK(pol_i2c_ee_read_ok(ee_ok[2], 1));
+#endif
     CHECK(pinnacle_cfg_request_forbidden(v81, 2));
     CHECK(pinnacle_cfg_request_forbidden(vw10, 5));
     CHECK(pinnacle_cfg_request_forbidden(vwa2, 5));
@@ -524,6 +565,60 @@ static void test_guid(void)
     client(&c, &f);
     kind = 0;
     CHECK(pinnacle_fx2fw_guid(&c, &kind, g) == 0 && kind == 0);     /* unknown: not cached */
+}
+
+/* The Deluxe GUID from its ID EEPROM: the parser on the bytes dumped from the real unit
+ * (build/hw-tests-2026-12-18-r10/deluxe-c0-eeprom.txt, 0x70-0x7F; label 203560741542523646),
+ * and the read through our firmware (Deluxe build only; refused on the 500/700 before sending). */
+static void test_deluxe_ee_guid(void)
+{
+    static const uint8_t dump70[16] = { 0x0c, 0x22, 0x17, 0x25, 0x02, 0x88, 0xdb, 0xfe,
+                                        0x00, 0x30, 0x8d, 0x12, 0x02, 0x88, 0xdb, 0xfe };
+    uint32_t hi = 0, lo = 0;
+    CHECK(pinnacle_deluxe_guid_parse(dump70 + 4, &hi, &lo) == 0);
+    CHECK(hi == 0xfedb8802u && lo == 0x128d3000u);     /* stored order, as the 500's fb82ad03:128d3000 */
+    /* 0x70-0x73: the label's first 9 digits, 0x74-0x77 its last 8 */
+    CHECK(((uint32_t)dump70[0] << 24 | dump70[1] << 16 | dump70[2] << 8 | dump70[3]) == 203560741u);
+    CHECK(((uint32_t)dump70[4] << 24 | dump70[5] << 16 | dump70[6] << 8 | dump70[7]) == 42523646u);
+    uint8_t bad[12];
+    memcpy(bad, dump70 + 4, 12);
+    bad[11] ^= 1;                                       /* the two low-word copies differ */
+    CHECK(pinnacle_deluxe_guid_parse(bad, &hi, &lo) < 0);
+    memset(bad, 0xff, 12);                              /* blank part */
+    CHECK(pinnacle_deluxe_guid_parse(bad, &hi, &lo) < 0);
+    memset(bad, 0, 12);
+    CHECK(pinnacle_deluxe_guid_parse(bad, &hi, &lo) < 0);
+    CHECK(pinnacle_deluxe_guid_parse(NULL, &hi, &lo) < 0);
+
+    fw_t f;
+    pinnacle_fx2fw_t c;
+    pinnacle_fx2fw_probe_t p;
+    fw_new(&f, M_OURS, 1);
+    memcpy(f.ee + 0x70, dump70, 16);
+    client(&c, &f);
+    const uint8_t sub = PINNACLE_DELUXE_EE_GUID;
+    uint8_t ee[PINNACLE_DELUXE_EE_LEN] = { 0 };
+    /* before a PROBE the board is unknown: the host refuses, nothing is sent */
+    CHECK(pinnacle_fx2fw_i2c_read(&c, PINNACLE_DELUXE_EE_ADDR8, &sub, 1, ee, PINNACLE_DELUXE_EE_LEN) ==
+          PINNACLE_FX2FW_ERR_REFUSED);
+    CHECK(f.outs == 0);
+    CHECK(pinnacle_fx2fw_probe(&c, 10, &p) == PINNACLE_FX2FW_OK && c.board == BOARD);
+    int outs = f.outs;
+    pinnacle_fx2fw_err_t e = pinnacle_fx2fw_i2c_read(&c, PINNACLE_DELUXE_EE_ADDR8, &sub, 1, ee, PINNACLE_DELUXE_EE_LEN);
+#if BOARD == 1
+    CHECK(e == PINNACLE_FX2FW_OK && f.ee_reads == 1);
+    CHECK(!memcmp(ee, dump70 + 4, 12));
+    CHECK(pinnacle_deluxe_guid_parse(ee, &hi, &lo) == 0 && hi == 0xfedb8802u && lo == 0x128d3000u);
+#else
+    CHECK(e == PINNACLE_FX2FW_ERR_REFUSED && f.outs == outs);  /* 500/700: their boot EEPROM's block */
+#endif
+    /* never: two sub-address bytes, the read address 0xA1, a write */
+    const uint8_t sub2[2] = { 0x00, 0x74 }, data[2] = { 0x74, 0x55 };
+    outs = f.outs;
+    CHECK(pinnacle_fx2fw_i2c_read(&c, PINNACLE_DELUXE_EE_ADDR8, sub2, 2, ee, 8) == PINNACLE_FX2FW_ERR_REFUSED);
+    CHECK(pinnacle_fx2fw_i2c_read(&c, 0xa1, &sub, 1, ee, 8) == PINNACLE_FX2FW_ERR_REFUSED);
+    CHECK(pinnacle_fx2fw_i2c_write(&c, PINNACLE_DELUXE_EE_ADDR8, data, 2, NULL) == PINNACLE_FX2FW_ERR_REFUSED);
+    CHECK(f.outs == outs && f.violations == 0);
 }
 
 static void test_client_full(void)
@@ -1382,6 +1477,7 @@ int main(void)
     test_mirror();
     test_vendor_probe();
     test_guid();
+    test_deluxe_ee_guid();
     test_client_full();
     test_client_minimal();
     test_power();

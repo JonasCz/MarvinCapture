@@ -5,7 +5,10 @@
  * The bus is shared with the boot EEPROM (7-bit 0x51 on the 500/700, a C0
  * EEPROM at 0x50 on the Deluxe). Every transaction goes through i2c_addr(),
  * which refuses the whole 8-bit 0xA0-0xAF range in either direction, on top of
- * the allow-list (policy.c). There is no EEPROM code in this firmware at all.
+ * the allow-list (policy.c). There is no EEPROM write code in this firmware at all.
+ * One read-only exception, Deluxe build only (pol_i2c_ee_read_ok): i2c_read of the
+ * C0 ID EEPROM at 7-bit 0x50 with exactly one sub-address byte (the unit's 1394 GUID
+ * lives there). i2c_write never takes it; the 500/510/700/710 build has no such path.
  * Register use per TRM chapter 13 (I2CS START/STOP/LASTRD/DONE/ACK/BERR).
  */
 #include "fw.h"
@@ -74,12 +77,28 @@ static uint8_t put_byte(uint8_t b)
 }
 
 /* START (or repeated START) + address byte. The second, independent EEPROM
- * check: whatever the caller did, no address byte 0xA0-0xAF leaves here. */
+ * check: whatever the caller did, no address byte 0xA0-0xAF leaves here --
+ * except, Deluxe build only, 0xA0 / 0xA1 when the caller is i2c_read with the
+ * policy's one-sub-address-byte read of the ID EEPROM (ee = 1; i2c_write
+ * always passes 0, and the policy is asked again here). */
+#if BOARD == BOARD_DELUXE
+#define I2C_ADDR(a, ee) i2c_addr((a), (ee))
+static uint8_t i2c_addr(uint8_t addr8, uint8_t ee)
+{
+    uint8_t st;
+    if (ee) {
+        if (!pol_i2c_ee_read_ok(addr8, 1))
+            return FX2FW_ST_REFUSED;
+    } else if (pol_i2c_is_eeprom(addr8) || !pol_i2c_allowed(addr8))
+        return FX2FW_ST_REFUSED;
+#else
+#define I2C_ADDR(a, ee) i2c_addr(a)
 static uint8_t i2c_addr(uint8_t addr8)
 {
     uint8_t st;
     if (pol_i2c_is_eeprom(addr8) || !pol_i2c_allowed(addr8))
         return FX2FW_ST_REFUSED;
+#endif
     I2CS |= bmI2C_START;
     I2DAT = addr8;
     st = wait_done();
@@ -96,7 +115,7 @@ uint8_t i2c_write(uint8_t addr8, const __xdata uint8_t *d, uint8_t n, uint8_t *a
         return FX2FW_ST_REFUSED;
     if (bus_ready() != FX2FW_ST_OK)
         return FX2FW_ST_BUS;
-    st = i2c_addr((uint8_t)(addr8 & 0xFE));
+    st = I2C_ADDR((uint8_t)(addr8 & 0xFE), 0);
     if (st == FX2FW_ST_REFUSED)
         return st;
     for (i = 0; st == FX2FW_ST_OK && i < n; i++) {
@@ -110,14 +129,21 @@ uint8_t i2c_write(uint8_t addr8, const __xdata uint8_t *d, uint8_t n, uint8_t *a
 uint8_t i2c_read(uint8_t addr8, const __xdata uint8_t *w, uint8_t nw, __xdata uint8_t *r, uint8_t nr)
 {
     uint8_t st = FX2FW_ST_OK, i, last;
+#if BOARD == BOARD_DELUXE
+    /* the ID EEPROM read: nw == 1 exactly, so only its address pointer is set */
+    uint8_t ee = pol_i2c_ee_read_ok(addr8, nw);
+    if (!ee && !pol_i2c_allowed(addr8))
+        return FX2FW_ST_REFUSED;
+#else
     if (!pol_i2c_allowed(addr8))
         return FX2FW_ST_REFUSED;
+#endif
     if (nr == 0)
         return FX2FW_ST_BAD_ARG;
     if (bus_ready() != FX2FW_ST_OK)
         return FX2FW_ST_BUS;
     if (nw) {
-        st = i2c_addr((uint8_t)(addr8 & 0xFE));
+        st = I2C_ADDR((uint8_t)(addr8 & 0xFE), ee);
         if (st == FX2FW_ST_REFUSED)
             return st;
         for (i = 0; st == FX2FW_ST_OK && i < nw; i++)
@@ -125,7 +151,7 @@ uint8_t i2c_read(uint8_t addr8, const __xdata uint8_t *w, uint8_t nw, __xdata ui
         if (st != FX2FW_ST_OK)
             return finish(st);
     }
-    st = i2c_addr((uint8_t)(addr8 | 0x01)); /* (repeated) START, read */
+    st = I2C_ADDR((uint8_t)(addr8 | 0x01), ee); /* (repeated) START, read */
     if (st == FX2FW_ST_REFUSED)
         return st;
     if (st != FX2FW_ST_OK)

@@ -29,7 +29,7 @@ const pin_image_entry_t pin_images_manifest[] = {
       "33da8ec9d15236344d8a7da0b3d6a87e5a14064289486eb605c3fbccfead4dca", 0, 0 },
     { "deluxe-minimal", PIN_IMAGE_FX2FW, 0x0, "src/core/fx2fw_images/fx2fw_deluxe_minimal.c", 3316u,
       "c8c6ed4a623e52ac53f1d975c03039933747947836db7aa10929fb6d679fc865", 0, 0 },
-    { "deluxe-full", PIN_IMAGE_FX2FW, 0x0, "src/core/fx2fw_images/fx2fw_deluxe_full.c", 7543u,
-      "a022d332457b1552aa689f171b6bc38d90653a21a06f61c765b5c2f7e7045769", 0, 0 },
+    { "deluxe-full", PIN_IMAGE_FX2FW, 0x0, "src/core/fx2fw_images/fx2fw_deluxe_full.c", 7637u,
+      "98433a3403f7a59295a09218fad29f90ac71b26c858821c787a044bbd6a2a049", 0, 0 },
 };
 const unsigned pin_images_manifest_count = sizeof(pin_images_manifest) / sizeof(pin_images_manifest[0]);

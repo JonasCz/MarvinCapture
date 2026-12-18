@@ -678,6 +678,15 @@ def main():
         i2c_case('i2c_stuck', 0x45, [0x50, 0x61, 0x4A, 0x11])
         # S4: START still set after the address byte: the data byte must not go out
         i2c_case('i2c_start', 0x03, [0x50, 0x62, 0x4A, 0x99])
+        # ID EEPROM read (Deluxe only): 0xA0 read with exactly one sub-address byte passes the
+        # policy (the address byte reaches I2DAT; the model keeps START set, so it ends BUS
+        # before the sub-address goes out); every other EEPROM form is refused on both boards
+        i2c_case('ee_rd1', 0x03, [0x51, 0x63, 0xA0, 0x0C, 0x74], 3)
+        i2c_case('ee_rd1_a1', 0x03, [0x51, 0x64, 0xA1, 0x08, 0x78], 3)
+        i2c_case('ee_rd0', 0x03, [0x51, 0x65, 0xA0, 0x08], 3)
+        i2c_case('ee_rd2', 0x03, [0x51, 0x66, 0xA0, 0x08, 0x00, 0x74], 3)
+        i2c_case('ee_rd_a2', 0x03, [0x51, 0x67, 0xA2, 0x08, 0x74], 3)
+        i2c_case('ee_wr', 0x03, [0x50, 0x68, 0xA0, 0x74, 0x55], 3)
 
     res, out = s.go()
     if not res.get('ports0.IOD'):
@@ -819,6 +828,22 @@ def main():
         expect('I2C stuck STOP + BERR: recovery START attempted', res['i2c_stuck_i2dat'], [0x4A])
         expect('I2C START still set: BUS', res['i2c_start'], [0x50, 0x62, 0x06, 0x00])
         expect('I2C START still set: data byte not sent', res['i2c_start_i2dat'], [0x4A])
+        if board == 1:
+            expect('Deluxe ID EEPROM read 0xA0, 1 sub byte: passes the policy', res['ee_rd1'], [0x51, 0x63, 0x06])
+            expect('... address byte 0xA0 on the bus', res['ee_rd1_i2dat'], [0xA0])
+            expect('Deluxe ID EEPROM read as 0xA1: passes', res['ee_rd1_a1'], [0x51, 0x64, 0x06])
+            expect('... address byte 0xA0 on the bus (write phase)', res['ee_rd1_a1_i2dat'], [0xA0])
+        else:
+            expect('500/700: 0xA0 read refused', res['ee_rd1'], [0x51, 0x63, 0x04])
+            expect('... nothing on the bus', res['ee_rd1_i2dat'], [0x00])
+            expect('500/700: 0xA1 read refused', res['ee_rd1_a1'], [0x51, 0x64, 0x04])
+        expect('0xA0 read without a sub-address refused', res['ee_rd0'], [0x51, 0x65, 0x04])
+        expect('... nothing on the bus', res['ee_rd0_i2dat'], [0x00])
+        expect('0xA0 read with 2 sub-address bytes refused', res['ee_rd2'], [0x51, 0x66, 0x04])
+        expect('... nothing on the bus', res['ee_rd2_i2dat'], [0x00])
+        expect('0xA2 read refused', res['ee_rd_a2'], [0x51, 0x67, 0x04])
+        expect('0xA0 write refused', res['ee_wr'], [0x50, 0x68, 0x04])
+        expect('... nothing on the bus', res['ee_wr_i2dat'], [0x00])
     else:
         expect('IFCLK op not built', res['ifclk30'][:3], [0x43, 0x4E, 0x09])
         expect('IFCONFIG never written (minimal)', res['ifc_48rel'], [0xA3])

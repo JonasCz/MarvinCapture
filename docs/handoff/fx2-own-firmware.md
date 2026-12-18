@@ -286,7 +286,14 @@ inherited level and `ports_write` keeps it and OEA.1 whatever it is given (`pol_
 
 **I2C (full).** 8-bit addresses 0x4A/0x4B, 0x54/0x55, 0xF0/0xF1 only (`I2C_ALLOW_*` build switches); the
 range 0xA0-0xAF is refused twice (allow-list and again at the START), a compile-time `#error` stops an
-allow-list containing it. There is no EEPROM read or write op at all. Polled, every wait bounded (~50 ms),
+allow-list containing it. There is no EEPROM op and no EEPROM write path at all. **One read-only
+exception, Deluxe full build only (2026-12-18):** `I2C_READ` of 0xA0 (the Deluxe's C0 ID EEPROM at 7-bit
+0x50, which holds the unit's 1394 GUID, fx2-deluxe-firmware.md §2) with **exactly one** sub-address byte
+(`pol_i2c_ee_read_ok`, asked in `i2c_read` and again in `i2c_addr`; nw = 1 only sets the 24C01's address
+pointer, no data byte is ever sent, so no write cycle can start). `I2C_WRITE` never takes it; 0xA1 as the
+request address works the same, 0xA2-0xAF stay refused; the 500/510/700/710 build has no such code (their
+images are byte-identical to before; the Deluxe minimal build too). The host side mirrors it
+(`pinnacle_fx2fw_ee_read_ok`: board 1 from a PROBE, `51 tag a0 nr<=16 sub` only). Polled, every wait bounded (~50 ms),
 so a stuck bus returns `BUS` instead of hanging the firmware (the vendor hangs). After a bus error (BERR)
 no STOP is set (the engine has already released the bus); the next transaction re-STARTs without waiting
 for STOP (TRM §13.5.3 step 1) — that is the recovery attempt; `BUS` again means the bus is still held. A
@@ -514,7 +521,8 @@ without VBUS); its state is reported in PROBE usb flags b2/b3 (`FX2FW_USBF_VBUS`
 firmware never writes WAKEUPCS and never suspends the CPU, so no WAKEUP-pin wake-up is enabled. The vendor's per-alt PD4/PD5/PD6 mode-line pattern is kept (`DELUXE_ALT_LINES=1`,
 owner 2026-12-18; roles unknown; in the full build it goes through the IOD shadow); loader on UART1 (TXD1 DCLK, PE4 DATA0), nCONFIG PE5, nSTATUS PE7 and CONF_DONE PE6 (roles
 measured on the device, §18). Descriptors: PID 0x0206, HS bmAttributes 0xC0, bMaxPower 0. I2C refuses 0xA0/0xA1 (its C0 EEPROM
-at 0x50) like everything in 0xA0-0xAF. Fits 8 KB (7.3 KB full, code limit 0x1E00). Simulator: start-up (incl. the 1.5 s DISCON
+at 0x50) like everything in 0xA0-0xAF, except the one-sub-address-byte read of 0xA0 for the GUID (§5,
+2026-12-18). Fits 8 KB (7637 B full after that change: 43 B left under the 0x1E00 code limit). Simulator: start-up (incl. the 1.5 s DISCON
 pulse), SET_CONFIGURATION, EP0, alts and EP1 checked; the FPGA path only to the nSTATUS timeout (port E
 inputs cannot be driven in the 8052 model).
 
@@ -553,7 +561,11 @@ inputs cannot be driven in the 8052 model).
 Reviewer gets the source, this doc and the two vendor-firmware docs — not our conclusions.
 
 - [ ] No code path writes I2C address bytes 0xA0-0xAF (i2c.c `i2c_addr`, policy.c, compile-time guard);
-      no EEPROM op exists; minimal links no I2C code (`static_check` output).
+      no EEPROM op exists; minimal links no I2C code (`static_check` output). **Exception to re-review
+      (2026-12-18, Deluxe full build only):** `i2c_read` may address 0xA0/0xA1 when `pol_i2c_ee_read_ok`
+      (addr 0xA0/0xA1, nw == 1) holds — one sub-address byte, then the read; `i2c_write` passes ee = 0;
+      `sim_test` (Deluxe: passes the policy; nw 0 / 2, 0xA2, writes refused; 500/700: refused) and
+      `test_policy` (all addresses x nw 0-8).
 - [ ] On the 500/700 nothing but `fpga_begin` and `power.c` (through `ports_iod_raw`) writes PD6 low; minimal writes no port/OE register
       at all; start-up writes no port register (`static_check`, `sim_test` "start-up keeps").
 - [ ] INTSETUP is cleared before EUSB/EA; vector 0x0043 is a plain LJMP; all other vectors RETI.

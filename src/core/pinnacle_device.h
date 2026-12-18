@@ -189,6 +189,22 @@ pinnacle_status_t pinnacle_reopen_at_port(pinnacle_device_t *dev, const char *id
  * so this never runs under another process's capture. */
 pinnacle_status_t pinnacle_read_guid(pinnacle_device_t *dev, uint32_t *guid_hi, uint32_t *guid_lo);
 
+/* MovieBox Deluxe: the per-unit GUID is in its C0 ID EEPROM (7-bit I2C 0x50, 24C01, 1-byte
+ * addressing; docs/handoff/fx2-deluxe-firmware.md section 8): 0x74-0x77 the GUID's low word,
+ * 0x78-0x7B its high word (Pinnacle OUI 00308d + 12), both big-endian, 0x7C-0x7F the low word
+ * again (0x70-0x73 hold the box label's first 9 digits). pinnacle_read_guid reads it: with the
+ * vendor firmware through its I2C op 02 (two 8-byte random reads at 0x74 and 0x78), with ours
+ * through I2C_READ (the Deluxe build's one read-only EEPROM exception), and falls back to the
+ * old constant (RAM 0x78, the same on every Deluxe) when that fails. */
+#define PINNACLE_DELUXE_EE_ADDR8 0xA0   /* 8-bit write address of the ID EEPROM */
+#define PINNACLE_DELUXE_EE_GUID  0x74   /* first GUID byte */
+#define PINNACLE_DELUXE_EE_LEN   12     /* 0x74-0x7F: low word, high word, low word again */
+/* Parses ee = EEPROM bytes 0x74-0x7F into guid_hi/guid_lo in the stored byte order every other
+ * model reports (dev->guid_hi/lo: low word first, each little-endian, e.g. the 500's
+ * fb82ad03:128d3000 for GUID 00308d12:03ad82fb). 0 = ok; -1 if the two copies of the low word
+ * differ or a word is all 0 / all 1 (blank or unreadable part). */
+int pinnacle_deluxe_guid_parse(const uint8_t ee[PINNACLE_DELUXE_EE_LEN], uint32_t *guid_hi, uint32_t *guid_lo);
+
 /* For models with an FX2 image in the table (MovieBox Deluxe): probes the
  * config channel ("07 00" -> "07 01"); if the unit does not answer, downloads
  * the model's FX2 firmware (fx2_firmware, looked up in the directory of

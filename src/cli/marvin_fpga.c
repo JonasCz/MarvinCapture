@@ -324,7 +324,7 @@ static const char *sn_ieee(uint32_t hi, uint32_t lo, char *buf, size_t cap)
 }
 
 /* ... from the 8 GUID bytes as stored / read from the FX2 (EUI-64 least significant byte first:
- * fb 82 ad 03 12 8d 30 00 on the 500); the Deluxe's shared constant gets " (not unique)" */
+ * fb 82 ad 03 12 8d 30 00 on the 500); the Deluxe's fallback constant (ID EEPROM not read) gets " (not unique)" */
 static const char *sn_stored(const uint8_t g[8], char *buf, size_t cap)
 {
     char hex[17];

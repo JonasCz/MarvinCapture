@@ -22,7 +22,9 @@
  *   01 a8 ..          an I2C write to the EEPROM (8-bit address 0xA2; 0xA0-0xAF refused, the
  *                     whole 24xx address block)
  *   02 a8 nr nw ..    an I2C read whose write phase has more than the two address bytes
- *                     (nw > 2 to 0xA0-0xAF): the extra bytes would be data, a write cycle
+ *                     (nw > 2 to 0xA0-0xAF): the extra bytes would be data, a write cycle;
+ *                     to 0xA0/0xA1 (the Deluxe's C0 ID EEPROM, 1-byte addressing) more than
+ *                     one (nw > 1): its second byte would already be data
  *   01 10 ..          the firmware's pseudo-device 0x10: writes FX2 port D (FPGA configuration,
  *                     resets) directly, behind the firmware's back
  *
@@ -44,7 +46,7 @@ static inline int pinnacle_cfg_request_forbidden(const uint8_t *req, int len)
     if (len >= 2 && (req[1] & 0xf0) == 0xa0) {
         if (req[0] == 0x01)
             return 1;
-        if (req[0] == 0x02 && (len < 4 || req[3] > 2))
+        if (req[0] == 0x02 && (len < 4 || req[3] > ((req[1] & 0xfe) == 0xa0 ? 1 : 2)))
             return 1;
     }
     return 0;
@@ -62,7 +64,9 @@ static inline int pinnacle_cfg_request_forbidden(const uint8_t *req, int len)
  *   - everything the vendor guard above refuses stays refused (no opcode of ours collides with it,
  *     so this only matters if someone edits the list).
  *
- * There is no EEPROM op in our protocol at all. Returns 1 = refuse. */
+ * There is no EEPROM op in our protocol at all. Returns 1 = refuse. The one read-only exception
+ * (our Deluxe build: the ID EEPROM's GUID) is pinnacle_fx2fw_ee_read_ok below, which callers ask
+ * first. */
 static inline int pinnacle_fx2fw_request_forbidden(const uint8_t *req, int len)
 {
     if (!req || len < 2 || len > 64)
@@ -87,6 +91,17 @@ static inline int pinnacle_fx2fw_request_forbidden(const uint8_t *req, int len)
     default:
         return 1;
     }
+}
+
+/* The one EEPROM exception, our firmware's Deluxe build only (fx2fw/src/policy.c
+ * pol_i2c_ee_read_ok): a random read of the MovieBox Deluxe's C0 ID EEPROM (7-bit 0x50,
+ * 24C01, 1-byte addressing), which holds the unit's 1394 GUID at 0x74-0x7B
+ * (docs/handoff/fx2-deluxe-firmware.md section 8). Exactly `51 tag a0 nr sub`: I2C_READ, 8-bit
+ * address 0xA0, one sub-address byte (sets the address pointer; no data byte is ever sent),
+ * nr 1..16. board = the PROBE's board id (1 = Deluxe); anything else -> 0. Nothing writes it. */
+static inline int pinnacle_fx2fw_ee_read_ok(int board, const uint8_t *req, int len)
+{
+    return board == 1 && req && len == 5 && req[0] == 0x51 && req[2] == 0xa0 && req[3] >= 1 && req[3] <= 16;
 }
 
 #endif /* PINNACLE_CFG_GUARD_H */

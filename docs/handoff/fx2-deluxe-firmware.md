@@ -68,6 +68,31 @@ Byte diff of 0x0060-0x01AF against `ee700.bin` (`fx2_portmap.py --desc-diff`) �
   the GUID the CLI logs for a Deluxe today. **Measured 2026-12-18 (round 8): `ffff0101 0909a4a4`**: the
   even-address bytes of the prediction, each twice (a single-byte 0xA0 read at an odd address returns the
   byte below it); still a constant for every Deluxe ([../hardware.md](../hardware.md), MovieBox Deluxe).
+- **The real per-unit GUID is in the C0 ID EEPROM** (round 10, 2026-12-18, read-only dump with op 02,
+  `build/hw-tests-2026-12-18-r10/deluxe-c0-eeprom.txt`): a 24C01 (128 bytes, mirrored at 0x80), C2 header
+  `c2 2304 0206` + a small boot stub at 0x00-0x5B, zeros to 0x6F, then
+
+  | EEPROM | bytes | meaning |
+  |---|---|---|
+  | 0x70-0x73 | `0c 22 17 25` | 203560741 = the box label's first 9 digits (label `203560741542523646`) |
+  | 0x74-0x77 | `02 88 db fe` | GUID low word, big-endian = 42523646 = the label's last 8 digits |
+  | 0x78-0x7B | `00 30 8d 12` | GUID high word (Pinnacle OUI 00308d + 12, as on the 500/700) |
+  | 0x7C-0x7F | `02 88 db fe` | the low word again |
+
+  So this unit's GUID is `00308d12:0288dbfe`. **The core reads it since 2026-12-18**
+  (`pinnacle_read_guid` -> `read_guid_deluxe`, `pinnacle_deluxe_guid_parse`): vendor firmware: two
+  read-only random reads `02 a0 08 01 74` / `02 a0 08 01 78` (each holds both words; cross-checked, so a
+  late reply cannot be mixed in), the core guard allows at most one sub-address byte to 0xA0; our firmware:
+  `I2C_READ a0 0c 74` (the Deluxe full build's one read-only EEPROM exception, fx2-own-firmware.md §5),
+  else the GUID in its INFO block. Check: 0x74-0x77 == 0x7C-0x7F, no word 0 / ffffffff. On failure (or a
+  blank FX2) the old constant above, flagged "(not unique)" in lists. The GUID goes everywhere the core
+  uses one: device list / `-d` (`...42523646`), the lock record, the INFO stash of our firmware's load,
+  the vendor and tunnel 1394 transports (FW323 PCI config 70/74, config ROM) — two Deluxes on one bus
+  now differ. Not verified on hardware yet (no device); one unit only, so uniqueness across units rests on
+  the content (GUID low word = label tail, as on the 500/700). **The 10th label digit** (`5` here, `1` on
+  the 500 `241000845161702907`) is not stored and is no check digit of Luhn, EAN/GTIN 3-1 (either
+  direction), ISBN-style mod 11, Verhoeff, digit sum, or mod 7/9/97 over the head, the tail or both that
+  fits both labels; the 500/700 store none of the head. Lists keep showing `...` + the last 8 digits.
 
 ## 3. Boot, USB attach, main loop [V]
 
@@ -186,8 +211,11 @@ Runtime 100 kHz (I2CTL never written). Transactions the firmware starts by itsel
 once at TD_Init) and **0x78 (8-bit 0xF0) sub 8, read 8 bytes** every >= 10 USB frames in alt 2 while PA3 = 0
 (0x0A7C). It **never writes an EEPROM by itself**; the dead block at 0x103C (no callers; I2C wait helper) is not
 reachable. The host can still write any address through op 01 — including **0xA0 (the 0x50 PID EEPROM)**: the
-core's guard (no op 81, no I2C writes to 8-bit 0xA0-0xAF / 0x10) covers it, and our firmware must refuse
+core's guard (no op 81, no I2C writes to 8-bit 0xA0-0xAF / 0x10, op 02 to 0xA0/0xA1 with at most one
+sub-address byte since its 1-byte addressing makes a second one data) covers it, and our firmware refuses
 7-bit 0x50-0x57 writes on the Deluxe too (a bad write would change the PID the blank FX2 enumerates with).
+Reads of 0x50 are what the core uses for the GUID (section 2): our Deluxe full build allows exactly a
+one-sub-address-byte read of 0xA0, nothing else in 0xA0-0xAF.
 No access to 0x51 anywhere [V by absence]; the Deluxe likely has no 0x51 device (guess).
 
 ## 9. Board map for the firmware BOARD switch
@@ -297,7 +325,7 @@ attach (the host already re-opens by port path, `pinnacle_ensure_fx2`); release 
 5. ~~The GUID~~ measured (round 8): `ffff0101 0909a4a4` on every Deluxe (section 2).
 6. PRST# on PD2 (FX2 pin 82) to the FW323-06's PCI reset; codec reset (PD3) to the STAC9751 RESET#; PD1 to the
    ADV7179 RESET.
-7. The C0 EEPROM part and content (read 0x50 bytes 0-7 with op 02: `02 a0 08 01 00`; read only).
+7. ~~The C0 EEPROM part and content~~ read (round 10): 24C01, holds the GUID (section 2).
 
 ## 12. Hardware: our Deluxe firmware on the device (round 9, 2026-12-18)
 
