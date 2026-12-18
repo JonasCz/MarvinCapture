@@ -141,10 +141,21 @@ typedef struct {
      * 0 absent, -1 = no VBUS sense (500/700). Informational only: the firmware already drops
      * the D+ pull-up without VBUS, as the vendor does (FX2FW_USBF_VBUS). */
     int vbus;
+    int reply_len;             /* bytes of our tagged reply (0: none) */
+    /* 1: a reply of ours ("MCFW", status OK) too short for this host's protocol (another build of
+     * our firmware, e.g. fw 0.3 / protocol 1.2 answers 23 bytes); only the versions above are
+     * filled, the probe returns ERR_PROTO. Used only by the reload path of the takeover (owner: no
+     * backward compatibility otherwise). */
+    int ours_other;
 } pinnacle_fx2fw_probe_t;
 
+/* The shortest PROBE reply still taken as "ours" (header, magic, protocol and firmware
+ * versions: 3 + 8 bytes), for the reload case only. */
+#define PINNACLE_FX2FW_PROBE_MIN_LEN 11
+
 /* f8 with a fresh tag. Our answer (op f8, our tag, status OK, "MCFW", 24 bytes) -> OK, fills p,
- * sets c->board / c->variant. A 2-byte f8 answer is the vendor's: reading goes on for
+ * sets c->board / c->variant. A shorter answer of ours -> ERR_PROTO (p->ours_other when it is at
+ * least PINNACLE_FX2FW_PROBE_MIN_LEN: another build of ours, versions filled). A 2-byte f8 answer is the vendor's: reading goes on for
  * vendor_wait_ms (our tagged reply may come after a stale vendor one); if none comes ->
  * ERR_VENDOR (p->vendor_version). Nothing -> ERR_TIMEOUT. */
 pinnacle_fx2fw_err_t pinnacle_fx2fw_probe(pinnacle_fx2fw_t *c, unsigned vendor_wait_ms,
@@ -393,6 +404,9 @@ typedef enum {
 typedef struct {
     pinnacle_fx2fw_stage_t stage;  /* the last stage entered */
     int vendor_before, ours_before;
+    int ours_other;                /* ours_before: another build of ours (PROBE not this protocol;
+                                      reload only), its versions: */
+    uint8_t other_fw_major, other_fw_minor, other_proto_major, other_proto_minor;
     uint8_t vendor_version;
     int guid_ok;                   /* a non-zero GUID was found (an all-zero one is never stashed) */
     int guid_src;                  /* PINNACLE_FX2FW_GUID_FROM_* */
@@ -420,6 +434,43 @@ pinnacle_fx2fw_err_t pinnacle_fx2fw_takeover(pinnacle_fx2fw_t *c, pinnacle_fx2ra
                                              const pinnacle_fx2ram_image_t *img,
                                              const pinnacle_fx2fw_takeover_opts_t *o,
                                              pinnacle_fx2fw_takeover_report_t *rep);
+
+/* ------------------------------------------------------------------ vendor restore */
+
+/* Brings the vendor firmware back without a replug (MarvinFpgaTool fx2-restore-vendor;
+ * fx2-own-firmware.md section 17). vendor: the unit's own EEPROM C2 image
+ * (pinnacle_fx2ram_eeprom_name by PID, parsed with pinnacle_fx2ram_parse_c2); its PID must be
+ * o->pid (else ERR_MODEL, nothing sent). Steps: drain + PROBE; if our firmware (this protocol)
+ * runs: POWER_DOWN (rail off, FPGA cleared, as a cold box; refused while streaming / loading:
+ * nothing written) and I2C speed as the EEPROM boot loader sets it (C2 config bit 0); then
+ * pinnacle_fx2ram_load of the C2 records (hold, write, read back, release; a failed write or
+ * read-back leaves the 8051 held: replug). Another build of ours (PROBE ours_other) is not spoken
+ * to; the vendor firmware is simply restarted; nothing answering is refused unless o->force.
+ * Returns after CPUCS = 0: the vendor's start-up then re-enumerates by itself, so the caller
+ * follows it (pinnacle_fx2ram_wait_back_dev) and probes f8 on the new handle; ram's version
+ * callback should be NULL (the old handle dies). c's cached state is cleared on success. */
+typedef struct {
+    uint16_t pid;              /* the unit's PID (must equal the image's) */
+    int force;                 /* 1: write the image even if nothing answers the probe */
+    unsigned vendor_wait_ms;   /* default 150 */
+} pinnacle_fx2fw_restore_opts_t;
+
+void pinnacle_fx2fw_restore_defaults(pinnacle_fx2fw_restore_opts_t *o);
+
+typedef struct {
+    int ours_before, ours_other, vendor_before;
+    pinnacle_fx2fw_probe_t probe;  /* the probe before */
+    int powered_down;              /* our POWER_DOWN ran (power state in power) */
+    pinnacle_fx2fw_power_t power;
+    int i2ctl_set;                 /* I2CTL set to the boot loader's value */
+    pinnacle_fx2ram_report_t load; /* load.released: CPUCS = 0 written, the vendor firmware runs */
+    char msg[320];                 /* one line on failure ("" on success) */
+} pinnacle_fx2fw_restore_report_t;
+
+pinnacle_fx2fw_err_t pinnacle_fx2fw_restore_vendor(pinnacle_fx2fw_t *c, pinnacle_fx2ram_t *ram,
+                                                   const pinnacle_fx2ram_image_t *vendor,
+                                                   const pinnacle_fx2fw_restore_opts_t *o,
+                                                   pinnacle_fx2fw_restore_report_t *rep);
 
 /* ------------------------------------------------------------------ device glue */
 

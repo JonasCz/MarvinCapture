@@ -194,6 +194,14 @@ static void usage(void)
 "                 be HEX). REPLACES THE RUNNING FX2 FIRMWARE until the unit is replugged (RAM only,\n"
 "                 the EEPROM is never written); a failed write or read-back leaves the 8051 held:\n"
 "                 replug. Refused without --yes\n"
+"  fx2-restore-vendor --yes [--image FILE] [--force]\n"
+"                 the vendor firmware back WITHOUT a replug: if ours runs, its POWER_DOWN first (rail off,\n"
+"                 FPGA cleared, as a cold box) and the boot loader's I2C speed; then the 8051 held, the\n"
+"                 unit's own EEPROM C2 image (by PID: ee700.bin 0212 / ee500.bin 0213; 510 / 710 / Deluxe:\n"
+"                 refused, no dump) written to RAM, read back, released; follows the vendor's\n"
+"                 re-enumeration and probes f8. Not a full replug: the FX2 itself is not reset (registers\n"
+"                 the vendor firmware never writes keep their values; docs/fpga-tool.md). --force: write\n"
+"                 the image even if nothing answers the probe (a held / hung 8051)\n"
 "      --chunk N       fx2-*: bytes per 0xA0 transfer (even, 2..4096, default 512)\n"
 "Our own FX2 firmware (fx2fw/, docs/handoff/fx2-own-firmware.md; RAM only, a replug restores the vendor's):\n"
 "  fw-desc-check [--minimal|--full] [--ihx FILE]\n"
@@ -2982,6 +2990,9 @@ static int fw_takeover(devctx_t *d, const opts_t *o, int compare_only)
     free(img);
     if (r.vendor_before)
         printf("Before: vendor firmware (f8 answers %02x)\n", r.vendor_version);
+    else if (r.ours_other)
+        printf("Before: another build of our firmware runs (firmware %u.%u, protocol %u.%u: not this host's)\n",
+               r.other_fw_major, r.other_fw_minor, r.other_proto_major, r.other_proto_minor);
     else if (r.ours_before)
         printf("Before: our firmware already runs\n");
     if (r.stage >= PINNACLE_FX2FW_STAGE_GUID && to.read_guid && (r.vendor_before || r.ours_before) &&
@@ -2996,11 +3007,12 @@ static int fw_takeover(devctx_t *d, const opts_t *o, int compare_only)
                r.power_unexpected ? " (not the values expected for this model: used anyway)" : "");
         printf("Descriptors: %s (%u bytes compared)\n", r.desc_ok ? "identical" : "DIFFERENT", r.desc_bytes);
     }
-    if (r.stage >= PINNACLE_FX2FW_STAGE_LOAD && !compare_only && !r.ours_before) {
+    int loaded = !compare_only && (!r.ours_before || to.reload);
+    if (r.stage >= PINNACLE_FX2FW_STAGE_LOAD && loaded) {
         fx2_print_report(&r.load);
         printf("CPUCS = 0 %s\n", r.load.released ? "written: our firmware runs from 0000" : "NOT written");
     }
-    if (r.stage >= PINNACLE_FX2FW_STAGE_RESET_STATE && !r.reenumerating && !compare_only && !r.ours_before)
+    if (r.stage >= PINNACLE_FX2FW_STAGE_RESET_STATE && !r.reenumerating && loaded)
         printf("SET_CONFIGURATION 1 + SET_INTERFACE %d: %s (%u stale EP1 replies drained)\n", to.want_alt,
                r.reset_state_ok ? "OK" : "failed", r.drained);
     if (r.probe_ok)
@@ -3573,6 +3585,89 @@ out:
     return code;
 }
 
+/* fx2-restore-vendor: the vendor firmware back without a replug (pinnacle_fx2fw_restore_vendor):
+ * our POWER_DOWN first (if ours runs), the unit's own EEPROM C2 image into RAM, release, then
+ * follow the vendor's re-enumeration and probe f8. */
+static int cmd_fx2_restore_vendor(devctx_t *d, const opts_t *o)
+{
+    uint16_t pid = d->dev.model ? d->dev.model->pid : 0;
+    char path[1200];
+    if (o->image) {
+        snprintf(path, sizeof(path), "%s", o->image);
+    } else {
+        const char *name = pinnacle_fx2ram_eeprom_name(pid);
+        if (!name) {
+            fprintf(stderr, "error: no vendor EEPROM dump known for PID %04x (510 / 710: not read out yet; the Deluxe "
+                    "has no EEPROM firmware): replug the unit instead, or give --image FILE (a C2 dump of THIS "
+                    "model's EEPROM)\n", pid);
+            return EXIT_USAGE;
+        }
+        if (find_eeprom_image(name, path, sizeof(path)) != 0) {
+            fprintf(stderr, "error: docs/datasheets/fx2-eeprom/%s not found from here: give --image FILE\n", name);
+            return EXIT_USAGE;
+        }
+    }
+    static uint8_t raw[0x10000];
+    long n = read_whole(path, raw, sizeof(raw));
+    if (n < 0) {
+        fprintf(stderr, "error: cannot read %s (or larger than 64 KB)\n", path);
+        return EXIT_USAGE;
+    }
+    pinnacle_fx2ram_t s;
+    if (fx2_session(d, o, &s) != 0)
+        return EXIT_DEVICE;
+    pinnacle_fx2ram_image_t *img = pinnacle_fx2ram_image_new();
+    if (!img)
+        return EXIT_DEVICE;
+    char why[200] = "";
+    if (pinnacle_fx2ram_parse_c2(raw, (size_t)n, s.code_end, img, why, sizeof(why)) != PINNACLE_FX2RAM_OK) {
+        fprintf(stderr, "error: %s: %s\n", path, why);
+        free(img);
+        return EXIT_USAGE;
+    }
+    printf("Image %s: C2, PID %04x, config %02x, %u records\n", path, img->pid, img->config, img->nrecords);
+    char id[PINNACLE_ENUM_ID_MAX];
+    int addr;
+    fx2_port(d, id, sizeof(id), &addr);
+    s.io.version = NULL;   /* the old handle dies with the vendor's re-enumeration: followed below */
+    pinnacle_fx2fw_t c;
+    pinnacle_fx2fw_attach(&c, &d->dev);
+    pinnacle_fx2fw_restore_opts_t ro;
+    pinnacle_fx2fw_restore_defaults(&ro);
+    ro.pid = pid;
+    ro.force = o->force;
+    pinnacle_fx2fw_restore_report_t r;
+    pinnacle_fx2fw_err_t e = pinnacle_fx2fw_restore_vendor(&c, &s, img, &ro, &r);
+    free(img);
+    if (r.ours_other)
+        printf("Before: another build of our firmware (%u.%u; not spoken to, no POWER_DOWN)\n", r.probe.fw_major,
+               r.probe.fw_minor);
+    else if (r.ours_before)
+        printf("Before: our firmware %u.%u\n", r.probe.fw_major, r.probe.fw_minor);
+    else if (r.vendor_before)
+        printf("Before: vendor firmware (f8 answers %02x): restarted from the image\n", r.probe.vendor_version);
+    else if (ro.force)
+        printf("Before: no answer (--force)\n");
+    if (r.powered_down)
+        printf("POWER_DOWN: power %s (IOA %02x OEA %02x IOD %02x OED %02x): FPGA cleared, rail off\n",
+               pinnacle_fx2fw_power_name(r.power.state), r.power.ioa, r.power.oea, r.power.iod, r.power.oed);
+    if (r.i2ctl_set)
+        printf("I2C speed: as the boot loader sets it\n");
+    if (r.load.cmp.compared)
+        fx2_print_report(&r.load);
+    if (e != PINNACLE_FX2FW_OK) {
+        printf("%s\nRESULT: %s\n", r.msg, pinnacle_fx2fw_strerror(e));
+        return e == PINNACLE_FX2FW_ERR_MODEL || e == PINNACLE_FX2FW_ERR_IMAGE ? EXIT_USAGE : EXIT_DEVICE;
+    }
+    int back = fx2_follow_release(d, id, addr, 0, 0);
+    uint8_t v = 0;
+    if (back && pinnacle_cfg_op(&d->dev, 0xf8, 0x00, &v) == PINNACLE_OK && v != 0x65)
+        printf("Note: f8 answers %02x (the 500 / 700 vendor firmware answers 65)\n", v);
+    printf("RESULT: %s\n", back ? "the vendor firmware runs again (FPGA unconfigured, power off until it is used)"
+                                : "written and started, but the unit did not come back: replug it");
+    return back ? EXIT_OK : EXIT_DEVICE;
+}
+
 static int cmd_fw(const char *cmd, const char *device, opts_t *o, const char **pos, int npos)
 {
     /* argument checks before the device is opened */
@@ -4042,6 +4137,14 @@ int main(int argc, char **argv)
         if (npos) { fprintf(stderr, "error: fx2-verify takes no arguments (%s)\n", pos[0]); return EXIT_USAGE; }
     } else if (!strcmp(cmd, "fx2-dump")) {
         if (npos != 1) { fprintf(stderr, "error: fx2-dump FILE [--range START:LEN]\n"); return EXIT_USAGE; }
+    } else if (!strcmp(cmd, "fx2-restore-vendor")) {
+        if (npos) { fprintf(stderr, "error: fx2-restore-vendor takes no arguments (%s)\n", pos[0]); return EXIT_USAGE; }
+        if (!o.yes) {
+            fprintf(stderr, "fx2-restore-vendor powers the FPGA / analog section down (our firmware), replaces the FX2\n"
+                    "firmware in RAM with the unit's vendor EEPROM image and lets it re-enumerate (RAM only; the\n"
+                    "EEPROM is not written). Add --yes to do it.\n");
+            return EXIT_USAGE;
+        }
     } else if (!strcmp(cmd, "fx2-load")) {
         if (npos != 1) { fprintf(stderr, "error: fx2-load FILE.ihx --yes\n"); return EXIT_USAGE; }
         if (!o.yes) {
@@ -4063,10 +4166,14 @@ int main(int argc, char **argv)
     }
 
     devctx_t d;
-    if (dev_open(&d, device) != 0)
+    /* restore: opened without the GUID probe (vendor ops our firmware answers UNKNOWN_OP) */
+    int is_restore = !strcmp(cmd, "fx2-restore-vendor");
+    if ((is_restore ? fw_dev_open(&d, device) : dev_open(&d, device)) != 0)
         return EXIT_DEVICE;
     int code;
-    if (is_load) {
+    if (is_restore) {
+        code = cmd_fx2_restore_vendor(&d, &o);
+    } else if (is_load) {
         code = cmd_load(&d, &o);
     } else if (!strcmp(cmd, "i2c-wr")) {
         aplay_ctx_t ap = { &d, NULL, 0, NULL };

@@ -23,7 +23,8 @@ X = dict(USBIRQ=0xE65D, USBCS=0xE680, EP0CS=0xE6A0, EP1OUTCS=0xE6A1, EP1INCS=0xE
          IFCONFIG=0xE601, PINFLAGSAB=0xE602, PINFLAGSCD=0xE603, FIFOPINPOLAR=0xE609,
          EP2CFG=0xE612, EP4CFG=0xE613, EP6CFG=0xE614, EP8CFG=0xE615,
          EP2FIFOCFG=0xE618, EP6FIFOCFG=0xE61A, EP2AUTOINLENH=0xE620, EP2AUTOINLENL=0xE621,
-         I2DAT=0xE679, I2CS=0xE678, INTSETUP=0xE668, REVCTL=0xE60B, CPUCS=0xE600, EP2CS=0xE6A3)
+         I2DAT=0xE679, I2CS=0xE678, INTSETUP=0xE668, REVCTL=0xE60B, CPUCS=0xE600, EP2CS=0xE6A3,
+         PORTACFG=0xE670)
 SFR = dict(IOA=0x80, IOD=0xB0, OEA=0xB2, OED=0xB5)
 USBFRAMEL = 0xE685
 EPIRQ = 0xE65F
@@ -239,6 +240,7 @@ def power_cases(d):
     refused while streaming, then outputs safe before PA1 = 1."""
     fails = []
     s = base_session(d, ioa=0x0B, iod=0x80, oea=0x02, oed=0x00, ifc=0xDF)  # PA0 / PD7 latch 1: s51 reads latch & pin
+    s.setx(X['PORTACFG'], 0x80)                      # the vendor's PA7 = FLAGD (TD_Init), inherited
     pwr, dly = s.sym['_ports_pwr'], s.sym['_delay_ms']
     s.run_to_loop()
     s.read('t_ioa', 'sfr', SFR['IOA'])
@@ -283,6 +285,7 @@ def power_cases(d):
     s.read('up', 'xram', X['EP1INBUF'], 8)
     for k in ('IOA', 'IOD', 'OEA', 'OED'):
         s.read(f'up3_{k}', 'sfr', SFR[k])
+    s.read('up3_pacfg', 'xram', X['PORTACFG'])
     ep1_on(s, [0xF8, 0x09], 'probe_on', 24)
     ep1_on(s, [0x48, 0x0A, 1], 'up_again', 8)        # already on: nothing changes
     # an FPGA load at 30 MHz (PRST# held by POWER_UP): PA1 stays 0 throughout
@@ -325,6 +328,7 @@ def power_cases(d):
     s.read('down', 'xram', X['EP1INBUF'], 8)
     s.read('dn2_ioa', 'sfr', SFR['IOA'])
     s.read('dn2_oea', 'sfr', SFR['OEA'])
+    s.read('dn2_pacfg', 'xram', X['PORTACFG'])
     ep1_on(s, [0x60, 0x10, 4, 0, 0, 0, 0x02, 50, 0], 'begin_down', 3)
     ep1_on(s, [0x46, 0x11, 3, 0, 0], 'led_gone', 3)
     res, out = s.go()
@@ -355,6 +359,13 @@ def power_cases(d):
     chk('UP step 5: delay_ms(250)', res.get('up2_ms'), [0xFA, 0x00])
     chk('UP step 6: PD0 / PD1 released after the delay, nCONFIG still low',
         [r1('up3_IOA'), r1('up3_IOD'), r1('up3_OEA'), r1('up3_OED')], [0x09, 0x83, 0x0A, 0x7F])
+    # PA7 (vendor OEA 0x8A after `0c 01`, ours 0x0A): with PORTACFG.7 = 1 the pin is FLAGD and
+    # writes to IOA.7 / OEA.7 have no effect on it (TRM 13.4, Fig. 13-3b), so the vendor's OEA.7
+    # is a dead bit; ours stays 0 so PA7 is an input, not a driver into the FW3226 INTA# net, if
+    # PORTACFG.7 is ever cleared. PORTACFG itself is never written on this board (static_check).
+    chk('UP: PA7 stays FLAGD (PORTACFG 80 untouched), OEA.7 off', [r1('up3_pacfg'), (r1('up3_OEA') or 0) & 0x80],
+        [0x80, 0x00])
+    chk('DOWN: PORTACFG untouched, OEA.7 off', [r1('dn2_pacfg'), (r1('dn2_oea') or 0) & 0x80], [0x80, 0x00])
     chk('UP reply', res.get('up'), [0x48, 0x08, 0x00, 0x01, 0x09, 0x0A, 0x83, 0x7F])
     chk('probe: power on', [(res.get('probe_on') or [0] * 24)[23]], [0x01])
     chk('UP again: no change', res.get('up_again'), [0x48, 0x0A, 0x00, 0x01, 0x09, 0x0A, 0x83, 0x7F])

@@ -285,6 +285,10 @@ static void test_rules(void)
     CHECK(strcmp(pinnacle_fx2ram_eeprom_name(0x0212), "ee700.bin") == 0);
     CHECK(strcmp(pinnacle_fx2ram_eeprom_name(0x0213), "ee500.bin") == 0);
     CHECK(pinnacle_fx2ram_eeprom_name(0x0206) == NULL);
+    /* 510 / 710: no dump; ee500 / ee700 differ from theirs at least in the PID (C2 header and
+     * device descriptor), so neither stands in (fx2-restore-vendor refuses them) */
+    CHECK(pinnacle_fx2ram_eeprom_name(0x0223) == NULL);
+    CHECK(pinnacle_fx2ram_eeprom_name(0x0224) == NULL);
 }
 
 static void test_compare(const pinnacle_fx2ram_image_t *img)

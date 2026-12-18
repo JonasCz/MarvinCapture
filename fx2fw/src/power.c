@@ -25,8 +25,13 @@
  * Differences, on purpose: IFCONFIG is not written (FPGA_BEGIN sets the
  * image's IFCLK while nCONFIG is low, with PRST# held: the interlock);
  * PA3 stays high (the owner's rule: the host lowers it with LINE fpga-blk
- * to stream); OEA PA7 (FLAGD, an alternate function) and OEB (port B = FD in
- * FIFO mode) are not touched.
+ * to stream); OEA PA7 and OEB (port B = FD in FIFO mode) are not touched.
+ * PA7: the vendor's OEA 0x8A sets OEA.7, ours leaves it 0 (OEA 0x0A). The pin
+ * is the same: PORTACFG.7 = 1 (vendor TD_Init, inherited, never written here)
+ * makes PA7 FLAGD, and then IOA.7 / OEA.7 do not reach the pin (TRM 13.4,
+ * Fig. 13-3b). The net is also the FW3226 INTA# (open drain) and FPGA pad
+ * 124, so OEA.7 = 0 keeps PA7 an input should PORTACFG.7 ever be cleared
+ * (fx2-own-firmware.md 5a; sim_test checks it).
  *
  * POWER_DOWN (vendor `0c 00`: IFCONFIG = 0xDF; PD2 = 0, PA3 = 1, PD0 = PD1 =
  * PD3 = 0; OEA = 0x02, OEB = 0, OED = 0; PA1 = 1), outputs safe first:

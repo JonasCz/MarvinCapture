@@ -168,7 +168,9 @@ extern const uint16_t pinnacle_fx2ram_vendor_volatile[];
 extern const unsigned pinnacle_fx2ram_vendor_volatile_count;
 
 /* The C2 image a model's EEPROM holds, by PID: "ee700.bin" (0x0212), "ee500.bin" (0x0213),
- * NULL where no dump exists (510 / 710: to be read out; Deluxe: no EEPROM firmware). */
+ * NULL where no dump exists (510 0x0223 / 710 0x0224: to be read out; ee500 / ee700 differ from
+ * theirs at least in the PID (C2 header, device descriptor at 0x006A) and the 500 / 700 bMaxPower,
+ * so neither stands in; Deluxe: no EEPROM firmware). */
 const char *pinnacle_fx2ram_eeprom_name(uint16_t pid);
 
 /* ------------------------------------------------------------------ session (transport level) */

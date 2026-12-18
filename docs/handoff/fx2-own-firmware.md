@@ -353,8 +353,21 @@ before driver:
 6. PD0 / PD1 released (SAA7113 CE, ADV717x reset), as the vendor
 
 On purpose different: IFCONFIG is not written (FPGA_BEGIN sets the image's IFCLK while nCONFIG is low,
-PRST# held: the interlock); PA3 stays high (§5b; `LINE fpga-blk low` releases it); OEA PA7 (FLAGD, an
-alternate function) and OEB (port B = FD in FIFO mode) are not touched. nCONFIG stays low until
+PRST# held: the interlock); PA3 stays high (§5b; `LINE fpga-blk low` releases it); OEA PA7 and OEB
+(port B = FD in FIFO mode) are not touched.
+
+**PA7: OEA 0a (ours) vs 8a (vendor) — decided 2026-12-18: keep ours, no pin difference.** The vendor's
+TD_Init sets PORTACFG = 0x80 (fx2-vendor-firmware.md §1), i.e. PA7 = **FLAGD**, and never clears it; our
+firmware inherits it and never writes PORTACFG on this board (static_check). With an alternate-function
+output selected, "the IOx/OEx output buffer is disconnected from the I/O pin, so writes to IOx and OEx have
+no effect on the I/O pin" (TRM 13.4, Fig. 13-3b; Table 13-2: FLAGD selected by PORTACFG.7 alone). So the
+vendor's OEA.7 = 1 is a dead bit: the vendor writes the whole constant 0x8A, and its own `0c 00` writes 0x02
+(OEA.7 off) — it does not care either. The pin is FLAGD under both firmwares (dv: pad 124 follows FLAGD,
+182 edges in alt 3; board-unknowns.md §8). The same net is the FW3226 **INTA#** (open drain) and FPGA pad
+124 (fpga-own-design.md §2), and the dv-image plan is to free PA7 as an INTA# input (PORTACFG.7 = 0) one
+day: then OEA.7 must be 0 or the FX2 would drive IOA.7 into the interrupt line. Ours therefore leaves OEA.7
+off (UP does not set it, DOWN clears it as the vendor). Sim (`sim_test` power cases): PORTACFG 0x80 preset,
+unchanged after UP and DOWN, OEA.7 = 0 after both. nCONFIG stays low until
 FPGA_BEGIN, as the vendor keeps it low until its op 05. Sim: breakpoints at `ports_pwr` and `delay_ms`
 show steps 1-3 done before PA1 = 0, the 250 ms argument, PD0 / PD1 only after the delay.
 
@@ -367,9 +380,8 @@ parts), (5) **PA1 = 1**; loader state IDLE.
 **POWER cycle = hardware reset without a replug** (owner idea 2026-12-18): DOWN, the rail off for
 `off_ms` (default `PINNACLE_FX2FW_POWER_OFF_MS` = 500 ms, a guess: long enough for the rails to
 discharge), UP. Resets the FPGA and the analog section (a stuck FPGA after `FPGA_FAIL`, nSTATUS low); the
-FPGA is unconfigured afterwards. Host-side sequence (`pinnacle_fx2fw_power_cycle`), no firmware op. A
-vendor-restore (writes the vendor C2 image back into RAM; planned separately) should call
-`pinnacle_fx2fw_power_down` first to cut the rail too.
+FPGA is unconfigured afterwards. Host-side sequence (`pinnacle_fx2fw_power_cycle`), no firmware op. The vendor restore
+(`fx2-restore-vendor`, §17) calls POWER_DOWN first to cut the rail too.
 
 **Host (core, `pinnacle_fx2fw.c/.h`):** `pinnacle_fx2fw_power(c, action, st)`, `_power_up` (STATUS first:
 already on = no UP, no wait; else UP + `power_settle_ms`), `_power_down`, `_power_cycle(c, off_ms, st)`,
@@ -702,3 +714,58 @@ state carried over between processes.
   multi-process register sequences that need an image bit to survive (aplay 20 b4 for codec commands)
   are cleared between tool calls; they must run in one process (here: a scratch env switch that skips
   the raise).
+
+**Fixed after round 3 (host only, 2026-12-18):** the reload over another build of ours. Owner policy: no
+backward compatibility in general, but reloading our firmware over whatever of ours runs is a dev workflow
+that must work. `pinnacle_fx2fw_probe` now marks a reply with our magic, status OK and at least
+`PINNACLE_FX2FW_PROBE_MIN_LEN` = 11 bytes (header, magic, protocol and firmware versions) but shorter than
+`FX2FW_PROBE_LEN` as `ours_other` (versions filled) and still returns `ERR_PROTO`; only the takeover uses it:
+with `reload` it goes on as over ours (GUID from INFO: magic `MCIB`, bytes 8..15 — INFO is unchanged since
+1.0), without it refuses ("load ours again with --reload"). A reply shorter than 11 bytes is not ours.
+Tests: `test_fx2fw_client` (23-byte PROBE: reload OK with the GUID kept, refused without `--reload`,
+10 bytes refused, plain probe still `ERR_PROTO`).
+
+## 17. Vendor restore without a replug (`MarvinFpgaTool fx2-restore-vendor`, 2026-12-18; not yet run on hardware)
+
+`pinnacle_fx2fw_restore_vendor` (core) + the CLI command (docs/fpga-tool.md). Order:
+
+1. Image: the unit's own EEPROM C2 dump by PID (`pinnacle_fx2ram_eeprom_name`: 0212 `ee700.bin`, 0213
+   `ee500.bin`), parsed with `pinnacle_fx2ram_parse_c2`; its PID must equal the unit's (else nothing is
+   sent). **510 (0223) / 710 (0224): refused.** No dump exists; ee500 / ee700 differ only in the PID (C2
+   header and device descriptor 0x006A), bMaxPower (0x0084: 96 / C8) and the GUID area after the code,
+   so a 510 / 710 image is probably one of them with its own PID / power — but which (the owner: the 510 is
+   a 710 without the video-out parts, so likely the 700 build) and its bMaxPower are unmeasured, and a
+   wrong PID would make the unit enumerate as another model. Read their EEPROMs out first (then add them
+   to `pinnacle_fx2ram_eeprom_name`). Deluxe: no EEPROM firmware (the driver RAM-loads the vendor's).
+2. PROBE. Ours (this protocol): **POWER_DOWN** (§5a: outputs safe, IFCLK off, rail off; the FPGA is
+   cleared and the analog chips lose power, as in a cold box; `STATE` in a streaming alt or during a load
+   -> refused, nothing written) and **I2C_SPEED** to the boot loader's value (C2 config bit 0; 0x41 on both
+   dumps = 400 kHz), since the vendor firmware never writes I2CTL. Another build of ours (`ours_other`):
+   not spoken to — the vendor's start-up drives PA1 = 1 itself (§9 of fx2-vendor-firmware.md). The vendor:
+   just restarted. Nothing answering: refused unless `--force` (a hung / held 8051).
+3. `pinnacle_fx2ram_load` with the C2 image: CPUCS = 1, the records, read back (code range and scratch),
+   CPUCS = 0 (a failed write or read-back leaves the 8051 held: replug).
+4. The vendor's start-up re-enumerates the unit by itself (measured with `fx2-verify`: off USB, back after
+   ~3 s at the same port path); the CLI follows it (`fx2_follow_release` / `pinnacle_fx2ram_wait_back_dev`)
+   and probes f8 on the new handle (65 expected).
+
+**What it resets vs a replug.** Same as a replug: the vendor code and initialised data (the whole C2
+image, byte-identical to the EEPROM: the runtime-patched descriptor type bytes are rewritten too), the
+vendor's start-up from 0000 (its TD_Init rewrites every register it owns: CPUCS clock, IFCONFIG,
+PORTACFG, EP/FIFO config, port latches and OE: PA1 = 1, port D inputs), a fresh enumeration (its
+DISCON / RENUM), the FPGA unconfigured and the FPGA / analog rail off (our POWER_DOWN, then the vendor's
+boot state) so the SAA7113 / ADV717x / codec / FW3226 come back from power-on reset at the next `0c 01`.
+**Not reset** (a replug would): the FX2 silicon itself (no power-on reset; the EEPROM boot loader does not
+run, so I2CTL is set by us instead, and the C2 config byte's DISCON bit is moot because the vendor
+re-enumerates anyway); FX2 registers the vendor firmware never writes keep our values (FIFOPINPOLAR 3F in
+alt 0 instead of the reset 00, until a vendor alt 1-3 handler writes it; anything else ours wrote that
+the vendor leaves alone); RAM the image does not cover (0x15CD-0x3FFF, scratch 0xE000-0xE1FF) keeps our
+bytes until the vendor uses it; the USB connection stays up until the vendor's own disconnect. The boot
+EEPROM is never touched (RAM only), so a replug still gives the exact cold state.
+
+Tests: `test_fx2fw_client` (`test_restore_vendor`, fake FX2): ours full -> POWER_DOWN (power off, one op),
+I2CTL = 400 kHz, `HwrR`, RAM = ee700 byte for byte; the 500 with ee500; PID mismatch -> nothing sent;
+alt 3 -> POWER_DOWN `STATE`, nothing written, power still on; minimal (no POWER / I2C op); another build
+of ours (23-byte PROBE) -> no op sent, loaded; the vendor -> restarted with only the probe sent; silent ->
+refused, `--force` loads; read-back mismatch -> held, "Replug"; a non-C2 image refused. `test_fx2ram`:
+0223 / 0224 have no dump.

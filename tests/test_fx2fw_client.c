@@ -69,6 +69,7 @@ typedef struct {
     int nack_next;          /* next I2C op: NACK */
     int power;              /* FX2FW_PWR_* (power.c), NA on the Deluxe */
     int power_ops, power_ups;
+    int probe_len;          /* != 0: PROBE answers this many bytes (another build of ours, e.g. 0.3: 23) */
 } fw_t;
 
 static void push(fw_t *f, const uint8_t *b, int n)
@@ -124,7 +125,7 @@ static uint8_t dispatch(fw_t *f, const uint8_t *req, int len, uint8_t *rep, int 
             d[14] |= FX2FW_FEAT_POWER;
         d[20] = (uint8_t)f->power;
         d[16] = f->ifconfig; d[17] = f->i2ctl; d[18] = 0x12; d[19] = 4;
-        *n = FX2FW_PROBE_LEN;
+        *n = f->probe_len ? f->probe_len : FX2FW_PROBE_LEN;
         return 0;
     }
     case FX2FW_OP_ECHO:
@@ -893,6 +894,7 @@ static int d_ctrl_out(void *user, uint16_t addr, const uint8_t *data, uint16_t l
             d->releases++;
             if (!memcmp(d->ram + FX2FW_INFO_ADDR, "MCIB", 4) && d->answer_after_release) {
                 d->fw.mode = M_OURS;
+                d->fw.probe_len = 0;          /* the image just loaded speaks this protocol */
                 memcpy(d->fw.info, d->ram + FX2FW_INFO_ADDR, 32);
                 uint8_t stale[2] = { 0xf8, 0x65 };
                 push(&d->fw, stale, 2);
@@ -1161,6 +1163,42 @@ static void test_takeover_marvin56(pinnacle_fx2ram_image_t *ee700, pinnacle_fx2r
     o.read_guid = 1;
     o.reload = 0;
 
+    /* reload over another build of ours whose PROBE is shorter (fw 0.3: 23 bytes; hardware round 3):
+     * identified by its magic, the GUID from its INFO block, loaded */
+    rig(&r, d, ee700, M_OURS);
+    d->fw.probe_len = 23;
+    memcpy(d->fw.info, FX2FW_INFO_MAGIC, 4);
+    memcpy(d->fw.info + FX2FW_INFO_OFF_GUID, old_guid, 8);
+    o.reload = 1;
+    e = pinnacle_fx2fw_takeover(&r.c, &r.ram, &r.hio, ours, &o, &rep);
+    if (e)
+        printf("  %s\n", rep.msg);
+    CHECK(e == PINNACLE_FX2FW_OK && rep.ours_before && rep.ours_other && rep.other_fw_major == 1);
+    CHECK(rep.guid_ok && rep.guid_src == PINNACLE_FX2FW_GUID_FROM_INFO && !memcmp(rep.guid, old_guid, 8));
+    CHECK(!memcmp(d->ram + FX2FW_INFO_ADDR + FX2FW_INFO_OFF_GUID, old_guid, 8));
+    CHECK(!strcmp(d->order, "HwrRS") && rep.probe_ok);
+    /* ... without --reload: refused, nothing touched */
+    rig(&r, d, ee700, M_OURS);
+    d->fw.probe_len = 23;
+    memcpy(d->fw.info, FX2FW_INFO_MAGIC, 4);
+    memcpy(d->fw.info + FX2FW_INFO_OFF_GUID, old_guid, 8);
+    o.reload = 0;
+    e = pinnacle_fx2fw_takeover(&r.c, &r.ram, &r.hio, ours, &o, &rep);
+    CHECK(e == PINNACLE_FX2FW_ERR_PROTO && d->norder == 0 && rep.ours_other && strstr(rep.msg, "--reload"));
+    /* ... and a reply too short to carry the versions is not "ours", reload or not */
+    rig(&r, d, ee700, M_OURS);
+    d->fw.probe_len = PINNACLE_FX2FW_PROBE_MIN_LEN - 1;
+    o.reload = 1;
+    e = pinnacle_fx2fw_takeover(&r.c, &r.ram, &r.hio, ours, &o, &rep);
+    CHECK(e == PINNACLE_FX2FW_ERR_PROTO && d->norder == 0 && !rep.ours_before);
+    o.reload = 0;
+    /* the short reply is only for the reload: the ordinary probe still refuses it */
+    rig(&r, d, ee700, M_OURS);
+    d->fw.probe_len = 23;
+    pinnacle_fx2fw_probe_t pp;
+    CHECK(pinnacle_fx2fw_probe(&r.c, 20, &pp) == PINNACLE_FX2FW_ERR_PROTO && pp.ours_other && !pp.ours &&
+          pp.reply_len == 23 && r.c.board == PINNACLE_FX2FW_BOARD_UNKNOWN);
+
     /* the vendor op answers with an all-zero GUID: not taken as one */
     rig(&r, d, ee700, M_VENDOR);
     g_vendor_guid_zero = 1;
@@ -1187,6 +1225,105 @@ static void test_takeover_marvin56(pinnacle_fx2ram_image_t *ee700, pinnacle_fx2r
     o.read_guid = 0;
     CHECK(pinnacle_fx2fw_takeover(&r.c, &r.ram, &r.hio, ours, &o, &rep) == PINNACLE_FX2FW_OK && !rep.guid_ok);
     CHECK(d->ram[FX2FW_INFO_ADDR + FX2FW_INFO_OFF_GUID + 4] == 0);
+    free(d);
+}
+
+
+/* fx2-restore-vendor: our POWER_DOWN first, then the vendor's C2 image into RAM (fake FX2) */
+static void test_restore_vendor(pinnacle_fx2ram_image_t *ee700, pinnacle_fx2ram_image_t *ee500)
+{
+    printf("restore vendor\n");
+    fakedev_t *d = calloc(1, sizeof(fakedev_t));
+    rig_t r;
+    pinnacle_fx2fw_restore_opts_t o;
+    pinnacle_fx2fw_restore_report_t rep;
+    pinnacle_fx2fw_restore_defaults(&o);
+    o.pid = 0x0212;
+
+    /* ours (full) runs, powered, I2C at 100 kHz: POWER_DOWN, I2C speed as the boot loader
+     * (config 0x41: 400 kHz), hold / write / read back / release, RAM = the vendor image */
+    rig(&r, d, ee700, M_OURS);
+    memset(d->ram, 0x5a, 0x4000);          /* our firmware in RAM */
+    d->fw.variant = 1;
+    d->fw.i2ctl = 0;
+    pinnacle_fx2fw_err_t e = pinnacle_fx2fw_restore_vendor(&r.c, &r.ram, ee700, &o, &rep);
+    if (e)
+        printf("  %s\n", rep.msg);
+    CHECK(e == PINNACLE_FX2FW_OK && rep.ours_before && !rep.ours_other && rep.powered_down);
+    CHECK(d->fw.power == FX2FW_PWR_OFF && rep.power.state == FX2FW_PWR_OFF && d->fw.power_ops == 1);
+    CHECK(rep.i2ctl_set && d->fw.i2ctl == (ee700->config & 1) && (ee700->config & 1) == 1);
+    CHECK(rep.load.released && !r.ram.held && d->ram_violations == 0 && !strcmp(d->order, "HwrR"));
+    unsigned diff = 0;
+    for (unsigned a = 0; a < 0x4000; a++)
+        diff += ee700->used[a] && d->ram[a] != ee700->mem[a];
+    CHECK(diff == 0 && d->ram[0x6A] == 0x12 && d->ram[0x6B] == 0x02);
+    CHECK(r.c.board == PINNACLE_FX2FW_BOARD_UNKNOWN && r.c.power == -1 && r.c.features == -1);
+
+    /* the 500: its own image */
+    rig(&r, d, ee500, M_OURS);
+    d->fw.variant = 1;
+    o.pid = 0x0213;
+    CHECK(pinnacle_fx2fw_restore_vendor(&r.c, &r.ram, ee500, &o, &rep) == PINNACLE_FX2FW_OK &&
+          rep.powered_down && d->ram[0x6A] == 0x13);
+
+    /* the image for another PID: refused before anything is sent */
+    rig(&r, d, ee700, M_OURS);
+    d->fw.variant = 1;
+    e = pinnacle_fx2fw_restore_vendor(&r.c, &r.ram, ee700, &o, &rep);
+    CHECK(e == PINNACLE_FX2FW_ERR_MODEL && d->fw.outs == 0 && d->norder == 0);
+    o.pid = 0x0212;
+
+    /* ours streaming (alt 3): POWER_DOWN refused -> nothing written */
+    rig(&r, d, ee700, M_OURS);
+    d->fw.variant = 1;
+    d->fw.alt = 3;
+    e = pinnacle_fx2fw_restore_vendor(&r.c, &r.ram, ee700, &o, &rep);
+    CHECK(e == PINNACLE_FX2FW_ERR_STATUS && d->norder == 0 && d->fw.power == FX2FW_PWR_ON && strstr(rep.msg, "alt 0"));
+
+    /* ours, minimal (no POWER / I2C op): straight to the load */
+    rig(&r, d, ee700, M_OURS);
+    e = pinnacle_fx2fw_restore_vendor(&r.c, &r.ram, ee700, &o, &rep);
+    CHECK(e == PINNACLE_FX2FW_OK && !rep.powered_down && !rep.i2ctl_set && d->fw.power_ops == 0 &&
+          !strcmp(d->order, "HwrR"));
+
+    /* another build of ours (0.3's 23-byte PROBE): not spoken to, loaded */
+    rig(&r, d, ee700, M_OURS);
+    d->fw.variant = 1;
+    d->fw.probe_len = 23;
+    e = pinnacle_fx2fw_restore_vendor(&r.c, &r.ram, ee700, &o, &rep);
+    CHECK(e == PINNACLE_FX2FW_OK && rep.ours_other && !rep.powered_down && d->fw.power_ops == 0 &&
+          !strcmp(d->order, "HwrR"));
+
+    /* the vendor runs: restarted from the image, no op of ours sent */
+    rig(&r, d, ee700, M_VENDOR);
+    e = pinnacle_fx2fw_restore_vendor(&r.c, &r.ram, ee700, &o, &rep);
+    CHECK(e == PINNACLE_FX2FW_OK && rep.vendor_before && d->fw.outs == 1 && !strcmp(d->order, "HwrR"));
+
+    /* nothing answers: refused, unless forced */
+    rig(&r, d, ee700, M_SILENT);
+    CHECK(pinnacle_fx2fw_restore_vendor(&r.c, &r.ram, ee700, &o, &rep) == PINNACLE_FX2FW_ERR_TIMEOUT &&
+          d->norder == 0);
+    o.force = 1;
+    CHECK(pinnacle_fx2fw_restore_vendor(&r.c, &r.ram, ee700, &o, &rep) == PINNACLE_FX2FW_OK &&
+          !strcmp(d->order, "HwrR"));
+    o.force = 0;
+
+    /* read-back mismatch: the 8051 stays held, replug */
+    rig(&r, d, ee700, M_OURS);
+    d->fw.variant = 1;
+    d->corrupt_readback = 1;
+    e = pinnacle_fx2fw_restore_vendor(&r.c, &r.ram, ee700, &o, &rep);
+    CHECK(e == PINNACLE_FX2FW_ERR_LOAD && r.ram.held && d->releases == 0 && strstr(rep.msg, "Replug"));
+    pinnacle_fx2ram_release(&r.ram);
+
+    /* not a C2 image (our own blob form): refused */
+    pinnacle_fx2ram_image_t *notc2 = pinnacle_fx2ram_image_new();
+    memcpy(notc2, ee700, sizeof(*notc2));
+    notc2->is_c2 = 0;
+    rig(&r, d, ee700, M_OURS);
+    CHECK(pinnacle_fx2fw_restore_vendor(&r.c, &r.ram, notc2, &o, &rep) == PINNACLE_FX2FW_ERR_IMAGE &&
+          d->fw.outs == 0);
+    free(notc2);
     free(d);
 }
 
@@ -1237,6 +1374,7 @@ int main(void)
 #if BOARD == 0
         /* the vendor image itself stands in for ours (identical descriptor block) */
         test_takeover_marvin56(ee700, ee500, ee700, "ee700.bin as the image");
+        test_restore_vendor(ee700, ee500);
 #endif
     }
     printf("embedded images: %d\n", pinnacle_fx2fw_embedded_count());
