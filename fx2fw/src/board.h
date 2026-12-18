@@ -86,7 +86,12 @@
 #define BOARD_TAKEOVER          0
 #define BOARD_RENUMERATE        1    /* blank FX2 boots from the C0 EEPROM: we DISCON/RENUM */
 #define BOARD_COLD_INIT         1    /* we own the port set-up, as the vendor TD_Init does */
-#define BOARD_PWR_SENSE         1    /* PC6 low -> DISCON (guess: external-power sense) */
+/* PC6 low -> DISCON, as the vendor image does (guess: external-power sense;
+ * owner checking the board). -DDELUXE_PWR_SENSE=0 turns it off. */
+#ifndef DELUXE_PWR_SENSE
+#define DELUXE_PWR_SENSE 1
+#endif
+#define BOARD_PWR_SENSE         DELUXE_PWR_SENSE
 #define BOARD_DEFAULT_PID       0x0206
 #define BOARD_HS_ATTR           0xC0 /* self-powered */
 #define BOARD_HS_POWER          0x00

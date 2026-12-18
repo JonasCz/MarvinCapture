@@ -183,6 +183,9 @@ def main():
     setup([0x80, 0x06, 0x00, 0x07, 0x00, 0x00, 0xFF, 0x00])  # other speed at HS
     s.read('oth', 'xram', X['SUDPTRH'], 2)
 
+    ep1([0x43, 0x44, 0x00], 'ifclk30', 4)      # drop to 30 MHz
+    ep1([0x43, 0x45, 0x04], 'ifclk_bad', 3)
+
     if full:
         # FPGA load over EP1 (nSTATUS reads high in the simulator: pins float high)
         ep1([0x60, 0x40, 4, 0, 0, 0, 0, 50, 0], 'fpga_begin', 5)
@@ -204,7 +207,8 @@ def main():
     if board == 0:
         for k, v in inherited.items():
             expect(f'start-up keeps {k}', [sfr('ports0', k)], [v])
-        expect('IFCONFIG inherited at start', res['ifc0'], [0xA3])
+        # full: 48 MHz from the start (IFCLK_DEFAULT = 1); minimal: never written
+        expect('IFCONFIG at start', res['ifc0'], [0xE3 if full else 0xA3])
     expect('INTSETUP cleared', res['intsetup'], [0x00])
     if board == 0:  # takeover keeps a pending SETUP; the Deluxe re-enumerates and drops it
         expect('pending GET_DESCRIPTOR(device) -> SUDPTR 0x0060', res['sudptr'], [0x00, 0x60])
@@ -245,7 +249,7 @@ def main():
     expect('alt 3 PINFLAGS', res['alt3_flags'], [0x00, 0x00])
     expect('alt 3 FIFOPINPOLAR', res['alt3_polar'], [0x3F])
     expect('alt 3 AUTOINLEN', res['alt3_inlen'], [0x02, 0x00])
-    expect('alt 3 IFCONFIG', res['alt3_ifc'], [0xA3])
+    expect('alt 3 IFCONFIG', res['alt3_ifc'], [0xE3 if full else 0xA3])
     expect('alt 3 accepted (HSNAK, no stall)', [res['alt3_ep0cs'][0] & 0x01], [0])
     if board == 0:
         expect('alt 3 leaves IOD', [sfr('ports_alt3', 'IOD')], [0xCB])
@@ -271,6 +275,11 @@ def main():
         fe = res['fpga_end']
         expect('FPGA_END header (CONF_DONE high in sim)', fe[:3], [0x62, 0x43, 0x00])
         expect('FPGA_END shifted 4', fe[11:15], [4, 0, 0, 0])
+    if full:
+        expect('IFCLK op -> 30 MHz', res['ifclk30'], [0x43, 0x44, 0x00, 0xA3])
+        expect('IFCLK op bad selector', res['ifclk_bad'], [0x43, 0x45, 0x03])
+    else:
+        expect('IFCLK op not built', res['ifclk30'][:3], [0x43, 0x44, 0x09])
     name = f'{d.rstrip("/").split("/")[-1]}'
     if fails:
         for f in fails:

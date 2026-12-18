@@ -23,11 +23,11 @@
 #define ALT_MASK 0x0D
 #endif
 
-/* Default IFCLK selector applied when alt 2/3 is entered (FX2FW_IFCLK_*;
- * 0 = 30 MHz like the vendor, 1 = 48 MHz). The host may change it with the
- * IFCLK op at any time. */
+/* IFCLK selector (FX2FW_IFCLK_*: 0 = 30 MHz like the vendor, 1 = 48 MHz),
+ * applied at start-up and on every alt change (full variant only). Owner
+ * 2026-12-18: 48 MHz from the start; the IFCLK op can drop it to 30 MHz. */
 #ifndef IFCLK_DEFAULT
-#define IFCLK_DEFAULT 0
+#define IFCLK_DEFAULT 1
 #endif
 
 /* 1: write I2CTL = 400 kHz at start. 0: keep the inherited rate (the vendor

@@ -28,6 +28,9 @@ void usb_start(void);
 void usb_poll(void);
 void usb_fifo_reset(void);
 uint8_t usb_high_speed(void);
+#if VARIANT_FULL
+uint8_t usb_set_ifclk(uint8_t sel);
+#endif
 
 /* ep1.c */
 void ep1_start(void);

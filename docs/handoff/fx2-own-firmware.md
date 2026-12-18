@@ -34,6 +34,23 @@ image from 0x0000 = what `pinnacle_fx2_download()` writes), `fx2fw.map`, and
 `fx2fw_<board>_<variant>.c/.h` (`const unsigned char fx2fw_<board>_<variant>_image[]`, `..._LEN`).
 Needs `sdcc`, `sdas8051`, `python3`, a host `cc`; `s51` for the simulator test.
 
+**For the host-side generator (owner 2026-12-18: a generated C file with the images is committed and
+checked against `fx2fw/` when sdcc is present).** Consume, after `make -C fx2fw` (works from any cwd,
+exit status 0 = all builds and checks passed):
+
+| Image | Flat binary (load from 0x0000) | Byte array / length |
+|---|---|---|
+| 500/510/700/710, full | `fx2fw/build/marvin56-full/fx2fw.bin` | `fx2fw/build/marvin56-full/fx2fw_marvin56_full.c/.h` |
+| 500/510/700/710, minimal | `fx2fw/build/marvin56-minimal/fx2fw.bin` | `.../fx2fw_marvin56_minimal.c/.h` |
+| Deluxe, full | `fx2fw/build/deluxe-full/fx2fw.bin` | `.../fx2fw_deluxe_full.c/.h` |
+| Deluxe, minimal | `fx2fw/build/deluxe-minimal/fx2fw.bin` | `.../fx2fw_deluxe_minimal.c/.h` |
+
+Use the `.bin` files (the `.c` arrays are the same bytes). Patch points and the info block:
+`fx2fw/include/fx2fw_proto.h` (`FX2FW_PATCH_*`, `FX2FW_INFO_*`). **Deterministic:** a clean rebuild gives
+byte-identical `.ihx`, `.bin`, `.c`, `.h` (checked 2026-12-18) — for the same sdcc version (built with
+4.6.0 #16555); another sdcc version may legitimately produce different code, so the committed-file check
+should report the sdcc version on a mismatch rather than fail silently.
+
 **Test results (2026-12-18, no hardware):** all four images compile with zero warnings (a warning fails
 the build); `test_policy` OK for both boards; descriptors byte-identical to `ee700.bin` 0x0060-0x01AF
 (Deluxe: exactly the 3 expected patches); `--compare` with `ee500.bin` shows exactly PID low byte and
@@ -77,7 +94,7 @@ self-powered bit from the current-speed config's bmAttributes (700: HS 0 / FS 1,
 | EP0 + descriptors + alts (EPxCFG/FIFO regs) | yes | yes |
 | EP1 ops | PROBE, ECHO, INFO; the others answer `NOT_BUILT` | all |
 | port / OE writes | **none** on the 500/700 (Deluxe: the cold init, §9) | only via PORT_WRITE / LINE (policy) and the FPGA loader |
-| IFCONFIG | never written | written on IFCLK op and when alt 2/3 is entered |
+| IFCONFIG | never written | at start-up (48 MHz), on every alt change and on the IFCLK op |
 | I2C | **no I2C code linked at all** | allow-list 0x4A / 0x54 / 0xF0 |
 
 `static_check.py` proves the "none" rows on the compiled code: marvin56-minimal writes exactly one of the
@@ -104,9 +121,9 @@ Image sizes (what the host writes, `pinnacle_fx2_download`, 512-byte blocks from
 
 | Image | Bytes | Limit |
 |---|---|---|
-| marvin56-full | 6326 (0x0000-0x18B5) | 7168 (0x1C00) |
+| marvin56-full | 6377 (0x0000-0x18E8) | 7168 (0x1C00) |
 | marvin56-minimal | 3545 | 7168 |
-| deluxe-full | 6471 | 7168 |
+| deluxe-full | 6518 | 7168 |
 | deluxe-minimal | 3664 | 7168 |
 
 Headroom for the full build: ~850 bytes before 0x1C00. If it grows past that, the 500/700 build can move
@@ -155,7 +172,7 @@ changed), `05 NACK` (I2C), `06 BUS` (I2C bus error / timeout ~50 ms), `07 STATE`
 | 40 | PORT_READ | — | 7 bytes: IOA, IOD, OEA, OED, IOE, OEE, IOC (the last three 0 on the 500/700) | full |
 | 41 | PORT_WRITE | `n`, then n x (`port` `mask` `value`), n = 1..20, length must be 3 + 3n | as PORT_READ, after the writes | full |
 | 42 | LINE | `line` `level` (0 low, 1 high, 2 float = OE off) | as PORT_READ | full |
-| 43 | IFCLK | `sel`: b0 48 MHz (else 30), b1 invert (IFCLKPOL), other bits must be 0 | IFCONFIG | full |
+| 43 | IFCLK | `sel`: b0 48 MHz (else 30), b1 invert (IFCLKPOL), other bits must be 0. Stored (used at every alt change) and applied now: if IFCONFIG changes, FIFOs NAKALL -> IFCONFIG -> FIFORESET (OUT buffers re-armed, FIFO contents lost) | IFCONFIG | full |
 | 44 | FIFO_RESET | — | — | full |
 | 50 | I2C_WRITE | `addr8` `data[0..61]` (0 data = address probe) | number of data bytes ACKed | full |
 | 51 | I2C_READ | `addr8` `nr` (1..61) `w[0..8]` (written first, then repeated START + read) | `nr` bytes | full |
@@ -214,7 +231,7 @@ All from the vendor's alt handlers (fx2-vendor-firmware.md §5, re-read from the
 | | alt 0 | alt 1 (refused by default, `ALT_MASK=0x0F` enables) | alt 2 | alt 3 |
 |---|---|---|---|---|
 | first | all EPxFIFOCFG = 0 | same | same | same |
-| IFCONFIG (full only) | untouched | untouched | **0xA3 / 0xE3** (IFCLK op / `IFCLK_DEFAULT`) | **0xA3 / 0xE3** |
+| IFCONFIG (full only) | **0xE3** (48 MHz, default) or 0xA3 after IFCLK op 0 | same | same | same |
 | EP2/4/6/8 CFG | A2 / 00 / 00 / 00 | A2 / E0 / A2 / E0 | A0 / 00 / A0 / 00 | E0 / 00 / E0 / 00 |
 | PINFLAGSAB / CD | untouched | D8 / FA | 00 / 80 | 00 / 00 |
 | FIFOPINPOLAR | untouched | 3D | 3F | 3F |
@@ -233,9 +250,19 @@ SET_INTERFACE 2/3, LINE codec-reset high, LINE FPGA-block-reset low, LINE PRST# 
 
 ## 7. Start-up (takeover without re-enumeration, 500/510/700/710)
 
-1. EA = 0; CPUCS 48 MHz; REVCTL; AUTOPTRSETUP. **IOA/IOB/IOD/OEA/OED/IFCONFIG/I2CTL/PORTACFG are not
+1. EA = 0; CPUCS 48 MHz; REVCTL; AUTOPTRSETUP. **IOA/IOB/IOD/OEA/OED/I2CTL/PORTACFG are not
    written** (ports keep their values across the CPU reset, TRM §7.4; PD6 = nCONFIG must not glitch, so the
    FPGA keeps its configuration).
+   **IFCONFIG (full only) := 0xE3, 48 MHz from the start** (owner 2026-12-18), if it differs from the
+   inherited value (vendor: 0xA3 after `0c 01`, 0xDF before). Sequence: FIFORESET = NAKALL, IFCONFIG,
+   SYNCDELAY, then the alt set-up's FIFORESET sequence (step 3) releases NAKALL. The TRM documents no
+   glitch-free switch of the internal 30/48 MHz mux (§15.5.2, Figure 15-1; §9.2.3 only says the internal
+   clock is 30 or 48 MHz and IFCLKOE drives it on the pin), so a short/runt IFCLK pulse on the pin is
+   possible during the switch. The FD bus itself is not driven by the FX2 in slave-FIFO mode unless the
+   FPGA asserts SLOE, and NAKALL keeps the USB side out, so the only exposure is FPGA logic clocked from
+   IFCLK: **the host loads the firmware with streams stopped, and our FPGA images must treat an IFCLK
+   change like a reset** (they are (re)loaded after the takeover anyway — vendor bitstreams are not
+   supported). Minimal: IFCONFIG is never written.
 2. EP1 set-up; EP1 OUT re-armed, discarding any packet the vendor left.
 3. INTSETUP = 0. Configuration := 1, alt := 0, or the values in the info block if its flag is set. Apply
    that alt (endpoint/FIFO registers + FIFORESET); **data toggles are not touched** (only SET_INTERFACE /
@@ -262,7 +289,8 @@ SET_INTERFACE 2/3, LINE codec-reset high, LINE FPGA-block-reset low, LINE PRST# 
 6. Immediately: SET_CONFIGURATION(1), SET_INTERFACE(0, wanted alt) — both reset toggles on both sides.
 7. Drain EP1 IN once (short timeout) and send PROBE with a fresh tag; accept only `f8 <tag> 00 'MCFW'`.
    No reply within ~100 ms -> power-cycle/replug brings the vendor firmware back (the EEPROM is untouched).
-8. From now on only our protocol. Before streaming (alt 2/3): LINE ops for PD3/PA3/PRST#, IFCLK op.
+8. From now on only our protocol. Before streaming (alt 2/3): LINE ops for PD3/PA3/PRST#; IFCLK op only to
+   leave 48 MHz (with streams stopped: it resets the FIFOs).
 
 Deluxe: the same image load, but our firmware re-enumerates (DISCON 1.5 s, `RENUM_DISCON_MS`), so the core
 re-opens by port path as `pinnacle_ensure_fx2` does today; no info-block state needed (configuration 0 at
@@ -275,7 +303,8 @@ From fx2-deluxe-firmware.md §9: cold init like the vendor TD_Init (PA3 = 1, PD0
 **nCONFIG held low until the host loads the FPGA**, SCON1 0x20, first-poll values PD6 = PD5 = 1, PD4 = 0,
 PD3 = 1, PD2 = 0); re-enumeration (USBCS DISCON | RENUM, 1.5 s, then connect; no retry loop — vendor
 retries if no SETUP arrives, guess: not needed); **PC6 power-sense gate** in the main loop (PC6 low ->
-DISCON, polarity guess); the vendor's per-alt PD4/PD5/PD6 mode-line pattern (`DELUXE_ALT_LINES=1`, roles
+DISCON, polarity guess; build flag `DELUXE_PWR_SENSE`, default 1 = vendor behaviour, owner checking the
+board); the vendor's per-alt PD4/PD5/PD6 mode-line pattern (`DELUXE_ALT_LINES=1`, roles
 unknown); loader on UART1 (TXD1 DCLK, PE4 DATA0), nCONFIG PE5, nSTATUS PE7 and CONF_DONE PE6 (both role
 guesses). Descriptors: PID 0x0206, HS bmAttributes 0xC0, bMaxPower 0. I2C refuses 0xA0/0xA1 (its C0 EEPROM
 at 0x50) like everything in 0xA0-0xAF. Fits 8 KB (6.5 KB full). Simulator: start-up (incl. the 1.5 s DISCON
@@ -293,8 +322,9 @@ inputs cannot be driven in the 8052 model).
 - I2C engine mid-transaction at the CPU reset (vendor ISR-driven): our first transaction waits for STOP
   (bounded) and returns `BUS` if the engine is stuck; no automatic bus recovery (no clocking-out of SDA).
 - nSTATUS / CONF_DONE pin roles on the Deluxe are guesses; on the 700 they are from the vendor code.
-- IFCLK change while the FPGA uses IFCLK: the IFCLK op applies immediately; change it only with streams
-  stopped. Whether our FPGA images clock from IFCLK decides if 48 MHz is safe.
+- IFCLK changes (start-up to 48 MHz, IFCLK op): FIFOs are NAKALLed and reset around the write, but a runt
+  IFCLK pulse is possible (no documented glitch-free switch); only with streams stopped. Whether our FPGA
+  images run their FIFO logic from IFCLK at 48 MHz with timing margin is an FPGA-side check.
 - SYNCDELAY sized for internal IFCLK >= 30 MHz; an external/stopped IFCLK would need more.
 - Suspend not implemented (bus-powered compliance: the 700 claims 400 mA bus power at HS; suspend
   current limits ignored, as before? The vendor did enter idle on suspend).
@@ -321,16 +351,20 @@ Reviewer gets the source, this doc and the two vendor-firmware docs — not our 
 
 ## 12. Decisions / open points for the owner
 
-1. **Alt usage**: alt 0 = idle + FPGA load (EP2 OUT), 2 = playout, 3 = capture, alt 1 refused. OK?
+Decided by the owner 2026-12-18: (1) alt plan accepted; (3) IFCLK 48 MHz from the start (done: start-up
+and every alt change, IFCLK op to drop to 30); (5) GUID stash in the info block accepted; (6) a generated C
+file with the images is committed by the host side and checked against `fx2fw/` when sdcc is present
+(output paths and determinism: §1). Still open:
+
+1. ~~**Alt usage**~~ accepted.
 2. **Pins in alts**: our alts don't touch PRST#/PA3/PD3; the host sets them with LINE. OK, or should
    alt 2/3 set PD3 = 1 / PA3 = 0 like the vendor (one build switch away)?
-3. **IFCLK default**: 30 MHz at alt entry (vendor), host switches to 48. Or default 48?
+3. ~~**IFCLK default**~~ 48 MHz (decided).
 4. **I2C default speed**: inherited 100 kHz, host raises to 400. Or start at 400 (`I2C_START_400K=1`)?
-5. **GUID after takeover**: no EEPROM access in our firmware, so the host reads the GUID with the vendor
-   firmware before the load and stores it in the info block (INFO op returns it). OK?
-6. **Generated images in git**: `fx2fw/build/` is ignored; should the four `.c` arrays be committed (so
-   the core builds without sdcc) or generated by the core's CMake?
-7. **Deluxe**: keep the vendor's PD4-PD6 per-alt pattern (`DELUXE_ALT_LINES`)? Keep the PC6 DISCON gate?
+5. ~~**GUID after takeover**~~ info-block stash (decided).
+6. ~~**Generated images in git**~~ committed generated C file, host side (decided).
+7. **Deluxe** (open, owner checking the board): the vendor's PD4-PD6 per-alt pattern (`DELUXE_ALT_LINES`,
+   default 1) and the PC6 DISCON gate (`DELUXE_PWR_SENSE`, default 1) — both build flags, default = vendor.
 8. Suspend: implement real suspend (idle) or leave as is?
 
 ## 13. Changes needed outside `fx2fw/` (for the lead / core agent)

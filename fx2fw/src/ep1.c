@@ -161,17 +161,11 @@ static uint8_t dispatch(uint8_t len)
         return op_port_write(len);
     case FX2FW_OP_LINE:
         return op_line();
-    case FX2FW_OP_IFCLK: {
-        uint8_t ifc;
-        st = pol_ifconfig(req[2], &ifc);
-        if (st != FX2FW_ST_OK)
-            return st;
-        ifclk_sel = req[2];
-        IFCONFIG = ifc; SYNCDELAY;
+    case FX2FW_OP_IFCLK:
+        st = usb_set_ifclk(req[2]);
         rep[3] = IFCONFIG;
         rep_len = 4;
-        return FX2FW_ST_OK;
-    }
+        return st;
     case FX2FW_OP_FIFO_RESET:
         usb_fifo_reset();
         return FX2FW_ST_OK;

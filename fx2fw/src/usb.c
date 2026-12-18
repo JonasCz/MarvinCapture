@@ -101,6 +101,38 @@ void usb_fifo_reset(void)
     }
 }
 
+#if VARIANT_FULL
+/* Switch IFCONFIG with the FIFOs held. The TRM gives no glitch-free procedure
+ * for the internal 30/48 MHz IFCLK mux (15.5.2, Figure 15-1), so: NAKALL (the
+ * host side is NAKed), write, sync delay; the caller then runs a FIFORESET
+ * sequence, which also releases NAKALL. Skipped when nothing changes. A runt
+ * IFCLK pulse on the pin is still possible: the FPGA must not be mid-transfer
+ * (host: streams stopped; our images treat a clock change like a reset). */
+static uint8_t ifclk_write(uint8_t sel)
+{
+    uint8_t ifc;
+    if (pol_ifconfig(sel, &ifc) != FX2FW_ST_OK)
+        return 0;
+    if (IFCONFIG == ifc)
+        return 0;
+    FIFORESET = bmNAKALL; SYNCDELAY;
+    IFCONFIG = ifc; SYNCDELAY;
+    return 1;
+}
+
+/* EP1 IFCLK op: store the selector, switch now, reset/re-arm the FIFOs. */
+uint8_t usb_set_ifclk(uint8_t sel)
+{
+    uint8_t ifc;
+    if (pol_ifconfig(sel, &ifc) != FX2FW_ST_OK)
+        return FX2FW_ST_BAD_ARG;
+    ifclk_sel = sel;
+    if (ifclk_write(sel))
+        usb_fifo_reset();
+    return FX2FW_ST_OK;
+}
+#endif
+
 static void fifocfg_manual(void)
 {
     EP2FIFOCFG = 0; SYNCDELAY;
@@ -126,12 +158,7 @@ static void apply_alt(uint8_t alt)
     usb_alt = alt;
     fifocfg_manual();
 #if VARIANT_FULL
-    if (alt >= 2) {
-        uint8_t ifc;
-        if (pol_ifconfig(ifclk_sel, &ifc) == FX2FW_ST_OK) {
-            IFCONFIG = ifc; SYNCDELAY;
-        }
-    }
+    (void)ifclk_write(ifclk_sel); /* every alt below ends with a FIFORESET sequence */
 #endif
     switch (alt) {
     case 1:
@@ -368,6 +395,11 @@ void usb_start(void)
         if (!pol_alt_allowed(alt, usb_high_speed(), ALT_MASK))
             alt = 0;
     }
+#endif
+#if VARIANT_FULL
+    /* IFCLK from the start (owner 2026-12-18: 48 MHz default); NAKALL until
+     * the FIFORESET inside apply_alt. Minimal: IFCONFIG never written. */
+    (void)ifclk_write(ifclk_sel);
 #endif
     apply_alt(alt);         /* FIFORESET included; data toggles untouched */
     desc_speed(usb_high_speed());
