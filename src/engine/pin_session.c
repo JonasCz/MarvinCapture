@@ -4426,6 +4426,14 @@ static void do_run_dv(pin_session_t *s)
     if (abandoned)
         return;
 
+    /* The reassembler is ~250 KB: on the heap, not on this worker thread's stack (512 KB on
+     * macOS), where it and dv_on_unit()'s own buffers further down the call chain overflowed it. */
+    dv_reassembler_t *reasm = malloc(sizeof(*reasm));
+    if (!reasm) {
+        worker_error(s, PIN_ERR_NOMEM, "not enough memory for the DV/HDV stream");
+        return;
+    }
+
     /* One pass per look at the 1394 bus. A change of topology (camera
      * switched on or off, cable moved) sends us round again: the link is
      * re-initialised, the camera looked for and connected afresh. */
@@ -4433,7 +4441,7 @@ static void do_run_dv(pin_session_t *s)
         pst = pinnacle_stream_start(&s->dev);
         if (pst != PINNACLE_OK) {
             worker_error(s, PIN_ERR_USB, s->dev.fail_detail[0] ? s->dev.fail_detail : NULL);
-            return;
+            break;
         }
         pin_session_lock(s);
         s->camera_present = s->dev.camera_node ? 1 : 0;
@@ -4456,25 +4464,24 @@ static void do_run_dv(pin_session_t *s)
         if (first)
             worker_ready(s);
 
-        dv_reassembler_t reasm;
         dv_output_t out = { .write = dv_write_cb, .on_unit = dv_on_unit, .on_loss = dv_on_loss,
                             .user = NULL };
         dv_ctx_t ctx = { .s = s };
         out.user = &ctx;
         memset(&s->hdv_psi, 0, sizeof(s->hdv_psi)); /* a new stream: its own PAT/PMT */
-        dv_reassembler_init(&reasm, &out);
-        ctx.reasm = &reasm;
+        dv_reassembler_init(reasm, &out);
+        ctx.reasm = reasm;
 
         s->loop_stop = 0;
         s->last_data_s = pin_session_now();
         s->stream_start_s = s->last_data_s;
         pinnacle_status_t lst = pinnacle_stream_read_loop_ex(&s->dev, dv_reassembler_feed_cb_shim,
-                                                             &reasm, &s->loop_stop, &s->link,
+                                                             reasm, &s->loop_stop, &s->link,
                                                              dv_tick, &ctx);
         /* The loop only returns by itself when the USB stream failed
          * (device unplugged); otherwise loop_stop was set. */
         if (lst != PINNACLE_OK || !s->loop_stop) {
-            dv_reassembler_finish(&reasm);
+            dv_reassembler_finish(reasm);
             if (stream_failed(s, (int)lst))
                 break; /* nothing left to stop on a device that is gone */
             pinnacle_stream_stop(&s->dev);
@@ -4486,7 +4493,7 @@ static void do_run_dv(pin_session_t *s)
         int rescan = s->dv_rescan && !s->worker_stop && !s->cmd.pending;
         pin_session_unlock(s);
         /* the last complete frame still goes to the open file */
-        dv_reassembler_finish(&reasm);
+        dv_reassembler_finish(reasm);
         if (!rescan) {
             pin_session_lock(s);
             capture_end(s, PIN_STOP_USER, NULL, 0); /* input switch / close */
@@ -4496,6 +4503,7 @@ static void do_run_dv(pin_session_t *s)
         if (!rescan)
             break;
     }
+    free(reasm);
 }
 
 /* ========================================================================
@@ -5496,11 +5504,17 @@ static int replay_run(pin_session_t *s)
     pin_session_unlock(s);
     worker_ready(s);
 
-    dv_reassembler_t reasm;
+    /* on the heap: ~250 KB, too much for the worker thread's stack (see do_run_dv()) */
+    dv_reassembler_t *reasm = malloc(sizeof(*reasm));
+    if (!reasm) {
+        fclose(f);
+        worker_error(s, PIN_ERR_NOMEM, "not enough memory for the replay");
+        return -1;
+    }
     dv_ctx_t ctx = { .s = s };
     dv_output_t out = { .write = dv_write_cb, .on_unit = dv_on_unit, .on_loss = dv_on_loss,
                         .user = &ctx };
-    dv_reassembler_init(&reasm, &out);
+    dv_reassembler_init(reasm, &out);
     memset(&s->hdv_psi, 0, sizeof(s->hdv_psi));
 
     /* DV frames: PAL (144,000 bytes) or NTSC (120,000) by the DSF bit of the first frame's
@@ -5541,8 +5555,8 @@ static int replay_run(pin_session_t *s)
             /* the tape starts over: so does the reassembly (no half frame from before the
              * rewind glued to the first one; a real deck sends nothing while winding) */
             if (!frame_size) {
-                dv_reassembler_finish(&reasm);
-                dv_reassembler_init(&reasm, &out);
+                dv_reassembler_finish(reasm);
+                dv_reassembler_init(reasm, &out);
             }
             pin_session_lock(s);
             s->deck = PIN_DECK_STOPPED;
@@ -5563,8 +5577,8 @@ static int replay_run(pin_session_t *s)
                 /* the dump's last frame goes into the pass that is ending, and the next pass
                  * starts on a fresh reassembler (no half frame from the end glued to the
                  * start) */
-                dv_reassembler_finish(&reasm);
-                dv_reassembler_init(&reasm, &out);
+                dv_reassembler_finish(reasm);
+                dv_reassembler_init(reasm, &out);
             }
             replay_handle_eot(s);
             /* Loop the source file either way (the plan's "and loops"),
@@ -5578,7 +5592,7 @@ static int replay_run(pin_session_t *s)
             dv_write_cb(chunk, n, &ctx);
             dv_on_unit(DV_FORMAT_DV, chunk, n, &ctx);
         } else {
-            dv_reassembler_feed(&reasm, chunk, n);
+            dv_reassembler_feed(reasm, chunk, n);
         }
         /* real-time pacing (NTSC 29.97 / PAL 25 fps): per frame in frame mode;
          * a raw dump per frame the reassembler emitted, so it runs at the true
@@ -5603,7 +5617,8 @@ static int replay_run(pin_session_t *s)
     }
     free(chunk);
 
-    dv_reassembler_finish(&reasm);
+    dv_reassembler_finish(reasm);
+    free(reasm);
     if (unplugged) {
         stream_failed(s, 0); /* the same path as a real unplug */
     } else {
