@@ -225,7 +225,7 @@ Proposed `#define`s for `fx2fw` (names are suggestions; values verified as above
 #define BOARD_PID_EEPROM_ABYTES 1
 #define BOARD_SELF_POWERED      1    /* HS cfg bmAttributes 0xC0, bMaxPower 0 (0x0083/0x0084) */
 #define BOARD_RENUMERATE        1    /* blank FX2 boots from the C0 EEPROM: our image must DISCON/RENUM */
-#define BOARD_RAM_TOP           0x1FFF /* original FX2: 8 KB code/data RAM (guess until REVID/marking checked) */
+#define BOARD_RAM_TOP           0x1FFF /* original FX2: 8 KB code/data RAM (confirmed: marking CY7C68013-100AC, owner photo 2026-12-18) */
 #define BOARD_PORTACFG          0x80 /* PA7 = FLAGD */
 #define BOARD_PORTCCFG          0x00
 #define BOARD_PORTECFG          0x18 /* PE4 = RXD1OUT (DATA0); PE3 = RXD0OUT (vendor copy, unused) */
@@ -279,7 +279,7 @@ attach (the host already re-opens by port path, `pinnacle_ensure_fx2`); release 
 
 ## 11. Open questions that need the device (or the board)
 
-1. Chip revision: CY7C68013 (8 KB RAM) or 68013A (16 KB)? Read REVID (0xE60A) with 0xA0 under the vendor
+1. ~~Chip revision~~ **Answered 2026-12-18 (owner, board photo): CY7C68013-100AC, the original FX2, 8 KB main RAM.** Was: Read REVID (0xE60A) with 0xA0 under the vendor
    image, or check the marking. Decides `BOARD_RAM_TOP`.
 2. PE7/PE6 roles (nSTATUS vs CONF_DONE): continuity FX2 pins 93/92 to FPGA pins 87/86 (nSTATUS 87,
    CONF_DONE 86 per fpga-pinout-re.md §9); TXD1 (42) -> FPGA DCLK (24), PE4 (90) -> DATA0 (13), PE5 (91) -> nCONFIG (14).
