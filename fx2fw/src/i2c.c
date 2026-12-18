@@ -100,6 +100,12 @@ static uint8_t i2c_addr(uint8_t addr8)
         return FX2FW_ST_REFUSED;
 #endif
     I2CS |= bmI2C_START;
+#if BOARD == BOARD_DELUXE
+    /* EEPROM path: never send the address byte unless the START really latched, so 0xA0/0xA1
+     * can't go out as a data byte (review 2026-12-18). The caller's finish() sends STOP. */
+    if (ee && !(I2CS & bmI2C_START))
+        return FX2FW_ST_BUS;
+#endif
     I2DAT = addr8;
     st = wait_done();
     if (st != FX2FW_ST_OK)

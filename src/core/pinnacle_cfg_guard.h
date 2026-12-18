@@ -46,7 +46,7 @@ static inline int pinnacle_cfg_request_forbidden(const uint8_t *req, int len)
     if (len >= 2 && (req[1] & 0xf0) == 0xa0) {
         if (req[0] == 0x01)
             return 1;
-        if (req[0] == 0x02 && (len < 4 || req[3] > ((req[1] & 0xfe) == 0xa0 ? 1 : 2)))
+        if (req[0] == 0x02 && (len < 4 || req[3] > 1)) /* at most one address byte in the whole EEPROM block (review 2026-12-18) */
             return 1;
     }
     return 0;

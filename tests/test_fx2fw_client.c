@@ -457,7 +457,7 @@ static void test_guard(void)
     CHECK(pinnacle_fx2fw_request_forbidden(NULL, 2));
     /* the vendor guard is unchanged */
     const uint8_t v81[2] = { 0x81, 0 }, vw10[5] = { 0x01, 0x10, 2, 0, 0 }, vwa2[5] = { 0x01, 0xa2, 2, 0, 0 },
-                  vra2[5] = { 0x02, 0xa2, 1, 3, 0 }, vra2ok[5] = { 0x02, 0xa2, 1, 2, 0 }, v4a[5] = { 0x01, 0x4a, 2, 0, 0 };
+                  vra2[5] = { 0x02, 0xa2, 1, 3, 0 }, vra2two[5] = { 0x02, 0xa2, 1, 2, 0 }, vra2ok[5] = { 0x02, 0xa2, 1, 1, 0 }, v4a[5] = { 0x01, 0x4a, 2, 0, 0 };
     /* the Deluxe's C0 ID EEPROM (0xA0, 1-byte addressing): one sub-address byte only */
     const uint8_t vra0ok[5] = { 0x02, 0xa0, 8, 1, 0x74 }, vra0bad[6] = { 0x02, 0xa0, 8, 2, 0, 0x74 },
                   vra1bad[6] = { 0x02, 0xa1, 8, 2, 0, 0x74 };
@@ -490,6 +490,7 @@ static void test_guard(void)
     CHECK(pinnacle_cfg_request_forbidden(vw10, 5));
     CHECK(pinnacle_cfg_request_forbidden(vwa2, 5));
     CHECK(pinnacle_cfg_request_forbidden(vra2, 5));
+    CHECK(pinnacle_cfg_request_forbidden(vra2two, 5)); /* 2 address bytes into the EEPROM block: refused (review 2026-12-18) */
     CHECK(!pinnacle_cfg_request_forbidden(vra2ok, 5));
     CHECK(!pinnacle_cfg_request_forbidden(v4a, 5));
 }
