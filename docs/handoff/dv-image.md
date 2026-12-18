@@ -362,3 +362,12 @@ dv image: `fpga/dv/build.sh` (writes `out/dv.rbf` with seed 4), `python3 -I scri
 rebuild the tools. Until then `MarvinFpgaTool --dev-image fpga/dv/out/dv_p2.rbf` loads it (its .lint
 passes). The host transport's identity check does not look at the revision, and the I2C reply copy
 (33-3a) is kept, so `fw-1394` / `fw-script` run unchanged on revision 3.
+
+## 13. Hardware results, round 7: revision 3 on the 500 (2026-12-18; raw output `build/hw-tests-2026-12-18-r7/`)
+
+Details: [phase2-dv-capture.md](phase2-dv-capture.md) section 13. The 700 was not on USB or FireWire, so
+only the one-box steps ran. `out/dv.rbf` (rev 3, crc 0c5ee4a4) loads on the 500 (fw 0.4, after `fw-power
+cycle`): 20-23 = 44 56 03 01, 94 = 20 (32-slot queue), 98-9a = 00 04 00, 3b = 00, 90 = 00. Link-up through
+the tunnel works with the LEAN image (108 entries, 0 failed / grant timeouts; keep-alive reads keep the
+layer on); the IR context starts (c0008400) and stops cleanly with no source, 0 records, 0 faults. The
+two-box regression of round 4/5 with revision 3 (LEAN trims, slot queue, coarser keep-alive) is still open.

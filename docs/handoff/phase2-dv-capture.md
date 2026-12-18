@@ -328,3 +328,25 @@ with the topology).
 7. **Soak**: 1 hour of DV; 0 desync, breaks only where the tape has them.
 8. **HDV / switch** (if an HDV source exists): TS packets with sync 0x47 and continuity, a DV/HDV switch
    on tape gives one full CIP and a format event.
+
+## 13. Hardware results, round 7 (2026-12-18; raw output `build/hw-tests-2026-12-18-r7/`)
+
+Tool from HEAD f476705 (Release, worktree), dv revision 3 (`out/dv.rbf`, crc 0c5ee4a4), our fw 0.4 full.
+**Only the 500 (0213, `usb:0-1`) was present:** the 700 (0212, `usb:1-1.3` behind the hub) was gone from
+USB (not enumerated, hub port 3 empty) and from the FireWire bus (self-ID: 1 node), so steps 2 (two-box
+regression) and the transmit stand-in (700 on the vendor firmware + MarvinPlayoutDV) were **not run**.
+
+- **Step 1, load and identity (02): pass on the 500.** `fw-power cycle`, `fw-fpga-load dv.rbf`: manifest
+  + lint ok, 30 MHz, PRST# released, CONF_DONE. Registers: 00-03 = 4d 01 01 03, 20-23 = **44 56 03 01**,
+  **94 = 20**, 98 = 00, **99 = 04** (b2 "next record full": the reset state, as designed), 9a = 00, 3b = 00,
+  40-42 = 00 48 3f (layer off), 90 = 00.
+- **Step 3, IR context with no source (03, `fw-dv-capture --secs 5`, no `--play`): pass.** Link-up 286 ms,
+  1 node (us, root), GUID published in IEEE order; "no other node answers an oMPR read", channel 63;
+  **ContextControl c0008400** (bufferFill, isochHeader, run, active), 99 = 04, 9a = 00 for 5 s; 0 records,
+  0 entry failures / grant timeouts, 0 notices / faults, keep-alive 6 reads, 90 = 0, 0 stream loss / CRC /
+  framing; "IR stop ok", 99 / 9a unchanged. Exit 4 / `RESULT: CHECK` only because 0 packets counts as not
+  ok in `pin_dvcap_summary` (no loss or damage was reported); a "no data" result would read better.
+- **Step 4 without a source (04, `--raw`, 2 s): pass, nothing to see.** Raw mode started (c0008400), 0 raw
+  quadlets, 0 packets, stop clean. Not even empty packets: alone on the bus nobody talks, and whether our
+  root node is cycle master was not checked (with the playout box as root, playout.md "No cycle master",
+  the source is the cycle master).
