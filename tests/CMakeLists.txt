@@ -146,6 +146,7 @@ add_executable(test_fx2ram test_fx2ram.c)
 target_link_libraries(test_fx2ram PRIVATE pinnacle_core)
 target_compile_definitions(test_fx2ram PRIVATE FX2RAM_EEPROM_DIR="${CMAKE_SOURCE_DIR}/docs/datasheets/fx2-eeprom")
 add_test(NAME pinnacle_fx2ram COMMAND test_fx2ram)
+set_tests_properties(pinnacle_fx2ram PROPERTIES SKIP_RETURN_CODE 77)   # no docs/datasheets (git-ignored)
 
 # The host 1394 stack's transports (docs/handoff/host-1394-transport.md): the vendor transport sends
 # exactly the EP 0x02 bytes it sent before the transport split (golden hash against an emulator of
@@ -171,6 +172,7 @@ foreach(_fx2fw_board 0 1)
     target_compile_definitions(test_fx2fw_client_b${_fx2fw_board} PRIVATE BOARD=${_fx2fw_board}
         FX2RAM_EEPROM_DIR="${CMAKE_SOURCE_DIR}/docs/datasheets/fx2-eeprom")
     add_test(NAME pinnacle_fx2fw_client_b${_fx2fw_board} COMMAND test_fx2fw_client_b${_fx2fw_board})
+    set_tests_properties(pinnacle_fx2fw_client_b${_fx2fw_board} PROPERTIES SKIP_RETURN_CODE 77)   # no docs/datasheets (git-ignored)
 endforeach()
 
 # The committed own-FX2-firmware images (src/core/fx2fw_images) are what fx2fw/ builds now (sdcc 4.6;

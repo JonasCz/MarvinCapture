@@ -6,7 +6,7 @@
 #                                     generated fx2fw_<board>_<variant>.c/.h into src/core/fx2fw_images/
 #   scripts/fx2fw-embed.sh --check    build fx2fw/ and compare with the committed files: exit 1 if they
 #                                     differ (commit the regenerated ones), 77 (= ctest "skipped") if
-#                                     sdcc 4.6 is not installed
+#                                     sdcc 4.6 or the EEPROM dumps in docs/datasheets are missing
 #
 # Owner's decision (2026-12-18, fx2-own-firmware.md section 12 item 6): the generated C arrays are
 # committed, so the core builds without sdcc (no other compiler targets the 8051); this script is the
@@ -30,6 +30,15 @@ if [[ "${VER}" != "4.6" ]]; then
     [[ "${CHECK}" -eq 1 ]] && exit 77
     exit 2
 fi
+
+# the descriptors come from the vendor EEPROM dumps in docs/datasheets/ (git-ignored, not redistributable)
+for f in ee700.bin ee500.bin; do
+    if [[ ! -f "${ROOT}/docs/datasheets/fx2-eeprom/${f}" ]]; then
+        echo "fx2fw-embed: docs/datasheets/fx2-eeprom/${f} not found (vendor dump, not in git)" >&2
+        [[ "${CHECK}" -eq 1 ]] && exit 77
+        exit 2
+    fi
+done
 
 make -C "${ROOT}/fx2fw" all >/dev/null
 

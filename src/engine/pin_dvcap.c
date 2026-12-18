@@ -67,6 +67,8 @@ void pin_dvcap_summary(const pin_dvcap_sum_in_t *in, int fmt, pin_dvcap_sum_t *s
     s->lost_1394_blocks = r->blocks_lost;
     s->lost_usb_packets = in->s1_lost;
     s->lost_usb_records = in->s1_dropped;
+    s->no_data = r->records == 0 && !in->s1_lost && !in->s1_dropped && !in->s1_framing_errors && !r->bad_records &&
+                 !r->dbc_breaks;
     s->clean = !r->dbc_breaks && !in->s1_lost && !in->s1_dropped && !in->s1_framing_errors && !r->bad_records &&
                !r->byte_order && !r->partial_frames && !r->dif_bad_ids && !r->ts_sync_errors && !r->ts_partial &&
                !r->compact_without_cip && !r->unknown_type && !r->full_prev_bad && r->records > 0;

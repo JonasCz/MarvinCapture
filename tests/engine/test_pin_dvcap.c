@@ -346,7 +346,7 @@ static void test_summary(void)
     CHECK(s.data_mb_s > 3.599 && s.data_mb_s < 3.601, "data MB/s");
     CHECK(s.frames_s > 24.99 && s.frames_s < 25.01, "frames / s");
     CHECKEQ(s.empty_est, 500, "empty packets: 8000 - 7500");
-    CHECK(s.clean, "clean");
+    CHECK(s.clean && !s.no_data, "clean");
     /* the data started late: the rates and the empty estimate follow the data span */
     in.secs = 3.0;
     in.data_secs = 1.0;
@@ -375,6 +375,14 @@ static void test_summary(void)
     in.rec = &r;
     pin_dvcap_summary(&in, -1, &s);
     CHECK(!s.clean, "no records: not clean");
+    CHECK(s.no_data, "no records, no loss: NO DATA");
+    r.dbc_breaks = 1;
+    pin_dvcap_summary(&in, -1, &s);
+    CHECK(!s.no_data && !s.clean, "loss without records: not NO DATA");
+    r.dbc_breaks = 0;
+    in.s1_lost = 1;
+    pin_dvcap_summary(&in, -1, &s);
+    CHECK(!s.no_data, "USB loss without records: not NO DATA");
     CHECK(s.record_overhead_pct == 0 && s.data_mb_s == 0, "no division by zero");
 }
 

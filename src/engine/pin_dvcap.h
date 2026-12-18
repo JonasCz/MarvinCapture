@@ -71,6 +71,7 @@ typedef struct {
     /* loss: 1394 side = DBC breaks (data blocks; for DV one block = one packet), USB side =
      * stream-1 packets lost + records the FPGA dropped */
     uint64_t lost_1394_blocks, lost_usb_packets, lost_usb_records;
+    int no_data;                   /* no record arrived at all (nothing lost: not a loss / damage result) */
     int clean;                     /* no loss, no desync-type damage (bad records, byte order, partial frames) */
 } pin_dvcap_sum_t;
 

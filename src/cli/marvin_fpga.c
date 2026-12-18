@@ -61,6 +61,7 @@
 #define EXIT_OK 0
 #define EXIT_USAGE 1
 #define EXIT_DEVICE 2
+#define EXIT_NODATA 5  /* ran, but no data arrived at all (nothing lost or damaged: no source, no signal) */
 #define EXIT_CHECK 4   /* ran, but the data was not as expected (CRC errors, loss, bad test records) */
 
 static volatile int g_stop;
@@ -5308,9 +5309,11 @@ done:
             printf("fw-dv-capture: no --out: nothing written\n");
         if (x->write_error)
             printf("fw-dv-capture: writing the output FAILED\n");
-        printf("RESULT: %s\n", code != EXIT_OK ? "FAILED" : s.clean && !x->write_error ? "OK (no loss, no damage)"
-               : "CHECK (loss or damage above)");
-        if (code == EXIT_OK && (!s.clean || x->write_error))
+        printf("RESULT: %s\n", code != EXIT_OK ? "FAILED" : s.no_data ? "NO DATA (no packet arrived; nothing lost or damaged)"
+               : s.clean && !x->write_error ? "OK (no loss, no damage)" : "CHECK (loss or damage above)");
+        if (code == EXIT_OK && s.no_data)
+            code = EXIT_NODATA;
+        else if (code == EXIT_OK && (!s.clean || x->write_error))
             code = EXIT_CHECK;
     }
     g_dvc = NULL;

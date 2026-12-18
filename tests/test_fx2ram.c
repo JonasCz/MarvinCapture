@@ -30,6 +30,24 @@
 #define FX2RAM_EEPROM_DIR "docs/datasheets/fx2-eeprom"
 #endif
 
+/* docs/datasheets/ is git-ignored (vendor material, not redistributable): without the EEPROM dumps
+ * these tests skip (ctest SKIP_RETURN_CODE 77) instead of failing. */
+static int eeprom_dumps_missing(void)
+{
+    static const char *const names[] = {"ee500.bin", "ee700.bin"};
+    for (unsigned i = 0; i < 2; i++) {
+        char p[1024];
+        snprintf(p, sizeof(p), "%s/%s", FX2RAM_EEPROM_DIR, names[i]);
+        FILE *f = fopen(p, "rb");
+        if (!f) {
+            printf("SKIP: %s not found (docs/datasheets is not in git: vendor EEPROM dumps)\n", p);
+            return 1;
+        }
+        fclose(f);
+    }
+    return 0;
+}
+
 static int failures;
 #define CHECK(c) do { if (!(c)) { printf("FAIL line %d: %s\n", __LINE__, #c); failures++; } } while (0)
 
@@ -585,6 +603,8 @@ static void test_wait_back(const pinnacle_fx2ram_image_t *vendor)
 
 int main(void)
 {
+    if (eeprom_dumps_missing())
+        return 77;
     pinnacle_fx2ram_image_t *img = pinnacle_fx2ram_image_new(), *img5 = pinnacle_fx2ram_image_new(),
                             *ihx = pinnacle_fx2ram_image_new();
     if (!img || !img5 || !ihx)

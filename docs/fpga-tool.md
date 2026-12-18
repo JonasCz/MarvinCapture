@@ -140,7 +140,7 @@ Stream options (`stream`, `rate`, `pinmon`, `trace`):
 - `--timeout MS`: how long the merge waits for a missing packet before it counts it lost (default 1000).
 
 Exit codes: 0 ok, 1 usage, 2 device error, 4 the data was not as expected (CRC errors, lost packets,
-framing errors, bad test records).
+framing errors, bad test records), 5 `fw-dv-capture` received no packet at all.
 
 ## What the counters mean
 
@@ -264,7 +264,8 @@ the dv image (revision 3, the manifest's `dv`):
   value). Summary (`pin_dvcap_summary`): frames, DBC breaks (1394 side) vs stream-1 packets lost / records
   dropped (USB side), empty packets skipped (estimated: 8000 cycles / s - data packets, DV only),
   framing overhead (records: 2-byte headers + full CIPs; with the 512-byte USB packets), throughput.
-  `RESULT: OK` (exit 0) only without any loss or damage, else `CHECK` (exit 4).
+  `RESULT: OK` (exit 0) only without any loss or damage, else `CHECK` (exit 4); when no packet arrived at
+  all and nothing was lost or damaged: `RESULT: NO DATA` (exit 5; no source, no signal, wrong plug).
 - **`--pause-ms N`** (1-500): the USB reads pause N ms once a second (pinnacle_fpkt_read_loop's forced
   stall, stream 0 included); 4 x 512-byte reads stay queued (~0.5 ms of DV) unless `--transfers N`.
   1 ms must be lossless, 5 / 20 ms give counted DBC breaks and partial frames, never misalignment.
