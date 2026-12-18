@@ -71,6 +71,11 @@ typedef struct {
     /* test knobs */
     int reset_instead_of_response;  /* the next camera response is replaced by a bus reset */
     int header_last;                /* self-ID header written after the packets */
+    unsigned gnt_timeouts;          /* the next n PCI cycles are answered status 7 (nothing done) */
+    unsigned ident_rev;             /* HDL revision in register 22 (init: 2) */
+    uint8_t ident_id[2];            /* register 20, 21 (init 'D', 'V') */
+    int bar0_in_window;             /* register 41 b7: set by a BAR0 write inside the target window */
+    unsigned bar0_writes;
     int drop_event_at;              /* > 0: the n-th event record from now is lost */
 } p1394_ohci_model_t;
 
@@ -79,6 +84,8 @@ void p1394_ohci_model_init(p1394_ohci_model_t *m, const p1394_tunnel_config_t *m
 
 /* p1394_tunnel_io_t callbacks: user = the model */
 int p1394_ohci_entry(void *user, pin_pci_entry_t *e, pin_pci_reply_t *r);
+/* the image registers (20-23, 41) */
+int p1394_ohci_reg_read(void *user, uint8_t reg, uint8_t *buf, unsigned n);
 int p1394_ohci_poll(void *user, pinnacle_1394_t *l, unsigned timeout_ms);
 
 /* The camera reads quadlet off of our config ROM (0xf0000400 + 4 i) the way the HC answers it:

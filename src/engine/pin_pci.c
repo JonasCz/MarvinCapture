@@ -65,6 +65,7 @@ const char *pin_pci_status_text(unsigned status)
     case PIN_PCI_ST_FAULT: return "watchdog / fault / switched off during the cycle";
     case PIN_PCI_ST_REFUSED: return "refused (layer off or faulted)";
     case PIN_PCI_ST_BADOP: return "bad op";
+    case PIN_PCI_ST_NOGRANT: return "grant timeout (bus not granted, nothing driven)";
     }
     return "?";
 }

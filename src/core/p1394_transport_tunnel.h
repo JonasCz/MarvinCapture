@@ -57,8 +57,17 @@ typedef struct {
      * stream to p1394_tunnel_on_fpkt_record). Returns the number handled, 0 on timeout, < 0 on an
      * error. NULL = no event path (register access only: no self-IDs, AR or AT status). */
     int (*poll)(void *user, pinnacle_1394_t *l, unsigned timeout_ms);
+    /* Reads n image registers from reg on (dv: 20-23 identity, 41 status); 0 or -1. NULL = the
+     * identity and BAR0 checks of the bring-up are skipped (pciprobe-style images, tests). */
+    int (*reg_read)(void *user, uint8_t reg, uint8_t *buf, unsigned n);
     void *user;
 } p1394_tunnel_io_t;
+
+/* dv image registers the transport reads (docs/handoff/dv-image.md section 3) */
+#define P1394_DV_R_IDENT   0x20   /* 'D', 'V', HDL revision, build options */
+#define P1394_DV_R_STATUS  0x41   /* b7: BAR0 inside the target window */
+#define P1394_DV_HDL_REV   2      /* the one revision this transport knows */
+#define P1394_DV_ST_BAR0_IN_WINDOW 0x80
 
 /* --- the memory map and bring-up choices ---------------------------------------------------- */
 
@@ -89,6 +98,7 @@ typedef struct {
     int bib_image_valid;      /* HCControl BIBimageValid with linkEnable (OHCI 1.1 config ROM handling) */
     uint8_t phy_disable_ports;  /* PHY ports to disable (bit n = port n; the vendor: 1 and 2 on the 500) */
     uint32_t at_retries;      /* ATRetries */
+    unsigned gnt_retries;     /* repeats of an entry answered status 7 (grant timeout: nothing was driven) */
     unsigned lps_tries;       /* reads of HCControl / BusOptions waiting for SCLK after LPS */
 } p1394_tunnel_config_t;
 
@@ -132,6 +142,9 @@ typedef struct {
     /* statistics */
     unsigned long entries, entry_failures, cycle_errors, events, events_type3_dropped, unknown_writes;
     unsigned last_status;        /* status of the last failed cycle (pin_pci reply status) */
+    unsigned long gnt_timeouts;  /* replies with status 7 (retried; counted per reply) */
+    unsigned bar0_relocations;   /* BAR0 moved because 41 b7 said it was inside the target window */
+    unsigned hdl_rev;            /* the image's HDL revision, read at bring-up (0 = not read) */
 } p1394_tunnel_t;
 
 extern const p1394_transport_ops_t p1394_tunnel_ops;

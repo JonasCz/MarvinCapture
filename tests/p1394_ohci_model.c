@@ -487,6 +487,11 @@ int p1394_ohci_entry(void *user, pin_pci_entry_t *e, pin_pci_reply_t *r)
         r->status = PIN_PCI_ST_REFUSED;
         return 0;
     }
+    if (m->gnt_timeouts) {
+        m->gnt_timeouts--;
+        r->status = PIN_PCI_ST_NOGRANT;
+        return 0;
+    }
     if (e->cmd == PIN_PCI_CMD_CFG_RD || e->cmd == PIN_PCI_CMD_CFG_WR) {
         m->cfg_cycles++;
         unsigned reg = e->addr & 0xfc;
@@ -497,7 +502,11 @@ int p1394_ohci_entry(void *user, pin_pci_entry_t *e, pin_pci_reply_t *r)
             if (wr) m->command = e->data & 0xffff;
             r->data = m->command;
         } else if (reg == 0x10) {
-            if (wr) m->bar0 = e->data & 0xfffff000u;
+            if (wr) {
+                m->bar0 = e->data & 0xfffff000u;
+                m->bar0_writes++;
+                m->bar0_in_window = (m->bar0 >> 18) == (m->map.tgt_base >> 18);
+            }
             r->data = m->bar0;
         }
         return 0;
@@ -518,6 +527,21 @@ int p1394_ohci_entry(void *user, pin_pci_entry_t *e, pin_pci_reply_t *r)
         return 0;
     }
     r->status = PIN_PCI_ST_BADOP;
+    return 0;
+}
+
+int p1394_ohci_reg_read(void *user, uint8_t reg, uint8_t *buf, unsigned n)
+{
+    p1394_ohci_model_t *m = user;
+    for (unsigned i = 0; i < n; i++) {
+        unsigned a = reg + i;
+        uint8_t v = 0;
+        if (a == 0x20) v = m->ident_id[0];
+        else if (a == 0x21) v = m->ident_id[1];
+        else if (a == 0x22) v = (uint8_t)m->ident_rev;
+        else if (a == 0x41) v = m->bar0_in_window ? 0x80 : 0;
+        buf[i] = v;
+    }
     return 0;
 }
 
@@ -586,6 +610,9 @@ void p1394_ohci_model_init(p1394_ohci_model_t *m, const p1394_tunnel_config_t *m
         m->map = *map;
     else
         p1394_tunnel_config_default(&m->map);
+    m->ident_id[0] = 'D';
+    m->ident_id[1] = 'V';
+    m->ident_rev = 2;
     m->phy[1] = 0x3f;
     m->phy[4] = 0x80;
     m->local_phy = 1;

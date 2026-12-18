@@ -67,6 +67,7 @@ enum {   /* reply status */
     PIN_PCI_ST_FAULT = 4,     /* watchdog, or the layer faulted / was switched off during the cycle */
     PIN_PCI_ST_REFUSED = 5,   /* layer off or faulted */
     PIN_PCI_ST_BADOP = 6,
+    PIN_PCI_ST_NOGRANT = 7,   /* dv image: bus not granted within GNT_CLKS (~2.2 ms), nothing driven, no fault */
 };
 #define PIN_PCI_FLAGS_NO_RETRY 0x01
 #define PIN_PCI_FLAGS_CFG      0x40   /* 4 address-stepping clocks: configuration cycles (IDSEL resistor) */

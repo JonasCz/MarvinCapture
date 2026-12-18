@@ -98,12 +98,21 @@ void p1394_tunnel_config_default(p1394_tunnel_config_t *c)
     c->phy_disable_ports = 0x06;     /* the vendor's: ports 1 and 2 (only port 0 has a socket) */
     c->at_retries = 0x40000fffu;     /* the vendor's */
     c->lps_tries = 40;
+    c->gnt_retries = 5;              /* status 7 = bus not granted in ~2.2 ms, nothing driven: safe to repeat */
 }
 
 static uint32_t r1(const p1394_tunnel_t *t) { return t->cfg.tgt_base + 0x10000u; }
 static uint32_t r2(const p1394_tunnel_t *t) { return t->cfg.tgt_base + 0x20000u; }
 
 /* --- entries ---------------------------------------------------------------------------------- */
+
+/* the core does not link the engine: names of the reply status codes (pin_pci_status_text) */
+static const char *status_name(unsigned s)
+{
+    static const char *const n[] = { "ok", "master abort", "target abort", "retry limit", "fault / switched off",
+                                     "refused", "bad op", "grant timeout" };
+    return s < sizeof(n) / sizeof(n[0]) ? n[s] : "unknown";
+}
 
 static int run(p1394_tunnel_t *t, pin_pci_entry_t *e, pin_pci_reply_t *r, const char *what)
 {
@@ -113,10 +122,27 @@ static int run(p1394_tunnel_t *t, pin_pci_entry_t *e, pin_pci_reply_t *r, const 
         pin_logf(PIN_LOG_ERROR, "p1394 tunnel: no reply to %s\n", what);
         return -1;
     }
+    for (unsigned n = 0; r->status == PIN_PCI_ST_NOGRANT && n < t->cfg.gnt_retries; n++) {
+        t->gnt_timeouts++;
+        p1394_sleep_ms(n < 2 ? 1 : 5);
+        t->entries++;
+        if (t->io.entry(t->io.user, e, r) != 0) {
+            t->entry_failures++;
+            pin_logf(PIN_LOG_ERROR, "p1394 tunnel: no reply to %s (retry after a grant timeout)\n", what);
+            return -1;
+        }
+    }
     if (r->status != PIN_PCI_ST_OK) {
         t->cycle_errors++;
         t->last_status = r->status;
-        pin_logf(PIN_LOG_ERROR, "p1394 tunnel: %s: status %u (pin_pci_status_text)\n", what, r->status);
+        if (r->status == PIN_PCI_ST_NOGRANT) {
+            t->gnt_timeouts++;
+            pin_logf(PIN_LOG_ERROR, "p1394 tunnel: %s: bus not granted (status 7) after %u retries: PCI bus stuck "
+                     "or busy (registers 42, 3c-3f)\n", what, t->cfg.gnt_retries);
+        } else {
+            pin_logf(PIN_LOG_ERROR, "p1394 tunnel: %s: status %u (%s)\n", what, r->status,
+                     status_name(r->status));
+        }
         return -1;
     }
     return 0;
@@ -548,15 +574,70 @@ static int step(pinnacle_1394_t *l, const char *what)
     return 0;
 }
 
+/* The dv image's identity (20-23: 'D', 'V', HDL revision). Unknown revisions are refused: the
+ * register meanings below are those of revision 2. */
+static int check_identity(p1394_tunnel_t *t)
+{
+    uint8_t id[4];
+    if (!t->io.reg_read)
+        return 0;
+    step(t->l, "checking the image identity");
+    if (t->io.reg_read(t->io.user, P1394_DV_R_IDENT, id, 4) != 0) {
+        pin_logf(PIN_LOG_ERROR, "p1394 tunnel: cannot read the image identity\n");
+        return -1;
+    }
+    if (id[0] != 'D' || id[1] != 'V') {
+        pin_logf(PIN_LOG_ERROR, "p1394 tunnel: the loaded image is not the dv image (identity %02x %02x)\n", id[0], id[1]);
+        return -1;
+    }
+    t->hdl_rev = id[2];
+    if (id[2] != P1394_DV_HDL_REV) {
+        pin_logf(PIN_LOG_ERROR, "p1394 tunnel: dv image HDL revision %u is not supported (this host knows %u)\n",
+                 id[2], P1394_DV_HDL_REV);
+        return -1;
+    }
+    return 0;
+}
+
+/* Programs BAR0 and checks the image's flag (41 b7: BAR0 inside the target window). The image only
+ * flags it; the host moves BAR0 to the next candidate outside the window, or fails. */
+static int program_bar0(p1394_tunnel_t *t)
+{
+    static const uint32_t alt[] = { 0x02000000u, 0x04000000u, 0x08000000u, 0x10000000u };
+    for (unsigned i = 0;; i++) {
+        uint8_t st = 0;
+        if (p1394_tunnel_cfg_write(t, 0x10, t->cfg.bar0) != 0)
+            return -1;
+        if (!t->io.reg_read)
+            return 0;
+        if (t->io.reg_read(t->io.user, P1394_DV_R_STATUS, &st, 1) != 0)
+            return -1;
+        if (!(st & P1394_DV_ST_BAR0_IN_WINDOW))
+            return 0;
+        pin_logf(PIN_LOG_WARN, "p1394 tunnel: BAR0 %08x is inside the target window at %08x\n", t->cfg.bar0, t->cfg.tgt_base);
+        t->bar0_relocations++;
+        for (; i < sizeof(alt) / sizeof(alt[0]); i++)
+            if ((alt[i] >> 18) != (t->cfg.tgt_base >> 18) && alt[i] != t->cfg.bar0)
+                break;
+        if (i >= sizeof(alt) / sizeof(alt[0])) {
+            pin_logf(PIN_LOG_ERROR, "p1394 tunnel: no BAR0 address outside the target window found\n");
+            return -1;
+        }
+        t->cfg.bar0 = alt[i];
+    }
+}
+
 static int pci_setup(p1394_tunnel_t *t)
 {
+    if (check_identity(t) != 0)
+        return -1;
     pinnacle_1394_t *l = t->l;
     step(l, "enabling the PCI layer");
     if (p1394_tunnel_ctl(t, PIN_PCI_CTL_CLEAR_FAULT) != 0 || p1394_tunnel_ctl(t, PIN_PCI_CTL_ENABLE) != 0)
         return -1;
     step(l, "PCI configuration (BAR0, Command)");
     if (p1394_tunnel_cfg_write(t, 0x04, 0) != 0 ||                       /* Command: all off */
-        p1394_tunnel_cfg_write(t, 0x10, t->cfg.bar0) != 0 ||
+        program_bar0(t) != 0 ||
         p1394_tunnel_cfg_write(t, 0x04, 0x0002) != 0)                     /* memory space */
         return -1;
     /* IntMask = 0 at once: INTA# shares the FX2 FLAGD net (phase1-pci.md §6) */
@@ -803,6 +884,12 @@ static int i2c_entry(void *user, pin_pci_entry_t *e, pin_pci_reply_t *r)
     return 0;
 }
 
+static int i2c_reg_read(void *user, uint8_t reg, uint8_t *buf, unsigned n)
+{
+    p1394_tunnel_i2c_io_t *s = user;
+    return s->bus.read(s->bus.user, reg, buf, n);
+}
+
 void p1394_tunnel_io_i2c(p1394_tunnel_io_t *io, p1394_tunnel_i2c_io_t *s, const p1394_tunnel_i2c_t *bus)
 {
     memset(s, 0, sizeof(*s));
@@ -814,5 +901,6 @@ void p1394_tunnel_io_i2c(p1394_tunnel_io_t *io, p1394_tunnel_i2c_io_t *s, const 
     memset(io, 0, sizeof(*io));
     io->entry = i2c_entry;
     io->poll = NULL;
+    io->reg_read = i2c_reg_read;
     io->user = s;
 }

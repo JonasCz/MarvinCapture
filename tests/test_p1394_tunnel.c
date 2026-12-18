@@ -54,7 +54,7 @@ static void setup(pinnacle_1394_t *l, const p1394_tunnel_config_t *cfg)
     DEV.guid_hi = 0x0e733500u;
     DEV.guid_lo = 0x128d3000u;
     p1394_init(l, &DEV);
-    p1394_tunnel_io_t io = { .entry = p1394_ohci_entry, .poll = p1394_ohci_poll, .user = &M };
+    p1394_tunnel_io_t io = { .entry = p1394_ohci_entry, .poll = p1394_ohci_poll, .reg_read = p1394_ohci_reg_read, .user = &M };
     p1394_tunnel_attach(l, &T, &io, cfg);
 }
 
@@ -376,6 +376,7 @@ static void test_i2c(void)
     static p1394_tunnel_i2c_io_t s;
     p1394_ohci_model_init(&M, NULL);
     memset(&I2C, 0, sizeof(I2C));
+    I2C.reg[0x20] = 'D'; I2C.reg[0x21] = 'V'; I2C.reg[0x22] = 2;
     p1394_init(&l, &DEV);
     p1394_tunnel_i2c_t bus = { .write = i2c_write, .read = i2c_read, .user = NULL };
     p1394_tunnel_io_t io;
@@ -414,6 +415,54 @@ static void test_i2c(void)
     printf("ok: I2C entry protocol (%lu entries, %lu I2C writes)\n", s.entries, I2C.writes);
 }
 
+static void test_dv_rev2(void)
+{
+    static pinnacle_1394_t l;
+    p1394_tunnel_config_t cfg;
+    p1394_tunnel_config_default(&cfg);
+    uint32_t v = 0;
+
+    /* status 7: retried, then fine */
+    setup(&l, &cfg);
+    M.ctl = PIN_PCI_CTL_ENABLE;
+    M.gnt_timeouts = 3;
+    CHECK(p1394_tunnel_cfg_read(&T, 0, &v) == 0 && v == 0x581111c1u, "status 7 x3 is retried");
+    CHECK(T.gnt_timeouts == 3 && T.cycle_errors == 0 && M.gnt_timeouts == 0, "three grant timeouts counted, no error");
+
+    /* more than the bound: a clear error with status 7 */
+    M.gnt_timeouts = 100;
+    CHECK(p1394_tunnel_cfg_read(&T, 0, &v) != 0, "unbounded status 7 fails");
+    CHECK(T.last_status == PIN_PCI_ST_NOGRANT && T.cycle_errors == 1, "last_status 7");
+    CHECK(M.gnt_timeouts == 100 - 1 - (int)cfg.gnt_retries, "bounded: exactly gnt_retries repeats");
+    
+    /* a full bring-up with a few timeouts on the way */
+    setup(&l, &cfg);
+    M.gnt_timeouts = 2;
+    CHECK(p1394_link_init(&l) == 0, "link_init survives grant timeouts");
+    CHECK(T.hdl_rev == 2 && T.gnt_timeouts == 2, "HDL revision 2 accepted");
+
+    /* BAR0 inside the window: relocated */
+    cfg.bar0 = cfg.tgt_base + 0x1000;
+    setup(&l, &cfg);
+    CHECK(p1394_link_init(&l) == 0, "link_init with BAR0 inside the window");
+    CHECK(T.bar0_relocations == 1 && M.bar0_writes == 2 && !M.bar0_in_window, "BAR0 flagged, then moved");
+    CHECK(T.cfg.bar0 != cfg.bar0 && (T.cfg.bar0 >> 18) != (cfg.tgt_base >> 18) && M.bar0 == T.cfg.bar0,
+          "BAR0 outside the window now");
+
+    /* unknown revision / wrong image: refused */
+    p1394_tunnel_config_default(&cfg);
+    setup(&l, &cfg);
+    M.ident_rev = 3;
+    CHECK(p1394_link_init(&l) != 0 && T.hdl_rev == 3 && M.cfg_cycles == 0, "HDL revision 3 refused before any PCI cycle");
+    setup(&l, &cfg);
+    M.ident_rev = 1;
+    CHECK(p1394_link_init(&l) != 0, "HDL revision 1 refused");
+    setup(&l, &cfg);
+    M.ident_id[0] = 'P';
+    CHECK(p1394_link_init(&l) != 0, "another image refused");
+    printf("ok: dv revision 2 (grant timeout retry, BAR0 flag, identity)\n");
+}
+
 int main(void)
 {
     test_selfid_parse();
@@ -425,6 +474,7 @@ int main(void)
     test_event_loss();
     test_header_last();
     test_i2c();
+    test_dv_rev2();
     printf("all p1394 tunnel tests passed\n");
     return 0;
 }
