@@ -41,7 +41,7 @@ enum { PIN_IMAGE_FPGA = 0, PIN_IMAGE_FX2FW = 1 };
 typedef struct {
     const char *name;     /* "dv", "acap30", "marvin56-minimal", ... */
     int kind;             /* PIN_IMAGE_FPGA / PIN_IMAGE_FX2FW */
-    unsigned design;      /* FPGA: design id (register 01; 1 dv, 2 acap, 3 aplay, d pinmon, e pciprobe);
+    unsigned design;      /* FPGA: design id (register 01; 1 dv, 2 acap, 3 aplay, 4 araw, d pinmon, e pciprobe);
                            * FX2: 0 */
     const char *file;     /* where it is built, relative to the source tree */
     uint32_t size;        /* bytes */
@@ -65,7 +65,7 @@ enum {
     PIN_IMAGE_OTHER_DESIGN = -4,    /* the hash is listed, but for another design */
 };
 
-/* "dv", "acap", "aplay", "pinmon", "pciprobe"; NULL for another id. */
+/* "dv", "acap", "aplay", "araw", "pinmon", "pciprobe"; NULL for another id. */
 const char *pin_image_design_name(unsigned design);
 
 /* Checks a bitstream against tab (n entries; FX2 entries are ignored). design: the design id it is

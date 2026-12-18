@@ -1,20 +1,26 @@
 #!/bin/sh
-# Builds the acap image with Quartus II 11.0 in the OrbStack VM "re" (as fpga/pinmon/build.sh), then
-# runs the safety lint on the Mac (scripts/re/lint_rbf.py; on PASS it writes out/<image>.rbf.lint).
-#   fpga/acap/build.sh          -> out/acap.rbf     IFCLK 48 MHz (own FX2 firmware), timing at 48 MHz
-#   fpga/acap/build.sh 30       -> out/acap30.rbf   the same design timed at 30 MHz, FLUSH for 30 MHz
-#   fpga/acap/build.sh gen      -> out/acap_gen.rbf bring-up variant: BT.656 test generator, no raw mode
-#   (default: BT.656 + raw + audio, no generator: generator and raw together do not fit the EP1C3)
+# Builds the analog capture images with Quartus II 11.0 in the OrbStack VM "re" (as
+# fpga/pinmon/build.sh), then runs the safety lint on the Mac (scripts/re/lint_rbf.py; on PASS it
+# writes out/<image>.rbf.lint). One source (acap.v), two designs (owner, 2026-12-18):
+#   fpga/acap/build.sh          -> out/acap.rbf     design 2: BT.656 + per-line audio + test generator, 48 MHz
+#   fpga/acap/build.sh 30       -> out/acap30.rbf   the same timed at 30 MHz, FLUSH for 30 MHz
+#   fpga/acap/build.sh raw      -> out/araw.rbf     design 4: raw mode + per-line audio + line coder (MED + LS4), 48 MHz
+#   fpga/acap/build.sh raw30    -> out/araw30.rbf   the same timed at 30 MHz (the coder is for 48 MHz)
 #   SEED=n fpga/acap/build.sh   overrides the fitter seed (the lint is seed-sensitive)
-#   PARAMS="HAS_GEN=0 HAS_RAW=0" fpga/acap/build.sh   top-level parameters (budget variants)
+#   PARAMS="CODER_2D=0" fpga/acap/build.sh raw   top-level parameters (budget variants)
 # Each .rbf is 78,422 bytes; reports land in out/<image>.*.rpt, the timing summary in
 # out/<image>.sta.summary.
 set -e
 here="$(cd "$(dirname "$0")" && pwd)"
 repo="$(cd "$here/../.." && pwd)"
 img=acap; sdc=acap.sdc; hz=48000000
-[ "${1:-}" = "30" ] && { img=acap30; sdc=acap30.sdc; hz=30000000; }
-[ "${1:-}" = "gen" ] && { img=acap_gen; PARAMS="HAS_GEN=1 HAS_RAW=0 ${PARAMS:-}"; SEED="${SEED:-5}"; }   # seed 5: lint passes (2026-12-18 evening)
+SEED="${SEED:-5}"                        # lint-passing seeds (2026-12-18): acap 4, 5, 9 (6, 7 fail); araw 6
+RAWP="DESIGN=4 HAS_656=0 HAS_RAW=1 HAS_GEN=0"
+case "${1:-}" in
+30) img=acap30; sdc=acap30.sdc; hz=30000000 ;;
+raw) img=araw; PARAMS="$RAWP ${PARAMS:-}"; [ "$SEED" = 5 ] && SEED=6 ;;
+raw30) img=araw30; sdc=acap30.sdc; hz=30000000; PARAMS="$RAWP ${PARAMS:-}" ;;
+esac
 img="$img${TAG:-}"                       # TAG=_x: a separate image name (parallel builds)
 orb -m re bash -c "
 set -e

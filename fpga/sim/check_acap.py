@@ -4,7 +4,7 @@ format version 2 (one record per line period, with that period's audio).
 
 usage: check_acap.py DIR [--stim FILE | --gen pal|ntsc] [--audio FILE] [--raw] [--deci] [--keep2]
                      [--line N] [--lpairs N] [--rawp N] [--inv N] [--expect-vdrop] [--faults] [--synth]
-                     [--decoded FILE [--expect-coded N]]
+                     [--decoded FILE [--expect-coded N]] [--design N]
   DIR holds packets.txt and tb.txt. The stimulus is the VPO byte file (BT.656 or raw), or the
   internal generator's raster (--gen) recomputed here.
 
@@ -38,6 +38,7 @@ def arg(name, default=None, conv=str):
 
 
 PAIRS_PER_SAMPLE = 281.25
+DESIGN = arg('--design', 2, int)          # 2 acap, 4 araw
 
 
 # ------------------------------------------------------------------ packets -> records
@@ -62,8 +63,8 @@ def records(pk, stats):
             err('packet length %d' % len(d)); continue
         if zlib.crc32(d[:508]) & 0xffffffff != int.from_bytes(d[508:], 'little'):
             err('CRC at cycle %d' % cyc); continue
-        if d[1] != 0x21:
-            err('byte 1 = %02x (design 2, version 1)' % d[1])
+        if d[1] != (DESIGN << 4 | 1):
+            err('byte 1 = %02x (design %d, version 1)' % (d[1], DESIGN))
         if d[0] >> 4 != 3:
             err('stream type %d' % (d[0] >> 4)); continue
         lst.append((int.from_bytes(d[2:6], 'little'), ep, d))
@@ -327,6 +328,9 @@ def check_raw(recs, stim, deci, keep2, rawp, stats, dec=None):
             fl, data = dec[cnt]
             if fl & 0x40000:
                 err('coded record %d (counter %d): not decodable' % (k, cnt)); continue
+            if fl & 0x80000:                  # the host put Y first: back to VPO order
+                data = bytes(data[i ^ 1] for i in range(len(data)))
+                stats['host_swapped'] += 1
             stats['coded_raw_bytes'] += len(data)
         if len(data) != (rawp if deci else 2 * rawp):
             err('raw record %d: %d bytes' % (k, len(data))); continue

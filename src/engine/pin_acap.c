@@ -72,6 +72,11 @@ struct pin_acap {
     uint64_t yh_rec[YH_RECS];  /* record index + 1 of the slot's samples (0 = none) */
     unsigned yh_n[YH_RECS];
     uint8_t *rawbuf;           /* decoded payload */
+    /* Y / C phase detector */
+    int phase;                 /* -1 unknown, 0 / 1 */
+    unsigned ph_pairs, ph_c[2];/* this line's pairs and samples below the threshold per position */
+    int ph_cand;               /* evidence of the last lines: -1 none, 0 / 1 */
+    unsigned ph_run;
     uint8_t *refbuf;
 
     /* audio */
@@ -116,6 +121,9 @@ void pin_acap_config_pal(pin_acap_config_t *c)
     c->pps_num = 1125;
     c->pps_den = 4;
     c->raw_pairs = 432;
+    c->raw_y_first = 1;
+    c->phase_thr = 0x30;
+    c->phase_n = 4;
     c->slot_offset = 0;
     c->latency = 2880;
     c->max_bad_rows = 0;
@@ -198,6 +206,8 @@ pin_acap_t *pin_acap_new(const pin_acap_config_t *cfg)
         pin_acap_free(a);
         return NULL;
     }
+    a->phase = -1;
+    a->ph_cand = -2;
     fill_black(a->last.pix, a->fsize);
     memset(a->last.rows, PIN_ACAP_ROW_MISSING, a->h);
     fill_black(a->black.pix, a->fsize);
@@ -681,6 +691,51 @@ static const uint8_t *yh_get(pin_acap_t *a, uint64_t rec, unsigned lag, unsigned
     return a->refbuf;
 }
 
+/* Y / C phase: one two-byte raw record in VPO order (n pairs) */
+static void phase_feed(pin_acap_t *a, const uint8_t *d, unsigned n)
+{
+    unsigned thr = a->c.phase_thr, need = a->c.phase_n ? a->c.phase_n : 1;
+    unsigned line = a->c.pairs_per_line ? a->c.pairs_per_line : 864;
+    for (unsigned i = 0; i < n; i++) {
+        a->ph_c[0] += d[2 * i] < thr;
+        a->ph_c[1] += d[2 * i + 1] < thr;
+    }
+    a->ph_pairs += n;
+    if (a->ph_pairs < line)
+        return;
+    int ev = -1;
+    if (a->ph_c[0] >= 16 && a->ph_c[1] < 4)
+        ev = 0;
+    else if (a->ph_c[1] >= 16 && a->ph_c[0] < 4)
+        ev = 1;
+    a->ph_pairs = 0;
+    a->ph_c[0] = a->ph_c[1] = 0;
+    if (ev >= 0 && a->phase >= 0 && ev != a->phase)
+        a->phase = -1; /* contradicted: unknown at once (raw order) until phase_n lines agree */
+    if (ev == a->ph_cand) {
+        if (a->ph_run < need)
+            a->ph_run++;
+    } else {
+        a->ph_cand = ev;
+        a->ph_run = 1;
+    }
+    if (a->ph_run == need && a->phase != ev) {
+        if (ev >= 0)
+            a->st.raw_phase_changes++;
+        a->phase = ev;
+    }
+}
+
+int pin_acap_raw_phase(const pin_acap_t *a)
+{
+    return a ? a->phase : -1;
+}
+
+unsigned pin_acap_coder_reg(unsigned level, int ntsc, int phase)
+{
+    return (level & 3u) | (ntsc ? 4u : 0u) | (phase == 1 ? 8u : 0u);
+}
+
 /* A raw record (validated). */
 static void on_raw(pin_acap_t *a, const uint8_t *p, unsigned plen)
 {
@@ -729,6 +784,23 @@ static void on_raw(pin_acap_t *a, const uint8_t *p, unsigned plen)
     if (a->c.raw_pairs && plen == a->c.raw_pairs) {
         flags |= PIN_ACAP_RAW_DECIMATED;
         s->raw_decimated++;
+    } else if (!(p[0] & 1) && !(plen & 1) && !(flags & PIN_ACAP_RAW_BADCODE)) {
+        phase_feed(a, data, plen / 2);
+        if (a->phase < 0) {
+            flags |= PIN_ACAP_RAW_PHASE_UNKNOWN;
+            s->raw_phase_unknown++;
+        } else if (a->phase == 1 && a->c.raw_y_first) {
+            if (data != a->rawbuf) {
+                memcpy(a->rawbuf, data, plen);
+                data = a->rawbuf;
+            }
+            for (unsigned i = 0; i + 1 < plen; i += 2) {
+                uint8_t t = a->rawbuf[i];
+                a->rawbuf[i] = a->rawbuf[i + 1];
+                a->rawbuf[i + 1] = t;
+            }
+            flags |= PIN_ACAP_RAW_SWAPPED;
+        }
     }
     if (a->c.on_raw)
         a->c.on_raw(a->c.user, rec, flags, data, plen);

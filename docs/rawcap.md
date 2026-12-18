@@ -94,12 +94,19 @@ in the output.
 
 ## Not done (yet)
 
-- **Y/C order changes from stream to stream (to fix).** In S-Video mode the pair phase is set when
-  the stream starts, so Y is the odd byte in one capture and the even byte in the next; only the
-  summary and `BASE.txt` say which. Files should always have the same order. Options: the design
-  finds the phase itself (Y has the sync tips: compare the two phases' minima over a few lines
-  and swap) and reports it in a register and the packet header, or the host looks at the first
-  lines and swaps the bytes before writing.
+- **Y/C order changes from stream to stream.** In S-Video mode the pair phase is set when the stream
+  starts (the SAA7113 in ADC bypass gives no phase marker on VPO: no timing codes, and its phase
+  signals go only to RTS0/RTS1, which are not wired to the FPGA), so Y is the odd byte in one capture
+  and the even byte in the next. **Solved on the host for the `araw` image** (owner, 2026-12-18; no
+  FPGA logic: it would not change compression): `pin_acap` finds the phase from the content (Y has
+  the sync tips, ADC codes below 0x30, ~60 per line; chroma never goes there: 0 samples below 0x30
+  in every rawcap capture, bars included) over 4 lines and puts Y first in every record it delivers
+  (`PIN_ACAP_RAW_SWAPPED`); no tips (no signal, composite) = phase unknown, bytes as they came. Checked
+  on the captures at both phases (VHS, bars, NTSC tape, bad tape, DVD, free-run: phase found after
+  4 lines, Y first in every record after; no-signal and composite: unknown):
+  `test_pin_acap --u8 FILE OFFSET`. The line coder needs the phase too (register 2a b3): the host
+  starts with the coder off and switches it on once the phase is known ([handoff/acap-image.md](handoff/acap-image.md)
+  section 6). rawcap itself (the old image) still writes the order it got.
 - **A usable clamp in free-run (to solve).** The SAA7113 has no clamp input: the clamp pulse (HCL)
   comes from its own horizontal PLL, so with HPLL open it lands anywhere in the line and the
   level wanders (see above). The FPGA cannot time it. Ideas, none tried:

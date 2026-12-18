@@ -81,82 +81,81 @@ if [ -f "$WAV" ]; then
     AUD="+audio=$S/audio.bin"; AUDC="--audio $S/audio.bin"
 else AUD=""; AUDC=""; echo "note: no WAV, codec model sends a counter"; fi
 
-# 1. generator (PAL), defaults, invalid codec slots
+# Two images from one source: acap (tb defaults: design 2, BT.656 + generator) and araw ($RAW:
+# design 4, raw mode + line coder with MED + LS4). Every bench runs the image it belongs to.
+RAW="-Ptb_acap.DESIGN=4 -Ptb_acap.HAS_656=0 -Ptb_acap.HAS_RAW=1 -Ptb_acap.HAS_GEN=0"
+RAWC="--design 4"
+
+# 1. acap: generator (PAL), defaults, invalid codec slots
 bench gen "" "+mode=02 +run=45000 +inv=500 $AUD" "--gen pal --inv 500 $AUDC"
-# 2. raw S-Video bars, both bytes of each pair (27 MB/s), 432-pair records
+# 2. araw: raw S-Video bars, both bytes of each pair (27 MB/s), 432-pair records, coder off
 if [ -f "$U8" ]; then
     [ -f "$S/raw.bin" ] || python3 "$here/gen_acap_stim.py" raw "$U8" 1600000000 1600000 "$S/raw.bin"
-    bench raw "" "+stim=$S/raw.bin +mode=01 +run=40000 $AUD" "--stim $S/raw.bin --raw $AUDC"
+    bench raw "$RAW" "+stim=$S/raw.bin +mode=01 +run=40000 $AUD" "--stim $S/raw.bin --raw $RAWC $AUDC"
 else summary="$summary
 SKIP  raw (no $U8)"; fi
 if [ "${1:-}" = "quick" ]; then echo "$summary"; [ $fail -eq 0 ] && echo "SIM PASS" || echo "SIM FAIL"; exit $fail; fi
 
-# ---- line coder (register 2a): raw S-Video pairs; Y is the 1st byte of each record pair for the
-# PAL captures at this bench's stream start (raw_offset odd: b3 = 0). The image's coder (CODER_2D=0): LEFT on Y, LS4 on
-# C; coder_*2d benches build the 2-D option (MED on Y, -Ptb_acap.CODER_2D=1) that does not fit yet.
+# ---- line coder (araw, register 2a). Y is the 1st byte of each record pair for the PAL captures
+# at this bench's stream start (raw_offset odd: b3 = 0); the coder has MED on Y (level 3) and LS4.
 coder_benches() {
     V="$cap/marvin-rawcap-vhs-test"
-    D2="-Ptb_acap.CODER_2D=1"
     if [ -f "$U8" ]; then
-        bench coder_bars "" "+stim=$S/raw.bin +mode=01 +run=6000 +coder=03 +ctrace $AUD" \
-            "--stim $S/raw.bin --raw --expect-coded 150 $AUDC" ""
-        bench coder_bars2d "$D2" "+stim=$S/raw.bin +mode=01 +run=6000 +coder=03 +ctrace $AUD" \
-            "--stim $S/raw.bin --raw --expect-coded 150 $AUDC" ""
-        bench coder_esc "" "+stim=$S/raw.bin +mode=01 +run=3000 +coder=09 +ctrace $AUD" \
-            "--stim $S/raw.bin --raw --expect-coded 80 $AUDC" ""
+        bench coder_bars "$RAW" "+stim=$S/raw.bin +mode=01 +run=6000 +coder=03 +ctrace $AUD" \
+            "--stim $S/raw.bin --raw $RAWC --expect-coded 150 $AUDC" "--design 4"
+        # level 2: LEFT on Y (1-D)
+        bench coder_bars1d "$RAW" "+stim=$S/raw.bin +mode=01 +run=6000 +coder=02 +ctrace $AUD" \
+            "--stim $S/raw.bin --raw $RAWC --expect-coded 150 $AUDC" "--design 4"
+        bench coder_esc "$RAW" "+stim=$S/raw.bin +mode=01 +run=3000 +coder=01 +ctrace $AUD" \
+            "--stim $S/raw.bin --raw $RAWC --expect-coded 80 $AUDC" "--design 4"
+        # the host's start: coder off, then (Y / C phase known) register 2a written mid-stream. One
+        # I2C write fewer before the start: Y is the 2nd byte here (pin_acap finds phase 1): 2a = 0b
+        bench coder_late "$RAW" "+stim=$S/raw.bin +mode=01 +run=6000 +coder=0b +coder_at=2000 +ctrace $AUD" \
+            "--stim $S/raw.bin --raw $RAWC --expect-coded 100 $AUDC" "--design 4"
         # a 3 ms host stall: VDROP stubs, coding restarts 1-D after the gap
-        bench coder_stall2d "$D2" "+stim=$S/raw.bin +mode=01 +run=12000 +stall_at=5000 +stall=3000 +coder=03 +ctrace $AUD" \
-            "--stim $S/raw.bin --raw --expect-coded 200 --expect-vdrop $AUDC" ""
+        bench coder_stall "$RAW" "+stim=$S/raw.bin +mode=01 +run=12000 +stall_at=5000 +stall=3000 +coder=03 +ctrace $AUD" \
+            "--stim $S/raw.bin --raw $RAWC --expect-coded 200 --expect-vdrop $AUDC" "--design 4"
     fi
     if [ -f "$V/vhs.u8" ]; then
         [ -f "$S/vhs.bin" ] || python3 "$here/gen_acap_stim.py" raw "$V/vhs.u8" 800000000 1600000 "$S/vhs.bin"
-        bench coder_vhs "" "+stim=$S/vhs.bin +mode=01 +run=8000 +coder=03 +ctrace $AUD" \
-            "--stim $S/vhs.bin --raw --expect-coded 200 $AUDC" ""
-        bench coder_vhs2d "$D2" "+stim=$S/vhs.bin +mode=01 +run=8000 +coder=03 +ctrace $AUD" \
-            "--stim $S/vhs.bin --raw --expect-coded 200 $AUDC" ""
+        bench coder_vhs "$RAW" "+stim=$S/vhs.bin +mode=01 +run=8000 +coder=03 +ctrace $AUD" \
+            "--stim $S/vhs.bin --raw $RAWC --expect-coded 200 $AUDC" "--design 4"
+        bench coder_vhs1d "$RAW" "+stim=$S/vhs.bin +mode=01 +run=8000 +coder=02 +ctrace $AUD" \
+            "--stim $S/vhs.bin --raw $RAWC --expect-coded 200 $AUDC" "--design 4"
     fi
     if [ -f "$V/sv-ntsc-tape-locked-gain-3db.u8" ]; then
         [ -f "$S/ntsc.bin" ] || python3 "$here/gen_acap_stim.py" raw "$V/sv-ntsc-tape-locked-gain-3db.u8" 800000000 1600000 "$S/ntsc.bin"
         # NTSC: Y the 1st byte here (the +lpairs write shifts the start: raw_offset even), NTSC chroma set (b2), 858-pair lines
-        bench coder_ntsc "" "+stim=$S/ntsc.bin +mode=01 +lpairs=858 +run=8000 +coder=07 +ctrace $AUD" \
-            "--stim $S/ntsc.bin --raw --expect-coded 200 $AUDC" "--line-pairs 858"
-        bench coder_ntsc2d "$D2" "+stim=$S/ntsc.bin +mode=01 +lpairs=858 +run=8000 +coder=07 +ctrace $AUD" \
-            "--stim $S/ntsc.bin --raw --expect-coded 200 $AUDC" "--line-pairs 858"
+        bench coder_ntsc "$RAW" "+stim=$S/ntsc.bin +mode=01 +lpairs=858 +run=8000 +coder=07 +ctrace $AUD" \
+            "--stim $S/ntsc.bin --raw $RAWC --expect-coded 200 $AUDC" "--design 4 --line-pairs 858"
     fi
     if [ -f "$V/comp-locked.u8" ]; then
         [ -f "$S/comp.bin" ] || python3 "$here/gen_acap_stim.py" raw "$V/comp-locked.u8" 800000000 1600000 "$S/comp.bin"
-        # composite, decimated (one lane, -P CODER_DECI=1), 864-pair records = whole lines, 2-D
-        bench coder_comp2d "$D2 -Ptb_acap.CODER_DECI=1" "+stim=$S/comp.bin +mode=19 +rawp4=216 +run=8000 +coder=03 +ctrace $AUD" \
-            "--stim $S/comp.bin --raw --deci --keep2 --rawp 864 --expect-coded 120 $AUDC" "--raw-pairs 864"
+        # composite, decimated (one lane: -P CODER_DECI=1, not in the image), 864-pair records = whole lines
+        bench coder_comp "$RAW -Ptb_acap.CODER_DECI=1" "+stim=$S/comp.bin +mode=19 +rawp4=216 +run=8000 +coder=03 +ctrace $AUD" \
+            "--stim $S/comp.bin --raw $RAWC --deci --keep2 --rawp 864 --expect-coded 120 $AUDC" "--design 4 --raw-pairs 864"
     fi
     # synthetic pictures (decode/codec/codec_bench -w) and coder stress data (gen_acap_stim.py worst)
     CB="$root/build/wip-codec/codec_bench"
     if [ ! -f "$S/synth.bin" ] && [ -x "$CB" ]; then "$CB" -w "$S/synth.bin" 2 1; fi
     if [ -f "$S/synth.bin" ]; then
-        bench coder_synth2d "$D2" "+stim=$S/synth.bin +mode=01 +run=8000 +coder=03 +ctrace $AUD" \
-            "--stim $S/synth.bin --raw --expect-coded 200 $AUDC" ""
+        bench coder_synth "$RAW" "+stim=$S/synth.bin +mode=01 +run=8000 +coder=03 +ctrace $AUD" \
+            "--stim $S/synth.bin --raw $RAWC --expect-coded 200 $AUDC" "--design 4"
     fi
     [ -f "$S/worst.bin" ] || python3 "$here/gen_acap_stim.py" worst 2000000 "$S/worst.bin"
-    bench coder_worst "" "+stim=$S/worst.bin +mode=01 +run=10000 +coder=03 +ctrace $AUD" \
-        "--stim $S/worst.bin --raw --expect-coded 250 $AUDC" ""
-    bench coder_worst2d "$D2" "+stim=$S/worst.bin +mode=01 +run=10000 +coder=03 +ctrace $AUD" \
-        "--stim $S/worst.bin --raw --expect-coded 250 $AUDC" ""
-    # BT.656 with the coder on: passes through unchanged
-    if [ -f "$AVI" ]; then
-        [ -f "$S/bt656_1.bin" ] || python3 "$here/gen_acap_stim.py" bt656 "$AVI" 40 1 "$S/bt656_1.bin"
-        bench coder_bt656 "" "+stim=$S/bt656_1.bin +run=25000 +coder=03 $AUD" "--stim $S/bt656_1.bin $AUDC"
-    fi
+    bench coder_worst "$RAW" "+stim=$S/worst.bin +mode=01 +run=10000 +coder=03 +ctrace $AUD" \
+        "--stim $S/worst.bin --raw $RAWC --expect-coded 250 $AUDC" "--design 4"
 }
 if [ "${1:-}" = "coder" ]; then
     coder_benches
     echo "$summary"; [ $fail -eq 0 ] && echo "SIM PASS" || echo "SIM FAIL"; exit $fail
 fi
-# 3. raw decimated, 2nd byte, 30 MHz IFCLK
+# 3. araw: raw decimated, 2nd byte, 30 MHz IFCLK
 if [ -f "$U8" ]; then
-    bench raw_deci30 "-Ptb_acap.IFCLK_MHZ=30 -Ptb_acap.HOST_CYC=300" "+stim=$S/raw.bin +mode=19 +run=25000 $AUD" \
-        "--stim $S/raw.bin --raw --deci --keep2 $AUDC"
+    bench raw_deci30 "$RAW -Ptb_acap.IFCLK_MHZ=30 -Ptb_acap.HOST_CYC=300" "+stim=$S/raw.bin +mode=19 +run=25000 $AUD" \
+        "--stim $S/raw.bin --raw --deci --keep2 $RAWC $AUDC"
 fi
-# 4. BT.656 from real frames with injected faults; one host stall (video dropped, audio stubs go on)
+# 4. acap: BT.656 from real frames with injected faults; one host stall (video dropped, audio stubs go on)
 if [ -f "$AVI" ]; then
     [ -f "$S/bt656.bin" ] || python3 "$here/gen_acap_stim.py" bt656 "$AVI" 40 3 "$S/bt656.bin" --faults
     bench bt656 "" "+stim=$S/bt656.bin +run=100000 +stall_at=70000 +stall=3000 $AUD" \
@@ -167,9 +166,9 @@ if [ -f "$AVI" ]; then
         "--stim $S/bt656_1.bin --synth $AUDC"
 else summary="$summary
 SKIP  bt656 (no $AVI)"; fi
-# 6. generator NTSC (858 pairs per line), restart mid-stream (two sessions)
+# 6. acap: generator NTSC (858 pairs per line), restart mid-stream (two sessions)
 bench gen_ntsc "" "+mode=06 +lpairs=858 +run=40000 +restart=20000 $AUD" "--gen ntsc --lpairs 858 $AUDC"
-# 7. the line coder
+# 7. araw: the line coder
 coder_benches
 
 echo "$summary"

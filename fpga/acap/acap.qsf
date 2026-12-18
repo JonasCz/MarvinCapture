@@ -17,7 +17,7 @@ set_global_assignment -name VERILOG_FILE regs_common.v
 set_global_assignment -name SDC_FILE acap.sdc
 set_global_assignment -name SEARCH_PATH .
 set_global_assignment -name SEED 6
-# seed 6: the lint classifies every pad exactly with the line coder (v2 + coder; seeds 1, 3, 4, 5, 7, 8 fail on pad 50, an IOE input register, by one bit; 2 does not fit)
+# seed: build.sh passes one per image (lint-passing seeds: acap 4, 5, 9; araw 6); this is the fallback
 set_global_assignment -name CYCLONE_OPTIMIZATION_TECHNIQUE AREA
 set_global_assignment -name AUTO_RESOURCE_SHARING ON
 # Every register powers up 0 as written (POR counter, inactive strobes); keep in every own image.

@@ -1,4 +1,9 @@
-// acap: analog capture image (design id 2) for the Pinnacle 500/700/510/710-USB (EP1C3T144C8).
+// acap (design id 2) and araw (design id 4): the analog capture images for the Pinnacle
+// 500/700/510/710-USB (EP1C3T144C8), one source, two builds (owner, 2026-12-18: raw mode in its own
+// image to make room for the line coder's MED):
+//   acap  (defaults)              BT.656 lines + per-line audio + the BT.656 test generator
+//   araw  (build.sh raw: HAS_656=0 HAS_RAW=1 HAS_GEN=0 DESIGN=4 CODER_2D=1)
+//                                 raw mode (rawcap) + per-line audio + the lossless line coder
 // Format version 2: one record per line period carrying its video (optional) and its AC'97 audio.
 // Spec: docs/handoff/acap-image.md; packets and common registers: docs/handoff/stream-format.md.
 //
@@ -14,11 +19,13 @@
 module acap #(
     parameter integer AW_V     = 12,       // record FIFO: 2^AW_V bytes (12 = 4 KB = 8 M4K): whole lines + reserve
     parameter integer CDC_AW   = 8,        // LLC -> IFCLK FIFO: 2^CDC_AW x 18 (8 = 1 M4K)
-    parameter integer HAS_GEN  = 0,        // BT.656 test generator (build.sh gen)
-    parameter integer HAS_RAW  = 1,        // raw mode (rawcap)
+    parameter integer DESIGN   = 2,        // design id (register 01, packet byte 1): 2 acap, 4 araw
+    parameter integer HAS_656  = 1,        // BT.656 mode (0: raw mode always, register 20 b0 ignored)
+    parameter integer HAS_GEN  = 1,        // BT.656 test generator
+    parameter integer HAS_RAW  = 0,        // raw mode (rawcap) and with it the line coder
     parameter integer RESERVE  = 128,      // FIFO bytes kept for audio stubs when admitting video
     parameter integer IFCLK_HZ = 48000000, // our FX2 firmware (owner, 2026-12-18); 30000000 = vendor firmware
-    parameter integer CODER_2D = 0,        // line coder: MED on Y (2 M4K ring buffer; does not fit, section 7)
+    parameter integer CODER_2D = 1,        // line coder: MED on Y (2 M4K ring buffer)
     parameter integer CODER_CSETS = 3,     // line coder: chroma LS4 sets, b0 PAL, b1 NTSC
     parameter integer CODER_DECI = 0       // line coder: one-lane (decimated) records too
 ) (
@@ -43,7 +50,7 @@ module acap #(
     input  wire       i2c_scl,
     inout  wire       i2c_sda
 );
-    localparam [3:0] DESIGN_ID = 4'h2;
+    localparam [3:0] DESIGN_ID = DESIGN;
     localparam [7:0] HDL_REV   = 8'h02;    // format version 2: per-line A/V records
 
     // ------------------------------------------------------------------ power-on reset
@@ -108,7 +115,7 @@ module acap #(
         end
     end
     // a feature left out by parameter becomes a constant 0 here and synthesis removes its logic
-    wire m_raw = r_mode[0] && HAS_RAW != 0, m_test = (r_mode[1] | ctrl[1]) && HAS_GEN != 0,
+    wire m_raw = HAS_656 == 0 || (r_mode[0] && HAS_RAW != 0), m_test = (r_mode[1] | ctrl[1]) && HAS_GEN != 0,
          m_ntsc = r_mode[2], m_deci = r_mode[3] && HAS_RAW != 0, m_keep2 = r_mode[4] && HAS_RAW != 0;
     wire [9:0] raw_pairs = {r_rawp, 2'b00};
 
@@ -125,7 +132,7 @@ module acap #(
     wire        cdc_empty, cdc_rd;
     wire        llc_alive;
 
-    acap_llc #(.CDC_AW(CDC_AW)) u_llc (
+    acap_llc #(.CDC_AW(CDC_AW), .HAS_656(HAS_656), .HAS_GEN(HAS_GEN)) u_llc (
         .clk(llc), .arst(!on), .vpo(vpo_r),
         .m_raw(m_raw), .m_test(m_test), .m_ntsc(m_ntsc), .m_deci(m_deci), .m_keep2(m_keep2),
         .line_pairs(r_lpairs), .raw_pairs(raw_pairs),
@@ -169,8 +176,8 @@ module acap #(
     wire [7:0]  v_data;
     generate if (HAS_RAW != 0) begin : g_coder   // the coder codes raw records only
         acap_coder #(.HAS_2D(CODER_2D), .C_SETS(CODER_CSETS), .HAS_DECI(CODER_DECI)) u_coder (
-            .clk(ifclk), .clr(!on), .raw(m_raw), .deci(m_deci), .level(r_cod[1:0]), .c_ntsc(r_cod[2]),
-            .yswap(r_cod[3]), .lpairs(r_lpairs),
+            .clk(ifclk), .clr(!on), .raw(m_raw), .deci(m_deci), .level(r_cod[1:0]), .c_ntsc_in(r_cod[2]),
+            .yswap_in(r_cod[3]), .lpairs(r_lpairs),
             .u_start(u_start), .u_len(u_len), .u_ok(u_ok), .u_en(u_en), .u_off(u_off), .u_data(u_data),
             .u_smp(u_smp), .u_hdr(u_hdr), .u_commit(u_commit), .u_clen(u_clen), .s_open(s_open), .s_pay(s_pay),
             .s_plen(s_plen), .s_frz(s_frz), .hold(c_hold), .hhold(c_hhold), .c_cod(c_cod), .c_clen(c_clen),
@@ -223,7 +230,7 @@ module acap #(
         8'h31: img_rd = ac_rdata[7:0];
         8'h32: img_rd = ac_rdata[15:8];
         8'h33: img_rd = {4'd0, AW_V[3:0]};
-        8'h3d: img_rd = {6'd0, HAS_RAW != 0, HAS_GEN != 0};
+        8'h3d: img_rd = {5'd0, HAS_656 != 0, HAS_RAW != 0, HAS_GEN != 0};
         8'h3e: img_rd = coder_id;
         default: img_rd = 8'h00;
         endcase

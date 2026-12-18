@@ -1173,10 +1173,149 @@ static void test_coded_raw(void)
     }
 }
 
+
+/* ------------------------------------------------------------------ Y / C phase */
+
+typedef struct {
+    uint64_t n, swapped, unknown, ok, bad;
+    int yfirst_check;
+    unsigned thr;
+} phase_recv_t;
+
+static void phase_on_raw(void *user, uint64_t rec, unsigned flags, const uint8_t *data, unsigned len)
+{
+    (void)rec;
+    phase_recv_t *r = user;
+    r->n++;
+    r->swapped += (flags & PIN_ACAP_RAW_SWAPPED) != 0;
+    r->unknown += (flags & PIN_ACAP_RAW_PHASE_UNKNOWN) != 0;
+    if (r->yfirst_check && !(flags & PIN_ACAP_RAW_PHASE_UNKNOWN)) {
+        unsigned c1 = 0;
+        for (unsigned i = 0; i + 1 < len; i += 2)
+            c1 += data[i + 1] < r->thr;
+        if (c1 > 0)
+            r->bad++; /* a sync tip in the 2nd byte: Y is not first */
+        else
+            r->ok++;
+    }
+}
+
+/* raw record k (counter k) from pairs, uncoded */
+static void feed_raw(pin_acap_t *a, const uint8_t *pairs, unsigned n, unsigned k)
+{
+    static uint8_t rec[7 + 2 * 1024 + 8];
+    rec[0] = PIN_ACAP_H_RAW | PIN_ACAP_H_PAYLOAD;
+    rec[1] = (uint8_t)k;
+    rec[2] = (uint8_t)(k >> 8);
+    rec[3] = rec[4] = 0;
+    rec[5] = 0;
+    rec[6] = 0;
+    memcpy(rec + 7, pairs, 2 * n);
+    pin_acap_on_record(a, 3, PIN_ACAP_REC_LINE, rec, 7 + 2 * n);
+}
+
+static void test_phase(void)
+{
+    enum { R = 432, L = 864, NREC = 200 };
+    static uint8_t st[(size_t)(NREC + 1) * R * 2 + 1];
+    /* S-Video-like: Y with a 60-sample sync tip (code 20) per line, C a carrier around 128 */
+    for (size_t i = 0; i < (size_t)(NREC + 1) * R; i++) {
+        unsigned x = (unsigned)(i % L);
+        st[2 * i] = (uint8_t)(x < 60 ? 20 + rnd() % 4 : 70 + (x * 3) % 150);
+        st[2 * i + 1] = (uint8_t)(128 + (int)((i * 37) % 61) - 30);
+    }
+    for (int v = 0; v < 5; v++) {
+        /* 0: Y first; 1: Y second (stream shifted by a byte); 2: no signal (flat) then Y second;
+         * 3: composite-like (tips in both bytes): stays unknown; 4: Y first, then a byte lost */
+        phase_recv_t r = {0};
+        r.yfirst_check = 1;
+        r.thr = 0x30;
+        pin_acap_config_t cfg;
+        pin_acap_config_pal(&cfg);
+        cfg.on_raw = phase_on_raw;
+        cfg.user = &r;
+        pin_acap_t *a = pin_acap_new(&cfg);
+        static uint8_t buf[2 * R];
+        int first_known = -1;
+        for (unsigned k = 0; k < NREC; k++) {
+            const uint8_t *src = st + (size_t)k * 2 * R + (v == 1 || v == 2 || (v == 4 && k >= 100));
+            memcpy(buf, src, 2 * R);
+            if (v == 2 && k < 40)
+                memset(buf, 0x80, sizeof buf);
+            if (v == 3)
+                for (unsigned i = 0; i < R; i++)
+                    buf[2 * i + 1] = buf[2 * i];
+            feed_raw(a, buf, R, k);
+            if (first_known < 0 && pin_acap_raw_phase(a) >= 0)
+                first_known = (int)k;
+        }
+        const pin_acap_stats_t *s = pin_acap_stats(a);
+        char what[48];
+        snprintf(what, sizeof what, "phase variant %d", v);
+        int ph = pin_acap_raw_phase(a);
+        /* a flip (v 4) shows only at the end of the line that has it: up to 2 records before */
+        CHECK(r.bad <= (v == 4 ? 2u : 0u), what);
+        switch (v) {
+        case 0: CHECKEQ(ph, 0, what); CHECKEQ(first_known, 7, what); CHECKEQ(r.swapped, 0, what); break;
+        case 1: CHECKEQ(ph, 1, what); CHECKEQ(r.swapped, NREC - 7, what); break;
+        case 2: CHECKEQ(ph, 1, what); CHECKEQ(first_known, 47, what); break;
+        case 3: CHECKEQ(ph, -1, what); CHECKEQ(r.unknown, NREC, what); break;
+        default: CHECKEQ(ph, 1, what); CHECKEQ(s->raw_phase_changes, 2, what); break;
+        }
+        CHECKEQ(pin_acap_coder_reg(3, 0, ph), ph == 1 ? 0x0b : 0x03, what);
+        printf("  %s: phase %d, known from record %d, swapped %llu, unknown %llu, changes %llu\n", what, ph,
+               first_known, (unsigned long long)r.swapped, (unsigned long long)r.unknown,
+               (unsigned long long)s->raw_phase_changes);
+        pin_acap_free(a);
+    }
+}
+
+/* --u8 FILE OFFSET [RECORDS] [--line-pairs N]: a rawcap capture cut into 432-pair raw records from
+ * OFFSET (bytes; its parity is the pair phase) through pin_acap: the phase it finds */
+static int run_u8(const char *path, long long off, unsigned nrec, unsigned lp)
+{
+    FILE *f = fopen(path, "rb");
+    if (!f) {
+        perror(path);
+        return 2;
+    }
+    if (fseeko(f, (off_t)off, SEEK_SET) != 0) {
+        fclose(f);
+        return 2;
+    }
+    phase_recv_t r = {0};
+    r.yfirst_check = 1;
+    r.thr = 0x30;
+    pin_acap_config_t cfg;
+    pin_acap_config_pal(&cfg);
+    cfg.pairs_per_line = lp;
+    cfg.on_raw = phase_on_raw;
+    cfg.user = &r;
+    pin_acap_t *a = pin_acap_new(&cfg);
+    static uint8_t buf[2 * 432];
+    int first = -1;
+    unsigned k = 0;
+    for (; k < nrec && fread(buf, 1, sizeof buf, f) == sizeof buf; k++) {
+        feed_raw(a, buf, 432, k);
+        if (first < 0 && pin_acap_raw_phase(a) >= 0)
+            first = (int)k;
+    }
+    fclose(f);
+    const pin_acap_stats_t *s = pin_acap_stats(a);
+    printf("%s @ %lld: %u records, phase %d (%s), known from record %d, swapped %llu, unknown %llu, "
+           "changes %llu, Y-first check ok %llu bad %llu\n", path, off, k, pin_acap_raw_phase(a),
+           pin_acap_raw_phase(a) < 0 ? "unknown" : pin_acap_raw_phase(a) ? "Y 2nd byte on VPO" : "Y 1st byte",
+           first, (unsigned long long)r.swapped, (unsigned long long)r.unknown,
+           (unsigned long long)s->raw_phase_changes, (unsigned long long)r.ok, (unsigned long long)r.bad);
+    pin_acap_free(a);
+    return r.bad ? 1 : 0;
+}
+
 /* ------------------------------------------------------------------ packet file mode */
 
 #define FH_SIZE 8192
 static FILE *g_trace_out; /* --trace-out: per-sample encoder trace of every coded record */
+static unsigned g_design = PIN_FPKT_DESIGN_ACAP; /* --design: 2 acap, 4 araw */
 typedef struct {
     pin_acap_config_t cfg;
     const raster_t *r;
@@ -1224,6 +1363,15 @@ static void file_on_raw(void *user, uint64_t rec, unsigned flags, const uint8_t 
     }
     if (!(flags & PIN_ACAP_RAW_CODED) || !fr->rec)
         return;
+    static uint8_t vpo[2 * PIN_CODEC_MAX_N];
+    if ((flags & PIN_ACAP_RAW_SWAPPED) && len <= sizeof vpo) {
+        /* pin_acap put Y first: back to VPO order, as the FPGA coded it */
+        for (unsigned i = 0; i + 1 < len; i += 2) {
+            vpo[i] = data[i + 1];
+            vpo[i + 1] = data[i];
+        }
+        data = vpo;
+    }
     const uint8_t *cp = fr->rec + PIN_ACAP_HEADER;
     unsigned ns = fr->rec[5] & 7, clen = fr->rec_len - PIN_ACAP_HEADER - 4 * ns;
     pin_acap_code_cfg_t c;
@@ -1373,8 +1521,10 @@ static void print_session(unsigned n, const pin_fpkt_stats_t *fs, const pin_acap
            "invalid %llu zero values %llu\n",
            U(s->audio_samples), U(s->audio_received), U(s->audio_gaps), U(s->audio_fill), U(s->audio_jumps),
            U(s->audio_sovf), U(s->audio_not_ready), U(s->audio_invalid), U(fr->audio_zero));
-    printf("  raw records %llu bytes %llu decimated %llu gaps %llu lost %llu\n", U(s->raw_records),
-           U(s->raw_bytes), U(s->raw_decimated), U(s->raw_gaps), U(s->raw_lost));
+    printf("  raw records %llu bytes %llu decimated %llu gaps %llu lost %llu; Y/C phase %d (changes %llu, "
+           "records while unknown %llu)\n", U(s->raw_records), U(s->raw_bytes), U(s->raw_decimated),
+           U(s->raw_gaps), U(s->raw_lost), pin_acap_raw_phase(fr->a), U(s->raw_phase_changes),
+           U(s->raw_phase_unknown));
     if (s->raw_coded)
         printf("  coded raw records %llu (2-D %llu, noref %llu, badcode %llu): %llu coded bytes for %llu raw "
                "(ratio %.3f, %.3f bits per sample incl. headers); re-encoded bit-exact %llu (escape-only %llu), "
@@ -1432,7 +1582,7 @@ static unsigned run_packets_file(FILE *fp, const pin_acap_config_t *base, const 
                 printf("bad geometry\n");
                 return errors + 1;
             }
-            pin_fpkt_config_t fc = { PIN_FPKT_DESIGN_ACAP, 2, 4096, 1000, file_on_record, &fr };
+            pin_fpkt_config_t fc = { g_design, 2, 4096, 1000, file_on_record, &fr };
             f = pin_fpkt_new(&fc);
         }
         unsigned ep;
@@ -1491,6 +1641,9 @@ static void test_file_mode(void)
 
 int main(int argc, char **argv)
 {
+    if (argc > 3 && !strcmp(argv[1], "--u8"))
+        return run_u8(argv[2], atoll(argv[3]), argc > 4 ? (unsigned)atoi(argv[4]) : 400,
+                      argc > 5 ? (unsigned)atoi(argv[5]) : 864);
     if (argc > 1) {
         pin_acap_config_t c;
         pin_acap_config_pal(&c);
@@ -1515,6 +1668,8 @@ int main(int argc, char **argv)
                 c.raw_pairs = (unsigned)atoi(argv[++i]);
             } else if (!strcmp(argv[i], "--line-pairs") && i + 1 < argc - 1) {
                 c.pairs_per_line = (unsigned)atoi(argv[++i]);
+            } else if (!strcmp(argv[i], "--design") && i + 1 < argc - 1) {
+                g_design = (unsigned)strtoul(argv[++i], NULL, 0);
             } else if (!strcmp(argv[i], "--trace-out") && i + 1 < argc - 1) {
                 g_trace_out = fopen(argv[++i], "w");
                 if (!g_trace_out) {
@@ -1528,7 +1683,7 @@ int main(int argc, char **argv)
                     return 2;
                 }
             } else {
-                fprintf(stderr, "usage: %s [--ntsc] [--line-len N] [--max-bad N] [--raw-pairs N] [--line-pairs N] [--raw-out FILE] [--trace-out FILE] packets.txt\n",
+                fprintf(stderr, "usage: %s [--ntsc] [--line-len N] [--max-bad N] [--raw-pairs N] [--line-pairs N] [--design N] [--raw-out FILE] [--trace-out FILE] packets.txt\n",
                         argv[0]);
                 return 2;
             }
@@ -1562,6 +1717,7 @@ int main(int argc, char **argv)
     test_raw(0);
     test_raw(1);
     test_coded_raw();
+    test_phase();
     test_counter_wrap();
     test_garbage();
     test_file_mode();

@@ -97,6 +97,24 @@ enum {
 #define PIN_ACAP_RAW_BADCODE   0x40000u  /* coded, but not decodable (corrupt, or a 2-D lane whose
                                           * reference samples are missing): data = 0x80 filler from
                                           * the first undecodable sample of each lane on */
+#define PIN_ACAP_RAW_SWAPPED   0x80000u  /* the two bytes of every pair were exchanged so that Y is
+                                          * first (raw_y_first; Y came second on VPO) */
+#define PIN_ACAP_RAW_PHASE_UNKNOWN 0x100000u /* two-byte record, Y / C phase not known (yet): bytes
+                                          * as they came */
+
+/* ---- Y / C phase of raw S-Video (two bytes per pair) ----
+ *
+ * The SAA7113 in ADC bypass gives no phase marker on VPO, and which byte of a pair is Y depends on
+ * where the image's pair counter started (docs/rawcap.md). pin_acap finds it from the content: Y has
+ * sync tips (ADC codes below `phase_thr`, ~60 per line) that chroma, centred on 128, never reaches
+ * (rawcap captures: 0 chroma samples below 0x30 in any line, PAL / NTSC / bars / DVD; Y 8-860 per
+ * line). Over each line's worth of records (pairs_per_line pairs) it counts the samples below the
+ * threshold per byte position; one position with >= 16 and the other with < 4 is evidence for that
+ * phase; `phase_n` lines in a row with the same evidence set the phase, `phase_n` lines without
+ * evidence (no signal, composite: both bytes have tips) make it unknown again. It looks at every
+ * two-byte raw record, coded ones after decoding, so a host can start the stream with the coder off,
+ * wait for the phase, then set register 2a b3 (pin_acap_coder_reg) and switch the coder on: the
+ * coder takes 2a at each record's start. With raw_y_first (default) on_raw gets Y first. */
 
 /* ---- Coded raw records (acap-image.md section 6, codec-reference.md section 10) ----
  *
@@ -196,6 +214,9 @@ typedef struct {
     unsigned spf_num, spf_den; /* audio samples per frame slot (PAL 1920/1, NTSC 8008/5) */
     unsigned pps_num, pps_den; /* LLC pairs per audio sample (1125/4 = 281.25), for estimates */
     unsigned raw_pairs;        /* raw record period, = register 2b x 4 (432); 0 = any payload size */
+    int raw_y_first;           /* exchange the bytes of each pair when Y came second (1) */
+    unsigned phase_thr;        /* Y / C phase: sync-tip threshold (0x30) */
+    unsigned phase_n;          /* Y / C phase: lines of the same evidence to decide (4) */
     int64_t slot_offset;       /* samples added to a frame's position before taking its slot (0) */
     unsigned latency;          /* samples past a slot's end before it is final (1.5 slots) */
     unsigned max_bad_rows;     /* frames with up to this many missing + flagged rows are used (0) */
@@ -272,6 +293,8 @@ typedef struct {
     uint64_t raw_coded_2d;     /* ... whose lane 0 is 2-D */
     uint64_t raw_noref;        /* 2-D records whose reference samples were missing (BADCODE) */
     uint64_t raw_badcode;      /* coded records not decodable (corrupt; noref included) */
+    uint64_t raw_phase_unknown;/* two-byte records delivered while the Y / C phase was unknown */
+    uint64_t raw_phase_changes;/* the phase was set or changed (unknown -> known counts) */
 } pin_acap_stats_t;
 
 typedef struct pin_acap pin_acap_t;
@@ -291,6 +314,13 @@ void pin_acap_flush(pin_acap_t *a);
 
 const pin_acap_stats_t *pin_acap_stats(const pin_acap_t *a);
 unsigned pin_acap_height(const pin_acap_t *a);
+
+/* Y / C phase of the raw stream: 0 = Y is the 1st byte of each pair on VPO, 1 = the 2nd, -1 unknown. */
+int pin_acap_raw_phase(const pin_acap_t *a);
+
+/* Register 2a value: coder level (0-3), chroma set (ntsc), and b3 from the phase (unknown: 0, the
+ * documented default: Y taken as the 1st byte). */
+unsigned pin_acap_coder_reg(unsigned level, int ntsc, int phase);
 
 /* First sample of slot k: floor(k * spf_num / spf_den). */
 uint64_t pin_acap_slot_start(const pin_acap_t *a, uint64_t k);

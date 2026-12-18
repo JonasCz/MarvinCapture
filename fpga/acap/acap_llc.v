@@ -18,7 +18,11 @@
 // out in the cycles without data. Data is written only while the FIFO has room for 8 more words;
 // when data finds no room the period's data ends (LOST), and data starts again only in a period that
 // begins with the FIFO below a quarter.
-module acap_llc #(parameter integer CDC_AW = 8) (
+module acap_llc #(
+    parameter integer CDC_AW  = 8,
+    parameter integer HAS_656 = 1,         // 0: raw only (araw): the BT.656 parser synthesises away
+    parameter integer HAS_GEN = 1
+) (
     input  wire        clk,
     input  wire        arst,           // async: streams off
     input  wire [7:0]  vpo,            // from the IOE input register
@@ -51,7 +55,10 @@ module acap_llc #(parameter integer CDC_AW = 8) (
         lp1 <= line_pairs; lp2 <= lp1;
         rp1 <= raw_pairs;  rp2 <= rp1;
     end
-    wire raw = ms2[0], test = ms2[1], ntsc = ms2[2], deci = ms2[3], keep2 = ms2[4];
+    // constants where the build has no choice (a synchronised constant would power up 0 and keep
+    // the other path's logic)
+    wire raw = HAS_656 == 0 ? 1'b1 : ms2[0], test = HAS_GEN != 0 && ms2[1], ntsc = ms2[2],
+         deci = ms2[3], keep2 = ms2[4];
 
     wire [7:0] gq;
     acap_gen656 u_gen (.clk(clk), .rst(rst || !test), .ntsc(ntsc), .q(gq));

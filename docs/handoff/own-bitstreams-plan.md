@@ -15,14 +15,14 @@ with the vendor protocol in either direction.
 |---|---|
 | FX2 firmware | **The vendor EEPROM firmware stays** (decided 2026-12-17, replaces "our own, RAM-loaded"): it cannot run host code ([fx2-vendor-firmware.md](fx2-vendor-firmware.md) section 11) and the EEPROM is never written. Streams use alt 3, **EP2 and EP6 together** (alternating where both have room; 2 x 2 KB quad AUTOIN = all 4 KB of FX2 buffer, twice the slack for polling gaps, no change to how often the host must read), playout alt 2 (EP2/EP6 OUT quad). IFCLK stays 30 MHz (IFCONFIG is the firmware's), status travels as a stream type in the same packets. Spec: [stream-format.md](stream-format.md) |
 | RAM | Cyclone I has no LUT-RAM. All buffering is the 13 M4K (6.5 KB as bytes; the 9th bits are used as tag bits). Rule: **no M4K for anything but stream buffers**: descriptors are synthesized from logic, commands are read straight from the FX2 FIFO. LEs are not minimised for their own sake: they only have to fit and meet timing |
-| Images | **Three** (decided 2026-12-17): **"dv"** (1394: DV/HDV capture + playout + async/AV/C, shared PCI layer), **"acap"** (analog capture: SAA7113 BT.656 and raw mode, mode register) and **"aplay"** (analog playout). Shared HDL where it makes sense (`fpga/common`: packetizer, CRC, I2C slave, FX2 FIFO, AC'97). Three images leave LEs free for compression in acap |
+| Images | **Four** (three decided 2026-12-17; raw split off 2026-12-18 to make room for the line coder's MED): **"dv"** (design 1; 1394: DV/HDV capture + playout + async/AV/C, shared PCI layer), **"acap"** (design 2; analog capture: SAA7113 BT.656 + per-line audio + test generator), **"araw"** (design 4; raw ADC capture (rawcap) + per-line audio + the lossless line coder; same source as acap, `fpga/acap/build.sh raw`) and **"aplay"** (design 3; analog playout). Shared HDL where it makes sense (`fpga/common`: packetizer, CRC, I2C slave, FX2 FIFO, AC'97) |
 | Image identity = hash manifest, no revisions | Owner, 2026-12-18: app, our FX2 firmware and our bitstreams always ship and run together, so **no revisions are tracked and there is no backward compatibility** between them. The core holds the SHA-256 and size of every image we ship (`src/core/pin_images.h`, the generated `src/core/pin_images_manifest.c`; `python3 -I scripts/images-manifest.py` writes it from `fpga/*/out/*.rbf` and the embedded FX2 images, the ctest `images_manifest_current` fails when a built image is not what it lists) and refuses to load a bitstream not listed for its design, with a clear message ("not the dv bitstream this build of MarvinCapture ships ... Rebuild or reinstall."). Only MarvinFpgaTool `--dev-image` loads an unlisted image, and only with a passing `.lint`. HDL revision registers are informational: the host checks the design id (register 01, image tags such as `DV` / `PC`) and nothing else; revision gates (dv HDL_REV 2, pciprobe 1..3, FX2 protocol 1.0 fallback, the fpkt format-version warning) were removed. The `.lint` gate is a hardware-safety check and stays |
 | Design identity | Every image can be identified both ways: a design-id/version register at 0xf0, and the design id + version in **every** IN packet header (section 2), so the host knows from the stream alone what is loaded |
-| Compression | Lossless compression in the FPGA where it pays: acap (BT.656 and raw). It also stretches the FX2/FPGA buffers in time during host stalls. Not for DV/HDV (already compressed); there the goal is minimum framing overhead instead (section 4, phase 2) |
+| Compression | Lossless compression in the FPGA where it pays: araw (raw S-Video at 27 MB/s: 2.8x on VHS with MED + LS4; BT.656 at 21 MB/s fits USB uncoded). It also stretches the FX2/FPGA buffers in time during host stalls. Not for DV/HDV (already compressed); there the goal is minimum framing overhead instead (section 4, phase 2) |
 | Packet check | u32 sequence counter + **CRC-32** per packet |
 | Sync loss | **Audio-clock timeline**: the FPGA sends every line the decoder emits, tagged; the host counts frame slots from the audio sample count and repeats the last good frame for any slot without a complete good frame |
 | Analog capture content | Active video only (720 x 576/480, 4:2:2, 8 bit). The line window is a register, so VBI lines can be added later without new logic |
-| rawcap | Merged into the analog image as a mode |
+| rawcap | Merged into the analog capture source as the `araw` image (was a mode of acap until 2026-12-18) |
 | Encoder pins | Found with the pin-monitor design (section 4, phase 0) |
 | Specs | OHCI 1.1, IEEE 1394a, IEC 61883 are in `/Volumes/MediaArchive/shared_dev_temp/dv-standards`; PCI 2.2 in `../pci-standards`; chip datasheets in `docs/datasheets` |
 | USB transfer type | **Bulk only** (decided 2026-12-17). Isochronous is not pursued; section 3 keeps the reasoning |
@@ -235,7 +235,11 @@ Measured:
 - The AT response context (virtual deck answering AV/C) is in this image from the start.
 - Tests: 700 transmits, 500 captures (vendor image first, then ours); a camcorder in VTR mode; forced underruns.
 
-### Phase 4: analog capture image "acap" (SAA7113 BT.656 + raw mode + compression)
+### Phase 4: analog capture images "acap" (SAA7113 BT.656) and "araw" (raw mode + compression)
+
+**Status 2026-12-18:** [acap-image.md](acap-image.md). One source, two images: `acap` (BT.656 + audio
++ generator, 2,296 LEs) and `araw` (raw + audio + line coder with MED + LS4, 2,690 LEs, 13 M4K). The
+plan below is the original one.
 
 - Line records: parse EAV/SAV, send per active line `[F, V, line in field, flags] + 1440 bytes`. Long lines
   truncated, short ones padded with 0x00 (illegal in video) and flagged. No gating on "field complete".

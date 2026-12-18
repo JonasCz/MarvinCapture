@@ -47,8 +47,8 @@ module acap_coder #(
     input  wire        raw,
     input  wire        deci,
     input  wire [1:0]  level,
-    input  wire        c_ntsc,
-    input  wire        yswap,
+    input  wire        c_ntsc_in,          // register 2a b2 / b3: taken at each record's start, so the
+    input  wire        yswap_in,           // register can change mid-stream (the host's phase detection)
     input  wire [10:0] lpairs,
     // producer side
     input  wire        u_start,
@@ -89,6 +89,7 @@ module acap_coder #(
     reg        two;                          // two lanes (S-Video pairs)
     reg        twod;                         // lane 0 is MED (2-D)
     reg        fraw;                         // escape only
+    reg        c_ntsc, yswap;                // register 2a b2, b3 for this record
     reg [11:0] bc;                           // payload bytes still to come
     reg        bpar;                         // payload byte parity
     reg [12:0] woff;                         // next record offset for coder writes (data from 13)
@@ -304,7 +305,7 @@ module acap_coder #(
             if (s_open) begin
                 cod  <= cen && s_pay && (one || !deci);
                 two  <= !one;
-                fraw <= level == 2'd1;
+                fraw <= level == 2'd1; c_ntsc <= c_ntsc_in; yswap <= yswap_in;
                 twod <= HAS_2D != 0 && level == 2'd3 && hrem == 11'd0 && nl <= {1'b0, lpairs} && !lpairs[10];
                 bc <= s_plen; bpar <= 1'b0; woff <= 13'd13; sc <= 5'd0; cpy <= 1'b0;
                 idx0 <= 5'd0; idx1 <= 5'd0; h10 <= 1'b0; h11 <= 1'b0;

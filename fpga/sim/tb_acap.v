@@ -11,12 +11,17 @@
 //           +restart=US  streams off and on again after US of streaming (a new session)
 //           +coder=HEX   register 2a (line coder: b1:0 level, b2 NTSC chroma, b3 Y = 2nd byte)
 //           +ctrace      the coder's per-sample values into ctrace.txt (lane x p k z)
+//           +coder_at=US register 2a = +coder only after US of streaming (the host's start: coder
+//                        off until it knows the Y / C phase)
 // Writes packets.txt (fx2_model) and tb.txt (LLCSTART, codec frame counts, registers at the end).
 `timescale 1ns/1ps
 module tb_acap;
     parameter integer IFCLK_MHZ = 48;        // 48 (own FX2 firmware, primary) or 30
     parameter integer HOST_CYC  = 600;       // IFCLK per packet the host takes (600 at 48 MHz = 41 MB/s)
-    parameter integer CODER_2D = 0, CODER_CSETS = 3, CODER_DECI = 0;   // line-coder build options (image defaults)
+    // the image: acap (defaults: design 2, BT.656 + generator) or araw (DESIGN=4 HAS_656=0 HAS_RAW=1
+    // HAS_GEN=0: raw + line coder); line-coder build options as the images have them
+    parameter integer DESIGN = 2, HAS_656 = 1, HAS_GEN = 1, HAS_RAW = 0;
+    parameter integer CODER_2D = 1, CODER_CSETS = 3, CODER_DECI = 0;
     localparam T = 1250;                     // quarter of a 200 kHz I2C bit
     localparam real IFH = 500.0 / IFCLK_MHZ;
     reg ifclk = 0, llc = 0, bclk = 0;
@@ -37,10 +42,11 @@ module tb_acap;
     reg  sdi = 0;
     reg  stall = 0;
     integer fails = 0, fh, j;
-    integer coder = 0, ctf = 0;
+    integer coder = 0, ctf = 0, coder_at = -1;
     reg [7:0] wbuf [0:63]; reg [7:0] rbuf [0:63];
 
-    acap #(.IFCLK_HZ(IFCLK_MHZ * 1000000), .HAS_GEN(1), .HAS_RAW(1), .CODER_2D(CODER_2D),
+    acap #(.IFCLK_HZ(IFCLK_MHZ * 1000000), .DESIGN(DESIGN), .HAS_656(HAS_656), .HAS_GEN(HAS_GEN),
+           .HAS_RAW(HAS_RAW), .CODER_2D(CODER_2D),
            .CODER_CSETS(CODER_CSETS), .CODER_DECI(CODER_DECI)) dut (
         .ifclk(ifclk), .llc(llc), .ac_bitclk(bclk), .fd(fd), .slrd(slrd), .slwr(slwr), .sloe(sloe),
         .fifoadr(fifoadr), .pktend(pktend), .flaga(flaga), .flagb(flagb), .flagc(flagc), .flagd(flagd),
@@ -108,6 +114,7 @@ module tb_acap;
     end
 
     // ------------------------------------------------------------ coder trace (S2: x, p, k, z per sample)
+    generate if (HAS_RAW != 0) begin : g_ctrace
     always @(posedge ifclk) begin
         if (ctf != 0 && dut.g_coder.u_coder.v2)
             $fwrite(ctf, "%0d %0d %0d %0d %0d\n", dut.g_coder.u_coder.l2, dut.g_coder.u_coder.x2, dut.g_coder.u_coder.pp2,
@@ -115,6 +122,7 @@ module tb_acap;
         if (ctf != 0 && dut.g_coder.u_coder.s_open && dut.g_coder.u_coder.cen && dut.g_coder.u_coder.s_pay)
             $fwrite(ctf, "R\n");
     end
+    end endgenerate
 
     // ------------------------------------------------------------ PKTEND / SLRD / SLOE never asserted
     integer pk_bad = 0;
@@ -143,11 +151,12 @@ module tb_acap;
         if (!$value$plusargs("inv=%d", inv)) inv = -100;
         if (!$value$plusargs("restart=%d", restart)) restart = -1;
         if (!$value$plusargs("coder=%h", coder)) coder = 0;
+        if (!$value$plusargs("coder_at=%d", coder_at)) coder_at = -1;
         if ($test$plusargs("ctrace")) ctf = $fopen("ctrace.txt", "w");
         #200000;
         i2c_read(8'h00, 4);
         $display("  id: %02x %02x %02x %02x", rbuf[0], rbuf[1], rbuf[2], rbuf[3]);
-        if (rbuf[0] != 8'h4d || rbuf[1] != 8'h02 || rbuf[2] != 8'h01 || rbuf[3] != 8'h02) begin $display("ERROR identity registers"); fails = fails + 1; end
+        if (rbuf[0] != 8'h4d || rbuf[1] != DESIGN || rbuf[2] != 8'h01 || rbuf[3] != 8'h02) begin $display("ERROR identity registers"); fails = fails + 1; end
         i2c_read(8'h20, 12);
         $display("  defaults 20-2b: %02x %02x%02x %02x%02x %02x%02x %02x%02x %02x %02x %02x", rbuf[0], rbuf[2], rbuf[1],
                  rbuf[4], rbuf[3], rbuf[6], rbuf[5], rbuf[8], rbuf[7], rbuf[9], rbuf[10], rbuf[11]);
@@ -155,7 +164,7 @@ module tb_acap;
         wbuf[0] = line[7:0]; wbuf[1] = line[15:8]; i2c_write(8'h21, 2);
         if (seg >= 0) begin wbuf[0] = seg[7:0]; wbuf[1] = seg[15:8]; i2c_write(8'h23, 2); end
         if (chunk >= 0) wr1(8'h2b, chunk);
-        if (coder != 0) wr1(8'h2a, coder);
+        if (coder != 0 && coder_at < 0) wr1(8'h2a, coder);
         i2c_read(8'h20, 12);
         for (j = 0; j < 12; j = j + 1) $fwrite(fh, "R%02x %02x\n", 8'h20 + j, rbuf[j]);
         i2c_read(8'h30, 1);                  // LLC and BIT_CLK run before the streams are on
@@ -176,6 +185,10 @@ module tb_acap;
             #(stall_us * 1000);
             stall = 0;
             #((run_us - stall_at - stall_us) * 1000);
+        end else if (coder_at >= 0) begin
+            #(coder_at * 1000);
+            wr1(8'h2a, coder); $fwrite(fh, "CODER %0t\n", $time);
+            #((run_us - coder_at) * 1000);
         end else
             #(run_us * 1000);
         i2c_read(8'h30, 1);

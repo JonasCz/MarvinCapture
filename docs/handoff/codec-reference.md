@@ -7,8 +7,8 @@ tools: `decode/codec/` (bench, fitter, golden-vector trace; [README](../../decod
 Everything in sections 2-5 and 10 is normative: `pin_codec.c` and this text must agree, and the
 golden-vector test fails when the bytes change. Guesses are marked **(guess)**.
 
-**Status 2026-12-18 (evening): implemented in the FPGA** (`fpga/acap/acap_coder.v`, bit-exact with this
-model, [acap-image.md](acap-image.md) section 6): the acap raw records carry the lanes as headerless
+**Status 2026-12-18 (evening): implemented in the FPGA** (`fpga/acap/acap_coder.v`, image `araw`,
+MED + LS4, bit-exact with this model, [acap-image.md](acap-image.md) section 6): the acap raw records carry the lanes as headerless
 bodies with their blocks interleaved in one bitstream (section 10). Layer measured in LEs: section 6.
 
 ## 1. Summary
@@ -188,16 +188,17 @@ its coded size (block flag excluded) is greater than 8 x its sample count. Ties 
 
 ## 6. Hardware mapping (for `acap_coder.v`)
 
-**Built and measured (2026-12-18), Quartus 11.0, fitted in the acap image** (details in
-[acap-image.md](acap-image.md) sections 6-7). Block 32 (block code 1), two lanes (S-Video Y, C),
-pass 1 one sample per IFCLK, pass 2 from a 128 x 24 M4K block buffer, one byte packer:
+**Built and measured (2026-12-18), Quartus 11.0** (details in [acap-image.md](acap-image.md) sections
+6-7). Block 32 (block code 1), two lanes (S-Video Y, C), pass 1 one sample per IFCLK, pass 2 from a
+128 x 24 M4K block buffer, one byte packer. **Since the evening of 2026-12-18 the coder lives in its
+own image `araw`** (raw capture + audio + coder; owner: raw mode moved out of acap to make room for
+MED):
 
 | Coder configuration | coder LEs (fitted) | image total | fits? |
 |---|---|---|---|
-| LEFT (Y) + LS4 PAL (C) | 727 | 2,852 / 2,910 | yes |
-| **LEFT (Y) + LS4 PAL and NTSC (C): the image's default** | 766 | **2,882 / 2,910 (99 %)** | **yes** |
-| MED (Y, ring buffer 2 M4K) + LS4 PAL | - | 2,959 | no (49 over) |
-| MED + LS4 PAL and NTSC (= tier B, "layers 0 + 1") | - | 3,037 | no (127 over) |
+| **araw: MED (Y, ring 2 M4K) + LS4 PAL and NTSC (C) = tier B, "layers 0 + 1"** | 905 | **2,690 / 2,910 (92 %), 13 / 13 M4K** | **yes** |
+| in the combined BT.656 + raw image: LEFT + LS4 PAL / NTSC | 766 | 2,882 | yes (superseded) |
+| combined image: MED + LS4 PAL / NTSC | - | 3,037 | no (127 over) |
 
 The estimates below were about right for the coder (tier B ~ 900 LEs here); what was optimistic is
 the free space (the fitter packs the rest of acap from 2,295 down to ~2,120 LEs under pressure, which
@@ -337,9 +338,9 @@ captures).
 3. **BT.656 weights:** sets 8-11 are trained on colour bars only. Refit on real footage (or use MED +
    SWITCH, which needs no trained weights for Y) before freezing.
 4. **Default block size:** 64 (one M4K ping-pong per lane). 128 gains 0.008 b and needs 2 M4K.
-5. **Tier** (section 6): **measured: only "LEFT + LS4" fits the default image** (99 %); MED needs ~50
-   (PAL set only) to ~130 LEs more. Options: drop a feature elsewhere (e.g. the NTSC chroma set for a
-   PAL-only image, a lighter `regs_common`, ~150 LEs), or a raw-only image without the BT.656 path.
+5. **Tier** (section 6): **decided 2026-12-18: tier B (MED + LS4) in a raw-only image `araw`** (220 LEs
+   left there, no M4K). Layer 2 (LS Y 4-class + KCLASS, +5 % on tape) would need ~300 more LEs and the
+   KCLASS state: not now.
 6. **NEAR (near-lossless)** is reserved in the header, not implemented. If added: quantise
    `q = sign(r)((|r| + NEAR) / (2 NEAR + 1))` with a multiply-shift (|r| <= 255), predict from the
    reconstruction, send **reconstructed** values in raw blocks, and update the state from
