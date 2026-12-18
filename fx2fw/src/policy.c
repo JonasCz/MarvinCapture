@@ -187,6 +187,7 @@ uint8_t pol_req_len(uint8_t op, uint8_t len)
     case FX2FW_OP_FPGA_BEGIN:   lo = 9; hi = 9; break;
     case FX2FW_OP_FPGA_DATA:    lo = 3; hi = 64; break; /* 1..62 data bytes */
     case FX2FW_OP_FPGA_END:     lo = 4; hi = 4; break;
+    case FX2FW_OP_LED:          lo = 5; hi = 5 + 2 * FX2FW_LED_MAX_STEPS; break; /* kind flags repeat [data] */
     default: return FX2FW_ST_UNKNOWN_OP;
     }
     return (len < lo || len > hi) ? FX2FW_ST_BAD_LEN : FX2FW_ST_OK;

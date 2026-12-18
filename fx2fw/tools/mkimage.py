@@ -64,6 +64,8 @@ def main():
     ap.add_argument('--code-size', type=lambda x: int(x, 0), required=True)
     ap.add_argument('--xram-loc', type=lambda x: int(x, 0), required=True)
     ap.add_argument('--xram-size', type=lambda x: int(x, 0), required=True)
+    ap.add_argument('--ram-top', type=lambda x: int(x, 0), default=0x2000,
+                    help='end of the main RAM: 0x2000 (FX2, Deluxe; default) or 0x4000 (FX2LP)')
     ap.add_argument('--bin', required=True)
     ap.add_argument('--c', required=True)
     ap.add_argument('--h', required=True)
@@ -76,8 +78,10 @@ def main():
         err.append(f'image ends at {top:#06x}, above the code limit {a.code_size:#06x}')
     if a.code_size > a.xram_loc:
         err.append('code window overlaps the xram window')
-    if a.xram_loc + a.xram_size > 0x2000:
-        err.append('xram window above 0x1FFF (8 KB FX2)')
+    if a.ram_top not in (0x2000, 0x4000):
+        err.append(f'--ram-top {a.ram_top:#06x}: 0x2000 (FX2) or 0x4000 (FX2LP)')
+    if a.xram_loc + a.xram_size > a.ram_top:
+        err.append(f'xram window above {a.ram_top - 1:#06x} ({a.ram_top >> 10} KB part)')
     if mem.get(0) != 0x02:
         err.append('image does not start with LJMP')
     ar = areas(a.map)

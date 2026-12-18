@@ -130,6 +130,23 @@ uint8_t usb_set_ifclk(uint8_t sel)
 }
 #endif
 
+#if VARIANT_FULL
+/* Owner 2026-12-18: PA3 (FPGA I2C-block reset, high = held) goes HIGH on a USB
+ * bus reset and on SET_CONFIGURATION, i.e. when a host session starts or the
+ * host went away: our FPGA images clear their outputs (aplay PIXOE + AC-link,
+ * the dv layer) while PA3 is high, so a crashed / re-opened host never leaves
+ * an image driving. Never on SET_INTERFACE (alts never move pins) and not at
+ * the takeover itself (usb_start: the running image may be mid-operation; the
+ * host's SET_CONFIGURATION right after the load raises it). Latch first, then
+ * the driver (ports.c: the OE enable latches IOA from the shadow). The host
+ * lowers it with LINE fpga-blk low to stream. */
+static void pa3_hold(void)
+{
+    ports_write(PORT_IOA, (uint8_t)(sh_ioa | LINE_FPGA_BLK_BIT));
+    ports_write(PORT_OEA, (uint8_t)(OEA | LINE_FPGA_BLK_BIT));
+}
+#endif
+
 static void fifocfg_manual(void)
 {
     EP2FIFOCFG = 0; SYNCDELAY;
@@ -345,6 +362,9 @@ static uint8_t std_request(void)
         usb_config = SETUPDAT[2];
         apply_alt(0);
         toggle_reset_all();
+#if VARIANT_FULL
+        pa3_hold();
+#endif
         return 1;
 
     case 0x0A: /* GET_INTERFACE */
@@ -443,6 +463,10 @@ void usb_poll(void)
         desc_speed(usb_high_speed());
 #if VARIANT_FULL
         fpga_abort();
+        pa3_hold();
+#endif
+#if LED_ENGINE
+        led_host = FX2FW_LED_NONE; /* bus reset: the host's pattern is stale */
 #endif
     }
     if (ev & EV_HS)

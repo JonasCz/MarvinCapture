@@ -71,12 +71,12 @@ static void sleep_real(unsigned ms)
 
 /* fx2fw/src/board.h POLICY_*_WR, in port id order IOA IOD OEA OED IOE OEE IOC. */
 static const uint8_t pol_wr[2][PINNACLE_FX2FW_NPORTS] = {
-    { 0x0A, 0x0F, 0x0A, 0x0F, 0x00, 0x00, 0x00 },   /* marvin56 */
+    { 0x08, 0x0F, 0x08, 0x0F, 0x00, 0x00, 0x00 },   /* marvin56 (1.2: PA1 = the LED engine's) */
     { 0x08, 0xFF, 0x08, 0x00, 0x00, 0x00, 0x00 },   /* Deluxe */
 };
 /* fx2fw/src/board.h LINE_*: port id, bit (bit 0 = absent) */
 static const uint8_t pol_line[2][FX2FW_LINE_COUNT][2] = {
-    { { 1, 0x01 }, { 1, 0x02 }, { 1, 0x04 }, { 1, 0x08 }, { 0, 0x08 }, { 0, 0x02 } },
+    { { 1, 0x01 }, { 1, 0x02 }, { 1, 0x04 }, { 1, 0x08 }, { 0, 0x08 }, { 0xFF, 0x00 } },
     { { 1, 0x01 }, { 1, 0x02 }, { 1, 0x04 }, { 1, 0x08 }, { 0, 0x08 }, { 0xFF, 0x00 } },
 };
 
@@ -151,7 +151,7 @@ static pinnacle_fx2fw_err_t host_check(const pinnacle_fx2fw_t *c, const uint8_t 
         if (r[2] >= FX2FW_LINE_COUNT)
             return PINNACLE_FX2FW_ERR_ARG;
         if (pinnacle_fx2fw_line_map(c->board, r[2], &p, &b))
-            return c->board == 1 && r[2] == FX2FW_LINE_AUX ? PINNACLE_FX2FW_ERR_ARG : PINNACLE_FX2FW_ERR_REFUSED;
+            return r[2] == FX2FW_LINE_AUX ? PINNACLE_FX2FW_ERR_ARG : PINNACLE_FX2FW_ERR_REFUSED;
         /* floating a line needs the OE bit in the policy (the firmware also checks the OE
          * state at run time for driving; that part stays with it) */
         uint8_t oe = p == 0 ? 2 : 3;
@@ -178,6 +178,25 @@ static pinnacle_fx2fw_err_t host_check(const pinnacle_fx2fw_t *c, const uint8_t 
         return PINNACLE_FX2FW_OK;
     case FX2FW_OP_FPGA_DATA: lo = 3; break;
     case FX2FW_OP_FPGA_END: lo = hi = 4; break;
+    case FX2FW_OP_LED:                                  /* led.c led_op */
+        if (len < 5)
+            return PINNACLE_FX2FW_ERR_ARG;
+        switch (r[2]) {
+        case FX2FW_LED_AUTO:
+        case FX2FW_LED_STATUS:
+            return len == 5 ? PINNACLE_FX2FW_OK : PINNACLE_FX2FW_ERR_ARG;
+        case FX2FW_LED_BUILTIN:
+            return len == 6 && r[5] < FX2FW_LED_HOST_IDS ? PINNACLE_FX2FW_OK : PINNACLE_FX2FW_ERR_ARG;
+        case FX2FW_LED_RAW:
+            if (len < 7 || len > 5 + 2 * FX2FW_LED_MAX_STEPS || !(len & 1))
+                return PINNACLE_FX2FW_ERR_ARG;
+            for (int i = 6; i < len; i += 2)
+                if (!r[i])
+                    return PINNACLE_FX2FW_ERR_ARG;  /* ctl 0 is the end marker, the firmware's */
+            return PINNACLE_FX2FW_OK;
+        default:
+            return PINNACLE_FX2FW_ERR_ARG;
+        }
     default: break;
     }
     return len < lo || len > hi ? PINNACLE_FX2FW_ERR_ARG : PINNACLE_FX2FW_OK;
@@ -301,14 +320,10 @@ static void parse_probe(const uint8_t *d, pinnacle_fx2fw_probe_t *p)
     p->i2ctl = d[17];
     p->cpucs = d[18];
     p->revid = d[19];
-    /* TODO(fx2fw proto): the Deluxe PC6 external-power flag is being added to fx2fw_proto.h
-     * (2026-12-18); until its layout is there this stays -1 (not reported). The guessed names
-     * below take effect by themselves if the header defines them that way; otherwise adapt. */
-    p->ext_power = -1;
-#if defined(FX2FW_USBF_EXT_POWER)
-    if (p->board == PINNACLE_FX2FW_BOARD_DELUXE)
-        p->ext_power = (p->usb_flags & FX2FW_USBF_EXT_POWER) != 0;
-#endif
+    /* Deluxe PC6 = USB 5 V through a divider (owner measured 2026-12-18): informational only */
+    p->vbus = -1;
+    if (p->usb_flags & FX2FW_USBF_PWR_SENSE)
+        p->vbus = (p->usb_flags & FX2FW_USBF_VBUS) != 0;
 }
 
 pinnacle_fx2fw_err_t pinnacle_fx2fw_probe(pinnacle_fx2fw_t *c, unsigned vendor_wait_ms,
@@ -318,7 +333,7 @@ pinnacle_fx2fw_err_t pinnacle_fx2fw_probe(pinnacle_fx2fw_t *c, unsigned vendor_w
     if (!p)
         p = &dummy;
     memset(p, 0, sizeof(*p));
-    p->ext_power = -1;
+    p->vbus = -1;
     if (!c || !c->io.out || !c->io.in)
         return PINNACLE_FX2FW_ERR_ARG;
     uint8_t req[2] = { FX2FW_OP_PROBE, next_tag(c) };
@@ -594,6 +609,104 @@ pinnacle_fx2fw_err_t pinnacle_fx2fw_i2c_speed(pinnacle_fx2fw_t *c, int fast, uin
         return PINNACLE_FX2FW_ERR_ARG;
     uint8_t a = (uint8_t)fast;
     return simple(c, FX2FW_OP_I2C_SPEED, &a, 1, i2ctl, i2ctl ? 1 : 0, 1, NULL);
+}
+
+/* ------------------------------------------------------------------ LED (protocol 1.2) */
+
+int pinnacle_fx2fw_has_led(const pinnacle_fx2fw_t *c)
+{
+    return c && c->features >= 0 && (c->features & FX2FW_FEAT_LED) != 0;
+}
+
+pinnacle_fx2fw_err_t pinnacle_fx2fw_led(pinnacle_fx2fw_t *c, uint8_t kind, uint8_t flags, uint8_t repeat,
+                                        const uint8_t *data, int n, pinnacle_fx2fw_led_state_t *st)
+{
+    if (n < 0 || n > 2 * FX2FW_LED_MAX_STEPS || (n && !data))
+        return PINNACLE_FX2FW_ERR_ARG;
+    uint8_t args[3 + 2 * FX2FW_LED_MAX_STEPS], d[4];
+    args[0] = kind;
+    args[1] = flags;
+    args[2] = repeat;
+    if (n)
+        memcpy(args + 3, data, (size_t)n);
+    pinnacle_fx2fw_err_t e = simple(c, FX2FW_OP_LED, args, 3 + n, d, sizeof(d), sizeof(d), NULL);
+    if (!e && st) {
+        st->running = d[0];
+        st->host = d[1];
+        st->level = d[2];
+        st->state = d[3];
+    }
+    return e;
+}
+
+pinnacle_fx2fw_err_t pinnacle_fx2fw_led_pattern(pinnacle_fx2fw_t *c, uint8_t id, uint8_t flags, uint8_t repeat,
+                                                pinnacle_fx2fw_led_state_t *st)
+{
+    if (id >= FX2FW_LED_HOST_IDS)
+        return PINNACLE_FX2FW_ERR_ARG;
+    return pinnacle_fx2fw_led(c, FX2FW_LED_BUILTIN, flags, repeat, &id, 1, st);
+}
+
+pinnacle_fx2fw_err_t pinnacle_fx2fw_led_raw(pinnacle_fx2fw_t *c, const uint8_t *steps, int nsteps, uint8_t flags,
+                                            uint8_t repeat, pinnacle_fx2fw_led_state_t *st)
+{
+    if (nsteps < 1 || nsteps > FX2FW_LED_MAX_STEPS || !steps)
+        return PINNACLE_FX2FW_ERR_ARG;
+    return pinnacle_fx2fw_led(c, FX2FW_LED_RAW, flags, repeat, steps, 2 * nsteps, st);
+}
+
+/* App state -> pattern (owner 2026-12-18: the policy lives in the core). AUTO hands the LED back
+ * to the firmware: on while the host talks, a slow breathe after ~10 s without requests, its own
+ * load / error / suspend patterns above everything. */
+static const struct {
+    uint8_t kind, id, flags, repeat;
+} led_policy[PINNACLE_LED_APP_COUNT] = {
+    [PINNACLE_LED_APP_IDLE]       = { FX2FW_LED_AUTO, 0, 0, 0 },
+    [PINNACLE_LED_APP_CAPTURE]    = { FX2FW_LED_BUILTIN, FX2FW_LED_ON, FX2FW_LED_F_DIPS, 0 },
+    [PINNACLE_LED_APP_CAPTURE_ERRORS] = { FX2FW_LED_BUILTIN, FX2FW_LED_WARN, FX2FW_LED_F_DIPS, 0 },
+    [PINNACLE_LED_APP_PLAYOUT]    = { FX2FW_LED_BUILTIN, FX2FW_LED_WAVE, FX2FW_LED_F_DIPS, 0 },
+    [PINNACLE_LED_APP_DECK_WIND]  = { FX2FW_LED_BUILTIN, FX2FW_LED_BLINK, 0, 0 },
+    [PINNACLE_LED_APP_NOTICE]     = { FX2FW_LED_BUILTIN, FX2FW_LED_HEARTBEAT, 0, 3 },
+};
+
+int pinnacle_fx2fw_led_for_app_state(pinnacle_led_app_state_t s, uint8_t *kind, uint8_t *id, uint8_t *flags,
+                                     uint8_t *repeat)
+{
+    if ((unsigned)s >= PINNACLE_LED_APP_COUNT)
+        return -1;
+    if (kind) *kind = led_policy[s].kind;
+    if (id) *id = led_policy[s].id;
+    if (flags) *flags = led_policy[s].flags;
+    if (repeat) *repeat = led_policy[s].repeat;
+    return 0;
+}
+
+const char *pinnacle_fx2fw_led_app_state_name(pinnacle_led_app_state_t s)
+{
+    static const char *names[PINNACLE_LED_APP_COUNT] = { "idle", "capture", "capture-errors", "playout",
+                                                         "deck-wind", "notice" };
+    return (unsigned)s < PINNACLE_LED_APP_COUNT ? names[s] : "?";
+}
+
+pinnacle_fx2fw_err_t pinnacle_fx2fw_led_app_state(pinnacle_fx2fw_t *c, pinnacle_led_app_state_t s)
+{
+    uint8_t kind, id, flags, repeat;
+    if (!c || pinnacle_fx2fw_led_for_app_state(s, &kind, &id, &flags, &repeat))
+        return PINNACLE_FX2FW_ERR_ARG;
+    if (!pinnacle_fx2fw_has_led(c))
+        return PINNACLE_FX2FW_OK;   /* 500, Deluxe, minimal, or not probed: nothing to show it on */
+    if (kind == FX2FW_LED_AUTO)
+        return pinnacle_fx2fw_led(c, kind, 0, 0, NULL, 0, NULL);
+    return pinnacle_fx2fw_led(c, kind, flags, repeat, &id, 1, NULL);
+}
+
+const char *pinnacle_fx2fw_led_pattern_name(uint8_t id)
+{
+    static const char *names[] = { "off", "on", "breathe", "blink", "heartbeat", "warn", "wave", "dim",
+                                   "load", "err-fpga", "err-i2c" };
+    if (id < sizeof(names) / sizeof(names[0]))
+        return names[id];
+    return id == FX2FW_LED_RAWID ? "raw" : id == FX2FW_LED_NONE ? "none" : "?";
 }
 
 static uint32_t get_u32(const uint8_t *p)

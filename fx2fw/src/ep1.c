@@ -122,8 +122,8 @@ static uint8_t op_line(void)
 }
 #endif
 
-/* FX2FW_USBF_*: speed, configured, external-power sense (Deluxe PC6, owner
- * 2026-12-18: senses the power brick through a divider; reported whatever
+/* FX2FW_USBF_*: speed, configured, VBUS sense (Deluxe PC6 = USB 5 V through
+ * a divider, measured by the owner 2026-12-18; reported whatever
  * DELUXE_PWR_SENSE says about the disconnect). */
 static uint8_t usb_flags(void)
 {
@@ -133,7 +133,7 @@ static uint8_t usb_flags(void)
 #if BOARD_HAS_PWR_PIN
     f |= FX2FW_USBF_PWR_SENSE;
     if (PWR_SENSE())
-        f |= FX2FW_USBF_EXT_POWER;
+        f |= FX2FW_USBF_VBUS;
 #endif
     return f;
 }
@@ -158,6 +158,10 @@ static void op_probe(void)
 #if VARIANT_FULL
     d[14] = FX2FW_FEAT_PORTS | FX2FW_FEAT_I2C | FX2FW_FEAT_FPGA | FX2FW_FEAT_IFCLK |
             FX2FW_FEAT_IFCLK_AT_LOAD;
+#if LED_ENGINE
+    if (ET2) /* the LED engine runs on this unit (led.c) */
+        d[14] |= FX2FW_FEAT_LED;
+#endif
     d[15] = fpga_state;
 #else
     d[14] = 0;
@@ -213,7 +217,7 @@ static uint8_t dispatch(uint8_t len)
         st = i2c_write(req[2], &req[3], (uint8_t)(len - 3), &acked);
         rep[3] = acked;
         rep_len = 4;
-        return st;
+        goto i2c_done;
     }
     case FX2FW_OP_I2C_READ: {
         uint8_t nr = req[3];
@@ -222,6 +226,10 @@ static uint8_t dispatch(uint8_t len)
         st = i2c_read(req[2], &req[4], (uint8_t)(len - 4), &rep[3], nr);
         if (st == FX2FW_ST_OK)
             rep_len = (uint8_t)(3 + nr);
+    i2c_done:
+#if LED_ENGINE
+        led_i2c_err = (uint8_t)(st == FX2FW_ST_BUS); /* LED error pattern until an I2C op gets through */
+#endif
         return st;
     }
     case FX2FW_OP_I2C_SPEED:
@@ -242,6 +250,13 @@ static uint8_t dispatch(uint8_t len)
     case FX2FW_OP_FPGA_ABORT:
         fpga_abort();
         return FX2FW_ST_OK;
+#endif
+#if LED_ENGINE
+    case FX2FW_OP_LED:
+        st = led_op(&req[2], len, &rep[3]);
+        if (st == FX2FW_ST_OK)
+            rep_len = FX2FW_LED_REPLY_LEN;
+        return st;
 #endif
     default:
         return FX2FW_ST_NOT_BUILT;
@@ -275,6 +290,9 @@ void ep1_poll(void)
     for (i = 0; i < len; i++)
         req[i] = EP1OUTBUF[i];
     EP1OUTBC = 0; SYNCDELAY; /* re-arm */
+#if LED_ENGINE
+    led_quiet = 0; /* host activity: no idle breathe */
+#endif
 
     rep[0] = len ? req[0] : 0;
     rep[1] = (len > 1) ? req[1] : 0;

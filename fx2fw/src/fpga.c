@@ -17,7 +17,7 @@ __data uint8_t fpga_reply_len;
 static __data uint8_t fpga_src_ep2;
 static __data uint8_t fpga_overrun;
 static __xdata uint32_t fpga_remaining;
-static __xdata uint32_t fpga_shifted;
+__xdata uint32_t fpga_shifted; /* also read by led.c (load progress) */
 
 /* shift_cnt bytes from shift_src out to the FPGA */
 static const __xdata uint8_t * __data shift_src;

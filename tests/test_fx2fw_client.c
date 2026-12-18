@@ -67,6 +67,9 @@ typedef struct {
     int stale_next;         /* push a reply with another tag before the next real one */
     int swallow_next;       /* answer nothing to the next request */
     int nack_next;          /* next I2C op: NACK */
+    int led;                /* LED engine runs (700/710 full); -1 = absent (500/510) */
+    uint8_t led_host, led_flags, led_rep, led_raw[64];
+    int led_raw_n, led_ops;
 } fw_t;
 
 static void push(fw_t *f, const uint8_t *b, int n)
@@ -115,9 +118,11 @@ static uint8_t dispatch(fw_t *f, const uint8_t *req, int len, uint8_t *rep, int 
         memset(d, 0, 20);
         d[0] = 'M'; d[1] = 'C'; d[2] = 'F'; d[3] = 'W';
         d[4] = FX2FW_PROTO_MAJOR; d[5] = FX2FW_PROTO_MINOR; d[6] = 1; d[7] = 0;
-        d[8] = (uint8_t)f->variant; d[9] = BOARD; d[10] = (uint8_t)(1 | (f->config ? 2 : 0));
+        d[8] = (uint8_t)f->variant; d[9] = BOARD; d[10] = (uint8_t)(1 | (f->config ? 2 : 0) | (BOARD == 1 ? 0x0C : 0)); /* Deluxe: VBUS sense, present */
         d[11] = f->config; d[12] = f->alt; d[13] = 0x0D;
         d[14] = f->variant ? 0x1F : 0;
+        if (f->led > 0)
+            d[14] |= FX2FW_FEAT_LED;
         d[16] = f->ifconfig; d[17] = f->i2ctl; d[18] = 0x12; d[19] = 4;
         *n = FX2FW_PROBE_LEN;
         return 0;
@@ -283,6 +288,37 @@ static uint8_t dispatch(fw_t *f, const uint8_t *req, int len, uint8_t *rep, int 
     case FX2FW_OP_FPGA_ABORT:
         f->fpga_state = FX2FW_FPGA_IDLE;
         return 0;
+    case FX2FW_OP_LED: {                            /* led.c led_op */
+        f->led_ops++;
+        if (f->led <= 0)
+            return FX2FW_ST_NOT_BUILT;
+        const uint8_t *r = req + 2;
+        if (r[0] == FX2FW_LED_AUTO) {
+            f->led_host = FX2FW_LED_NONE;
+        } else if (r[0] == FX2FW_LED_BUILTIN || r[0] == FX2FW_LED_RAW) {
+            if (r[0] == FX2FW_LED_BUILTIN) {
+                if (len != 6 || r[3] >= FX2FW_LED_HOST_IDS)
+                    return FX2FW_ST_BAD_ARG;
+                f->led_host = r[3];
+            } else {
+                if (!(len & 1) || len < 7)
+                    return FX2FW_ST_BAD_ARG;
+                for (int i = 4; i < len - 2; i += 2)
+                    if (!r[i])
+                        return FX2FW_ST_BAD_ARG;
+                f->led_raw_n = len - 5;
+                memcpy(f->led_raw, r + 3, (size_t)f->led_raw_n);
+                f->led_host = FX2FW_LED_RAWID;
+            }
+            f->led_flags = r[1];
+            f->led_rep = r[2];
+        } else if (r[0] != FX2FW_LED_STATUS) {
+            return FX2FW_ST_BAD_ARG;
+        }
+        rep[3] = FX2FW_LED_NONE; rep[4] = f->led_host; rep[5] = 0x80; rep[6] = 0;
+        *n = FX2FW_LED_REPLY_LEN;
+        return 0;
+    }
     }
     return FX2FW_ST_NOT_BUILT;
 }
@@ -363,6 +399,8 @@ static void fw_new(fw_t *f, int mode, int variant)
     f->config = 1;
     f->ifconfig = 0xA3;
     f->begin_flags = -1;
+    f->led = BOARD == 0 && variant ? 1 : 0;
+    f->led_host = FX2FW_LED_NONE;
 #if BOARD == 0
     f->port[2] = 0x0A; f->port[3] = 0x4F;   /* OEA / OED as the vendor left them (guess) */
 #else
@@ -384,7 +422,7 @@ static void test_guard(void)
     const uint8_t ours[] = { FX2FW_OP_PROBE, FX2FW_OP_ECHO, FX2FW_OP_INFO, FX2FW_OP_PORT_READ, FX2FW_OP_PORT_WRITE,
                              FX2FW_OP_LINE, FX2FW_OP_IFCLK, FX2FW_OP_FIFO_RESET, FX2FW_OP_I2C_SPEED,
                              FX2FW_OP_FPGA_BEGIN, FX2FW_OP_FPGA_DATA, FX2FW_OP_FPGA_END, FX2FW_OP_FPGA_STATUS,
-                             FX2FW_OP_FPGA_ABORT };
+                             FX2FW_OP_FPGA_ABORT, FX2FW_OP_LED };
     for (unsigned i = 0; i < sizeof(ours); i++) {
         uint8_t r[4] = { ours[i], 0x11, 0, 0 };
         CHECK(!pinnacle_fx2fw_request_forbidden(r, 4));
@@ -398,7 +436,7 @@ static void test_guard(void)
         CHECK(pol_i2c_allowed((uint8_t)a) == allowed);
     }
     /* vendor ops, unknown ops, lengths */
-    const uint8_t bad_ops[] = { 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0c, 0x80, 0x81, 0xe0, 0x46,
+    const uint8_t bad_ops[] = { 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0c, 0x80, 0x81, 0xe0, 0x48,
                                 0x53, 0x65, 0x00, 0xff };
     for (unsigned i = 0; i < sizeof(bad_ops); i++) {
         uint8_t r[5] = { bad_ops[i], 0x11, 0x4a, 1, 0 };
@@ -505,9 +543,7 @@ static void test_client_full(void)
     CHECK(c.board == PINNACLE_FX2FW_BOARD_UNKNOWN);
     CHECK(pinnacle_fx2fw_probe(&c, 10, &p) == PINNACLE_FX2FW_OK);
     CHECK(p.ours && p.board == BOARD && p.variant == 1 && p.proto_major == 1 && p.config == 1);
-#ifndef FX2FW_USBF_EXT_POWER
-    CHECK(p.ext_power == -1);   /* TODO(fx2fw proto): test the PC6 flag once it is defined */
-#endif
+    CHECK(p.vbus == (BOARD == 1 ? 1 : -1));   /* Deluxe PC6 VBUS sense; none on the 500/700 */
     CHECK(c.board == BOARD && c.variant == 1);
 
     /* fresh, non-zero tags; a stale reply with another tag is read past */
@@ -554,8 +590,12 @@ static void test_client_full(void)
     CHECK(pinnacle_fx2fw_line(&c, FX2FW_LINE_CODEC_RST, 3, ports) == PINNACLE_FX2FW_ERR_ARG);
     CHECK(pinnacle_fx2fw_line(&c, FX2FW_LINE_COUNT, 0, ports) == PINNACLE_FX2FW_ERR_ARG);
     outs = f.outs;
+    /* 1.2: PA1 is the LED engine's (700/510/710) or never driven (500, Deluxe): absent everywhere */
     pinnacle_fx2fw_err_t le = pinnacle_fx2fw_line(&c, FX2FW_LINE_AUX, FX2FW_LEVEL_HIGH, ports);
-    CHECK(BOARD == 0 ? le == PINNACLE_FX2FW_OK : (le == PINNACLE_FX2FW_ERR_ARG && f.outs == outs));
+    CHECK(le == PINNACLE_FX2FW_ERR_ARG && f.outs == outs);
+    uint8_t pa1[3] = { 0, 0x02, 0x02 }, oea1[3] = { 2, 0x02, 0x02 };
+    CHECK(pinnacle_fx2fw_port_write(&c, pa1, 1, ports) == PINNACLE_FX2FW_ERR_REFUSED && f.outs == outs);
+    CHECK(pinnacle_fx2fw_port_write(&c, oea1, 1, ports) == PINNACLE_FX2FW_ERR_REFUSED && f.outs == outs);
     le = pinnacle_fx2fw_line(&c, FX2FW_LINE_SAA_CE, FX2FW_LEVEL_FLOAT, ports);
     CHECK(BOARD == 0 ? le == PINNACLE_FX2FW_OK : le == PINNACLE_FX2FW_ERR_REFUSED);
 
@@ -693,6 +733,89 @@ static void test_client_minimal(void)
     uint8_t ports[7];
     CHECK(pinnacle_fx2fw_port_read(&c, ports) == PINNACLE_FX2FW_ERR_STATUS && c.last_status == FX2FW_ST_NOT_BUILT);
     CHECK(pinnacle_fx2fw_echo(&c, (const uint8_t *)"abc", 3, NULL) == PINNACLE_FX2FW_OK);
+    /* no LED engine in the minimal image: the app-state call sends nothing */
+    CHECK(!pinnacle_fx2fw_has_led(&c));
+    int ops = f.outs;
+    CHECK(pinnacle_fx2fw_led_app_state(&c, PINNACLE_LED_APP_CAPTURE) == PINNACLE_FX2FW_OK && f.outs == ops);
+    CHECK(pinnacle_fx2fw_led_pattern(&c, FX2FW_LED_ON, 0, 0, NULL) == PINNACLE_FX2FW_ERR_STATUS &&
+          c.last_status == FX2FW_ST_NOT_BUILT);
+    CHECK(f.violations == 0);
+}
+
+/* ------------------------------------------------------------------ LED (protocol 1.2) */
+
+static void test_led(void)
+{
+    fw_t f;
+    pinnacle_fx2fw_t c;
+    pinnacle_fx2fw_probe_t p;
+    pinnacle_fx2fw_led_state_t st;
+    fw_new(&f, M_OURS, 1);
+    client(&c, &f);
+    CHECK(pinnacle_fx2fw_probe(&c, 10, &p) == PINNACLE_FX2FW_OK);
+    CHECK(pinnacle_fx2fw_has_led(&c) == (BOARD == 0));
+    if (BOARD != 0) {
+        /* Deluxe: the engine is compiled out (LED net unknown) */
+        CHECK(pinnacle_fx2fw_led(&c, FX2FW_LED_STATUS, 0, 0, NULL, 0, &st) == PINNACLE_FX2FW_ERR_STATUS &&
+              c.last_status == FX2FW_ST_NOT_BUILT);
+        int outs = f.outs;
+        CHECK(pinnacle_fx2fw_led_app_state(&c, PINNACLE_LED_APP_PLAYOUT) == PINNACLE_FX2FW_OK && f.outs == outs);
+        return;
+    }
+    CHECK(pinnacle_fx2fw_led(&c, FX2FW_LED_STATUS, 0, 0, NULL, 0, &st) == PINNACLE_FX2FW_OK &&
+          st.host == FX2FW_LED_NONE && st.level == 0x80);
+    CHECK(pinnacle_fx2fw_led_pattern(&c, FX2FW_LED_BREATHE, FX2FW_LED_F_DIPS, 4, &st) == PINNACLE_FX2FW_OK &&
+          st.host == FX2FW_LED_BREATHE && f.led_flags == FX2FW_LED_F_DIPS && f.led_rep == 4);
+    const uint8_t steps[6] = { 0xFF, 0x10, 0x00, 0x88, 0x40, 0x7F };
+    CHECK(pinnacle_fx2fw_led_raw(&c, steps, 3, 0, 0, &st) == PINNACLE_FX2FW_OK && st.host == FX2FW_LED_RAWID &&
+          f.led_raw_n == 6 && !memcmp(f.led_raw, steps, 6));
+    CHECK(pinnacle_fx2fw_led(&c, FX2FW_LED_AUTO, 0, 0, NULL, 0, &st) == PINNACLE_FX2FW_OK && st.host == FX2FW_LED_NONE);
+
+    /* refused on the host, nothing sent */
+    int outs = f.outs;
+    const uint8_t endmark[4] = { 0xFF, 0x10, 0x00, 0x00 };
+    static uint8_t many[2 * FX2FW_LED_MAX_STEPS + 2];
+    memset(many, 0x11, sizeof(many));
+    CHECK(pinnacle_fx2fw_led_pattern(&c, FX2FW_LED_LOAD, 0, 0, NULL) == PINNACLE_FX2FW_ERR_ARG);   /* firmware's */
+    CHECK(pinnacle_fx2fw_led_pattern(&c, FX2FW_LED_HOST_IDS, 0, 0, NULL) == PINNACLE_FX2FW_ERR_ARG);
+    CHECK(pinnacle_fx2fw_led_raw(&c, endmark, 2, 0, 0, NULL) == PINNACLE_FX2FW_ERR_ARG);           /* ctl 0 */
+    CHECK(pinnacle_fx2fw_led_raw(&c, steps, 0, 0, 0, NULL) == PINNACLE_FX2FW_ERR_ARG);
+    CHECK(pinnacle_fx2fw_led_raw(&c, many, FX2FW_LED_MAX_STEPS + 1, 0, 0, NULL) == PINNACLE_FX2FW_ERR_ARG);
+    CHECK(pinnacle_fx2fw_led(&c, 7, 0, 0, NULL, 0, NULL) == PINNACLE_FX2FW_ERR_ARG);
+    CHECK(pinnacle_fx2fw_led(&c, FX2FW_LED_RAW, 0, 0, steps, 3, NULL) == PINNACLE_FX2FW_ERR_ARG);  /* odd bytes */
+    CHECK(f.outs == outs);
+    /* the longest RAW table fits one packet */
+    CHECK(pinnacle_fx2fw_led_raw(&c, many, FX2FW_LED_MAX_STEPS, 0, 0, &st) == PINNACLE_FX2FW_OK &&
+          f.led_raw_n == 2 * FX2FW_LED_MAX_STEPS);
+
+    /* app-state policy: every state has a row, built-in ids the host may set */
+    for (int s = 0; s < PINNACLE_LED_APP_COUNT; s++) {
+        uint8_t kind, id, flags, rep;
+        CHECK(pinnacle_fx2fw_led_for_app_state((pinnacle_led_app_state_t)s, &kind, &id, &flags, &rep) == 0);
+        CHECK(kind == FX2FW_LED_AUTO || (kind == FX2FW_LED_BUILTIN && id < FX2FW_LED_HOST_IDS));
+        CHECK(strcmp(pinnacle_fx2fw_led_app_state_name((pinnacle_led_app_state_t)s), "?") != 0);
+        CHECK(pinnacle_fx2fw_led_app_state(&c, (pinnacle_led_app_state_t)s) == PINNACLE_FX2FW_OK);
+        CHECK(f.led_host == (kind == FX2FW_LED_AUTO ? FX2FW_LED_NONE : id) && f.led_rep == rep);
+    }
+    CHECK(pinnacle_fx2fw_led_for_app_state(PINNACLE_LED_APP_COUNT, NULL, NULL, NULL, NULL) == -1);
+    CHECK(pinnacle_fx2fw_led_app_state(&c, PINNACLE_LED_APP_COUNT) == PINNACLE_FX2FW_ERR_ARG);
+    uint8_t id;
+    pinnacle_fx2fw_led_for_app_state(PINNACLE_LED_APP_IDLE, &id, NULL, NULL, NULL);
+    CHECK(id == FX2FW_LED_AUTO);    /* idle: the firmware's own states (on / breathe) */
+    pinnacle_fx2fw_led_for_app_state(PINNACLE_LED_APP_CAPTURE, NULL, &id, NULL, NULL);
+    CHECK(id == FX2FW_LED_ON);
+    CHECK(!strcmp(pinnacle_fx2fw_led_pattern_name(FX2FW_LED_ERR_I2C), "err-i2c"));
+    CHECK(!strcmp(pinnacle_fx2fw_led_pattern_name(FX2FW_LED_RAWID), "raw"));
+
+    /* a 500 (the same image, PID without LED): NOT_BUILT, no FEAT_LED, app states send nothing */
+    fw_new(&f, M_OURS, 1);
+    f.led = -1;
+    client(&c, &f);
+    CHECK(pinnacle_fx2fw_probe(&c, 10, &p) == PINNACLE_FX2FW_OK && !pinnacle_fx2fw_has_led(&c));
+    outs = f.outs;
+    CHECK(pinnacle_fx2fw_led_app_state(&c, PINNACLE_LED_APP_CAPTURE) == PINNACLE_FX2FW_OK && f.outs == outs);
+    CHECK(pinnacle_fx2fw_led_pattern(&c, FX2FW_LED_ON, 0, 0, NULL) == PINNACLE_FX2FW_ERR_STATUS &&
+          c.last_status == FX2FW_ST_NOT_BUILT);
     CHECK(f.violations == 0);
 }
 
@@ -1039,6 +1162,7 @@ int main(void)
     test_guid();
     test_client_full();
     test_client_minimal();
+    test_led();
     test_tunnel_i2c();
 
     pinnacle_fx2ram_image_t *ee700 = load_c2("ee700.bin"), *ee500 = load_c2("ee500.bin");
@@ -1055,7 +1179,8 @@ int main(void)
         const pinnacle_fx2fw_blob_t *b = pinnacle_fx2fw_embedded(BOARD, v);
         if (!b)
             continue;
-        CHECK(pinnacle_fx2fw_image_from_blob(b, 0x2000, img) == PINNACLE_FX2FW_OK);
+        /* code end of the unit's RAM: the 500/700 build uses the FX2LP's 16 KB (LED engine) */
+        CHECK(pinnacle_fx2fw_image_from_blob(b, BOARD == 0 ? 0x4000 : 0x2000, img) == PINNACLE_FX2FW_OK);
         test_desc_walk(img);
         CHECK(!memcmp(img->mem + FX2FW_INFO_ADDR, "MCIB", 4));
 #if BOARD == 0

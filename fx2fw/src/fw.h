@@ -45,6 +45,17 @@ void ports_ioe(uint8_t v);
 #endif
 #endif
 
+#if LED_ENGINE
+/* led.c: front LED engine (700/510/710 at run time) */
+extern __data uint8_t led_quiet;
+extern __data uint8_t led_i2c_err;
+extern __data uint8_t led_host;
+void led_isr(void) __interrupt(5) __naked;
+void led_start(void);
+void led_poll(void);
+uint8_t led_op(const __xdata uint8_t *r, uint8_t len, __xdata uint8_t *o);
+#endif
+
 /* ep1.c */
 void ep1_start(void);
 void ep1_poll(void);
@@ -57,6 +68,7 @@ uint8_t i2c_read(uint8_t addr8, const __xdata uint8_t *w, uint8_t nw, __xdata ui
 /* fpga.c */
 extern __data uint8_t fpga_state;
 extern __data uint8_t fpga_reply_len;
+extern __xdata uint32_t fpga_shifted;
 uint8_t fpga_begin(const __xdata uint8_t *args, __xdata uint8_t *out);
 uint8_t fpga_data(const __xdata uint8_t *d, uint8_t n, __xdata uint8_t *out);
 uint8_t fpga_end(const __xdata uint8_t *args, __xdata uint8_t *out);

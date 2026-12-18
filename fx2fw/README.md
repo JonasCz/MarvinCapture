@@ -24,7 +24,9 @@ Requirements: sdcc 4.x (`sdcc`, `sdas8051`), python3, a host C compiler, `s51` (
   500/700 (the Deluxe still needs its cold port set-up).
 - `full`: + port/line control under a safety policy, I2C to 0x4A/0x54/0xF0 only (never 0xA0-0xAF), FPGA
   passive-serial loader, IFCLK 30/48 MHz (never at start-up or on alt changes: only by the host while the
-  FPGA is unconfigured, 48 MHz only with the FW3226 held in PRST#).
+  FPGA is unconfigured, 48 MHz only with the FW3226 held in PRST#); PA3 driven high on bus reset /
+  SET_CONFIGURATION; on the 700/510/710 (by PID, not the 500 or the Deluxe) a front-LED pattern engine
+  (Timer 2 PWM on PA1, EP1 LED op, `make test` runs `tests/test_led.c`).
 
 The descriptors come from `docs/datasheets/fx2-eeprom/ee700.bin` via `scripts/re/fx2_desc_extract.py`,
 which also verifies them in every built image. Licence: AGPL-3.0-or-later.

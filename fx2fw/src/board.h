@@ -55,15 +55,17 @@
 
 /* Port write policy (EP1 PORT_WRITE / LINE). A bit may be changed by the host
  * only if it is set here. Everything else is refused, nothing is written.
- *  IOA: PA1 (aux / LED, measured on the 700), PA3 (FPGA I2C-block reset).
- *       PA0 = CONF_DONE input; PA2/PA4-PA7 = slave-FIFO pins (SLOE, FIFOADR,
- *       PKTEND, FLAGD).
+ *  IOA: PA3 (FPGA I2C-block reset). PA1 (front LED through a transistor,
+ *       measured on the 700) is not host-writable since protocol 1.2: the LED
+ *       engine (led.c) owns it on the 700/510/710 and it is never driven on
+ *       the 500 (no LED there; the net is unknown). PA0 = CONF_DONE input;
+ *       PA2/PA4-PA7 = slave-FIFO pins (SLOE, FIFOADR, PKTEND, FLAGD).
  *  IOD: PD0 SAA7113 CE, PD1 0x54 reset, PD2 FW3226 PRST#, PD3 codec reset.
  *       PD4/PD5/PD6 belong to the FPGA loader; PD6 = nCONFIG is never driven LOW
  *       here (only FPGA_BEGIN pulses it; whole-byte writes force it to 1); PD7 = nSTATUS input.
  *  OEA/OED: the same output bits; OE of the inputs (PA0, PD7) can never be
  *       set; OE of PD4-PD6 only by the FPGA loader. */
-#define POLICY_IOA_WR  0x0A
+#define POLICY_IOA_WR  0x08
 #define POLICY_IOD_WR  0x0F
 /* Bits forced to 1 in every whole-byte IOD write (shadow, ports.c): PD6 =
  * nCONFIG, so a misread pin (TRM 13.2: IOx reads return pin levels) can never
@@ -71,7 +73,7 @@
  * takeover inside the vendor's own nCONFIG-low window (`0c 01` .. op 05) is
  * ended by the first whole-byte IOD write, which releases it (ports.c). */
 #define BOARD_IOD_FORCE 0x40
-#define POLICY_OEA_WR  0x0A
+#define POLICY_OEA_WR  0x08
 #define POLICY_OED_WR  0x0F
 #define POLICY_IOE_WR  0x00
 #define POLICY_OEE_WR  0x00
@@ -88,21 +90,39 @@
 #define LINE_CODEC_RST_BIT  0x08
 #define LINE_FPGA_BLK_PORT  PORT_IOA
 #define LINE_FPGA_BLK_BIT   0x08
-#define LINE_AUX_PORT       PORT_IOA
-#define LINE_AUX_BIT        0x02
+#define LINE_AUX_PORT       0xFF     /* 1.2: PA1 belongs to the LED engine (700/510/710) */
+#define LINE_AUX_BIT        0x00
+
+/* Front LED on PA1 through a transistor (board-unknowns.md, 700). Active LOW:
+ * the vendor drives PA1 = 0 while running ("LED on solid", after `0c 01`) and 1
+ * after `0c 00` / at boot (guess from those states, not measured). Board
+ * families (owner 2026-12-18): 500; 700; 510 / 710 (the 510 is a 710 without
+ * the video-out parts). 700, 510 and 710 have the LED, the 500 has none. They
+ * share this image, so led.c starts only when the RAM descriptor's idProduct
+ * (patched by the host per unit) is 0x0212, 0x0223 or 0x0224; on the 500
+ * (0x0213) PA1 is never written. Never touches OEA (the vendor leaves PA1 an
+ * output). */
+#define BOARD_HAS_LED           1
+#define LED_ACTIVE_LOW          1
+#define LED_PID_HI              0x02
+#define LED_PID_A               0x12   /* 700-USB */
+#define LED_PID_B               0x23   /* 510-USB */
+#define LED_PID_C               0x24   /* 710-USB */
 
 #elif BOARD == BOARD_DELUXE
 #define BOARD_NAME_ID           1
 #define BOARD_TAKEOVER          0
 #define BOARD_RENUMERATE        1    /* blank FX2 boots from the C0 EEPROM: we DISCON/RENUM */
 #define BOARD_COLD_INIT         1    /* we own the port set-up, as the vendor TD_Init does */
-/* PC6 low -> DISCON, as the vendor image does. PC6 senses the external power
- * brick through a resistor divider (owner 2026-12-18, to be confirmed with a meter). -DDELUXE_PWR_SENSE=0 turns it off. */
+/* PC6 low -> DISCON, as the vendor image does. PC6 (pin 63) is the USB 5 V
+ * (VBUS) rail through a resistor divider (owner measured 2026-12-18): the
+ * standard VBUS sense of a self-powered device (no D+ pull-up without VBUS).
+ * -DDELUXE_PWR_SENSE=0 turns the disconnect off (the PROBE flag stays). */
 #ifndef DELUXE_PWR_SENSE
 #define DELUXE_PWR_SENSE 1
 #endif
 #define BOARD_PWR_SENSE         DELUXE_PWR_SENSE
-#define BOARD_HAS_PWR_PIN       1    /* PC6, reported in PROBE/INFO flags even with DELUXE_PWR_SENSE=0 */
+#define BOARD_HAS_PWR_PIN       1    /* PC6 VBUS sense, reported in PROBE flags even with DELUXE_PWR_SENSE=0 */
 #define BOARD_DEFAULT_PID       0x0206
 #define BOARD_HS_ATTR           0xC0 /* self-powered */
 #define BOARD_HS_POWER          0x00
@@ -170,8 +190,24 @@
 #define LINE_AUX_PORT       0xFF     /* no PA1 output on the Deluxe */
 #define LINE_AUX_BIT        0x00
 
+/* The Deluxe's LED hangs on a power rail, not on the FX2 (owner checked
+ * 2026-12-18): no LED engine on this board. FX2 pin 79 (WAKEUP) goes somewhere
+ * unknown: we never enable WAKEUP-pin wake-up (WAKEUPCS is never written, the
+ * CPU never suspends). */
+#define BOARD_HAS_LED           0
+
 #else
 #error "unknown BOARD"
+#endif
+
+/* LED engine built: boards with an LED, full variant (the minimal image
+ * writes no port at all). The host unit test (no VARIANT_FULL) counts as full. */
+#ifndef LED_ENGINE
+#if BOARD_HAS_LED && (!defined(VARIANT_FULL) || VARIANT_FULL)
+#define LED_ENGINE 1
+#else
+#define LED_ENGINE 0
+#endif
 #endif
 
 #endif

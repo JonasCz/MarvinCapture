@@ -36,6 +36,11 @@ __sfr __at(0xB5) OED;
 __sfr __at(0xB6) OEE;
 __sfr __at(0xC0) SCON1;
 __sfr __at(0xC1) SBUF1;
+__sfr __at(0xC8) T2CON;   /* Timer 2 (TRM 15.2): LED engine */
+__sfr __at(0xCA) RCAP2L;
+__sfr __at(0xCB) RCAP2H;
+__sfr __at(0xCC) TL2;
+__sfr __at(0xCD) TH2;
 __sfr __at(0xD0) PSW;
 __sfr __at(0xE0) ACC;
 __sfr __at(0xE8) EIE;
@@ -55,6 +60,8 @@ __sbit __at(0xB5) PD5;
 __sbit __at(0xB6) PD6;
 __sbit __at(0xB7) PD7;
 __sbit __at(0xAF) EA;
+__sbit __at(0xAD) ET2;    /* IE.5: Timer 2 interrupt enable */
+__sbit __at(0xCF) TF2;    /* T2CON.7: Timer 2 overflow (cleared by software) */
 __sbit __at(0xC1) TI1;     /* SCON1.1 */
 __sbit __at(0xE8) EUSB;   /* EIE.0: INT2 (USB) enable */
 __sbit __at(0xE9) EI2C;   /* EIE.1: I2C interrupt enable (we poll; kept 0) */
@@ -90,6 +97,7 @@ XREG(0xE626, EP8AUTOINLENH);
 XREG(0xE627, EP8AUTOINLENL);
 XREG(0xE648, INPKTEND);
 XREG(0xE649, OUTPKTEND);
+XREG(0xE685, USBFRAMEL);  /* low byte of the last SOF frame number */
 XREG(0xE65C, USBIE);
 XREG(0xE65D, USBIRQ);
 XREG(0xE65E, EPIE);

@@ -57,6 +57,9 @@ void fw_main(void)
 #endif
     ep1_start();
     usb_start();   /* endpoint set-up, FIFORESET, USB interrupts (+ re-enumeration) */
+#if LED_ENGINE
+    led_start();   /* 700/510/710 only (descriptor PID): Timer 2 PWM on PA1 */
+#endif
     EA = 1;
 
     for (;;) {
@@ -65,8 +68,12 @@ void fw_main(void)
 #if VARIANT_FULL
         fpga_poll();
 #endif
+#if LED_ENGINE
+        led_poll();
+#endif
 #if BOARD_PWR_SENSE
-        /* no external power (PC6 low: brick sense via a divider, owner 2026-12-18) -> leave the bus, as the vendor does */
+        /* PC6 = VBUS through a divider (owner measured 2026-12-18): no VBUS -> D+ pull-up off (USB 2.0
+         * 7.1.5.1: a self-powered device must not drive D+ without VBUS), as the vendor does */
         if (PWR_SENSE())
             USBCS &= (uint8_t)~0x08;
         else

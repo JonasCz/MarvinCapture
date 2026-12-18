@@ -61,6 +61,9 @@ static void test_ports(void)
     CHECK(!(pol_port_writable(PORT_OED) & 0xF0));
     CHECK(!(pol_port_writable(PORT_OEA) & 0x01));  /* PA0 CONF_DONE input */
     CHECK(pol_port_writable(PORT_IOD) == 0x0F);    /* PD0-PD3 incl. PRST# */
+    CHECK(!(pol_port_writable(PORT_IOA) & 0x02));  /* 1.2: PA1 = LED engine */
+    CHECK(!(pol_port_writable(PORT_OEA) & 0x02));
+    CHECK(LED_ENGINE == 1);                        /* host build counts as full */
 #else
     CHECK(pol_port_write_check(args, 3) == FX2FW_ST_OK); /* Deluxe PD6 is a mode line */
     CHECK(pol_port_writable(PORT_IOE) == 0 && pol_port_writable(PORT_OEE) == 0); /* loader port */
@@ -81,11 +84,8 @@ static void test_lines(void)
     CHECK(pol_line(FX2FW_LINE_ENC_RST, &p, &b) == FX2FW_ST_OK && b == 0x02);
     CHECK(pol_line(FX2FW_LINE_CODEC_RST, &p, &b) == FX2FW_ST_OK && b == 0x08);
     CHECK(pol_line(FX2FW_LINE_FPGA_BLK, &p, &b) == FX2FW_ST_OK && p == PORT_IOA && b == 0x08);
-#if BOARD == BOARD_MARVIN56
-    CHECK(pol_line(FX2FW_LINE_AUX, &p, &b) == FX2FW_ST_OK && p == PORT_IOA && b == 0x02);
-#else
+    /* 1.2: PA1 belongs to the LED engine (700/710) or is never driven (500/510, Deluxe) */
     CHECK(pol_line(FX2FW_LINE_AUX, &p, &b) == FX2FW_ST_BAD_ARG);
-#endif
     CHECK(pol_line(FX2FW_LINE_COUNT, &p, &b) == FX2FW_ST_BAD_ARG);
     CHECK(pol_line(0xFF, &p, &b) == FX2FW_ST_BAD_ARG);
 }
@@ -202,6 +202,11 @@ static void test_lengths(void)
     CHECK(pol_req_len(FX2FW_OP_FPGA_BEGIN, 8) == FX2FW_ST_BAD_LEN);
     CHECK(pol_req_len(FX2FW_OP_FPGA_DATA, 64) == FX2FW_ST_OK);
     CHECK(pol_req_len(FX2FW_OP_PORT_WRITE, 6) == FX2FW_ST_OK);
+    /* 1.2 LED: kind flags repeat, + 1..29 RAW steps of 2 bytes */
+    CHECK(pol_req_len(FX2FW_OP_LED, 4) == FX2FW_ST_BAD_LEN);
+    CHECK(pol_req_len(FX2FW_OP_LED, 5) == FX2FW_ST_OK);
+    CHECK(pol_req_len(FX2FW_OP_LED, 63) == FX2FW_ST_OK);
+    CHECK(pol_req_len(FX2FW_OP_LED, 64) == FX2FW_ST_BAD_LEN);
     /* none of the vendor opcodes is ours: a vendor command sent to us is answered UNKNOWN */
     {
         static const uint8_t vendor_ops[] = { 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09,

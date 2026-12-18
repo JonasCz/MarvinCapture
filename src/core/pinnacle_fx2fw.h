@@ -131,10 +131,10 @@ typedef struct {
     uint8_t proto_major, proto_minor, fw_major, fw_minor;
     uint8_t variant, board, usb_flags, config, alt, alt_mask, features, fpga_state;
     uint8_t ifconfig, i2ctl, cpucs, revid;
-    /* Deluxe: PC6 = external power supply present (1), absent (0), -1 = not reported (500/700,
-     * or a firmware without the flag). For the app's "power supply unplugged" message.
-     * TODO(fx2fw proto): parsed only once fx2fw_proto.h defines its layout (see parse_probe). */
-    int ext_power;
+    /* Deluxe: PC6 = USB 5 V (VBUS) through a divider (owner measured 2026-12-18): 1 present,
+     * 0 absent, -1 = no VBUS sense (500/700). Informational only: the firmware already drops
+     * the D+ pull-up without VBUS, as the vendor does (FX2FW_USBF_VBUS). */
+    int vbus;
 } pinnacle_fx2fw_probe_t;
 
 /* f8 with a fresh tag. Our answer (op f8, our tag, status OK, "MCFW", 23 bytes) -> OK, fills p,
@@ -177,6 +177,47 @@ pinnacle_fx2fw_err_t pinnacle_fx2fw_i2c_read(pinnacle_fx2fw_t *c, uint8_t addr8,
                                              uint8_t *buf, int nr);
 /* fast: 0 = 100 kHz, 1 = 400 kHz; *i2ctl the new I2CTL (may be NULL). */
 pinnacle_fx2fw_err_t pinnacle_fx2fw_i2c_speed(pinnacle_fx2fw_t *c, int fast, uint8_t *i2ctl);
+
+/* Front LED (protocol 1.2; fx2-own-firmware.md section 5a). The firmware runs it only on the
+ * 700/510/710 (PROBE feature FX2FW_FEAT_LED); elsewhere the op answers NOT_BUILT (ERR_STATUS).
+ * kind FX2FW_LED_AUTO / BUILTIN / RAW / STATUS, flags FX2FW_LED_F_*, repeat = loops before the
+ * pattern hands back to the firmware (0 = until replaced). data: BUILTIN the id (1 byte), RAW
+ * 2 * nsteps bytes of (level, ctl) steps (no ctl 0). st (may be NULL): the reply. Checked on the
+ * host first (ERR_ARG, nothing sent). */
+typedef struct {
+    uint8_t running;  /* the pattern now running (FX2FW_LED_*, FX2FW_LED_NONE right after a change) */
+    uint8_t host;     /* the host's pattern, FX2FW_LED_NONE = none (AUTO) */
+    uint8_t level;    /* 0..255 perceptual */
+    uint8_t state;    /* FX2FW_LED_S_* */
+} pinnacle_fx2fw_led_state_t;
+pinnacle_fx2fw_err_t pinnacle_fx2fw_led(pinnacle_fx2fw_t *c, uint8_t kind, uint8_t flags, uint8_t repeat,
+                                        const uint8_t *data, int n, pinnacle_fx2fw_led_state_t *st);
+pinnacle_fx2fw_err_t pinnacle_fx2fw_led_pattern(pinnacle_fx2fw_t *c, uint8_t id, uint8_t flags, uint8_t repeat,
+                                                pinnacle_fx2fw_led_state_t *st);
+pinnacle_fx2fw_err_t pinnacle_fx2fw_led_raw(pinnacle_fx2fw_t *c, const uint8_t *steps, int nsteps, uint8_t flags,
+                                            uint8_t repeat, pinnacle_fx2fw_led_state_t *st);
+/* 1 if the last PROBE reported a running LED engine. */
+int pinnacle_fx2fw_has_led(const pinnacle_fx2fw_t *c);
+/* "off", "on", ... "err-i2c", "raw", "none" */
+const char *pinnacle_fx2fw_led_pattern_name(uint8_t id);
+
+/* App states the LED shows (the policy is a table in the core; GUIs and the CLI only name the
+ * state). IDLE hands the LED back to the firmware (on, breathe after ~10 s without requests). */
+typedef enum {
+    PINNACLE_LED_APP_IDLE = 0,
+    PINNACLE_LED_APP_CAPTURE,         /* on, dark dips with the data flow */
+    PINNACLE_LED_APP_CAPTURE_ERRORS,  /* "warn": on with two quick dark flicks, + dips */
+    PINNACLE_LED_APP_PLAYOUT,         /* fast soft wave, + dips */
+    PINNACLE_LED_APP_DECK_WIND,       /* 0.5 s blink while the deck winds / seeks */
+    PINNACLE_LED_APP_NOTICE,          /* 3 heartbeats, then back (e.g. capture finished) */
+    PINNACLE_LED_APP_COUNT
+} pinnacle_led_app_state_t;
+/* The table row: 0, or -1 for an unknown state. Any pointer may be NULL. */
+int pinnacle_fx2fw_led_for_app_state(pinnacle_led_app_state_t s, uint8_t *kind, uint8_t *id, uint8_t *flags,
+                                     uint8_t *repeat);
+const char *pinnacle_fx2fw_led_app_state_name(pinnacle_led_app_state_t s);
+/* Shows an app state; OK without sending anything when the unit has no LED engine. */
+pinnacle_fx2fw_err_t pinnacle_fx2fw_led_app_state(pinnacle_fx2fw_t *c, pinnacle_led_app_state_t s);
 
 /* FPGA passive-serial loader. */
 typedef struct {

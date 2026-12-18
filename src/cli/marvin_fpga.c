@@ -210,6 +210,11 @@ static void usage(void)
 "                 (dv*, acap*, aplay*, pinmon*, pciprobe*) gives the image\n"
 "  fw-fpga-status / fw-fpga-abort\n"
 "  fw-alt N       SET_INTERFACE N\n"
+"  fw-led PATTERN [dips] [repeat N]   front LED (700/510/710; proto 1.2): off|on|breathe|blink|heartbeat|\n"
+"                 warn|wave|dim; auto (the firmware's own states), status; app STATE (the core's\n"
+"                 policy: idle|capture|capture-errors|playout|deck-wind|notice); raw LEVEL CTL [..] (hex\n"
+"                 steps, CTL 01-7f hold ticks of 8 ms, 81-ff ramp by CTL&7f a tick). dips: dark dips with\n"
+"                 the data flow; repeat N (decimal): N loops, then back to auto\n"
 "  parse RAWFILE [--dump N] [--out FILE] [--vcd FILE]\n"
 "                 offline: run a --raw file through the parser and print the counters (and the\n"
 "                 pin monitor's table; --vcd writes a whole trace found in it)\n"
@@ -2638,8 +2643,8 @@ static void fw_print_probe(const pinnacle_fx2fw_probe_t *p)
     printf("  features %02x, FPGA loader state %u, IFCONFIG %02x (%s MHz), I2CTL %02x (%s kHz), CPUCS %02x, REVID %02x\n",
            p->features, p->fpga_state, p->ifconfig, (p->ifconfig & 0x40) ? "48" : "30", p->i2ctl,
            (p->i2ctl & 0x01) ? "400" : "100", p->cpucs, p->revid);
-    if (p->ext_power >= 0)
-        printf("  external power supply: %s\n", p->ext_power ? "present" : "UNPLUGGED");
+    if (p->vbus >= 0)
+        printf("  USB power (VBUS sense, PC6): %s\n", p->vbus ? "present" : "absent");
 }
 
 /* The image for fw-load / fw-desc-check: --ihx FILE, else the embedded one for the unit's board. */
@@ -2820,12 +2825,86 @@ static int fw_line_id(const char *s, unsigned *v)
     return parse_hex(s, FX2FW_LINE_COUNT - 1, v);
 }
 
+/* fw-led arguments (no device needed): a pattern name, auto, status, app STATE or raw steps, then
+ * "dips" / "repeat N" in any order. */
+typedef struct {
+    int app;                   /* pinnacle_led_app_state_t, or -1 */
+    uint8_t kind, flags, repeat;
+    uint8_t data[2 * FX2FW_LED_MAX_STEPS];
+    int n;
+} fw_led_t;
+
+static int fw_led_args(const char **pos, int npos, fw_led_t *l)
+{
+    memset(l, 0, sizeof(*l));
+    l->app = -1;
+    if (npos < 1)
+        return -1;
+    int i = 1;
+    unsigned v;
+    if (!strcmp(pos[0], "auto")) {
+        l->kind = FX2FW_LED_AUTO;
+    } else if (!strcmp(pos[0], "status")) {
+        l->kind = FX2FW_LED_STATUS;
+    } else if (!strcmp(pos[0], "app")) {
+        if (npos < 2)
+            return -1;
+        for (int s = 0; s < PINNACLE_LED_APP_COUNT; s++)
+            if (!strcmp(pos[1], pinnacle_fx2fw_led_app_state_name((pinnacle_led_app_state_t)s)))
+                l->app = s;
+        if (l->app < 0)
+            return -1;
+        i = 2;
+    } else if (!strcmp(pos[0], "raw")) {
+        l->kind = FX2FW_LED_RAW;
+        while (i < npos && strcmp(pos[i], "dips") && strcmp(pos[i], "repeat")) {
+            if (l->n >= 2 * FX2FW_LED_MAX_STEPS || parse_hex(pos[i], 0xff, &v))
+                return -1;
+            l->data[l->n++] = (uint8_t)v;
+            i++;
+        }
+        if (l->n < 2 || (l->n & 1))
+            return -1;
+        for (int k = 1; k < l->n; k += 2)
+            if (!l->data[k])
+                return -1;     /* CTL 00 is the end marker, the firmware's */
+    } else {
+        int id = -1;
+        for (unsigned k = 0; k < FX2FW_LED_HOST_IDS; k++)
+            if (!strcmp(pos[0], pinnacle_fx2fw_led_pattern_name((uint8_t)k)))
+                id = (int)k;
+        if (id < 0)
+            return -1;
+        l->kind = FX2FW_LED_BUILTIN;
+        l->data[0] = (uint8_t)id;
+        l->n = 1;
+    }
+    for (; i < npos; i++) {
+        if (!strcmp(pos[i], "dips")) {
+            l->flags |= FX2FW_LED_F_DIPS;
+        } else if (!strcmp(pos[i], "repeat") && i + 1 < npos) {
+            char *end = NULL;
+            unsigned long r = strtoul(pos[i + 1], &end, 10);   /* decimal: a count */
+            if (!*pos[i + 1] || *end || r > 255)
+                return -1;
+            l->repeat = (uint8_t)r;
+            i++;
+        } else {
+            return -1;
+        }
+    }
+    if (l->app >= 0 && (l->flags || l->repeat))
+        return -1;             /* the policy table decides those */
+    return 0;
+}
+
 static int cmd_fw(const char *cmd, const char *device, opts_t *o, const char **pos, int npos)
 {
     /* argument checks before the device is opened */
     uint8_t bytes[64];
     int nb = 0;
     unsigned a = 0, b = 0;
+    fw_led_t led;
     int need_ours = 1;
     if (!strcmp(cmd, "fw-load")) {
         if (npos) { fprintf(stderr, "error: fw-load takes no arguments (--ihx FILE for a file)\n"); return EXIT_USAGE; }
@@ -2872,6 +2951,12 @@ static int cmd_fw(const char *cmd, const char *device, opts_t *o, const char **p
         a = !strcmp(pos[0], "400");
     } else if (!strcmp(cmd, "fw-alt")) {
         if (npos != 1 || parse_hex(pos[0], 3, &a)) { fprintf(stderr, "error: fw-alt N (0..3)\n"); return EXIT_USAGE; }
+    } else if (!strcmp(cmd, "fw-led")) {
+        if (fw_led_args(pos, npos, &led) != 0) {
+            fprintf(stderr, "error: fw-led off|on|breathe|blink|heartbeat|warn|wave|dim|auto|status|app STATE|"
+                    "raw LEVEL CTL [..] [dips] [repeat N] (--help)\n");
+            return EXIT_USAGE;
+        }
     } else if (!strcmp(cmd, "fw-fpga-load")) {
         if (npos != 1) { fprintf(stderr, "error: fw-fpga-load IMAGE.rbf\n"); return EXIT_USAGE; }
         o->image = pos[0];
@@ -2975,6 +3060,22 @@ static int cmd_fw(const char *cmd, const char *device, opts_t *o, const char **p
                    st.nstatus, st.conf_done, st.overrun, (unsigned)st.remaining, (unsigned)st.shifted);
     } else if (!strcmp(cmd, "fw-fpga-abort")) {
         e = pinnacle_fx2fw_fpga_abort(&c);
+    } else if (!strcmp(cmd, "fw-led")) {
+        pinnacle_fx2fw_led_state_t ls;
+        if (!pinnacle_fx2fw_has_led(&c) && led.app < 0) {
+            printf("LED: no LED engine on this unit (500, Deluxe or the minimal image)\n");
+        } else if (led.app >= 0) {
+            e = pinnacle_fx2fw_led_app_state(&c, (pinnacle_led_app_state_t)led.app);
+            if (!e)
+                printf("LED: app state %s%s\n", pinnacle_fx2fw_led_app_state_name((pinnacle_led_app_state_t)led.app),
+                       pinnacle_fx2fw_has_led(&c) ? "" : " (no LED on this unit: nothing sent)");
+        } else if (!(e = pinnacle_fx2fw_led(&c, led.kind, led.flags, led.repeat, led.data, led.n, &ls))) {
+            printf("LED: host pattern %s, running %s, level %u%s%s%s\n", pinnacle_fx2fw_led_pattern_name(ls.host),
+                   pinnacle_fx2fw_led_pattern_name(ls.running), ls.level,
+                   (ls.state & FX2FW_LED_S_SUSPEND) ? ", USB suspended" : "",
+                   (ls.state & FX2FW_LED_S_I2C_ERR) ? ", I2C bus error" : "",
+                   (ls.state & FX2FW_LED_S_ACTIVE) ? ", data flowing" : "");
+        }
     } else if (!strcmp(cmd, "fw-alt")) {
         int rc = libusb_set_interface_alt_setting(d.dev.handle, PINNACLE_INTERFACE_NUM, (int)a);
         printf("SET_INTERFACE %u: %s\n", a, rc ? libusb_error_name(rc) : "OK");

@@ -8,6 +8,7 @@ function. Fails if a write appears outside the modules allowed to make it:
   minimal, 500/700 : no such write anywhere (ports, I2C, IFCONFIG untouched)
   minimal, Deluxe  : only the board cold init (main) and the alt mode lines (usb)
   full             : nCONFIG (PD6 on the 500/700, IOE on the Deluxe) only in fpga;
+                     PA1 (500/700 front LED) only in the LED ISR (led.c led_isr);
                      I2CS/I2DAT only in i2c; whole-port writes only in ep1
                      (policy-checked), fpga and main (Deluxe cold init)
                      -- now: IOA/IOD/IOE whole-byte writes only from the latch
@@ -119,6 +120,9 @@ def main():
                      (mod == 'main' and func == '_board_cold_init')
             elif tgt in ('_PD4', '_PD5'):
                 ok = mod == 'fpga' or (board == 1 and mod in ('main', 'usb'))
+            elif board == 0 and tgt == '_PA1':
+                # LED engine (protocol 1.2): only its Timer 2 ISR drives PA1
+                ok = mod == 'led' and func == '_led_isr'
             elif tgt.startswith('_PD') or tgt.startswith('_PA'):
                 ok = board == 1 and (mod == 'main' or (mod == 'usb' and func == '_deluxe_alt_lines'))
             elif tgt == '_IFCONFIG':

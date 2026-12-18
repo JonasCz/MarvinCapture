@@ -127,7 +127,7 @@ Differences to the 700 [V both]: the 700's alt handlers set **PD3 = 1** in alts 
 never touch PD4-PD6 (those are its FPGA DCLK/DATA0/nCONFIG); the Deluxe sets PD3 once at the first poll and
 instead drives **PD5/PD6 per alt** (PD4 is cleared everywhere and **set nowhere** in the image). Pattern
 alt 0: PD6 = PD5 = 1; alt 1 (DV): PD6 = 0; alt 2/3 (analog): PD5 = 0 — looks like two active-low mode lines
-(LEDs or an analog/DV select) (guess; the nets are unknown, section 11).
+(an analog/DV select? not the LED, which hangs on a power rail: owner 2026-12-18) (guess; the nets are unknown, section 11).
 
 ## 6. EP1 config channel [V]
 
@@ -209,8 +209,9 @@ marked there).
 | mode line "PD6" | (nCONFIG) | PD6 | 97 | out | low? (guess) | 1 in alts 0/2/3, 0 in alt 1 |
 | PD4 | (DCLK) | PD4 | 95 | out | – | always 0 |
 | PD7 | (nSTATUS in) | PD7 | 98 | **out**, latch 0 | – | never written (only op 01/0x10) |
-| LED | PA1 (measured, 700) | **none on PA1**: PA1 not an output (OEA = 0x88) | 68 | in | – | — (LED nets unknown; PD5/PD6?) |
-| External power sense | – (bus-powered) | **PC6** | 63 | in (OEC = 0) | high = present (guess) | low -> USBCS.DISCON = 1 (0x08CF) |
+| LED | PA1 (measured, 700) | **none on PA1**: PA1 not an output (OEA = 0x88) | 68 | in | – | — **the Deluxe LED hangs on a power rail, not controllable (owner checked 2026-12-18)** |
+| WAKEUP | – | pin 79 | 79 | in | – | goes somewhere unknown (owner 2026-12-18, open); our firmware never enables WAKEUP-pin wake-up (WAKEUPCS never written, no suspend) |
+| VBUS sense (USB 5 V) | – (bus-powered) | **PC6** | 63 | in (OEC = 0) | high = VBUS present (**measured by the owner 2026-12-18**: the USB 5 V rail through a resistor divider; earlier guess "external power brick" was wrong) | low -> USBCS.DISCON = 1 (0x08CF): the standard self-powered VBUS sense (no D+ pull-up without VBUS) |
 | FLAGD | PA7 | PA7 | 74 | alt fn | – | PORTACFG = 0x80 |
 | UART0 RXD0OUT | – | PE3 (PORTECFG.3) | 89 | alt fn | – | UART0 in mode 1, so idle (unused) |
 | Port C other | – | PC0-5, PC7 inputs | – | in | – | never read |
@@ -230,7 +231,7 @@ Proposed `#define`s for `fx2fw` (names are suggestions; values verified as above
 #define BOARD_PORTCCFG          0x00
 #define BOARD_PORTECFG          0x18 /* PE4 = RXD1OUT (DATA0); PE3 = RXD0OUT (vendor copy, unused) */
 #define BOARD_OEA               0x88 /* PA7, PA3 */
-#define BOARD_OEC               0x00 /* PC6 = power sense input */
+#define BOARD_OEC               0x00 /* PC6 = VBUS sense input */
 #define BOARD_OED               0xFF /* from boot; no 0c power-up on this board */
 #define BOARD_OEE               0x20 /* PE5 = nCONFIG; PE6/PE7 inputs */
 #define BOARD_IFCONFIG_BOOT     0xA3 /* 30 MHz IFCLK out, sync slave FIFO, from TD_Init */
@@ -261,7 +262,7 @@ Proposed `#define`s for `fx2fw` (names are suggestions; values verified as above
  * EPxCFG / FIFOCFG / PINFLAGS / FIFOPINPOLAR per alt identical (section 5). */
 ```
 
-Other things a Deluxe build must keep: the PC6 disconnect (or an equivalent "no external power" report);
+Other things a Deluxe build must keep: the PC6 disconnect (VBUS sense: no D+ pull-up without USB 5 V);
 the GUID bytes at 0x0078 (section 2) unless the core changes; never write I2C 0x50-0x57; a RENUM/DISCON
 attach (the host already re-opens by port path, `pinnacle_ensure_fx2`); release PD0/PD1/PD3 once after boot
 (there is no `0c 01` on this board and the core never sends one for `cr_config = 0`).
@@ -283,9 +284,12 @@ attach (the host already re-opens by port path, `pinnacle_ensure_fx2`); release 
    image, or check the marking. Decides `BOARD_RAM_TOP`.
 2. PE7/PE6 roles (nSTATUS vs CONF_DONE): continuity FX2 pins 93/92 to FPGA pins 87/86 (nSTATUS 87,
    CONF_DONE 86 per fpga-pinout-re.md §9); TXD1 (42) -> FPGA DCLK (24), PE4 (90) -> DATA0 (13), PE5 (91) -> nCONFIG (14).
-3. Where PD4/PD5/PD6/PD7 go (LEDs? FPGA pads? analog switch?) and whether anything else hangs on PA0/PA1.
-4. PC6: confirm it is the external-power sense and its polarity (unplug the PSU with USB attached: the
-   vendor image drops off the bus).
+3. Where PD4/PD5/PD6/PD7 go (FPGA pads? analog switch? not the LED: it hangs on a power rail, owner
+   2026-12-18) and whether anything else hangs on PA0/PA1.
+4. ~~PC6~~ answered 2026-12-18 (owner, measured): the USB 5 V (VBUS) rail through a resistor divider,
+   high = VBUS present. Reported as PROBE usb flag `FX2FW_USBF_VBUS` (informational).
+8. FX2 pin 79 (WAKEUP): goes somewhere unknown (owner 2026-12-18). Our firmware never enables the
+   WAKEUP-pin wake-up.
 5. The GUID the core logs for a Deluxe today should be `ff400100 0902a400` (section 2).
 6. PRST# on PD2 (FX2 pin 82) to the FW323-06's PCI reset; codec reset (PD3) to the STAC9751 RESET#; PD1 to the
    ADV7179 RESET.

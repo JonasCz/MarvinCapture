@@ -25,6 +25,8 @@ X = dict(USBIRQ=0xE65D, USBCS=0xE680, EP0CS=0xE6A0, EP1OUTCS=0xE6A1, EP1INCS=0xE
          EP2FIFOCFG=0xE618, EP6FIFOCFG=0xE61A, EP2AUTOINLENH=0xE620, EP2AUTOINLENL=0xE621,
          I2DAT=0xE679, I2CS=0xE678, INTSETUP=0xE668, REVCTL=0xE60B, CPUCS=0xE600, EP2CS=0xE6A3)
 SFR = dict(IOA=0x80, IOD=0xB0, OEA=0xB2, OED=0xB5)
+USBFRAMEL = 0xE685
+EPIRQ = 0xE65F
 
 
 class Session:
@@ -227,6 +229,216 @@ def deluxe_shadow_case(d):
     return fails
 
 
+def load_image_xram(s, d):
+    """The FX2's RAM is one memory for code and data; s51 keeps them apart, so
+    copy the whole image into xram too (the LED tables are read with MOVX)."""
+    img = open(f'{d}/fx2fw.bin', 'rb').read()
+    for a in range(0, len(img), 16):
+        s.setx(a, *img[a:a + 16])
+    return img
+
+
+def led_sample(s, isr_reti, n_warm, n_sample, key, sof=True):
+    """Stop at the LED ISR's RETI n_warm + n_sample times; PA1 (IOA bit 1) is
+    read at the last n_sample stops. sof: the SOF counter keeps moving (bus
+    active); without it the firmware sees a suspend after 3 ticks."""
+    for i in range(n_warm + n_sample):
+        if sof and i % 20 == 0:
+            s.setx(USBFRAMEL, (i // 20) & 0xFF)
+        s.run_to_loop()
+        if i >= n_warm:
+            s.read(f'{key}.{i - n_warm}', 'sfr', SFR['IOA'])
+
+
+def led_cases(d):
+    """LED engine (protocol 1.2, 500/700 full): Timer 2 vector + ISR drive PA1
+    with the expected delta-sigma duty, host patterns via the LED op, the
+    suspend (no SOF) dim level, EP0/EP1 keep working while the ISR runs, and
+    the 500 PID leaves PA1 and Timer 2 alone."""
+    fails = []
+
+    def chk(name, got, want):
+        if got != want:
+            fails.append(f'LED {name}: got {[hex(x) for x in (got or [])]} want {[hex(x) for x in want]}')
+
+    # ---- 700 (PID 0x0212, the build default) ----
+    s = base_session(d, ioa=0x00)
+    img = load_image_xram(s, d)
+    isr = s.sym['_led_isr']
+    reti = isr + img[isr:isr + 40].index(0x32)        # first RETI byte of the ISR
+    if img[0x2B] != 0x02 or (img[0x2C] << 8 | img[0x2D]) != isr:
+        fails.append(f'LED: Timer 2 vector 0x002B is not LJMP _led_isr ({img[0x2B:0x2E].hex()})')
+    s.run_to_loop()
+    s.read('t2con', 'sfr', 0xC8)
+    s.read('ie', 'sfr', 0xA8)
+    ep1_on(s, [0xF8, 0x70], 'probe', 23)
+    ep1_on(s, [0x46, 0x71, 3, 0, 0], 'status', 7)
+    ep1_on(s, [0x46, 0x72, 1, 1, 0, 8], 'bad_id', 3)                 # 8 = firmware's LOAD: refused
+    ep1_on(s, [0x46, 0x73, 2, 0, 0, 0x80, 0x00], 'bad_raw', 3)       # ctl 0 in a step
+    ep1_on(s, [0x46, 0x74, 2, 0, 0, 0x80, 0x05, 0x10], 'raw_even', 3)
+    ep1_on(s, [0x46, 0x75, 9, 0, 0], 'bad_kind', 3)
+    ep1_on(s, [0x46, 0x76, 1, 0, 0, 1], 'on', 7)                     # host: ON
+    # PWM: ON = level 255 -> duty 254 -> 254 of 256 ISR periods with the LED lit (PA1 low)
+    s.cmds.append(f'clear {s.sym["_ep1_poll"]:#x}')
+    s.cmds.append(f'break {reti:#x}')
+    led_sample(s, reti, 400, 256, 'on_pa1')
+    # RAW hold 0xB5 -> duty 181^2/256 = 127
+    s.cmds.append(f'clear {reti:#x}')
+    s.cmds.append(f'break {s.sym["_ep1_poll"]:#x}')
+    s.run_to_loop()
+    ep1_on(s, [0x46, 0x77, 2, 0, 0, 0xB5, 0x7F], 'raw', 7)
+    s.cmds.append(f'clear {s.sym["_ep1_poll"]:#x}')
+    s.cmds.append(f'break {reti:#x}')
+    led_sample(s, reti, 400, 256, 'raw_pa1')
+    # no SOF any more: suspend -> DIM (level 0x30 -> duty 9), above the host pattern
+    led_sample(s, reti, 400, 256, 'dim_pa1', sof=False)
+    s.cmds.append(f'clear {reti:#x}')
+    s.cmds.append(f'break {s.sym["_ep1_poll"]:#x}')
+    s.run_to_loop()
+    ep1_on(s, [0x46, 0x78, 3, 0, 0], 'status_dim', 7)
+    # EP0 / EP1 still answer with the timer interrupt running
+    ep1_on(s, [0x47, 0x79, 9, 8, 7], 'echo', 6)
+    s.setx(X['EP0CS'], 0x00)
+    s.setx(X['SETUPDAT'], 0x80, 0x06, 0x00, 0x01, 0x00, 0x00, 0x12, 0x00)
+    s.seti(s.sym['_usb_ev'], 0x01)
+    s.run_to_loop()
+    s.run_to_loop()
+    s.read('sudptr', 'xram', X['SUDPTRH'], 2)
+    ep1_on(s, [0x46, 0x7A, 0, 0, 0], 'auto', 7)
+    res, out = s.go()
+
+    chk('Timer 2 running (TR2, auto-reload)', res.get('t2con'), [0x04])
+    chk('ET2 and EA set', [(res.get('ie') or [0])[0] & 0xA0], [0xA0])
+    chk('probe: FEAT_LED, proto 1.2', [(res.get('probe') or [0] * 23)[17], (res.get('probe') or [0] * 23)[8]],
+        [0x3F, 0x02])
+    st = res.get('status') or []
+    chk('STATUS ok, no host pattern', st[:3] + st[4:5], [0x46, 0x71, 0x00, 0xFF])
+    chk('BUILTIN id 8 refused', res.get('bad_id'), [0x46, 0x72, 0x03])
+    chk('RAW ctl 0 refused', res.get('bad_raw'), [0x46, 0x73, 0x03])
+    chk('RAW odd byte count refused', res.get('raw_even'), [0x46, 0x74, 0x03])
+    chk('unknown kind refused', res.get('bad_kind'), [0x46, 0x75, 0x03])
+    chk('BUILTIN ON: restart pending, host = ON', (res.get('on') or [])[:5], [0x46, 0x76, 0x00, 0xFF, 0x01])
+    chk('RAW accepted, host = RAWID', (res.get('raw') or [])[:5], [0x46, 0x77, 0x00, 0xFF, 0x0F])
+    for key, want in (('on_pa1', 254), ('raw_pa1', 127), ('dim_pa1', 9)):
+        vals = [res.get(f'{key}.{i}') for i in range(256)]
+        if any(not v for v in vals):
+            fails.append(f'LED {key}: samples missing')
+            continue
+        lit = sum(1 for v in vals if not (v[0] & 0x02))
+        chk(f'{key}: LED lit in n of 256 ISR periods', [lit], [want])
+        if any((v[0] & ~0x02) != 0x00 for v in vals):
+            fails.append(f'LED {key}: other IOA bits moved')
+    sd = res.get('status_dim') or []
+    chk('suspend: DIM running, host pattern kept, SUSPEND bit', [sd[3] if sd else -1, sd[4] if sd else -1,
+                                                                 (sd[6] if sd else 0) & 0x01], [0x07, 0x0F, 0x01])
+    chk('ECHO with the ISR running', res.get('echo'), [0x47, 0x79, 0x00, 9, 8, 7])
+    chk('GET_DESCRIPTOR with the ISR running', res.get('sudptr'), [0x00, 0x60])
+    chk('AUTO: host pattern dropped', (res.get('auto') or [])[:3] + (res.get('auto') or [0] * 5)[4:5],
+        [0x46, 0x7A, 0x00, 0xFF])
+
+    # ---- 500 (PID 0x0213): no LED, PA1 and Timer 2 untouched ----
+    s = base_session(d, ioa=0x02)
+    load_image_xram(s, d)
+    s.cmds.append('set memory rom 0x6a 0x13')
+    s.setx(0x6A, 0x13)
+    s.run_to_loop()
+    ep1_on(s, [0xF8, 0x80], 'probe', 23)
+    ep1_on(s, [0x46, 0x81, 1, 0, 0, 1], 'led', 4)
+    for i in range(50):
+        s.run_to_loop()
+    s.read('ioa', 'sfr', SFR['IOA'])
+    s.read('t2con', 'sfr', 0xC8)
+    s.read('ie', 'sfr', 0xA8)
+    res, out = s.go()
+    chk('500: probe without FEAT_LED', [(res.get('probe') or [0] * 23)[17]], [0x1F])
+    chk('500: LED op NOT_BUILT', (res.get('led') or [])[:3], [0x46, 0x81, 0x09])
+    chk('500: PA1 untouched', res.get('ioa'), [0x02])
+    chk('500: Timer 2 off', [(res.get('t2con') or [0xFF])[0], (res.get('ie') or [0xFF])[0] & 0x20], [0x00, 0x00])
+
+    # ---- 510 (0x0223) and 710 (0x0224) have the LED too ----
+    for pid_lo in (0x23, 0x24):
+        s = base_session(d, ioa=0x02)
+        load_image_xram(s, d)
+        s.cmds.append(f'set memory rom 0x6a {pid_lo:#x}')
+        s.setx(0x6A, pid_lo)
+        s.run_to_loop()
+        s.read('t2con', 'sfr', 0xC8)
+        ep1_on(s, [0x46, 0x82, 3, 0, 0], 'led', 3)
+        res, out = s.go()
+        chk(f'PID 02{pid_lo:02x}: Timer 2 on, LED op OK', (res.get('t2con') or []) + (res.get('led') or [])[2:3],
+            [0x04, 0x00])
+    return fails
+
+
+def pa3_cases(d, board):
+    """Owner 2026-12-18 (full): PA3 (FPGA I2C-block reset) goes high, driven, on
+    a USB bus reset and on SET_CONFIGURATION; never at the takeover and never
+    on SET_INTERFACE."""
+    fails = []
+    if board == 0:
+        # vendor boot state (before its `0c 01`): PA3 latch 0 and OEA.3 off
+        s = base_session(d, ioa=0x00, oea=0x02)
+    else:
+        s = Session(os.path.abspath(f'{d}/fx2fw.ihx'), f'{d}/fx2fw.map')
+        img = open(f'{d}/fx2fw.bin', 'rb').read()
+        for a in range(0x60, 0x1D0, 16):
+            s.setx(a, *img[a:a + 16])
+        s.setx(X['USBCS'], 0x80)
+        s.setx(X['EP1OUTCS'], 0x02)
+        s.setx(X['USBIRQ'], 0x00)
+    s.run_to_loop()
+    s.read('start_ioa', 'sfr', SFR['IOA'])
+    s.read('start_oea', 'sfr', SFR['OEA'])
+
+    def setup(pkt):
+        s.setx(X['EP0CS'], 0x00)
+        s.setx(X['SETUPDAT'], *pkt)
+        s.seti(s.sym['_usb_ev'], 0x01)
+        s.run_to_loop()
+        s.run_to_loop()
+
+    if board == 1:
+        ep1_on(s, [0x42, 0x20, 4, 0], 'low0', 10)   # Deluxe cold init holds PA3: lower it first
+        setup([0x00, 0x09, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00])  # configured (raises again)
+        ep1_on(s, [0x42, 0x21, 4, 0], 'low1', 10)
+    else:
+        setup([0x00, 0x09, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00])
+        ep1_on(s, [0x42, 0x21, 4, 0], 'low1', 10)
+    setup([0x01, 0x0B, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00])      # SET_INTERFACE 3
+    s.read('alt_ioa', 'sfr', SFR['IOA'])
+    setup([0x01, 0x0B, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00])      # SET_INTERFACE 0
+    s.read('alt0_ioa', 'sfr', SFR['IOA'])
+    setup([0x00, 0x09, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00])      # SET_CONFIGURATION
+    s.read('cfg_ioa', 'sfr', SFR['IOA'])
+    s.read('cfg_oea', 'sfr', SFR['OEA'])
+    ep1_on(s, [0x42, 0x22, 4, 0], 'low2', 10)
+    s.read('low_ioa', 'sfr', SFR['IOA'])
+    s.seti(s.sym['_usb_ev'], 0x02)                               # USB bus reset
+    s.run_to_loop()
+    s.run_to_loop()
+    s.read('ures_ioa', 'sfr', SFR['IOA'])
+    s.read('ures_oea', 'sfr', SFR['OEA'])
+    res, out = s.go()
+
+    def bit(key):
+        v = res.get(key)
+        return (v[0] >> 3) & 1 if v else -1
+    want = [0] if board == 0 else [1]                            # Deluxe: its cold init drives PA3 high
+    if [bit('start_ioa')] != want:
+        fails.append(f'PA3 at start-up: {bit("start_ioa")} (takeover must not move it; Deluxe cold init: 1)')
+    if board == 0 and bit('start_oea') != 0:
+        fails.append('OEA.3 changed at the takeover')
+    if bit('alt_ioa') != 0 or bit('alt0_ioa') != 0:
+        fails.append(f'PA3 moved on SET_INTERFACE: {bit("alt_ioa")} {bit("alt0_ioa")}')
+    if bit('cfg_ioa') != 1 or bit('cfg_oea') != 1:
+        fails.append(f'PA3 not driven high on SET_CONFIGURATION: IOA.3 {bit("cfg_ioa")} OEA.3 {bit("cfg_oea")}')
+    if bit('low_ioa') != 0:
+        fails.append('LINE fpga-blk low did not lower PA3')
+    if bit('ures_ioa') != 1 or bit('ures_oea') != 1:
+        fails.append(f'PA3 not driven high on a bus reset: IOA.3 {bit("ures_ioa")} OEA.3 {bit("ures_oea")}')
+    return fails
+
+
 def main():
     d, board, variant = sys.argv[1], int(sys.argv[2]), sys.argv[3]
     full = variant == 'full'
@@ -298,6 +510,7 @@ def main():
     ep1([0x41, 0x3B, 1, 1, 0x04, 0x04], 'pw_pd2', 10)
     ep1([0x42, 0x3C, 2, 0], 'line_prst0', 10)
     ep1([0x99, 0x3D], 'unknown', 3)
+    ep1([0x46, 0x3D, 3, 0, 0], 'led_status', 3)
     ep1([0x60], 'short', 3)
 
     # ---- SET_INTERFACE alt 3, then alt 1 (refused), then GET_INTERFACE ----
@@ -440,11 +653,13 @@ def main():
     expect('vendor op 01 -> UNKNOWN', res['vendorop'], [0x01, 0x35, 0x01])
     expect('info magic', res['info'][:7], [0x45, 0x36, 0x00] + [ord(c) for c in 'MCIB'])
     # usb flags (1.1): 500/700 HS + configured (takeover), power sense n/a;
-    # Deluxe HS, not configured yet, PC6 sense present and high (s51 reads SFR 0xA0 as 0xFF)
+    # Deluxe HS, not configured yet, PC6 VBUS sense present and high (s51 reads SFR 0xA0 as 0xFF)
     want_flags = 0x03 if board == 0 else 0x0D
     expect('probe usb flags', [p[13]], [want_flags])
     expect('INFO reply length 35', res['info_len'], [35])
     expect('unknown op', res['unknown'], [0x99, 0x3D, 0x01])
+    led_built = board == 0 and full
+    expect('LED op (1.2)', res['led_status'][:3], [0x46, 0x3D, 0x00 if led_built else 0x09])
     expect('short request', res['short'], [0x60, 0x00, 0x02])
     if full:
         expect('port read header', res['portread'][:3], [0x40, 0x37, 0x00])
@@ -498,8 +713,8 @@ def main():
         expect('FPGA_END header (CONF_DONE high in sim)', fe[:3], [0x62, 0x43, 0x00])
         expect('FPGA_END shifted 4', fe[11:15], [4, 0, 0, 0])
     if full:
-        expect('probe proto 1.1', p[7:9], [1, 1])
-        expect('probe features incl. IFCLK_AT_LOAD', [p[17]], [0x1F])
+        expect('probe proto 1.2', p[7:9], [1, 2])
+        expect('probe features incl. IFCLK_AT_LOAD (+ LED on the 700)', [p[17]], [0x3F if board == 0 else 0x1F])
         if board == 0:
             expect('IFCLK op refused while CONF_DONE high', res['ifclk_live'], [0x43, 0x44, 0x07, 0xA3])
             expect('IFCLK op refused after the load (CONF_DONE high)', res['ifclk_after'], [0x43, 0x55, 0x07, 0xE3])
@@ -542,10 +757,13 @@ def main():
     if board == 0:
         fails += startup_a0_case(d)
     if board == 0 and full:
+        fails += led_cases(d)
         fails += shadow_cases(d)
         fails += ifc_df_cases(d)
     if board == 1 and full:
         fails += deluxe_shadow_case(d)
+    if full:
+        fails += pa3_cases(d, board)
     name = f'{d.rstrip("/").split("/")[-1]}'
     if fails:
         for f in fails:
