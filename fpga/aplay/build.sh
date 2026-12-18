@@ -15,7 +15,7 @@ img=aplay
 [ "${1:-}" = "si" ] && img=aplay_si
 orb -m re bash -c "
 set -e
-Q=\$HOME/altera/11.0/quartus/bin
+Q='$repo/fpga/tools/quartus'
 rm -rf /tmp/$img && mkdir -p /tmp/$img/aplay /tmp/$img/common
 cp '$here'/aplay.v '$here'/aplay_video.v '$here'/aplay_audio.v '$here'/aplay_afifo.v '$here'/aplay.sdc '$here'/aplay.qsf '$here'/aplay.qpf /tmp/$img/aplay/
 for f in fx2_out_rd fx2_bus_arb rec_out pkt_in rec_fifo crc32_8 regs_common i2c_slave; do cp '$here'/../common/\$f.v /tmp/$img/aplay/; done
@@ -28,20 +28,20 @@ if [ $img != aplay ]; then
     printf 'set_output_delay -clock ifclk -max 9.2 [get_ports {fd[*]}]\nset_output_delay -clock ifclk -min 0 [get_ports {fd[*]}]\n' >> aplay.sdc
 fi
 if [ -n '${SEED:-}' ]; then sed -i '/-name SEED /d' $img.qsf; echo 'set_global_assignment -name SEED ${SEED:-}' >> $img.qsf; fi
-\$Q/quartus_map $img > build.log 2>&1 || { tail -40 build.log; exit 1; }
-\$Q/quartus_fit $img >> build.log 2>&1 || { tail -40 build.log; exit 1; }
-\$Q/quartus_asm $img >> build.log 2>&1 || { tail -40 build.log; exit 1; }
-\$Q/quartus_sta $img >> build.log 2>&1 || true
+\"\$Q\"/quartus_map $img > build.log 2>&1 || { tail -40 build.log; exit 1; }
+\"\$Q\"/quartus_fit $img >> build.log 2>&1 || { tail -40 build.log; exit 1; }
+\"\$Q\"/quartus_asm $img >> build.log 2>&1 || { tail -40 build.log; exit 1; }
+\"\$Q\"/quartus_sta $img >> build.log 2>&1 || true
 f=output_files/$img.rbf; [ -f \$f ] || f=$img.rbf
 mkdir -p '$here'/out
 cp \$f '$here'/out/
 cp output_files/*.rpt '$here'/out/ 2>/dev/null || cp *.rpt '$here'/out/ 2>/dev/null || true
 sed 's/-name ifclk -period 20.833/-name ifclk -period 33.333/' aplay.sdc > aplay30.sdc
 cp \$(ls output_files/$img.sta.rpt $img.sta.rpt 2>/dev/null | head -1) '$here'/out/$img.sta.rpt
-\$Q/quartus_sta $img --model=fast > staf.log 2>&1 || true
+\"\$Q\"/quartus_sta $img --model=fast > staf.log 2>&1 || true
 r=output_files/$img.sta.rpt; [ -f \$r ] || r=$img.sta.rpt
 cp \$r '$here'/out/${img}_fast.sta.rpt
-\$Q/quartus_sta $img --sdc=aplay30.sdc > sta30.log 2>&1 || true
+\"\$Q\"/quartus_sta $img --sdc=aplay30.sdc > sta30.log 2>&1 || true
 cp \$r '$here'/out/${img}30.sta.rpt
 cp build.log '$here'/out/$img.build.log
 "

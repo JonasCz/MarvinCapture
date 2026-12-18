@@ -11,7 +11,7 @@ variant=""
 seeds="$*"
 [ -n "$seeds" ] || { echo "usage: $0 [pu] SEED..."; exit 2; }
 orb -m re bash -c "
-Q=\$HOME/altera/11.0/quartus/bin
+Q='$repo/fpga/tools/quartus'
 for s in $seeds; do
  (
   d=/tmp/pinmon_seed$variant\$s; rm -rf \$d && mkdir -p \$d && cd \$d
@@ -19,7 +19,7 @@ for s in $seeds; do
   for f in crc32_8 rec_fifo pkt_in i2c_slave regs_common testsrc; do cp '$here'/../common/\$f.v .; done
   [ '$variant' = pu ] && { cp '$here'/pinmon_pullups.qsf .; echo 'source pinmon_pullups.qsf' >> pinmon.qsf; }
   sed -i '/-name SEED /d' pinmon.qsf; echo \"set_global_assignment -name SEED \$s\" >> pinmon.qsf
-  \$Q/quartus_map pinmon > map.log 2>&1 && \$Q/quartus_fit pinmon > fit.log 2>&1 && \$Q/quartus_asm pinmon > asm.log 2>&1 || { echo \"seed \$s: build failed\"; exit; }
+  \"\$Q\"/quartus_map pinmon > map.log 2>&1 && \"\$Q\"/quartus_fit pinmon > fit.log 2>&1 && \"\$Q\"/quartus_asm pinmon > asm.log 2>&1 || { echo \"seed \$s: build failed\"; exit; }
   f=output_files/pinmon.rbf; [ -f \$f ] || f=pinmon.rbf
   bad=\$(cd '$repo' && python3 -I scripts/re/solve_coded.py classify ~/fpga/dbx.json \$d/\$f | python3 -c '
 import re, sys

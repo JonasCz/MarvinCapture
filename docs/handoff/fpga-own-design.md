@@ -178,7 +178,8 @@ Measured [M] (FW3226 pin -> FPGA pin):
 ## 3. Loading an own design
 
 1. **Toolchain:** Quartus II 11.0 Web Edition (the last with Cyclone I) in the OrbStack VM `re`
-   (`~/altera/11.0/quartus/bin`, 32-bit, runs under qemu-i386; ~20 s per small compile). Setup notes in
+   (`~/altera/11.0/quartus/bin`, 32-bit x86 only), run under FEX-Emu through `fpga/tools/quartus/` (README
+   there; ~2x faster than qemu-i386, same bitstream; the dv image ~4 min). Setup notes in
    `fpga-pinout-re.md` section 12. Device EP1C3T144C8. Speed grade 8 matches the board part (EP1C3T144C8N).
 2. **Settings:** `source fpga/common/marvin700_pins.qsf` in the project's .qsf. It sets passive serial, no
    compression, an .rbf output, and unused pins as tri-stated inputs (the old Quartus default "output driving

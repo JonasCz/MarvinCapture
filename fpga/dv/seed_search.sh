@@ -12,7 +12,7 @@ seeds="$*"
 . "$here/pads.sh"
 nt="${DBG:-0}"
 orb -m re bash -c "
-Q=\$HOME/altera/11.0/quartus/bin
+Q='$repo/fpga/tools/quartus'
 for s in $seeds; do
  (
   d=/tmp/dv_seed${nt}_\$s; rm -rf \$d && mkdir -p \$d && cd \$d
@@ -20,7 +20,7 @@ for s in $seeds; do
   for f in pci_core pci_master pci_arb pci_target i2c_slave regs_common rec_fifo pkt_in crc32_8 testsrc; do cp '$here'/../common/\$f.v .; done
   [ $nt = 1 ] && echo 'set_parameter -name HAS_TRACE 1' >> dv.qsf
   sed -i '/-name SEED /d' dv.qsf; echo \"set_global_assignment -name SEED \$s\" >> dv.qsf
-  \$Q/quartus_map dv > map.log 2>&1 && \$Q/quartus_fit dv > fit.log 2>&1 && \$Q/quartus_asm dv > asm.log 2>&1 || { echo \"seed \$s: build failed\"; exit; }
+  \"\$Q\"/quartus_map dv > map.log 2>&1 && \"\$Q\"/quartus_fit dv > fit.log 2>&1 && \"\$Q\"/quartus_asm dv > asm.log 2>&1 || { echo \"seed \$s: build failed\"; exit; }
   f=output_files/dv.rbf; [ -f \$f ] || f=dv.rbf
   bad=\$(cd '$repo' && python3 -I scripts/re/solve_coded.py classify ~/fpga/dbx.json \$d/\$f | python3 -c '
 import re, sys

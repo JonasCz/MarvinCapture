@@ -10,17 +10,17 @@ repo="$(cd "$here/../.." && pwd)"
 img=pciprobe
 orb -m re bash -c "
 set -e
-Q=\$HOME/altera/11.0/quartus/bin
+Q='$repo/fpga/tools/quartus'
 d=/tmp/$img/$img
 rm -rf /tmp/$img && mkdir -p \$d
 cp '$here'/pciprobe.v '$here'/pciprobe.sdc '$here'/pciprobe.qsf '$here'/pciprobe.qpf \$d/
 for f in pci_core pci_master pci_arb pci_target i2c_slave regs_common; do cp '$here'/../common/\$f.v \$d/; done
 cd \$d
 if [ -n '${SEED:-}' ]; then sed -i '/-name SEED /d' $img.qsf; echo 'set_global_assignment -name SEED ${SEED:-}' >> $img.qsf; fi
-\$Q/quartus_map $img > build.log 2>&1 || { tail -40 build.log; exit 1; }
-\$Q/quartus_fit $img >> build.log 2>&1 || { tail -40 build.log; exit 1; }
-\$Q/quartus_asm $img >> build.log 2>&1 || { tail -40 build.log; exit 1; }
-\$Q/quartus_sta $img >> build.log 2>&1 || true
+\"\$Q\"/quartus_map $img > build.log 2>&1 || { tail -40 build.log; exit 1; }
+\"\$Q\"/quartus_fit $img >> build.log 2>&1 || { tail -40 build.log; exit 1; }
+\"\$Q\"/quartus_asm $img >> build.log 2>&1 || { tail -40 build.log; exit 1; }
+\"\$Q\"/quartus_sta $img >> build.log 2>&1 || true
 mkdir -p '$here'/out
 f=output_files/$img.rbf; [ -f \$f ] || f=$img.rbf
 cp \$f '$here'/out/

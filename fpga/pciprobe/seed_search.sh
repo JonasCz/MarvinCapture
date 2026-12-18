@@ -10,14 +10,14 @@ seeds="$*"
 [ -n "$seeds" ] || { echo "usage: $0 SEED..."; exit 2; }
 . "$here/pads.sh"
 orb -m re bash -c "
-Q=\$HOME/altera/11.0/quartus/bin
+Q='$repo/fpga/tools/quartus'
 for s in $seeds; do
  (
   d=/tmp/pciprobe_seed\$s; rm -rf \$d && mkdir -p \$d && cd \$d
   cp '$here'/pciprobe.v '$here'/pciprobe.sdc '$here'/pciprobe.qsf '$here'/pciprobe.qpf .
   for f in pci_core pci_master pci_arb pci_target i2c_slave regs_common; do cp '$here'/../common/\$f.v .; done
   sed -i '/-name SEED /d' pciprobe.qsf; echo \"set_global_assignment -name SEED \$s\" >> pciprobe.qsf
-  \$Q/quartus_map pciprobe > map.log 2>&1 && \$Q/quartus_fit pciprobe > fit.log 2>&1 && \$Q/quartus_asm pciprobe > asm.log 2>&1 || { echo \"seed \$s: build failed\"; exit; }
+  \"\$Q\"/quartus_map pciprobe > map.log 2>&1 && \"\$Q\"/quartus_fit pciprobe > fit.log 2>&1 && \"\$Q\"/quartus_asm pciprobe > asm.log 2>&1 || { echo \"seed \$s: build failed\"; exit; }
   f=output_files/pciprobe.rbf; [ -f \$f ] || f=pciprobe.rbf
   bad=\$(cd '$repo' && python3 -I scripts/re/solve_coded.py classify ~/fpga/dbx.json \$d/\$f | python3 -c '
 import re, sys
