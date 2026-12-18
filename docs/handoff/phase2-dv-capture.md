@@ -105,6 +105,8 @@ DBC of the next data block, so skipping them never looks like a break.
 (register 99 b0), takes and discards everything until the host restarts it (register 98 b0 = 0, 1),
 which it does only with the context stopped. The host starts the parser before the context and stops
 the context before the parser, so a mid-packet start never happens in normal operation.
+**Revision 4 (section 14):** a desync no longer stops the parser: it hunts for the next header of the
+stream and resyncs by itself; a bad trailer flags the packet just recorded (the next record is type 3).
 
 ### 3.1 Overhead (per 512-byte USB packet: 12 bytes = 2.34 %)
 
@@ -408,3 +410,83 @@ drove it with AV/C PLAY / STOP (ACCEPTED in 65-90 ms). Files: `08` raw, `10`-`12
   usb -7)` and the program exited (the Deluxe was root, `0xc000ffc1`); the 500's AV/C PLAY then got no answer
   (`09-pal`, 0 records). Not reproduced in the next session (two captures in a row fine, the 500 root then).
   playout.md "Hardware test results" has the same failure from its first session.
+
+## 14. Round-8 fixes: dv HDL revision 4 and the host (2026-12-18; no device in this session)
+
+**What the round-8 logs actually show:** the "~0.85 s of silence" after an overflow was not the FW3226:
+revision 3's parser desynced at the cut packet (its fill trailer has b31 clear) and then discarded
+everything until the tool's next **1 s** status poll restarted it (`16-pause5b.out`: 99 = 03 already at
+3.1 s, records 2.1-3.1 s = 1,046 = 0.14 s of data; ContextControl c0008411 all along). The context
+itself never stopped.
+
+**HDL (dv revision 4, `fpga/dv/dv_ir.v`; registers 03 / 22 = 04):**
+- A bad header (tcode, dataLength) or a bad trailer (xferStatus not "run, not dead": b31:29 = 100,
+  b27 = 0) makes the parser **hunt**: it discards quadlets until one is a header of the stream (tcode
+  0xA, the tag + channel of the last good header, dataLength 8-4087) and parses on from it; the trailer
+  slot is checked for such a header too (a packet cut without trailer). No host restart needed.
+- A bad trailer flags the packet just recorded: the next record is **type 3** (the host drops the
+  damaged packet's blocks) and full (its DBC break shows the loss). 99 b0 = hunting (live, was sticky);
+  **9b** = desync events (u8), read by the host as the overflow count.
+- Build (`fpga/dv/build.sh`, dv.qsf SEED 1; seeds 1, 5, 10, 12 lint-clean, 3 not, 11 / 13 did not route):
+  **2,876 / 2,910 LEs (99 %, 34 free; +25)**, 11 / 13 M4K, slack 8.02 / 0.82 ns at 30 MHz (Fmax 39.5 MHz),
+  lint PASS crc **f70c41d6**; promoted to `out/dv.rbf` (manifest sha256 4cd12769..., 78,422 bytes; only the
+  dv entry changed), revision 3 kept as `out/dv_rev3.rbf` (crc 0c5ee4a4).
+
+**Simulation** (`fpga/sim/pci_model.v` `ir_ovf_mode`: 1 = the hardware behaviour: the packet that
+overflows is cut, the rest of its payload and its trailer filled with `{0014, timeStamp}`, then
+`ir_ovf_silence` packets lost whole; extra fill quadlets after the trailer; 2 = cut, no fill, no
+trailer). `tb_dv_ir` adds three overflow runs and the bad-tcode case now expects a self-resync;
+`check_dv_ir.py` checks that every cut packet's record is followed by a type 3 full record with the
+right data (a packet swallowed by the hunt in mode 2 is allowed). Results (`run_dv.sh`, all variants
+pass, `run.sh` all pass):
+
+| Case | Result |
+|---|---|
+| cut + fill + fill trailer, 8 packets silence | 1 cut, 8 lost whole; 99 = 00 after, 9b +1; next record type 3, data exact |
+| cut + fill + trailer + 5 more fill quadlets | 1 cut, 1 lost; resynced, 9b +1, type 3 |
+| cut, no fill, no trailer | 1 cut, 1 lost, 1 packet swallowed by the hunt; resynced, type 3 |
+| bad tcode | resynced at the next header (99 b0 clear), 9b +1, next record full |
+| totals | 438 packets, 25 lost in the model FIFO, 3 cut, 428 records (4 type 3), 0 pkt_in drops, never dead |
+
+**Mutation check:** the same bench against revision 3's `dv_ir.v` reproduces the hardware symptom:
+99 = 03 stays after the first cut, 9b does not count, 413 of 684 expected records missing.
+
+**Host:**
+- `pin_dvrec`: type 3 un-places the previous record's DIF blocks (frame partial, `damaged_packets`);
+  a block at or before the last placed position starts a new frame; at a DBC break the true loss is
+  solved past the 8-bit DBC from the DIF positions (`packets_lost`, `frames_lost`, unique within
+  2.56 s PAL / 4.3 s NTSC; unresolved: the frame is closed anyway); `pin_dvrec_reset` delivers the open
+  frame. Test: frames 2-24 lost (6,550 packets PAL) resolve exactly, frame 2 not merged (the round-8
+  merges 377 + 399 etc.).
+- `pin_dvcap_wd` (pure, tested): restart on a desync lasting two 100 ms polls (revision 3: the first),
+  a dead context, or silence (data came, then 300 ms with no record and no packet; doubling), at most
+  one per 2 s and 20 in all. fw-dv-capture polls 99/9a/9b every 100 ms (was 1 s) and prints 9b steps.
+- Raw decoder: Q4 = packets cut and filled (`fill_packets`, `CUT+FILL at byte N`); `--raw` now takes
+  `--pause-ms`.
+- **Exit hang:** `pinnacle_fpkt_read_loop` returns within 2 x 1 s of a stop even when libusb never
+  completes a cancelled transfer (they are left behind, counted: `stuck_transfers`, `cancel_failed`);
+  the tool waits at most 5 s for the reader; Ctrl-C works (1st clean end, 2nd stops the reader too, 3rd
+  exits). The root cause (why the cancelled reads did not come back after an IR restart) is not known
+  without the device: the counters will show it.
+
+**Buffering / tolerance:** a host that reads nothing for T ms loses DV when T exceeds what is queued
+plus ~3.3 ms (simulated: FX2 4 KB 1.06 ms, image 4 KB to 2.14 ms, FW3226 4 KB to 3.26 ms). fw-dv-capture
+now queues **256 x 512 bytes per endpoint** (256 KB, ~70 ms of DV; was 64 = ~17 ms); `--pause-ms` keeps 4
+(~1.1 ms) so the stall test still bites. The core's default (`pinnacle_fpkt_read_loop`: 16 x 64 KB per
+endpoint) covers ~0.5 s. Measured in round 8 (4 reads queued): 1 ms pauses lossless; 5 and 20 ms pauses
+mostly lossless too (more slack than simulated; not explained: the FX2 or the FW3226 may hold more), with
+1-2 overflows per run. The summary now prints the reads queued and the longest time with none queued.
+
+**Hardware recheck** (500 with our fw, Deluxe running `MarvinPlayoutDV -d <Deluxe> pal60.dv`):
+
+```
+T=build/<dir>/MarvinFpgaTool
+$T fw-power cycle
+$T fw-dv-capture fpga/dv/out/dv.rbf --secs 3                       # loads rev 4: 20-23 = 44 56 04 01, 9b = 00
+$T fw-dv-capture --play --secs 30 --pause-ms 5 --out p5            # resyncs printed, 0 IR restarts, no merged frames
+$T fw-dv-capture --play --secs 30 --pause-ms 20 --out p20          # same; the tool exits with its summary
+$T fw-dv-capture --play --secs 5 --pause-ms 20 --raw ovf.txt       # an overflow raw (Q4: CUT+FILL), maybe 2-3 tries
+$T fw-dv-capture --play --secs 60 --out clean                      # 256 reads queued: lossless, RESULT OK
+```
+Compare each `.dv` per frame against the source as in round 8: expected one partial frame (6 blocks
+missing) per event plus the frames whose packets the FW3226 lost, no foreign blocks, no merges.

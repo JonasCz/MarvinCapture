@@ -164,7 +164,7 @@ int main(void)
     CHECK(!pinnacle_model_can_output(0x9999, PINNACLE_OUT_DV), "unknown pid DV");
 
     pin_device_info_t d[4] = {
-        dev("usb:2-1", 0x0223, PIN_DEV_READY, "00000000AAAAAAAA"),
+        dev("usb:2-1", 0x0223, PIN_DEV_READY, "AAAAAAAA00000000"),
         dev("usb:2-2", 0x0223, PIN_DEV_IN_USE, "00000000BBBBBBBB"),
         dev("usb:3-1", 0x0212, PIN_DEV_IN_USE, "00000000CCCCCCCC"),
         dev("usb:3-2", 0x0224, PIN_DEV_READY, ""),
@@ -197,11 +197,11 @@ int main(void)
           strstr(err, "usb:9-9") && strstr(err, "--list-devices"), "unknown id: %s", err);
 
     /* a serial, any letter case */
-    CHECK(pin_devsel_pick(d, 4, PINNACLE_OUT_DV, "00000000aaaaaaaa", &idx, err, sizeof(err)) == 0 && idx == 0,
+    CHECK(pin_devsel_pick(d, 4, PINNACLE_OUT_DV, "aaaaaaaa00000000", &idx, err, sizeof(err)) == 0 && idx == 0,
           "serial lower case");
     CHECK(pin_devsel_pick(d, 4, PINNACLE_OUT_DV, "...2863311530", &idx, err, sizeof(err)) == 0 && idx == 0,
           "serial as on the label");
-    CHECK(pin_devsel_pick(d, 4, PINNACLE_OUT_ANALOG, "00000000AAAAAAAA", &idx, err, sizeof(err)) != 0 &&
+    CHECK(pin_devsel_pick(d, 4, PINNACLE_OUT_ANALOG, "AAAAAAAA00000000", &idx, err, sizeof(err)) != 0 &&
           strstr(err, "cannot do"), "serial of an incapable unit");
     CHECK(pin_devsel_pick(d, 4, PINNACLE_OUT_DV, "0123456789ABCDEF", &idx, err, sizeof(err)) != 0 &&
           strstr(err, "serial") && strstr(err, "did not tell"), "unknown serial, one unit unknown: %s", err);
@@ -214,10 +214,17 @@ int main(void)
         char b[64];
         pin_devsel_serial_text("00308d1203ad82fb", b, sizeof(b));
         CHECK(!strcmp(b, "...61702907"), "500-USB label serial: %s", b);
+        /* as real devices enumerate it: stored (EEPROM) byte order, low byte first */
+        pin_devsel_serial_text("FB82AD03128D3000", b, sizeof(b));
+        CHECK(!strcmp(b, "...61702907"), "500-USB, stored order: %s", b);
+        pin_devsel_serial_text("36959603128D3000", b, sizeof(b));
+        CHECK(!strcmp(b, "...60200246"), "700-USB, stored order: %s", b);
+        CHECK(pin_devsel_serial_matches("FB82AD03128D3000", "61702907") &&
+              pin_devsel_serial_matches("FB82AD03128D3000", "241000845161702907"), "stored order matches label");
         pin_devsel_serial_text("00308D1200000007", b, sizeof(b));
         CHECK(!strcmp(b, "...00000007"), "zero-padded: %s", b);
         pin_devsel_serial_text("ffff01010909a4a4", b, sizeof(b));
-        CHECK(!strcmp(b, "...151626916 (not unique)"), "Deluxe constant flagged: %s", b);
+        CHECK(!strcmp(b, "...16908287 (not unique)"), "Deluxe constant flagged: %s", b);
         CHECK(!pin_devsel_serial_unique("FFFF01010909A4A4") && pin_devsel_serial_unique("00308D1203AD82FB"),
               "unique");
         pin_devsel_serial_text("REPLAY", b, sizeof(b));
@@ -238,7 +245,7 @@ int main(void)
         CHECK(!pin_devsel_serial_matches(g, "61702908") && !pin_devsel_serial_matches(g, "161702907") &&
               !pin_devsel_serial_matches(g, "241000845161702908") && !pin_devsel_serial_matches("", "61702907") &&
               !pin_devsel_serial_matches(g, "usb:2-1"), "no match");
-        CHECK(pin_devsel_serial_matches("FFFF01010909A4A4", "151626916"), "Deluxe digits");
+        CHECK(pin_devsel_serial_matches("FFFF01010909A4A4", "16908287"), "Deluxe digits");
     }
 
     /* the table */

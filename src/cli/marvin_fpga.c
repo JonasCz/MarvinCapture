@@ -272,10 +272,12 @@ static void usage(void)
 "                 --play: AV/C PLAY after the start, STOP at the end. Stream 1 -> pin_dvrec -> PATH.dv\n"
 "                 (whole DIF frames, as the app's raw DV sink) / PATH.m2t (188-byte TS packets); a status\n"
 "                 line a second, then the summary: frames, DBC breaks (1394 side) vs USB loss, empty packets\n"
-"                 skipped, framing overhead, throughput. --pause-ms N: the USB reads pause N ms once a\n"
-"                 second (stall test; 4 transfers queued unless --transfers). --raw FILE: the image's raw\n"
-"                 IR mode instead (register 98 b2; --secs default 0.2): every FW3226 write quadlet to FILE\n"
-"                 and decoded (header / trailer layout, byte order, event codes; --dump N packets shown)\n"
+"                 skipped, framing overhead, throughput. IR restarted by itself (bounded) on a lasting\n"
+"                 desync or a silent context. Reads queued: 256 x 512 bytes per endpoint (~70 ms of DV).\n"
+"                 --pause-ms N: the USB reads pause N ms once a second (stall test; 4 transfers queued\n"
+"                 unless --transfers). --raw FILE: the image's raw IR mode instead (register 98 b2; --secs\n"
+"                 default 0.2; with --pause-ms: an overflow dumped raw): every FW3226 write quadlet to FILE\n"
+"                 and decoded (header / trailer layout, byte order, event codes, overflow fill; --dump N)\n"
 "  dv-raw FILE [--dump N]  offline: decode a fw-dv-capture --raw dump\n"
 "  fw-script FILE fw-* commands, one per line, in one process (no PA3 / image reset in between): fw-1394\n"
 "                 lines share one link; `sleep MS` serves the bus while it is up; a line ending in ' !' goes\n"
@@ -310,6 +312,31 @@ static void usage(void)
 }
 
 /* ------------------------------------------------------------------ argument helpers */
+
+/* The serial as on the box label ("...61702907": the IEEE GUID's low word in decimal; owner's rule,
+ * pin_devsel_serial_text) from the GUID in IEEE order (hi = 00308d12, lo = 03ad82fb on the 500). */
+static const char *sn_ieee(uint32_t hi, uint32_t lo, char *buf, size_t cap)
+{
+    char hex[17];
+    snprintf(hex, sizeof(hex), "%08X%08X", (unsigned)hi, (unsigned)lo);
+    pin_devsel_serial_text(hex, buf, cap);
+    return buf;
+}
+
+/* ... from the 8 GUID bytes as stored / read from the FX2 (EUI-64 least significant byte first:
+ * fb 82 ad 03 12 8d 30 00 on the 500); the Deluxe's shared constant gets " (not unique)" */
+static const char *sn_stored(const uint8_t g[8], char *buf, size_t cap)
+{
+    char hex[17];
+    snprintf(hex, sizeof(hex), "%02X%02X%02X%02X%02X%02X%02X%02X", g[0], g[1], g[2], g[3], g[4], g[5], g[6], g[7]);
+    sn_ieee((uint32_t)g[7] << 24 | (uint32_t)g[6] << 16 | (uint32_t)g[5] << 8 | g[4],
+            (uint32_t)g[3] << 24 | (uint32_t)g[2] << 16 | (uint32_t)g[1] << 8 | g[0], buf, cap);
+    if (!pin_devsel_serial_unique(hex)) {
+        size_t n = strlen(buf);
+        snprintf(buf + n, cap > n ? cap - n : 0, " (not unique)");
+    }
+    return buf;
+}
 
 static int parse_hex(const char *s, unsigned max, unsigned *v)
 {
@@ -900,12 +927,17 @@ typedef struct {
     pinnacle_fpkt_loop_cfg_t cfg;
     pinnacle_fpkt_loop_stats_t stats;
     pinnacle_status_t st;
+    volatile int done;          /* the read loop returned (the thread can be joined at once) */
 } usb_arg_t;
 
 static void *usb_main(void *arg)
 {
     usb_arg_t *u = arg;
     u->st = pinnacle_fpkt_read_loop(&u->d->f, &u->cfg, on_data, u->c, &g_stop, &u->stats);
+    if (u->stats.stuck_transfers || u->stats.cancel_failed)
+        fprintf(stderr, "USB reader: %u transfer(s) never completed after their cancellation, %u cancel error(s)\n",
+                u->stats.stuck_transfers, u->stats.cancel_failed);
+    u->done = 1;
     return NULL;
 }
 
@@ -3070,8 +3102,9 @@ static int fw_takeover(devctx_t *d, const opts_t *o, int compare_only)
         printf("Before: our firmware already runs\n");
     if (r.stage >= PINNACLE_FX2FW_STAGE_GUID && to.read_guid && (r.vendor_before || r.ours_before) &&
         (r.guid_ok || r.vendor_before))
-        printf("GUID: %s%02x%02x%02x%02x%02x%02x%02x%02x%s\n", r.guid_ok ? "" : "(none: not stashed) ", r.guid[0],
+        printf("GUID: %s%02x%02x%02x%02x%02x%02x%02x%02x (S/N %s)%s\n", r.guid_ok ? "" : "(none: not stashed) ", r.guid[0],
                r.guid[1], r.guid[2], r.guid[3], r.guid[4], r.guid[5], r.guid[6], r.guid[7],
+               sn_stored(r.guid, (char[48]){ 0 }, 48),
                r.guid_src == PINNACLE_FX2FW_GUID_FROM_INFO ? " (from the running firmware's info block)"
                : r.guid_src == PINNACLE_FX2FW_GUID_FROM_VENDOR ? " (from the vendor firmware)" : "");
     if (r.stage >= PINNACLE_FX2FW_STAGE_DESCRIPTORS && r.live_pid) {
@@ -3685,7 +3718,10 @@ typedef struct {
     /* main thread */
     int is_raw, ntsc, coder_on;
     int coder_reg;              /* register 2a as written, -1 = not yet */
+    int coder_ph;               /* the Y / C phase 2a was written for, -1 = unknown (Y taken as the 1st byte) */
     double coder_t;
+    uint64_t clk_used;          /* raw CLK records counted when the lane bit was last rewritten */
+    unsigned lane_rewrites, lane_held;  /* phase changes followed (one per CLK event) / not followed (no CLK) */
     pin_acapout_stall_t stall;  /* no records for 300 ms */
 } acapcap_t;
 
@@ -3805,17 +3841,38 @@ static int ac_poll(devctx_t *d, sctx_t *c, double t, int second)
         }
     }
     if (x->is_raw && x->coder_on) {
-        int want = x->coder_reg;
-        if (ph >= 0)
+        /* 2a's lane bit (b3) follows the Y / C phase: set once it is known (or after 0.5 s without it);
+         * later the phase can only change after a CLK record (HDL rev 4: the LLC side restarted), so a
+         * change is followed at most once per CLK event (no oscillation on a misread) */
+        int want = x->coder_reg, wph = x->coder_ph, rewrite = 0;
+        uint64_t clk = s.raw_line_flag[7];
+        if (ph >= 0 && (x->coder_reg < 0 || x->coder_ph < 0)) {
             want = (int)pin_acap_coder_reg(3, x->ntsc, ph);
-        else if (x->coder_reg < 0 && t >= 0.5)
+            wph = ph;
+        } else if (ph >= 0 && ph != x->coder_ph) {
+            if (clk > x->clk_used) {
+                want = (int)pin_acap_coder_reg(3, x->ntsc, ph);
+                wph = ph;
+                rewrite = 1;
+            } else if (x->lane_held++ == 0) {
+                printf("%6.2f s  Y / C phase changed without a CLK record: lane bit kept\n", t);
+            }
+        } else if (x->coder_reg < 0 && t >= 0.5) {
             want = (int)pin_acap_coder_reg(3, x->ntsc, -1);
-        if (want != x->coder_reg) {
+            wph = -1;
+        }
+        if (want != x->coder_reg || rewrite) {
             if (ac_wr(d, 0x2a, (uint8_t)want) == 0) {
-                printf("%6.2f s  coder on: register 2a = %02x (Y / C phase %s)\n", t, want,
-                       ph < 0 ? "unknown: Y taken as the 1st byte" : ph ? "Y 2nd byte on VPO" : "Y 1st byte on VPO");
+                printf("%6.2f s  coder %s: register 2a = %02x (Y / C phase %s)%s\n", t, x->coder_reg < 0 ? "on" : "lane",
+                       want, wph < 0 ? "unknown: Y taken as the 1st byte" : wph ? "Y 2nd byte on VPO" : "Y 1st byte on VPO",
+                       rewrite ? " after a CLK record" : "");
                 x->coder_reg = want;
+                x->coder_ph = wph;
                 x->coder_t = t;
+                if (rewrite) {
+                    x->clk_used = clk;
+                    x->lane_rewrites++;
+                }
             }
         }
     }
@@ -4003,6 +4060,7 @@ static int fw_acap_capture(devctx_t *d, pinnacle_fx2fw_t *c, opts_t *o)
     x->ntsc = ntsc;
     x->coder_on = coder_on;
     x->coder_reg = -1;
+    x->coder_ph = -1;
     pin_acapout_stall_init(&x->stall, 300);
     pin_acap_config_t pc;
     if (ntsc)
@@ -4078,8 +4136,9 @@ static int fw_acap_capture(devctx_t *d, pinnacle_fx2fw_t *c, opts_t *o)
     code = run_stream(d, &so, &sc, PIN_FPKT_CTRL_STREAMS, &bad, ac_poll);
     up_ok = up_ok && rs_rd(d, 0x14, up1, 4) == 0;
     uint64_t up_t1 = mono_ms();
-    uint8_t cdcmax = 0;
+    uint8_t cdcmax = 0, pll35 = 0;
     int cdc_ok = rs_rd(d, 0x34, &cdcmax, 1) == 0;
+    int pll_ok = rs_rd(d, 0x35, &pll35, 1) == 0;
     ac_wr(d, 0x2a, 0);
     if (sc.p) {
         /* the stream ended in run_stream (pin_fpkt flushed): close the frame and the audio */
@@ -4133,23 +4192,31 @@ static int fw_acap_capture(devctx_t *d, pinnacle_fx2fw_t *c, opts_t *o)
             if (x->coder_reg >= 0)
                 printf("%02x from %.2f s", x->coder_reg, x->coder_t);
             printf("\n");
+            if (x->lane_rewrites || x->lane_held)
+                printf("  lane bit (2a b3) rewritten %u time(s) after a CLK record; %u phase change(s) without one not "
+                       "followed\n", x->lane_rewrites, x->lane_held);
             if (s->audio_samples)
                 printf("  LLC pairs per audio sample %.4f (nominal 281.25; %llu records x %u pairs)\n",
                        (double)s->raw_next * pc.raw_pairs / (double)s->audio_samples,
                        (unsigned long long)s->raw_next, pc.raw_pairs);
-            printf("  line flags: %llu records; SHORT %llu, LONG %llu, STRAY %llu, TIMEOUT %llu, LOST %llu, other %llu\n",
+            printf("  line flags: %llu records; SHORT %llu, LONG %llu, STRAY %llu, SLIP %llu (slip guard), TIMEOUT %llu, "
+                   "LOST %llu, CLK %llu (time base restarted), other %llu\n",
                    (unsigned long long)s->raw_flagged, (unsigned long long)s->raw_line_flag[0],
                    (unsigned long long)s->raw_line_flag[1], (unsigned long long)s->raw_line_flag[2],
-                   (unsigned long long)s->raw_line_flag[5], (unsigned long long)s->raw_line_flag[6],
-                   (unsigned long long)(s->raw_line_flag[3] + s->raw_line_flag[4] + s->raw_line_flag[7]));
+                   (unsigned long long)s->raw_line_flag[3], (unsigned long long)s->raw_line_flag[5],
+                   (unsigned long long)s->raw_line_flag[6], (unsigned long long)s->raw_line_flag[7],
+                   (unsigned long long)s->raw_line_flag[4]);
         }
         if (!is_raw)
             printf("  line flags (lines with video): SHORT %llu, LONG %llu (%llu used truncated), NOEAV %llu, PROT %llu, "
-                   "FVCHG %llu, TIMEOUT %llu, LOST %llu\n", (unsigned long long)s->line_flag[0],
+                   "FVCHG %llu, TIMEOUT %llu, LOST %llu, CLK %llu (time base restarted)\n", (unsigned long long)s->line_flag[0],
                    (unsigned long long)s->line_flag[1], (unsigned long long)s->lines_truncated,
                    (unsigned long long)s->line_flag[2], (unsigned long long)s->line_flag[3],
                    (unsigned long long)s->line_flag[4], (unsigned long long)s->line_flag[5],
-                   (unsigned long long)s->line_flag[6]);
+                   (unsigned long long)s->line_flag[6], (unsigned long long)s->line_flag[7]);
+        if (pll_ok && d->f.revision >= 4)
+            printf("PLL1 (register 35 = %02x): %u lock drop(s)%s, %u LLC-side restart(s)%s\n", pll35, pll35 & 0x0f,
+                   (pll35 & 0x0f) == 15 ? " or more" : "", pll35 >> 4, pll35 ? "" : ": the LLC clock was clean all stream");
         if (up_ok && up_t1 > up_t0) {
             uint32_t a0 = up0[0] | up0[1] << 8 | up0[2] << 16 | (uint32_t)up0[3] << 24;
             uint32_t a1 = up1[0] | up1[1] << 8 | up1[2] << 16 | (uint32_t)up1[3] << 24;
@@ -4514,8 +4581,27 @@ static void f1394_stream_off(void)
     rs_wr(F.d, PIN_FPKT_REG_CTRL, 0);
     sleep_ms(50);
     g_stop = 1;
+    /* bounded: the read loop returns within ~2 s of the stop even with stuck transfers (pinnacle_fpkt
+     * PINNACLE_FPKT_CANCEL_MS); if it still has not, the thread is abandoned (the tool exits anyway) */
+    uint64_t tj = mono_ms();
+    while (!F.u.done && mono_ms() - tj < 5000)
+        sleep_ms(10);
+    if (!F.u.done) {
+        printf("fw-1394: the USB reader did not stop within 5 s: abandoned (stream statistics as far as known)\n");
+        pthread_detach(F.ut);
+        pthread_mutex_lock(&F.sc.mu);
+        F.last_stats = *pin_fpkt_stats(F.sc.p);
+        F.have_last_stats = 1;
+        pthread_mutex_unlock(&F.sc.mu);
+        F.streaming = 0;            /* F.sc.p stays allocated: the abandoned thread may still use it */
+        g_stop = stop;
+        return;
+    }
     pthread_join(F.ut, NULL);
     g_stop = stop;
+    if (F.u.stats.stuck_transfers)
+        printf("fw-1394: %u USB read(s) never completed after their cancellation (left behind)\n",
+               F.u.stats.stuck_transfers);
     pin_fpkt_flush(F.sc.p);
     F.last_stats = *pin_fpkt_stats(F.sc.p);
     F.have_last_stats = 1;
@@ -4606,7 +4692,9 @@ static int f1394_up(void)
     }
     F.up = 1;
     F.resets_seen = F.l.bus_resets;
-    printf("fw-1394: GUID %08x %08x (IEEE order; stored %08x%08x)%s\n", F.t.guid_hi, F.t.guid_lo, sh, sl,
+    char snb[48];
+    printf("fw-1394: GUID %08x %08x (S/N %s; IEEE order; stored %08x%08x)%s\n", F.t.guid_hi, F.t.guid_lo,
+           sn_ieee(F.t.guid_hi, F.t.guid_lo, snb, sizeof(snb)), sh, sl,
            F.t.guid_locked ? "" : ", published");
     if (F.t.guid_locked)
         printf("fw-1394: WARNING: the FW3226 keeps GUID %08x %08x from an earlier writer (ours: %08x %08x); "
@@ -4766,7 +4854,9 @@ static int f1394_cmd(const opts_t *o, const char **pos, int npos)
         for (unsigned i = 0; i < ok; i++)
             printf("%s%08x%s", i % 8 ? " " : "  ", q[i], i % 8 == 7 || i + 1 == ok ? "\n" : "");
         if (ok >= 5) {
-            printf("fw-1394: bus info block: GUID %08x %08x, node vendor id %06x\n", q[3], q[4], q[3] >> 8);
+            char snb[48];
+            printf("fw-1394: bus info block: GUID %08x %08x (S/N %s), node vendor id %06x\n", q[3], q[4],
+                   sn_ieee(q[3], q[4], snb, sizeof(snb)), q[3] >> 8);
             uint32_t exp[P1394_ROM_WORDS];
             unsigned eq = 0, cmp = ok < P1394_ROM_WORDS ? ok : P1394_ROM_WORDS;
             p1394_config_rom_build(exp, q[3], q[4], 0);
@@ -4837,7 +4927,16 @@ typedef struct {
 
 static dvcap_t *g_dvc;
 static volatile int g_dvc_stop;
-static void dvc_on_signal(int sig) { (void)sig; g_dvc_stop = 1; }
+/* Ctrl-C: 1st ends the capture cleanly (the bus stays served while IR, deck and plug are released);
+ * 2nd also stops the USB reader and every wait (g_stop); 3rd exits at once */
+static void dvc_on_signal(int sig)
+{
+    (void)sig;
+    if (g_dvc_stop >= 2)
+        _Exit(130);
+    if (g_dvc_stop++)
+        g_stop = 1;
+}
 
 static double dvc_t(const dvcap_t *x) { return (double)(mono_ms() - x->t0) / 1000.0; }
 
@@ -4902,11 +5001,17 @@ static void dvc_on_event(void *user, const pin_dvrec_event_t *ev)
                c->sid, c->dbc, r);
         break;
     case PIN_DVREC_EV_DBC_BREAK:
-        printf("%6.2f s  DBC break: %u data block(s) lost on the 1394 side (record %llu, DBC now %u)\n", dvc_t(x),
-               ev->blocks_lost, r, c->dbc);
+        if (ev->resolved)
+            printf("%6.2f s  DBC break: %llu packet(s) lost on the 1394 side (DBC +%u mod 256), %u whole frame(s) "
+                   "(record %llu, DBC now %u)\n", dvc_t(x), (unsigned long long)ev->packets_lost, ev->blocks_lost,
+                   ev->frames_lost, r, c->dbc);
+        else
+            printf("%6.2f s  DBC break: %u data block(s) lost on the 1394 side, mod 256 (record %llu, DBC now %u)\n",
+                   dvc_t(x), ev->blocks_lost, r, c->dbc);
         break;
     case PIN_DVREC_EV_BAD_STATUS:
-        printf("%6.2f s  record type 3: the previous packet had a bad xferStatus (record %llu)\n", dvc_t(x), r);
+        printf("%6.2f s  record type 3: the previous packet was bad (xferStatus / cut by an overflow): its blocks "
+               "dropped (record %llu)\n", dvc_t(x), r);
         break;
     case PIN_DVREC_EV_USB_LOSS:
         printf("%6.2f s  USB-side loss on stream 1: DBC unknown until the next full CIP\n", dvc_t(x));
@@ -4941,7 +5046,7 @@ static void dvc_raw_packet(void *user, const pin_dvcap_raw_packet_t *p)
 {
     dvcap_t *x = user;
     int odd = p->truncated || p->event != 0x11 || !p->run || p->header_swapped ||
-              (p->len > 8 && p->cip_rc != 0);
+              (p->len > 8 && p->cip_rc != 0) || p->fill_at >= 0;
     if (!p->truncated && p->index < x->dump) {
         pin_dvcap_raw_packet_print(stdout, p);
     } else if (odd && x->odd_printed < 12) {
@@ -5043,13 +5148,17 @@ static void dvc_bus_reset(uint16_t node, int connected)
         dvc_print_opcr("connection restored, oPCR[0]", cur);
 }
 
+#define DVC_TRANSFERS     256u   /* x 512 bytes per endpoint */
+#define DVC_POLL_MS       100u   /* parser status (99 / 9a / 9b) */
+
 static int fw_dv_capture(devctx_t *d, pinnacle_fx2fw_t *c, opts_t *o)
 {
     int code = EXIT_OK, raw = o->raw != NULL, started = 0, connected = 0, have_opcr = 0;
     double secs = o->have_secs ? o->secs : raw ? 0.2 : 10.0;
     uint16_t node = 0;
     uint32_t opcr = 0;
-    unsigned restarts = 0;
+    pin_dvcap_wd_t wd;
+    memset(&wd, 0, sizeof(wd));
     uint64_t t_start = 0, t_end = 0;
 
     /* 1. the image (manifest / lint gated in fw_args) */
@@ -5089,8 +5198,10 @@ static int fw_dv_capture(devctx_t *d, pinnacle_fx2fw_t *c, opts_t *o)
         F.stall_ms = o->pause_ms;
         F.stall_every_ms = 1000;
         F.transfers = o->have_transfers ? o->transfers : 4;   /* the queued reads would absorb a short pause */
-    } else if (o->have_transfers) {
-        F.transfers = o->transfers;
+    } else {
+        /* 256 x 512 bytes per endpoint = 256 KB queued: ~70 ms of DV before the image / FX2 / FW3226
+         * buffers (~3.3 ms more) start to fill; a read completes per packet, so latency stays low */
+        F.transfers = o->have_transfers ? o->transfers : DVC_TRANSFERS;
     }
     signal(SIGINT, dvc_on_signal);
     signal(SIGTERM, dvc_on_signal);
@@ -5170,8 +5281,19 @@ static int fw_dv_capture(devctx_t *d, pinnacle_fx2fw_t *c, opts_t *o)
     if (!raw && o->play && node)
         dvc_deck(node, PIN_DECK_CMD_PLAY, "PLAY");
 
-    /* 6. receive: serve the bus; a status line a second (parsed mode) */
-    uint64_t tl = mono_ms(), rec_l = 0, data_l = 0;
+    /* 6. receive: serve the bus; the parser's status every DVC_POLL_MS, a status line a second (parsed
+     * mode). Revision 4 resyncs by itself after a FW3226 IR FIFO overflow (9b counts it); the restart
+     * decision (a lasting desync, a dead or a silent context; bounded) is pin_dvcap_wd's. */
+    uint64_t tl = mono_ms(), tp = tl, rec_l = 0, data_l = 0;
+    pin_dvcap_wd_init(&wd, d->f.revision >= 4, tl);
+    {
+        pin_dvcap_wd_in_t w0;
+        memset(&w0, 0, sizeof(w0));
+        w0.now_ms = tl;
+        if (!raw)
+            w0.regs_ok = p1394_tunnel_ir_status3(&F.l, &w0.s99, &w0.p9a, &w0.r9b) == 0;
+        pin_dvcap_wd_poll(&wd, &w0, NULL);
+    }
     while (!g_dvc_stop && !g_stop && mono_ms() - t_start < (uint64_t)(secs * 1000)) {
         if (p1394_pump(&F.l, raw ? 5 : 20) < 0 && g_stop)
             break;
@@ -5185,44 +5307,63 @@ static int fw_dv_capture(devctx_t *d, pinnacle_fx2fw_t *c, opts_t *o)
             break;
         }
         uint64_t now = mono_ms();
-        if (raw || now - tl < 1000)
+        if (raw || now - tp < DVC_POLL_MS)
             continue;
+        tp = now;
         pthread_mutex_lock(&F.sc.mu);
         pin_dvrec_stats_t rs = *pin_dvrec_stats(x->rec);
         pin_fpkt_stream_stats_t s1 = pin_fpkt_stats(F.sc.p)->stream[PIN_FPKT_ST_ISO];
+        int had = x->last_ms != 0;
         pthread_mutex_unlock(&F.sc.mu);
-        uint8_t s99 = 0, p9a = 0;
-        uint32_t ctl = 0;
-        int sr = p1394_tunnel_ir_status(&F.l, &s99, &p9a);
-        int cr = p1394_reg_read(&F.l, P1394_OHCI_IR_CTX(F.t.cfg.ir_context) + P1394_OHCI_CTX_SET, &ctl);
-        double dt = (double)(now - tl) / 1000.0;
-        printf("%6.1f s  records %llu (%.0f / s), %.3f MB/s, frames %llu (partial %llu), TS %llu | DBC breaks %llu "
-               "(%llu blocks) | USB lost %llu, dropped %llu | 99 %02x 9a %02x, IR %08x\n",
-               (double)(now - t_start) / 1000.0, (unsigned long long)rs.records, (double)(rs.records - rec_l) / dt,
-               (double)(rs.data_bytes - data_l) / dt / 1e6, (unsigned long long)rs.frames,
-               (unsigned long long)rs.partial_frames, (unsigned long long)rs.ts_packets,
-               (unsigned long long)rs.dbc_breaks, (unsigned long long)rs.blocks_lost, (unsigned long long)s1.lost,
-               (unsigned long long)s1.dropped, s99, p9a, ctl);
-        fflush(stdout);
-        rec_l = rs.records;
-        data_l = rs.data_bytes;
-        tl = now;
-        if ((sr == 0 && (s99 & P1394_DV_IR_DESYNC)) ||
-            (cr == 0 && ((ctl & P1394_IR_CTX_DEAD) || !(ctl & P1394_IR_CTX_RUN)))) {
-            printf("fw-dv-capture: %s: IR restarted (stop the context, 98 = 0, 1, start)\n",
-                   (s99 & P1394_DV_IR_DESYNC) ? "parser desync (99 b0)" : "IR context dead / not running");
-            p1394_ir_stop(&F.l);
-            int rr = p1394_ir_start(&F.l, ch);
-            pthread_mutex_lock(&F.sc.mu);
-            pin_dvrec_reset(x->rec);
-            pthread_mutex_unlock(&F.sc.mu);
-            restarts++;
-            if (rr != 0) {
-                printf("fw-dv-capture: IR restart FAILED: ContextControl %08x\n", F.t.ir_ctl_read);
-                code = EXIT_DEVICE;
-                started = 0;
-                break;
-            }
+        pin_dvcap_wd_in_t wi;
+        memset(&wi, 0, sizeof(wi));
+        wi.now_ms = now;
+        wi.regs_ok = p1394_tunnel_ir_status3(&F.l, &wi.s99, &wi.p9a, &wi.r9b) == 0;
+        wi.records = rs.records;
+        wi.had_data = had;
+        int second = now - tl >= 1000;
+        if (second || pin_dvcap_wd_wants_ctl(&wd, &wi))
+            wi.ctl_ok = p1394_reg_read(&F.l, P1394_OHCI_IR_CTX(F.t.cfg.ir_context) + P1394_OHCI_CTX_SET, &wi.ctl) == 0;
+        int refused = 0;
+        int why = pin_dvcap_wd_poll(&wd, &wi, &refused);
+        if (wd.last_resyncs)
+            printf("%6.2f s  the image resynced %u time(s) (9b = %02x: a cut packet, FW3226 IR FIFO overflow; the damaged "
+                   "packet is flagged, the loss shows as a DBC break)\n", dvc_t(x), wd.last_resyncs, wi.r9b);
+        if (second) {
+            double dt = (double)(now - tl) / 1000.0;
+            printf("%6.1f s  records %llu (%.0f / s), %.3f MB/s, frames %llu (partial %llu, lost %llu), TS %llu | DBC "
+                   "breaks %llu (%llu blocks, %llu packets) | USB lost %llu, dropped %llu | 99 %02x 9a %02x 9b %02x, IR "
+                   "%08x\n", (double)(now - t_start) / 1000.0, (unsigned long long)rs.records,
+                   (double)(rs.records - rec_l) / dt, (double)(rs.data_bytes - data_l) / dt / 1e6,
+                   (unsigned long long)rs.frames, (unsigned long long)rs.partial_frames,
+                   (unsigned long long)rs.frames_lost, (unsigned long long)rs.ts_packets,
+                   (unsigned long long)rs.dbc_breaks, (unsigned long long)rs.blocks_lost,
+                   (unsigned long long)rs.packets_lost, (unsigned long long)s1.lost, (unsigned long long)s1.dropped,
+                   wi.s99, wi.p9a, wi.r9b, wi.ctl);
+            fflush(stdout);
+            rec_l = rs.records;
+            data_l = rs.data_bytes;
+            tl = now;
+        }
+        if (refused && (wd.refused == 1 || wd.restarts >= wd.max_restarts) && wd.refused <= 3)
+            printf("%6.2f s  IR restart due but not done (%s)\n", dvc_t(x), wd.restarts >= wd.max_restarts ?
+                   "the automatic restarts are used up" : "the last one was less than 2 s ago");
+        if (why == PIN_DVCAP_WD_NONE)
+            continue;
+        printf("%6.2f s  %s: IR restarted (stop the context, 98 = 0, 1, start)\n", dvc_t(x), pin_dvcap_wd_reason(why));
+        p1394_ir_stop(&F.l);
+        int rr = p1394_ir_start(&F.l, ch);
+        pthread_mutex_lock(&F.sc.mu);
+        pin_dvrec_reset(x->rec);   /* the open frame goes out (partial): never merged across the gap */
+        pthread_mutex_unlock(&F.sc.mu);
+        uint8_t p9a = 0, r9b = 0;
+        int ok = p1394_tunnel_ir_status3(&F.l, NULL, &p9a, &r9b) == 0;
+        pin_dvcap_wd_restarted(&wd, why, mono_ms(), ok, p9a, r9b);
+        if (rr != 0) {
+            printf("fw-dv-capture: IR restart FAILED: ContextControl %08x\n", F.t.ir_ctl_read);
+            code = EXIT_DEVICE;
+            started = 0;
+            break;
         }
     }
     t_end = mono_ms();
@@ -5278,6 +5419,8 @@ done:
     } else if (started || t_end) {
         pin_dvcap_sum_in_t in;
         memset(&in, 0, sizeof(in));
+        in.ir_resyncs = wd.resyncs;
+        in.ir_restarts = wd.restarts;
         in.secs = t_end > t_start ? (double)(t_end - t_start) / 1000.0 : 0;
         in.data_secs = x->last_ms > x->first_ms ? (double)(x->last_ms - x->first_ms) / 1000.0 : 0;
         in.rec = pin_dvrec_stats(x->rec);
@@ -5298,9 +5441,17 @@ done:
         if (o->pause_ms)
             printf("fw-dv-capture: forced read pauses: %llu x %u ms (%u x 512-byte reads stay queued: ~%.1f ms of "
                    "DV absorbed by them)\n", (unsigned long long)F.u.stats.stalls, o->pause_ms, F.u.cfg.transfers,
-                   F.u.cfg.transfers * 512.0 / 3.7e3);
-        if (restarts)
-            printf("fw-dv-capture: IR restarted %u time(s)\n", restarts);
+                   2.0 * F.u.cfg.transfers * 512.0 / 3.7e3);
+        if (wd.restarts || wd.refused)
+            printf("fw-dv-capture: IR restarted %u time(s) (%u desync, %u dead context, %u silent context; %u more due "
+                   "but held back: bounded)\n", wd.restarts, wd.restarts_desync, wd.restarts_dead, wd.restarts_silent,
+                   wd.refused);
+        if (wd.resyncs)
+            printf("fw-dv-capture: the image resynced by itself %llu time(s) (register 9b)\n",
+                   (unsigned long long)wd.resyncs);
+        printf("fw-dv-capture: USB reads queued: %u x 512 bytes per endpoint (~%.0f ms of DV); longest time with no "
+               "read queued: EP 0x82 %u ms, EP 0x86 %u ms\n", F.u.cfg.transfers, 2.0 * F.u.cfg.transfers * 512.0 / 3.7e3,
+               F.u.stats.max_queue_empty_ms[0], F.u.stats.max_queue_empty_ms[1]);
         if (x->base[0])
             printf("fw-dv-capture: written: %llu DV frame(s) (%llu bytes) to %s.dv, %llu bytes of TS to %s.m2t\n",
                    (unsigned long long)x->frames_written, (unsigned long long)x->dv_bytes, x->base,
@@ -5487,8 +5638,8 @@ static int fw_args(const char *cmd, opts_t *o, const char **pos, int npos, fw_ar
             fprintf(stderr, "error: fw-dv-capture selects alt 3 and lowers PA3 itself\n");
             return EXIT_USAGE;
         }
-        if (o->raw && (o->out || o->pause_ms)) {
-            fprintf(stderr, "error: --raw FILE is the raw IR dump: not with --out / --pause-ms\n");
+        if (o->raw && o->out) {
+            fprintf(stderr, "error: --raw FILE is the raw IR dump: not with --out\n");
             return EXIT_USAGE;
         }
         if (o->have_secs && (o->secs <= 0 || o->secs > 86400)) { fprintf(stderr, "error: --secs 0..86400\n"); return EXIT_USAGE; }
@@ -5580,8 +5731,9 @@ static int fw_exec(devctx_t *d, pinnacle_fx2fw_t *c, const char *cmd, opts_t *o,
                    ok ? "MCIB" : "not filled in", buf[FX2FW_INFO_OFF_VERSION], buf[FX2FW_INFO_OFF_FLAGS],
                    buf[FX2FW_INFO_OFF_CONFIG], buf[FX2FW_INFO_OFF_ALT]);
             const uint8_t *g = buf + FX2FW_INFO_OFF_GUID;
-            printf("GUID: %02x%02x%02x%02x%02x%02x%02x%02x, PID %04x\n", g[0], g[1], g[2], g[3], g[4], g[5], g[6],
-                   g[7], buf[FX2FW_INFO_OFF_PID] | buf[FX2FW_INFO_OFF_PID + 1] << 8);
+            char snb[48];
+            printf("GUID: %02x%02x%02x%02x%02x%02x%02x%02x (S/N %s), PID %04x\n", g[0], g[1], g[2], g[3], g[4], g[5],
+                   g[6], g[7], sn_stored(g, snb, sizeof(snb)), buf[FX2FW_INFO_OFF_PID] | buf[FX2FW_INFO_OFF_PID + 1] << 8);
         }
     } else if (!strcmp(cmd, "fw-echo")) {
         e = pinnacle_fx2fw_echo(c, bytes, nb, buf);

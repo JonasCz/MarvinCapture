@@ -6,7 +6,7 @@
 
 const pin_image_entry_t pin_images_manifest[] = {
     { "dv", PIN_IMAGE_FPGA, 0x1, "fpga/dv/out/dv.rbf", 78422u,
-      "4aa8f8f8a2a00c440c213bb9f32e6d07251db859eee8802aada28f2a48469e3d", 30, 1 },
+      "4cd127697b194b1bbef8e3310d1b455f803bea025436296186435753e14403ed", 30, 1 },
     { "acap", PIN_IMAGE_FPGA, 0x2, "fpga/acap/out/acap.rbf", 78422u,
       "258a81f16747b983d5c976c1bec354f14f9c54e8d556f1750473bc6277acdc22", 48, 0 },
     { "acap30", PIN_IMAGE_FPGA, 0x2, "fpga/acap/out/acap30.rbf", 78422u,

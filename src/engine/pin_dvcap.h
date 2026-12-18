@@ -56,6 +56,10 @@ typedef struct {
     /* pin_fpkt, stream 1 */
     uint64_t s1_packets, s1_lost, s1_dropped, s1_framing_errors, s1_records, s1_record_bytes, s1_pad_bytes;
     uint64_t usb_bytes;            /* bytes read on both endpoints, every stream */
+    /* the image and the host's IR handling */
+    uint64_t ir_resyncs;           /* the image's parser resynchronised at a packet boundary (dv register 9b,
+                                    * u8 deltas summed): FW3226 IR FIFO overflows / cut packets */
+    uint64_t ir_restarts;          /* the host restarted IR (a desync that did not resync, a silent context) */
 } pin_dvcap_sum_in_t;
 
 typedef struct {
@@ -71,6 +75,9 @@ typedef struct {
     /* loss: 1394 side = DBC breaks (data blocks; for DV one block = one packet), USB side =
      * stream-1 packets lost + records the FPGA dropped */
     uint64_t lost_1394_blocks, lost_usb_packets, lost_usb_records;
+    /* DV, resolved past the 8-bit DBC (pin_dvrec): packets and whole frames lost; breaks not resolved;
+     * packets dropped as damaged (type 3: cut by an overflow) */
+    uint64_t lost_1394_packets, lost_frames, breaks_unresolved, damaged_packets;
     int no_data;                   /* no record arrived at all (nothing lost: not a loss / damage result) */
     int clean;                     /* no loss, no desync-type damage (bad records, byte order, partial frames) */
 } pin_dvcap_sum_t;
@@ -80,10 +87,62 @@ void pin_dvcap_summary(const pin_dvcap_sum_in_t *in, int fmt, pin_dvcap_sum_t *o
 /* The summary as text lines ("fw-dv-capture: " prefixed). */
 void pin_dvcap_summary_print(FILE *fp, const pin_dvcap_sum_in_t *in, const pin_dvcap_sum_t *s);
 
+/* --- the IR watchdog (fw-dv-capture's restart decision) ---------------------------------------- */
+
+/* Fed once per poll (~100 ms) with the dv image's parser status and the stream state; says when the
+ * host should restart IR (stop the context, 98 = 0, 1, start; then pin_dvrec_reset). Hardware round 8:
+ * a FW3226 IR FIFO overflow desynced revision 3's parser until the host's next 1 s status poll (~0.9 s
+ * of tape lost each time). Revision 4 resyncs by itself (99 b0 only while it hunts, 9b counts); the host
+ * restarts only on a desync lasting two polls (revision 3: the first), a dead / stopped context, or a
+ * silent one (data came, then for silent_ms neither a record nor a packet (9a) while it runs; the wait
+ * doubles after each silent restart, up to 8 s: a source that really stopped sends nothing either).
+ * Bounded: one restart per gap_ms, max_restarts in all. */
+enum { PIN_DVCAP_WD_NONE = 0, PIN_DVCAP_WD_DESYNC, PIN_DVCAP_WD_DEAD, PIN_DVCAP_WD_SILENT };
+
+typedef struct {
+    /* configuration (pin_dvcap_wd_init: 300 / 2000 / 20) */
+    unsigned silent_ms0, gap_ms, max_restarts;
+    int self_resync;               /* image revision 4: the parser resyncs by itself, 9b exists */
+    /* counters */
+    unsigned restarts, restarts_desync, restarts_dead, restarts_silent, refused;
+    uint64_t resyncs;              /* 9b deltas */
+    unsigned last_resyncs;         /* resyncs counted by the last poll */
+    /* state */
+    unsigned silent_ms;
+    int have_regs, desync_polls;
+    uint8_t p9a, r9b;
+    uint64_t records, t_quiet, t_restart;
+} pin_dvcap_wd_t;
+
+typedef struct {
+    uint64_t now_ms;
+    int regs_ok;                   /* 99 / 9a / 9b read */
+    uint8_t s99, p9a, r9b;
+    uint64_t records;              /* pin_dvrec records so far */
+    int had_data;                  /* a record has arrived since IR start */
+    int ctl_ok;                    /* ContextControl read this poll */
+    uint32_t ctl;
+} pin_dvcap_wd_in_t;
+
+void pin_dvcap_wd_init(pin_dvcap_wd_t *w, int self_resync, uint64_t now_ms);
+
+/* One poll: PIN_DVCAP_WD_* (NONE, or the reason to restart now). *refused (may be NULL) = 1 when a
+ * restart was due but the bound held it back. Call pin_dvcap_wd_restarted() after the restart. */
+int pin_dvcap_wd_poll(pin_dvcap_wd_t *w, const pin_dvcap_wd_in_t *in, int *refused);
+
+/* After the restart: the new 9a / 9b values (regs_ok 0: unknown), the time. */
+void pin_dvcap_wd_restarted(pin_dvcap_wd_t *w, int why, uint64_t now_ms, int regs_ok, uint8_t p9a, uint8_t r9b);
+
+/* Whether a ContextControl read is wanted this poll (a desync or silence is pending). */
+int pin_dvcap_wd_wants_ctl(const pin_dvcap_wd_t *w, const pin_dvcap_wd_in_t *in);
+
+const char *pin_dvcap_wd_reason(int why);
+
 /* --- the raw IR mode decoder -------------------------------------------------------------------- */
 
 #define PIN_DVCAP_RAW_BUF      4096u      /* the raw buffer (region 2 + 0xF000) */
 #define PIN_DVCAP_RAW_MAX_LEN  4096u      /* longest dataLength taken as a header */
+#define PIN_DVCAP_FILL_RUN     4u         /* identical fill quadlets that mark a cut packet */
 
 /* One packet as the FW3226 wrote it (buffer-fill + isochHeader, OHCI 1.1 10.6). */
 typedef struct {
@@ -95,6 +154,13 @@ typedef struct {
     uint32_t trailer;              /* xferStatus 31:16 (ContextControl 15:0), timeStamp 15:0 */
     unsigned xfer_status, event, run, timestamp, cycle;   /* cycle = timeStamp 12:0 */
     int truncated;                 /* a gap cut the payload short (no trailer seen) */
+    /* FW3226 IR FIFO overflow fill (hardware round 8): a run of >= PIN_DVCAP_FILL_RUN identical payload
+     * quadlets that look like an xferStatus with run clear (b31 0, bits 30:21 0, event 20:16 != 0,
+     * e.g. 00144233 repeated): the packet was cut there and its tail filled. fill_at = payload byte
+     * offset of the run (-1 none), fill_quadlets its length, fill_value the quadlet. */
+    int fill_at;
+    unsigned fill_quadlets;
+    uint32_t fill_value;
     /* payload bytes as AD[7:0] first (wire order if the FW3226 does not swap), up to len */
     const uint8_t *payload;
     unsigned payload_len;
@@ -114,6 +180,9 @@ typedef struct {
     uint64_t cip_wire, cip_swapped, cip_bad;      /* data packets' CIP: ok as written / ok byte-reversed / neither */
     uint64_t dif_ok_wire, dif_ok_swapped;          /* DV: first DIF block ID valid as written / byte-reversed */
     uint64_t run_clear;            /* trailers without b31 (run) */
+    uint64_t fill_packets;         /* packets cut and filled (fill_at >= 0): FW3226 IR FIFO overflow */
+    uint64_t fill_quadlets;        /* fill quadlets in them */
+    uint32_t first_fill;           /* the first fill quadlet seen */
     uint64_t events[32];           /* xferStatus event codes */
     uint64_t dbc_breaks;           /* DBC not continuous across data packets (as written) */
     uint64_t cycle_jumps;          /* timeStamp cycle not +1 from the previous packet (mod 8000) */

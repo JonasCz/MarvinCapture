@@ -568,6 +568,50 @@ and, for araw, SLIP (b3) in the per-flag line summary (`raw_line_flag[3]` / `[7]
 the Y/C phase can change, so the 2a lane bit must follow `pin_acap_raw_phase` whenever it changes (not
 only once). Expect 3d = 0d / 0a and register 03 = 04.
 
+**Round 10 (2026-12-18, rev 4 on hardware: 500, fw 0.4, `fw-acap-capture`, Release build of 3e6005a plus a
+scratch patch printing registers 30 / 35 / 3d and every line-flag bit (`r10-diag-patch.diff`); raw output
+`build/hw-tests-2026-12-18-r10/`).** Source: the Deluxe (the 700's replacement): aplay bars + 1 kHz tone
+(our Deluxe firmware), then the vendor `MarvinPlayoutAnalog --loop` of the round-6 clip (QR test-disc
+capture). The images load as design 2 / 4 rev 4, 3d = 0d / 0a, IFCLK 48.01 MHz. "Codec reset" below =
+`fw-line codec-rst low`, 200 ms, `high` before the run.
+
+- **The PLL does not remove the glitch; it turns it into lock drops.** Each codec start puts the 500 in one
+  of two states (the round-6 "level set per codec reset"; it mostly survives new runs and CE pulses: four
+  runs in a row stayed bad, but it changed once between two runs without a codec reset, files 16 -> 18):
+  - **clean (most starts):** register 35 = 00, 0 CLK / SLIP / SHORT / LONG / LOST, CDC fill 3-8 (coded:
+    29-30). acap composite bars **70 s: 0 LONG** (1,009,009 video lines, 1751 / 1752 frames good,
+    3.0720 samples per line, 0 audio gaps); araw coder off **180 s: phase found once, never changed, 0 SLIP,
+    0 CLK**; araw coder on, real content, **180 s: 5,626,792 records, 0 flags, 0 lost, 3.034x**.
+  - **bad (after acap 4 of 13 codec resets, araw 5 of 9):** PLL1 loses lock, the LLC side restarts:
+    register 35 = 12 (1 restart, 2 drops) to ff (15+ / 15+), **~70-110 events per second** in the worst runs,
+    CDC FIFO 244-248 (full). Each event in araw: one SHORT record carrying 5-6 audio samples (taken as
+    malformed / lost by `pin_acap`), then the next record flagged CLK, a new Y / C phase (coder off: phase
+    set 1550 times in 30 s); with the coder on also **LOST on ~6 % of records** (361,912 in 180 s),
+    205,268 records without a reference, ratio 1.8-2.1x, audio 21 SOVF / 13,671 fill gaps. acap: SHORT
+    lines (739 in 30 s), field lengths up to 623 lines, 1169 malformed records, 505 SOVF, 603 of 752 slots
+    repeated. The record counter stays continuous; the CLK record is not in the per-flag counts (they count
+    accepted records only). Record pattern of a bad run: `09-araw-off-badstate-records.txt` (from
+    `09-araw-off-badstate.raw`, a `--raw` file for the bench).
+  - **The slip guard had nothing to do:** SLIP 0 in every run but one (1 in the worst bad run): between
+    restarts the PLL clock is clean, so the earlier one-byte slips are now lock losses (each > 8 IFCLK).
+    Whether the PLL's output during the short unlock was still usable (a longer lock filter instead of a
+    restart) is open; register 35's drops are ~2 x its restarts.
+- **Coder on, real content (clean state):** 8 s `--raw` replayed through `test_pin_acap --design 4`:
+  **249,846 coded records re-encoded bit-exact, 0 mismatches**, ratio **2.945x** (the round-6 golden
+  model on the same clip: 2.88x); 180 s run 3.03x (2.71 -> 3.04 as the clip loops). Bars from the Deluxe's
+  aplay: 3.58x. **No SHORT / LOST from the coder itself in any clean run**: the round-6 coder-on SHORT /
+  LOST were the same LLC disturbance. (A 6 s check on the free-running SAA7113 after the aplay hold had
+  ended: phase never found, 2a = 03 by default, 1.66x, 170,446 records still bit-exact.)
+- **Audio:** the tone source (1 kHz L, 2 kHz R through the vendor playout) arrives **L/R crossed** on the
+  500 (its L input carries 2 kHz, R 1 kHz; 64-66 dB separation): the cables are still swapped. Levels equal
+  within 0.2 dB.
+- **Host load:** one 180 s coder-off run lost 108 USB packets (16,425 records, 1,703+ FPGA drops) while the
+  Mac's load average was 18-35 (another job); clock counters unaffected. Not an image problem.
+- **Tool:** the IFCLK measurement reads 0.35 MHz on runs > 89 s (the 32-bit uptime counter wraps at
+  48 MHz; extend it with the status polls). Register 35 and the CLK / SLIP counts are still to be added to
+  the summary (scratch patch above).
+- Not done: the rev-3 A/B (no rev-3 `.rbf` kept; an `LLC_PLL = 0` build of rev 4 would serve).
+
 ## 13. Usage: `MarvinFpgaTool fw-acap-capture` (host side, 2026-12-18; not yet run on hardware)
 
 One process with our FX2 firmware (`fw-load --full` first): `src/cli/marvin_fpga.c` (`fw_acap_capture`),

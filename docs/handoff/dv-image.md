@@ -332,8 +332,9 @@ side:
 | Reg | R/W | Meaning |
 |---|---|---|
 | 98 | RW | IR parser: b0 on (0 = region-3 writes taken and discarded, parser reset), b1 forward the descriptor writebacks as events (debug), **b2 raw** (bring-up: the descriptors point at region 2 + 0xF000, so the FW3226's unparsed writes come back as events on stream 0, in order; parser off) |
-| 99 | R | b0 desync (header tcode not 0xA, dataLength 1-7 or > 4087, trailer b31 clear: restart = stop the context, 98 = 0, 1), b1 inside a packet, b2 the next record is full |
+| 99 | R | b0 desync (header tcode not 0xA, dataLength 1-7 or > 4087, trailer b31 clear: restart = stop the context, 98 = 0, 1; **revision 4: live, the parser hunts for the next header by itself, section 14**), b1 inside a packet, b2 the next record is full |
 | 9a | R | packets seen (header quadlets, empty ones included), u8 |
+| 9b | R | (revision 4) desync events: bad headers and bad trailers (FW3226 IR FIFO overflows), u8 |
 | 94 | R | queue capacity: 32 |
 | 07/08, 0e-0f, 12-13, 18-1b, 43-47, 54, 92-93 | R | 0 (LEAN) |
 
@@ -371,3 +372,15 @@ cycle`): 20-23 = 44 56 03 01, 94 = 20 (32-slot queue), 98-9a = 00 04 00, 3b = 00
 the tunnel works with the LEAN image (108 entries, 0 failed / grant timeouts; keep-alive reads keep the
 layer on); the IR context starts (c0008400) and stops cleanly with no source, 0 records, 0 faults. The
 two-box regression of round 4/5 with revision 3 (LEAN trims, slot queue, coarser keep-alive) is still open.
+
+## 14. HDL revision 4: the IR parser resyncs by itself (2026-12-18; details [phase2-dv-capture.md](phase2-dv-capture.md) section 14)
+
+Hardware round 8: when the FW3226's IR FIFO overflows it cuts a packet, fills the rest of its payload
+and its trailer with an xferStatus-like quadlet (`0014xxxx`, run clear); revision 3 desynced there and
+stayed so until the host's restart. Revision 4 (`dv_ir.v`): a bad header or a bad trailer (not b31:29 =
+100 with b27 = 0) makes the parser hunt for the next header with the stream's tag + channel (also in
+the trailer slot), the packet just recorded is flagged (next record type 3, full), 99 b0 is live (hunting),
+**9b counts the events**. Registers 03 / 22 = 04. Build: 2,876 / 2,910 LEs (99 %), slack 8.02 / 0.82 ns at 30 MHz, lint PASS crc f70c41d6, dv.qsf SEED 1;
+`out/dv.rbf` (manifest sha256 4cd12769...), revision 3 kept as `out/dv_rev3.rbf`. Simulated with a FW3226 overflow
+model (cut + fill + silence, extra fill, cut without trailer): no lasting desync, the damaged packet
+flagged, the loss a DBC break.

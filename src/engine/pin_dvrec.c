@@ -38,6 +38,12 @@ struct pin_dvrec {
     uint8_t filled[(MAX_BLOCKS + 7) / 8];
     unsigned nfilled;
     int frame_active, frame_header, frame_50;
+    int last_pos;                 /* the last placed block's position in the frame, -1 none */
+    int next_pos;                 /* DV: the frame position right after the last record's blocks, -1 unknown */
+    /* the blocks the last record placed in the current frame (taken out again on a type 3) */
+    unsigned undo[64], n_undo;
+    int undo_last_pos;
+    int have_prev_rec;            /* a record since the reset (type 3 refers to it) */
 };
 
 int pin_dvrec_cip_parse(const uint8_t b[8], pin_dvrec_cip_t *c)
@@ -76,12 +82,16 @@ int pin_dvrec_dif_index(const uint8_t *id, unsigned *seq)
     }
 }
 
-static void event(pin_dvrec_t *r, int kind, unsigned a, unsigned rtype, unsigned len)
+static void event_ex(pin_dvrec_t *r, int kind, unsigned a, unsigned rtype, unsigned len, uint64_t pl, unsigned fl,
+                     int resolved)
 {
     if (!r->cfg.on_event)
         return;
     pin_dvrec_event_t ev;
     memset(&ev, 0, sizeof(ev));
+    ev.packets_lost = pl;
+    ev.frames_lost = fl;
+    ev.resolved = resolved;
     ev.kind = kind;
     ev.cip = r->c;
     ev.blocks_lost = a;
@@ -89,6 +99,11 @@ static void event(pin_dvrec_t *r, int kind, unsigned a, unsigned rtype, unsigned
     ev.len = len;
     ev.record = r->rec;
     r->cfg.on_event(r->cfg.user, &ev);
+}
+
+static void event(pin_dvrec_t *r, int kind, unsigned a, unsigned rtype, unsigned len)
+{
+    event_ex(r, kind, a, rtype, len, 0, 0, 0);
 }
 
 /* --- DV frames ---------------------------------------------------------------------------------- */
@@ -113,6 +128,14 @@ static void frame_emit(pin_dvrec_t *r)
     r->frame_active = 0;
 }
 
+/* the frame in progress ends early (a loss / restart / position going backwards) */
+static void frame_close(pin_dvrec_t *r)
+{
+    if (r->frame_active && r->nfilled && r->nfilled < (r->frame_50 ? 12u : 10u) * PIN_DVREC_DIF_SEQ)
+        r->st.frame_splits++;
+    frame_emit(r);
+}
+
 static void frame_start(pin_dvrec_t *r, int header, int is50)
 {
     memset(r->frame, 0, sizeof(r->frame));
@@ -121,6 +144,50 @@ static void frame_start(pin_dvrec_t *r, int header, int is50)
     r->frame_active = 1;
     r->frame_header = header;
     r->frame_50 = is50;
+    r->last_pos = -1;
+    r->n_undo = 0;
+    r->undo_last_pos = -1;
+}
+
+/* The first valid DIF block of a DV record: its frame position minus its block index in the record
+ * (= where the record starts in the frame); -1 none. */
+static int dv_base(const uint8_t *d, unsigned n, int is50)
+{
+    unsigned nseq = is50 ? 12u : 10u;
+    for (unsigned o = 0, i = 0; o + PIN_DVREC_DIF_BLOCK <= n; o += PIN_DVREC_DIF_BLOCK, i++) {
+        unsigned seq;
+        int idx = pin_dvrec_dif_index(d + o, &seq);
+        if (idx < 0 || (d[o + 1] & 0x08) || seq >= nseq)
+            continue;
+        int b = (int)(seq * PIN_DVREC_DIF_SEQ) + idx - (int)i;
+        int nb = (int)(nseq * PIN_DVREC_DIF_SEQ);
+        return (b % nb + nb) % nb;
+    }
+    return -1;
+}
+
+/* The previous record was bad (type 3): its blocks out of the frame again. */
+static void undo_prev(pin_dvrec_t *r)
+{
+    r->st.damaged_packets++;
+    if (!r->frame_active) {
+        r->n_undo = 0;
+        return;
+    }
+    for (unsigned k = 0; k < r->n_undo; k++) {
+        unsigned pos = r->undo[k];
+        if (!(r->filled[pos / 8] & (1u << (pos % 8))))
+            continue;
+        memset(r->frame + pos * PIN_DVREC_DIF_BLOCK, 0, PIN_DVREC_DIF_BLOCK);
+        r->filled[pos / 8] &= (uint8_t)~(1u << (pos % 8));
+        r->nfilled--;
+        r->st.damaged_blocks++;
+        if (pos == 0)
+            r->frame_header = 0;
+    }
+    if (r->n_undo)
+        r->last_pos = r->undo_last_pos;
+    r->n_undo = 0;
 }
 
 static void dif_feed(pin_dvrec_t *r, const uint8_t *d, unsigned n)
@@ -148,13 +215,16 @@ static void dif_feed(pin_dvrec_t *r, const uint8_t *d, unsigned n)
             continue;
         }
         unsigned pos = seq * PIN_DVREC_DIF_SEQ + (unsigned)idx;
-        if (r->filled[pos / 8] & (1u << (pos % 8))) {   /* seen in this frame: the header was lost */
-            frame_emit(r);
+        if ((int)pos <= r->last_pos) {     /* not after the last block: a new frame (its header lost) */
+            frame_close(r);
             frame_start(r, 0, r->have_cip ? (r->c.fdf & 0x80) != 0 : r->frame_50);
         }
         memcpy(r->frame + pos * PIN_DVREC_DIF_BLOCK, b, PIN_DVREC_DIF_BLOCK);
         r->filled[pos / 8] |= (uint8_t)(1u << (pos % 8));
         r->nfilled++;
+        r->last_pos = (int)pos;
+        if (r->n_undo < 64)
+            r->undo[r->n_undo++] = pos;
     }
 }
 
@@ -185,6 +255,7 @@ pin_dvrec_t *pin_dvrec_new(const pin_dvrec_config_t *cfg)
         return NULL;
     if (cfg)
         r->cfg = *cfg;
+    r->last_pos = r->next_pos = r->undo_last_pos = -1;
     return r;
 }
 
@@ -195,10 +266,15 @@ void pin_dvrec_free(pin_dvrec_t *r)
 
 void pin_dvrec_reset(pin_dvrec_t *r)
 {
+    frame_close(r);
     r->have_cip = 0;
     r->dbc_known = 0;
     r->frame_active = 0;
     r->rec = 0;
+    r->last_pos = -1;
+    r->next_pos = -1;
+    r->n_undo = 0;
+    r->have_prev_rec = 0;
 }
 
 void pin_dvrec_loss(pin_dvrec_t *r)
@@ -234,6 +310,8 @@ void pin_dvrec_record(pin_dvrec_t *r, unsigned rtype, const uint8_t *p, unsigned
         r->st.full++;
         if (rtype == PIN_DVREC_REC_FULL_PREV_BAD) {
             r->st.full_prev_bad++;
+            if (r->have_prev_rec)
+                undo_prev(r);            /* the previous packet's blocks are not trusted */
             event(r, PIN_DVREC_EV_BAD_STATUS, 0, rtype, len);
         }
         pin_dvrec_cip_t c;
@@ -258,7 +336,40 @@ void pin_dvrec_record(pin_dvrec_t *r, unsigned rtype, const uint8_t *p, unsigned
             unsigned lost = (c.dbc - expect) & 0xffu;
             r->st.dbc_breaks++;
             r->st.blocks_lost += lost;
-            event(r, PIN_DVREC_EV_DBC_BREAK, lost, rtype, len);
+            uint64_t L = 0;
+            unsigned fl = 0;
+            int res = 0;
+            if (c.fmt == PIN_DVREC_FMT_DV && c.dbs == 120) {
+                /* DV: one packet = one data block = 6 DIF blocks; resolve the true count from the positions */
+                int is50 = (c.fdf & 0x80) != 0;
+                uint64_t nb = (is50 ? 12u : 10u) * PIN_DVREC_DIF_SEQ;
+                int pb = dv_base(p + 8, len - 8, is50);
+                if (r->next_pos >= 0 && pb >= 0) {
+                    for (uint64_t m = 0; m <= nb / 6; m++) {
+                        uint64_t l = lost + 256u * m;
+                        if (l && ((uint64_t)r->next_pos + 6u * l) % nb == (uint64_t)pb) {
+                            L = l;
+                            res = 1;
+                            break;
+                        }
+                    }
+                }
+                if (res) {
+                    uint64_t crossed = ((uint64_t)r->next_pos + 6u * L) / nb;
+                    if (crossed) {
+                        frame_close(r);
+                        fl = (unsigned)(crossed - 1);
+                    }
+                    r->st.packets_lost += L;
+                    r->st.frames_lost += fl;
+                } else {
+                    r->st.breaks_unresolved++;
+                    frame_close(r);      /* never merge across a loss of unknown size */
+                }
+            } else {
+                r->st.breaks_unresolved++;
+            }
+            event_ex(r, PIN_DVREC_EV_DBC_BREAK, lost, rtype, len, L, fl, res);
         }
         r->have_cip = 1;
         r->dbc_known = 1;
@@ -290,11 +401,24 @@ void pin_dvrec_record(pin_dvrec_t *r, unsigned rtype, const uint8_t *p, unsigned
     }
     if (r->cfg.on_packet)
         r->cfg.on_packet(r->cfg.user, r->have_cip ? &r->c : NULL, r->have_cip && r->dbc_known, data, n);
+    r->n_undo = 0;
+    r->undo_last_pos = r->last_pos;
     if (r->have_cip ? r->c.fmt == PIN_DVREC_FMT_MPEG2TS
-                    : (n % PIN_DVREC_SRC_PACKET == 0 && n >= PIN_DVREC_SRC_PACKET && data[4] == 0x47))
+                    : (n % PIN_DVREC_SRC_PACKET == 0 && n >= PIN_DVREC_SRC_PACKET && data[4] == 0x47)) {
         ts_feed(r, data, n);
-    else if (!r->have_cip || r->c.fmt == PIN_DVREC_FMT_DV)
+    } else if (!r->have_cip || r->c.fmt == PIN_DVREC_FMT_DV) {
+        int is50 = r->have_cip ? (r->c.fdf & 0x80) != 0 : r->frame_50;
+        int nb = (is50 ? 12 : 10) * PIN_DVREC_DIF_SEQ, k = (int)(n / PIN_DVREC_DIF_BLOCK);
+        int base = dv_base(data, n, is50);
         dif_feed(r, data, n);
+        if (base >= 0)
+            r->next_pos = base + k;
+        else if (r->next_pos >= 0)
+            r->next_pos += k;
+        if (r->next_pos > nb)
+            r->next_pos = -1;
+    }
+    r->have_prev_rec = 1;
     r->rec++;
 }
 

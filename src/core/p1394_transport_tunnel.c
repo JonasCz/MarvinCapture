@@ -1013,6 +1013,21 @@ int p1394_tunnel_ir_status(pinnacle_1394_t *l, uint8_t *status, uint8_t *packets
     return 0;
 }
 
+int p1394_tunnel_ir_status3(pinnacle_1394_t *l, uint8_t *status, uint8_t *packets, uint8_t *resyncs)
+{
+    p1394_tunnel_t *t = T(l);
+    uint8_t b[3];
+    if (!t->io.reg_read || img_read(t, P1394_DV_R_IR_STATUS, b, 3) != 0)
+        return -1;
+    if (status)
+        *status = b[0];
+    if (packets)
+        *packets = b[1];
+    if (resyncs)
+        *resyncs = b[2];
+    return 0;
+}
+
 const p1394_transport_ops_t p1394_tunnel_ops = {
     .name = "tunnel",
     .reg_write = tun_reg_write,

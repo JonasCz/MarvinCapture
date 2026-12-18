@@ -24,6 +24,13 @@
 //   status (xferStatus, resCount) to the descriptor after each packet. ir_ar_every = n: after every
 //   n packets also a 2-quadlet write into region 2 (AR-like traffic between the packets).
 //   A descriptor that is not INPUT_MORE / b = 3, or a branch with Z = 0, makes the context dead.
+//   FIFO overflow (ir_ovf_mode, hardware round 8): 0 = a packet that does not fit is lost whole;
+//   1 = as the FW3226 did on hardware: the packet that overflows is CUT (its header and the payload
+//   quadlets that fit are kept), the DMA writes the rest of its payload as a repeated fill quadlet
+//   {16'h0014, timeStamp} (xferStatus-like, run clear) and the same quadlet as the trailer, plus
+//   ir_ovf_extra more fill quadlets after it; then the next ir_ovf_silence packets are lost whole
+//   (counted in ir_lost); 2 = cut, no fill and no trailer (the next packet's header follows the cut
+//   payload at once). ir_cuts counts the cut packets.
 //   Master stub: dma_* job registers set by the bench; needs Command.BusMaster and GNT# (sampled),
 //   bursts n quadlets, honours disconnect / retry (restarts at the next address after an idle
 //   clock), master abort ends the job with dma_err. Parks on AD/C/BE# while GNT# is asserted on an
@@ -102,6 +109,9 @@ module fw3226_model #(
     reg [31:0] irq [0:1023];       // the 4 KB IR FIFO (quadlets: header + payload per packet)
     integer    irq_wp, irq_rp, irq_n, irq_pk, ir_lost, ir_done, ir_refetch, ir_ar_every, ir_ar_base;
     integer    ir_max_used, ir_dead_n;
+    integer    ir_ovf_mode, ir_ovf_extra, ir_ovf_silence, ir_cuts, ir_mute;
+    integer    irq_cut [0:1023];       // at a header's FIFO index: payload quadlets kept (-1 = whole)
+    reg [31:0] ir_out [0:1279];        // the quadlets the DMA writes for one packet
     reg [4:0]  ir_bad_evt;         // != 0: the next packet's trailer event code
     reg [31:0] ir_pay [0:1023];    // the bench's staging area for ir_rx
 
@@ -116,16 +126,27 @@ module fw3226_model #(
         ir_ctl = 0; ir_cmdptr = 0; ir_match = 0; irq_wp = 0; irq_rp = 0; irq_n = 0; irq_pk = 0;
         ir_lost = 0; ir_done = 0; ir_refetch = 0; ir_ar_every = 0; ir_ar_base = 32'h0102_8000;
         ir_bad_evt = 0; ir_max_used = 0; ir_dead_n = 0;
+        ir_ovf_mode = 0; ir_ovf_extra = 0; ir_ovf_silence = 0; ir_cuts = 0; ir_mute = 0;
     end
 
     // a received packet (header quadlet h, nq payload quadlets in ir_pay) into the IR FIFO
-    task ir_rx(input [31:0] h, input integer nq, output ok);
+    task ir_rx(input [31:0] h, input integer nq, output [1:0] ok);   // ok: 0 lost, 1 kept, 2 cut
         integer q;
         begin
             ok = 0;
             if (ir_ctl[15] && !ir_ctl[11]) begin
-                if (irq_n + 1 + nq > 1024) ir_lost = ir_lost + 1;
-                else begin
+                if (ir_mute > 0) begin ir_mute = ir_mute - 1; ir_lost = ir_lost + 1; end
+                else if (irq_n + 1 + nq > 1024 && (ir_ovf_mode == 0 || irq_n + 2 > 1024)) ir_lost = ir_lost + 1;
+                else if (irq_n + 1 + nq > 1024) begin
+                    // overflow: the packet is cut (ok = 2), the rest made by the DMA engine
+                    irq_cut[irq_wp] = 1023 - irq_n;
+                    irq[irq_wp] = h; irq_wp = (irq_wp + 1) % 1024;
+                    for (q = 0; q < 1023 - irq_n; q = q + 1) begin irq[irq_wp] = ir_pay[q]; irq_wp = (irq_wp + 1) % 1024; end
+                    irq_pk = irq_pk + 1; irq_n = 1024; ok = 2;
+                    ir_cuts = ir_cuts + 1; ir_mute = ir_ovf_silence;
+                    if (irq_n > ir_max_used) ir_max_used = irq_n;
+                end else begin
+                    irq_cut[irq_wp] = -1;
                     irq[irq_wp] = h; irq_wp = (irq_wp + 1) % 1024;
                     for (q = 0; q < nq; q = q + 1) begin irq[irq_wp] = ir_pay[q]; irq_wp = (irq_wp + 1) % 1024; end
                     irq_n = irq_n + 1 + nq; irq_pk = irq_pk + 1; ok = 1;
@@ -292,7 +313,7 @@ module fw3226_model #(
 
     // ------------------------------------------------------------ IR DMA engine (context 0)
     reg [31:0] ir_desc, ir_buf, ir_br, ir_d0;
-    integer    ir_req, ir_fill, ir_have, ir_nq, ir_k, ir_j, ir_npk;
+    integer    ir_req, ir_fill, ir_have, ir_nq, ir_k, ir_j, ir_npk, ir_kept, ir_tot, ir_q;
     reg [31:0] ir_hdr, ir_w;
     task ir_job(input wr, input [31:0] a, input integer n);    // one master job, wait for it
         begin
@@ -346,15 +367,26 @@ module fw3226_model #(
                 if (!ir_have || ir_refetch) ir_fetch(!ir_have || ir_refetch);
                 ir_hdr = irq[irq_rp];
                 ir_nq = (ir_hdr[31:16] + 3) / 4;
+                ir_kept = (irq_cut[irq_rp] < 0) ? ir_nq : irq_cut[irq_rp];
+                // the quadlets to write: header, payload, trailer; a cut packet as ir_ovf_mode says
+                ir_out[0] = ir_hdr;
+                for (ir_q = 0; ir_q < ir_kept; ir_q = ir_q + 1) ir_out[1 + ir_q] = irq[(irq_rp + 1 + ir_q) % 1024];
+                if (irq_cut[irq_rp] < 0) begin
+                    ir_out[ir_nq + 1] = {ir_ctl[15:0] | 16'h0400 | ((ir_bad_evt != 0) ? {11'd0, ir_bad_evt} : 16'h0011), ir_cyc[15:0]};
+                    ir_tot = ir_nq + 2;
+                end else if (ir_ovf_mode == 2) begin
+                    ir_tot = ir_kept + 1;
+                end else begin
+                    for (ir_q = ir_kept; ir_q < ir_nq + 1 + ir_ovf_extra; ir_q = ir_q + 1) ir_out[1 + ir_q] = {16'h0014, ir_cyc[15:0]};
+                    ir_tot = ir_nq + 2 + ir_ovf_extra;
+                end
                 ir_k = 0;                                  // quadlets of this packet written
-                while (ir_k < ir_nq + 2 && !ir_ctl[11]) begin
+                while (ir_k < ir_tot && !ir_ctl[11]) begin
                     if (ir_fill >= ir_req) ir_next;
                     // as many quadlets as fit in this buffer (at most 256 per job)
                     ir_j = 0;
-                    while (ir_k + ir_j < ir_nq + 2 && ir_fill + 4 * ir_j < ir_req && ir_j < 256) begin
-                        if (ir_k + ir_j <= ir_nq) ir_w = irq[(irq_rp + ir_k + ir_j) % 1024];
-                        else ir_w = {ir_ctl[15:0] | 16'h0400 | ((ir_bad_evt != 0) ? {11'd0, ir_bad_evt} : 16'h0011), ir_cyc[15:0]};
-                        dma_data[ir_j] = ir_w;
+                    while (ir_k + ir_j < ir_tot && ir_fill + 4 * ir_j < ir_req && ir_j < 256) begin
+                        dma_data[ir_j] = ir_out[ir_k + ir_j];
                         ir_j = ir_j + 1;
                     end
                     ir_job(1, ir_buf + ir_fill, ir_j);
@@ -362,7 +394,7 @@ module fw3226_model #(
                     ir_fill = ir_fill + 4 * ir_j; ir_k = ir_k + ir_j;
                 end
                 ir_bad_evt = 0;
-                irq_rp = (irq_rp + ir_nq + 1) % 1024; irq_n = irq_n - (ir_nq + 1); irq_pk = irq_pk - 1;
+                irq_rp = (irq_rp + ir_kept + 1) % 1024; irq_n = irq_n - (ir_kept + 1); irq_pk = irq_pk - 1;
                 ir_done = ir_done + 1; ir_npk = ir_npk + 1;
                 if (!ir_ctl[11]) ir_status(ir_req - ir_fill);
                 if (ir_ar_every > 0 && ir_npk % ir_ar_every == 0) begin

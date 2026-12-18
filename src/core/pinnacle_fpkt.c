@@ -332,6 +332,7 @@ struct loop {
     uint64_t stall_until, next_stall;
     const pinnacle_fpkt_loop_cfg_t *cfg;
     pinnacle_fpkt_loop_stats_t *stats;
+    pinnacle_fpkt_loop_stats_t dead_stats;   /* late completions after a stuck exit count here */
 };
 
 static void note_queue(loop_t *l, unsigned ep, uint64_t now)
@@ -404,25 +405,29 @@ pinnacle_status_t pinnacle_fpkt_read_loop(pinnacle_fpkt_t *f, const pinnacle_fpk
         stats = &local;
     memset(stats, 0, sizeof(*stats));
 
-    loop_t l;
-    memset(&l, 0, sizeof(l));
-    l.cb = cb;
-    l.user = user;
-    l.stop = stop;
-    l.cfg = &cfg;
-    l.stats = stats;
+    /* on the heap: a transfer that never completes keeps pointing at it (left behind on a stuck exit) */
+    loop_t *lp = calloc(1, sizeof(*lp));
+    if (!lp)
+        return PINNACLE_ERR_USB_TRANSFER;
+    lp->cb = cb;
+    lp->user = user;
+    lp->stop = stop;
+    lp->cfg = &cfg;
+    lp->stats = stats;
     unsigned neps = cfg.ep2_only ? 1 : 2, n = cfg.transfers * neps;
     xfer_t *xs = calloc(n, sizeof(*xs));
-    if (!xs)
+    if (!xs) {
+        free(lp);
         return PINNACLE_ERR_USB_TRANSFER;
+    }
     pinnacle_status_t st = PINNACLE_OK;
     uint64_t t0 = now_ms();
     if (cfg.stall_ms && cfg.stall_every_ms)
-        l.next_stall = t0 + cfg.stall_every_ms;
+        lp->next_stall = t0 + cfg.stall_every_ms;
     /* interleaved, so both endpoints get their first transfers at once */
     for (unsigned i = 0; i < n && st == PINNACLE_OK; i++) {
         xfer_t *x = &xs[i];
-        x->l = &l;
+        x->l = lp;
         x->ep = i % neps;
         unsigned char *buf = malloc(cfg.transfer_bytes);
         x->t = libusb_alloc_transfer(0);
@@ -437,43 +442,67 @@ pinnacle_status_t pinnacle_fpkt_read_loop(pinnacle_fpkt_t *f, const pinnacle_fpk
         if (submit(x) != 0)
             st = PINNACLE_ERR_USB_TRANSFER;
     }
-    uint64_t last_tick = t0;
-    int cancelled = 0;
+    uint64_t last_tick = t0, cancel_ms = 0;
+    int cancelled = 0, stuck = 0;
     for (;;) {
-        unsigned queued = l.queued[0] + l.queued[1];
-        int quitting = l.quit || (stop && *stop) || st != PINNACLE_OK;
+        unsigned queued = lp->queued[0] + lp->queued[1];
+        int quitting = lp->quit || (stop && *stop) || st != PINNACLE_OK;
         if (quitting && !cancelled) {
             for (unsigned i = 0; i < n; i++)
-                if (xs[i].queued)
-                    libusb_cancel_transfer(xs[i].t);
+                if (xs[i].queued && libusb_cancel_transfer(xs[i].t) != 0)
+                    stats->cancel_failed++;
             cancelled = 1;
+            cancel_ms = now_ms();
         }
         if (quitting && queued == 0)
             break;
+        /* Bounded exit (hardware round 8: after an IR restart the loop never saw its cancelled
+         * transfers complete, so it never returned and the caller hung in pthread_join): give the
+         * cancellations PINNACLE_FPKT_CANCEL_MS, then cancel again once and leave; transfers that
+         * never came back are leaked, not freed (libusb may still own them). */
+        if (quitting && now_ms() - cancel_ms >= PINNACLE_FPKT_CANCEL_MS) {
+            if (!stuck) {
+                for (unsigned i = 0; i < n; i++)
+                    if (xs[i].queued)
+                        libusb_cancel_transfer(xs[i].t);
+                stuck = 1;
+                cancel_ms = now_ms();
+                continue;
+            }
+            stats->stuck_transfers = queued;
+            pin_logf(PIN_LOG_ERROR, "fpkt: %u transfer(s) did not complete within %u ms of their cancellation: left "
+                     "behind\n", queued, 2 * PINNACLE_FPKT_CANCEL_MS);
+            for (unsigned i = 0; i < n; i++)
+                if (xs[i].queued) {
+                    xs[i].queued = 0;
+                    xs[i].t = NULL;   /* leaked on purpose */
+                }
+            break;
+        }
         uint64_t now = now_ms();
         /* forced stalls: start one when due; at its end, resubmit what was parked */
-        if (!quitting && l.next_stall && now >= l.next_stall && l.stall_until <= now) {
-            l.stall_until = now + cfg.stall_ms;
-            l.next_stall = now + cfg.stall_every_ms;
+        if (!quitting && lp->next_stall && now >= lp->next_stall && lp->stall_until <= now) {
+            lp->stall_until = now + cfg.stall_ms;
+            lp->next_stall = now + cfg.stall_every_ms;
             stats->stalls++;
         }
-        if (!quitting && l.stall_until && now >= l.stall_until) {
-            l.stall_until = 0;
+        if (!quitting && lp->stall_until && now >= lp->stall_until) {
+            lp->stall_until = 0;
             for (unsigned i = 0; i < n; i++)
                 if (xs[i].parked && submit(&xs[i]) != 0) {
-                    l.error = 1;
-                    l.quit = 1;
+                    lp->error = 1;
+                    lp->quit = 1;
                 }
-            note_queue(&l, 0, now);
+            note_queue(lp, 0, now);
             if (neps > 1)
-                note_queue(&l, 1, now);
+                note_queue(lp, 1, now);
         }
-        if (!quitting && queued == 0 && !l.stall_until) {
+        if (!quitting && queued == 0 && !lp->stall_until) {
             /* nothing queued and nothing parked to come back: cannot happen unless every submit failed */
             st = PINNACLE_ERR_USB_TRANSFER;
             continue;
         }
-        struct timeval tv = { 0, (cfg.stall_ms ? 2 : 50) * 1000 };
+        struct timeval tv = { 0, (cfg.stall_ms || quitting ? 2 : 50) * 1000 };
         libusb_handle_events_timeout_completed(f->dev->usb_ctx, &tv, NULL);
         now = now_ms();
         if (cfg.tick && now - last_tick >= 100) {
@@ -484,8 +513,14 @@ pinnacle_status_t pinnacle_fpkt_read_loop(pinnacle_fpkt_t *f, const pinnacle_fpk
     for (unsigned i = 0; i < n; i++)
         if (xs[i].t)
             libusb_free_transfer(xs[i].t);
-    free(xs);
-    if (st == PINNACLE_OK && l.error)
+    if (st == PINNACLE_OK && lp->error)
         st = PINNACLE_ERR_USB_TRANSFER;
+    if (!stats->stuck_transfers) {   /* else leaked: a late completion still finds its xfer_t and loop_t */
+        free(xs);
+        free(lp);
+    } else {
+        lp->quit = 1;
+        lp->stats = &lp->dead_stats;
+    }
     return st;
 }

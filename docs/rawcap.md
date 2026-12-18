@@ -159,6 +159,14 @@ coder-on SHORT/LOST records are a separate FPGA bug (the coder hold against the 
   `bt656_glitch` (no LONG line; direct: LONG lines), `raw_llcstop` / `_long` (LLC stopped 0.3 / 2 ms:
   SHORT / TIMEOUT, then CLK, records exact again). On hardware: register 35 = 00 and 0 flips / 0 LONG
   lines with the codec running on the 500 is the target.
+  **Hardware (round 10, handoff/acap-image.md section 12): met only in the 500's clean codec state.**
+  Clean (most codec starts): register 35 = 00, 0 LONG in 70 s of acap, 0 phase changes / 0 SLIP in 180 s
+  of araw coder off, coded 180 s with 0 flags. Bad state (after acap 4 of 13 codec resets, araw 5 of
+  9): the PLL itself loses lock, ~70-110 times per second at worst (register 35 = ff, CDC FIFO full),
+  and every loss restarts the LLC side (a SHORT record, then CLK, a new random Y/C phase). So the
+  disturbance is not one extra edge the PLL can ride over; it still has to be removed at the board
+  (codec coupling into LLC) or tolerated: a longer lock filter / no restart on short drops, plus the
+  per-line tracker. The slip guard found nothing to fix (SLIP 0 in all but one run).
 - **Slip guard in araw (rev 4, defence in depth):** per line, the lane with the sync tip (24 bytes in a
   row below 0x30) must stay the one found first; a tip in the other lane on two lines in a row makes the
   FPGA skip one byte (pairs Y/C again; after an extra edge the time base is exact again) and flag the

@@ -17,8 +17,16 @@
 // Static fields compared: CIP quadlet 0 bytes 0-2 (EOH0/SID, DBS, FN/QPC/SPH), quadlet 1 bytes 0-1
 // (EOH1/FMT, FDF); SYT is not compared. DBC: expected = the previous record's DBC + its data blocks
 // (counted with a down-counter loaded with DBS; DBS 0 = 256).
-// Desync (header tcode not 0xA, dataLength 1-7 or over 4087, or trailer b31 clear): the parser takes and discards everything until
-// register 98 b0 is cleared and set again (status 99 b0).
+// Desync and resync (revision 4; hardware round 8: when the FW3226's IR FIFO overflows it cuts a packet,
+// fills the rest of it with an xferStatus-like quadlet (b31 run clear, e.g. 0014xxxx) and writes such a
+// quadlet as the trailer): a header with tcode not 0xA or dataLength 1-7 / over 4087, or a trailer whose
+// xferStatus is not "run, not dead" (b31:29 = 100, b27 = 0), makes the parser HUNT (99 b0, live): it
+// discards quadlets until one looks like an isochronous header of the stream (tcode 0xA, the tag and
+// channel of the last good header, dataLength 8-4087) and parses on from it. The trailer slot is checked
+// for such a header too (a packet cut without its trailer). A bad trailer marks the packet just recorded
+// as bad (the next record is type 3: the host drops it) and forces a full CIP (the DBC break shows the
+// loss); every entry into the hunt counts in 9b. No host restart is needed; one is still possible
+// (98 b0 = 0, 1).
 //
 // Registers (dv_core extension port 98-9f):
 //   98 RW b0 parser enabled (0: region-3 writes are taken and discarded, the parser resets),
@@ -27,8 +35,9 @@
 //            write-through buffer) instead of region 3, so the FW3226's unparsed writes (header,
 //            payload, trailer) arrive as event records on stream 0, in order (set it only while the
 //            context is stopped; the host's transport takes them, p1394_tunnel_t.ir_raw)
-//   99 R  b0 desync, b1 inside a packet, b2 the next record is full (forced: frc)
+//   99 R  b0 hunting (desync, live), b1 inside a packet, b2 the next record is full (forced: frc)
 //   9a    R packets seen (header quadlets, empty ones included), u8, wraps
+//   9b    R desync events (bad header or bad trailer: FW3226 FIFO overflows), u8, wraps
 module dv_ir (
     input  wire        clk,
     input  wire        rst,
@@ -74,8 +83,9 @@ module dv_ir (
     reg  [15:0] prev1;                   //                                        quadlet 1 bytes 0-1
     reg  [7:0]  expd;                    // DBC: expected / of the record being written
     reg  [7:0]  qc;                      // quadlets left in the current data block
-    reg         m0, full, frc, badprev, recd, desync;
-    reg  [7:0]  pkts;
+    reg         m0, full, frc, badprev, recd;
+    reg  [7:0]  pkts, rsy;
+    reg  [7:0]  chn;                     // tag + channel of the last good header (the hunt's pattern)
 
     wire        empty  = (len == 12'd8);
     wire        full_n = !(m0 && hold[15:0] == prev1) || frc;
@@ -88,13 +98,18 @@ module dv_ir (
     wire [31:0] cip0 = {expd, prev0};
     wire [7:0]  cb = (bi == 2'd0) ? cip0[7:0] : (bi == 2'd1) ? cip0[15:8] : (bi == 2'd2) ? cip0[23:16] : cip0[31:24];
     wire [15:0] hlen = hold[31:16];
+    wire        hlen_ok = hlen[15:12] == 4'd0 && hlen[11:3] != 9'd0 && hlen[11:0] <= 12'd4087;   // 8..4087
+    wire        hdr_ok  = hold[7:4] == 4'ha && hold[15:8] == chn && hlen_ok;      // hunt: a header of the stream
+    wire        trl_ok  = hold[31:29] == 3'b100 && !hold[27];                     // run, not dead
 
     always @(*) begin
         take = 1'b0;
         if (hold_v) begin
             if (!run) take = 1'b1;
             else case (st)
-            S_HDR, S_C0, S_TRL, S_DSY: take = 1'b1;
+            S_HDR, S_C0: take = 1'b1;
+            S_TRL: take = trl_ok;
+            S_DSY: take = !hdr_ok;
             S_C1:  take = empty;
             S_H1:  take = !full;
             S_Q1:  take = (bi == 2'd3);
@@ -113,16 +128,16 @@ module dv_ir (
         if (ir_we) begin hold <= ad_i; hold_v <= 1'b1; end
         else if (take) hold_v <= 1'b0;
         if (rst) begin
-            ctrl <= 3'd0; pkts <= 8'd0; hold_v <= 1'b0;
+            ctrl <= 3'd0; pkts <= 8'd0; rsy <= 8'd0; hold_v <= 1'b0;
         end else if (r_wr && r_addr == 8'h98) ctrl <= r_wdata[2:0];
         if (rst || !run) begin
-            st <= S_HDR; frc <= 1'b1; badprev <= 1'b0; desync <= 1'b0; recd <= 1'b0;
+            st <= S_HDR; frc <= 1'b1; badprev <= 1'b0; recd <= 1'b0;
         end else case (st)
         S_HDR: if (hold_v) begin
             pkts <= pkts + 8'd1; recd <= 1'b0;
             if (hlen == 16'd0 && hold[7:4] == 4'ha) st <= S_TRL;
-            else if (hold[7:4] != 4'ha || hlen < 16'd8 || hlen > 16'd4087) begin st <= S_DSY; desync <= 1'b1; end
-            else begin len <= hlen[11:0]; st <= S_C0; end
+            else if (hold[7:4] != 4'ha || !hlen_ok) begin st <= S_DSY; frc <= 1'b1; rsy <= rsy + 8'd1; end
+            else begin len <= hlen[11:0]; chn <= hold[15:8]; st <= S_C0; end
         end
         S_C0: if (hold_v) begin
             if (!empty) begin
@@ -168,21 +183,25 @@ module dv_ir (
             if (bl == 12'd1) begin p_commit <= 1'b1; st <= S_TRL; end
         end
         S_TRL: if (hold_v) begin
-            if (!hold[31]) begin st <= S_DSY; desync <= 1'b1; end
+            // a bad trailer (overflow fill, or the next packet's header: the hunt looks at the same
+            // quadlet again, without taking it)
+            if (!trl_ok) begin st <= S_DSY; frc <= 1'b1; badprev <= recd; rsy <= rsy + 8'd1; end
             else begin
                 if (hold[20:16] != 5'h11) begin frc <= 1'b1; badprev <= recd; end
                 st <= S_HDR;
             end
         end
-        default: ;                           // S_DSY: discard until restarted
+        S_DSY: if (hold_v && hdr_ok) st <= S_HDR;   // hunt: discard until a header of the stream
+        default: ;
         endcase
     end
 
     always @(*) begin
         case (r_ptr)
         8'h98:   r_rd = {5'd0, ctrl};
-        8'h99:   r_rd = {5'd0, frc, st != S_HDR, desync};
+        8'h99:   r_rd = {5'd0, frc, st != S_HDR, st == S_DSY};
         8'h9a:   r_rd = pkts;
+        8'h9b:   r_rd = rsy;
         default: r_rd = 8'h00;
         endcase
     end

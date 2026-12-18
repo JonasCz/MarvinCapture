@@ -17,6 +17,13 @@
 // FIFO is measured: the whole buffering chain), a desync (bad tcode) and the host's restart, the
 // parser disabled while the context runs (writes discarded, no Retry), descriptor writebacks
 // forwarded (98 b1). No record is ever dropped by pkt_in (Retry back-pressure only).
+// Revision 4 (hardware round 8): the FW3226 overflow as seen on hardware (fw.ir_ovf_mode 1: the
+// packet that overflows is cut, its tail and trailer filled with an xferStatus-like quadlet 0014xxxx,
+// then silence; mode 2: cut without fill or trailer; extra fill quadlets after the trailer): the
+// parser must hunt and resync at the next header by itself (99 b0 clear again, 9b counts), the cut
+// packet's record must be followed by a type 3 record (the host drops it), the loss shows as a DBC
+// break; a bad header resyncs the same way. Log lines: "B n" = the packet n was cut (its record's
+// payload is not checked), "Z" = the next packet has a bad header (discarded).
 `timescale 1ns/1ps
 module tb_dv_ir;
     parameter integer CYC = 3750;                // IFCLK per 1394 cycle (125 us at 30 MHz)
@@ -177,8 +184,8 @@ module tb_dv_ir;
     // AD value of a payload quadlet = {b3, b2, b1, b0} (wire order on AD[7:0] first).
     integer gen_on = 0, gen_mode = 0;            // 0 DV, 1 HDV
     integer pk_n = 0, cyc_n = 0, gen_dbc = 0, sent = 0, lost = 0, empties = 0;
-    integer bad_next = 0, bogus_next = 0, hdv_n = 0;
-    reg ok;
+    integer bad_next = 0, bogus_next = 0, hdv_n = 0, cuts = 0;
+    reg [1:0] ok;
     reg [7:0] pb [0:4095];
     task put_q(input integer q);                 // pb[4q..4q+3] -> ir_pay[q]
         begin fw.ir_pay[q] = {pb[4*q+3], pb[4*q+2], pb[4*q+1], pb[4*q]}; end
@@ -204,14 +211,17 @@ module tb_dv_ir;
             for (q = 0; q < nd; q = q + 1) pb[8 + q] = (q < 4) ? (pk_n >> (8 * q)) : ((pk_n * 13 + q * 7 + (q >> 8)) & 8'hff);
             for (q = 0; q < len / 4; q = q + 1) put_q(q);
             h = {len[15:0], 2'b01, 6'd5, 4'ha, 4'd0};
-            if (bogus_next) begin h[7:4] = 4'h0; bogus_next = 0; $fwrite(sf, "Y\n"); end
+            if (bogus_next) begin h[7:4] = 4'h0; bogus_next = 0; $fwrite(sf, "Z\n"); end
             if (bad_next && !e) begin
                 // the model applies ir_bad_evt to the packet at its FIFO head: send into an empty FIFO
                 while (fw.irq_pk != 0) @(posedge clk);
                 fw.ir_bad_evt = 5'h1d; bad_next = 0;
             end
             fw.ir_rx(h, len / 4, ok);
-            if (e) empties = empties + 1;
+            if (ok == 2) begin
+                cuts = cuts + 1;
+                if (!e) $fwrite(sf, "B %0d\n", pk_n); else $fwrite(sf, "E\n");
+            end else if (e) empties = empties + (ok != 0);
             else if (ok) begin
                 $fwrite(sf, "S %0d %0d ", pk_n, fw.ir_bad_evt != 0);
                 for (q = 0; q < len; q = q + 1) $fwrite(sf, "%02x", pb[q]);
@@ -237,6 +247,28 @@ module tb_dv_ir;
         end
     end
     task cycles(input integer n); repeat (n * CYC) @(posedge clk); endtask
+
+    // a host stall until the model's FIFO overflows (cuts a packet), then on: the parser must resync
+    task ovf_test(input integer mode, input integer extra, input integer silence, input [8*60-1:0] what);
+        integer c0, l0, w;
+        reg [7:0] n9b, s;
+        begin
+            i2c_read(8'h9b, 1); n9b = rbuf[0];
+            fw.ir_ovf_mode = mode; fw.ir_ovf_extra = extra; fw.ir_ovf_silence = silence;
+            c0 = fw.ir_cuts; l0 = fw.ir_lost;
+            stall_all = 1;
+            w = 0; while (fw.ir_cuts == c0 && w < 600000) begin @(posedge clk); w = w + 1; end
+            repeat (CYC) @(posedge clk);                   // one more packet into the full FIFO
+            stall_all = 0;
+            cycles(40);
+            rd1(8'h99, s); i2c_read(8'h9b, 1);
+            $display("  overflow (%0s): %0d cut, %0d lost whole; 99 = %02x, 9b %0d -> %0d", what,
+                     fw.ir_cuts - c0, fw.ir_lost - l0, s, n9b, rbuf[0]);
+            if (fw.ir_cuts == c0) fail("overflow: no packet was cut");
+            if (s[0]) fail("overflow: the parser is still hunting (desync)");
+            if (rbuf[0] == n9b) fail("overflow: 9b did not count the event");
+        end
+    endtask
 
     // ------------------------------------------------------------ host IR start / stop (as the transport)
     task ir_start;
@@ -277,7 +309,7 @@ module tb_dv_ir;
         fw.ir_refetch = REFETCH;
         repeat (40) @(posedge clk);
         i2c_read(8'h20, 4);
-        if (rbuf[0] != 8'h44 || rbuf[1] != 8'h56 || rbuf[2] != 8'h03 || rbuf[3][2:0] != 3'd1) fail("identity: dv rev 3 with one extension stream");
+        if (rbuf[0] != 8'h44 || rbuf[1] != 8'h56 || rbuf[2] != 8'h04 || rbuf[3][2:0] != 3'd1) fail("identity: dv rev 4 with one extension stream");
         pa3 = 0; repeat (40) @(posedge clk);
         prst_n = 1; repeat (20) @(posedge clk);
         mask = 0;
@@ -343,14 +375,20 @@ module tb_dv_ir;
             lost0 = fw.ir_lost; stall_all = 1; repeat (600000) @(posedge clk); stall_all = 0; cycles(40);
             $display("  host stall 20 ms: %0d packets lost", fw.ir_lost - lost0);
         end
-        // ---------------- desync: a header with a bad tcode; the host restarts
+        // ---------------- FW3226 overflow as on hardware (revision 4: the parser resyncs by itself)
+        ovf_test(1, 0, 8, "cut + fill + trailer fill, 8 packets of silence");
+        ovf_test(1, 5, 0, "cut + fill + trailer fill + 5 more fill quadlets");
+        ovf_test(2, 0, 0, "cut without fill and trailer");
+        fw.ir_ovf_mode = 0;
+        // ---------------- desync: a header with a bad tcode; the parser resyncs at the next header
+        i2c_read(8'h9b, 1); r0 = rbuf[0];
         bogus_next = 1; cycles(3);
-        rd1(8'h99, s99);
-        if (!s99[0]) fail("no desync after a bad header");
-        else $display("  bad tcode: desync (99 = %02x); host restart", s99);
+        rd1(8'h99, s99); i2c_read(8'h9b, 1);
+        if (s99[0] || rbuf[0] != ((r0 + 1) & 8'hff)) fail("no resync after a bad header (99 b0 / 9b)");
+        else $display("  bad tcode: resynced at the next header (99 = %02x, 9b %0d -> %0d)", s99, r0, rbuf[0]);
+        // the host restart (the fallback) still works
         gen_on = 0; repeat (2 * CYC) @(posedge clk);
         ir_stop;
-        // the bogus packet and everything after it were discarded: the checker skips to the restart (X)
         ir_start; gen_on = 1;
         cycles(12);
         rd1(8'h99, s99); if (s99[0]) fail("desync after the restart");
@@ -394,8 +432,8 @@ module tb_dv_ir;
         repeat (20000) @(posedge clk);
         while (dut.u_core.u_pkt.avail_b != 0 || fx2.nfull[0] != 0 || fx2.nfull[1] != 0 || dut.u_core.u_pkt.st != 0) @(posedge clk);
         repeat (600) @(posedge clk);
-        $display("  totals: %0d packets sent (%0d lost in the model FIFO), %0d empty, %0d stream-1 records, %0d quadlets, %0d IR Retries, %0d pkt_in drops, dead %0d",
-                 sent, lost, empties, recs1, ir_q, ir_rty, drops, fw.ir_dead_n);
+        $display("  totals: %0d packets sent (%0d lost in the model FIFO, %0d cut), %0d empty, %0d stream-1 records, %0d quadlets, %0d IR Retries, %0d pkt_in drops, dead %0d",
+                 sent, lost, cuts, empties, recs1, ir_q, ir_rty, drops, fw.ir_dead_n);
         if (fw.ir_dead_n != 0) fail("IR context went dead");
         if (chk.errors != 0) fail("pci_check errors");
         if (fw.n_par_addr != 0 || fw.n_par_data != 0) fail("parity errors");

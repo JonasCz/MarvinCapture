@@ -74,8 +74,11 @@ typedef struct {
 #define P1394_DV_ST_BAR0_IN_WINDOW 0x80
 /* phase 2 (docs/handoff/phase2-dv-capture.md): the IR parser (dv_ir.v) */
 #define P1394_DV_R_IR_CTL     0x98   /* RW: b0 parser on (0 resets it), b1 forward the descriptor writebacks as events */
-#define P1394_DV_R_IR_STATUS  0x99   /* R: b0 desync (restart: stop the context, 98 = 0, 1), b1 in a packet, b2 full CIP next */
+#define P1394_DV_R_IR_STATUS  0x99   /* R: b0 desync (rev 3: stuck until a restart: stop the context, 98 = 0, 1; rev 4:
+                                      * live, the parser hunts for the next header by itself), b1 in a packet,
+                                      * b2 full CIP next */
 #define P1394_DV_R_IR_PKTS    0x9a   /* R: packets seen (empty ones included), u8 */
+#define P1394_DV_R_IR_RESYNCS 0x9b   /* R (rev 4): desync events (bad header / bad trailer: FW3226 IR FIFO overflows), u8 */
 #define P1394_DV_IR_ON        0x01
 #define P1394_DV_IR_FWD_WB    0x02
 #define P1394_DV_IR_RAW       0x04   /* bring-up: the IR data goes to region 2 + P1394_DV_IR_RAW_OFF as events */
@@ -250,9 +253,14 @@ int p1394_tunnel_keepalive(pinnacle_1394_t *l);
  * vendor transport's fallback. */
 void p1394_tunnel_guid_ieee(const pinnacle_device_t *dev, uint32_t *hi, uint32_t *lo);
 
-/* The IR parser's status (dv registers 99, 9a; either pointer may be NULL). 0 or -1. A desync
- * (99 b0) needs p1394_ir_stop() + p1394_ir_start() again. */
+/* The IR parser's status (dv registers 99, 9a; either pointer may be NULL). 0 or -1. Revision 3:
+ * a desync (99 b0) needs p1394_ir_stop() + p1394_ir_start() again; revision 4 resyncs by itself
+ * (99 b0 only while it hunts; a desync that lasts is the host's cue for a restart). */
 int p1394_tunnel_ir_status(pinnacle_1394_t *l, uint8_t *status, uint8_t *packets);
+
+/* As p1394_tunnel_ir_status, plus register 9b (revision 4: desync / resync events, u8; reads 0 on
+ * revision 3). Any pointer may be NULL. 0 or -1. */
+int p1394_tunnel_ir_status3(pinnacle_1394_t *l, uint8_t *status, uint8_t *packets, uint8_t *resyncs);
 
 /* Raw access for tools and tests (0 or -1): one PCI configuration cycle, local RAM write, control. */
 int p1394_tunnel_cfg_write(p1394_tunnel_t *t, unsigned reg, uint32_t val);

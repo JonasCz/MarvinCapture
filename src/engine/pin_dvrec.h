@@ -29,7 +29,19 @@
  *
  * Use: pin_dvrec_on_record() has pin_fpkt_record_fn's signature (user = the pin_dvrec_t; records of
  * other streams are ignored). Call pin_dvrec_loss() when pin_fpkt's stream-1 lost / dropped
- * counters grew, pin_dvrec_reset() when the IR context is (re)started, pin_dvrec_flush() at the end. */
+ * counters grew, pin_dvrec_reset() when the IR context is (re)started, pin_dvrec_flush() at the end.
+ *
+ * Frames are never merged across a loss (hardware round 8: the open frame was completed with blocks
+ * of a frame 22 frames later). A frame closes (partial) when a block's position in the frame
+ * (Dseq * 150 + index) is not after the last placed one, at pin_dvrec_reset(), and at a DBC break
+ * that crosses a frame boundary. The DBC is 8 bits, so a break only gives the lost DV packets mod 256
+ * (one 61883-2 DV packet = one data block = 6 DIF blocks); with the DIF position before and after the
+ * break the true count L is resolved (smallest L = d + 256 m that lands on the new position; 300
+ * packets per 625/50 frame, 250 per 525/60), so whole frames lost are counted too. The answer repeats
+ * every lcm(256, packets per frame) packets: 19,200 (2.56 s) for 625/50, 32,000 (~4.3 s) for 525/60;
+ * a longer gap is counted short by a multiple of that. A record of type 3 (the previous packet's
+ * xferStatus was bad: the FW3226 cut it on an IR FIFO overflow and filled its tail) takes the
+ * previous record's DIF blocks out of the frame again (zero-filled, the frame partial). */
 
 #ifndef PIN_DVREC_H
 #define PIN_DVREC_H
@@ -79,6 +91,9 @@ typedef struct {
     int kind;
     pin_dvrec_cip_t cip;         /* the CIP in force after the record (FORMAT, DBC_BREAK, BYTE_ORDER) */
     unsigned blocks_lost;        /* DBC_BREAK: (DBC - expected) mod 256 data blocks */
+    uint64_t packets_lost;       /* DBC_BREAK, DV: the true number of packets lost (resolved; 0 if not) */
+    unsigned frames_lost;        /* DBC_BREAK, DV: whole frames lost (resolved) */
+    int resolved;                /* DBC_BREAK: 1 = packets_lost / frames_lost are known */
     unsigned rtype, len;         /* BAD_RECORD */
     uint64_t record;             /* index of the record (0 = first since the reset) */
 } pin_dvrec_event_t;
@@ -109,6 +124,12 @@ typedef struct {
     uint64_t format_changes;
     uint64_t frames, partial_frames, missing_blocks, dif_bad_ids, dif_unsupported;
     uint64_t ts_packets, ts_sync_errors, ts_partial;
+    uint64_t damaged_packets;    /* records taken out again because the next one was type 3 */
+    uint64_t damaged_blocks;     /* DIF blocks un-placed for that (DV) */
+    uint64_t packets_lost;       /* DV: lost packets at DBC breaks, resolved (true count, not mod 256) */
+    uint64_t frames_lost;        /* DV: whole frames never seen, resolved */
+    uint64_t breaks_unresolved;  /* DBC breaks whose true packet count could not be resolved */
+    uint64_t frame_splits;       /* partial frames closed early: loss, restart, position going backwards */
 } pin_dvrec_stats_t;
 
 typedef struct pin_dvrec pin_dvrec_t;
@@ -117,7 +138,8 @@ typedef struct pin_dvrec pin_dvrec_t;
 pin_dvrec_t *pin_dvrec_new(const pin_dvrec_config_t *cfg);
 void pin_dvrec_free(pin_dvrec_t *r);
 
-/* A new IR run: no CIP known, the frame in progress dropped, statistics kept. */
+/* A new IR run: no CIP known, the frame in progress delivered (partial; never merged with the next
+ * run's blocks), statistics kept. */
 void pin_dvrec_reset(pin_dvrec_t *r);
 
 /* One record of stream type 1. */

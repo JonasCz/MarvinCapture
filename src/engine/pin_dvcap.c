@@ -67,11 +67,17 @@ void pin_dvcap_summary(const pin_dvcap_sum_in_t *in, int fmt, pin_dvcap_sum_t *s
     s->lost_1394_blocks = r->blocks_lost;
     s->lost_usb_packets = in->s1_lost;
     s->lost_usb_records = in->s1_dropped;
+    s->lost_1394_packets = r->packets_lost;
+    s->lost_frames = r->frames_lost;
+    s->breaks_unresolved = r->breaks_unresolved;
+    s->damaged_packets = r->damaged_packets;
     s->no_data = r->records == 0 && !in->s1_lost && !in->s1_dropped && !in->s1_framing_errors && !r->bad_records &&
                  !r->dbc_breaks;
     s->clean = !r->dbc_breaks && !in->s1_lost && !in->s1_dropped && !in->s1_framing_errors && !r->bad_records &&
                !r->byte_order && !r->partial_frames && !r->dif_bad_ids && !r->ts_sync_errors && !r->ts_partial &&
-               !r->compact_without_cip && !r->unknown_type && !r->full_prev_bad && r->records > 0;
+               !r->compact_without_cip && !r->unknown_type && !r->full_prev_bad && !r->damaged_packets &&
+               !r->packets_lost && !r->frames_lost && !r->breaks_unresolved && !in->ir_resyncs && !in->ir_restarts &&
+               r->records > 0;
 }
 
 void pin_dvcap_summary_print(FILE *fp, const pin_dvcap_sum_in_t *in, const pin_dvcap_sum_t *s)
@@ -90,6 +96,15 @@ void pin_dvcap_summary_print(FILE *fp, const pin_dvcap_sum_in_t *in, const pin_d
     fprintf(fp, "fw-dv-capture: 1394 side: %llu DBC break(s), %llu data block(s) lost; %llu packet(s) with a bad "
             "xferStatus\n", (unsigned long long)r->dbc_breaks, (unsigned long long)r->blocks_lost,
             (unsigned long long)r->full_prev_bad);
+    if (r->dbc_breaks || r->damaged_packets)
+        fprintf(fp, "fw-dv-capture: 1394 side, resolved past the 8-bit DBC: %llu packet(s), %llu whole frame(s) lost; "
+                "%llu break(s) not resolved; %llu damaged packet(s) dropped (%llu DIF block(s)); %llu frame(s) closed "
+                "early\n", (unsigned long long)r->packets_lost, (unsigned long long)r->frames_lost,
+                (unsigned long long)r->breaks_unresolved, (unsigned long long)r->damaged_packets,
+                (unsigned long long)r->damaged_blocks, (unsigned long long)r->frame_splits);
+    if (in->ir_resyncs || in->ir_restarts)
+        fprintf(fp, "fw-dv-capture: IR: %llu parser resync(s) in the image (FW3226 FIFO overflows / cut packets), "
+                "%llu host IR restart(s)\n", (unsigned long long)in->ir_resyncs, (unsigned long long)in->ir_restarts);
     fprintf(fp, "fw-dv-capture: USB side: stream 1 %llu packet(s) lost, %llu record(s) dropped by the FPGA, %llu "
             "framing error(s); %llu loss event(s), %llu compact record(s) with the DBC unknown\n",
             (unsigned long long)in->s1_lost, (unsigned long long)in->s1_dropped,
@@ -137,6 +152,23 @@ static void deliver(pin_dvcap_raw_t *d, int truncated)
     p->payload_len = d->nbuf < p->len ? d->nbuf : p->len;
     p->cip_rc = p->cip_rc_swapped = -2;
     memset(&p->cip, 0, sizeof(p->cip));
+    p->fill_at = -1;
+    p->fill_quadlets = 0;
+    p->fill_value = 0;
+    for (unsigned i = 0, run = 0; i + 4 <= p->payload_len; i += 4) {
+        uint32_t q = d->buf[i] | (uint32_t)d->buf[i + 1] << 8 | (uint32_t)d->buf[i + 2] << 16 |
+                     (uint32_t)d->buf[i + 3] << 24;
+        int like = !(q >> 21) && ((q >> 16) & 0x1fu);   /* b31 clear, 30:21 zero, an event code */
+        uint32_t prev = i ? (d->buf[i - 4] | (uint32_t)d->buf[i - 3] << 8 | (uint32_t)d->buf[i - 2] << 16 |
+                             (uint32_t)d->buf[i - 1] << 24) : ~q;
+        run = like ? (q == prev ? run + 1 : 1) : 0;
+        if (p->fill_at < 0 && run == PIN_DVCAP_FILL_RUN) {
+            p->fill_at = (int)(i - 4 * (PIN_DVCAP_FILL_RUN - 1));
+            p->fill_value = q;
+        }
+        if (p->fill_at >= 0 && run >= PIN_DVCAP_FILL_RUN && q == p->fill_value)
+            p->fill_quadlets = run;
+    }
     if (p->payload_len >= 8) {
         uint8_t sw[8];
         pin_dvrec_cip_t c2;
@@ -152,6 +184,12 @@ static void deliver(pin_dvcap_raw_t *d, int truncated)
     } else {
         s->packets++;
         s->events[p->event & 0x1f]++;
+        if (p->fill_at >= 0) {
+            if (!s->fill_packets)
+                s->first_fill = p->fill_value;
+            s->fill_packets++;
+            s->fill_quadlets += p->fill_quadlets;
+        }
         if (!p->run)
             s->run_clear++;
         s->channels |= 1ull << (p->channel & 63);
@@ -331,6 +369,8 @@ void pin_dvcap_raw_packet_print(FILE *fp, const pin_dvcap_raw_packet_t *p)
         fprintf(fp, " CIP %s%s dbs %u fn %u dbc %u fmt %02x fdf %02x syt %04x", p->cip_rc == 0 ? "ok"
                 : p->cip_rc_swapped == 0 ? "ok byte-reversed" : "BAD", "", p->cip.dbs, p->cip.fn, p->cip.dbc,
                 p->cip.fmt, p->cip.fdf, p->cip.syt);
+    if (p->fill_at >= 0)
+        fprintf(fp, " CUT+FILL at byte %d (%u x %08x)", p->fill_at, p->fill_quadlets, p->fill_value);
     fprintf(fp, " |");
     for (unsigned i = 0; i < p->payload_len && i < 16; i++)
         fprintf(fp, " %02x", p->payload[i]);
@@ -413,6 +453,16 @@ int pin_dvcap_raw_report(FILE *fp, const pin_dvcap_raw_stats_t *s)
             : "packed buffer-fill (packets back to back), as OHCI 1.1 describes");
     fprintf(fp, "continuity (as written): %llu DBC break(s), %llu timeStamp cycle jump(s) (one packet per cycle "
             "expected)\n", (unsigned long long)s->dbc_breaks, (unsigned long long)s->cycle_jumps);
+    /* Q4: what the FW3226 writes when its IR FIFO overflows */
+    fprintf(fp, "Q4 overflow: %llu packet(s) cut and filled (%llu fill quadlet(s)%s", (unsigned long long)s->fill_packets,
+            (unsigned long long)s->fill_quadlets, s->fill_packets ? ", first " : ")\n");
+    if (s->fill_packets) {
+        fprintf(fp, "%08x: xferStatus %04x, event %02x %s, run clear)\n", s->first_fill, s->first_fill >> 16,
+                (s->first_fill >> 16) & 0x1fu, pin_dvcap_event_name((s->first_fill >> 16) & 0x1fu));
+        fprintf(fp, "    -> the FW3226's IR FIFO overflowed: the packet keeps its dataLength, its tail is the repeated "
+                "quadlet (look at the trailer and the next header in the dump: where the parser must resync)\n");
+        ok = 0;
+    }
     return ok;
 }
 
@@ -449,4 +499,109 @@ int pin_dvcap_dump_parse(const char *line, uint32_t *off, uint32_t *q)
     *off = (uint32_t)o;
     *q = (uint32_t)x;
     return 1;
+}
+
+/* --- the IR watchdog ---------------------------------------------------------------------------- */
+
+#define WD_CTX_RUN  0x8000u
+#define WD_CTX_DEAD 0x0800u
+
+void pin_dvcap_wd_init(pin_dvcap_wd_t *w, int self_resync, uint64_t now_ms)
+{
+    memset(w, 0, sizeof(*w));
+    w->silent_ms0 = 300;
+    w->gap_ms = 2000;
+    w->max_restarts = 20;
+    w->self_resync = self_resync;
+    w->silent_ms = w->silent_ms0;
+    w->t_quiet = now_ms;
+}
+
+static int wd_silent(const pin_dvcap_wd_t *w, const pin_dvcap_wd_in_t *in)
+{
+    return in->had_data && in->now_ms - w->t_quiet >= w->silent_ms;
+}
+
+int pin_dvcap_wd_wants_ctl(const pin_dvcap_wd_t *w, const pin_dvcap_wd_in_t *in)
+{
+    if (in->regs_ok && (in->s99 & 0x01))
+        return 1;
+    int moving = (in->regs_ok && w->have_regs && in->p9a != w->p9a) || in->records != w->records;
+    return !moving && wd_silent(w, in);
+}
+
+int pin_dvcap_wd_poll(pin_dvcap_wd_t *w, const pin_dvcap_wd_in_t *in, int *refused)
+{
+    if (refused)
+        *refused = 0;
+    if (w->silent_ms == 0)
+        w->silent_ms = w->silent_ms0;
+    w->last_resyncs = 0;
+    int moving = in->records != w->records;
+    if (in->regs_ok) {
+        if (w->have_regs) {
+            if (in->p9a != w->p9a)
+                moving = 1;
+            if (w->self_resync && in->r9b != w->r9b) {
+                w->last_resyncs = (uint8_t)(in->r9b - w->r9b);
+                w->resyncs += w->last_resyncs;
+            }
+        }
+        w->p9a = in->p9a;
+        w->r9b = in->r9b;
+        w->have_regs = 1;
+    }
+    w->records = in->records;
+    w->desync_polls = (in->regs_ok && (in->s99 & 0x01)) ? w->desync_polls + 1 : 0;
+    if (moving || !in->had_data)
+        w->t_quiet = in->now_ms;
+
+    int why = PIN_DVCAP_WD_NONE;
+    if (w->desync_polls >= (w->self_resync ? 2 : 1))
+        why = PIN_DVCAP_WD_DESYNC;
+    else if (in->ctl_ok && ((in->ctl & WD_CTX_DEAD) || !(in->ctl & WD_CTX_RUN)))
+        why = PIN_DVCAP_WD_DEAD;
+    else if (in->ctl_ok && wd_silent(w, in))
+        why = PIN_DVCAP_WD_SILENT;
+    if (why == PIN_DVCAP_WD_NONE)
+        return why;
+    if (w->restarts >= w->max_restarts || (w->t_restart && in->now_ms - w->t_restart < w->gap_ms)) {
+        w->refused++;
+        if (refused)
+            *refused = 1;
+        if (why == PIN_DVCAP_WD_SILENT)
+            w->t_quiet = in->now_ms;   /* due again only after another silent period */
+        return PIN_DVCAP_WD_NONE;
+    }
+    return why;
+}
+
+void pin_dvcap_wd_restarted(pin_dvcap_wd_t *w, int why, uint64_t now_ms, int regs_ok, uint8_t p9a, uint8_t r9b)
+{
+    w->restarts++;
+    if (why == PIN_DVCAP_WD_SILENT) {
+        w->restarts_silent++;
+        if (w->silent_ms < 8000)
+            w->silent_ms *= 2;
+    } else if (why == PIN_DVCAP_WD_DEAD) {
+        w->restarts_dead++;
+    } else {
+        w->restarts_desync++;
+    }
+    w->t_restart = now_ms;
+    w->t_quiet = now_ms;
+    w->desync_polls = 0;
+    w->have_regs = regs_ok;
+    w->p9a = p9a;
+    w->r9b = r9b;
+}
+
+const char *pin_dvcap_wd_reason(int why)
+{
+    switch (why) {
+    case PIN_DVCAP_WD_DESYNC: return "parser desync (99 b0)";
+    case PIN_DVCAP_WD_DEAD: return "IR context dead / not running";
+    case PIN_DVCAP_WD_SILENT: return "silent IR context (no record, no packet)";
+    default: return "none";
+    }
 }

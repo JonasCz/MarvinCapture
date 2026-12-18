@@ -114,9 +114,20 @@ typedef struct {
     uint64_t transfers[2], bytes[2];
     uint64_t stalls;           /* forced stalls done */
     unsigned max_queue_empty_ms[2];  /* longest time an endpoint had no transfer queued */
+    unsigned cancel_failed;    /* libusb_cancel_transfer errors at the exit */
+    unsigned stuck_transfers;  /* cancelled transfers that never completed (left behind: the loop
+                                * returns anyway, after 2 x PINNACLE_FPKT_CANCEL_MS) */
 } pinnacle_fpkt_loop_stats_t;
 
-/* Runs until cb or *stop asks to stop or a transfer fails. stats may be NULL. */
+#define PINNACLE_FPKT_CANCEL_MS 1000u
+
+/* Runs until cb or *stop asks to stop or a transfer fails. stats may be NULL. It returns within about
+ * 2 x PINNACLE_FPKT_CANCEL_MS of the stop even if a cancelled transfer never completes (counted in
+ * stats->stuck_transfers; such transfers are left to libusb, not freed).
+ * Buffering: the reads queued (transfers x transfer_bytes per endpoint) are what absorbs the time
+ * the host does not read; past it the FX2 (4 KB), the image's FIFO and, for DV, the FW3226's 4 KB IR
+ * FIFO hold ~3.3 ms more at 3.6 MB/s before the FW3226 overflows (docs/handoff/phase2-dv-capture.md
+ * section 14). The default (16 x 64 KB per endpoint) covers ~0.5 s of DV. */
 pinnacle_status_t pinnacle_fpkt_read_loop(pinnacle_fpkt_t *f, const pinnacle_fpkt_loop_cfg_t *cfg,
                                           pinnacle_fpkt_data_cb cb, void *user, volatile int *stop,
                                           pinnacle_fpkt_loop_stats_t *stats);

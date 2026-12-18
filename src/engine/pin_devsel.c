@@ -372,15 +372,27 @@ int pin_devsel_looks_like_serial(const char *s)
 }
 
 /* The decimal digits shown for a 16-hex serial: the GUID's low word, at least 8 digits. 0 if
- * serial is not 16 hex digits. */
+ * serial is not 16 hex digits.
+ * Devices enumerate the GUID in stored (EEPROM) byte order, low byte first: the 500 reports
+ * "FB82AD03128D3000" for GUID 00308d12:03ad82fb, so the low word is bytes 0-3 read little-endian.
+ * A string in IEEE order (starting with the Pinnacle OUI "00308D") is read big-endian instead. */
 static int serial_digits(const char *serial, char *out, size_t cap)
 {
     if (!is_hex16(serial))
         return 0;
-    char l[9];
-    memcpy(l, serial + 8, 8);
-    l[8] = 0;
-    uint32_t lo = (uint32_t)strtoul(l, NULL, 16);
+    uint32_t lo;
+    if (strncasecmp(serial, "00308d", 6) == 0) {
+        char l[9];
+        memcpy(l, serial + 8, 8);
+        l[8] = 0;
+        lo = (uint32_t)strtoul(l, NULL, 16);
+    } else {
+        lo = 0;
+        for (int i = 3; i >= 0; i--) {
+            char b[3] = { serial[2 * i], serial[2 * i + 1], 0 };
+            lo = (lo << 8) | (uint32_t)strtoul(b, NULL, 16);
+        }
+    }
     snprintf(out, cap, "%08lu", (unsigned long)lo);
     return 1;
 }

@@ -61,7 +61,7 @@ module dv #(
     inout  wire        pci_gnt_n,
     inout  wire        pci_par
 );
-    localparam [7:0] HDL_REV = 8'h03;          // 2: PCI-safety review fixes (dv-image.md 7); 3: IR (phase 2)
+    localparam [7:0] HDL_REV = 8'h04;          // 2: PCI-safety review fixes (dv-image.md 7); 3: IR (phase 2); 4: IR resync (hunt), 9b
     localparam [31:0] TGT_BASE = 32'h0100_0000;
 
     // power-on reset: registers power up 0 (ALLOW_POWER_UP_DONT_CARE OFF), rst high for 16 IFCLK

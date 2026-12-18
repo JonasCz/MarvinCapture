@@ -297,6 +297,8 @@ static void test_dv_loss_1394(void)
     CHECKEQ(S.missing[1], 36, "1394 loss: 36 DIF blocks missing in frame 1");
     CHECK(S.flags[1] & PIN_DVREC_FRAME_PARTIAL, "1394 loss: partial");
     CHECKEQ(S.missing[0] + S.missing[2], 0, "1394 loss: the other frames whole");
+    CHECKEQ(st->packets_lost, 6, "1394 loss: 6 packets resolved");
+    CHECKEQ(st->frames_lost + st->frame_splits + st->breaks_unresolved, 0, "1394 loss: no frame split");
     pin_fpkt_free(s.pk.f);
     pin_dvrec_free(r);
     printf("ok 1394-side loss: DBC break of 6 blocks, frame 1 partial (36 DIF blocks)\n");
@@ -358,10 +360,118 @@ static void test_bad_status(void)
     CHECKEQ(st->full_prev_bad, 1, "bad status: one type-3 record");
     CHECKEQ(S.ev[PIN_DVREC_EV_BAD_STATUS], 1, "bad status: event");
     CHECKEQ(st->dbc_breaks, 0, "bad status: no break");
-    CHECKEQ(S.missing[0], 0, "bad status: data delivered");
+    CHECKEQ(S.missing[0], 6, "bad status: the bad packet's 6 DIF blocks taken out");
+    CHECKEQ(st->damaged_packets, 1, "bad status: one damaged packet");
+    CHECKEQ(st->damaged_blocks, 6, "bad status: 6 blocks un-placed");
     pin_fpkt_free(s.pk.f);
     pin_dvrec_free(r);
-    printf("ok bad xferStatus: type 3 on the next record\n");
+    printf("ok bad xferStatus: type 3 on the next record, the bad packet's blocks dropped\n");
+}
+
+/* Hardware round 8 (FW3226 IR FIFO overflow): a packet cut after 24 bytes, its tail filled with a
+ * repeated xferStatus-like quadlet 0x00144233 (wire bytes 33 42 14 00), flagged by a type 3 on the next
+ * record; the frame must not keep the cut block. */
+static void test_overflow_fill(void)
+{
+    pin_dvrec_t *r = mk();
+    src_t s;
+    src_init(&s, r);
+    static uint8_t f[PIN_DVREC_FRAME_MAX];
+    dv_frame(f, 0, 1);
+    for (unsigned k = 0; k < 300; k++) {
+        uint8_t cip[8], d[480];
+        memcpy(d, f + k * 480, 480);
+        if (k == 50)
+            for (unsigned i = 24; i < 480; i += 4) {
+                d[i] = 0x33; d[i + 1] = 0x42; d[i + 2] = 0x14; d[i + 3] = 0x00;
+            }
+        cip_make(cip, 120, 0, 0, 0x00, 0x80, s.dbc, s.syt++);
+        src_packet(&s, cip, d, 480, k == 50 ? 3 : 0);
+        s.dbc = (s.dbc + 1) & 0xff;
+    }
+    pk_flush(&s.pk);
+    pin_dvrec_flush(r);
+    const pin_dvrec_stats_t *st = pin_dvrec_stats(r);
+    CHECKEQ(S.nframes, 1, "overflow fill: one frame");
+    CHECKEQ(S.missing[0], 6, "overflow fill: the cut packet's 6 blocks missing");
+    CHECKEQ(st->damaged_packets, 1, "overflow fill: damaged packet");
+    CHECKEQ(st->damaged_blocks, 1, "overflow fill: the cut block (the only valid ID) un-placed");
+    CHECKEQ(st->dif_bad_ids, 5, "overflow fill: the filled blocks have no valid ID");
+    static uint8_t z[80];
+    CHECK(!memcmp(S.frames[0] + 300 * 80, z, 80), "overflow fill: cut block zero-filled");
+    CHECK(!memcmp(S.frames[0], f, 300 * 80) && !memcmp(S.frames[0] + 306 * 80, f + 306 * 80, (1800 - 306) * 80),
+          "overflow fill: the rest byte-exact");
+    pin_fpkt_free(s.pk.f);
+    pin_dvrec_free(r);
+    printf("ok FIFO overflow: cut + filled packet flagged by type 3, its blocks dropped, frame otherwise exact\n");
+}
+
+/* Hardware round 8: ~22 frames lost in one event (the 8-bit DBC shows only the rest mod 256); the
+ * open frame must not be completed with blocks of the first frame after the gap, and the frames lost
+ * are counted. Tape frame 2 from packet 150 on, frames 3-23 and frame 24 up to packet 99 lost. */
+static int lose_big(unsigned fr, unsigned k)
+{
+    return (fr == 2 && k >= 150) || (fr > 2 && fr < 24) || (fr == 24 && k < 100);
+}
+
+static void test_big_loss(int pal)
+{
+    pin_dvrec_t *r = mk();
+    src_t s;
+    src_init(&s, r);
+    for (unsigned fr = 0; fr < 26; fr++)
+        src_dv_frame(&s, fr, pal, lose_big);
+    pk_flush(&s.pk);
+    pin_dvrec_flush(r);
+    const pin_dvrec_stats_t *st = pin_dvrec_stats(r);
+    unsigned np = pal ? 300 : 250, nb = np * 6;
+    unsigned long long L = (np - 150) + 21ull * np + 100;
+    CHECKEQ(st->dbc_breaks, 1, "big loss: one DBC break");
+    CHECKEQ(S.blocks_lost, L % 256, "big loss: DBC shows L mod 256");
+    CHECKEQ(st->packets_lost, L, "big loss: true packet count resolved");
+    CHECKEQ(st->frames_lost, 21, "big loss: 21 whole frames lost");
+    CHECKEQ(st->breaks_unresolved, 0, "big loss: resolved");
+    CHECKEQ(S.nframes, 5, "big loss: frames 0, 1, 2 (partial), 24 (partial), 25");
+    static uint8_t f[PIN_DVREC_FRAME_MAX], z[PIN_DVREC_FRAME_MAX];
+    dv_frame(f, 2, pal);
+    CHECKEQ(S.missing[2], nb - 900, "big loss: frame 2 keeps only its first 150 packets");
+    CHECK(!memcmp(S.frames[2], f, 900 * 80) && !memcmp(S.frames[2] + 900 * 80, z, (nb - 900) * 80),
+          "big loss: frame 2 NOT merged with frame 24's blocks");
+    dv_frame(f, 24, pal);
+    CHECKEQ(S.missing[3], 600, "big loss: frame 24 misses its first 100 packets");
+    CHECK(S.flags[3] & PIN_DVREC_FRAME_NO_HEADER, "big loss: frame 24 without header");
+    CHECK(!memcmp(S.frames[3] + 600 * 80, f + 600 * 80, (nb - 600) * 80), "big loss: frame 24's blocks");
+    CHECKEQ(S.missing[4], 0, "big loss: frame 25 whole");
+    CHECKEQ(st->frame_splits, 1, "big loss: one frame closed early");
+    pin_fpkt_free(s.pk.f);
+    pin_dvrec_free(r);
+    printf("ok big loss (%s): %llu packets (DBC %llu mod 256) resolved, 21 frames lost, no merged frame\n",
+           pal ? "PAL" : "NTSC", L, L % 256);
+}
+
+static void test_reset_emits(void)
+{
+    pin_dvrec_t *r = mk();
+    src_t s;
+    src_init(&s, r);
+    static uint8_t f[PIN_DVREC_FRAME_MAX];
+    dv_frame(f, 0, 1);
+    for (unsigned k = 0; k < 120; k++) {
+        uint8_t cip[8];
+        cip_make(cip, 120, 0, 0, 0x00, 0x80, s.dbc, s.syt++);
+        src_packet(&s, cip, f + k * 480, 480, 0);
+        s.dbc = (s.dbc + 1) & 0xff;
+    }
+    pk_flush(&s.pk);
+    pin_dvrec_reset(r);
+    CHECKEQ(S.nframes, 1, "reset: the open frame delivered");
+    CHECKEQ(S.missing[0], 1800 - 720, "reset: partial");
+    CHECKEQ(pin_dvrec_stats(r)->frame_splits, 1, "reset: counted as a split");
+    pin_dvrec_flush(r);
+    CHECKEQ(S.nframes, 1, "reset: nothing more");
+    pin_fpkt_free(s.pk.f);
+    pin_dvrec_free(r);
+    printf("ok reset delivers the open frame (partial)\n");
 }
 
 static void src_hdv(src_t *s, unsigned npk, unsigned *tsn)
@@ -514,6 +624,11 @@ static int file_mode(const char *path)
            (unsigned long long)st->dbc_breaks, (unsigned long long)st->blocks_lost,
            (unsigned long long)st->format_changes, (unsigned long long)st->usb_losses,
            (unsigned long long)st->bad_records, (unsigned long long)st->byte_order);
+    printf("damaged packets dropped %llu (%llu DIF blocks), packets lost %llu (unresolved breaks %llu), frames %llu "
+           "(partial %llu, lost %llu, split %llu)\n", (unsigned long long)st->damaged_packets,
+           (unsigned long long)st->damaged_blocks, (unsigned long long)st->packets_lost,
+           (unsigned long long)st->breaks_unresolved, (unsigned long long)st->frames, (unsigned long long)st->partial_frames,
+           (unsigned long long)st->frames_lost, (unsigned long long)st->frame_splits);
     int bad = st->bad_records != 0 || st->byte_order != 0 || st->unknown_type != 0;
     pin_fpkt_free(f);
     pin_dvrec_free(r);
@@ -530,6 +645,10 @@ int main(int argc, char **argv)
     test_dv_loss_usb();
     test_dv_header_lost();
     test_bad_status();
+    test_overflow_fill();
+    test_big_loss(1);
+    test_big_loss(0);
+    test_reset_emits();
     test_format_switch();
     test_misc();
     if (failures) {
