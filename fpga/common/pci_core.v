@@ -14,6 +14,15 @@
 // Control (op 3 data): b0 PCI layer enabled, b1 GNT# parked on the FW3226, b2 target enabled,
 // b3 clear the fault (not stored), b4 readback check off (debug). Reset value 0: nothing driven
 // but GNT# (high).
+// SOFT_OFF = 1 (dv image): `off` and the fault code 6 it leaves are a "soft" switch-off: master and
+// target end what they are doing by the PCI rules (sustained tri-state lines driven high for one
+// clock before release; a started master transaction runs to its end; pci_master.v, pci_target.v);
+// a readback fault (codes 2-5, 7) still releases everything at once, and may replace code 6 while
+// the soft end is in progress. SOFT_OFF = 0 (pciprobe, as proven): `off` lets go at once.
+// IDLE_MIN: idle edges with GNT# high before the tunnel master takes the bus from a parked FW3226
+// (pci_arb). GNT_CLKS > 0: an entry that is not granted the bus within GNT_CLKS clocks gives up with
+// reply status 7. bar_in: the host's last configuration write to BAR0 (function 0, register 0x10)
+// put BAR0 inside the target window TGT_BASE[31:18] (only with a target): a host error, flagged.
 // Fault (sticky until cleared by control b3): master watchdog, or a driven pin that reads back
 // different from what we drive (another driver on the line; codes 2 AD, 3 C/BE#, 4 FRAME#/IRDY#,
 // 5 TRDY#/DEVSEL#/STOP#, 7 PAR). PAR: the master's (address and write data) and the target's (read
@@ -34,7 +43,10 @@ module pci_core #(
     parameter integer WD_CLKS   = 255,
     parameter integer IDLE_START = 16,
     parameter integer HAS_TARGET = 1,
-    parameter integer ALLOW_PARK = 1
+    parameter integer ALLOW_PARK = 1,
+    parameter integer SOFT_OFF   = 0,
+    parameter integer IDLE_MIN   = 2,
+    parameter integer GNT_CLKS   = 0
 ) (
     input  wire        clk,
     input  wire        rst,
@@ -60,6 +72,7 @@ module pci_core #(
     output wire [31:0] stat_word,
     output reg         fault,
     output reg  [7:0]  ctl,
+    output reg         bar_in,          // BAR0 configured inside the target window (see above)
     output wire [5:0]  dbg,             // {master state[3:0], arbiter state[1:0]} (trace)
     // PCI pins
     input  wire [31:0] ad_i,
@@ -89,7 +102,11 @@ module pci_core #(
     output wire        gnt_o
 );
     assign p_abort = 1'b0;
-    wire kill    = fault || off;
+    reg  [3:0] fault_code;
+    // soft: switched off (off, or the code 6 it left); hard: any other fault (or everything, SOFT_OFF 0)
+    wire soft    = (SOFT_OFF != 0) && (off || (fault && fault_code == 4'd6));
+    wire hard    = (SOFT_OFF != 0) ? (fault && fault_code != 4'd6) : (fault || off);
+    wire kill    = fault || off;        // arbiter: GNT# high, no grant
     wire pci_en  = ctl[0];
     wire park_fw = ctl[1];
     wire tgt_en  = ctl[2];
@@ -127,13 +144,14 @@ module pci_core #(
     wire [3:0]  m_state;
     assign dbg = {m_state, arb_state};
 
-    pci_arb #(.IDLE_START(IDLE_START)) u_arb (
+    pci_arb #(.IDLE_START(IDLE_START), .IDLE_MIN(IDLE_MIN)) u_arb (
         .clk(clk), .rst(rst), .en(pci_en), .park_fw(park_fw), .fault(kill),
         .frame_n(frame_i), .irdy_n(irdy_i), .trdy_n(trdy_i), .devsel_n(devsel_i), .stop_n(stop_i),
         .m_req(m_req), .m_gnt(m_gnt), .gnt_n(gnt_o), .fw_may_master(fw_may), .state(arb_state));
 
-    pci_master #(.RETRY_MAX(RETRY_MAX), .RETRY_GAP(RETRY_GAP), .WD_CLKS(WD_CLKS), .LOC_AW(RAM_AW)) u_m (
-        .clk(clk), .rst(rst), .kill(kill), .pci_en(pci_en), .par_flip(par_flip),
+    pci_master #(.RETRY_MAX(RETRY_MAX), .RETRY_GAP(RETRY_GAP), .WD_CLKS(WD_CLKS), .GNT_CLKS(GNT_CLKS),
+                 .LOC_AW(RAM_AW)) u_m (
+        .clk(clk), .rst(rst), .kill(hard), .soft(soft), .pci_en(pci_en), .par_flip(par_flip),
         .e_valid(e_valid), .e_ready(e_ready), .e_op(ent[7:0]), .e_cmd(ent[11:8]), .e_be(ent[15:12]),
         .e_tag(ent[23:16]), .e_flags(ent[31:24]), .e_addr(ent[63:32]), .e_data(ent[95:64]),
         .r_valid(r_valid), .r_ready(r_ready), .r_tag(r_tag), .r_status(r_status),
@@ -150,7 +168,7 @@ module pci_core #(
 
     generate if (HAS_TARGET != 0) begin : g_tgt
     pci_target #(.TGT_BASE(TGT_BASE), .RAM_AW(RAM_AW)) u_t (
-        .clk(clk), .rst(rst), .kill(kill), .en(tgt_en && fw_may && pci_en),
+        .clk(clk), .rst(rst), .kill(hard), .soft(soft), .en(tgt_en && fw_may && pci_en),
         .ad_i(ad_i), .cbe_i(cbe_i), .frame_n(frame_i), .irdy_n(irdy_i),
         .ad_o(t_ad_o), .ad_oe(t_ad_oe), .trdy_o(trdy_o), .trdy_oe(trdy_oe),
         .devsel_o(devsel_o), .devsel_oe(devsel_oe), .stop_o(stop_o), .stop_oe(stop_oe),
@@ -177,7 +195,6 @@ module pci_core #(
     assign par_oe = m_par_oe || t_par_oe;
 
     // ---------------------------------------------------------------- control + fault
-    reg [3:0] fault_code;
     // readback: a pin we drove during the clock before this edge must read what we drove
     wire mis_ad   = ad_oe && (ad_i != ad_o);
     wire mis_cbe  = cbe_oe && (cbe_i != cbe_o);
@@ -196,8 +213,9 @@ module pci_core #(
                 fault <= 1'b1; fault_code <= 4'd6;
             end else if (ctl_wr && ctl_data[3]) begin
                 fault <= 1'b0; fault_code <= 4'd0;
-            end else if (!fault) begin
-                if (wd_fault)                    begin fault <= 1'b1; fault_code <= 4'd1; end
+            end else if (!fault || (SOFT_OFF != 0 && fault_code == 4'd6)) begin
+                // (SOFT_OFF: a readback fault during the soft end replaces code 6 and releases at once)
+                if (wd_fault && !fault)          begin fault <= 1'b1; fault_code <= 4'd1; end
                 else if (!chk_off && mis_ad)     begin fault <= 1'b1; fault_code <= 4'd2; end
                 else if (!chk_off && mis_cbe)    begin fault <= 1'b1; fault_code <= 4'd3; end
                 else if (!chk_off && mis_fi)     begin fault <= 1'b1; fault_code <= 4'd4; end
@@ -205,6 +223,12 @@ module pci_core #(
                 else if (!chk_off && mis_par)    begin fault <= 1'b1; fault_code <= 4'd7; end
             end
         end
+    end
+    // BAR0 placement check: the last configuration write (cmd 1011) to function 0 register 0x10
+    always @(posedge clk) begin
+        if (rst || HAS_TARGET == 0) bar_in <= 1'b0;
+        else if (e_valid && e_ready && ent[7:0] == 8'd1 && ent[11:8] == 4'b1011 && ent[42:32] == 11'h010)
+            bar_in <= (ent[95:82] == TGT_BASE[31:18]);
     end
     assign stat_word = {n_reads[7:0], n_writes[7:0], n_retries[7:0],
                         t_active, arb_state, fault, fault_code};

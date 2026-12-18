@@ -15,6 +15,14 @@
 // lost); events while streams are off (discarded and counted / held with Retry); notices (INTA#
 // change, fault); the command queue (overflow, partial entry, flush); switch-off by PA3 during DMA
 // (pins released, GNT# high before release); keep-alive; watchdog fault and recovery; the test source.
+// Revision 2 (PCI-safety review): the contention checker stays on through every switch-off (PA3,
+// host, keep-alive); soft switch-off of the master aimed at S_STEP, S_ADDR and S_DATA (a write
+// held by a hanging target: IRDY# driven high before release, AD driven while IRDY# is ours);
+// readback faults injected by a third (stronger) driver: codes 2 AD, 3 C/BE#, 4 IRDY#, 5 DEVSEL#
+// (target), 7 PAR, and the GNT# readback (a switch-off, reason b3); only pci_check's s/t/s and PAR
+// rules are quiet while a fault is injected; master IRDY# wait states and model PAR (master,
+// parked) against our target; grant timeout (status 7); BAR0 inside the target window (41 b7);
+// the event lost when streams stop mid-record is counted (90-91).
 `timescale 1ns/1ps
 module tb_dv;
     parameter integer DEVSEL_CLK = 2;            // the model's decode speed and wait states
@@ -57,7 +65,7 @@ module tb_dv;
     assign sda = m_sda ? 1'bz : 1'b0;
     pullup (sda);
     wire sda_bus = sda;
-    dv #(.LEASE_BITS(18), .WD_CLKS(100), .FLUSH(3000), .HAS_TRACE(HAS_TRACE), .HAS_TEST(HAS_TEST)) dut (
+    dv #(.LEASE_BITS(18), .WD_CLKS(100), .GNT_CLKS(3000), .FLUSH(3000), .HAS_TRACE(HAS_TRACE), .HAS_TEST(HAS_TEST)) dut (
         .ifclk(clk), .fd(fd), .slrd(slrd), .slwr(slwr), .pktend(pktend), .fifoadr(fifoadr), .sloe(sloe),
         .flaga(flaga), .flagb(flagb), .flagc(flagc), .pci_inta_n(inta_n),
         .fx2_pa3(pa3), .i2c_scl(m_scl), .i2c_sda(sda),
@@ -76,6 +84,30 @@ module tb_dv;
         .trdy_n(trdy_n), .devsel_n(devsel_n), .stop_n(stop_n), .gnt_n(gnt_n), .par(par),
         .oe_a({dut.par_oe, dut.stop_oe, dut.devsel_oe, dut.trdy_oe, dut.irdy_oe, dut.frame_oe, dut.cbe_oe, dut.ad_oe}),
         .oe_b({m_par, m_stop, m_devsel, m_trdy, m_irdy, m_frame, m_cbe, m_ad}));
+
+    // ------------------------------------------------------------ fault injector: a third driver,
+    // stronger than both agents, that drives the inverse of what the FPGA drives on one line
+    reg  [3:0] inj = 0;                          // 0 off, 2 AD[5], 3 C/BE#[1], 4 IRDY#, 5 DEVSEL#, 7 PAR,
+                                                 // 8 GNT#, 9 FRAME# low (bus never idle)
+    assign (supply0, supply1) ad[5]    = (inj == 2) ? ~dut.ad_o[5] : 1'bz;
+    assign (supply0, supply1) cbe_n[1] = (inj == 3) ? ~dut.cbe_o[1] : 1'bz;
+    assign (supply0, supply1) irdy_n   = (inj == 4) ? ~dut.irdy_o : 1'bz;
+    assign (supply0, supply1) devsel_n = (inj == 5) ? ~dut.devsel_o : 1'bz;
+    assign (supply0, supply1) par      = (inj == 7) ? ~dut.par_o : 1'bz;
+    assign (supply0, supply1) gnt_n    = (inj == 8) ? ~dut.gnt_o : 1'bz;
+    assign (supply0, supply1) frame_n  = (inj == 9) ? 1'b0 : 1'bz;
+
+    // master state at the edge where a switch-off is first seen; AD released under our IRDY# on a write
+    wire [3:0] mst = dut.u_core.u_pci.u_m.st;
+    reg        off_d = 0;
+    integer    off_st = -1, bad_irdy_ad = 0, ev_cut = 0;
+    always @(posedge clk) begin
+        if (dut.u_core.off && !off_d) off_st = mst;
+        off_d <= dut.u_core.off;
+        if (dut.irdy_oe && dut.irdy_o == 1'b0 && dut.u_core.u_pci.u_m.cmd[0] && !dut.ad_oe) bad_irdy_ad = bad_irdy_ad + 1;
+        // streams stop while an event record is being written
+        if (!dut.rst && dut.u_core.sen_d && !dut.u_core.stream_en && dut.u_core.k_busy && dut.u_core.k_is_ev) ev_cut = ev_cut + 1;
+    end
 
     reg [7:0] wbuf [0:127]; reg [7:0] rbuf [0:63];
     `include "i2c_master.vh"
@@ -97,7 +129,7 @@ module tb_dv;
             if (!ctl[0] && ctl0_h == 3'b000 && !dut.u_core.off &&
                 (dut.ad_oe || dut.cbe_oe || dut.frame_oe || dut.irdy_oe || dut.gnt_oe || dut.par_oe ||
                  dut.trdy_oe || dut.devsel_oe || dut.stop_oe)) bad_drv = bad_drv + 1;
-            if (gnt_n === 1'b0 && !ctl[1] && ctl1_h == 3'b000) bad_gnt = bad_gnt + 1;
+            if (gnt_n === 1'b0 && !ctl[1] && ctl1_h == 3'b000 && inj != 8) bad_gnt = bad_gnt + 1;
             if ((dut.trdy_oe || dut.devsel_oe || dut.stop_oe) && !ctl[2] && ctl2_h == 3'b000) bad_tgt = bad_tgt + 1;
         end
     end
@@ -222,6 +254,65 @@ module tb_dv;
             if (!fw.dma_done) fail("DMA job did not finish");
         end
     endtask
+    // stop the model's DMA job once its master is idle (GNT# gone: it would wait forever)
+    task dma_abort;
+        integer w;
+        begin
+            w = 0; while (fw.xs != 0 && w < 10000) begin @(posedge clk); w = w + 1; end
+            fw.dma_go = 0; fw.dma_done = 1;
+        end
+    endtask
+    // the host has taken every packet
+    task drain;
+        integer w;
+        begin
+            w = 0;
+            while ((dut.u_core.u_pkt.avail_b != 0 || fx2.nfull[0] != 0 || fx2.nfull[1] != 0 ||
+                    dut.u_core.u_pkt.st != 0) && w < 400000) begin @(posedge clk); w = w + 1; end
+            repeat (600) @(posedge clk);
+        end
+    endtask
+    // clear the fault and re-enable with control c after PA3 was raised by a test
+    task recover(input [31:0] c);
+        begin pa3 = 0; repeat (300) @(posedge clk); ctlw(32'h8); ctlw(c); end
+    endtask
+    // a readback fault: inject `code` on one line for one clock once `cond` holds (sampled between
+    // edges), expect fault code `code` (GNT#: 6, a switch-off) and every pad released 2 clocks later
+    integer pa0, pd0;
+    reg [3:0] inj_code, inj_want;
+    task inject_at(input [3:0] code, input [3:0] want);
+        integer w;
+        begin
+            w = 0;
+            @(negedge clk);
+            while (w < 100000 && !(
+                   (code == 2 && dut.ad_oe && dut.u_core.u_pci.u_m.ad_oe && mst == 4'd2) ||
+                   (code == 3 && dut.cbe_oe && mst == 4'd2) ||
+                   (code == 4 && dut.irdy_oe && !dut.irdy_o) ||
+                   (code == 5 && dut.devsel_oe && !dut.devsel_o) ||
+                   (code == 7 && dut.par_oe && mst == 4'd4) ||
+                   (code == 8 && dut.gnt_oe && dut.gnt_o))) begin @(negedge clk); w = w + 1; end
+            if (w >= 100000) fail("injection condition never met");
+            pa0 = fw.n_par_addr; pd0 = fw.n_par_data; fw.par_quiet = 1; chk.inj_quiet = (code != 8);
+            inj = code; @(negedge clk); inj = 0;
+            w = 0;
+            while ((dut.ad_oe || dut.cbe_oe || dut.frame_oe || dut.irdy_oe || dut.trdy_oe || dut.devsel_oe ||
+                    dut.stop_oe || dut.par_oe) && w < 40) begin @(posedge clk); w = w + 1; end
+            if (code != 8 && w > 2) begin $display("  code %0d: released after %0d", code, w); fail("readback fault: pads not released at once"); end
+            repeat (40) @(posedge clk);
+            fw.n_par_addr = pa0; fw.n_par_data = pd0; fw.par_quiet = 0; chk.inj_quiet = 0;
+            inj_code = code; inj_want = want;
+        end
+    endtask
+    // after inject_at (and the I2C traffic running beside it): the fault code
+    task inject_check;
+        begin
+            status(sw);
+            if (!sw[4] || sw[3:0] != inj_want) begin $display("  injected %0d: fault %b code %0d", inj_code, sw[4], sw[3:0]); fail("readback fault code"); end
+            else $display("  readback fault injected on line group %0d: fault code %0d", inj_code, sw[3:0]);
+        end
+    endtask
+
     task wait_ev(input integer n);
         integer w;
         begin w = 0; while (n_ev < n && w < 2000000) begin @(posedge clk); w = w + 1; end end
@@ -253,9 +344,9 @@ module tb_dv;
         repeat (40) @(posedge clk);
         // ---------------- identity
         i2c_read(8'h00, 4);
-        if (rbuf[0] != 8'h4d || rbuf[1] != 8'h01 || rbuf[2] != 8'h01 || rbuf[3] != 8'h01) fail("common identity");
+        if (rbuf[0] != 8'h4d || rbuf[1] != 8'h01 || rbuf[2] != 8'h01 || rbuf[3] != 8'h02) fail("common identity");
         i2c_read(8'h20, 4);
-        if (rbuf[0] != 8'h44 || rbuf[1] != 8'h56 || rbuf[2] != 8'h01 || rbuf[3] != {HAS_TRACE != 0, HAS_TEST != 0, 6'd0}) fail("image tag 'DV' / revision / options");
+        if (rbuf[0] != 8'h44 || rbuf[1] != 8'h56 || rbuf[2] != 8'h02 || rbuf[3] != {HAS_TRACE != 0, HAS_TEST != 0, 6'd0}) fail("image tag 'DV' / revision / options");
         i2c_read(8'h94, 1); if (rbuf[0] != 8'd42) fail("queue capacity 42 entries");
         // streams can't start while PA3 is high (interlock)
         wr1(8'h04, 8'h01); repeat (10) @(posedge clk);
@@ -352,6 +443,21 @@ module tb_dv;
             fail("event order/content under concurrency");
         for (i = 0; i < 10; i = i + 1) if (rep_order[(n_rep - 10 + i) % 1024] != r0 + 1 + i) fail("reply order");
         $display("  concurrent: 40 DMA quadlets and 10 queued tunnel reads, %0d DMA transactions", fw.dma_restarts + 1);
+        // ---------------- master IRDY# wait states (and the model's master/parked PAR) against our target
+        for (j = 1; j <= 3; j = j + 1) begin
+            fw.irdy_wait = j;
+            dma(0, TB + 32'h10000 + 64, 8, 4'hf); dma_wait;
+            for (i = 0; i < 8; i = i + 1) if (fw.dma_data[i] !== 32'hc0de0000 + i) fail("DMA read with IRDY# wait states");
+            e0 = n_ev;
+            for (i = 0; i < 5; i = i + 1) fw.dma_data[i] = 32'h77000000 + 256 * j + i;
+            dma(1, TB + 32'h20600 + 64 * j, 5, 4'hf); dma_wait; wait_ev(e0 + 5);
+            if (n_ev - e0 != 5) fail("events with IRDY# wait states");
+            for (i = 0; i < 5; i = i + 1)
+                if (ev_data[e0+i] != 32'h77000000 + 256 * j + i || ev_addr[e0+i] != TB + 32'h20600 + 64 * j + 4 * i)
+                    fail("event content with IRDY# wait states");
+        end
+        fw.irdy_wait = 0;
+        $display("  IRDY# wait states 1-3: 8 reads and 5 writes each, model PAR as master / parked checked");
         // ---------------- back-pressure: the USB host stalls, the FX2 and the event FIFO fill up
         e0 = n_ev; nb = dut.u_core.u_pci.g_tgt.u_t.n_retries;
         stall_all = 1;
@@ -439,21 +545,28 @@ module tb_dv;
         cfg_rd(8'h00); if (st != 0 || rd != 32'h581111c1) fail("tunnel after the queue test");
         // ---------------- switch-off by PA3 during DMA reads (streams drained first)
         streams(0);
-        dma(0, TB + 32'h00000, 200, 4'hf);        // the synthesized region (RAM quadlets 0-7 are X in iverilog)
-        while (!dut.devsel_oe) @(posedge clk);
-        repeat (3) @(posedge clk);
-        mask = 1; pa3 = 1;
-        i = 0;
-        while ((dut.ad_oe || dut.cbe_oe || dut.frame_oe || dut.irdy_oe || dut.gnt_oe || dut.trdy_oe ||
-                dut.devsel_oe || dut.stop_oe || dut.par_oe) && i < 20) begin
-            @(posedge clk); i = i + 1;
-            if (dut.gnt_oe && gnt_n !== 1'b1 && i > 3) fail("PA3: GNT# still low");
+        // aimed at a claimed target cycle (off reaches the target in T_DATA, 3 edges after T_DEC is
+        // seen), the model's master holding IRDY# off: 8 clocks (the cycle ends normally under the
+        // soft off) and 24 (longer than OFF_CLKS: the target drives its lines high and lets go)
+        for (j = 0; j < 2; j = j + 1) begin
+            if (j == 1) recover(32'h7);
+            fw.irdy_wait = (j == 0) ? 8 : 24;
+            dma(0, TB + 32'h00000, 200, 4'hf);    // the synthesized region (RAM quadlets 0-7 are X in iverilog)
+            repeat (100) @(posedge clk);
+            @(negedge clk); while (dut.u_core.u_pci.g_tgt.u_t.st != 3'd1) @(negedge clk);
+            pa3 = 1;                              // the contention checker stays on
+            i = 0;
+            while ((dut.ad_oe || dut.cbe_oe || dut.frame_oe || dut.irdy_oe || dut.gnt_oe || dut.trdy_oe ||
+                    dut.devsel_oe || dut.stop_oe || dut.par_oe) && i < 40) begin
+                @(posedge clk); i = i + 1;
+                if (dut.gnt_oe && gnt_n !== 1'b1 && i > 3) fail("PA3: GNT# still low");
+            end
+            $display("  PA3 high in a target cycle (IRDY# %0d clocks late): every PCI pad released %0d clocks later", fw.irdy_wait, i);
+            if (i > 22) fail("PA3: pads not released within 22 clocks");
+            repeat (400) @(posedge clk);
+            dma_abort; fw.irdy_wait = 0;
         end
-        $display("  PA3 high: every PCI pad released %0d clocks later", i);
-        if (i > 5) fail("PA3: pads not released within 5 clocks");
-        repeat (400) @(posedge clk);
-        dma_wait;
-        pa3 = 0; repeat (300) @(posedge clk); mask = 0;
+        pa3 = 0; repeat (300) @(posedge clk);
         status(sw); if (!sw[4] || sw[3:0] != 6) fail("PA3: fault code 6");
         rd1(8'h3b, b); if (b[0] != 1) fail("PA3: reason b0");
         ctlw(32'h8); ctlw(32'h1);
@@ -472,6 +585,100 @@ module tb_dv;
         ctlw(32'h0);
         streams(1); repeat (100) @(posedge clk); streams(0);
 
+        // ---------------- soft switch-off of the master (PA3) aimed at S_STEP, S_ADDR and S_DATA;
+        // the checker stays on: s/t/s lines driven high before release, AD driven while IRDY# is ours
+        ctlw(32'h8); ctlw(32'h1);
+        off_st = -1;
+        fork
+            cfg_rd(8'h00);                       // 4 address-stepping clocks (flags 0x40)
+            begin @(negedge clk); while (!(mst == 4'd2 && dut.u_core.u_pci.u_m.cnt == 3)) @(negedge clk); pa3 = 1; end
+        join
+        if (off_st != 2) begin $display("  off seen in state %0d", off_st); fail("soft off: not aimed at S_STEP"); end
+        if (st != 4) fail("soft off in S_STEP: status 4 (nothing on the bus)");
+        status(sw); if (!sw[4] || sw[3:0] != 6) fail("soft off in S_STEP: fault code 6");
+        $display("  soft off in S_STEP: status %0d, fault code %0d", st, sw[3:0]);
+        recover(32'h1);
+        off_st = -1;
+        fork
+            cfg_rd(8'h00);
+            begin @(negedge clk); while (!(mst == 4'd2 && dut.u_core.u_pci.u_m.cnt == 1)) @(negedge clk); pa3 = 1; end
+        join
+        if (off_st != 3) begin $display("  off seen in state %0d", off_st); fail("soft off: not aimed at S_ADDR"); end
+        if (st != 0 || rd != 32'h581111c1) fail("soft off in S_ADDR: the started read completes");
+        status(sw); if (!sw[4] || sw[3:0] != 6) fail("soft off in S_ADDR: fault code 6");
+        $display("  soft off in S_ADDR: the started read completed (status %0d, %08x), fault code %0d", st, rd, sw[3:0]);
+        recover(32'h1);
+        off_st = -1; nb = bad_irdy_ad;
+        fw.hang = 1;                             // a write held in S_DATA by a target that never answers
+        fork
+            cfg_wr(8'h3c, 32'h5, 4'h1);
+            begin @(negedge clk); while (mst != 4'd4) @(negedge clk); repeat (10) @(negedge clk); pa3 = 1; end
+        join
+        fw.hang = 0;
+        if (off_st != 4) begin $display("  off seen in state %0d", off_st); fail("soft off: not aimed at S_DATA"); end
+        if (st != 4) fail("soft off in S_DATA: status 4 (watchdog end)");
+        status(sw); if (!sw[4] || sw[3:0] != 6) fail("soft off in S_DATA: fault code 6 (not 1)");
+        if (bad_irdy_ad != nb) fail("soft off in S_DATA: AD released under IRDY#");
+        $display("  soft off in S_DATA (write, hanging target): status %0d, fault code %0d, IRDY# high before release", st, sw[3:0]);
+        recover(32'h1);
+
+        // ---------------- readback faults (a third driver), codes 2, 3, 4, 7 on tunnel cycles
+        fork cfg_wr(8'h3c, 32'h5, 4'h1); inject_at(2, 2); join
+        if (st != 4) fail("readback fault: reply status 4");
+        inject_check; ctlw(32'h8); ctlw(32'h1);
+        fork cfg_rd(8'h00); inject_at(3, 3); join
+        inject_check; ctlw(32'h8); ctlw(32'h1);
+        fork cfg_wr(8'h3c, 32'h5, 4'h1); inject_at(4, 4); join
+        inject_check; ctlw(32'h8); ctlw(32'h1);
+        fork cfg_wr(8'h3c, 32'h5, 4'h1); inject_at(7, 7); join
+        inject_check; ctlw(32'h8); ctlw(32'h1);
+        // GNT# readback (driven high, read low): a switch-off, reason b3
+        inject_at(8, 6); inject_check;
+        rd1(8'h3b, b); if (b[3] != 1) fail("GNT# readback: reason b3");
+        ctlw(32'h8); ctlw(32'h7);
+        // code 5: our target's DEVSEL# during a DMA read
+        dma(0, TB + 32'h00100, 50, 4'hf);
+        inject_at(5, 5); inject_check;
+        dma_abort;
+        ctlw(32'h8); ctlw(32'h7);
+        cfg_rd(8'h00); if (st != 0 || rd != 32'h581111c1) fail("tunnel after the readback faults");
+
+        // ---------------- grant timeout: FRAME# held low by a third driver, the bus never idle
+        inj = 9;
+        cfg_rd(8'h00);
+        inj = 0;
+        if (st != 7) begin $display("  status %0d", st); fail("grant timeout: status 7"); end
+        status(sw); if (sw[4]) fail("grant timeout: no fault expected");
+        repeat (50) @(posedge clk);
+        cfg_rd(8'h00); if (st != 0 || rd != 32'h581111c1) fail("tunnel after the grant timeout");
+        $display("  grant timeout: status 7, layer still on");
+
+        // ---------------- BAR0 inside the target window: flagged (41 b7)
+        cfg_wr(8'h10, TB + 32'h800, 4'hf);
+        rd1(8'h41, b); if (!b[7]) fail("BAR0 inside TGT_BASE not flagged");
+        cfg_wr(8'h10, BAR, 4'hf);
+        rd1(8'h41, b); if (b[7]) fail("BAR0 flag not cleared");
+
+        // ---------------- hold mode: the event being written when streams stop is counted
+        streams(1);
+        wr1(8'h55, 8'h01);
+        drain;
+        i2c_read(8'h90, 2); v = {16'd0, rbuf[1], rbuf[0]};
+        nb = ev_cut;
+        for (i = 0; i < 20; i = i + 1) fw.dma_data[i] = 32'h88880000 + i;
+        dma(1, TB + 32'h20a00, 20, 4'hf);
+        @(negedge clk); while (!(dut.u_core.k_start && dut.u_core.k_is_ev)) @(negedge clk);
+        pa3 = 1;
+        repeat (300) @(posedge clk);
+        dma_abort;
+        $fwrite(fx2.fh, "N\n"); $fwrite(pf, "N\n");
+        if (ev_cut - nb != 1) fail("streams did not stop inside an event record");
+        i2c_read(8'h90, 2);
+        if ({rbuf[1], rbuf[0]} != v[15:0] + 1) begin $display("  90-91 %0d -> %0d", v, {rbuf[1], rbuf[0]}); fail("event cut by the stream stop not counted"); end
+        else $display("  hold mode: the event cut by the stream stop counted (90-91 %0d -> %0d)", v, {rbuf[1], rbuf[0]});
+        recover(32'h0);
+        wr1(8'h04, 8'h00);
+
         repeat (50) @(posedge clk);
         if (bad_fx2) fail("SLRD/SLOE/PKTEND not 0");
         if (bad_fd) fail("FD or SLWR driven while streams off");
@@ -480,6 +687,7 @@ module tb_dv;
         if (bad_tgt) fail("target pins driven without control b2");
         if (fw.n_par_addr != 0 || fw.n_par_data != 0) fail("parity errors seen by the model");
         if (fx2.errors != 0) fail("fx2_model errors");
+        if (bad_irdy_ad) fail("AD released while our IRDY# was asserted on a write");
         $display("replies %0d, events %0d, notices %0d, test records %0d, packets EP2 %0d EP6 %0d, drops %0d",
                  n_rep, n_ev, n_note, recs1, fx2.pkts2, fx2.pkts6, drops);
         $display("checker errors %0d, tb failures %0d", chk.errors, fails);

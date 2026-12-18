@@ -31,15 +31,29 @@
 // clears the fault: a target that keeps driving must not meet our next cycle).
 // Reply: tag, status, retries (saturating 255), lat = b2:0 DEVSEL# edge after A (1 fast, 2 medium,
 // 3 slow, 4+ = later, 0 none), b7:3 edges from A to TRDY#/STOP# (saturating 31), data.
+// Status 7 (no grant): GNT_CLKS > 0 and the arbiter did not grant the bus within GNT_CLKS clocks
+// (the bus never went idle long enough): the entry gives up, nothing was driven.
+//
+// Two ways to be switched off (pci_core): `kill` (a fault: a readback mismatch means another driver
+// on a line we drive) lets go of every pin at the next edge, even an asserted FRAME#/IRDY#. `soft`
+// (the layer switched off: PA3, keep-alive, host; pci_core SOFT_OFF = 1 only) keeps the PCI rules:
+// before FRAME# is asserted (S_BUS, S_STEP: FRAME#/IRDY# were driven high for at least one clock)
+// everything is released at once; once the address phase has started (S_ADDR, S_DATA, S_END) the
+// transaction runs to its normal end (TRDY#/STOP#, master abort or the WD_CLKS limit), IRDY# is
+// driven high for one clock and released, and no Retry is repeated. The reply carries the result of
+// that last attempt (status 4 if no transfer was made in time); a watchdog end under `soft` raises no
+// wd_fault (pci_core has already recorded the switch-off, code 6).
 module pci_master #(
     parameter integer RETRY_MAX = 255,
     parameter integer RETRY_GAP = 16,
     parameter integer WD_CLKS   = 255,
+    parameter integer GNT_CLKS  = 0,      // grant timeout in clocks (S_BUS / S_LOC), 0 = wait forever
     parameter integer LOC_AW    = 7        // local RAM quadlet address width
 ) (
     input  wire        clk,
     input  wire        rst,
     input  wire        kill,             // fault: release everything now, refuse PCI ops
+    input  wire        soft,             // switched off: end the transaction by the PCI rules (above)
     input  wire        pci_en,
     input  wire [1:0]  par_flip,         // test only (pciprobe register 54): b0 inverts the address-phase
                                          // PAR, b1 the write data's PAR, of the cycles while set
@@ -98,7 +112,7 @@ module pci_master #(
                S_END = 4'd5, S_GAP = 4'd6, S_REPLY = 4'd7, S_DELAY = 4'd8, S_LOC = 4'd9,
                S_LOC2 = 4'd10, S_LREL = 4'd11;
     localparam [7:0] ST_OK = 8'd0, ST_MABORT = 8'd1, ST_TABORT = 8'd2, ST_RETRY = 8'd3,
-                     ST_WD = 8'd4, ST_REFUSED = 8'd5, ST_BADOP = 8'd6;
+                     ST_WD = 8'd4, ST_REFUSED = 8'd5, ST_BADOP = 8'd6, ST_NOGNT = 8'd7;
 
     reg [3:0]  st;
     reg [7:0]  op, flags;
@@ -115,6 +129,10 @@ module pci_master #(
     assign busy    = (st != S_IDLE);
     assign state   = st;
     wire is_write  = cmd[0];      // 0111 mem write, 1011 cfg write, 0011 io write, 1111 MWI
+    // in a started transaction (FRAME# asserted or about to be at this edge's address phase)
+    wire in_xact   = (st == S_ADDR) || (st == S_DATA) || (st == S_END);
+    // grant timeout (S_BUS / S_LOC count in cnt, cleared on entry)
+    wire gnt_to    = (GNT_CLKS > 0) && !m_gnt && (cnt[23:0] == GNT_CLKS[23:0]);
 
     // synthesis translate_off
     initial begin
@@ -135,22 +153,27 @@ module pci_master #(
         if (rst) begin
             st <= S_IDLE; m_req <= 1'b0; r_valid <= 1'b0;
             release_all; irdy_oe <= 1'b0;
-        end else if (kill && st != S_IDLE && st != S_REPLY) begin
+        end else if ((kill || (soft && !in_xact)) && st != S_IDLE && st != S_REPLY) begin
             // (also ends a delay, op 2: since pciprobe revision 2)
-            // fault: let go at once (no s/t/s courtesy: the bus is already in an unknown state)
+            // fault: let go at once (no s/t/s courtesy: another driver is on a line we drive).
+            // soft, before the address phase: FRAME#/IRDY# have been driven high for a clock already
             release_all; irdy_oe <= 1'b0; m_req <= 1'b0;
             r_status <= ST_WD; r_data <= 32'hffffffff; r_valid <= 1'b1; st <= S_REPLY;
+        end else if (gnt_to && (st == S_BUS || st == S_LOC)) begin
+            m_req <= 1'b0;                // nothing driven yet
+            r_status <= ST_NOGNT; r_data <= 32'hffffffff; r_valid <= 1'b1; st <= S_REPLY;
         end else case (st)
         S_IDLE: if (e_valid) begin
             op <= e_op; cmd <= e_cmd; be <= e_be; r_tag <= e_tag; flags <= e_flags;
             addr <= e_addr; data <= e_data;
             r_retries <= 8'd0; r_lat <= 8'd0; r_data <= 32'd0; r_status <= ST_OK;
+            cnt <= 32'd0;                 // grant timeout count (op 2 loads its delay below)
             case (e_op)
-            8'd1: if (!pci_en || kill) begin r_status <= ST_REFUSED; r_data <= 32'hffffffff; r_valid <= 1'b1; st <= S_REPLY; end
+            8'd1: if (!pci_en || kill || soft) begin r_status <= ST_REFUSED; r_data <= 32'hffffffff; r_valid <= 1'b1; st <= S_REPLY; end
                   else begin m_req <= 1'b1; st <= S_BUS; end
             8'd2: begin cnt <= e_data; st <= S_DELAY; end
             8'd3: begin ctl_wr <= 1'b1; ctl_data <= e_data; r_valid <= 1'b1; st <= S_REPLY; end
-            8'd4, 8'd5: if (!pci_en || kill) begin r_status <= ST_REFUSED; r_valid <= 1'b1; st <= S_REPLY; end
+            8'd4, 8'd5: if (!pci_en || kill || soft) begin r_status <= ST_REFUSED; r_valid <= 1'b1; st <= S_REPLY; end
                   else begin m_req <= 1'b1; st <= S_LOC; end
             8'd6: begin r_data <= stat_word; r_valid <= 1'b1; st <= S_REPLY; end
             default: begin r_status <= ST_BADOP; r_valid <= 1'b1; st <= S_REPLY; end
@@ -164,7 +187,7 @@ module pci_master #(
             loc_addr <= addr[LOC_AW+1:2]; loc_wdata <= data;
             if (op == 8'd4) loc_we <= 1'b1; else loc_re <= 1'b1;
             st <= S_LOC2; cnt <= 32'd0;
-        end
+        end else cnt <= cnt + 32'd1;
         S_LOC2: begin                     // the RAM reads at the first S_LOC2 edge, data valid at the second
             if (cnt[0]) begin
                 if (op == 8'd5) r_data <= loc_rdata;
@@ -177,7 +200,7 @@ module pci_master #(
             frame_o <= 1'b1; frame_oe <= 1'b1; irdy_o <= 1'b1; irdy_oe <= 1'b1;
             cnt <= {28'd0, flags[7:4]};
             st <= S_STEP;
-        end
+        end else cnt <= cnt + 32'd1;
         S_STEP: begin
             if (cnt == 32'd0) begin frame_o <= 1'b0; st <= S_ADDR; end
             else cnt <= cnt - 32'd1;
@@ -219,11 +242,11 @@ module pci_master #(
             par_oe <= 1'b0;               // a write's PAR covered the last data phase up to here
             m_req <= 1'b0;
             r_lat[2:0] <= dseen ? dlat : 3'd0;
-            if (res == ST_RETRY && !flags[0] && r_retries != RETRY_MAX[7:0]) begin
+            if (res == ST_RETRY && !flags[0] && !soft && r_retries != RETRY_MAX[7:0]) begin
                 r_retries <= r_retries + 8'd1;
                 cnt <= RETRY_GAP; st <= S_GAP;
             end else begin
-                if (res == ST_WD) wd_fault <= 1'b1;
+                if (res == ST_WD && !soft) wd_fault <= 1'b1;
                 r_status <= res; r_valid <= 1'b1; st <= S_REPLY;
             end
         end

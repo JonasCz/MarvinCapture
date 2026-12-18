@@ -16,13 +16,20 @@
 // Outputs are registers (IOE output registers in a fit). DEVSEL#/TRDY#/STOP# are driven high for
 // one clock before they are released (sustained tri-state); AD is driven on reads only, from the
 // clock after the turnaround (A+1) until the clock after the last data phase.
+// Switched off: `kill` (a fault: another driver on a line we drive) releases every pin at the next
+// edge. `soft` (the layer switched off, pci_core SOFT_OFF = 1) keeps the PCI rules: no new claim (a
+// cycle still in decode is left unclaimed: master abort for the FW3226); a claimed cycle runs to its
+// normal end (the master completes its data phase against our TRDY#/STOP#), but after OFF_CLKS
+// clocks under `soft` DEVSEL#/TRDY#/STOP# are driven high for one clock and released anyway.
 module pci_target #(
     parameter [31:0]  TGT_BASE = 32'h0100_0000,
-    parameter integer RAM_AW   = 7
+    parameter integer RAM_AW   = 7,
+    parameter integer OFF_CLKS = 15
 ) (
     input  wire        clk,
     input  wire        rst,
     input  wire        kill,
+    input  wire        soft,
     input  wire        en,
     // pins (raw, sampled at the edge)
     input  wire [31:0] ad_i,
@@ -66,6 +73,7 @@ module pci_target #(
     reg [3:0]  cmd;
     reg        frame_q, irdy_q;          // previous edge
     reg        wr;
+    reg  [4:0] scnt;                      // clocks under `soft` in a claimed cycle
     assign active = (st != T_IDLE);
 
     // ---------------------------------------------------------------- RAM (simple dual port)
@@ -143,7 +151,7 @@ module pci_target #(
             end
         end
         T_DEC: begin                         // edge A+1: claim (DEVSEL# sampled at A+2)
-            if (hit) begin
+            if (hit && !soft) begin
                 devsel_o <= 1'b0; devsel_oe <= 1'b1;
                 trdy_oe <= 1'b1; stop_oe <= 1'b1;
                 if (wr) begin
@@ -189,5 +197,11 @@ module pci_target #(
             if (frame_n && irdy_n) st <= T_IDLE;
         end
         endcase
+        // switched off in a claimed cycle that does not end: drive high for one clock, then release
+        if (rst || kill || !soft || !(st == T_RD1 || st == T_DATA)) scnt <= 5'd0;
+        else if (scnt == OFF_CLKS[4:0]) begin
+            devsel_o <= 1'b1; trdy_o <= 1'b1; stop_o <= 1'b1; ad_oe <= 1'b0;
+            st <= T_END;
+        end else scnt <= scnt + 5'd1;
     end
 endmodule

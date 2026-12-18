@@ -1,6 +1,7 @@
 # The dv image (design id 1, tag `DV`): phase 1, the shared PCI layer
 
-Date: 2026-12-18. Status: **HDL written, simulated, built and linted; nothing tested on hardware.**
+Date: 2026-12-18. Status: **HDL revision 2 (PCI-safety review fixes, section 7) written, simulated,
+built and linted; nothing tested on hardware.**
 Plan: [handoff-2026-12-17.md](handoff-2026-12-17.md) 6.1 items 2-4 and 8.7; PCI layer:
 [phase1-pci.md](phase1-pci.md); packets and records: [stream-format.md](stream-format.md); host side:
 [host-1394-transport.md](host-1394-transport.md). Guesses are marked **(guess)**.
@@ -9,7 +10,8 @@ Files: `fpga/dv/dv.v` (top level: pads, the synthesized-region source), `fpga/dv
 else, with the extension ports for phases 2/3), `fpga/dv/dv_trace.v` (pciprobe's trace as a module),
 `dv.qsf` / `dv.sdc` / `pads.sh` / `build.sh` / `seed_search.sh`; bench `fpga/sim/tb_dv.v`, runner
 `fpga/sim/run_dv.sh`. The common modules (`pci_core` with `HAS_TARGET = 1`, `ALLOW_PARK = 1`,
-`pkt_in`, `rec_fifo`, `regs_common`, `testsrc`) are used unchanged.
+`SOFT_OFF = 1`, `IDLE_MIN = 4`, `GNT_CLKS = 65535`; `pkt_in`, `rec_fifo`, `regs_common`, `testsrc`)
+are shared; the revision-2 parameters default to pciprobe's proven behaviour (section 7).
 
 ## 1. What it is (own FX2 firmware, handoff 8.7)
 
@@ -38,23 +40,23 @@ else, with the extension ports for phases 2/3), `fpga/dv/dv_trace.v` (pciprobe's
 | Events while streams are off | **discarded and counted** (90-91, u16) by default; register 55 b0 = hold them instead (the target answers Retry until streams run; nothing lost, but a tunnel reply queued behind a held event waits too, so the I2C-only path can stall) | enables alt 3 + streams before link init. Before control b1 (park) the FW3226 cannot master at all, so no event can exist before the host has streams on; the counter shows any that were lost. Hold mode is for the host to choose once its stream reader is proven |
 | After a lost packet | the core's serializer may continue with a type 3 record (address = previous + 4). **The host must drop type-3 records until the next type 2** (phase1-pci.md 2). The same happens after events were discarded with streams off | §5 row "after a stream loss: the next event is a type 2" is **wrong**: change it to "skip type 3 until a type 2" |
 | Records on stream 0 | 1 reply (8 B), 2 event (9 B), 3 event+ (4 B), **4 notice** (6 B: kind, arg, u32 uptime): kind 1 = INTA# (pad 124) changed, arg = new level; kind 2 = fault, arg = off reasons b7:4 + fault code b3:0. Notices only with 55 b1 (fault) / b2 (INTA#) and streams on | ignores 1 and 4 (fine) |
-| BAR0 | host's choice; anything outside `TGT_BASE`'s 256 KB window (0x0200_0000 is fine) | agrees |
+| BAR0 | host's choice; anything outside `TGT_BASE`'s 256 KB window (0x0200_0000 is fine). A config write that puts BAR0 inside the window is flagged (41 b7, until the next BAR0 write), not refused | agrees |
 | Region 1 RAM | 512 bytes (RAM_AW 7); op 4/5 address = byte offset | agrees |
 
 ## 3. Registers (image part; 00-1f common, stream-format.md 4)
 
 | Reg | R/W | Meaning |
 |---|---|---|
-| 20-23 | R | `D`, `V`, HDL revision (1), build options: b7 trace, b6 test source, b2:0 extension streams |
+| 20-23 | R | `D`, `V`, HDL revision (2; also common 03), build options: b7 trace, b6 test source, b2:0 extension streams |
 | 24-2f | W | entry port (12 bytes = one entry; read 0) |
 | 30 | W/R | W: ignored (pciprobe's go). R: entries handed to the core |
 | 31 | R | replies (entries completed) |
 | 32 | R | b0 busy, b1 last entry dropped (queue full), b2 queue not empty |
-| 33-3a | R | the last reply: tag, status, retries, lat, data LE |
+| 33-3a | R | the last reply: tag, status (0 ok, 1 master abort, 2 target abort, 3 retry, 4 watchdog / switched off, 5 refused, 6 bad op, **7 no grant**: the bus was not granted within `GNT_CLKS`), retries, lat, data LE |
 | 3b | W/R | W any: switch the layer off. R: why (sticky since enable): b0 interlock, b1 keep-alive, b2 host, b3 GNT# readback |
 | 3c-3f | R | status word LE (live; pci_core: fault code, fault, arbiter, target busy, target retry/write/read counts) |
 | 40 | R | control (op 3): b0 layer, b1 GNT# parked, b2 target, b4 readback check off |
-| 41 | R | b0 interlock blocking, b1 fault, b2 GNT# driven, b3 pad 124 (INTA#), b5 keep-alive expired, b6 drives PAR (1) |
+| 41 | R | b0 interlock blocking, b1 fault, b2 GNT# driven, b3 pad 124 (INTA#), b5 keep-alive expired, b6 drives PAR (1), **b7 BAR0 inside the target window** (the last BAR0 config write) |
 | 42-47 | R | live pins: FRAME#..STOP#, GNT# (42), C/BE# (43), AD LE (44-47), sampled each clock |
 | 48-53, 58-8d | | the trace (only `build.sh dbg`; layout as pciprobe, sample bit 43 = our target drives, trigger mask b4 = target starts driving) |
 | 54 | RW | test only: invert the next entry's address (b0) / write-data (b1) PAR, as pciprobe rev. 3 |
@@ -63,15 +65,18 @@ else, with the extension ports for phases 2/3), `fpga/dv/dv_trace.v` (pciprobe's
 | 57 | W/R | W any: clear 57 and 8e. R: entries dropped (queue full, saturating) |
 | 8e | R | partial entries dropped (saturating) |
 | 8f | R | b0 INTA# (debounced), b1 streams running, b2 interlock blocking |
-| 90-91 | W/R | events discarded while streams were off, u16 (W 90: clear) |
+| 90-91 | W/R | events lost to streams off, u16 (W 90: clear): discarded while off, and the one being written when streams stop (either mode) |
 | 92-93 | R | INTA# falling edges, u16 |
 | 94 | R | queue capacity in entries (42) |
 | 98-9f | | extension registers (phases 2/3: `x_wr` / `x_rd_data` ports) |
 | a0-ff | W | queue port (8 entries per write) |
 
 Keep-alive (2^26 IFCLK without any I2C access to 0xf0 while the layer is on: 2.2 s at 30 MHz), host
-off, GNT# readback and the interlock switch the layer off as in pciprobe (fault code 6). GNT# is driven
-high for one clock before it is released when the layer goes off while parked.
+off, GNT# readback and the interlock switch the layer off (fault code 6), since revision 2 **by the PCI
+rules** (section 7): a master cycle that has reached its address phase runs to its end, s/t/s lines
+are driven high for a clock before release, the target finishes (or after 15 clocks abandons, lines
+high first) a claimed cycle. Readback faults (codes 2-5, 7) still let go at once. GNT# is driven high
+for one clock before it is released when the layer goes off while parked.
 
 ## 4. Policies
 
@@ -87,9 +92,9 @@ high for one clock before it is released when the layer goes off while parked.
 - **IFCLK = 30 MHz in the dv mode, always.** IFCLK is also the FW3226's PCI clock (one FX2 net,
   measured: fpga-own-design.md), and the FW322 data sheets rate PCI_PCLK at 33 MHz max. So the FX2
   firmware must set IFCLK to 30 MHz before the dv image is used, even if it starts the other modes at
-  48 MHz (an IFCONFIG change per mode; **firmware item**). The image itself also closes timing at
-  48 MHz (below), so a clock mistake would not corrupt the FX2 side, but the PCI bus would be out of
-  spec.
+  48 MHz (an IFCONFIG change per mode; **firmware item**). Revision 1 also closed timing at 48 MHz;
+  revision 2's Fmax is 45.3 MHz (the pad-to-readback-fault path, section 7), so a 48 MHz IFCLK is now
+  out of spec for the image too, not only for the bus.
 
 ## 5. Phases 2/3: where they plug in
 
@@ -101,7 +106,7 @@ on `x_wr/x_addr/x_wdata/x_ptr/x_rd_data`. M4K allocation: target RAM `RAM_AW`, s
 queue `Q_AW`, test source `TEST_AW`, trace `TRACE_AW`. A burst write path for iso data into M4K
 (phase 2) needs a change in `pci_target` (a new region or a sink port): that is a common-module change.
 
-## 6. Results (2026-12-18, HDL revision 1)
+## 6. Results (2026-12-18, HDL revision 1; superseded by section 7)
 
 **Simulation** (`fpga/sim/run_dv.sh`, ~6 min; `quick` = the default variant only): `tb_dv` with the
 image as built (no trace, no test source), the same at IFCLK 48 MHz, with trace + test source, and
@@ -141,3 +146,44 @@ same through the queue port with replies from the stream; then control 7 and the
 link bring-up (self-ID as write-through events). Unknowns: whether 124 is usable as INTA# in alt 3
 (firmware), the FW3226's behaviour on single-quadlet disconnects for its DMA (simulated with our
 model only), Retry storms under real back-pressure.
+
+## 7. Revision 2: PCI-safety review fixes (2026-12-18, HDL revision 2)
+
+An independent PCI-safety review of revision 1 found the items below. The shared modules take every
+behaviour change as a `pci_core` parameter whose default is pciprobe's proven behaviour
+(`SOFT_OFF = 0`, `IDLE_MIN = 2`, `GNT_CLKS = 0`); `pciprobe.rbf` is not rebuilt, and `run.sh` (tb_pci,
+tb_pciprobe, all base benches) passes unchanged.
+
+| # | Finding | Fix |
+|---|---|---|
+| 1 | A switch-off (`off`: PA3, keep-alive, host, GNT# readback) released asserted lines without driving them high; `off` in S_DATA left IRDY# floating low with AD released, so the FW3226 could complete a write with undriven AD | `pci_core` `SOFT_OFF = 1` splits `off` (and the code 6 it leaves) from real faults. **Master** (`pci_master.v`): before the address phase (S_BUS, S_STEP: FRAME#/IRDY# already driven high for a clock) let go at once; from the address phase on the cycle runs to its normal end (TRDY#/STOP#, master abort or the `WD_CLKS` limit), IRDY# driven high one clock, then released; no Retry repeated; reply = the real result (4 if it ended by the limit; no `wd_fault`); new entries refused (5). **Target** (`pci_target.v`): no new claim (a cycle in decode is left: master abort for the FW3226); a claimed cycle finishes normally, or after `OFF_CLKS` = 15 clocks DEVSEL#/TRDY#/STOP# are driven high for a clock and released. Readback faults (codes 2-5, 7) still release everything at the next edge and may replace code 6 during a soft end. The GNT# readback counts as a switch-off (soft): it shows a driver on GNT#, not on the lines the soft end drives (a mismatch there becomes hard) |
+| 2 | Bench gaps: the PA3 test masked the checker; no kills in S_ADDR/S_DATA; no readback-fault or GNT# readback tests; the model never drove PAR as master or parked and never delayed IRDY# | tb_dv: checker on through every switch-off (`pci_check.inj_quiet` waives only the s/t/s and PAR rules while a fault is injected); PA3 aimed at a target cycle (IRDY# 8 and 24 clocks late: normal end / forced end after 15); soft off aimed at S_STEP, S_ADDR (the read completes) and S_DATA (a write held by a hanging target; monitor: AD never released under our IRDY#); readback faults injected by a stronger third driver: codes 2, 3, 4, 7 (tunnel cycles), 5 (our DEVSEL# in a DMA read), GNT# (code 6, reason b3). `fw3226_model`: PAR one clock behind any AD it drove (target, master, parked); `irdy_wait` = IRDY# wait states (FRAME# held until IRDY#); master abort now deasserts FRAME# before IRDY#. Mutation: the same bench with `SOFT_OFF = 0` fails (s/t/s on TRDY#/DEVSEL#/STOP#, FRAME#, IRDY#; address parity) |
+| 3 | Parked-GNT# revoke margin `IDLE_MIN = 2` | `pci_core` parameter `IDLE_MIN`; **4 in dv** (dv.v / dv_core.v), 2 in pciprobe |
+| 4 | The master waited for a grant forever if the bus never went idle | `GNT_CLKS` (dv: 65535 = 2.2 ms): an entry in S_BUS/S_LOC that is not granted gives up, reply **status 7**, nothing driven, no fault. Host: treat 7 like a failed op (bus stuck: read 42, 3c-3f) |
+| 5a | BAR0 inside the TGT_BASE window not detected | 41 b7 = the last config write to function 0 register 0x10 put BAR0 inside `TGT_BASE[31:18]` (flag only, cleared by the next BAR0 write) |
+| 5b | Hold mode lost an event uncounted when streams stopped while its record was being written | counted in 90-91 (either mode): streams stop while an event record is in progress |
+
+**Simulation** (`run.sh` all + `run_dv.sh` all five variants): PASS, 0 pci_check / model / fx2 errors.
+New results in the default variant: PA3 in a target cycle: pads released 11 clocks (normal end) / 20
+clocks (forced end) after PA3; soft off in S_STEP: status 4, nothing on the bus; in S_ADDR: the read
+completes (status 0); in S_DATA: status 4, fault code 6 (not 1); readback codes 2, 3, 4, 7, 5 each
+seen with every pad released within 2 clocks; GNT# readback: code 6, reason b3; grant timeout: status 7,
+layer still usable; IRDY# wait states 1-3: reads and writes correct; the cut event counted (+1).
+
+**Build** (Quartus 11.0, VM `re`, seed 3; the lint is seed-sensitive as before: seeds 2, 3, 4, 6 clean,
+5, 7, 8 fail on pad 50, unused, 1 bit off):
+
+| Image | IFCLK | LEs | M4K | Setup / hold slack | Fmax | Lint |
+|---|---|---|---|---|---|---|
+| `out/dv.rbf` rev 2 (seed 3) | 30 MHz | 2,592 / 2,910 (318 free; rev 1: 2,545) | 3 / 13 | 11.3 / 0.82 ns | 45.3 MHz | PASS, both gates + tristate, **crc 9fd63f9d** |
+
+No unconstrained paths. Critical path: an AD pad through the readback compare into `fault_code`.
+`out/dv_48.rbf` is not rebuilt (it is revision 1); at 45.3 MHz revision 2 would not close at 48 MHz.
+The earlier note that `out/dv.rbf` was older than `dv.v` is settled by this build.
+
+**Step-1 watch list** (first load on hardware, layer enabled with control 1, before parking): register
+**40 = 00** before the first op 3 (nothing driven but GNT# high); **41 b2 = 0** (GNT# not driven) until
+control b0; after control 1: **42 = all control lines and GNT# high** (bits 0-5 = 1: FRAME#, IRDY#,
+TRDY#, DEVSEL#, STOP#, GNT#); **3c-3f: no fault** (3c b4 = 0, code 0); **06: PA3 low** (the
+interlock; 8f b2 = 0). Any fault: read 3b (reasons) and 3c (code) before clearing.
+

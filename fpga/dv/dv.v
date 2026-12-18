@@ -21,6 +21,8 @@ module dv #(
     parameter integer ILOCK      = 1,          // 1: PA3 low = streams/PCI allowed (vendor firmware rule)
     parameter integer LEASE_BITS = 26,         // 2^26 IFCLK: 2.2 s at 30 MHz
     parameter integer WD_CLKS    = 255,
+    parameter integer IDLE_MIN   = 4,          // pci_arb (pciprobe: 2)
+    parameter integer GNT_CLKS   = 65535,      // grant timeout (reply status 7)
     parameter integer FLUSH      = 30000,      // 1 ms of IFCLK (30 MHz: IFCLK is the PCI clock)
     parameter integer I2C_TIMEOUT = 1500000,
     parameter integer HAS_TRACE  = 0,          // 1: the PCI trace (8 M4K, ~360 LEs; build.sh dbg)
@@ -52,7 +54,7 @@ module dv #(
     inout  wire        pci_gnt_n,
     inout  wire        pci_par
 );
-    localparam [7:0] HDL_REV = 8'h01;
+    localparam [7:0] HDL_REV = 8'h02;          // 2: PCI-safety review fixes (dv-image.md 7)
 
     // power-on reset: registers power up 0 (ALLOW_POWER_UP_DONT_CARE OFF), rst high for 16 IFCLK
     reg [4:0] por;
@@ -79,7 +81,8 @@ module dv #(
     // 0x5A00_0000 | byte offset in the region (phase 2 replaces it with the IR descriptors)
     wire [31:0] syn_data = {16'h5a00, syn_addr, 2'b00};
 
-    dv_core #(.HDL_REV(HDL_REV), .ILOCK(ILOCK), .LEASE_BITS(LEASE_BITS), .WD_CLKS(WD_CLKS), .FLUSH(FLUSH),
+    dv_core #(.HDL_REV(HDL_REV), .ILOCK(ILOCK), .LEASE_BITS(LEASE_BITS), .WD_CLKS(WD_CLKS), .IDLE_MIN(IDLE_MIN),
+              .GNT_CLKS(GNT_CLKS), .FLUSH(FLUSH),
               .I2C_TIMEOUT(I2C_TIMEOUT), .HAS_TRACE(HAS_TRACE), .HAS_TEST(HAS_TEST), .Q_AW(Q_AW), .EV_AW(EV_AW), .NX(0)) u_core (
         .clk(ifclk), .rst(rst),
         .flaga(flaga), .flagb(flagb), .flagc(flagc), .pad124(pci_inta_n),

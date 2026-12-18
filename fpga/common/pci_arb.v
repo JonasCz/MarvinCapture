@@ -14,7 +14,9 @@
 // edges, so it cannot start after it; if it had started at the edge before, FRAME# is asserted at
 // the first counted edge and the count restarts. A parked FW3226 releases AD/C/BE# after the first
 // counted edge, so with IDLE_MIN = 2 the bus has had a full turnaround clock before m_gnt is set,
-// and the master's first drive comes one more clock later.
+// and the master's first drive comes one more clock later. The FW3226 drives PAR one clock behind
+// AD/C/BE# while parked, so PAR is free one counted edge later. IDLE_MIN is a parameter of pci_core
+// (pciprobe 2, the proven value; the dv image 4, margin for the first runs against the real chip).
 //
 // `en` = 0 or `fault`: GNT# deasserted, m_gnt never set. After `en` rises the bus must be idle for
 // IDLE_START edges first (the "never drive until observed idle" rule).

@@ -38,6 +38,10 @@ module dv_core #(
     parameter integer LEASE_BITS = 26,         // keep-alive: no I2C access for 2^26 IFCLK (2.2 s at 30 MHz,
                                                // 1.4 s at 48 MHz) switches the layer off; 0 = none
     parameter integer WD_CLKS    = 255,
+    parameter integer IDLE_MIN   = 4,          // pci_arb: idle edges with GNT# high before taking the bus
+                                               // from the parked FW3226 (pciprobe: 2; 4 = margin for the
+                                               // first hardware runs)
+    parameter integer GNT_CLKS   = 65535,      // grant timeout: reply status 7 (2.2 ms at 30 MHz)
     parameter integer FLUSH      = 30000,      // pkt_in: 1 ms at 30 MHz (48000 at 48 MHz)
     parameter integer I2C_TIMEOUT = 1500000,   // 50 ms at 30 MHz
     parameter [31:0]  TGT_BASE   = 32'h0100_0000,
@@ -154,12 +158,18 @@ module dv_core #(
     reg  [1:0]  par_flip;
     assign layer_on = ctl[0];
 
-    pci_core #(.TGT_BASE(TGT_BASE), .RAM_AW(RAM_AW), .WD_CLKS(WD_CLKS), .HAS_TARGET(1), .ALLOW_PARK(1)) u_pci (
+    // SOFT_OFF: a switch-off (PA3, keep-alive, host, GNT# readback) ends master and target cycles by
+    // the PCI rules (s/t/s lines driven high before release); readback faults release at once. The GNT#
+    // readback is routed as a switch-off: it shows a second driver on GNT#, not on the lines the
+    // soft end drives (a mismatch there is caught by pci_core's own readback and becomes hard).
+    wire bar_in;
+    pci_core #(.TGT_BASE(TGT_BASE), .RAM_AW(RAM_AW), .WD_CLKS(WD_CLKS), .HAS_TARGET(1), .ALLOW_PARK(1),
+               .SOFT_OFF(1), .IDLE_MIN(IDLE_MIN), .GNT_CLKS(GNT_CLKS)) u_pci (
         .clk(clk), .rst(rst), .off(off), .par_flip(par_flip),
         .c_start(c_start), .c_valid(c_valid), .c_data(c_data), .c_ready(c_ready),
         .p_start(k_start), .p_len(k_len), .p_ok(k_ok), .p_en(k_en), .p_data(k_data),
         .p_commit(k_commit), .p_abort(k_abort),
-        .syn_addr(syn_addr), .syn_data(syn_data), .stat_word(stat_word), .fault(fault), .ctl(ctl), .dbg(dbg),
+        .syn_addr(syn_addr), .syn_data(syn_data), .stat_word(stat_word), .fault(fault), .ctl(ctl), .bar_in(bar_in), .dbg(dbg),
         .ad_i(ad_i), .ad_o(ad_o), .ad_oe(ad_oe), .cbe_i(cbe_i), .cbe_o(cbe_o), .cbe_oe(cbe_oe),
         .frame_i(frame_i), .frame_o(frame_o), .frame_oe(frame_oe),
         .irdy_i(irdy_i), .irdy_o(irdy_o), .irdy_oe(irdy_oe),
@@ -342,15 +352,18 @@ module dv_core #(
     assign k_ok = (n_st == N_IDLE) && !n_req && !n_en &&
                   (stream_en ? s0_ok : !(k_is_ev && dvc[0]));
     reg [15:0] ev_disc;
+    reg        sen_d;
     always @(posedge clk) begin
-        n_en <= 1'b0; n_commit <= 1'b0;
+        n_en <= 1'b0; n_commit <= 1'b0; sen_d <= stream_en;
         fault_q <= fault; fault_qq <= fault_q;
         if (rst) begin
             k_busy <= 1'b0; n_pa <= 1'b0; n_pf <= 1'b0; n_st <= N_IDLE; ev_disc <= 16'd0;
         end else begin
             if (k_start) k_busy <= 1'b1;
             else if (k_commit) k_busy <= 1'b0;
-            if (k_start && !stream_en && k_is_ev && ev_disc != 16'hffff) ev_disc <= ev_disc + 16'd1;
+            // events lost: discarded while streams are off, or the one being written when streams go off
+            if (((k_start && !stream_en) || (k_busy && sen_d && !stream_en)) && k_is_ev && ev_disc != 16'hffff)
+                ev_disc <= ev_disc + 16'd1;
             if (img_wr && img_addr == 8'h90) ev_disc <= 16'd0;
             // sources
             if (dvc[2] && ia_lvl != ia_lvl_d) begin n_pa <= 1'b1; n_arg_a <= {7'd0, ia_lvl}; end
@@ -486,7 +499,7 @@ module dv_core #(
         8'h3e: img_rd = stat_word[23:16];
         8'h3f: img_rd = stat_word[31:24];
         8'h40: img_rd = ctl;
-        8'h41: img_rd = {1'b0, 1'b1, lease_exp, 1'b0, ia2, gnt_oe, fault, blk_s};
+        8'h41: img_rd = {bar_in, 1'b1, lease_exp, 1'b0, ia2, gnt_oe, fault, blk_s};
         8'h42: img_rd = {2'd0, gnt_s, lines};
         8'h43: img_rd = {4'd0, cbe_s};
         8'h44: img_rd = ad_s[7:0];  8'h45: img_rd = ad_s[15:8]; 8'h46: img_rd = ad_s[23:16]; 8'h47: img_rd = ad_s[31:24];
