@@ -2,11 +2,14 @@
 
 Date: 2026-12-17. Source: the 8 KB boot EEPROM dumps `ee700.bin` (PID 0x0212) and `ee500.bin`
 (PID 0x0213), read out over USB commands; never written. Scope: everything the running vendor
-8051 firmware does, plus the §11 conclusion that the vendor firmware cannot be replaced from
-the host.
+8051 firmware does, plus §11: how the host can replace it in RAM (0xA0 loader, EEPROM
+untouched). **Corrected 2026-12-18:** an earlier §11 said it could not be replaced from the host;
+the TRM says otherwise.
 Legend: **[V]** verified from the disassembly (addresses given), **[Q]** datasheet quote
 (FX2LP datasheet 38-08032 in `docs/datasheets/`), **[I]** inference. No vendor code is
-reproduced here; only small instruction excerpts with addresses.
+reproduced here; only small instruction excerpts with addresses. **[T]** = EZ-USB Technical
+Reference Manual 001-13670 Rev. \*G, **[AN]** = AN50963 (FX1/FX2LP boot options), both in
+`docs/datasheets/`.
 
 ## 1. The image
 
@@ -81,11 +84,17 @@ only inside handlers): 0x00 GET_STATUS→0x08BD, 0x01 CLEAR_FEATURE→0x0960, 0x
 SET_FEATURE→0x09F0, 0x06 GET_DESCRIPTOR→0x0823, 0x08 GET_CONFIG→0x08B8, 0x09
 SET_CONFIG→0x08B3, 0x0A GET_INTERFACE→0x08A9, 0x0B SET_INTERFACE→0x08AE.
 
-**Default handler 0x0A5C = `EP0CS |= 1` (STALL)** — so 0xA0, 0xA2, 0xA8,
-every vendor/class request in both directions is STALLed. This is the observed "0xA0 returns
-garbage": with the vendor image running, the request reaches the firmware — the SIE's 0xA0
-path is only valid while the 8051 is held in reset (AN50963, §11) — which STALLs it; the
-varying bytes came from the reading software's own buffer, not FX2 RAM [I].
+**Default handler 0x0A5C = `EP0CS |= 1` (STALL)** — every vendor/class request that *reaches the
+firmware* (0xA2, 0xA8, …, both directions) is STALLed. **Vendor-type 0xA0 never reaches it**
+(corrected 2026-12-18): with RENUM = 1 the EZ-USB core still answers 0xA0 itself, with no SUDAV
+interrupt [T Table 2-2: "0xA0 (Firmware Load) — Upload / Download on-chip RAM", every other
+request → SUDAV; T §3.8 note: "always handled by the EZ-USB, regardless of the state of the RENUM
+bit"]. So the vendor firmware's dispatcher cannot block it. The observed "0xA0 returns garbage"
+(CPUCS read 0xf4 / 0xdf, 0x0000 changing between calls, own-bitstreams-plan.md) is the core
+answering while the 8051 *runs*: RAM up/download is only defined while the 8051 is held in reset
+[T §2.3.11], and the host never set CPUCS = 1 first. The earlier note here ("the firmware STALLs
+it; bytes from the reading software's own buffer") was wrong — a STALL would have failed the
+transfer, not returned data. See §11.
 
 - GET_DESCRIPTOR types: 1 device (ptr IRAM 0x0a/0x0b), 2 current config (0x0c/0x0d, switched by
   the reset ISRs), 3 string (walker 0x13C0 over 0x0140), 6 qualifier, 7 other-speed; served via
@@ -129,19 +138,27 @@ EP2 OUT 1 KB + EP6 OUT 1 KB + EP4 IN 1 KB + EP8 IN 1 KB — and its IN side can 
 2/3 move all 4 KB into EP2+EP6 quad (OUT / IN). `EPxCFG` and the FIFO flag registers are written **only**
 by these four routines (EP2CFG at 0x0007/0x0A73/0x0D4E/0x0E85; PINFLAGS only in alts 1-3; FIFORESET
 0xE604 only by op 08, which changes no size) — no opcode and no other EP0 request reconfigures them.
-There is **no single-endpoint 4 KB mode even in silicon**: the largest one endpoint can hold is 2 KB
-(512 x 4 or 1024 x 2; TRM's own example column is "EP2 1024 double + EP6 512 quad"), so the whole
-4 KB always needs two endpoints. `EPxCFG` decode (TRM 15-13.1): b7 VALID, b6 DIR (1 = IN), b5:b4 TYPE
-(10 = bulk), b3:b2 SIZE (00 = 512, 01 = 1024), b1:b0 BUF (00 quad, 10 double, 11 triple) — the vendor
-always writes SIZE = 00 (values A2/A0/E0/E2), and its descriptors declare 512-byte max packets, so the
-1024-byte buffer columns (also EP4/EP8 1024 x 2) are not selectable on the stock firmware; only our
-own FX2 firmware could use them — and they buy **no extra slack**: 512 x 4 and 1024 x 2 are both 2 KB
-per endpoint (four of the eight RAM blocks; TRM: a quad 512 endpoint "actually occupies 2048 bytes of
-RAM"). They differ only in granularity — two 1 KB slots instead of four 512 B slots: flag/SIE buffer
-swaps at 1 KB instead of 512 B boundaries, and a short PKTEND commit burns a 1 KB slot. With the
-vendor's 512-byte max packets a 1024-byte buffer simply holds two packets per slot (AUTOINLEN = 512),
-so the packet slack is four packets again — identical to 512 x 4. Declaring wMaxPacketSize 1024 would
-halve the packet count (roughly 1 % less USB overhead) and make losses coarser, nothing more.
+**Silicon options, corrected 2026-12-18 against [T] Figure 1-17 / §15.6.3** (the earlier text here said
+"no single-endpoint 4 KB mode" and "1024 x 2 holds two 512 packets per slot"; both wrong). The 12
+configurations: 1 EP2/4/6/8 512x2 · 2 EP2 512x2, EP4 512x2, EP6 512x4 · 3 EP2 512x2, EP4 512x2, EP6
+1024x2 · 4 EP2 512x4, EP6 512x2, EP8 512x2 · 5 EP2 512x4, EP6 512x4 (= alts 2/3) · 6 EP2 512x4, EP6
+1024x2 · 7 EP2 1024x2, EP6 512x2, EP8 512x2 · 8 EP2 1024x2, EP6 512x4 · 9 EP2 1024x2, EP6 1024x2 ·
+10 EP2 512x3, EP6 512x3, EP8 512x2 · 11 EP2 1024x3, EP8 512x2 · **12 EP2 1024x4 — all 4 KB in one
+endpoint**. EP4/EP8 are 512 only ("Endpoints 4 and 8 can only be 512 bytes", §15.6.3). `EPxCFG`: b7
+VALID, b6 DIR (1 = IN), b5:b4 TYPE (01 iso, 10 bulk, 11 interrupt), **b3 SIZE (0 = 512, 1 = 1024)**,
+b2 0, b1:b0 BUF (00 quad, 10 double, 11 triple). The vendor always writes SIZE = 0 (A2/A0/E0/E2).
+**But a buffer holds one packet** (quantum FIFOs: data is committed "in USB-size packets"; the SIZE
+"must match the wMaxPacketSize value in the endpoint descriptor"; AUTOINLEN makes the endpoint
+"appear to be" that packet size — [T] §1.18, §15.6.4 AUTOIN). A high-speed **bulk** packet is at most
+512 bytes (USB 2.0), so a 1024-byte buffer used for bulk carries one 512-byte packet and wastes half:
+for bulk, usable data = 512 x (number of buffers). Hence **for bulk the 1024 columns are worse, not
+equal**: EP2 1024x4 (column 12) holds 4 x 512 = 2 KB of data, the same as EP2 512x4 in half the RAM;
+1024x2 holds 1 KB. The bulk maximum stays 8 packets = 4 KB over two quad-512 endpoints (column 5 —
+what alts 2/3 already use). The 1024 columns pay off only with 1024-byte packets, i.e. **high-speed
+interrupt or isochronous** endpoints (1-1024 bytes, [T] Table 8-1), up to 3 per microframe = 24.6 MB/s):
+column 12 as a 1024-byte interrupt IN endpoint would be 4 KB in one endpoint with bus retries kept
+(interrupt, unlike iso, retries) [I: host-controller support for high-bandwidth interrupt to be
+checked on macOS/Windows/Android]. All of this needs our own FX2 firmware (§11).
 
 **PRST# override — the one thing the host can change by itself** [V]: `SETB PD2` occurs exactly once
 in the image, in the alt-1 handler (0x0B2B); every other path clears PD2 (0x0005 idle/SET_CONFIG,
@@ -195,8 +212,9 @@ after a cold start FIFOPINPOLAR has its reset value 0 (all active-low).
 **Buffering ceiling** [Q datasheet, V for what the vendor uses]: the FX2LP has 4 KB of
 endpoint RAM total (8 × 512) for EP2/4/6/8 — no firmware can buffer more than that. For a
 high-speed **bulk** endpoint (packet size capped at 512) the per-endpoint maximum is
-**512-quad = 2 KB**, which is exactly what the vendor's alt 2/3 give EP2 and EP6. The 1024-byte
-buffer options (1024-double = 2 KB etc.) are only meaningful for isochronous. So the "FX2
+**4 packets x 512 = 2 KB of data** (512-quad, or 1024-quad at half efficiency), which is exactly what
+the vendor's alt 2/3 give EP2 and EP6. The 1024-byte buffer options only pay off for high-speed
+interrupt or isochronous (1024-byte packets, see above). So the "FX2
 buffers ~2 KB" note in `fpga-pinout-re.md` is the hard per-stream limit under bulk; 4 KB can
 only be had by using **both** EP2 and EP6 for one stream (the FPGA toggles FIFOADR, the host
 reads 0x82 and 0x86 and reinterleaves) — possible under the vendor firmware as-is with our own
@@ -300,16 +318,54 @@ returns all of port D to hi-Z; do that before long idle or the FPGA floats uncon
 
 ## 11. Replacement FX2 firmware
 
-**Cannot be loaded from the host.** The vendor firmware owns EP0 for its whole lifetime
-(RENUM stays set, §2; every non-standard request is STALLed, §4), and no EP1 opcode reaches
-FX2 program memory: endpoint and FIFO data lands in the 0xF000-0xFFFF buffer RAM, not in the
-0x0000-0x3FFF code RAM, and the FX2 is an I2C master only. No other chip on the board has a
-data path into code RAM, and the power-up boot window is closed electrically as well
-(DISCON=1 during the C2 load, §1). Replacing the FX2 firmware therefore requires hardware —
-an EEPROM swap or chip clip with the part powered down — which this project does not do
-(never-write-the-EEPROM rule, §12). Practical consequence: MarvinCapture keeps the vendor
-firmware and loads its own FPGA designs through it (alt 0 loader, §8); all capture logic
-runs on the FPGA side.
+**Corrected 2026-12-18: it can be loaded from the host, into RAM only, with the boot EEPROM untouched.**
+The earlier conclusion ("cannot be loaded from the host") rested on three arguments. Against the TRM
+and AN50963, two are wrong and the third does not apply:
+
+1. *"RENUM stays 1 and the firmware STALLs every non-standard request, 0xA0 included."* RENUM = 1 is
+   true (§2), but the core answers vendor 0xA0 itself, so the firmware never sees it: [T] Table 2-2
+   (RENUM = 1) lists 0xA0 as "Upload / Download on-chip RAM" by the EZ-USB, with no SUDAV interrupt;
+   [T] §2.3.11: RAM download/upload "are active whether RENUM=0 or RENUM=1"; [T] §3.8 note: "always
+   handled by the EZ-USB, regardless of the state of the RENUM bit"; [AN] §"0xA0 vendor request": "may
+   be used even after ReNumeration". The STALL default at 0x0A5C (§4) never runs for it.
+2. *"Only serviced while the 8051 is held in reset, and no host-reachable path holds it in reset."*
+   The **host** puts the 8051 into reset, using 0xA0 itself: [T] §7.4 "The USB host may reset the CPU
+   at any time by downloading the value 0x01 to the CPUCS register"; [T] §3.8 "The CPUCS register (at
+   0xE600) is the only EZ-USB register that can be written using the Firmware Download command"
+   (only CPUCS.0 = 8051RES, [T] §7.3.1); [AN]: "The USB Host can write to this bit through the 0xA0
+   vendor request". The firmware cannot stop this (CPUCS.0 is read-only to it, [T] §7.3).
+3. *"DISCON = 1 during the C2 load closes the boot window."* True, but irrelevant: this route is used
+   on the enumerated, running device, not in the boot window.
+
+**Procedure** (the standard fxload / CyConsole sequence, [T] §3.8, [AN]): 0xA0 OUT write `01` to
+0xE600 (8051 in reset) → 0xA0 OUT the image into 0x0000-0x3FFF (and/or 0xE000-0xE1FF), any length per
+transfer, wValue = address → 0xA0 OUT `00` to 0xE600 (8051 runs from 0x0000). It is what the core
+already does for the MovieBox Deluxe (`pinnacle_ensure_fx2`, `src/core/pinnacle_fx2.c`), and the Deluxe
+GUID read (0xA0 upload, wValue 0x78+i, docs/hardware.md, verified on hardware) is consistent with the
+core answering 0xA0 under a running renumerated firmware. Reads (0xC0/0xA0) must start on an even address.
+
+**What survives the CPU reset** ([T] §7.4, Table 7-1): endpoint configuration, function address,
+**RENUM (stays 1)**, data toggles and stall bits, and **"the I/O ports retain their configurations and
+values"** — so PD6/nCONFIG, OED and the FPGA's configuration stay as they were: an FPGA image loaded
+through the vendor firmware keeps running across the swap. USB interrupt enables are cleared, pending
+requests stay pending. The new firmware owns EP0 from its first instruction (RENUM = 1) and normally
+re-enumerates (DISCON pulse) with its own descriptors; it must re-establish the port state it needs
+without glitching PD6 (§9).
+
+**Nothing is written to the EEPROM:** a power cycle (or the reset button / replug) boots the vendor
+image again from the EEPROM. The 8051 code RAM is 16 KB (0x0000-0x3FFF); the vendor image is 5.6 KB.
+
+**Status: documents only, untested on this board.** First hardware check (read-only, reversible):
+CPUCS := 1, upload 0x0000-0x15CC with 0xC0/0xA0 and compare it with `ee700.bin` (the C2 records),
+CPUCS := 0 (the vendor firmware resumes from 0x0000 with RAM, SFRs and port latches as they were; if it
+misbehaves, replug). A byte-exact match proves the route.
+
+**What it would open** (owner decision of 2026-12-17 "no own FX2 firmware" was taken on the old §11 and
+is for the owner to revisit): free endpoint layout (any of the 12 configurations in §5; e.g. capture
+IN on EP2+EP6 quad with a command OUT elsewhere, PRST# under our control in any layout, no alt-1
+2 x 1 KB IN limit), 48 MHz IFCLK (the 30 MB/s IFCLK ceiling goes; USB HS bulk then limits, ~40+ MB/s
+[I]), GPIF, interrupt/iso endpoints with 1024-byte packets, a faster FPGA loader. Costs: we write and
+maintain 8051 firmware (sdcc / fx2lib), and every session does the RAM load after enumeration.
 
 ## 12. Hazards for our software [V]
 
@@ -328,6 +384,11 @@ runs on the FPGA side.
 - The firmware re-disconnects (~0.45 s) while waiting for the first SETUP after boot; a
   replug storm is normal during the first second. The device is electrically absent for the
   first ~0.6 s after power-on (DISCON=1 in the EEPROM config byte, see §1).
+- **A RAM-loaded FX2 firmware of ours (§11) is an I2C master on the EEPROM's bus**: it must never
+  address 7-bit 0x50-0x57 with a write (a read random-address with no data byte is safe, as op 80),
+  and must not offer a host I2C path without the same filter. Its RAM load itself is harmless (power
+  cycle restores the vendor image); only an EEPROM write can brick. Always CPUCS := 1 before any 0xA0
+  RAM write — writing code RAM under a running 8051 is undefined ([T] §2.3.11).
 - **Our own FPGA bitstreams must never master the I2C bus** [V board nets]: the FPGA's I2C
   pins (142 = SCL, 143 = SDA) sit on the same open-drain bus as the boot EEPROM (24LC64 at
   0x51, pull-ups RN4). In the vendor bitstream SCL is an *input* because the FX2 is the only

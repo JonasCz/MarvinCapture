@@ -2,8 +2,9 @@
 
 Date: 2026-12-17. The contract between the common HDL (`fpga/common`) and the host
 (`src/engine/pin_fpkt.*` for parsing, `src/core/pinnacle_fpkt.*` for USB). Plan: [own-bitstreams-plan.md](own-bitstreams-plan.md) section 2.
-Applies to every own image (pinmon, dv, acap, aplay). The vendor FX2 firmware stays (no own FX2
-code, see [fx2-vendor-firmware.md](fx2-vendor-firmware.md) section 11), so all IN traffic uses
+Applies to every own image (pinmon, dv, acap, aplay). The vendor FX2 firmware stays (owner decision,
+no own FX2 code; a RAM-loaded replacement is possible, see [fx2-vendor-firmware.md](fx2-vendor-firmware.md)
+section 11, and would allow other layouts), so all IN traffic uses
 **alt setting 3: EP 0x82 (FX2 EP2) and EP 0x86 (FX2 EP6), both 512-byte quad-buffered AUTOIN**.
 
 ## 1. Two endpoints, one packet sequence (4 KB of FX2 buffer)

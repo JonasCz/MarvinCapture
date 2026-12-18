@@ -103,10 +103,14 @@ loaded.
   whether the PCI lines float or are pulled up with PRST# released.
 - Host: load an arbitrary .rbf per mode (CLI/dev option), and a test tool for the new packet format.
 
-**Finding (2026-12-17): the FX2 core's 0xA0 loader is not reachable on the 500/700.** With the vendor
-EEPROM firmware running, 0xA0 requests are answered by that firmware (RENUM = 1): reads of CPUCS
-(0xE600) return 0xf4 / 0xdf and reads of 0x0000 return bytes that change between calls, so the
-Deluxe-style download does not apply as is. What is known so far:
+**Finding (2026-12-17), corrected 2026-12-18: the FX2 core's 0xA0 loader *is* reachable on the 500/700.**
+Observed: with the vendor EEPROM firmware running, 0xA0 reads of CPUCS (0xE600) return 0xf4 / 0xdf and
+reads of 0x0000 return bytes that change between calls. That was first read as "the firmware answers
+0xA0"; the TRM says the core answers vendor 0xA0 whatever RENUM is, and RAM access is only defined while
+the 8051 is held in reset — which the host does itself by writing CPUCS = 1 with 0xA0 ([T] Table 2-2,
+§3.8, §7.4). Those reads were taken with the 8051 running. So the Deluxe-style RAM download does apply
+(EEPROM untouched; a power cycle restores the vendor image) — details and the first read-only hardware
+check: [fx2-vendor-firmware.md](fx2-vendor-firmware.md) §11. What is known so far:
 
 - The vendor config opcode `02 a nr nw sub..` is a plain I2C read (up to 60 bytes per reply). With
   `02 a2 nr 02 hi lo` (a random read: two address bytes, no data byte, so no EEPROM write cycle) both
@@ -119,7 +123,9 @@ Deluxe-style download does not apply as is. What is known so far:
 
 **Decided (owner, 2026-12-17): no own FX2 firmware.** The vendor firmware stays; one stream gets the
 FX2's whole 4 KB by alternating EP2/EP6 (above). The 48 MHz IFCLK is dropped with it (IFCONFIG is the
-firmware's): the bulk ceiling stays 30 MB/s.
+firmware's): the bulk ceiling stays 30 MB/s. **Premise changed 2026-12-18:** the decision rested on
+"cannot be replaced without writing the EEPROM", which the TRM refutes (RAM load over 0xA0, see the
+finding above). Still in force until the owner revisits it; see handoff-2026-12-17.md §6.1 item 1.
 
 #### Phase 0 work plan (2026-12-17)
 
