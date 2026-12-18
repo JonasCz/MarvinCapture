@@ -139,3 +139,9 @@ endif()
 # tests/sinks needs pinnacle_engine_pure (defined above) to already exist,
 # so neither add_subdirectory() order (src/engine first or src/sinks first)
 # lets both live in the same file without one seeing the other too early.
+
+# acap lossless line codec, reference model + host decoder (docs/handoff/codec-reference.md)
+target_sources(pinnacle_engine_pure PRIVATE pin_codec.c)
+if(PIN_BUILD_TESTS)
+    pinnacle_engine_test(test_pin_codec)
+endif()
