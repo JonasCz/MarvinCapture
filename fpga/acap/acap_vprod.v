@@ -8,6 +8,12 @@
 // 5-6 first sample index, 7 sample count + audio flags, 8 line flags, 9.. payload (P bytes, if
 // admitted), then the samples at 9 + P + 4k as they arrive (s16 L, s16 R).
 //
+// Coder hand-shake (acap_coder.v): `hold` stops payload bytes (S_OPEN, S_PAD padding) and keeps
+// the record in S_PAD after its payload (samples are still stored meanwhile); `hhold` stops the
+// header bytes in S_HDR (samples frozen). p_smp / p_hdr tag each write; s_frz = sample count
+// final. xtra16 reserves 16 more bytes per record (a coded record may exceed the raw size slightly).
+// c_cod / c_clen: a coded record's CODED flag (byte 0 b2) and real length, for the header.
+//
 // Admission at each BND: the payload if the window (or raw mode) wants it and the FIFO has room for
 // the whole record plus RESERVE bytes; else a stub (header + samples, VDROP when the payload was
 // wanted); else the record is dropped (the FIFO counts it; the samples of that period are lost and
@@ -49,7 +55,16 @@ module acap_vprod #(
     output reg  [12:0] p_clen,
     // side information for a coder
     output reg         s_open,         // a record was opened (with p_start)
-    output reg         s_pay           // ... with a payload
+    output reg         s_pay,          // ... with a payload
+    output wire [11:0] s_plen,         // payload bytes of the open record (P)
+    output wire        s_frz,          // S_HDR: the sample count is final
+    output reg         p_smp,          // this write is a sample byte
+    output reg         p_hdr,          // this write is a header byte
+    input  wire        hold,           // coder: no payload bytes; stay in S_PAD
+    input  wire        hhold,          // coder: no header bytes yet
+    input  wire        xtra16,         // coder on: reserve 16 bytes more per record
+    input  wire        c_cod,          // coder: this record is coded (CODED flag, length c_clen)
+    input  wire [12:0] c_clen
 );
     // ------------------------------------------------------------ words
     wire        w_dat  = !f_empty && (f_q[17] == 1'b0);
@@ -94,9 +109,10 @@ module acap_vprod #(
     wire [11:0] pbytes  = raw ? (deci ? {2'b00, raw_pairs} : {1'b0, raw_pairs, 1'b0}) : {1'b0, line_len};
     wire        win_ok  = arg[6] && (!arg[1] || win_flags[0]) && (lno >= win_first) && (lno <= win_last) &&
                           !(arg[0] ? win_flags[2] : win_flags[1]) && !arg[3];
-    wire [12:0] len_full = 13'd9 + {1'b0, pbytes} + 13'd4 * MAXS;
+    wire [12:0] len_full = 13'd9 + {1'b0, pbytes} + 13'd4 * MAXS + (xtra16 ? 13'd16 : 13'd0);
     wire [12:0] len_stub = 13'd9 + 13'd4 * MAXS;
-    wire [12:0] clen     = 13'd9 + {1'b0, P} + {8'd0, n, 2'b00};
+    wire [12:0] clen_u   = 13'd9 + {1'b0, P} + {8'd0, n, 2'b00};
+    wire [12:0] clen     = c_cod ? c_clen : clen_u;   // coded: the coder's length
     wire [12:0] clen_p   = clen - 13'd2;   // the record header's length field: the bytes after it
     wire [12:0] soff     = 13'd9 + {1'b0, P} + {8'd0, n, 2'b00} + {11'd0, sk};
 
@@ -106,7 +122,7 @@ module acap_vprod #(
         case (hk)
         4'd0: hb = {4'h1, clen_p[11:8]};
         4'd1: hb = clen_p[7:0];
-        4'd2: hb = raw ? {1'b1, pay, !pay && want, 3'd0, keep2, deci}
+        4'd2: hb = raw ? {1'b1, pay, !pay && want, 2'd0, c_cod, keep2, deci}
                        : {1'b0, pay, !pay && want, arg[5], arg[3], arg[4], arg[1], arg[0]};
         4'd3: hb = raw ? rcnt[7:0] : lno[7:0];
         4'd4: hb = raw ? rcnt[15:8] : {fcnt, lno[10:8]};
@@ -127,15 +143,17 @@ module acap_vprod #(
         S_IDLE:  f_rd = !f_empty;           // a BND is taken in this cycle too
         S_LP:    f_rd = w_par;
         S_OPEN:  f_rd = !swr && !s_go && !f_empty && !w_bnd &&
-                        (!w_dat || w_lastb);
+                        (!w_dat || (w_lastb && !hold));
         S_NOREC: f_rd = !f_empty && !w_bnd;
         default: f_rd = 1'b0;
         endcase
     end
-    wire take_byte = st == S_OPEN && !swr && !s_go && w_dat;
+    wire take_byte = st == S_OPEN && !swr && !s_go && w_dat && !hold;
+    assign s_plen = P;
+    assign s_frz  = st == S_HDR && !swr;
 
     always @(posedge clk) begin
-        p_start <= 1'b0; p_en <= 1'b0; p_commit <= 1'b0; s_open <= 1'b0;
+        p_start <= 1'b0; p_en <= 1'b0; p_commit <= 1'b0; s_open <= 1'b0; p_smp <= 1'b0; p_hdr <= 1'b0;
         if (clr) bsel <= 1'b0;
         else if (take_byte || (st == S_NOREC && w_dat) || (st == S_IDLE && w_dat)) bsel <= !w_lastb;
 
@@ -161,7 +179,7 @@ module acap_vprod #(
                 if (!smp_rdy) s_nrdy <= 1'b1;
             end
             if (swr) begin
-                p_en <= 1'b1; p_off <= soff;
+                p_en <= 1'b1; p_off <= soff; p_smp <= 1'b1;
                 p_data <= (sk == 2'd0) ? smp_l[7:0] : (sk == 2'd1) ? smp_l[15:8] : (sk == 2'd2) ? smp_r[7:0] : smp_r[15:8];
                 sk <= sk + 2'd1;
                 if (sk == 2'd3) begin swr <= 1'b0; n <= n + 3'd1; end
@@ -203,6 +221,7 @@ module acap_vprod #(
                 st <= S_NOREC;              // dropped: counted by the FIFO
         S_OPEN:
             if (swr || s_go) ;              // a sample has the write port
+            else if (w_dat && hold) ;       // the coder is busy (CDC FIFO waits)
             else if (w_dat) begin
                 tmo <= 16'd0;
                 if (pay && dcnt != P) begin
@@ -223,14 +242,14 @@ module acap_vprod #(
                 tmo <= tmo + 16'd1;
                 if (tmo == 16'hffff) begin lfl <= lfl | 8'h20; st <= S_PAD; end   // LLC stopped
             end
-        S_PAD:
-            if (swr || s_go) ;
+        S_PAD:                              // samples are still stored here (also while held)
+            if (swr || s_go || hold) ;
             else if (pay && dcnt != P) begin
                 p_en <= 1'b1; p_off <= 13'd9 + {1'b0, dcnt}; p_data <= 8'h00; dcnt <= dcnt + 12'd1;
             end else begin hk <= 4'd0; st <= S_HDR; end
         S_HDR:                              // samples are frozen from here (a new one waits)
-            if (!swr) begin
-                p_en <= 1'b1; p_off <= {9'd0, hk}; p_data <= hb; hk <= hk + 4'd1;
+            if (!swr && !hhold) begin
+                p_en <= 1'b1; p_off <= {9'd0, hk}; p_data <= hb; hk <= hk + 4'd1; p_hdr <= 1'b1;
                 if (hk == 4'd8) begin
                     p_commit <= 1'b1; p_clen <= clen;
                     if (raw) rcnt <= rcnt + 16'd1;

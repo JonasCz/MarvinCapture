@@ -9,11 +9,14 @@
 //           +stall_at=US +stall=US  host stall (no packets taken) after stall_at us of streaming
 //           +inv=N       codec marks slots 3/4 invalid in frames N..N+4
 //           +restart=US  streams off and on again after US of streaming (a new session)
+//           +coder=HEX   register 2a (line coder: b1:0 level, b2 NTSC chroma, b3 Y = 2nd byte)
+//           +ctrace      the coder's per-sample values into ctrace.txt (lane x p k z)
 // Writes packets.txt (fx2_model) and tb.txt (LLCSTART, codec frame counts, registers at the end).
 `timescale 1ns/1ps
 module tb_acap;
     parameter integer IFCLK_MHZ = 48;        // 48 (own FX2 firmware, primary) or 30
     parameter integer HOST_CYC  = 600;       // IFCLK per packet the host takes (600 at 48 MHz = 41 MB/s)
+    parameter integer CODER_2D = 0, CODER_CSETS = 3, CODER_DECI = 0;   // line-coder build options (image defaults)
     localparam T = 1250;                     // quarter of a 200 kHz I2C bit
     localparam real IFH = 500.0 / IFCLK_MHZ;
     reg ifclk = 0, llc = 0, bclk = 0;
@@ -34,9 +37,11 @@ module tb_acap;
     reg  sdi = 0;
     reg  stall = 0;
     integer fails = 0, fh, j;
+    integer coder = 0, ctf = 0;
     reg [7:0] wbuf [0:63]; reg [7:0] rbuf [0:63];
 
-    acap #(.IFCLK_HZ(IFCLK_MHZ * 1000000), .HAS_GEN(1), .HAS_RAW(1)) dut (
+    acap #(.IFCLK_HZ(IFCLK_MHZ * 1000000), .HAS_GEN(1), .HAS_RAW(1), .CODER_2D(CODER_2D),
+           .CODER_CSETS(CODER_CSETS), .CODER_DECI(CODER_DECI)) dut (
         .ifclk(ifclk), .llc(llc), .ac_bitclk(bclk), .fd(fd), .slrd(slrd), .slwr(slwr), .sloe(sloe),
         .fifoadr(fifoadr), .pktend(pktend), .flaga(flaga), .flagb(flagb), .flagc(flagc), .flagd(flagd),
         .fx2_pa3(pa3), .vpo(vpo), .ac_sdata_out(sdo), .ac_sdata_in(sdi), .ac_sync(sync),
@@ -102,6 +107,15 @@ module tb_acap;
         end else sdi <= 1'b0;
     end
 
+    // ------------------------------------------------------------ coder trace (S2: x, p, k, z per sample)
+    always @(posedge ifclk) begin
+        if (ctf != 0 && dut.g_coder.u_coder.v2)
+            $fwrite(ctf, "%0d %0d %0d %0d %0d\n", dut.g_coder.u_coder.l2, dut.g_coder.u_coder.x2, dut.g_coder.u_coder.pp2,
+                    dut.g_coder.u_coder.kc, dut.g_coder.u_coder.zc);
+        if (ctf != 0 && dut.g_coder.u_coder.s_open && dut.g_coder.u_coder.cen && dut.g_coder.u_coder.s_pay)
+            $fwrite(ctf, "R\n");
+    end
+
     // ------------------------------------------------------------ PKTEND / SLRD / SLOE never asserted
     integer pk_bad = 0;
     always @(posedge ifclk) if (!dut.rst && (pktend !== 1'b0 || sloe !== 1'b0 || slrd !== 1'b0)) pk_bad = pk_bad + 1;
@@ -128,6 +142,8 @@ module tb_acap;
         if (!$value$plusargs("stall=%d", stall_us)) stall_us = 0;
         if (!$value$plusargs("inv=%d", inv)) inv = -100;
         if (!$value$plusargs("restart=%d", restart)) restart = -1;
+        if (!$value$plusargs("coder=%h", coder)) coder = 0;
+        if ($test$plusargs("ctrace")) ctf = $fopen("ctrace.txt", "w");
         #200000;
         i2c_read(8'h00, 4);
         $display("  id: %02x %02x %02x %02x", rbuf[0], rbuf[1], rbuf[2], rbuf[3]);
@@ -139,8 +155,11 @@ module tb_acap;
         wbuf[0] = line[7:0]; wbuf[1] = line[15:8]; i2c_write(8'h21, 2);
         if (seg >= 0) begin wbuf[0] = seg[7:0]; wbuf[1] = seg[15:8]; i2c_write(8'h23, 2); end
         if (chunk >= 0) wr1(8'h2b, chunk);
+        if (coder != 0) wr1(8'h2a, coder);
         i2c_read(8'h20, 12);
         for (j = 0; j < 12; j = j + 1) $fwrite(fh, "R%02x %02x\n", 8'h20 + j, rbuf[j]);
+        i2c_read(8'h30, 1);                  // LLC and BIT_CLK run before the streams are on
+        if ((rbuf[0] & 8'h0c) != 8'h0c) begin $display("ERROR status 30 = %02x before streaming (LLC, BIT_CLK running)", rbuf[0]); fails = fails + 1; end
         $fwrite(fh, "START %0t\n", $time);
         wr1(8'h04, 8'h01);                   // streams on
         if (restart >= 0) begin
@@ -173,6 +192,7 @@ module tb_acap;
         $fwrite(fh, "CODEC %0d\n", cframes);
         if (pk_bad != 0) begin $display("ERROR PKTEND/SLOE/SLRD asserted in %0d cycles", pk_bad); fails = fails + 1; end
         $fclose(fh); $fclose(fx2.fh);
+        if (ctf != 0) $fclose(ctf);
         $display("packets EP2 %0d EP6 %0d, model errors %0d, stimulus bytes %0d, codec frames %0d",
                  fx2.pkts2, fx2.pkts6, fx2.errors, sk, cframes);
         if (fx2.errors != 0 || fails != 0) $display("TB FAIL"); else $display("TB PASS");

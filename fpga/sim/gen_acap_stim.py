@@ -11,6 +11,10 @@ usage:
       protection error (lines listed in OUT.bin.faults).
   gen_acap_stim.py raw U8 OFFSET NBYTES OUT.bin       bytes of a rawcap capture, as they came off VPO
   gen_acap_stim.py wav WAV OFFSET NFRAMES OUT.bin     s16 stereo frames (L, R) of a WAV, raw
+  gen_acap_stim.py worst NBYTES OUT.bin               raw bytes that stress the line coder: segments
+      of 1-3 KB, each one of: uniform noise (incompressible: raw blocks), flat with spikes (Rice
+      escapes inside coded blocks), 0/255 alternation, a ramp, low noise, half-incompressible
+      blocks (cost just around the raw threshold); deterministic
 """
 import struct, sys
 
@@ -74,6 +78,34 @@ def bt656(frames, faults):
     return bytes(out), flist
 
 
+def worst(nbytes):
+    st = [0x12345678]
+
+    def rnd():
+        x = st[0]
+        x ^= (x << 13) & 0xffffffff; x ^= x >> 17; x ^= (x << 5) & 0xffffffff
+        st[0] = x
+        return x
+    out = bytearray()
+    while len(out) < nbytes:
+        kind = rnd() % 6
+        n = 1024 + rnd() % 2048
+        if kind == 0:
+            seg = bytes(rnd() & 255 for _ in range(n))
+        elif kind == 1:
+            seg = bytes((255 if rnd() % 9 == 0 else 128 + (rnd() % 3) - 1) for _ in range(n))
+        elif kind == 2:
+            seg = bytes((0, 255)[(i >> (rnd() % 2)) & 1] for i in range(n))
+        elif kind == 3:
+            seg = bytes((i * 3) & 255 for i in range(n))
+        elif kind == 4:
+            seg = bytes(120 + (rnd() % 5) for _ in range(n))
+        else:
+            seg = bytes((rnd() & 255) if (i // 64) % 2 else 100 + (rnd() % 40) for i in range(n))
+        out += seg
+    return bytes(out[:nbytes])
+
+
 def main():
     a = sys.argv[1:]
     if not a:
@@ -89,6 +121,8 @@ def main():
         with open(a[1], 'rb') as fh:
             fh.seek(int(a[2]))
             open(a[4], 'wb').write(fh.read(int(a[3])))
+    elif a[0] == 'worst':
+        open(a[2], 'wb').write(worst(int(a[1])))
     elif a[0] == 'wav':
         d = open(a[1], 'rb').read()
         i = d.find(b'data')

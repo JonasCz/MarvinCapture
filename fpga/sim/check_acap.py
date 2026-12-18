@@ -4,6 +4,7 @@ format version 2 (one record per line period, with that period's audio).
 
 usage: check_acap.py DIR [--stim FILE | --gen pal|ntsc] [--audio FILE] [--raw] [--deci] [--keep2]
                      [--line N] [--lpairs N] [--rawp N] [--inv N] [--expect-vdrop] [--faults] [--synth]
+                     [--decoded FILE [--expect-coded N]]
   DIR holds packets.txt and tb.txt. The stimulus is the VPO byte file (BT.656 or raw), or the
   internal generator's raster (--gen) recomputed here.
 
@@ -14,7 +15,10 @@ raw: fixed periods): flags, line numbers, field counter, payload bytes (truncate
 line flags; VDROP stubs and dropped records accounted; audio: the sample index runs on exactly
 (gaps only where records are missing), every sample equals the codec model's input at its index,
 invalid-slot flags, and each record's samples belong to its period (index vs period start within
-+-2 samples). Exit 0 = pass.
++-2 samples). Coded raw records (byte 0 b2, the line coder): their payload is taken from --decoded
+(test_pin_acap --raw-out: the host decoder's output, "rec flags hex" per raw record, "N" between
+sessions) and must equal the stimulus like an uncoded one; --expect-coded N: at least N coded.
+Exit 0 = pass.
 """
 import sys, zlib, collections
 
@@ -116,7 +120,7 @@ def parse(r):
     smp = [(int.from_bytes(b[7 + plen + 4 * k:9 + plen + 4 * k], 'little'),
             int.from_bytes(b[9 + plen + 4 * k:11 + plen + 4 * k], 'little')) for k in range(n)]
     return dict(f=b[0] & 1, v=b[0] >> 1 & 1, fstart=b[0] >> 2 & 1, synth=b[0] >> 3 & 1, resync=b[0] >> 4 & 1,
-                vdrop=b[0] >> 5 & 1, pay=b[0] >> 6 & 1, raw=b[0] >> 7, w12=int.from_bytes(b[1:3], 'little'),
+                vdrop=b[0] >> 5 & 1, pay=b[0] >> 6 & 1, raw=b[0] >> 7, coded=(b[0] >> 7) & (b[0] >> 2) & 1, w12=int.from_bytes(b[1:3], 'little'),
                 first=int.from_bytes(b[3:5], 'little'), n=n, sovf=b[5] >> 3 & 1, nrdy=b[5] >> 4 & 1,
                 inval=b[5] >> 5 & 1, lfl=b[6], payload=b[7:7 + plen], smp=smp, drops=r[2])
 
@@ -288,7 +292,21 @@ def check_656(recs, per, line_len, stats, faults, sn):
             err('fault lines: flags seen %s, want at least %s' % (sorted(seen), sorted(want)))
 
 
-def check_raw(recs, stim, deci, keep2, rawp, stats):
+def read_decoded(path):
+    sess, cur = [], {}
+    for line in open(path):
+        p = line.split()
+        if not p:
+            continue
+        if p[0] == 'N':
+            sess.append(cur); cur = {}
+            continue
+        cur[int(p[0]) & 0xffff] = (int(p[1], 16), bytes.fromhex(p[2]) if len(p) > 2 else b'')
+    sess.append(cur)
+    return sess
+
+
+def check_raw(recs, stim, deci, keep2, rawp, stats, dec=None):
     off = None
     for k, r in enumerate(recs):
         if not r['raw']:
@@ -301,6 +319,15 @@ def check_raw(recs, stim, deci, keep2, rawp, stats):
             stats['vdrop'] += r['vdrop']
             continue
         data = r['payload']
+        if r['coded']:
+            stats['coded'] += 1
+            stats['coded_bytes'] += len(data)
+            if dec is None or cnt not in dec:
+                err('coded record %d (counter %d): no decoded payload' % (k, cnt)); continue
+            fl, data = dec[cnt]
+            if fl & 0x40000:
+                err('coded record %d (counter %d): not decodable' % (k, cnt)); continue
+            stats['coded_raw_bytes'] += len(data)
         if len(data) != (rawp if deci else 2 * rawp):
             err('raw record %d: %d bytes' % (k, len(data))); continue
         if off is None:
@@ -395,13 +422,19 @@ def main():
     stim = gen656(gen == 'ntsc', 8) if gen else (open(stimf, 'rb').read() if stimf else b'')
     aud = open(audf, 'rb').read() if audf else None
     sess = read_packets(d + '/packets.txt')
+    decf = arg('--decoded')
+    if decf and not decf.startswith('/'):
+        decf = d + '/' + decf                 # relative to DIR (the repository path has spaces)
+    decs = read_decoded(decf) if decf else None
     tot_drops = 0
     for sn, pk in enumerate(sess):
         recs = [x for x in (parse(r) for r in records(pk, stats)) if x is not None]
         stats['records'] += len(recs)
         tot_drops += sum(r['drops'] for r in recs)
         if raw:
-            check_raw(recs, stim, deci, keep2, rawp, stats)
+            check_raw(recs, stim, deci, keep2, rawp, stats, decs[sn] if decs and sn < len(decs) else None)
+        elif any(r['raw'] == 0 and r['coded'] for r in recs):
+            err('CODED flag outside raw mode')
         elif stim:
             start = 0 if gen else tb.get('LLCSTART', 0)
             per = ref656(stim + bytes([0x80]) * 1500000, max(0, start), lpairs)
@@ -417,6 +450,11 @@ def main():
         err('register drops %s, packet header drop counts %d' % (tb.get('drops'), stats['pkt_drops']))
     if stats['records'] == 0:
         err('no records')
+    if stats['coded_bytes']:
+        print('  coded ratio: %.3f (%d raw bytes in %d coded payload bytes)'
+              % (stats['coded_raw_bytes'] / stats['coded_bytes'], stats['coded_raw_bytes'], stats['coded_bytes']))
+    if stats['coded'] < arg('--expect-coded', 0, int):
+        err('coded records %d, expected at least %s' % (stats['coded'], arg('--expect-coded')))
     for k in sorted(stats):
         print('  %s: %s' % (k, stats[k]))
     if errs:

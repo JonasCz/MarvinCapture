@@ -17,7 +17,10 @@ module acap #(
     parameter integer HAS_GEN  = 0,        // BT.656 test generator (build.sh gen)
     parameter integer HAS_RAW  = 1,        // raw mode (rawcap)
     parameter integer RESERVE  = 128,      // FIFO bytes kept for audio stubs when admitting video
-    parameter integer IFCLK_HZ = 48000000  // our FX2 firmware (owner, 2026-12-18); 30000000 = vendor firmware
+    parameter integer IFCLK_HZ = 48000000, // our FX2 firmware (owner, 2026-12-18); 30000000 = vendor firmware
+    parameter integer CODER_2D = 0,        // line coder: MED on Y (2 M4K ring buffer; does not fit, section 7)
+    parameter integer CODER_CSETS = 3,     // line coder: chroma LS4 sets, b0 PAL, b1 NTSC
+    parameter integer CODER_DECI = 0       // line coder: one-lane (decimated) records too
 ) (
     input  wire       ifclk,
     input  wire       llc,
@@ -74,13 +77,14 @@ module acap #(
     reg [10:0] r_line, r_lpairs, r_wfirst, r_wlast;
     reg [2:0]  r_wflags;
     reg [7:0]  r_rawp;
+    reg [3:0]  r_cod;                       // coder: b1:0 level, b2 chroma NTSC, b3 Y = 2nd byte
     reg [6:0]  r_acidx;
     reg [15:0] r_acdat;
     reg        ac_req_tog, ac_rw;
     always @(posedge ifclk) begin
         if (rst) begin
             r_mode <= 8'h00; r_line <= 11'd1440; r_lpairs <= 11'd864; r_wfirst <= 11'd0; r_wlast <= 11'd2046;
-            r_wflags <= 3'd0; r_rawp <= 8'd108; ac_req_tog <= 1'b0; ac_rw <= 1'b0;
+            r_wflags <= 3'd0; r_rawp <= 8'd108; r_cod <= 4'd0; ac_req_tog <= 1'b0; ac_rw <= 1'b0;
         end else if (img_wr) begin
             case (img_addr)
             8'h20: r_mode <= img_wdata;
@@ -93,6 +97,7 @@ module acap #(
             8'h27: r_wlast[7:0] <= img_wdata;
             8'h28: r_wlast[10:8] <= img_wdata[2:0];
             8'h29: r_wflags <= img_wdata[2:0];
+            8'h2a: r_cod <= img_wdata[3:0];
             8'h2b: r_rawp <= img_wdata;
             8'h2c: r_acidx <= img_wdata[6:0];
             8'h2d: r_acdat[7:0] <= img_wdata;
@@ -141,8 +146,11 @@ module acap #(
         .alive(bclk_alive));
 
     // ------------------------------------------------------------------ record producer + coder
-    wire        u_start, u_ok, u_en, u_commit, s_open, s_pay;
+    wire        u_start, u_ok, u_en, u_commit, s_open, s_pay, s_frz, u_smp, u_hdr, c_hold, c_hhold;
     wire [12:0] u_len, u_off, u_clen;
+    wire [11:0] s_plen;
+    wire        c_cod;
+    wire [12:0] c_clen;
     wire [7:0]  u_data, coder_id;
 
     acap_vprod #(.RESERVE(RESERVE)) u_vp (
@@ -152,17 +160,28 @@ module acap #(
         .f_q(cdc_q), .f_empty(cdc_empty), .f_rd(cdc_rd),
         .smp_tog(smp_tog), .smp_l(smp_l), .smp_r(smp_r), .smp_ok(smp_ok), .smp_rdy(smp_rdy),
         .p_start(u_start), .p_len(u_len), .p_ok(u_ok), .p_en(u_en), .p_off(u_off), .p_data(u_data),
-        .p_commit(u_commit), .p_clen(u_clen), .s_open(s_open), .s_pay(s_pay));
+        .p_commit(u_commit), .p_clen(u_clen), .s_open(s_open), .s_pay(s_pay),
+        .s_plen(s_plen), .s_frz(s_frz), .p_smp(u_smp), .p_hdr(u_hdr), .hold(c_hold), .hhold(c_hhold),
+        .xtra16(m_raw && r_cod[1:0] != 2'd0), .c_cod(c_cod), .c_clen(c_clen));
 
     wire        v_start, v_en, v_commit, v_ok;
     wire [12:0] v_len, v_off, v_clen;
     wire [7:0]  v_data;
-    acap_coder u_coder (
-        .clk(ifclk), .clr(!on), .raw(m_raw),
-        .u_start(u_start), .u_len(u_len), .u_ok(u_ok), .u_en(u_en), .u_off(u_off), .u_data(u_data),
-        .u_commit(u_commit), .u_clen(u_clen), .s_open(s_open), .s_pay(s_pay),
-        .d_start(v_start), .d_len(v_len), .d_ok(v_ok), .d_en(v_en), .d_off(v_off), .d_data(v_data),
-        .d_commit(v_commit), .d_clen(v_clen), .id(coder_id));
+    generate if (HAS_RAW != 0) begin : g_coder   // the coder codes raw records only
+        acap_coder #(.HAS_2D(CODER_2D), .C_SETS(CODER_CSETS), .HAS_DECI(CODER_DECI)) u_coder (
+            .clk(ifclk), .clr(!on), .raw(m_raw), .deci(m_deci), .level(r_cod[1:0]), .c_ntsc(r_cod[2]),
+            .yswap(r_cod[3]), .lpairs(r_lpairs),
+            .u_start(u_start), .u_len(u_len), .u_ok(u_ok), .u_en(u_en), .u_off(u_off), .u_data(u_data),
+            .u_smp(u_smp), .u_hdr(u_hdr), .u_commit(u_commit), .u_clen(u_clen), .s_open(s_open), .s_pay(s_pay),
+            .s_plen(s_plen), .s_frz(s_frz), .hold(c_hold), .hhold(c_hhold), .c_cod(c_cod), .c_clen(c_clen),
+            .d_start(v_start), .d_len(v_len), .d_ok(v_ok), .d_en(v_en), .d_off(v_off), .d_data(v_data),
+            .d_commit(v_commit), .d_clen(v_clen), .id(coder_id));
+    end else begin : g_nocoder
+        assign v_start = u_start; assign v_len = u_len; assign u_ok = v_ok; assign v_en = u_en;
+        assign v_off = u_off; assign v_data = u_data; assign v_commit = u_commit; assign v_clen = u_clen;
+        assign c_hold = 1'b0; assign c_hhold = 1'b0; assign c_cod = 1'b0; assign c_clen = 13'd0;
+        assign coder_id = 8'd0;
+    end endgenerate
 
     // ------------------------------------------------------------------ packetizer: one stream
     wire [7:0] fd_out;

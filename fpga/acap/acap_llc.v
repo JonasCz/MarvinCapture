@@ -34,7 +34,7 @@ module acap_llc #(parameter integer CDC_AW = 8) (
     output reg  [17:0] w_data,
     input  wire [CDC_AW:0] w_used,
     input  wire        w_rst,
-    output wire        alive            // LLC / 512 (for the "LLC running" detector)
+    output wire        alive            // LLC / 8 (for the "LLC running" detector)
 );
     localparam integer DEPTH = 1 << CDC_AW;
 
@@ -59,7 +59,12 @@ module acap_llc #(parameter integer CDC_AW = 8) (
 
     reg [8:0] bc;                           // byte counter: bc[0] = byte of the pair
     always @(posedge clk) if (rst) bc <= 9'd0; else bc <= bc + 9'd1;
-    assign alive = bc[8];
+    // "LLC running" (register 30 b3): a free-running divider, not reset with the streams (bc is held
+    // in reset while streams are off, so the bit read 0 then; hardware 2026-12-18). LLC / 8: each
+    // level lasts 148 ns, long enough for the 2-FF synchroniser at 48 MHz.
+    reg [2:0] lc;
+    always @(posedge clk) lc <= lc + 3'd1;
+    assign alive = lc[2];
 
     wire room_data = w_used < DEPTH - 8;
     wire room_ctl  = w_used < DEPTH - 1;
@@ -242,6 +247,6 @@ module acap_llc #(parameter integer CDC_AW = 8) (
     end
 
     // synthesis translate_off
-    initial begin rs = 2'b11; q = 0; bc = 0; end
+    initial begin rs = 2'b11; q = 0; bc = 0; lc = 0; end
     // synthesis translate_on
 endmodule

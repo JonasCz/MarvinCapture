@@ -4,8 +4,12 @@ Date: 2026-12-18 (prepared offline, no device). Turns [compression-study.md](com
 a bit-exact codec: the **golden model** for the FPGA coder in acap and the **decoder** every host app
 uses. Code: `src/engine/pin_codec.{c,h}` (in `pinnacle_engine_pure`, test `tests/engine/test_pin_codec.c`);
 tools: `decode/codec/` (bench, fitter, golden-vector trace; [README](../../decode/codec/README.md)).
-Everything in sections 2-5 is normative: `pin_codec.c` and this text must agree, and the golden-vector
-test fails when the bytes change. Guesses are marked **(guess)**.
+Everything in sections 2-5 and 10 is normative: `pin_codec.c` and this text must agree, and the
+golden-vector test fails when the bytes change. Guesses are marked **(guess)**.
+
+**Status 2026-12-18 (evening): implemented in the FPGA** (`fpga/acap/acap_coder.v`, bit-exact with this
+model, [acap-image.md](acap-image.md) section 6): the acap raw records carry the lanes as headerless
+bodies with their blocks interleaved in one bitstream (section 10). Layer measured in LEs: section 6.
 
 ## 1. Summary
 
@@ -184,6 +188,22 @@ its coded size (block flag excluded) is greater than 8 x its sample count. Ties 
 
 ## 6. Hardware mapping (for `acap_coder.v`)
 
+**Built and measured (2026-12-18), Quartus 11.0, fitted in the acap image** (details in
+[acap-image.md](acap-image.md) sections 6-7). Block 32 (block code 1), two lanes (S-Video Y, C),
+pass 1 one sample per IFCLK, pass 2 from a 128 x 24 M4K block buffer, one byte packer:
+
+| Coder configuration | coder LEs (fitted) | image total | fits? |
+|---|---|---|---|
+| LEFT (Y) + LS4 PAL (C) | 727 | 2,852 / 2,910 | yes |
+| **LEFT (Y) + LS4 PAL and NTSC (C): the image's default** | 766 | **2,882 / 2,910 (99 %)** | **yes** |
+| MED (Y, ring buffer 2 M4K) + LS4 PAL | - | 2,959 | no (49 over) |
+| MED + LS4 PAL and NTSC (= tier B, "layers 0 + 1") | - | 3,037 | no (127 over) |
+
+The estimates below were about right for the coder (tier B ~ 900 LEs here); what was optimistic is
+the free space (the fitter packs the rest of acap from 2,295 down to ~2,120 LEs under pressure, which
+is what lets the default in). The study's "layer 1" (exponential-decay k) is the only Rice adaptation
+in this format, so it is in every configuration; "MED" is what does not fit.
+
 The encoder is two passes over a block: pass 1 (one sample per clock per lane, pipelined; lossless
 has no feedback except the A / R / E accumulators, one add-and-shift per sample) computes p, class,
 k, z, the run group size and the coded length, and writes `x, z, k` (19 bits) into a block buffer;
@@ -310,17 +330,46 @@ captures).
 ## 9. Open decisions for the owner
 
 1. **Segments vs whole lines** (section 7.2): 360-byte segments lose ~9 % of the ratio. Whole-line
-   records with a back-patched length are the better trade if acap's FIFO allows it.
+   records with a back-patched length are the better trade if acap's FIFO allows it. **Done** in acap v2
+   (BT.656: one record per line; raw: 432-pair records, 864 possible with the coder on).
 2. **Header size:** 4 bytes per lane-line cost 0.037 b/sample (1 %). A shared per-record header (or
    n implied by the mode) could save most of it; kept self-describing for now.
 3. **BT.656 weights:** sets 8-11 are trained on colour bars only. Refit on real footage (or use MED +
    SWITCH, which needs no trained weights for Y) before freezing.
 4. **Default block size:** 64 (one M4K ping-pong per lane). 128 gains 0.008 b and needs 2 M4K.
-5. **Tier** (section 6): pick after the acap fit shows the free LEs. B (MED) is the cheap point,
-   C (LS 2-D + K) the recommended one.
+5. **Tier** (section 6): **measured: only "LEFT + LS4" fits the default image** (99 %); MED needs ~50
+   (PAL set only) to ~130 LEs more. Options: drop a feature elsewhere (e.g. the NTSC chroma set for a
+   PAL-only image, a lighter `regs_common`, ~150 LEs), or a raw-only image without the BT.656 path.
 6. **NEAR (near-lossless)** is reserved in the header, not implemented. If added: quantise
    `q = sign(r)((|r| + NEAR) / (2 NEAR + 1))` with a multiply-shift (|r| <= 255), predict from the
    reconstruction, send **reconstructed** values in raw blocks, and update the state from
    `quant(rec - p)` so raw and coded blocks advance it identically. RUN exists for it.
 7. **Where the codec runs on the host:** in `pinnacle_engine_pure` now (no API yet). A record-level
    wrapper (record type 5 -> lanes -> threads) belongs next to acap's host record parser.
+
+## 10. Block-interleaved lanes (acap coded raw records)
+
+The FPGA codes the lanes of a raw record at once (S-Video pairs: Y and C alternate byte by byte), so
+it writes them as **one bitstream with the lanes' blocks interleaved**: lane 0 block 0, lane 1 block 0,
+lane 0 block 1, lane 1 block 1, ..., each block exactly as in that lane's own bitstream (section 2:
+flag bit, codes or raw bytes), zero-padded to a byte at the very end only. All lanes have the same n
+and block code; each has its own predictor and flags (RUN is not allowed: its groups would need the
+other lanes' state). Each lane's model state is its own, as in section 4: a lane decodes the same
+whether it is interleaved or not. `pin_codec_encode_ilv` / `pin_codec_decode_ilv`; worst case
+`pin_codec_ilv_bound` = ceil(lanes x (8n + blocks) / 8) bytes. A 2-D lane without its previous line
+gives ENOREF, but the other lanes still decode (bit lengths do not depend on predictions).
+
+The lane-line header (section 2) is replaced by a shared lane-set header in the record (acap: 4 bytes:
+both predictors, block code, flags, n, which byte of the pair is lane 0, version 3; `pin_acap.h`).
+Measured: 4 bytes per 432-pair record = 0.037 b/sample, against 2 x 4 for two lane-lines.
+
+Why not one bitstream per lane (independent lanes inside a record): the coder would have to stage
+one lane and copy it behind the other when the line ends (up to ~450 cycles: with incompressible
+input the CDC FIFO overflowed, every record LOST), or interleave 64-byte chunks with a map (built and
+bit-exact, but ~150 LEs more, which the EP1C3 does not have). Host parallelism comes from the records
+instead: a record depends on others only through a 2-D lane 0 (the coder restarts 1-D every 64
+records), and lanes within a record are one thread (~8-14 ns per sample on an M1 core, section 8).
+
+Also new in `pin_codec`: headerless bodies (`pin_codec_encode_body` / `pin_codec_decode_body`,
+`pin_codec_check_hdr`) and `PIN_CODEC_ENC_FORCE_RAW` (encoder only: every block raw, the coder's
+escape-only bring-up step). The golden vector is unchanged.

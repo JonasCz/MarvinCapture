@@ -16,6 +16,7 @@
  */
 
 #include "pin_acap.h"
+#include "pin_codec.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -23,6 +24,9 @@
 #define LINE_MAX_LEN 2047
 #define FILL_FRAMES 1024   /* silence buffer, stereo frames */
 #define NOVIDEO_RING 64
+#define YH_SIZE 4096       /* lane-0 history of coded raw records (>= line_pairs + raw_pairs) */
+#define YH_RECS 64
+#define RAW_MAX (2 * PIN_CODEC_MAX_N)
 
 typedef struct {
     uint8_t *pix;
@@ -61,6 +65,14 @@ struct pin_acap {
     unsigned npend;
     uint64_t next_slot;
     uint64_t novideo[NOVIDEO_RING]; /* slot + 1 of slots that saw synthetic lines */
+
+    /* coded raw records: lane-0 history by stream position (pairs), for 2-D references; which
+     * records of the last YH_RECS are in it (decoded) */
+    uint8_t *yh;
+    uint64_t yh_rec[YH_RECS];  /* record index + 1 of the slot's samples (0 = none) */
+    unsigned yh_n[YH_RECS];
+    uint8_t *rawbuf;           /* decoded payload */
+    uint8_t *refbuf;
 
     /* audio */
     uint64_t aud_next;         /* next expected sample index (extended) */
@@ -178,6 +190,10 @@ pin_acap_t *pin_acap_new(const pin_acap_config_t *cfg)
              fbuf_alloc(&a->black, a->fsize, a->h);
     for (unsigned i = 0; ok && i < a->npend; i++)
         ok = fbuf_alloc(&a->pend[i], a->fsize, a->h);
+    a->yh = ok ? malloc(YH_SIZE) : NULL;
+    a->rawbuf = ok ? malloc(RAW_MAX) : NULL;
+    a->refbuf = ok ? malloc(PIN_CODEC_MAX_N) : NULL;
+    ok = ok && a->yh && a->rawbuf && a->refbuf;
     if (!ok) {
         pin_acap_free(a);
         return NULL;
@@ -193,6 +209,9 @@ void pin_acap_free(pin_acap_t *a)
 {
     if (!a)
         return;
+    free(a->yh);
+    free(a->rawbuf);
+    free(a->refbuf);
     fbuf_free(&a->asmb);
     fbuf_free(&a->last);
     fbuf_free(&a->black);
@@ -507,6 +526,161 @@ static void on_line(pin_acap_t *a, const uint8_t *p, unsigned plen, uint64_t q)
         frame_close(a);   /* complete: no need to wait for the next field */
 }
 
+/* ------------------------------------------------------------------ coded raw records */
+
+static void wr16(uint8_t *p, unsigned v)
+{
+    p[0] = (uint8_t)v;
+    p[1] = (uint8_t)(v >> 8);
+}
+
+static int lane_hdr(const pin_acap_code_cfg_t *c, unsigned lane, unsigned n, pin_codec_hdr *h)
+{
+    unsigned pred = lane ? c->pred1 : c->pred0;
+    int is2d = pin_codec_pred_is_2d(pred);
+    if (c->block_code == PIN_CODEC_BLOCK_RAWLINE)
+        is2d = 0;
+    else if (is2d < 0)
+        return PIN_CODEC_EHDR;
+    h->version = PIN_CODEC_VERSION;
+    h->pred = pred;
+    h->flags = (c->flags & ~PIN_CODEC_F_REF) | (is2d ? PIN_CODEC_F_REF : 0);
+    h->block_code = c->block_code;
+    h->n = n;
+    h->near_ = 0;
+    return pin_codec_check_hdr(h);
+}
+
+int pin_acap_code_raw(const pin_acap_code_cfg_t *c, const uint8_t *raw, unsigned plen,
+                      const uint8_t *prev0, uint8_t *out, size_t out_cap, size_t *out_len)
+{
+    if (!c || !raw || !out || !out_len)
+        return PIN_CODEC_EINVAL;
+    *out_len = 0;
+    unsigned two = c->pred1 != PIN_ACAP_LANE_NONE;
+    unsigned n = two ? plen / 2 : plen;
+    if (n == 0 || n > PIN_CODEC_MAX_N || (two && (plen & 1)) || c->block_code >= PIN_CODEC_BLOCK_RAWLINE ||
+        (c->flags & 0xe4u) || c->swap > 1)
+        return PIN_CODEC_EINVAL;
+    if (out_cap < PIN_ACAP_LANESET_HDR)
+        return PIN_CODEC_ENOSPC;
+    uint8_t lane[2][PIN_CODEC_MAX_N];
+    pin_codec_cfg cc[2];
+    for (unsigned l = 0; l <= two; l++) {
+        pin_codec_hdr h;
+        if (lane_hdr(c, l, n, &h) != PIN_CODEC_OK)
+            return PIN_CODEC_EINVAL;
+        for (unsigned i = 0; i < n; i++)
+            lane[l][i] = two ? raw[2 * i + (l ^ c->swap)] : raw[i];
+        cc[l].pred = (uint8_t)h.pred;
+        cc[l].flags = (uint8_t)(h.flags | (c->force_raw ? PIN_CODEC_ENC_FORCE_RAW : 0));
+        cc[l].block_code = (uint8_t)h.block_code;
+    }
+    const uint8_t *x[2] = {lane[0], lane[1]}, *pv[2] = {prev0, NULL};
+    size_t len;
+    int rc = pin_codec_encode_ilv(cc, two + 1, x, n, pv, out + PIN_ACAP_LANESET_HDR,
+                                  out_cap - PIN_ACAP_LANESET_HDR, &len);
+    if (rc != PIN_CODEC_OK)
+        return rc;
+    out[0] = (uint8_t)((c->pred0 & 15u) | (two ? c->pred1 & 15u : PIN_ACAP_LANE_NONE) << 4);
+    out[1] = (uint8_t)(c->block_code << 5 | (c->flags & 0x1au));
+    wr16(out + 2, n | c->swap << 12 | PIN_ACAP_LANESET_VERSION << 13);
+    *out_len = PIN_ACAP_LANESET_HDR + len;
+    return PIN_CODEC_OK;
+}
+
+int pin_acap_laneset_peek(const uint8_t *in, unsigned len, pin_acap_code_cfg_t *c, unsigned *n,
+                          unsigned *raw_len)
+{
+    if (!in || !c || !n || !raw_len)
+        return PIN_CODEC_EINVAL;
+    if (len < PIN_ACAP_LANESET_HDR)
+        return PIN_CODEC_ETRUNC;
+    unsigned w2 = rd16(in + 2);
+    memset(c, 0, sizeof(*c));
+    c->pred0 = in[0] & 15u;
+    c->pred1 = in[0] >> 4;
+    c->block_code = in[1] >> 5;
+    c->flags = in[1] & 0x1fu;
+    c->swap = (w2 >> 12) & 1u;
+    *n = w2 & 0xfffu;
+    unsigned two = c->pred1 != PIN_ACAP_LANE_NONE;
+    *raw_len = two ? 2 * *n : *n;
+    if ((w2 >> 13) != PIN_ACAP_LANESET_VERSION || (c->flags & (PIN_CODEC_F_REF | PIN_CODEC_F_RUN)) || *n == 0 ||
+        c->block_code == PIN_CODEC_BLOCK_RAWLINE || (!two && c->swap))
+        return PIN_CODEC_EHDR;
+    pin_codec_hdr h;
+    if (lane_hdr(c, 0, *n, &h) != PIN_CODEC_OK || (two && lane_hdr(c, 1, *n, &h) != PIN_CODEC_OK))
+        return PIN_CODEC_EHDR;
+    return PIN_CODEC_OK;
+}
+
+int pin_acap_decode_raw(const uint8_t *in, unsigned len, const uint8_t *prev0, unsigned prev_n,
+                        uint8_t *raw, unsigned raw_cap, unsigned *raw_len)
+{
+    pin_acap_code_cfg_t c;
+    unsigned n, rl;
+    if (!raw || !raw_len)
+        return PIN_CODEC_EINVAL;
+    *raw_len = 0;
+    int rc = pin_acap_laneset_peek(in, len, &c, &n, &rl);
+    if (rc != PIN_CODEC_OK)
+        return rc;
+    if (raw_cap < rl)
+        return PIN_CODEC_ENOSPC;
+    unsigned two = c.pred1 != PIN_ACAP_LANE_NONE;
+    pin_codec_hdr h[2];
+    lane_hdr(&c, 0, n, &h[0]);
+    if (two)
+        lane_hdr(&c, 1, n, &h[1]);
+    uint8_t lane[2][PIN_CODEC_MAX_N];
+    uint8_t *o[2] = {lane[0], lane[1]};
+    const uint8_t *pv[2] = {prev0, NULL};
+    unsigned pn[2] = {prev_n, 0}, got[2];
+    size_t used;
+    rc = pin_codec_decode_ilv(h, two + 1, in + PIN_ACAP_LANESET_HDR, len - PIN_ACAP_LANESET_HDR, pv, pn, o,
+                              PIN_CODEC_MAX_N, got, &used);
+    if (rc == PIN_CODEC_OK && used != len - PIN_ACAP_LANESET_HDR)
+        rc = PIN_CODEC_ECORRUPT;   /* bytes left over */
+    for (unsigned l = 0; l <= two; l++)
+        for (unsigned i = 0; i < n; i++) {
+            if (two)
+                raw[2 * i + (l ^ c.swap)] = lane[l][i];
+            else
+                raw[i] = lane[l][i];
+        }
+    *raw_len = rl;
+    return rc;
+}
+
+/* lane-0 history: the samples of record rec (n per record, positions rec * n ...) if decoded */
+static void yh_put(pin_acap_t *a, uint64_t rec, const uint8_t *y, unsigned n, int valid)
+{
+    unsigned slot = (unsigned)(rec % YH_RECS);
+    a->yh_rec[slot] = valid ? rec + 1 : 0;
+    a->yh_n[slot] = n;
+    if (valid)
+        for (unsigned i = 0; i < n; i++)
+            a->yh[(rec * n + i) % YH_SIZE] = y[i];
+}
+
+/* the n samples `lag` positions before record rec, if every record they are in was decoded */
+static const uint8_t *yh_get(pin_acap_t *a, uint64_t rec, unsigned lag, unsigned n)
+{
+    uint64_t pos = rec * n;
+    if (n == 0 || lag > pos || lag < n || lag + n > YH_SIZE || lag / n >= YH_RECS - 1)
+        return NULL;
+    uint64_t s = pos - lag;
+    for (uint64_t r = s / n; r <= (s + n - 1) / n; r++) {
+        unsigned slot = (unsigned)(r % YH_RECS);
+        if (a->yh_rec[slot] != r + 1 || a->yh_n[slot] != n)
+            return NULL;
+    }
+    for (unsigned i = 0; i < n; i++)
+        a->refbuf[i] = a->yh[(s + i) % YH_SIZE];
+    return a->refbuf;
+}
+
 /* A raw record (validated). */
 static void on_raw(pin_acap_t *a, const uint8_t *p, unsigned plen)
 {
@@ -520,14 +694,44 @@ static void on_raw(pin_acap_t *a, const uint8_t *p, unsigned plen)
     uint64_t rec = s->raw_next + d;
     s->raw_next = rec + 1;
     s->raw_records++;
-    s->raw_bytes += plen;
     unsigned flags = p[0] | (unsigned)p[6] << 8;
+    const uint8_t *data = p + PIN_ACAP_HEADER;
+    if (p[0] & PIN_ACAP_H_CODED) {
+        pin_acap_code_cfg_t c;
+        unsigned n, rl;
+        s->raw_coded++;
+        s->raw_coded_bytes += plen;
+        flags |= PIN_ACAP_RAW_CODED;
+        pin_acap_laneset_peek(data, plen, &c, &n, &rl);   /* checked by the caller */
+        const uint8_t *ref = NULL;
+        int is2d = c.block_code != PIN_CODEC_BLOCK_RAWLINE && pin_codec_pred_is_2d(c.pred0) == 1;
+        if (is2d) {
+            s->raw_coded_2d++;
+            ref = yh_get(a, rec, a->c.pairs_per_line, n);
+        }
+        unsigned got;
+        int rc = pin_acap_decode_raw(data, plen, ref, ref ? n : 0, a->rawbuf, RAW_MAX, &got);
+        if (rc != PIN_CODEC_OK) {
+            flags |= PIN_ACAP_RAW_BADCODE;
+            s->raw_badcode++;
+            if (rc == PIN_CODEC_ENOREF)
+                s->raw_noref++;
+        }
+        unsigned two = c.pred1 != PIN_ACAP_LANE_NONE;
+        uint8_t y[PIN_CODEC_MAX_N];
+        for (unsigned i = 0; i < n; i++)
+            y[i] = two ? a->rawbuf[2 * i + c.swap] : a->rawbuf[i];
+        yh_put(a, rec, y, n, rc == PIN_CODEC_OK);
+        data = a->rawbuf;
+        plen = rl;
+    }
+    s->raw_bytes += plen;
     if (a->c.raw_pairs && plen == a->c.raw_pairs) {
         flags |= PIN_ACAP_RAW_DECIMATED;
         s->raw_decimated++;
     }
     if (a->c.on_raw)
-        a->c.on_raw(a->c.user, rec, flags, p + PIN_ACAP_HEADER, plen);
+        a->c.on_raw(a->c.user, rec, flags, data, plen);
 }
 
 /* ------------------------------------------------------------------ audio */
@@ -584,8 +788,20 @@ void pin_acap_on_record(void *user, unsigned stream, unsigned rtype, const uint8
     }
     unsigned plen = len - PIN_ACAP_HEADER - 4 * n;
     int payload = (b0 & PIN_ACAP_H_PAYLOAD) != 0;
-    if (b0 & PIN_ACAP_H_RAW) {
-        if (!payload || plen == 0 ||
+    if ((b0 & PIN_ACAP_H_RAW) && (b0 & PIN_ACAP_H_CODED)) {
+        if (b0 & 0x18) {
+            s->malformed++;
+            return;
+        }
+        pin_acap_code_cfg_t c;
+        unsigned n, rl;
+        if (!payload || pin_acap_laneset_peek(p + PIN_ACAP_HEADER, plen, &c, &n, &rl) != PIN_CODEC_OK ||
+            (a->c.raw_pairs && rl != a->c.raw_pairs && rl != 2 * a->c.raw_pairs)) {
+            s->malformed++;
+            return;
+        }
+    } else if (b0 & PIN_ACAP_H_RAW) {
+        if (!payload || plen == 0 || (b0 & 0x1c) ||
             (a->c.raw_pairs && plen != a->c.raw_pairs && plen != 2 * a->c.raw_pairs)) {
             s->malformed++;
             return;

@@ -2,8 +2,13 @@
 # Runs the acap benches (fpga/sim/tb_acap.v) with iverilog and checks each with check_acap.py.
 # Stimulus from the local captures in decode/captures (not in git; benches whose input is missing
 # are skipped and reported). Output in fpga/sim/out/acap_*/. IFCLK 48 MHz unless noted. Takes
-# ~15-20 minutes for all; `run_acap.sh quick` runs only the generator and the raw bench.
-#   fpga/sim/run_acap.sh [quick] [only NAME]
+# ~15-20 minutes for all; `run_acap.sh quick` runs only the generator and the raw bench,
+# `run_acap.sh coder` only the line-coder benches (coder_*: the records are decoded by the host
+# parser, test_pin_acap file mode, which also re-encodes every coded record with the reference
+# encoder and requires the FPGA's bytes exactly; compare_ctrace.py checks the coder's per-sample
+# x / p / k / z against the reference; check_acap.py then checks the decoded payloads against the
+# stimulus as for uncoded records). The host tool is built in build/wip-acap-host if missing.
+#   fpga/sim/run_acap.sh [quick|coder] [only NAME]
 set -u
 here="$(cd "$(dirname "$0")" && pwd)"
 c="$here/../common"
@@ -21,10 +26,22 @@ FAIL  $1"; fail=1; fi; }
 only=""
 [ "${1:-}" = "only" ] && only="${2:-}"
 [ "${2:-}" = "only" ] && only="${3:-}"
+root="$here/../.."
+HOST="${ACAP_HOST:-$root/build/wip-acap-host/src/engine/test_pin_acap}"
+host_ok=""
+need_host() {
+    [ -n "$host_ok" ] && return 0
+    if [ ! -d "$root/build/wip-acap-host" ]; then
+        cmake -S "$root" -B "$root/build/wip-acap-host" -G Ninja -DPIN_BUILD_DECODER=OFF -DPIN_BUILD_TESTS=ON \
+            > /dev/null 2>&1 || return 1
+    fi
+    cmake --build "$root/build/wip-acap-host" --target test_pin_acap > /dev/null 2>&1 || return 1
+    [ -x "$HOST" ] && host_ok=1
+}
 
-# bench NAME "iverilog -P args" "vvp plusargs" "checker args"
+# bench NAME "iverilog -P args" "vvp plusargs" "checker args" ["host args" (coded records)]
 bench() {
-    n=$1; pargs=$2; vargs=$3; cargs=$4
+    n=$1; pargs=$2; vargs=$3; cargs=$4; hargs=${5-none}
     if [ -n "$only" ] && [ "$only" != "$n" ]; then return; fi
     d="$here/out/acap_$n"; rm -rf "$d"; mkdir -p "$d"
     # shellcheck disable=SC2086
@@ -38,6 +55,16 @@ bench() {
     (cd "$d" && "$VVP" -n tb.vvp $vargs > tb.log 2>&1)
     if grep -q "TB PASS" "$d/tb.log" && ! grep -q "ERROR" "$d/tb.log"; then :; else
         grep -E "ERROR|FAIL" "$d/tb.log" | head; result "$n (bench)" 1; return; fi
+    if [ "$hargs" != "none" ]; then
+        if ! need_host; then result "$n (host tool build)" 1; return; fi
+        # shellcheck disable=SC2086
+        if ! "$HOST" $hargs --raw-out "$d/decoded.txt" --trace-out "$d/rtrace.txt" "$d/packets.txt" > "$d/host.txt" 2>&1; then
+            grep -E "coded|MISMATCH|^coded record" "$d/host.txt" | head; result "$n (host decode / bit-exact)" 1; return; fi
+        if ! python3 "$here/compare_ctrace.py" "$d/ctrace.txt" "$d/rtrace.txt" > "$d/ctrace_cmp.txt" 2>&1; then
+            head -5 "$d/ctrace_cmp.txt"; result "$n (coder trace)" 1; return; fi
+        grep "coded raw records" "$d/host.txt" | sed 's/^ */     /'
+        cargs="$cargs --decoded decoded.txt"
+    fi
     # shellcheck disable=SC2086
     if python3 "$here/check_acap.py" "$d" $cargs > "$d/check.txt" 2>&1; then result "$n" 0
     else head -20 "$d/check.txt"; result "$n" 1; fi
@@ -63,6 +90,67 @@ if [ -f "$U8" ]; then
 else summary="$summary
 SKIP  raw (no $U8)"; fi
 if [ "${1:-}" = "quick" ]; then echo "$summary"; [ $fail -eq 0 ] && echo "SIM PASS" || echo "SIM FAIL"; exit $fail; fi
+
+# ---- line coder (register 2a): raw S-Video pairs; Y is the 1st byte of each record pair for the
+# PAL captures at this bench's stream start (raw_offset odd: b3 = 0). The image's coder (CODER_2D=0): LEFT on Y, LS4 on
+# C; coder_*2d benches build the 2-D option (MED on Y, -Ptb_acap.CODER_2D=1) that does not fit yet.
+coder_benches() {
+    V="$cap/marvin-rawcap-vhs-test"
+    D2="-Ptb_acap.CODER_2D=1"
+    if [ -f "$U8" ]; then
+        bench coder_bars "" "+stim=$S/raw.bin +mode=01 +run=6000 +coder=03 +ctrace $AUD" \
+            "--stim $S/raw.bin --raw --expect-coded 150 $AUDC" ""
+        bench coder_bars2d "$D2" "+stim=$S/raw.bin +mode=01 +run=6000 +coder=03 +ctrace $AUD" \
+            "--stim $S/raw.bin --raw --expect-coded 150 $AUDC" ""
+        bench coder_esc "" "+stim=$S/raw.bin +mode=01 +run=3000 +coder=09 +ctrace $AUD" \
+            "--stim $S/raw.bin --raw --expect-coded 80 $AUDC" ""
+        # a 3 ms host stall: VDROP stubs, coding restarts 1-D after the gap
+        bench coder_stall2d "$D2" "+stim=$S/raw.bin +mode=01 +run=12000 +stall_at=5000 +stall=3000 +coder=03 +ctrace $AUD" \
+            "--stim $S/raw.bin --raw --expect-coded 200 --expect-vdrop $AUDC" ""
+    fi
+    if [ -f "$V/vhs.u8" ]; then
+        [ -f "$S/vhs.bin" ] || python3 "$here/gen_acap_stim.py" raw "$V/vhs.u8" 800000000 1600000 "$S/vhs.bin"
+        bench coder_vhs "" "+stim=$S/vhs.bin +mode=01 +run=8000 +coder=03 +ctrace $AUD" \
+            "--stim $S/vhs.bin --raw --expect-coded 200 $AUDC" ""
+        bench coder_vhs2d "$D2" "+stim=$S/vhs.bin +mode=01 +run=8000 +coder=03 +ctrace $AUD" \
+            "--stim $S/vhs.bin --raw --expect-coded 200 $AUDC" ""
+    fi
+    if [ -f "$V/sv-ntsc-tape-locked-gain-3db.u8" ]; then
+        [ -f "$S/ntsc.bin" ] || python3 "$here/gen_acap_stim.py" raw "$V/sv-ntsc-tape-locked-gain-3db.u8" 800000000 1600000 "$S/ntsc.bin"
+        # NTSC: Y the 1st byte here (the +lpairs write shifts the start: raw_offset even), NTSC chroma set (b2), 858-pair lines
+        bench coder_ntsc "" "+stim=$S/ntsc.bin +mode=01 +lpairs=858 +run=8000 +coder=07 +ctrace $AUD" \
+            "--stim $S/ntsc.bin --raw --expect-coded 200 $AUDC" "--line-pairs 858"
+        bench coder_ntsc2d "$D2" "+stim=$S/ntsc.bin +mode=01 +lpairs=858 +run=8000 +coder=07 +ctrace $AUD" \
+            "--stim $S/ntsc.bin --raw --expect-coded 200 $AUDC" "--line-pairs 858"
+    fi
+    if [ -f "$V/comp-locked.u8" ]; then
+        [ -f "$S/comp.bin" ] || python3 "$here/gen_acap_stim.py" raw "$V/comp-locked.u8" 800000000 1600000 "$S/comp.bin"
+        # composite, decimated (one lane, -P CODER_DECI=1), 864-pair records = whole lines, 2-D
+        bench coder_comp2d "$D2 -Ptb_acap.CODER_DECI=1" "+stim=$S/comp.bin +mode=19 +rawp4=216 +run=8000 +coder=03 +ctrace $AUD" \
+            "--stim $S/comp.bin --raw --deci --keep2 --rawp 864 --expect-coded 120 $AUDC" "--raw-pairs 864"
+    fi
+    # synthetic pictures (decode/codec/codec_bench -w) and coder stress data (gen_acap_stim.py worst)
+    CB="$root/build/wip-codec/codec_bench"
+    if [ ! -f "$S/synth.bin" ] && [ -x "$CB" ]; then "$CB" -w "$S/synth.bin" 2 1; fi
+    if [ -f "$S/synth.bin" ]; then
+        bench coder_synth2d "$D2" "+stim=$S/synth.bin +mode=01 +run=8000 +coder=03 +ctrace $AUD" \
+            "--stim $S/synth.bin --raw --expect-coded 200 $AUDC" ""
+    fi
+    [ -f "$S/worst.bin" ] || python3 "$here/gen_acap_stim.py" worst 2000000 "$S/worst.bin"
+    bench coder_worst "" "+stim=$S/worst.bin +mode=01 +run=10000 +coder=03 +ctrace $AUD" \
+        "--stim $S/worst.bin --raw --expect-coded 250 $AUDC" ""
+    bench coder_worst2d "$D2" "+stim=$S/worst.bin +mode=01 +run=10000 +coder=03 +ctrace $AUD" \
+        "--stim $S/worst.bin --raw --expect-coded 250 $AUDC" ""
+    # BT.656 with the coder on: passes through unchanged
+    if [ -f "$AVI" ]; then
+        [ -f "$S/bt656_1.bin" ] || python3 "$here/gen_acap_stim.py" bt656 "$AVI" 40 1 "$S/bt656_1.bin"
+        bench coder_bt656 "" "+stim=$S/bt656_1.bin +run=25000 +coder=03 $AUD" "--stim $S/bt656_1.bin $AUDC"
+    fi
+}
+if [ "${1:-}" = "coder" ]; then
+    coder_benches
+    echo "$summary"; [ $fail -eq 0 ] && echo "SIM PASS" || echo "SIM FAIL"; exit $fail
+fi
 # 3. raw decimated, 2nd byte, 30 MHz IFCLK
 if [ -f "$U8" ]; then
     bench raw_deci30 "-Ptb_acap.IFCLK_MHZ=30 -Ptb_acap.HOST_CYC=300" "+stim=$S/raw.bin +mode=19 +run=25000 $AUD" \
@@ -81,6 +169,8 @@ else summary="$summary
 SKIP  bt656 (no $AVI)"; fi
 # 6. generator NTSC (858 pairs per line), restart mid-stream (two sessions)
 bench gen_ntsc "" "+mode=06 +lpairs=858 +run=40000 +restart=20000 $AUD" "--gen ntsc --lpairs 858 $AUDC"
+# 7. the line coder
+coder_benches
 
 echo "$summary"
 if [ $fail -ne 0 ]; then echo "SIM FAIL"; exit 1; fi

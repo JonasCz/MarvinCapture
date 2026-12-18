@@ -1,14 +1,16 @@
-# acap: the analog capture image (phase 4, without the compressor)
+# acap: the analog capture image (phase 4, with the lossless line coder for raw mode)
 
 Date: 2026-12-18. Status: **format version 2 (per-line A/V records, owner's design of 2026-12-18,
-handoff §8.10): built, simulated against real captures, not yet on hardware.** IFCLK 48 MHz is the
+handoff §8.10): built, simulated against real captures, BT.656 checked on hardware (section 12). Line
+coder for raw mode (section 6): built, bit-exact in simulation, in the default image (LEFT + LS4; MED
+does not fit), not yet on hardware.** IFCLK 48 MHz is the
 primary clock (owner, 2026-12-18; own FX2 firmware), 30 MHz a build variant. Plan of record:
 [own-bitstreams-plan.md](own-bitstreams-plan.md) phase 4, [handoff-2026-12-17.md](handoff-2026-12-17.md)
 §6.4. Packet format and common registers: [stream-format.md](stream-format.md) (unchanged; this file
 adds the acap record and image registers). Guesses are marked **(guess)**.
 
 Files: HDL `fpga/acap/` (top `acap.v`; `acap_llc.v` LLC side, `acap_gen656.v` test raster,
-`acap_vprod.v` record producer, `acap_coder.v` compressor slot; build `fpga/acap/build.sh`); shared
+`acap_vprod.v` record producer, `acap_coder.v` the line coder (section 6); build `fpga/acap/build.sh`); shared
 blocks in `fpga/common` (`afifo.v` dual-clock FIFO, `ac97_cap.v` AC-link, `rec_fifo.v` with the
 `PATCH` variant, `pkt_in.v`); bench `fpga/sim/tb_acap.v` + `gen_acap_stim.py` + `check_acap.py`, run
 by `fpga/sim/run_acap.sh`; host parser `src/engine/pin_acap.{c,h}` with `tests/engine/test_pin_acap.c`.
@@ -53,8 +55,9 @@ streams.
   pairs (register, default 432 = half a PAL line; see section 2), payload = the raw bytes of those
   pairs (both bytes, or one per pair decimated), with that period's audio.
 - **Test pattern** (`gen` build): the internal BT.656 generator replaces VPO.
-- **Compressor insertion point** (section 6): whole-line records with the length written at commit,
-  so a coder writes its output sequentially and patches the header last; no staging buffer.
+- **Lossless line coder** (section 6, register 2a, off by default): raw-mode records coded with the
+  [codec-reference.md](codec-reference.md) bitstream (adaptive Rice, per-block raw escape; LEFT on Y,
+  LS4 PAL / NTSC on C), bit-exact with `pin_codec`; the host decodes them in `pin_acap`.
 
 ## 2. Record format (stream type 3, record type 1)
 
@@ -62,12 +65,12 @@ Record header (stream-format.md section 3: type 1, 12-bit length), then:
 
 | Byte | Field |
 |---|---|
-| 0 | BT.656: b0 F, b1 V (from the line's EAV), b2 FSTART (F changed at this EAV: first line of a field, line number 0), b3 SYNTH (no EAV: made by the timer; no video), b4 RESYNC (first real EAV after synthetic lines; after one synthetic line, which stands in for one missed EAV, the numbering goes on and FSTART is possible; after two or more, no FSTART and line numbers are 0x7ff until the next real F change), b5 VDROP (video dropped: FIFO full), b6 PAYLOAD (video bytes follow), b7 RAW = 0. Raw: b0 decimated, b1 2nd byte kept, b4:2 0, b5 VDROP, b6 PAYLOAD, b7 RAW = 1 |
+| 0 | BT.656: b0 F, b1 V (from the line's EAV), b2 FSTART (F changed at this EAV: first line of a field, line number 0), b3 SYNTH (no EAV: made by the timer; no video), b4 RESYNC (first real EAV after synthetic lines; after one synthetic line, which stands in for one missed EAV, the numbering goes on and FSTART is possible; after two or more, no FSTART and line numbers are 0x7ff until the next real F change), b5 VDROP (video dropped: FIFO full), b6 PAYLOAD (video bytes follow), b7 RAW = 0. Raw: b0 decimated, b1 2nd byte kept, b2 CODED (the payload is a lane set, section 6), b4:3 0, b5 VDROP, b6 PAYLOAD, b7 RAW = 1 |
 | 1-2 | BT.656: b10:0 line in field (0x7ff = not known yet), b15:11 field counter bits 4:0; raw: u16 record counter |
 | 3-4 | u16 index of this record's first sample (samples since stream start, the first is 0; mod 2^16): gaps show exactly what was lost, up to 32767 samples (0.68 s); a longer gap is ambiguous (the host counts it as a jump) |
 | 5 | b2:0 n = number of samples, b3 SOVF (more than 7 arrived: the rest dropped, counted in the index), b4 codec not ready, b5 a sample had slot 3/4 invalid (0 sent), b7:6 0 |
 | 6 | line flags (SHORT and LONG only with a payload; the others are sent on stubs too): b0 SHORT (padded with 0x00), b1 LONG (truncated), b2 NOEAV (no EAV ended the data: a second SAV or the timer), b3 PROT (protection-bit error in this line's EAV or SAV), b4 FVCHG (SAV's F/V differ from the line's EAV), b5 TIMEOUT (no word from the LLC side for 2^16 IFCLK: the record was closed), b6 LOST (bytes lost in the LLC-to-IFCLK FIFO: padded from there), b7 0 |
-| 7.. | payload if PAYLOAD: `line_len` bytes (BT.656) or `raw_pairs` x 2 (raw) / x 1 (decimated) |
+| 7.. | payload if PAYLOAD: `line_len` bytes (BT.656) or `raw_pairs` x 2 (raw) / x 1 (decimated); CODED: the lane set (section 6), whose length is the record length - 7 - 4n |
 | then | n x (s16 left, s16 right): AC'97 slots 3/4, top 16 of 20 bits |
 
 Payload length = record length - 7 - 4n (0 or the fixed size). The field counter has 5 bits: after
@@ -114,6 +117,7 @@ the generator on (`gen` build).
 | 25-26 | W | 0 | window: first line in field |
 | 27-28 | W | 2046 | window: last line in field |
 | 29 | W | 00 | window: b0 V = 1 lines too (VBI), b1 skip F = 0, b2 skip F = 1 |
+| 2a | W | 00 | line coder (raw mode; section 6): b1:0 level 0 off, 1 escape only (every block raw: format bring-up), 2 1-D, 3 2-D where built (the default image has no 2-D: as 2); b2 chroma set NTSC (else PAL); b3 Y is the 2nd byte of each pair (the pair phase is whatever the stream started on: find it on an uncoded record first) |
 | 2b | W | 108 | `raw_pairs` / 4: raw record period (default 432 pairs) |
 | 2c | W | | AC'97 register index (7 bits); keep 2c-2e unchanged until the command completes |
 | 2d / 2e | W | | AC'97 data low / high |
@@ -122,7 +126,7 @@ the generator on (`gen` build).
 | 31 / 32 | R | | AC'97 read result low / high |
 | 33 | R | | build: b3:0 `AW_V` |
 | 3d | R | | build: b0 generator, b1 raw mode |
-| 3e | R | 0 | compressor id (0 = none) |
+| 3e | R | 1 | coder id: 1 = the line coder of section 6 (0 = none) |
 
 21-2f read as 0. Drops are counted by common register 10-13 and in the stream (VDROP, packet drop
 counts, sample-index and line gaps). Codec set-up through 2c-2f as rawcap; its RESET# is FX2 PD3.
@@ -159,36 +163,93 @@ counts, sample-index and line gaps). Codec set-up through 2c-2f as rawcap; its R
 | Raw, decimated | ~14 MB/s |
 | Video off (stubs) | 15,625 x 21 = 0.33 MB/s |
 
-## 6. Compressor insertion point
+## 6. The line coder (`acap_coder.v`)
 
-`fpga/acap/acap_coder.v` sits between the producer and the FIFO (bypass today). With whole-line
-records written by offset and committed with their length, a coder can write its output sequentially
-from offset 7, keep the samples (written at their own offsets after the coded data: the producer
-tells it the offset), and patch the header last: no staging buffer, one record per line as the codec
-study prefers. Escape to raw = the uncoded record. Effect on docs/handoff/codec-reference.md: one
-lane-line per record becomes one line (both lanes) per record with a shared 7-byte header; the audio
-sits after the coded payload; a lost USB packet costs whole lines.
+A record filter between the producer and the record FIFO. With register 2a != 0 it codes every
+**raw-mode record with a payload** (S-Video pairs: two lanes; decimated: one lane, only in builds with
+`CODER_DECI=1`: 13.5 MB/s needs no coder); BT.656 lines, stubs and level 0 pass through untouched.
+Bitstream: [codec-reference.md](codec-reference.md) sections 2-4 and 10, bit-exact with `pin_codec`
+(reference encoder for whole records: `pin_acap_code_raw`); host decoder in `pin_acap` (`on_raw`
+gets the decoded bytes, flags `PIN_ACAP_RAW_CODED` / `BADCODE`).
+
+**Coded record:** the same 7-byte header (byte 0 b2 CODED), then the lane set, then the samples:
+
+| Offset in payload | Field |
+|---|---|
+| 7 | b3:0 lane 0 predictor (0 LEFT, 1 MED), b7:4 lane 1 predictor (4 LS4 PAL, 5 LS4 NTSC, 15 = one lane) |
+| 8 | b7:5 block code (1 = 32 samples), b4:0 codec flags (0) |
+| 9-10 | u16: b11:0 n = samples per lane (= raw_pairs), b12 SWAP (lane 0 is the 2nd byte of each pair), b15:13 version 3 |
+| 11.. | one bitstream, the lanes' 32-sample blocks interleaved (lane 0 block 0, lane 1 block 0, ...), byte-padded at the end |
+| then | n x (s16 L, s16 R) as in every record |
+
+Lanes: lane 0 = Y (the byte selected by 2a b3), lane 1 = C. Layers in the default image: adaptive Rice
+(exponential-decay mean, quotient cap 12 + 8-bit escape: the study's layers 0-1), per-block raw
+escape (worst case raw + 1 bit per 32 samples + 4 bytes), LEFT on Y, LS4 (PAL or NTSC set) on C. The
+**2-D option** (MED on Y; `CODER_2D=1`, a 1024 x 8 ring buffer of Y, 2 M4K) is built and simulated
+bit-exact but does not fit (section 7): its reference is the Y sample `line_pairs` pairs earlier
+(record k: samples [kR - L, kR - L + n) of lane 0), used only when the L samples before the record
+came from coded records without a gap, n <= L <= 1023, and not in the first records after every 64th
+(1-D restart, so a host that lost a record recovers, and groups of records decode in parallel).
+
+**Why one interleaved bitstream** (and not one per lane): both lanes are coded at once; a second
+lane would have to be staged and copied behind the first at the line's end (up to 450 cycles: with
+incompressible input the CDC FIFO overflowed, every record LOST), or interleaved in 64-byte chunks
+with a map (built, bit-exact, ~150 LEs more than the device has). The host decodes a record's lanes
+in one thread (block by block); parallelism is across records.
+
+**Structure, IFCLK domain (48 MHz):** pass 1, one sample per clock: S0 lane split (and the ring),
+S1 prediction, S2 residual / zigzag / k / Rice-mean update, S3 code fields and block cost into a
+128 x 24 block buffer (1 M4K: 2 lanes x 2 halves x 32); pass 2 per finished block (Y, C, Y, ...): flag
+bit, then each sample's Rice code (or raw byte) as 1-3 fields of <= 8 bits into one byte packer,
+straight into the record at the next offset. The raw decision needs the whole block's cost, hence
+the buffer; it never feeds back into pass 1, so pass 1 stalls only when both halves of a lane still
+belong to pass 2 (`hold` stops the producer, the CDC FIFO waits). The samples go to a 32-byte stash
+(1 M4K) and are copied after the bitstream; the producer then writes the header with the coded
+length (`c_cod` / `c_clen`). Why IFCLK and not LLC (27 MHz): the coder sits on the record producer's
+byte stream and the record FIFO's write port, both IFCLK; IFCLK is faster (48 MHz, 1.8 cycles per
+input byte at 27 MB/s), so pass 1 keeps up with one sample per clock, and the end-of-record work
+(drain + header + samples, <= ~180 cycles) fits between records. At 30 MHz the full raw rate leaves
+too little slack: the coder is for the 48 MHz build.
+
+**Producer hand-shake** (`acap_vprod.v`): `hold` stops payload bytes and keeps a finished record in
+S_PAD while the coder drains (samples are still stored then, so a record may carry a sample that came
+up to a few microseconds after its line ended; the sample index stays exact); `hhold` delays the
+header while the samples are copied (samples frozen, <= ~40 cycles); records reserve 16 bytes more
+when the coder is on (`xtra16`).
+
+**Effect on the stream:** VHS S-Video 27 MB/s becomes ~10.3 MB/s (2.6x, 1-D) or ~9.7 MB/s (2.8x, 2-D);
+coded records are ~350 bytes instead of 880, so 864-pair (whole-line) raw records would also fit the
+FIFO now (not changed: register 2b).
 
 ## 7. Resources (Quartus 11.0, EP1C3T144C8, fitted)
 
 | Image (`fpga/acap/build.sh`) | Contents | LEs | M4K | IFCLK slack | Lint |
 |---|---|---|---|---|---|
-| `acap` (default, 48 MHz) | BT.656 + raw + audio | **2295 / 2910 (79 %)** | **9 / 13** | +1.94 ns at 48 MHz | PASS (seed 4) |
-| `acap30` (`build.sh 30`) | same, 30 MHz | 2296 | 9 | +13.2 ns at 30 MHz | PASS |
-| `acap_gen` (`build.sh gen`) | BT.656 + generator + audio | 2297 | 9 | +2.52 ns | PASS (seed 4) |
-| raw + BT.656 + generator (`SEED=3 TAG=_all PARAMS=HAS_GEN=1`) | all | 2471 (85 %) | 9 | +2.14 ns (seed 4) | PASS (seed 3) |
+| **`acap` (default, 48 MHz, 2026-12-18 evening)** | BT.656 + raw + audio + **line coder (LEFT + LS4 PAL/NTSC)** | **2,882 / 2,910 (99 %)**, coder 766 | **11 / 13** | +2.30 ns at 48 MHz | PASS (seed 6, crc bd487e5a) |
+| same, coder MED + LS4 PAL (`PARAMS="CODER_CSETS=1 CODER_2D=1"`) | | 2,959: does not fit (49 over) | 13 | | |
+| same, coder MED + LS4 PAL/NTSC (`PARAMS=CODER_2D=1`) | | 3,037: does not fit (127 over) | 13 | | |
+| same, coder LEFT + LS4 PAL only (`PARAMS=CODER_CSETS=1`) | | 2,852 (98 %), coder 727 | 11 | +2.56 ns | (seed 4 FAIL, others not tried) |
+| `acap` before the coder (v2) | BT.656 + raw + audio | 2295 / 2910 (79 %) | 9 / 13 | +1.94 ns at 48 MHz | PASS (seed 4) |
+| `acap30` (`build.sh 30`) | v2, 30 MHz | 2296 | 9 | +13.2 ns at 30 MHz | PASS |
+| `acap_gen` (`build.sh gen`, 2026-12-18 evening) | BT.656 + generator + audio (no raw, so no coder) | 2,292 | 9 | +2.36 ns | PASS (seed 5; seeds 3, 4 fail) |
+| raw + BT.656 + generator (`SEED=3 TAG=_all PARAMS=HAS_GEN=1`) | v2: all | 2471 (85 %) | 9 | +2.14 ns (seed 4) | PASS (seed 3) |
+
+The `acap30` / `_all` rows are v2 without the coder (not rebuilt; `acap30` would need ~10 more LEs
+than the 48 MHz build and the coder is for 48 MHz anyway). With HAS_RAW=0 the coder is not
+instantiated (`acap_gen`). Lint seeds with the coder: 6 and 9 pass; 1, 3, 4, 5, 7, 8 fail on pad 50 (an IOE
+input register, one bit), 2 does not fit.
 
 Version 1 (separate audio stream, segments): 2882 LEs (99 %), 7 M4K, and raw + generator did not fit
 (3062). Version 2 saves ~590 LEs: pkt_in with one stream 493 (was 758), no audio producer (234), no
 `vt` crossing or field/raw-sync records; the producer is 524 (was 643). M4K: CDC 1 + a 4 KB record
-FIFO 8 (whole lines + reserve) = 9 (was 1 + 4 + 2 = 7).
+FIFO 8 (whole lines + reserve) = 9 (was 1 + 4 + 2 = 7); the coder adds 2 (block buffer, sample stash),
+the 2-D option 2 more (ring).
 
-**Budget left for a compressor: ~615 LEs and 4 M4K (2 KB) in the default image** (~440 LEs with the
-generator too). The fitter spreads a design into free space, so the real headroom is somewhat larger.
-Codec study (compression-study.md section 4): layer 0 (MED for Y, LS4 for C, adaptive Rice, escape,
-bit packer) is estimated at 400-500 LEs with a 2-M4K line buffer for MED: **it fits**; layer 1
-(exponential-decay k) costs no extra LEs: fits; layer 2 (the 4-class Y predictor, +100-300) is
-borderline. A 1-D variant (no line above, about +0.25 b on Y) saves the line buffer.
+**The budget estimate (~615 LEs free) was optimistic for "layers 0 + 1":** the coder is 727-766 LEs
+without MED (the rest of the image packs to ~2,120 when the device is full, which is what makes room),
+MED + its ring control ~100 more, the NTSC chroma set ~40-60. What would make MED fit: ~50-130 LEs
+elsewhere (a `regs_common` option without the EP6 counter and the latched copies, ~150, see
+section 10; or a PAL-only image). Codec ratios per configuration: section 8.
 
 ## 8. Build, simulation, results
 
@@ -208,13 +269,42 @@ borderline. A 1-D variant (no line above, about +0.25 b on Y) saves the line buf
 | bt656_30_synth | 1 frame then no signal, 30 MHz | 189 synthetic lines after the source stops, audio continuous (2408 samples), 288 lines exact |
 | gen_ntsc | generator NTSC, 858-pair lines, stream restart | 639 records over two sessions, 563 lines exact |
 
-The fx2_model checks the FD/SLWR/FIFOADR timing rules and the PA3 interlock throughout.
+The fx2_model checks the FD/SLWR/FIFOADR timing rules and the PA3 interlock throughout. The bench
+also reads register 30 before the streams are on and requires b2/b3 (BIT_CLK / LLC running).
+
+**Line coder benches** (`run_acap.sh coder`, all PASS, 48 MHz, 432-pair records unless noted). Each:
+the HDL's packets are decoded by the host parser (`test_pin_acap` file mode: pin_fpkt + pin_acap +
+pin_codec), every coded record is **re-encoded by the reference encoder and must equal the FPGA's
+bytes** (and its per-sample x / p / k / z, tb `+ctrace` vs `--trace-out`, `compare_ctrace.py`), then
+`check_acap.py` checks the decoded payloads against the stimulus and the audio as for uncoded records.
+
+| Bench | Input | Coder | Records bit-exact | Coded / raw (incl. 4-byte lane-set header, without the 7-byte record header and audio) |
+|---|---|---|---|---|
+| coder_bars | S-Video colour bars (real) | LEFT + LS4 PAL (the image) | 208 / 208 | 2.58x (3.10 b/sample) |
+| coder_bars2d | same | MED + LS4 PAL (`CODER_2D=1`) | 208 (200 2-D) | 2.62x |
+| coder_vhs | VHS tape (real, `vhs.u8`) | LEFT + LS4 PAL | 270 | **2.62x** (27 -> 10.3 MB/s) |
+| coder_vhs2d | same | MED + LS4 PAL | 269 (259 2-D) | 2.79x |
+| coder_ntsc | NTSC tape (real), 858-pair lines | LEFT + LS4 NTSC | 270 | **3.08x** |
+| coder_ntsc2d | same | MED + LS4 NTSC | 270 (260 2-D) | 3.10x |
+| coder_synth2d | synthetic pictures (`codec_bench -w`) | MED + LS4 PAL | 270 | 2.38x |
+| coder_comp2d | composite (real), decimated, 864-pair records | MED, one lane (`CODER_DECI=1`) | 134 | 1.90x |
+| coder_esc | colour bars | escape only (level 1) | 114 (all blocks raw) | 0.991x (the bound: raw + 1 bit / 32 + 4 bytes) |
+| coder_worst / _2d | noise, spikes (escapes in coded blocks), 0/255, ramps, half-noise blocks (`gen_acap_stim.py worst`) | both | 333 / 333 | 1.27x / 1.16x; 3,181 / 4,053 of 9,324 blocks raw; **no LOST, no drop** |
+| coder_stall2d | bars, 3 ms host stall | MED + LS4 | 319 | 2.70x; 60 VDROP stubs and 16 dropped records, 2-D restarts after the gap, 0 noref |
+| coder_bt656 | BT.656 frame, coder on | (bypass) | - | unchanged records, PASS |
+
+Ratios match the codec study for these sources (VHS pair LEFT + LS4: 3.904 + 2.084 b = 2.67x there;
+MED: 2.81x) less ~2 % for 432-pair records and their header.
 
 - **Host:** `src/engine/pin_acap.{c,h}`, `test_pin_acap` (ctest; build in
   `build/wip-acap-host` with `-DPIN_BUILD_DECODER=OFF`): clean PAL/NTSC (pixel-exact, frame k in
   slot k), packet loss, VDROP stalls, whole-record drops (fill = the lost samples exactly), sync loss
   (SYNTH, RESYNC), flags, video off, raw full/decimated with drops, 16-bit wrap, garbage; audio exact
-  and continuous in all. File mode on the bench's packets: `test_pin_acap packets.txt` (the BT.656
+  and continuous in all. Coded raw records: 1-D / 2-D / swapped / escape-only / one lane, a record
+  lost in transport (the 2-D records that need it are flagged BADCODE, the others decode, all again
+  after the 64-record restart), noise (bound and block order), 4,000 corrupted records (flagged or
+  decoded, never an overrun; ASan). `pin_acap` keeps the last 64 records' lane-0 samples for the 2-D
+  references and needs `pairs_per_line` = register 23-24. File mode on the bench's packets: `test_pin_acap packets.txt` (the BT.656
   bench parses cleanly: 1561 records, 0 malformed, fill 33 = the samples lost in the stall).
 
 ## 9. Untested, needs hardware
@@ -243,6 +333,10 @@ The fx2_model checks the FD/SLWR/FIFOADR timing rules and the PA3 interlock thro
 
 ## 11. Owner decisions
 
+0. **Line coder scope** (section 7): the default image has LEFT + LS4 (PAL / NTSC); MED (2-D, +0.2 to
+   0.3 b per Y sample saved on PAL tape) needs ~50-130 LEs from somewhere. Which feature gives way, if
+   any?
+
 1. Compressor: layer 0 (+1) fits in the default image (section 7); layer 2 borderline. Decide the
    coder scope with that budget; the generator then stays in the `gen` bring-up image.
 2. Stub reserve (128 bytes) vs whole-line admission margin (section 1, "Overflow").
@@ -252,7 +346,9 @@ The fx2_model checks the FD/SLWR/FIFOADR timing rules and the PA3 interlock thro
 
 Our firmware on the 500 (`fw-load --full`, after the vendor capture session had powered it up), `fw-fpga-load
 acap.rbf` (48 MHz, PRST# held), design 2 rev 2, reg 30 = 05 (codec ready, BIT_CLK running; b3 "LLC
-running" read 0 although video arrives: check that bit), SAA7113 left as the vendor set it (composite,
+running" read 0 although video arrives: **fixed** in the coder build: the detector divided the LLC
+byte counter, which is held in reset while the streams are off; now a free-running LLC / 8 divider,
+and the bench checks the bit before streaming), SAA7113 left as the vendor set it (composite,
 0x11 = 0c). Source: the 700's aplay colour bars (+ its 1 kHz tone). Captured with `MarvinFpgaTool fw-stream
 --alt 3 --pa3-low --secs 4 --out FILE` (the `stream` command with registers through our firmware), records
 checked per field by a script.

@@ -88,8 +88,65 @@ enum {
     PIN_ACAP_LINE_LOST = 0x40,
 };
 
+/* raw-mode header byte 0, b2: the payload is coded (the FPGA's lossless line coder, below) */
+#define PIN_ACAP_H_CODED 0x04
+
 /* on_raw flags: b7:0 header byte 0, b15:8 header byte 6, plus: */
 #define PIN_ACAP_RAW_DECIMATED 0x10000u  /* payload = raw_pairs bytes (one per pair) */
+#define PIN_ACAP_RAW_CODED     0x20000u  /* the record was coded; data = the decoded bytes */
+#define PIN_ACAP_RAW_BADCODE   0x40000u  /* coded, but not decodable (corrupt, or a 2-D lane whose
+                                          * reference samples are missing): data = 0x80 filler from
+                                          * the first undecodable sample of each lane on */
+
+/* ---- Coded raw records (acap-image.md section 6, codec-reference.md section 10) ----
+ *
+ * Raw-mode records with header byte 0 b2 (CODED) carry, instead of the raw bytes, a LANE SET: the
+ * raw bytes split into lanes (two lanes: lane 0 = one byte of each pair (S-Video Y), lane 1 = the
+ * other (C); one lane: the decimated bytes), coded as pin_codec lane-lines whose blocks are
+ * interleaved into one bitstream (pin_codec_encode_ilv: lane 0 block 0, lane 1 block 0, lane 0
+ * block 1, ...), padded to a byte at the end:
+ *
+ *   byte 0     b3:0 lane 0 predictor, b7:4 lane 1 predictor (15 = no lane 1)
+ *   byte 1     b7:5 block code (0..6), b4:0 pin_codec flags (REF and RUN 0; REF follows each lane's
+ *              predictor)
+ *   byte 2-3   u16 LE: b11:0 n = samples per lane, b12 SWAP (lane 0 is the 2nd byte of each pair),
+ *              b15:13 lane-set version (3)
+ *   4 ..       the interleaved bitstream
+ *
+ * A record decodes on its own except for a 2-D lane 0 (MED), which reads as its previous line the n
+ * lane-0 samples `line_pairs` pairs (pin_acap_config_t.pairs_per_line, = register 23-24) earlier in
+ * the stream: record k's reference is samples [k R - L, k R - L + n) of lane 0 (R = n pairs per
+ * record). The FPGA uses 2-D only when those samples are in coded records it sent without a gap, and
+ * restarts 1-D every 64 records: so a host decodes groups of records on parallel threads (and
+ * recovers from a lost record within 64). */
+#define PIN_ACAP_LANESET_HDR 4
+#define PIN_ACAP_LANESET_VERSION 3
+#define PIN_ACAP_LANE_NONE 15
+
+typedef struct {
+    unsigned pred0;      /* lane 0 predictor (pin_codec id; the FPGA: 0 LEFT, 1 MED) */
+    unsigned pred1;      /* lane 1 predictor (FPGA: 4 / 5 S-Video C PAL / NTSC), or PIN_ACAP_LANE_NONE */
+    unsigned block_code; /* pin_codec block code (FPGA: 1 = 32 samples) */
+    unsigned flags;      /* pin_codec flags without REF (FPGA: 0) */
+    unsigned swap;       /* two lanes: lane 0 is the second byte of each pair */
+    unsigned force_raw;  /* every block raw (the FPGA's escape-only bring-up step) */
+} pin_acap_code_cfg_t;
+
+/* Reference encoder (the FPGA coder's golden model). raw / plen: the raw payload (two lanes: plen
+ * even, n = plen / 2 pairs; one lane: n = plen). prev0: lane 0's reference line (n samples) if
+ * pred0 is 2-D. Writes the lane set to out. Returns 0 or a PIN_CODEC_E* error. ~40 KB of stack. */
+int pin_acap_code_raw(const pin_acap_code_cfg_t *c, const uint8_t *raw, unsigned plen,
+                      const uint8_t *prev0, uint8_t *out, size_t out_cap, size_t *out_len);
+/* Reads a lane set's header: cfg (swap and predictors), n, the number of raw bytes it decodes to.
+ * Returns 0 or PIN_CODEC_EHDR / PIN_CODEC_ETRUNC. */
+int pin_acap_laneset_peek(const uint8_t *in, unsigned len, pin_acap_code_cfg_t *cfg, unsigned *n,
+                          unsigned *raw_len);
+/* Decodes a lane set to the raw bytes (raw_cap >= raw_len of the peek). prev0 / prev_n: lane 0's
+ * reference line if lane 0 is 2-D (else ignored, may be NULL). Returns 0 or an error; lane 1 is
+ * decoded even when lane 0 lacks its reference (ENOREF: lane 0 is 0x80 then); undecodable samples
+ * are 0x80. */
+int pin_acap_decode_raw(const uint8_t *in, unsigned len, const uint8_t *prev0, unsigned prev_n,
+                        uint8_t *raw, unsigned raw_cap, unsigned *raw_len);
 
 /* on_frame flags */
 enum {
@@ -132,7 +189,8 @@ typedef struct {
     unsigned field_first[2];   /* per F: first active line in field (PAL 22 / 23) */
     unsigned field_lines[2];   /* per F: active lines (PAL 288 / 288); top = bottom or bottom + 1 */
     unsigned field_total[2];   /* per F: lines in the field (PAL 312 / 313), for estimates */
-    unsigned pairs_per_line;   /* LLC pairs per line (PAL 864, NTSC 858), for estimates */
+    unsigned pairs_per_line;   /* LLC pairs per line (PAL 864, NTSC 858), for estimates; and the
+                                * reference distance of 2-D coded raw records (= register 23-24) */
     unsigned top_f;            /* F of the field on the even rows (PAL 0) */
     unsigned first_f;          /* F of the field that starts a frame (0) */
     unsigned spf_num, spf_den; /* audio samples per frame slot (PAL 1920/1, NTSC 8008/5) */
@@ -209,6 +267,11 @@ typedef struct {
     uint64_t raw_gaps;
     uint64_t raw_lost;         /* records missing (counter gaps) */
     uint64_t raw_next;         /* next expected record index */
+    uint64_t raw_coded;        /* coded records */
+    uint64_t raw_coded_bytes;  /* their coded payload bytes (lane-set header included) */
+    uint64_t raw_coded_2d;     /* ... whose lane 0 is 2-D */
+    uint64_t raw_noref;        /* 2-D records whose reference samples were missing (BADCODE) */
+    uint64_t raw_badcode;      /* coded records not decodable (corrupt; noref included) */
 } pin_acap_stats_t;
 
 typedef struct pin_acap pin_acap_t;

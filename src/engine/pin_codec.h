@@ -80,6 +80,9 @@ typedef struct pin_codec_cfg {
     uint8_t flags;      /* PIN_CODEC_F_*; REF is set by the encoder itself (from pred) */
     uint8_t block_code; /* 0..6 (block = 16 << code samples), 7 = raw line; default 2 (64) */
 } pin_codec_cfg;
+/* cfg.flags b7, encoder only (never in the header): send every block raw (the FPGA coder's
+ * escape-only bring-up step). The stream is an ordinary one; the decoder needs nothing. */
+#define PIN_CODEC_ENC_FORCE_RAW 0x80u
 
 typedef struct pin_codec_hdr {
     unsigned version, pred, flags, block_code, n, near_;
@@ -133,12 +136,47 @@ int pin_codec_encode_trace(const pin_codec_cfg *cfg, const uint8_t *x, unsigned 
 /* Parse and check the 4-byte header. */
 int pin_codec_peek(const uint8_t *in, size_t len, pin_codec_hdr *h);
 
+/* Check header fields (version, pred, flags incl. REF, block code, n, NEAR) as pin_codec_peek
+ * does; for the headerless functions below, whose caller carries the fields elsewhere. */
+int pin_codec_check_hdr(const pin_codec_hdr *h);
+
+/* Headerless lane-lines: the bitstream of spec section 2 without the 4-byte header, for record
+ * formats that carry predictor, flags, block code and n in a shared header (the acap coded raw
+ * record, pin_acap.h). Same rules and results as the functions with a header; the body is
+ * exactly the coded output after those 4 bytes. pin_codec_body_bound() = pin_codec_bound() - 4. */
+size_t pin_codec_body_bound(unsigned n, unsigned block_code);
+int pin_codec_encode_body(const pin_codec_cfg *cfg, const uint8_t *x, unsigned n,
+                          const uint8_t *prev, uint8_t *out, size_t out_cap, size_t *out_len,
+                          pin_codec_trace_fn fn, void *user);
+/* h: version PIN_CODEC_VERSION, pred, flags (REF set exactly for 2-D predictors), block_code, n,
+ * near_ 0 (checked with pin_codec_check_hdr). in / len: the body. Otherwise as pin_codec_decode. */
+int pin_codec_decode_body(const pin_codec_hdr *h, const uint8_t *in, size_t len,
+                          const uint8_t *prev, unsigned prev_n, uint8_t *out, unsigned out_cap,
+                          unsigned *n_out, size_t *consumed);
+
 /* Decode one lane-line. prev / prev_n = the previous decoded line of the same lane (may be NULL
  * when the line is 1-D). Writes hdr.n samples to out (out_cap >= n), sets *n_out = samples
  * decoded exactly (== n on success) and *consumed = bytes used. On an error the samples from
  * *n_out on are set to 0x80. Never reads in[] past len, never writes out[] past out_cap. */
 int pin_codec_decode(const uint8_t *in, size_t len, const uint8_t *prev, unsigned prev_n,
                      uint8_t *out, unsigned out_cap, unsigned *n_out, size_t *consumed);
+
+/* Block-interleaved lanes (spec section 10; the acap FPGA coder's raw records): nlanes lane-lines
+ * of the same n and block code, each with its own predictor and flags (RUN not allowed), coded as
+ * ONE bitstream: lane 0's block 0, lane 1's block 0, ..., lane 0's block 1, ... (each block exactly
+ * as in the lane's own body), zero-padded to a byte at the end only. prev[l]: lane l's previous
+ * line (2-D lanes; prev may be NULL if none is 2-D). */
+#define PIN_CODEC_ILV_MAX 3
+size_t pin_codec_ilv_bound(unsigned nlanes, unsigned n, unsigned block_code);
+int pin_codec_encode_ilv(const pin_codec_cfg *cfg, unsigned nlanes, const uint8_t *const *x, unsigned n,
+                         const uint8_t *const *prev, uint8_t *out, size_t out_cap, size_t *out_len);
+/* h[l]: as for pin_codec_decode_body (same n and block code for all). out[l]: n samples each
+ * (out_cap >= n); n_done[l] (may be NULL): samples decoded exactly. A 2-D lane without its
+ * previous line gives PIN_CODEC_ENOREF, but every lane is still decoded as far as the stream allows
+ * (the 2-D lane itself as 0x80): the lanes share one bitstream. */
+int pin_codec_decode_ilv(const pin_codec_hdr *h, unsigned nlanes, const uint8_t *in, size_t len,
+                         const uint8_t *const *prev, const unsigned *prev_n, uint8_t *const *out,
+                         unsigned out_cap, unsigned *n_done, size_t *consumed);
 
 #ifdef __cplusplus
 }

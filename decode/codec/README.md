@@ -21,6 +21,8 @@ build/wip-codec/codec_bench -f 2                 # every source, every layer com
   bench: per sample `i,x,p,cls,ctx,k,z,A,R,use_med,block_raw,group`, then the coded bytes in hex
   (synthetic source, deterministic). Example: `-t 2 0x12 2 synth-y 100 2` (LS 2-D, KCLASS + SWITCH;
   REF is added by the encoder).
+- `codec_bench -w FILE [frames] [yodd]`: writes the synthetic pictures as raw S-Video pairs (C, Y with
+  yodd = 1), 625 x 864 pairs per frame: stimulus for the acap coder benches (`fpga/sim/run_acap.sh coder`).
 - `codec_fit PRED SOURCE...`: least-squares weights for a predictor set with the codec's own taps,
   classifier and edge rules, printed as the C initializer for `g_sets`. Sources:
   `raw:REL:FRAC:LANE:W:LINES` (LANE 0 = even byte) or `avi:REL:SKIP:FRAMES:PLANE`. Changing weights

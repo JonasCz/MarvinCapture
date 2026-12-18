@@ -14,7 +14,7 @@ here="$(cd "$(dirname "$0")" && pwd)"
 repo="$(cd "$here/../.." && pwd)"
 img=acap; sdc=acap.sdc; hz=48000000
 [ "${1:-}" = "30" ] && { img=acap30; sdc=acap30.sdc; hz=30000000; }
-[ "${1:-}" = "gen" ] && { img=acap_gen; PARAMS="HAS_GEN=1 HAS_RAW=0 ${PARAMS:-}"; SEED="${SEED:-4}"; }   # seed 4: lint passes
+[ "${1:-}" = "gen" ] && { img=acap_gen; PARAMS="HAS_GEN=1 HAS_RAW=0 ${PARAMS:-}"; SEED="${SEED:-5}"; }   # seed 5: lint passes (2026-12-18 evening)
 img="$img${TAG:-}"                       # TAG=_x: a separate image name (parallel builds)
 orb -m re bash -c "
 set -e

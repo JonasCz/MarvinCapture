@@ -422,8 +422,18 @@ int pin_codec_peek(const uint8_t *in, size_t len, pin_codec_hdr *h)
     h->block_code = bc;
     h->n = w & 0x0fffu;
     h->near_ = (w >> 12) & 3u;
-    if (v != PIN_CODEC_VERSION || (w >> 14) != 0 || h->near_ != 0 || h->n == 0 ||
-        (flags & PIN_CODEC_F_RESERVED3))
+    if ((w >> 14) != 0)
+        return PIN_CODEC_EHDR;
+    return pin_codec_check_hdr(h);
+}
+
+int pin_codec_check_hdr(const pin_codec_hdr *h)
+{
+    if (!h)
+        return PIN_CODEC_EINVAL;
+    unsigned pred = h->pred, flags = h->flags, bc = h->block_code;
+    if (h->version != PIN_CODEC_VERSION || h->near_ != 0 || h->n == 0 || h->n > PIN_CODEC_MAX_N ||
+        flags > 0x1fu || bc > PIN_CODEC_BLOCK_RAWLINE || pred > 15u || (flags & PIN_CODEC_F_RESERVED3))
         return PIN_CODEC_EHDR;
     if (bc == PIN_CODEC_BLOCK_RAWLINE)
         return PIN_CODEC_OK; /* pred / flags are informative only */
@@ -469,9 +479,10 @@ static void setup_prev(linebufs *b, const uint8_t *prev, unsigned n)
 
 /* ---- encoder ---- */
 
-int pin_codec_encode_trace(const pin_codec_cfg *cfg, const uint8_t *x, unsigned n,
-                           const uint8_t *prev, uint8_t *out, size_t out_cap, size_t *out_len,
-                           pin_codec_trace_fn fn, void *user)
+/* hb = header bytes: PIN_CODEC_HDR_BYTES (lane-line with its header) or 0 (body only) */
+static int encode_impl(const pin_codec_cfg *cfg, const uint8_t *x, unsigned n, const uint8_t *prev,
+                       uint8_t *out, size_t out_cap, size_t *out_len, pin_codec_trace_fn fn,
+                       void *user, unsigned hb)
 {
     if (!cfg || !x || !out || !out_len || n == 0 || n > PIN_CODEC_MAX_N)
         return PIN_CODEC_EINVAL;
@@ -479,12 +490,13 @@ int pin_codec_encode_trace(const pin_codec_cfg *cfg, const uint8_t *x, unsigned 
         return PIN_CODEC_EINVAL;
     *out_len = 0;
     if (cfg->block_code == PIN_CODEC_BLOCK_RAWLINE) {
-        if (out_cap < PIN_CODEC_HDR_BYTES + (size_t)n)
+        if (out_cap < hb + (size_t)n)
             return PIN_CODEC_ENOSPC;
         unsigned pred = cfg->pred < PIN_CODEC_P_COUNT ? cfg->pred : 0;
-        put_hdr(out, pred, 0, PIN_CODEC_BLOCK_RAWLINE, n);
-        memcpy(out + PIN_CODEC_HDR_BYTES, x, n);
-        *out_len = PIN_CODEC_HDR_BYTES + (size_t)n;
+        if (hb)
+            put_hdr(out, pred, 0, PIN_CODEC_BLOCK_RAWLINE, n);
+        memcpy(out + hb, x, n);
+        *out_len = hb + (size_t)n;
         return PIN_CODEC_OK;
     }
     if (cfg->pred >= PIN_CODEC_P_COUNT)
@@ -543,7 +555,7 @@ int pin_codec_encode_trace(const pin_codec_cfg *cfg, const uint8_t *x, unsigned 
     }
 
     /* pass 2: per block, coded or raw; groups never cross a block */
-    bitw w = {out, out_cap, PIN_CODEC_HDR_BYTES, 0, 0, 0};
+    bitw w = {out, out_cap, hb, 0, 0, 0};
     unsigned B = 16u << cfg->block_code;
     int run = (flags & PIN_CODEC_F_RUN) != 0;
     for (unsigned b0 = 0; b0 < n; b0 += B) {
@@ -571,7 +583,7 @@ int pin_codec_encode_trace(const pin_codec_cfg *cfg, const uint8_t *x, unsigned 
             }
             i += g;
         }
-        int raw = cost > 8ul * (b1 - b0);
+        int raw = (cfg->flags & PIN_CODEC_ENC_FORCE_RAW) || cost > 8ul * (b1 - b0);
         bw_put(&w, (uint32_t)raw, 1);
         if (raw) {
             for (unsigned i = b0; i < b1; i++)
@@ -606,17 +618,37 @@ int pin_codec_encode_trace(const pin_codec_cfg *cfg, const uint8_t *x, unsigned 
                 fn(user, &tr[i]);
         free(tr);
     }
-    if (w.over || out_cap < PIN_CODEC_HDR_BYTES)
+    if (w.over || out_cap < hb)
         return PIN_CODEC_ENOSPC;
-    put_hdr(out, cfg->pred, flags, cfg->block_code, n);
+    if (hb)
+        put_hdr(out, cfg->pred, flags, cfg->block_code, n);
     *out_len = w.pos;
     return PIN_CODEC_OK;
+}
+
+int pin_codec_encode_trace(const pin_codec_cfg *cfg, const uint8_t *x, unsigned n,
+                           const uint8_t *prev, uint8_t *out, size_t out_cap, size_t *out_len,
+                           pin_codec_trace_fn fn, void *user)
+{
+    return encode_impl(cfg, x, n, prev, out, out_cap, out_len, fn, user, PIN_CODEC_HDR_BYTES);
 }
 
 int pin_codec_encode(const pin_codec_cfg *cfg, const uint8_t *x, unsigned n, const uint8_t *prev,
                      uint8_t *out, size_t out_cap, size_t *out_len)
 {
-    return pin_codec_encode_trace(cfg, x, n, prev, out, out_cap, out_len, NULL, NULL);
+    return encode_impl(cfg, x, n, prev, out, out_cap, out_len, NULL, NULL, PIN_CODEC_HDR_BYTES);
+}
+
+int pin_codec_encode_body(const pin_codec_cfg *cfg, const uint8_t *x, unsigned n,
+                          const uint8_t *prev, uint8_t *out, size_t out_cap, size_t *out_len,
+                          pin_codec_trace_fn fn, void *user)
+{
+    return encode_impl(cfg, x, n, prev, out, out_cap, out_len, fn, user, 0);
+}
+
+size_t pin_codec_body_bound(unsigned n, unsigned block_code)
+{
+    return pin_codec_bound(n, block_code) - PIN_CODEC_HDR_BYTES;
 }
 
 /* ---- decoder ---- */
@@ -679,37 +711,61 @@ PC_INLINE int dec_line(const pc_set *s, model *m, bitr *r, unsigned n, unsigned 
     return rc;
 }
 
+/* one block [b0, b1) of a lane (the interleaved decoder); as dec_line's loop body */
+static int dec_block(const pc_set *s, model *m, bitr *r, unsigned b0, unsigned b1, int run,
+                     unsigned *done)
+{
+    int rc = PIN_CODEC_OK;
+    unsigned raw = br_get(r, 1);
+    for (unsigned i = b0; i < b1 && rc == PIN_CODEC_OK;) {
+        if (raw) {
+            mpred o;
+            model_predict(s, m, i, &o);
+            int x = (int)br_get(r, 8);
+            ((uint8_t *)m->cur)[i] = (uint8_t)x;
+            model_update(m, &o, x, zz(wrap8(x - o.p)));
+            i++;
+        } else {
+            unsigned g = run ? run_group(m) : 1u;
+            if (g > b1 - i)
+                g = b1 - i;
+            int zero = 0;
+            if (g > 1)
+                zero = br_get(r, 1) == 0;
+            for (unsigned j = 0; j < g && rc == PIN_CODEC_OK; j++)
+                rc = dec_one(s, m, r, i + j, zero);
+            if (rc != PIN_CODEC_OK)
+                break;
+            i += g;
+        }
+        if (!br_ok(r))
+            return PIN_CODEC_ETRUNC;
+        *done = i;
+    }
+    return rc;
+}
+
 /* one copy of the line decoder per predictor, with its table constant-folded */
 #define DEC_CASE(P)                                                                          \
     case P: rc = dec_line(&g_sets[P], &m, &r, n, bsz, run, &done); break;
 
-int pin_codec_decode(const uint8_t *in, size_t len, const uint8_t *prev, unsigned prev_n,
-                     uint8_t *out, unsigned out_cap, unsigned *n_out, size_t *consumed)
+/* the bitstream after the header (in, len: the body only); h checked */
+static int decode_impl(const pin_codec_hdr *hp, const uint8_t *in, size_t len, const uint8_t *prev,
+                       unsigned prev_n, uint8_t *out, unsigned out_cap, unsigned *n_out,
+                       size_t *consumed)
 {
-    unsigned dummy_n;
-    size_t dummy_c;
-    if (!n_out)
-        n_out = &dummy_n;
-    if (!consumed)
-        consumed = &dummy_c;
-    *n_out = 0;
-    *consumed = 0;
-    if (!in || !out)
-        return PIN_CODEC_EINVAL;
-    pin_codec_hdr h;
-    int rc = pin_codec_peek(in, len, &h);
-    if (rc != PIN_CODEC_OK)
-        return rc;
+    pin_codec_hdr h = *hp;
+    int rc;
     unsigned n = h.n;
     if (out_cap < n)
         return PIN_CODEC_ENOSPC;
 
     if (h.block_code == PIN_CODEC_BLOCK_RAWLINE) {
-        size_t avail = len - PIN_CODEC_HDR_BYTES;
+        size_t avail = len;
         unsigned k = avail < n ? (unsigned)avail : n;
-        memcpy(out, in + PIN_CODEC_HDR_BYTES, k);
+        memcpy(out, in, k);
         *n_out = k;
-        *consumed = PIN_CODEC_HDR_BYTES + k;
+        *consumed = k;
         if (k < n) {
             memset(out + k, 0x80, n - k);
             return PIN_CODEC_ETRUNC;
@@ -735,7 +791,7 @@ int pin_codec_decode(const uint8_t *in, size_t len, const uint8_t *prev, unsigne
         m.prev = NULL;
     }
 
-    bitr r = {in + PIN_CODEC_HDR_BYTES, len - PIN_CODEC_HDR_BYTES, 0, 0, 0, 0};
+    bitr r = {in, len, 0, 0, 0, 0};
     unsigned bsz = 16u << h.block_code;
     int run = (h.flags & PIN_CODEC_F_RUN) != 0;
     unsigned done = 0;
@@ -748,7 +804,209 @@ int pin_codec_decode(const uint8_t *in, size_t len, const uint8_t *prev, unsigne
     if (done < n)
         memset(out + done, 0x80, n - done);
     *n_out = done;
-    size_t used = PIN_CODEC_HDR_BYTES + (r.pos * 8 - r.nacc + 7) / 8;
+    size_t used = (r.pos * 8 - r.nacc + 7) / 8;
     *consumed = used > len ? len : used;
     return rc;
+}
+
+int pin_codec_decode(const uint8_t *in, size_t len, const uint8_t *prev, unsigned prev_n,
+                     uint8_t *out, unsigned out_cap, unsigned *n_out, size_t *consumed)
+{
+    unsigned dummy_n;
+    size_t dummy_c;
+    if (!n_out)
+        n_out = &dummy_n;
+    if (!consumed)
+        consumed = &dummy_c;
+    *n_out = 0;
+    *consumed = 0;
+    if (!in || !out)
+        return PIN_CODEC_EINVAL;
+    pin_codec_hdr h;
+    int rc = pin_codec_peek(in, len, &h);
+    if (rc != PIN_CODEC_OK)
+        return rc;
+    rc = decode_impl(&h, in + PIN_CODEC_HDR_BYTES, len - PIN_CODEC_HDR_BYTES, prev, prev_n, out,
+                     out_cap, n_out, consumed);
+    if (rc != PIN_CODEC_ENOSPC && rc != PIN_CODEC_ENOREF)
+        *consumed += PIN_CODEC_HDR_BYTES;
+    return rc;
+}
+
+int pin_codec_decode_body(const pin_codec_hdr *h, const uint8_t *in, size_t len,
+                          const uint8_t *prev, unsigned prev_n, uint8_t *out, unsigned out_cap,
+                          unsigned *n_out, size_t *consumed)
+{
+    unsigned dummy_n;
+    size_t dummy_c;
+    if (!n_out)
+        n_out = &dummy_n;
+    if (!consumed)
+        consumed = &dummy_c;
+    *n_out = 0;
+    *consumed = 0;
+    if (!h || (!in && len) || !out)
+        return PIN_CODEC_EINVAL;
+    int rc = pin_codec_check_hdr(h);
+    if (rc != PIN_CODEC_OK)
+        return rc;
+    static const uint8_t none[1];
+    return decode_impl(h, in ? in : none, len, prev, prev_n, out, out_cap, n_out, consumed);
+}
+
+/* ---- block-interleaved lanes (spec section 10) ---- */
+
+/* copies nbits bits from src at bit position sp into dst at bit position dp (MSB first) */
+static void bitcopy(uint8_t *dst, size_t dp, const uint8_t *src, size_t sp, size_t nbits)
+{
+    for (size_t i = 0; i < nbits; i++, dp++, sp++) {
+        unsigned b = (src[sp >> 3] >> (7 - (sp & 7))) & 1u;
+        if (b)
+            dst[dp >> 3] |= (uint8_t)(0x80u >> (dp & 7));
+        else
+            dst[dp >> 3] &= (uint8_t)~(0x80u >> (dp & 7));
+    }
+}
+
+typedef struct {
+    size_t *pos; /* bit position after each block */
+    unsigned bsz;
+    size_t bits;
+    unsigned j;
+} ilv_trace;
+
+static void ilv_cb(void *user, const pin_codec_trace *t)
+{
+    ilv_trace *it = user;
+    if (t->i % it->bsz == 0) {
+        if (t->i)
+            it->pos[it->j++] = it->bits;
+        it->bits += 1; /* block flag */
+    }
+    if (t->block_raw) {
+        it->bits += 8;
+    } else if (t->group != 0) {
+        /* RUN groups are not supported in the interleaved form (the FPGA has no RUN) */
+        unsigned q = t->z >> t->k;
+        it->bits += q < CAP ? q + 1 + t->k : CAP + 8;
+    }
+}
+
+size_t pin_codec_ilv_bound(unsigned nlanes, unsigned n, unsigned block_code)
+{
+    if (block_code >= PIN_CODEC_BLOCK_RAWLINE || nlanes == 0)
+        return 0;
+    unsigned b = 16u << block_code;
+    size_t blocks = (n + b - 1) / b;
+    return ((size_t)nlanes * (8 * (size_t)n + blocks) + 7) / 8;
+}
+
+int pin_codec_encode_ilv(const pin_codec_cfg *cfg, unsigned nlanes, const uint8_t *const *x, unsigned n,
+                         const uint8_t *const *prev, uint8_t *out, size_t out_cap, size_t *out_len)
+{
+    if (!cfg || !x || !out || !out_len || nlanes == 0 || nlanes > PIN_CODEC_ILV_MAX || n == 0 ||
+        n > PIN_CODEC_MAX_N)
+        return PIN_CODEC_EINVAL;
+    *out_len = 0;
+    unsigned bc = cfg[0].block_code;
+    if (bc >= PIN_CODEC_BLOCK_RAWLINE)
+        return PIN_CODEC_EINVAL;
+    unsigned bsz = 16u << bc, nb = (n + bsz - 1) / bsz;
+    uint8_t body[PIN_CODEC_ILV_MAX][PIN_CODEC_MAX_N + PIN_CODEC_MAX_N / 16 + 8];
+    size_t pos[PIN_CODEC_ILV_MAX][PIN_CODEC_MAX_N / 16 + 2];
+    for (unsigned l = 0; l < nlanes; l++) {
+        if (cfg[l].block_code != bc || (cfg[l].flags & PIN_CODEC_F_RUN))
+            return PIN_CODEC_EINVAL;
+        ilv_trace it = {pos[l], bsz, 0, 0};
+        size_t len;
+        int rc = encode_impl(&cfg[l], x[l], n, prev ? prev[l] : NULL, body[l], sizeof body[l], &len, ilv_cb,
+                             &it, 0);
+        if (rc != PIN_CODEC_OK)
+            return rc;
+        pos[l][nb - 1] = it.bits;
+    }
+    size_t total = 0;
+    for (unsigned l = 0; l < nlanes; l++)
+        total += pos[l][nb - 1];
+    if ((total + 7) / 8 > out_cap)
+        return PIN_CODEC_ENOSPC;
+    memset(out, 0, (total + 7) / 8);
+    size_t dp = 0;
+    for (unsigned j = 0; j < nb; j++)
+        for (unsigned l = 0; l < nlanes; l++) {
+            size_t a = j ? pos[l][j - 1] : 0, b = pos[l][j];
+            bitcopy(out, dp, body[l], a, b - a);
+            dp += b - a;
+        }
+    *out_len = (total + 7) / 8;
+    return PIN_CODEC_OK;
+}
+
+int pin_codec_decode_ilv(const pin_codec_hdr *h, unsigned nlanes, const uint8_t *in, size_t len,
+                         const uint8_t *const *prev, const unsigned *prev_n, uint8_t *const *out,
+                         unsigned out_cap, unsigned *n_done, size_t *consumed)
+{
+    size_t dummy_c;
+    if (!consumed)
+        consumed = &dummy_c;
+    *consumed = 0;
+    if (!h || (!in && len) || !out || nlanes == 0 || nlanes > PIN_CODEC_ILV_MAX)
+        return PIN_CODEC_EINVAL;
+    unsigned n = h[0].n, bc = h[0].block_code;
+    for (unsigned l = 0; l < nlanes; l++) {
+        if (n_done)
+            n_done[l] = 0;
+        int rc = pin_codec_check_hdr(&h[l]);
+        if (rc != PIN_CODEC_OK)
+            return rc;
+        if (h[l].n != n || h[l].block_code != bc || bc == PIN_CODEC_BLOCK_RAWLINE || (h[l].flags & PIN_CODEC_F_RUN))
+            return PIN_CODEC_EHDR;
+        if (!out[l] || out_cap < n)
+            return PIN_CODEC_ENOSPC;
+    }
+    static const uint8_t none[1];
+    linebufs b[PIN_CODEC_ILV_MAX];
+    model m[PIN_CODEC_ILV_MAX];
+    unsigned done[PIN_CODEC_ILV_MAX] = {0};
+    int rc = PIN_CODEC_OK;
+    for (unsigned l = 0; l < nlanes; l++) {
+        const pc_set *s = &g_sets[h[l].pred];
+        const uint8_t *pv = prev ? prev[l] : NULL;
+        if (s->is2d && (!pv || !prev_n || prev_n[l] != n)) {
+            rc = PIN_CODEC_ENOREF; /* the other lanes are still decoded: their blocks are skipped through */
+        }
+        model_init(&m[l], s, h[l].flags);
+        memset(b[l].cur, s->is2d ? (pv && prev_n && prev_n[l] == n ? pv[0] : 128) : 128, PAD_L);
+        m[l].cur = b[l].cur + PAD_L;
+        if (s->is2d) {
+            if (pv && prev_n && prev_n[l] == n)
+                setup_prev(&b[l], pv, n);
+            else
+                memset(b[l].prev, 128, sizeof b[l].prev); /* decodes as garbage, flagged ENOREF */
+            m[l].prev = b[l].prev + PAD_P;
+        } else {
+            m[l].prev = NULL;
+        }
+    }
+    bitr r = {in ? in : none, len, 0, 0, 0, 0};
+    unsigned bsz = 16u << bc;
+    int brc = PIN_CODEC_OK;
+    for (unsigned b0 = 0; b0 < n && brc == PIN_CODEC_OK; b0 += bsz) {
+        unsigned b1 = b0 + bsz < n ? b0 + bsz : n;
+        for (unsigned l = 0; l < nlanes && brc == PIN_CODEC_OK; l++)
+            brc = dec_block(&g_sets[h[l].pred], &m[l], &r, b0, b1, 0, &done[l]);
+    }
+    for (unsigned l = 0; l < nlanes; l++) {
+        unsigned d = done[l];
+        if (rc == PIN_CODEC_ENOREF && g_sets[h[l].pred].is2d)
+            d = 0;
+        memcpy(out[l], b[l].cur + PAD_L, d);
+        if (d < n)
+            memset(out[l] + d, 0x80, n - d);
+        if (n_done)
+            n_done[l] = d;
+    }
+    size_t used = (r.pos * 8 - r.nacc + 7) / 8;
+    *consumed = used > len ? len : used;
+    return rc != PIN_CODEC_OK ? rc : brc;
 }

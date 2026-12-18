@@ -420,6 +420,95 @@ static void test_corrupt(void)
            "%ld errors\n", oks, errors);
 }
 
+
+/* headerless bodies (acap) and the block-interleaved lane sets: equal to the per-lane streams cut at
+ * their blocks; ENOREF on a 2-D lane leaves the other lanes decodable; corrupt input is safe */
+static void test_body_ilv(void)
+{
+    static uint8_t a[4][864], b[4][864], buf[8192], buf2[8192], dec[3][864 + 8];
+    for (unsigned t = 0; t < 8; t++) {
+        g_rng = 1000 + t;
+        for (unsigned y = 0; y < 4; y++)
+            gen_line((int)t, y, a[y], 864);
+        /* body == the coded line without its 4-byte header; force_raw: every block raw */
+        for (unsigned fr = 0; fr < 2; fr++) {
+            pin_codec_cfg c = {PIN_CODEC_P_MED, (uint8_t)(fr ? PIN_CODEC_ENC_FORCE_RAW : 0), 1};
+            size_t l1, l2;
+            CHECK(pin_codec_encode(&c, a[1], 864, a[0], buf, sizeof buf, &l1) == 0, "body: encode");
+            CHECK(pin_codec_encode_body(&c, a[1], 864, a[0], buf2, sizeof buf2, &l2, NULL, NULL) == 0, "body");
+            CHECK(l2 + 4 == l1 && memcmp(buf + 4, buf2, l2) == 0, "body: equals the line minus its header");
+            if (fr)
+                CHECK(l2 == pin_codec_body_bound(864, 1), "force_raw: exactly the bound (%zu)", l2);
+            pin_codec_hdr h;
+            CHECK(pin_codec_peek(buf, l1, &h) == 0, "body: peek");
+            unsigned nd;
+            size_t used;
+            CHECK(pin_codec_decode_body(&h, buf2, l2, a[0], 864, dec[0], 864, &nd, &used) == 0 && nd == 864 &&
+                      used == l2 && memcmp(dec[0], a[1], 864) == 0, "body: decode");
+        }
+        /* interleaved: lanes Y (MED or LEFT), C (LS4 PAL), a third lane (LEFT) */
+        for (unsigned nl = 1; nl <= 3; nl++) {
+            for (unsigned twod = 0; twod < 2; twod++) {
+                pin_codec_cfg c[3] = {{(uint8_t)(twod ? PIN_CODEC_P_MED : PIN_CODEC_P_LEFT), 0, 1},
+                                      {PIN_CODEC_P_SV_C_PAL, 0, 1},
+                                      {PIN_CODEC_P_LEFT, PIN_CODEC_F_KCLASS, 1}};
+                unsigned n = 100 + t * 97;
+                const uint8_t *x[3] = {a[1], b[0], a[3]}, *pv[3] = {a[0], NULL, NULL};
+                for (unsigned i = 0; i < 864; i++)
+                    b[0][i] = (uint8_t)(a[2][i] ^ (uint8_t)(i * 13));
+                size_t len;
+                int rc = pin_codec_encode_ilv(c, nl, x, n, pv, buf, sizeof buf, &len);
+                CHECK(rc == 0, "ilv: encode %d", rc);
+                CHECK(len <= pin_codec_ilv_bound(nl, n, 1), "ilv: bound");
+                /* bit length = sum of the per-lane bodies' bit lengths (bodies padded, so compare bytes
+                 * only loosely): every lane's body decodes on its own too */
+                size_t sum = 0;
+                for (unsigned l = 0; l < nl; l++) {
+                    size_t bl;
+                    pin_codec_encode_body(&c[l], x[l], n, pv[l], buf2, sizeof buf2, &bl, NULL, NULL);
+                    sum += bl;
+                }
+                CHECK(len <= sum && len + nl > sum, "ilv: length %zu vs bodies %zu", len, sum);
+                pin_codec_hdr h[3];
+                unsigned pn[3] = {n, 0, 0}, done[3];
+                for (unsigned l = 0; l < nl; l++) {
+                    h[l].version = 1;
+                    h[l].pred = c[l].pred;
+                    h[l].flags = c[l].flags | (pin_codec_pred_is_2d(c[l].pred) == 1 ? PIN_CODEC_F_REF : 0);
+                    h[l].block_code = 1;
+                    h[l].n = n;
+                    h[l].near_ = 0;
+                }
+                uint8_t *o[3] = {dec[0], dec[1], dec[2]};
+                size_t used;
+                memset(dec, 0xA5, sizeof dec);
+                rc = pin_codec_decode_ilv(h, nl, buf, len, pv, pn, o, 864, done, &used);
+                CHECK(rc == 0 && used == len, "ilv: decode rc %d used %zu/%zu", rc, used, len);
+                for (unsigned l = 0; l < nl; l++)
+                    CHECK(done[l] == n && memcmp(dec[l], x[l], n) == 0 && dec[l][n] == 0xA5, "ilv: lane %u", l);
+                if (twod) {
+                    /* no reference for lane 0: ENOREF, the other lanes still come out right */
+                    rc = pin_codec_decode_ilv(h, nl, buf, len, NULL, NULL, o, 864, done, &used);
+                    CHECK(rc == PIN_CODEC_ENOREF, "ilv: noref rc %d", rc);
+                    for (unsigned l = 1; l < nl; l++)
+                        CHECK(memcmp(dec[l], x[l], n) == 0, "ilv: lane %u without lane 0's reference", l);
+                }
+                /* corrupt: flips and truncation never crash or overrun */
+                for (unsigned k = 0; k < 200; k++) {
+                    memcpy(buf2, buf, len);
+                    size_t cl = k % 5 == 0 ? rnd() % (len + 1) : len;
+                    for (unsigned f = 0; f < 1 + k % 4 && cl; f++)
+                        buf2[rnd() % cl] ^= (uint8_t)(1u << (rnd() % 8));
+                    rc = pin_codec_decode_ilv(h, nl, buf2, cl, pv, pn, o, 864, done, &used);
+                    CHECK(used <= cl, "ilv corrupt: consumed past the input");
+                    for (unsigned l = 0; l < nl; l++)
+                        CHECK(dec[l][864] == 0xA5 || n == 864, "ilv corrupt: overrun");
+                }
+            }
+        }
+    }
+}
+
 int main(void)
 {
     test_roundtrip_all();
@@ -429,6 +518,7 @@ int main(void)
     test_header();
     test_golden();
     test_corrupt();
+    test_body_ilv();
     printf("%ld checks, %d failures\n", g_checks, g_failures);
     return g_failures ? 1 : 0;
 }

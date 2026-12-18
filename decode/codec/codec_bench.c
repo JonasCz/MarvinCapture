@@ -257,12 +257,43 @@ static int do_trace(int argc, char **argv)
     return 0;
 }
 
+/* -w FILE [frames] [yodd]: synthetic raw S-Video as rawcap / the acap raw stimulus writes it (pairs
+ * of C, Y with yodd = 1, the default; Y, C with 0), 625 lines of 864 pairs per frame */
+static int do_write(int argc, char **argv)
+{
+    if (argc < 3)
+        return 2;
+    unsigned frames = argc > 3 ? (unsigned)strtoul(argv[3], 0, 0) : 1;
+    unsigned yodd = argc > 4 ? (unsigned)strtoul(argv[4], 0, 0) : 1;
+    FILE *f = fopen(argv[2], "wb");
+    if (!f)
+        return 1;
+    static sy_pic pic;
+    uint8_t y[864], c[864], pr[2 * 864];
+    for (unsigned fr = 0; fr < frames; fr++) {
+        sy_make(&pic, 1 + fr);
+        sy_bandlimit_vhs(&pic);
+        for (unsigned l = 0; l < 625; l++) {
+            sy_raw_line(&pic, (int)l, y, c);
+            for (unsigned i = 0; i < 864; i++) {
+                pr[2 * i + yodd] = y[i];
+                pr[2 * i + (yodd ^ 1)] = c[i];
+            }
+            fwrite(pr, 1, sizeof pr, f);
+        }
+    }
+    fclose(f);
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
     unsigned frames = 2;
     const char *only = NULL;
     if (argc > 1 && strcmp(argv[1], "-t") == 0)
         return do_trace(argc, argv);
+    if (argc > 1 && strcmp(argv[1], "-w") == 0)
+        return do_write(argc, argv);
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "-f") && i + 1 < argc)
             frames = (unsigned)atoi(argv[++i]);
