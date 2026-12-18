@@ -12,10 +12,20 @@
 // drain). SCL 142 is an input only. VPO, flags, PA3, SDATA_IN are inputs; every other pad (PCI
 // included) stays a tri-stated input (.qsf). Lint before loading (build.sh does).
 //
-// Clock domains: ifclk (FX2 IFCLK: registers, producers, packetizer), llc (SAA7113 27 MHz: VPO,
-// parser, generator), ac_bitclk (EMP202 12.288 MHz: AC-link). Crossings: afifo (LLC words), toggle +
-// holding registers (audio samples, AC'97 commands), gray code (vt to BIT_CLK), 2-FF synchronisers
-// (quasi-static mode bits, status).
+// Clock domains: ifclk (FX2 IFCLK: registers, producers, packetizer), lclk (LLC, the SAA7113's 27 MHz,
+// through PLL1: VPO, parser, generator), ac_bitclk (EMP202 12.288 MHz: AC-link). Crossings: afifo
+// (LLC words), toggle + holding registers (audio samples, AC'97 commands), 2-FF synchronisers
+// (quasi-static mode bits, status, PLL lock).
+//
+// LLC through PLL1 (rev 4, LLC_PLL = 1): on the 500 the LLC net carries an extra (rarely a missing)
+// edge while the AC'97 codec runs (docs/rawcap.md "Y/C order"): clocked directly, the LLC side then
+// takes one VPO byte twice (raw: the Y/C pairing slips by a byte; BT.656: LONG lines). LLC is on pin 17
+// = CLK1, a dedicated PLL1 input; the PLL's phase detector turns a single extra or missing reference
+// edge into a short phase error that the loop filter averages, so the LLC domain gets a clean 27 MHz
+// clock (x1, normal mode: compensated to the VPO input registers, phase LLC_PS). While the PLL is not
+// locked (LLC stopped: SAA7113 in reset, no clock yet) its output free-runs, so the LLC side is held in
+// reset then (lock filtered in IFCLK: lk_ok); a restart inside a stream flags the next record (line
+// flags b7 CLK) and is counted (register 35). LLC_PLL = 0 builds the old direct clock (comparison).
 module acap #(
     parameter integer AW_V     = 12,       // record FIFO: 2^AW_V bytes (12 = 4 KB = 8 M4K): whole lines + reserve
     parameter integer CDC_AW   = 8,        // LLC -> IFCLK FIFO: 2^CDC_AW x 18 (8 = 1 M4K)
@@ -27,7 +37,10 @@ module acap #(
     parameter integer IFCLK_HZ = 48000000, // our FX2 firmware (owner, 2026-12-18); 30000000 = vendor firmware
     parameter integer CODER_2D = 1,        // line coder: MED on Y (2 M4K ring buffer)
     parameter integer CODER_CSETS = 3,     // line coder: chroma LS4 sets, b0 PAL, b1 NTSC
-    parameter integer CODER_DECI = 0       // line coder: one-lane (decimated) records too
+    parameter integer CODER_DECI = 0,      // line coder: one-lane (decimated) records too
+    parameter integer LLC_PLL  = 1,        // LLC domain clocked through PLL1 (0: straight from pin 17)
+    parameter integer SLIP_GUARD = 1,      // raw slip guard in the LLC side (araw; acap_llc.v)
+    parameter         LLC_PS   = "0"       // PLL output phase vs LLC at the VPO registers (ps; acap.sdc)
 ) (
     input  wire       ifclk,
     input  wire       llc,
@@ -51,7 +64,8 @@ module acap #(
     inout  wire       i2c_sda
 );
     localparam [3:0] DESIGN_ID = DESIGN;
-    localparam [7:0] HDL_REV   = 8'h03;    // format version 2; rev 3: AC-link gate (20 b6), register 34, raw STRAY / LONG
+    localparam [7:0] HDL_REV   = 8'h04;    // format version 2; rev 3: AC-link gate (20 b6), register 34, raw STRAY / LONG;
+                                           // rev 4: LLC through PLL1, line flag b7 CLK, register 35, raw slip guard (SLIP b3)
 
     // ------------------------------------------------------------------ power-on reset
     reg [4:0] por;
@@ -122,9 +136,54 @@ module acap #(
     reg on;                                  // registered: also drives the LLC side's async reset
     always @(posedge ifclk) on <= stream_en;
 
+    // ------------------------------------------------------------------ LLC clock (PLL1)
+    wire lclk, pll_locked;
+    reg  pll_areset;
+    generate if (LLC_PLL != 0) begin : g_pll
+`ifdef ACAP_SIM
+        acap_pll_model u_pll (.inclk(llc), .areset(pll_areset), .clk(lclk), .locked(pll_locked));
+`else
+        wire [5:0] pll_clk;
+        altpll #(
+            .intended_device_family("Cyclone"), .lpm_type("altpll"), .operation_mode("NORMAL"),
+            .inclk0_input_frequency(37037), .compensate_clock("CLK0"),
+            .clk0_multiply_by(1), .clk0_divide_by(1), .clk0_duty_cycle(50), .clk0_phase_shift(LLC_PS)
+        ) u_pll (.inclk({1'b0, llc}), .areset(pll_areset), .clk(pll_clk), .locked(pll_locked));
+        assign lclk = pll_clk[0];
+`endif
+    end else begin : g_nopll
+        assign lclk = llc; assign pll_locked = 1'b1;
+    end endgenerate
+
+    // lock filter (IFCLK): lk_ok rises after the PLL has been locked for 16 ticks (~85 us at 48 MHz;
+    // tLOCK is 10-100 us), falls after 8 IFCLK cycles unlocked (a flicker of the lock detector shorter
+    // than that does not restart the LLC side). Unlocked with no lock in sight: areset for one tick
+    // every 2^18 IFCLK (a relock after a long LLC stop starts from a reset PLL).
+    reg [1:0] s_lk;
+    reg [3:0] lkc;
+    reg       lk_ok, llc_hold, lk_d, lkf_d, on_d;
+    reg [3:0] n_drop, n_rst;                 // register 35: cleared at the stream start, kept after it
+    wire      tick = uptime[7:0] == 8'd0;
+    always @(posedge ifclk) begin
+        s_lk <= {s_lk[0], pll_locked};
+        if (s_lk[1] == lk_ok) lkc <= 4'd0;
+        else if (lk_ok || tick) lkc <= lkc + 4'd1;
+        if (lk_ok ? lkc == 4'd7 && !s_lk[1] : lkc == 4'd15 && tick && s_lk[1]) begin lk_ok <= !lk_ok; lkc <= 4'd0; end
+        pll_areset <= !lk_ok && !s_lk[1] && uptime[17:8] == 10'd0;
+        llc_hold <= !on || !lk_ok;           // the LLC side's async reset (a register output)
+        lk_d <= s_lk[1]; lkf_d <= lk_ok; on_d <= on;
+        if (on && !on_d) begin n_drop <= 4'd0; n_rst <= 4'd0; end
+        else if (on) begin
+            if (lk_d && !s_lk[1] && n_drop != 4'hf) n_drop <= n_drop + 4'd1;
+            if (lkf_d && !lk_ok && n_rst != 4'hf) n_rst <= n_rst + 4'd1;
+        end
+    end
+    // the LLC side restarts inside the stream (lk_ok rose while on): the next record gets CLK (b7)
+    wire llc_restart = on && lk_ok && !lkf_d;
+
     // ------------------------------------------------------------------ LLC side
     reg  [7:0] vpo_r;                        // IOE input register
-    always @(posedge llc) vpo_r <= vpo;
+    always @(posedge lclk) vpo_r <= vpo;
 
     wire        cdc_we, cdc_wrst;
     wire [17:0] cdc_wd, cdc_q;
@@ -133,15 +192,15 @@ module acap #(
     wire        llc_alive;
     wire [7:0]  cdc_max;                     // LLC side: highest CDC FIFO fill this session (register 34)
 
-    acap_llc #(.CDC_AW(CDC_AW), .HAS_656(HAS_656), .HAS_GEN(HAS_GEN)) u_llc (
-        .clk(llc), .arst(!on), .vpo(vpo_r),
+    acap_llc #(.CDC_AW(CDC_AW), .HAS_656(HAS_656), .HAS_GEN(HAS_GEN), .SLIP(HAS_RAW != 0 ? SLIP_GUARD : 0)) u_llc (
+        .clk(lclk), .arst(llc_hold), .arst0(!on), .vpo(vpo_r),
         .m_raw(m_raw), .m_test(m_test), .m_ntsc(m_ntsc), .m_deci(m_deci), .m_keep2(m_keep2),
         .line_pairs(r_lpairs), .raw_pairs(raw_pairs),
         .w_en(cdc_we), .w_data(cdc_wd), .w_used(cdc_used), .w_rst(cdc_wrst), .alive(llc_alive),
         .fmax(cdc_max));
 
     afifo #(.AW(CDC_AW), .W(18)) u_cdc (
-        .wclk(llc), .wr_arst(!on), .wr_en(cdc_we), .wr_data(cdc_wd), .wr_used(cdc_used), .wr_rst_o(cdc_wrst),
+        .wclk(lclk), .wr_arst(!on), .wr_en(cdc_we), .wr_data(cdc_wd), .wr_used(cdc_used), .wr_rst_o(cdc_wrst),
         .rclk(ifclk), .rd_clr(!on), .rd_en(cdc_rd), .rd_q(cdc_q), .rd_empty(cdc_empty));
 
     // ------------------------------------------------------------------ audio
@@ -176,6 +235,7 @@ module acap #(
         .line_len(r_line), .raw_pairs(raw_pairs), .win_first(r_wfirst), .win_last(r_wlast), .win_flags(r_wflags),
         .f_q(cdc_q), .f_empty(cdc_empty), .f_rd(cdc_rd),
         .smp_tog(smp_tog), .smp_l(smp_l), .smp_r(smp_r), .smp_ok(smp_ok), .smp_rdy(smp_rdy),
+        .restart(llc_restart),
         .p_start(u_start), .p_len(u_len), .p_ok(u_ok), .p_en(u_en), .p_off(u_off), .p_data(u_data),
         .p_commit(u_commit), .p_clen(u_clen), .s_open(s_open), .s_pay(s_pay),
         .s_plen(s_plen), .s_frz(s_frz), .p_smp(u_smp), .p_hdr(u_hdr), .hold(c_hold), .hhold(c_hhold),
@@ -223,25 +283,27 @@ module acap #(
         s_bclk <= {s_bclk[1:0], bclk_alive};
     end
     reg [3:0] llc_to, bclk_to;               // 15 x 256 IFCLK (80 us at 48 MHz) without an edge = stopped
-    wire      tick = uptime[7:0] == 8'd0;
     always @(posedge ifclk) begin
         llc_to  <= (s_llc[2]  != s_llc[1])  ? 4'hf : (tick && llc_to  != 0) ? llc_to  - 4'd1 : llc_to;
         bclk_to <= (s_bclk[2] != s_bclk[1]) ? 4'hf : (tick && bclk_to != 0) ? bclk_to - 4'd1 : bclk_to;
     end
     wire ac_busy = s_ack[2] != ac_req_tog;
     // synthesis translate_off
-    initial begin llc_to = 0; bclk_to = 0; s_ack = 0; s_rdy = 0; s_llc = 0; s_bclk = 0; on = 0; end
+    initial begin llc_to = 0; bclk_to = 0; s_ack = 0; s_rdy = 0; s_llc = 0; s_bclk = 0; on = 0;
+        s_lk = 0; lkc = 0; lk_ok = 0; llc_hold = 1; lk_d = 0; lkf_d = 0; on_d = 0; n_drop = 0; n_rst = 0; pll_areset = 0; end
     // synthesis translate_on
 
     always @(*) begin
         case (ptr)
         8'h20: img_rd = r_mode;              // 21-2f are write-only (saves the read mux)
-        8'h30: img_rd = {4'd0, llc_to != 0, bclk_to != 0, ac_busy, s_rdy[2]};
+        // b3 LLC running: the PLL is locked (filtered); the direct build: an LLC edge in the last 80 us
+        8'h30: img_rd = {4'd0, LLC_PLL != 0 ? lk_ok : llc_to != 0, bclk_to != 0, ac_busy, s_rdy[2]};
         8'h31: img_rd = ac_rdata[7:0];
         8'h32: img_rd = ac_rdata[15:8];
         8'h33: img_rd = {4'd0, AW_V[3:0]};
         8'h34: img_rd = cdc_max;             // LLC-domain register, quasi-static (read after the stream)
-        8'h3d: img_rd = {5'd0, HAS_656 != 0, HAS_RAW != 0, HAS_GEN != 0};
+        8'h35: img_rd = {n_rst, n_drop};     // this stream: b7:4 LLC-side restarts, b3:0 PLL lock drops (15 = 15+)
+        8'h3d: img_rd = {4'd0, LLC_PLL != 0, HAS_656 != 0, HAS_RAW != 0, HAS_GEN != 0};
         8'h3e: img_rd = coder_id;
         default: img_rd = 8'h00;
         endcase

@@ -7,7 +7,9 @@ the line coder with MED on Y and LS4 on C; `fpga/acap/build.sh raw`). Same recor
 record type 1); each image refuses the other's modes. Status: **format version 2 (per-line A/V
 records, owner's design of 2026-12-18, handoff §8.10): built, simulated against real captures, BT.656
 checked on hardware (section 12, still the combined image). araw and its line coder (section 6):
-built, bit-exact in simulation, not yet on hardware.** IFCLK 48 MHz is the
+built, bit-exact in simulation, not yet on hardware.** **HDL rev 4 (2026-12-18, simulation only):
+the LLC domain is clocked through PLL1 (the 500's LLC glitch, section 4) and araw has a raw slip
+guard.** IFCLK 48 MHz is the
 primary clock (owner, 2026-12-18; own FX2 firmware), 30 MHz a build variant. Plan of record:
 [own-bitstreams-plan.md](own-bitstreams-plan.md) phase 4, [handoff-2026-12-17.md](handoff-2026-12-17.md)
 §6.4. Packet format and common registers: [stream-format.md](stream-format.md) (unchanged; this file
@@ -73,7 +75,7 @@ Record header (stream-format.md section 3: type 1, 12-bit length), then:
 | 1-2 | BT.656: b10:0 line in field (0x7ff = not known yet), b15:11 field counter bits 4:0; raw: u16 record counter |
 | 3-4 | u16 index of this record's first sample (samples since stream start, the first is 0; mod 2^16): gaps show exactly what was lost, up to 32767 samples (0.68 s); a longer gap is ambiguous (the host counts it as a jump) |
 | 5 | b2:0 n = number of samples, b3 SOVF (more than 7 arrived: the rest dropped, counted in the index), b4 codec not ready, b5 a sample had slot 3/4 invalid (0 sent), b7:6 0 |
-| 6 | line flags (SHORT and LONG only with a payload; the others are sent on stubs too): b0 SHORT (padded with 0x00), b1 LONG (truncated), b2 NOEAV (no EAV ended the data: a second SAV or the timer), b3 PROT (protection-bit error in this line's EAV or SAV), b4 FVCHG (SAV's F/V differ from the line's EAV), b5 TIMEOUT (no word from the LLC side for 2^16 IFCLK: the record was closed), b6 LOST (bytes lost in the LLC-to-IFCLK FIFO: padded from there), b7 0. **Raw records (HDL rev 3):** b0 SHORT, b1 LONG (more than `raw_pairs` pairs before the period's end: truncated), b2 STRAY (a word that is neither data nor a period start came out of the LLC-to-IFCLK FIFO in this record, or data arrived with no record open before it: a damaged word; never in simulation), b5, b6 as above |
+| 6 | line flags (SHORT and LONG only with a payload; the others are sent on stubs too): b0 SHORT (padded with 0x00), b1 LONG (truncated), b2 NOEAV (no EAV ended the data: a second SAV or the timer), b3 PROT (protection-bit error in this line's EAV or SAV), b4 FVCHG (SAV's F/V differ from the line's EAV), b5 TIMEOUT (no word from the LLC side for 2^16 IFCLK: the record was closed), b6 LOST (bytes lost in the LLC-to-IFCLK FIFO: padded from there), **b7 CLK** (HDL rev 4: the LLC clock (PLL1) was lost inside the stream and the LLC side restarted before this record: a new time base; BT.656 line numbers unknown until the next F change). **Raw records (HDL rev 3):** b0 SHORT, b1 LONG (more than `raw_pairs` pairs before the period's end: truncated), b2 STRAY (a word that is neither data nor a period start came out of the LLC-to-IFCLK FIFO in this record, or data arrived with no record open before it: a damaged word; never in simulation), **b3 SLIP** (rev 4, araw: the slip guard skipped a byte in this period to restore the Y/C pairing, section 4; this record and up to ~3 lines before it may hold the bytes one position off), b5, b6, b7 as above (raw CLK: the record counter goes on, but the pairs do not continue the previous record's, and the Y/C pair phase is new) |
 | 7.. | payload if PAYLOAD: `line_len` bytes (BT.656) or `raw_pairs` x 2 (raw) / x 1 (decimated); CODED: the lane set (section 6), whose length is the record length - 7 - 4n |
 | then | n x (s16 left, s16 right): AC'97 slots 3/4, top 16 of 20 bits |
 
@@ -127,18 +129,59 @@ the generator on (acap).
 | 2c | W | | AC'97 register index (7 bits); keep 2c-2e unchanged until the command completes |
 | 2d / 2e | W | | AC'97 data low / high |
 | 2f | W | | AC'97 command: b0 write, b1 read (poll 30 b1) |
-| 30 | R | | b0 codec ready, b1 AC'97 command busy, b2 BIT_CLK running, b3 LLC running |
+| 30 | R | | b0 codec ready, b1 AC'97 command busy, b2 BIT_CLK running, b3 LLC running (rev 4: PLL1 locked on LLC, filtered: ~85 us locked to set, 8 IFCLK unlocked to clear; the direct-clock build `LLC_PLL=0`: an LLC edge in the last 80 us) |
 | 31 / 32 | R | | AC'97 read result low / high |
 | 33 | R | | build: b3:0 `AW_V` |
 | 34 | R | | (rev 3) highest fill of the LLC-to-IFCLK FIFO in the last stream, words (255 = 255 or more; 248 = full: data lost); cleared at the stream start, kept after it (read it after the stream) |
-| 3d | R | | build: b0 generator, b1 raw mode, b2 BT.656 mode (acap 05, araw 02) |
+| 35 | R | | (rev 4) PLL1 in the last stream: b3:0 lock drops (PLL `locked` fell, any length; 15 = 15 or more), b7:4 LLC-side restarts (unlocked > 8 IFCLK: the LLC side was held and restarted, the next record has CLK). Cleared at the stream start, kept after it. 0 = the LLC clock was clean all stream |
+| 3d | R | | build: b0 generator, b1 raw mode, b2 BT.656 mode, b3 LLC through PLL1 (rev 4: acap 0d, araw 0a) |
 | 3e | R | | coder id: araw 1 = the line coder of section 6; acap 0 (none) |
 
-21-2f read as 0. HDL revision (register 03) 3 = the AC-link gate, register 34 and the raw STRAY / LONG flags; a rev-2 image ignores 20 b6 (its AC-link is never gated). Drops are counted by common register 10-13 and in the stream (VDROP, packet drop
+21-2f read as 0. HDL revision (register 03) 3 = the AC-link gate, register 34 and the raw STRAY / LONG flags; a rev-2 image ignores 20 b6 (its AC-link is never gated). Rev 4 = LLC through PLL1 (register 30 b3 = locked, 35, 3d b3, line flag b7 CLK) and araw's slip guard (raw line flag b3 SLIP). Drops are counted by common register 10-13 and in the stream (VDROP, packet drop
 counts, sample-index and line gaps). Codec set-up through 2c-2f as rawcap; its RESET# is FX2 PD3.
 
 ## 4. Design
 
+- **LLC clock (rev 4, `acap.v`):** the LLC domain runs on PLL1's copy of LLC, not on the pin. On the
+  500 the LLC net carries an extra (rarely a missing) edge while the AC'97 codec runs ([../rawcap.md](../rawcap.md)
+  "Y/C order"); clocked from the pin, the VPO register took one SAA7113 byte twice (raw: the Y/C pairing
+  slipped; BT.656: LONG lines). LLC is on pin 17 = CLK1, a dedicated input of PLL1 (Cyclone: PLL1 takes
+  CLK0 or CLK1, one at a time; acap uses no other PLL; the fitter confirms `Inclk0 = llc, Dedicated Pin`,
+  PLL_1). altpll x1 (M = 30 / G1 = 30: VCO 810 MHz, phase steps 154 ps), normal mode compensated to the
+  VPO input registers, phase `LLC_PS` = 0. 27 MHz is inside the input range (fIN 15.625-387 MHz at -8;
+  duty 40-60 %, SAA7113 LLC 40-60 %; Tcy 35-39 ns). Why it filters: the phase-frequency detector reacts
+  to a reference edge with an up/down pulse until the matching feedback edge; an extra edge in the middle
+  of a period gives one pulse shorter than a period (no extra output edge: the state saturates), a missing
+  one a pulse of one period, and the loop filter turns either into a phase wander of a few ns at most,
+  decaying over the loop's time constant, far inside the VPO margin below. (Not measured: how the
+  Cyclone lock detector reacts to a glitch: register 35 counts its drops.)
+  **Lock / loss:** while unlocked (LLC stopped: SAA7113 CE reset, or no clock yet) the PLL output
+  free-runs, so `locked` is synchronised into IFCLK and filtered (`lk_ok`: set after 16 x 256 IFCLK
+  locked, ~85 us; cleared after 8 IFCLK unlocked); the LLC side (parser / sampler, slip guard) is held in
+  reset while `lk_ok` is 0 (async assert, sync release, as with streams off; the CDC FIFO is not reset, so
+  the IFCLK side reads on: the open record ends at the next BND as SHORT, or by TIMEOUT). When `lk_ok`
+  returns inside a stream, the next record opened gets line flag b7 CLK and register 35 counts it. A PLL
+  unlocked with no lock in sight gets `areset` for 256 IFCLK every 2^18 (5.5 ms), so a relock after a long
+  stop starts from a reset PLL. `LLC_PLL = 0` builds the old direct clock (comparison; 30 b3 then = LLC
+  edges seen).
+  **Timing (STA, araw seed 2):** VPO: valid from tPD 22 ns after an LLC edge to tOHD 4 ns after the next
+  (datasheet, rise / fall times included), constrained with +-1.5 ns for the board (47 ohm RN5 / RN6 on
+  VPO, R53 on LLC with three loads; skew not measured): input delay max 23.5 / min 2.5 at Tcy 35 ns (the
+  SAA7113 minimum). The fitter puts the pad-to-input-register delay chain on VPO: tsu 6.29 / th -5.51 ns
+  at the pins (the register samples ~5.9 ns before the LLC pin edge); slack **setup +5.21 ns, hold
+  +8.0 ns** (at 37 ns: +7.2 / +8.0; without the board allowance +6.7 / +9.5): the window sits nearly
+  centred, so phase 0 stays (the PLL can only be re-phased per build: `LLC_PS` in ps, ~154 ps steps; no
+  run-time phase register on Cyclone I). LLC-domain logic: fmax 77.8 MHz (27 needed).
+- **Slip guard (rev 4, araw, `acap_llc.v` `SLIP`; raw with both bytes, off when decimated):** defence in
+  depth behind the PLL. Per lane of the pair a run counter of bytes below 0x30; the 24th in a row is a
+  sync tip (Y; chroma swings around 0x80 at the subcarrier and never stays low that long). The first tip
+  fixes the Y lane; a tip in the other lane on two lines in a row means the pairing slipped: the next
+  first byte of a pair (not a period's first) is dropped (the byte counter holds one cycle), so pairs are
+  Y/C again, and the period's record gets SLIP (b3). After an extra LLC edge (the usual case) the time
+  base is then exact again; after a missing edge it is one pair short. Bytes between the slip and the fix
+  (up to ~2 lines, 3-4 records) stay one position off and are not flagged (the host can treat the records
+  before a SLIP as suspect). The guard keeps the lane it found first; which lane is Y stays the host's
+  (register 2a b3).
 - **LLC domain** (`acap_llc.v`): VPO in IOE registers (or the generator); BT.656 parser (FF 00 00 XY,
   four-byte delay so the code bytes never reach the data), line counter, field detection, the line
   timer (synthetic lines), or the raw sampler with its fixed periods. Writes 18-bit words into the
@@ -245,6 +288,9 @@ FIFO now (not changed: register 2b).
 
 | Image (`fpga/acap/build.sh`) | Contents | LEs | M4K | IFCLK slack | Lint |
 |---|---|---|---|---|---|
+| **`acap`** rev 4 (48 MHz) | rev 3 + LLC through PLL1 (lock filter, register 35, CLK flag) | **2,339 / 2,910 (80 %)**, 1 / 1 PLL | 9 / 13 | +2.25 ns (ifclk fmax 53.8 MHz); VPO +5.21 / hold +8.0 ns | PASS (seed 4, crc ac77ba12; 5 fails) |
+| **`acap30`** rev 4 | | 2,340 | 9 | +14.9 ns at 30 MHz | PASS (seed 9, crc 5b171f5d; 5, 4 fail) |
+| **`araw`** rev 4 (48 MHz) | rev 3 + LLC through PLL1 + **slip guard** | **2,780 / 2,910 (96 %)**: 130 LEs free; PLL part +43, slip guard +38 (`SLIP_GUARD=0`: 2,742) | 13 / 13 | +2.14 ns (ifclk fmax 53.5 MHz); VPO as acap | PASS (seed 2, crc d417727c) |
 | **`acap`** rev 3 (design 2, 48 MHz) | BT.656 + per-line audio + test generator, AC-link gate, register 34 | **2,305 / 2,910 (79 %)** | 9 / 13 | ifclk fmax 52.4 MHz | PASS (seed 5, crc 4e085010) |
 | **`araw`** rev 3 (`build.sh raw`, 48 MHz) | as rev 2 below + AC-link gate, register 34, raw STRAY / LONG | **2,699 / 2,910 (93 %)**: ~210 LEs free | 13 / 13 | ifclk fmax 56.1 MHz (seed 6: 50.0) | PASS (seed 2, crc a9962651; seeds 1, 5 pass, 3, 4 fail) |
 | `acap30` rev 3 | | 2,306 | 9 | ifclk fmax 54.2 MHz | PASS (seed 5, crc d0a643cc) |
@@ -275,7 +321,9 @@ section 10; or a PAL-only image). Codec ratios per configuration: section 8.
 ## 8. Build, simulation, results
 
 - **Build:** `fpga/acap/build.sh [30|raw]` (Quartus 11.0 in the VM `re`, through FEX-Emu:
-  `fpga/tools/quartus`; then the two-gate lint, `out/<image>.rbf.lint`). `SEED=n`, `TAG=_x`, `PARAMS=`.
+  `fpga/tools/quartus`; then the two-gate lint, `out/<image>.rbf.lint`). `SEED=n`, `TAG=_x`, `PARAMS=`
+  (rev 4: `PARAMS="LLC_PLL=0"` the direct LLC clock, `SLIP_GUARD=0`; the PLL phase `LLC_PS` is a string
+  parameter in ps, edit acap.v). Default seeds per image: acap 4, acap30 9, araw 2.
 - **Simulation:** `fpga/sim/run_acap.sh [quick] [only NAME]` (iverilog, ~25 min). Stimulus generated
   from the local captures into `$TMPDIR/acap_stim` (`gen_acap_stim.py`); `check_acap.py` is an
   independent Python reference of the period cutting (EAV, timer, raw periods), the payloads, the
@@ -313,6 +361,24 @@ bytes** (and its per-sample x / p / k / z, tb `+ctrace` vs `--trace-out`, `compa
 | coder_stall | bars, 3 ms host stall | MED + LS4 | 319 | 2.70x; 60 VDROP stubs and 16 dropped records, 2-D restarts after the gap, 0 noref |
 | coder_late | bars; the coder switched on (2a) after 2 ms, as the host does once it knows the Y / C phase | MED + LS4, Y 2nd byte (2a 0b) | 67 uncoded, then 144 coded (138 2-D) | 2.61x; pin_acap found phase 1 after 7 records and delivered Y first |
 
+**LLC clock benches (rev 4).** The bench drives the DUT's LLC pin with the SAA7113's LLC plus injected
+faults (`tb_acap` `+llc_glitch=N`: a 3 ns pulse in the low phase every N periods; `+llc_miss=N`: one
+rising edge missing; `+llc_stop_at / +llc_stop`: LLC held low, the VPO stimulus pauses with it); VPO
+changes 10 ns after LLC (SAA7113 tPD). PLL1 is `fpga/sim/acap_pll_model.v` (`-DACAP_SIM`): a clean
+output at the reference period with zero delay, the phase reference following the input with a gain of
+1/8, an edge more than 12 % early ignored, a missing one filled, locked after 64 periods, unlocked after
+two missing edges (then free-running, as the VCO). It stands for what a PLL does with single edges, not
+for the loop dynamics (the real loop: section 4).
+
+| Bench | Image, LLC | Faults | Result |
+|---|---|---|---|
+| raw_glitch | araw, PLL | extra edge every 20,000 periods, missing every 150,000 (13 + 2 at the pin) | 208 records byte-exact at their counter, register 35 = 0 |
+| raw_glitch_direct | araw, direct, no guard (`LLC_PLL=0 SLIP_GUARD=0`) | extra edges | **slips: 40 records differ** (the hardware symptom; the bench requires it) |
+| raw_slipguard | araw, direct, guard | extra edges | 9 slips undone (SLIP flag), 28 records before the fixes one byte off (all within 6 records of a SLIP), every record after each fix exact at its counter |
+| raw_llcstop / raw_llcstop_long | araw, PLL | LLC stopped 0.3 / 2 ms | the cut record SHORT / TIMEOUT, the next CLK (b7), exact again from there; register 35 = 11 (1 drop, 1 restart); no record from the free-running PLL |
+| bt656_glitch | acap, PLL | extra edges every 15,000, missing every 120,000 (52 + 7) | 399 records, 105 lines exact, no LONG, register 35 = 0 |
+| bt656_glitch_direct | acap, direct | extra edges | 11 LONG lines (the bench requires them) |
+
 All benches run the image they belong to (`tb_acap` parameters `DESIGN`, `HAS_656`, `HAS_RAW`,
 `HAS_GEN`: acap for gen / bt656 / gen_ntsc, araw for raw / raw_deci30 / coder_*). Host Y / C phase on
 the real captures (`test_pin_acap --u8 FILE OFFSET`, both pair phases): VHS, bars, NTSC tape, bad tape,
@@ -346,6 +412,13 @@ MED: 2.81x) less ~2 % for 432-pair records and their header.
 - VCR stop/start/unplug: SYNTH / RESYNC on real signals, audio continuous; forced host stalls (how
   long audio survives with the 128-byte reserve).
 - LLC stopping (SAA7113 reset): TIMEOUT closes the record; simulated only in normal running.
+- **Rev 4, LLC through PLL1:** that PLL1 runs on the 500 from CLK1 (aplay runs PLL1 from CLK0 on the
+  700, so VCCA_PLL1 is powered on the family); register 30 b3 after configuration and after each
+  SAA7113 CE pulse; **register 35 per run** (00 = clean; drops without restarts = lock-detector
+  flicker); with the codec running on the 500: 0 Y/C flips (araw, coder off) and 0 LONG lines (acap,
+  composite), as on the 700; CLK records only around SAA7113 resets; SLIP records (araw) should be 0
+  with the PLL (if not: the guard is working around slips the PLL let through). Whether a source change
+  or VCR stop makes the PLL lose lock (the SAA7113 keeps LLC running free, so it should not).
 
 ## 10. Changes made to shared files (owned for this rework)
 
@@ -482,6 +555,18 @@ firmware playing real content (`MarvinPlayoutAnalog --loop`, the QR test-disc ca
 - **Sync tips at 0 / the gain ramp:** araw now captures at a fixed -3 dB (section 13).
 - **The stream that stopped:** a stall (no records for 300 ms) is reported and gives RESULT CHECK; 2 s
   without records end the capture.
+
+**Rev 4 (2026-12-18, simulation only): LLC through PLL1 and the slip guard** (section 4; benches in
+section 8). The Y/C "flips" and LONG lines on the 500 are one-byte slips from an extra LLC edge while the
+codec runs ([../rawcap.md](../rawcap.md) "Y/C order"); acap / araw now clock the LLC side from PLL1,
+which does not pass single extra or missing edges. New: register 30 b3 = PLL locked, register 35 (lock
+drops / LLC-side restarts per stream), 3d b3, line flag b7 CLK (both modes), raw line flag b3 SLIP.
+**Host side, still to do in `fw-acap-capture` (`src/cli/marvin_fpga.c`, not changed here):** read
+register 35 after the stream next to 34 and print it ("PLL: n lock drops, m restarts"); count CLK (b7)
+and, for araw, SLIP (b3) in the per-flag line summary (`raw_line_flag[3]` / `[7]` are lumped into
+"other" today; `PIN_ACAP_LINE_SLIP` / `PIN_ACAP_LINE_CLK` are in `pin_acap.h` now); after a CLK record
+the Y/C phase can change, so the 2a lane bit must follow `pin_acap_raw_phase` whenever it changes (not
+only once). Expect 3d = 0d / 0a and register 03 = 04.
 
 ## 13. Usage: `MarvinFpgaTool fw-acap-capture` (host side, 2026-12-18; not yet run on hardware)
 

@@ -145,12 +145,25 @@ clock input is on the LLC net; which coupling is not known) and only on the 500'
 coder-on SHORT/LOST records are a separate FPGA bug (the coder hold against the CDC FIFO).
 
 **What to do.**
-- **Keep it deterministic within a stream: clean the clock in the FPGA.** LLC is on pin 17 = CLK1,
-  a dedicated input of PLL1 (Cyclone: PLL1 takes CLK0 / CLK1; check in Quartus), which acap / araw
-  leave unused (fit report: 0 / 1 PLLs). Clocking the LLC domain
-  from PLL1 (x1, zero-delay mode) would not pass an extra or missing input edge (it becomes a small
-  phase step). Needs VCCA_PLL1 powered on the board (not checked) and a test that the PLL holds
-  through SAA7113 lock losses and source changes. Then measure as above: 0 slips is the target.
+- **Keep it deterministic within a stream: clean the clock in the FPGA. Built (HDL rev 4, 2026-12-18,
+  simulation only; hardware rerun pending):** acap / araw clock the LLC domain from PLL1 with LLC (pin
+  17 = CLK1, a dedicated PLL1 input; the fitter confirms it) as the reference, x1, compensated to the VPO
+  registers, phase 0 (VPO slack +5.2 / +8.0 ns at Tcy 35 ns). 27 MHz is inside the PLL's input range
+  (15.625-387 MHz), so the fallback (filtering LLC by oversampling) is not needed; it would not work
+  anyway: IFCLK (48 MHz) is far too slow to sample 27 MHz edges. aplay already runs PLL1 (on IFCLK, CLK0)
+  on the 700, so VCCA_PLL1 is powered on that board family. While the PLL is unlocked (LLC stopped:
+  SAA7113 reset) the LLC side is held in reset and the next record carries CLK (line flag b7); register
+  35 counts lock drops and restarts per stream (handoff/acap-image.md sections 2-4). Benches:
+  `raw_glitch` (an extra LLC edge every 20,000 periods and a missing one every 150,000 at the FPGA pin:
+  every record byte-exact), `raw_glitch_direct` (the old direct clock: 40 records differ),
+  `bt656_glitch` (no LONG line; direct: LONG lines), `raw_llcstop` / `_long` (LLC stopped 0.3 / 2 ms:
+  SHORT / TIMEOUT, then CLK, records exact again). On hardware: register 35 = 00 and 0 flips / 0 LONG
+  lines with the codec running on the 500 is the target.
+- **Slip guard in araw (rev 4, defence in depth):** per line, the lane with the sync tip (24 bytes in a
+  row below 0x30) must stay the one found first; a tip in the other lane on two lines in a row makes the
+  FPGA skip one byte (pairs Y/C again; after an extra edge the time base is exact again) and flag the
+  record SLIP (b3). Bench `raw_slipguard` (direct clock, glitches): 9 slips undone, every record after
+  each fix exact again. The host tracker below stays useful for the start phase.
 - **The start phase stays random**: our counter starts with the stream, the SAA7113's divider at
   its last CE reset. A test that could make it deterministic (image change): reset the pair counter
   on the first LLC edges after a CE release (LLC is 3-state during CE low) and see whether Y always

@@ -79,7 +79,12 @@ enum {
 
 /* line flags (header byte 6). Raw records: SHORT, LONG (more than raw_pairs pairs came before the
  * period's end: truncated), STRAY (b2: a word that is neither data nor a period start came through
- * the FPGA's clock-crossing FIFO, or data with no record open: a damaged word), TIMEOUT, LOST. */
+ * the FPGA's clock-crossing FIFO, or data with no record open: a damaged word), SLIP (b3, araw HDL rev
+ * 4: the slip guard skipped a byte to restore the Y/C pairing; the record and up to ~3 lines before
+ * it may have the bytes one position off), TIMEOUT, LOST. CLK (b7, HDL rev 4, both modes): the LLC
+ * clock (PLL) was lost and the FPGA's LLC side restarted before this record: a new time base (raw: the
+ * record counter goes on but the pairs are not contiguous with the previous record, and the Y/C pair
+ * phase may have changed). */
 enum {
     PIN_ACAP_LINE_SHORT = 0x01,
     PIN_ACAP_LINE_LONG = 0x02,
@@ -89,6 +94,8 @@ enum {
     PIN_ACAP_LINE_FVCHG = 0x10,
     PIN_ACAP_LINE_TIMEOUT = 0x20,
     PIN_ACAP_LINE_LOST = 0x40,
+    PIN_ACAP_LINE_SLIP = 0x08,   /* raw records (HDL rev 4) */
+    PIN_ACAP_LINE_CLK = 0x80,    /* HDL rev 4 */
 };
 
 /* raw-mode header byte 0, b2: the payload is coded (the FPGA's lossless line coder, below) */

@@ -45,7 +45,7 @@ bench() {
     if [ -n "$only" ] && [ "$only" != "$n" ]; then return; fi
     d="$here/out/acap_$n"; rm -rf "$d"; mkdir -p "$d"
     # shellcheck disable=SC2086
-    if ! (cd "$d" && "$IV" -g2001 -I"$here" $pargs -o tb.vvp "$here/tb_acap.v" "$a"/acap*.v "$c/afifo.v" \
+    if ! (cd "$d" && "$IV" -g2001 -I"$here" -DACAP_SIM $pargs -o tb.vvp "$here/tb_acap.v" "$here/acap_pll_model.v" "$a"/acap*.v "$c/afifo.v" \
             "$c/ac97_cap.v" "$c/pkt_in.v" "$c/rec_fifo.v" "$c/crc32_8.v" "$c/regs_common.v" "$c/i2c_slave.v" \
             "$c/fx2_model.v" > build.txt 2>&1); then
         cat "$d/build.txt"; result "$n (compile)" 1; return
@@ -100,6 +100,33 @@ SKIP  raw (no $U8)"; fi
 if [ -f "$U8" ]; then
     bench codec_reset "$RAW" "+stim=$S/raw.bin +mode=01 +run=6000 +codec_reset=1 $AUD" "--stim $S/raw.bin --raw $RAWC $AUDC"
     bench codec_reset_ungated "$RAW" "+stim=$S/raw.bin +mode=01 +run=6000 +codec_reset=2 $AUD" "--stim $S/raw.bin --raw $RAWC $AUDC"
+fi
+# 2c. araw: LLC glitches at the FPGA pin (an extra edge every 20000 periods, a missing one every
+# 150000: the 500's fault, docs/rawcap.md "Y/C order"); through PLL1 every record is byte-exact (no
+# slip). raw_glitch_direct: the same with the old direct LLC clock and no slip guard must slip (the
+# check must fail); raw_slipguard: direct clock, glitch edges only, with araw's slip guard: each slip
+# is undone within a few records (SLIP flag) and the records match again at the same offset
+if [ -f "$U8" ]; then
+    bench raw_glitch "$RAW" "+stim=$S/raw.bin +mode=01 +run=6000 +llc_glitch=20000 +llc_miss=150000 $AUD" \
+        "--stim $S/raw.bin --raw $RAWC $AUDC"
+    if [ -z "$only" ] || [ "$only" = raw_glitch_direct ]; then
+        d="$here/out/acap_raw_glitch_direct"; summary0="$summary"; fail0=$fail
+        bench raw_glitch_direct "$RAW -Ptb_acap.LLC_PLL=0 -Ptb_acap.SLIP_GUARD=0" "+stim=$S/raw.bin +mode=01 +run=3000 +llc_glitch=20000 $AUD" \
+            "--stim $S/raw.bin --raw $RAWC $AUDC" > /dev/null
+        summary="$summary0"; fail=$fail0
+        if grep -q "differs from the stimulus" "$d/check.txt" 2>/dev/null; then
+            echo "== raw_glitch_direct: slips as expected ($(grep -c "differs from the stimulus" "$d/check.txt") records differ)"
+            result "raw_glitch_direct (direct LLC slips: expected)" 0
+        else result "raw_glitch_direct (direct LLC did not slip)" 1; fi
+    fi
+    bench raw_slipguard "$RAW -Ptb_acap.LLC_PLL=0" "+stim=$S/raw.bin +mode=01 +run=6000 +llc_glitch=20000 $AUD" \
+        "--stim $S/raw.bin --raw $RAWC --slip-guard $AUDC"
+    # LLC stops for 300 us (SAA7113 reset): PLL unlocked, LLC side held, restart with CLK (line flag b7)
+    bench raw_llcstop "$RAW" "+stim=$S/raw.bin +mode=01 +run=6000 +llc_stop_at=2000 +llc_stop=300 $AUD" \
+        "--stim $S/raw.bin --raw $RAWC --llc-stop $AUDC"
+    # ... for 2 ms (longer than the record TIMEOUT)
+    bench raw_llcstop_long "$RAW" "+stim=$S/raw.bin +mode=01 +run=7000 +llc_stop_at=2000 +llc_stop=2000 $AUD" \
+        "--stim $S/raw.bin --raw $RAWC --llc-stop $AUDC"
 fi
 if [ "${1:-}" = "quick" ]; then echo "$summary"; [ $fail -eq 0 ] && echo "SIM PASS" || echo "SIM FAIL"; exit $fail; fi
 
@@ -171,6 +198,19 @@ if [ -f "$AVI" ]; then
     [ -f "$S/bt656_1.bin" ] || python3 "$here/gen_acap_stim.py" bt656 "$AVI" 40 1 "$S/bt656_1.bin"
     bench bt656_30_synth "-Ptb_acap.IFCLK_MHZ=30 -Ptb_acap.HOST_CYC=300" "+stim=$S/bt656_1.bin +run=50000 $AUD" \
         "--stim $S/bt656_1.bin --synth $AUDC"
+    # BT.656 with LLC glitches through PLL1: no LONG lines (the direct clock: LONG lines, see below)
+    bench bt656_glitch "" "+stim=$S/bt656_1.bin +run=25000 +llc_glitch=15000 +llc_miss=120000 $AUD" \
+        "--stim $S/bt656_1.bin $AUDC"
+    if [ -z "$only" ] || [ "$only" = bt656_glitch_direct ]; then
+        d="$here/out/acap_bt656_glitch_direct"; summary0="$summary"; fail0=$fail
+        bench bt656_glitch_direct "-Ptb_acap.LLC_PLL=0" "+stim=$S/bt656_1.bin +run=25000 +llc_glitch=15000 $AUD" \
+            "--stim $S/bt656_1.bin $AUDC" > /dev/null
+        summary="$summary0"; fail=$fail0
+        if grep -q "line flags 02, expected 00" "$d/check.txt" 2>/dev/null; then
+            echo "== bt656_glitch_direct: LONG lines as expected"
+            result "bt656_glitch_direct (direct LLC gives LONG lines: expected)" 0
+        else result "bt656_glitch_direct (direct LLC gave no LONG line)" 1; fi
+    fi
 else summary="$summary
 SKIP  bt656 (no $AVI)"; fi
 # 6. acap: generator NTSC (858 pairs per line), restart mid-stream (two sessions)

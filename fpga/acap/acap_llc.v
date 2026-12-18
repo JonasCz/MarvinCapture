@@ -8,7 +8,7 @@
 //                  timer: no EAV), b4 FSTART (F changed), b5 RESYNC (first EAV after synthetic
 //                  lines), b6 line number known, b7 RAW. BT.656: one parameter follows: the line
 //                  number (b10:0). Raw: no parameter; b2 then means "data of the previous period
-//                  lost" (LOST).
+//                  lost" (LOST), b3 "the slip guard skipped a byte in the previous period" (SLIP).
 //           2 END  (BT.656) the flags of the period that ends: b2 NOEAV, b3 PROT, b4 FVCHG, b6 LOST
 //
 // BT.656: a period starts at an EAV, or after line_pairs + 32 pairs without one (synthetic line);
@@ -18,13 +18,24 @@
 // out in the cycles without data. Data is written only while the FIFO has room for 8 more words;
 // when data finds no room the period's data ends (LOST), and data starts again only in a period that
 // begins with the FIFO below a quarter.
+//
+// Slip guard (SLIP = 1, araw; raw mode with both bytes; defence in depth behind the PLL, acap.v): the
+// sync tip (24 bytes in a row below 0x30 in one lane of the pair: Y; chroma alternates around 0x80 and
+// never stays low that long) fixes which lane is Y. A tip in the other lane on two lines in a row means
+// the pairing slipped by a byte (an extra or missing LLC edge): the next first byte of a pair (not a
+// period's first) is skipped, so the pairs are Y/C as before (after an extra edge the time base is
+// exact again; after a missing one it is one pair short); the BND after the period carries SLIP (b3:
+// raw line flag b3 of that record). The lane found first is kept; which lane is Y stays the host's
+// business (register 2a b3).
 module acap_llc #(
     parameter integer CDC_AW  = 8,
     parameter integer HAS_656 = 1,         // 0: raw only (araw): the BT.656 parser synthesises away
-    parameter integer HAS_GEN = 1
+    parameter integer HAS_GEN = 1,
+    parameter integer SLIP    = 0          // the raw slip guard (araw)
 ) (
     input  wire        clk,
-    input  wire        arst,           // async: streams off
+    input  wire        arst,           // async: streams off, or the LLC clock (PLL) not locked
+    input  wire        arst0,          // async: streams off (clears fmax at the stream start only)
     input  wire [7:0]  vpo,            // from the IOE input register
     input  wire        m_raw,          // quasi-static (synchronised here)
     input  wire        m_test,
@@ -68,7 +79,8 @@ module acap_llc #(
     wire [7:0] b_in = test ? gq : vpo;
 
     reg [8:0] bc;                           // byte counter: bc[0] = byte of the pair
-    always @(posedge clk) if (rst) bc <= 9'd0; else bc <= bc + 9'd1;
+    wire      g_skip;                       // slip guard: drop this byte (bc stays: the next one takes its place)
+    always @(posedge clk) if (rst) bc <= 9'd0; else if (!g_skip) bc <= bc + 9'd1;
     // "LLC running" (register 30 b3): a free-running divider, not reset with the streams (bc is held
     // in reset while streams are off, so the bit read 0 then; hardware 2026-12-18). LLC / 8: each
     // level lasts 148 ns, long enough for the 2-FF synchroniser at 48 MHz.
@@ -78,10 +90,13 @@ module acap_llc #(
 
     // diagnostics (hardware 2026-12-18: LOST / SHORT records with the coder on; in simulation the
     // FIFO never holds more than ~35 of 256 words at 48 MHz IFCLK): cleared in the last reset cycle
+    reg [1:0] rs0;
+    always @(posedge clk or posedge arst0)
+        if (arst0) rs0 <= 2'b11; else rs0 <= {rs0[0], 1'b0};
     reg rs_d;
     always @(posedge clk) begin
-        rs_d <= rs[1];
-        if (rs_d && !rs[1]) fmax <= 8'd0;
+        rs_d <= rs0[1];
+        if (rs_d && !rs0[1]) fmax <= 8'd0;
         else if (!rs[1] && (w_used[CDC_AW:8] != 0 ? 8'hff : w_used[7:0]) > fmax)
             fmax <= w_used[CDC_AW:8] != 0 ? 8'hff : w_used[7:0];
     end
@@ -123,6 +138,7 @@ module acap_llc #(
     // raw
     reg [9:0]  rcnt;                        // pair in the period
     reg        r_have, r_lost, r_bnd, r_plost;  // r_bnd: a BND that could not go out at once
+    reg        r_slip, r_pslip;             // slip guard: a byte skipped in this / the previous period
     reg [7:0]  r_b;
     wire       r_first = !bc[0] && rcnt == 10'd0;   // first byte of a period's first pair
 
@@ -149,7 +165,7 @@ module acap_llc #(
         c_push = 1'b0; c_word = 18'd0;
         if (raw) begin
             if (r_first || r_bnd) begin
-                c_push = 1'b1; c_word = {2'b10, 8'd1, 1'b1, 4'd0, r_first ? r_lost : r_plost, 2'b00};
+                c_push = 1'b1; c_word = {2'b10, 8'd1, 1'b1, 3'd0, r_first ? r_slip : r_pslip, r_first ? r_lost : r_plost, 2'b00};
             end
         end else case (q)
         Q_FL:  if (pf_have) begin c_push = 1'b1; c_word = {2'b01, 8'h00, pf_b}; end
@@ -179,7 +195,7 @@ module acap_llc #(
             e_f <= 1'b0; e_v <= 1'b0; e_prot <= 1'b0; had_sav <= 1'b1; skipping <= 1'b0;
             l_prot <= 1'b0; l_fvc <= 1'b0; l_lost <= 1'b0; l_noeav <= 1'b0;
             pf_have <= 1'b0; pt <= 11'd0; q <= Q_IDLE;
-            rcnt <= 10'd0; r_have <= 1'b0; r_lost <= 1'b0; r_bnd <= 1'b0;
+            rcnt <= 10'd0; r_have <= 1'b0; r_lost <= 1'b0; r_bnd <= 1'b0; r_slip <= 1'b0;
         end else if (!raw) begin
             // ---------------- BT.656
             h0 <= b_in; h1 <= h0; h2 <= h1; h3 <= h2; h4 <= h3;
@@ -256,17 +272,48 @@ module acap_llc #(
             if (bc[0]) rcnt <= (rcnt == rp2 - 10'd1) ? 10'd0 : rcnt + 10'd1;
             if (r_first) begin
                 // a period starts; its BND goes out in this (data-free) cycle
-                if (!c_go) begin r_bnd <= 1'b1; r_plost <= r_lost; end
+                if (!c_go) begin r_bnd <= 1'b1; r_plost <= r_lost; r_pslip <= r_slip; end
+                r_slip <= g_skip;
                 r_lost <= r_lost && !below_q;        // after a loss, data again once the FIFO drained
             end else if (r_bnd && c_go)
                 r_bnd <= 1'b0;
             if (d_fail) r_lost <= 1'b1;
+            if (g_skip) r_slip <= 1'b1;
             if (d_push) r_have <= 1'b0;
             else if (r_keep && !(deci ? r_have : bc[0])) begin r_have <= 1'b1; r_b <= b_in; end
         end
     end
 
+    // ------------------------------------------------------------ slip guard (raw, both bytes)
+    generate if (SLIP != 0) begin : g_slip
+        reg [4:0] run0, run1;               // bytes in a row below 0x30, lane bc[0] = 0 / 1
+        reg       yk, yl, pend, skp;        // Y lane known, Y lane, one tip seen in the other lane, skip due
+        wire      low  = b_in[7:4] < 4'd3;
+        wire [4:0] run = bc[0] ? run1 : run0;
+        wire      tip  = low && run == 5'd23;          // the 24th low byte in a row in this lane
+        assign g_skip = skp && !bc[0] && rcnt != 10'd0;
+        always @(posedge clk) begin
+            if (rst || !raw || deci) begin
+                run0 <= 5'd0; run1 <= 5'd0; yk <= 1'b0; pend <= 1'b0; skp <= 1'b0;
+            end else begin
+                if (!g_skip) begin
+                    if (!bc[0]) run0 <= low ? (run0 == 5'd31 ? run0 : run0 + 5'd1) : 5'd0;
+                    else        run1 <= low ? (run1 == 5'd31 ? run1 : run1 + 5'd1) : 5'd0;
+                end
+                if (g_skip) skp <= 1'b0;
+                else if (tip) begin
+                    if (!yk) begin yk <= 1'b1; yl <= bc[0]; end
+                    else if (bc[0] == yl) pend <= 1'b0;
+                    else if (pend) begin pend <= 1'b0; skp <= 1'b1; run0 <= 5'd0; run1 <= 5'd0; end
+                    else pend <= 1'b1;
+                end
+            end
+        end
+    end else begin : g_noslip
+        assign g_skip = 1'b0;
+    end endgenerate
+
     // synthesis translate_off
-    initial begin rs = 2'b11; q = 0; bc = 0; lc = 0; fmax = 0; rs_d = 1; end
+    initial begin rs = 2'b11; rs0 = 2'b11; q = 0; bc = 0; lc = 0; fmax = 0; rs_d = 1; end
     // synthesis translate_on
 endmodule

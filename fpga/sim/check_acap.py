@@ -4,7 +4,7 @@ format version 2 (one record per line period, with that period's audio).
 
 usage: check_acap.py DIR [--stim FILE | --gen pal|ntsc] [--audio FILE] [--raw] [--deci] [--keep2]
                      [--line N] [--lpairs N] [--rawp N] [--inv N] [--expect-vdrop] [--faults] [--synth]
-                     [--decoded FILE [--expect-coded N]] [--design N]
+                     [--decoded FILE [--expect-coded N]] [--design N] [--llc-stop] [--slip-guard]
   DIR holds packets.txt and tb.txt. The stimulus is the VPO byte file (BT.656 or raw), or the
   internal generator's raster (--gen) recomputed here.
 
@@ -18,6 +18,13 @@ invalid-slot flags, and each record's samples belong to its period (index vs per
 +-2 samples). Coded raw records (byte 0 b2, the line coder): their payload is taken from --decoded
 (test_pin_acap --raw-out: the host decoder's output, "rec flags hex" per raw record, "N" between
 sessions) and must equal the stimulus like an uncoded one; --expect-coded N: at least N coded.
+--llc-stop (raw): LLC stopped during the stream (tb +llc_stop_at): the first record after the LLC
+side's restart carries line flag b7 CLK (at least one required) and is anchored in the stimulus anew;
+the record the stop cut (SHORT or TIMEOUT) is not compared. Without it, CLK is an error.
+--slip-guard (raw, LLC clocked directly with glitch edges): every record that differs from the
+stimulus must be followed within 6 records by one with line flag b3 SLIP (the slip guard skipped a
+byte), after which the records match again at the same offset; at least one SLIP. Without it, SLIP
+is an error.
 Exit 0 = pass.
 """
 import sys, zlib, collections
@@ -307,12 +314,31 @@ def read_decoded(path):
     return sess
 
 
-def check_raw(recs, stim, deci, keep2, rawp, stats, dec=None):
+def check_raw(recs, stim, deci, keep2, rawp, stats, dec=None, llc_stop=False, slip_guard=False):
     off = None
+    last_b = 0
+    bad = []                                  # slip guard: differing records not yet resolved
     for k, r in enumerate(recs):
+        if r['raw'] and r['lfl'] & 0x08:
+            stats['slip_fixed'] += 1
+            if not slip_guard:
+                err('raw record %d (counter %d): SLIP without glitches' % (k, r['w12']))
+            for q in bad:
+                if k - q > 6:
+                    err('raw record %d differs, the SLIP came %d records later' % (q, k - q))
+            stats['slip_records'] += len(bad)
+            bad = []
         if not r['raw']:
             err('record %d without RAW' % k); continue
         cnt = r['w12']
+        if r['lfl'] & 0x80:
+            stats['clk_restart'] += 1
+            if not llc_stop:
+                err('raw record %d (counter %d): CLK (LLC side restarted) without an LLC stop' % (k, cnt))
+            off = None                        # a new LLC time base: anchor again
+        cut = llc_stop and r['lfl'] & 0x21 and off is not None
+        if cut:
+            stats['raw_cut'] += 1
         stats['raw_records'] += 1
         if r['drops']:
             stats['records_dropped'] += r['drops']
@@ -336,18 +362,27 @@ def check_raw(recs, stim, deci, keep2, rawp, stats, dec=None):
             err('raw record %d: %d bytes' % (k, len(data))); continue
         if off is None:
             sel = (lambda o: bytes(stim[o + 2 * i + keep2] for i in range(64))) if deci else (lambda o: stim[o:o + 64])
-            c = [o for o in range(0, min(len(stim) - 4 * len(data), 300000)) if sel(o) == data[:64]]
+            c = [o for o in range(last_b, min(len(stim) - 4 * len(data), last_b + 300000)) if sel(o) == data[:64]]
             if not c:
-                err('first raw record not found in the stimulus'); return
+                err('raw record %d (counter %d) not found in the stimulus' % (k, cnt)); return
             off = c[0] - 2 * rawp * cnt
-            stats['raw_offset'] = off
+            stats.setdefault('raw_offset', off)
         b = off + 2 * rawp * cnt
+        last_b = b
         exp = bytes(stim[b + 2 * i + keep2] for i in range(rawp)) if deci else stim[b:b + 2 * rawp]
-        if r['lfl'] & 0x40:
+        if cut:
+            pass                              # cut by the LLC stop: padded / truncated, not compared
+        elif r['lfl'] & 0x40:
             stats['raw_lost'] += 1
         elif data != exp:
-            err('raw record %d (counter %d) differs from the stimulus' % (k, cnt))
+            if slip_guard and not r['lfl'] & 0x08:
+                bad.append(k)
+            elif not slip_guard:
+                err('raw record %d (counter %d) differs from the stimulus' % (k, cnt))
         r['pstart'] = b
+    for q in bad:
+        if len(recs) - q > 6:
+            err('raw record %d differs from the stimulus (no SLIP after it)' % q)
 
 
 def check_audio(recs, aud, inv, stats):
@@ -364,8 +399,10 @@ def check_audio(recs, aud, inv, stats):
     for k, r in enumerate(recs):
         if r['nrdy']:
             err('record %d: codec not ready' % k)
-        if r['sovf']:
-            err('record %d: sample overflow' % k)
+        if r['sovf'] and not ('--llc-stop' in sys.argv and r['lfl'] & 0x21):
+            err('record %d: sample overflow' % k)   # (the record an LLC stop cut: the codec model ran on)
+        if r['lfl'] & 0x80 and r['raw']:
+            fit = None                        # a new LLC time base (LLC stopped, the codec model ran on)
         if nxt is not None:
             gap = (r['first'] - nxt) & 0xffff
             if gap:
@@ -436,7 +473,8 @@ def main():
         stats['records'] += len(recs)
         tot_drops += sum(r['drops'] for r in recs)
         if raw:
-            check_raw(recs, stim, deci, keep2, rawp, stats, decs[sn] if decs and sn < len(decs) else None)
+            check_raw(recs, stim, deci, keep2, rawp, stats, decs[sn] if decs and sn < len(decs) else None,
+                      '--llc-stop' in sys.argv, '--slip-guard' in sys.argv)
         elif any(r['raw'] == 0 and r['coded'] for r in recs):
             err('CODED flag outside raw mode')
         elif stim:
@@ -446,6 +484,10 @@ def main():
         check_audio(recs, aud, inv, stats)
     if '--expect-vdrop' in sys.argv and stats['vdrop'] == 0:
         err('expected VDROP stubs (host stall) but saw none')
+    if '--slip-guard' in sys.argv and stats['slip_fixed'] == 0:
+        err('expected a record with SLIP (slip guard) but saw none')
+    if '--llc-stop' in sys.argv and stats['clk_restart'] == 0:
+        err('expected a record with CLK (LLC side restarted) but saw none')
     if '--synth' in sys.argv and stats['synth'] == 0:
         err('expected synthetic lines but saw none')
     if not raw and len(sess) == 1 and stats['records_dropped'] != stats['pkt_drops']:

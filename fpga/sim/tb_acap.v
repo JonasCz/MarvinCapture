@@ -13,6 +13,13 @@
 //           +ctrace      the coder's per-sample values into ctrace.txt (lane x p k z)
 //           +coder_at=US register 2a = +coder only after US of streaming (the host's start: coder
 //                        off until it knows the Y / C phase)
+//           +llc_glitch=N an extra LLC edge at the FPGA pin (a 3 ns pulse in the low phase) every N
+//                        LLC periods (the 500's glitch, docs/rawcap.md "Y/C order"); the SAA7113 side
+//                        (the VPO stimulus) does not see it
+//           +llc_miss=N  one LLC rising edge missing at the FPGA pin every N periods
+//           +llc_stop_at=US +llc_stop=US  LLC stops (low) for US after US of streaming (SAA7113 reset)
+// LLC_PLL (parameter): the image's LLC clock through PLL1 (1, acap_pll_model.v) or direct (0);
+// SLIP_GUARD: araw's raw slip guard (acap_llc.v) built (1) or not.
 // Writes packets.txt (fx2_model) and tb.txt (LLCSTART, codec frame counts, registers at the end).
 `timescale 1ns/1ps
 module tb_acap;
@@ -22,6 +29,7 @@ module tb_acap;
     // HAS_GEN=0: raw + line coder); line-coder build options as the images have them
     parameter integer DESIGN = 2, HAS_656 = 1, HAS_GEN = 1, HAS_RAW = 0;
     parameter integer CODER_2D = 1, CODER_CSETS = 3, CODER_DECI = 0;
+    parameter integer LLC_PLL = 1, SLIP_GUARD = 1;
     localparam T = 1250;                     // quarter of a 200 kHz I2C bit
     localparam real IFH = 500.0 / IFCLK_MHZ;
     reg ifclk = 0, llc = 0, bclk_osc = 0;
@@ -37,9 +45,28 @@ module tb_acap;
         if (!$value$plusargs("llc_seed=%d", llc_seed)) llc_seed = 1;
         llc_half = 18.5185 * (1.0 + llc_ppm / 1000000.0);
     end
+    reg llc_stopped = 0;
     always begin
         if (llc_jit != 0) #(llc_half + ($random(llc_seed) % (llc_jit + 1)) / 1000.0); else #(llc_half);
+        if (llc_stopped && !llc) wait (!llc_stopped);
         llc = ~llc;
+    end
+    // the FPGA's LLC pin: the SAA7113's LLC plus injected glitch edges / minus suppressed edges
+    integer llc_glitch = 0, llc_miss = 0, n_glitch = 0, n_miss = 0, lp_cnt = 0;
+    reg gl = 0, sup = 0;
+    wire llc_pin = (llc && !sup) || gl;
+    initial begin
+        if (!$value$plusargs("llc_glitch=%d", llc_glitch)) llc_glitch = 0;
+        if (!$value$plusargs("llc_miss=%d", llc_miss)) llc_miss = 0;
+    end
+    always @(negedge llc) begin
+        lp_cnt = lp_cnt + 1;
+        sup = 0;
+        if (llc_miss != 0 && lp_cnt % llc_miss == llc_miss / 2) begin sup = 1; n_miss = n_miss + 1; end
+        if (llc_glitch != 0 && lp_cnt % llc_glitch == 0) begin
+            #(llc_half / 2.0 + (lp_cnt % 7)) gl = 1;  // somewhere in the low phase
+            #3 gl = 0; n_glitch = n_glitch + 1;
+        end
     end
     always #40.6901 bclk_osc = ~bclk_osc;    // 562.5 LLC per 256 BIT_CLK, as on the board
 
@@ -70,8 +97,8 @@ module tb_acap;
 
     acap #(.IFCLK_HZ(IFCLK_MHZ * 1000000), .DESIGN(DESIGN), .HAS_656(HAS_656), .HAS_GEN(HAS_GEN),
            .HAS_RAW(HAS_RAW), .CODER_2D(CODER_2D),
-           .CODER_CSETS(CODER_CSETS), .CODER_DECI(CODER_DECI)) dut (
-        .ifclk(ifclk), .llc(llc), .ac_bitclk(bclk), .fd(fd), .slrd(slrd), .slwr(slwr), .sloe(sloe),
+           .CODER_CSETS(CODER_CSETS), .CODER_DECI(CODER_DECI), .LLC_PLL(LLC_PLL), .SLIP_GUARD(SLIP_GUARD)) dut (
+        .ifclk(ifclk), .llc(llc_pin), .ac_bitclk(bclk), .fd(fd), .slrd(slrd), .slwr(slwr), .sloe(sloe),
         .fifoadr(fifoadr), .pktend(pktend), .flaga(flaga), .flagb(flagb), .flagc(flagc), .flagd(flagd),
         .fx2_pa3(pa3), .vpo(vpo), .ac_sdata_out(sdo), .ac_sdata_in(sdi), .ac_sync(sync),
         .i2c_scl(m_scl), .i2c_sda(sda));
@@ -91,7 +118,7 @@ module tb_acap;
         if (sf != 0 && !s_eof) begin
             c = $fgetc(sf);
             if (c < 0) begin s_eof = 1; vpo <= 8'h80; end
-            else begin vpo <= c; sk = sk + 1; end
+            else begin vpo <= #10 c; sk = sk + 1; end   // 10 ns after LLC (SAA7113 tPD 4-22 ns)
         end
     end
     // stimulus byte index seen by the LLC side when its reset releases (vpo_r holds byte sk - 2)
@@ -158,7 +185,7 @@ module tb_acap;
     reg [8*256-1:0] stimname, audname;
     integer creset = 0;                      // +codec_reset=1 (gated, the host's sequence) / 2 (gate open)
     integer mode = 0, line = 1440, seg = -1, chunk = -1, run_us = 50000, stall_at = -1,
-            stall_us = 0, restart = -1;
+            stall_us = 0, restart = -1, llc_stop_at = -1, llc_stop = 0;
 
     task rd16(input [7:0] r, input [8*8-1:0] name);
         begin i2c_read(r, 2); $fwrite(fh, "REG %0s %0d\n", name, {rbuf[1], rbuf[0]}); end
@@ -182,10 +209,12 @@ module tb_acap;
         if (!$value$plusargs("coder_at=%d", coder_at)) coder_at = -1;
         if ($test$plusargs("ctrace")) ctf = $fopen("ctrace.txt", "w");
         if (!$value$plusargs("codec_reset=%d", creset)) creset = 0;
+        if (!$value$plusargs("llc_stop_at=%d", llc_stop_at)) llc_stop_at = -1;
+        if (!$value$plusargs("llc_stop=%d", llc_stop)) llc_stop = 0;
         #200000;
         i2c_read(8'h00, 4);
         $display("  id: %02x %02x %02x %02x", rbuf[0], rbuf[1], rbuf[2], rbuf[3]);
-        if (rbuf[0] != 8'h4d || rbuf[1] != DESIGN || rbuf[2] != 8'h01 || rbuf[3] != 8'h03) begin $display("ERROR identity registers"); fails = fails + 1; end
+        if (rbuf[0] != 8'h4d || rbuf[1] != DESIGN || rbuf[2] != 8'h01 || rbuf[3] != 8'h04) begin $display("ERROR identity registers"); fails = fails + 1; end
         i2c_read(8'h20, 12);
         $display("  defaults 20-2b: %02x %02x%02x %02x%02x %02x%02x %02x%02x %02x %02x %02x", rbuf[0], rbuf[2], rbuf[1],
                  rbuf[4], rbuf[3], rbuf[6], rbuf[5], rbuf[8], rbuf[7], rbuf[9], rbuf[10], rbuf[11]);
@@ -238,6 +267,12 @@ module tb_acap;
             #(stall_us * 1000);
             stall = 0;
             #((run_us - stall_at - stall_us) * 1000);
+        end else if (llc_stop_at >= 0) begin
+            #(llc_stop_at * 1000);
+            llc_stopped = 1; $fwrite(fh, "LLCSTOP %0t\n", $time);
+            #(llc_stop * 1000);
+            llc_stopped = 0; $fwrite(fh, "LLCRUN %0t\n", $time);
+            #((run_us - llc_stop_at - llc_stop) * 1000);
         end else if (coder_at >= 0) begin
             #(coder_at * 1000);
             wr1(8'h2a, coder); $fwrite(fh, "CODER %0t\n", $time);
@@ -253,6 +288,11 @@ module tb_acap;
         wr1(8'h04, 8'h00);
         pa3 = 0;
         #500000;
+        i2c_read(8'h35, 1); $fwrite(fh, "REG pll %0d\n", rbuf[0]);
+        $display("  register 35 (PLL): %0d LLC-side restarts, %0d lock drops; LLC pin: %0d glitch edges, %0d missing edges",
+                 rbuf[0] >> 4, rbuf[0] & 15, n_glitch, n_miss);
+        if (LLC_PLL != 0 && llc_stop_at < 0 && rbuf[0] != 0) begin $display("ERROR PLL lock lost (register 35 = %02x)", rbuf[0]); fails = fails + 1; end
+        if (LLC_PLL != 0 && llc_stop_at >= 0 && (rbuf[0] >> 4) == 0) begin $display("ERROR no LLC-side restart after the LLC stop"); fails = fails + 1; end
         i2c_read(8'h10, 4); $fwrite(fh, "REG drops %0d\n", {rbuf[3], rbuf[2], rbuf[1], rbuf[0]});
         i2c_read(8'h0c, 4); $fwrite(fh, "REG packets %0d\n", {rbuf[3], rbuf[2], rbuf[1], rbuf[0]});
         $fwrite(fh, "CODEC %0d\n", cframes);

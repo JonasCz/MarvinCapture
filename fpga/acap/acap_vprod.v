@@ -44,6 +44,9 @@ module acap_vprod #(
     input  wire [15:0] smp_r,
     input  wire        smp_ok,
     input  wire        smp_rdy,
+    // the LLC side was restarted inside the stream (PLL lock regained, acap.v): the next record opened
+    // gets line flag b7 CLK (its period starts a new LLC time base; raw: a new pair phase too)
+    input  wire        restart,
     // record producer port (rec_fifo PATCH)
     output reg         p_start,
     output reg  [12:0] p_len,
@@ -106,6 +109,7 @@ module acap_vprod #(
     reg [1:0]  sk;
     reg [15:0] tmo;
     reg        stray;                      // raw: a data word arrived with no record open (b2 of the next)
+    reg        rsp;                        // a restart waits for the next record (b7 CLK)
 
     wire [11:0] pbytes  = raw ? (deci ? {2'b00, raw_pairs} : {1'b0, raw_pairs, 1'b0}) : {1'b0, line_len};
     wire        win_ok  = arg[6] && (!arg[1] || win_flags[0]) && (lno >= win_first) && (lno <= win_last) &&
@@ -188,8 +192,10 @@ module acap_vprod #(
         end
 
         if (clr) begin
-            st <= S_IDLE; rcnt <= 16'd0; fcnt <= 5'd31; stray <= 1'b0;
-        end else case (st)
+            st <= S_IDLE; rcnt <= 16'd0; fcnt <= 5'd31; stray <= 1'b0; rsp <= 1'b0;
+        end else begin
+        if (restart) rsp <= 1'b1;
+        case (st)
         S_IDLE:                             // no record open: wait for a BND
             if (!w_bnd && !f_empty && raw) stray <= 1'b1;   // raw: never (BND, data ... BND)
             else if (w_bnd) begin
@@ -216,8 +222,8 @@ module acap_vprod #(
         S_STUB:                             // p_start is out: p_ok answers it
             if (p_ok) begin
                 s_open <= 1'b1; s_pay <= pay;
-                dcnt <= 12'd0; n <= 3'd0; sovf <= 1'b0; s_nrdy <= 1'b0; s_inv <= 1'b0; lfl <= {5'd0, stray, 2'b00};
-                stray <= 1'b0;
+                dcnt <= 12'd0; n <= 3'd0; sovf <= 1'b0; s_nrdy <= 1'b0; s_inv <= 1'b0; lfl <= {rsp, 4'd0, stray, 2'b00};
+                stray <= 1'b0; if (!restart) rsp <= 1'b0;
                 first <= sidx + {15'd0, swr};   // a sample still being written belongs to the old record
                 tmo <= 16'd0; st <= S_OPEN;
             end else
@@ -236,8 +242,9 @@ module acap_vprod #(
                 lfl <= lfl | w_arg;
             end else if (w_bnd) begin
                 // the period ends: pad, then the header and the commit
-                if (pay && dcnt != P && !(lfl[6] || (raw && w_arg[2]))) lfl <= lfl | 8'h01;   // SHORT
-                if (raw && w_arg[2]) lfl <= lfl | 8'h40;                                        // LOST
+                // SHORT (b0), raw: LOST (b6) and SLIP (b3: the LLC side's slip guard skipped a byte)
+                lfl <= lfl | {1'b0, raw && w_arg[2], 2'b00, raw && w_arg[3], 2'b00,
+                              pay && dcnt != P && !(lfl[6] || (raw && w_arg[2]))};
                 st <= S_PAD;
             end else if (!f_empty) begin
                 tmo <= 16'd0;               // stray word: a parameter (BT.656), anything but data and
@@ -267,6 +274,7 @@ module acap_vprod #(
             end
         default: st <= S_IDLE;
         endcase
+        end
     end
 
     // synthesis translate_off
