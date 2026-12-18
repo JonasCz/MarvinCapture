@@ -1,0 +1,74 @@
+/*
+ * MarvinCapture FX2 firmware - start-up and main loop.
+ * Copyright (C) 2026 Jonas Cz.  SPDX-License-Identifier: AGPL-3.0-or-later
+ *
+ * RAM-loaded by the host over the core's 0xA0 loader (CPUCS = 1, write,
+ * CPUCS = 0). On the 500/510/700/710 it takes over a running, enumerated
+ * device without re-enumerating: same descriptors, ports inherited untouched
+ * (PD6 = nCONFIG must not glitch, the FPGA keeps its configuration).
+ * Entry: _fw_main, called by the sdcc start-up (startup.asm vectors).
+ */
+#include "fw.h"
+
+#if BOARD_COLD_INIT
+/* Deluxe: the FX2 boots blank, nothing is inherited; the vendor TD_Init's
+ * port set-up (fx2-deluxe-firmware.md section 3), nCONFIG held low until the
+ * host loads the FPGA. */
+static void board_cold_init(void)
+{
+    PA3 = 1;
+    PD0 = 0;
+    PD1 = 0;
+    IFCONFIG = BOARD_IFCONFIG_BOOT; SYNCDELAY;
+    PORTACFG = BOARD_PORTACFG; SYNCDELAY;
+    PORTCCFG = BOARD_PORTCCFG; SYNCDELAY;
+    PORTECFG = BOARD_PORTECFG; SYNCDELAY;
+    OEA = BOARD_OEA;
+    OEB = 0;
+    OEC = BOARD_OEC;
+    OED = BOARD_OED;
+    IOE = 0;
+    OEE = BOARD_OEE;
+    SCON1 = 0x20;
+    PD0 = 1;
+    PD1 = 1;
+    PD6 = 1;
+    PD5 = 1;
+    PD4 = 0;
+    PD3 = 1;
+    PD2 = 0;
+}
+#endif
+
+void fw_main(void)
+{
+    EA = 0;
+    /* 48 MHz CPU clock, as the vendor (CPUCS bits 4:3 = 10; TRM 15.4). */
+    CPUCS = (uint8_t)((CPUCS & (uint8_t)~bmCLKSPD) | bmCLKSPD48); SYNCDELAY;
+    REVCTL = 0x03; SYNCDELAY; /* DYN_OUT | ENH_PKT, vendor value */
+    AUTOPTRSETUP = 0x07;
+#if BOARD_COLD_INIT
+    board_cold_init();
+#endif
+#if VARIANT_FULL && I2C_START_400K
+    I2CTL = bm400KHZ;
+#endif
+    ep1_start();
+    usb_start();   /* endpoint set-up, FIFORESET, USB interrupts (+ re-enumeration) */
+    EA = 1;
+
+    for (;;) {
+        usb_poll();
+        ep1_poll();
+#if VARIANT_FULL
+        fpga_poll();
+#endif
+#if BOARD_PWR_SENSE
+        /* no external power -> leave the bus, as the vendor does (PC6, guess) */
+        if (PWR_SENSE())
+            USBCS &= (uint8_t)~0x08;
+        else
+            USBCS |= 0x08;
+#endif
+    }
+}

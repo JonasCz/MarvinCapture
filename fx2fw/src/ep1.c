@@ -1,0 +1,260 @@
+/*
+ * MarvinCapture FX2 firmware - EP1 command channel (our own protocol, fx2fw_proto.h).
+ * Copyright (C) 2026 Jonas Cz.  SPDX-License-Identifier: AGPL-3.0-or-later
+ *
+ * Polled from the main loop. One request per EP1 OUT packet, exactly one reply
+ * per request on EP1 IN. A new request is not taken while the previous reply
+ * still waits for the host.
+ */
+#include "fw.h"
+
+static __xdata uint8_t req[FX2FW_MAX_PKT];
+static __xdata uint8_t rep[FX2FW_MAX_PKT];
+static __data uint8_t rep_len;
+static __data uint8_t rep_pending;
+
+void ep1_start(void)
+{
+    EP1OUTCFG = 0xA0; SYNCDELAY; /* bulk, valid (vendor value) */
+    EP1INCFG = 0xA0; SYNCDELAY;
+    /* Discard whatever the vendor firmware left in EP1 OUT and re-arm. A reply
+     * it left armed in EP1 IN cannot be withdrawn: the host skips it by tag. */
+    EP1OUTBC = 0; SYNCDELAY;
+    rep_pending = 0;
+}
+
+#if VARIANT_FULL
+static uint8_t port_get(uint8_t id)
+{
+    switch (id) {
+    case PORT_IOA: return IOA;
+    case PORT_IOD: return IOD;
+    case PORT_OEA: return OEA;
+    case PORT_OED: return OED;
+#if BOARD == BOARD_DELUXE
+    case PORT_IOE: return IOE;
+    case PORT_OEE: return OEE;
+    case PORT_IOC: return IOC;
+#endif
+    default: return 0;
+    }
+}
+
+/* Only reached for bits the policy allows (pol_port_write_check). */
+static void port_set(uint8_t id, uint8_t v)
+{
+    switch (id) {
+    case PORT_IOA: IOA = v; break;
+    case PORT_IOD: IOD = v; break;
+    case PORT_OEA: OEA = v; break;
+    case PORT_OED: OED = v; break;
+    default: break;
+    }
+}
+
+static void put_ports(void)
+{
+    uint8_t i;
+    for (i = 0; i < PORT_COUNT; i++)
+        rep[3 + i] = port_get(i);
+    rep_len = 3 + PORT_COUNT;
+}
+
+static uint8_t op_port_write(uint8_t len)
+{
+    uint8_t n = req[2], i, st;
+    if (n == 0 || len != (uint8_t)(3 + 3 * n))
+        return FX2FW_ST_BAD_LEN;
+    st = pol_port_write_check(&req[3], n);
+    if (st != FX2FW_ST_OK)
+        return st;
+    for (i = 0; i < n; i++) {
+        uint8_t id = req[3 + 3 * i];
+        port_set(id, pol_port_apply(port_get(id), req[4 + 3 * i], req[5 + 3 * i]));
+    }
+    put_ports();
+    return FX2FW_ST_OK;
+}
+
+static uint8_t op_line(void)
+{
+    uint8_t port, bit, oe, st, level = req[3];
+    st = pol_line(req[2], &port, &bit);
+    if (st != FX2FW_ST_OK)
+        return st;
+    if (level > FX2FW_LEVEL_FLOAT)
+        return FX2FW_ST_BAD_ARG;
+    oe = (port == PORT_IOA) ? PORT_OEA : PORT_OED;
+    /* changing the OE bit needs the OE policy; driving an already-enabled output does not */
+    if ((level == FX2FW_LEVEL_FLOAT || !(port_get(oe) & bit)) && !(pol_port_writable(oe) & bit))
+        return FX2FW_ST_REFUSED;
+    if (level == FX2FW_LEVEL_FLOAT) {
+        port_set(oe, (uint8_t)(port_get(oe) & (uint8_t)~bit));
+    } else {
+        /* latch first, then enable the driver: no glitch to the other level */
+        port_set(port, pol_port_apply(port_get(port), bit, level ? bit : 0));
+        port_set(oe, (uint8_t)(port_get(oe) | bit));
+    }
+    put_ports();
+    return FX2FW_ST_OK;
+}
+#endif
+
+static void op_probe(void)
+{
+    __xdata uint8_t *d = &rep[3];
+    d[0] = FX2FW_PROBE_MAGIC0;
+    d[1] = FX2FW_PROBE_MAGIC1;
+    d[2] = FX2FW_PROBE_MAGIC2;
+    d[3] = FX2FW_PROBE_MAGIC3;
+    d[4] = FX2FW_PROTO_MAJOR;
+    d[5] = FX2FW_PROTO_MINOR;
+    d[6] = FW_VERSION_MAJOR;
+    d[7] = FW_VERSION_MINOR;
+    d[8] = VARIANT_FULL ? FX2FW_VARIANT_FULL : FX2FW_VARIANT_MINIMAL;
+    d[9] = BOARD_NAME_ID;
+    d[10] = (uint8_t)(usb_high_speed() | (usb_config ? 0x02 : 0));
+    d[11] = usb_config;
+    d[12] = usb_alt;
+    d[13] = ALT_MASK;
+#if VARIANT_FULL
+    d[14] = FX2FW_FEAT_PORTS | FX2FW_FEAT_I2C | FX2FW_FEAT_FPGA | FX2FW_FEAT_IFCLK;
+    d[15] = fpga_state;
+#else
+    d[14] = 0;
+    d[15] = 0;
+#endif
+    d[16] = IFCONFIG;
+    d[17] = I2CTL;
+    d[18] = CPUCS;
+    d[19] = REVID;
+    rep_len = FX2FW_PROBE_LEN;
+}
+
+static uint8_t dispatch(uint8_t len)
+{
+    uint8_t op = req[0], i, st;
+
+    st = pol_req_len(op, len);
+    if (st != FX2FW_ST_OK)
+        return st;
+
+    switch (op) {
+    case FX2FW_OP_PROBE:
+        op_probe();
+        return FX2FW_ST_OK;
+    case FX2FW_OP_ECHO:
+        for (i = 2; i < len; i++)
+            rep[i + 1] = req[i];
+        rep_len = (uint8_t)(len + 1);
+        return FX2FW_ST_OK;
+    case FX2FW_OP_INFO:
+        for (i = 0; i < FX2FW_INFO_LEN; i++)
+            rep[3 + i] = fx2fw_info[i];
+        rep_len = 3 + FX2FW_INFO_LEN;
+        return FX2FW_ST_OK;
+#if VARIANT_FULL
+    case FX2FW_OP_PORT_READ:
+        put_ports();
+        return FX2FW_ST_OK;
+    case FX2FW_OP_PORT_WRITE:
+        return op_port_write(len);
+    case FX2FW_OP_LINE:
+        return op_line();
+    case FX2FW_OP_IFCLK: {
+        uint8_t ifc;
+        st = pol_ifconfig(req[2], &ifc);
+        if (st != FX2FW_ST_OK)
+            return st;
+        ifclk_sel = req[2];
+        IFCONFIG = ifc; SYNCDELAY;
+        rep[3] = IFCONFIG;
+        rep_len = 4;
+        return FX2FW_ST_OK;
+    }
+    case FX2FW_OP_FIFO_RESET:
+        usb_fifo_reset();
+        return FX2FW_ST_OK;
+    case FX2FW_OP_I2C_WRITE: {
+        uint8_t acked = 0;
+        st = i2c_write(req[2], &req[3], (uint8_t)(len - 3), &acked);
+        rep[3] = acked;
+        rep_len = 4;
+        return st;
+    }
+    case FX2FW_OP_I2C_READ: {
+        uint8_t nr = req[3];
+        if (nr == 0 || nr > FX2FW_MAX_PKT - 3)
+            return FX2FW_ST_BAD_ARG;
+        st = i2c_read(req[2], &req[4], (uint8_t)(len - 4), &rep[3], nr);
+        if (st == FX2FW_ST_OK)
+            rep_len = (uint8_t)(3 + nr);
+        return st;
+    }
+    case FX2FW_OP_I2C_SPEED:
+        if (req[2] > 1)
+            return FX2FW_ST_BAD_ARG;
+        I2CTL = req[2] ? bm400KHZ : 0;
+        rep[3] = I2CTL;
+        rep_len = 4;
+        return FX2FW_ST_OK;
+    case FX2FW_OP_FPGA_BEGIN:
+        return fpga_begin(&req[2], &rep[3]);
+    case FX2FW_OP_FPGA_DATA:
+        return fpga_data(&req[2], (uint8_t)(len - 2), &rep[3]);
+    case FX2FW_OP_FPGA_END:
+        return fpga_end(&req[2], &rep[3]);
+    case FX2FW_OP_FPGA_STATUS:
+        return fpga_status(&rep[3]);
+    case FX2FW_OP_FPGA_ABORT:
+        fpga_abort();
+        return FX2FW_ST_OK;
+#endif
+    default:
+        return FX2FW_ST_NOT_BUILT;
+    }
+}
+
+static void send_reply(void)
+{
+    uint8_t i;
+    for (i = 0; i < rep_len; i++)
+        EP1INBUF[i] = rep[i];
+    EP1INBC = rep_len; SYNCDELAY;
+    rep_pending = 0;
+}
+
+void ep1_poll(void)
+{
+    uint8_t len, i;
+
+    if (rep_pending) {
+        if (EP1INCS & bmEPBUSY)
+            return;
+        send_reply();
+    }
+    if (EP1OUTCS & bmEPBUSY)
+        return;
+
+    len = EP1OUTBC;
+    if (len > FX2FW_MAX_PKT)
+        len = FX2FW_MAX_PKT;
+    for (i = 0; i < len; i++)
+        req[i] = EP1OUTBUF[i];
+    EP1OUTBC = 0; SYNCDELAY; /* re-arm */
+
+    rep[0] = len ? req[0] : 0;
+    rep[1] = (len > 1) ? req[1] : 0;
+    rep_len = 3;
+#if VARIANT_FULL
+    fpga_reply_len = 0; /* the FPGA ops report their data length here */
+#endif
+    rep[2] = (len < 2) ? FX2FW_ST_BAD_LEN : dispatch(len);
+#if VARIANT_FULL
+    if (len >= 2 && req[0] >= FX2FW_OP_FPGA_BEGIN && req[0] <= FX2FW_OP_FPGA_STATUS)
+        rep_len = (uint8_t)(3 + fpga_reply_len);
+#endif
+    rep_pending = 1;
+    if (!(EP1INCS & bmEPBUSY))
+        send_reply();
+}

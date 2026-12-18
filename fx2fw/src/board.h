@@ -1,0 +1,149 @@
+/*
+ * MarvinCapture FX2 firmware - board port maps (BOARD switch).
+ * Copyright (C) 2026 Jonas Cz.  SPDX-License-Identifier: AGPL-3.0-or-later
+ *
+ * Pure macros: included by the 8051 sources AND by the host-side unit tests
+ * (tests/test_policy.c), so nothing here may use sdcc keywords.
+ *
+ * Sources: docs/handoff/fx2-vendor-firmware.md sections 8-9 (500/510/700/710,
+ * QFN56) and docs/handoff/fx2-deluxe-firmware.md section 9 (MovieBox Deluxe,
+ * 100-pin). (guess) marks roles not measured.
+ */
+#ifndef FX2FW_BOARD_H
+#define FX2FW_BOARD_H
+
+#define BOARD_MARVIN56 0   /* 500 / 510 / 700 / 710: QFN56 FX2LP, EEPROM-booted, takeover */
+#define BOARD_DELUXE   1   /* MovieBox Deluxe 0206: 100-pin FX2, RAM-loaded, re-enumerates */
+
+#ifndef BOARD
+#define BOARD BOARD_MARVIN56
+#endif
+
+/* Port ids used by the EP1 PORT_READ/PORT_WRITE ops (fx2fw_proto.h). */
+#define PORT_IOA 0
+#define PORT_IOD 1
+#define PORT_OEA 2
+#define PORT_OED 3
+#define PORT_IOE 4   /* Deluxe only (read) */
+#define PORT_OEE 5   /* Deluxe only (read) */
+#define PORT_IOC 6   /* Deluxe only (read) */
+#define PORT_COUNT 7
+
+#if BOARD == BOARD_MARVIN56
+#define BOARD_NAME_ID           0
+#define BOARD_TAKEOVER          1    /* loaded under the running vendor firmware, no re-enumeration */
+#define BOARD_RENUMERATE        0
+#define BOARD_COLD_INIT         0    /* ports inherited, never initialised by us */
+#define BOARD_PWR_SENSE         0
+/* Build-time descriptor patch (the host patches 0x006A/0x006B/0x0083/0x0084 per model anyway). */
+#define BOARD_DEFAULT_PID       0x0212
+#define BOARD_HS_ATTR           0x80
+#define BOARD_HS_POWER          0xC8
+
+/* FPGA passive-serial pins (fx2-vendor-firmware.md section 8): PD6 nCONFIG,
+ * PD7 nSTATUS (in), PA0 CONF_DONE (in), PD4 DCLK, PD5 DATA0 (bit-bang). */
+#define FPGA_LOADER_UART1       0
+#define FPGA_OE_SETUP()         do { PD4 = 0; PD5 = 0; OED |= 0x30; } while (0)
+#define FPGA_NCONFIG_LOW()      do { PD6 = 0; OED |= 0x40; } while (0)
+#define FPGA_NCONFIG_HIGH()     do { PD6 = 1; OED |= 0x40; } while (0)
+#define FPGA_NSTATUS()          (PD7)
+#define FPGA_CONF_DONE()        (PA0)
+
+/* Port write policy (EP1 PORT_WRITE / LINE). A bit may be changed by the host
+ * only if it is set here. Everything else is refused, nothing is written.
+ *  IOA: PA1 (aux / LED, measured on the 700), PA3 (FPGA I2C-block reset).
+ *       PA0 = CONF_DONE input; PA2/PA4-PA7 = slave-FIFO pins (SLOE, FIFOADR,
+ *       PKTEND, FLAGD).
+ *  IOD: PD0 SAA7113 CE, PD1 0x54 reset, PD2 FW3226 PRST#, PD3 codec reset.
+ *       PD4/PD5/PD6 belong to the FPGA loader; PD6 = nCONFIG is NEVER written
+ *       here (only FPGA_BEGIN pulses it); PD7 = nSTATUS input.
+ *  OEA/OED: the same output bits; OE of the inputs (PA0, PD7) can never be
+ *       set; OE of PD4-PD6 only by the FPGA loader. */
+#define POLICY_IOA_WR  0x0A
+#define POLICY_IOD_WR  0x0F
+#define POLICY_OEA_WR  0x0A
+#define POLICY_OED_WR  0x0F
+#define POLICY_IOE_WR  0x00
+#define POLICY_OEE_WR  0x00
+#define POLICY_IOC_WR  0x00
+
+/* Named lines for EP1 LINE: port id and bit. */
+#define LINE_SAA_CE_PORT    PORT_IOD
+#define LINE_SAA_CE_BIT     0x01
+#define LINE_ENC_RST_PORT   PORT_IOD
+#define LINE_ENC_RST_BIT    0x02
+#define LINE_PRST_PORT      PORT_IOD
+#define LINE_PRST_BIT       0x04
+#define LINE_CODEC_RST_PORT PORT_IOD
+#define LINE_CODEC_RST_BIT  0x08
+#define LINE_FPGA_BLK_PORT  PORT_IOA
+#define LINE_FPGA_BLK_BIT   0x08
+#define LINE_AUX_PORT       PORT_IOA
+#define LINE_AUX_BIT        0x02
+
+#elif BOARD == BOARD_DELUXE
+#define BOARD_NAME_ID           1
+#define BOARD_TAKEOVER          0
+#define BOARD_RENUMERATE        1    /* blank FX2 boots from the C0 EEPROM: we DISCON/RENUM */
+#define BOARD_COLD_INIT         1    /* we own the port set-up, as the vendor TD_Init does */
+#define BOARD_PWR_SENSE         1    /* PC6 low -> DISCON (guess: external-power sense) */
+#define BOARD_DEFAULT_PID       0x0206
+#define BOARD_HS_ATTR           0xC0 /* self-powered */
+#define BOARD_HS_POWER          0x00
+
+#define BOARD_PORTACFG          0x80 /* PA7 = FLAGD */
+#define BOARD_PORTCCFG          0x00
+#define BOARD_PORTECFG          0x18 /* PE4 = RXD1OUT (DATA0), PE3 = RXD0OUT (unused, vendor copy) */
+#define BOARD_OEA               0x88 /* PA7, PA3 */
+#define BOARD_OEC               0x00 /* PC6 power-sense input */
+#define BOARD_OED               0xFF
+#define BOARD_OEE               0x20 /* PE5 = nCONFIG; PE6/PE7 inputs */
+#define BOARD_IFCONFIG_BOOT     0xA3
+
+/* FPGA: nCONFIG PE5, DCLK TXD1 + DATA0 PE4/RXD1OUT via UART1 mode 0
+ * (LSB first, CLKOUT/4), nSTATUS PE7 (guess), CONF_DONE PE6 (guess). */
+#define FPGA_LOADER_UART1       1
+#define FPGA_OE_SETUP()         do { } while (0)
+#define FPGA_NCONFIG_LOW()      do { IOE &= (unsigned char)~0x20; OEE |= 0x20; } while (0)
+#define FPGA_NCONFIG_HIGH()     do { IOE |= 0x20; OEE |= 0x20; } while (0)
+#define FPGA_NSTATUS()          ((IOE & 0x80) != 0)
+#define FPGA_CONF_DONE()        ((IOE & 0x40) != 0)
+#define PWR_SENSE()             ((IOC & 0x40) != 0)
+
+/* PD4-PD7 are unknown "mode lines" on this board (not FPGA config pins), so
+ * the host may drive the whole of IOD; OE stays as the vendor set it (0xFF).
+ * PA1 is not an output here (OEA = 0x88). Port E belongs to the loader. */
+#define POLICY_IOA_WR  0x08
+#define POLICY_IOD_WR  0xFF
+#define POLICY_OEA_WR  0x08
+#define POLICY_OED_WR  0x00
+#define POLICY_IOE_WR  0x00
+#define POLICY_OEE_WR  0x00
+#define POLICY_IOC_WR  0x00
+
+/* Vendor per-alt pattern of the unknown mode lines (fx2-deluxe-firmware.md
+ * section 5): PD5 = (alt <= 1), PD6 = (alt != 1), PD4 = 0. Roles unknown
+ * (guess: LEDs / DV-analog select). Kept so the board behaves as with the
+ * vendor image; switch off with -DDELUXE_ALT_LINES=0. */
+#ifndef DELUXE_ALT_LINES
+#define DELUXE_ALT_LINES 1
+#endif
+
+#define LINE_SAA_CE_PORT    PORT_IOD
+#define LINE_SAA_CE_BIT     0x01
+#define LINE_ENC_RST_PORT   PORT_IOD
+#define LINE_ENC_RST_BIT    0x02
+#define LINE_PRST_PORT      PORT_IOD
+#define LINE_PRST_BIT       0x04
+#define LINE_CODEC_RST_PORT PORT_IOD
+#define LINE_CODEC_RST_BIT  0x08
+#define LINE_FPGA_BLK_PORT  PORT_IOA
+#define LINE_FPGA_BLK_BIT   0x08
+#define LINE_AUX_PORT       0xFF     /* no PA1 output on the Deluxe */
+#define LINE_AUX_BIT        0x00
+
+#else
+#error "unknown BOARD"
+#endif
+
+#endif

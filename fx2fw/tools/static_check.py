@@ -1,0 +1,112 @@
+#!/usr/bin/env python3
+# MarvinCapture FX2 firmware - static write audit of the compiled modules.
+# Copyright (C) 2026 Jonas Cz.  SPDX-License-Identifier: AGPL-3.0-or-later
+"""Scan the sdcc-generated .asm of one build and list every instruction that
+WRITES a port / OE / I2C / IFCONFIG / port-config register, by module and
+function. Fails if a write appears outside the modules allowed to make it:
+
+  minimal, 500/700 : no such write anywhere (ports, I2C, IFCONFIG untouched)
+  minimal, Deluxe  : only the board cold init (main) and the alt mode lines (usb)
+  full             : nCONFIG (PD6 on the 500/700, IOE on the Deluxe) only in fpga;
+                     I2CS/I2DAT only in i2c; whole-port writes only in ep1
+                     (policy-checked), fpga and main (Deluxe cold init)
+
+Usage: static_check.py BUILD_DIR BOARD(0|1) VARIANT(full|minimal) [-v]
+"""
+import os
+import re
+import sys
+
+SFR_PORTS = {'_IOA', '_IOD', '_OEA', '_OED', '_IOE', '_OEE', '_IOC', '_OEC', '_SCON1', '_SBUF1'}
+BITS = {f'_PA{i}' for i in range(8)} | {f'_PD{i}' for i in range(8)} | {'_TI1'}
+XREGS = {'_IFCONFIG', '_I2CS', '_I2DAT', '_I2CTL', '_PORTACFG', '_PORTCCFG', '_PORTECFG', '_USBCS', '_CPUCS'}
+
+
+def scan(path):
+    """Yield (function, target, line) for each write."""
+    func = '?'
+    dptr = None
+    for ln in open(path):
+        s = ln.split(';')[0].strip()
+        m = re.match(r'^(_\w+):$', s)
+        if m and not s.startswith('_0'):
+            func = m.group(1)
+        if not s:
+            continue
+        m = re.match(r'(\w+)\s+(.*)', s)
+        if not m:
+            continue
+        ins, ops = m.group(1).lower(), [o.strip() for o in m.group(2).split(',')]
+        if ins == 'mov' and ops[0] == 'dptr' and ops[1].startswith('#'):
+            dptr = ops[1][1:]
+            continue
+        if ins == 'movx' and ops[0] == '@dptr' and dptr in XREGS:
+            yield func, dptr, s
+            continue
+        if ins in ('inc',) and ops[0] == 'dptr':
+            dptr = None
+            continue
+        tgt = ops[0] if ops else ''
+        if ins in ('mov', 'orl', 'anl', 'xrl', 'inc', 'dec', 'setb', 'clr', 'cpl', 'movc') and \
+                (tgt in SFR_PORTS or tgt in BITS):
+            yield func, tgt, s
+
+
+def main():
+    d, board, variant = sys.argv[1], int(sys.argv[2]), sys.argv[3]
+    verbose = '-v' in sys.argv
+    writes = []
+    for f in sorted(os.listdir(d)):
+        if f.endswith('.asm') and f != 'startup.asm':
+            mod = f[:-4]
+            for func, tgt, s in scan(os.path.join(d, f)):
+                writes.append((mod, func, tgt, s))
+    bad = []
+    for mod, func, tgt, s in writes:
+        ok = True
+        if tgt in ('_USBCS', '_CPUCS'):
+            ok = mod in ('usb', 'main')
+        elif variant == 'minimal':
+            ok = board == 1 and ((mod == 'main' and func in ('_board_cold_init', '_fw_main'))
+                                 or (mod == 'usb' and func == '_deluxe_alt_lines'))
+            if mod == 'main' and func == '_fw_main' and tgt not in ('_USBCS',):
+                ok = False
+        else:
+            if tgt in ('_I2CS', '_I2DAT'):
+                ok = mod == 'i2c'
+            elif tgt == '_I2CTL':
+                ok = mod in ('ep1', 'main')
+            elif board == 0 and tgt == '_PD6':
+                ok = mod == 'fpga'
+            elif board == 1 and tgt in ('_IOE', '_OEE'):
+                ok = mod == 'fpga' or (mod == 'main' and func == '_board_cold_init')
+            elif tgt in ('_IOA', '_IOD', '_OEA', '_OED'):
+                ok = mod == 'ep1' and func == '_port_set' or mod == 'fpga' or \
+                     (mod == 'main' and func == '_board_cold_init')
+            elif tgt in ('_PD4', '_PD5'):
+                ok = mod == 'fpga' or (board == 1 and mod in ('main', 'usb'))
+            elif tgt.startswith('_PD') or tgt.startswith('_PA'):
+                ok = board == 1 and (mod == 'main' or (mod == 'usb' and func == '_deluxe_alt_lines'))
+            elif tgt == '_IFCONFIG':
+                ok = mod in ('ep1', 'usb') or (mod == 'main' and func == '_board_cold_init')
+            elif tgt in ('_SCON1', '_SBUF1', '_TI1'):
+                ok = board == 1 and (mod == 'fpga' or (mod == 'main' and func == '_board_cold_init'))
+            elif tgt in ('_PORTACFG', '_PORTCCFG', '_PORTECFG'):
+                ok = board == 1 and mod == 'main' and func == '_board_cold_init'
+        if verbose or not ok:
+            print(f'{"OK " if ok else "BAD"} {mod}.{func}: {s}')
+        if not ok:
+            bad.append((mod, func, s))
+    summary = {}
+    for mod, func, tgt, s in writes:
+        summary.setdefault(tgt, set()).add(f'{mod}.{func}')
+    print(f'static_check {d}: {len(writes)} writes to ports/I2C/IFCONFIG/CPU regs; '
+          + ('; '.join(f'{t}: {",".join(sorted(v))}' for t, v in sorted(summary.items())) or 'none'))
+    if bad:
+        print(f'static_check: {len(bad)} writes outside their allowed modules')
+        return 1
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())
