@@ -54,7 +54,8 @@ static void setup(pinnacle_1394_t *l, const p1394_tunnel_config_t *cfg)
     DEV.guid_hi = 0x0e733500u;
     DEV.guid_lo = 0x128d3000u;
     p1394_init(l, &DEV);
-    p1394_tunnel_io_t io = { .entry = p1394_ohci_entry, .poll = p1394_ohci_poll, .reg_read = p1394_ohci_reg_read, .user = &M };
+    p1394_tunnel_io_t io = { .entry = p1394_ohci_entry, .poll = p1394_ohci_poll, .reg_read = p1394_ohci_reg_read,
+                             .user = &M, .reg_write = p1394_ohci_reg_write };
     p1394_tunnel_attach(l, &T, &io, cfg);
 }
 
@@ -594,6 +595,71 @@ static void test_dv_image(void)
     printf("ok: dv image (grant timeout retry, BAR0 flag, design identity)\n");
 }
 
+static unsigned *nraw_p;
+static void raw_cb(void *u, uint32_t o, uint32_t d)
+{
+    uint32_t *raw = u;
+    if (*nraw_p < 4 && o == 4 * *nraw_p)
+        raw[*nraw_p] = d;
+    (*nraw_p)++;
+}
+
+/* Phase 2: IR context programming (phase2-dv-capture.md 5): buffer-fill + isochHeader, tag 1 +
+ * channel, CommandPtr = the image's synthesized ring | Z, the parser (98) reset and enabled while the
+ * context is stopped and before run; stop clears run and the parser; failures reported. */
+static void test_ir(void)
+{
+    static pinnacle_1394_t l;
+    setup(&l, NULL);
+    CHECK(p1394_link_init(&l) == 0, "link init");
+    CHECK(p1394_ir_start(&l, 63) == 0, "IR start");
+    CHECK((M.irc[0].ctl & (P1394_IR_BUFFER_FILL | P1394_IR_ISOCH_HEADER | P1394_IR_CTX_RUN)) ==
+          (P1394_IR_BUFFER_FILL | P1394_IR_ISOCH_HEADER | P1394_IR_CTX_RUN), "IR: buffer-fill, isochHeader, run");
+    CHECK(M.irc[0].match == (P1394_IR_MATCH_TAG1 | 63u), "IR: ContextMatch tag 1 + channel 63");
+    CHECK(M.irc[0].cmdptr == (T.cfg.tgt_base | 1u), "IR: CommandPtr = the synthesized ring in region 0, Z = 1");
+    CHECK(M.dv98 == P1394_DV_IR_ON && M.dv98_writes == 2, "IR: parser reset, then on");
+    CHECK(!M.run_with_parser_off && !M.parser_reset_while_running, "IR: parser on before run, reset while stopped");
+    CHECK(M.iso_mask_clears == 1, "IR: IsoRecvIntMask cleared (no interrupts)");
+    CHECK(T.ir_running && T.ir_channel == 63, "IR state");
+    uint8_t st = 0xff, pk = 0xff;
+    M.dv99 = P1394_DV_IR_DESYNC; M.dv9a = 42;
+    CHECK(p1394_tunnel_ir_status(&l, &st, &pk) == 0 && st == P1394_DV_IR_DESYNC && pk == 42, "IR status 99 / 9a");
+    /* a restart (as after a desync): stop, start again */
+    CHECK(p1394_ir_stop(&l) == 0, "IR stop");
+    CHECK(!(M.irc[0].ctl & (P1394_IR_CTX_RUN | P1394_IR_CTX_ACTIVE)) && M.dv98 == 0 && M.dv99 == 0, "IR stopped, parser off");
+    CHECK(p1394_ir_start(&l, 5) == 0 && M.irc[0].match == (P1394_IR_MATCH_TAG1 | 5u), "IR restart, channel 5");
+    CHECK(!M.parser_reset_while_running, "IR restart: parser reset only while stopped");
+    CHECK(p1394_ir_stop(&l) == 0, "IR stop");
+    /* another context; an HC that does not take isochHeader: the start fails and leaves nothing running */
+    T.cfg.ir_context = 3;
+    M.ir_no_isoch_header = 1;
+    CHECK(p1394_ir_start(&l, 5) != 0, "IR start fails without isochHeader");
+    CHECK(!(M.irc[3].ctl & P1394_IR_CTX_RUN) && M.dv98 == 0 && !T.ir_running, "failed start: context and parser off");
+    M.ir_no_isoch_header = 0;
+    CHECK(p1394_ir_start(&l, 5) == 0 && (M.irc[3].ctl & P1394_IR_CTX_RUN) && !(M.irc[0].ctl & P1394_IR_CTX_RUN),
+          "IR context 3");
+    CHECK(p1394_ir_stop(&l) == 0, "IR stop");
+    /* raw mode (bring-up): parser off, 98 b2; raw writes at region 2 + f000 go to ir_raw_fn in order */
+    static uint32_t raw[4];
+    static unsigned nraw;
+    T.cfg.ir_raw = 1;
+    T.cfg.ir_context = 0;
+    CHECK(p1394_ir_start(&l, 5) == 0 && M.dv98 == P1394_DV_IR_RAW, "IR raw start: 98 = 04");
+    T.ir_raw_user = raw;
+    T.ir_raw_fn = raw_cb;
+    nraw_p = &nraw;
+    p1394_tunnel_dma_write(&T, T.cfg.tgt_base + 0x2f000u, 0xf, 0x01e8a000u);
+    p1394_tunnel_dma_write(&T, T.cfg.tgt_base + 0x2f004u, 0xf, 0x11223344u);
+    CHECK(nraw == 2 && raw[0] == 0x01e8a000u && raw[1] == 0x11223344u && T.ir_raw_quadlets == 2, "raw IR quadlets");
+    CHECK(p1394_ir_stop(&l) == 0, "IR stop");
+    T.cfg.ir_raw = 0;
+    /* no register write path: refused */
+    T.io.reg_write = NULL;
+    CHECK(p1394_ir_start(&l, 5) != 0, "IR start without reg_write refused");
+    CHECK(p1394_ir_start(&l, 64) != 0, "channel 64 refused");
+    printf("ok IR context programming\n");
+}
+
 int main(void)
 {
     test_selfid_parse();
@@ -610,6 +676,7 @@ int main(void)
     test_rsp_timestamp();
     test_stale_dma();
     test_keepalive();
+    test_ir();
     printf("all p1394 tunnel tests passed\n");
     return 0;
 }

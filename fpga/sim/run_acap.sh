@@ -94,6 +94,13 @@ if [ -f "$U8" ]; then
     bench raw "$RAW" "+stim=$S/raw.bin +mode=01 +run=40000 $AUD" "--stim $S/raw.bin --raw $RAWC $AUDC"
 else summary="$summary
 SKIP  raw (no $U8)"; fi
+# 2b. araw: the codec RESET# pulse lands while SYNC is high. With the AC-link gate (register 20 b6
+# closed during the reset, the host's sequence) BIT_CLK starts; without it (the old sequence) the
+# codec model enters its test mode (no BIT_CLK: the hardware symptom), then recovers by a clean reset
+if [ -f "$U8" ]; then
+    bench codec_reset "$RAW" "+stim=$S/raw.bin +mode=01 +run=6000 +codec_reset=1 $AUD" "--stim $S/raw.bin --raw $RAWC $AUDC"
+    bench codec_reset_ungated "$RAW" "+stim=$S/raw.bin +mode=01 +run=6000 +codec_reset=2 $AUD" "--stim $S/raw.bin --raw $RAWC $AUDC"
+fi
 if [ "${1:-}" = "quick" ]; then echo "$summary"; [ $fail -eq 0 ] && echo "SIM PASS" || echo "SIM FAIL"; exit $fail; fi
 
 # ---- line coder (araw, register 2a). Y is the 1st byte of each record pair for the PAL captures

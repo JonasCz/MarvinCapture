@@ -24,10 +24,24 @@ module tb_acap;
     parameter integer CODER_2D = 1, CODER_CSETS = 3, CODER_DECI = 0;
     localparam T = 1250;                     // quarter of a 200 kHz I2C bit
     localparam real IFH = 500.0 / IFCLK_MHZ;
-    reg ifclk = 0, llc = 0, bclk = 0;
+    reg ifclk = 0, llc = 0, bclk_osc = 0;
     always #(IFH) ifclk = ~ifclk;
-    always #18.5185 llc = ~llc;
-    always #40.6901 bclk = ~bclk;            // 562.5 LLC per 256 BIT_CLK, as on the board
+    // LLC: 27 MHz, or off by +llc_ppm=N (parts per million, may be negative) with a random jitter of
+    // +-llc_jit=PS picoseconds per half period (+llc_seed=N): every LLC / IFCLK phase, not just the
+    // 9:16 grid of the exact ratio (hardware: LLC is line-locked, IFCLK the FX2's crystal)
+    integer llc_ppm = 0, llc_jit = 0, llc_seed = 1;
+    real    llc_half = 18.5185;
+    initial begin
+        if (!$value$plusargs("llc_ppm=%d", llc_ppm)) llc_ppm = 0;
+        if (!$value$plusargs("llc_jit=%d", llc_jit)) llc_jit = 0;
+        if (!$value$plusargs("llc_seed=%d", llc_seed)) llc_seed = 1;
+        llc_half = 18.5185 * (1.0 + llc_ppm / 1000000.0);
+    end
+    always begin
+        if (llc_jit != 0) #(llc_half + ($random(llc_seed) % (llc_jit + 1)) / 1000.0); else #(llc_half);
+        llc = ~llc;
+    end
+    always #40.6901 bclk_osc = ~bclk_osc;    // 562.5 LLC per 256 BIT_CLK, as on the board
 
     wire flaga, flagb, flagc, flagd;
     reg  m_scl = 1, m_sda = 1;
@@ -41,6 +55,15 @@ module tb_acap;
     wire sdo, sync;
     reg  sdi = 0;
     reg  stall = 0;
+    // codec RESET# (FX2 PD3 on the board): BIT_CLK stops while it is low; SYNC or SDATA_OUT high at
+    // its release puts the EMP202 into a test mode in which BIT_CLK does not start (AC'97 2.x 5.2;
+    // hardware 2026-12-18: BIT_CLK missing after 5 of ~40 resets). Changes on BIT_CLK low phases.
+    reg  codec_rstn = 1, codec_test = 0, codec_run = 1;
+    always @(negedge bclk_osc) codec_run <= codec_rstn && !codec_test;
+    always @(posedge codec_rstn) if (sync === 1'b1 || sdo === 1'b1) begin
+        codec_test = 1; $display("  codec: RESET# released with SYNC %b SDATA_OUT %b: test mode, no BIT_CLK", sync, sdo);
+    end
+    wire bclk = bclk_osc && codec_run;
     integer fails = 0, fh, j;
     integer coder = 0, ctf = 0, coder_at = -1;
     reg [7:0] wbuf [0:63]; reg [7:0] rbuf [0:63];
@@ -124,11 +147,16 @@ module tb_acap;
     end
     end endgenerate
 
+    // ------------------------------------------------------------ CDC FIFO fill (LLC side's view)
+    integer cdc_max = 0;
+    always @(posedge llc) if (dut.on && dut.cdc_used > cdc_max) cdc_max = dut.cdc_used;
+
     // ------------------------------------------------------------ PKTEND / SLRD / SLOE never asserted
     integer pk_bad = 0;
     always @(posedge ifclk) if (!dut.rst && (pktend !== 1'b0 || sloe !== 1'b0 || slrd !== 1'b0)) pk_bad = pk_bad + 1;
 
     reg [8*256-1:0] stimname, audname;
+    integer creset = 0;                      // +codec_reset=1 (gated, the host's sequence) / 2 (gate open)
     integer mode = 0, line = 1440, seg = -1, chunk = -1, run_us = 50000, stall_at = -1,
             stall_us = 0, restart = -1;
 
@@ -153,14 +181,39 @@ module tb_acap;
         if (!$value$plusargs("coder=%h", coder)) coder = 0;
         if (!$value$plusargs("coder_at=%d", coder_at)) coder_at = -1;
         if ($test$plusargs("ctrace")) ctf = $fopen("ctrace.txt", "w");
+        if (!$value$plusargs("codec_reset=%d", creset)) creset = 0;
         #200000;
         i2c_read(8'h00, 4);
         $display("  id: %02x %02x %02x %02x", rbuf[0], rbuf[1], rbuf[2], rbuf[3]);
-        if (rbuf[0] != 8'h4d || rbuf[1] != DESIGN || rbuf[2] != 8'h01 || rbuf[3] != 8'h02) begin $display("ERROR identity registers"); fails = fails + 1; end
+        if (rbuf[0] != 8'h4d || rbuf[1] != DESIGN || rbuf[2] != 8'h01 || rbuf[3] != 8'h03) begin $display("ERROR identity registers"); fails = fails + 1; end
         i2c_read(8'h20, 12);
         $display("  defaults 20-2b: %02x %02x%02x %02x%02x %02x%02x %02x%02x %02x %02x %02x", rbuf[0], rbuf[2], rbuf[1],
                  rbuf[4], rbuf[3], rbuf[6], rbuf[5], rbuf[8], rbuf[7], rbuf[9], rbuf[10], rbuf[11]);
-        wr1(8'h20, mode);
+        // register 20 b6: the AC-link gate (the host opens it once BIT_CLK runs)
+        if (creset != 0) begin
+            // the codec runs with the link open (a previous session), then the host resets it: the
+            // reset lands while SYNC is high (the hazard). 1: the host's sequence (gate closed, RESET#
+            // pulse, BIT_CLK checked, gate opened); 2: the old sequence (gate open throughout)
+            wr1(8'h20, mode | 8'h40);
+            #30000;
+            if (creset == 1) wr1(8'h20, mode);
+            @(posedge dut.ac_sync_r); #200;
+            codec_rstn = 0; $display("  codec: RESET# low with SYNC (link side) %b, pad %b", dut.ac_sync_r, sync);
+            #5000000;
+            codec_rstn = 1;
+            #200000;
+            i2c_read(8'h30, 1);
+            $fwrite(fh, "REG status_after_reset %0d\n", rbuf[0]);
+            if (creset == 2) begin
+                if (!codec_test) begin $display("ERROR the ungated reset did not reproduce the test mode"); fails = fails + 1; end
+                else $display("  reproduced: no BIT_CLK after the ungated reset (status 30 = %02x)", rbuf[0]);
+                // the bench goes on as the hardware recovery did (fw-power cycle): a clean reset
+                wr1(8'h20, mode); codec_test = 0; codec_rstn = 0; #1000000; codec_rstn = 1; #200000;
+            end else if ((rbuf[0] & 8'h04) == 0) begin
+                $display("ERROR BIT_CLK not running after the gated reset (status 30 = %02x)", rbuf[0]); fails = fails + 1;
+            end
+        end
+        wr1(8'h20, mode | 8'h40);
         wbuf[0] = line[7:0]; wbuf[1] = line[15:8]; i2c_write(8'h21, 2);
         if (seg >= 0) begin wbuf[0] = seg[7:0]; wbuf[1] = seg[15:8]; i2c_write(8'h23, 2); end
         if (chunk >= 0) wr1(8'h2b, chunk);
@@ -203,6 +256,8 @@ module tb_acap;
         i2c_read(8'h10, 4); $fwrite(fh, "REG drops %0d\n", {rbuf[3], rbuf[2], rbuf[1], rbuf[0]});
         i2c_read(8'h0c, 4); $fwrite(fh, "REG packets %0d\n", {rbuf[3], rbuf[2], rbuf[1], rbuf[0]});
         $fwrite(fh, "CODEC %0d\n", cframes);
+        $fwrite(fh, "CDCMAX %0d\n", cdc_max);
+        $display("  CDC FIFO max fill %0d of %0d words", cdc_max, 1 << 8);
         if (pk_bad != 0) begin $display("ERROR PKTEND/SLOE/SLRD asserted in %0d cycles", pk_bad); fails = fails + 1; end
         $fclose(fh); $fclose(fx2.fh);
         if (ctf != 0) $fclose(ctf);

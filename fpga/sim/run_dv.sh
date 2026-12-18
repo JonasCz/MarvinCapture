@@ -2,7 +2,7 @@
 # Runs the dv image benches (fpga/dv) with iverilog and the Python stream checker, as run.sh does
 # for the other images. Exit status non-zero on any failure. Output files go to fpga/sim/out/dv/.
 #   fpga/sim/run_dv.sh            all dv benches
-#   fpga/sim/run_dv.sh quick      only the default variant
+#   fpga/sim/run_dv.sh quick      only the default variants (tb_dv default, tb_dv_ir ir)
 set -u
 here="$(cd "$(dirname "$0")" && pwd)"
 c="$here/../common"
@@ -33,7 +33,7 @@ dv_bench() {
     tag=$1; shift
     rm -rf "$tag"; mkdir -p "$tag"
     if ! "$IV" -g2001 -I"$here" "$@" -o "$tag/tb_dv.vvp" "$here/tb_dv.v" "$here/pci_model.v" \
-            "$d/dv.v" "$d/dv_core.v" "$d/dv_trace.v" "$c/pci_core.v" "$c/pci_master.v" "$c/pci_arb.v" \
+            "$d/dv.v" "$d/dv_core.v" "$d/dv_ir.v" "$d/dv_trace.v" "$c/pci_core.v" "$c/pci_master.v" "$c/pci_arb.v" \
             "$c/pci_target.v" "$c/i2c_slave.v" "$c/regs_common.v" "$c/rec_fifo.v" "$c/pkt_in.v" \
             "$c/crc32_8.v" "$c/testsrc.v" "$c/fx2_model.v" > "$tag/build.txt" 2>&1; then
         cat "$tag/build.txt"; result "tb_dv $tag (compile)" 1; return
@@ -44,7 +44,7 @@ dv_bench() {
     grep -E "^  " "$tag/tb_dv.log" | sed 's/^/   /'
     # every committed record (stream 0: replies, events, notices; stream 1: test records) in
     # CRC-checked packets, design id 1
-    check "check_stream_$tag" python3 "$here/check_stream.py" "$tag/dv_packets.txt" "$tag/dv_producer.txt" 0x1 0:2,1:7
+    check "check_stream_$tag" python3 "$here/check_stream.py" "$tag/dv_packets.txt" "$tag/dv_producer.txt" 0x1 0:2,1:1,2:7
     # the write-through events of the bench (TB + 0x20040.., 0x11110000..) are in the packets
     check "check_events_$tag" python3 -I - "$tag/dv_packets.txt" <<'EOF'
 import sys, zlib
@@ -78,16 +78,39 @@ sys.exit(0 if s else 1)
 EOF
 }
 
+# tb_dv_ir variant (phase 2, the IR path): tag, extra iverilog arguments
+ir_bench() {
+    tag=$1; shift
+    rm -rf "$tag"; mkdir -p "$tag"
+    if ! "$IV" -g2001 -I"$here" "$@" -o "$tag/tb.vvp" "$here/tb_dv_ir.v" "$here/pci_model.v" \
+            "$d/dv.v" "$d/dv_core.v" "$d/dv_ir.v" "$d/dv_trace.v" "$c/pci_core.v" "$c/pci_master.v" "$c/pci_arb.v" \
+            "$c/pci_target.v" "$c/i2c_slave.v" "$c/regs_common.v" "$c/rec_fifo.v" "$c/pkt_in.v" \
+            "$c/crc32_8.v" "$c/testsrc.v" "$c/fx2_model.v" > "$tag/build.txt" 2>&1; then
+        cat "$tag/build.txt"; result "tb_dv_ir $tag (compile)" 1; return
+    fi
+    (cd "$tag" && "$VVP" -n tb.vvp > tb_dv_ir.log 2>&1)
+    if grep -q "TB PASS" "$tag/tb_dv_ir.log" && ! grep -q "ERROR" "$tag/tb_dv_ir.log"; then result "tb_dv_ir $tag" 0
+    else grep -E "ERROR|FAIL" "$tag/tb_dv_ir.log" | head -20; result "tb_dv_ir $tag" 1; fi
+    grep -E "^  " "$tag/tb_dv_ir.log" | sed 's/^/   /'
+    check "check_stream_$tag" python3 "$here/check_stream.py" "$tag/dv_packets.txt" "$tag/dv_producer.txt" 0x1 0:2,1:1
+    check "check_dv_ir_$tag" python3 -I "$here/check_dv_ir.py" "$tag/dv_packets.txt" "$tag/ir_sent.txt"
+}
+
 echo "== dv image (tb_dv: fpga/dv over I2C, FW3226 model, FX2 model, contention checker)"
 dv_bench default
+echo "== dv image, IR path (tb_dv_ir: FW3226 IR DMA model, DV/HDV source, stalls, desync)"
+ir_bench ir
 if [ "${1:-}" != "quick" ]; then
     echo "== dv image at IFCLK 48 MHz (logic only: the FW3226's PCI clock is rated 33 MHz)"
     dv_bench mhz48 -Ptb_dv.HALF=10.417
-    echo "== dv image with the trace and the test source (build.sh dbg options)"
-    dv_bench full -Ptb_dv.HAS_TRACE=1 -Ptb_dv.HAS_TEST=1
+    echo "== dv image with the trace and the test source (build.sh dbg options), LEAN = 0 (INTA# monitor etc.)"
+    dv_bench full -Ptb_dv.HAS_TRACE=1 -Ptb_dv.HAS_TEST=1 -Ptb_dv.LEAN=0
     echo "== dv image, fast DEVSEL# / no wait state and slow / 3 wait states at the model"
     dv_bench fast -Ptb_dv.DEVSEL_CLK=1 -Ptb_dv.TW=0
     dv_bench slow -Ptb_dv.DEVSEL_CLK=3 -Ptb_dv.TW=3
+    echo "== IR path: descriptor re-read per packet; slow target / IRDY# waits at the model; fast source (stress)"
+    ir_bench ir_refetch -Ptb_dv_ir.REFETCH=1
+    ir_bench ir_slow -Ptb_dv_ir.DEVSEL_CLK=3 -Ptb_dv_ir.TW=3
 fi
 
 echo "$summary"

@@ -479,3 +479,82 @@ const uint16_t pin_acapout_ac97_init[][2] = {
     { 0x18, 0x8000 }, { 0x10, 0x0808 }, { 0x02, 0x0000 },
 };
 const unsigned pin_acapout_ac97_init_n = sizeof(pin_acapout_ac97_init) / sizeof(pin_acapout_ac97_init[0]);
+
+/* ------------------------------------------------------------------ codec bring-up */
+
+void pin_acapout_codec_init(pin_acapout_codec_t *c)
+{
+    memset(c, 0, sizeof(*c));
+    c->step = PIN_ACAPOUT_CODEC_CHECK;
+}
+
+pin_acapout_codec_step_t pin_acapout_codec_next(pin_acapout_codec_t *c, uint8_t r30, unsigned poll_ms)
+{
+    int clk = (r30 & 0x04) != 0, ready = (r30 & 0x01) != 0;
+    pin_acapout_codec_step_t nx = c->step;
+    switch (c->step) {
+    case PIN_ACAPOUT_CODEC_CHECK:
+        nx = clk ? PIN_ACAPOUT_CODEC_OPEN : PIN_ACAPOUT_CODEC_RESET;
+        break;
+    case PIN_ACAPOUT_CODEC_RESET:
+        c->resets++;
+        nx = PIN_ACAPOUT_CODEC_WAIT_CLK;
+        break;
+    case PIN_ACAPOUT_CODEC_WAIT_CLK:
+        c->waited_ms += poll_ms;
+        if (clk)
+            nx = PIN_ACAPOUT_CODEC_OPEN;
+        else if (c->waited_ms >= 1000)
+            nx = PIN_ACAPOUT_CODEC_FAIL;
+        break;
+    case PIN_ACAPOUT_CODEC_OPEN:
+        nx = PIN_ACAPOUT_CODEC_WAIT_READY;
+        break;
+    case PIN_ACAPOUT_CODEC_WAIT_READY:
+        c->waited_ms += poll_ms;
+        if (ready && clk) {
+            nx = PIN_ACAPOUT_CODEC_DONE;
+            c->skipped_reset = c->resets == 0;
+        } else if (c->waited_ms >= 1000 || !clk) {
+            nx = c->resets == 0 ? PIN_ACAPOUT_CODEC_RESET : PIN_ACAPOUT_CODEC_FAIL;
+        }
+        break;
+    default:
+        break;
+    }
+    if (nx != c->step)
+        c->waited_ms = 0;
+    c->step = nx;
+    return nx;
+}
+
+/* ------------------------------------------------------------------ stall */
+
+void pin_acapout_stall_init(pin_acapout_stall_t *s, unsigned limit_ms)
+{
+    memset(s, 0, sizeof(*s));
+    s->limit_ms = limit_ms ? limit_ms : 300;
+}
+
+int pin_acapout_stall_feed(pin_acapout_stall_t *s, double t, uint64_t records)
+{
+    if (!s->have || records != s->last_records) {
+        s->have = 1;
+        s->last_records = records;
+        s->last_t = t;
+        s->in_stall = 0;
+        return 0;
+    }
+    double gap = t - s->last_t;
+    if (gap > s->longest)
+        s->longest = gap;
+    if (gap * 1000.0 >= s->limit_ms) {
+        if (!s->in_stall) {
+            s->in_stall = 1;
+            if (s->stalls++ == 0)
+                s->first_t = s->last_t;
+        }
+        return 1;
+    }
+    return 0;
+}

@@ -37,7 +37,10 @@ from the same open PLL and lands anywhere in the line, so the DC level wanders f
 On an NTSC tape with the AGC off at the minimum gain (-3 dB), 5.75 % of the Y samples sat at 0
 (sync tips clipped), against none line-locked at the same gain (sync tips at 14-17, peaks ~208).
 No fixed gain avoids it. `HLNRS` (0x03 bit 6, "reference select if unlocked") is no help: with it
-the luma ADC shows a flat level (~136) instead of the video. `--saa-reg RR=VV` writes any decoder
+the luma ADC shows a flat level (~136) instead of the video. With the AGC (the vendor set-up) the S-Video sync tips
+clipped at 0 in bypass on the 500-USB (araw image, 2026-12-18; `ycdec` asked for -5 dB) and the gain
+settled only ~1.9 s after the start, so `MarvinFpgaTool fw-acap-capture` captures araw at a fixed -3 dB by
+default (`--gain`; docs/handoff/acap-image.md section 13). `--saa-reg RR=VV` writes any decoder
 register after the setup, for such experiments.
 
 ## Audio clock
@@ -92,6 +95,75 @@ The FX2's 8-bit FIFO tops out at 30 MB/s (IFCLK), so the full rate uses about 92
 host cannot keep up, the FPGA drops whole sample pairs. Each drop is counted, reported, and filled
 in the output.
 
+## Y/C order (investigation 2026-12-18)
+
+In S-Video bypass the byte order of a pair depends on where our pair counter started, and with
+`araw` on the 500 it also changed in the middle of streams (handoff/acap-image.md section 12, round 6).
+Result: **the SAA7113 never swaps; our FPGA counts an LLC edge too many (or, rarely, one too few) on
+the 500, a board-level clock glitch, and the order flips with it.** The start phase cannot be set
+from the SAA7113's side on this board, so it has to be found from the content; during a stream the
+order is fixed once the LLC clock in the FPGA is glitch-free. Scripts: `build/yc-order/` (not in git).
+
+**Datasheet (SAA7113H, 1999).** VIPB = 1 (0x11 b1) overrides the output formatter: "in YC-mode the
+VPO-bus carries the multiplexed output signals of both ADCs, in CVBS-mode the output of only one
+ADC. No timing reference codes are generated" (section 8.10; ADLSB, 0x13 b7, chooses the high or low
+8 bits; MODE 6-9 in 0x02, Figs 39-42, are the Y + C modes; Figs 35-38 the CVBS modes, one ADC).
+Nothing says which ADC comes on which LLC cycle. The clock generator (Fig.20) is an analog PLL that
+multiplies LFCO (6.75 MHz from the digital line PLL) by 4 to LLC, then two divide-by-2 stages, LLC2
+and LLC4 ("LLC2 (internal)", Table 1); the horizontal timing works in LLC2 steps (HDEL, Table 46,
+"steps in 2/LLC"; HS fine position "in LLC2 steps"). So the multiplex phase is the state of an
+internal divider, set at power-on / CE reset, not by any register. The pin list has LLC (17) only:
+no LLC2, CREF or pair marker pin. RTS0 / RTS1 (Tables 49 / 50, 0x12 low / high nibble): 0000
+reserved (RTS1: 3-state, DOT input), 0001 the ADC LSBs (VIPB = 1), 0010 GPSW0/1, 0011 HL, 0100 VL,
+0101 DL, 0110 PLIN, 0111 HREF_HS, 1000 HS, 1001 HQ, 1010 ODD, 1011 VS, 1100 V123, 1101 VGATE, 1110
+VREF, 1111 FID. HS / HREF edges sit on LLC2 steps, so either would mark the pair phase, but RTS0,
+RTS1 and RTCO reach no FPGA pad (board-unknowns.md E2), and no other pad carries an LLC2 signal.
+
+**Captures.** Per line, the lane with a sync tip (a run of >= 24 samples below 0x30) and the hsync
+edges to 0.1 byte (`rec_flips.py`, `flip_detail.py`, `slip_locate.py`, `count_slips.py`, `u8_slips.py`):
+- rawcap recordings (700-USB, 30 MHz IFCLK): 523 s of S-Video (VHS, DVD, bad tape, bars, NTSC tape,
+  free-run): **0 flips**. The two "changes" a tip count reports (vhs.u8, sv-pal-badtape-locked-agc.u8)
+  are chroma transients when the tape starts: the C lane dips below 0x30 for a few lines.
+- `araw` on the 500, coder off, the 700 playing real content (vendor playout, `--loop`): 9 flips in
+  280 s at full rate (5, 0, 2, 0, 2 per run), 1 in 60 s decimated, 0 counter gaps, no line flags.
+- **Every flip is a slip of exactly one byte (one LLC cycle), not a swap.** The lines are 1728.00
+  bytes (+-0.1) before and after; the hsync grid after a flip sits +1.0 byte (6 of the 7 looked at)
+  or -1.0 byte (1) from the grid before. Had the SAA7113 re-phased its multiplex, the grid
+  would have stayed put and only the lane changed. The slip lies anywhere in the line (14-47 us
+  after the hsync; also in the vertical sync), not at the sync where the line PLL corrects, and the
+  extra byte is a **repeat of the byte before it** (all clear cases): the VPO register clocked twice
+  on one SAA7113 byte.
+- The same in `acap` (BT.656): a line with one extra byte reaches 1440 before its EAV = LONG (b1).
+  On the 500 (composite, bars or no input, SAA7113 line-locked or free-running) whole runs show 0 to
+  ~400 LONG lines per second and almost never SHORT; the level is set per **codec reset** (PD3) and
+  stays for the run, and both IFCLK builds have it (acap30: 162 / 191 in two of six runs). **With the
+  codec held in reset: 0 in 12 segments** (paired: 1063 LONG lines in 6 s, then 0 in the next 6 s
+  with only PD3 low). On the **700**: 0 in 20 segments (136 s, 19 codec resets).
+
+So the extra LLC edges come with the AC'97 codec running (BIT_CLK = LLC x 512/1125, the codec's
+clock input is on the LLC net; which coupling is not known) and only on the 500's board. The
+coder-on SHORT/LOST records are a separate FPGA bug (the coder hold against the CDC FIFO).
+
+**What to do.**
+- **Keep it deterministic within a stream: clean the clock in the FPGA.** LLC is on pin 17 = CLK1,
+  a dedicated input of PLL1 (Cyclone: PLL1 takes CLK0 / CLK1; check in Quartus), which acap / araw
+  leave unused (fit report: 0 / 1 PLLs). Clocking the LLC domain
+  from PLL1 (x1, zero-delay mode) would not pass an extra or missing input edge (it becomes a small
+  phase step). Needs VCCA_PLL1 powered on the board (not checked) and a test that the PLL holds
+  through SAA7113 lock losses and source changes. Then measure as above: 0 slips is the target.
+- **The start phase stays random**: our counter starts with the stream, the SAA7113's divider at
+  its last CE reset. A test that could make it deterministic (image change): reset the pair counter
+  on the first LLC edges after a CE release (LLC is 3-state during CE low) and see whether Y always
+  comes first over ~20 CE pulses. Otherwise detect it from the content.
+- **A tracker is needed until then (and for the start phase): it must detect a slip, not a swap.**
+  Per line: Y = the lane with a sync-tip run (>= 24 samples below 0x30; not a count: saturated chroma
+  reaches 0x1f, up to ~60 samples per line below 0x30 on the QR test disc and the bad tape, so
+  `pin_acap`'s "16 below and the other lane < 4" rule mis-fires). On a change: re-pair by skipping
+  one byte (this also undoes the usual +1 slip exactly; after a -1 slip the time base is then one
+  pair short) and flag the record so the host knows the time base moved by a byte; the coder lane
+  bit (2a b3) follows the tracked phase. Slips come in bursts (hundreds per second in a bad codec
+  state), so the tracker must work per line, in the FPGA.
+
 ## Not done (yet)
 
 - **Y/C order changes from stream to stream.** In S-Video mode the pair phase is set when the stream
@@ -100,7 +172,8 @@ in the output.
   and the even byte in the next. **Solved on the host for the `araw` image** (owner, 2026-12-18; no
   FPGA logic: it would not change compression): `pin_acap` finds the phase from the content (Y has
   the sync tips, ADC codes below 0x30, ~60 per line; chroma never goes there: 0 samples below 0x30
-  in every rawcap capture, bars included) over 4 lines and puts Y first in every record it delivers
+  in every rawcap capture, bars included; **not true in general**, see "Y/C order" below: saturated
+  chroma does reach 0x1f) over 4 lines and puts Y first in every record it delivers
   (`PIN_ACAP_RAW_SWAPPED`); no tips (no signal, composite) = phase unknown, bytes as they came. Checked
   on the captures at both phases (VHS, bars, NTSC tape, bad tape, DVD, free-run: phase found after
   4 lines, Y first in every record after; no-signal and composite: unknown):

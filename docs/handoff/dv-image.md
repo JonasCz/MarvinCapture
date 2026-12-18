@@ -1,13 +1,16 @@
-# The dv image (design id 1, tag `DV`): phase 1, the shared PCI layer
+# The dv image (design id 1, tag `DV`): phase 1, the shared PCI layer; phase 2, isochronous receive
 
-Date: 2026-12-18. Status: **HDL revision 2 (PCI-safety review fixes, section 7) written, simulated,
-built and linted; nothing tested on hardware.**
+Date: 2026-12-18. Status: **HDL revision 2 (PCI-safety review fixes, section 7) tested on hardware
+(sections 8-11, `out/dv.rbf` crc 9fd63f9d). HDL revision 3 (phase 2: IR into the image, section 12)
+written, simulated, built and linted as `out/dv_p2.rbf`; not on hardware yet** (it is not in the image
+manifest: load it with `--dev-image`, or promote it, section 12.5).
 Plan: [handoff-2026-12-17.md](handoff-2026-12-17.md) 6.1 items 2-4 and 8.7; PCI layer:
 [phase1-pci.md](phase1-pci.md); packets and records: [stream-format.md](stream-format.md); host side:
 [host-1394-transport.md](host-1394-transport.md). Guesses are marked **(guess)**.
 
-Files: `fpga/dv/dv.v` (top level: pads, the synthesized-region source), `fpga/dv/dv_core.v` (everything
-else, with the extension ports for phases 2/3), `fpga/dv/dv_trace.v` (pciprobe's trace as a module),
+Files: `fpga/dv/dv.v` (top level: pads, the synthesized IR descriptors), `fpga/dv/dv_core.v` (everything
+else, with the extension ports for phases 2/3), `fpga/dv/dv_ir.v` (phase 2: the IR parser),
+`fpga/dv/dv_trace.v` (pciprobe's trace as a module),
 `dv.qsf` / `dv.sdc` / `pads.sh` / `build.sh` / `seed_search.sh`; bench `fpga/sim/tb_dv.v`, runner
 `fpga/sim/run_dv.sh`. The common modules (`pci_core` with `HAS_TARGET = 1`, `ALLOW_PARK = 1`,
 `SOFT_OFF = 1`, `IDLE_MIN = 4`, `GNT_CLKS = 65535`; `pkt_in`, `rec_fifo`, `regs_common`, `testsrc`)
@@ -293,3 +296,64 @@ side:
   08 0c001061, 10 BAR0, 2c 581111c1 (subsystem), 34 44 (capability pointer), 3c 180c0100, 44 7e020001
   (power management capability), **70/74 and 80/84 = the GUID** (write-once per power-up), the rest 0.
 - End state: both boxes fw 0.4, dv loaded, layer off (40 = 00, 41 = 40, 42 = 3f), PRST# released, 30 MHz.
+
+
+## 12. HDL revision 3: phase 2, isochronous receive (2026-12-18; plan and details: [phase2-dv-capture.md](phase2-dv-capture.md))
+
+### 12.1 What changed
+
+- **IR path** (`HAS_IR = 1`): the FW3226's IR DMA (buffer-fill + isochHeader) reads 16 INPUT_MORE
+  descriptors that `dv.v` synthesizes in region 0 (offsets 0x000-0x0ff; the phase-1 test pattern
+  `0x5A000000 | offset` is gone, the rest of region 0 reads 0) and writes into **region 3, now the IR
+  sink** (`pci_target` parameter `IR_SINK`; pciprobe and `tb_pci` unchanged): a region-3 write goes to
+  `dv_ir.v` through its own holding register, accepted only while it is free (else Retry),
+  independently of the event slot, so events never wait for IR data or the other way round. Reads of
+  region 3 return 0 (phase 3: the IT data source). With `IR_SINK`, region-0 writes below 0x100 (the
+  descriptors' status writebacks) are swallowed unless 98 b1. `dv_ir` writes one record per non-empty
+  packet into **stream 1 (stream type 1, 4 KB = 8 M4K)**: type 1 compact (data only), 2 full CIP +
+  data, 3 full + "the previous packet's status was bad". Formats: phase2-dv-capture.md section 3.
+- **LEAN = 1** (dv.v default; the room for the IR path): no INTA# monitor (92-93 read 0, 41 b3 = 0,
+  8f b0 = 1, 55 b2 ignored: pad 124 is FX2 FLAGD in alt 3, section 9); notices carry the live uptime
+  (not latched; a carry may fall between the 4 bytes); no live AD / C/BE# samples (43-47 read 0; 42
+  stays); register 54 (PAR test) inert; keep-alive counted in 2^23-IFCLK ticks (switch-off 1.96-2.24 s
+  after the last I2C access instead of exactly 2.24 s); `regs_common` LEAN 3: packets sent / records
+  dropped u16 (0e-0f, 12-13 read 0), no EP6 counter (18-1b read 0), no test-source registers (07/08
+  read 0). `LEAN = 0` builds all of it again (the `full` sim variant does).
+- **Command queue** as 32 fixed 16-byte slots in its M4K instead of a `rec_fifo` (register **94 = 32**,
+  was 42): the same entry port / queue port / partial-entry / overflow / flush behaviour, ~80 LEs less.
+- LEAN also: the events-lost counter 90-91 is u8 (91 reads 0) and uptime 15-17 are read live (no latch).
+- **pci_target**: the window compare (AD[31:18] = TGT_BASE) is made at the address phase into one bit,
+  so the stored address and the event address carry constant upper bits (~20 LEs less; behaviour
+  identical, pciprobe has no target).
+- HDL revision **3** (registers 03 / 22); register 23 = 01 (one extension stream).
+
+### 12.2 Registers (new / changed)
+
+| Reg | R/W | Meaning |
+|---|---|---|
+| 98 | RW | IR parser: b0 on (0 = region-3 writes taken and discarded, parser reset), b1 forward the descriptor writebacks as events (debug), **b2 raw** (bring-up: the descriptors point at region 2 + 0xF000, so the FW3226's unparsed writes come back as events on stream 0, in order; parser off) |
+| 99 | R | b0 desync (header tcode not 0xA, dataLength 1-7 or > 4087, trailer b31 clear: restart = stop the context, 98 = 0, 1), b1 inside a packet, b2 the next record is full |
+| 9a | R | packets seen (header quadlets, empty ones included), u8 |
+| 94 | R | queue capacity: 32 |
+| 07/08, 0e-0f, 12-13, 18-1b, 43-47, 54, 92-93 | R | 0 (LEAN) |
+
+### 12.3 Simulation (`fpga/sim/run_dv.sh`: tb_dv 5 variants + tb_dv_ir 3 variants; `run.sh` all)
+
+`tb_dv` (the image as built, LEAN, HAS_IR) passes as before, with the IR descriptor reads and the
+region-3 read replacing the pattern / unclaimed checks, queue capacity 32, LEAN expectations (one
+notice, 92 = 0); the `full` variant builds LEAN = 0 (INTA# notices etc. still tested). `tb_dv_ir`: see
+phase2-dv-capture.md section 10.
+
+### 12.4 Build (Quartus 11.0, VM `re`, `IMG=dv_p2 fpga/dv/build.sh`, dv.qsf SEED 4)
+
+**2,851 / 2,910 LEs (98 %), 11 / 13 M4K, slack 9.98 / 0.82 ns at 30 MHz (Fmax 42.8 MHz), lint PASS
+crc 0c5ee4a4** (`out/dv_p2.rbf`, seed 7; seeds 2, 4, 7 lint-clean). Trim history and per-entity
+numbers: phase2-dv-capture.md section 11.
+
+### 12.5 Promoting it
+
+`out/dv.rbf` is still revision 2 (crc 9fd63f9d, hardware-tested, in the manifest). To make revision 3 the
+dv image: `fpga/dv/build.sh` (writes `out/dv.rbf` with seed 4), `python3 -I scripts/images-manifest.py`,
+rebuild the tools. Until then `MarvinFpgaTool --dev-image fpga/dv/out/dv_p2.rbf` loads it (its .lint
+passes). The host transport's identity check does not look at the revision, and the I2C reply copy
+(33-3a) is kept, so `fw-1394` / `fw-script` run unchanged on revision 3.

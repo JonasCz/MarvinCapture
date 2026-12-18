@@ -8,7 +8,11 @@
 //   1  RAM: one M4K (2^RAM_AW quadlets, mirrored over the region), read and written by the chip;
 //      writes are stored AND forwarded as events; the host fills it through the tunnel (loc_*)
 //   2  write-through: writes forwarded as events, reads return 0
-//   3  not claimed (the FW3226 sees a master abort)
+//   3  not claimed (the FW3226 sees a master abort); with IR_SINK = 1 (dv phase 2): the IR sink: claimed,
+//      writes go out on the IR port (ir_we with the data on ad_i at that edge) and are accepted only
+//      while ir_ready (else Retry), independently of the event slot; reads return 0
+// IR_SINK = 1 also swallows writes to region 0 below offset 0x100 (the synthesized IR descriptors'
+// status writebacks) while wb_drop is high, instead of making them events.
 // Every data phase is the last one: TRDY# and STOP# are asserted together (disconnect with data),
 // so a burst becomes a series of single-quadlet transactions. A write is accepted only when the
 // event slot is free (else Retry: STOP# without TRDY#, nothing lost); the slot is emptied by the
@@ -24,7 +28,8 @@
 module pci_target #(
     parameter [31:0]  TGT_BASE = 32'h0100_0000,
     parameter integer RAM_AW   = 7,
-    parameter integer OFF_CLKS = 15
+    parameter integer OFF_CLKS = 15,
+    parameter integer IR_SINK  = 0
 ) (
     input  wire        clk,
     input  wire        rst,
@@ -61,6 +66,12 @@ module pci_target #(
     output reg  [31:0] ev_addr,
     output reg  [3:0]  ev_be,
     output reg  [31:0] ev_data,
+    // IR sink (IR_SINK = 1): ir_we pulses at the data transfer of a region-3 write (the quadlet is
+    // ad_i at that edge, byte enables ignored: the FW3226 writes whole quadlets); a write is claimed
+    // with TRDY# only if ir_ready was high one edge after the address phase, else Retry
+    input  wire        ir_ready,
+    output wire        ir_we,
+    input  wire        wb_drop,
     // counters
     output reg  [15:0] n_reads,
     output reg  [15:0] n_writes,
@@ -69,7 +80,8 @@ module pci_target #(
 );
     localparam T_IDLE = 3'd0, T_DEC = 3'd1, T_RD1 = 3'd2, T_DATA = 3'd3, T_END = 3'd4, T_WAIT = 3'd5;
     reg [2:0]  st;
-    reg [31:0] addr;
+    reg [31:0] addr;                     // [31:18] = TGT_BASE's (constant): the window match is in hit_w
+    reg        hit_w;                    // the address phase's AD[31:18] == TGT_BASE[31:18]
     reg [3:0]  cmd;
     reg        frame_q, irdy_q;          // previous edge
     reg        wr;
@@ -117,7 +129,10 @@ module pci_target #(
 
     wire mem_cmd = (cbe_i == 4'b0110) || (cbe_i == 4'b0111) || (cbe_i == 4'b1100) ||
                    (cbe_i == 4'b1110) || (cbe_i == 4'b1111);
-    wire hit = (addr[31:18] == TGT_BASE[31:18]) && (addr[17:16] != 2'd3);
+    wire ir_reg = (IR_SINK != 0) && (addr[17:16] == 2'd3);
+    wire hit = hit_w && ((addr[17:16] != 2'd3) || (IR_SINK != 0));
+    assign ir_we = t_xfer && wr && ir_reg;
+    wire wb_sw = (IR_SINK != 0) && wb_drop && (addr[17:16] == 2'd0) && (addr[15:8] == 8'd0);
 
     // synthesis translate_off
     initial begin
@@ -145,7 +160,8 @@ module pci_target #(
         T_IDLE: begin
             // address phase: FRAME# asserted now, bus idle at the previous edge
             if (!frame_n && frame_q && irdy_q) begin
-                addr <= ad_i; syn_addr <= ad_i[15:2];
+                addr <= {TGT_BASE[31:18], ad_i[17:0]}; syn_addr <= ad_i[15:2];
+                hit_w <= (ad_i[31:18] == TGT_BASE[31:18]);
                 wr <= cbe_i[0];
                 st <= (en && mem_cmd) ? T_DEC : T_WAIT;
             end
@@ -156,7 +172,7 @@ module pci_target #(
                 trdy_oe <= 1'b1; stop_oe <= 1'b1;
                 if (wr) begin
                     stop_o <= 1'b0;          // disconnect with data, or retry
-                    if (!ev_valid || ev_take) trdy_o <= 1'b0;
+                    if (ir_reg ? ir_ready : (!ev_valid || ev_take)) trdy_o <= 1'b0;
                     else n_retries <= n_retries + 16'd1;
                     st <= T_DATA;
                 end else begin
@@ -178,7 +194,9 @@ module pci_target #(
             if (t_xfer) begin
                 trdy_o <= 1'b1;              // one quadlet per transaction
                 if (wr) begin
-                    ev_valid <= 1'b1; ev_addr <= addr; ev_be <= ~cbe_i; ev_data <= ad_i;
+                    if (!ir_reg && !wb_sw) begin
+                        ev_valid <= 1'b1; ev_addr <= addr; ev_be <= ~cbe_i; ev_data <= ad_i;
+                    end
                     n_writes <= n_writes + 16'd1;
                 end else n_reads <= n_reads + 16'd1;
             end

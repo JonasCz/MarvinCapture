@@ -77,11 +77,14 @@ enum {
     PIN_ACAP_A_INVALID = 0x20,  /* a sample had slot 3/4 invalid (0 sent) */
 };
 
-/* line flags (header byte 6) */
+/* line flags (header byte 6). Raw records: SHORT, LONG (more than raw_pairs pairs came before the
+ * period's end: truncated), STRAY (b2: a word that is neither data nor a period start came through
+ * the FPGA's clock-crossing FIFO, or data with no record open: a damaged word), TIMEOUT, LOST. */
 enum {
     PIN_ACAP_LINE_SHORT = 0x01,
     PIN_ACAP_LINE_LONG = 0x02,
     PIN_ACAP_LINE_NOEAV = 0x04,
+    PIN_ACAP_LINE_STRAY = 0x04,  /* raw records */
     PIN_ACAP_LINE_PROT = 0x08,
     PIN_ACAP_LINE_FVCHG = 0x10,
     PIN_ACAP_LINE_TIMEOUT = 0x20,
@@ -220,6 +223,9 @@ typedef struct {
     int64_t slot_offset;       /* samples added to a frame's position before taking its slot (0) */
     unsigned latency;          /* samples past a slot's end before it is final (1.5 slots) */
     unsigned max_bad_rows;     /* frames with up to this many missing + flagged rows are used (0) */
+    int long_ok;               /* rows flagged LONG only (over-long line, its first line_len bytes
+                                * kept) count as good rows, not flagged ones (1; composite sources
+                                * give a few per second: hardware 2026-12-18) */
     unsigned max_audio_gap;    /* sample index jumps of this or more are not filled (0x8000) */
     int novideo_black;         /* slots with synthetic lines and no frame: black, not repeated (1) */
     unsigned pending;          /* frames held for their slot (0 = from latency) */
@@ -243,6 +249,7 @@ typedef struct {
     uint64_t lines_ok;         /* with video, flags 0 */
     uint64_t lines_flagged;    /* with video, flags != 0 */
     uint64_t line_flag[8];     /* per flag bit, lines with video */
+    uint64_t lines_truncated;  /* LONG-only lines used as good rows (long_ok) */
     uint64_t lines_vdrop;      /* video dropped by the FPGA (FIFO full) */
     uint64_t stubs;            /* no video, not VDROP / SYNTH (VBI, video off) */
     uint64_t synth;            /* synthetic lines (sync loss) */
@@ -295,6 +302,8 @@ typedef struct {
     uint64_t raw_badcode;      /* coded records not decodable (corrupt; noref included) */
     uint64_t raw_phase_unknown;/* two-byte records delivered while the Y / C phase was unknown */
     uint64_t raw_phase_changes;/* the phase was set or changed (unknown -> known counts) */
+    uint64_t raw_flagged;      /* raw records with line flags (byte 6) != 0 */
+    uint64_t raw_line_flag[8]; /* per flag bit, raw records */
 } pin_acap_stats_t;
 
 typedef struct pin_acap pin_acap_t;

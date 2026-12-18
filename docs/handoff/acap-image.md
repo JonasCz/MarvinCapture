@@ -73,7 +73,7 @@ Record header (stream-format.md section 3: type 1, 12-bit length), then:
 | 1-2 | BT.656: b10:0 line in field (0x7ff = not known yet), b15:11 field counter bits 4:0; raw: u16 record counter |
 | 3-4 | u16 index of this record's first sample (samples since stream start, the first is 0; mod 2^16): gaps show exactly what was lost, up to 32767 samples (0.68 s); a longer gap is ambiguous (the host counts it as a jump) |
 | 5 | b2:0 n = number of samples, b3 SOVF (more than 7 arrived: the rest dropped, counted in the index), b4 codec not ready, b5 a sample had slot 3/4 invalid (0 sent), b7:6 0 |
-| 6 | line flags (SHORT and LONG only with a payload; the others are sent on stubs too): b0 SHORT (padded with 0x00), b1 LONG (truncated), b2 NOEAV (no EAV ended the data: a second SAV or the timer), b3 PROT (protection-bit error in this line's EAV or SAV), b4 FVCHG (SAV's F/V differ from the line's EAV), b5 TIMEOUT (no word from the LLC side for 2^16 IFCLK: the record was closed), b6 LOST (bytes lost in the LLC-to-IFCLK FIFO: padded from there), b7 0 |
+| 6 | line flags (SHORT and LONG only with a payload; the others are sent on stubs too): b0 SHORT (padded with 0x00), b1 LONG (truncated), b2 NOEAV (no EAV ended the data: a second SAV or the timer), b3 PROT (protection-bit error in this line's EAV or SAV), b4 FVCHG (SAV's F/V differ from the line's EAV), b5 TIMEOUT (no word from the LLC side for 2^16 IFCLK: the record was closed), b6 LOST (bytes lost in the LLC-to-IFCLK FIFO: padded from there), b7 0. **Raw records (HDL rev 3):** b0 SHORT, b1 LONG (more than `raw_pairs` pairs before the period's end: truncated), b2 STRAY (a word that is neither data nor a period start came out of the LLC-to-IFCLK FIFO in this record, or data arrived with no record open before it: a damaged word; never in simulation), b5, b6 as above |
 | 7.. | payload if PAYLOAD: `line_len` bytes (BT.656) or `raw_pairs` x 2 (raw) / x 1 (decimated); CODED: the lane set (section 6), whose length is the record length - 7 - 4n |
 | then | n x (s16 left, s16 right): AC'97 slots 3/4, top 16 of 20 bits |
 
@@ -116,7 +116,7 @@ the generator on (acap).
 
 | Reg | R/W | Default | Meaning |
 |---|---|---|---|
-| 20 | RW | 00 | mode: b0 raw mode (araw: ignored, always raw; acap: ignored, never), b1 test pattern (generator; acap), b2 generator NTSC, b3 raw decimate, b4 raw keep the 2nd byte of the pair, b5 video off (stubs only: audio) |
+| 20 | RW | 00 | mode: b0 raw mode (araw: ignored, always raw; acap: ignored, never), b1 test pattern (generator; acap), b2 generator NTSC, b3 raw decimate, b4 raw keep the 2nd byte of the pair, b5 video off (stubs only: audio), **b6 AC-link gate** (rev 3; 0 = SYNC and SDATA_OUT held low at the pads: keep it 0 while the codec's RESET# (PD3) is pulsed, open it once BIT_CLK runs, 30 b2; as aplay's 20 b4) |
 | 21-22 | W | 1440 | `line_len`: video bytes per line (1..2047) |
 | 23-24 | W | 864 | `line_pairs`: nominal line period in LLC pairs (858 NTSC); a synthetic line is made after `line_pairs` + 32 pairs without an EAV |
 | 25-26 | W | 0 | window: first line in field |
@@ -130,10 +130,11 @@ the generator on (acap).
 | 30 | R | | b0 codec ready, b1 AC'97 command busy, b2 BIT_CLK running, b3 LLC running |
 | 31 / 32 | R | | AC'97 read result low / high |
 | 33 | R | | build: b3:0 `AW_V` |
+| 34 | R | | (rev 3) highest fill of the LLC-to-IFCLK FIFO in the last stream, words (255 = 255 or more; 248 = full: data lost); cleared at the stream start, kept after it (read it after the stream) |
 | 3d | R | | build: b0 generator, b1 raw mode, b2 BT.656 mode (acap 05, araw 02) |
 | 3e | R | | coder id: araw 1 = the line coder of section 6; acap 0 (none) |
 
-21-2f read as 0. Drops are counted by common register 10-13 and in the stream (VDROP, packet drop
+21-2f read as 0. HDL revision (register 03) 3 = the AC-link gate, register 34 and the raw STRAY / LONG flags; a rev-2 image ignores 20 b6 (its AC-link is never gated). Drops are counted by common register 10-13 and in the stream (VDROP, packet drop
 counts, sample-index and line gaps). Codec set-up through 2c-2f as rawcap; its RESET# is FX2 PD3.
 
 ## 4. Design
@@ -244,9 +245,12 @@ FIFO now (not changed: register 2b).
 
 | Image (`fpga/acap/build.sh`) | Contents | LEs | M4K | IFCLK slack | Lint |
 |---|---|---|---|---|---|
-| **`acap`** (design 2, 48 MHz) | BT.656 + per-line audio + test generator | **2,296 / 2,910 (79 %)** | 9 / 13 | +2.20 ns at 48 MHz | PASS (seed 5, crc 33a5dd2d; seeds 4, 9 pass too, 6, 7 fail) |
+| **`acap`** rev 3 (design 2, 48 MHz) | BT.656 + per-line audio + test generator, AC-link gate, register 34 | **2,305 / 2,910 (79 %)** | 9 / 13 | ifclk fmax 52.4 MHz | PASS (seed 5, crc 4e085010) |
+| **`araw`** rev 3 (`build.sh raw`, 48 MHz) | as rev 2 below + AC-link gate, register 34, raw STRAY / LONG | **2,699 / 2,910 (93 %)**: ~210 LEs free | 13 / 13 | ifclk fmax 56.1 MHz (seed 6: 50.0) | PASS (seed 2, crc a9962651; seeds 1, 5 pass, 3, 4 fail) |
+| `acap30` rev 3 | | 2,306 | 9 | ifclk fmax 54.2 MHz | PASS (seed 5, crc d0a643cc) |
+| `acap` rev 2 (design 2, 48 MHz) | BT.656 + per-line audio + test generator | 2,296 / 2,910 (79 %) | 9 / 13 | +2.20 ns at 48 MHz | PASS (seed 5, crc 33a5dd2d; seeds 4, 9 pass too, 6, 7 fail) |
 | `acap30` (`build.sh 30`) | same at 30 MHz | 2,297 | 9 | +9.0 ns at 30 MHz | PASS (seed 5) |
-| **`araw`** (`build.sh raw`, design 4, 48 MHz) | raw + per-line audio + **line coder MED + LS4 PAL/NTSC** (coder 905 LEs) | **2,690 / 2,910 (92 %)** | **13 / 13** | +2.50 ns at 48 MHz | PASS (seed 6, crc e1cc5f38) |
+| `araw` rev 2 (`build.sh raw`, design 4, 48 MHz) | raw + per-line audio + **line coder MED + LS4 PAL/NTSC** (coder 905 LEs) | 2,690 / 2,910 (92 %) | **13 / 13** | +2.50 ns at 48 MHz | PASS (seed 6, crc e1cc5f38) |
 | `araw30` | not built: the coder is for 48 MHz (raw at 27 MB/s leaves no slack at 30 MHz) | | | | |
 | before the split (combined BT.656 + raw), coder LEFT + LS4 | | 2,882 (99 %) | 11 | +2.30 ns | PASS (superseded) |
 | combined, coder MED + LS4 | | 3,037: did not fit | 13 | | |
@@ -445,6 +449,40 @@ firmware playing real content (`MarvinPlayoutAnalog --loop`, the QR test-disc ca
 - Tool: `fw-script` splits lines at spaces (an image path with a space fails: `fw-fpga-load IMAGE.rbf` usage error); the summary has no per-flag
   line counts (a scratch patch printed them; `build/hw-tests-2026-12-18-r6/scripts/r6-debug-patch.diff`).
 
+**Round-6 follow-up (2026-12-18, simulation only; HDL revision 3, to be run on hardware):**
+
+- **Coder-on SHORT / LOST: not reproduced in simulation.** The bench now records the CDC FIFO's highest
+  fill (`tb.log`, `CDCMAX`) and can run LLC off-frequency with jitter (`+llc_ppm=N +llc_jit=PS
+  +llc_seed=N`: every LLC / IFCLK phase, not only the 9:16 grid of the exact ratio). Coder on at 48 MHz,
+  bars / VHS / `worst` / the wrong Y-C lane order, 0 / +1300 / -2100 ppm with 0.8-1.5 ns jitter: the FIFO
+  never holds more than **27-33 of 256 words**, no SHORT / LOST / STRAY, bit-exact. So the RTL cannot
+  overflow it without an IFCLK-side stall of ~17 us, which nothing in the design produces (pass 2 lags at
+  most ~400 cycles; the producer never waits for the host: a full record FIFO gives VDROP stubs, 0 on
+  hardware). And SHORT without LOST (7 of the 8 hardware records; 30183 SHORT, 30184 SHORT, 30185 LOST in
+  a row) is impossible in the RTL: the LLC side writes exactly `raw_pairs` pair words per period unless it
+  sets LOST. What does reproduce it: **IFCLK at 30 MHz** (`IFCLK_MHZ=30`): FIFO full, 178 of 182 records
+  LOST, so a slower IFCLK is ruled out only by the "48 MHz" print of the load, not by a measurement.
+  Remaining candidates are electrical / timing: an LLC glitch (one net to the SAA7113, the ADV7179 and the
+  FPGA) or a marginal IFCLK path (araw fmax 50-55 MHz at 48 MHz). Three of the eight flagged records fell
+  within ~0.1 s of the tool's once-a-second status reads (record index / 31,250 per s; weak evidence). **Diagnostics added (rev 3) so the next run tells
+  them apart:** register 34 = the CDC FIFO's highest fill in the stream (248 = it overflowed: LOST from
+  back-pressure; low with SHORT records = words damaged, not lost); raw line flag b2 STRAY (a word that is
+  neither data nor a period start, or data with no record open: a damaged CDC word) and b1 LONG in raw
+  mode (more than `raw_pairs` pairs before the BND: a BND lost or read late); the tool prints the line
+  flags per bit, the CDC fill and the **measured IFCLK** (uptime register vs host clock). Hardware run:
+  araw S-Video bars, coder on, 4 x 10 s; per run note IFCLK, register 34, SHORT / LONG / STRAY / LOST, and
+  whether the flagged records coincide with the status lines (run once with `--secs 10` and no `--out`).
+- **AC'97 BIT_CLK missing: fixed (rev 3) and reproduced in simulation.** Register 20 b6 gates SYNC and
+  SDATA_OUT at the pads (default closed); the tool resets the codec only with the gate closed and opens it
+  once BIT_CLK runs, and skips the reset when the codec already runs and answers (section 13). Bench
+  (`codec_reset`, `codec_reset_ungated`): a codec model whose BIT_CLK stops while RESET# is low and does
+  not start if SYNC or SDATA_OUT is high at its release; the reset lands while SYNC is high. Ungated (the
+  old sequence): test mode, register 30 = 09 (hardware: 08 / 09 / 0b); gated: BIT_CLK runs, audio exact.
+- **Composite LONG lines:** used truncated (`long_ok`), no more dropped frames (section 13).
+- **Sync tips at 0 / the gain ramp:** araw now captures at a fixed -3 dB (section 13).
+- **The stream that stopped:** a stall (no records for 300 ms) is reported and gives RESULT CHECK; 2 s
+  without records end the capture.
+
 ## 13. Usage: `MarvinFpgaTool fw-acap-capture` (host side, 2026-12-18; not yet run on hardware)
 
 One process with our FX2 firmware (`fw-load --full` first): `src/cli/marvin_fpga.c` (`fw_acap_capture`),
@@ -462,10 +500,20 @@ when cold), alt 3, PA3 low, registers 00-03 (design 2 or 4), 3d / 3e; streams an
 CE pulsed low (5 ms, then 60 ms) and the vendor bring-up's writes (`pinnacle_analog_decoder_regs`:
 init table, standard, input, picture; composite `02 = c0`, S-Video `c9`), araw then `11 |= 0a` (VIPB,
 ADC bypass) and `13 = 00`; image registers 20-2b (`pin_acapout_image_regs`: araw `20 = 01`, composite
-`09` = decimated, one byte per pair; `--test-pattern` acap `20 b1`); the codec out of reset (PD3 low 5 ms,
-high: our power-up leaves it held), register 30 b0 polled up to 1 s, then MarvinRawCapture's AC'97
-set-up through 2c-2f (record source stereo mix, line-in 0 dB); then the stream as `fw-stream`
+`09` = decimated, one byte per pair; `--test-pattern` acap `20 b1`; the AC-link gate 20 b6 closed); the codec
+(`pin_acapout_codec_next`, round-6 follow-up): if BIT_CLK already runs (30 b2), the gate is opened and a
+codec that answers (30 b0 within 1 s) is **not reset**; otherwise RESET# (PD3) is pulsed low 5 ms **with
+the gate closed**, the gate opens once BIT_CLK runs, then ready is awaited (one more reset if a codec found
+running does not answer; failure after 1 s: no audio, `fw-power cycle` recovers); then MarvinRawCapture's
+AC'97 set-up through 2c-2f (record source stereo mix, line-in 0 dB); then the stream as `fw-stream`
 (FIFORESET, 04 = 01; `--transfers` / `--transfer-kb` apply), records into `pin_acap`.
+- **araw front-end gain:** fixed **-3 dB** (`--gain DB`, -3 .. 6; `--gain agc` = the vendor AGC):
+  0x03 GAFIX with 0x04 / 0x05 = 0 (`pinnacle_saa7113_reg`, `PIN_ACAPOUT_BYPASS_GAIN_DB10`). With the AGC
+  the S-Video sync tips clipped at 0 in bypass (ycdec `tipclip` 0.999, it asked for -5 dB) and the gain
+  ramped for ~1.9 s after every start (CE pulse); -3 dB is the SAA7113's minimum, where rawcap measured
+  line-locked sync tips at 14-17 and peaks ~208 (docs/rawcap.md; its bars capture was made at -3 dB).
+  The AGC acts on the decoder path, whose targets do not fit the ADC codes in bypass; a fixed gain also
+  makes the level reproducible. acap (BT.656) keeps the AGC. Check on hardware: `ycdec` tipclip ~0.
 
 - **araw S-Video coder:** starts off; each 100 ms the main thread reads `pin_acap_raw_phase` and writes
   2a = `pin_acap_coder_reg(3, ntsc, phase)` once it is known (MED + LS4; printed with the time), or
@@ -484,5 +532,13 @@ set-up through 2c-2f (record source stereo mix, line-in 0 dB); then the stream a
   lines per field per F (min..max), video lines, stubs, VDROP, SYNTH, RESYNC, frames and slots; raw:
   records, lost, VDROP, coded / 2-D, the ratio (decoded / coded payload bytes, lane-set header included),
   undecodable, the phase and when the coder went on, LLC pairs per sample; audio received, filled,
-  jumps, SOVF / not ready / invalid. Exit 4 (`CHECK`) on packet loss, framing errors, malformed or
-  undecodable records, audio jumps or a write error.
+  jumps, SOVF / not ready / invalid; line flags per bit (raw: SHORT, LONG, STRAY, TIMEOUT, LOST; BT.656:
+  all, and the LONG lines used truncated); the IFCLK measured (uptime register 14-17 against the host
+  clock over the stream: must read 48.00 MHz) and the CDC FIFO's highest fill (register 34, rev 3).
+  Exit 4 (`CHECK`) on packet loss, framing errors, malformed or undecodable records, audio jumps, a
+  **stall** (no records for 300 ms: printed with the time; after 2 s without records the capture ends) or
+  a write error. (Round 6: the stream stopped after 3.6 s and the tool said RESULT OK.)
+- **Composite LONG lines:** `pin_acap_config_t.long_ok` (default 1): a row flagged LONG only (over-long
+  line, its first 1440 bytes kept) is a good row (`lines_truncated`), so the frame is used; other flags
+  still reject the frame (`max_bad_rows` 0). Round 6: 0-18 LONG lines per 4-5 s, once 970, and every one
+  made a whole frame repeat (one run: 100 black slots).

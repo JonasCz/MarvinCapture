@@ -16,7 +16,7 @@ Q='$repo/fpga/tools/quartus'
 for s in $seeds; do
  (
   d=/tmp/dv_seed${nt}_\$s; rm -rf \$d && mkdir -p \$d && cd \$d
-  cp '$here'/dv.v '$here'/dv_core.v '$here'/dv_trace.v '$here'/dv.sdc '$here'/dv.qsf '$here'/dv.qpf .
+  cp '$here'/dv.v '$here'/dv_core.v '$here'/dv_ir.v '$here'/dv_trace.v '$here'/dv.sdc '$here'/dv.qsf '$here'/dv.qpf .
   for f in pci_core pci_master pci_arb pci_target i2c_slave regs_common rec_fifo pkt_in crc32_8 testsrc; do cp '$here'/../common/\$f.v .; done
   [ $nt = 1 ] && echo 'set_parameter -name HAS_TRACE 1' >> dv.qsf
   sed -i '/-name SEED /d' dv.qsf; echo \"set_global_assignment -name SEED \$s\" >> dv.qsf

@@ -9,7 +9,8 @@
 // Covered: identity; FX2 pads (SLRD/SLOE/PKTEND 0, FD only while streams run); nothing on PCI
 // while the layer is off; refusal; config cycles through both tunnel paths; IntMask clear (the
 // INTA# policy); target RAM via ops 4/5; GNT# parked only with control b1; DMA reads of the three
-// regions (RAM, synthesized, write-through = 0) and region 3 unclaimed; DMA writes as events (first
+// regions (RAM, the synthesized IR descriptors, write-through = 0, region 3 = the IR sink: reads 0);
+// DMA writes as events (first
 // quadlet partial byte enables, type 3 continuation), RAM written by DMA; arbitration under
 // concurrent DMA + queued tunnel entries; back-pressure (FX2 host stalled: target Retry, no event
 // lost); events while streams are off (discarded and counted / held with Retry); notices (INTA#
@@ -29,6 +30,9 @@ module tb_dv;
     parameter integer TW = 1;
     parameter integer HAS_TRACE = 0;             // image build options (dv.v)
     parameter integer HAS_TEST = 0;
+    parameter integer HAS_IR = 1;                // phase 2 (the image as built); the IR path: tb_dv_ir.v
+    parameter integer LEAN = 1;                  // dv_core LEAN (as built): no INTA# monitor, live notice time
+    localparam integer TI = (HAS_IR != 0) ? 2 : 1;   // the test source's stream index
     localparam T = 500;                          // quarter of a 500 kHz I2C bit
     localparam [31:0] TB  = 32'h0100_0000;       // target base
     localparam [31:0] BAR = 32'h8000_0000;
@@ -65,7 +69,7 @@ module tb_dv;
     assign sda = m_sda ? 1'bz : 1'b0;
     pullup (sda);
     wire sda_bus = sda;
-    dv #(.LEASE_BITS(18), .WD_CLKS(100), .GNT_CLKS(3000), .FLUSH(3000), .HAS_TRACE(HAS_TRACE), .HAS_TEST(HAS_TEST)) dut (
+    dv #(.LEASE_BITS(18), .WD_CLKS(100), .GNT_CLKS(3000), .FLUSH(3000), .HAS_TRACE(HAS_TRACE), .HAS_TEST(HAS_TEST), .HAS_IR(HAS_IR), .LEAN(LEAN)) dut (
         .ifclk(clk), .fd(fd), .slrd(slrd), .slwr(slwr), .pktend(pktend), .fifoadr(fifoadr), .sloe(sloe),
         .flaga(flaga), .flagb(flagb), .flagc(flagc), .pci_inta_n(inta_n),
         .fx2_pa3(pa3), .i2c_scl(m_scl), .i2c_sda(sda),
@@ -147,9 +151,13 @@ module tb_dv;
     reg [31:0] ev_next;
     reg [7:0]  note_kind [0:63]; reg [7:0] note_arg [0:63];
     initial for (k = 0; k < 256; k = k + 1) rep_seen[k] = 0;
-    wire [1:0] ps  = dut.u_core.p_start, pok = dut.u_core.p_ok, pen = dut.u_core.p_en;
-    wire [1:0] pcm = dut.u_core.p_commit, pab = dut.u_core.p_abort, pdr = dut.u_core.p_drop;
-    wire [15:0] pd = dut.u_core.p_data;
+    wire [2:0] ps_a  = dut.u_core.p_start, pok_a = dut.u_core.p_ok, pen_a = dut.u_core.p_en;
+    wire [2:0] pcm_a = dut.u_core.p_commit, pab_a = dut.u_core.p_abort, pdr_a = dut.u_core.p_drop;
+    wire [23:0] pd_a = dut.u_core.p_data;
+    // stream 0 and the test source (stream TI) as [0] / [1]
+    wire [1:0] ps  = {ps_a[TI], ps_a[0]}, pok = {pok_a[TI], pok_a[0]}, pen = {pen_a[TI], pen_a[0]};
+    wire [1:0] pcm = {pcm_a[TI], pcm_a[0]}, pab = {pab_a[TI], pab_a[0]}, pdr = {pdr_a[TI], pdr_a[0]};
+    wire [15:0] pd = {pd_a[8*TI +: 8], pd_a[7:0]};
     task sink0;
         begin
             if (rb0[0] == 8'h10 && rb0[1] == 8'd8 && n0 == 10) begin
@@ -180,12 +188,12 @@ module tb_dv;
             if (ps[1]) begin open1 = pok[1]; n1 = 0; end
             if (pen[1] && open1) begin rb1[n1] = pd[15:8]; n1 = n1 + 1; end
             if (pcm[1] && open1) begin
-                $fwrite(pf, "R 1 %0d ", fx2.cycle);
+                $fwrite(pf, "R %0d %0d ", TI, fx2.cycle);
                 for (k = 0; k < n1; k = k + 1) $fwrite(pf, "%02x", rb1[k]);
                 $fwrite(pf, "\n"); open1 = 0; recs1 = recs1 + 1;
             end
             if (pdr[0]) begin $fwrite(pf, "D 0 %0d\n", fx2.cycle); drops = drops + 1; end
-            if (pdr[1]) begin $fwrite(pf, "D 1 %0d\n", fx2.cycle); drops = drops + 1; end
+            if (pdr[1]) begin $fwrite(pf, "D %0d %0d\n", TI, fx2.cycle); drops = drops + 1; end
         end
     end
 
@@ -344,10 +352,10 @@ module tb_dv;
         repeat (40) @(posedge clk);
         // ---------------- identity
         i2c_read(8'h00, 4);
-        if (rbuf[0] != 8'h4d || rbuf[1] != 8'h01 || rbuf[2] != 8'h01 || rbuf[3] != 8'h02) fail("common identity");
+        if (rbuf[0] != 8'h4d || rbuf[1] != 8'h01 || rbuf[2] != 8'h01 || rbuf[3] != 8'h03) fail("common identity");
         i2c_read(8'h20, 4);
-        if (rbuf[0] != 8'h44 || rbuf[1] != 8'h56 || rbuf[2] != 8'h02 || rbuf[3] != {HAS_TRACE != 0, HAS_TEST != 0, 6'd0}) fail("image tag 'DV' / revision / options");
-        i2c_read(8'h94, 1); if (rbuf[0] != 8'd42) fail("queue capacity 42 entries");
+        if (rbuf[0] != 8'h44 || rbuf[1] != 8'h56 || rbuf[2] != 8'h03 || rbuf[3] != {HAS_TRACE != 0, HAS_TEST != 0, 5'd0, HAS_IR != 0}) fail("image tag 'DV' / revision / options");
+        i2c_read(8'h94, 1); if (rbuf[0] != 8'd32) fail("queue capacity 32 entries");
         // streams can't start while PA3 is high (interlock)
         wr1(8'h04, 8'h01); repeat (10) @(posedge clk);
         if (sen) fail("streams run while PA3 high");
@@ -399,16 +407,19 @@ module tb_dv;
         rd1(8'h40, b); if (b != 8'h07) fail("control 07");
         repeat (40) @(posedge clk);
         if (gnt_n !== 1'b0) fail("GNT# not parked with control b1");
-        // DMA reads: RAM, synthesized, write-through, region 3
+        // DMA reads: RAM, synthesized (the IR descriptors), write-through, region 3 (IR sink: reads 0)
         dma(0, TB + 32'h10000 + 64, 8, 4'hf); dma_wait;
         for (i = 0; i < 8; i = i + 1) if (fw.dma_data[i] !== 32'hc0de0000 + i) fail("DMA read from RAM");
         $display("  DMA read 8 quadlets from RAM: %0d transactions", fw.dma_restarts + 1);
-        dma(0, TB + 32'h00100, 4, 4'hf); dma_wait;
-        for (i = 0; i < 4; i = i + 1) if (fw.dma_data[i] !== 32'h5a000100 + 4 * i) fail("DMA read from the synthesized region");
+        dma(0, TB + 32'h000f0, 8, 4'hf); dma_wait;     // descriptor 15 (branch to 0), then 0x100 = 0
+        if (fw.dma_data[0] !== 32'h280c1000 || fw.dma_data[1] !== TB + 32'h3f000 || fw.dma_data[2] !== TB + 32'h1 ||
+            fw.dma_data[3] !== 32'h1000 || fw.dma_data[4] !== 0 || fw.dma_data[7] !== 0) fail("DMA read of the IR descriptors");
+        dma(0, TB + 32'h00010, 4, 4'hf); dma_wait;
+        if (fw.dma_data[1] !== TB + 32'h31000 || fw.dma_data[2] !== TB + 32'h21) fail("IR descriptor 1");
         dma(0, TB + 32'h20000, 2, 4'hf); dma_wait;
         if (fw.dma_data[0] !== 0 || fw.dma_data[1] !== 0) fail("write-through region reads 0");
         dma(0, TB + 32'h30000, 1, 4'hf); dma_wait;
-        if (!fw.dma_err) fail("region 3 must not be claimed");
+        if (fw.dma_err || fw.dma_data[0] !== 0) fail("region 3 (IR sink) reads 0");
         dma(0, 32'h0200_0000, 1, 4'hf); dma_wait;
         if (!fw.dma_err) fail("outside TGT_BASE must not be claimed");
         // DMA writes: write-through (partial first quadlet), RAM (stored and forwarded)
@@ -480,7 +491,7 @@ module tb_dv;
         inta_n = 0; repeat (30) @(posedge clk); inta_n = 1; repeat (30) @(posedge clk);
         inta_n = 0; repeat (3) @(posedge clk); inta_n = 1;     // glitch: filtered
         repeat (200) @(posedge clk);
-        i2c_read(8'h92, 2); if (rbuf[0] != 1) fail("INTA# falling edges 1");
+        i2c_read(8'h92, 2); if (rbuf[0] != ((LEAN != 0) ? 0 : 1)) fail("INTA# falling edges 1 (LEAN: 0)");
         // test source alongside (stream 1)
         if (HAS_TEST) begin
             wbuf[0] = 8'd10; wbuf[1] = 8'd2; i2c_write(8'h07, 2);
@@ -510,7 +521,9 @@ module tb_dv;
         wr1(8'h3b, 8'h00); repeat (300) @(posedge clk);
         status(sw); if (!sw[4] || sw[3:0] != 6) fail("host off: fault code 6");
         if (gnt_n !== 1'b1 || dut.gnt_oe) fail("host off: GNT# not released");
-        if (n_note < 3) fail("notices: 3 expected (INTA# low, high, fault)");
+        if (LEAN != 0) begin
+            if (n_note != 1 || note_kind[0] != 2 || note_arg[0] != 8'h46) fail("LEAN: one notice expected (fault)");
+        end else if (n_note < 3) fail("notices: 3 expected (INTA# low, high, fault)");
         else begin
             if (note_kind[0] != 1 || note_arg[0] != 0 || note_kind[1] != 1 || note_arg[1] != 1) fail("INTA# notices");
             if (note_kind[2] != 2 || note_arg[2] != 8'h46) begin $display("  notice %0d %02x", note_kind[2], note_arg[2]); fail("fault notice"); end
@@ -522,13 +535,13 @@ module tb_dv;
         q0 = tagc;
         fill(0, 2, 0, 0, 0, 0, 32'd3000000);     // a long delay keeps the master busy
         i2c_write(8'ha0, 12);
-        for (j = 0; j < 6; j = j + 1) begin      // 48 entries into a 42-entry queue
+        for (j = 0; j < 6; j = j + 1) begin      // 48 entries into a 32-entry queue
             for (i = 0; i < 8; i = i + 1) fill(12 * i, 6, 0, 0, 0, 0, 0);
             i2c_write(8'ha0, 96);
         end
         i2c_read(8'h56, 2);
         $display("  queue: %0d entries waiting, %0d dropped", rbuf[0], rbuf[1]);
-        if (rbuf[1] == 0 || rbuf[0] < 40) fail("queue overflow not seen");
+        if (rbuf[1] == 0 || rbuf[0] != 32) fail("queue overflow not seen (32 waiting)");
         for (i = 0; i < 5; i = i + 1) wbuf[i] = 8'h06;
         i2c_write(8'ha0, 5);                     // a partial entry
         i2c_read(8'h8e, 1); if (rbuf[0] != 1) fail("partial entry count");

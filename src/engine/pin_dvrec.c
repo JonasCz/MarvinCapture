@@ -1,0 +1,305 @@
+/* Pinnacle Studio 500-USB open driver
+ * Copyright (C) 2026 Jonas Cz.
+ *
+ * This program is free software: you can redistribute it and/or modify it
+ * under the terms of the GNU Affero General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or (at your
+ * option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful, but WITHOUT
+ * ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
+ * FITNESS FOR A PARTICULAR PURPOSE. See the GNU Affero General Public License
+ * for more details.
+ *
+ * You should have received a copy of the GNU Affero General Public License
+ * along with this program. If not, see <https://www.gnu.org/licenses/>.
+ */
+
+/* The dv image's isochronous records back into DV frames / MPEG-2 TS packets (pin_dvrec.h). */
+
+#include "pin_dvrec.h"
+
+#include <stdlib.h>
+#include <string.h>
+
+#define MAX_BLOCKS (12 * PIN_DVREC_DIF_SEQ)
+
+struct pin_dvrec {
+    pin_dvrec_config_t cfg;
+    pin_dvrec_stats_t st;
+    uint64_t rec;                 /* records since the reset */
+    int have_cip;                 /* a full CIP since the reset */
+    uint8_t cip[8];               /* the last full CIP (wire order) */
+    pin_dvrec_cip_t c;            /* in force; c.dbc = the current packet's */
+    int dbc_known;
+    unsigned dbc_next;
+    /* the DV frame in progress */
+    uint8_t frame[PIN_DVREC_FRAME_MAX];
+    uint8_t filled[(MAX_BLOCKS + 7) / 8];
+    unsigned nfilled;
+    int frame_active, frame_header, frame_50;
+};
+
+int pin_dvrec_cip_parse(const uint8_t b[8], pin_dvrec_cip_t *c)
+{
+    c->eoh0 = b[0] >> 6;
+    c->sid = b[0] & 0x3fu;
+    c->dbs = b[1];
+    c->fn = b[2] >> 6;
+    c->qpc = (b[2] >> 3) & 7u;
+    c->sph = (b[2] >> 2) & 1u;
+    c->dbc = b[3];
+    c->eoh1 = b[4] >> 6;
+    c->fmt = b[4] & 0x3fu;
+    c->fdf = b[5];
+    c->syt = (unsigned)b[6] << 8 | b[7];
+    c->block_bytes = 4u * (c->dbs ? c->dbs : 256u);
+    if (c->eoh0 == 0 && c->eoh1 == 2)
+        return 0;
+    if ((b[3] >> 6) == 0 && (b[7] >> 6) == 2)
+        return 1;
+    return -1;
+}
+
+int pin_dvrec_dif_index(const uint8_t *id, unsigned *seq)
+{
+    unsigned sct = id[0] >> 5, dbn = id[2];
+    if (seq)
+        *seq = id[1] >> 4;
+    switch (sct) {
+    case 0: return dbn == 0 ? 0 : -1;                       /* header */
+    case 1: return dbn < 2 ? (int)(1 + dbn) : -1;           /* subcode */
+    case 2: return dbn < 3 ? (int)(3 + dbn) : -1;           /* VAUX */
+    case 3: return dbn < 9 ? (int)(6 + 16 * dbn) : -1;      /* audio */
+    case 4: return dbn < 135 ? (int)(7 + 16 * (dbn / 15) + dbn % 15) : -1;   /* video */
+    default: return -1;
+    }
+}
+
+static void event(pin_dvrec_t *r, int kind, unsigned a, unsigned rtype, unsigned len)
+{
+    if (!r->cfg.on_event)
+        return;
+    pin_dvrec_event_t ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.kind = kind;
+    ev.cip = r->c;
+    ev.blocks_lost = a;
+    ev.rtype = rtype;
+    ev.len = len;
+    ev.record = r->rec;
+    r->cfg.on_event(r->cfg.user, &ev);
+}
+
+/* --- DV frames ---------------------------------------------------------------------------------- */
+
+static void frame_emit(pin_dvrec_t *r)
+{
+    if (!r->frame_active || r->nfilled == 0) {
+        r->frame_active = 0;
+        return;
+    }
+    unsigned nb = (r->frame_50 ? 12u : 10u) * PIN_DVREC_DIF_SEQ;
+    unsigned missing = nb > r->nfilled ? nb - r->nfilled : 0;
+    unsigned flags = (missing ? PIN_DVREC_FRAME_PARTIAL : 0) | (r->frame_header ? 0 : PIN_DVREC_FRAME_NO_HEADER) |
+                     (r->frame_50 ? PIN_DVREC_FRAME_50 : 0);
+    r->st.frames++;
+    if (missing) {
+        r->st.partial_frames++;
+        r->st.missing_blocks += missing;
+    }
+    if (r->cfg.on_frame)
+        r->cfg.on_frame(r->cfg.user, r->frame, nb * PIN_DVREC_DIF_BLOCK, missing, flags);
+    r->frame_active = 0;
+}
+
+static void frame_start(pin_dvrec_t *r, int header, int is50)
+{
+    memset(r->frame, 0, sizeof(r->frame));
+    memset(r->filled, 0, sizeof(r->filled));
+    r->nfilled = 0;
+    r->frame_active = 1;
+    r->frame_header = header;
+    r->frame_50 = is50;
+}
+
+static void dif_feed(pin_dvrec_t *r, const uint8_t *d, unsigned n)
+{
+    for (unsigned o = 0; o + PIN_DVREC_DIF_BLOCK <= n; o += PIN_DVREC_DIF_BLOCK) {
+        const uint8_t *b = d + o;
+        unsigned seq;
+        int idx = pin_dvrec_dif_index(b, &seq);
+        if (idx < 0) {
+            r->st.dif_bad_ids++;
+            continue;
+        }
+        if (b[1] & 0x08) {                 /* FSC = 1: the second channel of DV50: not assembled */
+            r->st.dif_unsupported++;
+            continue;
+        }
+        if (idx == 0 && seq == 0) {        /* the frame's first block */
+            frame_emit(r);
+            frame_start(r, 1, (b[3] & 0x80) != 0);
+        } else if (!r->frame_active) {
+            frame_start(r, 0, r->have_cip ? (r->c.fdf & 0x80) != 0 : 1);
+        }
+        if (seq >= (r->frame_50 ? 12u : 10u)) {
+            r->st.dif_bad_ids++;
+            continue;
+        }
+        unsigned pos = seq * PIN_DVREC_DIF_SEQ + (unsigned)idx;
+        if (r->filled[pos / 8] & (1u << (pos % 8))) {   /* seen in this frame: the header was lost */
+            frame_emit(r);
+            frame_start(r, 0, r->have_cip ? (r->c.fdf & 0x80) != 0 : r->frame_50);
+        }
+        memcpy(r->frame + pos * PIN_DVREC_DIF_BLOCK, b, PIN_DVREC_DIF_BLOCK);
+        r->filled[pos / 8] |= (uint8_t)(1u << (pos % 8));
+        r->nfilled++;
+    }
+}
+
+/* --- HDV ---------------------------------------------------------------------------------------- */
+
+static void ts_feed(pin_dvrec_t *r, const uint8_t *d, unsigned n)
+{
+    unsigned o = 0;
+    for (; o + PIN_DVREC_SRC_PACKET <= n; o += PIN_DVREC_SRC_PACKET) {
+        uint32_t sph = (uint32_t)d[o] << 24 | (uint32_t)d[o + 1] << 16 | (uint32_t)d[o + 2] << 8 | d[o + 3];
+        const uint8_t *ts = d + o + 4;
+        r->st.ts_packets++;
+        if (ts[0] != 0x47)
+            r->st.ts_sync_errors++;
+        if (r->cfg.on_ts)
+            r->cfg.on_ts(r->cfg.user, ts, sph);
+    }
+    if (o != n)
+        r->st.ts_partial++;
+}
+
+/* --- records ------------------------------------------------------------------------------------ */
+
+pin_dvrec_t *pin_dvrec_new(const pin_dvrec_config_t *cfg)
+{
+    pin_dvrec_t *r = calloc(1, sizeof(*r));
+    if (!r)
+        return NULL;
+    if (cfg)
+        r->cfg = *cfg;
+    return r;
+}
+
+void pin_dvrec_free(pin_dvrec_t *r)
+{
+    free(r);
+}
+
+void pin_dvrec_reset(pin_dvrec_t *r)
+{
+    r->have_cip = 0;
+    r->dbc_known = 0;
+    r->frame_active = 0;
+    r->rec = 0;
+}
+
+void pin_dvrec_loss(pin_dvrec_t *r)
+{
+    r->st.usb_losses++;
+    r->dbc_known = 0;
+    event(r, PIN_DVREC_EV_USB_LOSS, 0, 0, 0);
+}
+
+void pin_dvrec_flush(pin_dvrec_t *r)
+{
+    frame_emit(r);
+}
+
+const pin_dvrec_stats_t *pin_dvrec_stats(const pin_dvrec_t *r)
+{
+    return &r->st;
+}
+
+void pin_dvrec_record(pin_dvrec_t *r, unsigned rtype, const uint8_t *p, unsigned len)
+{
+    const uint8_t *data = p;
+    unsigned n = len;
+    r->st.records++;
+    r->st.record_bytes += len;
+    if (rtype == PIN_DVREC_REC_FULL || rtype == PIN_DVREC_REC_FULL_PREV_BAD) {
+        if (len < 8) {
+            r->st.bad_records++;
+            event(r, PIN_DVREC_EV_BAD_RECORD, 0, rtype, len);
+            r->rec++;
+            return;
+        }
+        r->st.full++;
+        if (rtype == PIN_DVREC_REC_FULL_PREV_BAD) {
+            r->st.full_prev_bad++;
+            event(r, PIN_DVREC_EV_BAD_STATUS, 0, rtype, len);
+        }
+        pin_dvrec_cip_t c;
+        int rc = pin_dvrec_cip_parse(p, &c);
+        int same = r->have_cip && !memcmp(p, r->cip, 3) && !memcmp(p + 4, r->cip + 4, 2);
+        int was_known = r->have_cip && r->dbc_known;
+        unsigned expect = r->dbc_next;
+        memcpy(r->cip, p, 8);
+        r->c = c;
+        if (rc != 0) {
+            r->st.byte_order += rc > 0;
+            r->st.bad_records += rc < 0;
+            event(r, rc > 0 ? PIN_DVREC_EV_BYTE_ORDER : PIN_DVREC_EV_BAD_RECORD, 0, rtype, len);
+        }
+        if (!same) {
+            if (r->have_cip)
+                r->st.format_changes++;
+            if (c.fmt != PIN_DVREC_FMT_DV)
+                frame_emit(r);           /* DV -> another format: the frame in progress ends */
+            event(r, PIN_DVREC_EV_FORMAT, 0, rtype, len);
+        } else if (was_known && c.dbc != expect) {
+            unsigned lost = (c.dbc - expect) & 0xffu;
+            r->st.dbc_breaks++;
+            r->st.blocks_lost += lost;
+            event(r, PIN_DVREC_EV_DBC_BREAK, lost, rtype, len);
+        }
+        r->have_cip = 1;
+        r->dbc_known = 1;
+        data = p + 8;
+        n = len - 8;
+    } else if (rtype == PIN_DVREC_REC_COMPACT) {
+        r->st.compact++;
+        if (!r->have_cip) {
+            r->st.compact_without_cip++;
+        } else {
+            if (!r->dbc_known)
+                r->st.compact_unknown_dbc++;
+            r->c.dbc = r->dbc_next;
+        }
+    } else {
+        r->st.unknown_type++;
+        event(r, PIN_DVREC_EV_BAD_RECORD, 0, rtype, len);
+        r->rec++;
+        return;
+    }
+    r->st.data_bytes += n;
+    if (r->have_cip) {
+        unsigned bb = r->c.block_bytes;
+        if (n % bb) {
+            r->st.bad_records++;
+            event(r, PIN_DVREC_EV_BAD_RECORD, 0, rtype, len);
+        }
+        r->dbc_next = (r->c.dbc + n / bb) & 0xffu;
+    }
+    if (r->cfg.on_packet)
+        r->cfg.on_packet(r->cfg.user, r->have_cip ? &r->c : NULL, r->have_cip && r->dbc_known, data, n);
+    if (r->have_cip ? r->c.fmt == PIN_DVREC_FMT_MPEG2TS
+                    : (n % PIN_DVREC_SRC_PACKET == 0 && n >= PIN_DVREC_SRC_PACKET && data[4] == 0x47))
+        ts_feed(r, data, n);
+    else if (!r->have_cip || r->c.fmt == PIN_DVREC_FMT_DV)
+        dif_feed(r, data, n);
+    r->rec++;
+}
+
+void pin_dvrec_on_record(void *user, unsigned stream, unsigned rtype, const uint8_t *payload, unsigned len)
+{
+    if (stream == PIN_DVREC_STREAM)
+        pin_dvrec_record((pin_dvrec_t *)user, rtype, payload, len);
+}

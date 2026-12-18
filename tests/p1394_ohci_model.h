@@ -91,6 +91,15 @@ typedef struct {
     int keepalive_expired;          /* register 41 b5 */
     unsigned long reg41_reads;
     unsigned latency_timer;         /* PCI config 0x0d (writable bits f8; init 0x40) */
+
+    /* phase 2: IR contexts (OHCI 400 + 32 n) and the image's IR parser registers (98-9a) */
+    struct { uint32_t ctl, cmdptr, match; } irc[8];
+    unsigned long iso_mask_clears, iso_event_clears;
+    uint8_t dv98, dv99, dv9a;       /* parser control, status, packets */
+    unsigned long dv98_writes;
+    int run_with_parser_off;        /* an IR context's run was set while 98 b0 was 0 (wrong order) */
+    int parser_reset_while_running; /* 98 was written while an IR context ran (wrong order) */
+    int ir_no_isoch_header;         /* knob: the HC ignores isochHeader (reads back 0) */
 } p1394_ohci_model_t;
 
 /* map: the transport's config (NULL = defaults). */
@@ -100,6 +109,7 @@ void p1394_ohci_model_init(p1394_ohci_model_t *m, const p1394_tunnel_config_t *m
 int p1394_ohci_entry(void *user, pin_pci_entry_t *e, pin_pci_reply_t *r);
 /* the image registers (20-23, 41) */
 int p1394_ohci_reg_read(void *user, uint8_t reg, uint8_t *buf, unsigned n);
+int p1394_ohci_reg_write(void *user, uint8_t reg, const uint8_t *buf, unsigned n);
 int p1394_ohci_poll(void *user, pinnacle_1394_t *l, unsigned timeout_ms);
 
 /* The camera reads quadlet off of our config ROM (0xf0000400 + 4 i) the way the HC answers it:

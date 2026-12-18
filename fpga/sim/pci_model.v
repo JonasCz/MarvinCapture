@@ -10,7 +10,20 @@
 //   Config space: 00 IDs, 04 command (RW mask 0x0146) / status 0x0210, 08 class 0x0C0010 + REV,
 //   0C latency timer (RW 15:8), 10 BAR0 (RW mask 0xfffff800), 2C subsystem, 3C int line RW / pin 1.
 //   OHCI registers: 000 Version 0x01010010, 018 ConfigROMhdr RW, 01C BusID "1394",
-//   050/054 HCControl set/clear, 080 IntEvent (RO 0), 088/08C IntMask set/clear; others read 0.
+//   050/054 HCControl set/clear, 080 IntEvent (RO 0), 088/08C IntMask set/clear; IR context 0:
+//   400/404 ContextControl set/clear, 40C CommandPtr, 410 ContextMatch; others read 0.
+// IR DMA (dv phase 2; docs/handoff/phase2-dv-capture.md): context 0 in buffer-fill + isochHeader
+//   mode, as OHCI 1.1 / the FW322 data sheet describe it. The bench hands received packets to the
+//   4 KB IR FIFO (task ir_rx: header quadlet + payload; a packet that does not fit is lost and counted,
+//   ir_lost, as the real FIFO overflowing). While run is set and the FIFO holds a packet the engine
+//   uses the master stub: it reads the current INPUT_MORE descriptor (4 quadlets; again for every
+//   packet when ir_refetch = 1, taking resCount from it, as the data sheet's 3.4.2 suggests), writes
+//   header, payload and trailer (xferStatus = ContextControl[15:0] with event 0x11, or ir_bad_evt for
+//   one packet; timeStamp = a cycle count) at dataAddress + (reqCount - resCount), moves to the
+//   branch descriptor when the buffer is full (status writeback resCount 0 first), and writes the
+//   status (xferStatus, resCount) to the descriptor after each packet. ir_ar_every = n: after every
+//   n packets also a 2-quadlet write into region 2 (AR-like traffic between the packets).
+//   A descriptor that is not INPUT_MORE / b = 3, or a branch with Z = 0, makes the context dead.
 //   Master stub: dma_* job registers set by the bench; needs Command.BusMaster and GNT# (sampled),
 //   bursts n quadlets, honours disconnect / retry (restarts at the next address after an idle
 //   clock), master abort ends the job with dma_err. Parks on AD/C/BE# while GNT# is asserted on an
@@ -84,6 +97,13 @@ module fw3226_model #(
     reg [31:0] dma_data [0:255];
     reg [3:0]  dma_be0;            // byte enables of the first quadlet (others 0xf)
     integer    irdy_wait;          // master: IRDY# wait states at the first data phase
+    // IR context 0 (buffer-fill + isochHeader)
+    reg [31:0] ir_ctl, ir_cmdptr, ir_match;
+    reg [31:0] irq [0:1023];       // the 4 KB IR FIFO (quadlets: header + payload per packet)
+    integer    irq_wp, irq_rp, irq_n, irq_pk, ir_lost, ir_done, ir_refetch, ir_ar_every, ir_ar_base;
+    integer    ir_max_used, ir_dead_n;
+    reg [4:0]  ir_bad_evt;         // != 0: the next packet's trailer event code
+    reg [31:0] ir_pay [0:1023];    // the bench's staging area for ir_rx
 
     initial begin
         oe_ad = 0; oe_cbe = 0; oe_frame = 0; oe_irdy = 0; oe_trdy = 0; oe_devsel = 0; oe_stop = 0;
@@ -93,7 +113,27 @@ module fw3226_model #(
         retry_next = 0; hang = 0; n_cfg = 0; n_mem = 0; n_retried = 0;
         dma_go = 0; dma_wr = 0; dma_done = 0; dma_err = 0; dma_addr = 0; dma_n = 0; dma_i = 0;
         dma_restarts = 0; dma_be0 = 4'hf; irdy_wait = 0;
+        ir_ctl = 0; ir_cmdptr = 0; ir_match = 0; irq_wp = 0; irq_rp = 0; irq_n = 0; irq_pk = 0;
+        ir_lost = 0; ir_done = 0; ir_refetch = 0; ir_ar_every = 0; ir_ar_base = 32'h0102_8000;
+        ir_bad_evt = 0; ir_max_used = 0; ir_dead_n = 0;
     end
+
+    // a received packet (header quadlet h, nq payload quadlets in ir_pay) into the IR FIFO
+    task ir_rx(input [31:0] h, input integer nq, output ok);
+        integer q;
+        begin
+            ok = 0;
+            if (ir_ctl[15] && !ir_ctl[11]) begin
+                if (irq_n + 1 + nq > 1024) ir_lost = ir_lost + 1;
+                else begin
+                    irq[irq_wp] = h; irq_wp = (irq_wp + 1) % 1024;
+                    for (q = 0; q < nq; q = q + 1) begin irq[irq_wp] = ir_pay[q]; irq_wp = (irq_wp + 1) % 1024; end
+                    irq_n = irq_n + 1 + nq; irq_pk = irq_pk + 1; ok = 1;
+                    if (irq_n > ir_max_used) ir_max_used = irq_n;
+                end
+            end
+        end
+    endtask
 
     function [31:0] merge(input [31:0] old, input [31:0] d, input [3:0] be);
         merge = {be[3] ? d[31:24] : old[31:24], be[2] ? d[23:16] : old[23:16],
@@ -133,6 +173,9 @@ module fw3226_model #(
         11'h01c: mem_rd = 32'h31333934;
         11'h050, 11'h054: mem_rd = hcc;
         11'h088, 11'h08c: mem_rd = intmask;
+        11'h400, 11'h404: mem_rd = ir_ctl;
+        11'h40c: mem_rd = ir_cmdptr;
+        11'h410: mem_rd = ir_match;
         default: mem_rd = 32'd0;
         endcase
     endfunction
@@ -143,6 +186,10 @@ module fw3226_model #(
             11'h018: rom_hdr = merge(rom_hdr, d, be);
             11'h050: hcc = hcc | (d & {{8{be[3]}}, {8{be[2]}}, {8{be[1]}}, {8{be[0]}}});
             11'h054: hcc = hcc & ~(d & {{8{be[3]}}, {8{be[2]}}, {8{be[1]}}, {8{be[0]}}});
+            11'h400: ir_ctl = ir_ctl | (d & 32'hf800_9000);   // bufferFill, isochHeader, .., run, wake
+            11'h404: ir_ctl = ir_ctl & ~(d & 32'hf800_9000);
+            11'h40c: ir_cmdptr = d;
+            11'h410: ir_match = d;
             11'h088: intmask = intmask | d;
             11'h08c: intmask = intmask & ~d;
             default: ;
@@ -241,6 +288,89 @@ module fw3226_model #(
         end
         default: if (bus_idle) ys = Y_IDLE;              // Y_WAIT
         endcase
+    end
+
+    // ------------------------------------------------------------ IR DMA engine (context 0)
+    reg [31:0] ir_desc, ir_buf, ir_br, ir_d0;
+    integer    ir_req, ir_fill, ir_have, ir_nq, ir_k, ir_j, ir_npk;
+    reg [31:0] ir_hdr, ir_w;
+    task ir_job(input wr, input [31:0] a, input integer n);    // one master job, wait for it
+        begin
+            dma_wr = wr; dma_addr = a; dma_n = n; dma_i = 0; dma_err = 0; dma_done = 0; dma_be0 = 4'hf;
+            dma_restarts = 0; dma_go = 1;
+            @(posedge clk); while (!dma_done) @(posedge clk);
+        end
+    endtask
+    task ir_fetch;                  // the descriptor at ir_desc; fresh = take resCount from it
+        input fresh;
+        begin
+            ir_job(0, ir_desc, 4);
+            ir_d0 = dma_data[0]; ir_buf = dma_data[1]; ir_br = dma_data[2];
+            ir_req = ir_d0[15:0];
+            if (fresh) ir_fill = ir_req - dma_data[3][15:0];
+            if (ir_d0[31:28] != 4'h2 || ir_d0[19:18] != 2'b11 || ir_req == 0 || dma_err) begin
+                $display("ERROR fw3226_model: IR descriptor at %08x is not INPUT_MORE/b=3 (%08x)", ir_desc, ir_d0);
+                ir_ctl[11] = 1; ir_dead_n = ir_dead_n + 1;
+            end
+            ir_have = 1;
+        end
+    endtask
+    task ir_status(input [15:0] res);   // xferStatus + resCount writeback
+        begin
+            dma_data[0] = {ir_ctl[15:0] | 16'h0400 | 16'h0011, res};
+            ir_job(1, ir_desc + 12, 1);
+        end
+    endtask
+    task ir_next;                   // the buffer is full: branch
+        begin
+            ir_status(0);
+            if (ir_br[3:0] == 4'd0) begin ir_ctl[11] = 1; ir_dead_n = ir_dead_n + 1; end
+            ir_desc = {ir_br[31:4], 4'd0};
+            ir_fetch(1);
+        end
+    endtask
+    reg [31:0] ir_cyc = 0;
+    always @(posedge clk) ir_cyc <= ir_cyc + 1;
+    reg ir_run_d = 0;
+    initial begin
+        ir_have = 0; ir_npk = 0;
+        forever begin
+            @(posedge clk);
+            if (!ir_ctl[15]) begin ir_ctl[10] = 0; ir_run_d = 0; end
+            else if (!ir_run_d) begin           // run set: start at CommandPtr
+                ir_run_d = 1; ir_ctl[10] = 1; ir_ctl[11] = 0;
+                ir_desc = {ir_cmdptr[31:4], 4'd0}; ir_have = 0;
+                if (ir_cmdptr[3:0] == 4'd0) begin ir_ctl[11] = 1; ir_dead_n = ir_dead_n + 1; end
+            end else if (!ir_ctl[11] && irq_pk > 0 && command[2] && prst_n) begin
+                // one packet: header + payload from the FIFO, trailer made here
+                if (!ir_have || ir_refetch) ir_fetch(!ir_have || ir_refetch);
+                ir_hdr = irq[irq_rp];
+                ir_nq = (ir_hdr[31:16] + 3) / 4;
+                ir_k = 0;                                  // quadlets of this packet written
+                while (ir_k < ir_nq + 2 && !ir_ctl[11]) begin
+                    if (ir_fill >= ir_req) ir_next;
+                    // as many quadlets as fit in this buffer (at most 256 per job)
+                    ir_j = 0;
+                    while (ir_k + ir_j < ir_nq + 2 && ir_fill + 4 * ir_j < ir_req && ir_j < 256) begin
+                        if (ir_k + ir_j <= ir_nq) ir_w = irq[(irq_rp + ir_k + ir_j) % 1024];
+                        else ir_w = {ir_ctl[15:0] | 16'h0400 | ((ir_bad_evt != 0) ? {11'd0, ir_bad_evt} : 16'h0011), ir_cyc[15:0]};
+                        dma_data[ir_j] = ir_w;
+                        ir_j = ir_j + 1;
+                    end
+                    ir_job(1, ir_buf + ir_fill, ir_j);
+                    if (dma_err) begin ir_ctl[11] = 1; ir_dead_n = ir_dead_n + 1; end
+                    ir_fill = ir_fill + 4 * ir_j; ir_k = ir_k + ir_j;
+                end
+                ir_bad_evt = 0;
+                irq_rp = (irq_rp + ir_nq + 1) % 1024; irq_n = irq_n - (ir_nq + 1); irq_pk = irq_pk - 1;
+                ir_done = ir_done + 1; ir_npk = ir_npk + 1;
+                if (!ir_ctl[11]) ir_status(ir_req - ir_fill);
+                if (ir_ar_every > 0 && ir_npk % ir_ar_every == 0) begin
+                    dma_data[0] = 32'hab000000 + ir_npk; dma_data[1] = 32'hcd000000 + ir_npk;
+                    ir_job(1, ir_ar_base + 8 * (ir_npk % 64), 2);
+                end
+            end
+        end
     end
 
     // ------------------------------------------------------------ master stub + parking

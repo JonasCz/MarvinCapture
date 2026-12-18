@@ -378,6 +378,22 @@ static uint32_t reg_read(p1394_ohci_model_t *m, unsigned off)
         int c = (int)((off - 0x180) / 0x20);
         return (off & 0xc) == 0xc ? m->ctx[c].cmdptr : m->ctx[c].ctl;
     }
+    if (off >= 0x400 && off < 0x500) {
+        int c = (int)((off - 0x400) / 0x20);
+        switch (off & 0x1f) {
+        case 0x0: case 0x4: return m->irc[c].ctl;
+        case 0xc: return m->irc[c].cmdptr;
+        case 0x10: return m->irc[c].match;
+        }
+    }
+    return 0;
+}
+
+static int ir_any_running(const p1394_ohci_model_t *m)
+{
+    for (int c = 0; c < 8; c++)
+        if (m->irc[c].ctl & P1394_IR_CTX_RUN)
+            return 1;
     return 0;
 }
 
@@ -434,6 +450,38 @@ static void reg_write(p1394_ohci_model_t *m, unsigned off, uint32_t v)
         }
         return;
     }
+    }
+    if (off == P1394_OHCI_ISO_RECV_INT_MASK_CLEAR) { m->iso_mask_clears++; return; }
+    if (off == P1394_OHCI_ISO_RECV_INT_EVENT_CLEAR) { m->iso_event_clears++; return; }
+    if (off >= 0x400 && off < 0x500) {
+        int c = (int)((off - 0x400) / 0x20);
+        const uint32_t modes = P1394_IR_BUFFER_FILL | P1394_IR_ISOCH_HEADER | 0x38000000u;
+        switch (off & 0x1f) {
+        case 0x0:
+            if (!(m->irc[c].ctl & (P1394_IR_CTX_RUN | P1394_IR_CTX_ACTIVE)))   /* modes only while stopped */
+                m->irc[c].ctl |= v & modes & (m->ir_no_isoch_header ? ~P1394_IR_ISOCH_HEADER : ~0u);
+            if (v & P1394_IR_CTX_RUN) {
+                if (!(m->dv98 & (P1394_DV_IR_ON | P1394_DV_IR_RAW)))
+                    m->run_with_parser_off = 1;
+                m->irc[c].ctl |= P1394_IR_CTX_RUN | P1394_IR_CTX_ACTIVE;
+                if (!(m->irc[c].cmdptr & 0xf))
+                    m->irc[c].ctl |= P1394_IR_CTX_DEAD;       /* Z = 0: nothing to run */
+            }
+            return;
+        case 0x4:
+            m->irc[c].ctl &= ~(v & (modes | P1394_IR_CTX_RUN));
+            if (v & P1394_IR_CTX_RUN)
+                m->irc[c].ctl &= ~(P1394_IR_CTX_ACTIVE | P1394_IR_CTX_DEAD);
+            return;
+        case 0xc:
+            if (!(m->irc[c].ctl & P1394_IR_CTX_RUN))
+                m->irc[c].cmdptr = v;
+            return;
+        case 0x10:
+            m->irc[c].match = v;
+            return;
+        }
+        return;
     }
     if (off >= 0x180 && off < 0x200) {
         int c = (int)((off - 0x180) / 0x20);
@@ -593,7 +641,27 @@ int p1394_ohci_reg_read(void *user, uint8_t reg, uint8_t *buf, unsigned n)
         else if (a == 0x21) v = m->ident_id[1];
         else if (a == 0x22) v = (uint8_t)m->ident_rev;
         else if (a == 0x41) v = (uint8_t)((m->bar0_in_window ? 0x80 : 0) | (m->keepalive_expired ? 0x20 : 0));
+        else if (a == 0x98) v = m->dv98;
+        else if (a == 0x99) v = m->dv99;
+        else if (a == 0x9a) v = m->dv9a;
         buf[i] = v;
+    }
+    return 0;
+}
+
+int p1394_ohci_reg_write(void *user, uint8_t reg, const uint8_t *buf, unsigned n)
+{
+    p1394_ohci_model_t *m = user;
+    i2c_access(m);
+    for (unsigned i = 0; i < n; i++) {
+        if (reg + i == 0x98) {
+            if (ir_any_running(m))
+                m->parser_reset_while_running = 1;
+            m->dv98 = buf[i] & 7;
+            m->dv98_writes++;
+            if (!(m->dv98 & P1394_DV_IR_ON))
+                m->dv99 = 0;            /* the parser's reset clears the desync */
+        }
     }
     return 0;
 }

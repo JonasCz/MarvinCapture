@@ -564,6 +564,64 @@ static int run_records(const char *path, unsigned raw_pairs)
     return 0;
 }
 
+/* codec bring-up: the gate stays closed through RESET#; a running codec is not reset */
+static pin_acapout_codec_step_t codec_run(const uint8_t *r30, unsigned n, pin_acapout_codec_t *c, char *trace)
+{
+    pin_acapout_codec_init(c);
+    unsigned i = 0;
+    while (c->step != PIN_ACAPOUT_CODEC_DONE && c->step != PIN_ACAPOUT_CODEC_FAIL && i < 400) {
+        pin_acapout_codec_step_t st = c->step;
+        *trace++ = "CRWOYDF"[st];
+        pin_acapout_codec_next(c, r30[i < n ? i : n - 1], st == PIN_ACAPOUT_CODEC_WAIT_CLK ||
+                               st == PIN_ACAPOUT_CODEC_WAIT_READY ? 10 : 0);
+        i++;
+    }
+    *trace = 0;
+    return c->step;
+}
+
+static void test_codec(void)
+{
+    pin_acapout_codec_t c;
+    char tr[512];
+    /* running and ready: open, ready, no reset */
+    const uint8_t run[] = { 0x0c, 0x0c, 0x0d };
+    CHECKEQ(codec_run(run, 3, &c, tr), PIN_ACAPOUT_CODEC_DONE, "codec running: done");
+    CHECK(c.resets == 0 && c.skipped_reset && !strcmp(tr, "COY"), "codec running: no reset");
+    /* held in reset (power-up): reset, BIT_CLK after two polls, open, ready */
+    const uint8_t held[] = { 0x08, 0x08, 0x08, 0x0c, 0x0c, 0x0d };
+    CHECKEQ(codec_run(held, 6, &c, tr), PIN_ACAPOUT_CODEC_DONE, "codec held: done");
+    CHECK(c.resets == 1 && !c.skipped_reset && !strcmp(tr, "CRWWOY"), "codec held: one reset, gate after BIT_CLK");
+    /* running but never ready: one reset, then ready */
+    uint8_t mute[200];
+    memset(mute, 0x0c, sizeof(mute));
+    for (unsigned i = 120; i < 200; i++) mute[i] = 0x0d;   /* ready some time after the reset */
+    CHECKEQ(codec_run(mute, 200, &c, tr), PIN_ACAPOUT_CODEC_DONE, "codec mute: done after a reset");
+    CHECK(c.resets == 1, "codec mute: one reset");
+    /* BIT_CLK never starts: fail after 1 s, the gate never opened after the reset */
+    const uint8_t dead[] = { 0x09 };
+    CHECKEQ(codec_run(dead, 1, &c, tr), PIN_ACAPOUT_CODEC_FAIL, "codec dead: fail");
+    CHECK(strchr(tr, 'O') == NULL && c.resets == 1, "codec dead: gate closed, one reset");
+}
+
+static void test_stall(void)
+{
+    pin_acapout_stall_t s;
+    pin_acapout_stall_init(&s, 300);
+    uint64_t r = 0;
+    int any = 0;
+    for (int i = 0; i < 36; i++) {          /* 3.6 s of records every 100 ms */
+        r += 3000;
+        any |= pin_acapout_stall_feed(&s, i * 0.1, r);
+    }
+    CHECK(!any && s.stalls == 0, "stall: none while records flow");
+    CHECK(!pin_acapout_stall_feed(&s, 3.7, r) && !pin_acapout_stall_feed(&s, 3.8, r), "stall: < 300 ms is none");
+    CHECK(pin_acapout_stall_feed(&s, 3.9, r) && pin_acapout_stall_feed(&s, 4.5, r), "stall: >= 300 ms");
+    CHECKEQ(s.stalls, 1, "stall: counted once");
+    CHECK(s.first_t > 3.49 && s.first_t < 3.51 && s.longest > 0.99, "stall: when and how long");
+    CHECK(!pin_acapout_stall_feed(&s, 4.6, r + 1), "stall: over when records come again");
+}
+
 int main(int argc, char **argv)
 {
     if (argc >= 3 && !strcmp(argv[1], "--records"))
@@ -580,6 +638,8 @@ int main(int argc, char **argv)
     test_raw_decimated();
     test_tally();
     test_regs();
+    test_codec();
+    test_stall();
     if (g_failures) {
         printf("%d failure(s)\n", g_failures);
         return 1;

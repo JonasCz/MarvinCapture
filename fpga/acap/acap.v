@@ -51,7 +51,7 @@ module acap #(
     inout  wire       i2c_sda
 );
     localparam [3:0] DESIGN_ID = DESIGN;
-    localparam [7:0] HDL_REV   = 8'h02;    // format version 2: per-line A/V records
+    localparam [7:0] HDL_REV   = 8'h03;    // format version 2; rev 3: AC-link gate (20 b6), register 34, raw STRAY / LONG
 
     // ------------------------------------------------------------------ power-on reset
     reg [4:0] por;
@@ -131,12 +131,14 @@ module acap #(
     wire [CDC_AW:0] cdc_used;
     wire        cdc_empty, cdc_rd;
     wire        llc_alive;
+    wire [7:0]  cdc_max;                     // LLC side: highest CDC FIFO fill this session (register 34)
 
     acap_llc #(.CDC_AW(CDC_AW), .HAS_656(HAS_656), .HAS_GEN(HAS_GEN)) u_llc (
         .clk(llc), .arst(!on), .vpo(vpo_r),
         .m_raw(m_raw), .m_test(m_test), .m_ntsc(m_ntsc), .m_deci(m_deci), .m_keep2(m_keep2),
         .line_pairs(r_lpairs), .raw_pairs(raw_pairs),
-        .w_en(cdc_we), .w_data(cdc_wd), .w_used(cdc_used), .w_rst(cdc_wrst), .alive(llc_alive));
+        .w_en(cdc_we), .w_data(cdc_wd), .w_used(cdc_used), .w_rst(cdc_wrst), .alive(llc_alive),
+        .fmax(cdc_max));
 
     afifo #(.AW(CDC_AW), .W(18)) u_cdc (
         .wclk(llc), .wr_arst(!on), .wr_en(cdc_we), .wr_data(cdc_wd), .wr_used(cdc_used), .wr_rst_o(cdc_wrst),
@@ -145,12 +147,20 @@ module acap #(
     // ------------------------------------------------------------------ audio
     wire        ac_ack_tog, ac_ready, smp_tog, smp_ok, smp_rdy, bclk_alive;
     wire [15:0] ac_rdata, smp_l, smp_r, smp_vt;
+    wire        ac_sync_r, ac_sdo_r;
     ac97_cap u_ac97 (
-        .bitclk(ac_bitclk), .sync(ac_sync), .sdo(ac_sdata_out), .sdi(ac_sdata_in), .vt_gray_in(16'd0),
+        .bitclk(ac_bitclk), .sync(ac_sync_r), .sdo(ac_sdo_r), .sdi(ac_sdata_in), .vt_gray_in(16'd0),
         .cmd_tog_in(ac_req_tog), .cmd_rw(ac_rw), .cmd_idx(r_acidx), .cmd_data(r_acdat),
         .ack_tog(ac_ack_tog), .rd_data(ac_rdata), .codec_ready(ac_ready),
         .smp_tog(smp_tog), .smp_l(smp_l), .smp_r(smp_r), .smp_ok(smp_ok), .smp_rdy(smp_rdy), .smp_vt(smp_vt),
         .alive(bclk_alive));
+    // AC-link gate (register 20 b6, default 0 = closed), as aplay's reg 20 b4: SYNC and SDATA_OUT are
+    // held low at the pads by an IFCLK-domain bit, so they are low while the host pulses the codec's
+    // RESET# (PD3) even though BIT_CLK, and with it ac97_cap's registers, stops then (EMP202: SYNC or
+    // SDATA_OUT high at RESET# release = a test mode, BIT_CLK never starts; hardware 2026-12-18: 5 of
+    // ~40 starts). The host opens the gate only once BIT_CLK runs after the reset.
+    assign ac_sync      = ac_sync_r && r_mode[6];
+    assign ac_sdata_out = ac_sdo_r  && r_mode[6];
 
     // ------------------------------------------------------------------ record producer + coder
     wire        u_start, u_ok, u_en, u_commit, s_open, s_pay, s_frz, u_smp, u_hdr, c_hold, c_hhold;
@@ -230,6 +240,7 @@ module acap #(
         8'h31: img_rd = ac_rdata[7:0];
         8'h32: img_rd = ac_rdata[15:8];
         8'h33: img_rd = {4'd0, AW_V[3:0]};
+        8'h34: img_rd = cdc_max;             // LLC-domain register, quasi-static (read after the stream)
         8'h3d: img_rd = {5'd0, HAS_656 != 0, HAS_RAW != 0, HAS_GEN != 0};
         8'h3e: img_rd = coder_id;
         default: img_rd = 8'h00;

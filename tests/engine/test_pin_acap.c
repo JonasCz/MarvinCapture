@@ -752,6 +752,7 @@ static void test_flags(unsigned max_bad)
     run_t t;
     run_setup(&t, 0);
     t.cfg.max_bad_rows = max_bad;
+    t.cfg.long_ok = 0;              /* every flag rejects (long_ok: test_long_ok) */
     for (unsigned i = 0; i < 6; i++)
         t.g.flag_ev[t.g.nflag++] = (gline_ev_t){ (int64_t)(1 + i) * 625 + 49 + 100 * i, fl[i] };
     run_go(&t, 8, 9);
@@ -777,6 +778,24 @@ static void test_flags(unsigned max_bad)
     } else {
         CHECKEQ(s->frames_rejected, 6 + s->frames_incomplete, "flags: rejected (+ the stub-only frames)");
     }
+    run_free(&t);
+}
+
+/* hardware 2026-12-18 (composite): LONG lines (truncated at line_len) made whole frames repeat;
+ * with long_ok (default) a LONG-only row is a good row, counted in lines_truncated */
+static void test_long_ok(void)
+{
+    run_t t;
+    run_setup(&t, 0);
+    t.g.flag_ev[t.g.nflag++] = (gline_ev_t){ 2 * 625 + 149, PIN_ACAP_LINE_LONG };
+    t.g.flag_ev[t.g.nflag++] = (gline_ev_t){ 3 * 625 + 149, PIN_ACAP_LINE_LONG | PIN_ACAP_LINE_SHORT };
+    run_go(&t, 6, 7);
+    check_common("long ok", &t);
+    const pin_acap_stats_t *s = pin_acap_stats(t.a);
+    CHECKEQ(s->lines_truncated, 1, "long ok: truncated line used");
+    CHECKEQ(s->line_flag[1], 2, "long ok: LONG still counted per bit");
+    CHECK(t.rv.flags[2] == 0 && t.rv.src[2] == 2, "long ok: frame with a LONG line is good");
+    CHECK(t.rv.flags[3] == PIN_ACAP_FRAME_REPEATED, "long ok: LONG + SHORT still rejects");
     run_free(&t);
 }
 
@@ -1713,6 +1732,7 @@ int main(int argc, char **argv)
     test_sync_loss();
     test_flags(0);
     test_flags(1);
+    test_long_ok();
     test_video_off();
     test_raw(0);
     test_raw(1);

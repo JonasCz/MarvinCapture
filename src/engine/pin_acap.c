@@ -127,6 +127,7 @@ void pin_acap_config_pal(pin_acap_config_t *c)
     c->slot_offset = 0;
     c->latency = 2880;
     c->max_bad_rows = 0;
+    c->long_ok = 1;
     c->max_audio_gap = 0x8000;
     c->novideo_black = 1;
 }
@@ -509,6 +510,11 @@ static void on_line(pin_acap_t *a, const uint8_t *p, unsigned plen, uint64_t q)
     } else {
         s->lines_ok++;
     }
+    /* LONG only: the line was longer than line_len and is truncated, its picture part is whole */
+    if (flags == PIN_ACAP_LINE_LONG && c->long_ok) {
+        s->lines_truncated++;
+        flags = 0;
+    }
     if (a->fld_dead) {
         s->lines_late++;
         return;
@@ -751,6 +757,12 @@ static void on_raw(pin_acap_t *a, const uint8_t *p, unsigned plen)
     s->raw_records++;
     unsigned flags = p[0] | (unsigned)p[6] << 8;
     const uint8_t *data = p + PIN_ACAP_HEADER;
+    if (p[6]) {
+        s->raw_flagged++;
+        for (int b = 0; b < 8; b++)
+            if (p[6] & (1u << b))
+                s->raw_line_flag[b]++;
+    }
     if (p[0] & PIN_ACAP_H_CODED) {
         pin_acap_code_cfg_t c;
         unsigned n, rl;

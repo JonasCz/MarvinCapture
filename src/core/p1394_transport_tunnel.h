@@ -61,6 +61,9 @@ typedef struct {
      * identity and BAR0 checks of the bring-up are skipped (pciprobe-style images, tests). */
     int (*reg_read)(void *user, uint8_t reg, uint8_t *buf, unsigned n);
     void *user;
+    /* Writes n image registers from reg on (dv: 98, the IR parser); 0 or -1. NULL = ir_start fails.
+     * (Last, so an io filled field by field before this existed still compiles.) */
+    int (*reg_write)(void *user, uint8_t reg, const uint8_t *buf, unsigned n);
 } p1394_tunnel_io_t;
 
 /* dv image registers the transport reads (docs/handoff/dv-image.md section 3) */
@@ -69,6 +72,27 @@ typedef struct {
 #define P1394_DV_ST_FAULT          0x02   /* b1: fault */
 #define P1394_DV_ST_KEEPALIVE      0x20   /* b5: keep-alive expired (no I2C for 2.2 s: the layer switched off) */
 #define P1394_DV_ST_BAR0_IN_WINDOW 0x80
+/* phase 2 (docs/handoff/phase2-dv-capture.md): the IR parser (dv_ir.v) */
+#define P1394_DV_R_IR_CTL     0x98   /* RW: b0 parser on (0 resets it), b1 forward the descriptor writebacks as events */
+#define P1394_DV_R_IR_STATUS  0x99   /* R: b0 desync (restart: stop the context, 98 = 0, 1), b1 in a packet, b2 full CIP next */
+#define P1394_DV_R_IR_PKTS    0x9a   /* R: packets seen (empty ones included), u8 */
+#define P1394_DV_IR_ON        0x01
+#define P1394_DV_IR_FWD_WB    0x02
+#define P1394_DV_IR_RAW       0x04   /* bring-up: the IR data goes to region 2 + P1394_DV_IR_RAW_OFF as events */
+#define P1394_DV_IR_RAW_OFF   0xf000u
+#define P1394_DV_IR_DESYNC    0x01
+
+/* OHCI 1.1 isochronous receive (chapter 10; FW322 data sheet 5.60-5.62) */
+#define P1394_OHCI_ISO_RECV_INT_EVENT_CLEAR 0x0a4
+#define P1394_OHCI_ISO_RECV_INT_MASK_CLEAR  0x0ac
+#define P1394_OHCI_IR_CTX(n)        (0x400u + 32u * (unsigned)(n))   /* + P1394_OHCI_CTX_SET / _CLEAR / _CMDPTR */
+#define P1394_OHCI_IR_MATCH         0x10                              /* ContextMatch, relative to the context */
+#define P1394_IR_BUFFER_FILL        0x80000000u
+#define P1394_IR_ISOCH_HEADER       0x40000000u
+#define P1394_IR_MATCH_TAG1         0x20000000u   /* tag 01: packets with a CIP header (IEC 61883) */
+#define P1394_IR_CTX_DEAD           0x00000800u
+#define P1394_IR_CTX_ACTIVE         0x00000400u
+#define P1394_IR_CTX_RUN            0x00008000u
 
 /* --- the memory map and bring-up choices ---------------------------------------------------- */
 
@@ -107,6 +131,13 @@ typedef struct {
     unsigned rsp_timeout_cycles;  /* AT response expiry: CycleTimer + this many 125 us cycles (8000 = 1 s) */
     unsigned keepalive_ms;    /* image register read (41) when the I2C slave was idle this long; the dv
                                * layer switches itself off after 2^26 IFCLK (2.2 s) without I2C. 0 = off */
+    /* phase 2: isochronous receive (docs/handoff/phase2-dv-capture.md) */
+    unsigned ir_context;      /* OHCI IR context used (0-7; the FW3226 has 8) */
+    uint32_t ir_desc_off;     /* the image's synthesized INPUT_MORE ring in region 0 (CommandPtr = tgt_base + this | Z 1) */
+    int ir_fwd_writebacks;    /* 1: dv register 98 b1, the descriptor status writebacks come as events (debug) */
+    unsigned ir_stop_tries;   /* ContextControl reads waiting for !active after run is cleared */
+    int ir_raw;               /* 1 (bring-up): parser off, 98 b2: the FW3226's raw buffer-fill writes (header,
+                               * payload, trailer) come back as events, handed to p1394_tunnel_t.ir_raw_fn */
 } p1394_tunnel_config_t;
 
 void p1394_tunnel_config_default(p1394_tunnel_config_t *c);
@@ -169,6 +200,18 @@ typedef struct {
     unsigned long keepalives;
     uint8_t status41;
     int layer_off;               /* 41 b5 (keep-alive expired) or b1 (fault) seen: link_init again */
+
+    /* isochronous receive (ir_start / ir_stop): the records arrive on stream type 1, which is not the
+     * transport's business (src/engine/pin_dvrec.h rebuilds the DV / HDV stream from them) */
+    int ir_running;
+    unsigned ir_channel;
+    unsigned long ir_starts;
+    uint32_t ir_ctl_read;        /* ContextControl read back after the start (or the failed check) */
+    /* cfg.ir_raw: each raw IR write quadlet (data as written: AD[7:0] = the lowest byte), in order;
+     * off = offset in the 4 KB raw buffer. Set by the caller after p1394_tunnel_attach. */
+    void (*ir_raw_fn)(void *user, uint32_t off, uint32_t data);
+    void *ir_raw_user;
+    unsigned long ir_raw_quadlets;
 } p1394_tunnel_t;
 
 extern const p1394_transport_ops_t p1394_tunnel_ops;
@@ -206,6 +249,10 @@ int p1394_tunnel_keepalive(pinnacle_1394_t *l);
  * halves swapped: a remote node reads 03ad82fb 00308d12 from a vendor-driven box.) No GUID: the
  * vendor transport's fallback. */
 void p1394_tunnel_guid_ieee(const pinnacle_device_t *dev, uint32_t *hi, uint32_t *lo);
+
+/* The IR parser's status (dv registers 99, 9a; either pointer may be NULL). 0 or -1. A desync
+ * (99 b0) needs p1394_ir_stop() + p1394_ir_start() again. */
+int p1394_tunnel_ir_status(pinnacle_1394_t *l, uint8_t *status, uint8_t *packets);
 
 /* Raw access for tools and tests (0 or -1): one PCI configuration cycle, local RAM write, control. */
 int p1394_tunnel_cfg_write(p1394_tunnel_t *t, unsigned reg, uint32_t val);

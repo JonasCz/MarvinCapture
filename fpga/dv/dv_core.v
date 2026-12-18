@@ -8,7 +8,7 @@
 // path. Commands reach the FPGA over I2C (slave 0xf0) only, forwarded by the FX2 from EP1:
 //   - tunnel entries (12 bytes, phase1-pci.md section 2) are written either to the staging registers
 //     24-2f + go (30), as in pciprobe, or as a byte stream to the queue port a0-ff (up to 8 entries
-//     per I2C write); both feed a queue (rec_fifo, 2^Q_AW bytes = whole entries only) that the
+//     per I2C write); both feed a queue (2^Q_AW bytes of M4K, 16-byte slots: whole entries only) that the
 //     feeder hands to pci_core one entry at a time. One I2C write per entry, no polling needed;
 //   - replies (record type 1), DMA-write events (types 2/3) and notices (type 4, from this block)
 //     go out as records on stream 0 (stream type 2 "1394 async/event") in the common packet format;
@@ -47,14 +47,20 @@ module dv_core #(
     parameter [31:0]  TGT_BASE   = 32'h0100_0000,
     parameter integer RAM_AW     = 7,          // target RAM: 2^RAM_AW quadlets (7: one M4K)
     parameter integer EV_AW      = 9,          // stream 0 FIFO: 2^EV_AW bytes
-    parameter integer Q_AW       = 9,          // command queue: 2^Q_AW bytes (9: 42 entries)
+    parameter integer Q_AW       = 9,          // command queue: 2^Q_AW bytes (9: 32 entries of 16-byte slots)
     parameter integer HAS_TEST   = 1,
     parameter integer TEST_AW    = 9,
     parameter integer HAS_TRACE  = 1,
     parameter integer TRACE_AW   = 9,
     parameter integer NX         = 0,          // extension streams (0..5)
     parameter [23:0]  X_STYPES   = 24'h0,      // stream type of extension stream i at [4i+3:4i]
-    parameter [23:0]  X_AWS      = 24'h0       // FIFO size (log2 bytes) of extension stream i
+    parameter [23:0]  X_AWS      = 24'h0,      // FIFO size (log2 bytes) of extension stream i
+    parameter integer IR_SINK    = 0,          // 1: target region 3 = the IR sink (phase 2; pci_target.v)
+    // LEAN = 1 (phase 2, frees LEs for the IR path; phase2-dv-capture.md 6): no INTA# monitor on pad 124
+    // (it is FX2 FLAGD in alt 3: 92-93, 41 b3, 8f b0 and 55 b2 read 0 / do nothing), notices carry the
+    // live uptime (not latched), no live AD / C/BE# samples (43-47 read 0; 42 stays), no PAR test
+    // (54 reads 0), regs_common LEAN (u16 packet / drop counters, no EP6 counter)
+    parameter integer LEAN       = 0
 ) (
     input  wire        clk,
     input  wire        rst,
@@ -86,6 +92,11 @@ module dv_core #(
     // synthesized region of the target (phase 2: the IR descriptors)
     output wire [15:2] syn_addr,
     input  wire [31:0] syn_data,
+    // IR sink (IR_SINK = 1): a region-3 write quadlet (ir_we, the data on ad_i), accepted only while
+    // ir_ready (else Retry); wb_drop: swallow region-0 writes below 0x100 (IR descriptor writebacks)
+    input  wire        ir_ready,
+    output wire        ir_we,
+    input  wire        wb_drop,
     // extension streams (phases 2/3), flattened: stream i at [13i+12:13i], [8i+7:8i], [i]
     input  wire [((NX > 0) ? NX : 1)-1:0]      x_start,
     input  wire [13*((NX > 0) ? NX : 1)-1:0]   x_len,
@@ -128,7 +139,8 @@ module dv_core #(
     integer di;
     always @(*) begin drop_n = 3'd0; for (di = 0; di < N; di = di + 1) drop_n = drop_n + {2'd0, p_drop[di]}; end
 
-    regs_common #(.DESIGN_ID(DESIGN_ID), .HDL_REV(HDL_REV), .I2C_TIMEOUT(I2C_TIMEOUT)) u_regs (
+    regs_common #(.DESIGN_ID(DESIGN_ID), .HDL_REV(HDL_REV), .I2C_TIMEOUT(I2C_TIMEOUT),
+                  .LEAN((LEAN != 0) ? ((HAS_TEST != 0) ? 1 : 3) : 0)) u_regs (
         .clk(clk), .rst(rst), .scl_in(i2c_scl), .sda_in(i2c_sda), .sda_low(sda_low),
         .ctrl(ctrl), .pa3(blk_raw), .stream_en(stream_en), .fx2cfg(fx2cfg), .tlen(tlen), .trate(trate),
         .flags({pad124, flagc, flagb, flaga}),
@@ -164,12 +176,13 @@ module dv_core #(
     // soft end drives (a mismatch there is caught by pci_core's own readback and becomes hard).
     wire bar_in;
     pci_core #(.TGT_BASE(TGT_BASE), .RAM_AW(RAM_AW), .WD_CLKS(WD_CLKS), .HAS_TARGET(1), .ALLOW_PARK(1),
-               .SOFT_OFF(1), .IDLE_MIN(IDLE_MIN), .GNT_CLKS(GNT_CLKS)) u_pci (
+               .SOFT_OFF(1), .IDLE_MIN(IDLE_MIN), .GNT_CLKS(GNT_CLKS), .IR_SINK(IR_SINK)) u_pci (
         .clk(clk), .rst(rst), .off(off), .par_flip(par_flip),
         .c_start(c_start), .c_valid(c_valid), .c_data(c_data), .c_ready(c_ready),
         .p_start(k_start), .p_len(k_len), .p_ok(k_ok), .p_en(k_en), .p_data(k_data),
         .p_commit(k_commit), .p_abort(k_abort),
-        .syn_addr(syn_addr), .syn_data(syn_data), .stat_word(stat_word), .fault(fault), .ctl(ctl), .bar_in(bar_in), .dbg(dbg),
+        .syn_addr(syn_addr), .syn_data(syn_data), .ir_ready(ir_ready), .ir_we(ir_we), .wb_drop(wb_drop),
+        .stat_word(stat_word), .fault(fault), .ctl(ctl), .bar_in(bar_in), .dbg(dbg),
         .ad_i(ad_i), .ad_o(ad_o), .ad_oe(ad_oe), .cbe_i(cbe_i), .cbe_o(cbe_o), .cbe_oe(cbe_oe),
         .frame_i(frame_i), .frame_o(frame_o), .frame_oe(frame_oe),
         .irdy_i(irdy_i), .irdy_o(irdy_o), .irdy_oe(irdy_oe),
@@ -186,8 +199,13 @@ module dv_core #(
 
     // ------------------------------------------------------------------ off sources
     reg [LEASE_BITS:0] lcnt;
+    // LEAN: the keep-alive counts 2^(LEASE_BITS-3) ticks of the uptime counter instead (8 ticks: the
+    // layer goes off 7/8 to 8/8 of 2^LEASE_BITS IFCLK after the last I2C access: 1.96-2.24 s at 30 MHz)
+    localparam integer LP = (LEASE_BITS > 3) ? LEASE_BITS - 3 : 0;
+    reg        lt_d;
+    reg  [3:0] lk;
     reg        host_off;
-    wire       lease_exp = (LEASE_BITS > 0) && lcnt[LEASE_BITS];
+    wire       lease_exp = (LEASE_BITS > 0) && ((LEAN != 0) ? lk[3] : lcnt[LEASE_BITS]);
     assign off = blk_s || lease_exp || host_off || gnt_mis;
     reg  [3:0] off_why;                       // sticky: b0 interlock, b1 keep-alive, b2 host, b3 GNT# readback
     reg        ctl0_d;
@@ -195,8 +213,12 @@ module dv_core #(
         host_off <= img_wr && img_addr == 8'h3b;
         gnt_oe <= !rst && ((ctl[0] && !off) || (gnt_oe && !gnt_o));
         ctl0_d <= ctl[0];
-        if (rst || ptr_wr || img_wr || !ctl[0] || LEASE_BITS == 0) lcnt <= 0;
-        else if (!lease_exp) lcnt <= lcnt + 1'b1;
+        lt_d <= uptime[LP];
+        if (rst || ptr_wr || img_wr || !ctl[0] || LEASE_BITS == 0) begin lcnt <= 0; lk <= 4'd0; end
+        else if (!lease_exp) begin
+            if (LEAN == 0) lcnt <= lcnt + 1'b1;
+            if (LEAN != 0 && uptime[LP] != lt_d) lk <= lk + 4'd1;
+        end
         if (rst || (ctl[0] && !ctl0_d)) off_why <= 4'd0;
         else if (ctl[0]) off_why <= off_why | {gnt_mis, host_off, lease_exp, blk_s};
     end
@@ -207,11 +229,14 @@ module dv_core #(
     // ignored) or to a0-ff (up to 8 entries per write). Every 12th byte commits an entry; an I2C
     // transaction that ends inside an entry drops it (counted, 8e); an entry that does not fit is
     // dropped whole (counted, 57; 32 b1).
+    // The queue: 2^Q_AW bytes of M4K as 2^(Q_AW-4) slots of 16 bytes (an entry in bytes 0-11 of a
+    // slot): slot counters instead of byte pointers (rec_fifo cost ~98 LEs; this ~35).
+    localparam integer NSLOT = 1 << (Q_AW - 4);
     reg         q_start, q_en, q_commit, q_abort, q_clr;
     reg  [7:0]  q_data;
     wire        q_ok;
-    wire [Q_AW:0] q_avail;
-    wire [7:0]  q_q;
+    reg  [7:0]  q_q;
+    reg  [7:0]  q_ent;
     wire        q_pop;
     reg  [3:0]  pt_n;                         // bytes of the current entry so far
     reg         pt_skip, pt_hold;
@@ -221,11 +246,24 @@ module dv_core #(
     wire        q_handed;                     // the feeder hands the 12th byte of an entry to the core
     wire        port_wr = img_wr && (img_addr >= 8'ha0 || (img_addr >= 8'h24 && img_addr <= 8'h2f));
 
-    rec_fifo #(.AW(Q_AW)) u_q (
-        .clk(clk), .clr(rst || q_clr),
-        .wr_start(q_start), .wr_len(13'd12), .wr_ok(q_ok), .wr_en(q_en), .wr_data(q_data),
-        .wr_commit(q_commit), .wr_abort(q_abort), .drop(), .open(),
-        .rd_avail(q_avail), .rd_pop(q_pop), .rd_q(q_q));
+    reg  [7:0]      qm [0:(1 << Q_AW) - 1];
+    reg  [Q_AW-5:0] q_ws, q_rs;               // write / read slot
+    reg  [3:0]      q_wb;                     // byte in the slot being written
+    reg  [3:0]      f_i;                      // byte in the slot being read (the feeder's count)
+    assign q_ok = (q_ent < NSLOT);
+    wire [Q_AW-5:0] q_rs_nx = q_rs + ((q_pop && f_i == 4'd11) ? 1'b1 : 1'b0);
+    wire [3:0]      f_i_nx  = !q_pop ? f_i : (f_i == 4'd11) ? 4'd0 : f_i + 4'd1;
+    always @(posedge clk) begin
+        if (q_en) qm[{q_ws, q_wb}] <= q_data;
+        q_q <= qm[{q_rs_nx, f_i_nx}];          // show-ahead: the byte at the read position
+        if (rst || q_clr) begin q_ws <= 0; q_rs <= 0; q_wb <= 4'd0; end
+        else begin
+            q_rs <= q_rs_nx;
+            if (q_start || q_abort) q_wb <= 4'd0;
+            else if (q_en) q_wb <= q_wb + 4'd1;
+            if (q_commit) q_ws <= q_ws + 1'b1;
+        end
+    end
 
     always @(posedge clk) begin
         q_start <= 1'b0; q_en <= 1'b0; q_commit <= 1'b0; q_abort <= 1'b0; q_clr <= 1'b0;
@@ -264,26 +302,21 @@ module dv_core #(
     // the assembler; only when the assembler is empty, c_ready)
     localparam F_IDLE = 2'd0, F_START = 2'd1, F_FEED = 2'd2;
     reg [1:0] f_st;
-    reg [3:0] f_i;
     assign c_start = (f_st == F_START);
     assign c_valid = (f_st == F_FEED);
     assign c_data  = q_q;
     assign q_pop   = c_valid && c_ready;
     always @(posedge clk) begin
+        f_i <= (rst || q_clr || f_st != F_FEED) ? 4'd0 : f_i_nx;
         if (rst || q_clr) f_st <= F_IDLE;
         else case (f_st)
-        F_IDLE:  if (q_avail >= 12 && c_ready) f_st <= F_START;
-        F_START: begin f_st <= F_FEED; f_i <= 4'd0; end
-        default: if (q_pop) begin
-                f_i <= f_i + 4'd1;
-                if (f_i == 4'd11) f_st <= F_IDLE;
-            end
+        F_IDLE:  if (q_ent != 8'd0 && c_ready) f_st <= F_START;
+        F_START: f_st <= F_FEED;
+        default: if (q_pop && f_i == 4'd11) f_st <= F_IDLE;
         endcase
     end
     // entries waiting in the queue (committed, not yet handed to the core); capacity: register 94
-    localparam integer Q_CAP = (1 << Q_AW) / 12;
-    wire [7:0] q_cap = (Q_CAP > 255) ? 8'd255 : Q_CAP;
-    reg  [7:0] q_ent;
+    wire [7:0] q_cap = NSLOT;
     assign     q_handed = q_pop && (f_i == 4'd11);
     always @(posedge clk) begin
         if (rst || q_clr) q_ent <= 8'd0;
@@ -309,7 +342,7 @@ module dv_core #(
                 if (ri == 4'd0 && k_data != 8'h10) k_rep <= 1'b0;
                 if (k_rep && ri >= 4'd2 && ri <= 4'd9) rep[rim2[2:0]] <= k_data;
             end
-            if (img_wr && img_addr == 8'h54) par_flip <= img_wdata[1:0];
+            if (img_wr && img_addr == 8'h54 && LEAN == 0) par_flip <= img_wdata[1:0];
             if (k_commit_d && k_rep) begin
                 par_flip <= 2'b00;
                 donecnt <= donecnt + 8'd1;
@@ -322,9 +355,9 @@ module dv_core #(
     reg [2:0] ia_cnt;
     reg [15:0] ia_falls;
     always @(posedge clk) begin
-        ia1 <= pad124; ia2 <= ia1;
+        ia1 <= (LEAN != 0) ? 1'b1 : pad124; ia2 <= ia1;
         ia_lvl_d <= ia_lvl;
-        if (rst) begin ia_lvl <= 1'b1; ia_cnt <= 3'd0; ia_falls <= 16'd0; end
+        if (rst || LEAN != 0) begin ia_lvl <= 1'b1; ia_cnt <= 3'd0; ia_falls <= 16'd0; end
         else begin
             if (ia2 == ia_lvl) ia_cnt <= 3'd0;
             else if (ia_cnt == 3'd7) begin ia_lvl <= ia2; ia_cnt <= 3'd0; if (!ia2) ia_falls <= ia_falls + 16'd1; end
@@ -344,6 +377,7 @@ module dv_core #(
     reg  [2:0] n_i;
     reg  [7:0] n_kind, n_arg;
     reg [31:0] n_ts;
+    wire [31:0] ts_now = (LEAN != 0) ? uptime : n_ts;   // LEAN: live (a carry may fall between the bytes)
     reg  [7:0] n_data;
     reg        n_en, n_commit;
     wire       n_req = (n_pa || n_pf) && !k_busy && stream_en;
@@ -362,16 +396,17 @@ module dv_core #(
             if (k_start) k_busy <= 1'b1;
             else if (k_commit) k_busy <= 1'b0;
             // events lost: discarded while streams are off, or the one being written when streams go off
-            if (((k_start && !stream_en) || (k_busy && sen_d && !stream_en)) && k_is_ev && ev_disc != 16'hffff)
-                ev_disc <= ev_disc + 16'd1;
+            if (((k_start && !stream_en) || (k_busy && sen_d && !stream_en)) && k_is_ev &&
+                ev_disc != ((LEAN != 0) ? 16'h00ff : 16'hffff))
+                ev_disc <= (LEAN != 0) ? {8'd0, ev_disc[7:0] + 8'd1} : ev_disc + 16'd1;   // (LEAN: u8, 91 reads 0)
             if (img_wr && img_addr == 8'h90) ev_disc <= 16'd0;
             // sources
-            if (dvc[2] && ia_lvl != ia_lvl_d) begin n_pa <= 1'b1; n_arg_a <= {7'd0, ia_lvl}; end
+            if (dvc[2] && ia_lvl != ia_lvl_d && LEAN == 0) begin n_pa <= 1'b1; n_arg_a <= {7'd0, ia_lvl}; end
             if (dvc[1] && fault_q && !fault_qq) begin n_pf <= 1'b1; n_arg_f <= {off_why, stat_word[3:0]}; end
             if (!stream_en) begin n_pa <= 1'b0; n_pf <= 1'b0; end
             case (n_st)
             N_IDLE: if (n_req) begin
-                n_st <= N_START; n_ts <= uptime;
+                n_st <= N_START; if (LEAN == 0) n_ts <= uptime;
                 if (n_pf) begin n_kind <= 8'd2; n_arg <= n_arg_f; n_pf <= 1'b0; end
                 else begin n_kind <= 8'd1; n_arg <= n_arg_a; n_pa <= 1'b0; end
             end
@@ -383,10 +418,10 @@ module dv_core #(
                 3'd1: n_data <= 8'd6;
                 3'd2: n_data <= n_kind;
                 3'd3: n_data <= n_arg;
-                3'd4: n_data <= n_ts[7:0];
-                3'd5: n_data <= n_ts[15:8];
-                3'd6: n_data <= n_ts[23:16];
-                default: begin n_data <= n_ts[31:24]; n_commit <= 1'b1; n_st <= N_IDLE; end
+                3'd4: n_data <= ts_now[7:0];
+                3'd5: n_data <= ts_now[15:8];
+                3'd6: n_data <= ts_now[23:16];
+                default: begin n_data <= ts_now[31:24]; n_commit <= 1'b1; n_st <= N_IDLE; end
                 endcase
             end
             endcase
@@ -459,7 +494,8 @@ module dv_core #(
     reg [31:0] ad_s;
     always @(posedge clk) begin
         lines <= {stop_i, devsel_i, trdy_i, irdy_i, frame_i};
-        gnt_s <= gnt_i; cbe_s <= cbe_i; ad_s <= ad_i;
+        gnt_s <= gnt_i;
+        cbe_s <= (LEAN != 0) ? 4'd0 : cbe_i; ad_s <= (LEAN != 0) ? 32'd0 : ad_i;
         if (rst) dvc <= 3'd0;
         else if (img_wr && img_addr == 8'h55) dvc <= img_wdata[2:0];
     end
@@ -490,7 +526,7 @@ module dv_core #(
         8'h23: img_rd = {HAS_TRACE != 0, HAS_TEST != 0, 3'd0, NX3};   // build options
         8'h30: img_rd = acc;
         8'h31: img_rd = donecnt;
-        8'h32: img_rd = {5'd0, q_avail != 0, go_ign, (acc != donecnt) || (q_avail != 0)};
+        8'h32: img_rd = {5'd0, q_ent != 8'd0, go_ign, (acc != donecnt) || (q_ent != 8'd0)};
         8'h33: img_rd = rep[0]; 8'h34: img_rd = rep[1]; 8'h35: img_rd = rep[2]; 8'h36: img_rd = rep[3];
         8'h37: img_rd = rep[4]; 8'h38: img_rd = rep[5]; 8'h39: img_rd = rep[6]; 8'h3a: img_rd = rep[7];
         8'h3b: img_rd = {4'd0, off_why};
@@ -518,7 +554,7 @@ module dv_core #(
 
     // synthesis translate_off
     initial begin
-        gnt_oe = 1'b0; k_commit_d = 1'b0; blk_1 = 1'b0; blk_s = 1'b0; lcnt = 0; host_off = 1'b0;
+        gnt_oe = 1'b0; k_commit_d = 1'b0; blk_1 = 1'b0; blk_s = 1'b0; lcnt = 0; lk = 4'd0; lt_d = 1'b0; host_off = 1'b0;
         f_st = F_IDLE; n_st = N_IDLE; n_en = 1'b0; n_commit = 1'b0; q_start = 1'b0; q_en = 1'b0; k_rep = 1'b0; gnt_mis = 1'b0;
         q_commit = 1'b0; q_abort = 1'b0; q_clr = 1'b0; fault_q = 1'b0; fault_qq = 1'b0;
     end

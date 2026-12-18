@@ -1,0 +1,541 @@
+/* Pinnacle Studio 500-USB open driver
+ * Copyright (C) 2026 Jonas Cz.
+ *
+ * This program is free software: you can redistribute it and/or modify it
+ * under the terms of the GNU Affero General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or (at your
+ * option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful, but WITHOUT
+ * ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
+ * FITNESS FOR A PARTICULAR PURPOSE. See the GNU Affero General Public License
+ * for more details.
+ *
+ * You should have received a copy of the GNU Affero General Public License
+ * along with this program. If not, see <https://www.gnu.org/licenses/>.
+ */
+
+/* pin_dvrec against a model of the dv image's record rules (fpga/dv/dv_ir.v, docs/handoff/
+ * phase2-dv-capture.md section 3): DV frames as IEC 61834 DIF blocks (PAL 12 x 150 and NTSC
+ * 10 x 150, six blocks per 61883-2 packet, empty packets dropped by the image), HDV source packets
+ * (61883-4: DBS 6, FN 3, SPH), encoded as the image does (first record full, compact while the CIP
+ * is as expected, full on a change or a DBC break, type 3 after a bad status), cut into 512-byte
+ * packets and fed through pin_fpkt. Covered: byte-exact frames, a 1394-side loss (DBC break with
+ * the number of blocks, partial frame), a USB-side loss (pin_dvrec_loss, unknown DBC, partial frame,
+ * no false break), the frame header lost, a bad status, DV -> HDV -> DV, byte-swapped CIP, compact
+ * records before any CIP.
+ *
+ * With a path argument: reads a packet file as the HDL simulation writes it ("P <ep 2|6> <cycle>
+ * <hex>", fpga/sim/out/dv/ir/dv_packets.txt from tb_dv_ir.v) and prints what pin_dvrec makes of
+ * stream 1 (the bench's payloads are not DIF blocks: frames are not meaningful there). */
+
+#include "pin_dvrec.h"
+#include "pin_fpkt.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static int failures;
+#define CHECK(c, m) do { if (!(c)) { printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, m); failures++; } } while (0)
+#define CHECKEQ(a, b, m) do { unsigned long long a_ = (unsigned long long)(a), b_ = (unsigned long long)(b); \
+    if (a_ != b_) { printf("FAIL %s:%d: %s: %llu, expected %llu\n", __FILE__, __LINE__, m, a_, b_); failures++; } } while (0)
+
+/* ------------------------------------------------------------------ the image's encoder (model) */
+
+typedef struct {
+    int have, badprev, frc;
+    uint8_t prev[8];
+    unsigned exp;
+} enc_t;
+
+/* One non-empty packet (cip + n data bytes) -> one record (header + payload) in out; its length. */
+static unsigned enc_packet(enc_t *e, const uint8_t *cip, const uint8_t *data, unsigned n, int bad, uint8_t *out)
+{
+    int full = e->frc || !e->have || memcmp(cip, e->prev, 3) || memcmp(cip + 4, e->prev + 4, 2) ||
+               cip[3] != e->exp || e->badprev;
+    unsigned type = full ? (e->badprev ? 3u : 2u) : 1u, plen = full ? n + 8 : n;
+    out[0] = (uint8_t)(type << 4 | plen >> 8);
+    out[1] = (uint8_t)plen;
+    if (full)
+        memcpy(out + 2, cip, 8);
+    memcpy(out + 2 + (full ? 8 : 0), data, n);
+    unsigned dbs = cip[1] ? cip[1] : 256;
+    e->have = 1;
+    memcpy(e->prev, cip, 8);
+    e->exp = (cip[3] + n / (4 * dbs)) & 0xff;
+    e->badprev = bad;
+    e->frc = bad;
+    return 2 + plen;
+}
+
+/* ------------------------------------------------------------------ packetizer (pkt_in's job) */
+
+typedef struct {
+    pin_fpkt_t *f;
+    uint8_t buf[PIN_FPKT_PAYLOAD];
+    unsigned fill, off;          /* bytes in buf; offset of the first record boundary (0x3ff none) */
+    uint32_t seq;
+    unsigned recs_since_drop, drop_next;
+    int first;
+    unsigned ep;
+} pk_t;
+
+static void pk_emit(pk_t *p)
+{
+    if (p->off == PIN_FPKT_NO_BOUNDARY && p->fill < PIN_FPKT_PAYLOAD)
+        p->off = p->fill;                 /* the pads start a boundary */
+    pin_fpkt_header_t h = { PIN_DVREC_STREAM, p->first ? PIN_FPKT_FLAG_START : 0, PIN_FPKT_DESIGN_DV, 1, p->seq++,
+                            p->off, 0 };
+    uint8_t pkt[PIN_FPKT_SIZE];
+    memset(p->buf + p->fill, 0, PIN_FPKT_PAYLOAD - p->fill);
+    pin_fpkt_build(pkt, &h, p->buf);
+
+    pin_fpkt_feed(p->f, p->ep, pkt, PIN_FPKT_SIZE, 0);
+    p->ep ^= 1;
+    p->first = 0;
+    p->fill = 0;
+    p->off = PIN_FPKT_NO_BOUNDARY;
+}
+
+static void pk_record(pk_t *p, const uint8_t *rec, unsigned len)
+{
+
+    for (unsigned i = 0; i < len; i++) {
+        if (i == 0 && p->off == PIN_FPKT_NO_BOUNDARY)
+            p->off = p->fill;
+        p->buf[p->fill++] = rec[i];
+        if (p->fill == PIN_FPKT_PAYLOAD)
+            pk_emit(p);
+    }
+}
+
+static void pk_flush(pk_t *p)
+{
+    if (p->fill)
+        pk_emit(p);
+    pin_fpkt_flush(p->f);
+}
+
+/* ------------------------------------------------------------------ the sink */
+
+typedef struct {
+    uint8_t frames[8][PIN_DVREC_FRAME_MAX];
+    unsigned flen[8], missing[8], flags[8], nframes;
+    unsigned ev[8], blocks_lost, nts, ts_bad;
+    uint32_t ts_ids[64];
+} sink_t;
+
+static sink_t S;
+
+static void on_frame(void *u, const uint8_t *f, unsigned len, unsigned missing, unsigned flags)
+{
+    sink_t *s = u;
+    if (s->nframes < 8) {
+        memcpy(s->frames[s->nframes], f, len);
+        s->flen[s->nframes] = len; s->missing[s->nframes] = missing; s->flags[s->nframes] = flags;
+    }
+    s->nframes++;
+}
+
+static void on_ts(void *u, const uint8_t *ts, uint32_t sph)
+{
+    sink_t *s = u;
+    if (ts[0] != 0x47 || sph != (0x01000000u | s->nts))
+        s->ts_bad++;
+    if (s->nts < 64)
+        s->ts_ids[s->nts] = (uint32_t)ts[1] << 8 | ts[2];
+    s->nts++;
+}
+
+static void on_event(void *u, const pin_dvrec_event_t *ev)
+{
+    sink_t *s = u;
+    if (ev->kind < 8)
+        s->ev[ev->kind]++;
+    if (ev->kind == PIN_DVREC_EV_DBC_BREAK)
+        s->blocks_lost += ev->blocks_lost;
+}
+
+/* ------------------------------------------------------------------ the source */
+
+/* DIF block b (0..149 in wire order) of sequence q of frame fr: ID + a pattern */
+static void dif_block(uint8_t *o, unsigned fr, unsigned q, unsigned b, int pal)
+{
+    unsigned sct, dbn;
+    if (b == 0) { sct = 0; dbn = 0; }
+    else if (b < 3) { sct = 1; dbn = b - 1; }
+    else if (b < 6) { sct = 2; dbn = b - 3; }
+    else {
+        unsigned g = (b - 6) / 16, k = (b - 6) % 16;
+        if (k == 0) { sct = 3; dbn = g; } else { sct = 4; dbn = 15 * g + k - 1; }
+    }
+    o[0] = (uint8_t)(sct << 5 | 0x7);
+    o[1] = (uint8_t)(q << 4 | 0x7);
+    o[2] = (uint8_t)dbn;
+    for (unsigned i = 3; i < 80; i++)
+        o[i] = (uint8_t)(fr * 31 + q * 7 + b * 3 + i);
+    if (b == 0)
+        o[3] = pal ? 0xbf : 0x3f;           /* DSF */
+}
+
+static void dv_frame(uint8_t *f, unsigned fr, int pal)
+{
+    unsigned ns = pal ? 12 : 10;
+    for (unsigned q = 0; q < ns; q++)
+        for (unsigned b = 0; b < 150; b++)
+            dif_block(f + (q * 150 + b) * 80, fr, q, b, pal);
+}
+
+typedef struct {
+    pk_t pk;
+    enc_t e;
+    unsigned dbc;
+    unsigned syt;
+} src_t;
+
+static void src_init(src_t *s, pin_dvrec_t *r)
+{
+    memset(s, 0, sizeof(*s));
+    pin_fpkt_config_t fc = { PIN_FPKT_DESIGN_DV, 2, 4096, 1000, pin_dvrec_on_record, r };
+    s->pk.f = pin_fpkt_new(&fc);
+    s->pk.off = PIN_FPKT_NO_BOUNDARY;
+    s->pk.first = 1;
+}
+
+static void cip_make(uint8_t *c, unsigned dbs, unsigned fn, unsigned sph, unsigned fmt, unsigned fdf, unsigned dbc, unsigned syt)
+{
+    c[0] = 0x01; c[1] = (uint8_t)dbs; c[2] = (uint8_t)(fn << 6 | sph << 2); c[3] = (uint8_t)dbc;
+    c[4] = (uint8_t)(0x80 | fmt); c[5] = (uint8_t)fdf; c[6] = (uint8_t)(syt >> 8); c[7] = (uint8_t)syt;
+}
+
+/* how one packet goes: 0 sent, 1 lost on 1394 (DBC advances, nothing recorded), 2 lost on USB
+ * (recorded by the image, the record never reaches the host), 3 sent with a bad status */
+static void src_packet(src_t *s, const uint8_t *cip, const uint8_t *data, unsigned n, int how)
+{
+    uint8_t rec[4200];
+    if (how == 1)
+        return;
+    unsigned len = enc_packet(&s->e, cip, data, n, how == 3, rec);
+    if (how != 2)
+        pk_record(&s->pk, rec, len);
+}
+
+/* DV frame fr: 300 (PAL) / 250 packets of 480 bytes; lose(k) says what happens to packet k */
+static void src_dv_frame(src_t *s, unsigned fr, int pal, int (*lose)(unsigned, unsigned))
+{
+    static uint8_t f[PIN_DVREC_FRAME_MAX];
+    dv_frame(f, fr, pal);
+    unsigned np = (pal ? 12u : 10u) * 150 / 6;
+    for (unsigned k = 0; k < np; k++) {
+        uint8_t cip[8];
+        cip_make(cip, 120, 0, 0, 0x00, pal ? 0x80 : 0x00, s->dbc, s->syt++);
+        src_packet(s, cip, f + k * 480, 480, lose ? lose(fr, k) : 0);
+        s->dbc = (s->dbc + 1) & 0xff;
+    }
+}
+
+static int lose_none(unsigned fr, unsigned k) { (void)fr; (void)k; return 0; }
+static int lose_1394(unsigned fr, unsigned k) { return fr == 1 && k >= 100 && k < 106; }
+static int lose_usb(unsigned fr, unsigned k) { return (fr == 1 && k >= 200 && k < 205) ? 2 : 0; }
+static int lose_head(unsigned fr, unsigned k) { return (fr == 1 && k == 0) ? 2 : 0; }
+static int bad_one(unsigned fr, unsigned k) { return (fr == 0 && k == 50) ? 3 : 0; }
+
+static pin_dvrec_t *mk(void)
+{
+    memset(&S, 0, sizeof(S));
+    pin_dvrec_config_t c = { NULL, on_frame, on_ts, on_event, &S };
+    return pin_dvrec_new(&c);
+}
+
+static void test_dv_clean(int pal)
+{
+    pin_dvrec_t *r = mk();
+    src_t s;
+    src_init(&s, r);
+    for (unsigned fr = 0; fr < 3; fr++)
+        src_dv_frame(&s, fr, pal, lose_none);
+    pk_flush(&s.pk);
+    pin_dvrec_flush(r);
+    const pin_dvrec_stats_t *st = pin_dvrec_stats(r);
+    unsigned np = (pal ? 12u : 10u) * 25;
+    CHECKEQ(S.nframes, 3, "clean DV: frames");
+    static uint8_t f[PIN_DVREC_FRAME_MAX];
+    for (unsigned fr = 0; fr < 3; fr++) {
+        dv_frame(f, fr, pal);
+        CHECKEQ(S.flen[fr], np * 480, "clean DV: frame length");
+        CHECK(!memcmp(S.frames[fr], f, np * 480), "clean DV: frame bytes");
+        CHECKEQ(S.missing[fr], 0, "clean DV: missing blocks");
+        CHECKEQ(S.flags[fr], pal ? PIN_DVREC_FRAME_50 : 0, "clean DV: flags");
+    }
+    CHECKEQ(st->full, 1, "clean DV: one full CIP");
+    CHECKEQ(st->compact, 3 * np - 1, "clean DV: compact records");
+    CHECKEQ(st->dbc_breaks + st->bad_records + st->dif_bad_ids, 0, "clean DV: no errors");
+    CHECKEQ(S.ev[PIN_DVREC_EV_FORMAT], 1, "clean DV: one format event");
+    /* overhead: record headers + the one CIP over the data */
+    CHECKEQ(st->record_bytes + 2 * st->records - st->data_bytes, 2 * 3 * np + 8, "clean DV: framing bytes");
+    printf("ok clean DV (%s): 3 frames byte-exact, %llu records, 1 full\n", pal ? "PAL" : "NTSC",
+           (unsigned long long)st->records);
+    pin_fpkt_free(s.pk.f);
+    pin_dvrec_free(r);
+}
+
+static void test_dv_loss_1394(void)
+{
+    pin_dvrec_t *r = mk();
+    src_t s;
+    src_init(&s, r);
+    for (unsigned fr = 0; fr < 3; fr++)
+        src_dv_frame(&s, fr, 1, lose_1394);
+    pk_flush(&s.pk);
+    pin_dvrec_flush(r);
+    const pin_dvrec_stats_t *st = pin_dvrec_stats(r);
+    CHECKEQ(st->dbc_breaks, 1, "1394 loss: one DBC break");
+    CHECKEQ(S.blocks_lost, 6, "1394 loss: 6 data blocks (packets)");
+    CHECKEQ(st->full, 2, "1394 loss: a full CIP after the break");
+    CHECKEQ(S.nframes, 3, "1394 loss: frames");
+    CHECKEQ(S.missing[1], 36, "1394 loss: 36 DIF blocks missing in frame 1");
+    CHECK(S.flags[1] & PIN_DVREC_FRAME_PARTIAL, "1394 loss: partial");
+    CHECKEQ(S.missing[0] + S.missing[2], 0, "1394 loss: the other frames whole");
+    pin_fpkt_free(s.pk.f);
+    pin_dvrec_free(r);
+    printf("ok 1394-side loss: DBC break of 6 blocks, frame 1 partial (36 DIF blocks)\n");
+}
+
+static void test_dv_loss_usb(void)
+{
+    pin_dvrec_t *r = mk();
+    src_t s;
+    src_init(&s, r);
+    src_dv_frame(&s, 0, 1, lose_none);
+    src_dv_frame(&s, 1, 1, lose_usb);
+    if (s.pk.fill)
+        pk_emit(&s.pk);                   /* everything of frame 1 delivered */
+    pin_dvrec_loss(r);                    /* the host's packet layer reports the loss */
+    src_dv_frame(&s, 2, 1, lose_none);
+    pk_flush(&s.pk);
+    pin_dvrec_flush(r);
+    const pin_dvrec_stats_t *st = pin_dvrec_stats(r);
+    CHECKEQ(S.nframes, 3, "USB loss: frames");
+    CHECKEQ(S.missing[1], 30, "USB loss: 30 DIF blocks missing in frame 1");
+    CHECKEQ(st->dbc_breaks, 0, "USB loss: no DBC break reported (the 1394 side was fine)");
+    CHECKEQ(st->usb_losses, 1, "USB loss counted");
+    CHECKEQ(st->compact_unknown_dbc, 300, "USB loss: frame 2's compact records have an unknown DBC");
+    CHECKEQ(S.missing[2], 0, "USB loss: frame 2 whole (assembled by DIF IDs)");
+    pin_fpkt_free(s.pk.f);
+    pin_dvrec_free(r);
+    printf("ok USB-side loss: frame 1 partial (30 blocks), no false DBC break, DV still assembled\n");
+}
+
+static void test_dv_header_lost(void)
+{
+    pin_dvrec_t *r = mk();
+    src_t s;
+    src_init(&s, r);
+    for (unsigned fr = 0; fr < 3; fr++)
+        src_dv_frame(&s, fr, 1, lose_head);
+    pk_flush(&s.pk);
+    pin_dvrec_flush(r);
+    CHECKEQ(S.nframes, 3, "header lost: frames");
+    CHECKEQ(S.missing[0], 0, "header lost: frame 0 whole");
+    CHECKEQ(S.missing[1], 6, "header lost: frame 1 misses its first packet");
+    CHECK(S.flags[1] & PIN_DVREC_FRAME_NO_HEADER, "header lost: flagged");
+    CHECK(!(S.flags[2] & PIN_DVREC_FRAME_NO_HEADER) && S.missing[2] == 0, "header lost: frame 2 normal");
+    pin_fpkt_free(s.pk.f);
+    pin_dvrec_free(r);
+    printf("ok the first packet of a frame lost: frame split at the repeated block, flagged\n");
+}
+
+static void test_bad_status(void)
+{
+    pin_dvrec_t *r = mk();
+    src_t s;
+    src_init(&s, r);
+    src_dv_frame(&s, 0, 1, bad_one);
+    pk_flush(&s.pk);
+    pin_dvrec_flush(r);
+    const pin_dvrec_stats_t *st = pin_dvrec_stats(r);
+    CHECKEQ(st->full_prev_bad, 1, "bad status: one type-3 record");
+    CHECKEQ(S.ev[PIN_DVREC_EV_BAD_STATUS], 1, "bad status: event");
+    CHECKEQ(st->dbc_breaks, 0, "bad status: no break");
+    CHECKEQ(S.missing[0], 0, "bad status: data delivered");
+    pin_fpkt_free(s.pk.f);
+    pin_dvrec_free(r);
+    printf("ok bad xferStatus: type 3 on the next record\n");
+}
+
+static void src_hdv(src_t *s, unsigned npk, unsigned *tsn)
+{
+    for (unsigned k = 0; k < npk; k++) {
+        unsigned n = 1 + k % 3;
+        uint8_t data[3 * 192], cip[8];
+        for (unsigned j = 0; j < n; j++) {
+            uint8_t *sp = data + 192 * j;
+            uint32_t sph = 0x01000000u | *tsn;
+            sp[0] = (uint8_t)(sph >> 24); sp[1] = (uint8_t)(sph >> 16); sp[2] = (uint8_t)(sph >> 8); sp[3] = (uint8_t)sph;
+            sp[4] = 0x47; sp[5] = (uint8_t)(*tsn >> 8); sp[6] = (uint8_t)*tsn;
+            for (unsigned i = 7; i < 192; i++)
+                sp[i] = (uint8_t)(i + *tsn);
+            (*tsn)++;
+        }
+        cip_make(cip, 6, 3, 1, 0x20, 0x00, s->dbc, 0xffff);
+        src_packet(s, cip, data, 192 * n, 0);
+        s->dbc = (s->dbc + 8 * n) & 0xff;
+    }
+}
+
+static void test_format_switch(void)
+{
+    pin_dvrec_t *r = mk();
+    src_t s;
+    src_init(&s, r);
+    unsigned tsn = 0;
+    src_dv_frame(&s, 0, 1, lose_none);
+    src_hdv(&s, 30, &tsn);
+    src_dv_frame(&s, 1, 0, lose_none);
+    pk_flush(&s.pk);
+    pin_dvrec_flush(r);
+    const pin_dvrec_stats_t *st = pin_dvrec_stats(r);
+    CHECKEQ(st->format_changes, 2, "switch: DV -> HDV -> DV");
+    CHECKEQ(st->full, 3, "switch: a full CIP at each change");
+    CHECKEQ(st->ts_packets, 60, "switch: 60 TS packets");
+    CHECKEQ(S.ts_bad + st->ts_sync_errors, 0, "switch: TS sync and SPH");
+    CHECKEQ(st->dbc_breaks, 0, "switch: no break (HDV DBC +8 per source packet)");
+    CHECKEQ(S.nframes, 2, "switch: two DV frames");
+    CHECK(S.missing[0] == 0 && S.missing[1] == 0 && S.flags[0] == PIN_DVREC_FRAME_50 && S.flags[1] == 0,
+          "switch: PAL frame, then NTSC frame, both whole");
+    pin_fpkt_free(s.pk.f);
+    pin_dvrec_free(r);
+    printf("ok DV -> HDV -> DV: 60 TS packets, frames whole\n");
+}
+
+static void test_misc(void)
+{
+    /* byte-swapped CIP */
+    pin_dvrec_t *r = mk();
+    uint8_t rec[8 + 480], cip[8];
+    cip_make(cip, 120, 0, 0, 0, 0x80, 5, 0);
+    for (int q = 0; q < 2; q++)
+        for (int i = 0; i < 4; i++)
+            rec[4 * q + i] = cip[4 * q + 3 - i];
+    memset(rec + 8, 0, 480);
+    pin_dvrec_record(r, PIN_DVREC_REC_FULL, rec, sizeof(rec));
+    CHECKEQ(pin_dvrec_stats(r)->byte_order, 1, "swapped CIP detected");
+    CHECKEQ(S.ev[PIN_DVREC_EV_BYTE_ORDER], 1, "swapped CIP event");
+    pin_dvrec_cip_t c;
+    CHECK(pin_dvrec_cip_parse(cip, &c) == 0 && c.dbs == 120 && c.fdf == 0x80 && c.dbc == 5 && c.block_bytes == 480,
+          "CIP parse");
+    /* compact records before any CIP (the first full record lost): data still assembled */
+    pin_dvrec_reset(r);
+    S.nframes = 0;
+    static uint8_t f[PIN_DVREC_FRAME_MAX];
+    dv_frame(f, 0, 1);
+    for (unsigned k = 0; k < 300; k++)
+        pin_dvrec_record(r, PIN_DVREC_REC_COMPACT, f + 480 * k, 480);
+    pin_dvrec_flush(r);
+    CHECKEQ(pin_dvrec_stats(r)->compact_without_cip, 300, "compact without a CIP counted");
+    CHECK(S.nframes == 1 && S.missing[0] == 0 && !memcmp(S.frames[0], f, 144000), "compact without a CIP: frame assembled");
+    /* unknown record type, short full record */
+    pin_dvrec_record(r, 7, rec, 10);
+    pin_dvrec_record(r, PIN_DVREC_REC_FULL, rec, 4);
+    CHECKEQ(pin_dvrec_stats(r)->unknown_type, 1, "unknown type");
+    CHECK(S.ev[PIN_DVREC_EV_BAD_RECORD] >= 2, "bad record events");
+    /* DIF index of every block of a sequence */
+    int seen[150] = { 0 }, ok = 1;
+    for (unsigned b = 0; b < 150; b++) {
+        uint8_t blk[80];
+        unsigned q;
+        dif_block(blk, 0, 3, b, 1);
+        int i = pin_dvrec_dif_index(blk, &q);
+        if (i != (int)b || q != 3 || seen[i]++)
+            ok = 0;
+    }
+    CHECK(ok, "DIF index = wire position for all 150 blocks");
+    pin_dvrec_free(r);
+    printf("ok byte order check, records without a CIP, bad records, DIF block index\n");
+}
+
+/* ------------------------------------------------------------------ file mode (the HDL's packets) */
+
+static unsigned long long f_rec[4];
+
+static void file_on_packet(void *u, const pin_dvrec_cip_t *c, int known, const uint8_t *d, unsigned n)
+{
+    (void)u; (void)c; (void)known; (void)d; (void)n;
+}
+
+static int hexval(int ch)
+{
+    if (ch >= '0' && ch <= '9') return ch - '0';
+    if (ch >= 'a' && ch <= 'f') return ch - 'a' + 10;
+    if (ch >= 'A' && ch <= 'F') return ch - 'A' + 10;
+    return -1;
+}
+
+static int file_mode(const char *path)
+{
+    FILE *fp = fopen(path, "r");
+    if (!fp) {
+        printf("cannot open %s\n", path);
+        return 2;
+    }
+    pin_dvrec_config_t c = { file_on_packet, NULL, NULL, NULL, NULL };
+    pin_dvrec_t *r = pin_dvrec_new(&c);
+    pin_fpkt_config_t fc = { PIN_FPKT_DESIGN_DV, 2, 4096, 1000, pin_dvrec_on_record, r };
+    pin_fpkt_t *f = pin_fpkt_new(&fc);
+    static char line[2048];
+    uint64_t lost = 0, dropped = 0;
+    while (fgets(line, sizeof(line), fp)) {
+        unsigned ep;
+        unsigned long long cycle;
+        int pos = 0;
+        if (line[0] != 'P' || sscanf(line, "P %u %llu %n", &ep, &cycle, &pos) != 2)
+            continue;
+        uint8_t pkt[PIN_FPKT_SIZE];
+        for (unsigned i = 0; i < PIN_FPKT_SIZE; i++)
+            pkt[i] = (uint8_t)(hexval(line[pos + 2 * i]) << 4 | hexval(line[pos + 2 * i + 1]));
+        pin_fpkt_feed(f, ep == 6, pkt, PIN_FPKT_SIZE, cycle / 30000);
+        const pin_fpkt_stream_stats_t *ss = &pin_fpkt_stats(f)->stream[PIN_DVREC_STREAM];
+        if (ss->lost != lost || ss->dropped != dropped) {
+            pin_dvrec_loss(r);
+            lost = ss->lost; dropped = ss->dropped;
+        }
+    }
+    pin_fpkt_flush(f);
+    fclose(fp);
+    const pin_dvrec_stats_t *st = pin_dvrec_stats(r);
+    (void)f_rec;
+    printf("records %llu (compact %llu, full %llu, full after a bad status %llu), data %llu bytes, "
+           "record framing %.3f %%; DBC breaks %llu (%llu blocks), format changes %llu, USB losses %llu, "
+           "bad records %llu, byte order %llu\n",
+           (unsigned long long)st->records, (unsigned long long)st->compact, (unsigned long long)st->full,
+           (unsigned long long)st->full_prev_bad, (unsigned long long)st->data_bytes,
+           st->data_bytes ? 100.0 * (double)(st->record_bytes + 2 * st->records - st->data_bytes) / (double)st->data_bytes : 0.0,
+           (unsigned long long)st->dbc_breaks, (unsigned long long)st->blocks_lost,
+           (unsigned long long)st->format_changes, (unsigned long long)st->usb_losses,
+           (unsigned long long)st->bad_records, (unsigned long long)st->byte_order);
+    int bad = st->bad_records != 0 || st->byte_order != 0 || st->unknown_type != 0;
+    pin_fpkt_free(f);
+    pin_dvrec_free(r);
+    return bad;
+}
+
+int main(int argc, char **argv)
+{
+    if (argc > 1)
+        return file_mode(argv[1]);
+    test_dv_clean(1);
+    test_dv_clean(0);
+    test_dv_loss_1394();
+    test_dv_loss_usb();
+    test_dv_header_lost();
+    test_bad_status();
+    test_format_switch();
+    test_misc();
+    if (failures) {
+        printf("%d failures\n", failures);
+        return 1;
+    }
+    printf("all pin_dvrec tests passed\n");
+    return 0;
+}

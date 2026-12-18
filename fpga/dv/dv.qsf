@@ -13,6 +13,7 @@ set_global_assignment -name STRATIX_DEVICE_IO_STANDARD "3.3-V LVTTL"
 set_global_assignment -name TOP_LEVEL_ENTITY dv
 set_global_assignment -name VERILOG_FILE dv.v
 set_global_assignment -name VERILOG_FILE dv_core.v
+set_global_assignment -name VERILOG_FILE dv_ir.v
 set_global_assignment -name VERILOG_FILE dv_trace.v
 set_global_assignment -name VERILOG_FILE pci_core.v
 set_global_assignment -name VERILOG_FILE pci_master.v
@@ -29,7 +30,7 @@ set_global_assignment -name SEARCH_PATH .
 # Every register powers up 0 as written (power-on reset, inactive outputs); keep in every own image.
 set_global_assignment -name ALLOW_POWER_UP_DONT_CARE OFF
 # Fitter seed (seed_search.sh): the lint's bitstream gate must classify every pad exactly. Revision 1: seeds 3 and 7 of 2-9 clean (the others fail on pad 50, unused, 1 bit off).
-set_global_assignment -name SEED 3
+set_global_assignment -name SEED 7
 
 # --- clock: IFCLK (FX2 pin 13), also the PCI clock (the FW3226's PCLK branch reaches pad 92, unused)
 set_location_assignment PIN_16  -to ifclk

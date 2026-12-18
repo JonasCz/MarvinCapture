@@ -14,11 +14,11 @@ set -e
 here="$(cd "$(dirname "$0")" && pwd)"
 repo="$(cd "$here/../.." && pwd)"
 img=acap; sdc=acap.sdc; hz=48000000
-SEED="${SEED:-5}"                        # lint-passing seeds (2026-12-18): acap 4, 5, 9 (6, 7 fail); araw 6
+SEED="${SEED:-5}"                        # lint-passing seeds: acap 4, 5, 9 (6, 7 fail); araw rev 3: 2 (ifclk fmax 56.1 MHz; 1, 5 pass too, 3, 4 fail)
 RAWP="DESIGN=4 HAS_656=0 HAS_RAW=1 HAS_GEN=0"
 case "${1:-}" in
 30) img=acap30; sdc=acap30.sdc; hz=30000000 ;;
-raw) img=araw; PARAMS="$RAWP ${PARAMS:-}"; [ "$SEED" = 5 ] && SEED=6 ;;
+raw) img=araw; PARAMS="$RAWP ${PARAMS:-}"; [ "$SEED" = 5 ] && SEED=2 ;;
 raw30) img=araw30; sdc=acap30.sdc; hz=30000000; PARAMS="$RAWP ${PARAMS:-}" ;;
 esac
 img="$img${TAG:-}"                       # TAG=_x: a separate image name (parallel builds)

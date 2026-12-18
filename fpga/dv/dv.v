@@ -1,8 +1,12 @@
 // dv: the 1394 image (design id 1, tag 'DV') for the Pinnacle 500/700/510/710-USB and the MovieBox
 // Deluxe (EP1C3T144C8, same FPGA wiring on every model). Phase 1: the shared PCI layer (tunnel
 // master, arbiter with GNT# parking, target "host memory", event records out over the alt-3 IN
-// stream). Phases 2/3 (IR capture, IT playout) plug into dv_core's extension ports (NX streams, the
-// synthesized region). Spec and registers: docs/handoff/dv-image.md; the logic: dv_core.v.
+// stream). Phase 2: isochronous receive (HAS_IR): the FW3226's IR DMA (buffer-fill + isochHeader)
+// reads the IR descriptors synthesized here (region 0, offsets 0x000-0x0ff) and writes the packets
+// into target region 3, the IR sink; dv_ir.v turns them into records on stream 1 (stream type 1).
+// Phase 3 (IT playout) plugs in the same way (region-0 offsets 0x100+, region-3 reads).
+// Spec and registers: docs/handoff/dv-image.md, docs/handoff/phase2-dv-capture.md; the logic:
+// dv_core.v, dv_ir.v.
 //
 // SAFETY: driven pads, and nothing else (lint allow-list, pads.sh):
 //   - FD 144, 1-7: only while streams are enabled (register 04 b0) and the interlock allows.
@@ -28,7 +32,10 @@ module dv #(
     parameter integer HAS_TRACE  = 0,          // 1: the PCI trace (8 M4K, ~360 LEs; build.sh dbg)
     parameter integer HAS_TEST   = 0,          // 1: the common test source on stream 1 (~400 LEs)
     parameter integer Q_AW       = 9,
-    parameter integer EV_AW      = 9
+    parameter integer EV_AW      = 9,
+    parameter integer HAS_IR     = 1,          // phase 2: IR path (stream 1, region 3, descriptors)
+    parameter integer IR_AW      = 12,         // stream 1 record FIFO: 2^IR_AW bytes (12: 4 KB, 8 M4K)
+    parameter integer LEAN       = 1           // dv_core LEAN: debug features out to make room (dv_core.v)
 ) (
     input  wire        ifclk,                 // 16: FX2 IFCLK, also the FW3226 PCLK
     inout  wire [7:0]  fd,
@@ -54,7 +61,8 @@ module dv #(
     inout  wire        pci_gnt_n,
     inout  wire        pci_par
 );
-    localparam [7:0] HDL_REV = 8'h02;          // 2: PCI-safety review fixes (dv-image.md 7)
+    localparam [7:0] HDL_REV = 8'h03;          // 2: PCI-safety review fixes (dv-image.md 7); 3: IR (phase 2)
+    localparam [31:0] TGT_BASE = 32'h0100_0000;
 
     // power-on reset: registers power up 0 (ALLOW_POWER_UP_DONT_CARE OFF), rst high for 16 IFCLK
     reg [4:0] por;
@@ -77,13 +85,44 @@ module dv #(
     wire [15:2] syn_addr;
     wire [31:0] uptime;
 
-    // synthesized region (phase 1): a fixed pattern the host and the bench can check,
-    // 0x5A00_0000 | byte offset in the region (phase 2 replaces it with the IR descriptors)
-    wire [31:0] syn_data = {16'h5a00, syn_addr, 2'b00};
+    // synthesized region: the IR descriptors (phase2-dv-capture.md 2.2): 16 INPUT_MORE at offsets
+    // 0x000-0x0ff, a ring: k at 16 k: cmd 2, s 1, b 3, reqCount 4096 / dataAddress region 3 + 4 KB k /
+    // branch to (k + 1) mod 16, Z = 1 / resCount 4096. Everything else in region 0 reads 0.
+    // Register 98 b2 (raw, bring-up): every dataAddress is region 2 + 0xF000 (write-through: the
+    // FW3226's unparsed writes come back as events on stream 0).
+    wire [3:0]  dk  = syn_addr[7:4];
+    wire [3:0]  dk1 = dk + 4'd1;
+    wire        ir_raw;
+    reg  [31:0] syn_data;
+    always @(*) begin
+        if (HAS_IR == 0 || syn_addr[15:8] != 8'd0) syn_data = 32'd0;
+        else case (syn_addr[3:2])
+        2'd0:    syn_data = 32'h280c_1000;
+        2'd1:    syn_data = TGT_BASE | {14'd0, 1'b0, !ir_raw, ir_raw ? 4'hf : dk, 12'd0} | 32'h0002_0000;
+        2'd2:    syn_data = TGT_BASE | {24'd0, dk1, 4'd1};
+        default: syn_data = 32'h0000_1000;
+        endcase
+    end
+
+    // IR path
+    wire        ir_ready, ir_we, wb_drop, x_ok, x_clr, x_wr, x_start, x_en, x_commit;
+    wire [7:0]  x_addr, x_wdata, x_ptr, x_rd, x_data;
+    wire [12:0] x_len;
+    generate if (HAS_IR != 0) begin : g_ir
+        dv_ir u_ir (
+            .clk(ifclk), .rst(rst), .clr(x_clr), .ir_we(ir_we), .ad_i(pci_ad), .ir_ready(ir_ready),
+            .wb_drop(wb_drop), .raw(ir_raw), .p_start(x_start), .p_len(x_len), .p_ok(x_ok), .p_en(x_en), .p_data(x_data),
+            .p_commit(x_commit), .r_wr(x_wr), .r_addr(x_addr), .r_wdata(x_wdata), .r_ptr(x_ptr), .r_rd(x_rd));
+    end else begin : g_noir
+        assign ir_ready = 1'b0; assign wb_drop = 1'b0; assign x_start = 1'b0; assign x_len = 13'd0; assign ir_raw = 1'b0;
+        assign x_en = 1'b0; assign x_data = 8'd0; assign x_commit = 1'b0; assign x_rd = 8'd0;
+    end endgenerate
 
     dv_core #(.HDL_REV(HDL_REV), .ILOCK(ILOCK), .LEASE_BITS(LEASE_BITS), .WD_CLKS(WD_CLKS), .IDLE_MIN(IDLE_MIN),
               .GNT_CLKS(GNT_CLKS), .FLUSH(FLUSH),
-              .I2C_TIMEOUT(I2C_TIMEOUT), .HAS_TRACE(HAS_TRACE), .HAS_TEST(HAS_TEST), .Q_AW(Q_AW), .EV_AW(EV_AW), .NX(0)) u_core (
+              .I2C_TIMEOUT(I2C_TIMEOUT), .HAS_TRACE(HAS_TRACE), .HAS_TEST(HAS_TEST), .Q_AW(Q_AW), .EV_AW(EV_AW),
+              .TGT_BASE(TGT_BASE), .NX((HAS_IR != 0) ? 1 : 0), .X_STYPES(24'h1), .X_AWS(IR_AW), .IR_SINK(HAS_IR),
+              .LEAN(LEAN)) u_core (
         .clk(ifclk), .rst(rst),
         .flaga(flaga), .flagb(flagb), .flagc(flagc), .pad124(pci_inta_n),
         .fd_out(fd_out), .fd_oe(fd_oe), .slwr(slwr), .slrd(slrd), .sloe(sloe), .fifoadr(fifoadr),
@@ -96,9 +135,9 @@ module dv #(
         .stop_i(pci_stop_n), .stop_o(stop_o), .stop_oe(stop_oe),
         .par_i(pci_par), .par_o(par_o), .par_oe(par_oe),
         .gnt_i(pci_gnt_n), .gnt_o(gnt_o), .gnt_oe(gnt_oe),
-        .syn_addr(syn_addr), .syn_data(syn_data),
-        .x_start(1'b0), .x_len(13'd0), .x_ok(), .x_en(1'b0), .x_data(8'd0), .x_commit(1'b0), .x_abort(1'b0),
-        .x_drop(), .x_clr(), .x_wr(), .x_addr(), .x_wdata(), .x_ptr(), .x_rd_data(8'h00),
+        .syn_addr(syn_addr), .syn_data(syn_data), .ir_ready(ir_ready), .ir_we(ir_we), .wb_drop(wb_drop),
+        .x_start(x_start), .x_len(x_len), .x_ok(x_ok), .x_en(x_en), .x_data(x_data), .x_commit(x_commit), .x_abort(1'b0),
+        .x_drop(), .x_clr(x_clr), .x_wr(x_wr), .x_addr(x_addr), .x_wdata(x_wdata), .x_ptr(x_ptr), .x_rd_data(x_rd),
         .uptime(uptime), .layer_on(), .fault());
 
     assign pci_ad       = ad_oe     ? ad_o     : 32'bz;

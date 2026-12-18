@@ -46,7 +46,8 @@ module pci_core #(
     parameter integer ALLOW_PARK = 1,
     parameter integer SOFT_OFF   = 0,
     parameter integer IDLE_MIN   = 2,
-    parameter integer GNT_CLKS   = 0
+    parameter integer GNT_CLKS   = 0,
+    parameter integer IR_SINK    = 0    // pci_target IR_SINK (dv phase 2): region 3 = the IR sink
 ) (
     input  wire        clk,
     input  wire        rst,
@@ -68,6 +69,11 @@ module pci_core #(
     // synthesized region of the target
     output wire [15:2] syn_addr,
     input  wire [31:0] syn_data,
+    // IR sink (IR_SINK = 1; pci_target.v): ir_we = a region-3 write quadlet (data on ad_i), accepted
+    // only while ir_ready; wb_drop = swallow region-0 writes below 0x100 (descriptor writebacks)
+    input  wire        ir_ready,
+    output wire        ir_we,
+    input  wire        wb_drop,
     // status
     output wire [31:0] stat_word,
     output reg         fault,
@@ -167,7 +173,7 @@ module pci_core #(
         .state(m_state));
 
     generate if (HAS_TARGET != 0) begin : g_tgt
-    pci_target #(.TGT_BASE(TGT_BASE), .RAM_AW(RAM_AW)) u_t (
+    pci_target #(.TGT_BASE(TGT_BASE), .RAM_AW(RAM_AW), .IR_SINK(IR_SINK)) u_t (
         .clk(clk), .rst(rst), .kill(hard), .soft(soft), .en(tgt_en && fw_may && pci_en),
         .ad_i(ad_i), .cbe_i(cbe_i), .frame_n(frame_i), .irdy_n(irdy_i),
         .ad_o(t_ad_o), .ad_oe(t_ad_oe), .trdy_o(trdy_o), .trdy_oe(trdy_oe),
@@ -176,6 +182,7 @@ module pci_core #(
         .syn_addr(syn_addr), .syn_data(syn_data),
         .loc_we(loc_we), .loc_re(loc_re), .loc_addr(loc_addr), .loc_wdata(loc_wdata), .loc_rdata(loc_rdata),
         .ev_valid(ev_valid), .ev_take(ev_take), .ev_addr(ev_addr), .ev_be(ev_be), .ev_data(ev_data),
+        .ir_ready((IR_SINK != 0) ? ir_ready : 1'b0), .ir_we(ir_we), .wb_drop((IR_SINK != 0) ? wb_drop : 1'b0),
         .n_reads(n_reads), .n_writes(n_writes), .n_retries(n_retries), .active(t_active));
     end else begin : g_notgt
         assign t_ad_o = 32'd0; assign t_ad_oe = 1'b0;
@@ -185,6 +192,7 @@ module pci_core #(
         assign syn_addr = 14'd0; assign loc_rdata = 32'd0;
         assign ev_valid = 1'b0; assign ev_addr = 32'd0; assign ev_be = 4'd0; assign ev_data = 32'd0;
         assign n_reads = 16'd0; assign n_writes = 16'd0; assign n_retries = 16'd0; assign t_active = 1'b0;
+        assign ir_we = 1'b0;
     end endgenerate
 
     // AD is the only pin with two possible drivers inside the FPGA; the arbiter keeps them apart

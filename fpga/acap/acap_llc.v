@@ -38,7 +38,10 @@ module acap_llc #(
     output reg  [17:0] w_data,
     input  wire [CDC_AW:0] w_used,
     input  wire        w_rst,
-    output wire        alive            // LLC / 8 (for the "LLC running" detector)
+    output wire        alive,           // LLC / 8 (for the "LLC running" detector)
+    output reg  [7:0]  fmax             // highest FIFO fill (words, 255 = 255 or more) since the
+                                        // stream started: kept while streams are off, so the host
+                                        // reads it after the stream (register 34)
 );
     localparam integer DEPTH = 1 << CDC_AW;
 
@@ -72,6 +75,16 @@ module acap_llc #(
     reg [2:0] lc;
     always @(posedge clk) lc <= lc + 3'd1;
     assign alive = lc[2];
+
+    // diagnostics (hardware 2026-12-18: LOST / SHORT records with the coder on; in simulation the
+    // FIFO never holds more than ~35 of 256 words at 48 MHz IFCLK): cleared in the last reset cycle
+    reg rs_d;
+    always @(posedge clk) begin
+        rs_d <= rs[1];
+        if (rs_d && !rs[1]) fmax <= 8'd0;
+        else if (!rs[1] && (w_used[CDC_AW:8] != 0 ? 8'hff : w_used[7:0]) > fmax)
+            fmax <= w_used[CDC_AW:8] != 0 ? 8'hff : w_used[7:0];
+    end
 
     wire room_data = w_used < DEPTH - 8;
     wire room_ctl  = w_used < DEPTH - 1;
@@ -254,6 +267,6 @@ module acap_llc #(
     end
 
     // synthesis translate_off
-    initial begin rs = 2'b11; q = 0; bc = 0; lc = 0; end
+    initial begin rs = 2'b11; q = 0; bc = 0; lc = 0; fmax = 0; rs_d = 1; end
     // synthesis translate_on
 endmodule

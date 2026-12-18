@@ -102,6 +102,11 @@ void p1394_tunnel_config_default(p1394_tunnel_config_t *c)
     c->guid_cfg = 1;                 /* FW3226: GUID through PCI config 70/74 (round 4) */
     c->rsp_timeout_cycles = 8000;    /* 1 s: tested on hardware (round 4); Linux uses its split timeout */
     c->keepalive_ms = 500;           /* well below the dv layer's 2.2 s; one 1-byte I2C read */
+    c->ir_context = 0;
+    c->ir_desc_off = 0x000;          /* dv.v: 16 INPUT_MORE at region-0 offsets 0x000-0x0ff */
+    c->ir_fwd_writebacks = 0;
+    c->ir_stop_tries = 20;
+    c->ir_raw = 0;
 }
 
 void p1394_tunnel_guid_ieee(const pinnacle_device_t *dev, uint32_t *hi, uint32_t *lo)
@@ -444,6 +449,12 @@ void p1394_tunnel_dma_write(p1394_tunnel_t *t, uint32_t addr, unsigned be, uint3
     }
     if (addr >= r2(t) && addr < r2(t) + 0x10000u) {
         uint32_t o = addr - r2(t);
+        if (o >= P1394_DV_IR_RAW_OFF) {             /* the IR context in raw mode (98 b2) */
+            t->ir_raw_quadlets++;
+            if (t->ir_raw_fn)
+                t->ir_raw_fn(t->ir_raw_user, o - P1394_DV_IR_RAW_OFF, data);
+            return;
+        }
         if (o >= c->selfid_off && o < c->selfid_off + 2048u) {
             selfid_write(t, (o - c->selfid_off) / 4, data);
             return;
@@ -902,6 +913,106 @@ static int tun_link_init(pinnacle_1394_t *l)
     return 0;
 }
 
+/* --- isochronous receive (phase 2) --------------------------------------------------------------- */
+
+static int img_write(p1394_tunnel_t *t, uint8_t reg, uint8_t v)
+{
+    if (!t->io.reg_write)
+        return -1;
+    t->last_io_ms = p1394_now_ms();
+    return t->io.reg_write(t->io.user, reg, &v, 1);
+}
+
+/* Clears run and waits (bounded) for active to drop. */
+static int ir_ctx_halt(p1394_tunnel_t *t, uint32_t clear)
+{
+    uint32_t ctx = P1394_OHCI_IR_CTX(t->cfg.ir_context), v = 0;
+    if (p1394_reg_write(t->l, ctx + P1394_OHCI_CTX_CLEAR, clear) != 0)
+        return -1;
+    for (unsigned i = 0; i < t->cfg.ir_stop_tries; i++) {
+        if (p1394_reg_read(t->l, ctx + P1394_OHCI_CTX_SET, &v) != 0)
+            return -1;
+        if (!(v & P1394_IR_CTX_ACTIVE))
+            return 0;
+        p1394_sleep_ms(1);
+    }
+    pin_logf(PIN_LOG_WARN, "p1394 tunnel: IR context %u still active after run was cleared (%08x)\n",
+             t->cfg.ir_context, v);
+    return 0;
+}
+
+/* Buffer-fill + isochHeader into the image's synthesized descriptor ring (phase2-dv-capture.md 2,
+ * 5). Order: the context is stopped before the parser is reset, and the parser runs before the
+ * context, so the parser never starts inside a packet. Needs streams on (alt 3): the parser's
+ * records go to stream 1. */
+static int tun_ir_start(pinnacle_1394_t *l, unsigned channel)
+{
+    p1394_tunnel_t *t = T(l);
+    const p1394_tunnel_config_t *c = &t->cfg;
+    uint32_t ctx = P1394_OHCI_IR_CTX(c->ir_context), bit = 1u << c->ir_context, v = 0;
+    if (!t->io.reg_write || c->ir_context > 7 || channel > 63) {
+        pin_logf(PIN_LOG_ERROR, "p1394 tunnel: IR start: %s\n", !t->io.reg_write ? "no image register write path" :
+                 "bad context or channel");
+        return -1;
+    }
+    step(l, "stopping the IR context");
+    if (ir_ctx_halt(t, 0xffffffffu) != 0)
+        return -1;
+    step(l, "resetting the image's IR parser (register 98)");
+    uint8_t on = c->ir_raw ? P1394_DV_IR_RAW
+                           : (uint8_t)(P1394_DV_IR_ON | (c->ir_fwd_writebacks ? P1394_DV_IR_FWD_WB : 0));
+    if (img_write(t, P1394_DV_R_IR_CTL, 0) != 0 || img_write(t, P1394_DV_R_IR_CTL, on) != 0)
+        return -1;
+    step(l, "programming the IR context (buffer-fill, isochHeader)");
+    if (p1394_reg_write(l, P1394_OHCI_ISO_RECV_INT_MASK_CLEAR, bit) != 0 ||
+        p1394_reg_write(l, P1394_OHCI_ISO_RECV_INT_EVENT_CLEAR, bit) != 0 ||
+        p1394_reg_write(l, ctx + P1394_OHCI_IR_MATCH, P1394_IR_MATCH_TAG1 | channel) != 0 ||
+        p1394_reg_write(l, ctx + P1394_OHCI_CTX_CMDPTR, (c->tgt_base + c->ir_desc_off) | 1u) != 0 ||
+        p1394_reg_write(l, ctx + P1394_OHCI_CTX_SET, P1394_IR_BUFFER_FILL | P1394_IR_ISOCH_HEADER) != 0)
+        return -1;
+    step(l, "starting the IR context");
+    if (p1394_reg_write(l, ctx + P1394_OHCI_CTX_SET, P1394_IR_CTX_RUN) != 0 ||
+        p1394_reg_read(l, ctx + P1394_OHCI_CTX_SET, &v) != 0)
+        return -1;
+    t->ir_ctl_read = v;
+    if (!(v & P1394_IR_CTX_RUN) || (v & P1394_IR_CTX_DEAD) ||
+        (v & (P1394_IR_BUFFER_FILL | P1394_IR_ISOCH_HEADER)) != (P1394_IR_BUFFER_FILL | P1394_IR_ISOCH_HEADER)) {
+        pin_logf(PIN_LOG_ERROR, "p1394 tunnel: IR context %u did not start: ContextControl %08x\n", c->ir_context, v);
+        ir_ctx_halt(t, P1394_IR_CTX_RUN);
+        img_write(t, P1394_DV_R_IR_CTL, 0);
+        return -1;
+    }
+    t->ir_running = 1;
+    t->ir_channel = channel;
+    t->ir_starts++;
+    step(l, "IR running");
+    return 0;
+}
+
+static int tun_ir_stop(pinnacle_1394_t *l)
+{
+    p1394_tunnel_t *t = T(l);
+    step(l, "stopping the IR context");
+    int rc = ir_ctx_halt(t, P1394_IR_CTX_RUN);
+    if (img_write(t, P1394_DV_R_IR_CTL, 0) != 0)
+        rc = -1;
+    t->ir_running = 0;
+    return rc;
+}
+
+int p1394_tunnel_ir_status(pinnacle_1394_t *l, uint8_t *status, uint8_t *packets)
+{
+    p1394_tunnel_t *t = T(l);
+    uint8_t b[2];
+    if (!t->io.reg_read || img_read(t, P1394_DV_R_IR_STATUS, b, 2) != 0)
+        return -1;
+    if (status)
+        *status = b[0];
+    if (packets)
+        *packets = b[1];
+    return 0;
+}
+
 const p1394_transport_ops_t p1394_tunnel_ops = {
     .name = "tunnel",
     .reg_write = tun_reg_write,
@@ -911,8 +1022,8 @@ const p1394_transport_ops_t p1394_tunnel_ops = {
     .link_init = tun_link_init,
     .phy_read = tun_phy_read,
     .phy_write = tun_phy_write,
-    .ir_start = NULL,          /* phase 2 (the IR path into M4K) */
-    .ir_stop = NULL,
+    .ir_start = tun_ir_start,  /* phase 2: buffer-fill + isochHeader into the image (stream type 1) */
+    .ir_stop = tun_ir_stop,
     .self_ids = tun_self_ids,
 };
 
@@ -1017,6 +1128,12 @@ static int i2c_reg_read(void *user, uint8_t reg, uint8_t *buf, unsigned n)
     return s->bus.read(s->bus.user, reg, buf, n);
 }
 
+static int i2c_reg_write(void *user, uint8_t reg, const uint8_t *buf, unsigned n)
+{
+    p1394_tunnel_i2c_io_t *s = user;
+    return s->bus.write(s->bus.user, reg, buf, n);
+}
+
 void p1394_tunnel_io_i2c(p1394_tunnel_io_t *io, p1394_tunnel_i2c_io_t *s, const p1394_tunnel_i2c_t *bus)
 {
     memset(s, 0, sizeof(*s));
@@ -1029,5 +1146,6 @@ void p1394_tunnel_io_i2c(p1394_tunnel_io_t *io, p1394_tunnel_i2c_io_t *s, const 
     io->entry = i2c_entry;
     io->poll = NULL;
     io->reg_read = i2c_reg_read;
+    io->reg_write = i2c_reg_write;
     io->user = s;
 }

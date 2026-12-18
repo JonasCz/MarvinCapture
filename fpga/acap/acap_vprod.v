@@ -105,6 +105,7 @@ module acap_vprod #(
     reg        swr;                        // writing a sample (4 bytes)
     reg [1:0]  sk;
     reg [15:0] tmo;
+    reg        stray;                      // raw: a data word arrived with no record open (b2 of the next)
 
     wire [11:0] pbytes  = raw ? (deci ? {2'b00, raw_pairs} : {1'b0, raw_pairs, 1'b0}) : {1'b0, line_len};
     wire        win_ok  = arg[6] && (!arg[1] || win_flags[0]) && (lno >= win_first) && (lno <= win_last) &&
@@ -187,10 +188,11 @@ module acap_vprod #(
         end
 
         if (clr) begin
-            st <= S_IDLE; rcnt <= 16'd0; fcnt <= 5'd31;
+            st <= S_IDLE; rcnt <= 16'd0; fcnt <= 5'd31; stray <= 1'b0;
         end else case (st)
         S_IDLE:                             // no record open: wait for a BND
-            if (w_bnd) begin
+            if (!w_bnd && !f_empty && raw) stray <= 1'b1;   // raw: never (BND, data ... BND)
+            else if (w_bnd) begin
                 arg <= w_arg;
                 if (w_arg[4]) fcnt <= fcnt + 5'd1;
                 st <= raw ? S_ADM : S_LP;
@@ -214,7 +216,8 @@ module acap_vprod #(
         S_STUB:                             // p_start is out: p_ok answers it
             if (p_ok) begin
                 s_open <= 1'b1; s_pay <= pay;
-                dcnt <= 12'd0; n <= 3'd0; sovf <= 1'b0; s_nrdy <= 1'b0; s_inv <= 1'b0; lfl <= 8'd0;
+                dcnt <= 12'd0; n <= 3'd0; sovf <= 1'b0; s_nrdy <= 1'b0; s_inv <= 1'b0; lfl <= {5'd0, stray, 2'b00};
+                stray <= 1'b0;
                 first <= sidx + {15'd0, swr};   // a sample still being written belongs to the old record
                 tmo <= 16'd0; st <= S_OPEN;
             end else
@@ -226,9 +229,9 @@ module acap_vprod #(
                 tmo <= 16'd0;
                 if (pay && dcnt != P) begin
                     p_en <= 1'b1; p_off <= 13'd9 + {1'b0, dcnt}; p_data <= w_byte; dcnt <= dcnt + 12'd1;
-                end else if (pay && !raw)
-                    lfl <= lfl | 8'h02;     // LONG
-            end else if (w_end) begin
+                end else if (pay)
+                    lfl <= lfl | 8'h02;     // LONG (raw: more than raw_pairs pairs before the BND)
+            end else if (w_end && !raw) begin
                 tmo <= 16'd0;
                 lfl <= lfl | w_arg;
             end else if (w_bnd) begin
@@ -236,8 +239,9 @@ module acap_vprod #(
                 if (pay && dcnt != P && !(lfl[6] || (raw && w_arg[2]))) lfl <= lfl | 8'h01;   // SHORT
                 if (raw && w_arg[2]) lfl <= lfl | 8'h40;                                        // LOST
                 st <= S_PAD;
-            end else if (w_par) begin
-                tmo <= 16'd0;               // stray parameter
+            end else if (!f_empty) begin
+                tmo <= 16'd0;               // stray word: a parameter (BT.656), anything but data and
+                if (raw) lfl <= lfl | 8'h04;   // BND in raw mode (b2 STRAY: a damaged CDC word)
             end else if (f_empty) begin
                 tmo <= tmo + 16'd1;
                 if (tmo == 16'hffff) begin lfl <= lfl | 8'h20; st <= S_PAD; end   // LLC stopped

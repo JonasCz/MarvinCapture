@@ -1,0 +1,146 @@
+/* Pinnacle Studio 500-USB open driver
+ * Copyright (C) 2026 Jonas Cz.
+ *
+ * This program is free software: you can redistribute it and/or modify it
+ * under the terms of the GNU Affero General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or (at your
+ * option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful, but WITHOUT
+ * ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
+ * FITNESS FOR A PARTICULAR PURPOSE. See the GNU Affero General Public License
+ * for more details.
+ *
+ * You should have received a copy of the GNU Affero General Public License
+ * along with this program. If not, see <https://www.gnu.org/licenses/>.
+ */
+
+/* The dv image's isochronous records (stream type 1; docs/handoff/phase2-dv-capture.md section 3)
+ * back into the IEC 61883 streams: DV (61883-2) as DIF blocks and whole frames, HDV (61883-4) as
+ * MPEG-2 transport stream packets, with the 1394-side losses (DBC breaks) and USB-side losses
+ * reported.
+ *
+ * Records: type 1 compact (the data blocks of one packet; its CIP = the last full CIP with the DBC
+ * advanced by the data blocks of every packet since), 2 full (the 8 CIP bytes in wire order + the
+ * data blocks), 3 full and the previous packet's xferStatus was bad. The image sends a full CIP on
+ * the first packet, on any change of the static fields and on a DBC break; the host keeps the DBC.
+ * After a USB loss (pin_dvrec_loss: records that pin_fpkt lost or the FPGA dropped) the DBC is
+ * unknown until the next full CIP; DV frames are still assembled by their DIF block IDs.
+ *
+ * Use: pin_dvrec_on_record() has pin_fpkt_record_fn's signature (user = the pin_dvrec_t; records of
+ * other streams are ignored). Call pin_dvrec_loss() when pin_fpkt's stream-1 lost / dropped
+ * counters grew, pin_dvrec_reset() when the IR context is (re)started, pin_dvrec_flush() at the end. */
+
+#ifndef PIN_DVREC_H
+#define PIN_DVREC_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define PIN_DVREC_STREAM      1        /* pin_fpkt stream type of the records */
+#define PIN_DVREC_DIF_BLOCK   80
+#define PIN_DVREC_DIF_SEQ     150      /* DIF blocks per DIF sequence */
+#define PIN_DVREC_FRAME_MAX   (12 * PIN_DVREC_DIF_SEQ * PIN_DVREC_DIF_BLOCK)   /* 144000: 625/50 */
+#define PIN_DVREC_TS_PACKET   188
+#define PIN_DVREC_SRC_PACKET  192      /* 61883-4 source packet: SPH (4) + TS packet */
+
+/* record types */
+enum { PIN_DVREC_REC_COMPACT = 1, PIN_DVREC_REC_FULL = 2, PIN_DVREC_REC_FULL_PREV_BAD = 3 };
+
+/* CIP formats (FMT) */
+enum { PIN_DVREC_FMT_DV = 0x00, PIN_DVREC_FMT_MPEG2TS = 0x20 };
+
+/* The CIP header, decoded (IEC 61883-1 6.2). */
+typedef struct {
+    unsigned eoh0, sid, dbs, fn, qpc, sph, dbc;   /* quadlet 0 */
+    unsigned eoh1, fmt, fdf, syt;                 /* quadlet 1 */
+    unsigned block_bytes;                         /* 4 * DBS (DBS 0 = 256 quadlets) */
+} pin_dvrec_cip_t;
+
+/* Decodes 8 CIP bytes (wire order). Returns 0 if the EOH bits are a two-quadlet CIP (00 / 10),
+ * 1 if they look byte-swapped (the quadlets' last bytes carry them: the FW3226's payload byte order
+ * would be wrong), -1 otherwise. *c is filled in every case. */
+int pin_dvrec_cip_parse(const uint8_t cip[8], pin_dvrec_cip_t *c);
+
+enum {
+    PIN_DVREC_EV_FORMAT = 1,     /* a full CIP whose static fields differ from the previous (or the first) */
+    PIN_DVREC_EV_DBC_BREAK,      /* a full CIP whose DBC is not the expected one: blocks lost on 1394 */
+    PIN_DVREC_EV_BAD_STATUS,     /* record type 3: the previous packet had a bad xferStatus */
+    PIN_DVREC_EV_USB_LOSS,       /* pin_dvrec_loss(): records lost between the image and the host */
+    PIN_DVREC_EV_BYTE_ORDER,     /* a full CIP with swapped EOH bits (payload byte order wrong) */
+    PIN_DVREC_EV_BAD_RECORD,     /* a record that cannot be a packet (length, type, compact without a CIP) */
+};
+
+typedef struct {
+    int kind;
+    pin_dvrec_cip_t cip;         /* the CIP in force after the record (FORMAT, DBC_BREAK, BYTE_ORDER) */
+    unsigned blocks_lost;        /* DBC_BREAK: (DBC - expected) mod 256 data blocks */
+    unsigned rtype, len;         /* BAD_RECORD */
+    uint64_t record;             /* index of the record (0 = first since the reset) */
+} pin_dvrec_event_t;
+
+/* Frame flags (on_frame) */
+#define PIN_DVREC_FRAME_PARTIAL   0x1   /* blocks missing (zero-filled) */
+#define PIN_DVREC_FRAME_NO_HEADER 0x2   /* the frame's first header block (sequence 0) was not seen */
+#define PIN_DVREC_FRAME_50        0x4   /* 625/50 (12 DIF sequences), else 525/60 (10) */
+
+typedef struct {
+    /* Each packet's data blocks (DV: 6 DIF blocks; HDV: n source packets). cip: the CIP in force
+     * (NULL before the first full one); dbc_known: 0 after a USB loss until the next full CIP. */
+    void (*on_packet)(void *user, const pin_dvrec_cip_t *cip, int dbc_known, const uint8_t *data, unsigned len);
+    /* DV (FMT 0): whole frames assembled by DIF block ID, missing blocks zero-filled. */
+    void (*on_frame)(void *user, const uint8_t *frame, unsigned len, unsigned missing_blocks, unsigned flags);
+    /* HDV (FMT 0x20): each transport stream packet (188 bytes) and its source packet header. */
+    void (*on_ts)(void *user, const uint8_t *ts, uint32_t sph);
+    void (*on_event)(void *user, const pin_dvrec_event_t *ev);
+    void *user;
+} pin_dvrec_config_t;
+
+typedef struct {
+    uint64_t records, compact, full, full_prev_bad, unknown_type;
+    uint64_t data_bytes, record_bytes;           /* payload data blocks; record payloads (headers excluded) */
+    uint64_t dbc_breaks, blocks_lost;            /* 1394 side */
+    uint64_t usb_losses, compact_unknown_dbc;    /* USB side: loss events; compact records after one */
+    uint64_t compact_without_cip, bad_records, byte_order;
+    uint64_t format_changes;
+    uint64_t frames, partial_frames, missing_blocks, dif_bad_ids, dif_unsupported;
+    uint64_t ts_packets, ts_sync_errors, ts_partial;
+} pin_dvrec_stats_t;
+
+typedef struct pin_dvrec pin_dvrec_t;
+
+/* NULL when out of memory. cfg may be NULL (statistics only). */
+pin_dvrec_t *pin_dvrec_new(const pin_dvrec_config_t *cfg);
+void pin_dvrec_free(pin_dvrec_t *r);
+
+/* A new IR run: no CIP known, the frame in progress dropped, statistics kept. */
+void pin_dvrec_reset(pin_dvrec_t *r);
+
+/* One record of stream type 1. */
+void pin_dvrec_record(pin_dvrec_t *r, unsigned rtype, const uint8_t *payload, unsigned len);
+
+/* pin_fpkt_record_fn: user = the pin_dvrec_t; only stream PIN_DVREC_STREAM is taken. */
+void pin_dvrec_on_record(void *user, unsigned stream, unsigned rtype, const uint8_t *payload, unsigned len);
+
+/* Records were lost between the image and the host (pin_fpkt: lost packets or dropped records of
+ * stream 1): the DBC is unknown until the next full CIP. */
+void pin_dvrec_loss(pin_dvrec_t *r);
+
+/* End of stream: the frame in progress is delivered (partial). */
+void pin_dvrec_flush(pin_dvrec_t *r);
+
+const pin_dvrec_stats_t *pin_dvrec_stats(const pin_dvrec_t *r);
+
+/* The position of a DIF block in its DIF sequence (0..149) from its 3-byte ID (IEC 61834-2: header
+ * 0, subcode 1-2, VAUX 3-5, then 9 x (audio, 15 video)); -1 for an invalid ID. *seq gets Dseq. */
+int pin_dvrec_dif_index(const uint8_t *id, unsigned *seq);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* PIN_DVREC_H */

@@ -150,6 +150,68 @@ typedef struct {
 #define PIN_ACAPOUT_REGS_MAX 16
 size_t pin_acapout_image_regs(const pin_acapout_mode_t *m, uint8_t (*out)[2], size_t cap);
 
+/* Register 20 b6: the AC-link gate. Closed (0) after the image registers above; SYNC and SDATA_OUT
+ * are held low at the pads while it is. The host keeps it closed while it pulses the codec's RESET#
+ * (FX2 PD3) and opens it once BIT_CLK runs (register 30 b2): SYNC or SDATA_OUT high at the release
+ * of RESET# puts the EMP202 into a test mode without BIT_CLK (hardware 2026-12-18, 5 of ~40). */
+#define PIN_ACAPOUT_R20_ACLINK 0x40
+
+/* The codec bring-up as a sequence of steps; pin_acapout_codec_next() says what to do next from
+ * register 30 (b0 codec ready, b2 BIT_CLK running) and the state:
+ *   CHECK  first look: BIT_CLK already runs -> OPEN (then READY: the codec answers without a reset),
+ *          else RESET
+ *   RESET  close the gate, RESET# low 5 ms, high; then WAIT_CLK
+ *   WAIT_CLK  BIT_CLK running -> OPEN, else poll (up to 1 s: then FAIL)
+ *   OPEN   open the gate (20 | b6); then WAIT_READY
+ *   WAIT_READY  codec ready -> DONE, else poll (up to 1 s: a codec found running but not answering
+ *          is reset once: RESET, else FAIL) */
+typedef enum {
+    PIN_ACAPOUT_CODEC_CHECK = 0,
+    PIN_ACAPOUT_CODEC_RESET,
+    PIN_ACAPOUT_CODEC_WAIT_CLK,
+    PIN_ACAPOUT_CODEC_OPEN,
+    PIN_ACAPOUT_CODEC_WAIT_READY,
+    PIN_ACAPOUT_CODEC_DONE,
+    PIN_ACAPOUT_CODEC_FAIL,
+} pin_acapout_codec_step_t;
+
+typedef struct {
+    pin_acapout_codec_step_t step;
+    unsigned waited_ms;   /* in the current WAIT_* step */
+    int resets;           /* RESET steps taken */
+    int skipped_reset;    /* DONE without a reset: the codec was already running */
+} pin_acapout_codec_t;
+
+void pin_acapout_codec_init(pin_acapout_codec_t *c);
+/* After the caller did c->step's action (CHECK and WAIT_*: read register 30 into r30, waiting
+ * poll_ms since the last read for WAIT_*), returns the next step. */
+pin_acapout_codec_step_t pin_acapout_codec_next(pin_acapout_codec_t *c, uint8_t r30, unsigned poll_ms);
+
+/* Fixed front-end gain of the SAA7113 in ADC bypass (araw), dB * 10: the minimum, -3 dB. With the
+ * AGC (the vendor set-up) S-Video sync tips sat at code 0 (hardware 2026-12-18: `tipclip` 0.999) and
+ * the gain ramped for ~1.9 s after every start; at -3 dB line-locked sync tips sit at 14-17 with
+ * peaks ~208 (rawcap, docs/rawcap.md). */
+#define PIN_ACAPOUT_BYPASS_GAIN_DB10 (-30)
+
+/* ---- stream stall ---- */
+
+/* A stream that stops delivering records (hardware 2026-12-18: no records after 3.6 s, no error,
+ * the tool said OK). Feed it the time and the record count at each poll. */
+typedef struct {
+    unsigned limit_ms;    /* no new records for this long = a stall (default 300) */
+    uint64_t last_records;
+    double last_t;        /* seconds, when the count last moved */
+    int have;
+    uint64_t stalls;      /* stalls seen (each counted once, at limit_ms) */
+    double first_t;       /* when the first stall began (s) */
+    double longest;       /* the longest time without records (s) */
+    int in_stall;
+} pin_acapout_stall_t;
+
+void pin_acapout_stall_init(pin_acapout_stall_t *s, unsigned limit_ms);
+/* t in seconds since the stream started. Returns 1 while the stream is stalled. */
+int pin_acapout_stall_feed(pin_acapout_stall_t *s, double t, uint64_t records);
+
 /* The AC'97 codec set-up (MarvinRawCapture's: record source stereo mix, line-in 0 dB, every output
  * muted but master), through image registers 2c-2f: { register, value } */
 extern const uint16_t pin_acapout_ac97_init[][2];

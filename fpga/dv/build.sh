@@ -7,6 +7,7 @@
 #   IFCLK = 30 MHz: it is the FW3226's PCI clock (33 MHz max), so the dv mode never runs at 48 MHz.
 #   MHZ=48 fpga/dv/build.sh   timing margin check only (out/dv_48.rbf, period 20.833, FLUSH 48000)
 #   SEED=n fpga/dv/build.sh   overrides the fitter seed of dv.qsf for this build
+#   IMG=name fpga/dv/build.sh  writes out/<name>.rbf (and reports) instead of out/dv.rbf
 # The allow-list is the image's whole set of driven pads (pads.sh, dv-image.md "Safety"); do not widen it.
 set -e
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -14,12 +15,13 @@ repo="$(cd "$here/../.." && pwd)"
 img=dv
 [ "${1:-}" = "dbg" ] && img=dv_dbg
 [ "${MHZ:-30}" = "48" ] && img=${img}_48
+[ -n "${IMG:-}" ] && img=$IMG              # another output name (e.g. IMG=dv_p2: a phase-2 trial next to dv.rbf)
 orb -m re bash -c "
 set -e
 Q='$repo/fpga/tools/quartus'
 d=/tmp/$img/dv
 rm -rf /tmp/$img && mkdir -p \$d
-cp '$here'/dv.v '$here'/dv_core.v '$here'/dv_trace.v '$here'/dv.sdc \$d/
+cp '$here'/dv.v '$here'/dv_core.v '$here'/dv_ir.v '$here'/dv_trace.v '$here'/dv.sdc \$d/
 cp '$here'/dv.qsf \$d/$img.qsf
 printf 'QUARTUS_VERSION = \"11.0\"\nPROJECT_REVISION = \"$img\"\n' > \$d/$img.qpf
 for f in pci_core pci_master pci_arb pci_target i2c_slave regs_common rec_fifo pkt_in crc32_8 testsrc; do cp '$here'/../common/\$f.v \$d/; done

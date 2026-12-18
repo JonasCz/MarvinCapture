@@ -16,10 +16,15 @@
 //   low byte (0c / 10 / 14) is read, so one I2C read of four bytes is consistent.
 //   18-1b packets sent to EP6, u32 LE, latched whole when 0c is read (so EP2 = 0c-0f minus 18-1b,
 //   consistent: read 0c first). 1c-1f reserved.
+// LEAN b0 (dv phase 2, to free LEs): packets sent and records dropped are u16 (0e-0f / 12-13 read 0),
+// the EP6 packet counter 18-1b is not built (reads 0), uptime 15-17 read live (not latched by 14: an
+// I2C read of 14-17 may straddle a carry); LEAN b1: no test source registers (07/08 read
+// 0; for images without the common test source). Default 0: as above.
 module regs_common #(
     parameter [7:0] DESIGN_ID = 8'h0e,
     parameter [7:0] HDL_REV   = 8'h01,
-    parameter integer I2C_TIMEOUT = 1500000     // 50 ms of SCL inactivity mid-transfer frees the bus
+    parameter integer I2C_TIMEOUT = 1500000,    // 50 ms of SCL inactivity mid-transfer frees the bus
+    parameter integer LEAN = 0
 ) (
     input  wire       clk,
     input  wire       rst,
@@ -61,8 +66,14 @@ module regs_common #(
     reg        pa3_1, pa3_2;
     assign stream_en = ctrl[0] && !pa3_2 && !rst;
     reg        ovf;
-    reg [31:0] pkts, drops, pkts6, l_pkts6;
-    reg [23:0] l_pkts, l_drops, l_up;
+    localparam integer CW = (LEAN % 2 != 0) ? 16 : 32;     // packet / drop counter width
+    localparam integer NOTEST = (LEAN / 2) % 2;
+    reg [CW-1:0]  pkts, drops;
+    reg [CW-9:0]  l_pkts, l_drops;
+    reg [31:0] pkts6, l_pkts6;
+    reg [23:0] l_up;
+    wire [31:0] pkts_x = pkts, drops_x = drops;
+    wire [23:0] l_pkts_x = l_pkts, l_drops_x = l_drops;
 
     always @(posedge clk) begin
         fl1 <= flags; fl2 <= fl1;
@@ -70,12 +81,12 @@ module regs_common #(
         img_wr <= 1'b0;
         if (rst) begin
             ctrl <= 8'd0; fx2cfg <= 8'd0; tlen <= 8'd0; trate <= 8'd0;
-            ovf <= 1'b0; pkts <= 32'd0; pkts6 <= 32'd0; drops <= 32'd0; uptime <= 32'd0;
+            ovf <= 1'b0; pkts <= 0; pkts6 <= 32'd0; drops <= 0; uptime <= 32'd0;
         end else begin
             uptime <= uptime + 32'd1;
-            if (pkt_pulse) pkts <= pkts + 32'd1;
-            if (pkt_pulse && pkt_ep6) pkts6 <= pkts6 + 32'd1;
-            drops <= drops + {29'd0, drop_n};
+            if (pkt_pulse) pkts <= pkts + 1'b1;
+            if (pkt_pulse && pkt_ep6 && LEAN % 2 == 0) pkts6 <= pkts6 + 32'd1;
+            drops <= drops + drop_n;
             if (drop_n != 3'd0) ovf <= 1'b1;
             else if (rd_stb && ptr == 8'h06) ovf <= 1'b0;
             if (wr_en) begin
@@ -84,16 +95,16 @@ module regs_common #(
                 end else case (wr_addr[4:0])
                 5'h04: ctrl   <= wr_data;
                 5'h05: fx2cfg <= wr_data & 8'h13;
-                5'h07: tlen   <= wr_data;
-                5'h08: trate  <= wr_data;
+                5'h07: tlen   <= NOTEST ? 8'd0 : wr_data;
+                5'h08: trate  <= NOTEST ? 8'd0 : wr_data;
                 default: ;
                 endcase
             end
         end
         if (rd_stb) begin
-            if (ptr == 8'h0c) begin l_pkts <= pkts[31:8]; l_pkts6 <= pkts6; end
-            if (ptr == 8'h10) l_drops <= drops[31:8];
-            if (ptr == 8'h14) l_up    <= uptime[31:8];
+            if (ptr == 8'h0c) begin l_pkts <= pkts[CW-1:8]; l_pkts6 <= (LEAN % 2 != 0) ? 32'd0 : pkts6; end
+            if (ptr == 8'h10) l_drops <= drops[CW-1:8];
+            if (ptr == 8'h14 && LEAN % 2 == 0) l_up <= uptime[31:8];
         end
     end
 
@@ -113,18 +124,18 @@ module regs_common #(
         5'h06: rd = {2'd0, pa3_2, ovf, fl2};
         5'h07: rd = tlen;
         5'h08: rd = trate;
-        5'h0c: rd = pkts[7:0];
-        5'h0d: rd = l_pkts[7:0];
-        5'h0e: rd = l_pkts[15:8];
-        5'h0f: rd = l_pkts[23:16];
-        5'h10: rd = drops[7:0];
-        5'h11: rd = l_drops[7:0];
-        5'h12: rd = l_drops[15:8];
-        5'h13: rd = l_drops[23:16];
+        5'h0c: rd = pkts_x[7:0];
+        5'h0d: rd = l_pkts_x[7:0];
+        5'h0e: rd = l_pkts_x[15:8];
+        5'h0f: rd = l_pkts_x[23:16];
+        5'h10: rd = drops_x[7:0];
+        5'h11: rd = l_drops_x[7:0];
+        5'h12: rd = l_drops_x[15:8];
+        5'h13: rd = l_drops_x[23:16];
         5'h14: rd = uptime[7:0];
-        5'h15: rd = l_up[7:0];
-        5'h16: rd = l_up[15:8];
-        5'h17: rd = l_up[23:16];
+        5'h15: rd = (LEAN % 2 != 0) ? uptime[15:8]  : l_up[7:0];
+        5'h16: rd = (LEAN % 2 != 0) ? uptime[23:16] : l_up[15:8];
+        5'h17: rd = (LEAN % 2 != 0) ? uptime[31:24] : l_up[23:16];
         5'h18: rd = l_pkts6[7:0];
         5'h19: rd = l_pkts6[15:8];
         5'h1a: rd = l_pkts6[23:16];

@@ -239,12 +239,14 @@ static void usage(void)
 "                 aplay OUT stream test (alt 2): pad records only (SLRD sweep) or generated lines + tone\n"
 "                 (RUN + --ctrl bits, interlocks apply); status every 200 ms, packet count compared\n"
 "  fw-acap-capture [IMAGE.rbf] [--input composite|svideo] [--std pal|ntsc] [--coder on|off]\n"
-"                 [--secs N] [--out BASE] [--yuv] [--test-pattern] [--transfers N]\n"
+"                 [--gain DB|agc] [--secs N] [--out BASE] [--yuv] [--test-pattern] [--transfers N]\n"
 "                 analog capture with the acap / araw image in one process: loads IMAGE (or uses the\n"
 "                 running one), alt 3, PA3 low, SAA7113 (BT.656, or ADC bypass for araw) and AC'97\n"
 "                 set-up, streams. acap: BASE.avi (YUY2 + audio; --yuv: BASE.yuv UYVY) + BASE.wav;\n"
 "                 araw: BASE.u8 (rawcap format, Y first) + BASE.wav + BASE.txt; the line coder (araw,\n"
-"                 S-Video, default on) is switched on once the host knows the Y / C phase\n"
+"                 S-Video, default on) is switched on once the host knows the Y / C phase; araw:\n"
+"                 SAA7113 fixed gain --gain (-3 dB default; agc = the vendor AGC). A stream that\n"
+"                 stops (no records for 300 ms) ends the capture with RESULT CHECK\n"
 "  fw-fpga-load IMAGE.rbf [--design X] [--ep2] [--clocks N] [--pulse US] [--force] [--dev-image]\n"
 "                 manifest and lint gates as load; PRST# asserted, the image's IFCLK (dv 30 MHz, acap / aplay\n"
 "                 48 MHz), PS load, PRST# released only for dv. --design or the file name\n"
@@ -343,7 +345,7 @@ typedef struct {
     unsigned clocks, pulse;
     unsigned off_ms;              /* fw-power cycle --off-ms (0 = the core's default) */
     /* fw-acap-capture */
-    const char *input, *coder, *std_name;
+    const char *input, *coder, *std_name, *gain;
     int test_pattern, yuv;
 } opts_t;
 
@@ -393,6 +395,7 @@ static int parse_opts(int argc, char **argv, int i, opts_t *o, const char **pos,
         else if (!strcmp(a, "--off-ms")) { NEEDV(); o->off_ms = (unsigned)atoi(v); }
         else if (!strcmp(a, "--input")) { NEEDV(); o->input = v; }
         else if (!strcmp(a, "--coder")) { NEEDV(); o->coder = v; }
+        else if (!strcmp(a, "--gain")) { NEEDV(); o->gain = v; }
         else if (!strcmp(a, "--std")) { NEEDV(); o->std_name = v; }
         else if (!strcmp(a, "--test-pattern")) o->test_pattern = 1;
         else if (!strcmp(a, "--yuv")) o->yuv = 1;
@@ -3648,6 +3651,7 @@ typedef struct {
     int is_raw, ntsc, coder_on;
     int coder_reg;              /* register 2a as written, -1 = not yet */
     double coder_t;
+    pin_acapout_stall_t stall;  /* no records for 300 ms */
 } acapcap_t;
 
 static acapcap_t *g_ac;
@@ -3756,6 +3760,15 @@ static int ac_poll(devctx_t *d, sctx_t *c, double t, int second)
     pin_acap_stats_t s = *pin_acap_stats(x->a);
     pin_acapout_tally_t ty = x->tally;
     pthread_mutex_unlock(&c->mu);
+    int was = x->stall.in_stall;
+    if (pin_acapout_stall_feed(&x->stall, t, s.records)) {
+        if (!was)
+            printf("%6.2f s  STALL: no records since %.2f s\n", t, x->stall.last_t);
+        if (t - x->stall.last_t >= 2.0) {
+            printf("%6.2f s  the stream stopped (no records for 2 s): capture ended\n", t);
+            return 1;
+        }
+    }
     if (x->is_raw && x->coder_on) {
         int want = x->coder_reg;
         if (ph >= 0)
@@ -3860,6 +3873,17 @@ static int fw_acap_capture(devctx_t *d, pinnacle_fx2fw_t *c, opts_t *o)
     pinnacle_analog_config_defaults(&acfg);
     acfg.input = svideo ? PINNACLE_INPUT_SVIDEO : PINNACLE_INPUT_COMPOSITE;
     acfg.standard = ntsc ? PINNACLE_STD_NTSC : PINNACLE_STD_PAL;
+    /* araw (ADC bypass): a fixed front-end gain; the AGC clipped the sync tips at 0 and ramped for
+     * ~1.9 s after every start (acap-image.md section 12). acap (BT.656): the vendor AGC. */
+    int agc = !is_raw || (o->gain && !strcmp(o->gain, "agc"));
+    if (!agc) {
+        acfg.picture.video_agc = 0;
+        acfg.picture.video_gain = o->gain ? (int)(atof(o->gain) * 10 + (atof(o->gain) < 0 ? -0.5 : 0.5)) : PIN_ACAPOUT_BYPASS_GAIN_DB10;
+        if (acfg.picture.video_gain < -30 || acfg.picture.video_gain > 60) {
+            printf("error: --gain %s: -3 .. 6 dB, or agc\n", o->gain);
+            return EXIT_USAGE;
+        }
+    }
     if (pinnacle_fx2fw_line(c, FX2FW_LINE_SAA_CE, FX2FW_LEVEL_LOW, NULL) != PINNACLE_FX2FW_OK)
         return EXIT_DEVICE;
     sleep_ms(5);
@@ -3874,8 +3898,12 @@ static int fw_acap_capture(devctx_t *d, pinnacle_fx2fw_t *c, opts_t *o)
     uint8_t r11 = pinnacle_saa7113_reg(&acfg, 0x11);
     if (is_raw && (ac_saa_wr(c, 0x11, (uint8_t)(r11 | 0x0a)) || ac_saa_wr(c, 0x13, 0x00)))
         return EXIT_DEVICE;
-    printf("SAA7113: %zu registers (%s, %s%s), 0x11 = %02x\n", nr + (is_raw ? 2 : 0), svideo ? "S-Video" : "composite",
-           ntsc ? "NTSC" : "PAL", is_raw ? ", ADC bypass" : ", BT.656", is_raw ? r11 | 0x0a : r11);
+    printf("SAA7113: %zu registers (%s, %s%s), 0x11 = %02x, gain %s", nr + (is_raw ? 2 : 0), svideo ? "S-Video" : "composite",
+           ntsc ? "NTSC" : "PAL", is_raw ? ", ADC bypass" : ", BT.656", is_raw ? r11 | 0x0a : r11, agc ? "AGC" : "fixed ");
+    if (!agc)
+        printf("%.1f dB (0x03-0x05 = %02x %02x %02x)", acfg.picture.video_gain / 10.0, pinnacle_saa7113_reg(&acfg, 0x03),
+               pinnacle_saa7113_reg(&acfg, 0x04), pinnacle_saa7113_reg(&acfg, 0x05));
+    printf("\n");
 
     /* 6. image registers */
     pin_acapout_mode_t m;
@@ -3890,28 +3918,46 @@ static int fw_acap_capture(devctx_t *d, pinnacle_fx2fw_t *c, opts_t *o)
         if (ac_wr(d, ir[i][0], ir[i][1]))
             return EXIT_DEVICE;
 
-    /* 7. codec: out of reset (PD3; the power-up leaves it held), ready, set up */
-    if (pinnacle_fx2fw_line(c, FX2FW_LINE_CODEC_RST, FX2FW_LEVEL_LOW, NULL) != PINNACLE_FX2FW_OK)
-        return EXIT_DEVICE;
-    sleep_ms(5);
-    if (pinnacle_fx2fw_line(c, FX2FW_LINE_CODEC_RST, FX2FW_LEVEL_HIGH, NULL) != PINNACLE_FX2FW_OK)
-        return EXIT_DEVICE;
-    uint8_t r30 = 0;
-    for (int i = 0; i < 100; i++) {
-        sleep_ms(10);
+    /* 7. codec (acap-image.md section 3, register 20 b6): the AC-link gate is closed (step 6); if
+     * BIT_CLK already runs, open it and see whether the codec answers (no reset); else, or if it does
+     * not answer, RESET# (PD3) is pulsed with the gate closed, and the gate opens once BIT_CLK runs */
+    uint8_t r20 = ir[0][1], r30 = 0;
+    pin_acapout_codec_t cs;
+    pin_acapout_codec_init(&cs);
+    for (;;) {
+        pin_acapout_codec_step_t st = cs.step;
+        if (st == PIN_ACAPOUT_CODEC_DONE || st == PIN_ACAPOUT_CODEC_FAIL)
+            break;
+        unsigned poll = 0;
+        if (st == PIN_ACAPOUT_CODEC_RESET) {
+            if (ac_wr(d, 0x20, r20) ||
+                pinnacle_fx2fw_line(c, FX2FW_LINE_CODEC_RST, FX2FW_LEVEL_LOW, NULL) != PINNACLE_FX2FW_OK)
+                return EXIT_DEVICE;
+            sleep_ms(5);
+            if (pinnacle_fx2fw_line(c, FX2FW_LINE_CODEC_RST, FX2FW_LEVEL_HIGH, NULL) != PINNACLE_FX2FW_OK)
+                return EXIT_DEVICE;
+        } else if (st == PIN_ACAPOUT_CODEC_OPEN) {
+            if (ac_wr(d, 0x20, (uint8_t)(r20 | PIN_ACAPOUT_R20_ACLINK)))
+                return EXIT_DEVICE;
+        } else if (st != PIN_ACAPOUT_CODEC_CHECK) {
+            poll = 10;
+            sleep_ms(poll);
+        }
         if (rs_rd(d, 0x30, &r30, 1) != 0)
             return EXIT_DEVICE;
-        if (r30 & 0x01)
-            break;
+        pin_acapout_codec_next(&cs, r30, poll);
     }
-    printf("Register 30 = %02x: codec %s, AC'97 %s, BIT_CLK %s, LLC %s\n", r30, (r30 & 1) ? "ready" : "NOT READY",
-           (r30 & 2) ? "busy" : "idle", (r30 & 4) ? "running" : "MISSING", (r30 & 8) ? "running" : "MISSING");
-    if (r30 & 1) {
+    printf("Register 30 = %02x: codec %s, AC'97 %s, BIT_CLK %s, LLC %s; %s\n", r30, (r30 & 1) ? "ready" : "NOT READY",
+           (r30 & 2) ? "busy" : "idle", (r30 & 4) ? "running" : "MISSING", (r30 & 8) ? "running" : "MISSING",
+           cs.step != PIN_ACAPOUT_CODEC_DONE ? "codec bring-up FAILED" :
+           cs.skipped_reset ? "the codec was running: no reset" : cs.resets > 1 ? "two resets" : "after a reset");
+    if (cs.step == PIN_ACAPOUT_CODEC_DONE) {
         for (unsigned i = 0; i < pin_acapout_ac97_init_n; i++)
             if (ac_ac97_wr(d, (uint8_t)pin_acapout_ac97_init[i][0], pin_acapout_ac97_init[i][1]))
                 return EXIT_DEVICE;
     } else {
-        printf("Warning: no audio (the records will say \"codec not ready\")\n");
+        printf("Warning: no audio (the records will say \"codec not ready\"); `fw-power cycle` recovers a codec "
+               "that does not start\n");
     }
 
     /* 8. host side: pin_acap and the outputs */
@@ -3922,6 +3968,7 @@ static int fw_acap_capture(devctx_t *d, pinnacle_fx2fw_t *c, opts_t *o)
     x->ntsc = ntsc;
     x->coder_on = coder_on;
     x->coder_reg = -1;
+    pin_acapout_stall_init(&x->stall, 300);
     pin_acap_config_t pc;
     if (ntsc)
         pin_acap_config_ntsc(&pc);
@@ -3988,7 +4035,16 @@ static int fw_acap_capture(devctx_t *d, pinnacle_fx2fw_t *c, opts_t *o)
            ntsc ? "NTSC" : "PAL", is_raw ? (coder_on ? ", coder MED + LS4 once the phase is known" : ", coder off") : "",
            o->test_pattern ? ", TEST PATTERN" : "");
     fflush(stdout);
+    /* IFCLK measured: the uptime counter (14-17, IFCLK cycles, latched when 14 is read) against the
+     * host clock over the stream (the coder needs 48 MHz: at 30 MHz it loses data, acap-image.md 6) */
+    uint8_t up0[4] = { 0 }, up1[4] = { 0 };
+    int up_ok = rs_rd(d, 0x14, up0, 4) == 0;
+    uint64_t up_t0 = mono_ms();
     code = run_stream(d, &so, &sc, PIN_FPKT_CTRL_STREAMS, &bad, ac_poll);
+    up_ok = up_ok && rs_rd(d, 0x14, up1, 4) == 0;
+    uint64_t up_t1 = mono_ms();
+    uint8_t cdcmax = 0;
+    int cdc_ok = rs_rd(d, 0x34, &cdcmax, 1) == 0;
     ac_wr(d, 0x2a, 0);
     if (sc.p) {
         /* the stream ended in run_stream (pin_fpkt flushed): close the frame and the audio */
@@ -4046,7 +4102,35 @@ static int fw_acap_capture(devctx_t *d, pinnacle_fx2fw_t *c, opts_t *o)
                 printf("  LLC pairs per audio sample %.4f (nominal 281.25; %llu records x %u pairs)\n",
                        (double)s->raw_next * pc.raw_pairs / (double)s->audio_samples,
                        (unsigned long long)s->raw_next, pc.raw_pairs);
+            printf("  line flags: %llu records; SHORT %llu, LONG %llu, STRAY %llu, TIMEOUT %llu, LOST %llu, other %llu\n",
+                   (unsigned long long)s->raw_flagged, (unsigned long long)s->raw_line_flag[0],
+                   (unsigned long long)s->raw_line_flag[1], (unsigned long long)s->raw_line_flag[2],
+                   (unsigned long long)s->raw_line_flag[5], (unsigned long long)s->raw_line_flag[6],
+                   (unsigned long long)(s->raw_line_flag[3] + s->raw_line_flag[4] + s->raw_line_flag[7]));
         }
+        if (!is_raw)
+            printf("  line flags (lines with video): SHORT %llu, LONG %llu (%llu used truncated), NOEAV %llu, PROT %llu, "
+                   "FVCHG %llu, TIMEOUT %llu, LOST %llu\n", (unsigned long long)s->line_flag[0],
+                   (unsigned long long)s->line_flag[1], (unsigned long long)s->lines_truncated,
+                   (unsigned long long)s->line_flag[2], (unsigned long long)s->line_flag[3],
+                   (unsigned long long)s->line_flag[4], (unsigned long long)s->line_flag[5],
+                   (unsigned long long)s->line_flag[6]);
+        if (up_ok && up_t1 > up_t0) {
+            uint32_t a0 = up0[0] | up0[1] << 8 | up0[2] << 16 | (uint32_t)up0[3] << 24;
+            uint32_t a1 = up1[0] | up1[1] << 8 | up1[2] << 16 | (uint32_t)up1[3] << 24;
+            printf("FPGA: IFCLK %.2f MHz (uptime register over %.1f s of host time)", (double)(uint32_t)(a1 - a0) /
+                   ((double)(up_t1 - up_t0) * 1000.0), (up_t1 - up_t0) / 1000.0);
+        } else {
+            printf("FPGA: IFCLK not measured");
+        }
+        if (cdc_ok && d->f.revision >= 3)
+            printf("; LLC -> IFCLK FIFO max fill %u of 256 words%s\n", cdcmax,
+                   cdcmax >= 248 ? " (FULL: data lost there)" : "");
+        else
+            printf("\n");
+        if (x->stall.stalls)
+            printf("STALL: the stream delivered no records for %.2f s (first at %.2f s, %llu stalls)\n",
+                   x->stall.longest, x->stall.first_t, (unsigned long long)x->stall.stalls);
         printf("Audio: %llu samples (%.2f s) received %llu, silence filled %llu in %llu gaps, jumps %llu; "
                "records with SOVF %llu, codec not ready %llu, invalid %llu\n", (unsigned long long)s->audio_samples,
                s->audio_samples / 48000.0, (unsigned long long)s->audio_received, (unsigned long long)s->audio_fill,
@@ -4092,8 +4176,8 @@ static int fw_acap_capture(devctx_t *d, pinnacle_fx2fw_t *c, opts_t *o)
                    pc.line_len / 2, height, x->avi ? " as YUY2, with the audio" : "");
         if (x->fwav)
             printf("%s.wav: %llu frames (48 kHz stereo)\n", o->out, (unsigned long long)x->wav.frames);
-        int fault = bad || s->malformed || s->raw_badcode || s->audio_jumps;
-        printf("RESULT: %s%s\n", fault ? "CHECK (losses, malformed or undecodable records: see above)" : "OK",
+        int fault = bad || s->malformed || s->raw_badcode || s->audio_jumps || x->stall.stalls;
+        printf("RESULT: %s%s\n", fault ? "CHECK (losses, malformed or undecodable records, or a stall: see above)" : "OK",
                x->write_error ? ", WRITE ERROR" : "");
         if (code == EXIT_OK && (fault || x->write_error))
             code = EXIT_CHECK;
