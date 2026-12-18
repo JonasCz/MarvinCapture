@@ -438,7 +438,8 @@ enum Pin {
         return problem ? t : nil
     }
 
-    /// The text after the device's name in lists: its label, else the serial (upper case), else the id.
+    /// The text after the device's name in lists: its label, else the serial as on the box label
+    /// (pin_format_serial, "...61702907"), else the id.
     static func deviceLabel(serial: String, id: String) -> String { format { pin_device_label(serial, id, $0, $1) } }
     /// What the device shows without a label.
     static func deviceLabelDefault(serial: String, id: String) -> String {

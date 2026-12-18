@@ -603,8 +603,11 @@ int main(int argc, char **argv)
         memset(&open_dev, 0, sizeof(open_dev));
         open_dev.size = sizeof(open_dev);
         const pin_device_info_t *d = pin_open_device_info(pin_script_device(sc), &open_dev) ? &open_dev : NULL;
-        if (d)
-            say("Device: %s (%s)%s%s", d->name, d->id, d->serial[0] ? ", serial " : "", d->serial);
+        if (d) {
+            char sn[PIN_NAME_MAX];
+            pin_format_serial(d->serial, sn, sizeof(sn));
+            say("Device: %s (%s)%s%s", d->name, d->id, sn[0] ? ", serial " : "", sn);
+        }
         print_performance_recommendations(stderr, d && d->hub_depth > 0);
     }
 

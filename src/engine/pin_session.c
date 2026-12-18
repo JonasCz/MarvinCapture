@@ -678,13 +678,14 @@ static int serial_from_lock(const char *id, char *serial)
     return 1;
 }
 
-/* Finds the unit with serial want (pin_device_info_t.serial, any letter case). Other
- * processes may be looking up their units at the same moment (several MarvinCaptureCLI -d
- * <serial> started together) and hold a unit for a moment each: so this waits a start delay
- * derived from the serial first, takes the serials units' holders published before opening
- * anything, opens each free unit only once, and asks a busy unit again until
- * PIN_DEVWAIT_LOOKUP_S (pin_devwait.h). 0 and out filled when found; -1 not found (no unit
- * was busy); -2 not found but some unit stayed busy throughout (it may be the one). */
+/* Finds the unit with serial want (pin_device_info_t.serial, any letter case, or as on its
+ * label: pin_devsel_serial_matches()). Other processes may be looking up their units at the
+ * same moment (several MarvinCaptureCLI -d <serial> started together) and hold a unit for a
+ * moment each: so this waits a start delay derived from the serial first, takes the serials
+ * units' holders published before opening anything, opens each free unit only once, and asks
+ * a busy unit again until PIN_DEVWAIT_LOOKUP_S (pin_devwait.h). 0 and out filled when found;
+ * -1 not found (no unit was busy); -2 not found but some unit stayed busy throughout (it may
+ * be the one). */
 static int resolve_serial(const char *want, char *out, size_t out_size)
 {
     unsigned delay = pin_devwait_start_delay_ms(want);
@@ -741,7 +742,7 @@ static int resolve_serial(const char *want, char *out, size_t out_size)
                 if (st == 1 && k < nseen)
                     memcpy(seen[k].serial, serial, sizeof(serial));
             }
-            if (st == 1 && strcasecmp(serial, want) == 0) {
+            if (st == 1 && pin_devsel_serial_matches(serial, want)) {
                 pin_logf(PIN_LOG_DEBUG, "pin_open: serial %s is %s\n", want, e->id);
                 pin_str_copy(out, out_size, e->id);
                 return 0;

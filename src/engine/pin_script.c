@@ -349,7 +349,7 @@ const char *pin_script_help_text(void)
         "Refused as probably not meant: a transport action or another --capture right after --capture, or --capture as the last action (each closes the capture before it gets a frame: put a wait after it), and any action after --eject.\n"
         "\n"
         "Settings:\n"
-        "  -d, --device ID          device id (usb:2-1), 16-hex serial, or a .dv/.ts/.m2t file to replay (default: first device). See the device list at the end of this text. Only before the first action.\n"
+        "  -d, --device ID          device id (usb:2-1), serial (as on the label: its last 8 digits, e.g. 61702907), or a .dv/.ts/.m2t file to replay (default: first device). See the device list at the end of this text. Only before the first action.\n"
         "                           fd:N: the USB device behind open file descriptor N, for Android, where programs cannot list USB devices (Termux: termux-usb passes the descriptor; see docs/cli.md). Linux and Android only.\n"
         "  -i, --input dv|svideo|composite\n"
         "                           dv = DV and HDV over FireWire (default)\n"

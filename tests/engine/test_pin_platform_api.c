@@ -267,11 +267,11 @@ static void test_app_dirs(void)
         CHECK(pin_settings_get(k1, v, sizeof(v)) == PIN_OK && v[0] == 0, "the id's key is empty now");
     }
 
-    /* device labels: stored per device, the serial (upper case) when there is none */
+    /* device labels: stored per device, the serial as on the box label when there is none */
     {
         char b[256];
         pin_device_label("0123456789abcdef", "usb:7-1", b, sizeof(b));
-        CHECK(strcmp(b, "0123456789ABCDEF") == 0, "no label: the serial in upper case");
+        CHECK(strcmp(b, "...2309737967") == 0, "no label: the serial as on the label");
         pin_device_label("", "usb:7-2", b, sizeof(b));
         CHECK(strcmp(b, "usb:7-2") == 0, "no label, no serial: the id");
         CHECK(pin_device_label_set("0123456789abcdef", "usb:7-1", " Sony\nDSR-11 ") == PIN_OK, "label set");
@@ -280,13 +280,27 @@ static void test_app_dirs(void)
         CHECK(pin_device_label_set("0123456789abcdef", "usb:7-1", "0123456789ABCDEF") == PIN_OK,
               "label set to the serial");
         pin_device_label("0123456789abcdef", "usb:7-1", b, sizeof(b));
-        CHECK(strcmp(b, "0123456789ABCDEF") == 0, "the serial again");
+        CHECK(strcmp(b, "...2309737967") == 0, "the serial again");
         CHECK(pin_device_settings_key("0123456789abcdef", "usb:7-1", "label", b, sizeof(b)) == PIN_OK
               && pin_settings_get(b, v, sizeof(v)) == PIN_OK && v[0] == 0, "label removed");
         CHECK(pin_device_label_set("0123456789abcdef", "usb:7-1", "Canon") == PIN_OK
               && pin_device_label_set("0123456789abcdef", "usb:7-1", " \t") == PIN_OK, "blank label");
         pin_device_label("0123456789abcdef", "usb:7-1", b, sizeof(b));
-        CHECK(strcmp(b, "0123456789ABCDEF") == 0, "blank: the serial again");
+        CHECK(strcmp(b, "...2309737967") == 0, "blank: the serial again");
+        CHECK(pin_device_label_set("0123456789abcdef", "usb:7-1", "Canon") == PIN_OK
+              && pin_device_label_set("0123456789abcdef", "usb:7-1", "...2309737967") == PIN_OK, "label = default");
+        pin_device_label("0123456789abcdef", "usb:7-1", b, sizeof(b));
+        CHECK(strcmp(b, "...2309737967") == 0, "set to the default text: removed");
+        pin_device_label_default("00308d1203ad82fb", "usb:7-1", b, sizeof(b));
+        CHECK(strcmp(b, "...61702907") == 0, "500-USB label serial");
+        pin_device_label_default("FFFF01010909A4A4", "usb:7-1", b, sizeof(b));
+        CHECK(strcmp(b, "...151626916 (not unique)") == 0, "Deluxe: flagged");
+        pin_format_serial("00308D1200000005", b, sizeof(b));
+        CHECK(strcmp(b, "...00000005") == 0, "zero-padded to 8");
+        pin_format_serial("REPLAY", b, sizeof(b));
+        CHECK(strcmp(b, "REPLAY") == 0, "not a GUID: as is");
+        pin_format_serial("", b, sizeof(b));
+        CHECK(b[0] == 0, "empty");
         CHECK(pin_device_label_set("", "", "x") == PIN_ERR_ARG, "no serial, no id");
         pin_device_label_clean("a\r\nb", b, sizeof(b));
         CHECK(strcmp(b, "a b") == 0, "clean");

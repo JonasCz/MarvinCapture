@@ -50,7 +50,7 @@ public sealed partial class DeviceItemViewModel
 
     public string Serial { get; }
 
-    /// <summary>Shown in the list after the name: the user's label (pin_device_label), else the full 1394 GUID once known, else the USB port id.</summary>
+    /// <summary>Shown in the list after the name: the user's label (pin_device_label), else the serial as on the box label ("...61702907", pin_format_serial) once known, else the USB port id.</summary>
     public string ShortId { get; }
 
     public string DisplayName => $"{Name} ({ShortId})";
@@ -100,7 +100,8 @@ public sealed partial class DeviceItemViewModel
         }
         catch (Exception)
         {
-            ShortId = Serial.Length > 0 ? Serial.ToUpperInvariant() : Id;
+            // the serial is shown only as the core formats it (pin_format_serial)
+            ShortId = Id;
         }
     }
 }

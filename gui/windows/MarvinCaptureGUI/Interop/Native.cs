@@ -960,7 +960,7 @@ public static unsafe partial class Native
     [LibraryImport(Lib, StringMarshalling = StringMarshalling.Utf8)]
     private static partial void pin_device_label(string serial, string id, byte* out_, nuint cap);
 
-    /// <summary>The text after the device's name in lists: its label, else the serial (upper case), else the id.</summary>
+    /// <summary>The text after the device's name in lists: its label, else the serial as on the box label (pin_format_serial), else the id.</summary>
     public static string DeviceLabel(string serial, string id)
     {
         const int cap = 256;
@@ -972,7 +972,7 @@ public static unsafe partial class Native
     [LibraryImport(Lib, StringMarshalling = StringMarshalling.Utf8)]
     private static partial void pin_device_label_default(string serial, string id, byte* out_, nuint cap);
 
-    /// <summary>What the device shows without a label: the serial (upper case), else the id.</summary>
+    /// <summary>What the device shows without a label: the serial as on the box label (pin_format_serial), else the id.</summary>
     public static string DeviceLabelDefault(string serial, string id)
     {
         const int cap = 256;

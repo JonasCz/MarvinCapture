@@ -33,7 +33,7 @@ typedef struct {
     int std_given;          /* --std given; else from the input's frame height */
     int field_order_given;  /* --field-order given; else from the input */
     const char *input;      /* file, "-" = stdin; NULL with --bars */
-    const char *device;     /* -d: a device id (usb:2-1) or a 16-hex serial; NULL = the first free
+    const char *device;     /* -d: a device id (usb:2-1) or a serial (label digits or 16 hex); NULL = the first free
                              * device with analog outputs */
     int loop;               /* play the file over and over */
     double hold_s;          /* after the end, keep the last frame up this long (-1 = until Ctrl-C) */

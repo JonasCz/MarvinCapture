@@ -199,6 +199,8 @@ int main(void)
     /* a serial, any letter case */
     CHECK(pin_devsel_pick(d, 4, PINNACLE_OUT_DV, "00000000aaaaaaaa", &idx, err, sizeof(err)) == 0 && idx == 0,
           "serial lower case");
+    CHECK(pin_devsel_pick(d, 4, PINNACLE_OUT_DV, "...2863311530", &idx, err, sizeof(err)) == 0 && idx == 0,
+          "serial as on the label");
     CHECK(pin_devsel_pick(d, 4, PINNACLE_OUT_ANALOG, "00000000AAAAAAAA", &idx, err, sizeof(err)) != 0 &&
           strstr(err, "cannot do"), "serial of an incapable unit");
     CHECK(pin_devsel_pick(d, 4, PINNACLE_OUT_DV, "0123456789ABCDEF", &idx, err, sizeof(err)) != 0 &&
@@ -207,12 +209,46 @@ int main(void)
           !pin_devsel_looks_like_serial("0123456789abcde") && !pin_devsel_looks_like_serial("0123456789abcdeg"),
           "looks_like_serial");
 
+    /* the serial as on the box label: the GUID's low word in decimal (the label's last 8 digits) */
+    {
+        char b[64];
+        pin_devsel_serial_text("00308d1203ad82fb", b, sizeof(b));
+        CHECK(!strcmp(b, "...61702907"), "500-USB label serial: %s", b);
+        pin_devsel_serial_text("00308D1200000007", b, sizeof(b));
+        CHECK(!strcmp(b, "...00000007"), "zero-padded: %s", b);
+        pin_devsel_serial_text("ffff01010909a4a4", b, sizeof(b));
+        CHECK(!strcmp(b, "...151626916 (not unique)"), "Deluxe constant flagged: %s", b);
+        CHECK(!pin_devsel_serial_unique("FFFF01010909A4A4") && pin_devsel_serial_unique("00308D1203AD82FB"),
+              "unique");
+        pin_devsel_serial_text("REPLAY", b, sizeof(b));
+        CHECK(!strcmp(b, "REPLAY"), "not a GUID: as is");
+        pin_devsel_serial_text("", b, 4);
+        CHECK(b[0] == 0, "empty");
+        pin_devsel_serial_text("00308d1203ad82fb", b, 6);
+        CHECK(strlen(b) == 5, "cut to the buffer");
+
+        CHECK(pin_devsel_looks_like_serial("61702907") && pin_devsel_looks_like_serial("...61702907") &&
+              pin_devsel_looks_like_serial("241000845161702907") && !pin_devsel_looks_like_serial("6170290") &&
+              !pin_devsel_looks_like_serial("....61702907") && !pin_devsel_looks_like_serial("1"),
+              "label forms");
+        const char *g = "00308D1203AD82FB";
+        CHECK(pin_devsel_serial_matches(g, "00308d1203ad82fb") && pin_devsel_serial_matches(g, "61702907") &&
+              pin_devsel_serial_matches(g, "...61702907") && pin_devsel_serial_matches(g, "241000845161702907"),
+              "matches: hex, digits, shown text, whole label number");
+        CHECK(!pin_devsel_serial_matches(g, "61702908") && !pin_devsel_serial_matches(g, "161702907") &&
+              !pin_devsel_serial_matches(g, "241000845161702908") && !pin_devsel_serial_matches("", "61702907") &&
+              !pin_devsel_serial_matches(g, "usb:2-1"), "no match");
+        CHECK(pin_devsel_serial_matches("FFFF01010909A4A4", "151626916"), "Deluxe digits");
+    }
+
     /* the table */
     char t[2048];
     int nd = 9, hub = 9;
     CHECK(pin_devsel_table_text(t, sizeof(t), d, 4, 4, PINNACLE_OUT_ANALOG, &nd, &hub) == 4 && !nd && !hub,
           "rows");
     CHECK(strstr(t, "analog out") && strstr(t, "usb:3-1") && strstr(t, "in use (pid 4242)"), "table: %s", t);
+    CHECK(strstr(t, "...2863311530") && !strstr(t, "AAAAAAAA") && !strstr(t, "aaaaaaaa"),
+          "table: the serial as on the label, no hex: %s", t);
     char *l = strstr(t, "usb:2-1");
     CHECK(l && strstr(l, " no "), "510 analog: no");
     l = strstr(t, "usb:3-2");

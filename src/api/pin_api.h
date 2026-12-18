@@ -141,7 +141,9 @@ typedef struct {
     char id[PIN_NAME_MAX];      /* stable while plugged in: USB port path, e.g. "usb:1-4.2";
                                    "replay:<file>" for the virtual device */
     char name[PIN_NAME_MAX];    /* "Pinnacle Studio 500-USB" */
-    char serial[PIN_NAME_MAX];  /* 1394 GUID as hex once known (cached by the core), else "" */
+    char serial[PIN_NAME_MAX];  /* 1394 GUID as 16 hex once known (cached by the core), else "":
+                                   the key for -d / settings / matching; show it to the user only
+                                   through pin_format_serial() */
     uint16_t vid, pid;
     pin_dev_state_t state;
     uint32_t owner_pid;         /* PREPARING / IN_USE: the other process, else 0 */
@@ -265,7 +267,8 @@ typedef enum {
  * device_id may be: NULL/"first" (the first ready device, or the PIN_REPLAY
  * env var / pin_set_replay_file() source if set); a pin_device_info_t.id
  * exactly as pin_enumerate() reports it (e.g. "usb:1-8"); a device's serial
- * (pin_device_info_t.serial, 16 hex chars, matched case-insensitively) when
+ * (pin_device_info_t.serial, 16 hex chars, matched case-insensitively, or as on the box label
+ * and pin_format_serial() show it: the last 8 digits, or the whole 18-digit number) when
  * no id matches it literally; "replay:<basename>" for the configured replay
  * file; or a path to an existing file, which is equivalent to calling
  * pin_set_replay_file() with it first and then opening it by name.
@@ -1818,12 +1821,21 @@ PIN_API const char *pin_devices_list_text(int count);
  * pin_device_info_t fields; either may be "" but not both. */
 #define PIN_DEVICE_LABEL_MAX 40     /* characters (code points); up to 4 bytes each in UTF-8 */
 
-/* The text shown after the device's name in lists: its label if it has one, else its serial in
- * upper case, else its id. */
+/* A device's serial (pin_device_info_t.serial, the 16-hex 1394 GUID) as on its box label, the
+ * one way every list, status text and log summary shows it. The label number has 18 decimal
+ * digits, of which only the last 8 are in the GUID (its low word), so it shows as "..." and those
+ * digits: GUID 00308D1203AD82FB, label 241000845161702907 -> "...61702907". A GUID that is not
+ * unique to the unit (every MovieBox Deluxe reports FFFF01010909A4A4 today) gets " (not unique)"
+ * after it. Anything else (e.g. "" or "REPLAY") is copied as is. -d / pin_open() take it back
+ * (the digits, with or without the "...", or the whole label number). */
+PIN_API void pin_format_serial(const char *serial, char *out, size_t cap);
+
+/* The text shown after the device's name in lists: its label if it has one, else its serial as
+ * pin_format_serial() shows it, else its id. */
 PIN_API void pin_device_label(const char *serial, const char *id, char *out, size_t cap);
 
-/* What a device without a label shows: the serial in upper case, else the id. Also what the
- * relabel field starts with when there is no label. */
+/* What a device without a label shows: the serial as pin_format_serial() shows it, else the id.
+ * Also what the relabel field starts with when there is no label. */
 PIN_API void pin_device_label_default(const char *serial, const char *id, char *out, size_t cap);
 
 /* The label as it would be stored (pin_device_label_set()): line breaks, tabs and other control
@@ -1831,8 +1843,8 @@ PIN_API void pin_device_label_default(const char *serial, const char *id, char *
  * PIN_DEVICE_LABEL_MAX characters. A GUI can show it while the user types. */
 PIN_API void pin_device_label_clean(const char *label, char *out, size_t cap);
 
-/* Stores the label (cleaned as above). "", only spaces, or the default text
- * (pin_device_label_default(), case ignored) removes it, so the device shows its serial again.
+/* Stores the label (cleaned as above). "", only spaces, the default text
+ * (pin_device_label_default(), case ignored) or the 16-hex serial removes it, so the device shows its serial again.
  * PIN_ERR_ARG without serial and id, PIN_ERR_IO if the settings cannot be written. */
 PIN_API pin_status_t pin_device_label_set(const char *serial, const char *id, const char *label);
 

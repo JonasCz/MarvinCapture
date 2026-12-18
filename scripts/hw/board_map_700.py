@@ -6,7 +6,7 @@ Usage (from the repository root, device attached):
   python3 -I scripts/hw/board_map_700.py --selftest      # offline, no device: fake tools + fixtures
   python3 -I scripts/hw/board_map_700.py --parse FILE    # parse one saved pinmon output
 
-DEV700 / DEV500 are the ids MarvinCaptureCLI lists (usb:2-1 or the 16-hex serial). DEV500 is only
+DEV700 / DEV500 are the ids MarvinCaptureCLI lists (usb:2-1 or the serial, e.g. 61702907). DEV500 is only
 needed for E5 (the 500 captures the 700's composite output). See docs/handoff/board-map-runbook.md.
 
 Everything the script sends to the 700 goes through one whitelist (Tool.check): MarvinFpgaTool with

@@ -91,7 +91,7 @@ MarvinPlayoutAnalog --loop --hold -1 clip.nut
 
 | | |
 |---|---|
-| `-d ID`, `--device ID` | device: an id (`usb:2-1`) or a 16-hex serial, as `--list-devices` shows them (as in MarvinCaptureCLI). Default: the first free device with analog outputs; the device used is printed (`Device: ... (usb:2-1), serial ...`). A device that cannot do analog out (500-USB, 510-USB) or is in use by another process is refused with a message that says so (exit 2) |
+| `-d ID`, `--device ID` | device: an id (`usb:2-1`) or a serial as on the box label (its last 8 digits, e.g. `61702907`; the 16-hex GUID works too), as `--list-devices` shows them (as in MarvinCaptureCLI). Default: the first free device with analog outputs; the device used is printed (`Device: ... (usb:2-1), serial ...`). A device that cannot do analog out (500-USB, 510-USB) or is in use by another process is refused with a message that says so (exit 2) |
 | `--list-devices` | list the Marvin devices and exit (no INPUT needed). The table is MarvinCaptureCLI's plus an `analog out` column, `yes` for the units that have the ADV7179 encoder and take the Render design (700-USB, 710-USB, MovieBox Deluxe) and `no` for the others; the state column shows `in use (pid N)` for a device another process holds |
 | `--loop` | play the file over and over (not stdin) |
 | `--hold SEC` | after the end keep the last frame up SEC seconds (default 0; -1 = until Ctrl-C) |

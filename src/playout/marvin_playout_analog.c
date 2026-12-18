@@ -373,8 +373,10 @@ static int run(int argc, char **argv)
         code = EXIT_DEVICE;
         goto close_dev;
     }
+    char sn[PIN_NAME_MAX];
+    pin_devsel_serial_text(info.serial, sn, sizeof(sn));
     fprintf(stderr, "Device: %s (%s)%s%s\n", dev.model ? dev.model->name : info.name, id,
-            info.serial[0] ? ", serial " : "", info.serial);
+            sn[0] ? ", serial " : "", sn);
 
     /* read ahead while the device comes up */
     unsigned ring = o.prebuffer * 2 < 50 ? 50 : o.prebuffer * 2;

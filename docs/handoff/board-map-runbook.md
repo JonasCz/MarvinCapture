@@ -10,7 +10,7 @@ The command sequences are those of [board-unknowns.md](board-unknowns.md) sectio
 - Build is current: `build/macos-arm64/dist/MarvinFpgaTool` and `MarvinCaptureCLI` exist (`--bin-dir` for
   another platform), `fpga/pinmon/out/pinmon.rbf` and its `.lint` exist (the script checks the CRC).
 - Nothing else holds the 700 (GUI, MarvinCaptureCLI, MarvinPlayout*). Get the ids from
-  `MarvinCaptureCLI --list-devices` (`usb:2-1` or the 16-hex serial).
+  `MarvinCaptureCLI --list-devices` (`usb:2-1` or the serial, e.g. `61702907`).
 - For E5: the 700's composite OUT (ST4) cabled into the 500's composite IN, the 500 attached too.
 - Look first: `python3 -I scripts/hw/board_map_700.py DEV700 DEV500 --dry-run` prints every command, no USB access.
 

@@ -1492,15 +1492,17 @@ void pin_device_display_name(const pin_device_info_t *d, char *out, size_t cap)
     snprintf(out, cap, "%s", d->name);
 }
 
+void pin_format_serial(const char *serial, char *out, size_t cap)
+{
+    pin_devsel_serial_text(serial, out, cap);
+}
+
 void pin_device_label_default(const char *serial, const char *id, char *out, size_t cap)
 {
     if (!out || cap == 0)
         return;
     if (serial && *serial) {
-        size_t i = 0;
-        for (; serial[i] && i + 1 < cap; i++)
-            out[i] = (char)toupper((unsigned char)serial[i]);
-        out[i] = 0;
+        pin_format_serial(serial, out, cap);
     } else {
         pin_utf8_copy(out, cap, id ? id : "");
     }
@@ -1533,7 +1535,7 @@ pin_status_t pin_device_label_set(const char *serial, const char *id, const char
         return PIN_ERR_ARG;
     pin_device_label_clean(label, clean, sizeof(clean));
     pin_device_label_default(serial, id, def, sizeof(def));
-    if (strcasecmp(clean, def) == 0)
+    if (strcasecmp(clean, def) == 0 || (serial && *serial && strcasecmp(clean, serial) == 0))
         clean[0] = 0;
     return pin_settings_set(key, clean);
 }

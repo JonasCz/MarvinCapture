@@ -282,7 +282,15 @@ int pin_devsel_table_text(char *out, size_t cap, const pin_device_info_t *devs, 
         return 0;
     }
     if (shown > n) shown = n;
-    put(out, cap, &len, "Devices:\n  %-14s %-26s %-9s %-16s ", "id", "name", "vid:pid", "serial");
+    /* the serial as on the box label (pin_devsel_serial_text()); the column as wide as its longest */
+    int sw = 8;
+    for (int i = 0; i < shown; i++) {
+        char st[PIN_NAME_MAX];
+        pin_devsel_serial_text(devs[i].serial, st, sizeof(st));
+        if ((int)strlen(st) > sw)
+            sw = (int)strlen(st);
+    }
+    put(out, cap, &len, "Devices:\n  %-14s %-26s %-9s %-*s ", "id", "name", "vid:pid", sw, "serial");
     if (kind >= 0)
         put(out, cap, &len, "%-10s ", output_column(kind));
     put(out, cap, &len, "%s\n", "state");
@@ -294,8 +302,10 @@ int pin_devsel_table_text(char *out, size_t cap, const pin_device_info_t *devs, 
             *no_driver = 1;
         if (d->hub_depth > 0 && behind_hub)
             *behind_hub = 1;
-        put(out, cap, &len, "  %-14s %-26s %04x:%04x %-16s ", d->id, d->name, d->vid, d->pid,
-            d->serial[0] ? d->serial : "-");
+        char sn[PIN_NAME_MAX];
+        pin_devsel_serial_text(d->serial, sn, sizeof(sn));
+        put(out, cap, &len, "  %-14s %-26s %04x:%04x %-*s ", d->id, d->name, d->vid, d->pid, sw,
+            sn[0] ? sn : "-");
         if (kind >= 0)
             put(out, cap, &len, "%-10s ", pin_devsel_can_output(d, (pinnacle_output_t)kind) ? "yes" : "no");
         put(out, cap, &len, "%s\n", state);
@@ -329,14 +339,83 @@ static const char *output_what(pinnacle_output_t kind)
                                        : "DV out";
 }
 
-int pin_devsel_looks_like_serial(const char *s)
+static int is_hex16(const char *s)
 {
-    if (strlen(s) != 16)
+    if (!s || strlen(s) != 16)
         return 0;
     for (int i = 0; i < 16; i++)
         if (!((s[i] >= '0' && s[i] <= '9') || (s[i] >= 'a' && s[i] <= 'f') || (s[i] >= 'A' && s[i] <= 'F')))
             return 0;
     return 1;
+}
+
+/* The digits of a label serial as typed: "61702907", "...61702907" or the whole 18-digit label
+ * number; NULL if s is not one (8 to 10 digits: the GUID's low word in decimal; 18: the label). */
+static const char *label_digits(const char *s)
+{
+    if (!s)
+        return NULL;
+    if (strncmp(s, "...", 3) == 0)
+        s += 3;
+    size_t n = strlen(s);
+    if (!((n >= 8 && n <= 10) || n == 18))
+        return NULL;
+    for (size_t i = 0; i < n; i++)
+        if (s[i] < '0' || s[i] > '9')
+            return NULL;
+    return s;
+}
+
+int pin_devsel_looks_like_serial(const char *s)
+{
+    return is_hex16(s) || label_digits(s) != NULL;
+}
+
+/* The decimal digits shown for a 16-hex serial: the GUID's low word, at least 8 digits. 0 if
+ * serial is not 16 hex digits. */
+static int serial_digits(const char *serial, char *out, size_t cap)
+{
+    if (!is_hex16(serial))
+        return 0;
+    char l[9];
+    memcpy(l, serial + 8, 8);
+    l[8] = 0;
+    uint32_t lo = (uint32_t)strtoul(l, NULL, 16);
+    snprintf(out, cap, "%08lu", (unsigned long)lo);
+    return 1;
+}
+
+int pin_devsel_serial_unique(const char *serial)
+{
+    return !(is_hex16(serial) && strcasecmp(serial, PIN_DEVSEL_DELUXE_GUID) == 0);
+}
+
+void pin_devsel_serial_text(const char *serial, char *out, size_t cap)
+{
+    if (!out || cap == 0)
+        return;
+    char dig[16];
+    if (!serial_digits(serial, dig, sizeof(dig))) {
+        snprintf(out, cap, "%s", serial ? serial : "");
+        return;
+    }
+    snprintf(out, cap, "...%s%s", dig, pin_devsel_serial_unique(serial) ? "" : " (not unique)");
+}
+
+int pin_devsel_serial_matches(const char *serial, const char *want)
+{
+    if (!serial || !serial[0] || !want)
+        return 0;
+    if (is_hex16(want))
+        return strcasecmp(serial, want) == 0;
+    const char *w = label_digits(want);
+    char dig[16];
+    if (!w || !serial_digits(serial, dig, sizeof(dig)))
+        return 0;
+    size_t wn = strlen(w), dn = strlen(dig);
+    if (wn < dn || (wn != dn && wn != 18))
+        return 0;
+    return strcmp(w + wn - dn, dig) == 0;
 }
 
 int pin_devsel_pick(const pin_device_info_t *devs, int n, pinnacle_output_t kind, const char *want,
@@ -368,7 +447,7 @@ int pin_devsel_pick(const pin_device_info_t *devs, int n, pinnacle_output_t kind
             hit = i;
     if (hit < 0 && pin_devsel_looks_like_serial(want))
         for (int i = 0; i < n && hit < 0; i++) {
-            if (devs[i].serial[0] && strcasecmp(devs[i].serial, want) == 0)
+            if (devs[i].serial[0] && pin_devsel_serial_matches(devs[i].serial, want))
                 hit = i;
             else if (!devs[i].serial[0] && devs[i].state != PIN_DEV_UNSUPPORTED)
                 serial_unknown++;

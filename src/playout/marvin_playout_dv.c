@@ -205,8 +205,9 @@ static int run(int argc, char **argv)
             pout_script_destroy(sc);
             return POUT_EXIT_DEVICE;
         }
-        fprintf(stderr, "Device: %s (%s)%s%s\n", info.name, info.id, info.serial[0] ? ", serial " : "",
-                info.serial);
+        char sn[PIN_NAME_MAX];
+        pin_devsel_serial_text(info.serial, sn, sizeof(sn));
+        fprintf(stderr, "Device: %s (%s)%s%s\n", info.name, info.id, sn[0] ? ", serial " : "", sn);
     }
 
     pout_tape_t *tape = NULL;

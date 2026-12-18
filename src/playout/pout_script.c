@@ -37,7 +37,7 @@ const char *pout_script_help_text(void)
         "\n"
         "Settings:\n"
         "  -f, --file FILE          a tape file; same as a bare FILE\n"
-        "  -d, --device ID          device id (usb:2-1) or 16-hex serial, as --list-devices shows them (default: the first free device that can play DV out; the one used is printed)\n"
+        "  -d, --device ID          device id (usb:2-1) or serial (as on the label: its last 8 digits), as --list-devices shows them (default: the first free device that can play DV out; the one used is printed)\n"
         "  --list-devices           list the Marvin devices, with a column that says which can play DV out, and exit\n"
         "  --debug                  debug logging (raw AV/C traffic, bring-up details)\n"
         "  --channel N              isochronous channel to send on, 0 to 63 (default 63)\n"
