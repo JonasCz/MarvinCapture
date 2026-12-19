@@ -103,18 +103,25 @@ every later read of that block (the FW3226 re-reads descriptors, phase2 Q5) retu
 answered from a bypass register (the table write and the read are in the same clock). Reads of a block that is
 neither the next nor in flight are counted (reg 7e) and answered from the table as it is.
 
-**Freeing.** The status writeback of block k (a write to 0x2c of the block) frees the ring up to block k's
-end (blocks complete in order; a missing writeback is covered by the next one; an underrun block's end is the
-ring position after everything taken before it, so host empties dropped for the debt are freed too). The
-fallback "free block k when k + 2 is fetched" (reg 60 b3) was **not built** (LE budget): if the FW3226 writes no
-IT status, it needs a rebuild. The writeback's xferStatus event code is checked: anything but `ack_complete`
-(0x11) is counted (reg 71); the first data block's timeStamp (76-77, 78 b0 = seen) is kept: a timeStamp is the cycle the packet went out in (seconds b15:13, count b12:0).
+**Freeing.** The status writeback of block k (a write to offset 0x2c of the block) with event code
+`ack_complete` (0x11) frees the ring up to block k's end and advances the free pointer (blocks complete in
+order; a missing writeback is covered by the next one; an underrun block's end is the ring position after
+everything taken before it, so host empties dropped for the debt are freed too). **A writeback with any other
+event code frees nothing** and is counted (reg 71): a packet the FW3226 sends again from the skipAddress must
+still find its bytes (review S3). Writes in region 0 >= 0x1000 that are not a status write (another offset of a
+block, 0x1400-0xffff) are swallowed by the target and counted in reg 7e. The fallback "free block k when k + 2
+is fetched" (reg 60 b3) was **not built** (LE budget): if the FW3226 writes no IT status, it needs a rebuild
+(owner: wait for the hardware; fw-dv-out reports the case, section 15 Q3). The first data block's timeStamp
+(76-77, 78 b0 = seen) is kept: a timeStamp is the cycle the packet went out in (seconds b15:13, count b12:0).
+`ack_complete` as the IT success code is from OHCI 1.1 (memory; the standards folder is empty): if the FW3226
+writes another code on success, reg 71 counts every writeback and nothing frees, which fw-dv-out reports.
 
 ## 5. Underruns, cycleMatch, timing
 
 - **Underrun:** a block assigned with the ring empty sends an empty packet: dataLength 8, reqCount 8, the
   data from region 3 + 0x8000 = the underrun template (tag 2 record) with the DBC byte = the flags (next DBC) of
-  the last packet taken, so the receiver sees a normal empty packet with a continuous DBC. Reg 60 b2 = send a
+  the last packet taken, so the receiver sees a normal empty packet with a continuous DBC. **Before a template
+  arrived** (after an IT reset) an underrun block is zero-length, never a CIP of zeros (review nit). Reg 60 b2 = send a
   zero-length packet instead (dataLength 0, no CIP; **(guess)** whether receivers accept it; reqCount 0 on an
   OUTPUT_LAST is untested on the FW3226). Counted (reg 6c), but only once the first data block has been assigned
   ("playing", reg 64 b4).
@@ -144,22 +151,22 @@ IT status, it needs a rebuild. The writeback's xferStatus event code is checked:
 |---|---|---|
 | 01 | R | design id 5 |
 | 20-23 | R | `D`, `O`, HDL revision 1, build options |
-| 60 | RW | IT control (00): b0 on (0 = IT reset: ring, OUT parser, block state, counters cleared), b1 debt repay, b2 zero-length underrun packets (else CIP-only from the template), b3 reserved (free on fetch k + 2: not built), b4 IT writebacks forwarded as events (debug), b5 EP2 only. FX2 PA3 high holds the engine in reset (reg 60 keeps its value) |
+| 60 | RW | IT control (00): b0 on (0 = IT reset: ring, OUT parser, block state, counters cleared), b1 debt repay, b2 zero-length underrun packets (else CIP-only from the template), b3 reserved (free on fetch k + 2: not built), b4 IT writebacks forwarded as events (debug), b5 EP2 only. FX2 PA3 high holds the engine in reset (reg 60 keeps its value). **Written only with the IT context stopped** (the host enforces it: fw-dv-out refuses, `p1394_tunnel_it_stop` leaves 60 alone when the context does not stop) |
 | 61 | W | chunk length in packets minus 1 (1f); reads 0 |
 | 62 | W | b5:0 channel, b7:6 tag (7f: tag 1, channel 63); reads 0 |
 | 63 | W | b2:0 speed (OHCI spd), b7:4 sy (00); reads 0 |
-| 64 | R | b0 on, b1 framing error (sticky), b3:2 code (1 magic, 2 sequence, 3 bad packet / template length), b4 playing (a host packet was assigned), b5 a packet pending in the ring, b6 template received, b7 block overrun (sticky: assigned while in flight) |
+| 64 | R | b0 on, b1 framing error (sticky), b3:2 code (1 magic, 2 sequence, 3 bad packet / template length), b4 playing (a host packet was assigned), b5 a packet pending in the ring (head position != committed position), b6 template received, b7 block overrun (sticky: assigned while 16 in flight) |
 | 65 | R | b3:0 next block to assign, b7:4 next block to free |
 | 66-67 | R | ring free quadlets, u16 (0..1024) |
 | 68-69 | R | data packets assigned, u16 |
 | 6c-6d | R | underrun blocks while playing, u16 |
 | 6e | R | host empties dropped for the debt, u8 |
 | 70 | R | debt (u8, saturating) |
-| 71 | R | writebacks whose event code is not 0x11 (u8, sat.) |
+| 71 | R | status writebacks whose event code is not 0x11: not freed (u8, sat.) |
 | 76-77, 78 | R | the first data block's writeback timeStamp; 78 b0 = it came |
-| 7e | R | odd fetches / writebacks: a block neither next nor in flight (u8, sat.) |
+| 7e | R | odd fetches / writebacks (a block neither next nor in flight) and swallowed writes (region 0 >= 0x1000, not a block's 0x2c) (u8, sat.) |
 | 80 | R | rec_out's expected seq8 |
-| 81 | R | packets pending in the ring (u8) |
+| 81 | R | blocks assigned and not yet freed, b4:0 (saturates at 31: no writebacks at all; the fetch depth for Q4). Was "packets pending" (u8): that counter wrapped (review B1) and is gone |
 | 9d, 9e-9f, a0-ff | R | the event drain (section 6) |
 
 6a-6b, 6f, 72-75, 79, 7a-7d, 7f read 0 (dropped to fit: host empties assigned, the last writeback, records
@@ -169,7 +176,9 @@ the spec first had it; those fields read 0.
 ## 6. Events, replies and notices over I2C (the drain port)
 
 dv_core's stream-0 records (type 1 reply, 2 / 3 event, 4 notice; host-1394-transport.md §5) go into a record
-FIFO (2^EV_AW bytes: 512 = 1 M4K as built; EV_AW = 10 gives 1 KB if LEs allow) that the host reads over I2C instead of from a USB stream:
+FIFO (2^EV_AW bytes: **1 KB = 2 M4K since the review fixes** (S5: with event hold on, 55 = 03, a full 512-byte
+FIFO makes the target Retry AR writes, which may stall IT); 512 bytes before) that the host reads over I2C
+instead of from a USB stream:
 
 | Reg | R | Meaning |
 |---|---|---|
@@ -250,10 +259,35 @@ Measured after the build: section 13.
   the virtual deck, and the stream (section 10). Options: `--secs N`, `--play` (play at once, script mode),
   `--channel N` (local broadcast connection; default: wait for a controller to connect oPCR[0]),
   `--stall-ms N` (forced underruns), `--zero-len`, `--no-debt`, `--no-cycle-match`.
-- AV/C timing: the deck must answer within 100 ms. Over the I2C tunnel an AT packet costs ~20 entries (~30 ms,
-  round 5: "write response in 36 ms"), so an FCP command costs the write response + the FCP response ~70 ms plus
-  the drain latency. Tight; if a controller times out: batch entries through the queue port (8 per I2C write,
-  replies come back through the drain), or the FPGA fast path of handoff §8.8 (write responses to FCP).
+- AV/C timing: the deck must answer within 100 ms. Over the I2C tunnel an AT packet costs ~10-20 entries
+  (~30 ms, round 5: "write response in 36 ms"), so an FCP command costs the write response + the FCP response
+  ~70 ms plus the drain latency (estimate ~85-90 ms idle). **Owner: measure first.** Prepared (review S2):
+  - per FCP command a log line (`pout_tun_link_cfg_t.log_each`, PIN_LOG_INFO, always on in fw-dv-out):
+    `playout: FCP #n AV/C .. from NODE: write response X ms, FCP response 0x.. Y ms`, from the arrival in the
+    request handler to the write response acked and to the FCP response acked;
+  - the cheapest host-only mitigation, **off by default**: `fw-dv-out --fcp-batch` sets
+    `p1394_tunnel_i2c_io_t.batch_max = 5`; the AT packet's RAM writes (descriptors + payload, op 5, which cannot
+    fail on the PCI bus) then go through the queue port a0 **5 per I2C write** (our FX2 firmware takes 61 bytes
+    per I2C write = 5 x 12, dv-image.md §9; the image's port takes 8). Checked per write: 30 = 31 before, both
+    + n after, the last reply (33-3a) with the last tag and ok; the per-entry reply records on the drain (type 1)
+    are checked by the tunnel (a bad one: `replies_bad` + a warning). The OHCI register writes (context clear,
+    CommandPtr, run) stay one entry each. Counters `batch_writes` / `batch_entries`. An I2C write count
+    estimate: ~4 transfers per entry unbatched, ~4 per 5 entries batched (guess: ~2-3x faster AT sends);
+  - the A/B in round 13 (`round13-dvout.sh 2ab`: AVC_N commands each, batching off then on).
+  Next if it fails: the FPGA fast path of handoff §8.8 (write responses to FCP), or alt 1 (question 1).
+- **Threads (review S1):** fw-dv-out runs the session (tape read, pout_cip, pin_itrec, IT start / stop, the
+  once-a-second register polls) on a producer thread (`src/playout/pout_runner.{c,h}`, reusable by the app),
+  and pumps the link every ~1 ms on the main thread (`pout_tun_link_pump`), so an FCP command no longer waits
+  a frame period or an OUT back-pressure wait. Every tunnel / I2C use is under one fair link lock; the deck and
+  the tape are under the session's deck lock (`pout_session_cfg_t.deck_lock`); lock order link, then deck;
+  back-pressure waits hold no lock. Single-threaded use (dry run, tests) is unchanged. Test:
+  `tests/playout/test_pout_runner.c` (the pump keeps running at its rate while the producer is blocked).
+- **Status (review S5 / S6):** the per-second line shows `ev` (9d, drain fill) and `target retries` (3d, the
+  status word's target Retry count: event FIFO full with hold on), the blocks assigned / freed (65) and in
+  flight (81), bad writebacks (71) and odd ones (7e). The case "the FW3226 writes no IT status" (no first
+  writeback, free pointer 0, data blocks assigned, underruns rising, ring full, after 0.5 s running) is fatal
+  with "the FW3226 writes no IT status: see phase3 doc open question 3"; writebacks with event != 0x11 are
+  reported from 71.
 
 ## 10. Start / stop sequence (host)
 
@@ -293,6 +327,13 @@ first data writeback timeStamp = the cycleMatch start S in every run.
 | pal_stall_zl | PAL 1 frame, 1.5 ms stall, zero-length underruns, no repay | 300 / 300 data exact, the underruns zero-length, later packets stay late (no repay, as configured) |
 | ntsc_reset | NTSC 1 frame, chunk 2, fetch depth 4, slow DEVSEL# + 3 wait states, a 6-cycle bus reset after 100 cycles | 250 / 250 exact; after the reset every packet 6 cycles later, nothing lost or repeated |
 | hdv | HDV ~25 Mb/s (166 TS per 40 ms), chunk 8, fetch depth 3, fast DEVSEL# | 166 / 166 data packets exact, 196 empties with the right DBC |
+| pal_blank (B1) | 2 blank PAL periods (640 empties; the ring holds 341) pre-filled before the start, then 1 frame | 1002 / 1002 host packets in cycle S + i, 300 / 300 data exact, 0 underruns before the end. **The same run on the pre-fix HDL fails** (0 of 300 data sent, 617 underruns: the 8-bit counter read 85 with 341 pending) |
+| pal_badwb (S3) | PAL 1 frame; the model writes every 7th IT status with event 0x1b | 51 bad writebacks counted in 71 (not freed), 300 / 300 data exact, the ring empty at the end (the next good writeback frees past them) |
+
+After the review fixes (2026-12-19): all 7 runs PASS with EV_AW = 10 (1 KB event FIFO); the checker also
+requires 71 = the model's bad writebacks, 7e = 0, and 76-78 = S for the first host packet (the HDL's "first data
+block" is the first block that took a host packet, data or empty). `run_dv.sh` (pci_model.v gained an inert
+`it_bad_every` knob): see section 16.
 
 **Why copies, not parameters in the shared files (measured):** the first version put the dvout changes into
 `pci_target.v`, `pci_core.v` and `dv_core.v` as parameters with today's defaults. The dv benches all passed
@@ -308,9 +349,18 @@ with a seed search for dv then.
 
 | Image | LEs | M4K | Setup / hold slack (30 MHz) | Fmax | Lint |
 |---|---|---|---|---|---|
-| `out/dvout.rbf` (seed 3) | **2,866 / 2,910 (98 %, 44 free)** | **12 / 13** (target RAM 1, queue 1, event FIFO 1, block table + template 1, ring 8) | 6.90 / 0.82 ns | 37.8 MHz | PASS, both gates + tristate, **crc a01bd83d** |
+| **`out/dvout.rbf` after the review fixes (2026-12-19, seed 7)** | **2,863 / 2,910 (98 %, 47 free)** | **13 / 13** (target RAM 1, queue 1, event FIFO 2 (1 KB), block table + template 1, ring 8) | +6.90 / +0.82 ns | 37.8 MHz | PASS with the per-image drive table (`--drive dvout`), both gates + tristate, **crc 84fde66c** (= out/dvout.rbf.lint) |
+| before the fixes (seed 3, superseded) | 2,866 | 12 / 13 | 6.90 / 0.82 ns | 37.8 MHz | crc a01bd83d (old lint), 0c8b952f (the drive-table lint, rebuilt by the FPGA-fix agent) |
 
-sha256 48ec34bd1a4c2687..., 78,422 bytes. No unconstrained paths, no critical warnings. Seed 1 also routes
+sha256 d60b5491ec4902ed6f152d9da92d862e00aab4508972622438a2ec68c56d817c, 78,422 bytes (the manifest
+needs regenerating: lead). **Seed:** with the fixes and EV_AW = 10, seed 3 routes (2,863 LEs) but fails the
+lint's bitstream gate on pad 50 (1 bit off, the known seed sensitivity), seed 5 does not fit (fitter: can't
+fit), **seed 7 is lint-clean**: built with `SEED=7 fpga/dvout/build.sh`; **dvout.qsf still says SEED 3 and
+must get SEED 7** (the qsf is the FPGA-fix agent's / lead's file). EV_AW = 9 (512 bytes) also fits: 2,852 LEs,
+12 M4K, lint PASS at seed 3 (crc 8065137f), if the 1 KB FIFO has to go again. The removed 8-bit packet
+counter paid for most of the wider FIFO and the new checks.
+
+Older notes (the first build): No unconstrained paths, no critical warnings. Seed 1 also routes
 (2,866 LEs) but fails the lint's bitstream gate on pad 50 (unused, 1 bit off: the known seed sensitivity of the
 dv images); seed 5 is lint-clean too (crc 3472ec03, slack 5.38 ns); dvout.qsf has SEED 3. The build after
 moving dvout's module copies into fpga/dvout (section 12) gave the same bitstream, byte for byte. Placement and routing take ~20 min in the loaded VM (98 %). **Manifest
@@ -331,12 +381,17 @@ allows minimum current on 57/61); FD not driven.
 
 ## 14. Hardware test plan
 
-`scripts/hw/round13-dvout.sh STEP` (500 with dvout transmitting, the Deluxe capturing with the dv image):
-1 load + identity; 2 link + ROM + AV/C over the drain (latency < 100 ms); 3 IT alone (cycleMatch: first
-writeback = S, fetch depth from reg 65, writebacks clean); 4 / 5 DV PAL / NTSC captured byte-identical;
-6 the virtual deck driven by the Deluxe (oPCR connect, PLAY / STOP); 7 forced underruns 5 / 20 ms (counted,
-repaid, no frame lost), zero-length + no repay; 8 bus reset mid-stream; 9 HDV; 10 the vendor deck as the
-reference; 11 a camcorder (owner). Pass criteria are in the script, per step.
+`scripts/hw/round13-dvout.sh [--dry-run] [--conf FILE] [--out DIR] STEP` on `round13-lib.sh` (review S4):
+roles `DV_TX` (the dvout box, default 500) and `DV_RX` (the dv capture box, default deluxe) as model[@SELECTOR];
+only the hash-pinned images load (no `--dev-image`); `set -euo pipefail`, a failed load or run stops the script.
+Steps: 1 load + identity; 2 link + ROM + AV/C over the drain (every FCP < 100 ms); **2ab the FCP latency A/B:
+batching off, then `--fcp-batch`, AVC_N (40) commands each, per-command lines summarised (max / mean)**;
+3 IT alone (cycleMatch: first writeback = S, fetch depth from 81, 71 / 7e = 0; "no IT status" = stop);
+4 / 5 / 9 DV PAL / NTSC / HDV captured byte-identical; 6 the virtual deck driven by the capture box (oPCR
+connect, PLAY / STOP); 7 forced underruns 5 / 20 ms, then zero-length + no repay; 8 bus reset mid-stream,
+**issued by the capturing process itself** (`fw-dv-capture --bus-reset-at 10`: a second process opening the
+capture box would raise PA3 and reset its image); 10 the vendor deck as the reference; 11 a camcorder (owner).
+Pass criteria are in the script, per step; a summary line per run in OUT/summary.txt.
 
 **Before the first load (Fable review):** the checklist of section 7, plus: `fw-dv-out`'s
 sequence (alt 2, PA3, PRST# released at 30 MHz only, the IT stop before the IT reset, layer off at the end).
@@ -347,7 +402,11 @@ sequence (alt 2, PA3, PRST# released at 30 MHz only, the IT stop before the IT r
    undriven; alt 1 would give events on USB (lower AV/C latency) but needs our firmware's alt 1 (refused by owner
    decision 8.9) and the FD-bus arbiter. Owner: keep alt 2 unless AV/C latency fails on hardware.
 2. Does the FW3226 honour cycleMatch exactly (data sheet: yes)? First data writeback timeStamp = S tells.
-3. Does it write the IT status (s = 1) as OHCI says (one writeback per block at 0x2c)? If not: reg 60 b3.
+3. Does it write the IT status (s = 1) as OHCI says (one writeback per block at 0x2c, event 0x11 on success)?
+   If not: the free-on-fetch fallback (reg 60 b3) needs a rebuild (owner: wait for the hardware). fw-dv-out
+   stops with "the FW3226 writes no IT status: see phase3 doc open question 3" (ring full, data assigned, every
+   later block an underrun, no first writeback, free pointer 0, 81 = 31) and reports writebacks with another
+   event code from 71 (then nothing frees either).
 4. How far ahead does it fetch IT descriptors (K = 16 assumes < 15 blocks in flight; reg 7e counts reads of
    blocks that are neither next nor in flight; the in-flight depth is visible as asg - done, reg 65)?
 5. IT payload byte order: AD[7:0] = the first byte on the wire, as measured for IR (phase2 Q2) **(guess for IT)**.
@@ -356,3 +415,27 @@ sequence (alt 2, PA3, PRST# released at 30 MHz only, the IT stop before the IT r
 7. Speed: S100 by default (as the vendor playout and the vendor's captures); S400 only if the receiver path does.
 8. SYT: pout_cip puts the frame's SYT at transmit cycle + 3 with offset 0; the vendor playout sends SYT ffff and
    was captured fine by our dv image. A camcorder recording from our stream is the real test.
+
+## 16. Pre-hardware review (Fable, 2026-12-19): findings and fixes
+
+| # | Finding | Fix |
+|---|---|---|
+| B1 | `pend` (8 bits) wrapped: 341 empty packets fit the ring, so after a STOP-before-PLAY pre-fill the head fetch stopped and every block underran | `pend` removed: pending = head position != committed position (11-bit positions); reg 81 = blocks in flight. The C model (`pin_itrec_model`) now mirrors the HDL's widths (11-bit positions, the 1024-quadlet ring with wrap markers, infl 5 bits saturating, u8 / u16 counters, registers that read 0). New: sim `pal_blank` (640 empties then data; fails on the old HDL, passes now), model tests with 450 / 1000 empties first |
+| S1 | AV/C served once per frame while transmitting | producer thread + continuous pump (`src/playout/pout_runner`), link lock, deck lock (section 9) |
+| S2 | FCP latency ~85-90 ms (estimate) | owner: measure first. Per-command latency lines, `--fcp-batch` (off by default), the A/B step 2ab (section 9) |
+| S3 | a writeback with event != 0x11 freed the ring | free and advance only on 0x11 at offset 0x2c; others counted (71); sim `pal_badwb` |
+| S4 | round13-dvout.sh | on round13-lib.sh, roles, no `--dev-image`, set -e, bus reset from the capturing process (`--bus-reset-at`) |
+| S5 | full 512 B event FIFO with hold on Retries AR writes | EV_AW = 10 (1 KB, 13 / 13 M4K); 9d and the target Retry count (3d) in the per-second status |
+| S6 | no IT status at all | reported clearly and fatal in fw-dv-out (section 15 Q3); `infl` saturates |
+| nit | status write offset | only offset 0x2c of a block is a status write |
+| nit | swallowed writes 0x1400-0xffff | counted in 7e (with odd fetches / writebacks) |
+| nit | 60 b4 only with the context stopped | host-enforced: fw-dv-out refuses a reg-60 write while the context runs; `p1394_tunnel_it_stop` now checks active after the halt and leaves 60 alone when the context does not stop (it used to write 60 = 00 anyway) |
+| nit | `tmpl_ok` | an underrun before the template arrived is zero-length (never a CIP of zeros) |
+| nit | NTSC SYT offset 0 | `pout_cip` dv_syt: the frame's exact start (4004/15 cycles per frame) as the cycle offset, delay 2 cycles for NTSC (T_M - send = 2..2.93 cycles, inside 61883-2's 450 us for every frame; 3 + frac would reach 491 us), PAL unchanged (3 cycles, offset 0). Basis: IEC 61883-1 / -2 from memory and libiec61883's offset accumulator (the standards folder is empty); tests check SYTs exactly one frame period apart and the 450 us window |
+| nit | stale GUESS at the drain reader | comment now says what the HDL does |
+| nit | lint crc in section 13 | reconciled with out/dvout.rbf.lint (84fde66c) |
+
+Results: dvout sims 7 / 7 PASS (section 12); `run_dv.sh` SIM PASS (with the inert pci_model knob; the dv sources then held other agents' uncommitted edits); ctest 137 / 138 (only
+images_manifest_current: the manifest is regenerated by the lead); build section 13. Tool tests: tunnel batching
+(`test_p1394_tunnel_it`: 5 + 5 + 2 per write, a dropped entry is an error, a stop that fails leaves 60 alone),
+`test_pout_runner`, `test_pin_itrec` (B1, S3, S6 cases).

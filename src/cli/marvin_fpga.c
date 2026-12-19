@@ -276,7 +276,7 @@ static void usage(void)
 "                 resets, keep-alive); reset: a bus reset. NODE 0-62, ffcN or other. Link, layer, streams off\n"
 "                 at the end. Needs dv loaded (fw-fpga-load) and our full firmware\n"
 "  fw-dv-capture [IMAGE.rbf] [--out PATH] [--secs N] [--play] [--node NODE] [--channel N] [--pause-ms N]\n"
-"                [--transfers N] [--raw FILE] [--dump N]\n"
+"                [--transfers N] [--raw FILE] [--dump N] [--bus-reset-at SECS]\n"
 "                 DV / HDV capture with the dv image (phase 2, IR) in one process: loads IMAGE (or uses the\n"
 "                 running dv), link up as fw-1394 up, the source (the first other node with an oMPR, or\n"
 "                 --node) connected on its oPCR[0], IR on the oPCR's channel (else 63; --channel overrides),\n"
@@ -288,9 +288,11 @@ static void usage(void)
 "                 --pause-ms N: the USB reads pause N ms once a second (stall test; 4 transfers queued\n"
 "                 unless --transfers). --raw FILE: the image's raw IR mode instead (register 98 b2; --secs\n"
 "                 default 0.2; with --pause-ms: an overflow dumped raw): every FW3226 write quadlet to FILE\n"
-"                 and decoded (header / trailer layout, byte order, event codes, overflow fill; --dump N)\n"
+"                 and decoded (header / trailer layout, byte order, event codes, overflow fill; --dump N).\n"
+"                 --bus-reset-at SECS: a bus reset from this process SECS after the start (the connection\n"
+"                 is restored as after any reset; a second process opening the box would reset the image)\n"
 "  fw-dv-out FILE... [--secs N] [--play] [--channel N] [--speed s100|s200|s400] [--stall-ms N] [--zero-len]\n"
-"            [--no-debt] [--no-cycle-match] [--image PATH] [--dev-image]\n"
+"            [--no-debt] [--no-cycle-match] [--fcp-batch] [--image PATH] [--dev-image]\n"
 "                 DV / HDV playout + virtual deck with the dvout image (phase 3, IT) in one process: loads\n"
 "                 PATH (default fpga/dvout/out/dvout.rbf; 30 MHz, PRST# released), alt 2 (EP 0x02 + 0x06 OUT),\n"
 "                 PA3 low, identity 01 = 5 / 'DO', 04 = 01, 55 = 03; link up over the tunnel with the I2C event\n"
@@ -302,6 +304,12 @@ static void usage(void)
 "                 line a second (FPGA counters, first writeback vs S, drain, AV/C latency, ContextControl).\n"
 "                 Test knobs: --stall-ms N (the OUT writer pauses N ms once a second: forced underruns),\n"
 "                 --zero-len (underruns as zero-length packets), --no-debt, --no-cycle-match (start at once).\n"
+"                 --fcp-batch: an experiment for the hardware A/B (round-13 dvout script): up to 5 tunnel\n"
+"                 entries per I2C write to the queue port (default off: one entry per write). Threads: the\n"
+"                 link (drain, AV/C) is pumped about every 1 ms beside the stream; one INFO line per FCP\n"
+"                 command (arrival -> write response -> FCP response), the AV/C latency in the status line\n"
+"                 and the summary (max / avg / over the 100 ms budget). Status also: ev (drain fill, 9d),\n"
+"                 target retries (3d). Fatal: the FW3226 writes no IT status (phase3 open question 3)\n"
 "                 RESULT OK: no framing error, no block overrun, first data writeback = S, no underruns\n"
 "                 (unless --stall-ms), writebacks clean; NO DATA (exit 5): nothing was transmitted\n"
 "  dv-raw FILE [--dump N]  offline: decode a fw-dv-capture --raw dump\n"
@@ -427,6 +435,7 @@ typedef struct {
     /* fw-dv-capture */
     int play, channel;            /* channel -1 = from the oPCR / 63 */
     unsigned pause_ms;
+    double bus_reset_at;          /* --bus-reset-at SECS: a bus reset from this process (0 = none) */
     int have_transfers, have_secs;
     const char *node;
 } opts_t;
@@ -507,6 +516,11 @@ static int parse_opts(int argc, char **argv, int i, opts_t *o, const char **pos,
             NEEDV();
             o->pause_ms = (unsigned)atoi(v);
             if (o->pause_ms < 1 || o->pause_ms > 500) { fprintf(stderr, "error: --pause-ms 1..500\n"); return -1; }
+        }
+        else if (!strcmp(a, "--bus-reset-at")) {
+            NEEDV();
+            o->bus_reset_at = atof(v);
+            if (!(o->bus_reset_at > 0)) { fprintf(stderr, "error: --bus-reset-at SECS > 0\n"); return -1; }
         }
         else if (!strcmp(a, "--yuv")) o->yuv = 1;
         else if (!strcmp(a, "--fsel")) { NEEDV(); o->fsel_pin = atoi(v); }
@@ -4881,7 +4895,7 @@ static int f1394_up(void)
     p1394_tunnel_attach(&F.l, &F.t, &io, &cfg);
     p1394_set_request_handler(&F.l, f1394_request, NULL);
     p1394_tunnel_stream_loss(&F.l);   /* events from before: resync at the first type 2 */
-    p1394_tunnel_guid_ieee(&d->dev, &gh, &gl);
+    p1394_tunnel_guid(&d->dev, &gh, &gl);
     uint64_t t0 = mono_ms();
     int rc = p1394_link_init(&F.l);
     printf("fw-1394: link_init %s in %llu ms (%s)\n", rc ? "FAILED" : "ok", (unsigned long long)(mono_ms() - t0),
@@ -4897,8 +4911,8 @@ static int f1394_up(void)
     F.up = 1;
     F.resets_seen = F.l.bus_resets;
     char snb[48];
-    printf("fw-1394: GUID %08x %08x (S/N %s; IEEE order; stored %08x%08x)%s\n", F.t.guid_hi, F.t.guid_lo,
-           sn_ieee(F.t.guid_hi, F.t.guid_lo, snb, sizeof(snb)), sh, sl,
+    printf("fw-1394: GUID %08x %08x (S/N %s; vendor driver order, halves swapped against IEEE; stored %08x%08x)%s\n", F.t.guid_hi, F.t.guid_lo,
+           sn_ieee(F.t.guid_lo, F.t.guid_hi, snb, sizeof(snb)), sh, sl,
            F.t.guid_locked ? "" : ", published");
     if (F.t.guid_locked)
         printf("fw-1394: WARNING: the FW3226 keeps GUID %08x %08x from an earlier writer (ours: %08x %08x); "
@@ -5059,8 +5073,12 @@ static int f1394_cmd(const opts_t *o, const char **pos, int npos)
             printf("%s%08x%s", i % 8 ? " " : "  ", q[i], i % 8 == 7 || i + 1 == ok ? "\n" : "");
         if (ok >= 5) {
             char snb[48];
-            printf("fw-1394: bus info block: GUID %08x %08x (S/N %s), node vendor id %06x\n", q[3], q[4],
-                   sn_ieee(q[3], q[4], snb, sizeof(snb)), q[3] >> 8);
+            /* our boxes publish the vendor driver's order (halves swapped, p1394_tunnel_guid): the OUI is in the
+             * second word; any other node (a camera) is IEEE */
+            int ours = (q[4] >> 8) == 0x00308du && (q[3] >> 8) != 0x00308du;
+            printf("fw-1394: bus info block: GUID %08x %08x (S/N %s), node vendor id %06x%s\n", q[3], q[4],
+                   ours ? sn_ieee(q[4], q[3], snb, sizeof(snb)) : sn_ieee(q[3], q[4], snb, sizeof(snb)),
+                   ours ? q[4] >> 8 : q[3] >> 8, ours ? " (vendor driver order)" : "");
             uint32_t exp[P1394_ROM_WORDS];
             unsigned eq = 0, cmp = ok < P1394_ROM_WORDS ? ok : P1394_ROM_WORDS;
             p1394_config_rom_build(exp, q[3], q[4], 0);
@@ -5523,11 +5541,19 @@ static int fw_dv_capture(devctx_t *d, pinnacle_fx2fw_t *c, opts_t *o)
             w0.regs_ok = p1394_tunnel_ir_status3(&F.l, &w0.s99, &w0.p9a, &w0.r9b) == 0;
         pin_dvcap_wd_poll(&wd, &w0, NULL);
     }
+    int bus_reset_sent = 0;
     while (!g_dvc_stop && !g_stop && mono_ms() - t_start < (uint64_t)(secs * 1000)) {
         if (p1394_pump(&F.l, raw ? 5 : 20) < 0 && g_stop)
             break;
         if (F.l.n_owed)
             p1394_answer_owed(&F.l);
+        if (o->bus_reset_at > 0 && !bus_reset_sent && mono_ms() - t_start >= (uint64_t)(o->bus_reset_at * 1000)) {
+            /* a bus reset from inside the capturing process (round-13 dvout step 8): a second process
+             * opening this box would raise PA3 and reset the image's state */
+            bus_reset_sent = 1;
+            int br = p1394_bus_reset(&F.l);
+            printf("fw-dv-capture: --bus-reset-at %.1f: bus reset %s\n", o->bus_reset_at, br ? "FAILED" : "sent");
+        }
         if (F.l.bus_resets != F.resets_seen)
             dvc_bus_reset(&node, &connected);
         if (F.t.layer_off) {
@@ -6259,6 +6285,9 @@ static int fw_dv_out_load(void *user, const fw_dv_out_opts_t *fo)
 
 static int fw_dv_out_main(const char *device, int argc, char **argv)
 {
+    /* line-buffered: the tool's lines (stdout) and the core's log lines (stderr: the per-command AV/C
+     * latency lines) stay in order when both go to one file (the round-13 scripts: > FILE 2>&1) */
+    setvbuf(stdout, NULL, _IOLBF, 0);
     for (int k = 0; k < argc; k++) {   /* -d and --debug may also come after the command */
         if (!strcmp(argv[k], "-d") && k + 1 < argc) {
             device = argv[k + 1];

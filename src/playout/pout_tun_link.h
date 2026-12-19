@@ -74,6 +74,8 @@ typedef struct {
     unsigned max_packet;      /* bytes per isochronous packet: 488 DV, 584 HDV (oPCR payload, bandwidth) */
     unsigned speed;           /* OHCI spd code 0 S100 .. 2 S400: oMPR capability, oPCR's initial rate */
     unsigned avc_budget_ms;   /* AV/C answers slower than this are logged as warnings; 0 = 100 */
+    int log_each;             /* nonzero: one PIN_LOG_INFO line per FCP command (arrival -> write response
+                               * acked, -> FCP response acked); else DEBUG (over budget: WARN either way) */
     pout_tun_avc_fn avc;
     void *avc_user;
     pout_tun_plug_fn plug;

@@ -17,13 +17,16 @@
 #   hdv       60 s HDV capture (HDV camcorder / deck)
 #   unplugfw  a capture during which the FireWire cable is pulled (by hand, when told)
 #   analog    the analog inputs are refused with the reason (no hardware needed)
-#   guidheld  the GUID check after another driver wrote PCI config 70/74 since power-up (see the step)
-#   usbab     A/B of the DV USB read size at the same queued time (512 B, 4 KiB, 16 KiB; 60 s capture each)
+#   guidheld  the GUID check after another writer put a FOREIGN value in PCI config 70/74 since power-up
+#   usbab     A/B of the DV USB read size at the same queued time (512 B, 4 KiB = the default, 16 KiB):
+#             AV/C round trips with the deck stopped, then a 60 s capture each
 #   all       open, reopen, where, modes, capture, analog
 #
 # GUID check (owner 2026-12-19): no power cycle in the normal open. After dv is loaded the core writes
 # its GUID into the FW3226 / FW323 (PCI config 70/74, write-once per power-up) and reads it back; only
 # on a mismatch: POWER cycle + reload + check again (500/510/700/710), or refused with "replug" (Deluxe).
+# The GUID is published in the vendor driver's order (halves swapped vs IEEE): a box that ran the
+# vendor driver since power-up holds our value, so `open` there is "ours", 0 power cycles.
 # Every dv load logs "bringup: GUID check: want .. held .." and "bringup: GUID check <result>".
 #
 # Reads and plays tape; writes files under ./round13-app/. Never writes any EEPROM (the core refuses
@@ -147,11 +150,12 @@ step_unplugfw() {
 }
 
 step_guidheld() {
-  echo "Set-up: since its last power-up the unit's FW3226 / FW323 must hold another GUID in PCI config 70/74."
-  echo "  Way 1: plug the unit into the Windows PC with Pinnacle's driver, let it come up (the vendor driver"
-  echo "         writes the GUID halves swapped), then move the USB cable to this host WITHOUT cutting its power"
-  echo "         (a powered hub between them; the 500/510 are bus-powered: this needs the hub)."
-  echo "  Way 2 (guess, untested): MarvinFpgaTool fw-fpga-load dv + 'pci cfgwr 70 12345678' and 'cfgwr 74 9abcdef0'."
+  echo "Set-up: since its last power-up the unit's FW3226 / FW323 must hold a FOREIGN GUID in PCI config 70/74"
+  echo "  (not the vendor driver's value: that is ours and passes without a power cycle; that case is the"
+  echo "  plain 'open' step run after a vendor-driver power-up)."
+  echo "  Way 1: MarvinFpgaTool fw-fpga-load dv + 'pci cfgwr 70 12345678' and 'cfgwr 74 9abcdef0' (guess, untested)."
+  echo "  Way 2 (Deluxe): plug it in with the vendor firmware and a vendor driver that publishes the shared"
+  echo "         constant GUID ffff0101 0909a4a4, then move the USB cable here WITHOUT cutting its power."
   echo "Press Enter when done."
   read -r _
   run guidheld -i dv --where
@@ -175,23 +179,46 @@ step_guidheld() {
 # Each run uses its own settings file ([USB] dv_transfer_bytes, dv_queued_ms) through HOME (macOS) /
 # XDG_CONFIG_HOME (Linux), so the user's settings are not touched.
 step_usbab() {
+  # Per size: (1) AV/C round trips with no DV flowing (SPECIFIC INQUIRY of the play modes: the deck is
+  # stopped, so only event records move; the dv image ends each USB read with a zero-length packet
+  # 0.55-1.1 ms after the stream goes idle, dv-image.md section 15), then (2) a 60 s capture with PLAY.
+  # The core's default is 4 KiB; 512 B is the fallback setting; 16 KiB the upper end.
   local size
   for size in 512 4096 16384; do
     local h="$OUT/usbab-home-$size"
     mkdir -p "$h/Library/Application Support/PinnacleOSS" "$h/xdg/pinnacle-oss"
     printf '[USB]\ndv_transfer_bytes=%s\ndv_queued_ms=500\n' "$size" \
       | tee "$h/Library/Application Support/PinnacleOSS/settings.ini" > "$h/xdg/pinnacle-oss/settings.ini"
-    rm -f "$OUT/usbab-$size".*
+    rm -f "$OUT/usbab-$size".* "$OUT/usbab-idle-$size".*
+    echo "== usbab $size B, deck stopped: AV/C round trips with no DV flowing"
+    HOME="$h" XDG_CONFIG_HOME="$h/xdg" run "usbab-idle-$size" -i dv --list-play-modes || fail=1
+    need "usbab-idle-$size" "USB queue for dv: .* x $size B" "the policy took $size B (settings override)"
+    avc_rtt "usbab-idle-$size"
     echo "== usbab $size B: rewind the tape to the same start point, then press Enter"
     read -r _
     HOME="$h" XDG_CONFIG_HOME="$h/xdg" run "usbab-$size" -i dv --play --capture "$OUT/usbab-$size" \
       --wait-any captured=00:01:00,nosignal=00:00:20 --stop || fail=1
     need "usbab-$size" "USB queue for dv: .* x $size B" "the policy took $size B (settings override)"
     capture_check "usbab-$size"
+    avc_rtt "usbab-$size"
     grep -E "dvlink: USB reads|FCP write response" "$OUT/usbab-$size.log" | tail -3
   done
-  echo "   record per size: frames, dropped, 'longest with none queued' (both endpoints), the FCP response max ms,"
-  echo "   CPU of the process (Activity Monitor / top -pid) while capturing. Pass for the default: 512 B clean."
+  echo "   record per size: AV/C round trip max (idle and capture), FCP write response max ms, frames, dropped,"
+  echo "   'longest with none queued' (both endpoints), reads ended early by a zero-length packet (dvlink"
+  echo "   summary), CPU of the process (Activity Monitor / top -pid) while capturing."
+  echo "   Pass: every size clean; 4 KiB / 16 KiB idle AV/C round trips within ~5 ms of the 512 B ones (the"
+  echo "   ZLP adds at most ~2.1 ms: 1 ms pad + 0.55-1.1 ms idle); no AV/C timeout; the capture's frames and"
+  echo "   drops equal to 512 B's."
+}
+
+avc_rtt() {  # log: the AV/C round trips (p1394, one line per final response) and their maximum
+  local log="$OUT/$1.log" n max
+  n=$(grep -c "p1394: AV/C response" "$log" 2>/dev/null || true)
+  max=$(grep -o "p1394: AV/C response .* in [0-9]* ms" "$log" 2>/dev/null | sed 's/.* in \([0-9]*\) ms/\1/' | sort -n | tail -1)
+  if [ "${n:-0}" -gt 0 ]; then echo "   AV/C round trips: $n, max ${max} ms"
+  else echo "   FAIL: no AV/C response in $log"; fail=1; fi
+  grep -q "no response" "$log" && { echo "   FAIL: an AV/C command timed out ($log)"; fail=1; }
+  return 0
 }
 
 step_analog() {

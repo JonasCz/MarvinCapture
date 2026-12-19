@@ -28,11 +28,24 @@
  *   - the OUT records: pin_itrec (packets, the underrun template, chunks alternating EP 0x02 / 0x06);
  *   - the IT engine control: p1394_tunnel_dvout_it_off / _setup, p1394_tunnel_it_start / _stop / _status.
  *
- * Threads: the main thread runs the session (packets, AV/C, register polls); one writer thread owns the
- * bulk OUT transfers (EP 0x02 / 0x06) and handles libusb events. They share only the chunk queue (mutex
- * + condition). Back-pressure: the FPGA reads OUT data only as its ring frees (one packet per bus cycle),
- * the FX2 then NAKs, the transfers stay pending, the queue fills and the main thread waits in
- * the chunk callback: that paces the session loop at the stream rate. */
+ * Threads (pout_runner.h):
+ *   - the main thread serves the link: pout_tun_link_pump every ~1 ms (the I2C event drain, AV/C
+ *     answers, plug locks), so a controller's FCP command is read within a few ms whatever the stream
+ *     does (the AV/C deadline is 100 ms);
+ *   - the producer thread runs the session: deck steps, tape reads, packetizing, the OUT records
+ *     (pin_itrec), the IT reset / start / stop and the per-second register polls;
+ *   - the writer thread owns the bulk OUT transfers (EP 0x02 / 0x06) and handles libusb events; it
+ *     shares only the chunk queue (x->mu + x->cv) with the producer.
+ * Back-pressure: the FPGA reads OUT data only as its ring frees (one packet per bus cycle), the FX2
+ * then NAKs, the transfers stay pending, the queue fills and the producer waits in the chunk callback:
+ * that paces the session at the stream rate. It waits without the link lock.
+ * Locks: the LINK lock (pout_runner_link_enter / _leave: fdo_link_enter here) around every use of the
+ * tunnel / I2C (pinnacle_1394_t, p1394_*, pout_tun_link_*, the fx2fw register reads and writes, the
+ * tunnel's counters) from either thread; the pump holds it per pump. The DECK lock (the session's
+ * cfg.deck_lock) around the deck: the AV/C callback (pump thread, inside the link lock) and the
+ * producer's hooks that look at the deck. Order: link, then deck. x->fatal / x->discard and the IT
+ * state (armed, started, run counters) belong to the producer; the pump thread reports a failure
+ * through pout_runner_pump_failed, which the producer's failed hook turns into fdo_fatal. */
 
 #include "marvin_fpga_dvout.h"
 
@@ -51,6 +64,7 @@
 #include "pout_cip.h"
 #include "pout_deck.h"
 #include "pout_out.h"
+#include "pout_runner.h"
 #include "pout_script.h"
 #include "pout_session.h"
 #include "pout_tape.h"
@@ -82,6 +96,10 @@
 #define FDO_DRAIN_MS       3000u   /* stop: wait this long for the queued OUT data to go out */
 #define FDO_RING_MS        500u    /* stop: then this long for the ring to empty */
 #define FDO_IT_CTX         0u      /* the OHCI IT context used */
+#define FDO_FCP_BATCH      5u      /* --fcp-batch: queue-port entries per I2C write (our firmware: 61 bytes) */
+#define FDO_NO_WB_MS       500u    /* no IT status writeback this long after the start: see fdo_check_no_status */
+#define FDO_REG_EV_FILL    0x9d    /* event drain: committed bytes waiting (saturated at 255) */
+#define FDO_REG_PCI_STATUS 0x3c    /* 3c-3f: 3c fault / arbiter, 3d target retries, 3e writes, 3f reads */
 
 /* ------------------------------------------------------------------ small helpers */
 
@@ -136,6 +154,8 @@ int fw_dv_out_parse(int argc, char **argv, fw_dv_out_opts_t *o)
             o->no_cycle_match = 1;
         } else if (!strcmp(a, "--dev-image")) {
             o->dev_image = 1;
+        } else if (!strcmp(a, "--fcp-batch")) {
+            o->fcp_batch = 1;
         } else if (!strcmp(a, "--secs") || !strcmp(a, "--channel") || !strcmp(a, "--speed") ||
                    !strcmp(a, "--stall-ms") || !strcmp(a, "--image")) {
             if (!v) {
@@ -187,7 +207,7 @@ int fw_dv_out_parse(int argc, char **argv, fw_dv_out_opts_t *o)
     }
     if (!o->nfiles) {
         fprintf(stderr, "error: fw-dv-out FILE... [--secs N] [--play] [--channel N] [--speed s100|s200|s400] "
-                        "[--stall-ms N] [--zero-len] [--no-debt] [--no-cycle-match] [--image PATH]\n");
+                        "[--stall-ms N] [--zero-len] [--no-debt] [--no-cycle-match] [--fcp-batch] [--image PATH]\n");
         return 1;
     }
     return 0;
@@ -251,6 +271,9 @@ typedef struct {
     unsigned wb_bad_max;
     int cycle_match;
     uint32_t s;
+    uint64_t t_start;            /* ms, the context started (0: not yet) */
+    uint64_t under_seen;         /* underruns at the previous per-second check */
+    int wb_bad_said;             /* bad writebacks reported so far */
 } fdo_run_t;
 
 struct fdo {
@@ -262,6 +285,7 @@ struct fdo {
     pout_tape_t *tape;
     pout_script_t sc;
     pout_session_t *sess;
+    pout_runner_t *rn;           /* the producer thread + the link pump; its locks */
     pout_avc_t avc;
     pout_out_t out;
     int mixed;
@@ -319,6 +343,7 @@ struct fdo {
     uint32_t ctl;
     pin_itrec_status_t st;
     int have_st;
+    int no_status;               /* the FW3226 writes no IT status (fdo_check_no_status) */
 
     /* failures */
     int fatal;
@@ -338,6 +363,32 @@ static void fdo_fatal(fdo_t *x, const char *msg)
 static int fdo_stopped(const fdo_t *x)
 {
     return x->h->stop && *x->h->stop;
+}
+
+/* The link lock (see Threads above): every tunnel / I2C use from either thread. Not recursive. Before
+ * the runner exists (set-up) and after it is gone there is only one thread: no-ops. */
+static void fdo_link_enter(fdo_t *x)
+{
+    if (x->rn)
+        pout_runner_link_enter(x->rn);
+}
+
+static void fdo_link_leave(fdo_t *x)
+{
+    if (x->rn)
+        pout_runner_link_leave(x->rn);
+}
+
+static void fdo_deck_enter(fdo_t *x)
+{
+    if (x->rn)
+        pout_runner_deck_enter(x->rn);
+}
+
+static void fdo_deck_leave(fdo_t *x)
+{
+    if (x->rn)
+        pout_runner_deck_leave(x->rn);
 }
 
 /* ------------------------------------------------------------------ the writer thread */
@@ -479,7 +530,10 @@ static int fdo_poll(fdo_t *x)
     uint32_t ctl = 0;
     uint8_t regs[P1394_DVOUT_IT_REGS];
     pin_itrec_status_t st;
-    if (p1394_tunnel_it_status(&x->l, &ctl, regs) != 0 || pin_itrec_status_decode(&st, regs, sizeof(regs)) != 0)
+    fdo_link_enter(x);
+    int rc = p1394_tunnel_it_status(&x->l, &ctl, regs);
+    fdo_link_leave(x);
+    if (rc != 0 || pin_itrec_status_decode(&st, regs, sizeof(regs)) != 0)
         return -1;
     x->ctl = ctl;
     x->st = st;
@@ -489,45 +543,97 @@ static int fdo_poll(fdo_t *x)
     r->empties = pin_itrec_extend16(r->empties, st.host_empties);
     r->under = pin_itrec_extend16(r->under, st.underruns);
     r->skipped = pin_itrec_extend8(r->skipped, (uint8_t)st.skipped);
-    if (st.pending_packets || st.ring_free_quadlets < PIN_ITREC_RING_BYTES / 4)
+    if (st.pending || st.ring_free_quadlets < PIN_ITREC_RING_BYTES / 4)
         r->under_live = r->under;
     if (st.first_wb && !r->first_wb)
         r->first_wb = st.first_wb;
     if (st.wb_errors > r->wb_bad_max)
         r->wb_bad_max = st.wb_errors;
+    if (r->wb_bad_max > (unsigned)r->wb_bad_said) {
+        /* the HDL frees ring space only on writebacks with event ack_complete (0x11) */
+        printf("fw-dv-out: IT status writebacks with event != ack_complete: %u (not freed; reg 71)\n", r->wb_bad_max);
+        r->wb_bad_said = (int)r->wb_bad_max;
+    }
     fdo_fold_errors(x, &st);
     return 0;
 }
 
+/* Open question 3 of the phase 3 doc: the HDL frees ring space only on the FW3226's IT status
+ * writebacks. If the chip writes none, the ring fills (66-67 = 0) with blocks assigned (68-69 > 0),
+ * every later block is an underrun (6c-6d rising), the free pointer (65 b7:4) never moves and no
+ * first data writeback comes (78 b0 = 0). Checked once a second after the context ran FDO_NO_WB_MS;
+ * fatal (the run stops, non-zero exit). */
+static void fdo_check_no_status(fdo_t *x)
+{
+    fdo_run_t *r = &x->run;
+    const pin_itrec_status_t *st = &x->st;
+    int rising = r->under > r->under_seen;
+    r->under_seen = r->under;
+    if (!x->started || !r->t_start || fdo_ms() - r->t_start < FDO_NO_WB_MS || x->no_status)
+        return;
+    if (r->first_wb || st->first_wb || st->next_free != 0 || !r->data || !rising ||
+        st->ring_free_quadlets >= PIN_ITREC_PACKET / 4)
+        return;
+    x->no_status = 1;
+    printf("fw-dv-out: ring free %u q (66-67), data blocks %llu (68-69), underruns %llu and rising (6c-6d), free "
+           "pointer %u (65 b7:4), no first data writeback (78 b0 = 0), blocks in flight %u (81, saturates at 31), %llu ms after the start\n",
+           st->ring_free_quadlets, (unsigned long long)r->data, (unsigned long long)r->under, st->next_free,
+           st->in_flight, (unsigned long long)(fdo_ms() - r->t_start));
+    fdo_fatal(x, "the FW3226 writes no IT status: see phase3 doc open question 3");
+}
+
 static void fdo_status_line(fdo_t *x)
 {
+    /* the link side (whether IT runs or not), under the link lock: the AV/C latency, the event drain's
+     * fill (9d) and the PCI target retries (3d: the 512-byte event FIFO full with event hold on,
+     * 55 = 03, which may stall IT) */
+    pout_tun_link_stats_t ls;
+    uint8_t ev = 0, pst[4] = { 0 };
+    fdo_link_enter(x);
+    pout_tun_link_stats(x->k, &ls);
+    int tx = pout_tun_link_tx(x->k, NULL, NULL);
+    int ev_ok = fdo_rd(x->c, FDO_REG_EV_FILL, &ev, 1) == 0;
+    int pst_ok = fdo_rd(x->c, FDO_REG_PCI_STATUS, pst, 4) == 0;
+    unsigned long d_bytes = x->s.drain_bytes, d_rec = x->s.drain_records, d_gaps = x->s.drain_gaps;
+    fdo_link_leave(x);
+    char evs[16] = "??", trs[16] = "??", lat[160];
+    if (ev_ok)
+        snprintf(evs, sizeof(evs), "%u", ev);
+    if (pst_ok)
+        snprintf(trs, sizeof(trs), "%u", pst[1]);
+    snprintf(lat, sizeof(lat), "AV/C %lu (last %u, max %u, avg %llu ms; wr max %u ms; over budget %lu)",
+             ls.fcp_commands, ls.lat_last_ms, ls.lat_max_ms,
+             ls.lat_count ? (unsigned long long)(ls.lat_sum_ms / ls.lat_count) : 0ull, ls.wr_max_ms,
+             ls.lat_over_budget);
     if (!x->armed) {
-        printf("fw-dv-out: IT off (%s)\n", x->k && pout_tun_link_tx(x->k, NULL, NULL) ? "connecting"
-               : "no connection on oPCR[0]");
+        printf("fw-dv-out: IT off (%s) | drain %lu B %lu rec %lu gaps, ev %s, target retries %s | %s\n",
+               tx ? "connecting" : "no connection on oPCR[0]", d_bytes, d_rec, d_gaps, evs, trs, lat);
         return;
     }
     if (fdo_poll(x) != 0) {
-        printf("fw-dv-out: IT status read FAILED\n");
+        printf("fw-dv-out: IT status read FAILED | ev %s, target retries %s | %s\n", evs, trs, lat);
         return;
     }
+    fdo_check_no_status(x);
     const pin_itrec_status_t *st = &x->st;
     const fdo_run_t *r = &x->run;
-    pout_tun_link_stats_t ls;
-    pout_tun_link_stats(x->k, &ls);
     char first[64] = "none yet";
     if (r->first_wb)
         snprintf(first, sizeof(first), "cycle %u.%04u%s", pin_itrec_wb_sec3(r->first_wb),
                  pin_itrec_wb_cycle(r->first_wb),
                  !r->cycle_match ? "" : pin_itrec_wb_is_cycle(r->first_wb, r->s) ? " = S" : " != S");
+    pthread_mutex_lock(&x->mu);
     uint64_t sent = x->sent[0] + x->sent[1];
-    printf("fw-dv-out: IT data %llu, host empties %llu, underruns %llu, debt %u, skipped %llu, wb %u (bad %u), first "
-           "%s (S %u.%04u), ring free %u q, pending %u | host %llu data pk, %llu empty pk, %llu KB, stalls %lu | "
-           "drain %lu B %lu rec %lu gaps | AV/C %lu (last %u ms, max %u ms) | ctx %08x%s%s%s ev %02x%s%s\n",
+    unsigned long stalls = x->stalls;
+    pthread_mutex_unlock(&x->mu);
+    printf("fw-dv-out: IT data %llu, host empties %llu, underruns %llu, debt %u, skipped %llu, blocks asg %u free %u "
+           "(bad wb %u, odd %u), first %s (S %u.%04u), ring free %u q, in flight %u | host %llu data pk, %llu empty pk, %llu KB, stalls %lu | "
+           "drain %lu B %lu rec %lu gaps, ev %s, target retries %s | %s | ctx %08x%s%s%s evcode %02x%s%s\n",
            (unsigned long long)r->data, (unsigned long long)r->empties, (unsigned long long)r->under, st->debt,
-           (unsigned long long)r->skipped, st->writebacks, st->wb_errors, first, (r->s / 8000u) & 7u, r->s % 8000u,
-           st->ring_free_quadlets, st->pending_packets, (unsigned long long)x->w.data_packets,
-           (unsigned long long)x->w.empty_packets, (unsigned long long)(sent / 1024u), x->stalls, x->s.drain_bytes,
-           x->s.drain_records, x->s.drain_gaps, ls.fcp_commands, ls.lat_last_ms, ls.lat_max_ms, x->ctl,
+           (unsigned long long)r->skipped, st->next_assign, st->next_free, st->wb_errors, st->odd_fetches, first,
+           (r->s / 8000u) & 7u, r->s % 8000u, st->ring_free_quadlets, st->in_flight, (unsigned long long)x->w.data_packets,
+           (unsigned long long)x->w.empty_packets, (unsigned long long)(sent / 1024u), stalls, d_bytes, d_rec, d_gaps,
+           evs, trs, lat, x->ctl,
            (x->ctl & P1394_IT_CTX_RUN) ? " run" : "", (x->ctl & P1394_IT_CTX_ACTIVE) ? " active" : "",
            (x->ctl & P1394_IT_CTX_DEAD) ? " DEAD" : "", P1394_IT_CTX_EVENT(x->ctl),
            st->framing_error ? " FRAMING" : "", st->block_overrun ? " OVERRUN" : "");
@@ -537,20 +643,13 @@ static void fdo_status_line(fdo_t *x)
 
 /* ------------------------------------------------------------------ IT reset / start / stop */
 
-/* Section 10 step 2: 60 = 00, alt 2 again (FIFORESET: stale OUT packets gone), 61-63, 60 = on. */
+/* Section 10 step 2: 60 = 00, alt 2 again (FIFORESET: stale OUT packets gone), 61-63, 60 = on.
+ * Register 60 (and its b4, IT writebacks forwarded as events) must only change with the IT context
+ * stopped: this is the only place the tool writes it apart from the stop sequence
+ * (p1394_tunnel_it_stop: ContextControlClear run, wait !active, then 60 = 00) and the tear-down
+ * (fdo_link_down, also only with the context stopped). Refused while the context runs. */
 static int fdo_it_reset(fdo_t *x, unsigned ch, unsigned sp)
 {
-    if (p1394_tunnel_dvout_it_off(&x->l) != 0) {
-        fdo_fatal(x, "IT reset (60 = 00) failed");
-        return -1;
-    }
-    int rc = libusb_set_interface_alt_setting(x->h->dev->handle, PINNACLE_INTERFACE_NUM, 2);
-    if (rc) {
-        char m[96];
-        snprintf(m, sizeof(m), "SET_INTERFACE 2 after the IT reset: %s", libusb_error_name(rc));
-        fdo_fatal(x, m);
-        return -1;
-    }
     p1394_tunnel_dvout_it_cfg_t c;
     p1394_tunnel_dvout_it_cfg_default(&c);
     c.control = (uint8_t)(P1394_DVOUT_IT_ON | (x->o->no_debt ? 0 : P1394_DVOUT_IT_REPAY) |
@@ -559,8 +658,25 @@ static int fdo_it_reset(fdo_t *x, unsigned ch, unsigned sp)
     c.channel = ch;
     c.tag = 1;
     c.speed = sp;
-    if (p1394_tunnel_dvout_it_setup(&x->l, &c) != 0) {
-        fdo_fatal(x, "IT set-up (registers 60-63) failed");
+    const char *fail = NULL;
+    char m[96];
+    fdo_link_enter(x);
+    if (x->t.it_running) {
+        fail = "internal: IT reset (register 60) refused: the IT context still runs";
+    } else if (p1394_tunnel_dvout_it_off(&x->l) != 0) {
+        fail = "IT reset (60 = 00) failed";
+    } else {
+        int rc = libusb_set_interface_alt_setting(x->h->dev->handle, PINNACLE_INTERFACE_NUM, 2);
+        if (rc) {
+            snprintf(m, sizeof(m), "SET_INTERFACE 2 after the IT reset: %s", libusb_error_name(rc));
+            fail = m;
+        } else if (p1394_tunnel_dvout_it_setup(&x->l, &c) != 0) {
+            fail = "IT set-up (registers 60-63) failed";
+        }
+    }
+    fdo_link_leave(x);
+    if (fail) {
+        fdo_fatal(x, fail);
         return -1;
     }
     pin_itrec_reset(&x->w);
@@ -590,20 +706,26 @@ static void fdo_try_start(fdo_t *x)
     x->start_tried = 1;
     int32_t cm = x->o->no_cycle_match ? -1 : (int32_t)x->s_cycle;
     uint32_t before = 0, after = 0;
+    fdo_link_enter(x);
     p1394_tunnel_cycle_timer(&x->l, NULL, &before);
     int r = p1394_tunnel_it_start(&x->l, FDO_IT_CTX, cm);
     p1394_tunnel_cycle_timer(&x->l, NULL, &after);
+    uint32_t ctl_read = x->t.it_ctl_read;
+    char stepm[80];
+    snprintf(stepm, sizeof(stepm), "%s", x->l.step ? x->l.step : "");
+    fdo_link_leave(x);
     x->it_starts++;
     pthread_mutex_lock(&x->mu);
     unsigned qd = x->qn[0] + x->qn[1], inf = x->inflight;
     pthread_mutex_unlock(&x->mu);
     printf("fw-dv-out: step 4: prefill in (%u transfers in flight, %u chunks queued, %llu packets written); IT context "
            "%u start %s: ContextControl %08x, cycle timer %u.%04u -> %u.%04u, S %s%u.%04u\n", inf, qd,
-           (unsigned long long)x->w.packets, FDO_IT_CTX, r == 0 ? "ok" : r == 1 ? "LATE" : "FAILED", x->t.it_ctl_read,
+           (unsigned long long)x->w.packets, FDO_IT_CTX, r == 0 ? "ok" : r == 1 ? "LATE" : "FAILED", ctl_read,
            before / 8000u, before % 8000u, after / 8000u, after % 8000u, cm < 0 ? "(no cycle match) " : "",
            x->s_cycle / 8000u, x->s_cycle % 8000u);
     if (r == 0) {
         x->started = 1;
+        x->run.t_start = fdo_ms();
         if (!x->t_first_play)
             x->t_first_play = fdo_ms();
         return;
@@ -620,8 +742,7 @@ static void fdo_try_start(fdo_t *x)
         return;
     }
     char m[120];
-    snprintf(m, sizeof(m), "IT start failed (%s, ContextControl %08x)", x->l.step ? x->l.step : "",
-             x->t.it_ctl_read);
+    snprintf(m, sizeof(m), "IT start failed (%s, ContextControl %08x)", stepm, ctl_read);
     fdo_fatal(x, m);
 }
 
@@ -648,13 +769,15 @@ static void fdo_it_stop(fdo_t *x, int drain)
                 printf("fw-dv-out: stop: queued OUT data did not go out within %u ms\n", FDO_DRAIN_MS);
             t0 = fdo_ms();
             while (fdo_ms() - t0 < FDO_RING_MS && fdo_poll(x) == 0 &&
-                   (x->st.pending_packets || x->st.ring_free_quadlets < PIN_ITREC_RING_BYTES / 4))
+                   (x->st.pending || x->st.ring_free_quadlets < PIN_ITREC_RING_BYTES / 4))
                 fdo_sleep_ms(5);
         }
     }
     /* the last counters before 60 = 00 clears them */
     int have = fdo_poll(x) == 0;
-    int sr = p1394_tunnel_it_stop(&x->l);
+    fdo_link_enter(x);
+    int sr = p1394_tunnel_it_stop(&x->l);   /* run cleared, !active, then 60 = 00 */
+    fdo_link_leave(x);
     fdo_cancel_out(x);
     fdo_run_t *r = &x->run;
     printf("fw-dv-out: step 6: IT stop %s (context stopped, 60 = 00)%s; run: data %llu, host empties %llu, underruns "
@@ -791,6 +914,9 @@ static int out_format(pout_out_t *o, const pout_frame_fmt_t *fmt)
 
 /* ------------------------------------------------------------------ session hooks */
 
+/* pout_tun_link's AV/C callback: on the pump thread, inside the link lock (x->avc and x->controller are
+ * link-lock state); the deck under the deck lock. Before the session has set its deck up nothing is
+ * answered (the controller retries). */
 static int fdo_avc(void *user, uint16_t src, const uint8_t *cmd, unsigned len, uint8_t *resp, unsigned cap)
 {
     fdo_t *x = user;
@@ -798,7 +924,12 @@ static int fdo_avc(void *user, uint16_t src, const uint8_t *cmd, unsigned len, u
     if (!x->sess)
         return 0;
     x->avc_seen++;
-    return pout_avc_handle(&x->avc, pout_session_deck(x->sess), pout_session_time(x->sess), cmd, len, resp, cap);
+    int n = 0;
+    fdo_deck_enter(x);
+    if (pout_session_deck_ready(x->sess))
+        n = pout_avc_handle(&x->avc, pout_session_deck(x->sess), pout_session_time(x->sess), cmd, len, resp, cap);
+    fdo_deck_leave(x);
+    return n;
 }
 
 static void fdo_plug(void *user, int tx_on, unsigned channel, unsigned speed)
@@ -822,12 +953,15 @@ static int hk_interrupted(void *u)
         return 1;
     }
     if (x->sess) {
+        fdo_deck_enter(x);
         double now = pout_session_time(x->sess);
         pout_deck_t *d = pout_session_deck(x->sess);
         pout_deck_mode_t m = pout_deck_state(d, now);
+        int ended = m == POUT_DECK_STOP && pout_deck_position(d, now) >= pout_tape_frames(x->tape) - 1;
+        fdo_deck_leave(x);
         if (m == POUT_DECK_PLAY)
             x->played = 1;
-        else if (x->played && m == POUT_DECK_STOP && pout_deck_position(d, now) >= pout_tape_frames(x->tape) - 1) {
+        else if (x->played && ended) {
             x->end_reason = "the files ended";
             return 1;
         }
@@ -838,6 +972,9 @@ static int hk_interrupted(void *u)
 static int hk_failed(void *u, char *msg, size_t cap)
 {
     fdo_t *x = u;
+    char why[200];
+    if (!x->fatal && x->rn && pout_runner_pump_failed(x->rn, why, sizeof(why)))
+        fdo_fatal(x, why);
     if (!x->fatal)
         return 0;
     snprintf(msg, cap, "%s", x->fatal_msg);
@@ -849,18 +986,23 @@ static int hk_tx_wanted(void *u)
     fdo_t *x = u;
     if (x->fatal)
         return 0;
+    fdo_link_enter(x);
     unsigned br = pout_tun_link_bus_resets(x->k);
+    fdo_link_leave(x);
     if (br != x->resets_seen) {
         x->resets_seen = br;
         printf("fw-dv-out: bus reset (%u so far): the IT context stopped, the plugs are cleared\n", br);
         if (x->armed) {
             x->discard = 1;
-            fdo_it_stop(x, 0);
+            fdo_it_stop(x, 0);            /* takes the link lock itself; waits for the transfers without it */
         }
-        if (pout_tun_link_rescan(x->k) != 0)
+        fdo_link_enter(x);
+        int scan = pout_tun_link_rescan(x->k);
+        int r = x->local_ch >= 0 ? pout_tun_link_local_connect(x->k, (unsigned)x->local_ch, 1) : 0;
+        fdo_link_leave(x);
+        if (scan != 0)
             printf("fw-dv-out: topology read after the reset FAILED\n");
         if (x->local_ch >= 0) {
-            int r = pout_tun_link_local_connect(x->k, (unsigned)x->local_ch, 1);
             printf("fw-dv-out: local broadcast connection on channel %d again: %s\n", x->local_ch,
                    r < 0 ? "FAILED" : "ok");
             if (r < 0)
@@ -872,7 +1014,10 @@ static int hk_tx_wanted(void *u)
         x->restart_pending = 0;
         return 0;   /* the session stops the output now and starts it again on the next round */
     }
-    return pout_tun_link_tx(x->k, NULL, NULL);
+    fdo_link_enter(x);
+    int tx = pout_tun_link_tx(x->k, NULL, NULL);
+    fdo_link_leave(x);
+    return tx;
 }
 
 static void hk_tx_changed(void *u, int on, pout_cip_t *cip)
@@ -883,11 +1028,17 @@ static void hk_tx_changed(void *u, int on, pout_cip_t *cip)
         return;
     }
     unsigned ch = 63, sp = x->o->speed;
+    fdo_link_enter(x);
     pout_tun_link_tx(x->k, &ch, &sp);
+    fdo_link_leave(x);
     if (fdo_it_reset(x, ch, sp) != 0)
         return;
     uint32_t now = 0;
-    if (p1394_tunnel_cycle_timer(&x->l, NULL, &now) != 0) {
+    fdo_link_enter(x);
+    int ct = p1394_tunnel_cycle_timer(&x->l, NULL, &now);
+    unsigned node = x->l.local_node & 0x3fu;
+    fdo_link_leave(x);
+    if (ct != 0) {
         fdo_fatal(x, "cycle timer read failed");
         return;
     }
@@ -897,32 +1048,46 @@ static void hk_tx_changed(void *u, int on, pout_cip_t *cip)
     x->s_cycle = (now + lead) % POUT_CIP_CYCLES_WRAP;
     x->run.cycle_match = !x->o->no_cycle_match;
     x->run.s = x->s_cycle;
-    pout_cip_set_sid(cip, x->l.local_node & 0x3fu);
+    pout_cip_set_sid(cip, node);
     pout_cip_set_cycle(cip, x->s_cycle);
     printf("fw-dv-out: transmitting on channel %u at %s, SID %u; cycle timer %u.%04u, S = %u.%04u (+%u cycles)\n", ch,
-           fdo_speed_name(sp), x->l.local_node & 0x3fu, now / 8000u, now % 8000u, x->s_cycle / 8000u,
+           fdo_speed_name(sp), node, now / 8000u, now % 8000u, x->s_cycle / 8000u,
            x->s_cycle % 8000u, lead);
     if (x->o->play && !x->deck_play_sent && x->sess) {
         x->deck_play_sent = 1;
+        fdo_deck_enter(x);
         int r = pout_deck_play(pout_session_deck(x->sess), pout_session_time(x->sess));
+        fdo_deck_leave(x);
         printf("fw-dv-out: --play: the virtual deck's PLAY %s\n", r ? "REFUSED" : "issued");
     }
 }
 
+/* The producer between periods: while transmitting the OUT back-pressure paces it (return at once);
+ * otherwise wait for the period's deadline. The link is served by the pump thread meanwhile. */
 static void hk_between(void *u, double deadline, int tx)
 {
     fdo_t *x = u;
-    /* paced by the OUT back-pressure while transmitting; otherwise serve the bus until the deadline */
-    do {
-        if (pout_tun_link_pump(x->k, tx ? 0 : 10) < 0) {
-            fdo_fatal(x, "the 1394 transport failed (tunnel / I2C)");
-            return;
-        }
-        if (x->t.layer_off) {
-            fdo_fatal(x, "the image's PCI layer went off (register 41: keep-alive or fault)");
-            return;
-        }
-    } while (!tx && x->sess && pout_session_time(x->sess) < deadline && !fdo_stopped(x));
+    if (tx || !x->sess)
+        return;
+    double left = deadline - pout_session_time(x->sess);
+    if (left > 0.1)
+        left = 0.1;
+    pout_sleep_seconds(left);
+}
+
+/* The pump thread (pout_runner), link lock held: the drain, the AV/C answers, plug locks, bus resets. */
+static int fdo_pump(void *u, unsigned timeout_ms, char *why, size_t cap)
+{
+    fdo_t *x = u;
+    if (pout_tun_link_pump(x->k, timeout_ms) < 0) {
+        snprintf(why, cap, "the 1394 transport failed (tunnel / I2C)");
+        return -1;
+    }
+    if (x->t.layer_off) {
+        snprintf(why, cap, "the image's PCI layer went off (register 41: keep-alive or fault)");
+        return -1;
+    }
+    return 0;
 }
 
 static pout_avc_media_t fdo_media(const pout_frame_fmt_t *f)
@@ -939,8 +1104,10 @@ static void hk_format_switch(void *u, int phase, const pout_frame_fmt_t *to, con
     (void)cip;
     if (phase != 1)
         return;   /* the context keeps running through the gap: the FPGA sends underrun packets meanwhile */
+    fdo_link_enter(x);   /* x->avc is used by the AV/C callback on the pump thread */
     pout_avc_set_media(&x->avc, fdo_media(to));
     pout_tun_link_set_packet_size(x->k, to->max_packet);
+    fdo_link_leave(x);
     printf("fw-dv-out: format switch: %s, packets up to %u bytes (new template next)\n",
            to->media == POUT_MEDIA_HDV ? "HDV" : "DV", to->max_packet);
 }
@@ -956,8 +1123,11 @@ static void hk_status(void *u, const char *line)
 static void hk_status_extra(void *u, char *buf, size_t cap)
 {
     fdo_t *x = u;
-    if (x->controller >= 0)
-        snprintf(buf, cap, "controller node %d", x->controller);
+    fdo_link_enter(x);
+    int controller = x->controller;
+    fdo_link_leave(x);
+    if (controller >= 0)
+        snprintf(buf, cap, "controller node %d", controller);
     else
         snprintf(buf, cap, "%s", x->local_ch >= 0 ? "local connection" : "no controller yet");
 }
@@ -1022,6 +1192,9 @@ static int fdo_link_up(fdo_t *x)
      * P1394_FX2FW_I2C_MAX_IO (60): keep a read within it */
     if (3u + x->s.drain_max > P1394_FX2FW_I2C_MAX_IO)
         x->s.drain_max = P1394_FX2FW_I2C_MAX_IO - 3u;
+    /* --fcp-batch (experiment for the hardware A/B): up to 5 queue-port entries per I2C write (our firmware
+     * takes at most 61 bytes per write); off by default */
+    x->s.batch_max = x->o->fcp_batch ? FDO_FCP_BATCH : 0;
     p1394_tunnel_config_t cfg;
     p1394_tunnel_config_default(&cfg);
     cfg.phy_disable_ports = 0;        /* as fw-1394 (round 4): no port disabled */
@@ -1033,8 +1206,8 @@ static int fdo_link_up(fdo_t *x)
     p1394_tunnel_i2c_drain_reset(&x->s);
     uint64_t t0 = fdo_ms();
     int rc = p1394_link_init(&x->l);
-    printf("fw-dv-out: step 2: link_init over the tunnel (ident 'DO', I2C event drain, AV/C unit directory) %s in %llu "
-           "ms (%s)\n", rc ? "FAILED" : "ok", (unsigned long long)(fdo_ms() - t0), x->l.step ? x->l.step : "");
+    printf("fw-dv-out: step 2: link_init over the tunnel (ident 'DO', I2C event drain, AV/C unit directory, FCP batch "
+           "%s) %s in %llu ms (%s)\n", x->s.batch_max ? "5 entries per I2C write" : "off", rc ? "FAILED" : "ok", (unsigned long long)(fdo_ms() - t0), x->l.step ? x->l.step : "");
     if (rc)
         return -1;
     x->link_up = 1;
@@ -1059,9 +1232,13 @@ static void fdo_link_down(fdo_t *x)
         x->link_up = 0;
     }
     fdo_wr(x->c, 0x3b, 0);                                     /* the layer off (also after a failed link_init) */
-    fdo_wr(x->c, PIN_ITREC_REG_CTRL, 0);                       /* IT off */
+    /* 60 only changes with the IT context stopped (fdo_it_reset): it was stopped by fdo_it_stop before */
+    int it_was_running = x->t.it_running;
+    if (!it_was_running)
+        fdo_wr(x->c, PIN_ITREC_REG_CTRL, 0);                   /* IT off */
     fdo_wr(x->c, PIN_FPKT_REG_CTRL, 0);                        /* streams / drain off */
-    printf("fw-dv-out: link off (linkEnable, LPS), PCI layer off (3b = 00), 60 = 00, 04 = 00\n");
+    printf("fw-dv-out: link off (linkEnable, LPS), PCI layer off (3b = 00), %s, 04 = 00\n",
+           it_was_running ? "60 NOT written (the IT context was not stopped)" : "60 = 00");
 }
 
 static int fdo_writer_start(fdo_t *x)
@@ -1170,6 +1347,7 @@ int cmd_fw_dv_out(const fw_dv_out_host_t *h, const fw_dv_out_opts_t *o)
     lc.avc_user = x;
     lc.plug = fdo_plug;
     lc.plug_user = x;
+    lc.log_each = 1;    /* one INFO line per FCP command: arrival -> write response, -> FCP response */
     if (pout_tun_link_create(&x->k, &x->l, &lc) != 0) {
         code = FDO_EXIT_DEVICE;
         goto down;
@@ -1236,6 +1414,19 @@ int cmd_fw_dv_out(const fw_dv_out_host_t *h, const fw_dv_out_opts_t *o)
     cfg.hooks.format_switch = hk_format_switch;
     cfg.hooks.status = hk_status;
     cfg.hooks.status_extra = hk_status_extra;
+    /* two threads from here (see Threads at the top): the session on the producer, the pump here */
+    pout_runner_cfg_t rc;
+    memset(&rc, 0, sizeof(rc));
+    rc.pump = fdo_pump;
+    rc.user = x;
+    rc.pump_timeout_ms = 0;      /* one drain read per pump ... */
+    rc.pump_gap_us = 1000;       /* ... about every 1 ms plus the read, the link lock free in between */
+    if (pout_runner_create(&x->rn, &rc) != 0) {
+        printf("fw-dv-out: out of memory\n");
+        code = FDO_EXIT_DEVICE;
+        goto down;
+    }
+    cfg.deck_lock = pout_runner_deck_lock(x->rn);
     if (!(x->sess = pout_session_create(&cfg, err, sizeof(err)))) {
         printf("fw-dv-out: %s\n", err);
         code = FDO_EXIT_DEVICE;
@@ -1244,9 +1435,14 @@ int cmd_fw_dv_out(const fw_dv_out_host_t *h, const fw_dv_out_opts_t *o)
     if (o->play)
         printf("fw-dv-out: --play: PLAY as soon as the stream runs\n");
     err[0] = 0;
-    int sr = pout_session_run(x->sess, err, sizeof(err));
+    int sr = pout_runner_run(x->rn, x->sess, err, sizeof(err));
+    /* the producer has ended: one thread again */
     if (x->armed)
         fdo_it_stop(x, 0);
+    pout_runner_stats_t rs;
+    pout_runner_stats(x->rn, &rs);
+    printf("fw-dv-out: link pump: %lu pumps, longest interval %.1f ms, longest wait for the link lock %.1f ms\n",
+           rs.pumps, rs.max_interval_ms, rs.max_link_wait_ms);
     printf("fw-dv-out: session ended (%s)%s%s, %lu frames sent\n", x->end_reason ? x->end_reason
            : sr == POUT_EXIT_OK ? "done" : sr == POUT_EXIT_CANCELLED ? "signal" : "error", err[0] ? ": " : "", err,
            pout_session_frames_sent(x->sess));
@@ -1258,9 +1454,12 @@ down:
         pout_tun_link_stats_t ls;
         pout_tun_link_stats(x->k, &ls);
         printf("fw-dv-out: virtual deck: requests %lu (reads %lu, locks %lu, writes %lu), FCP commands %lu, AV/C "
-               "responses %lu, submit failures %lu, dropped %lu, AV/C latency last %u ms, max %u ms, over budget %lu\n",
-               ls.requests, ls.reads, ls.locks, ls.writes, ls.fcp_commands, ls.fcp_responses, ls.submit_failures,
-               ls.queue_dropped, ls.lat_last_ms, ls.lat_max_ms, ls.lat_over_budget);
+               "responses %lu, submit failures %lu, dropped %lu\n", ls.requests, ls.reads, ls.locks, ls.writes,
+               ls.fcp_commands, ls.fcp_responses, ls.submit_failures, ls.queue_dropped);
+        printf("fw-dv-out: AV/C latency (FCP command arrival -> its response acked): %lu answered, max %u ms, avg %llu "
+               "ms, last %u ms; write response max %u ms; over the budget %lu\n", ls.lat_count, ls.lat_max_ms,
+               ls.lat_count ? (unsigned long long)(ls.lat_sum_ms / ls.lat_count) : 0ull, ls.lat_last_ms, ls.wr_max_ms,
+               ls.lat_over_budget);
         if (x->local_ch >= 0)
             pout_tun_link_local_connect(x->k, (unsigned)x->local_ch, 0);
         pout_tun_link_destroy(x->k);
@@ -1269,6 +1468,8 @@ down:
     fdo_writer_end(x);
     printf("fw-dv-out: event drain: %lu reads, %lu bytes, %lu records, %lu pads, %lu gaps, %lu errors\n",
            x->s.drain_reads, x->s.drain_bytes, x->s.drain_records, x->s.drain_pads, x->s.drain_gaps, x->s.drain_errors);
+    printf("fw-dv-out: FCP batch (--fcp-batch): %s, %lu batched I2C writes, %lu entries in them\n",
+           x->s.batch_max ? "on (5 entries per I2C write)" : "off", x->s.batch_writes, x->s.batch_entries);
     fdo_link_down(x);
 
     /* summary and RESULT */
@@ -1301,6 +1502,7 @@ down:
             fdo_why(why, sizeof(why), x->runs_no_wb, "no data writeback");
             fdo_why(why, sizeof(why), under_bad, "underruns without --stall-ms");
             fdo_why(why, sizeof(why), x->tot.wb_bad_max, "writebacks with an event code other than ack_complete");
+            fdo_why(why, sizeof(why), x->no_status, "no IT status writebacks (phase3 doc open question 3)");
             if (o->stall_ms && !x->tot.under_live)
                 printf("fw-dv-out: note: --stall-ms %u caused no underrun (the queued transfers absorbed the pauses)\n",
                        o->stall_ms);
@@ -1315,6 +1517,8 @@ down:
 done:
     if (x->sess)
         pout_session_destroy(x->sess);
+    if (x->rn)
+        pout_runner_destroy(x->rn);
     if (x->w_ok)
         pin_itrec_free(&x->w);
     if (x->tape)

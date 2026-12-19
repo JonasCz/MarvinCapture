@@ -10,7 +10,8 @@
 //
 // SAFETY: driven pads, and nothing else (lint allow-list, pads.sh):
 //   - FD 144, 1-7: only while streams are enabled (register 04 b0) and the interlock allows.
-//   - 127 SLRD, 133 SLOE, 130 PKTEND: constant 0. 128 SLWR: pulses only while streams run.
+//   - 127 SLRD, 133 SLOE: constant 0. 128 SLWR: pulses only while streams run. 130 PKTEND: one
+//     pulse per endpoint after an idle period (ZLP, dv-image.md 15), only while streams run.
 //     131/132 FIFOADR: 00 or 10 (EP2/EP6), as every streaming image.
 //   - 143 SDA: open drain (I2C slave 0xf0). 142 SCL: input only, forever.
 //   - PCI, only while the layer is enabled (control b0 via tunnel op 3) and not switched off:
@@ -27,7 +28,7 @@ module dv #(
     parameter integer WD_CLKS    = 255,
     parameter integer IDLE_MIN   = 4,          // pci_arb (pciprobe: 2)
     parameter integer GNT_CLKS   = 65535,      // grant timeout (reply status 7)
-    parameter integer FLUSH      = 30000,      // 1 ms of IFCLK (30 MHz: IFCLK is the PCI clock)
+    parameter integer FLUSH      = 30000,      // 1 ms of IFCLK (30 MHz: IFCLK is the PCI clock); FLUSH_TICK = 0 only
     parameter integer I2C_TIMEOUT = 1500000,
     parameter integer HAS_TRACE  = 0,          // 1: the PCI trace (8 M4K, ~360 LEs; build.sh dbg)
     parameter integer HAS_TEST   = 0,          // 1: the common test source on stream 1 (~400 LEs)
@@ -35,7 +36,10 @@ module dv #(
     parameter integer EV_AW      = 9,
     parameter integer HAS_IR     = 1,          // phase 2: IR path (stream 1, region 3, descriptors)
     parameter integer IR_AW      = 12,         // stream 1 record FIFO: 2^IR_AW bytes (12: 4 KB, 8 M4K)
-    parameter integer LEAN       = 1           // dv_core LEAN: debug features out to make room (dv_core.v)
+    parameter integer LEAN       = 1,          // dv_core LEAN: debug features out to make room (dv_core.v)
+    parameter integer ZLP        = 1,          // zero-length packet after idle (dv-image.md 15; reg 55 b3 = off)
+    parameter integer FLUSH_TICK = 1,          // pad flush after 1-2 periods of uptime bit TICK_TB (not FLUSH)
+    parameter integer TICK_TB    = 13          // time base of both: uptime bit 13 (16384 IFCLK = 0.55 ms at 30 MHz)
 ) (
     input  wire        ifclk,                 // 16: FX2 IFCLK, also the FW3226 PCLK
     inout  wire [7:0]  fd,
@@ -61,7 +65,7 @@ module dv #(
     inout  wire        pci_gnt_n,
     inout  wire        pci_par
 );
-    localparam [7:0] HDL_REV = 8'h04;          // 2: PCI-safety review fixes (dv-image.md 7); 3: IR (phase 2); 4: IR resync (hunt), 9b
+    localparam [7:0] HDL_REV = 8'h05;          // 2: PCI-safety review fixes (dv-image.md 7); 3: IR (phase 2); 4: IR resync (hunt), 9b; 5: ZLP after idle
     localparam [31:0] TGT_BASE = 32'h0100_0000;
 
     // power-on reset: registers power up 0 (ALLOW_POWER_UP_DONT_CARE OFF), rst high for 16 IFCLK
@@ -74,7 +78,6 @@ module dv #(
 
     wire        sda_low;
     assign i2c_sda = sda_low ? 1'b0 : 1'bz;
-    assign pktend = 1'b0;
     wire [7:0]  fd_out; wire fd_oe;
     assign fd = fd_oe ? fd_out : 8'bz;
 
@@ -122,11 +125,11 @@ module dv #(
               .GNT_CLKS(GNT_CLKS), .FLUSH(FLUSH),
               .I2C_TIMEOUT(I2C_TIMEOUT), .HAS_TRACE(HAS_TRACE), .HAS_TEST(HAS_TEST), .Q_AW(Q_AW), .EV_AW(EV_AW),
               .TGT_BASE(TGT_BASE), .NX((HAS_IR != 0) ? 1 : 0), .X_STYPES(24'h1), .X_AWS(IR_AW), .IR_SINK(HAS_IR),
-              .LEAN(LEAN)) u_core (
+              .LEAN(LEAN), .ZLP(ZLP), .FLUSH_TICK(FLUSH_TICK), .TICK_TB(TICK_TB)) u_core (
         .clk(ifclk), .rst(rst),
         .flaga(flaga), .flagb(flagb), .flagc(flagc), .pad124(pci_inta_n),
         .fd_out(fd_out), .fd_oe(fd_oe), .slwr(slwr), .slrd(slrd), .sloe(sloe), .fifoadr(fifoadr),
-        .fx2_pa3(fx2_pa3), .i2c_scl(i2c_scl), .i2c_sda(i2c_sda), .sda_low(sda_low),
+        .pktend(pktend), .fx2_pa3(fx2_pa3), .i2c_scl(i2c_scl), .i2c_sda(i2c_sda), .sda_low(sda_low),
         .ad_i(pci_ad), .ad_o(ad_o), .ad_oe(ad_oe), .cbe_i(pci_cbe_n), .cbe_o(cbe_o), .cbe_oe(cbe_oe),
         .frame_i(pci_frame_n), .frame_o(frame_o), .frame_oe(frame_oe),
         .irdy_i(pci_irdy_n), .irdy_o(irdy_o), .irdy_oe(irdy_oe),

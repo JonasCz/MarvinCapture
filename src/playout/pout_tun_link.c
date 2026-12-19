@@ -237,10 +237,14 @@ static void note_latency(pout_tun_link_t *k, const struct item *it, uint8_t ctyp
     k->st.lat_sum_ms += ms;
     if (ms > budget)
         k->st.lat_over_budget++;
-    pin_logf(ms > budget ? PIN_LOG_WARN : PIN_LOG_DEBUG,
-             "playout: AV/C %02x %02x %02x from %04x answered 0x%02x in %u ms (write response %u ms, max %u ms)%s\n",
-             it->frame[0], it->len > 1 ? it->frame[1] : 0, it->len > 2 ? it->frame[2] : 0, it->src, ctype, ms,
-             k->st.wr_last_ms, k->st.lat_max_ms, ms > budget ? ", over the AV/C budget" : "");
+    /* per command (cfg.log_each: the hardware A/B of the tunnel batching, review S2): arrival in the
+     * handler -> its write response acked (the RESP item queued just before this FCP_IN) -> the FCP
+     * response acked */
+    pin_logf(ms > budget ? PIN_LOG_WARN : k->cfg.log_each ? PIN_LOG_INFO : PIN_LOG_DEBUG,
+             "playout: FCP #%lu AV/C %02x %02x %02x from %04x: write response %u ms, FCP response 0x%02x %u ms "
+             "(max %u ms)%s\n",
+             k->st.lat_count, it->frame[0], it->len > 1 ? it->frame[1] : 0, it->len > 2 ? it->frame[2] : 0, it->src,
+             k->st.wr_last_ms, ctype, ms, k->st.lat_max_ms, ms > budget ? ", over the AV/C budget" : "");
 }
 
 static void dispatch(pout_tun_link_t *k, const struct item *it)

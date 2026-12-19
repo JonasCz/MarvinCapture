@@ -115,8 +115,11 @@ static void test_dv(int pal)
         const uint8_t *p = pk[0];
         CHECK(p[0] == 0x2A && p[1] == 0x78 && p[2] == 0x00);
         CHECK(p[4] == 0x80 && p[5] == (pal ? 0x80 : 0x00));
-        unsigned pc = (total_cycles + POUT_CIP_DELAY_CYCLES) & 0xF;
-        CHECK(p[6] == (pc << 4) && p[7] == 0x00);
+        /* SYT: PAL send + 3 cycles, offset 0; NTSC send + 2 cycles + the frame's fractional start
+         * (fr * 4004 mod 15 fifteenths of a cycle) as the offset (pout_cip.c dv_syt) */
+        unsigned pc = (total_cycles + (pal ? POUT_CIP_DELAY_CYCLES : POUT_CIP_DV_NTSC_DELAY_CYCLES)) & 0xF;
+        unsigned off = pal ? 0 : (unsigned)((fr * 4004) % 15) * 3072u / 15u;
+        CHECK(p[6] == ((pc << 4) | (off >> 8)) && p[7] == (off & 0xFF));
         unsigned syts = 0, blk = 0;
         for (unsigned i = 0; i < cap.n; i++) {
             if (lens[i] == 488) {

@@ -21,6 +21,7 @@ module tb_dvout;
     parameter integer RESET_LEN = 6;
     parameter integer DEVSEL_CLK = 2;
     parameter integer TW = 1;
+    parameter integer BADWB = 0;                 // every Nth IT status writeback with event 0x1b (review S3)
     parameter integer LEAD = 40;                 // cycleMatch: start cycle = cycle timer + LEAD
     parameter integer TAIL = 40;                 // cycles run after the last host packet is due
     localparam T = 250;                          // quarter of a 1 MHz I2C bit
@@ -150,6 +151,7 @@ module tb_dvout;
         repeat (2) @(posedge clk);
         fw.it_log = $fopen("it_tx.txt", "w");
         fw.it_ahead = AHEAD;
+        fw.it_bad_every = BADWB;
         fw.it_cyc_clk = CYC;
         fx2.load(".");
         repeat (40) @(posedge clk);
@@ -188,8 +190,10 @@ module tb_dvout;
         wr1(8'h63, 8'h00);                                // S100, sy 0
         wr1(8'h60, CTL[7:0] | 8'h01);
         go = 1;                                           // the host sends (template + packets)
-        w = 0; i2c_read(8'h81, 1);
-        while (rbuf[0] < 7 && w < 200) begin i2c_read(8'h81, 1); w = w + 1; end
+        // pre-fill: until the ring is nearly full (66-67 < 200 quadlets free; reg 81 is now the blocks in
+        // flight, 0 before the start)
+        w = 0; i2c_read(8'h66, 2);
+        while ({rbuf[1], rbuf[0]} >= 200 && w < 200) begin i2c_read(8'h66, 2); w = w + 1; end
         i2c_read(8'h64, 3);
         $display("  pre-fill: status %02x, blocks %02x, ring free %0d quadlets", rbuf[0], rbuf[1], rbuf[2]);
         // ---------------- the context, cycleMatch = now + LEAD
@@ -223,6 +227,7 @@ module tb_dvout;
         if (rd[10]) fail("IT context still active");
         repeat (2 * CYC) @(posedge clk);
         i2c_read(8'h60, 34);
+        $fwrite(tlog, "BADWB %0d\n", fw.it_bad_n);
         $fwrite(tlog, "REGS ");
         for (i = 0; i < 34; i = i + 1) $fwrite(tlog, "%02x", rbuf[i]);
         $fwrite(tlog, "\n");

@@ -58,9 +58,23 @@ struct pout_session {
     int64_t lag;                /* HDV: frames behind the deck */
     unsigned long frames_sent;
     int tx;
+    int deck_ready;             /* the run has set the deck up (under the deck lock) */
     int read_warned;
     int out_failed;             /* the output refused a packet */
 };
+
+/* the deck + tape lock (pout_session.h, Threads); no-ops single-threaded */
+static void deck_lock(pout_session_t *s)
+{
+    if (s->cfg.deck_lock.lock)
+        s->cfg.deck_lock.lock(s->cfg.deck_lock.user);
+}
+
+static void deck_unlock(pout_session_t *s)
+{
+    if (s->cfg.deck_lock.unlock)
+        s->cfg.deck_lock.unlock(s->cfg.deck_lock.user);
+}
 
 static int send_cb(void *user, const uint8_t *pkt, unsigned len)
 {
@@ -110,6 +124,7 @@ double pout_session_time(pout_session_t *s)
 }
 
 pout_deck_t *pout_session_deck(pout_session_t *s) { return &s->deck; }
+int pout_session_deck_ready(const pout_session_t *s) { return s->deck_ready; }
 unsigned long pout_session_frames_sent(const pout_session_t *s) { return s->frames_sent; }
 
 /* ---- create / destroy ----------------------------------------------------------------- */
@@ -169,7 +184,10 @@ static int blank_period(pout_session_t *s)
 static int read_and_send(pout_session_t *s, int64_t frame)
 {
     size_t len = 0;
-    if (pout_tape_read_frame(s->cfg.tape, frame, s->buf, s->cap, &len) != 0) {
+    deck_lock(s);   /* the tape's open file is shared with the timecode lookups of the AV/C answers */
+    int rd = pout_tape_read_frame(s->cfg.tape, frame, s->buf, s->cap, &len);
+    deck_unlock(s);
+    if (rd != 0) {
         if (!s->read_warned) {
             pin_logf(PIN_LOG_WARN, "playout: cannot read tape frame %lld, sending nothing for it\n",
                      (long long)frame);
@@ -302,7 +320,9 @@ static void switch_abort(pout_session_t *s)
 static int player_period(pout_session_t *s, double now, int tx)
 {
     int64_t f = 0;
+    deck_lock(s);
     pout_out_kind_t k = pout_deck_next_output(&s->deck, now, &f);
+    deck_unlock(s);
     if (!tx)
         return 0;
     pout_frame_fmt_t ff;
@@ -327,8 +347,11 @@ static int player_period(pout_session_t *s, double now, int tx)
     case POUT_OUT_FRAME: {
         int64_t src = f;
         if (s->hdv) {
-            if (s->last_frame < 0 || f != s->last_frame + 1)
+            if (s->last_frame < 0 || f != s->last_frame + 1) {
+                deck_lock(s);
                 s->lag = f - pout_tape_play_start(s->cfg.tape, f);
+                deck_unlock(s);
+            }
             src = f - s->lag;
             if (src < 0)
                 src = 0;
@@ -419,11 +442,16 @@ void pout_session_status_line(pout_session_t *s, char *buf, size_t cap)
     double now = pout_session_time(s);
     pin_tc_t tc;
     char tcs[32] = "--:--:--:--";
-    if (pout_deck_timecode(&s->deck, now, &tc) == 0)
+    deck_lock(s);
+    int tc_ok = s->deck_ready && pout_deck_timecode(&s->deck, now, &tc) == 0;
+    pout_deck_mode_t mode = s->deck_ready ? pout_deck_state(&s->deck, now) : POUT_DECK_STOP;
+    int64_t pos = s->deck_ready ? pout_deck_position(&s->deck, now) : 0;
+    deck_unlock(s);
+    if (tc_ok)
         pin_tc_format(&tc, tcs, sizeof(tcs));
     int idx = 0, nfiles = pout_tape_file_count(s->cfg.tape);
-    size_t n = (size_t)snprintf(buf, cap, "%-5s %s", state_name(pout_deck_state(&s->deck, now)), tcs);
-    if (pout_tape_file_of_frame(s->cfg.tape, pout_deck_position(&s->deck, now), &idx) == 0 && n < cap) {
+    size_t n = (size_t)snprintf(buf, cap, "%-5s %s", state_name(mode), tcs);
+    if (pout_tape_file_of_frame(s->cfg.tape, pos, &idx) == 0 && n < cap) {
         const char *p = pout_tape_file_path(s->cfg.tape, idx);
         const char *b = p ? p : "";
         for (const char *c = b; *c; c++)
@@ -464,11 +492,14 @@ int pout_session_run(pout_session_t *s, char *err, size_t err_cap)
     s->wall0 = pout_wall_seconds();
     s->t = 0;
     double now = pout_session_time(s);
-    pout_deck_init(&s->deck, &ops, &sc->timing, now);
-    pout_seq_init(&s->seq, sc);
     int whole = sc->nactions == 0 && !s->cfg.serve;
+    deck_lock(s);
+    pout_deck_init(&s->deck, &ops, &sc->timing, now);
     if (whole)
         pout_deck_play(&s->deck, now);
+    s->deck_ready = 1;
+    deck_unlock(s);
+    pout_seq_init(&s->seq, sc);
 
     int code = POUT_EXIT_OK;
     double deadline = now;
@@ -504,7 +535,9 @@ int pout_session_run(pout_session_t *s, char *err, size_t err_cap)
 
         if (sc->nactions > 0) {
             char why[200] = "";
+            deck_lock(s);
             int r = seq_poll(s, now, why, sizeof(why));
+            deck_unlock(s);
             if (r < 0) {
                 snprintf(err, err_cap, "%s", why);
                 code = POUT_EXIT_DECK;
@@ -512,8 +545,12 @@ int pout_session_run(pout_session_t *s, char *err, size_t err_cap)
             }
             if (r > 0 && !sc->stay)
                 break;
-        } else if (whole && pout_deck_state(&s->deck, now) == POUT_DECK_STOP) {
-            break;      /* the tape has played to its end */
+        } else if (whole) {
+            deck_lock(s);
+            int ended = pout_deck_state(&s->deck, now) == POUT_DECK_STOP;
+            deck_unlock(s);
+            if (ended)
+                break;  /* the tape has played to its end */
         }
 
         unsigned predicted = pout_cip_next_period(&s->cip);
@@ -558,6 +595,10 @@ int pout_session_run(pout_session_t *s, char *err, size_t err_cap)
                 h->between(s->cfg.user, deadline, 1);
                 if (h->interrupted && h->interrupted(s->cfg.user))
                     break;
+                /* a hook that returns at once while transmitting (pout_runner: the link is served
+                 * on another thread) must not make this a busy loop */
+                double left = deadline - pout_session_time(s);
+                pout_sleep_seconds(left < 0.002 ? left : 0.002);
             }
         }
     }

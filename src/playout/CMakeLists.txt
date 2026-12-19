@@ -15,9 +15,10 @@
 # along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 # The hardware-free playout modules: the AV/C target and virtual deck, the IEC 61883 packetizer,
-# the CSR/config ROM, the tape, the script and the format switch policy (docs/playout.md). There is
-# no playout program at the moment: the programs that drove the vendor bitstream were removed with
-# the vendor files. DV playout on our own dvout image (phase 3) will build on these modules.
+# the CSR/config ROM, the tape, the script and the format switch policy (docs/playout.md), the
+# tunnel link's target side (pout_tun_link) and the two-thread runner (pout_runner: the session on a
+# producer thread, the link served on the other). MarvinFpgaTool fw-dv-out (phase 3, dvout image)
+# builds on these modules.
 #
 #   pinnacle_playout_pure  every pout_*.c: no libusb, unit-tested
 #   tests/playout/test_*.c one ctest test each
@@ -31,7 +32,8 @@ add_library(pinnacle_playout_pure STATIC ${_pout_pure})
 target_include_directories(pinnacle_playout_pure PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 # pinnacle_core for pin_log, the config ROM builder (pinnacle_1394) and the DV/HDV parsers of
 # pout_tape; none of these files call libusb.
-target_link_libraries(pinnacle_playout_pure PUBLIC pinnacle_engine_pure pinnacle_core)
+# Threads: pout_runner.
+target_link_libraries(pinnacle_playout_pure PUBLIC pinnacle_engine_pure pinnacle_core Threads::Threads)
 target_compile_features(pinnacle_playout_pure PUBLIC c_std_11)
 
 if(PIN_BUILD_TESTS)

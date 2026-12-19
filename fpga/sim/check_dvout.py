@@ -130,8 +130,13 @@ def main():
             errs.append('reg 68: %d data packets, %d sent' % (n_data, sent_data))
         if repay and n_under - n_skip != debt:
             errs.append('underruns %d - skipped %d != debt %d' % (n_under, n_skip, debt))
-        if regs[0x11]:
-            errs.append('reg 71: %d bad writebacks' % regs[0x11])
+        # review S3: writebacks with an event other than ack_complete (the model's BADWB knob) free nothing
+        # and are counted in 71; the next good one frees past them, so the stream is unchanged
+        nbad = int(info['BADWB'][0]) if 'BADWB' in info else 0
+        if regs[0x11] != min(nbad, 255):
+            errs.append('reg 71: %d bad writebacks, the model wrote %d' % (regs[0x11], nbad))
+        if regs[0x1e]:
+            errs.append('reg 7e: %d odd fetches / writebacks / swallowed writes' % regs[0x1e])
         tail = len(tx) - sum(1 for t in tx if t[0] <= hdata[-1][2]) if sent_data == len(hdata) and len(hdata[-1]) > 2 else 0
         if not stall and n_under > tail + 4:          # blocks fetched ahead after the stream ended
             errs.append('no stall: %d underruns (tail after the stream: %d)' % (n_under, tail))
@@ -140,8 +145,10 @@ def main():
         print('regs: data %d, underruns %d, skipped %d, debt %d, first data ts %04x (S %d = %04x)' % (
             n_data, n_under, n_skip, debt, regs[0x16] | regs[0x17] << 8, S,
             ((S // 8000) % 8) << 13 | S % 8000))
-        if (regs[0x16] | regs[0x17] << 8) != (((S // 8000) % 8) << 13 | S % 8000) and host[0][1] > 8:
-            errs.append('first data writeback timeStamp is not the start cycle S')
+        # 76-78: the writeback of the first block that took a host packet (a data or a host empty packet:
+        # the HDL's e_data), i.e. host packet 0 in the start cycle S (cycleMatch)
+        if (regs[0x16] | regs[0x17] << 8) != (((S // 8000) % 8) << 13 | S % 8000) or not regs[0x18] & 1:
+            errs.append('first host packet writeback timeStamp is not the start cycle S')
     # drain
     stream = b''
     pops = None

@@ -137,6 +137,8 @@ typedef struct {
     long stall_from, stall_to;   /* no OUT transfers delivered in these cycles */
     int fetch_ahead;
     int zero_len;
+    uint8_t wb_event;        /* model knobs: the writebacks' event code (0 = ack_complete) */
+    int no_status;           /* the FW3226 writes no IT status */
 } run_cfg_t;
 
 typedef struct {
@@ -179,6 +181,8 @@ static void run_stream(const run_cfg_t *rc, const pkt_t *p, run_res_t *res)
     mc.fetch_ahead = rc->fetch_ahead;
     mc.control = rc->control;
     mc.start_cycle = 1000;
+    mc.wb_event = rc->wb_event;
+    mc.no_status = rc->no_status;
     m = pin_itrec_model_new(&mc);
     CHECK(m != NULL, "model");
 
@@ -243,10 +247,34 @@ static void check_wire(const char *name, const run_cfg_t *rc, const pkt_t *p, co
     CHECKEQ(expect_host, rc->n, msg);
 }
 
+/* nblank empty packets (the DBC of the first data packet), then a stream of n: what fw-dv-out sends
+ * for a deck that is stopped before PLAY, so the ring pre-fills with empties only (review B1: 341 of
+ * them fit, more than an 8-bit counter holds). */
+static pkt_t *make_stream_blank(int fmt, unsigned nblank, unsigned n, uint8_t dbc0)
+{
+    pkt_t *d = make_stream(fmt, n, dbc0);
+    pkt_t *p = (pkt_t *)calloc(nblank + n, sizeof *p);
+    unsigned k;
+    for (k = 0; k < nblank; k++) {
+        memcpy(p[k].d, d[0].d, 8);
+        p[k].d[6] = p[k].d[7] = fmt == FMT_HDV ? 0x00 : 0xff;
+        p[k].len = 8;
+    }
+    memcpy(p + nblank, d, n * sizeof *p);
+    free(d);
+    return p;
+}
+
+static void roundtrip_p(const char *name, int fmt, pkt_t *p, unsigned n, int chunk, int fa, uint8_t ctl);
+
 static void test_roundtrip(const char *name, int fmt, unsigned n, int chunk, int fa, uint8_t ctl)
 {
-    run_cfg_t rc = { fmt, n, ctl, chunk, -1, -1, fa, 0 };
-    pkt_t *p = make_stream(fmt, n, 0xf0);
+    roundtrip_p(name, fmt, make_stream(fmt, n, 0xf0), n, chunk, fa, ctl);
+}
+
+static void roundtrip_p(const char *name, int fmt, pkt_t *p, unsigned n, int chunk, int fa, uint8_t ctl)
+{
+    run_cfg_t rc = { fmt, n, ctl, chunk, -1, -1, fa, 0, 0, 0 };
     run_res_t r;
     long i;
     unsigned data = 0, empt = 0, k;
@@ -264,13 +292,13 @@ static void test_roundtrip(const char *name, int fmt, unsigned n, int chunk, int
     }
     CHECKEQ(r.st.underruns, r.n - (long)n + fa, "underruns only after the end (+ the blocks assigned ahead)");
     CHECKEQ(r.st.data_packets, data, "data packets");
-    CHECKEQ(r.st.host_empties, empt, "host empties");
+    (void)empt;                        /* 6a-6b read 0 in the image */
     CHECKEQ(r.st.skipped, 0, "nothing skipped");
     CHECK(r.st.on && r.st.playing && r.st.template_ok && !r.st.framing_error, "status flags");
     CHECKEQ(r.st.ring_free_quadlets, 1024, "ring empty at the end");
-    for (k = 0; k < n && p[k].len <= 8; k++) {}
-    CHECK(pin_itrec_wb_is_cycle(r.st.first_wb, 1000 + k), "first data packet's writeback = its planned cycle");
-    CHECKEQ(pin_itrec_wb_event(r.st.last_wb), PIN_ITREC_EVT_ACK_COMPLETE, "writeback event");
+    CHECK(pin_itrec_wb_is_cycle(r.st.first_wb, 1000), "the first host packet's writeback (76-78) = the start cycle");
+    CHECKEQ(r.st.wb_errors, 0, "no writeback with a bad event code");
+    CHECK(r.st.in_flight <= (unsigned)fa + 1, "blocks in flight (81) at most the fetch depth + 1");
     /* the underrun empties after the end continue the DBC (check_wire) and use the template */
     if (r.n > (long)n) {
         const pin_itrec_wire_t *u = &r.w[n];
@@ -286,7 +314,7 @@ static void test_roundtrip(const char *name, int fmt, unsigned n, int chunk, int
 static void test_gap(const char *name, int fmt, uint8_t ctl, int zero_len)
 {
     unsigned n = 6000;
-    run_cfg_t rc = { fmt, n, ctl, 32, 1500, fmt == FMT_HDV ? 1700 : 1620, 2, zero_len };
+    run_cfg_t rc = { fmt, n, ctl, 32, 1500, fmt == FMT_HDV ? 1700 : 1620, 2, zero_len, 0, 0 };
     pkt_t *p = make_stream(fmt, n, 0x10);
     run_res_t r;
     long i, under = 0, first_under = -1, last_under = -1, late = 0, settle = -1;
@@ -487,7 +515,7 @@ static void test_status_decode(void)
     CHECK(st.next_assign == 3 && st.next_free == 9, "65");
     CHECKEQ(st.ring_free_quadlets, 0x1716, "66-67");
     CHECKEQ(st.data_packets, 0x1918, "68-69");
-    CHECKEQ(st.host_empties, 0x1b1a, "6a");
+    CHECKEQ(st.host_empties, 0x1b1a, "6a (reads 0 in the image)");
     CHECKEQ(st.underruns, 0x1d1c, "6c");
     CHECKEQ(st.skipped, 0x1e, "6e (u8 in the image)");
     CHECKEQ(st.debt, 0x20, "70");
@@ -499,7 +527,7 @@ static void test_status_decode(void)
     CHECKEQ(st.odd_fetches, 0x2e, "7e");
     CHECKEQ(st.writebacks, 0x2f, "7f");
     CHECKEQ(st.seq_expected, 0x30, "80");
-    CHECKEQ(st.pending_packets, 0x31, "81");
+    CHECKEQ(st.in_flight, 0x31, "81");
     CHECK(pin_itrec_status_decode(&st, r, 0x21) == -1, "short block");
     pin_itrec_status_line(&st, line, sizeof line);
     CHECK(strstr(line, "FRAMING(length)") != NULL, "status line");
@@ -631,12 +659,36 @@ static void test_drain(void)
  * underruns all the time. Documented here as a limit the hardware round must check (reg 65: asg - free). */
 static void test_fetch_depth_limit(void)
 {
-    run_cfg_t rc = { FMT_PAL, 640, PIN_ITREC_CTRL_ON | PIN_ITREC_CTRL_REPAY, 32, -1, -1, 8, 0 };
+    run_cfg_t rc = { FMT_PAL, 640, PIN_ITREC_CTRL_ON | PIN_ITREC_CTRL_REPAY, 32, -1, -1, 8, 0, 0, 0 };
     pkt_t *p = make_stream(FMT_PAL, 640, 0);
     run_res_t r;
     run_stream(&rc, p, &r);
     CHECK(r.st.underruns > 50 + 8, "DV with 8 blocks fetched ahead underruns in steady state");
     printf("fetch depth 8, DV: %u underruns in %ld cycles (ring too small for that depth)\n", (unsigned)r.st.underruns, r.n);
+    free(r.w);
+    free(p);
+}
+
+/* Review S3 / S6: writebacks with another event code free nothing (counted in 71); no writebacks at
+ * all: the ring fills, every block after it is an underrun, 81 saturates at 31, overrun is flagged,
+ * no first writeback, the free pointer stays: the picture fw-dv-out reports as phase3 open question 3. */
+static void test_bad_status(void)
+{
+    pkt_t *p = make_stream(FMT_PAL, 1000, 0);
+    run_cfg_t rc = { FMT_PAL, 1000, PIN_ITREC_CTRL_ON | PIN_ITREC_CTRL_REPAY, 32, -1, -1, 2, 0, 0, 1 };
+    run_res_t r;
+    run_stream(&rc, p, &r);
+    CHECK(r.st.data_packets > 0 && r.st.data_packets < 20, "no status: a few data blocks, then nothing frees");
+    CHECK(r.st.ring_free_quadlets < 492 / 4, "no status: ring full");
+    CHECK(r.st.underruns > 1000, "no status: every later block an underrun");
+    CHECK(r.st.first_wb == 0 && r.st.next_free == 0 && r.st.in_flight == 31 && r.st.block_overrun,
+          "no status: no first writeback, free pointer 0, 81 saturated, overrun");
+    free(r.w);
+    rc.no_status = 0;
+    rc.wb_event = 0x1b;               /* evt_* other than ack_complete */
+    run_stream(&rc, p, &r);
+    CHECK(r.st.wb_errors == 0xff && r.st.first_wb == 0 && r.st.next_free == 0 && r.st.ring_free_quadlets < 492 / 4,
+          "bad event code: counted (71 saturates), nothing freed");
     free(r.w);
     free(p);
 }
@@ -655,6 +707,11 @@ int main(void)
                    PIN_ITREC_CTRL_ON | PIN_ITREC_CTRL_REPAY | PIN_ITREC_CTRL_EP2_ONLY);
     test_roundtrip("NTSC 15 frames", FMT_NTSC, 4004, 32, 2, PIN_ITREC_CTRL_ON | PIN_ITREC_CTRL_REPAY);
     test_roundtrip("HDV", FMT_HDV, 4000, 32, 2, PIN_ITREC_CTRL_ON | PIN_ITREC_CTRL_REPAY);
+    roundtrip_p("PAL after 450 empties (B1)", FMT_PAL, make_stream_blank(FMT_PAL, 450, 1280, 0x20), 450 + 1280, 32, 2,
+                PIN_ITREC_CTRL_ON | PIN_ITREC_CTRL_REPAY);
+    roundtrip_p("HDV after 1000 empties (B1)", FMT_HDV, make_stream_blank(FMT_HDV, 1000, 2000, 0x40), 3000, 8, 3,
+                PIN_ITREC_CTRL_ON | PIN_ITREC_CTRL_REPAY);
+    test_bad_status();
     test_gap("PAL gap, repay", FMT_PAL, PIN_ITREC_CTRL_ON | PIN_ITREC_CTRL_REPAY, 0);
     test_gap("NTSC gap, repay", FMT_NTSC, PIN_ITREC_CTRL_ON | PIN_ITREC_CTRL_REPAY, 0);
     test_gap("HDV gap, repay", FMT_HDV, PIN_ITREC_CTRL_ON | PIN_ITREC_CTRL_REPAY, 0);

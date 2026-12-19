@@ -140,11 +140,11 @@ static void test_link_up(void)
     CHECK(M.phy[4] == 0xc0 && M.phy[7] == 2 && M.phy[8] == 1, "PHY: link active + contender, ports disabled");
     CHECK(M.dma_aborts == 0 && M.master_aborts == 0, "no aborts on either side");
 
-    /* the GUID in IEEE order through PCI config 70/74 (the stash 0e733500 128d3000 is the EUI-64
-     * least significant byte first; OUI 00308d) */
+    /* the GUID in the vendor driver's order (halves swapped against IEEE) through PCI config 70/74
+     * (the stash 0e733500 128d3000 is the EUI-64 least significant byte first; OUI 00308d) */
     uint32_t gh, gl;
-    p1394_tunnel_guid_ieee(&DEV, &gh, &gl);
-    CHECK(gh == 0x00308d12u && gl == 0x0035730eu, "IEEE order");
+    p1394_tunnel_guid(&DEV, &gh, &gl);
+    CHECK(gh == 0x0035730eu && gl == 0x00308d12u, "vendor driver order (IEEE halves swapped)");
     CHECK(M.cfg_guid[0] == gh && M.cfg_guid[1] == gl && !T.guid_locked, "config 70/74 written");
     CHECK(T.guid_hi == gh && T.guid_lo == gl, "the GUID published");
 
@@ -457,14 +457,21 @@ static void test_guid_locked(void)
     static pinnacle_1394_t l;
     setup(&l, NULL);
     uint32_t gh, gl;
-    p1394_tunnel_guid_ieee(&DEV, &gh, &gl);
-    M.cfg_guid[0] = gl;   /* the vendor's: 70 = bswap(stash hi), 74 = bswap(stash lo) */
-    M.cfg_guid[1] = gh;
+    p1394_tunnel_guid(&DEV, &gh, &gl);
+    /* the vendor driver wrote 70 = bswap(stash hi), 74 = bswap(stash lo): exactly ours */
+    M.cfg_guid[0] = gh;
+    M.cfg_guid[1] = gl;
+    M.cfg_guid_set[0] = M.cfg_guid_set[1] = 1;
+    CHECK(p1394_link_init(&l) == 0 && !T.guid_locked && T.guid_hi == gh && T.guid_lo == gl, "vendor-written value is ours");
+    /* a foreign value (e.g. a Deluxe's shared constant GUID written by the vendor firmware) stays */
+    setup(&l, NULL);
+    M.cfg_guid[0] = 0xffff0101u;
+    M.cfg_guid[1] = 0x0909a4a4u;
     M.cfg_guid_set[0] = M.cfg_guid_set[1] = 1;
     CHECK(p1394_link_init(&l) == 0, "link init goes on");
-    CHECK(T.guid_locked == 1 && T.guid_hi == gl && T.guid_lo == gh, "held GUID reported");
+    CHECK(T.guid_locked == 1 && T.guid_hi == 0xffff0101u && T.guid_lo == 0x0909a4a4u, "held GUID reported");
     uint32_t rom[P1394_ROM_WORDS];
-    p1394_config_rom_build(rom, gl, gh, 0);
+    p1394_config_rom_build(rom, 0xffff0101u, 0x0909a4a4u, 0);
     for (unsigned i = 0; i < P1394_ROM_WORDS; i++) {
         uint32_t v = 0;
         CHECK(p1394_ohci_remote_read_rom(&M, i, &v) == 0 && v == rom[i], "ROM consistent with the held GUID");
@@ -483,7 +490,7 @@ static void test_guid_check(void)
     setup(&l, NULL);
     p1394_tunnel_io_t io = { .entry = p1394_ohci_entry, .user = &M };
     uint32_t gh, gl, hh = 1, hl = 1;
-    p1394_tunnel_guid_ieee(&DEV, &gh, &gl);
+    p1394_tunnel_guid(&DEV, &gh, &gl);
     M.ctl = 0;
     CHECK(p1394_tunnel_guid_check(&io, NULL, gh, gl, &hh, &hl) == 0 && hh == gh && hl == gl, "fresh chip: ours held");
     CHECK(M.cfg_guid_set[0] && M.cfg_guid[0] == gh && M.cfg_guid[1] == gl, "70/74 written");
@@ -491,12 +498,19 @@ static void test_guid_check(void)
     CHECK(p1394_tunnel_guid_check(&io, NULL, gh, gl, &hh, &hl) == 0, "again (same value, write-once): still ours");
     CHECK(p1394_link_init(&l) == 0 && !T.guid_locked && T.guid_hi == gh, "link init after the check: ours");
 
-    /* the vendor driver ran since power-up: it wrote the halves swapped */
+    /* the vendor driver ran since power-up: it wrote the same value (its order is ours) */
     setup(&l, NULL);
-    M.cfg_guid[0] = gl;
-    M.cfg_guid[1] = gh;
+    M.cfg_guid[0] = gh;
+    M.cfg_guid[1] = gl;
     M.cfg_guid_set[0] = M.cfg_guid_set[1] = 1;
-    CHECK(p1394_tunnel_guid_check(&io, NULL, gh, gl, &hh, &hl) == 1 && hh == gl && hl == gh, "held vendor value");
+    CHECK(p1394_tunnel_guid_check(&io, NULL, gh, gl, &hh, &hl) == 0 && hh == gh && hl == gl, "vendor-written value: ours");
+    /* a foreign value (a Deluxe's shared constant GUID from the vendor firmware) is a mismatch */
+    setup(&l, NULL);
+    M.cfg_guid[0] = 0xffff0101u;
+    M.cfg_guid[1] = 0x0909a4a4u;
+    M.cfg_guid_set[0] = M.cfg_guid_set[1] = 1;
+    CHECK(p1394_tunnel_guid_check(&io, NULL, gh, gl, &hh, &hl) == 1 && hh == 0xffff0101u && hl == 0x0909a4a4u,
+          "held foreign value");
     CHECK(!(M.ctl & PIN_PCI_CTL_ENABLE), "the layer is off after a mismatch too");
     /* a power cycle frees 70/74 (the model's power-up) */
     setup(&l, NULL);

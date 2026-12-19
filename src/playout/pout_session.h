@@ -43,6 +43,20 @@
  *
  * Time is a double in seconds from an arbitrary origin; the session never reads the wall clock
  * unless realtime is set or a hook says so, so it is testable.
+ *
+ * Threads. Single-threaded (deck_lock not set, as --dry-run and the tests): everything happens on
+ * the thread that calls pout_session_run, hooks included. Two threads (pout_runner.h: the session
+ * runs on a producer thread, another thread serves the link and answers AV/C meanwhile):
+ *   - the deck and the tape are shared: the AV/C answers (pout_avc_handle) change the deck and read
+ *     timecodes from the tape, the session reads frames and steps the deck every period. Set
+ *     cfg.deck_lock; the session then holds it around every deck and tape access of its own (deck
+ *     steps, script steps, tape reads, the status line) and never while it calls a hook or the
+ *     output, so it is never held across back-pressure. Another thread takes the same lock around
+ *     its own use of pout_session_deck(); a hook that touches the deck takes it too;
+ *   - with deck_lock set, use the wall clock (realtime = 1): the simulated clock is not shared;
+ *   - before the run has set the deck up, pout_session_deck_ready() is 0 (check it under the lock);
+ *   - the hooks and the output run on the session's thread; what they share with other threads
+ *     (the link) is theirs to lock.
  */
 
 #ifndef POUT_SESSION_H
@@ -91,6 +105,13 @@ typedef struct {
     void (*status_extra)(void *u, char *buf, size_t cap);
 } pout_session_hooks_t;
 
+/* A lock (both functions or neither); `user` is passed to both. */
+typedef struct {
+    void (*lock)(void *user);
+    void (*unlock)(void *user);
+    void *user;
+} pout_lock_t;
+
 typedef struct {
     pout_tape_t *tape;              /* not owned */
     const pout_script_t *sc;        /* timing, actions, stay; not owned */
@@ -102,6 +123,8 @@ typedef struct {
     double max_seconds;             /* simulated clock only: give up after this much (default 48 h) */
     pout_session_hooks_t hooks;
     void *user;
+    /* Optional: the deck + tape lock for a session shared with another thread (see Threads above). */
+    pout_lock_t deck_lock;
 } pout_session_cfg_t;
 
 typedef struct pout_session pout_session_t;
@@ -114,12 +137,15 @@ void pout_session_destroy(pout_session_t *s);
  * (POUT_EXIT_*), with a one-line message in err when it is not 0 or 130. */
 int pout_session_run(pout_session_t *s, char *err, size_t err_cap);
 
-/* For the hooks (AV/C answers need the deck and the time). The deck is only to be touched from
- * the thread that runs the session, i.e. from inside hooks. */
+/* For the hooks and the AV/C answers (they need the deck and the time). Without cfg.deck_lock the
+ * deck is only to be touched from the thread that runs the session, i.e. from inside hooks; with it,
+ * from any thread holding the lock. */
 pout_deck_t *pout_session_deck(pout_session_t *s);
+/* 1 once pout_session_run has set the deck up (call with the deck lock held, if any). */
+int pout_session_deck_ready(const pout_session_t *s);
 double pout_session_time(pout_session_t *s);   /* the session clock, now */
 unsigned long pout_session_frames_sent(const pout_session_t *s);   /* tape frames (also repeats) put on the stream */
-/* The status line as it would be printed now. */
+/* The status line as it would be printed now. Takes the deck lock (if any): call it without. */
 void pout_session_status_line(pout_session_t *s, char *buf, size_t cap);
 
 /* Monotonic wall clock in seconds, and a sleep, for the callers that need them. */

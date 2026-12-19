@@ -43,6 +43,7 @@ typedef struct {
     unsigned speed;              /* OHCI spd code: 0 S100, 1 S200, 2 S400 */
     unsigned stall_ms;           /* > 0: the OUT writer pauses this long once a second */
     int zero_len, no_debt, no_cycle_match;
+    int fcp_batch;               /* --fcp-batch: queue-port entries batched per I2C write (hardware A/B; default off) */
     const char *image;           /* the dvout bitstream (default FW_DV_OUT_DEF_IMAGE) */
     int dev_image;               /* an image the manifest does not list (its .lint must pass) */
 } fw_dv_out_opts_t;

@@ -374,6 +374,11 @@ static void LIBUSB_CALL on_xfer(struct libusb_transfer *t)
     if (t->status == LIBUSB_TRANSFER_COMPLETED) {
         l->stats->transfers[x->ep]++;
         l->stats->bytes[x->ep] += (uint64_t)t->actual_length;
+        /* a zero-length completion is no error: counted, nothing to deliver, the read resubmitted */
+        if (t->actual_length == 0)
+            l->stats->zero_length[x->ep]++;
+        else if (t->actual_length < t->length)
+            l->stats->short_transfers[x->ep]++;
         if (t->actual_length > 0 && !l->quit && l->cb(l->user, x->ep, t->buffer, (size_t)t->actual_length))
             l->quit = 1;
     } else if (t->status != LIBUSB_TRANSFER_CANCELLED && !l->error) {

@@ -270,11 +270,15 @@ static void test_dv(int pal, uint32_t start, unsigned frames, unsigned sid)
             uint64_t u = send;
             while ((u & 0xF) != (h.syt >> 12))
                 u++;
-            CHECK(u - send == POUT_CIP_DELAY_CYCLES);
-            CHECK((h.syt & 0xFFF) == 0); /* the module uses offset 0 */
+            unsigned dly = pal ? POUT_CIP_DELAY_CYCLES : POUT_CIP_DV_NTSC_DELAY_CYCLES;
+            CHECK(u - send == dly);
+            /* offset: the frame's exact start after its first cycle (f * 4004 / 15 cycles from the
+             * stream start; PAL 0) in ticks, rounded down */
+            unsigned frac = pal ? 0 : (unsigned)(((uint64_t)f * 4004u) % 15u);
+            CHECK((h.syt & 0xFFF) == frac * TICKS_PER_CYCLE / 15u);
             /* the module's formula, against the wrapped 13-bit cycle count */
             uint32_t cyc13 = (uint32_t)((start + i) % POUT_CIP_CYCLES_WRAP) % 8000u;
-            CHECK(h.syt == ((((cyc13 + POUT_CIP_DELAY_CYCLES) % 8000u) & 0xF) << 12));
+            CHECK((h.syt & 0xF000) == ((((cyc13 + dly) % 8000u) & 0xF) << 12));
             tm[f] = (int64_t)u * TICKS_PER_CYCLE + (h.syt & 0xFFF);
         }
         CHECK(syts == 1);
@@ -290,7 +294,11 @@ static void test_dv(int pal, uint32_t start, unsigned frames, unsigned sid)
     unsigned bad_timing = 0;
     for (unsigned f = 0; f < frames; f++) {
         unsigned nd = 0;
-        CHECK(tm[f + 1] - tm[f] == (int64_t)(fstart[f + 1] - fstart[f]) * TICKS_PER_CYCLE);
+        /* SYTs exactly one frame period apart: T_M(f) - T_M(0) = floor(f * period) in ticks */
+        if (pal)
+            CHECK(tm[f + 1] - tm[f] == (int64_t)(fstart[f + 1] - fstart[f]) * TICKS_PER_CYCLE);
+        else
+            CHECK(tm[f + 1] - tm[0] == (int64_t)(((uint64_t)(f + 1) * 4004u * TICKS_PER_CYCLE) / 15u));
         for (unsigned i = fstart[f]; i < fstart[f + 1]; i++) {
             if (r.p[i].len != 488)
                 continue;

@@ -33,8 +33,14 @@ time tFAH) and stays stable for at least 5 IFCLK before the next SLWR (setup tSF
 change or a packet the FPGA waits at least 4 IFCLK before it trusts the flag again. In alt 3 the flags belong to the FIFO that FIFOADR selects, so
 the FPGA sees one endpoint's "full" at a time: after a packet it addresses the other endpoint,
 waits, and writes there if it has room; otherwise it addresses the first one again, and so on,
-until one has room. PKTEND (pad 130) and SLOE (pad 133) are driven constantly inactive (low). Register 0x05 b4 selects single-endpoint
-mode (EP2 only) for debugging.
+until one has room. SLOE (pad 133) is driven constantly inactive (low). PKTEND (pad 130) is low in every
+image except dv (revision 5): there, once the streams have been idle (no packet started for 0.55-1.1 ms,
+nothing ready), it is pulsed once per endpoint that got a data packet since its last one, with the
+endpoint's write side empty, so the FX2 sends a **zero-length packet** (needs EPxFIFOCFG.ZEROLENIN = 1)
+and the host's read ends. A ZLP carries no data and is never sent between the packets of a busy
+stream; a reader must accept zero-length completions (no error) and keep reading. Data packets stay
+512 bytes: there is never a short data packet. dv register 55 b3 = 1 switches it off (dv-image.md
+section 15). Register 0x05 b4 selects single-endpoint mode (EP2 only) for debugging.
 
 ## 2. Packet (512 bytes)
 
@@ -65,7 +71,7 @@ then `length` payload bytes (0..4095)
 
 A **0x00 byte at a record boundary is a 1-byte pad** (record type 0 does not exist). The FPGA
 pads the rest of a packet with 0x00 when a stream has had committed data waiting for 1 ms
-(30,000 IFCLK) without filling a packet. Records are committed whole: a producer writes a record
+(30,000 IFCLK) without filling a packet (the dv image: 0.55-1.1 ms, two edges of its uptime bit 13). Records are committed whole: a producer writes a record
 into its stream FIFO and publishes it at the end, or drops the whole record (and counts it) when
 the FIFO has no room for it. So a stream that runs dry is always at a record boundary, and padding
 can never split a record. Record headers and payloads may span packets. Record types are defined

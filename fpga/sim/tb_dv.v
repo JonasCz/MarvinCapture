@@ -24,6 +24,12 @@
 // rules are quiet while a fault is injected; master IRDY# wait states and model PAR (master,
 // parked) against our target; grant timeout (status 7); BAR0 inside the target window (41 b7);
 // the event lost when streams stop mid-record is counted (90-91).
+// Revision 5 (ZLP after idle, dv-image.md section 15): the host model reads in transfers of XFER
+// packets (8 = 4 KiB); after a tunnel reply in an idle stream the transfer holding it must end within
+// FLUSH + 2 ZLP periods (a zero-length packet per endpoint with a data packet since its last one);
+// register 55 b3 switches it off (the transfer then stays open) and on again; fx2_model checks every
+// PKTEND (never with SLWR, no partial packet, not into a full FIFO, FIFOADR setup/hold, at least
+// ZLP_GAP cycles after the last SLWR, i.e. never mid-stream). ZLP = 0: PKTEND constant 0.
 `timescale 1ns/1ps
 module tb_dv;
     parameter integer DEVSEL_CLK = 2;            // the model's decode speed and wait states
@@ -32,6 +38,12 @@ module tb_dv;
     parameter integer HAS_TEST = 0;
     parameter integer HAS_IR = 1;                // phase 2 (the image as built); the IR path: tb_dv_ir.v
     parameter integer LEAN = 1;                  // dv_core LEAN (as built): no INTA# monitor, live notice time
+    parameter integer ZLP = 1;                   // zero-length packet after idle (as built)
+    parameter integer FLUSH_TICK = 1;            // pad flush in ticks (as built)
+    parameter integer ZLP_TB = 10;               // the time base here: uptime bit 10 (2048 IFCLK; image: 13)
+    parameter integer XFER = 8;                  // host transfer: 8 packets (4 KiB)
+    localparam integer ZP = 2 << ZLP_TB;         // one tick period (IFCLK)
+    localparam integer FL = (FLUSH_TICK != 0) ? 2 * ZP : 3000;   // the longest pad flush wait
     localparam integer TI = (HAS_IR != 0) ? 2 : 1;   // the test source's stream index
     localparam T = 500;                          // quarter of a 500 kHz I2C bit
     localparam [31:0] TB  = 32'h0100_0000;       // target base
@@ -58,8 +70,8 @@ module tb_dv;
     wire flaga, flagb, flagc, flagd;
     reg  stall_all = 0;
     reg [15:0] host_cyc = 16'd300;
-    fx2_model #(.FLAG_DLY(4)) fx2 (
-        .ifclk(clk), .fd(fd), .slwr(slwr), .slrd(slrd), .sloe(sloe), .fifoadr(fifoadr),
+    fx2_model #(.FLAG_DLY(4), .XFER(XFER), .ZLP_GAP(ZP - 600)) fx2 (
+        .ifclk(clk), .fd(fd), .slwr(slwr), .slrd(slrd), .sloe(sloe), .fifoadr(fifoadr), .pktend(pktend),
         .flaga(flaga), .flagb(flagb), .flagc(flagc), .flagd(flagd),
         .fifo_rst(1'b0), .stall_all(stall_all), .stall_ep2(1'b0), .stall_ep6(1'b0), .host_cyc(host_cyc));
 
@@ -69,7 +81,8 @@ module tb_dv;
     assign sda = m_sda ? 1'bz : 1'b0;
     pullup (sda);
     wire sda_bus = sda;
-    dv #(.LEASE_BITS(18), .WD_CLKS(100), .GNT_CLKS(3000), .FLUSH(3000), .HAS_TRACE(HAS_TRACE), .HAS_TEST(HAS_TEST), .HAS_IR(HAS_IR), .LEAN(LEAN)) dut (
+    dv #(.LEASE_BITS(18), .WD_CLKS(100), .GNT_CLKS(3000), .FLUSH(3000), .HAS_TRACE(HAS_TRACE), .HAS_TEST(HAS_TEST), .HAS_IR(HAS_IR), .LEAN(LEAN),
+         .ZLP(ZLP), .FLUSH_TICK(FLUSH_TICK), .TICK_TB(ZLP_TB)) dut (
         .ifclk(clk), .fd(fd), .slrd(slrd), .slwr(slwr), .pktend(pktend), .fifoadr(fifoadr), .sloe(sloe),
         .flaga(flaga), .flagb(flagb), .flagc(flagc), .pci_inta_n(inta_n),
         .fx2_pa3(pa3), .i2c_scl(m_scl), .i2c_sda(sda),
@@ -127,7 +140,8 @@ module tb_dv;
         ctl0_h <= {ctl0_h[1:0], ctl[0]}; ctl1_h <= {ctl1_h[1:0], ctl[1]}; ctl2_h <= {ctl2_h[1:0], ctl[2]};
         sen_d <= sen;
         if (!dut.rst) begin
-            if ({slrd, sloe, pktend} !== 3'b000) bad_fx2 = bad_fx2 + 1;
+            if ({slrd, sloe} !== 2'b00 || (ZLP == 0 && pktend !== 1'b0)) bad_fx2 = bad_fx2 + 1;
+            if (pktend && !sen && !sen_d) bad_fd = bad_fd + 1;
             if (dut.fd_oe && !sen && !sen_d) bad_fd = bad_fd + 1;
             if (slwr && !sen && !sen_d) bad_fd = bad_fd + 1;
             if (!ctl[0] && ctl0_h == 3'b000 && !dut.u_core.off &&
@@ -344,6 +358,56 @@ module tb_dv;
         end
     endtask
 
+    // ZLP: every packet taken and no host transfer left open, within `lim` cycles; returns the time
+    integer zw;
+    task xfer_idle(input integer lim);
+        begin
+            zw = 0;
+            while ((dut.u_core.u_pkt.avail_b != 0 || dut.u_core.u_pkt.st != 0 || fx2.nfull[0] != 0 ||
+                    fx2.nfull[1] != 0 || fx2.fill[0] != 0 || fx2.fill[1] != 0 || dut.u_core.u_pkt.owe || slwr ||
+                    fx2.xn[0] != 0 || fx2.xn[1] != 0) && zw < lim) begin @(posedge clk); zw = zw + 1; end
+        end
+    endtask
+    integer zr, z0, zt;
+    task zlp_test;
+        begin
+            xfer_idle(FL + 4 * ZP + 20000);
+            if (zw >= FL + 4 * ZP + 20000) fail("ZLP: a host transfer still open after idle");
+            repeat (3 * ZP) @(posedge clk);            // quiet: nothing pending
+            for (j = 0; j < 3; j = j + 1) begin
+                z0 = fx2.zlps[0] + fx2.zlps[1];
+                zr = tagc;
+                fill(0, 1, 4'b1010, 4'hf, 8'h40, 32'h00, 0); i2c_write(8'ha0, 12); done_exp = done_exp + 1;
+                wait_rep(zr + 1);
+                if (st != 0 || rd != 32'h581111c1) fail("ZLP: reply");
+                zt = fx2.cycle;
+                xfer_idle(FL + 3 * ZP + 2000);
+                $display("  ZLP: reply %0d delivered %0d cycles after its commit (flush <= %0d + idle %0d..%0d), ZLPs +%0d",
+                         j, fx2.cycle - zt, FL, ZP, 2 * ZP, fx2.zlps[0] + fx2.zlps[1] - z0);
+                if (fx2.cycle - zt > FL + 2 * ZP + 1500) fail("ZLP: transfer with the reply not ended in time");
+                if (fx2.zlps[0] + fx2.zlps[1] - z0 < 1 || fx2.zlps[0] + fx2.zlps[1] - z0 > 2) fail("ZLP: 1 or 2 ZLPs per idle period");
+                repeat (j * 700 + 5) @(posedge clk);
+            end
+            // one idle period, one ZLP per endpoint: nothing more while quiet
+            z0 = fx2.zlps[0] + fx2.zlps[1];
+            repeat (4 * ZP) @(posedge clk);
+            if (fx2.zlps[0] + fx2.zlps[1] != z0) fail("ZLP: repeated while idle");
+            // 55 b3: off. The transfer holding the next reply stays open; on again: it ends
+            wr1(8'h55, 8'h08); rd1(8'h55, b); if (b != 8'h08) fail("ZLP: 55 b3 reads back");
+            zr = tagc;
+            fill(0, 1, 4'b1010, 4'hf, 8'h40, 32'h00, 0); i2c_write(8'ha0, 12); done_exp = done_exp + 1;
+            wait_rep(zr + 1);
+            z0 = fx2.zlps[0] + fx2.zlps[1];
+            repeat (FL + 4 * ZP) @(posedge clk);
+            if (fx2.zlps[0] + fx2.zlps[1] != z0 || fx2.xn[0] + fx2.xn[1] == 0) fail("ZLP: 55 b3 did not switch it off");
+            else $display("  ZLP off (55 b3): the transfer stays open (%0d + %0d packets waiting)", fx2.xn[0], fx2.xn[1]);
+            wr1(8'h55, 8'h00);
+            xfer_idle(3 * ZP + 2000);
+            if (fx2.xn[0] + fx2.xn[1] != 0) fail("ZLP: not ended after 55 b3 back to 0");
+            else $display("  ZLP on again: the open transfer ended by the end of the I2C write (+%0d cycles)", zw);
+        end
+    endtask
+
     integer e0, r0, q0, nb;
     reg [31:0] v;
     initial begin
@@ -352,9 +416,9 @@ module tb_dv;
         repeat (40) @(posedge clk);
         // ---------------- identity
         i2c_read(8'h00, 4);
-        if (rbuf[0] != 8'h4d || rbuf[1] != 8'h01 || rbuf[2] != 8'h01 || rbuf[3] != 8'h04) fail("common identity");
+        if (rbuf[0] != 8'h4d || rbuf[1] != 8'h01 || rbuf[2] != 8'h01 || rbuf[3] != 8'h05) fail("common identity");
         i2c_read(8'h20, 4);
-        if (rbuf[0] != 8'h44 || rbuf[1] != 8'h56 || rbuf[2] != 8'h04 || rbuf[3] != {HAS_TRACE != 0, HAS_TEST != 0, 5'd0, HAS_IR != 0}) fail("image tag 'DV' / revision / options");
+        if (rbuf[0] != 8'h44 || rbuf[1] != 8'h56 || rbuf[2] != 8'h05 || rbuf[3] != {HAS_TRACE != 0, HAS_TEST != 0, 5'd0, HAS_IR != 0}) fail("image tag 'DV' / revision / options");
         i2c_read(8'h94, 1); if (rbuf[0] != 8'd32) fail("queue capacity 32 entries");
         // streams can't start while PA3 is high (interlock)
         wr1(8'h04, 8'h01); repeat (10) @(posedge clk);
@@ -486,6 +550,8 @@ module tb_dv;
                 fail("event content under back-pressure");
         $display("  back-pressure: %0d target retries, 800/800 events", dut.u_core.u_pci.g_tgt.u_t.n_retries - nb);
         if (dut.u_core.u_pci.g_tgt.u_t.n_retries == nb) fail("no target Retry under back-pressure");
+        // ---------------- zero-length packets after idle: the transfer holding a reply ends
+        if (ZLP != 0) zlp_test;
         // ---------------- notices: INTA# change, fault
         wr1(8'h55, 8'h06);
         inta_n = 0; repeat (30) @(posedge clk); inta_n = 1; repeat (30) @(posedge clk);
@@ -693,7 +759,7 @@ module tb_dv;
         wr1(8'h04, 8'h00);
 
         repeat (50) @(posedge clk);
-        if (bad_fx2) fail("SLRD/SLOE/PKTEND not 0");
+        if (bad_fx2) fail("SLRD/SLOE not 0 (or PKTEND without ZLP)");
         if (bad_fd) fail("FD or SLWR driven while streams off");
         if (bad_drv) begin $display("  %0d clocks", bad_drv); fail("a PCI pad driven while the layer was off"); end
         if (bad_gnt) fail("GNT# low without control b1");
@@ -703,6 +769,9 @@ module tb_dv;
         if (bad_irdy_ad) fail("AD released while our IRDY# was asserted on a write");
         $display("replies %0d, events %0d, notices %0d, test records %0d, packets EP2 %0d EP6 %0d, drops %0d",
                  n_rep, n_ev, n_note, recs1, fx2.pkts2, fx2.pkts6, drops);
+        $display("ZLPs EP2 %0d EP6 %0d (taken %0d, %0d ended no transfer), host transfers %0d of up to %0d packets",
+                 fx2.zlps[0], fx2.zlps[1], fx2.zlp_taken, fx2.zlp_empty, fx2.xfers, XFER);
+        if (ZLP != 0 && fx2.zlps[0] + fx2.zlps[1] == 0) fail("no ZLP in the whole run");
         $display("checker errors %0d, tb failures %0d", chk.errors, fails);
         $fclose(pf); $fclose(fx2.fh);
         if (chk.errors == 0 && fails == 0) $display("TB PASS"); else $display("TB FAIL");

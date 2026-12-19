@@ -891,3 +891,18 @@ the dv tunnel's config ROM reads took 2.7 s against 1.3 s on the 500.
     arrays (`scripts/fx2fw-embed.sh`), run `make -C fx2fw test` and `scripts/fx2fw-embed.sh --check`, update the
     sim check "I2CTL 01 at start" to 00 for the Deluxe, and let the lead regenerate the manifest. The host's
     I2C_SPEED at the open stays either way (it also fixes a unit whose firmware was loaded by an older build).
+  - **Firmware, PENDING 2 (2026-12-19, same rebuild): ZEROLENIN on EP2 / EP6 in alt 3** (dv-image.md section
+    15: the dv image ends the host's USB read with a zero-length packet after idle by pulsing PKTEND; the FX2
+    sends a ZLP for PKTEND on an empty buffer only with EPxFIFOCFG bit 2 = ZEROLENIN; from memory of the TRM,
+    to be re-checked there). Today `usb.c` `apply_alt` case 3 writes `EP2FIFOCFG = 0x48; EP6FIFOCFG = 0x48`
+    (INFM1 + AUTOIN, the vendor's value; the reset default 0x05 has ZEROLENIN set, but alt 3 overwrites it).
+    The change, source left untouched today:
+    ```c
+    case 3: ...
+        EP2FIFOCFG = 0x4C; SYNCDELAY; EP6FIFOCFG = 0x4C; SYNCDELAY;   /* INFM1 | AUTOIN | ZEROLENIN */
+    ```
+    and in `fx2fw/tools/sim_test.py` the check `expect('alt 3 FIFOCFG', ..., [0x48, 0x48])` becomes `[0x4C, 0x4C]`.
+    Same code size (a constant). Harmless for acap / araw (they never pulse PKTEND). Alt 1/2 unchanged (no
+    image uses PKTEND there; alt 1 EP4/EP8 0x48 is the vendor's DV path, not used by our images).
+    Host side with it: set `PINNACLE_DV_ZLP_FW` to 1 in `src/core/pinnacle_mode.c` (DV reads then default to
+    4 KiB x 500 ms; 512 B before), in the same commit as the regenerated firmware arrays.

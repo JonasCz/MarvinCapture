@@ -32,8 +32,12 @@
 static int failures;
 #define CHECK(c, m) do { if (!(c)) { printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, m); failures++; } } while (0)
 
-#define WANT_HI 0x00308d12u
-#define WANT_LO 0x0288dbfeu
+/* our GUID is published in the vendor driver's order (p1394_tunnel_guid; the halves swapped against
+ * IEEE): a box the vendor driver ran on already holds it. FOREIGN_* is a value someone else wrote. */
+#define WANT_HI 0x0288dbfeu
+#define WANT_LO 0x00308d12u
+#define FOREIGN_HI 0xffff0101u
+#define FOREIGN_LO 0x0909a4a4u
 
 /* a FW3226 whose 70/74 are write-once until a power cycle */
 typedef struct {
@@ -90,14 +94,17 @@ static void test_verify(void)
     CHECK(run(&c, 1, m, sizeof(m)) == PINNACLE_GUID_OURS && c.cycles == 0, "reopen: ours, no power cycle");
     CHECK(run(&c, 0, m, sizeof(m)) == PINNACLE_GUID_OURS, "no POWER op: ours needs nothing");
 
-    /* a vendor driver ran since power-up (halves swapped): 500/700 power-cycle, reload, check again */
-    chip_t v = { .set = 1, .hi = WANT_LO, .lo = WANT_HI, .cycle_frees = 1 };
+    /* the vendor driver ran since power-up: it wrote the same value, nothing to do */
+    chip_t vd = { .set = 1, .hi = WANT_HI, .lo = WANT_LO, .cycle_frees = 1 };
+    CHECK(run(&vd, 1, m, sizeof(m)) == PINNACLE_GUID_OURS && vd.cycles == 0, "vendor-written: ours, no power cycle");
+    /* a foreign value is held: 500/700 power-cycle, reload, check again */
+    chip_t v = { .set = 1, .hi = FOREIGN_HI, .lo = FOREIGN_LO, .cycle_frees = 1 };
     CHECK(run(&v, 1, m, sizeof(m)) == PINNACLE_GUID_OURS_AFTER_CYCLE && v.cycles == 1 && v.checks == 2 && !m[0],
           "mismatch: one power cycle, then ours");
     /* the Deluxe (no POWER op): refused, replug */
-    chip_t d = { .set = 1, .hi = WANT_LO, .lo = WANT_HI, .cycle_frees = 1 };
+    chip_t d = { .set = 1, .hi = FOREIGN_HI, .lo = FOREIGN_LO, .cycle_frees = 1 };
     CHECK(run(&d, 0, m, sizeof(m)) == PINNACLE_GUID_REPLUG && d.cycles == 0 && strstr(m, "plug it in again") &&
-              strstr(m, "0288dbfe 00308d12") && strstr(m, "Test box"), "Deluxe: replug, the held value named");
+              strstr(m, "ffff0101 0909a4a4") && strstr(m, "Test box"), "Deluxe: replug, the held value named");
     /* still differs after the cycle */
     chip_t s = { .set = 1, .hi = 1, .lo = 2, .cycle_frees = 0 };
     CHECK(run(&s, 1, m, sizeof(m)) == PINNACLE_GUID_STILL_DIFFERS && s.cycles == 1 && strstr(m, "still"),

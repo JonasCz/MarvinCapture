@@ -6,7 +6,7 @@
 
 const pin_image_entry_t pin_images_manifest[] = {
     { "dv", PIN_IMAGE_FPGA, 0x1, "fpga/dv/out/dv.rbf", 78422u,
-      "6273503d8c735d5fc33d2e553f1770bbef1026fe754cb9f4de3d9715491f0c93", 30, 1 },
+      "d150215b164f5fafe316ae2b61cd7ab522e02d8ceb810ab05940ef2059857f9c", 30, 1 },
     { "acap", PIN_IMAGE_FPGA, 0x2, "fpga/acap/out/acap.rbf", 78422u,
       "4d1641e0d74d56741e50b48691ec452986472c1725ddcbffc38e1770a475536e", 48, 0 },
     { "acap30", PIN_IMAGE_FPGA, 0x2, "fpga/acap/out/acap30.rbf", 78422u,
@@ -22,7 +22,7 @@ const pin_image_entry_t pin_images_manifest[] = {
     { "aplay", PIN_IMAGE_FPGA, 0x3, "fpga/aplay/out/aplay.rbf", 78422u,
       "c317e740c0eafa31e67a240563833ec3139bf205088188d9ad7d4fc724a36301", 48, 0 },
     { "dvout", PIN_IMAGE_FPGA, 0x5, "fpga/dvout/out/dvout.rbf", 78422u,
-      "48ec34bd1a4c268787d7ae011e7249e8b3110d0635a4c3dec1a5f3824a0737aa", 30, 1 },
+      "d60b5491ec4902ed6f152d9da92d862e00aab4508972622438a2ec68c56d817c", 30, 1 },
     { "aplay30", PIN_IMAGE_FPGA, 0x3, "fpga/aplay/out/aplay30.rbf", 78422u,
       "ffcd3e89718e21af65a3be1c840eb8a60076622db96b51e5939b4ff6697a6842", 30, 0 },
     { "pinmon", PIN_IMAGE_FPGA, 0xd, "fpga/pinmon/out/pinmon.rbf", 78422u,

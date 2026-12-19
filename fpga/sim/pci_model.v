@@ -130,6 +130,7 @@ module fw3226_model #(
     // IT context 0 (dvout)
     reg [31:0] it_ctl, it_cmdptr;
     integer    it_cyc_clk, it_ahead, it_pause, it_cycle, it_sent, it_miss, it_dead_n, it_fetched, it_wbs;
+    integer    it_bad_every, it_bad_n;     // knob: every Nth IT status writeback with event 0x1b (0 = never)
     integer    it_log;                 // file handle (0 = no log)
 
     initial begin
@@ -142,6 +143,7 @@ module fw3226_model #(
         dma_restarts = 0; dma_be0 = 4'hf; irdy_wait = 0;
         it_ctl = 0; it_cmdptr = 0; it_cyc_clk = 3750; it_ahead = 2; it_pause = 0; it_cycle = 0;
         it_sent = 0; it_miss = 0; it_dead_n = 0; it_fetched = 0; it_wbs = 0; it_log = 0;
+        it_bad_every = 0; it_bad_n = 0;
         ir_ctl = 0; ir_cmdptr = 0; ir_match = 0; irq_wp = 0; irq_rp = 0; irq_n = 0; irq_pk = 0;
         ir_lost = 0; ir_done = 0; ir_refetch = 0; ir_ar_every = 0; ir_ar_base = 32'h0102_8000;
         ir_bad_evt = 0; ir_max_used = 0; ir_dead_n = 0;
@@ -519,7 +521,11 @@ module fw3226_model #(
                                 $fwrite(it_log, "\n");
                             end
                             itw_addr[itw_wp % 64] = itp_wb[itp_rp % 64];
-                            itw_data[itw_wp % 64] = {16'h8411, it_ct16(it_cycle)};
+                            if (it_bad_every > 0 && (it_sent % it_bad_every) == it_bad_every - 1) begin
+                                itw_data[itw_wp % 64] = {16'h841b, it_ct16(it_cycle)};   // not ack_complete
+                                it_bad_n = it_bad_n + 1;
+                            end else
+                                itw_data[itw_wp % 64] = {16'h8411, it_ct16(it_cycle)};
                             itw_wp = itw_wp + 1;
                             itq_n = itq_n - it_nq; itp_rp = itp_rp + 1; itp_n = itp_n - 1; it_sent = it_sent + 1;
                         end else begin

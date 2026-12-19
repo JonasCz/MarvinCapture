@@ -63,6 +63,11 @@ typedef struct {
     /* Writes n image registers from reg on (dv: 98, the IR parser); 0 or -1. NULL = ir_start fails.
      * (Last, so an io filled field by field before this existed still compiles.) */
     int (*reg_write)(void *user, uint8_t reg, const uint8_t *buf, unsigned n);
+    /* Optional batch of local RAM writes (op 5; they cannot fail on the PCI bus): runs e[0..n-1] in
+     * order, several per transport write, and checks they all completed and the last reply is ok.
+     * Returns n, 0 when batching is off / unsupported (the caller then runs them one by one), -1 on a
+     * failure. NULL = never batch. */
+    int (*entry_batch)(void *user, pin_pci_entry_t *e, unsigned n);
 } p1394_tunnel_io_t;
 
 /* dv image registers the transport reads (docs/handoff/dv-image.md section 3) */
@@ -216,6 +221,8 @@ typedef struct {
 
     /* statistics */
     unsigned long entries, entry_failures, cycle_errors, events, events_type3_dropped, unknown_writes;
+    unsigned long replies_bad;   /* reply records (type 1, drain / stream) with a status other than ok */
+    unsigned long batched;       /* RAM writes that went through io.entry_batch */
     unsigned last_status;        /* status of the last failed cycle (pin_pci reply status) */
     unsigned long gnt_timeouts;  /* replies with status 7 (retried; counted per reply) */
     unsigned bar0_relocations;   /* BAR0 moved because 41 b7 said it was inside the target window */
@@ -285,21 +292,20 @@ void p1394_tunnel_dma_write(p1394_tunnel_t *t, uint32_t addr, unsigned be, uint3
  * (t->layer_off; 41 in t->status41). */
 int p1394_tunnel_keepalive(pinnacle_1394_t *l);
 
-/* The device's GUID (pinnacle_read_guid: the vendor config op 80 03, or our firmware's INFO) in
- * IEEE 1394 order. The 8 stored bytes are the EUI-64 least significant byte first (fb 82 ad 03 12 8d
- * 30 00 on the 500: OUI 00308d, Pinnacle); dev->guid_hi / _lo hold them as read (fb82ad03 128d3000),
- * which is what the vendor's ROM image and the vendor transport use. The FW3226 gets hi = 00308d12,
- * lo = 03ad82fb. (The vendor driver writes 70 = bswap(guid_hi), 74 = bswap(guid_lo), i.e. the IEEE
- * halves swapped: a remote node reads 03ad82fb 00308d12 from a vendor-driven box.) No GUID: the
- * vendor transport's fallback. */
-void p1394_tunnel_guid_ieee(const pinnacle_device_t *dev, uint32_t *hi, uint32_t *lo);
+/* The GUID we publish (pinnacle_read_guid: the vendor config op 80 03, or our firmware's INFO), in the
+ * VENDOR DRIVER's order (owner 2026-12-19): the 8 stored bytes are the EUI-64 least significant byte
+ * first (fb 82 ad 03 12 8d 30 00 on the 500); dev->guid_hi / _lo hold them as read (fb82ad03
+ * 128d3000). PCI config 70 = bswap(guid_hi) = 03ad82fb, 74 = bswap(guid_lo) = 00308d12: the IEEE
+ * halves swapped, exactly what the vendor driver writes, so a box that ran it already holds our
+ * value. No GUID: the vendor transport's fallback. */
+void p1394_tunnel_guid(const pinnacle_device_t *dev, uint32_t *hi, uint32_t *lo);
 
 /* The GUID check of the open (owner 2026-12-19; pinnacle_bringup_load after a FireWire image is loaded
  * and PRST# released): without a link (no pinnacle_1394_t), the PCI layer switched on (control:
- * clear fault, enable), want_hi / want_lo (IEEE order, p1394_tunnel_guid_ieee) written into PCI config
+ * clear fault, enable), want_hi / want_lo (p1394_tunnel_guid) written into PCI config
  * 70 / 74 and read back, the layer switched off again (control 0). 70/74 are write-once until the
  * FW3226 / FW323 loses power, so a value written since its power-up by someone else (the vendor driver
- * writes the halves swapped) stays. 0 = ours is held, 1 = another value is held (*held_*, may be NULL),
+ * writes another value) stays. 0 = ours is held, 1 = another value is held (*held_*, may be NULL),
  * -1 = a cycle failed. cfg NULL = defaults (cfg_base, gnt_retries). */
 int p1394_tunnel_guid_check(const p1394_tunnel_io_t *io, const p1394_tunnel_config_t *cfg, uint32_t want_hi,
                             uint32_t want_lo, uint32_t *held_hi, uint32_t *held_lo);
@@ -380,6 +386,7 @@ typedef struct {
 #define P1394_I2C_R_DONE  0x31    /* R: entries completed (8 bit) */
 #define P1394_I2C_R_REPLY 0x33    /* 8 bytes: the last reply */
 #define P1394_I2C_R_PORT  0xa0    /* dv: queue port, whole 12-byte entries, no go */
+#define P1394_I2C_BATCH_MAX 5     /* entries per queue-port write (61-byte I2C writes of our FX2 firmware) */
 
 typedef struct {
     p1394_tunnel_i2c_t bus;
@@ -389,6 +396,13 @@ typedef struct {
     int split_go;            /* 1: write the 12 entry bytes, then go separately (dv: same single entry) */
     int use_port;            /* 1: write the entry to reg_port (dv queue port) instead of entry + go */
     unsigned long entries;
+    /* RAM-write batching through the queue port (io.entry_batch; phase3-dv-playout.md 9, review S2):
+     * 0 = off (default), else entries per I2C write (at most P1394_I2C_BATCH_MAX: our FX2 firmware
+     * takes 61 bytes per I2C write, i.e. 5 x 12). The replies are not read one by one: the done count
+     * (31) must advance by exactly the batch and the last reply (33-3a) must be ok with the last tag;
+     * each entry's own reply record still arrives on the drain (type 1, counted by the tunnel). */
+    unsigned batch_max;
+    unsigned long batch_writes, batch_entries;
 
     /* dvout event drain (p1394_tunnel_io_i2c_drain): io.poll reads 3 + n bytes from reg_drain on */
     int drain;

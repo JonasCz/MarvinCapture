@@ -129,6 +129,11 @@ typedef struct pinnacle_1394 {
     unsigned avc_cmd_len;
     int avc_fcp_seq0;
     unsigned long long avc_deadline_ms;
+    /* AV/C round trip (round 13, the USB read-size A/B): from the command's send to its final response,
+     * both paths (p1394_avc, p1394_avc_begin/poll); one INFO line per command */
+    unsigned long long avc_t0_ms;
+    unsigned long avc_rtt_n;
+    unsigned avc_rtt_last_ms, avc_rtt_max_ms;
 
     /* tests only: replaces the EP 0x02 write of p1394_send() (0 = sent) */
     int (*send_hook)(void *user, const uint8_t *msg, int len);

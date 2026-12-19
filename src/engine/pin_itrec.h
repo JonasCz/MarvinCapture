@@ -161,9 +161,10 @@ typedef struct {
     unsigned ring_free_quadlets;         /* 0..1024 */
     uint16_t data_packets, host_empties, underruns, skipped;
     uint8_t debt, wb_errors;             /* writebacks whose event code != 0x11 (sat) */
-    uint32_t last_wb, first_wb;          /* xferStatus << 16 | timeStamp; first_wb 0 until it came */
+    uint32_t last_wb, first_wb;          /* 72-75 (read 0 in the image); 76-79: timeStamp of the first block that took a host packet, 78 b0 = it came (0 = none) */
     uint16_t records, out_packets;
-    uint8_t odd_fetches, writebacks, seq_expected, pending_packets;
+    uint8_t odd_fetches, writebacks, seq_expected;
+    uint8_t in_flight;                   /* reg 81: blocks assigned and not yet freed (5 bits, saturating at 31) */
 } pin_itrec_status_t;
 
 /* regs = the bytes read from register 0x60 on, len >= 0x22. 0 or -1. */
@@ -228,7 +229,8 @@ typedef struct {
 typedef struct {
     int chunk_packets;           /* 0 = 32 */
     int fetch_ahead;             /* blocks assigned ahead of the one transmitted (P); 0 = 2 */
-    int no_wrap_waste;           /* 1: ignore the 32 KB virtual-wrap waste of the ring */
+    uint8_t wb_event;            /* event code of the status writebacks; 0 = ack_complete (0x11) */
+    int no_status;               /* 1: the FW3226 writes no IT status (phase3 open question 3) */
     uint8_t control;             /* reg 60 (b0 must be set to run) */
     uint32_t start_cycle;        /* seconds*8000 + count of the first transmitted block */
 } pin_itrec_model_config_t;

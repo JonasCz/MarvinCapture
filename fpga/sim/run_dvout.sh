@@ -28,15 +28,15 @@ if ! cc -std=c11 -O2 -Wall -Wextra -I"$repo/src/engine" -I"$repo/src/playout" -I
     cat "$out/gen.build.txt"; echo "SIM FAIL"; exit 1
 fi
 
-# name, kind, frames, chunk, ctl, ahead, reset_at, devsel, tw, stall_pkt, stall_us
+# name, kind, frames, chunk, ctl, ahead, reset_at, devsel, tw, stall_pkt, stall_us [, blank periods [, bad wb every]]
 run() {
-    name=$1; kind=$2; nf=$3; chunk=$4; ctl=$5; ahead=$6; rst=$7; dsel=$8; tw=$9; spk=${10}; sus=${11}
+    name=$1; kind=$2; nf=$3; chunk=$4; ctl=$5; ahead=$6; rst=$7; dsel=$8; tw=$9; spk=${10}; sus=${11}; blk=${12:-0}; bad=${13:-0}
     d="$out/$name"; rm -rf "$d"; mkdir -p "$d"
-    if [ "$spk" -ge 0 ]; then "$out/dvout_gen" "$d" "$kind" "$nf" "$chunk" "$spk" "$sus" > "$d/gen.txt" 2>&1
-    else "$out/dvout_gen" "$d" "$kind" "$nf" "$chunk" > "$d/gen.txt" 2>&1; fi || { cat "$d/gen.txt"; result "$name (gen)" 1; return; }
+    "$out/dvout_gen" "$d" "$kind" "$nf" "$chunk" "$spk" "$sus" "$blk" > "$d/gen.txt" 2>&1 \
+        || { cat "$d/gen.txt"; result "$name (gen)" 1; return; }
     npk=$(grep -c '^P ' "$d/dvout_expect.txt")
     if ! (cd "$d" && "$IV" -g2005 -I"$here" -o tb.vvp -Ptb_dvout.CHUNK="$chunk" -Ptb_dvout.NPK="$npk" -Ptb_dvout.CTL="$ctl" \
-            -Ptb_dvout.AHEAD="$ahead" -Ptb_dvout.RESET_AT="$rst" -Ptb_dvout.DEVSEL_CLK="$dsel" -Ptb_dvout.TW="$tw" \
+            -Ptb_dvout.AHEAD="$ahead" -Ptb_dvout.RESET_AT="$rst" -Ptb_dvout.DEVSEL_CLK="$dsel" -Ptb_dvout.TW="$tw" -Ptb_dvout.BADWB="$bad" \
             "$here/tb_dvout.v" "$here/pci_model.v" "$here/aplay_fx2_model.v" "$o/dvout.v" "$o/dvout_it.v" \
             "$o/dvout_core.v" "$o/dvout_pci_core.v" "$o/dvout_pci_target.v" "$d0/dv_trace.v" "$c/pci_master.v" "$c/pci_arb.v" \
             "$c/i2c_slave.v" "$c/regs_common.v" "$c/rec_fifo.v" "$c/pkt_in.v" "$c/crc32_8.v" "$c/testsrc.v" \
@@ -60,6 +60,10 @@ run  pal_stall      pal   2      4     3   2     0     2      1  200 2500
 run  pal_stall_zl   pal   1      4     5   2     0     2      1  120 1500
 run  ntsc_reset     ntsc  1      2     3   4     100   3      3  -1 0
 run  hdv            hdv   1      8     3   3     0     1      0  -1 0
+# review B1: 2 blank PAL periods (640 empties; the ring holds 341) pre-filled before the start, then data
+run  pal_blank      pal   1      4     3   2     0     2      1  -1 0     2
+# review S3: every 7th IT status writeback with event 0x1b (not freed, counted in 71)
+run  pal_badwb      pal   1      4     3   2     0     2      1  -1 0     0   7
 fi
 echo "$summary"
 if [ $fail -eq 0 ]; then echo "SIM PASS"; else echo "SIM FAIL"; exit 1; fi

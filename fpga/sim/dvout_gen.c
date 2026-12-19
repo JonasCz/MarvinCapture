@@ -4,7 +4,10 @@
  *   OUTDIR/aplay_out.hex     the OUT byte stream (one byte per line; aplay_fx2_model loads it)
  *   OUTDIR/aplay_chunks.txt  per chunk "EP RELEASE_US" (-1 = at once)
  *   OUTDIR/dvout_expect.txt  "T hex" (the underrun template), then per packet "P n flags len hex(wire bytes)"
- * usage: dvout_gen OUTDIR pal|ntsc|hdv FRAMES CHUNK [STALL_PKT STALL_US]
+ * usage: dvout_gen OUTDIR pal|ntsc|hdv FRAMES CHUNK [STALL_PKT STALL_US [BLANK]]
+ *   BLANK: periods of empty packets before the frames (a deck stopped before PLAY: the ring pre-fills
+ *   with empties only; 2 PAL periods = 640 empties, more than the 341 the ring holds; review B1).
+ *   STALL_PKT -1 = no stall.
  *   With a stall, every chunk that holds a record of packet STALL_PKT or later is released only
  *   STALL_PKT * 125 + STALL_US us after t0 (the bench raises t0 at the context's first cycle), so the
  *   FPGA's ring runs dry for about STALL_US: underruns.
@@ -19,7 +22,7 @@
 
 static FILE *fhex, *fchk, *fexp;
 static pin_itrec_writer_t w;
-static long n_pkt, stall_pkt = -1, stall_us;
+static long n_pkt, stall_pkt = -1, stall_us, blank;
 static unsigned long chunks;
 static size_t nbytes;
 
@@ -54,6 +57,7 @@ int main(int argc, char **argv)
     int frames = atoi(argv[3]);
     int chunk = atoi(argv[4]);
     if (argc >= 7) { stall_pkt = atol(argv[5]); stall_us = atol(argv[6]); }
+    if (argc >= 8) blank = atol(argv[7]);
     snprintf(p, sizeof p, "%s/aplay_out.hex", argv[1]); fhex = fopen(p, "w");
     snprintf(p, sizeof p, "%s/aplay_chunks.txt", argv[1]); fchk = fopen(p, "w");
     snprintf(p, sizeof p, "%s/dvout_expect.txt", argv[1]); fexp = fopen(p, "w");
@@ -79,6 +83,8 @@ int main(int argc, char **argv)
     for (int i = 0; i < 8; i++) fprintf(fexp, "%02x", t[i]);
     fprintf(fexp, "\n");
 
+    for (long b = 0; b < blank; b++)
+        if (pout_cip_blank(&c, on_pkt, NULL) < 0) { fprintf(stderr, "dvout_gen: blank\n"); return 1; }
     static uint8_t buf[POUT_CIP_DV_FRAME_PAL];
     for (int f = 0; f < frames; f++) {
         /* HDV: about 25 Mb/s = 166 TS packets per 40 ms period (at most 3 per cycle) */
@@ -89,8 +95,8 @@ int main(int argc, char **argv)
     }
     pin_itrec_flush(&w);
     fclose(fhex); fclose(fchk); fclose(fexp);
-    fprintf(stderr, "dvout_gen: %s, %d frames, %ld packets, %zu bytes, %lu chunks of %d packets%s\n", kind, frames, n_pkt,
-            nbytes, chunks, chunk, stall_pkt >= 0 ? " (stall)" : "");
+    fprintf(stderr, "dvout_gen: %s, %d frames, %ld packets, %zu bytes, %lu chunks of %d packets%s, %ld blank periods\n", kind, frames, n_pkt,
+            nbytes, chunks, chunk, stall_pkt >= 0 ? " (stall)" : "", blank);
     pin_itrec_free(&w);
     return 0;
 }

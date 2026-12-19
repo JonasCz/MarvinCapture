@@ -10,11 +10,14 @@ set_input_delay  -clock ifclk -min 2  [get_ports {pci_ad[*] pci_cbe_n[*] pci_fra
 set_output_delay -clock ifclk -max 7  [get_ports {pci_ad[*] pci_cbe_n[*] pci_frame_n pci_irdy_n pci_trdy_n pci_devsel_n pci_stop_n pci_gnt_n pci_par}]
 set_output_delay -clock ifclk -min 0  [get_ports {pci_ad[*] pci_cbe_n[*] pci_frame_n pci_irdy_n pci_trdy_n pci_devsel_n pci_stop_n pci_gnt_n pci_par}]
 # FX2 slave FIFO (IFCLK sourced by the FX2, as pinmon.sdc): flags valid 9.5 ns after IFCLK; SLWR/FD
-# setup 10.4 / 9.2 ns (FX2 data sheet, synchronous slave FIFO)
+# setup 10.4 / 9.2 ns, PKTEND setup tSPE 14.6 ns (FX2 data sheet, synchronous slave FIFO; PKTEND pulses
+# since revision 5: the zero-length packet after idle, dv-image.md section 15)
 set_input_delay  -clock ifclk -max 9.5 [get_ports {flaga flagb flagc}]
 set_input_delay  -clock ifclk -min 0   [get_ports {flaga flagb flagc}]
 set_output_delay -clock ifclk -max 10.4 [get_ports {slwr fd[*] fifoadr[*]}]
 set_output_delay -clock ifclk -min 0    [get_ports {slwr fd[*] fifoadr[*]}]
+set_output_delay -clock ifclk -max 14.6 [get_ports {pktend}]
+set_output_delay -clock ifclk -min 0    [get_ports {pktend}]
 # asynchronous inputs (synchronised in the design) and constant outputs
 set_false_path -from [get_ports {fx2_pa3 i2c_scl i2c_sda pci_inta_n}]
-set_false_path -to [get_ports {i2c_sda slrd pktend sloe}]
+set_false_path -to [get_ports {i2c_sda slrd sloe}]

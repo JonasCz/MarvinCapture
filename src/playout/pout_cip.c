@@ -116,12 +116,31 @@ int pout_cip_blank(pout_cip_t *c, pout_pkt_cb cb, void *user)
     return (int)n;
 }
 
+/* The SYT of a DV frame (IEC 61883-1 6.2.4: low 4 bits of the cycle count << 12 | the 12-bit cycle
+ * offset in 24.576 MHz ticks, 3072 per cycle) = the frame's presentation time: its exact start plus
+ * a constant delay, so consecutive SYTs are exactly one frame period apart (a receiver recovers the
+ * frame clock from them). The frame's first packet goes out in cycle `cycle`; the exact start is
+ * frac/15 cycle later (NTSC: 4004/15 cycles per frame; PAL: 320, frac always 0). Delay: PAL 3 cycles
+ * (POUT_CIP_DELAY_CYCLES, hardware-proven on the vendor path); NTSC 2 cycles, so T_M - send cycle =
+ * 2 + frac/15 stays in 2..2.93 cycles (250-367 us), inside 61883-2 clause 6's 450 us
+ * transmission_delay_limit for every frac (3 + frac/15 would reach 3.93 cycles = 491 us). Basis:
+ * IEC 61883-1/-2 from memory (the standards folder was empty) and libiec61883's offset accumulator;
+ * tests/playout/test_pout_cip_std.c checks the period, the cadence and the 450 us window. */
+static unsigned dv_syt(const pout_cip_t *c, unsigned frac)
+{
+    unsigned delay = c->is_625 ? POUT_CIP_DELAY_CYCLES : POUT_CIP_DV_NTSC_DELAY_CYCLES;
+    unsigned pc = (c->cycle + delay) % 8000u;
+    unsigned off = frac * 3072u / NTSC_DEN;          /* < 3072: floor of the exact tick */
+    return ((pc & 0xFu) << 12) | off;
+}
+
 static int frame_dv(pout_cip_t *c, const uint8_t *data, size_t len, pout_pkt_cb cb, void *user)
 {
     size_t want = c->is_625 ? POUT_CIP_DV_FRAME_PAL : POUT_CIP_DV_FRAME_NTSC;
     if (len != want || !data)
         return -1;
     unsigned d = (unsigned)(want / DV_PACKET_BYTES);
+    unsigned frac = c->is_625 ? 0 : c->ntsc_acc;   /* the frame's exact start, in 1/15 cycle after this period's first cycle */
     unsigned n = take_period(c);
     uint8_t pkt[CIP_BYTES + DV_PACKET_BYTES];
     unsigned sent = 0;
@@ -129,10 +148,8 @@ static int frame_dv(pout_cip_t *c, const uint8_t *data, size_t len, pout_pkt_cb 
         /* a data packet at cycle i when floor(i*d/n) steps: (i*d) mod n < d */
         if (((unsigned long)i * d) % n < d && sent < d) {
             unsigned syt = 0xFFFF;
-            if (sent == 0) {
-                unsigned pc = (c->cycle + POUT_CIP_DELAY_CYCLES) % 8000u;
-                syt = ((pc & 0xFu) << 12); /* cycle offset 0 */
-            }
+            if (sent == 0)
+                syt = dv_syt(c, frac);
             put_cip(c, pkt, syt);
             memcpy(pkt + CIP_BYTES, data + (size_t)sent * DV_PACKET_BYTES, DV_PACKET_BYTES);
             c->dbc = (c->dbc + 1) & 0xFF;

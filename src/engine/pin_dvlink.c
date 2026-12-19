@@ -195,7 +195,8 @@ static void *reader_main(void *arg)
     pinnacle_fpkt_loop_cfg_t c;
     memset(&c, 0, sizeof(c));
     c.transfers = lk->cfg.transfers;
-    c.transfer_bytes = lk->cfg.transfer_bytes;   /* 512 (policy): a read completes per packet */
+    c.transfer_bytes = lk->cfg.transfer_bytes;   /* the policy: 4 KiB with the ZLP firmware (ended early by
+                                                  * the image's zero-length packet after idle), else 512 B */
     c.tick = reader_tick;
     pinnacle_status_t st = pinnacle_fpkt_read_loop(&lk->fp, &c, reader_data, lk, &lk->stop, &lk->lstats);
     if (st != PINNACLE_OK && !lk->stop)
@@ -395,12 +396,15 @@ static void streams_off(pin_dvlink_t *lk)
     lk->streaming = 0;
     /* the summary: the queue and how close the host came to letting it run dry */
     pin_logf(PIN_LOG_INFO, "dvlink: USB reads %u x %u B per endpoint (~%u ms of DV over both); longest with none "
-             "queued: EP 0x82 %u ms, EP 0x86 %u ms; transfers %llu / %llu, bytes %llu / %llu\n", lk->cfg.transfers,
+             "queued: EP 0x82 %u ms, EP 0x86 %u ms; transfers %llu / %llu, bytes %llu / %llu, ended early by a "
+             "zero-length packet %llu / %llu (with no data %llu / %llu)\n", lk->cfg.transfers,
              lk->cfg.transfer_bytes,
              (unsigned)((uint64_t)lk->cfg.transfers * lk->cfg.transfer_bytes * 2 / 3700u),
              lk->lstats.max_queue_empty_ms[0], lk->lstats.max_queue_empty_ms[1],
              (unsigned long long)lk->lstats.transfers[0], (unsigned long long)lk->lstats.transfers[1],
-             (unsigned long long)lk->lstats.bytes[0], (unsigned long long)lk->lstats.bytes[1]);
+             (unsigned long long)lk->lstats.bytes[0], (unsigned long long)lk->lstats.bytes[1],
+             (unsigned long long)lk->lstats.short_transfers[0], (unsigned long long)lk->lstats.short_transfers[1],
+             (unsigned long long)lk->lstats.zero_length[0], (unsigned long long)lk->lstats.zero_length[1]);
 }
 
 int pin_dvlink_up(pin_dvlink_t *lk, char *why, size_t cap)
@@ -725,4 +729,8 @@ void pin_dvlink_get_stats(pin_dvlink_t *lk, pin_dvlink_stats_t *out)
     out->wd = lk->wd;
     out->max_queue_empty_ms[0] = lk->lstats.max_queue_empty_ms[0];
     out->max_queue_empty_ms[1] = lk->lstats.max_queue_empty_ms[1];
+    for (int i = 0; i < 2; i++) {
+        out->usb_zero_length[i] = lk->lstats.zero_length[i];
+        out->usb_short[i] = lk->lstats.short_transfers[i];
+    }
 }

@@ -471,7 +471,7 @@ static pinnacle_status_t guid_verify(pinnacle_bringup_t *b, const pin_image_entr
                                      const uint8_t *data, long n)
 {
     pinnacle_device_t *dev = b->dev;
-    p1394_tunnel_guid_ieee(dev, &b->guid_want_hi, &b->guid_want_lo);
+    p1394_tunnel_guid(dev, &b->guid_want_hi, &b->guid_want_lo);
     guid_ctx_t g = { b, e, path, data, n };
     pinnacle_bringup_guid_ops_t ops = { guid_check_hw, guid_cycle_hw, &g };
     char m[sizeof(b->msg)];

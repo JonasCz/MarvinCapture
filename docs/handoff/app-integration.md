@@ -53,7 +53,7 @@ app's new path has run on a device yet (§7 lists what needs hardware).
 
 | Mode | Image (manifest name) | Models | Phones | GUID check | USB queue (§10) | State |
 |---|---|---|---|---|---|---|
-| DV (DV/HDV capture) | `dv` (design 1, 30 MHz, PRST# released) | all | yes | yes | 512 B, 500 ms | wired (session) |
+| DV (DV/HDV capture) | `dv` (design 1, 30 MHz, PRST# released) | all | yes | yes | 512 B (4 KiB with the ZLP firmware), 500 ms | wired (session) |
 | DVOUT (playout + virtual deck) | `dvout` | all | yes | yes | OUT 16 KiB, 250 ms | **reserved**: phase 3, separate image (another package); refused "not in this version" |
 | ACAP (analog capture) | `acap` (design 2, 48 MHz) | all | yes | no | 8 KiB, 250 ms | image + engine module (`pin_anacap`, package E); session wiring: next step (§5) |
 | ARAW (raw + coder) | `araw` (design 4, 48 MHz) | all | **no** (§9 item 3) | no | 8 KiB, 400 ms at 11 MB/s | as ACAP |
@@ -178,10 +178,14 @@ Prerequisites: images built, manifest regenerated, a build of this branch.
 7. `analog`: refused with the reason (no hardware needed). GUIs: S-Video / Composite greyed out.
 8. 510 / 710 when available: the same `open` (untested with our firmware).
 
-9. `guidheld`: the GUID check after another driver wrote PCI config 70/74 since the box was powered
-   (500/700: one POWER cycle + reload, then ours; Deluxe: refused with "replug"). `open` / `reopen`
-   also check "GUID check ours (dv, 0 power cycle(s))" and that no power cycle ran.
-10. `usbab`: DV capture with 512 B, 4 KiB and 16 KiB reads at the same queued time (§10).
+9. `guidheld`: the GUID check after another driver wrote a FOREIGN value into PCI config 70/74 since the
+   box was powered (500/700: one POWER cycle + reload, then ours; Deluxe: refused with "replug"). `open`
+   after a vendor-driver power-up (the vendor driver writes our value): "GUID check ours (dv, 0 power
+   cycle(s))", no power cycle.
+10. `usbab`: per read size (512 B, 4 KiB, 16 KiB at the same queued time, §10): AV/C round trips with the
+    deck stopped (`--list-play-modes`; log `p1394: AV/C response .. in N ms`), then a 60 s DV capture.
+    Pass: no AV/C timeout, 4 / 16 KiB idle round trips within ~5 ms of 512 B's (needs the ZLP firmware;
+    without it 4 / 16 KiB may stall, which is the "before" of this A/B), captures equally clean.
 11. Deluxe EEPROM refusal: not provoked on purpose (it would need a failing EEPROM read); the unit test
     covers it.
 
@@ -243,7 +247,7 @@ A review of the open path and the DV link before round 13. What changed, per fin
 2. **No power cycle in the normal open; a GUID check after a FireWire image instead.**
    `pinnacle_bringup_load`: the unconditional POWER cycle (0.75 s) is gone (`power_cycle_first` removed).
    After dv or dvout (mode table column `fw1394`) is loaded and answers, `guid_verify`: PA3 low (the
-   image's PCI layer runs only then), `p1394_tunnel_guid_check` (layer on, our GUID in IEEE order written
+   image's PCI layer runs only then), `p1394_tunnel_guid_check` (layer on, our GUID in the vendor driver's order written
    into PCI config 70/74, read back, layer off; the same write / verify the link init's `program_guid`
    uses, now `guid_write_verify`), PA3 high again. The decision is `pinnacle_bringup_guid_verify`
    (pure, with the hardware steps as ops): held = ours -> go on; another value -> on a board with the
@@ -253,19 +257,21 @@ A review of the open path and the DV link before round 13. What changed, per fin
    `guid_power_cycles` keep the result; the log has `bringup: GUID check ...`. Option `b->guid_check`
    (default 1). Analog modes skip it. The link init keeps its old behaviour (a held GUID is used, with a
    warning) for the tools.
-   **Note on the owner's reasoning:** "the vendor driver and our core both use the GUID from the boot
-   EEPROM, so the value is identical" holds for the *source*, but not for what lands in 70/74: the
-   vendor driver writes 70 = bswap(stored hi), 74 = bswap(stored lo), the IEEE halves swapped (round 4,
-   700: `03969536 00308d12`, host-1394-transport.md section 11), while we write `00308d12 03969536`. So
-   after the vendor driver ran on the same power-up the check *will* see a mismatch and power-cycle
-   (500/700) or refuse (Deluxe). Only matters when a box moves from a vendor-driver host to ours without
-   losing power (a powered hub). Not done (would need the owner): publishing the vendor's swapped form
-   instead (then the node's vendor id would read `039695`, not Pinnacle's `00308d`).
+   **GUID order (owner 2026-12-19, decided): the vendor driver's.** The vendor driver writes
+   70 = bswap(stored hi), 74 = bswap(stored lo), the IEEE halves swapped (round 4, 700: `03969536
+   00308d12`, host-1394-transport.md section 11). `p1394_tunnel_guid` (one function, comment states
+   why) publishes exactly that: PCI config 70/74, OHCI GUIDHi/Lo and the bus info block of our config
+   ROM (built from the same words, which the round-4 ROM reads of a vendor-driven box matched). So a box
+   that ran the vendor driver on the same power-up already holds our value: the check says "ours", no
+   power cycle. The company-id slot of the bus info block then holds chip-id bytes (`039695` on the
+   700), non-standard but unique per box. The check still catches a foreign value (e.g. a Deluxe's
+   shared constant GUID `ffff0101 0909a4a4` from the vendor firmware). Label-style serials come from
+   the EEPROM GUID, not these registers; peers' GUIDs (`p1394_node_guid`, restore connection) stay as read.
    **Hardware unknown:** the check runs PCI configuration cycles in alt 0 (before the link's alt 3)
    with PA3 low and streams off; every earlier run did them in alt 3 with streams on. The I2C entry path
    does not need streams (replies over I2C 33-3a), and events while streams are off are discarded and
    counted (dv-image.md section 2), but this exact state is untested (round 13 `open`).
-   Tests: `test_p1394_tunnel` `test_guid_check` (OHCI model: fresh chip, write-once held vendor value,
+   Tests: `test_p1394_tunnel` `test_guid_check` (OHCI model: fresh chip, vendor-written value = ours, foreign value held,
    power cycle frees it, grant failures, layer off afterwards); `test_pin_bringup_guid` (no cycle when
    ours, one cycle then ours, Deluxe replug, still differs, failures).
 3. **Phones: acap only.** A platform rule in the core's mode table (column `phone`): araw is not offered
@@ -292,20 +298,27 @@ table row per mode, transfer size and the host stall the queue must cover. The i
 
 | Mode | Size | Covers | Rate sized for | Per endpoint (desktop) |
 |---|---|---|---|---|
-| dv | 512 B | 500 ms | 3.7 MB/s | 1807 x 512 B (0.9 MB; was 256 x 512 B = ~70 ms over both) |
+| dv | 4 KiB with the ZLP firmware, else 512 B | 500 ms | 3.7 MB/s | 226 x 4 KiB, or 1807 x 512 B (0.9 MB; was 256 x 512 B = ~70 ms over both) |
 | dvout (OUT) | 16 KiB (the image's chunk) | 250 ms | 3.7 MB/s | 29 x 16 KiB |
 | acap | 8 KiB | 250 ms | 21.6 MB/s | 330 x 8 KiB (5.4 MB in all) |
 | araw | 8 KiB | 400 ms | 11 MB/s coded (uncoded 28: ~160 ms) | 269 x 8 KiB |
 | aplay (OUT) | 16 KiB | 250 ms | 21.6 MB/s | 165 x 16 KiB |
 
-- **Why DV stays at 512 B** (deviates from the suggested 4 KiB): the dv / dvout images never send a
-  short packet (PKTEND held low; a stream with data waiting is padded to a full packet after 1 ms,
-  stream-format.md section 2). A bulk IN read of 4 KiB completes only when 8 packets have arrived, so while
-  no DV flows (deck commands before PLAY, a stopped tape) an event record (AV/C answer, the FW3226's
-  write of a camera's FCP request whose response is due within ~100 ms) waits for the next packets,
-  possibly forever. During capture the packets come every ~0.14 ms, so larger reads would only add
-  ~1 ms. The A/B is prepared anyway (round13-app.sh `usbab`); a larger default would need the images to
-  end a packet short (PKTEND) after the pad timer, or the host to switch sizes when streaming starts.
+- **DV: 4 KiB, ended early by a zero-length packet** (owner 2026-12-19). Packets are fixed 512 bytes
+  with a CRC, so the image cannot end a packet short. Before revision 5 a 4 KiB read completed only when
+  8 packets had arrived, so while no DV flows (deck commands before PLAY, a stopped tape) an event record
+  (AV/C answer, the camera's FCP request whose write response is due within ~100 ms) could wait forever;
+  hence 512 B until now. dv revision 5 (dv-image.md section 15) pads a waiting stream after 0.55-1.1 ms and,
+  after another 0.55-1.1 ms with no packet, sends a zero-length packet on each endpoint that got data
+  (PKTEND), which ends the read: a lone record reaches the host within ~2.2 ms. During capture packets
+  come every ~0.14 ms and no ZLP is sent. `pinnacle_fpkt_read_loop` takes zero-length completions as
+  normal (counted: `zero_length`, `short_transfers`; dvlink summary line) and resubmits.
+  **Needs the FX2 firmware with ZEROLENIN on EP2/EP6 in alt 3** (EPxFIFOCFG 0x4C; fw up to 0.5 writes 0x48
+  and the FX2 then ignores PKTEND on an empty buffer): pending until `fx2fw/` can be rebuilt
+  (fx2-own-firmware.md section 19). The table follows `PINNACLE_DV_ZLP_FW` in pinnacle_mode.c: 0 today
+  (512 B), set to 1 with that rebuild. 512 B stays the fallback setting (`[USB] dv_transfer_bytes=512`).
+  The round-13 `usbab` A/B (512 B / 4 KiB / 16 KiB) measures AV/C round trips with the deck stopped and a
+  capture per size (log line `p1394: AV/C response .. in N ms`).
 - **Limits:** phones at most 8 MB for both endpoints (Android usbfs: `usbfs_memory_mb`, default 16 MB for
   all usbfs users of the system); elsewhere 64 MB; at most 8192 transfers per endpoint (guess: libusb's
   darwin backend sends a Mach message per submit, WinUSB an overlapped request; nothing above 256 was

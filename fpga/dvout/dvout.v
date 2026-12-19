@@ -25,7 +25,7 @@ module dvout #(
     parameter integer GNT_CLKS   = 65535,
     parameter integer I2C_TIMEOUT = 1500000,
     parameter integer Q_AW       = 9,
-    parameter integer EV_AW      = 9,          // event FIFO 512 bytes (1 M4K; LE budget: 10 = 1 KB)
+    parameter integer EV_AW      = 10,         // event FIFO 1 KB (2 M4K; review S5: 512 B filled with event hold on)
     parameter integer RING_AW    = 10,         // IT ring 4 KB (8 M4K)
     parameter [7:0]   DESIGN_ID  = 8'h05
 ) (

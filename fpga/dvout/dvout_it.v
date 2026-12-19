@@ -4,7 +4,8 @@
 //   FX2 EP2/EP6 OUT (alt 2) -> fx2_out_rd -> rec_out (0xA5, seq8, len/tag) -> writer -> ring (M4K)
 //   the FW3226's IT DMA reads descriptor block k (region 0, 0x1000 + 64 k, synthesized here from the
 //   block table) and the packet (region 3: the ring), and writes block k's status (region 0, 0x102c +
-//   64 k) -> the ring space up to block k's end is freed.
+//   64 k) -> with event ack_complete (0x11) the ring space up to block k's end is freed (any other event
+//   code frees nothing and is counted, reg 71).
 //
 // OUT records: tag 1 = one iso packet (CIP + data, a multiple of 4 bytes, 0..1024; flags = the DBC an
 // empty packet after it would carry), tag 2 = the underrun template (8 bytes), others read and dropped.
@@ -119,7 +120,6 @@ module dvout_it #(
     reg  [1:0]  w_bc;
     reg         tmpl_ok, err3;
     reg  [2:0]  tb;
-    reg  [7:0]  pend;                           // committed packets not yet assigned or dropped
     wire        w_commit;
     wire [PW-1:0] used = wpc - rp;
     wire [PW-1:0] freeq = RQ - used;
@@ -132,7 +132,7 @@ module dvout_it #(
     // counters (cleared with the engine)
     reg [15:0] n_data, n_under;
     reg [7:0]  n_skip;
-    reg [7:0]  n_empty, debt, n_bad, n_odd, n_wb;
+    reg [7:0]  n_empty, debt, n_bad, n_odd;
     reg [15:0] first_wb;                        // the first data block's timeStamp
     reg        first_seen, overrun;
     assign w_commit = (wst == W_HDR && w_nq == 9'd0) || (wst == W_DATA && r_valid && w_bc == 2'd3 && r_last);
@@ -198,7 +198,11 @@ module dvout_it #(
     reg  [8:0]  h_nq;
     reg  [7:0]  h_flags;
     wire        r3_rd = tgt_active && syn_rgn == 2'd3;
-    wire        hf_go = !r3_rd && !hv && !hf_cap && pend != 8'd0;   // one read in flight (a marker moves ap)
+    // a packet (or a wrap marker) is pending when the head is behind the committed position. Derived
+    // from the positions (PW bits, the ring holds < 2^PW quadlets), not counted: an 8-bit packet
+    // counter wrapped with 341 empty packets in the ring (review B1)
+    wire        pend_any = ap != wpc;
+    wire        hf_go = !r3_rd && !hv && !hf_cap && pend_any;   // one read in flight (a marker moves ap)
     assign ring_ra = r3_rd ? syn_addr[RING_AW+1:2] : ap[RING_AW-1:0];   // registered in the M4K
     always @(posedge clk) hf_cap <= hf_go && !clr;
 
@@ -208,6 +212,7 @@ module dvout_it #(
 
     wire        in_it = syn_rgn == 2'd0 && syn_addr[15:10] == 6'b000100;   // 0x1000-0x13ff
     wire [3:0]  blk = syn_addr[9:6];
+    wire [3:0]  qi = syn_addr[5:2];             // quadlet within the block
     reg  [3:0]  asg, done;
     reg  [4:0]  infl;                           // blocks assigned and not yet freed
     assign      assign_now = rd_start && in_it && blk == asg && !clr;
@@ -219,7 +224,9 @@ module dvout_it #(
     wire [8:0]  e_nq = e[PW+8:PW];
     wire [PW-1:0] e_off = e[PW-1:0];
     wire [PW-1:0] e_end = e_data ? e_off + {{(PW-9){1'b0}}, e_nq} : e_off;
-    wire [15:0] e_len = e_data ? {5'd0, e_nq, 2'b00} : (zl ? 16'd0 : 16'd8);
+    // underrun: CIP-only from the template, or zero-length (reg 60 b2, and always before a template
+    // arrived: never send a CIP of zeros)
+    wire [15:0] e_len = e_data ? {5'd0, e_nq, 2'b00} : ((zl || !tmpl_ok) ? 16'd0 : 16'd8);
     // words 0-15: the blocks {data, quadlets, position}; 16-17: the underrun template (PCI order)
     wire        tmpl_rd = syn_rgn == 2'd3 && syn_addr[15];
     wire        tbl_we = assign_now || (wst == W_TMPL && r_valid && r_ready && !clr);
@@ -232,12 +239,18 @@ module dvout_it #(
 
     wire [3:0] wb_n = blk - done;               // blocks freed by this writeback, minus one
     wire       wb_ok = {1'b0, wb_n} < infl;
+    // a status writeback: offset 0x2c of a block (xferStatus | timeStamp). Only ack_complete (0x11)
+    // frees and advances `done`: anything else is counted (71) and the block stays (a packet the
+    // FW3226 retries at the skipAddress must still find its bytes; review S3). Writes elsewhere at
+    // region 0 >= 0x1000 (other offsets, 0x1400-0xffff) are swallowed by the target: counted in 7e.
+    wire       wb_at   = wb_we && in_it && qi == 4'd11;
+    wire       wb_good = wb_at && ad_i[20:16] == 5'h11;
 
     always @(posedge clk) begin
         if (clr) begin
-            ap <= 0; hv <= 1'b0; pend <= 8'd0; rp <= 0; asg <= 4'd0; done <= 4'd0; infl <= 5'd0;
+            ap <= 0; hv <= 1'b0; rp <= 0; asg <= 4'd0; done <= 4'd0; infl <= 5'd0;
             n_data <= 16'd0; n_empty <= 8'd0; n_under <= 16'd0; n_skip <= 8'd0;
-            debt <= 8'd0; n_bad <= 8'd0; n_odd <= 8'd0; n_wb <= 8'd0; first_wb <= 16'd0;
+            debt <= 8'd0; n_bad <= 8'd0; n_odd <= 8'd0; first_wb <= 16'd0;
             first_seen <= 1'b0; overrun <= 1'b0; playing <= 1'b0; last_flags <= 8'd0;
         end else begin
             // the head: fetch, wrap markers
@@ -245,7 +258,6 @@ module dvout_it #(
                 if (ring_q[31]) ap <= {ap[PW-1] ^ 1'b1, {RING_AW{1'b0}}};
                 else begin hv <= 1'b1; h_nq <= ring_q[8:0]; h_flags <= ring_q[23:16]; end
             end
-            pend <= pend + {7'd0, w_commit} - {7'd0, (assign_now && h_take) || skip_now};
             // the template's own DBC until a packet has been taken (wire byte 3)
             if (wst == W_TMPL && r_valid && r_ready && tb == 3'd3 && !playing) last_flags <= r_data;
             if (skip_now) begin
@@ -266,24 +278,23 @@ module dvout_it #(
                     n_under <= n_under + 16'd1;
                     if (debt != 8'hff) debt <= debt + 8'd1;
                 end
-                infl <= infl + 5'd1;
-            end else if (wb_we && in_it && wb_ok)
+                if (infl != 5'd31) infl <= infl + 5'd1;   // saturates (no writebacks at all: S6)
+            end else if (wb_good && wb_ok)
                 infl <= infl - {1'b0, wb_n} - 5'd1;
             // status writebacks: free up to the block's end (blocks complete in order)
-            if (wb_we && in_it) begin
-                if (n_wb != 8'hff) n_wb <= n_wb + 8'd1;
-                if (ad_i[20:16] != 5'h11 && n_bad != 8'hff) n_bad <= n_bad + 8'd1;
+            if (wb_at && !wb_good && n_bad != 8'hff) n_bad <= n_bad + 8'd1;
+            if (wb_good) begin
                 if (!wb_ok) begin if (n_odd != 8'hff) n_odd <= n_odd + 8'd1; end
                 else begin
                     rp <= e_end; done <= blk + 4'd1;
                     if (e_data && !first_seen) begin first_seen <= 1'b1; first_wb <= ad_i[15:0]; end
                 end
             end
+            if (wb_we && !wb_at && n_odd != 8'hff) n_odd <= n_odd + 8'd1;
         end
     end
 
     // ------------------------------------------------------------------ read data (region 0 / 3)
-    wire [3:0]  qi = syn_addr[5:2];
     wire [31:0] blk_addr  = TGT_BASE + 32'h1000 + {22'd0, blk, 6'd0};
     wire [3:0]  blk1 = blk + 4'd1;
     wire [31:0] next_addr = TGT_BASE + 32'h1000 + {22'd0, blk1, 6'd0};
@@ -310,7 +321,7 @@ module dvout_it #(
     always @(*) begin
         case (x_ptr)
         8'h60: x_rd = ctl;
-        8'h64: x_rd = {overrun, tmpl_ok, pend != 8'd0, playing, ecode, perr || err3, on};
+        8'h64: x_rd = {overrun, tmpl_ok, pend_any, playing, ecode, perr || err3, on};
         8'h65: x_rd = {done, asg};
         8'h66: x_rd = freeq16[7:0];   8'h67: x_rd = freeq16[15:8];
         8'h68: x_rd = n_data[7:0];    8'h69: x_rd = n_data[15:8];
@@ -321,7 +332,7 @@ module dvout_it #(
         8'h76: x_rd = first_wb[7:0];  8'h77: x_rd = first_wb[15:8]; 8'h78: x_rd = {7'd0, first_seen};
         8'h7e: x_rd = n_odd;
         8'h80: x_rd = seq_exp;
-        8'h81: x_rd = pend;
+        8'h81: x_rd = {3'd0, infl};               // blocks assigned and not yet freed (saturates at 31)
         default: x_rd = 8'h00;
         endcase
     end

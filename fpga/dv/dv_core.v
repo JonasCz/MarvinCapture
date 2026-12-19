@@ -60,7 +60,14 @@ module dv_core #(
     // (it is FX2 FLAGD in alt 3: 92-93, 41 b3, 8f b0 and 55 b2 read 0 / do nothing), notices carry the
     // live uptime (not latched), no live AD / C/BE# samples (43-47 read 0; 42 stays), no PAR test
     // (54 reads 0), regs_common LEAN (u16 packet / drop counters, no EP6 counter)
-    parameter integer LEAN       = 0
+    parameter integer LEAN       = 0,
+    // ZLP = 1: pkt_in ends the host's USB transfer with a zero-length packet once the streams have been
+    // idle for 1-2 periods of uptime bit TICK_TB (13: rising edges every 16384 IFCLK = 0.55 ms at 30 MHz),
+    // so the host can read in 4-16 KiB transfers (dv-image.md section 15); register 55 b3 = 1 switches it
+    // off. FLUSH_TICK = 1: the pad flush also waits 1-2 periods of that bit (FLUSH unused; saves LEs)
+    parameter integer ZLP        = 0,
+    parameter integer FLUSH_TICK = 0,
+    parameter integer TICK_TB    = 13
 ) (
     input  wire        clk,
     input  wire        rst,
@@ -75,6 +82,7 @@ module dv_core #(
     output wire        slrd,
     output wire        sloe,
     output wire [1:0]  fifoadr,
+    output wire        pktend,             // ZLP only (else constant 0)
     input  wire        fx2_pa3,
     input  wire        i2c_scl,
     input  wire        i2c_sda,
@@ -152,8 +160,9 @@ module dv_core #(
     assign x_clr = rst || !stream_en;
 
     // image control register 55: b0 hold DMA events while streams are off (else discard + count),
-    // b1 notice on a fault / switch-off, b2 notice on an INTA# (pad 124) change
-    reg [2:0] dvc;
+    // b1 notice on a fault / switch-off, b2 notice on an INTA# (pad 124) change, b3 no zero-length
+    // packet after idle (ZLP builds; 0 = ZLPs on, the reset value)
+    reg [3:0] dvc;
 
     // ------------------------------------------------------------------ PCI layer
     reg         c_start_r;
@@ -478,11 +487,12 @@ module dv_core #(
     end endgenerate
 
     pkt_in #(.N(N), .STYPES(ST_ALL[4*N-1:0]), .AWS(AW_ALL[4*N-1:0]), .DESIGN_ID(DESIGN_ID[3:0]),
-             .FLUSH(FLUSH)) u_pkt (
+             .FLUSH(FLUSH), .ZLP(ZLP), .FLUSH_TICK(FLUSH_TICK)) u_pkt (
         .clk(clk), .rst(rst), .en(stream_en),
         .flag_sel(fx2cfg[1:0]), .single_ep(fx2cfg[4]), .adr_force(1'b0), .adr_val(2'b00),
         .flaga(flaga), .flagb(flagb), .flagc(flagc),
         .fd_out(fd_out), .fd_oe(fd_oe), .slwr(slwr), .slrd(slrd), .sloe(sloe), .fifoadr(fifoadr),
+        .pktend(pktend), .zlp_en(!dvc[3]), .tick(uptime[TICK_TB]),
         .p_start(p_start), .p_len(p_len), .p_ok(p_ok), .p_en(p_en), .p_data(p_data),
         .p_commit(p_commit), .p_abort(p_abort),
         .pkt_sent(pkt_sent), .pkt_ep(pkt_ep), .p_drop(p_drop), .ep_now());
@@ -496,8 +506,8 @@ module dv_core #(
         lines <= {stop_i, devsel_i, trdy_i, irdy_i, frame_i};
         gnt_s <= gnt_i;
         cbe_s <= (LEAN != 0) ? 4'd0 : cbe_i; ad_s <= (LEAN != 0) ? 32'd0 : ad_i;
-        if (rst) dvc <= 3'd0;
-        else if (img_wr && img_addr == 8'h55) dvc <= img_wdata[2:0];
+        if (rst) dvc <= 4'd0;
+        else if (img_wr && img_addr == 8'h55) dvc <= {(ZLP != 0) && img_wdata[3], img_wdata[2:0]};
     end
 
     // ------------------------------------------------------------------ trace
@@ -540,7 +550,7 @@ module dv_core #(
         8'h43: img_rd = {4'd0, cbe_s};
         8'h44: img_rd = ad_s[7:0];  8'h45: img_rd = ad_s[15:8]; 8'h46: img_rd = ad_s[23:16]; 8'h47: img_rd = ad_s[31:24];
         8'h54: img_rd = {6'd0, par_flip};
-        8'h55: img_rd = {5'd0, dvc};
+        8'h55: img_rd = {4'd0, dvc};
         8'h56: img_rd = q_ent;
         8'h57: img_rd = q_drops;
         8'h8e: img_rd = q_part;

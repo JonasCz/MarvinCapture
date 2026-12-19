@@ -92,6 +92,7 @@ static struct {
     uint32_t itc[8];               /* IT ContextControl */
     uint32_t cycle_timer;
     int it_dead_on_run;            /* knob: the context goes dead when run is set */
+    int it_stuck;                  /* knob: clearing run does not clear active */
     op_t ops[256];
     unsigned nops;
 
@@ -151,7 +152,7 @@ static int mock_entry(void *user, pin_pci_entry_t *e, pin_pci_reply_t *r)
                 K.itc[n] |= K.it_dead_on_run ? P1394_IT_CTX_DEAD : P1394_IT_CTX_ACTIVE;
         } else if ((off & 0xf) == 4) {
             K.itc[n] &= ~(e->data & 0xffff9000u);
-            if (e->data & P1394_IT_CTX_RUN)
+            if ((e->data & P1394_IT_CTX_RUN) && !K.it_stuck)
                 K.itc[n] &= ~(P1394_IT_CTX_ACTIVE | P1394_IT_CTX_DEAD);
         }
         return 0;
@@ -395,7 +396,7 @@ static void test_it_start_stop(void)
     K.nops = 0;
     K.nwr = 0;
     CHECK(p1394_tunnel_it_stop(&L) == 0, "stop");
-    CHECK(op_is(0, 1, 0x204, P1394_IT_CTX_RUN) && op_is(1, 0, 0x200, 0) && K.nops == 2, "clear run, check active");
+    CHECK(op_is(0, 1, 0x204, P1394_IT_CTX_RUN) && op_is(1, 0, 0x200, 0) && op_is(2, 0, 0x200, 0) && K.nops == 3, "clear run, check active (twice: ctx_halt, then the stop itself)");
     CHECK(K.nwr == 1 && K.wr[0].reg == 0x60 && K.wr[0].buf[0] == 0, "60 = 00");
     CHECK(!T.it_running && !(K.itc[0] & (P1394_IT_CTX_RUN | P1394_IT_CTX_ACTIVE)), "stopped");
 
@@ -431,10 +432,90 @@ static void test_it_start_stop(void)
     CHECK(op_is(7, 1, 0x214, P1394_IT_CTX_RUN) && !(K.itc[1] & P1394_IT_CTX_DEAD), "stopped again");
     CHECK(p1394_tunnel_it_start(&L, 8, -1) < 0, "bad context");
 
+    /* a context that does not stop: -1, register 60 is NOT written (review S2/nit: 60 only with the
+     * context stopped), it_running stays */
+    K.it_dead_on_run = 0;
+    CHECK(p1394_tunnel_it_start(&L, 0, -1) == 0, "start for the stuck stop");
+    K.it_stuck = 1;
+    K.nwr = 0;
+    CHECK(p1394_tunnel_it_stop(&L) < 0 && K.nwr == 0 && T.it_running, "a stop that fails leaves 60 alone");
+    K.it_stuck = 0;
+    CHECK(p1394_tunnel_it_stop(&L) == 0 && K.nwr == 1 && !T.it_running, "then a stop that works");
+
     /* a count >= 8000 is whole seconds */
     K.cycle_timer = (3u << 25) | (8100u << 12);
     CHECK(p1394_tunnel_cycle_timer(&L, NULL, &now) == 0 && now == 24000, "invalid count");
     printf("ok: IT start / stop / status (register sequence, cycleMatch, late start, dead context)\n");
+}
+
+/* --- RAM-write batching through the queue port (review S2) ----------------------------------------- */
+
+static struct {
+    uint8_t started, done;
+    uint8_t reply[8];
+    uint32_t ram[128];
+    unsigned writes, max_write, reads;
+    int drop_one;                  /* knob: the next queue-port write runs one entry less */
+} B;
+
+static int bq_write(void *user, uint8_t reg, const uint8_t *buf, unsigned n)
+{
+    (void)user;
+    if (reg != P1394_I2C_R_PORT || n % 12)
+        return -1;
+    B.writes++;
+    if (n > B.max_write)
+        B.max_write = n;
+    unsigned k = n / 12 - (B.drop_one ? 1u : 0u);
+    B.drop_one = 0;
+    for (unsigned i = 0; i < k; i++) {
+        const uint8_t *e = buf + 12 * i;
+        uint32_t addr = (uint32_t)e[4] | (uint32_t)e[5] << 8 | (uint32_t)e[6] << 16 | (uint32_t)e[7] << 24;
+        uint32_t data = (uint32_t)e[8] | (uint32_t)e[9] << 8 | (uint32_t)e[10] << 16 | (uint32_t)e[11] << 24;
+        if (e[0] == PIN_PCI_OP_RAM_WR && addr / 4 < 128)
+            B.ram[addr / 4] = data;
+        B.started++;
+        B.done++;
+        memset(B.reply, 0, 8);
+        B.reply[0] = e[2];
+    }
+    return 0;
+}
+
+static int bq_read(void *user, uint8_t reg, uint8_t *buf, unsigned n)
+{
+    (void)user;
+    B.reads++;
+    for (unsigned i = 0; i < n; i++) {
+        unsigned r = reg + i;
+        buf[i] = r == P1394_I2C_R_GO ? B.started : r == P1394_I2C_R_DONE ? B.done :
+                 r >= P1394_I2C_R_REPLY && r < P1394_I2C_R_REPLY + 8u ? B.reply[r - P1394_I2C_R_REPLY] : 0;
+    }
+    return 0;
+}
+
+static void test_batch(void)
+{
+    static p1394_tunnel_i2c_io_t s;
+    p1394_tunnel_io_t io;
+    p1394_tunnel_i2c_t bus = { .write = bq_write, .read = bq_read, .user = NULL };
+    pin_pci_entry_t e[12];
+    memset(&B, 0, sizeof(B));
+    p1394_tunnel_io_i2c_drain(&io, &s, &bus);
+    for (unsigned i = 0; i < 12; i++)
+        e[i] = (pin_pci_entry_t){ .op = PIN_PCI_OP_RAM_WR, .be = 0xf, .addr = 4 * i, .data = 0x1000u + i };
+    CHECK(io.entry_batch && s.batch_max == 0, "batching present, off by default");
+    CHECK(io.entry_batch(io.user, e, 12) == 0 && B.writes == 0, "off: nothing written (the caller goes one by one)");
+    s.batch_max = 8;                  /* clamped to 5 (61-byte I2C writes) */
+    CHECK(io.entry_batch(io.user, e, 12) == 12, "12 entries");
+    CHECK(B.writes == 3 && B.max_write == 60 && s.batch_writes == 3 && s.batch_entries == 12, "5 + 5 + 2 per write");
+    int ok = 1;
+    for (unsigned i = 0; i < 12; i++)
+        ok &= B.ram[i] == 0x1000u + i;
+    CHECK(ok && B.started == 12 && B.done == 12, "every entry ran once, in order");
+    B.drop_one = 1;
+    CHECK(io.entry_batch(io.user, e, 3) < 0, "an entry missing from a write is an error");
+    printf("ok: RAM-write batching through the queue port\n");
 }
 
 int main(void)
@@ -443,6 +524,7 @@ int main(void)
     test_drain();
     test_it_regs();
     test_it_start_stop();
+    test_batch();
     printf("all p1394 tunnel IT tests passed\n");
     return 0;
 }

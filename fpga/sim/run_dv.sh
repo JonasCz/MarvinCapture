@@ -108,6 +108,8 @@ if [ "${1:-}" != "quick" ]; then
     echo "== dv image, fast DEVSEL# / no wait state and slow / 3 wait states at the model"
     dv_bench fast -Ptb_dv.DEVSEL_CLK=1 -Ptb_dv.TW=0
     dv_bench slow -Ptb_dv.DEVSEL_CLK=3 -Ptb_dv.TW=3
+    echo "== dv image built without the ZLP (pkt_in ZLP = 0: PKTEND constant 0), host reads 512 B"
+    dv_bench nozlp -Ptb_dv.ZLP=0 -Ptb_dv.XFER=1
     echo "== IR path: descriptor re-read per packet; slow target / IRDY# waits at the model; fast source (stress)"
     ir_bench ir_refetch -Ptb_dv_ir.REFETCH=1
     ir_bench ir_slow -Ptb_dv_ir.DEVSEL_CLK=3 -Ptb_dv_ir.TW=3

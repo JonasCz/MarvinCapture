@@ -19,7 +19,8 @@ are shared; the revision-2 parameters default to pciprobe's proven behaviour (se
 ## 1. What it is (own FX2 firmware, handoff 8.7)
 
 - **Alt 3 only.** IN data on EP2 + EP6 quad AUTOIN through `pkt_in` (as pinmon), PRST# released by
-  our firmware. No alt-1 FIFO path, no FD reads, SLOE/SLRD/PKTEND held 0.
+  our firmware. No alt-1 FIFO path, no FD reads, SLOE/SLRD held 0; PKTEND pulses once per endpoint after
+  an idle period (revision 5, section 15: the zero-length packet that ends the host's read).
 - **Commands over I2C only** (slave 0xf0, from the FX2, which forwards EP1 OUT): tunnel entries go
   into a command queue (M4K, 42 entries); the feeder hands them to `pci_core` one at a time.
 - **Replies, DMA-write events and notices** go out as records on stream 0 (stream type 2) in the
@@ -63,7 +64,7 @@ are shared; the revision-2 parameters default to pciprobe's proven behaviour (se
 | 42-47 | R | live pins: FRAME#..STOP#, GNT# (42), C/BE# (43), AD LE (44-47), sampled each clock |
 | 48-53, 58-8d | | the trace (only `build.sh dbg`; layout as pciprobe, sample bit 43 = our target drives, trigger mask b4 = target starts driving) |
 | 54 | RW | test only: invert the next entry's address (b0) / write-data (b1) PAR, as pciprobe rev. 3 |
-| 55 | RW | b0 hold events while streams are off, b1 fault notices, b2 INTA# notices |
+| 55 | RW | b0 hold events while streams are off, b1 fault notices, b2 INTA# notices, **b3 no zero-length packet after idle** (revision 5; 0 = ZLP on, section 15) |
 | 56 | W/R | W any: flush the queue. R: entries waiting |
 | 57 | W/R | W any: clear 57 and 8e. R: entries dropped (queue full, saturating) |
 | 8e | R | partial entries dropped (saturating) |
@@ -384,3 +385,77 @@ the trailer slot), the packet just recorded is flagged (next record type 3, full
 `out/dv.rbf` (manifest sha256 4cd12769...), revision 3 kept as `out/dv_rev3.rbf`. Simulated with a FW3226 overflow
 model (cut + fill + silence, extra fill, cut without trailer): no lasting desync, the damaged packet
 flagged, the loss a DBC break.
+
+## 15. HDL revision 5: zero-length packet after idle (2026-12-19, owner's decision; simulated, not on hardware)
+
+**Why.** The owner wants larger DV USB reads (4-16 KiB) without an event record (AV/C response, an FCP
+write of the camera) waiting in a half-filled read. Packets are fixed 512 bytes with the CRC at 508-511
+(stream-format.md), so a short data packet is not allowed. Instead the image ends the host's transfer
+with a **zero-length IN packet (ZLP)** once the streams are idle.
+
+**Design** (`fpga/common/pkt_in.v` parameters `ZLP` and `FLUSH_TICK`, both 0 by default: every other image
+is unchanged and was not rebuilt; the dv image sets both to 1):
+- Time base: uptime bit 13 (`TICK_TB`), rising edges every 16384 IFCLK = 0.55 ms at 30 MHz.
+- Pad flush (`FLUSH_TICK`): a stream with committed data and no packet is padded after the 2nd tick edge,
+  i.e. after 0.55-1.1 ms (was exactly 1 ms with a 16-bit timer per stream; the 2-bit counters free the LEs
+  the ZLP needs).
+- ZLP rule: once no packet has started for two tick edges (0.55-1.1 ms), no stream is ready, and an
+  endpoint got a data packet since its last ZLP, PKTEND (pad 130) is pulsed for one IFCLK with FIFOADR on
+  that endpoint and its "full" flag clear. One ZLP per endpoint per idle period (a per-endpoint flag set
+  by each data packet, cleared by the ZLP). Worst-case delivery of a lone event record: 1.1 ms pad + 1.1 ms
+  idle + the host = about 2.2 ms (sim: 6.4-8.0 k cycles at a 4x shorter time base, i.e. within the bound).
+- **Which endpoint:** both. The host keeps reads queued on EP 0x82 and EP 0x86 at the same time, and the
+  packetizer alternates (or takes whichever has room), so either endpoint can hold a partly filled read.
+  The ZLP goes first to the endpoint FIFOADR is on (after the last packet: the other one), then FIFOADR
+  switches (SETTLE = 8 IFCLK) and the second endpoint gets its ZLP. An endpoint with no data packet since
+  its last ZLP gets none (no empty completions on an idle link).
+- FX2 timing (values as recorded in crosstalk-audit.md 8.2 from the CY7C68013A data sheet, Table 23;
+  docs/datasheets was missing today): PKTEND goes through the same IOE register stage as SLWR (FAST_OUTPUT_REGISTER,
+  24 mA slow per the drive table), setup tSPE 14.6 ns (dv.sdc: output delay 14.6 ns), hold 0 ns.
+  FIFOADR is stable for SETTLE cycles before and after the pulse (tSFA 25 ns / tFAH 10 ns as for SLWR).
+  PKTEND is never in the cycle of an SLWR (a ZLP needs no stream ready, a packet needs one, and SETTLE
+  cycles follow both) and comes at least 0.55 ms after the last SLWR, so AUTOIN has long committed the
+  last full packet and the write side of the FIFO is empty: the pulse can only make a zero-length packet,
+  never a short one. (From memory of the TRM, slave FIFO chapter: PKTEND with an empty buffer commits a
+  ZLP only when EPxFIFOCFG.ZEROLENIN = 1; with 0 it is ignored. To re-check against the TRM once
+  docs/datasheets is back.)
+- **Firmware:** our firmware writes EP2FIFOCFG = EP6FIFOCFG = 0x48 in alt 3 (INFM1 + AUTOIN, ZEROLENIN
+  clear: the vendor's value). It must become 0x4C; pending, fx2-own-firmware.md section 19. Until then the
+  FX2 ignores the pulses (harmless) and the core keeps DV reads at 512 B (`PINNACLE_DV_ZLP_FW` in
+  pinnacle_mode.c).
+- Only while streams run (`en`): PKTEND is cleared with FD/SLWR; the lint allow-list already had 130.
+
+**Register 55 b3** = 1: no ZLP (reset 0 = ZLP on). Registers 03 / 22 = **05**.
+
+**Host:** `pinnacle_fpkt_read_loop` counts reads that complete with no data (`zero_length`) or short
+(`short_transfers`) and resubmits them; `pin_dvlink` logs both in its summary and exposes them
+(`usb_zero_length`, `usb_short`). The DV queue default becomes 4 KiB x 500 ms once the firmware sets
+ZEROLENIN (app-integration.md section 10). AV/C round trips are logged per command
+(`p1394: AV/C response .. in N ms (max ..)`), for the round-13 `usbab` A/B.
+
+**Simulation** (`fpga/sim/run_dv.sh`, fx2_model now models PKTEND: ZLP commits an empty buffer only with
+the write side empty; errors on PKTEND with SLWR, with a partial packet, into a full FIFO, FIFOADR
+setup/hold, or fewer than ZLP_GAP cycles after the last SLWR; the host model reads XFER-packet transfers,
+a transfer ends at XFER packets or a ZLP):
+- tb_dv (host reads 4 KiB): three tunnel replies on an idle link, each delivered (transfer ended) 6.4-8.0 k
+  cycles after its commit at a 2048-cycle time base (bound: 2 x 4096 + host), one ZLP each, no repeat
+  while idle; 55 b3 = 1 leaves the transfer open, back to 0 ends it at once. All other tb_dv checks
+  unchanged. Variant `nozlp` (ZLP = 0, 512 B reads): PKTEND constant 0, every old check passes.
+- tb_dv_ir (4 KiB reads, real time base): 0 ZLPs while DV / HDV streamed, including the 1 ms and the long
+  host stalls; every transfer ended at the end; CRC / sequence / records exact (check_stream, check_dv_ir).
+
+**Build** (Quartus 11.0, VM `re`, `fpga/dv/build.sh`): 2,859 / 2,910 LEs (98 %; revision 4: 2,876: the
+2-bit flush counters saved more than the ZLP costs), setup slack +5.80 ns (PCI DEVSEL# input to the
+master, seed-dependent; revision 4 had +8.02), hold +0.82 ns, PKTEND output +10.28 ns against tSPE
+14.6 ns, lint PASS crc **8b98a422** (both gates, --tristate, drive table dv: PKTEND 24 mA slow),
+`out/dv.rbf` sha256 d150215b164f5faf... **dv.qsf SEED 3 -> 2**: with PKTEND in its IOE register, seed 3
+did not route (LAB local interconnect congestion); seed search 1 2 4 5 6: 1 and 2 clean, 4 and 6 left
+pad 50 in a state the bitstream gate rejects. The manifest is the lead's to regenerate.
+
+**dvout:** no IN stream (events go out over the I2C drain), PKTEND constant 0: nothing changes there; it
+compiles the same `pkt_in.v` with ZLP = 0 / FLUSH_TICK = 0 (identical logic).
+
+**Needs hardware (round 13):** the firmware with ZEROLENIN (0x4C) loaded; `usbab`: idle AV/C round trips at
+4 KiB / 16 KiB within ~5 ms of 512 B's, no AV/C timeout; a capture at 4 KiB as clean as 512 B; the dvlink
+summary shows reads ended by ZLPs on an idle link and none mid-capture (bar the start / end). Also check
+on a USB analyser or with `usbmon` (Linux host) that the ZLPs appear on both endpoints after idle only.

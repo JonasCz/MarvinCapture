@@ -24,6 +24,10 @@
 // packet's record must be followed by a type 3 record (the host drops it), the loss shows as a DBC
 // break; a bad header resyncs the same way. Log lines: "B n" = the packet n was cut (its record's
 // payload is not checked), "Z" = the next packet has a bad header (discarded).
+// Revision 5 (ZLP after idle, dv-image.md section 15): the host model reads 8-packet (4 KiB)
+// transfers; no zero-length packet while DV / HDV flows (including the 1 ms and the long host stall),
+// at least ZLP_GAP cycles after the last SLWR for every one (fx2_model), every transfer ended at the
+// end, data integrity unchanged (check_stream.py, check_dv_ir.py).
 `timescale 1ns/1ps
 module tb_dv_ir;
     parameter integer CYC = 3750;                // IFCLK per 1394 cycle (125 us at 30 MHz)
@@ -31,6 +35,8 @@ module tb_dv_ir;
     parameter integer DEVSEL_CLK = 2;
     parameter integer TW = 1;
     parameter integer LONG = 0;                  // 1: also a 20 ms stall
+    parameter integer XFER = 8;                  // host transfer: 8 packets (4 KiB)
+    localparam integer ZP = 2 << 13;             // the image's ZLP period (uptime bit 13: 16384 IFCLK)
     localparam T = 250;                          // quarter of a 1 MHz I2C bit
     localparam [31:0] TB  = 32'h0100_0000;
     localparam [31:0] BAR = 32'h0200_0000;
@@ -55,8 +61,8 @@ module tb_dv_ir;
     wire [7:0] fd; wire slrd, slwr, pktend, sloe; wire [1:0] fifoadr;
     wire flaga, flagb, flagc, flagd;
     reg  stall_all = 0;
-    fx2_model #(.FLAG_DLY(4)) fx2 (
-        .ifclk(clk), .fd(fd), .slwr(slwr), .slrd(slrd), .sloe(sloe), .fifoadr(fifoadr),
+    fx2_model #(.FLAG_DLY(4), .XFER(XFER), .ZLP_GAP(ZP - 600)) fx2 (
+        .ifclk(clk), .fd(fd), .slwr(slwr), .slrd(slrd), .sloe(sloe), .fifoadr(fifoadr), .pktend(pktend),
         .flaga(flaga), .flagb(flagb), .flagc(flagc), .flagd(flagd),
         .fifo_rst(1'b0), .stall_all(stall_all), .stall_ep2(1'b0), .stall_ep6(1'b0), .host_cyc(16'd300));
 
@@ -232,6 +238,10 @@ module tb_dv_ir;
         end
     endtask
     integer t_stall = -1, t_loss = -1, lost0 = 0, t_fx2 = -1, t_rty = -1;
+    // no ZLP while the source streams (zforbid windows), and its count
+    reg     zforbid = 0;
+    integer zbad = 0, zin = 0;
+    always @(posedge clk) if (pktend === 1'b1) begin zin = zin + 1; if (zforbid) zbad = zbad + 1; end
     always @(posedge clk) if (t_stall >= 0) begin
         if (t_fx2 < 0 && fx2.nfull[0] == 4 && fx2.nfull[1] == 4) t_fx2 = fx2.cycle;
         if (t_rty < 0 && dut.u_core.u_pci.g_tgt.u_t.st == 3'd1 && dut.u_core.u_pci.g_tgt.u_t.ir_reg &&
@@ -309,7 +319,7 @@ module tb_dv_ir;
         fw.ir_refetch = REFETCH;
         repeat (40) @(posedge clk);
         i2c_read(8'h20, 4);
-        if (rbuf[0] != 8'h44 || rbuf[1] != 8'h56 || rbuf[2] != 8'h04 || rbuf[3][2:0] != 3'd1) fail("identity: dv rev 4 with one extension stream");
+        if (rbuf[0] != 8'h44 || rbuf[1] != 8'h56 || rbuf[2] != 8'h05 || rbuf[3][2:0] != 3'd1) fail("identity: dv rev 5 with one extension stream");
         pa3 = 0; repeat (40) @(posedge clk);
         prst_n = 1; repeat (20) @(posedge clk);
         mask = 0;
@@ -325,7 +335,8 @@ module tb_dv_ir;
         // ---------------- IR context on, DV
         ir_start;
         gen_on = 1; gen_mode = 0;
-        cycles(40);
+        cycles(2); zforbid = 1;
+        cycles(38);
         i2c_read(8'h98, 4);
         $display("  DV: 40 cycles, %0d packets sent (%0d empty), regs 98-9a %02x %02x %02x",
                  sent, empties, rbuf[0], rbuf[1], rbuf[2]);
@@ -375,6 +386,9 @@ module tb_dv_ir;
             lost0 = fw.ir_lost; stall_all = 1; repeat (600000) @(posedge clk); stall_all = 0; cycles(40);
             $display("  host stall 20 ms: %0d packets lost", fw.ir_lost - lost0);
         end
+        zforbid = 0;
+        $display("  ZLP: %0d while DV / HDV streamed (must be 0), %0d so far", zbad, zin);
+        if (zbad != 0) fail("ZLP mid-stream");
         // ---------------- FW3226 overflow as on hardware (revision 4: the parser resyncs by itself)
         ovf_test(1, 0, 8, "cut + fill + trailer fill, 8 packets of silence");
         ovf_test(1, 5, 0, "cut + fill + trailer fill + 5 more fill quadlets");
@@ -432,6 +446,13 @@ module tb_dv_ir;
         repeat (20000) @(posedge clk);
         while (dut.u_core.u_pkt.avail_b != 0 || fx2.nfull[0] != 0 || fx2.nfull[1] != 0 || dut.u_core.u_pkt.st != 0) @(posedge clk);
         repeat (600) @(posedge clk);
+        t0 = 0;
+        while ((fx2.xn[0] != 0 || fx2.xn[1] != 0 || fx2.nfull[0] != 0 || fx2.nfull[1] != 0 || fx2.fill[0] != 0 ||
+                fx2.fill[1] != 0) && t0 < 3 * ZP) begin @(posedge clk); t0 = t0 + 1; end
+        if (fx2.xn[0] != 0 || fx2.xn[1] != 0) fail("ZLP: a host transfer still open at the end");
+        $display("  ZLPs EP2 %0d EP6 %0d (taken %0d, %0d ended no transfer), %0d host transfers of up to %0d packets",
+                 fx2.zlps[0], fx2.zlps[1], fx2.zlp_taken, fx2.zlp_empty, fx2.xfers, XFER);
+        if (fx2.zlps[0] + fx2.zlps[1] == 0) fail("no ZLP in the whole run");
         $display("  totals: %0d packets sent (%0d lost in the model FIFO, %0d cut), %0d empty, %0d stream-1 records, %0d quadlets, %0d IR Retries, %0d pkt_in drops, dead %0d",
                  sent, lost, cuts, empties, recs1, ir_q, ir_rty, drops, fw.ir_dead_n);
         if (fw.ir_dead_n != 0) fail("IR context went dead");

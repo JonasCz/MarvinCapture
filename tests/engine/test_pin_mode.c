@@ -96,10 +96,17 @@ int main(void)
 
     /* the USB stream queue per mode: small transfers, depth by time (owner 2026-12-19) */
     pinnacle_usbq_t q;
-    CHECK(pinnacle_mode_usbq(PINNACLE_MODE_DV, PINNACLE_PLATFORM_DESKTOP, 0, 0, &q) == 0 && q.transfer_bytes == 512 &&
-              q.endpoints == 2 && q.transfers > 1700 && q.transfers < 1900 && q.queued_ms >= 499 && !q.out &&
-              !q.capped, "dv: 512 B, ~500 ms over both endpoints (~1800 per endpoint)");
-    CHECK(q.transfers > 256 * 6, "dv: deeper than the tool's 256 x 512 B");
+    /* dv: 4 KiB reads, ended early by the image's zero-length packet after idle (dv-image.md 15), once
+     * the embedded firmware sets ZEROLENIN (pinnacle_mode.c PINNACLE_DV_ZLP_FW); 512 B before that */
+    CHECK(pinnacle_mode_usbq(PINNACLE_MODE_DV, PINNACLE_PLATFORM_DESKTOP, 0, 0, &q) == 0 && q.endpoints == 2 &&
+              q.queued_ms >= 499 && !q.out && !q.capped &&
+              ((q.transfer_bytes == 4096 && q.transfers > 220 && q.transfers < 235) ||
+               (q.transfer_bytes == 512 && q.transfers > 1700 && q.transfers < 1900)),
+          "dv: 4 KiB (~226 per endpoint) with the ZLP firmware, else 512 B (~1800), ~500 ms over both endpoints");
+    CHECK((uint64_t)q.transfers * q.transfer_bytes > 256u * 512u * 6u, "dv: deeper than the tool's 256 x 512 B");
+    CHECK(pinnacle_mode_usbq(PINNACLE_MODE_DV, PINNACLE_PLATFORM_DESKTOP, 512, 0, &q) == 0 && q.transfer_bytes == 512 &&
+              q.transfers > 1700 && q.transfers < 1900 && q.queued_ms >= 499,
+          "dv fallback setting 512 B: ~1800 per endpoint, same time");
     CHECK(pinnacle_mode_usbq(PINNACLE_MODE_ACAP, PINNACLE_PLATFORM_DESKTOP, 0, 0, &q) == 0 && q.transfer_bytes == 8192 &&
               q.queued_ms >= 249 && (uint64_t)q.transfers * q.transfer_bytes * 2 > (5u << 20), "acap: 8 KiB, ~250 ms (~5.4 MB)");
     CHECK(pinnacle_mode_usbq(PINNACLE_MODE_ACAP, PINNACLE_PLATFORM_PHONE, 0, 0, &q) == 0 && !q.capped,

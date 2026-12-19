@@ -29,7 +29,9 @@
  * DV (61883-2): DBS 0x78 (120 quadlets = 480 bytes = 6 DIF blocks = one data block), FMT 0,
  *   FDF 0x80 for 625/50, 0x00 for 525/60. PAL sends 300 data packets per frame, NTSC 250.
  *   SYT is set in the first data packet of a frame (the one holding DIF block 0, the Dseq 0
- *   header), 0xFFFF in all the others.
+ *   header), 0xFFFF in all the others: the frame's exact start + a delay (PAL 3 cycles, offset 0;
+ *   NTSC 2 cycles + the frame's fractional start as the cycle offset), so SYTs are exactly one
+ *   frame period apart.
  * HDV (61883-4): DBS 6, FN 3 (a 192-byte source packet is 8 data blocks of 24 bytes), SPH 1,
  *   FMT 0x20, FDF 0, SYT 0. A packet carries 0..3 source packets (4-byte timestamp + one
  *   188-byte TS packet), at most 8 + 576 = 584 bytes.
@@ -54,6 +56,9 @@ extern "C" {
 
 /* IEC 61883-1 default TRANSFER_DELAY is about 354 us = 2.8 cycles; 3 cycles is used here. */
 #define POUT_CIP_DELAY_CYCLES 3u
+/* DV NTSC: the SYT carries the frame's exact start (a cycle offset, 4004/15 cycles per frame) + this
+ * delay, so the SYT stays within 450 us of the send cycle (pout_cip.c dv_syt). */
+#define POUT_CIP_DV_NTSC_DELAY_CYCLES 2u
 /* The cycle timer counts seconds modulo 128, 8000 cycles each. */
 #define POUT_CIP_CYCLES_WRAP (128u * 8000u)
 #define POUT_CIP_DV_FRAME_PAL 144000u

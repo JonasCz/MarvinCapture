@@ -95,7 +95,9 @@ pinnacle_status_t pinnacle_fpkt_stop(pinnacle_fpkt_t *f);
 
 /* Called from the read loop's thread per completed transfer: ep 0 = EP 0x82, 1 = EP 0x86; data is
  * whole 512-byte packets as received (len may have a remainder if the device sent a short packet).
- * Return nonzero to stop. The transfer is resubmitted after it returns. */
+ * Return nonzero to stop. The transfer is resubmitted after it returns. Not called for a transfer that
+ * completed with no data: a zero-length packet (the dv image ends a transfer with one once the stream
+ * is idle, docs/handoff/dv-image.md section 15) is counted (stats zero_length) and the read resubmitted. */
 typedef int (*pinnacle_fpkt_data_cb)(void *user, unsigned ep, const uint8_t *data, size_t len);
 
 typedef struct {
@@ -112,6 +114,9 @@ typedef struct {
 
 typedef struct {
     uint64_t transfers[2], bytes[2];
+    uint64_t zero_length[2];   /* transfers that completed with no data (a zero-length packet first) */
+    uint64_t short_transfers[2];   /* completed with data but less than transfer_bytes (ended by a
+                                    * zero-length or short packet: a 512-byte read never counts here) */
     uint64_t stalls;           /* forced stalls done */
     unsigned max_queue_empty_ms[2];  /* longest time an endpoint had no transfer queued */
     unsigned cancel_failed;    /* libusb_cancel_transfer errors at the exit */

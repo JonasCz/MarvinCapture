@@ -66,12 +66,23 @@ const char *pinnacle_mode_name(pinnacle_mode_t mode)
 /* The USB queue per mode (app-integration.md section 9). Rates: DV 25 Mbit/s with framing ~3.7 MB/s
  * (HDV less); acap ~21.6 MB/s with packets (acap-image.md); araw coded ~11 MB/s (analog-engine.md;
  * uncoded 28 MB/s, so a noisy picture gets ~40 % of the time); dvout OUT the DV rate, aplay OUT ~21 MB/s.
- * Sizes: DV keeps 512-byte transfers: the dv / dvout images pad a packet after 1 ms but never send a
- * short packet, so a larger transfer completes only once full, and while no DV flows (deck commands
- * before PLAY) an AV/C event record would wait for the next packets (FCP write responses are due within
- * ~100 ms). Larger DV sizes are for the round-13 A/B only (settings override). acap 8 KiB (docs/analog.md:
+ * Sizes: DV 4 KiB: the dv image pads a packet after 1 ms (never a short data packet: fixed 512-byte
+ * packets with a CRC) and, once the streams have been idle for 0.55-1.1 ms more, ends the host's transfer
+ * with a zero-length packet on each endpoint that got data (dv-image.md section 15), so an AV/C event
+ * record reaches the host within ~2.1 ms of its commit even while no DV flows (deck commands before PLAY;
+ * FCP write responses are due within ~100 ms). 512 B (one read per packet) stays the fallback setting
+ * ([USB] dv_transfer_bytes = 512; the round-13 A/B compares 512 / 4 KiB / 16 KiB).
+ * The FX2 sends that zero-length packet only with EPxFIFOCFG.ZEROLENIN = 1 in alt 3; our firmware up to
+ * 0.5 writes 0x48 (bit 2 clear), so PKTEND is ignored there. PINNACLE_DV_ZLP_FW says whether the embedded
+ * firmware sets it (0x4C): it is flipped to 1 together with that firmware rebuild (fx2-own-firmware.md
+ * section 19, pending: docs/datasheets was missing on 2026-12-19); until then the DV default stays 512 B.
+ * acap 8 KiB (docs/analog.md:
  * no losses at 8 / 4 KiB on the Intel xHCI host that lost data at 64 KiB). OUT: the images' chunk (32 x
  * 512 = 16 KiB, register 23 / IT 61 default), alternated between EP 0x02 and EP 0x06. */
+#ifndef PINNACLE_DV_ZLP_FW
+#define PINNACLE_DV_ZLP_FW 0   /* 1 once the embedded FX2 firmware sets ZEROLENIN on EP2/EP6 in alt 3 */
+#endif
+
 typedef struct {
     pinnacle_mode_t mode;
     unsigned transfer_bytes, queued_ms, rate_kBps;
@@ -79,7 +90,7 @@ typedef struct {
 } usbq_row_t;
 
 static const usbq_row_t usbq_rows[] = {
-    { PINNACLE_MODE_DV,    512,   500, 3700,  0 },
+    { PINNACLE_MODE_DV,    PINNACLE_DV_ZLP_FW ? 4096 : 512, 500, 3700, 0 },
     { PINNACLE_MODE_DVOUT, 16384, 250, 3700,  1 },
     { PINNACLE_MODE_ACAP,  8192,  250, 21600, 0 },
     { PINNACLE_MODE_ARAW,  8192,  400, 11000, 0 },

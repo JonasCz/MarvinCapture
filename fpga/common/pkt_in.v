@@ -15,6 +15,9 @@
 //
 // A stream is ready when it has 500 committed bytes, or committed bytes that have waited FLUSH IFCLK
 // cycles (then the packet is completed with 0x00 pads). Lower stream index = higher priority.
+// FLUSH_TICK = 1 (the dv image, to save the per-stream 16-bit timers): the wait is counted in rising
+// edges of the `tick` input instead: ready after the second edge since the data started waiting, i.e.
+// 1-2 tick periods (a 2-bit counter per stream; FLUSH is then unused).
 // The offset is known before the payload is sent because the block tracks, per stream, where it is
 // in the current record (state 0: at a boundary, 1: after header byte 0, 2: in the payload with
 // `rem` bytes left); in state 1 it peeks at the head byte (length bits 7:0) through the show-ahead
@@ -31,8 +34,22 @@
 // SETTLE cycles before the next SLWR (tSFA 25 ns setup).
 // Polarities are fixed to the vendor firmware's (and rawcap's, measured): flags and strobes active
 // high. SLRD and SLOE are held at 0 (inactive) by construction: SLOE active while FD drives would be
-// bus contention. single_ep = EP2 only. FD is driven and SLWR can pulse only while `en`; PKTEND is
-// not a port of this block (never driven).
+// bus contention. single_ep = EP2 only. FD is driven and SLWR can pulse only while `en`.
+//
+// Zero-length packet after idle (ZLP = 1, the dv image; docs/handoff/dv-image.md section 15). With
+// ZLP = 0 (the default) `pktend` is constant 0 and nothing else changes. With ZLP = 1 and `zlp_en`:
+// a host that reads in transfers of several packets (e.g. 4 KiB = 8 packets) would wait for the rest
+// of a transfer while the stream is idle; a zero-length IN packet ends it. Rule: once no packet has
+// started for at least one full `tick` period (two rising edges of tick since the last packet
+// start: 1-2 periods), no stream is ready, and an endpoint got a data packet since its last ZLP
+// (`zd`), PKTEND is pulsed once for that endpoint (FIFOADR of it, its "full" flag clear). Both
+// endpoints are served (the host reads EP2 and EP6 at the same time and either may hold a partial
+// transfer): the current one first, then FIFOADR switches to the other one. One ZLP per endpoint per
+// idle period (zd is set again only by a data packet). PKTEND goes through the same pin stage as
+// SLWR: never in the cycle of an SLWR (a ZLP needs !ready, a packet needs ready, and SETTLE cycles
+// follow both), FIFOADR stable for SETTLE cycles before and after it (tSFA/tFAH as SLWR; tSPE 14.6 ns
+// setup like SLWR's 10.4 ns), the FX2 write side empty (whole packets only: AUTOIN has committed the
+// last one). The FX2 sends the ZLP only with EPxFIFOCFG.ZEROLENIN = 1; with 0 the pulse is ignored.
 module pkt_in #(
     parameter integer      N         = 2,
     parameter [4*N-1:0]    STYPES    = 8'h67,       // stream i type = STYPES[4i+3:4i]
@@ -41,7 +58,9 @@ module pkt_in #(
     parameter [3:0]        FMT_VER   = 4'h1,
     parameter integer      FLUSH     = 30000,       // 1 ms at 30 MHz
     parameter integer      SETTLE    = 8,
-    parameter integer      PATCH     = 0            // rec_fifo PATCH variant (p_off / p_clen used)
+    parameter integer      PATCH     = 0,           // rec_fifo PATCH variant (p_off / p_clen used)
+    parameter integer      ZLP       = 0,           // 1: zero-length packet after idle (header comment)
+    parameter integer      FLUSH_TICK = 0           // 1: the flush wait in `tick` edges (header comment)
 ) (
     input  wire            clk,
     input  wire            rst,
@@ -63,6 +82,9 @@ module pkt_in #(
     output reg             slrd,
     output reg             sloe,
     output reg  [1:0]      fifoadr,
+    output reg             pktend,         // ZLP = 1 only (else constant 0)
+    input  wire            zlp_en,         // ZLP = 1: zero-length packets after idle enabled
+    input  wire            tick,           // ZLP / FLUSH_TICK: time base (e.g. an uptime counter bit)
     // producers (flattened per stream)
     input  wire [N-1:0]    p_start,
     input  wire [13*N-1:0] p_len,
@@ -90,6 +112,11 @@ module pkt_in #(
         default: full_r <= flagb;
         endcase
     end
+
+    // ------------------------------------------------------------ time base (ZLP, FLUSH_TICK)
+    reg  tk_d;
+    wire tk = tick && !tk_d;                // a rising edge of tick
+    always @(posedge clk) tk_d <= tick;
 
     // ------------------------------------------------------------ central state (declared early)
     localparam S_SEL = 1'b0, S_PKT = 1'b1;
@@ -128,11 +155,21 @@ module pkt_in #(
             .rd_avail(avail), .rd_pop(pop), .rd_q(q));
 
         // flush timer: committed data waiting without a packet
-        reg [15:0] tmr;
-        wire       expired = tmr >= FLUSH - 1;
-        always @(posedge clk) begin
-            if (clr || avail == 0 || me_start) tmr <= 16'd0;
-            else if (!expired) tmr <= tmr + 16'd1;
+        wire       expired;
+        if (FLUSH_TICK == 0) begin : g_ft
+            reg [15:0] tmr;
+            assign expired = tmr >= FLUSH - 1;
+            always @(posedge clk) begin
+                if (clr || avail == 0 || me_start) tmr <= 16'd0;
+                else if (!expired) tmr <= tmr + 16'd1;
+            end
+        end else begin : g_fk
+            reg [1:0] fz;                   // tick edges while waiting (saturates at 2)
+            assign expired = fz[1];
+            always @(posedge clk) begin
+                if (clr || avail == 0 || me_start) fz <= 2'd0;
+                else if (tk && !fz[1]) fz <= fz + 2'd1;
+            end
         end
         assign ready[i] = (avail >= 500) || (avail != 0 && expired);
 
@@ -190,6 +227,17 @@ module pkt_in #(
     wire   one_ep = single_ep || adr_force;
     assign start = (st == S_SEL) && (sc == 4'd0) && any && !full_r && !(one_ep && ep_now);
 
+    // ------------------------------------------------------------ zero-length packet after idle (ZLP)
+    reg  [1:0] zd;                          // EP2 / EP6: a data packet since that endpoint's last ZLP
+    reg  [1:0] zi;                          // tick rising edges since the last packet start (sat. 2)
+    wire       zgo  = (ZLP != 0) && zlp_en && zi[1] && !any;
+    wire       zcur = ep_now ? zd[1] : zd[0];
+    wire       zoth = ep_now ? zd[0] : zd[1];
+    always @(posedge clk) begin
+        if (ZLP == 0 || clr || start) zi <= 2'd0;
+        else if (tk && !zi[1]) zi <= zi + 2'd1;
+    end
+
     wire [12:0] s_avail = avail_b[13*sel +: 13];
     wire [31:0] s_seq   = seq_b[32*sel +: 32];
     wire [5:0]  s_dcnt  = dcnt_b[6*sel +: 6];
@@ -201,7 +249,7 @@ module pkt_in #(
     reg  [63:0] hdr;
     reg  [31:0] crc;
     reg  [7:0]  ob;
-    reg         owe, oep;
+    reg         owe, oep, ope;
     reg         oep2;                       // FIFOADR one stage behind SLWR (hold after the last SLWR)
     reg  [7:0]  b;
     wire [31:0] crc_nx;
@@ -220,10 +268,11 @@ module pkt_in #(
 
     always @(posedge clk) begin
         owe <= 1'b0;
+        ope <= 1'b0;
         pkt_sent <= 1'b0;
         oep <= ep_now;
         if (clr) begin
-            st <= S_SEL; k <= 10'd0; sc <= SETTLE; ep_now <= 1'b0;
+            st <= S_SEL; k <= 10'd0; sc <= SETTLE; ep_now <= 1'b0; zd <= 2'b00;
         end else if (st == S_SEL) begin
             if (sc != 4'd0) sc <= sc - 4'd1;
             else if (one_ep && ep_now) begin
@@ -239,6 +288,11 @@ module pkt_in #(
                 st <= S_PKT;
             end else if (any && full_r && !one_ep) begin
                 ep_now <= ~ep_now; sc <= SETTLE;
+            end else if (zgo && zcur && !full_r) begin          // ZLP to the addressed endpoint
+                ope <= 1'b1; sc <= SETTLE;
+                if (ep_now) zd[1] <= 1'b0; else zd[0] <= 1'b0;
+            end else if (zgo && zoth && !one_ep) begin          // then the other one
+                ep_now <= ~ep_now; sc <= SETTLE;
             end
         end else begin
             owe <= 1'b1;
@@ -249,13 +303,15 @@ module pkt_in #(
             k <= k + 10'd1;
             if (k == 10'd511) begin
                 st <= S_SEL; sc <= SETTLE; pkt_sent <= 1'b1; pkt_ep <= ep_now;
+                if (ZLP != 0) begin if (ep_now) zd[1] <= 1'b1; else zd[0] <= 1'b1; end
                 ep_now <= one_ep ? 1'b0 : ~ep_now;
             end
         end
     end
 
     // synthesis translate_off
-    initial begin owe = 1'b0; slwr = 1'b0; fd_oe = 1'b0; pkt_sent = 1'b0; oep2 = 1'b0; end
+    initial begin owe = 1'b0; slwr = 1'b0; fd_oe = 1'b0; pkt_sent = 1'b0; oep2 = 1'b0; ope = 1'b0; pktend = 1'b0;
+                  zd = 2'b00; zi = 2'd0; tk_d = 1'b0; end
     // synthesis translate_on
 
     // ------------------------------------------------------------ pin stage (IOE registers)
@@ -263,6 +319,7 @@ module pkt_in #(
         fd_oe   <= en && !rst;
         fd_out  <= ob;
         slwr    <= owe && en && !rst;        // no SLWR pulse once streams are disabled
+        pktend  <= (ZLP != 0) && ope && en && !rst;
         slrd    <= 1'b0;
         sloe    <= 1'b0;
         oep2    <= oep;

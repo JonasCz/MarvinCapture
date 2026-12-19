@@ -114,12 +114,18 @@ void p1394_tunnel_config_default(p1394_tunnel_config_t *c)
     c->it_desc_off = 0x1000;         /* phase3-dv-playout.md 4: 16 blocks at region-0 offset 0x1000 + 64 k */
 }
 
-void p1394_tunnel_guid_ieee(const pinnacle_device_t *dev, uint32_t *hi, uint32_t *lo)
+/* The one place that owns the order of the 1394 GUID we publish (PCI config 70/74, OHCI GUIDHi/Lo, the
+ * bus info block of the config ROM): the VENDOR DRIVER's order, i.e. the two 32-bit halves swapped
+ * against IEEE EUI-64 (70 = bswap(guid_hi), 74 = bswap(guid_lo); the 700 gives 03969536 00308d12, IEEE
+ * would be 00308d12 03969536). Owner's decision (2026-12-19): vendor compatibility. 70/74 are write-once
+ * per power-up, so a box that ran the vendor driver already holds exactly our value: no power cycle,
+ * faster open. The "company id" slot then holds chip-id bytes, which is non-standard but unique. */
+void p1394_tunnel_guid(const pinnacle_device_t *dev, uint32_t *hi, uint32_t *lo)
 {
     uint32_t h = dev && dev->have_guid ? dev->guid_hi : FALLBACK_GUID_HI;
     uint32_t w = dev && dev->have_guid ? dev->guid_lo : FALLBACK_GUID_LO;
-    *hi = bswap32(w);
-    *lo = bswap32(h);
+    *hi = bswap32(h);
+    *lo = bswap32(w);
 }
 
 static uint32_t r1(const p1394_tunnel_t *t) { return t->cfg.tgt_base + 0x10000u; }
@@ -208,6 +214,45 @@ int p1394_tunnel_ram_write(p1394_tunnel_t *t, uint32_t off, uint32_t val)
     pin_pci_entry_t e = { .op = PIN_PCI_OP_RAM_WR, .be = 0xf, .addr = off, .data = val };
     pin_pci_reply_t r;
     return run(t, &e, &r, "RAM write");
+}
+
+/* n quadlets into the target RAM from off on: batched through io.entry_batch when the io has it on
+ * (review S2: an AT packet is ~10-20 RAM writes), else one entry each. */
+#define P1394_TUNNEL_PAY_MAX_Q 128   /* the target RAM (512 bytes) in quadlets: no payload is larger */
+
+static int ram_write_n(p1394_tunnel_t *t, uint32_t off, const uint32_t *v, unsigned n)
+{
+    if (off + 4u * n > t->cfg.ram_size)
+        return -1;
+    if (t->io.entry_batch && n >= 2) {
+        pin_pci_entry_t e[32];
+        unsigned done = 0;
+        while (done < n) {
+            unsigned k = n - done < 32 ? n - done : 32;
+            for (unsigned i = 0; i < k; i++)
+                e[i] = (pin_pci_entry_t){ .op = PIN_PCI_OP_RAM_WR, .be = 0xf, .addr = off + 4u * (done + i),
+                                          .data = v[done + i] };
+            int r = t->io.entry_batch(t->io.user, e, k);
+            if (r == 0)
+                break;                  /* batching off: the rest one by one */
+            t->last_io_ms = p1394_now_ms();
+            if (r < 0 || (unsigned)r != k) {
+                t->entry_failures++;
+                pin_logf(PIN_LOG_ERROR, "p1394 tunnel: batched RAM write failed\n");
+                return -1;
+            }
+            t->entries += k;
+            t->batched += k;
+            done += k;
+        }
+        v += done;
+        off += 4u * done;
+        n -= done;
+    }
+    for (unsigned i = 0; i < n; i++)
+        if (p1394_tunnel_ram_write(t, off + 4u * i, v[i]) != 0)
+            return -1;
+    return 0;
 }
 
 int p1394_tunnel_ctl(p1394_tunnel_t *t, uint8_t ctl)
@@ -478,7 +523,15 @@ void p1394_tunnel_dma_write(p1394_tunnel_t *t, uint32_t addr, unsigned be, uint3
 void p1394_tunnel_record(pinnacle_1394_t *l, unsigned rtype, const uint8_t *p, unsigned len)
 {
     p1394_tunnel_t *t = T(l);
-    if (rtype == 2 && len >= 9) {
+    if (rtype == 1 && len >= 8) {
+        /* an entry's reply (tag, status, ...): the I2C copy is what the entry path checks; a bad one
+         * here is from a batched entry (io.entry_batch checks only the last of each write) */
+        if (p[1] != PIN_PCI_ST_OK) {
+            t->replies_bad++;
+            pin_logf(PIN_LOG_WARN, "p1394 tunnel: reply record tag %u status %u (%s)\n", p[0], p[1],
+                     status_name(p[1]));
+        }
+    } else if (rtype == 2 && len >= 9) {
         uint32_t addr = get32(p);
         t->ev_next = addr + 4;
         t->ev_valid = 1;
@@ -635,13 +688,19 @@ static int tun_at_send(pinnacle_1394_t *l, const uint32_t hdr[4], unsigned hdr_l
     }
     if (p1394_reg_write(l, ctx + P1394_OHCI_CTX_CLEAR, P1394_CTX_RUN) != 0)
         return -1;
-    for (unsigned i = 0; i < nq; i++)
-        if (p1394_tunnel_ram_write(t, blk + 4 * i, d[i]) != 0)
+    if (ram_write_n(t, blk, d, nq) != 0)
+        return -1;
+    if (payload) {
+        uint32_t pq[P1394_TUNNEL_PAY_MAX_Q];
+        unsigned npq = (plen + 3) / 4;
+        if (npq > P1394_TUNNEL_PAY_MAX_Q)
             return -1;
-    for (unsigned i = 0; payload && i < (plen + 3) / 4; i++) {
-        uint8_t q[4] = { 0, 0, 0, 0 };
-        memcpy(q, payload + 4 * i, plen - 4 * i < 4 ? plen - 4 * i : 4);
-        if (p1394_tunnel_ram_write(t, pay + 4 * i, get32(q)) != 0)   /* memory bytes = wire order */
+        for (unsigned i = 0; i < npq; i++) {
+            uint8_t q[4] = { 0, 0, 0, 0 };
+            memcpy(q, payload + 4 * i, plen - 4 * i < 4 ? plen - 4 * i : 4);
+            pq[i] = get32(q);                                   /* memory bytes = wire order */
+        }
+        if (ram_write_n(t, pay, pq, npq) != 0)
             return -1;
     }
     t->at_status_pci = r1(t) + blk + status_off;
@@ -745,7 +804,7 @@ static int guid_write_verify(p1394_tunnel_t *t, uint32_t hi, uint32_t lo, uint32
 static int program_guid(p1394_tunnel_t *t)
 {
     uint32_t hi, lo, rh = 0, rl = 0;
-    p1394_tunnel_guid_ieee(t->l->dev, &hi, &lo);
+    p1394_tunnel_guid(t->l->dev, &hi, &lo);
     t->guid_hi = hi;
     t->guid_lo = lo;
     t->guid_locked = 0;
@@ -760,7 +819,7 @@ static int program_guid(p1394_tunnel_t *t)
         t->guid_hi = rh;
         t->guid_lo = rl;
         pin_logf(PIN_LOG_WARN, "p1394 tunnel: the FW3226 keeps GUID %08x %08x (PCI config 70/74 are write-once until "
-                 "it loses power; written since, e.g. by the vendor driver, which swaps the halves), not ours %08x %08x. "
+                 "it loses power; written since by something else), not ours %08x %08x. "
                  "Run `MarvinFpgaTool fw-power cycle` (then load the dv image again) to publish ours; going on with "
                  "the held one\n", rh, rl, hi, lo);
     }
@@ -1194,6 +1253,16 @@ int p1394_tunnel_it_stop(pinnacle_1394_t *l)
     p1394_tunnel_t *t = T(l);
     step(l, "stopping the IT context");
     int rc = ctx_halt(t, P1394_OHCI_IT_CTX(t->it_ctx), P1394_IT_CTX_RUN, "IT", t->it_ctx);
+    uint32_t v = 0;
+    if (rc == 0 && (p1394_reg_read(l, (uint16_t)(P1394_OHCI_IT_CTX(t->it_ctx) + P1394_OHCI_CTX_SET), &v) != 0 ||
+                    (v & P1394_IT_CTX_ACTIVE)))
+        rc = -1;                        /* ctx_halt only warns when active stays */
+    if (rc != 0) {
+        /* the context may still be fetching: reg 60 changes only with it stopped (an IT reset would
+         * pull the ring and the block table from under the FW3226); it_running stays set */
+        pin_logf(PIN_LOG_ERROR, "p1394 tunnel: the IT context did not stop: dvout register 60 left as it is\n");
+        return rc;
+    }
     if (t->io.reg_write && img_write(t, P1394_DVOUT_R_IT_CTL, 0) != 0)
         rc = -1;
     t->it_running = 0;
@@ -1321,6 +1390,67 @@ static int i2c_entry(void *user, pin_pci_entry_t *e, pin_pci_reply_t *r)
     return 0;
 }
 
+/* io.entry_batch over the dv queue port: up to batch_max entries per I2C write (whole entries only:
+ * an I2C write that ends inside an entry drops it, 8e). Checks: nothing running before; afterwards
+ * exactly n entries started (30) and completed (31); the last reply (33-3a) carries the last tag and
+ * status ok. A failed entry in the middle shows as a bad type-1 reply record on the drain
+ * (t->replies_bad). Only for RAM writes (op 5), which cannot fail on the PCI bus. */
+static int i2c_entry_batch(void *user, pin_pci_entry_t *e, unsigned n)
+{
+    p1394_tunnel_i2c_io_t *s = user;
+    unsigned max = s->batch_max > P1394_I2C_BATCH_MAX ? P1394_I2C_BATCH_MAX : s->batch_max;
+    uint8_t cnt[2], rep[2], rb[8], buf[12 * P1394_I2C_BATCH_MAX];
+    pin_pci_reply_t r;
+    unsigned done = 0;
+    if (max < 2 || n == 0)
+        return 0;
+    while (done < n) {
+        unsigned k = n - done < max ? n - done : max;
+        if (s->bus.read(s->bus.user, s->reg_go, cnt, 2) != 0)
+            return -1;
+        if (cnt[0] != cnt[1]) {
+            pin_logf(PIN_LOG_ERROR, "p1394 tunnel: batch: an entry is still running (started %u, done %u)\n", cnt[0],
+                     cnt[1]);
+            return -1;
+        }
+        for (unsigned i = 0; i < k; i++) {
+            e[done + i].tag = ++s->tag;
+            p1394_tunnel_entry_encode(&e[done + i], buf + 12 * i);
+        }
+        if (s->bus.write(s->bus.user, s->reg_port, buf, 12 * k) != 0)
+            return -1;
+        uint8_t want = (uint8_t)(cnt[1] + k);
+        int ok = 0;
+        for (int tries = 0; tries < 100; tries++) {
+            if (s->bus.read(s->bus.user, s->reg_go, rep, 2) != 0)
+                return -1;
+            if (rep[1] == want) {
+                ok = 1;
+                break;
+            }
+            p1394_sleep_ms(tries < 10 ? 1 : 10);
+        }
+        if (!ok || rep[0] != want) {
+            pin_logf(PIN_LOG_ERROR, "p1394 tunnel: batch of %u: started %u, done %u (expected %u each)\n", k,
+                     (unsigned)(uint8_t)(rep[0] - cnt[0]), (unsigned)(uint8_t)(rep[1] - cnt[1]), k);
+            return -1;
+        }
+        if (s->bus.read(s->bus.user, s->reg_reply, rb, 8) != 0)
+            return -1;
+        p1394_tunnel_reply_decode(rb, &r);
+        if (r.tag != e[done + k - 1].tag || r.status != PIN_PCI_ST_OK) {
+            pin_logf(PIN_LOG_ERROR, "p1394 tunnel: batch: last reply tag %u status %u, expected tag %u ok\n", r.tag,
+                     r.status, e[done + k - 1].tag);
+            return -1;
+        }
+        s->entries += k;
+        s->batch_writes++;
+        s->batch_entries += k;
+        done += k;
+    }
+    return (int)n;
+}
+
 static int i2c_reg_read(void *user, uint8_t reg, uint8_t *buf, unsigned n)
 {
     p1394_tunnel_i2c_io_t *s = user;
@@ -1346,6 +1476,7 @@ void p1394_tunnel_io_i2c(p1394_tunnel_io_t *io, p1394_tunnel_i2c_io_t *s, const 
     io->poll = NULL;
     io->reg_read = i2c_reg_read;
     io->reg_write = i2c_reg_write;
+    io->entry_batch = i2c_entry_batch;   /* inert until s->batch_max is set */
     io->user = s;
 }
 
@@ -1368,10 +1499,11 @@ static void drain_lost(p1394_tunnel_i2c_io_t *s, pinnacle_1394_t *l)
     p1394_tunnel_stream_loss(l);
 }
 
-/* One drain read: buf = waiting, pop count u16 LE, n stream bytes. GUESS (to check against the HDL):
- * the FIFO holds whole records and no pad bytes, so a 0x00 at a record boundary is an empty-FIFO read,
- * which pops nothing; 9d and 9e-9f are sampled together at the start of the read, so pop count +
- * waiting is a record boundary (commits are whole records). Returns the records handled. */
+/* One drain read: buf = waiting, pop count u16 LE, n stream bytes. As the HDL does it (dvout_core.v
+ * EV_I2C, checked in tb_dvout): the FIFO holds whole records and no pad bytes, so a 0x00 at a record
+ * boundary is an empty-FIFO read, which pops nothing; 9d and 9e-9f are sampled together at the start
+ * of the read, so pop count + waiting is a record boundary (commits are whole records). Returns the
+ * records handled. */
 static int drain_take(p1394_tunnel_i2c_io_t *s, pinnacle_1394_t *l, const uint8_t *buf, unsigned n)
 {
     unsigned waiting = buf[0], popped = 0, i = 0;

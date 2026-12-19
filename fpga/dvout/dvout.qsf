@@ -34,7 +34,7 @@ set_global_assignment -name ALLOW_POWER_UP_DONT_CARE OFF
 # the device is nearly full: optimise for area (timing at 30 MHz has margin)
 set_global_assignment -name CYCLONE_OPTIMIZATION_TECHNIQUE AREA
 # Fitter seed: 3 (seed 1 routes but fails the lint on pad 50, unused, 1 bit off, as dv seeds do; the lint's bitstream gate must classify every pad exactly).
-set_global_assignment -name SEED 3
+set_global_assignment -name SEED 7
 
 # --- clock: IFCLK (FX2 pin 13), also the PCI clock (the FW3226's PCLK branch reaches pad 92, unused)
 set_location_assignment PIN_16  -to ifclk

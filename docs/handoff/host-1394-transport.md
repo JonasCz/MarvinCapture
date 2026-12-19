@@ -223,7 +223,7 @@ fe/f6 connected; ports 1 = f8, 2 = 00).
   the expected ROM. **70/74 are write-once until the FW3226 loses power**: after the vendor had run, the
   700 kept the vendor's byte-swapped value (`03969536 00308d12`, also what a remote node reads) and ignored
   ours until `fw-power cycle`. **To do in `pci_setup`: cfg write 70 = guid_hi, 74 = guid_lo (unswapped),
-  read back, warn when it differs (power-cycle needed).** (Done, section 11, in IEEE order.)
+  read back, warn when it differs (power-cycle needed).** (Done, section 11; order superseded: vendor order.)
 - **Bus reset during traffic: pass.** One box reading continuously while the other issued 18 bus resets
   (IBR, 1.3 s apart): each reset failed exactly the read in flight (xferStatus 03 missing ack, or 12 and the
   response never came), the generation change was seen (`bus_resets`), `p1394_read_topology` ok, the next
@@ -273,12 +273,16 @@ the layer's keep-alive):
 are the EUI-64 **least significant byte first**: `fb 82 ad 03 12 8d 30 00` on the 500, `36 95 96 03 12 8d
 30 00` on the 700; the constant tail is the OUI `00 30 8d` (Pinnacle). `dev->guid_hi / _lo` keep them as
 read (`fb82ad03 128d3000`), which the vendor ROM image and the vendor transport use unchanged.
-`p1394_tunnel_guid_ieee()` gives the IEEE order: hi = `00308d12`, lo = `03ad82fb` (node_vendor_ID 00308d,
-chip_id_hi 12, chip_id_lo 03ad82fb); the tunnel writes that into 70/74 and builds its ROM with it (module
-vendor id 00308d). **The vendor differs twice:** its ROM image uses the stored form (vendor id `fb82ad`),
-and it writes 70 = bswap(stored hi), 74 = bswap(stored lo) = the IEEE halves swapped, so a vendor-driven
-box publishes `03969536 00308d12` (700) in its bus info block. Round 4 wrote the stored form unswapped
-(`fb82ad03 128d3000`); the next run publishes `00308d12 03ad82fb` (500) / `00308d12 03969536` (700).
+`p1394_tunnel_guid()` (the one function that owns the order) gives the **vendor driver's order**
+(owner's decision 2026-12-19, supersedes the IEEE order of rounds 5-12): 70 = bswap(stored hi), 74 =
+bswap(stored lo), i.e. the IEEE halves swapped: `03ad82fb 00308d12` (500), `03969536 00308d12` (700).
+The tunnel writes that into 70/74 and builds its ROM bus info block with it (the round-4 ROM reads of a
+vendor-driven box matched our ROM for that GUID). Reason: 70/74 are write-once per power-up, and a box
+that ran the vendor driver already holds exactly this value, so the open needs no power cycle. The
+company-id slot of the bus info block then holds chip-id bytes (`03ad82` / `039695`), non-standard but
+unique per box. The vendor's own ROM image still uses the stored form (vendor id `fb82ad`). The IEEE
+form (`00308d12 03ad82fb`) is what rounds 5-12 published; a peer's GUID (`p1394_node_guid`) is read as
+the peer publishes it.
 
 **Tool path.** `MarvinFpgaTool fw-1394 up|rom NODE|avc NODE BYTE..|idle SECS|reset` and `fw-script FILE`
 ([../fpga-tool.md](../fpga-tool.md) "fw-1394 and fw-script"): alt 3, PA3 low, 55 = 03, streams on, the
@@ -288,14 +292,14 @@ This replaces the hand wiring of `hw4_p1394.inc`.
 
 **Hardware check to run** (both boxes fw 0.4 full, cable between them; per box, at the same time):
 `MarvinFpgaTool -d <700> fw-script a.txt` and `MarvinFpgaTool -d <500> fw-script b.txt` with the two
-scripts of fpga-tool.md. Expect: `link_init ok`, 2 nodes, `GUID 00308d12 ...` "published" (no
+scripts of fpga-tool.md. Expect: `link_init ok`, 2 nodes, `GUID 03ad82fb 00308d12` (500) "published" (no
 "keeps GUID" warning after the `fw-power cycle`), the other box's ROM 38 / 38 and "38 / 38 equal to our
 ROM", identity vendor 00308d; AV/C: the FCP write acked (event 12) and answered with a write response
 (the passive box prints "answered 1 owed write response"), then a timeout (no responder); the `sleep 3000`
 with the link up survives (keep-alive reads counted, no "layer is off"); after `reset` the next ROM read
 works; stale events / AR errors 0 or reported, events discarded (90) 0, no fault. Then once without
-`fw-power cycle` after the vendor driver ran on a box: the "keeps GUID" warning, and the other box reads
-the held GUID with a consistent ROM.
+`fw-power cycle` after the vendor driver ran on a box: no "keeps GUID" warning (same value); a foreign
+value (cfgwr 70/74 by hand) gives the warning, and the other box reads the held GUID with a consistent ROM.
 
 ### 11.1 Hardware results of the round-4 fixes (2026-12-18 round 5)
 
@@ -303,7 +307,7 @@ Raw output `build/hw-tests-2026-12-18-r5/` (scripts `a.txt` ... `g-*.txt` there 
 both boxes fw 0.4 full, `dv.rbf` (sha 75e6e0ee...), cable between them, one process per box at the same time.
 
 - **fpga-tool.md's a.txt / b.txt (02): pass.** `fw-power cycle` + load + `up`: link_init ok in 337 / 360 ms,
-  2 nodes, consistent root / IRM; **GUID "published" in IEEE order on both** (500 `00308d12 03ad82fb`, 700
+  2 nodes, consistent root / IRM; **GUID "published" in IEEE order on both (superseded 2026-12-19: vendor order)** (500 `00308d12 03ad82fb`, 700
   `00308d12 03969536`, no lock warning after the power cycle). `rom other` 38 / 38, "38 / 38 equal to our
   ROM", identity vendor 00308d (also after `reset`). AV/C UNIT INFO: the FCP write acked pending (12), the
   passive box "answered 1 owed write response in 36 ms", then the expected timeout. `sleep 3000` and

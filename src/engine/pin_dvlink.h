@@ -63,8 +63,10 @@ typedef struct {
     pinnacle_1394_t *link;         /* the session's link (pin_deck uses it): p1394_init'ed here */
     unsigned transfers;            /* USB reads queued per endpoint (0: the core's policy for the dv mode,
                                     * pinnacle_mode_usbq: 512 B x ~1800, ~500 ms of DV over both endpoints) */
-    unsigned transfer_bytes;       /* bytes per read, multiple of 512 (0: the policy's, 512: a read completes
-                                    * per packet, so event records reach the stack at once) */
+    unsigned transfer_bytes;       /* bytes per read, multiple of 512 (0: the policy's; 4 KiB: the dv image
+                                    * ends a read with a zero-length packet once the stream is idle, so
+                                    * event records reach the stack within ~2.2 ms (needs the firmware's
+                                    * ZEROLENIN, pinnacle_mode.c); 512: one read per packet) */
     unsigned iso_ring_bytes;       /* IR record ring (default 8 MB: ~2 s of DV) */
     unsigned async_queue;          /* event records queued for the tunnel (default 65536) */
 } pin_dvlink_cfg_t;
@@ -81,6 +83,8 @@ typedef struct {
     unsigned ir_starts;
     pin_dvcap_wd_t wd;             /* the watchdog's counters */
     unsigned max_queue_empty_ms[2];
+    uint64_t usb_zero_length[2];   /* reads ended by a zero-length packet with no data (EP 0x82 / 0x86) */
+    uint64_t usb_short[2];         /* reads ended early with data (by the dv image's ZLP after idle) */
 } pin_dvlink_stats_t;
 
 pin_dvlink_t *pin_dvlink_new(const pin_dvlink_cfg_t *cfg);
