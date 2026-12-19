@@ -167,6 +167,9 @@ typedef struct {
     uint32_t ar_buf_size;
     /* OHCI / PHY choices */
     int cycle_master;         /* LinkControl cycleMaster (the vendor sets it always) */
+    int root_holdoff;         /* 1: link_init's bus reset also sets PHY RHB, so our node becomes (and stays)
+                               * root and, as cycle master, sends the cycle starts isochronous transmit needs
+                               * (dvout; round 13: a capturing box was root with its link down). 0: RHB as it was */
     int bib_image_valid;      /* HCControl BIBimageValid with linkEnable (OHCI 1.1 config ROM handling) */
     uint8_t phy_disable_ports;  /* PHY ports to disable (bit n = port n; the vendor: 1 and 2 on the 500) */
     uint32_t at_retries;      /* ATRetries */

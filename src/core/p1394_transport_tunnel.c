@@ -1077,7 +1077,8 @@ static int tun_link_init(pinnacle_1394_t *l)
     step(l, "resetting the FireWire bus");
     if (p1394_phy_read(l, 1, &phy) != 0)
         phy = 0x3f;
-    if (p1394_phy_write(l, 1, (uint8_t)(phy | 0x7f), 0) != 0)   /* IBR + gap count 63, RHB as it was */
+    /* IBR + gap count 63; RHB as it was, or set (root_holdoff) */
+    if (p1394_phy_write(l, 1, (uint8_t)(phy | 0x7f | (c->root_holdoff ? 0x80 : 0)), 0) != 0)
         return -1;
     p1394_sleep_ms(12);
     step(l, "waiting for the FireWire bus to come up (no valid node ID)");
