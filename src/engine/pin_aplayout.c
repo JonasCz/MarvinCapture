@@ -66,6 +66,13 @@ static void msleep(unsigned ms)
 #endif
 }
 
+static uint64_t mono_us(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000u + (uint64_t)ts.tv_nsec / 1000u;
+}
+
 static uint64_t mono_ms(void)
 {
     struct timespec ts;
@@ -896,7 +903,17 @@ static void play(pin_playout_t *p)
     int source_end = 0;
     unsigned spf_max = ntsc ? 1602 : 1920;
     int16_t *abuf = malloc((size_t)spf_max * 4);
+    /* a held playout thread: the longest pass of this loop and what it spent its time on (the source:
+     * file read + decode; the lines + USB submits; the status poll: two control transfers; the sleep),
+     * logged when a pass takes longer than HELD_WARN_MS, and the maxima at the end */
+    enum { T_SRC, T_LINES, T_STATUS, T_SLEEP, T_N };
+    static const char *const t_name[T_N] = { "source", "lines + USB", "status poll", "sleep" };
+    uint64_t t_max[T_N] = { 0 }, pass_max = 0, pass_max_at = 0;
+    unsigned held = 0;
+    const unsigned HELD_WARN_MS = 100;
     while (!p->stop && abuf) {
+        uint64_t t[T_N + 1];
+        t[0] = mono_us();
         /* the source into pin_anaplay's queues */
         while (!source_end && (!frames_max || pushed < frames_max)) {
             if (p->o.source == PIN_PLAYOUT_TEST_CLIP) {
@@ -921,6 +938,7 @@ static void play(pin_playout_t *p)
         }
         if (frames_max && pushed >= frames_max)
             source_end = 1;
+        t[1] = mono_us();
         /* lines while the USB queue takes them; underruns only when it runs low */
         if (push_chunks(p) != 0) {
             fail(p, PIN_ERR_USB, "the unit stopped taking the stream (USB)%s", NULL);
@@ -945,14 +963,50 @@ static void play(pin_playout_t *p)
         const pin_anaplay_stats_t *as = pin_anaplay_stats(ap);
         if (source_end && as->lines >= pushed * pin_aplay_lpf(ntsc))
             break;   /* every frame's lines made: the end (flushed below) */
+        t[2] = mono_us();
         uint64_t now = mono_ms();
         if (now - last_poll >= 200) {
             last_poll = now;
             status_poll(p, ap);
             publish(p, pin_anaplay_stats(ap), ntsc);
         }
+        t[3] = mono_us();
         if (!made)
             p->hw.sleep_ms(p->hw.user, 2);
+        t[4] = mono_us();
+        for (int k = 0; k < T_N; k++)
+            if (t[k + 1] - t[k] > t_max[k])
+                t_max[k] = t[k + 1] - t[k];
+        uint64_t pass = t[4] - t[0];
+        if (pass > pass_max) {
+            pass_max = pass;
+            pass_max_at = (uint64_t)time(NULL);
+        }
+        if (pass >= HELD_WARN_MS * 1000u) {
+            held++;
+            pin_logf(PIN_LOG_WARN, "playout: the playout thread was held %llu ms (source %llu, lines + USB %llu, "
+                     "status poll %llu, sleep %llu ms); lead %lld lines, image underruns %llu\n",
+                     (unsigned long long)(pass / 1000), (unsigned long long)((t[1] - t[0]) / 1000),
+                     (unsigned long long)((t[2] - t[1]) / 1000), (unsigned long long)((t[3] - t[2]) / 1000),
+                     (unsigned long long)((t[4] - t[3]) / 1000), (long long)as->lead_lines,
+                     (unsigned long long)as->fpga_underrun);
+        }
+    }
+    {
+        char at[32] = "";
+        time_t tt = (time_t)pass_max_at;
+        struct tm tmv;
+#if defined(_WIN32)
+        localtime_s(&tmv, &tt);
+#else
+        localtime_r(&tt, &tmv);
+#endif
+        strftime(at, sizeof(at), "%H:%M:%S", &tmv);
+        pin_logf(held ? PIN_LOG_WARN : PIN_LOG_INFO, "playout: longest pass of the playout thread %llu ms at %s "
+                 "(%u over %u ms); longest %s %llu ms, %s %llu ms, %s %llu ms, %s %llu ms\n",
+                 (unsigned long long)(pass_max / 1000), at, held, HELD_WARN_MS, t_name[0],
+                 (unsigned long long)(t_max[0] / 1000), t_name[1], (unsigned long long)(t_max[1] / 1000), t_name[2],
+                 (unsigned long long)(t_max[2] / 1000), t_name[3], (unsigned long long)(t_max[3] / 1000));
     }
     free(abuf);
     pin_anaplay_flush(ap);
