@@ -1,0 +1,268 @@
+# Phase 3: DV/HDV playout + virtual deck in the dvout image (plan and status)
+
+Date: 2026-12-19. Part of [own-bitstreams-plan.md](own-bitstreams-plan.md) (phase 3) and
+[handoff-2026-12-17.md](handoff-2026-12-17.md) §6.3 / §8.8. Builds on the dv image ([dv-image.md](dv-image.md),
+[phase2-dv-capture.md](phase2-dv-capture.md)), the host transport ([host-1394-transport.md](host-1394-transport.md)),
+the packet format ([stream-format.md](stream-format.md)) and the vendor-path playout that already works on
+hardware ([../playout.md](../playout.md): packetizer `pout_cip`, AV/C target `pout_avc`, deck `pout_deck`,
+plug registers `pout_csr`). Guesses are marked **(guess)**. Status: **plan; built offline (sections 11-14),
+nothing on hardware.** No device was attached.
+
+## 1. Decisions this rests on
+
+- **Separate image `dvout`** (owner, 2026-12-19): the dv image has ~1 % LEs left. dvout = the dv image's PCI
+  layer (tunnel, parked arbiter, target, events) + an isochronous transmit (IT) engine + the AT response path
+  for the virtual deck. `dv` stays capture-only and unchanged; the core reloads the image on a mode switch
+  (capture <-> playout), as it does between acap and aplay.
+- **Design id 5, tag `D`,`O`** (registers 01, 20-21). Ids in use (stream-format.md, pin_fpkt.h): 1 dv,
+  2 acap, 3 aplay, 4 araw, D pinmon, E test; 5 is the next free one. **To reconcile:** if another package
+  took 5 in parallel, dvout moves; the id is one parameter (`DESIGN_ID` in `fpga/dvout/dvout.v`) and one
+  constant on the host (`PIN_ITREC_DESIGN_DVOUT`).
+- **IFCLK 30 MHz, PRST# released** (the FW3226 takes IFCLK as PCLK, <= 33 MHz), as dv. Manifest entry to add
+  (lead): `("dvout", 0x5, "fpga/dvout/out/dvout.rbf", 30, 1)`.
+- **Alt 2 of our FX2 firmware: EP2 + EP6 quad OUT (4 KB), no IN endpoint.** The FPGA never drives FD in
+  dvout (FD is an input; SLWR and PKTEND are held low). Events, tunnel replies and notices do **not** go out
+  over USB bulk: they are read over I2C from a drain port (section 6). Why: alt 2 is the only alt with 4 KB of
+  OUT buffer, and the event traffic of a playout is small (AV/C, plug locks, self-IDs, AT status: a few KB/s at
+  the very most), while the iso data needs the OUT bandwidth. **No firmware change is needed:** our firmware's
+  alt handlers do not touch PRST# / PA3 (fx2-own-firmware.md §6), the host releases PRST# with LINE after the
+  load (manifest policy), and the 48 MHz interlock does not apply at 30 MHz. Alt 1 (2 OUT + 2 IN, 2 KB each, the
+  vendor's 1394 alt) would carry events on EP4/EP8 but is refused by our firmware by owner decision (8.9) and
+  would need FD-bus sharing (`fx2_bus_arb`): kept as an open option (question 1).
+
+## 2. Data path
+
+```
+host file -> pout_cip (DV 61883-2 / HDV 61883-4 packets: CIP, DBC, SYT/SPH, empty packets, one per cycle)
+          -> pin_itrec (OUT records, rec_out framing, chunks alternating EP 0x02 / 0x06)
+          -> USB bulk OUT -> FX2 EP2/EP6 quad (4 KB, AUTOOUT) -> FD bus (SLRD, FIFOADR, SLOE)
+          -> fx2_out_rd -> rec_out (magic/seq check) -> dvout_it writer -> packet ring (M4K, 4 KB)
+FW3226 IT DMA (one context, one packet per bus cycle):
+          reads descriptor block k (region 0, synthesized by dvout_it from the ring's next packet)
+          reads the packet (region 3: the ring) -> IT FIFO (4 KB) -> 1394 at the cycle
+          writes the status of block k (region 0) -> dvout_it frees the packet's ring space
+```
+
+Flow control: the writer takes a record's payload only when the ring has room for it; until then rec_out and
+fx2_out_rd stop (no SLRD), the FX2 OUT buffers stay full and the FX2 NAKs the host's bulk OUT, so nothing is
+ever dropped on the OUT side. Pacing is the 1394 cycle clock: the FW3226 sends one packet per cycle, so the ring
+drains at exactly the stream rate and back-pressure paces the host (as on the vendor path, playout.md).
+
+## 3. OUT records (host -> FPGA; `fpga/common/rec_out.v` framing, as aplay)
+
+Transport as aplay (aplay-image.md 3.1): alt 2, only whole 512-byte packets, chunks of C packets (C = reg 61 +
+1, default 32 = 16 KB) alternating EP 0x02 / 0x06 starting with EP 0x02 after an IT reset; reg 60 b5 = EP2 only.
+Records span packets freely; pad records fill a chunk.
+
+```
+byte 0     0xA5 (magic)
+byte 1     flags (tag 1: the DBC an empty packet right after this one carries; else 0)
+byte 2     seq8: 0 for the first record after an IT reset, then +1 per record
+bytes 3-4  u16 LE: b11:0 payload length, b15:12 tag
+payload
+```
+
+| Tag | Record | Payload |
+|---|---|---|
+| 0 | pad | ignored |
+| 1 | **iso packet** (one bus cycle) | the packet as on the wire: CIP header (8 bytes) + data, a multiple of 4 bytes, 0..1024 (DV 488, HDV 8 + 192 n, empty 8). Flags = the "next DBC" (DBC of this packet + its data blocks; for an empty packet its own DBC) |
+| 2 | **underrun template** | 8 bytes: the CIP of an empty packet of the current format (wire order). The FPGA sends it, with the DBC byte replaced by the flags of the last packet it took, for a cycle the host did not fill (section 5). Sent once after each IT reset, before the first packet, and again at a format switch |
+| 3-15 | reserved | read and discarded |
+
+A wrong magic or seq8 sets a sticky framing error (as aplay; reg 64 b1, code b3:2: 1 magic, 2 sequence,
+**3 bad packet length** (not a multiple of 4, or > 1024)); from then on every byte is read and discarded until
+the IT reset. Overhead: 5 bytes per 488-byte DV packet (1.0 %); USB packets carry no header (the OUT path has
+no CRC: bulk OUT is CRC-protected by USB itself).
+
+## 4. IT descriptors synthesized from logic (OHCI 1.1 §9; Linux firewire-ohci's layout)
+
+A ring of K = 16 descriptor blocks in region 0 at `IT_BASE` = offset 0x1000, block k at 0x1000 + 64 k (Z = 3,
+48 bytes used, 64-byte stride). Values are PCI (little-endian) quadlets as in the IR descriptors of dv.v:
+
+| Offset | Quadlet | Meaning |
+|---|---|---|
+| 0x00 | `0x0200_0008` | OUTPUT_MORE_IMMEDIATE: cmd 0, key 2, reqCount 8 (the isochronous header) |
+| 0x04 | 0 | |
+| 0x08 | `TGT_BASE + 0x1000 + 64 k \| 3` | skipAddress = the block itself (a lost cycle retries the same packet next cycle, as Linux) |
+| 0x0c | 0 | |
+| 0x10 | `spd << 16 \| tag << 14 \| chan << 8 \| 0xa << 4 \| sy` | isochronous header quadlet 0 (registers 62-63) |
+| 0x14 | `dataLength << 16` | header quadlet 1: the packet's length (0 / 8 for an underrun, see 5) |
+| 0x18, 0x1c | 0 | |
+| 0x20 | `0x180c_0000 \| reqCount` | OUTPUT_LAST: cmd 1, s = 1 (status writeback), key 0, i = 0, b = 3, reqCount = length |
+| 0x24 | dataAddress | region 3: `TGT_BASE + 0x30000 + byte offset in the ring's 32 KB virtual space`; an underrun: + 0x8000 (the template) |
+| 0x28 | `TGT_BASE + 0x1000 + 64 ((k + 1) mod 16) \| 3` | branchAddress, Z = 3: the ring never ends, **the context never runs dry** |
+| 0x2c | 0 | xferStatus / timeStamp: the FW3226's status writeback lands here |
+
+The host starts the context with `CommandPtr = TGT_BASE + 0x1000 | 3` after an IT reset (block 0 first).
+
+**Assignment.** A block's content is decided at the FW3226's first read of any quadlet of the block whose number
+is the next to assign (`asg`): it takes the next packet in the ring (a data or a host empty packet), or, when the
+ring has none, becomes an **underrun block**. The decision is stored in a 16-entry block table (one M4K) and
+every later read of that block (the FW3226 re-reads descriptors, phase2 Q5) returns the same. The first read is
+answered from a bypass register (the table write and the read are in the same clock). Reads of a block that is
+neither the next nor in flight are counted (reg 7e) and answered from the table as it is.
+
+**Freeing.** The status writeback of block k (a write to 0x2c of the block) frees the ring up to the end of
+block k's packet (blocks complete in order; a missing writeback is covered by the next one). Fallback (reg 60
+b3, **(guess)** needed only if the FW3226 does not write the status): free block k when block k + 2 is fetched
+(a context reads the next block only after it has read the payload of this one). The writeback's xferStatus
+event code is checked: anything but `ack_complete` (0x11) is counted (reg 71); the last writeback and the first
+data packet's writeback are kept (regs 72-79): its timeStamp is the cycle the packet went out in.
+
+## 5. Underruns, cycleMatch, timing
+
+- **Underrun:** a block assigned with the ring empty sends an empty packet: dataLength 8, reqCount 8, the
+  data from region 3 + 0x8000 = the underrun template (tag 2 record) with the DBC byte = the flags (next DBC) of
+  the last packet taken, so the receiver sees a normal empty packet with a continuous DBC. Reg 60 b2 = send a
+  zero-length packet instead (dataLength 0, no CIP; **(guess)** whether receivers accept it; reqCount 0 on an
+  OUTPUT_LAST is untested on the FW3226). Counted (reg 6c), but only once the first data block has been assigned
+  ("playing", reg 64 b4).
+- **Debt:** an underrun moves every later packet one cycle later than the host planned, which would put the
+  SYT / SPH time stamps one cycle off. So each underrun adds one to a debt (reg 70), and while the debt is
+  above 0 the FPGA drops the next host empty packet at the head of the ring (counted, reg 6e): DV sends 20 empty
+  packets per PAL frame (16.9 NTSC), HDV many more, so the stream is back on the host's cycles within a few ms.
+  Reg 60 b1 = repay on (default on after an IT reset? the host sets it).
+- **cycleMatch start** (FW322 data sheet Table 55, "the packet described by the context's first descriptor block
+  is transmitted in the cycle whose number is in cycleMatch"; **(guess)** that the FW3226 honours it exactly as
+  documented): the host reads the cycle timer, picks a start cycle S ~250 ms ahead, sets `pout_cip_set_cycle(S)`,
+  sends the template and pre-fills (ring 4 KB + FX2 4 KB + its queued transfers), then writes
+  `ContextControlSet = run | cycleMatchEnable | (S mod 32768) << 16`. The first data writeback's timeStamp
+  (reg 76-79) must show cycle S (seconds low 3 bits + cycle). If the start was late (CycleTimer already past S
+  when the start entry completed), the host stops and restarts with a later S (the context would otherwise wait
+  up to 4 s for the 2-bit seconds to come round).
+- **Bus reset:** isochronous cycles stop during the reset; a lost cycle sends the context to the skipAddress =
+  the same block, so the packet goes one cycle later (the debt does not see this: SYT one cycle late per lost
+  cycle **(guess)**: harmless for DV receivers, which re-time on the frame start). The plugs are cleared by the
+  reset (IEC 61883-1): the virtual deck stops transmitting until a controller reconnects (pout_session's rule).
+
+## 6. Events, replies and notices over I2C (the drain port)
+
+dv_core's stream-0 records (type 1 reply, 2 / 3 event, 4 notice; host-1394-transport.md §5) go into a record
+FIFO (2^EV_AW bytes, 1 KB = 2 M4K) that the host reads over I2C instead of from a USB stream:
+
+| Reg | R | Meaning |
+|---|---|---|
+| 9d | R | committed bytes waiting, saturated at 255 |
+| 9e-9f | R | bytes popped so far, u16 LE (the host checks it continues; a gap = loss -> `p1394_tunnel_stream_loss`) |
+| a0-ff | R | **pop**: each byte read is the next record byte; 0x00 (a pad byte) when nothing is committed. Writes to a0-ff stay the queue port |
+
+One I2C read from 9d of 3 + n bytes (n <= 58 with our firmware's 61-byte read) gets the fill level, the pop
+count before this read and n bytes of the record stream. Records are committed whole, so an empty FIFO is at a
+record boundary and the pad bytes never split a record. Register 04 b0 (streams) enables the FIFO (off =
+flushed; events while off are discarded and counted in 90 or held with 55 b0, as dv). The I2C slave loads a
+byte only after the master acknowledged the previous one, so a read pops exactly what it returns; a USB-side
+failure after the FX2's I2C read loses those bytes, which the pop count shows.
+
+## 7. PCI safety (the dv image's rules stay; what is new)
+
+Unchanged from dv (dv-image.md §7, reviewed and hardware-tested): the master, the arbiter with GNT# parking,
+the soft switch-off, readback faults, the keep-alive, the interlock, single-quadlet disconnect. New in dvout,
+all in the **target** (`pci_target` parameter `IT_SRC`, default 0 = today's behaviour for dv / pciprobe):
+
+- Region 3 is claimed and **read**: the data comes from the ring M4K (or the template), registered like the
+  RAM region (read address at A+1, AD driven at A+2 with TRDY#, PAR one clock later): the same timing as the
+  region-1 RAM reads that are hardware-proven. No burst: one quadlet per transaction (disconnect with data).
+- Region-0 writes at offsets >= 0x1000 (the IT status writebacks) are taken at once (TRDY#, never Retry: the
+  IT engine always has room) and are not events (reg 60 b4 forwards them as events for debugging; then the
+  event slot rules apply). Region-3 writes are not expected: they become events (visible to the host).
+- **Reads are never Retried** (a Retry of an IT descriptor or data read could make the FW3226 miss its cycle).
+- FD is never driven (input port, not in the lint allow-list); SLWR and PKTEND are constant 0. SLOE / SLRD /
+  FIFOADR as aplay's reader (proven on hardware at 30 and 48 MHz), only while the IT engine is on and streams
+  are allowed (PA3 interlock): **PA3 high stops the reader** (alt 0 / SET_CONFIGURATION: no SLRD into the
+  loader FIFO).
+- The PCI pads, their output enables, pull-ups and IOE registers are dv.qsf's, unchanged.
+
+**Fable review before the first load (checklist):** (1) `pci_target` with `IT_SRC = 1`: region-3 reads drive
+AD only between A+1 and the clock after the last data phase, TRDY#/STOP# together, PAR one clock behind, the
+soft-off / kill paths unchanged; no new Retry on reads; the region-0 writeback path cannot stall a write
+(TRDY# at once) and cannot lose an event in the slot. (2) With `IT_SRC = 0` the module is logically identical to
+today's (dv and pciprobe unchanged: the dv sims pass, and the dv build's netlist is unchanged). (3) FD input
+only, SLWR / PKTEND constant 0, SLOE only with FIFOADR settled (fx2_out_rd), reader held while PA3 is high.
+(4) The lint allow-list = dv's minus FD. (5) The I2C drain pops only on acknowledged reads and never pops an
+empty FIFO. (6) No path drives a PCI pad from the IT engine (it only feeds data to the target's AD mux).
+(7) The descriptor values (section 4) against OHCI 1.1 §9 and the FW322 data sheet: a wrong descriptor makes the
+FW3226 read the wrong place in our window, never outside it (every address it gets is `TGT_BASE` + region).
+
+## 8. LE / M4K budget (EP1C3: 2,910 LEs, 13 M4K)
+
+| Block | LEs (est.) | M4K |
+|---|---|---|
+| pci_core (master, arbiter, target + IT_SRC) | ~1,060 | 1 (target RAM) |
+| regs_common (LEAN) | ~350 | - |
+| dv_core own (queue, feeder, reply snoop, notices, registers) | ~430 | 1 (queue) |
+| stream-0 record FIFO + I2C drain (instead of pkt_in: -760) | ~80 | 2 (1 KB) |
+| fx2_out_rd + rec_out | ~150 | - |
+| dvout_it: writer, ring control, head fetch, assignment, block table, descriptor mux, template, debt, writebacks, counters, registers | ~550 | 1 (table) + 8 (ring 4 KB) |
+| **Total** | **~2,600 (89 %)** | **13 / 13** |
+
+Measured after the build: section 13.
+
+## 9. Host side
+
+- **`src/engine/pin_itrec.{c,h}`** (new): the OUT record writer (tag 1 packets with their next-DBC flag, tag 2
+  template, pads, chunk alternation EP 0x02 / 0x06, as `pin_aplay`), the CIP helpers (next DBC of a packet, the
+  empty-packet template), the dvout register map and status decoding, and a C model of the FPGA's IT engine
+  (ring, block assignment, underrun / template / debt) that the tests run the writer through.
+- **Packetizer:** `src/playout/pout_cip` (already hardware-proven on the vendor path: DV PAL 300 data + 20 empty
+  per 320 cycles, NTSC 250 per 266.93 cycles with an exact 4004/15 accumulator, SYT in the first packet of a
+  frame at cycle + 3, HDV 0-3 source packets per cycle with SPH time stamps). Not duplicated.
+- **Tunnel additions** (`p1394_transport_tunnel.*`): the image identity is configurable (`cfg.ident`, 'DV' or
+  'DO'); an event drain io (`p1394_tunnel_io_i2c` with `drain = 1`: `poll` reads 9d..), the pop-count check;
+  `p1394_tunnel_it_start(l, ctx, chan, cycle_match)` / `_it_stop` / `_it_status` (IT ContextControl 0x200 + 16 n,
+  CommandPtr 0x20c + 16 n, IsoXmitIntMaskClear; the dvout reset sequence of section 10).
+- **Virtual deck over the tunnel:** the existing target logic (`pout_csr`: oMPR / oPCR, compare-swap locks, FCP;
+  `pout_avc` + `pout_deck`: PLAY / STOP / FF / REW / wind / transport state / timecode) behind
+  `p1394_set_request_handler`; responses with `p1394_submit` (write / read / lock responses on the AT response
+  context, FCP responses as block write requests on the AT request context; both already in the tunnel).
+- **MarvinFpgaTool `fw-dv-out FILE...`**: load dvout, alt 2, PA3 low, link up over the tunnel with the AV/C ROM,
+  the virtual deck, and the stream (section 10). Options: `--secs N`, `--play` (play at once, script mode),
+  `--channel N` (local broadcast connection; default: wait for a controller to connect oPCR[0]),
+  `--stall-ms N` (forced underruns), `--zero-len`, `--no-debt`, `--no-cycle-match`.
+- AV/C timing: the deck must answer within 100 ms. Over the I2C tunnel an AT packet costs ~20 entries (~30 ms,
+  round 5: "write response in 36 ms"), so an FCP command costs the write response + the FCP response ~70 ms plus
+  the drain latency. Tight; if a controller times out: batch entries through the queue port (8 per I2C write,
+  replies come back through the drain), or the FPGA fast path of handoff §8.8 (write responses to FCP).
+
+## 10. Start / stop sequence (host)
+
+1. Load dvout (30 MHz, PRST# released), alt 2, LINE PA3 low; reg 04 = 01 (drain on), 55 = 03 (hold events,
+   fault notices); link up (`p1394_link_init` over the tunnel with the drain io; AV/C ROM).
+2. IT reset: 60 = 00 (clears the ring, parser, block state, counters), re-select alt 2 (FIFORESET: stale OUT
+   packets gone), 60 = 03 (on, debt repay), 61 = chunk - 1, 62 = tag 1 << 6 | channel, 63 = speed.
+3. Template (tag 2) and the first packets; the ring and the FX2 fill; the writer thread keeps transfers queued.
+4. CycleTimer read; `ContextControlClear` all; `CommandPtr = TGT_BASE + 0x1000 | 3`; IsoXmitIntMaskClear;
+   `ContextControlSet = run | cycleMatchEnable | S << 16`; check active, S not passed.
+5. Running: poll 64-81 and the drain; the virtual deck answers AV/C between polls.
+6. Stop: `ContextControlClear run`, wait !active; 60 = 00; the writer stops.
+
+## 11. What was built
+
+(filled in as the work proceeds; see the sections below)
+
+## 12. Simulation
+
+(filled in)
+
+## 13. Build
+
+(filled in)
+
+## 14. Hardware test plan
+
+`scripts/hw/round13-dvout.sh` (filled in).
+
+## 15. Open questions
+
+1. **Alt 2 + I2C drain vs alt 1 (EP4/EP8 IN for events):** alt 2 needs no firmware change and keeps FD
+   undriven; alt 1 would give events on USB (lower AV/C latency) but needs our firmware's alt 1 (refused by owner
+   decision 8.9) and the FD-bus arbiter. Owner: keep alt 2 unless AV/C latency fails on hardware.
+2. Does the FW3226 honour cycleMatch exactly (data sheet: yes)? First data writeback timeStamp = S tells.
+3. Does it write the IT status (s = 1) as OHCI says (one writeback per block at 0x2c)? If not: reg 60 b3.
+4. How far ahead does it fetch IT descriptors (K = 16 assumes < 15 blocks in flight; reg 7e counts reads of
+   blocks that are neither next nor in flight; the in-flight depth is visible as asg - done, reg 65)?
+5. IT payload byte order: AD[7:0] = the first byte on the wire, as measured for IR (phase2 Q2) **(guess for IT)**.
+6. Zero-length packets (reg 60 b2) vs CIP-only empty packets for underruns: which do receivers prefer? Default
+   CIP-only (what a camcorder sends).
+7. Speed: S100 by default (as the vendor playout and the vendor's captures); S400 only if the receiver path does.
+8. SYT: pout_cip puts the frame's SYT at transmit cycle + 3 with offset 0; the vendor playout sends SYT ffff and
+   was captured fine by our dv image. A camcorder recording from our stream is the real test.
