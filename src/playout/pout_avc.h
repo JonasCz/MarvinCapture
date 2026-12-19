@@ -22,9 +22,9 @@
  * control commands to the virtual deck (pout_deck.h). The 1394 layer
  * (pout_csr and the device glue, to be written for the dvout image) only carries the frames.
  *
- * What it answers is taken from docs/deck-control.md (what the Canon HDV and
- * the DV camcorder answered), docs/startup.md (the inquiries Windows sent) and
- * docs/hdv.md (HDV's CIP format bytes). Nothing has been tried against a real
+ * What it answers is taken from docs/reference/deck-control.md (what the Canon HDV and
+ * the DV camcorder answered), docs/reference/startup.md (the inquiries Windows sent) and
+ * docs/reference/hdv.md (HDV's CIP format bytes). Nothing has been tried against a real
  * AV/C controller: every byte that has no recorded camera answer behind it is
  * marked "guess" in pout_avc.c.
  */

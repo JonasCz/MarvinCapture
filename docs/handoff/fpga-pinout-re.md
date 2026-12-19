@@ -40,7 +40,7 @@ read, **[I]** inference, **[H]** hypothesis. Nothing in this file reproduces the
 documented 100-pin family member FW322 06 T100 is OHCI link + PHY with a 32-bit/33 MHz PCI bus, 24.576 MHz
 crystal].** If so there is no separate link/PHY bus: the FPGA is a USB-to-PCI bridge (PCI host: PCLK, RST#,
 IDSEL, REQ#/GNT#, AD[31:0], C/BE#, FRAME#, IRDY#, TRDY#, DEVSEL#, STOP#, PAR). This matches the driver
-doing "OHCI register read/write at `0x10000 + offset`" (`docs/protocol.md`) [I]. Verify by continuity between
+doing "OHCI register read/write at `0x10000 + offset`" (`docs/reference/protocol.md`) [I]. Verify by continuity between
 FW3227 pins 13-69 and the FPGA (FW322 pin table in the research notes). This was the single biggest surprise.
 
 ## 3. FPGA pin facts that need no probing [Q: official EP1C3T144 pin list v1.2 and BSDL agree]
@@ -104,7 +104,7 @@ Full notes: `scripts/re/` tools and the helper notes below. All **[V from the di
   SYNC 10 (in, 48 kHz), RESET# 11. The codec is the AC-link clock master: BIT_CLK is an input to the FPGA, which
   drives SYNC, SDATA_OUT, RESET#. It has no crystal of its own; its clock is derived from the
   SAA7113's LLC (the EMP202 takes 27 MHz on XTL-IN with XTL-OUT grounded; measured with rawcap,
-  docs/rawcap.md "Audio clock").
+  docs/reference/rawcap.md "Audio clock").
 - **SAA7113H [Q]:** VPO[7:4] pins 12-15, LLC 17 (27 MHz out), VPO[3:0] pins 19-22, RTCO 25, RTS0 26, RTS1 27,
   XTALI 32, CE 40 (reset, from FX2 PD0). RTS0 strap selects I2C address 0x4a.
 - **ADV7171 (700-USB) [Q]:** P7-P0 on pins 4,3,2,42,41,40,39,38 (P7..P0), CLOCK 44 (27 MHz), HSYNC 15,

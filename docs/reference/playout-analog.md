@@ -3,7 +3,7 @@
 > **The `MarvinPlayoutAnalog` program was removed** (2026-12-19) together with the vendor
 > "Render" bitstream it ran on (`fpga-render.bin`) and the core's driver for it
 > (`pinnacle_render.c`). Analog playout on the 700/710 comes back on our own `aplay` FPGA image
-> (`fpga/aplay`, [handoff/aplay-image.md](handoff/aplay-image.md)). This page describes the removed
+> (`fpga/aplay`, [handoff/aplay-image.md](../handoff/aplay-image.md)). This page describes the removed
 > program, for reference: its options and limits are a starting point for the new one.
 
 `MarvinPlayoutAnalog` plays uncompressed video and PCM audio out of the analog **composite** and
@@ -178,8 +178,8 @@ encoder, no firmware, unreadable or unsupported input), 130 interrupted by Ctrl-
 
 ## Hardware notes
 
-Short version; the details are in [handoff/analog-playout-re.md](handoff/analog-playout-re.md) (the
-vendor driver's playout path) and [handoff/adv717x-reference.md](handoff/adv717x-reference.md) (the
+Short version; the details are in [handoff/analog-playout-re.md](../handoff/analog-playout-re.md) (the
+vendor driver's playout path) and [handoff/adv717x-reference.md](../handoff/adv717x-reference.md) (the
 encoder's registers).
 
 - The device is switched to the Render FPGA design and USB alternate setting 2.

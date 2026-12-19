@@ -72,7 +72,7 @@ typedef struct {
     size_t ring_bytes;
     int no_boost;              /* 1: leave the loop thread's priority alone (tests). Default: the loop
                                 * thread runs boosted (pin_thread_boost: MMCSS / QoS / SCHED_FIFO,
-                                * cpu_dma_latency 0 or a keep-busy core on Linux; docs/analog.md) */
+                                * cpu_dma_latency 0 or a keep-busy core on Linux; docs/reference/analog.md) */
 } pinnacle_fpkt_loop_cfg_t;
 
 typedef struct {

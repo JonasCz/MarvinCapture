@@ -1,4 +1,8 @@
-# Windows: switching the 500-USB to WinUSB for development
+# Windows: the vendor driver and WinUSB (developer notes)
+
+> Developer notes from the start of the project, kept for reference. Users: the setup installs the
+> driver, see [../windows-driver.md](../windows-driver.md). Zadig below is the manual way, for a
+> development machine without the setup.
 
 This machine already has the vendor's **Pinnacle Video Driver** MSI installed
 (`Pinnacle_Video_Driver_64bit.msi` — uninstall entry
@@ -106,7 +110,7 @@ Realistically:
   possible** — that requires the *device firmware* to advertise the
   `MS_OS_20` descriptor so Windows binds WinUSB automatically with no INF at
   all. This device's firmware is fixed (Pinnacle's original CY7C68013A EEPROM
-  image, `docs/startup.md`), and we don't own or redistribute new firmware, so
+  image, `docs/reference/startup.md`), and we don't own or redistribute new firmware, so
   this route is closed.
 - **The realistic option is a libwdi-based installer** (the library behind
   Zadig): ship a small installer, generated with libwdi's `wdi-simple`/API or
@@ -252,7 +256,7 @@ didn't take, or reverted — rerun `driver-status.ps1` to check.
   — `ExcludeWUDriversInQualityUpdate`, and the general "Windows Update
   reinstalls the vendor driver" failure mode for Zadig-managed devices.
 - This repo: `docs/usb-descriptors.md` (endpoint/transfer-type map),
-  `docs/startup.md` (init sequence, confirms single-interface, no
+  `docs/reference/startup.md` (init sequence, confirms single-interface, no
   host-pushed firmware), `hardware.md` (endpoint roles).
 - This machine, read-only: `pnputil /enum-drivers`, `C:\Windows\INF\oem74.inf`
   /`oem84.inf`/`oem85.inf`/`oem86.inf`/`oem87.inf`, `sc qc`/`sc query`,

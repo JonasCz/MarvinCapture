@@ -31,7 +31,7 @@ another. The public `pinnacle_1394.h` API is the same; new fields at the end of 
 | `reg_read_send(off)` | type-3 request; the reply comes through a later pump | memory-read cycle; the value is posted at once (`p1394_rx_reg_reply`) |
 | `pump(timeout)` | blocking EP 0x84 read + `p1394_parse_ep84` | `io.poll` (event records) + AR buffer re-arming |
 | `at_send(hdr, len, payload, plen)` | descriptor block via type-8 RAM write, one slot | descriptor block via entry op 4 into the target RAM; AT **request or response context by tcode** |
-| `link_init` | MarvinBus64's sequence (docs/startup.md) | OHCI 1.1 bring-up done by the host (section 4) |
+| `link_init` | MarvinBus64's sequence (docs/reference/startup.md) | OHCI 1.1 bring-up done by the host (section 4) |
 | `phy_read / phy_write` | NULL = generic PhyControl (the vendor's exact messages) | PhyControl with rdDone / rdAddr check and wait for wrReg to clear (OHCI 5.12) |
 | `ir_start / ir_stop` | vendor IR context 0 | NULL (phase 2) |
 | `self_ids` | NULL | the self-ID buffer shadow, so topology counts nodes from the packets |
@@ -285,7 +285,7 @@ form (`00308d12 03ad82fb`) is what rounds 5-12 published; a peer's GUID (`p1394_
 the peer publishes it.
 
 **Tool path.** `MarvinFpgaTool fw-1394 up|rom NODE|avc NODE BYTE..|idle SECS|reset` and `fw-script FILE`
-([../fpga-tool.md](../fpga-tool.md) "fw-1394 and fw-script"): alt 3, PA3 low, 55 = 03, streams on, the
+([../fpga-tool.md](../reference/fpga-tool.md) "fw-1394 and fw-script"): alt 3, PA3 low, 55 = 03, streams on, the
 EP1 I2C binding, stream-2 records through a mutex-guarded queue into `io.poll` (a stream-2 loss or a queue
 overflow calls `p1394_tunnel_stream_loss`), PHY ports not disabled (round 4), everything in one process.
 This replaces the hand wiring of `hw4_p1394.inc`.

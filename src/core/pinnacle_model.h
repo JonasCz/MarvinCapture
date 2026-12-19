@@ -22,8 +22,8 @@
  * driver drives them and how they differ in behaviour (which FPGA image a mode
  * takes on which model: pinnacle_mode.h). Nothing else in the core may hard-code a PID.
  *
- * Where the rows come from: marvinavs64.inf (docs/analog.md, "Models") and
- * the PID branches in the vendor driver (docs/hardware.md, "Models").
+ * Where the rows come from: marvinavs64.inf (docs/reference/analog.md, "Models") and
+ * the PID branches in the vendor driver (docs/reference/hardware.md, "Models").
  */
 
 #ifndef PINNACLE_MODEL_H

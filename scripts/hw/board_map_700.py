@@ -21,7 +21,7 @@ ROOT = os.path.dirname(os.path.dirname(HERE))
 FIX = os.path.join(HERE, "board_map_fixtures")
 PINMON_RBF = "fpga/pinmon/out/pinmon.rbf"
 UNKNOWN = [10, 11, 12, 25, 26, 27, 28] + list(range(31, 43)) + [54, 56, 58, 60, 62, 126]
-# pad lists the pin monitor image may be linted against (docs/fpga-tool.md "The pin monitor's pads")
+# pad lists the pin monitor image may be linted against (docs/reference/fpga-tool.md "The pin monitor's pads")
 PM_ALLOW = {1, 2, 3, 4, 5, 6, 7, 144, 127, 128, 130, 131, 132}
 PM_OD = {143}
 SAA, ADV = "4a", "54"

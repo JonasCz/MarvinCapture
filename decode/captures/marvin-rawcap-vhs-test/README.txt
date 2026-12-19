@@ -48,8 +48,8 @@ sv-ntsc-tape-locked-gain-3db.*   the same, line-locked. Y = EVEN byte in this on
                     is set at stream start). Clean: no Y sample at 0 or 255; sync tips ~14-17,
                     peaks ~208.
 
-Known issues (docs/rawcap.md "Not done"):
+Known issues (docs/reference/rawcap.md "Not done"):
 - Y/C order is set at each stream start (Y odd in some files, even in others; see each .txt).
   To be fixed so files always have the same order.
 - Free-run clamp: the SAA7113's clamp pulse comes from its own PLL, so with HPLL open the DC level
-  wanders and sync tips clip. The FPGA cannot time the clamp; ideas are in docs/rawcap.md.
+  wanders and sync tips clip. The FPGA cannot time the clamp; ideas are in docs/reference/rawcap.md.

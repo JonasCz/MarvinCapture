@@ -22,7 +22,7 @@
  * OHCI registers through tunnel entries and gets its DMA writes back as event records.
  * docs/handoff/host-1394-transport.md. This module turns that into ordinary 1394 operations: OHCI
  * register access, asynchronous transactions (quadlet read, lock, write, write response) and
- * FCP/AV-C commands. docs/deck-control.md describes the AV/C side. (The vendor image's EP 0x02 /
+ * FCP/AV-C commands. docs/reference/deck-control.md describes the AV/C side. (The vendor image's EP 0x02 /
  * EP 0x84 transport was removed with the vendor images, 2026-12-19; comments below that still name
  * EP 0x84 mean "the transport's async path".)
  *
@@ -247,7 +247,7 @@ int p1394_avc_poll(pinnacle_1394_t *l, uint8_t *resp, unsigned resp_max);
 int p1394_avc_cancel(pinnacle_1394_t *l);
 
 /* Brings the link up the way MarvinBus64.sys does, ending with a bus reset
- * and a topology read. docs/startup.md explains every step. */
+ * and a topology read. docs/reference/startup.md explains every step. */
 int p1394_link_init(pinnacle_1394_t *l);
 
 /* Initiates a bus reset (PHY register 1, IBR bit 6; the gap count is left as it is). The reset

@@ -26,7 +26,7 @@ returns it; 500: `fb 82 ad 03 12 8d 30 00`), 0x1FF0 / 0x1FF8 two more 8-byte wor
 The dumps `docs/datasheets/fx2-eeprom/ee500.bin` / `ee700.bin` (git-ignored; copies in
 `/Volumes/MediaArchive/shared_dev_temp/fx2-eeprom/`) are recreated read-only with
 `MarvinFpgaTool ee-dump FILE` on a freshly replugged unit (op 80 index 2 below, 16 bytes per read; checks
-the C2 header, PID, CPUCS record and GUID; docs/fpga-tool.md "ee-dump"). The 510 / 710 are dumped the same
+the C2 header, PID, CPUCS record and GUID; docs/reference/fpga-tool.md "ee-dump"). The 510 / 710 are dumped the same
 way (none yet). The first dumps (2026-12-17) used op `02 a2 20 02 hi lo` from a throwaway tool; the host
 guard refuses that since e3928b9 (at most one write byte to 0xA0-0xAF with op 02).
 
@@ -358,7 +358,7 @@ and AN50963, two are wrong and the third does not apply:
 0xE600 (8051 in reset) → 0xA0 OUT the image into 0x0000-0x3FFF (and/or 0xE000-0xE1FF), any length per
 transfer, wValue = address → 0xA0 OUT `00` to 0xE600 (8051 runs from 0x0000). It is what the core
 already does for the MovieBox Deluxe (`pinnacle_ensure_fx2`, `src/core/pinnacle_fx2.c`), and the Deluxe
-GUID read (0xA0 upload, wValue 0x78+i, docs/hardware.md, verified on hardware) is consistent with the
+GUID read (0xA0 upload, wValue 0x78+i, docs/reference/hardware.md, verified on hardware) is consistent with the
 core answering 0xA0 under a running renumerated firmware. Reads (0xC0/0xA0) must start on an even address.
 
 **What survives the CPU reset** ([T] §7.4, Table 7-1): endpoint configuration, function address,

@@ -18,7 +18,7 @@
 
 /*
  * Core USB access to the Pinnacle 500-USB / 510-USB ("Marvin-Lite", 2304:0213 / 0223; see pinnacle_model.h).
- * See docs/hardware.md for the reverse-engineering background.
+ * See docs/reference/hardware.md for the reverse-engineering background.
  *
  * This header intentionally exposes only device init/teardown. Streaming
  * (start/stop/read) lives in pinnacle_stream.h so a future GUI can link the

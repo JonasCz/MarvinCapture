@@ -22,7 +22,7 @@
 
 /* The supported models. Every one takes the same FPGA images (pinnacle_mode.c); the 510-USB (0223)
  * is handled exactly like the 500-USB, the 710-USB (0224) like the 700-USB (0212). See
- * docs/hardware.md, "Models". */
+ * docs/reference/hardware.md, "Models". */
 const pinnacle_model_t pinnacle_model_table[] = {
     /* pid     name                                 sup  FX2 board                    analog out */
     { 0x0213, "Pinnacle Studio 500-USB",          1, PINNACLE_MODEL_FX2_MARVIN56, 0 }, /* Marvin-Lite */

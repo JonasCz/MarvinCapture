@@ -19,7 +19,7 @@
 /*
  * The low-level config channel (EP 0x01 OUT / EP 0x81 IN), as named
  * operations instead of replayed bytes. Every request gets exactly one
- * reply whose first byte echoes the opcode. See docs/analog.md for where
+ * reply whose first byte echoes the opcode. See docs/reference/analog.md for where
  * each opcode was found in MarvinAVS64.sys.
  *
  *   01 addr n sub data..   I2C write of n bytes (sub + data) to addr

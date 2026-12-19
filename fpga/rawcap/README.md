@@ -2,7 +2,7 @@
 
 Our own FPGA design for the EP1C3T144C8 on the 700-USB. The SAA7113 is set to bypass mode (VIPB = 1),
 so its ADC samples come out on the VPO bus. The design streams them, plus AC'97 line-in audio, to the
-host on EP 0x82 (alt 3). The host program is `MarvinRawCapture` ([docs/rawcap.md](../../docs/rawcap.md)),
+host on EP 0x82 (alt 3). The host program is `MarvinRawCapture` ([docs/reference/rawcap.md](../../docs/reference/rawcap.md)),
 and the pin map is [docs/handoff/fpga-own-design.md](../../docs/handoff/fpga-own-design.md).
 
 Build: `fpga/rawcap/build.sh`. It runs Quartus II 11.0 in the OrbStack VM `re` and writes

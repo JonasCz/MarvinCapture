@@ -131,7 +131,7 @@ and cuts) and preview decode.
   `pin_scene_config_hdv()` (3 GOPs, `sparse_tc`), holds every picture from a
   pending break's first one in the hold-back FIFO (`pin_holdback.h`) and
   cuts on that GOP's first picture; the new file starts with the latest
-  PAT/PMT (`hdv_psi_scan()` in `dv_write_cb()`). See [docs/hdv.md](../../docs/hdv.md).
+  PAT/PMT (`hdv_psi_scan()` in `dv_write_cb()`). See [docs/reference/hdv.md](../../docs/reference/hdv.md).
 - **Format changes** (a tape that mixes DV and HDV, PAL and NTSC, aspect or
   audio modes): the status shows the confirmed format (`pin_fmtwatch.h`), so a
   single odd frame changes nothing. During a capture every unit goes through the

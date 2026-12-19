@@ -153,13 +153,12 @@ of `patch`, `repeat`, `black`, `pass`.
 
 ## Not in this version
 
-DV/HDV and analog playout from the CLI (the former `MarvinPlayoutDV` and `MarvinPlayoutAnalog`) are
-not in this version; the core has an analog playout API (`pin_playout_*`, the aplay image) that no
-program uses yet; see [playout.md](playout.md) and [playout-analog.md](playout-analog.md).
+Playout (sending DV/HDV out over FireWire, or analog out on the models with outputs) is not in the
+command line yet.
 
 ## FPGA images
 
-`MarvinCaptureCLI` loads our own FX2 firmware and FPGA images, no vendor files. The images are
+`MarvinCaptureCLI` loads MarvinCapture's own FX2 firmware and FPGA images. The images are
 looked for in this order: the folder set with `pin_set_firmware_dir()`, the settings key
 `Paths/firmware_dir`, `firmware/` next to the core library, `firmware/` next to the executable,
 then, in a development build, the source tree (`fpga/<image>/out/<name>.rbf`). See [usage.md](usage.md#fpga-images-and-firmware).

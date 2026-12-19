@@ -32,7 +32,7 @@
  *     response up to 5 times at 0.7 s, the same rule pindeck.c has always
  *     used for a camera whose mechanism is still changing mode).
  *
- * docs/deck-control.md has the AV/C opcodes this wraps.
+ * docs/reference/deck-control.md has the AV/C opcodes this wraps.
  */
 
 #ifndef PIN_DECK_H
