@@ -30,6 +30,8 @@
 #include "../core/pinnacle_bringup.h"
 #include "../core/pinnacle_lock.h"
 #include "../core/pinnacle_mode.h"
+#include "../core/pinnacle_winusb.h"
+#include "../core/pin_thread_boost.h"
 #include "../sinks/pin_sink.h"
 #include "fx2fw_proto.h"
 
@@ -115,6 +117,10 @@ static int od_setup(void *u)
     ohw_t *h = u;
     if (libusb_set_interface_alt_setting(h->bu->dev->handle, PINNACLE_INTERFACE_NUM, 2) != 0)
         return -1;
+    /* Windows: the driver's own timeout on the OUT pipes, so a killed process does not leave the unit
+     * "in use" until a replug (vendor era: pinnacle_render.c, 3000 ms; after the last alt change) */
+    const uint8_t outs[2] = { PIN_APLAY_EP_A, PIN_APLAY_EP_B };
+    pinnacle_winusb_pipe_timeout(h->bu->dev, outs, 2, 3000);
     return pinnacle_fx2fw_line(&h->bu->fw, FX2FW_LINE_FPGA_BLK, FX2FW_LEVEL_LOW, NULL) == PINNACLE_FX2FW_OK ? 0 : -1;
 }
 
@@ -166,13 +172,19 @@ static void LIBUSB_CALL od_cb(struct libusb_transfer *t)
     pthread_mutex_unlock(&h->mu);
 }
 
+/* The USB thread of the playout: events only (od_cb is bookkeeping), boosted as the capture read
+ * loop (vendor era: pout_hw_link.c it_sender, pin_thread_boost) */
 static void *od_events(void *arg)
 {
     ohw_t *h = arg;
+    pin_thread_boost_t b;
+    pin_thread_boost(&b);
+    pin_logf(PIN_LOG_INFO, "playout: USB thread priority %s\n", pin_thread_boost_desc(&b));
     while (!h->ev_stop) {
         struct timeval tv = { 0, 20000 };
         libusb_handle_events_timeout_completed(h->bu->dev->usb_ctx, &tv, NULL);
     }
+    pin_thread_unboost(&b);
     return NULL;
 }
 

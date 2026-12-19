@@ -1544,6 +1544,11 @@ Pass condition, beyond 0 VDROP / 0 dropped: `packets: EP 0x82` = `EP 0x86` in th
 
 ### 17.7 Host fixes proposed (not made; `src/core/pinnacle_fpkt.c`, `src/cli/marvin_fpga.c`)
 
+**Status 2026-12-19:** items 1-3 are made (offline, ctest only): app-integration.md section 11 (worker
+ring in the read loop, cancelled reads delivered, `cut_at_stop`, held-thread stats, the queue table in
+fw-acap-capture, and the vendor-era USB lessons ported). The lead's M1 / M2 on the 510 (M1 clean, M2
+189 drops / 141 VDROP) put the Mac cause on our writes; the before / after A/B is in section 11.6.
+
 1. **No more false losses at the stop.**
    - Deliver the data of a cancelled read: in `on_xfer`, also call `cb` for
      `LIBUSB_TRANSFER_CANCELLED` with `actual_length > 0` while not quitting. libusb fills

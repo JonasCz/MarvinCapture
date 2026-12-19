@@ -20,8 +20,10 @@
  * EP 0x82 + EP 0x86 (docs/handoff/stream-format.md) with per-stream statistics, the test-source
  * rate test with forced host stalls, and the pin monitor (fpga/pinmon/README.md).
  *
- * The USB thread runs pinnacle_fpkt_read_loop() and feeds pin_fpkt directly (CRC, merge,
- * records); the main thread prints the status once a second. */
+ * The USB thread runs pinnacle_fpkt_read_loop() and only reaps, copies and resubmits; the loop's
+ * worker thread (cfg ring_bytes, --ring-mb) feeds pin_fpkt (CRC, merge, records) and writes the
+ * files; the main thread prints the status once a second. --ring-mb 0 puts it all back on the USB
+ * thread (the round-13 behaviour, for an A/B). */
 
 #include "avi_writer.h"
 #include "marvin_fpga_dvout.h"   /* FW_DV_OUT_DESIGN (load gates) */
@@ -40,6 +42,7 @@
 #include "pin_images.h"
 #include "pin_log.h"
 #include "pin_pci.h"
+#include "pin_thread_boost.h"
 #include "pinnacle_analog.h"
 #include "pinnacle_bootee.h"
 #include "pinnacle_cfg.h"
@@ -90,6 +93,15 @@ static uint64_t mono_ms(void)
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (uint64_t)ts.tv_sec * 1000u + (uint64_t)ts.tv_nsec / 1000000u;
 }
+
+static int64_t wall_ms_(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
+static unsigned g_ring_mb = 64;   /* --ring-mb (fw-1394 / fw-dv-capture's reader; run_stream takes opts) */
 
 static void sleep_ms(unsigned ms)
 {
@@ -359,9 +371,12 @@ static void usage(void)
 "\n"
 "Common stream options (stream, rate, pinmon, trace):\n"
 "  --ep2-only          single-endpoint mode: register 05 b4 set, reads on EP 0x82 only\n"
-"  --transfers N       transfers queued per endpoint (default 16)\n"
-"  --transfer-kb N     size of each (default 64; a transfer completes when full or at a zero-length\n"
-"                      packet; dv: 512 B unless the firmware advertises ZEROLENIN)\n"
+"  --transfers N       transfers queued per endpoint (default 16; fw-acap-capture: the core's acap / araw\n"
+"                      queue table, pinnacle_mode_usbq; 1..8192)\n"
+"  --transfer-kb N     size of each (default 64, fw-acap-capture the table's; a transfer completes when\n"
+"                      full or at a zero-length packet; dv: 512 B unless the firmware advertises ZEROLENIN)\n"
+"  --ring-mb N         the USB thread hands the data to a worker through an N MiB ring (default 64; the\n"
+"                      parsing, files and logging run there); 0 = all on the USB thread (the old way, A/B)\n"
 "  --timeout MS        give up a missing packet after MS ms (default 1000)\n"
 "Global:\n"
 "  -d ID               device id or serial (default: the first free unit)\n"
@@ -412,6 +427,7 @@ typedef struct {
     unsigned transfers, transfer_kb, timeout_ms;
     unsigned transfer_bytes;      /* 0: transfer_kb x 1024 */
     int have_transfer_kb;
+    unsigned ring_mb;             /* the read loop's worker ring (MiB); 0 = cb on the USB thread */
     double secs;
     unsigned ctrl;
     unsigned dump;
@@ -478,6 +494,7 @@ static int parse_opts(int argc, char **argv, int i, opts_t *o, const char **pos,
         const char *a = argv[i], *v = i + 1 < argc ? argv[i + 1] : NULL;
 #define NEEDV() do { if (!v) { fprintf(stderr, "error: %s needs a value\n", a); return -1; } i++; } while (0)
         if (!strcmp(a, "--ep2-only")) o->ep2_only = 1;
+        else if (!strcmp(a, "--ring-mb")) { NEEDV(); o->ring_mb = (unsigned)atoi(v); }
         else if (!strcmp(a, "--transfers")) { NEEDV(); o->transfers = (unsigned)atoi(v); o->have_transfers = 1; }
         else if (!strcmp(a, "--transfer-kb")) { NEEDV(); o->transfer_kb = (unsigned)atoi(v); o->have_transfer_kb = 1; }
         else if (!strcmp(a, "--timeout")) { NEEDV(); o->timeout_ms = (unsigned)atoi(v); }
@@ -1056,6 +1073,8 @@ static void *usb_main(void *arg)
 {
     usb_arg_t *u = arg;
     u->st = pinnacle_fpkt_read_loop(&u->d->f, &u->cfg, on_data, u->c, &g_stop, &u->stats);
+    if (u->stats.no_device)
+        fprintf(stderr, "USB reader: the unit is gone (unplugged or powered off)\n");
     if (u->stats.stuck_transfers || u->stats.cancel_failed)
         fprintf(stderr, "USB reader: %u transfer(s) never completed after their cancellation, %u cancel error(s)\n",
                 u->stats.stuck_transfers, u->stats.cancel_failed);
@@ -1083,17 +1102,19 @@ static int print_stats(const pin_fpkt_stats_t *s, FILE *fp)
         const pin_fpkt_stream_stats_t *t = &s->stream[i];
         if (!t->packets && !t->lost && !t->duplicates)
             continue;
-        fprintf(fp, "stream %u (%s): %llu packets, %llu lost in %llu runs (%llu given up by time/window), "
+        fprintf(fp, "stream %u (%s): %llu packets, %llu lost in %llu runs (%llu given up by time/window; "
+                "%llu more cut at the stop: missing behind the last reads, not a USB loss), "
                 "%llu duplicate, %llu restarts; %llu records (%llu bytes), %llu pad bytes; dropped by the FPGA "
                 "%llu%s; framing errors %llu, broken records %llu, skipped %llu bytes; held max %u\n",
-                i, stream_name(i), (unsigned long long)t->packets, (unsigned long long)t->lost,
+                i, stream_name(i), (unsigned long long)t->packets, (unsigned long long)(t->lost - t->cut_at_stop),
                 (unsigned long long)t->loss_events, (unsigned long long)t->lost_by_timeout,
+                (unsigned long long)t->cut_at_stop,
                 (unsigned long long)t->duplicates, (unsigned long long)t->restarts, (unsigned long long)t->records,
                 (unsigned long long)t->record_bytes, (unsigned long long)t->pad_bytes,
                 (unsigned long long)t->dropped, t->drop_saturated ? " (or more: saturated counts)" : "",
                 (unsigned long long)t->framing_errors, (unsigned long long)t->broken_records,
                 (unsigned long long)t->skipped_bytes, t->held_max);
-        if (t->lost || t->framing_errors)
+        if (t->lost - t->cut_at_stop || t->framing_errors)
             bad = 1;
     }
     return bad;
@@ -1138,6 +1159,11 @@ static int run_stream(devctx_t *d, const opts_t *o, sctx_t *c, uint8_t ctrl, int
     u.cfg.stall_ms = o->stall_ms;
     u.cfg.stall_every_ms = o->stall_every;
     u.cfg.tick = on_tick;
+    /* parsing, files and logging off the USB thread (owner 2026-12-19); --ring-mb 0 = the old way */
+    u.cfg.ring_bytes = (size_t)o->ring_mb << 20;
+    fprintf(stderr, "USB: %u x %u B reads per endpoint (~%.0f ms at 21.6 MB/s over both); %s\n", u.cfg.transfers,
+            u.cfg.transfer_bytes, u.cfg.transfers * (double)u.cfg.transfer_bytes * (o->ep2_only ? 1 : 2) / 21600.0,
+            o->ring_mb ? "parsing and writing on a worker thread" : "parsing and writing ON THE USB THREAD (--ring-mb 0)");
     g_stop = 0;
     pthread_t ut;
     pthread_create(&ut, NULL, usb_main, &u);
@@ -1173,10 +1199,18 @@ static int run_stream(devctx_t *d, const opts_t *o, sctx_t *c, uint8_t ctrl, int
                 lost += s.stream[i].lost;
                 pk += s.stream[i].packets;
             }
-            fprintf(stderr, "%6.1f s  %6.2f MB/s  packets %llu (82: %llu, 86: %llu)  CRC err %llu  lost %llu\n",
+            /* a held USB thread: the longest interval between full completions (per endpoint) and in a
+             * completion this second, the wall clock to match against other logs */
+            unsigned wg[2], wc[2], we;
+            pinnacle_fpkt_loop_window(&u.stats, wg, wc, &we);
+            char wall[16];
+            fprintf(stderr, "%6.1f s  %6.2f MB/s  packets %llu (82: %llu, 86: %llu)  CRC err %llu  lost %llu  "
+                    "usb gap %u/%u ms cb %u/%u us ev %u ms  ring drop %llu  [%s]\n",
                     (now - t0) / 1000.0, (b - bytes_l) / ((now - tl) / 1000.0) / 1e6, (unsigned long long)pk,
                     (unsigned long long)s.packets[0], (unsigned long long)s.packets[1],
-                    (unsigned long long)(s.crc_errors[0] + s.crc_errors[1]), (unsigned long long)lost);
+                    (unsigned long long)(s.crc_errors[0] + s.crc_errors[1]), (unsigned long long)lost, wg[0], wg[1],
+                    wc[0], wc[1], we, (unsigned long long)u.stats.ring_dropped_transfers,
+                    pinnacle_fpkt_wallclock(wall_ms_(), wall, sizeof(wall)));
             bytes_l = b;
             tl = now;
         }
@@ -1205,7 +1239,17 @@ static int run_stream(devctx_t *d, const opts_t *o, sctx_t *c, uint8_t ctrl, int
     fprintf(stderr, "transfers: EP 0x82 %llu, EP 0x86 %llu; forced stalls %llu; longest time with no read queued: "
             "%u / %u ms\n", (unsigned long long)u.stats.transfers[0], (unsigned long long)u.stats.transfers[1],
             (unsigned long long)u.stats.stalls, u.stats.max_queue_empty_ms[0], u.stats.max_queue_empty_ms[1]);
+    char th[512];
+    fprintf(stderr, "%s\n", pinnacle_fpkt_loop_summary(&u.stats, th, sizeof(th)));
+    if (u.stats.queued_at_start[0] + u.stats.queued_at_start[1] < u.cfg.transfers * (o->ep2_only ? 1u : 2u))
+        fprintf(stderr, "warning: only %u + %u reads could be queued\n", u.stats.queued_at_start[0],
+                u.stats.queued_at_start[1]);
     int bad = print_stats(s, stderr);
+    if (u.stats.ring_dropped_transfers) {
+        fprintf(stderr, "error: the worker fell behind: %llu transfer(s) thrown away on the host (ring full)\n",
+                (unsigned long long)u.stats.ring_dropped_transfers);
+        bad = 1;
+    }
     uint32_t pk = 0, dr = 0;
     uint8_t fl = 0;
     uint8_t b4[4];
@@ -3866,15 +3910,27 @@ typedef struct {
     struct libusb_transfer *t;
     int e;
     uint8_t *buf;
+    int parked;                 /* completed while no chunk was ready: the producer resubmits it */
 } ao_x_t;
+/* Threads (owner 2026-12-19, "the USB thread is only for USB"): the event thread only handles libusb
+ * events; ao_cb (on it) takes a ready chunk from q and resubmits, or parks the transfer. The main
+ * thread generates the records (ao_fill), resubmits parked transfers, polls the status and prints.
+ * mu guards q, the transfers' state and the counters. */
 struct ao_s {
     pin_aplay_writer_t w;
     size_t chunk;
+    pthread_mutex_t mu;
     uint8_t *q[2][AO_MAXQ];
     unsigned qh[2], qn[2];
     ao_x_t x[2][AO_MAXX];
     unsigned nx, inflight;
     int lines, stop, err, single;
+    uint64_t host_empty;        /* completions that found no chunk ready (the producer fell behind) */
+    int xerr_status, xerr_actual, xerr_len, xerr_ep;   /* the first failed transfer, printed by main */
+    pthread_t ev;
+    int ev_running;
+    volatile int ev_stop;
+    libusb_context *ctx;
     uint32_t tl, recs;
     pin_aplay_window_t win;
     uint64_t sent[2];
@@ -3886,11 +3942,17 @@ static void ao_on_chunk(void *user, int ep, const uint8_t *data, size_t len)
 {
     ao_t *a = user;
     int e = ep == PIN_APLAY_EP_B;
-    if (a->qn[e] >= AO_MAXQ) { a->err = 1; return; }
     uint8_t *b = malloc(len);
-    if (!b) { a->err = 1; return; }
+    pthread_mutex_lock(&a->mu);
+    if (!b || a->qn[e] >= AO_MAXQ) {
+        a->err = 1;
+        pthread_mutex_unlock(&a->mu);
+        free(b);
+        return;
+    }
     memcpy(b, data, len);
     a->q[e][(a->qh[e] + a->qn[e]++) % AO_MAXQ] = b;
+    pthread_mutex_unlock(&a->mu);
 }
 
 static void ao_line(ao_t *a)
@@ -3932,15 +3994,27 @@ static void ao_line(ao_t *a)
         a->err = 1;
 }
 
-static uint8_t *ao_get(ao_t *a, int e)
+/* main thread: records generated until both queues hold AO_MAXQ - 4 chunks (a line or a pad record
+ * makes at most one chunk, so the queue never overflows) */
+static void ao_fill(ao_t *a)
 {
-    while (!a->qn[e] && !a->err) {
+    for (;;) {
+        pthread_mutex_lock(&a->mu);
+        int full = a->err || (a->qn[0] >= AO_MAXQ - 4 && (a->single || a->qn[1] >= AO_MAXQ - 4));
+        pthread_mutex_unlock(&a->mu);
+        if (full)
+            return;
         if (a->lines)
             ao_line(a);
         else if (pin_aplay_add_raw(&a->w, PIN_APLAY_TAG_PAD, a->pad, 600 + (a->recs++ * 397u) % 3400u) != 0)
             a->err = 1;
     }
-    if (a->err)
+}
+
+/* a ready chunk for endpoint e, or NULL (mu held) */
+static uint8_t *ao_take(ao_t *a, int e)
+{
+    if (!a->qn[e])
         return NULL;
     uint8_t *b = a->q[e][a->qh[e]];
     a->qh[e] = (a->qh[e] + 1) % AO_MAXQ;
@@ -3948,31 +4022,69 @@ static uint8_t *ao_get(ao_t *a, int e)
     return b;
 }
 
+/* submits x with a ready chunk (mu held); 1 submitted, 0 parked (none ready), -1 failed */
+static int ao_submit(ao_t *a, ao_x_t *x)
+{
+    if (!(x->buf = ao_take(a, x->e))) {
+        x->parked = 1;
+        return 0;
+    }
+    x->parked = 0;
+    x->t->buffer = x->buf;
+    if (libusb_submit_transfer(x->t) != 0) {
+        a->err = 2;
+        return -1;
+    }
+    a->inflight++;
+    return 1;
+}
+
+/* the event thread: bookkeeping only, no printing, no generating */
 static void LIBUSB_CALL ao_cb(struct libusb_transfer *t)
 {
     ao_x_t *x = t->user_data;
     ao_t *a = x->a;
+    pthread_mutex_lock(&a->mu);
     a->inflight--;
     free(x->buf);
     x->buf = NULL;
     if (t->status != LIBUSB_TRANSFER_COMPLETED || t->actual_length != t->length) {
-        if (!a->stop)
-            fprintf(stderr, "EP %02x: transfer %s (%d of %d bytes)\n", t->endpoint,
-                    t->status == LIBUSB_TRANSFER_TIMED_OUT ? "timed out" : "failed", t->actual_length, t->length);
+        if (!a->stop && !a->xerr_len) {
+            a->xerr_status = t->status;
+            a->xerr_actual = t->actual_length;
+            a->xerr_len = t->length;
+            a->xerr_ep = t->endpoint;
+        }
         a->err = 2;
         a->sent[x->e] += (uint64_t)t->actual_length;
+        pthread_mutex_unlock(&a->mu);
         return;
     }
     a->sent[x->e] += (uint64_t)t->length;
-    if (a->stop || a->err)
-        return;
-    if (!(x->buf = ao_get(a, x->e)))
-        return;
-    t->buffer = x->buf;
-    if (libusb_submit_transfer(t) == 0)
-        a->inflight++;
-    else
-        a->err = 2;
+    if (!a->stop && !a->err && ao_submit(a, x) == 0)
+        a->host_empty++;
+    pthread_mutex_unlock(&a->mu);
+}
+
+static unsigned ao_inflight(ao_t *a)
+{
+    pthread_mutex_lock(&a->mu);
+    unsigned n = a->inflight;
+    pthread_mutex_unlock(&a->mu);
+    return n;
+}
+
+static void *ao_events(void *arg)
+{
+    ao_t *a = arg;
+    pin_thread_boost_t b;
+    pin_thread_boost(&b);
+    while (!a->ev_stop) {
+        struct timeval tv = { 0, 20000 };
+        libusb_handle_events_timeout_completed(a->ctx, &tv, NULL);
+    }
+    pin_thread_unboost(&b);
+    return NULL;
 }
 
 static int ao_rd(pinnacle_fx2fw_t *c, uint8_t reg, uint8_t *v, int n)
@@ -4042,6 +4154,8 @@ static int fw_aplay_out(devctx_t *d, pinnacle_fx2fw_t *c, aplay_ctx_t *ap, const
         return EXIT_CHECK;
     ao_t *a = calloc(1, sizeof(*a));
     if (!a) return EXIT_DEVICE;
+    pthread_mutex_init(&a->mu, NULL);
+    a->ctx = d->dev.usb_ctx;
     a->lines = lines;
     a->single = o->ep2_only;
     a->win = pin_aplay_default_window(0);
@@ -4066,19 +4180,24 @@ static int fw_aplay_out(devctx_t *d, pinnacle_fx2fw_t *c, aplay_ctx_t *ap, const
            o->ep2_only ? "EP 0x02 only" : "EP 0x02 + 0x06", r29, (r29 & 0x08) ? "locked" : "NOT locked", ctrl);
     if (lines && ao_wr(c, PIN_APLAY_REG_CTRL, ctrl)) { code = EXIT_DEVICE; goto out; }
     if (ao_wr(c, 0x04, 0x01)) { code = EXIT_DEVICE; goto out; }
+    /* the records first, then the event thread, then the transfers (each with a ready chunk) */
+    ao_fill(a);
+    a->ev_stop = 0;
+    if (pin_thread_create_masked(&a->ev, ao_events, a) != 0) { code = EXIT_DEVICE; goto out; }
+    a->ev_running = 1;
+    pthread_mutex_lock(&a->mu);
     for (unsigned k = 0; k < a->nx && !a->err; k++)
         for (int e = 0; e < (a->single ? 1 : 2); e++) {
             ao_x_t *x = &a->x[e][k];
             x->a = a;
             x->e = e;
             x->t = libusb_alloc_transfer(0);
-            x->buf = ao_get(a, e);
-            if (!x->t || !x->buf) { a->err = 1; break; }
-            libusb_fill_bulk_transfer(x->t, d->dev.handle, e ? PIN_APLAY_EP_B : PIN_APLAY_EP_A, x->buf,
+            if (!x->t) { a->err = 1; break; }
+            libusb_fill_bulk_transfer(x->t, d->dev.handle, e ? PIN_APLAY_EP_B : PIN_APLAY_EP_A, NULL,
                                       (int)a->chunk, ao_cb, x, 2000);
-            if (libusb_submit_transfer(x->t) == 0) a->inflight++;
-            else a->err = 2;
+            if (ao_submit(a, x) == 0) { a->err = 1; break; }   /* ao_fill made more than nx chunks */
         }
+    pthread_mutex_unlock(&a->mu);
     ao_ext_t ex;
     memset(&ex, 0, sizeof(ex));
     pin_aplay_status_t st;
@@ -4086,9 +4205,17 @@ static int fw_aplay_out(devctx_t *d, pinnacle_fx2fw_t *c, aplay_ctx_t *ap, const
     double t0 = ao_now(), tpoll = t0, tprint = t0 + 1, secs = o->secs > 0 ? o->secs : 10;
     uint64_t lastsent = 0;
     int ferr = 0;
+    uint64_t empty_l = 0;
     while (!g_stop && !a->err && ao_now() - t0 < secs) {
-        struct timeval tv = { 0, 20000 };
-        libusb_handle_events_timeout_completed(d->dev.usb_ctx, &tv, NULL);
+        ao_fill(a);
+        pthread_mutex_lock(&a->mu);   /* transfers parked for want of a chunk go out again */
+        for (unsigned k = 0; k < a->nx && !a->err; k++)
+            for (int e = 0; e < (a->single ? 1 : 2); e++)
+                if (a->x[e][k].parked)
+                    ao_submit(a, &a->x[e][k]);
+        pthread_mutex_unlock(&a->mu);
+        struct timespec ms2 = { 0, 2000000 };
+        nanosleep(&ms2, NULL);
         double now = ao_now();
         if (now >= tpoll + 0.2) {
             tpoll = now;
@@ -4098,33 +4225,49 @@ static int fw_aplay_out(devctx_t *d, pinnacle_fx2fw_t *c, aplay_ctx_t *ap, const
         if (now >= tprint) {
             tprint += 1;
             uint64_t s = a->sent[0] + a->sent[1];
-            printf("%5.1f s  host %6.2f MB/s, %8llu pk | FPGA %8llu pk, flags %02x%s, TL %u played %llu under %llu early %llu late %llu, aud empty %llu fill %llu fifo %u\n",
-                   now - t0, (s - lastsent) / 1e6, (unsigned long long)(s / 512), (unsigned long long)ex.pk,
+            uint64_t he = a->host_empty;
+            printf("%5.1f s  host %6.2f MB/s, %8llu pk, empty %llu | FPGA %8llu pk, flags %02x%s, TL %u played %llu under %llu early %llu late %llu, aud empty %llu fill %llu fifo %u\n",
+                   now - t0, (s - lastsent) / 1e6, (unsigned long long)(s / 512),
+                   (unsigned long long)(he - empty_l), (unsigned long long)ex.pk,
                    st.flags, st.framing_error ? " FRAMING" : "", (unsigned)st.tl, (unsigned long long)ex.played,
                    (unsigned long long)ex.under, (unsigned long long)ex.early, (unsigned long long)ex.late,
                    (unsigned long long)ex.aempty, (unsigned long long)ex.afill, st.audio_fifo);
             fflush(stdout);
             lastsent = s;
+            empty_l = he;
         }
     }
+    pthread_mutex_lock(&a->mu);
     a->stop = 1;
+    pthread_mutex_unlock(&a->mu);
     double tw = ao_now();
-    while (a->inflight && ao_now() - tw < 3) {
-        struct timeval tv = { 0, 20000 };
-        libusb_handle_events_timeout_completed(d->dev.usb_ctx, &tv, NULL);
-    }
-    int stuck = a->inflight != 0;
+    struct timespec ms5 = { 0, 5000000 };
+    while (a->ev_running && ao_inflight(a) && ao_now() - tw < 3)
+        nanosleep(&ms5, NULL);
+    int stuck = ao_inflight(a) != 0;
     if (stuck) {
+        pthread_mutex_lock(&a->mu);
         for (int e = 0; e < 2; e++)
             for (unsigned k = 0; k < a->nx; k++)
                 if (a->x[e][k].buf && a->x[e][k].t)
                     libusb_cancel_transfer(a->x[e][k].t);
+        pthread_mutex_unlock(&a->mu);
         tw = ao_now();
-        while (a->inflight && ao_now() - tw < 2) {
-            struct timeval tv = { 0, 20000 };
-            libusb_handle_events_timeout_completed(d->dev.usb_ctx, &tv, NULL);
-        }
+        while (a->ev_running && ao_inflight(a) && ao_now() - tw < 2)
+            nanosleep(&ms5, NULL);
+        stuck = ao_inflight(a) != 0;
     }
+    if (a->ev_running) {
+        a->ev_stop = 1;
+        pthread_join(a->ev, NULL);
+        a->ev_running = 0;
+    }
+    if (a->xerr_len)
+        fprintf(stderr, "EP %02x: transfer %s (%d of %d bytes)\n", a->xerr_ep,
+                a->xerr_status == LIBUSB_TRANSFER_TIMED_OUT ? "timed out" : "failed", a->xerr_actual, a->xerr_len);
+    if (a->host_empty)
+        printf("Host: %llu completion(s) found no chunk ready (the producer fell behind)\n",
+               (unsigned long long)a->host_empty);
     struct timespec ms50 = { 0, 50000000 };
     nanosleep(&ms50, NULL);
     int sok = ao_status(c, &ex, &st) == 0;
@@ -4151,6 +4294,11 @@ static int fw_aplay_out(devctx_t *d, pinnacle_fx2fw_t *c, aplay_ctx_t *ap, const
     if (!(match && !ferr && !stuck && a->err != 1))
         code = EXIT_CHECK;
 out:
+    if (a->ev_running) {
+        a->ev_stop = 1;
+        pthread_join(a->ev, NULL);
+        a->ev_running = 0;
+    }
     for (int e = 0; e < 2; e++) {
         for (unsigned k = 0; k < AO_MAXX; k++) {
             if (a->x[e][k].t && !a->x[e][k].buf)
@@ -4169,6 +4317,8 @@ out:
 
 /* ------------------------------------------------------------------ fw-acap-capture */
 
+
+
 /* Analog capture with the acap (BT.656) or araw (raw ADC + line coder) image through our firmware, in
  * one process (acap-image.md): the image loaded (or the running one), alt 3, PA3 low, the SAA7113 set
  * up over I2C (BT.656, or ADC bypass VIPB = 1 for araw; S-Video or composite), the codec out of reset
@@ -4176,8 +4326,8 @@ out:
  * pin_acapout. araw S-Video: the coder starts off; once pin_acap knows the Y / C phase (the sync
  * tips, ~0.25 ms) register 2a = pin_acap_coder_reg(3, ntsc, phase) switches it on (after 0.5 s
  * without a phase: on with Y taken as the 1st byte, rewritten if the phase shows up later). The
- * records are parsed in the USB thread (under sctx_t.mu); the coder control and the status run in
- * the main thread (run_stream's poll). */
+ * records are parsed and written on the read loop's worker thread (under sctx_t.mu; the USB thread
+ * only copies); the coder control and the status run in the main thread (run_stream's poll). */
 typedef struct {
     pin_acap_t *a;
     pin_acapout_tally_t tally;
@@ -4199,12 +4349,12 @@ typedef struct {
     uint64_t clk_used;          /* raw CLK records counted when the lane bit was last rewritten */
     unsigned lane_rewrites, lane_held;  /* phase changes followed (one per CLK event) / not followed (no CLK) */
     pin_acapout_stall_t stall;  /* no records for 300 ms */
-    /* acap_diag (register 3d b4): the trailers (USB thread, under sctx_t.mu) */
+    /* acap_diag (register 3d b4): the trailers (the read loop's worker, under sctx_t.mu) */
     int diag;
     pin_acapdiag_stats_t dg;
     unsigned i2c_load;          /* register reads per poll (100 ms) while streaming */
     uint64_t i2c_reads, i2c_fail;
-    pin_acapout_level_t level;  /* araw: sample range and sync tips (USB thread, under sctx_t.mu) */
+    pin_acapout_level_t level;  /* araw: sample range and sync tips (the read loop's worker, under sctx_t.mu) */
 } acapcap_t;
 
 static acapcap_t *g_ac;
@@ -4728,6 +4878,19 @@ static int fw_acap_capture(devctx_t *d, pinnacle_fx2fw_t *c, opts_t *o)
     if (so.secs <= 0)
         so.secs = 10;
     secs = so.secs;
+    /* the USB queue: the core's per-mode table for this platform (pinnacle_mode_usbq, the app's), with
+     * --transfers / --transfer-kb as overrides (acap-image.md 17.7 item 3; it was 16 x 64 KiB) */
+    {
+        pinnacle_usbq_t q;
+        if (pinnacle_mode_usbq_pick(is_raw ? PINNACLE_MODE_ARAW : PINNACLE_MODE_ACAP, pinnacle_platform_build(),
+                                    o->have_transfers ? o->transfers : 0,
+                                    o->have_transfer_kb ? o->transfer_kb * 1024u : 0, &q) == 0 &&
+            ((so.transfers = q.transfers), (so.transfer_bytes = q.transfer_bytes), 1))
+            printf("USB queue: %u x %u B per endpoint, covers ~%u ms at %u kB/s (%s%s%s)\n", so.transfers,
+                   so.transfer_bytes, q.queued_ms, q.rate_kBps,
+                   o->have_transfers || o->have_transfer_kb ? "flags over the " : "", is_raw ? "araw" : "acap",
+                   " row of pinnacle_mode_usbq");
+    }
     if (o->i2c_load)
         printf("I2C load during the stream: %u register reads (8 bytes) every 100 ms\n", o->i2c_load);
     /* the SAA7113's status at the start (waits up to 0.5 s for the H / V lock after the set-up) */
@@ -5269,6 +5432,7 @@ static int f1394_stream_on(void)
     F.u.cfg.stall_ms = F.stall_ms;         /* fw-dv-capture --pause-ms */
     F.u.cfg.stall_every_ms = F.stall_every_ms;
     F.u.cfg.tick = on_tick;
+    F.u.cfg.ring_bytes = (size_t)g_ring_mb << 20;   /* parsing and files on a worker (--ring-mb) */
     g_stop = 0;
     pthread_create(&F.ut, NULL, usb_main, &F.u);
     F.streaming = 1;
@@ -6848,6 +7012,7 @@ static int fw_dv_out_main(const char *device, int argc, char **argv)
     o.dev_image = fo.dev_image;
     if (image_identity(&o) != 0 || lint_report(&o, 0) != 0)
         return EXIT_USAGE;
+    g_ring_mb = o.ring_mb;
     pin_log_set_sink(log_sink, NULL);
     signal(SIGINT, on_signal);
     signal(SIGTERM, on_signal);
@@ -6878,6 +7043,7 @@ static void opts_default(opts_t *o)
     memset(o, 0, sizeof(*o));
     o->transfers = 16;
     o->transfer_kb = 64;
+    o->ring_mb = 64;
     o->timeout_ms = 1000;
     o->alt = 3;
     o->fsel_pin = -1;
@@ -6934,8 +7100,8 @@ int main(int argc, char **argv)
     }
     if (parse_opts(argc, argv, i, &o, pos, &npos, 64) != 0)
         return EXIT_USAGE;
-    if (o.transfers < 1 || o.transfers > 256 || o.transfer_kb > 4096) {
-        fprintf(stderr, "error: --transfers 1..256, --transfer-kb 1..4096\n");
+    if (o.transfers < 1 || o.transfers > 8192 || o.transfer_kb > 4096 || o.ring_mb > 4096) {
+        fprintf(stderr, "error: --transfers 1..8192, --transfer-kb 1..4096, --ring-mb 0..4096\n");
         return EXIT_USAGE;
     }
     pin_log_set_sink(log_sink, NULL);

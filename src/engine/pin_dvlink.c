@@ -199,6 +199,9 @@ static void *reader_main(void *arg)
     c.transfer_bytes = lk->cfg.transfer_bytes;   /* the policy: 4 KiB with the ZLP firmware (ended early by
                                                   * the image's zero-length packet after idle), else 512 B */
     c.tick = reader_tick;
+    /* the parsing (CRC, merge, records) on the loop's worker, not on the USB thread (owner 2026-12-19);
+     * 8 MB = ~2 s of DV the worker may fall behind by before data is thrown away (counted) */
+    c.ring_bytes = 8u << 20;
     pinnacle_status_t st = pinnacle_fpkt_read_loop(&lk->fp, &c, reader_data, lk, &lk->stop, &lk->lstats);
     if (st != PINNACLE_OK && !lk->stop)
         pin_logf(PIN_LOG_WARN, "dvlink: the USB reader stopped (%s)\n", pinnacle_strerror(st));
@@ -419,6 +422,9 @@ static void streams_off(pin_dvlink_t *lk)
              (unsigned long long)lk->lstats.bytes[0], (unsigned long long)lk->lstats.bytes[1],
              (unsigned long long)lk->lstats.short_transfers[0], (unsigned long long)lk->lstats.short_transfers[1],
              (unsigned long long)lk->lstats.zero_length[0], (unsigned long long)lk->lstats.zero_length[1]);
+    char th[512];
+    pin_logf(lk->lstats.ring_dropped_transfers ? PIN_LOG_WARN : PIN_LOG_INFO, "dvlink: %s\n",
+             pinnacle_fpkt_loop_summary(&lk->lstats, th, sizeof(th)));
 }
 
 int pin_dvlink_up(pin_dvlink_t *lk, char *why, size_t cap)
@@ -746,5 +752,9 @@ void pin_dvlink_get_stats(pin_dvlink_t *lk, pin_dvlink_stats_t *out)
     for (int i = 0; i < 2; i++) {
         out->usb_zero_length[i] = lk->lstats.zero_length[i];
         out->usb_short[i] = lk->lstats.short_transfers[i];
+        out->usb_max_gap_ms[i] = lk->lstats.max_gap_ms[i];
+        out->usb_max_cb_us[i] = lk->lstats.max_cb_us[i];
     }
+    out->usb_max_events_gap_ms = lk->lstats.max_events_gap_ms;
+    out->usb_ring_dropped_bytes = lk->lstats.ring_dropped_bytes;
 }

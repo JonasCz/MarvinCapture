@@ -139,6 +139,18 @@ Stream options (`stream`, `rate`, `pinmon`, `trace`):
 - `--transfers N`, `--transfer-kb N`: reads queued per endpoint and their size (default 16 x 64 KB;
   `pinmon` and `trace`: 64 x 512 bytes). A bulk read completes only when it is full, so a slow stream
   wants small transfers.
+  `fw-acap-capture` takes the app's queue (the acap / araw row of `pinnacle_mode_usbq`, 8 KiB reads
+  covering 250 / 400 ms) unless one of the two flags is given (`pinnacle_mode_usbq_pick`); 1..8192.
+- `--ring-mb N` (default 64): the USB thread only reaps, copies into an N MiB ring and resubmits; a
+  worker thread parses, writes `--out` / `--raw` and logs (`pinnacle_fpkt_read_loop` cfg `ring_bytes`,
+  app-integration.md section 11). A full ring throws the transfer away and counts it (`ring drop`,
+  summary, exit 4). `--ring-mb 0` = everything on the USB thread, the round-13 behaviour, for an A/B.
+- Per-second line: `usb gap A/B ms` (longest interval between two full completions on EP 0x82 / 0x86
+  this second), `cb A/B us` (longest in one completion), `ev N ms` (longest between event-loop
+  returns), `ring drop`, and the wall clock `[hh:mm:ss.mmm]`. The summary has the maxima with their
+  wall-clock times, the thread priority and the data of the reads cut by the stop (now delivered);
+  per stream, `cut at the stop` (missing behind the last reads, decided only by the final flush) is
+  reported apart from `lost` and does not fail the run.
 - `--timeout MS`: how long the merge waits for a missing packet before it counts it lost (default 1000).
 
 Exit codes: 0 ok, 1 usage, 2 device error, 4 the data was not as expected (CRC errors, lost packets,

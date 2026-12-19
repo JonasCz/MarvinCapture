@@ -657,6 +657,58 @@ static void test_timeout(void)
     g_free(&g);
 }
 
+/* The round-13 stop artefact (acap-image.md 17.1): at the stop, one endpoint's last read was cancelled
+ * and its data not delivered, while the other endpoint delivered packets past it. Those gaps are decided
+ * only by the flush: lost, and counted cut_at_stop too; a loss in mid-stream (decided by the
+ * two-endpoint rule while streaming) is not. */
+static void test_cut_at_stop(void)
+{
+    gen_t g;
+    g_random(&g, PIN_FPKT_ST_VIDEO, PIN_FPKT_DESIGN_ACAP, 60000);
+    unsigned np;
+    gpkt_t *p = g_packets(&g, 100, 1, &np);
+    CHECK(np > 40, "cut: enough packets");
+    recv_t rv;
+    memset(&rv, 0, sizeof(rv));
+    pin_fpkt_config_t cfg = { 0, 2, 0, 1000, on_record, &rv };
+    pin_fpkt_t *f = pin_fpkt_new(&cfg);
+    p[7].lost = 1;                       /* a real loss in mid-stream */
+    unsigned cut = 0;
+    for (unsigned k = np - 20; k < np; k++)
+        if (k & 1) {                     /* EP 0x86's last read: cancelled, not delivered */
+            p[k].lost = 1;
+            cut++;
+        }
+    for (unsigned k = 0; k < np; k++)
+        if (!p[k].lost)
+            pin_fpkt_feed(f, k & 1, p[k].data, PIN_FPKT_SIZE, 1000);
+    const pin_fpkt_stream_stats_t *ss = &pin_fpkt_stats(f)->stream[PIN_FPKT_ST_VIDEO];
+    CHECKEQ(ss->lost, 1, "cut: only the mid-stream loss while streaming (the per-second 'lost')");
+    CHECKEQ(ss->cut_at_stop, 0, "cut: nothing cut before the flush");
+    pin_fpkt_flush(f);
+    CHECKEQ(ss->lost, 1 + cut, "cut: the flush decides the tail gaps");
+    CHECKEQ(ss->cut_at_stop, cut, "cut: and counts them cut at the stop");
+    CHECKEQ(ss->lost - ss->cut_at_stop, 1, "cut: the real loss stays apart");
+    pin_fpkt_free(f);
+    recv_free(&rv);
+
+    /* the same stop with the cancelled read's data delivered (pinnacle_fpkt_read_loop now does): nothing
+     * cut, only the real loss */
+    memset(&rv, 0, sizeof(rv));
+    f = pin_fpkt_new(&cfg);
+    for (unsigned k = 0; k < np; k++)
+        if (k != 7)
+            pin_fpkt_feed(f, k & 1, p[k].data, PIN_FPKT_SIZE, 1000);
+    pin_fpkt_flush(f);
+    ss = &pin_fpkt_stats(f)->stream[PIN_FPKT_ST_VIDEO];
+    CHECKEQ(ss->lost, 1, "cut: with the partial reads delivered, only the real loss");
+    CHECKEQ(ss->cut_at_stop, 0, "cut: none");
+    pin_fpkt_free(f);
+    recv_free(&rv);
+    free(p);
+    g_free(&g);
+}
+
 /* A hold limit smaller than the skew between the endpoints: losses are forced (counted), records
  * stay consistent (no wrong record comes out). */
 static void test_small_window(void)
@@ -954,6 +1006,7 @@ int main(void)
     test_two_streams(0);
     test_two_streams(1);
     test_timeout();
+    test_cut_at_stop();
     test_small_window();
     test_restart_and_join();
 

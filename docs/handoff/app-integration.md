@@ -451,3 +451,115 @@ table row per mode, transfer size and the host stall the queue must cover. The i
   lost data, 8 / 4 KiB none, depth was not the issue; the root cause there was CPU idle states);
   phase2-dv-capture.md (fw-dv-capture 256 x 512 B).
 
+
+## 11. USB threads and vendor-era lessons (2026-12-19, offline; ctest only, not run on hardware)
+
+Owner rules: **"the USB thread is only for USB"** (no file I/O, encoding, logging floods or anything that
+can block there), and **keep every improvement made with the vendor bitstream / firmware** (removed with
+the vendor stream code in 644783a). Lead's hardware result before this change (510, Mac, acap composite
+300 s, Deluxe bars): M1 without files 0 lost / 0 drops / 0 VDROP / 0 fill; M2 with `--out` + `--raw` 16
+"lost", 189 FPGA drops, 141 VDROP, 20,618 samples filled in 3 gaps. So on the Mac the synchronous writes
+were the cause (acap-image.md 17.6).
+
+### 11.1 What runs on which thread now
+
+| Path | USB thread does | Moved off it |
+|---|---|---|
+| `pinnacle_fpkt_read_loop` (core) | reap, count, copy into a `pin_usbring` (cfg `ring_bytes`) or call `cb`, resubmit | `cb` and `tick` on the loop's **worker** (`pin_thread_create_normal`), fed in arrival order |
+| MarvinFpgaTool `run_stream` (fw-stream, fw-acap-capture, rate, pinmon, trace) and fw-1394 / fw-dv-capture (`usb_main`) | the copy | pin_fpkt (CRC, merge), records, AVI / WAV / `--raw` / `--out` writes, DV files: worker. `--ring-mb N` (default 64), `--ring-mb 0` = the old way for A/B |
+| `pin_dvlink` (app DV) | the copy | pin_fpkt parsing on the worker (ring 8 MB, ~2 s of DV) |
+| `pin_asrc_anacap` (app analog) | `pin_usbring_put` only (no worker in the loop: its ring is the hand-off; the run thread takes) | already off; its private ring replaced by the core's `pin_usbring` |
+| `fw-aplay-out` (tool, OUT) | was: generated the records in the completion callback (`ao_get`), printed there, polled I2C on the event thread | dedicated event thread `ao_events` (boosted, events only); `ao_cb` takes a ready chunk or parks the transfer (`host_empty`); the main thread generates (`ao_fill`), resubmits parked ones, polls, prints |
+| `pin_aplayout` `od_events`, `marvin_fpga_dvout` `fdo_writer_main` (OUT) | events / chunk copies only (already) | nothing to move; boosted now |
+
+`pin_usbring` (src/core/pin_usbring.c): one producer, one consumer, records `[u32 len][u8 ep][u64 arrival
+ms][data]`. The producer never waits: no room = the transfer is thrown away and counted (`overflows`,
+`overflow_bytes`; loop stats `ring_dropped_*`; the tool prints `ring drop` per second and fails the run
+with exit 4). Only a replay ring (`block`) waits, and `close` releases it. A put after `close` is still
+stored when it fits (the reads cancelled at the stop arrive after the source's `streams_off` closed it).
+The worker's `tick` (pin_fpkt_poll) runs only when the ring is empty (or 1 s overdue), so a missing packet
+is never given up while its data sits in the ring.
+
+### 11.2 Stop artefact
+
+- `on_xfer` delivers the data of a read cancelled at the stop (`LIBUSB_TRANSFER_CANCELLED` with
+  `actual_length > 0`; counted in `cancelled_bytes`). libusb fills `actual_length` there on Linux (usbfs)
+  and, as far as the darwin backend's code goes, on macOS; to be confirmed by the A/B (summary line
+  `cut by the stop (delivered) A / B bytes` > 0).
+- `pin_fpkt` counts the gaps decided only by `pin_fpkt_flush` as `cut_at_stop` (still in `lost`): the
+  tool prints `N lost ... (M more cut at the stop)` with `lost - cut` and fails only on that;
+  `pin_anacap` puts them in `packets_cut` (not `packets_lost`) and its summary's edges. Test:
+  test_pin_fpkt `test_cut_at_stop` (the round-13 pattern: one endpoint's last read missing).
+
+### 11.3 A held USB thread is visible
+
+`pinnacle_fpkt_loop_stats_t`: per endpoint `max_gap_ms` (longest between two **full** completions in a
+row, so an idle stream does not count), `max_cb_us` (longest inside one completion), `max_events_gap_ms`
+(longest between two returns of `libusb_handle_events` on the loop thread), each with the wall clock
+(`*_at`, `pinnacle_fpkt_wallclock`); window copies for a per-second line (`pinnacle_fpkt_loop_window`).
+`pinnacle_fpkt_loop_summary` gives one line: tool summary, `analog:` and `dvlink:` INFO logs (WARN when
+the ring dropped); `pin_dvlink_stats_t` has `usb_max_gap_ms`, `usb_max_cb_us`, `usb_max_events_gap_ms`,
+`usb_ring_dropped_bytes`. Reading a held thread: a big `usb gap` on **both** endpoints with a small `ev`
+= completions held outside the loop thread (OS completion path); a big `ev` = the loop thread itself
+was held; a big `cb` = our own work in the completion (should now be a few us).
+
+### 11.4 Queue table in the tools
+
+`pinnacle_mode_usbq_pick(mode, platform, transfers, transfer_bytes, &q)`: the row with the tool's flags as
+overrides. fw-acap-capture uses it (acap: 330 x 8 KiB per endpoint, ~250 ms; araw 269 x 8 KiB, ~400 ms)
+instead of 16 x 64 KiB, and prints `USB queue: ...`; `--transfers` (now 1..8192) / `--transfer-kb`
+override. Desktop Linux: the total is capped at 14 MB (usbfs_memory_mb, 16 MB per system by default; the
+vendor code kept 4 MB). Tests: test_pin_mode (pick rows, overrides, the Linux cap under `__linux__`).
+
+### 11.5 Vendor-era lessons (removed code read at 644783a^)
+
+| # | Lesson | Before | Now | Status |
+|---|---|---|---|---|
+| 1 | Boost the thread that runs `libusb_handle_events` (MMCSS "Capture" / user-interactive QoS / SCHED_FIFO 10 or nice -10) | pinnacle_analog.c:1005, pinnacle_stream.c:638, pin_rawsrc.c:357, pinnacle_render.c:981, pout_hw_session.c:414, pout_hw_link.c:597 | **was missing everywhere**; now pinnacle_fpkt.c:675 (all read loops; cfg `no_boost`), pin_aplayout.c:181 `od_events`, marvin_fpga_dvout.c `fdo_writer_main`, marvin_fpga.c `ao_events` | ported |
+| 2 | Linux: `/dev/cpu_dma_latency` = 0 or a keep-busy core (C-state exits were the real loss cause, analog.md "Power saving") | inside `pin_thread_boost` | same call as 1; `pin_host_perf`'s "keeps one core busy" text and `pin_set_cpu_keep_busy` are true / effective again | ported |
+| 3 | macOS: the thread that completes transfers gets USER_INTERACTIVE QoS once | pinnacle_analog.c:855 `slot_cb` | pinnacle_fpkt.c:528 `on_xfer` | ported |
+| 4 | WinUSB RAW_IO on the IN pipes while idle before the first submit, off at the end | pinnacle_analog.c:973 `set_raw_io` | pinnacle_fpkt.c:687 / :816 (`stats.raw_io`, `RAW_IO` in the summary) | ported (Windows only; not built here) |
+| 5 | WinUSB PIPE_TRANSFER_TIMEOUT 3000 ms on OUT pipes (a killed process leaves the unit "in use" otherwise), after the last alt change | pinnacle_render.c:775 | pin_aplayout.c:123 `od_setup`; marvin_fpga_dvout.c `fdo_pipe_timeout` after both alt-2 selects | ported (fw-aplay-out: not, the tool's alt is set by `--alt`) |
+| 6 | Per-platform transfer size: Linux 4 KiB, macOS 64 KiB (8 KiB cost ~15 % of a core in the darwin backend), Windows 8 KiB | pinnacle_analog.c:790-845 | table: 8 KiB on every desktop (owner decision §10) | **open**: no macOS / Linux row; measure the CPU cost of 8 KiB on the Mac in the A/B (M2-after vs `--transfer-kb 64`) before deciding |
+| 7 | Stay inside usbfs_memory_mb | pinnacle_stream.c:391 (4 MB) | pinnacle_mode.c:135 (14 MB on desktop Linux) | ported |
+| 8 | A failed initial submit: run with what was queued ("only N of M"), fail only with none | pinnacle_analog.c:896, pinnacle_stream.c:643 | pinnacle_fpkt.c:720 (`queued_at_start`) | ported |
+| 9 | `libusb_handle_events`: INTERRUPTED is no error, anything else ends the loop, logged | pinnacle_analog.c:1028, pinnacle_stream.c:689 | pinnacle_fpkt.c:803 | ported (read loop; the OUT event threads still ignore it) |
+| 10 | One thread delivers; the data is handed out off the callback | pinnacle_stream.c:383 | with `ring_bytes` the worker delivers; without it `cb` may still run on a thread doing a sync EP1 transfer (anacap's `ring_put`: harmless) | ported where it matters |
+| 11 | Nothing but reap / resubmit on the USB thread; frames through a ring, files through `pin_writer` | pinnacle_analog.c:1063 | app: anacap ring, pin_writer; tool: now the worker (11.1) | ported |
+| 12 | Threads made from a boosted thread start at normal priority | `pin_thread_create_normal` | the loop's worker uses it; pin_writer, sinks, closer already did | present |
+| 13 | Bounded cancel at the stop; leak, never free, transfers that never come back | pinnacle_analog.c:925 | pinnacle_fpkt.c (2 x `PINNACLE_FPKT_CANCEL_MS`) | present |
+| 14 | Name the failed status; NO_DEVICE = unplugged, not a stream error | pinnacle_stream.c:396 | pinnacle_fpkt.c:572 (`pinnacle_fpkt_status_name`, `stats.no_device`, the tool prints "the unit is gone") | ported (the session still maps it to a USB error; a distinct status code is left for the GUI work) |
+| 15 | EP 0x84 STALL: clear_halt and resubmit | pinnacle_stream.c:441 | EP 0x84 is gone (events are fpkt records) | not applicable |
+| 16 | Reads timeout 0, OUT finite | analog / render | pinnacle_fpkt.c (0), aplayout 2000, dvout | present |
+| 17 | Zero-length / short completions counted, resubmitted | dv | pinnacle_fpkt.c | present |
+| 18 | No `libusb_reset_device` at open | pinnacle_device.c:221 | pinnacle_device.c:202 | present |
+| 19 | Kernel driver auto-detach; BUSY = in use; Android fd options | pinnacle_device.c | pinnacle_device.c:241-281 | present |
+| 20 | `timeBeginPeriod(1)`, EcoQoS opt-out | tested (analog.md) | not in code | not applicable: measured no benefit |
+
+### 11.6 Hardware A/B for the lead (before = 2fab139-era binary / `--ring-mb 0`; after = this tree)
+
+`T = MarvinFpgaTool -d ID`. Note `date +%T` at the start; each run must cross several :08 / :38 marks.
+Every "after" run should print `USB thread (raised ...)` in the summary.
+
+Mac (510, usb:0-1, Deluxe bars into composite):
+
+| Run | Command | Expect |
+|---|---|---|
+| M2-before | `$T fw-acap-capture acap.rbf --input composite --secs 300 --out /tmp/m2b --raw /tmp/m2b.raw --ring-mb 0 --transfers 16 --transfer-kb 64` | as the lead's M2 (drops / VDROP / fill at :08 / :38); the per-second `cb` column shows the write stalls (ms-scale) at those marks |
+| M2-after | `$T fw-acap-capture acap.rbf --input composite --secs 300 --out /tmp/m2a --raw /tmp/m2a.raw` | M1's numbers: 0 lost, 0 FPGA drops, 0 VDROP, 0 fill; `ring drop 0`; `cut at the stop` 0 and `cut by the stop (delivered)` > 0; queue line `330 x 8192 B` |
+| M2-after-64k | M2-after + `--transfers 16 --transfer-kb 64` | 0 drops too (the writes were the cause, not the queue); compare CPU (`top -pid`) with M2-after: the vendor-era note says 8 KiB reads cost ~15 % of a core on the darwin backend |
+
+Linux (500 on usb:1-10, 700 as the source; files on the local disk):
+
+| Run | Command | Expect |
+|---|---|---|
+| L-before | `$T fw-acap-capture acap.rbf --input svideo --secs 300 --out /tmp/lb --raw /tmp/lb.raw --ring-mb 0 --transfers 16 --transfer-kb 64` | round 13: VDROP every second, endpoints drifting apart |
+| L-after | `$T fw-acap-capture acap.rbf --input svideo --secs 300 --out /tmp/la --raw /tmp/la.raw` | 0 VDROP / drops; `packets: EP 0x82` = `EP 0x86`; the log line `fpkt: USB thread priority ...; CPU idle-state limit ...` (if it says "keeping a core busy", the udev rule for /dev/cpu_dma_latency is missing) |
+| L-after-4k | L-after + `--transfer-kb 4` | as L-after (the vendor-era Linux value) |
+
+Pass beyond the counters: `rawloss.py` on the after dumps reports per-endpoint steps of 2 only and no
+missing sequence numbers at the end. If an after run still shows events at :08 / :38 with `ring drop 0`,
+small `cb` and a big `usb gap` on both endpoints at that second, the pause is in the OS completion path
+(not our work): then raise the acap row's `queued_ms` (§10, 250 → ≥ 600 ms; acap-image.md 17.7 item 4).
+The app: a 10 min analog capture to a file per rig; the `analog: USB thread ...` and `analog: host ring`
+log lines must show no drops.

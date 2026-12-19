@@ -179,6 +179,13 @@ r13_pick() {
 # per-box directory name: MODEL-SERIAL, or MODEL-usbBUS-PORTS when the serial is not known
 r13_key() { if [ -n "$2" ]; then echo "$1-$2"; else echo "$1-$(echo "$3" | tr -c 'A-Za-z0-9.\n' '-' | sed 's/^usb-/usb/')"; fi; }
 
+# r13_box_dir ID MODEL: OUT/MODEL-SERIAL of the unit with USB id ID (r13_devices must have run)
+r13_box_dir() {
+    local i serial=""
+    for ((i = 0; i < ${#DEV_ID[@]}; i++)); do [ "${DEV_ID[$i]}" = "$1" ] && serial="${DEV_SERIAL[$i]}"; done
+    echo "$OUT/$(r13_key "$2" "$serial" "$1")"
+}
+
 r13_bus_of() { local b="${1#usb:}"; echo "${b%%-*}"; }
 r13_hubs_of() { local p="${1#*-}"; echo "$p" | awk -F. '{print NF - 1}'; }
 
@@ -488,7 +495,9 @@ r13_tool_out() {
 r13_load() {
     local id="$1" model="$2" img="$3" log="$4" dev
     dev="$(r13_dev_flag "$img")"
-    r13_gate_510 "$model" "$(dirname "$log")"
+    # the gate looks in the BOX's directory (OUT/510-SERIAL), not the step's (round 13: dvout step 1 was
+    # refused although first510 had passed, because its log lives in OUT/dvout)
+    r13_gate_510 "$model" "$(r13_box_dir "$id" "$model")"
     if [ "$DRY_RUN" != 1 ] && [ ! -f "$img" ]; then r13_log "SKIP: no $img"; return 1; fi
     r13_firmware "$id" "$model" || return 1
     [ "$model" = deluxe ] || r13_tool "$id" fw-power cycle >/dev/null || { r13_log "FAIL: fw-power cycle on $model $id"; return 1; }

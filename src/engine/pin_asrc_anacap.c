@@ -27,6 +27,7 @@
 
 #include "../core/pin_fs.h"
 #include "../core/pin_log.h"
+#include "../core/pin_usbring.h"
 #include "../core/pinnacle_fpkt.h"
 #include "../core/pinnacle_mode.h"
 #include "fx2fw_proto.h"
@@ -205,11 +206,15 @@ static void dev_reader_stop(void *u)
     /* the read loop returns within ~2 s of the stop even with stuck transfers */
     pthread_join(h->th, NULL);
     h->thread_running = 0;
-    pin_logf(PIN_LOG_INFO, "analog: USB reads %u x %u B per endpoint; longest with none queued: EP 0x82 %u ms, "
-             "EP 0x86 %u ms; transfers %llu / %llu, bytes %llu / %llu\n", h->lc.transfers, h->lc.transfer_bytes,
-             h->ls.max_queue_empty_ms[0], h->ls.max_queue_empty_ms[1], (unsigned long long)h->ls.transfers[0],
+    pin_logf(PIN_LOG_INFO, "analog: USB reads %u x %u B per endpoint (%u / %u queued at the start); "
+             "longest with none queued: EP 0x82 %u ms, EP 0x86 %u ms; transfers %llu / %llu, bytes %llu / %llu "
+             "\n", h->lc.transfers, h->lc.transfer_bytes,
+             h->ls.queued_at_start[0], h->ls.queued_at_start[1], h->ls.max_queue_empty_ms[0],
+             h->ls.max_queue_empty_ms[1], (unsigned long long)h->ls.transfers[0],
              (unsigned long long)h->ls.transfers[1], (unsigned long long)h->ls.bytes[0],
              (unsigned long long)h->ls.bytes[1]);
+    char th[512];
+    pin_logf(PIN_LOG_INFO, "analog: %s\n", pinnacle_fpkt_loop_summary(&h->ls, th, sizeof(th)));
 }
 
 static int dev_reader_state(void *u)
@@ -430,16 +435,6 @@ int pin_asrc_hw_replay(const char *path, pin_asrc_hw_t *hw, char *why, size_t ca
 
 /* ------------------------------------------------------------------ the source */
 
-/* transfers from the reader thread to the run thread: [u32 len][u8 ep][data] records */
-typedef struct {
-    pthread_mutex_t mu;
-    pthread_cond_t cv;
-    uint8_t *buf;
-    size_t cap, head, used;        /* head = read position */
-    uint64_t overflows, overflow_bytes;
-    int block;                     /* replay: wait for room instead of dropping */
-    volatile int closing;
-} ring_t;
 
 typedef struct {
     pin_asrc_hw_t hw;
@@ -461,7 +456,7 @@ typedef struct {
     uint8_t coder_id;              /* register 3e */
     uint8_t r3d;                   /* register 3d: b5 the coder codes one-lane (composite) records */
     /* the run */
-    ring_t ring;
+    pin_usbring_t *ring;           /* the reader thread -> the run thread (core, pin_usbring.h) */
     pin_anacap_t *ac;
     const pin_asrc_sink_t *sink;
     pin_asrc_stats_t *stats;
@@ -486,84 +481,12 @@ void pin_asrc_anacap_set_hw_factory(int (*make)(const pin_asrc_open_t *o, pin_as
     g_hw_factory = make;
 }
 
+/* the reader's data callback: on the USB thread, so only the copy into the ring (never waits there;
+ * a replay ring waits for room, its reader is no USB thread) */
 static void ring_put(void *user, unsigned ep, const uint8_t *data, size_t len)
 {
     src_t *c = user;
-    ring_t *r = &c->ring;
-    size_t need = len + 5;
-    pthread_mutex_lock(&r->mu);
-    while (r->block && !r->closing && r->cap - r->used < need && r->used)
-        pthread_cond_wait(&r->cv, &r->mu);
-    if (r->closing || need > r->cap - r->used) {
-        r->overflows++;
-        r->overflow_bytes += len;
-        pthread_mutex_unlock(&r->mu);
-        return;
-    }
-    uint8_t hd[5] = { (uint8_t)len, (uint8_t)(len >> 8), (uint8_t)(len >> 16), (uint8_t)(len >> 24), (uint8_t)ep };
-    size_t w = (r->head + r->used) % r->cap;
-    for (int part = 0; part < 2; part++) {
-        const uint8_t *src = part ? data : hd;
-        size_t n = part ? len : 5;
-        while (n) {
-            size_t k = r->cap - w < n ? r->cap - w : n;
-            memcpy(r->buf + w, src, k);
-            src += k;
-            n -= k;
-            w = (w + k) % r->cap;
-        }
-    }
-    r->used += need;
-    pthread_cond_broadcast(&r->cv);
-    pthread_mutex_unlock(&r->mu);
-}
-
-static void ring_read(ring_t *r, size_t pos, uint8_t *dst, size_t n)
-{
-    while (n) {
-        size_t k = r->cap - pos < n ? r->cap - pos : n;
-        memcpy(dst, r->buf + pos, k);
-        dst += k;
-        n -= k;
-        pos = (pos + k) % r->cap;
-    }
-}
-
-/* Takes one transfer out (into *tmp), waiting up to wait_ms; 0 = none. */
-static size_t ring_take(ring_t *r, uint8_t **tmp, size_t *tmp_cap, unsigned *ep, unsigned wait_ms)
-{
-    pthread_mutex_lock(&r->mu);
-    if (!r->used && wait_ms) {
-        struct timespec ts;
-        clock_gettime(CLOCK_REALTIME, &ts);
-        ts.tv_nsec += (long)wait_ms * 1000000L;
-        ts.tv_sec += ts.tv_nsec / 1000000000L;
-        ts.tv_nsec %= 1000000000L;
-        pthread_cond_timedwait(&r->cv, &r->mu, &ts);
-    }
-    if (!r->used) {
-        pthread_mutex_unlock(&r->mu);
-        return 0;
-    }
-    uint8_t hd[5];
-    ring_read(r, r->head, hd, 5);
-    size_t len = hd[0] | hd[1] << 8 | hd[2] << 16 | (size_t)hd[3] << 24;
-    if (len > *tmp_cap) {
-        uint8_t *nb = realloc(*tmp, len);
-        if (!nb) {
-            pthread_mutex_unlock(&r->mu);
-            return 0;
-        }
-        *tmp = nb;
-        *tmp_cap = len;
-    }
-    ring_read(r, (r->head + 5) % r->cap, *tmp, len);
-    r->head = (r->head + len + 5) % r->cap;
-    r->used -= len + 5;
-    *ep = hd[4];
-    pthread_cond_broadcast(&r->cv);
-    pthread_mutex_unlock(&r->mu);
-    return len;
+    pin_usbring_put(c->ring, ep, data, len, mono_ms());
 }
 
 static int wr(src_t *c, uint8_t reg, uint8_t v)
@@ -715,10 +638,8 @@ static void src_free(src_t *c)
     sd_close(c);
     if (c->hw.free)
         c->hw.free(c->hw.user);
-    free(c->ring.buf);
+    pin_usbring_free(c->ring);
     free(c->frame);
-    pthread_mutex_destroy(&c->ring.mu);
-    pthread_cond_destroy(&c->ring.cv);
     pthread_mutex_destroy(&c->cmu);
     free(c);
 }
@@ -731,8 +652,6 @@ static pinnacle_status_t src_open(void **ctx, const pin_asrc_open_t *o, char *wh
     src_t *c = calloc(1, sizeof(*c));
     if (!c)
         return PINNACLE_ERR_NOT_READY;
-    pthread_mutex_init(&c->ring.mu, NULL);
-    pthread_cond_init(&c->ring.cv, NULL);
     pthread_mutex_init(&c->cmu, NULL);
     c->raw = o->raw != 0;
     c->cfg = *o->cfg;
@@ -761,15 +680,13 @@ static pinnacle_status_t src_open(void **ctx, const pin_asrc_open_t *o, char *wh
         src_free(c);
         return PINNACLE_ERR_NOT_READY;
     }
-    c->ring.block = c->hw.replay;
     /* the ring: twice the queued reads (what the host side may fall behind by), 8 MB at least
      * (phones: at most 16 MB in all, usbfs and this together) */
     size_t qbytes = (size_t)c->transfers * c->transfer_bytes * 2;
     size_t rcap = qbytes * 2 < (8u << 20) ? (8u << 20) : qbytes * 2;
     size_t rmax = pinnacle_platform_build() == PINNACLE_PLATFORM_PHONE ? (8u << 20) : (64u << 20);
-    c->ring.cap = rcap > rmax ? rmax : rcap;
-    c->ring.buf = malloc(c->ring.cap);
-    if (!c->ring.buf) {
+    c->ring = pin_usbring_new(rcap > rmax ? rmax : rcap, c->hw.replay);
+    if (!c->ring) {
         src_free(c);
         return PINNACLE_ERR_NOT_READY;
     }
@@ -1048,10 +965,7 @@ static pin_anacap_t *run_new(src_t *c)
 
 static int streams_on(src_t *c)
 {
-    pthread_mutex_lock(&c->ring.mu);
-    c->ring.head = c->ring.used = 0;
-    c->ring.closing = 0;
-    pthread_mutex_unlock(&c->ring.mu);
+    pin_usbring_reset(c->ring);
     if (wr(c, PIN_FPKT_REG_FX2, 0) != 0)
         return -1;
     if (c->hw.reader_start(c->hw.user, c->transfers, c->transfer_bytes, ring_put, c) != 0)
@@ -1067,10 +981,7 @@ static void streams_off(src_t *c)
 {
     wr(c, PIN_FPKT_REG_CTRL, 0);
     c->hw.sleep_ms(c->hw.user, 30);
-    pthread_mutex_lock(&c->ring.mu);
-    c->ring.closing = 1;   /* a replay reader waiting for room lets go */
-    pthread_cond_broadcast(&c->ring.cv);
-    pthread_mutex_unlock(&c->ring.mu);
+    pin_usbring_close(c->ring);   /* a replay reader waiting for room lets go (a live one never waits) */
     c->hw.reader_stop(c->hw.user);
 }
 
@@ -1080,7 +991,7 @@ static size_t drain(src_t *c, uint8_t **tmp, size_t *tmp_cap, unsigned wait_ms, 
     size_t fed = 0;
     unsigned ep = 0;
     size_t n;
-    while (!c->cb_stop && fed < max_bytes && (n = ring_take(&c->ring, tmp, tmp_cap, &ep, fed ? 0 : wait_ms)) > 0) {
+    while (!c->cb_stop && fed < max_bytes && (n = pin_usbring_take(c->ring, tmp, tmp_cap, &ep, NULL, fed ? 0 : wait_ms)) > 0) {
         pin_anacap_feed(c->ac, ep, *tmp, n, mono_ms());
         fed += n;
     }
@@ -1162,9 +1073,7 @@ static pinnacle_status_t src_run(void *ctx, const pin_asrc_sink_t *sink, pin_asr
                 }
             }
             int rs = c->hw.reader_state(c->hw.user);
-            pthread_mutex_lock(&c->ring.mu);
-            size_t queued = c->ring.used;
-            pthread_mutex_unlock(&c->ring.mu);
+            size_t queued = pin_usbring_used(c->ring);
             if (rs > 0 && !queued) {   /* the dump's end: everything in it was fed */
                 ended = 1;
                 break;
@@ -1188,8 +1097,12 @@ static pinnacle_status_t src_run(void *ctx, const pin_asrc_sink_t *sink, pin_asr
         counters_update(c);
         char sum[768];
         pin_anacap_summary(c->ac, sum, sizeof(sum));
-        pin_logf(PIN_LOG_INFO, "analog: %s%s\n", sum,
-                 c->ring.overflows ? " (host ring overflowed: transfers dropped)" : "");
+        pin_usbring_stats_t rs;
+        pin_usbring_stats(c->ring, &rs);
+        pin_logf(PIN_LOG_INFO, "analog: %s\n", sum);
+        pin_logf(rs.overflows ? PIN_LOG_WARN : PIN_LOG_INFO, "analog: host ring %zu KiB, most held %zu KiB; %llu "
+                 "transfer(s) (%llu bytes) thrown away: ring full (the run thread fell behind)\n", rs.cap >> 10,
+                 rs.max_used >> 10, (unsigned long long)rs.overflows, (unsigned long long)rs.overflow_bytes);
         pin_anacap_free(c->ac);
         c->ac = NULL;
         passes++;

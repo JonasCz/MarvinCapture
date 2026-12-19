@@ -150,6 +150,7 @@ struct pin_fpkt {
     pin_fpkt_stats_t st;
     stream_t *s[PIN_FPKT_STREAMS];
     int oom;
+    int flushing;   /* inside pin_fpkt_flush: a loss decided now is counted cut_at_stop too */
 };
 
 pin_fpkt_t *pin_fpkt_new(const pin_fpkt_config_t *cfg)
@@ -320,6 +321,8 @@ static void lose(pin_fpkt_t *f, unsigned type, stream_t *s, uint64_t n, int by_t
     ss->lost += n;
     if (by_timeout)
         ss->lost_by_timeout += n;
+    if (f->flushing)
+        ss->cut_at_stop += n;
     if (!s->in_loss_run)
         ss->loss_events++;
     s->in_loss_run = 1;
@@ -555,9 +558,11 @@ void pin_fpkt_poll(pin_fpkt_t *f, uint64_t now_ms)
 
 void pin_fpkt_flush(pin_fpkt_t *f)
 {
+    f->flushing = 1;
     for (unsigned type = 0; type < PIN_FPKT_STREAMS; type++)
         if (f->s[type])
             flush_stream(f, type, f->s[type], 0);
+    f->flushing = 0;
 }
 
 /* ------------------------------------------------------------------ helpers */

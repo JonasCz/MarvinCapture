@@ -109,11 +109,17 @@ typedef struct {
 
 /* Overrides: 0 = the table's value. transfer_bytes is rounded up to a multiple of 512 (512..65536),
  * queued_ms clamped to 10..5000. Platform limits: the total of both endpoints at most 8 MB on phones
- * (Android usbfs: usbfs_memory_mb, default 16 MB for all usbfs users of the system) and 64 MB elsewhere,
+ * (Android usbfs: usbfs_memory_mb, default 16 MB for all usbfs users of the system), 14 MB on desktop Linux (same usbfs budget), 64 MB elsewhere,
  * at most 8192 transfers per endpoint (guess: per-submit cost on macOS / WinUSB; untested above 256).
  * 0, or -1 for a mode without a stream (NONE). */
 int pinnacle_mode_usbq(pinnacle_mode_t mode, pinnacle_platform_t platform, unsigned transfer_bytes,
                        unsigned queued_ms, pinnacle_usbq_t *out);
+
+/* A tool's queue (MarvinFpgaTool fw-acap-capture): the mode's row on the platform with the tool's flags
+ * as overrides: transfer_bytes as in pinnacle_mode_usbq, transfers (0 = the table's) taken as given
+ * (1..8192) and queued_ms recomputed from it. 0, or -1 for a mode without a stream. */
+int pinnacle_mode_usbq_pick(pinnacle_mode_t mode, pinnacle_platform_t platform, unsigned transfers,
+                            unsigned transfer_bytes, pinnacle_usbq_t *out);
 
 /* The firmware rule for DV reads (review S2): the dv image ends a USB read with a zero-length packet
  * after idle, but the FX2 sends it only with ZEROLENIN (FX2FW_FEAT_ZEROLENIN, pinnacle_fx2fw_has_zerolenin).

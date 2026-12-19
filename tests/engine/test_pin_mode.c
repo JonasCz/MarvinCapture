@@ -148,6 +148,24 @@ int main(void)
     CHECK(pinnacle_mode_usbq(PINNACLE_MODE_DV, PINNACLE_PLATFORM_DESKTOP, 512, 5000, &a) == 0 && a.capped &&
               a.transfers == 8192, "8192 transfers per endpoint at most");
     CHECK(pinnacle_mode_usbq(PINNACLE_MODE_NONE, PINNACLE_PLATFORM_DESKTOP, 0, 0, &a) == -1, "no stream for NONE");
+    /* the tools' pick (fw-acap-capture): the table unless a flag overrides; no longer 16 x 64 KiB */
+    CHECK(pinnacle_mode_usbq_pick(PINNACLE_MODE_ACAP, PINNACLE_PLATFORM_DESKTOP, 0, 0, &a) == 0 &&
+              pinnacle_mode_usbq(PINNACLE_MODE_ACAP, PINNACLE_PLATFORM_DESKTOP, 0, 0, &b) == 0 &&
+              a.transfers == b.transfers && a.transfer_bytes == b.transfer_bytes && a.transfer_bytes == 8192 &&
+              !(a.transfers == 16 && a.transfer_bytes == 65536), "pick: the acap row by default");
+    CHECK(pinnacle_mode_usbq_pick(PINNACLE_MODE_ARAW, PINNACLE_PLATFORM_DESKTOP, 0, 0, &a) == 0 &&
+              pinnacle_mode_usbq(PINNACLE_MODE_ARAW, PINNACLE_PLATFORM_DESKTOP, 0, 0, &b) == 0 &&
+              a.transfers == b.transfers && a.transfer_bytes == b.transfer_bytes, "pick: the araw row");
+    CHECK(pinnacle_mode_usbq_pick(PINNACLE_MODE_ACAP, PINNACLE_PLATFORM_DESKTOP, 0, 4096, &a) == 0 &&
+              a.transfer_bytes == 4096 && a.queued_ms >= 249, "pick: --transfer-kb 4: same time, smaller reads");
+    CHECK(pinnacle_mode_usbq_pick(PINNACLE_MODE_ACAP, PINNACLE_PLATFORM_DESKTOP, 256, 65536, &a) == 0 &&
+              a.transfers == 256 && a.transfer_bytes == 65536 && a.queued_ms > 1500,
+          "pick: both flags (the M3 run: 256 x 64 KiB ~1.5 s)");
+    CHECK(pinnacle_mode_usbq_pick(PINNACLE_MODE_NONE, PINNACLE_PLATFORM_DESKTOP, 4, 0, &a) == -1, "pick: NONE");
+#if defined(__linux__) && !defined(PIN_FORCE_PHONE)
+    CHECK(pinnacle_mode_usbq(PINNACLE_MODE_ACAP, PINNACLE_PLATFORM_DESKTOP, 8192, 5000, &a) == 0 && a.capped &&
+              (uint64_t)a.transfers * a.transfer_bytes * 2 <= (14u << 20), "linux desktop: the usbfs budget (14 MB)");
+#endif
 
     /* the image's clock policy is the manifest's */
     const pin_image_entry_t *dv = pinnacle_mode_image(m500, PINNACLE_MODE_DV, NULL, 0);

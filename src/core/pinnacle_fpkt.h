@@ -93,11 +93,17 @@ pinnacle_status_t pinnacle_fpkt_write_reg(pinnacle_fpkt_t *f, uint8_t reg, uint8
 pinnacle_status_t pinnacle_fpkt_start(pinnacle_fpkt_t *f, uint8_t ctrl);
 pinnacle_status_t pinnacle_fpkt_stop(pinnacle_fpkt_t *f);
 
-/* Called from the read loop's thread per completed transfer: ep 0 = EP 0x82, 1 = EP 0x86; data is
- * whole 512-byte packets as received (len may have a remainder if the device sent a short packet).
- * Return nonzero to stop. The transfer is resubmitted after it returns. Not called for a transfer that
- * completed with no data: a zero-length packet (the dv image ends a transfer with one once the stream
- * is idle, docs/handoff/dv-image.md section 15) is counted (stats zero_length) and the read resubmitted. */
+/* Called per completed transfer: ep 0 = EP 0x82, 1 = EP 0x86; data is whole 512-byte packets as
+ * received (len may have a remainder if the device sent a short packet). Return nonzero to stop.
+ * Without cfg ring_bytes it runs on the USB thread (whichever thread handles libusb events) before the
+ * transfer is resubmitted: then it must be bookkeeping only (a ring put), never file I/O, parsing or
+ * logging (owner 2026-12-19: "the USB thread is only for USB"). With ring_bytes it runs on the loop's
+ * worker thread, in arrival order, after the data went through a pin_usbring; the USB thread only
+ * copies. Not called for a transfer that completed with no data: a zero-length packet (the dv image
+ * ends a transfer with one once the stream is idle, docs/handoff/dv-image.md section 15) is counted
+ * (stats zero_length) and the read resubmitted. The data of a read cancelled at the stop (partly filled)
+ * is delivered too (stats cancelled_bytes; acap-image.md section 17.1: it used to be thrown away and
+ * the other endpoint's packets past it were then counted lost). */
 typedef int (*pinnacle_fpkt_data_cb)(void *user, unsigned ep, const uint8_t *data, size_t len);
 
 typedef struct {
@@ -108,8 +114,17 @@ typedef struct {
     /* Forced-stall test hook: every stall_every_ms, completed transfers are not resubmitted for
      * stall_ms (those still queued keep taking data; the stall bites once they are full). 0 = off. */
     unsigned stall_ms, stall_every_ms;
-    /* Optional: called about every 100 ms from the loop's thread (timeouts, status). */
+    /* Optional: called about every 100 ms (timeouts, status): on the loop's thread, or with
+     * ring_bytes on the worker, when the ring is empty (all data that arrived was delivered, so a
+     * pin_fpkt_poll there never gives up a packet that sits in the ring) or 1 s overdue. */
     void (*tick)(void *user);
+    /* > 0: cb and tick run on a worker thread (normal priority) fed through a pin_usbring of this many
+     * bytes; when it is full the transfer's data is thrown away and counted (ring_dropped_*), the USB
+     * thread never waits. 0: cb on the USB thread. */
+    size_t ring_bytes;
+    int no_boost;              /* 1: leave the loop thread's priority alone (tests). Default: the loop
+                                * thread runs boosted (pin_thread_boost: MMCSS / QoS / SCHED_FIFO,
+                                * cpu_dma_latency 0 or a keep-busy core on Linux; docs/analog.md) */
 } pinnacle_fpkt_loop_cfg_t;
 
 typedef struct {
@@ -117,12 +132,49 @@ typedef struct {
     uint64_t zero_length[2];   /* transfers that completed with no data (a zero-length packet first) */
     uint64_t short_transfers[2];   /* completed with data but less than transfer_bytes (ended by a
                                     * zero-length or short packet: a 512-byte read never counts here) */
+    uint64_t cancelled_bytes[2];   /* data of reads cancelled at the stop, delivered (in bytes[]) */
     uint64_t stalls;           /* forced stalls done */
-    unsigned max_queue_empty_ms[2];  /* longest time an endpoint had no transfer queued */
+    unsigned queued_at_start[2];   /* reads queued at the start (fewer than asked: a submit failed) */
+    unsigned max_queue_empty_ms[2];  /* longest time an endpoint had no transfer queued (as the
+                                      * completions see it: blind while the event thread is held) */
+    /* A held USB thread (acap-image.md section 17): per endpoint the longest interval between two
+     * completions of full transfers in a row (only while streaming: a stream that went idle ends a
+     * transfer short or not at all), the longest time one completion took inside the handler (the
+     * ring copy, or cb without a ring), and the longest interval between two returns of
+     * libusb_handle_events on the loop thread. *_at: wall clock (ms since 1970) at its end. */
+    unsigned max_gap_ms[2];
+    int64_t max_gap_at[2];
+    unsigned max_cb_us[2];
+    int64_t max_cb_at[2];
+    unsigned max_events_gap_ms;
+    int64_t max_events_gap_at;
+    /* The same, since the last pinnacle_fpkt_loop_window() (for a per-second status line). */
+    unsigned win_gap_ms[2], win_cb_us[2], win_events_gap_ms;
+    /* the worker's ring (ring_bytes > 0) */
+    size_t ring_bytes, ring_max_used;
+    uint64_t ring_dropped_transfers, ring_dropped_bytes;   /* thrown away: the ring was full */
     unsigned cancel_failed;    /* libusb_cancel_transfer errors at the exit */
     unsigned stuck_transfers;  /* cancelled transfers that never completed (left behind: the loop
                                 * returns anyway, after 2 x PINNACLE_FPKT_CANCEL_MS) */
+    int no_device;             /* a transfer ended with LIBUSB_TRANSFER_NO_DEVICE: the unit is gone */
+    int raw_io;                /* WinUSB RAW_IO was on for the IN pipes (Windows) */
+    char boost[64];            /* the loop thread's priority as pin_thread_boost_desc says */
 } pinnacle_fpkt_loop_stats_t;
+
+/* Reads and clears the win_* fields (for a per-second status line; the loop updates them as it runs,
+ * so a value that lands during the call may count in the next window). Any argument may be NULL. */
+void pinnacle_fpkt_loop_window(pinnacle_fpkt_loop_stats_t *s, unsigned gap_ms[2], unsigned cb_us[2],
+                               unsigned *events_gap_ms);
+
+/* "hh:mm:ss.mmm" local time of a *_at value ("-" for 0). */
+const char *pinnacle_fpkt_wallclock(int64_t at_ms, char *buf, size_t cap);
+
+/* One line for logs and summaries: the held-USB-thread values with their wall-clock times, the
+ * thread's priority and, with a ring, its use and drops. Returns buf. */
+const char *pinnacle_fpkt_loop_summary(const pinnacle_fpkt_loop_stats_t *s, char *buf, size_t cap);
+
+/* A transfer status for a message ("completed", "timed out", "stall", "no device", ...). */
+const char *pinnacle_fpkt_status_name(int libusb_transfer_status);
 
 #define PINNACLE_FPKT_CANCEL_MS 1000u
 
@@ -132,7 +184,10 @@ typedef struct {
  * Buffering: the reads queued (transfers x transfer_bytes per endpoint) are what absorbs the time
  * the host does not read; past it the FX2 (4 KB), the image's FIFO and, for DV, the FW3226's 4 KB IR
  * FIFO hold ~3.3 ms more at 3.6 MB/s before the FW3226 overflows (docs/handoff/phase2-dv-capture.md
- * section 14). The default (16 x 64 KB per endpoint) covers ~0.5 s of DV. */
+ * section 14). The default (16 x 64 KB per endpoint) covers ~0.5 s of DV.
+ * With cfg ring_bytes, every transfer that arrived has been passed to cb (or counted as dropped) when
+ * it returns: the worker drains the ring and is joined first. The loop's thread is boosted for its
+ * duration (unless cfg no_boost) and restored before the return. */
 pinnacle_status_t pinnacle_fpkt_read_loop(pinnacle_fpkt_t *f, const pinnacle_fpkt_loop_cfg_t *cfg,
                                           pinnacle_fpkt_data_cb cb, void *user, volatile int *stop,
                                           pinnacle_fpkt_loop_stats_t *stats);

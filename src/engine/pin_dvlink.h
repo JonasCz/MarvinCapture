@@ -87,6 +87,10 @@ typedef struct {
     unsigned max_queue_empty_ms[2];
     uint64_t usb_zero_length[2];   /* reads ended by a zero-length packet with no data (EP 0x82 / 0x86) */
     uint64_t usb_short[2];         /* reads ended early with data (by the dv image's ZLP after idle) */
+    /* a held USB thread (pinnacle_fpkt_loop_stats_t): longest between full completions, longest in a
+     * completion, longest between event-loop returns; the reader's worker ring dropped (full) */
+    unsigned usb_max_gap_ms[2], usb_max_cb_us[2], usb_max_events_gap_ms;
+    uint64_t usb_ring_dropped_bytes;
 } pin_dvlink_stats_t;
 
 pin_dvlink_t *pin_dvlink_new(const pin_dvlink_cfg_t *cfg);

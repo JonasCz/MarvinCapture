@@ -189,6 +189,9 @@ if(PIN_BUILD_TESTS)
     pinnacle_engine_test(test_pin_dvunits)
     pinnacle_engine_test(test_pin_mode)
     target_link_libraries(test_pin_mode PRIVATE pinnacle_core)
+    # the USB thread -> worker ring (src/core/pin_usbring.c): overflow counted, the producer never waits
+    pinnacle_engine_test(test_pin_usbring)
+    target_link_libraries(test_pin_usbring PRIVATE pinnacle_core)
     # the same test as an Android build answers it: pinnacle_mode.c compiled with PIN_FORCE_PHONE (its
     # object wins over the library's copy, which is then not pulled in)
     add_executable(test_pin_mode_phone ${PINNACLE_ENGINE_TEST_DIR}/test_pin_mode.c ${CMAKE_CURRENT_SOURCE_DIR}/../core/pinnacle_mode.c)

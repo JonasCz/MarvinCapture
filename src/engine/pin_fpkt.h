@@ -148,6 +148,10 @@ typedef struct {
     uint64_t lost;            /* sequence numbers never delivered */
     uint64_t loss_events;     /* runs of consecutive lost packets */
     uint64_t lost_by_timeout; /* of lost: given up on time or the hold limit, not on the two-endpoint rule */
+    uint64_t cut_at_stop;     /* of lost: decided only by pin_fpkt_flush, at the end of the stream: missing
+                               * packets behind the last ones received, i.e. a read cut at the stop (its
+                               * data not delivered), not a loss on the USB while streaming
+                               * (acap-image.md section 17.1). Report it apart from lost */
     uint64_t duplicates;      /* already delivered / held, or from before a restart */
     uint64_t restarts;        /* packets with the "first after (re)start" flag */
     uint64_t records;
@@ -187,7 +191,8 @@ void pin_fpkt_feed(pin_fpkt_t *f, unsigned ep, const uint8_t *data, size_t len, 
  * when no data comes (an endpoint went quiet). */
 void pin_fpkt_poll(pin_fpkt_t *f, uint64_t now_ms);
 
-/* End of stream: every held packet is delivered, the missing ones between them counted lost. */
+/* End of stream: every held packet is delivered, the missing ones between them counted lost (and
+ * cut_at_stop). */
 void pin_fpkt_flush(pin_fpkt_t *f);
 
 const pin_fpkt_stats_t *pin_fpkt_stats(const pin_fpkt_t *f);

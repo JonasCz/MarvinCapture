@@ -125,17 +125,40 @@ int pinnacle_mode_usbq(pinnacle_mode_t mode, pinnacle_platform_t platform, unsig
     if (n < 4)
         n = 4;
     uint64_t cap_total = platform == PINNACLE_PLATFORM_PHONE ? (8u << 20) : (64u << 20);
+    const char *cap_why = platform == PINNACLE_PLATFORM_PHONE ? "8 MB in all on phones (Android usbfs memory limit)"
+                                                              : "64 MB in all";
+#if defined(__linux__)
+    /* desktop Linux has the same usbfs budget as a phone: usbfs_memory_mb, 16 MB for all usbfs users
+     * of the system by default (vendor era: pinnacle_stream.c kept 4 MB); 14 MB leaves room for the
+     * other endpoints and processes */
+    if (platform == PINNACLE_PLATFORM_DESKTOP) {
+        cap_total = 14u << 20;
+        cap_why = "14 MB in all on Linux (usbfs_memory_mb, default 16 MB for the system)";
+    }
+#endif
     if (n > 8192) {
         n = 8192;
         out->capped = "at most 8192 transfers per endpoint";
     }
     if (n * bytes * out->endpoints > cap_total) {
         n = cap_total / ((uint64_t)bytes * out->endpoints);
-        out->capped = platform == PINNACLE_PLATFORM_PHONE ? "8 MB in all on phones (Android usbfs memory limit)"
-                                                          : "64 MB in all";
+        out->capped = cap_why;
     }
     out->transfers = (unsigned)n;
     out->queued_ms = (unsigned)(n * bytes * out->endpoints / r->rate_kBps);
+    return 0;
+}
+
+int pinnacle_mode_usbq_pick(pinnacle_mode_t mode, pinnacle_platform_t platform, unsigned transfers,
+                            unsigned transfer_bytes, pinnacle_usbq_t *out)
+{
+    if (pinnacle_mode_usbq(mode, platform, transfer_bytes, 0, out) != 0)
+        return -1;
+    if (transfers) {
+        out->transfers = transfers > 8192 ? 8192 : transfers;
+        out->queued_ms = (unsigned)((uint64_t)out->transfers * out->transfer_bytes * out->endpoints / out->rate_kBps);
+        out->capped = NULL;
+    }
     return 0;
 }
 

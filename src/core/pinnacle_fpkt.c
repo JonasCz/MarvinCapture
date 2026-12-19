@@ -22,11 +22,17 @@
 #include "pin_log.h"
 #include "pinnacle_analog.h"      /* PINNACLE_ALT_SETTING_CAPTURE, PINNACLE_EP_VIDEO_IN / AUDIO_IN */
 #include "pinnacle_cfg.h"
+#include "pin_thread_boost.h"
+#include "pin_usbring.h"
 
 #include <pthread.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#ifdef __APPLE__
+#include <pthread/qos.h>
+#endif
 
 static void sleep_ms(unsigned ms)
 {
@@ -313,6 +319,132 @@ pinnacle_status_t pinnacle_fpkt_stop(pinnacle_fpkt_t *f)
 
 /* ------------------------------------------------------------------ read loop */
 
+static uint64_t now_us(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000u + (uint64_t)ts.tv_nsec / 1000u;
+}
+
+static int64_t wall_ms(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
+const char *pinnacle_fpkt_wallclock(int64_t at_ms, char *buf, size_t cap)
+{
+    if (!buf || !cap)
+        return "";
+    if (at_ms <= 0) {
+        snprintf(buf, cap, "-");
+        return buf;
+    }
+    time_t t = (time_t)(at_ms / 1000);
+    struct tm tm;
+#if defined(_WIN32)
+    localtime_s(&tm, &t);
+#else
+    localtime_r(&t, &tm);
+#endif
+    snprintf(buf, cap, "%02d:%02d:%02d.%03d", tm.tm_hour, tm.tm_min, tm.tm_sec, (int)(at_ms % 1000));
+    return buf;
+}
+
+const char *pinnacle_fpkt_status_name(int status)
+{
+    switch (status) {
+    case LIBUSB_TRANSFER_COMPLETED: return "completed";
+    case LIBUSB_TRANSFER_ERROR: return "error";
+    case LIBUSB_TRANSFER_TIMED_OUT: return "timed out";
+    case LIBUSB_TRANSFER_CANCELLED: return "cancelled";
+    case LIBUSB_TRANSFER_STALL: return "stall";
+    case LIBUSB_TRANSFER_NO_DEVICE: return "no device (unplugged)";
+    case LIBUSB_TRANSFER_OVERFLOW: return "overflow (babble)";
+    }
+    return "unknown";
+}
+
+/* the running max of a window field; read-and-clear by pinnacle_fpkt_loop_window */
+static void win_max(unsigned *w, unsigned v)
+{
+#if defined(__GNUC__)
+    unsigned cur = __atomic_load_n(w, __ATOMIC_RELAXED);
+    while (v > cur && !__atomic_compare_exchange_n(w, &cur, v, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED))
+        ;
+#else
+    if (v > *w)
+        *w = v;
+#endif
+}
+
+static unsigned win_take(unsigned *w)
+{
+#if defined(__GNUC__)
+    return __atomic_exchange_n(w, 0u, __ATOMIC_RELAXED);
+#else
+    unsigned v = *w;
+    *w = 0;
+    return v;
+#endif
+}
+
+void pinnacle_fpkt_loop_window(pinnacle_fpkt_loop_stats_t *s, unsigned gap_ms[2], unsigned cb_us[2],
+                               unsigned *events_gap_ms)
+{
+    for (int e = 0; e < 2; e++) {
+        unsigned g = win_take(&s->win_gap_ms[e]), c = win_take(&s->win_cb_us[e]);
+        if (gap_ms)
+            gap_ms[e] = g;
+        if (cb_us)
+            cb_us[e] = c;
+    }
+    unsigned eg = win_take(&s->win_events_gap_ms);
+    if (events_gap_ms)
+        *events_gap_ms = eg;
+}
+
+const char *pinnacle_fpkt_loop_summary(const pinnacle_fpkt_loop_stats_t *s, char *buf, size_t cap)
+{
+    char ga[2][16], ca[2][16], ea[16], ring[160] = "";
+    if (s->ring_bytes)
+        snprintf(ring, sizeof(ring), "; worker ring %zu KiB, most held %zu KiB, thrown away (ring full) %llu "
+                 "transfer(s), %llu bytes", s->ring_bytes >> 10, s->ring_max_used >> 10,
+                 (unsigned long long)s->ring_dropped_transfers, (unsigned long long)s->ring_dropped_bytes);
+    snprintf(buf, cap, "USB thread (%s%s): longest between full completions EP 0x82 %u ms at %s, EP 0x86 %u ms at "
+             "%s; longest in a completion %u us at %s / %u us at %s; longest between event-loop returns %u ms at "
+             "%s; cut by the stop (delivered) %llu / %llu bytes%s", s->boost[0] ? s->boost : "?",
+             s->raw_io ? ", RAW_IO" : "",
+             s->max_gap_ms[0], pinnacle_fpkt_wallclock(s->max_gap_at[0], ga[0], sizeof(ga[0])),
+             s->max_gap_ms[1], pinnacle_fpkt_wallclock(s->max_gap_at[1], ga[1], sizeof(ga[1])),
+             s->max_cb_us[0], pinnacle_fpkt_wallclock(s->max_cb_at[0], ca[0], sizeof(ca[0])),
+             s->max_cb_us[1], pinnacle_fpkt_wallclock(s->max_cb_at[1], ca[1], sizeof(ca[1])),
+             s->max_events_gap_ms, pinnacle_fpkt_wallclock(s->max_events_gap_at, ea, sizeof(ea)),
+             (unsigned long long)s->cancelled_bytes[0], (unsigned long long)s->cancelled_bytes[1], ring);
+    return buf;
+}
+
+/* WinUSB RAW_IO on (or back off) for one IN endpoint (vendor era: pinnacle_analog.c set_raw_io, before
+ * the first submit and off at the end; the read size must fit the pipe's maximum raw I/O size). 1 = on.
+ * Elsewhere libusb reports it unsupported and nothing changes. */
+static int set_raw_io(pinnacle_device_t *dev, uint8_t ep, unsigned bytes, int enable)
+{
+#if defined(_WIN32) && defined(LIBUSB_API_VERSION) && LIBUSB_API_VERSION >= 0x0100010C
+    if (enable) {
+        if (libusb_endpoint_supports_raw_io(dev->handle, ep) != 1)
+            return 0;
+        int max = libusb_get_max_raw_io_transfer_size(dev->handle, ep);
+        if (max > 0 && bytes > (unsigned)max)
+            return 0;
+    }
+    return libusb_endpoint_set_raw_io(dev->handle, ep, enable) == 0 && enable;
+#else
+    (void)dev; (void)ep; (void)bytes; (void)enable;
+    return 0;
+#endif
+}
+
 typedef struct loop loop_t;
 
 typedef struct {
@@ -331,13 +463,20 @@ struct loop {
     pinnacle_fpkt_data_cb cb;
     void *user;
     volatile int *stop;
-    int quit, error;
+    volatile int quit;
+    int error;
     unsigned queued[2];
     uint64_t empty_since[2];
+    uint64_t last_full_ms[2];   /* last completion of a full transfer (0: the one before was not full) */
     uint64_t stall_until, next_stall;
     const pinnacle_fpkt_loop_cfg_t *cfg;
     pinnacle_fpkt_loop_stats_t *stats;
     pinnacle_fpkt_loop_stats_t dead_stats;   /* late completions after a stuck exit count here */
+    /* the worker (cfg ring_bytes) */
+    pin_usbring_t *ring;
+    pthread_t worker;
+    int worker_running;
+    volatile int producer_done;   /* the loop is past its last completion: the worker drains and ends */
 };
 
 static void note_queue(loop_t *l, unsigned ep, uint64_t now)
@@ -363,27 +502,82 @@ static int submit(xfer_t *x)
     return 0;
 }
 
+/* hands one transfer's data on: into the ring (worker) or to cb here (no ring); mu held */
+static void deliver(loop_t *l, unsigned ep, const uint8_t *data, size_t len, uint64_t now)
+{
+    if (l->quit)
+        return;
+    if (l->ring) {
+        if (pin_usbring_put(l->ring, ep, data, len, now) != 0) {
+            l->stats->ring_dropped_transfers++;
+            l->stats->ring_dropped_bytes += len;
+        }
+    } else if (l->cb(l->user, ep, data, len)) {
+        l->quit = 1;
+    }
+}
+
 static void LIBUSB_CALL on_xfer(struct libusb_transfer *t)
 {
+#ifdef __APPLE__
+    /* vendor era (pinnacle_analog.c slot_cb): whichever thread completes the transfers gets the
+     * read loop's QoS, once per thread */
+    static __thread int qos_done;
+    if (!qos_done) {
+        qos_done = 1;
+        pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+    }
+#endif
     xfer_t *x = t->user_data;
     loop_t *l = x->l;
     pthread_mutex_lock(&l->mu);
-    uint64_t now = now_ms();
+    uint64_t t_in = now_us(), now = t_in / 1000u;
+    pinnacle_fpkt_loop_stats_t *s = l->stats;
     x->queued = 0;
     l->queued[x->ep]--;
     if (t->status == LIBUSB_TRANSFER_COMPLETED) {
-        l->stats->transfers[x->ep]++;
-        l->stats->bytes[x->ep] += (uint64_t)t->actual_length;
+        s->transfers[x->ep]++;
+        s->bytes[x->ep] += (uint64_t)t->actual_length;
         /* a zero-length completion is no error: counted, nothing to deliver, the read resubmitted */
         if (t->actual_length == 0)
-            l->stats->zero_length[x->ep]++;
+            s->zero_length[x->ep]++;
         else if (t->actual_length < t->length)
-            l->stats->short_transfers[x->ep]++;
-        if (t->actual_length > 0 && !l->quit && l->cb(l->user, x->ep, t->buffer, (size_t)t->actual_length))
-            l->quit = 1;
-    } else if (t->status != LIBUSB_TRANSFER_CANCELLED && !l->error) {
-        pin_logf(PIN_LOG_ERROR, "fpkt: EP 0x%02x transfer failed (status %d)\n",
-                 x->ep ? PINNACLE_EP_AUDIO_IN : PINNACLE_EP_VIDEO_IN, (int)t->status);
+            s->short_transfers[x->ep]++;
+        /* the gap between two full transfers in a row: the stream flowed, so the time between them is
+         * the time nobody reaped (a held event thread or completion path) */
+        if (t->actual_length == t->length) {
+            if (l->last_full_ms[x->ep]) {
+                unsigned g = (unsigned)(now - l->last_full_ms[x->ep]);
+                if (g > s->max_gap_ms[x->ep]) {
+                    s->max_gap_ms[x->ep] = g;
+                    s->max_gap_at[x->ep] = wall_ms();
+                }
+                win_max(&s->win_gap_ms[x->ep], g);
+            }
+            l->last_full_ms[x->ep] = now;
+        } else {
+            l->last_full_ms[x->ep] = 0;
+        }
+        if (t->actual_length > 0)
+            deliver(l, x->ep, t->buffer, (size_t)t->actual_length, now);
+    } else if (t->status == LIBUSB_TRANSFER_CANCELLED) {
+        /* the stop: a partly filled read still holds whole packets (acap-image.md section 17.1) */
+        if (t->actual_length > 0 && !l->error) {
+            s->transfers[x->ep]++;
+            s->bytes[x->ep] += (uint64_t)t->actual_length;
+            s->cancelled_bytes[x->ep] += (uint64_t)t->actual_length;
+            deliver(l, x->ep, t->buffer, (size_t)t->actual_length, now);
+        }
+    } else if (!l->error) {
+        if (t->status == LIBUSB_TRANSFER_NO_DEVICE) {
+            s->no_device = 1;
+            pin_logf(PIN_LOG_WARN, "fpkt: EP 0x%02x: the unit is gone (unplugged or powered off)\n",
+                     x->ep ? PINNACLE_EP_AUDIO_IN : PINNACLE_EP_VIDEO_IN);
+        } else {
+            pin_logf(PIN_LOG_ERROR, "fpkt: EP 0x%02x transfer failed: %s (status %d, %d bytes)\n",
+                     x->ep ? PINNACLE_EP_AUDIO_IN : PINNACLE_EP_VIDEO_IN, pinnacle_fpkt_status_name(t->status),
+                     (int)t->status, t->actual_length);
+        }
         l->error = 1;
         l->quit = 1;
     }
@@ -396,7 +590,41 @@ static void LIBUSB_CALL on_xfer(struct libusb_transfer *t)
         }
     }
     note_queue(l, x->ep, now);
+    unsigned us = (unsigned)(now_us() - t_in);
+    if (us > s->max_cb_us[x->ep]) {
+        s->max_cb_us[x->ep] = us;
+        s->max_cb_at[x->ep] = wall_ms();
+    }
+    win_max(&s->win_cb_us[x->ep], us);
     pthread_mutex_unlock(&l->mu);
+}
+
+/* The worker: the ring's records to cb in order, and the tick. Normal priority (created with
+ * pin_thread_create_normal), so a slow disk or decoder never competes with the USB thread. */
+static void *worker_main(void *arg)
+{
+    loop_t *l = arg;
+    uint8_t *tmp = NULL;
+    size_t tmp_cap = 0;
+    uint64_t last_tick = now_ms();
+    int cb_quit = 0;
+    for (;;) {
+        unsigned ep = 0;
+        size_t n = pin_usbring_take(l->ring, &tmp, &tmp_cap, &ep, NULL, 20);
+        if (n && !cb_quit && l->cb(l->user, ep, tmp, n)) {
+            cb_quit = 1;
+            l->quit = 1;   /* the loop sees it at its next pass (volatile) and cancels */
+        }
+        uint64_t now = now_ms();
+        if (l->cfg->tick && now - last_tick >= 100 && (!pin_usbring_used(l->ring) || now - last_tick >= 1100)) {
+            l->cfg->tick(l->user);
+            last_tick = now;
+        }
+        if (!n && l->producer_done && !pin_usbring_used(l->ring))
+            break;
+    }
+    free(tmp);
+    return NULL;
 }
 
 pinnacle_status_t pinnacle_fpkt_read_loop(pinnacle_fpkt_t *f, const pinnacle_fpkt_loop_cfg_t *cfg_in,
@@ -429,18 +657,44 @@ pinnacle_status_t pinnacle_fpkt_read_loop(pinnacle_fpkt_t *f, const pinnacle_fpk
     lp->stats = stats;
     unsigned neps = cfg.ep2_only ? 1 : 2, n = cfg.transfers * neps;
     xfer_t *xs = calloc(n, sizeof(*xs));
-    if (!xs) {
+    if (cfg.ring_bytes) {
+        lp->ring = pin_usbring_new(cfg.ring_bytes, 0);
+        stats->ring_bytes = cfg.ring_bytes;
+    }
+    if (!xs || (cfg.ring_bytes && (!lp->ring || pin_thread_create_normal(&lp->worker, worker_main, lp) != 0))) {
+        pin_usbring_free(lp->ring);
         pthread_mutex_destroy(&lp->mu);
+        free(xs);
         free(lp);
         return PINNACLE_ERR_USB_TRANSFER;
     }
+    lp->worker_running = cfg.ring_bytes != 0;
+    pin_thread_boost_t boost;
+    memset(&boost, 0, sizeof(boost));
+    if (!cfg.no_boost) {
+        pin_thread_boost(&boost);
+        snprintf(stats->boost, sizeof(stats->boost), "%s", pin_thread_boost_desc(&boost));
+#if defined(__linux__)
+        pin_logf(PIN_LOG_INFO, "fpkt: USB thread priority %s; CPU idle-state limit %s\n", stats->boost,
+                 pin_thread_boost_latency_desc(&boost));
+#else
+        pin_logf(PIN_LOG_INFO, "fpkt: USB thread priority %s\n", stats->boost);
+#endif
+    } else {
+        snprintf(stats->boost, sizeof(stats->boost), "not boosted");
+    }
+    for (unsigned e = 0; e < neps; e++)
+        stats->raw_io |= set_raw_io(f->dev, e ? PINNACLE_EP_AUDIO_IN : PINNACLE_EP_VIDEO_IN, cfg.transfer_bytes, 1);
     pinnacle_status_t st = PINNACLE_OK;
     uint64_t t0 = now_ms();
     if (cfg.stall_ms && cfg.stall_every_ms)
         lp->next_stall = t0 + cfg.stall_every_ms;
-    /* interleaved, so both endpoints get their first transfers at once */
+    /* interleaved, so both endpoints get their first transfers at once. A submit that fails (usbfs
+     * memory, say) ends the queueing; the loop runs with what was queued (vendor era: queue_init
+     * "only N of M") and fails only when nothing could be queued on an endpoint. */
     pthread_mutex_lock(&lp->mu);
-    for (unsigned i = 0; i < n && st == PINNACLE_OK; i++) {
+    unsigned nalloc = 0;
+    for (unsigned i = 0; i < n; i++) {
         xfer_t *x = &xs[i];
         x->l = lp;
         x->ep = i % neps;
@@ -448,16 +702,24 @@ pinnacle_status_t pinnacle_fpkt_read_loop(pinnacle_fpkt_t *f, const pinnacle_fpk
         x->t = libusb_alloc_transfer(0);
         if (!buf || !x->t) {
             free(buf);
-            st = PINNACLE_ERR_USB_TRANSFER;
             break;
         }
+        nalloc = i + 1;
         libusb_fill_bulk_transfer(x->t, f->dev->handle, x->ep ? PINNACLE_EP_AUDIO_IN : PINNACLE_EP_VIDEO_IN, buf,
                                   (int)cfg.transfer_bytes, on_xfer, x, 0);
         x->t->flags = LIBUSB_TRANSFER_FREE_BUFFER;
         if (submit(x) != 0)
-            st = PINNACLE_ERR_USB_TRANSFER;
+            break;
+        stats->queued_at_start[x->ep]++;
     }
-    uint64_t last_tick = t0, cancel_ms = 0;
+    (void)nalloc;
+    for (unsigned e = 0; e < neps; e++)
+        if (!stats->queued_at_start[e])
+            st = PINNACLE_ERR_USB_TRANSFER;
+    if (st == PINNACLE_OK && stats->queued_at_start[0] + stats->queued_at_start[1] < n)
+        pin_logf(PIN_LOG_WARN, "fpkt: only %u + %u of %u reads per endpoint could be queued: running with those\n",
+                 stats->queued_at_start[0], stats->queued_at_start[1], cfg.transfers);
+    uint64_t last_tick = t0, cancel_ms = 0, last_events = t0;
     int cancelled = 0, stuck = 0;
     /* mu is held from here except around libusb_handle_events and the tick */
     for (;;) {
@@ -520,28 +782,65 @@ pinnacle_status_t pinnacle_fpkt_read_loop(pinnacle_fpkt_t *f, const pinnacle_fpk
         }
         struct timeval tv = { 0, (cfg.stall_ms || quitting ? 2 : 50) * 1000 };
         pthread_mutex_unlock(&lp->mu);
-        libusb_handle_events_timeout_completed(f->dev->usb_ctx, &tv, NULL);
+        int rc = libusb_handle_events_timeout_completed(f->dev->usb_ctx, &tv, NULL);
         now = now_ms();
-        if (cfg.tick && now - last_tick >= 100) {
+        /* the loop thread itself held (beyond its 50 ms timeout): descheduled, or a long callback */
+        unsigned eg = (unsigned)(now - last_events);
+        last_events = now;
+        if (!quitting) {
+            if (eg > stats->max_events_gap_ms) {
+                stats->max_events_gap_ms = eg;
+                stats->max_events_gap_at = wall_ms();
+            }
+            win_max(&stats->win_events_gap_ms, eg);
+        }
+        if (cfg.tick && !lp->ring && now - last_tick >= 100) {
             cfg.tick(user);
             last_tick = now;
         }
         pthread_mutex_lock(&lp->mu);
+        /* vendor era (pinnacle_analog.c / pinnacle_stream.c): INTERRUPTED is no error, anything else is */
+        if (rc < 0 && rc != LIBUSB_ERROR_INTERRUPTED && rc != LIBUSB_ERROR_TIMEOUT && !lp->error) {
+            pin_logf(PIN_LOG_ERROR, "fpkt: libusb event handling failed: %s\n", libusb_error_name(rc));
+            lp->error = 1;
+            lp->quit = 1;
+        }
     }
     for (unsigned i = 0; i < n; i++)
         if (xs[i].t)
             libusb_free_transfer(xs[i].t);
     if (st == PINNACLE_OK && lp->error)
         st = PINNACLE_ERR_USB_TRANSFER;
+    if (stats->raw_io)
+        for (unsigned e = 0; e < neps; e++)
+            set_raw_io(f->dev, e ? PINNACLE_EP_AUDIO_IN : PINNACLE_EP_VIDEO_IN, 0, 0);
+    if (!cfg.no_boost)
+        pin_thread_unboost(&boost);
+    /* the worker delivers what is left, then ends; the late completions of a stuck exit (if any) go to
+     * dead_stats and are not delivered (the ring is gone with the loop's state below) */
+    pin_usbring_t *ring = lp->ring;
+    if (lp->worker_running) {
+        lp->producer_done = 1;
+        pthread_mutex_unlock(&lp->mu);
+        pin_usbring_wake(ring);
+        pthread_join(lp->worker, NULL);
+        pthread_mutex_lock(&lp->mu);
+        pin_usbring_stats_t rs;
+        pin_usbring_stats(ring, &rs);
+        stats->ring_max_used = rs.max_used;
+    }
     if (!stats->stuck_transfers) {   /* else leaked: a late completion still finds its xfer_t and loop_t */
         pthread_mutex_unlock(&lp->mu);
         pthread_mutex_destroy(&lp->mu);
+        pin_usbring_free(ring);
         free(xs);
         free(lp);
     } else {
         lp->quit = 1;
+        lp->ring = NULL;
         lp->stats = &lp->dead_stats;
         pthread_mutex_unlock(&lp->mu);
+        pin_usbring_free(ring);
     }
     return st;
 }

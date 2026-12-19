@@ -55,6 +55,8 @@
 #include "pin_itrec.h"
 #include "pin_log.h"
 #include "pin_pci.h"
+#include "pin_thread_boost.h"
+#include "pinnacle_winusb.h"
 #include "pinnacle_1394.h"
 #include "pinnacle_fpkt.h"
 #include "fx2fw_proto.h"
@@ -395,6 +397,15 @@ static void fdo_deck_leave(fdo_t *x)
 
 /* ------------------------------------------------------------------ the writer thread */
 
+/* Windows: the WinUSB driver's own timeout on the OUT pipes, so a killed process does not leave the
+ * unit "in use" until a replug (vendor era: pinnacle_render.c, 3000 ms). libusb resets the pipe
+ * policies at every alt setting change: called after each. No-op elsewhere. */
+static void fdo_pipe_timeout(fdo_t *x)
+{
+    const uint8_t outs[2] = { PIN_ITREC_EP_A, PIN_ITREC_EP_B };
+    pinnacle_winusb_pipe_timeout(x->h->dev, outs, 2, 3000);
+}
+
 static void LIBUSB_CALL fdo_cb(struct libusb_transfer *t)
 {
     fdo_xfer_t *xf = t->user_data;
@@ -421,6 +432,9 @@ static void *fdo_writer_main(void *arg)
 {
     fdo_t *x = arg;
     libusb_context *ctx = x->h->dev->usb_ctx;
+    /* the USB thread: boosted (vendor era: pout_hw_link.c it_sender); it only copies queued chunks */
+    pin_thread_boost_t boost;
+    pin_thread_boost(&boost);
     for (;;) {
         pthread_mutex_lock(&x->mu);
         if (x->wquit && !x->inflight) {
@@ -464,6 +478,7 @@ static void *fdo_writer_main(void *arg)
         struct timeval tv = { 0, 2000 };
         libusb_handle_events_timeout_completed(ctx, &tv, NULL);
     }
+    pin_thread_unboost(&boost);
     return NULL;
 }
 
@@ -669,6 +684,8 @@ static int fdo_it_reset(fdo_t *x, unsigned ch, unsigned sp)
         fail = "IT reset (60 = 00) failed";
     } else {
         int rc = libusb_set_interface_alt_setting(x->h->dev->handle, PINNACLE_INTERFACE_NUM, 2);
+        if (!rc)
+            fdo_pipe_timeout(x);
         if (rc) {
             snprintf(m, sizeof(m), "SET_INTERFACE 2 after the IT reset: %s", libusb_error_name(rc));
             fail = m;
@@ -1156,6 +1173,7 @@ static int fdo_image_up(fdo_t *x)
     printf("fw-dv-out: step 1: alt 2 (EP 0x02 + 0x06 quad OUT, no IN): %s\n", rc ? libusb_error_name(rc) : "ok");
     if (rc)
         return -1;
+    fdo_pipe_timeout(x);
     e = pinnacle_fx2fw_line(c, FX2FW_LINE_FPGA_BLK, FX2FW_LEVEL_LOW, NULL);
     printf("fw-dv-out: step 1: LINE fpga-blk low (PA3): %s\n", e ? pinnacle_fx2fw_strerror(e) : "ok");
     if (e)
