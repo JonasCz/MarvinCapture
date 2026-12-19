@@ -95,7 +95,11 @@ struct asyn {
     uint64_t rec_ctr;          /* raw record counter */
     int extra_left;            /* extra lines to insert at the end of this field */
     int skip_left;
-    uint8_t *raw_prev;         /* lane-0 history for MED is not used (LEFT): kept for later */
+    int med;                   /* coded: lane 0 MED (2-D) as the FPGA: reference = lane 0 `ppl` pairs
+                                * earlier, only from records sent without a gap since the last
+                                * 1-D restart (every 64 records) */
+    uint8_t y0[8192];          /* lane-0 history by pair position (mod 8192) */
+    uint8_t sent[64];          /* record r % 64 sent (not dropped by the FPGA) */
     /* packetizer */
     uint8_t pbuf[PIN_FPKT_PAYLOAD];
     unsigned pn;
@@ -503,9 +507,32 @@ static inline void asyn_raw_record(asyn_t *s)
     memset(rec, 0, PIN_ACAP_HEADER);
     rec[0] = (uint8_t)(PIN_ACAP_H_RAW | PIN_ACAP_H_PAYLOAD | (s->decimated ? 1 : 0));
     unsigned rl = s->decimated ? n : 2 * n;
+    int drop = asyn_in(s->rd, s->nrd, r);
     if (s->coded) {
         size_t ol = 0;
-        if (pin_acap_code_raw(&s->code, raw, rl, NULL, rec + PIN_ACAP_HEADER, 4096, &ol) != 0) {
+        static uint8_t ref[1024];
+        const uint8_t *prev = NULL;
+        pin_acap_code_cfg_t cc = s->code;
+        unsigned lane0 = s->decimated ? 1 : 2;
+        if (s->med) {
+            int64_t st = r * (int64_t)n - (int64_t)s->ppl;
+            int64_t lo = st >= 0 ? st / n : -1, hi = st >= 0 ? (st + n - 1) / n : -1;
+            int ok = lo >= 0 && lo >= r - r % 64 && (unsigned)s->ppl >= n;
+            for (int64_t q = lo; ok && q <= hi; q++)
+                ok = s->sent[q % 64] != 0;
+            if (ok) {
+                for (unsigned i = 0; i < n; i++)
+                    ref[i] = s->y0[(st + i) % 8192];
+                prev = ref;
+                cc.pred0 = 1;
+            } else {
+                cc.pred0 = 0;
+            }
+        }
+        for (unsigned i = 0; i < n; i++)
+            s->y0[(s->pair + i) % 8192] = raw[lane0 * i];
+        s->sent[r % 64] = (uint8_t)!drop;
+        if (pin_acap_code_raw(&cc, raw, rl, prev, rec + PIN_ACAP_HEADER, 4096, &ol) != 0) {
             fprintf(stderr, "asyn: encode failed\n");
             exit(2);
         }
@@ -518,7 +545,6 @@ static inline void asyn_raw_record(asyn_t *s)
     rec[1] = (uint8_t)s->rec_ctr;
     rec[2] = (uint8_t)(s->rec_ctr >> 8);
     rec[6] = (uint8_t)asyn_flags_of(s, r);
-    int drop = asyn_in(s->rd, s->nrd, r);
     s->rec_ctr++;
     asyn_record(s, rec, plen, s->pair + n, drop);
 }

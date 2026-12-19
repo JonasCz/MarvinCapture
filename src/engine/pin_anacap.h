@@ -18,31 +18,32 @@
 /* Analog capture assembly for the acap and araw images (docs/handoff/analog-engine.md),
  * hardware-free. What the session engine calls between the USB reader and the sink:
  *
- *   USB transfers (EP 0x82 / 0x86) -> pin_fpkt -> pin_acap (records, audio, coded raw records,
- *   Y / C phase) -> this module -> one callback per frame slot: a 4:2:2 frame (UYVY) and exactly
- *   the PCM of that slot.
+ *   USB transfers (EP 0x82 / 0x86) -> pin_fpkt -> [araw: pin_rawdec, the decompressor on worker
+ *   threads] -> pin_acap (records, audio, Y / C phase) -> this module -> one callback per frame
+ *   slot: a 4:2:2 frame (UYVY) and exactly the PCM of that slot.
  *
  * Time base: the audio sample count (the AC'97 codec runs from LLC, so audio and video never
  * drift). Slot k covers samples [floor(k * spf_num / spf_den), floor((k + 1) * spf_num /
  * spf_den)): PAL exactly 1920 per slot, NTSC 8008 per 5 slots (1601 or 1602). Every slot is
- * delivered, in order, never skipped: the good frame of the slot; else (a frame with bad rows,
- * up to max_bad_rows) that frame with its bad rows concealed (DAMAGED); else black when the slot
- * saw a sync loss (NOVIDEO); else the last delivered frame again (REPEATED); else black. A
- * second frame for a slot is dropped and counted. The audio of a slot is always complete: what
- * the transport lost is silence (counted, flag AUDIO_FILLED).
+ * delivered, in order, never skipped; what it shows when its frame is missing or damaged is the
+ * concealment policy's choice (pin_anacap_policy_t below). A second frame for a slot is dropped
+ * and counted. The audio of a slot is always complete: what the transport lost is silence
+ * (counted, flag AUDIO_FILLED).
  *
- * acap (design 2, BT.656): frames from pin_acap's line records; LONG / SHORT and other flagged
- * lines are counted and (conceal) replaced by the same row of the previous delivered frame; they
- * are never counted as good rows (pin_acap long_ok = 0: a LONG line is an extra byte clocked in
- * from a stray LLC edge, handoff-2026-12-18 section 3.2, being root-caused in the FPGA).
+ * acap (design 2, BT.656): frames from pin_acap's line records. A flagged line (LONG, SHORT,
+ * NOEAV, ...) is a bad row under the policy, nothing more (LONG lines are to be fixed at the
+ * source: handoff-2026-12-18 section 3.2); counted per flag.
  *
- * araw (design 4, raw ADC samples): pin_acap decodes coded records and finds the Y / C phase;
- * here lost records are filled (repeats of the last pair: the time base stays right), records
- * from before the phase is known are held and released Y first once it is, and the raw bytes go
- * to a raw frame decoder (pin_anacap_decoder_t: the software decoder through pin_anacap_swdec.h,
- * or a test double); its frames carry the pair position where they start, which is mapped to the
- * sample position through the records' first-sample indexes, and slotted as above. Without a
- * decoder the module still delivers the audio slots (video NULL) and the raw bytes (on_raw).
+ * araw (design 4, raw ADC samples): coded records are decompressed by pin_rawdec (worker threads;
+ * no video knowledge there), pin_acap finds the Y / C phase; here lost records are filled
+ * (repeats of the last pair: the time base stays right), records from before the phase is known
+ * are held and released Y first once it is, and the raw bytes go to a raw frame decoder
+ * (pin_anacap_decoder_t: the Rust Y/C decoder through pin_anacap_swdec.h, or a test double); its
+ * frames carry the pair position where they start, which is mapped to the sample position through
+ * the records' first-sample indexes, and slotted as above. Rows whose records were lost, not
+ * decodable or flagged are the frame's bad rows (mapped by the BT.656 line numbers of the
+ * geometry: (guess) the decoder's rows follow them). Without a decoder the module still delivers
+ * the audio slots (video NULL) and the raw bytes (on_raw).
  *
  * Off-speed sources and VCRs: LLC is line-locked to the source, and the codec runs from LLC, so
  * a source running 1 % fast gives 1 % more lines and samples per host second, and the file plays
@@ -64,6 +65,7 @@
 
 #include "pin_acap.h"
 #include "pin_fpkt.h"
+#include "pin_rawdec.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -78,15 +80,68 @@ typedef enum {
 enum {
     PIN_ANACAP_V_REPEATED = 0x01,   /* no usable frame: the last delivered frame again */
     PIN_ANACAP_V_BLACK = 0x02,      /* black (before the first frame, or NOVIDEO) */
-    PIN_ANACAP_V_DAMAGED = 0x04,    /* the slot's frame had missing / flagged rows (concealed) */
+    PIN_ANACAP_V_DAMAGED = 0x04,    /* the slot's frame had missing / bad rows (see conceal, rows) */
     PIN_ANACAP_V_NOVIDEO = 0x08,    /* the slot saw a sync loss (synthetic lines / decoder unlocked) */
     PIN_ANACAP_V_NONE = 0x10,       /* araw without a decoder: no video at all (video NULL) */
     PIN_ANACAP_A_FILLED = 0x100,    /* some of the slot's audio is silence filled for a loss */
 };
 
+/* ---- concealment policy ----
+ *
+ * What a slot shows when its frame is missing or has missing / bad rows (a row is bad when its
+ * line came flagged: LONG, SHORT, NOEAV, PROT, ...; araw: its records were lost, not decodable or
+ * flagged). Owner's rule (2026-12-19), the defaults:
+ *   no frame for the slot                       -> the previous frame (REPEAT)
+ *   more than heavy_frac (50 %) of rows bad     -> the previous frame whole (REPEAT)
+ *   up to heavy_frac                            -> those rows from the previous frame (PATCH)
+ *   sync loss (no video)                        -> black
+ * Every choice is a strategy, so other policies can be tried (e.g. to compare what USB stalls of
+ * different lengths look like); a hook may decide per frame. The slot says what was done and which
+ * rows (slot.rows). "Previous frame" = the last frame delivered as fresh (patched or not). */
+typedef enum {
+    PIN_ANACAP_C_PATCH = 0,    /* bad rows from the previous frame (black if none yet) */
+    PIN_ANACAP_C_REPEAT = 1,   /* the previous frame whole (black if none yet) */
+    PIN_ANACAP_C_BLACK = 2,    /* black */
+    PIN_ANACAP_C_PASS = 3,     /* the frame as received: bad rows as sent, missing rows black, marked */
+} pin_anacap_conceal_t;
+
+/* row states (slot.rows; the hook's input uses GOOD / BAD / MISSING) */
+enum {
+    PIN_ANACAP_ROW_GOOD = 0,
+    PIN_ANACAP_ROW_PATCHED = 1,   /* replaced by the previous frame's row */
+    PIN_ANACAP_ROW_BAD = 2,       /* flagged / damaged, shown as sent (PASS) or not shown (REPEAT / BLACK) */
+    PIN_ANACAP_ROW_MISSING = 3,   /* not received: black (PASS) or not shown (REPEAT / BLACK) */
+};
+
+/* the hook's view of a frame with bad rows */
+typedef struct {
+    uint64_t slot;
+    unsigned height;
+    const uint8_t *rows;       /* PIN_ANACAP_ROW_GOOD / _BAD / _MISSING per row */
+    unsigned rows_bad, rows_missing;
+    double frac;               /* (bad + missing) / height */
+    int have_prev;             /* a previous frame exists */
+} pin_anacap_damage_t;
+
+/* returns the strategy to use; `proposed` is what the thresholds chose */
+typedef pin_anacap_conceal_t (*pin_anacap_conceal_fn)(void *user, const pin_anacap_damage_t *d,
+                                                      pin_anacap_conceal_t proposed);
+
+typedef struct {
+    double heavy_frac;            /* 0.5: more than this fraction of rows bad = heavy */
+    pin_anacap_conceal_t light;   /* PATCH */
+    pin_anacap_conceal_t heavy;   /* REPEAT */
+    pin_anacap_conceal_t missing; /* no frame for the slot: REPEAT (or BLACK) */
+    pin_anacap_conceal_t novideo; /* sync loss / decoder unlocked: BLACK (or REPEAT) */
+    pin_anacap_conceal_fn decide; /* optional, per damaged frame */
+    void *decide_user;
+} pin_anacap_policy_t;
+
+void pin_anacap_policy_default(pin_anacap_policy_t *p);
+
 /* One frame slot. video: height rows of stride bytes, UYVY (Cb Y Cr Y), width pixels; NULL with
  * V_NONE. pcm: nsamples interleaved stereo s16 frames, samples first_sample.. of the stream.
- * Both valid during the call only. */
+ * All pointers valid during the call only. */
 typedef struct {
     uint64_t slot;
     uint64_t first_sample;
@@ -97,9 +152,12 @@ typedef struct {
     unsigned flags;
     int64_t frame_pos;         /* sample position where the frame starts (its first field's line
                                 * 0), -1 when not a fresh frame (repeated / black / none) */
-    unsigned rows_missing;     /* acap: rows not received (taken from the previous frame) */
-    unsigned rows_concealed;   /* acap: flagged rows replaced by the previous frame's (conceal) */
-    unsigned rows_flagged;     /* acap: flagged rows in the frame (concealed or not) */
+    pin_anacap_conceal_t conceal; /* what was done (DAMAGED, REPEATED, BLACK slots) */
+    const uint8_t *rows;       /* height PIN_ANACAP_ROW_* of the slot's frame (also for a frame that
+                                * was replaced whole: which rows made it so); NULL: no frame */
+    unsigned rows_missing;     /* rows not received */
+    unsigned rows_bad;         /* rows received flagged / damaged */
+    unsigned rows_patched;     /* rows replaced by the previous frame's */
 } pin_anacap_slot_t;
 
 typedef void (*pin_anacap_slot_fn)(void *user, const pin_anacap_slot_t *s);
@@ -143,10 +201,11 @@ typedef struct {
     int ntsc;
     pin_acap_config_t acap;    /* geometry, timing, raw_pairs, phase detector: pin_acap_config_pal /
                                 * _ntsc; its callbacks and long_ok / max_bad_rows are set here */
-    unsigned max_bad_rows;     /* acap: frames with up to this many missing + flagged rows are used
-                                * (rows concealed) (16) */
-    int conceal;               /* acap: flagged rows (LONG, SHORT, ...) are replaced by the previous
-                                * frame's (1); 0: kept as sent */
+    pin_anacap_policy_t policy;   /* concealment (pin_anacap_policy_default) */
+    pin_rawdec_config_t rawdec;   /* araw: the decompressor (threads 0 = auto, batch 1024);
+                                   * its line_pairs / on_record are set here */
+    unsigned rawdec_hold_ms;      /* araw: a part batch is decoded by pin_anacap_poll once it is this
+                                   * old (40 ms) */
     unsigned latency;          /* samples past a slot's end before it is delivered (0 = default:
                                 * acap 1.5 slots, araw 3 slots, the decoder's delay) */
     unsigned raw_hold_max;     /* araw: bytes held while the Y / C phase is unknown (0 = 1 MiB);
@@ -160,8 +219,8 @@ typedef struct {
     void *user;
 } pin_anacap_config_t;
 
-/* Defaults for a mode and standard: pin_acap_config_pal / _ntsc, raw_pairs 432, conceal on,
- * max_bad_rows 16, pin_fpkt defaults with the design id of the mode. */
+/* Defaults for a mode and standard: pin_acap_config_pal / _ntsc, raw_pairs 432, the default policy,
+ * pin_rawdec defaults, pin_fpkt defaults with the design id of the mode. */
 void pin_anacap_config_default(pin_anacap_config_t *cfg, pin_anacap_mode_t mode, int ntsc);
 
 /* ---- counters ---- */
@@ -169,9 +228,12 @@ void pin_anacap_config_default(pin_anacap_config_t *cfg, pin_anacap_mode_t mode,
 typedef struct {
     /* slots (one callback each) */
     uint64_t slots, slots_good, slots_damaged, slots_repeated, slots_black, slots_novideo;
+    uint64_t slots_patched;    /* damaged frames shown with rows patched */
+    uint64_t slots_passed;     /* damaged frames shown as received (PASS) */
+    uint64_t frames_heavy;     /* frames with more than heavy_frac of their rows bad */
+    uint64_t frames_missing;   /* slots without a frame (not counting sync loss) */
     uint64_t frames_extra;     /* a second frame for a slot: dropped */
     uint64_t frames_late;      /* a frame for a slot already delivered: dropped */
-    uint64_t frames_rejected;  /* more bad rows than max_bad_rows (acap) */
     /* lines (acap) */
     uint64_t lines;            /* line records with video */
     uint64_t lines_long;       /* LONG: more than line_len bytes between EAVs (truncated) */
@@ -179,8 +241,9 @@ typedef struct {
     uint64_t lines_other_flags;/* NOEAV, PROT, FVCHG, TIMEOUT, LOST (any of them) */
     uint64_t lines_missing;    /* line records not received (lost in transport, FPGA drops) */
     uint64_t lines_vdrop;      /* video dropped by the FPGA (its FIFO full: the host was slow) */
-    uint64_t rows_missing;     /* rows of delivered frames taken from the previous frame */
-    uint64_t rows_concealed;   /* flagged rows replaced by the previous frame's */
+    uint64_t rows_missing;     /* rows not received, in frames that reached a slot */
+    uint64_t rows_bad;         /* rows flagged / damaged, in frames that reached a slot */
+    uint64_t rows_patched;     /* rows shown from the previous frame */
     /* sync and clock */
     uint64_t sync_losses;      /* runs of synthetic lines (no EAV: source stopped / unplugged) */
     uint64_t synth_lines;
@@ -194,6 +257,7 @@ typedef struct {
     uint64_t yc_slips;         /* SLIP records (the slip guard restored the Y / C pairing) */
     uint64_t yc_phase_changes; /* the host's Y / C phase changed after it was first known */
     uint64_t raw_coded, raw_badcode, raw_noref;
+    uint64_t raw_decoded_mt;   /* decoded by pin_rawdec (the rest of raw_coded by pin_acap: bad ones) */
     uint64_t raw_held, raw_unknown; /* records held until the phase was known / sent as they came */
     uint64_t dec_frames, dec_repeated, dec_nolock, dec_errors;
     /* audio */

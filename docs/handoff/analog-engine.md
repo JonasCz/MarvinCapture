@@ -1,6 +1,7 @@
 # Analog engine: capture assembly (acap / araw) and playout feed (aplay)
 
-Date: 2026-12-19 (offline, no device). Package E of the offline session (handoff-2026-12-18 §6).
+Date: 2026-12-19 (offline, no device); revised the same day after the owner's review (threaded araw
+decompressor, concealment policy, LONG lines as plain bad rows). Package E of the offline session (handoff-2026-12-18 §6).
 Status: **built and unit-tested on synthetic streams; nothing here has run on hardware.** Not wired into
 the session engine yet (package D defines the hook; section 5 says what it must call). Guesses are
 marked (guess).
@@ -10,53 +11,72 @@ Files:
 | File | What |
 |---|---|
 | `src/engine/pin_anacap.{c,h}` | capture assembly: USB transfers -> frame slots (UYVY frame + exactly that slot's PCM), counters, araw coder control |
+| `src/engine/pin_rawdec.{c,h}` | the araw decompressor on worker threads (coded records in, the same records decompressed out, in order); no video knowledge |
 | `src/engine/pin_anacap_swdec.h` | header-only adapter: the software decoder (`pin_swdec.h`, marvindecode) as pin_anacap's raw frame decoder |
 | `src/engine/pin_anaplay.{c,h}` | playout feed: frames + PCM -> aplay line records (timeline, per-line audio), underruns, status extension; the flash-and-beep A/V clip and its checker |
-| `tests/engine/test_pin_anacap.c`, `test_pin_anaplay.c` | unit tests (ctest `test_pin_anacap`, `test_pin_anaplay`) |
+| `tests/engine/test_pin_anacap.c`, `test_pin_anaplay.c`, `test_pin_rawdec.c` | unit tests (ctest `test_pin_anacap`, `test_pin_anaplay`, `test_pin_rawdec`) |
 | `tests/engine/anacap_synth.h` | synthetic acap / araw record streams and packets (tests, bench, anacheck self-test) |
 | `decode/analog/anacheck.c` | analysis of `fw-acap-capture --raw` dumps (VCR comparison, LONG-line hunt, A/V offset); ctest `anacheck_synth` |
 | `decode/analog/anabench.c`, `build-android.sh`, `CMakeLists.txt` | decode benchmark (macOS / Linux / Android arm64); ctest `anabench_quick` |
 | `scripts/hw/round13-analog.sh` | hardware procedure with pass criteria (section 7) |
 | `tests/check_anacheck.cmake` | the anacheck self-test |
 
-Existing modules unchanged (pin_acap, pin_codec, pin_aplay, pin_fpkt, pin_acapout, marvin_fpga.c).
+Existing modules: pin_acap, pin_aplay, pin_acapout, marvin_fpga.c unchanged. Two speed changes, both
+bit-exact (their tests unchanged and passing): **pin_codec.c** (the interleaved decoder gets one inlined copy
+per predictor, as the line decoder already had; an 8-byte bit-reader refill; `rice_k` from the leading-zero
+count) and **pin_fpkt.c** (CRC-32 slicing-by-8; it was ~11 % of the araw path and most of the acap path).
 
 ## 1. Capture: pin_anacap
 
-Pipeline: `pin_anacap_feed(ep, transfer)` -> pin_fpkt (merge, loss) -> pin_acap (records, audio gap fill,
-lane-set decode, Y / C phase) -> pin_anacap -> `on_slot` once per frame slot.
+Pipeline: `pin_anacap_feed(ep, transfer)` -> pin_fpkt (merge, loss) -> [araw: pin_rawdec, the decompressor
+on worker threads] -> pin_acap (records, audio gap fill, Y / C phase) -> pin_anacap -> `on_slot` once per
+frame slot.
 
 **Time base = the audio sample count** (the codec runs from LLC). Slot k = samples
 [floor(k x spf_num / spf_den), floor((k + 1) x spf_num / spf_den)): PAL 1920, NTSC 1601 / 1602 (8008 per 5).
-Every slot is delivered, in order, never skipped, with exactly its samples:
+Every slot is delivered, in order, never skipped, with exactly its samples. A second frame for a slot is
+dropped (`frames_extra`); audio lost in transport is silence (`A_FILLED` on the slot, `audio_fill`); jumps
+over ~0.68 s are not filled (`audio_jumps`, pin_acap's rule).
 
-| Slot content | When | Flag |
+**Concealment policy** (`pin_anacap_policy_t`, owner 2026-12-19). A row is *missing* (its line never came:
+lost packets, FPGA drops, VDROP, a field cut by a sync loss or CLK) or *bad* (it came flagged: LONG, SHORT,
+NOEAV, PROT, FVCHG, TIMEOUT, LOST; araw: its records were lost, not decodable, or flagged LONG / SHORT /
+STRAY / TIMEOUT / LOST, and for SLIP the ~3 lines before it). Defaults:
+
+| Case | Default | Flags |
 |---|---|---|
-| the slot's frame | a frame whose start (first field's line 0) falls in the slot, all rows good | 0 |
-| that frame, bad rows concealed | up to `max_bad_rows` (16) rows missing or flagged | `V_DAMAGED` |
-| black | the slot saw synthetic lines (sync loss) and has no frame | `V_BLACK` + `V_NOVIDEO` |
-| the last delivered frame again | no usable frame | `V_REPEATED` |
-| black | before the first frame | `V_BLACK` |
-| nothing (video NULL) | araw without a decoder | `V_NONE` |
+| good frame | shown | 0 |
+| bad + missing rows <= `heavy_frac` (0.5) of the rows | `light` = PATCH: those rows from the previous frame | `V_DAMAGED` |
+| more than half bad / missing | `heavy` = REPEAT: the previous frame whole | `V_REPEATED` + `V_DAMAGED` |
+| no frame for the slot | `missing` = REPEAT | `V_REPEATED` |
+| sync loss (synthetic lines; araw: decoder unlocked), no frame | `novideo` = BLACK | `V_BLACK` + `V_NOVIDEO` |
+| before the first frame | black | `V_BLACK` |
+| araw without a decoder | nothing (video NULL) | `V_NONE` |
 
-A second frame for a slot is dropped (`frames_extra`); audio lost in transport is silence (`A_FILLED` on
-the slot, `audio_fill`); jumps over ~0.68 s are not filled (`audio_jumps`, pin_acap's rule).
+Each case takes any strategy: PATCH, REPEAT, BLACK or PASS (the frame as received: bad rows as sent, missing
+rows black). An optional hook (`decide`) sees each damaged frame (row states, counts, fraction) and may
+change the choice. Every slot carries `conceal` (what was done) and `rows` (per row GOOD / PATCHED / BAD /
+MISSING; for a frame replaced whole, which rows made it so), so a later tool can render the alternatives
+side by side (e.g. what USB stalls of different lengths look like). "Previous frame" = the last frame shown
+fresh (after its own patching; a PASS frame is kept with its bad rows patched). Counters: slots patched /
+passed / repeated, frames heavy / missing, rows missing / bad / patched. pin_acap is set to hand every frame
+over (`max_bad_rows` unlimited, `novideo_black`), so the policy alone decides.
 
-**acap (BT.656):** frames from pin_acap's slots, with `long_ok = 0`: **a LONG line is never a good row**
-(it is an extra byte from a stray LLC edge, handoff §3.2; package B is root-causing it). Flagged rows
-(LONG, SHORT, NOEAV, PROT, ...) are counted and, with `conceal` (default), replaced by the same row of
-the previous delivered frame (a one-byte shift would swap Y and C for the rest of the line); missing
-rows come from the previous frame (pin_acap). A frame with more than 16 bad rows is rejected (the slot
-repeats).
+**acap (BT.656):** a LONG line is a bad row like any other flagged line (counted per flag); no special
+handling (the owner expects the cause fixed at the source: bitstream, set-up or clocks).
 
-**araw (raw ADC):** lost records are filled with repeats of the last pair (the time base stays exact);
+**araw (raw ADC):** coded records are decompressed by pin_rawdec (section 4) before pin_acap; lost records
+are filled with repeats of the last pair (the time base stays exact);
 records from before the Y / C phase is known are held (up to `raw_hold_max`, 1 MiB) and released Y first
 once it is (beyond the hold: sent as they came, counted `raw_unknown`); the bytes go to `on_raw` (the
 rawcap .u8 format) and to the raw frame decoder (`pin_anacap_decoder_t`: push / pull / drain). A decoded
 frame's `pair_pos` (pairs pushed) is mapped to a sample position through the records' first-sample
 indexes (a 16384-record map; a filled record's position is interpolated), then slotted as above with a
 default latency of 3 slots (the decoder's delay). The decoder's own stand-in frames (`MCD_FRAME_REPEATED`)
-are ignored (pin_anacap repeats itself); `NO_VLOCK` frames mark the slot NOVIDEO.
+are ignored (pin_anacap repeats itself); `NO_VLOCK` frames mark the slot NOVIDEO. A decoded frame's bad
+rows come from the pair ranges of its bad records, mapped to rows by the BT.656 line numbers of the
+geometry (frame line t from the frame's start; (guess) the decoder's rows follow them: check with
+marvindecode); then the policy as for acap.
 
 **Off-speed source:** LLC is line-locked to the source and the codec runs from LLC, so a source 2 % fast
 gives 2 % more lines and samples per host second; slots stay one frame per 1920 samples, nothing is
@@ -64,7 +84,8 @@ resampled or dropped, the file plays 2 % slow with picture and sound together. `
 per host second / 48000 (test: 1.0199 measured for 1.02).
 
 **VCR stop / unplug:** the SAA7113 free-runs, the FPGA makes synthetic lines: NOVIDEO black slots, audio
-continuous (no fill: the codec runs on), `sync_losses` +1 per run; frames come back at the first field
+continuous (no fill: the codec runs on), `sync_losses` +1 per run; the frames cut by the stop and the first
+part frame after it are mostly missing, so the previous frame is shown; frames come back at the first field
 start after RESYNC. Irregular fields (trick play) move frames against the grid: repeats and extras,
 counted, frames never go backwards (tested with +200 / +300-line fields).
 
@@ -131,33 +152,65 @@ Self-test (ctest `anacheck_synth`): synthetic dumps with 3 LONG, 1 CLK, a one-fr
 packet (acap PAL / NTSC), 1 SLIP + 1 LONG + 1 CLK (araw): all counts exact, 1920 / 1601-1602 samples per
 frame, 312/313 / 262/263 lines per field, 281.2500 pairs per sample.
 
-## 4. Decode benchmark (anabench)
+## 4. The araw decompressor (pin_rawdec) and the benchmark (anabench)
 
-The app's per-byte host work for araw without the video decoder: pin_fpkt + pin_acap (lane-set decode,
-phase) + pin_anacap (fill, hold, slots), single thread; source coded like the araw image (MED on Y with
-1-D restarts every 64 records, LS4 on C, 32-sample blocks, 432-pair records with their audio), in 512-byte
-packets. Apple M1 Pro, one P-core, Release (`-O3`), 1 s of PAL content:
+**Separation.** Three layers, each with a plain interface: (1) **pin_rawdec**, the decompressor: acap
+records in (coded or not), the same records out in order with the lane sets replaced by the raw ADC bytes;
+it calls only `pin_acap_decode_raw` (stateless, takes the 2-D reference line) and knows nothing about video;
+(2) pin_acap + pin_anacap: phase, fill, hold, the raw byte stream (`on_raw`: the rawcap .u8 format) and the
+slots; (3) the **frame decoder** behind `pin_anacap_decoder_t` (push raw bytes / pull frames with their pair
+position); the Rust Y/C decoder (decode/ycdecode) plugs in through the thin optional adapter
+`pin_anacap_swdec.h`, a test double or nothing. pin_acap.c is not changed: pin_anacap puts pin_rawdec in
+front of it and hands it uncoded records.
 
-| Source | Ratio | araw-full (whole path) | araw-acap (pin_acap only) | acap-full (BT.656) |
-|---|---|---|---|---|
-| synthetic VHS-like S-Video | 2.36x | 77.7 MB/s, **2.88x real time**, 12.9 ns/sample | 90.4 MB/s, 3.35x | 258 MB/s, **12.7x** |
-| rawcap VHS (`vhs.u8`) | 2.44x | 75.6 MB/s, 2.80x, 13.2 ns | 89.8 MB/s, 3.32x | 274 MB/s, 13.5x |
-| rawcap bad tape | 4.17x | 100.2 MB/s, 3.71x, 10.0 ns | 114.6 MB/s, 4.24x | |
+**Threading.** Per **record group (segment)**, not per frame: a frame is ~1250 records (40 ms of latency
+and 1250 records of work per task); the coder restarts 1-D every 64 records, so the stream splits into
+independent ~64-record segments (~2 ms) without waiting for a frame. Records collect in batches (1024 =
+~33 ms); a full batch is cut where no 2-D record reaches back past the cut (checked per record from the
+headers and the counters, so lost records, FPGA drops and other reference distances (NTSC: 858 pairs, two
+records) are handled; nothing assumes the restart period), its segments go to the worker pool (cores - 1,
+at most 8; `rawdec.threads`), and the parse thread goes on filling the next batch; a batch is delivered in
+order when the next one is full, by `pin_anacap_poll` once a part batch is `rawdec_hold_ms` (40) old, or at
+the end. The first segment of a batch takes its reference from the previous batch's last records (complete
+by then). Records without their reference (lost records) or corrupt are passed on still coded: pin_acap
+decodes them itself and reports BADCODE / noref exactly as before. Test: `test_pin_rawdec` feeds the same
+stream (MED + LS4, escape blocks, FPGA drops, lost packets so 2-D records lose their reference; PAL and
+NTSC) straight into pin_acap and through pin_rawdec with 1 / 2 / 4 / 8 threads and batches of 1 / 7 / 100 /
+1024: pin_acap's output is identical byte for byte, in the same order (also clean under ASan, UBSan and
+TSan). Latency added: up to two batches (~66 ms) while streaming.
 
-Needed: araw 27 MB/s (1x), acap 20.7 MB/s of lines. pin_acap's decode is ~85 % of the araw path.
+**Single thread: profile** (macOS `sample`, the araw path, relative shares; the machine was busy with
+Quartus builds, so only shares are reported, no times):
 
-**Phone margin (guess, not measured):** a Cortex-A76/A78 big core is ~2-2.5x slower than an M1 Pro P-core
-on this scalar code (codec-reference.md §8), so **araw on one big core ~1.1-1.4x real time: too thin**
-(the video decoder and the sinks also need CPU); a little core (5-6x slower) cannot. acap needs no
-decoding: ~5-6x real time on a big core (guess). Consequences: (1) the phone default should be acap
-(BT.656); (2) araw on phones needs the lane-set decode on worker threads: records decode independently
-within each 64-record group (the coder restarts 1-D every 64 records), and `pin_acap_decode_raw` is
-already stateless (takes the reference line); pin_acap's `on_raw` would hand groups to a pool (a change in
-pin_acap.c: after package B's edits). Run on a phone: `decode/analog/build-android.sh` (builds
-`build/android-arm64-v8a/analog/anabench` and `anacheck`; NDK 27.1 here, the pinned 29 is not installed:
-the script uses the newest NDK with a warning), then
-`adb push build/android-arm64-v8a/analog/anabench /data/local/tmp/ && adb shell /data/local/tmp/anabench`
-(and with `taskset` for big / little cores). No phone was attached today.
+| Before | Share | After the changes | Share |
+|---|---|---|---|
+| `pin_codec_decode_ilv` (the generic per-block decoder: predictor table read at run time) | 80 % | `dec_block_p` (one inlined copy per predictor) + `br_rice` inlined | ~87 % of the decompressor run |
+| `pin_fpkt_parse_header` (CRC-32, byte at a time) | 11 % | CRC slicing-by-8 | small |
+| pin_acap / pin_anacap / memmove | ~7 % | reference-line copy in pin_rawdec (was a division per sample, now a range copy) | ~8 % -> small |
+
+What should help (to be measured on an idle machine): the per-predictor copies of the interleaved block
+decoder (the line decoder had them; the interleaved one, the one araw uses, did not), the 8-byte bit refill,
+`rice_k` from `clz`, and the CRC. The remaining cost is the adaptive Rice decode per sample itself
+(prediction, model update), ~2 lanes x 13.5 MS/s.
+
+**anabench** (`decode/analog/anabench`, ctest `anabench_quick`): `--threads LIST` (default `1,2,4,0`: 1 =
+no worker threads, 0 = auto), `--batch N`, `--frames N`, `--seconds S`, `--u8 FILE [--skip B] [--yodd]`;
+prints the load average before and after (only an idle machine gives comparable numbers), then per thread
+setting `araw-dec` (pin_rawdec alone) and `araw-full` (the whole host path), then `araw-acap` (pin_acap's
+sequential decode) and `acap-full`. **No numbers are claimed here:** the runs today had a load average of
+~14-17 on 10 CPUs (other agents' Quartus builds). To measure: `anabench --threads 1,2,4,8 --seconds 5` on an
+idle machine, and on the phone (below).
+
+**Phone estimate** (guess, scaling only): before these changes one M1 P-core ran the araw path at ~2.8x real
+time (measured earlier, machine state not recorded); a Cortex-A76/A78 big core is ~2-2.5x slower on this
+code (codec-reference.md §8). With the decompressor spread over the phone's cores (4 big / 4 little
+typical; segments are ~64 records so even little cores help) the decode is no longer one core's job; what
+stays serial is pin_fpkt (CRC, now faster) + pin_acap's phase / audio + pin_anacap. To be measured:
+`decode/analog/build-android.sh` (builds `build/android-arm64-v8a/analog/anabench` and `anacheck`; NDK 27.1
+here, the pinned 29 is not installed: the newest NDK is used with a warning), then
+`adb push build/android-arm64-v8a/analog/anabench /data/local/tmp/ && adb shell /data/local/tmp/anabench
+--threads 1,2,4,0` (and with `taskset` for big / little cores). acap (BT.656) needs no decompression: the
+phone default either way (guess).
 
 ## 5. The hook the session engine must call (for package D)
 
@@ -173,14 +226,17 @@ cfg.user = session;
 pin_anacap_t *ac = pin_anacap_new(&cfg);
 /* USB thread, every completed bulk IN transfer (ep 0 = 0x82, 1 = 0x86): */
 pin_anacap_feed(ac, ep, data, len, now_ms);
-/* tick (20-100 ms, same thread or under the same lock): */
+/* tick (20-100 ms, same thread or under the same lock); araw: also hands a part batch of the
+ * decompressor on once it is 40 ms old, so call it before pin_anacap_coder_poll: */
 pin_anacap_poll(ac, now_ms);
 if (pin_anacap_coder_poll(ac, t_since_stream_start, &reg) && fpga_write(0x2a, reg) == 0)
     pin_anacap_coder_written(ac, reg, t);
 /* stop: */ pin_anacap_finish(ac); /* counters: pin_anacap_stats(ac) */ pin_anacap_free(ac);
 ```
 
-Not thread-safe: the slot callback runs on the feeding thread; the sink should copy and queue. Image
+Not thread-safe: the slot callback runs on the feeding thread (the decompressor's workers never call
+back); the sink should copy and queue. Policy: `cfg.policy` (section 1); `cfg.rawdec.threads` /
+`.batch` for the decompressor. Image
 registers, SAA7113 and AC'97 set-up stay as in `fw-acap-capture` (`pin_acapout_image_regs`,
 `pin_acapout_codec_*`, `pin_acapout_ac97_init`).
 
@@ -191,25 +247,28 @@ app thread `push_frame` / `push_audio` (back-pressure: -1 / partial); OUT thread
 `pin_anaplay_status`; stop: `flush`, RUN off. The PIXOE / codec-reset interlocks stay
 pin_aplay's (`pin_aplay_guard_*`).
 
-## 6. Test results (2026-12-19)
+## 6. Test results (2026-12-19, after the revision)
 
-Own build dir `build/agent-E` (Release, Ninja), full ctest: **132 / 135 pass**; the 3 failures are outside
-this package: `pin_images` and `images_manifest_current` (the manifest, regenerated by the lead after the
-FPGA rebuilds) and `test_pin_fpkt` ("guard: random read allowed", `pinnacle_cfg_request_forbidden` in
-src/core; no file of this package involved). New tests: `test_pin_anacap` (2.7 s; also clean under ASan +
-UBSan), `test_pin_anaplay` (1.7 s; ASan + UBSan clean), `anacheck_synth`, `anabench_quick`; existing
-`test_pin_acap`, `test_pin_aplay`, `test_pin_codec`, `test_pin_acapout` pass unchanged.
+Own build dir `build/agent-E` (Release, Ninja), full ctest: see the lead's report for the final count; the
+failures outside this package: `pin_images` and `images_manifest_current` (the manifest, regenerated by
+the lead), `test_pin_fpkt` ("guard: random read allowed", `pinnacle_cfg_request_forbidden` in src/core:
+fails the same without this package's changes) and, on a heavily loaded machine, the timing test
+`test_replay_preview_pacing` (passes when run alone). New / changed tests: `test_pin_anacap`,
+`test_pin_anaplay`, `test_pin_rawdec` (ASan + UBSan clean; test_pin_rawdec also TSan), `anacheck_synth`,
+`anabench_quick`; `test_pin_codec`, `test_pin_acap`, `test_pin_fpkt`'s CRC parts, `test_pin_aplay`,
+`test_pin_acapout` pass with the codec / CRC changes (bit-exact).
 
 test_pin_anacap covers: PAL and NTSC clean (slot k = frame k, every row in place: field order; each slot
-exactly 1920 / 1601-1602 samples equal to what was sent); LONG / SHORT rows concealed from the previous
-frame (and kept as sent with conceal off); 20 PROT rows -> frame rejected -> slot repeated; CLK record
-(counted, not malformed; the field after it unplaced, slot repeated, next frame good); 7 lost packets + 2
-FPGA-dropped records + 4 VDROP lines through the packet layer (audio total exact, fill flagged, damaged
-frames, no black); VCR stop of 3.5 frames + a one-line dropout (no audio fill, NOVIDEO black, frames back);
-+200 / +300-line fields; a 2 % fast source; araw with a fake decoder: uncoded / coded, C first on VPO
-(phase 1: held, then swapped), escape blocks (100 noise records), lost records filled, packets, YUY2
-decoder output, NTSC (1601.6), decimated, no decoder, decoder unlocked (NOVIDEO), hold limit; the coder
-policy; the swdec adapter against a fake pin_swdec_t.
+exactly 1920 / 1601-1602 samples equal to what was sent); the policy: 3 bad rows (2 LONG, 1 SHORT) and 20
+PROT rows patched from the previous frame (row mask PATCHED / GOOD checked), 400 VDROP lines (65 % of the
+rows missing) -> the previous frame whole, the CLK record (counted, not malformed; the rest of its field
+missing, 36 % -> patched), PASS (bad row as sent and marked, missing row black and marked), REPEAT for any
+damage, the hook (called per damaged frame; its BLACK applied); 7 lost packets + 2 FPGA-dropped records +
+4 VDROP lines through the packet layer; VCR stop of 3.5 frames (cut frames -> previous frame, no-video slots
+black, audio continuous) + a one-line dropout; +200 / +300-line fields; a 2 % fast source; araw with a fake
+decoder through pin_rawdec: uncoded / coded, C first on VPO (phase 1: held, then swapped), escape blocks,
+lost records filled (their frames' rows patched), packets, YUY2 decoder output, NTSC, decimated, no decoder,
+decoder unlocked (NOVIDEO), hold limit; the coder policy; the swdec adapter.
 
 ## 7. Needs hardware (round 13: `scripts/hw/round13-analog.sh`)
 
@@ -237,6 +296,9 @@ policy; the swdec adapter against a fake pin_swdec_t.
    both agree.
 3. The host A/V clip needs a playout path: `fw-aplay-out` has no clip mode (marvin_fpga.c is not this
    package's) and the session's aplay path is not written yet.
-4. Phones: parallel lane-set decode (section 4) before araw is offered there; acap as the phone default.
-5. LONG-line policy: concealed + counted, never good (owner 2026-12-18: fix at the source). If the FPGA fix
-   lands, `max_bad_rows` / `conceal` stay as protection for genuine bad lines (VCR relock).
+4. Phones: measure anabench with threads (section 4) before araw is offered there; acap as the phone
+   default (guess).
+5. LONG lines: a bad row under the policy, counted, nothing else (owner 2026-12-19: to be fixed at the
+   source).
+6. Concealment experiments (later): the policy and the per-slot row states are in place; a tool that
+   renders the strategies side by side for given USB stall lengths is not built (owner: not now).

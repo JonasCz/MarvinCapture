@@ -53,7 +53,7 @@ CC="$(pin_ndk_tool "${PIN_ABI_TRIPLE}${PIN_ANDROID_API}-clang")"
 OUT="${ROOT}/build/android-${ABI}/analog"
 mkdir -p "${OUT}"
 ENG="${ROOT}/src/engine"
-SRCS=("${ENG}/pin_anacap.c" "${ENG}/pin_anaplay.c" "${ENG}/pin_acap.c" "${ENG}/pin_acapout.c" "${ENG}/pin_aplay.c"
+SRCS=("${ENG}/pin_anacap.c" "${ENG}/pin_rawdec.c" "${ENG}/pin_anaplay.c" "${ENG}/pin_acap.c" "${ENG}/pin_acapout.c" "${ENG}/pin_aplay.c"
       "${ENG}/pin_codec.c" "${ENG}/pin_fpkt.c" "${ROOT}/src/core/pin_fs.c")
 CFLAGS=(-std=c11 -O2 -fPIE -I"${ENG}" -I"${ROOT}/src/core" -I"${ROOT}/tests/engine")
 "${CC}" "${CFLAGS[@]}" -pie -o "${OUT}/anabench" "${ROOT}/decode/analog/anabench.c" "${SRCS[@]}" -lm

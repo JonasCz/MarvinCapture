@@ -60,7 +60,7 @@ enum {
     K_LINES, K_LONG, K_SHORT, K_FLAGGED, K_MISSING, K_VDROP,
     K_SYNC_LOSSES, K_SYNTH, K_RESYNCS, K_CLK, K_SLIPS, K_PHASE_CHANGES, K_RAW_LONG, K_RAW_STRAY,
     K_FRAMES, K_SPF_MIN, K_SPF_MAX, K_SPF_BAD, K_SPF5_BAD, K_FIELDS, K_FIELD_MIN, K_FIELD_MAX, K_FIELDS_ODD,
-    K_SLOTS, K_GOOD, K_DAMAGED, K_REPEATED, K_BLACK, K_NOVIDEO, K_EXTRA,
+    K_SLOTS, K_GOOD, K_DAMAGED, K_REPEATED, K_BLACK, K_NOVIDEO, K_EXTRA, K_HEAVY, K_ROWS_PATCHED,
     K_AUDIO_FILL, K_AUDIO_GAPS, K_AUDIO_JUMPS, K_PAIRS_PER_SAMPLE,
     K_N
 };
@@ -99,11 +99,13 @@ static const struct {
     { "fields_odd", "fields not 312/313 (PAL) / 262/263 (NTSC) lines", 1 },
     { "slots", "frame slots delivered", 0 },
     { "good", "slots good", 0 },
-    { "damaged", "slots damaged (rows concealed)", 1 },
+    { "damaged", "slots with a damaged frame (rows patched, or the frame replaced)", 1 },
     { "repeated", "slots repeated", 1 },
     { "black", "slots black (araw: all, no video decoder here)", 1 },
     { "novideo", "slots with no video (sync loss)", 1 },
     { "extra", "frames dropped (second frame for a slot)", 1 },
+    { "heavy", "frames with over 50 % of rows bad (replaced whole)", 1 },
+    { "rows_patched", "rows patched from the previous frame", 1 },
     { "audio_fill", "audio samples filled with silence", 1 },
     { "audio_gaps", "audio gaps", 1 },
     { "audio_jumps", "audio index jumps (> 0.68 s lost)", 1 },
@@ -444,6 +446,8 @@ static int run_file(const char *path, const opts_t *o, result_t *r)
     v[K_BLACK] = (double)s->slots_black;
     v[K_NOVIDEO] = (double)s->slots_novideo;
     v[K_EXTRA] = (double)s->frames_extra;
+    v[K_HEAVY] = (double)s->frames_heavy;
+    v[K_ROWS_PATCHED] = (double)s->rows_patched;
     v[K_AUDIO_FILL] = (double)s->audio_fill;
     v[K_AUDIO_GAPS] = (double)s->audio_gaps;
     v[K_AUDIO_JUMPS] = (double)s->audio_jumps;

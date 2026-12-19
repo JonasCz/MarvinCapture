@@ -64,6 +64,8 @@ typedef struct {
     unsigned flags[MAXSLOTS];
     unsigned nsamples[MAXSLOTS];
     unsigned concealed[MAXSLOTS], missing[MAXSLOTS];
+    uint8_t row_state[MAXSLOTS][4];  /* slot.rows of rows 10, 11, 100, 101 (0xff: no rows) */
+    pin_anacap_conceal_t how[MAXSLOTS];
     uint32_t row_frame[MAXSLOTS][4]; /* frame numbers of rows 10, 11, 100, 101 */
     int check_audio;
     uint64_t audio_total;
@@ -106,8 +108,12 @@ static void on_slot(void *user, const pin_anacap_slot_t *s)
         unsigned i = r->n;
         r->flags[i] = s->flags;
         r->nsamples[i] = s->nsamples;
-        r->concealed[i] = s->rows_concealed;
+        r->concealed[i] = s->rows_patched;
         r->missing[i] = s->rows_missing;
+        r->how[i] = s->conceal;
+        static const unsigned rr[4] = { 10, 11, 100, 101 };
+        for (unsigned j = 0; j < 4; j++)
+            r->row_state[i][j] = s->rows && rr[j] < s->height ? s->rows[rr[j]] : 0xff;
         if (s->video && !(s->flags & PIN_ANACAP_V_BLACK)) {
             r->frame_no[i] = (int32_t)rd32(s->video);
             static const unsigned rows[4] = { 10, 11, 100, 101 };
@@ -238,10 +244,14 @@ static void test_acap_flags(void)
     s.fl[s.nfl++] = (asyn_ev_t){ f5 + 27, 0, PIN_ACAP_LINE_LONG };
     s.fl[s.nfl++] = (asyn_ev_t){ f5 + 340, 0, PIN_ACAP_LINE_LONG };
     s.fl[s.nfl++] = (asyn_ev_t){ f5 + 72, 0, PIN_ACAP_LINE_SHORT };
-    /* frame 8: 20 flagged lines -> more than max_bad_rows 16: rejected, slot repeats frame 7 */
+    /* frame 8: 20 flagged lines: under 50 % -> those rows from frame 7 */
     int64_t f8 = 25 + 625 * 8;
     for (int i = 0; i < 20; i++)
         s.fl[s.nfl++] = (asyn_ev_t){ f8 + 40 + i, 0, PIN_ACAP_LINE_PROT };
+    /* frame 9: 400 lines without video (VDROP: the host stalled) -> over 50 % of the rows
+     * missing: frame 8 whole */
+    s.vd_from = 25 + 625 * 9 + 20;
+    s.vd_to = 25 + 625 * 9 + 420;
     /* CLK on a line of frame 11 (HDL rev 4): counted, not malformed */
     s.clk[s.nclk++] = 25 + 625 * 11 + 100;
     asyn_start(&s);
@@ -252,47 +262,98 @@ static void test_acap_flags(void)
     CHECKEQ(st->lines_long, 2, "LONG lines counted");
     CHECKEQ(st->lines_short, 1, "SHORT lines counted");
     CHECKEQ(st->lines_other_flags, 20, "PROT lines counted as flagged");
+    /* frame 5: 3 bad rows (2 LONG, 1 SHORT): patched from frame 4 */
     CHECKEQ(r.flags[5], PIN_ANACAP_V_DAMAGED, "slot 5 damaged");
-    CHECKEQ(r.concealed[5], 3, "3 rows concealed");
-    CHECKEQ(r.row_frame[5][0], 4, "row 10 from frame 4 (LONG concealed)");
-    CHECKEQ(r.row_frame[5][1], 4, "row 11 from frame 4 (LONG concealed)");
-    CHECKEQ(r.row_frame[5][2], 4, "row 100 from frame 4 (SHORT concealed)");
+    CHECKEQ(r.how[5], PIN_ANACAP_C_PATCH, "slot 5 patched");
+    CHECKEQ(r.concealed[5], 3, "3 rows patched");
+    CHECKEQ(r.row_frame[5][0], 4, "row 10 from frame 4 (LONG = a bad row)");
+    CHECKEQ(r.row_frame[5][1], 4, "row 11 from frame 4");
+    CHECKEQ(r.row_frame[5][2], 4, "row 100 from frame 4 (SHORT)");
     CHECKEQ(r.row_frame[5][3], 5, "row 101 from frame 5");
+    CHECKEQ(r.row_state[5][0], PIN_ANACAP_ROW_PATCHED, "row mask: row 10 patched");
+    CHECKEQ(r.row_state[5][3], PIN_ANACAP_ROW_GOOD, "row mask: row 101 good");
     CHECKEQ(r.frame_no[5], 5, "slot 5 is frame 5");
-    CHECKEQ(r.flags[8], PIN_ANACAP_V_REPEATED, "slot 8 repeated (frame rejected)");
-    CHECKEQ(r.frame_no[8], 7, "slot 8 = frame 7 again");
-    CHECKEQ(st->frames_rejected, 3, "frames 8, 11 and the partial last one rejected");
+    CHECKEQ(r.flags[8], PIN_ANACAP_V_DAMAGED, "slot 8: frame 8 patched");
+    CHECKEQ(r.frame_no[8], 8, "slot 8 = frame 8");
+    CHECKEQ(r.concealed[8], 20, "20 rows patched");
+    CHECKEQ(r.flags[9], PIN_ANACAP_V_REPEATED | PIN_ANACAP_V_DAMAGED, "slot 9: over 50 % bad -> repeated");
+    CHECKEQ(r.frame_no[9], 8, "... frame 8 whole");
+    CHECKEQ(r.how[9], PIN_ANACAP_C_REPEAT, "repeat");
+    CHECK(r.missing[9] > 288, "rows missing reported for the replaced frame");
+    CHECKEQ(st->frames_heavy, 1, "one heavy frame");
     CHECKEQ(st->clk_restarts, 1, "CLK counted");
     CHECKEQ(pin_anacap_acap_stats(c)->malformed, 0, "CLK record not malformed");
-    /* the CLK record restarts the numbering: the rest of that field is unplaced, frame 11 is
-     * rejected, slot 11 repeats frame 10; frame 12 is good again */
-    CHECKEQ(r.flags[11], PIN_ANACAP_V_REPEATED, "slot of the CLK frame repeated");
-    CHECKEQ(r.frame_no[11], 10, "... frame 10 again");
+    /* the CLK record restarts the numbering: the rest of that field is missing (under 50 %):
+     * patched from frame 10; frame 12 is good again */
+    CHECKEQ(r.flags[11], PIN_ANACAP_V_DAMAGED, "slot of the CLK frame patched");
+    CHECKEQ(r.frame_no[11], 11, "... frame 11");
+    CHECK(r.concealed[11] > 150, "the rest of the field patched");
     CHECKEQ(r.flags[12], 0, "frame 12 good again");
     CHECKEQ(r.frame_no[12], 12, "frame 12");
-    CHECKEQ(st->rows_concealed, 3, "rows concealed in all");
-
-    /* conceal off: the LONG rows are kept as sent */
-    rec_t r2;
-    rec_init(&r2, 0);
-    pin_anacap_config_t cfg;
-    pin_anacap_config_default(&cfg, PIN_ANACAP_ACAP, 0);
-    cfg.conceal = 0;
-    cfg.on_slot = on_slot;
-    cfg.user = &r2;
-    pin_anacap_t *c2 = pin_anacap_new(&cfg);
-    asyn_t s2;
-    asyn_init(&s2, 0, 0);
-    s2.on_record = to_record;
-    s2.user = c2;
-    s2.fl[s2.nfl++] = (asyn_ev_t){ f5 + 27, 0, PIN_ACAP_LINE_LONG };
-    asyn_start(&s2);
-    asyn_run(&s2, pal_pairs(7.2));
-    pin_anacap_finish(c2);
-    CHECKEQ(r2.flags[5], PIN_ANACAP_V_DAMAGED, "conceal off: still damaged");
-    CHECKEQ(r2.row_frame[5][0], 5, "conceal off: row as sent");
-    pin_anacap_free(c2);
     pin_anacap_free(c);
+}
+
+/* the policy's other strategies and the hook */
+static pin_anacap_conceal_t hook_black(void *user, const pin_anacap_damage_t *d, pin_anacap_conceal_t proposed)
+{
+    unsigned *calls = user;
+    (*calls)++;
+    return d->rows_bad >= 2 ? PIN_ANACAP_C_BLACK : proposed;
+}
+
+static void test_acap_policy(void)
+{
+    int64_t f5 = 25 + 625 * 5, f7 = 25 + 625 * 7;
+    for (int variant = 0; variant < 3; variant++) {
+        rec_t r;
+        rec_init(&r, 0);
+        pin_anacap_config_t cfg;
+        pin_anacap_config_default(&cfg, PIN_ANACAP_ACAP, 0);
+        unsigned calls = 0;
+        if (variant == 0) {
+            cfg.policy.light = PIN_ANACAP_C_PASS;      /* bad rows shown as sent, marked */
+        } else if (variant == 1) {
+            cfg.policy.light = PIN_ANACAP_C_REPEAT;    /* any damage: the previous frame */
+            cfg.policy.heavy_frac = 0.0;
+        } else {
+            cfg.policy.decide = hook_black;
+            cfg.policy.decide_user = &calls;
+        }
+        cfg.on_slot = on_slot;
+        cfg.user = &r;
+        pin_anacap_t *c = pin_anacap_new(&cfg);
+        asyn_t s;
+        asyn_init(&s, 0, 0);
+        s.on_record = to_record;
+        s.user = c;
+        s.fl[s.nfl++] = (asyn_ev_t){ f5 + 27, 0, PIN_ACAP_LINE_LONG };
+        s.fl[s.nfl++] = (asyn_ev_t){ f7 + 27, 0, PIN_ACAP_LINE_LONG };
+        s.fl[s.nfl++] = (asyn_ev_t){ f7 + 28, 0, PIN_ACAP_LINE_LONG };
+        s.rd[s.nrd++] = f7 + 72;   /* a missing row in frame 7 (row 100) */
+        asyn_start(&s);
+        asyn_run(&s, pal_pairs(9.2));
+        pin_anacap_finish(c);
+        if (variant == 0) {
+            CHECKEQ(r.flags[5], PIN_ANACAP_V_DAMAGED, "pass: damaged");
+            CHECKEQ(r.how[5], PIN_ANACAP_C_PASS, "pass");
+            CHECKEQ(r.row_frame[5][0], 5, "pass: the LONG row as sent");
+            CHECKEQ(r.row_state[5][0], PIN_ANACAP_ROW_BAD, "pass: marked bad");
+            CHECKEQ(r.row_state[7][2], PIN_ANACAP_ROW_MISSING, "pass: missing row marked");
+            CHECKEQ(r.row_frame[7][2], 0x10801080u, "pass: missing row black");
+            CHECKEQ(r.row_frame[6][0], 6, "frame 6 fine");
+        } else if (variant == 1) {
+            CHECKEQ(r.flags[5], PIN_ANACAP_V_REPEATED | PIN_ANACAP_V_DAMAGED, "repeat: slot 5 repeated");
+            CHECKEQ(r.frame_no[5], 4, "repeat: frame 4");
+            CHECKEQ(r.frame_no[6], 6, "frame 6");
+            CHECKEQ(r.frame_no[7], 6, "repeat: frame 6 for 7");
+        } else {
+            CHECKEQ(calls, 2, "hook: called for the two damaged frames");
+            CHECKEQ(r.how[5], PIN_ANACAP_C_PATCH, "hook: 1 bad row -> proposed (patch)");
+            CHECKEQ(r.flags[7] & ~PIN_ANACAP_A_FILLED, PIN_ANACAP_V_BLACK | PIN_ANACAP_V_DAMAGED, "hook: 2 bad rows -> black");
+            CHECKEQ(r.frame_no[8], 8, "frame 8 after the black one");
+        }
+        pin_anacap_free(c);
+    }
 }
 
 static void test_acap_losses(void)
@@ -353,12 +414,14 @@ static void test_acap_sync_loss(void)
     CHECKEQ(st->audio_fill, 0, "no fill: the codec runs on");
     CHECKEQ(st->sync_losses, 2, "two sync losses");
     CHECK(st->synth_lines > 3 * 625, "synthetic lines");
-    CHECK(st->slots_novideo >= 3, "no-video slots");
-    unsigned nov = 0;
-    for (unsigned k = 6; k < 11; k++)
-        if (r.flags[k] & PIN_ANACAP_V_NOVIDEO)
-            nov++;
-    CHECK(nov >= 3, "slots 6-10 black for the stop");
+    CHECK(st->slots_novideo >= 2, "no-video slots");
+    /* slot 6: the frame cut by the stop (over 50 % missing: frame 5 again); 7-8: no video
+     * (black); 9: the first part frame after it (frame 5 again); then fresh frames */
+    CHECKEQ(r.flags[6], PIN_ANACAP_V_REPEATED | PIN_ANACAP_V_DAMAGED, "slot 6: cut frame, previous shown");
+    CHECKEQ(r.frame_no[6], 5, "slot 6: frame 5");
+    CHECKEQ(r.flags[7], PIN_ANACAP_V_BLACK | PIN_ANACAP_V_NOVIDEO, "slot 7 black (no video)");
+    CHECKEQ(r.flags[8], PIN_ANACAP_V_BLACK | PIN_ANACAP_V_NOVIDEO, "slot 8 black (no video)");
+    CHECKEQ(r.flags[9] & PIN_ANACAP_V_REPEATED, PIN_ANACAP_V_REPEATED, "slot 9: part frame, previous shown");
     /* frames come back */
     unsigned good_after = 0;
     for (unsigned k = 11; k < 18 && k < r.n; k++)
@@ -389,7 +452,7 @@ static void test_acap_vcr_fields(void)
     const pin_anacap_stats_t *st = pin_anacap_stats(c);
     CHECK(r.order_ok && r.audio_ok, "every slot, audio exact");
     CHECKEQ(st->audio_fill, 0, "no fill");
-    CHECK(st->slots_repeated >= 1, "a slot without a frame repeats");
+    CHECK(st->slots_repeated + st->slots_patched >= 1, "a slot without a whole frame: repeated or patched");
     CHECKEQ(st->slots, r.n, "slots");
     /* frames never go backwards */
     int64_t last = -1;
@@ -605,18 +668,24 @@ static void run_raw(const char *name, const raw_case_t *rc)
         CHECKEQ(st->slots_black, st->slots, "no decoder: audio-only slots");
         CHECK(r.n > 0 && (r.flags[0] & PIN_ANACAP_V_NONE), "V_NONE");
     } else {
-        unsigned good = 0, bad = 0;
+        unsigned good = 0, bad = 0, damaged = 0;
         for (unsigned k = 0; k < r.n && k < rc->frames; k++) {
             if (rc->unlock_to && k >= rc->unlock_from && k < rc->unlock_to) {
                 CHECK(r.flags[k] & PIN_ANACAP_V_NOVIDEO, "unlocked decoder: no video");
                 continue;
             }
-            if (r.frame_no[k] == (int64_t)k && (r.flags[k] & ~PIN_ANACAP_A_FILLED) == 0)
+            /* frames with lost records: those rows patched (DAMAGED), the frame itself still k */
+            if (r.frame_no[k] == (int64_t)k && (r.flags[k] & ~(PIN_ANACAP_A_FILLED | PIN_ANACAP_V_DAMAGED)) == 0) {
                 good++;
+                if (r.flags[k] & PIN_ANACAP_V_DAMAGED)
+                    damaged++;
+            }
             else if (bad++ < 5)
                 printf("  slot %u: frame %lld flags %x\n", k, (long long)r.frame_no[k], r.flags[k]);
         }
         unsigned want = rc->frames - (rc->unlock_to - rc->unlock_from);
+        /* records 5000-5001 are in frame 3, 9001 in frame 7 (frame 0 starts 50 records in) */
+        CHECKEQ(damaged, rc->ndrop ? 2 : 0, "frames with lost records: rows patched");
         /* the last frame is complete only when the next one starts (the fake decoder) */
         CHECK(good + 1 >= want, "slot k = frame k (Y first: the frame number reads right)");
         if (good + 1 < want)
@@ -718,6 +787,7 @@ static void test_coder_policy(void)
     s.user = c;
     asyn_start(&s);
     asyn_run(&s, pal_pairs(0.05));
+    pin_anacap_poll(c, 1000);   /* the session's tick: the decompressor's part batch goes through */
     CHECKEQ(pin_anacap_coder_poll(c, 0.2, &reg), 1, "phase known: write");
     CHECKEQ(reg, 0x0b, "2a = level 3, PAL, Y 2nd byte");
     pin_anacap_coder_written(c, reg, 0.2);
@@ -736,6 +806,7 @@ static void test_coder_policy(void)
     s.user = c;
     asyn_start(&s);
     asyn_run(&s, ntsc_pairs(0.05));
+    pin_anacap_poll(c, 2000);
     /* pin_anacap is PAL here, the stream NTSC: the phase detector only needs the tips */
     CHECKEQ(pin_anacap_coder_poll(c, 0.7, &reg), 1, "the phase shows up later: rewritten");
     CHECKEQ(reg, 0x0b, "lane bit set");
@@ -853,6 +924,7 @@ int main(int argc, char **argv)
     test_acap_clean(0);
     test_acap_clean(1);
     test_acap_flags();
+    test_acap_policy();
     test_acap_losses();
     test_acap_sync_loss();
     test_acap_vcr_fields();

@@ -18,26 +18,32 @@
 /* anabench: the host's analog capture path at the real rate, for the phone-class decode benchmark
  * (handoff-2026-12-18 section 4.6). Standalone (no USB, no device); builds for macOS / Linux /
  * Windows and, with decode/analog/build-android.sh, as an Android arm64 executable to run with
- * adb. Single thread (the app's parse thread).
+ * adb. The parse path runs on one thread; the araw decompressor (pin_rawdec) on --threads workers.
  *
  * Source: VHS-like synthetic S-Video pictures (decode/codec/codec_synth.h, PAL, sync, burst, tape
  * noise), or a rawcap capture (--u8 FILE). Coded as the araw image does (MED on Y where its
  * reference is there, 1-D restart every 64 records; LS4 PAL on C; 32-sample blocks; 432-pair
  * records with their audio samples), cut into the 512-byte packets of both endpoints. Then timed:
- *   araw-full   pin_fpkt + pin_acap (lane-set decode, Y / C phase) + pin_anacap (fill, hold,
- *               slots with their audio): what the app does per byte without the video decoder
- *   araw-acap   pin_acap alone on the records (the decode)
+ *   araw-full   pin_fpkt + pin_rawdec (lane-set decode, workers) + pin_acap (Y / C phase) +
+ *               pin_anacap (fill, hold, slots with their audio): what the app does per byte without
+ *               the video decoder, per thread setting
+ *   araw-dec    pin_rawdec alone on the records (the decompressor), per thread setting
+ *   araw-acap   pin_acap alone on the records (the sequential decode, one thread)
  *   acap-full   the acap image's BT.656 records (synthetic) through pin_fpkt + pin_anacap
  * Each prints MB/s of raw (decoded) bytes and the multiple of real time (araw 27 MB/s, acap one
  * PAL frame per 40 ms). The software video decoder (marvindecode) is not in here: it has its
  * own benchmark (mcd_benchmark).
  *
- * Usage: anabench [--frames N (25)] [--seconds S (3)] [--u8 FILE [--skip BYTES] [--yodd]] [--quick] */
+ * The load average is printed before and after: numbers are only comparable on an idle machine.
+ *
+ * Usage: anabench [--frames N (25)] [--seconds S (3)] [--threads LIST (1,2,4,0; 1 = no worker
+ *                 threads, 0 = auto)] [--batch N (1024)] [--u8 FILE [--skip BYTES] [--yodd]] [--quick] */
 
 #include "pin_acap.h"
 #include "pin_anacap.h"
 #include "pin_codec.h"
 #include "pin_fpkt.h"
+#include "pin_rawdec.h"
 
 #include "../codec/codec_synth.h"
 #include "anacap_synth.h"
@@ -46,6 +52,21 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#if !defined(_WIN32)
+#include <stdlib.h>
+#endif
+
+static void print_load(const char *when)
+{
+#if !defined(_WIN32) && !defined(__ANDROID__)
+    double l[3];
+    if (getloadavg(l, 3) == 3) {
+        printf("load average %s: %.2f %.2f %.2f (%u CPUs)\n", when, l[0], l[1], l[2], pin_rawdec_cpus());
+        return;
+    }
+#endif
+    printf("load average %s: not known (%u CPUs)\n", when, pin_rawdec_cpus());
+}
 
 static double now_s(void)
 {
@@ -257,7 +278,10 @@ static void sink_slot(void *u, const pin_anacap_slot_t *sl)
         s->frames_good++;
 }
 
-static double run_full(const buf_t *pk, pin_anacap_mode_t mode, double min_s, sink_t *out, unsigned *reps)
+static int g_batch = 1024;
+
+static double run_full(const buf_t *pk, pin_anacap_mode_t mode, int threads, double min_s, sink_t *out,
+                       unsigned *reps)
 {
     double t0 = now_s(), t = 0;
     unsigned n = 0;
@@ -268,6 +292,8 @@ static double run_full(const buf_t *pk, pin_anacap_mode_t mode, double min_s, si
         pin_anacap_config_default(&cfg, mode, 0);
         cfg.on_raw = sink_raw;
         cfg.on_slot = sink_slot;
+        cfg.rawdec.threads = threads;
+        cfg.rawdec.batch = (unsigned)g_batch;
         cfg.user = &s;
         pin_anacap_t *c = pin_anacap_new(&cfg);
         if (!c)
@@ -283,6 +309,47 @@ static double run_full(const buf_t *pk, pin_anacap_mode_t mode, double min_s, si
         }
         pin_anacap_free(c);
         *out = s;
+        n++;
+        t = now_s() - t0;
+    } while (t < min_s);
+    *reps = n;
+    return t / n;
+}
+
+static void dec_count(void *user, const uint8_t *rec, unsigned len, unsigned flags)
+{
+    uint64_t *n = user;
+    (void)rec;
+    if (flags & PIN_RAWDEC_BAD) {
+        fprintf(stderr, "anabench: decode errors\n");
+        exit(1);
+    }
+    *n += len;
+}
+
+static double run_rawdec(const buf_t *recs, int threads, double min_s, unsigned *reps, unsigned *workers)
+{
+    double t0 = now_s(), t = 0;
+    unsigned n = 0;
+    do {
+        uint64_t bytes = 0;
+        pin_rawdec_config_t rc;
+        pin_rawdec_config_default(&rc);
+        rc.threads = threads;
+        rc.batch = (unsigned)g_batch;
+        rc.on_record = dec_count;
+        rc.user = &bytes;
+        pin_rawdec_t *d = pin_rawdec_new(&rc);
+        if (!d)
+            exit(2);
+        for (size_t o = 0; o + 2 <= recs->n;) {
+            unsigned len = recs->p[o] | recs->p[o + 1] << 8;
+            pin_rawdec_push(d, recs->p + o + 2, len);
+            o += 2 + len;
+        }
+        pin_rawdec_flush(d);
+        *workers = pin_rawdec_stats(d)->threads;
+        pin_rawdec_free(d);
         n++;
         t = now_s() - t0;
     } while (t < min_s);
@@ -331,6 +398,7 @@ int main(int argc, char **argv)
     const char *u8 = NULL;
     long long skip = 0;
     int yodd = 0;
+    int threads[16] = { 1, 2, 4, 0 }, nthreads = 4;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--frames") && i + 1 < argc)
             frames = (unsigned)atoi(argv[++i]);
@@ -342,11 +410,24 @@ int main(int argc, char **argv)
             skip = atoll(argv[++i]);
         else if (!strcmp(argv[i], "--yodd"))
             yodd = 1;
+        else if (!strcmp(argv[i], "--batch") && i + 1 < argc)
+            g_batch = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--threads") && i + 1 < argc) {
+            nthreads = 0;
+            for (char *q = argv[++i]; *q && nthreads < 16;) {
+                threads[nthreads++] = (int)strtol(q, &q, 10);
+                if (*q == ',')
+                    q++;
+                else if (*q)
+                    break;
+            }
+        }
         else if (!strcmp(argv[i], "--quick")) {
             frames = 4;
             secs = 0.2;
         } else {
-            fprintf(stderr, "usage: anabench [--frames N] [--seconds S] [--u8 FILE [--skip BYTES] [--yodd]] [--quick]\n");
+            fprintf(stderr, "usage: anabench [--frames N] [--seconds S] [--threads 1,2,4,0] [--batch N] "
+                            "[--u8 FILE [--skip BYTES] [--yodd]] [--quick]\n");
             return 2;
         }
     }
@@ -389,17 +470,23 @@ int main(int argc, char **argv)
            (double)raw_bytes / (double)(coded ? coded : 1), (unsigned long long)raw_bytes, (unsigned long long)coded,
            (unsigned long long)(z.pk.n / PIN_FPKT_SIZE), tg);
 
+    print_load("before");
     sink_t s;
-    unsigned reps;
-    double t = run_full(&z.pk, PIN_ANACAP_ARAW, secs, &s, &reps);
-    if (s.raw != raw_bytes) {
-        fprintf(stderr, "anabench: raw bytes out %llu != in %llu\n", (unsigned long long)s.raw,
-                (unsigned long long)raw_bytes);
-        return 1;
+    unsigned reps, workers = 0;
+    double t;
+    for (int ti = 0; ti < nthreads; ti++) {
+        t = run_rawdec(&z.recs, threads[ti], secs, &reps, &workers);
+        printf("araw-dec   threads %-4d (%u workers) %8.1f MB/s raw out  %6.2fx real time  [%u runs, batch %d]\n",
+               threads[ti], workers, (double)raw_bytes / t / 1e6, content_s / t, reps, g_batch);
+        t = run_full(&z.pk, PIN_ANACAP_ARAW, threads[ti], secs, &s, &reps);
+        if (s.raw != raw_bytes) {
+            fprintf(stderr, "anabench: raw bytes out %llu != in %llu\n", (unsigned long long)s.raw,
+                    (unsigned long long)raw_bytes);
+            return 1;
+        }
+        printf("araw-full  threads %-4d (%u workers) %8.1f MB/s raw out  %6.2fx real time  [%u runs, %llu slots]\n",
+               threads[ti], workers, (double)raw_bytes / t / 1e6, content_s / t, reps, (unsigned long long)s.slots);
     }
-    printf("araw-full  %8.1f MB/s raw out  %6.2fx real time  %5.2f ns/sample (Y+C)  [%u runs, %llu slots]\n",
-           (double)raw_bytes / t / 1e6, content_s / t, t / (double)raw_bytes * 1e9, reps,
-           (unsigned long long)s.slots);
     t = run_acap_only(&z.recs, secs, &reps);
     printf("araw-acap  %8.1f MB/s raw out  %6.2fx real time  %5.2f ns/sample (Y+C)  [%u runs]\n",
            (double)raw_bytes / t / 1e6, content_s / t, t / (double)raw_bytes * 1e9, reps);
@@ -414,12 +501,13 @@ int main(int argc, char **argv)
     asyn_start(&a);
     asyn_run(&a, (int64_t)(frames + 0.5) * 625 * 864);
     asyn_pad(&a);
-    t = run_full(&ap, PIN_ANACAP_ACAP, secs, &s, &reps);
+    t = run_full(&ap, PIN_ANACAP_ACAP, 1, secs, &s, &reps);
     double bytes = (double)a.lines_video * 1440;
     printf("acap-full  %8.1f MB/s video    %6.2fx real time  %5.2f ns/byte            [%u runs, %llu slots, %llu good]\n",
            bytes / t / 1e6, (frames + 0.5) / 25.0 / t, t / bytes * 1e9, reps, (unsigned long long)s.slots,
            (unsigned long long)s.frames_good);
-    printf("needed: araw 27.0 MB/s (1.00x), acap 20.7 MB/s of lines (1.00x); one core\n");
+    printf("needed: araw 27.0 MB/s (1.00x), acap 20.7 MB/s of lines (1.00x)\n");
+    print_load("after");
     free(z.pk.p);
     free(z.recs.p);
     free(ap.p);

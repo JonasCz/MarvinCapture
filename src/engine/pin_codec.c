@@ -223,10 +223,17 @@ PC_INLINE unsigned rice_k(uint32_t A)
 {
     /* mean = A >> 7; k = 0 while (2 << k) <= mean, up to 7. Equivalently
      * k = clamp(msb(A) - 7, 0, 7), msb = index of the highest set bit (A >= 1 always) */
+#if defined(__GNUC__) || defined(__clang__)
+    if (A < 256)
+        return 0;
+    unsigned k = 31u - (unsigned)__builtin_clz(A) - 7u;
+    return k < 7 ? k : 7;
+#else
     unsigned m = A >> 7, k = 0;
     while (k < 7 && (2u << k) <= m)
         k++;
     return k;
+#endif
 }
 
 /* s == m->s; passed separately so that the decoder's per-predictor copies fold the table */
@@ -343,6 +350,17 @@ typedef struct {
 
 static inline void br_fill(bitr *r)
 {
+    if (r->pos + 8 <= r->len) {
+        /* 8 bytes at once (big-endian): the bytes that do not fit whole are added again, the same
+         * bits at the same place, by the next fill; pos * 8 - nacc stays the bits consumed */
+        const uint8_t *q = r->p + r->pos;
+        uint64_t v = (uint64_t)q[0] << 56 | (uint64_t)q[1] << 48 | (uint64_t)q[2] << 40 | (uint64_t)q[3] << 32 |
+                     (uint64_t)q[4] << 24 | (uint64_t)q[5] << 16 | (uint64_t)q[6] << 8 | (uint64_t)q[7];
+        r->acc |= v >> r->nacc;
+        r->pos += (63 - r->nacc) >> 3;
+        r->nacc |= 56;
+        return;
+    }
     while (r->nacc <= 56) {
         uint64_t b = 0;
         if (r->pos < r->len)
@@ -380,7 +398,7 @@ static inline unsigned clz64(uint64_t v) /* v != 0 */
 }
 
 /* Rice decode; returns z, or > 255 for an impossible code */
-static inline unsigned br_rice(bitr *r, unsigned k)
+PC_INLINE unsigned br_rice(bitr *r, unsigned k)
 {
     if (r->nacc < 32)
         br_fill(r);
@@ -711,8 +729,9 @@ PC_INLINE int dec_line(const pc_set *s, model *m, bitr *r, unsigned n, unsigned 
     return rc;
 }
 
-/* one block [b0, b1) of a lane (the interleaved decoder); as dec_line's loop body */
-static int dec_block(const pc_set *s, model *m, bitr *r, unsigned b0, unsigned b1, int run,
+/* one block [b0, b1) of a lane (the interleaved decoder); as dec_line's loop body. Inlined into
+ * one copy per predictor (dec_block_p), so the predictor's table is constant-folded as in dec_line */
+PC_INLINE int dec_block(const pc_set *s, model *m, bitr *r, unsigned b0, unsigned b1, int run,
                      unsigned *done)
 {
     int rc = PIN_CODEC_OK;
@@ -743,6 +762,19 @@ static int dec_block(const pc_set *s, model *m, bitr *r, unsigned b0, unsigned b
         *done = i;
     }
     return rc;
+}
+
+#define DEC_BLOCK_CASE(P)                                                                    \
+    case P: return dec_block(&g_sets[P], m, r, b0, b1, 0, done);
+
+static int dec_block_p(unsigned pred, model *m, bitr *r, unsigned b0, unsigned b1, unsigned *done)
+{
+    switch (pred) {
+        DEC_BLOCK_CASE(0) DEC_BLOCK_CASE(1) DEC_BLOCK_CASE(2) DEC_BLOCK_CASE(3) DEC_BLOCK_CASE(4)
+        DEC_BLOCK_CASE(5) DEC_BLOCK_CASE(6) DEC_BLOCK_CASE(7) DEC_BLOCK_CASE(8) DEC_BLOCK_CASE(9)
+        DEC_BLOCK_CASE(10) DEC_BLOCK_CASE(11)
+    default: return PIN_CODEC_EHDR;
+    }
 }
 
 /* one copy of the line decoder per predictor, with its table constant-folded */
@@ -994,7 +1026,7 @@ int pin_codec_decode_ilv(const pin_codec_hdr *h, unsigned nlanes, const uint8_t 
     for (unsigned b0 = 0; b0 < n && brc == PIN_CODEC_OK; b0 += bsz) {
         unsigned b1 = b0 + bsz < n ? b0 + bsz : n;
         for (unsigned l = 0; l < nlanes && brc == PIN_CODEC_OK; l++)
-            brc = dec_block(&g_sets[h[l].pred], &m[l], &r, b0, b1, 0, &done[l]);
+            brc = dec_block_p(h[l].pred, &m[l], &r, b0, b1, &done[l]);
     }
     for (unsigned l = 0; l < nlanes; l++) {
         unsigned d = done[l];
