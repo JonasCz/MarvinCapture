@@ -34,8 +34,13 @@ dee_guard() {
     key="$(printf '%s' "${*:-default}" | tr -c 'A-Za-z0-9_-' '_')"
     mkdir -p "$DEE_DIR"
     base="$DEE_DIR/deluxe-ee-$key.baseline.bin"
-    dee_n=$((dee_n + 1))
-    f="$DEE_DIR/deluxe-ee-$key-$(printf %03d "$dee_n")-$(printf '%s' "$when" | tr -c 'A-Za-z0-9_-' '_').bin"
+    # the next free number: a second script run with the same OUT starts again at 1, and ee-dump never
+    # overwrites (round 13: that was reported as a failed dump)
+    while :; do
+        dee_n=$((dee_n + 1))
+        f="$DEE_DIR/deluxe-ee-$key-$(printf %03d "$dee_n")-$(printf '%s' "$when" | tr -c 'A-Za-z0-9_-' '_').bin"
+        [ -e "$f" ] || break
+    done
     if [ "${DRY_RUN:-0}" = 1 ]; then
         printf 'DRY-RUN: %q' "$DEE_TOOL"; printf ' %q' "$@" ee-dump "$f"; echo "   (+ compare with the baseline)"
         return 0

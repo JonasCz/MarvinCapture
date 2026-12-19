@@ -414,38 +414,51 @@ r13_playout_load() {
         r13_log "FAIL: aplay load ($P_DIR/aplay.load.log)"; return 1; }
 }
 
-# r13_playout_config SOURCE: the device set-up after an aplay image (any variant) is loaded
+# r13_playout_config SOURCE: the device set-up after an aplay image (any variant) is loaded.
+# ONE fw-script run (one process): every tool open raises FX2 PA3, and PA3 high clears aplay's register 20
+# b0 RUN, b1 PIXOE and b4 AC-link (aplay-image.md, register 20). Round 13 (2026-12-19): the set-up was
+# spread over ~30 tool runs and never took PA3 low, so the player sent black and silence while every write
+# was acknowledged. The script takes PA3 low first and leaves it low at its end; the next open of the
+# playout box (another tool run, the EEPROM guard) stops the player again, so nothing may open it while
+# a capture runs.
 r13_playout_config() {
-    local src="$1" id="$P_ID" s21 mr0 mr4 fsc
+    local src="$1" id="$P_ID" s21 mr0 mr4 fsc sc reg
     [ -n "$id" ] || r13_die "no playout box (PLAYOUT=deluxe|700)"
     case "$src" in bars) s21=11 ;; flash) s21=23 ;; ramp) s21=12 ;; host) s21=00 ;; *) r13_die "playout source bars | flash | ramp | host" ;; esac
     if [ "$STD" = ntsc ]; then mr0=00; mr4=10; fsc="1e 7c f0 21"; else mr0=05; mr4=00; fsc="cb 8a 09 2a"; fi
     r13_log "== playout: $P_MODEL $id, aplay, source $src (21 = $s21), S-Video + composite, $STD"
-    r13_tool "$id" fw-i2c-wr f0 04 00          # streams off
-    r13_tool "$id" fw-i2c-wr f0 20 00          # RUN / PIXOE / AC-link off
-    r13_tool "$id" fw-line saa-ce high         # SAA7113 on (LLC runs: the raster clock)  (guess: CE active high)
-    r13_tool "$id" fw-i2c-wr 4a 11 04          # SAA7113 VPO off
-    if [ "$DRY_RUN" != 1 ]; then
-        r13_log "SAA7113 0x11 read back (bit 3 must be 0; the PIXOE write below is refused otherwise): $("$TOOL" -d "$id" fw-i2c-rd 4a 1 11 2>&1 | tail -1)"
-    fi
-    r13_tool "$id" fw-line enc-rst low; sleep 0.01
-    r13_tool "$id" fw-line enc-rst high; sleep 0.05
-    # MR0 standard + luma filter, MR1 0x10 (all three DACs on), MR2 0, MR3 0x08 (Y / CVBS / C), MR4
-    r13_tool "$id" fw-i2c-wr 54 00 "$mr0" 10 00 08 "$mr4"
-    r13_tool "$id" fw-i2c-wr 54 07 08          # TR0: subordinate mode 0 (EAV / SAV), BLANK input off
-    r13_tool "$id" fw-i2c-wr 54 08 00
-    r13_tool "$id" fw-i2c-wr 54 09 $fsc        # subcarrier
-    r13_tool "$id" fw-i2c-rd 54 5 00 | tee "$P_DIR/adv7179.txt"
-    # codec: out of reset while the AC-link is off (20 b4 = 0: the tool's guard), then the AC-link on,
-    # VRA off (2a = 0), PCM out unmuted (18 = 0808), master 0 dB (02 = 0000)
-    r13_tool "$id" fw-line codec-rst high; sleep 0.05
-    r13_tool "$id" fw-i2c-wr f0 21 "$s21"
-    r13_tool "$id" fw-i2c-wr f0 20 12          # PIXOE + AC-link (the interlock checks SAA 0x11)
-    local reg
-    for reg in "2a 00 00" "18 08 08" "02 00 00"; do
-        r13_tool "$id" fw-i2c-wr f0 26 $reg; r13_tool "$id" fw-i2c-wr f0 25 04; sleep 0.01
-    done
-    r13_tool "$id" fw-i2c-wr 54 07 88; r13_tool "$id" fw-i2c-wr 54 07 08   # TR07 toggle: the encoder takes the timing
+    sc="$P_DIR/playout-$src.fwscript"
+    {
+        echo "# r13_playout_config $src ($STD): one process, PA3 low"
+        echo "line fpga-blk low"         # PA3 low: register 20 b0/b1/b4 may be set (the common interlock)
+        echo "i2c-wr f0 04 00"           # streams off
+        echo "i2c-wr f0 20 00"           # RUN / PIXOE / AC-link off
+        echo "line saa-ce high"          # SAA7113 on (LLC runs: the raster clock)
+        echo "i2c-wr 4a 11 04"           # SAA7113 VPO off (the PIXOE write below checks it)
+        echo "i2c-rd 4a 1 11"
+        echo "line enc-rst low"; echo "sleep 10"
+        echo "line enc-rst high"; echo "sleep 50"
+        # MR0 standard + luma filter, MR1 0x10 (all three DACs on), MR2 0, MR3 0x08 (Y / CVBS / C), MR4
+        echo "i2c-wr 54 00 $mr0 10 00 08 $mr4"
+        echo "i2c-wr 54 07 08"           # TR0: subordinate mode 0 (EAV / SAV), BLANK input off
+        echo "i2c-wr 54 08 00"
+        echo "i2c-wr 54 09 $fsc"         # subcarrier
+        echo "i2c-rd 54 5 00"
+        # codec: out of reset while the AC-link is off, then the AC-link on, VRA off (2a = 0), PCM out
+        # unmuted (18 = 0808), master 0 dB (02 = 0000)
+        echo "line codec-rst high"; echo "sleep 50"
+        echo "i2c-wr f0 21 $s21"
+        echo "i2c-wr f0 20 12"           # PIXOE + AC-link
+        for reg in "2a 00 00" "18 08 08" "02 00 00"; do
+            echo "i2c-wr f0 26 $reg"; echo "i2c-wr f0 25 04"; echo "sleep 10"
+        done
+        echo "i2c-wr 54 07 88"; echo "i2c-wr 54 07 08"   # TR07 toggle: the encoder takes the timing
+        echo "i2c-rd f0 2 20"            # read back: 20 = 12, 21 = source
+    } > "$sc"
+    if [ "$DRY_RUN" = 1 ]; then r13_tool "$id" fw-script "$sc"; cat "$sc"; return 0; fi
+    r13_tool "$id" fw-script "$sc" > "$P_DIR/playout-$src.txt" 2>&1 || {
+        r13_log "FAIL: playout set-up script ($P_DIR/playout-$src.txt)"; return 1; }
+    r13_log "playout registers 20-21 read back: $(grep 'I2C f0:' "$P_DIR/playout-$src.txt" | tail -1)"
     if [ "$src" = host ]; then r13_log "player set up: fw-aplay-out sends the picture (RUN)"
     else r13_log "playout running: check both outputs (S-Video and composite) on a monitor if possible"; fi
 }
