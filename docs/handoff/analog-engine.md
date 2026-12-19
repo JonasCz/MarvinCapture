@@ -202,6 +202,86 @@ Self-test (ctest `anacheck_synth`): synthetic dumps with 3 LONG, 1 CLK, a one-fr
 packet (acap PAL / NTSC), 1 SLIP + 1 LONG + 1 CLK (araw): all counts exact, 1920 / 1601-1602 samples per
 frame, 312/313 / 262/263 lines per field, 281.2500 pairs per sample.
 
+### A/V offset: where the 0.5 ms comes from (2026-12-19, offline analysis)
+
+The measurement: Deluxe (aplay, 21 = 23) -> composite + audio -> 500 (acap), dump
+`build/hw-tests-round13-2026-12-19/r13/500-61702907/avsync.raw`. anacheck: offset +24 samples, spread 0,
+15 pairs. Re-analysed offline: the decoded WAV (anacheck `--wav`, index 0 = slot 0) and the line records
+(the record headers' first sample index and sample count, read through pin_fpkt by a scratch tool; not in the repo).
+
+**Result: +24 = 26.08 (both codecs' filter delay + the playout box's AC-link phase) - 0.5 (where a step
+lies between two samples) - 0.93 (where the capture's frame-start sample sits) - 0.65 (how the onset is
+defined).** The video path cancels to within 0.02 samples. The frame and field definitions add nothing:
+the line mapping was checked to the line. The one number that is not split is 26.08: it is the STAC9751
+DAC delay plus the EMP202 ADC delay plus phi_p (0-1 sample). So the codecs' digital filters make up
+25.1-26.1 samples (522-543 us) in total. No datasheet gives that figure for either chip. Unit: 1 sample
+= Ts = 20.833 us = 562.5 LLC = 256 BIT_CLK. Sources: [DS] datasheet, [HDL] our source, [M] measured
+in this dump, [G] guess.
+
+**Reference: t0** = the Deluxe's LLC edge at h = 0 of line 1 of the flash frame. `flash` goes high there
+(aplay_video.v:111-113) and the frame is white on all its content lines (aplay_video.v:275).
+
+**Audio side: the beep.**
+
+| term | samples | source |
+|---|---|---|
+| `flash` crosses to BIT_CLK (2 FFs, aplay_audio.v:55), and the beep starts in the next AC'97 frame: `sl`/`sr` = +-0x2000 at `fstart`, in slots 3/4 of the frame that starts there (aplay_audio.v:104-122). **No FIFO, no PREFILL:** the 2-line PREFILL latency applies to host audio only. Call the gap from t0 to that frame's SYNC phi_p | phi_p in (0.008, 1.008], **unknown per run** | [HDL] |
+| The step lies between samples n0-1 and n0: after linear-phase reconstruction its 50 % point is half a sample before n0 | -0.5 | [HDL] + theory |
+| STAC9751 DAC (the Deluxe has a STAC9751, not an EMP202: fpga-pinout-re.md) + cable + EMP202 ADC (500): latch, interpolator, analog, decimator. STAC9750/51 DS table 4: "Group Delay (48KHz sample rate)", max 1 ms (one figure for A/D and D/A). EMP202 DS 7: pass band 19.2 kHz, stop band 28.8 kHz, **no delay given**. Analog parts (output stage, coupling caps, AFILT anti-alias pole): < 0.1 sample | D: **unknown split** | [DS] bound only |
+
+**Capture side: the frame-start sample B** (the first sample of the line-0 record of an F = 0 field:
+pin_acap.c `is_frame_start` / `lead_align`; slot k = B + 1920 k; the flash = the slot whose mean luma
+jumps, pin_anaplay.c:390).
+
+| term | samples | source |
+|---|---|---|
+| aplay: EAV on the pixel bus 2.5 LLC after h = 0 (b1, ob, negedge pr: aplay_video.v:297-314) | +0.004 | [HDL] |
+| ADV7179 pipeline 48 clocks + 7 ns (tPD5/6) | +0.086 | [DS] |
+| SAA7113: analog 15-75 ns + 157 LLC ADCIN -> VPO, YDEL = 0 (table 79). No comb or delay line in the luma path for PAL; the PAL chroma delay line is a chroma-only average and moves no timing reference | +0.283 | [DS] |
+| Sync references: the ADV puts 0H 24 LLC after the input EAV, and the SAA puts its EAV 24 LLC before the delayed 0H, so the two cancel. Rest: **captured content sits 1.08 pixels early** (aplay's 45-pixel blocks at 449.5 / 539.5 / 584.5 measured at 448.42 / 538.41 / 583.42; frame-counter block centre -1.06 / -1.11), so the capture's EAV is 2.2 LLC late | +0.004 | [M] |
+| acap_llc: EAV detected at the XY byte, plus input registers (~4 LLC); then BND -> CDC FIFO -> acap_vprod S_HDR (record boundary for samples), epsilon ~0.3 us | +0.022 +-0.01 | [HDL] + [G] |
+| Video lines: **no whole-line term.** F changes at line 1 on both sides (aplay f_now; SAA7113 table 10 "position of the F-bit is constant"). Checked: aplay's counter rows (lif 32, 80, 112 = lines 55, 103, 135) start at record lines 54 / 102 / 134 exactly, and content starts at record line 22 (line 23). One line would be 3.07 samples | 0 | [M] |
+| A sample reaches the record producer 97 BIT_CLK after its frame's SYNC (ac97_cap.v:97-103: `smp_tog` after slot 4), plus 2-3 IFCLK (acap_vprod.v:97-98) | -0.381 | [HDL] |
+| u: the phase of the 500's AC'97 grid against its record boundaries. From the record sample counts of all 625 lines of a frame (each record's first sample = B + ceil((k x 1728 - u) / 562.5)): u = 513.0-517.4 LLC, the same in every frame | +0.916 +-0.004 | [M] |
+| **So B's AC'97 frame starts at t0 + 0.934 Ts** (+-0.03) | 0.934 | |
+
+**The measurement's own definition.** The beep's 50 % point in the capture is x50 = B + 24.65 (+-0.05).
+The first edge's samples are -203 then 2376, plateau ~2930. The 2nd and 3rd square edges cross zero
+at +20.64 / +44.66 from the first loud sample, i.e. exactly 21 / 45 DAC samples after the first edge
+(the tone counter was at ~3 at the flash, so the first half period has 21 samples). The step response
+is sharp: pre-ringing -7 %, overshoot +15 %, rise within one sample. The checker's onset is the last
+sample <= peak / 8 (pin_anaplay.c:421-427; level 3878 / 8 = 484), the sample before the edge:
+B + 24 = x50 - 0.65. All 15 beeps are identical to +-3 LSB.
+
+**The sum:** x50 - B = phi_p - 0.5 + D - 0.934 = 24.65, so **D + phi_p = 26.08 +-0.06**, and the
+codecs' combined delay D = 25.07-26.07 samples (522-543 us). A typical sigma-delta codec of this
+era has a linear-phase FIR group delay of ~10-18 / fs per direction [G], so a combined 25-26 / fs fits.
+The STAC's 1 ms bound is far from it.
+
+**Why the spread is 0, and what changes between runs.** All phases repeat exactly every flash
+(50 frames = 96000 samples = 2000 tone periods; both AC'97 clocks are locked to the video). phi_p and u
+are set by when each codec's AC-link started against the video, so they are random per run (codec
+restart, image load). Prediction: the reported offset is 24 +-1 between runs (23, 24 or 25), never
+more. A value outside 22-26 means this account is wrong.
+
+**Side finding:** the HDL sends the beep on L and R (aplay_audio.v:122), but L in this dump is flat
+(|L| <= 8 at the 99.9th percentile, apart from the spikes). That is the L conductor between the Deluxe's
+output and the 500's input, the known bad cable from this round if this is that cable; else check it.
+
+**What would pin the rest (proposal, not done).** The two splits that matter are DAC vs ADC (the
+capture delay is what an acap capture of a VCR needs corrected: audio late by D_adc, give or take a per-run grid phase under one sample) and
+phi_p. **One capture with the existing images, no scope or HDL:** Deluxe aplay 21 = 23, S-Video to
+the 500's video input (acap, S-Video). Composite out, 75-ohm terminated, to the 500's **audio L** input
+(1 Vpp, under the ~2.8 Vpp full scale). Audio R to the 500's R. On L, the PAL vertical interval shows
+as a step in the mean level at line 1's 0H: the broad pulses start there, and the equalising/broad
+pulse rate (31.25 kHz) is in the ADC's stop band. That step goes through the same EMP202 ADC as the
+beep. Average the ~750 frames, all in phase. Then:
+line 1's 0H leaves the ADV at t0 + 0.133 (0.004 + 24 LLC + 0.086), so D_adc = (L50 - B) + 0.934 -
+0.133 and R50 - L50 = phi_p - 0.5 + D_dac - 0.133 (L50 / R50 = 50 % points as sample positions).
+That gives D_adc and the playout box's own A/V offset, each to ~0.1-0.2 sample. Cheap additions that
+make each run exact: an aplay status register latching `bc` at the `flash` edge (phi_p to 1 BIT_CLK),
+and anacheck printing u from the record sample counts.
+
 ## 4. The araw decompressor (pin_rawdec) and the benchmark (anabench)
 
 **Separation.** Three layers, each with a plain interface: (1) **pin_rawdec**, the decompressor: acap

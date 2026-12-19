@@ -170,6 +170,21 @@ step_stop() {
     r13_check_all stop --eq sync_losses="${STOPS:-2}" --eq audio_jumps=0 --eq audio_fill=0 --eq packets_lost=0 || fail=1
 }
 
+# AC-link bit slips under VPO switching (acap-image.md section 16): the frame-counter field (mid-grey, the
+# worst case for VPO) with the 1 kHz tone (every slip a click), acap SECS s; the same with the capture box's
+# SAA7113 VPO off (--saa-reg 11=04: no video, the trigger gone); then bars + tone. Spikes per run from
+# anacheck (av_spikes; L / R in the A/V line). Expected per section 16: grey many, VPO off 0, bars 0.
+step_spikes() {
+    local s="${SECS:-120}" tag
+    r13_roles; r13_show; r13_check_buses acap; r13_check_disk acap $((s * 3))
+    r13_playout_setup grey-tone
+    r13_capture_all spikes-grey "$s" "$ACAP"
+    r13_capture_all spikes-vpooff "$s" "$ACAP" --saa-reg 11=04
+    r13_playout_config bars
+    r13_capture_all spikes-bars "$s" "$ACAP"
+    for tag in spikes-grey spikes-vpooff spikes-bars; do r13_check_all "$tag" --avsync || true; done
+}
+
 step_avsync() {
     local s="${SECS:-60}"
     r13_roles; r13_show; r13_check_buses acap; r13_check_disk acap "$s"
@@ -195,6 +210,7 @@ case "$STEP" in
     vcr) step_vcr ;;
     stop) step_stop ;;
     avsync) step_avsync ;;
+    spikes) step_spikes ;;
     all) step_devices; step_stable; step_avsync ;;
     *) sed -n '/^#   scripts/,/^set -u/p' "$0" | sed 's/^# \{0,1\}//' | grep -v '^set -u'; exit 2 ;;
 esac

@@ -45,7 +45,9 @@ rx_load() { r13_load "$RX" "$RXM" "$DV_IMG" "$D/$1-rx-load.txt" || r13_die "dv l
 dvout_bg() { local log="$1"; shift; r13_tool_log "$log" "$TX" fw-dv-out "$@" & DVOUT_PID=$!; }
 # a step that dies (r13_die) must not leave fw-dv-out holding the dvout box for the next step (round 13:
 # step 6 failed, its fw-dv-out --secs 60 still ran, steps 7 and 8 then could not open the 700)
-trap '[ -n "${DVOUT_PID:-}" ] && kill -INT "$DVOUT_PID" 2>/dev/null; wait 2>/dev/null' EXIT
+# (set -e applies inside the trap: a kill of an fw-dv-out that already ended made every such step exit 1;
+# the || true keeps the step's own exit status, round 13 Linux 2ab)
+trap '{ [ -n "${DVOUT_PID:-}" ] && kill -INT "$DVOUT_PID" 2>/dev/null; wait 2>/dev/null; } || true' EXIT
 # dvout_wait LOG TAG [nodata]: nodata = a serve-only step (no PLAY, no connection), where fw-dv-out's
 # "RESULT: NO DATA" (exit FDO_EXIT_NODATA) is the expected end (round 13: step 2 stopped there)
 dvout_wait() { local rc=0; wait "$DVOUT_PID" || rc=$?

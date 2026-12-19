@@ -65,6 +65,8 @@
 #   r13_playout_config SOURCE  the player's devices after any aplay image is loaded: SAA CE, VPO off,
 #                           ADV7179 for S-Video and composite at once (MR3 = 0x08), codec, source, PIXOE.
 #                           SOURCE bars | flash (counter + flash every 50 frames + beep) | ramp | host
+#                           | grey (21 = 33: counter + flash, mid-grey field, silence) | grey-tone (13: the same with the
+#                           1 kHz tone: every AC-link slip a click) | bars-silent (31) | ramp-silent (32)
 #                           (no test pattern: the host streams, fw-aplay-out)
 #   r13_load ID MODEL IMAGE LOG   power cycle (not the Deluxe), fw-fpga-load IMAGE (--dev-image when not a
 #                           shipped one: its .lint must pass); output to LOG; returns 1 on failure
@@ -424,7 +426,11 @@ r13_playout_load() {
 r13_playout_config() {
     local src="$1" id="$P_ID" s21 mr0 mr4 fsc sc reg
     [ -n "$id" ] || r13_die "no playout box (PLAYOUT=deluxe|700)"
-    case "$src" in bars) s21=11 ;; flash) s21=23 ;; ramp) s21=12 ;; host) s21=00 ;; *) r13_die "playout source bars | flash | ramp | host" ;; esac
+    # register 21 (aplay-image.md): b2:0 video (1 bars, 2 ramp, 3 counter + flash on mid-grey), b5:4 audio
+    # (1 tone, 2 beep in flash frames, 3 silence); the silent ones for the audio-spike checks (acap-image.md 16.3)
+    case "$src" in bars) s21=11 ;; flash) s21=23 ;; ramp) s21=12 ;; host) s21=00 ;;
+        grey) s21=33 ;; grey-tone) s21=13 ;; bars-silent) s21=31 ;; ramp-silent) s21=32 ;;
+        *) r13_die "playout source bars | flash | ramp | host | grey | grey-tone | bars-silent | ramp-silent" ;; esac
     if [ "$STD" = ntsc ]; then mr0=00; mr4=10; fsc="1e 7c f0 21"; else mr0=05; mr4=00; fsc="cb 8a 09 2a"; fi
     r13_log "== playout: $P_MODEL $id, aplay, source $src (21 = $s21), S-Video + composite, $STD"
     sc="$P_DIR/playout-$src.fwscript"
