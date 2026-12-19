@@ -27,6 +27,13 @@ Prerequisites (on top of those in `docs/building.md`):
 Output: `build\windows-<arch>\installer\MarvinCapture-<version>-windows-<arch>-setup.exe`
 (`<arch>` = `x86_64` or `arm64`, `<version>` from the top-level `VERSION` file).
 
+What it installs: `build\windows-<arch>\package`, a copy of `dist\` without the developer tools
+(`MarvinFpgaTool.exe`) and debug symbols: the GUI and its .NET / Windows App SDK runtime files,
+`MarvinCaptureCLI.exe`, `marvin-core.dll`, `libusb-1.0.dll`, `libwinpthread-1.dll`, the software
+decoder `marvindecode-x86-64-v{2,3}.dll` (when built), `firmware\` (our FPGA images dv, acap, araw,
+aplay, dvout; the FX2 firmware is inside `marvin-core.dll`), plus the driver tool and the installer
+scripts below. A release ships the GUI and the CLI only (owner, 2026-12-19).
+
 What the script downloads (once, SHA256-verified, cached under `build\windows-libwdi\work`):
 
 - libwdi v1.5.1 source tarball (GitHub) - built with MSBuild (`libwdi.sln`, x64 Release) into one
