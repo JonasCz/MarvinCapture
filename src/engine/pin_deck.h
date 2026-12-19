@@ -179,6 +179,18 @@ void pin_deck_async_start_query(pin_deck_async_t *a, pinnacle_1394_t *link, uint
 void pin_deck_async_start_bytes(pin_deck_async_t *a, pinnacle_1394_t *link, uint16_t node,
                                 const uint8_t *cmd, unsigned len, int retry_limit, double now_s);
 
+/* Failed TRANSPORT STATE polls, for the log: a failed poll keeps the last state shown, so a run of
+ * them must not pass without a trace, but a line per poll (1 Hz) would fill the log. */
+typedef struct {
+    int fails;                /* failed polls in a row so far */
+} pin_deck_pollfail_t;
+
+/* Is cmd (cmd_len bytes) the TRANSPORT STATE status query (01 20 d0 7f)? */
+int pin_deck_is_state_query(const uint8_t *cmd, unsigned cmd_len);
+/* One poll's outcome (failed: refused or not answered). Returns 1 when this failure starts a
+ * run (log it), -n when an answer ends a run of n failures (log the recovery with n), else 0. */
+int pin_deck_pollfail_note(pin_deck_pollfail_t *p, int failed);
+
 /* now_s: caller's monotonic clock (seconds), so this file needs no time.h
  * porting concerns of its own. */
 void pin_deck_async_start(pin_deck_async_t *a, pinnacle_1394_t *link, uint16_t node,

@@ -341,6 +341,7 @@ struct pin_session {
     pinnacle_1394_t link;
     pin_deck_async_t deck_async;
     double last_transport_poll_s;
+    pin_deck_pollfail_t state_pollfail; /* failed TRANSPORT STATE polls in a row (for the log) */
     int poll_tc_next;             /* the next 1 Hz poll asks TIME CODE instead of TRANSPORT STATE */
     int tc_after_wind;            /* one more TIME CODE poll after the tape stopped winding */
     int hdv_tc_live;              /* the HDV stream's GOP timecode has shown a non-zero value since

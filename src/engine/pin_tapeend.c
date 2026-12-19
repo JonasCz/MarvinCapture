@@ -25,6 +25,7 @@ void pin_tapeend_reset(pin_tapeend_t *t)
     memset(t, 0, sizeof(*t));
     t->cmd_t = -1;
     t->play_since = -1;
+    t->left_since = -1;
 }
 
 void pin_tapeend_command(pin_tapeend_t *t, double now)
@@ -51,11 +52,20 @@ int pin_tapeend_observe(pin_tapeend_t *t, double now, pin_deck_state_t deck, int
         }
         return 0;
     }
-    int left = deck == PIN_DECK_STOPPED || deck == PIN_DECK_REWINDING || deck == PIN_DECK_FAST_FORWARD ||
-               deck == PIN_DECK_NO_TAPE || (deck == PIN_DECK_PLAYING && not_forward);
-    if (left) {
+    /* pictures played forward arriving: whatever the last poll said, not the end */
+    int going = forward_units && !not_forward;
+    int left = !going && (deck == PIN_DECK_STOPPED || deck == PIN_DECK_REWINDING ||
+                          deck == PIN_DECK_FAST_FORWARD || deck == PIN_DECK_NO_TAPE ||
+                          (deck == PIN_DECK_PLAYING && not_forward));
+    if (!left) {
+        t->left_since = -1;
+        return 0;
+    }
+    if (t->left_since < 0)
+        t->left_since = now;
+    if (now - t->left_since >= PIN_TAPEEND_SETTLE_S) {
         t->ended = 1;
-        t->ended_t = now;
+        t->ended_t = t->left_since;
     }
     return t->ended;
 }

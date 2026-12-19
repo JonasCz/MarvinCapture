@@ -4189,6 +4189,21 @@ static void dv_tick(void *user)
                 s->raw_waiting = 0;
                 s->raw_done_seq = s->raw_seq;
             }
+            if (!s->probe_inflight && pin_deck_is_state_query(s->deck_async.cmd, s->deck_async.cmd_len)) {
+                /* a failed poll keeps the last state shown (a deck shown "stopped" while it plays,
+                 * 2026-12-18): say so, once per run of failures, and how many when it answers */
+                int r = pin_deck_pollfail_note(&s->state_pollfail, st == PIN_DECK_ASYNC_FAILED);
+                if (r > 0)
+                    pin_logf(PIN_LOG_WARN,
+                             "session: the deck %s the TRANSPORT STATE poll (%s); the deck state shown "
+                             "stays %s until it answers\n",
+                             s->deck_async.resp_len > 0 ? "refused" : "did not answer",
+                             pin_deck_answer_name(s->deck_async.resp, s->deck_async.resp_len),
+                             pin_deck_state_name(s->deck));
+                else if (r < 0)
+                    pin_logf(PIN_LOG_INFO, "session: the deck answers the TRANSPORT STATE poll again, "
+                             "after %d failed poll%s\n", -r, r == -1 ? "" : "s");
+            }
             if (s->deck_async.cmd[0] == 0x00 && s->retry_cmd_inflight) {
                 /* the retry's REW / PLAY / STOP: refused or not answered, it must know */
                 s->retry_cmd_inflight = 0;
@@ -4382,8 +4397,9 @@ static void dv_tick(void *user)
         pin_tapeend_observe(&s->tapeend, tn, s->deck, fwd, s->playdir.dropping);
     }
     int tape_end_stop = 0;
-    if (s->state == PIN_STATE_CAPTURING && s->capture_opts.start_deck && s->tapeend.ended &&
-        pin_session_now() - s->tapeend.ended_t >= PIN_TAPEEND_SETTLE_S) {
+    /* `ended` is set only once leaving PLAY lasted PIN_TAPEEND_SETTLE_S without forward play
+     * in between (a still-frame blip of damaged tape is not the end), so no wait of our own here */
+    if (s->state == PIN_STATE_CAPTURING && s->capture_opts.start_deck && s->tapeend.ended) {
         /* A section held at the end is re-read first: the retry sees the recording end (no
          * signal for 2 s) and winds back, which starts this over; it ends the capture when the
          * retry is idle again. */

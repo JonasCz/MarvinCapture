@@ -36,6 +36,19 @@ last retry PLAY at 14:39:53 until the user acted at 14:46:20).
 - Test in `tests/engine/test_pin_tapeend.c`: a not_forward blip of under 1 s while PLAYING, then
   forward play → not ended.
 
+**Done (2026-12-19, not yet tried on a camera):** `pin_tapeend_observe` now counts "left PLAY" only
+once it lasted `PIN_TAPEEND_SETTLE_S` (3 s) without a break (`left_since`); units played forward
+arriving (whatever the last poll said), PAUSED, or anything else that is not "left" start the wait
+over, and a transport command of ours still resets it. `ended` is set only then (`ended_t` = when it
+left) and latches as before, so `deck_left_play` / a script's `tape-end` also come 3 s after the
+deck left PLAY. `pin_session.c` no longer waits on its own after `ended_t` (nothing stale to wait
+on). Tests in `tests/engine/test_pin_tapeend.c`: the 40 ms blip of the log then forward play, two
+sub-second blips, a stray "stopped" poll while forward pictures arrive, a short stop then play, a
+pause breaking the wait, a command during the wait → not ended; rewind / stop / reverse search /
+still frame then no pictures lasting 3 s → ended. The optional "damaged frames are no still frame"
+variant was not done: `pin_playdir` sees only timecodes, it would need the frame's error counts
+passed in, and the settle time already covers the seen case.
+
 ## 2. Deck shows "Stopped" while the camera plays, after a retry's PLAY was not answered
 
 **Seen:** 2026-12-18, log `MarvinCapture-20261218-153953-3388.log`. Capturing and the picture was
@@ -76,3 +89,10 @@ That would explain one wrong value, not why it stays.
 - Log failed status polls (once per run of failures).
 - In the retry's recovery from an unanswered PLAY, wait until STOP has taken effect before sending
   PLAY, so the deck isn't caught halfway.
+
+**Done (2026-12-19), the logging only:** a failed TRANSPORT STATE poll (`01 20 d0 7f`, refused or not
+answered) is logged once per run of failures at WARN ("the deck refused / did not answer the
+TRANSPORT STATE poll (…); the deck state shown stays …"), and at INFO with the count when the deck
+answers again (`pin_deck_pollfail_note()`, `pin_deck_is_state_query()` in `pin_deck.c`, test in
+`tests/engine/test_pin_deck.c`). TIME CODE polls are left out (many camcorders refuse them when
+stopped). How the shown deck state is derived is unchanged; that waits for the AV/C trace.

@@ -333,10 +333,14 @@ from the stream loop's tick hook, about every 100 ms). Rules that matter:
   after it played forward with pictures arriving for 2 s, it reports stopped,
   rewinding, fast forward or no tape, or plays without the pictures going
   forward (its own reverse search), with no transport command of ours in the
-  3 s before (any command, `cmd[0] == 0x00`, starts it over). PAUSED is not an
+  3 s before (any command, `cmd[0] == 0x00`, starts it over). It counts only
+  once that lasted 3 s (`PIN_TAPEEND_SETTLE_S`) without a break: pictures played
+  forward arriving again, or PAUSED, start the wait over (a damaged stretch that
+  repeats one timecode looks like a still frame for a few dozen ms while the
+  camera plays on; 2026-12-19). PAUSED is not an
   end. The snapshot has it as `deck_left_play`; a script's `tape-end` waits for
   it, and an "Automatic rewind & capture" (start_deck) ends with
-  `PIN_STOP_END_OF_TAPE` 3 s after it, once the retry is idle (a held section at
+  `PIN_STOP_END_OF_TAPE` when it is set, once the retry is idle (a held section at
   the end is re-read first), without a deck Stop. A camcorder that keeps PLAY
   into blank tape never triggers it: the no-signal timeout covers that. Not yet
   tested on a camera.

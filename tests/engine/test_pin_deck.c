@@ -355,6 +355,24 @@ int main(void)
               "busy pause: nothing sent early");
     }
 
+    /* failed TRANSPORT STATE polls: logged once per run, the count when they recover */
+    {
+        const uint8_t st[4] = { 0x01, 0x20, 0xd0, 0x7f };
+        const uint8_t tc[8] = { 0x01, 0x20, 0x51, 0x71, 0xff, 0xff, 0xff, 0xff };
+        const uint8_t play[4] = { 0x00, 0x20, 0xc3, 0x75 };
+        CHECK(pin_deck_is_state_query(st, 4), "state query");
+        CHECK(!pin_deck_is_state_query(tc, 8), "timecode query is not");
+        CHECK(!pin_deck_is_state_query(play, 4), "PLAY is not");
+        pin_deck_pollfail_t pf = { 0 };
+        CHECK(pin_deck_pollfail_note(&pf, 0) == 0, "answered: nothing to log");
+        CHECK(pin_deck_pollfail_note(&pf, 1) == 1, "first failure: log");
+        CHECK(pin_deck_pollfail_note(&pf, 1) == 0, "second: quiet");
+        CHECK(pin_deck_pollfail_note(&pf, 1) == 0, "third: quiet");
+        CHECK(pin_deck_pollfail_note(&pf, 0) == -3, "recovered after 3");
+        CHECK(pin_deck_pollfail_note(&pf, 0) == 0, "answered again: quiet");
+        CHECK(pin_deck_pollfail_note(&pf, 1) == 1, "a new run: log again");
+    }
+
     if (g_failures == 0)
         printf("test_pin_deck: all passed\n");
     return g_failures ? 1 : 0;

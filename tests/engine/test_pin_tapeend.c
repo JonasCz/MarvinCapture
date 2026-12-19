@@ -39,54 +39,106 @@ static void play(pin_tapeend_t *t, double until)
         pin_tapeend_observe(t, now, now < 1 ? PIN_DECK_STOPPED : PIN_DECK_PLAYING, now >= 1, 0);
 }
 
+/* The same look every 0.1 s from `from` for `secs`; returns the last answer. */
+static int hold(pin_tapeend_t *t, double from, double secs, pin_deck_state_t deck, int fwd, int nf)
+{
+    int r = 0;
+    int n = (int)(secs * 10 + 0.5);
+    for (int i = 0; i <= n; i++)
+        r = pin_tapeend_observe(t, from + i / 10.0, deck, fwd, nf);
+    return r;
+}
+
 int main(void)
 {
     pin_tapeend_t t;
 
-    /* the camcorder rewinds by itself at the tape's end */
+    /* the camcorder rewinds by itself at the tape's end: counted once it lasted the settle time */
     play(&t, 60);
     CHECK(!t.ended, "playing: not ended");
-    CHECK(pin_tapeend_observe(&t, 60, PIN_DECK_REWINDING, 0, 0), "REW by itself: ended");
-    CHECK(t.ended_t == 60, "when it ended");
-    CHECK(pin_tapeend_observe(&t, 61, PIN_DECK_STOPPED, 0, 0), "stays ended");
+    CHECK(!pin_tapeend_observe(&t, 60, PIN_DECK_REWINDING, 0, 0), "REW by itself: not yet");
+    CHECK(!hold(&t, 60.1, PIN_TAPEEND_SETTLE_S - 0.3, PIN_DECK_REWINDING, 0, 0), "REW: still settling");
+    CHECK(hold(&t, 63.0, 0.2, PIN_DECK_REWINDING, 0, 0), "REW by itself for the settle time: ended");
+    CHECK(t.ended_t == 60, "when it ended (it left PLAY then)");
+    CHECK(pin_tapeend_observe(&t, 64, PIN_DECK_STOPPED, 0, 0), "stays ended");
+    CHECK(pin_tapeend_observe(&t, 65, PIN_DECK_PLAYING, 1, 0), "latched: stays ended");
 
     /* it stops at the tape's end */
     play(&t, 60);
-    CHECK(pin_tapeend_observe(&t, 60, PIN_DECK_STOPPED, 0, 0), "stopped by itself: ended");
+    CHECK(hold(&t, 60, PIN_TAPEEND_SETTLE_S, PIN_DECK_STOPPED, 0, 0), "stopped by itself: ended");
 
     /* the state poll still says PLAYING, but the pictures go back (reverse search) */
     play(&t, 60);
-    CHECK(pin_tapeend_observe(&t, 60, PIN_DECK_PLAYING, 1, 1), "pictures not forward: ended");
+    CHECK(hold(&t, 60, PIN_TAPEEND_SETTLE_S, PIN_DECK_PLAYING, 1, 1), "pictures not forward: ended");
+
+    /* still frame at the end, then no pictures at all (dropping stays set): ended */
+    play(&t, 60);
+    CHECK(!hold(&t, 60, 1.0, PIN_DECK_PLAYING, 1, 1), "still frame: not yet");
+    CHECK(hold(&t, 61.1, 2.0, PIN_DECK_PLAYING, 0, 1), "still frame then nothing: ended");
+
+    /* 2026-12-19 (NV-GS17): a damaged stretch repeats one timecode, pin_playdir calls it a still
+     * frame for 40 ms, then the camera plays on forward: not the end */
+    play(&t, 60);
+    CHECK(!pin_tapeend_observe(&t, 60.00, PIN_DECK_PLAYING, 0, 1), "blip: not yet");
+    CHECK(!pin_tapeend_observe(&t, 60.04, PIN_DECK_PLAYING, 1, 0), "forward again");
+    CHECK(!hold(&t, 60.1, 10, PIN_DECK_PLAYING, 1, 0), "blip then forward play: not ended");
+    CHECK(!t.ended, "blip: no latch left behind");
+
+    /* a blip of under 1 s, twice, with play between: each starts the wait over */
+    play(&t, 60);
+    CHECK(!hold(&t, 60, 0.9, PIN_DECK_PLAYING, 1, 1), "blip 1");
+    CHECK(!hold(&t, 61, 0.5, PIN_DECK_PLAYING, 1, 0), "play");
+    CHECK(!hold(&t, 61.6, 0.9, PIN_DECK_PLAYING, 1, 1), "blip 2");
+    CHECK(!hold(&t, 62.6, 5, PIN_DECK_PLAYING, 1, 0), "two short blips: not ended");
+
+    /* a stray "stopped" poll answer while pictures play forward: not the end */
+    play(&t, 60);
+    CHECK(!hold(&t, 60, 5, PIN_DECK_STOPPED, 1, 0), "stopped poll, forward pictures: not ended");
+
+    /* a short stopped poll, then playing again: not the end */
+    play(&t, 60);
+    CHECK(!hold(&t, 60, 1.0, PIN_DECK_STOPPED, 0, 0), "short stop");
+    CHECK(!hold(&t, 61.1, 5, PIN_DECK_PLAYING, 1, 0), "short stop then play: not ended");
 
     /* paused on the camera: not the end */
     play(&t, 60);
-    CHECK(!pin_tapeend_observe(&t, 60, PIN_DECK_PAUSED, 0, 0), "paused: not ended");
+    CHECK(!hold(&t, 60, 10, PIN_DECK_PAUSED, 0, 0), "paused: not ended");
+    /* a pause breaks a "left PLAY" wait */
+    play(&t, 60);
+    CHECK(!hold(&t, 60, 2, PIN_DECK_STOPPED, 0, 0), "stopped 2 s");
+    CHECK(!pin_tapeend_observe(&t, 62.1, PIN_DECK_PAUSED, 0, 0), "paused");
+    CHECK(!hold(&t, 62.2, 2, PIN_DECK_STOPPED, 0, 0), "stopped again: the wait starts over");
 
     /* "stopped" while PLAY is still threading: not the end */
     pin_tapeend_reset(&t);
     pin_tapeend_command(&t, 0);
     CHECK(!pin_tapeend_observe(&t, 0.5, PIN_DECK_STOPPED, 0, 0), "threading: stopped is no end");
     CHECK(!pin_tapeend_observe(&t, 3.5, PIN_DECK_PLAYING, 1, 0), "playing");
-    CHECK(!pin_tapeend_observe(&t, 4.0, PIN_DECK_STOPPED, 0, 0), "too short a play: no end");
+    CHECK(!hold(&t, 4.0, 5, PIN_DECK_STOPPED, 0, 0), "too short a play: no end");
 
     /* playing into blank tape (no units): a stop then is not counted either */
     pin_tapeend_reset(&t);
     pin_tapeend_command(&t, 0);
     for (double now = 3; now < 20; now += 0.5)
         pin_tapeend_observe(&t, now, PIN_DECK_PLAYING, 0, 0);
-    CHECK(!pin_tapeend_observe(&t, 20, PIN_DECK_STOPPED, 0, 0), "no units played: no end");
+    CHECK(!hold(&t, 20, 5, PIN_DECK_STOPPED, 0, 0), "no units played: no end");
 
     /* our own command (a retry winding back, --stop) starts over */
     play(&t, 60);
     pin_tapeend_command(&t, 60);
-    CHECK(!pin_tapeend_observe(&t, 61, PIN_DECK_REWINDING, 0, 0), "our REW: no end");
-    CHECK(!pin_tapeend_observe(&t, 70, PIN_DECK_REWINDING, 0, 0), "our REW later: no end");
+    CHECK(!hold(&t, 61, 9, PIN_DECK_REWINDING, 0, 0), "our REW: no end");
 
     /* nothing sent at all (a capture of a tape started on the camera): the same rules */
     pin_tapeend_reset(&t);
     for (double now = 0; now < 10; now += 0.5)
         pin_tapeend_observe(&t, now, PIN_DECK_PLAYING, 1, 0);
-    CHECK(pin_tapeend_observe(&t, 10, PIN_DECK_REWINDING, 0, 0), "no command sent: REW ends it");
+    CHECK(hold(&t, 10, PIN_TAPEEND_SETTLE_S, PIN_DECK_REWINDING, 0, 0), "no command sent: REW ends it");
+
+    /* a command while it waits to count the end: starts over */
+    play(&t, 60);
+    CHECK(!hold(&t, 60, 2, PIN_DECK_STOPPED, 0, 0), "stopped 2 s");
+    pin_tapeend_command(&t, 62);
+    CHECK(!hold(&t, 62, 5, PIN_DECK_STOPPED, 0, 0), "our command: no end");
 
     if (g_failures) {
         printf("%d failure(s)\n", g_failures);

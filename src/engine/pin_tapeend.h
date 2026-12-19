@@ -29,21 +29,29 @@
  * PAUSED is not an end: a pause is resumed. Each transport command this program sends starts
  * over (the retry's own winding, a script's --stop, the GUI's buttons).
  *
+ * That must last PIN_TAPEEND_SETTLE_S without a break before it counts: units played forward
+ * arriving again (or PAUSED, or anything that is not "left") start the wait over. A damaged
+ * stretch of tape can repeat one timecode often enough to look like a still frame for a few
+ * dozen ms (2026-12-19, NV-GS17: 40 ms) while the camera plays on; a real end (still frame,
+ * stop, rewind) stays that way for seconds. Once counted, `ended` latches (until a command).
+ *
  * Pure, no I/O; test: tests/engine/test_pin_tapeend.c. */
 #ifndef PIN_TAPEEND_H
 #define PIN_TAPEEND_H
 
 #include "../api/pin_api.h"
 
-#define PIN_TAPEEND_SETTLE_S 3.0   /* after a command: its answer and the threading */
+#define PIN_TAPEEND_SETTLE_S 3.0   /* after a command: its answer and the threading; and how
+                                      long "left PLAY" must last before it is the end */
 #define PIN_TAPEEND_PLAY_S 2.0     /* playing forward this long before a stop counts */
 
 typedef struct {
     double cmd_t;           /* when the last transport command was sent (-1 none) */
     double play_since;      /* playing forward with units arriving since (-1 not) */
     int play_seen;          /* played forward for PIN_TAPEEND_PLAY_S since the command */
-    int ended;              /* the deck left PLAY by itself */
-    double ended_t;
+    double left_since;      /* seen leaving PLAY without a break since (-1 not) */
+    int ended;              /* the deck left PLAY by itself, for PIN_TAPEEND_SETTLE_S */
+    double ended_t;         /* when it left (the start of that wait) */
 } pin_tapeend_t;
 
 void pin_tapeend_reset(pin_tapeend_t *t);

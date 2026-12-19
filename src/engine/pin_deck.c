@@ -380,6 +380,20 @@ void pin_deck_async_start_bytes(pin_deck_async_t *a, pinnacle_1394_t *link, uint
     a->status = node && len ? PIN_DECK_ASYNC_RUNNING : PIN_DECK_ASYNC_FAILED;
 }
 
+int pin_deck_is_state_query(const uint8_t *cmd, unsigned cmd_len)
+{
+    return cmd && cmd_len == sizeof(CMD_STATE) && memcmp(cmd, CMD_STATE, sizeof(CMD_STATE)) == 0;
+}
+
+int pin_deck_pollfail_note(pin_deck_pollfail_t *p, int failed)
+{
+    if (failed)
+        return ++p->fails == 1 ? 1 : 0;
+    int n = p->fails;
+    p->fails = 0;
+    return n > 0 ? -n : 0;
+}
+
 void pin_deck_async_start_query(pin_deck_async_t *a, pinnacle_1394_t *link, uint16_t node,
                                  pin_deck_query_t q, double now_s)
 {
