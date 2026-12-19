@@ -27,7 +27,7 @@ corrected map.
   while FD drives). SLWR is active-high and pulses only while streams are enabled.
 - FIFOADR is 00 or 10. It changes one IFCLK after the last SLWR of a packet (FX2 hold time tFAH) and
   at least 5 IFCLK before the next SLWR (setup tSFA); the simulation model checks both.
-- All outputs drive at the default 24 mA, as rawcap. `CURRENT_STRENGTH_NEW "MINIMUM CURRENT"` (4 mA)
+- Drive: FD and strobes 24 mA (slow slew), SDA 4 mA slow: the per-image table `scripts/re/drive-table.txt`, lint `--drive pinmon` (crosstalk-audit.md section 8). Phase 0 finding behind the 24 mA on FD / FIFO: `CURRENT_STRENGTH_NEW "MINIMUM CURRENT"` (4 mA)
   broke the FX2 side on the 500 and the 700: on FD (crc 3d43bf74) the FX2 read every byte as 0x00
   while SLWR and the flags worked; with only FD at 24 mA (crc a74165db) EP2 worked (10.45 MB/s, 205,952
   packets, 0 CRC errors) but every EP6 packet vanished, consistent with FIFOADR not reaching its levels.
@@ -65,8 +65,8 @@ fit the corrected map above. Register 2c (FIFOADR override) stays in the design 
 the fit report's pin table); only on PASS it writes `out/<image>.rbf.lint`:
 
 ```
-python3 scripts/re/lint_rbf.py fpga/pinmon/out/pinmon.rbf --allow 1,2,3,4,5,6,7,144,127,128,130,131,132,133 --od 143
-python3 scripts/re/lint_rbf.py fpga/pinmon/out/pinmon_pu.rbf --allow 1,2,3,4,5,6,7,144,127,128,130,131,132,133 --od 143 \
+python3 scripts/re/lint_rbf.py fpga/pinmon/out/pinmon.rbf --allow 1,2,3,4,5,6,7,144,127,128,130,131,132,133 --od 143 --drive pinmon
+python3 scripts/re/lint_rbf.py fpga/pinmon/out/pinmon_pu.rbf --allow 1,2,3,4,5,6,7,144,127,128,130,131,132,133 --od 143 --drive pinmon \
     --pullup 67,68,69,70,71,72,73,74,75,76,77,78,79,82,83,84,85,91,94,96,97,98,99,100,103,104,105,106,107,108,110,111,112,113,114,119,120,121,122,123,125,126
 ```
 
@@ -107,7 +107,7 @@ Quartus II 11.0, EP1C3T144C8, seed 9:
 | M4K | 13 / 13: trace 8 (2 x 512 x 36), snapshot pages 1, edge counters 1, monitor FIFO 1, test FIFO 2 |
 | Global clocks | 4: IFCLK, LLC, BIT_CLK, PCI clock |
 
-Timing (TimeQuest, slow model, all outputs at 24 mA): setup slack IFCLK 6.98 ns, LLC 33.6, PCI clock
+Timing (TimeQuest, slow model, drive table of 2026-12-19 not re-timed here): setup slack IFCLK 6.98 ns, LLC 33.6, PCI clock
 30.8, BIT_CLK 80.0 ns; hold slack >= 0.86 ns everywhere. The clock domains meet
 only through synchronisers (set_clock_groups -asynchronous). The monitored pads are asynchronous inputs
 (not constrained); FLAGA-C have the FX2 input delays, FD/SLWR/FIFOADR the FX2 output delays

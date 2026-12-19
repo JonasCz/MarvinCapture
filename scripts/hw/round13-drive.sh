@@ -2,147 +2,166 @@
 # Round 13, package A: the per-bus drive + slew table (docs/handoff/crosstalk-audit.md section 8) on
 # hardware. Every image is built and linted (fpga/*/build.sh, `DRIVE=<variant>` for the A/B images);
 # the A/B images are not in the manifest, so they load with --dev-image (their .lint must pass).
-# Our full firmware must run on each box first (`MarvinFpgaTool fw-load --full --yes`).
+# Our full firmware is loaded on each box by the library when it does not run yet.
 #
-#   scripts/hw/round13-drive.sh [-d ID] lines [SECS] [ROUNDS]     LONG lines vs FD drive (500, stable source;
-#                                                                  DIAG=1: the acap_diag* builds of the same A/B)
-#   scripts/hw/round13-drive.sh [-d ID] sda [N]                    I2C with SDA 4 mA slow vs 24 mA fast
-#   scripts/hw/round13-drive.sh -p ID -c ID aplay [SECS] [STARTS]  aplay VPO 4 mA slow vs 24 mA fast
-#   scripts/hw/round13-drive.sh [-d ID] dv [SECS] [ROUNDS]         dv PCI 24 mA vs 16 mA (DV source on FireWire)
+# Usage: round13-drive.sh [--dry-run] [--conf FILE] [--out DIR] TEST [ARGS]
+#   lines [SECS] [ROUNDS]     LONG lines vs FD drive on every capture box at once (stable source;
+#                             DIAG=1: the acap_diag* builds of the same A/B)          default 300 s x 6
+#   sda [N]                   I2C with SDA 4 mA slow vs 24 mA fast, per capture box      default 2000 loops
+#   aplay [SECS] [STARTS]     aplay VPO 4 mA slow vs 24 mA fast: the playout box sends, every capture
+#                             box records it (composite or S-Video as its input says)  default 60 s x 10
+#   dv [SECS] [ROUNDS]        dv PCI 24 mA vs 16 mA: DV_RX runs dv, DV_TX sends DV over FireWire   60 s x 3
 #
-# Raw output goes to build/hw-tests-round13-drive/ (one file per run); the summary lines are printed.
+# Boxes (scripts/hw/round13-lib.sh, same variables as round13-longline.sh / round13-analog.sh):
+#   PLAYOUT="deluxe"                       the box sending video (aplay image); none = your own source
+#   CAPTURE="500:svideo 510:composite"     model[@SELECTOR]:INPUT ...; SELECTOR = USB id (usb:BUS-PORT...)
+#                                          or the label serial; needed when a model occurs twice
+#   DV_RX="500" DV_TX="deluxe"             the dv test's two boxes, FireWire cable between them;
+#                                          DV_TX=none = a camera / deck of yours; DV_TX_CMD = shell command
+#                                          that starts the sender for each run (background), else start it by hand
+#   STD, OUT, TOOL, CLI, ANACHECK, R13_CONF, R13_FORCE_BUS: see the library header.
+# lines: the playout box (PLAYOUT) shows aplay's bars on S-Video and composite at once; PLAYOUT=none and
+#   the source is yours. sda: only the capture boxes are used (one at a time), no source needed.
+#
+# Output goes to OUT/MODEL-SERIAL/ per box (one file per run) and a summary to OUT/summary.txt.
 # Pass criteria are printed per test (and in crosstalk-audit.md 8.5). Nothing writes an EEPROM; the I2C
-# writes go to the SAA7113 brightness register only (read first, restored at the end).
+# writes go to the SAA7113 register 0a (brightness) only (read first, restored at the end).
 set -u
-TOOL="${MARVIN_FPGA_TOOL:-build/macos-arm64/dist/MarvinFpgaTool}"
-OUT="${OUT:-build/hw-tests-round13-drive}"
-ID=""; PID=""; CID=""
-while [ $# -gt 0 ]; do
-  case "$1" in
-    -d) ID="-d $2"; shift 2 ;;
-    -p) PID="-d $2"; shift 2 ;;
-    -c) CID="-d $2"; shift 2 ;;
-    *) break ;;
-  esac
-done
+. "$(dirname "$0")/round13-lib.sh"
+r13_init "$@"
+set -- ${R13_ARGS[@]+"${R13_ARGS[@]}"}
 test="${1:-}"; shift || true
-mkdir -p "$OUT"
-run() { "$TOOL" $ID "$@"; }
 ts() { date +%H%M%S; }
-
-# load DEV IMG: DEV is "" or "-d ID" (unquoted on purpose); power cycle (a clean FPGA, the IFCLK of the
-# image), then fw-fpga-load; unlisted A/B images with --dev-image. bash 3.2 (macOS) compatible.
-load() {
-  local dev=$1 img=$2 dv=""
-  case "$(basename "$img" .rbf)" in
-    acap|acap30|araw|araw30|acap_pll|araw_pll|aplay|aplay30|dv|pinmon|pinmon_pu|pciprobe) ;;   # the manifest's
-                                     # list today; if the lead adds acap_diag*, --dev-image is still accepted
-    *) dv=--dev-image ;;
-  esac
-  "$TOOL" $dev fw-power cycle >/dev/null || { echo "fw-power cycle failed"; return 1; }
-  "$TOOL" $dev fw-fpga-load "$img" $dv > "$OUT/load-$(basename "$img" .rbf)-$(ts).txt" 2>&1 \
-    || { echo "load $img failed (see $OUT)"; return 1; }
-}
+ACAP="$R13_HERE/fpga/acap/out"
+APL="$R13_HERE/fpga/aplay/out"
+DVI="$R13_HERE/fpga/dv/out"
 
 case "$test" in
 lines)
   # Handoff 2026-12-18 section 3.2: a LONG line = an extra byte clocked in from a stray LLC edge. Same
-  # stable source for all images (the Deluxe's analog out playing a loop, or a DVD player), codec running.
-  # Interleaved rounds (A B C D A B C D ...) so a source drift hits every image alike.
+  # stable source for all images, codec running. Interleaved rounds (A B C D A B C D ...) so a source
+  # drift hits every image alike. All capture boxes record at once (own USB bus each: library check).
   SECS="${1:-300}"; ROUNDS="${2:-6}"
-  # DIAG=1: the diagnostics builds instead (package B's step detector counts stray LLC edges directly;
-  # read them with B's round-13 procedure / fw-acap-capture's diag output in the same raw files)
+  R13_DUMP="${R13_DUMP:-0}"   # the counts come from the tool's own summary
   if [ "${DIAG:-0}" = 1 ]; then
-    IMGS=(fpga/acap/out/acap_diag.rbf fpga/acap/out/acap_diag_fdslow.rbf fpga/acap/out/acap_diag_fd16.rbf fpga/acap/out/acap_diag30.rbf)
+    # package B's step detector counts stray LLC edges directly (read them in the same per-run logs)
+    IMGS=("$ACAP/acap_diag.rbf" "$ACAP/acap_diag_fdslow.rbf" "$ACAP/acap_diag_fd16.rbf" "$ACAP/acap_diag30.rbf")
   else
-    IMGS=(fpga/acap/out/acap.rbf fpga/acap/out/acap_fdslow.rbf fpga/acap/out/acap_fd16.rbf fpga/acap/out/acap30.rbf)
+    IMGS=("$ACAP/acap.rbf" "$ACAP/acap_fdslow.rbf" "$ACAP/acap_fd16.rbf" "$ACAP/acap30.rbf")
   fi
-  LONG=(); SHORT=(); RUNS=(); BAD=()
+  r13_roles; r13_show; r13_check_buses acap; r13_check_disk acap $((SECS * ROUNDS * ${#IMGS[@]}))
+  [ -n "$P_ID" ] && r13_playout_setup bars
+  res="$OUT/lines-results.txt"; : > "$res"
   for r in $(seq 1 "$ROUNDS"); do
-    for k in "${!IMGS[@]}"; do
-      img=${IMGS[$k]}; n=$(basename "$img" .rbf); f="$OUT/lines-$n-r$r-$(ts).txt"
-      load "$ID" "$img" || exit 1
-      run fw-acap-capture --input composite --secs "$SECS" > "$f" 2>&1
-      rc=$?
-      l=$(grep -o "lines with video): SHORT [0-9]*, LONG [0-9]*" "$f" | head -1)
-      s=$(echo "$l" | sed -n 's/.*SHORT \([0-9]*\).*/\1/p'); lg=$(echo "$l" | sed -n 's/.*LONG \([0-9]*\).*/\1/p')
-      LONG[$k]=$(( ${LONG[$k]:-0} + ${lg:-0} )); SHORT[$k]=$(( ${SHORT[$k]:-0} + ${s:-0} ))
-      RUNS[$k]=$(( ${RUNS[$k]:-0} + 1 )); [ $rc -eq 0 ] || BAD[$k]=$(( ${BAD[$k]:-0} + 1 ))
-      echo "round $r $n: rc $rc, SHORT ${s:-?}, LONG ${lg:-?} ($f)"
+    for img in "${IMGS[@]}"; do
+      n=$(basename "$img" .rbf)
+      r13_capture_all "lines-$n-r$r" "$SECS" "$img" || exit 1
+      [ "$DRY_RUN" = 1 ] && continue
+      for ((i = 0; i < NCAP; i++)); do
+        f="${CAP_DIR[$i]}/lines-$n-r$r.log"
+        l=$(grep -o "lines with video): SHORT [0-9]*, LONG [0-9]*" "$f" 2>/dev/null | head -1)
+        s=$(echo "$l" | sed -n 's/.*SHORT \([0-9]*\).*/\1/p'); lg=$(echo "$l" | sed -n 's/.*LONG \([0-9]*\).*/\1/p')
+        ok=0; grep -q '^RESULT: OK' "$f" 2>/dev/null && ok=1
+        echo "${CAP_KEY[$i]} $n ${lg:-0} ${s:-0} $ok" >> "$res"
+        r13_log "round $r ${CAP_KEY[$i]} $n: SHORT ${s:-?}, LONG ${lg:-?}, result ok=$ok ($f)"
+      done
     done
   done
-  echo "== LONG lines per hour (SECS $SECS x ROUNDS $ROUNDS per image)"
-  for k in "${!IMGS[@]}"; do
-    n=$(basename "${IMGS[$k]}" .rbf)
-    awk -v n="$n" -v l="${LONG[$k]:-0}" -v s="${SHORT[$k]:-0}" -v r="${RUNS[$k]:-0}" -v b="${BAD[$k]:-0}" -v t="$SECS" \
-      'BEGIN { h = r * t / 3600; printf "%-12s LONG %d (%.1f / h), SHORT %d, runs %d, runs not OK %d\n", n, l, h ? l / h : 0, s, r, b }'
-  done
+  if [ "$DRY_RUN" != 1 ]; then
+    r13_summary "== LONG lines per hour (SECS $SECS x ROUNDS $ROUNDS per image and box)"
+    awk -v t="$SECS" '{ k = $1 " " $2; L[k] += $3; S[k] += $4; R[k]++; if (!$5) B[k]++ }
+      END { for (k in R) { h = R[k] * t / 3600; printf "%-28s LONG %d (%.1f / h), SHORT %d, runs %d, runs not OK %d\n", k, L[k], h ? L[k] / h : 0, S[k], R[k], B[k] } }' \
+      "$res" | sort | while read -r line; do r13_summary "$line"; done
+  fi
   echo "Pass: every run RESULT OK (no loss, no malformed record); acap (default) 0 LONG per hour is the goal."
   echo "An FD variant replaces the default only if its LONG rate is clearly lower AND it streams clean."
   echo "acap30 vs acap separates the 48 MHz IFCLK (handoff 3.2 (b)) from the FD drive."
   ;;
 sda)
-  # crosstalk-audit 6.3: SDA 143 at 4 mA slow (new default) vs 24 mA fast (the old setting, acap_sda24).
+  # crosstalk-audit 6.3: SDA 143 at 4 mA slow (new default) vs 24 mA fast (the old setting, acap_sda24),
+  # per capture box, one box at a time (the I2C loop is the load).
   N="${1:-2000}"
-  for img in fpga/acap/out/acap.rbf fpga/acap/out/acap_sda24.rbf; do
-    n=$(basename "$img" .rbf); load "$ID" "$img" || exit 1
-    orig=$(run fw-i2c-rd 4a 1 0a 2>/dev/null | grep -oE '\b[0-9a-f]{2}\b' | tail -1)
-    [ -n "$orig" ] || { echo "$n: cannot read SAA7113 0a"; exit 1; }
-    err=0; mis=0; adv=0
-    for i in $(seq 1 "$N"); do
-      v=$(printf '%02x' $(( (i * 37) & 255 )))
-      run fw-i2c-wr 4a 0a "$v" >/dev/null 2>&1 || err=$((err+1))
-      got=$(run fw-i2c-rd 4a 1 0a 2>/dev/null | grep -oE '\b[0-9a-f]{2}\b' | tail -1)
-      [ "$got" = "$v" ] || mis=$((mis+1))
-      run fw-i2c-rd 54 1 00 >/dev/null 2>&1 || adv=$((adv+1))   # ADV7179 (counted apart: a box without one NAKs)
-      run fw-i2c-rd f0 8 00 --alt 3 --pa3-low >/dev/null 2>&1 || err=$((err+1))   # FPGA common registers
+  [ "$DRY_RUN" = 1 ] && N=1
+  r13_roles; r13_show
+  for ((b = 0; b < NCAP; b++)); do
+    id="${CAP_ID[$b]}"
+    for img in "$ACAP/acap.rbf" "$ACAP/acap_sda24.rbf"; do
+      n=$(basename "$img" .rbf)
+      r13_load "$id" "${CAP_MODEL[$b]}" "$img" "${CAP_DIR[$b]}/sda-$n-load.txt" || exit 1
+      orig=$(r13_tool_out "$id" fw-i2c-rd 4a 1 0a | grep -oE '\b[0-9a-f]{2}\b' | tail -1)
+      if [ "$DRY_RUN" != 1 ] && [ -z "$orig" ]; then echo "${CAP_KEY[$b]} $n: cannot read SAA7113 0a"; exit 1; fi
+      err=0; mis=0; adv=0
+      for i in $(seq 1 "$N"); do
+        v=$(printf '%02x' $(( (i * 37) & 255 )))
+        r13_tool_out "$id" fw-i2c-wr 4a 0a "$v" >/dev/null 2>&1 || err=$((err+1))
+        got=$(r13_tool_out "$id" fw-i2c-rd 4a 1 0a 2>/dev/null | grep -oE '\b[0-9a-f]{2}\b' | tail -1)
+        [ "$DRY_RUN" = 1 ] || [ "$got" = "$v" ] || mis=$((mis+1))
+        r13_tool_out "$id" fw-i2c-rd 54 1 00 >/dev/null 2>&1 || adv=$((adv+1))   # ADV7179 (counted apart: a box without one NAKs)
+        r13_tool_out "$id" fw-i2c-rd f0 8 00 --alt 3 --pa3-low >/dev/null 2>&1 || err=$((err+1))   # FPGA common registers
+      done
+      r13_tool_out "$id" fw-i2c-wr 4a 0a "${orig:-00}" >/dev/null 2>&1
+      r13_summary "${CAP_KEY[$b]} $n: $N loops, I2C errors $err, read-back mismatches $mis, ADV7179 read failures $adv (SAA7113 0a restored to ${orig:-?})"
     done
-    run fw-i2c-wr 4a 0a "$orig" >/dev/null 2>&1
-    echo "$n: $N loops, I2C errors $err, read-back mismatches $mis, ADV7179 read failures $adv (SAA7113 0a restored to $orig)"
   done
-  echo "Pass: 0 errors and 0 mismatches with acap (SDA 4 mA slow). acap_sda24 is the reference."
+  echo "Pass: 0 errors and 0 mismatches with acap (SDA 4 mA slow), on every box. acap_sda24 is the reference."
   ;;
 aplay)
   # crosstalk-audit 6.1: VPO 47-53,55 at 4 mA slow (aplay, new default) vs 24 mA fast (aplay_vpo24).
-  # Player box (-p, 700 or Deluxe) composite out -> capture box (-c, the 500) composite in.
-  [ -n "$PID" ] && [ -n "$CID" ] || { echo "aplay needs -p PLAYER_ID -c CAPTURE_ID"; exit 2; }
-  SECS="${1:-60}"; STARTS="${2:-10}"
-  load "$CID" fpga/acap/out/acap.rbf || exit 1
-  for img in fpga/aplay/out/aplay.rbf fpga/aplay/out/aplay_vpo24.rbf; do
-    n=$(basename "$img" .rbf); load "$PID" "$img" || exit 1
-    f="$OUT/aplay-$n-$(ts)"
-    "$TOOL" $PID fw-aplay-out --fill lines --ctrl 12 --secs "$SECS" --alt 2 --pa3-low > "$f-play.txt" 2>&1 &
+  # Playout box (PLAYOUT: 700 or Deluxe) video out -> every capture box's input (CAPTURE).
+  SECS="${1:-60}"; STARTS="${2:-10}"; LEAD="${PLAYER_LEAD:-40}"   # LEAD: the player runs this much longer
+  R13_DUMP="${R13_DUMP:-0}"                                       # (the capture boxes load acap first)
+  r13_roles; r13_show; r13_check_buses acap
+  [ -n "$P_ID" ] || { echo "aplay needs a playout box (PLAYOUT=deluxe|700)"; exit 2; }
+  for img in "$APL/aplay.rbf" "$APL/aplay_vpo24.rbf"; do
+    n=$(basename "$img" .rbf); f="$P_DIR/aplay-$n-$(ts)"
+    r13_load "$P_ID" "$P_MODEL" "$img" "$f-load.txt" || exit 1
+    r13_tool_log "$f-play.txt" "$P_ID" fw-aplay-out --fill lines --ctrl 12 --secs $((SECS + LEAD)) --alt 2 --pa3-low &
     pp=$!; sleep 3
-    "$TOOL" $CID fw-acap-capture --input composite --secs $((SECS - 8)) > "$f-cap.txt" 2>&1
-    wait $pp; prc=$?
-    echo "$n: player rc $prc ($(grep -m1 RESULT "$f-play.txt")), capture: $(grep -m1 -o 'lines with video): SHORT [0-9]*, LONG [0-9]*' "$f-cap.txt") $(grep -m1 RESULT "$f-cap.txt")"
+    r13_capture_all "aplay-$n" "$SECS" "$ACAP/acap.rbf" || { wait $pp; exit 1; }
+    prc=0; wait $pp || prc=$?
+    r13_summary "$n: player ($P_KEY) rc $prc ($( [ "$DRY_RUN" = 1 ] || grep -m1 RESULT "$f-play.txt" ))"
+    if [ "$DRY_RUN" != 1 ]; then
+      for ((i = 0; i < NCAP; i++)); do
+        r13_summary "$n: capture ${CAP_KEY[$i]} ${CAP_INPUT[$i]}: $(grep -m1 -o 'lines with video): SHORT [0-9]*, LONG [0-9]*' "${CAP_DIR[$i]}/aplay-$n.log") $(grep -m1 RESULT "${CAP_DIR[$i]}/aplay-$n.log")"
+      done
+    fi
     ok=0
     for s in $(seq 1 "$STARTS"); do      # codec starts: each run starts the AC-link and the codec again
-      "$TOOL" $PID fw-aplay-out --fill lines --ctrl 12 --secs 5 --alt 2 --pa3-low > "$f-start$s.txt" 2>&1 && ok=$((ok+1))
+      r13_tool_log "$f-start$s.txt" "$P_ID" fw-aplay-out --fill lines --ctrl 12 --secs 5 --alt 2 --pa3-low && ok=$((ok+1))
     done
-    echo "$n: $ok of $STARTS short runs RESULT OK"
+    r13_summary "$n: $ok of $STARTS short runs RESULT OK"
   done
-  echo "Pass: aplay (4 mA slow) RESULT OK on the player, 0 SHORT / LONG on the capture box, picture as sent"
-  echo "(check $OUT/*-cap.txt and a saved frame by eye: no horizontal tears), all codec starts OK; no worse than"
+  echo "Pass: aplay (4 mA slow) RESULT OK on the player, 0 SHORT / LONG on every capture box, picture as sent"
+  echo "(check OUT/*/aplay-*.log and a saved frame by eye: no horizontal tears), all codec starts OK; no worse than"
   echo "aplay_vpo24. Run on every model as the player (700, Deluxe; the 500 too if it is the player)."
   ;;
 dv)
   # crosstalk-audit 6.2: PCI 24 mA fast (dv, vendor setting) vs 16 mA fast (dv_pci16, Altera's EP1C3 PCI
-  # setting). Source: the other box playing DV (vendor MarvinPlayoutDV on the Deluxe) on the FireWire cable.
+  # setting). DV_TX sends DV on the FireWire cable to DV_RX (the vendor MarvinPlayoutDV on the Deluxe, or
+  # a camera / deck): start it before each run (DV_TX_CMD does it for you).
   SECS="${1:-60}"; ROUNDS="${2:-3}"
+  r13_dv_roles
+  [ -n "${DV_TX_CMD:-}" ] || echo "note: no DV_TX_CMD: the sender ($DVT_MODEL) must be playing DV for each run; the script waits 10 s before each capture"
   for r in $(seq 1 "$ROUNDS"); do
-    for img in fpga/dv/out/dv.rbf fpga/dv/out/dv_pci16.rbf; do
-      n=$(basename "$img" .rbf); f="$OUT/dv-$n-r$r-$(ts).txt"
-      load "$ID" "$img" || exit 1
-      run fw-dv-capture --secs "$SECS" --out "$OUT/dv-$n-r$r" > "$f" 2>&1; rc=$?
-      printf 'fw-1394 up\nfw-1394 rom other\nfw-1394 reset\nfw-1394 rom other\nfw-1394 reset\nfw-1394 rom other\n' > "$OUT/dv-rom.txt"
-      run fw-script "$OUT/dv-rom.txt" > "$f.rom" 2>&1; rc2=$?
-      echo "$n round $r: capture rc $rc ($(grep -m1 RESULT "$f")), rom/reset script rc $rc2; $(grep -m1 -i 'frames' "$f")"
+    for img in "$DVI/dv.rbf" "$DVI/dv_pci16.rbf"; do
+      n=$(basename "$img" .rbf); f="$DVR_DIR/dv-$n-r$r-$(ts).txt"
+      r13_load "$DVR_ID" "$DVR_MODEL" "$img" "$DVR_DIR/dv-$n-r$r-load.txt" || exit 1
+      txp=""
+      if [ -n "${DV_TX_CMD:-}" ]; then
+        if [ "$DRY_RUN" = 1 ]; then echo "DRY-RUN: $DV_TX_CMD &"; else bash -c "$DV_TX_CMD" > "$DVR_DIR/dv-$n-r$r-tx.txt" 2>&1 & txp=$!; fi
+      fi
+      [ "$DRY_RUN" = 1 ] || [ -n "$txp" ] || sleep 10
+      r13_tool_log "$f" "$DVR_ID" fw-dv-capture --secs "$SECS" --out "$DVR_DIR/dv-$n-r$r"; rc=$?
+      printf 'fw-1394 up\nfw-1394 rom other\nfw-1394 reset\nfw-1394 rom other\nfw-1394 reset\nfw-1394 rom other\n' > "$DVR_DIR/dv-rom.txt"
+      r13_tool_log "$f.rom" "$DVR_ID" fw-script "$DVR_DIR/dv-rom.txt"; rc2=$?
+      [ -n "$txp" ] && { kill "$txp" 2>/dev/null; wait "$txp" 2>/dev/null; }
+      if [ "$DRY_RUN" = 1 ]; then continue; fi
+      r13_summary "$DVR_KEY $n round $r: capture rc $rc ($(grep -m1 RESULT "$f")), rom/reset script rc $rc2; $(grep -m1 -i 'frames' "$f")"
     done
   done
   echo "Pass: dv_pci16 as clean as dv: RESULT OK, 0 DBC breaks / USB loss, no fault notice (kind 2) or target"
   echo "abort in either; config ROM reads identical. Then decide 24 vs 16 mA (crosstalk-audit 8.4)."
   ;;
 *)
-  sed -n 2,15p "$0"; exit 2 ;;
+  sed -n 2,28p "$0"; exit 2 ;;
 esac

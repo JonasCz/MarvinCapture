@@ -53,11 +53,8 @@ The lint's bitstream gate classifies pads, not the PLL's dedicated outputs (26/2
 image uses the PLL internally only (`compensate_clock` CLK0, no external output), as the fit report
 shows; the gate does not model those two pads.
 Lint (`fpga/aplay/build.sh` runs it): default image `--allow 127,128,130,131,132,133,57,61,47,48,49,
-50,51,52,53,55 --od 143 --tristate 47,48,49,50,51,52,53,55 --lowdrive 57,61`; `aplay_si` adds FD (1-7,
-144) to `--allow` and `--tristate`. **Drive (round 11, 2026-12-18):** SDATA_OUT 57 and SYNC 61 at
-minimum current (4 mA, `aplay.qsf`): at 24 mA SDATA_OUT couples onto LLC on the 500 (acap-image.md
-section 12), and aplay's SDATA_OUT carries PCM (more edges than in capture). Every other output stays
-at 24 mA; `--lowdrive` makes the lint require exactly that. Rebuilt with it: `aplay` 2,737 LEs (SLRD
+50,51,52,53,55 --od 143 --tristate 47,48,49,50,51,52,53,55 --drive aplay`; `aplay_si` adds FD (1-7,
+144) to `--allow` and `--tristate`. **Drive (2026-12-19):** per-image table, `aplay`: SLRD/SLWR/strobes 24 mA fast, VPO 47-53,55, AC-link 57/61 and SDA 4 mA slow; `aplay30` strobes 24 mA slow; A/B image `aplay_vpo24` (VPO at 24 mA fast). `lint_rbf.py --drive IMAGE` enforces it (crosstalk-audit.md section 8). Background: at 24 mA SDATA_OUT couples onto LLC on the 500 (acap-image.md section 12). Older build figures: Rebuilt with it: `aplay` 2,737 LEs (SLRD
 +0.19 / +0.14 ns unchanged), `aplay30` 2,730, and the SLRD sweep images. **New pads against the allow-lists so far: 47-53, 55 (pixel bus); 57/61
 are driven by rawcap already.**
 

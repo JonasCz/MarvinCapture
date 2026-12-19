@@ -397,6 +397,4 @@ the FD / SLWR pads sit in IOE registers in all of them, so the pad timing is pla
   inherits).
 - **acap_diag (package B):** `fpga/acap/build.sh diag` / `diag30` use the table entries
   `acap_diag : acap` and `acap_diag30 : acap30`; the FD variants descend from acap_diag.
-- **Docs still naming `--lowdrive`** (not changed here): acap-image.md 12 / "Lint", aplay-image.md 2,
-  board-unknowns.md, own-bitstreams-plan.md phase-0 row, fpga/pinmon/README.md and fpga/pciprobe/README.md
-  lint examples (they now need `--drive <image>`).
+- **Docs naming `--lowdrive`:** updated 2026-12-19 (acap-image 12 / "Lint", aplay-image 2, board-unknowns, own-bitstreams-plan phase-0 row, pinmon / pciprobe READMEs).

@@ -210,9 +210,10 @@ counts, sample-index and line gaps). Codec set-up through 2c-2f as rawcap; its R
   by a toggle + holding registers (stable >= 14 us; IFCLK reads them directly).
 - **Pads:** drive only FD 144/1-7, 127 SLRD (0), 128 SLWR, 130 PKTEND (0), 131/132 FIFOADR, 133 SLOE
   (0), 57 SDATA_OUT, 61 SYNC, 143 SDA (open drain); 142 SCL input only; PCI pads unused. Drive:
-  57 / 61 at minimum current (4 mA, `acap.qsf`; round 11), every other output 24 mA. Lint:
-  `--allow 1,2,3,4,5,6,7,144,127,128,130,131,132,133,57,61 --od 143 --lowdrive 57,61` (`--lowdrive`:
-  exactly these pads at minimum current, all other outputs must be 24 mA; `scripts/re/lint_rbf.py`).
+  per-bus drive + slew table (2026-12-19): FD and FIFO strobes 24 mA fast at 48 MHz (slow in the 30 MHz
+  images), 57 / 61 and SDA 4 mA slow; `scripts/re/drive-table.txt`, enforced by `lint_rbf.py --drive
+  IMAGE` (crosstalk-audit.md section 8). Lint: `--allow 1,2,3,4,5,6,7,144,127,128,130,131,132,133,57,61
+  --od 143 --drive acap`.
 
 ## 5. Rates (PAL)
 
@@ -690,8 +691,8 @@ from the pin, seed 2).
 **Round 11 follow-up (2026-12-18, no device): the fix in the images.** `acap.qsf` / `aplay.qsf` set
 `CURRENT_STRENGTH_NEW "MINIMUM CURRENT"` on `ac_sdata_out` (pad 57) and `ac_sync` (61); the fit reports
 show `4mA` on exactly these two, 24 mA everywhere else. The lint checks drive strength now
-(`--lowdrive 57,61`; rule change documented in `scripts/re/lint_rbf.py`: only 57 / 61 may be at minimum
-current, every other output must be 24 mA, since 4 mA broke FD / FIFOADR at 48 MHz). Default clock again
+(at the time `--lowdrive 57,61`; since 2026-12-19 the lint takes `--drive IMAGE`, a per-image drive +
+slew table, see crosstalk-audit.md section 8). Default clock again
 direct LLC (`acap`, `acap30`, `araw` = r11c's configuration); PLL1 as `LLC_PLL=1` (`acap_pll`,
 `araw_pll` = r11b's), both in the manifest; araw's slip guard stays in both. Builds and benches: section
 7 and 8. **Hardware confirmation (to schedule):**
@@ -985,5 +986,5 @@ configuration.** Then the VCR (section 12 round 11 item 5) with acap_diag: L off
   telescopes away in N), D's modular arithmetic, the period-latch alignment (trailer of record k = period k:
   the period counters in bytes 1 and 3 check it in every record), the trace RAM inference (2 M4K).
 - `--codec-hold` leaves PD3 low after the run (the next capture resets the codec, gated).
-- Lint: same allow-list and `--lowdrive 57,61` as acap; the drive table will change with package A's
-  per-image table (rebuild then).
+- Lint: same allow-list as acap, `--drive acap_diag` / `acap_diag30` (per-image table, crosstalk-audit.md
+  section 8).

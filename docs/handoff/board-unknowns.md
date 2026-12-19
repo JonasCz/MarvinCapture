@@ -145,9 +145,10 @@ All 25 stay tri-stated inputs. "Candidates" are the unmapped chip pins that coul
 | AC-link (EMP202 pins 1-12) | 100 ohm row below U1 | P |
 | ADV7179 CLOCK (if via R29) | R29 "101" = 100 ohm | P (Pg1 reads it) |
 
-None changes a design decision; the drive strength stays 24 mA (4 mA failed on FD), except the AC-link
-outputs 57 / 61, which are at minimum current since round 11 (SDATA_OUT coupled onto LLC on the 500;
-the lint enforces both rules: `scripts/re/lint_rbf.py --lowdrive`).
+None changes a design decision. Drive strength is a per-bus table since 2026-12-19 (FD and FIFO strobes
+24 mA, 4 mA failed on FD in phase 0; AC-link 57 / 61, VPO and SDA 4 mA slow; SDATA_OUT coupled onto
+LLC on the 500): `scripts/re/drive-table.txt`, enforced by `scripts/re/lint_rbf.py --drive IMAGE`
+(crosstalk-audit.md section 8).
 
 ### 2.8 500 vs 700
 

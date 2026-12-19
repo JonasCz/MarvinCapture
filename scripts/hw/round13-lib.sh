@@ -12,6 +12,11 @@
 #   TOOL=.../MarvinFpgaTool  CLI=.../MarvinCaptureCLI  ANACHECK=.../anacheck
 #   DRY_RUN=1                           print the commands, run nothing (also: --dry-run)
 #   R13_DUMP=0                          no transfer dumps (--raw; acap ~1.3 GB a minute per box): no anacheck then
+#   DV_RX="500"                         DV tests only: the box running the dv image (model[@SELECTOR])
+#   DV_TX="deluxe"                      DV tests only: the box sending DV over the FireWire cable (model[@SELECTOR]
+#                                       or none = a camera / deck / other source of yours). The tool does not
+#                                       drive it (the Deluxe plays through the vendor MarvinPlayoutDV); DV_TX_CMD
+#                                       (a shell command) is started in the background for each run if set.
 #   R13_FORCE_BUS=1                     go on although two captures share a USB bus (they will lose data)
 #   BUS_MAX_MBS=30                      what one USB 2.0 bus is allowed to carry (MB/s, with margin)
 #
@@ -46,6 +51,10 @@
 #   r13_check_all TAG [anacheck options]   anacheck per box -> DIR/TAG.check, a summary line per box
 #   r13_playout_setup SOURCE  aplay on the playout box: bars | flash (counter + flash every 50 frames +
 #                           beep) | ramp; S-Video and composite at once (ADV7179 MR3 = 0x08)
+#   r13_load ID MODEL IMAGE LOG   power cycle (not the Deluxe), fw-fpga-load IMAGE (--dev-image when not a
+#                           shipped one: its .lint must pass); output to LOG; returns 1 on failure
+#   r13_tool_out ID ARGS... MarvinFpgaTool -d ID ARGS, output to stdout (dry run: the command, to stderr)
+#   r13_dv_roles            DV_RX / DV_TX to units: DVR_ID, DVR_MODEL, DVR_KEY, DVR_DIR, DVT_ID, DVT_MODEL
 #   r13_summary LINE        appends to OUT/summary.txt and prints
 
 R13_HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -324,4 +333,42 @@ r13_playout_setup() {
     done
     r13_tool "$id" fw-i2c-wr 54 07 88; r13_tool "$id" fw-i2c-wr 54 07 08   # TR07 toggle: the encoder takes the timing
     r13_log "playout running: check both outputs (S-Video and composite) on a monitor if possible"
+}
+
+# MarvinFpgaTool -d ID ARGS with the output on stdout (r13_tool in a dry run prints the command only)
+r13_tool_out() {
+    local id="$1"; shift
+    if [ "$DRY_RUN" = 1 ]; then printf 'DRY-RUN: %q -d %q' "$TOOL" "$id" >&2; printf ' %q' "$@" >&2; echo >&2; return 0; fi
+    "$TOOL" -d "$id" "$@" 2>&1
+}
+
+# r13_load ID MODEL IMAGE LOG: the box's firmware, a power cycle (a clean FPGA, the IFCLK of the image;
+# not the Deluxe, it has no POWER op), then fw-fpga-load. Images outside the manifest (A/B variants,
+# diag) load with --dev-image: their .lint must pass.
+r13_load() {
+    local id="$1" model="$2" img="$3" log="$4" dev=""
+    # shipped = listed by name in the core's hash manifest (scripts/images-manifest.py writes it);
+    # anything else is an experiment and needs --dev-image (and its passing .lint)
+    if ! grep -q "{ \"$(basename "$img" .rbf)\", PIN_IMAGE_FPGA" "$R13_HERE/src/core/pin_images_manifest.c"; then
+        dev="--dev-image"
+    fi
+    if [ "$DRY_RUN" != 1 ] && [ ! -f "$img" ]; then r13_log "SKIP: no $img"; return 1; fi
+    r13_firmware "$id" "$model" || return 1
+    [ "$model" = deluxe ] || r13_tool "$id" fw-power cycle >/dev/null || { r13_log "FAIL: fw-power cycle on $model $id"; return 1; }
+    r13_tool_log "$log" "$id" fw-fpga-load "$img" $dev || { r13_log "FAIL: load $img on $model $id (see $log)"; return 1; }
+}
+
+# DV roles: DV_RX (the box running dv) and DV_TX (the sender), model[@selector] each
+r13_dv_roles() {
+    r13_devices
+    DV_RX="${DV_RX:-500}"; DV_TX="${DV_TX:-deluxe}"
+    r13_pick "$DV_RX"; DVR_ID="$R_ID"; DVR_MODEL="$R_MODEL"; DVR_SERIAL="$R_SERIAL"
+    case "$DVR_MODEL" in 500|510|700|710|deluxe) ;; *) r13_die "DV_RX on a $DVR_MODEL" ;; esac
+    DVR_KEY="$(r13_key "$DVR_MODEL" "$DVR_SERIAL" "$DVR_ID")"; DVR_DIR="$OUT/$DVR_KEY"; mkdir -p "$DVR_DIR"
+    DVT_ID=""; DVT_MODEL="none"
+    if [ "$DV_TX" != none ]; then
+        r13_pick "$DV_TX"; DVT_ID="$R_ID"; DVT_MODEL="$R_MODEL"
+        [ "$DVT_ID" = "$DVR_ID" ] && r13_die "DV_TX and DV_RX are the same unit $DVR_ID"
+    fi
+    r13_log "dv: receive $DVR_MODEL $DVR_ID -> $DVR_DIR; sender $DVT_MODEL ${DVT_ID:-(your own source)}"
 }
