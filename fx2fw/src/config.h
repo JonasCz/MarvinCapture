@@ -6,7 +6,7 @@
 #define FX2FW_CONFIG_H
 
 #define FW_VERSION_MAJOR 0
-#define FW_VERSION_MINOR 5
+#define FW_VERSION_MINOR 6
 
 /* VARIANT_FULL = 1: ports, I2C, FPGA loader, IFCLK.  0 = "minimal" (handoff
  * 8.7 step 2): descriptors + EP0 + EP1 PROBE/ECHO/INFO only, ports and
@@ -40,14 +40,28 @@
 #define FIFOPINPOLAR_IDLE 0x3F
 #endif
 
-/* 1: write I2CTL = 400 kHz at start (default, both boards: SAA7113 / ADV717x
- * are 400 kHz parts, the FPGA slave is proven at 400 kHz on the 500 / 700, whose
- * boot loader sets it anyway). 0: keep the inherited rate (the Deluxe vendor
- * firmware never writes I2CTL: 100 kHz). The host changes it with I2C_SPEED.
- * Deluxe: the ID EEPROM read (i2c.c) is always done at 100 kHz and I2CTL is put
- * back afterwards. */
+/* 1: write I2CTL = 400 kHz at start. 0: keep the inherited rate.
+ * Default per board (fw 0.6, pre-hardware review B1): the 500/510/700/710 start at
+ * 400 kHz (their boot loader sets it anyway; SAA7113 / ADV717x / the FPGA slave are
+ * 400 kHz parts). The Deluxe keeps the inherited 100 kHz (its vendor firmware never
+ * writes I2CTL) until the owner has measured the ID EEPROM's VCC, WC pin and the
+ * pull-ups (ST M24C01-W: a 400 kHz part at 2.5-5.5 V). The host sets each model's
+ * speed with I2C_SPEED right after the takeover anyway (pinnacle_bringup_i2c_khz).
+ * config.h is included before board.h, so the test is on the -DBOARD value
+ * (1 = BOARD_DELUXE). */
 #ifndef I2C_START_400K
+#if BOARD == 1
+#define I2C_START_400K 0
+#else
 #define I2C_START_400K 1
+#endif
+#endif
+
+/* Deluxe: 1 = the ID EEPROM read (i2c.c) always runs at 100 kHz and ep1.c puts
+ * I2CTL back afterwards. 0 = it runs at the current I2CTL. Keep 1 until the
+ * measurement above shows 400 kHz is safe for the EEPROM. */
+#ifndef I2C_EE_100K
+#define I2C_EE_100K 1
 #endif
 
 /* Re-enumeration pulse length (boards with BOARD_RENUMERATE). Vendor Deluxe: 1500 ms. */

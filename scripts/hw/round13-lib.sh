@@ -253,13 +253,13 @@ r13_tool_log() {
     if [ "$DRY_RUN" = 1 ]; then r13_tool "$@"; else r13_tool "$@" > "$log" 2>&1; fi
 }
 
-# the I2C speed a box runs at between steps: 400 kHz (firmware 0.5), the Deluxe 100 kHz unless
-# DELUXE_400K_OK=1 (its 5 V ID EEPROM is on the bus)
+# the I2C speed a box runs at between steps: 400 kHz (firmware 0.6), the Deluxe 100 kHz unless
+# DELUXE_400K_OK=1 (its ID EEPROM is on the bus; VCC, WC and pull-ups not measured yet)
 r13_i2c_default() { if [ "$1" = deluxe ] && [ "${DELUXE_400K_OK:-0}" != 1 ]; then echo 100; else echo 400; fi; }
 r13_i2c_restore() { r13_tool "$1" fw-i2c-speed "$(r13_i2c_default "$2")" || r13_log "WARN: I2C speed not restored on $2 $1"; }
 
 # our full firmware (skipped when it runs already), the box's default I2C speed (the Deluxe 100 kHz:
-# fw 0.5 starts at 400; also undoes a speed an interrupted step left), then FPGA / analog power (not
+# fw 0.6 starts it at 100 already; also undoes a speed an interrupted step left), then FPGA / analog power (not
 # on the Deluxe)
 r13_firmware() {
     local id="$1" model="$2" khz

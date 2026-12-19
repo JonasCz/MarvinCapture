@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
-# Round 13, package F: the FX2 firmware 0.5 runs I2C at 400 kHz (Deluxe: the ID EEPROM read at 100 kHz).
+# Round 13, package F: the FX2 firmware 0.6 runs I2C at 400 kHz on the 500/700 from the start; the Deluxe
+# starts at 100 kHz (I2C_START_400K 0) and reads its ID EEPROM at 100 kHz (fx2-own-firmware.md section 20).
 # Run with one unit attached (a MovieBox Deluxe, a 500 or a 700), our full firmware loaded by this script:
 #   scripts/hw/round13-i2c400.sh [-d ID] [N]      N = loops (default 500)
 #
-# MovieBox Deluxe (review B1, 2026-12-19): its ID EEPROM (24C01-class at 0xa0, probably a Microchip
-# 24C01C: VCC 4.5-5.5 V, VIH 0.7 VCC, no WP pin; it holds the C0 VID/PID header and the GUID) sits on
-# the same bus. Until the owner has measured its VCC and the bus pull-ups, nothing on the Deluxe runs
+# MovieBox Deluxe (review B1, 2026-12-19): its ID EEPROM (ST M24C01-W at 0xa0: VCC 2.5-5.5 V, 400 kHz,
+# VIH 0.7 VCC, WC pin 7; it holds the C0 VID/PID header and the GUID; handoff-2026-12-18.md section 7.4)
+# sits on the same bus. Until the owner has measured its VCC, WC and the bus pull-ups, nothing on the Deluxe runs
 # faster than 100 kHz: right after the load the bus is set to 100 kHz, all 128 EEPROM bytes are dumped
 # at 100 kHz, and the 400 kHz part runs only with DELUXE_400K_OK=1 (set it only after that
 # measurement). Without it the same loops run at 100 kHz (a baseline). The EEPROM is dumped again at
@@ -32,11 +33,16 @@ ee_dump() {   # file: the 128 ID-EEPROM bytes, 16 per read (the firmware's limit
   return 0
 }
 
-echo "== fw-load --full (our firmware 0.5), probe"
+echo "== fw-load --full (our firmware 0.6), probe"
 run fw-load --full --yes || exit 1
 probe="$(run fw-probe)"; echo "$probe"
 deluxe=0; echo "$probe" | grep -q "board Deluxe" && deluxe=1
-echo "$probe" | grep -q "I2CTL 01 (400 kHz)" || { echo "FAIL: I2CTL is not 01 at start (fw 0.5 starts at 400 kHz)"; fail=1; }
+echo "$probe" | grep -q "firmware 0\.6," || { echo "FAIL: the probe does not show firmware 0.6"; fail=1; }
+if [ "$deluxe" = 1 ]; then   # fw 0.6: the Deluxe keeps the inherited 100 kHz
+  echo "$probe" | grep -q "I2CTL 00" || { echo "FAIL: Deluxe I2CTL is not 00 at start (fw 0.6 starts it at 100 kHz)"; fail=1; }
+else
+  echo "$probe" | grep -q "I2CTL 01 (400 kHz)" || { echo "FAIL: I2CTL is not 01 at start (fw 0.6 starts at 400 kHz)"; fail=1; }
+fi
 
 khz=400
 if [ "$deluxe" = 1 ]; then

@@ -228,7 +228,9 @@ static void apply_alt(uint8_t alt)
         EP2CFG = 0xE0; SYNCDELAY; EP4CFG = 0x00; SYNCDELAY;
         EP6CFG = 0xE0; SYNCDELAY; EP8CFG = 0x00; SYNCDELAY;
         usb_fifo_reset();
-        EP2FIFOCFG = 0x48; SYNCDELAY; EP6FIFOCFG = 0x48; SYNCDELAY;
+        /* INFM1 | AUTOIN | ZEROLENIN (fw 0.6): PKTEND on an empty buffer sends a ZLP
+         * (TRM 9.2.5 / 15.6.4), the dv image's end-of-read marker after idle */
+        EP2FIFOCFG = 0x4C; SYNCDELAY; EP6FIFOCFG = 0x4C; SYNCDELAY;
         EP2AUTOINLENH = 0x02; SYNCDELAY; EP2AUTOINLENL = 0x00; SYNCDELAY;
         EP6AUTOINLENH = 0x02; SYNCDELAY; EP6AUTOINLENL = 0x00; SYNCDELAY;
         break;

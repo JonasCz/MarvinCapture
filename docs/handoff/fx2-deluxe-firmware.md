@@ -207,7 +207,7 @@ nCONFIG low >= 40 µs.
 
 ## 8. I2C [V]
 
-Runtime 100 kHz (I2CTL never written; our firmware 0.5 starts at 400 kHz and reads the ID EEPROM at 100 kHz). Transactions the firmware starts by itself: **0x50 read** (EEPROM PID,
+Runtime 100 kHz (I2CTL never written). Our firmware 0.6 keeps 100 kHz on the Deluxe (`I2C_START_400K` 0, the host sets 100 kHz too) until the owner has measured the ID EEPROM (ST M24C01-W, a 400 kHz part: VCC, WC pin, pull-ups; handoff-2026-12-18.md §7.4); its ID EEPROM read always runs at 100 kHz (`I2C_EE_100K`; fx2-own-firmware.md section 20). Transactions the firmware starts by itself: **0x50 read** (EEPROM PID,
 once at TD_Init) and **0x78 (8-bit 0xF0) sub 8, read 8 bytes** every >= 10 USB frames in alt 2 while PA3 = 0
 (0x0A7C). It **never writes an EEPROM by itself**; the dead block at 0x103C (no callers; I2C wait helper) is not
 reachable. The host can still write any address through op 01 — including **0xA0 (the 0x50 PID EEPROM)**: the
@@ -386,7 +386,7 @@ descriptor dump and the EP1 role test). See also [fx2-own-firmware.md](fx2-own-f
   is a 3-port PHY**: its self-ID shows three port fields (`ports off off off` alone, `child off off` /
   `parent off off` with the 500), the 500's FW3226 two. The Deluxe's ROM reads take ~2.7 s vs 1.3 s on
   the 500: I2CTL is 100 kHz there (inherited from the vendor) vs 400 kHz on the 500 — the tunnel is I2C
-  bound; since firmware 0.5 ours starts at 400 kHz (the ID EEPROM read stays at 100 kHz; fx2-own-firmware.md section 19), which should close the gap (to be measured). **GUID:** the FW323 keeps
+  bound; 400 kHz should close the gap, but firmware 0.6 keeps the Deluxe at 100 kHz until the EEPROM measurement (fx2-own-firmware.md sections 19, 20). **GUID:** the FW323 keeps
   `0101ffff a4a40909` (the vendor-swapped constant Deluxe GUID, written by the vendor OHCI path in round
   8) — write-once until power loss, and the Deluxe has no power op, so only a replug frees it; ours
   would publish `a4a40909 0101ffff`. Both are the same bogus constant for every Deluxe (section 2):

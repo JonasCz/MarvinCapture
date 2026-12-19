@@ -148,9 +148,9 @@ uint8_t i2c_read(uint8_t addr8, const __xdata uint8_t *w, uint8_t nw, __xdata ui
         return FX2FW_ST_BAD_ARG;
     if (bus_ready() != FX2FW_ST_OK)
         return FX2FW_ST_BUS;
-#if BOARD == BOARD_DELUXE
-    /* The ID EEPROM (24C01; part marking and 400 kHz support at the board's supply
-     * not established) is read at 100 kHz. The bus is idle here (STOP done); the only
+#if BOARD == BOARD_DELUXE && I2C_EE_100K
+    /* The ID EEPROM (ST M24C01-W, 400 kHz capable; VCC, WC pin and pull-ups on the
+     * board not yet measured) is read at 100 kHz. The bus is idle here (STOP done); the only
      * caller (ep1.c, I2C_READ) puts I2CTL back after the transfer, where every exit
      * has waited for STOP (or BERR: none pending). Other devices run at I2CTL as set. */
     if (ee)

@@ -32,6 +32,7 @@
 #include "pinnacle_device.h"
 #include "pinnacle_fx2fw.h"
 #include "pinnacle_bringup.h"
+#include "pinnacle_mode.h"
 #include "pinnacle_cfg_guard.h"
 #include "p1394_transport_i2c_fx2fw.h"
 #include "fx2fw_proto.h"
@@ -124,7 +125,7 @@ static uint8_t dispatch(fw_t *f, const uint8_t *req, int len, uint8_t *rep, int 
         d[4] = FX2FW_PROTO_MAJOR; d[5] = FX2FW_PROTO_MINOR; d[6] = 1; d[7] = 0;
         d[8] = (uint8_t)f->variant; d[9] = BOARD; d[10] = (uint8_t)(1 | (f->config ? 2 : 0) | (BOARD == 1 ? 0x0C : 0)); /* Deluxe: VBUS sense, present */
         d[11] = f->config; d[12] = f->alt; d[13] = 0x0D;
-        d[14] = f->variant ? 0x1F : 0;
+        d[14] = f->variant ? 0x1F | FX2FW_FEAT_ZEROLENIN : 0;   /* fw 0.6: alt 3 ZEROLENIN (full) */
         if (f->variant && BOARD == 0)
             d[14] |= FX2FW_FEAT_POWER;
         d[20] = (uint8_t)f->power;
@@ -638,6 +639,13 @@ static void test_client_full(void)
     CHECK(p.ours && p.board == BOARD && p.variant == 1 && p.proto_major == 1 && p.config == 1);
     CHECK(p.vbus == (BOARD == 1 ? 1 : -1));   /* Deluxe PC6 VBUS sense; none on the 500/700 */
     CHECK(c.board == BOARD && c.variant == 1);
+    /* fw 0.6 advertises ZEROLENIN: the DV queue keeps the table's 4 KiB reads (pin_dvlink's rule) */
+    CHECK(pinnacle_fx2fw_has_zerolenin(&c));
+    {
+        unsigned tb = 4096, tn = 10;
+        CHECK(pinnacle_mode_usbq_fw(PINNACLE_MODE_DV, pinnacle_fx2fw_has_zerolenin(&c), &tb, &tn) == 0 &&
+              tb == 4096 && tn == 10);
+    }
 
     /* fresh, non-zero tags; a stale reply with another tag is read past */
     uint8_t t0 = c.tag;
@@ -823,6 +831,12 @@ static void test_client_minimal(void)
     fw_new(&f, M_OURS, 0);
     client(&c, &f);
     CHECK(pinnacle_fx2fw_probe(&c, 10, &p) == PINNACLE_FX2FW_OK && p.variant == 0 && p.features == 0);
+    {   /* no ZEROLENIN bit (minimal, or a firmware before 0.6): DV reads clamped to 512 B */
+        unsigned tb = 4096, tn = 10;
+        CHECK(!pinnacle_fx2fw_has_zerolenin(&c));
+        CHECK(pinnacle_mode_usbq_fw(PINNACLE_MODE_DV, pinnacle_fx2fw_has_zerolenin(&c), &tb, &tn) == 1 &&
+              tb == 512 && tn == 80);
+    }
     uint8_t ports[7];
     CHECK(pinnacle_fx2fw_port_read(&c, ports) == PINNACLE_FX2FW_ERR_STATUS && c.last_status == FX2FW_ST_NOT_BUILT);
     CHECK(pinnacle_fx2fw_echo(&c, (const uint8_t *)"abc", 3, NULL) == PINNACLE_FX2FW_OK);

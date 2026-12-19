@@ -157,7 +157,7 @@ static void op_probe(void)
     d[13] = ALT_MASK;
 #if VARIANT_FULL
     d[14] = FX2FW_FEAT_PORTS | FX2FW_FEAT_I2C | FX2FW_FEAT_FPGA | FX2FW_FEAT_IFCLK |
-            FX2FW_FEAT_IFCLK_AT_LOAD;
+            FX2FW_FEAT_IFCLK_AT_LOAD | FX2FW_FEAT_ZEROLENIN;
 #if BOARD_HAS_PWR_EN
     d[14] |= FX2FW_FEAT_POWER;
 #endif
@@ -232,7 +232,7 @@ static uint8_t dispatch(uint8_t len)
         uint8_t nr = req[3];
         if (nr == 0 || nr > FX2FW_MAX_PKT - 3)
             return FX2FW_ST_BAD_ARG;
-#if BOARD == BOARD_DELUXE
+#if BOARD == BOARD_DELUXE && I2C_EE_100K
         {   /* i2c_read runs the ID EEPROM read at 100 kHz: put I2CTL back afterwards */
             uint8_t ctl = I2CTL;
             st = i2c_read(req[2], &req[4], (uint8_t)(len - 4), &rep[3], nr);

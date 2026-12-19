@@ -32,12 +32,12 @@ const pin_image_entry_t pin_images_manifest[] = {
     { "pciprobe", PIN_IMAGE_FPGA, 0xe, "fpga/pciprobe/out/pciprobe.rbf", 78422u,
       "19b20f58db446941429df5bc0bbb3ae2c627b173a630462d5f28cdb82efeb1ab", 30, 0 },
     { "marvin56-minimal", PIN_IMAGE_FX2FW, 0x0, "src/core/fx2fw_images/fx2fw_marvin56_minimal.c", 3213u,
-      "c33ed65bb45682924df1e7ce3583e2b0dd56e5a3a2eff5419b5ee9a190b9579b", 0, 0 },
+      "9011b9f3ab94683c0c739aa97d1a97565cca8d207bb043900b201afdf37de1f5", 0, 0 },
     { "marvin56-full", PIN_IMAGE_FX2FW, 0x0, "src/core/fx2fw_images/fx2fw_marvin56_full.c", 7977u,
-      "48b67c6a61f51c5b93bb4517f2112a2bb6a3be3422cd27d21862efbfa791aff8", 0, 0 },
+      "89289bdab830e6b202f1685257fb38671994e25d4e0f2ff1192a4716f5c17b2e", 0, 0 },
     { "deluxe-minimal", PIN_IMAGE_FX2FW, 0x0, "src/core/fx2fw_images/fx2fw_deluxe_minimal.c", 3316u,
-      "7871ba1f4a2d18c89401247d0bdfc8254a67d824320762c68c669891b56e7a27", 0, 0 },
-    { "deluxe-full", PIN_IMAGE_FX2FW, 0x0, "src/core/fx2fw_images/fx2fw_deluxe_full.c", 7680u,
-      "b22b0d1dedb3c3f7073b5ea8256ff869d4d1348fdfa388c63ea772c9d9fefd85", 0, 0 },
+      "bc2b94d6a28713b9b7c1ec015c658ccdafc5126f02e97d68025be71e19b73c04", 0, 0 },
+    { "deluxe-full", PIN_IMAGE_FX2FW, 0x0, "src/core/fx2fw_images/fx2fw_deluxe_full.c", 7674u,
+      "b1be2c3f169eeeddc5d8c446369509399c6f72753cdbe5cfcdb0cbf7c3d648a2", 0, 0 },
 };
 const unsigned pin_images_manifest_count = sizeof(pin_images_manifest) / sizeof(pin_images_manifest[0]);

@@ -1,7 +1,7 @@
 # Our own FX2 firmware (`fx2fw/`): design, EP1 protocol, load procedure, review checklist
 
 Date: 2026-12-18. Status: fw 0.2 / 0.3 run on the 700 and the 500 (§14, §15); fw 0.4 run on the 700 / 500 (§16) and
-**on the MovieBox Deluxe (§18, first run of the Deluxe build: works)**; firmware 0.5 (I2C at 400 kHz, §19), protocol 1.3 (PA1 = FPGA / analog power enable: POWER op §5a, the 0.3 LED engine
+**on the MovieBox Deluxe (§18, first run of the Deluxe build: works)**; firmware 0.6 (I2C 400 kHz at start on the 500/700, Deluxe 100 kHz until measured; alt 3 ZEROLENIN; §19, §20), protocol 1.3 (PA1 = FPGA / analog power enable: POWER op §5a, the 0.3 LED engine
 removed; RMW-free FPGA loader; PA3 on bus reset / SET_CONFIGURATION §5b plus the host's raise on every
 open; PC6 = VBUS on the Deluxe). Implements handoff-2026-12-17.md
 §8.7 steps 2 ("minimal") and 3 ("full") for the 500/510/700/710 (QFN56 CY7C68013A, takeover without
@@ -160,9 +160,9 @@ Image sizes (what the host writes, `pinnacle_fx2_download`, 512-byte blocks from
 
 | Image | Bytes | Limit |
 |---|---|---|
-| marvin56-full | 7977 (0.5) | 15872 (0x3E00, FX2LP) |
+| marvin56-full | 7977 (0.6; 0.5 the same) | 15872 (0x3E00, FX2LP) |
 | marvin56-minimal | 3213 | 15872 |
-| deluxe-full | 7680 (0 B left, firmware 0.5; 0.4: 7652) | 7680 (0x1E00) |
+| deluxe-full | 7674 (6 B left, firmware 0.6; 0.5: 7680, 0.4: 7652) | 7680 (0x1E00) |
 | deluxe-minimal | 3316 | 7680 |
 
 (Firmware 0.4. 0.3 with the LED engine: 8410 / 3173 / 7499 / 3298.) **Two maps since 0.3:** the
@@ -298,7 +298,8 @@ so a stuck bus returns `BUS` instead of hanging the firmware (the vendor hangs).
 no STOP is set (the engine has already released the bus); the next transaction re-STARTs without waiting
 for STOP (TRM §13.5.3 step 1) — that is the recovery attempt; `BUS` again means the bus is still held. A
 data byte is never written while I2CS.START is still set; the last read byte is taken right after STOP. Default speed: inherited
-(vendor never writes I2CTL = 100 kHz); since 0.5 `I2C_START_400K=1` is the default (400 kHz at start, §19) and I2C_SPEED changes it.
+(vendor never writes I2CTL = 100 kHz); since 0.6 `I2C_START_400K` is 1 on the 500/510/700/710 (400 kHz at start) and 0 on the Deluxe (inherited 100 kHz until
+the owner's measurement; §19, §20); I2C_SPEED changes it, and the host sets each model's speed right after the load.
 
 **FPGA load (full).** Alt 0 only. Either over EP1 (FPGA_DATA, 62 bytes per round trip, also full speed) or,
 with flag b0 at high speed, over **EP2 OUT** (512-byte packets, CPU-drained, the vendor's path):
@@ -600,7 +601,8 @@ file with the images is committed by the host side and checked against `fx2fw/` 
 2. **Pins in alts**: our alts don't touch PRST#/PA3/PD3; the host sets them with LINE. OK, or should
    alt 2/3 set PD3 = 1 / PA3 = 0 like the vendor (one build switch away)?
 3. ~~**IFCLK default**~~ inherited; per image at FPGA load, 48 MHz only with PRST# held (decided).
-4. ~~**I2C default speed**~~ 400 kHz at start since 0.5 (`I2C_START_400K=1`, default); the Deluxe ID EEPROM read stays at 100 kHz (§19).
+4. ~~**I2C default speed**~~ 400 kHz at start on the 500/510/700/710 since 0.5; the Deluxe starts at 100 kHz since 0.6 and its ID
+   EEPROM read stays at 100 kHz (`I2C_EE_100K`); Deluxe 400 kHz waits for the owner's measurement (§19, §20).
 5. ~~**GUID after takeover**~~ info-block stash (decided).
 6. ~~**Generated images in git**~~ committed generated C file, host side (decided).
 7. ~~**Deluxe**~~ decided 2026-12-18: PD4-PD6 per-alt pattern kept as vendor; PC6 = VBUS sense (owner
@@ -873,7 +875,7 @@ the dv tunnel's config ROM reads took 2.7 s against 1.3 s on the 500.
     128 EEPROM bytes at 100 kHz (`fw-i2c-rd a0 10 00` .. `70`), runs the 400 kHz part only with `DELUXE_400K_OK=1`
     (else the loops at 100 kHz as a baseline), and dumps and compares all 128 bytes again at the end.
     `scripts/hw/round13-app.sh` stops when a Deluxe log shows `bringup: I2C 400 kHz` without `DELUXE_400K_OK=1`.
-  - **Firmware, PENDING (not done: `docs/datasheets` is missing today, so `fx2fw/` cannot be rebuilt — its
+  - **Firmware, DONE in 0.6 (§20); was pending ( `docs/datasheets` is missing today, so `fx2fw/` cannot be rebuilt — its
     Makefile needs `docs/datasheets/fx2-eeprom/ee700.bin` — and `scripts/fx2fw-embed.sh --check` / `make -C fx2fw
     test` cannot run; source and the committed arrays must stay consistent).** The change, once the datasheets are
     back: in `fx2fw/src/config.h` make the default board-dependent,
@@ -891,7 +893,7 @@ the dv tunnel's config ROM reads took 2.7 s against 1.3 s on the 500.
     arrays (`scripts/fx2fw-embed.sh`), run `make -C fx2fw test` and `scripts/fx2fw-embed.sh --check`, update the
     sim check "I2CTL 01 at start" to 00 for the Deluxe, and let the lead regenerate the manifest. The host's
     I2C_SPEED at the open stays either way (it also fixes a unit whose firmware was loaded by an older build).
-  - **Firmware, PENDING 2 (2026-12-19, same rebuild): ZEROLENIN on EP2 / EP6 in alt 3** (dv-image.md section
+  - **Firmware, PENDING 2, DONE in 0.6 (§20): ZEROLENIN on EP2 / EP6 in alt 3** (dv-image.md section
     15: the dv image ends the host's USB read with a zero-length packet after idle by pulsing PKTEND; the FX2
     sends a ZLP for PKTEND on an empty buffer only with EPxFIFOCFG bit 2 = ZEROLENIN; from memory of the TRM,
     to be re-checked there). Today `usb.c` `apply_alt` case 3 writes `EP2FIFOCFG = 0x48; EP6FIFOCFG = 0x48`
@@ -909,3 +911,55 @@ the dv tunnel's config ROM reads took 2.7 s against 1.3 s on the 500.
     sim_test PROBE check then expects the bit). The host side is done: without the bit `pin_dvlink`
     clamps DV reads to 512 B (`pinnacle_mode_usbq_fw`, a runtime check; the compile-time
     `PINNACLE_DV_ZLP_FW` is gone), with it the table's 4 KiB x 500 ms runs. Nothing else to flip.
+
+## 20. Firmware 0.6: Deluxe starts at 100 kHz, alt 3 ZEROLENIN (protocol 1.3 unchanged; 2026-12-19, offline, not yet run on hardware)
+
+Both pending items of §19, built once `docs/datasheets` was back (handoff-2026-12-18.md §7.4).
+
+- **PENDING 1, done.** `config.h`: `I2C_START_400K` defaults to 0 when `BOARD == 1` (the Deluxe; `config.h` is included
+  before `board.h`, so the test is on the `-DBOARD` value), else 1. The Deluxe keeps the inherited 100 kHz
+  (I2CTL 00); `main.c` has no I2CTL write in deluxe-full any more (static_check: I2CTL writers `ep1._dispatch`,
+  `i2c._i2c_read`). The host's I2C_SPEED at the open is unchanged (`pinnacle_bringup_i2c_khz`: Deluxe 100).
+- **The 100 kHz ID-EEPROM read, now a switch.** `I2C_EE_100K` (default 1, `config.h`) guards the `I2CTL = 0` in
+  `i2c_read` and the restore in `ep1.c`. Kept at 1 (the safe choice). The part is now known: ST M24C01-W (DS9398),
+  400 kHz over 2.5-5.5 V, so the part itself no longer needs the exception. What still needs the owner's measurement
+  (handoff §7.4): VCC on pin 8 vs the pull-up rail (VIH 0.7 VCC), the pull-up values (rise time at 400 kHz), and
+  the WC pin 7 (tied high = write-protected: the mis-sampled-write risk of review B1 is gone). **Option:** once those
+  are fine, build with `I2C_EE_100K 0` (deluxe-full 7652 B, frees 22 more bytes: 28 B left) and, separately, make
+  `I2C_START_400K` 1 on the Deluxe and `pinnacle_bringup_i2c_khz` 400 for it (and the `test_image_id` ctest line).
+  With the switch at 1 and the host at 100 kHz the exception does nothing at run time; it matters only after a host
+  `I2C_SPEED 400`.
+- **PENDING 2, done.** `usb.c` alt 3: `EP2FIFOCFG = EP6FIFOCFG = 0x4C` (INFM1 | AUTOIN | ZEROLENIN). TRM checked
+  (`docs/datasheets/fx2.txt`, §15.6.4 bit 2 and §9.2.5 PKTEND): with ZEROLENIN = 1, "pulsing the PKTEND pin when a
+  FIFO buffer is available commits a zero-length packet". The bit has no other effect: AUTOIN packetising
+  (EPxAUTOINLEN, 512 B) is unchanged, it is per endpoint (alt 1 / 2 and EP4 / EP8 keep their values; the reset
+  value 0x05 already had it set), OUT endpoints ignore it. The TRM's text for 0 ("Zero length packets are sent on
+  PKTEND") reads as a typo against §9.2.5. The TRM note that still applies to the dv image: PKTEND must not be
+  asserted unless a buffer is available (FULL flag), even for a ZLP (dv-image.md; not a firmware matter).
+  Minimal build: same alt 3 value, bit not advertised.
+- **Feature bit.** `ep1.c` PROBE, full variant: `d[14]` includes `FX2FW_FEAT_ZEROLENIN` (0x80). PROBE features:
+  500/700 full 0xDF, Deluxe full 0x9F, minimal 0. The host (`pinnacle_fx2fw_has_zerolenin`, `pinnacle_mode_usbq_fw`,
+  `pin_dvlink`, `marvin_fpga`) then keeps the 4 KiB x 500 ms DV reads.
+- **Version.** `FW_VERSION_MINOR` 5 -> 6. Protocol 1.3 unchanged (the bit was already defined; no op or length change).
+  A unit still running 0.5 is reloaded: the bring-up keeps a running firmware only if its INFO block carries this
+  build's image id (SHA-256 over every image byte outside the INFO block; any code byte changes it).
+- **Sizes.** marvin56-full 7977, marvin56-minimal 3213, deluxe-full **7674 (6 B left under 0x1E00)**, deluxe-minimal 3316.
+- **Tests (2026-12-19).** `make -C fx2fw test`: policy both boards OK, static audit selftest 13 / 13, descriptor check OK,
+  ucsim all four images OK. sim_test changes: I2CTL preset to 00 before start-up; new checks "I2CTL at start" (500/700
+  01, Deluxe 00), "probe reports I2CTL 00" (Deluxe), an I2C_SPEED 400 kHz on the Deluxe before the I2C cases so the
+  EEPROM read's switch to 100 kHz and the restore to 01 stay visible; alt 3 FIFOCFG 0x4C / 0x4C; PROBE features with
+  0x80. `scripts/fx2fw-embed.sh` regenerated the four arrays, `--check` OK. Full ctest (build/agent-F2): 140 / 142;
+  the two failures are `pin_images` and `images_manifest_current` (FX2 hashes not yet in the manifest; the lead
+  regenerates it). `pinnacle_fx2fw_client_b0/b1` now check `has_zerolenin` (full: 1, DV queue 4 KiB; minimal: 0,
+  512 B x 80).
+- **For the Fable reviewer:** (1) `config.h`: `BOARD == 1` test before `board.h` is included; every source gets
+  `-DBOARD` from the Makefile, so no file sees the wrong default (the host-side `tests/test_policy.c` does not use it);
+  (2) deluxe-full has no start-up I2CTL write (static_check list above), marvin56-full still has `main._fw_main`;
+  (3) `I2C_EE_100K` guards both halves (the `I2CTL = 0` in `i2c.c` and the restore in `ep1.c`) with the same
+  condition, so neither can be built alone; (4) alt 3 0x4C on EP2 / EP6 only; alts 0 / 1 / 2 untouched; (5) the
+  feature bit only in the full variant; (6) the generated arrays in `src/core/fx2fw_images/` match `fx2fw/build`
+  (`--check`); (7) the dv image must assert PKTEND only with a buffer free (TRM note above).
+- **Hardware check (round 13):** `fw-probe` on the Deluxe right after the load shows fw 0.6, I2CTL 00 and features
+  0x9F (500/700: I2CTL 01, 0xDF); a dv capture log shows 4 KiB DV reads (not the 512 B clamp); confirm that an idle
+  dv stream ends reads with a ZLP (short reads complete instead of timing out) and, if the owner wants the A/B,
+  that 0.5 (0x48) did not. Deluxe 400 kHz: only after the measurement (`DELUXE_400K_OK=1` in `round13-i2c400.sh`).

@@ -526,6 +526,7 @@ def main():
     s.setx(X['IFCONFIG'], 0xA3)
     s.setx(X['FIFOPINPOLAR'], 0x00)              # cold-start reset value (all active-low)
     s.setx(X['I2DAT'], 0x00)
+    s.setx(X['I2CTL'], 0x00)                     # 100 kHz (Deluxe vendor; 500/700 start-up write must set 01)
     s.setx(X['EP0CS'], 0x00)
     s.setx(X['USBCS'], 0x80)                     # high speed
     s.setx(X['INTSETUP'], 0x09)                  # vendor autovectoring, must be cleared
@@ -537,6 +538,7 @@ def main():
     s.read('sudptr', 'xram', X['SUDPTRH'], 2)
     s.read('intsetup', 'xram', X['INTSETUP'])
     s.read('ifc0', 'xram', X['IFCONFIG'])
+    s.read('i2ctl0', 'xram', X['I2CTL'])
     s.read('ep2cfg0', 'xram', X['EP2CFG'], 4)
     s.read('desc_type', 'xram', 0x007D)
     s.read('desc_type_fs', 'xram', 0x0121)
@@ -666,6 +668,10 @@ def main():
         ep1([0x43, 0x55, 0x00], 'ifclk_after', 4)   # configured again: refused (500/700)
 
         # ---- I2C engine faults (I2CS is plain memory in the model: preset it) ----
+        # Deluxe starts at the inherited 100 kHz (fw 0.6); set 400 kHz with I2C_SPEED as the host
+        # would once allowed, so the EEPROM read's 100 kHz switch and the restore are visible
+        if board == 1:
+            ep1([0x52, 0x5F, 1], 'i2c_speed400', 4)
         def i2c_case(key, i2cs, req, n=4):
             s.setx(X['I2CS'], i2cs)
             s.setx(X['I2DAT'], 0x00)
@@ -757,7 +763,7 @@ def main():
         expect('no I2DAT write', res['i2dat'], [0x00])
     # alts
     expect('alt 3 EPxCFG', res['alt3_cfg'], [0xE0, 0x00, 0xE0, 0x00])
-    expect('alt 3 FIFOCFG', [res['alt3_fifocfg'][0], res['alt3_fifocfg'][2]], [0x48, 0x48])
+    expect('alt 3 FIFOCFG (INFM1 | AUTOIN | ZEROLENIN)', [res['alt3_fifocfg'][0], res['alt3_fifocfg'][2]], [0x4C, 0x4C])
     expect('alt 3 PINFLAGS', res['alt3_flags'], [0x00, 0x00])
     expect('alt 3 FIFOPINPOLAR', res['alt3_polar'], [0x3F])
     expect('alt 3 AUTOINLEN', res['alt3_inlen'], [0x02, 0x00])
@@ -792,7 +798,7 @@ def main():
         expect('FPGA_END shifted 4', fe[11:15], [4, 0, 0, 0])
     if full:
         expect('probe proto 1.3', p[7:9], [1, 3])
-        expect('probe features incl. IFCLK_AT_LOAD (+ POWER on the 500/700)', [p[17]], [0x5F if board == 0 else 0x1F])
+        expect('probe features incl. IFCLK_AT_LOAD, ZEROLENIN (+ POWER on the 500/700)', [p[17]], [0xDF if board == 0 else 0x9F])
         if board == 0:
             expect('IFCLK op refused while CONF_DONE high', res['ifclk_live'], [0x43, 0x44, 0x07, 0xA3])
             expect('IFCLK op refused after the load (CONF_DONE high)', res['ifclk_after'], [0x43, 0x55, 0x07, 0xE3])
@@ -830,6 +836,9 @@ def main():
         expect('I2C START still set: BUS', res['i2c_start'], [0x50, 0x62, 0x06, 0x00])
         expect('I2C START still set: data byte not sent', res['i2c_start_i2dat'], [0x4A])
         if board == 1:
+            expect('Deluxe: I2CTL inherited 100 kHz at start (I2C_START_400K 0)', res['i2ctl0'], [0x00])
+            expect('Deluxe: probe reports I2CTL 00', [p[20]], [0x00])
+            expect('Deluxe: I2C_SPEED 400 kHz', res['i2c_speed400'], [0x52, 0x5F, 0x00, 0x01])
             expect('Deluxe ID EEPROM read 0xA0, 1 sub byte: passes the policy', res['ee_rd1'], [0x51, 0x63, 0x06])
             expect('... address byte 0xA0 on the bus', res['ee_rd1_i2dat'], [0xA0])
             expect('... I2CTL back at 400 kHz after the 100 kHz EEPROM read', res['ee_rd1_i2ctl'], [0x01])
@@ -842,6 +851,7 @@ def main():
             expect('... nothing on the bus', res['ee_rd1_i2dat'], [0x00])
             expect('500/700: 0xA1 read refused', res['ee_rd1_a1'], [0x51, 0x64, 0x04])
             expect('500/700: I2CTL 400 kHz (start-up write)', res['i2c_start_i2ctl'], [0x01])
+            expect('500/700: I2CTL 400 kHz at start', res['i2ctl0'], [0x01])
         expect('0xA0 read without a sub-address refused', res['ee_rd0'], [0x51, 0x65, 0x04])
         expect('... nothing on the bus', res['ee_rd0_i2dat'], [0x00])
         expect('0xA0 read with 2 sub-address bytes refused', res['ee_rd2'], [0x51, 0x66, 0x04])
