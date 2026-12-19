@@ -181,6 +181,12 @@ if(EXISTS ${CMAKE_SOURCE_DIR}/src/engine/pin_session.c)
         target_include_directories(test_pin_diag PRIVATE ${CMAKE_SOURCE_DIR}/src/api)
         add_test(NAME test_pin_diag COMMAND test_pin_diag)
 
+        # the DV link's stream split without a device: USB packets -> IR record ring (with USB-loss
+        # markers) -> the caller's thread; event records -> the tunnel's queue
+        add_executable(test_pin_dvlink tests/engine/test_pin_dvlink.c)
+        target_link_libraries(test_pin_dvlink PRIVATE pinnacle_engine)
+        add_test(NAME test_pin_dvlink COMMAND test_pin_dvlink)
+
         add_executable(test_pin_deck tests/engine/test_pin_deck.c src/api/pin_api.c)
         target_link_libraries(test_pin_deck PRIVATE pinnacle_engine)
         add_test(NAME test_pin_deck COMMAND test_pin_deck)
