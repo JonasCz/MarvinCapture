@@ -38,7 +38,10 @@
  *                           its own IFCLK / PRST# policy (pinnacle_fx2fw_load_image: power on
  *                           first, PRST# held, IFCLK switched while nCONFIG is low, PRST#
  *                           released only for dv at 30 MHz), then the image's identity
- *                           registers read back (magic 4D, design id).
+ *                           registers read back (magic 4D, design id). After a FireWire
+ *                           image (dv, dvout: pinnacle_mode_row_t.fw1394) the GUID check
+ *                           (pinnacle_bringup_guid_verify): no power cycle in the normal open,
+ *                           only on a GUID mismatch (owner 2026-12-19).
  *
  * The firmware is chosen by the model (pinnacle_model_t.fx2_board), the full build of it.
  */
@@ -73,10 +76,14 @@ typedef struct {
     const pin_image_entry_t *image; /* its manifest entry */
     uint8_t ident[4];               /* registers 00-03 of the image after the load */
     /* options (pinnacle_bringup_init sets the defaults) */
-    int power_cycle_first;          /* 1 (default): a POWER cycle before the first image load of an
-                                     * open that loaded our firmware (the FW3226 then forgets a GUID a
-                                     * vendor driver wrote, and the FPGA starts clean); boards without
-                                     * the POWER op (the Deluxe) skip it */
+    int guid_check;                 /* 1 (default): after a FireWire image is loaded, our GUID into the
+                                     * FW3226 / FW323's PCI config 70/74 and read back (write-once per
+                                     * power-up); a mismatch: POWER cycle + reload (500/510/700/710) or
+                                     * refused with "replug" (Deluxe: no POWER op) */
+    /* the last GUID check (guid_check): its result and what the chip held */
+    int guid_result;                /* pinnacle_guid_result_t, -1 = not checked */
+    uint32_t guid_want_hi, guid_want_lo, guid_held_hi, guid_held_lo;
+    unsigned guid_power_cycles;     /* POWER cycles the check did in this open */
     int use_ep2;                    /* 1: the bitstream over EP 0x02 (alt 0) instead of EP1 (default 0,
                                      * the path every hardware run used) */
     char msg[320];                  /* why the last call failed, for the user ("" on success) */
@@ -92,15 +99,49 @@ unsigned pinnacle_bringup_i2c_khz(const pinnacle_model_t *m);
 /* Our firmware on the unit (see above). PINNACLE_OK, or: ERR_NO_FX2_FIRMWARE (the build has no
  * image for this board, or the load / probe failed: b->msg), ERR_FD_REENUMERATE (a Deluxe opened
  * from a file descriptor: it cannot be followed), ERR_NOT_FOUND (the Deluxe did not come back),
- * ERR_CANCELLED (dev->cancel). Also reads the GUID (pinnacle_read_guid) into dev. */
+ * ERR_NOT_READY (no GUID: the Deluxe's ID EEPROM could not be read, b->msg; no fallback, owner
+ * 2026-12-19), ERR_CANCELLED (dev->cancel). Reads the GUID (pinnacle_read_guid) into dev. */
 pinnacle_status_t pinnacle_bringup_open(pinnacle_bringup_t *b);
 
 /* The image of mode (dirs: the image directories, in order; source_dir: the source tree of a
- * development build, may be NULL). PINNACLE_OK when the image runs and answers with its design id;
- * ERR_BITSTREAM_READ (no image for the mode on this model, not found, or not the listed bytes:
- * b->msg), ERR_USB_TRANSFER (the load or the identity read failed: b->msg), ERR_CANCELLED. */
+ * development build, may be NULL). PINNACLE_OK when the image runs and answers with its design id
+ * (and, for dv / dvout, the FW3226 / FW323 holds our GUID); ERR_BITSTREAM_READ (no image for the mode
+ * on this model or platform, not found, or not the listed bytes: b->msg), ERR_USB_TRANSFER (the load,
+ * the identity read or the GUID check failed: b->msg), ERR_NOT_READY (another GUID is held: replug
+ * the Deluxe, or still held after a POWER cycle: b->msg), ERR_CANCELLED. */
 pinnacle_status_t pinnacle_bringup_load(pinnacle_bringup_t *b, pinnacle_mode_t mode, const char *const *dirs,
                                         unsigned ndirs, const char *source_dir);
+
+/* The GUID check after a FireWire image is loaded (owner 2026-12-19). The 500/510/700/710 publish
+ * the GUID of their boot EEPROM (0x1FE8) and the MovieBox Deluxe that of its ID EEPROM; PRST# resets
+ * the rest of the FW3226 / FW323 and the image load resets the FPGA, so the normal open needs no
+ * power cycle. Only PCI config 70/74 survive (write-once until power loss): a driver that ran since
+ * the box was powered may have written another value there (the vendor driver writes the IEEE
+ * halves swapped, host-1394-transport.md section 11). The decision, with the hardware steps as ops:
+ *   check               0: our GUID is held (written now, or already), 1: another value is held
+ *                       (*held_*), -1: the check itself failed;
+ *   power_cycle_reload  POWER down / up, the same image loaded again; 0 or -1.
+ * has_power = the board has the POWER op (not the Deluxe). msg gets the reason for the user on
+ * anything but OURS / OURS_AFTER_CYCLE. */
+typedef enum {
+    PINNACLE_GUID_OURS = 0,          /* held at the first check */
+    PINNACLE_GUID_OURS_AFTER_CYCLE,  /* held after one POWER cycle + reload */
+    PINNACLE_GUID_REPLUG,            /* another value held, no POWER op (Deluxe): unplug and replug */
+    PINNACLE_GUID_STILL_DIFFERS,     /* another value still held after the POWER cycle */
+    PINNACLE_GUID_CHECK_FAILED,      /* a check failed (I2C / PCI cycle) */
+    PINNACLE_GUID_RELOAD_FAILED      /* the POWER cycle or the reload failed */
+} pinnacle_guid_result_t;
+
+typedef struct {
+    int (*check)(void *user, uint32_t *held_hi, uint32_t *held_lo);
+    int (*power_cycle_reload)(void *user);
+    void *user;
+} pinnacle_bringup_guid_ops_t;
+
+pinnacle_guid_result_t pinnacle_bringup_guid_verify(const pinnacle_bringup_guid_ops_t *ops, int has_power,
+                                                    uint32_t want_hi, uint32_t want_lo, const char *model_name,
+                                                    uint32_t *held_hi, uint32_t *held_lo, char *msg, size_t cap);
+const char *pinnacle_guid_result_name(pinnacle_guid_result_t r);
 
 /* Image register access at I2C 0xf0 through our firmware (n <= 60). 0 or -1. */
 int pinnacle_bringup_reg_read(pinnacle_bringup_t *b, uint8_t reg, uint8_t *buf, unsigned n);

@@ -42,6 +42,7 @@
 #include "p1394_transport_tunnel.h"
 #include "pin_log.h"
 
+#include <stdlib.h>
 #include <string.h>
 
 static void put32(uint8_t *p, uint32_t v)
@@ -724,8 +725,23 @@ static int program_bar0(p1394_tunnel_t *t)
 }
 
 /* The FW3226 takes its GUID from PCI config 70 (hi) / 74 (lo) (mirrored at 80 / 84); OHCI GUIDHi/Lo
- * (024/028) only show it. 70/74 are write-once until the chip loses power: read back, and if another
- * value is held go on with that one (the ROM is built from what the chip publishes). */
+ * (024/028) only show it. 70/74 are write-once until the chip loses power: write ours, read back.
+ * 0 = ours is held, 1 = another value is held (*held_*), -1 = a cycle failed. */
+static int guid_write_verify(p1394_tunnel_t *t, uint32_t hi, uint32_t lo, uint32_t *held_hi, uint32_t *held_lo)
+{
+    uint32_t rh = 0, rl = 0;
+    if (p1394_tunnel_cfg_write(t, 0x70, hi) != 0 || p1394_tunnel_cfg_write(t, 0x74, lo) != 0 ||
+        p1394_tunnel_cfg_read(t, 0x70, &rh) != 0 || p1394_tunnel_cfg_read(t, 0x74, &rl) != 0)
+        return -1;
+    *held_hi = rh;
+    *held_lo = rl;
+    return rh == hi && rl == lo ? 0 : 1;
+}
+
+/* At link init: the GUID into 70/74. If another value is held, go on with that one (the ROM is built
+ * from what the chip publishes). The app's open checks this right after the image load
+ * (p1394_tunnel_guid_check from pinnacle_bringup_load) and power-cycles or refuses on a mismatch, so
+ * there this path only sees our own GUID; tools (MarvinFpgaTool) can still run with a held one. */
 static int program_guid(p1394_tunnel_t *t)
 {
     uint32_t hi, lo, rh = 0, rl = 0;
@@ -736,10 +752,10 @@ static int program_guid(p1394_tunnel_t *t)
     if (!t->cfg.guid_cfg)
         return 0;
     step(t->l, "GUID into PCI configuration 70/74");
-    if (p1394_tunnel_cfg_write(t, 0x70, hi) != 0 || p1394_tunnel_cfg_write(t, 0x74, lo) != 0 ||
-        p1394_tunnel_cfg_read(t, 0x70, &rh) != 0 || p1394_tunnel_cfg_read(t, 0x74, &rl) != 0)
+    int r = guid_write_verify(t, hi, lo, &rh, &rl);
+    if (r < 0)
         return -1;
-    if (rh != hi || rl != lo) {
+    if (r > 0) {
         t->guid_locked = 1;
         t->guid_hi = rh;
         t->guid_lo = rl;
@@ -749,6 +765,35 @@ static int program_guid(p1394_tunnel_t *t)
                  "the held one\n", rh, rl, hi, lo);
     }
     return 0;
+}
+
+int p1394_tunnel_guid_check(const p1394_tunnel_io_t *io, const p1394_tunnel_config_t *cfg, uint32_t want_hi,
+                            uint32_t want_lo, uint32_t *held_hi, uint32_t *held_lo)
+{
+    uint32_t hh = 0, hl = 0;
+    if (!io || !io->entry)
+        return -1;
+    p1394_tunnel_t *t = calloc(1, sizeof(*t));
+    if (!t)
+        return -1;
+    t->io = *io;
+    if (cfg)
+        t->cfg = *cfg;
+    else
+        p1394_tunnel_config_default(&t->cfg);
+    int r = -1;
+    /* the layer on (the image's PCI master: configuration cycles only, no bus master, no target) */
+    if (p1394_tunnel_ctl(t, PIN_PCI_CTL_CLEAR_FAULT) == 0 && p1394_tunnel_ctl(t, PIN_PCI_CTL_ENABLE) == 0)
+        r = guid_write_verify(t, want_hi, want_lo, &hh, &hl);
+    /* and off again: link init enables it with its own set-up */
+    if (p1394_tunnel_ctl(t, 0) != 0 && r >= 0)
+        r = -1;
+    free(t);
+    if (held_hi)
+        *held_hi = hh;
+    if (held_lo)
+        *held_lo = hl;
+    return r;
 }
 
 static int pci_setup(p1394_tunnel_t *t)

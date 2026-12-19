@@ -48,6 +48,7 @@
 #include "../core/pinnacle_enum.h"
 #include "../core/pinnacle_lock.h"
 #include "../core/pinnacle_model.h"
+#include "../core/pinnacle_mode.h"
 #include "../core/pin_log.h"
 #include "../core/pin_str.h"
 #include "../sinks/pin_hwenc.h"
@@ -451,6 +452,17 @@ int pin_input_available(pin_input_t input, char *why, size_t why_cap)
     if (why && why_cap)
         snprintf(why, why_cap, "%s", pin_session_analog_unavailable_text());
     return 0;
+}
+
+int pin_capture_image_available(pin_capture_image_t image, char *why, size_t why_cap)
+{
+    if (why && why_cap)
+        why[0] = 0;
+    pinnacle_mode_t mode = image == PIN_CAPTURE_IMAGE_ACAP   ? PINNACLE_MODE_ACAP
+                           : image == PIN_CAPTURE_IMAGE_ARAW ? PINNACLE_MODE_ARAW
+                                                             : PINNACLE_MODE_NONE;
+    /* the core's mode table holds the platform rule (pinnacle_mode_image: araw not on phones) */
+    return pinnacle_mode_image(NULL, mode, why, why_cap) != NULL;
 }
 
 pin_status_t pin_set_input(pin_session_t *s, pin_input_t input)

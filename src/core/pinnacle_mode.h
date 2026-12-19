@@ -48,26 +48,69 @@ typedef enum {
     PINNACLE_MODE_COUNT
 } pinnacle_mode_t;
 
+/* The kind of host the core runs on: a platform rule may keep a mode off a kind of host. Fixed at
+ * compile time (pinnacle_platform_build). */
+typedef enum {
+    PINNACLE_PLATFORM_DESKTOP = 0,  /* Windows, macOS, Linux */
+    PINNACLE_PLATFORM_PHONE         /* Android (__ANDROID__) */
+} pinnacle_platform_t;
+
 typedef struct {
     pinnacle_mode_t mode;
     const char *name;       /* "dv", "dvout", ... (for messages and the CLI) */
     const char *image;      /* manifest name of the image */
-    int needs_analog_out;   /* 1: only models with analog_out (the ADV717x encoder) */
+    int needs_analog_out;   /* 1: only models with analog_out (the ADV717x encoder: 700, 710, Deluxe) */
     int reserved;           /* 1: the mode exists in the plan but the app does not drive it yet */
+    int fw1394;             /* 1: the image runs the FW3226 / FW323 (PCI config 70/74 GUID check after the
+                             * load, pinnacle_bringup_guid_verify) */
+    int phone;              /* 1: offered on phones (PINNACLE_PLATFORM_PHONE); 0: desktop only */
 } pinnacle_mode_row_t;
+
+/* The platform this build runs on: PHONE when built for Android (__ANDROID__, or PIN_FORCE_PHONE for
+ * the tests), else DESKTOP. */
+pinnacle_platform_t pinnacle_platform_build(void);
 
 /* The table row of a mode, NULL for NONE / out of range. */
 const pinnacle_mode_row_t *pinnacle_mode_row(pinnacle_mode_t mode);
 const char *pinnacle_mode_name(pinnacle_mode_t mode);
 
 /* The manifest entry of the image the mode takes on that model, or NULL with the reason in why
- * (may be NULL): the model lacks the hardware, the mode is reserved (not built yet), or this build's
- * manifest does not list the image. model may be NULL (no model check). */
+ * (may be NULL): the model lacks the hardware, the mode is not offered on this platform
+ * (pinnacle_platform_build: araw is not offered on phones, owner 2026-12-19), the mode is reserved
+ * (not built yet), or this build's manifest does not list the image. model may be NULL (no model
+ * check). */
 const pin_image_entry_t *pinnacle_mode_image(const pinnacle_model_t *model, pinnacle_mode_t mode, char *why,
                                              size_t cap);
+/* The same for a given platform (tests, tools). */
+const pin_image_entry_t *pinnacle_mode_image_on(const pinnacle_model_t *model, pinnacle_mode_t mode,
+                                                pinnacle_platform_t platform, char *why, size_t cap);
 
 /* 1 if the mode can run on the model in this build (pinnacle_mode_image would give an entry). */
 int pinnacle_mode_available(const pinnacle_model_t *model, pinnacle_mode_t mode);
+
+/* --- USB stream queue policy per mode (owner 2026-12-19: deeper than 256 x 512 B; many SMALL transfers,
+ * the depth sized by time). The images write whole 512-byte packets to EP2 and EP6 alternately (or to
+ * whichever has room), so a host stall of T ms is covered when both endpoints together hold T ms of
+ * the stream: per endpoint rate x T / 2 (ep2-only debugging modes halve it). A data table, overridable
+ * (settings [USB] <mode>_transfer_bytes / <mode>_queued_ms; the tools keep their own flags). */
+typedef struct {
+    unsigned transfer_bytes;   /* per transfer (multiple of 512) */
+    unsigned transfers;        /* queued per endpoint */
+    unsigned endpoints;        /* 2 (EP2 + EP6) */
+    unsigned queued_ms;        /* host stall the queue covers at rate_kBps (after any cap) */
+    unsigned target_ms;        /* what was asked for (table or override) */
+    unsigned rate_kBps;        /* stream rate the depth is sized for (1000 bytes per second) */
+    int out;                   /* 1: an OUT stream (playout): the queue is the writer's lead */
+    const char *capped;        /* NULL, or why the depth was cut (a platform limit) */
+} pinnacle_usbq_t;
+
+/* Overrides: 0 = the table's value. transfer_bytes is rounded up to a multiple of 512 (512..65536),
+ * queued_ms clamped to 10..5000. Platform limits: the total of both endpoints at most 8 MB on phones
+ * (Android usbfs: usbfs_memory_mb, default 16 MB for all usbfs users of the system) and 64 MB elsewhere,
+ * at most 8192 transfers per endpoint (guess: per-submit cost on macOS / WinUSB; untested above 256).
+ * 0, or -1 for a mode without a stream (NONE). */
+int pinnacle_mode_usbq(pinnacle_mode_t mode, pinnacle_platform_t platform, unsigned transfer_bytes,
+                       unsigned queued_ms, pinnacle_usbq_t *out);
 
 /* Finds the file of a manifest entry: dirs[i]/<file name of e->file> for each directory in order,
  * then (source_dir != NULL) source_dir/<e->file>. 0 and the path in out, -1 if none exists. */

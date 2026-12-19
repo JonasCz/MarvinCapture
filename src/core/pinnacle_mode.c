@@ -19,6 +19,7 @@
 #include "pinnacle_mode.h"
 #include "pin_fs.h"
 
+#include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -26,13 +27,27 @@
  * handoff-2026-12-17 section 8.7 "The FPGA side is the same"); a model that ever needs another
  * image gets a model column here. Direct LLC (acap / araw) until the VCR comparison decides
  * between them and the _pll builds (handoff-2026-12-18 section 3.2-3.3). */
+/* aplay needs the ADV717x encoder (analog_out: 700, 710 and the MovieBox Deluxe, which ran aplay on
+ * hardware in round 9; the 500/510 have none): owner 2026-12-19. Phones (Android): analog capture is
+ * acap only, araw (raw samples + the software Y/C decoder) is not offered (owner 2026-12-19: Android
+ * has no UI to switch, and the decoder's speed on a phone is not measured). */
 static const pinnacle_mode_row_t rows[] = {
-    { PINNACLE_MODE_DV,    "dv",    "dv",    0, 0 },
-    { PINNACLE_MODE_DVOUT, "dvout", "dvout", 0, 1 },   /* phase 3, being built (separate image) */
-    { PINNACLE_MODE_ACAP,  "acap",  "acap",  0, 0 },
-    { PINNACLE_MODE_ARAW,  "araw",  "araw",  0, 0 },
-    { PINNACLE_MODE_APLAY, "aplay", "aplay", 1, 0 },
+    /* mode                name     image    analog_out reserved fw1394 phone */
+    { PINNACLE_MODE_DV,    "dv",    "dv",    0,         0,       1,     1 },
+    { PINNACLE_MODE_DVOUT, "dvout", "dvout", 0,         1,       1,     1 },   /* phase 3 (separate image) */
+    { PINNACLE_MODE_ACAP,  "acap",  "acap",  0,         0,       0,     1 },
+    { PINNACLE_MODE_ARAW,  "araw",  "araw",  0,         0,       0,     0 },
+    { PINNACLE_MODE_APLAY, "aplay", "aplay", 1,         0,       0,     1 },
 };
+
+pinnacle_platform_t pinnacle_platform_build(void)
+{
+#if defined(__ANDROID__) || defined(PIN_FORCE_PHONE)
+    return PINNACLE_PLATFORM_PHONE;
+#else
+    return PINNACLE_PLATFORM_DESKTOP;
+#endif
+}
 
 const pinnacle_mode_row_t *pinnacle_mode_row(pinnacle_mode_t mode)
 {
@@ -48,6 +63,73 @@ const char *pinnacle_mode_name(pinnacle_mode_t mode)
     return r ? r->name : "none";
 }
 
+/* The USB queue per mode (app-integration.md section 9). Rates: DV 25 Mbit/s with framing ~3.7 MB/s
+ * (HDV less); acap ~21.6 MB/s with packets (acap-image.md); araw coded ~11 MB/s (analog-engine.md;
+ * uncoded 28 MB/s, so a noisy picture gets ~40 % of the time); dvout OUT the DV rate, aplay OUT ~21 MB/s.
+ * Sizes: DV keeps 512-byte transfers: the dv / dvout images pad a packet after 1 ms but never send a
+ * short packet, so a larger transfer completes only once full, and while no DV flows (deck commands
+ * before PLAY) an AV/C event record would wait for the next packets (FCP write responses are due within
+ * ~100 ms). Larger DV sizes are for the round-13 A/B only (settings override). acap 8 KiB (docs/analog.md:
+ * no losses at 8 / 4 KiB on the Intel xHCI host that lost data at 64 KiB). OUT: the images' chunk (32 x
+ * 512 = 16 KiB, register 23 / IT 61 default), alternated between EP 0x02 and EP 0x06. */
+typedef struct {
+    pinnacle_mode_t mode;
+    unsigned transfer_bytes, queued_ms, rate_kBps;
+    int out;
+} usbq_row_t;
+
+static const usbq_row_t usbq_rows[] = {
+    { PINNACLE_MODE_DV,    512,   500, 3700,  0 },
+    { PINNACLE_MODE_DVOUT, 16384, 250, 3700,  1 },
+    { PINNACLE_MODE_ACAP,  8192,  250, 21600, 0 },
+    { PINNACLE_MODE_ARAW,  8192,  400, 11000, 0 },
+    { PINNACLE_MODE_APLAY, 16384, 250, 21600, 1 },
+};
+
+int pinnacle_mode_usbq(pinnacle_mode_t mode, pinnacle_platform_t platform, unsigned transfer_bytes,
+                       unsigned queued_ms, pinnacle_usbq_t *out)
+{
+    const usbq_row_t *r = NULL;
+    for (size_t i = 0; i < sizeof(usbq_rows) / sizeof(usbq_rows[0]); i++)
+        if (usbq_rows[i].mode == mode)
+            r = &usbq_rows[i];
+    if (!r || !out)
+        return -1;
+    memset(out, 0, sizeof(*out));
+    unsigned bytes = transfer_bytes ? transfer_bytes : r->transfer_bytes;
+    bytes = (bytes + 511u) / 512u * 512u;
+    if (bytes > 65536u)
+        bytes = 65536u;
+    unsigned ms = queued_ms ? queued_ms : r->queued_ms;
+    if (ms < 10)
+        ms = 10;
+    if (ms > 5000)
+        ms = 5000;
+    out->transfer_bytes = bytes;
+    out->endpoints = 2;
+    out->target_ms = ms;
+    out->rate_kBps = r->rate_kBps;
+    out->out = r->out;
+    /* per endpoint: rate (kB/s = bytes/ms) x ms / 2 */
+    uint64_t per_ep = (uint64_t)r->rate_kBps * ms / out->endpoints;
+    uint64_t n = (per_ep + bytes - 1) / bytes;
+    if (n < 4)
+        n = 4;
+    uint64_t cap_total = platform == PINNACLE_PLATFORM_PHONE ? (8u << 20) : (64u << 20);
+    if (n > 8192) {
+        n = 8192;
+        out->capped = "at most 8192 transfers per endpoint";
+    }
+    if (n * bytes * out->endpoints > cap_total) {
+        n = cap_total / ((uint64_t)bytes * out->endpoints);
+        out->capped = platform == PINNACLE_PLATFORM_PHONE ? "8 MB in all on phones (Android usbfs memory limit)"
+                                                          : "64 MB in all";
+    }
+    out->transfers = (unsigned)n;
+    out->queued_ms = (unsigned)(n * bytes * out->endpoints / r->rate_kBps);
+    return 0;
+}
+
 static void say(char *why, size_t cap, const char *fmt, const char *a, const char *b)
 {
     if (why && cap)
@@ -56,6 +138,12 @@ static void say(char *why, size_t cap, const char *fmt, const char *a, const cha
 
 const pin_image_entry_t *pinnacle_mode_image(const pinnacle_model_t *model, pinnacle_mode_t mode, char *why,
                                              size_t cap)
+{
+    return pinnacle_mode_image_on(model, mode, pinnacle_platform_build(), why, cap);
+}
+
+const pin_image_entry_t *pinnacle_mode_image_on(const pinnacle_model_t *model, pinnacle_mode_t mode,
+                                                pinnacle_platform_t platform, char *why, size_t cap)
 {
     if (why && cap)
         why[0] = 0;
@@ -66,6 +154,11 @@ const pin_image_entry_t *pinnacle_mode_image(const pinnacle_model_t *model, pinn
     }
     if (model && r->needs_analog_out && !model->analog_out) {
         say(why, cap, "the %s has no analog outputs (%s mode)", model->name, r->name);
+        return NULL;
+    }
+    if (platform == PINNACLE_PLATFORM_PHONE && !r->phone) {
+        say(why, cap, "the %s mode is not offered on phones (analog capture uses %s there)", r->name,
+            pinnacle_mode_row(PINNACLE_MODE_ACAP)->name);
         return NULL;
     }
     if (r->reserved) {

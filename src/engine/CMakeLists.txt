@@ -189,6 +189,17 @@ if(PIN_BUILD_TESTS)
     pinnacle_engine_test(test_pin_dvunits)
     pinnacle_engine_test(test_pin_mode)
     target_link_libraries(test_pin_mode PRIVATE pinnacle_core)
+    # the same test as an Android build answers it: pinnacle_mode.c compiled with PIN_FORCE_PHONE (its
+    # object wins over the library's copy, which is then not pulled in)
+    add_executable(test_pin_mode_phone ${PINNACLE_ENGINE_TEST_DIR}/test_pin_mode.c ${CMAKE_CURRENT_SOURCE_DIR}/../core/pinnacle_mode.c)
+    target_compile_definitions(test_pin_mode_phone PRIVATE PIN_FORCE_PHONE=1)
+    target_include_directories(test_pin_mode_phone PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../core)
+    target_link_libraries(test_pin_mode_phone PRIVATE pinnacle_engine_pure pinnacle_core)
+    add_test(NAME test_pin_mode_phone COMMAND test_pin_mode_phone)
+    # the open's GUID rules: power cycle only on a mismatch, replug on the Deluxe, no Deluxe fallback
+    pinnacle_engine_test(test_pin_bringup_guid)
+    target_include_directories(test_pin_bringup_guid PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../core)
+    target_link_libraries(test_pin_bringup_guid PRIVATE pinnacle_core)
 endif()
 
 # analog engine (docs/handoff/analog-engine.md): capture assembly for acap / araw (frame slots from

@@ -16,12 +16,15 @@
  * along with this program. If not, see <https://www.gnu.org/licenses/>.
  */
 
-/* pinnacle_mode: which image each mode takes on which model (aplay only with analog out, dvout
- * reserved), the image names are in the manifest, and the image file search order. */
+/* pinnacle_mode: which image each mode takes on which model (aplay only with analog out: 700, 710,
+ * Deluxe; dvout reserved), the phone rule (araw not offered on Android), the image names are in the
+ * manifest, and the image file search order. Built twice: as is (desktop) and as test_pin_mode_phone
+ * with PIN_FORCE_PHONE (pinnacle_mode.c compiled with it too: the Android build's answer). */
 
 #include "pinnacle_mode.h"
 #include "pinnacle_model.h"
 
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -43,7 +46,12 @@ int main(void)
     for (unsigned i = 0; i < 5; i++) {
         CHECK(pinnacle_mode_image(all[i], PINNACLE_MODE_DV, why, sizeof(why)) != NULL, "dv on every model");
         CHECK(pinnacle_mode_image(all[i], PINNACLE_MODE_ACAP, why, sizeof(why)) != NULL, "acap on every model");
+#ifdef PIN_FORCE_PHONE
+        CHECK(pinnacle_mode_image(all[i], PINNACLE_MODE_ARAW, why, sizeof(why)) == NULL &&
+              strstr(why, "not offered on phones") && strstr(why, "acap"), "phone: no araw, the reason names acap");
+#else
         CHECK(pinnacle_mode_image(all[i], PINNACLE_MODE_ARAW, why, sizeof(why)) != NULL, "araw on every model");
+#endif
         CHECK(pinnacle_mode_image(all[i], PINNACLE_MODE_DVOUT, why, sizeof(why)) == NULL && strstr(why, "not in this"),
               "dvout reserved");
         int aplay = pinnacle_mode_image(all[i], PINNACLE_MODE_APLAY, why, sizeof(why)) != NULL;
@@ -55,7 +63,64 @@ int main(void)
     CHECK(strstr(why, "no analog outputs") != NULL, "510: the reason names the missing outputs");
     CHECK(pinnacle_mode_available(m700, PINNACLE_MODE_APLAY) && pinnacle_mode_available(m710, PINNACLE_MODE_APLAY),
           "700 / 710: aplay");
+    /* aplay (owner 2026-12-19): Deluxe, 700 and 710 yes (the ADV717x encoder), 500 / 510 no */
+    CHECK(dlx->analog_out && pinnacle_mode_available(dlx, PINNACLE_MODE_APLAY), "Deluxe: aplay");
+    CHECK(!m500->analog_out && !m510->analog_out, "500 / 510: no analog out in the model table");
+    CHECK(pinnacle_mode_image(m500, PINNACLE_MODE_APLAY, why, sizeof(why)) == NULL &&
+              strstr(why, "no analog outputs"), "500: aplay refused, the reason names the outputs");
     CHECK(pinnacle_mode_image(NULL, PINNACLE_MODE_NONE, why, sizeof(why)) == NULL, "no image for NONE");
+
+    /* the platform rule (owner 2026-12-19): phones capture analog with acap only */
+#ifdef PIN_FORCE_PHONE
+    CHECK(pinnacle_platform_build() == PINNACLE_PLATFORM_PHONE, "forced: phone");
+    CHECK(!pinnacle_mode_available(m700, PINNACLE_MODE_ARAW) && !pinnacle_mode_available(NULL, PINNACLE_MODE_ARAW),
+          "phone: araw refused (model or not)");
+#else
+    CHECK(pinnacle_platform_build() == PINNACLE_PLATFORM_DESKTOP, "desktop build");
+#endif
+    for (unsigned i = 0; i < 5; i++) {
+        CHECK(pinnacle_mode_image_on(all[i], PINNACLE_MODE_ARAW, PINNACLE_PLATFORM_PHONE, why, sizeof(why)) == NULL &&
+              strstr(why, "phones"), "phone: araw refused");
+        CHECK(pinnacle_mode_image_on(all[i], PINNACLE_MODE_ARAW, PINNACLE_PLATFORM_DESKTOP, why, sizeof(why)) != NULL,
+              "desktop: araw");
+        CHECK(pinnacle_mode_image_on(all[i], PINNACLE_MODE_ACAP, PINNACLE_PLATFORM_PHONE, why, sizeof(why)) != NULL &&
+              pinnacle_mode_image_on(all[i], PINNACLE_MODE_DV, PINNACLE_PLATFORM_PHONE, why, sizeof(why)) != NULL,
+              "phone: acap and dv");
+        int ap = pinnacle_mode_image_on(all[i], PINNACLE_MODE_APLAY, PINNACLE_PLATFORM_PHONE, why, sizeof(why)) != NULL;
+        CHECK(ap == all[i]->analog_out, "phone: aplay follows the encoder");
+    }
+    /* the GUID check after the load: the FireWire images only */
+    CHECK(pinnacle_mode_row(PINNACLE_MODE_DV)->fw1394 && pinnacle_mode_row(PINNACLE_MODE_DVOUT)->fw1394 &&
+              !pinnacle_mode_row(PINNACLE_MODE_ACAP)->fw1394 && !pinnacle_mode_row(PINNACLE_MODE_ARAW)->fw1394 &&
+              !pinnacle_mode_row(PINNACLE_MODE_APLAY)->fw1394, "fw1394: dv and dvout");
+
+    /* the USB stream queue per mode: small transfers, depth by time (owner 2026-12-19) */
+    pinnacle_usbq_t q;
+    CHECK(pinnacle_mode_usbq(PINNACLE_MODE_DV, PINNACLE_PLATFORM_DESKTOP, 0, 0, &q) == 0 && q.transfer_bytes == 512 &&
+              q.endpoints == 2 && q.transfers > 1700 && q.transfers < 1900 && q.queued_ms >= 499 && !q.out &&
+              !q.capped, "dv: 512 B, ~500 ms over both endpoints (~1800 per endpoint)");
+    CHECK(q.transfers > 256 * 6, "dv: deeper than the tool's 256 x 512 B");
+    CHECK(pinnacle_mode_usbq(PINNACLE_MODE_ACAP, PINNACLE_PLATFORM_DESKTOP, 0, 0, &q) == 0 && q.transfer_bytes == 8192 &&
+              q.queued_ms >= 249 && (uint64_t)q.transfers * q.transfer_bytes * 2 > (5u << 20), "acap: 8 KiB, ~250 ms (~5.4 MB)");
+    CHECK(pinnacle_mode_usbq(PINNACLE_MODE_ACAP, PINNACLE_PLATFORM_PHONE, 0, 0, &q) == 0 && !q.capped,
+          "acap on a phone: fits the 8 MB limit");
+    CHECK(pinnacle_mode_usbq(PINNACLE_MODE_ARAW, PINNACLE_PLATFORM_DESKTOP, 0, 0, &q) == 0 && q.rate_kBps == 11000,
+          "araw: sized by its coded rate");
+    CHECK(pinnacle_mode_usbq(PINNACLE_MODE_DVOUT, PINNACLE_PLATFORM_DESKTOP, 0, 0, &q) == 0 && q.out &&
+              q.transfer_bytes == 16384, "dvout OUT: the 16 KiB chunk");
+    CHECK(pinnacle_mode_usbq(PINNACLE_MODE_APLAY, PINNACLE_PLATFORM_DESKTOP, 0, 0, &q) == 0 && q.out, "aplay OUT");
+    /* overrides (settings [USB]): the A/B of round 13 at the same queued time */
+    pinnacle_usbq_t a, b;
+    CHECK(pinnacle_mode_usbq(PINNACLE_MODE_DV, PINNACLE_PLATFORM_DESKTOP, 4096, 0, &a) == 0 && a.transfer_bytes == 4096 &&
+              pinnacle_mode_usbq(PINNACLE_MODE_DV, PINNACLE_PLATFORM_DESKTOP, 16384, 0, &b) == 0 &&
+              a.queued_ms >= 499 && b.queued_ms >= 499 && a.transfers > b.transfers, "dv 4 / 16 KiB: same time");
+    CHECK(pinnacle_mode_usbq(PINNACLE_MODE_DV, PINNACLE_PLATFORM_DESKTOP, 1000, 1, &a) == 0 && a.transfer_bytes == 1024 &&
+              a.target_ms == 10 && a.transfers >= 4, "rounded to 512, clamped to 10 ms, at least 4");
+    CHECK(pinnacle_mode_usbq(PINNACLE_MODE_ACAP, PINNACLE_PLATFORM_PHONE, 65536, 5000, &a) == 0 && a.capped &&
+              (uint64_t)a.transfers * a.transfer_bytes * 2 <= (8u << 20) && a.queued_ms < 5000, "phone: 8 MB cap");
+    CHECK(pinnacle_mode_usbq(PINNACLE_MODE_DV, PINNACLE_PLATFORM_DESKTOP, 512, 5000, &a) == 0 && a.capped &&
+              a.transfers == 8192, "8192 transfers per endpoint at most");
+    CHECK(pinnacle_mode_usbq(PINNACLE_MODE_NONE, PINNACLE_PLATFORM_DESKTOP, 0, 0, &a) == -1, "no stream for NONE");
 
     /* the image's clock policy is the manifest's */
     const pin_image_entry_t *dv = pinnacle_mode_image(m500, PINNACLE_MODE_DV, NULL, 0);

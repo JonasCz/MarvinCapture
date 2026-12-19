@@ -94,9 +94,10 @@ int pin_devsel_table_text(char *out, size_t cap, const pin_device_info_t *devs, 
  * "...", or the whole 18-digit label number). */
 int pin_devsel_looks_like_serial(const char *s);
 
-/* The constant GUID a MovieBox Deluxe reports when its ID EEPROM could not be read (FX2 RAM 0x78,
- * the same on every unit; pinnacle_read_guid falls back to it): not unique to a unit. The unit's
- * real GUID is in that EEPROM (pinnacle_deluxe_guid_parse) and shows like any other. */
+/* The constant GUID every MovieBox Deluxe reports at FX2 RAM 0x78 (the same on every unit): not
+ * unique to a unit. pinnacle_read_guid no longer falls back to it (owner 2026-12-19: no GUID, no
+ * open); kept so a serial of that form from elsewhere still shows "(not unique)". The unit's real
+ * GUID is in its ID EEPROM (pinnacle_deluxe_guid_parse) and shows like any other. */
 #define PIN_DEVSEL_DELUXE_GUID "FFFF01010909A4A4"
 
 /* The serial as on the device's box label. The label number has 18 decimal digits; its last 8

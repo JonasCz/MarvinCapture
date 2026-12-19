@@ -567,6 +567,32 @@ pin_status_t pin_session_image_path(const pinnacle_model_t *model, pinnacle_mode
     return PIN_ERR_FIRMWARE;
 }
 
+/* The USB stream queue of a mode (pinnacle_mode_usbq: the core's table), with the settings'
+ * overrides [USB] <mode>_transfer_bytes and <mode>_queued_ms (0 / absent: the table's). For the DV link
+ * now; the analog source (pin_asrc) and dvout take theirs from here when they are wired. */
+static void session_usbq(pinnacle_mode_t mode, pinnacle_usbq_t *q)
+{
+    unsigned bytes = 0, ms = 0;
+    char settings_path[PIN_PATH_MAX];
+    pin_settings_t st;
+    pin_settings_init(&st);
+    if (pin_settings_default_path(settings_path, sizeof(settings_path)) == 0 &&
+        pin_settings_load(&st, settings_path) == 0) {
+        char key[48];
+        snprintf(key, sizeof(key), "%s_transfer_bytes", pinnacle_mode_name(mode));
+        int v = pin_settings_get_int(&st, "USB", key, 0);
+        bytes = v > 0 ? (unsigned)v : 0;
+        snprintf(key, sizeof(key), "%s_queued_ms", pinnacle_mode_name(mode));
+        v = pin_settings_get_int(&st, "USB", key, 0);
+        ms = v > 0 ? (unsigned)v : 0;
+    }
+    pin_settings_free(&st);
+    pinnacle_mode_usbq(mode, pinnacle_platform_build(), bytes, ms, q);
+    pin_logf(PIN_LOG_INFO, "session: USB queue for %s: %u x %u B per endpoint, ~%u ms at %u kB/s (asked %u ms%s%s%s)\n",
+             pinnacle_mode_name(mode), q->transfers, q->transfer_bytes, q->queued_ms, q->rate_kBps, q->target_ms,
+             bytes || ms ? ", settings override" : "", q->capped ? "; capped: " : "", q->capped ? q->capped : "");
+}
+
 /* The session's unit: our firmware on it (once per session; a unit our firmware already runs on
  * answers at once). Worker thread, without the lock. */
 static pinnacle_status_t session_bringup_open(pin_session_t *s)
@@ -4488,6 +4514,10 @@ static void do_run_dv(pin_session_t *s)
         lc.dev = &s->dev;
         lc.bu = &s->bu;
         lc.link = &s->link;
+        pinnacle_usbq_t q;
+        session_usbq(PINNACLE_MODE_DV, &q);
+        lc.transfers = q.transfers;
+        lc.transfer_bytes = q.transfer_bytes;
         s->dvlink = pin_dvlink_new(&lc);
     }
     dv_ctx_t ctx = { .s = s };

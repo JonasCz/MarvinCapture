@@ -1,4 +1,7 @@
-# The analog playout image "aplay" (phase 5, 700/710 only)
+# The analog playout image "aplay" (phase 5, models with the encoder: 700, 710, MovieBox Deluxe)
+
+Owner, 2026-12-19: aplay runs on the 700, 710 and the MovieBox Deluxe (it has the ADV717x at I2C 0x54
+and played bars and audio with this image in round 9); refused on the 500/510 (no encoder).
 
 Date: 2026-12-18. Status: **built (fits, linted, timing met at IFCLK 48 MHz) and simulated, never
 loaded** (no device attached when it was written). Plan: [handoff-2026-12-17.md](handoff-2026-12-17.md) section 6.5,

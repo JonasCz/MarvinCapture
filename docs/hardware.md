@@ -117,7 +117,7 @@ in the config channel and flags it by `cr_config = 0` in the model table:
   read-only (vendor firmware: I2C op 02 random reads; our firmware: its Deluxe build's one read-only
   EEPROM exception) and uses it for the device list / `-d` (`...42523646` for label
   `203560741542523646`), the lock record, our firmware's INFO stash and the 1394 GUID (FW323 PCI config
-  70/74). If the read fails it falls back to the constant, shown "(not unique)"
+  70/74). If the read fails the open is refused (owner 2026-12-19; no fallback to the constant)
   ([handoff/fx2-deluxe-firmware.md](handoff/fx2-deluxe-firmware.md) section 2).
 
   **Bench, 2026-12-18 (round 9, our FX2 firmware 0.4 on the Deluxe; `build/hw-tests-2026-12-18-r9/`,

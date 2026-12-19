@@ -336,6 +336,22 @@ PIN_API pin_status_t pin_set_input(pin_session_t *s, pin_input_t input);
  * with PIN_ERR_UNSUPPORTED. GUIs disable / hide the analog inputs when this says 0. */
 PIN_API int pin_input_available(pin_input_t input, char *why, size_t why_cap);
 
+/* The FPGA image analog capture uses (our own images; docs/handoff/app-integration.md section 2):
+ * ACAP = BT.656 + per-line audio (cheap to decode), ARAW = raw samples + lossless coder, decoded by
+ * the software Y/C decoder. */
+typedef enum {
+    PIN_CAPTURE_IMAGE_ACAP = 0,
+    PIN_CAPTURE_IMAGE_ARAW,
+} pin_capture_image_t;
+
+/* Whether this build offers the analog capture image on this platform: 1 yes, 0 no with the reason
+ * in why (may be NULL; 256 bytes are enough). A platform rule of the core, not of a GUI: on phones
+ * (Android builds) analog capture is acap only and araw is not offered (owner 2026-12-19; Android
+ * has no UI to choose). Also 0 when this build's image manifest lacks the image. Independent of a
+ * session, a device and of pin_input_available() (which says whether analog input works at all).
+ * GUIs hide a choice this refuses. */
+PIN_API int pin_capture_image_available(pin_capture_image_t image, char *why, size_t why_cap);
+
 /* ---- analog controls (live, also during capture) ----------------------- */
 
 typedef enum {

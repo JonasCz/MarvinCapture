@@ -87,6 +87,7 @@ typedef struct {
     uint32_t guid_hi, guid_lo;  /* the 1394 EUI-64 our node publishes */
     uint8_t id0[8];             /* the block at index 0; meaning unknown */
     int fw_kind;                /* EP1 firmware, cached by pinnacle_read_guid: 0 not probed, 1 vendor, 2 ours */
+    char guid_why[200];         /* why the last pinnacle_read_guid gave no GUID ("" when it did) */
     /* Optional bring-up progress: step is a short sentence, percent 0..100 or
      * -1 when the step has no measurable length. Called from the thread that
      * runs the bring-up. Survives pinnacle_open*(), which clears the rest, only
@@ -195,8 +196,11 @@ pinnacle_status_t pinnacle_read_guid(pinnacle_device_t *dev, uint32_t *guid_hi, 
  * 0x78-0x7B its high word (Pinnacle OUI 00308d + 12), both big-endian, 0x7C-0x7F the low word
  * again (0x70-0x73 hold the box label's first 9 digits). pinnacle_read_guid reads it: with the
  * vendor firmware through its I2C op 02 (two 8-byte random reads at 0x74 and 0x78), with ours
- * through I2C_READ (the Deluxe build's one read-only EEPROM exception), and falls back to the
- * old constant (RAM 0x78, the same on every Deluxe) when that fails. */
+ * through I2C_READ (the Deluxe build's one read-only EEPROM exception). There is no fallback (owner
+ * 2026-12-19): when the EEPROM cannot be read or holds no valid GUID, pinnacle_read_guid fails with
+ * the reason in dev->guid_why and the open is refused (the old constant, FX2 RAM 0x78, is the same on
+ * every Deluxe: two units on one FireWire bus would clash). A blank Deluxe (no firmware yet) has no
+ * GUID until our firmware runs: the device list shows it without a serial. */
 #define PINNACLE_DELUXE_EE_ADDR8 0xA0   /* 8-bit write address of the ID EEPROM */
 #define PINNACLE_DELUXE_EE_GUID  0x74   /* first GUID byte */
 #define PINNACLE_DELUXE_EE_LEN   12     /* 0x74-0x7F: low word, high word, low word again */
@@ -205,6 +209,11 @@ pinnacle_status_t pinnacle_read_guid(pinnacle_device_t *dev, uint32_t *guid_hi, 
  * fb82ad03:128d3000 for GUID 00308d12:03ad82fb). 0 = ok; -1 if the two copies of the low word
  * differ or a word is all 0 / all 1 (blank or unreadable part). */
 int pinnacle_deluxe_guid_parse(const uint8_t ee[PINNACLE_DELUXE_EE_LEN], uint32_t *guid_hi, uint32_t *guid_lo);
+/* The Deluxe's GUID from its EEPROM read: read_ok = the 12 bytes came (ee valid). 0 with the GUID as
+ * pinnacle_deluxe_guid_parse gives it; -1 with the reason in why (may be NULL): not read, or not a
+ * valid GUID. No fallback. */
+int pinnacle_deluxe_guid_from_ee(int read_ok, const uint8_t ee[PINNACLE_DELUXE_EE_LEN], uint32_t *guid_hi,
+                                 uint32_t *guid_lo, char *why, size_t why_cap);
 
 #ifdef __cplusplus
 }

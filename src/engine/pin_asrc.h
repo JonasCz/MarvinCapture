@@ -86,7 +86,9 @@ typedef struct {
 typedef struct pin_asrc_ops {
     const char *name;
     /* Brings the unit into analog capture: the mode's image (bu: our firmware runs; load with
-     * pinnacle_bringup_load(bu, PINNACLE_MODE_ACAP or _ARAW, ...)), the decoder and codec set up
+     * pinnacle_bringup_load(bu, PINNACLE_MODE_ACAP or _ARAW, ...); which one: araw only where
+     * pinnacle_mode_available(model, PINNACLE_MODE_ARAW) says so (the platform rule: phones are acap
+     * only, the load refuses araw there too; pin_capture_image_available()), the decoder and codec set up
      * for cfg. *ctx gets the source's state. PINNACLE_OK or an error with the reason in bu->msg. */
     pinnacle_status_t (*open)(void **ctx, pinnacle_bringup_t *bu, const pinnacle_analog_config_t *cfg);
     pinnacle_status_t (*set_input)(void *ctx, pinnacle_input_t input);

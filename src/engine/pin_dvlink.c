@@ -195,7 +195,7 @@ static void *reader_main(void *arg)
     pinnacle_fpkt_loop_cfg_t c;
     memset(&c, 0, sizeof(c));
     c.transfers = lk->cfg.transfers;
-    c.transfer_bytes = 512;              /* a read completes per packet: records reach the stack at once */
+    c.transfer_bytes = lk->cfg.transfer_bytes;   /* 512 (policy): a read completes per packet */
     c.tick = reader_tick;
     pinnacle_status_t st = pinnacle_fpkt_read_loop(&lk->fp, &c, reader_data, lk, &lk->stop, &lk->lstats);
     if (st != PINNACLE_OK && !lk->stop)
@@ -212,8 +212,15 @@ pin_dvlink_t *pin_dvlink_new(const pin_dvlink_cfg_t *cfg)
     if (!lk)
         return NULL;
     lk->cfg = *cfg;
-    if (!lk->cfg.transfers)
-        lk->cfg.transfers = 256;
+    if (!lk->cfg.transfers || !lk->cfg.transfer_bytes) {
+        pinnacle_usbq_t q;
+        pinnacle_mode_usbq(PINNACLE_MODE_DV, pinnacle_platform_build(), lk->cfg.transfer_bytes, 0, &q);
+        if (!lk->cfg.transfers)
+            lk->cfg.transfers = q.transfers;
+        if (!lk->cfg.transfer_bytes)
+            lk->cfg.transfer_bytes = q.transfer_bytes;
+    }
+    lk->cfg.transfer_bytes = (lk->cfg.transfer_bytes + 511u) / 512u * 512u;
     if (!lk->cfg.iso_ring_bytes)
         lk->cfg.iso_ring_bytes = 8u << 20;
     if (!lk->cfg.async_queue)
@@ -386,6 +393,14 @@ static void streams_off(pin_dvlink_t *lk)
         lk->thread_running = 0;
     }
     lk->streaming = 0;
+    /* the summary: the queue and how close the host came to letting it run dry */
+    pin_logf(PIN_LOG_INFO, "dvlink: USB reads %u x %u B per endpoint (~%u ms of DV over both); longest with none "
+             "queued: EP 0x82 %u ms, EP 0x86 %u ms; transfers %llu / %llu, bytes %llu / %llu\n", lk->cfg.transfers,
+             lk->cfg.transfer_bytes,
+             (unsigned)((uint64_t)lk->cfg.transfers * lk->cfg.transfer_bytes * 2 / 3700u),
+             lk->lstats.max_queue_empty_ms[0], lk->lstats.max_queue_empty_ms[1],
+             (unsigned long long)lk->lstats.transfers[0], (unsigned long long)lk->lstats.transfers[1],
+             (unsigned long long)lk->lstats.bytes[0], (unsigned long long)lk->lstats.bytes[1]);
 }
 
 int pin_dvlink_up(pin_dvlink_t *lk, char *why, size_t cap)

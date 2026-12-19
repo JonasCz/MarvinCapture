@@ -499,16 +499,39 @@ static int deluxe_ee_vendor(pinnacle_device_t *dev, uint8_t ee[PINNACLE_DELUXE_E
     return 0;
 }
 
-/* MovieBox Deluxe: the GUID from its ID EEPROM (pinnacle_device.h), else the old constant. */
+int pinnacle_deluxe_guid_from_ee(int read_ok, const uint8_t ee[PINNACLE_DELUXE_EE_LEN], uint32_t *guid_hi,
+                                 uint32_t *guid_lo, char *why, size_t why_cap)
+{
+    if (why && why_cap)
+        why[0] = 0;
+    if (!read_ok || !ee) {
+        if (why && why_cap)
+            snprintf(why, why_cap, "the MovieBox Deluxe's ID EEPROM (I2C 0xa0, bytes 74-7f) could not be read");
+        return -1;
+    }
+    if (pinnacle_deluxe_guid_parse(ee, guid_hi, guid_lo) != 0) {
+        if (why && why_cap)
+            snprintf(why, why_cap, "the MovieBox Deluxe's ID EEPROM holds no valid GUID (bytes 74-7f: "
+                     "%02x%02x%02x%02x %02x%02x%02x%02x %02x%02x%02x%02x)", ee[0], ee[1], ee[2], ee[3], ee[4],
+                     ee[5], ee[6], ee[7], ee[8], ee[9], ee[10], ee[11]);
+        return -1;
+    }
+    return 0;
+}
+
+/* MovieBox Deluxe: the GUID from its ID EEPROM (pinnacle_device.h). No fallback (owner 2026-12-19):
+ * neither the constant every Deluxe reports (FX2 RAM 0x78) nor a GUID left in our firmware's INFO
+ * block; without the EEPROM the open is refused. */
 static pinnacle_status_t read_guid_deluxe(pinnacle_device_t *dev)
 {
     uint8_t ee[PINNACLE_DELUXE_EE_LEN], info_guid[8];
+    memset(ee, 0, sizeof(ee));
     pinnacle_fx2fw_t fw;
     pinnacle_fx2fw_attach(&fw, dev);
     /* which firmware runs: one cheap probe (none on a blank FX2: kind stays 0) */
-    int r = pinnacle_fx2fw_guid(&fw, &dev->fw_kind, info_guid);
+    pinnacle_fx2fw_guid(&fw, &dev->fw_kind, info_guid);
     int got = -1;
-    const char *how = "";
+    const char *how = "no firmware runs";
     if (dev->fw_kind == 2) {
         /* ours: the Deluxe full build reads the EEPROM (older or minimal builds refuse);
          * the host guard needs the board from a PROBE */
@@ -525,36 +548,23 @@ static pinnacle_status_t read_guid_deluxe(pinnacle_device_t *dev)
         got = deluxe_ee_vendor(dev, ee);
         how = "vendor firmware";
     }
-    if (got == 0 && pinnacle_deluxe_guid_parse(ee, &dev->guid_hi, &dev->guid_lo) == 0) {
+    char why[sizeof(dev->guid_why) - 40];
+    if (pinnacle_deluxe_guid_from_ee(got == 0, ee, &dev->guid_hi, &dev->guid_lo, why, sizeof(why)) == 0) {
         dev->have_guid = 1;
         pin_logf(PIN_LOG_DEBUG, "pinnacle: Deluxe GUID %08x%08x from the ID EEPROM (%s)\n", be32(ee + 4), be32(ee),
                  how);
         return PINNACLE_OK;
     }
-    if (got == 0)
-        pin_logf(PIN_LOG_WARN, "pinnacle: Deluxe ID EEPROM 74-7f not consistent "
-                 "(%02x%02x%02x%02x %02x%02x%02x%02x %02x%02x%02x%02x)\n", ee[0], ee[1], ee[2], ee[3], ee[4], ee[5],
-                 ee[6], ee[7], ee[8], ee[9], ee[10], ee[11]);
-    if (dev->fw_kind == 2) {
-        /* ours without the EEPROM read: the GUID its INFO block holds (stashed at the load) */
-        if (r > 0) {
-            dev->guid_hi = be32(info_guid);
-            dev->guid_lo = be32(info_guid + 4);
-            dev->have_guid = 1;
-            pin_logf(PIN_LOG_DEBUG, "pinnacle: Deluxe GUID from the firmware's info block\n");
-            return PINNACLE_OK;
-        }
-        return PINNACLE_ERR_USB_TRANSFER;
-    }
-    pin_logf(PIN_LOG_WARN, "pinnacle: Deluxe ID EEPROM not read: using the constant GUID every Deluxe "
-             "reports (not unique)\n");
-    return read_guid_a0(dev);
+    snprintf(dev->guid_why, sizeof(dev->guid_why), "%s (%s)", why, how);
+    pin_logf(PIN_LOG_WARN, "pinnacle: %s: no GUID (no fallback)\n", dev->guid_why);
+    return PINNACLE_ERR_USB_TRANSFER;
 }
 
 pinnacle_status_t pinnacle_read_guid(pinnacle_device_t *dev, uint32_t *guid_hi, uint32_t *guid_lo)
 {
     static const uint8_t req[10] = { 0x80, 0x03, 0x08 };
     dev->have_guid = 0;
+    dev->guid_why[0] = 0;
     if (dev->model && !dev->model->cr_config) {
         pinnacle_status_t st = dev->model->fx2_board == PINNACLE_MODEL_FX2_DELUXE ? read_guid_deluxe(dev) : read_guid_a0(dev);
         if (st != PINNACLE_OK)

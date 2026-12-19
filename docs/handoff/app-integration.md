@@ -18,18 +18,17 @@ app's new path has run on a device yet (§7 lists what needs hardware).
     (`fd:N`, Android) this is refused with `PINNACLE_ERR_FD_REENUMERATE` (as before);
   - another build of ours, or the minimal build: loaded over (`reload`, GUID from its INFO block);
   - every open raises PA3 (`pinnacle_fx2fw_open`), sets the model's I2C speed and reads it back (§8 B1:
-    Deluxe 100 kHz), then the GUID is read (INFO block / the Deluxe's ID EEPROM). The boot EEPROM is
-    never written (core guard and firmware unchanged).
+    Deluxe 100 kHz), then the GUID is read (INFO block / the Deluxe's ID EEPROM). No GUID: the open is
+    refused (§9 item 4). The boot EEPROM is never written (core guard and firmware unchanged).
 - **Image per mode** (`pinnacle_bringup_load`): the mode's image (table below) is looked for by its
   file name in: `pin_set_firmware_dir()`, settings `Paths/firmware_dir`, `firmware/` next to the core
   library, `firmware/` next to the executable, then (development builds, CMake option
   `PIN_IMAGES_FROM_SOURCE`, default ON) the source tree at the manifest path. It must be the listed
-  bytes for that name (`pin_image_verify`, else refused with the reason). Before the first load of an
-  open that loaded our firmware: a POWER cycle (FPGA and FW3226 start clean; a GUID a vendor driver
-  left in the FW3226 is cleared; the Deluxe has no POWER op and skips it). Then
-  `pinnacle_fx2fw_load_image` (power on, PRST# held, IFCLK switched while nCONFIG is low, PRST#
+  bytes for that name (`pin_image_verify`, else refused with the reason). No power cycle before the
+  load (§9 item 2). Then `pinnacle_fx2fw_load_image` (power on, PRST# held, IFCLK switched while nCONFIG is low, PRST#
   released only for dv at 30 MHz: the policy comes from the manifest entry) and registers 00-03 read
-  back (magic 4D, design id). A mode whose image runs already is not loaded again.
+  back (magic 4D, design id). After dv / dvout: the GUID check (§9 item 2). A mode whose image runs
+  already is not loaded again.
 - **DV / HDV capture** (`src/engine/pin_dvlink.{c,h}`, `pin_dvunits.{c,h}`, `pin_session.c` `do_run_dv`):
   the proven `fw-1394` / `fw-dv-capture` sequence as an engine module: alt 3, PA3 low, dv identity
   (revision >= 3), events 55 = 03, a USB reader thread (256 x 512-byte reads per endpoint, pin_fpkt
@@ -52,18 +51,18 @@ app's new path has run on a device yet (§7 lists what needs hardware).
 
 ## 2. Mode / image table (`src/core/pinnacle_mode.c`)
 
-| Mode | Image (manifest name) | Models | State |
-|---|---|---|---|
-| DV (DV/HDV capture) | `dv` (design 1, 30 MHz, PRST# released) | all | wired (session) |
-| DVOUT (playout + virtual deck) | `dvout` | all | **reserved**: phase 3, separate image (another package); refused "not in this version" |
-| ACAP (analog capture) | `acap` (design 2, 48 MHz) | all | image + engine module (`pin_anacap`, package E); session wiring: next step (§5) |
-| ARAW (raw + coder) | `araw` (design 4, 48 MHz) | all | as ACAP |
-| APLAY (analog playout) | `aplay` (design 3, 48 MHz) | analog out: 700, 710, Deluxe | engine module (`pin_anaplay`); app wiring later |
+| Mode | Image (manifest name) | Models | Phones | GUID check | USB queue (§10) | State |
+|---|---|---|---|---|---|---|
+| DV (DV/HDV capture) | `dv` (design 1, 30 MHz, PRST# released) | all | yes | yes | 512 B, 500 ms | wired (session) |
+| DVOUT (playout + virtual deck) | `dvout` | all | yes | yes | OUT 16 KiB, 250 ms | **reserved**: phase 3, separate image (another package); refused "not in this version" |
+| ACAP (analog capture) | `acap` (design 2, 48 MHz) | all | yes | no | 8 KiB, 250 ms | image + engine module (`pin_anacap`, package E); session wiring: next step (§5) |
+| ARAW (raw + coder) | `araw` (design 4, 48 MHz) | all | **no** (§9 item 3) | no | 8 KiB, 400 ms at 11 MB/s | as ACAP |
+| APLAY (analog playout) | `aplay` (design 3, 48 MHz) | analog out: 700, 710, Deluxe (500/510 refused) | yes | no | OUT 16 KiB, 250 ms | engine module (`pin_anaplay`); app wiring later |
 
 Direct LLC (`acap`, `araw`) until the VCR comparison picks between them and the `_pll` builds. The
 same image on every model (one FPGA pinout on all boards); a model column goes into the table the
-day one needs another image. **aplay on the Deluxe**: the brief said "700/710 only", but the table
-follows `analog_out`, which the Deluxe has (it ran aplay on hardware, round 8): **owner to confirm**.
+day one needs another image. **aplay on the Deluxe: allowed** (owner 2026-12-19; the table follows
+`analog_out`, which the Deluxe has: ADV717x at 0x54, aplay ran on it in round 9).
 The images the build ships are listed once in `scripts/app-images.sh` (`APP_IMAGES="dv acap araw aplay
 dvout"`; CMake and the build / package scripts copy them from `fpga/*/out` into `firmware/`, warning
 for any not built). Keep it in step with this table.
@@ -97,6 +96,8 @@ for any not built). Keep it in step with this table.
 
 ## 4. API and GUIs
 
+- `pin_api.h`: `pin_capture_image_available(PIN_CAPTURE_IMAGE_ACAP / _ARAW, why, cap)` (2026-12-19, §9
+  item 3: araw not offered on phones).
 - `pin_api.h`: new `pin_input_available(input, why, cap)`; new status `PIN_ERR_UNSUPPORTED`
   (appended, ABI-compatible). Everything else unchanged (`pin_set_firmware_dir` now points at our
   images).
@@ -125,7 +126,10 @@ analog-engine.md §5): write `src/engine/pin_asrc_anacap.c` implementing these o
 tick, the slot callback (UYVY frame + PCM; queue and copy) converted to `pin_asrc_frame_t` (YUYV: swap)
 and `pin_asrc_audio_t`, the image / SAA7113 / AC'97 set-up of `fw-acap-capture` (`pin_acapout_*`),
 `pinnacle_analog_decoder_regs` for the decoder; araw through `pin_anacap_swdec` when the software
-decoder library loads. Then register it in `pin_api.c` at library init and test with a synthesized
+decoder library loads. **Which image** (§9 item 3): araw only where `pinnacle_mode_available(model,
+PINNACLE_MODE_ARAW)` says so; on phones that is never (the load refuses it too), and the GUIs ask
+`pin_capture_image_available()` before offering a choice. The queue: `session_usbq(PINNACLE_MODE_ACAP /
+_ARAW)` in `pin_session.c` (§10). Then register it in `pin_api.c` at library init and test with a synthesized
 acap record stream (as `test_pin_anacap` does) through the session. Analog playout (aplay) needs an
 API of its own (there is none in `pin_api.h` today).
 
@@ -174,10 +178,15 @@ Prerequisites: images built, manifest regenerated, a build of this branch.
 7. `analog`: refused with the reason (no hardware needed). GUIs: S-Video / Composite greyed out.
 8. 510 / 710 when available: the same `open` (untested with our firmware).
 
-Open questions for the owner: aplay on the Deluxe (§2); whether the power cycle before the first
-image load of a fresh takeover should stay (it costs ~0.75 s and clears a stale FW3226 GUID; guess:
-keep); the transfer depth (256 x 512 bytes per endpoint, ~70 ms of DV) is the tool's value and may want
-deepening if `max_queue_empty_ms` shows host stalls.
+9. `guidheld`: the GUID check after another driver wrote PCI config 70/74 since the box was powered
+   (500/700: one POWER cycle + reload, then ours; Deluxe: refused with "replug"). `open` / `reopen`
+   also check "GUID check ours (dv, 0 power cycle(s))" and that no power cycle ran.
+10. `usbab`: DV capture with 512 B, 4 KiB and 16 KiB reads at the same queued time (§10).
+11. Deluxe EEPROM refusal: not provoked on purpose (it would need a failing EEPROM read); the unit test
+    covers it.
+
+Decided 2026-12-19 (§9): aplay on the Deluxe, no power cycle in the normal open, phones acap only, no
+Deluxe GUID fallback, the USB queue policy (§10).
 
 ## 8. Pre-hardware review fixes (2026-12-19, offline)
 
@@ -225,3 +234,91 @@ A review of the open path and the DV link before round 13. What changed, per fin
 - **Packaging.** `build.sh --no-source-images` / `build.ps1 -NoSourceImages` (`PIN_IMAGES_FROM_SOURCE=OFF`),
   passed by the three package scripts; build.sh/ps1 always pass the option explicitly so a package build does
   not stick to the next development build; Android always OFF.
+
+## 9. Owner decisions 2026-12-19 (offline, unit-tested; nothing on hardware)
+
+1. **aplay on the Deluxe: allowed.** The mode table already followed `analog_out` (700, 710, Deluxe);
+   `test_pin_mode` now checks Deluxe / 700 / 710 yes, 500 / 510 refused ("no analog outputs"). Docs
+   that said "700/710 only" fixed (aplay-image.md, own-bitstreams-plan.md, board-unknowns.md).
+2. **No power cycle in the normal open; a GUID check after a FireWire image instead.**
+   `pinnacle_bringup_load`: the unconditional POWER cycle (0.75 s) is gone (`power_cycle_first` removed).
+   After dv or dvout (mode table column `fw1394`) is loaded and answers, `guid_verify`: PA3 low (the
+   image's PCI layer runs only then), `p1394_tunnel_guid_check` (layer on, our GUID in IEEE order written
+   into PCI config 70/74, read back, layer off; the same write / verify the link init's `program_guid`
+   uses, now `guid_write_verify`), PA3 high again. The decision is `pinnacle_bringup_guid_verify`
+   (pure, with the hardware steps as ops): held = ours -> go on; another value -> on a board with the
+   POWER op (500/510/700/710) one POWER cycle, the same image loaded again, checked again; still
+   another value -> refused "unplug ... plug it in again" (`ERR_NOT_READY`); no POWER op (Deluxe) ->
+   refused at once with "replug" and the held value. `b->guid_result`, `guid_held_*`,
+   `guid_power_cycles` keep the result; the log has `bringup: GUID check ...`. Option `b->guid_check`
+   (default 1). Analog modes skip it. The link init keeps its old behaviour (a held GUID is used, with a
+   warning) for the tools.
+   **Note on the owner's reasoning:** "the vendor driver and our core both use the GUID from the boot
+   EEPROM, so the value is identical" holds for the *source*, but not for what lands in 70/74: the
+   vendor driver writes 70 = bswap(stored hi), 74 = bswap(stored lo), the IEEE halves swapped (round 4,
+   700: `03969536 00308d12`, host-1394-transport.md section 11), while we write `00308d12 03969536`. So
+   after the vendor driver ran on the same power-up the check *will* see a mismatch and power-cycle
+   (500/700) or refuse (Deluxe). Only matters when a box moves from a vendor-driver host to ours without
+   losing power (a powered hub). Not done (would need the owner): publishing the vendor's swapped form
+   instead (then the node's vendor id would read `039695`, not Pinnacle's `00308d`).
+   **Hardware unknown:** the check runs PCI configuration cycles in alt 0 (before the link's alt 3)
+   with PA3 low and streams off; every earlier run did them in alt 3 with streams on. The I2C entry path
+   does not need streams (replies over I2C 33-3a), and events while streams are off are discarded and
+   counted (dv-image.md section 2), but this exact state is untested (round 13 `open`).
+   Tests: `test_p1394_tunnel` `test_guid_check` (OHCI model: fresh chip, write-once held vendor value,
+   power cycle frees it, grant failures, layer off afterwards); `test_pin_bringup_guid` (no cycle when
+   ours, one cycle then ours, Deluxe replug, still differs, failures).
+3. **Phones: acap only.** A platform rule in the core's mode table (column `phone`): araw is not offered
+   on PINNACLE_PLATFORM_PHONE (`pinnacle_platform_build()`: `__ANDROID__`, or `PIN_FORCE_PHONE` for the
+   test). `pinnacle_mode_image` (and so `pinnacle_bringup_load`) refuses it there with "not offered on
+   phones (analog capture uses acap there)"; `pinnacle_mode_image_on(model, mode, platform, ...)` for
+   any platform. API: `pin_capture_image_available(PIN_CAPTURE_IMAGE_ACAP / _ARAW, why, cap)`. Tests:
+   `test_pin_mode` (desktop + both platforms explicitly), `test_pin_mode_phone` (the same test with
+   pinnacle_mode.c built with PIN_FORCE_PHONE), `test_pin_ui_api` (the API). The analog session wiring
+   asks it where §5 says.
+4. **Deluxe ID EEPROM read fails: the open is refused.** `read_guid_deluxe` lost both fallbacks (the
+   constant FX2 RAM 0x78 GUID, and a GUID left in our firmware's INFO block); the decision is
+   `pinnacle_deluxe_guid_from_ee` (tested: read, not read, blank, copies differ), the reason goes to
+   `dev->guid_why`. `pinnacle_bringup_open` refuses any model without a GUID (`ERR_NOT_READY`, message
+   names the EEPROM and says replug). Side effect: the device list of a *blank* Deluxe (no firmware yet:
+   its EEPROM cannot be read) shows no serial instead of the constant "(not unique)"; once our
+   firmware runs it shows the real one.
+
+## 10. USB stream queue policy (owner 2026-12-19)
+
+`pinnacle_mode_usbq(mode, platform, transfer_bytes, queued_ms, &q)` (src/core/pinnacle_mode.c): one
+table row per mode, transfer size and the host stall the queue must cover. The images put whole
+512-byte packets on EP2 and EP6 (whichever has room), so per endpoint = rate x time / 2.
+
+| Mode | Size | Covers | Rate sized for | Per endpoint (desktop) |
+|---|---|---|---|---|
+| dv | 512 B | 500 ms | 3.7 MB/s | 1807 x 512 B (0.9 MB; was 256 x 512 B = ~70 ms over both) |
+| dvout (OUT) | 16 KiB (the image's chunk) | 250 ms | 3.7 MB/s | 29 x 16 KiB |
+| acap | 8 KiB | 250 ms | 21.6 MB/s | 330 x 8 KiB (5.4 MB in all) |
+| araw | 8 KiB | 400 ms | 11 MB/s coded (uncoded 28: ~160 ms) | 269 x 8 KiB |
+| aplay (OUT) | 16 KiB | 250 ms | 21.6 MB/s | 165 x 16 KiB |
+
+- **Why DV stays at 512 B** (deviates from the suggested 4 KiB): the dv / dvout images never send a
+  short packet (PKTEND held low; a stream with data waiting is padded to a full packet after 1 ms,
+  stream-format.md section 2). A bulk IN read of 4 KiB completes only when 8 packets have arrived, so while
+  no DV flows (deck commands before PLAY, a stopped tape) an event record (AV/C answer, the FW3226's
+  write of a camera's FCP request whose response is due within ~100 ms) waits for the next packets,
+  possibly forever. During capture the packets come every ~0.14 ms, so larger reads would only add
+  ~1 ms. The A/B is prepared anyway (round13-app.sh `usbab`); a larger default would need the images to
+  end a packet short (PKTEND) after the pad timer, or the host to switch sizes when streaming starts.
+- **Limits:** phones at most 8 MB for both endpoints (Android usbfs: `usbfs_memory_mb`, default 16 MB for
+  all usbfs users of the system); elsewhere 64 MB; at most 8192 transfers per endpoint (guess: libusb's
+  darwin backend sends a Mach message per submit, WinUSB an overlapped request; nothing above 256 was
+  run). Linux usbfs turns reads over 16 KiB into scatter-gather (docs/analog.md); all sizes here are at
+  most 16 KiB. `q.capped` says when a limit cut the depth.
+- **Overrides:** settings `[USB] <mode>_transfer_bytes`, `<mode>_queued_ms` (e.g. `dv_transfer_bytes=4096`),
+  read by `session_usbq` in pin_session.c (logged: `session: USB queue for dv: ...`). MarvinFpgaTool keeps
+  its own flags (`--transfers`, `--transfer-kb`, `--pause-ms`), and the stall tests keep their short queues.
+- **Used by:** `pin_dvlink` (cfg `transfers`, `transfer_bytes`; 0 = the policy). The analog source and
+  dvout take theirs from `session_usbq` when they are wired (§5).
+- **Summary:** `dvlink: USB reads N x B per endpoint (~T ms of DV over both); longest with none queued:
+  EP 0x82 a ms, EP 0x86 b ms; transfers ..., bytes ...` at every link stop (the INFO log).
+- History respected: docs/analog.md "USB transfer size matters" (vendor firmware, Intel xHCI: 64 KiB+
+  lost data, 8 / 4 KiB none, depth was not the issue; the root cause there was CPU idle states);
+  phase2-dv-capture.md (fw-dv-capture 256 x 512 B).
+

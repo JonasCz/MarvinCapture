@@ -475,6 +475,42 @@ static void test_guid_locked(void)
     printf("ok: GUID through PCI config 70/74, write-once detected\n");
 }
 
+/* The open's GUID check (pinnacle_bringup_load after a FireWire image, owner 2026-12-19): no link, the
+ * layer switched on, 70/74 written and read back, the layer off again; a held value is reported */
+static void test_guid_check(void)
+{
+    static pinnacle_1394_t l;
+    setup(&l, NULL);
+    p1394_tunnel_io_t io = { .entry = p1394_ohci_entry, .user = &M };
+    uint32_t gh, gl, hh = 1, hl = 1;
+    p1394_tunnel_guid_ieee(&DEV, &gh, &gl);
+    M.ctl = 0;
+    CHECK(p1394_tunnel_guid_check(&io, NULL, gh, gl, &hh, &hl) == 0 && hh == gh && hl == gl, "fresh chip: ours held");
+    CHECK(M.cfg_guid_set[0] && M.cfg_guid[0] == gh && M.cfg_guid[1] == gl, "70/74 written");
+    CHECK(!(M.ctl & PIN_PCI_CTL_ENABLE), "the layer is off again");
+    CHECK(p1394_tunnel_guid_check(&io, NULL, gh, gl, &hh, &hl) == 0, "again (same value, write-once): still ours");
+    CHECK(p1394_link_init(&l) == 0 && !T.guid_locked && T.guid_hi == gh, "link init after the check: ours");
+
+    /* the vendor driver ran since power-up: it wrote the halves swapped */
+    setup(&l, NULL);
+    M.cfg_guid[0] = gl;
+    M.cfg_guid[1] = gh;
+    M.cfg_guid_set[0] = M.cfg_guid_set[1] = 1;
+    CHECK(p1394_tunnel_guid_check(&io, NULL, gh, gl, &hh, &hl) == 1 && hh == gl && hl == gh, "held vendor value");
+    CHECK(!(M.ctl & PIN_PCI_CTL_ENABLE), "the layer is off after a mismatch too");
+    /* a power cycle frees 70/74 (the model's power-up) */
+    setup(&l, NULL);
+    CHECK(p1394_tunnel_guid_check(&io, NULL, gh, gl, &hh, &hl) == 0, "after a power cycle: ours");
+
+    /* a cycle that fails */
+    setup(&l, NULL);
+    M.gnt_timeouts = 100;
+    CHECK(p1394_tunnel_guid_check(&io, NULL, gh, gl, NULL, NULL) == -1, "no grant: error");
+    M.gnt_timeouts = 0;
+    CHECK(p1394_tunnel_guid_check(NULL, NULL, gh, gl, NULL, NULL) == -1, "no io: error");
+    printf("ok: open GUID check (write, read back, mismatch, layer off)\n");
+}
+
 /* Write responses on the AT response context carry an expiry timeStamp (CycleTimer + 1 s); the model
  * drops one whose time has passed (evt_timeout), as the FW3226 did with timeStamp 0 */
 static void test_rsp_timestamp(void)
@@ -695,6 +731,7 @@ int main(void)
     test_i2c();
     test_dv_image();
     test_guid_locked();
+    test_guid_check();
     test_rsp_timestamp();
     test_stale_dma();
     test_keepalive();

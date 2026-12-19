@@ -658,8 +658,25 @@ static void test_event_lines(void)
     CHECK_STR(event_line(PIN_EVT_NO_VIDEO, PIN_STOP_NO_SIGNAL, "x"), "(none)", "said already");
 }
 
+/* pin_capture_image_available: the platform rule of the core (desktop: both images; the phone answer
+ * is test_pin_mode_phone's, pinnacle_mode.c built with PIN_FORCE_PHONE) */
+static void test_capture_image(void)
+{
+    char why[256];
+    CHECK(pin_capture_image_available(PIN_CAPTURE_IMAGE_ACAP, why, sizeof(why)) == 1 && why[0] == 0, "acap offered");
+#if defined(__ANDROID__)
+    CHECK(pin_capture_image_available(PIN_CAPTURE_IMAGE_ARAW, why, sizeof(why)) == 0 && strstr(why, "phones"),
+          "Android: araw not offered");
+#else
+    CHECK(pin_capture_image_available(PIN_CAPTURE_IMAGE_ARAW, why, sizeof(why)) == 1, "desktop: araw offered");
+#endif
+    CHECK(pin_capture_image_available((pin_capture_image_t)7, why, sizeof(why)) == 0 && why[0], "unknown image");
+    CHECK(pin_capture_image_available(PIN_CAPTURE_IMAGE_ACAP, NULL, 0) == 1, "why may be NULL");
+}
+
 int main(void)
 {
+    test_capture_image();
     test_event_lines();
     test_state_and_short();
     test_signal();

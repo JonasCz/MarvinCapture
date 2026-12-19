@@ -18,6 +18,8 @@
 
 #include "pinnacle_bringup.h"
 #include "pinnacle_fx2ram.h"
+#include "p1394_transport_i2c_fx2fw.h"
+#include "p1394_transport_tunnel.h"
 #include "fx2fw_proto.h"
 #include "pin_fs.h"
 #include "pin_log.h"
@@ -50,7 +52,8 @@ void pinnacle_bringup_init(pinnacle_bringup_t *b, pinnacle_device_t *dev, pinnac
     memset(b, 0, sizeof(*b));
     b->dev = dev;
     b->lock = lock;
-    b->power_cycle_first = 1;
+    b->guid_check = 1;
+    b->guid_result = -1;
     b->mode = PINNACLE_MODE_NONE;
 }
 
@@ -258,10 +261,21 @@ pinnacle_status_t pinnacle_bringup_open(pinnacle_bringup_t *b)
         return PINNACLE_ERR_NO_FX2_FIRMWARE;
     }
 
-    /* 4. the GUID (INFO block; the Deluxe: its ID EEPROM through our I2C read) */
+    /* 4. the GUID (INFO block; the Deluxe: its ID EEPROM through our I2C read). None: the open is
+     * refused (owner 2026-12-19): a fallback would be the same on every such unit (two on one
+     * FireWire bus clash), and the lock record / device list need the unit's own */
     uint32_t hi = 0, lo = 0;
-    if (pinnacle_read_guid(dev, &hi, &lo) != PINNACLE_OK)
-        pin_logf(PIN_LOG_WARN, "bringup: no GUID from the unit (the FireWire side uses a fallback)\n");
+    if (pinnacle_read_guid(dev, &hi, &lo) != PINNACLE_OK || !dev->have_guid) {
+        b->open = 0;
+        if (board == PINNACLE_FX2FW_BOARD_DELUXE)
+            msg(b, "%s; the unit is not opened without its own GUID (no mode works until the EEPROM reads). "
+                   "Unplug the box, plug it in again and retry", dev->guid_why[0] ? dev->guid_why
+                                                                         : "the MovieBox Deluxe's ID EEPROM could not be read");
+        else
+            msg(b, "the unit's GUID could not be read from our firmware%s%s; replug the unit",
+                dev->guid_why[0] ? ": " : "", dev->guid_why);
+        return PINNACLE_ERR_NOT_READY;
+    }
     return PINNACLE_OK;
 }
 
@@ -292,6 +306,73 @@ int pinnacle_bringup_quiesce(pinnacle_bringup_t *b)
     return pinnacle_fx2fw_raise_pa3(&b->fw) < 0 ? -1 : 0;
 }
 
+const char *pinnacle_guid_result_name(pinnacle_guid_result_t r)
+{
+    switch (r) {
+    case PINNACLE_GUID_OURS: return "ours";
+    case PINNACLE_GUID_OURS_AFTER_CYCLE: return "ours after a power cycle";
+    case PINNACLE_GUID_REPLUG: return "another GUID held: replug";
+    case PINNACLE_GUID_STILL_DIFFERS: return "another GUID still held after a power cycle";
+    case PINNACLE_GUID_CHECK_FAILED: return "check failed";
+    case PINNACLE_GUID_RELOAD_FAILED: return "power cycle / reload failed";
+    }
+    return "?";
+}
+
+static void gsay(char *m, size_t cap, const char *fmt, ...)
+{
+    if (!m || !cap)
+        return;
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(m, cap, fmt, ap);
+    va_end(ap);
+}
+
+pinnacle_guid_result_t pinnacle_bringup_guid_verify(const pinnacle_bringup_guid_ops_t *ops, int has_power,
+                                                    uint32_t want_hi, uint32_t want_lo, const char *model_name,
+                                                    uint32_t *held_hi, uint32_t *held_lo, char *m, size_t cap)
+{
+    uint32_t hh = 0, hl = 0;
+    const char *name = model_name ? model_name : "unit";
+    if (m && cap)
+        m[0] = 0;
+    int r = ops && ops->check ? ops->check(ops->user, &hh, &hl) : -1;
+    pinnacle_guid_result_t res;
+    if (r < 0) {
+        gsay(m, cap, "the GUID of the %s's FireWire chip could not be checked (PCI config 70/74)", name);
+        res = PINNACLE_GUID_CHECK_FAILED;
+    } else if (r == 0) {
+        res = PINNACLE_GUID_OURS;
+    } else if (!has_power) {
+        gsay(m, cap, "the %s's FireWire chip keeps the GUID %08x %08x from a driver that ran since the box was "
+             "powered (ours is %08x %08x; the chip takes it only once per power-up and this box cannot switch it "
+             "off): unplug the box, plug it in again and retry", name, hh, hl, want_hi, want_lo);
+        res = PINNACLE_GUID_REPLUG;
+    } else if (!ops->power_cycle_reload || ops->power_cycle_reload(ops->user) != 0) {
+        gsay(m, cap, "the %s's FireWire chip keeps the GUID %08x %08x (ours %08x %08x), and the power cycle that "
+             "clears it failed; replug the unit", name, hh, hl, want_hi, want_lo);
+        res = PINNACLE_GUID_RELOAD_FAILED;
+    } else {
+        r = ops->check(ops->user, &hh, &hl);
+        if (r < 0) {
+            gsay(m, cap, "the GUID of the %s's FireWire chip could not be checked after the power cycle", name);
+            res = PINNACLE_GUID_CHECK_FAILED;
+        } else if (r > 0) {
+            gsay(m, cap, "the %s's FireWire chip still keeps the GUID %08x %08x after a power cycle (ours %08x %08x); "
+                 "unplug the unit, plug it in again and retry", name, hh, hl, want_hi, want_lo);
+            res = PINNACLE_GUID_STILL_DIFFERS;
+        } else {
+            res = PINNACLE_GUID_OURS_AFTER_CYCLE;
+        }
+    }
+    if (held_hi)
+        *held_hi = hh;
+    if (held_lo)
+        *held_lo = hl;
+    return res;
+}
+
 static void load_progress(void *user, uint32_t done, uint32_t total)
 {
     pinnacle_bringup_t *b = user;
@@ -313,6 +394,109 @@ static long read_file(const char *path, uint8_t **out)
     }
     *out = buf;
     return (long)n;
+}
+
+/* The image's bytes into the FPGA with its own IFCLK / PRST# policy, then registers 00-03 read back. */
+static pinnacle_status_t load_bytes(pinnacle_bringup_t *b, const pin_image_entry_t *e, const char *path,
+                                    const uint8_t *data, long n)
+{
+    pinnacle_fx2fw_fpga_t st;
+    memset(&st, 0, sizeof(st));
+    pin_logf(PIN_LOG_INFO, "bringup: loading %s (%s, IFCLK %u MHz, PRST# %s)\n", e->name, path,
+             e->ifclk_mhz ? e->ifclk_mhz : 30, e->release_prst ? "released" : "held");
+    pinnacle_fx2fw_err_t le = pinnacle_fx2fw_load_image(&b->fw, e->design, 0, data, (uint32_t)n, b->use_ep2, 50, 300,
+                                                        load_progress, b, &st);
+    if (le != PINNACLE_FX2FW_OK) {
+        msg(b, "loading the FPGA image %s failed: %s (state %u, nSTATUS %u, CONF_DONE %u)", e->name,
+            le == PINNACLE_FX2FW_ERR_STATUS ? pinnacle_fx2fw_status_name(b->fw.last_status)
+                                            : pinnacle_fx2fw_strerror(le),
+            st.state, st.nstatus, st.conf_done);
+        return PINNACLE_ERR_USB_TRANSFER;
+    }
+    if (pinnacle_bringup_reg_read(b, 0x00, b->ident, 4) != 0 || b->ident[0] != IMG_MAGIC ||
+        b->ident[1] != (e->design & 0xff)) {
+        msg(b, "the FPGA image %s was loaded but does not answer as design %u (registers %02x %02x)", e->name,
+            e->design, b->ident[0], b->ident[1]);
+        return PINNACLE_ERR_USB_TRANSFER;
+    }
+    return PINNACLE_OK;
+}
+
+/* the hardware side of pinnacle_bringup_guid_verify */
+typedef struct {
+    pinnacle_bringup_t *b;
+    const pin_image_entry_t *e;
+    const char *path;
+    const uint8_t *data;
+    long n;
+} guid_ctx_t;
+
+/* PA3 low (the dv / dvout PCI layer runs only then: interlock ILOCK = 1), the tunnel's check, PA3 high
+ * again (pinnacle_fx2fw_open's state; the link raises / lowers it itself later). */
+static int guid_check_hw(void *user, uint32_t *held_hi, uint32_t *held_lo)
+{
+    guid_ctx_t *g = user;
+    pinnacle_bringup_t *b = g->b;
+    if (pinnacle_fx2fw_line(&b->fw, FX2FW_LINE_FPGA_BLK, FX2FW_LEVEL_LOW, NULL) != PINNACLE_FX2FW_OK)
+        return -1;
+    p1394_tunnel_i2c_t bus;
+    p1394_tunnel_i2c_io_t tio;
+    p1394_tunnel_io_t io;
+    memset(&tio, 0, sizeof(tio));
+    p1394_tunnel_i2c_fx2fw(&bus, &b->fw);
+    p1394_tunnel_io_i2c(&io, &tio, &bus);
+    int r = p1394_tunnel_guid_check(&io, NULL, b->guid_want_hi, b->guid_want_lo, held_hi, held_lo);
+    if (pinnacle_fx2fw_raise_pa3(&b->fw) < 0)
+        r = -1;
+    pin_logf(PIN_LOG_INFO, "bringup: GUID check: want %08x %08x, held %08x %08x (%s)\n", b->guid_want_hi,
+             b->guid_want_lo, *held_hi, *held_lo, r == 0 ? "ours" : r > 0 ? "another value" : "failed");
+    return r;
+}
+
+static int guid_cycle_hw(void *user)
+{
+    guid_ctx_t *g = user;
+    pinnacle_bringup_t *b = g->b;
+    pinnacle_progress(b->dev, "Resetting the FireWire chip (power cycle)", -1);
+    b->guid_power_cycles++;
+    pinnacle_fx2fw_err_t pe = pinnacle_fx2fw_power_cycle(&b->fw, 0, NULL);
+    if (pe != PINNACLE_FX2FW_OK) {
+        pin_logf(PIN_LOG_WARN, "bringup: power cycle failed (%s)\n", pinnacle_fx2fw_strerror(pe));
+        return -1;
+    }
+    return load_bytes(b, g->e, g->path, g->data, g->n) == PINNACLE_OK ? 0 : -1;
+}
+
+static pinnacle_status_t guid_verify(pinnacle_bringup_t *b, const pin_image_entry_t *e, const char *path,
+                                     const uint8_t *data, long n)
+{
+    pinnacle_device_t *dev = b->dev;
+    p1394_tunnel_guid_ieee(dev, &b->guid_want_hi, &b->guid_want_lo);
+    guid_ctx_t g = { b, e, path, data, n };
+    pinnacle_bringup_guid_ops_t ops = { guid_check_hw, guid_cycle_hw, &g };
+    char m[sizeof(b->msg)];
+    pinnacle_guid_result_t r =
+        pinnacle_bringup_guid_verify(&ops, pinnacle_fx2fw_has_power(&b->fw), b->guid_want_hi, b->guid_want_lo,
+                                     dev->model ? dev->model->name : NULL, &b->guid_held_hi, &b->guid_held_lo, m,
+                                     sizeof(m));
+    b->guid_result = (int)r;
+    pin_logf(PIN_LOG_INFO, "bringup: GUID check %s (%s, %u power cycle(s))\n", pinnacle_guid_result_name(r), e->name,
+             b->guid_power_cycles);
+    switch (r) {
+    case PINNACLE_GUID_OURS:
+    case PINNACLE_GUID_OURS_AFTER_CYCLE:
+        return PINNACLE_OK;
+    case PINNACLE_GUID_REPLUG:
+    case PINNACLE_GUID_STILL_DIFFERS:
+        msg(b, "%s", m);
+        return PINNACLE_ERR_NOT_READY;
+    default:
+        if (!b->msg[0])
+            msg(b, "%s", m);
+        else
+            pin_logf(PIN_LOG_WARN, "bringup: %s\n", m);
+        return PINNACLE_ERR_USB_TRANSFER;
+    }
 }
 
 pinnacle_status_t pinnacle_bringup_load(pinnacle_bringup_t *b, pinnacle_mode_t mode, const char *const *dirs,
@@ -355,36 +539,18 @@ pinnacle_status_t pinnacle_bringup_load(pinnacle_bringup_t *b, pinnacle_mode_t m
         free(data);
         return PINNACLE_ERR_CANCELLED;
     }
-    /* a fresh FPGA / FW3226 after our firmware took over (a vendor driver may have left a GUID in the
-     * FW3226 that only a power loss clears, handoff-2026-12-18 section 3.7) */
-    if (b->power_cycle_first && b->loaded_fw && b->mode == PINNACLE_MODE_NONE && pinnacle_fx2fw_has_power(&b->fw)) {
-        pinnacle_progress(dev, "Resetting the FPGA (power cycle)", -1);
-        pinnacle_fx2fw_err_t pe = pinnacle_fx2fw_power_cycle(&b->fw, 0, NULL);
-        if (pe != PINNACLE_FX2FW_OK)
-            pin_logf(PIN_LOG_WARN, "bringup: power cycle failed (%s); loading anyway\n", pinnacle_fx2fw_strerror(pe));
-    }
+    /* no power cycle here (owner 2026-12-19): the GUID check below does one only on a mismatch */
     b->mode = PINNACLE_MODE_NONE;
     b->image = NULL;
-    pinnacle_fx2fw_fpga_t st;
-    memset(&st, 0, sizeof(st));
-    pin_logf(PIN_LOG_INFO, "bringup: loading %s (%s, IFCLK %u MHz, PRST# %s)\n", e->name, path,
-             e->ifclk_mhz ? e->ifclk_mhz : 30, e->release_prst ? "released" : "held");
-    pinnacle_fx2fw_err_t le = pinnacle_fx2fw_load_image(&b->fw, e->design, 0, data, (uint32_t)n, b->use_ep2, 50, 300,
-                                                        load_progress, b, &st);
+    pinnacle_status_t st = load_bytes(b, e, path, data, n);
+    if (st == PINNACLE_OK) {
+        const pinnacle_mode_row_t *row = pinnacle_mode_row(mode);
+        if (row && row->fw1394 && b->guid_check)
+            st = guid_verify(b, e, path, data, n);
+    }
     free(data);
-    if (le != PINNACLE_FX2FW_OK) {
-        msg(b, "loading the FPGA image %s failed: %s (state %u, nSTATUS %u, CONF_DONE %u)", e->name,
-            le == PINNACLE_FX2FW_ERR_STATUS ? pinnacle_fx2fw_status_name(b->fw.last_status)
-                                            : pinnacle_fx2fw_strerror(le),
-            st.state, st.nstatus, st.conf_done);
-        return PINNACLE_ERR_USB_TRANSFER;
-    }
-    if (pinnacle_bringup_reg_read(b, 0x00, b->ident, 4) != 0 || b->ident[0] != IMG_MAGIC ||
-        b->ident[1] != (e->design & 0xff)) {
-        msg(b, "the FPGA image %s was loaded but does not answer as design %u (registers %02x %02x)", e->name,
-            e->design, b->ident[0], b->ident[1]);
-        return PINNACLE_ERR_USB_TRANSFER;
-    }
+    if (st != PINNACLE_OK)
+        return st;
     b->mode = mode;
     b->image = e;
     pin_logf(PIN_LOG_INFO, "bringup: %s runs (format %u, HDL revision %u)\n", e->name, b->ident[2], b->ident[3]);

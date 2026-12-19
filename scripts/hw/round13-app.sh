@@ -17,7 +17,14 @@
 #   hdv       60 s HDV capture (HDV camcorder / deck)
 #   unplugfw  a capture during which the FireWire cable is pulled (by hand, when told)
 #   analog    the analog inputs are refused with the reason (no hardware needed)
+#   guidheld  the GUID check after another driver wrote PCI config 70/74 since power-up (see the step)
+#   usbab     A/B of the DV USB read size at the same queued time (512 B, 4 KiB, 16 KiB; 60 s capture each)
 #   all       open, reopen, where, modes, capture, analog
+#
+# GUID check (owner 2026-12-19): no power cycle in the normal open. After dv is loaded the core writes
+# its GUID into the FW3226 / FW323 (PCI config 70/74, write-once per power-up) and reads it back; only
+# on a mismatch: POWER cycle + reload + check again (500/510/700/710), or refused with "replug" (Deluxe).
+# Every dv load logs "bringup: GUID check: want .. held .." and "bringup: GUID check <result>".
 #
 # Reads and plays tape; writes files under ./round13-app/. Never writes any EEPROM (the core refuses
 # it; the firmware has no such command). The deck is stopped at the end of every capture step.
@@ -72,6 +79,9 @@ step_open() {
   need open "dvlink: link up" "FireWire link up over the tunnel"
   none open "did not come back" "the unit came back (Deluxe)"
   none open "Device initialisation failed" "no bring-up error"
+  need open "bringup: GUID check ours (dv, 0 power cycle" "GUID check: ours at the first check, no power cycle"
+  none open "Resetting the FPGA (power cycle)" "no power cycle in the normal open"
+  grep -E "bringup: GUID check" "$OUT/open.log" | head -3
   # 500/700: no re-enumeration; the Deluxe: re-enumerated
   grep -E "no re-enumeration|re-enumerated" "$OUT/open.log" | head -2
   "$CLI" --list-devices | tee "$OUT/devices-after.txt"
@@ -82,6 +92,7 @@ step_reopen() {
   run reopen -i dv --where || fail=1
   need reopen "already runs" "our firmware found running (nothing loaded: its image id is this build's)"
   need reopen "bringup: dv runs" "the dv image loaded again"
+  need reopen "bringup: GUID check ours (dv, 0 power cycle" "GUID check: ours held already (same power-up)"
 }
 
 step_where() {
@@ -135,6 +146,54 @@ step_unplugfw() {
   echo "   pass: the capture ended with the 'interrupted' reason, the file plays up to the cut, no crash"
 }
 
+step_guidheld() {
+  echo "Set-up: since its last power-up the unit's FW3226 / FW323 must hold another GUID in PCI config 70/74."
+  echo "  Way 1: plug the unit into the Windows PC with Pinnacle's driver, let it come up (the vendor driver"
+  echo "         writes the GUID halves swapped), then move the USB cable to this host WITHOUT cutting its power"
+  echo "         (a powered hub between them; the 500/510 are bus-powered: this needs the hub)."
+  echo "  Way 2 (guess, untested): MarvinFpgaTool fw-fpga-load dv + 'pci cfgwr 70 12345678' and 'cfgwr 74 9abcdef0'."
+  echo "Press Enter when done."
+  read -r _
+  run guidheld -i dv --where
+  grep -E "bringup: GUID check|FireWire chip" "$OUT/guidheld.log" | head -6
+  if grep -q "MovieBox Deluxe" "$OUT/guidheld.log"; then
+    need guidheld "GUID check another GUID held: replug" "Deluxe: refused with replug (no POWER op)"
+    need guidheld "plug it in again" "the reason tells the user to replug"
+  else
+    need guidheld "GUID check: want .* (another value)" "the held value seen at the first check"
+    need guidheld "GUID check ours after a power cycle (dv, 1 power cycle" "one POWER cycle + reload, then ours"
+    need guidheld "dvlink: link up" "the link came up with our GUID"
+  fi
+  echo "   pass: as above; a remote node (the other box: fw-1394 rom NODE) reads our GUID in the bus info block"
+}
+
+# The DV read size, A/B (owner 2026-12-19): the core's policy is 512 B x ~1800 per endpoint (~500 ms of
+# DV over both endpoints, pinnacle_mode_usbq). The images never send a short packet (they pad a packet
+# after 1 ms), so a read larger than 512 B completes only when full: while no DV flows, an event record
+# (AV/C answer, FCP write) waits for the next packets. Expect: 512 B clean; 4 / 16 KiB maybe fewer CPU,
+# but slow or failing deck commands before PLAY (look at the "FCP write response" lines, max ms).
+# Each run uses its own settings file ([USB] dv_transfer_bytes, dv_queued_ms) through HOME (macOS) /
+# XDG_CONFIG_HOME (Linux), so the user's settings are not touched.
+step_usbab() {
+  local size
+  for size in 512 4096 16384; do
+    local h="$OUT/usbab-home-$size"
+    mkdir -p "$h/Library/Application Support/PinnacleOSS" "$h/xdg/pinnacle-oss"
+    printf '[USB]\ndv_transfer_bytes=%s\ndv_queued_ms=500\n' "$size" \
+      | tee "$h/Library/Application Support/PinnacleOSS/settings.ini" > "$h/xdg/pinnacle-oss/settings.ini"
+    rm -f "$OUT/usbab-$size".*
+    echo "== usbab $size B: rewind the tape to the same start point, then press Enter"
+    read -r _
+    HOME="$h" XDG_CONFIG_HOME="$h/xdg" run "usbab-$size" -i dv --play --capture "$OUT/usbab-$size" \
+      --wait-any captured=00:01:00,nosignal=00:00:20 --stop || fail=1
+    need "usbab-$size" "USB queue for dv: .* x $size B" "the policy took $size B (settings override)"
+    capture_check "usbab-$size"
+    grep -E "dvlink: USB reads|FCP write response" "$OUT/usbab-$size.log" | tail -3
+  done
+  echo "   record per size: frames, dropped, 'longest with none queued' (both endpoints), the FCP response max ms,"
+  echo "   CPU of the process (Activity Monitor / top -pid) while capturing. Pass for the default: 512 B clean."
+}
+
 step_analog() {
   run analog -i svideo --wait wallclock=00:00:01
   rc=$?
@@ -145,9 +204,9 @@ step_analog() {
 case "$STEP" in
   open) step_open ;; reopen) step_reopen ;; where) step_where ;; modes) step_modes ;;
   capture) step_capture ;; rewcap) step_rewcap ;; retry) step_retry ;; hdv) step_hdv ;;
-  unplugfw) step_unplugfw ;; analog) step_analog ;;
+  unplugfw) step_unplugfw ;; analog) step_analog ;; guidheld) step_guidheld ;; usbab) step_usbab ;;
   all) step_open; step_reopen; step_where; step_modes; step_capture; step_analog ;;
-  *) sed -n 2,26p "$0"; exit 2 ;;
+  *) sed -n 2,33p "$0"; exit 2 ;;
 esac
 [ "$fail" -eq 0 ] && echo "PASS ($STEP)" || echo "FAIL ($STEP)"
 exit "$fail"

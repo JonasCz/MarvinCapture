@@ -294,6 +294,16 @@ int p1394_tunnel_keepalive(pinnacle_1394_t *l);
  * vendor transport's fallback. */
 void p1394_tunnel_guid_ieee(const pinnacle_device_t *dev, uint32_t *hi, uint32_t *lo);
 
+/* The GUID check of the open (owner 2026-12-19; pinnacle_bringup_load after a FireWire image is loaded
+ * and PRST# released): without a link (no pinnacle_1394_t), the PCI layer switched on (control:
+ * clear fault, enable), want_hi / want_lo (IEEE order, p1394_tunnel_guid_ieee) written into PCI config
+ * 70 / 74 and read back, the layer switched off again (control 0). 70/74 are write-once until the
+ * FW3226 / FW323 loses power, so a value written since its power-up by someone else (the vendor driver
+ * writes the halves swapped) stays. 0 = ours is held, 1 = another value is held (*held_*, may be NULL),
+ * -1 = a cycle failed. cfg NULL = defaults (cfg_base, gnt_retries). */
+int p1394_tunnel_guid_check(const p1394_tunnel_io_t *io, const p1394_tunnel_config_t *cfg, uint32_t want_hi,
+                            uint32_t want_lo, uint32_t *held_hi, uint32_t *held_lo);
+
 /* The IR parser's status (dv registers 99, 9a; either pointer may be NULL). 0 or -1. Revision 3:
  * a desync (99 b0) needs p1394_ir_stop() + p1394_ir_start() again; revision 4 resyncs by itself
  * (99 b0 only while it hunts; a desync that lasts is the host's cue for a restart). */

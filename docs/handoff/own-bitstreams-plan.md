@@ -268,7 +268,7 @@ plan below is the original one.
 - Tests: rawcap's test pattern, line numbering and field order on a still, VCR stop/start/unplug (audio 100 %
   continuous, zero uncounted frames), forced stalls, an off-speed source.
 
-### Phase 5: analog playout image "aplay" (700/710 only; the 500/510 have no encoder)
+### Phase 5: analog playout image "aplay" (700, 710 and the MovieBox Deluxe; the 500/510 have no encoder)
 
 - The FPGA generates the full BT.656 raster on LLC (free-running from the SAA7113 crystal, VPO tri-stated
   over I2C). The ADV7179 takes timing from EAV/SAV (vendor TR0 set-up), so only its clock and reset matter.

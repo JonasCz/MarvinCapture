@@ -155,7 +155,8 @@ LLC on the 500): `scripts/re/drive-table.txt`, enforced by `scripts/re/lint_rbf.
 - **Different PCBs**: the 700 is Marvin-CR (PCB 5101 8830-1.1, the photographed one); the 500 is Marvin-Lite.
   Same FPGA images, and every shared net tested so far matches on the 500: FD, IFCLK, LLC, BIT_CLK, PCI clock,
   PA3-134, 130-133 (EP2 + EP6 work), PCI (24 of 32 AD lines proven, PAR on 129).
-- **No ADV7179** on the 500/510 (vendor caps 0x101, no render pins), so aplay is 700/710 only, and pads that
+- **No ADV7179** on the 500/510 (vendor caps 0x101, no render pins), so aplay runs on the 700/710 and the
+  MovieBox Deluxe (encoder at 0x54; owner 2026-12-19) only, and pads that
   go to the encoder on the 700 may go nowhere (or elsewhere) on the 500.
 - 1394: FW3226 on the 500 and 700, FW3227 on the 510; only PHY port 0 is wired on the 500 (`startup.md`).
 - The unknown-pad results (E1, E2) are per board; run them on the 700 for the 700 map.
