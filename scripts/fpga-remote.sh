@@ -43,7 +43,10 @@ repo="$(cd "$(dirname "$0")/.." && pwd)"
 HOST="${FPGA_HOST:-jonas@192.168.0.103}"
 RQ="${FPGA_QUARTUS:-\$HOME/altera/11.0/quartus}"
 RROOT='$HOME/fpga-jobs'
-SSH=(ssh -o BatchMode=yes -o ControlMaster=auto -o "ControlPath=$HOME/.ssh/cm-fpga-%C" -o ControlPersist=120)
+# Windows (Git Bash / MSYS): OpenSSH there has no working ControlMaster, and tar is GNU tar (no bsdtar -s)
+case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) ON_WIN=1 ;; *) ON_WIN=0 ;; esac
+if [ $ON_WIN = 1 ]; then SSH=(ssh -o BatchMode=yes)
+else SSH=(ssh -o BatchMode=yes -o ControlMaster=auto -o "ControlPath=$HOME/.ssh/cm-fpga-%C" -o ControlPersist=120); fi
 
 die() { echo "fpga-remote: $*" >&2; exit 2; }
 
@@ -140,9 +143,17 @@ cmd_run() {
     local rjob="$RROOT/$job"
     trap 'echo "fpga-remote: interrupted, stopping job $job"; "${SSH[@]}" "$HOST" "p=\$(cat $rjob/pid 2>/dev/null) && kill -TERM -- -\$p" 2>/dev/null; rm -rf "$tmp"; fail "(interrupted; job kept: $HOST:fpga-jobs/$job)"' INT TERM
     echo "fpga-remote: job $job on $HOST"
+    if tar --version 2>/dev/null | grep -q 'GNU tar'; then
+        # GNU tar: no "-C" lines in -T, --transform instead of -s; job.sh / runner.sh go up separately
+        { sed -n '7,$p' "$tmp/files" | (cd "$repo" && tar --transform 's,^fpga/,src/fpga/,;s,^scripts/,src/scripts/,;s,^docs/,src/docs/,' \
+              -czf - -T -) | "${SSH[@]}" "$HOST" "mkdir -p $rjob && tar -xzf - -C $rjob" \
+          && (cd "$tmp" && tar -czf - job.sh runner.sh) | "${SSH[@]}" "$HOST" "tar -xzf - -C $rjob"; } \
+            || { rm -rf "$tmp"; fail "(upload to $HOST)"; }
+    else
     COPYFILE_DISABLE=1 tar --no-xattrs --no-mac-metadata -s ',^fpga/,src/fpga/,' -s ',^scripts/,src/scripts/,' \
         -s ',^docs/,src/docs/,' -czf - -T "$tmp/files" \
         | "${SSH[@]}" "$HOST" "mkdir -p $rjob && tar -xzf - -C $rjob" || { rm -rf "$tmp"; fail "(upload to $HOST)"; }
+    fi
     rm -rf "$tmp"
     if ! "${SSH[@]}" "$HOST" "setsid -w bash $rjob/runner.sh $RQ '$rel' '${FPGA_SLOTS:-}'"; then
         fail "(quartus; job kept: $HOST:fpga-jobs/$job; scripts/fpga-remote.sh log $job / clean $job)"

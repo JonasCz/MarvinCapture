@@ -30,8 +30,12 @@ repo="$(cd "$(dirname "$0")/.." && pwd)"
 HOST="${LINUX_HOST:-jonas@192.168.0.103}"
 RDIR="${LINUX_DIR:-marvin-main}"
 DIST="${LINUX_DIST:-build/linux-x86_64/dist}"
-SSHO=(-o BatchMode=yes -o ControlMaster=auto -o "ControlPath=$HOME/.ssh/cm-linux-%C" -o ControlPersist=300)
+case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) ON_WIN=1 ;; *) ON_WIN=0 ;; esac
+# Windows (Git Bash): OpenSSH there has no working ControlMaster and there is no rsync: tar over ssh instead
+if [ $ON_WIN = 1 ]; then SSHO=(-o BatchMode=yes)
+else SSHO=(-o BatchMode=yes -o ControlMaster=auto -o "ControlPath=$HOME/.ssh/cm-linux-%C" -o ControlPersist=300); fi
 rs() { rsync -a -e "ssh ${SSHO[*]}" "$@"; }
+have_rsync() { command -v rsync >/dev/null 2>&1; }
 rsh() { ssh "${SSHO[@]}" "$HOST" "$@"; }
 die() { echo "linux-remote: $*" >&2; exit 2; }
 quote() { printf '%q ' "$@"; }
@@ -66,7 +70,20 @@ do_sync() {
     mv "$clean" "$list"
     rsh "mkdir -p $RDIR"
     echo "linux-remote: sync -> $HOST:~/$RDIR ($(tr -cd '\0' < "$list" | wc -c | tr -d ' ') files)"
-    rs --from0 --files-from="$list" --itemize-changes ./ "$HOST:$RDIR/" | grep -v '^\.' | sed 's/^/  /' | tail -20 || true
+    if have_rsync; then
+        rs --from0 --files-from="$list" --itemize-changes ./ "$HOST:$RDIR/" | grep -v '^\.' | sed 's/^/  /' | tail -20 || true
+    else
+        # no rsync (Windows): ship only files newer than the last sync stamp (all on the first sync)
+        local stamp="$repo/build/.linux-remote-sync-$(printf '%s_%s' "$HOST" "$RDIR" | tr -c 'A-Za-z0-9_.-' '_')"
+        local sel; sel="$(mktemp)"
+        if [ -f "$stamp" ] && rsh "test -d $RDIR/src"; then
+            while IFS= read -r -d '' f; do [ "$f" -nt "$stamp" ] && printf '%s\0' "$f"; done < "$list" > "$sel"
+        else cp "$list" "$sel"; fi
+        mkdir -p "$repo/build"; touch "$stamp.new"
+        echo "linux-remote: tar upload of $(tr -cd '\0' < "$sel" | wc -c | tr -d ' ') changed files"
+        tar --null -czf - -T "$sel" | rsh "tar -xzf - -C $RDIR" && mv "$stamp.new" "$stamp"
+        rm -f "$sel"
+    fi
     # remove files deleted or renamed locally in the source dirs (a stale src/*.c is globbed by CMake)
     local sd=(src tests scripts fx2fw) stale
     stale="$(rsh "cd $RDIR && find ${sd[*]} -type f 2>/dev/null | LC_ALL=C sort" \
@@ -109,7 +126,8 @@ do_fetch() {
     [ $# -ge 1 ] || die "fetch: REMOTE_PATH missing"
     local dst="${2:-$repo/build/linux-remote}"; mkdir -p "$dst"
     case "$1" in /*) src="$1" ;; *) src="$RDIR/$1" ;; esac
-    rs "$HOST:$src" "$dst/"
+    if have_rsync; then rs "$HOST:$src" "$dst/"
+    else rsh "tar -czf - -C \"\$(dirname $src)\" \"\$(basename $src)\"" | tar -xzf - -C "$dst"; fi
     echo "linux-remote: fetched $src -> $dst"
 }
 
