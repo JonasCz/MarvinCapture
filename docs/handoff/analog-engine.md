@@ -18,7 +18,7 @@ Files:
 | `tests/engine/anacap_synth.h` | synthetic acap / araw record streams and packets (tests, bench, anacheck self-test) |
 | `decode/analog/anacheck.c` | analysis of `fw-acap-capture --raw` dumps (VCR comparison, LONG-line hunt, A/V offset); ctest `anacheck_synth` |
 | `decode/analog/anabench.c`, `build-android.sh`, `CMakeLists.txt` | decode benchmark (macOS / Linux / Android arm64); ctest `anabench_quick` |
-| `scripts/hw/round13-analog.sh` | hardware procedure with pass criteria (section 7) |
+| `scripts/hw/round13-analog.sh`, `round13-lib.sh` | hardware procedure with pass criteria, and the shared round-13 library (roles, box selection, USB bus check, common start; section 7) |
 | `tests/check_anacheck.cmake` | the anacheck self-test |
 
 Existing modules: pin_acap, pin_aplay, pin_acapout, marvin_fpga.c unchanged. Two speed changes, both
@@ -273,20 +273,73 @@ decoder through pin_rawdec: uncoded / coded, C first on VPO (phase 1: held, then
 lost records filled (their frames' rows patched), packets, YUY2 decoder output, NTSC, decimated, no decoder,
 decoder unlocked (NOVIDEO), hold limit; the coder policy; the swdec adapter.
 
-## 7. Needs hardware (round 13: `scripts/hw/round13-analog.sh`)
+## 7. Needs hardware (round 13: `scripts/hw/round13-analog.sh`, `round13-longline.sh`)
 
-1. `stable`: 300 s acap + araw on a stable source: 0 LONG / CLK / sync losses / SLIP / packet loss /
-   audio fill, every frame 1920 samples, every field 312/313, 281.25 pairs per sample.
-2. `vcr`: the same tape section on acap, acap_pll, araw, araw_pll, compared side by side (per hour: LONG /
-   SLIP, CLK, sync losses, frames off 1920, odd fields) -> direct vs PLL.
-3. `stop`: VCR stop / play / cable unplug during an acap capture: every slot delivered, 0 audio jumps / fill,
-   sync losses = interruptions, NOVIDEO slots.
-4. `avsync`: the Deluxe's aplay internal flash + beep (21 = 23) into the 500's acap: offset (guess: < 2 ms,
-   codec DAC + ADC), spread <= 2 samples. The host clip through pin_anaplay needs a streaming path in the
-   tool or the session (open item 3).
-5. araw through the real decoder (marvindecode): frame positions vs the audio slots (pair_pos semantics:
-   pairs pushed since the decoder was made, assumed).
-6. The phone: anabench on a mid-range arm64 phone (big and little cores).
+**Set-up (owner, 2026-12-19):** one playout box (MovieBox Deluxe or 700-USB, running aplay) feeding S-Video
+AND composite at once, and two capture boxes recording at once (any two of the 500, 510, 700: one on
+S-Video, one on composite); the playout box's audio out to both capture boxes (a Y cable). Capture on the
+700 counts too (as a capture box; a box is never playout and capture in the same run: one image at a time).
+
+**The library** `scripts/hw/round13-lib.sh` (sourced by the round-13 scripts; package A's
+`round13-drive.sh` is to move onto it later):
+
+- Roles from the environment or `--conf FILE` (a shell file): `PLAYOUT=deluxe|700|710|none[@SEL]`,
+  `CAPTURE="500:svideo 510:composite"` (`MODEL[@SEL]:INPUT`), `STD`, `OUT`, `TOOL`, `CLI`, `ANACHECK`.
+  SEL = the USB id (`usb:BUS-PORT.PORT`, as `MarvinCaptureCLI --list-devices` prints it) or the label
+  serial (last digits). The units are found from `--list-devices`; the scripts then always pass the USB
+  id with `-d` (stable across our firmware's takeover and the Deluxe's re-enumeration).
+  **Tool support:** `MarvinFpgaTool -d` and `MarvinCaptureCLI -d` both take an id or a serial
+  (`pin_devsel_pick`): no gap. Small gap: the listing is a text table (parsed with sed); a
+  machine-readable listing (`--list-devices --kv`) would be sturdier.
+- Per-box directories `OUT/MODEL-SERIAL/` (or `MODEL-usbBUS-PORTS` when the serial is not known), logs
+  and dumps named by step; `OUT/summary.txt` gets one line per box and step.
+- Captures: our firmware (skipped when it runs) and power, the image loaded on each box first, then all
+  `fw-acap-capture` runs start together (background) and are waited for; `anacheck` per box with the
+  step's criteria. `--dry-run` prints every command (with stand-in units when none are attached).
+- **USB bandwidth rule:** each capture box on its own USB bus (root hub / controller), unless the boxes'
+  rates fit one bus: acap ~21.5 MB/s, araw coded ~11 (uncoded 27), USB 2.0 bulk ~35-40 MB/s in practice,
+  so the limit per bus is `BUS_MAX_MBS` = 30. Two acap on one bus (a hub, a dock, one controller) are
+  refused (`R13_FORCE_BUS=1` to try anyway); two coded araw fit; a box behind a hub gets a note. The bus
+  is the number in the USB id (libusb's bus = one root hub; on macOS one per controller; a USB 3 hub puts
+  all its USB 2 devices on one bus). The playout box's internal sources use no USB bandwidth.
+- Disk: transfer dumps are ~1.3 GB per minute per acap box; the scripts check free space
+  (`R13_DUMP=0`: no dumps, as `round13-longline.sh` uses by default).
+
+**S-Video and composite out at once (aplay):** yes, with no HDL change: the ADV7179's DAC matrix MR3 = 0x08
+gives DAC A = Y, B = CVBS, C = C (adv717x-reference.md §5) and MR1 = 0x10 powers all three DACs; on the 700
+they go to the S-Video (ST18) and composite (ST4) jacks (board-unknowns.md, settled). This is what the
+vendor writes and what the earlier aplay tests used; `r13_playout_setup` writes it explicitly (MR0 0x05 PAL /
+0x00 NTSC, MR4 0x10 NTSC pedestal, FSC per standard, TR0 0x08, TR07 toggle) together with the SAA7113 VPO-off
+check, the codec (AC-link, VRA off, PCM unmuted) and the source (21 = 11 bars + tone, 23 counter + flash +
+beep). **Needs hardware confirmation:** the Deluxe's jack wiring (same encoder registers; DAC to jack not
+traced), both outputs live at once on either box, and whether the internal sources need RUN (guess: no,
+as in round 2). There is no host code for the encoder set-up in the core yet (the session's aplay path is
+package D's / later work).
+
+**Steps** (`round13-analog.sh [--dry-run] [--conf F] [--out D] STEP [SECONDS]`):
+
+1. `devices`: roles, buses, hub depth, the bandwidth check; nothing loaded.
+2. `first510`: first contact with the 510-USB (PID 0223; our firmware and images untested on it): probe on
+   the vendor firmware, takeover without re-enumeration (`fw-load --full`; it refuses on a descriptor
+   difference: then stop and report), probe ours, info, power up, acap load, registers (magic 4D, design 2)
+   and the SAA7113, a 10 s capture checked by anacheck. Untested on the 510: the takeover, the PID 0223
+   path, POWER on PA1 / IFCLK 48 MHz, the same FPGA pinout as the 500. Only a replug brings its vendor
+   firmware back (no EEPROM dump for `fx2-restore-vendor`).
+3. `stable`: playout bars + tone; 300 s acap, then araw (coded), on all capture boxes at once: 0 LONG / CLK
+   / sync losses / SLIP / packet loss / audio fill, every frame 1920 samples, every field 312/313, 281.25
+   pairs per sample, per box.
+4. `vcr`: the same tape section on acap, acap_pll, araw, araw_pll, all capture boxes at once (the VCR's
+   S-Video to one, composite to the other, if it has both), compared per box side by side.
+5. `stop`: VCR stop / play / cable unplug during an acap capture (`STOPS=n`): every slot delivered, 0 audio
+   jumps / fill, sync losses = n, per box.
+6. `avsync`: playout counter + flash + beep (21 = 23) into every capture box: the A/V offset per box
+   (guess: < 2 ms, codec DAC + ADC), spread <= 2 samples. The host clip through pin_anaplay needs a
+   streaming path in the tool or the session (open item 3).
+7. Not scripted: araw through the real decoder (marvindecode; pair_pos semantics assumed), and the phone
+   (anabench on an arm64 phone, section 4).
+
+`round13-longline.sh` (package B's LONG-line series) runs on the same library: every step on all capture
+boxes at once (summary per box and run), bars + tone from the playout box when `PLAYOUT` is set, no dumps.
 
 ## 8. Open items / decisions
 

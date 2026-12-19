@@ -4,15 +4,20 @@
 # acap_diag detections per hour. Owner: "we don't want extra bytes": pass = 0 LONG lines and 0
 # detections in the final configuration.
 #
-# Usage: round13-longline.sh [--dry-run] [--minutes M] [--only STEP] OUTDIR
+# Usage: round13-longline.sh [--dry-run] [--conf FILE] [--out DIR] [--minutes M] [--only STEP]
 #   --minutes M   minutes per run (default 10; each step runs REPEAT times, default 3 = 30 min)
 #   --only STEP   one step (A0, A1, ..., see below)
-# Env: TOOL (MarvinFpgaTool, default build/release/MarvinFpgaTool), IMG (fpga/acap/out), REPEAT (3),
-#      INPUT (composite), DRIVE_IMG (the drive-variant images of package A, default $IMG; images not in
-#      the manifest are loaded with --dev-image: their .lint must pass).
+# Boxes (scripts/hw/round13-lib.sh): CAPTURE="500:composite 510:svideo ..." records on every capture box
+#   at once (common start; per-box logs in OUT/MODEL-SERIAL/), PLAYOUT=deluxe|700|none; with
+#   PLAYOUT set the script starts aplay's bars + tone on it (S-Video and composite at once), with
+#   PLAYOUT=none the source is yours (keep it running for the whole series). The USB bus check of the
+#   library applies (two acap on one bus: refused).
+# Env: IMG (fpga/acap/out), REPEAT (3), DRIVE_IMG (the drive-variant images of package A, default $IMG;
+#      images not in the manifest are loaded with --dev-image: their .lint must pass), TOOL / CLI /
+#      ANACHECK as in the library.
 #
-# Before: the 500 with our firmware (`MarvinFpgaTool fw-load --full --yes`), the source on its
-# composite input playing a STABLE signal (the Deluxe's vendor MarvinPlayoutAnalog --bars, or aplay
+# Before: the capture boxes plugged into different USB controllers (the library loads our firmware),
+# the source on their inputs playing a STABLE signal (the Deluxe's vendor MarvinPlayoutAnalog --bars, or aplay
 # bars; then the round-6 real clip with --loop), nothing else loading the Mac (OrbStack idle: round 12
 # had a USB hiccup under load). Keep the cables and the source unchanged for the whole series.
 #
@@ -37,63 +42,50 @@
 # it if the FD bus couples, and tell near from far pads. The "windows" line compares SLWR / FD activity
 # at the detections with random controls in the same runs.
 set -u
-dry=0; minutes=10; only=""
+. "$(dirname "$0")/round13-lib.sh"
+r13_init "$@"
+set -- ${R13_ARGS[@]+"${R13_ARGS[@]}"}
+minutes=10; only=""
 while [ $# -gt 0 ]; do
   case "$1" in
-    --dry-run) dry=1; shift ;;
     --minutes) minutes="$2"; shift 2 ;;
     --only) only="$2"; shift 2 ;;
-    -*) echo "unknown option $1" >&2; exit 2 ;;
-    *) break ;;
+    *) echo "unknown argument $1" >&2; exit 2 ;;
   esac
 done
-out="${1:-}"
-[ -n "$out" ] || { echo "usage: $0 [--dry-run] [--minutes M] [--only STEP] OUTDIR" >&2; exit 2; }
-here="$(cd "$(dirname "$0")/../.." && pwd)"
-TOOL="${TOOL:-$here/build/release/MarvinFpgaTool}"
-IMG="${IMG:-$here/fpga/acap/out}"
 DRIVE_IMG="${DRIVE_IMG:-$IMG}"
 REPEAT="${REPEAT:-3}"
-INPUT="${INPUT:-composite}"
+R13_DUMP="${R13_DUMP:-0}"   # the counts come from the tool's own summary: no transfer dumps by default
 secs=$((minutes * 60))
-mkdir -p "$out"
-summary="$out/summary.txt"
+r13_roles
+r13_show
+r13_check_buses acap
+r13_check_disk acap $((secs * REPEAT))
+[ -n "$P_ID" ] && r13_playout_setup bars
 
-run() { if [ "$dry" = 1 ]; then printf 'DRY-RUN:'; printf ' %q' "$@"; echo; else "$@"; fi; }
-
-# step NAME IMAGE [options...]: REPEAT captures, each log in OUTDIR/NAME-k.txt
+# step NAME IMAGE [options...]: REPEAT runs on every capture box at once; a line per box and run
 step() {
   name="$1"; img="$2"; shift 2
   [ -n "$only" ] && [ "$only" != "$name" ] && return 0
-  if [ "$dry" = 0 ] && [ ! -f "$img" ]; then
-    echo "$name: SKIP (no $img)" | tee -a "$summary"; return 0
-  fi
-  dev=""
-  case "$(basename "$img")" in acap.rbf|acap30.rbf|acap_pll.rbf) ;; *) dev="--dev-image" ;; esac
+  trace=(); case "$(basename "$img")" in acap_diag*) trace=(--diag-trace "{BASE}.trace") ;; esac
   for k in $(seq 1 "$REPEAT"); do
-    log="$out/$name-$k.txt"
-    echo "== $name run $k: $(basename "$img") $* ($minutes min)"
-    if [ "$dry" = 1 ]; then
-      run "$TOOL" fw-acap-capture "$img" $dev --input "$INPUT" --secs "$secs" "$@"
-    else
-      "$TOOL" fw-acap-capture "$img" $dev --input "$INPUT" --secs "$secs" --diag-trace "$out/$name-$k.trace" "$@" \
-        > "$log" 2>&1 || true
-      # images without the diagnostics refuse --diag-trace: run again without it
-      if grep -q "need the acap_diag image" "$log"; then
-        "$TOOL" fw-acap-capture "$img" $dev --input "$INPUT" --secs "$secs" "$@" > "$log" 2>&1 || true
-      fi
+    r13_capture_all "$name-$k" "$secs" "$img" ${trace[@]+"${trace[@]}"} "$@"
+    [ "$DRY_RUN" = 1 ] && continue
+    for ((i = 0; i < NCAP; i++)); do
+      log="${CAP_DIR[$i]}/$name-$k.log"
+      [ -f "$log" ] || continue
       longs=$(sed -n 's/.*LONG \([0-9]*\) (\([0-9]*\) used truncated).*/\1/p' "$log" | tail -1)
       dets=$(sed -n 's/.*detections: + \([0-9]*\), - \([0-9]*\) .*/\1 \2/p' "$log" | tail -1)
       lpd=$(sed -n 's/.*+1 [0-9]* (with a + detection \([0-9]*\)).*without a detection \([0-9]*\),.*/\1 \2/p' "$log" | tail -1)
       res=$(sed -n 's/^RESULT: //p' "$log" | tail -1)
-      printf '%-4s run %s  %-18s LONG %-5s det(+ -) %-9s L+1det/noDet %-9s %s\n' "$name" "$k" \
-        "$(basename "$img")" "${longs:-?}" "${dets:-- -}" "${lpd:-- -}" "${res:-?}" | tee -a "$summary"
-    fi
+      r13_summary "$(printf '%-4s run %s %-22s %-9s %-18s LONG %-5s det(+ -) %-9s L+1det/noDet %-9s %s' "$name" "$k" \
+        "${CAP_KEY[$i]}" "${CAP_INPUT[$i]}" "$(basename "$img")" "${longs:-?}" "${dets:-- -}" "${lpd:-- -}" "${res:-?}")"
+    done
   done
 }
 
 D="$IMG/acap_diag.rbf"
-echo "round 13 LONG-line series, $minutes min x $REPEAT per step, $(date)" | tee -a "$summary"
+r13_summary "round 13 LONG-line series, $minutes min x $REPEAT per step, $NCAP box(es), $(date)"
 step A0 "$D"
 step A1 "$IMG/acap_diag30.rbf"
 step A2 "$D" --video-off
@@ -110,5 +102,6 @@ step B1 "$IMG/acap_pll.rbf"
 step B2 "$DRIVE_IMG/acap_fdslow.rbf"
 step B3 "$DRIVE_IMG/acap_fd16.rbf"
 step B4 "$DRIVE_IMG/acap_sda24.rbf"
-echo "Pass: 0 LONG lines and 0 detections in every run of the chosen configuration; rates per hour =" \
-     "count x 60 / ($minutes x $REPEAT). A0 sets the reference (round 12: ~80 LONG lines per hour)." | tee -a "$summary"
+r13_summary "Pass: 0 LONG lines and 0 detections in every run of the chosen configuration, on every box; rates
+per hour = count x 60 / ($minutes x $REPEAT). A0 sets the reference (round 12: ~80 LONG lines per hour).
+Compare the boxes too: a rate that differs between models (500 / 510 / 700) or inputs points at the board."
