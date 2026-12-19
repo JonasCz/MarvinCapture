@@ -473,7 +473,7 @@ const char *pin_script_help_text(void)
         "  Stop when the deck is idle and the picture has been gone for 10 s:\n"
         "    --rew --wait --play --capture t.avi --wait-all idle,nosignal=00:00:10\n"
         "\n"
-        "-h, --help, or no arguments at all: this text, followed by the device list. --list-devices: the device list alone. --version: the version.\n";
+        "-h, --help, or no arguments at all: this text, followed by the device list. --list-devices: the device list alone (with -d ID: only that unit; --debug: with the debug log). --version: the version.\n";
 }
 
 /* ---- the parser -------------------------------------------------------------------- */
@@ -639,13 +639,29 @@ pin_status_t pin_script_parse_args(int argc, const char *const *argv, pin_script
             return PIN_OK;
         }
     }
-    /* the other two that print something and do nothing else (the rest of the line is not looked at) */
+    /* the other two that print something and do nothing else; of the rest of the line only what
+     * applies to the listing is looked at, wherever it stands: -d / --device ID (only that unit) and
+     * --debug (the listing's debug log) */
     for (int i = 0; i < argc; i++) {
         if (strcmp(argv[i], "--version") == 0 || strcmp(argv[i], "--list-devices") == 0) {
-            if (strcmp(argv[i], "--version") == 0)
+            if (strcmp(argv[i], "--version") == 0) {
                 sc->version = 1;
-            else
+            } else {
                 sc->list_devices = 1;
+                for (int j = 0; j < argc; j++) {
+                    const char *a = argv[j], *v = NULL;
+                    if (strcmp(a, "--debug") == 0)
+                        sc->debug = 1;
+                    else if (strncmp(a, "--device=", 9) == 0)
+                        v = a + 9;
+                    else if ((strcmp(a, "-d") == 0 || strcmp(a, "--device") == 0) && j + 1 < argc)
+                        v = argv[++j];
+                    if (v && *v && strlen(v) < sizeof(sc->device)) {
+                        snprintf(sc->device, sizeof(sc->device), "%s", v);
+                        sc->has_device = 1;
+                    }
+                }
+            }
             *out = sc;
             return PIN_OK;
         }

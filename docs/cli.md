@@ -138,7 +138,7 @@ Examples:
   Stop when the deck is idle and the picture has been gone for 10 s:
     --rew --wait --play --capture t.avi --wait-all idle,nosignal=00:00:10
 
--h, --help, or no arguments at all: this text, followed by the device list. --list-devices: the device list alone. --version: the version.
+-h, --help, or no arguments at all: this text, followed by the device list. --list-devices: the device list alone (with -d ID: only that unit; --debug: with the debug log). --version: the version.
 ```
 
 ## Analog capture

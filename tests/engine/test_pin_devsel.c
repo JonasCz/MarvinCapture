@@ -177,11 +177,38 @@ static void test_driver_check_parts(void)
           pinnacle_enum_service_state(NULL) == PINNACLE_ENUM_NO_DRIVER, "other or no driver");
 }
 
+/* --list-devices -d ID: only the unit -d names (handoff-2026-12-19 problem 11) */
+static void test_filter(void)
+{
+    pin_device_info_t d[4];
+    d[0] = dev("usb:1-1", 0x0213, PIN_DEV_READY, "00308D1203AD82FB");
+    d[1] = dev("usb:2-1", 0x0212, PIN_DEV_READY, "0030AB1203AD8300");
+    d[2] = dev("usb:3-1", 0x0223, PIN_DEV_IN_USE, "");
+    d[3] = dev("usb:4-1", 0x0213, PIN_DEV_READY, "00308D1200000001");
+    CHECK(pin_devsel_filter(d, 4, NULL) == 4 && pin_devsel_filter(d, 4, "") == 4 &&
+          pin_devsel_filter(d, 4, "first") == 4, "no -d: all");
+    pin_device_info_t f[4];
+    memcpy(f, d, sizeof(d));
+    CHECK(pin_devsel_filter(f, 4, "usb:3-1") == 1 && strcmp(f[0].id, "usb:3-1") == 0, "by id");
+    memcpy(f, d, sizeof(d));
+    CHECK(pin_devsel_filter(f, 4, "...61702907") == 1 && strcmp(f[0].id, "usb:1-1") == 0, "by label serial");
+    memcpy(f, d, sizeof(d));
+    CHECK(pin_devsel_filter(f, 4, "61702907") == 1 && strcmp(f[0].id, "usb:1-1") == 0, "by the last 8 digits");
+    memcpy(f, d, sizeof(d));
+    CHECK(pin_devsel_filter(f, 4, "0030ab1203ad8300") == 1 && strcmp(f[0].id, "usb:2-1") == 0, "by GUID, any case");
+    memcpy(f, d, sizeof(d));
+    CHECK(pin_devsel_filter(f, 4, "usb:9-9") == 0, "no such id: none");
+    memcpy(f, d, sizeof(d));
+    CHECK(pin_devsel_filter(f, 4, "...12345678") == 0, "no such serial: none");
+    CHECK(pin_devsel_filter(NULL, 4, "usb:1-1") == 0 && pin_devsel_filter(f, 0, "usb:1-1") == 0, "nothing in");
+}
+
 int main(void)
 {
     test_driver_check_parts();
     test_open_unit_info();
     test_probe_serial_cache();
+    test_filter();
 
     /* the capability rule */
     CHECK(pinnacle_model_can_output(0x0212, PINNACLE_OUT_ANALOG), "700-USB analog");

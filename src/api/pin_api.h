@@ -186,6 +186,12 @@ PIN_API const char *pin_usb_hub_hint(void);
 PIN_API int pin_device_table_text(const pin_device_info_t *devs, int n, int shown, char *out, size_t cap,
                                   int *no_driver, int *behind_hub);
 
+/* --list-devices -d ID: keeps, in place and in order, the first n entries of a pin_enumerate() list
+ * that device_id names as pin_open() takes it (the id exactly as listed, else a serial: 16 hex digits
+ * or as on the box label); NULL / "" / "first" keep them all. Every devs[i].size must be
+ * sizeof(pin_device_info_t). Returns how many are kept (0: no unit matches). */
+PIN_API int pin_device_filter(pin_device_info_t *devs, int n, const char *device_id);
+
 /* Performance recommendations about the computer itself (power saving that makes analog capture
  * lose frames), next to the per-device hub hint above. pin_perf_check() returns a bitmask of the
  * PIN_PERF_* items that apply right now (0 = nothing to recommend); pin_perf_text() is the

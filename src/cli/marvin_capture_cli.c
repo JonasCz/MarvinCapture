@@ -418,7 +418,9 @@ static void print_update_notice(FILE *f)
     fputc('\n', f);
 }
 
-static void print_device_table(FILE *f)
+/* want: -d ID with --list-devices (only that unit), NULL: every unit. Returns 0, or 1 when want
+ * names no unit. */
+static int print_device_table(FILE *f, const char *want)
 {
     pin_device_info_t devs[16];
     for (int i = 0; i < 16; i++) {
@@ -428,9 +430,16 @@ static void print_device_table(FILE *f)
     int n = pin_enumerate(devs, 16);
     if (n <= 0) {
         fprintf(f, "No devices found.\n");
-        return;
+        return want && *want && strcmp(want, "first") != 0;
     }
     int shown = n > 16 ? 16 : n;
+    if (want && *want) {
+        n = shown = pin_device_filter(devs, shown, want);
+        if (n == 0) {
+            fprintf(f, "No device %s found.\n", want);
+            return 1;
+        }
+    }
     int no_driver = 0, behind_hub = 0;
     char table[4096];
     pin_device_table_text(devs, n, shown, table, sizeof(table), &no_driver, &behind_hub);
@@ -438,6 +447,7 @@ static void print_device_table(FILE *f)
     if (no_driver)
         fprintf(f, "A device has no driver: bind WinUSB to it (e.g. with Zadig), see docs/usage.md.\n");
     print_performance_recommendations(f, behind_hub);
+    return 0;
 }
 
 /* ---- main --------------------------------------------------------------- */
@@ -542,7 +552,7 @@ int main(int argc, char **argv)
         print_wrapped(stdout, pin_script_help(), stdout_columns());
         fputc('\n', stdout);
         print_update_notice(stdout);
-        print_device_table(stdout);
+        print_device_table(stdout, NULL);
         pin_script_free(sc);
         return 0;
     }
@@ -552,9 +562,13 @@ int main(int argc, char **argv)
         return 0;
     }
     if (pin_script_list_devices_requested(sc)) {
-        print_device_table(stdout);
+        /* --debug and -d apply wherever they stand on the line */
+        const int dbg = pin_script_debug(sc);
+        pin_set_log_level(dbg ? 0 : 2);
+        int rc = print_device_table(stdout, pin_script_device(sc));
+        print_log_events(dbg);
         pin_script_free(sc);
-        return 0;
+        return rc;
     }
     if (!pin_script_needs_session(sc)) {
         fprintf(stderr, "error: the command line has settings but no action (such as --capture).\n"

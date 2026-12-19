@@ -264,6 +264,11 @@ int pin_device_table_text(const pin_device_info_t *devs, int n, int shown, char 
     return pin_devsel_table_text(out, cap, devs, n, shown, -1, no_driver, behind_hub);
 }
 
+int pin_device_filter(pin_device_info_t *devs, int n, const char *device_id)
+{
+    return pin_devsel_filter(devs, n, device_id);
+}
+
 int pin_perf_check(void) { return pin_host_perf_check(); }
 const char *pin_perf_text(int kind) { return pin_host_perf_text(kind); }
 const char *pin_perf_fix(int kind) { return pin_host_perf_fix(kind); }

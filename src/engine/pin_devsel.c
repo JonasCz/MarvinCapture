@@ -544,6 +544,23 @@ int pin_devsel_pick(const pin_device_info_t *devs, int n, pinnacle_output_t kind
     return 0;
 }
 
+int pin_devsel_filter(pin_device_info_t *devs, int n, const char *want)
+{
+    if (!devs || n <= 0)
+        return 0;
+    if (!want || !want[0] || strcmp(want, "first") == 0)
+        return n;
+    int k = 0;
+    for (int i = 0; i < n; i++)
+        if (strcmp(devs[i].id, want) == 0)
+            devs[k++] = devs[i];
+    if (k == 0 && pin_devsel_looks_like_serial(want))
+        for (int i = 0; i < n; i++)
+            if (devs[i].serial[0] && pin_devsel_serial_matches(devs[i].serial, want))
+                devs[k++] = devs[i];
+    return k;
+}
+
 int pin_devsel_choose(pinnacle_output_t kind, const char *want, char *id, size_t id_cap,
                       pin_device_info_t *info, char *err, size_t err_cap)
 {
