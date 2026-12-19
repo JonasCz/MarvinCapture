@@ -1217,6 +1217,14 @@ static int fdo_link_up(fdo_t *x)
     if (rc)
         return -1;
     x->link_up = 1;
+    /* Isochronous transmit needs cycle start packets, which only the root sends, and only when its link
+     * is cycle master. Round 13 step 4: the capturing 500 was root with its link not (yet) up, so no
+     * cycle starts came and the IT context never fetched. Take root (PHY RHB, kept across later resets;
+     * our link_init set cycleMaster). */
+    int rr = p1394_ensure_root(&x->l);
+    printf("fw-dv-out: step 2: %s\n", rr == 0 ? "our node is root (cycle master)"
+           : rr > 0 ? "WARNING: still not root after RHB + bus reset: cycle starts depend on the root's link"
+                    : "WARNING: the root check failed (USB)");
     printf("fw-dv-out: step 2: node %u of %d, generation %d, GUID %08x %08x%s\n", x->l.local_node & 0x3fu,
            x->l.node_count, x->l.bus_generation, x->t.guid_hi, x->t.guid_lo,
            x->t.guid_locked ? " (held from an earlier writer)" : "");
