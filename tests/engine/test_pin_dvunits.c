@@ -229,6 +229,75 @@ static void test_usb_loss(void)
     rx_free(x);
 }
 
+/* The source's end (hardware round 13: a 700's dvout played a file whose last frame had its last 600
+ * DIF blocks zero, then sent empty CIP packets and stopped): an empty packet or the stream stopping
+ * makes no frame, and an all-zero DIF block is a missing block, never the header of a new (525/60)
+ * frame. Before the fix each zero block opened a phantom frame: 600 of them. */
+static void empty_run(rx_t *x, unsigned n)
+{
+    for (unsigned i = 0; i < n; i++) {
+        uint8_t cip[8] = { 0, 0x78, 0x00, (uint8_t)pin_dvsynth_dbc(x->s), 0x80, 0x80, 0xff, 0xff };
+        pin_dvsynth_iso(x->s, cip, NULL, 0);
+    }
+}
+
+static void test_dv_source_end(void)
+{
+    /* clean frames, then a long run of empty packets, then the source stops (and the IR restarts) */
+    pin_dvsynth_config_t cfg = { 0 };
+    cfg.empty_every = 15;
+    rx_t *x = rx_new(&cfg);
+    for (unsigned i = 0; i < 4; i++)
+        pin_dvsynth_dv_frame(x->s, F, dv_frame(F, i, 1));
+    empty_run(x, 8000);                 /* a second of nothing but empty packets */
+    pin_dvsynth_pad(x->s);
+    pin_dvsynth_restart(x->s);
+    pin_dvsynth_flush(x->s);
+    pin_dvunits_ir_restart(x->u);
+    pin_dvunits_finish(x->u);
+    const pin_dvrec_stats_t *rs = pin_dvunits_rec_stats(x->u);
+    CHECKEQ(x->dv, 4, "source end, empties: 4 frames");
+    CHECKEQ(rs->frames, 4, "source end, empties: pin_dvrec frames");
+    CHECKEQ(rs->partial_frames, 0, "source end, empties: no partial frame");
+    CHECKEQ(rs->missing_blocks, 0, "source end, empties: no missing block");
+    CHECKEQ(x->loss_calls, 0, "source end, empties: no loss");
+    rx_free(x);
+
+    /* a frame with a zero-filled tail in the middle and as the last one, then empties, then the end */
+    memset(&cfg, 0, sizeof(cfg));
+    x = rx_new(&cfg);
+    for (unsigned i = 0; i < 5; i++) {
+        dv_frame(F, i, 1);
+        if (i == 1 || i == 4)
+            memset(F + 1200 * 80, 0, 600 * 80);   /* blocks 1200..1799 zero (sequences 8-11) */
+        pin_dvsynth_dv_frame(x->s, F, 144000);
+    }
+    empty_run(x, 2000);
+    pin_dvsynth_flush(x->s);
+    rs = pin_dvunits_rec_stats(x->u);
+    CHECKEQ(rs->frames, 4, "zero tail: pin_dvrec frames before the end (the last still open)");
+    pin_dvunits_finish(x->u);
+    CHECKEQ(rs->frames, 5, "zero tail: pin_dvrec frames = the frames sent");
+    CHECKEQ(rs->partial_frames, 2, "zero tail: two partial frames");
+    CHECKEQ(rs->missing_blocks, 1200, "zero tail: 600 blocks missing in each");
+    CHECKEQ(rs->dif_bad_ids, 1200, "zero tail: the zero blocks are bad IDs");
+    CHECKEQ(rs->frame_splits, 0, "zero tail: no frame split");
+    CHECKEQ(x->dv, 4, "zero tail: 4 frames out (the partial last one dropped at the end)");
+    CHECKEQ(pin_dvunits_stats(x->u)->dv_partial, 1, "zero tail: frame 1 out partial");
+    CHECKEQ(pin_dvunits_stats(x->u)->dv_dropped_partial, 1, "zero tail: the last frame dropped");
+    int exact = x->writes == 4;
+    for (unsigned i = 0; exact && i < 4; i++) {
+        dv_frame(F, i, 1);
+        if (i == 1)
+            memset(F + 1200 * 80, 0, 600 * 80);
+        exact &= x->wlen[i] == 144000 && !memcmp(x->wdata[i], F, 144000);
+    }
+    CHECK(exact, "zero tail: frames 0-3 written exact, PAL size");
+    CHECKEQ(x->loss_calls, 0, "zero tail: no loss");
+    printf("ok DV: empty packets, the source stopping and zero-filled DIF blocks make no phantom frame\n");
+    rx_free(x);
+}
+
 /* --- HDV ---------------------------------------------------------------------------------------------- */
 
 static void psi(uint8_t *p, unsigned pid, const uint8_t *sec, unsigned n)
@@ -346,6 +415,7 @@ int main(void)
     test_dv_join_and_tail();
     test_dv_loss();
     test_usb_loss();
+    test_dv_source_end();
     test_hdv();
     test_discard();
     if (failures) {

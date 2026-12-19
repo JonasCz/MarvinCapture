@@ -158,7 +158,8 @@ void pin_dvrec_flush(pin_dvrec_t *r);
 const pin_dvrec_stats_t *pin_dvrec_stats(const pin_dvrec_t *r);
 
 /* The position of a DIF block in its DIF sequence (0..149) from its 3-byte ID (IEC 61834-2: header
- * 0, subcode 1-2, VAUX 3-5, then 9 x (audio, 15 video)); -1 for an invalid ID. *seq gets Dseq. */
+ * 0, subcode 1-2, VAUX 3-5, then 9 x (audio, 15 video)); -1 for an invalid ID, including one whose
+ * ID1 reserved bits (low 3) are not all 1, so an all-zero block is never a header. *seq gets Dseq. */
 int pin_dvrec_dif_index(const uint8_t *id, unsigned *seq);
 
 #ifdef __cplusplus

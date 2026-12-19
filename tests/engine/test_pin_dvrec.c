@@ -561,6 +561,8 @@ static void test_misc(void)
             ok = 0;
     }
     CHECK(ok, "DIF index = wire position for all 150 blocks");
+    uint8_t zero[80] = { 0 };
+    CHECK(pin_dvrec_dif_index(zero, NULL) == -1, "an all-zero block is no DIF block (ID1 reserved bits 0)");
     pin_dvrec_free(r);
     printf("ok byte order check, records without a CIP, bad records, DIF block index\n");
 }

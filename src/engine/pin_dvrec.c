@@ -72,6 +72,12 @@ int pin_dvrec_dif_index(const uint8_t *id, unsigned *seq)
     unsigned sct = id[0] >> 5, dbn = id[2];
     if (seq)
         *seq = id[1] >> 4;
+    /* ID1's three reserved low bits are 1 in every DIF block (IEC 61834-2 figure 66). An all-zero
+     * block (a source file's zero-filled tail, a padded packet) would otherwise read as the header
+     * of sequence 0 and open a new 525/60 frame per block (hardware round 13: a 700's dvout sent the
+     * last frame of a file whose last 600 blocks were zero; the 500 made 600 phantom frames). */
+    if ((id[1] & 0x07u) != 0x07u)
+        return -1;
     switch (sct) {
     case 0: return dbn == 0 ? 0 : -1;                       /* header */
     case 1: return dbn < 2 ? (int)(1 + dbn) : -1;           /* subcode */
