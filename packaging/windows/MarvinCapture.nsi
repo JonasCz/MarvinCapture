@@ -3,7 +3,7 @@
 ;   VERSION       e.g. 0.1.0
 ;   VERSION_NUM   four-part, e.g. 0.1.0.0
 ;   ARCH          x64 or arm64 (the Windows the installer accepts)
-;   DIST          build\windows-<arch>\dist (GUI, CLI, dlls, firmware\)
+;   DIST          build\windows-<arch>\package (dist\ less the developer tools: GUI, CLI, dlls, firmware\)
 ;   ROOT          repository root
 ;   WDI_SIMPLE    path of libwdi's wdi-simple.exe (x64, with the x64 and ARM64 helpers) to
 ;                 install the WinUSB driver; the same file in the x64 and arm64 installers

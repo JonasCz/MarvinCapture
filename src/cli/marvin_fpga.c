@@ -742,6 +742,11 @@ static int dev_attach(devctx_t *d, unsigned design)
         uint8_t id[2] = { d->f.magic, d->f.design };
         if (d->f.magic && pin_image_running_check(1, 1, id, design, why, sizeof(why)) != PIN_RUNNING_OK)
             fprintf(stderr, "error: refused: %s (--design): load the right image first (load IMAGE.rbf)\n", why);
+        else if (st == PINNACLE_ERR_NOT_READY)
+            /* not the core's "needs a power cycle": these commands ask the vendor firmware's op 06, which
+             * our firmware answers 00 (seen on a 510 with dv running: fw-i2c-rd f0 read 4d 01) */
+            fprintf(stderr, "error: no image reported running (op 06). With our FX2 firmware this command does not "
+                    "apply: use the fw-* commands (fw-probe, fw-i2c-rd f0 N 00 --any-design, fw-stream)\n");
         else
             fprintf(stderr, "error: no own image running (load one first): %s\n", pinnacle_strerror(st));
         return -1;
