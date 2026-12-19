@@ -194,6 +194,26 @@ static void test_transactions(void)
     CHECK(((M.cam_pcr[1] >> 24) & 0x3f) == 1, "the camera's oPCR counts us");
     CHECK(p1394_disconnect(&l, CAMERA, &pcr) == 0 && ((M.cam_pcr[1] >> 24) & 0x3f) == 0, "disconnect");
 
+    /* after a bus reset (review S4): the source found by its GUID, a count the reset cleared
+     * re-established, a kept one left alone, a wrong GUID = gone, never a decrement from 0 */
+    {
+        uint32_t ghi = 0, glo = 0;
+        CHECK(p1394_node_guid(&l, CAMERA, &ghi, &glo) == 0 && ghi == 0x00008500u, "the source's GUID");
+        CHECK(p1394_connect(&l, CAMERA, &pcr) == 0, "connect again");
+        M.cam_pcr[1] &= ~(0x3fu << 24);                 /* the reset cleared the count */
+        uint16_t nd = CAMERA;
+        int kept = -1;
+        CHECK(p1394_restore_connection(&l, 1, ghi, glo, &nd, &pcr, &kept) == 0 && nd == CAMERA && kept == 0 &&
+                  ((M.cam_pcr[1] >> 24) & 0x3f) == 1,
+              "restore: count 0 -> 1");
+        CHECK(p1394_restore_connection(&l, 1, ghi, glo, &nd, &pcr, &kept) == 0 && kept == 1 &&
+                  ((M.cam_pcr[1] >> 24) & 0x3f) == 1,
+              "restore: a kept count is not counted twice");
+        CHECK(p1394_restore_connection(&l, 1, ghi, glo ^ 1u, &nd, &pcr, &kept) == -1, "restore: wrong GUID = gone");
+        CHECK(p1394_disconnect(&l, CAMERA, &pcr) == 0 && ((M.cam_pcr[1] >> 24) & 0x3f) == 0, "release");
+        CHECK(p1394_disconnect(&l, CAMERA, &pcr) != 0 && ((M.cam_pcr[1] >> 24) & 0x3f) == 0, "no decrement from 0");
+    }
+
     /* AV/C: the response is a block write to us acked pending: a write response is owed and goes
      * out on the AT response context */
     unsigned long rsp0 = M.at_packets[1];

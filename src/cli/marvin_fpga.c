@@ -5269,6 +5269,10 @@ static void dvc_print_opcr(const char *what, uint32_t v)
            v & 0x3ff);
 }
 
+/* the source's GUID, for finding it again after a bus reset (dvc_bus_reset) */
+static int g_dvc_have_guid;
+static uint32_t g_dvc_guid_hi, g_dvc_guid_lo;
+
 /* The source: --node, else the first other node with an oMPR; connected on its oPCR[0] (else the
  * oPCR read for its channel). *node = 0: none. */
 static void dvc_source(const opts_t *o, uint16_t *node, int *connected, uint32_t *opcr, int *have_opcr)
@@ -5277,6 +5281,7 @@ static void dvc_source(const opts_t *o, uint16_t *node, int *connected, uint32_t
     *node = 0;
     *connected = *have_opcr = 0;
     *opcr = 0;
+    g_dvc_have_guid = 0;
     if (o->node) {
         if (f1394_node(o->node, node) != 0) {
             printf("fw-dv-capture: --node %s: no such node\n", o->node);
@@ -5295,6 +5300,11 @@ static void dvc_source(const opts_t *o, uint16_t *node, int *connected, uint32_t
     p1394_read_identity(&F.l, *node, &vid, &mid, vn, sizeof vn, mn, sizeof mn);
     printf("fw-dv-capture: source node %u (%04x): vendor %06x '%s', model %06x '%s', oMPR %08x\n", *node & 0x3f, *node,
            vid, vn, mid, mn, ompr);
+    g_dvc_have_guid = p1394_node_guid(&F.l, *node, &g_dvc_guid_hi, &g_dvc_guid_lo) == 0;
+    if (g_dvc_have_guid)
+        printf("fw-dv-capture: source GUID %08x %08x\n", g_dvc_guid_hi, g_dvc_guid_lo);
+    else
+        printf("fw-dv-capture: the source's GUID cannot be read (after a bus reset its old node ID is used)\n");
     if (p1394_connect(&F.l, *node, opcr) == 0) {
         *connected = *have_opcr = 1;
         dvc_print_opcr("connected on oPCR[0], now", *opcr);
@@ -5319,22 +5329,37 @@ static void dvc_deck(uint16_t node, pin_deck_cmd_t cmd, const char *name)
     printf("\n");
 }
 
-/* a bus reset during the capture: the topology again, and our connection restored (IEC 61883-1:
- * within 1 s, a lock with the plug's own value) */
-static void dvc_bus_reset(uint16_t node, int connected)
+/* a bus reset during the capture: the topology again, and our connection re-established on the
+ * source found again by its GUID (p1394_restore_connection, as the app's pin_dvlink: IEC 61883-1,
+ * within 1 s). The source gone or the restore failed: *connected = 0, so the end never releases a
+ * plug we no longer own. *node follows the source (deck commands go there). */
+static void dvc_bus_reset(uint16_t *node, int *connected)
 {
     F.resets_seen = F.l.bus_resets;
     int tr = p1394_read_topology(&F.l);
     printf("fw-dv-capture: bus reset (%u so far): topology %s, %d node(s)\n", F.l.bus_resets, tr ? "FAILED" : "read",
            F.l.node_count);
-    if (!connected || !node)
+    if (!*connected || !*node)
         return;
-    uint32_t cur = 0, old = 0;
-    if (p1394_read_quadlet(&F.l, node, P1394_CSR_OPCR(0), &cur) != 0 ||
-        p1394_compare_swap(&F.l, node, P1394_CSR_OPCR(0), cur, cur, &old) != 0 || old != cur)
-        printf("fw-dv-capture: restoring the connection on %04x FAILED (node IDs may have changed)\n", node);
-    else
-        dvc_print_opcr("connection restored, oPCR[0]", cur);
+    uint16_t was = *node;
+    uint32_t cur = 0;
+    int kept = 0;
+    int r = p1394_restore_connection(&F.l, g_dvc_have_guid, g_dvc_guid_hi, g_dvc_guid_lo, node, &cur, &kept);
+    if (r == -1) {
+        printf("fw-dv-capture: the source (GUID %08x %08x) is no longer on the bus: no connection to restore\n",
+               g_dvc_guid_hi, g_dvc_guid_lo);
+        *connected = 0;
+        *node = 0;
+        return;
+    }
+    if (r != 0) {
+        printf("fw-dv-capture: re-establishing the connection on %04x FAILED\n", *node);
+        *connected = 0;
+        return;
+    }
+    if (*node != was)
+        printf("fw-dv-capture: the source moved from node %u to %u\n", was & 0x3f, *node & 0x3f);
+    dvc_print_opcr(kept ? "connection kept by the device, oPCR[0]" : "connection re-established, oPCR[0]", cur);
 }
 
 #define DVC_TRANSFERS     256u   /* x 512 bytes per endpoint */
@@ -5489,7 +5514,7 @@ static int fw_dv_capture(devctx_t *d, pinnacle_fx2fw_t *c, opts_t *o)
         if (F.l.n_owed)
             p1394_answer_owed(&F.l);
         if (F.l.bus_resets != F.resets_seen)
-            dvc_bus_reset(node, connected);
+            dvc_bus_reset(&node, &connected);
         if (F.t.layer_off) {
             printf("fw-dv-capture: the image's layer went off (41 = %02x): capture ended\n", F.t.status41);
             code = EXIT_DEVICE;

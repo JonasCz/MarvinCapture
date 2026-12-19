@@ -207,8 +207,11 @@ A review of the open path and the DV link before round 13. What changed, per fin
   `p1394_disconnect` never decrements a count of 0. From memory, the standards folder being empty: IEC 61883-1
   (connections restored by their owner within 1 s of a reset) and Linux `cmp_connection_update()` (re-runs the
   establish lock after a reset; its check refuses a plug that already counts a connection, which implies the
-  count is cleared by the reset). Not testable offline (needs a link): round 13 `unplugfw` and a bus reset by
-  plugging a second node mid-capture.
+  count is cleared by the reset). The logic is one core function, `p1394_restore_connection` (with
+  `p1394_node_guid`), used by `pin_dvlink` and by MarvinFpgaTool `fw-dv-capture` (`dvc_bus_reset`, which had
+  the same bug); unit-tested against the tunnel's OHCI model (count 0 -> 1, a kept count left alone, wrong
+  GUID = gone, no decrement from 0). On hardware: round 13 `unplugfw` and a bus reset by plugging a second
+  node mid-capture.
 - **S5, FCP write responses.** `dv_loop` serves the bus first (`pin_dvlink_service(0)`: queued event records,
   owed write responses) before taking IR records and before the watchdog's I2C reads. Timing log per answered
   FCP write: `p1394: FCP write response tl=.. to ....: event 0x.., N ms after the write arrived (max M)`

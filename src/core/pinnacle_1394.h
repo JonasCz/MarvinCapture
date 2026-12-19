@@ -280,6 +280,22 @@ int p1394_read_identity(pinnacle_1394_t *l, uint16_t node, uint32_t *vendor_id, 
 int p1394_connect(pinnacle_1394_t *l, uint16_t node, uint32_t *opcr);
 int p1394_disconnect(pinnacle_1394_t *l, uint16_t node, uint32_t *opcr);
 
+/* The node's EUI-64 from its bus info block (config ROM quadlets 3 and 4). 0 or -1. */
+int p1394_node_guid(pinnacle_1394_t *l, uint16_t node, uint32_t *hi, uint32_t *lo);
+
+/* Our point-to-point connection on a source's oPCR[0] after a bus reset (topology already read).
+ * Node IDs may change in a reset, so the source is found again by its GUID (have_guid; its old node
+ * *node first, then every other node); without a GUID the old node ID is taken as it is (a guess).
+ * IEC 61883-1: the owner re-establishes its connections within 1 s of a reset; a reset clears the
+ * plug's point-to-point count (from memory of the standard and of Linux cmp_connection_update(); the
+ * standards are not at hand), so a count of 0 is incremented again (p1394_connect), and a count the
+ * device kept is left alone (*kept = 1; guess), so the connection is never counted twice.
+ * 0: restored, *node = the source's node now, *opcr = its oPCR[0]; -1: the source is gone (no node
+ * with that GUID); -2: the plug could not be read or the lock failed. On -1 / -2 the caller no
+ * longer owns a connection there and must not release one (p1394_disconnect never decrements 0). */
+int p1394_restore_connection(pinnacle_1394_t *l, int have_guid, uint32_t guid_hi, uint32_t guid_lo,
+                             uint16_t *node, uint32_t *opcr, int *kept);
+
 /* Starts / stops isochronous receive of a channel on IR context 0 (the
  * data arrives on EP 0x88). */
 int p1394_ir_start(pinnacle_1394_t *l, unsigned channel);

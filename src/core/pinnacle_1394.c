@@ -1086,6 +1086,50 @@ int p1394_disconnect(pinnacle_1394_t *l, uint16_t node, uint32_t *opcr)
     return pcr_adjust(l, node, 0, -1, opcr);
 }
 
+int p1394_node_guid(pinnacle_1394_t *l, uint16_t node, uint32_t *hi, uint32_t *lo)
+{
+    return p1394_read_quadlet(l, node, P1394_CSR_CONFIG_ROM + 12u, hi) == 0 &&
+                   p1394_read_quadlet(l, node, P1394_CSR_CONFIG_ROM + 16u, lo) == 0
+               ? 0
+               : -1;
+}
+
+int p1394_restore_connection(pinnacle_1394_t *l, int have_guid, uint32_t guid_hi, uint32_t guid_lo,
+                             uint16_t *node, uint32_t *opcr, int *kept)
+{
+    uint16_t at = *node;
+    if (kept)
+        *kept = 0;
+    if (have_guid) {
+        uint32_t hi, lo;
+        int found = p1394_node_guid(l, at, &hi, &lo) == 0 && hi == guid_hi && lo == guid_lo;
+        for (int n = 0; !found && n < l->node_count && n < 63; n++) {
+            uint16_t id = (uint16_t)(0xffc0u | (unsigned)n);
+            if (id == l->local_node || id == *node)
+                continue;
+            if (p1394_node_guid(l, id, &hi, &lo) == 0 && hi == guid_hi && lo == guid_lo) {
+                at = id;
+                found = 1;
+            }
+        }
+        if (!found)
+            return -1;
+    }
+    *node = at;
+    uint32_t cur = 0;
+    if (p1394_read_quadlet(l, at, P1394_CSR_OPCR(0), &cur) != 0)
+        return -2;
+    if (((cur >> 24) & 0x3f) != 0) {
+        if (kept)
+            *kept = 1;
+    } else if (p1394_connect(l, at, &cur) != 0) {
+        return -2;
+    }
+    if (opcr)
+        *opcr = cur;
+    return 0;
+}
+
 /* --- helpers for the transports ------------------------------------------- */
 
 int p1394_tcode_is_response(unsigned tcode)

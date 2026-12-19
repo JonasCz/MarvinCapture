@@ -439,15 +439,6 @@ int pin_dvlink_up(pin_dvlink_t *lk, char *why, size_t cap)
     return 0;
 }
 
-/* A node's EUI-64 from its bus info block (IEEE 1212 / 1394: config ROM quadlets 3 and 4). */
-static int node_guid(pin_dvlink_t *lk, uint16_t node, uint32_t *hi, uint32_t *lo)
-{
-    return p1394_read_quadlet(lk->l, node, P1394_CSR_CONFIG_ROM + 12u, hi) == 0 &&
-                   p1394_read_quadlet(lk->l, node, P1394_CSR_CONFIG_ROM + 16u, lo) == 0
-               ? 0
-               : -1;
-}
-
 int pin_dvlink_find_source(pin_dvlink_t *lk)
 {
     pinnacle_device_t *dev = lk->cfg.dev;
@@ -466,7 +457,7 @@ int pin_dvlink_find_source(pin_dvlink_t *lk)
         dev->camera_node = node;
         p1394_read_identity(lk->l, node, &dev->camera_vendor_id, &dev->camera_model_id, dev->camera_vendor,
                             sizeof(dev->camera_vendor), dev->camera_model, sizeof(dev->camera_model));
-        lk->have_src_guid = node_guid(lk, node, &lk->src_guid_hi, &lk->src_guid_lo) == 0;
+        lk->have_src_guid = p1394_node_guid(lk->l, node, &lk->src_guid_hi, &lk->src_guid_lo) == 0;
         if (!lk->have_src_guid)
             pin_logf(PIN_LOG_WARN, "dvlink: the source's GUID could not be read (after a bus reset it is "
                      "looked for under its old node ID)\n");
@@ -565,40 +556,10 @@ unsigned pin_dvlink_take_iso(pin_dvlink_t *lk, pin_fpkt_record_fn fn, void (*usb
     return n;
 }
 
-/* The source after a bus reset: node IDs are reassigned by the self-ID phase, so it is looked for by
- * its GUID (its old node ID first, then every other node). 0 and *node, or -1 (gone). */
-static int refind_source(pin_dvlink_t *lk, uint16_t *node)
-{
-    if (!lk->have_src_guid) {
-        *node = lk->node;              /* no GUID was read: the old node ID (a guess that may be wrong) */
-        return 0;
-    }
-    uint32_t hi, lo;
-    if (node_guid(lk, lk->node, &hi, &lo) == 0 && hi == lk->src_guid_hi && lo == lk->src_guid_lo) {
-        *node = lk->node;
-        return 0;
-    }
-    for (int n = 0; n < lk->l->node_count && n < 63; n++) {
-        uint16_t id = (uint16_t)(0xffc0u | (unsigned)n);
-        if (id == lk->l->local_node || id == lk->node)
-            continue;
-        if (node_guid(lk, id, &hi, &lo) == 0 && hi == lk->src_guid_hi && lo == lk->src_guid_lo) {
-            *node = id;
-            return 0;
-        }
-    }
-    return -1;
-}
-
 /* A bus reset: the topology again, then our point-to-point connection re-established on the
- * source's oPCR[0] (IEC 61883-1: the owner restores its connections within 1 s of a reset; from
- * memory of the standard and of Linux firewire cmp_connection_update(), the standards folder is
- * not available: a bus reset clears the plug's point-to-point count, so a connection is restored by
- * the same lock that made it, an increment). The source is found again by its GUID, since node IDs
- * may change. When the count is not 0 after the reset (a device that kept it: guess), the plug is
- * left alone, so the connection is not counted twice. Release never decrements a count of 0
- * (p1394_disconnect refuses it) and never touches a plug we no longer own (connected = 0 when the
- * source is gone or the restore failed). */
+ * source, found again by its GUID (p1394_restore_connection: IEC 61883-1, within 1 s; a count the
+ * reset cleared is incremented again, a kept one left alone). A source that is gone, or a failed
+ * restore, clears connected, so the release never touches a plug we no longer own. */
 static void bus_reset(pin_dvlink_t *lk)
 {
     lk->resets_seen = lk->l->bus_resets;
@@ -606,16 +567,24 @@ static void bus_reset(pin_dvlink_t *lk)
         lk->cfg.dev->node_count = lk->l->node_count;
     if (!lk->connected)
         return;
-    uint16_t node = 0;
-    if (refind_source(lk, &node) != 0) {
+    uint16_t node = lk->node;
+    uint32_t cur = 0;
+    int kept = 0;
+    int r = p1394_restore_connection(lk->l, lk->have_src_guid, lk->src_guid_hi, lk->src_guid_lo, &node, &cur, &kept);
+    if (r != 0) {
         lk->restore_fails++;
         lk->connected = 0;
         if (lk->cfg.dev) {
             lk->cfg.dev->pcr_connected = 0;
-            lk->cfg.dev->camera_node = 0;
+            if (r == -1)
+                lk->cfg.dev->camera_node = 0;
         }
-        pin_logf(PIN_LOG_WARN, "dvlink: after a bus reset the source (GUID %08x %08x) is no longer on the bus\n",
-                 lk->src_guid_hi, lk->src_guid_lo);
+        if (r == -1)
+            pin_logf(PIN_LOG_WARN, "dvlink: after a bus reset the source (GUID %08x %08x) is no longer on the bus\n",
+                     lk->src_guid_hi, lk->src_guid_lo);
+        else
+            pin_logf(PIN_LOG_WARN, "dvlink: re-establishing the connection on the source's oPCR[0] after a bus "
+                     "reset failed\n");
         return;
     }
     if (node != lk->node)
@@ -624,27 +593,13 @@ static void bus_reset(pin_dvlink_t *lk)
     lk->node = node;
     if (lk->cfg.dev)
         lk->cfg.dev->camera_node = node;
-    uint32_t cur = 0;
-    int ok = p1394_read_quadlet(lk->l, node, P1394_CSR_OPCR(0), &cur) == 0;
-    unsigned p2p = (cur >> 24) & 0x3f;
-    if (ok && p2p == 0)
-        ok = p1394_connect(lk->l, node, &cur) == 0;
-    if (!ok) {
-        lk->restore_fails++;
-        lk->connected = 0;
-        if (lk->cfg.dev)
-            lk->cfg.dev->pcr_connected = 0;
-        pin_logf(PIN_LOG_WARN, "dvlink: re-establishing the connection on the source's oPCR[0] after a bus reset "
-                 "failed\n");
-        return;
-    }
     lk->restores++;
     unsigned ch = (cur >> 16) & 0x3f;
     if (lk->cfg.dev && lk->cfg.dev->iso_channel >= 0 && ch != (unsigned)lk->cfg.dev->iso_channel)
         pin_logf(PIN_LOG_WARN, "dvlink: after a bus reset the source's oPCR[0] names channel %u, IR listens on %d\n",
                  ch, lk->cfg.dev->iso_channel);
     pin_logf(PIN_LOG_INFO, "dvlink: connection re-established after a bus reset (oPCR[0] %08x%s)\n", cur,
-             p2p ? ", count kept by the device" : "");
+             kept ? ", count kept by the device" : "");
 }
 
 int pin_dvlink_service(pin_dvlink_t *lk, unsigned ms)
