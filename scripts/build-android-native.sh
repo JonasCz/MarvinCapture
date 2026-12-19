@@ -33,7 +33,8 @@
 #        libmarvin-core.so    the core, FFmpeg and libusb linked in
 #        libmarvin-jni.so     the app's JNI layer (needs libmarvin-core.so)
 #        MarvinCaptureCLI     the command line, for Termux (finds the .so next to it)
-#        firmware/            FPGA bitstreams (the app copies them out of its assets)
+#        firmware/            our FPGA images, the built ones of scripts/app-images.sh (the
+#                             Gradle build puts them in the app's assets; the app copies them out)
 #
 #   and checks that the libraries need no libusb / FFmpeg shared library, have no text
 #   relocations and that their LOAD segments are 16 KB aligned (Android 15+ devices with
@@ -243,12 +244,12 @@ for abi in "${ABIS[@]}"; do
     # 5. dist
     step "Assembling build/android-${abi}/dist"
     rm -rf "${DIST}"
-    mkdir -p "${DIST}/firmware"
+    mkdir -p "${DIST}"
     cp -f "${CORE}/libmarvin-core.so" "${CORE}/MarvinCaptureCLI" "${JNI}/libmarvin-jni.so" "${DIST}/"
     "${STRIP}" --strip-unneeded "${DIST}/libmarvin-core.so" "${DIST}/libmarvin-jni.so"
     "${STRIP}" "${DIST}/MarvinCaptureCLI"
-    cp -f "${ROOT}/firmware/fpga-ohci.bin" "${ROOT}/firmware/fpga-capture.bin" \
-          "${ROOT}/firmware/fx2-marvin.bin" "${ROOT}/firmware/README.md" "${DIST}/firmware/"
+    # a warning for each image that is not built (the .rbf files are not in git), never an error
+    "${ROOT}/scripts/app-images.sh" --copy-to "${DIST}/firmware" >/dev/null
 
     # checks
     for SO in "${DIST}/libmarvin-core.so" "${DIST}/libmarvin-jni.so"; do

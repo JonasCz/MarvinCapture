@@ -889,7 +889,10 @@ static void test_cfg_guard(void)
     const uint8_t w81[] = { 0x81, 0x02, 0x00, 0x00, 0x01 };
     const uint8_t wee[] = { 0x01, 0xa2, 0x03, 0x00, 0x00, 0x55 };
     const uint8_t wa0[] = { 0x01, 0xa0, 0x02, 0x00, 0x00 };
-    const uint8_t rd_ok[] = { 0x02, 0xa2, 0x20, 0x02, 0x1f, 0xe8 };
+    /* the EEPROM block: at most one address byte in a read's write phase (review 2026-12-18): the
+     * Deluxe's 1-byte-address ID EEPROM read is allowed, the 500/700's 2-byte random read is not */
+    const uint8_t rd_ok[] = { 0x02, 0xa0, 0x08, 0x01, 0x74 };
+    const uint8_t rd_2addr[] = { 0x02, 0xa2, 0x20, 0x02, 0x1f, 0xe8 };
     const uint8_t rd_bad[] = { 0x02, 0xa2, 0x20, 0x03, 0x1f, 0xe8, 0x00 };
     const uint8_t fpga_w[] = { 0x01, 0xf0, 0x02, 0x04, 0x01 };
     const uint8_t saa_w[] = { 0x01, 0x4a, 0x02, 0x08, 0x88 };
@@ -897,7 +900,8 @@ static void test_cfg_guard(void)
     CHECK(pinnacle_cfg_request_forbidden(w81, sizeof(w81)), "guard: 81");
     CHECK(pinnacle_cfg_request_forbidden(wee, sizeof(wee)), "guard: 01 a2");
     CHECK(pinnacle_cfg_request_forbidden(wa0, sizeof(wa0)), "guard: 01 a0");
-    CHECK(!pinnacle_cfg_request_forbidden(rd_ok, sizeof(rd_ok)), "guard: random read allowed");
+    CHECK(!pinnacle_cfg_request_forbidden(rd_ok, sizeof(rd_ok)), "guard: one-address-byte read allowed");
+    CHECK(pinnacle_cfg_request_forbidden(rd_2addr, sizeof(rd_2addr)), "guard: two-address-byte read refused");
     CHECK(pinnacle_cfg_request_forbidden(rd_bad, sizeof(rd_bad)), "guard: read with a data byte");
     CHECK(!pinnacle_cfg_request_forbidden(fpga_w, sizeof(fpga_w)), "guard: FPGA write allowed");
     CHECK(!pinnacle_cfg_request_forbidden(saa_w, sizeof(saa_w)), "guard: SAA7113 write allowed");

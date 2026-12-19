@@ -23,9 +23,9 @@
  *   - with the file output (--dry-run), on a SIMULATED clock that advances one frame period per
  *     period produced (fast, deterministic: the deck's delays still behave as if the time had
  *     passed) or on the wall clock (--realtime),
- *   - on the device (pout_hw_session.c): the wall clock, the 1394 IT queue as the pacemaker, and
- *     hooks that pump the link (AV/C, plug locks), start and stop the stream and watch for bus
- *     resets.
+ *   - on the device (to be written for the dvout image, phase 3): the wall clock, the 1394 IT
+ *     queue as the pacemaker, and hooks that pump the link (AV/C, plug locks), start and stop the
+ *     stream and watch for bus resets.
  *
  * Output while the deck is not playing: PLAY sends the tape's frames, PAUSE repeats the paused
  * frame (DV; HDV sends empty packets, nothing repeats in a transport stream), STOP and winding

@@ -18,8 +18,8 @@
 
 /*
  * IEC 61883 transmit packetizer: what a DV or HDV camcorder puts on the bus, one isochronous
- * packet per 1394 bus cycle (8000 a second). The receiving side of the same format is
- * src/core/dv_reassembler.c, and the loopback test checks this file against it.
+ * packet per 1394 bus cycle (8000 a second). The file output (pout_out_file.c) takes the packets
+ * apart again, and the loopback test checks this file against it.
  *
  * A caller hands in one "frame period" at a time: pout_cip_frame() produces exactly that
  * period's cycles (320 at 25 fps; 266 or 267 at 29.97 fps, from an exact rational

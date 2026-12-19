@@ -21,8 +21,6 @@
  * AT packets and the link bring-up reach the FW3226, and how what it writes into "host memory"
  * (AR packets, AT xferStatus, self-IDs) comes back. docs/handoff/host-1394-transport.md.
  *
- *   vendor  (p1394_transport_vendor.c)  the vendor FPGA image: messages on EP 0x02 / EP 0x84,
- *                                       exactly the behaviour before the split. p1394_init()'s default.
  *   tunnel  (p1394_transport_tunnel.h)  our own dv image: register cycles through the PCI tunnel,
  *                                       host memory = the image's PCI target, DMA writes as event
  *                                       records of stream type 2.
@@ -163,8 +161,8 @@ typedef struct p1394_transport_ops {
     int (*self_ids)(pinnacle_1394_t *l, const uint32_t **q, unsigned *n);
 } p1394_transport_ops_t;
 
-/* The vendor transport (p1394_init() selects it). */
-extern const p1394_transport_ops_t p1394_vendor_ops;
+/* No transport: every operation fails (p1394_init() selects it until p1394_set_transport()). */
+extern const p1394_transport_ops_t p1394_none_ops;
 
 /* Selects a transport; ctx is the transport's own state (l->tp_ctx). Call after p1394_init(). */
 void p1394_set_transport(pinnacle_1394_t *l, const p1394_transport_ops_t *ops, void *ctx);

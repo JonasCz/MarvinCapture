@@ -47,9 +47,12 @@
 #include "../core/pin_str.h"
 #include "../core/pin_log.h"
 #include "../core/pin_fs.h"
-#include "../core/pinnacle_rawcap.h"
 #include "pin_swdec.h"
-#include "pin_rawsrc.h"
+#include "pin_fpkt.h"
+#include "pin_dvsynth.h"
+#include "pin_dvcap.h"
+#include "../core/pinnacle_mode.h"
+#include "../core/p1394_transport.h"
 
 /* a software decoder option as the user set it (session locked) */
 #define SW_OPT(s, c) ((s)->sw_opts[(c) - PIN_CTL_DECODER])
@@ -84,6 +87,31 @@
 /* ========================================================================
  * time / small helpers
  * ==================================================================== */
+
+/* The analog source (pin_asrc.h): registered once for the process, taken by each session at open.
+ * NULL: no analog input in this build. */
+static const pin_asrc_ops_t *volatile g_asrc;
+
+void pin_session_set_analog_source(const pin_asrc_ops_t *ops)
+{
+    g_asrc = ops;
+}
+
+int pin_session_analog_available(void)
+{
+    return g_asrc != NULL;
+}
+
+const char *pin_session_analog_unavailable_text(void)
+{
+    return "Analog capture is not available in this version: it comes back with our own analog FPGA "
+           "images (the vendor's analog capture was removed)";
+}
+
+/* An analog source op on the open source; PINNACLE_ERR_NOT_READY when there is none. */
+#define ASRC(s, op, ...)                                                                            \
+    ((s)->asrc && (s)->asrc->op && (s)->asrc_ctx ? (s)->asrc->op((s)->asrc_ctx, __VA_ARGS__)         \
+                                                 : PINNACLE_ERR_NOT_READY)
 
 double pin_session_now(void)
 {
@@ -451,44 +479,11 @@ static int lib_dir(char *out, size_t cap)
 #endif
 }
 
-/* Size of a file, or -1 if it cannot be opened. */
-static long long file_size(const char *path)
-{
-    FILE *f = pin_fs_fopen(path, "rb");
-    if (!f)
-        return -1;
-    long long n = -1;
-    if (fseek(f, 0, SEEK_END) == 0)
-        n = ftell(f);
-    fclose(f);
-    return n;
-}
-
 #if defined(_WIN32)
 #define DIR_SEP "\\"
 #else
 #define DIR_SEP "/"
 #endif
-
-/* Every bitstream (fpga-ohci.bin, fpga-capture.bin) is exactly this long. */
-#define PIN_BITSTREAM_BYTES 78422
-
-static pin_status_t firmware_path_named(const char *name, char *out, size_t out_size, char *why,
-                                       size_t why_size);
-
-pin_status_t pin_session_firmware_path(const pinnacle_model_t *model, pin_kind_t for_kind,
-                                       char *out, size_t out_size, char *why, size_t why_size)
-{
-    const char *name = NULL;
-    if (model)
-        name = for_kind == PIN_KIND_ANALOG ? model->analog_bitstream : model->dv_bitstream;
-    if (!name) {
-        if (why && why_size)
-            snprintf(why, why_size, "no FPGA bitstream known for this device model");
-        return PIN_ERR_FIRMWARE;
-    }
-    return firmware_path_named(name, out, out_size, why, why_size);
-}
 
 const struct pin_swdec *pin_session_swdec(char *why, size_t why_cap)
 {
@@ -496,20 +491,18 @@ const struct pin_swdec *pin_session_swdec(char *why, size_t why_cap)
     return pin_swdec_load(lib_dir(dir, sizeof(dir)) == 0 ? dir : NULL, why, why_cap);
 }
 
-static pin_status_t firmware_path_named(const char *name, char *out, size_t out_size, char *why,
-                                       size_t why_size)
+/* Where our FPGA images are looked for, in order: the pin_set_firmware_dir() dir, the settings key
+ * Paths/firmware_dir, firmware/ next to the core library, firmware/ next to the executable (each
+ * image by its manifest file name, e.g. dv.rbf; pinnacle_mode_find_file), then in a development build
+ * the source tree at the manifest path (PIN_SOURCE_DIR). Returns the number of directories. */
+#define PIN_IMAGE_DIRS 4
+static unsigned image_dirs(char dirs[PIN_IMAGE_DIRS][PIN_PATH_MAX])
 {
-    enum { MAX_DIRS = 4 };
-    char dirs[MAX_DIRS][PIN_PATH_MAX];
-    int ndirs = 0;
-
-    /* 1. pin_set_firmware_dir() */
+    unsigned ndirs = 0;
     pthread_mutex_lock(&g_fw_mtx);
     if (g_firmware_dir[0])
         snprintf(dirs[ndirs++], PIN_PATH_MAX, "%s", g_firmware_dir);
     pthread_mutex_unlock(&g_fw_mtx);
-
-    /* 2. settings key "firmware_dir" (section "Paths") */
     {
         char settings_path[PIN_PATH_MAX];
         pin_settings_t st;
@@ -522,64 +515,92 @@ static pin_status_t firmware_path_named(const char *name, char *out, size_t out_
         }
         pin_settings_free(&st);
     }
-
-    /* 3. firmware/ next to the core library, 4. firmware/ next to the exe */
     char base[PIN_PATH_MAX];
     if (lib_dir(base, sizeof(base)) == 0) {
         int fn = snprintf(dirs[ndirs], PIN_PATH_MAX, "%s" DIR_SEP "firmware", base);
-        if (fn > 0 && fn < PIN_PATH_MAX)   /* a path that does not fit is no directory to look in */
+        if (fn > 0 && fn < PIN_PATH_MAX)
             ndirs++;
     }
     if (pin_exe_dir(base, sizeof(base)) == 0) {
         char d[PIN_PATH_MAX];
         int dn = snprintf(d, sizeof(d), "%s" DIR_SEP "firmware", base);
-        int dup = dn <= 0 || dn >= (int)sizeof(d);   /* too long: skip it, like a duplicate */
-        for (int i = 0; i < ndirs; i++)
+        int dup = dn <= 0 || dn >= (int)sizeof(d);
+        for (unsigned i = 0; i < ndirs; i++)
             dup |= strcmp(dirs[i], d) == 0;
         if (!dup)
             snprintf(dirs[ndirs++], PIN_PATH_MAX, "%s", d);
     }
-    if (ndirs == 0)
-        snprintf(dirs[ndirs++], PIN_PATH_MAX, "firmware");
+    return ndirs;
+}
 
-    /* First candidate of the right size wins; a present but wrong-sized
-     * file is reported as such rather than as "not found". */
-    int bad = -1;
-    long long bad_size = 0;
-    for (int i = 0; i < ndirs; i++) {
-        char path[PIN_PATH_MAX];
-        if (snprintf(path, sizeof(path), "%s" DIR_SEP "%s", dirs[i], name) >= (int)sizeof(path))
-            continue;
-        long long n = file_size(path);
-        if (n == PIN_BITSTREAM_BYTES) {
-            snprintf(out, out_size, "%s", path);
-            return PIN_OK;
-        }
-        if (n >= 0 && bad < 0) {
-            bad = i;
-            bad_size = n;
-        }
+static const char *image_source_dir(void)
+{
+#ifdef PIN_SOURCE_DIR
+    return PIN_SOURCE_DIR;
+#else
+    return NULL;
+#endif
+}
+
+pin_status_t pin_session_image_path(const pinnacle_model_t *model, pinnacle_mode_t mode, char *out, size_t out_size,
+                                    char *why, size_t why_size)
+{
+    char reason[PIN_TEXT_MAX];
+    const pin_image_entry_t *e = pinnacle_mode_image(model, mode, reason, sizeof(reason));
+    if (!e) {
+        if (why && why_size)
+            snprintf(why, why_size, "%s", reason);
+        return PIN_ERR_FIRMWARE;
     }
-
-    snprintf(out, out_size, "%s" DIR_SEP "%s", dirs[bad >= 0 ? bad : 0], name);
+    char dirs[PIN_IMAGE_DIRS][PIN_PATH_MAX];
+    const char *dp[PIN_IMAGE_DIRS];
+    unsigned n = image_dirs(dirs);
+    for (unsigned i = 0; i < n; i++)
+        dp[i] = dirs[i];
+    if (pinnacle_mode_find_file(e, dp, n, image_source_dir(), out, out_size) == 0)
+        return PIN_OK;
     if (why && why_size) {
-        if (bad >= 0) {
-            snprintf(why, why_size,
-                     "FPGA bitstream %s is %lld bytes, expected %d (wrong or truncated file)",
-                     out, bad_size, PIN_BITSTREAM_BYTES);
-        } else {
-            int len = snprintf(why, why_size, "FPGA bitstream %s not found. Looked in:", name);
-            for (int i = 0; i < ndirs && len > 0 && (size_t)len < why_size; i++)
-                len += snprintf(why + len, why_size - (size_t)len, "%s %s", i ? ";" : "", dirs[i]);
-        }
+        int len = snprintf(why, why_size, "FPGA image %s not found. Looked in:", e->name);
+        for (unsigned i = 0; i < n && len > 0 && (size_t)len < why_size; i++)
+            len += snprintf(why + len, why_size - (size_t)len, "%s %s", i ? ";" : "", dirs[i]);
     }
     return PIN_ERR_FIRMWARE;
 }
 
-/* Error for a failed pinnacle_init_hardware() / pinnacle_analog_open()
- * after the bitstream file itself was found and validated. Worker thread,
- * without the lock (worker_error()). */
-static void set_init_error(pin_session_t *s, pinnacle_status_t pst, const char *fw)
+/* The session's unit: our firmware on it (once per session; a unit our firmware already runs on
+ * answers at once). Worker thread, without the lock. */
+static pinnacle_status_t session_bringup_open(pin_session_t *s)
+{
+    if (s->bu_open)
+        return PINNACLE_OK;
+    pinnacle_bringup_init(&s->bu, &s->dev, s->lock);
+    pinnacle_status_t st = pinnacle_bringup_open(&s->bu);
+    if (st == PINNACLE_OK) {
+        s->bu_open = 1;
+        pinnacle_lock_update(s->lock, PINNACLE_LOCK_PREPARING, s->dev.guid_hi, s->dev.guid_lo);
+    }
+    return st;
+}
+
+/* The mode's image (pinnacle_bringup_load), unless it runs already. Worker thread. */
+static pinnacle_status_t session_load_mode(pin_session_t *s, pinnacle_mode_t mode)
+{
+    pinnacle_status_t st = session_bringup_open(s);
+    if (st != PINNACLE_OK)
+        return st;
+    if (s->bu.mode == mode)
+        return PINNACLE_OK;
+    char dirs[PIN_IMAGE_DIRS][PIN_PATH_MAX];
+    const char *dp[PIN_IMAGE_DIRS];
+    unsigned n = image_dirs(dirs);
+    for (unsigned i = 0; i < n; i++)
+        dp[i] = dirs[i];
+    return pinnacle_bringup_load(&s->bu, mode, dp, n, image_source_dir());
+}
+
+/* Error for a failed bring-up (our firmware, the mode's image: pinnacle_bringup.h; its message in
+ * s->bu.msg). Worker thread, without the lock (worker_error()). */
+static void set_init_error(pin_session_t *s, pinnacle_status_t pst)
 {
     char msg[PIN_TEXT_MAX];
     if (pst == PINNACLE_ERR_CANCELLED) {
@@ -590,18 +611,15 @@ static void set_init_error(pin_session_t *s, pinnacle_status_t pst, const char *
     /* the unit did not come up: the next session on it waits a little first (back-off); an
      * unplugged unit or one in use elsewhere fails before this and is not held back */
     pin_handover_failed(s->device_id, pin_session_now());
-    if (pst == PINNACLE_ERR_BITSTREAM_READ)
-        snprintf(msg, sizeof(msg), "Cannot read FPGA bitstream %s", fw);
-    else if (pst == PINNACLE_ERR_NOT_READY)
-        snprintf(msg, sizeof(msg), "The device did not accept the FPGA bitstream %s: %s", fw,
-                 pinnacle_strerror(pst));
-    else if (pst == PINNACLE_ERR_FD_REENUMERATE)
+    if (pst == PINNACLE_ERR_FD_REENUMERATE)
         snprintf(msg, sizeof(msg), "%s: %s", s->dev.model ? s->dev.model->name : "This model",
                  pinnacle_strerror(pst));
+    else if (s->bu.msg[0])
+        snprintf(msg, sizeof(msg), "Device initialisation failed: %s", s->bu.msg);
     else
         snprintf(msg, sizeof(msg), "Device initialisation failed: %s", pinnacle_strerror(pst));
     /* FD_REENUMERATE: not a USB fault; the model cannot be driven from "fd:N" (yet) */
-    worker_error(s, pst == PINNACLE_ERR_BITSTREAM_READ || pst == PINNACLE_ERR_NOT_READY ? PIN_ERR_FIRMWARE
+    worker_error(s, pst == PINNACLE_ERR_BITSTREAM_READ || pst == PINNACLE_ERR_NO_FX2_FIRMWARE ? PIN_ERR_FIRMWARE
                  : pst == PINNACLE_ERR_FD_REENUMERATE ? PIN_ERR_ARG : PIN_ERR_USB, msg);
 }
 
@@ -1162,7 +1180,7 @@ static int hdv_picture_pid(const uint8_t *d, size_t len)
 }
 
 /* A unit that count_frame() counted when it arrived: a DV frame of 10 or 12 whole sequences (the
- * only ones a sink writes, see dv_reassembler.h) or an HDV picture. Decided by the bytes, as the
+ * only ones a sink writes, see pin_dvunits.h) or an HDV picture. Decided by the bytes, as the
  * file gets them: PAT / PMT units travel with the index of the picture after them. */
 static int unit_is_frame(const uint8_t *data, size_t len)
 {
@@ -1934,10 +1952,10 @@ static void open_sink_for_scene(pin_session_t *s)
                  s->detected_std != PIN_STD_NTSC_J;
     /* Analog: "PAL" here means 625/50, which PAL-M and PAL-60 are not. */
     if (kind == PIN_KIND_ANALOG)
-        is_pal = !pinnacle_std_is_60hz(s->analog.cfg.standard);
+        is_pal = !pinnacle_std_is_60hz(s->analog_cfg.standard);
     if (kind == PIN_KIND_ANALOG) {
-        params.width = (int)s->analog.width;
-        params.height = (int)s->analog.height;
+        params.width = (int)s->analog_width;
+        params.height = (int)s->analog_height;
         params.fps_num = is_pal ? 25 : 30000;
         params.fps_den = is_pal ? 1 : 1001;
         params.interlaced = 1;
@@ -2113,7 +2131,7 @@ static void pin_session_feed_monitor_audio(void *user, const int16_t *pcm, unsig
 }
 
 /* ========================================================================
- * DV/HDV: EP 0x88 -> dv_reassembler; on_unit -> preview / subcode / scene
+ * DV/HDV: the dv image's records -> pin_dvunits; on_unit -> preview / subcode / scene
  * ==================================================================== */
 
 typedef struct {
@@ -2134,7 +2152,7 @@ typedef struct {
     hdv_err_state_t hdv_err;       /* continuity / reference tracking for the error stats */
     unsigned units_out;            /* frames / pictures handed to dv_on_unit() (replay pacing) */
     pin_kind_t unit_kind;          /* the kind of the last unit (DV <-> HDV resets the above) */
-    dv_reassembler_t *reasm;       /* the live stream's reassembler (NULL for a replay) */
+    pin_dvunits_t *units;          /* the stream's unit assembler (NULL for a frame / TS file replay) */
 } dv_ctx_t;
 
 /* A pass or capture that ends on its own: the frame (or HDV picture) the reassembler still
@@ -2144,8 +2162,8 @@ typedef struct {
  * Without the session lock: the reassembler's callbacks take it. */
 static void dv_reasm_restart(dv_ctx_t *ctx)
 {
-    if (ctx->reasm)
-        dv_reassembler_restart(ctx->reasm);
+    if (ctx->units)
+        pin_dvunits_restart(ctx->units);
     /* black+silent frames still held are no part of the file that ends (dv_blank.h) */
     dv_blank_gate_reset(&ctx->s->blank_gate);
 }
@@ -2155,8 +2173,8 @@ static void dv_reasm_restart(dv_ctx_t *ctx)
  * callback, so it is safe under the lock. */
 static void dv_reasm_discard(dv_ctx_t *ctx)
 {
-    if (ctx->reasm)
-        dv_reassembler_discard(ctx->reasm);
+    if (ctx->units)
+        pin_dvunits_discard(ctx->units);
     dv_blank_gate_reset(&ctx->s->blank_gate);
 }
 
@@ -2417,7 +2435,7 @@ static void capture_unit(pin_session_t *s, const uint8_t *data, size_t len, pin_
     pin_holdback_release_before(&s->hold, keep_from);
 }
 
-/* Data lost in transit (dv_output_t.on_loss): the blocks, and the whole frames that never
+/* Data lost in transit (pin_dvunits_out_t.on_loss): the blocks, and the whole frames that never
  * reached dv_on_unit(), which are dropped ones. A DV frame that lost only some of its blocks comes
  * out zero-padded and dv_error.c counts it as a frame with error. An HDV picture has no such
  * padding: the next picture to arrive is the one the hole fell into (the reassembler reports the
@@ -2646,13 +2664,13 @@ static void log_drop(pin_session_t *s, pin_drop_cause_t cause, uint64_t n, const
              pin_drop_hint(cause, s->dv_prev_tape_err), retry);
 }
 
-static void dv_unit_arrived(dv_format_t fmt, const uint8_t *data, size_t len, void *user)
+static void dv_unit_arrived(pin_dvunits_fmt_t fmt, const uint8_t *data, size_t len, void *user)
 {
     dv_ctx_t *ctx = user;
     pin_session_t *s = ctx->s;
 
     pin_session_lock(s);
-    pin_kind_t kind = fmt == DV_FORMAT_HDV ? PIN_KIND_HDV : PIN_KIND_DV;
+    pin_kind_t kind = fmt == PIN_DVUNITS_FMT_HDV ? PIN_KIND_HDV : PIN_KIND_DV;
     int kind_newly_known = !s->stream_kind_known;
     int signal_back = !s->signal;
     s->stream_kind_known = 1;
@@ -2963,18 +2981,18 @@ static void dv_unit_arrived(dv_format_t fmt, const uint8_t *data, size_t len, vo
 /* A held black+silent DV frame goes on after all (dv_blank.h): as it would have at once. */
 static void dv_blank_pass(void *user, const uint8_t *data, size_t len)
 {
-    dv_unit_arrived(DV_FORMAT_DV, data, len, user);
+    dv_unit_arrived(PIN_DVUNITS_FMT_DV, data, len, user);
 }
 
-/* dv_output_t.on_unit: every frame / picture. A DV frame with a black picture and no sound is
+/* pin_dvunits_out_t.on_unit: every frame / picture. A DV frame with a black picture and no sound is
  * "no signal" (dv_blank.h): once a short run of them confirms it, they are dropped as if nothing
  * arrived, so the file, preview, timecode, no-signal stop and retry engine all see no signal. */
-static void dv_on_unit_blank_gate(dv_format_t fmt, const uint8_t *data, size_t len, void *user)
+static void dv_on_unit_blank_gate(pin_dvunits_fmt_t fmt, const uint8_t *data, size_t len, void *user)
 {
     dv_ctx_t *ctx = user;
     pin_session_t *s = ctx->s;
     ctx->units_out++;
-    if (fmt != DV_FORMAT_DV) {
+    if (fmt != PIN_DVUNITS_FMT_DV) {
         dv_blank_gate_flush(&s->blank_gate, dv_blank_pass, ctx);
         if (s->blank_gate.blank) {
             dv_blank_gate_reset(&s->blank_gate);
@@ -3014,8 +3032,8 @@ static void dv_on_unit_blank_gate(dv_format_t fmt, const uint8_t *data, size_t l
 }
 #endif
 
-/* dv_output_t.on_unit: every frame / picture. */
-static void dv_on_unit(dv_format_t fmt, const uint8_t *data, size_t len, void *user)
+/* pin_dvunits_out_t.on_unit: every frame / picture. */
+static void dv_on_unit(pin_dvunits_fmt_t fmt, const uint8_t *data, size_t len, void *user)
 {
     dv_ctx_t *ctx = user;
     ctx->units_out++;
@@ -3809,7 +3827,7 @@ static int handle_inline_commands(pin_session_t *s, uint16_t camera_node)
         return 0;
     }
     if (kind == PIN_CMD_CAPTURE_START && s->input != PIN_INPUT_DV &&
-        (SW_OPT(s, PIN_CTL_DECODER) != 0) != (s->sw_running != 0)) {
+        s->decoder_restart) {
         /* the other decoder was chosen and comes up first (the tick switches while READY): the
          * capture starts on it */
         pthread_mutex_unlock(&s->mtx);
@@ -4390,12 +4408,43 @@ static void dv_tick(void *user)
 
 static int replay_run(pin_session_t *s); /* forward decl, see below */
 
-/* dv_reassembler_feed() returns 0/-1 (0 = keep going); pinnacle_data_cb's
- * convention is "0 = keep reading, non-zero = stop" -- the same polarity,
- * so a plain same-signature passthrough works with no cast. */
-static int dv_reassembler_feed_cb_shim(const uint8_t *data, size_t len, void *user)
+static void dv_units_usb_loss(void *user)
 {
-    return dv_reassembler_feed((dv_reassembler_t *)user, data, len);
+    pin_dvunits_usb_loss(user);
+}
+
+/* The DV link's records into the unit assembler (worker thread, without the lock: the units'
+ * callbacks take it). */
+static void dv_units_record(void *user, unsigned stream, unsigned rtype, const uint8_t *p, unsigned len)
+{
+    pin_dvunits_record(user, stream, rtype, p, len);
+}
+
+#define DV_SERVICE_MS 10u     /* one turn of the DV loop: pump, records, tick */
+
+/* One pass of the DV loop on a running link: records -> units, the bus served, the watchdog, the
+ * session's tick (dv_tick: commands, deck, bus watch, stop rules). Returns 0 when loop_stop asked
+ * it to end, -1 when the link is gone. */
+static int dv_loop(pin_session_t *s, dv_ctx_t *ctx)
+{
+    while (!s->loop_stop) {
+        unsigned n = pin_dvlink_take_iso(s->dvlink, dv_units_record, dv_units_usb_loss, ctx->units, 2000);
+        if (n) {
+            pin_session_lock(s);
+            s->last_data_s = pin_session_now();
+            pin_session_unlock(s);
+        }
+        int sv = pin_dvlink_service(s->dvlink, n ? 0 : DV_SERVICE_MS);
+        if (sv < 0)
+            return -1;
+        int wd = pin_dvlink_watchdog(s->dvlink);
+        if (wd > 0)
+            pin_dvunits_ir_restart(ctx->units);  /* the open frame never merged across the gap */
+        else if (wd < 0)
+            return -1;
+        dv_tick(ctx);
+    }
+    return 0;
 }
 
 static void do_run_dv(pin_session_t *s)
@@ -4405,17 +4454,15 @@ static void do_run_dv(pin_session_t *s)
         return;
     }
 
-    s->analog_valid = 0; /* the OHCI design replaces Capture */
-    char fw[PIN_PATH_MAX], why[PIN_TEXT_MAX];
-    if (pin_session_firmware_path(s->dev.model, PIN_KIND_DV, fw, sizeof(fw), why, sizeof(why)) != PIN_OK) {
-        worker_error(s, PIN_ERR_FIRMWARE, why);
-        return;
+    if (s->asrc_ctx) {
+        /* analog -> DV: the analog source goes first (the image changes) */
+        s->asrc->close(s->asrc_ctx);
+        s->asrc_ctx = NULL;
     }
-
-    pin_logf(PIN_LOG_DEBUG, "session: DV/HDV bring-up, FPGA bitstream %s\n", fw);
-    pinnacle_status_t pst = pinnacle_init_hardware(&s->dev, fw);
+    s->analog_valid = 0;
+    pinnacle_status_t pst = session_load_mode(s, PINNACLE_MODE_DV);
     if (pst != PINNACLE_OK) {
-        set_init_error(s, pst, fw);
+        set_init_error(s, pst);
         return;
     }
     pinnacle_lock_update(s->lock, PINNACLE_LOCK_READY, s->dev.guid_hi, s->dev.guid_lo);
@@ -4427,21 +4474,42 @@ static void do_run_dv(pin_session_t *s)
     if (abandoned)
         return;
 
-    /* The reassembler is ~250 KB: on the heap, not on this worker thread's stack (512 KB on
-     * macOS), where it and dv_on_unit()'s own buffers further down the call chain overflowed it. */
-    dv_reassembler_t *reasm = malloc(sizeof(*reasm));
-    if (!reasm) {
+    if (!s->dvlink) {
+        pin_dvlink_cfg_t lc;
+        memset(&lc, 0, sizeof(lc));
+        lc.dev = &s->dev;
+        lc.bu = &s->bu;
+        lc.link = &s->link;
+        s->dvlink = pin_dvlink_new(&lc);
+    }
+    dv_ctx_t ctx = { .s = s };
+    pin_dvunits_out_t out = { .write = dv_write_cb, .on_unit = dv_on_unit, .on_loss = dv_on_loss, .user = &ctx };
+    pin_dvunits_t *units = s->dvlink ? pin_dvunits_new(&out) : NULL;
+    if (!s->dvlink || !units) {
+        pin_dvunits_free(units);
         worker_error(s, PIN_ERR_NOMEM, "not enough memory for the DV/HDV stream");
         return;
     }
+    ctx.units = units;
 
-    /* One pass per look at the 1394 bus. A change of topology (camera
-     * switched on or off, cable moved) sends us round again: the link is
-     * re-initialised, the camera looked for and connected afresh. */
+    /* One pass per look at the 1394 bus. A change of topology (camera switched on or off, cable
+     * moved) sends us round again: IR stopped, the camera looked for and connected afresh. */
     for (int first = 1;; first = 0) {
-        pst = pinnacle_stream_start(&s->dev);
-        if (pst != PINNACLE_OK) {
-            worker_error(s, PIN_ERR_USB, s->dev.fail_detail[0] ? s->dev.fail_detail : NULL);
+        char why[PIN_TEXT_MAX] = "";
+        if (pin_dvlink_up(s->dvlink, why, sizeof(why)) != 0) {
+            if (!pinnacle_device_responds(&s->dev)) {
+                stream_failed(s, -1);
+            } else {
+                char m[PIN_TEXT_MAX + 32];
+                snprintf(m, sizeof(m), "FireWire did not start: %s", why);
+                worker_error(s, PIN_ERR_USB, m);
+            }
+            break;
+        }
+        int src = pin_dvlink_find_source(s->dvlink);
+        if (src < 0 || pin_dvlink_ir_start(s->dvlink) != 0) {
+            worker_error(s, PIN_ERR_USB, "the FireWire receive could not be started");
+            pin_dvlink_down(s->dvlink);
             break;
         }
         pin_session_lock(s);
@@ -4460,32 +4528,22 @@ static void do_run_dv(pin_session_t *s)
         }
         pin_session_push_event(s, PIN_EVT_INPUT_FORMAT, 0, NULL);
         pin_session_unlock(s);
-
-        p1394_init(&s->link, &s->dev);
         if (first)
             worker_ready(s);
 
-        dv_output_t out = { .write = dv_write_cb, .on_unit = dv_on_unit, .on_loss = dv_on_loss,
-                            .user = NULL };
-        dv_ctx_t ctx = { .s = s };
-        out.user = &ctx;
         memset(&s->hdv_psi, 0, sizeof(s->hdv_psi)); /* a new stream: its own PAT/PMT */
-        dv_reassembler_init(reasm, &out);
-        ctx.reasm = reasm;
-
+        pin_dvunits_discard(units);
         s->loop_stop = 0;
         s->last_data_s = pin_session_now();
         s->stream_start_s = s->last_data_s;
-        pinnacle_status_t lst = pinnacle_stream_read_loop_ex(&s->dev, dv_reassembler_feed_cb_shim,
-                                                             reasm, &s->loop_stop, &s->link,
-                                                             dv_tick, &ctx);
-        /* The loop only returns by itself when the USB stream failed
-         * (device unplugged); otherwise loop_stop was set. */
-        if (lst != PINNACLE_OK || !s->loop_stop) {
-            dv_reassembler_finish(reasm);
-            if (stream_failed(s, (int)lst))
-                break; /* nothing left to stop on a device that is gone */
-            pinnacle_stream_stop(&s->dev);
+        int lst = dv_loop(s, &ctx);
+        if (lst != 0 || !s->loop_stop) {
+            /* the link went away (unit unplugged, the image's layer off) */
+            pin_dvunits_finish(units);
+            int gone = stream_failed(s, lst);
+            pin_dvlink_down(s->dvlink);
+            if (gone)
+                break;
             break;
         }
 
@@ -4494,17 +4552,21 @@ static void do_run_dv(pin_session_t *s)
         int rescan = s->dv_rescan && !s->worker_stop && !s->cmd.pending;
         pin_session_unlock(s);
         /* the last complete frame still goes to the open file */
-        dv_reassembler_finish(reasm);
+        pin_dvlink_ir_stop(s->dvlink);
+        pin_dvunits_finish(units);
         if (!rescan) {
             pin_session_lock(s);
             capture_end(s, PIN_STOP_USER, NULL, 0); /* input switch / close */
             pin_session_unlock(s);
-        }
-        pinnacle_stream_stop(&s->dev);
-        if (!rescan)
+            pin_dvlink_down(s->dvlink);
             break;
+        }
+        /* re-scan: the topology again; the link stays up */
+        pin_dvlink_release_source(s->dvlink);
+        p1394_read_topology(&s->link);
+        /* go round: pin_dvlink_up is a no-op on a running link */
     }
-    free(reasm);
+    pin_dvunits_free(units);
 }
 
 /* ========================================================================
@@ -4540,7 +4602,7 @@ static void analog_missing(pin_session_t *s, int n, int d)
 /* Every pixel the decoder's black (Y 0x10, Cb / Cr 0x80). Without a signal and with the field
  * rate fixed at 60 Hz the SAA7113 sends exactly that, frame after frame (at 50 Hz it sends noise):
  * those bit-exact repeats are not lost frames (analog_video_cb()). */
-static int yuyv_is_black(const pinnacle_video_frame_t *f)
+static int yuyv_is_black(const pin_asrc_frame_t *f)
 {
     const uint8_t *p = f->yuyv;
     size_t n = (size_t)f->width * f->height * 2;
@@ -4550,7 +4612,7 @@ static int yuyv_is_black(const pinnacle_video_frame_t *f)
     return 1;
 }
 
-static int analog_video_cb(const pinnacle_video_frame_t *f, void *user)
+static int analog_video_cb(const pin_asrc_frame_t *f, void *user)
 {
     analog_ctx_t *ctx = user;
     pin_session_t *s = ctx->s;
@@ -4709,16 +4771,16 @@ static int analog_tick(void *user)
     s->ctl_dirty_gain = 0;
     pin_session_unlock(s);
     if (set_picture)
-        pinnacle_analog_set_picture(&s->analog, &picture);
+        ASRC(s, set_picture, &picture);
     if (set_gain)
-        pinnacle_analog_set_audio_gain(&s->analog, gain_db10);
+        ASRC(s, set_audio_gain, gain_db10);
     /* Decoder status is one I2C byte; polling it a few times a second is
      * cheap and is the only way to see a signal come and go. */
     pinnacle_analog_status_t ast;
     int have_status = 0;
     if (now - ctx->last_status_s >= 0.25) {
         ctx->last_status_s = now;
-        have_status = pinnacle_analog_get_status(&s->analog, &ast) == PINNACLE_OK;
+        have_status = ASRC(s, get_status, &ast) == PINNACLE_OK;
     }
 
     pin_session_lock(s);
@@ -4727,8 +4789,8 @@ static int analog_tick(void *user)
     if (!s->stream_kind_known) {
         s->stream_kind = PIN_KIND_ANALOG;
         s->stream_kind_known = 1;
-        s->width = (int)s->analog.width;
-        s->height = (int)s->analog.height;
+        s->width = (int)s->analog_width;
+        s->height = (int)s->analog_height;
         maybe_begin_capture(s, 0);
     }
 
@@ -4778,7 +4840,7 @@ static int analog_tick(void *user)
             /* Put the decoder and the frame geometry on the standard the
              * user chose, or (Auto) the one the source turns out to have;
              * do_run_analog() restarts the video at that standard. */
-            pinnacle_std_t want = s->analog.cfg.standard;
+            pinnacle_std_t want = s->analog_cfg.standard;
             if (s->requested_std != PIN_STD_AUTO) {
                 want = (pinnacle_std_t)(s->requested_std - 1);
             } else if (ast.locked && ast.is_60hz != pinnacle_std_is_60hz(want)) {
@@ -4787,7 +4849,7 @@ static int analog_tick(void *user)
             } else {
                 ctx->auto_mismatch = 0;
             }
-            if (want != s->analog.cfg.standard && s->state == PIN_STATE_READY) {
+            if (want != s->analog_cfg.standard && s->state == PIN_STATE_READY) {
                 s->analog_restart = 1;
                 s->analog_target_std = want;
             }
@@ -4807,15 +4869,15 @@ static int analog_tick(void *user)
      * (handle_inline_commands()) instead of starting at the old standard, as it did when only the
      * next status poll (above) noticed. */
     if (s->state == PIN_STATE_READY && s->requested_std != PIN_STD_AUTO &&
-        (pinnacle_std_t)(s->requested_std - 1) != s->analog.cfg.standard) {
+        (pinnacle_std_t)(s->requested_std - 1) != s->analog_cfg.standard) {
         s->analog_restart = 1;
         s->analog_target_std = (pinnacle_std_t)(s->requested_std - 1);
     }
     /* Likewise the USB width (half-width mode), which the capture block takes at start. */
     if (s->state == PIN_STATE_READY && !s->analog_restart &&
-        (s->want_half_width != 0) != (s->analog.cfg.half_width != 0)) {
+        (s->want_half_width != 0) != (s->analog_cfg.half_width != 0)) {
         s->analog_restart = 1;
-        s->analog_target_std = s->analog.cfg.standard;
+        s->analog_target_std = s->analog_cfg.standard;
     }
     /* The field rate is fixed to the standard while a capture runs, Auto too: the file's frame
      * rate cannot change, and with automatic field detection the decoder free-runs at 50 Hz
@@ -4830,10 +4892,10 @@ static int analog_tick(void *user)
                      s->state == PIN_STATE_CAPTURING || s->state == PIN_STATE_STOPPING;
     pin_session_unlock(s);
     /* not before a restart: that sets the field rate along with the new standard */
-    if (!s->analog_restart && want_fixed != s->analog.cfg.fixed_field_rate &&
-        pinnacle_analog_set_fixed_field_rate(&s->analog, want_fixed) == PINNACLE_OK)
+    if (!s->analog_restart && want_fixed != s->analog_cfg.fixed_field_rate &&
+        ASRC(s, set_fixed_field_rate, want_fixed) == PINNACLE_OK)
         pin_logf(PIN_LOG_DEBUG, "session: analog field rate %s\n",
-                 want_fixed ? (pinnacle_std_is_60hz(s->analog.cfg.standard) ? "fixed at 60 Hz" : "fixed at 50 Hz")
+                 want_fixed ? (pinnacle_std_is_60hz(s->analog_cfg.standard) ? "fixed at 60 Hz" : "fixed at 50 Hz")
                             : "detected from the source");
     rate_flush(s);
 
@@ -4854,7 +4916,7 @@ static int analog_tick(void *user)
     return s->loop_stop ? 1 : 0;
 }
 
-static int analog_audio_cb(const pinnacle_audio_block_t *b, void *user)
+static int analog_audio_cb(const pin_asrc_audio_t *b, void *user)
 {
     analog_ctx_t *ctx = user;
     pin_session_t *s = ctx->s;
@@ -4886,14 +4948,30 @@ static int analog_audio_cb(const pinnacle_audio_block_t *b, void *user)
     return 0;
 }
 
+/* The analog source's geometry into the session (session lock held). */
+static void asrc_geometry_locked(pin_session_t *s)
+{
+    unsigned w = 720, h = pinnacle_std_is_60hz(s->analog_cfg.standard) ? 480 : 576;
+    if (s->asrc && s->asrc->geometry && s->asrc_ctx)
+        s->asrc->geometry(s->asrc_ctx, &w, &h);
+    s->analog_width = w;
+    s->analog_height = h;
+}
+
 static void do_run_analog(pin_session_t *s, pin_input_t input, int reuse)
 {
-    char fw[PIN_PATH_MAX], why[PIN_TEXT_MAX];
-    if (pin_session_firmware_path(s->dev.model, PIN_KIND_ANALOG, fw, sizeof(fw), why, sizeof(why)) != PIN_OK) {
-        worker_error(s, PIN_ERR_FIRMWARE, why);
+    if (!s->asrc) {
+        /* no analog source in this build yet (pin_asrc.h): pin_set_input() refuses analog inputs
+         * already; this only guards a direct call */
+        worker_error(s, PIN_ERR_UNSUPPORTED, pin_session_analog_unavailable_text());
         return;
     }
-
+    if (s->dvlink) {
+        /* DV -> analog: the DV link goes first (the image changes) */
+        pin_dvlink_down(s->dvlink);
+        pin_dvlink_free(s->dvlink);
+        s->dvlink = NULL;
+    }
     pinnacle_analog_config_t cfg;
     pinnacle_analog_config_defaults(&cfg);
     cfg.input = input == PIN_INPUT_SVIDEO ? PINNACLE_INPUT_SVIDEO : PINNACLE_INPUT_COMPOSITE;
@@ -4901,7 +4979,7 @@ static void do_run_analog(pin_session_t *s, pin_input_t input, int reuse)
     cfg.picture = s->want_picture;
     cfg.half_width = s->want_half_width;
     s->ctl_dirty_picture = 0;
-    s->ctl_dirty_gain = 1; /* the gain goes on after pinnacle_analog_start() resets it */
+    s->ctl_dirty_gain = 1; /* the gain goes on after the source started */
     pin_session_unlock(s);
     if (s->requested_std != PIN_STD_AUTO)
         cfg.standard = (pinnacle_std_t)(s->requested_std - 1); /* enums line up 1:1, see pin_std_t */
@@ -4909,34 +4987,45 @@ static void do_run_analog(pin_session_t *s, pin_input_t input, int reuse)
 
     pinnacle_status_t pst = PINNACLE_OK;
     s->analog_valid = 0;
-    if (reuse) {
-        /* Input switch between S-Video and composite: the Capture design, the codec and the
-         * capture block are as the last run left them (stopped). Only the decoder's input
-         * (and the standard / picture, which a user may have changed meanwhile) are set. */
+    if (reuse && s->asrc_ctx) {
+        /* Input switch between S-Video and composite: the image, the codec and the source are as
+         * the last run left them (stopped). Only the decoder's input (and the standard / picture,
+         * which a user may have changed meanwhile) are set. */
         pin_logf(PIN_LOG_DEBUG, "session: switching the analog input without a new bring-up\n");
         pinnacle_progress(&s->dev, "Switching the input", -1);
-        pinnacle_analog_t *a = &s->analog;
-        a->cfg.picture = s->want_picture;
-        a->cfg.half_width = cfg.half_width;
-        a->cfg.fixed_field_rate = cfg.fixed_field_rate;
-        pst = pinnacle_analog_set_input(a, cfg.input);
-        if (pst == PINNACLE_OK && s->requested_std != PIN_STD_AUTO)
-            pst = pinnacle_analog_set_standard(a, cfg.standard);
-        else if (pst == PINNACLE_OK)
-            pst = pinnacle_analog_set_picture(a, &s->want_picture);
+        s->analog_cfg.picture = s->want_picture;
+        s->analog_cfg.half_width = cfg.half_width;
+        s->analog_cfg.fixed_field_rate = cfg.fixed_field_rate;
+        s->analog_cfg.input = cfg.input;
+        pst = ASRC(s, set_input, cfg.input);
+        if (pst == PINNACLE_OK && s->requested_std != PIN_STD_AUTO) {
+            pst = ASRC(s, set_standard, cfg.standard);
+            s->analog_cfg.standard = cfg.standard;
+        } else if (pst == PINNACLE_OK) {
+            pst = ASRC(s, set_picture, &s->want_picture);
+        }
         if (pst != PINNACLE_OK) {
             pin_logf(PIN_LOG_WARN, "session: input switch failed (%s), opening the device again\n",
                      pinnacle_strerror(pst));
             reuse = 0;
         }
+    } else {
+        reuse = 0;
     }
     if (!reuse) {
-        pin_logf(PIN_LOG_DEBUG, "session: analog bring-up, FPGA bitstream %s\n", fw);
-        pst = pinnacle_analog_open(&s->analog, &s->dev, fw, &cfg);
+        if (s->asrc_ctx) {
+            s->asrc->close(s->asrc_ctx);
+            s->asrc_ctx = NULL;
+        }
+        pst = session_bringup_open(s);
+        if (pst == PINNACLE_OK)
+            pst = s->asrc->open(&s->asrc_ctx, &s->bu, &cfg);
         if (pst != PINNACLE_OK) {
-            set_init_error(s, pst, fw);
+            s->asrc_ctx = NULL;
+            set_init_error(s, pst);
             return;
         }
+        s->analog_cfg = cfg;
     }
     pinnacle_lock_update(s->lock, PINNACLE_LOCK_READY, s->dev.guid_hi, s->dev.guid_lo);
 
@@ -4947,45 +5036,40 @@ static void do_run_analog(pin_session_t *s, pin_input_t input, int reuse)
     if (s->requested_std == PIN_STD_AUTO) {
         pinnacle_analog_status_t ast = { 0 };
         for (int i = 0; i < 20; i++) {
-            if (pinnacle_analog_get_status(&s->analog, &ast) == PINNACLE_OK && ast.locked)
+            if (ASRC(s, get_status, &ast) == PINNACLE_OK && ast.locked)
                 break;
             sleep_ms(50);
         }
-        if (ast.locked && ast.is_60hz != pinnacle_std_is_60hz(s->analog.cfg.standard))
-            pinnacle_analog_set_standard(&s->analog, ast.is_60hz ? PINNACLE_STD_NTSC : PINNACLE_STD_PAL);
+        if (ast.locked && ast.is_60hz != pinnacle_std_is_60hz(s->analog_cfg.standard)) {
+            pinnacle_std_t st = ast.is_60hz ? PINNACLE_STD_NTSC : PINNACLE_STD_PAL;
+            if (ASRC(s, set_standard, st) == PINNACLE_OK)
+                s->analog_cfg.standard = st;
+        }
         pin_logf(PIN_LOG_DEBUG, "session: auto standard: %s, field rate %s -> %s\n",
                  ast.locked ? "decoder locked" : "no signal", ast.locked ? (ast.is_60hz ? "60 Hz" : "50 Hz") : "unknown",
-                 pinnacle_std_name(s->analog.cfg.standard));
+                 pinnacle_std_name(s->analog_cfg.standard));
         pin_session_lock(s);
-        s->is_60hz = pinnacle_std_is_60hz(s->analog.cfg.standard);
+        s->is_60hz = pinnacle_std_is_60hz(s->analog_cfg.standard);
         s->detected_std = s->is_60hz ? PIN_STD_NTSC : PIN_STD_PAL;
         pin_session_unlock(s);
     }
-
-    pst = pinnacle_analog_start(&s->analog);
-    if (pst != PINNACLE_OK) {
-        worker_error(s, PIN_ERR_USB, NULL);
-        return;
-    }
+    pin_session_lock(s);
+    asrc_geometry_locked(s);
+    pin_session_unlock(s);
     s->analog_valid = 1;
     worker_ready(s);
 
     analog_ctx_t ctx = { .s = s, .dbg_status = -1, .locked = -1 };
     pin_siggap_init(&ctx.gap);
-    pinnacle_capture_sink_t sink = { .video = analog_video_cb, .audio = analog_audio_cb,
-                                     .tick = analog_tick, .user = &ctx };
-    pinnacle_capture_stats_t stats;
+    pin_asrc_sink_t sink = { .video = analog_video_cb, .audio = analog_audio_cb, .tick = analog_tick, .user = &ctx };
+    pin_asrc_stats_t stats;
     s->loop_stop = 0;
     s->last_data_s = pin_session_now();
 
-    /* auto-standard re-check while READY (the plan's "re-check while READY,
-     * emit PIN_EVT_INPUT_FORMAT on change") happens inside analog_video_cb()
-     * (every frame -> cheap I2C status byte read, ~25-30 Hz) rather than a
-     * separate loop here, since pinnacle_analog_capture_loop() owns the USB
-     * event loop for as long as this input stays selected. */
     int device_gone = 0;
     for (;;) {
-        pinnacle_status_t lst = pinnacle_analog_capture_loop(&s->analog, &sink, &stats, &s->loop_stop);
+        memset(&stats, 0, sizeof(stats));
+        pinnacle_status_t lst = s->asrc->run(s->asrc_ctx, &sink, &stats, &s->loop_stop);
         if (lst != PINNACLE_OK && !s->loop_stop && !s->analog_restart && !s->decoder_restart) {
             s->analog_valid = 0;
             device_gone = stream_failed(s, (int)lst);
@@ -5000,237 +5084,42 @@ static void do_run_analog(pin_session_t *s, pin_input_t input, int reuse)
         pin_session_unlock(s);
         if (!restart)
             break;
-        /* new standard: geometry and audio packet size are fixed at start */
-        pinnacle_analog_stop(&s->analog);
-        s->analog.cfg.half_width = s->want_half_width != 0;
-        s->analog.cfg.fixed_field_rate = s->requested_std != PIN_STD_AUTO;
-        pinnacle_analog_set_standard(&s->analog, target);
+        /* new standard: geometry and audio slots are fixed at start */
+        s->analog_cfg.half_width = s->want_half_width != 0;
+        s->analog_cfg.fixed_field_rate = s->requested_std != PIN_STD_AUTO;
+        ASRC(s, set_fixed_field_rate, s->analog_cfg.fixed_field_rate);
+        if (ASRC(s, set_standard, target) == PINNACLE_OK)
+            s->analog_cfg.standard = target;
         pin_session_lock(s);
-        s->width = (int)s->analog.width;
-        s->height = (int)s->analog.height;
+        asrc_geometry_locked(s);
+        s->width = (int)s->analog_width;
+        s->height = (int)s->analog_height;
         s->is_60hz = pinnacle_std_is_60hz(target);
         s->detected_std = (pin_std_t)(target + 1);
         pin_session_push_event(s, PIN_EVT_INPUT_FORMAT, 0, NULL);
         pin_session_unlock(s);
         ctx.auto_mismatch = 0;
         s->ctl_dirty_gain = 1;
-        if (pinnacle_analog_start(&s->analog) != PINNACLE_OK) {
-            worker_error(s, PIN_ERR_USB, NULL);
-            s->analog_valid = 0;
-            break;
-        }
     }
 
     pin_session_lock(s);
     capture_end(s, PIN_STOP_USER, NULL, 0); /* input switch / close */
     pin_session_unlock(s);
     rate_flush(s);
-    if (!device_gone)
-        pinnacle_analog_stop(&s->analog);
+    if (device_gone && s->asrc_ctx) {
+        s->asrc->close(s->asrc_ctx);
+        s->asrc_ctx = NULL;
+    }
 }
 
-/* ========================================================================
- * analog, software decoder (pin_rawsrc.c: the rawcap design + decode/ycdecode)
- * ==================================================================== */
-
-/* The source's options from the session's controls (session locked). The picture sliders keep
- * their hardware units: brightness 128, contrast and saturation 64 are nominal. */
-static void sw_opts_locked(pin_session_t *s, pin_input_t input, const pin_swdec_t *lib, pin_rawsrc_opts_t *o)
-{
-    memset(o, 0, sizeof(*o));
-    o->svideo = input == PIN_INPUT_SVIDEO;
-    o->auto_gain = SW_OPT(s, PIN_CTL_SW_AUTO_GAIN) != 0;
-    o->gain_db10 = o->auto_gain ? -30 : s->want_picture.video_gain;
-    o->audio_gain_db10 = s->want_gain_db10;
-    o->dec.size = sizeof(o->dec);
-    if (lib)
-        lib->config_defaults(&o->dec);
-    const pinnacle_picture_t *p = &s->want_picture;
-    o->dec.brightness = (float)(p->brightness - 128);
-    o->dec.contrast = (float)p->contrast / 64.0f;
-    o->dec.saturation = (float)p->saturation / 64.0f;
-    o->dec.chroma_delay = SW_OPT(s, PIN_CTL_SW_CHROMA_DELAY) / 10.0f;
-    o->dec.h_offset = (float)-SW_OPT(s, PIN_CTL_SW_H_POSITION);
-    o->dec.flags = (SW_OPT(s, PIN_CTL_SW_TBC) ? 0 : MCD_NO_TBC) |
-                   (SW_OPT(s, PIN_CTL_SW_DELAY_LINE) ? 0 : MCD_NO_DELAY_LINE) |
-                   (p->force_colour ? MCD_FORCE_COLOUR : 0);
-}
-
-typedef struct {
-    analog_ctx_t a;          /* the hardware path's callbacks work on this part */
-    pin_input_t input;
-    const pin_swdec_t *lib;
-    int gain_start;          /* auto gain's start (kept across restarts of the stream) */
-    int last_gain;
-} sw_ctx_t;
-
-static int sw_tick(void *user)
-{
-    sw_ctx_t *ctx = user;
-    pin_session_t *s = ctx->a.s;
-    double now = pin_session_now();
-
-    pin_session_lock(s);
-    int dirty = s->ctl_dirty_picture || s->ctl_dirty_gain;
-    s->ctl_dirty_picture = 0;
-    s->ctl_dirty_gain = 0;
-    pin_rawsrc_opts_t o;
-    sw_opts_locked(s, ctx->input, ctx->lib, &o);
-    pin_session_unlock(s);
-    if (dirty)
-        pin_rawsrc_set_opts(s->rawsrc, &o);
-
-    pin_rawsrc_status_t rst;
-    int have_status = 0;
-    if (now - ctx->a.last_status_s >= 0.25) {
-        ctx->a.last_status_s = now;
-        pin_rawsrc_get_status(s->rawsrc, &rst);
-        have_status = 1;
-        if (rst.gain_db10 != ctx->last_gain) {
-            ctx->last_gain = rst.gain_db10;
-            ctx->gain_start = rst.gain_db10;
-        }
-    }
-
-    pin_session_lock(s);
-    if (!s->stream_kind_known) {
-        s->stream_kind = PIN_KIND_ANALOG;
-        s->stream_kind_known = 1;
-        s->width = 720;
-        s->height = 576;
-        maybe_begin_capture(s, 0);
-    }
-    analog_missing(s, 0, pin_siggap_expire(&ctx->a.gap, now));
-    if (have_status) {
-        int locked = rst.dec.h_locked && rst.dec.v_locked;
-        int bits = (locked ? 1 : 0) | (rst.dec.colour ? 2 : 0);
-        if (bits != ctx->a.dbg_status) {
-            pin_logf(PIN_LOG_DEBUG, "session: software decoder %s, %s (sync tip %.1f, blanking %.1f, "
-                     "burst %.1f, line jitter %.2f, gain %+.1f dB); about output frame %u\n",
-                     locked ? "locked" : "NOT locked", rst.dec.colour ? "colour" : "no colour",
-                     rst.dec.sync_tip, rst.dec.blanking, rst.dec.burst, rst.dec.jitter_rms,
-                     rst.gain_db10 / 10.0, (unsigned)ctx->a.video_index);
-            ctx->a.dbg_status = bits;
-        }
-        if (s->signal != locked)
-            pin_session_push_event(s, PIN_EVT_INPUT_FORMAT, 0, NULL);
-        s->signal = locked;
-        ctx->a.locked = locked;
-        analog_missing(s, pin_siggap_status(&ctx->a.gap, now, locked, 1), 0);
-    }
-    /* PAL only for now: the standard is what the decoder does */
-    s->is_60hz = 0;
-    s->detected_std = PIN_STD_PAL;
-    int idle_stop = 0, should_stop = 0;
-    analog_housekeeping_locked(s, now, &idle_stop, &should_stop);
-    if (s->state == PIN_STATE_READY && !SW_OPT(s, PIN_CTL_DECODER))
-        s->decoder_restart = 1;   /* back to the hardware decoder: its design, a new bring-up */
-    pin_session_unlock(s);
-    rate_flush(s);
-
-    if (handle_inline_commands(s, 0)) {
-        s->loop_stop = 1;
-        rate_flush(s);
-        return 1;
-    }
-    if (s->decoder_restart)
-        return 1;
-    analog_stop_check(s, idle_stop, should_stop);
-    return s->loop_stop ? 1 : 0;
-}
-
-static void do_run_analog_sw(pin_session_t *s, pin_input_t input)
-{
-    char why[PIN_TEXT_MAX], fw[PIN_PATH_MAX];
-    s->analog_valid = 0;   /* the rawcap design replaces Capture */
-    const pin_swdec_t *lib = pin_session_swdec(why, sizeof(why));
-    if (!lib) {
-        char msg[PIN_TEXT_MAX];
-        snprintf(msg, sizeof(msg), "Software decoder: %s", why);
-        worker_error(s, PIN_ERR_FIRMWARE, msg);
-        return;
-    }
-    if (s->requested_std != PIN_STD_AUTO && s->requested_std != PIN_STD_PAL) {
-        worker_error(s, PIN_ERR_ARG, "The software decoder does PAL only for now: choose the hardware "
-                                     "decoder for other standards");
-        return;
-    }
-    if (input != PIN_INPUT_SVIDEO) {
-        worker_error(s, PIN_ERR_ARG, "The software decoder does S-Video only for now: choose the hardware "
-                                     "decoder for the composite input");
-        return;
-    }
-    if (firmware_path_named(PINNACLE_RAWCAP_BITSTREAM, fw, sizeof(fw), why, sizeof(why)) != PIN_OK) {
-        worker_error(s, PIN_ERR_FIRMWARE, why);
-        return;
-    }
-    pin_rawsrc_opts_t o;
-    pin_session_lock(s);
-    sw_opts_locked(s, input, lib, &o);
-    s->ctl_dirty_picture = 0;
-    s->ctl_dirty_gain = 0;
-    s->is_60hz = 0;
-    s->detected_std = PIN_STD_PAL;
-    pin_session_unlock(s);
-
-    pin_logf(PIN_LOG_DEBUG, "session: analog bring-up with the software decoder (%s), FPGA bitstream %s\n",
-             lib->cpu_level(), fw);
-    pinnacle_status_t pst = PINNACLE_OK;
-    pin_rawsrc_t *src = pin_rawsrc_open(&s->dev, fw, lib, &o, &pst);
-    if (!src) {
-        set_init_error(s, pst, fw);
-        return;
-    }
-    s->rawsrc = src;
-    s->sw_running = 1;
-    pinnacle_lock_update(s->lock, PINNACLE_LOCK_READY, s->dev.guid_hi, s->dev.guid_lo);
-    pin_session_lock(s);
-    s->width = 720;
-    s->height = 576;
-    pin_session_unlock(s);
-    worker_ready(s);
-
-    sw_ctx_t ctx;
-    memset(&ctx, 0, sizeof(ctx));
-    ctx.a.s = s;
-    ctx.a.dbg_status = -1;
-    ctx.a.locked = -1;
-    ctx.input = input;
-    ctx.lib = lib;
-    ctx.last_gain = o.gain_db10;
-    pin_siggap_init(&ctx.a.gap);
-    pinnacle_capture_sink_t sink = { .video = analog_video_cb, .audio = analog_audio_cb,
-                                     .tick = sw_tick, .user = &ctx };
-    s->loop_stop = 0;
-    s->last_data_s = pin_session_now();
-    pinnacle_status_t lst = pin_rawsrc_run(src, &sink, &s->loop_stop);
-    int device_gone = 0;
-    if (lst != PINNACLE_OK && !s->loop_stop && !s->decoder_restart)
-        device_gone = stream_failed(s, (int)lst);
-
-    pin_session_lock(s);
-    capture_end(s, PIN_STOP_USER, NULL, 0);
-    pin_session_unlock(s);
-    rate_flush(s);
-    (void)device_gone;
-    s->sw_running = 0;
-    s->rawsrc = NULL;
-    pin_rawsrc_close(src);
-}
-
-/* The analog input with the decoder the user chose; again with the other one when the choice
- * changes while READY. */
+/* The analog input; again when the decoder choice changes while READY (the source takes it). */
 static void do_run_analog_any(pin_session_t *s, pin_input_t input, int reuse)
 {
     for (;;) {
         pin_session_lock(s);
-        int sw = SW_OPT(s, PIN_CTL_DECODER) != 0;
         s->decoder_restart = 0;
         pin_session_unlock(s);
-        if (sw)
-            do_run_analog_sw(s, input);
-        else
-            do_run_analog(s, input, reuse);
+        do_run_analog(s, input, reuse);
         pin_session_lock(s);
         int again = s->decoder_restart && !s->loop_stop && !superseded(s) && s->state != PIN_STATE_ERROR;
         s->decoder_restart = 0;
@@ -5241,10 +5130,8 @@ static void do_run_analog_any(pin_session_t *s, pin_input_t input, int reuse)
         }
         pin_session_unlock(s);
         if (!again)
-            return;
-        pin_logf(PIN_LOG_DEBUG, "session: switching to the %s decoder\n", sw ? "hardware" : "software");
+            break;
         reuse = 0;
-        s->analog_valid = 0;
     }
 }
 
@@ -5337,14 +5224,14 @@ static void replay_stats(pin_session_t *s, double *last)
 }
 
 /* HDV .ts replay: the file is already a plain, 188-byte-aligned MPEG2-TS
- * (unlike the real EP 0x88 stream, it carries no OHCI/type-9 framing), so
- * dv_reassembler_feed() does not apply. Instead this mirrors what
- * dv_reassembler.c does internally for HDV (see its file header comment
+ * (unlike a dv image USB dump, it carries no record / packet framing), so
+ * the dump path does not apply. Instead this mirrors what
+ * pin_dvunits.c does for HDV (see its file header comment
  * and hdv_aux.h): track the PAT/PMT to learn the video PID, then cut a new
  * "picture" unit every time a TS packet on that PID has
  * payload_unit_start_indicator set (a video PES start). Each accumulated
  * picture is handed to dv_write_cb()/dv_on_unit() exactly as
- * dv_reassembler_feed() would during a real capture. */
+ * pin_dvunits would during a real capture. */
 static int replay_run_ts(pin_session_t *s, FILE *f)
 {
     p1394_init(&s->link, &s->dev);
@@ -5410,7 +5297,7 @@ static int replay_run_ts(pin_session_t *s, FILE *f)
             if (pic_len > 0) {
                 dv_write_cb(pic, pic_len, &ctx);
                 if (pic_is_video)
-                    dv_on_unit(DV_FORMAT_HDV, pic, pic_len, &ctx);
+                    dv_on_unit(PIN_DVUNITS_FMT_HDV, pic, pic_len, &ctx);
             }
             replay_handle_eot(s);
             fseek(f, 0, SEEK_SET);
@@ -5430,7 +5317,7 @@ static int replay_run_ts(pin_session_t *s, FILE *f)
              * unit, it goes to the write callback only (which keeps its PAT/PMT for the
              * file starts), not counted as a picture. */
             if (pic_is_video) {
-                dv_on_unit(DV_FORMAT_HDV, pic, pic_len, &ctx);
+                dv_on_unit(PIN_DVUNITS_FMT_HDV, pic, pic_len, &ctx);
                 /* one picture emitted: real time at the stream's own rate (its sequence header) */
                 int fn, fd;
                 pin_session_lock(s);
@@ -5476,6 +5363,28 @@ static int replay_looks_like_ts(const uint8_t *head, size_t n)
     return packets > 0;
 }
 
+/* A dv image USB dump's records (pin_fpkt's callback): a USB-side loss of stream 1 is reported
+ * before the next record, as the live link does (pin_dvlink_take_iso). */
+typedef struct {
+    pin_fpkt_t *fp;
+    pin_dvunits_t *units;
+    uint64_t bad_seen;
+} replay_dump_t;
+
+static void replay_dump_record(void *user, unsigned stream, unsigned rtype, const uint8_t *p, unsigned len)
+{
+    replay_dump_t *rd = user;
+    if (stream != PIN_FPKT_ST_ISO)
+        return;
+    const pin_fpkt_stream_stats_t *s1 = &pin_fpkt_stats(rd->fp)->stream[PIN_FPKT_ST_ISO];
+    uint64_t bad = s1->lost + s1->dropped + s1->framing_errors;
+    if (bad != rd->bad_seen) {
+        rd->bad_seen = bad;
+        pin_dvunits_usb_loss(rd->units);
+    }
+    pin_dvunits_record(rd->units, stream, rtype, p, len);
+}
+
 static int replay_run(pin_session_t *s)
 {
     const char *path = s->device_id + 7; /* "replay:<file>" */
@@ -5490,7 +5399,9 @@ static int replay_run(pin_session_t *s)
     double next_t = 0; /* pace_frame() deadline */
 
     /* What the file is: an HDV transport stream (by its content, or a .ts / .m2t name),
-     * whole DV frames (.dv), or else a raw EP 0x88 dump for the reassembler. */
+     * whole DV frames (.dv), or a dump of our dv image's USB stream (pin_dvsynth.h: the
+     * device's own format, through pin_fpkt and pin_dvunits as the live path). Anything else is
+     * refused. */
     const char *ext = strrchr(path, '.');
     int is_dv_frames = ext && strcasecmp(ext, ".dv") == 0;
     int is_ts = replay_looks_like_ts(head, head_len) ||
@@ -5498,24 +5409,41 @@ static int replay_run(pin_session_t *s)
     if (is_ts)
         return replay_run_ts(s, f); /* closes f itself */
 
-    p1394_init(&s->link, &s->dev); /* unused fields only; no real 1394 for replay */
+    int is_dump = pin_dvusb_is_dump(head, head_len);
+    if (!is_dv_frames && !is_dump) {
+        fclose(f);
+        worker_error(s, PIN_ERR_ARG, "the replay file is no DV (.dv), HDV (.ts / .m2t) or dv image USB dump");
+        return -1;
+    }
+    p1394_init(&s->link, &s->dev); /* no transport: no real 1394 for replay */
     pin_session_lock(s);
     s->camera_present = 1;
     s->deck = PIN_DECK_PLAYING;
     pin_session_unlock(s);
     worker_ready(s);
 
-    /* on the heap: ~250 KB, too much for the worker thread's stack (see do_run_dv()) */
-    dv_reassembler_t *reasm = malloc(sizeof(*reasm));
-    if (!reasm) {
-        fclose(f);
-        worker_error(s, PIN_ERR_NOMEM, "not enough memory for the replay");
-        return -1;
-    }
     dv_ctx_t ctx = { .s = s };
-    dv_output_t out = { .write = dv_write_cb, .on_unit = dv_on_unit, .on_loss = dv_on_loss,
-                        .user = &ctx };
-    dv_reassembler_init(reasm, &out);
+    pin_dvunits_out_t out = { .write = dv_write_cb, .on_unit = dv_on_unit, .on_loss = dv_on_loss, .user = &ctx };
+    pin_dvunits_t *units = is_dump ? pin_dvunits_new(&out) : NULL;
+    pin_fpkt_t *fpk = NULL;
+    replay_dump_t rd = { NULL, NULL, 0 };
+    if (is_dump) {
+        pin_fpkt_config_t pc;
+        memset(&pc, 0, sizeof(pc));
+        pc.expect_design = PIN_FPKT_DESIGN_DV;
+        pc.on_record = replay_dump_record;
+        pc.user = &rd;
+        fpk = units ? pin_fpkt_new(&pc) : NULL;
+        rd.fp = fpk;
+        rd.units = units;
+        if (!fpk) {
+            pin_dvunits_free(units);
+            fclose(f);
+            worker_error(s, PIN_ERR_NOMEM, "not enough memory for the replay");
+            return -1;
+        }
+    }
+    ctx.units = units;
     memset(&s->hdv_psi, 0, sizeof(s->hdv_psi));
 
     /* DV frames: PAL (144,000 bytes) or NTSC (120,000) by the DSF bit of the first frame's
@@ -5525,7 +5453,9 @@ static int replay_run(pin_session_t *s)
     if (is_dv_frames && head_len >= 4 && (head[0] & 0xE0) == 0 && head[2] == 0) /* SCT 0, DBN 0 */
         frame_size = (head[3] & 0x80) ? DV_SEQ_COUNT_PAL * DV_SEQ_SIZE : DV_SEQ_COUNT_NTSC * DV_SEQ_SIZE;
 
-    uint8_t *chunk = malloc(frame_size ? (size_t)frame_size : 65536);
+    /* a dump: 128 units of the 8-byte magic + (endpoint, 512-byte packet) at a time */
+    const size_t dump_chunk = 128u * PIN_DVUSB_UNIT;
+    uint8_t *chunk = malloc(frame_size ? (size_t)frame_size : dump_chunk);
     unsigned units_paced = 0;
     int chunks_idle = 0; /* raw dump: chunks in a row that ended no frame */
     uint64_t unplug_after = replay_unplug_after();
@@ -5552,13 +5482,11 @@ static int replay_run(pin_session_t *s)
         if (d == PIN_DECK_REWINDING && replay_rewinding(&rewind_until))
             continue;
         if (d == PIN_DECK_REWINDING) {
-            fseek(f, 0, SEEK_SET);
-            /* the tape starts over: so does the reassembly (no half frame from before the
+            fseek(f, is_dump ? PIN_DVUSB_MAGIC_LEN : 0, SEEK_SET);
+            /* the tape starts over: so does the assembly (no half frame from before the
              * rewind glued to the first one; a real deck sends nothing while winding) */
-            if (!frame_size) {
-                dv_reassembler_finish(reasm);
-                dv_reassembler_init(reasm, &out);
-            }
+            if (units)
+                pin_dvunits_restart(units);
             pin_session_lock(s);
             s->deck = PIN_DECK_STOPPED;
             pin_session_push_event(s, PIN_EVT_DECK, (int32_t)s->deck, NULL);
@@ -5566,34 +5494,41 @@ static int replay_run(pin_session_t *s)
             continue;
         }
         if (d == PIN_DECK_FAST_FORWARD) {
-            fseek(f, frame_size ? frame_size * 25 : 65536 * 25, SEEK_CUR);
+            fseek(f, frame_size ? frame_size * 25 : (long)dump_chunk * 25, SEEK_CUR);
+            if (units)
+                pin_dvunits_ir_restart(units);   /* a jump: what follows is no continuation */
             sleep_ms(20);
             continue;
         }
 
-        size_t want = frame_size ? (size_t)frame_size : 65536;
+        if (is_dump && ftell(f) < PIN_DVUSB_MAGIC_LEN)
+            fseek(f, PIN_DVUSB_MAGIC_LEN, SEEK_SET);
+        size_t want = frame_size ? (size_t)frame_size : dump_chunk;
         size_t n = fread(chunk, 1, want, f);
+        if (is_dump)
+            n -= n % PIN_DVUSB_UNIT;
         if (n == 0 || (frame_size && n != (size_t)frame_size)) {
-            if (!frame_size) {
+            if (units) {
                 /* the dump's last frame goes into the pass that is ending, and the next pass
-                 * starts on a fresh reassembler (no half frame from the end glued to the
-                 * start) */
-                dv_reassembler_finish(reasm);
-                dv_reassembler_init(reasm, &out);
+                 * starts afresh (no half frame from the end glued to the start) */
+                pin_dvunits_restart(units);
             }
             replay_handle_eot(s);
             /* Loop the source file either way (the plan's "and loops"),
              * whether or not a capture is/was attached, so the preview
              * keeps something to show and a not-yet-multi-pass-finished
              * capture has a tape to rewind to. */
-            fseek(f, 0, SEEK_SET);
+            fseek(f, is_dump ? PIN_DVUSB_MAGIC_LEN : 0, SEEK_SET);
             continue;
         }
         if (frame_size) {
             dv_write_cb(chunk, n, &ctx);
-            dv_on_unit(DV_FORMAT_DV, chunk, n, &ctx);
+            dv_on_unit(PIN_DVUNITS_FMT_DV, chunk, n, &ctx);
         } else {
-            dv_reassembler_feed(reasm, chunk, n);
+            uint64_t now = (uint64_t)(pin_session_now() * 1000.0);
+            for (size_t o = 0; o + PIN_DVUSB_UNIT <= n; o += PIN_DVUSB_UNIT) {
+                pin_fpkt_feed(fpk, chunk[o] ? 1u : 0u, chunk + o + 1, PIN_FPKT_SIZE, now);
+            }
         }
         /* real-time pacing (NTSC 29.97 / PAL 25 fps): per frame in frame mode;
          * a raw dump per frame the reassembler emitted, so it runs at the true
@@ -5618,8 +5553,10 @@ static int replay_run(pin_session_t *s)
     }
     free(chunk);
 
-    dv_reassembler_finish(reasm);
-    free(reasm);
+    if (units)
+        pin_dvunits_finish(units);
+    pin_fpkt_free(fpk);
+    pin_dvunits_free(units);
     if (unplugged) {
         stream_failed(s, 0); /* the same path as a real unplug */
     } else {
@@ -5942,7 +5879,7 @@ pin_status_t pin_session_open(const char *device_id, pin_session_t **out)
     s->closer = pin_closer_create(file_closed, s);
     s->mon_cap_frames = 48000 * 2; /* 2 s at 48 kHz */
     s->mon_buf = calloc(s->mon_cap_frames * 2, sizeof(int16_t));
-    pinnacle_analog_config_defaults(&s->analog.cfg);
+    pinnacle_analog_config_defaults(&s->analog_cfg);
     pinnacle_picture_defaults(&s->want_picture);
     for (int c = PIN_CTL_DECODER; c < PIN_CTL_COUNT; c++)
         s->sw_opts[c - PIN_CTL_DECODER] = pin_controls_desc((pin_control_t)c)->def;
@@ -6095,6 +6032,12 @@ int pin_session_close_wait(int timeout_ms)
 pin_status_t pin_session_set_input(pin_session_t *s, pin_input_t input)
 {
     if (!s) return PIN_ERR_ARG;
+    if (input != PIN_INPUT_DV && input != PIN_INPUT_SVIDEO && input != PIN_INPUT_COMPOSITE)
+        return PIN_ERR_ARG;
+    /* no analog input until an analog source is registered (pin_asrc.h): refused at once, the
+     * running input stays */
+    if (input != PIN_INPUT_DV && !s->asrc)
+        return PIN_ERR_UNSUPPORTED;
     pin_session_lock(s);
     if (cmd_slot_wait(s, PIN_CMD_SET_INPUT) != PIN_OK || s->state == PIN_STATE_CAPTURING) {
         pin_session_unlock(s);

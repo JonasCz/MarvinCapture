@@ -216,6 +216,7 @@ const char *pin_strerror(pin_status_t s)
     case PIN_ERR_CODEC: return "muxer/encoder error";
     case PIN_ERR_NOMEM: return "out of memory";
     case PIN_ERR_INTERNAL: return "internal error";
+    case PIN_ERR_UNSUPPORTED: return "not available";
     }
     return "?";
 }
@@ -308,7 +309,7 @@ static int keep_reenumerating(pinnacle_enum_entry_t *entries, int total)
         for (int j = 0; j < total && !present; j++)
             present = strcmp(entries[j].id, prev->id) == 0;
         const pinnacle_model_t *m = pinnacle_model_lookup(prev->pid);
-        if (present || !m || !m->fx2_firmware)
+        if (present || !m || m->fx2_board != PINNACLE_MODEL_FX2_DELUXE)
             continue;
         pinnacle_lock_info_t li;
         if (pinnacle_lock_query(prev->id, &li) == PINNACLE_OK && li.held &&
@@ -433,6 +434,24 @@ pin_status_t pin_open(const char *device_id, pin_session_t **out)
 void pin_close(pin_session_t *s) { pin_session_close(s); }
 void pin_close_async(pin_session_t *s) { WATCHED_VOID(pin_session_close_async(s)); }
 int pin_close_wait(int timeout_ms) { return pin_session_close_wait(timeout_ms); }
+
+int pin_input_available(pin_input_t input, char *why, size_t why_cap)
+{
+    if (why && why_cap)
+        why[0] = 0;
+    if (input == PIN_INPUT_DV)
+        return 1;
+    if (input != PIN_INPUT_SVIDEO && input != PIN_INPUT_COMPOSITE) {
+        if (why && why_cap)
+            snprintf(why, why_cap, "no such input");
+        return 0;
+    }
+    if (pin_session_analog_available())
+        return 1;
+    if (why && why_cap)
+        snprintf(why, why_cap, "%s", pin_session_analog_unavailable_text());
+    return 0;
+}
 
 pin_status_t pin_set_input(pin_session_t *s, pin_input_t input)
 {

@@ -14,91 +14,25 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with this program. If not, see <https://www.gnu.org/licenses/>.
 
-# MarvinPlayoutDV: DV/HDV playout and the virtual deck (docs/playout.md).
+# The hardware-free playout modules: the AV/C target and virtual deck, the IEC 61883 packetizer,
+# the CSR/config ROM, the tape, the script and the format switch policy (docs/playout.md). There is
+# no playout program at the moment: the programs that drove the vendor bitstream were removed with
+# the vendor files. DV playout on our own dvout image (phase 3) will build on these modules.
 #
-#   pinnacle_playout_pure  every pout_*.c except pout_hw_*.c: no libusb, unit-tested
-#   MarvinPlayoutDV          the program: pout_hw_*.c + marvin_playout_dv.c, linked
-#                          statically against the core (it does not use marvin-core)
+#   pinnacle_playout_pure  every pout_*.c: no libusb, unit-tested
 #   tests/playout/test_*.c one ctest test each
 
-file(GLOB _pout_all CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/pout_*.c)
-file(GLOB _pout_hw CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/pout_hw_*.c)
-set(_pout_pure ${_pout_all})
-if(_pout_hw)
-    list(REMOVE_ITEM _pout_pure ${_pout_hw})
-endif()
+file(GLOB _pout_pure CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/pout_*.c)
 if(NOT _pout_pure)
     return()
 endif()
 
 add_library(pinnacle_playout_pure STATIC ${_pout_pure})
 target_include_directories(pinnacle_playout_pure PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
-# pinnacle_core for dv_reassembler (the --dry-run loopback output) and pin_log;
-# none of the pure files call libusb.
+# pinnacle_core for pin_log, the config ROM builder (pinnacle_1394) and the DV/HDV parsers of
+# pout_tape; none of these files call libusb.
 target_link_libraries(pinnacle_playout_pure PUBLIC pinnacle_engine_pure pinnacle_core)
 target_compile_features(pinnacle_playout_pure PUBLIC c_std_11)
-
-if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/marvin_playout_dv.c)
-    add_executable(MarvinPlayoutDV marvin_playout_dv.c ${_pout_hw})
-    target_link_libraries(MarvinPlayoutDV PRIVATE pinnacle_playout_pure pinnacle_devsel pinnacle_core
-        pinnacle_engine_pure Threads::Threads)
-    if(UNIX AND NOT APPLE)
-        target_link_libraries(MarvinPlayoutDV PRIVATE m)
-    endif()
-    if(WIN32)
-        target_link_options(MarvinPlayoutDV PRIVATE -static-libgcc -Wl,-Bstatic -lwinpthread -Wl,-Bdynamic)
-    endif()
-    # Next to MarvinCaptureCLI, marvin-core and firmware/ (the top-level build puts them all in
-    # the build directory; the program looks for firmware/ next to itself, see
-    # pout_hw_find_bitstream()), and libusb-1.0.dll beside it on Windows.
-    set_target_properties(MarvinPlayoutDV PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR})
-    if(ANDROID)
-        # 16 KB pages, as for marvin-core and MarvinCaptureCLI (see the top-level CMakeLists.txt)
-        target_link_options(MarvinPlayoutDV PRIVATE -Wl,-z,max-page-size=16384)
-    endif()
-    if(APPLE AND DEFINED _pin_libusb_id AND DEFINED _pin_libusb_name)
-        # The same libusb copy marvin-core bundles (top-level CMakeLists.txt): point this
-        # program at it too instead of Homebrew's, so dist/ needs no Homebrew at run time.
-        add_custom_command(TARGET MarvinPlayoutDV POST_BUILD
-            COMMAND install_name_tool -change ${_pin_libusb_id}
-                @loader_path/${_pin_libusb_name} $<TARGET_FILE:MarvinPlayoutDV>
-            COMMAND codesign --force --sign - $<TARGET_FILE:MarvinPlayoutDV>
-            VERBATIM)
-    endif()
-endif()
-
-# MarvinPlayoutAnalog: analog playout (docs/playout-analog.md). The core's pinnacle_render.c drives
-# the device; analog_source.c reads the input with the static FFmpeg of src/sinks (demuxers only).
-if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/marvin_playout_analog.c AND TARGET pinnacle_sinks)
-    add_executable(MarvinPlayoutAnalog marvin_playout_analog.c analog_source.c)
-    target_link_libraries(MarvinPlayoutAnalog PRIVATE pinnacle_playout_pure pinnacle_devsel pinnacle_sinks
-        pinnacle_core pinnacle_engine_pure Threads::Threads)
-    if(UNIX AND NOT APPLE)
-        target_link_libraries(MarvinPlayoutAnalog PRIVATE m)
-    endif()
-    if(WIN32)
-        target_link_options(MarvinPlayoutAnalog PRIVATE -static-libgcc -Wl,-Bstatic -lwinpthread -Wl,-Bdynamic)
-    endif()
-    set_target_properties(MarvinPlayoutAnalog PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR})
-    if(ANDROID)
-        target_link_options(MarvinPlayoutAnalog PRIVATE -Wl,-z,max-page-size=16384)
-    endif()
-    if(APPLE AND DEFINED _pin_libusb_id AND DEFINED _pin_libusb_name)
-        add_custom_command(TARGET MarvinPlayoutAnalog POST_BUILD
-            COMMAND install_name_tool -change ${_pin_libusb_id}
-                @loader_path/${_pin_libusb_name} $<TARGET_FILE:MarvinPlayoutAnalog>
-            COMMAND codesign --force --sign - $<TARGET_FILE:MarvinPlayoutAnalog>
-            VERBATIM)
-    endif()
-    if(PIN_BUILD_TESTS AND EXISTS ${CMAKE_SOURCE_DIR}/tests/playout/analog/test_analog_source.c)
-        add_executable(test_analog_source ${CMAKE_SOURCE_DIR}/tests/playout/analog/test_analog_source.c
-            analog_source.c)
-        target_link_libraries(test_analog_source PRIVATE pinnacle_playout_pure pinnacle_sinks
-            pinnacle_core pinnacle_engine_pure Threads::Threads)
-        target_include_directories(test_analog_source PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
-        add_test(NAME test_analog_source COMMAND test_analog_source)
-    endif()
-endif()
 
 if(PIN_BUILD_TESTS)
     file(GLOB _pout_tests CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/tests/playout/test_*.c)

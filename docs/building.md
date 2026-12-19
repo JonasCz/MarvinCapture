@@ -100,9 +100,8 @@ MarvinCaptureGUI.exe, *.dll, *.xbf ...   the GUI (self-contained, unpackaged)
 marvin-core.dll, libusb-1.0.dll          the native core
 libwinpthread-1.dll                      runtime DLL the core imports
 MarvinCaptureCLI.exe                     the command-line program (shares the DLL and firmware\)
-MarvinPlayoutDV.exe                        plays files out as a virtual deck (docs/playout.md; links the core statically)
-MarvinPlayoutAnalog.exe                    plays uncompressed video + PCM out of the analog outputs (docs/playout-analog.md; likewise)
-firmware\                                FPGA bitstreams
+MarvinFpgaTool.exe                       developer tool for our FPGA images (docs/fpga-tool.md)
+firmware\                                our FPGA images (see "FPGA images" below)
 ```
 
 `dist/` on macOS and Linux (`build/macos-arm64/dist`, `build/linux-x86_64/dist`, ...):
@@ -110,11 +109,10 @@ firmware\                                FPGA bitstreams
 ```
 MarvinCapture.app/                       macOS only: the GUI (see below), ad-hoc signed
 MarvinCaptureCLI                         the command-line program
-MarvinPlayoutDV                            plays files out as a virtual deck (docs/playout.md; links the core statically)
-MarvinPlayoutAnalog                        plays uncompressed video + PCM out of the analog outputs (docs/playout-analog.md; likewise)
+MarvinFpgaTool                           developer tool for our FPGA images (docs/fpga-tool.md)
 libmarvin-core.dylib                     the native core (libmarvin-core.so on Linux)
 libusb-1.0.0.dylib                       macOS only: libusb, bundled from Homebrew
-firmware/                                FPGA bitstreams
+firmware/                                our FPGA images (see "FPGA images" below)
 ```
 
 `MarvinCapture.app` is self-contained (bundle id `jonascz.MarvinCapture`):
@@ -125,17 +123,38 @@ MarvinCapture.app/Contents/
   MacOS/MarvinCapture                    the Swift executable
   Frameworks/libmarvin-core.dylib        the core, found through the rpath @executable_path/../Frameworks
   Frameworks/libusb-1.0.0.dylib          bundled libusb
-  Resources/firmware/                    FPGA bitstreams (not in Frameworks: non-code files there break codesign)
+  Resources/firmware/                    our FPGA images (not in Frameworks: non-code files there break codesign)
   Resources/AppIcon.icns                 the logo (gui/macos/Resources/AppIcon.iconset), packed with iconutil
   _CodeSignature/                        ad-hoc signature
 ```
 
-The CLI and the core in `dist/` find `firmware/` next to the core library
-(`MarvinPlayoutDV` and `MarvinPlayoutAnalog`, which have the core built in, look next to themselves), and
+The CLI and the core in `dist/` find `firmware/` next to the core library, and
 `MarvinCaptureCLI` finds the core library next to itself (rpath `@loader_path`
 on macOS, `$ORIGIN` on Linux), so `dist/` can be copied anywhere. The app brings
 its own copies of the core, libusb and firmware. A downloaded copy of the app is
 quarantined by Gatekeeper; see [../gui/macos/README.md](../gui/macos/README.md#distribution).
+
+### FPGA images
+
+The app uses our own FPGA images and FX2 firmware only; no vendor file is shipped or loaded.
+The FX2 firmware is compiled into the core (`fx2fw/`, `src/core/fx2fw_images`). The FPGA
+images are Quartus outputs (`fpga/<image>/build.sh` writes `fpga/<image>/out/<name>.rbf`) and
+not in git; the hash manifest `src/core/pin_images_manifest.c` identifies them.
+
+`scripts/app-images.sh` names the images the app ships (`APP_IMAGES`: `dv acap araw aplay`,
+and `dvout` once it exists) and finds each one's path in the manifest. The builds copy each
+image that is built into `firmware/` next to the core library: CMake after linking the core
+(`cmake/app_images.cmake`, the same parse without bash), `build.sh`,
+`build-android-native.sh` and `build.ps1` (its own PowerShell parse) into `dist/`. An image
+that is not built, or a name that is not in the manifest, gives a warning and is left out; the
+build does not fail. Build the images first (needs Quartus) for a `dist/` that can drive the
+device.
+
+```
+scripts/app-images.sh              source-tree path of each shipped image in the manifest
+scripts/app-images.sh --built      absolute paths of those that are built
+scripts/app-images.sh --copy-to D  copy the built ones into D
+```
 
 libusb: on macOS the build copies Homebrew's `libusb-1.0.0.dylib` next to the
 core and points the core at that copy (`@loader_path`, re-signed ad hoc), so
@@ -157,7 +176,7 @@ e.g. `libusb-1.0-0`).
 3. **Tests**: `ctest --test-dir build/<os>-<arch>/core --output-on-failure`.
 4. **dist**: copies the CLI, the core library, libusb (Windows `libusb-1.0.dll`,
    macOS `libusb-1.0.0.dylib`; Windows also
-   `libwinpthread-1.dll`) and `firmware/` into `dist/`.
+   `libwinpthread-1.dll`) and our built FPGA images (`firmware/`) into `dist/`.
 5. **GUI**:
    - Windows: `dotnet publish gui\windows\MarvinCaptureGUI -c Release
      -p:Platform=x64 ...` against `build\windows-x86_64\core`, output into `dist\`
@@ -222,7 +241,7 @@ What `build-android-native.sh` does, per ABI:
 libmarvin-core.so      the core with FFmpeg and libusb linked in; exports pin_api.h only
 libmarvin-jni.so       the app's JNI layer (needs libmarvin-core.so)
 MarvinCaptureCLI       the command line, for Termux (RUNPATH $ORIGIN: the .so next to it)
-firmware/              FPGA bitstreams
+firmware/              our FPGA images (the built ones)
 ```
 
 It then checks that the two libraries need no shared libusb or FFmpeg (only `libc`,
@@ -235,7 +254,7 @@ Google Play require). `<arch>` is `arm64` or `x86_64` (the `third_party/` naming
 
 `build-android.sh` then runs `gui/android/gradlew assembleRelease` (or
 `assembleDebug`) with `-PmarvinAbis=<the ABIs>`: Gradle only packages the prebuilt
-`.so` files (no CMake or NDK inside Gradle), the FPGA bitstreams as assets (the app
+`.so` files (no CMake or NDK inside Gradle), our FPGA images as assets (the app
 copies them to its files directory on first start and calls `pin_set_firmware_dir()`)
 and the Java code (R8 and resource shrinking for release). The APK goes to
 `build/android/MarvinCapture-<version>-android.apk` (`-debug.apk` for `--debug`); the
@@ -316,14 +335,15 @@ src/engine/    session engine: state machine, deck, preview, scene split, settin
 src/sinks/     file writers (raw, AVI, MOV/MKV rewrap, FFV1)
 src/api/       pin_api.h / pin_api.c, the flat C API the GUI links
 src/cli/       MarvinCaptureCLI
-src/playout/   MarvinPlayoutDV: virtual tape/deck, IEC 61883 packetizer, AV/C target, 1394 transmit (docs/playout.md);
-               MarvinPlayoutAnalog: analog playout from uncompressed video (docs/playout-analog.md)
+src/playout/   hardware-free playout modules: virtual tape/deck, IEC 61883 packetizer, AV/C target,
+               script (docs/playout.md); no program until DV playout on the dvout image
+fpga/          our FPGA images (Verilog, Quartus projects; outputs in fpga/<image>/out, not in git)
+fx2fw/         our FX2 firmware (compiled into the core)
 gui/windows/   WinUI 3 app
 gui/macos/     SwiftUI/AppKit app (SwiftPM)
 tests/         unit and replay tests (their recordings are made at test time, see tests/data/)
-firmware/      FPGA bitstreams (see firmware/README.md)
 scripts/       build.ps1 (Windows), build.sh (macOS/Linux), build-ffmpeg.sh,
-               package-*.sh/.ps1 (installers), extract-bitstreams.py,
+               package-*.sh/.ps1 (installers), app-images.sh (the shipped FPGA images),
                driver-status.ps1
 packaging/     installer resources (macos/, windows/, linux/)
 third_party/   vendored FFmpeg, built from source

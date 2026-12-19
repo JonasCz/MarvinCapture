@@ -345,14 +345,16 @@ int main(int argc, char **argv)
     remove("script_b.dv");
     remove("script_c.dv");
 
-    /* 8. a tape without any video (a replay file of blank data, no frames): the capture leaves no
-     * file, the script runs to its end and exits 5 */
+    /* 8. a tape without any video (a replay file of blank data, no frames: a dv image USB dump whose
+     * packets are all zero, i.e. bad CRCs, no record): the capture leaves no file, the script runs
+     * to its end and exits 5 */
     {
         const char *empty = "blank_tape.bin";
         FILE *ef = fopen(empty, "wb");
         CHECK(ef);
+        fwrite("MCDVUSB1", 1, 8, ef);
         for (int i = 0; i < 16; i++) {
-            static const char zeros[16384];
+            static const char zeros[513 * 32];
             fwrite(zeros, 1, sizeof(zeros), ef);
         }
         fclose(ef);

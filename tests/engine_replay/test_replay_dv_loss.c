@@ -17,8 +17,8 @@
  */
 
 /*
- * ctest: a raw DV capture from an EP 0x88 dump that loses data in transit (built here from
- * the frames of dv-ntsc.dv with tests/ep88_synth.h): frames 4-6 whole, the tail (sequences
+ * ctest: a raw DV capture from a dv image USB dump that loses data in transit on the 1394 side
+ * (built here from the frames of dv-ntsc.dv with pin_dvsynth: dvusb_write.h): frames 4-6 whole, the tail (sequences
  * 7-9) of frame 10 and the first sequence of frame 11. The status must show
  *   - the 3 lost frames as dropped (frames_dropped, clip_frames_dropped) and lost_blocks,
  *   - frames 10 and 11 as the only frames with error (two frames, not one merged),
@@ -30,7 +30,7 @@
  */
 
 #include "replay_test_util.h"
-#include "../ep88_synth.h"
+#include "dvusb_write.h"
 
 #define FRAME 120000
 #define SEQ 12000
@@ -50,18 +50,6 @@ static unsigned char *read_whole_file(const char *path, long *out_len)
     return buf;
 }
 
-/* the sequences of frame `f` of the tape that do not arrive */
-static unsigned lost_mask(int f)
-{
-    if (f >= 4 && f <= 6)
-        return 0x3FF;
-    if (f == 10)
-        return 0x380;
-    if (f == 11)
-        return 0x001;
-    return 0;
-}
-
 int main(int argc, char **argv)
 {
     CHECK(argc == 2);
@@ -72,16 +60,22 @@ int main(int argc, char **argv)
     CHECK(src_len % FRAME == 0 && (src[3] & 0x80) == 0); /* NTSC */
     long src_frames = src_len / FRAME;
 
-    ep88_synth_t w;
-    memset(&w, 0, sizeof(w));
-    for (int f = 0; f < TAPE_FRAMES; f++)
-        for (int d = 0; d < 10; d++)
-            ep88_sequence(&w, src + (size_t)(f % src_frames) * FRAME + (size_t)d * SEQ,
-                          (lost_mask(f) >> d) & 1);
-    FILE *tf = fopen("dv_loss_test.bin", "wb");
-    CHECK(tf && fwrite(w.data, 1, w.len, tf) == w.len);
-    fclose(tf);
-    free(w.data);
+    /* 25 packets per DIF sequence, 250 per NTSC frame: frames 4-6 whole (packets 1000-1749), then
+     * sequences 7-9 of frame 10 and sequence 0 of frame 11 (packets 2675-2774) */
+    pin_dvsynth_config_t cfg;
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.xfer_packets = 8;
+    cfg.drop_iso_at = 10 * 250 + 7 * 25;
+    cfg.drop_iso_n = 100;
+    FILE *tf = NULL;
+    pin_dvsynth_t *w = dvusb_open("dv_loss_test.bin", &cfg, &tf);
+    CHECK(w);
+    for (int f = 0; f < TAPE_FRAMES; f++) {
+        if (f == 4)
+            pin_dvsynth_drop_iso(w, 3 * 250);
+        CHECK(pin_dvsynth_dv_frame(w, src + (size_t)(f % src_frames) * FRAME, FRAME) == 0);
+    }
+    CHECK(dvusb_close(w, tf) == 0);
 
     /* The capture is asked for before the first frame arrives: the frame that makes the
      * stream kind known is the one that opens the file. */

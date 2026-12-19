@@ -17,11 +17,10 @@
  */
 
 /*
- * ctest: feeds a raw EP 0x88 DV trace (ep88-pal.bin = PAL with 32 kHz audio,
- * ep88-ntsc.bin = NTSC with 48 kHz audio, made at test time, see
- * tests/data/README.md) through
- * dv_reassembler, then through sink_rewrap's DV_AVI and DV_MOV paths, and
- * checks the results by reopening them with libavformat:
+ * ctest: reads a DV recording frame by frame (dv-pal-32k.dv = PAL with 32 kHz
+ * audio, dv-ntsc.dv = NTSC with 48 kHz audio, made at test time, see
+ * tests/data/README.md), feeds the frames through sink_rewrap's DV_AVI and
+ * DV_MOV paths, and checks the results by reopening them with libavformat:
  *   - stream count/codec/dimensions/field order/SAR/title
  *   - DV AVI codec_tag == "dvsd"
  *   - video packet count == frames fed
@@ -29,8 +28,8 @@
  *     samples-per-frame within one frame
  *
  * It also doubles as the "dvaudio_check" the plan asks for: the same
- * capture is also written byte-for-byte as raw .dv (dv_reassembler's
- * ordinary output -- ground truth), then decoded whole with FFmpeg's own
+ * capture is also written byte-for-byte as raw .dv (the frames as read --
+ * ground truth), then decoded whole with FFmpeg's own
  * "dv" demuxer/audio-extractor and compared sample-for-sample against the
  * audio track our DV_AVI rewrap produced (see sink_rewrap.c's header
  * comment for why both sides share that same extraction code, and what
@@ -42,7 +41,6 @@
 #include "../../src/engine/pin_stop.h"
 #include "../../src/sinks/sinks_internal.h"
 #include "../../src/engine/dv_subcode.h"
-#include "../../src/core/dv_reassembler.h"
 
 #include <libavformat/avformat.h>
 
@@ -57,13 +55,7 @@ typedef struct {
     FILE *raw;
 } collect_ctx_t;
 
-static int on_write(const uint8_t *data, size_t len, void *user)
-{
-    collect_ctx_t *c = user;
-    return fwrite(data, 1, len, c->raw) == len ? 0 : -1;
-}
-
-static void on_unit(dv_format_t fmt, const uint8_t *data, size_t len, void *user)
+static void on_unit(int fmt, const uint8_t *data, size_t len, void *user)
 {
     (void)fmt;
     collect_ctx_t *c = user;
@@ -78,9 +70,10 @@ static void on_unit(dv_format_t fmt, const uint8_t *data, size_t len, void *user
     c->n++;
 }
 
-/* Reads every frame of `path` through dv_reassembler_feed, collecting whole
- * DV frames into *out and writing byte-identical raw .dv to raw_path. */
-static void reassemble(const char *path, const char *raw_path, collect_ctx_t *out)
+/* Reads every frame of the .dv file `path` (whole DIF frames, each 12 or 10
+ * sequences by the DSF bit of its header block), collecting them into *out and
+ * writing them byte-identical as raw .dv to raw_path. */
+static void read_dv(const char *path, const char *raw_path, collect_ctx_t *out)
 {
     memset(out, 0, sizeof(*out));
     out->raw = fopen(raw_path, "wb");
@@ -89,15 +82,18 @@ static void reassemble(const char *path, const char *raw_path, collect_ctx_t *ou
     FILE *in = fopen(path, "rb");
     CHECK(in);
 
-    dv_output_t o = { .write = on_write, .on_unit = on_unit, .user = out };
-    dv_reassembler_t r;
-    CHECK(dv_reassembler_init(&r, &o) == 0);
-
-    uint8_t buf[16384];
-    size_t n;
-    while ((n = fread(buf, 1, sizeof(buf), in)) > 0)
-        CHECK(dv_reassembler_feed(&r, buf, n) == 0);
-    dv_reassembler_finish(&r);
+    uint8_t *buf = malloc((size_t)DV_SEQ_COUNT_PAL * DV_SEQ_SIZE);
+    CHECK(buf);
+    for (;;) {
+        if (fread(buf, 1, 80, in) != 80)
+            break;
+        size_t len = (size_t)((buf[3] & 0x80) ? DV_SEQ_COUNT_PAL : DV_SEQ_COUNT_NTSC) * DV_SEQ_SIZE;
+        if (fread(buf + 80, 1, len - 80, in) != len - 80)
+            break;
+        CHECK(fwrite(buf, 1, len, out->raw) == len);
+        on_unit(0, buf, len, out);
+    }
+    free(buf);
     fclose(in);
     fclose(out->raw);
 
@@ -383,20 +379,17 @@ static void run_one(const char *trace_path, const char *tag)
     snprintf(mov_path, sizeof(mov_path), "test_dv_%s.mov", tag);
 
     collect_ctx_t frames;
-    reassemble(trace_path, raw_path, &frames);
+    read_dv(trace_path, raw_path, &frames);
 
     int is_pal = frames.lens[0] == (size_t)DV_SEQ_COUNT_PAL * DV_SEQ_SIZE;
     CHECK(is_pal || frames.lens[0] == (size_t)DV_SEQ_COUNT_NTSC * DV_SEQ_SIZE);
 
-    /* dv_reassembler hands every unit it finds to on_unit(), including a
-     * unit made oversized by a bogus resync (see dv_reassembler.h); every
-     * sink here is required to reject anything that isn't exactly 10/12
-     * whole sequences (sink_raw.c / sink_rewrap.c's is_valid_dv_unit_len)
-     * rather than feed a malformed frame to a muxer that assumes a fixed
-     * frame size, so the sample traces' own occasional damaged unit means
-     * fewer frames land in the sink's output than were pushed to it -- the
-     * container check below compares against this filtered count, not
-     * frames.n. */
+    /* every sink here is required to reject anything that isn't exactly
+     * 10/12 whole sequences (sink_raw.c / sink_rewrap.c's
+     * is_valid_dv_unit_len) rather than feed a malformed frame to a muxer
+     * that assumes a fixed frame size; the container check below compares
+     * against this filtered count, not frames.n (the same here: the frames
+     * come whole from a .dv file). */
     size_t valid_frames = 0;
     for (size_t i = 0; i < frames.n; i++)
         if (frames.lens[i] == (size_t)DV_SEQ_COUNT_PAL * DV_SEQ_SIZE ||
@@ -587,8 +580,8 @@ static void run_one(const char *trace_path, const char *tag)
 static void run_mixed_hold(const char *ntsc_trace, const char *pal_trace)
 {
     collect_ctx_t n = { 0 }, p = { 0 };
-    reassemble(ntsc_trace, "test_dv_mixh_n.dv", &n);
-    reassemble(pal_trace, "test_dv_mixh_p.dv", &p);
+    read_dv(ntsc_trace, "test_dv_mixh_n.dv", &n);
+    read_dv(pal_trace, "test_dv_mixh_p.dv", &p);
     const size_t nlen = (size_t)DV_SEQ_COUNT_NTSC * DV_SEQ_SIZE, plen = (size_t)DV_SEQ_COUNT_PAL * DV_SEQ_SIZE;
     collect_ctx_t c = { 0 };
     for (size_t i = 0; i < n.n && c.n < DV_HOLD_MAX - 1; i++)
@@ -634,7 +627,7 @@ static void run_mixed_hold(const char *ntsc_trace, const char *pal_trace)
 
 int main(int argc, char **argv)
 {
-    CHECK(argc == 3);   /* <pal-trace> <ntsc-trace> */
+    CHECK(argc == 3);   /* <pal.dv> <ntsc.dv> */
     if (!pin_test_have_fixture(argv[1]) || !pin_test_have_fixture(argv[2]))
         return 0;
     run_one(argv[1], "pal");

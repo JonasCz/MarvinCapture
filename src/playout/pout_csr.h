@@ -19,8 +19,9 @@
 /*
  * The target side of our 1394 node, as a virtual deck needs it: plug registers (IEC 61883-1),
  * incoming requests -> responses, FCP command frames, and the AV/C config ROM. Pure: no device
- * access. The hardware glue (pout_hw_link.c) feeds it the AR records pinnacle_1394.c hands to
- * its request hook and sends back the response headers it builds, with p1394_submit().
+ * access. The hardware glue (to be written for the dvout image, phase 3; the removed vendor-image
+ * version was pout_hw_link.c) feeds it the incoming requests and sends back the response headers
+ * it builds.
  *
  * Plug registers (CSR 0xFFFFF0000900..):
  *   oMPR  0x900  data rate capability 31:30, broadcast channel base 29:24 (63), number of output

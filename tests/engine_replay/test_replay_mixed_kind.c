@@ -17,7 +17,7 @@
  */
 
 /*
- * ctest: a tape with DV, then HDV, then DV again (ep88-dv-hdv-dv.bin: PAL DV 14
+ * ctest: a tape with DV, then HDV, then DV again (dvusb-dv-hdv-dv.bin: PAL DV 14
  * frames, HDV 1080i 50 pictures, NTSC DV 30 frames, as one EP 0x88 stream), captured
  * end to end through pin_api.h on the replay device from its start to its end:
  *   - to files (raw DV / raw HDV, no scene split): "name.dv" with every PAL frame,
@@ -30,7 +30,7 @@
  *     aspect and the title where its format has one, so both AVIs (the one opened after the HDV
  *     file too) read back (libavformat) as 16:9 with the title, and the raw .m2t has it as its
  *     DVB service name (an SDT packet behind the PAT and PMT, before the first GOP).
- * And a tape that starts on HDV (ep88-hdv-dv.bin: HDV 1080i 50 pictures, then PAL DV 50 frames),
+ * And a tape that starts on HDV (dvusb-hdv-dv.bin: HDV 1080i 50 pictures, then PAL DV 50 frames),
  * the same options: the raw .m2t with the title as its service name, then a DV AVI that is 16:9
  * (aspect, not aspect_hdv) with the title. Without a title (1.) nothing is added: PAT, PMT, GOP.
  *
@@ -198,7 +198,7 @@ int main(int argc, char **argv)
 {
     CHECK(argc == 2);
     char dump[4096], pal_path[4096], ntsc_path[4096];
-    snprintf(dump, sizeof(dump), "%s/ep88-dv-hdv-dv.bin", argv[1]);
+    snprintf(dump, sizeof(dump), "%s/dvusb-dv-hdv-dv.bin", argv[1]);
     snprintf(pal_path, sizeof(pal_path), "%s/dv-pal-32k.dv", argv[1]);
     snprintf(ntsc_path, sizeof(ntsc_path), "%s/dv-ntsc.dv", argv[1]);
     pin_test_require_fixture(dump);
@@ -285,7 +285,7 @@ int main(int argc, char **argv)
 
     /* 4. a tape that starts on HDV: raw .m2t, then DV AVI with aspect 16:9 (not aspect_hdv's 4:3) */
     char hdv_dv[4096];
-    snprintf(hdv_dv, sizeof(hdv_dv), "%s/ep88-hdv-dv.bin", argv[1]);
+    snprintf(hdv_dv, sizeof(hdv_dv), "%s/dvusb-hdv-dv.bin", argv[1]);
     pin_test_require_fixture(hdv_dv);
     const char *hd_names[] = { "mixed_kind_hdv.m2t", "mixed_kind_hdv-0002.avi", "mixed_kind_hdv-0003.avi",
                                "mixed_kind_hdv-0003.m2t", "mixed_kind_hdv.avi" };

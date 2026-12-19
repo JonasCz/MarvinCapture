@@ -17,20 +17,14 @@
  */
 
 /*
- * ctest: PIN_REPLAY=ep88-pal.bin (an EP 0x88 dump made at test time, see
- * tests/data/README.md), `pin_capture_start` with PIN_FMT_DV_RAW for a
- * couple of seconds (through pin_api.h, same calls the API capture path
- * makes) must produce whole 144000/120000-byte DV frames whose bytes are a
- * prefix-aligned slice of the baseline (dv_reassembler's own output for the
- * dump) -- at minimum, every frame the capture wrote must appear somewhere
- * in the baseline.
+ * ctest: PIN_REPLAY=dvusb-pal.bin (a dump of our dv image's USB stream made at test time from
+ * dv-pal-32k.dv by tests/make_dvusb.c, see tests/data/README.md), `pin_capture_start` with
+ * PIN_FMT_DV_RAW for a couple of seconds (through pin_api.h, same calls the API capture path
+ * makes) must produce whole 144000/120000-byte DV frames, every one of which appears in the
+ * baseline: the .dv file the dump was made from (the dump is lossless, so the session's
+ * pin_fpkt -> pin_dvrec path must give its frames back byte for byte).
  *
- * The baseline is produced fresh in the build dir by running
- * tests/replay_reassembler.c (the same tool tests/check_reassembler.cmake
- * uses) over the same trace; its path is passed in by CMake
- * ($<TARGET_FILE:...>) so this test never hardcodes a build layout.
- *
- * Usage: test_replay_dv_baseline <replay_reassembler_exe> <trace_file>
+ * Usage: test_replay_dv_baseline <source.dv> <trace_file>
  */
 
 #include "replay_test_util.h"
@@ -56,23 +50,12 @@ static unsigned char *read_whole_file(const char *path, long *out_len)
 int main(int argc, char **argv)
 {
     CHECK(argc == 3);
-    const char *reassembler_exe = argv[1];
+    const char *baseline_path = argv[1];
     const char *trace_path = argv[2];
 
     pin_test_require_fixture(trace_path);
+    pin_test_require_fixture(baseline_path);
 
-    /* 1. Produce the baseline fresh, in the current (build) directory. */
-    const char *baseline_path = "dv_baseline_test.out";
-    char cmd[2048];
-#if defined(_WIN32)
-    /* cmd.exe mis-parses "prog" "arg1" "arg2" (several quoted tokens) run
-     * through system() -- it needs the whole line wrapped in one more pair
-     * of quotes, a well-known cmd.exe/CRT system() quirk. */
-    snprintf(cmd, sizeof(cmd), "\"\"%s\" \"%s\" \"%s\"\"", reassembler_exe, trace_path, baseline_path);
-#else
-    snprintf(cmd, sizeof(cmd), "\"%s\" \"%s\" \"%s\"", reassembler_exe, trace_path, baseline_path);
-#endif
-    CHECK(system(cmd) == 0);
     long baseline_len = 0;
     unsigned char *baseline = read_whole_file(baseline_path, &baseline_len);
 

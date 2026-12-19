@@ -793,7 +793,7 @@ pinnacle_fx2ram_err_t pinnacle_fx2ram_attach(pinnacle_fx2ram_t *s, pinnacle_devi
     pinnacle_lock_update(lock, PINNACLE_LOCK_PREPARING, 0, 0);
     pinnacle_fx2ram_io_t io = { dev_ctrl_out, dev_ctrl_in, dev_version, NULL, dev };
     /* the Deluxe (the model that is RAM-loaded from the host) has the original 8 KB FX2 */
-    uint16_t code_end = dev->model->fx2_firmware ? PINNACLE_FX2RAM_CODE_END_FX2 : PINNACLE_FX2RAM_CODE_END_LP;
+    uint16_t code_end = dev->model->fx2_board == PINNACLE_MODEL_FX2_DELUXE ? PINNACLE_FX2RAM_CODE_END_FX2 : PINNACLE_FX2RAM_CODE_END_LP;
     pinnacle_fx2ram_init(s, &io, code_end);
     return PINNACLE_FX2RAM_OK;
 }

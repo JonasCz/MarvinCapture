@@ -23,20 +23,16 @@
 #
 #   1. (first time only) builds the minimal static FFmpeg into third_party/.
 #   2. Configures and builds the native core (libmarvin-core.dylib/.so,
-#      MarvinCaptureCLI, MarvinPlayoutDV, MarvinPlayoutAnalog) into build/<os>-<arch>/core, and runs the ctest suite.
+#      MarvinCaptureCLI, MarvinFpgaTool) into build/<os>-<arch>/core, and runs the ctest suite.
 #   3. Assembles build/<os>-<arch>/dist:
 #
 #        MarvinCaptureCLI           the command-line program
-#        MarvinPlayoutDV              plays DV/HDV files out as a virtual deck (docs/playout.md); it
-#                                   links the core statically and finds firmware/ next to itself
-#        MarvinRawCapture           raw SAA7113 ADC samples with the rawcap FPGA design (docs/rawcap.md)
 #        MarvinFpgaTool             developer tool for our own FPGA images (docs/fpga-tool.md)
-#        MarvinPlayoutAnalog        plays uncompressed video and PCM audio out of the analog outputs
-#                                   (docs/playout-analog.md); likewise static, finds firmware/ itself
 #        libmarvin-core.dylib       the core library (.so on Linux)
 #        libusb-1.0.0.dylib         macOS only: bundled libusb (Linux uses the
 #                                   system's libusb-1.0)
-#        firmware/                  FPGA bitstreams
+#        firmware/                  our FPGA images (scripts/app-images.sh: the ones that are built;
+#                                   the .rbf files are Quartus outputs, not in git)
 #        MarvinCapture.app          macOS only: the native GUI (gui/macos), ad-hoc
 #                                   signed; core, libusb and firmware are inside
 #                                   (Contents/Frameworks, Contents/Resources/firmware)
@@ -159,7 +155,9 @@ fi
 # --- 3. Assemble build/<os>-<arch>/dist ----------------------------------------------
 step "Assembling build/${PLATFORM}/dist"
 mkdir -p "${DIST}"
-cp -f "${CORE}/MarvinCaptureCLI" "${CORE}/MarvinPlayoutDV" "${CORE}/MarvinPlayoutAnalog" "${CORE}/MarvinRawCapture" "${CORE}/MarvinFpgaTool" "${DIST}/"
+# programs that were removed with the vendor files (left over from an older build)
+rm -f "${DIST}/MarvinPlayoutDV" "${DIST}/MarvinPlayoutAnalog" "${DIST}/MarvinRawCapture"
+cp -f "${CORE}/MarvinCaptureCLI" "${CORE}/MarvinFpgaTool" "${DIST}/"
 cp -f "${CORE}/${CORE_LIB}" "${DIST}/"
 [[ -n "${LIBUSB_LIB}" ]] && cp -f "${CORE}/${LIBUSB_LIB}" "${DIST}/"
 # the software video decoder (optional: only when rustup was there; one per CPU level on x86-64)
@@ -171,10 +169,9 @@ done
 [[ ${#DECODER_LIBS[@]} -eq 0 ]] && echo "note: no software decoder library (rustup / nightly missing?); the Software decoder choice will say so"
 # After the libraries are in dist: the CLI loads them (a clean tree has no dist yet).
 "${ROOT}/scripts/sync-cli-help.sh" "${DIST}/MarvinCaptureCLI"   # help text -> docs/cli.md
+# Our FPGA images: each one that is built (a warning for each that is not; never an error).
 rm -rf "${DIST}/firmware"
-mkdir -p "${DIST}/firmware"
-cp -f "${ROOT}/firmware/fpga-ohci.bin" "${ROOT}/firmware/fpga-capture.bin" "${ROOT}/firmware/fpga-render.bin" "${ROOT}/firmware/fpga-rawcap.bin" \
-      "${ROOT}/firmware/fx2-marvin.bin" "${ROOT}/firmware/README.md" "${DIST}/firmware/"
+"${ROOT}/scripts/app-images.sh" --copy-to "${DIST}/firmware" >/dev/null
 
 # --- 4. GUI --------------------------------------------------------------------------
 # macOS: gui/macos (SwiftPM) -> dist/MarvinCapture.app. Linux: none yet.
@@ -250,12 +247,12 @@ fi
 
 # --- Check ---------------------------------------------------------------------------
 step "Checking build/${PLATFORM}/dist"
-expect=(MarvinCaptureCLI MarvinPlayoutDV MarvinPlayoutAnalog MarvinRawCapture "${CORE_LIB}" ${LIBUSB_LIB}
-        firmware/fpga-ohci.bin firmware/fpga-capture.bin firmware/fpga-render.bin firmware/fx2-marvin.bin firmware/README.md)
+# (the FPGA images are not checked: app-images.sh has warned about any that are not built)
+expect=(MarvinCaptureCLI MarvinFpgaTool "${CORE_LIB}" ${LIBUSB_LIB} firmware)
 [[ "${OS}" == macos && "${SKIP_GUI}" -eq 0 ]] && expect+=(MarvinCapture.app/Contents/MacOS/MarvinCapture
         MarvinCapture.app/Contents/Info.plist MarvinCapture.app/Contents/Resources/AppIcon.icns
         MarvinCapture.app/Contents/Frameworks/"${CORE_LIB}" MarvinCapture.app/Contents/Frameworks/"${LIBUSB_LIB}"
-        MarvinCapture.app/Contents/Resources/firmware/fpga-ohci.bin)
+        MarvinCapture.app/Contents/Resources/firmware)
 missing=()
 for f in "${expect[@]}"; do
     [[ -e "${DIST}/${f}" ]] || missing+=("${f}")

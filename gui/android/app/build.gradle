@@ -63,14 +63,17 @@ def stageNativeLibs = tasks.register('stageNativeLibs', Sync) {
     }
 }
 
-// The FPGA bitstreams as assets (the app copies them to its files dir at first start). The FX2
-// firmware is left out: only the MovieBox Deluxe needs it, and it cannot be opened from a file
-// descriptor yet.
+// Our FPGA images as assets (the app copies them to its files dir at first start): the firmware/
+// directory scripts/build-android-native.sh puts in dist (scripts/app-images.sh: the images that
+// are built). The images are the same for every ABI: the first one's are taken. The FX2 firmware
+// is inside the core library.
 def stageAssets = tasks.register('stageAssets', Sync) {
     into assetStage
-    from(new File(repoRoot, 'firmware')) {
-        include 'fpga-ohci.bin', 'fpga-capture.bin', 'README.md'
-        into 'firmware'
+    if (!abis.isEmpty()) {
+        from(new File(repoRoot, "build/android-${abis[0]}/dist/firmware")) {
+            include '*.rbf'
+            into 'firmware'
+        }
     }
 }
 

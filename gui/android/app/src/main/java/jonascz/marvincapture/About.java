@@ -38,9 +38,7 @@ final class About {
                 + "• libusb 1.0.30, LGPL-2.1-or-later, https://libusb.info\n"
                 + "Their unmodified sources and the scripts that build them are named in the repository "
                 + "(third_party/README.md); with the app's own source you can rebuild and relink them.\n\n"
-                + "Firmware: the capture box's FPGA bitstreams (fpga-ohci.bin, fpga-capture.bin) are "
-                + "Pinnacle Systems' copyright, not this project's, and are not covered by its licence. They are "
-                + "included only because the hardware does nothing without them and has been discontinued "
-                + "since around 2005 (firmware/README.md in the repository).";
+                + "Firmware: the FPGA images and the USB controller firmware are this project's own "
+                + "(sources in fpga/ and fx2fw/ in the repository), under the same licence.";
     }
 }

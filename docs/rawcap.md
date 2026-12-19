@@ -1,4 +1,12 @@
-# MarvinRawCapture: raw video samples for software decoding
+# Raw video samples for software decoding (MarvinRawCapture, removed)
+
+> **The `MarvinRawCapture` program was removed** (2026-12-19), with its FPGA design
+> `fpga-rawcap.bin` and the core code behind it (`pinnacle_rawcap.c`, `rawcap_stream.c`,
+> `pin_rawsrc.c`). Our `araw` image replaces it: `MarvinFpgaTool fw-acap-capture` captures raw
+> samples with it now ([fpga-tool.md](fpga-tool.md), [handoff/acap-image.md](handoff/acap-image.md)),
+> and the app will later. The software decoder in `decode/` stays and is meant for `araw` captures.
+> This page describes the removed program; the measurements (sample clock, audio clock, Y/C order)
+> are properties of the hardware and still hold.
 
 `MarvinRawCapture` captures the **raw ADC samples** of the SAA7113 video decoder on a Pinnacle
 Studio 700-USB, plus line-in audio. Nothing is decoded on the device. The output is for software

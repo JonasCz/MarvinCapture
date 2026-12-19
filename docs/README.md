@@ -36,9 +36,9 @@
 - [handoff/macos-cpu-usage.md](handoff/macos-cpu-usage.md): macOS GUI CPU results and what remains.
 - [handoff/dv-timecode-warning.md](handoff/dv-timecode-warning.md): the DV "invalid timecode" warning.
 - [handoff/android-plan.md](handoff/android-plan.md): feasibility and plan for an Android GUI (not started).
-- [playout.md](playout.md): MarvinPlayoutDV, DV/HDV playout and a virtual deck over files (usage, timing model, test plan).
-- [playout-analog.md](playout-analog.md): MarvinPlayoutAnalog, analog (composite / S-Video / line audio) playout from uncompressed video (usage, limits, USB bandwidth).
-- [rawcap.md](rawcap.md): MarvinRawCapture, raw SAA7113 ADC samples (bypass mode) and line audio with our own FPGA design, for software decoders (700-USB).
+- [playout.md](playout.md): DV/HDV playout and a virtual deck over files. The program (MarvinPlayoutDV, vendor bitstream) was removed; the page is the plan for playout on our dvout image (phase 3).
+- [playout-analog.md](playout-analog.md): analog playout. The program (MarvinPlayoutAnalog, vendor bitstream) was removed; our aplay image replaces it.
+- [rawcap.md](rawcap.md): raw SAA7113 ADC samples (bypass mode) and line audio, for software decoders. The program (MarvinRawCapture) was removed; our araw image (`MarvinFpgaTool fw-acap-capture`) replaces it. The hardware measurements still hold.
 - [fpga-tool.md](fpga-tool.md): MarvinFpgaTool, the developer tool for our own FPGA images (load with the lint gate, registers, the EP 0x82 + 0x86 packet stream, rate and stall tests, pin monitor); the stream format is [handoff/stream-format.md](handoff/stream-format.md).
 - [handoff/analog-playout-re.md](handoff/analog-playout-re.md), [handoff/adv717x-reference.md](handoff/adv717x-reference.md): the reverse engineering and the ADV7179 encoder reference behind it.
 - [handoff/playout-feasibility.md](handoff/playout-feasibility.md): the vendor-driver analysis behind it (isochronous
@@ -50,6 +50,6 @@
 
 **Elsewhere**
 
-- [../firmware/README.md](../firmware/README.md): the FPGA bitstreams and their licence.
+- [building.md#fpga-images](building.md#fpga-images): which of our FPGA images the app ships, and how they get into `firmware/`.
 - [../third_party/README.md](../third_party/README.md): the vendored FFmpeg.
 - [../src/engine/README.md](../src/engine/README.md): the hardware-free engine modules.

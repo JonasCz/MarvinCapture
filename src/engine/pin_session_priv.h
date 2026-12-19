@@ -37,8 +37,10 @@
 #include "../core/pinnacle_lock.h"
 #include "../core/pinnacle_1394.h"
 #include "../core/pinnacle_analog.h"
-#include "../core/pinnacle_stream.h"
-#include "../core/dv_reassembler.h"
+#include "../core/pinnacle_bringup.h"
+#include "pin_asrc.h"
+#include "pin_dvlink.h"
+#include "pin_dvunits.h"
 #include "../sinks/pin_sink.h"
 #include "../sinks/pin_writer.h"
 #include "pin_deck.h"
@@ -207,19 +209,29 @@ struct pin_session {
     int ctl_dirty_picture, ctl_dirty_gain;
     int analog_restart;           /* analog: the standard changed; restart video at the target */
     pinnacle_std_t analog_target_std;
-    /* analog: s->analog is open (Capture design running, decoder and codec initialised) and
+    /* analog: the analog source is open (its image running, decoder and codec initialised) and
      * the device was left in that state: an input switch to the other analog input only
-     * needs the decoder input changed. Cleared whenever the design may have changed. */
+     * needs the decoder input changed. Cleared whenever the image may have changed. */
     int analog_valid;
-    /* the software decoder (PIN_CTL_DECODER .. PIN_CTL_COUNT - 1 as the user set them) */
+    /* the software decoder options (PIN_CTL_DECODER .. PIN_CTL_COUNT - 1 as the user set them),
+     * kept for the analog source (araw) */
     int sw_opts[PIN_CTL_COUNT - PIN_CTL_DECODER];
     int decoder_restart;          /* analog: the decoder choice changed; bring the input up again */
-    int sw_running;               /* analog: the software path runs (rawsrc valid) */
-    struct pin_rawsrc *rawsrc;
+
+    /* our firmware and the mode's FPGA image on the unit (pinnacle_bringup.h; worker thread) */
+    pinnacle_bringup_t bu;
+    int bu_open;
+    /* the DV / HDV link over the dv image (worker thread; NULL while not in DV) */
+    pin_dvlink_t *dvlink;
+    /* the analog source (pin_asrc.h): the registered ops (NULL: no analog input in this build) and
+     * the open source's state */
+    const pin_asrc_ops_t *asrc;
+    void *asrc_ctx;
+    pinnacle_analog_config_t analog_cfg;   /* as the source was opened / last changed */
+    unsigned analog_width, analog_height;
 
     /* capture pipeline (only valid while CAPTURING) */
     pin_capture_opts_t capture_opts;
-    pinnacle_analog_t analog;
     pin_writer_t *writer;
     unsigned writer_gen;            /* counts writers started; never 0 once one is */
     unsigned repeat_gen;            /* analog: the writer that took frame repeat_index (0 none) */

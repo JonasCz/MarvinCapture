@@ -16,13 +16,14 @@
 
 # --- Test fixtures ---------------------------------------------------------------------
 # The recordings the replay and sink tests run on are made at test time, not committed:
-# synthetic DV and HDV files from the ffmpeg command-line tool, and raw EP 0x88 dumps that
-# make_ep88 wraps around two of the DV files. The fixture-setup test pin_test_data writes
+# synthetic DV and HDV files from the ffmpeg command-line tool, and dv image USB dumps
+# (src/engine/pin_dvsynth.h) that make_dvusb wraps around them. The fixture-setup test pin_test_data writes
 # them into <build>/tests/data (make_fixtures.cmake, tests/data/README.md); every test that
 # reads them has FIXTURES_REQUIRED pin_test_data and gets their paths from PIN_TEST_DATA.
 # Without ffmpeg those tests print SKIP and pass, except when the environment variable CI
 # is set: then they fail. -DPIN_TEST_FFMPEG=OFF configures as if there were no ffmpeg.
-add_executable(make_ep88 make_ep88.c)
+add_executable(make_dvusb make_dvusb.c)
+target_link_libraries(make_dvusb PRIVATE pinnacle_engine_pure)
 
 find_program(PIN_TEST_FFMPEG ffmpeg DOC "ffmpeg command-line tool that makes the test fixtures")
 if(PIN_TEST_FFMPEG)
@@ -37,65 +38,14 @@ endif()
 set(PIN_TEST_DATA "${CMAKE_BINARY_DIR}/tests/data")
 set(PIN_TEST_DATA "${PIN_TEST_DATA}" PARENT_SCOPE)
 add_test(NAME pin_test_data
-    COMMAND "${CMAKE_COMMAND}" "-DFFMPEG=${_pin_test_ffmpeg}" "-DMAKE_EP88=$<TARGET_FILE:make_ep88>"
+    COMMAND "${CMAKE_COMMAND}" "-DFFMPEG=${_pin_test_ffmpeg}" "-DMAKE_DVUSB=$<TARGET_FILE:make_dvusb>"
             "-DOUT=${PIN_TEST_DATA}" -P "${CMAKE_CURRENT_SOURCE_DIR}/make_fixtures.cmake")
 set_tests_properties(pin_test_data PROPERTIES FIXTURES_SETUP pin_test_data TIMEOUT 120)
-
-add_executable(replay_reassembler replay_reassembler.c)
-target_link_libraries(replay_reassembler PRIVATE pinnacle_core)
-
-# dv_reassembler end to end: each generated EP 0x88 dump, reassembled, must give back the
-# .dv file it was made from, byte for byte (check_reassembler.cmake).
-foreach(_pair "pal;dv-pal-32k.dv" "ntsc;dv-ntsc.dv")
-    list(GET _pair 0 _std)
-    list(GET _pair 1 _src)
-    add_test(NAME reassembler_ep88_${_std}
-        COMMAND "${CMAKE_COMMAND}"
-                -DEXE=$<TARGET_FILE:replay_reassembler>
-                -DINPUT=${PIN_TEST_DATA}/ep88-${_std}.bin
-                -DSOURCE=${PIN_TEST_DATA}/${_src}
-                -DOUTPUT=${CMAKE_CURRENT_BINARY_DIR}/ep88-${_std}.out
-                -P "${CMAKE_CURRENT_SOURCE_DIR}/check_reassembler.cmake")
-    set_tests_properties(reassembler_ep88_${_std} PROPERTIES FIXTURES_REQUIRED pin_test_data)
-endforeach()
-
-# dv_reassembler on tapes that mix formats (PAL / NTSC, DV / HDV, a stray burst, an HDV
-# video PID change), from the mixed dumps make_fixtures.cmake makes.
-add_executable(test_reassembler_mixed test_reassembler_mixed.c)
-target_link_libraries(test_reassembler_mixed PRIVATE pinnacle_core)
-add_test(NAME test_reassembler_mixed COMMAND test_reassembler_mixed "${PIN_TEST_DATA}")
-set_tests_properties(test_reassembler_mixed PROPERTIES FIXTURES_REQUIRED pin_test_data TIMEOUT 60)
-
-# dv_reassembler on a stream that loses sequences and whole frames in transit (synthetic, no
-# fixture files).
-add_executable(test_reassembler_loss test_reassembler_loss.c)
-target_link_libraries(test_reassembler_loss PRIVATE pinnacle_core)
-add_test(NAME test_reassembler_loss COMMAND test_reassembler_loss)
-set_tests_properties(test_reassembler_loss PROPERTIES TIMEOUT 60)
-
-# The analog assembler on synthetic packets (includes pinnacle_analog.c for its static functions).
-add_executable(test_analog_assembler test_analog_assembler.c)
-target_link_libraries(test_analog_assembler PRIVATE pinnacle_core)
-add_test(NAME test_analog_assembler COMMAND test_analog_assembler)
-set_tests_properties(test_analog_assembler PROPERTIES TIMEOUT 60)
 
 # The SAA7113 register values the analog options give (pinnacle_saa7113_reg).
 add_executable(test_saa7113_regs test_saa7113_regs.c)
 target_link_libraries(test_saa7113_regs PRIVATE pinnacle_core)
 add_test(NAME test_saa7113_regs COMMAND test_saa7113_regs)
-
-# The rawcap packet stream (src/core/rawcap_stream.c): unpacking, headers, gaps.
-add_executable(test_rawcap_stream test_rawcap_stream.c)
-target_link_libraries(test_rawcap_stream PRIVATE pinnacle_core)
-add_test(NAME test_rawcap_stream COMMAND test_rawcap_stream)
-
-add_executable(test_render_regs test_render_regs.c)
-target_link_libraries(test_render_regs PRIVATE pinnacle_core)
-add_test(NAME test_render_regs COMMAND test_render_regs)
-
-add_executable(test_render_sync test_render_sync.c)
-target_link_libraries(test_render_sync PRIVATE pinnacle_core)
-add_test(NAME test_render_sync COMMAND test_render_sync)
 
 # pinnacle_lock: hardware-free (see tests/test_lock.c), but it does spawn a
 # real child process (fork on POSIX, CreateProcess on Windows) to exercise
@@ -112,8 +62,8 @@ target_link_libraries(test_pin_cond PRIVATE pinnacle_core)
 add_test(NAME pin_cond COMMAND test_pin_cond)
 set_tests_properties(pin_cond PROPERTIES TIMEOUT 60)
 
-# pinnacle_1394: EP 0x84 parsing, response matching and the async AT queue (owed write
-# responses, AV/C command acks) on synthetic records; pinnacle_cfg reply matching.
+# pinnacle_1394: AV/C response matching; pinnacle_cfg reply matching (the vendor transport's
+# EP 0x84 parsing tests went with it; the link over the tunnel: pinnacle_1394_tunnel below).
 add_executable(test_p1394 test_p1394.c)
 target_link_libraries(test_p1394 PRIVATE pinnacle_core)
 add_test(NAME pinnacle_1394 COMMAND test_p1394)
@@ -123,23 +73,6 @@ add_executable(test_winusb test_winusb.c)
 target_link_libraries(test_winusb PRIVATE pinnacle_core)
 add_test(NAME pinnacle_winusb COMMAND test_winusb)
 
-add_executable(test_fx2 test_fx2.c)
-target_link_libraries(test_fx2 PRIVATE pinnacle_core)
-add_test(NAME pinnacle_fx2 COMMAND test_fx2)
-
-# dv_reassembler on streams that lose arbitrary packets, and on header-like video data
-# (synthetic, no fixture files).
-add_executable(test_reassembler_holes test_reassembler_holes.c)
-target_link_libraries(test_reassembler_holes PRIVATE pinnacle_core)
-add_test(NAME test_reassembler_holes COMMAND test_reassembler_holes)
-set_tests_properties(test_reassembler_holes PROPERTIES TIMEOUT 300)
-
-# dv_reassembler: the blocks of a sequence that lost packets stay in their own slots.
-add_executable(test_reassembler_blocks test_reassembler_blocks.c)
-target_link_libraries(test_reassembler_blocks PRIVATE pinnacle_core pinnacle_engine_pure)
-add_test(NAME test_reassembler_blocks COMMAND test_reassembler_blocks)
-set_tests_properties(test_reassembler_blocks PROPERTIES TIMEOUT 300)
-
 # pinnacle_fx2ram: FX2 RAM loader over 0xA0 (C2 / Intel HEX parsing on the real EEPROM dumps,
 # the CPUCS rules, a fake FX2 for the hold / write / read / release sequence).
 add_executable(test_fx2ram test_fx2ram.c)
@@ -148,14 +81,9 @@ target_compile_definitions(test_fx2ram PRIVATE FX2RAM_EEPROM_DIR="${CMAKE_SOURCE
 add_test(NAME pinnacle_fx2ram COMMAND test_fx2ram)
 set_tests_properties(pinnacle_fx2ram PROPERTIES SKIP_RETURN_CODE 77)   # no docs/datasheets (git-ignored)
 
-# The host 1394 stack's transports (docs/handoff/host-1394-transport.md): the vendor transport sends
-# exactly the EP 0x02 bytes it sent before the transport split (golden hash against an emulator of
-# the vendor image), and the tunnel transport brings an OHCI link up and runs transactions against a
+# The host 1394 stack's transport (docs/handoff/host-1394-transport.md): the tunnel transport brings an OHCI link up and runs transactions against a
 # model of the dv image's PCI layer + FW3226 (link-up, self-IDs, config ROM read, bus reset
 # mid-transaction, AR wrap, lost events, the I2C entry protocol).
-add_executable(test_p1394_vendor test_p1394_vendor.c p1394_vendor_emu.c)
-target_link_libraries(test_p1394_vendor PRIVATE pinnacle_core)
-add_test(NAME pinnacle_1394_vendor COMMAND test_p1394_vendor)
 add_executable(test_p1394_tunnel test_p1394_tunnel.c p1394_ohci_model.c)
 target_link_libraries(test_p1394_tunnel PRIVATE pinnacle_core)
 add_test(NAME pinnacle_1394_tunnel COMMAND test_p1394_tunnel)

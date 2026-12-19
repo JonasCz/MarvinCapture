@@ -59,6 +59,7 @@ add_library(pinnacle_engine_pure STATIC
     pin_fpkt.c
     pin_acap.c
     pin_dvrec.c
+    pin_dvsynth.c
     pin_pci.c
     pin_i2cdec.c
 )
@@ -125,6 +126,17 @@ if(PIN_BUILD_TESTS)
     pinnacle_engine_test(test_pin_fpkt)
     pinnacle_engine_test(test_pin_acap)
     pinnacle_engine_test(test_pin_dvrec)
+    pinnacle_engine_test(test_pin_dvsynth)
+    # the dv image USB dumps make_dvusb writes for the replay tests (pin_test_data) decode back to
+    # their sources byte for byte
+    foreach(_pair "pal;dv-pal-32k.dv" "ntsc;dv-ntsc.dv" "dv-hdv-dv;dv-pal-32k.dv;hdv.ts;dv-ntsc.dv")
+        list(GET _pair 0 _name)
+        list(REMOVE_AT _pair 0)
+        list(TRANSFORM _pair PREPEND "${PIN_TEST_DATA}/")
+        add_test(NAME dvusb_roundtrip_${_name}
+                 COMMAND test_pin_dvsynth "${PIN_TEST_DATA}/dvusb-${_name}.bin" ${_pair})
+        set_tests_properties(dvusb_roundtrip_${_name} PROPERTIES FIXTURES_REQUIRED pin_test_data)
+    endforeach()
     pinnacle_engine_test(test_pin_pci)
     pinnacle_engine_test(test_pin_i2cdec)
     # also check the recordings the fixture-setup test pin_test_data makes at test time
@@ -166,4 +178,12 @@ endif()
 target_sources(pinnacle_engine_pure PRIVATE pin_dvcap.c)
 if(PIN_BUILD_TESTS)
     pinnacle_engine_test(test_pin_dvcap)
+endif()
+
+# The session's DV / HDV units from the dv image's records (replaces the vendor stream's reassembler)
+target_sources(pinnacle_engine_pure PRIVATE pin_dvunits.c)
+if(PIN_BUILD_TESTS)
+    pinnacle_engine_test(test_pin_dvunits)
+    pinnacle_engine_test(test_pin_mode)
+    target_link_libraries(test_pin_mode PRIVATE pinnacle_core)
 endif()

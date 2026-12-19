@@ -20,7 +20,6 @@
  * (pin_devsel_pick) and the device table prints (pin_devsel_table_text). No hardware. */
 
 #include "pin_devsel.h"
-#include "pinnacle_render.h"
 #include "../core/pinnacle_lock.h"
 
 #include <stdio.h>
@@ -158,8 +157,8 @@ int main(void)
     for (int i = 0; i < pinnacle_model_table_count; i++) {
         uint16_t pid = pinnacle_model_table[i].pid;
         CHECK(pinnacle_model_can_output(pid, PINNACLE_OUT_DV), "DV out of %04x", pid);
-        CHECK(pinnacle_render_supported(pid) == pinnacle_model_can_output(pid, PINNACLE_OUT_ANALOG),
-              "render_supported agrees for %04x", pid);
+        CHECK(pinnacle_model_table[i].analog_out == pinnacle_model_can_output(pid, PINNACLE_OUT_ANALOG),
+              "analog out agrees with the table for %04x", pid);
     }
     CHECK(!pinnacle_model_can_output(0x9999, PINNACLE_OUT_DV), "unknown pid DV");
 

@@ -18,7 +18,6 @@
 
 #include "pout_out.h"
 
-#include "dv_reassembler.h"
 #include "pin_log.h"
 #include "pin_naming.h"
 
@@ -26,22 +25,24 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* The ring layout of the capture path (docs/protocol.md): device addresses 0x7000..0xFFFF.
- * Messages are cut at the ring's end like the device's, and are not aligned to records. */
-#define RING_ADDR 0x7000u
-#define RING_BYTES 0x9000u
-#define MSG_BYTES 1024u
+#define CIP_BYTES 8u
+#define DV_BLOCK 480u           /* DV: one data block (DBS 0x78) per data packet: 6 DIF blocks */
+#define SRC_PACKET 192u         /* HDV: 4-byte source packet header + 188-byte TS packet */
+#define TS_PACKET 188u
+#define DV_FRAME_MAX 144000u
 
 typedef struct {
     pout_out_t base; /* first: pout_out_t * converts to file_out_t * */
     FILE *fp;
-    dv_output_t sink;
-    dv_reassembler_t *r;
-    uint8_t msg[MSG_BYTES];
-    unsigned msg_len;
-    uint32_t msg_addr, ring_pos;
-    unsigned long cycle;
     int started, failed;
+    /* DV: the frame being collected; written whole, from a frame start (DIF block 0) on */
+    uint8_t frame[DV_FRAME_MAX];
+    size_t frame_len, frame_size;
+    int dv_synced;
+    /* CIP continuity: DBC of the next data block, once a data packet has been seen */
+    int have_dbc;
+    unsigned dbc;
+    unsigned long dbc_errors;
     /* the files written: names[0] is the path given, the others follow format switches */
     char **names;
     int nnames;
@@ -49,89 +50,83 @@ typedef struct {
     pout_media_t media;     /* the kind of the file being written */
 } file_out_t;
 
-static void put_le32(uint8_t *p, uint32_t v)
-{
-    p[0] = (uint8_t)v;
-    p[1] = (uint8_t)(v >> 8);
-    p[2] = (uint8_t)(v >> 16);
-    p[3] = (uint8_t)(v >> 24);
-}
-
-static int msg_flush(file_out_t *f)
-{
-    if (f->msg_len == 0)
-        return 0;
-    uint8_t buf[4 + MSG_BYTES];
-    put_le32(buf, (9u << 28) | ((uint32_t)f->msg_len << 16) | f->msg_addr);
-    memcpy(buf + 4, f->msg, f->msg_len);
-    unsigned n = 4 + f->msg_len;
-    f->msg_len = 0;
-    return dv_reassembler_feed(f->r, buf, n);
-}
-
-static int ring_put(file_out_t *f, const uint8_t *p, size_t n)
-{
-    while (n > 0) {
-        if (f->msg_len == 0)
-            f->msg_addr = RING_ADDR + f->ring_pos;
-        size_t k = MSG_BYTES - f->msg_len;
-        if (k > n)
-            k = n;
-        if (k > RING_BYTES - f->ring_pos)
-            k = RING_BYTES - f->ring_pos;
-        memcpy(f->msg + f->msg_len, p, k);
-        f->msg_len += (unsigned)k;
-        f->ring_pos += (uint32_t)k;
-        p += k;
-        n -= k;
-        if (f->ring_pos == RING_BYTES) {
-            f->ring_pos = 0;
-            if (msg_flush(f))
-                return -1;
-        } else if (f->msg_len == MSG_BYTES && msg_flush(f)) {
-            return -1;
-        }
-    }
-    return 0;
-}
-
 static int file_start(pout_out_t *o)
 {
     file_out_t *f = (file_out_t *)o;
     if (f->started)
         return -1;
-    f->r = (dv_reassembler_t *)calloc(1, sizeof *f->r);
-    if (!f->r)
-        return -1;
-    dv_output_file(&f->sink, f->fp);
-    if (dv_reassembler_init(f->r, &f->sink) != 0) {
-        free(f->r);
-        f->r = NULL;
-        return -1;
-    }
-    f->msg_len = 0;
-    f->ring_pos = 0;
+    f->frame_len = 0;
+    f->dv_synced = 0;
+    f->have_dbc = 0;
     f->started = 1;
     return 0;
 }
 
-/* OHCI buffer-fill record: isoch header (dataLength, tag 1, channel 63, tcode 0xA), the packet
- * padded to a quadlet, trailer (xferStatus 0x8411, 3 bits of seconds + 13 bits of cycle). */
+static int put(file_out_t *f, const uint8_t *p, size_t n)
+{
+    return fwrite(p, 1, n, f->fp) == n ? 0 : -1;
+}
+
+/* The first DIF block of a DV frame: the header section (SCT 0) of DIF sequence 0, DBN 0. */
+static int dv_frame_start(const uint8_t *p)
+{
+    return (p[0] & 0xE0u) == 0 && (p[1] >> 4) == 0 && p[2] == 0;
+}
+
+static int dv_block(file_out_t *f, const uint8_t *cip, const uint8_t *p)
+{
+    if (dv_frame_start(p)) {
+        if (f->frame_len)
+            pin_logf(PIN_LOG_DEBUG, "playout file output: dropping a DV frame cut short (%zu bytes)\n", f->frame_len);
+        f->frame_len = 0;
+        f->frame_size = (cip[5] & 0x80u) ? 144000u : 120000u; /* FDF 50/60 bit */
+        f->dv_synced = 1;
+    }
+    if (!f->dv_synced)
+        return 0;
+    memcpy(f->frame + f->frame_len, p, DV_BLOCK);
+    f->frame_len += DV_BLOCK;
+    if (f->frame_len < f->frame_size)
+        return 0;
+    f->frame_len = 0;
+    f->dv_synced = 0;       /* the next frame starts with its own DIF block 0 */
+    return put(f, f->frame, f->frame_size);
+}
+
+/* One isochronous packet: the CIP header (IEC 61883-1, two quadlets) and its data blocks. DV
+ * (FMT 0): 480 bytes of DIF. HDV (FMT 0x20, 61883-4): whole 192-byte source packets, whose TS
+ * packets are written without the 4-byte source packet header. An empty packet carries no data. */
 static int file_packet(pout_out_t *o, const uint8_t *pkt, unsigned len)
 {
     file_out_t *f = (file_out_t *)o;
-    static const uint8_t pad[4];
-    uint8_t q[4];
-    if (!f->started || f->failed)
-        return -1;
-    put_le32(q, ((uint32_t)len << 16) | (1u << 14) | (63u << 8) | (0xAu << 4));
-    if (ring_put(f, q, 4) || ring_put(f, pkt, len) || ring_put(f, pad, ((len + 3u) & ~3u) - len))
+    if (!f->started || f->failed || len < CIP_BYTES || (len & 3u))
         goto fail;
-    put_le32(q, (0x8411u << 16) | (uint32_t)(((f->cycle / 8000) & 7) << 13) | (uint32_t)(f->cycle % 8000));
-    if (ring_put(f, q, 4))
+    unsigned dbs = pkt[1];
+    unsigned fn = pkt[2] >> 6;
+    unsigned fmt = pkt[4] & 0x3Fu;
+    unsigned payload = len - CIP_BYTES;
+    if (payload == 0)
+        return 0;
+    unsigned blocks = dbs ? payload / (dbs * 4u) : 0;
+    if (!blocks || payload % (dbs * 4u))
         goto fail;
-    f->cycle++;
-    return 0;
+    if (f->have_dbc && pkt[3] != f->dbc)
+        f->dbc_errors++;
+    f->have_dbc = 1;
+    f->dbc = (pkt[3] + blocks) & 0xFFu;
+    const uint8_t *p = pkt + CIP_BYTES;
+    if (fmt == 0x00 && dbs * 4u == DV_BLOCK && fn == 0) {
+        for (unsigned i = 0; i < blocks; i++)
+            if (dv_block(f, pkt, p + i * DV_BLOCK))
+                goto fail;
+        return 0;
+    }
+    if (fmt == 0x20 && payload % SRC_PACKET == 0) {
+        for (unsigned i = 0; i < payload / SRC_PACKET; i++)
+            if (put(f, p + i * SRC_PACKET + 4u, TS_PACKET))
+                goto fail;
+        return 0;
+    }
 fail:
     f->failed = 1;
     return -1;
@@ -142,11 +137,11 @@ static void file_stop(pout_out_t *o)
     file_out_t *f = (file_out_t *)o;
     if (!f->started)
         return;
-    msg_flush(f);
-    dv_reassembler_finish(f->r);
-    free(f->r);
-    f->r = NULL;
+    f->frame_len = 0;   /* a DV frame cut short is dropped */
+    f->dv_synced = 0;
     f->started = 0;
+    if (f->dbc_errors)
+        pin_logf(PIN_LOG_INFO, "playout file output: %lu DBC discontinuities\n", f->dbc_errors);
     fflush(f->fp);
 }
 
@@ -206,7 +201,7 @@ static int file_format(pout_out_t *o, const pout_frame_fmt_t *fmt)
         f->failed = 1;
         return -1;
     }
-    /* finish the file of the old kind, start the next one with a fresh reassembler */
+    /* finish the file of the old kind, start the next one */
     file_stop(o);
     fclose(f->fp);
     f->fp = fopen(path, "wb");
@@ -217,6 +212,11 @@ static int file_format(pout_out_t *o, const pout_frame_fmt_t *fmt)
     f->media = fmt->media;
     pin_logf(PIN_LOG_INFO, "playout: the format changes, continuing in %s\n", path);
     return file_start(o);
+}
+
+unsigned long pout_out_file_dbc_errors(const pout_out_t *o)
+{
+    return o && o->start == file_start ? ((const file_out_t *)o)->dbc_errors : 0;
 }
 
 int pout_out_file_count(const pout_out_t *o)

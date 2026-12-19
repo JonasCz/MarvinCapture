@@ -17,33 +17,20 @@
  */
 
 /*
- * Analog capture (composite / S-video + stereo line audio).
- *
- * Analog is a different FPGA design from DV: pinnacle_analog_open() loads
- * the Capture bitstream (it replaces the OHCI one if DV was running, no
- * replug needed) and selects alt setting 3. From then on everything is
- * I2C over the config channel:
- *
- *   0x4a  Philips SAA7113 video decoder
- *   0xf0  the FPGA's capture block, which also bridges an AC'97 codec
- *
- * Video arrives on EP 0x82, audio on EP 0x86. See docs/analog.md.
+ * The SAA7113 analog video decoder: inputs, colour standards, picture controls and the register
+ * values they give (pure; no device access). Used by our analog images' set-up (acap / araw) and
+ * by the session's controls. The vendor Capture image's capture path was removed (2026-12-19).
  */
 
 #ifndef PINNACLE_ANALOG_H
 #define PINNACLE_ANALOG_H
 
-#include "pinnacle_device.h"
 #include <stddef.h>
 #include <stdint.h>
 
 #ifdef __cplusplus
 extern "C" {
 #endif
-
-#define PINNACLE_ALT_SETTING_CAPTURE 3
-#define PINNACLE_EP_VIDEO_IN 0x82
-#define PINNACLE_EP_AUDIO_IN 0x86
 
 typedef enum {
     PINNACLE_INPUT_COMPOSITE = 0,
@@ -119,152 +106,12 @@ typedef struct {
     int interlaced;
 } pinnacle_analog_status_t;
 
-typedef struct {
-    pinnacle_device_t *dev;
-    pinnacle_analog_config_t cfg;
-    uint8_t fpga[16];   /* shadow of the capture block's registers */
-    unsigned width, height;
-    unsigned audio_samples_per_packet;
-} pinnacle_analog_t;
-
-/* Brings the device into analog capture mode: powers it up if it is cold,
- * loads the Capture bitstream (capture_bitstream_path; shipped as
- * firmware/fpga-capture.bin, see firmware/README.md), selects alt 3,
- * initialises the decoder and the audio codec and applies cfg. dev must be
- * open (pinnacle_open) but needs no pinnacle_init_hardware. */
-pinnacle_status_t pinnacle_analog_open(pinnacle_analog_t *a, pinnacle_device_t *dev,
-                                       const char *capture_bitstream_path,
-                                       const pinnacle_analog_config_t *cfg);
-
-pinnacle_status_t pinnacle_analog_set_standard(pinnacle_analog_t *a, pinnacle_std_t std);
-
-/* Selects the other analog input (S-Video / composite) of an open, stopped capture
- * without a new bring-up: SAA7113 reg 0x02 (source select) and reg 0x09 (BYPS, BPSS). The
- * caller restarts the capture (pinnacle_analog_start) afterwards. */
-pinnacle_status_t pinnacle_analog_set_input(pinnacle_analog_t *a, pinnacle_input_t input);
-pinnacle_status_t pinnacle_analog_set_picture(pinnacle_analog_t *a, const pinnacle_picture_t *p);
-/* Field rate: fixed (1) to the current standard's (SAA7113 reg 0x08 AUFD off, FSEL from the
- * standard), or detected from the source (0, AUFD on). With AUFD on and no signal the decoder
- * free-runs at 50 Hz whatever the standard; fixed, at the standard's own rate. Live: one register
- * write, also while a capture runs. */
-pinnacle_status_t pinnacle_analog_set_fixed_field_rate(pinnacle_analog_t *a, int fixed);
-pinnacle_status_t pinnacle_analog_get_status(pinnacle_analog_t *a, pinnacle_analog_status_t *st);
-
-/* Decoder reset and set-up for cfg (init table, standard, input, picture) without the capture
- * block, for own FPGA designs. */
-pinnacle_status_t pinnacle_analog_decoder_setup(pinnacle_device_t *dev,
-                                               const pinnacle_analog_config_t *cfg);
-
 /* The register writes of pinnacle_analog_decoder_setup after its chip reset, in order, as
  * (register, value) pairs: for a host whose I2C goes another way (our FX2 firmware's I2C op,
  * MarvinFpgaTool fw-acap-capture). Writes at most cap pairs; returns the number of pairs
  * (<= PINNACLE_SAA7113_SETUP_MAX). */
 #define PINNACLE_SAA7113_SETUP_MAX 80
 size_t pinnacle_analog_decoder_regs(const pinnacle_analog_config_t *cfg, uint8_t (*out)[2], size_t cap);
-
-/* For analog playout: the decoder initialised and free-running at std's field rate. Its
- * line-locked clock runs the FPGA and the encoder (pinnacle_render.c). */
-pinnacle_status_t pinnacle_analog_decoder_freerun(pinnacle_device_t *dev, pinnacle_std_t std);
-
-/* Line-in gain, in dB * 10 (e.g. -345 = -34.5 dB, 120 = +12.0 dB), the same
- * unit pin_api.h's PIN_CTL_AUDIO_GAIN uses; clamped to the AC'97 register's
- * range. See pinnacle_analog.c for the register-0x10 mapping. */
-pinnacle_status_t pinnacle_analog_set_audio_gain(pinnacle_analog_t *a, int32_t db_tenths);
-
-/* Starts / stops video and audio. Set the standard first: it decides the
- * frame geometry and the audio packet size. */
-pinnacle_status_t pinnacle_analog_start(pinnacle_analog_t *a);
-pinnacle_status_t pinnacle_analog_stop(pinnacle_analog_t *a);
-
-/* Raw completions, in arrival order per endpoint. Return non-zero to stop.
- * Also called with ep 0 (no data) on every pass of the loop, at least every
- * 50 ms, so a consumer can stop even when no data arrives. */
-typedef int (*pinnacle_analog_raw_cb)(uint8_t ep, const uint8_t *data, size_t len, void *user);
-
-/* Keeps a queue of transfers outstanding on both endpoints until the
- * callback asks to stop or *stop_flag is set. */
-pinnacle_status_t pinnacle_analog_read_loop(pinnacle_analog_t *a, pinnacle_analog_raw_cb cb,
-                                            void *user, volatile int *stop_flag);
-
-/* --- assembled capture ---------------------------------------------------
- *
- * Both streams carry the same 12-byte header,
- *     ff 00 <counter u16 LE> <device time u64 LE>
- * and both counters start at 1 when capture starts. An audio packet's
- * counter is the video frame its first sample was taken in: at 25 fps
- * packet N is frame N's audio, at 29.97 fps the packets drift through the
- * frames. The device time is a ~10 MHz clock of the device's own; the frame
- * rate is the source's (the SAA7113 locks to the input) and the audio clock
- * is locked to it: exactly 1920 samples per PAL frame, 1601.6 per NTSC
- * frame. See docs/analog.md, "Clocks".
- *
- * The capture loop keeps the output timeline intact whatever the USB side
- * does: a frame that never arrived is replaced by a repeat of the previous
- * one (and its audio by silence), and so is a frame that arrived short
- * (its audio did arrive and is kept). Every such repair is counted, so a
- * capture can prove it had none. */
-
-typedef struct {
-    const uint8_t *yuyv;     /* width * height * 2 bytes, YUYV 4:2:2, both fields interleaved */
-    unsigned width, height;
-    uint32_t index;          /* position in the output, from 0 */
-    uint16_t seq;            /* device frame counter */
-    uint64_t device_time;
-    int repeated;            /* a stand-in: the previous frame again, or black; this one never arrived, or arrived short */
-    int black;               /* the stand-in is a black frame */
-    int same_as_previous;    /* a stand-in whose pixels are those of the frame delivered just
-                                before it: a consumer may store a reference instead of a copy */
-    int duplicate;           /* arrived whole, but bit for bit the same as the frame before it:
-                                a repeat made upstream (decoder/FPGA) for a frame it lost
-                                (analog only: digitised video never repeats exactly). Not a
-                                stand-in (repeated is 0), but a lost frame all the same */
-    size_t received;         /* bytes that arrived: 0 never arrived, below width*height*2 short */
-} pinnacle_video_frame_t;
-
-typedef struct {
-    const uint8_t *pcm;      /* 16-bit LE stereo, interleaved */
-    unsigned samples;        /* sample frames (4 bytes each) */
-    uint16_t seq;
-    uint64_t device_time;
-    int silence;             /* stand-in for a packet that never arrived */
-    int padded;              /* arrived short and was padded with silence to a full packet */
-} pinnacle_audio_block_t;
-
-typedef struct {
-    unsigned long frames;          /* delivered, including repeats */
-    unsigned long frames_missing;  /* counter gaps, filled with repeats or black */
-    unsigned long frames_black;    /* of those, filled black (gaps over a second) */
-    unsigned long frames_truncated;
-    unsigned long frames_duplicate; /* arrived whole, bit-exact repeats of the frame before */
-    unsigned long audio_blocks;
-    unsigned long audio_missing;   /* packets lost (device-time gaps), filled with silence */
-    unsigned long audio_short;     /* packets that arrived short, padded with silence */
-    unsigned long resyncs;         /* video data outside a frame, discarded */
-} pinnacle_capture_stats_t;
-
-/* All three callbacks run on one delivery thread of the capture loop's own,
- * never on the thread that services USB, so they may take their time (up
- * to about a second of video is buffered between the two) and may do
- * control transfers on the device. */
-typedef struct {
-    /* Called in output order. The buffers are only valid during the call. */
-    int (*video)(const pinnacle_video_frame_t *f, void *user);
-    int (*audio)(const pinnacle_audio_block_t *b, void *user);
-    void *user;
-    /* Optional. Called about every 20 ms between the others, even when
-     * nothing arrives -- with no input signal the decoder sends no
-     * frames at all, so work that must keep happening (commands, signal
-     * polling, idle timeouts) can't live in video(). Non-zero stops. */
-    int (*tick)(void *user);
-} pinnacle_capture_sink_t;
-
-/* Runs pinnacle_analog_read_loop with the assembler in between. Any
- * callback returning non-zero stops the loop; what was already queued is
- * still delivered before this returns. */
-pinnacle_status_t pinnacle_analog_capture_loop(pinnacle_analog_t *a,
-                                               const pinnacle_capture_sink_t *sink,
-                                               pinnacle_capture_stats_t *stats,
-                                               volatile int *stop_flag);
 
 #ifdef __cplusplus
 }

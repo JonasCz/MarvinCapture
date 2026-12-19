@@ -110,8 +110,8 @@ int main(int argc, char **argv)
 {
     CHECK(argc == 2);
     char pal_ntsc[4096], audio[4096], pal_path[4096], ntsc_path[4096];
-    snprintf(pal_ntsc, sizeof(pal_ntsc), "%s/ep88-pal-ntsc.bin", argv[1]);
-    snprintf(audio, sizeof(audio), "%s/ep88-pal-48k-32k.bin", argv[1]);
+    snprintf(pal_ntsc, sizeof(pal_ntsc), "%s/dvusb-pal-ntsc.bin", argv[1]);
+    snprintf(audio, sizeof(audio), "%s/dvusb-pal-48k-32k.bin", argv[1]);
     snprintf(pal_path, sizeof(pal_path), "%s/dv-pal.dv", argv[1]);
     snprintf(ntsc_path, sizeof(ntsc_path), "%s/dv-ntsc.dv", argv[1]);
     pin_test_require_fixture(pal_ntsc);

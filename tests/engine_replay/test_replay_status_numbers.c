@@ -99,7 +99,7 @@ int main(int argc, char **argv)
 {
     CHECK(argc == 2);
     char tape[4096];
-    snprintf(tape, sizeof(tape), "%s/ep88-pal-ntsc.bin", argv[1]);
+    snprintf(tape, sizeof(tape), "%s/dvusb-pal-ntsc.bin", argv[1]);
     pin_test_require_fixture(tape);
 
     pin_session_t *s = pin_test_open_replay(tape);
