@@ -247,7 +247,7 @@ module acap #(
     wire [12:0] c_clen;
     wire [7:0]  u_data, coder_id;
 
-    wire        d_par;
+    wire        d_par, d_busy;
     wire [3:0]  d_idx;
     wire [7:0]  d_byte;
     acap_vprod #(.RESERVE(RESERVE), .DIAG(DG_ON)) u_vp (
@@ -261,7 +261,7 @@ module acap #(
         .p_commit(u_commit), .p_clen(u_clen), .s_open(s_open), .s_pay(s_pay),
         .s_plen(s_plen), .s_frz(s_frz), .p_smp(u_smp), .p_hdr(u_hdr), .hold(c_hold), .hhold(c_hhold),
         .xtra16(m_raw && r_cod[1:0] != 2'd0), .c_cod(c_cod), .c_clen(c_clen),
-        .d_par(d_par), .d_idx(d_idx), .d_byte(d_byte));
+        .d_par(d_par), .d_idx(d_idx), .d_busy(d_busy), .d_byte(d_byte));
 
     wire        v_start, v_en, v_commit, v_ok;
     wire [12:0] v_len, v_off, v_clen;
@@ -315,12 +315,19 @@ module acap #(
         assign fd = fd_oe_q ? fd_q : 8'bzzzzzzzz;
         assign slwr = slwr_q;
         assign fifoadr = fa_q;
-        // LLC edges, free-running (not reset: the detector runs with the streams off too), Gray coded
-        // from a register so that IFCLK never sees more than one bit change per LLC edge
-        reg [3:0] lcb, lgray;
-        always @(posedge lclk) begin lcb <= lcb + 4'd1; lgray <= (lcb + 4'd1) ^ ((lcb + 4'd1) >> 1); end
+        // LLC edges, free-running (not reset: the detector runs with the streams off too). A true Gray
+        // counter: the state is the Gray code itself, so per edge exactly one flip-flop's D differs from
+        // its Q. A runt LLC pulse that clocks only some flip-flops (or leaves one metastable) can then
+        // only give the old or the next value, never a jump; IFCLK never sees more than one bit change
+        // per edge. (The former binary counter + registered Gray code jumped by up to 15 on such a
+        // pulse: review 2026-12-19.)
+        reg [3:0] lgray;
+        wire [3:0] lg_b = {lgray[3], lgray[3] ^ lgray[2], lgray[3] ^ lgray[2] ^ lgray[1],
+                           lgray[3] ^ lgray[2] ^ lgray[1] ^ lgray[0]};
+        wire [3:0] lg_n = lg_b + 4'd1;
+        always @(posedge lclk) lgray <= lg_n ^ (lg_n >> 1);
         // synthesis translate_off
-        initial begin fd_q = 0; fd_oe_q = 0; slwr_q = 0; fa_q = 0; lcb = 0; lgray = 0; end
+        initial begin fd_q = 0; fd_oe_q = 0; slwr_q = 0; fa_q = 0; lgray = 0; end
         // synthesis translate_on
         acap_diag #(.IFCLK_HZ(IFCLK_HZ)) u_diag (
             .clk(ifclk), .rst(rst), .on(on), .llc_gray(lgray), .pst_tog(pst_tog),
@@ -328,7 +335,7 @@ module acap #(
             .fd_pin(fd_q), .fd_oe_pin(fd_oe_q), .slwr_pin(slwr_q), .fa1_pin(fa_q[1]),
             .sdo_pad(ac_sdata_out), .scl_pad(i2c_scl), .sda_pad(i2c_sda),
             .wr(img_wr), .waddr(img_addr), .wdata(img_wdata), .ptr(ptr), .rd(dg_rd),
-            .inj_on(inj_on), .inj_mask(inj_mask), .t_idx(d_idx), .t_byte(d_byte));
+            .inj_on(inj_on), .inj_mask(inj_mask), .t_idx(d_idx), .t_busy(d_busy), .t_byte(d_byte));
     end else begin : g_nodiag
         assign fd = fd_oe ? fd_out : 8'bzzzzzzzz;
         assign slwr = slwr_pk;

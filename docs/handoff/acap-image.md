@@ -821,15 +821,18 @@ from the FX2), or something not ours. So `acap_diag` measures, for every line pe
   period 1729 long without a LONG flag, so L shows the real stray-edge rate (about 1.2x the LONG rate if
   the edges are uniform in time).
 - **A step detector against an independent time base.** The FX2's IFCLK comes from its own crystal. A free
-  4-bit Gray counter of LLC edges is synchronised into IFCLK and unwrapped (N). One block = B IFCLK cycles =
+  4-bit true Gray counter of LLC edges (the state is the Gray code: one flip-flop changes per edge, so a
+  runt pulse advances it by 0 or 1, never more; 14.9) is synchronised into IFCLK and unwrapped (N). One block = B IFCLK cycles =
   exactly 9 LLC periods (B = 16 at 48 MHz, 10 at 30 MHz). A = sum of N over a block;
   D = A(k) - A(k-2) - 18 B. With a clean clock every term of the sum is 18 (rarely 17 / 19 when an edge sits
   on a sampling instant: |D| <= 3); one extra edge adds +1 to every term for the next 2 B cycles, so D runs
   16 (1 - f), 16, 16 f and reaches +B once whatever its phase f; a missing edge gives -B. A frequency offset
-  or a VCR's line-rate wander moves D by 18 B x the relative error: nothing. A detection = D crossing
-  +-threshold (register 39, default 3 B / 4 = 12) from below; it is logged with its position (N since the
+  or a VCR's line-rate wander moves D by 18 B x the relative error: nothing (a fast one, a VCR head switch, may not be: 14.6). A
+  detection = |D| crossing the threshold (register 39, default 3 B / 4 = 12) from below, for any |D| (a
+  step of k edges gives up to k B; D is logged saturated to s8); it is logged with its position (N since the
   period start, LLC edges: within 0..+18 of the edge, simulated 0..15) and D.
-  So: **L + 1 with a + detection = a stray edge at the FPGA; L + 1 without one = the SAA7113's line.**
+  So: **L + 1 with a + detection = a stray edge at the FPGA; L + 1 without one and with dN = L = most
+  likely the SAA7113's line** (14.6 for the limits of that reading).
 - **What our outputs did at that moment:** over the two blocks (32 IFCLK, 0.67 us) ending at the detection:
   SLWR cycles, FD bit edges (sum of popcounts), SDATA_OUT edges, an I2C edge (SCL or SDA). The same window
   is taken once per period at a pseudo-random position (LFSR) as a **control**; event and control windows
@@ -878,13 +881,17 @@ Record byte 5 (the sample-count byte) **b6 = 1: the record ends with 12 trailer 
 
 | Trailer byte | Field |
 |---|---|
-| 0-1 | u16: b10:0 **L** (LLC edges from the previous period start to this one's end: EAV to EAV), b14:11 LLC period counter (mod 16) |
+| 0-1 | u16: b10:0 **L** (LLC edges from the previous period start to this one's end: EAV to EAV), b14:11 LLC period counter (mod 16), b15 **dN** b0 |
 | 2-3 | u16: b10:0 **S** (edges to the period's first SAV, 0x7ff none), b14:11 IFCLK period counter (equal to the LLC one when both describe this record), b15 I2C edges in the period |
 | 4 | b1:0 + detections (sat 3), b3:2 - detections, b4 FD injector on, b7:5 SDATA_OUT edges in the event window (sat 7) |
 | 5-6 | u16: b10:0 first detection's position (LLC edges since the period start; 0x7ff none), b11 its sign (1 = missing edge), b12 an I2C edge in the event window, b15:13 I2C edges (SCL + SDA) in the period (sat 7) |
-| 7 / 8 | event window: SLWR cycles (0..2B) / FD bit edges (sat 255) |
+| 7 / 8 | event window: b5:0 SLWR cycles (0..2B), b7:6 **dN** b2:1 / FD bit edges (sat 255) |
 | 9 | D at the first detection (s8; +-B = one whole edge) |
-| 10 / 11 | control window (random position): SLWR cycles / FD bit edges |
+| 10 / 11 | control window (random position): b5:0 SLWR cycles, b7:6 **dN** b4:3 / FD bit edges |
+
+**dN** (since 14.9): the step detector's own LLC edge count (N) over the IFCLK period, mod 32. In every
+simulated clean period dN = L mod 32 exactly (offset 0, also with jitter and a 300 ppm offset). dN != L
+means the data path and the counter saw different edges.
 
 | Reg | R/W | Meaning |
 |---|---|---|
@@ -949,8 +956,19 @@ second and at the end the report, the registers and the trace verdict; `--diag-i
 statistics on a bench's or a `--raw` capture's packets.
 
 Reading a run (the report's lines):
-1. **"L ... +1 N (with a + detection M)"**: M = stray LLC edges at the FPGA. "+-1 without a detection" =
-   lines the SAA7113 made longer or shorter (then the FPGA is not at fault; look at the source / SAA set-up).
+1. **"L ... +1 N (with a + detection M)"**: M = stray LLC edges at the FPGA. "+-1 without a detection"
+   with **dN = L** ("of them dN != L" = 0): no step against IFCLK and the counter saw the same edges as
+   the data path: most likely lines the SAA7113 made longer or shorter, or a step below the threshold
+   (lower register 39 and repeat to tell). With **dN != L**: the data path and the counter disagree,
+   i.e. a runt pulse that clocked the one and not the other (the FPGA side, not the SAA7113). A single
+   +-1 in dN - L that the next record undoes (+1 then -1) is the two synchronisers taking the period start
+   a cycle apart (metastability; never seen in simulation), not a runt. The "dN - L" line of the report
+   gives the histogram. A whole extra edge seen by both is always a step against IFCLK; a sub-threshold
+   step (a partial / slow phase change) is not detected.
+   **VCR sources:** a frequency error e of LLC against IFCLK over the last two blocks gives D = 18 B e
+   (288 e at 48 MHz, 180 e at 30): the threshold (12 / 8) is e = 4.2 % / 4.4 %. A head switch, where the
+   SAA7113's PLL pulls the line phase by ~1 us within ~10 us, can reach that (guess): such detections sit
+   on the head-switch lines, have dN = L and a D that is not +-B-shaped; they are not stray edges.
 2. **"first in a period: active part / blanking"**: both should appear in proportion 1440 / 288 if the edges
    are uniform in time; a cluster in the position histogram points at something line-locked (the AC-link is
    locked to LLC; the FIFO writes are locked to the line end, see 14.1).
@@ -966,7 +984,8 @@ Reading a run (the report's lines):
 Stable source (Deluxe vendor bars, then the round-6 clip), composite, the codec running unless noted,
 3 x 10 min per step: A0 acap_diag baseline; A1 acap_diag30 (30 MHz IFCLK); A2 --video-off; A3-A5 the FD
 injector (all bits, FD0 / pad 7, FD7 / pad 144); A6 --aclink-off; A7 --codec-hold; A8 / A9 I2C load at 100 /
-400 kHz; A10 400 kHz without load; B0-B4 acap, acap_pll and package A's drive variants (acap_fdslow,
+400 kHz; A10 100 vs 400 kHz without load (two runs, A10-100 / A10-400; no 400 kHz on a Deluxe unless
+DELUXE_400K_OK=1); B0-B4 acap, acap_pll and package A's drive variants (acap_fdslow,
 acap_fd16, acap_sda24; LONG lines only). **Pass: 0 LONG lines and 0 detections in every run of the chosen
 configuration.** Then the VCR (section 12 round 11 item 5) with acap_diag: L off without a detection there
 = the SAA7113's own irregular lines, to be separated from ours.
@@ -982,9 +1001,64 @@ configuration.** Then the VCR (section 12 round 11 item 5) with acap_diag: L off
   states long) and that the non-DIAG images' word stream is unchanged.
 - `acap_vprod.v`: S_HDR now writes trailer bytes before the header, commit with the last header byte;
   admission lengths include the trailer.
-- `acap_diag.v`: Gray counter crossing (one bit per LLC edge; a glitch may change two: transient,
-  telescopes away in N), D's modular arithmetic, the period-latch alignment (trailer of record k = period k:
+- `acap_diag.v`: Gray counter crossing (a true Gray counter since 14.9: one flip-flop per LLC edge, so
+  a runt pulse cannot jump it), D's modular arithmetic, the period-latch alignment (trailer of record k = period k:
   the period counters in bytes 1 and 3 check it in every record), the trace RAM inference (2 M4K).
 - `--codec-hold` leaves PD3 low after the run (the next capture resets the codec, gated).
 - Lint: same allow-list as acap, `--drive acap_diag` / `acap_diag30` (per-image table, crosstalk-audit.md
   section 8).
+
+### 14.9 Pre-hardware review fixes (2026-12-19)
+
+- **|D| of any size is detected.** `ge_p` / `ge_n` required D[10:7] = 0, so |D| >= 128 (a step of 8 or
+  more edges at 48 MHz) was never a detection; worse, D falling back below 128 two blocks later then
+  counted as a "crossing from below" at the wrong position. Now any |D| >= threshold counts (D8 still
+  saturates for the trailer). Mutation check: with the old comparison the new `diag_jump` bench fails
+  (29 errors: detections without a fault, misplaced).
+- **A true Gray counter on LLC** (acap.v): the state register holds the Gray code and the next state is
+  gray(bin(g) + 1). Per edge exactly one flip-flop's D differs from its Q, so a runt pulse that clocks only
+  some flip-flops (or leaves one metastable) gives the old or the next value: the count cannot jump.
+  The former binary counter + registered Gray code could jump by up to 15 on such a pulse, and the report
+  would then have read it as the SAA7113's line. Same 4 flip-flops; a few LEs of next-state logic.
+- **dN per period** (trailer spare bits, 14.3): the counter's edge count over the IFCLK period, mod 32.
+  dN = L in every clean simulated period; dN - L tells a runt seen by only one of the two from a line the
+  SAA7113 made longer (14.6 item 1, softened accordingly). Host: `pin_acapdiag_rec_t.dn`,
+  `pin_acapdiag_dn_diff`, report line "dN - L", `l_off_nodet_dnx`.
+- **Trailer can no longer tear:** acap_vprod raises `d_busy` while it writes the 12 trailer bytes; a period
+  start in that window is taken over (`ps_go`) when it ends. N is taken at the real start, so positions and
+  dN stay exact; a detection in the deferred cycles counts to the old period (position >= its length).
+- **Trace trigger gated with `on`:** a detection triggers the ring only while the streams are on (a stray
+  edge before the start no longer freezes it early); the manual trigger always. (No host change.)
+- **VCR false detections:** documented in 14.6 (D = 18 B e; a head switch can reach the threshold).
+- DIAG = 0 is untouched in function: `d_busy` is `DIAG != 0 && ...` (constant 0), the Gray counter and
+  acap_diag are inside `g_diag`. The shipped acap / araw images were not rebuilt (their HDL output is the
+  same; the DIAG = 0 benches pass, below).
+
+Simulation (`run_acap.sh diag`; new benches `diag_jump` / `diag30_jump`: the detector's counter alone
+jumps by K = 9 (48 MHz) / 13 (30 MHz) every 15,000 LLC periods, so |D| reaches K B = 144 / 130, L stays
+nominal and dN - L = K): see the table below. `check_acapdiag.py` now also checks dN - L in every record
+(`--dn-off`, default 0, +-1) and D up to min(127, K B) for jumps.
+
+| Bench | Result (2026-12-19, review-fix HDL) |
+|---|---|
+| diag_glitch | 59 / 59 faults detected (46 + / 13 -), position 0..+16, trace step -1.01; dN - L = 0 in all 399 records (extra / missing edges are seen by both) |
+| diag_clean, diag_clean_neg | 0 detections; dN - L = 0 in all 399 / 240 records; records exact |
+| diag_inject, diag_inject2 | byte-exact, 0 detections, dN - L = 0 |
+| **diag_jump** (48 MHz, K = 9) | 28 / 28 jumps detected, position 0..+19, D up to 127 (saturated), trace step +8.99; dN - L = +9 in exactly those 28 records, 0 elsewhere; L nominal |
+| **diag30_jump** (30 MHz, K = 13) | 27 / 27 detected, position 0..+22, trace step +13.00; dN - L = +13 in those 27 records |
+| diag30_glitch | 59 / 59, position 0..+17, trace step +1.00 |
+
+The DIAG = 0 benches (gen, raw, codec_reset*, raw_glitch*, raw_slipguard, raw_llcstop*, raw_deci30, bt656*,
+gen_ntsc, coder_*) all pass: `run_acap.sh` full run, SIM PASS (34 benches).
+
+Builds (Quartus 11.0, lint PASS with the new hard floors; 14.5 superseded):
+
+| Image | Seed | LEs | ifclk setup | FD / SLWR pad slack | Hold | .lint crc |
+|---|---|---|---|---|---|---|
+| `acap_diag` | 2 | 2,673 / 2,910 (92 %) | +2.32 | +5.19 / +5.08 (IOE registers, as acap) | +0.86 | 66164a01 |
+| `acap_diag30` | 2 | 2,678 (92 %) | +11.70 (30 MHz) | +14.59 / +14.48 (slow) | +0.85 | 9afcbf1c |
+| `acap_diag_fdslow` | 3 | 2,673 | +2.70 | +2.81 / +2.70 | +0.86 | beef6116 |
+| `acap_diag_fd16` | 3 | 2,673 | +3.93 | +4.97 / +4.85 | +0.86 | 15dbf1b1 |
+
+llc setup +7.51 ns in all. +48 LEs against the first build (dN, the deferral, the wider compare). Seeds 1
+and the old 8 fail the classifier gate on pad 50 (as before: placement-sensitive).

@@ -44,11 +44,17 @@ void pin_acapdiag_parse(const uint8_t tr[PIN_ACAPDIAG_TRAILER], pin_acapdiag_rec
     r->neg = w5 >> 11 & 1;
     r->ev_i2c = w5 >> 12 & 1;
     r->i2c = w5 >> 13;
-    r->ev_slwr = tr[7];
+    r->ev_slwr = tr[7] & 63;
     r->ev_fd = tr[8];
     r->d = tr[9] >= 128 ? (int)tr[9] - 256 : (int)tr[9];
-    r->ctl_slwr = tr[10];
+    r->ctl_slwr = tr[10] & 63;
     r->ctl_fd = tr[11];
+    r->dn = (unsigned)(tr[1] >> 7) | (unsigned)(tr[7] >> 6 & 3) << 1 | (unsigned)(tr[10] >> 6 & 3) << 3;
+}
+
+int pin_acapdiag_dn_diff(const pin_acapdiag_rec_t *r)
+{
+    return (int)((r->dn - r->L + 16u) & 31u) - 16;
 }
 
 void pin_acapdiag_config(pin_acapdiag_config_t *c, int ntsc, unsigned ifclk_mhz)
@@ -103,8 +109,13 @@ void pin_acapdiag_feed(pin_acapdiag_stats_t *s, const uint8_t *rec, unsigned len
             s->l_plus_det++;
         else if (dl == -1 && r.det_n)
             s->l_minus_det++;
-        else if ((dl == 1 || dl == -1) && !dets)
+        else if ((dl == 1 || dl == -1) && !dets) {
             s->l_off_nodet++;
+            if (pin_acapdiag_dn_diff(&r) != 0)
+                s->l_off_nodet_dnx++;
+        }
+        int dd = pin_acapdiag_dn_diff(&r);
+        s->dn_hist[dd >= -2 && dd <= 2 ? dd + 2 : 5]++;
         if (dets && dl == 0)
             s->det_l_nominal++;
         s->ctl_n++;
@@ -184,10 +195,14 @@ size_t pin_acapdiag_report(const pin_acapdiag_stats_t *s, double hours, char *bu
     put(&o, "Diag: %llu records with a trailer (counter mismatches %llu), synthetic %llu\n",
         (unsigned long long)s->records, (unsigned long long)s->seq_bad, (unsigned long long)s->synth);
     put(&o, "  L (LLC edges EAV to EAV, nominal %u): nominal %llu, +1 %llu (with a + detection %llu), -1 %llu "
-            "(with a - detection %llu), +-1 without a detection %llu, other %llu\n", s->c.nominal_l,
+            "(with a - detection %llu), +-1 without a detection %llu (of them dN != L %llu), other %llu\n", s->c.nominal_l,
         (unsigned long long)s->l_nominal, (unsigned long long)s->l_plus, (unsigned long long)s->l_plus_det,
         (unsigned long long)s->l_minus, (unsigned long long)s->l_minus_det, (unsigned long long)s->l_off_nodet,
-        (unsigned long long)s->l_other);
+        (unsigned long long)s->l_off_nodet_dnx, (unsigned long long)s->l_other);
+    put(&o, "  dN - L (the detector's edge count vs the data path's; 0 = agree): -2 %llu, -1 %llu, 0 %llu, +1 %llu, "
+            "+2 %llu, other %llu\n", (unsigned long long)s->dn_hist[0], (unsigned long long)s->dn_hist[1],
+        (unsigned long long)s->dn_hist[2], (unsigned long long)s->dn_hist[3], (unsigned long long)s->dn_hist[4],
+        (unsigned long long)s->dn_hist[5]);
     put(&o, "  detections: + %llu, - %llu (%.1f / %.1f per hour); first in a period: active part %llu, blanking %llu; "
             "in periods with nominal L %llu\n", (unsigned long long)s->det_p, (unsigned long long)s->det_n,
         ph(s->det_p, hours), ph(s->det_n, hours), (unsigned long long)s->det_active, (unsigned long long)s->det_blank,

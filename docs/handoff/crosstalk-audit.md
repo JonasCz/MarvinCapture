@@ -228,15 +228,17 @@ What it means for the "medium current on all boards" proposal:
   a separate image name for parallel builds / seed searches; the drive entry stays the image's.
 - **Lint (`lint_rbf.py --drive NAME`, replaces `--lowdrive 57,61`; `--drive` is required):**
   - fit report: every output / bidir pad has exactly the table's "Current Strength" and "Slow Slew Rate";
-    a driven pad that the image's table does not list must be at the Quartus default, 24 mA fast (the old
-    rule "no pad at a non-default drive unless allowed" kept);
+    a driven pad that the image's table does not list fails (since the review of 2026-12-19, 8.7; before
+    that it had to be at the Quartus default, 24 mA fast);
   - bitstream: new third check, `rbf_drive.decode_image` with `fpga-re-data/drive-bits.json` decodes drive
-    + slew of every pad with an output buffer and compares with the table (same default rule). Pads with
-    no output buffer (inputs, unused) are not checked here (the classifier gate covers them).
+    + slew of every pad with an output buffer and compares with the table (same rule). Pads with
+    no output buffer (inputs, unused) are not checked here (the classifier gate covers them). Since 8.7
+    the decoded driver set must equal the fit report's Output + Bidir pads and lie within allow + od.
   - All other rules unchanged (allow / od / pullup / tristate, classifier gate, 78,422 bytes). The .lint
-    file format is unchanged (the host reads it).
+    file format got two lines in 8.7 (`drive=`, `drive_table=`; the host ignores unknown keys).
   - Checked: the old acap.rbf (57 / 61 4 mA fast, SDA 24 mA fast) fails both drive checks against the new
     table, as it must.
+  - Hard floors and the .lint's new lines: 8.7.
 
 Per-image table (drive / slew; "-" = not driven by the image):
 
@@ -315,19 +317,20 @@ output ports. Every image's .rbf decodes (rbf_drive.py) to exactly its table ent
 | araw30 | 9 | 2,803 (96 %) | ifclk +12.15, llc +7.51 | +14.59 / +14.48 (slow) | +0.82 | b0d93d9f |
 | acap_pll (48) | 5 | 2,349 (81 %) | ifclk +2.93, pll +5.21 | +5.19 / +5.08 | +0.84 | 9b5989a4 |
 | araw_pll (48) | 1 | 2,796 (96 %) | ifclk +3.02, pll +5.21 | +5.19 / +5.08 | +0.82 | 406c0042 |
-| acap_diag (48, package B) | 8 | 2,625 (90 %) | ifclk +1.96 (FIFOADR1) | +5.19 / +5.08 | +0.86 | 88a08333 |
-| acap_diag30 | 1 | 2,630 (90 %) | ifclk +12.46 | +14.59 / +14.48 (slow) | +0.86 | 0489e7a3 |
+| acap_diag (48, package B; review fixes 8.7) | 2 | 2,673 (92 %) | ifclk +2.32 | +5.19 / +5.08 | +0.86 | 66164a01 |
+| acap_diag30 | 2 | 2,678 (92 %) | ifclk +11.70 | +14.59 / +14.48 (slow) | +0.85 | 9afcbf1c |
 | aplay (48) | 1 | 2,737 (94 %) | ifclk +0.19 (SLRD, unchanged), **llc +3.07** (VPO 4 mA slow; was +6.08) | VPO +3.07..3.83 | +0.86 | d3e972a7 |
 | aplay30 | 1 | 2,730 (94 %) | llc +2.63 (VPO), ifclk +6.90 (SLRD slow) | VPO +2.63 | +0.86 | 989b3894 |
 | dv (30) | 3 | 2,876 (99 %) | ifclk +9.92 | +14.59 / +14.48 (slow); PCI outputs >= +12.9 | +0.82 | a9cdec17 |
+| dvout (30, package C; drive table since 8.7) | 3 | 2,866 (98 %) | ifclk +6.90 | FIFO strobes 24 mA slow; FD input; PCI 24 mA fast | +0.82 | 0c8b952f |
 | pciprobe (30) | 2 | 2,026 (70 %) | ifclk +11.05 | PCI >= +20.3 | +0.82 | 60845d9c |
 | pinmon (30) | 6 | 2,858 (98 %) | ifclk +7.99 | FD >= +13.1 (slow) | +0.85 | e765c888 |
 | pinmon_pu (30) | 6 | 2,858 (98 %) | ifclk +7.99 | as pinmon | +0.85 | b32c38a3 |
 | **acap_fdslow** (A/B) | 2 | 2,357 | ifclk +2.70 | **+2.81 / +2.70** | +0.86 | 6692281d |
 | **acap_fd16** (A/B) | 2 | 2,357 | ifclk +4.85 | +4.97 / +4.85 | +0.86 | cda6b8ba |
 | **acap_sda24** (A/B) | 1 | 2,358 | as acap | as acap | +0.86 | 0937b4aa |
-| **acap_diag_fdslow** (A/B) | 3 | 2,625 | ifclk +2.70 | +2.81 / +2.70 | +0.85 | 472bceb1 |
-| **acap_diag_fd16** (A/B) | 6 | 2,625 | ifclk +2.09 (FIFOADR1) | +4.97 / +4.85 | +0.86 | 3d498a7d |
+| **acap_diag_fdslow** (A/B) | 3 | 2,673 | ifclk +2.70 | +2.81 / +2.70 | +0.86 | beef6116 |
+| **acap_diag_fd16** (A/B) | 3 | 2,673 | ifclk +3.93 | +4.97 / +4.85 | +0.86 | 15dbf1b1 |
 | **aplay_vpo24** (A/B) | 1 | 2,737 | llc +6.08 (VPO 24 mA fast) | VPO +6.08 | +0.85 | 5cb66fa8 |
 | **dv_pci16** (A/B) | 5 | 2,876 | ifclk +6.93 | PCI >= +6.9 (other placement; AD has no IOE output register) | +0.82 | 28cceb87 |
 
@@ -398,3 +401,56 @@ the FD / SLWR pads sit in IOE registers in all of them, so the pad timing is pla
 - **acap_diag (package B):** `fpga/acap/build.sh diag` / `diag30` use the table entries
   `acap_diag : acap` and `acap_diag30 : acap30`; the FD variants descend from acap_diag.
 - **Docs naming `--lowdrive`:** updated 2026-12-19 (acap-image 12 / "Lint", aplay-image 2, board-unknowns, own-bitstreams-plan phase-0 row, pinmon / pciprobe READMEs).
+
+### 8.7 Pre-hardware review fixes (2026-12-19)
+
+**Lint (`scripts/re/lint_rbf.py`).**
+- **Hard floors, independent of the table** (pad lists copied into the lint on purpose, so a table edit
+  cannot relax them), checked on both the fit report and the decoded bitstream: AC-link 57 / 61, when
+  driven, at most 4 mA; FD 1-7, 144 and the FIFO strobes / address 127, 128, 130-133 at least 16 mA; PCI
+  pads at least 16 mA (`dv_pci16` passes); VPO 47-53, 55 driven only if the image's table lists it.
+- **No silent default:** a driven pad that the image's table does not list fails (it used to be accepted at
+  24 mA fast). Every shipped image lists all its driven pads, so nothing changed for them.
+- **Bitstream gate cannot pass empty:** the decoded driver set must be non-empty, equal to the fit
+  report's Output + Bidir pads, and within --allow + --od.
+- **--table FILE** (not the default table): the gates run, but no `.lint` is written or removed.
+- **.lint**: two lines after `pullup=`: `drive=NAME` (the table entry checked) and `drive_table=` (first 16
+  hex of the table file's SHA-256). The host parser (`pin_fpkt_lint_parse`) ignores keys it does not know;
+  a test case with the new lines is in `tests/engine/test_pin_fpkt.c`. No host change.
+- Checked: `acap_all.rbf` (AC-link 24 mA fast) fails the floor on both gates; a table copy without SDA
+  fails "does not list it"; an identical table copy passes without writing a `.lint`.
+- **Re-linted (lint only, no Quartus; CRCs unchanged):** acap, acap30, acap_fd16, acap_fdslow, acap_pll,
+  acap_sda24, araw, araw30, araw_pll, aplay, aplay30, aplay_vpo24, dv, dv_pci16, pciprobe, pinmon,
+  pinmon_pu: all PASS, `.lint` now with `drive=` / `drive_table=dd64fbb499bc4915`. The four acap_diag images
+  were rebuilt (acap-image.md 14.9).
+- **dvout** (package C, merged 2026-12-19): `fpga/dvout/build.sh` now appends `drive_table.py qsf dvout`
+  (the hand-written SLOW_SLEW lines in dvout.qsf removed), lints with `--drive dvout`, and takes `DRIVE=` /
+  `TAG=` like the others. SDA is now 4 mA slow (it stayed at 24 mA in the worktree). Rebuilt: seed 3
+  (dvout.qsf), 2,866 LEs (98 %), ifclk setup +6.90 ns at 30 MHz, hold +0.82 ns, lint PASS, crc 0c8b952f.
+- **Stale images:** the `.lint` of images built before the drive table was renamed to `.lint.stale` (the
+  `.rbf` kept; `--dev-image` now refuses them): `acap/out/acap_all` (AC-link 24 mA fast, the known LLC
+  aggressor), `aplay/out/aplay_ps18600`, `aplay_ps18980`, `aplay_ps19350` (SLRD phase sweep), `dv/out/dv_48`
+  (revision 1, timing check only), `dv_rev2`, `dv_rev3`. None is meant to be loaded again; rebuild through
+  build.sh if one is needed.
+
+**aplay VPO at 4 mA slow, 25 pF** (analysis copy of aplay, seed 1, `OUTPUT_PIN_LOAD 25 -to vpo`, slow model):
+VPO data path (IOE register `pr` -> vpo) setup **+4.53 ns**; the worst VPO path is the output enable
+(`oer`, a core register, changes only when the pixel bus is switched on) at **+2.59 ns** (10 pF: +3.07);
+hold +25.0 ns (slow) / +19.07 ns (fast model). So 4 mA slow keeps >= 2.5 ns at 25 pF against the
+ADV7179's setup (output delay -max 3.5 ns).
+
+**FX2 SLWR setup (tSWR): re-check when the datasheets are back.** 8.2 uses tSWR = 10.4 ns (slave FIFO
+synchronous write, IFCLK sourced by the FX2). The review notes a possible **18.1 ns** for internally
+sourced IFCLK in another table of the datasheet. Our SLWR setup slack under both (the .sdc has
+`set_output_delay -max 10.4` on slwr; 18.1 takes 7.7 ns more):
+
+| Image (SLWR 128) | tSWR 10.4: 10 pF / 25 pF | tSWR 18.1: 10 pF / 25 pF |
+|---|---|---|
+| acap (24 mA fast) | +5.08 / +4.78 | -2.62 / -2.92 |
+| acap_fd16 | +4.85 / +4.40 | -2.85 / -3.30 |
+| **acap_fdslow** (24 mA slow) | **+2.70 / +2.40** | **-5.00 / -5.30** |
+| 30 MHz images (24 mA slow) | +14.48 | +6.78 |
+
+If 18.1 ns applied, every 48 MHz image would miss SLWR setup on paper, yet acap at 48 MHz has captured
+for hours without a packet error, so 10.4 ns is very likely the right row (guess, until the datasheet is
+read again). acap_fdslow has the least margin under either figure. Same check for tSFD (FD setup, 9.2 ns).

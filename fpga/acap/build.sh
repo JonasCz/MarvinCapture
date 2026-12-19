@@ -45,13 +45,13 @@ drv=$img                                   # the image's entry in the drive tabl
 # lint-passing seeds (the lint's classifier gate is seed-sensitive: pad 50 (VPO, registered input) or
 # 109 (unused) then fail to classify exactly). Searched 2026-12-19 with the drive table
 # (crosstalk-audit.md 8) on the HDL with package B's DIAG hooks (896678b): acap 1, acap30 9, araw 1,
-# araw30 9, acap_pll 5, araw_pll 1, acap_diag 8 (9, 11, 13), acap_diag30 1; A/B variants: acap_fdslow 2
-# (3), acap_fd16 2 (3), acap_sda24 1, acap_diag_fdslow 3, acap_diag_fd16 6 (7).
+# araw30 9, acap_pll 5, araw_pll 1, acap_diag 2, acap_diag30 2 (review-fix HDL, 2026-12-19; 1 and the old 8 fail); A/B variants: acap_fdslow 2
+# (3), acap_fd16 2 (3), acap_sda24 1, acap_diag_fdslow 3, acap_diag_fd16 3.
 case $img in
 acap_fdslow|acap_fd16) SEED="${SEED:-2}" ;;
 acap_sda24) SEED="${SEED:-1}" ;;
 acap_diag_fdslow) SEED="${SEED:-3}" ;;
-acap_diag_fd16) SEED="${SEED:-6}" ;;
+acap_diag_fd16) SEED="${SEED:-3}" ;;
 esac
 case $base in
 acap) SEED="${SEED:-1}" ;;
@@ -60,8 +60,8 @@ araw) SEED="${SEED:-1}" ;;
 araw30) SEED="${SEED:-9}" ;;
 acap_pll) SEED="${SEED:-5}" ;;
 araw_pll) SEED="${SEED:-1}" ;;
-acap_diag) SEED="${SEED:-8}" ;;
-acap_diag30) SEED="${SEED:-1}" ;;
+acap_diag) SEED="${SEED:-2}" ;;
+acap_diag30) SEED="${SEED:-2}" ;;
 *) SEED="${SEED:-1}" ;;
 esac
 img="$img${TAG:-}"                       # TAG=_x: a separate image name (parallel builds)

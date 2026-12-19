@@ -32,7 +32,10 @@
 #   A7  acap_diag --codec-hold (codec in reset: BIT_CLK stopped, no codec activity at all)
 #   A8  acap_diag --i2c-speed 100 --i2c-load 25 (I2C traffic ~50 % of the time at 100 kHz)
 #   A9  acap_diag --i2c-speed 400 --i2c-load 25 (the same at 400 kHz: faster SDA / SCL edges)
-#   A10 acap_diag --i2c-speed 400 (no I2C while streaming: compare with A0 = the firmware's default speed)
+#   A10 acap_diag, no I2C while streaming, run at 100 kHz (A10-100) and at 400 kHz (A10-400): the speed
+#       alone (compare A10-100 with A10-400); --only A10 runs both
+# The --i2c-speed steps set every capture box back to its default speed after each run (400 kHz, a
+# Deluxe 100 kHz). 400 kHz steps skip when a capture box is a Deluxe, unless DELUXE_400K_OK=1.
 #   B0  acap (shipped, 48 MHz)                       B1 acap_pll (PLL1)
 #   B2  acap_fdslow (FD / strobes 24 mA slow, package A)   B3 acap_fd16 (FD / strobes 16 mA)
 #   B4  acap_sda24 (SDA 24 mA)                       (B: LONG lines only, the images have no diagnostics)
@@ -66,25 +69,37 @@ r13_check_disk acap $((secs * REPEAT))
 # step NAME IMAGE [options...]: REPEAT runs on every capture box at once; a line per box and run
 step() {
   name="$1"; img="$2"; shift 2
-  [ -n "$only" ] && [ "$only" != "$name" ] && return 0
+  [ -n "$only" ] && [ "$only" != "$name" ] && [ "$only" != "${name%%-*}" ] && return 0
   trace=(); case "$(basename "$img")" in acap_diag*) trace=(--diag-trace "{BASE}.trace") ;; esac
+  novideo=""; case " $* " in *" --video-off "*) novideo=novideo ;; esac   # stubs only: no video lines
   for k in $(seq 1 "$REPEAT"); do
-    r13_capture_all "$name-$k" "$secs" "$img" ${trace[@]+"${trace[@]}"} "$@"
+    r13_capture_all "$name-$k" "$secs" "$img" ${trace[@]+"${trace[@]}"} "$@" || { failed=$((failed + 1)); return 0; }
     [ "$DRY_RUN" = 1 ] && continue
+    [ "$R13_SKIPPED" = 1 ] && return 0
     for ((i = 0; i < NCAP; i++)); do
       log="${CAP_DIR[$i]}/$name-$k.log"
-      [ -f "$log" ] || continue
+      # no summary, or no video lines (but --video-off): the run's "0 LONG" means nothing
+      why=""; v="$(r13_video_lines "$log")"
+      if [ -z "$v" ]; then why="no capture summary"
+      elif [ -z "$novideo" ] && [ "$v" -eq 0 ]; then why="no lines with video"; fi
+      if [ -n "$why" ]; then
+        failed=$((failed + 1))
+        r13_summary "$(printf '%-4s run %s %-22s %-9s %-18s FAILED RUN (%s: %s)' "$name" "$k" "${CAP_KEY[$i]}" \
+          "${CAP_INPUT[$i]}" "$(basename "$img")" "$why" "$log")"
+        continue
+      fi
       longs=$(sed -n 's/.*LONG \([0-9]*\) (\([0-9]*\) used truncated).*/\1/p' "$log" | tail -1)
       dets=$(sed -n 's/.*detections: + \([0-9]*\), - \([0-9]*\) .*/\1 \2/p' "$log" | tail -1)
       lpd=$(sed -n 's/.*+1 [0-9]* (with a + detection \([0-9]*\)).*without a detection \([0-9]*\),.*/\1 \2/p' "$log" | tail -1)
       res=$(sed -n 's/^RESULT: //p' "$log" | tail -1)
-      r13_summary "$(printf '%-4s run %s %-22s %-9s %-18s LONG %-5s det(+ -) %-9s L+1det/noDet %-9s %s' "$name" "$k" \
-        "${CAP_KEY[$i]}" "${CAP_INPUT[$i]}" "$(basename "$img")" "${longs:-?}" "${dets:-- -}" "${lpd:-- -}" "${res:-?}")"
+      r13_summary "$(printf '%-4s run %s %-22s %-9s %-18s video %-8s LONG %-5s det(+ -) %-9s L+1det/noDet %-9s %s' "$name" "$k" \
+        "${CAP_KEY[$i]}" "${CAP_INPUT[$i]}" "$(basename "$img")" "$v" "${longs:-?}" "${dets:-- -}" "${lpd:-- -}" "${res:-?}")"
     done
   done
 }
 
 D="$IMG/acap_diag.rbf"
+failed=0
 r13_summary "round 13 LONG-line series, $minutes min x $REPEAT per step, $NCAP box(es), $(date)"
 step A0 "$D"
 step A1 "$IMG/acap_diag30.rbf"
@@ -96,12 +111,16 @@ step A6 "$D" --aclink-off
 step A7 "$D" --codec-hold
 step A8 "$D" --i2c-speed 100 --i2c-load 25
 step A9 "$D" --i2c-speed 400 --i2c-load 25
-step A10 "$D" --i2c-speed 400
+step A10-100 "$D" --i2c-speed 100
+step A10-400 "$D" --i2c-speed 400
 step B0 "$IMG/acap.rbf"
 step B1 "$IMG/acap_pll.rbf"
 step B2 "$DRIVE_IMG/acap_fdslow.rbf"
 step B3 "$DRIVE_IMG/acap_fd16.rbf"
 step B4 "$DRIVE_IMG/acap_sda24.rbf"
-r13_summary "Pass: 0 LONG lines and 0 detections in every run of the chosen configuration, on every box; rates
+[ "$DRY_RUN" = 1 ] || [ "$failed" -eq 0 ] || r13_summary "FAIL: $failed failed run(s) (no capture summary, or no lines with video): see above"
+r13_summary "Pass: 0 LONG lines and 0 detections in every run of the chosen configuration, on every box, each
+run with video lines > 0 (A2 --video-off: stubs only); rates
 per hour = count x 60 / ($minutes x $REPEAT). A0 sets the reference (round 12: ~80 LONG lines per hour).
 Compare the boxes too: a rate that differs between models (500 / 510 / 700) or inputs points at the board."
+[ "$failed" -eq 0 ] || exit 1

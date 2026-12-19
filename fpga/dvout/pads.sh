@@ -4,9 +4,8 @@
 #        AD (32), C/BE# 75 91 94 111, STOP# 96, DEVSEL# 97, TRDY# 98, IRDY# 99, FRAME# 100, GNT# 125, PAR 129
 # od:    143 SDA
 # pullup: STOP# 96, DEVSEL# 97, TRDY# 98, IRDY# 99, FRAME# 100, GNT# 125, PAR 129
-# Per-image drive/slew table entry (for the per-image lint being built in the main checkout): PCI pads
-# 24 mA fast; 127 128 130 131 132 133 24 mA slow (30 MHz image); 143 SDA 4 mA slow (table) - this build
-# keeps 24 mA on SDA because this worktree's lint allows minimum current only on 57/61.
+# Drive / slew: the drive table's dvout entry (scripts/re/drive-table.txt; lint --drive dvout): PCI 24 mA
+# fast, 127 128 130-133 24 mA slow (30 MHz image), 143 SDA 4 mA slow.
 DVOUT_PCI=67,68,69,70,71,72,73,74,75,76,77,78,79,82,83,84,85,91,94,96,97,98,99,100,103,104,105,106,107,108,109,110,111,112,113,114,119,120,121,122,123,125,129
 DVOUT_ALLOW=127,128,130,131,132,133,$DVOUT_PCI
 DVOUT_OD=143

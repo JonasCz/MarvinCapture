@@ -19,6 +19,7 @@
 //           +llc_miss=N  one LLC rising edge missing at the FPGA pin every N periods
 //           +llc_stop_at=US +llc_stop=US  LLC stops (low) for US after US of streaming (SAA7113 reset)
 //           (DIAG = 1, acap_diag:) +inject=HEX register 3c (FD injector) before the stream
+//           +llc_jump=N +jump_k=K the step detector's edge counter alone jumps by K every N periods
 //           +dthresh=N register 39 (detection threshold)   +trig_man=US a manual trace trigger (3a b1)
 //           after US of streaming. The bench logs each injected LLC edge fault with the LLC side's
 //           period index and edge count (GLITCH / MISS p dbc), arms the trace (3a = 0d) before the
@@ -76,6 +77,24 @@ module tb_acap;
     generate if (DIAG != 0) begin : g_np
         always @(dut.pst_tog) if (!dut.llc_hold) np = np + 1;
         always @(posedge dut.llc_hold) np = 0;
+        // +llc_jump=N +jump_k=K: every N LLC periods the edge counter of the step detector alone
+        // (acap.v lgray) advances by K extra counts, the data path does not: a large step (a burst of
+        // K edges seen only by the counter, or a partially clocked binary counter as before the true
+        // Gray counter). Detected with D = K B (D8 saturates at 127); L nominal, dN = L + K.
+        integer llc_jump = 0, jump_k = 9, ljc = 0;
+        reg [3:0] jb;
+        initial begin
+            if (!$value$plusargs("llc_jump=%d", llc_jump)) llc_jump = 0;
+            if (!$value$plusargs("jump_k=%d", jump_k)) jump_k = 9;
+        end
+        always @(negedge llc) if (llc_jump != 0) begin
+            ljc = ljc + 1;
+            if (ljc % llc_jump == llc_jump / 3) begin
+                jb = {dut.g_diag.lgray[3], ^dut.g_diag.lgray[3:2], ^dut.g_diag.lgray[3:1], ^dut.g_diag.lgray[3:0]} + jump_k;
+                dut.g_diag.lgray = jb ^ (jb >> 1);
+                if (!dut.llc_hold) $fwrite(fh, "JUMP %0d %0d %0d\n", np, dut.u_llc.dbc, jump_k);
+            end
+        end
     end endgenerate
     always @(negedge llc) begin
         lp_cnt = lp_cnt + 1;

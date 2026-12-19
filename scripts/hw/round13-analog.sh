@@ -38,6 +38,9 @@
 #      acap's registers answer (magic 4D, design 2), the SAA7113 at 4a, the codec at the AC-link
 #   5. a 10 s acap capture on its input, anacheck clean
 #   No vendor-firmware restore without a replug: fx2-restore-vendor refuses the 510 (no EEPROM dump).
+#   When all pass it writes OUT/510-SERIAL/first510.ok; every other step (and the other round-13 scripts)
+#   refuses to load anything onto that 510 without it (R13_510_OK=1 overrides).
+# Every check also needs video: a box with 0 lines with video (araw: 0 records) fails.
 set -u
 . "$(dirname "$0")/round13-lib.sh"
 r13_init "$@"
@@ -63,6 +66,7 @@ step_first510() {
     [ "$k" -ge 0 ] || r13_die "first510: no 510 in CAPTURE (e.g. CAPTURE=\"510:composite\")"
     local id="${CAP_ID[$k]}" d="${CAP_DIR[$k]}"
     r13_log "== first contact, 510 $id (logs in $d)"
+    [ "$DRY_RUN" = 1 ] || rm -f "$d/first510.ok"   # written again only when this run passes
     r13_tool "$id" fw-probe 2>&1 | tee "$d/first-probe-vendor.txt"
     r13_tool "$id" fw-load --full --yes 2>&1 | tee "$d/first-load.txt" || { r13_log "FAIL: takeover (see first-load.txt)"; return 1; }
     r13_tool "$id" fw-probe 2>&1 | tee "$d/first-probe-ours.txt"
@@ -75,9 +79,17 @@ step_first510() {
     local save="$CAPTURE"
     CAPTURE="510@$id:${CAP_INPUT[$k]}"
     r13_roles
-    r13_capture_all first510 10 "$ACAP"
+    R13_IN_FIRST510=1
+    r13_capture_all first510 10 "$ACAP" || fail=1
+    R13_IN_FIRST510=0
     r13_check_all first510 --eq packets_lost=0 --eq audio_jumps=0 --eq spf_bad=0 || fail=1
     CAPTURE="$save"
+    # the marker the other steps need before they load anything onto this 510 (r13_gate_510)
+    if [ "$fail" -eq 0 ] && [ "$DRY_RUN" != 1 ]; then
+        echo "first510 passed $(date)" > "$d/first510.ok"; r13_log "510: first contact passed: $d/first510.ok written"
+    elif [ "$fail" -ne 0 ]; then
+        rm -f "$d/first510.ok"; r13_log "510: first contact failed: no first510.ok (the other steps refuse this 510)"
+    fi
     r13_log "510: replug it to get the vendor firmware back (fx2-restore-vendor has no EEPROM dump for it)"
 }
 
@@ -101,11 +113,17 @@ step_vcr() {
         name="${pair%%:*}"; img="${pair#*:}"
         [ "$DRY_RUN" = 1 ] || read -r -p "Rewind the tape to the marked start, press PLAY, then Enter for $name: " _
         extra=(); [ "${name#araw}" != "$name" ] && extra=(--coder on)
-        r13_capture_all "vcr-$name" "$s" "$img" ${extra[@]+"${extra[@]}"}
+        r13_capture_all "vcr-$name" "$s" "$img" ${extra[@]+"${extra[@]}"} || fail=1
     done
     local i
     for ((i = 0; i < NCAP; i++)); do
-        local d="${CAP_DIR[$i]}"
+        local d="${CAP_DIR[$i]}" v
+        if [ "$DRY_RUN" != 1 ]; then
+            for name in acap acap_pll araw araw_pll; do   # a run without video would compare as clean
+                v="$(r13_video_lines "$d/vcr-$name.log")"
+                [ -n "$v" ] && [ "$v" -gt 0 ] || { r13_summary "${CAP_KEY[$i]} vcr-$name: NO VIDEO (video lines ${v:-?})"; fail=1; }
+            done
+        fi
         r13_log "== VCR comparison, ${CAP_KEY[$i]} (${CAP_INPUT[$i]})"
         if [ "$DRY_RUN" = 1 ]; then echo "DRY-RUN: $ANACHECK --std $STD --minutes $d/vcr-{acap,acap_pll,araw,araw_pll}.raw"; continue; fi
         "$ANACHECK" --std "$STD" --minutes "$d/vcr-acap.raw" "$d/vcr-acap_pll.raw" "$d/vcr-araw.raw" "$d/vcr-araw_pll.raw" \
@@ -129,7 +147,7 @@ step_avsync() {
     r13_roles; r13_show; r13_check_buses acap; r13_check_disk acap "$s"
     r13_playout_setup flash
     r13_capture_all avsync "$s" "$ACAP"
-    r13_check_all avsync --avsync
+    r13_check_all avsync --avsync || fail=1
 }
 
 case "$STEP" in

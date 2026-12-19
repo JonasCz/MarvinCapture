@@ -130,12 +130,7 @@ set_instance_assignment -name FAST_OUTPUT_ENABLE_REGISTER ON -to pci_trdy_n
 set_instance_assignment -name FAST_OUTPUT_ENABLE_REGISTER ON -to pci_devsel_n
 set_instance_assignment -name FAST_OUTPUT_ENABLE_REGISTER ON -to pci_stop_n
 set_instance_assignment -name FAST_OUTPUT_ENABLE_REGISTER ON -to pci_gnt_n
-# FX2 side: the OUT reader's strobes. Per-bus drive/slew table (owner 2026-12-19): FIFO strobes 24 mA,
-# slow slew in the 30 MHz images (PCI stays 24 mA fast). FD is an input here. SDA: the table says 4 mA
-# slow; left at 24 mA until the per-image lint table allows it (this worktree's lint_rbf.py does not).
+# FX2 side: the OUT reader's strobes. FD is an input here. Drive + slew of every driven pad come from
+# the drive table (scripts/re/drive-table.txt, entry dvout: PCI 24 mA fast, FIFO strobes 24 mA slow,
+# SDA 4 mA slow), appended by build.sh; no drive / slew assignments here.
 set_instance_assignment -name FAST_OUTPUT_REGISTER ON -to slrd
-set_instance_assignment -name SLOW_SLEW_RATE ON -to slrd
-set_instance_assignment -name SLOW_SLEW_RATE ON -to sloe
-set_instance_assignment -name SLOW_SLEW_RATE ON -to fifoadr
-set_instance_assignment -name SLOW_SLEW_RATE ON -to slwr
-set_instance_assignment -name SLOW_SLEW_RATE ON -to pktend

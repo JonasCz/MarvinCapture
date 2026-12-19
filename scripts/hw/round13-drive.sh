@@ -24,8 +24,10 @@
 #   the source is yours. sda: only the capture boxes are used (one at a time), no source needed.
 #
 # Output goes to OUT/MODEL-SERIAL/ per box (one file per run) and a summary to OUT/summary.txt.
-# Pass criteria are printed per test (and in crosstalk-audit.md 8.5). Nothing writes an EEPROM; the I2C
-# writes go to the SAA7113 register 0a (brightness) only (read first, restored at the end).
+# Pass criteria are printed per test (and in crosstalk-audit.md 8.5). Nothing writes an EEPROM; sda's I2C
+# writes go to the SAA7113 register 0a (brightness) only (read first, restored at the end); the player
+# set-up writes the SAA7113 / ADV7179 / codec / FPGA registers (round13-lib.sh r13_playout_config).
+# A run without a capture summary, RESULT OK or video lines (> 0) fails the test.
 set -u
 . "$(dirname "$0")/round13-lib.sh"
 r13_init "$@"
@@ -51,29 +53,38 @@ lines)
   fi
   r13_roles; r13_show; r13_check_buses acap; r13_check_disk acap $((SECS * ROUNDS * ${#IMGS[@]}))
   [ -n "$P_ID" ] && r13_playout_setup bars
-  res="$OUT/lines-results.txt"; : > "$res"
+  res="$OUT/lines-results.txt"; : > "$res"; failed=0
   for r in $(seq 1 "$ROUNDS"); do
     for img in "${IMGS[@]}"; do
       n=$(basename "$img" .rbf)
       r13_capture_all "lines-$n-r$r" "$SECS" "$img" || exit 1
       [ "$DRY_RUN" = 1 ] && continue
+      [ "$R13_SKIPPED" = 1 ] && continue
       for ((i = 0; i < NCAP; i++)); do
         f="${CAP_DIR[$i]}/lines-$n-r$r.log"
         l=$(grep -o "lines with video): SHORT [0-9]*, LONG [0-9]*" "$f" 2>/dev/null | head -1)
         s=$(echo "$l" | sed -n 's/.*SHORT \([0-9]*\).*/\1/p'); lg=$(echo "$l" | sed -n 's/.*LONG \([0-9]*\).*/\1/p')
-        ok=0; grep -q '^RESULT: OK' "$f" 2>/dev/null && ok=1
-        echo "${CAP_KEY[$i]} $n ${lg:-0} ${s:-0} $ok" >> "$res"
-        r13_log "round $r ${CAP_KEY[$i]} $n: SHORT ${s:-?}, LONG ${lg:-?}, result ok=$ok ($f)"
+        # a run without a summary, RESULT OK or video lines is a failed run: not in the rate
+        why=$(r13_run_valid "$f") && [ -n "$lg" ] || { why="${why:-no line-flag summary}"; failed=$((failed + 1)); }
+        if [ -z "$why" ]; then
+          echo "${CAP_KEY[$i]} $n $lg ${s:-0} 1" >> "$res"
+          r13_log "round $r ${CAP_KEY[$i]} $n: video lines $(r13_video_lines "$f"), SHORT ${s:-0}, LONG $lg ($f)"
+        else
+          echo "${CAP_KEY[$i]} $n 0 0 0" >> "$res"
+          r13_summary "round $r ${CAP_KEY[$i]} $n: FAILED RUN ($why), left out of the rate ($f)"
+        fi
       done
     done
   done
   if [ "$DRY_RUN" != 1 ]; then
-    r13_summary "== LONG lines per hour (SECS $SECS x ROUNDS $ROUNDS per image and box)"
-    awk -v t="$SECS" '{ k = $1 " " $2; L[k] += $3; S[k] += $4; R[k]++; if (!$5) B[k]++ }
-      END { for (k in R) { h = R[k] * t / 3600; printf "%-28s LONG %d (%.1f / h), SHORT %d, runs %d, runs not OK %d\n", k, L[k], h ? L[k] / h : 0, S[k], R[k], B[k] } }' \
+    r13_summary "== LONG lines per hour (SECS $SECS x ROUNDS $ROUNDS per image and box; valid runs only)"
+    awk -v t="$SECS" '{ k = $1 " " $2; if ($5) { L[k] += $3; S[k] += $4; R[k]++ } else B[k]++; A[k] = 1 }
+      END { for (k in A) { h = R[k] * t / 3600; printf "%-28s LONG %d (%s / h), SHORT %d, valid runs %d, failed runs %d\n", k, L[k], h ? sprintf("%.1f", L[k] / h) : "-", S[k], R[k], B[k] } }' \
       "$res" | sort | while read -r line; do r13_summary "$line"; done
+    if [ "$failed" -gt 0 ]; then r13_summary "FAIL (lines): $failed failed run(s)"; exit 1; fi
   fi
-  echo "Pass: every run RESULT OK (no loss, no malformed record); acap (default) 0 LONG per hour is the goal."
+  echo "Pass: every run valid (RESULT OK: no loss, no malformed record; video lines > 0) on every box; acap"
+  echo "(default) 0 LONG per hour is the goal. A failed run fails the test and is left out of the rate."
   echo "An FD variant replaces the default only if its LONG rate is clearly lower AND it streams clean."
   echo "acap30 vs acap separates the 48 MHz IFCLK (handoff 3.2 (b)) from the FD drive."
   ;;
@@ -112,17 +123,22 @@ aplay)
   R13_DUMP="${R13_DUMP:-0}"                                       # (the capture boxes load acap first)
   r13_roles; r13_show; r13_check_buses acap
   [ -n "$P_ID" ] || { echo "aplay needs a playout box (PLAYOUT=deluxe|700)"; exit 2; }
+  failed=0
   for img in "$APL/aplay.rbf" "$APL/aplay_vpo24.rbf"; do
     n=$(basename "$img" .rbf); f="$P_DIR/aplay-$n-$(ts)"
     r13_load "$P_ID" "$P_MODEL" "$img" "$f-load.txt" || exit 1
+    r13_playout_config host || exit 1   # SAA CE, VPO off, ADV7179 (S-Video + composite), codec, PIXOE
     r13_tool_log "$f-play.txt" "$P_ID" fw-aplay-out --fill lines --ctrl 12 --secs $((SECS + LEAD)) --alt 2 --pa3-low &
     pp=$!; sleep 3
     r13_capture_all "aplay-$n" "$SECS" "$ACAP/acap.rbf" || { wait $pp; exit 1; }
     prc=0; wait $pp || prc=$?
     r13_summary "$n: player ($P_KEY) rc $prc ($( [ "$DRY_RUN" = 1 ] || grep -m1 RESULT "$f-play.txt" ))"
-    if [ "$DRY_RUN" != 1 ]; then
+    if [ "$DRY_RUN" != 1 ] && [ "$R13_SKIPPED" != 1 ]; then
+      [ "$prc" -eq 0 ] || failed=$((failed + 1))
       for ((i = 0; i < NCAP; i++)); do
-        r13_summary "$n: capture ${CAP_KEY[$i]} ${CAP_INPUT[$i]}: $(grep -m1 -o 'lines with video): SHORT [0-9]*, LONG [0-9]*' "${CAP_DIR[$i]}/aplay-$n.log") $(grep -m1 RESULT "${CAP_DIR[$i]}/aplay-$n.log")"
+        lf="${CAP_DIR[$i]}/aplay-$n.log"
+        why=$(r13_run_valid "$lf") || failed=$((failed + 1))
+        r13_summary "$n: capture ${CAP_KEY[$i]} ${CAP_INPUT[$i]}: video lines $(r13_video_lines "$lf"), $(grep -m1 -o 'lines with video): SHORT [0-9]*, LONG [0-9]*' "$lf") $(grep -m1 RESULT "$lf")${why:+ FAILED RUN ($why)}"
       done
     fi
     ok=0
@@ -130,10 +146,15 @@ aplay)
       r13_tool_log "$f-start$s.txt" "$P_ID" fw-aplay-out --fill lines --ctrl 12 --secs 5 --alt 2 --pa3-low && ok=$((ok+1))
     done
     r13_summary "$n: $ok of $STARTS short runs RESULT OK"
+    [ "$DRY_RUN" = 1 ] || [ "$ok" -eq "$STARTS" ] || failed=$((failed + 1))
   done
-  echo "Pass: aplay (4 mA slow) RESULT OK on the player, 0 SHORT / LONG on every capture box, picture as sent"
-  echo "(check OUT/*/aplay-*.log and a saved frame by eye: no horizontal tears), all codec starts OK; no worse than"
-  echo "aplay_vpo24. Run on every model as the player (700, Deluxe; the 500 too if it is the player)."
+  [ "$failed" -gt 0 ] && r13_summary "aplay: $failed failed run(s) (player exit not 0, a capture box without RESULT OK / video lines, or a codec start not OK)"
+  echo "Pass: aplay (4 mA slow) RESULT OK on the player; every capture box RESULT OK with video lines > 0 and"
+  echo "0 SHORT / LONG; no horizontal tears on a monitor on S-Video and composite (no frames are saved; with"
+  echo "R13_DUMP=1, anacheck --avi FILE BOX/aplay-*.raw writes one capture as AVI); all codec starts OK; no"
+  echo "worse than aplay_vpo24. Run once per player model: PLAYOUT=700, then PLAYOUT=deluxe (the 500 / 510"
+  echo "have no video out)."
+  [ "$failed" -eq 0 ] || exit 1
   ;;
 dv)
   # crosstalk-audit 6.2: PCI 24 mA fast (dv, vendor setting) vs 16 mA fast (dv_pci16, Altera's EP1C3 PCI
@@ -163,5 +184,5 @@ dv)
   echo "abort in either; config ROM reads identical. Then decide 24 vs 16 mA (crosstalk-audit 8.4)."
   ;;
 *)
-  sed -n 2,28p "$0"; exit 2 ;;
+  sed -n 2,30p "$0"; exit 2 ;;
 esac

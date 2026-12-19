@@ -880,6 +880,10 @@ static void test_lint(void)
     CHECK(pin_fpkt_lint_parse("0000abcd\nnonsense\n", 0xabcd, &l) == PIN_FPKT_LINT_MISMATCH, "lint parse: no key");
     CHECK(pin_fpkt_lint_parse("0000abcd\nallow=\nfuture=1\n", 0xabcd, &l) == PIN_FPKT_LINT_OK && l.has_lists &&
           l.nallow == 0 && pin_fpkt_lint_pinmon_ok(&l, NULL, 0), "lint parse: empty allow, unknown key");
+    /* lint_rbf.py since 2026-12-19: drive= and drive_table= after the lists (ignored here) */
+    CHECK(pin_fpkt_lint_parse("0000abcd\nallow=1,2,57\nod=143\npullup=\ndrive=acap_diag\ndrive_table=dd64fbb499bc4915\n",
+                              0xabcd, &l) == PIN_FPKT_LINT_OK && l.has_lists && l.nallow == 3 && l.nod == 1,
+          "lint parse: drive + table hash lines");
     CHECK(pin_fpkt_lint_parse("0000abce\nallow=1\n", 0xabcd, &l) == PIN_FPKT_LINT_MISMATCH, "lint parse: crc");
     CHECK(pin_fpkt_lint_parse("", 0xabcd, &l) == PIN_FPKT_LINT_MISMATCH, "lint parse: empty");
 }

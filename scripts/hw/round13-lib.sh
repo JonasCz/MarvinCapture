@@ -19,6 +19,14 @@
 #                                       (a shell command) is started in the background for each run if set.
 #   R13_FORCE_BUS=1                     go on although two captures share a USB bus (they will lose data)
 #   BUS_MAX_MBS=30                      what one USB 2.0 bus is allowed to carry (MB/s, with margin)
+#   DELUXE_400K_OK=1                    allow 400 kHz I2C on a Deluxe (its 5 V ID EEPROM sits on the bus; only
+#                                       after the owner's VCC / pull-up check). Without it a Deluxe is set to
+#                                       100 kHz after each firmware load and 400 kHz steps skip it.
+#   R13_510_OK=1                        load images on a 510 without the first510 marker (see below)
+#
+# 510 ordering: `round13-analog.sh first510` writes OUT/510-SERIAL/first510.ok when the first contact
+# passes; every other step refuses to load firmware or an image onto that 510 without it (R13_510_OK=1
+# overrides).
 #
 # SELECTOR picks one unit when there are several of a model: its USB id as MarvinCaptureCLI
 # --list-devices prints it (usb:BUS-PORT.PORT...) or its label serial (...61702907, the last 8 digits
@@ -48,11 +56,19 @@
 #                           every capture box: image loaded first (one by one), then the captures start
 #                           together (background, common start) and are waited for; per box
 #                           DIR/TAG.raw (the transfer dump), DIR/TAG.log, DIR/TAG.* outputs
-#   r13_check_all TAG [anacheck options]   anacheck per box -> DIR/TAG.check, a summary line per box
-#   r13_playout_setup SOURCE  aplay on the playout box: bars | flash (counter + flash every 50 frames +
-#                           beep) | ramp; S-Video and composite at once (ADV7179 MR3 = 0x08)
+#   r13_check_all TAG [anacheck options]   anacheck per box -> DIR/TAG.check, a summary line per box;
+#                           a box without video (acap: lines 0, araw: records 0) fails
+#   r13_playout_setup SOURCE  r13_playout_load + r13_playout_config SOURCE on the playout box
+#   r13_playout_load        firmware + the shipped aplay image on the playout box
+#   r13_playout_config SOURCE  the player's devices after any aplay image is loaded: SAA CE, VPO off,
+#                           ADV7179 for S-Video and composite at once (MR3 = 0x08), codec, source, PIXOE.
+#                           SOURCE bars | flash (counter + flash every 50 frames + beep) | ramp | host
+#                           (no test pattern: the host streams, fw-aplay-out)
 #   r13_load ID MODEL IMAGE LOG   power cycle (not the Deluxe), fw-fpga-load IMAGE (--dev-image when not a
 #                           shipped one: its .lint must pass); output to LOG; returns 1 on failure
+#   r13_video_lines LOG     lines with video from a fw-acap-capture log (araw: raw records); "" = no summary
+#   r13_run_valid LOG [novideo]  0 when LOG has RESULT OK and video (novideo: the summary is enough)
+#   r13_deluxe_400k_ok WHAT 0 when no capture box is a Deluxe or DELUXE_400K_OK=1 (else logs a SKIP)
 #   r13_tool_out ID ARGS... MarvinFpgaTool -d ID ARGS, output to stdout (dry run: the command, to stderr)
 #   r13_dv_roles            DV_RX / DV_TX to units: DVR_ID, DVR_MODEL, DVR_KEY, DVR_DIR, DVT_ID, DVT_MODEL
 #   r13_summary LINE        appends to OUT/summary.txt and prints
@@ -186,7 +202,10 @@ r13_show() {
     local i
     for ((i = 0; i < NCAP; i++)); do
         r13_log "capture $i: ${CAP_MODEL[$i]} ${CAP_SERIAL[$i]:+...${CAP_SERIAL[$i]} }${CAP_ID[$i]} on ${CAP_INPUT[$i]} (bus $(r13_bus_of "${CAP_ID[$i]}"), hubs $(r13_hubs_of "${CAP_ID[$i]}")) -> ${CAP_DIR[$i]}"
-        [ "${CAP_MODEL[$i]}" = 510 ] && r13_log "  510: untested with our firmware and images (run the first510 step of round13-analog.sh first)"
+        if [ "${CAP_MODEL[$i]}" = 510 ]; then
+            if [ -f "${CAP_DIR[$i]}/first510.ok" ]; then r13_log "  510: first contact passed (${CAP_DIR[$i]}/first510.ok)"
+            else r13_log "  510: no first510.ok yet: run 'round13-analog.sh first510' first (R13_510_OK=1 overrides)"; fi
+        fi
     done
 }
 
@@ -234,23 +253,83 @@ r13_tool_log() {
     if [ "$DRY_RUN" = 1 ]; then r13_tool "$@"; else r13_tool "$@" > "$log" 2>&1; fi
 }
 
-# our full firmware (skipped when it runs already), then FPGA / analog power (not on the Deluxe)
+# the I2C speed a box runs at between steps: 400 kHz (firmware 0.5), the Deluxe 100 kHz unless
+# DELUXE_400K_OK=1 (its 5 V ID EEPROM is on the bus)
+r13_i2c_default() { if [ "$1" = deluxe ] && [ "${DELUXE_400K_OK:-0}" != 1 ]; then echo 100; else echo 400; fi; }
+r13_i2c_restore() { r13_tool "$1" fw-i2c-speed "$(r13_i2c_default "$2")" || r13_log "WARN: I2C speed not restored on $2 $1"; }
+
+# our full firmware (skipped when it runs already), the box's default I2C speed (the Deluxe 100 kHz:
+# fw 0.5 starts at 400; also undoes a speed an interrupted step left), then FPGA / analog power (not
+# on the Deluxe)
 r13_firmware() {
-    local id="$1" model="$2"
+    local id="$1" model="$2" khz
     if [ "$DRY_RUN" = 1 ] || ! "$TOOL" -d "$id" fw-probe 2>/dev/null | grep -q "Firmware: ours"; then
         r13_tool "$id" fw-load --full --yes || { r13_log "FAIL: firmware load on $model $id"; return 1; }
     fi
+    khz="$(r13_i2c_default "$model")"
+    r13_tool "$id" fw-i2c-speed "$khz" || { r13_log "FAIL: I2C $khz kHz on $model $id"; return 1; }
     [ "$model" = deluxe ] || r13_tool "$id" fw-power up
+}
+
+# r13_dev_flag IMAGE: "--dev-image" unless the image is listed by name in the core's hash manifest
+# (scripts/images-manifest.py writes it); experiments load with it and need their passing .lint
+r13_dev_flag() {
+    grep -q "{ \"$(basename "$1" .rbf)\", PIN_IMAGE_FPGA" "$R13_HERE/src/core/pin_images_manifest.c" || echo "--dev-image"
+}
+
+# r13_gate_510 MODEL DIR: a 510 gets firmware / images only after first510 passed (DIR/first510.ok)
+r13_gate_510() {
+    [ "$1" = 510 ] || return 0
+    [ "${R13_IN_FIRST510:-0}" = 1 ] && return 0
+    [ -f "$2/first510.ok" ] && return 0
+    if [ "${R13_510_OK:-0}" = 1 ]; then r13_log "R13_510_OK=1: loading onto the 510 without first510.ok"; return 0; fi
+    r13_die "510 ($2): no first510.ok: run 'round13-analog.sh first510' first (R13_510_OK=1 to override)"
+}
+
+# r13_deluxe_400k_ok WHAT: 400 kHz I2C on the capture boxes is allowed (no Deluxe among them, or
+# DELUXE_400K_OK=1); otherwise logs a SKIP for WHAT and returns 1
+r13_deluxe_400k_ok() {
+    local i
+    [ "${DELUXE_400K_OK:-0}" = 1 ] && return 0
+    for ((i = 0; i < NCAP; i++)); do
+        if [ "${CAP_MODEL[$i]}" = deluxe ]; then
+            r13_summary "$1: SKIP (400 kHz I2C on the Deluxe ${CAP_KEY[$i]}: needs DELUXE_400K_OK=1 after the EEPROM VCC / pull-up check)"
+            return 1
+        fi
+    done
+    return 0
+}
+
+# r13_video_lines LOG: "lines with video" of a fw-acap-capture summary (araw: the raw records); empty
+# when the log has no summary
+r13_video_lines() {
+    local n
+    n="$(sed -n 's/^  lines with video \([0-9]*\) (flagged.*/\1/p' "$1" 2>/dev/null | tail -1)"
+    [ -n "$n" ] || n="$(sed -n 's/^Raw: \([0-9]*\) records.*/\1/p' "$1" 2>/dev/null | tail -1)"
+    echo "$n"
+}
+
+# r13_run_valid LOG [novideo]: RESULT OK and video lines > 0 (novideo: a summary is enough, for
+# --video-off); prints the reason when not
+r13_run_valid() {
+    local v; v="$(r13_video_lines "$1")"
+    [ -n "$v" ] || { echo "no capture summary"; return 1; }
+    grep -q '^RESULT: OK' "$1" 2>/dev/null || { echo "RESULT not OK"; return 1; }
+    [ "${2:-}" = novideo ] || [ "$v" -gt 0 ] || { echo "no lines with video"; return 1; }
+    return 0
 }
 
 # r13_capture_all TAG SECS IMAGE [options]: load per box, then a common start
 r13_capture_all() {
     local tag="$1" secs="$2" img="$3"; shift 3
-    local i a pids=() dev=""
-    # images outside the manifest (drive / diag variants) load with --dev-image: their .lint must pass
-    case "$(basename "$img")" in acap.rbf|acap30.rbf|acap_pll.rbf|araw.rbf|araw_pll.rbf) ;; *) dev="--dev-image" ;; esac
-    if [ "$DRY_RUN" != 1 ] && [ ! -f "$img" ]; then r13_summary "$tag: SKIP (no $img)"; return 0; fi
+    local i a pids=() dev i2c=""
+    R13_SKIPPED=0
+    dev="$(r13_dev_flag "$img")"
+    for a in "$@"; do [ "$i2c" = next ] && i2c="$a"; [ "$a" = --i2c-speed ] && i2c=next; done
+    if [ "$i2c" = 400 ] && ! r13_deluxe_400k_ok "$tag"; then R13_SKIPPED=1; return 0; fi
+    if [ "$DRY_RUN" != 1 ] && [ ! -f "$img" ]; then r13_summary "$tag: SKIP (no $img)"; R13_SKIPPED=1; return 0; fi
     for ((i = 0; i < NCAP; i++)); do
+        r13_gate_510 "${CAP_MODEL[$i]}" "${CAP_DIR[$i]}"
         r13_firmware "${CAP_ID[$i]}" "${CAP_MODEL[$i]}" || return 1
         r13_tool_log "${CAP_DIR[$i]}/$tag.load.log" "${CAP_ID[$i]}" fw-fpga-load "$img" $dev || {
             r13_log "FAIL: image load on ${CAP_KEY[$i]} (${CAP_DIR[$i]}/$tag.load.log)"; return 1; }
@@ -269,13 +348,20 @@ r13_capture_all() {
             pids[$i]=$!
         fi
     done
-    [ "$DRY_RUN" = 1 ] && return 0
-    for ((i = 0; i < NCAP; i++)); do
-        local rc=0
-        wait "${pids[$i]}" || rc=$?
-        r13_summary "$(printf '%-24s %-10s %-9s tool %s (exit %d)' "${CAP_KEY[$i]}" "$tag" "${CAP_INPUT[$i]}" \
-            "$(sed -n 's/^RESULT: //p' "${CAP_DIR[$i]}/$tag.log" | tail -1)" "$rc")"
-    done
+    if [ "$DRY_RUN" != 1 ]; then
+        for ((i = 0; i < NCAP; i++)); do
+            local rc=0
+            wait "${pids[$i]}" || rc=$?
+            r13_summary "$(printf '%-24s %-10s %-9s video lines %s, tool %s (exit %d)' "${CAP_KEY[$i]}" "$tag" \
+                "${CAP_INPUT[$i]}" "$(r13_video_lines "${CAP_DIR[$i]}/$tag.log")" \
+                "$(sed -n 's/^RESULT: //p' "${CAP_DIR[$i]}/$tag.log" | tail -1)" "$rc")"
+        done
+    fi
+    # --i2c-speed stays set after the session: back to each box's default
+    if [ -n "$i2c" ]; then
+        for ((i = 0; i < NCAP; i++)); do r13_i2c_restore "${CAP_ID[$i]}" "${CAP_MODEL[$i]}"; done
+    fi
+    return 0
 }
 
 # r13_check_all TAG [anacheck options]: per box; returns 1 if any box fails its criteria
@@ -284,11 +370,16 @@ r13_check_all() {
     local i rc=0
     for ((i = 0; i < NCAP; i++)); do
         local base="${CAP_DIR[$i]}/$tag"
-        if [ "$DRY_RUN" = 1 ]; then printf 'DRY-RUN: %q --std %q' "$ANACHECK" "$STD"; printf ' %q' "$@" "$base.raw"; echo; continue; fi
-        "$ANACHECK" --std "$STD" "$@" "$base.raw" > "$base.check" 2>&1
-        local r=$?
+        if [ "$DRY_RUN" = 1 ]; then printf 'DRY-RUN: %q --std %q --kv' "$ANACHECK" "$STD"; printf ' %q' "$@" "$base.raw"; echo; continue; fi
+        "$ANACHECK" --std "$STD" --kv "$@" "$base.raw" > "$base.check" 2>&1
+        local r=$? key=lines n video
         [ "$r" -ne 0 ] && rc=1
-        r13_summary "$(printf '%-24s %-10s anacheck %s' "${CAP_KEY[$i]}" "$tag" \
+        # video at all: acap lines with video, araw raw records (anacheck counts lines for acap only)
+        grep -q '^Raw: ' "$base.log" 2>/dev/null && key=records
+        n="$(sed -n "s/^0\.$key=//p" "$base.check" | tail -1)"   # %g: may read 1.2e+06
+        video="$key ${n:-?}"
+        if [ -z "$n" ] || ! awk -v x="$n" 'BEGIN { exit !(x + 0 > 0) }'; then rc=1; video="NO VIDEO ($key ${n:-?})"; fi
+        r13_summary "$(printf '%-24s %-10s anacheck %s %s' "${CAP_KEY[$i]}" "$tag" "$video" \
             "$( { sed -n 's/^RESULT: //p' "$base.check"; grep 'A/V sync' "$base.check" | sed 's/.*A\/V sync: //'; } | tr '\n' ' ')")"
     done
     return $rc
@@ -300,13 +391,25 @@ r13_check_all() {
 # Deluxe's jack wiring is not confirmed: check both outputs), the codec (AC-link) for the tone /
 # beep, the source, PIXOE (the tool's interlock reads SAA 0x11 first), TR0 toggle.
 r13_playout_setup() {
+    r13_playout_load || return 1
+    r13_playout_config "$1"
+}
+
+# the shipped aplay image (APLAY_IMG) on the playout box
+r13_playout_load() {
+    [ -n "$P_ID" ] || r13_die "no playout box (PLAYOUT=deluxe|700)"
+    r13_firmware "$P_ID" "$P_MODEL" || return 1
+    r13_tool_log "$P_DIR/aplay.load.log" "$P_ID" fw-fpga-load "$APLAY_IMG" $(r13_dev_flag "$APLAY_IMG") || {
+        r13_log "FAIL: aplay load ($P_DIR/aplay.load.log)"; return 1; }
+}
+
+# r13_playout_config SOURCE: the device set-up after an aplay image (any variant) is loaded
+r13_playout_config() {
     local src="$1" id="$P_ID" s21 mr0 mr4 fsc
     [ -n "$id" ] || r13_die "no playout box (PLAYOUT=deluxe|700)"
-    case "$src" in bars) s21=11 ;; flash) s21=23 ;; ramp) s21=12 ;; *) r13_die "playout source bars | flash | ramp" ;; esac
+    case "$src" in bars) s21=11 ;; flash) s21=23 ;; ramp) s21=12 ;; host) s21=00 ;; *) r13_die "playout source bars | flash | ramp | host" ;; esac
     if [ "$STD" = ntsc ]; then mr0=00; mr4=10; fsc="1e 7c f0 21"; else mr0=05; mr4=00; fsc="cb 8a 09 2a"; fi
     r13_log "== playout: $P_MODEL $id, aplay, source $src (21 = $s21), S-Video + composite, $STD"
-    r13_firmware "$id" "$P_MODEL" || return 1
-    r13_tool_log "$P_DIR/aplay.load.log" "$id" fw-fpga-load "$APLAY_IMG" || { r13_log "FAIL: aplay load ($P_DIR/aplay.load.log)"; return 1; }
     r13_tool "$id" fw-i2c-wr f0 04 00          # streams off
     r13_tool "$id" fw-i2c-wr f0 20 00          # RUN / PIXOE / AC-link off
     r13_tool "$id" fw-line saa-ce high         # SAA7113 on (LLC runs: the raster clock)  (guess: CE active high)
@@ -332,7 +435,8 @@ r13_playout_setup() {
         r13_tool "$id" fw-i2c-wr f0 26 $reg; r13_tool "$id" fw-i2c-wr f0 25 04; sleep 0.01
     done
     r13_tool "$id" fw-i2c-wr 54 07 88; r13_tool "$id" fw-i2c-wr 54 07 08   # TR07 toggle: the encoder takes the timing
-    r13_log "playout running: check both outputs (S-Video and composite) on a monitor if possible"
+    if [ "$src" = host ]; then r13_log "player set up: fw-aplay-out sends the picture (RUN)"
+    else r13_log "playout running: check both outputs (S-Video and composite) on a monitor if possible"; fi
 }
 
 # MarvinFpgaTool -d ID ARGS with the output on stdout (r13_tool in a dry run prints the command only)
@@ -346,12 +450,9 @@ r13_tool_out() {
 # not the Deluxe, it has no POWER op), then fw-fpga-load. Images outside the manifest (A/B variants,
 # diag) load with --dev-image: their .lint must pass.
 r13_load() {
-    local id="$1" model="$2" img="$3" log="$4" dev=""
-    # shipped = listed by name in the core's hash manifest (scripts/images-manifest.py writes it);
-    # anything else is an experiment and needs --dev-image (and its passing .lint)
-    if ! grep -q "{ \"$(basename "$img" .rbf)\", PIN_IMAGE_FPGA" "$R13_HERE/src/core/pin_images_manifest.c"; then
-        dev="--dev-image"
-    fi
+    local id="$1" model="$2" img="$3" log="$4" dev
+    dev="$(r13_dev_flag "$img")"
+    r13_gate_510 "$model" "$(dirname "$log")"
     if [ "$DRY_RUN" != 1 ] && [ ! -f "$img" ]; then r13_log "SKIP: no $img"; return 1; fi
     r13_firmware "$id" "$model" || return 1
     [ "$model" = deluxe ] || r13_tool "$id" fw-power cycle >/dev/null || { r13_log "FAIL: fw-power cycle on $model $id"; return 1; }

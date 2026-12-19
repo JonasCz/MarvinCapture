@@ -76,6 +76,7 @@ module acap_vprod #(
     // DIAG: a parameter word in the open record (f_q[15:0] is the word); trailer byte d_idx
     output wire        d_par,
     output wire [3:0]  d_idx,
+    output wire        d_busy,         // the trailer is being written: acap_diag holds its latches
     input  wire [7:0]  d_byte
 );
     localparam integer DG = DIAG != 0 ? 12 : 0;   // trailer bytes
@@ -136,6 +137,7 @@ module acap_vprod #(
     wire [4:0] hh = hk - DG;               // header byte index in S_HDR
     wire       h_tr = DG != 0 && hk < DG;  // a trailer byte
     assign d_idx = hk[3:0];
+    assign d_busy = DIAG != 0 && st == S_HDR && h_tr;
     always @(*) begin
         case (hh[3:0])
         4'd0: hb = {4'h1, clen_p[11:8]};

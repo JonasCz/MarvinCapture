@@ -41,6 +41,14 @@ static int failures;
         }                                                                                    \
     } while (0)
 
+/* dN (mod 32) into its spare bits: byte 1 b7, byte 7 b7:6, byte 10 b7:6 */
+static void set_dn(uint8_t t[PIN_ACAPDIAG_TRAILER], unsigned dn)
+{
+    t[1] = (uint8_t)((t[1] & 0x7f) | (dn & 1u) << 7);
+    t[7] = (uint8_t)((t[7] & 0x3f) | (dn >> 1 & 3u) << 6);
+    t[10] = (uint8_t)((t[10] & 0x3f) | (dn >> 3 & 3u) << 6);
+}
+
 /* a trailer as acap_diag.v writes it */
 static void mk(uint8_t t[PIN_ACAPDIAG_TRAILER], unsigned L, unsigned seq, unsigned S, unsigned dp, unsigned dn,
                unsigned pos, int neg, int d, unsigned esl, unsigned efe, unsigned csl, unsigned cfe, unsigned i2c)
@@ -58,6 +66,7 @@ static void mk(uint8_t t[PIN_ACAPDIAG_TRAILER], unsigned L, unsigned seq, unsign
     t[9] = (uint8_t)(d & 0xff);
     t[10] = (uint8_t)csl;
     t[11] = (uint8_t)cfe;
+    set_dn(t, L & 31u);    /* clean: the detector's count agrees with L */
 }
 
 static void test_parse(void)
@@ -83,6 +92,15 @@ static void test_parse(void)
     CHECKEQ(r.ctl_slwr, 3, "parse control SLWR");
     CHECKEQ(r.ctl_fd, 20, "parse control FD");
     CHECKEQ(r.i2c, 5, "parse I2C edges");
+    CHECKEQ(r.dn, 1729 & 31, "parse dN");
+    CHECKEQ(pin_acapdiag_dn_diff(&r), 0, "dN - L clean");
+    set_dn(t, (1729 + 30) & 31);    /* every dN bit, and a wrap: dN - L = -2 */
+    pin_acapdiag_parse(t, &r);
+    CHECKEQ(r.dn, (1729 + 30) & 31, "parse dN (all bits)");
+    CHECKEQ(pin_acapdiag_dn_diff(&r), -2, "dN - L wraps");
+    CHECKEQ(r.ev_slwr, 30, "event SLWR beside dN");
+    CHECKEQ(r.ctl_slwr, 3, "control SLWR beside dN");
+    CHECKEQ(r.L, 1729, "L beside dN");
     mk(t, 1727, 3, 0x7ff, 0, 1, 100, 1, -14, 0, 0, 0, 0, 0);
     pin_acapdiag_parse(t, &r);
     CHECKEQ(r.d, -14, "parse negative D");
@@ -115,19 +133,26 @@ static void test_stats(void)
     /* a line made longer by the SAA7113 (no step), a counter mismatch, a synthetic line */
     mk(t, 1729, 1, 284, 0, 0, 0x7ff, 0, 0, 0, 0, 8, 30, 0);
     pin_acapdiag_feed(&s, rec, 7, t);
+    /* a line longer by a runt pulse the detector's counter did not see: dN = L - 1 */
+    mk(t, 1729, 1, 284, 0, 0, 0x7ff, 0, 0, 0, 0, 8, 30, 0);
+    set_dn(t, 1728 & 31);
+    pin_acapdiag_feed(&s, rec, 7, t);
     mk(t, 1728, 1, 284, 0, 0, 0x7ff, 0, 0, 0, 0, 8, 30, 0);
     t[3] = (uint8_t)((t[3] & 0x87) | 2 << 3);
     pin_acapdiag_feed(&s, rec, 7, t);
     rec[0] |= 0x08;
     mk(t, 1792, 3, 0x7ff, 0, 0, 0x7ff, 0, 0, 0, 0, 8, 30, 2);
     pin_acapdiag_feed(&s, rec, 7, t);
-    CHECKEQ(s.records, 1023, "records");
+    CHECKEQ(s.records, 1024, "records");
     CHECKEQ(s.seq_bad, 1, "counter mismatch");
     CHECKEQ(s.synth, 1, "synthetic");
     CHECKEQ(s.l_nominal, 1001, "L nominal");
-    CHECKEQ(s.l_plus, 21, "L + 1");
+    CHECKEQ(s.l_plus, 22, "L + 1");
     CHECKEQ(s.l_plus_det, 20, "L + 1 with a detection");
-    CHECKEQ(s.l_off_nodet, 1, "L off without a detection");
+    CHECKEQ(s.l_off_nodet, 2, "L off without a detection");
+    CHECKEQ(s.l_off_nodet_dnx, 1, "... with dN != L (a runt)");
+    CHECKEQ(s.dn_hist[1], 1, "dN - L = -1");
+    CHECKEQ(s.dn_hist[2], 1022, "dN - L = 0");
     CHECKEQ(s.det_p, 20, "+ detections");
     CHECKEQ(s.det_active, 10, "in the active part");
     CHECKEQ(s.det_blank, 10, "in the blanking");
@@ -135,7 +160,7 @@ static void test_stats(void)
     CHECKEQ(s.long_det, 10, "LONG lines explained");
     CHECKEQ(s.pos_hist[900 * 16 / 1728], 10, "position bin");
     CHECKEQ(s.ev_slwr_hist[8], 20, "events in full SLWR windows");
-    CHECKEQ(s.ctl_slwr_hist[2], 1022, "controls at a quarter");
+    CHECKEQ(s.ctl_slwr_hist[2], 1023, "controls at a quarter");
     CHECKEQ(s.i2c_periods, 1, "I2C periods");
     CHECKEQ(s.nev, 20, "events kept");
     char buf[8192];

@@ -8,7 +8,8 @@
 # parser, test_pin_acap file mode, which also re-encodes every coded record with the reference
 # encoder and requires the FPGA's bytes exactly; compare_ctrace.py checks the coder's per-sample
 # x / p / k / z against the reference; check_acap.py then checks the decoded payloads against the
-# stimulus as for uncoded records). The host tool is built in build/wip-acap-host if missing.
+# stimulus as for uncoded records). The host tool is built in build/wip-acap-host (ACAP_HOST_BUILD=dir:
+# another) if missing.
 #   fpga/sim/run_acap.sh [quick|coder|diag] [only NAME]
 set -u
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -28,15 +29,16 @@ only=""
 [ "${1:-}" = "only" ] && only="${2:-}"
 [ "${2:-}" = "only" ] && only="${3:-}"
 root="$here/../.."
-HOST="${ACAP_HOST:-$root/build/wip-acap-host/src/engine/test_pin_acap}"
+HB="${ACAP_HOST_BUILD:-$root/build/wip-acap-host}"     # the host tool's build dir (parallel agents: their own)
+HOST="${ACAP_HOST:-$HB/src/engine/test_pin_acap}"
 host_ok=""
 need_host() {
     [ -n "$host_ok" ] && return 0
-    if [ ! -d "$root/build/wip-acap-host" ]; then
-        cmake -S "$root" -B "$root/build/wip-acap-host" -G Ninja -DPIN_BUILD_DECODER=OFF -DPIN_BUILD_TESTS=ON \
+    if [ ! -d "$HB" ]; then
+        cmake -S "$root" -B "$HB" -G Ninja -DPIN_BUILD_DECODER=OFF -DPIN_BUILD_TESTS=ON \
             > /dev/null 2>&1 || return 1
     fi
-    cmake --build "$root/build/wip-acap-host" --target test_pin_acap > /dev/null 2>&1 || return 1
+    cmake --build "$HB" --target test_pin_acap > /dev/null 2>&1 || return 1
     [ -x "$HOST" ] && host_ok=1
 }
 
@@ -128,6 +130,12 @@ SKIP  diag (no $AVI)"; return; }
     # in the windows, still no detection; a manual trace trigger
     dbench diag_inject "" "$B1 +run=15000 +inject=01 +trig_man=8000" "--stim $S/bt656_1.bin --inject 01 --trig-man" "--stim $S/bt656_1.bin $AUDC"
     dbench diag_inject2 "" "$B1 +run=10000 +inject=03" "--stim $S/bt656_1.bin --inject 03" "--stim $S/bt656_1.bin $AUDC"
+    # a large step (review 2026-12-19): the detector's edge counter alone jumps by K (a burst seen only by
+    # it, or a partially clocked counter): |D| = K B >= 128 must be detected (the old comparison missed
+    # it), D8 saturated, dN - L = K in that record, L nominal (the data path saw nothing)
+    dbench diag_jump "" "$B1 +run=15000 +llc_jump=15000 +jump_k=9" "--stim $S/bt656_1.bin --expect-det 20" "--stim $S/bt656_1.bin $AUDC"
+    dbench diag30_jump "-Ptb_acap.IFCLK_MHZ=30 -Ptb_acap.HOST_CYC=300" "$B1 +run=15000 +llc_jump=15000 +jump_k=13 +dthresh=8" \
+        "--stim $S/bt656_1.bin --ifclk 30 --expect-det 20" "--stim $S/bt656_1.bin $AUDC"
     # 30 MHz IFCLK (acap_diag30: blocks of 10 cycles), faults
     dbench diag30_glitch "-Ptb_acap.IFCLK_MHZ=30 -Ptb_acap.HOST_CYC=300" "$B1 +run=25000 +llc_glitch=15000 +llc_miss=52500 +dthresh=8" \
         "--stim $S/bt656_1.bin --ifclk 30 --expect-det 40"

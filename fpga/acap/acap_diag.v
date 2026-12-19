@@ -2,7 +2,8 @@
 // IFCLK domain. Finds out whether a LONG line is a stray LLC edge at the FPGA (and when, and what the
 // IFCLK-domain outputs were doing at that moment) or a line the SAA7113 really made longer.
 //
-// Step detector. The LLC side runs a free 4-bit Gray counter of its clock edges (acap.v); here it is
+// Step detector. The LLC side runs a free 4-bit true Gray counter of its clock edges (acap.v: the state
+// is the Gray code, one flip-flop changes per edge, so a runt pulse can only advance it by 0 or 1); here it is
 // synchronised and unwrapped into N (LLC edges as seen from IFCLK). IFCLK (the FX2's crystal) is the
 // independent time base: one block = B IFCLK cycles = exactly 9 LLC periods (B = 16 at 48 MHz, 10 at
 // 30 MHz). Per block A = the sum of N over its B cycles; D = A(k) - A(k-2) - 18 B is the sum over the
@@ -11,7 +12,7 @@
 // cycles after it: D runs 16 (1 - f), 16, 16 f, 0 (f = where in the block it came), so it reaches +B
 // exactly once whatever f is; a missing edge gives -B. A slow frequency change (a VCR's line rate)
 // moves D by 18 B x the relative error over two blocks: nothing. A detection = D crossing +-th (register
-// 39, default 3 B / 4: 12 at 48 MHz) from below; its position (N since the period start) is within ~2 blocks
+// 39, default 3 B / 4: 12 at 48 MHz) from below, for any |D| (a burst of k edges gives k B); its position (N since the period start) is within ~2 blocks
 // (18 LLC bytes) of the stray edge. The same edges feed the LLC side's data path, so a detection in the
 // active part of a line is the LONG line's cause; one in the blanking makes the period one byte longer
 // without a LONG flag.
@@ -22,7 +23,7 @@
 // the IFCLK-domain outputs over the last two blocks: at the first detection, and (as a control) at the
 // period's end; the control has the same window and alignment, so the event / control distributions
 // compare directly. Trailer bytes (record payload offset len - 12 ..):
-//   0-1  b10:0 L, b14:11 LLC period counter (mod 16)       2-3  b10:0 S (0x7ff none), b14:11 IFCLK
+//   0-1  b10:0 L, b14:11 LLC period counter (mod 16), b15 dN b0   2-3  b10:0 S (0x7ff none), b14:11 IFCLK
 //        period counter (= the LLC one when both describe this record), b15 I2C (SCL / SDA) edges in
 //        the period
 //   4    b1:0 + detections (sat 3), b3:2 - detections (sat 3), b4 injector on, b7:5 SDATA_OUT edges in
@@ -30,9 +31,12 @@
 //   5-6  b10:0 first detection's position (LLC edges since the period start, counted here), b11 its
 //        sign (1 = missing edge), b12 an I2C edge (SCL or SDA) in the event window, b15:13 I2C edges
 //        (SCL + SDA) in the period (sat 7)
-//   7    event window: SLWR cycles (0..2B)      8  event window: FD bit edges (sat 255)
+//   7    b5:0 event window: SLWR cycles (0..2B), b7:6 dN b2:1      8  event window: FD bit edges (sat 255)
 //   9    D at the first detection (s8, sat)
-//   10   control window: SLWR cycles   11  control window: FD bit edges. The control window is the
+//   10   b5:0 control window: SLWR cycles, b7:6 dN b4:3   11  control window: FD bit edges. dN = the LLC
+//        edges counted here (N) over the IFCLK period, mod 32: the clean relation to L is fixed (sim), so
+//        dN - L off that relation means the data path and the counter disagree (a runt pulse seen by
+//        one only); dN = L + 1 with no detection is a line the SAA7113 made longer. The control window is the
 //        same two-block window taken at a pseudo-random position in the period (LFSR, 0..1663 LLC
 //        edges after its start; the last window before the end if the period was shorter), so the
 //        event / control distributions compare directly (at the period's end SLWR is idle by
@@ -41,7 +45,9 @@
 // Trace: a 2^TAW x 18 ring of every IFCLK cycle (b5:0 N[5:0], b9:6 FD bit edges, b10 SLWR, b11
 // FIFOADR1, b12 SDATA_OUT, b13 SCL, b14 SDA, b15 the period-start toggle, b16 detection, b17 injector); armed by register 3a b0, it triggers on a
 // detection (3a b3:2 mask: + / -) or by hand (3a b1), runs on for half the ring and freezes. Read it
-// over I2C at 80-ff after the stream (page in 3b: 32 entries x 4 bytes per page).
+// over I2C at 80-ff after the stream (page in 3b: 32 entries x 4 bytes per page). Detections trigger only
+// while the streams are on (the detector runs with them off too, and a stray edge before the start
+// would freeze the ring early); the manual trigger always.
 //
 // FD injector (register 3c): the pin stage in acap.v drives FD with an XOR pattern in every cycle in
 // which SLWR is low (the FX2 takes FD only with SLWR), so the FD bus can be made a maximal aggressor
@@ -73,6 +79,7 @@ module acap_diag #(
     output wire        inj_on,
     output wire [7:0]  inj_mask,
     input  wire [3:0]  t_idx,               // trailer byte index (acap_vprod)
+    input  wire        t_busy,              // acap_vprod is writing a trailer: the l_ latches hold
     output reg  [7:0]  t_byte
 );
     localparam integer B  = IFCLK_HZ / 3000000;
@@ -107,8 +114,10 @@ module acap_diag #(
     wire [11:0] Ak   = A + N;
     wire [11:0] D    = Ak - A2 - C2;               // two's complement, |D| small
     wire [11:0] Dn   = 12'd0 - D;
-    wire        ge_p = !D[11] && D[10:7] == 4'd0 && D[6:0] >= th;
-    wire        ge_n =  D[11] && Dn[10:7] == 4'd0 && Dn[6:0] >= th;
+    // |D| >= th for any |D| (a burst of several edges, or a jump of the synchronised count, gives |D|
+    // up to 15 B: it must count too, review 2026-12-19); D8 saturates for the trailer
+    wire        ge_p = !D[11] && (D[10:7] != 4'd0 || D[6:0] >= th);
+    wire        ge_n =  D[11] && (Dn[10:7] != 4'd0 || Dn[6:0] >= th);
     wire        ev_p = bend && ge_p && !hp_d;
     wire        ev_n = bend && ge_n && !hn_d;
     wire        ev   = ev_p || ev_n;
@@ -209,32 +218,45 @@ module acap_diag #(
     reg [7:0]  l_cfe;
     reg [10:0] l_L, l_S;
     reg [3:0]  l_lseq;
+    // A period start is taken over (ps_go: the live values into the l_ latches, the counts cleared)
+    // when acap_vprod is not in the middle of a trailer (t_busy, <= 12 + a few cycles): otherwise a
+    // trailer could be torn (its first bytes from one period, the rest from the next). N is taken at
+    // the real start (Nps_nx), so the positions and the period's N delta stay exact; a detection in
+    // the deferred cycles still counts to the old period (its position then >= the period's length).
+    reg        ps_pend;
+    reg [11:0] Nps_nx;                            // N at the (real) start of the next period
+    reg [4:0]  l_dn;                              // N delta of the period (LLC edges seen here), mod 32
+    wire       ps_go = (ps_ev || ps_pend) && !t_busy;
     wire [11:0] pos12 = N - Nps;
+    wire [11:0] dn12 = (ps_ev ? N : Nps_nx) - Nps;
     always @(posedge clk) begin
         if (rst) lfsr <= 11'h5a5;           // any non-zero start
         if (!on) begin
             iseq <= 4'd0; c_p <= 2'd0; c_n <= 2'd0; e_have <= 1'b0; p_i2c <= 3'd0; p_inj <= 1'b0; Nps <= N;
-            c_done <= 1'b0;
+            c_done <= 1'b0; ps_pend <= 1'b0; Nps_nx <= N;
         end else begin
-            if (ps_ev) begin
+            if (ps_ev) Nps_nx <= N;
+            ps_pend <= (ps_ev || ps_pend) && t_busy;
+            if (ps_go) begin
                 l_cp <= c_p; l_cn <= c_n; l_sign <= e_sign; l_esd <= e_sd; l_esl <= e_sl; l_efe <= e_fe;
                 l_eso <= e_so; l_d <= e_d; l_pos <= e_have ? e_pos : 11'h7ff;
                 l_i2c <= p_i2c; l_inj <= p_inj; l_iseq <= iseq; iseq <= iseq + 4'd1;
-                l_csl <= c_done ? c_sl : r_wsl; l_cfe <= c_done ? c_fe : r_wfe; Nps <= N;
+                l_csl <= c_done ? c_sl : r_wsl; l_cfe <= c_done ? c_fe : r_wfe;
+                l_dn <= dn12[4:0]; Nps <= ps_ev ? N : Nps_nx;
                 if (!rst) lfsr <= {lfsr[9:0], lfsr[10] ^ lfsr[8]};
                 c_done <= 1'b0;
-            end else if (bend && !c_done && pos12[10:0] >= c_at) begin
+            end else if (bend && !c_done && !ps_pend && pos12[10:0] >= c_at) begin
                 c_sl <= w_sl; c_fe <= w_fe; c_done <= 1'b1;
             end
             // counts: a detection in the cycle of a period start belongs to the new period
-            c_p <= (ps_ev ? 2'd0 : c_p) + {1'b0, ev_p && (ps_ev || c_p != 2'd3)};
-            c_n <= (ps_ev ? 2'd0 : c_n) + {1'b0, ev_n && (ps_ev || c_n != 2'd3)};
-            p_i2c <= (ps_ev ? 3'd0 : p_i2c) + {2'd0, i2c_e && (ps_ev || p_i2c != 3'd7)};
-            p_inj <= (!ps_ev && p_inj) || (inj && fd_oe_pin);
-            if (ev && (ps_ev || !e_have)) begin
-                e_have <= 1'b1; e_sign <= ev_n; e_pos <= ps_ev ? 11'd0 : pos12[10:0];
+            c_p <= (ps_go ? 2'd0 : c_p) + {1'b0, ev_p && (ps_go || c_p != 2'd3)};
+            c_n <= (ps_go ? 2'd0 : c_n) + {1'b0, ev_n && (ps_go || c_n != 2'd3)};
+            p_i2c <= (ps_go ? 3'd0 : p_i2c) + {2'd0, i2c_e && (ps_go || p_i2c != 3'd7)};
+            p_inj <= (!ps_go && p_inj) || (inj && fd_oe_pin);
+            if (ev && (ps_go || !e_have)) begin
+                e_have <= 1'b1; e_sign <= ev_n; e_pos <= ps_go ? (ps_ev ? 11'd0 : pos12[10:0] - dn12[10:0]) : pos12[10:0];
                 e_sl <= w_sl; e_fe <= w_fe; e_so <= w_so; e_sd <= w_sd; e_d <= D8;
-            end else if (ps_ev)
+            end else if (ps_go)
                 e_have <= 1'b0;
         end
         if (par_we) begin
@@ -246,16 +268,16 @@ module acap_diag #(
     always @(*) begin
         case (t_idx)
         4'd0:  t_byte = l_L[7:0];
-        4'd1:  t_byte = {1'b0, l_lseq, l_L[10:8]};
+        4'd1:  t_byte = {l_dn[0], l_lseq, l_L[10:8]};
         4'd2:  t_byte = l_S[7:0];
         4'd3:  t_byte = {l_i2c != 3'd0, l_iseq, l_S[10:8]};
         4'd4:  t_byte = {l_eso, l_inj, l_cn, l_cp};
         4'd5:  t_byte = l_pos[7:0];
         4'd6:  t_byte = {l_i2c, l_esd, l_sign, l_pos[10:8]};
-        4'd7:  t_byte = {2'd0, l_esl};
+        4'd7:  t_byte = {l_dn[2:1], l_esl};
         4'd8:  t_byte = l_efe;
         4'd9:  t_byte = l_d;
-        4'd10: t_byte = {2'd0, l_csl};
+        4'd10: t_byte = {l_dn[4:3], l_csl};
         default: t_byte = l_cfe;
         endcase
     end
@@ -270,7 +292,7 @@ module acap_diag #(
         if (!frz) begin mem[wa] <= wd; wa <= wa + 1'b1; end
         if (rst || arm) begin trg <= 1'b0; frz <= 1'b0; end
         else if (!trg) begin
-            if ((ev_p && tmask[0]) || (ev_n && tmask[1]) || man) begin trg <= 1'b1; post <= {(TAW-1){1'b1}}; end
+            if ((on && ((ev_p && tmask[0]) || (ev_n && tmask[1]))) || man) begin trg <= 1'b1; post <= {(TAW-1){1'b1}}; end
         end else if (!frz) begin
             if (post == 0) frz <= 1'b1; else post <= post - 1'b1;
         end
@@ -299,7 +321,7 @@ module acap_diag #(
         b_sd = 0; p_sd = 0; r_wsl = 0; r_wfe = 0; wa = 0; post = 0; trg = 0; frz = 0; on_d = 0; cyc = 0;
         iseq = 0; Nps = 0; c_p = 0; c_n = 0; e_have = 0; p_i2c = 0; p_inj = 0; arm = 0; man = 0;
         l_cp = 0; l_cn = 0; l_sign = 0; l_esd = 0; l_esl = 0; l_efe = 0; l_eso = 0; l_d = 0; l_pos = 11'h7ff;
-        l_i2c = 0; l_inj = 0; l_iseq = 0; l_csl = 0; l_cfe = 0; l_L = 0; l_S = 0; l_lseq = 0;
+        l_i2c = 0; l_inj = 0; l_iseq = 0; l_dn = 0; ps_pend = 0; Nps_nx = 0; l_csl = 0; l_cfe = 0; l_L = 0; l_S = 0; l_lseq = 0;
         e_sign = 0; e_sd = 0; e_pos = 0; e_sl = 0; e_fe = 0; e_d = 0; e_so = 0;
     end
     // synthesis translate_on

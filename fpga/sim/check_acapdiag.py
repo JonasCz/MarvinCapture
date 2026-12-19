@@ -4,7 +4,7 @@
 bench's own log of the LLC edge faults it injected (tb.txt GLITCH / MISS: the LLC side's period index
 and its edge count at that moment) and the stimulus' periods (check_acap.py's BT.656 reference).
 
-usage: check_acapdiag.py DIR --stim FILE [--ifclk 48|30] [--inject HEX] [--expect-det N] [--trig-man]
+usage: check_acapdiag.py DIR --stim FILE [--ifclk 48|30] [--inject HEX] [--expect-det N] [--trig-man] [--dn-off N]
 
 Checks:
 - every record has a trailer, and its LLC and IFCLK period counters agree (both describe the record);
@@ -13,6 +13,8 @@ Checks:
 - every injected fault has exactly one detection of its sign, positioned at most 4 LLC edges before
   and 40 after it (the detector works on 2-block windows of 18 LLC periods), in its record or (a fault
   near the end of a period) at the start of the next; no detection without a fault (false positives);
+- dN (the step detector's LLC edge count over the IFCLK period, mod 32) - L = --dn-off +-1 in every
+  record, plus K for a counter-only jump of K (tb +llc_jump: D = K B, saturated at 127);
 - registers 36-38 = the detections in the records (+-1 at the stream's ends);
 - the trace: frozen, the trigger half a ring back from the write address, the N[5:0] column steps by
   +1 (or -1) against the IFCLK time base across the trigger, and the page read over I2C equals the ring;
@@ -37,10 +39,11 @@ def trailer(dg):
     u = lambda i: dg[i] | dg[i + 1] << 8
     w0, w2, w5 = u(0), u(2), u(5)
     d = dg[9] - 256 if dg[9] >= 128 else dg[9]
+    dn = (dg[1] >> 7) | (dg[7] >> 6 & 3) << 1 | (dg[10] >> 6 & 3) << 3
     return dict(L=w0 & 0x7ff, lseq=w0 >> 11 & 15, S=w2 & 0x7ff, iseq=w2 >> 11 & 15, i2c=w5 >> 13,
                 cp=dg[4] & 3, cn=dg[4] >> 2 & 3, inj=dg[4] >> 4 & 1, eso=dg[4] >> 5,
-                pos=w5 & 0x7ff, sign=w5 >> 11 & 1, esd=w5 >> 12 & 1, esl=dg[7], efe=dg[8], d=d,
-                csl=dg[10], cfe=dg[11])
+                pos=w5 & 0x7ff, sign=w5 >> 11 & 1, esd=w5 >> 12 & 1, esl=dg[7] & 63, efe=dg[8], d=d,
+                csl=dg[10] & 63, cfe=dg[11], dn=dn)
 
 
 def main():
@@ -53,8 +56,8 @@ def main():
         p = line.split()
         if not p:
             continue
-        if p[0] in ('GLITCH', 'MISS'):
-            faults.append(dict(kind=p[0], p=int(p[1]), b=int(p[2]), hit=0))
+        if p[0] in ('GLITCH', 'MISS', 'JUMP'):
+            faults.append(dict(kind=p[0], p=int(p[1]), b=int(p[2]), k=int(p[3]) if len(p) > 3 else 1, hit=0))
         elif p[0] == 'REG':
             reg[p[1]] = int(p[2])
         elif p[0] == 'TRACE':
@@ -84,7 +87,10 @@ def main():
     byp = collections.defaultdict(list)            # faults per LLC period index
     for f in faults:
         byp[f['p']].append(f)
-    sgn = lambda f: 1 if f['kind'] == 'GLITCH' else -1
+    sgn = lambda f: 0 if f['kind'] == 'JUMP' else 1 if f['kind'] == 'GLITCH' else -1
+    # the counter's view (dN): extra / missing edges as the data path, plus the jumps
+    nsg = lambda f: f['k'] if f['kind'] == 'JUMP' else sgn(f)
+    dn_off = ca.arg('--dn-off', 0, int)   # dN - L of a clean period (the IFCLK period vs EAV to EAV)
     n = 0
     prev_p = 0
     dets = []
@@ -127,6 +133,14 @@ def main():
                     err('record %d (period %d): S %d, expected %s' % (k, p, t['S'], sorted(ok)))
             elif t['S'] != 0x7ff:
                 err('record %d: S %d without a SAV in the reference' % (k, t['S']))
+        # dN against L: off by dn_off (+-1: the two synchronisers) plus the counter-only steps
+        dd = (t['dn'] - t['L'] - dn_off + 16) % 32 - 16
+        st['dn_minus_L %+d' % dd] += 1
+        jk = [nsg(f) - sgn(f) for f in fl if f['kind'] == 'JUMP']
+        amb = [nsg(f) for f in fl if f['b'] >= 1700] + [nsg(f) for f in byp.get(p - 1, []) if f['b'] >= 1700]
+        okd = {sum(jk) + sum(x for i, x in enumerate(amb) if m >> i & 1) for m in range(1 << len(amb))}
+        if k > 0 and not any(abs(dd - x) <= 1 for x in okd):
+            err('record %d (period %d): dN - L %+d, expected %s +-1' % (k, p, dd, sorted(okd)))
         if not (0 <= t['esl'] <= 2 * B and 0 <= t['csl'] <= 2 * B):
             err('record %d: window SLWR counts %d / %d beyond %d' % (k, t['esl'], t['csl'], 2 * B))
         if t['cp'] + t['cn']:
@@ -146,9 +160,9 @@ def main():
     for t in dets:
         for sign, cnt in ((0, t['cp']), (1, t['cn'])):
             for _ in range(cnt):
-                kind = 'MISS' if sign else 'GLITCH'
-                cand = [f for f in byp.get(t['p'], []) if f['kind'] == kind and not f['hit']]
-                cand += [f for f in byp.get(t['p'] - 1, []) if f['kind'] == kind and not f['hit']]
+                kinds = ('MISS',) if sign else ('GLITCH', 'JUMP')
+                cand = [f for f in byp.get(t['p'], []) if f['kind'] in kinds and not f['hit']]
+                cand += [f for f in byp.get(t['p'] - 1, []) if f['kind'] in kinds and not f['hit']]
                 if not cand:
                     err('period %d: a %s detection (position %d, D %d) without a fault' %
                         (t['p'], '-' if sign else '+', t['pos'], t['d']))
@@ -169,8 +183,14 @@ def main():
                         if not -4 <= off <= 40:
                             err('period %d: detection at %d, fault at %d (%+d)' % (t['p'], t['pos'], f['b'], off))
                     th = reg.get('dthresh', 10)
-                    if not th <= abs(t['d']) <= B + 3 or (t['d'] < 0) != bool(sign):
-                        err('period %d: D %d at the detection (threshold %d, a whole edge %d)' % (t['p'], t['d'], th, B))
+                    kb = f['k'] * B                  # a step of k edges: D up to k B (D8 saturates at 127)
+                    if f['kind'] == 'JUMP':
+                        okD = th <= abs(t['d']) <= min(127, kb + 3)   # first crossing: k B (1 - f)
+                        st['jump_D_max'] = max(st['jump_D_max'], abs(t['d']))
+                    else:
+                        okD = th <= abs(t['d']) <= B + 3
+                    if not okD or (t['d'] < 0) != bool(sign):
+                        err('period %d: D %d at the detection (threshold %d, the step %d)' % (t['p'], t['d'], th, kb))
     for f in faults:
         if f['p'] < 1 or f['p'] >= last_p:
             continue                       # before the first record / in a period not sent
@@ -180,7 +200,7 @@ def main():
             st['faults_detected'] += 1
     st['faults'] = sum(1 for f in faults if 1 <= f['p'] < last_p)
     # totals
-    ng = sum(1 for f in faults if f['kind'] == 'GLITCH')
+    ng = sum(1 for f in faults if f['kind'] in ('GLITCH', 'JUMP'))
     nm = sum(1 for f in faults if f['kind'] == 'MISS')
     if not (ng - 2 <= reg.get('det_p', -9) <= ng):
         err('register 36-37: %s + detections, %d extra edges injected' % (reg.get('det_p'), ng))
@@ -219,8 +239,9 @@ def main():
                 b = sum(res[ti + 100:ti + 200]) / 100.0
                 step = b - a
                 print('  trace: detection at entry %d, N step %+.2f across it' % (ti, step))
-                if abs(abs(step) - 1.0) > 0.35:
-                    err('trace: N steps by %.2f across the detection, expected +-1' % step)
+                ks = {1} | {f['k'] for f in faults if f['kind'] == 'JUMP'}
+                if min(abs(abs(step) - kk) for kk in ks) > 0.35:
+                    err('trace: N steps by %.2f across the detection, expected +-%s' % (step, sorted(ks)))
             for (pg, kk), v in tpage.items():
                 e = trace[pg * 32 + kk // 4]
                 want = [e & 255, e >> 8 & 255, e >> 16 & 3, 0][kk % 4]

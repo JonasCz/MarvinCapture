@@ -27,7 +27,12 @@
  * tell the causes apart:
  *
  *   - L != nominal WITH a detection of the same sign: a stray (or missing) LLC edge at the FPGA pin.
- *   - L != nominal WITHOUT a detection: the SAA7113 made the line longer (no step against IFCLK).
+ *   - L != nominal WITHOUT a detection, dN = L: the SAA7113 made the line longer (no step against
+ *     IFCLK, and the detector's own edge counter saw the same edges as the data path), or a step
+ *     below the threshold.
+ *   - dN != L (dN: the detector's LLC edge count over the period, mod 32): the data path and the
+ *     counter saw different edges: a runt pulse that clocked one and not the other. A single +-1 that
+ *     the next record undoes (+1 then -1) is the synchronisers sampling the period start a cycle apart.
  *   - the detection's position: in the active part (LONG line) or the blanking (no flag, L still off).
  *   - event windows vs control windows: SLWR busy fraction, FD edges, SDATA_OUT edges, I2C edges. An
  *     aggressor that causes the edges is busier in the event windows than in the controls.
@@ -84,7 +89,10 @@ typedef struct {
     unsigned ev_slwr, ev_fd, ev_sdo, ev_i2c;   /* event window: SLWR cycles, FD bit edges, SDATA_OUT edges, an I2C edge */
     unsigned ctl_slwr, ctl_fd;                 /* control window */
     unsigned i2c;          /* I2C edges (SCL + SDA) in the period (sat 7) */
+    unsigned dn;           /* the detector's LLC edge count over the period, mod 32 (= L mod 32 when clean) */
 } pin_acapdiag_rec_t;
+/* dN - L of a record, -16..15 */
+int pin_acapdiag_dn_diff(const pin_acapdiag_rec_t *r);
 
 void pin_acapdiag_parse(const uint8_t tr[PIN_ACAPDIAG_TRAILER], pin_acapdiag_rec_t *r);
 
@@ -114,6 +122,8 @@ typedef struct {
     uint64_t l_plus_det;       /* L + 1 with a + detection: a stray LLC edge at the FPGA */
     uint64_t l_minus_det;      /* L - 1 with a - detection: a missing LLC edge */
     uint64_t l_off_nodet;      /* L off by 1 without a detection: the SAA7113's line (or a missed step) */
+    uint64_t l_off_nodet_dnx;  /* ... of them with dN != L: a runt pulse seen by the data path only (or the counter only) */
+    uint64_t dn_hist[6];       /* dN - L: -2, -1, 0, +1, +2, other (real lines) */
     uint64_t det_p, det_n;     /* detections (records' counts) */
     uint64_t det_l_nominal;    /* detection in a record with nominal L (a + and a - cancelled, or false) */
     uint64_t det_active, det_blank;  /* first detection after / before the SAV */
