@@ -10,7 +10,8 @@
          the core says (pin_control_kind) with the core's labels, value texts, group headers, notes and help. -->
     <StackPanel Spacing="12" Width="340">
         <!-- hardware or software decoder; the options below are that decoder's -->
-        <StackPanel Spacing="4" Background="Transparent" ToolTipService.ToolTip="{x:Bind VM.DecoderChoice.Help}">
+        <StackPanel Spacing="4" Background="Transparent" ToolTipService.ToolTip="{x:Bind VM.DecoderChoice.Help}"
+                    Visibility="{x:Bind VM.DecoderChoiceOffered}">
             <ComboBox Header="{x:Bind VM.DecoderChoice.Label, Mode=OneWay}" HorizontalAlignment="Stretch"
                       ItemsSource="{x:Bind VM.DecoderChoice.Choices}"
                       SelectedIndex="{x:Bind VM.DecoderChoice.ChoiceIndex, Mode=TwoWay}"

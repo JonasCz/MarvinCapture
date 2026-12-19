@@ -253,3 +253,13 @@ target_link_libraries(test_pin_devices_wait PRIVATE marvin-core Threads::Threads
 add_test(NAME test_pin_devices_wait COMMAND test_pin_devices_wait)
 pin_engine_replay_test_env(test_pin_devices_wait)
 set_tests_properties(test_pin_devices_wait PROPERTIES TIMEOUT 30)
+
+# Analog capture through the session without a unit: a synthetic acap stream (anacap_synth.h) as an
+# fw-acap-capture --raw dump on the replay device, composite input, a capture to AVI, the frame and
+# analog counters, the concealment API (pin_asrc_anacap.c, app-integration.md section 5).
+add_executable(test_replay_analog test_replay_analog.c)
+target_link_libraries(test_replay_analog PRIVATE marvin-core pinnacle_engine_pure)
+target_include_directories(test_replay_analog PRIVATE ${CMAKE_SOURCE_DIR}/tests/engine ${CMAKE_SOURCE_DIR}/src/engine)
+add_test(NAME test_replay_analog COMMAND test_replay_analog)
+pin_engine_replay_test_env(test_replay_analog)
+set_tests_properties(test_replay_analog PROPERTIES TIMEOUT 60)

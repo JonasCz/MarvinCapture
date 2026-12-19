@@ -51,6 +51,7 @@
 #include "pin_fpkt.h"
 #include "pin_dvsynth.h"
 #include "pin_dvcap.h"
+#include "pin_asrc_anacap.h"
 #include "../core/pinnacle_mode.h"
 #include "../core/p1394_transport.h"
 
@@ -104,8 +105,8 @@ int pin_session_analog_available(void)
 
 const char *pin_session_analog_unavailable_text(void)
 {
-    return "Analog capture is not available in this version: it comes back with our own analog FPGA "
-           "images (the vendor's analog capture was removed)";
+    /* only without a registered source (pin_api.c registers pin_asrc_anacap at library init) */
+    return "Analog capture is not available in this build (it has no analog source)";
 }
 
 /* An analog source op on the open source; PINNACLE_ERR_NOT_READY when there is none. */
@@ -622,6 +623,16 @@ static pinnacle_status_t session_load_mode(pin_session_t *s, pinnacle_mode_t mod
     for (unsigned i = 0; i < n; i++)
         dp[i] = dirs[i];
     return pinnacle_bringup_load(&s->bu, mode, dp, n, image_source_dir());
+}
+
+pinnacle_status_t pin_session_load_image(pinnacle_bringup_t *bu, pinnacle_mode_t mode)
+{
+    char dirs[PIN_IMAGE_DIRS][PIN_PATH_MAX];
+    const char *dp[PIN_IMAGE_DIRS];
+    unsigned n = image_dirs(dirs);
+    for (unsigned i = 0; i < n; i++)
+        dp[i] = dirs[i];
+    return pinnacle_bringup_load(bu, mode, dp, n, image_source_dir());
 }
 
 /* Error for a failed bring-up (our firmware, the mode's image: pinnacle_bringup.h; its message in
@@ -4710,9 +4721,10 @@ static int analog_video_cb(const pin_asrc_frame_t *f, void *user)
          * of the source's sync or not, which may be known only once the next status polls are
          * in (analog_tick()); its cause is logged then. */
         int missing = f->repeated && !f->received;
-        /* dropped only, not "with error": what the file gets is a whole, good picture (the
-         * one before it), and an analog frame has nothing else that could be damaged */
-        count_frame(s, 0, lost);
+        /* a stand-in is dropped only, not "with error": what the file gets is a whole, good
+         * picture (the one before it). A fresh frame with rows patched from the frame before (or
+         * shown as received) is one with errors (the concealment policy, pin_anacap.h). */
+        count_frame(s, f->damaged && !lost, lost);
         if (f->repeated && f->received && counting(s)) s->frames_damaged++; /* ...because it arrived short */
         if (missing) {
             int r = pin_siggap_missing(&ctx->gap, pin_session_now());
@@ -4944,9 +4956,17 @@ static int analog_tick(void *user)
     }
     if (s->analog_restart)
         return 1;
+    pin_anacap_stats_t ast_c;
+    int raw_c = 0;
+    int have_c = s->asrc->counters && s->asrc->counters(s->asrc_ctx, &ast_c, &raw_c) == 0;
     pin_session_lock(s);
-    if (s->state == PIN_STATE_READY && SW_OPT(s, PIN_CTL_DECODER))
-        s->decoder_restart = 1;   /* the software decoder: another design, a new bring-up */
+    if (have_c) {
+        s->analog_stats = ast_c;
+        s->analog_stats_valid = 1;
+    }
+    /* the decoder choice changed while READY: the other image (acap / araw), a new bring-up */
+    if (s->state == PIN_STATE_READY && (SW_OPT(s, PIN_CTL_DECODER) != 0) != (s->analog_sw_at_open != 0))
+        s->decoder_restart = 1;
     pin_session_unlock(s);
     if (s->decoder_restart)
         return 1;
@@ -4996,6 +5016,139 @@ static void asrc_geometry_locked(pin_session_t *s)
     s->analog_height = h;
 }
 
+/* The concealment policy from the settings ([Analog] conceal_heavy_percent, conceal_light /
+ * _heavy / _missing / _novideo = patch | repeat | black | pass); the defaults otherwise
+ * (pin_anacap_policy_default: the owner's rule of 2026-12-19). */
+static pin_anacap_conceal_t conceal_word(const char *w, pin_anacap_conceal_t def)
+{
+    if (!w || !w[0]) return def;
+    if (!strcasecmp(w, "patch")) return PIN_ANACAP_C_PATCH;
+    if (!strcasecmp(w, "repeat")) return PIN_ANACAP_C_REPEAT;
+    if (!strcasecmp(w, "black")) return PIN_ANACAP_C_BLACK;
+    if (!strcasecmp(w, "pass")) return PIN_ANACAP_C_PASS;
+    pin_logf(PIN_LOG_WARN, "session: [Analog] concealment \"%s\" unknown (patch, repeat, black, pass)\n", w);
+    return def;
+}
+
+static void conceal_from_settings(pin_anacap_policy_t *p)
+{
+    pin_anacap_policy_default(p);
+    char settings_path[PIN_PATH_MAX];
+    pin_settings_t st;
+    pin_settings_init(&st);
+    if (pin_settings_default_path(settings_path, sizeof(settings_path)) == 0 &&
+        pin_settings_load(&st, settings_path) == 0) {
+        int pc = pin_settings_get_int(&st, "Analog", "conceal_heavy_percent", -1);
+        if (pc >= 0 && pc <= 100)
+            p->heavy_frac = pc / 100.0;
+        p->light = conceal_word(pin_settings_get_string(&st, "Analog", "conceal_light", ""), p->light);
+        p->heavy = conceal_word(pin_settings_get_string(&st, "Analog", "conceal_heavy", ""), p->heavy);
+        p->missing = conceal_word(pin_settings_get_string(&st, "Analog", "conceal_missing", ""), p->missing);
+        p->novideo = conceal_word(pin_settings_get_string(&st, "Analog", "conceal_novideo", ""), p->novideo);
+    }
+    pin_settings_free(&st);
+}
+
+/* The analog source opened for cfg: which image (pin_asrc_use_raw: acap, or araw where the user
+ * chose the software decoder and it can run), the image loaded (pinnacle_bringup_load: our
+ * firmware, the manifest, the platform rule), the USB queue (session_usbq), the concealment
+ * policy. A replay session opens the source on its dump (its design decides acap / araw).
+ * 0, or -1 after the error was set. Worker thread, without the lock. */
+static int analog_open(pin_session_t *s, const pinnacle_analog_config_t *cfg)
+{
+    pin_session_lock(s);
+    int sw = SW_OPT(s, PIN_CTL_DECODER) != 0;
+    pin_anacap_policy_t policy = s->conceal;
+    int sw_auto_gain = SW_OPT(s, PIN_CTL_SW_AUTO_GAIN) != 0;
+    mcd_config_t mc;
+    memset(&mc, 0, sizeof(mc));
+    mc.size = sizeof(mc);
+    mc.chroma_delay = SW_OPT(s, PIN_CTL_SW_CHROMA_DELAY) / 10.0f;      /* (guess) pixels = samples here */
+    mc.h_offset = (float)SW_OPT(s, PIN_CTL_SW_H_POSITION);
+    mc.flags = (SW_OPT(s, PIN_CTL_SW_TBC) ? 0u : MCD_NO_TBC) | (SW_OPT(s, PIN_CTL_SW_DELAY_LINE) ? 0u : MCD_NO_DELAY_LINE) |
+               (s->want_picture.force_colour ? MCD_FORCE_COLOUR : 0u);
+    pin_session_unlock(s);
+    s->analog_sw_at_open = sw;
+
+    const pin_swdec_t *lib = NULL;
+    int raw = 0;
+    char why[PIN_TEXT_MAX] = "";
+    if (s->is_replay) {
+        raw = pin_asrc_dump_design(s->device_id + 7) == PIN_FPKT_DESIGN_ARAW;
+        if (raw && !(lib = pin_session_swdec(why, sizeof(why)))) {
+            char msg[PIN_TEXT_MAX + 64];
+            snprintf(msg, sizeof(msg), "The replayed dump is a raw capture (araw): %s", why);
+            worker_error(s, PIN_ERR_UNSUPPORTED, msg);
+            return -1;
+        }
+    } else {
+        char mwhy[PIN_TEXT_MAX];
+        int offered = pinnacle_mode_image(s->dev.model, PINNACLE_MODE_ARAW, mwhy, sizeof(mwhy)) != NULL;
+        if (sw && offered)
+            lib = pin_session_swdec(NULL, 0);
+        raw = pin_asrc_use_raw(sw, offered, lib != NULL, cfg->input == PINNACLE_INPUT_SVIDEO,
+                               pinnacle_std_is_60hz(cfg->standard), why, sizeof(why));
+        if (why[0])
+            pin_logf(PIN_LOG_WARN, "session: software decoder chosen, but %s\n", why);
+        pinnacle_status_t pst = session_bringup_open(s);
+        if (pst == PINNACLE_OK)
+            pst = session_load_mode(s, raw ? PINNACLE_MODE_ARAW : PINNACLE_MODE_ACAP);
+        if (pst != PINNACLE_OK) {
+            set_init_error(s, pst);
+            return -1;
+        }
+    }
+    if (raw && lib && lib->config_defaults) {
+        /* the decoder's own defaults under the user's options */
+        mcd_config_t d;
+        memset(&d, 0, sizeof(d));
+        d.size = sizeof(d);
+        if (lib->config_defaults(&d) == 0) {
+            d.chroma_delay = mc.chroma_delay;
+            d.h_offset = mc.h_offset;
+            d.flags = mc.flags;
+            d.contrast = (float)cfg->picture.contrast / 64.0f;
+            d.saturation = (float)cfg->picture.saturation / 64.0f;
+            d.brightness = (float)(cfg->picture.brightness - 128);
+            mc = d;
+        }
+    }
+    pinnacle_usbq_t q;
+    session_usbq(raw ? PINNACLE_MODE_ARAW : PINNACLE_MODE_ACAP, &q);
+    pin_asrc_open_t o;
+    memset(&o, 0, sizeof(o));
+    o.bu = s->is_replay ? NULL : &s->bu;
+    o.replay_path = s->is_replay ? s->device_id + 7 : NULL;
+    o.raw = raw;
+    o.cfg = cfg;
+    o.usb_transfers = q.transfers;
+    o.usb_transfer_bytes = q.transfer_bytes;
+    o.policy = policy;
+    o.swdec = raw ? lib : NULL;
+    o.swdec_cfg = raw ? &mc : NULL;
+    o.swdec_auto_gain = sw_auto_gain;
+    char owhy[PIN_TEXT_MAX] = "";
+    pinnacle_status_t pst = s->asrc->open(&s->asrc_ctx, &o, owhy, sizeof(owhy));
+    if (pst != PINNACLE_OK) {
+        s->asrc_ctx = NULL;
+        if (owhy[0])
+            snprintf(s->bu.msg, sizeof(s->bu.msg), "%s", owhy);
+        if (s->is_replay) {
+            char msg[PIN_TEXT_MAX + 32];
+            snprintf(msg, sizeof(msg), "Replay: %s", owhy[0] ? owhy : pinnacle_strerror(pst));
+            worker_error(s, PIN_ERR_ARG, msg);
+        } else {
+            set_init_error(s, pst);
+        }
+        return -1;
+    }
+    pin_session_lock(s);
+    s->analog_raw = raw;
+    s->analog_stats_valid = 0;
+    pin_session_unlock(s);
+    return 0;
+}
+
 static void do_run_analog(pin_session_t *s, pin_input_t input, int reuse)
 {
     if (!s->asrc) {
@@ -5021,6 +5174,8 @@ static void do_run_analog(pin_session_t *s, pin_input_t input, int reuse)
     pin_session_unlock(s);
     if (s->requested_std != PIN_STD_AUTO)
         cfg.standard = (pinnacle_std_t)(s->requested_std - 1); /* enums line up 1:1, see pin_std_t */
+    else if (s->is_60hz)
+        cfg.standard = PINNACLE_STD_NTSC;   /* Auto: the source's 50 / 60 Hz as last detected */
     cfg.fixed_field_rate = s->requested_std != PIN_STD_AUTO;
 
     pinnacle_status_t pst = PINNACLE_OK;
@@ -5055,14 +5210,8 @@ static void do_run_analog(pin_session_t *s, pin_input_t input, int reuse)
             s->asrc->close(s->asrc_ctx);
             s->asrc_ctx = NULL;
         }
-        pst = session_bringup_open(s);
-        if (pst == PINNACLE_OK)
-            pst = s->asrc->open(&s->asrc_ctx, &s->bu, &cfg);
-        if (pst != PINNACLE_OK) {
-            s->asrc_ctx = NULL;
-            set_init_error(s, pst);
+        if (analog_open(s, &cfg) != 0)
             return;
-        }
         s->analog_cfg = cfg;
     }
     pinnacle_lock_update(s->lock, PINNACLE_LOCK_READY, s->dev.guid_hi, s->dev.guid_lo);
@@ -5107,6 +5256,12 @@ static void do_run_analog(pin_session_t *s, pin_input_t input, int reuse)
     int device_gone = 0;
     for (;;) {
         memset(&stats, 0, sizeof(stats));
+        if (s->asrc->set_policy) {
+            pin_session_lock(s);
+            pin_anacap_policy_t pol = s->conceal;
+            pin_session_unlock(s);
+            s->asrc->set_policy(s->asrc_ctx, &pol);
+        }
         pinnacle_status_t lst = s->asrc->run(s->asrc_ctx, &sink, &stats, &s->loop_stop);
         if (lst != PINNACLE_OK && !s->loop_stop && !s->analog_restart && !s->decoder_restart) {
             s->analog_valid = 0;
@@ -5126,8 +5281,18 @@ static void do_run_analog(pin_session_t *s, pin_input_t input, int reuse)
         s->analog_cfg.half_width = s->want_half_width != 0;
         s->analog_cfg.fixed_field_rate = s->requested_std != PIN_STD_AUTO;
         ASRC(s, set_fixed_field_rate, s->analog_cfg.fixed_field_rate);
-        if (ASRC(s, set_standard, target) == PINNACLE_OK)
+        pinnacle_status_t sst = ASRC(s, set_standard, target);
+        if (sst == PINNACLE_OK) {
             s->analog_cfg.standard = target;
+        } else if (s->analog_raw && pinnacle_std_is_60hz(target)) {
+            /* the software decoder does PAL only: brought up again with acap at the new standard */
+            pin_session_lock(s);
+            s->decoder_restart = 1;
+            if (s->requested_std == PIN_STD_AUTO)
+                s->is_60hz = 1;
+            pin_session_unlock(s);
+            break;
+        }
         pin_session_lock(s);
         asrc_geometry_locked(s);
         s->width = (int)s->analog_width;
@@ -5450,7 +5615,9 @@ static int replay_run(pin_session_t *s)
     int is_dump = pin_dvusb_is_dump(head, head_len);
     if (!is_dv_frames && !is_dump) {
         fclose(f);
-        worker_error(s, PIN_ERR_ARG, "the replay file is no DV (.dv), HDV (.ts / .m2t) or dv image USB dump");
+        worker_error(s, PIN_ERR_ARG, pin_asrc_dump_design(path)
+                     ? "the replay file is an analog capture dump: choose S-Video or composite"
+                     : "the replay file is no DV (.dv), HDV (.ts / .m2t) or dv image USB dump");
         return -1;
     }
     p1394_init(&s->link, &s->dev); /* no transport: no real 1394 for replay */
@@ -5781,12 +5948,15 @@ static void *worker_main(void *arg)
 
             if (cmd.input == PIN_INPUT_DV) {
                 do_run_dv(s);
-            } else if (s->is_replay) {
-                /* a replay file is DV/HDV; there is no analog hardware to
-                 * bring up (that used to crash inside libusb) */
+            } else if (s->is_replay && !pin_asrc_dump_design(s->device_id + 7)) {
+                /* a DV/HDV replay file: there is no analog hardware to bring up */
                 pin_session_lock(s);
-                set_error(s, PIN_ERR_STATE, "The replay device only provides the DV / HDV input");
+                set_error(s, PIN_ERR_STATE, "The replay device only provides the DV / HDV input "
+                          "(an analog input needs an analog capture dump, fw-acap-capture --raw)");
                 pin_session_unlock(s);
+            } else if (s->is_replay) {
+                /* an analog capture dump through the analog source, in real time */
+                do_run_analog_any(s, cmd.input, 0);
             } else {
                 /* S-Video <-> composite needs no new bring-up when the analog design is
                  * still up from the last run on this device. */
@@ -5921,6 +6091,8 @@ pin_status_t pin_session_open(const char *device_id, pin_session_t **out)
     pinnacle_picture_defaults(&s->want_picture);
     for (int c = PIN_CTL_DECODER; c < PIN_CTL_COUNT; c++)
         s->sw_opts[c - PIN_CTL_DECODER] = pin_controls_desc((pin_control_t)c)->def;
+    conceal_from_settings(&s->conceal);
+    s->asrc = g_asrc;   /* the analog source registered for the process (NULL: no analog input) */
 
     if (!s->closer || !s->mon_buf) {
         session_free_parts(s);
@@ -6173,6 +6345,8 @@ static int control_enabled(const pin_session_t *s, pin_control_t c)
     int ntsc = std == PIN_STD_NTSC || std == PIN_STD_NTSC_443 || std == PIN_STD_NTSC_J ||
                (std == PIN_STD_AUTO && s->is_60hz);
     const pinnacle_picture_t *p = &s->want_picture;
+    if (c == PIN_CTL_DECODER && !pinnacle_mode_image(NULL, PINNACLE_MODE_ARAW, NULL, 0))
+        return 0;   /* araw not on this platform (phones): the hardware decoder only */
     if (SW_OPT(s, PIN_CTL_DECODER)) {
         /* the software decoder: PAL, no hue; its own gain control; the choice itself not while a
          * capture runs (the picture restarts) */
@@ -6234,6 +6408,70 @@ pin_status_t pin_session_set_control(pin_session_t *s, pin_control_t c, int32_t 
         s->ctl_dirty_picture = 1; /* the worker applies it (analog_tick) */
     }
     pin_session_unlock(s);
+    return PIN_OK;
+}
+
+pin_status_t pin_session_get_analog_conceal(pin_session_t *s, pin_analog_conceal_t *out)
+{
+    if (!s || !out || out->size < sizeof(*out)) return PIN_ERR_ARG;
+    pin_session_lock(s);
+    pin_anacap_policy_t p = s->conceal;
+    pin_session_unlock(s);
+    out->heavy_percent = (int)(p.heavy_frac * 100.0 + 0.5);
+    out->light = (pin_conceal_t)p.light;
+    out->heavy = (pin_conceal_t)p.heavy;
+    out->missing = (pin_conceal_t)p.missing;
+    out->novideo = (pin_conceal_t)p.novideo;
+    return PIN_OK;
+}
+
+pin_status_t pin_session_set_analog_conceal(pin_session_t *s, const pin_analog_conceal_t *in)
+{
+    if (!s || !in || in->size < sizeof(*in) || in->heavy_percent < 0 || in->heavy_percent > 100 ||
+        (unsigned)in->light >= PIN_CONCEAL_COUNT || (unsigned)in->heavy >= PIN_CONCEAL_COUNT ||
+        (unsigned)in->missing >= PIN_CONCEAL_COUNT || (unsigned)in->novideo >= PIN_CONCEAL_COUNT)
+        return PIN_ERR_ARG;
+    pin_session_lock(s);
+    s->conceal.heavy_frac = in->heavy_percent / 100.0;
+    s->conceal.light = (pin_anacap_conceal_t)in->light;
+    s->conceal.heavy = (pin_anacap_conceal_t)in->heavy;
+    s->conceal.missing = (pin_anacap_conceal_t)in->missing;
+    s->conceal.novideo = (pin_anacap_conceal_t)in->novideo;
+    /* READY on an analog input: the stream restarts with it (as for a standard change) */
+    if (s->state == PIN_STATE_READY && s->input != PIN_INPUT_DV && s->asrc_ctx && !s->analog_restart) {
+        s->analog_restart = 1;
+        s->analog_target_std = s->analog_cfg.standard;
+    }
+    pin_session_unlock(s);
+    return PIN_OK;
+}
+
+pin_status_t pin_session_get_analog_stats(pin_session_t *s, pin_analog_stats_t *out)
+{
+    if (!s || !out || out->size < sizeof(*out)) return PIN_ERR_ARG;
+    uint32_t size = out->size;
+    memset(out, 0, sizeof(*out));
+    out->size = size;
+    pin_session_lock(s);
+    pin_anacap_stats_t a = s->analog_stats;
+    out->valid = s->analog_stats_valid;
+    out->image = s->analog_raw ? PIN_CAPTURE_IMAGE_ARAW : PIN_CAPTURE_IMAGE_ACAP;
+    pin_session_unlock(s);
+    if (!out->valid)
+        return PIN_OK;
+    out->slots = a.slots; out->slots_good = a.slots_good; out->slots_damaged = a.slots_damaged;
+    out->slots_repeated = a.slots_repeated; out->slots_black = a.slots_black; out->slots_novideo = a.slots_novideo;
+    out->slots_patched = a.slots_patched; out->slots_passed = a.slots_passed;
+    out->frames_heavy = a.frames_heavy; out->frames_missing = a.frames_missing; out->frames_extra = a.frames_extra;
+    out->lines = a.lines; out->lines_long = a.lines_long; out->lines_short = a.lines_short;
+    out->lines_other_flags = a.lines_other_flags; out->lines_missing = a.lines_missing; out->lines_vdrop = a.lines_vdrop;
+    out->rows_missing = a.rows_missing; out->rows_bad = a.rows_bad; out->rows_patched = a.rows_patched;
+    out->sync_losses = a.sync_losses; out->resyncs = a.resyncs; out->clk_restarts = a.clk_restarts;
+    out->raw_records = a.raw_records; out->raw_lost = a.raw_lost; out->yc_slips = a.yc_slips;
+    out->raw_badcode = a.raw_badcode; out->dec_frames = a.dec_frames; out->dec_nolock = a.dec_nolock;
+    out->audio_samples = a.audio_samples; out->audio_fill = a.audio_fill; out->audio_gaps = a.audio_gaps;
+    out->audio_jumps = a.audio_jumps; out->packets = a.packets; out->packets_lost = a.packets_lost;
+    out->crc_errors = a.crc_errors; out->fpga_dropped_records = a.fpga_dropped_records; out->speed = a.speed;
     return PIN_OK;
 }
 

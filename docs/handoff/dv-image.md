@@ -421,16 +421,31 @@ is unchanged and was not rebuilt; the dv image sets both to 1):
   docs/datasheets is back.)
 - **Firmware:** our firmware writes EP2FIFOCFG = EP6FIFOCFG = 0x48 in alt 3 (INFM1 + AUTOIN, ZEROLENIN
   clear: the vendor's value). It must become 0x4C; pending, fx2-own-firmware.md section 19. Until then the
-  FX2 ignores the pulses (harmless) and the core keeps DV reads at 512 B (`PINNACLE_DV_ZLP_FW` in
-  pinnacle_mode.c).
+  FX2 ignores the pulses. That is harmless for 512-byte reads, but a larger read then waits for the next
+  packets and LOSES data at idle (pin_fpkt gives up an unfinished packet after 1 s; review S2). So the core
+  checks at run time: the firmware advertises `FX2FW_FEAT_ZEROLENIN` (0x80) in its PROBE reply, and
+  without it `pin_dvlink` clamps DV reads to 512 B (`pinnacle_mode_usbq_fw`; log line
+  `dvlink: DV reads .. -> 512 B`), whatever the table or `[USB] dv_transfer_bytes` says. MarvinFpgaTool
+  clamps a dv stream's `--transfer-kb` the same way.
+- **Not only at idle (review S3).** "No packet started for two tick edges and nothing ready" also happens
+  between the padded packets of a TRICKLE stream: below ~0.9 MB/s (500 bytes per 0.55 ms) a stream can be
+  padded, then idle long enough for a ZLP, then padded again. So ZLPs can come between data packets of a
+  slow stream (event records only, a stopped deck). That is harmless to the format (a ZLP carries nothing
+  and only ends the host's read early), so no HDL change (dv at 98 % LEs). While DV / HDV flows at rate
+  (~3.6 MB/s, a packet every ~0.14 ms) no ZLP is sent.
+- **FIFOADR while both FIFOs are full and idle (review nit; document only).** With a stream ready and both
+  endpoints full, the packetizer toggles FIFOADR every SETTLE + flag time (pkt_in.v, "any && full_r") until
+  one has room. FIFOADR is only an address: with SLWR and PKTEND low the FX2 does nothing on it (tSFA /
+  tFAH apply only around SLWR / PKTEND, and both keep SETTLE cycles). The toggling costs only pad switching
+  (FIFOADR is 2 pads at the drive table's slow rate). No HDL change.
 - Only while streams run (`en`): PKTEND is cleared with FD/SLWR; the lint allow-list already had 130.
 
 **Register 55 b3** = 1: no ZLP (reset 0 = ZLP on). Registers 03 / 22 = **05**.
 
 **Host:** `pinnacle_fpkt_read_loop` counts reads that complete with no data (`zero_length`) or short
 (`short_transfers`) and resubmits them; `pin_dvlink` logs both in its summary and exposes them
-(`usb_zero_length`, `usb_short`). The DV queue default becomes 4 KiB x 500 ms once the firmware sets
-ZEROLENIN (app-integration.md section 10). AV/C round trips are logged per command
+(`usb_zero_length`, `usb_short`). The DV queue's table value is 4 KiB x 500 ms; it runs only with a
+firmware that advertises ZEROLENIN, else 512 B x ~1800 (same time; app-integration.md section 9). AV/C round trips are logged per command
 (`p1394: AV/C response .. in N ms (max ..)`), for the round-13 `usbab` A/B.
 
 **Simulation** (`fpga/sim/run_dv.sh`, fx2_model now models PKTEND: ZLP commits an empty buffer only with
@@ -457,5 +472,7 @@ compiles the same `pkt_in.v` with ZLP = 0 / FLUSH_TICK = 0 (identical logic).
 
 **Needs hardware (round 13):** the firmware with ZEROLENIN (0x4C) loaded; `usbab`: idle AV/C round trips at
 4 KiB / 16 KiB within ~5 ms of 512 B's, no AV/C timeout; a capture at 4 KiB as clean as 512 B; the dvlink
-summary shows reads ended by ZLPs on an idle link and none mid-capture (bar the start / end). Also check
-on a USB analyser or with `usbmon` (Linux host) that the ZLPs appear on both endpoints after idle only.
+summary shows reads ended by ZLPs on an idle link and none while DV / HDV flows at rate (bar the start /
+end; a trickle stream before PLAY may get them between padded packets, which is fine). Also check on a USB
+analyser or with `usbmon` (Linux host) that the ZLPs appear on both endpoints, after idle or between the
+packets of a slow stream only.

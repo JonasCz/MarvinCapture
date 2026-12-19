@@ -64,6 +64,9 @@ typedef struct {
     int fw1394;             /* 1: the image runs the FW3226 / FW323 (PCI config 70/74 GUID check after the
                              * load, pinnacle_bringup_guid_verify) */
     int phone;              /* 1: offered on phones (PINNACLE_PLATFORM_PHONE); 0: desktop only */
+    int stream_alt;         /* the FX2 alt setting the mode streams in (3: IN on EP2 + EP6; 2: quad OUT).
+                             * The fw1394 GUID check runs in it too: on the Deluxe the firmware drives
+                             * the mode lines PD5 / PD6 per alt (fx2fw/src/board.h) */
 } pinnacle_mode_row_t;
 
 /* The platform this build runs on: PHONE when built for Android (__ANDROID__, or PIN_FORCE_PHONE for
@@ -111,6 +114,13 @@ typedef struct {
  * 0, or -1 for a mode without a stream (NONE). */
 int pinnacle_mode_usbq(pinnacle_mode_t mode, pinnacle_platform_t platform, unsigned transfer_bytes,
                        unsigned queued_ms, pinnacle_usbq_t *out);
+
+/* The firmware rule for DV reads (review S2): the dv image ends a USB read with a zero-length packet
+ * after idle, but the FX2 sends it only with ZEROLENIN (FX2FW_FEAT_ZEROLENIN, pinnacle_fx2fw_has_zerolenin).
+ * Without it a DV read larger than 512 B waits for the next packets and loses data at idle. For DV
+ * and fw_zerolenin 0: *transfer_bytes > 512 becomes 512 and *transfers (may be NULL) grows to keep the
+ * bytes queued per endpoint (at most 8192). 1 = clamped, 0 = unchanged (other modes, or allowed). */
+int pinnacle_mode_usbq_fw(pinnacle_mode_t mode, int fw_zerolenin, unsigned *transfer_bytes, unsigned *transfers);
 
 /* Finds the file of a manifest entry: dirs[i]/<file name of e->file> for each directory in order,
  * then (source_dir != NULL) source_dir/<e->file>. 0 and the path in out, -1 if none exists. */

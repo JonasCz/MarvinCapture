@@ -40,6 +40,8 @@
 #include "../engine/pin_ui_text.h"
 #include "../engine/pin_controls.h"
 #include "../engine/pin_swdec.h"
+#include "../engine/pin_asrc_anacap.h"
+#include "../engine/pin_aplayout.h"
 #include "../engine/pin_update.h"
 #include "../engine/pin_usb_topology.h"
 #include "../engine/pin_devsel.h"
@@ -465,6 +467,77 @@ int pin_capture_image_available(pin_capture_image_t image, char *why, size_t why
     return pinnacle_mode_image(NULL, mode, why, why_cap) != NULL;
 }
 
+pin_status_t pin_get_analog_conceal(pin_session_t *s, pin_analog_conceal_t *out)
+{
+    WATCHED(pin_status_t, pin_session_get_analog_conceal(s, out));
+}
+
+pin_status_t pin_set_analog_conceal(pin_session_t *s, const pin_analog_conceal_t *p)
+{
+    WATCHED(pin_status_t, pin_session_set_analog_conceal(s, p));
+}
+
+void pin_analog_conceal_defaults(pin_analog_conceal_t *out)
+{
+    if (!out)
+        return;
+    pin_anacap_policy_t p;
+    pin_anacap_policy_default(&p);
+    memset(out, 0, sizeof(*out));
+    out->size = sizeof(*out);
+    out->heavy_percent = (int)(p.heavy_frac * 100.0 + 0.5);
+    out->light = (pin_conceal_t)p.light;
+    out->heavy = (pin_conceal_t)p.heavy;
+    out->missing = (pin_conceal_t)p.missing;
+    out->novideo = (pin_conceal_t)p.novideo;
+}
+
+pin_status_t pin_get_analog_stats(pin_session_t *s, pin_analog_stats_t *out)
+{
+    WATCHED(pin_status_t, pin_session_get_analog_stats(s, out));
+}
+
+void pin_format_analog_stats(const pin_analog_stats_t *st, char *out, size_t cap)
+{
+    if (!out || !cap)
+        return;
+    out[0] = 0;
+    if (!st || !st->valid)
+        return;
+    uint64_t lost = 0;
+    int n = snprintf(out, cap, "%s: %llu frame%s, %llu concealed (%llu row%s patched), %llu repeated, %llu black; "
+                     "%llu sync loss%s",
+                     st->image == PIN_CAPTURE_IMAGE_ARAW ? "araw" : "acap", (unsigned long long)st->slots,
+                     st->slots == 1 ? "" : "s", (unsigned long long)st->slots_patched,
+                     (unsigned long long)st->rows_patched, st->rows_patched == 1 ? "" : "s",
+                     (unsigned long long)st->slots_repeated, (unsigned long long)st->slots_black,
+                     (unsigned long long)st->sync_losses, st->sync_losses == 1 ? "" : "es");
+    lost = st->packets_lost;
+    if (n > 0 && (size_t)n < cap)
+        n += snprintf(out + n, cap - (size_t)n, "; %llu USB packet%s lost", (unsigned long long)lost,
+                      lost == 1 ? "" : "s");
+    if (n > 0 && (size_t)n < cap && st->audio_fill)
+        snprintf(out + n, cap - (size_t)n, "; %llu audio sample%s filled with silence",
+                 (unsigned long long)st->audio_fill, st->audio_fill == 1 ? "" : "s");
+}
+
+int pin_playout_available(const char *device_id, char *why, size_t why_cap)
+{
+    return pin_aplayout_available(device_id, why, why_cap);
+}
+
+pin_status_t pin_playout_start(const char *device_id, const pin_playout_opts_t *o, pin_playout_t **out)
+{
+    WATCHED(pin_status_t, pin_aplayout_start(device_id, o, out));
+}
+
+pin_status_t pin_playout_get_status(pin_playout_t *p, pin_playout_status_t *out)
+{
+    return pin_aplayout_status(p, out);
+}
+
+void pin_playout_stop(pin_playout_t *p) { pin_aplayout_stop(p); }
+
 pin_status_t pin_set_input(pin_session_t *s, pin_input_t input)
 {
     WATCHED(pin_status_t, pin_session_set_input(s, input));
@@ -508,6 +581,18 @@ const char *pin_control_help(pin_control_t c) { return pin_controls_help(c); }
 
 int pin_decoder_option_list(int software, pin_control_t *out, int cap)
 {
+    /* without the araw image (phones) there is no decoder choice: the hardware decoder's options */
+    if (!pinnacle_mode_image(NULL, PINNACLE_MODE_ARAW, NULL, 0)) {
+        pin_control_t all[PIN_CTL_COUNT];
+        int n = pin_controls_option_list(0, all, PIN_CTL_COUNT), k = 0;
+        for (int i = 0; i < n; i++)
+            if (all[i] != PIN_CTL_DECODER) {
+                if (out && k < cap)
+                    out[k] = all[i];
+                k++;
+            }
+        return k;
+    }
     return pin_controls_option_list(software, out, cap);
 }
 
@@ -1838,6 +1923,8 @@ __attribute__((constructor))
 static void pin_api_init(void)
 {
     pin_log_set_sink(api_log_sink, NULL);
+    /* the analog inputs: our acap / araw images through pin_anacap (pin_asrc_anacap.h) */
+    pin_session_set_analog_source(pin_asrc_anacap_ops());
 }
 
 /* ========================================================================

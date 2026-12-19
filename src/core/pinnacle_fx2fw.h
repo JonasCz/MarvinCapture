@@ -231,6 +231,9 @@ pinnacle_fx2fw_err_t pinnacle_fx2fw_power_down(pinnacle_fx2fw_t *c, pinnacle_fx2
 pinnacle_fx2fw_err_t pinnacle_fx2fw_power_cycle(pinnacle_fx2fw_t *c, unsigned off_ms, pinnacle_fx2fw_power_t *st);
 /* 1 if the last PROBE reported the POWER op (FX2FW_FEAT_POWER). */
 int pinnacle_fx2fw_has_power(const pinnacle_fx2fw_t *c);
+/* 1 if the last PROBE reported ZEROLENIN in alt 3 (FX2FW_FEAT_ZEROLENIN): the dv image's zero-length
+ * packets reach the host, so DV reads may be larger than 512 B. 0 otherwise (or c NULL / no PROBE). */
+int pinnacle_fx2fw_has_zerolenin(const pinnacle_fx2fw_t *c);
 /* "off", "on", "unknown", "n/a" */
 const char *pinnacle_fx2fw_power_name(uint8_t state);
 

@@ -149,8 +149,15 @@ enum Pin {
         pin_set_input(s, pin_input_t(rawValue: UInt32(clamping: index)))
     }
 
+    /// Whether the core offers the analog capture image on this platform (pin_capture_image_available):
+    /// the decoder choice is shown only when araw (the software decoder's image) is.
+    static func captureImageAvailable(_ image: pin_capture_image_t) -> Bool {
+        pin_capture_image_available(image, nil, 0) != 0
+    }
+
     /// Whether this build can bring up input `index` (pin_input_t order) at all: DV always, the analog
-    /// inputs only once the core has an analog source. `why` is the reason for the user when not ("" else).
+    /// inputs when the core has its analog source (our acap / araw images). `why` is the reason for the
+    /// user when not ("" else).
     static func inputAvailable(_ index: Int) -> (ok: Bool, why: String) {
         var ok = false
         let why = format(capacity: 256) { buf, cap in

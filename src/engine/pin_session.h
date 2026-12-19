@@ -56,6 +56,13 @@ pin_status_t pin_session_get_control(pin_session_t *s, pin_control_t c, pin_cont
 pin_status_t pin_session_set_control(pin_session_t *s, pin_control_t c, int32_t value);
 pin_status_t pin_session_set_sync_mode(pin_session_t *s, pin_sync_mode_t mode);
 pin_status_t pin_session_set_half_width(pin_session_t *s, int on);
+pin_status_t pin_session_get_analog_conceal(pin_session_t *s, pin_analog_conceal_t *out);
+pin_status_t pin_session_set_analog_conceal(pin_session_t *s, const pin_analog_conceal_t *in);
+pin_status_t pin_session_get_analog_stats(pin_session_t *s, pin_analog_stats_t *out);
+/* The mode's image on the unit (pinnacle_bringup_load from the session's image directories: the
+ * firmware dir, the settings' Paths/firmware_dir, firmware/ next to the library and the program, a
+ * development build's source tree). For the analog playout, which holds the unit itself. */
+pinnacle_status_t pin_session_load_image(pinnacle_bringup_t *bu, pinnacle_mode_t mode);
 pin_sync_mode_t pin_session_get_sync_mode(pin_session_t *s);
 
 pin_status_t pin_session_deck(pin_session_t *s, pin_deck_cmd_t cmd);

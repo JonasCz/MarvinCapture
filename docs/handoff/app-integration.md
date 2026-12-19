@@ -45,9 +45,10 @@ app's new path has run on a device yet (§7 lists what needs hardware).
   bus watch, frame-error stats) is unchanged.
 - **Deck control**: `pin_deck` unchanged, on `s->link`, which now has the tunnel transport; the async
   AV/C path (`p1394_avc_begin/poll`, `p1394_async_service`) is served every loop turn (10 ms).
-- **Analog**: no analog input in this version (owner accepted). `pin_set_input` refuses S-Video /
-  Composite with the new `PIN_ERR_UNSUPPORTED`; `pin_input_available()` says why; the GUIs grey them
-  out (§4). The session keeps its whole analog pipeline behind a hook (§5).
+- **Analog capture** (2026-12-19, §5): S-Video / composite through our acap / araw images and
+  `pin_anacap` (`src/engine/pin_asrc_anacap.c`, registered at library init); the session's analog pipeline
+  (preview, writers, counters, signal gaps, standard re-check) unchanged above it. **Analog playout**: a
+  new API, `pin_playout_*` (§5).
 
 ## 2. Mode / image table (`src/core/pinnacle_mode.c`)
 
@@ -55,9 +56,9 @@ app's new path has run on a device yet (§7 lists what needs hardware).
 |---|---|---|---|---|---|---|
 | DV (DV/HDV capture) | `dv` (design 1, 30 MHz, PRST# released) | all | yes | yes | 512 B (4 KiB with the ZLP firmware), 500 ms | wired (session) |
 | DVOUT (playout + virtual deck) | `dvout` | all | yes | yes | OUT 16 KiB, 250 ms | **reserved**: phase 3, separate image (another package); refused "not in this version" |
-| ACAP (analog capture) | `acap` (design 2, 48 MHz) | all | yes | no | 8 KiB, 250 ms | image + engine module (`pin_anacap`, package E); session wiring: next step (§5) |
-| ARAW (raw + coder) | `araw` (design 4, 48 MHz) | all | **no** (§9 item 3) | no | 8 KiB, 400 ms at 11 MB/s | as ACAP |
-| APLAY (analog playout) | `aplay` (design 3, 48 MHz) | analog out: 700, 710, Deluxe (500/510 refused) | yes | no | OUT 16 KiB, 250 ms | engine module (`pin_anaplay`); app wiring later |
+| ACAP (analog capture) | `acap` (design 2, 48 MHz) | all | yes | no | 8 KiB, 250 ms | wired (session, §5) |
+| ARAW (raw + coder) | `araw` (design 4, 48 MHz) | all | **no** (§9 item 3) | no | 8 KiB, 400 ms at 11 MB/s | wired: the "Software" decoder choice (§5) |
+| APLAY (analog playout) | `aplay` (design 3, 48 MHz) | analog out: 700, 710, Deluxe (500/510 refused) | yes | no | OUT 16 KiB, 250 ms (the playout keeps 8 x 16 KiB in flight, §5) | wired: `pin_playout_*` (§5), no GUI / CLI yet |
 
 Direct LLC (`acap`, `araw`) until the VCR comparison picks between them and the `_pll` builds. The
 same image on every model (one FPGA pinout on all boards); a model column goes into the table the
@@ -100,38 +101,107 @@ for any not built). Keep it in step with this table.
   item 3: araw not offered on phones).
 - `pin_api.h`: new `pin_input_available(input, why, cap)`; new status `PIN_ERR_UNSUPPORTED`
   (appended, ABI-compatible). Everything else unchanged (`pin_set_firmware_dir` now points at our
-  images).
+  images). 2026-12-19 (§5): `pin_get/set_analog_conceal`, `pin_analog_conceal_defaults`,
+  `pin_get_analog_stats`, `pin_format_analog_stats`, `pin_playout_*`.
 - GUIs (Windows C#, macOS Swift, Android Java/JNI): the S-Video / Composite choices are disabled with
   the core's reason (tooltip / caption), a saved or scripted analog input falls back to DV; data-driven,
   so the inputs come back by themselves once the core has an analog source. macOS built; Windows and
-  Android reviewed but not built here.
-- CLI / scripts: `-i svideo|composite` fail with exit 2 and the reason; the replay device accepts
+  Android reviewed but not built here. 2026-12-19 (§5): the core has its source, so the inputs are
+  enabled; Windows / macOS show the decoder choice only where araw is offered
+  (`pin_capture_image_available`); macOS built (swift build, release), Windows and Android not built.
+- CLI / scripts: (until 2026-12-19) `-i svideo|composite` failed with exit 2 and the reason; now they
+  capture (§5), and an analog USB dump replays. The replay device accepts
   `.dv`, `.ts/.m2t` and **dv image USB dumps** (`MCDVUSB1`, `src/engine/pin_dvsynth.h`); old EP 0x88
   dumps are refused.
 
-## 5. Analog: the hook (next step, not wired)
+## 5. Analog: capture and playout in the app (wired 2026-12-19, offline; nothing on hardware)
 
-`src/engine/pin_asrc.h` is the session's analog source interface: `open(ctx, bringup, cfg)` (load
-`PINNACLE_MODE_ACAP` / `_ARAW` with `pinnacle_bringup_load`, set up decoder / codec / image registers),
-`set_input / set_standard / set_picture / set_fixed_field_rate / set_audio_gain / get_status /
-geometry`, `run(ctx, sink, stats, stop)` (streams on, delivers frames `pin_asrc_frame_t` and audio
-`pin_asrc_audio_t` in output order with stand-ins flagged, a `tick` every ~20 ms; streams off on
-return), `close`. The session's analog pipeline (preview, meters, writers, counters, signal gaps,
-standard re-check, half width) drives it unchanged. Registration: `pin_session_set_analog_source(ops)`
-before sessions open (NULL: no analog input; `pin_input_available` then says why).
+**The hook.** `src/engine/pin_asrc.h`: `open(ctx, pin_asrc_open_t *o, why)` (changed: the session loads
+the image first and hands over `bu` with `bu->mode` = ACAP / ARAW, or a replay path, the USB queue, the
+concealment policy, and for araw the software decoder library + its `mcd_config_t`), `set_input /
+set_standard / set_picture / set_fixed_field_rate / set_audio_gain / get_status / geometry`, `run`,
+`set_policy`, `counters`, `close`. `pin_asrc_frame_t` gained `damaged` / `rows_patched`.
+`pin_api.c` registers `pin_asrc_anacap_ops()` at library init; each session takes it at open (it was never
+copied into the session before: `s->asrc` stayed NULL).
 
-Wiring it (package E's modules are on main: `pin_anacap`, `pin_anacap_swdec.h`, `pin_anaplay`;
-analog-engine.md §5): write `src/engine/pin_asrc_anacap.c` implementing these ops: a USB reader thread
-(as `pin_dvlink`'s) feeding `pin_anacap_feed`, `pin_anacap_poll` + the coder register poll in the
-tick, the slot callback (UYVY frame + PCM; queue and copy) converted to `pin_asrc_frame_t` (YUYV: swap)
-and `pin_asrc_audio_t`, the image / SAA7113 / AC'97 set-up of `fw-acap-capture` (`pin_acapout_*`),
-`pinnacle_analog_decoder_regs` for the decoder; araw through `pin_anacap_swdec` when the software
-decoder library loads. **Which image** (§9 item 3): araw only where `pinnacle_mode_available(model,
-PINNACLE_MODE_ARAW)` says so; on phones that is never (the load refuses it too), and the GUIs ask
-`pin_capture_image_available()` before offering a choice. The queue: `session_usbq(PINNACLE_MODE_ACAP /
-_ARAW)` in `pin_session.c` (§10). Then register it in `pin_api.c` at library init and test with a synthesized
-acap record stream (as `test_pin_anacap` does) through the session. Analog playout (aplay) needs an
-API of its own (there is none in `pin_api.h` today).
+**The source** (`src/engine/pin_asrc_anacap.{c,h}`), the sequence of `fw-acap-capture` (acap-image.md §13):
+- open: alt 3, PA3 low, registers 00-03 (magic 4D, design 2 / 4), 3e; streams and coder (2a) off; SAA7113
+  CE pulsed (5 + 60 ms) and `pinnacle_analog_decoder_regs`; araw: 0x11 | 0a (ADC bypass), 0x13 = 0, a fixed
+  front-end gain (-3 dB to start; the decoder's `gain_step_db10` steers it with "Automatic video gain" on,
+  else `PIN_CTL_VIDEO_GAIN`); `pin_acapout_image_regs` (composite araw decimated); the codec
+  (`pin_acapout_codec_next`: no reset when BIT_CLK runs and it answers; else RESET# pulsed with the AC-link
+  gate closed); `pin_acapout_ac97_init`; the line-in gain (AC'97 0x10: +12 .. -34.5 dB in 1.5 dB steps =
+  `PIN_CTL_AUDIO_GAIN`'s range). A later image-register rewrite (input / standard) opens the gate again.
+- run: `pin_anacap` per run (geometry and slot grid of the standard); a USB reader thread
+  (`pinnacle_fpkt_read_loop`, the session's `session_usbq` queue) into a byte ring (2 x the queued reads,
+  8-64 MB; phones at most 8 MB); the run thread (the session's worker) drains it into `pin_anacap_feed`;
+  each slot goes to the session as YUYV (`pin_acapout_swap_pairs`) + its PCM; every 20 ms `pin_anacap_poll`,
+  the araw coder register (`pin_anacap_coder_poll` -> 2a; composite araw: level 0), the decoder's gain
+  request, the counters, the session's tick. pin_fpkt's reorder window is sized to the queue (16384 packets
+  for acap). No data at all for 2 s = the stream stopped: an error (`stream_failed`), as round 6's silent
+  stall. Stop: 04 = 0, the reader joined, what arrived drained, `pin_anacap_finish`, the summary logged.
+- slot -> frame: REPEATED = a dropped frame (`same_as_previous`; `received` > 0 when a heavy frame arrived:
+  counted "arrived short"); BLACK (no signal, or before the first frame) = black, not a drop (as the
+  SAA7113's own black without a signal); DAMAGED (patched or PASS) = a frame **with errors**
+  (`frames_error`); `A_FILLED` audio = `padded` (`err_audio_blocks`).
+- status: SAA7113 0x1f (lock, 50/60 Hz, interlace; in ADC bypass (guess) the chip's sync detection still
+  runs: check on hardware); a replay reports the stream's sync loss and the chosen standard.
+
+**Which image** (`pin_asrc_use_raw`, pure, tested): araw only when the user chose the software decoder
+(`PIN_CTL_DECODER` = 1, `--decoder software`), the platform offers araw (`pinnacle_mode_image`: never on
+phones), the decoder library loads, and the input / standard are ones decode/ycdecode does (S-Video, PAL:
+its config says composite and NTSC are "not done yet"); otherwise acap, with the reason logged
+(`session: software decoder chosen, but ...`). An Auto standard that turns out NTSC on araw brings the input
+up again as acap; S-Video -> composite on araw likewise (the input switch's reuse fails over to a new open).
+The decoder choice re-brings the input up when it changes while READY (the old tick restarted it on every
+tick with "software" set). GUIs: `pin_decoder_option_list` drops `PIN_CTL_DECODER` and the control is
+disabled where araw is not offered; Windows / macOS show the choice only when
+`pin_capture_image_available(ARAW)`; Android has no decoder options (acap only).
+
+**Concealment and counters** (core-first): `pin_get/set_analog_conceal` (`heavy_percent`, `light`, `heavy`,
+`missing`, `novideo` = PATCH / REPEAT / BLACK / PASS; defaults the owner's rule; settings `[Analog]
+conceal_heavy_percent`, `conceal_light`, ... read at session open; a set while READY restarts the stream,
+during a capture it applies at the next start), `pin_analog_conceal_defaults`, `pin_get_analog_stats`
+(slots good / damaged / patched / repeated / black / no video, rows, lines LONG / SHORT / missing / VDROP,
+sync losses, CLK, araw records / slips / decoder frames, audio fill / gaps, USB packets lost, speed; copied
+by the worker each tick), `pin_format_analog_stats` (one line). No GUI shows them yet (owner: visual
+comparisons later); the source logs `pin_anacap_summary` at every stop.
+
+**Replay** (no hardware): a `MarvinFpgaTool fw-acap-capture --raw` dump opened as the replay device
+(`pin_open(path)`, `MarvinCaptureCLI -d DUMP -i composite`) runs through the same source (registers
+modelled, real-time pacing by the audio count, looped at the end); DV on such a dump is refused with the
+reason. Checked here: a synthetic 6 s acap dump -> CLI -> AVI: 78 frames + 149760 samples (= 78 x 1920).
+araw dumps need the decoder library.
+
+**Analog playout** (`src/engine/pin_aplayout.{c,h}`, API in `pin_api.h`): there was no playout API at all
+(the vendor `MarvinPlayoutAnalog` was a program, not core API), so it is a new object like `pin_player`:
+`pin_playout_available(device_id, why)` (`pin_devsel_choose(PINNACLE_OUT_ANALOG)`: Deluxe / 700 / 710),
+`pin_playout_start(device_id, opts, &p)` (source `PIN_PLAYOUT_TEST_CLIP` = the flash-and-beep A/V clip, or
+`PIN_PLAYOUT_FILE`: 720 x 576 @ 25 or 720 x 480 @ 29.97, uncompressed YUY2 or anything FFmpeg decodes to
+4:2:0 / 4:1:1 / 4:2:2, audio resampled to 48 kHz; other sizes refused with the reason, no scaling),
+`pin_playout_get_status` (PREPARING / PLAYING / ENDED / FAILED, frames, stand-ins, the image's counters,
+the host's lead), `pin_playout_stop`. It takes the unit itself (lock, our firmware, aplay via
+`pin_session_load_image`): a session on the unit must be closed first. Its thread: alt 2, PA3 low; streams
+and 20 off; SAA7113 out of reset and set up, VPO off (0x11 = 04, read back; every SAA / 20 write through the
+`pin_aplay_guard_*` interlocks); ADV7179 reset and MR0-4 / TR0 / FSC for both outputs; codec out of reset
+with the AC-link off; FX2OUT 0, chunk 31, parser reset, source host; 20 = RUN | PIXOE | AC-link (| NTSC);
+AC'97 2a / 18 / 02; TR0 toggle; 04 = 1; then `pin_anaplay` -> 16 KiB chunks on EP 0x02 / 0x06 (8 in flight
+per endpoint: the USB back-pressure paces it), underrun stand-ins only when the queue runs low, the status
+block every 200 ms. The sequence is the one `round13-lib.sh r13_playout_config` runs by hand; never run
+through the app.
+
+**What remains**
+- Hardware (round 13 `analog`): everything above. In particular the codec's no-reset path, the SAA7113
+  status in ADC bypass, the stall rule (2 s), ring / queue sizes at 21.6 MB/s on macOS, Windows, Android.
+- araw: needs the decoder library built into the package (`PIN_BUILD_DECODER`, nightly Rust); without it
+  "Software" falls back to acap with the reason. The `chroma_delay` / `h_offset` units (tenths of a pixel /
+  pixels) are passed as decoder samples (guess: check with marvindecode). The decoder's own status (lock,
+  tip clip) is not shown.
+- Playout: no GUI or CLI command yet (an `--playout` CLI verb and a GUI panel are the next step); the
+  hardware set-up order is the round-13 script's, unproven; file playout has no scaling and no 32 kHz DV
+  audio test.
+- Concealment / counters: no GUI surface (by design for now); the CLI has no options for them (settings
+  file only).
 
 ## 6. Tests and replay coverage
 
@@ -175,7 +245,8 @@ Prerequisites: images built, manifest regenerated, a build of this branch.
    retry re-reads; compare a clean section byte for byte with `MarvinFpgaTool fw-dv-capture`. Includes
    the dv rev 4 recheck (pauses, watchdog restarts in the log as `dvlink: ...: IR restarted`).
 6. `hdv` if an HDV source is available; `unplugfw` (bus change ends the capture with its reason).
-7. `analog`: refused with the reason (no hardware needed). GUIs: S-Video / Composite greyed out.
+7. `analog`: through the app now (§5): an optional replayed dump (`ANALOG_DUMP`), then acap on composite and
+   S-Video and araw (S-Video PAL), 20 s each from a running source; GUIs: S-Video / Composite enabled.
 8. 510 / 710 when available: the same `open` (untested with our firmware).
 
 9. `guidheld`: the GUID check after another driver wrote a FOREIGN value into PCI config 70/74 since the
@@ -246,10 +317,12 @@ A review of the open path and the DV link before round 13. What changed, per fin
    that said "700/710 only" fixed (aplay-image.md, own-bitstreams-plan.md, board-unknowns.md).
 2. **No power cycle in the normal open; a GUID check after a FireWire image instead.**
    `pinnacle_bringup_load`: the unconditional POWER cycle (0.75 s) is gone (`power_cycle_first` removed).
-   After dv or dvout (mode table column `fw1394`) is loaded and answers, `guid_verify`: PA3 low (the
-   image's PCI layer runs only then), `p1394_tunnel_guid_check` (layer on, our GUID in the vendor driver's order written
+   After dv or dvout (mode table column `fw1394`) is loaded and answers, `guid_verify`: the mode's
+   streaming alt (column `stream_alt`: 3 for dv, 2 for dvout), PA3 low (the
+   image's PCI layer runs only then), `p1394_tunnel_guid_check` (layer on, a bounded readiness wait on PCI
+   config 00, our GUID in the vendor driver's order written
    into PCI config 70/74, read back, layer off; the same write / verify the link init's `program_guid`
-   uses, now `guid_write_verify`), PA3 high again. The decision is `pinnacle_bringup_guid_verify`
+   uses, now `guid_write_verify`), PA3 high and alt 0 again (a POWER cycle or a load needs alt 0). The decision is `pinnacle_bringup_guid_verify`
    (pure, with the hardware steps as ops): held = ours -> go on; another value -> on a board with the
    POWER op (500/510/700/710) one POWER cycle, the same image loaded again, checked again; still
    another value -> refused "unplug ... plug it in again" (`ERR_NOT_READY`); no POWER op (Deluxe) ->
@@ -267,13 +340,29 @@ A review of the open path and the DV link before round 13. What changed, per fin
    700), non-standard but unique per box. The check still catches a foreign value (e.g. a Deluxe's
    shared constant GUID `ffff0101 0909a4a4` from the vendor firmware). Label-style serials come from
    the EEPROM GUID, not these registers; peers' GUIDs (`p1394_node_guid`, restore connection) stay as read.
-   **Hardware unknown:** the check runs PCI configuration cycles in alt 0 (before the link's alt 3)
-   with PA3 low and streams off; every earlier run did them in alt 3 with streams on. The I2C entry path
-   does not need streams (replies over I2C 33-3a), and events while streams are off are discarded and
-   counted (dv-image.md section 2), but this exact state is untested (round 13 `open`).
+   **Where the vendor order helps (review S4):** only on the 500 / 510 / 700 / 710, whose vendor
+   firmware reads the box's own GUID. A Deluxe that ran the vendor driver on the same power-up holds the
+   vendor firmware's constant `ffff0101 0909a4a4` and still needs a replug (no POWER op). And a box that
+   ran an earlier build of ours that published the IEEE order (before 2026-12-19) on the same power-up
+   now holds a "foreign" value: one POWER cycle (500 / 510 / 700 / 710) or a replug (Deluxe).
+   **Readiness (review S1):** the check used to start ~10-20 ms after the PRST# release, in alt 0, with no
+   probe that the chip had left reset. Now it runs in the mode's streaming alt (on the Deluxe the firmware
+   sets the mode lines PD5 / PD6 per alt, and alt 0's pattern was never used with the FireWire chip
+   active), and `p1394_tunnel_guid_check` first reads PCI config 00 until it answers `cfg.pci_id`
+   (581111c1, Agere FW322/323; (guess) the Deluxe's FW323-06 gives the same) for at most
+   `cfg.pci_ready_ms` = 1000 ms (from memory of PCI 2.2: a device may need up to 2^25 clocks after RST#).
+   A master abort, 0 or ffffffff is "not ready yet"; another id is an error at once; no answer within the
+   bound is an error (log `did not answer within`). A bounded wait on a defined condition, not a retry.
+   Log `the FireWire chip answered after N ms` when it had to wait. The image's identity is not read
+   again there: `load_bytes` already checked registers 00-01 (magic, design id).
+   **Hardware unknown:** the check runs with PA3 low and streams off; every earlier run did PCI cycles
+   with streams on. The I2C entry path does not need streams (replies over I2C 33-3a), and events while
+   streams are off are discarded and counted (dv-image.md section 2), but this exact state is untested
+   (round 13 `open`).
    Tests: `test_p1394_tunnel` `test_guid_check` (OHCI model: fresh chip, vendor-written value = ours, foreign value held,
-   power cycle frees it, grant failures, layer off afterwards); `test_pin_bringup_guid` (no cycle when
-   ours, one cycle then ours, Deluxe replug, still differs, failures).
+   power cycle frees it, grant failures, layer off afterwards; a chip slow to answer (master aborts), 00
+   reading 0, never ready (bounded, nothing written), another device id); `test_pin_bringup_guid` (no
+   cycle when ours, one cycle then ours, Deluxe replug, still differs, failures).
 3. **Phones: acap only.** A platform rule in the core's mode table (column `phone`): araw is not offered
    on PINNACLE_PLATFORM_PHONE (`pinnacle_platform_build()`: `__ANDROID__`, or `PIN_FORCE_PHONE` for the
    test). `pinnacle_mode_image` (and so `pinnacle_bringup_load`) refuses it there with "not offered on
@@ -298,7 +387,7 @@ table row per mode, transfer size and the host stall the queue must cover. The i
 
 | Mode | Size | Covers | Rate sized for | Per endpoint (desktop) |
 |---|---|---|---|---|
-| dv | 4 KiB with the ZLP firmware, else 512 B | 500 ms | 3.7 MB/s | 226 x 4 KiB, or 1807 x 512 B (0.9 MB; was 256 x 512 B = ~70 ms over both) |
+| dv | 4 KiB with a ZEROLENIN firmware, else 512 B (clamped at run time) | 500 ms | 3.7 MB/s | 226 x 4 KiB, or 1807 x 512 B (0.9 MB; was 256 x 512 B = ~70 ms over both) |
 | dvout (OUT) | 16 KiB (the image's chunk) | 250 ms | 3.7 MB/s | 29 x 16 KiB |
 | acap | 8 KiB | 250 ms | 21.6 MB/s | 330 x 8 KiB (5.4 MB in all) |
 | araw | 8 KiB | 400 ms | 11 MB/s coded (uncoded 28: ~160 ms) | 269 x 8 KiB |
@@ -311,14 +400,21 @@ table row per mode, transfer size and the host stall the queue must cover. The i
   hence 512 B until now. dv revision 5 (dv-image.md section 15) pads a waiting stream after 0.55-1.1 ms and,
   after another 0.55-1.1 ms with no packet, sends a zero-length packet on each endpoint that got data
   (PKTEND), which ends the read: a lone record reaches the host within ~2.2 ms. During capture packets
-  come every ~0.14 ms and no ZLP is sent. `pinnacle_fpkt_read_loop` takes zero-length completions as
+  come every ~0.14 ms and no ZLP is sent (a trickle stream below ~0.9 MB/s can get ZLPs between its
+  padded packets: harmless, dv-image.md section 15). `pinnacle_fpkt_read_loop` takes zero-length completions as
   normal (counted: `zero_length`, `short_transfers`; dvlink summary line) and resubmits.
   **Needs the FX2 firmware with ZEROLENIN on EP2/EP6 in alt 3** (EPxFIFOCFG 0x4C; fw up to 0.5 writes 0x48
   and the FX2 then ignores PKTEND on an empty buffer): pending until `fx2fw/` can be rebuilt
-  (fx2-own-firmware.md section 19). The table follows `PINNACLE_DV_ZLP_FW` in pinnacle_mode.c: 0 today
-  (512 B), set to 1 with that rebuild. 512 B stays the fallback setting (`[USB] dv_transfer_bytes=512`).
+  (fx2-own-firmware.md section 19). Without it a read larger than 512 B LOSES data at idle, not only
+  time (review S2). A runtime check, no compile-time switch: the firmware advertises
+  `FX2FW_FEAT_ZEROLENIN` (0x80) in its PROBE reply (`pinnacle_fx2fw_has_zerolenin`); without it
+  `pin_dvlink_new` clamps DV reads to 512 B with more transfers, same bytes queued
+  (`pinnacle_mode_usbq_fw`; log `dvlink: DV reads .. -> 512 B`, and always `dvlink: FX2 firmware ZEROLENIN:
+  yes|no`), also over a `[USB] dv_transfer_bytes` override. Note: `session: USB queue for dv` logs the
+  value asked for, before that clamp. 512 B stays the fallback setting (`[USB] dv_transfer_bytes=512`).
   The round-13 `usbab` A/B (512 B / 4 KiB / 16 KiB) measures AV/C round trips with the deck stopped and a
-  capture per size (log line `p1394: AV/C response .. in N ms`).
+  capture per size (log line `p1394: AV/C response .. in N ms`); it refuses to run on a firmware without
+  ZEROLENIN.
 - **Limits:** phones at most 8 MB for both endpoints (Android usbfs: `usbfs_memory_mb`, default 16 MB for
   all usbfs users of the system); elsewhere 64 MB; at most 8192 transfers per endpoint (guess: libusb's
   darwin backend sends a Mach message per submit, WinUSB an overlapped request; nothing above 256 was

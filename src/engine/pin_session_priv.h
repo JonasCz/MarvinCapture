@@ -227,6 +227,11 @@ struct pin_session {
      * the open source's state */
     const pin_asrc_ops_t *asrc;
     void *asrc_ctx;
+    int analog_raw;               /* the open source runs araw (else acap) */
+    int analog_sw_at_open;        /* PIN_CTL_DECODER when the source was opened (a change: a new bring-up) */
+    pin_anacap_policy_t conceal;  /* the concealment policy (settings [Analog], pin_set_analog_conceal) */
+    pin_anacap_stats_t analog_stats; /* the source's counters, copied by the worker (analog_tick) */
+    int analog_stats_valid;
     pinnacle_analog_config_t analog_cfg;   /* as the source was opened / last changed */
     unsigned analog_width, analog_height;
 

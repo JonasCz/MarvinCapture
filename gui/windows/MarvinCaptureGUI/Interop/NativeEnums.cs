@@ -25,7 +25,7 @@ public enum PinStatus : int
     ErrCodec,
     ErrNoMem,
     ErrInternal,
-    ErrUnsupported, // not available in this build (the analog inputs until our analog images are in)
+    ErrUnsupported, // not available in this build / on this model (pin_input_available says why)
 }
 
 public enum PinDevState : int

@@ -217,6 +217,9 @@ phone default either way (guess).
 
 ## 5. The hook the session engine must call (for package D)
 
+Wired 2026-12-19: `src/engine/pin_asrc_anacap.c` (capture) and `src/engine/pin_aplayout.c` (playout,
+`pin_playout_*`); app-integration.md section 5 has what was done and what remains.
+
 Capture (acap / araw image loaded, design id 2 / 4 checked):
 
 ```c

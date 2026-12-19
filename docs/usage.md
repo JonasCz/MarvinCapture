@@ -7,10 +7,14 @@
   (`dv`); no vendor firmware or bitstream is used or shipped. The 510-USB and 710-USB have not
   been tested with our firmware yet, and the app's path on our image has not yet run against a
   real camcorder ([testing-required.md](testing-required.md#0-our-firmware-and-images-in-the-app-2026-12-19)).
-- **Not there yet:** analog capture (S-Video, composite: the inputs are greyed out, the CLI
-  refuses `-i svideo|composite` with "not available in this version"), analog playout and DV/HDV
-  playout. They come back with our own analog images (`acap`, `araw`, `aplay`) and the planned
-  `dvout` image. The parts of this page that describe analog captures apply once it is back.
+- **Analog capture** (S-Video, composite) runs on our own analog images: `acap` (the decoder
+  chip's picture) by default, `araw` (raw samples decoded by this program) when "Software" is
+  chosen as the decoder (PAL S-Video; not on phones, which have acap only). Not run on a unit yet
+  (round 13). A frame whose lines were partly lost gets them from the frame before; more than
+  half lost, or none at all, shows the frame before; a sync loss shows black (the settings file's
+  `[Analog]` keys change this: [cli.md](cli.md#analog-capture)).
+- **Not there yet:** DV/HDV playout (the planned `dvout` image). Analog playout has a core API
+  (the `aplay` image) but no program uses it yet.
 
 ### FPGA images and firmware
 

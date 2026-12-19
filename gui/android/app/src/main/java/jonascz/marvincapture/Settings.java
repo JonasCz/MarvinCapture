@@ -77,8 +77,8 @@ final class Settings {
 
     // ---- typed accessors -------------------------------------------------------------------
 
-    /** The saved input; DV when this build lacks it (pin_input_available: the analog inputs until
-     *  the core has an analog source). */
+    /** The saved input; DV when this build lacks it (pin_input_available: the analog inputs need
+     *  the core's analog source). */
     static int input() { return usableInput(clamp(getInt("gui.last_input", Core.INPUT_DV), 0, 2)); }
     /** i if the core can bring that input up, otherwise DV. */
     static int usableInput(int i) {

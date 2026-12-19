@@ -904,5 +904,8 @@ the dv tunnel's config ROM reads took 2.7 s against 1.3 s on the 500.
     and in `fx2fw/tools/sim_test.py` the check `expect('alt 3 FIFOCFG', ..., [0x48, 0x48])` becomes `[0x4C, 0x4C]`.
     Same code size (a constant). Harmless for acap / araw (they never pulse PKTEND). Alt 1/2 unchanged (no
     image uses PKTEND there; alt 1 EP4/EP8 0x48 is the vendor's DV path, not used by our images).
-    Host side with it: set `PINNACLE_DV_ZLP_FW` to 1 in `src/core/pinnacle_mode.c` (DV reads then default to
-    4 KiB x 500 ms; 512 B before), in the same commit as the regenerated firmware arrays.
+    In the same rebuild the PROBE reply advertises it (review S2): `ep1.c`, full variant,
+    `d[14] |= FX2FW_FEAT_ZEROLENIN;` (0x80, already defined in `fx2fw/include/fx2fw_proto.h`; the
+    sim_test PROBE check then expects the bit). The host side is done: without the bit `pin_dvlink`
+    clamps DV reads to 512 B (`pinnacle_mode_usbq_fw`, a runtime check; the compile-time
+    `PINNACLE_DV_ZLP_FW` is gone), with it the table's 4 KiB x 500 ms runs. Nothing else to flip.

@@ -644,6 +644,11 @@ int pinnacle_fx2fw_has_power(const pinnacle_fx2fw_t *c)
     return c && c->features >= 0 && (c->features & FX2FW_FEAT_POWER) != 0;
 }
 
+int pinnacle_fx2fw_has_zerolenin(const pinnacle_fx2fw_t *c)
+{
+    return c && c->features >= 0 && (c->features & FX2FW_FEAT_ZEROLENIN) != 0;
+}
+
 const char *pinnacle_fx2fw_power_name(uint8_t state)
 {
     switch (state) {

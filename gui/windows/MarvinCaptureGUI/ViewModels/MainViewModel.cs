@@ -297,6 +297,10 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     /// <summary>Hardware or software decoder: at the top of the flyout, with its note.</summary>
     public ControlSliderViewModel DecoderChoice => _decoderOptionsAll[PinControl.Decoder];
 
+    /// <summary>The hardware / software decoder choice is offered only where the core offers the raw
+    /// capture image (araw, pin_capture_image_available): not on phones; the software decoder is araw.</summary>
+    public bool DecoderChoiceOffered { get; } = Native.CaptureImageAvailable(1);
+
     /// <summary>Shows the options of the decoder chosen now (hardware or software).</summary>
     private void RebuildDecoderOptions()
     {

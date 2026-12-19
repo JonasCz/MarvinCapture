@@ -79,6 +79,8 @@ void p1394_tunnel_config_default(p1394_tunnel_config_t *c)
     memset(c, 0, sizeof(*c));
     c->pci_setup = 1;
     c->cfg_base = 0;                 /* IDSEL strapped (handoff section 5) */
+    c->pci_id = 0x581111c1u;         /* Agere FW322/323 (phase1-pci.md: the FW3226's config 00) */
+    c->pci_ready_ms = 1000;          /* PCI 2.2: up to 2^25 clocks (1 s at 33 MHz) after RST# */
     c->bar0 = 0x02000000u;           /* GUESS: any 4 KB aligned address outside the target window */
     c->tgt_base = 0x01000000u;       /* phase1-pci.md §5 TGT_BASE default */
     c->ram_size = 512;               /* one M4K, 128 quadlets (phase1-pci.md §5) */
@@ -826,6 +828,70 @@ static int program_guid(p1394_tunnel_t *t)
     return 0;
 }
 
+/* The readiness wait of the GUID check: PCI config 00 until it reads cfg.pci_id. Before the chip is out
+ * of reset nobody claims the cycle (master abort, data ffffffff), or (guess) it reads 0 / ffffffff. That
+ * is "not yet", polled for at most cfg.pci_ready_ms. A grant timeout is repeated as in run() (up to
+ * cfg.gnt_retries). Any other status, or another id, is an error at once. 0 ready, -1 not. */
+static int wait_pci_ready(p1394_tunnel_t *t)
+{
+    unsigned long long t0 = p1394_now_ms();
+    unsigned long waits = 0;
+    uint32_t last = 0;
+    unsigned last_st = PIN_PCI_ST_OK, nogrant = 0;
+    if (!t->cfg.pci_id)
+        return 0;                       /* a config without the field: no wait */
+    for (;;) {
+        pin_pci_entry_t e = { .op = PIN_PCI_OP_CYCLE, .cmd = PIN_PCI_CMD_CFG_RD, .be = 0xf,
+                              .flags = PIN_PCI_FLAGS_CFG, .addr = t->cfg.cfg_base | 0x00 };
+        pin_pci_reply_t r;
+        memset(&r, 0, sizeof(r));
+        t->entries++;
+        t->last_io_ms = p1394_now_ms();
+        if (t->io.entry(t->io.user, &e, &r) != 0) {
+            t->entry_failures++;
+            pin_logf(PIN_LOG_ERROR, "p1394 tunnel: no reply to the configuration read of 00\n");
+            return -1;
+        }
+        if (r.status == PIN_PCI_ST_NOGRANT && nogrant < t->cfg.gnt_retries) {
+            /* as run(): nothing was driven, safe to repeat; not a sign of the chip's reset */
+            nogrant++;
+            t->gnt_timeouts++;
+            p1394_sleep_ms(nogrant < 3 ? 1 : 5);
+            continue;
+        }
+        nogrant = 0;
+        last_st = r.status;
+        last = r.data;
+        if (r.status == PIN_PCI_ST_OK && r.data == t->cfg.pci_id) {
+            if (waits)
+                pin_logf(PIN_LOG_INFO, "p1394 tunnel: the FireWire chip answered after %llu ms (%lu reads not ready)\n",
+                         p1394_now_ms() - t0, waits);
+            return 0;
+        }
+        int not_yet = r.status == PIN_PCI_ST_MABORT ||
+                      (r.status == PIN_PCI_ST_OK && (r.data == 0 || r.data == 0xffffffffu));
+        if (!not_yet) {
+            if (r.status == PIN_PCI_ST_OK)
+                pin_logf(PIN_LOG_ERROR, "p1394 tunnel: PCI config 00 reads %08x, not the FireWire chip (%08x)\n",
+                         r.data, t->cfg.pci_id);
+            else
+                pin_logf(PIN_LOG_ERROR, "p1394 tunnel: configuration read of 00: status %u (%s)\n", r.status,
+                         status_name(r.status));
+            t->cycle_errors++;
+            t->last_status = r.status;
+            return -1;
+        }
+        if (p1394_now_ms() - t0 >= t->cfg.pci_ready_ms)
+            break;
+        waits++;
+        p1394_sleep_ms(2);
+    }
+    t->last_status = last_st;
+    pin_logf(PIN_LOG_ERROR, "p1394 tunnel: the FireWire chip did not answer within %u ms of its reset "
+             "(PCI config 00: %s, %08x; %lu reads)\n", t->cfg.pci_ready_ms, status_name(last_st), last, waits + 1);
+    return -1;
+}
+
 int p1394_tunnel_guid_check(const p1394_tunnel_io_t *io, const p1394_tunnel_config_t *cfg, uint32_t want_hi,
                             uint32_t want_lo, uint32_t *held_hi, uint32_t *held_lo)
 {
@@ -842,7 +908,8 @@ int p1394_tunnel_guid_check(const p1394_tunnel_io_t *io, const p1394_tunnel_conf
         p1394_tunnel_config_default(&t->cfg);
     int r = -1;
     /* the layer on (the image's PCI master: configuration cycles only, no bus master, no target) */
-    if (p1394_tunnel_ctl(t, PIN_PCI_CTL_CLEAR_FAULT) == 0 && p1394_tunnel_ctl(t, PIN_PCI_CTL_ENABLE) == 0)
+    if (p1394_tunnel_ctl(t, PIN_PCI_CTL_CLEAR_FAULT) == 0 && p1394_tunnel_ctl(t, PIN_PCI_CTL_ENABLE) == 0 &&
+        wait_pci_ready(t) == 0)
         r = guid_write_verify(t, want_hi, want_lo, &hh, &hl);
     /* and off again: link init enables it with its own set-up */
     if (p1394_tunnel_ctl(t, 0) != 0 && r >= 0)

@@ -674,9 +674,58 @@ static void test_capture_image(void)
     CHECK(pin_capture_image_available(PIN_CAPTURE_IMAGE_ACAP, NULL, 0) == 1, "why may be NULL");
 }
 
+/* the analog inputs (the core registers its analog source at library init), the decoder choice
+ * offered with araw only, the analog counters' line and the concealment defaults */
+static void test_analog_api(void)
+{
+    char why[256];
+    CHECK(pin_input_available(PIN_INPUT_SVIDEO, why, sizeof(why)) == 1 && why[0] == 0, "S-Video available");
+    CHECK(pin_input_available(PIN_INPUT_COMPOSITE, why, sizeof(why)) == 1, "composite available");
+    CHECK(pin_input_available((pin_input_t)9, why, sizeof(why)) == 0 && why[0], "no such input");
+    pin_control_t list[PIN_CTL_COUNT];
+    int n = pin_decoder_option_list(0, list, PIN_CTL_COUNT), has_choice = 0;
+    for (int i = 0; i < n; i++)
+        has_choice |= list[i] == PIN_CTL_DECODER;
+    CHECK(has_choice == pin_capture_image_available(PIN_CAPTURE_IMAGE_ARAW, NULL, 0),
+          "the decoder choice is listed exactly where araw is offered");
+
+    pin_analog_stats_t st;
+    memset(&st, 0, sizeof(st));
+    st.size = sizeof(st);
+    char line[256] = "x";
+    pin_format_analog_stats(&st, line, sizeof(line));
+    CHECK_STR(line, "", "no stream: empty");
+    st.valid = 1;
+    st.image = PIN_CAPTURE_IMAGE_ACAP;
+    st.slots = 1500;
+    st.slots_patched = 3;
+    st.rows_patched = 120;
+    st.slots_repeated = 2;
+    st.sync_losses = 1;
+    pin_format_analog_stats(&st, line, sizeof(line));
+    CHECK_STR(line, "acap: 1500 frames, 3 concealed (120 rows patched), 2 repeated, 0 black; 1 sync loss; "
+              "0 USB packets lost", "the counters' line");
+    st.image = PIN_CAPTURE_IMAGE_ARAW;
+    st.audio_fill = 48;
+    st.packets_lost = 1;
+    pin_format_analog_stats(&st, line, sizeof(line));
+    CHECK(strncmp(line, "araw: ", 6) == 0 && strstr(line, "1 USB packet lost") &&
+          strstr(line, "48 audio samples filled with silence"), "araw, losses");
+    pin_format_analog_stats(&st, line, 8);
+    CHECK(strlen(line) == 7, "truncated to the buffer");
+
+    pin_analog_conceal_t c;
+    pin_analog_conceal_defaults(&c);
+    CHECK(c.size == sizeof(c) && c.heavy_percent == 50 && c.light == PIN_CONCEAL_PATCH &&
+          c.heavy == PIN_CONCEAL_REPEAT && c.missing == PIN_CONCEAL_REPEAT && c.novideo == PIN_CONCEAL_BLACK,
+          "concealment defaults: the owner's rule");
+    CHECK(pin_set_analog_conceal(NULL, &c) == PIN_ERR_ARG, "no session");
+}
+
 int main(void)
 {
     test_capture_image();
+    test_analog_api();
     test_event_lines();
     test_state_and_short();
     test_signal();

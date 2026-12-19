@@ -429,24 +429,42 @@ typedef struct {
     const char *path;
     const uint8_t *data;
     long n;
+    int alt;                    /* the mode's streaming alt (pinnacle_mode_row_t.stream_alt) */
 } guid_ctx_t;
 
-/* PA3 low (the dv / dvout PCI layer runs only then: interlock ILOCK = 1), the tunnel's check, PA3 high
- * again (pinnacle_fx2fw_open's state; the link raises / lowers it itself later). */
+static int set_alt(pinnacle_bringup_t *b, int alt)
+{
+    int rc = libusb_set_interface_alt_setting(b->dev->handle, PINNACLE_INTERFACE_NUM, alt);
+    if (rc)
+        pin_logf(PIN_LOG_WARN, "bringup: SET_INTERFACE %d: %s\n", alt, libusb_error_name(rc));
+    return rc ? -1 : 0;
+}
+
+/* Review S1: the check runs in the state the link will run in: the mode's streaming alt (3 for dv,
+ * 2 for dvout; on the Deluxe the firmware sets the mode lines PD5 / PD6 per alt, and alt 0 gives a
+ * combination never used with the FireWire chip active), PA3 low (the dv / dvout PCI layer runs only
+ * then: interlock ILOCK = 1). The tunnel's check waits (bounded) for the chip to answer config 00
+ * after PRST#. Then PA3 high and alt 0 again (pinnacle_fx2fw_open's state: a POWER cycle or an image
+ * load needs alt 0; the link selects its alt itself later). */
 static int guid_check_hw(void *user, uint32_t *held_hi, uint32_t *held_lo)
 {
     guid_ctx_t *g = user;
     pinnacle_bringup_t *b = g->b;
-    if (pinnacle_fx2fw_line(&b->fw, FX2FW_LINE_FPGA_BLK, FX2FW_LEVEL_LOW, NULL) != PINNACLE_FX2FW_OK)
+    if (set_alt(b, g->alt) != 0)
         return -1;
-    p1394_tunnel_i2c_t bus;
-    p1394_tunnel_i2c_io_t tio;
-    p1394_tunnel_io_t io;
-    memset(&tio, 0, sizeof(tio));
-    p1394_tunnel_i2c_fx2fw(&bus, &b->fw);
-    p1394_tunnel_io_i2c(&io, &tio, &bus);
-    int r = p1394_tunnel_guid_check(&io, NULL, b->guid_want_hi, b->guid_want_lo, held_hi, held_lo);
+    int r = -1;
+    if (pinnacle_fx2fw_line(&b->fw, FX2FW_LINE_FPGA_BLK, FX2FW_LEVEL_LOW, NULL) == PINNACLE_FX2FW_OK) {
+        p1394_tunnel_i2c_t bus;
+        p1394_tunnel_i2c_io_t tio;
+        p1394_tunnel_io_t io;
+        memset(&tio, 0, sizeof(tio));
+        p1394_tunnel_i2c_fx2fw(&bus, &b->fw);
+        p1394_tunnel_io_i2c(&io, &tio, &bus);
+        r = p1394_tunnel_guid_check(&io, NULL, b->guid_want_hi, b->guid_want_lo, held_hi, held_lo);
+    }
     if (pinnacle_fx2fw_raise_pa3(&b->fw) < 0)
+        r = -1;
+    if (set_alt(b, 0) != 0)
         r = -1;
     pin_logf(PIN_LOG_INFO, "bringup: GUID check: want %08x %08x, held %08x %08x (%s)\n", b->guid_want_hi,
              b->guid_want_lo, *held_hi, *held_lo, r == 0 ? "ours" : r > 0 ? "another value" : "failed");
@@ -468,11 +486,11 @@ static int guid_cycle_hw(void *user)
 }
 
 static pinnacle_status_t guid_verify(pinnacle_bringup_t *b, const pin_image_entry_t *e, const char *path,
-                                     const uint8_t *data, long n)
+                                     const uint8_t *data, long n, int alt)
 {
     pinnacle_device_t *dev = b->dev;
     p1394_tunnel_guid(dev, &b->guid_want_hi, &b->guid_want_lo);
-    guid_ctx_t g = { b, e, path, data, n };
+    guid_ctx_t g = { b, e, path, data, n, alt };
     pinnacle_bringup_guid_ops_t ops = { guid_check_hw, guid_cycle_hw, &g };
     char m[sizeof(b->msg)];
     pinnacle_guid_result_t r =
@@ -546,7 +564,7 @@ pinnacle_status_t pinnacle_bringup_load(pinnacle_bringup_t *b, pinnacle_mode_t m
     if (st == PINNACLE_OK) {
         const pinnacle_mode_row_t *row = pinnacle_mode_row(mode);
         if (row && row->fw1394 && b->guid_check)
-            st = guid_verify(b, e, path, data, n);
+            st = guid_verify(b, e, path, data, n, row->stream_alt);
     }
     free(data);
     if (st != PINNACLE_OK)

@@ -98,6 +98,11 @@
 #define FX2FW_FEAT_IFCLK_AT_LOAD 0x10 /* 1.1: FPGA_BEGIN takes FX2FW_FPGA_SET_IFCLK */
 /* 0x20: FEAT_LED in 1.2 (removed in 1.3, never reused) */
 #define FX2FW_FEAT_POWER 0x40 /* 1.3: POWER op (PA1 power enable: 500/510/700/710, full build) */
+/* 0.6 (pending, fx2-own-firmware.md section 19 PENDING 2): alt 3 sets EPxFIFOCFG.ZEROLENIN on EP2 / EP6,
+ * so the dv image's PKTEND on an empty buffer goes out as a zero-length packet. The host reads DV in
+ * transfers larger than 512 B only with this bit (pinnacle_mode_usbq_fw). Firmware side: ep1.c PROBE
+ * d[14] |= FX2FW_FEAT_ZEROLENIN with the usb.c change, in the same rebuild. */
+#define FX2FW_FEAT_ZEROLENIN 0x80
 
 /* ---- LINE op line ids (board.h maps them to pins) ---- */
 #define FX2FW_LINE_SAA_CE    0 /* PD0, SAA7113 CE, low = held */

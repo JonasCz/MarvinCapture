@@ -222,6 +222,15 @@ pin_dvlink_t *pin_dvlink_new(const pin_dvlink_cfg_t *cfg)
             lk->cfg.transfer_bytes = q.transfer_bytes;
     }
     lk->cfg.transfer_bytes = (lk->cfg.transfer_bytes + 511u) / 512u * 512u;
+    if (lk->cfg.dev) {
+        /* review S2: reads above 512 B only with the firmware's ZEROLENIN (else they lose data at idle) */
+        int zl = lk->cfg.bu && pinnacle_fx2fw_has_zerolenin(&lk->cfg.bu->fw);
+        unsigned was = lk->cfg.transfer_bytes;
+        if (pinnacle_mode_usbq_fw(PINNACLE_MODE_DV, zl, &lk->cfg.transfer_bytes, &lk->cfg.transfers))
+            pin_logf(PIN_LOG_WARN, "dvlink: DV reads %u B -> 512 B (x %u per endpoint): the FX2 firmware does not "
+                     "send zero-length packets (no ZEROLENIN in its PROBE reply)\n", was, lk->cfg.transfers);
+        pin_logf(PIN_LOG_INFO, "dvlink: FX2 firmware ZEROLENIN: %s\n", zl ? "yes" : "no");
+    }
     if (!lk->cfg.iso_ring_bytes)
         lk->cfg.iso_ring_bytes = 8u << 20;
     if (!lk->cfg.async_queue)

@@ -584,8 +584,18 @@ int p1394_ohci_entry(void *user, pin_pci_entry_t *e, pin_pci_reply_t *r)
         m->cfg_cycles++;
         unsigned reg = e->addr & 0xfc;
         int wr = e->cmd == PIN_PCI_CMD_CFG_WR;
-        if (reg == 0x00)
-            r->data = 0x581111c1u;
+        if (m->cfg_not_ready) {          /* still in reset: no DEVSEL#, writes are lost */
+            m->cfg_not_ready--;
+            m->master_aborts++;
+            r->status = PIN_PCI_ST_MABORT;
+            r->data = 0xffffffffu;
+            return 0;
+        }
+        if (reg == 0x00 && !wr && m->cfg00_zero) {
+            m->cfg00_zero--;
+            r->data = 0;
+        } else if (reg == 0x00)
+            r->data = m->cfg00;
         else if (reg == 0x04) {
             if (wr) m->command = e->data & 0xffff;
             r->data = m->command;
@@ -734,6 +744,7 @@ void p1394_ohci_model_init(p1394_ohci_model_t *m, const p1394_tunnel_config_t *m
     m->ident_id[0] = 'D';
     m->ident_id[1] = 'V';
     m->ident_rev = 2;
+    m->cfg00 = 0x581111c1u;
     m->phy[1] = 0x3f;
     m->phy[4] = 0x80;
     m->local_phy = 1;

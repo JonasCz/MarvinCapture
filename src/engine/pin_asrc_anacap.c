@@ -1,0 +1,1236 @@
+/* Pinnacle Studio 500-USB open driver
+ * Copyright (C) 2026 Jonas Cz.
+ *
+ * This program is free software: you can redistribute it and/or modify it
+ * under the terms of the GNU Affero General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or (at your
+ * option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful, but WITHOUT
+ * ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
+ * FITNESS FOR A PARTICULAR PURPOSE. See the GNU Affero General Public License
+ * for more details.
+ *
+ * You should have received a copy of the GNU Affero General Public License
+ * along with this program. If not, see <https://www.gnu.org/licenses/>.
+ */
+
+/* The analog source on our acap / araw images (pin_asrc_anacap.h). */
+
+#include "pin_asrc_anacap.h"
+
+#include "pin_acapout.h"
+#include "pin_anacap_swdec.h"
+#include "pin_fpkt.h"
+#include "pin_swdec.h"
+
+#include "../core/pin_fs.h"
+#include "../core/pin_log.h"
+#include "../core/pinnacle_fpkt.h"
+#include "../core/pinnacle_mode.h"
+#include "fx2fw_proto.h"
+
+#include <libusb-1.0/libusb.h>
+#include <pthread.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#if defined(_WIN32)
+#include <windows.h>
+#else
+#include <unistd.h>
+#endif
+
+#define TICK_MS        20u      /* the session's tick and the poll of pin_anacap */
+#define STALL_END_MS   2000u    /* no data at all for this long while live: the stream stopped */
+#define REG_CODER      0x2a     /* araw: the line coder */
+#define REG_AC_STAT    0x30     /* b0 codec ready, b1 AC'97 busy, b2 BIT_CLK, b3 LLC */
+
+static uint64_t mono_ms(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000u + (uint64_t)ts.tv_nsec / 1000000u;
+}
+
+static void sleep_ms_(unsigned ms)
+{
+#if defined(_WIN32)
+    Sleep(ms);
+#else
+    struct timespec ts = { (time_t)(ms / 1000u), (long)(ms % 1000u) * 1000000L };
+    nanosleep(&ts, NULL);
+#endif
+}
+
+static void say(char *why, size_t cap, const char *fmt, const char *arg)
+{
+    if (why && cap)
+        snprintf(why, cap, fmt, arg ? arg : "");
+}
+
+/* ------------------------------------------------------------------ the image choice (pure) */
+
+int pin_asrc_use_raw(int software_chosen, int araw_offered, int decoder_loaded, int svideo, int ntsc, char *why,
+                     size_t cap)
+{
+    if (why && cap)
+        why[0] = 0;
+    if (!software_chosen)
+        return 0;
+    const char *r = !araw_offered ? "the raw capture image (araw) is not offered on this platform"
+                    : !decoder_loaded ? "the software decoder library is not installed"
+                    : !svideo ? "the software decoder does S-Video only (composite is not done yet)"
+                    : ntsc ? "the software decoder does PAL only (NTSC is not done yet)"
+                    : NULL;
+    if (r) {
+        say(why, cap, "%s: the hardware decoder (acap) is used", r);
+        return 0;
+    }
+    return 1;
+}
+
+/* ------------------------------------------------------------------ hardware: our firmware */
+
+typedef struct {
+    pinnacle_bringup_t *bu;
+    pinnacle_fpkt_t fp;
+    pthread_t th;
+    int thread_running;
+    volatile int stop;
+    volatile int done;
+    pinnacle_status_t st;
+    pinnacle_fpkt_loop_cfg_t lc;
+    pinnacle_fpkt_loop_stats_t ls;
+    pin_asrc_data_fn data;
+    void *cb;
+} hwdev_t;
+
+static int dev_stream_setup(void *u)
+{
+    hwdev_t *h = u;
+    pinnacle_device_t *dev = h->bu->dev;
+    if (libusb_set_interface_alt_setting(dev->handle, PINNACLE_INTERFACE_NUM, PINNACLE_ALT_SETTING_CAPTURE) != 0)
+        return -1;
+    return pinnacle_fx2fw_line(&h->bu->fw, FX2FW_LINE_FPGA_BLK, FX2FW_LEVEL_LOW, NULL) == PINNACLE_FX2FW_OK ? 0 : -1;
+}
+
+static int dev_reg_write(void *u, uint8_t reg, uint8_t v)
+{
+    hwdev_t *h = u;
+    return pinnacle_bringup_reg_write(h->bu, reg, &v, 1);
+}
+
+static int dev_reg_read(void *u, uint8_t reg, uint8_t *v, unsigned n)
+{
+    hwdev_t *h = u;
+    return pinnacle_bringup_reg_read(h->bu, reg, v, n);
+}
+
+static int dev_saa_write(void *u, uint8_t reg, uint8_t v)
+{
+    hwdev_t *h = u;
+    uint8_t b[2] = { reg, v };
+    int acked = 0;
+    return pinnacle_fx2fw_i2c_write(&h->bu->fw, 0x4a, b, 2, &acked) == PINNACLE_FX2FW_OK && acked == 2 ? 0 : -1;
+}
+
+static int dev_saa_read(void *u, uint8_t reg, uint8_t *v)
+{
+    hwdev_t *h = u;
+    return pinnacle_fx2fw_i2c_read(&h->bu->fw, 0x4a, &reg, 1, v, 1) == PINNACLE_FX2FW_OK ? 0 : -1;
+}
+
+static int dev_line(void *u, unsigned line, int high)
+{
+    hwdev_t *h = u;
+    return pinnacle_fx2fw_line(&h->bu->fw, (uint8_t)line, high ? FX2FW_LEVEL_HIGH : FX2FW_LEVEL_LOW, NULL) ==
+                   PINNACLE_FX2FW_OK ? 0 : -1;
+}
+
+static int dev_fifo_reset(void *u)
+{
+    hwdev_t *h = u;
+    return pinnacle_fx2fw_fifo_reset(&h->bu->fw) == PINNACLE_FX2FW_OK ? 0 : -1;
+}
+
+static int dev_reader_data(void *u, unsigned ep, const uint8_t *data, size_t len)
+{
+    hwdev_t *h = u;
+    h->data(h->cb, ep, data, len);
+    return 0;
+}
+
+static void *dev_reader_main(void *arg)
+{
+    hwdev_t *h = arg;
+    h->st = pinnacle_fpkt_read_loop(&h->fp, &h->lc, dev_reader_data, h, &h->stop, &h->ls);
+    if (h->st != PINNACLE_OK && !h->stop)
+        pin_logf(PIN_LOG_WARN, "analog: the USB reader stopped (%s)\n", pinnacle_strerror(h->st));
+    h->done = 1;
+    return NULL;
+}
+
+static int dev_reader_start(void *u, unsigned transfers, unsigned bytes, pin_asrc_data_fn data, void *cb)
+{
+    hwdev_t *h = u;
+    memset(&h->lc, 0, sizeof(h->lc));
+    memset(&h->ls, 0, sizeof(h->ls));
+    h->lc.transfers = transfers;
+    h->lc.transfer_bytes = (bytes + 511u) / 512u * 512u;
+    h->fp.dev = h->bu->dev;
+    h->fp.magic = h->bu->ident[0];
+    h->fp.design = h->bu->ident[1];
+    h->fp.version = h->bu->ident[2];
+    h->fp.revision = h->bu->ident[3];
+    h->data = data;
+    h->cb = cb;
+    h->stop = 0;
+    h->done = 0;
+    h->st = PINNACLE_OK;
+    if (pthread_create(&h->th, NULL, dev_reader_main, h) != 0)
+        return -1;
+    h->thread_running = 1;
+    return 0;
+}
+
+static void dev_reader_stop(void *u)
+{
+    hwdev_t *h = u;
+    if (!h->thread_running)
+        return;
+    h->stop = 1;
+    /* the read loop returns within ~2 s of the stop even with stuck transfers */
+    pthread_join(h->th, NULL);
+    h->thread_running = 0;
+    pin_logf(PIN_LOG_INFO, "analog: USB reads %u x %u B per endpoint; longest with none queued: EP 0x82 %u ms, "
+             "EP 0x86 %u ms; transfers %llu / %llu, bytes %llu / %llu\n", h->lc.transfers, h->lc.transfer_bytes,
+             h->ls.max_queue_empty_ms[0], h->ls.max_queue_empty_ms[1], (unsigned long long)h->ls.transfers[0],
+             (unsigned long long)h->ls.transfers[1], (unsigned long long)h->ls.bytes[0],
+             (unsigned long long)h->ls.bytes[1]);
+}
+
+static int dev_reader_state(void *u)
+{
+    hwdev_t *h = u;
+    return h->thread_running && h->done ? -1 : 0;
+}
+
+static void dev_sleep(void *u, unsigned ms)
+{
+    (void)u;
+    sleep_ms_(ms);
+}
+
+static void dev_free(void *u)
+{
+    hwdev_t *h = u;
+    dev_reader_stop(h);
+    if (h->bu && h->bu->open)
+        pinnacle_bringup_quiesce(h->bu);
+    free(h);
+}
+
+int pin_asrc_hw_device(pinnacle_bringup_t *bu, pin_asrc_hw_t *hw, char *why, size_t cap)
+{
+    memset(hw, 0, sizeof(*hw));
+    if (!bu || !bu->open || !bu->dev || !bu->dev->handle) {
+        say(why, cap, "no device%s", NULL);
+        return -1;
+    }
+    hwdev_t *h = calloc(1, sizeof(*h));
+    if (!h) {
+        say(why, cap, "out of memory%s", NULL);
+        return -1;
+    }
+    h->bu = bu;
+    hw->user = h;
+    hw->stream_setup = dev_stream_setup;
+    hw->reg_write = dev_reg_write;
+    hw->reg_read = dev_reg_read;
+    hw->saa_write = dev_saa_write;
+    hw->saa_read = dev_saa_read;
+    hw->line = dev_line;
+    hw->fifo_reset = dev_fifo_reset;
+    hw->reader_start = dev_reader_start;
+    hw->reader_stop = dev_reader_stop;
+    hw->reader_state = dev_reader_state;
+    hw->sleep_ms = dev_sleep;
+    hw->free = dev_free;
+    return 0;
+}
+
+/* ------------------------------------------------------------------ hardware: a replayed dump */
+
+typedef struct {
+    char path[1024];
+    uint8_t regs[256];
+    pthread_t th;
+    int thread_running;
+    volatile int stop;
+    volatile int state;            /* 0 running, 1 end of the dump */
+    pin_asrc_data_fn data;
+    void *cb;
+} hwrep_t;
+
+int pin_asrc_dump_design(const char *path)
+{
+    FILE *f = pin_fs_fopen(path, "rb");
+    if (!f)
+        return 0;
+    uint8_t h[8];
+    int design = 0;
+    unsigned transfers = 0;
+    static uint8_t buf[64 * 1024];
+    while (!design && transfers++ < 64 && fread(h, 1, 8, f) == 8) {
+        uint32_t len = h[4] | h[5] << 8 | h[6] << 16 | (uint32_t)h[7] << 24;
+        if ((h[0] != 0x82 && h[0] != 0x86) || h[1] || h[2] || h[3] || len > (64u << 20))
+            break;
+        size_t k = len < sizeof(buf) ? len : sizeof(buf);
+        if (fread(buf, 1, k, f) != k)
+            break;
+        for (size_t o = 0; o + PIN_FPKT_SIZE <= k && !design; o += PIN_FPKT_SIZE) {
+            pin_fpkt_header_t ph;
+            if (pin_fpkt_parse_header(buf + o, 0, &ph) == PIN_FPKT_OK &&
+                (ph.design == PIN_FPKT_DESIGN_ACAP || ph.design == PIN_FPKT_DESIGN_ARAW))
+                design = (int)ph.design;
+        }
+        if (len > k && fseek(f, (long)(len - k), SEEK_CUR) != 0)
+            break;
+    }
+    fclose(f);
+    return design;
+}
+
+static int rep_stream_setup(void *u) { (void)u; return 0; }
+
+static int rep_reg_write(void *u, uint8_t reg, uint8_t v)
+{
+    hwrep_t *h = u;
+    h->regs[reg] = v;
+    return 0;
+}
+
+static int rep_reg_read(void *u, uint8_t reg, uint8_t *v, unsigned n)
+{
+    hwrep_t *h = u;
+    for (unsigned i = 0; i < n; i++)
+        v[i] = h->regs[(uint8_t)(reg + i)];
+    return 0;
+}
+
+static int rep_saa_write(void *u, uint8_t reg, uint8_t v) { (void)u; (void)reg; (void)v; return 0; }
+static int rep_saa_read(void *u, uint8_t reg, uint8_t *v) { (void)u; (void)reg; *v = 0; return 0; }
+static int rep_line(void *u, unsigned line, int high) { (void)u; (void)line; (void)high; return 0; }
+static int rep_fifo_reset(void *u) { (void)u; return 0; }
+
+static void *rep_main(void *arg)
+{
+    hwrep_t *h = arg;
+    FILE *f = pin_fs_fopen(h->path, "rb");
+    uint8_t hd[8];
+    uint8_t *buf = NULL;
+    size_t cap = 0;
+    while (f && !h->stop && fread(hd, 1, 8, f) == 8) {
+        uint32_t len = hd[4] | hd[5] << 8 | hd[6] << 16 | (uint32_t)hd[7] << 24;
+        if ((hd[0] != 0x82 && hd[0] != 0x86) || len > (64u << 20))
+            break;
+        if (len > cap) {
+            uint8_t *nb = realloc(buf, len);
+            if (!nb)
+                break;
+            buf = nb;
+            cap = len;
+        }
+        if (fread(buf, 1, len, f) != len)
+            break;
+        h->data(h->cb, hd[0] == 0x86, buf, len);   /* blocks while the ring is full (replay) */
+    }
+    if (f)
+        fclose(f);
+    free(buf);
+    h->state = 1;
+    return NULL;
+}
+
+static int rep_reader_start(void *u, unsigned transfers, unsigned bytes, pin_asrc_data_fn data, void *cb)
+{
+    hwrep_t *h = u;
+    (void)transfers;
+    (void)bytes;
+    h->data = data;
+    h->cb = cb;
+    h->stop = 0;
+    h->state = 0;
+    if (pthread_create(&h->th, NULL, rep_main, h) != 0)
+        return -1;
+    h->thread_running = 1;
+    return 0;
+}
+
+static void rep_reader_stop(void *u)
+{
+    hwrep_t *h = u;
+    if (!h->thread_running)
+        return;
+    h->stop = 1;
+    pthread_join(h->th, NULL);
+    h->thread_running = 0;
+}
+
+static int rep_reader_state(void *u)
+{
+    hwrep_t *h = u;
+    return h->state;
+}
+
+static void rep_free(void *u)
+{
+    rep_reader_stop(u);
+    free(u);
+}
+
+int pin_asrc_hw_replay(const char *path, pin_asrc_hw_t *hw, char *why, size_t cap)
+{
+    memset(hw, 0, sizeof(*hw));
+    int design = path ? pin_asrc_dump_design(path) : 0;
+    if (!design) {
+        say(why, cap, "%s is no analog capture dump (MarvinFpgaTool fw-acap-capture --raw)", path);
+        return -1;
+    }
+    hwrep_t *h = calloc(1, sizeof(*h));
+    if (!h) {
+        say(why, cap, "out of memory%s", NULL);
+        return -1;
+    }
+    snprintf(h->path, sizeof(h->path), "%s", path);
+    /* the identity registers as the image would answer */
+    h->regs[0] = PIN_FPKT_MAGIC;
+    h->regs[1] = (uint8_t)design;
+    h->regs[REG_AC_STAT] = 0x0d;   /* codec ready, BIT_CLK and LLC running, AC'97 idle */
+    hw->user = h;
+    hw->stream_setup = rep_stream_setup;
+    hw->reg_write = rep_reg_write;
+    hw->reg_read = rep_reg_read;
+    hw->saa_write = rep_saa_write;
+    hw->saa_read = rep_saa_read;
+    hw->line = rep_line;
+    hw->fifo_reset = rep_fifo_reset;
+    hw->reader_start = rep_reader_start;
+    hw->reader_stop = rep_reader_stop;
+    hw->reader_state = rep_reader_state;
+    hw->sleep_ms = dev_sleep;
+    hw->free = rep_free;
+    hw->replay = 1;
+    hw->no_status = 1;
+    return 0;
+}
+
+/* ------------------------------------------------------------------ the source */
+
+/* transfers from the reader thread to the run thread: [u32 len][u8 ep][data] records */
+typedef struct {
+    pthread_mutex_t mu;
+    pthread_cond_t cv;
+    uint8_t *buf;
+    size_t cap, head, used;        /* head = read position */
+    uint64_t overflows, overflow_bytes;
+    int block;                     /* replay: wait for room instead of dropping */
+    volatile int closing;
+} ring_t;
+
+typedef struct {
+    pin_asrc_hw_t hw;
+    int raw;                       /* araw */
+    pinnacle_analog_config_t cfg;
+    int gain_db10;                 /* line-in */
+    unsigned transfers, transfer_bytes;
+    pin_anacap_policy_t policy;
+    unsigned rawdec_threads;
+    /* araw: the software decoder */
+    const pin_swdec_t *swdec;
+    mcd_config_t mcd;
+    int sw_auto_gain;
+    pin_anacap_swdec_t sd;
+    int sd_open;
+    /* hardware state */
+    uint8_t r20;                   /* register 20 as the image registers left it (gate closed) */
+    int codec_ok;
+    uint8_t coder_id;              /* register 3e */
+    /* the run */
+    ring_t ring;
+    pin_anacap_t *ac;
+    const pin_asrc_sink_t *sink;
+    pin_asrc_stats_t *stats;
+    int cb_stop;
+    uint8_t *frame;                /* the slot's picture as YUYV */
+    size_t frame_cap;
+    uint32_t out_index;            /* frames delivered since open */
+    int have_fresh;                /* a fresh frame was delivered (repeats show it) */
+    int last_novideo;              /* the last slot saw a sync loss */
+    uint64_t audio_delivered;      /* samples in slots this run (replay pacing) */
+    /* counters for any thread */
+    pthread_mutex_t cmu;
+    pin_anacap_stats_t counters;
+    int have_counters;
+    char swhy[256];
+} src_t;
+
+static int (*g_hw_factory)(const pin_asrc_open_t *o, pin_asrc_hw_t *hw, char *why, size_t cap);
+
+void pin_asrc_anacap_set_hw_factory(int (*make)(const pin_asrc_open_t *o, pin_asrc_hw_t *hw, char *why, size_t cap))
+{
+    g_hw_factory = make;
+}
+
+static void ring_put(void *user, unsigned ep, const uint8_t *data, size_t len)
+{
+    src_t *c = user;
+    ring_t *r = &c->ring;
+    size_t need = len + 5;
+    pthread_mutex_lock(&r->mu);
+    while (r->block && !r->closing && r->cap - r->used < need && r->used)
+        pthread_cond_wait(&r->cv, &r->mu);
+    if (r->closing || need > r->cap - r->used) {
+        r->overflows++;
+        r->overflow_bytes += len;
+        pthread_mutex_unlock(&r->mu);
+        return;
+    }
+    uint8_t hd[5] = { (uint8_t)len, (uint8_t)(len >> 8), (uint8_t)(len >> 16), (uint8_t)(len >> 24), (uint8_t)ep };
+    size_t w = (r->head + r->used) % r->cap;
+    for (int part = 0; part < 2; part++) {
+        const uint8_t *src = part ? data : hd;
+        size_t n = part ? len : 5;
+        while (n) {
+            size_t k = r->cap - w < n ? r->cap - w : n;
+            memcpy(r->buf + w, src, k);
+            src += k;
+            n -= k;
+            w = (w + k) % r->cap;
+        }
+    }
+    r->used += need;
+    pthread_cond_broadcast(&r->cv);
+    pthread_mutex_unlock(&r->mu);
+}
+
+static void ring_read(ring_t *r, size_t pos, uint8_t *dst, size_t n)
+{
+    while (n) {
+        size_t k = r->cap - pos < n ? r->cap - pos : n;
+        memcpy(dst, r->buf + pos, k);
+        dst += k;
+        n -= k;
+        pos = (pos + k) % r->cap;
+    }
+}
+
+/* Takes one transfer out (into *tmp), waiting up to wait_ms; 0 = none. */
+static size_t ring_take(ring_t *r, uint8_t **tmp, size_t *tmp_cap, unsigned *ep, unsigned wait_ms)
+{
+    pthread_mutex_lock(&r->mu);
+    if (!r->used && wait_ms) {
+        struct timespec ts;
+        clock_gettime(CLOCK_REALTIME, &ts);
+        ts.tv_nsec += (long)wait_ms * 1000000L;
+        ts.tv_sec += ts.tv_nsec / 1000000000L;
+        ts.tv_nsec %= 1000000000L;
+        pthread_cond_timedwait(&r->cv, &r->mu, &ts);
+    }
+    if (!r->used) {
+        pthread_mutex_unlock(&r->mu);
+        return 0;
+    }
+    uint8_t hd[5];
+    ring_read(r, r->head, hd, 5);
+    size_t len = hd[0] | hd[1] << 8 | hd[2] << 16 | (size_t)hd[3] << 24;
+    if (len > *tmp_cap) {
+        uint8_t *nb = realloc(*tmp, len);
+        if (!nb) {
+            pthread_mutex_unlock(&r->mu);
+            return 0;
+        }
+        *tmp = nb;
+        *tmp_cap = len;
+    }
+    ring_read(r, (r->head + 5) % r->cap, *tmp, len);
+    r->head = (r->head + len + 5) % r->cap;
+    r->used -= len + 5;
+    *ep = hd[4];
+    pthread_cond_broadcast(&r->cv);
+    pthread_mutex_unlock(&r->mu);
+    return len;
+}
+
+static int wr(src_t *c, uint8_t reg, uint8_t v)
+{
+    if (c->hw.reg_write(c->hw.user, reg, v) != 0) {
+        pin_logf(PIN_LOG_WARN, "analog: image register %02x = %02x: I2C write failed\n", reg, v);
+        return -1;
+    }
+    return 0;
+}
+
+static int saa(src_t *c, uint8_t reg, uint8_t v)
+{
+    if (c->hw.saa_write(c->hw.user, reg, v) != 0) {
+        pin_logf(PIN_LOG_WARN, "analog: SAA7113 register %02x = %02x: not acknowledged\n", reg, v);
+        return -1;
+    }
+    return 0;
+}
+
+/* AC'97 register write through 2c-2f, then wait for 30 b1 (busy) to clear */
+static int ac97(src_t *c, uint8_t reg, uint16_t val)
+{
+    if (wr(c, 0x2c, reg) || wr(c, 0x2d, (uint8_t)val) || wr(c, 0x2e, (uint8_t)(val >> 8)) || wr(c, 0x2f, 0x01))
+        return -1;
+    for (int i = 0; i < 20; i++) {
+        uint8_t s = 0;
+        if (c->hw.reg_read(c->hw.user, REG_AC_STAT, &s, 1) != 0)
+            return -1;
+        if (!(s & 0x02))
+            return 0;
+        c->hw.sleep_ms(c->hw.user, 1);
+    }
+    pin_logf(PIN_LOG_WARN, "analog: AC'97 write %02x = %04x: still busy\n", reg, val);
+    return -1;
+}
+
+/* the picture the decoder gets: araw runs the SAA7113 in ADC bypass with a fixed front-end gain
+ * (the AGC clipped the sync tips at 0 there and ramped after every start: acap-image.md 13) */
+static pinnacle_analog_config_t eff_cfg(const src_t *c)
+{
+    pinnacle_analog_config_t a = c->cfg;
+    a.half_width = 0;   /* acap / araw send whole lines */
+    if (c->raw)
+        a.picture.video_agc = 0;   /* the gain: video_gain (src_open: -3 dB to start with) */
+    return a;
+}
+
+static int saa_setup(src_t *c, int reset)
+{
+    if (reset) {
+        if (c->hw.line(c->hw.user, PIN_ASRC_LINE_SAA_CE, 0) != 0)
+            return -1;
+        c->hw.sleep_ms(c->hw.user, 5);
+        if (c->hw.line(c->hw.user, PIN_ASRC_LINE_SAA_CE, 1) != 0)
+            return -1;
+        c->hw.sleep_ms(c->hw.user, 60);
+    }
+    pinnacle_analog_config_t a = eff_cfg(c);
+    uint8_t regs[PINNACLE_SAA7113_SETUP_MAX][2];
+    size_t nr = pinnacle_analog_decoder_regs(&a, regs, PINNACLE_SAA7113_SETUP_MAX);
+    for (size_t i = 0; i < nr; i++)
+        if (saa(c, regs[i][0], regs[i][1]))
+            return -1;
+    if (c->raw && (saa(c, 0x11, (uint8_t)(pinnacle_saa7113_reg(&a, 0x11) | 0x0a)) || saa(c, 0x13, 0x00)))
+        return -1;
+    return 0;
+}
+
+/* the image registers (streams off), the AC-link gate opened again when the codec runs */
+static int image_setup(src_t *c)
+{
+    pin_acapout_mode_t m;
+    memset(&m, 0, sizeof(m));
+    m.raw = c->raw;
+    m.ntsc = pinnacle_std_is_60hz(c->cfg.standard);
+    m.decimate = c->raw && c->cfg.input != PINNACLE_INPUT_SVIDEO;
+    uint8_t ir[PIN_ACAPOUT_REGS_MAX][2];
+    size_t ni = pin_acapout_image_regs(&m, ir, PIN_ACAPOUT_REGS_MAX);
+    for (size_t i = 0; i < ni; i++)
+        if (wr(c, ir[i][0], ir[i][1]))
+            return -1;
+    c->r20 = ni ? ir[0][1] : 0;
+    if (c->codec_ok && wr(c, 0x20, (uint8_t)(c->r20 | PIN_ACAPOUT_R20_ACLINK)))
+        return -1;
+    return 0;
+}
+
+static uint16_t line_in_reg(int db10)
+{
+    /* AC'97 Line In Volume (0x10): 5 bits per channel, +12 dB (0) .. -34.5 dB (31) in 1.5 dB */
+    int g = (120 - db10) / 15;
+    if (g < 0) g = 0;
+    if (g > 31) g = 31;
+    return (uint16_t)(g << 8 | g);
+}
+
+static int codec_setup(src_t *c)
+{
+    uint8_t r30 = 0;
+    pin_acapout_codec_t cs;
+    pin_acapout_codec_init(&cs);
+    for (;;) {
+        pin_acapout_codec_step_t st = cs.step;
+        if (st == PIN_ACAPOUT_CODEC_DONE || st == PIN_ACAPOUT_CODEC_FAIL)
+            break;
+        unsigned poll = 0;
+        if (st == PIN_ACAPOUT_CODEC_RESET) {
+            if (wr(c, 0x20, c->r20) || c->hw.line(c->hw.user, PIN_ASRC_LINE_CODEC_RST, 0) != 0)
+                return -1;
+            c->hw.sleep_ms(c->hw.user, 5);
+            if (c->hw.line(c->hw.user, PIN_ASRC_LINE_CODEC_RST, 1) != 0)
+                return -1;
+        } else if (st == PIN_ACAPOUT_CODEC_OPEN) {
+            if (wr(c, 0x20, (uint8_t)(c->r20 | PIN_ACAPOUT_R20_ACLINK)))
+                return -1;
+        } else if (st != PIN_ACAPOUT_CODEC_CHECK) {
+            poll = 10;
+            c->hw.sleep_ms(c->hw.user, poll);
+        }
+        if (c->hw.reg_read(c->hw.user, REG_AC_STAT, &r30, 1) != 0)
+            return -1;
+        pin_acapout_codec_next(&cs, r30, poll);
+    }
+    c->codec_ok = cs.step == PIN_ACAPOUT_CODEC_DONE;
+    pin_logf(c->codec_ok ? PIN_LOG_DEBUG : PIN_LOG_WARN, "analog: register 30 = %02x: codec %s (%s)\n", r30,
+             c->codec_ok ? "ready" : "NOT READY: no audio",
+             !c->codec_ok ? "bring-up failed" : cs.skipped_reset ? "it was running: no reset" :
+             cs.resets > 1 ? "two resets" : "after a reset");
+    if (!c->codec_ok)
+        return 0;   /* the picture without sound (the records say "codec not ready") */
+    for (unsigned i = 0; i < pin_acapout_ac97_init_n; i++)
+        if (ac97(c, (uint8_t)pin_acapout_ac97_init[i][0], pin_acapout_ac97_init[i][1]))
+            return -1;
+    return ac97(c, 0x10, line_in_reg(c->gain_db10));
+}
+
+static void sd_close(src_t *c)
+{
+    if (c->sd_open)
+        pin_anacap_swdec_close(&c->sd);
+    c->sd_open = 0;
+}
+
+static void src_free(src_t *c)
+{
+    if (!c)
+        return;
+    sd_close(c);
+    if (c->hw.free)
+        c->hw.free(c->hw.user);
+    free(c->ring.buf);
+    free(c->frame);
+    pthread_mutex_destroy(&c->ring.mu);
+    pthread_cond_destroy(&c->ring.cv);
+    pthread_mutex_destroy(&c->cmu);
+    free(c);
+}
+
+static pinnacle_status_t src_open(void **ctx, const pin_asrc_open_t *o, char *why, size_t cap)
+{
+    *ctx = NULL;
+    if (why && cap)
+        why[0] = 0;
+    src_t *c = calloc(1, sizeof(*c));
+    if (!c)
+        return PINNACLE_ERR_NOT_READY;
+    pthread_mutex_init(&c->ring.mu, NULL);
+    pthread_cond_init(&c->ring.cv, NULL);
+    pthread_mutex_init(&c->cmu, NULL);
+    c->raw = o->raw != 0;
+    c->cfg = *o->cfg;
+    c->policy = o->policy;
+    c->rawdec_threads = o->rawdec_threads;
+    c->swdec = o->swdec;
+    c->sw_auto_gain = o->swdec_auto_gain;
+    if (o->swdec_cfg)
+        memcpy(&c->mcd, o->swdec_cfg, sizeof(c->mcd));
+    if (c->raw && c->sw_auto_gain)
+        c->cfg.picture.video_gain = PIN_ACAPOUT_BYPASS_GAIN_DB10;   /* the decoder steers it from there */
+    /* the queue: the session's (session_usbq), else the core's policy */
+    pinnacle_usbq_t q;
+    pinnacle_mode_usbq(c->raw ? PINNACLE_MODE_ARAW : PINNACLE_MODE_ACAP, pinnacle_platform_build(),
+                       o->usb_transfer_bytes, 0, &q);
+    c->transfers = o->usb_transfers ? o->usb_transfers : q.transfers;
+    c->transfer_bytes = o->usb_transfer_bytes ? o->usb_transfer_bytes : q.transfer_bytes;
+    int rc;
+    if (g_hw_factory)
+        rc = g_hw_factory(o, &c->hw, why, cap);
+    else if (o->bu)
+        rc = pin_asrc_hw_device(o->bu, &c->hw, why, cap);
+    else
+        rc = pin_asrc_hw_replay(o->replay_path, &c->hw, why, cap);
+    if (rc != 0) {
+        src_free(c);
+        return PINNACLE_ERR_NOT_READY;
+    }
+    c->ring.block = c->hw.replay;
+    /* the ring: twice the queued reads (what the host side may fall behind by), 8 MB at least
+     * (phones: at most 16 MB in all, usbfs and this together) */
+    size_t qbytes = (size_t)c->transfers * c->transfer_bytes * 2;
+    size_t rcap = qbytes * 2 < (8u << 20) ? (8u << 20) : qbytes * 2;
+    size_t rmax = pinnacle_platform_build() == PINNACLE_PLATFORM_PHONE ? (8u << 20) : (64u << 20);
+    c->ring.cap = rcap > rmax ? rmax : rcap;
+    c->ring.buf = malloc(c->ring.cap);
+    if (!c->ring.buf) {
+        src_free(c);
+        return PINNACLE_ERR_NOT_READY;
+    }
+    if (c->raw && (!c->swdec || !o->swdec_cfg)) {
+        say(why, cap, "the raw capture (araw) needs the software decoder library%s", NULL);
+        src_free(c);
+        return PINNACLE_ERR_NOT_READY;
+    }
+
+    /* the streaming set-up and the image's identity */
+    uint8_t id[4] = { 0 };
+    if (c->hw.stream_setup(c->hw.user) != 0) {
+        say(why, cap, "the unit refused its capture setting (SET_INTERFACE 3 / PA3)%s", NULL);
+        src_free(c);
+        return PINNACLE_ERR_USB_TRANSFER;
+    }
+    unsigned want = c->raw ? PIN_FPKT_DESIGN_ARAW : PIN_FPKT_DESIGN_ACAP;
+    if (c->hw.reg_read(c->hw.user, 0x00, id, 4) != 0 || id[0] != PIN_FPKT_MAGIC || id[1] != want) {
+        char m[96];
+        snprintf(m, sizeof(m), "%s (registers 00/01: %02x %02x)", c->raw ? "araw" : "acap", id[0], id[1]);
+        say(why, cap, "the analog capture image does not answer: %s", m);
+        src_free(c);
+        return PINNACLE_ERR_USB_TRANSFER;
+    }
+    c->hw.reg_read(c->hw.user, 0x3e, &c->coder_id, 1);
+    if (wr(c, PIN_FPKT_REG_CTRL, 0) || wr(c, REG_CODER, 0) || saa_setup(c, 1) || image_setup(c) || codec_setup(c)) {
+        say(why, cap, "the analog set-up failed (I2C)%s", NULL);
+        src_free(c);
+        return PINNACLE_ERR_USB_TRANSFER;
+    }
+    pin_logf(PIN_LOG_INFO, "analog: %s image (design %u, HDL revision %u), %s, %s%s; USB %u x %u B per endpoint\n",
+             c->raw ? "araw" : "acap", id[1], id[3], c->cfg.input == PINNACLE_INPUT_SVIDEO ? "S-Video" : "composite",
+             pinnacle_std_name(c->cfg.standard), c->hw.replay ? ", replay" : "", c->transfers, c->transfer_bytes);
+    *ctx = c;
+    return PINNACLE_OK;
+}
+
+static pinnacle_status_t src_set_input(void *ctx, pinnacle_input_t input)
+{
+    src_t *c = ctx;
+    c->cfg.input = input;
+    if (c->raw && input != PINNACLE_INPUT_SVIDEO)
+        return PINNACLE_ERR_NOT_READY;   /* the session brings araw up again as acap (pin_asrc_use_raw) */
+    return saa_setup(c, 0) == 0 && image_setup(c) == 0 ? PINNACLE_OK : PINNACLE_ERR_USB_TRANSFER;
+}
+
+static pinnacle_status_t src_set_standard(void *ctx, pinnacle_std_t std)
+{
+    src_t *c = ctx;
+    c->cfg.standard = std;
+    if (c->raw && pinnacle_std_is_60hz(std))
+        return PINNACLE_ERR_NOT_READY;
+    return saa_setup(c, 0) == 0 && image_setup(c) == 0 ? PINNACLE_OK : PINNACLE_ERR_USB_TRANSFER;
+}
+
+/* the registers a picture control touches (pinnacle_analog.h: 03-05 gain, 08 sync, 09-11) */
+static pinnacle_status_t saa_picture(src_t *c)
+{
+    static const uint8_t regs[] = { 0x03, 0x04, 0x05, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f, 0x10, 0x11 };
+    pinnacle_analog_config_t a = eff_cfg(c);
+    for (size_t i = 0; i < sizeof(regs); i++) {
+        uint8_t v = pinnacle_saa7113_reg(&a, regs[i]);
+        if (regs[i] == 0x11 && c->raw)
+            v |= 0x0a;
+        if (saa(c, regs[i], v))
+            return PINNACLE_ERR_USB_TRANSFER;
+    }
+    return PINNACLE_OK;
+}
+
+static pinnacle_status_t src_set_picture(void *ctx, const pinnacle_picture_t *p)
+{
+    src_t *c = ctx;
+    int gain = c->cfg.picture.video_gain;
+    c->cfg.picture = *p;
+    if (c->raw && c->sw_auto_gain)
+        c->cfg.picture.video_gain = gain;   /* the decoder steers it */
+    if (c->raw && c->sd_open) {
+        /* the software decoder's picture options follow the controls (contrast 64 = 1, ...) */
+        c->mcd.contrast = (float)p->contrast / 64.0f;
+        c->mcd.saturation = (float)p->saturation / 64.0f;
+        c->mcd.brightness = (float)(p->brightness - 128);
+        c->swdec->set_config(c->sd.d, &c->mcd);
+    }
+    return saa_picture(c);
+}
+
+static pinnacle_status_t src_set_fixed_field_rate(void *ctx, int fixed)
+{
+    src_t *c = ctx;
+    c->cfg.fixed_field_rate = fixed != 0;
+    pinnacle_analog_config_t a = eff_cfg(c);
+    return saa(c, 0x08, pinnacle_saa7113_reg(&a, 0x08)) == 0 ? PINNACLE_OK : PINNACLE_ERR_USB_TRANSFER;
+}
+
+static pinnacle_status_t src_set_audio_gain(void *ctx, int32_t db10)
+{
+    src_t *c = ctx;
+    c->gain_db10 = db10;
+    if (!c->codec_ok)
+        return PINNACLE_OK;
+    return ac97(c, 0x10, line_in_reg(db10)) == 0 ? PINNACLE_OK : PINNACLE_ERR_USB_TRANSFER;
+}
+
+static pinnacle_status_t src_get_status(void *ctx, pinnacle_analog_status_t *st)
+{
+    src_t *c = ctx;
+    memset(st, 0, sizeof(*st));
+    if (c->hw.no_status) {
+        /* a replay: what the stream says (a sync loss = no signal), at the chosen standard */
+        st->locked = !c->last_novideo;
+        st->is_60hz = pinnacle_std_is_60hz(c->cfg.standard);
+        st->interlaced = 1;
+        st->raw = (uint8_t)(0x81 | (st->locked ? 0 : 0x40) | (st->is_60hz ? 0x20 : 0));
+        return PINNACLE_OK;
+    }
+    uint8_t r = 0;
+    if (c->hw.saa_read(c->hw.user, 0x1f, &r) != 0)
+        return PINNACLE_ERR_USB_TRANSFER;
+    /* SAA7113 0x1f: b7 INTL, b6 HLVLN (not locked), b5 FIDT (60 Hz), b0 RDCAP. In ADC bypass (araw)
+     * the chip's sync processing still runs (guess: check on hardware) */
+    st->raw = r;
+    st->locked = !(r & 0x40);
+    st->is_60hz = (r & 0x20) != 0;
+    st->interlaced = (r & 0x80) != 0;
+    return PINNACLE_OK;
+}
+
+static void src_geometry(void *ctx, unsigned *w, unsigned *h)
+{
+    src_t *c = ctx;
+    *w = 720;
+    *h = pinnacle_std_is_60hz(c->cfg.standard) ? 480 : 576;
+}
+
+static void src_set_policy(void *ctx, const pin_anacap_policy_t *p)
+{
+    src_t *c = ctx;
+    c->policy = *p;
+}
+
+static int src_counters(void *ctx, pin_anacap_stats_t *out, int *raw)
+{
+    src_t *c = ctx;
+    pthread_mutex_lock(&c->cmu);
+    int have = c->have_counters;
+    if (have)
+        *out = c->counters;
+    pthread_mutex_unlock(&c->cmu);
+    if (raw)
+        *raw = c->raw;
+    return have ? 0 : -1;
+}
+
+/* one slot to the session (on the run thread, inside pin_anacap) */
+static void on_slot(void *user, const pin_anacap_slot_t *s)
+{
+    src_t *c = user;
+    if (c->cb_stop)
+        return;
+    const pin_asrc_sink_t *k = c->sink;
+    c->last_novideo = (s->flags & PIN_ANACAP_V_NOVIDEO) != 0;
+    if (s->video) {
+        size_t n = (size_t)s->width * s->height * 2;
+        if (n > c->frame_cap) {
+            uint8_t *nb = realloc(c->frame, n);
+            if (!nb) {
+                c->cb_stop = 1;
+                return;
+            }
+            c->frame = nb;
+            c->frame_cap = n;
+        }
+        for (unsigned y = 0; y < s->height; y++)   /* UYVY -> YUYV (the session's and the AVI's order) */
+            pin_acapout_swap_pairs(c->frame + (size_t)y * s->width * 2, s->video + (size_t)y * s->stride,
+                                   (size_t)s->width * 2);
+        pin_asrc_frame_t f;
+        memset(&f, 0, sizeof(f));
+        f.yuyv = c->frame;
+        f.width = s->width;
+        f.height = s->height;
+        f.index = c->out_index++;
+        f.seq = (uint16_t)s->slot;
+        f.device_time = s->first_sample;
+        int repeated = (s->flags & PIN_ANACAP_V_REPEATED) != 0;
+        int black = (s->flags & PIN_ANACAP_V_BLACK) != 0;
+        if (repeated) {
+            /* no usable frame for the slot: the frame before again (a dropped frame) */
+            f.repeated = 1;
+            f.same_as_previous = c->have_fresh;
+            f.black = !c->have_fresh;
+            f.received = s->rows ? (size_t)(s->height - (s->rows_missing < s->height ? s->rows_missing : s->height)) *
+                                       s->width * 2 : 0;
+        } else if (black) {
+            /* no signal (sync loss) or before the first frame: black, as the decoder shows it, not a
+             * lost frame */
+            f.black = 1;
+            f.received = n;
+        } else {
+            f.received = n;
+            f.damaged = (s->flags & PIN_ANACAP_V_DAMAGED) != 0;
+            f.rows_patched = s->rows_patched;
+            c->have_fresh = 1;
+        }
+        if (c->stats) {
+            c->stats->frames++;
+            if (repeated && !f.received) c->stats->frames_missing++;
+            if (black) c->stats->frames_black++;
+            if (repeated && f.received) c->stats->frames_truncated++;
+        }
+        if (k->video && k->video(&f, k->user))
+            c->cb_stop = 1;
+    }
+    if (s->nsamples && !c->cb_stop) {
+        pin_asrc_audio_t a;
+        memset(&a, 0, sizeof(a));
+        a.pcm = (const uint8_t *)s->pcm;
+        a.samples = s->nsamples;
+        a.seq = (uint16_t)s->slot;
+        a.device_time = s->first_sample;
+        a.padded = (s->flags & PIN_ANACAP_A_FILLED) != 0;
+        if (c->stats) {
+            c->stats->audio_blocks++;
+            if (a.padded) c->stats->audio_short++;
+        }
+        c->audio_delivered += s->nsamples;
+        if (k->audio && k->audio(&a, k->user))
+            c->cb_stop = 1;
+    }
+}
+
+static void counters_update(src_t *c)
+{
+    const pin_anacap_stats_t *st = pin_anacap_stats(c->ac);
+    pthread_mutex_lock(&c->cmu);
+    c->counters = *st;
+    c->have_counters = 1;
+    pthread_mutex_unlock(&c->cmu);
+}
+
+static pin_anacap_t *run_new(src_t *c)
+{
+    int ntsc = pinnacle_std_is_60hz(c->cfg.standard);
+    pin_anacap_config_t cfg;
+    pin_anacap_config_default(&cfg, c->raw ? PIN_ANACAP_ARAW : PIN_ANACAP_ACAP, ntsc);
+    cfg.policy = c->policy;
+    cfg.rawdec.threads = c->rawdec_threads;
+    /* pin_fpkt's reorder window: more packets than the reads queued on one endpoint */
+    unsigned pk = c->transfers * (c->transfer_bytes / 512u) * 2u, win = 4096;
+    while (win < pk && win < (1u << 20))
+        win <<= 1;
+    cfg.fpkt.window = win;
+    cfg.on_slot = on_slot;
+    cfg.user = c;
+    if (c->raw) {
+        sd_close(c);
+        mcd_config_t mc = c->mcd;
+        mc.standard = 0;
+        mc.input = 1;
+        mc.y_phase = 0;   /* pin_anacap delivers Y first once the phase is known */
+        if (pin_anacap_swdec_open(&c->sd, c->swdec, &mc) != 0) {
+            pin_logf(PIN_LOG_WARN, "analog: the software decoder could not be made\n");
+            return NULL;
+        }
+        c->sd_open = 1;
+        cfg.decoder = pin_anacap_swdec_decoder(&c->sd);
+    }
+    pin_anacap_t *ac = pin_anacap_new(&cfg);
+    if (ac && c->raw && c->cfg.input != PINNACLE_INPUT_SVIDEO)
+        pin_anacap_coder_level(ac, 0);   /* composite is decimated: the coder codes S-Video records only */
+    if (ac && c->raw && c->coder_id != 1)
+        pin_logf(PIN_LOG_WARN, "analog: register 3e = %u, not the line coder (1)\n", c->coder_id);
+    return ac;
+}
+
+static int streams_on(src_t *c)
+{
+    pthread_mutex_lock(&c->ring.mu);
+    c->ring.head = c->ring.used = 0;
+    c->ring.closing = 0;
+    pthread_mutex_unlock(&c->ring.mu);
+    if (wr(c, PIN_FPKT_REG_FX2, 0) != 0)
+        return -1;
+    if (c->hw.reader_start(c->hw.user, c->transfers, c->transfer_bytes, ring_put, c) != 0)
+        return -1;
+    c->hw.sleep_ms(c->hw.user, 100);   /* the reads queued before the first packets come */
+    if (wr(c, PIN_FPKT_REG_CTRL, 0) || c->hw.fifo_reset(c->hw.user) != 0 ||
+        wr(c, PIN_FPKT_REG_CTRL, PIN_FPKT_CTRL_STREAMS))
+        return -1;
+    return 0;
+}
+
+static void streams_off(src_t *c)
+{
+    wr(c, PIN_FPKT_REG_CTRL, 0);
+    c->hw.sleep_ms(c->hw.user, 30);
+    pthread_mutex_lock(&c->ring.mu);
+    c->ring.closing = 1;   /* a replay reader waiting for room lets go */
+    pthread_cond_broadcast(&c->ring.cv);
+    pthread_mutex_unlock(&c->ring.mu);
+    c->hw.reader_stop(c->hw.user);
+}
+
+/* everything queued into pin_anacap (the run thread); returns the bytes fed */
+static size_t drain(src_t *c, uint8_t **tmp, size_t *tmp_cap, unsigned wait_ms, uint64_t max_bytes)
+{
+    size_t fed = 0;
+    unsigned ep = 0;
+    size_t n;
+    while (!c->cb_stop && fed < max_bytes && (n = ring_take(&c->ring, tmp, tmp_cap, &ep, fed ? 0 : wait_ms)) > 0) {
+        pin_anacap_feed(c->ac, ep, *tmp, n, mono_ms());
+        fed += n;
+    }
+    return fed;
+}
+
+static void swdec_gain(src_t *c)
+{
+    if (!c->raw || !c->sd_open || !c->sw_auto_gain || !c->swdec->get_status)
+        return;
+    mcd_status_t ms;
+    memset(&ms, 0, sizeof(ms));
+    ms.size = sizeof(ms);
+    if (c->swdec->get_status(c->sd.d, &ms) != 0 || !ms.gain_step_db10)
+        return;
+    int g = c->cfg.picture.video_gain + ms.gain_step_db10;
+    g = g < -30 ? -30 : g > 60 ? 60 : g;
+    if (g == c->cfg.picture.video_gain)
+        return;
+    c->cfg.picture.video_gain = g;
+    if (saa_picture(c) == PINNACLE_OK && c->swdec->gain_changed)
+        c->swdec->gain_changed(c->sd.d);
+}
+
+static pinnacle_status_t src_run(void *ctx, const pin_asrc_sink_t *sink, pin_asrc_stats_t *stats, volatile int *stop)
+{
+    src_t *c = ctx;
+    c->sink = sink;
+    c->stats = stats;
+    c->cb_stop = 0;
+    c->last_novideo = 0;
+    c->audio_delivered = 0;
+    pinnacle_status_t result = PINNACLE_OK;
+    uint8_t *tmp = NULL;
+    size_t tmp_cap = 0;
+    int passes = 0;
+
+    for (;;) {   /* one pass per run; a replay loops at the end of its dump */
+        c->ac = run_new(c);
+        if (!c->ac) {
+            result = PINNACLE_ERR_NOT_READY;
+            break;
+        }
+        if (streams_on(c) != 0) {
+            pin_logf(PIN_LOG_WARN, "analog: the streams did not start\n");
+            streams_off(c);
+            result = PINNACLE_ERR_USB_TRANSFER;
+            break;
+        }
+        uint64_t t0 = mono_ms(), last_tick = 0, last_data = t0;
+        uint64_t audio0 = c->audio_delivered;
+        int ended = 0;
+        while (!*stop && !c->cb_stop) {
+            uint64_t now = mono_ms();
+            /* a replay plays in real time: the audio delivered is the stream's clock */
+            int ahead = c->hw.replay &&
+                        (double)(c->audio_delivered - audio0) / 48.0 > (double)(now - t0) + 100.0;
+            size_t fed = ahead ? 0 : drain(c, &tmp, &tmp_cap, 10, 4u << 20);
+            if (ahead)
+                c->hw.sleep_ms(c->hw.user, 5);
+            now = mono_ms();
+            if (fed)
+                last_data = now;
+            if (now - last_tick >= TICK_MS) {
+                last_tick = now;
+                pin_anacap_poll(c->ac, now);
+                uint8_t reg;
+                double t = (now - t0) / 1000.0;
+                if (pin_anacap_coder_poll(c->ac, t, &reg) && wr(c, REG_CODER, reg) == 0) {
+                    pin_anacap_coder_written(c->ac, reg, t);
+                    pin_logf(PIN_LOG_DEBUG, "analog: coder register 2a = %02x at %.2f s (Y / C phase %d)\n", reg, t,
+                             pin_anacap_raw_phase(c->ac));
+                }
+                swdec_gain(c);
+                counters_update(c);
+                if (sink->tick && sink->tick(sink->user)) {
+                    c->cb_stop = 1;
+                    break;
+                }
+            }
+            int rs = c->hw.reader_state(c->hw.user);
+            pthread_mutex_lock(&c->ring.mu);
+            size_t queued = c->ring.used;
+            pthread_mutex_unlock(&c->ring.mu);
+            if (rs > 0 && !queued) {   /* the dump's end: everything in it was fed */
+                ended = 1;
+                break;
+            }
+            if (rs < 0) {
+                result = PINNACLE_ERR_USB_TRANSFER;
+                break;
+            }
+            if (!c->hw.replay && now - last_data >= STALL_END_MS) {
+                /* the image sends synthetic lines and audio without a signal: silence means the
+                 * stream itself stopped (round 6: no records after 3.6 s, no error) */
+                pin_logf(PIN_LOG_WARN, "analog: no data from the unit for %u ms: the stream stopped\n", STALL_END_MS);
+                result = PINNACLE_ERR_USB_TRANSFER;
+                break;
+            }
+        }
+        streams_off(c);
+        if (!ended)
+            drain(c, &tmp, &tmp_cap, 0, UINT64_MAX);   /* what arrived before the streams went off */
+        pin_anacap_finish(c->ac);
+        counters_update(c);
+        char sum[512];
+        pin_anacap_summary(c->ac, sum, sizeof(sum));
+        pin_logf(PIN_LOG_INFO, "analog: %s%s\n", sum,
+                 c->ring.overflows ? " (host ring overflowed: transfers dropped)" : "");
+        pin_anacap_free(c->ac);
+        c->ac = NULL;
+        passes++;
+        if (!ended || *stop || c->cb_stop)
+            break;
+        pin_logf(PIN_LOG_DEBUG, "analog: end of the replayed dump: from its start again\n");
+    }
+    free(tmp);
+    sd_close(c);
+    c->sink = NULL;
+    c->stats = NULL;
+    (void)passes;
+    return result;
+}
+
+static void src_close(void *ctx)
+{
+    src_t *c = ctx;
+    if (!c)
+        return;
+    if (!c->hw.replay && c->hw.reg_write) {
+        wr(c, PIN_FPKT_REG_CTRL, 0);
+        wr(c, REG_CODER, 0);
+    }
+    src_free(c);
+}
+
+static const pin_asrc_ops_t g_ops = {
+    .name = "acap / araw",
+    .open = src_open,
+    .set_input = src_set_input,
+    .set_standard = src_set_standard,
+    .set_picture = src_set_picture,
+    .set_fixed_field_rate = src_set_fixed_field_rate,
+    .set_audio_gain = src_set_audio_gain,
+    .get_status = src_get_status,
+    .geometry = src_geometry,
+    .run = src_run,
+    .set_policy = src_set_policy,
+    .counters = src_counters,
+    .close = src_close,
+};
+
+const pin_asrc_ops_t *pin_asrc_anacap_ops(void)
+{
+    return &g_ops;
+}

@@ -93,16 +93,36 @@ int main(void)
     CHECK(pinnacle_mode_row(PINNACLE_MODE_DV)->fw1394 && pinnacle_mode_row(PINNACLE_MODE_DVOUT)->fw1394 &&
               !pinnacle_mode_row(PINNACLE_MODE_ACAP)->fw1394 && !pinnacle_mode_row(PINNACLE_MODE_ARAW)->fw1394 &&
               !pinnacle_mode_row(PINNACLE_MODE_APLAY)->fw1394, "fw1394: dv and dvout");
+    CHECK(pinnacle_mode_row(PINNACLE_MODE_DV)->stream_alt == 3 && pinnacle_mode_row(PINNACLE_MODE_DVOUT)->stream_alt == 2 &&
+              pinnacle_mode_row(PINNACLE_MODE_ACAP)->stream_alt == 3 && pinnacle_mode_row(PINNACLE_MODE_APLAY)->stream_alt == 2,
+          "streaming alts: IN modes 3, OUT modes 2 (the GUID check runs in it)");
 
     /* the USB stream queue per mode: small transfers, depth by time (owner 2026-12-19) */
     pinnacle_usbq_t q;
-    /* dv: 4 KiB reads, ended early by the image's zero-length packet after idle (dv-image.md 15), once
-     * the embedded firmware sets ZEROLENIN (pinnacle_mode.c PINNACLE_DV_ZLP_FW); 512 B before that */
+    /* dv: 4 KiB reads, ended early by the image's zero-length packet after idle (dv-image.md 15); the
+     * runtime firmware rule (pinnacle_mode_usbq_fw) makes them 512 B without ZEROLENIN */
     CHECK(pinnacle_mode_usbq(PINNACLE_MODE_DV, PINNACLE_PLATFORM_DESKTOP, 0, 0, &q) == 0 && q.endpoints == 2 &&
-              q.queued_ms >= 499 && !q.out && !q.capped &&
-              ((q.transfer_bytes == 4096 && q.transfers > 220 && q.transfers < 235) ||
-               (q.transfer_bytes == 512 && q.transfers > 1700 && q.transfers < 1900)),
-          "dv: 4 KiB (~226 per endpoint) with the ZLP firmware, else 512 B (~1800), ~500 ms over both endpoints");
+              q.queued_ms >= 499 && !q.out && !q.capped && q.transfer_bytes == 4096 && q.transfers > 220 &&
+              q.transfers < 235,
+          "dv: 4 KiB (~226 per endpoint), ~500 ms over both endpoints");
+    {
+        unsigned tb = q.transfer_bytes, tn = q.transfers;
+        CHECK(pinnacle_mode_usbq_fw(PINNACLE_MODE_DV, 1, &tb, &tn) == 0 && tb == 4096 && tn == q.transfers,
+              "dv with ZEROLENIN firmware: 4 KiB kept");
+        CHECK(pinnacle_mode_usbq_fw(PINNACLE_MODE_DV, 0, &tb, &tn) == 1 && tb == 512 && tn == q.transfers * 8,
+              "dv without ZEROLENIN: 512 B, same bytes queued");
+        CHECK(pinnacle_mode_usbq_fw(PINNACLE_MODE_DV, 0, &tb, &tn) == 0 && tb == 512, "512 B: unchanged");
+        tb = 65536;
+        tn = 1000;
+        CHECK(pinnacle_mode_usbq_fw(PINNACLE_MODE_DV, 0, &tb, &tn) == 1 && tb == 512 && tn == 8192,
+              "clamped transfers stay within 8192 per endpoint");
+        tb = 8192;
+        tn = 10;
+        CHECK(pinnacle_mode_usbq_fw(PINNACLE_MODE_ACAP, 0, &tb, &tn) == 0 && tb == 8192 && tn == 10,
+              "acap: no rule (no PKTEND in its image)");
+        tb = 16384;
+        CHECK(pinnacle_mode_usbq_fw(PINNACLE_MODE_DV, 0, &tb, NULL) == 1 && tb == 512, "transfers may be NULL");
+    }
     CHECK((uint64_t)q.transfers * q.transfer_bytes > 256u * 512u * 6u, "dv: deeper than the tool's 256 x 512 B");
     CHECK(pinnacle_mode_usbq(PINNACLE_MODE_DV, PINNACLE_PLATFORM_DESKTOP, 512, 0, &q) == 0 && q.transfer_bytes == 512 &&
               q.transfers > 1700 && q.transfers < 1900 && q.queued_ms >= 499,

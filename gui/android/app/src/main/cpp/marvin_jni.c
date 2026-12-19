@@ -537,7 +537,7 @@ MJ_FN(jlong, open)(JNIEnv *env, jclass c, jstring id, jintArray status)
 MJ_FN(void, close)(JNIEnv *env, jclass c, jlong s) { (void)env; (void)c; pin_close(S(s)); }
 MJ_FN(jint, setInput)(JNIEnv *env, jclass c, jlong s, jint in) { (void)env; (void)c; return (jint)pin_set_input(S(s), (pin_input_t)in); }
 /* Whether this build can bring up the input at all (pin_input_available): null when it can,
- * otherwise the reason for the user (the analog inputs until the core has an analog source). */
+ * otherwise the reason for the user (the analog inputs need the core's analog source: acap on phones). */
 MJ_FN(jstring, inputUnavailable)(JNIEnv *env, jclass c, jint in)
 {
     (void)c;

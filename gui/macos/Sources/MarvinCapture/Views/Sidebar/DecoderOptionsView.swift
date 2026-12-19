@@ -62,8 +62,10 @@ struct DecoderOptionsView: View {
         @Bindable var m = model
         @Bindable var decoder = model.decoderChoice
         Form {
+            // hardware or software decoder (araw), where the core offers araw; the options below are
+            // that decoder's
+            if Pin.captureImageAvailable(PIN_CAPTURE_IMAGE_ARAW) {
             Section {
-                // hardware or software decoder; the options below are that decoder's
                 Picker(decoder.label, selection: $decoder.value) {
                     ForEach(Array(decoder.choices.enumerated()), id: \.offset) { i, name in
                         Text(name).tag(decoder.min + i)
@@ -82,6 +84,7 @@ struct DecoderOptionsView: View {
                         .foregroundStyle(.orange)
                         .fixedSize(horizontal: false, vertical: true)
                 }
+            }
             }
             Section {
                 Picker("Video standard", selection: $m.selectedStandard) {

@@ -176,9 +176,32 @@ public static unsafe partial class Native
     [LibraryImport(Lib)]
     private static partial int pin_input_available(PinInput input, byte* why, nuint whyCap);
 
+    [LibraryImport(Lib)]
+    private static partial int pin_capture_image_available(int image, byte* why, nuint whyCap);
+
+    /// <summary>
+    /// Whether the core offers the analog capture image on this platform (pin_capture_image_available;
+    /// 0 = acap, 1 = araw, the software decoder's): the decoder choice is shown only when araw is.
+    /// </summary>
+    public static bool CaptureImageAvailable(int image)
+    {
+        const int cap = 256;
+        byte* buf = stackalloc byte[cap];
+        buf[0] = 0;
+        try
+        {
+            return pin_capture_image_available(image, buf, (nuint)cap) != 0;
+        }
+        catch (EntryPointNotFoundException)
+        {
+            return image == 0;
+        }
+    }
+
     /// <summary>
     /// Whether this build can bring up the input at all (pin_input_available): DV always; the analog
-    /// inputs only once the core has an analog source. why = the reason for the user when not.
+    /// inputs when the core has its analog source (our acap / araw images). why = the reason for the
+    /// user when not.
     /// </summary>
     public static bool InputAvailable(PinInput input, out string why)
     {

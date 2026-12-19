@@ -1,0 +1,465 @@
+/* Pinnacle Studio 500-USB open driver
+ * Copyright (C) 2026 Jonas Cz.
+ *
+ * This program is free software: you can redistribute it and/or modify it
+ * under the terms of the GNU Affero General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or (at your
+ * option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful, but WITHOUT
+ * ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
+ * FITNESS FOR A PARTICULAR PURPOSE. See the GNU Affero General Public License
+ * for more details.
+ *
+ * You should have received a copy of the GNU Affero General Public License
+ * along with this program. If not, see <https://www.gnu.org/licenses/>.
+ */
+
+/* The session's analog source on acap / araw (pin_asrc_anacap.c) against a model of the unit: the
+ * open sequence of fw-acap-capture (identity, SAA7113 CE + set-up, image registers, the codec
+ * without a reset when it runs, AC'97), the run (a synthetic acap / araw stream from
+ * anacap_synth.h through the USB reader thread, the ring, pin_anacap, the slots as YUYV + PCM),
+ * the controls, the araw coder register, and the image choice (pin_asrc_use_raw). */
+
+#include "pin_asrc_anacap.h"
+#include "pin_swdec.h"
+
+#include "anacap_synth.h"
+
+#include <pthread.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+static int failures;
+#define CHECK(c, msg)                                                               \
+    do {                                                                            \
+        if (!(c)) {                                                                 \
+            printf("FAIL %s:%d: %s (%s)\n", __FILE__, __LINE__, msg, #c);           \
+            failures++;                                                             \
+        }                                                                           \
+    } while (0)
+#define CHECKEQ(a, b, msg)                                                          \
+    do {                                                                            \
+        long long a_ = (long long)(a), b_ = (long long)(b);                         \
+        if (a_ != b_) {                                                             \
+            printf("FAIL %s:%d: %s: %lld != %lld\n", __FILE__, __LINE__, msg, a_, b_); \
+            failures++;                                                             \
+        }                                                                           \
+    } while (0)
+
+/* ------------------------------------------------------------------ the unit's model */
+
+typedef struct {
+    uint8_t regs[256], saa[256];
+    uint16_t ac97[128];
+    int design;
+    unsigned saa_writes, reg_writes, ce_pulses, codec_resets;
+    int ce_low;
+    uint8_t last_ctrl;            /* register 04 */
+    int coder_written;            /* register 2a got a non-zero value */
+    /* the stream */
+    uint8_t *pk;                  /* packets (ep in pk_ep) */
+    uint8_t *pk_ep;
+    size_t npk, cap;
+    pthread_t th;
+    int running;
+    volatile int stop;
+    pin_asrc_data_fn data;
+    void *cb;
+    int ended;
+} model_t;
+
+static model_t M;
+
+static void collect(void *user, unsigned ep, const uint8_t *pkt, uint64_t now_ms)
+{
+    (void)user;
+    (void)now_ms;
+    if (M.npk == M.cap) {
+        M.cap = M.cap ? M.cap * 2 : 4096;
+        M.pk = realloc(M.pk, M.cap * PIN_FPKT_SIZE);
+        M.pk_ep = realloc(M.pk_ep, M.cap);
+    }
+    memcpy(M.pk + M.npk * PIN_FPKT_SIZE, pkt, PIN_FPKT_SIZE);
+    M.pk_ep[M.npk++] = (uint8_t)ep;
+}
+
+static int m_setup(void *u) { (void)u; return 0; }
+static int m_wr(void *u, uint8_t r, uint8_t v)
+{
+    (void)u;
+    M.regs[r] = v;
+    M.reg_writes++;
+    if (r == 0x04)
+        M.last_ctrl = v;
+    if (r == 0x2a && v)
+        M.coder_written = 1;
+    if (r == 0x2f && v == 1) {   /* AC'97 write strobe */
+        M.ac97[M.regs[0x2c] & 0x7f] = (uint16_t)(M.regs[0x2d] | M.regs[0x2e] << 8);
+    }
+    return 0;
+}
+static int m_rd(void *u, uint8_t r, uint8_t *v, unsigned n)
+{
+    (void)u;
+    for (unsigned i = 0; i < n; i++)
+        v[i] = M.regs[(uint8_t)(r + i)];
+    return 0;
+}
+static int m_saa_wr(void *u, uint8_t r, uint8_t v) { (void)u; M.saa[r] = v; M.saa_writes++; return 0; }
+static int m_saa_rd(void *u, uint8_t r, uint8_t *v) { (void)u; *v = r == 0x1f ? 0x81 : M.saa[r]; return 0; }
+static int m_line(void *u, unsigned line, int high)
+{
+    (void)u;
+    if (line == PIN_ASRC_LINE_SAA_CE) {
+        if (!high) M.ce_low = 1;
+        else if (M.ce_low) { M.ce_pulses++; M.ce_low = 0; }
+    }
+    if (line == PIN_ASRC_LINE_CODEC_RST && !high)
+        M.codec_resets++;
+    return 0;
+}
+static int m_fifo(void *u) { (void)u; return 0; }
+
+static void *m_main(void *a)
+{
+    (void)a;
+    /* the image sends once register 04 says so */
+    while (!M.stop && !(M.last_ctrl & 1)) {
+        struct timespec ts = { 0, 1000000 };
+        nanosleep(&ts, NULL);
+    }
+    for (size_t i = 0; i < M.npk && !M.stop; i++)
+        M.data(M.cb, M.pk_ep[i], M.pk + i * PIN_FPKT_SIZE, PIN_FPKT_SIZE);
+    M.ended = 1;
+    return NULL;
+}
+
+static int m_reader_start(void *u, unsigned transfers, unsigned bytes, pin_asrc_data_fn data, void *cb)
+{
+    (void)u;
+    (void)transfers;
+    (void)bytes;
+    M.data = data;
+    M.cb = cb;
+    M.stop = 0;
+    M.ended = 0;
+    M.running = pthread_create(&M.th, NULL, m_main, NULL) == 0;
+    return M.running ? 0 : -1;
+}
+static void m_reader_stop(void *u)
+{
+    (void)u;
+    if (!M.running)
+        return;
+    M.stop = 1;
+    pthread_join(M.th, NULL);
+    M.running = 0;
+}
+static int m_reader_state(void *u) { (void)u; return 0; }   /* a live unit: never "ended" */
+static void m_sleep(void *u, unsigned ms) { (void)u; (void)ms; }
+static void m_free(void *u) { (void)u; m_reader_stop(NULL); }
+
+static int make_hw(const pin_asrc_open_t *o, pin_asrc_hw_t *hw, char *why, size_t cap)
+{
+    (void)o;
+    (void)why;
+    (void)cap;
+    memset(hw, 0, sizeof(*hw));
+    hw->stream_setup = m_setup;
+    hw->reg_write = m_wr;
+    hw->reg_read = m_rd;
+    hw->saa_write = m_saa_wr;
+    hw->saa_read = m_saa_rd;
+    hw->line = m_line;
+    hw->fifo_reset = m_fifo;
+    hw->reader_start = m_reader_start;
+    hw->reader_stop = m_reader_stop;
+    hw->reader_state = m_reader_state;
+    hw->sleep_ms = m_sleep;
+    hw->free = m_free;
+    hw->replay = 1;   /* the model sends faster than a unit: the ring waits for room (and the run paces) */
+    return 0;
+}
+
+static void model_reset(int design)
+{
+    free(M.pk);
+    free(M.pk_ep);
+    memset(&M, 0, sizeof(M));
+    M.design = design;
+    M.regs[0] = PIN_FPKT_MAGIC;
+    M.regs[1] = (uint8_t)design;
+    M.regs[3] = 4;
+    M.regs[0x3e] = 1;
+    M.regs[0x30] = 0x0d;   /* codec ready, BIT_CLK and LLC running: the codec needs no reset */
+}
+
+/* ------------------------------------------------------------------ the sink */
+
+typedef struct {
+    unsigned frames, fresh, black, repeated, damaged, wrong_no;
+    uint64_t samples, filled_blocks;
+    unsigned stop_after;
+    volatile int *stop;
+    unsigned ticks;
+    int raw;
+} sink_t;
+
+static int on_video(const pin_asrc_frame_t *f, void *user)
+{
+    sink_t *k = user;
+    k->frames++;
+    if (f->repeated) k->repeated++;
+    else if (f->black) k->black++;
+    else {
+        k->fresh++;
+        if (f->damaged) k->damaged++;
+        if (!k->raw) {
+            /* anacap_synth's rows start with the frame number (UYVY bytes 0-3): YUYV swaps the pairs */
+            int64_t no = f->yuyv[1] | f->yuyv[0] << 8 | f->yuyv[3] << 16 | (int64_t)f->yuyv[2] << 24;
+            if (no != (int64_t)f->index)
+                k->wrong_no++;
+        }
+    }
+    if (k->stop_after && k->frames >= k->stop_after)
+        *k->stop = 1;
+    return 0;
+}
+
+static int on_audio(const pin_asrc_audio_t *a, void *user)
+{
+    sink_t *k = user;
+    k->samples += a->samples;
+    if (a->padded) k->filled_blocks++;
+    return 0;
+}
+
+static int on_tick(void *user)
+{
+    sink_t *k = user;
+    k->ticks++;
+    return 0;
+}
+
+/* ------------------------------------------------------------------ tests */
+
+static void test_choice(void)
+{
+    char why[256];
+    CHECKEQ(pin_asrc_use_raw(0, 1, 1, 1, 0, why, sizeof(why)), 0, "hardware chosen: acap");
+    CHECK(why[0] == 0, "no reason when not chosen");
+    CHECKEQ(pin_asrc_use_raw(1, 1, 1, 1, 0, why, sizeof(why)), 1, "software, S-Video PAL: araw");
+    CHECKEQ(pin_asrc_use_raw(1, 0, 1, 1, 0, why, sizeof(why)), 0, "not offered (phones): acap");
+    CHECK(strstr(why, "not offered") != NULL, "says why (platform)");
+    CHECKEQ(pin_asrc_use_raw(1, 1, 0, 1, 0, why, sizeof(why)), 0, "no decoder library: acap");
+    CHECK(strstr(why, "not installed") != NULL, "says why (library)");
+    CHECKEQ(pin_asrc_use_raw(1, 1, 1, 0, 0, why, sizeof(why)), 0, "composite: acap");
+    CHECK(strstr(why, "S-Video only") != NULL, "says why (composite)");
+    CHECKEQ(pin_asrc_use_raw(1, 1, 1, 1, 1, why, sizeof(why)), 0, "NTSC: acap");
+    CHECK(strstr(why, "PAL only") != NULL, "says why (NTSC)");
+}
+
+static void test_acap(void)
+{
+    model_reset(PIN_FPKT_DESIGN_ACAP);
+    asyn_t s;
+    asyn_init(&s, 0, 0);
+    s.on_packet = collect;
+    asyn_start(&s);
+    asyn_run(&s, (int64_t)(40.2 * 625 * 864));
+    asyn_pad(&s);
+
+    pin_asrc_anacap_set_hw_factory(make_hw);
+    const pin_asrc_ops_t *ops = pin_asrc_anacap_ops();
+    pinnacle_analog_config_t cfg;
+    pinnacle_analog_config_defaults(&cfg);
+    cfg.input = PINNACLE_INPUT_COMPOSITE;
+    cfg.standard = PINNACLE_STD_PAL;
+    pin_asrc_open_t o;
+    memset(&o, 0, sizeof(o));
+    o.cfg = &cfg;
+    o.usb_transfers = 16;
+    o.usb_transfer_bytes = 8192;
+    pin_anacap_policy_default(&o.policy);
+    void *ctx = NULL;
+    char why[256] = "";
+    CHECKEQ(ops->open(&ctx, &o, why, sizeof(why)), PINNACLE_OK, "open (acap)");
+    if (!ctx) {
+        printf("open: %s\n", why);
+        return;
+    }
+    /* the open sequence of fw-acap-capture */
+    CHECKEQ(M.ce_pulses, 1, "SAA7113 CE pulsed once");
+    CHECK(M.saa_writes >= 20, "SAA7113 set up");
+    CHECKEQ(M.saa[0x02], 0xc0, "composite input (02 = c0)");
+    CHECKEQ(M.codec_resets, 0, "a running codec is not reset");
+    CHECK(M.regs[0x20] & 0x40, "AC-link gate open");
+    CHECKEQ(M.ac97[0x18], 0x8000, "AC'97 set-up (PCM out muted)");
+    CHECKEQ(M.ac97[0x10], 0x0808, "line in 0 dB");
+    CHECKEQ(M.regs[0x2a], 0, "acap: coder off");
+    unsigned w = 0, h = 0;
+    ops->geometry(ctx, &w, &h);
+    CHECK(w == 720 && h == 576, "PAL geometry");
+
+    /* controls */
+    CHECKEQ(ops->set_audio_gain(ctx, -60), PINNACLE_OK, "audio gain");
+    CHECKEQ(M.ac97[0x10], 0x0c0c, "line in -6 dB = 12 steps");
+    CHECKEQ(ops->set_input(ctx, PINNACLE_INPUT_SVIDEO), PINNACLE_OK, "S-Video");
+    CHECKEQ(M.saa[0x02], 0xc9, "S-Video input (02 = c9)");
+    CHECK(M.regs[0x20] & 0x40, "AC-link gate still open after the image registers");
+    pinnacle_analog_status_t st;
+    CHECKEQ(ops->get_status(ctx, &st), PINNACLE_OK, "status");
+    CHECK(st.locked && !st.is_60hz, "status: locked, 50 Hz");
+
+    /* the run: 30 frames, then stop */
+    volatile int stop = 0;
+    sink_t k;
+    memset(&k, 0, sizeof(k));
+    k.stop_after = 30;
+    k.stop = &stop;
+    pin_asrc_sink_t sink = { on_video, on_audio, on_tick, &k };
+    pin_asrc_stats_t stats;
+    memset(&stats, 0, sizeof(stats));
+    CHECKEQ(ops->run(ctx, &sink, &stats, &stop), PINNACLE_OK, "run");
+    CHECK(k.frames >= 30, "30 frames at least (the held ones come at the end)");
+    CHECKEQ(k.repeated + k.damaged + k.wrong_no, 0, "clean: slot k shows frame k");
+    CHECKEQ(k.samples, (uint64_t)k.frames * 1920, "1920 samples per PAL frame");
+    CHECKEQ(k.filled_blocks, 0, "no audio filled");
+    CHECK(k.ticks > 0, "ticks");
+    CHECKEQ(M.last_ctrl, 0, "streams off after the run");
+    CHECKEQ(stats.frames, k.frames, "stats: frames");
+    pin_anacap_stats_t cs;
+    int raw = -1;
+    CHECKEQ(ops->counters(ctx, &cs, &raw), 0, "counters");
+    CHECKEQ(raw, 0, "acap");
+    CHECKEQ(cs.slots, k.frames, "counters: slots");
+    CHECKEQ(cs.packets_lost, 0, "no packets lost");
+    ops->close(ctx);
+    pin_asrc_anacap_set_hw_factory(NULL);
+}
+
+/* araw: a fake software decoder (a frame at every 625 x 864 pairs, two bytes per pair) */
+static uint64_t fd_bytes, fd_next;
+static int fd_ready;
+static uint64_t fd_pos;
+static uint8_t fd_frame[720 * 2 * 576];
+static mcd_decoder_t *fd_create(const mcd_config_t *c) { (void)c; fd_bytes = 0; fd_next = 1; fd_ready = 0; return (mcd_decoder_t *)(uintptr_t)0x10; }
+static void fd_destroy(mcd_decoder_t *d) { (void)d; }
+static int fd_push(mcd_decoder_t *d, const uint8_t *p, size_t n)
+{
+    (void)d;
+    (void)p;
+    fd_bytes += n;
+    return 0;
+}
+static int fd_pull(mcd_decoder_t *d, mcd_frame_t *out)
+{
+    (void)d;
+    uint64_t fp = 625u * 864u;
+    if (fd_bytes / 2 < (fd_next + 1) * fp)
+        return 0;
+    fd_pos = fd_next * fp;
+    fd_next++;
+    memset(fd_frame, 0x80, sizeof(fd_frame));
+    out->width = 720;
+    out->height = 576;
+    out->flags = 0;
+    out->yuyv = fd_frame;
+    out->pair_pos = fd_pos;
+    return 1;
+}
+static int fd_setcfg(mcd_decoder_t *d, const mcd_config_t *c) { (void)d; (void)c; return 0; }
+
+static void test_araw(void)
+{
+    model_reset(PIN_FPKT_DESIGN_ARAW);
+    asyn_t s;
+    asyn_init(&s, 0, 1);
+    s.on_packet = collect;
+    asyn_start(&s);
+    asyn_run(&s, (int64_t)(20.2 * 625 * 864));
+    asyn_pad(&s);
+
+    pin_swdec_t lib;
+    memset(&lib, 0, sizeof(lib));
+    lib.create = fd_create;
+    lib.destroy = fd_destroy;
+    lib.push = fd_push;
+    lib.pull_frame = fd_pull;
+    lib.set_config = fd_setcfg;
+    mcd_config_t mc;
+    memset(&mc, 0, sizeof(mc));
+    mc.size = sizeof(mc);
+
+    pin_asrc_anacap_set_hw_factory(make_hw);
+    const pin_asrc_ops_t *ops = pin_asrc_anacap_ops();
+    pinnacle_analog_config_t cfg;
+    pinnacle_analog_config_defaults(&cfg);
+    cfg.input = PINNACLE_INPUT_SVIDEO;
+    cfg.standard = PINNACLE_STD_PAL;
+    pin_asrc_open_t o;
+    memset(&o, 0, sizeof(o));
+    o.cfg = &cfg;
+    o.raw = 1;
+    pin_anacap_policy_default(&o.policy);
+    void *ctx = NULL;
+    char why[256] = "";
+    CHECK(ops->open(&ctx, &o, why, sizeof(why)) != PINNACLE_OK, "araw without the decoder: refused");
+    CHECK(strstr(why, "software decoder") != NULL, "says why");
+    o.swdec = &lib;
+    o.swdec_cfg = &mc;
+    o.swdec_auto_gain = 1;
+    CHECKEQ(ops->open(&ctx, &o, why, sizeof(why)), PINNACLE_OK, "open (araw)");
+    if (!ctx) {
+        printf("open: %s\n", why);
+        return;
+    }
+    CHECKEQ(M.saa[0x11] & 0x0a, 0x0a, "ADC bypass (0x11 VIPB + OEYC)");
+    CHECKEQ(M.saa[0x13], 0, "0x13 = 0");
+    CHECKEQ(M.saa[0x03] & 0x04, 0x04, "fixed front-end gain (GAFIX)");
+    CHECKEQ(ops->set_input(ctx, PINNACLE_INPUT_COMPOSITE), PINNACLE_ERR_NOT_READY,
+            "araw + composite: refused (the session brings acap up)");
+    ops->set_input(ctx, PINNACLE_INPUT_SVIDEO);
+    CHECKEQ(ops->set_standard(ctx, PINNACLE_STD_NTSC), PINNACLE_ERR_NOT_READY, "araw + NTSC: refused");
+    ops->set_standard(ctx, PINNACLE_STD_PAL);
+
+    volatile int stop = 0;
+    sink_t k;
+    memset(&k, 0, sizeof(k));
+    k.stop_after = 12;
+    k.stop = &stop;
+    k.raw = 1;
+    pin_asrc_sink_t sink = { on_video, on_audio, on_tick, &k };
+    pin_asrc_stats_t stats;
+    memset(&stats, 0, sizeof(stats));
+    CHECKEQ(ops->run(ctx, &sink, &stats, &stop), PINNACLE_OK, "run (araw)");
+    CHECK(k.frames >= 12, "12 slots at least");
+    CHECK(k.fresh >= 8, "decoded frames reach the slots");
+    CHECKEQ(k.samples, (uint64_t)k.frames * 1920, "1920 samples per slot");
+    CHECK(M.coder_written, "the coder register (2a) switched on once the Y / C phase was known");
+    pin_anacap_stats_t cs;
+    int raw = 0;
+    CHECKEQ(ops->counters(ctx, &cs, &raw), 0, "counters");
+    CHECKEQ(raw, 1, "araw");
+    CHECK(cs.raw_records > 0 && cs.dec_frames > 0, "raw records, decoder frames");
+    ops->close(ctx);
+    pin_asrc_anacap_set_hw_factory(NULL);
+}
+
+int main(void)
+{
+    test_choice();
+    test_acap();
+    test_araw();
+    free(M.pk);
+    free(M.pk_ep);
+    if (failures) {
+        printf("%d failure(s)\n", failures);
+        return 1;
+    }
+    printf("test_pin_asrc: all passed\n");
+    return 0;
+}

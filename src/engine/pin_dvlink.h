@@ -62,11 +62,13 @@ typedef struct {
     pinnacle_bringup_t *bu;        /* our firmware on dev, the dv image loaded */
     pinnacle_1394_t *link;         /* the session's link (pin_deck uses it): p1394_init'ed here */
     unsigned transfers;            /* USB reads queued per endpoint (0: the core's policy for the dv mode,
-                                    * pinnacle_mode_usbq: 512 B x ~1800, ~500 ms of DV over both endpoints) */
+                                    * pinnacle_mode_usbq: ~500 ms of DV over both endpoints) */
     unsigned transfer_bytes;       /* bytes per read, multiple of 512 (0: the policy's; 4 KiB: the dv image
                                     * ends a read with a zero-length packet once the stream is idle, so
-                                    * event records reach the stack within ~2.2 ms (needs the firmware's
-                                    * ZEROLENIN, pinnacle_mode.c); 512: one read per packet) */
+                                    * event records reach the stack within ~2.2 ms; 512: one read per
+                                    * packet). With a device, pin_dvlink_new clamps it to 512 B (more
+                                    * transfers, same bytes queued) unless bu's firmware advertises
+                                    * FX2FW_FEAT_ZEROLENIN (pinnacle_mode_usbq_fw) */
     unsigned iso_ring_bytes;       /* IR record ring (default 8 MB: ~2 s of DV) */
     unsigned async_queue;          /* event records queued for the tunnel (default 65536) */
 } pin_dvlink_cfg_t;

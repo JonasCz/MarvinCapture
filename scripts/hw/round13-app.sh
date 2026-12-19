@@ -16,10 +16,15 @@
 #   retry     a capture with --retry 2 over a tape with a known bad spot
 #   hdv       60 s HDV capture (HDV camcorder / deck)
 #   unplugfw  a capture during which the FireWire cable is pulled (by hand, when told)
-#   analog    the analog inputs are refused with the reason (no hardware needed)
+#   analog    analog capture through the app (app-integration.md section 5): a replayed synthetic dump
+#             first (no hardware), then acap on composite and S-Video, then araw (--decoder software,
+#             S-Video PAL) for 20 s each from a running source (a VCR / camera / the playout box):
+#             frames, concealment counters, sync losses, no USB packet loss. ANALOG_INPUTS="composite
+#             svideo" picks the inputs, ANALOG_RAW=0 skips araw (no marvindecode library)
 #   guidheld  the GUID check after another writer put a FOREIGN value in PCI config 70/74 since power-up
 #   usbab     A/B of the DV USB read size at the same queued time (512 B, 4 KiB = the default, 16 KiB):
-#             AV/C round trips with the deck stopped, then a 60 s capture each
+#             AV/C round trips with the deck stopped, then a 60 s capture each. Needs an FX2 firmware
+#             with ZEROLENIN (FX2FW_FEAT_ZEROLENIN, fx2-own-firmware.md section 19): refused without
 #   all       open, reopen, where, modes, capture, analog
 #
 # GUID check (owner 2026-12-19): no power cycle in the normal open. After dv is loaded the core writes
@@ -84,7 +89,9 @@ step_open() {
   none open "Device initialisation failed" "no bring-up error"
   need open "bringup: GUID check ours (dv, 0 power cycle" "GUID check: ours at the first check, no power cycle"
   none open "Resetting the FPGA (power cycle)" "no power cycle in the normal open"
-  grep -E "bringup: GUID check" "$OUT/open.log" | head -3
+  none open "did not answer within" "the FireWire chip answered PCI config 00 after PRST# (readiness wait)"
+  grep -E "bringup: GUID check|FireWire chip answered after" "$OUT/open.log" | head -4
+  echo "   record: 'the FireWire chip answered after N ms' (absent = at the first read; review S1)"
   # 500/700: no re-enumeration; the Deluxe: re-enumerated
   grep -E "no re-enumeration|re-enumerated" "$OUT/open.log" | head -2
   "$CLI" --list-devices | tee "$OUT/devices-after.txt"
@@ -171,11 +178,12 @@ step_guidheld() {
   echo "   pass: as above; a remote node (the other box: fw-1394 rom NODE) reads our GUID in the bus info block"
 }
 
-# The DV read size, A/B (owner 2026-12-19): the core's policy is 512 B x ~1800 per endpoint (~500 ms of
-# DV over both endpoints, pinnacle_mode_usbq). The images never send a short packet (they pad a packet
-# after 1 ms), so a read larger than 512 B completes only when full: while no DV flows, an event record
-# (AV/C answer, FCP write) waits for the next packets. Expect: 512 B clean; 4 / 16 KiB maybe fewer CPU,
-# but slow or failing deck commands before PLAY (look at the "FCP write response" lines, max ms).
+# The DV read size, A/B (owner 2026-12-19): the core's table asks 4 KiB x ~226 per endpoint (~500 ms of
+# DV over both endpoints, pinnacle_mode_usbq). The images never send a short data packet (they pad a
+# packet after 1 ms); a read larger than 512 B is ended early only by the dv image's zero-length packet
+# after idle, which the FX2 sends only with ZEROLENIN. Without it such a read LOSES data at idle, so the
+# core clamps DV reads to 512 B ("dvlink: DV reads ... -> 512 B") and this step refuses to run (the
+# log line "dvlink: FX2 firmware ZEROLENIN: yes" of the first run decides).
 # Each run uses its own settings file ([USB] dv_transfer_bytes, dv_queued_ms) through HOME (macOS) /
 # XDG_CONFIG_HOME (Linux), so the user's settings are not touched.
 step_usbab() {
@@ -193,6 +201,14 @@ step_usbab() {
     echo "== usbab $size B, deck stopped: AV/C round trips with no DV flowing"
     HOME="$h" XDG_CONFIG_HOME="$h/xdg" run "usbab-idle-$size" -i dv --list-play-modes || fail=1
     need "usbab-idle-$size" "USB queue for dv: .* x $size B" "the policy took $size B (settings override)"
+    if ! grep -q "dvlink: FX2 firmware ZEROLENIN: yes" "$OUT/usbab-idle-$size.log"; then
+      echo "   STOP: the running FX2 firmware does not advertise ZEROLENIN (no 'dvlink: FX2 firmware ZEROLENIN: yes'"
+      echo "   in $OUT/usbab-idle-$size.log): DV reads stay 512 B, the A/B needs the firmware rebuild"
+      echo "   (fx2-own-firmware.md section 19 PENDING 2)."
+      fail=1
+      return 0
+    fi
+    need "usbab-idle-$size" "dvlink: USB reads [0-9]* x $size B" "the link read $size B (not clamped)"
     avc_rtt "usbab-idle-$size"
     echo "== usbab $size B: rewind the tape to the same start point, then press Enter"
     read -r _
@@ -208,7 +224,9 @@ step_usbab() {
   echo "   summary), CPU of the process (Activity Monitor / top -pid) while capturing."
   echo "   Pass: every size clean; 4 KiB / 16 KiB idle AV/C round trips within ~5 ms of the 512 B ones (the"
   echo "   ZLP adds at most ~2.1 ms: 1 ms pad + 0.55-1.1 ms idle); no AV/C timeout; the capture's frames and"
-  echo "   drops equal to 512 B's."
+  echo "   drops equal to 512 B's; zero-length reads only at idle / before PLAY / at the end, none while DV or"
+  echo "   HDV flows at rate (a trickle stream below ~0.9 MB/s may get them between padded packets: fine,"
+  echo "   dv-image.md section 15)."
 }
 
 avc_rtt() {  # log: the AV/C round trips (p1394, one line per final response) and their maximum
@@ -221,11 +239,50 @@ avc_rtt() {  # log: the AV/C round trips (p1394, one line per final response) an
   return 0
 }
 
+analog_check() {  # log name: the analog source's summary lines
+  need "$1" "analog: .* image (design" "the analog image answered (identity)"
+  need "$1" "analog: register 30 = .*: codec ready" "the codec is ready (audio)"
+  none "$1" "the stream stopped" "the stream did not stall"
+  none "$1" "host ring overflowed" "the host kept up (no transfers dropped)"
+  grep -E "analog: (acap|araw) (PAL|NTSC): slots|analog: USB reads|coder register 2a" "$OUT/$1.log" | tail -4
+}
+
 step_analog() {
-  run analog -i svideo --wait wallclock=00:00:01
-  rc=$?
-  [ "$rc" -ne 0 ] && echo "   ok: refused (exit $rc)" || { echo "   FAIL: analog input accepted"; fail=1; }
-  need analog "not available in this version" "the reason is printed"
+  # 0. no hardware: the CLI on a replayed analog dump (a real fw-acap-capture --raw dump when
+  #    ANALOG_DUMP is set, e.g. one from round13-analog.sh; else skipped)
+  if [ -n "${ANALOG_DUMP:-}" ]; then
+    rm -f "$OUT/analog-replay.avi"
+    "$CLI" -d "$ANALOG_DUMP" --debug --log "$OUT/analog-replay.log" -i composite --format avi \
+      --capture "$OUT/analog-replay" --wait captured=00:00:05 || fail=1
+    need analog-replay "analog: acap image .*replay" "the dump replays through the analog source"
+    grep -E "analog: acap (PAL|NTSC): slots" "$OUT/analog-replay.log" | tail -1
+  fi
+  # 1. the unit: acap on each input, then araw (S-Video PAL); a source must be playing on the input
+  local inp
+  for inp in ${ANALOG_INPUTS:-composite svideo}; do
+    echo "== analog acap $inp: start the source on the $inp input, then press Enter"
+    read -r _
+    rm -f "$OUT/analog-acap-$inp.avi"
+    run "analog-acap-$inp" -i "$inp" --decoder hardware --format avi --capture "$OUT/analog-acap-$inp" \
+      --wait captured=00:00:20 || fail=1
+    need "analog-acap-$inp" "bringup: .*acap" "the acap image loaded"
+    analog_check "analog-acap-$inp"
+    ls -l "$OUT/analog-acap-$inp.avi" 2>/dev/null
+  done
+  if [ "${ANALOG_RAW:-1}" = 1 ]; then
+    echo "== analog araw: S-Video, PAL source playing, then press Enter"
+    read -r _
+    rm -f "$OUT/analog-araw.avi"
+    run analog-araw -i svideo --std pal --decoder software --format avi --capture "$OUT/analog-araw" \
+      --wait captured=00:00:20 || fail=1
+    need analog-araw "bringup: .*araw" "the araw image loaded"
+    none analog-araw "software decoder chosen, but" "araw was used (not the acap fallback)"
+    analog_check analog-araw
+  fi
+  echo "   pass: exit 0; ~500 PAL / ~600 NTSC frames in 20 s; slots good ~= slots (repeated / patched only"
+  echo "   where the tape has damage); sync losses 0 on a steady source; packets lost 0; audio filled 0;"
+  echo "   araw: the coder went on (register 2a), decoder frames ~= slots. Look at the AVIs: picture and"
+  echo "   sound in sync (the playout box's flash-and-beep clip: round13-analog.sh avsync)."
 }
 
 case "$STEP" in

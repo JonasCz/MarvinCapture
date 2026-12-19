@@ -47,6 +47,7 @@
 #include "pinnacle_fx2fw.h"
 #include "fx2fw_proto.h"
 #include "pinnacle_lock.h"
+#include "pinnacle_mode.h"
 #include "pinnacle_pciprobe.h"
 #include "pinnacle_1394.h"
 #include "p1394_transport.h"
@@ -336,7 +337,8 @@ static void usage(void)
 "Common stream options (stream, rate, pinmon, trace):\n"
 "  --ep2-only          single-endpoint mode: register 05 b4 set, reads on EP 0x82 only\n"
 "  --transfers N       transfers queued per endpoint (default 16)\n"
-"  --transfer-kb N     size of each (default 64; a transfer completes when full)\n"
+"  --transfer-kb N     size of each (default 64; a transfer completes when full or at a zero-length\n"
+"                      packet; dv: 512 B unless the firmware advertises ZEROLENIN)\n"
 "  --timeout MS        give up a missing packet after MS ms (default 1000)\n"
 "Global:\n"
 "  -d ID               device id or serial (default: the first free unit)\n"
@@ -1070,6 +1072,10 @@ static int run_stream(devctx_t *d, const opts_t *o, sctx_t *c, uint8_t ctrl, int
     u.c = c;
     u.cfg.transfers = o->transfers;
     u.cfg.transfer_bytes = o->transfer_bytes ? o->transfer_bytes : o->transfer_kb ? o->transfer_kb * 1024 : 512;
+    if (d->f.design == PIN_FPKT_DESIGN_DV &&
+        pinnacle_mode_usbq_fw(PINNACLE_MODE_DV, d->fw && pinnacle_fx2fw_has_zerolenin(d->fw), &u.cfg.transfer_bytes, NULL))
+        fprintf(stderr, "warning: dv stream: reads of 512 B, not %u (the FX2 firmware does not advertise ZEROLENIN: "
+                "larger reads lose data at idle)\n", o->transfer_bytes ? o->transfer_bytes : o->transfer_kb * 1024);
     u.cfg.ep2_only = o->ep2_only;
     u.cfg.stall_ms = o->stall_ms;
     u.cfg.stall_every_ms = o->stall_every;
@@ -4912,7 +4918,7 @@ static int f1394_up(void)
     F.resets_seen = F.l.bus_resets;
     char snb[48];
     printf("fw-1394: GUID %08x %08x (S/N %s; vendor driver order, halves swapped against IEEE; stored %08x%08x)%s\n", F.t.guid_hi, F.t.guid_lo,
-           sn_ieee(F.t.guid_lo, F.t.guid_hi, snb, sizeof(snb)), sh, sl,
+           F.t.guid_locked ? "foreign" : sn_ieee(F.t.guid_lo, F.t.guid_hi, snb, sizeof(snb)), sh, sl,
            F.t.guid_locked ? "" : ", published");
     if (F.t.guid_locked)
         printf("fw-1394: WARNING: the FW3226 keeps GUID %08x %08x from an earlier writer (ours: %08x %08x); "

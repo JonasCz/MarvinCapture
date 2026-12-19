@@ -37,8 +37,11 @@ until one has room. SLOE (pad 133) is driven constantly inactive (low). PKTEND (
 image except dv (revision 5): there, once the streams have been idle (no packet started for 0.55-1.1 ms,
 nothing ready), it is pulsed once per endpoint that got a data packet since its last one, with the
 endpoint's write side empty, so the FX2 sends a **zero-length packet** (needs EPxFIFOCFG.ZEROLENIN = 1)
-and the host's read ends. A ZLP carries no data and is never sent between the packets of a busy
-stream; a reader must accept zero-length completions (no error) and keep reading. Data packets stay
+and the host's read ends. A ZLP carries no data and is not sent while a stream flows at rate (DV /
+HDV: a packet every ~0.14 ms); a trickle stream (below ~0.9 MB/s, e.g. only event records) can get a ZLP
+between its padded packets (dv-image.md section 15). A reader must accept zero-length completions at any
+point (no error, no loss) and keep reading; a read larger than 512 B needs the FX2 firmware's ZEROLENIN
+(FX2FW_FEAT_ZEROLENIN), else it waits for the next packets. Data packets stay
 512 bytes: there is never a short data packet. dv register 55 b3 = 1 switches it off (dv-image.md
 section 15). Register 0x05 b4 selects single-endpoint mode (EP2 only) for debugging.
 

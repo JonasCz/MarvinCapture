@@ -96,8 +96,8 @@ typedef enum {
     PIN_ERR_CODEC,          /* muxer / encoder failure */
     PIN_ERR_NOMEM,
     PIN_ERR_INTERNAL,
-    PIN_ERR_UNSUPPORTED,    /* not available in this version / on this model (e.g. analog inputs until
-                               our analog images are wired in: pin_input_available()) */
+    PIN_ERR_UNSUPPORTED,    /* not available in this version / on this model (e.g. the analog inputs
+                               without the core's analog source: pin_input_available()) */
 } pin_status_t;
 
 PIN_API uint32_t pin_api_version(void);          /* == PIN_API_VERSION */
@@ -331,9 +331,9 @@ PIN_API pin_status_t pin_set_input(pin_session_t *s, pin_input_t input);
 
 /* Whether this build can bring up the input at all (independent of a session and of a device):
  * 1 yes, 0 no, with the reason for the user in why (may be NULL; 256 bytes are enough). DV is
- * always available; the analog inputs come back with our own analog FPGA images and are not
- * available until then (the vendor's analog capture was removed): pin_set_input() refuses them
- * with PIN_ERR_UNSUPPORTED. GUIs disable / hide the analog inputs when this says 0. */
+ * always available; the analog inputs are when the core has its analog source (our acap / araw
+ * images, registered at library init), else pin_set_input() refuses them with
+ * PIN_ERR_UNSUPPORTED. GUIs disable / hide the analog inputs when this says 0. */
 PIN_API int pin_input_available(pin_input_t input, char *why, size_t why_cap);
 
 /* The FPGA image analog capture uses (our own images; docs/handoff/app-integration.md section 2):
@@ -351,6 +351,67 @@ typedef enum {
  * session, a device and of pin_input_available() (which says whether analog input works at all).
  * GUIs hide a choice this refuses. */
 PIN_API int pin_capture_image_available(pin_capture_image_t image, char *why, size_t why_cap);
+
+/* ---- analog capture: concealment and counters ------------------------------ */
+
+/* What a frame slot shows when its frame is missing or damaged (rows that never came, or came
+ * flagged: lost USB packets, FPGA drops, LONG / SHORT lines, ...; docs/handoff/analog-engine.md
+ * section 1). Owner's rule (2026-12-19), the defaults: a frame with up to heavy_percent of its rows
+ * bad gets those rows from the frame before (PATCH); more than that, or no frame at all, shows the
+ * frame before whole (REPEAT); a sync loss (no video) is black. */
+typedef enum {
+    PIN_CONCEAL_PATCH = 0,      /* the bad rows from the frame before */
+    PIN_CONCEAL_REPEAT,         /* the frame before, whole */
+    PIN_CONCEAL_BLACK,          /* black */
+    PIN_CONCEAL_PASS,           /* the frame as received: bad rows as sent, missing rows black */
+    PIN_CONCEAL_COUNT
+} pin_conceal_t;
+
+typedef struct {
+    uint32_t size;              /* sizeof(pin_analog_conceal_t) */
+    int heavy_percent;          /* 0..100: more than this share of rows bad = heavy (50) */
+    pin_conceal_t light;        /* up to heavy_percent bad (PATCH) */
+    pin_conceal_t heavy;        /* more than heavy_percent bad (REPEAT) */
+    pin_conceal_t missing;      /* no frame for the slot (REPEAT) */
+    pin_conceal_t novideo;      /* sync loss: the source stopped / unplugged (BLACK) */
+} pin_analog_conceal_t;
+
+/* The session's policy: the settings' [Analog] conceal_heavy_percent, conceal_light / _heavy /
+ * _missing / _novideo (patch | repeat | black | pass) at open, else the defaults above. Set: from
+ * the next start of the analog stream (at once while READY: the stream restarts; during a capture
+ * at its end). out->size / p->size must be set. */
+PIN_API pin_status_t pin_get_analog_conceal(pin_session_t *s, pin_analog_conceal_t *out);
+PIN_API pin_status_t pin_set_analog_conceal(pin_session_t *s, const pin_analog_conceal_t *p);
+/* The defaults (no session). */
+PIN_API void pin_analog_conceal_defaults(pin_analog_conceal_t *out);
+
+/* The analog capture's own counters (the stream in progress, else the last one; they start again
+ * at each start of the analog stream: input or standard switch, the decoder choice). Frame slots
+ * are what the file gets (one per frame period, from the audio count); the rest says why. */
+typedef struct {
+    uint32_t size;              /* sizeof(pin_analog_stats_t) */
+    int valid;                  /* 0: no analog stream yet */
+    int image;                  /* pin_capture_image_t of the stream: ACAP or ARAW */
+    uint64_t slots, slots_good, slots_damaged, slots_repeated, slots_black, slots_novideo;
+    uint64_t slots_patched;     /* damaged frames shown with rows from the frame before */
+    uint64_t slots_passed;      /* damaged frames shown as received (PASS) */
+    uint64_t frames_heavy;      /* frames with more than heavy_percent of their rows bad */
+    uint64_t frames_missing;    /* slots without a frame (not counting sync loss) */
+    uint64_t frames_extra;      /* a second frame for a slot: dropped */
+    uint64_t lines, lines_long, lines_short, lines_other_flags, lines_missing, lines_vdrop;
+    uint64_t rows_missing, rows_bad, rows_patched;
+    uint64_t sync_losses, resyncs, clk_restarts;
+    uint64_t raw_records, raw_lost, yc_slips, raw_badcode;   /* araw */
+    uint64_t dec_frames, dec_nolock;                         /* araw: the software decoder */
+    uint64_t audio_samples, audio_fill, audio_gaps, audio_jumps;
+    uint64_t packets, packets_lost, crc_errors, fpga_dropped_records;
+    double speed;               /* the source's speed against nominal (1.0), 0 = not known yet */
+} pin_analog_stats_t;
+
+PIN_API pin_status_t pin_get_analog_stats(pin_session_t *s, pin_analog_stats_t *out);
+/* One line for a status / log: "acap: 1500 frames, 3 concealed (120 rows patched), 2 repeated, 0
+ * black; 1 sync loss; 0 USB packets lost" (no stream yet: ""). */
+PIN_API void pin_format_analog_stats(const pin_analog_stats_t *st, char *out, size_t cap);
 
 /* ---- analog controls (live, also during capture) ----------------------- */
 
@@ -386,7 +447,10 @@ typedef enum {
     /* Which decoder makes the picture, and the software decoder's options. Appended here so the
      * numbers above (and settings saved by them) stay; pin_decoder_option_list() gives the
      * display order. */
-    PIN_CTL_DECODER,        /* choice: 0 hardware (the SAA7113, default), 1 software (decode/ycdecode) */
+    PIN_CTL_DECODER,        /* choice: 0 hardware (the SAA7113 on the acap image, default), 1 software
+                               (the araw image's raw samples, decode/ycdecode; PAL S-Video, else the
+                               hardware one is used). Not listed / disabled where araw is not offered
+                               (phones: pin_capture_image_available) */
     PIN_CTL_SW_AUTO_GAIN,   /* toggle: the software decoder steers the front-end gain (default on), else PIN_CTL_VIDEO_GAIN */
     PIN_CTL_SW_TBC,         /* toggle: line time base correction (default on) */
     PIN_CTL_SW_DELAY_LINE,  /* toggle: PAL delay line (default on) */
@@ -1419,6 +1483,67 @@ PIN_API int pin_monitor_read(pin_session_t *s, int16_t *out, int max_frames);
 /* Non-blocking. Frames currently buffered (before the latency bound above
  * would trim them on the next read) -- lets a GUI decide how much to pull. */
 PIN_API int pin_monitor_available(pin_session_t *s);
+
+/* ---- analog playout (to tape / a monitor) ---------------------------------- */
+
+/* Plays a clip out of the unit's analog outputs (S-Video and composite at once, with the audio
+ * out) on the aplay image: MovieBox Deluxe, 700-USB, 710-USB (models with analog outputs; the
+ * 500 / 510 have none). The playout takes the unit for itself: close a session on it first
+ * (pin_close), or pin_playout_start fails with PIN_ERR_BUSY. Everything runs on a thread of the
+ * playout's own; pin_playout_get_status says how it goes. Not on hardware yet (2026-12-19). */
+
+typedef struct pin_playout pin_playout_t;
+
+typedef enum {
+    PIN_PLAYOUT_TEST_CLIP = 0,  /* the A/V sync clip: black with a frame counter, a white frame and a
+                                   1 kHz beep every 2 s (from frame 10): for an A/V offset check through
+                                   a capture (docs/handoff/analog-engine.md section 2) */
+    PIN_PLAYOUT_FILE,           /* a file: 720 x 576 at 25 fps or 720 x 480 at 29.97 fps (what the analog
+                                   and DV captures write; other sizes are refused, no scaling yet) */
+} pin_playout_source_t;
+
+typedef struct {
+    uint32_t size;              /* sizeof(pin_playout_opts_t) */
+    pin_playout_source_t source;
+    char path[PIN_PATH_MAX];    /* PIN_PLAYOUT_FILE: UTF-8 */
+    int ntsc;                   /* the test clip: 1 = NTSC, 0 = PAL (a file: by its size) */
+    double seconds;             /* 0: the file to its end, the clip until stopped */
+} pin_playout_opts_t;
+
+typedef enum {
+    PIN_PLAYOUT_PREPARING = 0,  /* the unit, our firmware, the aplay image, the set-up */
+    PIN_PLAYOUT_PLAYING,
+    PIN_PLAYOUT_ENDED,          /* the clip ended (or seconds): the unit is let go */
+    PIN_PLAYOUT_FAILED,         /* see error / error_text: the unit is let go */
+} pin_playout_state_t;
+
+typedef struct {
+    uint32_t size;              /* sizeof(pin_playout_status_t) */
+    pin_playout_state_t state;
+    pin_status_t error;
+    char error_text[PIN_TEXT_MAX];
+    int ntsc;
+    double seconds;             /* played (frames made / frame rate) */
+    uint64_t frames;            /* frames made */
+    uint64_t frames_repeated;   /* the host could not keep up: the frame before again */
+    uint64_t frames_black;
+    uint64_t samples_silence;   /* audio the host had not ready: silence */
+    uint64_t fpga_lines_played, fpga_underruns, fpga_late; /* the image's own counters */
+    int64_t lead_lines;         /* lines the host is ahead of the image */
+} pin_playout_status_t;
+
+/* Whether the unit (device_id as pin_open's; NULL or "first": the first free unit that can play)
+ * can play out: 1 yes, 0 no with the reason in why (no analog outputs, in use, ...). */
+PIN_API int pin_playout_available(const char *device_id, char *why, size_t why_cap);
+/* Non-blocking: starts the playout's thread (state PREPARING, then PLAYING). PIN_ERR_ARG for bad
+ * options (a file the playout cannot play is refused here with PIN_ERR_CODEC and its reason in the
+ * status), PIN_ERR_NOT_FOUND / PIN_ERR_BUSY / PIN_ERR_UNSUPPORTED for the unit. */
+PIN_API pin_status_t pin_playout_start(const char *device_id, const pin_playout_opts_t *o, pin_playout_t **out);
+/* out->size must be set. */
+PIN_API pin_status_t pin_playout_get_status(pin_playout_t *p, pin_playout_status_t *out);
+/* Ends the playout (the outputs go dark), lets the unit go and frees p. Blocks up to ~2 s. Safe
+ * with NULL. */
+PIN_API void pin_playout_stop(pin_playout_t *p);
 
 /* ---- playback of captured files ----------------------------------------- */
 

@@ -147,6 +147,8 @@ if(EXISTS ${CMAKE_SOURCE_DIR}/src/engine/pin_session.c)
         src/engine/pin_diag.c
         src/engine/pin_swdec.c
         src/engine/pin_dvlink.c
+        src/engine/pin_asrc_anacap.c
+        src/engine/pin_aplayout.c
     )
     target_include_directories(pinnacle_engine PUBLIC ${CMAKE_SOURCE_DIR}/src/engine
         ${CMAKE_SOURCE_DIR}/decode/ycdecode/include)
@@ -188,6 +190,21 @@ if(EXISTS ${CMAKE_SOURCE_DIR}/src/engine/pin_session.c)
         target_link_libraries(test_pin_dvlink PRIVATE pinnacle_engine)
         add_test(NAME test_pin_dvlink COMMAND test_pin_dvlink)
         set_tests_properties(test_pin_dvlink PROPERTIES TIMEOUT 120)   # a corrupt ring loops in take_iso
+
+        # the analog source on acap / araw against a model of the unit (open sequence, run with a
+        # synthetic stream through the reader thread and the ring, controls, araw with a fake decoder)
+        add_executable(test_pin_asrc tests/engine/test_pin_asrc.c)
+        target_link_libraries(test_pin_asrc PRIVATE pinnacle_engine)
+        target_include_directories(test_pin_asrc PRIVATE ${CMAKE_SOURCE_DIR}/tests/engine)
+        add_test(NAME test_pin_asrc COMMAND test_pin_asrc)
+        set_tests_properties(test_pin_asrc PROPERTIES TIMEOUT 120)
+
+        # the analog playout API against a model of an aplay unit (set-up interlocks, OUT chunks, the
+        # test clip, a file, a file of another size refused)
+        add_executable(test_pin_playout tests/engine/test_pin_playout.c src/api/pin_api.c)
+        target_link_libraries(test_pin_playout PRIVATE pinnacle_engine)
+        add_test(NAME test_pin_playout COMMAND test_pin_playout)
+        set_tests_properties(test_pin_playout PROPERTIES TIMEOUT 120)
 
         add_executable(test_pin_deck tests/engine/test_pin_deck.c src/api/pin_api.c)
         target_link_libraries(test_pin_deck PRIVATE pinnacle_engine)

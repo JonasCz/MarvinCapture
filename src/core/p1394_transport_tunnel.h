@@ -139,6 +139,11 @@ typedef struct {
     int pci_setup;            /* 1: link_init enables the layer, programs BAR0 and Command, then parks GNT#
                                * and enables the target; 0: the caller did all that */
     uint32_t cfg_base;        /* added to configuration-cycle addresses (IDSEL; 0: strapped) */
+    uint32_t pci_id;          /* PCI config 00 (device << 16 | vendor) the chip answers once out of reset:
+                               * 581111c1 (Agere FW322/323: the 500/700's FW3226 read it in round 4; the
+                               * Deluxe's FW323-06 (guess) the same); 0 = no readiness wait */
+    unsigned pci_ready_ms;    /* p1394_tunnel_guid_check: how long config 00 may read 0 / ffffffff or
+                               * master-abort after PRST# was released before the chip counts as absent */
     uint32_t bar0;            /* PCI address given to BAR0 (the OHCI registers, 4 KB) */
     uint32_t tgt_base;        /* the image's target window (TGT_BASE, 256 KB aligned); region n at + n << 16 */
     /* region 1 (RAM, byte offsets; the RAM is ram_size bytes, filled with entry op 4) */
@@ -232,7 +237,7 @@ typedef struct {
     int draining;
     unsigned long stale_events;
 
-    /* the GUID the FW3226 publishes (IEEE order: hi = node_vendor_ID << 8 | chip_id_hi), read back
+    /* the GUID the FW3226 publishes (the vendor driver's order, p1394_tunnel_guid), read back
      * from PCI config 70/74. guid_locked: 70/74 already held another value (written since the
      * FW3226's power-up, e.g. by the vendor driver): only a power cycle (fw-power cycle) frees them;
      * the link runs with the held GUID (our ROM is built with it, so its CRC stays right). */
@@ -301,12 +306,15 @@ int p1394_tunnel_keepalive(pinnacle_1394_t *l);
 void p1394_tunnel_guid(const pinnacle_device_t *dev, uint32_t *hi, uint32_t *lo);
 
 /* The GUID check of the open (owner 2026-12-19; pinnacle_bringup_load after a FireWire image is loaded
- * and PRST# released): without a link (no pinnacle_1394_t), the PCI layer switched on (control:
- * clear fault, enable), want_hi / want_lo (p1394_tunnel_guid) written into PCI config
- * 70 / 74 and read back, the layer switched off again (control 0). 70/74 are write-once until the
- * FW3226 / FW323 loses power, so a value written since its power-up by someone else (the vendor driver
- * writes another value) stays. 0 = ours is held, 1 = another value is held (*held_*, may be NULL),
- * -1 = a cycle failed. cfg NULL = defaults (cfg_base, gnt_retries). */
+ * and PRST# released, in the mode's streaming alt): without a link (no pinnacle_1394_t), the PCI layer
+ * switched on (control: clear fault, enable), then a bounded readiness wait: PCI config 00 is read
+ * until it answers cfg.pci_id, for at most cfg.pci_ready_ms (a master abort, 0 or ffffffff mean the
+ * chip is not out of reset yet: PCI 2.2 allows 2^25 clocks after RST#; any other value is the wrong
+ * chip: -1 at once). Then want_hi / want_lo (p1394_tunnel_guid) written into PCI config 70 / 74 and
+ * read back, the layer switched off again (control 0). 70/74 are write-once until the FW3226 / FW323
+ * loses power, so a value written since its power-up by someone else stays. 0 = ours is held, 1 =
+ * another value is held (*held_*, may be NULL), -1 = a cycle failed or the chip never answered.
+ * cfg NULL = defaults (cfg_base, gnt_retries, pci_id, pci_ready_ms). */
 int p1394_tunnel_guid_check(const p1394_tunnel_io_t *io, const p1394_tunnel_config_t *cfg, uint32_t want_hi,
                             uint32_t want_lo, uint32_t *held_hi, uint32_t *held_lo);
 

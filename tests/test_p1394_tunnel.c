@@ -522,7 +522,34 @@ static void test_guid_check(void)
     CHECK(p1394_tunnel_guid_check(&io, NULL, gh, gl, NULL, NULL) == -1, "no grant: error");
     M.gnt_timeouts = 0;
     CHECK(p1394_tunnel_guid_check(NULL, NULL, gh, gl, NULL, NULL) == -1, "no io: error");
-    printf("ok: open GUID check (write, read back, mismatch, layer off)\n");
+
+    /* review S1: the readiness wait (config 00) before 70/74. A chip still in reset after PRST#
+     * (nobody claims the cycle: master abort) is waited for, not taken for a foreign value */
+    setup(&l, NULL);
+    M.cfg_not_ready = 10;
+    unsigned long ma0 = M.master_aborts;
+    CHECK(p1394_tunnel_guid_check(&io, NULL, gh, gl, &hh, &hl) == 0 && hh == gh && hl == gl,
+          "slow to answer (10 master aborts): waited, then ours");
+    CHECK(M.master_aborts - ma0 == 10 && M.cfg_guid_set[0] && M.cfg_guid[0] == gh, "70/74 written only once ready");
+    /* config 00 reading 0 (half out of reset) is "not yet", not another chip */
+    setup(&l, NULL);
+    M.cfg00_zero = 5;
+    CHECK(p1394_tunnel_guid_check(&io, NULL, gh, gl, &hh, &hl) == 0 && hh == gh, "00 reads 0 five times: waited");
+    /* never ready: bounded (cfg.pci_ready_ms), an error, nothing written, the layer off */
+    setup(&l, NULL);
+    p1394_tunnel_config_t c;
+    p1394_tunnel_config_default(&c);
+    c.pci_ready_ms = 30;
+    M.cfg_not_ready = 1000000;
+    hh = hl = 1;
+    CHECK(p1394_tunnel_guid_check(&io, &c, gh, gl, &hh, &hl) == -1 && hh == 0 && hl == 0, "never answers: -1");
+    CHECK(!M.cfg_guid_set[0] && !M.cfg_guid_set[1], "nothing written into 70/74");
+    CHECK(!(M.ctl & PIN_PCI_CTL_ENABLE), "the layer is off again");
+    /* another chip at config 00: an error at once, nothing written */
+    setup(&l, NULL);
+    M.cfg00 = 0x8020104cu;
+    CHECK(p1394_tunnel_guid_check(&io, NULL, gh, gl, &hh, &hl) == -1 && !M.cfg_guid_set[0], "another device id: -1");
+    printf("ok: open GUID check (readiness wait, write, read back, mismatch, layer off)\n");
 }
 
 /* Write responses on the AT response context carry an expiry timeStamp (CycleTimer + 1 s); the model

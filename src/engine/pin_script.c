@@ -404,7 +404,7 @@ const char *pin_script_help_text(void)
         "                           the detail size, in MHz, that --sharpness works on (default 4.1); lower suits VHS. Composite only\n"
         "  The color spellings (--colour-gain as --color-gain, ...) and --peaking-center work too.\n"
         "  --decoder hardware|software\n"
-        "                           hardware (default): the decoder chip makes the picture, as with the manufacturer's driver. software: the raw samples are decoded by this program, with line and frame time base correction (700-USB class devices, PAL S-Video for now; needs the marvindecode library next to the core). Put it before -i to skip a bring-up with the other decoder\n"
+        "                           hardware (default): the decoder chip makes the picture, as with the manufacturer's driver. software: the raw capture image (araw) sends the raw samples and this program decodes them, with line and frame time base correction (PAL S-Video for now; needs the marvindecode library next to the core; not on phones). Where the software decoder cannot run (composite, NTSC, no library) the hardware decoder is used and the log says why. Put it before -i to skip a bring-up with the other decoder\n"
         "  Software decoder options (with --decoder software):\n"
         "  --auto-gain on|off       the decoder sets the input gain from what it measures (default on); off uses --video-gain N\n"
         "  --tbc on|off             line time base correction (default on)\n"

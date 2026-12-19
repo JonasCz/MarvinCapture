@@ -17,14 +17,13 @@
  */
 
 /*
- * The session engine's analog source: the interface our analog capture modules plug into
- * (docs/handoff/app-integration.md "Analog: the hook"). The vendor Capture image's path that used to
- * feed the session was removed (2026-12-19); the replacement, built on our acap / araw images
- * (frames from BT.656 or raw samples + per-line audio, frame slots from the audio count: 1920
- * samples per PAL frame, 8008 per 5 NTSC frames), implements these ops. Until one is registered
- * (pin_session_set_analog_source) the app has no analog input: pin_set_input() refuses
- * PIN_INPUT_SVIDEO / PIN_INPUT_COMPOSITE with PIN_ERR_UNSUPPORTED and pin_input_available() says
- * why.
+ * The session engine's analog source: the interface the analog capture modules plug into
+ * (docs/handoff/app-integration.md section 5). The implementation is pin_asrc_anacap.c (our acap /
+ * araw images through pin_anacap: frames from BT.656 or from raw samples decoded by the software
+ * Y/C decoder, frame slots from the audio count: 1920 samples per PAL frame, 8008 per 5 NTSC
+ * frames), registered by pin_api.c at library init (pin_session_set_analog_source). Without one
+ * pin_set_input() refuses PIN_INPUT_SVIDEO / PIN_INPUT_COMPOSITE with PIN_ERR_UNSUPPORTED and
+ * pin_input_available() says why.
  *
  * The session keeps everything above the source unchanged: the frame / audio callbacks below are
  * what its capture path (preview, meters, file writers, frame counters, the signal-gap logic) takes.
@@ -35,6 +34,7 @@
 
 #include "../core/pinnacle_analog.h"
 #include "../core/pinnacle_bringup.h"
+#include "pin_anacap.h"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -56,6 +56,10 @@ typedef struct {
     int same_as_previous;    /* a stand-in whose pixels are those of the frame before (a reference will do) */
     int duplicate;           /* arrived whole but bit for bit the frame before: lost upstream */
     size_t received;         /* bytes that arrived: 0 never arrived, below width*height*2 short */
+    int damaged;             /* a fresh frame with rows that came damaged or not at all, shown
+                              * concealed (patched from the frame before) or as received (the
+                              * concealment policy, pin_anacap_policy_t): a frame with errors */
+    unsigned rows_patched;   /* of those, rows shown from the frame before */
 } pin_asrc_frame_t;
 
 /* The audio of one stretch, in output order (16-bit LE stereo, 48 kHz). */
@@ -83,14 +87,34 @@ typedef struct {
     uint64_t audio_blocks, audio_missing, audio_short;
 } pin_asrc_stats_t;
 
+/* What the session hands the source at open. */
+typedef struct {
+    /* our firmware on the unit with the mode's image loaded (bu->mode: PINNACLE_MODE_ACAP or
+     * _ARAW; the session loads it with pinnacle_bringup_load, which applies the platform rule:
+     * araw never on phones). NULL: no device, a replay (replay_path). */
+    pinnacle_bringup_t *bu;
+    const char *replay_path;      /* replay: an analog USB dump (MarvinFpgaTool fw-acap-capture --raw) */
+    int raw;                      /* araw (raw samples + the software decoder), else acap (BT.656) */
+    const pinnacle_analog_config_t *cfg;  /* input, standard, picture */
+    unsigned usb_transfers;       /* reads queued per endpoint and their size (the session's
+                                   * session_usbq: pinnacle_mode_usbq + the [USB] settings) */
+    unsigned usb_transfer_bytes;
+    pin_anacap_policy_t policy;   /* concealment (pin_anacap_policy_default + the session's) */
+    unsigned rawdec_threads;      /* araw decompressor workers (0 = auto) */
+    /* araw: the software decoder library (pin_swdec.h) and its configuration (mcd_config_t);
+     * required for araw (open refuses araw without it) */
+    const struct pin_swdec *swdec;
+    const void *swdec_cfg;
+    int swdec_auto_gain;          /* araw: the decoder steers the front-end gain (its gain_step) */
+} pin_asrc_open_t;
+
 typedef struct pin_asrc_ops {
     const char *name;
-    /* Brings the unit into analog capture: the mode's image (bu: our firmware runs; load with
-     * pinnacle_bringup_load(bu, PINNACLE_MODE_ACAP or _ARAW, ...); which one: araw only where
-     * pinnacle_mode_available(model, PINNACLE_MODE_ARAW) says so (the platform rule: phones are acap
-     * only, the load refuses araw there too; pin_capture_image_available()), the decoder and codec set up
-     * for cfg. *ctx gets the source's state. PINNACLE_OK or an error with the reason in bu->msg. */
-    pinnacle_status_t (*open)(void **ctx, pinnacle_bringup_t *bu, const pinnacle_analog_config_t *cfg);
+    /* Brings the unit into analog capture with the image already loaded (o->bu, see above): the
+     * streaming set-up, the image's identity checked, the decoder (SAA7113), codec and image
+     * registers set up for o->cfg. *ctx gets the source's state. PINNACLE_OK or an error with the
+     * reason in why. */
+    pinnacle_status_t (*open)(void **ctx, const pin_asrc_open_t *o, char *why, size_t why_cap);
     pinnacle_status_t (*set_input)(void *ctx, pinnacle_input_t input);
     pinnacle_status_t (*set_standard)(void *ctx, pinnacle_std_t std);
     pinnacle_status_t (*set_picture)(void *ctx, const pinnacle_picture_t *p);
@@ -102,6 +126,11 @@ typedef struct pin_asrc_ops {
     /* Starts the streams and delivers until *stop, a callback's non-zero, or an error (the device
      * gone: not PINNACLE_OK). Streams off again on return. */
     pinnacle_status_t (*run)(void *ctx, const pin_asrc_sink_t *sink, pin_asrc_stats_t *stats, volatile int *stop);
+    /* The concealment policy for the next run (may be NULL). */
+    void (*set_policy)(void *ctx, const pin_anacap_policy_t *p);
+    /* The capture assembly's counters (the run in progress, else the last one) and whether the
+     * source runs araw; any thread. 0, or -1 before the first run (may be NULL). */
+    int (*counters)(void *ctx, pin_anacap_stats_t *out, int *raw);
     void (*close)(void *ctx);
 } pin_asrc_ops_t;
 

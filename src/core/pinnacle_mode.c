@@ -32,12 +32,12 @@
  * acap only, araw (raw samples + the software Y/C decoder) is not offered (owner 2026-12-19: Android
  * has no UI to switch, and the decoder's speed on a phone is not measured). */
 static const pinnacle_mode_row_t rows[] = {
-    /* mode                name     image    analog_out reserved fw1394 phone */
-    { PINNACLE_MODE_DV,    "dv",    "dv",    0,         0,       1,     1 },
-    { PINNACLE_MODE_DVOUT, "dvout", "dvout", 0,         1,       1,     1 },   /* phase 3 (separate image) */
-    { PINNACLE_MODE_ACAP,  "acap",  "acap",  0,         0,       0,     1 },
-    { PINNACLE_MODE_ARAW,  "araw",  "araw",  0,         0,       0,     0 },
-    { PINNACLE_MODE_APLAY, "aplay", "aplay", 1,         0,       0,     1 },
+    /* mode                name     image    analog_out reserved fw1394 phone alt */
+    { PINNACLE_MODE_DV,    "dv",    "dv",    0,         0,       1,     1,    3 },
+    { PINNACLE_MODE_DVOUT, "dvout", "dvout", 0,         1,       1,     1,    2 },   /* phase 3 (separate image) */
+    { PINNACLE_MODE_ACAP,  "acap",  "acap",  0,         0,       0,     1,    3 },
+    { PINNACLE_MODE_ARAW,  "araw",  "araw",  0,         0,       0,     0,    3 },
+    { PINNACLE_MODE_APLAY, "aplay", "aplay", 1,         0,       0,     1,    2 },
 };
 
 pinnacle_platform_t pinnacle_platform_build(void)
@@ -73,16 +73,14 @@ const char *pinnacle_mode_name(pinnacle_mode_t mode)
  * FCP write responses are due within ~100 ms). 512 B (one read per packet) stays the fallback setting
  * ([USB] dv_transfer_bytes = 512; the round-13 A/B compares 512 / 4 KiB / 16 KiB).
  * The FX2 sends that zero-length packet only with EPxFIFOCFG.ZEROLENIN = 1 in alt 3; our firmware up to
- * 0.5 writes 0x48 (bit 2 clear), so PKTEND is ignored there. PINNACLE_DV_ZLP_FW says whether the embedded
- * firmware sets it (0x4C): it is flipped to 1 together with that firmware rebuild (fx2-own-firmware.md
- * section 19, pending: docs/datasheets was missing on 2026-12-19); until then the DV default stays 512 B.
+ * 0.5 writes 0x48 (bit 2 clear), so PKTEND is ignored there, and a read larger than 512 B then LOSES
+ * data at idle (pin_fpkt gives up the unfinished packets after 1 s), not only latency (review S2). So
+ * the 4 KiB here is only what the table asks for: pinnacle_mode_usbq_fw clamps DV reads to 512 B
+ * (same queued time) unless the running firmware advertises FX2FW_FEAT_ZEROLENIN in its PROBE reply
+ * (fx2-own-firmware.md section 19 PENDING 2; a runtime check, no compile-time switch).
  * acap 8 KiB (docs/analog.md:
  * no losses at 8 / 4 KiB on the Intel xHCI host that lost data at 64 KiB). OUT: the images' chunk (32 x
  * 512 = 16 KiB, register 23 / IT 61 default), alternated between EP 0x02 and EP 0x06. */
-#ifndef PINNACLE_DV_ZLP_FW
-#define PINNACLE_DV_ZLP_FW 0   /* 1 once the embedded FX2 firmware sets ZEROLENIN on EP2/EP6 in alt 3 */
-#endif
-
 typedef struct {
     pinnacle_mode_t mode;
     unsigned transfer_bytes, queued_ms, rate_kBps;
@@ -90,7 +88,7 @@ typedef struct {
 } usbq_row_t;
 
 static const usbq_row_t usbq_rows[] = {
-    { PINNACLE_MODE_DV,    PINNACLE_DV_ZLP_FW ? 4096 : 512, 500, 3700, 0 },
+    { PINNACLE_MODE_DV,    4096,  500, 3700,  0 },   /* 512 B without ZEROLENIN: pinnacle_mode_usbq_fw */
     { PINNACLE_MODE_DVOUT, 16384, 250, 3700,  1 },
     { PINNACLE_MODE_ACAP,  8192,  250, 21600, 0 },
     { PINNACLE_MODE_ARAW,  8192,  400, 11000, 0 },
@@ -139,6 +137,19 @@ int pinnacle_mode_usbq(pinnacle_mode_t mode, pinnacle_platform_t platform, unsig
     out->transfers = (unsigned)n;
     out->queued_ms = (unsigned)(n * bytes * out->endpoints / r->rate_kBps);
     return 0;
+}
+
+int pinnacle_mode_usbq_fw(pinnacle_mode_t mode, int fw_zerolenin, unsigned *transfer_bytes, unsigned *transfers)
+{
+    if (mode != PINNACLE_MODE_DV || fw_zerolenin || !transfer_bytes || *transfer_bytes <= 512)
+        return 0;
+    if (transfers) {
+        /* the same bytes queued per endpoint (same queued time), within the per-endpoint cap */
+        uint64_t n = ((uint64_t)*transfers * *transfer_bytes + 511u) / 512u;
+        *transfers = (unsigned)(n > 8192 ? 8192 : n < 4 ? 4 : n);
+    }
+    *transfer_bytes = 512;
+    return 1;
 }
 
 static void say(char *why, size_t cap, const char *fmt, const char *a, const char *b)

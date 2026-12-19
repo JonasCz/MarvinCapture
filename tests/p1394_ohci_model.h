@@ -84,6 +84,10 @@ typedef struct {
     unsigned long at_timeouts;      /* AT responses dropped: timeStamp already passed (evt_timeout) */
     uint32_t cfg_guid[2];           /* PCI config 70 / 74 (mirrored at 80 / 84): GUIDHi / GUIDLo read them */
     int cfg_guid_set[2];            /* written since power-up: write-once (set it to model an earlier writer) */
+    unsigned cfg_not_ready;         /* the next n configuration cycles: nobody claims them (master abort,
+                                     * data ffffffff): the chip is still in reset after PRST# */
+    unsigned cfg00_zero;            /* the next n reads of config 00 answer 0 (guess: a chip half out of reset) */
+    uint32_t cfg00;                 /* config 00 (init 581111c1; another value = another chip) */
     struct { uint32_t addr, data; } stale[4];   /* DMA writes pending from an earlier session: they */
     unsigned nstale;                            /* complete when GNT# is parked again */
     unsigned keepalive_limit_ms;    /* > 0: the layer switches off after this long without an I2C access */

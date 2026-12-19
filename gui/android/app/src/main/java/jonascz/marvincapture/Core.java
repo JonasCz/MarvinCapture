@@ -172,7 +172,8 @@ final class Core {
     static native void close(long s);
     static native int setInput(long s, int input);
     /** null when this build can bring up the input (pin_input_available), else the reason for the user
-     *  (the analog inputs until the core has an analog source; pin_set_input then says ERR_UNSUPPORTED). */
+     *  (the analog inputs need the core's analog source; without it pin_set_input says ERR_UNSUPPORTED).
+     *  Analog capture on phones is acap only: the core never brings araw up there (no decoder choice). */
     static native String inputUnavailable(int input);
     static native int setStandard(long s, int std);
     static native int[] getControl(long s, int control);

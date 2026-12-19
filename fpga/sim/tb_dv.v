@@ -6,7 +6,7 @@
 // commit is logged to dv_producer.txt, every packet the host takes to dv_packets.txt;
 // check_stream.py compares them (CRC, sequence, offsets, record contents) and run_dv.sh also looks
 // for the write-through events in the packets.
-// Covered: identity; FX2 pads (SLRD/SLOE/PKTEND 0, FD only while streams run); nothing on PCI
+// Covered: identity; FX2 pads (SLRD/SLOE 0, PKTEND only as the ZLP rule below, FD only while streams run); nothing on PCI
 // while the layer is off; refusal; config cycles through both tunnel paths; IntMask clear (the
 // INTA# policy); target RAM via ops 4/5; GNT# parked only with control b1; DMA reads of the three
 // regions (RAM, the synthesized IR descriptors, write-through = 0, region 3 = the IR sink: reads 0);
@@ -29,7 +29,9 @@
 // FLUSH + 2 ZLP periods (a zero-length packet per endpoint with a data packet since its last one);
 // register 55 b3 switches it off (the transfer then stays open) and on again; fx2_model checks every
 // PKTEND (never with SLWR, no partial packet, not into a full FIFO, FIFOADR setup/hold, at least
-// ZLP_GAP cycles after the last SLWR, i.e. never mid-stream). ZLP = 0: PKTEND constant 0.
+// ZLP_GAP cycles after the last SLWR, i.e. never inside a packet or while a stream flows at rate; a
+// trickle stream can get a ZLP between its padded packets, dv-image.md section 15). ZLP = 0 (variant
+// nozlp): PKTEND constant 0.
 `timescale 1ns/1ps
 module tb_dv;
     parameter integer DEVSEL_CLK = 2;            // the model's decode speed and wait states

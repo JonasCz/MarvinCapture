@@ -69,7 +69,7 @@ Settings:
                            the detail size, in MHz, that --sharpness works on (default 4.1); lower suits VHS. Composite only
   The color spellings (--colour-gain as --color-gain, ...) and --peaking-center work too.
   --decoder hardware|software
-                           hardware (default): the decoder chip makes the picture, as with the manufacturer's driver. software: the raw samples are decoded by this program, with line and frame time base correction (700-USB class devices, PAL S-Video for now; needs the marvindecode library next to the core). Put it before -i to skip a bring-up with the other decoder
+                           hardware (default): the decoder chip makes the picture, as with the manufacturer's driver. software: the raw capture image (araw) sends the raw samples and this program decodes them, with line and frame time base correction (PAL S-Video for now; needs the marvindecode library next to the core; not on phones). Where the software decoder cannot run (composite, NTSC, no library) the hardware decoder is used and the log says why. Put it before -i to skip a bring-up with the other decoder
   Software decoder options (with --decoder software):
   --auto-gain on|off       the decoder sets the input gain from what it measures (default on); off uses --video-gain N
   --tbc on|off             line time base correction (default on)
@@ -141,12 +141,23 @@ Examples:
 -h, --help, or no arguments at all: this text, followed by the device list. --list-devices: the device list alone. --version: the version.
 ```
 
+## Analog capture
+
+`-i svideo` and `-i composite` capture through our own analog images: `acap` (the decoder chip's
+picture, BT.656) by default, `araw` (raw samples, decoded by this program) with `--decoder
+software` (PAL S-Video; not on phones). Nothing in this version has run on a unit yet (round 13).
+What a frame shows when parts of it are lost (lost USB packets, damaged lines) follows the
+settings file's `[Analog]` keys: `conceal_heavy_percent` (50: more than this share of rows bad
+counts as heavy), `conceal_light` (patch: the bad rows from the frame before), `conceal_heavy`
+(repeat: the frame before whole), `conceal_missing` (repeat), `conceal_novideo` (black); each one
+of `patch`, `repeat`, `black`, `pass`. A replay of an analog USB dump (`MarvinFpgaTool
+fw-acap-capture --raw FILE`) runs through the same path: `-d FILE -i composite`.
+
 ## Not in this version
 
-Analog capture (`-i svideo`, `-i composite`) is refused with "not available in this version":
-it comes back with our own analog FPGA images. DV/HDV and analog playout (the former
-`MarvinPlayoutDV` and `MarvinPlayoutAnalog`) are not in this version either; see
-[playout.md](playout.md) and [playout-analog.md](playout-analog.md).
+DV/HDV and analog playout from the CLI (the former `MarvinPlayoutDV` and `MarvinPlayoutAnalog`) are
+not in this version; the core has an analog playout API (`pin_playout_*`, the aplay image) that no
+program uses yet; see [playout.md](playout.md) and [playout-analog.md](playout-analog.md).
 
 ## FPGA images
 
