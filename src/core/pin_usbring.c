@@ -87,17 +87,37 @@ static void copy_out(const pin_usbring_t *r, size_t pos, uint8_t *dst, size_t n)
     }
 }
 
+static uint64_t now_us(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000u + (uint64_t)ts.tv_nsec / 1000u;
+}
+
+/* the put's timing into the stats; mu held */
+static void put_timing(pin_usbring_t *r, uint64_t t0, uint64_t t_locked)
+{
+    unsigned w = (unsigned)(t_locked - t0), all = (unsigned)(now_us() - t0);
+    if (w > r->st.max_put_wait_us)
+        r->st.max_put_wait_us = w;
+    if (all > r->st.max_put_us)
+        r->st.max_put_us = all;
+}
+
 int pin_usbring_put(pin_usbring_t *r, unsigned ep, const uint8_t *data, size_t len, uint64_t t_ms)
 {
     if (!len)
         return 0;
     size_t need = len + PIN_USBRING_HEADER;
+    uint64_t t0 = now_us();
     pthread_mutex_lock(&r->mu);
+    uint64_t t_locked = now_us();
     while (r->block && !r->closing && r->cap - r->used < need && r->used)
         pthread_cond_wait(&r->cv, &r->mu);
     if (need > r->cap - r->used || len > 0xffffffffu) {
         r->st.overflows++;
         r->st.overflow_bytes += len;
+        put_timing(r, t0, t_locked);
         pthread_mutex_unlock(&r->mu);
         return -1;
     }
@@ -118,6 +138,7 @@ int pin_usbring_put(pin_usbring_t *r, unsigned ep, const uint8_t *data, size_t l
     r->st.puts++;
     r->st.put_bytes += len;
     pthread_cond_broadcast(&r->cv);
+    put_timing(r, t0, t_locked);
     pthread_mutex_unlock(&r->mu);
     return 0;
 }

@@ -152,6 +152,7 @@ typedef struct {
     unsigned win_gap_ms[2], win_cb_us[2], win_events_gap_ms;
     /* the worker's ring (ring_bytes > 0) */
     size_t ring_bytes, ring_max_used;
+    unsigned ring_max_put_us, ring_max_put_wait_us;   /* pin_usbring_stats_t's */
     uint64_t ring_dropped_transfers, ring_dropped_bytes;   /* thrown away: the ring was full */
     unsigned cancel_failed;    /* libusb_cancel_transfer errors at the exit */
     unsigned stuck_transfers;  /* cancelled transfers that never completed (left behind: the loop
