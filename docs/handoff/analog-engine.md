@@ -90,9 +90,12 @@ start after RESYNC. Irregular fields (trick play) move frames against the grid: 
 counted, frames never go backwards (tested with +200 / +300-line fields).
 
 **CLK records (HDL rev 4, `_pll` images):** counted as `clk_restarts` (= lock drops seen in the stream).
-**pin_acap (HDL rev 3 format) rejects line flags b7 as malformed** (test_pin_acap asserts it): pin_anacap
-counts the CLK and hands pin_acap a copy with b7 cleared (line numbers / record counter already carry what
-the restart means). See open item 1.
+pin_acap parses CLK records itself since package B's merge (its own count: `clk_records`); pin_anacap
+only counts them (no workaround any more). In BT.656 a CLK record closes the frame being built (a new time
+base): that cut frame goes through the concealment policy like any damaged frame (typically over 50 %
+missing: the previous frame whole); the field after the CLK, whose first field is unknown, becomes a frame
+one field earlier, i.e. a second frame for the same slot, dropped as `frames_extra` (not counted twice as
+heavy). araw: the CLK only counts (and lets the coder control follow a Y / C phase change).
 
 **Coder control (araw, register 2a):** `pin_anacap_coder_poll(t, &reg)` / `_coder_written()`: the policy
 of `fw-acap-capture` moved into the engine: off until the phase is known, then
@@ -261,8 +264,8 @@ fails the same without this package's changes) and, on a heavily loaded machine,
 test_pin_anacap covers: PAL and NTSC clean (slot k = frame k, every row in place: field order; each slot
 exactly 1920 / 1601-1602 samples equal to what was sent); the policy: 3 bad rows (2 LONG, 1 SHORT) and 20
 PROT rows patched from the previous frame (row mask PATCHED / GOOD checked), 400 VDROP lines (65 % of the
-rows missing) -> the previous frame whole, the CLK record (counted, not malformed; the rest of its field
-missing, 36 % -> patched), PASS (bad row as sent and marked, missing row black and marked), REPEAT for any
+rows missing) -> the previous frame whole, the CLK record (counted, not malformed; the frame it cuts
+-> the previous frame whole, the half frame after it dropped as a second frame for the slot), PASS (bad row as sent and marked, missing row black and marked), REPEAT for any
 damage, the hook (called per damaged frame; its BLACK applied); 7 lost packets + 2 FPGA-dropped records +
 4 VDROP lines through the packet layer; VCR stop of 3.5 frames (cut frames -> previous frame, no-video slots
 black, audio continuous) + a one-line dropout; +200 / +300-line fields; a 2 % fast source; araw with a fake
@@ -287,10 +290,7 @@ decoder unlocked (NOVIDEO), hold limit; the coder policy; the swdec adapter.
 
 ## 8. Open items / decisions
 
-1. **pin_acap rejects CLK records (line flags b7) as malformed** (HDL rev 4 sends them in the `_pll`
-   images). Effect today: `fw-acap-capture` on acap_pll / araw_pll counts every LLC-side restart as a
-   malformed record (RESULT CHECK) and its CLK-gated lane rewrite never fires. pin_anacap works around it
-   (counts, clears b7 for pin_acap). Fix belongs in pin_acap.c (package B has it open).
+1. Done (package B): pin_acap accepts CLK records (line flags b7); pin_anacap's workaround is removed.
 2. **NTSC geometry:** pin_acap's NTSC rows (guess: active from frame lines 20 / 283) differ from aplay's
    window (23-262 / 285-524, the DV lines) by 3 / 2 lines. Settle with the SAA7113 on hardware, then make
    both agree.

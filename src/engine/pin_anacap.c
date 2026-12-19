@@ -67,7 +67,6 @@ struct pin_anacap {
     pin_rawdec_t *rd;          /* araw: the decompressor in front of pin_acap */
     uint64_t now_ms, batch_ms; /* poll clock; when the part batch got its first record */
     int batch_open;
-    uint8_t *recbuf;           /* a record with its CLK bit cleared for pin_acap */
 
     /* araw */
     int raw_started;
@@ -781,10 +780,9 @@ pin_anacap_t *pin_anacap_new(const pin_anacap_config_t *cfg)
     c->out = malloc(c->fsize);
     c->prev = malloc(c->fsize);
     c->black = malloc(c->fsize);
-    c->recbuf = malloc(PIN_FPKT_MAX_RECORD + 1);
     c->rows_in = calloc(c->h ? c->h : 1, 1);
     c->rows_out = calloc(c->h ? c->h : 1, 1);
-    if (!c->out || !c->prev || !c->black || !c->recbuf || !c->rows_in || !c->rows_out)
+    if (!c->out || !c->prev || !c->black || !c->rows_in || !c->rows_out)
         goto fail;
     fill_black(c->black, c->fsize);
     fill_black(c->prev, c->fsize);
@@ -832,7 +830,6 @@ void pin_anacap_free(pin_anacap_t *c)
     free(c->out);
     free(c->prev);
     free(c->black);
-    free(c->recbuf);
     free(c->ab);
     free(c->fillbuf);
     free(c->hold);

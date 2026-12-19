@@ -280,14 +280,19 @@ static void test_acap_flags(void)
     CHECKEQ(r.frame_no[9], 8, "... frame 8 whole");
     CHECKEQ(r.how[9], PIN_ANACAP_C_REPEAT, "repeat");
     CHECK(r.missing[9] > 288, "rows missing reported for the replaced frame");
-    CHECKEQ(st->frames_heavy, 1, "one heavy frame");
+    /* heavy: frame 9 (VDROP) and frame 11 (cut by the CLK record, below) */
+    CHECKEQ(st->frames_heavy, 2, "two heavy frames");
     CHECKEQ(st->clk_restarts, 1, "CLK counted");
     CHECKEQ(pin_anacap_acap_stats(c)->malformed, 0, "CLK record not malformed");
-    /* the CLK record restarts the numbering: the rest of that field is missing (under 50 %):
-     * patched from frame 10; frame 12 is good again */
-    CHECKEQ(r.flags[11], PIN_ANACAP_V_DAMAGED, "slot of the CLK frame patched");
-    CHECKEQ(r.frame_no[11], 11, "... frame 11");
-    CHECK(r.concealed[11] > 150, "the rest of the field patched");
+    /* A CLK record is a new time base: pin_acap closes the frame being built there (line 100 of
+     * frame 11's first field: ~78 of 576 rows), so it reaches the policy like any damaged frame:
+     * over 50 % missing -> frame 10 whole. The second field after the CLK (its first field unknown)
+     * becomes a frame one field earlier, i.e. a second frame for slot 11: dropped (frames_extra),
+     * not counted again as heavy. Frame 12 is good again. */
+    CHECKEQ(r.flags[11], PIN_ANACAP_V_REPEATED | PIN_ANACAP_V_DAMAGED, "slot of the CLK frame: cut frame replaced");
+    CHECKEQ(r.frame_no[11], 10, "... by frame 10");
+    CHECKEQ(r.how[11], PIN_ANACAP_C_REPEAT, "repeat");
+    CHECK(st->frames_extra >= 1, "the half frame after the CLK: a second frame for slot 11, dropped");
     CHECKEQ(r.flags[12], 0, "frame 12 good again");
     CHECKEQ(r.frame_no[12], 12, "frame 12");
     pin_anacap_free(c);
