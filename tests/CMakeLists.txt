@@ -87,6 +87,11 @@ set_tests_properties(pinnacle_fx2ram PROPERTIES SKIP_RETURN_CODE 77)   # no docs
 add_executable(test_p1394_tunnel test_p1394_tunnel.c p1394_ohci_model.c)
 target_link_libraries(test_p1394_tunnel PRIVATE pinnacle_core)
 add_test(NAME pinnacle_1394_tunnel COMMAND test_p1394_tunnel)
+# phase 3 (docs/handoff/phase3-dv-playout.md): the dvout image's identity, the I2C event drain and
+# the IT context control
+add_executable(test_p1394_tunnel_it test_p1394_tunnel_it.c p1394_ohci_model.c)
+target_link_libraries(test_p1394_tunnel_it PRIVATE pinnacle_core)
+add_test(NAME pinnacle_1394_tunnel_it COMMAND test_p1394_tunnel_it)
 
 # pinnacle_fx2fw: the host side of our own FX2 firmware (docs/handoff/fx2-own-firmware.md): EP1
 # client against a fake device that answers as the firmware does, its refuse decisions taken by the

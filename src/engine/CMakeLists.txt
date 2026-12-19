@@ -201,3 +201,10 @@ if(PIN_BUILD_TESTS)
     # pin_anacap_swdec.h (header only) is compiled against marvindecode.h with a fake decoder
     target_include_directories(test_pin_anacap PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../../decode/ycdecode/include)
 endif()
+
+# dvout (DV/HDV playout image) host side: OUT record writer, CIP helpers, status decoder, drain parser,
+# C model of the FPGA IT engine (docs/handoff/phase3-dv-playout.md)
+target_sources(pinnacle_engine_pure PRIVATE pin_itrec.c)
+if(PIN_BUILD_TESTS)
+    pinnacle_engine_test(test_pin_itrec)
+endif()

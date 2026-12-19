@@ -107,6 +107,10 @@ void p1394_tunnel_config_default(p1394_tunnel_config_t *c)
     c->ir_fwd_writebacks = 0;
     c->ir_stop_tries = 20;
     c->ir_raw = 0;
+    c->ident[0] = 'D';
+    c->ident[1] = 'V';
+    c->it_context = 0;
+    c->it_desc_off = 0x1000;         /* phase3-dv-playout.md 4: 16 blocks at region-0 offset 0x1000 + 64 k */
 }
 
 void p1394_tunnel_guid_ieee(const pinnacle_device_t *dev, uint32_t *hi, uint32_t *lo)
@@ -668,12 +672,14 @@ static int step(pinnacle_1394_t *l, const char *what)
     return 0;
 }
 
-/* The dv image's identity (20-21: 'D', 'V'): the image running is the dv image at all. No
- * revision is checked (owner, 2026-12-18): app and bitstream ship together, and the bitstream's
- * identity is its hash, checked before it is loaded (pin_images.h). */
+/* The image's identity (20-21: cfg.ident, 'D', 'V' for dv, 'D', 'O' for dvout): the image running is
+ * the one expected at all. No revision is checked (owner, 2026-12-18): app and bitstream ship
+ * together, and the bitstream's identity is its hash, checked before it is loaded (pin_images.h). */
 static int check_identity(p1394_tunnel_t *t)
 {
     uint8_t id[2];
+    uint8_t want0 = t->cfg.ident[0] ? t->cfg.ident[0] : 'D';   /* a config without the field: dv */
+    uint8_t want1 = t->cfg.ident[0] ? t->cfg.ident[1] : 'V';
     if (!t->io.reg_read)
         return 0;
     step(t->l, "checking the image identity");
@@ -681,8 +687,9 @@ static int check_identity(p1394_tunnel_t *t)
         pin_logf(PIN_LOG_ERROR, "p1394 tunnel: cannot read the image identity\n");
         return -1;
     }
-    if (id[0] != 'D' || id[1] != 'V') {
-        pin_logf(PIN_LOG_ERROR, "p1394 tunnel: the loaded image is not the dv image (identity %02x %02x)\n", id[0], id[1]);
+    if (id[0] != want0 || id[1] != want1) {
+        pin_logf(PIN_LOG_ERROR, "p1394 tunnel: the loaded image is not the %c%c image (identity %02x %02x)\n",
+                 want0, want1, id[0], id[1]);
         return -1;
     }
     return 0;
@@ -923,22 +930,26 @@ static int img_write(p1394_tunnel_t *t, uint8_t reg, uint8_t v)
     return t->io.reg_write(t->io.user, reg, &v, 1);
 }
 
-/* Clears run and waits (bounded) for active to drop. */
-static int ir_ctx_halt(p1394_tunnel_t *t, uint32_t clear)
+/* Writes ContextControlClear and waits (bounded) for active to drop (bit 10 in IR and IT alike). */
+static int ctx_halt(p1394_tunnel_t *t, uint32_t ctx, uint32_t clear, const char *kind, unsigned n)
 {
-    uint32_t ctx = P1394_OHCI_IR_CTX(t->cfg.ir_context), v = 0;
-    if (p1394_reg_write(t->l, ctx + P1394_OHCI_CTX_CLEAR, clear) != 0)
+    uint32_t v = 0;
+    if (p1394_reg_write(t->l, (uint16_t)(ctx + P1394_OHCI_CTX_CLEAR), clear) != 0)
         return -1;
     for (unsigned i = 0; i < t->cfg.ir_stop_tries; i++) {
-        if (p1394_reg_read(t->l, ctx + P1394_OHCI_CTX_SET, &v) != 0)
+        if (p1394_reg_read(t->l, (uint16_t)(ctx + P1394_OHCI_CTX_SET), &v) != 0)
             return -1;
         if (!(v & P1394_IR_CTX_ACTIVE))
             return 0;
         p1394_sleep_ms(1);
     }
-    pin_logf(PIN_LOG_WARN, "p1394 tunnel: IR context %u still active after run was cleared (%08x)\n",
-             t->cfg.ir_context, v);
+    pin_logf(PIN_LOG_WARN, "p1394 tunnel: %s context %u still active after run was cleared (%08x)\n", kind, n, v);
     return 0;
+}
+
+static int ir_ctx_halt(p1394_tunnel_t *t, uint32_t clear)
+{
+    return ctx_halt(t, P1394_OHCI_IR_CTX(t->cfg.ir_context), clear, "IR", t->cfg.ir_context);
 }
 
 /* Buffer-fill + isochHeader into the image's synthesized descriptor ring (phase2-dv-capture.md 2,
@@ -1028,6 +1039,133 @@ int p1394_tunnel_ir_status3(pinnacle_1394_t *l, uint8_t *status, uint8_t *packet
     return 0;
 }
 
+/* --- isochronous transmit (phase 3, the dvout image) ------------------------------------------- */
+
+#define CYCLES_128S 1024000u   /* the cycle timer's range: 128 seconds of 8000 cycles */
+
+int p1394_tunnel_cycle_timer(pinnacle_1394_t *l, uint32_t *raw, uint32_t *cycle)
+{
+    uint32_t ct = 0;
+    if (rd(l, P1394_OHCI_CYCLE_TIMER, &ct) != 0)
+        return -1;
+    uint32_t count = (ct >> 12) & 0x1fffu;
+    if (raw)
+        *raw = ct;
+    if (cycle)
+        *cycle = (ct >> 25) * 8000u + (count < 8000u ? count : 0);
+    return 0;
+}
+
+void p1394_tunnel_dvout_it_cfg_default(p1394_tunnel_dvout_it_cfg_t *c)
+{
+    memset(c, 0, sizeof(*c));
+    c->control = P1394_DVOUT_IT_ON | P1394_DVOUT_IT_REPAY;
+    c->chunk_packets = 32;     /* 16 KB, as aplay */
+    c->channel = 63;           /* broadcast channel; the caller sets the connection's */
+    c->tag = 1;                /* CIP (IEC 61883) */
+    c->speed = 0;              /* S100, as the vendor playout */
+    c->sy = 0;
+}
+
+int p1394_tunnel_dvout_it_off(pinnacle_1394_t *l)
+{
+    p1394_tunnel_t *t = T(l);
+    step(l, "dvout IT reset (register 60 = 00)");
+    return img_write(t, P1394_DVOUT_R_IT_CTL, 0);
+}
+
+int p1394_tunnel_dvout_it_setup(pinnacle_1394_t *l, const p1394_tunnel_dvout_it_cfg_t *c)
+{
+    p1394_tunnel_t *t = T(l);
+    if (!t->io.reg_write || !c || c->chunk_packets < 1 || c->chunk_packets > 256 || c->channel > 63 ||
+        c->tag > 3 || c->speed > 7 || c->sy > 15) {
+        pin_logf(PIN_LOG_ERROR, "p1394 tunnel: dvout IT setup: %s\n", !t->io.reg_write ? "no image register write path" :
+                 "bad chunk, channel, tag, speed or sy");
+        return -1;
+    }
+    uint8_t b[3] = { (uint8_t)(c->chunk_packets - 1), (uint8_t)(c->tag << 6 | c->channel), (uint8_t)(c->sy << 4 | c->speed) };
+    step(l, "dvout IT setup (registers 61-63, 60)");
+    t->last_io_ms = p1394_now_ms();
+    if (t->io.reg_write(t->io.user, P1394_DVOUT_R_IT_CHUNK, b, 3) != 0)
+        return -1;
+    return img_write(t, P1394_DVOUT_R_IT_CTL, c->control);
+}
+
+int p1394_tunnel_it_start(pinnacle_1394_t *l, unsigned ctx, int32_t cycle_match)
+{
+    p1394_tunnel_t *t = T(l);
+    if (ctx > 7) {
+        pin_logf(PIN_LOG_ERROR, "p1394 tunnel: IT start: bad context %u\n", ctx);
+        return -1;
+    }
+    uint32_t base = P1394_OHCI_IT_CTX(ctx), bit = 1u << ctx, v = 0;
+    uint32_t set = P1394_IT_CTX_RUN, s = 0;
+    if (cycle_match >= 0) {
+        s = (uint32_t)cycle_match % CYCLES_128S;
+        uint32_t match = ((s / 8000u) & 3u) << 13 | (s % 8000u);
+        set |= P1394_IT_CYCLE_MATCH_EN | match << P1394_IT_CYCLE_MATCH_SHIFT;
+    }
+    t->it_ctx = ctx;
+    step(l, "stopping the IT context");
+    if (ctx_halt(t, base, 0xffffffffu, "IT", ctx) != 0)
+        return -1;
+    step(l, "starting the IT context on the dvout descriptor ring");
+    if (p1394_reg_write(l, (uint16_t)(base + P1394_OHCI_CTX_CMDPTR),
+                        (t->cfg.tgt_base + t->cfg.it_desc_off) | P1394_IT_DESC_Z) != 0 ||
+        p1394_reg_write(l, P1394_OHCI_ISO_XMIT_INT_MASK_CLEAR, bit) != 0 ||
+        p1394_reg_write(l, P1394_OHCI_ISO_XMIT_INT_EVENT_CLEAR, bit) != 0 ||
+        p1394_reg_write(l, (uint16_t)(base + P1394_OHCI_CTX_SET), set) != 0 ||
+        p1394_reg_read(l, (uint16_t)(base + P1394_OHCI_CTX_SET), &v) != 0)
+        return -1;
+    t->it_ctl_read = v;
+    if (!(v & P1394_IT_CTX_RUN) || (v & P1394_IT_CTX_DEAD)) {
+        pin_logf(PIN_LOG_ERROR, "p1394 tunnel: IT context %u did not start: ContextControl %08x\n", ctx, v);
+        ctx_halt(t, base, P1394_IT_CTX_RUN, "IT", ctx);
+        return -1;
+    }
+    t->it_running = 1;
+    t->it_starts++;
+    step(l, "IT running");
+    if (cycle_match < 0)
+        return 0;
+    uint32_t now = 0;
+    if (p1394_tunnel_cycle_timer(l, NULL, &now) != 0)
+        return -1;
+    t->it_start_cycle = now;
+    uint32_t ahead = (s + CYCLES_128S - now) % CYCLES_128S;
+    if (ahead == 0 || ahead >= CYCLES_128S / 2 || ahead >= 32000u) {
+        /* passed (or now): the 2-bit seconds come round only in up to 4 s; more than 4 s ahead: the
+         * first match is earlier than S. Either way the stream's time stamps are off: restart. */
+        t->it_late_starts++;
+        pin_logf(PIN_LOG_WARN, "p1394 tunnel: IT start cycle %u is %s (cycle timer at %u after the start)\n", s,
+                 ahead >= 32000u && ahead < CYCLES_128S / 2 ? "more than 4 s ahead" : "already past", now);
+        return 1;
+    }
+    return 0;
+}
+
+int p1394_tunnel_it_stop(pinnacle_1394_t *l)
+{
+    p1394_tunnel_t *t = T(l);
+    step(l, "stopping the IT context");
+    int rc = ctx_halt(t, P1394_OHCI_IT_CTX(t->it_ctx), P1394_IT_CTX_RUN, "IT", t->it_ctx);
+    if (t->io.reg_write && img_write(t, P1394_DVOUT_R_IT_CTL, 0) != 0)
+        rc = -1;
+    t->it_running = 0;
+    return rc;
+}
+
+int p1394_tunnel_it_status(pinnacle_1394_t *l, uint32_t *ctx_control, uint8_t regs[P1394_DVOUT_IT_REGS])
+{
+    p1394_tunnel_t *t = T(l);
+    if (ctx_control && p1394_reg_read(l, (uint16_t)(P1394_OHCI_IT_CTX(t->it_ctx) + P1394_OHCI_CTX_SET),
+                                      ctx_control) != 0)
+        return -1;
+    if (regs && (!t->io.reg_read || img_read(t, P1394_DVOUT_R_IT_CTL, regs, P1394_DVOUT_IT_REGS) != 0))
+        return -1;
+    return 0;
+}
+
 const p1394_transport_ops_t p1394_tunnel_ops = {
     .name = "tunnel",
     .reg_write = tun_reg_write,
@@ -1053,6 +1191,7 @@ void p1394_tunnel_attach(pinnacle_1394_t *l, p1394_tunnel_t *t, const p1394_tunn
     if (io)
         t->io = *io;
     t->l = l;
+    t->it_ctx = t->cfg.it_context;
     p1394_set_transport(l, &p1394_tunnel_ops, t);
 }
 
@@ -1163,4 +1302,133 @@ void p1394_tunnel_io_i2c(p1394_tunnel_io_t *io, p1394_tunnel_i2c_io_t *s, const 
     io->reg_read = i2c_reg_read;
     io->reg_write = i2c_reg_write;
     io->user = s;
+}
+
+/* --- the dvout event drain (phase3-dv-playout.md section 6) ---------------------------------------- */
+
+void p1394_tunnel_i2c_drain_reset(p1394_tunnel_i2c_io_t *s)
+{
+    s->drain_sync = 0;
+    s->drain_pops_valid = 0;
+    s->drain_left = 0;
+    s->rec_hdr = 0;
+    s->rec_have = 0;
+}
+
+static void drain_lost(p1394_tunnel_i2c_io_t *s, pinnacle_1394_t *l)
+{
+    s->drain_sync = 0;
+    s->rec_hdr = 0;
+    s->rec_have = 0;
+    p1394_tunnel_stream_loss(l);
+}
+
+/* One drain read: buf = waiting, pop count u16 LE, n stream bytes. GUESS (to check against the HDL):
+ * the FIFO holds whole records and no pad bytes, so a 0x00 at a record boundary is an empty-FIFO read,
+ * which pops nothing; 9d and 9e-9f are sampled together at the start of the read, so pop count +
+ * waiting is a record boundary (commits are whole records). Returns the records handled. */
+static int drain_take(p1394_tunnel_i2c_io_t *s, pinnacle_1394_t *l, const uint8_t *buf, unsigned n)
+{
+    unsigned waiting = buf[0], popped = 0, i = 0;
+    uint16_t pops = (uint16_t)(buf[1] | buf[2] << 8);
+    int handled = 0;
+    s->drain_reads++;
+    s->drain_bytes += n;
+    if (s->drain_pops_valid && pops != s->drain_pops) {
+        s->drain_gaps++;
+        pin_logf(PIN_LOG_WARN, "p1394 tunnel: event drain: pop count %u, expected %u (%u bytes lost)\n", pops,
+                 s->drain_pops, (unsigned)(uint16_t)(pops - s->drain_pops));
+        drain_lost(s, l);
+    }
+    if (!s->drain_sync) {
+        /* the next record boundary is at pop count + waiting (unless 9d is saturated) */
+        unsigned skip = waiting < 255 && waiting <= n ? waiting : n;
+        if (waiting < 255 && waiting <= n)
+            s->drain_sync = 1;
+        i = skip;
+        popped = skip;
+        s->drain_skipped += skip;
+        if (skip)
+            p1394_tunnel_stream_loss(l);   /* a type 3 next would continue a record we skipped */
+    }
+    for (; i < n; i++) {
+        uint8_t b = buf[3 + i];
+        if (s->rec_hdr == 0) {
+            if (b == 0) {
+                s->drain_pads++;
+                continue;
+            }
+            popped++;
+            if (!(b >> 4)) {                       /* record type 0 does not exist: lost the framing */
+                s->drain_errors++;
+                pin_logf(PIN_LOG_WARN, "p1394 tunnel: event drain: bad record header %02x\n", b);
+                drain_lost(s, l);
+                popped += n - i - 1;               /* unknown how many of the rest were pads: the next */
+                break;                             /* read's pop count may show a gap; harmless */
+            }
+            s->rec_type = (uint8_t)(b >> 4);
+            s->rec_len = (unsigned)(b & 0xf) << 8;
+            s->rec_hdr = 1;
+            continue;
+        }
+        popped++;
+        if (s->rec_hdr == 1) {
+            s->rec_len |= b;
+            s->rec_hdr = 2;
+            s->rec_have = 0;
+        } else {
+            s->rec[s->rec_have++] = b;
+        }
+        if (s->rec_hdr == 2 && s->rec_have == s->rec_len) {
+            s->rec_hdr = 0;
+            s->drain_records++;
+            handled++;
+            p1394_tunnel_record(l, s->rec_type, s->rec, s->rec_len);
+        }
+    }
+    s->drain_pops = (uint16_t)(pops + popped);
+    s->drain_pops_valid = 1;
+    if (waiting >= 255)
+        s->drain_left = 255;
+    else
+        s->drain_left = waiting > popped ? waiting - popped : 0;
+    return handled;
+}
+
+int p1394_tunnel_i2c_drain_poll(void *user, pinnacle_1394_t *l, unsigned timeout_ms)
+{
+    p1394_tunnel_i2c_io_t *s = user;
+    unsigned long long deadline = p1394_now_ms() + timeout_ms;
+    unsigned max = s->drain_max > 64 ? 64 : s->drain_max;
+    int handled = 0;
+    for (;;) {
+        uint8_t buf[3 + 64];
+        unsigned n = !s->drain_sync ? max : s->drain_left ? s->drain_left : s->drain_idle;
+        if (n > max)
+            n = max;
+        if (s->bus.read(s->bus.user, s->reg_drain, buf, 3 + n) != 0) {
+            s->drain_errors++;
+            s->drain_left = 0;
+            return -1;   /* what this read popped is lost: the next read's pop count shows the gap */
+        }
+        handled += drain_take(s, l, buf, n);
+        if (p1394_now_ms() >= deadline)
+            break;
+        if (!s->drain_left) {
+            if (handled)
+                break;
+            p1394_sleep_ms(1);
+        }
+    }
+    return handled;
+}
+
+void p1394_tunnel_io_i2c_drain(p1394_tunnel_io_t *io, p1394_tunnel_i2c_io_t *s, const p1394_tunnel_i2c_t *bus)
+{
+    p1394_tunnel_io_i2c(io, s, bus);
+    s->drain = 1;
+    s->reg_drain = P1394_DVOUT_R_DRAIN;
+    s->drain_max = P1394_DVOUT_DRAIN_MAX;
+    s->drain_idle = 11;
+    io->poll = p1394_tunnel_i2c_drain_poll;
 }
