@@ -17,23 +17,16 @@
  */
 
 /*
- * IEEE 1394 link layer over the Pinnacle's USB tunnel.
+ * IEEE 1394 link layer (host OHCI stack) over a transport (p1394_transport.h). The one transport
+ * is the PCI tunnel of our dv FPGA image (p1394_transport_tunnel.h): the host drives the FW3226's
+ * OHCI registers through tunnel entries and gets its DMA writes back as event records.
+ * docs/handoff/host-1394-transport.md. This module turns that into ordinary 1394 operations: OHCI
+ * register access, asynchronous transactions (quadlet read, lock, write, write response) and
+ * FCP/AV-C commands. docs/deck-control.md describes the AV/C side. (The vendor image's EP 0x02 /
+ * EP 0x84 transport was removed with the vendor images, 2026-12-19; comments below that still name
+ * EP 0x84 mean "the transport's async path".)
  *
- * Since 2026-12-18 the stack sits on a transport (p1394_transport.h): the vendor one described
- * here (the default; the EP 0x02 / EP 0x84 functions below are its own) or the PCI tunnel of our
- * dv image (p1394_transport_tunnel.h). docs/handoff/host-1394-transport.md.
- *
- * The FPGA is an OHCI-1394 controller whose registers and DMA RAM are reached
- * through messages on EP 0x02 (see docs/protocol.md). This
- * module turns that into ordinary 1394 operations: OHCI register access,
- * asynchronous transactions (quadlet read, lock, write, write response) and
- * FCP/AV-C commands. docs/startup.md and docs/deck-control.md describe the
- * wire formats.
- *
- * EP 0x84 is read only from inside these calls (p1394_pump), so none of this
- * is thread-safe and nothing else may read EP 0x84 while it is in use. It
- * does not read EP 0x88: while an isochronous receive context is running,
- * something else must drain it or the command channel stalls.
+ * Not thread-safe: one thread drives a link (p1394_pump and every call that waits).
  */
 
 #ifndef PINNACLE_1394_H
@@ -143,7 +136,7 @@ typedef struct pinnacle_1394 {
     int rom_avc_unit;          /* 1: publish the AV/C unit directory (set after p1394_init, before p1394_link_init) */
 
     /* How register cycles, AT packets and received traffic reach the link (p1394_transport.h).
-     * p1394_init() selects the vendor transport (EP 0x02 / EP 0x84); p1394_set_transport() another. */
+     * p1394_init() selects none (every operation fails); p1394_set_transport() the tunnel (p1394_transport_tunnel.h). */
     const struct p1394_transport_ops *tp;
     void *tp_ctx;
     /* Bus resets the transport reported (p1394_rx_bus_reset; the vendor transport reports none):
@@ -155,13 +148,6 @@ typedef struct pinnacle_1394 {
 void p1394_init(pinnacle_1394_t *l, pinnacle_device_t *dev);
 
 void p1394_set_request_handler(pinnacle_1394_t *l, p1394_request_fn fn, void *user);
-
-/* Writes a buffer of EP 0x06 messages (isochronous transmit, see
- * src/playout/pout_it.h) as one bulk transfer; blocks until the device took
- * it all (it NAKs while its transmit FIFO is full). Returns the bytes written
- * or -1 (l->last_usb_rc set). Touches no other state, so another thread may
- * call it while the link is pumped. */
-int p1394_send_it(pinnacle_1394_t *l, const uint8_t *buf, int len, unsigned timeout_ms);
 
 /* Our configuration ROM: P1394_ROM_WORDS host-order quadlets for the given
  * GUID. avc_unit 0 is the Pinnacle layout the capture path publishes (CRCs
@@ -179,7 +165,6 @@ uint16_t p1394_rom_crc16(const uint32_t *q, unsigned n);
  * (Any transport: waits for and processes incoming traffic through l->tp->pump.) */
 int p1394_pump(pinnacle_1394_t *l, unsigned timeout_ms);
 
-int p1394_send(pinnacle_1394_t *l, const uint8_t *msg, int len);    /* raw EP 0x02 (vendor transport only) */
 int p1394_reg_write(pinnacle_1394_t *l, uint16_t ohci_off, uint32_t val);
 int p1394_reg_read(pinnacle_1394_t *l, uint16_t ohci_off, uint32_t *val);
 
@@ -221,15 +206,6 @@ void p1394_answer_owed(pinnacle_1394_t *l);
  * Returns the response length, or -1. */
 int p1394_avc(pinnacle_1394_t *l, uint16_t node, const uint8_t *cmd, unsigned len,
               uint8_t *resp, unsigned resp_max, unsigned timeout_ms);
-
-/* Processes bytes already read from EP 0x84 by someone else (the streaming
- * read loop's own async queue, see pinnacle_stream_read_loop_ex()). Same
- * parsing p1394_pump() does after its own blocking read; exposed separately
- * so exactly one thing ever issues the EP 0x84 libusb read while streaming
- * is active. Returns the number of bytes used: a message cut off at the end of
- * p (it continues in the next transfer) is left unused, so the caller can
- * prepend those bytes to the next transfer. */
-int p1394_parse_ep84(pinnacle_1394_t *l, const uint8_t *p, int len);
 
 /* 1 if the FCP frame resp (rlen bytes) answers the AV/C command cmd: same
  * subunit, same opcode (TRANSPORT STATE, 0xd0, answers with the transport
@@ -304,11 +280,6 @@ int p1394_disconnect(pinnacle_1394_t *l, uint16_t node, uint32_t *opcr);
  * data arrives on EP 0x88). */
 int p1394_ir_start(pinnacle_1394_t *l, unsigned channel);
 int p1394_ir_stop(pinnacle_1394_t *l);
-
-/* 1 if the OHCI design answers a type-5 vendor read (index 0; *status gets the value,
- * 0x81 on the 500-USB and 510-USB), 0 if not within ~0.5 s. alt 1 must be selected.
- * Drains stale EP 0x84 / EP 0x88 data first. Used by pinnacle_probe_fpga(). */
-int p1394_vendor_alive(pinnacle_device_t *dev, uint32_t *status);
 
 #ifdef __cplusplus
 }

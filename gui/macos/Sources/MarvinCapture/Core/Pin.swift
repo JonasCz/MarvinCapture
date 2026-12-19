@@ -29,7 +29,7 @@ enum Pin {
 
     static func strerror(_ s: pin_status_t) -> String { String(cString: pin_strerror(s)) }
 
-    /// Where the FPGA bitstreams are (optional; the core also searches next to itself).
+    /// Where our FPGA images are (dv.rbf, acap.rbf, ...; optional, the core also searches next to itself).
     @discardableResult
     static func setFirmwareDir(_ path: String) -> pin_status_t { pin_set_firmware_dir(path) }
 
@@ -147,6 +147,16 @@ enum Pin {
     @discardableResult
     static func setInput(_ s: Session, _ index: Int) -> pin_status_t {
         pin_set_input(s, pin_input_t(rawValue: UInt32(clamping: index)))
+    }
+
+    /// Whether this build can bring up input `index` (pin_input_t order) at all: DV always, the analog
+    /// inputs only once the core has an analog source. `why` is the reason for the user when not ("" else).
+    static func inputAvailable(_ index: Int) -> (ok: Bool, why: String) {
+        var ok = false
+        let why = format(capacity: 256) { buf, cap in
+            ok = pin_input_available(pin_input_t(rawValue: UInt32(clamping: index)), buf, cap) != 0
+        }
+        return (ok, ok ? "" : why)
     }
 
     static func status(_ s: Session) -> pin_status_snapshot_t? {

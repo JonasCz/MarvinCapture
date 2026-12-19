@@ -17,15 +17,13 @@
  */
 
 /*
- * Loopback: packetize the fixtures with pout_cip, push the packets through pout_out_file (EP 0x88
- * framing -> dv_reassembler) and compare what comes out with what went in. The receive side is the
- * independent checker, so this is the proof the packet stream is what a capture program accepts.
+ * Loopback: packetize the fixtures with pout_cip, push the packets through pout_out_file (which
+ * takes the CIP packets apart again) and compare what comes out with what went in. The output
+ * also checks the CIP data block counter: no DBC discontinuity may show.
  *
  *  - DV: the output must equal the input byte for byte (PAL and NTSC).
- *  - HDV: the reassembler writes nothing until a video picture with a sequence header (a GOP
- *    start) arrives, then replays PAT/PMT in front, and drops the picture still in progress at the
- *    end. So the output is [PAT, PMT, input from some GOP start k up to a picture boundary]: we
- *    compare the packets after the first two against the input from the matching offset.
+ *  - HDV: the output must equal the input byte for byte (every TS packet, without its source
+ *    packet header).
  */
 
 #include "pout_cip.h"
@@ -91,6 +89,7 @@ static int run_dv(const char *dir, const char *name, int pal)
     for (size_t off = 0; off + fsz <= len; off += fsz)
         CHECK(pout_cip_frame(&c, src + off, fsz, pout_out_send, o) > 0);
     o->stop(o);
+    CHECK(pout_out_file_dbc_errors(o) == 0);
     o->destroy(o);
     size_t olen;
     uint8_t *got = slurp(out_path, &olen);
@@ -135,32 +134,12 @@ static int run_hdv(const char *dir)
         i += n;
     }
     o->stop(o);
+    CHECK(pout_out_file_dbc_errors(o) == 0);
     o->destroy(o);
     size_t olen;
     uint8_t *got = slurp(out_path, &olen);
-    CHECK(got != NULL && olen % 188 == 0 && olen > 0);
-    if (got && olen % 188 == 0 && olen > 0) {
-        size_t m = olen / 188;
-        CHECK(m >= 3 && m <= npk + 2);
-        /* leading PAT (PID 0) and PMT replay, then input from the first GOP start */
-        CHECK(got[0] == 0x47 && (got[1] & 0x1F) == 0 && got[2] == 0);
-        CHECK(m > 2 && got[188] == 0x47);
-        size_t k = npk;
-        for (size_t i = 0; i < npk && m > 2; i++)
-            if (memcmp(src + i * 188, got + 2 * 188, 188) == 0) {
-                k = i;
-                break;
-            }
-        CHECK(k < npk);
-        if (k < npk) {
-            size_t rest = m - 2;
-            CHECK(k + rest <= npk);
-            CHECK(k + rest <= npk && memcmp(src + k * 188, got + 2 * 188, rest * 188) == 0);
-            /* most of the stream must survive: only the lead-in before the first GOP and the last picture go */
-            CHECK(rest * 2 > npk);
-            fprintf(stderr, "hdv: %zu of %zu TS packets, from input packet %zu\n", rest, npk, k);
-        }
-    }
+    CHECK(got != NULL && olen == len);
+    CHECK(got && olen == len && memcmp(got, src, len) == 0);
     remove(out_path);
     free(got);
     free(src);

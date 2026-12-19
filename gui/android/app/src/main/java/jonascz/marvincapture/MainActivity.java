@@ -251,7 +251,7 @@ public final class MainActivity extends Activity implements CaptureService.Liste
      *  Not while a capture runs (the selector is locked then too). */
     private void applyInputExtra(Intent i) {
         if (i == null || !i.hasExtra("input")) return;
-        pendingInput = Settings.clamp(i.getIntExtra("input", Settings.input()), 0, 2);
+        pendingInput = Settings.usableInput(Settings.clamp(i.getIntExtra("input", Settings.input()), 0, 2));
         i.removeExtra("input");   // once: a recreated intent must not undo a later choice
         applyPendingInput();
     }
@@ -632,6 +632,7 @@ public final class MainActivity extends Activity implements CaptureService.Liste
     /** The input selector (the first entry of the options). */
     @Override
     public void inputPicked(int i) {
+        i = Settings.usableInput(i);   // an input this build lacks (its segment is disabled anyway)
         if (i == Settings.input()) return;
         if (svc != null) svc.setInput(i);
         else Settings.setInt("gui.last_input", i);

@@ -1,4 +1,10 @@
-# MarvinPlayoutAnalog: playing uncompressed video out of the analog outputs
+# Analog playout (MarvinPlayoutAnalog, removed)
+
+> **The `MarvinPlayoutAnalog` program was removed** (2026-12-19) together with the vendor
+> "Render" bitstream it ran on (`fpga-render.bin`) and the core's driver for it
+> (`pinnacle_render.c`). Analog playout on the 700/710 comes back on our own `aplay` FPGA image
+> (`fpga/aplay`, [handoff/aplay-image.md](handoff/aplay-image.md)). This page describes the removed
+> program, for reference: its options and limits are a starting point for the new one.
 
 `MarvinPlayoutAnalog` plays uncompressed video and PCM audio out of the analog **composite** and
 **S-Video** outputs and the **line audio** output of a Pinnacle Studio 700-USB, 710-USB or MovieBox
@@ -8,8 +14,8 @@ see [playout.md](playout.md)).
 
 The **500-USB and 510-USB have no video encoder** and cannot play out; the program says so and exits.
 
-The firmware it needs is `firmware/fpga-render.bin` (the vendor's "Render" bitstream, shipped next to
-the program, see [../firmware/README.md](../firmware/README.md)).
+The firmware it needed was `firmware/fpga-render.bin` (the vendor's "Render" bitstream, no longer in
+the repository).
 
 ## Usage
 

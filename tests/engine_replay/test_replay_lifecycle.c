@@ -30,7 +30,7 @@
  *   - the queue overflows as the last file is finished (the units held for a scene cut go out
  *     together, onto a slow drive): the capture ends with DISK_SLOW.
  *
- * Usage: test_replay_lifecycle <dv-pal.dv> <ep88-pal.bin>
+ * Usage: test_replay_lifecycle <dv-pal.dv> <dvusb-pal.bin>
  */
 
 #include "replay_test_util.h"

@@ -28,8 +28,8 @@
  * are checked pixel for pixel (chroma subsampled per field when the fields are kept). Where a
  * real encoder answers (macOS, Windows, Android) it is used, and the pixel check is skipped.
  *
- * Arguments: DV recordings (made at test time, tests/data/README.md), raw .dv files or EP
- * 0x88 dumps (.bin), each written keeping the fields and deinterlaced. One missing (no ffmpeg
+ * Arguments: DV recordings (made at test time, tests/data/README.md), raw .dv files read
+ * frame by frame, each written keeping the fields and deinterlaced. One missing (no ffmpeg
  * to make it): skipped, or failed when CI is set.
  */
 
@@ -37,7 +37,6 @@
 #include "../../src/sinks/pin_sink.h"
 #include "../../src/sinks/sinks_internal.h"
 #include "../../src/sinks/pin_hwenc.h"
-#include "../../src/core/dv_reassembler.h"
 #include "../../src/core/pin_log.h"
 
 #include <libavformat/avformat.h>
@@ -461,52 +460,23 @@ static void add_frame(frames_t *c, const uint8_t *data, size_t len)
     c->n++;
 }
 
-static int on_write(const uint8_t *data, size_t len, void *user)
-{
-    (void)data; (void)len; (void)user;
-    return 0;
-}
-
-static void on_unit(dv_format_t fmt, const uint8_t *data, size_t len, void *user)
-{
-    if (fmt == DV_FORMAT_DV)
-        add_frame(user, data, len);
-}
-
-static int ends_with(const char *s, const char *suffix)
-{
-    size_t a = strlen(s), b = strlen(suffix);
-    return a >= b && strcmp(s + a - b, suffix) == 0;
-}
-
-/* A .dv file is whole DIF frames (the DSF bit of the first header says 12 or 10 sequences);
- * anything else is an EP 0x88 dump for dv_reassembler. */
+/* A .dv file is whole DIF frames (the DSF bit of each frame's header says 12 or 10
+ * sequences). */
 static void load_dv(const char *path, frames_t *out)
 {
     memset(out, 0, sizeof(*out));
     FILE *in = fopen(path, "rb");
     CHECK(in);
-    if (ends_with(path, ".dv")) {
-        uint8_t *buf = malloc(144000);
-        for (;;) {
-            if (fread(buf, 1, 80, in) != 80)
-                break;
-            size_t len = (buf[3] & 0x80) ? 144000 : 120000;
-            if (fread(buf + 80, 1, len - 80, in) != len - 80)
-                break;
-            add_frame(out, buf, len);
-        }
-        free(buf);
-    } else {
-        dv_output_t o = { .write = on_write, .on_unit = on_unit, .user = out };
-        dv_reassembler_t r;
-        CHECK(dv_reassembler_init(&r, &o) == 0);
-        uint8_t buf[16384];
-        size_t n;
-        while ((n = fread(buf, 1, sizeof(buf), in)) > 0)
-            CHECK(dv_reassembler_feed(&r, buf, n) == 0);
-        dv_reassembler_finish(&r);
+    uint8_t *buf = malloc(144000);
+    for (;;) {
+        if (fread(buf, 1, 80, in) != 80)
+            break;
+        size_t len = (buf[3] & 0x80) ? 144000 : 120000;
+        if (fread(buf + 80, 1, len - 80, in) != len - 80)
+            break;
+        add_frame(out, buf, len);
     }
+    free(buf);
     fclose(in);
 }
 

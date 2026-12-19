@@ -19,8 +19,8 @@
 /*
  * Model table: one row per Marvin-family unit (USB VID 0x2304), the single
  * place that says which PIDs exist, what they are called, whether this
- * driver drives them, which FPGA bitstreams they take and how they differ
- * in behaviour. Nothing else in the core may hard-code a PID.
+ * driver drives them and how they differ in behaviour (which FPGA image a mode
+ * takes on which model: pinnacle_mode.h). Nothing else in the core may hard-code a PID.
  *
  * Where the rows come from: marvinavs64.inf (docs/analog.md, "Models") and
  * the PID branches in the vendor driver (docs/hardware.md, "Models").
@@ -35,30 +35,24 @@
 extern "C" {
 #endif
 
+/* The FX2 board family (pinnacle_fx2fw.h PINNACLE_FX2FW_BOARD_* has the same values): which build of
+ * our own FX2 firmware the unit takes and how it gets there. */
+#define PINNACLE_MODEL_FX2_MARVIN56 0   /* 500 / 510 / 700 / 710: EEPROM-booted vendor firmware, ours
+                                          * loaded into RAM without re-enumeration (the handle stays valid) */
+#define PINNACLE_MODEL_FX2_DELUXE   1   /* MovieBox Deluxe: boots blank, ours loaded into RAM, it re-enumerates */
+
 typedef struct {
     uint16_t pid;               /* under VID 0x2304 */
     const char *name;           /* "Pinnacle Studio 500-USB" */
     int supported;              /* 1 = the core opens and drives it */
-    const char *dv_bitstream;   /* file name in firmware/: DV/HDV (OHCI) design */
-    const char *analog_bitstream; /* file name in firmware/: analog capture design */
     uint8_t decoder_i2c;        /* 7-bit I2C address of the SAA7113-class video decoder */
-    /* 1 = "Marvin-CR" firmware family (500/510/700/710): the config channel
-     * has the 0c power-up and 80 <idx> 08 configuration-memory reads. 0 =
-     * the older "classic" firmware (MovieBox Deluxe), which has neither: the
-     * vendor driver skips both and reads the identity with FX2 vendor
-     * request 0xA0 instead (pinnacle_device.c). */
+    /* 1 = "Marvin-CR" EEPROM layout family (500/510/700/710): the vendor firmware answers the
+     * 80 <idx> 08 configuration-memory reads (the GUID before our firmware takes over). 0 = the
+     * MovieBox Deluxe: the GUID is in its ID EEPROM (pinnacle_read_guid). */
     int cr_config;
-    /* File name in firmware/ of the FX2 (USB controller) image the host must
-     * download when the unit boots without firmware (probe "07 00" not
-     * answered "07 01"), or NULL for the models that boot from EEPROM
-     * (pinnacle_ensure_fx2, pinnacle_fx2.h). */
-    const char *fx2_firmware;
-    /* 1 = the warm-start detection (pinnacle_probe_fpga, docs/startup.md "Warm
-     * start") was verified on this model: a design already in the FPGA may be
-     * reused instead of uploaded again. Only the 500-USB and 510-USB. */
-    int warm_ok;
-    /* 1 = has the ADV7179 video encoder and takes the Render design (pinnacle_render.c): analog
-     * video out (MarvinPlayoutAnalog). The 500-USB and 510-USB have no analog outputs. */
+    int fx2_board;              /* PINNACLE_MODEL_FX2_* */
+    /* 1 = has the ADV717x video encoder: analog video out (our aplay image). The 500-USB and
+     * 510-USB have no analog outputs. */
     int analog_out;
 } pinnacle_model_t;
 
@@ -70,16 +64,16 @@ const pinnacle_model_t *pinnacle_model_lookup(uint16_t pid);
 
 /* 1 if the model can be driven through a USB file descriptor someone else
  * opened (pin_open("fd:N"): Android's UsbManager, termux-usb), 0 if not yet.
- * The one place that decides it, from the table: a model with an FX2 image
- * (fx2_firmware, the MovieBox Deluxe) drops off the bus after the download and
- * comes back as a new USB device, which needs a new descriptor from the app
- * (see pinnacle_ensure_fx2). */
+ * The one place that decides it, from the table: the MovieBox Deluxe boots blank,
+ * and after our firmware is loaded into its RAM it comes back as a new USB device,
+ * which needs a new descriptor from the app. */
 int pinnacle_model_fd_ok(const pinnacle_model_t *model);
 
-/* What a playout program sends out through a unit. */
+/* What a unit can send out (device selection of playout; the playout itself is phase 3 / the
+ * aplay mode, not in the app yet). */
 typedef enum {
-    PINNACLE_OUT_DV = 0,        /* DV / HDV over FireWire (MarvinPlayoutDV): the OHCI design */
-    PINNACLE_OUT_ANALOG,        /* analog video and audio (MarvinPlayoutAnalog): the Render design */
+    PINNACLE_OUT_DV = 0,        /* DV / HDV over FireWire (phase 3: the dvout image) */
+    PINNACLE_OUT_ANALOG,        /* analog video and audio (the aplay image): models with analog_out */
 } pinnacle_output_t;
 
 /* The one place that says which units can do an output: 1 if the model with this PID is driven

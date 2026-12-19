@@ -291,6 +291,30 @@ final class WindowModel {
         }
     }
     var isDvInput: Bool { inputIndex == Int(PIN_INPUT_DV.rawValue) }
+
+    /// Per input (pin_input_t order): nil when the core can bring it up, else its reason for the user
+    /// (pin_input_available; the analog inputs come back by themselves once the core has a source).
+    private(set) var inputUnavailableText: [String?] = [nil, nil, nil]
+
+    /// Re-reads which inputs the core has; an unavailable selected input falls back to DV.
+    func refreshInputs() {
+        let texts: [String?] = (0..<3).map { i in
+            let a = Pin.inputAvailable(i)
+            return a.ok ? nil : (a.why.isEmpty ? Pin.strerror(PIN_ERR_UNSUPPORTED) : a.why)
+        }
+        if texts != inputUnavailableText { inputUnavailableText = texts }
+        if usableInput(inputIndex) != inputIndex { inputIndex = Int(PIN_INPUT_DV.rawValue) }
+    }
+
+    func isInputAvailable(_ i: Int) -> Bool { i >= 0 && i < inputUnavailableText.count && inputUnavailableText[i] == nil }
+
+    /// The core's reason the analog inputs are off (nil while both are available), shown under the inputs.
+    var analogUnavailableHint: String? { inputUnavailableText[1] ?? inputUnavailableText[2] }
+
+    /// i if the core has that input, otherwise DV (a saved or command-line analog input).
+    private func usableInput(_ i: Int) -> Int {
+        i == Int(PIN_INPUT_DV.rawValue) || Pin.inputAvailable(i).ok ? i : Int(PIN_INPUT_DV.rawValue)
+    }
     /// 0 = analog panel, 1 = DV panel.
     var activePanelIndex: Int { isDvInput ? 1 : 0 }
 
@@ -687,6 +711,7 @@ final class WindowModel {
         }
         formatChoices.onChanged = { [unowned self] field in self.formatChoiceChanged(field) }
         retryOptions.onChanged = { [unowned self] field in self.retryOptionChanged(field) }
+        refreshInputs()
         probeEncoders()
     }
 
@@ -1519,7 +1544,7 @@ final class WindowModel {
     /// and the analog controls (applied when the device opens, like the saved ones). The title and --keep-raw have no field in this window; the
     /// script's own captures use them.
     func applyScriptSettings(_ l: pin_script_settings_t) {
-        if l.has_input != 0 { inputIndex = Int(l.input.rawValue) }
+        if l.has_input != 0 { inputIndex = usableInput(Int(l.input.rawValue)) }   // an input this build lacks: DV
         if l.has_std != 0, let s = standards.first(where: { $0.std == l.std }) { selectedStandard = s }
         let analog = !isDvInput
         if l.has_format_analog != 0 { selectAnalogFormat(l.format_analog) }
@@ -1604,7 +1629,8 @@ final class WindowModel {
     private func loadSettings() {
         loading = true
         defer { loading = false }
-        inputIndex = Swift.min(Swift.max(loadInt("gui.last_input", 0), 0), 2)
+        refreshInputs()
+        inputIndex = usableInput(Swift.min(Swift.max(loadInt("gui.last_input", 0), 0), 2))
         analogAspectIndex = Swift.min(Swift.max(loadInt("gui.aspect_analog", 0), 0), 2)
         let a = loadOutput("analog", defaultName: "analog")
         analogOutputDir = a.dir

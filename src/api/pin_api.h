@@ -96,6 +96,8 @@ typedef enum {
     PIN_ERR_CODEC,          /* muxer / encoder failure */
     PIN_ERR_NOMEM,
     PIN_ERR_INTERNAL,
+    PIN_ERR_UNSUPPORTED,    /* not available in this version / on this model (e.g. analog inputs until
+                               our analog images are wired in: pin_input_available()) */
 } pin_status_t;
 
 PIN_API uint32_t pin_api_version(void);          /* == PIN_API_VERSION */
@@ -317,7 +319,8 @@ PIN_API void pin_close_async(pin_session_t *s);
 PIN_API int pin_close_wait(int timeout_ms);
 
 /* Selects the input and (re)prepares the device for it: loads the right
- * FPGA design when switching between DV and analog. Non-blocking; state
+ * FPGA image when switching between DV and analog (our own images; PIN_ERR_UNSUPPORTED for an
+ * input this build does not have, see pin_input_available()). Non-blocking; state
  * goes PREPARING -> READY or ERROR. Not allowed while capturing.
  * Commands (this one, pin_deck, pin_capture_start, pin_capture_stop[_ex]) go to
  * the session's worker one at a time: a command posted while the one before is
@@ -325,6 +328,13 @@ PIN_API int pin_close_wait(int timeout_ms);
  * then fails with PIN_ERR_STATE (nothing is lost silently). An input switch
  * replaces one that was not taken yet. */
 PIN_API pin_status_t pin_set_input(pin_session_t *s, pin_input_t input);
+
+/* Whether this build can bring up the input at all (independent of a session and of a device):
+ * 1 yes, 0 no, with the reason for the user in why (may be NULL; 256 bytes are enough). DV is
+ * always available; the analog inputs come back with our own analog FPGA images and are not
+ * available until then (the vendor's analog capture was removed): pin_set_input() refuses them
+ * with PIN_ERR_UNSUPPORTED. GUIs disable / hide the analog inputs when this says 0. */
+PIN_API int pin_input_available(pin_input_t input, char *why, size_t why_cap);
 
 /* ---- analog controls (live, also during capture) ----------------------- */
 

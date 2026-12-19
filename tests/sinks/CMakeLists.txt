@@ -31,7 +31,7 @@ endif()
 add_executable(test_dv_rewrap test_dv_rewrap.c)
 target_link_libraries(test_dv_rewrap PRIVATE pinnacle_sinks pinnacle_engine_pure)
 add_test(NAME test_dv_rewrap COMMAND test_dv_rewrap
-    "${PIN_TEST_DATA}/ep88-pal.bin" "${PIN_TEST_DATA}/ep88-ntsc.bin")
+    "${PIN_TEST_DATA}/dv-pal-32k.dv" "${PIN_TEST_DATA}/dv-ntsc.dv")
 set_tests_properties(test_dv_rewrap PROPERTIES FIXTURES_REQUIRED pin_test_data)
 
 add_executable(test_analog_sinks test_analog_sinks.c)
@@ -84,14 +84,14 @@ target_link_libraries(test_hwenc_convert PRIVATE pinnacle_sinks)
 add_test(NAME test_hwenc_convert COMMAND test_hwenc_convert)
 
 # sink_hwenc end to end (with FFV1 standing in for the encoder where there is none, as on
-# Linux) and sink_ffv1's compression levels; DV from an EP 0x88 dump and from a .dv file
+# Linux) and sink_ffv1's compression levels; DV from two .dv files (PAL 32 kHz, NTSC)
 add_executable(test_hwenc_sink test_hwenc_sink.c)
 target_link_libraries(test_hwenc_sink PRIVATE pinnacle_sinks)
 if(UNIX AND NOT APPLE)
     target_link_libraries(test_hwenc_sink PRIVATE m)
 endif()
 add_test(NAME test_hwenc_sink COMMAND test_hwenc_sink
-    "${PIN_TEST_DATA}/ep88-pal.bin" "${PIN_TEST_DATA}/dv-ntsc.dv")
+    "${PIN_TEST_DATA}/dv-pal-32k.dv" "${PIN_TEST_DATA}/dv-ntsc.dv")
 set_tests_properties(test_hwenc_sink PROPERTIES TIMEOUT 300 FIXTURES_REQUIRED pin_test_data)
 
 # HDV monitor audio: an MP2 frame across a picture boundary (includes the module's source)

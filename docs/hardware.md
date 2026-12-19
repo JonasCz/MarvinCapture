@@ -7,21 +7,27 @@ FPGA**, plus an SAA7113H video decoder and an AC'97 audio codec on the analog
 side. Everything below was worked out by watching the vendor driver with usbmon
 and by reading its decompiled code; how the driver uses it is in the other docs.
 
+> **Since 2026-12-19 the app no longer uses the vendor FX2 firmware or the vendor FPGA
+> bitstreams.** It loads our own FX2 firmware into the FX2's RAM and our own FPGA images
+> ([startup.md](startup.md)). The board facts here still hold; what is said about the vendor
+> firmware, bitstreams and their protocol is reverse-engineering reference.
+
 ## Models
 
 All Marvin-family units use VID `0x2304`. The core has one model table
-(`src/core/pinnacle_model.c`, row = PID, name, supported flag, the two
-bitstream file names, decoder I2C address); nothing else hard-codes a PID.
+(`src/core/pinnacle_model.c`, row = PID, name, supported flag, decoder I2C address,
+EEPROM layout family, FX2 board (which build of our firmware), analog out); nothing else
+hard-codes a PID. Which FPGA image a mode takes is in `src/core/pinnacle_mode.c`.
 The vendor driver (`MarvinAVS64.sys`) branches on the PID in a few places; where
 it treats two PIDs alike they share a row's behaviour here.
 
 |  | PID | internal name | product | status |
 |---|---|---|---|---|
 | <a href="images/500-usb.jpg"><img src="images/500-usb.jpg" width="80" alt="Studio 500-USB"></a> | `0213` | Marvin-Lite | Studio **500-USB** | supported, tested |
-| <a href="images/510-usb.jpg"><img src="images/510-usb.jpg" width="80" alt="Studio 510-USB"></a> | `0223` | Marvin-510 | Studio **510-USB** | supported, tested (Windows: bring-up, DV capture, deck control, stdout streaming) |
+| <a href="images/510-usb.jpg"><img src="images/510-usb.jpg" width="80" alt="Studio 510-USB"></a> | `0223` | Marvin-510 | Studio **510-USB** | supported; tested with the vendor firmware (Windows: bring-up, DV capture, deck control, stdout streaming), not yet with ours |
 | <a href="images/700-usb.jpg"><img src="images/700-usb.jpg" width="80" alt="Studio 700-USB"></a> | `0212` | Marvin-CR | Studio **700-USB** | supported, tested |
-| <a href="images/710-usb.jpg"><img src="images/710-usb.jpg" width="80" alt="MovieBox Plus 710-USB"></a> | `0224` | Marvin-710 | **MovieBox Plus / 710-USB** | supported, tested |
-| <a href="images/moviebox-deluxe.jpg"><img src="images/moviebox-deluxe.jpg" width="80" alt="MovieBox Deluxe"></a> | `0206` | Marvin-classic | **MovieBox Deluxe** | supported, tested; the host downloads its FX2 firmware (see below) |
+| <a href="images/710-usb.jpg"><img src="images/710-usb.jpg" width="80" alt="MovieBox Plus 710-USB"></a> | `0224` | Marvin-710 | **MovieBox Plus / 710-USB** | supported; tested with the vendor firmware, not yet with ours |
+| <a href="images/moviebox-deluxe.jpg"><img src="images/moviebox-deluxe.jpg" width="80" alt="MovieBox Deluxe"></a> | `0206` | Marvin-classic | **MovieBox Deluxe** | supported, tested; it boots blank and the host loads our FX2 firmware into RAM (see below) |
 
 **Board families** (owner, 2026-12-18): four.
 - **Classic** = MovieBox Deluxe (`0206`): 100-pin FX2 (CY7C68013, 8 KB RAM), firmware RAM-loaded by the
@@ -75,17 +81,20 @@ in the config channel and flags it by `cr_config = 0` in the model table:
   CPUCS write (**code**, `FUN_0002bf8c`). The vendor driver also recognises a
   blank FX2 at 04b4:8613; we do not claim that PID (it would hijack other
   Cypress devices), the trigger is the failed `07 00` probe on 2304:0206.
-  Implemented in `pinnacle_ensure_fx2` (`src/core/pinnacle_fx2.c`; image
-  shipped as `firmware/fx2-marvin.bin`, see firmware/README.md): download,
-  close, re-open the same USB port path, retry the probe for up to 10 s.
+  This was implemented in `pinnacle_ensure_fx2` (`src/core/pinnacle_fx2.c`, with the vendor
+  image shipped as `firmware/fx2-marvin.bin`; both removed 2026-12-19): download,
+  close, re-open the same USB port path, retry the probe for up to 10 s. The core now
+  RAM-loads our own Deluxe firmware the same way and follows the unit on its port
+  (`pinnacle_bringup_open`, [startup.md](startup.md#the-open-path)); the vendor download
+  below is reference.
   Verified on a MovieBox Deluxe (2026-11-28): the unit re-enumerates with the
   same PID on the same port and answers the probe about 2-3 s after the
   download. Its descriptors after the download are the 500-USB's (below).
   While it is off the bus the core keeps listing it for the window whose
   session is bringing it up (`pin_enumerate`), so a GUI does not drop and
   reopen it. The device list shows no serial for a cold unit: the GUID is
-  read by the bring-up, not by the list probe. Missing file or a
-  unit that never comes back fails bring-up with `PINNACLE_ERR_NO_FX2_FIRMWARE`.
+  read by the bring-up, not by the list probe. A unit that never comes back fails
+  bring-up with `PINNACLE_ERR_NOT_FOUND` ("replug it").
   The 500/510 boot from EEPROM and never need this.
 
   **Bench, 2026-12-18 (hardware round 8, `build/hw-tests-2026-12-18-r8/`, vendor path only):** a
@@ -185,7 +194,7 @@ Two facts that shrank the work:
   There are three (OHCI for DV/HDV, Capture for analog, Render for analog
   output); see [analog.md](analog.md#three-fpga-bitstreams-the-key-to-analog).
   The OHCI one has MD5 `3888c23c9bcc81c88964c45d981a0b68`. They are Pinnacle's
-  copyright; see [firmware/README.md](../firmware/README.md).
+  copyright and are no longer shipped or used (removed 2026-12-19).
 
 ## What the FPGA is
 

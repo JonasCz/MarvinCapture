@@ -5,7 +5,7 @@
 
 .DESCRIPTION
   1. (first time only) builds the minimal static FFmpeg into third_party\.
-  2. Configures and builds the native core (marvin-core.dll, MarvinCaptureCLI, MarvinPlayoutDV)
+  2. Configures and builds the native core (marvin-core.dll, MarvinCaptureCLI, MarvinFpgaTool)
      with MSYS2 (x64: UCRT64 gcc, arm64: CLANGARM64 clang) into
      build\windows-<arch>\core, and runs the ctest suite.
   3. Builds the WinUI 3 app against that core (intermediates in
@@ -16,10 +16,11 @@
 
        MarvinCaptureGUI.exe       the GUI
        MarvinCaptureCLI.exe       the command-line program
-       MarvinPlayoutDV.exe          plays DV/HDV files out as a virtual deck (docs\playout.md)
+       MarvinFpgaTool.exe         developer tool for our own FPGA images (docs\fpga-tool.md)
        marvin-core.dll            the core library (+ libusb-1.0.dll,
                                   libwinpthread-1.dll)
-       firmware\                  FPGA bitstreams
+       firmware\                  our FPGA images (the built ones of scripts/app-images.sh;
+                                  the .rbf files are Quartus outputs, not in git)
 
   Build output is per platform (build\<os>-<arch>\), so a macOS or Linux build
   (scripts/build.sh) can live in the same tree.
@@ -64,6 +65,46 @@ function Run {
     param([string]$Exe, [string[]]$Arguments)
     & $Exe @Arguments
     if ($LASTEXITCODE -ne 0) { throw "$Exe failed with exit code $LASTEXITCODE" }
+}
+
+# Our FPGA images: the PowerShell side of scripts/app-images.sh (keep the two in step). The names
+# are the APP_IMAGES="..." line of that script, the path of each its entry in the hash manifest
+# src\core\pin_images_manifest.c (`{ "name", PIN_IMAGE_FPGA, ..., "fpga/.../x.rbf", ...`). The
+# .rbf files are Quartus outputs and not in git: an image missing from the manifest or not built
+# gives a warning, never an error. Copies each built one into $Dest (created, emptied first).
+function Copy-AppImages([string]$Root, [string]$Dest) {
+    $script = Join-Path $Root 'scripts\app-images.sh'
+    $manifest = Join-Path $Root 'src\core\pin_images_manifest.c'
+    if (Test-Path $Dest) { Remove-Item -Recurse -Force $Dest }
+    New-Item -ItemType Directory -Force $Dest | Out-Null
+    $line = Get-Content $script | Where-Object { $_ -match '^APP_IMAGES="([^"]*)"' } | Select-Object -First 1
+    if (-not $line -or $line -notmatch '^APP_IMAGES="([^"]*)"') {
+        Write-Warning "no APP_IMAGES line in $script`: no FPGA images copied"
+        return
+    }
+    $names = $Matches[1] -split '\s+' | Where-Object { $_ -ne '' }
+    if (-not (Test-Path $manifest)) {
+        Write-Warning "$manifest not found: no FPGA images copied"
+        return
+    }
+    $entries = @{}
+    foreach ($l in Get-Content $manifest) {
+        if ($l -match '^\s*\{\s*"([^"]*)",\s*PIN_IMAGE_FPGA,[^"]*"([^"]*)"') {
+            if (-not $entries.ContainsKey($Matches[1])) { $entries[$Matches[1]] = $Matches[2] }
+        }
+    }
+    foreach ($n in $names) {
+        if (-not $entries.ContainsKey($n)) {
+            Write-Warning "FPGA image '$n' is not in the manifest: not shipped"
+            continue
+        }
+        $src = Join-Path $Root ($entries[$n] -replace '/', '\')
+        if (-not (Test-Path $src)) {
+            Write-Warning "FPGA image '$n' is not built ($($entries[$n]); fpga/<image>/build.sh builds it)"
+            continue
+        }
+        Copy-Item $src $Dest -Force
+    }
 }
 
 $ucrt = Join-Path $Msys2 "$msysEnv\bin"
@@ -116,9 +157,6 @@ Step "Assembling build\$platform\dist"
 if (Test-Path $dist) { Remove-Item -Recurse -Force $dist }
 New-Item -ItemType Directory -Force $dist | Out-Null
 Copy-Item (Join-Path $core 'MarvinCaptureCLI.exe') $dist -Force
-Copy-Item (Join-Path $core 'MarvinPlayoutDV.exe') $dist -Force   # links the core statically, finds firmware\ next to itself
-Copy-Item (Join-Path $core 'MarvinPlayoutAnalog.exe') $dist -Force   # likewise
-Copy-Item (Join-Path $core 'MarvinRawCapture.exe') $dist -Force   # likewise (docs\rawcap.md)
 Copy-Item (Join-Path $core 'MarvinFpgaTool.exe') $dist -Force     # developer tool for own FPGA images (docs\fpga-tool.md)
 Copy-Item (Join-Path $core 'marvin-core.dll') $dist -Force
 # The software video decoder, one DLL per CPU level (x86-64-v3 / v2); only built when rustup with a
@@ -140,7 +178,7 @@ $tmpl = [IO.File]::ReadAllText((Join-Path $root 'docs\cli.md.template'))
 $new = $tmpl.Replace('@CLI_HELP@', "``````text`n$helpText`n``````")
 $helpDoc = Join-Path $root 'docs\cli.md'
 if (-not (Test-Path $helpDoc) -or [IO.File]::ReadAllText($helpDoc) -ne $new) { [IO.File]::WriteAllText($helpDoc, $new) }
-Copy-Item (Join-Path $root 'firmware') (Join-Path $dist 'firmware') -Recurse
+Copy-AppImages $root (Join-Path $dist 'firmware')
 
 # --- 4. GUI --------------------------------------------------------------------
 if (-not $SkipGui) {
@@ -160,8 +198,9 @@ if (-not $SkipGui) {
 
 # --- Check ---------------------------------------------------------------------
 Step "Checking build\$platform\dist"
-$expect = @('MarvinCaptureCLI.exe', 'MarvinPlayoutDV.exe', 'MarvinPlayoutAnalog.exe', 'MarvinRawCapture.exe', 'marvin-core.dll', 'libusb-1.0.dll', 'libwinpthread-1.dll',
-            'firmware\fpga-ohci.bin', 'firmware\fpga-capture.bin', 'firmware\fpga-render.bin', 'firmware\fx2-marvin.bin')
+# (the FPGA images are not checked: Copy-AppImages has warned about any that are not built)
+$expect = @('MarvinCaptureCLI.exe', 'MarvinFpgaTool.exe', 'marvin-core.dll', 'libusb-1.0.dll', 'libwinpthread-1.dll',
+            'firmware')
 if (-not $SkipGui) {
     # the .pri holds the compiled XAML: without it the GUI exits at start without a window
     $expect += 'MarvinCaptureGUI.exe', 'MarvinCaptureGUI.pri'

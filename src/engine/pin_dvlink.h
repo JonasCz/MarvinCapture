@@ -1,0 +1,135 @@
+/*
+ * Pinnacle Studio 500-USB open driver
+ * Copyright (C) 2026 Jonas Cz.
+ *
+ * This program is free software: you can redistribute it and/or modify it
+ * under the terms of the GNU Affero General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or (at your
+ * option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful, but WITHOUT
+ * ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
+ * FITNESS FOR A PARTICULAR PURPOSE. See the GNU Affero General Public License
+ * for more details.
+ *
+ * You should have received a copy of the GNU Affero General Public License
+ * along with this program. If not, see <https://www.gnu.org/licenses/>.
+ */
+
+/*
+ * The DV / HDV link of the session engine: our dv image over our FX2 firmware, the host 1394 stack
+ * on the tunnel transport, isochronous receive. What MarvinFpgaTool fw-1394 / fw-dv-capture proved
+ * on hardware (phase2-dv-capture.md sections 12-14), as the app's path:
+ *
+ *   up        alt 3, PA3 low (the image's I2C block running), the dv image's identity, event set-up
+ *             (55 = 03, 05 = 0), a USB reader thread on EP 0x82 + 0x86 (pin_fpkt merge), streams
+ *             on, the tunnel attached, OHCI link_init (GUID into the FW3226).
+ *   source    the first other node with an oMPR (p1394_find_camera), its name, our point-to-point
+ *             connection on its oPCR[0], the receive channel (pin_dvcap_channel).
+ *   ir        IR on that channel; the image's records of stream 1 queue up for the caller's thread
+ *             (pin_dvlink_take_iso); the watchdog (pin_dvcap_wd) restarts a desynced / dead /
+ *             silent context.
+ *   service   pump (async records: AR packets, AT status, self-IDs; the keep-alive), owed write
+ *             responses, AT queue (async AV/C of pin_deck), a bus reset: topology again and our
+ *             connection restored (IEC 61883-1: within 1 s).
+ *   down      IR off, connection released, link off, the PCI layer off, streams off, PA3 high.
+ *
+ * The reader thread only runs pin_fpkt and splits the records: stream 2 (DMA events) to a queue the
+ * tunnel's poll drains (so synchronous 1394 calls on the caller's thread see them), stream 1 (IR) to
+ * a byte ring the caller drains. Everything else runs on the caller's thread.
+ */
+
+#ifndef PIN_DVLINK_H
+#define PIN_DVLINK_H
+
+#include "pin_fpkt.h"
+#include "pin_dvcap.h"
+
+#include "../core/pinnacle_1394.h"
+#include "../core/pinnacle_bringup.h"
+
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct pin_dvlink pin_dvlink_t;
+
+typedef struct {
+    pinnacle_device_t *dev;        /* NULL: no device (tests feed pin_dvlink_feed_usb) */
+    pinnacle_bringup_t *bu;        /* our firmware on dev, the dv image loaded */
+    pinnacle_1394_t *link;         /* the session's link (pin_deck uses it): p1394_init'ed here */
+    unsigned transfers;            /* USB reads queued per endpoint, 512 bytes each (default 256:
+                                    * ~70 ms of DV before the device buffers start to fill) */
+    unsigned iso_ring_bytes;       /* IR record ring (default 8 MB: ~2 s of DV) */
+    unsigned async_queue;          /* event records queued for the tunnel (default 65536) */
+} pin_dvlink_cfg_t;
+
+typedef struct {
+    /* USB / stream side */
+    uint64_t usb_bytes;
+    uint64_t iso_records, iso_bytes, iso_ring_overflows, iso_usb_losses;
+    uint64_t async_records, async_queue_overflows, async_losses;
+    pin_fpkt_stats_t fpkt;         /* pin_fpkt's counters (copied at each take) */
+    /* link side */
+    unsigned bus_resets;
+    unsigned connection_restores, connection_restore_failures;
+    unsigned ir_starts;
+    pin_dvcap_wd_t wd;             /* the watchdog's counters */
+    unsigned max_queue_empty_ms[2];
+} pin_dvlink_stats_t;
+
+pin_dvlink_t *pin_dvlink_new(const pin_dvlink_cfg_t *cfg);
+void pin_dvlink_free(pin_dvlink_t *lk);
+
+/* The link up (see above). 0, or -1 with the reason in why. */
+int pin_dvlink_up(pin_dvlink_t *lk, char *why, size_t cap);
+
+/* The DV source: fills dev->camera_node (0: none on the bus), camera_vendor / model, node_count,
+ * connects to its oPCR[0] and chooses the channel (dev->iso_channel, dev->pcr_connected). 0 when a
+ * source was found, 1 when none (the link stays up, listening on the broadcast channel), -1 on an
+ * error. */
+int pin_dvlink_find_source(pin_dvlink_t *lk);
+/* Releases our connection (if any). */
+void pin_dvlink_release_source(pin_dvlink_t *lk);
+
+/* IR on dev->iso_channel / off. 0 or -1. */
+int pin_dvlink_ir_start(pin_dvlink_t *lk);
+int pin_dvlink_ir_stop(pin_dvlink_t *lk);
+
+/* Hands the queued IR records to fn (pin_fpkt_record_fn, stream 1) on the caller's thread, at most
+ * max records (0 = all queued). A USB-side loss of stream 1 before a record is reported first with
+ * usb_loss(user). Returns the records handed over. */
+unsigned pin_dvlink_take_iso(pin_dvlink_t *lk, pin_fpkt_record_fn fn, void (*usb_loss)(void *user), void *user,
+                             unsigned max);
+
+/* Serves the bus for up to ms (pump, owed responses, async AT queue, bus resets with the connection
+ * restored). Returns 0, 1 when a bus reset was seen in this call, -1 when the image's layer went
+ * off or the USB reader stopped (the link is gone: down + up again). */
+int pin_dvlink_service(pin_dvlink_t *lk, unsigned ms);
+
+/* The IR watchdog, about every 100 ms while IR runs (cheap otherwise: it returns at once). 1 when it
+ * restarted IR (the caller then restarts its record parser: pin_dvunits_ir_restart), 0 when not,
+ * -1 when a restart failed. */
+int pin_dvlink_watchdog(pin_dvlink_t *lk);
+
+/* Everything off (see above); safe at any stage and more than once. */
+void pin_dvlink_down(pin_dvlink_t *lk);
+
+int pin_dvlink_is_up(const pin_dvlink_t *lk);
+void pin_dvlink_get_stats(pin_dvlink_t *lk, pin_dvlink_stats_t *out);
+
+/* The reader thread's entry (also for tests without a device): one completed bulk transfer of
+ * endpoint ep (0 = EP 0x82, 1 = EP 0x86). Thread-safe. */
+void pin_dvlink_feed_usb(pin_dvlink_t *lk, unsigned ep, const uint8_t *data, size_t len, uint64_t now_ms);
+
+/* The tunnel's io.poll: drains the queued event records into the transport (exposed for tests). */
+int pin_dvlink_poll_async(pin_dvlink_t *lk, unsigned timeout_ms);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* PIN_DVLINK_H */

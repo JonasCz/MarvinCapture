@@ -36,6 +36,8 @@
 
 #include "../api/pin_api.h"
 #include "../core/pinnacle_model.h"
+#include "../core/pinnacle_mode.h"
+#include "pin_asrc.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -94,24 +96,32 @@ void pin_session_monitor_enable(pin_session_t *s, int enabled);
 int pin_session_monitor_read(pin_session_t *s, int16_t *out, int max_frames);
 int pin_session_monitor_available(pin_session_t *s);
 
+/* Global: the analog source sessions use (pin_asrc.h); NULL (the default) = no analog input. Set
+ * before sessions are opened. */
+void pin_session_set_analog_source(const pin_asrc_ops_t *ops);
+int pin_session_analog_available(void);
+/* Why the analog inputs are not available (for pin_input_available()). */
+const char *pin_session_analog_unavailable_text(void);
+
 /* Global (not per-session): firmware directory override, see pin_api.h's
- * pin_set_firmware_dir(). Resolves fpga-ohci.bin / fpga-capture.bin. */
+ * pin_set_firmware_dir(). Where our FPGA images (dv.rbf, acap.rbf, ...) are looked for first. */
 pin_status_t pin_session_set_firmware_dir(const char *utf8_dir);
 /* pin_set_app_dirs(): settings, lock files and a temp file (none used at present). */
 pin_status_t pin_session_set_app_dirs(const char *config_dir, const char *runtime_dir,
                                       const char *temp_dir);
-/* Finds the model's bitstream for the kind (model->dv_bitstream / analog_bitstream) in, in order: the pin_set_firmware_dir() dir,
- * the settings key Paths/firmware_dir, firmware/ next to the core library,
- * firmware/ next to the executable. PIN_OK: *out is an existing file of the
- * right size. PIN_ERR_FIRMWARE: *why (optional) says what is wrong and which
- * directories were searched. */
 /* The software decoder library (pin_swdec.h), looked for next to the core library; NULL if it
  * cannot be loaded (why says so). */
 struct pin_swdec;
 const struct pin_swdec *pin_session_swdec(char *why, size_t why_cap);
 
-pin_status_t pin_session_firmware_path(const pinnacle_model_t *model, pin_kind_t for_kind,
-                                       char *out, size_t out_size, char *why, size_t why_size);
+/* Finds the file of the FPGA image the mode takes on the model (pinnacle_mode.h) in, in order: the
+ * pin_set_firmware_dir() dir, the settings key Paths/firmware_dir, firmware/ next to the core
+ * library, firmware/ next to the executable, and in a development build the source tree. PIN_OK:
+ * *out is an existing file (its identity is checked against the manifest when it is loaded).
+ * PIN_ERR_FIRMWARE: *why (optional) says what is wrong (no such image for the model / in this
+ * build, or which directories were searched). */
+pin_status_t pin_session_image_path(const pinnacle_model_t *model, pinnacle_mode_t mode, char *out, size_t out_size,
+                                    char *why, size_t why_size);
 
 /* Global (not per-session): the replay (virtual device) source file, see
  * pin_api.h's pin_set_replay_file(). NULL/"" clears it. The getter returns

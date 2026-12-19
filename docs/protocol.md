@@ -6,6 +6,14 @@ step by step is in [startup.md](startup.md), AV/C deck control in
 [deck-control.md](deck-control.md), and how to run and verify a capture in
 [usage.md](usage.md).
 
+> **Reference only.** Since 2026-12-19 the app no longer uses the vendor FX2 firmware or the
+> vendor FPGA bitstreams: it runs on our own firmware and our own `dv` image, which drives the
+> FireWire chip through a PCI tunnel and sends its records on EP 0x82 / EP 0x86 (no EP 0x88)
+> ([startup.md](startup.md), [handoff/stream-format.md](handoff/stream-format.md),
+> [handoff/phase2-dv-capture.md](handoff/phase2-dv-capture.md)). This page describes the vendor
+> OHCI bitstream's command channel and EP 0x88 framing as reverse-engineered; the AV/C and
+> IEC 61883 parts still apply.
+
 ## The device is an OHCI-1394 controller
 
 Disassembling `MarvinBus64.sys` (Ghidra) showed the driver carries **two**

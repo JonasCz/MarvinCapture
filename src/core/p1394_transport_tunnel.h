@@ -27,9 +27,8 @@
  * Two pluggable layers below it (docs/handoff/host-1394-transport.md):
  *   p1394_tunnel_io_t   runs one tunnel entry and delivers event records: the mock OHCI model in
  *                       tests, or the I2C entry protocol below, or later a USB-record path;
- *   p1394_tunnel_i2c_t  register reads/writes on the image's I2C slave (0xf0): over the vendor
- *                       firmware's config ops today (p1394_tunnel_i2c_fpkt), over EP1 of our own
- *                       FX2 firmware later - only these two callbacks change.
+ *   p1394_tunnel_i2c_t  register reads/writes on the image's I2C slave (0xf0) over EP1 of our own
+ *                       FX2 firmware (p1394_transport_i2c_fx2fw.h).
  *
  * Every address and offset the image decides is in p1394_tunnel_config_t, defaulted by
  * p1394_tunnel_config_default(); the defaults are assumptions (marked GUESS in the doc) until the
@@ -299,11 +298,6 @@ typedef struct {
 /* Fills io with the I2C entry protocol over bus (s keeps its state; no event path: io->poll is
  * NULL, set it when the image has one). */
 void p1394_tunnel_io_i2c(p1394_tunnel_io_t *io, p1394_tunnel_i2c_io_t *s, const p1394_tunnel_i2c_t *bus);
-
-/* The I2C access over the core's image register functions (pinnacle_fpkt_read / _write: the vendor
- * firmware's config ops today). For our own FX2 firmware replace only this binding (EP1 commands
- * forwarded to the same I2C slave; docs/handoff/fx2-own-firmware.md). */
-void p1394_tunnel_i2c_fpkt(p1394_tunnel_i2c_t *bus, pinnacle_fpkt_t *f);
 
 /* The 12-byte entry and 8-byte reply encodings (phase1-pci.md §2; the same as pin_pci.c's, here
  * so the core needs nothing from the engine library). */

@@ -77,19 +77,53 @@ void p1394_init(pinnacle_1394_t *l, pinnacle_device_t *dev)
     l->local_node = 0xffc0;
     l->next_tl = 2;
     l->at_evt = -1;
-    l->tp = &p1394_vendor_ops;
+    l->tp = &p1394_none_ops;
     l->bus_generation = -1;
 }
 
-/* A link that was zero-filled rather than p1394_init()ed keeps the vendor transport, as before. */
+/* No transport selected (p1394_init() before p1394_set_transport(), or a zero-filled link): every
+ * operation fails. The only transport is the tunnel of our dv image (p1394_transport_tunnel.h);
+ * the vendor image's EP 0x02 / EP 0x84 transport was removed with the vendor images. */
+static int none_reg_write(pinnacle_1394_t *l, uint16_t off, uint32_t val)
+{
+    (void)l; (void)off; (void)val;
+    return -1;
+}
+static int none_reg_read_send(pinnacle_1394_t *l, uint16_t off)
+{
+    (void)l; (void)off;
+    return -1;
+}
+static int none_pump(pinnacle_1394_t *l, unsigned timeout_ms)
+{
+    (void)l; (void)timeout_ms;
+    return -1;
+}
+static int none_at_send(pinnacle_1394_t *l, const uint32_t hdr[4], unsigned hdr_len, const uint8_t *payload,
+                        unsigned plen)
+{
+    (void)l; (void)hdr; (void)hdr_len; (void)payload; (void)plen;
+    return -1;
+}
+static int none_link_init(pinnacle_1394_t *l)
+{
+    (void)l;
+    return -1;
+}
+
+const p1394_transport_ops_t p1394_none_ops = {
+    "none", none_reg_write, none_reg_read_send, none_pump, none_at_send, none_link_init,
+    NULL, NULL, NULL, NULL, NULL,
+};
+
 static const p1394_transport_ops_t *TP(const pinnacle_1394_t *l)
 {
-    return l->tp ? l->tp : &p1394_vendor_ops;
+    return l->tp ? l->tp : &p1394_none_ops;
 }
 
 void p1394_set_transport(pinnacle_1394_t *l, const p1394_transport_ops_t *ops, void *ctx)
 {
-    l->tp = ops ? ops : &p1394_vendor_ops;
+    l->tp = ops ? ops : &p1394_none_ops;
     l->tp_ctx = ctx;
 }
 

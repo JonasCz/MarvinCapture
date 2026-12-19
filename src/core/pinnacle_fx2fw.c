@@ -1013,7 +1013,7 @@ int pinnacle_fx2fw_board_for_model(const pinnacle_model_t *m)
 {
     if (!m)
         return PINNACLE_FX2FW_BOARD_UNKNOWN;
-    return m->fx2_firmware ? PINNACLE_FX2FW_BOARD_DELUXE : PINNACLE_FX2FW_BOARD_MARVIN56;
+    return m->fx2_board == PINNACLE_MODEL_FX2_DELUXE ? PINNACLE_FX2FW_BOARD_DELUXE : PINNACLE_FX2FW_BOARD_MARVIN56;
 }
 
 pinnacle_fx2fw_err_t pinnacle_fx2fw_image_from_blob(const pinnacle_fx2fw_blob_t *b, uint16_t code_end,

@@ -288,14 +288,14 @@ static void mfree(mres_t *r)
     free(r->m.co);
 }
 
-/* out (after the reassembler's PAT and PMT) is a contiguous run of whole packets of h */
+/* out is a contiguous run of whole packets of h */
 static int is_piece_of(const uint8_t *out, size_t out_len, const uint8_t *h, size_t hlen, size_t *at)
 {
-    if (out_len < 3 * 188 || out_len % 188 || out[0] != 0x47)
+    if (out_len < 188 || out_len % 188 || out[0] != 0x47)
         return 0;
-    size_t body = out_len - 2 * 188;
+    size_t body = out_len;
     for (size_t off = 0; off + body <= hlen; off += 188)
-        if (memcmp(h + off, out + 2 * 188, body) == 0) {
+        if (memcmp(h + off, out, body) == 0) {
             if (at)
                 *at = off;
             return 1;
@@ -344,7 +344,7 @@ static void test_mixed(const char *pal, const char *hdv, const char *ntsc)
         CHECK(r.code == POUT_EXIT_OK && r.nfiles == 3);
         if (r.nfiles == 3) {
             CHECK(r.len[0] == pal_len && memcmp(r.data[0], pd, pal_len) == 0);
-            CHECK(is_piece_of(r.data[1], r.len[1], hd, hdv_len, &at) && r.len[1] >= hdv_len * 9 / 10);   /* from the first GOP to the last whole picture */
+            CHECK(is_piece_of(r.data[1], r.len[1], hd, hdv_len, &at) && r.len[1] >= hdv_len * 9 / 10);   /* from a GOP start to the end */
             CHECK(r.len[2] == ntsc_len && memcmp(r.data[2], nd, ntsc_len) == 0);
         }
         mfree(&r);
@@ -576,16 +576,9 @@ int main(void)
             err[0] = 0;
             int code = run(a, 1, 0, &c, &out, &out_len, &sent, err, sizeof err);
             CHECK(code == POUT_EXIT_OK);
-            CHECK(out && out_len > 1000 && out_len % 188 == 0 && out_len <= hlen + 2 * 188);
-            if (out && out_len > 3 * 188 && out_len % 188 == 0) {
-                /* PAT and PMT first (the reassembler's own), then input from a GOP start on */
-                CHECK(out[0] == 0x47);
-                size_t body = out_len - 2 * 188;
-                int found = 0;
-                for (size_t off = 0; off + body <= hlen && !found; off += 188)
-                    found = memcmp(h + off, out + 2 * 188, body) == 0;
-                CHECK(found);
-            }
+            CHECK(out && out_len > 1000 && out_len % 188 == 0 && out_len <= hlen);
+            if (out && out_len > 188 && out_len % 188 == 0)
+                CHECK(is_piece_of(out, out_len, h, hlen, NULL));
             free(out);
             free(h);
         }

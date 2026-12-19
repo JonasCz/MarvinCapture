@@ -1,7 +1,10 @@
 # decode
 
-The software decoder for raw captures from MarvinRawCapture ([docs/rawcap.md](../docs/rawcap.md)),
-built here alongside the capture side so the two can change together: the capture format
+The software decoder for raw captures of the SAA7113's ADC samples, built here alongside the
+capture side so the two can change together. The captures now come from our `araw` FPGA image
+(`MarvinFpgaTool fw-acap-capture`, later the app). The earlier capture program, MarvinRawCapture,
+was removed ([docs/rawcap.md](../docs/rawcap.md)); the captures in `captures/` that it made keep
+their format. The capture format
 (`BASE.u8`, `BASE.wav`, `BASE.txt`, `BASE.stamps.csv`, `BASE.clock.csv`), the Y/C pair order,
 free-run vs line-locked, and the decoder's needs feed back into the FPGA design and the CLI.
 

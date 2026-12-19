@@ -1,14 +1,127 @@
-# Device start-up, step by step (2026-09-25)
+# Device start-up, step by step
 
-What the driver sends between plugging in and receiving the first stream byte.
-It explains each step and where it comes from. It also says what is still
-unknown, and which steps were tested for being necessary.
+What the core does between opening a unit and receiving the first stream byte. Since
+2026-12-19 the app uses only our own FX2 firmware and our own FPGA images: no vendor firmware
+or bitstream is loaded or shipped. The open path is in
+[`src/core/pinnacle_bringup.h`](../src/core/pinnacle_bringup.h) (firmware and image),
+[`src/core/pinnacle_mode.h`](../src/core/pinnacle_mode.h) (which image a mode takes) and
+[`src/engine/pin_dvlink.h`](../src/engine/pin_dvlink.h) (the DV link). The vendor bring-up this
+page used to describe is kept at the end as reference.
 
-The 1394 part used to be a verbatim replay of 232 EP 0x02 packets recorded
-from Windows. It is now generated step by step in
-[`src/core/pinnacle_1394.c`](../src/core/pinnacle_1394.c) (`p1394_link_init`,
-`p1394_find_camera`, `p1394_connect`, `p1394_ir_start`), called from
-`pinnacle_stream_start()`.
+## The open path
+
+1. **Our FX2 firmware already runs?** The core sends PROBE on EP1. If our full firmware answers
+   (an earlier session since the plug-in), nothing is loaded. A minimal build (left by
+   MarvinFpgaTool) or a protocol version this core does not speak is loaded over.
+2. **Takeover.** The firmware is built into the core (`fx2fw/`, `src/core/fx2fw_images`) and is
+   loaded into the FX2's RAM. The boot EEPROM is never written, so a replug brings the vendor
+   firmware back.
+   - 500-USB, 510-USB, 700-USB, 710-USB: loaded without re-enumeration; the USB handle stays
+     valid. The GUID is read with the vendor firmware first and kept in our image.
+   - MovieBox Deluxe: it boots blank. RAM load, then it re-enumerates (~1.5 s) and the core
+     follows it on its USB port path. This cannot work from a borrowed file descriptor
+     (Android, `-d fd:N`): the open fails with a message that says so.
+3. **Ours answers.** PROBE again (up to 10 tries). Every open raises PA3: the FPGA's I2C block
+   is held and our images' outputs are cleared.
+4. **GUID.** Read from the firmware's INFO block (the Deluxe: from its ID EEPROM over I2C).
+   Without it the FireWire side uses a fallback GUID (a warning in the log).
+5. **The image for the mode** (`pinnacle_mode.h`): `dv` for DV/HDV capture; `acap` / `araw`
+   for analog capture and `aplay` for analog playout (models with analog out only), not wired
+   into the session yet; `dvout` reserved for DV/HDV playout. The file is looked for in the image
+   folders ([usage.md](usage.md#fpga-images-and-firmware)) and checked against the hash manifest
+   (`src/core/pin_images_manifest.c`: size and SHA-256). Any other file is refused. Within a
+   session, an image that already runs for the mode is not loaded again.
+6. **POWER cycle.** Before the first image load of an open that loaded our firmware, the FPGA's
+   power is cycled: the FPGA starts clean and the FW3226 forgets a GUID a vendor driver wrote
+   into it. Boards without the POWER op (the Deluxe) skip this step.
+7. **Image load** with the image's own clock and reset policy, taken from its manifest entry:
+   power on, PCI reset (PRST#) held, IFCLK switched while nCONFIG is low (30 MHz for `dv`,
+   48 MHz for `acap`, `araw`, `aplay`; the `...30` variants 30 MHz), the bitstream sent over EP1.
+   PRST# is released after the load only for `dv` (at 30 MHz). Then the image's identity
+   registers 00-03 are read back (magic `4D`, design id); a mismatch fails the open.
+8. **DV link up** (`pin_dvlink_up`): alt setting 3, PA3 low (the image's I2C block running), the
+   `dv` image's identity, event set-up, a USB reader thread on EP 0x82 + EP 0x86, the streams
+   on, the PCI tunnel attached. The host then runs the whole OHCI 1.1 bring-up of the FW3226
+   through the tunnel (`p1394_link_init`: soft reset, LPS, self-ID buffer, config ROM, AR and AT
+   contexts, the GUID into the FW3226, link enable, bus reset). Details:
+   [handoff/host-1394-transport.md](handoff/host-1394-transport.md),
+   [handoff/phase2-dv-capture.md](handoff/phase2-dv-capture.md).
+9. **The source** (`pin_dvlink_find_source`): the first other node with an oMPR, its name from
+   its config ROM, our point-to-point connection on its oPCR[0], the channel from the oPCR (see
+   "The camera" below).
+10. **Isochronous receive** on that channel. The image's records (stream 1) go to the session's
+    frame assembler (`pin_dvunits.h`). A watchdog restarts a receive context that lost sync,
+    died or went silent. A bus reset restores the connection within 1 s (IEC 61883-1).
+
+**Closing.** Receive off, the connection released, the link off, the image's PCI layer off, the
+streams off, PA3 high. The image stays loaded. Leaving a mode raises PA3 too. A unit that went
+away (unplugged) is taken over anew on the next open, since a replug brings the vendor firmware
+back.
+
+**Timing** with our firmware has not been measured yet. With the vendor bitstream the DV
+bring-up took about 5.4 s from a cold start.
+
+## The camera
+
+The host 1394 stack (`src/core/pinnacle_1394.c`) finds and connects to the camera the same way
+over our `dv` image as it did over the vendor bitstream.
+
+| step | how |
+|---|---|
+| **Find it** | Read the output master plug register (`oMPR`, CSR `0xFFFFF0000900`) of every other node. The first node that answers is the camera. The Canon HDV gives `0x3fff0001`: broadcast channel base 63, 1 output plug. |
+| **Connect** (IEC 61883-1) | Read `oPCR[0]` (`…0904`), then lock/compare-swap it with the point-to-point count + 1. Retry with the returned value if something changed in between. The Canon gives `0x003f0092` → `0x013f0092`: channel 63, S100, 146 quadlets per packet. When playing, the online bit is also set (`0x813f…`). |
+| **Listen** | The channel is taken from the oPCR, not hardcoded. |
+
+The vendor trace did the same lock, but with its expected old value
+hardcoded (`0xC03F3C7A`). A compare-swap with a stale "expected" value
+silently does nothing. That was one reason to generate this step instead of
+replaying it.
+
+## Our config ROM
+
+This is what the camera sees when it reads our node. The host writes it into the FW3226
+(step 8 above). The layout is MarvinBus64's; only the GUID is unit-specific, and it is read
+from the unit (step 4 above).
+
+```
+0404xxxx  bus info block: info 4, crc_length 4, CRC
+31333934  "1394"
+f000a002  irmc cmc isc bmc, max_rec 10 (2048 B), link speed S400
+<GUID hi> <GUID lo>                           e.g. fb82ad03 128d3000
+0004xxxx  root directory, 4 entries
+0c0083c0  node capabilities
+03vvvvvv  module vendor ID (= GUID bits 63:40)
+81000007  -> text leaf "Pinnacle Systems"
+d1000001  -> unit directory
+0004xxxx  unit directory: 12vvvvvv specifier ID, 13000000 version,
+          17000000 model, 8100000d -> text leaf "Marvin Series  "
+two text leaves (UTF-16LE, language 0x409)
+```
+
+The CRCs are computed the way the vendor computes them. That is CRC-CCITT
+(0x1021) over each quadlet's bytes in **little-endian** order, where IEEE
+1212 specifies big-endian. For the development unit this reproduces the
+vendor ROM byte for byte (checked against the config ROM dump the since removed `PINNACLE_DEBUG_1394=2` printed; `--debug` still logs the ROM words).
+
+The camera does not appear to need our ROM: leaving it out changed nothing.
+It is kept for three reasons:
+
+- IEEE 1394 nodes are expected to publish one.
+- Other cameras, or the Windows-style bus managers some cameras implement,
+  may read it.
+- It must carry the unit's own GUID. Other units, revisions and the other
+  Marvin models (510-USB, 700-USB, 710) do not share the development
+  unit's GUID, so the GUID is read from the device and never hardcoded (on the
+  510-USB the read works the same way).
+
+## Reference: the vendor bring-up (no longer used)
+
+Everything below describes the vendor FX2 firmware and the vendor "OHCI" bitstream: the
+EP 0x02 message protocol and the sequence the driver used until 2026-12-19. None of it runs any
+more. It is kept as reverse-engineering reference. The vendor config-channel bring-up (80
+replayed exchanges on EP 0x01 / 0x81, the `05 00` / `06 00` ready checks, the bitstream upload on
+EP 0x02) and the warm start (recognising which vendor design the FPGA held) are in git history
+(this file before 2026-12-19).
 
 **Sources.** The meanings come from these places:
 
@@ -25,51 +138,9 @@ from Windows. It is now generated step by step in
 - **trace**: the value was observed, but its meaning is not known.
 - **tested**: we removed the step and watched what happened.
 
-The same sequence runs unchanged on the 510-USB (PID 0223, verified on hardware
-without a camera: both bitstreams load, GUID is read, `NodeID 0xc000ffc0`, bus of
-one node). See [hardware.md](hardware.md#models).
+### Phase 2 — the 1394 link (`p1394_link_init`)
 
-## Phase 1 — USB side (unchanged, still a replay)
-
-0. **MovieBox Deluxe only (0206): FX2 firmware.** If the `07 00` probe is not
-   answered `07 01`, `fx2-marvin.bin` is downloaded over EP0 (vendor request
-   `0xA0`, CPUCS `0xE600` = 1, 512-byte blocks, CPUCS = 0, 50 ms settle), the
-   unit is re-opened on the same port and probed again (up to 10 s). Source:
-   **code** (`FUN_0002bf8c`); the re-enumeration wait is a guess; untested on
-   hardware. Skipped on every other model. See [hardware.md](hardware.md#models).
-1. **Select alt setting 0.**
-2. **Config-channel bring-up (EP 0x01 / 0x81).** This replays 80
-   exchanges, `PINNACLE_CONFIG_PREBITSTREAM_SEQ` in `protocol_data.h`.
-   - Most of them are SAA7113 analog-decoder I2C writes. The decoder sits at
-     I2C address `0x4a`; that address is in the code of `MarvinAVS64.sys`,
-     which uses `0x48` only for PID `0x20b`, a model this driver's INF does not
-     bind (not 0206, as an earlier version of these notes said).
-   - Removing the whole sequence stops the device coming up. That was tested
-     earlier: see [protocol.md](protocol.md).
-   - Two of the exchanges read the device's configuration memory:
-
-     | request | reply bytes 4..11 on the development unit | use |
-     |---|---|---|
-     | `80 00 08 00…` | `fb82ad03 8d615d0e` | unknown ID |
-     | `80 03 08 00…` | `fb82ad03 128d3000` | **the 1394 GUID**; see step 25 |
-
-     `pinnacle_init_hardware()` keeps both replies (`dev->guid_hi/lo`,
-     `dev->id0`).
-   - `05 00` → `05 01` is the "FPGA loader ready" check. `MarvinAVS64.sys`
-     sends the same `{5,0}` request and needs a reply of 1 before it loads a
-     bitstream (**code**).
-3. **FPGA bitstream (EP 0x02, 5 transfers, 78,422 bytes).**
-   - This is the **"OHCI"** bitstream. `MarvinAVS64.sys` embeds three
-     different bitstreams (`FUN_0002c280`), and we checked that this one is
-     byte-identical to our file.
-   - The other two, for analog capture and for render, are described in
-     [analog.md](analog.md#background-the-vendor-driver-other-marvin-models-the-three-bitstreams).
-4. **Wait 1.5 s**, then `06 00` → `06 01` (FPGA up).
-5. **Select alt setting 1.**
-
-## Phase 2 — the 1394 link (`p1394_link_init`)
-
-### EP 0x02 message types
+#### EP 0x02 message types
 
 Each message starts with a little-endian u32. Bits 31:28 give the type;
 bit 27 means a reply is wanted, with a tag in bits 26:20.
@@ -83,7 +154,7 @@ bit 27 means a reply is wanted, with a tag in bits 26:20.
 | 8 | Block write into device RAM (`len` in bits 26:16, address in bits 15:0) | |
 | 9 / 10 | Device → host: DMA data into RAM / `IntEvent` | |
 
-### The steps
+#### The steps
 
 "Needed?" is the result of leaving that one step out and running
 `state play wait:4 stop` (deck commands, run with the since removed `pindeck` tool) on the Canon HDV camera. The next run
@@ -130,7 +201,7 @@ always recovered without a replug.
   - **Tested as necessary:** without them the stream starts, and then the
     command channel stalls within a second.
 
-### USB-side register 0 (type 4, index 0)
+#### USB-side register 0 (type 4, index 0)
 
 | bits | meaning | source |
 |---|---|---|
@@ -142,57 +213,7 @@ In the trace, register 0 is written as `0x00b40000` at start-up and when a
 listen starts, and as `0x00b40100` at stop. It is **not** a mode or crossbar
 switch.
 
-### Our config ROM
-
-This is what the camera sees when it reads our node. The layout is
-MarvinBus64's; only the GUID is unit-specific, and we now read it from the
-device (Phase 1, request `80 03`).
-
-```
-0404xxxx  bus info block: info 4, crc_length 4, CRC
-31333934  "1394"
-f000a002  irmc cmc isc bmc, max_rec 10 (2048 B), link speed S400
-<GUID hi> <GUID lo>                           e.g. fb82ad03 128d3000
-0004xxxx  root directory, 4 entries
-0c0083c0  node capabilities
-03vvvvvv  module vendor ID (= GUID bits 63:40)
-81000007  -> text leaf "Pinnacle Systems"
-d1000001  -> unit directory
-0004xxxx  unit directory: 12vvvvvv specifier ID, 13000000 version,
-          17000000 model, 8100000d -> text leaf "Marvin Series  "
-two text leaves (UTF-16LE, language 0x409)
-```
-
-The CRCs are computed the way the vendor computes them. That is CRC-CCITT
-(0x1021) over each quadlet's bytes in **little-endian** order, where IEEE
-1212 specifies big-endian. For the development unit this reproduces the
-vendor ROM byte for byte (checked against the config ROM dump the since removed `PINNACLE_DEBUG_1394=2` printed; `--debug` still logs the ROM words).
-
-The camera does not appear to need our ROM: leaving it out changed nothing.
-It is kept for three reasons:
-
-- IEEE 1394 nodes are expected to publish one.
-- Other cameras, or the Windows-style bus managers some cameras implement,
-  may read it.
-- It must carry the unit's own GUID. Other units, revisions and the other
-  Marvin models (510-USB, 700-USB, 710) do not share the development
-  unit's GUID, so the GUID is read from the device and never hardcoded (on the
-  510-USB the read works the same way).
-
-## Phase 3 — the camera
-
-| step | how |
-|---|---|
-| **Find it** | Read the output master plug register (`oMPR`, CSR `0xFFFFF0000900`) of every other node. The first node that answers is the camera. The Canon HDV gives `0x3fff0001`: broadcast channel base 63, 1 output plug. |
-| **Connect** (IEC 61883-1) | Read `oPCR[0]` (`…0904`), then lock/compare-swap it with the point-to-point count + 1. Retry with the returned value if something changed in between. The Canon gives `0x003f0092` → `0x013f0092`: channel 63, S100, 146 quadlets per packet. When playing, the online bit is also set (`0x813f…`). |
-| **Listen** | The channel is taken from the oPCR, not hardcoded. |
-
-The vendor trace did the same lock, but with its expected old value
-hardcoded (`0xC03F3C7A`). A compare-swap with a stale "expected" value
-silently does nothing. That was one reason to generate this step instead of
-replaying it.
-
-## Phase 4 — isochronous receive (`p1394_ir_start`)
+### Phase 4 — isochronous receive (`p1394_ir_start`)
 
 | what | value | meaning |
 |---|---|---|
@@ -212,7 +233,7 @@ replaying it.
    point-to-point count − 1. The vendor's stop trace ends with the matching
    oPCR read.
 
-## What was dropped, and why
+### What was dropped, and why
 
 The replayed start sequence also contained the following. None of it is
 needed for capture or deck control:
@@ -245,115 +266,7 @@ needed for capture or deck control:
 Bring-up is 5.4 s instead of ~16 s, and most of what remains is the
 bitstream upload and the 1.5 s FPGA settle time.
 
-## Warm start
-
-The FPGA keeps its design across USB resets, process exits and program
-restarts; only a power loss clears it. The vendor driver never looks: it
-remembers on the host which design it loaded and uploads on first use. We
-cannot remember across processes, so `pinnacle_probe_fpga()`
-([`src/core/pinnacle_device.c`](../src/core/pinnacle_device.c)) asks the device
-which design it holds, and the bring-up skips what that makes unnecessary. Only
-for models with `warm_ok` in the model table (500-USB 0213 and 510-USB 0223;
-both measured, nothing else). There is no switch to force the
-cold path (the `PINNACLE_COLD` override used for the measurements below was removed;
-return `PINNACLE_FPGA_UNKNOWN` at the top of `pinnacle_probe_fpga` to get it back).
-
-### How the design is recognised
-
-| state | `06 00` | I2C read of `0xf0` reg 1 at alt 1 | EP 0x02 type-5 vendor read at alt 1 |
-|---|---|---|---|
-| no design (power-up) | `0` (confirmed on the 510-USB on Windows after a replug: `06 00` read `0`, then `1` after the upload) | not asked | not asked |
-| Capture (analog) | `1` | **acknowledged** (`02 01 xx`) | no reply (not asked) |
-| OHCI (DV/HDV) | `1` | not acknowledged (`02 00 07`) | **`0x81`** within a few ms |
-
-Both machines (510-USB on Windows, 500-USB on macOS) gave the same values. The
-logic:
-
-1. `06 00` -> not `1`: no design. Cold path with the power-up.
-2. Select alt 1 and read `0xf0` reg 1 over I2C (the capture block's slave). An
-   acknowledge means Capture. Nothing is sent on EP 0x02, so a Capture design is
-   never given command-channel traffic.
-3. Only when a DV start asks for it: a type-5 vendor read (index 0) on EP 0x02. A
-   reply means the OHCI design runs. (EP 0x84 and EP 0x88 are drained first, a backlog
-   on either stalls the command channel.)
-4. Anything else, or any error: unknown, take the full cold path.
-
-What does not work as a fingerprint, found the hard way:
-
-- The reply byte of `03 f0` (`cb`, `c3`, `cf`): it follows the alt setting (alt 1 gives
-  `cf`, the others `cb`), not the design. (An earlier note here said `03` under
-  OHCI; that is wrong.) The command is the capture block's reset assert, always
-  follow it with `04 f0`.
-- `09 00` (a 9-byte reply, changes with the alt setting).
-- I2C at alt 0: the capture block never answers there, under either design.
-- OHCI registers other than the vendor status: with a link left up by the previous
-  session every read returns `0xc0000000`; right after an upload they read 0.
-
-### What each start does
-
-| start | state found | what is skipped | what still runs |
-|---|---|---|---|
-| analog | Capture | power-up, upload, the 1.1 s wait | decoder init, capture block + codec init (these check the I2C acknowledge, so a wrong guess fails and falls back) |
-| analog | OHCI / other | the 1.1 s wait ends when the capture block answers (0-10 ms after the upload) plus 100 ms | upload, init |
-| analog | none / unknown | nothing | full cold path |
-| DV | OHCI | pre-sequence (~2.4 s), upload (1 s), 1.5 s settle | GUID read, `p1394_link_init` (resets the link controller) |
-| DV | Capture / other | the pre-sequence's decoder init, power-up and chip resets (the device is powered), 1.5 s settle -> 0.5 s | GUID read, `05 00`, upload |
-| DV | none / unknown | nothing | full cold path |
-
-The shortened waits apply only over a running design (`06 00` was `1`), never to
-a power-up, where the vendor's 1 s and our 1.1 s / 1.5 s stay. Measured: when the
-upload call returns (it takes ~1.0 s itself) the FPGA is configured. The capture
-block acknowledged I2C 0 to 1 ms later on the 510-USB (3 runs) and within the
-first 10 ms poll on the 500-USB (5 runs). The OHCI design answered the vendor
-read 1 to 2 ms later on the 510-USB (2 runs, polled right after the upload) and
-on the 500-USB the poll at 250 ms was answered every time (6 runs, 280 ms after
-the upload). Margins: analog polls (10 ms) and adds 100 ms; DV waits 250 ms,
-asks once and waits 250 ms more, 500 ms in all for something that answers in
-under 30 ms; without an answer the old full waits run. Not verified: a true
-power-up (needs a replug), which is why the shortened waits are not used there.
-
-Fallbacks: a failed warm analog bring-up (any I2C error) is redone cold in the same
-call; a DV start whose link init fails after a warm start is redone with a full cold
-start inside `pinnacle_stream_start`; a failed short DV upload retries with the full
-pre-sequence. A wrong guess therefore costs one cold start.
-
-### Switching S-Video <-> composite
-
-`pin_session_set_input()` between the two analog inputs does not leave the analog
-design: the worker stops the capture (as before), writes SAA7113 reg 0x02 / 0x09
-(`pinnacle_analog_set_input`), applies picture and standard again and starts the
-capture; no `pinnacle_analog_open`. The state still goes Preparing -> Ready and the
-auto-standard check runs again. DV <-> analog takes the full path (which now uses the
-detection above).
-
-### Measurements
-
-Seconds from program start to the session being Ready, no camera attached.
-500-USB on macOS, 510-USB on Windows 10.
-
-| start | 510-USB, Windows | 500-USB, macOS |
-|---|---|---|
-| analog, warm (Capture loaded) | 0.26-0.32 | 0.21 |
-| analog, OHCI loaded | 1.43 | 1.33 |
-| analog, cold path (forced on the Mac, after a replug on Windows) | ~3.4 | 2.34 |
-| S-Video <-> composite switch (was a full re-bring-up, ~2.6 s) | 0.06-0.25 | 0.11 |
-| DV, warm (OHCI loaded) | 1.68 | 1.05 |
-| DV, Capture loaded | 3.2 | 2.5 |
-| DV, cold path | not measured | ~5.9 |
-
-Most of the warm DV time is the 1394 bus scan, which waits for a camera that is not
-there.
-
-Frame accuracy after warm starts (QR disc, composite, PAL, FFV1/MKV, 500-USB on macOS;
-analyzer from docs/analog.md): a 5-minute capture after a warm start (7,452 frame numbers
-judged), a 2-minute capture right after a DV -> analog switch (2,951), a 1-minute capture
-right after an S-Video -> composite switch (1,451) and a 1-minute capture after the
-previous process was killed with SIGKILL mid-capture (1,451): 0 missing, 0 duplicate,
-0 undecodable frames, 0 missing audio in each. Forcing a wrong guess (test build that
-claimed Capture over OHCI and OHCI over Capture) took the fallback to the cold path in both
-cases and ended in a working link / working capture.
-
-## Still unknown
+### Still unknown
 
 - Extension bank offsets `0x04`, `0x0c`, `0x10` and `0x40`, and registers
   `0x800`/`0x808`/`0x840`. All of them are required, but their meaning is
@@ -365,7 +278,7 @@ cases and ended in a working link / working capture.
 - The config-channel opcodes other than `80` (read) and `05`/`06`
   (ready). See [analog.md](analog.md#background-the-vendor-driver-other-marvin-models-the-three-bitstreams).
 
-## Verification (2026-09-25, Canon HDV, after a replug)
+### Verification (2026-09-25, Canon HDV, after a replug)
 
 | test | result |
 |---|---|

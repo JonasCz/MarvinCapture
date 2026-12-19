@@ -23,7 +23,7 @@
 #
 # Runs scripts/build.sh --skip-gui first (unless --skip-build), then stages:
 #
-#   /usr/lib/marvincapture/        MarvinCaptureCLI, MarvinPlayoutDV, MarvinPlayoutAnalog, libmarvin-core.so, firmware/
+#   /usr/lib/marvincapture/        MarvinCaptureCLI, libmarvin-core.so, firmware/ (our FPGA images)
 #   /usr/bin/MarvinCaptureCLI      symlink to the above (rpath $ORIGIN and the
 #                                  core's firmware lookup both use real paths)
 #   /usr/lib/udev/rules.d/         packaging/linux/*.rules (device access for the
@@ -87,9 +87,8 @@ if [[ "${SKIP_BUILD}" -eq 0 ]]; then
     step "Building (scripts/build.sh ${BUILD_ARGS[*]})"
     "${ROOT}/scripts/build.sh" "${BUILD_ARGS[@]}"
 fi
-for f in MarvinCaptureCLI MarvinPlayoutDV MarvinPlayoutAnalog libmarvin-core.so firmware/fpga-ohci.bin firmware/fpga-capture.bin \
-         firmware/fpga-render.bin \
-         firmware/fx2-marvin.bin firmware/README.md; do
+# firmware/: our FPGA images (scripts/app-images.sh); build.sh has warned about any not built
+for f in MarvinCaptureCLI libmarvin-core.so firmware; do
     [[ -e "${DIST}/${f}" ]] || die "build/linux-${ARCH}/dist/${f} is missing (run scripts/build.sh --skip-gui)"
 done
 
@@ -103,13 +102,13 @@ DOCDIR="${STAGE}/usr/share/doc/${PKG}"
 install -d -m 755 "${LIBDIR}/firmware" "${STAGE}/usr/bin" "${STAGE}/usr/lib/udev/rules.d" \
                   "${DOCDIR}" "${STAGE}/DEBIAN"
 
-install -m 755 "${DIST}/MarvinCaptureCLI" "${DIST}/MarvinPlayoutDV" "${DIST}/MarvinPlayoutAnalog" "${DIST}/libmarvin-core.so" "${LIBDIR}/"
-strip --strip-unneeded "${LIBDIR}/MarvinCaptureCLI" "${LIBDIR}/MarvinPlayoutDV" "${LIBDIR}/MarvinPlayoutAnalog" "${LIBDIR}/libmarvin-core.so"
-install -m 644 "${DIST}/firmware/"* "${LIBDIR}/firmware/"
+install -m 755 "${DIST}/MarvinCaptureCLI" "${DIST}/libmarvin-core.so" "${LIBDIR}/"
+strip --strip-unneeded "${LIBDIR}/MarvinCaptureCLI" "${LIBDIR}/libmarvin-core.so"
+for f in "${DIST}/firmware/"*.rbf; do
+    [[ -e "${f}" ]] && install -m 644 "${f}" "${LIBDIR}/firmware/"
+done
 # Relative link: the loader resolves $ORIGIN, and the core resolves firmware/, via the real path.
 ln -s "../lib/${PKG}/MarvinCaptureCLI" "${STAGE}/usr/bin/MarvinCaptureCLI"
-ln -s "../lib/${PKG}/MarvinPlayoutDV" "${STAGE}/usr/bin/MarvinPlayoutDV"   # finds firmware/ next to its real path
-ln -s "../lib/${PKG}/MarvinPlayoutAnalog" "${STAGE}/usr/bin/MarvinPlayoutAnalog"
 for r in "${RULES[@]}"; do
     install -m 644 "${ROOT}/packaging/linux/${r}" "${STAGE}/usr/lib/udev/rules.d/${r}"
 done
@@ -117,7 +116,7 @@ done
 # --- Dependencies -----------------------------------------------------------------
 # Only libc (+ libm/libdl/libpthread/librt, all in libc6), libgcc_s and libusb may be
 # linked dynamically; anything else would need its own Depends entry.
-for bin in "${LIBDIR}/MarvinCaptureCLI" "${LIBDIR}/MarvinPlayoutDV" "${LIBDIR}/MarvinPlayoutAnalog" "${LIBDIR}/libmarvin-core.so"; do
+for bin in "${LIBDIR}/MarvinCaptureCLI" "${LIBDIR}/libmarvin-core.so"; do
     while read -r lib; do
         case "${lib}" in
             libc.so.*|libm.so.*|libdl.so.*|libpthread.so.*|librt.so.*|libgcc_s.so.*|ld-linux*|libusb-1.0.so.*|libmarvin-core.so) ;;
@@ -126,7 +125,7 @@ for bin in "${LIBDIR}/MarvinCaptureCLI" "${LIBDIR}/MarvinPlayoutDV" "${LIBDIR}/M
     done < <(objdump -p "${bin}" | awk '/^  NEEDED/ {print $2}')
 done
 # glibc: the highest versioned symbol the binaries import.
-GLIBC="$(objdump -T "${LIBDIR}/MarvinCaptureCLI" "${LIBDIR}/MarvinPlayoutDV" "${LIBDIR}/MarvinPlayoutAnalog" "${LIBDIR}/libmarvin-core.so" \
+GLIBC="$(objdump -T "${LIBDIR}/MarvinCaptureCLI" "${LIBDIR}/libmarvin-core.so" \
     | grep -o 'GLIBC_[0-9][0-9.]*' | sed 's/^GLIBC_//' | sort -uV | tail -n1 || true)"
 [[ -n "${GLIBC}" ]] || GLIBC="2.31"
 # libusb: 1.0.23 (Ubuntu 20.04 / Debian 11) is the oldest supported baseline. A core built
@@ -148,19 +147,12 @@ Upstream-Contact: Jonas Cz.
 Source: https://github.com/JonasCz/MarvinCapture
 Comment: FFmpeg (libavformat, libavcodec, libavutil; LGPL-2.1-or-later, built
  without GPL or nonfree components) is statically linked into libmarvin-core.so.
- The FPGA bitstreams in firmware/ are Pinnacle's copyright and are not licensed
- by this package; see firmware/README.md.
+ The FPGA images in firmware/ and the USB controller firmware inside the core are
+ this project's own (sources in fpga/ and fx2fw/) and under its licence.
 
 Files: *
 Copyright: 2026 Jonas Cz.
 License: AGPL-3+
-
-Files: firmware/*.bin
-Copyright: Pinnacle Systems / Avid Technology (see firmware/README.md)
-License: Pinnacle-proprietary
- Extracted from the vendor driver of the discontinued device and shipped
- because the hardware is inert without them. No claim of ownership is made and
- no licence is granted by this package.
 
 Files: third_party/*
 Copyright: FFmpeg developers

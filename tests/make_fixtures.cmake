@@ -15,13 +15,13 @@
 # along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 # Makes the synthetic test fixtures (tests/data/README.md) with the ffmpeg command-line
-# tool and make_ep88 (tests/make_ep88.c) into the build tree. ctest runs it as the
+# tool and make_dvusb (tests/make_dvusb.c) into the build tree. ctest runs it as the
 # fixture-setup test pin_test_data (tests/CMakeLists.txt) before any test that needs them:
-#   cmake -DFFMPEG=<ffmpeg, empty if none> -DMAKE_EP88=<make_ep88> -DOUT=<dir> -P make_fixtures.cmake
+#   cmake -DFFMPEG=<ffmpeg, empty if none> -DMAKE_DVUSB=<make_dvusb> -DOUT=<dir> -P make_fixtures.cmake
 #
 # Without ffmpeg it only says so and the tests that need the files skip themselves, unless
 # the environment variable CI is set (GitHub Actions sets CI=true): then it fails, so a CI
-# run cannot pass by skipping. The files are made again only when this script, make_ep88
+# run cannot pass by skipping. The files are made again only when this script, make_dvusb
 # or the ffmpeg path changed (OUT/fixtures.stamp).
 
 if(NOT FFMPEG)
@@ -37,13 +37,13 @@ endif()
 
 set(files dv-pal.dv dv-ntsc.dv dv-pal-32k.dv hdv.ts hdv-720p.ts hdv-split-a1.ts hdv-split-x.ts
           hdv-split-a2.ts hdv-split-b.ts hdv-repair.ts hdv-repair-closed.ts hdv-repair-jump.ts
-          ep88-pal.bin ep88-ntsc.bin ep88-pal-ntsc.bin
-          ep88-dv-hdv-dv.bin ep88-dv-stray.bin ep88-hdv-pid.bin ep88-pal-48k-32k.bin ep88-hdv-dv.bin
+          dvusb-pal.bin dvusb-ntsc.bin dvusb-pal-ntsc.bin
+          dvusb-dv-hdv-dv.bin dvusb-dv-stray.bin dvusb-hdv-pid.bin dvusb-pal-48k-32k.bin dvusb-hdv-dv.bin
           dv-pal.avi dv-pal.mov hdv.mkv hdv.mov analog-ffv1.mkv analog-yuy2.avi mjpeg.avi
-          dv-black.dv dv-black-tone.dv ep88-pal-black-pal.bin ep88-black.bin)
+          dv-black.dv dv-black-tone.dv dvusb-pal-black-pal.bin dvusb-black.bin)
 
 file(SHA256 "${CMAKE_CURRENT_LIST_FILE}" script_hash)
-file(SHA256 "${MAKE_EP88}" tool_hash)
+file(SHA256 "${MAKE_DVUSB}" tool_hash)
 set(key "${FFMPEG} ${script_hash} ${tool_hash}")
 set(stamp "${OUT}/fixtures.stamp")
 set(complete 1)
@@ -70,14 +70,14 @@ function(ffmpeg out)
     endif()
 endfunction()
 
-function(make_ep88 out)
+function(make_dvusb out)
     set(inputs "")
     foreach(f IN LISTS ARGN)
         list(APPEND inputs "${OUT}/${f}")
     endforeach()
-    execute_process(COMMAND "${MAKE_EP88}" "${OUT}/${out}" ${inputs} RESULT_VARIABLE rc)
+    execute_process(COMMAND "${MAKE_DVUSB}" "${OUT}/${out}" ${inputs} RESULT_VARIABLE rc)
     if(NOT rc EQUAL 0)
-        message(FATAL_ERROR "make_ep88 failed (${rc}) making ${OUT}/${out}")
+        message(FATAL_ERROR "make_dvusb failed (${rc}) making ${OUT}/${out}")
     endif()
 endfunction()
 
@@ -105,7 +105,7 @@ expect_size(dv-pal.dv 7200000)
 ffmpeg(dv-ntsc.dv -f lavfi -i testsrc2=size=720x480:rate=30000/1001:duration=0.99
        -f lavfi -i sine=frequency=1000:sample_rate=48000:duration=1.1 -pix_fmt yuv411p ${dv})
 expect_size(dv-ntsc.dv 3600000)
-# PAL, 32 kHz, 14 frames (0.56 s): the source of ep88-pal.bin, short like a 2 MiB dump of
+# PAL, 32 kHz, 14 frames (0.56 s): the source of dvusb-pal.bin, short like a 2 MiB dump of
 # a real camera (the replay tests count on its end coming soon)
 ffmpeg(dv-pal-32k.dv -f lavfi -i testsrc2=size=720x576:rate=25:duration=0.55
        -f lavfi -i sine=frequency=1000:sample_rate=32000:duration=0.65 -pix_fmt yuv420p ${dv})
@@ -205,26 +205,27 @@ ffmpeg(analog-yuy2.avi -f lavfi -i testsrc2=size=720x576:rate=25:duration=1
        -c:v rawvideo -pix_fmt yuyv422 -aspect 4:3 -c:a pcm_s16le -ac 2 -f avi)
 ffmpeg(mjpeg.avi -f lavfi -i testsrc2=size=320x240:rate=25:duration=0.4 -c:v mjpeg -f avi)
 
-# Raw EP 0x88 dumps of two of the DV files, as the device would deliver them
-make_ep88(ep88-pal.bin dv-pal-32k.dv)
-make_ep88(ep88-ntsc.bin dv-ntsc.dv)
-# Tapes that mix formats (test_reassembler_mixed, test_replay_mixed_*), one stream each:
+# dv image USB dumps (src/engine/pin_dvsynth.h) of two of the DV files, as the device would
+# deliver them
+make_dvusb(dvusb-pal.bin dv-pal-32k.dv)
+make_dvusb(dvusb-ntsc.bin dv-ntsc.dv)
+# Tapes that mix formats (test_replay_mixed_*), one stream each:
 #   pal-ntsc      PAL (50 frames) then NTSC (30)
 #   dv-hdv-dv     PAL DV (14 frames), HDV 1080i (50 pictures), NTSC DV (30 frames)
 #   dv-stray      PAL DV, a burst of 300 HDV TS packets (too short to switch), PAL DV
 #   hdv-pid       HDV 1080i on video PID 0x810, then 720p on PID 0x100 (another PMT too)
 #   pal-48k-32k   PAL DV with 48 kHz audio (50 frames), then 32 kHz (14)
 #   hdv-dv        HDV 1080i (50 pictures), then PAL DV (50 frames): a capture that starts on HDV
-make_ep88(ep88-pal-ntsc.bin dv-pal.dv dv-ntsc.dv)
-make_ep88(ep88-dv-hdv-dv.bin dv-pal-32k.dv hdv.ts dv-ntsc.dv)
-make_ep88(ep88-dv-stray.bin dv-pal-32k.dv hdv.ts@300 dv-pal-32k.dv)
-make_ep88(ep88-hdv-pid.bin hdv.ts hdv-720p.ts)
-make_ep88(ep88-pal-48k-32k.bin dv-pal.dv dv-pal-32k.dv)
-make_ep88(ep88-hdv-dv.bin hdv.ts dv-pal.dv)
+make_dvusb(dvusb-pal-ntsc.bin dv-pal.dv dv-ntsc.dv)
+make_dvusb(dvusb-dv-hdv-dv.bin dv-pal-32k.dv hdv.ts dv-ntsc.dv)
+make_dvusb(dvusb-dv-stray.bin dv-pal-32k.dv hdv.ts@300 dv-pal-32k.dv)
+make_dvusb(dvusb-hdv-pid.bin hdv.ts hdv-720p.ts)
+make_dvusb(dvusb-pal-48k-32k.bin dv-pal.dv dv-pal-32k.dv)
+make_dvusb(dvusb-hdv-dv.bin hdv.ts dv-pal.dv)
 #   pal-black-pal PAL DV (14 frames), 2 s of black and silence, PAL DV (14): test_replay_dv_blank
 #   black         only black and silence (2 s): no file
-make_ep88(ep88-pal-black-pal.bin dv-pal-32k.dv dv-black.dv dv-pal-32k.dv)
-make_ep88(ep88-black.bin dv-black.dv)
+make_dvusb(dvusb-pal-black-pal.bin dv-pal-32k.dv dv-black.dv dv-pal-32k.dv)
+make_dvusb(dvusb-black.bin dv-black.dv)
 
 file(WRITE "${stamp}" "${key}")
 message(STATUS "Test fixtures made in ${OUT}")

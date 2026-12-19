@@ -25,7 +25,7 @@ Modern, native GUIs for Windows, Mac & Android, plus a flexible command-line app
 * Native applications for Mac/Windows/Android
 * Application for Android, (intended mostly for use with tapeless camcorder setups, does not have all features) ([screenshot](docs/images/MarvinCapture-android-screenshot.avif))
 * Command-line interface for Mac/Windows/Linux, exposing all features that the GUI has and designed for automated use, exposing deck controls/capture actions, and timeouts. The GUI can also be launched via command line and given configuration and actions to execute.
-* Playout tools (`MarvinPlayoutDV` and `MarvinPlayoutAnalog`), for sending out DV, and analog on devices with outputs.
+* Playout (sending DV out, and analog out on devices with outputs) is being rebuilt on our own FPGA images; the earlier playout tools used the vendor bitstreams and were removed with them.
 
 **FireWire/DV**:
 * DV capture, (dv/avi/mov, lossless and non-lossless options)
@@ -63,13 +63,13 @@ Pinnacle also made some devices which are not supported:
 
 All devices I've looked are exactly the same hardware:
 * Video decoder SAA7113H
-* Video output DAC ADV7179 (classic, 700, 710). (Can be utilized for video out or test patterns with included MarvinPlayoutAnalog command line tool)
+* Video output DAC ADV7179 (classic, 700, 710). (Analog playout on it comes with our own `aplay` FPGA image.)
 * Audio ADC/DAC EMP202 (Capture, as well as output on devices that have output)
 * FireWire Agere FW323-06 (Classic), LFW3226-001 (500, 700), or LFW-3227-100 (510, 710 - beetle shaped devices). Functionally and interface-wise, these are all the same.
 * FPGA Cyclone EP1C3T144
 * USB Cypress Fx2lp, CY7C68013
 
-All use the same firmware (FPGA bitstream, uploaded on start), with the classic adding an upload of the Fx2 firmware on start which others have flashed. 
+All take the same FPGA image, uploaded on start. MarvinCapture uses its own FPGA images (`fpga/`) and its own FX2 firmware (`fx2fw/`), not Pinnacle's.
 
 Internal Board/PCB photos: [docs/images/internal-board-pcb-photos](docs/images/internal-board-pcb-photos).
 
@@ -140,7 +140,7 @@ This installs `/usr/bin/MarvinCaptureCLI` (program, core library and firmware ar
 To uninstall: `sudo apt remove marvincapture`.
 
 ### Android:
-* Install the APK from the releases section. Note that Android is less well tested as I don't use it myself. Note that it's not in the Play Store both due to me not wanting to pay, and due to store policies which would prevent redistributing Pinnacle's firmware that runs on the device.
+* Install the APK from the releases section. Note that Android is less well tested as I don't use it myself. It is not in the Play Store because I don't want to pay for it.
 
 ## Reliability, performance & correctness
 
@@ -215,7 +215,7 @@ builds everything (needs MSYS2 UCRT64 and the .NET 10 SDK; see
 build\windows-x86_64\dist\MarvinCaptureGUI.exe        the GUI
 build\windows-x86_64\dist\MarvinCaptureCLI.exe        the command-line program
 build\windows-x86_64\dist\marvin-core.dll             the core library
-build\windows-x86_64\dist\firmware\                   FPGA bitstreams
+build\windows-x86_64\dist\firmware\                   our FPGA images
 ```
 
 On macOS, `bash scripts/build.sh` builds everything (needs the Xcode Command
@@ -226,7 +226,7 @@ Line Tools and Homebrew's cmake, ninja, nasm, libusb and pkgconf; no Xcode) into
 build/macos-arm64/dist/MarvinCapture.app              the GUI (core, libusb and firmware inside)
 build/macos-arm64/dist/MarvinCaptureCLI               the command-line program
 build/macos-arm64/dist/libmarvin-core.dylib           the core library
-build/macos-arm64/dist/firmware/                      FPGA bitstreams
+build/macos-arm64/dist/firmware/                      our FPGA images
 ```
 
 On Linux, `bash scripts/build.sh` builds the core and `MarvinCaptureCLI` into
@@ -277,9 +277,9 @@ MarvinCaptureCLI            ──┘                   src/api/pin_api.h)
 | [docs/startup.md](docs/startup.md) | Plug-in to first stream byte, step by step |
 | [docs/deck-control.md](docs/deck-control.md) | AV/C deck control |
 | [docs/hdv.md](docs/hdv.md) | HDV capture |
-| [docs/analog.md](docs/analog.md) | Analog capture, other Marvin models, the three bitstreams |
-| [docs/playout.md](docs/playout.md) | MarvinPlayoutDV: DV/HDV playout and a virtual deck |
-| [docs/playout-analog.md](docs/playout-analog.md) | MarvinPlayoutAnalog: analog playout (composite, S-Video, line audio) |
+| [docs/analog.md](docs/analog.md) | Analog capture, other Marvin models, the vendor bitstreams (background) |
+| [docs/playout.md](docs/playout.md) | DV/HDV playout and a virtual deck (being rebuilt on our dvout image) |
+| [docs/playout-analog.md](docs/playout-analog.md) | Analog playout (being rebuilt on our aplay image) |
 | [docs/windows-driver.md](docs/windows-driver.md) | Switching the device to WinUSB |
 | [gui/windows/README.md](gui/windows/README.md) | The Windows GUI |
 | [gui/macos/README.md](gui/macos/README.md) | The macOS GUI |
@@ -292,14 +292,13 @@ Note this documentation was written by an LLM, primarily for other LLM usage.
 modified version of this code as a network service, you must offer its source to
 that service's users.
 
-The FPGA bitstreams are **excluded** from that grant; they are not ours to
-license. FFmpeg is linked statically under LGPL-2.1+ ([third_party/README.md](third_party/README.md)).
+FFmpeg is linked statically under LGPL-2.1+ ([third_party/README.md](third_party/README.md)).
 
+### Firmware
 
-### FPGA bitstreams
-
-`firmware/fpga-ohci.bin` (DV/HDV), `firmware/fpga-capture.bin` (analog capture) and `firmware/fpga-render.bin` (analog playout) are
-**Pinnacle's copyright, not ours.** They are static Altera Cyclone EP1C3
-configuration blobs extracted from the vendor driver, and the hardware is inert without them. They are included as a pragmatic decision: the device was discontinued around 2005, the vendor driver is no longer distributed or supported, and without them this repository would be useless to anyone who owns the hardware. No claim of ownership is made and no licence is granted by this repository. See [firmware/README.md](firmware/README.md).
+The FPGA images (sources in `fpga/`) and the FX2 firmware (sources in `fx2fw/`) are this
+project's own and under the same licence. The images are built with Quartus; the app ships
+the ones listed in `scripts/app-images.sh`, in `firmware/` next to the core library. No
+Pinnacle bitstream or firmware is included or used.
 
 The vendor driver binaries and installer are **not** included.

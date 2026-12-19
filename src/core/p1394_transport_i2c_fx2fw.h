@@ -17,7 +17,7 @@
  */
 
 /* The tunnel transport's I2C access over our own FX2 firmware's EP1 I2C ops (the counterpart of
- * p1394_tunnel_i2c_fpkt for the vendor firmware): register reads/writes on the image's slave 0xf0.
+ * the old vendor-firmware binding was removed): register reads/writes on the image's slave 0xf0.
  *   write: I2C_WRITE f0 [reg data..]        (up to 60 data bytes, one EP1 packet)
  *   read:  I2C_READ  f0 n [reg]             (pointer write, repeated START, n bytes, n <= 60)
  * A NACK or bus error is tried again (retries), then -1. */

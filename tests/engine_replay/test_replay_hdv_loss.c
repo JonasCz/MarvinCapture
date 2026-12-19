@@ -17,8 +17,8 @@
  */
 
 /*
- * ctest: an HDV capture from an EP 0x88 dump (built here from hdv.ts, one TS packet per
- * isochronous packet) that loses 16 video packets in transit from the middle of a B picture.
+ * ctest: an HDV capture from a dv image USB dump (built here from hdv.ts with pin_dvsynth, one TS
+ * packet per isochronous packet) that loses 16 video packets in transit from the middle of a B picture.
  * The continuity counters cannot see that (they count modulo 16); the 1394 block count (DBC)
  * can. The status must show exactly that one picture as a frame with error (a B picture is no
  * reference, so nothing else is tainted), none dropped, and the same dump without the hole no
@@ -28,7 +28,7 @@
  */
 
 #include "replay_test_util.h"
-#include "../ep88_synth.h"
+#include "dvusb_write.h"
 
 #define TS 188
 
@@ -57,37 +57,23 @@ static int picture_start(const unsigned char *p)
     return po + 4 <= TS && !p[po] && !p[po + 1] && p[po + 2] == 1 && (p[po + 3] & 0xF0) == 0xE0;
 }
 
-/* One HDV isochronous packet (61883-4: DBS 6, FN 3, SPH, FMT 0x20) of one source packet. */
-static void hdv_packet(ep88_synth_t *w, const unsigned char *ts)
-{
-    uint8_t rec[4 + 8 + 192 + 4];
-    uint8_t msg[4];
-    ep88_le32(rec, ((uint32_t)(8 + 192) << 16) | (1u << 14) | (63u << 8) | (0xAu << 4));
-    rec[4] = 0x01; rec[5] = 0x06; rec[6] = 0xC4; rec[7] = (uint8_t)w->dbc;
-    rec[8] = 0xA0; rec[9] = 0x00; rec[10] = 0x00; rec[11] = 0x00;
-    memset(rec + 12, 0, 4);          /* the source packet header (time stamp): not used */
-    memcpy(rec + 16, ts, TS);
-    ep88_le32(rec + 12 + 192, 0x84110000u);
-    ep88_le32(msg, (9u << 28) | ((uint32_t)sizeof(rec) << 16) | 0x7000u);
-    ep88_put(w, msg, 4);
-    ep88_put(w, rec, sizeof(rec));
-}
-
 /* Writes the dump; the TS packets [drop_from, drop_from + drop_n) are lost in transit (not
  * written, the DBC goes on: 8 blocks per source packet). */
 static void write_dump(const char *path, const unsigned char *src, long n, long drop_from, long drop_n)
 {
-    ep88_synth_t w;
-    memset(&w, 0, sizeof(w));
-    for (long i = 0; i < n; i++) {
-        if (i < drop_from || i >= drop_from + drop_n)
-            hdv_packet(&w, src + i * TS);
-        w.dbc = (w.dbc + 8) & 0xFF;
+    pin_dvsynth_config_t cfg;
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.xfer_packets = 8;
+    if (drop_n > 0) {
+        cfg.drop_iso_at = (uint64_t)drop_from;
+        cfg.drop_iso_n = (unsigned)drop_n;
     }
-    FILE *f = fopen(path, "wb");
-    CHECK(f && fwrite(w.data, 1, w.len, f) == w.len);
-    fclose(f);
-    free(w.data);
+    FILE *f = NULL;
+    pin_dvsynth_t *w = dvusb_open(path, &cfg, &f);
+    CHECK(w);
+    for (long i = 0; i < n; i++)
+        CHECK(pin_dvsynth_hdv_packet(w, src + i * TS, 1, NULL) == 0);
+    CHECK(dvusb_close(w, f) == 0);
 }
 
 /* Captures the whole dump as raw HDV; returns the ended capture's status. */

@@ -19,10 +19,10 @@
 /*
  * ctest: DV frames with a black picture and no sound count as no signal (dv_blank.h),
  * captured end to end through pin_api.h on the replay device:
- *   - PAL, 2 s of black and silence, PAL (ep88-pal-black-pal.bin) as raw .dv: the files
+ *   - PAL, 2 s of black and silence, PAL (dvusb-pal-black-pal.bin) as raw .dv: the files
  *     hold the 28 content frames and no black one; while the black runs the status says
  *     no signal and shows no timecode;
- *   - only black and silence (ep88-black.bin): no file is written.
+ *   - only black and silence (dvusb-black.bin): no file is written.
  *
  * Usage: test_replay_dv_blank <data dir>
  */
@@ -130,8 +130,8 @@ int main(int argc, char **argv)
 {
     CHECK(argc == 2);
     char mid[4096], black[4096];
-    snprintf(mid, sizeof(mid), "%s/ep88-pal-black-pal.bin", argv[1]);
-    snprintf(black, sizeof(black), "%s/ep88-black.bin", argv[1]);
+    snprintf(mid, sizeof(mid), "%s/dvusb-pal-black-pal.bin", argv[1]);
+    snprintf(black, sizeof(black), "%s/dvusb-black.bin", argv[1]);
     pin_test_require_fixture(mid);
     pin_test_require_fixture(black);
 

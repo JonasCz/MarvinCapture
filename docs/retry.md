@@ -252,13 +252,17 @@ dvrescue's dvmerge; see `dv_error.h`):
 
 The camera's name is read from its configuration ROM at bring-up (`p1394_read_identity()`: vendor and
 model textual leaves, IEEE company and model id) and logged
-(`pinnacle: camera: Canon HV20 (vendor 0x000085, model 0x...)`); the status carries it
+(`dvlink: source node Canon HV20, channel 63 ...`); the status carries it
 (`camera_name`), the retry tooltip shows it. The wind speed and the cost of a retry cycle are learned
 per session (kept across captures while the device is open); they are not stored per model yet.
 
 ## Testing it without a dirty tape
 
-`MarvinPlayoutDV` on a second unit is a virtual deck that answers AV/C (PLAY, REW, TIME CODE, wind at
+Not possible in this version: `MarvinPlayoutDV` ran on the vendor bitstream and was removed on
+2026-12-19. The virtual deck comes back on our `dvout` image ([playout.md](playout.md)); its
+dirt seam (`src/playout/pout_dirt.h`) is still in the tree. How it worked:
+
+`MarvinPlayoutDV` on a second unit was a virtual deck that answers AV/C (PLAY, REW, TIME CODE, wind at
 `--wind-speed`). Its test seam `POUT_TEST_DIRT=FROM-TO[:READS],...` sends the given tape frames damaged
 on their first READS reads (default 1; 0 = every read), as dirt a second pass wipes off
 (`src/playout/pout_dirt.h`):
@@ -283,6 +287,8 @@ same file and counts as one without it (DV and HDV, the replay device has no dec
 `PIN_TEST_RETRY_REPLAY`).
 
 ## Bench results (2026-11-20, 510-USB as virtual deck, 500-USB capturing)
+
+Made with the vendor bitstreams on both units, before our own firmware and images.
 
 MarvinPlayoutDV (wind speed 30x, plays on 0.5 s after REW, 1 s from PLAY to the first frame) with
 `POUT_TEST_DIRT`, `MarvinCaptureCLI --retry-attempts`; checked frame by frame against the tape

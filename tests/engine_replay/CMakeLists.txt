@@ -26,7 +26,7 @@ endif()
 
 # The recordings are made at test time by the fixture-setup test pin_test_data
 # (tests/CMakeLists.txt, tests/data/README.md) into PIN_TEST_DATA.
-set(PIN_TRACE_PAL "${PIN_TEST_DATA}/ep88-pal.bin")    # PAL DV, raw EP 0x88 dump
+set(PIN_TRACE_PAL "${PIN_TEST_DATA}/dvusb-pal.bin")   # PAL DV, dump of the dv image's USB stream (make_dvusb)
 set(PIN_HDV_CAPTURE "${PIN_TEST_DATA}/hdv.ts")
 
 # On Windows, marvin-core is a DLL; these test executables live one
@@ -54,9 +54,9 @@ function(pin_engine_replay_test name)
     set_tests_properties(${name} PROPERTIES TIMEOUT 30)
 endfunction()
 
-# 1a: replay capture output is a subset of what dv_reassembler makes of the dump.
+# 1a: replay capture output is a subset of the .dv the dump was made from.
 pin_engine_replay_test(test_replay_dv_baseline
-    $<TARGET_FILE:replay_reassembler> "${PIN_TRACE_PAL}")
+    "${PIN_TEST_DATA}/dv-pal-32k.dv" "${PIN_TRACE_PAL}")
 
 # 1b: dv-avi / dv-mov via replay, checked with libavformat.
 add_executable(test_replay_dv_formats test_replay_dv_formats.c)
@@ -113,10 +113,12 @@ set_tests_properties(test_replay_hdv_mov PROPERTIES TIMEOUT 60)
 # Frames lost in transit (a synthetic EP 0x88 dump): lost frames dropped, the frames next to
 # the holes errors, the first frame of the tape written.
 pin_engine_replay_test(test_replay_dv_loss "${PIN_TEST_DATA}/dv-ntsc.dv")
+target_link_libraries(test_replay_dv_loss PRIVATE pinnacle_engine_pure)   # pin_dvsynth (dvusb_write.h)
 
 # HDV data lost in transit that the continuity counters miss (16 packets of one PID): the
 # picture it fell into is a frame with error, from the DBC.
 pin_engine_replay_test(test_replay_hdv_loss "${PIN_HDV_CAPTURE}")
+target_link_libraries(test_replay_hdv_loss PRIVATE pinnacle_engine_pure)   # pin_dvsynth (dvusb_write.h)
 
 # Stop while a capture waits for its first frame (no timeout there): ends cleanly, no file.
 pin_engine_replay_test(test_replay_stop_waiting "${PIN_TEST_DATA}/dv-ntsc.dv")

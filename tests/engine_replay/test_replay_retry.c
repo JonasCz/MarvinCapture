@@ -26,7 +26,7 @@
  *   - an HDV transport stream (GOP slots, the continuity counter fix: one read, no change),
  * and the status must say the capture retries (retry_on) and, after it, how many sections.
  *
- * Usage: test_replay_retry <ep88-pal.bin> <hdv.ts>
+ * Usage: test_replay_retry <dvusb-pal.bin> <hdv.ts>
  */
 
 #include "replay_test_util.h"

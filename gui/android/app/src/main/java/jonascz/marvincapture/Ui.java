@@ -213,6 +213,7 @@ final class Ui {
      *  calling onPick. */
     static final class Segmented extends LinearLayout {
         private final TextView[] items;
+        private final boolean[] itemOn;
         private int chosen = -1;
 
         Segmented(Context c, String[] names, int chosen, IntConsumer onPick) {
@@ -224,6 +225,8 @@ final class Ui {
             setBackground(bg);
             setPadding(dp(c, 3), dp(c, 3), dp(c, 3), dp(c, 3));
             items = new TextView[names.length];
+            itemOn = new boolean[names.length];
+            java.util.Arrays.fill(itemOn, true);
             for (int i = 0; i < names.length; i++) {
                 TextView t = text(c, names[i], 13, TEXT);
                 t.setGravity(Gravity.CENTER);
@@ -258,10 +261,18 @@ final class Ui {
             }
         }
 
+        /** Enables or greys out one choice (independent of setEnabled, which locks them all). */
+        void setItemEnabled(int i, boolean on) {
+            if (i < 0 || i >= items.length) return;
+            itemOn[i] = on;
+            items[i].setEnabled(on && isEnabled());
+            items[i].setAlpha(on ? 1f : 0.4f);
+        }
+
         @Override
         public void setEnabled(boolean e) {
             super.setEnabled(e);
-            for (TextView t : items) t.setEnabled(e);
+            for (int k = 0; k < items.length; k++) items[k].setEnabled(e && itemOn[k]);
             setAlpha(e ? 1f : 0.5f);
         }
     }

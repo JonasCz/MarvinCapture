@@ -83,6 +83,7 @@ final class OptionsPanel extends LinearLayout {
     private TextView pictureNote, analogNameHelp, dvNameHelp;
     private Glyphs.Button closeButton;
     private Ui.Segmented inputSeg;
+    private TextView inputHelp;
     private boolean locked;
     private int builtFormatsReady = -1;
 
@@ -181,6 +182,9 @@ final class OptionsPanel extends LinearLayout {
                 host::inputPicked);
         inputSeg.setContentDescription("Input");
         content.addView(lock(inputSeg), Ui.fillWidth());
+        inputHelp = Ui.help(c, "");
+        content.addView(inputHelp);
+        refreshInputs();
 
         storageSection();
 
@@ -351,6 +355,21 @@ final class OptionsPanel extends LinearLayout {
     /** The input changed elsewhere (a launcher shortcut). */
     void setInput(int i) {
         if (inputSeg != null) inputSeg.setChosen(i);
+    }
+
+    /** Greys out the inputs the core cannot bring up (pin_input_available), with its reason as the
+     *  line under the selector; asked each time, so the analog inputs come back by themselves. */
+    void refreshInputs() {
+        if (inputSeg == null) return;
+        String hint = null;
+        for (int i = Core.INPUT_SVIDEO; i <= Core.INPUT_COMPOSITE; i++) {
+            String why = Core.inputUnavailable(i);
+            inputSeg.setItemEnabled(i, why == null);
+            if (why != null && hint == null) hint = why;
+        }
+        inputSeg.setChosen(Settings.input());
+        inputHelp.setText(hint != null ? hint : "");
+        inputHelp.setVisibility(hint != null ? VISIBLE : GONE);
     }
 
     /** The options stay on screen (a tablet): no close button. */

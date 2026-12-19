@@ -82,6 +82,13 @@ target_compile_features(pinnacle_fs PUBLIC c_std_11)
 add_library(pinnacle_core STATIC ${PINNACLE_CORE_SRCS})
 target_include_directories(pinnacle_core PUBLIC ${CMAKE_SOURCE_DIR}/src/core)
 target_link_libraries(pinnacle_core PUBLIC pinnacle_fs PkgConfig::LIBUSB Threads::Threads)
+# A development build also finds our FPGA images where Quartus writes them (the manifest paths,
+# fpga/<image>/out/*.rbf, git-ignored), after firmware/ next to the core library
+# (src/core/pinnacle_mode.h). Off for release packages: they carry the images in firmware/.
+option(PIN_IMAGES_FROM_SOURCE "Let the core look for FPGA images in the source tree too" ON)
+if(PIN_IMAGES_FROM_SOURCE)
+    target_compile_definitions(pinnacle_core PUBLIC PIN_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
+endif()
 if(APPLE OR ANDROID)
     # The sources include <libusb-1.0/libusb.h>; libusb-1.0.pc only adds
     # .../include/libusb-1.0, which on Linux and MSYS2 sits under a default
@@ -115,8 +122,8 @@ endif()
 add_subdirectory(src/sinks)
 
 # --- pinnacle_devsel: device listing and selection (src/engine/pin_devsel.c), shared by marvin-core
-# (pin_enumerate, the device table) and the two playout programs (-d, --list-devices). It needs
-# libusb (via pinnacle_core) but not the sinks, so the playouts need not link FFmpeg for it. ---
+# (pin_enumerate, the device table) and MarvinFpgaTool (-d, --list-devices). It needs
+# libusb (via pinnacle_core) but not the sinks, so the tools need not link FFmpeg for it. ---
 add_library(pinnacle_devsel STATIC src/engine/pin_devsel.c)
 target_include_directories(pinnacle_devsel PUBLIC ${CMAKE_SOURCE_DIR}/src/engine)
 target_link_libraries(pinnacle_devsel PUBLIC pinnacle_core pinnacle_engine_pure Threads::Threads)
@@ -139,7 +146,7 @@ if(EXISTS ${CMAKE_SOURCE_DIR}/src/engine/pin_session.c)
         src/engine/pin_update_net.c
         src/engine/pin_diag.c
         src/engine/pin_swdec.c
-        src/engine/pin_rawsrc.c
+        src/engine/pin_dvlink.c
     )
     target_include_directories(pinnacle_engine PUBLIC ${CMAKE_SOURCE_DIR}/src/engine
         ${CMAKE_SOURCE_DIR}/decode/ycdecode/include)
@@ -173,6 +180,12 @@ if(EXISTS ${CMAKE_SOURCE_DIR}/src/engine/pin_session.c)
         target_link_libraries(test_pin_diag PRIVATE pinnacle_engine)
         target_include_directories(test_pin_diag PRIVATE ${CMAKE_SOURCE_DIR}/src/api)
         add_test(NAME test_pin_diag COMMAND test_pin_diag)
+
+        # the DV link's stream split without a device: USB packets -> IR record ring (with USB-loss
+        # markers) -> the caller's thread; event records -> the tunnel's queue
+        add_executable(test_pin_dvlink tests/engine/test_pin_dvlink.c)
+        target_link_libraries(test_pin_dvlink PRIVATE pinnacle_engine)
+        add_test(NAME test_pin_dvlink COMMAND test_pin_dvlink)
 
         add_executable(test_pin_deck tests/engine/test_pin_deck.c src/api/pin_api.c)
         target_link_libraries(test_pin_deck PRIVATE pinnacle_engine)
@@ -274,18 +287,16 @@ if(EXISTS ${CMAKE_SOURCE_DIR}/src/api/pin_api.c)
             VERBATIM)
     endif()
 
-    # The FPGA bitstreams go in firmware/ next to the core library, where
-    # the core looks for them first (see pin_set_firmware_dir()).
+    # Our FPGA images (the APP_IMAGES of scripts/app-images.sh, paths from the hash manifest
+    # src/core/pin_images_manifest.c) go in firmware/ next to the core library, where the core
+    # looks for them. The .rbf files are Quartus outputs and not in git: one that is not built
+    # gives a warning, not an error. cmake/app_images.cmake is the bash-free version of the
+    # script, so this works on Windows too.
     add_custom_command(TARGET marvin-core POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E make_directory $<TARGET_FILE_DIR:marvin-core>/firmware
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different
-            ${CMAKE_SOURCE_DIR}/firmware/fpga-ohci.bin
-            ${CMAKE_SOURCE_DIR}/firmware/fpga-capture.bin
-            ${CMAKE_SOURCE_DIR}/firmware/fpga-render.bin
-            ${CMAKE_SOURCE_DIR}/firmware/fpga-rawcap.bin
-            ${CMAKE_SOURCE_DIR}/firmware/fx2-marvin.bin
-            ${CMAKE_SOURCE_DIR}/firmware/README.md
-            $<TARGET_FILE_DIR:marvin-core>/firmware)
+        COMMAND ${CMAKE_COMMAND} -DPIN_SOURCE_DIR=${CMAKE_SOURCE_DIR}
+            -DPIN_IMAGES_DEST=$<TARGET_FILE_DIR:marvin-core>/firmware
+            -P ${CMAKE_SOURCE_DIR}/cmake/app_images.cmake
+        VERBATIM)
 
     if(PIN_BUILD_DECODER)
         find_program(PIN_RUSTUP rustup)
@@ -384,22 +395,6 @@ if(EXISTS ${CMAKE_SOURCE_DIR}/src/api/pin_api.c)
             INSTALL_RPATH "${_pin_cli_rpath}")
     endif()
 
-    # MarvinRawCapture: raw SAA7113 ADC samples with our own FPGA design (docs/rawcap.md). Linked
-    # statically against the core like the playout programs; finds firmware/ next to itself.
-    add_executable(MarvinRawCapture src/cli/marvin_rawcap.c)
-    target_link_libraries(MarvinRawCapture PRIVATE pinnacle_devsel pinnacle_core pinnacle_engine_pure
-        Threads::Threads)
-    if(WIN32)
-        target_link_options(MarvinRawCapture PRIVATE -static-libgcc -Wl,-Bstatic -lwinpthread -Wl,-Bdynamic)
-    endif()
-    if(APPLE AND DEFINED _pin_libusb_id AND DEFINED _pin_libusb_name)
-        add_custom_command(TARGET MarvinRawCapture POST_BUILD
-            COMMAND install_name_tool -change ${_pin_libusb_id}
-                @loader_path/${_pin_libusb_name} $<TARGET_FILE:MarvinRawCapture>
-            COMMAND codesign --force --sign - $<TARGET_FILE:MarvinRawCapture>
-            VERBATIM)
-    endif()
-
     # MarvinFpgaTool: developer tool for our own FPGA images (docs/fpga-tool.md): load with the lint
     # gate, registers, the EP 0x82 + 0x86 packet stream, rate test, pin monitor. Not in the GUIs.
     # pin_deck.c: the AV/C transport commands of fw-dv-capture (needs only the core's p1394_avc)
@@ -426,9 +421,8 @@ if(EXISTS ${CMAKE_SOURCE_DIR}/src/api/pin_api.c)
             VERBATIM)
     endif()
 
-    # MarvinPlayoutDV: DV/HDV playout and the virtual deck, and MarvinPlayoutAnalog: analog
-    # playout from uncompressed video (docs/playout-analog.md), separate programs
-    # (src/playout, docs/playout.md).
+    # The hardware-free playout modules (AV/C responder, CIP packetizer, virtual deck, script; no
+    # program yet): kept for DV playout on our dvout image (phase 3). See src/playout/CMakeLists.txt.
     add_subdirectory(src/playout)
 
     # Hardware-free ctest coverage of the session engine, driven through

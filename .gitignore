@@ -1,7 +1,6 @@
 # --- Vendor binaries -------------------------------------------------------
-# The vendor driver and its installer are Pinnacle's and are NOT redistributed.
-# (The FPGA bitstreams in firmware/ are a deliberate exception -- see
-# firmware/README.md.)
+# The vendor driver, its installer, bitstreams and firmware are Pinnacle's and are
+# NOT redistributed (the app uses our own images: fpga/, fx2fw/).
 *.msi
 *.sys
 marvin/

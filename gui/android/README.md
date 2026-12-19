@@ -15,7 +15,7 @@ audio monitor, the USB plumbing, the capture service and its notification.
   (`libmarvin-jni.so`: the `pin_api.h` wrappers, the OpenGL ES 3 preview, the AAudio
   monitor), both prebuilt by `scripts/build-android-native.sh`; Gradle has no CMake or
   NDK step
-- Distributed as an APK on GitHub releases, FPGA bitstreams bundled (no Google Play
+- Distributed as an APK on GitHub releases, our FPGA images bundled (no Google Play
   build; see [the plan](../../docs/handoff/android-plan.md#google-play) for why)
 
 ## Build
@@ -77,9 +77,10 @@ cd gui/android
 ```
 
 Without `-PmarvinAbis` every ABI that has both libraries in `build/` is packaged. The
-`stageNativeLibs` and `stageAssets` tasks copy the two `.so` files and the FPGA
-bitstreams (`firmware/fpga-*.bin` and its README; not `fx2-marvin.bin`, which only the
-MovieBox Deluxe needs) into `app/build/marvin/`.
+`stageNativeLibs` and `stageAssets` tasks copy the two `.so` files and our FPGA images
+(the `.rbf` files in `build/android-<abi>/dist/firmware`, put there by
+`scripts/build-android-native.sh` from `scripts/app-images.sh`) into `app/build/marvin/`.
+The FX2 firmware is inside the core library.
 
 ## Size
 
@@ -90,7 +91,7 @@ The release APK for arm64-v8a is about 2.9 MB (5.9 MB with x86_64 as well):
 | `libmarvin-core.so` (arm64) | 2.66 MB (stored uncompressed and page aligned, so it loads in place) |
 | `libmarvin-jni.so` (arm64) | 0.04 MB |
 | `classes.dex` (R8) | 0.08 MB |
-| firmware assets | 0.07 MB (0.16 MB unpacked) |
+| firmware assets | measured with the vendor bitstreams: 0.07 MB (0.16 MB unpacked); our images are about 77 KB each |
 | resources, manifest, signature | 0.01 MB |
 
 ## Run

@@ -1,4 +1,12 @@
-# MarvinPlayoutDV: playing DV and HDV files out over FireWire
+# DV and HDV playout over FireWire (MarvinPlayoutDV, removed)
+
+> **The `MarvinPlayoutDV` program was removed** (2026-12-19) together with the vendor FPGA
+> bitstreams it ran on (`fpga-ohci.bin`). DV/HDV playout comes back on our own `dvout` FPGA image
+> (phase 3). The hardware-free modules stay in `src/playout` and are unit-tested in
+> `tests/playout`: the virtual tape and deck, the IEC 61883 packetizer, the AV/C target, the CSR /
+> config ROM, the script and the mixed-tape policy. This page describes the removed program; its
+> behaviour (options, timing model, mixed tapes) is the plan for the new one. The hardware results
+> below were measured with the vendor bitstream.
 
 `MarvinPlayoutDV` plays `.dv` (DV) or `.m2t`/`.ts` (HDV) files out of the FireWire port of the
 Pinnacle device, as a virtual tape deck. (For analog
@@ -116,10 +124,11 @@ the deck behaves as if the time had passed but a 2 h tape takes seconds; `--real
 
 ## The output
 
-`--dry-run OUT` feeds the packets through the receive side of the capture code (the same path the
-device's EP 0x88 stream takes), so the file is what a capture program would record from this stream.
-DV: byte for byte the tape's frames (plus repeats while paused). HDV: PAT/PMT first, then the stream from
-the first GOP on; the picture in progress at the end is dropped. This is what `tests/playout` checks.
+`--dry-run OUT` takes the packets apart again (`src/playout/pout_out_file.c`; it also checks the CIP
+data block counter). DV: byte for byte the tape's whole frames (plus repeats while paused). HDV: every
+TS packet sent, without its source packet header. This is what `tests/playout` checks. (Until
+2026-12-19 the packets went through the capture code's receive side, which also put PAT/PMT first
+and dropped the HDV picture in progress at the end; that code was removed with the vendor path.)
 
 ## Tapes that mix formats
 

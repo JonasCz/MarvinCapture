@@ -162,7 +162,7 @@ void pin_devsel_fill_info_probe(const pinnacle_enum_entry_t *e, pin_device_info_
         /* A probe that did not get through is tried again after a while, not at every
          * rescan of the device watcher (each opens the unit and flips its lock). */
         time_t now = time(NULL);
-        if (probe && !c->probed && e->state == PINNACLE_ENUM_READY && !(pm && pm->fx2_firmware) &&
+        if (probe && !c->probed && e->state == PINNACLE_ENUM_READY && !(pm && pm->fx2_board == PINNACLE_MODEL_FX2_DELUXE) &&
             (c->last_try == 0 || now - c->last_try >= 30 || now < c->last_try)) {
             c->last_try = now;
             probe_guid(c);

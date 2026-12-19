@@ -272,6 +272,8 @@ static int ensure_input(run_t *r, pin_input_t want)
         return failf(r, EXIT_DEVICE, "%s", st.error_text[0] ? st.error_text : pin_strerror(st.last_error));
     if (st.state == PIN_STATE_CLOSED || st.input != want) {
         pin_status_t rc = pin_session_set_input(r->s, want);
+        if (rc == PIN_ERR_UNSUPPORTED)
+            return failf(r, EXIT_DEVICE, "cannot switch the input: %s", pin_session_analog_unavailable_text());
         if (rc != PIN_OK)
             return failf(r, EXIT_DEVICE, "cannot switch the input: %s", pin_strerror(rc));
     }

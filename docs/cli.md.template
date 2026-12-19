@@ -8,12 +8,19 @@ terminal the CLI wraps it to the window width; piped, it is left unwrapped.
 
 @CLI_HELP@
 
-## MarvinPlayoutDV
+## Not in this version
 
-`MarvinPlayoutDV` is a separate program installed next to `MarvinCaptureCLI`. It plays DV or HDV
-files out over FireWire as a virtual deck, with the same left-to-right syntax
-(`--rew --wait --play --wait timecode=... --stop`) and wait conditions. See
-[playout.md](playout.md).
+Analog capture (`-i svideo`, `-i composite`) is refused with "not available in this version":
+it comes back with our own analog FPGA images. DV/HDV and analog playout (the former
+`MarvinPlayoutDV` and `MarvinPlayoutAnalog`) are not in this version either; see
+[playout.md](playout.md) and [playout-analog.md](playout-analog.md).
+
+## FPGA images
+
+`MarvinCaptureCLI` loads our own FX2 firmware and FPGA images, no vendor files. The images are
+looked for in this order: the folder set with `pin_set_firmware_dir()`, the settings key
+`Paths/firmware_dir`, `firmware/` next to the core library, `firmware/` next to the executable,
+then, in a development build, the source tree (`fpga/<image>/out/<name>.rbf`). See [usage.md](usage.md#fpga-images-and-firmware).
 
 ## Android (Termux)
 

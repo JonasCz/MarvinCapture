@@ -173,6 +173,32 @@ public static unsafe partial class Native
     private static partial PinStatus pin_set_input(SafeHandle s, PinInput input);
     public static PinStatus SetInput(SafeHandle s, PinInput input) => pin_set_input(s, input);
 
+    [LibraryImport(Lib)]
+    private static partial int pin_input_available(PinInput input, byte* why, nuint whyCap);
+
+    /// <summary>
+    /// Whether this build can bring up the input at all (pin_input_available): DV always; the analog
+    /// inputs only once the core has an analog source. why = the reason for the user when not.
+    /// </summary>
+    public static bool InputAvailable(PinInput input, out string why)
+    {
+        const int cap = 256;
+        byte* buf = stackalloc byte[cap];
+        buf[0] = 0;
+        int ok;
+        try
+        {
+            ok = pin_input_available(input, buf, (nuint)cap);
+        }
+        catch (EntryPointNotFoundException)
+        {
+            why = string.Empty;
+            return true; // an older core without the call: every input exists
+        }
+        why = Utf8Fixed.Get(buf, cap);
+        return ok != 0;
+    }
+
     // ---- analog controls ------------------------------------------------
 
     [LibraryImport(Lib)]
