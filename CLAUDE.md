@@ -23,6 +23,15 @@ to develop on. `.claude/hooks/session-start.sh` switches cloud checkouts to `mai
 - `.claude/skills` task guides: build-and-test, gui-changes, deck-capture-flow, frame-error-stats,
   linux-host-device, test-with-hardware-device. Read the matching one before working in that area.
 
+## Local reference material (never lose it)
+
+`docs/datasheets/` is git-ignored and not redistributable: chip data sheets, the 1394 / 61883 / OHCI /
+PCI standards, and the boot-EEPROM dumps (`fx2-eeprom/ee500.bin`, `ee700.bin`) that the firmware build
+and several tests need. If it is present: never delete, move, overwrite or replace it, never commit it
+or a symlink to it (a merged symlink once wiped it), and check every merge or checkout that touches the
+path. Worktrees link to it; they never commit the link. Recovery: handoff-2026-12-18.md §7.4 and
+`docs/fpga-tool.md` "ee-dump".
+
 ## GUI changes
 
 - **Keep logic in the core.** Anything that isn't widgets, dialogs, bindings or the native call layer
