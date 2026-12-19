@@ -936,8 +936,16 @@ static void play(pin_playout_t *p)
             }
             pushed++;
         }
-        if (frames_max && pushed >= frames_max)
+        if (frames_max && pushed >= frames_max && !source_end) {
             source_end = 1;
+            if (p->o.source == PIN_PLAYOUT_FILE) {
+                /* the last frame's audio may come after its picture in the file (our own AVIs: video
+                 * first): read on to the next picture so it is queued, then push it */
+                if (!src.have_frame)
+                    file_next(&src, w, h);
+                file_push_audio(ap, &src, ntsc, pushed, &audio_pushed);
+            }
+        }
         t[1] = mono_us();
         /* lines while the USB queue takes them; underruns only when it runs low */
         if (push_chunks(p) != 0) {
