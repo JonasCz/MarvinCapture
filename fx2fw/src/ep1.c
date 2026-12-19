@@ -232,7 +232,15 @@ static uint8_t dispatch(uint8_t len)
         uint8_t nr = req[3];
         if (nr == 0 || nr > FX2FW_MAX_PKT - 3)
             return FX2FW_ST_BAD_ARG;
+#if BOARD == BOARD_DELUXE
+        {   /* i2c_read runs the ID EEPROM read at 100 kHz: put I2CTL back afterwards */
+            uint8_t ctl = I2CTL;
+            st = i2c_read(req[2], &req[4], (uint8_t)(len - 4), &rep[3], nr);
+            I2CTL = ctl;
+        }
+#else
         st = i2c_read(req[2], &req[4], (uint8_t)(len - 4), &rep[3], nr);
+#endif
         if (st == FX2FW_ST_OK)
             rep_len = (uint8_t)(3 + nr);
     i2c_done:

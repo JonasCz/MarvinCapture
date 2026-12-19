@@ -128,3 +128,22 @@ if(PIN_TEST_PYTHON3)
         COMMAND ${PIN_TEST_PYTHON3} -I ${CMAKE_SOURCE_DIR}/scripts/images-manifest.py --check)
     set_tests_properties(images_manifest_current PROPERTIES SKIP_RETURN_CODE 77)
 endif()
+
+# Analog engine tools (decode/analog, docs/handoff/analog-engine.md): anacheck (the VCR comparison /
+# LONG-line analysis of fw-acap-capture --raw dumps) and anabench (the host's analog capture path at
+# the real rate; the phone benchmark). anacheck_synth runs anacheck on synthetic dumps with known
+# faults that test_pin_anacap --write-dump makes (check_anacheck.cmake).
+add_executable(anacheck ${CMAKE_SOURCE_DIR}/decode/analog/anacheck.c ${CMAKE_SOURCE_DIR}/src/core/avi_writer.c)
+target_include_directories(anacheck PRIVATE ${CMAKE_SOURCE_DIR}/src/core)
+target_link_libraries(anacheck PRIVATE pinnacle_engine_pure)
+add_executable(anabench ${CMAKE_SOURCE_DIR}/decode/analog/anabench.c)
+target_include_directories(anabench PRIVATE ${CMAKE_SOURCE_DIR}/tests/engine)
+target_link_libraries(anabench PRIVATE pinnacle_engine_pure)
+if(UNIX AND NOT APPLE)
+    target_link_libraries(anabench PRIVATE m)
+endif()
+add_test(NAME anabench_quick COMMAND anabench --quick)
+add_test(NAME anacheck_synth
+    COMMAND "${CMAKE_COMMAND}" -DGEN=$<TARGET_FILE:test_pin_anacap> -DCHECK=$<TARGET_FILE:anacheck>
+            -DOUT=${CMAKE_CURRENT_BINARY_DIR}/anacheck-data -P "${CMAKE_CURRENT_SOURCE_DIR}/check_anacheck.cmake")
+set_tests_properties(anacheck_synth PROPERTIES TIMEOUT 120)

@@ -1,0 +1,256 @@
+/* Pinnacle Studio 500-USB open driver
+ * Copyright (C) 2026 Jonas Cz.
+ *
+ * This program is free software: you can redistribute it and/or modify it
+ * under the terms of the GNU Affero General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or (at your
+ * option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful, but WITHOUT
+ * ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
+ * FITNESS FOR A PARTICULAR PURPOSE. See the GNU Affero General Public License
+ * for more details.
+ *
+ * You should have received a copy of the GNU Affero General Public License
+ * along with this program. If not, see <https://www.gnu.org/licenses/>.
+ */
+
+/* Analog capture assembly for the acap and araw images (docs/handoff/analog-engine.md),
+ * hardware-free. What the session engine calls between the USB reader and the sink:
+ *
+ *   USB transfers (EP 0x82 / 0x86) -> pin_fpkt -> pin_acap (records, audio, coded raw records,
+ *   Y / C phase) -> this module -> one callback per frame slot: a 4:2:2 frame (UYVY) and exactly
+ *   the PCM of that slot.
+ *
+ * Time base: the audio sample count (the AC'97 codec runs from LLC, so audio and video never
+ * drift). Slot k covers samples [floor(k * spf_num / spf_den), floor((k + 1) * spf_num /
+ * spf_den)): PAL exactly 1920 per slot, NTSC 8008 per 5 slots (1601 or 1602). Every slot is
+ * delivered, in order, never skipped: the good frame of the slot; else (a frame with bad rows,
+ * up to max_bad_rows) that frame with its bad rows concealed (DAMAGED); else black when the slot
+ * saw a sync loss (NOVIDEO); else the last delivered frame again (REPEATED); else black. A
+ * second frame for a slot is dropped and counted. The audio of a slot is always complete: what
+ * the transport lost is silence (counted, flag AUDIO_FILLED).
+ *
+ * acap (design 2, BT.656): frames from pin_acap's line records; LONG / SHORT and other flagged
+ * lines are counted and (conceal) replaced by the same row of the previous delivered frame; they
+ * are never counted as good rows (pin_acap long_ok = 0: a LONG line is an extra byte clocked in
+ * from a stray LLC edge, handoff-2026-12-18 section 3.2, being root-caused in the FPGA).
+ *
+ * araw (design 4, raw ADC samples): pin_acap decodes coded records and finds the Y / C phase;
+ * here lost records are filled (repeats of the last pair: the time base stays right), records
+ * from before the phase is known are held and released Y first once it is, and the raw bytes go
+ * to a raw frame decoder (pin_anacap_decoder_t: the software decoder through pin_anacap_swdec.h,
+ * or a test double); its frames carry the pair position where they start, which is mapped to the
+ * sample position through the records' first-sample indexes, and slotted as above. Without a
+ * decoder the module still delivers the audio slots (video NULL) and the raw bytes (on_raw).
+ *
+ * Off-speed sources and VCRs: LLC is line-locked to the source, and the codec runs from LLC, so
+ * a source running 1 % fast gives 1 % more lines and samples per host second, and the file plays
+ * 1 % slow: picture and sound stay together (nothing is resampled or dropped). The measured speed
+ * (samples per host second against 48 kHz) is in the stats. A VCR stop / unplug makes the SAA7113
+ * free-run: synthetic lines (SYNTH), NOVIDEO slots (black), the audio goes on; the first EAV after
+ * it (RESYNC) and the next field start bring frames back. Irregular field lengths (trick play,
+ * head switching) move frames against the slot grid: a slot without a frame repeats, a second
+ * frame for a slot is dropped; both counted.
+ *
+ * Not thread-safe: one context, one thread at a time (the session's USB/parse thread). The slot
+ * callback runs inside pin_anacap_feed / _on_record / _poll / _finish. */
+
+#ifndef PIN_ANACAP_H
+#define PIN_ANACAP_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#include "pin_acap.h"
+#include "pin_fpkt.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef enum {
+    PIN_ANACAP_ACAP = 0,       /* BT.656 line records (design id 2) */
+    PIN_ANACAP_ARAW = 1,       /* raw ADC records, coded or not (design id 4) */
+} pin_anacap_mode_t;
+
+/* slot flags */
+enum {
+    PIN_ANACAP_V_REPEATED = 0x01,   /* no usable frame: the last delivered frame again */
+    PIN_ANACAP_V_BLACK = 0x02,      /* black (before the first frame, or NOVIDEO) */
+    PIN_ANACAP_V_DAMAGED = 0x04,    /* the slot's frame had missing / flagged rows (concealed) */
+    PIN_ANACAP_V_NOVIDEO = 0x08,    /* the slot saw a sync loss (synthetic lines / decoder unlocked) */
+    PIN_ANACAP_V_NONE = 0x10,       /* araw without a decoder: no video at all (video NULL) */
+    PIN_ANACAP_A_FILLED = 0x100,    /* some of the slot's audio is silence filled for a loss */
+};
+
+/* One frame slot. video: height rows of stride bytes, UYVY (Cb Y Cr Y), width pixels; NULL with
+ * V_NONE. pcm: nsamples interleaved stereo s16 frames, samples first_sample.. of the stream.
+ * Both valid during the call only. */
+typedef struct {
+    uint64_t slot;
+    uint64_t first_sample;
+    const uint8_t *video;
+    unsigned width, height, stride;
+    const int16_t *pcm;
+    unsigned nsamples;
+    unsigned flags;
+    int64_t frame_pos;         /* sample position where the frame starts (its first field's line
+                                * 0), -1 when not a fresh frame (repeated / black / none) */
+    unsigned rows_missing;     /* acap: rows not received (taken from the previous frame) */
+    unsigned rows_concealed;   /* acap: flagged rows replaced by the previous frame's (conceal) */
+    unsigned rows_flagged;     /* acap: flagged rows in the frame (concealed or not) */
+} pin_anacap_slot_t;
+
+typedef void (*pin_anacap_slot_fn)(void *user, const pin_anacap_slot_t *s);
+
+/* araw: the raw bytes as they go to the decoder (Y first, two bytes per pair, or one per pair
+ * when decimated; lost records filled), in stream order. The rawcap .u8 format (docs/rawcap.md). */
+typedef void (*pin_anacap_raw_fn)(void *user, const uint8_t *data, size_t len);
+
+/* ---- raw frame decoder (araw) ---- */
+
+enum {
+    PIN_ANACAP_RF_REPEATED = 0x01, /* the decoder's own stand-in on its frame grid: not used for a slot */
+    PIN_ANACAP_RF_NO_HLOCK = 0x02,
+    PIN_ANACAP_RF_NO_VLOCK = 0x04, /* no vertical lock: counted as NOVIDEO */
+    PIN_ANACAP_RF_NO_COLOUR = 0x08,
+};
+
+typedef struct {
+    unsigned width, height, stride;
+    const uint8_t *uyvy;       /* or YUY2 when yuyv is set (converted here) */
+    int yuyv;
+    uint64_t pair_pos;         /* LLC pair, counted over the bytes pushed (2 per pair, or 1
+                                * decimated), where the frame starts */
+    unsigned flags;            /* PIN_ANACAP_RF_* */
+} pin_anacap_rawframe_t;
+
+typedef struct {
+    void *ctx;
+    /* Raw bytes in stream order. Returns 0, or -1 (counted, the stream goes on). */
+    int (*push)(void *ctx, const uint8_t *data, size_t len);
+    /* 1 = *out holds a frame (valid until the next call on the decoder), 0 = none ready. */
+    int (*pull)(void *ctx, pin_anacap_rawframe_t *out);
+    /* End of stream: decode everything pushed (may be NULL). */
+    void (*drain)(void *ctx);
+} pin_anacap_decoder_t;
+
+/* ---- configuration ---- */
+
+typedef struct {
+    pin_anacap_mode_t mode;
+    int ntsc;
+    pin_acap_config_t acap;    /* geometry, timing, raw_pairs, phase detector: pin_acap_config_pal /
+                                * _ntsc; its callbacks and long_ok / max_bad_rows are set here */
+    unsigned max_bad_rows;     /* acap: frames with up to this many missing + flagged rows are used
+                                * (rows concealed) (16) */
+    int conceal;               /* acap: flagged rows (LONG, SHORT, ...) are replaced by the previous
+                                * frame's (1); 0: kept as sent */
+    unsigned latency;          /* samples past a slot's end before it is delivered (0 = default:
+                                * acap 1.5 slots, araw 3 slots, the decoder's delay) */
+    unsigned raw_hold_max;     /* araw: bytes held while the Y / C phase is unknown (0 = 1 MiB);
+                                * beyond it the bytes go on as they came (counted) */
+    unsigned width;            /* araw: decoder frame size (720 x 576 / 480 by default) */
+    unsigned height;
+    pin_fpkt_config_t fpkt;    /* used by pin_anacap_feed (on_record / user are set here) */
+    pin_anacap_decoder_t decoder; /* araw: push NULL = no decoder */
+    pin_anacap_slot_fn on_slot;
+    pin_anacap_raw_fn on_raw;
+    void *user;
+} pin_anacap_config_t;
+
+/* Defaults for a mode and standard: pin_acap_config_pal / _ntsc, raw_pairs 432, conceal on,
+ * max_bad_rows 16, pin_fpkt defaults with the design id of the mode. */
+void pin_anacap_config_default(pin_anacap_config_t *cfg, pin_anacap_mode_t mode, int ntsc);
+
+/* ---- counters ---- */
+
+typedef struct {
+    /* slots (one callback each) */
+    uint64_t slots, slots_good, slots_damaged, slots_repeated, slots_black, slots_novideo;
+    uint64_t frames_extra;     /* a second frame for a slot: dropped */
+    uint64_t frames_late;      /* a frame for a slot already delivered: dropped */
+    uint64_t frames_rejected;  /* more bad rows than max_bad_rows (acap) */
+    /* lines (acap) */
+    uint64_t lines;            /* line records with video */
+    uint64_t lines_long;       /* LONG: more than line_len bytes between EAVs (truncated) */
+    uint64_t lines_short;      /* SHORT: padded */
+    uint64_t lines_other_flags;/* NOEAV, PROT, FVCHG, TIMEOUT, LOST (any of them) */
+    uint64_t lines_missing;    /* line records not received (lost in transport, FPGA drops) */
+    uint64_t lines_vdrop;      /* video dropped by the FPGA (its FIFO full: the host was slow) */
+    uint64_t rows_missing;     /* rows of delivered frames taken from the previous frame */
+    uint64_t rows_concealed;   /* flagged rows replaced by the previous frame's */
+    /* sync and clock */
+    uint64_t sync_losses;      /* runs of synthetic lines (no EAV: source stopped / unplugged) */
+    uint64_t synth_lines;
+    uint64_t resyncs;
+    uint64_t clk_restarts;     /* records with CLK (_pll images: the LLC PLL lost lock and the LLC
+                                * side restarted) = lock drops seen in the stream */
+    uint64_t field_parity;     /* F not alternating with the field counter */
+    /* raw (araw) */
+    uint64_t raw_records, raw_lost, raw_fill_bytes;
+    uint64_t raw_long, raw_short, raw_stray;
+    uint64_t yc_slips;         /* SLIP records (the slip guard restored the Y / C pairing) */
+    uint64_t yc_phase_changes; /* the host's Y / C phase changed after it was first known */
+    uint64_t raw_coded, raw_badcode, raw_noref;
+    uint64_t raw_held, raw_unknown; /* records held until the phase was known / sent as they came */
+    uint64_t dec_frames, dec_repeated, dec_nolock, dec_errors;
+    /* audio */
+    uint64_t audio_samples;    /* delivered in slots */
+    uint64_t audio_fill;       /* silence for lost samples */
+    uint64_t audio_gaps;
+    uint64_t audio_jumps;      /* index jumps too long to fill (more than ~0.68 s lost) */
+    uint64_t audio_tail;       /* samples after the last whole slot at the end: not delivered */
+    uint64_t audio_sovf, audio_not_ready, audio_invalid;
+    /* transport (pin_fpkt, only through pin_anacap_feed) */
+    uint64_t packets, packets_lost, crc_errors, fpga_dropped_records;
+    /* speed */
+    double speed;              /* samples per host second / 48000 (1.0 = nominal), 0 = not known */
+} pin_anacap_stats_t;
+
+typedef struct pin_anacap pin_anacap_t;
+
+/* NULL when out of memory or the configuration is invalid. */
+pin_anacap_t *pin_anacap_new(const pin_anacap_config_t *cfg);
+void pin_anacap_free(pin_anacap_t *c);
+
+/* One completed bulk IN transfer (ep 0 = 0x82, 1 = 0x86), now_ms a monotonic clock. */
+void pin_anacap_feed(pin_anacap_t *c, unsigned ep, const uint8_t *data, size_t len, uint64_t now_ms);
+/* Now and then when no data comes: pin_fpkt's timeouts, the speed estimate. */
+void pin_anacap_poll(pin_anacap_t *c, uint64_t now_ms);
+/* A pin_fpkt_record_fn (user = the pin_anacap_t), for callers that run pin_fpkt themselves. */
+void pin_anacap_on_record(void *user, unsigned stream, unsigned rtype, const uint8_t *payload, unsigned len);
+/* End of stream: everything held is decoded and delivered, every slot the audio covers fully. */
+void pin_anacap_finish(pin_anacap_t *c);
+
+/* Counters, brought up to date. */
+const pin_anacap_stats_t *pin_anacap_stats(pin_anacap_t *c);
+const pin_acap_stats_t *pin_anacap_acap_stats(const pin_anacap_t *c);
+const pin_fpkt_stats_t *pin_anacap_fpkt_stats(const pin_anacap_t *c);
+
+/* ---- araw line coder control (register 2a) ----
+ *
+ * The policy MarvinFpgaTool fw-acap-capture uses, for the session: the coder starts off; once the
+ * Y / C phase is known 2a = pin_acap_coder_reg(level, ntsc, phase); after 0.5 s without a phase it
+ * is switched on with Y taken as the 1st byte (still lossless, less compression), rewritten when
+ * the phase shows up. Later the phase can only change after a CLK record (the LLC side restarted),
+ * so a change is followed at most once per CLK event. Call pin_anacap_coder_poll() from the
+ * session's tick with the seconds since the stream started: it returns 1 and the value when 2a
+ * must be written; after the write succeeded call pin_anacap_coder_written(). level 0 = never on. */
+void pin_anacap_coder_level(pin_anacap_t *c, unsigned level);
+int pin_anacap_coder_poll(pin_anacap_t *c, double t, uint8_t *reg);
+void pin_anacap_coder_written(pin_anacap_t *c, uint8_t reg, double t);
+int pin_anacap_raw_phase(const pin_anacap_t *c);
+
+/* First sample of slot k. */
+uint64_t pin_anacap_slot_start(const pin_anacap_t *c, uint64_t k);
+
+/* "PAL", "acap", ... one line of the counters for logs (buf >= 256). */
+void pin_anacap_summary(pin_anacap_t *c, char *buf, size_t cap);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* PIN_ANACAP_H */

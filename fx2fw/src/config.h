@@ -6,7 +6,7 @@
 #define FX2FW_CONFIG_H
 
 #define FW_VERSION_MAJOR 0
-#define FW_VERSION_MINOR 4
+#define FW_VERSION_MINOR 5
 
 /* VARIANT_FULL = 1: ports, I2C, FPGA loader, IFCLK.  0 = "minimal" (handoff
  * 8.7 step 2): descriptors + EP0 + EP1 PROBE/ECHO/INFO only, ports and
@@ -40,10 +40,14 @@
 #define FIFOPINPOLAR_IDLE 0x3F
 #endif
 
-/* 1: write I2CTL = 400 kHz at start. 0: keep the inherited rate (the vendor
- * never writes I2CTL: 100 kHz); the host raises it with I2C_SPEED. */
+/* 1: write I2CTL = 400 kHz at start (default, both boards: SAA7113 / ADV717x
+ * are 400 kHz parts, the FPGA slave is proven at 400 kHz on the 500 / 700, whose
+ * boot loader sets it anyway). 0: keep the inherited rate (the Deluxe vendor
+ * firmware never writes I2CTL: 100 kHz). The host changes it with I2C_SPEED.
+ * Deluxe: the ID EEPROM read (i2c.c) is always done at 100 kHz and I2CTL is put
+ * back afterwards. */
 #ifndef I2C_START_400K
-#define I2C_START_400K 0
+#define I2C_START_400K 1
 #endif
 
 /* Re-enumeration pulse length (boards with BOARD_RENUMERATE). Vendor Deluxe: 1500 ms. */

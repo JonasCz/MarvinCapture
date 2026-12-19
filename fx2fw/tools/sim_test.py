@@ -23,7 +23,7 @@ X = dict(USBIRQ=0xE65D, USBCS=0xE680, EP0CS=0xE6A0, EP1OUTCS=0xE6A1, EP1INCS=0xE
          IFCONFIG=0xE601, PINFLAGSAB=0xE602, PINFLAGSCD=0xE603, FIFOPINPOLAR=0xE609,
          EP2CFG=0xE612, EP4CFG=0xE613, EP6CFG=0xE614, EP8CFG=0xE615,
          EP2FIFOCFG=0xE618, EP6FIFOCFG=0xE61A, EP2AUTOINLENH=0xE620, EP2AUTOINLENL=0xE621,
-         I2DAT=0xE679, I2CS=0xE678, INTSETUP=0xE668, REVCTL=0xE60B, CPUCS=0xE600, EP2CS=0xE6A3,
+         I2DAT=0xE679, I2CS=0xE678, I2CTL=0xE67A, INTSETUP=0xE668, REVCTL=0xE60B, CPUCS=0xE600, EP2CS=0xE6A3,
          PORTACFG=0xE670)
 SFR = dict(IOA=0x80, IOD=0xB0, OEA=0xB2, OED=0xB5)
 USBFRAMEL = 0xE685
@@ -672,6 +672,7 @@ def main():
             ep1(req, key, n)
             s.read(key + '_i2cs', 'xram', X['I2CS'])
             s.read(key + '_i2dat', 'xram', X['I2DAT'])
+            s.read(key + '_i2ctl', 'xram', X['I2CTL'])
         # S2: BERR during the address byte -> BUS, no STOP set
         i2c_case('i2c_berr', 0x05, [0x50, 0x60, 0x4A, 0x11])
         # S2: STOP still pending from an old bus error: recovery attempt, not a lock-out
@@ -831,12 +832,16 @@ def main():
         if board == 1:
             expect('Deluxe ID EEPROM read 0xA0, 1 sub byte: passes the policy', res['ee_rd1'], [0x51, 0x63, 0x06])
             expect('... address byte 0xA0 on the bus', res['ee_rd1_i2dat'], [0xA0])
+            expect('... I2CTL back at 400 kHz after the 100 kHz EEPROM read', res['ee_rd1_i2ctl'], [0x01])
+            expect('... and after the failed one-sub-byte read variant', res['ee_rd1_a1_i2ctl'], [0x01])
+            expect('Deluxe: other I2C stays at 400 kHz', res['i2c_start_i2ctl'], [0x01])
             expect('Deluxe ID EEPROM read as 0xA1: passes', res['ee_rd1_a1'], [0x51, 0x64, 0x06])
             expect('... address byte 0xA0 on the bus (write phase)', res['ee_rd1_a1_i2dat'], [0xA0])
         else:
             expect('500/700: 0xA0 read refused', res['ee_rd1'], [0x51, 0x63, 0x04])
             expect('... nothing on the bus', res['ee_rd1_i2dat'], [0x00])
             expect('500/700: 0xA1 read refused', res['ee_rd1_a1'], [0x51, 0x64, 0x04])
+            expect('500/700: I2CTL 400 kHz (start-up write)', res['i2c_start_i2ctl'], [0x01])
         expect('0xA0 read without a sub-address refused', res['ee_rd0'], [0x51, 0x65, 0x04])
         expect('... nothing on the bus', res['ee_rd0_i2dat'], [0x00])
         expect('0xA0 read with 2 sub-address bytes refused', res['ee_rd2'], [0x51, 0x66, 0x04])

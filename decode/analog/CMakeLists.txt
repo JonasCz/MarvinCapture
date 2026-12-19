@@ -1,0 +1,21 @@
+# Standalone build of the analog engine tools (docs/handoff/analog-engine.md): anacheck and anabench.
+# They are also built (and anacheck / anabench tested) by the main build (tests/CMakeLists.txt).
+#   cmake -S decode/analog -B build/wip-analog -DCMAKE_BUILD_TYPE=Release && cmake --build build/wip-analog
+# Android arm64 (anabench): decode/analog/build-android.sh
+cmake_minimum_required(VERSION 3.16)
+project(pin_analog_tools C)
+set(CMAKE_C_STANDARD 11)
+set(ROOT ${CMAKE_CURRENT_SOURCE_DIR}/../..)
+set(ENG ${ROOT}/src/engine)
+add_library(analog_engine STATIC ${ENG}/pin_anacap.c ${ENG}/pin_anaplay.c ${ENG}/pin_acap.c ${ENG}/pin_acapout.c
+    ${ENG}/pin_aplay.c ${ENG}/pin_codec.c ${ENG}/pin_fpkt.c ${ROOT}/src/core/pin_fs.c)
+target_include_directories(analog_engine PUBLIC ${ENG} ${ROOT}/src/core)
+find_library(MATH_LIB m)
+if(MATH_LIB)
+    target_link_libraries(analog_engine PUBLIC ${MATH_LIB})
+endif()
+add_executable(anacheck anacheck.c ${ROOT}/src/core/avi_writer.c)
+target_link_libraries(anacheck PRIVATE analog_engine)
+add_executable(anabench anabench.c)
+target_include_directories(anabench PRIVATE ${ROOT}/tests/engine)
+target_link_libraries(anabench PRIVATE analog_engine)

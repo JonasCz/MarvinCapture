@@ -15,7 +15,7 @@ Design, memory map, EP1 protocol (byte layouts), register values, load procedure
 make            # 4 images: build/{marvin56,deluxe}-{full,minimal}/
 make test       # host unit tests, descriptor + memory checks, static write audit, ucsim run of all four images
 make BOARD=deluxe VARIANT=minimal one
-make EXTRA_CFLAGS="-DI2C_START_400K=1"   # build switches: src/config.h
+make EXTRA_CFLAGS="-DI2C_START_400K=0"   # build switches: src/config.h (I2C starts at 400 kHz by default)
 ```
 
 Requirements: sdcc 4.x (`sdcc`, `sdas8051`), python3, a host C compiler, `s51` (ucsim) for the simulator.
