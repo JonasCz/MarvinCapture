@@ -367,7 +367,9 @@ static void test_hdv(int pal, unsigned long bitrate, uint32_t start, unsigned fr
 {
     /* TS packets per cycle = bitrate / (188 * 8 * 8000) */
     const unsigned long long den = 188ull * 8 * 8000;
-    static uint8_t ts[POUT_CIP_HDV_MAX_SRC * 267 * 188];
+    /* the longest period (625/50: 320 cycles) at the most packets per cycle: the full-rate case
+     * hands in 960 packets (267 cycles here read 30 KB past the array: a crash on Windows) */
+    static uint8_t ts[POUT_CIP_HDV_MAX_SRC * 320 * 188];
     for (unsigned i = 0; i < sizeof ts; i++)
         ts[i] = (i % 188) ? (uint8_t)i : 0x47;
     pout_cip_t c;
@@ -385,6 +387,13 @@ static void test_hdv(int pal, unsigned long bitrate, uint32_t start, unsigned fr
         acc %= den;
         fstart[f] = r.n;
         fts[f] = k;
+        CHECK((size_t)k * 188 <= sizeof ts);
+        if ((size_t)k * 188 > sizeof ts) {
+            free(fts);
+            free(fstart);
+            free(r.p);
+            return;
+        }
         int n = pout_cip_frame(&c, ts, (size_t)k * 188, rec_cb, &r);
         CHECK(n == (int)period);
         cycles_done += period;
