@@ -10,6 +10,10 @@
 //                  number (b10:0). Raw: no parameter; b2 then means "data of the previous period
 //                  lost" (LOST), b3 "the slip guard skipped a byte in the previous period" (SLIP).
 //           2 END  (BT.656) the flags of the period that ends: b2 NOEAV, b3 PROT, b4 FVCHG, b6 LOST
+//   DIAG = 1 (acap_diag, BT.656): two parameter words follow END, before the BND, for the period that
+//           ends (acap_diag.v): b15 0: b14:11 period counter (mod 16), b10:0 L = LLC edges from the
+//           previous period start to this one (EAV to EAV: 1728 PAL); b15 1: b10:0 S = edges from the
+//           period start to its first SAV (0x7ff: none). pst_tog toggles at each period start.
 //
 // BT.656: a period starts at an EAV, or after line_pairs + 32 pairs without one (synthetic line);
 // data = the bytes between the period's SAV and the next EAV (a second SAV or the timer ends them:
@@ -31,7 +35,8 @@ module acap_llc #(
     parameter integer CDC_AW  = 8,
     parameter integer HAS_656 = 1,         // 0: raw only (araw): the BT.656 parser synthesises away
     parameter integer HAS_GEN = 1,
-    parameter integer SLIP    = 0          // the raw slip guard (araw)
+    parameter integer SLIP    = 0,         // the raw slip guard (araw)
+    parameter integer DIAG    = 0          // acap_diag: L / S words per period, pst_tog (BT.656 only)
 ) (
     input  wire        clk,
     input  wire        arst,           // async: streams off, or the LLC clock (PLL) not locked
@@ -50,9 +55,10 @@ module acap_llc #(
     input  wire [CDC_AW:0] w_used,
     input  wire        w_rst,
     output wire        alive,           // LLC / 8 (for the "LLC running" detector)
-    output reg  [7:0]  fmax             // highest FIFO fill (words, 255 = 255 or more) since the
+    output reg  [7:0]  fmax,            // highest FIFO fill (words, 255 = 255 or more) since the
                                         // stream started: kept while streams are off, so the host
                                         // reads it after the stream (register 34)
+    output reg         pst_tog          // DIAG: toggles at each period start (BT.656)
 );
     localparam integer DEPTH = 1 << CDC_AW;
 
@@ -130,10 +136,14 @@ module acap_llc #(
     wire       tmo = !raw && pair_end && (pt == lp2 + 11'd31);
 
     // sequencer: END, BND, line number
-    localparam Q_IDLE = 3'd0, Q_W1 = 3'd1, Q_FL = 3'd2, Q_END = 3'd3, Q_BND = 3'd4, Q_P = 3'd5;
+    localparam Q_IDLE = 3'd0, Q_W1 = 3'd1, Q_FL = 3'd2, Q_END = 3'd3, Q_BND = 3'd4, Q_P = 3'd5,
+               Q_DL = 3'd6, Q_DS = 3'd7;   // DIAG: the L and S words between END and BND
     reg [2:0]  q;
     reg [7:0]  e_flags, b_arg;
     reg [10:0] b_no;
+    // DIAG: LLC edges since the period start, at its SAV; latched at the next period start
+    reg [10:0] dbc, dsav, dl_L, dl_S;
+    reg [3:0]  dseq, dl_seq;
 
     // raw
     reg [9:0]  rcnt;                        // pair in the period
@@ -170,6 +180,8 @@ module acap_llc #(
         end else case (q)
         Q_FL:  if (pf_have) begin c_push = 1'b1; c_word = {2'b01, 8'h00, pf_b}; end
         Q_END: begin c_push = 1'b1; c_word = {2'b10, 8'd2, e_flags}; end
+        Q_DL:  begin c_push = 1'b1; c_word = {2'b11, 1'b0, dl_seq, dl_L}; end
+        Q_DS:  begin c_push = 1'b1; c_word = {2'b11, 1'b1, 4'd0, dl_S}; end
         Q_BND: begin c_push = 1'b1; c_word = {2'b10, 8'd1, b_arg}; end
         Q_P:   begin c_push = 1'b1; c_word = {2'b11, 5'd0, b_no}; end
         default: ;
@@ -262,7 +274,9 @@ module acap_llc #(
             case (q)
             Q_W1:  q <= Q_FL;
             Q_FL:  if (!pf_have || c_go) q <= Q_END;
-            Q_END: if (c_go) q <= Q_BND;
+            Q_END: if (c_go) q <= DIAG != 0 ? Q_DL : Q_BND;
+            Q_DL:  if (c_go) q <= Q_DS;
+            Q_DS:  if (c_go) q <= Q_BND;
             Q_BND: if (c_go) q <= Q_P;
             Q_P:   if (c_go) q <= Q_IDLE;
             default: ;                       // Q_IDLE (a boundary above may have started the sequence)
@@ -283,6 +297,26 @@ module acap_llc #(
             else if (r_keep && !(deci ? r_have : bc[0])) begin r_have <= 1'b1; r_b <= b_in; end
         end
     end
+
+    // ------------------------------------------------------------ DIAG: L / S per period
+    generate if (DIAG != 0) begin : g_diag
+        always @(posedge clk) begin
+            if (rst) begin
+                dbc <= 11'd0; dsav <= 11'h7ff; dseq <= 4'd0; pst_tog <= 1'b0;
+            end else if (!raw) begin
+                if (bnd && q == Q_IDLE) begin
+                    // the period that ends: dbc edges since its start (EAV to EAV: 1728 PAL)
+                    dl_L <= dbc; dl_S <= dsav; dl_seq <= dseq; dseq <= dseq + 4'd1;
+                    dbc <= 11'd1; dsav <= 11'h7ff; pst_tog <= !pst_tog;
+                end else begin
+                    if (dbc != 11'h7ff) dbc <= dbc + 11'd1;
+                    if (sav && dsav == 11'h7ff) dsav <= dbc;
+                end
+            end
+        end
+    end else begin : g_nodiag
+        always @(posedge clk) pst_tog <= 1'b0;
+    end endgenerate
 
     // ------------------------------------------------------------ slip guard (raw, both bytes)
     generate if (SLIP != 0) begin : g_slip
@@ -314,6 +348,7 @@ module acap_llc #(
     end endgenerate
 
     // synthesis translate_off
-    initial begin rs = 2'b11; rs0 = 2'b11; q = 0; bc = 0; lc = 0; fmax = 0; rs_d = 1; end
+    initial begin rs = 2'b11; rs0 = 2'b11; q = 0; bc = 0; lc = 0; fmax = 0; rs_d = 1; pst_tog = 0;
+        dbc = 0; dsav = 11'h7ff; dseq = 0; dl_L = 0; dl_S = 11'h7ff; dl_seq = 0; end
     // synthesis translate_on
 endmodule

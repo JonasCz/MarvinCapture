@@ -5,7 +5,7 @@ set_global_assignment -name VERILOG_FILE acap.v
 set_global_assignment -name VERILOG_FILE acap_llc.v
 set_global_assignment -name VERILOG_FILE acap_gen656.v
 set_global_assignment -name VERILOG_FILE acap_vprod.v
-
+set_global_assignment -name VERILOG_FILE acap_diag.v
 set_global_assignment -name VERILOG_FILE acap_coder.v
 set_global_assignment -name VERILOG_FILE afifo.v
 set_global_assignment -name VERILOG_FILE ac97_cap.v

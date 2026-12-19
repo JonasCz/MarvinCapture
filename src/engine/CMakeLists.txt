@@ -58,6 +58,7 @@ add_library(pinnacle_engine_pure STATIC
     pin_exe_dir.c
     pin_fpkt.c
     pin_acap.c
+    pin_acapdiag.c
     pin_dvrec.c
     pin_pci.c
     pin_i2cdec.c
@@ -124,6 +125,7 @@ if(PIN_BUILD_TESTS)
     pinnacle_engine_test(test_pin_retry)
     pinnacle_engine_test(test_pin_fpkt)
     pinnacle_engine_test(test_pin_acap)
+    pinnacle_engine_test(test_pin_acapdiag)
     pinnacle_engine_test(test_pin_dvrec)
     pinnacle_engine_test(test_pin_pci)
     pinnacle_engine_test(test_pin_i2cdec)

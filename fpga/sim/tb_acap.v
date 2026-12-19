@@ -18,6 +18,12 @@
 //                        (the VPO stimulus) does not see it
 //           +llc_miss=N  one LLC rising edge missing at the FPGA pin every N periods
 //           +llc_stop_at=US +llc_stop=US  LLC stops (low) for US after US of streaming (SAA7113 reset)
+//           (DIAG = 1, acap_diag:) +inject=HEX register 3c (FD injector) before the stream
+//           +dthresh=N register 39 (detection threshold)   +trig_man=US a manual trace trigger (3a b1)
+//           after US of streaming. The bench logs each injected LLC edge fault with the LLC side's
+//           period index and edge count (GLITCH / MISS p dbc), arms the trace (3a = 0d) before the
+//           stream, reads 36-3c and one trace page over I2C after it (REG / TPAGE lines) and dumps the
+//           whole ring (TRACE lines, by hierarchy) for check_acapdiag.py.
 // LLC_PLL (parameter): the image's LLC clock direct from the pin (0, the default images) or through
 // PLL1 (1, the _pll images; acap_pll_model.v);
 // SLIP_GUARD: araw's raw slip guard (acap_llc.v) built (1) or not.
@@ -31,6 +37,7 @@ module tb_acap;
     parameter integer DESIGN = 2, HAS_656 = 1, HAS_GEN = 1, HAS_RAW = 0;
     parameter integer CODER_2D = 1, CODER_CSETS = 3, CODER_DECI = 0;
     parameter integer LLC_PLL = 0, SLIP_GUARD = 1;
+    parameter integer DIAG = 0;
     localparam T = 1250;                     // quarter of a 200 kHz I2C bit
     localparam real IFH = 500.0 / IFCLK_MHZ;
     reg ifclk = 0, llc = 0, bclk_osc = 0;
@@ -60,12 +67,26 @@ module tb_acap;
         if (!$value$plusargs("llc_glitch=%d", llc_glitch)) llc_glitch = 0;
         if (!$value$plusargs("llc_miss=%d", llc_miss)) llc_miss = 0;
     end
+    integer fh;
+    // pkt_in's output byte powers up 0 on the FPGA (ALLOW_POWER_UP_DONT_CARE OFF); the simulation would
+    // carry X from it into acap_diag's FD edge counts (FD is driven from the stream start)
+    initial begin dut.u_pkt.ob = 8'h00; dut.u_ac97.crw = 1'b0; end   // (and SDATA_OUT's command slot bits)
+    // DIAG: the LLC side's period index (period starts since its reset) for the fault log
+    integer np = 0;
+    generate if (DIAG != 0) begin : g_np
+        always @(dut.pst_tog) if (!dut.llc_hold) np = np + 1;
+        always @(posedge dut.llc_hold) np = 0;
+    end endgenerate
     always @(negedge llc) begin
         lp_cnt = lp_cnt + 1;
         sup = 0;
-        if (llc_miss != 0 && lp_cnt % llc_miss == llc_miss / 2) begin sup = 1; n_miss = n_miss + 1; end
+        if (llc_miss != 0 && lp_cnt % llc_miss == llc_miss / 2) begin
+            sup = 1; n_miss = n_miss + 1;
+            if (DIAG != 0 && !dut.llc_hold) $fwrite(fh, "MISS %0d %0d\n", np, dut.u_llc.dbc);
+        end
         if (llc_glitch != 0 && lp_cnt % llc_glitch == 0) begin
             #(llc_half / 2.0 + (lp_cnt % 7)) gl = 1;  // somewhere in the low phase
+            if (DIAG != 0 && !dut.llc_hold) $fwrite(fh, "GLITCH %0d %0d\n", np, dut.u_llc.dbc);
             #3 gl = 0; n_glitch = n_glitch + 1;
         end
     end
@@ -92,13 +113,14 @@ module tb_acap;
         codec_test = 1; $display("  codec: RESET# released with SYNC %b SDATA_OUT %b: test mode, no BIT_CLK", sync, sdo);
     end
     wire bclk = bclk_osc && codec_run;
-    integer fails = 0, fh, j;
+    integer fails = 0, j;
     integer coder = 0, ctf = 0, coder_at = -1;
     reg [7:0] wbuf [0:63]; reg [7:0] rbuf [0:63];
 
     acap #(.IFCLK_HZ(IFCLK_MHZ * 1000000), .DESIGN(DESIGN), .HAS_656(HAS_656), .HAS_GEN(HAS_GEN),
            .HAS_RAW(HAS_RAW), .CODER_2D(CODER_2D),
-           .CODER_CSETS(CODER_CSETS), .CODER_DECI(CODER_DECI), .LLC_PLL(LLC_PLL), .SLIP_GUARD(SLIP_GUARD)) dut (
+           .CODER_CSETS(CODER_CSETS), .CODER_DECI(CODER_DECI), .LLC_PLL(LLC_PLL), .SLIP_GUARD(SLIP_GUARD),
+           .DIAG(DIAG)) dut (
         .ifclk(ifclk), .llc(llc_pin), .ac_bitclk(bclk), .fd(fd), .slrd(slrd), .slwr(slwr), .sloe(sloe),
         .fifoadr(fifoadr), .pktend(pktend), .flaga(flaga), .flagb(flagb), .flagc(flagc), .flagd(flagd),
         .fx2_pa3(pa3), .vpo(vpo), .ac_sdata_out(sdo), .ac_sdata_in(sdi), .ac_sync(sync),
@@ -187,6 +209,7 @@ module tb_acap;
     integer creset = 0;                      // +codec_reset=1 (gated, the host's sequence) / 2 (gate open)
     integer mode = 0, line = 1440, seg = -1, chunk = -1, run_us = 50000, stall_at = -1,
             stall_us = 0, restart = -1, llc_stop_at = -1, llc_stop = 0;
+    integer inject = 0, dthresh = -1, trig_man = -1, k, tpage;
 
     task rd16(input [7:0] r, input [8*8-1:0] name);
         begin i2c_read(r, 2); $fwrite(fh, "REG %0s %0d\n", name, {rbuf[1], rbuf[0]}); end
@@ -212,6 +235,9 @@ module tb_acap;
         if (!$value$plusargs("codec_reset=%d", creset)) creset = 0;
         if (!$value$plusargs("llc_stop_at=%d", llc_stop_at)) llc_stop_at = -1;
         if (!$value$plusargs("llc_stop=%d", llc_stop)) llc_stop = 0;
+        if (!$value$plusargs("inject=%h", inject)) inject = 0;
+        if (!$value$plusargs("dthresh=%d", dthresh)) dthresh = -1;
+        if (!$value$plusargs("trig_man=%d", trig_man)) trig_man = -1;
         #200000;
         i2c_read(8'h00, 4);
         $display("  id: %02x %02x %02x %02x", rbuf[0], rbuf[1], rbuf[2], rbuf[3]);
@@ -252,9 +278,20 @@ module tb_acap;
         for (j = 0; j < 12; j = j + 1) $fwrite(fh, "R%02x %02x\n", 8'h20 + j, rbuf[j]);
         i2c_read(8'h30, 1);                  // LLC and BIT_CLK run before the streams are on
         if ((rbuf[0] & 8'h0c) != 8'h0c) begin $display("ERROR status 30 = %02x before streaming (LLC, BIT_CLK running)", rbuf[0]); fails = fails + 1; end
+        if (DIAG != 0) begin
+            i2c_read(8'h3d, 1);
+            if ((rbuf[0] & 8'h10) == 0) begin $display("ERROR register 3d = %02x: no DIAG bit", rbuf[0]); fails = fails + 1; end
+            if (dthresh >= 0) wr1(8'h39, dthresh);
+            if (inject != 0) wr1(8'h3c, inject);
+            wr1(8'h3a, 8'h0d);               // arm the trace, trigger on + and - detections
+        end
         $fwrite(fh, "START %0t\n", $time);
         wr1(8'h04, 8'h01);                   // streams on
-        if (restart >= 0) begin
+        if (trig_man >= 0) begin
+            #(trig_man * 1000);
+            wr1(8'h3a, 8'h02); $fwrite(fh, "TRIGMAN %0t\n", $time);
+            #((run_us - trig_man) * 1000);
+        end else if (restart >= 0) begin
             #(restart * 1000);
             wr1(8'h04, 8'h00);
             #300000;                           // the host drains the FX2
@@ -294,6 +331,21 @@ module tb_acap;
                  rbuf[0] >> 4, rbuf[0] & 15, n_glitch, n_miss);
         if (LLC_PLL != 0 && llc_stop_at < 0 && rbuf[0] != 0) begin $display("ERROR PLL lock lost (register 35 = %02x)", rbuf[0]); fails = fails + 1; end
         if (LLC_PLL != 0 && llc_stop_at >= 0 && (rbuf[0] >> 4) == 0) begin $display("ERROR no LLC-side restart after the LLC stop"); fails = fails + 1; end
+        if (DIAG != 0) begin
+            i2c_read(8'h36, 7);
+            $fwrite(fh, "REG det_p %0d\nREG det_n %0d\nREG dthresh %0d\nREG dstatus %0d\nREG dwa %0d\n",
+                    {rbuf[1], rbuf[0]}, rbuf[2], rbuf[3], rbuf[4], {rbuf[6][7], rbuf[5]});
+            $display("  diag: %0d + / %0d - detections, trace status %02x, write address %0d",
+                     {rbuf[1], rbuf[0]}, rbuf[2], rbuf[4], {rbuf[6][7], rbuf[5]});
+            // the page with the newest entries before the oldest (the trigger is half a ring back)
+            tpage = (({rbuf[6][7], rbuf[5]} + 256) % 512) / 32;
+            wr1(8'h3b, tpage);
+            i2c_read(8'h80, 64);
+            for (k = 0; k < 64; k = k + 1) $fwrite(fh, "TPAGE %0d %0d %0d\n", tpage, k, rbuf[k]);
+            i2c_read(8'hc0, 64);
+            for (k = 0; k < 64; k = k + 1) $fwrite(fh, "TPAGE %0d %0d %0d\n", tpage, 64 + k, rbuf[k]);
+            for (k = 0; k < 512; k = k + 1) $fwrite(fh, "TRACE %0d %0d\n", k, dut.g_diag.u_diag.mem[k]);
+        end
         i2c_read(8'h10, 4); $fwrite(fh, "REG drops %0d\n", {rbuf[3], rbuf[2], rbuf[1], rbuf[0]});
         i2c_read(8'h0c, 4); $fwrite(fh, "REG packets %0d\n", {rbuf[3], rbuf[2], rbuf[1], rbuf[0]});
         $fwrite(fh, "CODEC %0d\n", cframes);

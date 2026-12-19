@@ -441,6 +441,12 @@ static void on_line(pin_acap_t *a, const uint8_t *p, unsigned plen, uint64_t q)
 
     if (b0 & PIN_ACAP_H_RESYNC)
         s->resyncs++;
+    if (flags & PIN_ACAP_LINE_CLK) {
+        /* the LLC side restarted (PLL1 lock lost, HDL rev 4): a new time base; the field being built
+         * is cut like at a sync loss, its lines are not placed until the next field start */
+        frame_close(a);
+        a->fld_dead = 1;
+    }
     if (b0 & PIN_ACAP_H_SYNTH) {
         s->synth++;
         mark_novideo(a, q);
@@ -866,10 +872,19 @@ void pin_acap_on_record(void *user, unsigned stream, unsigned rtype, const uint8
     }
     unsigned b0 = p[0], ab = p[5];
     unsigned n = ab & 7;
-    if ((ab & 0xc0) || (p[6] & 0x80) || len < PIN_ACAP_HEADER + 4 * n) {
+    unsigned tl = (ab & PIN_ACAP_A_DIAG) ? PIN_ACAP_DIAG_TRAILER : 0;
+    if ((ab & 0x80) || len < PIN_ACAP_HEADER + 4 * n + tl) {
         s->malformed++;
         return;
     }
+    if (tl) {
+        len -= tl;
+        s->diag_records++;
+        if (a->c.on_diag)
+            a->c.on_diag(a->c.user, p, len, p + len);
+    }
+    if (p[6] & PIN_ACAP_LINE_CLK)
+        s->clk_records++;
     unsigned plen = len - PIN_ACAP_HEADER - 4 * n;
     int payload = (b0 & PIN_ACAP_H_PAYLOAD) != 0;
     if ((b0 & PIN_ACAP_H_RAW) && (b0 & PIN_ACAP_H_CODED)) {

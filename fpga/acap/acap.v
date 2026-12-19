@@ -33,6 +33,13 @@
 // locked (LLC stopped: SAA7113 in reset, no clock yet) its output free-runs, so the LLC side is held in
 // reset then (lock filtered in IFCLK: lk_ok); a restart inside a stream flags the next record (line
 // flags b7 CLK) and is counted (register 35). Register 3d b3 tells the builds apart.
+//
+// DIAG = 1 (acap_diag, build.sh diag / diag30; BT.656 only, acap-image.md section 14): the LONG-line
+// diagnostics of acap_diag.v. Same pads, drive and lint as acap. Adds: a free 4-bit Gray counter of
+// LLC edges (the step detector's input), the LLC side's L / S words per period, a 12-byte trailer per
+// record (byte 5 b6), registers 36-3c and the trace window 80-ff, and an IFCLK pin stage for FD / SLWR /
+// FIFOADR (one more register in front of the pads, all three delayed alike) whose FD input the
+// injector (register 3c) can toggle in cycles without SLWR. DIAG = 0 (every shipped image): none of it.
 module acap #(
     parameter integer AW_V     = 12,       // record FIFO: 2^AW_V bytes (12 = 4 KB = 8 M4K): whole lines + reserve
     parameter integer CDC_AW   = 8,        // LLC -> IFCLK FIFO: 2^CDC_AW x 18 (8 = 1 M4K)
@@ -47,7 +54,8 @@ module acap #(
     parameter integer CODER_DECI = 0,      // line coder: one-lane (decimated) records too
     parameter integer LLC_PLL  = 0,        // LLC domain straight from pin 17 (1: through PLL1, the _pll images)
     parameter integer SLIP_GUARD = 1,      // raw slip guard in the LLC side (araw; acap_llc.v)
-    parameter         LLC_PS   = "0"       // PLL output phase vs LLC at the VPO registers (ps; acap.sdc)
+    parameter         LLC_PS   = "0",      // PLL output phase vs LLC at the VPO registers (ps; acap.sdc)
+    parameter integer DIAG     = 0         // LONG-line diagnostics (acap_diag; BT.656 images only)
 ) (
     input  wire       ifclk,
     input  wire       llc,
@@ -84,6 +92,7 @@ module acap #(
 
     // ------------------------------------------------------------------ common registers
     wire       sda_low;
+    localparam integer DG_ON = (DIAG != 0 && HAS_656 != 0 && HAS_RAW == 0) ? 1 : 0;
     wire [7:0] ctrl, fx2cfg, tlen, trate, img_addr, img_wdata, ptr;
     wire [31:0] uptime;
     wire       img_wr, rd_stb, ptr_wr, pkt_sent, stream_en, pkt_ep;
@@ -199,12 +208,14 @@ module acap #(
     wire        llc_alive;
     wire [7:0]  cdc_max;                     // LLC side: highest CDC FIFO fill this session (register 34)
 
-    acap_llc #(.CDC_AW(CDC_AW), .HAS_656(HAS_656), .HAS_GEN(HAS_GEN), .SLIP(HAS_RAW != 0 ? SLIP_GUARD : 0)) u_llc (
+    wire        pst_tog;
+    acap_llc #(.CDC_AW(CDC_AW), .HAS_656(HAS_656), .HAS_GEN(HAS_GEN), .SLIP(HAS_RAW != 0 ? SLIP_GUARD : 0),
+               .DIAG(DG_ON)) u_llc (
         .clk(lclk), .arst(llc_hold), .arst0(!on), .vpo(vpo_r),
         .m_raw(m_raw), .m_test(m_test), .m_ntsc(m_ntsc), .m_deci(m_deci), .m_keep2(m_keep2),
         .line_pairs(r_lpairs), .raw_pairs(raw_pairs),
         .w_en(cdc_we), .w_data(cdc_wd), .w_used(cdc_used), .w_rst(cdc_wrst), .alive(llc_alive),
-        .fmax(cdc_max));
+        .fmax(cdc_max), .pst_tog(pst_tog));
 
     afifo #(.AW(CDC_AW), .W(18)) u_cdc (
         .wclk(lclk), .wr_arst(!on), .wr_en(cdc_we), .wr_data(cdc_wd), .wr_used(cdc_used), .wr_rst_o(cdc_wrst),
@@ -236,7 +247,10 @@ module acap #(
     wire [12:0] c_clen;
     wire [7:0]  u_data, coder_id;
 
-    acap_vprod #(.RESERVE(RESERVE)) u_vp (
+    wire        d_par;
+    wire [3:0]  d_idx;
+    wire [7:0]  d_byte;
+    acap_vprod #(.RESERVE(RESERVE), .DIAG(DG_ON)) u_vp (
         .clk(ifclk), .clr(!on),
         .raw(m_raw), .deci(m_deci), .keep2(m_keep2), .vid_off(r_mode[5]),
         .line_len(r_line), .raw_pairs(raw_pairs), .win_first(r_wfirst), .win_last(r_wlast), .win_flags(r_wflags),
@@ -246,7 +260,8 @@ module acap #(
         .p_start(u_start), .p_len(u_len), .p_ok(u_ok), .p_en(u_en), .p_off(u_off), .p_data(u_data),
         .p_commit(u_commit), .p_clen(u_clen), .s_open(s_open), .s_pay(s_pay),
         .s_plen(s_plen), .s_frz(s_frz), .p_smp(u_smp), .p_hdr(u_hdr), .hold(c_hold), .hhold(c_hhold),
-        .xtra16(m_raw && r_cod[1:0] != 2'd0), .c_cod(c_cod), .c_clen(c_clen));
+        .xtra16(m_raw && r_cod[1:0] != 2'd0), .c_cod(c_cod), .c_clen(c_clen),
+        .d_par(d_par), .d_idx(d_idx), .d_byte(d_byte));
 
     wire        v_start, v_en, v_commit, v_ok;
     wire [12:0] v_len, v_off, v_clen;
@@ -269,17 +284,58 @@ module acap #(
 
     // ------------------------------------------------------------------ packetizer: one stream
     wire [7:0] fd_out;
-    wire       fd_oe;
+    wire       fd_oe, slwr_pk;
+    wire [1:0] fifoadr_pk;
     pkt_in #(.N(1), .STYPES(4'h3), .AWS(AW_V[3:0]), .DESIGN_ID(DESIGN_ID), .PATCH(1),
              .FLUSH(IFCLK_HZ / 1000)) u_pkt (
         .clk(ifclk), .rst(rst), .en(stream_en),
         .flag_sel(fx2cfg[1:0]), .single_ep(fx2cfg[4]), .adr_force(1'b0), .adr_val(2'b00),
         .flaga(flaga), .flagb(flagb), .flagc(flagc),
-        .fd_out(fd_out), .fd_oe(fd_oe), .slwr(slwr), .slrd(slrd), .sloe(sloe), .fifoadr(fifoadr),
+        .fd_out(fd_out), .fd_oe(fd_oe), .slwr(slwr_pk), .slrd(slrd), .sloe(sloe), .fifoadr(fifoadr_pk),
         .p_start(v_start), .p_len(v_len), .p_ok(v_ok), .p_en(v_en), .p_data(v_data),
         .p_off(v_off), .p_clen(v_clen), .p_commit(v_commit), .p_abort(1'b0),
         .pkt_sent(pkt_sent), .pkt_ep(pkt_ep), .p_drop(p_drop), .ep_now());
-    assign fd = fd_oe ? fd_out : 8'bzzzzzzzz;
+
+    // ------------------------------------------------------------ DIAG: pin stage, Gray counter, diagnostics
+    wire [7:0] dg_rd;
+    generate if (DG_ON != 0) begin : g_diag
+        // one more IFCLK register in front of FD / SLWR / FIFOADR / FD's enable (the IOE registers;
+        // FAST_OUTPUT_REGISTER in acap.qsf): all four reach the pads one cycle later than in acap, in
+        // the same relation to each other. FD may toggle (injector) only in cycles without SLWR: the FX2
+        // takes FD only with SLWR (and SLOE stays 0: the FX2 never drives FD).
+        wire       inj_on;
+        wire [7:0] inj_mask;
+        reg  [7:0] fd_q;
+        reg        fd_oe_q, slwr_q;
+        reg  [1:0] fa_q;
+        always @(posedge ifclk) begin
+            fd_oe_q <= fd_oe; slwr_q <= slwr_pk; fa_q <= fifoadr_pk;
+            fd_q    <= (inj_on && fd_oe && !slwr_pk) ? fd_q ^ inj_mask : fd_out;
+        end
+        assign fd = fd_oe_q ? fd_q : 8'bzzzzzzzz;
+        assign slwr = slwr_q;
+        assign fifoadr = fa_q;
+        // LLC edges, free-running (not reset: the detector runs with the streams off too), Gray coded
+        // from a register so that IFCLK never sees more than one bit change per LLC edge
+        reg [3:0] lcb, lgray;
+        always @(posedge lclk) begin lcb <= lcb + 4'd1; lgray <= (lcb + 4'd1) ^ ((lcb + 4'd1) >> 1); end
+        // synthesis translate_off
+        initial begin fd_q = 0; fd_oe_q = 0; slwr_q = 0; fa_q = 0; lcb = 0; lgray = 0; end
+        // synthesis translate_on
+        acap_diag #(.IFCLK_HZ(IFCLK_HZ)) u_diag (
+            .clk(ifclk), .rst(rst), .on(on), .llc_gray(lgray), .pst_tog(pst_tog),
+            .par_we(d_par), .par_w(cdc_q[15:0]),
+            .fd_pin(fd_q), .fd_oe_pin(fd_oe_q), .slwr_pin(slwr_q), .fa1_pin(fa_q[1]),
+            .sdo_pad(ac_sdata_out), .scl_pad(i2c_scl), .sda_pad(i2c_sda),
+            .wr(img_wr), .waddr(img_addr), .wdata(img_wdata), .ptr(ptr), .rd(dg_rd),
+            .inj_on(inj_on), .inj_mask(inj_mask), .t_idx(d_idx), .t_byte(d_byte));
+    end else begin : g_nodiag
+        assign fd = fd_oe ? fd_out : 8'bzzzzzzzz;
+        assign slwr = slwr_pk;
+        assign fifoadr = fifoadr_pk;
+        assign dg_rd = 8'h00;
+        assign d_byte = 8'h00;
+    end endgenerate
 
     // ------------------------------------------------------------------ status
     reg [2:0] s_ack, s_rdy, s_llc, s_bclk;
@@ -297,11 +353,13 @@ module acap #(
     wire ac_busy = s_ack[2] != ac_req_tog;
     // synthesis translate_off
     initial begin llc_to = 0; bclk_to = 0; s_ack = 0; s_rdy = 0; s_llc = 0; s_bclk = 0; on = 0;
-        s_lk = 0; lkc = 0; lk_ok = 0; llc_hold = 1; lk_d = 0; lkf_d = 0; on_d = 0; n_drop = 0; n_rst = 0; pll_areset = 0; end
+        s_lk = 0; lkc = 0; lk_ok = 0; llc_hold = 1; lk_d = 0; lkf_d = 0; on_d = 0; n_drop = 0; n_rst = 0; pll_areset = 0;
+        r_acidx = 0; r_acdat = 0; end   // power-up 0 (the AC-link command slots are not X before a command)
     // synthesis translate_on
 
     always @(*) begin
-        case (ptr)
+        if (DG_ON != 0 && (ptr[7] || (ptr >= 8'h36 && ptr <= 8'h3c))) img_rd = dg_rd;   // acap_diag.v
+        else case (ptr)
         8'h20: img_rd = r_mode;              // 21-2f are write-only (saves the read mux)
         // b3 LLC running: the PLL is locked (filtered); the direct build: an LLC edge in the last 80 us
         8'h30: img_rd = {4'd0, LLC_PLL != 0 ? lk_ok : llc_to != 0, bclk_to != 0, ac_busy, s_rdy[2]};
@@ -310,7 +368,7 @@ module acap #(
         8'h33: img_rd = {4'd0, AW_V[3:0]};
         8'h34: img_rd = cdc_max;             // LLC-domain register, quasi-static (read after the stream)
         8'h35: img_rd = {n_rst, n_drop};     // this stream: b7:4 LLC-side restarts, b3:0 PLL lock drops (15 = 15+)
-        8'h3d: img_rd = {4'd0, LLC_PLL != 0, HAS_656 != 0, HAS_RAW != 0, HAS_GEN != 0};
+        8'h3d: img_rd = {3'd0, DG_ON != 0, LLC_PLL != 0, HAS_656 != 0, HAS_RAW != 0, HAS_GEN != 0};
         8'h3e: img_rd = coder_id;
         default: img_rd = 8'h00;
         endcase

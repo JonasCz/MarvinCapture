@@ -9,6 +9,9 @@
 #   LLC_PLL=1 fpga/acap/build.sh [30|raw|raw30]  -> out/acap_pll.rbf, acap30_pll, araw_pll, araw30_pll:
 #                               the LLC domain through PLL1 (rev 4's clock) instead of straight from pin 17
 #                               (the default again since round 11; register 3d b3 = 1 in the _pll images)
+#   fpga/acap/build.sh diag     -> out/acap_diag.rbf  acap + the LONG-line diagnostics (DIAG=1, no generator;
+#                               acap-image.md section 14), 48 MHz; not in the manifest (--dev-image)
+#   fpga/acap/build.sh diag30   -> out/acap_diag30.rbf the same at 30 MHz (loaded at 30 MHz by its name)
 #   SEED=n fpga/acap/build.sh   overrides the fitter seed (the lint is seed-sensitive)
 #   PARAMS="CODER_2D=0" fpga/acap/build.sh raw   top-level parameters (budget variants)
 # Each .rbf is 78,422 bytes; reports land in out/<image>.*.rpt, the timing summary in
@@ -23,6 +26,8 @@ case "${1:-}" in
 30) img=acap30; sdc=acap30.sdc; hz=30000000 ;;
 raw) img=araw; PARAMS="$RAWP ${PARAMS:-}" ;;
 raw30) img=araw30; sdc=acap30.sdc; hz=30000000; PARAMS="$RAWP ${PARAMS:-}" ;;
+diag) img=acap_diag; PARAMS="DIAG=1 HAS_GEN=0 ${PARAMS:-}" ;;
+diag30) img=acap_diag30; sdc=acap30.sdc; hz=30000000; PARAMS="DIAG=1 HAS_GEN=0 ${PARAMS:-}" ;;
 esac
 if [ "${LLC_PLL:-0}" = 1 ]; then img=${img}_pll; PARAMS="LLC_PLL=1 ${PARAMS:-}"; fi
 # lint-passing seeds (round 11: AC-link pads at minimum current; direct LLC unless _pll; the lint is
@@ -32,6 +37,8 @@ acap) SEED="${SEED:-4}" ;;
 acap30) SEED="${SEED:-9}" ;;
 araw) SEED="${SEED:-7}" ;;                 # direct LLC: seeds 1, 2, 3, 5 fail (pad 50), 6, 7 pass
 acap_pll) SEED="${SEED:-4}" ;;
+acap_diag) SEED="${SEED:-5}" ;;          # 3, 9, 4 fail (pad 50)
+acap_diag30) SEED="${SEED:-9}" ;;        # 3 fails
 araw_pll) SEED="${SEED:-2}" ;;
 *) SEED="${SEED:-4}" ;;
 esac
