@@ -26,7 +26,7 @@
 //! off) and the vertical carriers at 3.97 / 4.03 of 16 (mirror y -> 8 - y, 0.03 bin off): close
 //! enough for a magnitude comparison.
 
-use crate::render::{Chunk, Kernels, LineJob, Scratch, WIDTH};
+use crate::render::{line_uv, Chunk, Kernels, LineJob, Scratch, NUV, WIDTH};
 use std::f64::consts::PI;
 
 /// Grid samples before active sample 0 (the burst is among them) and after the last.
@@ -119,7 +119,7 @@ impl CompKernels {
             br16: b16.try_into().unwrap(),
             bp,
             lpf: design_lpf(1.3 / 13.5, 23),
-            threshold: std::env::var("YCDEC_TP_THRESH").ok().and_then(|v| v.parse().ok()).unwrap_or(0.4),
+            threshold: 0.4,
         }
     }
 }
@@ -166,6 +166,9 @@ pub struct CompScratch {
     pv: Vec<f32>,
     phase: Vec<f64>,
     amp: Vec<f64>,
+    /// e^{-j w g} over the grid, and the w it was made for
+    refc: Vec<(f32, f32)>,
+    refw: f64,
 }
 
 /// Transform PAL over the field: chroma (modulated) out of the composite grid.
@@ -287,6 +290,10 @@ pub fn render_field(k: &Kernels, chunk: &mut Chunk, s: &mut Scratch) {
     cs.grid.resize(n * GN, 0.0);
     cs.chroma.resize(n * GN, 0.0);
     cs.phase.resize(n, 0.0);
+    if cs.refw != w || cs.refc.len() != GN {
+        cs.refw = w;
+        cs.refc = (0..GN).map(|g| { let (sn, cn) = (-(w * g as f64)).sin_cos(); (cn as f32, sn as f32) }).collect();
+    }
     cs.amp.resize(n, 0.0);
     // 1. TBC onto the grid, blanking at 0
     for (i, j) in chunk.jobs.iter().enumerate() {
@@ -381,15 +388,18 @@ pub fn render_field(k: &Kernels, chunk: &mut Chunk, s: &mut Scratch) {
     let h = ck.lpf.len() / 2;
     let mut zr = vec![0f32; GN];
     let mut zi = vec![0f32; GN];
+    if coherent {
     for (i, j) in chunk.jobs.iter().enumerate() {
         let ch = &cs.chroma[i * GN..(i + 1) * GN];
         // r = 2 z e^{-j phi}: z = chroma e^{-j w g}
-        let ph = cs.phase[i];
+        let (ps, pc) = (-cs.phase[i]).sin_cos();
+        let (ps, pc) = (2.0 * ps as f32, 2.0 * pc as f32);
         for g in 0..GN {
-            let a = -(w * g as f64 + ph);
-            let (sn, cn) = a.sin_cos();
-            zr[g] = 2.0 * ch[g] * cn as f32;
-            zi[g] = 2.0 * ch[g] * sn as f32;
+            // e^{-j w g} e^{-j phi}
+            let (rr, ri) = cs.refc[g];
+            let (er, ei) = (rr * pc - ri * ps, rr * ps + ri * pc);
+            zr[g] = ch[g] * er;
+            zi[g] = ch[g] * ei;
         }
         for m in 0..nuv {
             let g = PAD + 2 * m;
@@ -403,6 +413,42 @@ pub fn render_field(k: &Kernels, chunk: &mut Chunk, s: &mut Scratch) {
             cs.pv[i * nuv + m] = ar * j.s as f32;
         }
     }
+    } else {
+        // Not locked to the lines (a VCR): chroma demodulated in raw sample time against the serial
+        // stage's burst-locked oscillator (render::line_uv, as for S-Video), from the band-passed
+        // raw composite; only the baseband U / V is time-base corrected.
+        let mut pu = std::mem::take(&mut cs.pu);
+        let mut pv = std::mem::take(&mut cs.pv);
+        let mut src = std::mem::take(&mut cs.src);
+        let mut bpv: Vec<f32> = Vec::new();
+        let (mut u, mut v) = ([0f32; NUV], [0f32; NUV]);
+        let hb = ck.bp.len() / 2;
+        for (i, j) in chunk.jobs.iter().enumerate() {
+            let c = &chunk.data[j.c_at as usize..(j.c_at + j.c_len) as usize];
+            src.clear();
+            src.extend(c.iter().map(|&v| v as f32));
+            let m = src.len();
+            bpv.resize(m, 0.0);
+            for x in 0..m {
+                let mut acc = 0f32;
+                for (t, &cf) in ck.bp.iter().enumerate() {
+                    let q = (x + t).saturating_sub(hb).min(m - 1);
+                    acc += src[q] * cf;
+                }
+                bpv[x] = acc;
+            }
+            let mut jj = j.clone();
+            jj.dc = 0.0;
+            line_uv(k, &jj, &bpv, s, &mut u, &mut v);
+            pu[i * nuv..(i + 1) * nuv].copy_from_slice(&u);
+            pv[i * nuv..(i + 1) * nuv].copy_from_slice(&v);
+        }
+        let cs = &mut s.comp;
+        cs.pu = pu;
+        cs.pv = pv;
+        cs.src = src;
+    }
+    let cs = &mut s.comp;
     // 5. YUY2 rows
     let row_bytes = WIDTH * 2;
     chunk.out.resize(n * row_bytes, 0);

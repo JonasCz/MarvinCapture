@@ -86,8 +86,43 @@ def frame_lines(y, cb, cr):
     return yl, u, v
 
 
-def encode(src, out, mode, noise, frames, seed=1):
+def fshift(x, d):
+    """x delayed by d samples (fractional, circular over the line: the wrap lands in blanking)."""
+    f = np.fft.rfftfreq(len(x))
+    return np.fft.irfft(np.fft.rfft(x) * np.exp(-2j * np.pi * f * d), len(x))
+
+
+class Vcr:
+    """VCR-like impairments: time-base error (a slow wander the line-locked PLL half follows, plus
+    line-to-line jitter), a head switch a few lines before each vertical sync (the time base
+    jumps and settles), colour-under chroma (the carrier on the stable clock, not on the lines,
+    with a phase wander and per-line phase noise; the burst follows), dropouts, and noise."""
+
+    def __init__(self, rng):
+        self.rng = rng
+        self.walk = 0.0
+        self.cph = 0.0
+        self.hs = 0.0
+        self.cjit = 4.0
+
+    def line(self, line_abs, ln):
+        r = self.rng
+        self.walk = 0.98 * self.walk + r.normal(0, 0.15)
+        tb = 2.0 * np.sin(2 * np.pi * line_abs / 157.0) + self.walk + r.normal(0, 0.25)
+        if ln in (306, 619):
+            self.hs = 12.0
+        self.hs *= 0.85
+        tb += self.hs
+        self.cph = 0.995 * self.cph + r.normal(0, np.radians(2.0))
+        cph = self.cph + r.normal(0, np.radians(self.cjit))
+        return tb, cph
+
+
+def encode(src, out, mode, noise, frames, seed=1, vcr=False, cjit=None):
     rng = np.random.default_rng(seed)
+    vc = Vcr(np.random.default_rng(seed + 1)) if vcr else None
+    if vc is not None and cjit is not None:
+        vc.cjit = cjit
     fs = W * H * 2
     nfr = len(src) // fs if frames is None else frames
     t = np.arange(N, dtype=float)
@@ -109,12 +144,39 @@ def encode(src, out, mode, noise, frames, seed=1):
             vsw = 1.0 if line_abs % 2 == 0 else -1.0
             lum = np.full(N, BLANK) - SYNC * SYNCS[ln]
             c = np.zeros(N)
-            if 23 <= ln <= 310 or 336 <= ln <= 623:
-                row = 2 * (ln - 23) if ln <= 310 else 2 * (ln - 336) + 1
-                lum[X0:X0 + W] = BLANK + UNIT * yl[row]
-                c[X0:X0 + W] = UNIT * (u[row] * np.sin(ph[X0:X0 + W]) + vsw * v[row] * np.cos(ph[X0:X0 + W]))
-            if not (ln <= 6 or 310 <= ln <= 318 or ln >= 623):
-                c += burst_env * (0.15 / 0.7 * UNIT) * (-np.sin(ph) + vsw * np.cos(ph)) / np.sqrt(2)  # 300 mV p-p
+            act = 23 <= ln <= 310 or 336 <= ln <= 623
+            has_burst = not (ln <= 6 or 310 <= ln <= 318 or ln >= 623)
+            if vc is None:
+                if act:
+                    row = 2 * (ln - 23) if ln <= 310 else 2 * (ln - 336) + 1
+                    lum[X0:X0 + W] = BLANK + UNIT * yl[row]
+                    c[X0:X0 + W] = UNIT * (u[row] * np.sin(ph[X0:X0 + W]) + vsw * v[row] * np.cos(ph[X0:X0 + W]))
+                if has_burst:
+                    c += burst_env * (0.15 / 0.7 * UNIT) * (-np.sin(ph) + vsw * np.cos(ph)) / np.sqrt(2)  # 300 mV p-p
+            else:
+                tb, cph = vc.line(line_abs, ln)
+                uu = np.zeros(N)
+                vv = np.zeros(N)
+                if act:
+                    row = 2 * (ln - 23) if ln <= 310 else 2 * (ln - 336) + 1
+                    lum[X0:X0 + W] = BLANK + UNIT * yl[row]
+                    uu[X0:X0 + W] = u[row]
+                    vv[X0:X0 + W] = v[row]
+                    if vc.rng.random() < 0.003:  # dropout: a white streak
+                        a0 = vc.rng.integers(X0, X0 + W - 160)
+                        ln_d = vc.rng.integers(20, 150)
+                        lum[a0:a0 + ln_d] = BLANK + UNIT * (0.9 + 0.1 * vc.rng.random(ln_d))
+                        uu[a0:a0 + ln_d] = 0
+                        vv[a0:a0 + ln_d] = 0
+                lum = fshift(lum, tb)
+                uu = fshift(uu, tb)
+                vv = fshift(vv, tb)
+                be = fshift(burst_env, tb) if has_burst else 0.0
+                phv = ph + cph  # colour-under: the carrier on the clock, with its own wander
+                c = UNIT * (uu * np.sin(phv) + vsw * vv * np.cos(phv))
+                c += be * (0.15 / 0.7 * UNIT) * (-np.sin(phv) + vsw * np.cos(phv)) / np.sqrt(2)
+                if ln in range(306, 311) or ln in range(619, 624):  # head-switch noise
+                    lum += vc.rng.normal(0, 6.0, N)
             ys[ln - 1] = lum
             cs[ln - 1] = c
             line_abs += 1
@@ -138,11 +200,13 @@ def main():
     ap.add_argument("--noise", type=float, default=1.0)
     ap.add_argument("--frames", type=int)
     ap.add_argument("--start", type=int, default=0)
+    ap.add_argument("--vcr", action="store_true", help="VCR-like impairments (see class Vcr)")
+    ap.add_argument("--cjit", type=float, help="VCR: per-line chroma phase noise, degrees (default 4)")
     a = ap.parse_args()
     src = np.memmap(a.src, np.uint8, "r")
     src = src[a.start * W * H * 2:]
     with open(a.out, "wb") as out:
-        encode(src, out, a.mode, a.noise, a.frames)
+        encode(src, out, a.mode, a.noise, a.frames, vcr=a.vcr, cjit=a.cjit)
 
 
 if __name__ == "__main__":

@@ -150,7 +150,7 @@ impl Chunk {
 }
 
 /// LPF outputs a line has (U/V at the even active samples) and the grid samples they read.
-const NUV: usize = WIDTH / 2;
+pub const NUV: usize = WIDTH / 2;
 const NZ: usize = WIDTH + LPF_TAPS - 1; // 736
 const NZH: usize = NZ / 2; // 368 even and 368 odd
 
@@ -211,8 +211,8 @@ pub fn lane_rotators(th: f64, w: f64) -> ([f64; L], [f64; L], f64, f64) {
 
 /// Chroma: demodulated in raw sample time against the local carrier, the baseband resampled with
 /// the line's TBC map, low-passed at the even grid samples, rotated to the burst, V switched.
-fn line_uv(k: &Kernels, j: &LineJob, data: &[u8], s: &mut Scratch, u: &mut [f32; NUV], v: &mut [f32; NUV]) {
-    let c = &data[j.c_at as usize..(j.c_at + j.c_len) as usize];
+/// `c`: the line's C samples (raw time, from `j.k0`), as stored (u8) or filtered (f32).
+pub fn line_uv<T: Copy + Into<f32>>(k: &Kernels, j: &LineJob, c: &[T], s: &mut Scratch, u: &mut [f32; NUV], v: &mut [f32; NUV]) {
     let n = c.len();
     let nz = C1 - C0;
 
@@ -239,7 +239,7 @@ fn line_uv(k: &Kernels, j: &LineJob, data: &[u8], s: &mut Scratch, u: &mut [f32;
             let cc = &c[i..i + L];
             let (or, oi) = (&mut s.rzr[i..i + L], &mut s.rzi[i..i + L]);
             for l in 0..L {
-                let x = (cc[l] as f32 - dc) as f64;
+                let x = (cc[l].into() - dc) as f64;
                 or[l] = (x * cr[l]) as f32;
                 oi[l] = (x * ci[l]) as f32;
                 let nr = cr[l] * dr - ci[l] * di;
@@ -249,7 +249,7 @@ fn line_uv(k: &Kernels, j: &LineJob, data: &[u8], s: &mut Scratch, u: &mut [f32;
             i += L;
         }
         for (l, i) in (i..d1).enumerate() {
-            let x = (c[i] as f32 - dc) as f64;
+            let x = (c[i].into() - dc) as f64;
             s.rzr[i] = (x * cr[l]) as f32;
             s.rzi[i] = (x * ci[l]) as f32;
         }
@@ -317,11 +317,11 @@ pub fn render_chunk(k: &Kernels, chunk: &mut Chunk, s: &mut Scratch) {
     let (mut u, mut v) = (s.u, s.v);
     let (mut pu, mut pv) = (s.pu, s.pv);
     if let Some(ctx) = &chunk.ctx {
-        line_uv(k, ctx, &chunk.data, s, &mut pu, &mut pv);
+        line_uv(k, ctx, &chunk.data[ctx.c_at as usize..(ctx.c_at + ctx.c_len) as usize], s, &mut pu, &mut pv);
     }
     chunk.out.resize(chunk.jobs.len() * WIDTH * 2, 0);
     for (j, line) in chunk.jobs.iter().zip(chunk.out.chunks_exact_mut(WIDTH * 2)) {
-        line_uv(k, j, &chunk.data, s, &mut u, &mut v);
+        line_uv(k, j, &chunk.data[j.c_at as usize..(j.c_at + j.c_len) as usize], s, &mut u, &mut v);
 
         // luma
         let y = &chunk.data[j.y_at as usize..(j.y_at + j.y_len) as usize];

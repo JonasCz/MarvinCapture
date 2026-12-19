@@ -1,7 +1,7 @@
 //! Synthetic PAL S-Video for the benchmark and the tests: line-locked Y/C byte pairs (Y first)
 //! with colour bars, a moving ramp, optional line jitter and noise. Made on the fly, nothing bundled.
 
-use crate::decoder::{Config, Decoder};
+use crate::decoder::{Config, Decoder, Input};
 use std::f64::consts::PI;
 use std::time::Instant;
 
@@ -11,7 +11,13 @@ pub struct Synth {
     pub tip: f64,
     pub blank: f64,
     pub burst: f64, // burst amplitude, codes
+    /// the colour carrier's frequency against nominal in the sample clock (a tape whose lines
+    /// run slow, its colour crystal-stable: 1.0022 measured on a VHS copy)
+    pub fsc_scale: f64,
+    /// the colour carrier's phase noise, line by line, degrees peak (a tape's colour)
+    pub cjit: f64,
     line: u64,
+    cnoise: f64,
     phase: f64,
     rng: u64,
     jit_now: f64,
@@ -19,7 +25,20 @@ pub struct Synth {
 
 impl Synth {
     pub fn new() -> Self {
-        Synth { jitter: 0.0, noise: 0.0, tip: 14.0, blank: 56.0, burst: 16.0, line: 0, phase: 0.3, rng: 0x9e3779b97f4a7c15, jit_now: 0.0 }
+        Synth {
+            jitter: 0.0,
+            noise: 0.0,
+            tip: 14.0,
+            blank: 56.0,
+            burst: 16.0,
+            fsc_scale: 1.0,
+            cjit: 0.0,
+            line: 0,
+            cnoise: 0.0,
+            phase: 0.3,
+            rng: 0x9e3779b97f4a7c15,
+            jit_now: 0.0,
+        }
     }
 
     fn rnd(&mut self) -> f64 {
@@ -59,7 +78,7 @@ impl Synth {
         let p2 = pulse(t - N, 63.0);
         let low = (p0 + p1 + p2).min(1.0);
         let mut y = self.blank - (self.blank - self.tip) * low;
-        let carrier = 2.0 * PI * fsc * t_clock + self.phase;
+        let carrier = 2.0 * PI * fsc * self.fsc_scale * t_clock + self.phase + self.cnoise;
         let mut c = 128.0;
         let active = !(ln <= 22 || (311..=335).contains(&ln) || ln >= 624) && (132.0..852.0).contains(&t);
         if active {
@@ -90,6 +109,7 @@ impl Synth {
             let j0 = self.jit_now;
             let j1 = if self.jitter > 0.0 { self.rnd() * self.jitter } else { 0.0 };
             self.jit_now = j1;
+            self.cnoise = if self.cjit > 0.0 { self.rnd() * self.cjit.to_radians() } else { 0.0 };
             for k in 0..N {
                 let n = ((l0 + l) * N as u64 + k as u64) as f64;
                 let t = n + j0 + (j1 - j0) * k as f64 / N as f64;
@@ -107,6 +127,11 @@ impl Synth {
 /// Speed of the decoder as a multiple of real time on `seconds` of synthetic video, with
 /// `threads` rendering threads (0 = auto, as a capture runs it; 1 = one thread).
 pub fn run(seconds: f64, threads: usize) -> f64 {
+    run_input(seconds, threads, Input::SVideo)
+}
+
+/// `run` for S-Video or composite (Y + C, one byte a sample).
+pub fn run_input(seconds: f64, threads: usize, input: Input) -> f64 {
     let mut synth = Synth::new();
     synth.jitter = 1.5;
     synth.noise = 2.0;
@@ -116,7 +141,10 @@ pub fn run(seconds: f64, threads: usize) -> f64 {
     for _ in 0..5 {
         synth.frame(&mut chunk);
     }
-    let mut dec = Decoder::new(Config { threads, ..Config::default() });
+    if input == Input::Composite {
+        chunk = composite_of(&chunk);
+    }
+    let mut dec = Decoder::new(Config { threads, input, y_phase: Some(0), ..Config::default() });
     let t0 = Instant::now();
     let mut done = 0;
     while done < frames {
@@ -132,4 +160,9 @@ pub fn run(seconds: f64, threads: usize) -> f64 {
         }
     let el = t0.elapsed().as_secs_f64();
     (done as f64 / 25.0) / el
+}
+
+/// Y/C pairs (Y first) -> composite samples (Y + C - 128).
+pub fn composite_of(pairs: &[u8]) -> Vec<u8> {
+    pairs.chunks_exact(2).map(|p| (p[0] as i32 + p[1] as i32 - 128).clamp(0, 255) as u8).collect()
 }

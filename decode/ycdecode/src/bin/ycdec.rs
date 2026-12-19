@@ -66,10 +66,12 @@ fn main() {
     }
     if let Some(s) = bench {
         let level = unsafe { std::ffi::CStr::from_ptr(marvindecode::mcd_cpu_level()) }.to_string_lossy();
-        println!("{level}, 1 thread: {:.2}x real time", marvindecode::bench::run(s, 1));
+        let inp = cfg.input;
+        let what = if inp == Input::Composite { "composite" } else { "S-Video" };
+        println!("{level}, {what}, 1 thread: {:.2}x real time", marvindecode::bench::run_input(s, 1, inp));
         let n = Decoder::new(Config { threads: cfg.threads, ..Config::default() }).threads();
         if n > 1 {
-            println!("{level}, {n} threads: {:.2}x real time", marvindecode::bench::run(s, cfg.threads));
+            println!("{level}, {what}, {n} threads: {:.2}x real time", marvindecode::bench::run_input(s, cfg.threads, inp));
         }
         return;
     }
