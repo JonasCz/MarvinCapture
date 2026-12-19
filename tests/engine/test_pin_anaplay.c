@@ -1,0 +1,452 @@
+/* Pinnacle Studio 500-USB open driver
+ * Copyright (C) 2026 Jonas Cz.
+ *
+ * This program is free software: you can redistribute it and/or modify it
+ * under the terms of the GNU Affero General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or (at your
+ * option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful, but WITHOUT
+ * ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
+ * FITNESS FOR A PARTICULAR PURPOSE. See the GNU Affero General Public License
+ * for more details.
+ *
+ * You should have received a copy of the GNU Affero General Public License
+ * along with this program. If not, see <https://www.gnu.org/licenses/>.
+ */
+
+/* pin_anaplay (aplay playout feed, docs/handoff/analog-engine.md) through pin_aplay's model of
+ * the FPGA's OUT path: every timeline line once, in order, with exactly A(TL) .. A(TL + 1) - 1
+ * of the PCM and, on content lines, the right row of the right frame (PAL, NTSC field order);
+ * production gating and underruns (repeated / black frames, silence whose samples are skipped
+ * later so the audio stays in place); status counter extension; the flash-and-beep clip and its
+ * checker, alone and in a loopback: aplay feed -> FPGA model -> (wire, with a delay) -> acap
+ * record stream -> pin_anacap -> checker. */
+
+#include "pin_anacap.h"
+#include "pin_anaplay.h"
+#include "anacap_synth.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static int g_failures = 0;
+#define CHECK(cond, msg)                                                     \
+    do {                                                                     \
+        if (!(cond)) {                                                       \
+            printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, msg);             \
+            g_failures++;                                                    \
+        }                                                                    \
+    } while (0)
+#define CHECKEQ(a, b, msg)                                                                   \
+    do {                                                                                     \
+        long long _a = (long long)(a), _b = (long long)(b);                                  \
+        if (_a != _b) {                                                                      \
+            printf("FAIL %s:%d: %s: %lld != %lld\n", __FILE__, __LINE__, msg, _a, _b);       \
+            g_failures++;                                                                    \
+        }                                                                                    \
+    } while (0)
+
+/* ------------------------------------------------------------------ FPGA model side */
+
+typedef struct {
+    pin_aplay_model_t m;
+    int ntsc;
+    uint64_t next_tl;          /* expected */
+    int order_ok;
+    uint64_t lines;
+    uint64_t sample;           /* next sample index expected */
+    int samples_ok;
+    int pix_ok;
+    uint64_t content_lines;
+    /* per frame: the luma of the first content pixel, for the loopback */
+    uint8_t luma[4096];
+    int16_t *pcm;              /* every sample played */
+    size_t pcm_cap;
+    int check_values;          /* samples = sample_value(k), pixels = pix_value(frame, row) */
+    uint64_t check_from_tl;    /* ... from this line on */
+    pin_anaplay_config_t cfg;
+} model_t;
+
+static int16_t sample_value(uint64_t k)
+{
+    return (int16_t)(1 + k % 30011);
+}
+
+static void frame_content(int64_t f, unsigned w, unsigned h, uint8_t *d)
+{
+    for (unsigned r = 0; r < h; r++) {
+        uint8_t *p = d + (size_t)r * w * 2;
+        for (unsigned i = 0; i < w * 2; i++)
+            p[i] = (uint8_t)(16 + (unsigned)(f * 5 + r + i) % 200);
+        p[0] = (uint8_t)(f + 1);
+        p[1] = (uint8_t)(r % 200 + 1);   /* never 0x00 / 0xff (the FPGA clips those) */
+        p[2] = (uint8_t)(r / 200 + 1);
+    }
+}
+
+/* the row a frame line maps to (same rule as pin_anaplay, written out again) */
+static int row_of(const pin_anaplay_config_t *c, unsigned L)
+{
+    for (unsigned fi = 0; fi < 2; fi++)
+        if (L >= c->win.first[fi] && L <= c->win.last[fi]) {
+            unsigned idx = L - c->win.first[fi];
+            return (int)(fi == c->top_field ? 2 * idx : 2 * idx + 1);
+        }
+    return -1;
+}
+
+static void model_line(void *user, uint32_t tl, const int16_t *lr, size_t n, const uint8_t *pix, size_t npix)
+{
+    model_t *m = user;
+    if (tl != (uint32_t)m->next_tl)
+        m->order_ok = 0;
+    uint64_t T = m->next_tl++;
+    m->lines++;
+    uint64_t a0 = pin_aplay_sample_index(m->ntsc, T), a1 = pin_aplay_sample_index(m->ntsc, T + 1);
+    if (a0 != m->sample || n != a1 - a0)
+        m->samples_ok = 0;
+    for (size_t i = 0; i < n; i++) {
+        uint64_t k = a0 + i;
+        if (m->check_values && T >= m->check_from_tl && (lr[2 * i] != sample_value(k) || lr[2 * i + 1] != (int16_t)-sample_value(k)))
+            m->samples_ok = 0;
+        if (m->pcm && k < m->pcm_cap) {
+            m->pcm[2 * k] = lr[2 * i];
+            m->pcm[2 * k + 1] = lr[2 * i + 1];
+        }
+    }
+    m->sample = a1;
+    unsigned lpf = pin_aplay_lpf(m->ntsc);
+    uint64_t f = T / lpf;
+    unsigned L = (unsigned)(T % lpf) + 1;
+    int row = row_of(&m->cfg, L);
+    if (row < 0) {
+        if (npix)
+            m->pix_ok = 0;
+        return;
+    }
+    m->content_lines++;
+    if (npix != 1440) {
+        m->pix_ok = 0;
+        return;
+    }
+    if (f < 4096 && row == 0)
+        m->luma[f] = pix[2 * 100 + 1];
+    if (m->check_values && T >= m->check_from_tl) {
+        /* frame_content clipped like the FPGA (no 0x00 / 0xff there anyway) */
+        if (pix[0] != (uint8_t)(f + 1) || pix[1] != (uint8_t)(row % 200 + 1) || pix[2] != (uint8_t)(row / 200 + 1))
+            m->pix_ok = 0;
+    }
+}
+
+static void to_model(void *user, int ep, const uint8_t *data, size_t len)
+{
+    model_t *m = user;
+    pin_aplay_model_feed(&m->m, ep, data, len);
+}
+
+static void model_init(model_t *m, int ntsc)
+{
+    memset(m, 0, sizeof(*m));
+    m->ntsc = ntsc;
+    m->order_ok = m->samples_ok = m->pix_ok = 1;
+    pin_aplay_model_config_t mc;
+    memset(&mc, 0, sizeof(mc));
+    mc.on_line = model_line;
+    mc.user = m;
+    pin_aplay_model_init(&m->m, &mc);
+}
+
+static pin_anaplay_t *mk_play(model_t *m, int ntsc)
+{
+    pin_anaplay_config_default(&m->cfg, ntsc);
+    m->cfg.writer.on_chunk = to_model;
+    m->cfg.writer.user = m;
+    return pin_anaplay_new(&m->cfg);
+}
+
+static void push_frame_and_audio(pin_anaplay_t *p, int ntsc, uint64_t f)
+{
+    static uint8_t fr[720 * 2 * 576];
+    static int16_t pcm[2 * 1920];
+    unsigned h = ntsc ? 480 : 576;
+    frame_content((int64_t)f, 720, h, fr);
+    CHECKEQ(pin_anaplay_push_frame(p, fr, 1440), 0, "push frame");
+    uint64_t s0 = pin_anaplay_frame_sample(ntsc, f), s1 = pin_anaplay_frame_sample(ntsc, f + 1);
+    for (uint64_t k = s0; k < s1; k++) {
+        pcm[2 * (k - s0)] = sample_value(k);
+        pcm[2 * (k - s0) + 1] = (int16_t)-sample_value(k);
+    }
+    CHECKEQ(pin_anaplay_push_audio(p, pcm, (unsigned)(s1 - s0)), s1 - s0, "push audio");
+}
+
+/* ------------------------------------------------------------------ tests */
+
+static void test_round_trip(int ntsc)
+{
+    model_t m;
+    model_init(&m, ntsc);
+    m.check_values = 1;
+    pin_anaplay_t *p = mk_play(&m, ntsc);
+    CHECK(p != NULL, "new");
+    unsigned lpf = ntsc ? 525 : 625, frames = 20;
+    for (uint64_t f = 0; f < frames; f++) {
+        if (f % 4 == 0)
+            for (uint64_t g = f; g < f + 4 && g < frames; g++)
+                push_frame_and_audio(p, ntsc, g);
+        pin_anaplay_produce(p, 100000, 0);
+    }
+    CHECKEQ(pin_anaplay_produce(p, 100000, 0), 0, "nothing more without frames");
+    pin_anaplay_flush(p);
+    const pin_anaplay_stats_t *s = pin_anaplay_stats(p);
+    CHECKEQ(s->tl, frames * lpf, "TL after the frames");
+    CHECKEQ(m.lines, frames * lpf, "every line reached the FPGA model");
+    CHECK(m.order_ok, "lines in TL order");
+    CHECK(m.samples_ok, "each line carries exactly A(TL) .. A(TL+1)-1, values as pushed");
+    CHECK(m.pix_ok, "content lines carry their frame's row; others no video");
+    CHECKEQ(m.content_lines, frames * (ntsc ? 480 : 576), "content lines");
+    CHECKEQ(m.sample, pin_anaplay_frame_sample(ntsc, frames), "samples = frames x spf");
+    CHECKEQ(s->samples_silence + s->frames_repeated + s->frames_black, 0, "no underrun");
+    CHECKEQ(m.m.err, 0, "no framing error in the model");
+    pin_anaplay_free(p);
+    pin_aplay_model_free(&m.m);
+}
+
+static void test_underrun(void)
+{
+    model_t m;
+    model_init(&m, 0);
+    m.check_values = 0;
+    pin_anaplay_t *p = mk_play(&m, 0);
+    push_frame_and_audio(p, 0, 0);
+    push_frame_and_audio(p, 0, 1);
+    CHECKEQ(pin_anaplay_produce(p, 100000, 0), 2 * 625, "two frames made, then it waits");
+    /* frame 2 missing, its audio half there: underrun allowed */
+    static int16_t pcm[2 * 1920];
+    for (unsigned i = 0; i < 960; i++) {
+        pcm[2 * i] = sample_value(3840 + i);
+        pcm[2 * i + 1] = (int16_t)-sample_value(3840 + i);
+    }
+    pin_anaplay_push_audio(p, pcm, 960);
+    CHECKEQ(pin_anaplay_produce(p, 625, 1), 625, "frame 2 made as an underrun");
+    const pin_anaplay_stats_t *s = pin_anaplay_stats(p);
+    CHECKEQ(s->frames_repeated, 1, "frame 2 = frame 1 again");
+    CHECKEQ(s->samples_silence, 960, "960 samples of silence");
+    /* the app catches up: frame 2's late audio half is skipped, frame 3 plays its own samples */
+    for (unsigned i = 0; i < 960; i++) {
+        pcm[2 * i] = sample_value(3840 + 960 + i);
+        pcm[2 * i + 1] = (int16_t)-sample_value(3840 + 960 + i);
+    }
+    CHECKEQ(pin_anaplay_push_audio(p, pcm, 960), 960, "taken (skipped)");
+    CHECKEQ(s->samples_dropped, 960, "skipped after the silence");
+    push_frame_and_audio(p, 0, 3);
+    m.check_values = 1;
+    m.check_from_tl = 3 * 625;   /* the model gets whole chunks: frame 2's tail comes with frame 3 */
+    CHECKEQ(pin_anaplay_produce(p, 100000, 0), 625, "frame 3");
+    CHECK(m.samples_ok, "frame 3's samples in place after the underrun");
+    CHECK(m.order_ok, "order");
+    /* black on underrun before any frame */
+    pin_anaplay_start(p);
+    pin_aplay_model_reset(&m.m);
+    m.next_tl = 0;
+    m.sample = 0;
+    m.check_values = 0;
+    CHECKEQ(pin_anaplay_produce(p, 625, 1), 625, "underrun from the start");
+    CHECKEQ(pin_anaplay_stats(p)->frames_black, 1, "black frame");
+    /* queue limits */
+    static uint8_t fr[720 * 2 * 576];
+    unsigned ok = 0;
+    for (unsigned i = 0; i < 10; i++)
+        ok += pin_anaplay_push_frame(p, fr, 1440) == 0;
+    CHECKEQ(ok, 8, "frames_max 8");
+    CHECKEQ(pin_anaplay_stats(p)->frames_dropped, 2, "2 refused");
+    pin_anaplay_free(p);
+    pin_aplay_model_free(&m.m);
+}
+
+static void test_status(void)
+{
+    model_t m;
+    model_init(&m, 0);
+    pin_anaplay_t *p = mk_play(&m, 0);
+    for (int f = 0; f < 4; f++)
+        push_frame_and_audio(p, 0, (uint64_t)f);
+    pin_anaplay_produce(p, 100000, 0);
+    pin_aplay_status_t st;
+    memset(&st, 0, sizeof(st));
+    st.tl = 1000;
+    st.lines_played = 990;
+    st.lines_underrun = 10;
+    pin_anaplay_status(p, &st);
+    const pin_anaplay_stats_t *s = pin_anaplay_stats(p);
+    CHECKEQ(s->fpga_tl, 1000, "TL");
+    CHECKEQ(s->lead_lines, 2500 - 1000, "lead");
+    /* counters wrap: TL 24 bits, the event counters 16 */
+    uint64_t tl = 1000, played = 990;
+    for (int i = 0; i < 300; i++) {
+        tl += 60000;
+        played += 60000;
+        st.tl = (uint32_t)(tl & 0xffffff);
+        st.lines_played = (uint32_t)(played & 0xffff);
+        st.lines_underrun = 10;
+        pin_anaplay_status(p, &st);
+    }
+    CHECKEQ(s->fpga_tl, tl, "TL extended over 24-bit wraps");
+    CHECKEQ(s->fpga_played, played, "played extended over 16-bit wraps");
+    CHECKEQ(s->fpga_underrun, 10, "underrun unchanged");
+    pin_anaplay_free(p);
+    pin_aplay_model_free(&m.m);
+}
+
+static void test_avsync_direct(int ntsc)
+{
+    pin_avsync_gen_t g;
+    pin_avsync_gen_default(&g, ntsc);
+    pin_avsync_check_t c;
+    pin_avsync_check_init(&c);
+    static uint8_t fr[720 * 2 * 576];
+    static int16_t pcm[2 * 1920];
+    unsigned frames = 260;
+    for (uint64_t f = 0; f < frames; f++) {
+        pin_avsync_frame(&g, f, fr, 1440);
+        pin_avsync_check_frame(&c, fr, 720, g.height, 1440, (int64_t)pin_anaplay_frame_sample(ntsc, f));
+        unsigned n = pin_avsync_audio(&g, f, pcm, 1920);
+        pin_avsync_check_audio(&c, pin_anaplay_frame_sample(ntsc, f), pcm, n);
+    }
+    pin_avsync_result_t r;
+    pin_avsync_check_result(&c, &r);
+    CHECKEQ(r.flashes, 5, "flashes 10, 60, 110, 160, 210");
+    CHECKEQ(r.pairs, 5, "all paired");
+    CHECK(r.min == 0 && r.max == 0, "offset 0");
+    printf("  avsync direct %s: %u pairs, offset %.2f samples (%.3f ms)\n", ntsc ? "NTSC" : "PAL", r.pairs, r.mean,
+           r.mean_ms);
+}
+
+/* ---- loopback: aplay feed -> FPGA model -> wire -> acap stream -> pin_anacap -> checker ---- */
+
+typedef struct {
+    model_t *m;
+    int64_t k0;                /* acap sample index of the aplay's sample 0 */
+    int64_t delay;             /* wire: audio later than video by this many samples */
+} wire_t;
+
+static void wire_row(void *u, int64_t f, unsigned r, uint8_t *d, unsigned n)
+{
+    wire_t *w = u;
+    (void)r;
+    uint8_t y = (f >= 0 && f < 4096) ? w->m->luma[f] : 16;
+    if (y < 16)
+        y = 16;
+    for (unsigned i = 0; i + 1 < n; i += 2) {
+        d[i] = 0x80;
+        d[i + 1] = y;
+    }
+}
+
+static void wire_sample(void *u, uint64_t k, int16_t *lr)
+{
+    wire_t *w = u;
+    int64_t j = (int64_t)k - w->k0 - w->delay;
+    lr[0] = lr[1] = 0;
+    if (j >= 0 && (uint64_t)j < w->m->pcm_cap) {
+        lr[0] = w->m->pcm[2 * j];
+        lr[1] = w->m->pcm[2 * j + 1];
+    }
+}
+
+typedef struct {
+    pin_avsync_check_t c;
+    uint64_t slots;
+} lb_t;
+
+static void lb_slot(void *user, const pin_anacap_slot_t *s)
+{
+    lb_t *l = user;
+    l->slots++;
+    if (s->frame_pos >= 0)
+        pin_avsync_check_frame(&l->c, s->video, s->width, s->height, s->stride, s->frame_pos);
+    pin_avsync_check_audio(&l->c, s->first_sample, s->pcm, s->nsamples);
+}
+
+static void to_anacap(void *user, const uint8_t *rec, unsigned len)
+{
+    pin_anacap_on_record(user, PIN_FPKT_ST_VIDEO, PIN_ACAP_REC_LINE, rec, len);
+}
+
+static void test_loopback(int64_t delay)
+{
+    unsigned frames = 230;
+    model_t m;
+    model_init(&m, 0);
+    m.pcm_cap = (size_t)frames * 1920;
+    m.pcm = calloc(m.pcm_cap, 4);
+    pin_anaplay_t *p = mk_play(&m, 0);
+    pin_avsync_gen_t g;
+    pin_avsync_gen_default(&g, 0);
+    static uint8_t fr[720 * 2 * 576];
+    static int16_t pcm[2 * 1920];
+    for (uint64_t f = 0; f < frames; f++) {
+        pin_avsync_frame(&g, f, fr, 1440);
+        pin_anaplay_push_frame(p, fr, 1440);
+        unsigned n = pin_avsync_audio(&g, f, pcm, 1920);
+        pin_anaplay_push_audio(p, pcm, n);
+        pin_anaplay_produce(p, 100000, 0);
+    }
+    pin_anaplay_flush(p);
+    CHECK(m.order_ok && m.samples_ok, "aplay side clean");
+
+    /* the capture: the acap stream starts 25 lines before frame 0; the sample phase puts a
+     * sample exactly on frame 0's start (76 x 281.25 = 21375 pairs, + 225 = 25 x 864) */
+    wire_t w = { &m, 76, delay };
+    lb_t l;
+    memset(&l, 0, sizeof(l));
+    pin_avsync_check_init(&l.c);
+    pin_anacap_config_t cfg;
+    pin_anacap_config_default(&cfg, PIN_ANACAP_ACAP, 0);
+    cfg.on_slot = lb_slot;
+    cfg.user = &l;
+    pin_anacap_t *c = pin_anacap_new(&cfg);
+    asyn_t s;
+    asyn_init(&s, 0, 0);
+    s.phase = 225;
+    s.row = wire_row;
+    s.sample = wire_sample;
+    s.cuser = &w;
+    s.on_record = to_anacap;
+    s.user = c;
+    asyn_start(&s);
+    asyn_run(&s, (int64_t)(frames - 1) * 625 * 864);
+    pin_anacap_finish(c);
+    CHECKEQ(s.frame_pos[0] - 1, 76, "frame 0 starts at capture sample 76");
+    pin_avsync_result_t r;
+    pin_avsync_check_result(&l.c, &r);
+    CHECKEQ(r.flashes, 5, "flashes seen in the capture");
+    CHECKEQ(r.pairs, 5, "paired");
+    CHECK(r.min == delay && r.max == delay, "offset = the wire's delay, to the sample");
+    printf("  loopback, wire delay %lld: %u pairs, offset %.2f samples (%.3f ms), spread %.0f\n", (long long)delay,
+           r.pairs, r.mean, r.mean_ms, r.spread);
+    pin_anacap_free(c);
+    pin_anaplay_free(p);
+    pin_aplay_model_free(&m.m);
+    free(m.pcm);
+}
+
+int main(void)
+{
+    test_round_trip(0);
+    test_round_trip(1);
+    test_underrun();
+    test_status();
+    test_avsync_direct(0);
+    test_avsync_direct(1);
+    test_loopback(0);
+    test_loopback(96);
+    test_loopback(-48);
+    if (g_failures) {
+        printf("test_pin_anaplay: %d failure(s)\n", g_failures);
+        return 1;
+    }
+    printf("test_pin_anaplay: all passed\n");
+    return 0;
+}

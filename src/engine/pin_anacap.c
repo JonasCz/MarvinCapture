@@ -1,0 +1,880 @@
+/* Pinnacle Studio 500-USB open driver
+ * Copyright (C) 2026 Jonas Cz.
+ *
+ * This program is free software: you can redistribute it and/or modify it
+ * under the terms of the GNU Affero General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or (at your
+ * option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful, but WITHOUT
+ * ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
+ * FITNESS FOR A PARTICULAR PURPOSE. See the GNU Affero General Public License
+ * for more details.
+ *
+ * You should have received a copy of the GNU Affero General Public License
+ * along with this program. If not, see <https://www.gnu.org/licenses/>.
+ */
+
+#include "pin_anacap.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define RMAP 16384u            /* araw: records whose first-sample position is kept (~13 PAL frames) */
+#define NOVID_RING 64u
+#define FILL_RING 64u
+
+typedef struct {
+    int used;
+    uint64_t slot;
+    int64_t pos;
+    uint8_t *pix;
+} pend_t;
+
+typedef struct {
+    uint64_t s, e;
+} span_t;
+
+struct pin_anacap {
+    pin_anacap_config_t c;
+    pin_fpkt_t *fp;
+    pin_acap_t *a;
+    pin_anacap_stats_t st;
+
+    /* output frames */
+    unsigned w, h, stride;
+    size_t fsize;
+    uint8_t *out, *prev, *black;
+    int have_prev;
+
+    /* audio, samples [ab_base, ab_base + ab_n) not yet delivered */
+    int16_t *ab;
+    size_t ab_n, ab_cap;
+    uint64_t ab_base;
+    uint64_t fill_seen, fill_pending;
+    span_t fills[FILL_RING];
+    unsigned nfills;
+    uint64_t fill_lost;        /* fill spans that did not fit the ring (flag may be missing) */
+
+    /* records */
+    int in_synth;
+    uint8_t *recbuf;           /* a record with its CLK bit cleared for pin_acap */
+
+    /* araw */
+    int raw_started;
+    uint64_t rec_first, rec_next;
+    unsigned rec_bytes;        /* bytes per record as decoded (2 x raw_pairs, or raw_pairs) */
+    unsigned bpp;              /* bytes per pair: 2, 1 decimated */
+    uint8_t last_pair[2];
+    uint8_t *fillbuf;
+    uint8_t *hold;
+    size_t hold_n, hold_cap;
+    uint64_t hold_recs;
+    uint64_t rq_rec[RMAP];     /* record index + 1 */
+    uint64_t rq_q[RMAP];       /* sample position of its first sample */
+    uint64_t last_q, last_q_rec;
+    int have_q;
+    int last_phase;
+    pend_t *pend;
+    unsigned npend;
+    uint64_t next_slot;
+    uint64_t novideo[NOVID_RING];   /* slot + 1 of slots that saw an unlocked decoder */
+
+    /* coder control */
+    unsigned coder_level;
+    int coder_reg, coder_ph;
+    uint64_t clk_used;
+    double coder_t;
+    int coder_rewrite, coder_pend_ph;
+
+    /* speed */
+    int have_t0;
+    uint64_t t0_ms, s0;
+};
+
+static int64_t floordiv(int64_t a, int64_t b)
+{
+    int64_t q = a / b;
+    if ((a % b) != 0 && ((a < 0) != (b < 0)))
+        q--;
+    return q;
+}
+
+static void fill_black(uint8_t *p, size_t n)
+{
+    for (size_t i = 0; i + 1 < n; i += 2) {
+        p[i] = 0x80;
+        p[i + 1] = 0x10;
+    }
+}
+
+/* ------------------------------------------------------------------ config */
+
+void pin_anacap_config_default(pin_anacap_config_t *cfg, pin_anacap_mode_t mode, int ntsc)
+{
+    memset(cfg, 0, sizeof(*cfg));
+    cfg->mode = mode;
+    cfg->ntsc = ntsc ? 1 : 0;
+    if (ntsc)
+        pin_acap_config_ntsc(&cfg->acap);
+    else
+        pin_acap_config_pal(&cfg->acap);
+    cfg->acap.raw_pairs = 432;
+    cfg->max_bad_rows = 16;
+    cfg->conceal = 1;
+    cfg->width = 720;
+    cfg->height = ntsc ? 480 : 576;
+    cfg->fpkt.expect_design = mode == PIN_ANACAP_ARAW ? PIN_FPKT_DESIGN_ARAW : PIN_FPKT_DESIGN_ACAP;
+}
+
+uint64_t pin_anacap_slot_start(const pin_anacap_t *c, uint64_t k)
+{
+    return k * c->c.acap.spf_num / c->c.acap.spf_den;
+}
+
+/* ------------------------------------------------------------------ audio */
+
+static int ab_reserve(pin_anacap_t *c, size_t frames)
+{
+    if (c->ab_n + frames <= c->ab_cap)
+        return 0;
+    size_t cap = c->ab_cap ? c->ab_cap : 16384;
+    while (cap < c->ab_n + frames)
+        cap *= 2;
+    int16_t *b = realloc(c->ab, cap * 4);
+    if (!b)
+        return -1;
+    c->ab = b;
+    c->ab_cap = cap;
+    return 0;
+}
+
+static void on_audio(void *user, uint64_t first, const int16_t *pcm, unsigned n)
+{
+    pin_anacap_t *c = user;
+    const pin_acap_stats_t *as = pin_acap_stats(c->a);
+    if (as->audio_fill > c->fill_seen) {
+        c->fill_pending += as->audio_fill - c->fill_seen;
+        c->fill_seen = as->audio_fill;
+    }
+    if (c->fill_pending && n) {
+        unsigned k = c->fill_pending < n ? (unsigned)c->fill_pending : n;
+        if (c->nfills && c->fills[c->nfills - 1].e == first) {
+            c->fills[c->nfills - 1].e += k;
+        } else if (c->nfills < FILL_RING) {
+            c->fills[c->nfills].s = first;
+            c->fills[c->nfills].e = first + k;
+            c->nfills++;
+        } else {
+            c->fill_lost++;
+        }
+        c->fill_pending -= k;
+    }
+    /* the buffer starts at the first undelivered sample; samples arrive in order */
+    if (c->ab_base + c->ab_n != first) {
+        /* cannot happen (pin_acap's on_audio is continuous): restart the buffer there */
+        c->ab_n = 0;
+        c->ab_base = first;
+    }
+    if (ab_reserve(c, n) != 0)
+        return;
+    memcpy(c->ab + 2 * c->ab_n, pcm, (size_t)n * 4);
+    c->ab_n += n;
+}
+
+static uint64_t aud_end(const pin_anacap_t *c)
+{
+    return c->ab_base + c->ab_n;
+}
+
+/* Delivers slot k with its audio, then drops that audio from the buffer. */
+static void deliver(pin_anacap_t *c, uint64_t k, const uint8_t *video, unsigned flags, int64_t pos,
+                    unsigned rows_missing, unsigned rows_concealed, unsigned rows_flagged)
+{
+    pin_anacap_stats_t *s = &c->st;
+    uint64_t s0 = pin_anacap_slot_start(c, k), s1 = pin_anacap_slot_start(c, k + 1);
+    if (c->ab_base < s0) {
+        uint64_t d = s0 - c->ab_base;
+        if (d > c->ab_n)
+            d = c->ab_n;
+        memmove(c->ab, c->ab + 2 * d, (c->ab_n - d) * 4);
+        c->ab_n -= d;
+        c->ab_base += d;
+    }
+    unsigned n = 0;
+    if (c->ab_base == s0)
+        n = (unsigned)(c->ab_n < s1 - s0 ? c->ab_n : s1 - s0);
+    for (unsigned i = 0; i < c->nfills; i++)
+        if (c->fills[i].s < s1 && c->fills[i].e > s0)
+            flags |= PIN_ANACAP_A_FILLED;
+    unsigned j = 0;
+    for (unsigned i = 0; i < c->nfills; i++)
+        if (c->fills[i].e > s1)
+            c->fills[j++] = c->fills[i];
+    c->nfills = j;
+
+    s->slots++;
+    if (flags & PIN_ANACAP_V_NOVIDEO)
+        s->slots_novideo++;
+    if (flags & (PIN_ANACAP_V_BLACK | PIN_ANACAP_V_NONE))
+        s->slots_black++;
+    else if (flags & PIN_ANACAP_V_REPEATED)
+        s->slots_repeated++;
+    else if (flags & PIN_ANACAP_V_DAMAGED)
+        s->slots_damaged++;
+    else
+        s->slots_good++;
+    s->rows_missing += rows_missing;
+    s->rows_concealed += rows_concealed;
+    s->audio_samples += n;
+
+    if (c->c.on_slot) {
+        pin_anacap_slot_t o;
+        memset(&o, 0, sizeof(o));
+        o.slot = k;
+        o.first_sample = s0;
+        o.video = (flags & PIN_ANACAP_V_NONE) ? NULL : video;
+        o.width = c->w;
+        o.height = c->h;
+        o.stride = c->stride;
+        o.pcm = c->ab;
+        o.nsamples = n;
+        o.flags = flags;
+        o.frame_pos = pos;
+        o.rows_missing = rows_missing;
+        o.rows_concealed = rows_concealed;
+        o.rows_flagged = rows_flagged;
+        c->c.on_slot(c->c.user, &o);
+    }
+    memmove(c->ab, c->ab + 2 * n, (c->ab_n - n) * 4);
+    c->ab_n -= n;
+    c->ab_base += n;
+}
+
+/* A fresh frame (in c->out) was delivered: it becomes the one repeats and concealment use. */
+static void keep_out(pin_anacap_t *c)
+{
+    uint8_t *t = c->prev;
+    c->prev = c->out;
+    c->out = t;
+    c->have_prev = 1;
+}
+
+/* ------------------------------------------------------------------ acap: pin_acap's slots */
+
+static void on_frame(void *user, uint64_t slot, const uint8_t *frame, unsigned line_len, unsigned height,
+                     unsigned flags, const pin_acap_frame_info_t *info)
+{
+    pin_anacap_t *c = user;
+    (void)line_len;
+    (void)height;
+    if (flags & PIN_ACAP_FRAME_BLACK) {
+        deliver(c, slot, c->black, PIN_ANACAP_V_BLACK | ((flags & PIN_ACAP_FRAME_NOVIDEO) ? PIN_ANACAP_V_NOVIDEO : 0),
+                -1, 0, 0, 0);
+        return;
+    }
+    if (flags & PIN_ACAP_FRAME_REPEATED) {
+        deliver(c, slot, c->have_prev ? c->prev : c->black,
+                c->have_prev ? PIN_ANACAP_V_REPEATED : PIN_ANACAP_V_BLACK, -1, 0, 0, 0);
+        return;
+    }
+    memcpy(c->out, frame, c->fsize);
+    unsigned concealed = 0, out_flags = 0, flagged = info ? info->rows_flagged : 0;
+    if (flags & PIN_ACAP_FRAME_DAMAGED) {
+        out_flags |= PIN_ANACAP_V_DAMAGED;
+        if (c->c.conceal && info && info->row_status) {
+            for (unsigned r = 0; r < c->h; r++)
+                if (info->row_status[r] == PIN_ACAP_ROW_FLAGGED) {
+                    if (c->have_prev)
+                        memcpy(c->out + (size_t)r * c->stride, c->prev + (size_t)r * c->stride, c->stride);
+                    else
+                        fill_black(c->out + (size_t)r * c->stride, c->stride);
+                    concealed++;
+                }
+        }
+    }
+    deliver(c, slot, c->out, out_flags, info ? info->pos : -1, info ? info->rows_missing : 0, concealed, flagged);
+    keep_out(c);
+}
+
+/* ------------------------------------------------------------------ araw */
+
+static int64_t slot_of_pos(const pin_anacap_t *c, int64_t pos)
+{
+    const pin_acap_config_t *a = &c->c.acap;
+    return floordiv((pos + a->slot_offset) * (int64_t)a->spf_den, (int64_t)a->spf_num);
+}
+
+/* sample position of a pushed pair position */
+static int64_t pair_to_sample(const pin_anacap_t *c, uint64_t pair)
+{
+    const pin_acap_config_t *a = &c->c.acap;
+    unsigned rp = a->raw_pairs ? a->raw_pairs : 432;
+    uint64_t rec = c->rec_first + pair / rp;
+    uint64_t within = pair % rp;
+    uint64_t q;
+    if (c->rq_rec[rec % RMAP] == rec + 1) {
+        q = c->rq_q[rec % RMAP];
+    } else if (c->have_q) {
+        /* not kept (too old, or not yet seen): from the last known record, nominal rate */
+        int64_t dp = ((int64_t)rec - (int64_t)c->last_q_rec) * rp;
+        return (int64_t)c->last_q + floordiv((dp + (int64_t)within) * a->pps_den, a->pps_num);
+    } else {
+        q = 0;
+    }
+    return (int64_t)q + (int64_t)(within * a->pps_den / a->pps_num);
+}
+
+static void raw_mark_novideo(pin_anacap_t *c, int64_t pos)
+{
+    int64_t s = slot_of_pos(c, pos);
+    if (s >= 0)
+        c->novideo[(uint64_t)s % NOVID_RING] = (uint64_t)s + 1;
+}
+
+static void raw_frame(pin_anacap_t *c, const pin_anacap_rawframe_t *f)
+{
+    pin_anacap_stats_t *s = &c->st;
+    s->dec_frames++;
+    int64_t pos = pair_to_sample(c, f->pair_pos);
+    if (f->flags & PIN_ANACAP_RF_REPEATED) {
+        s->dec_repeated++;
+        return;
+    }
+    if (f->flags & PIN_ANACAP_RF_NO_VLOCK) {
+        s->dec_nolock++;
+        raw_mark_novideo(c, pos);
+        return;
+    }
+    int64_t slot = slot_of_pos(c, pos);
+    if (slot < 0 || (uint64_t)slot < c->next_slot) {
+        s->frames_late++;
+        return;
+    }
+    pend_t *free_e = NULL;
+    for (unsigned i = 0; i < c->npend; i++) {
+        if (c->pend[i].used && c->pend[i].slot == (uint64_t)slot) {
+            s->frames_extra++;
+            return;
+        }
+        if (!c->pend[i].used && !free_e)
+            free_e = &c->pend[i];
+    }
+    if (!free_e) {
+        s->frames_late++;   /* no room: more frames ahead than the latency allows */
+        return;
+    }
+    /* copy into the output geometry (UYVY) */
+    unsigned rows = f->height < c->h ? f->height : c->h;
+    size_t rowb = (size_t)(f->width < c->w ? f->width : c->w) * 2;
+    for (unsigned r = 0; r < c->h; r++) {
+        uint8_t *d = free_e->pix + (size_t)r * c->stride;
+        if (r >= rows) {
+            fill_black(d, c->stride);
+            continue;
+        }
+        const uint8_t *src = f->uyvy + (size_t)r * f->stride;
+        if (f->yuyv) {
+            for (size_t i = 0; i + 1 < rowb; i += 2) {
+                d[i] = src[i + 1];
+                d[i + 1] = src[i];
+            }
+        } else {
+            memcpy(d, src, rowb);
+        }
+        if (rowb < c->stride)
+            fill_black(d + rowb, c->stride - rowb);
+    }
+    free_e->used = 1;
+    free_e->slot = (uint64_t)slot;
+    free_e->pos = pos;
+}
+
+static void raw_emit_slot(pin_anacap_t *c)
+{
+    pend_t *e = NULL;
+    for (unsigned i = 0; i < c->npend; i++)
+        if (c->pend[i].used && c->pend[i].slot <= c->next_slot) {
+            if (c->pend[i].slot == c->next_slot)
+                e = &c->pend[i];
+            else
+                c->pend[i].used = 0;
+        }
+    uint64_t k = c->next_slot++;
+    if (!c->c.decoder.push) {
+        deliver(c, k, NULL, PIN_ANACAP_V_NONE, -1, 0, 0, 0);
+        return;
+    }
+    if (e) {
+        uint8_t *t = c->out;
+        c->out = e->pix;
+        e->pix = t;
+        e->used = 0;
+        deliver(c, k, c->out, 0, e->pos, 0, 0, 0);
+        keep_out(c);
+    } else if (c->novideo[k % NOVID_RING] == k + 1 && c->c.acap.novideo_black) {
+        deliver(c, k, c->black, PIN_ANACAP_V_BLACK | PIN_ANACAP_V_NOVIDEO, -1, 0, 0, 0);
+    } else {
+        deliver(c, k, c->have_prev ? c->prev : c->black, c->have_prev ? PIN_ANACAP_V_REPEATED : PIN_ANACAP_V_BLACK,
+                -1, 0, 0, 0);
+    }
+}
+
+static void raw_emit_ready(pin_anacap_t *c, int flush)
+{
+    for (;;) {
+        uint64_t end = pin_anacap_slot_start(c, c->next_slot + 1);
+        if (aud_end(c) < end + (flush ? 0 : c->c.latency))
+            break;
+        raw_emit_slot(c);
+    }
+}
+
+static void dec_pull(pin_anacap_t *c)
+{
+    pin_anacap_rawframe_t f;
+    if (!c->c.decoder.pull)
+        return;
+    for (;;) {
+        memset(&f, 0, sizeof(f));
+        if (c->c.decoder.pull(c->c.decoder.ctx, &f) != 1)
+            break;
+        raw_frame(c, &f);
+    }
+}
+
+static void raw_push(pin_anacap_t *c, const uint8_t *d, size_t n)
+{
+    if (!n)
+        return;
+    if (c->c.on_raw)
+        c->c.on_raw(c->c.user, d, n);
+    if (c->c.decoder.push) {
+        if (c->c.decoder.push(c->c.decoder.ctx, d, n) != 0)
+            c->st.dec_errors++;
+        dec_pull(c);
+    }
+    if (n >= 2) {
+        c->last_pair[0] = d[n - 2];
+        c->last_pair[1] = d[n - 1];
+    } else {
+        c->last_pair[0] = c->last_pair[1] = d[0];
+    }
+}
+
+static void swap_pairs(uint8_t *p, size_t n)
+{
+    for (size_t i = 0; i + 1 < n; i += 2) {
+        uint8_t t = p[i];
+        p[i] = p[i + 1];
+        p[i + 1] = t;
+    }
+}
+
+/* Held records go out: Y first if the phase is known now (pin_acap delivered them as on VPO). */
+static void hold_release(pin_anacap_t *c, int known)
+{
+    if (!c->hold_n)
+        return;
+    if (pin_acap_raw_phase(c->a) < 0)
+        known = 0;
+    if (known && pin_acap_raw_phase(c->a) == 1 && c->c.acap.raw_y_first && c->bpp == 2)
+        swap_pairs(c->hold, c->hold_n);
+    if (!known)
+        c->st.raw_unknown += c->hold_recs;
+    raw_push(c, c->hold, c->hold_n);
+    c->hold_n = 0;
+    c->hold_recs = 0;
+}
+
+/* One record's bytes (or a fill record's) in stream order. unknown: as on VPO, the Y / C phase
+ * not known yet: held (up to hold_cap bytes) until a record with a known phase comes. */
+static void raw_out(pin_anacap_t *c, const uint8_t *d, size_t n, int unknown)
+{
+    if (unknown) {
+        if (c->hold_n + n <= c->hold_cap) {
+            memcpy(c->hold + c->hold_n, d, n);
+            c->hold_n += n;
+            c->hold_recs++;
+            c->st.raw_held++;
+            if (n >= 2) {
+                c->last_pair[0] = d[n - 2];
+                c->last_pair[1] = d[n - 1];
+            }
+            return;
+        }
+        hold_release(c, 0);   /* full: as they came */
+        c->st.raw_unknown++;
+        raw_push(c, d, n);
+        return;
+    }
+    hold_release(c, 1);
+    raw_push(c, d, n);
+}
+
+static void rq_put(pin_anacap_t *c, uint64_t rec, uint64_t q)
+{
+    c->rq_rec[rec % RMAP] = rec + 1;
+    c->rq_q[rec % RMAP] = q;
+}
+
+static void on_raw(void *user, uint64_t rec, unsigned flags, const uint8_t *data, unsigned len)
+{
+    pin_anacap_t *c = user;
+    pin_anacap_stats_t *s = &c->st;
+    uint64_t q = aud_end(c);   /* pin_acap calls this after the gap fill, before the record's samples */
+    if (!c->raw_started) {
+        c->raw_started = 1;
+        c->rec_first = c->rec_next = rec;
+        c->rec_bytes = len;
+        c->bpp = (flags & PIN_ACAP_RAW_DECIMATED) ? 1 : 2;
+        c->last_pair[0] = 0x10;
+        c->last_pair[1] = 0x80;
+        free(c->fillbuf);
+        c->fillbuf = malloc(len ? len : 1);
+        if (!c->fillbuf)
+            return;
+    }
+    if (rec < c->rec_next || len != c->rec_bytes)
+        return;   /* pin_acap never goes back; the record size is fixed per stream (register 2b) */
+    if (rec > c->rec_next) {
+        uint64_t gap = rec - c->rec_next;
+        for (uint64_t j = 0; j < gap; j++) {
+            uint64_t r = c->rec_next + j;
+            /* its first sample: between the last known record's and this one's */
+            uint64_t qj = c->have_q ? c->last_q + (q - c->last_q) * (r - c->last_q_rec) / (rec - c->last_q_rec) : q;
+            rq_put(c, r, qj);
+            for (unsigned i = 0; i + 1 < len; i += 2) {
+                c->fillbuf[i] = c->last_pair[0];
+                c->fillbuf[i + 1] = c->last_pair[1];
+            }
+            if (len & 1)
+                c->fillbuf[len - 1] = c->last_pair[0];
+            raw_out(c, c->fillbuf, len, c->hold_n > 0);   /* in the hold: as the bytes around it */
+            s->raw_fill_bytes += len;
+        }
+    }
+    c->rec_next = rec + 1;
+    rq_put(c, rec, q);
+    c->last_q = q;
+    c->last_q_rec = rec;
+    c->have_q = 1;
+    raw_out(c, data, len, (flags & PIN_ACAP_RAW_PHASE_UNKNOWN) != 0);
+}
+
+/* ------------------------------------------------------------------ setup */
+
+pin_anacap_t *pin_anacap_new(const pin_anacap_config_t *cfg)
+{
+    if (!cfg)
+        return NULL;
+    pin_anacap_t *c = calloc(1, sizeof(*c));
+    if (!c)
+        return NULL;
+    c->c = *cfg;
+    pin_acap_config_t ac = cfg->acap;
+    if (!ac.spf_num || !ac.spf_den || !ac.pps_num || !ac.pps_den) {
+        free(c);
+        return NULL;
+    }
+    ac.long_ok = 0;                       /* LONG lines are never good rows */
+    ac.max_bad_rows = cfg->max_bad_rows;
+    ac.on_audio = on_audio;
+    ac.on_frame = cfg->mode == PIN_ANACAP_ACAP ? on_frame : NULL;
+    ac.on_raw = cfg->mode == PIN_ANACAP_ARAW ? on_raw : NULL;
+    ac.user = c;
+    unsigned spf = ac.spf_num / ac.spf_den + 1;
+    if (!c->c.latency)
+        c->c.latency = cfg->mode == PIN_ANACAP_ACAP ? ac.latency : 3 * spf;
+    ac.latency = c->c.latency;
+    c->c.acap = ac;
+    c->a = pin_acap_new(&ac);
+    if (!c->a)
+        goto fail;
+    if (cfg->mode == PIN_ANACAP_ACAP) {
+        c->w = ac.line_len / 2;
+        c->h = pin_acap_height(c->a);
+    } else {
+        c->w = cfg->width ? cfg->width : 720;
+        c->h = cfg->height ? cfg->height : (cfg->ntsc ? 480 : 576);
+    }
+    c->stride = c->w * 2;
+    c->fsize = (size_t)c->stride * c->h;
+    c->out = malloc(c->fsize);
+    c->prev = malloc(c->fsize);
+    c->black = malloc(c->fsize);
+    c->recbuf = malloc(PIN_FPKT_MAX_RECORD + 1);
+    if (!c->out || !c->prev || !c->black || !c->recbuf)
+        goto fail;
+    fill_black(c->black, c->fsize);
+    fill_black(c->prev, c->fsize);
+    if (cfg->mode == PIN_ANACAP_ARAW) {
+        c->hold_cap = cfg->raw_hold_max ? cfg->raw_hold_max : (1u << 20);
+        c->hold = malloc(c->hold_cap);
+        c->npend = c->c.latency / spf + 3;
+        c->pend = calloc(c->npend, sizeof(*c->pend));
+        if (!c->hold || !c->pend)
+            goto fail;
+        for (unsigned i = 0; i < c->npend; i++)
+            if (!(c->pend[i].pix = malloc(c->fsize)))
+                goto fail;
+    }
+    pin_fpkt_config_t fc = cfg->fpkt;
+    fc.on_record = pin_anacap_on_record;
+    fc.user = c;
+    if (!(c->fp = pin_fpkt_new(&fc)))
+        goto fail;
+    c->coder_reg = -1;
+    c->coder_ph = -1;
+    c->coder_level = 3;
+    c->last_phase = -1;
+    return c;
+fail:
+    pin_anacap_free(c);
+    return NULL;
+}
+
+void pin_anacap_free(pin_anacap_t *c)
+{
+    if (!c)
+        return;
+    pin_acap_free(c->a);
+    pin_fpkt_free(c->fp);
+    free(c->out);
+    free(c->prev);
+    free(c->black);
+    free(c->recbuf);
+    free(c->ab);
+    free(c->fillbuf);
+    free(c->hold);
+    if (c->pend)
+        for (unsigned i = 0; i < c->npend; i++)
+            free(c->pend[i].pix);
+    free(c->pend);
+    free(c);
+}
+
+/* ------------------------------------------------------------------ entry points */
+
+void pin_anacap_on_record(void *user, unsigned stream, unsigned rtype, const uint8_t *p, unsigned len)
+{
+    pin_anacap_t *c = user;
+    pin_anacap_stats_t *s = &c->st;
+    if (stream == PIN_FPKT_ST_VIDEO && rtype == PIN_ACAP_REC_LINE && p && len >= PIN_ACAP_HEADER) {
+        unsigned b0 = p[0], fl = p[6];
+        if (!(b0 & PIN_ACAP_H_RAW)) {
+            if (b0 & PIN_ACAP_H_SYNTH) {
+                s->synth_lines++;
+                if (!c->in_synth)
+                    s->sync_losses++;
+                c->in_synth = 1;
+            } else {
+                c->in_synth = 0;
+            }
+            if (b0 & PIN_ACAP_H_PAYLOAD) {
+                s->lines++;
+                if (fl & PIN_ACAP_LINE_LONG)
+                    s->lines_long++;
+                if (fl & PIN_ACAP_LINE_SHORT)
+                    s->lines_short++;
+                if (fl & 0x7c)
+                    s->lines_other_flags++;
+            }
+        } else if (b0 & PIN_ACAP_H_PAYLOAD) {
+            if (fl & PIN_ACAP_LINE_LONG)
+                s->raw_long++;
+            if (fl & PIN_ACAP_LINE_SHORT)
+                s->raw_short++;
+            if (fl & PIN_ACAP_LINE_STRAY)
+                s->raw_stray++;
+            if (fl & PIN_ACAP_LINE_SLIP)
+                s->yc_slips++;
+        }
+        if (fl & PIN_ACAP_LINE_CLK) {
+            /* HDL rev 4: the LLC side restarted (a new time base). pin_acap (format of HDL rev 3)
+             * takes line flags b7 for a malformed record, so it gets the record with b7 cleared:
+             * its line numbers / record counter already say what the restart means. */
+            s->clk_restarts++;
+            if (len <= PIN_FPKT_MAX_RECORD) {
+                memcpy(c->recbuf, p, len);
+                c->recbuf[6] &= 0x7f;
+                p = c->recbuf;
+            }
+        }
+    }
+    pin_acap_on_record(c->a, stream, rtype, p, len);
+    if (c->c.mode == PIN_ANACAP_ARAW) {
+        int ph = pin_acap_raw_phase(c->a);
+        if (ph >= 0 && c->last_phase >= 0 && ph != c->last_phase)
+            s->yc_phase_changes++;
+        if (ph >= 0)
+            c->last_phase = ph;
+        raw_emit_ready(c, 0);
+    }
+}
+
+static void speed_update(pin_anacap_t *c, uint64_t now_ms)
+{
+    uint64_t samples = aud_end(c);
+    if (!c->have_t0) {
+        if (samples) {
+            c->have_t0 = 1;
+            c->t0_ms = now_ms;
+            c->s0 = samples;
+        }
+        return;
+    }
+    if (now_ms > c->t0_ms + 1000)
+        c->st.speed = (double)(samples - c->s0) / 48.0 / (double)(now_ms - c->t0_ms);
+}
+
+void pin_anacap_feed(pin_anacap_t *c, unsigned ep, const uint8_t *data, size_t len, uint64_t now_ms)
+{
+    pin_fpkt_feed(c->fp, ep, data, len, now_ms);
+    speed_update(c, now_ms);
+}
+
+void pin_anacap_poll(pin_anacap_t *c, uint64_t now_ms)
+{
+    pin_fpkt_poll(c->fp, now_ms);
+    pin_acap_poll(c->a);
+    if (c->c.mode == PIN_ANACAP_ARAW)
+        raw_emit_ready(c, 0);
+    speed_update(c, now_ms);
+}
+
+void pin_anacap_finish(pin_anacap_t *c)
+{
+    pin_fpkt_flush(c->fp);
+    if (c->c.mode == PIN_ANACAP_ARAW) {
+        hold_release(c, pin_acap_raw_phase(c->a) >= 0);
+        pin_acap_flush(c->a);
+        if (c->c.decoder.drain)
+            c->c.decoder.drain(c->c.decoder.ctx);
+        dec_pull(c);
+        raw_emit_ready(c, 1);
+        for (unsigned i = 0; i < c->npend; i++)
+            if (c->pend[i].used) {
+                c->pend[i].used = 0;
+                c->st.frames_late++;
+            }
+    } else {
+        pin_acap_flush(c->a);
+    }
+    c->st.audio_tail = c->ab_n;
+}
+
+const pin_anacap_stats_t *pin_anacap_stats(pin_anacap_t *c)
+{
+    pin_anacap_stats_t *s = &c->st;
+    const pin_acap_stats_t *a = pin_acap_stats(c->a);
+    const pin_fpkt_stats_t *f = pin_fpkt_stats(c->fp);
+    s->lines_missing = a->records_missing;
+    s->lines_vdrop = a->lines_vdrop;
+    s->resyncs = a->resyncs;
+    s->field_parity = a->field_parity;
+    s->frames_rejected = a->frames_rejected;
+    if (c->c.mode == PIN_ANACAP_ACAP) {
+        s->frames_extra = a->frames_extra;
+        s->frames_late = a->frames_late + a->frames_unplaced;
+    }
+    s->raw_records = a->raw_records;
+    s->raw_lost = a->raw_lost;
+    s->raw_coded = a->raw_coded;
+    s->raw_badcode = a->raw_badcode;
+    s->raw_noref = a->raw_noref;
+    s->audio_fill = a->audio_fill;
+    s->audio_gaps = a->audio_gaps;
+    s->audio_jumps = a->audio_jumps;
+    s->audio_sovf = a->audio_sovf;
+    s->audio_not_ready = a->audio_not_ready;
+    s->audio_invalid = a->audio_invalid;
+    s->packets = f->stream[PIN_FPKT_ST_VIDEO].packets;
+    s->packets_lost = f->stream[PIN_FPKT_ST_VIDEO].lost;
+    s->crc_errors = f->crc_errors[0] + f->crc_errors[1];
+    s->fpga_dropped_records = f->stream[PIN_FPKT_ST_VIDEO].dropped;
+    return s;
+}
+
+const pin_acap_stats_t *pin_anacap_acap_stats(const pin_anacap_t *c)
+{
+    return pin_acap_stats(c->a);
+}
+
+const pin_fpkt_stats_t *pin_anacap_fpkt_stats(const pin_anacap_t *c)
+{
+    return pin_fpkt_stats(c->fp);
+}
+
+int pin_anacap_raw_phase(const pin_anacap_t *c)
+{
+    return pin_acap_raw_phase(c->a);
+}
+
+/* ------------------------------------------------------------------ coder control */
+
+void pin_anacap_coder_level(pin_anacap_t *c, unsigned level)
+{
+    c->coder_level = level & 3;
+}
+
+int pin_anacap_coder_poll(pin_anacap_t *c, double t, uint8_t *reg)
+{
+    if (c->c.mode != PIN_ANACAP_ARAW || !c->coder_level)
+        return 0;
+    int ph = pin_acap_raw_phase(c->a);
+    uint64_t clk = c->st.clk_restarts;
+    int want = c->coder_reg, wph = c->coder_ph, rewrite = 0;
+    if (ph >= 0 && (c->coder_reg < 0 || c->coder_ph < 0)) {
+        want = (int)pin_acap_coder_reg(c->coder_level, c->c.ntsc, ph);
+        wph = ph;
+    } else if (ph >= 0 && ph != c->coder_ph) {
+        /* the phase cannot change within a time base: follow it only after a CLK record */
+        if (clk > c->clk_used) {
+            want = (int)pin_acap_coder_reg(c->coder_level, c->c.ntsc, ph);
+            wph = ph;
+            rewrite = 1;
+        }
+    } else if (c->coder_reg < 0 && t >= 0.5) {
+        want = (int)pin_acap_coder_reg(c->coder_level, c->c.ntsc, -1);
+        wph = -1;
+    }
+    if (want < 0 || (want == c->coder_reg && !rewrite))
+        return 0;
+    c->coder_pend_ph = wph;
+    c->coder_rewrite = rewrite;
+    *reg = (uint8_t)want;
+    return 1;
+}
+
+void pin_anacap_coder_written(pin_anacap_t *c, uint8_t reg, double t)
+{
+    c->coder_reg = reg;
+    c->coder_ph = c->coder_pend_ph;
+    c->coder_t = t;
+    if (c->coder_rewrite)
+        c->clk_used = c->st.clk_restarts;
+    c->coder_rewrite = 0;
+}
+
+/* ------------------------------------------------------------------ summary */
+
+void pin_anacap_summary(pin_anacap_t *c, char *buf, size_t cap)
+{
+    const pin_anacap_stats_t *s = pin_anacap_stats(c);
+    snprintf(buf, cap,
+             "%s %s: slots %llu (good %llu, damaged %llu, repeated %llu, black %llu, no video %llu); "
+             "LONG %llu, SHORT %llu, missing lines %llu, sync losses %llu, CLK %llu, Y/C slips %llu; "
+             "audio %llu (fill %llu in %llu gaps, jumps %llu); packets lost %llu",
+             c->c.mode == PIN_ANACAP_ARAW ? "araw" : "acap", c->c.ntsc ? "NTSC" : "PAL",
+             (unsigned long long)s->slots, (unsigned long long)s->slots_good,
+             (unsigned long long)s->slots_damaged, (unsigned long long)s->slots_repeated,
+             (unsigned long long)s->slots_black, (unsigned long long)s->slots_novideo,
+             (unsigned long long)(s->lines_long + s->raw_long), (unsigned long long)(s->lines_short + s->raw_short),
+             (unsigned long long)s->lines_missing, (unsigned long long)s->sync_losses,
+             (unsigned long long)s->clk_restarts, (unsigned long long)s->yc_slips,
+             (unsigned long long)s->audio_samples, (unsigned long long)s->audio_fill,
+             (unsigned long long)s->audio_gaps, (unsigned long long)s->audio_jumps,
+             (unsigned long long)s->packets_lost);
+}

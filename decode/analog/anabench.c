@@ -1,0 +1,428 @@
+/* Pinnacle Studio 500-USB open driver
+ * Copyright (C) 2026 Jonas Cz.
+ *
+ * This program is free software: you can redistribute it and/or modify it
+ * under the terms of the GNU Affero General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or (at your
+ * option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful, but WITHOUT
+ * ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
+ * FITNESS FOR A PARTICULAR PURPOSE. See the GNU Affero General Public License
+ * for more details.
+ *
+ * You should have received a copy of the GNU Affero General Public License
+ * along with this program. If not, see <https://www.gnu.org/licenses/>.
+ */
+
+/* anabench: the host's analog capture path at the real rate, for the phone-class decode benchmark
+ * (handoff-2026-12-18 section 4.6). Standalone (no USB, no device); builds for macOS / Linux /
+ * Windows and, with decode/analog/build-android.sh, as an Android arm64 executable to run with
+ * adb. Single thread (the app's parse thread).
+ *
+ * Source: VHS-like synthetic S-Video pictures (decode/codec/codec_synth.h, PAL, sync, burst, tape
+ * noise), or a rawcap capture (--u8 FILE). Coded as the araw image does (MED on Y where its
+ * reference is there, 1-D restart every 64 records; LS4 PAL on C; 32-sample blocks; 432-pair
+ * records with their audio samples), cut into the 512-byte packets of both endpoints. Then timed:
+ *   araw-full   pin_fpkt + pin_acap (lane-set decode, Y / C phase) + pin_anacap (fill, hold,
+ *               slots with their audio): what the app does per byte without the video decoder
+ *   araw-acap   pin_acap alone on the records (the decode)
+ *   acap-full   the acap image's BT.656 records (synthetic) through pin_fpkt + pin_anacap
+ * Each prints MB/s of raw (decoded) bytes and the multiple of real time (araw 27 MB/s, acap one
+ * PAL frame per 40 ms). The software video decoder (marvindecode) is not in here: it has its
+ * own benchmark (mcd_benchmark).
+ *
+ * Usage: anabench [--frames N (25)] [--seconds S (3)] [--u8 FILE [--skip BYTES] [--yodd]] [--quick] */
+
+#include "pin_acap.h"
+#include "pin_anacap.h"
+#include "pin_codec.h"
+#include "pin_fpkt.h"
+
+#include "../codec/codec_synth.h"
+#include "anacap_synth.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+static double now_s(void)
+{
+    struct timespec ts;
+    timespec_get(&ts, TIME_UTC);
+    return (double)ts.tv_sec + (double)ts.tv_nsec * 1e-9;
+}
+
+/* ------------------------------------------------------------------ packet buffer */
+
+typedef struct {
+    uint8_t *p;
+    size_t n, cap;
+} buf_t;
+
+static void buf_add(buf_t *b, const uint8_t *d, size_t n)
+{
+    if (b->n + n > b->cap) {
+        size_t cap = b->cap ? b->cap * 2 : (1u << 20);
+        while (cap < b->n + n)
+            cap *= 2;
+        uint8_t *q = realloc(b->p, cap);
+        if (!q) {
+            fprintf(stderr, "anabench: out of memory\n");
+            exit(2);
+        }
+        b->p = q;
+        b->cap = cap;
+    }
+    memcpy(b->p + b->n, d, n);
+    b->n += n;
+}
+
+typedef struct {
+    buf_t pk;                  /* packets, 512 bytes each */
+    buf_t recs;                /* records: u16 length, payload */
+    uint8_t pay[PIN_FPKT_PAYLOAD];
+    unsigned pn;
+    int boundary;
+    uint32_t seq;
+    uint64_t npk;
+    unsigned design;
+} pkz_t;
+
+static void pkz_packet(pkz_t *z)
+{
+    pin_fpkt_header_t h;
+    memset(&h, 0, sizeof(h));
+    h.stream = PIN_FPKT_ST_VIDEO;
+    h.design = z->design;
+    h.version = PIN_FPKT_VERSION;
+    h.seq = z->seq++;
+    h.offset = z->boundary < 0 ? PIN_FPKT_NO_BOUNDARY : (unsigned)z->boundary;
+    h.flags = z->npk == 0 ? PIN_FPKT_FLAG_START : 0;
+    uint8_t pkt[PIN_FPKT_SIZE];
+    pin_fpkt_build(pkt, &h, z->pay);
+    buf_add(&z->pk, pkt, PIN_FPKT_SIZE);
+    z->npk++;
+    z->pn = 0;
+    z->boundary = -1;
+}
+
+static void pkz_byte(pkz_t *z, uint8_t b, int boundary)
+{
+    if (boundary && z->boundary < 0)
+        z->boundary = (int)z->pn;
+    z->pay[z->pn++] = b;
+    if (z->pn == PIN_FPKT_PAYLOAD)
+        pkz_packet(z);
+}
+
+static void pkz_record(pkz_t *z, const uint8_t *rec, unsigned len)
+{
+    pkz_byte(z, (uint8_t)(0x10 | (len >> 8)), 1);
+    pkz_byte(z, (uint8_t)len, 0);
+    for (unsigned i = 0; i < len; i++)
+        pkz_byte(z, rec[i], 0);
+    uint8_t l2[2] = { (uint8_t)len, (uint8_t)(len >> 8) };
+    buf_add(&z->recs, l2, 2);
+    buf_add(&z->recs, rec, len);
+}
+
+static void pkz_end(pkz_t *z)
+{
+    while (z->pn)
+        pkz_byte(z, 0, 1);
+}
+
+/* ------------------------------------------------------------------ araw source and coder */
+
+typedef struct {
+    FILE *u8;
+    int yodd;
+    sy_pic *pic;
+    unsigned line;             /* synthetic: 0..624 */
+    uint8_t Y[864], C[864];
+    unsigned pos;              /* in the current line */
+} src_t;
+
+/* next pair: Y, C */
+static int src_pair(src_t *s, uint8_t *y, uint8_t *c)
+{
+    if (s->u8) {
+        int a = fgetc(s->u8), b = fgetc(s->u8);
+        if (a == EOF || b == EOF) {
+            rewind(s->u8);
+            a = fgetc(s->u8);
+            b = fgetc(s->u8);
+            if (a == EOF || b == EOF)
+                return -1;
+        }
+        *y = (uint8_t)(s->yodd ? b : a);
+        *c = (uint8_t)(s->yodd ? a : b);
+        return 0;
+    }
+    if (s->pos == 0)
+        sy_raw_line(s->pic, (int)s->line, s->Y, s->C);
+    *y = s->Y[s->pos];
+    *c = s->C[s->pos];
+    if (++s->pos == 864) {
+        s->pos = 0;
+        s->line = (s->line + 1) % 625;
+    }
+    return 0;
+}
+
+#define RP 432u
+#define LP 864u
+
+static void make_araw(pkz_t *z, src_t *src, unsigned frames, uint64_t *raw_bytes, uint64_t *coded_bytes)
+{
+    uint64_t nrec = (uint64_t)frames * 625 * 864 / RP;
+    uint8_t *yhist = calloc(LP + RP, 1);   /* lane 0 of the last 864 + 432 pairs */
+    static uint8_t raw[2 * RP], rec[PIN_ACAP_HEADER + 4096 + 64];
+    uint64_t k = 0;                        /* next sample */
+    pin_acap_code_cfg_t cc;
+    memset(&cc, 0, sizeof(cc));
+    cc.pred1 = 4;
+    cc.block_code = 1;
+    for (uint64_t r = 0; r < nrec; r++) {
+        for (unsigned i = 0; i < RP; i++)
+            if (src_pair(src, &raw[2 * i], &raw[2 * i + 1]) != 0) {
+                fprintf(stderr, "anabench: source empty\n");
+                exit(2);
+            }
+        /* MED with the line before as reference, as the FPGA: 1-D at each 64th record and the one
+         * after it (the reference is 2 records back) */
+        int twod = (r % 64) >= 2;
+        cc.pred0 = twod ? 1 : 0;
+        size_t ol = 0;
+        if (pin_acap_code_raw(&cc, raw, 2 * RP, twod ? yhist : NULL, rec + PIN_ACAP_HEADER, 4096, &ol) != 0) {
+            fprintf(stderr, "anabench: encode failed\n");
+            exit(2);
+        }
+        /* history: shift by one record, append this record's Y */
+        memmove(yhist, yhist + RP, LP);
+        for (unsigned i = 0; i < RP; i++)
+            yhist[LP + i - RP] = raw[2 * i];
+        /* the reference for record r + 2 starts LP pairs before it = at this record: yhist[0..RP)
+         * after the next shift holds records r .. r + 1 */
+        uint64_t p0 = r * RP, p1 = p0 + RP;
+        unsigned n = 0;
+        uint8_t *sp = rec + PIN_ACAP_HEADER + ol;
+        while ((uint64_t)(k * 1125 / 4) + 37 < p1) {
+            if ((uint64_t)(k * 1125 / 4) + 37 >= p0) {
+                int16_t v = (int16_t)(k * 37);
+                sp[4 * n] = (uint8_t)v;
+                sp[4 * n + 1] = (uint8_t)((uint16_t)v >> 8);
+                sp[4 * n + 2] = (uint8_t)v;
+                sp[4 * n + 3] = (uint8_t)((uint16_t)v >> 8);
+                n++;
+            }
+            k++;
+        }
+        uint64_t k0 = k - n;
+        rec[0] = PIN_ACAP_H_RAW | PIN_ACAP_H_PAYLOAD | PIN_ACAP_H_CODED;
+        rec[1] = (uint8_t)r;
+        rec[2] = (uint8_t)(r >> 8);
+        rec[3] = (uint8_t)k0;
+        rec[4] = (uint8_t)(k0 >> 8);
+        rec[5] = (uint8_t)n;
+        rec[6] = 0;
+        pkz_record(z, rec, (unsigned)(PIN_ACAP_HEADER + ol + 4 * n));
+        *raw_bytes += 2 * RP;
+        *coded_bytes += ol;
+    }
+    pkz_end(z);
+    free(yhist);
+}
+
+/* ------------------------------------------------------------------ timed runs */
+
+typedef struct {
+    uint64_t raw, slots, frames_good;
+} sink_t;
+
+static void sink_raw(void *u, const uint8_t *d, size_t n)
+{
+    sink_t *s = u;
+    (void)d;
+    s->raw += n;
+}
+
+static void sink_slot(void *u, const pin_anacap_slot_t *sl)
+{
+    sink_t *s = u;
+    s->slots++;
+    if (!(sl->flags & (PIN_ANACAP_V_REPEATED | PIN_ANACAP_V_BLACK | PIN_ANACAP_V_DAMAGED)))
+        s->frames_good++;
+}
+
+static double run_full(const buf_t *pk, pin_anacap_mode_t mode, double min_s, sink_t *out, unsigned *reps)
+{
+    double t0 = now_s(), t = 0;
+    unsigned n = 0;
+    do {
+        sink_t s;
+        memset(&s, 0, sizeof(s));
+        pin_anacap_config_t cfg;
+        pin_anacap_config_default(&cfg, mode, 0);
+        cfg.on_raw = sink_raw;
+        cfg.on_slot = sink_slot;
+        cfg.user = &s;
+        pin_anacap_t *c = pin_anacap_new(&cfg);
+        if (!c)
+            exit(2);
+        size_t tr = 32 * PIN_FPKT_SIZE;
+        unsigned ep = 0;
+        for (size_t o = 0; o < pk->n; o += tr, ep ^= 1)
+            pin_anacap_feed(c, ep, pk->p + o, pk->n - o < tr ? pk->n - o : tr, 0);
+        pin_anacap_finish(c);
+        if (pin_anacap_stats(c)->raw_badcode || pin_anacap_acap_stats(c)->malformed) {
+            fprintf(stderr, "anabench: decode errors\n");
+            exit(1);
+        }
+        pin_anacap_free(c);
+        *out = s;
+        n++;
+        t = now_s() - t0;
+    } while (t < min_s);
+    *reps = n;
+    return t / n;
+}
+
+static double run_acap_only(const buf_t *recs, double min_s, unsigned *reps)
+{
+    double t0 = now_s(), t = 0;
+    unsigned n = 0;
+    do {
+        pin_acap_config_t c;
+        pin_acap_config_pal(&c);
+        pin_acap_t *a = pin_acap_new(&c);
+        for (size_t o = 0; o + 2 <= recs->n;) {
+            unsigned len = recs->p[o] | recs->p[o + 1] << 8;
+            pin_acap_on_record(a, 3, 1, recs->p + o + 2, len);
+            o += 2 + len;
+        }
+        pin_acap_flush(a);
+        if (pin_acap_stats(a)->raw_badcode) {
+            fprintf(stderr, "anabench: decode errors\n");
+            exit(1);
+        }
+        pin_acap_free(a);
+        n++;
+        t = now_s() - t0;
+    } while (t < min_s);
+    *reps = n;
+    return t / n;
+}
+
+/* acap: synthetic BT.656 records into the packet buffer */
+static void acap_pkt(void *user, unsigned ep, const uint8_t *pkt, uint64_t now_ms)
+{
+    (void)ep;
+    (void)now_ms;
+    buf_add(user, pkt, PIN_FPKT_SIZE);
+}
+
+int main(int argc, char **argv)
+{
+    unsigned frames = 25;
+    double secs = 3;
+    const char *u8 = NULL;
+    long long skip = 0;
+    int yodd = 0;
+    for (int i = 1; i < argc; i++) {
+        if (!strcmp(argv[i], "--frames") && i + 1 < argc)
+            frames = (unsigned)atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--seconds") && i + 1 < argc)
+            secs = atof(argv[++i]);
+        else if (!strcmp(argv[i], "--u8") && i + 1 < argc)
+            u8 = argv[++i];
+        else if (!strcmp(argv[i], "--skip") && i + 1 < argc)
+            skip = atoll(argv[++i]);
+        else if (!strcmp(argv[i], "--yodd"))
+            yodd = 1;
+        else if (!strcmp(argv[i], "--quick")) {
+            frames = 4;
+            secs = 0.2;
+        } else {
+            fprintf(stderr, "usage: anabench [--frames N] [--seconds S] [--u8 FILE [--skip BYTES] [--yodd]] [--quick]\n");
+            return 2;
+        }
+    }
+    if (!frames)
+        frames = 1;
+    (void)sy_yuy2_row;   /* codec_synth.h's BT.656 renderer: not used here */
+
+    /* araw stream */
+    src_t src;
+    memset(&src, 0, sizeof(src));
+    if (u8) {
+        src.u8 = fopen(u8, "rb");
+        if (!src.u8) {
+            perror(u8);
+            return 2;
+        }
+        if (skip)
+            fseek(src.u8, (long)skip, SEEK_SET);
+        src.yodd = yodd;
+    } else {
+        src.pic = malloc(sizeof(sy_pic));
+        if (!src.pic)
+            return 2;
+        sy_make(src.pic, 7);
+        sy_bandlimit_vhs(src.pic);
+    }
+    pkz_t z;
+    memset(&z, 0, sizeof(z));
+    z.boundary = -1;
+    z.design = PIN_FPKT_DESIGN_ARAW;
+    uint64_t raw_bytes = 0, coded = 0;
+    double tg = now_s();
+    make_araw(&z, &src, frames, &raw_bytes, &coded);
+    tg = now_s() - tg;
+    if (src.u8)
+        fclose(src.u8);
+    double content_s = frames / 25.0;
+    printf("anabench: %u PAL frames (%.2f s of content) from %s; coded %.2fx (%llu -> %llu bytes), %llu packets "
+           "(reference encoder %.2f s)\n", frames, content_s, u8 ? u8 : "synthetic VHS-like S-Video",
+           (double)raw_bytes / (double)(coded ? coded : 1), (unsigned long long)raw_bytes, (unsigned long long)coded,
+           (unsigned long long)(z.pk.n / PIN_FPKT_SIZE), tg);
+
+    sink_t s;
+    unsigned reps;
+    double t = run_full(&z.pk, PIN_ANACAP_ARAW, secs, &s, &reps);
+    if (s.raw != raw_bytes) {
+        fprintf(stderr, "anabench: raw bytes out %llu != in %llu\n", (unsigned long long)s.raw,
+                (unsigned long long)raw_bytes);
+        return 1;
+    }
+    printf("araw-full  %8.1f MB/s raw out  %6.2fx real time  %5.2f ns/sample (Y+C)  [%u runs, %llu slots]\n",
+           (double)raw_bytes / t / 1e6, content_s / t, t / (double)raw_bytes * 1e9, reps,
+           (unsigned long long)s.slots);
+    t = run_acap_only(&z.recs, secs, &reps);
+    printf("araw-acap  %8.1f MB/s raw out  %6.2fx real time  %5.2f ns/sample (Y+C)  [%u runs]\n",
+           (double)raw_bytes / t / 1e6, content_s / t, t / (double)raw_bytes * 1e9, reps);
+
+    /* acap: BT.656 */
+    buf_t ap;
+    memset(&ap, 0, sizeof(ap));
+    asyn_t a;
+    asyn_init(&a, 0, 0);
+    a.on_packet = acap_pkt;
+    a.user = &ap;
+    asyn_start(&a);
+    asyn_run(&a, (int64_t)(frames + 0.5) * 625 * 864);
+    asyn_pad(&a);
+    t = run_full(&ap, PIN_ANACAP_ACAP, secs, &s, &reps);
+    double bytes = (double)a.lines_video * 1440;
+    printf("acap-full  %8.1f MB/s video    %6.2fx real time  %5.2f ns/byte            [%u runs, %llu slots, %llu good]\n",
+           bytes / t / 1e6, (frames + 0.5) / 25.0 / t, t / bytes * 1e9, reps, (unsigned long long)s.slots,
+           (unsigned long long)s.frames_good);
+    printf("needed: araw 27.0 MB/s (1.00x), acap 20.7 MB/s of lines (1.00x); one core\n");
+    free(z.pk.p);
+    free(z.recs.p);
+    free(ap.p);
+    free(src.pic);
+    return 0;
+}

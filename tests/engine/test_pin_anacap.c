@@ -1,0 +1,870 @@
+/* Pinnacle Studio 500-USB open driver
+ * Copyright (C) 2026 Jonas Cz.
+ *
+ * This program is free software: you can redistribute it and/or modify it
+ * under the terms of the GNU Affero General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or (at your
+ * option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful, but WITHOUT
+ * ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
+ * FITNESS FOR A PARTICULAR PURPOSE. See the GNU Affero General Public License
+ * for more details.
+ *
+ * You should have received a copy of the GNU Affero General Public License
+ * along with this program. If not, see <https://www.gnu.org/licenses/>.
+ */
+
+/* pin_anacap (analog capture assembly, docs/handoff/analog-engine.md) on synthetic acap / araw
+ * record streams (anacap_synth.h): frame slots from the audio count (PAL 1920, NTSC 8008 / 5),
+ * every slot delivered with exactly its samples, repeats / black / concealment, the counters;
+ * lost packets, FPGA drops, sync loss (VCR stop), irregular fields (VCR), CLK records, an
+ * off-speed source, field order; araw with a fake raw decoder (Y / C phase hold, coded records
+ * with escape blocks, lost records filled, decimated), the coder-control policy and the
+ * software-decoder adapter.
+ *
+ * With --write-dump FILE [acap|araw] [pal|ntsc] [secs]: writes a synthetic MarvinFpgaTool --raw
+ * dump with a few known faults (for the anacheck self-test) and exits. */
+
+#include "pin_anacap.h"
+#include "pin_anacap_swdec.h"
+#include "anacap_synth.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static int g_failures = 0;
+#define CHECK(cond, msg)                                                     \
+    do {                                                                     \
+        if (!(cond)) {                                                       \
+            printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, msg);             \
+            g_failures++;                                                    \
+        }                                                                    \
+    } while (0)
+#define CHECKEQ(a, b, msg)                                                                   \
+    do {                                                                                     \
+        unsigned long long _a = (unsigned long long)(a), _b = (unsigned long long)(b);       \
+        if (_a != _b) {                                                                      \
+            printf("FAIL %s:%d: %s: %llu != %llu\n", __FILE__, __LINE__, msg, _a, _b);       \
+            g_failures++;                                                                    \
+        }                                                                                    \
+    } while (0)
+
+/* ------------------------------------------------------------------ slot recorder */
+
+#define MAXSLOTS 600
+
+typedef struct {
+    unsigned n;
+    uint64_t next_slot, next_sample;
+    int order_ok, audio_ok, rows_ok;
+    unsigned spf_num, spf_den;
+    int64_t frame_no[MAXSLOTS];     /* row 0's frame number (-1 black / none) */
+    unsigned flags[MAXSLOTS];
+    unsigned nsamples[MAXSLOTS];
+    unsigned concealed[MAXSLOTS], missing[MAXSLOTS];
+    uint32_t row_frame[MAXSLOTS][4]; /* frame numbers of rows 10, 11, 100, 101 */
+    int check_audio;
+    uint64_t audio_total;
+    uint64_t fill_slots;
+    uint64_t raw_bytes;
+    pin_anacap_t *c;
+} rec_t;
+
+static uint32_t rd32(const uint8_t *p)
+{
+    return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
+}
+
+static void on_slot(void *user, const pin_anacap_slot_t *s)
+{
+    rec_t *r = user;
+    if (s->slot != r->next_slot)
+        r->order_ok = 0;
+    r->next_slot = s->slot + 1;
+    if (s->first_sample != r->next_sample)
+        r->order_ok = 0;
+    uint64_t want = (s->slot + 1) * r->spf_num / r->spf_den - s->slot * r->spf_num / r->spf_den;
+    if (s->nsamples != want)
+        r->audio_ok = 0;
+    r->next_sample = s->first_sample + s->nsamples;
+    r->audio_total += s->nsamples;
+    if (s->flags & PIN_ANACAP_A_FILLED)
+        r->fill_slots++;
+    if (r->check_audio && !(s->flags & PIN_ANACAP_A_FILLED)) {
+        for (unsigned i = 0; i < s->nsamples; i++) {
+            int16_t lr[2];
+            asyn_sample_default(NULL, s->first_sample + i, lr);
+            if (s->pcm[2 * i] != lr[0] || s->pcm[2 * i + 1] != lr[1]) {
+                r->audio_ok = 0;
+                break;
+            }
+        }
+    }
+    if (r->n < MAXSLOTS) {
+        unsigned i = r->n;
+        r->flags[i] = s->flags;
+        r->nsamples[i] = s->nsamples;
+        r->concealed[i] = s->rows_concealed;
+        r->missing[i] = s->rows_missing;
+        if (s->video && !(s->flags & PIN_ANACAP_V_BLACK)) {
+            r->frame_no[i] = (int32_t)rd32(s->video);
+            static const unsigned rows[4] = { 10, 11, 100, 101 };
+            for (unsigned j = 0; j < 4; j++)
+                r->row_frame[i][j] = rd32(s->video + (size_t)rows[j] * s->stride);
+            /* every row says its row number (acap content) */
+            if (s->width == 720 && !(s->flags & PIN_ANACAP_V_DAMAGED))
+                for (unsigned row = 0; row < s->height; row++) {
+                    const uint8_t *p = s->video + (size_t)row * s->stride;
+                    if ((unsigned)(p[4] | p[5] << 8) != row && r->rows_ok >= 0)
+                        r->rows_ok = 0;
+                }
+        } else {
+            r->frame_no[i] = -1;
+        }
+    }
+    r->n++;
+}
+
+static void on_raw_bytes(void *user, const uint8_t *d, size_t n)
+{
+    rec_t *r = user;
+    (void)d;
+    r->raw_bytes += n;
+}
+
+static void rec_init(rec_t *r, int ntsc)
+{
+    memset(r, 0, sizeof(*r));
+    r->order_ok = r->audio_ok = r->rows_ok = 1;
+    r->spf_num = ntsc ? 8008 : 1920;
+    r->spf_den = ntsc ? 5 : 1;
+    r->check_audio = 1;
+}
+
+/* ------------------------------------------------------------------ plumbing */
+
+typedef struct {
+    pin_anacap_t *c;
+} sink_t;
+
+static void to_record(void *user, const uint8_t *rec, unsigned len)
+{
+    pin_anacap_on_record(user, PIN_FPKT_ST_VIDEO, PIN_ACAP_REC_LINE, rec, len);
+}
+
+static void to_packet(void *user, unsigned ep, const uint8_t *pkt, uint64_t now_ms)
+{
+    pin_anacap_feed(user, ep, pkt, PIN_FPKT_SIZE, now_ms);
+}
+
+static pin_anacap_t *mk(rec_t *r, pin_anacap_mode_t mode, int ntsc, void (*tweak)(pin_anacap_config_t *, void *),
+                        void *tw)
+{
+    pin_anacap_config_t cfg;
+    pin_anacap_config_default(&cfg, mode, ntsc);
+    cfg.on_slot = on_slot;
+    cfg.on_raw = on_raw_bytes;
+    cfg.user = r;
+    if (tweak)
+        tweak(&cfg, tw);
+    pin_anacap_t *c = pin_anacap_new(&cfg);
+    r->c = c;
+    return c;
+}
+
+static int64_t pal_pairs(double frames)
+{
+    return (int64_t)(frames * 625 * 864);
+}
+
+static int64_t ntsc_pairs(double frames)
+{
+    return (int64_t)(frames * 525 * 858);
+}
+
+/* ------------------------------------------------------------------ acap tests */
+
+static void test_acap_clean(int ntsc)
+{
+    rec_t r;
+    rec_init(&r, ntsc);
+    pin_anacap_t *c = mk(&r, PIN_ANACAP_ACAP, ntsc, NULL, NULL);
+    CHECK(c != NULL, "new");
+    asyn_t s;
+    asyn_init(&s, ntsc, 0);
+    s.on_record = to_record;
+    s.user = c;
+    asyn_start(&s);
+    unsigned frames = 30;
+    asyn_run(&s, ntsc ? ntsc_pairs(frames + 0.2) : pal_pairs(frames + 0.2));
+    pin_anacap_finish(c);
+    const pin_anacap_stats_t *st = pin_anacap_stats(c);
+    CHECK(r.order_ok, "slots in order, contiguous samples");
+    CHECK(r.audio_ok, "every slot has exactly its samples, as sent");
+    CHECK(r.rows_ok == 1, "rows in place (field order)");
+    CHECKEQ(st->slots, r.n, "slot count");
+    CHECK(r.n >= frames, "slots");
+    /* slot k holds frame k */
+    unsigned good = 0;
+    for (unsigned k = 0; k < r.n && k < frames; k++) {
+        if (r.frame_no[k] == (int64_t)k && r.flags[k] == 0)
+            good++;
+        else
+            printf("  slot %u: frame %lld flags %x\n", k, (long long)r.frame_no[k], r.flags[k]);
+    }
+    CHECKEQ(good, frames, "slot k = frame k, good");
+    CHECKEQ(st->lines_long + st->lines_short + st->lines_missing + st->audio_fill + st->sync_losses, 0, "no faults");
+    CHECKEQ(st->slots_repeated + st->slots_damaged, 0, "no repeats");
+    CHECKEQ(pin_anacap_acap_stats(c)->malformed, 0, "no malformed records");
+    /* the audio is complete: every sample generated up to the last whole slot */
+    CHECK(st->audio_samples + st->audio_tail == s.samples, "audio delivered + tail = generated");
+    pin_anacap_free(c);
+}
+
+static void test_acap_flags(void)
+{
+    rec_t r;
+    rec_init(&r, 0);
+    pin_anacap_t *c = mk(&r, PIN_ANACAP_ACAP, 0, NULL, NULL);
+    asyn_t s;
+    asyn_init(&s, 0, 0);
+    s.on_record = to_record;
+    s.user = c;
+    /* generator lines: frame f line L is g = 25 + 625 f + (L - 1); frame 5 rows 10 and 11 are
+     * lines 23 + 5 = 28 (F = 0) and 336 + 5 = 341; row 100 is line 73 */
+    int64_t f5 = 25 + 625 * 5;
+    s.fl[s.nfl++] = (asyn_ev_t){ f5 + 27, 0, PIN_ACAP_LINE_LONG };
+    s.fl[s.nfl++] = (asyn_ev_t){ f5 + 340, 0, PIN_ACAP_LINE_LONG };
+    s.fl[s.nfl++] = (asyn_ev_t){ f5 + 72, 0, PIN_ACAP_LINE_SHORT };
+    /* frame 8: 20 flagged lines -> more than max_bad_rows 16: rejected, slot repeats frame 7 */
+    int64_t f8 = 25 + 625 * 8;
+    for (int i = 0; i < 20; i++)
+        s.fl[s.nfl++] = (asyn_ev_t){ f8 + 40 + i, 0, PIN_ACAP_LINE_PROT };
+    /* CLK on a line of frame 11 (HDL rev 4): counted, not malformed */
+    s.clk[s.nclk++] = 25 + 625 * 11 + 100;
+    asyn_start(&s);
+    asyn_run(&s, pal_pairs(14.2));
+    pin_anacap_finish(c);
+    const pin_anacap_stats_t *st = pin_anacap_stats(c);
+    CHECK(r.order_ok && r.audio_ok, "order / audio");
+    CHECKEQ(st->lines_long, 2, "LONG lines counted");
+    CHECKEQ(st->lines_short, 1, "SHORT lines counted");
+    CHECKEQ(st->lines_other_flags, 20, "PROT lines counted as flagged");
+    CHECKEQ(r.flags[5], PIN_ANACAP_V_DAMAGED, "slot 5 damaged");
+    CHECKEQ(r.concealed[5], 3, "3 rows concealed");
+    CHECKEQ(r.row_frame[5][0], 4, "row 10 from frame 4 (LONG concealed)");
+    CHECKEQ(r.row_frame[5][1], 4, "row 11 from frame 4 (LONG concealed)");
+    CHECKEQ(r.row_frame[5][2], 4, "row 100 from frame 4 (SHORT concealed)");
+    CHECKEQ(r.row_frame[5][3], 5, "row 101 from frame 5");
+    CHECKEQ(r.frame_no[5], 5, "slot 5 is frame 5");
+    CHECKEQ(r.flags[8], PIN_ANACAP_V_REPEATED, "slot 8 repeated (frame rejected)");
+    CHECKEQ(r.frame_no[8], 7, "slot 8 = frame 7 again");
+    CHECKEQ(st->frames_rejected, 3, "frames 8, 11 and the partial last one rejected");
+    CHECKEQ(st->clk_restarts, 1, "CLK counted");
+    CHECKEQ(pin_anacap_acap_stats(c)->malformed, 0, "CLK record not malformed");
+    /* the CLK record restarts the numbering: the rest of that field is unplaced, frame 11 is
+     * rejected, slot 11 repeats frame 10; frame 12 is good again */
+    CHECKEQ(r.flags[11], PIN_ANACAP_V_REPEATED, "slot of the CLK frame repeated");
+    CHECKEQ(r.frame_no[11], 10, "... frame 10 again");
+    CHECKEQ(r.flags[12], 0, "frame 12 good again");
+    CHECKEQ(r.frame_no[12], 12, "frame 12");
+    CHECKEQ(st->rows_concealed, 3, "rows concealed in all");
+
+    /* conceal off: the LONG rows are kept as sent */
+    rec_t r2;
+    rec_init(&r2, 0);
+    pin_anacap_config_t cfg;
+    pin_anacap_config_default(&cfg, PIN_ANACAP_ACAP, 0);
+    cfg.conceal = 0;
+    cfg.on_slot = on_slot;
+    cfg.user = &r2;
+    pin_anacap_t *c2 = pin_anacap_new(&cfg);
+    asyn_t s2;
+    asyn_init(&s2, 0, 0);
+    s2.on_record = to_record;
+    s2.user = c2;
+    s2.fl[s2.nfl++] = (asyn_ev_t){ f5 + 27, 0, PIN_ACAP_LINE_LONG };
+    asyn_start(&s2);
+    asyn_run(&s2, pal_pairs(7.2));
+    pin_anacap_finish(c2);
+    CHECKEQ(r2.flags[5], PIN_ANACAP_V_DAMAGED, "conceal off: still damaged");
+    CHECKEQ(r2.row_frame[5][0], 5, "conceal off: row as sent");
+    pin_anacap_free(c2);
+    pin_anacap_free(c);
+}
+
+static void test_acap_losses(void)
+{
+    rec_t r;
+    rec_init(&r, 0);
+    pin_anacap_t *c = mk(&r, PIN_ANACAP_ACAP, 0, NULL, NULL);
+    asyn_t s;
+    asyn_init(&s, 0, 0);
+    s.on_packet = to_packet;
+    s.user = c;
+    /* lost packets (~2.9 KB of records each: rows and samples), FPGA drops of whole records */
+    uint64_t lose[] = { 900, 901, 4000, 7777, 12000, 12001, 12002 };
+    for (unsigned i = 0; i < sizeof(lose) / sizeof(lose[0]); i++)
+        s.lose_pkt[s.nlose++] = lose[i];
+    s.rd[s.nrd++] = 25 + 625 * 6 + 200;
+    s.rd[s.nrd++] = 25 + 625 * 6 + 201;
+    s.vd_from = 25 + 625 * 9 + 100;
+    s.vd_to = 25 + 625 * 9 + 104;
+    asyn_start(&s);
+    asyn_run(&s, pal_pairs(16.2));
+    asyn_pad(&s);
+    pin_anacap_finish(c);
+    const pin_anacap_stats_t *st = pin_anacap_stats(c);
+    CHECK(r.order_ok, "every slot, in order");
+    CHECK(r.audio_ok, "slots keep their sample counts; unfilled audio as sent");
+    CHECKEQ(st->packets_lost, s.packets_lost, "packets lost counted");
+    CHECK(st->audio_fill > 0 && st->audio_gaps > 0, "audio gaps filled");
+    CHECK(r.fill_slots > 0, "slots with fill flagged");
+    CHECKEQ(st->audio_samples + st->audio_tail, s.samples, "audio total exact (fill included)");
+    CHECK(st->lines_missing >= 2, "missing lines counted");
+    CHECKEQ(st->lines_vdrop, 4, "VDROP lines");
+    CHECKEQ(st->fpga_dropped_records, 2, "FPGA drops from the packet headers");
+    CHECK(st->slots_damaged >= 2, "frames with missing rows: damaged");
+    CHECKEQ(st->slots_black, 0, "no black slot");
+    CHECKEQ(st->slots, r.n, "slots");
+    pin_anacap_free(c);
+}
+
+static void test_acap_sync_loss(void)
+{
+    rec_t r;
+    rec_init(&r, 0);
+    pin_anacap_t *c = mk(&r, PIN_ANACAP_ACAP, 0, NULL, NULL);
+    asyn_t s;
+    asyn_init(&s, 0, 0);
+    s.on_record = to_record;
+    s.user = c;
+    /* VCR stop: no EAV for 3.5 frames from frame 6 line 100 */
+    s.sl[s.nsl++] = (asyn_ev_t){ 25 + 625 * 6 + 100, 625 * 7 / 2, 0 };
+    /* a one-line dropout (one synthetic line: numbering goes on) */
+    s.sl[s.nsl++] = (asyn_ev_t){ 25 + 625 * 14 + 200, 1, 0 };
+    asyn_start(&s);
+    asyn_run(&s, pal_pairs(18.2));
+    pin_anacap_finish(c);
+    const pin_anacap_stats_t *st = pin_anacap_stats(c);
+    CHECK(r.order_ok && r.audio_ok, "audio continuous through the stop (no fill)");
+    CHECKEQ(st->audio_fill, 0, "no fill: the codec runs on");
+    CHECKEQ(st->sync_losses, 2, "two sync losses");
+    CHECK(st->synth_lines > 3 * 625, "synthetic lines");
+    CHECK(st->slots_novideo >= 3, "no-video slots");
+    unsigned nov = 0;
+    for (unsigned k = 6; k < 11; k++)
+        if (r.flags[k] & PIN_ANACAP_V_NOVIDEO)
+            nov++;
+    CHECK(nov >= 3, "slots 6-10 black for the stop");
+    /* frames come back */
+    unsigned good_after = 0;
+    for (unsigned k = 11; k < 18 && k < r.n; k++)
+        if (r.flags[k] == 0)
+            good_after++;
+    CHECK(good_after >= 5, "good frames after the restart");
+    CHECKEQ(st->slots, r.n, "slots");
+    CHECK(st->slots * 1920 + st->audio_tail == st->audio_samples + st->audio_tail, "samples = slots x 1920");
+    pin_anacap_free(c);
+}
+
+static void test_acap_vcr_fields(void)
+{
+    rec_t r;
+    rec_init(&r, 0);
+    pin_anacap_t *c = mk(&r, PIN_ANACAP_ACAP, 0, NULL, NULL);
+    asyn_t s;
+    asyn_init(&s, 0, 0);
+    s.on_record = to_record;
+    s.user = c;
+    /* trick-play-like fields: +200 lines in frame 4's first field, then -1 line in a few fields,
+     * +300 in frame 10: frames move against the slot grid */
+    s.xl[s.nxl++] = (asyn_ev_t){ 25 + 625 * 4, 200, 0 };
+    s.xl[s.nxl++] = (asyn_ev_t){ 25 + 625 * 10, 300, 0 };
+    asyn_start(&s);
+    asyn_run(&s, pal_pairs(20.2));
+    pin_anacap_finish(c);
+    const pin_anacap_stats_t *st = pin_anacap_stats(c);
+    CHECK(r.order_ok && r.audio_ok, "every slot, audio exact");
+    CHECKEQ(st->audio_fill, 0, "no fill");
+    CHECK(st->slots_repeated >= 1, "a slot without a frame repeats");
+    CHECKEQ(st->slots, r.n, "slots");
+    /* frames never go backwards */
+    int64_t last = -1;
+    int mono = 1;
+    for (unsigned k = 0; k < r.n && k < MAXSLOTS; k++) {
+        if (r.frame_no[k] < 0)
+            continue;
+        if (r.frame_no[k] < last)
+            mono = 0;
+        last = r.frame_no[k];
+    }
+    CHECK(mono, "frame numbers never go backwards");
+    pin_anacap_free(c);
+}
+
+static void test_acap_offspeed(void)
+{
+    rec_t r;
+    rec_init(&r, 0);
+    pin_anacap_t *c = mk(&r, PIN_ANACAP_ACAP, 0, NULL, NULL);
+    asyn_t s;
+    asyn_init(&s, 0, 0);
+    s.on_packet = to_packet;
+    s.user = c;
+    s.speed = 1.0 / 1.02;   /* the source runs 2 % fast: LLC (and the codec) 2 % faster */
+    asyn_start(&s);
+    asyn_run(&s, pal_pairs(80.2));
+    asyn_pad(&s);
+    pin_anacap_poll(c, (uint64_t)((double)s.pair * s.speed / 13500.0));
+    const pin_anacap_stats_t *st = pin_anacap_stats(c);
+    CHECK(st->speed > 1.015 && st->speed < 1.025, "speed measured ~1.02");
+    printf("  off-speed source: measured speed %.4f\n", st->speed);
+    pin_anacap_finish(c);
+    st = pin_anacap_stats(c);
+    CHECK(r.order_ok && r.audio_ok, "slots as for a nominal source");
+    CHECKEQ(st->slots_repeated + st->slots_damaged + st->frames_extra, 0, "no repeats / extras");
+    pin_anacap_free(c);
+}
+
+/* ------------------------------------------------------------------ araw: fake decoder */
+
+typedef struct {
+    unsigned bpp, ppl, lpf;
+    int64_t f0, fp;
+    uint64_t bytes;
+    int64_t next_frame;          /* frame whose start we wait for */
+    uint8_t line0[2 * 1024];     /* first line of the current frame */
+    int64_t cur_frame_start;
+    int have_cur;
+    uint8_t *frame;              /* 720 x 576 UYVY */
+    int ready;                   /* frames ready to pull (one at a time) */
+    int64_t ready_no;
+    uint64_t ready_pos;
+    int yuyv;
+    int64_t decoded[2048];
+    unsigned ndecoded;
+    uint64_t pushes;
+    unsigned unlock_from, unlock_to; /* frames reported NO_VLOCK */
+} fdec_t;
+
+static void fdec_emit(fdec_t *d, int64_t frame_start)
+{
+    int64_t no = asyn_raw_frame_no(d->line0, d->bpp);
+    memset(d->frame, 0x80, 720 * 2 * 576);
+    uint32_t u = (uint32_t)no;
+    uint8_t b[4] = { (uint8_t)u, (uint8_t)(u >> 8), (uint8_t)(u >> 16), (uint8_t)(u >> 24) };
+    if (d->yuyv) {
+        /* the decoder writes YUY2: its byte pairs are exchanged against UYVY */
+        d->frame[0] = b[1];
+        d->frame[1] = b[0];
+        d->frame[2] = b[3];
+        d->frame[3] = b[2];
+    } else {
+        memcpy(d->frame, b, 4);
+    }
+    d->ready = 1;
+    d->ready_no = no;
+    d->ready_pos = (uint64_t)frame_start;
+    if (d->ndecoded < 2048)
+        d->decoded[d->ndecoded++] = no;
+}
+
+static int fdec_push(void *ctx, const uint8_t *data, size_t len)
+{
+    fdec_t *d = ctx;
+    d->pushes++;
+    for (size_t i = 0; i < len; i++) {
+        int64_t pair = (int64_t)(d->bytes / d->bpp);
+        unsigned sub = (unsigned)(d->bytes % d->bpp);
+        d->bytes++;
+        int64_t rel = pair - d->f0;
+        if (rel < 0)
+            continue;
+        int64_t f = rel / d->fp, inf = rel % d->fp;
+        if (inf == 0 && sub == 0) {
+            /* a new frame starts: the previous one is complete */
+            if (d->have_cur)
+                fdec_emit(d, d->cur_frame_start);
+            d->cur_frame_start = pair;
+            d->have_cur = 1;
+            (void)f;
+        }
+        if (inf < (int64_t)d->ppl)
+            d->line0[inf * d->bpp + sub] = data[i];
+    }
+    return 0;
+}
+
+static int fdec_pull(void *ctx, pin_anacap_rawframe_t *out)
+{
+    fdec_t *d = ctx;
+    if (!d->ready)
+        return 0;
+    d->ready = 0;
+    out->width = 720;
+    out->height = 576;
+    out->stride = 1440;
+    out->uyvy = d->frame;
+    out->yuyv = d->yuyv;
+    out->pair_pos = d->ready_pos;
+    out->flags = 0;
+    if (d->ready_no >= (int64_t)d->unlock_from && d->ready_no < (int64_t)d->unlock_to)
+        out->flags = PIN_ANACAP_RF_NO_VLOCK;
+    return 1;
+}
+
+static void fdec_drain(void *ctx)
+{
+    (void)ctx;
+}
+
+static void fdec_init(fdec_t *d, const asyn_t *s)
+{
+    memset(d, 0, sizeof(*d));
+    d->bpp = s->decimated ? 1 : 2;
+    d->ppl = s->ppl;
+    d->lpf = s->lpf;
+    d->f0 = asyn_raw_frame0(s);
+    d->fp = (int64_t)s->lpf * s->ppl;
+    d->frame = malloc(720 * 2 * 576);
+}
+
+typedef struct {
+    fdec_t *d;
+    int nodec;
+    unsigned hold;
+} raw_tw_t;
+
+static void raw_tweak(pin_anacap_config_t *cfg, void *u)
+{
+    raw_tw_t *t = u;
+    if (!t->nodec) {
+        cfg->decoder.ctx = t->d;
+        cfg->decoder.push = fdec_push;
+        cfg->decoder.pull = fdec_pull;
+        cfg->decoder.drain = fdec_drain;
+    }
+    if (t->hold)
+        cfg->raw_hold_max = t->hold;
+}
+
+typedef struct {
+    int ntsc, coded, c_first, decimated, yuyv, nodec, packets;
+    unsigned frames;
+    int64_t noise_from, noise_to;
+    int64_t drop[8];
+    unsigned ndrop;
+    unsigned hold;
+    unsigned unlock_from, unlock_to;
+} raw_case_t;
+
+static void run_raw(const char *name, const raw_case_t *rc)
+{
+    printf("araw: %s\n", name);
+    rec_t r;
+    rec_init(&r, rc->ntsc);
+    asyn_t s;
+    asyn_init(&s, rc->ntsc, 1);
+    s.coded = rc->coded;
+    s.raw_c_first = rc->c_first;
+    s.decimated = rc->decimated;
+    s.noise_from = rc->noise_from;
+    s.noise_to = rc->noise_to;
+    for (unsigned i = 0; i < rc->ndrop; i++)
+        s.rd[s.nrd++] = rc->drop[i];
+    fdec_t d;
+    fdec_init(&d, &s);
+    d.yuyv = rc->yuyv;
+    d.unlock_from = rc->unlock_from;
+    d.unlock_to = rc->unlock_to;
+    raw_tw_t tw = { &d, rc->nodec, rc->hold };
+    pin_anacap_t *c = mk(&r, PIN_ANACAP_ARAW, rc->ntsc, raw_tweak, &tw);
+    CHECK(c != NULL, "new");
+    if (rc->packets) {
+        s.on_packet = to_packet;
+    } else {
+        s.on_record = to_record;
+    }
+    s.user = c;
+    asyn_start(&s);
+    asyn_run(&s, (int64_t)((rc->frames + 0.3) * s.lpf * s.ppl));
+    asyn_pad(&s);
+    pin_anacap_finish(c);
+    const pin_anacap_stats_t *st = pin_anacap_stats(c);
+    CHECK(r.order_ok && r.audio_ok, "slots in order with their samples");
+    CHECKEQ(st->slots, r.n, "slots");
+    CHECKEQ(st->audio_samples + st->audio_tail, s.samples, "audio total");
+    uint64_t total_pairs = (uint64_t)s.rec_ctr * s.raw_pairs;
+    CHECKEQ(r.raw_bytes, total_pairs * (rc->decimated ? 1 : 2), "raw bytes = every pair (lost records filled)");
+    CHECKEQ(st->raw_lost, rc->ndrop, "lost records");
+    CHECKEQ(st->raw_fill_bytes, (uint64_t)rc->ndrop * s.raw_pairs * (rc->decimated ? 1 : 2), "fill bytes");
+    if (rc->nodec) {
+        CHECKEQ(st->slots_black, st->slots, "no decoder: audio-only slots");
+        CHECK(r.n > 0 && (r.flags[0] & PIN_ANACAP_V_NONE), "V_NONE");
+    } else {
+        unsigned good = 0, bad = 0;
+        for (unsigned k = 0; k < r.n && k < rc->frames; k++) {
+            if (rc->unlock_to && k >= rc->unlock_from && k < rc->unlock_to) {
+                CHECK(r.flags[k] & PIN_ANACAP_V_NOVIDEO, "unlocked decoder: no video");
+                continue;
+            }
+            if (r.frame_no[k] == (int64_t)k && (r.flags[k] & ~PIN_ANACAP_A_FILLED) == 0)
+                good++;
+            else if (bad++ < 5)
+                printf("  slot %u: frame %lld flags %x\n", k, (long long)r.frame_no[k], r.flags[k]);
+        }
+        unsigned want = rc->frames - (rc->unlock_to - rc->unlock_from);
+        /* the last frame is complete only when the next one starts (the fake decoder) */
+        CHECK(good + 1 >= want, "slot k = frame k (Y first: the frame number reads right)");
+        if (good + 1 < want)
+            printf("  good %u of %u\n", good, want);
+        if (!rc->c_first || rc->decimated)
+            CHECK(pin_anacap_raw_phase(c) == 0 || rc->decimated, "phase 0");
+        else
+            CHECKEQ(pin_anacap_raw_phase(c), 1, "phase 1 (C first on VPO)");
+        if (!rc->decimated)
+            CHECK(st->raw_held > 0, "records held until the phase was known");
+        CHECKEQ(st->raw_unknown, 0, "no record sent with an unknown phase");
+    }
+    if (rc->coded) {
+        CHECKEQ(st->raw_coded, s.records, "coded records");
+        CHECKEQ(st->raw_badcode, 0, "all decodable");
+    }
+    CHECKEQ(pin_anacap_acap_stats(c)->malformed, 0, "malformed");
+    pin_anacap_free(c);
+    free(d.frame);
+}
+
+static void test_araw(void)
+{
+    raw_case_t rc;
+    memset(&rc, 0, sizeof(rc));
+    rc.frames = 12;
+    run_raw("PAL, uncoded, Y first", &rc);
+    rc.c_first = 1;
+    run_raw("PAL, uncoded, C first on VPO (phase 1: swapped)", &rc);
+    rc.coded = 1;
+    rc.noise_from = 3000;
+    rc.noise_to = 3100;   /* escape blocks */
+    rc.drop[rc.ndrop++] = 5000;
+    rc.drop[rc.ndrop++] = 5001;
+    rc.drop[rc.ndrop++] = 9001;
+    run_raw("PAL, coded, escape blocks, lost records, C first", &rc);
+    rc.packets = 1;
+    rc.yuyv = 1;
+    run_raw("PAL, coded, through packets, YUY2 decoder output", &rc);
+    memset(&rc, 0, sizeof(rc));
+    rc.frames = 12;
+    rc.ntsc = 1;
+    rc.coded = 1;
+    rc.c_first = 1;
+    run_raw("NTSC, coded (1601.6 samples per slot)", &rc);
+    memset(&rc, 0, sizeof(rc));
+    rc.frames = 8;
+    rc.decimated = 1;
+    run_raw("PAL, decimated (composite)", &rc);
+    memset(&rc, 0, sizeof(rc));
+    rc.frames = 6;
+    rc.nodec = 1;
+    run_raw("PAL, no decoder (audio + raw bytes only)", &rc);
+    memset(&rc, 0, sizeof(rc));
+    rc.frames = 14;
+    rc.unlock_from = 5;
+    rc.unlock_to = 8;
+    run_raw("PAL, decoder unlocked for 3 frames (NOVIDEO)", &rc);
+}
+
+/* araw with a hold too small: records before the phase go as they came (counted) */
+static void test_araw_hold_limit(void)
+{
+    rec_t r;
+    rec_init(&r, 0);
+    asyn_t s;
+    asyn_init(&s, 0, 1);
+    s.raw_c_first = 1;
+    fdec_t d;
+    fdec_init(&d, &s);
+    raw_tw_t tw = { &d, 0, 864 * 2 };
+    pin_anacap_t *c = mk(&r, PIN_ANACAP_ARAW, 0, raw_tweak, &tw);
+    s.on_record = to_record;
+    s.user = c;
+    asyn_start(&s);
+    asyn_run(&s, pal_pairs(3.2));
+    pin_anacap_finish(c);
+    const pin_anacap_stats_t *st = pin_anacap_stats(c);
+    CHECK(st->raw_unknown > 0, "hold limit: records sent as they came, counted");
+    CHECKEQ(r.raw_bytes, s.rec_ctr * 864, "every byte still sent");
+    pin_anacap_free(c);
+    free(d.frame);
+}
+
+/* ------------------------------------------------------------------ coder control */
+
+static void test_coder_policy(void)
+{
+    rec_t r;
+    rec_init(&r, 0);
+    raw_tw_t tw = { NULL, 1, 0 };
+    pin_anacap_t *c = mk(&r, PIN_ANACAP_ARAW, 0, raw_tweak, &tw);
+    uint8_t reg = 0;
+    CHECKEQ(pin_anacap_coder_poll(c, 0.1, &reg), 0, "no phase yet, < 0.5 s: nothing");
+    asyn_t s;
+    asyn_init(&s, 0, 1);
+    s.raw_c_first = 1;
+    s.on_record = to_record;
+    s.user = c;
+    asyn_start(&s);
+    asyn_run(&s, pal_pairs(0.05));
+    CHECKEQ(pin_anacap_coder_poll(c, 0.2, &reg), 1, "phase known: write");
+    CHECKEQ(reg, 0x0b, "2a = level 3, PAL, Y 2nd byte");
+    pin_anacap_coder_written(c, reg, 0.2);
+    CHECKEQ(pin_anacap_coder_poll(c, 0.3, &reg), 0, "written: nothing more");
+    pin_anacap_free(c);
+
+    /* no phase (no sync tips): after 0.5 s on with Y taken as the 1st byte */
+    rec_init(&r, 0);
+    c = mk(&r, PIN_ANACAP_ARAW, 0, raw_tweak, &tw);
+    CHECKEQ(pin_anacap_coder_poll(c, 0.6, &reg), 1, "0.5 s without a phase: on");
+    CHECKEQ(reg, 0x03, "2a = level 3, lane bit 0");
+    pin_anacap_coder_written(c, reg, 0.6);
+    asyn_init(&s, 1, 1);
+    s.raw_c_first = 1;
+    s.on_record = to_record;
+    s.user = c;
+    asyn_start(&s);
+    asyn_run(&s, ntsc_pairs(0.05));
+    /* pin_anacap is PAL here, the stream NTSC: the phase detector only needs the tips */
+    CHECKEQ(pin_anacap_coder_poll(c, 0.7, &reg), 1, "the phase shows up later: rewritten");
+    CHECKEQ(reg, 0x0b, "lane bit set");
+    pin_anacap_coder_level(c, 0);
+    CHECKEQ(pin_anacap_coder_poll(c, 0.8, &reg), 0, "level 0: never");
+    pin_anacap_free(c);
+}
+
+/* ------------------------------------------------------------------ swdec adapter */
+
+static int fk_pulled;
+static mcd_decoder_t *fk_create(const mcd_config_t *cfg)
+{
+    (void)cfg;
+    return (mcd_decoder_t *)(uintptr_t)0x1000;
+}
+static void fk_destroy(mcd_decoder_t *d)
+{
+    (void)d;
+}
+static uint64_t fk_bytes;
+static int fk_push(mcd_decoder_t *d, const uint8_t *data, size_t len)
+{
+    (void)d;
+    (void)data;
+    fk_bytes += len;
+    return 0;
+}
+static uint8_t fk_frame[720 * 2 * 576];
+static int fk_pull(mcd_decoder_t *d, mcd_frame_t *out)
+{
+    (void)d;
+    if (fk_pulled)
+        return 0;
+    fk_pulled = 1;
+    out->width = 720;
+    out->height = 576;
+    out->flags = MCD_FRAME_REPEATED | MCD_FRAME_NO_VLOCK;
+    out->yuyv = fk_frame;
+    out->pair_pos = 12345;
+    return 1;
+}
+
+static void test_swdec_adapter(void)
+{
+    pin_swdec_t lib;
+    memset(&lib, 0, sizeof(lib));
+    lib.create = fk_create;
+    lib.destroy = fk_destroy;
+    lib.push = fk_push;
+    lib.pull_frame = fk_pull;
+    pin_anacap_swdec_t sd;
+    mcd_config_t mc;
+    memset(&mc, 0, sizeof(mc));
+    CHECKEQ(pin_anacap_swdec_open(&sd, &lib, &mc), 0, "open");
+    pin_anacap_decoder_t d = pin_anacap_swdec_decoder(&sd);
+    uint8_t b[10] = { 0 };
+    CHECKEQ(d.push(d.ctx, b, 10), 0, "push");
+    CHECKEQ(fk_bytes, 10, "bytes");
+    pin_anacap_rawframe_t f;
+    CHECKEQ(d.pull(d.ctx, &f), 1, "pull");
+    CHECKEQ(f.pair_pos, 12345, "pair_pos");
+    CHECKEQ(f.yuyv, 1, "YUY2");
+    CHECKEQ(f.flags, PIN_ANACAP_RF_REPEATED | PIN_ANACAP_RF_NO_VLOCK, "flags");
+    CHECKEQ(d.pull(d.ctx, &f), 0, "none");
+    d.drain(d.ctx);
+    pin_anacap_swdec_close(&sd);
+}
+
+/* ------------------------------------------------------------------ dump writer */
+
+static int write_dump(int argc, char **argv)
+{
+    const char *path = argv[2];
+    int raw = argc > 3 && !strcmp(argv[3], "araw");
+    int ntsc = argc > 4 && !strcmp(argv[4], "ntsc");
+    double secs = argc > 5 ? atof(argv[5]) : 4.0;
+    FILE *f = fopen(path, "wb");
+    if (!f) {
+        perror(path);
+        return 2;
+    }
+    asyn_t s;
+    asyn_init(&s, ntsc, raw);
+    s.on_packet = asyn_dump_packet;
+    s.user = f;
+    if (raw) {
+        s.coded = 1;
+        s.raw_c_first = 1;
+        s.fl[s.nfl++] = (asyn_ev_t){ 20000, 0, PIN_ACAP_LINE_SLIP };
+        s.fl[s.nfl++] = (asyn_ev_t){ 30000, 0, PIN_ACAP_LINE_LONG };
+        s.clk[s.nclk++] = 40000;
+    } else {
+        /* 3 LONG lines, one CLK record, a 1-frame sync loss, a lost packet */
+        s.fl[s.nfl++] = (asyn_ev_t){ 25 + 625 * 3 + 50, 0, PIN_ACAP_LINE_LONG };
+        s.fl[s.nfl++] = (asyn_ev_t){ 25 + 625 * 7 + 50, 0, PIN_ACAP_LINE_LONG };
+        s.fl[s.nfl++] = (asyn_ev_t){ 25 + 625 * 7 + 400, 0, PIN_ACAP_LINE_LONG };
+        s.clk[s.nclk++] = 25 + 625 * 12 + 3;
+        s.sl[s.nsl++] = (asyn_ev_t){ 25 + 625 * 20, 625, 0 };
+    }
+    s.lose_pkt[s.nlose++] = 5000;
+    asyn_start(&s);
+    asyn_run(&s, (int64_t)(secs * 13500000.0));
+    asyn_pad(&s);
+    fclose(f);
+    printf("wrote %s: %llu packets, %llu records, %llu samples\n", path, (unsigned long long)s.packets,
+           (unsigned long long)s.records, (unsigned long long)s.samples);
+    return 0;
+}
+
+int main(int argc, char **argv)
+{
+    if (argc >= 3 && !strcmp(argv[1], "--write-dump"))
+        return write_dump(argc, argv);
+    test_acap_clean(0);
+    test_acap_clean(1);
+    test_acap_flags();
+    test_acap_losses();
+    test_acap_sync_loss();
+    test_acap_vcr_fields();
+    test_acap_offspeed();
+    test_araw();
+    test_araw_hold_limit();
+    test_coder_policy();
+    test_swdec_adapter();
+    if (g_failures) {
+        printf("test_pin_anacap: %d failure(s)\n", g_failures);
+        return 1;
+    }
+    printf("test_pin_anacap: all passed\n");
+    return 0;
+}

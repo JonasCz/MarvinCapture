@@ -168,3 +168,13 @@ target_sources(pinnacle_engine_pure PRIVATE pin_dvcap.c)
 if(PIN_BUILD_TESTS)
     pinnacle_engine_test(test_pin_dvcap)
 endif()
+
+# analog engine (docs/handoff/analog-engine.md): capture assembly for acap / araw (frame slots from
+# the audio count) and the aplay playout feed (timeline, per-line audio, A/V sync clip)
+target_sources(pinnacle_engine_pure PRIVATE pin_anacap.c pin_anaplay.c)
+if(PIN_BUILD_TESTS)
+    pinnacle_engine_test(test_pin_anacap)
+    pinnacle_engine_test(test_pin_anaplay)
+    # pin_anacap_swdec.h (header only) is compiled against marvindecode.h with a fake decoder
+    target_include_directories(test_pin_anacap PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../../decode/ycdecode/include)
+endif()
