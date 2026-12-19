@@ -520,7 +520,7 @@ pinnacle_status_t pinnacle_fpkt_read_loop(pinnacle_fpkt_t *f, const pinnacle_fpk
             last_tick = now;
         }
         pthread_mutex_lock(&lp->mu);
-        /* vendor era (pinnacle_analog.c / pinnacle_stream.c): INTERRUPTED is no error, anything else is */
+        /* INTERRUPTED (libusb_interrupt_event_handler) and TIMEOUT are no errors; anything else is */
         if (rc < 0 && rc != LIBUSB_ERROR_INTERRUPTED && rc != LIBUSB_ERROR_TIMEOUT && !lp->error) {
             pin_logf(PIN_LOG_ERROR, "fpkt: libusb event handling failed: %s\n", libusb_error_name(rc));
             lp->error = 1;

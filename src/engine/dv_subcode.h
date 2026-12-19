@@ -17,7 +17,7 @@
  */
 
 /*
- * Parses one complete, already-reassembled DV frame (as dv_reassembler.c
+ * Parses one complete, already-reassembled DV frame (as pin_dvunits
  * produces: DIF sequences of 150 * 80 bytes, 10 sequences for NTSC / 12 for
  * PAL) into timecode, recording date/time, aspect and audio-format metadata.
  *

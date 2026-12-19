@@ -17,12 +17,12 @@
  */
 
 /*
- * Core USB access to the Pinnacle 500-USB / 510-USB ("Marvin-Lite", 2304:0213 / 0223; see pinnacle_model.h).
- * See docs/reference/hardware.md for the reverse-engineering background.
+ * Core USB access to the Marvin boxes (500-USB, 510-USB, 700-USB, 710-USB, MovieBox Deluxe; the
+ * models are in pinnacle_model.h). See docs/reference/hardware.md for the reverse-engineering
+ * background.
  *
- * This header intentionally exposes only device init/teardown. Streaming
- * (start/stop/read) lives in pinnacle_stream.h so a future GUI can link the
- * same core without pulling in file-writing concerns.
+ * This header exposes device open/close and the takeover (our FX2 firmware, the FPGA image of a
+ * mode). Streaming lives in pinnacle_fpkt.h (the packet stream of our images).
  */
 
 #ifndef PINNACLE_DEVICE_H

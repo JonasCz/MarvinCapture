@@ -129,7 +129,7 @@ int pinnacle_mode_usbq(pinnacle_mode_t mode, pinnacle_platform_t platform, unsig
                                                               : "64 MB in all";
 #if defined(__linux__)
     /* desktop Linux has the same usbfs budget as a phone: usbfs_memory_mb, 16 MB for all usbfs users
-     * of the system by default (vendor era: pinnacle_stream.c kept 4 MB); 14 MB leaves room for the
+     * of the system by default; 14 MB leaves room for the
      * other endpoints and processes */
     if (platform == PINNACLE_PLATFORM_DESKTOP) {
         cap_total = 14u << 20;

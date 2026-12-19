@@ -1120,8 +1120,8 @@ typedef struct {
      *     with >= 90 % of their blocks missing (written zero-padded), analog repeated
      *     frames, HDV MOV / MKV frames that repeat a neighbour because their picture was lost;
      *   not in the output at all (so not in `frames`): DV frames lost in transit
-     *     whole (estimated from the DBC and the DIF sequence numbering, see
-     *     dv_reassembler.c; a frame that loses only some sequences, or only its
+     *     whole (estimated from the CIP DBC and the DIF block IDs, see
+     *     pin_dvunits.h; a frame that loses only some sequences, or only its
      *     first, comes out padded and counts as an error instead), DV units that
      *     cannot be parsed as a frame (frames_damaged), and HDV pictures lost
      *     after a format change because a file must start on a sequence header.

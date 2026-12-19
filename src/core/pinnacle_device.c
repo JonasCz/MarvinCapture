@@ -254,8 +254,8 @@ static pinnacle_status_t claim_device(pinnacle_device_t *dev, int passive)
  * after the user allowed it and hands the app the descriptor. The context is
  * created without device discovery (it would find nothing there anyway, and
  * fail trying), the handle wraps the descriptor, and everything after that --
- * the event loops in pinnacle_stream.c / pinnacle_analog.c that run on
- * dev->usb_ctx, the transfers, release and close -- works on it unchanged.
+ * the packet loop in pinnacle_fpkt.c that runs on dev->usb_ctx, the
+ * transfers, release and close -- works on it unchanged.
  * libusb_close() leaves the descriptor open: the caller owns it. */
 static pinnacle_status_t open_fd(pinnacle_device_t *dev, int fd, int passive)
 {

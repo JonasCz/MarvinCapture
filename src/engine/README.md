@@ -110,7 +110,7 @@ and cuts) and preview decode.
   so the engine (and any GUI built on it) can be developed and tested end to
   end -- see `pin_session.c`'s `replay_run()`. Its
   `pin_device_info_t.serial` is always the fixed string `"REPLAY"`. Three
-  source shapes:
+  source shapes (any other file is refused):
   - `.dv`: a plain sequence of frame-aligned DIF frames (144000 bytes/frame
     PAL, 120000 NTSC, by the DSF bit of the first header block), played back
     frame by frame.
@@ -119,8 +119,8 @@ and cuts) and preview decode.
     units at video PES starts (tracking the PAT/PMT via `hdv_aux.h`) exactly
     as a real HDV capture would be, then fed through the same
     `dv_write_cb()`/`dv_on_unit()` path a real capture uses.
-  - anything else: treated as a raw EP 0x88 dump and fed through
-    `dv_reassembler_feed()` (the same reassembler a real capture uses).
+  - a dv image USB dump (magic `MCDVUSB1`, `pin_dvsynth.h`): the device's own
+    packet stream, fed through `pin_fpkt` and `pin_dvunits` like the live path.
   - Every source loops at EOT, driving the same pass-advance / stop logic
     the real async transport-state poll would on hardware (see
     `replay_handle_eot()`).

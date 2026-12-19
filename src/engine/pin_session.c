@@ -5543,7 +5543,7 @@ static int replay_run_ts(pin_session_t *s, FILE *f)
 
 /* A plain MPEG-2 TS: the sync byte 0x47 at the start of each of its first (up to) four
  * 188-byte packets, whatever the file is called (a .dv file starts with a DIF header
- * block, 0x1F; an EP 0x88 dump has no such 188-byte pattern). */
+ * block, 0x1F; a dv image USB dump starts with its magic, MCDVUSB1). */
 static int replay_looks_like_ts(const uint8_t *head, size_t n)
 {
     size_t packets = 0;
