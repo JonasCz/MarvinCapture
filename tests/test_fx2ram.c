@@ -303,11 +303,11 @@ static void test_rules(void)
     CHECK(strcmp(pinnacle_fx2ram_eeprom_name(0x0212), "ee700.bin") == 0);
     CHECK(strcmp(pinnacle_fx2ram_eeprom_name(0x0213), "ee500.bin") == 0);
     CHECK(pinnacle_fx2ram_eeprom_name(0x0206) == NULL);
-    /* 510 / 710: no dump; ee500 / ee700 differ from theirs at least in the PID (C2 header and
-     * device descriptor), so neither stands in (fx2-restore-vendor refuses them) */
+    /* 510 / 710: their own dumps (ee500 / ee700 differ at least in the PID: C2 header and device
+     * descriptor, so neither stands in); ee510.bin exists since round 13, ee710.bin not yet (the tools
+     * then refuse with "not found", pointing at ee-dump) */
     CHECK(!strcmp(pinnacle_fx2ram_eeprom_name(0x0223), "ee510.bin"));
     CHECK(!strcmp(pinnacle_fx2ram_eeprom_name(0x0224), "ee710.bin"));
-    CHECK(pinnacle_fx2ram_eeprom_name(0x0224) == NULL);
 }
 
 static void test_compare(const pinnacle_fx2ram_image_t *img)
