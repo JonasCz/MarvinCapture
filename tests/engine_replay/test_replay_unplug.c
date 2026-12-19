@@ -82,6 +82,7 @@ static void run_case(const char *trace, const char *base, const char *ext, int d
     CHECK(strstr(snap.stop_text, "disconnected") != NULL);
     CHECK(strstr(snap.stop_text, base) != NULL);   /* "saved up to that point: <path>" */
     CHECK(snap.error_text[0] != 0);
+    CHECK(snap.last_error == PIN_ERR_UNPLUGGED);   /* its own code, not a generic USB error */
 
     int saw_ended = 0, saw_closed = 0, saw_error = 0;
     pin_event_t ev;
@@ -90,7 +91,7 @@ static void run_case(const char *trace, const char *base, const char *ext, int d
     while (pin_poll_event(s, &ev)) {
         if (ev.kind == PIN_EVT_CAPTURE_ENDED) { saw_ended = 1; CHECK(ev.a == PIN_STOP_DEVICE_LOST); }
         if (ev.kind == PIN_EVT_FILE_CLOSED) { saw_closed = 1; CHECK(ev.a == PIN_OK); }
-        if (ev.kind == PIN_EVT_ERROR) saw_error = 1;
+        if (ev.kind == PIN_EVT_ERROR) { saw_error = 1; CHECK(ev.a == PIN_ERR_UNPLUGGED); }
         ev.size = sizeof(ev);
     }
     CHECK(saw_ended && saw_closed && saw_error);

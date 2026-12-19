@@ -26,6 +26,9 @@
 #include "pin_aplay.h"
 #include "pin_fpkt.h"
 #include "../core/avi_writer.h"
+#include "../core/pinnacle_fpkt.h"
+
+#include <libusb-1.0/libusb.h>
 
 #include <pthread.h>
 #include <stdio.h>
@@ -52,6 +55,8 @@ typedef struct {
     int next_ep;                  /* the endpoint the next chunk must come on */
     uint32_t last_tl;
     int tl_order_bad;
+    unsigned fail_after;          /* out_queue fails from this chunk on (0: never) */
+    int fail_gone;                /* out_failure says: the unit is gone */
 } model_t;
 
 static model_t M;
@@ -158,6 +163,10 @@ static int m_out_queue(void *u, int ep, const uint8_t *d, size_t len)
 {
     (void)u;
     pthread_mutex_lock(&M.mu);
+    if (M.fail_after && M.chunks >= M.fail_after) {
+        pthread_mutex_unlock(&M.mu);
+        return -1;
+    }
     M.chunks++;
     if (ep != M.next_ep)
         M.wrong_ep++;
@@ -178,6 +187,12 @@ static void m_sleep(void *u, unsigned ms)
     nanosleep(&ts, NULL);
 }
 static void m_free(void *u) { (void)u; }
+static int m_failure(void *u, char *why, size_t cap)
+{
+    (void)u;
+    snprintf(why, cap, "%s", M.fail_gone ? "the unit was disconnected" : "a USB transfer failed");
+    return M.fail_gone;
+}
 
 static int make_hw(const pin_playout_opts_t *o, pin_aplayout_hw_t *hw)
 {
@@ -195,6 +210,7 @@ static int make_hw(const pin_playout_opts_t *o, pin_aplayout_hw_t *hw)
     hw->out_stop = m_out_stop;
     hw->sleep_ms = m_sleep;
     hw->free = m_free;
+    hw->out_failure = m_failure;
     return 0;
 }
 
@@ -322,6 +338,38 @@ static void test_file(void)
     remove(path);
 }
 
+/* The OUT side fails mid-stream (handoff-2026-12-19 problem 8): the producer stops with the reason;
+ * an unplugged unit is PIN_ERR_UNPLUGGED, another USB failure PIN_ERR_USB. */
+static void test_out_failure(int gone)
+{
+    model_reset();
+    M.fail_after = 20;
+    M.fail_gone = gone;
+    pin_playout_opts_t o;
+    memset(&o, 0, sizeof(o));
+    o.size = sizeof(o);
+    o.source = PIN_PLAYOUT_TEST_CLIP;   /* until stopped */
+    pin_playout_t *p = NULL;
+    CHECK(pin_playout_start(NULL, &o, &p) == PIN_OK, "start (failing OUT)");
+    pin_playout_status_t st = wait_end(p, 20000);
+    CHECK(st.state == PIN_PLAYOUT_FAILED, "the playout fails");
+    CHECK(st.error == (gone ? PIN_ERR_UNPLUGGED : PIN_ERR_USB), gone ? "unplugged" : "a USB error");
+    CHECK(strstr(st.error_text, gone ? "disconnected" : "transfer failed") != NULL, "says why");
+    pin_playout_stop(p);
+}
+
+/* the event threads' rule (pinnacle_usb_events_failed): INTERRUPTED / TIMEOUT are no error */
+static void test_events_rule(void)
+{
+    int gone = -1;
+    CHECK(!pinnacle_usb_events_failed(0, &gone) && gone == 0, "events: done");
+    CHECK(!pinnacle_usb_events_failed(LIBUSB_ERROR_INTERRUPTED, NULL), "events: interrupted (a signal): go on");
+    CHECK(!pinnacle_usb_events_failed(LIBUSB_ERROR_TIMEOUT, NULL), "events: timeout: go on");
+    CHECK(pinnacle_usb_events_failed(LIBUSB_ERROR_NO_DEVICE, &gone) && gone == 1, "events: no device: stop, gone");
+    CHECK(pinnacle_usb_events_failed(LIBUSB_ERROR_IO, &gone) && gone == 0, "events: I/O error: stop");
+    CHECK(strcmp(pin_strerror(PIN_ERR_UNPLUGGED), "?") != 0, "PIN_ERR_UNPLUGGED has a text");
+}
+
 static void test_args(void)
 {
     pin_playout_opts_t o;
@@ -344,6 +392,9 @@ int main(void)
     test_clip(1);
     test_stop();
     test_file();
+    test_out_failure(1);
+    test_out_failure(0);
+    test_events_rule();
     if (failures) {
         printf("%d failure(s)\n", failures);
         return 1;

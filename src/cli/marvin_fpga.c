@@ -3927,6 +3927,7 @@ struct ao_s {
     int lines, stop, err, single;
     uint64_t host_empty;        /* completions that found no chunk ready (the producer fell behind) */
     int xerr_status, xerr_actual, xerr_len, xerr_ep;   /* the first failed transfer, printed by main */
+    int ev_rc;                  /* libusb_handle_events*'s error that ended the event thread (0 none) */
     pthread_t ev;
     int ev_running;
     volatile int ev_stop;
@@ -4081,7 +4082,15 @@ static void *ao_events(void *arg)
     pin_thread_boost(&b);
     while (!a->ev_stop) {
         struct timeval tv = { 0, 20000 };
-        libusb_handle_events_timeout_completed(a->ctx, &tv, NULL);
+        int rc = libusb_handle_events_timeout_completed(a->ctx, &tv, NULL);
+        if (!pinnacle_usb_events_failed(rc, NULL))
+            continue;
+        /* nothing completes any more: the main loop stops on err, main prints ev_rc */
+        pthread_mutex_lock(&a->mu);
+        a->ev_rc = rc;
+        a->err = 2;
+        pthread_mutex_unlock(&a->mu);
+        break;
     }
     pin_thread_unboost(&b);
     return NULL;
@@ -4262,6 +4271,9 @@ static int fw_aplay_out(devctx_t *d, pinnacle_fx2fw_t *c, aplay_ctx_t *ap, const
         pthread_join(a->ev, NULL);
         a->ev_running = 0;
     }
+    if (a->ev_rc)
+        fprintf(stderr, "USB event handling failed: %s (%d): the event thread stopped\n", libusb_error_name(a->ev_rc),
+                a->ev_rc);
     if (a->xerr_len)
         fprintf(stderr, "EP %02x: transfer %s (%d of %d bytes)\n", a->xerr_ep,
                 a->xerr_status == LIBUSB_TRANSFER_TIMED_OUT ? "timed out" : "failed", a->xerr_actual, a->xerr_len);
@@ -4289,9 +4301,10 @@ static int fw_aplay_out(devctx_t *d, pinnacle_fx2fw_t *c, aplay_ctx_t *ap, const
                (unsigned long long)ex.under, (unsigned long long)ex.early, (unsigned long long)ex.late,
                (unsigned long long)ex.aempty, (unsigned long long)ex.afill);
     int match = sok && ex.pk == hpk;
-    printf("RESULT: %s (packets %s, framing %s%s)\n", match && !ferr && a->err != 1 && !stuck ? "OK" : "FAIL",
-           match ? "match" : "differ", ferr ? "ERROR" : "clean", a->err == 2 ? ", a transfer failed" : "");
-    if (!(match && !ferr && !stuck && a->err != 1))
+    printf("RESULT: %s (packets %s, framing %s%s)\n", match && !ferr && a->err != 1 && !a->ev_rc && !stuck ? "OK" : "FAIL",
+           match ? "match" : "differ", ferr ? "ERROR" : "clean",
+           a->ev_rc ? ", USB event handling failed" : a->err == 2 ? ", a transfer failed" : "");
+    if (!(match && !ferr && !stuck && a->err != 1 && !a->ev_rc))
         code = EXIT_CHECK;
 out:
     if (a->ev_running) {

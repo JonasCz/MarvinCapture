@@ -73,6 +73,9 @@ typedef struct pin_aplayout_hw {
     void (*out_stop)(void *user);
     void (*sleep_ms)(void *user, unsigned ms);
     void (*free)(void *user);
+    /* After out_queue said -1 (may be NULL): why, in why (cap bytes); returns 1 when the unit is gone
+     * (unplugged / powered off: PIN_ERR_UNPLUGGED), 0 for another USB failure (PIN_ERR_USB). */
+    int (*out_failure)(void *user, char *why, size_t cap);
 } pin_aplayout_hw_t;
 
 /* Tests: a hardware of the caller's instead of a unit (make() gets the options; 0 and *hw filled,

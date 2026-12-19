@@ -352,6 +352,13 @@ const char *pinnacle_fpkt_wallclock(int64_t at_ms, char *buf, size_t cap)
     return buf;
 }
 
+int pinnacle_usb_events_failed(int rc, int *gone)
+{
+    if (gone)
+        *gone = rc == LIBUSB_ERROR_NO_DEVICE;
+    return rc < 0 && rc != LIBUSB_ERROR_INTERRUPTED && rc != LIBUSB_ERROR_TIMEOUT;
+}
+
 const char *pinnacle_fpkt_status_name(int status)
 {
     switch (status) {
@@ -800,7 +807,7 @@ pinnacle_status_t pinnacle_fpkt_read_loop(pinnacle_fpkt_t *f, const pinnacle_fpk
         }
         pthread_mutex_lock(&lp->mu);
         /* vendor era (pinnacle_analog.c / pinnacle_stream.c): INTERRUPTED is no error, anything else is */
-        if (rc < 0 && rc != LIBUSB_ERROR_INTERRUPTED && rc != LIBUSB_ERROR_TIMEOUT && !lp->error) {
+        if (pinnacle_usb_events_failed(rc, NULL) && !lp->error) {
             pin_logf(PIN_LOG_ERROR, "fpkt: libusb event handling failed: %s\n", libusb_error_name(rc));
             lp->error = 1;
             lp->quit = 1;

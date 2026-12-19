@@ -3658,7 +3658,7 @@ static int stream_failed(pin_session_t *s, int lst)
         snprintf(detail, sizeof(detail), "the USB connection to the %s failed", name);
     pin_session_lock(s);
     capture_end(s, gone ? PIN_STOP_DEVICE_LOST : PIN_STOP_ERROR, detail, 0);
-    set_error(s, gone ? PIN_ERR_NOT_FOUND : PIN_ERR_USB,
+    set_error(s, gone ? PIN_ERR_UNPLUGGED : PIN_ERR_USB,
               gone ? "The capture device was disconnected. Reconnect it to continue."
                    : "The USB connection to the capture device failed.");
     pin_session_unlock(s);

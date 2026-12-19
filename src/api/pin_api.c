@@ -220,6 +220,7 @@ const char *pin_strerror(pin_status_t s)
     case PIN_ERR_NOMEM: return "out of memory";
     case PIN_ERR_INTERNAL: return "internal error";
     case PIN_ERR_UNSUPPORTED: return "not available";
+    case PIN_ERR_UNPLUGGED: return "the device was disconnected";
     }
     return "?";
 }

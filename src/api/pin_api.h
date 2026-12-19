@@ -82,7 +82,7 @@ typedef enum {
     PIN_ERR_ABI,            /* struct size / API version mismatch */
     PIN_ERR_ARG,            /* bad argument */
     PIN_ERR_STATE,          /* not allowed in the current session state */
-    PIN_ERR_NOT_FOUND,      /* device gone / no such id */
+    PIN_ERR_NOT_FOUND,      /* no such device / id (gone during a session: PIN_ERR_UNPLUGGED) */
     PIN_ERR_BUSY,           /* device in use by another process */
     PIN_ERR_NO_DRIVER,      /* Windows: device not bound to WinUSB */
     PIN_ERR_USB,
@@ -98,6 +98,10 @@ typedef enum {
     PIN_ERR_INTERNAL,
     PIN_ERR_UNSUPPORTED,    /* not available in this version / on this model (e.g. the analog inputs
                                without the core's analog source: pin_input_available()) */
+    PIN_ERR_UNPLUGGED,      /* the unit was unplugged (or lost its power) while a session or playout had
+                               it: the session is in ERROR, a capture ended with PIN_STOP_DEVICE_LOST;
+                               reconnect the unit and open it again. (Appended: the GUIs mirror the
+                               numbers.) PIN_ERR_NOT_FOUND stays "no such unit" at open. */
 } pin_status_t;
 
 PIN_API uint32_t pin_api_version(void);          /* == PIN_API_VERSION */
