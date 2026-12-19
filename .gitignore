@@ -68,6 +68,7 @@ fpga/pciprobe/out/
 fpga/dv/out/
 fpga/acap/out/
 fpga/aplay/out/
+fpga/dvout/out/
 fpga/sim/out/
 
 # --- Decoder test captures (decode/captures) ---------------------------------

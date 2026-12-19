@@ -67,6 +67,7 @@ enum {
     PIN_FPKT_DESIGN_ACAP = 0x2,
     PIN_FPKT_DESIGN_APLAY = 0x3,
     PIN_FPKT_DESIGN_ARAW = 0x4,     /* raw analog capture + line coder (acap's records, raw mode) */
+    PIN_FPKT_DESIGN_DVOUT = 0x5,    /* DV / HDV playout + virtual deck (phase3-dv-playout.md) */
     PIN_FPKT_DESIGN_PINMON = 0xD,
     PIN_FPKT_DESIGN_TEST = 0xE,
 };

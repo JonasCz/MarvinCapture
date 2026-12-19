@@ -40,6 +40,7 @@ FPGA = [
     ("araw_pll", 0x4, "fpga/acap/out/araw_pll.rbf", 48, 0),
     ("araw30", 0x4, "fpga/acap/out/araw30.rbf", 30, 0),
     ("aplay", 0x3, "fpga/aplay/out/aplay.rbf", 48, 0),
+    ("dvout", 0x5, "fpga/dvout/out/dvout.rbf", 30, 1),
     ("aplay30", 0x3, "fpga/aplay/out/aplay30.rbf", 30, 0),
     ("pinmon", 0xD, "fpga/pinmon/out/pinmon.rbf", 30, 0),
     ("pinmon_pu", 0xD, "fpga/pinmon/out/pinmon_pu.rbf", 30, 0),

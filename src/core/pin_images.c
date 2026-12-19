@@ -32,6 +32,7 @@ const char *pin_image_design_name(unsigned design)
     case 0x2: return "acap";
     case 0x3: return "aplay";
     case 0x4: return "araw";
+    case 0x5: return "dvout";
     case 0xd: return "pinmon";
     case 0xe: return "pciprobe";
     }

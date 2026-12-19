@@ -21,6 +21,8 @@ const pin_image_entry_t pin_images_manifest[] = {
       "01343c4541836807c0caef96f221672c7ab855fa01129d102112950202986318", 30, 0 },
     { "aplay", PIN_IMAGE_FPGA, 0x3, "fpga/aplay/out/aplay.rbf", 78422u,
       "c317e740c0eafa31e67a240563833ec3139bf205088188d9ad7d4fc724a36301", 48, 0 },
+    { "dvout", PIN_IMAGE_FPGA, 0x5, "fpga/dvout/out/dvout.rbf", 78422u,
+      "48ec34bd1a4c268787d7ae011e7249e8b3110d0635a4c3dec1a5f3824a0737aa", 30, 1 },
     { "aplay30", PIN_IMAGE_FPGA, 0x3, "fpga/aplay/out/aplay30.rbf", 78422u,
       "ffcd3e89718e21af65a3be1c840eb8a60076622db96b51e5939b4ff6697a6842", 30, 0 },
     { "pinmon", PIN_IMAGE_FPGA, 0xd, "fpga/pinmon/out/pinmon.rbf", 78422u,
