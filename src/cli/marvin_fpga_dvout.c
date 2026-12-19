@@ -488,7 +488,7 @@ static int fdo_poll(fdo_t *x)
     r->data = pin_itrec_extend16(r->data, st.data_packets);
     r->empties = pin_itrec_extend16(r->empties, st.host_empties);
     r->under = pin_itrec_extend16(r->under, st.underruns);
-    r->skipped = pin_itrec_extend16(r->skipped, st.skipped);
+    r->skipped = pin_itrec_extend8(r->skipped, (uint8_t)st.skipped);
     if (st.pending_packets || st.ring_free_quadlets < PIN_ITREC_RING_BYTES / 4)
         r->under_live = r->under;
     if (st.first_wb && !r->first_wb)

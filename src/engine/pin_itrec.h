@@ -177,6 +177,8 @@ unsigned pin_itrec_wb_sec3(uint32_t wb);
 int pin_itrec_wb_is_cycle(uint32_t wb, uint32_t s);
 /* Extends a wrapping 16-bit counter: returns the 64-bit total given the previous total. */
 uint64_t pin_itrec_extend16(uint64_t prev, uint16_t now);
+/* The same for an 8-bit counter (reg 6e, host empties skipped). */
+uint64_t pin_itrec_extend8(uint64_t prev, uint8_t now);
 /* The status line text (one line, no newline) for tools. */
 void pin_itrec_status_line(const pin_itrec_status_t *st, char *out, size_t cap);
 

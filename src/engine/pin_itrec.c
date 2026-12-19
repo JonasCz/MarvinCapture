@@ -231,7 +231,7 @@ int pin_itrec_status_decode(pin_itrec_status_t *st, const uint8_t *regs, size_t 
     st->data_packets = get16(b + 0x08);
     st->host_empties = get16(b + 0x0a);
     st->underruns = get16(b + 0x0c);
-    st->skipped = get16(b + 0x0e);
+    st->skipped = b[0x0e];             /* u8 in the built image (6f reads 0) */
     st->debt = b[0x10];
     st->wb_errors = b[0x11];
     st->last_wb = get32(b + 0x12);
@@ -258,6 +258,12 @@ uint64_t pin_itrec_extend16(uint64_t prev, uint16_t now)
 {
     uint16_t lo = (uint16_t)prev;
     return prev + (uint16_t)(now - lo);
+}
+
+uint64_t pin_itrec_extend8(uint64_t prev, uint8_t now)
+{
+    uint8_t lo = (uint8_t)prev;
+    return prev + (uint8_t)(now - lo);
 }
 
 void pin_itrec_status_line(const pin_itrec_status_t *st, char *out, size_t cap)
@@ -745,7 +751,7 @@ void pin_itrec_model_regs(const pin_itrec_model_t *m, uint8_t r[PIN_ITREC_STATUS
     put16(r + 0x08, m->data_pk);
     put16(r + 0x0a, m->host_empty);
     put16(r + 0x0c, m->underruns);
-    put16(r + 0x0e, m->skipped);
+    r[0x0e] = (uint8_t)m->skipped;     /* u8 in the image */
     r[0x10] = m->debt;
     r[0x11] = 0;
     put32(r + 0x12, m->last_wb);

@@ -489,7 +489,7 @@ static void test_status_decode(void)
     CHECKEQ(st.data_packets, 0x1918, "68-69");
     CHECKEQ(st.host_empties, 0x1b1a, "6a");
     CHECKEQ(st.underruns, 0x1d1c, "6c");
-    CHECKEQ(st.skipped, 0x1f1e, "6e");
+    CHECKEQ(st.skipped, 0x1e, "6e (u8 in the image)");
     CHECKEQ(st.debt, 0x20, "70");
     CHECKEQ(st.wb_errors, 0x21, "71");
     CHECKEQ(st.last_wb, 0x25242322u, "72-75");

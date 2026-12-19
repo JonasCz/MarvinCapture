@@ -130,9 +130,9 @@ module dvout_it #(
     reg  [7:0] last_flags;
     reg        playing;
     // counters (cleared with the engine)
-    reg [15:0] n_data, n_under, n_skip;
+    reg [15:0] n_data, n_under;
+    reg [7:0]  n_skip;
     reg [7:0]  n_empty, debt, n_bad, n_odd, n_wb;
-    reg [15:0] last_wb;                         // timeStamp (bad event codes: n_bad)
     reg [15:0] first_wb;                        // the first data block's timeStamp
     reg        first_seen, overrun;
     assign w_commit = (wst == W_HDR && w_nq == 9'd0) || (wst == W_DATA && r_valid && w_bc == 2'd3 && r_last);
@@ -236,8 +236,8 @@ module dvout_it #(
     always @(posedge clk) begin
         if (clr) begin
             ap <= 0; hv <= 1'b0; pend <= 8'd0; rp <= 0; asg <= 4'd0; done <= 4'd0; infl <= 5'd0;
-            n_data <= 16'd0; n_empty <= 8'd0; n_under <= 16'd0; n_skip <= 16'd0;
-            debt <= 8'd0; n_bad <= 8'd0; n_odd <= 8'd0; n_wb <= 8'd0; last_wb <= 16'd0; first_wb <= 16'd0;
+            n_data <= 16'd0; n_empty <= 8'd0; n_under <= 16'd0; n_skip <= 8'd0;
+            debt <= 8'd0; n_bad <= 8'd0; n_odd <= 8'd0; n_wb <= 8'd0; first_wb <= 16'd0;
             first_seen <= 1'b0; overrun <= 1'b0; playing <= 1'b0; last_flags <= 8'd0;
         end else begin
             // the head: fetch, wrap markers
@@ -250,7 +250,7 @@ module dvout_it #(
             if (wst == W_TMPL && r_valid && r_ready && tb == 3'd3 && !playing) last_flags <= r_data;
             if (skip_now) begin
                 ap <= ap1 + {{(PW-9){1'b0}}, h_nq}; hv <= 1'b0;
-                debt <= debt - 8'd1; n_skip <= n_skip + 16'd1;
+                debt <= debt - 8'd1; n_skip <= n_skip + 8'd1;
             end
             if (rd_start && in_it && !clr && !assign_now) begin
                 // a re-read of a block in flight is normal; anything else is counted
@@ -272,7 +272,6 @@ module dvout_it #(
             // status writebacks: free up to the block's end (blocks complete in order)
             if (wb_we && in_it) begin
                 if (n_wb != 8'hff) n_wb <= n_wb + 8'd1;
-                last_wb <= ad_i[15:0];
                 if (ad_i[20:16] != 5'h11 && n_bad != 8'hff) n_bad <= n_bad + 8'd1;
                 if (!wb_ok) begin if (n_odd != 8'hff) n_odd <= n_odd + 8'd1; end
                 else begin
@@ -316,10 +315,9 @@ module dvout_it #(
         8'h66: x_rd = freeq16[7:0];   8'h67: x_rd = freeq16[15:8];
         8'h68: x_rd = n_data[7:0];    8'h69: x_rd = n_data[15:8];
         8'h6c: x_rd = n_under[7:0];   8'h6d: x_rd = n_under[15:8];
-        8'h6e: x_rd = n_skip[7:0];    8'h6f: x_rd = n_skip[15:8];
+        8'h6e: x_rd = n_skip;
         8'h70: x_rd = debt;
         8'h71: x_rd = n_bad;
-        8'h72: x_rd = last_wb[7:0];   8'h73: x_rd = last_wb[15:8];
         8'h76: x_rd = first_wb[7:0];  8'h77: x_rd = first_wb[15:8]; 8'h78: x_rd = {7'd0, first_seen};
         8'h7e: x_rd = n_odd;
         8'h80: x_rd = seq_exp;
