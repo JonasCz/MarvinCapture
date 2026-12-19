@@ -96,6 +96,7 @@ typedef struct {
     int resolved;                /* DBC_BREAK: 1 = packets_lost / frames_lost are known */
     unsigned rtype, len;         /* BAD_RECORD */
     uint64_t record;             /* index of the record (0 = first since the reset) */
+    int bus_reset;               /* DBC_BREAK: the gap of a 1394 bus reset (pin_dvrec_bus_reset), not a loss */
 } pin_dvrec_event_t;
 
 /* Frame flags (on_frame) */
@@ -103,7 +104,8 @@ typedef struct {
 #define PIN_DVREC_FRAME_NO_HEADER 0x2   /* the frame's first header block (sequence 0) was not seen */
 #define PIN_DVREC_FRAME_50        0x4   /* 625/50 (12 DIF sequences), else 525/60 (10) */
 #define PIN_DVREC_FRAME_EDGE      0x8   /* partial only at the stream's edge: the capture joined mid-frame (the
-                                         * first frame) or stopped mid-frame (pin_dvrec_flush); not a loss */
+                                         * first frame) or stopped mid-frame (pin_dvrec_flush), or at a bus
+                                         * reset's gap (pin_dvrec_bus_reset); not a loss */
 
 typedef struct {
     /* Each packet's data blocks (DV: 6 DIF blocks; HDV: n source packets). cip: the CIP in force
@@ -138,6 +140,12 @@ typedef struct {
      * stopped mid-frame, or the source ended and only IR restarts (pin_dvrec_reset) followed). frames
      * counts them too. */
     uint64_t edge_frames, edge_join, edge_cut, edge_missing_blocks;
+    /* Bus resets (pin_dvrec_bus_reset): a 1394 bus reset stops every isochronous stream until its
+     * connection is made again (IEC 61883-1 plug rules); the talker resumes where it is then (a deck keeps
+     * running). The first DBC break after the reset is its gap: counted here, not in dbc_breaks /
+     * blocks_lost / packets_lost / frames_lost; the frame cut by it (tail missing) and the first frame
+     * after it (head missing) are reset_frames, not partial_frames, when their blocks are one unbroken run. */
+    uint64_t bus_resets, reset_gaps, reset_packets, reset_frames_missed, reset_frames, reset_missing_blocks;
 } pin_dvrec_stats_t;
 
 typedef struct pin_dvrec pin_dvrec_t;
@@ -161,6 +169,12 @@ void pin_dvrec_on_record(void *user, unsigned stream, unsigned rtype, const uint
 /* Records were lost between the image and the host (pin_fpkt: lost packets or dropped records of
  * stream 1): the DBC is unknown until the next full CIP. */
 void pin_dvrec_loss(pin_dvrec_t *r);
+
+/* A 1394 bus reset happened (the caller saw the bus generation change): the next DBC break is its gap,
+ * the expected consequence of the reset, not a loss (see bus_resets in the stats). Call it before the
+ * first record after the gap arrives (a gap that came first is counted as a loss: conservative). A
+ * reset with no gap (the stream kept going, or stopped for good) costs nothing. */
+void pin_dvrec_bus_reset(pin_dvrec_t *r);
 
 /* End of stream: the frame in progress is delivered (partial: an edge if only its tail is missing). */
 void pin_dvrec_flush(pin_dvrec_t *r);

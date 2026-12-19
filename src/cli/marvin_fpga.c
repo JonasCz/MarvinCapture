@@ -5897,7 +5897,11 @@ static void dvc_on_event(void *user, const pin_dvrec_event_t *ev)
                c->sid, c->dbc, r);
         break;
     case PIN_DVREC_EV_DBC_BREAK:
-        if (ev->resolved)
+        if (ev->bus_reset)
+            printf("%6.2f s  gap after the bus reset (not a loss): DBC +%u mod 256%s%llu packet(s), %u whole frame(s) "
+                   "not received (record %llu, DBC now %u)\n", dvc_t(x), ev->blocks_lost, ev->resolved ? ", " : ", not resolved; ",
+                   (unsigned long long)ev->packets_lost, ev->frames_lost, r, c->dbc);
+        else if (ev->resolved)
             printf("%6.2f s  DBC break: %llu packet(s) lost on the 1394 side (DBC +%u mod 256), %u whole frame(s) "
                    "(record %llu, DBC now %u)\n", dvc_t(x), (unsigned long long)ev->packets_lost, ev->blocks_lost,
                    ev->frames_lost, r, c->dbc);
@@ -6043,6 +6047,13 @@ static void dvc_deck(uint16_t node, pin_deck_cmd_t cmd, const char *name)
 static void dvc_bus_reset(uint16_t *node, int *connected)
 {
     F.resets_seen = F.l.bus_resets;
+    /* the stream's gap that follows is the reset's (the talker stops until the connection is made
+     * again): pin_dvrec counts it apart from loss */
+    if (g_dvc) {
+        pthread_mutex_lock(&F.sc.mu);
+        pin_dvrec_bus_reset(g_dvc->rec);
+        pthread_mutex_unlock(&F.sc.mu);
+    }
     int tr = p1394_read_topology(&F.l);
     printf("fw-dv-capture: bus reset (%u so far): topology %s, %d node(s)\n", F.l.bus_resets, tr ? "FAILED" : "read",
            F.l.node_count);

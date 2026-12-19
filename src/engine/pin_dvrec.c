@@ -50,6 +50,9 @@ struct pin_dvrec {
     unsigned undo[64], n_undo;
     int undo_last_pos;
     int have_prev_rec;            /* a record since the reset (type 3 refers to it) */
+    /* bus reset: its gap not seen yet; the next frame may miss its head (after the gap); this one did */
+    int reset_gap, reset_join_next, frame_after_reset;
+    int ev_reset;                 /* the DBC_BREAK event being sent is a reset's gap */
 };
 
 int pin_dvrec_cip_parse(const uint8_t b[8], pin_dvrec_cip_t *c)
@@ -110,6 +113,7 @@ static void event_ex(pin_dvrec_t *r, int kind, unsigned a, unsigned rtype, unsig
     ev.rtype = rtype;
     ev.len = len;
     ev.record = r->rec;
+    ev.bus_reset = kind == PIN_DVREC_EV_DBC_BREAK && r->ev_reset;
     r->cfg.on_event(r->cfg.user, &ev);
 }
 
@@ -120,12 +124,16 @@ static void event(pin_dvrec_t *r, int kind, unsigned a, unsigned rtype, unsigned
 
 /* --- DV frames ---------------------------------------------------------------------------------- */
 
-enum { EMIT_IN = 0, EMIT_END, EMIT_RESTART };
+enum { EMIT_IN = 0, EMIT_END, EMIT_RESTART, EMIT_RESET };
 
-/* The partial frame's counters: an edge (join / cut) or a loss (partial, split when closed early). */
-static void count_partial(pin_dvrec_t *r, unsigned missing, int edge, int join, int cut, int early)
+/* The partial frame's counters: an edge (join / cut; reset: at a bus reset's gap) or a loss (partial,
+ * split when closed early). */
+static void count_partial(pin_dvrec_t *r, unsigned missing, int edge, int join, int cut, int early, int reset)
 {
-    if (edge) {
+    if (edge && reset) {
+        r->st.reset_frames++;
+        r->st.reset_missing_blocks += missing;
+    } else if (edge) {
         r->st.edge_frames++;
         r->st.edge_join += join != 0;
         r->st.edge_cut += cut != 0;
@@ -143,7 +151,7 @@ static void pend_resolve(pin_dvrec_t *r, int end)
     if (!r->pend)
         return;
     r->pend = 0;
-    count_partial(r, r->pend_missing, end, r->pend_join, 1, r->pend_split);
+    count_partial(r, r->pend_missing, end, r->pend_join, 1, r->pend_split, 0);
 }
 
 /* The frame in progress goes out. mode: EMIT_IN (inside the stream: the next frame began, a loss, a
@@ -167,7 +175,9 @@ static void frame_emit(pin_dvrec_t *r, int mode, int early)
     if (missing) {
         int join = r->first_pos > 0, cut = r->last_pos < (int)nb - 1;
         int run = !r->frame_tainted && r->nfilled == (unsigned)(r->last_pos - r->first_pos + 1);
-        int edge = run && (!join || r->st.frames == 0) && (!cut || mode != EMIT_IN);
+        /* a bus reset's gap: the frame it cut (EMIT_RESET, tail missing) and the first one after it (head) */
+        int reset = mode == EMIT_RESET || (join && r->frame_after_reset);
+        int edge = run && (!join || r->st.frames == 0 || r->frame_after_reset) && (!cut || mode != EMIT_IN);
         if (edge && cut && mode == EMIT_RESTART) {
             r->pend = 1;                   /* known at the next record (a loss) or at the end (an edge) */
             r->pend_join = join;
@@ -176,7 +186,7 @@ static void frame_emit(pin_dvrec_t *r, int mode, int early)
         } else {
             if (edge)
                 flags |= PIN_DVREC_FRAME_EDGE;
-            count_partial(r, missing, edge, join, cut, early);
+            count_partial(r, missing, edge, join, cut, early, reset);
         }
     }
     r->st.frames++;
@@ -204,6 +214,8 @@ static void frame_start(pin_dvrec_t *r, int header, int is50)
     r->frame_tainted = 0;
     r->n_undo = 0;
     r->undo_last_pos = -1;
+    r->frame_after_reset = r->reset_join_next;
+    r->reset_join_next = 0;
 }
 
 /* The first valid DIF block of a DV record: its frame position minus its block index in the record
@@ -349,6 +361,12 @@ void pin_dvrec_loss(pin_dvrec_t *r)
     event(r, PIN_DVREC_EV_USB_LOSS, 0, 0, 0);
 }
 
+void pin_dvrec_bus_reset(pin_dvrec_t *r)
+{
+    r->st.bus_resets++;
+    r->reset_gap = 1;
+}
+
 void pin_dvrec_flush(pin_dvrec_t *r)
 {
     pend_resolve(r, 1);
@@ -401,9 +419,17 @@ void pin_dvrec_record(pin_dvrec_t *r, unsigned rtype, const uint8_t *p, unsigned
             event(r, PIN_DVREC_EV_FORMAT, 0, rtype, len);
         } else if (was_known && c.dbc != expect) {
             unsigned lost = (c.dbc - expect) & 0xffu;
-            r->frame_tainted = 1;            /* the frame open at the break */
-            r->st.dbc_breaks++;
-            r->st.blocks_lost += lost;
+            /* the first break after a bus reset is the reset's gap (the stream stopped until the
+             * connection was made again): counted apart, the frame it cut closed as a reset edge */
+            int gap = r->reset_gap;
+            r->reset_gap = 0;
+            if (gap) {
+                r->st.reset_gaps++;
+            } else {
+                r->frame_tainted = 1;        /* the frame open at the break */
+                r->st.dbc_breaks++;
+                r->st.blocks_lost += lost;
+            }
             uint64_t L = 0;
             unsigned fl = 0;
             int res = 0;
@@ -425,19 +451,29 @@ void pin_dvrec_record(pin_dvrec_t *r, unsigned rtype, const uint8_t *p, unsigned
                 if (res) {
                     uint64_t crossed = ((uint64_t)r->next_pos + 6u * L) / nb;
                     if (crossed) {
-                        frame_close(r, EMIT_IN);
+                        frame_close(r, gap ? EMIT_RESET : EMIT_IN);
                         fl = (unsigned)(crossed - 1);
+                        r->reset_join_next = gap;   /* the next frame may miss its head */
                     }
-                    r->st.packets_lost += L;
-                    r->st.frames_lost += fl;
+                    if (gap) {
+                        r->st.reset_packets += L;
+                        r->st.reset_frames_missed += fl;
+                    } else {
+                        r->st.packets_lost += L;
+                        r->st.frames_lost += fl;
+                    }
                 } else {
-                    r->st.breaks_unresolved++;
-                    frame_close(r, EMIT_IN);   /* never merge across a loss of unknown size */
+                    if (!gap)
+                        r->st.breaks_unresolved++;
+                    frame_close(r, gap ? EMIT_RESET : EMIT_IN);   /* never merge across a gap of unknown size */
+                    r->reset_join_next = gap;
                 }
-            } else {
+            } else if (!gap) {
                 r->st.breaks_unresolved++;
             }
+            r->ev_reset = gap;
             event_ex(r, PIN_DVREC_EV_DBC_BREAK, lost, rtype, len, L, fl, res);
+            r->ev_reset = 0;
         }
         r->have_cip = 1;
         r->dbc_known = 1;

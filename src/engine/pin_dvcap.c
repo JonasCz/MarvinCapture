@@ -108,6 +108,13 @@ void pin_dvcap_summary_print(FILE *fp, const pin_dvcap_sum_in_t *in, const pin_d
                 "%llu cut at the stop or the source's end; %llu blocks)\n", (unsigned long long)r->edge_frames,
                 (unsigned long long)r->edge_join, (unsigned long long)r->edge_cut,
                 (unsigned long long)r->edge_missing_blocks);
+    if (r->bus_resets)
+        fprintf(fp, "fw-dv-capture: bus resets (not loss: a reset stops the stream until the connection is made "
+                "again): %llu reset(s), %llu gap(s) after them, %llu packet(s) / ~%llu whole frame(s) not received in "
+                "them, %llu frame(s) cut by a gap (%llu blocks)\n", (unsigned long long)r->bus_resets,
+                (unsigned long long)r->reset_gaps, (unsigned long long)r->reset_packets,
+                (unsigned long long)r->reset_frames_missed, (unsigned long long)r->reset_frames,
+                (unsigned long long)r->reset_missing_blocks);
     if (in->ir_resyncs || in->ir_restarts)
         fprintf(fp, "fw-dv-capture: IR: %llu parser resync(s) in the image (FW3226 FIFO overflows / cut packets), "
                 "%llu host IR restart(s) (%llu silent after the source ended: an edge, not loss)\n",

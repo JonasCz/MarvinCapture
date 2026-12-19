@@ -587,6 +587,74 @@ static void test_edges(int pal)
            pal ? "PAL" : "NTSC");
 }
 
+/* a bus reset: the stream stops (from frame 1 packet 200) until the connection is made again (frame 3
+ * packet 100); the deck kept running, so frame 2 was never sent */
+static int lose_reset(unsigned fr, unsigned k) { return (fr == 1 && k >= 200) || fr == 2 || (fr == 3 && k < 100); }
+
+static void test_bus_reset(void)
+{
+    memset(&S, 0, sizeof(S));
+    pin_dvrec_t *r = mk();
+    src_t s;
+    src_init(&s, r);
+    src_dv_frame(&s, 0, 1, NULL);
+    src_dv_frame(&s, 1, 1, lose_reset);
+    pin_dvrec_bus_reset(r);              /* the receiver sees the reset before the stream resumes */
+    for (unsigned fr = 2; fr < 5; fr++)
+        src_dv_frame(&s, fr, 1, lose_reset);
+    pk_flush(&s.pk);
+    pin_dvrec_flush(r);
+    const pin_dvrec_stats_t *st = pin_dvrec_stats(r);
+    CHECKEQ(st->dbc_breaks + st->blocks_lost + st->packets_lost + st->frames_lost, 0, "bus reset: no loss counted");
+    CHECKEQ(st->partial_frames + st->missing_blocks + st->frame_splits + st->breaks_unresolved, 0,
+            "bus reset: no partial frame counted as loss");
+    CHECK(st->bus_resets == 1 && st->reset_gaps == 1, "bus reset: one reset, one gap");
+    CHECKEQ(st->reset_packets, 100 + 300 + 100, "bus reset: packets not received");
+    CHECKEQ(st->reset_frames_missed, 1, "bus reset: one whole frame not received");
+    CHECKEQ(st->reset_frames, 2, "bus reset: the frame cut by the gap and the one after it");
+    CHECKEQ(st->reset_missing_blocks, 600 + 600, "bus reset: their missing blocks");
+    CHECKEQ(S.nframes, 4, "bus reset: frames 0, 1, 3, 4 delivered");
+    CHECK((S.flags[1] & PIN_DVREC_FRAME_EDGE) && (S.flags[2] & PIN_DVREC_FRAME_EDGE) && !(S.flags[3] & PIN_DVREC_FRAME_PARTIAL),
+          "bus reset: the two partial frames flagged as edges, the next whole");
+    pin_fpkt_free(s.pk.f);
+    pin_dvrec_free(r);
+
+    /* the same gap without a reset signalled: a loss, as before */
+    memset(&S, 0, sizeof(S));
+    r = mk();
+    src_init(&s, r);
+    for (unsigned fr = 0; fr < 5; fr++)
+        src_dv_frame(&s, fr, 1, lose_reset);
+    pk_flush(&s.pk);
+    pin_dvrec_flush(r);
+    st = pin_dvrec_stats(r);
+    CHECK(st->dbc_breaks == 1 && st->frames_lost == 1 && st->partial_frames == 2 && st->reset_gaps == 0,
+          "no reset: the gap is a loss");
+    pin_fpkt_free(s.pk.f);
+    pin_dvrec_free(r);
+
+    /* a reset, then a real loss later: only the first gap is the reset's */
+    memset(&S, 0, sizeof(S));
+    r = mk();
+    src_init(&s, r);
+    src_dv_frame(&s, 0, 1, NULL);
+    src_dv_frame(&s, 1, 1, lose_reset);
+    pin_dvrec_bus_reset(r);
+    for (unsigned fr = 2; fr < 5; fr++)
+        src_dv_frame(&s, fr, 1, lose_reset);
+    src_dv_frame(&s, 5, 1, lose_1394);   /* lose_1394 hits frame 1 only: */
+    src_dv_frame(&s, 1, 1, lose_1394);   /* frame 1 again with 6 packets lost (a real loss) */
+    src_dv_frame(&s, 6, 1, NULL);
+    pk_flush(&s.pk);
+    pin_dvrec_flush(r);
+    st = pin_dvrec_stats(r);
+    CHECK(st->reset_gaps == 1 && st->dbc_breaks == 1 && st->packets_lost == 6 && st->partial_frames == 1,
+          "reset then a loss: the later break is a loss");
+    pin_fpkt_free(s.pk.f);
+    pin_dvrec_free(r);
+    printf("ok bus reset: the gap after a signalled reset counted apart (frames not received, cut / resumed frames)\n");
+}
+
 static void src_hdv(src_t *s, unsigned npk, unsigned *tsn)
 {
     for (unsigned k = 0; k < npk; k++) {
@@ -766,6 +834,7 @@ int main(int argc, char **argv)
     test_reset_emits();
     test_edges(1);
     test_edges(0);
+    test_bus_reset();
     test_format_switch();
     test_misc();
     if (failures) {
