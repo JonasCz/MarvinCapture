@@ -20,7 +20,7 @@
  * Analog: whether a frame the decoder never made (the assembler repeated the one before for it)
  * fell where the source's sync changed (a player stopping or starting, the signal lost or
  * regained) or elsewhere. At a sync change the decoder makes no frame for a moment (its vertical
- * loop waits for the new sync, a field slips, docs/analog.md "Signal changes"). Both are dropped
+ * loop waits for the new sync, a field slips, docs/reference/analog.md "Signal changes"). Both are dropped
  * frames; this only picks the cause the log gives, so a signal change is not blamed on an
  * unstable source or on USB.
  *

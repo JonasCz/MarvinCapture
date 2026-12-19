@@ -438,7 +438,7 @@ table row per mode, transfer size and the host stall the queue must cover. The i
 - **Limits:** phones at most 8 MB for both endpoints (Android usbfs: `usbfs_memory_mb`, default 16 MB for
   all usbfs users of the system); elsewhere 64 MB; at most 8192 transfers per endpoint (guess: libusb's
   darwin backend sends a Mach message per submit, WinUSB an overlapped request; nothing above 256 was
-  run). Linux usbfs turns reads over 16 KiB into scatter-gather (docs/analog.md); all sizes here are at
+  run). Linux usbfs turns reads over 16 KiB into scatter-gather (docs/reference/analog.md); all sizes here are at
   most 16 KiB. `q.capped` says when a limit cut the depth.
 - **Overrides:** settings `[USB] <mode>_transfer_bytes`, `<mode>_queued_ms` (e.g. `dv_transfer_bytes=4096`),
   read by `session_usbq` in pin_session.c (logged: `session: USB queue for dv: ...`). MarvinFpgaTool keeps
@@ -447,7 +447,7 @@ table row per mode, transfer size and the host stall the queue must cover. The i
   dvout take theirs from `session_usbq` when they are wired (§5).
 - **Summary:** `dvlink: USB reads N x B per endpoint (~T ms of DV over both); longest with none queued:
   EP 0x82 a ms, EP 0x86 b ms; transfers ..., bytes ...` at every link stop (the INFO log).
-- History respected: docs/analog.md "USB transfer size matters" (vendor firmware, Intel xHCI: 64 KiB+
+- History respected: docs/reference/analog.md "USB transfer size matters" (vendor firmware, Intel xHCI: 64 KiB+
   lost data, 8 / 4 KiB none, depth was not the issue; the root cause there was CPU idle states);
   phase2-dv-capture.md (fw-dv-capture 256 x 512 B).
 

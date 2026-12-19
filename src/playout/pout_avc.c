@@ -116,7 +116,7 @@ static unsigned timecode_answer(pout_deck_t *d, double now, uint8_t *resp, unsig
 
 /* FMT/FDF of the plug signal format (OUTPUT/INPUT PLUG SIGNAL FORMAT operands 1..4 of the
  * frame: EOH|FMT, FDF0..2). DV: FMT 0x00, FDF0 bit 7 = 50 Hz (IEC 61883-2); the two FDF bytes
- * after it are unspecified for DV: 0xff is a guess. HDV: the CIP quadlet of docs/hdv.md,
+ * after it are unspecified for DV: 0xff is a guess. HDV: the CIP quadlet of docs/reference/hdv.md,
  * a0 00 00 00 (FMT 0x20). */
 static void plug_format(const pout_avc_t *t, uint8_t f[4])
 {
@@ -209,7 +209,7 @@ static unsigned vcr_cmd(pout_deck_t *d, double now, unsigned ctype, uint8_t op, 
     case OP_TRANSPORT: {
         if (inq) return POUT_AVC_IMPLEMENTED;
         if (ctype != CT_STATUS || !grow(resp, rl, 4, cap)) return POUT_AVC_NOT_IMPLEMENTED;
-        /* the response replaces opcode and operand with the transport state (docs/deck-control.md) */
+        /* the response replaces opcode and operand with the transport state (docs/reference/deck-control.md) */
         unsigned rs = pout_deck_rsearch_op(d, now);
         switch (rs ? POUT_DECK_SEARCH : pout_deck_state(d, now)) {
         case POUT_DECK_SEARCH: resp[2] = OP_PLAY; resp[3] = (uint8_t)rs; break;

@@ -28,7 +28,7 @@
 #include <time.h>
 #endif
 
-/* Same table pindeck.c has always used. */
+/* The AV/C tape subunit commands (opcodes and operands: docs/reference/deck-control.md). */
 unsigned pin_deck_build_cmd(pin_deck_cmd_t cmd, uint8_t *out)
 {
     static const struct { uint8_t len, b[4]; } table[] = {
@@ -200,8 +200,8 @@ pin_deck_state_t pin_deck_state_from_avc(uint8_t op, uint8_t mode)
 }
 
 /* NOT_IMPLEMENTED (0x08) on a transport opcode means "busy, mechanism
- * changing mode" per pindeck.c's transport-command comment; retried 5x at
- * 0.7 s there and here. */
+ * changing mode" (seen on cameras whose tape mechanism is still moving);
+ * retried 5x at 0.7 s. */
 static int is_transport_cmd(const uint8_t *cmd, unsigned len)
 {
     return len >= 3 && cmd[1] == 0x20 && (cmd[2] == 0xc3 || cmd[2] == 0xc4 || cmd[2] == 0xd0);
@@ -230,8 +230,8 @@ pin_status_t pin_deck_cmd_sync(pinnacle_1394_t *link, uint16_t node, pin_deck_cm
             break;
         /* busy: sleep handled by caller loop cadence in the sync CLI path;
          * here we just retry immediately, p1394_avc's own INTERIM handling
-         * already waits out the slow case. A short sleep mirrors pindeck.c
-         * (700 ms) so we don't hammer a camera that is mid-transition. */
+         * already waits out the slow case. A short sleep (700 ms) so we
+         * don't hammer a camera that is mid-transition. */
 #if defined(_WIN32)
         Sleep(700);
 #else
@@ -267,7 +267,7 @@ int pin_deck_parse_timecode(const uint8_t *resp, int rl, pin_deck_timecode_t *ou
     if (rl < 8 || resp[1] != 0x20 || resp[2] != 0x51 || (resp[0] != 0x0c && resp[0] != 0x0b))
         return -1;
     /* frame/second/minute/hour, each one BCD byte, LSB-first in the reply
-     * (see pindeck.c's "%02x:%02x:%02x:%02x", resp[7],resp[6],resp[5],resp[4]) */
+     * (printed as resp[7]:resp[6]:resp[5]:resp[4]) */
     uint8_t f = resp[4], s = resp[5], m = resp[6], h = resp[7];
     /* 0xff / non-BCD = "no time code" (blank tape, or not readable while winding). The frame
      * byte is laid out as in SMPTE 12M and the DV TC pack (IEC 61834): bits 5-4 tens, bit 6

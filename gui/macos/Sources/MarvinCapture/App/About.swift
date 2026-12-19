@@ -21,7 +21,7 @@ import AppKit
 enum About {
     static func show() {
         let text = "\(Pin.versionString) (API \(Pin.apiVersion))\n\n"
-            + "Open driver for the Pinnacle Studio 500-USB.\n"
+            + Pin.appAbout + "\n"
             + "Licensed under the GNU Affero General Public License v3.0."
         let para = NSMutableParagraphStyle()
         para.alignment = .center

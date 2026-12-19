@@ -15,7 +15,7 @@
  * along with this program. If not, see <https://www.gnu.org/licenses/>.
  */
 
-/* The pure parts of MarvinFpgaTool fw-dv-capture (docs/fpga-tool.md, docs/handoff/phase2-dv-capture.md
+/* The pure parts of MarvinFpgaTool fw-dv-capture (docs/reference/fpga-tool.md, docs/handoff/phase2-dv-capture.md
  * section 12): the receive channel from the source's oPCR, the capture summary (framing overhead,
  * 1394-side vs USB-side loss, throughput), and the decoder of the dv image's raw IR mode (register
  * 98 b2: the FW3226's buffer-fill + isochHeader writes, header / payload / trailer quadlets as they

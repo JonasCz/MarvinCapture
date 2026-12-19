@@ -1,7 +1,7 @@
 # Own bitstreams for every mode: plan
 
 Date: 2026-12-17. Status: plan only, nothing built beyond `fpga/rawcap`. Facts about the board:
-[fpga-own-design.md](fpga-own-design.md). Facts about the vendor design: [../protocol.md](../protocol.md),
+[fpga-own-design.md](fpga-own-design.md). Facts about the vendor design: [../protocol.md](../reference/protocol.md),
 [playout-feasibility.md](playout-feasibility.md), [analog-playout-re.md](analog-playout-re.md). Architecture
 review by a Fable advisor is folded in. Guesses are marked **(guess)**.
 
@@ -169,7 +169,7 @@ registers 0x00-0x1f). Steps:
 Built: `fpga/common` (packetizer, CRC-32, record FIFO, I2C slave + common registers, test source,
 OUT parser, FX2 model), `fpga/sim` (all benches pass), `fpga/pinmon` (2,857 / 2,910 LEs, 13 / 13 M4K,
 IFCLK slack 7.7 ns), the two-gate lint, `src/engine/pin_fpkt` (tests in `test_pin_fpkt`),
-`src/core/pinnacle_fpkt`, `MarvinFpgaTool` ([../fpga-tool.md](../fpga-tool.md)). Reviewed by Fable before
+`src/core/pinnacle_fpkt`, `MarvinFpgaTool` ([../fpga-tool.md](../reference/fpga-tool.md)). Reviewed by Fable before
 hardware; its findings are fixed (no strobe polarity bits, FIFOADR hold, power-up reset, I2C timeout,
 **PA3 interlock**: streams run only while FX2 PA3 is low, i.e. in alt 3).
 

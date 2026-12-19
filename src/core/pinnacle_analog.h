@@ -82,16 +82,8 @@ typedef struct {
     pinnacle_std_t standard;
     int fixed_field_rate;   /* reg 0x08 AUFD off, FSEL from the standard: a chosen standard (not
                              * Auto) free-runs at its own field rate without a signal */
-    int half_width;         /* USB bandwidth saving: the FPGA scales to 360 wide (half the USB data
-                             * rate); the lines are widened to 720 again as they arrive, so frames
-                             * keep their size. Read at pinnacle_analog_start() */
     pinnacle_picture_t picture;
 } pinnacle_analog_config_t;
-
-/* Widens one received half-width line: macropixels YUYV macropixels (Y0 U Y1 V) at src become
- * twice as many at dst (Y0 U Y0 V Y1 U Y1 V), every pixel doubled. dst holds 8 * macropixels
- * bytes and must not overlap src. */
-void pinnacle_analog_expand_line(uint8_t *dst, const uint8_t *src, size_t macropixels);
 
 void pinnacle_analog_config_defaults(pinnacle_analog_config_t *cfg);
 

@@ -17,15 +17,14 @@
  */
 
 /*
- * Portable producer/consumer queue for the sinks layer, generalising the
- * SINK_BYTES ring buffer that used to live in src/cli/pincli.c (there:
- * sink_t). The producer is always the USB thread (or, for analog, the
+ * Portable producer/consumer queue for the sinks layer. The producer is
+ * always the USB thread (or, for analog, the
  * capture-assembly thread) and must never block on disk I/O -- a filesystem
  * stall must never make the FPGA's receive FIFO overrun. So pin_writer_push()
  * either copies the caller's bytes in and returns immediately, or -- if the
  * queue is already full -- drops them and counts an overflow. It never waits.
  *
- * Unlike pincli's raw byte ring, this queue is unit-aware: a push carries a
+ * The queue is unit-aware: a push carries a
  * `kind` and monotonic `index` alongside the bytes, so the consumer thread
  * (which drives a pin_sink_t) always sees whole frames/pictures/audio
  * blocks, never a partial one split across the ring's wraparound. Each

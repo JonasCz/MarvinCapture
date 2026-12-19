@@ -102,11 +102,11 @@ struct pin_sink {
      * container). Returns PIN_OK, or an error that pin_strerror() explains. */
     pin_status_t (*open)(pin_sink_t *s, const char *path, const pin_sink_params_t *params);
 
-    /* DV: one whole reassembled frame (dv_reassembler's `write` callback).
+    /* DV: one whole reassembled frame (pin_dvunits' `write` callback).
      * HDV: one whole picture's TS packets. Sinks that don't accept a kind
-     * (e.g. sink_avi is analog-only) return PIN_ERR_ARG. See dv_reassembler.h:
-     * a unit may exceptionally be longer than 10/12 DIF sequences after a
-     * bogus resync; every sink here rejects anything that is not exactly
+     * (e.g. sink_avi is analog-only) return PIN_ERR_ARG. A DV unit that is
+     * not a whole frame (a replay of a damaged file, a future source) must
+     * not reach a muxer: every sink here rejects anything that is not exactly
      * DV_SEQ_COUNT_NTSC (10) or DV_SEQ_COUNT_PAL (12) whole sequences and
      * counts it as damaged instead of feeding a malformed frame to a muxer
      * or codec that assumes a fixed frame size. */

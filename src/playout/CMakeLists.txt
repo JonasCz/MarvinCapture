@@ -15,7 +15,7 @@
 # along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 # The hardware-free playout modules: the AV/C target and virtual deck, the IEC 61883 packetizer,
-# the CSR/config ROM, the tape, the script and the format switch policy (docs/playout.md), the
+# the CSR/config ROM, the tape, the script and the format switch policy (docs/reference/playout.md), the
 # tunnel link's target side (pout_tun_link) and the two-thread runner (pout_runner: the session on a
 # producer thread, the link served on the other). MarvinFpgaTool fw-dv-out (phase 3, dvout image)
 # builds on these modules.

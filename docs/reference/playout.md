@@ -11,7 +11,7 @@
 `MarvinPlayoutDV` plays `.dv` (DV) or `.m2t`/`.ts` (HDV) files out of the FireWire port of the
 Pinnacle device, as a virtual tape deck. (For analog
 playout of uncompressed video see [playout-analog.md](playout-analog.md).) It is a separate command-line program installed next to
-`MarvinCaptureCLI` and uses the same left-to-right syntax and wait conditions (see [cli.md](cli.md)).
+`MarvinCaptureCLI` and uses the same left-to-right syntax and wait conditions (see [cli.md](../cli.md)).
 
 **Status: DV and HDV playout work on hardware** (2026-11-20, 510-USB to 500-USB: DV PAL and NTSC
 bit-exact, HDV 1080i50 picture-exact, script mode and virtual deck, through bus resets). A camcorder
@@ -19,7 +19,7 @@ or a PC as the other end, and mixed tapes, are untested. See
 [Hardware test results](#hardware-test-results-2026-11-19) and its second session. The packetizer, the virtual tape and deck, the AV/C
 target, the script and the whole playout loop are unit-tested without a device, and `--dry-run`
 works. The code that talks to the Marvin (transmit on EP 0x06, the 1394 plug registers, the IRM) is
-written from the decompiled vendor driver ([handoff/playout-feasibility.md](handoff/playout-feasibility.md))
+written from the decompiled vendor driver ([handoff/playout-feasibility.md](../handoff/playout-feasibility.md))
 and has never been tried. Every assumption is marked `GUESS:` in the source; the test plan is at the
 end of this page.
 
@@ -52,7 +52,7 @@ run left to right as in `MarvinCaptureCLI`:
 | `--goto HH:MM:SS:FF` | timecode search: wind there, settle, pause. Fails (exit 3) if it is not on the tape |
 | `--wait [COND,...]`, `--wait-any`, `--wait-all` | `idle[=DUR]`, `timecode=HH:MM:SS:FF`, `wallclock=DUR` (DUR: `HH:MM:SS`, `HH:MM:SS:FF`, `80s`, `1m30s`, `2h`, `1h2m3s` or a bare number of seconds; the capture conditions `signal`, `nosignal`, `captured` do not apply) |
 | `--wind-speed X`, `--start-delay SEC`, `--search-settle SEC` | the timing model below |
-| `--reverse-search OP:X` | answer AV/C reverse search (PLAY FAST REVERSE `49` .. `OP`, hex; faster operands NOT_IMPLEMENTED) at X times real time, with DV search pictures; default none (all NOT_IMPLEMENTED, as before). To try the capture's retry winding back by search ([retry.md](retry.md)) |
+| `--reverse-search OP:X` | answer AV/C reverse search (PLAY FAST REVERSE `49` .. `OP`, hex; faster operands NOT_IMPLEMENTED) at X times real time, with DV search pictures; default none (all NOT_IMPLEMENTED, as before). To try the capture's retry winding back by search ([retry.md](../retry.md)) |
 | `--channel N`, `--speed s100|s200|s400` | isochronous channel (default 63, the broadcast channel) and bus speed (default s100) |
 | `-d ID`, `--device ID` | device: an id (`usb:2-1`) or a serial as on the box label (its last 8 digits, e.g. `61702907`; the 16-hex GUID works too), as in MarvinCaptureCLI and as `--list-devices` shows them. Default: the first free device (not in use by another process); the device used is printed. Refused with a message if the device is in use by another process or has no driver |
 | `--list-devices` | list the Marvin devices and exit (no tape file needed): MarvinCaptureCLI's table plus a `DV out` column (`yes` for every model the core drives: all of them have the OHCI design the playout needs) |
@@ -141,7 +141,7 @@ first file's frame rate, so winding past a format change is only approximately 3
 
 **What a real camera sends over FireWire when its tape switches format has not been observed yet.**
 MarvinPlayoutDV implements a best guess, kept in one small table (`src/playout/pout_switch.c`) so it is
-easy to change once a camera has been seen ([testing-required.md](testing-required.md#3-tapes-that-mix-dv-and-hdv-or-pal-and-ntsc)).
+easy to change once a camera has been seen ([testing-required.md](../testing-required.md#3-tapes-that-mix-dv-and-hdv-or-pal-and-ntsc)).
 When the next frame to send is in another format than the stream:
 
 1. **gap**: the stream stops, no isochronous packets at all, for `gap_s`. The deck keeps playing, so the
@@ -213,7 +213,7 @@ playout: the format changes, continuing in out-0002.m2t
 
 ## Hardware test plan
 
-Follow [handoff/playout-feasibility.md](handoff/playout-feasibility.md#hardware-test-plan-later); in
+Follow [handoff/playout-feasibility.md](../handoff/playout-feasibility.md#hardware-test-plan-later); in
 detail, with `--debug` and the exit code, each step only if the previous worked:
 
 1. `MarvinPlayoutDV --dry-run out.dv tape.dv` and compare with the tape (no device needed; automatic in ctest).
@@ -230,14 +230,14 @@ detail, with `--debug` and the exit code, each step only if the previous worked:
 6. **HDV**: the same with a `.m2t` and the Canon HDV camcorder as receiver; then the RAM-overlap TODO above.
 7. **Mixed tape**: `dv-pal.dv hdv.m2t dv-ntsc.dv` to a capture program: it should follow the switches (a new file
    per kind); try `--switch kind=reset:1` and other values, and compare with what a real camera does
-   ([testing-required.md](testing-required.md#31-dv-and-hdv-on-one-tape)).
+   ([testing-required.md](../testing-required.md#31-dv-and-hdv-on-one-tape)).
 8. Recording to tape: AV/C RECORD to the camcorder while playing ("export to tape").
 
 ## Hardware test results (2026-11-19)
 
 A 510-USB running MarvinPlayoutDV and a 500-USB running MarvinCaptureCLI, joined by one FireWire cable,
 on Windows 10 x64, HEAD 8523d32 (with the GUID-read fix described in
-[testing-required.md](testing-required.md#bench-session-2026-11-19-windows-500-usb--510-usb-head-8523d32)).
+[testing-required.md](../testing-required.md#bench-session-2026-11-19-windows-500-usb--510-usb-head-8523d32)).
 Tape: a 20 s PAL DV file made by ffmpeg (`testsrc2`, timecode 00:10:00:00).
 
 | step | result |

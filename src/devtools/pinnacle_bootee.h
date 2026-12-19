@@ -28,7 +28,7 @@
  * n is limited to 16 (the 20-byte reply carries 16; a larger n would read past what is returned
  * and, above 60, past EP1INBUF); the cfg guard (pinnacle_cfg_guard.h) refuses anything else.
  *
- * Not used by the app: MarvinFpgaTool ee-dump only (docs/fpga-tool.md). The dumps feed
+ * Not used by the app: MarvinFpgaTool ee-dump only (docs/reference/fpga-tool.md). The dumps feed
  * docs/datasheets/fx2-eeprom (ee500.bin / ee700.bin: fx2fw build, fx2-verify, fx2-restore-vendor,
  * the ctests). The MovieBox Deluxe's 128-byte ID EEPROM is read through our own firmware instead
  * (pinnacle_deluxe_ee_*, below; deluxe-<serial>.bin). */

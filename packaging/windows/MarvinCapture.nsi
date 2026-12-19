@@ -231,7 +231,7 @@ Section "USB driver (WinUSB) for all supported devices" SecDriver
   ${If} $DriverFailures > 0
     DetailPrint "WARNING: the driver could not be installed for $DriverFailures of 5 devices."
     ${IfNot} ${Silent}
-      MessageBox MB_OK|MB_ICONEXCLAMATION "The WinUSB driver could not be installed for $DriverFailures of the 5 supported devices.$\r$\n$\r$\n${APP_NAME} itself is installed. If a device does not work, install the driver for it by hand with Zadig (WinUSB, see docs\windows-driver.md in the project), or run this setup again. If Pinnacle's own driver (MarvinAVS64) is installed it may still be bound to the device.$\r$\n$\r$\nLog file: $DriverLog"
+      MessageBox MB_OK|MB_ICONEXCLAMATION "The WinUSB driver could not be installed for $DriverFailures of the 5 supported devices.$\r$\n$\r$\n${APP_NAME} itself is installed. If a device does not work, plug it in and run this setup again. If Pinnacle's own driver (MarvinAVS64) is installed it may still be bound to the device.$\r$\n$\r$\nLog file: $DriverLog"
     ${EndIf}
   ${Else}
     DetailPrint "WinUSB driver installed for all 5 devices (for devices not plugged in now, Windows uses it when you plug them in)."

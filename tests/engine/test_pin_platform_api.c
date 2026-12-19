@@ -624,6 +624,16 @@ static void test_keep_busy(void)
 #endif
 }
 
+/* The About text every GUI shows: one paragraph naming the whole family, not one model. */
+static void test_about(void)
+{
+    const char *a = pin_app_about();
+    CHECK(a && strlen(a) > 40, "about: text");
+    CHECK(strchr(a, '\n') == NULL, "about: one paragraph");
+    CHECK(strstr(a, "500-USB") && strstr(a, "510-USB") && strstr(a, "700-USB") && strstr(a, "710-USB")
+          && strstr(a, "Deluxe"), "about: every model");
+}
+
 /* The front-end driven update check: weekly rule, what is remembered (needs its own config dir). */
 static void test_update_state(void)
 {
@@ -725,6 +735,7 @@ static void test_update_state(void)
 
 int main(void)
 {
+    test_about();
     test_update_state();
     test_usb_model();
     test_open_fd();

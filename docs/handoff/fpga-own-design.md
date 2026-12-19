@@ -37,7 +37,7 @@ ohci or render image) configures the pad [B].
 | 16 (CLK0) | IFCLK | FX2 pin 13 (~50 ohm series) | 30 MHz, FX2-driven (IFCONFIG 0xA3) | M, B | global clock in all three images |
 | 92 (CLK3) | PCI clock = IFCLK | FX2 pin 13 (~50 ohm) and FW3226 PCLK (pin 11) | 30 MHz | M | global clock in ohci |
 | 17 (CLK1) | LLC | SAA7113 pin 17 via R53 | 27 MHz (line-locked) | M | invisible in bitstreams (CLK1 is the mux default), consistent |
-| 93 (CLK2) | BIT_CLK | EMP202 pin 6 | 12.288 MHz, codec is master; no crystal of its own: its clock is derived from LLC (rawcap time stamps: exactly 281.25 LLC/2 pairs per frame, docs/rawcap.md "Audio clock") | M, B | global clock in capture and render |
+| 93 (CLK2) | BIT_CLK | EMP202 pin 6 | 12.288 MHz, codec is master; no crystal of its own: its clock is derived from LLC (rawcap time stamps: exactly 281.25 LLC/2 pairs per frame, docs/reference/rawcap.md "Audio clock") | M, B | global clock in capture and render |
 
 There is no FPGA oscillator. A design can run off IFCLK (always present when the FX2 runs) or use the PLL
 (PLL1, inputs CLK0/CLK1) to make other frequencies. **The PCI bus runs on IFCLK too** (30 MHz, its own
@@ -213,14 +213,14 @@ Measured [M] (FW3226 pin -> FPGA pin):
 4. **Audio.** AC'97 controller (SYNC/SDATA_OUT frames on BIT_CLK, slots 3/4 PCM from SDATA_IN), stream to EP
    0x86.
 5. **Drop-in capture.** Same register block at 0xf0 and the same stream format as the vendor design
-   (`docs/analog.md`) so `pinnacle_analog_open()` works unchanged. Then add what the vendor design lacks
+   (`docs/reference/analog.md`) so `pinnacle_analog_open()` works unchanged. Then add what the vendor design lacks
    (for example other formats, VBI lines, or a different audio rate).
 
 ## 4a. Status (2026-12-15): rawcap built and working
 
 `fpga/rawcap` is designs 1 and 3 combined, plus audio (design 4): raw SAA7113 ADC samples (VIPB = 1)
 and AC'97 line-in, in 512-byte packets with a sequence number, on EP 0x82 in alt 3. It also has an I2C
-slave at 0xf0 for configuration. Host tool: `MarvinRawCapture` ([docs/rawcap.md](../rawcap.md)).
+slave at 0xf0 for configuration. Host tool: `MarvinRawCapture` ([docs/reference/rawcap.md](../reference/rawcap.md)).
 Confirmed on the 700-USB:
 
 - **FD order** (144 = FD7, 1..7 = FD6..FD0): right. 56 M test-pattern bytes arrived in order.
