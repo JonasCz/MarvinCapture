@@ -26,7 +26,7 @@ if [ -n "${DRIVE:-}" ]; then
     img=$DRIVE
 fi
 drv=$img                                   # the image's entry in the drive table
-case $drv in dv_pci16) SEED="${SEED:-5}" ;; esac   # lint-clean seed of the A/B variant (dv.qsf: dv's own)
+case $drv in dv_pci16) SEED="${SEED:-3}" ;; esac   # lint-clean seed of the A/B variant (rev 5: 3; 5 does not route) (dv.qsf: dv's own)
 [ -n "${IMG:-}" ] && img=$IMG              # another output name (e.g. IMG=dv_p2: a phase-2 trial next to dv.rbf)
 img="$img${TAG:-}"                         # TAG=_x: a separate image name (parallel builds, seed searches)
 mkdir -p "$here/out"
