@@ -253,7 +253,9 @@ static void usage(void)
 "  fw-ifclk 30|48 [--invert]            (48 only while PRST# is held; PRST# never released at 48)\n"
 "  fw-fifo-reset\n"
 "  fw-i2c-wr ADDR BYTE..  /  fw-i2c-rd ADDR N [WBYTE..]   ADDR 4a, 54 or f0 (8-bit), hex; the first\n"
-"                 byte written is the sub-address / register. aplay interlocks as i2c-wr / wr\n"
+"                 byte written is the sub-address / register. aplay interlocks as i2c-wr / wr. f0: refused\n"
+"                 unless an image of ours runs (CONF_DONE, register 00 = 4d), of the design\n"
+"                 --expect-design NAME (or the script's expect-design) names; --any-design: no check\n"
 "  fw-i2c-speed 100|400\n"
 "  fw-stream [stream options] --alt 3 --pa3-low: as stream, registers through our firmware\n"
 "  fw-aplay-out [--fill pad|lines] [--secs N] [--ctrl HEX] [--ep2-only] [--transfers N] --alt 2 --pa3-low\n"
@@ -294,8 +296,9 @@ static void usage(void)
 "  fw-dv-capture [IMAGE.rbf] [--out PATH] [--secs N] [--play] [--node NODE] [--channel N] [--pause-ms N]\n"
 "                [--transfers N] [--raw FILE] [--dump N] [--bus-reset-at SECS]\n"
 "                 DV / HDV capture with the dv image (phase 2, IR) in one process: loads IMAGE (or uses the\n"
-"                 running dv), link up as fw-1394 up, the source (the first other node with an oMPR, or\n"
-"                 --node) connected on its oPCR[0], IR on the oPCR's channel (else 63; --channel overrides),\n"
+"                 running dv; another image running: the shipped dv is loaded, said so), link up as\n"
+"                 fw-1394 up, the source (the first other node with an oMPR, or --node) connected on its\n"
+"                 oPCR[0], IR on the oPCR's channel (else 63; --channel overrides),\n"
 "                 --play: AV/C PLAY after the start, STOP at the end. Stream 1 -> pin_dvrec -> PATH.dv\n"
 "                 (whole DIF frames, as the app's raw DV sink) / PATH.m2t (188-byte TS packets); a status\n"
 "                 line a second, then the summary: frames, DBC breaks (1394 side) vs USB loss, empty packets\n"
@@ -332,7 +335,9 @@ static void usage(void)
 "  fw-script FILE fw-* commands, one per line, in one process (no PA3 / image reset in between): fw-1394\n"
 "                 lines share one link; `sleep MS` serves the bus while it is up; a line ending in ' !' goes\n"
 "                 on after a failure. Not in a script: fw-load / -desc-check / -probe / -stream / -aplay-out /\n"
-"                 -acap-capture / -dv-capture\n"
+"                 -acap-capture / -dv-capture. `expect-design NAME` (dv, acap, aplay, araw, dvout, ...): the\n"
+"                 running image is checked at once (refused: what runs, what is needed, how to load it) and\n"
+"                 again before the next f0 line after fw-fpga-load / fw-power / fw-fpga-abort\n"
 
 "  fw-power up|down|status|cycle [--off-ms N]   FPGA / analog power (PA1, active low; 500/510/700/710,\n"
 "                 proto 1.3; the Deluxe has none). up = the vendor `0c 01` (resets / nCONFIG held, 250 ms\n"
@@ -345,6 +350,9 @@ static void usage(void)
 "  its alt 2 / 3). For the fw-* commands that need our firmware:\n"
 "      --alt N         SET_INTERFACE N right after the open, before the command\n"
 "      --pa3-low       then LINE fpga-blk low (PA3 low), before the command\n"
+"      --any-design    no running-image check before image register access (fw-i2c-* f0, fw-aplay-out,\n"
+"                      fw-dv-capture, fw-stream): generic register access on any image\n"
+"      --expect-design NAME  fw-i2c-rd / -wr f0, fw-stream: refuse unless that design runs\n"
 "  parse RAWFILE [--dump N] [--out FILE] [--vcd FILE]\n"
 "                 offline: run a --raw file through the parser and print the counters (and the\n"
 "                 pin monitor's table; --vcd writes a whole trace found in it)\n"
@@ -437,6 +445,8 @@ typedef struct {
     const char *ihx;
     int no_guid, reload, use_ep2, invert, alt_given, have_clocks, have_pulse, desc_only;
     int pa3_low;                  /* fw-*: LINE fpga-blk low after the open (and after --alt) */
+    int any_design;               /* --any-design: no running-image check before image register access */
+    unsigned expect_design;       /* --expect-design NAME: fw-i2c-rd / -wr f0 need that design (0: any of ours) */
     unsigned clocks, pulse;
     unsigned off_ms;              /* fw-power cycle --off-ms (0 = the core's default) */
     /* fw-acap-capture */
@@ -498,6 +508,15 @@ static int parse_opts(int argc, char **argv, int i, opts_t *o, const char **pos,
         else if (!strcmp(a, "--no-guid")) o->no_guid = 1;
         else if (!strcmp(a, "--reload")) o->reload = 1;
         else if (!strcmp(a, "--pa3-low")) o->pa3_low = 1;
+        else if (!strcmp(a, "--any-design")) o->any_design = 1;
+        else if (!strcmp(a, "--expect-design")) {
+            NEEDV();
+            if (!(o->expect_design = pin_image_design_by_name(v))) {
+                fprintf(stderr, "error: --expect-design NAME: dv, acap, aplay, araw, dvout, pinmon, pciprobe, an "
+                        "image name or a hex id\n");
+                return -1;
+            }
+        }
         else if (!strcmp(a, "--ep2")) o->use_ep2 = 1;
         else if (!strcmp(a, "--invert")) o->invert = 1;
         else if (!strcmp(a, "--clocks")) { NEEDV(); o->clocks = (unsigned)atoi(v); o->have_clocks = 1; }
@@ -618,7 +637,10 @@ static int parse_opts(int argc, char **argv, int i, opts_t *o, const char **pos,
         }
         else if (!strcmp(a, "--design")) {
             NEEDV();
-            if (parse_hex(v, 0xf, &o->design)) { fprintf(stderr, "error: --design HEX (1..e)\n"); return -1; }
+            if (parse_hex(v, 0xf, &o->design) && !(o->design = pin_image_design_by_name(v))) {
+                fprintf(stderr, "error: --design HEX (1..e) or a design name (dv, acap, aplay, araw, dvout, ...)\n");
+                return -1;
+            }
         } else if (a[0] == '-' && a[1] == '-') {
             fprintf(stderr, "error: unknown option %s (--help)\n", a);
             return -1;
@@ -697,11 +719,18 @@ static void dev_close(devctx_t *d)
 static int dev_attach(devctx_t *d, unsigned design)
 {
     pinnacle_status_t st = pinnacle_fpkt_attach(&d->f, &d->dev, design);
+    char why[240], run[48];
     if (st != PINNACLE_OK) {
-        fprintf(stderr, "error: no own image running (load one first): %s\n", pinnacle_strerror(st));
+        /* pinnacle_fpkt_attach fills magic / design before it refuses another design */
+        uint8_t id[2] = { d->f.magic, d->f.design };
+        if (d->f.magic && pin_image_running_check(1, 1, id, design, why, sizeof(why)) != PIN_RUNNING_OK)
+            fprintf(stderr, "error: refused: %s (--design): load the right image first (load IMAGE.rbf)\n", why);
+        else
+            fprintf(stderr, "error: no own image running (load one first): %s\n", pinnacle_strerror(st));
         return -1;
     }
-    fprintf(stderr, "Image: design %x, format %u, HDL revision %u\n", d->f.design, d->f.version, d->f.revision);
+    pin_image_design_text(d->f.design, run, sizeof(run));
+    fprintf(stderr, "Image: %s, format %u, HDL revision %u\n", run, d->f.version, d->f.revision);
     return 0;
 }
 
@@ -3553,6 +3582,120 @@ static int fw_fpga_load(devctx_t *d, pinnacle_fx2fw_t *c, opts_t *o)
     return e == PINNACLE_FX2FW_OK ? EXIT_OK : EXIT_DEVICE;
 }
 
+/* ------------------------------------------------------------------ the running image (owner 2026-12-19)
+ *
+ * A diagnostic fw-script read aplay registers from the dvout image left loaded by an earlier DV test, and
+ * nothing said so. Every command that talks to the registers of a specific design checks what runs first
+ * (registers 00-01, one I2C read; CONF_DONE) and refuses with what runs, what it needs and how to load it,
+ * or loads the shipped image itself where it has an obvious one (fw-dv-capture: dv). --any-design skips the
+ * checks (generic register access). Messages: pin_image_running_check / pin_image_design_text. */
+
+static void opts_default(opts_t *o);
+
+/* the last f0 check of this invocation / script; a line that can change the image clears it */
+static struct {
+    unsigned expect;          /* fw-script `expect-design NAME` (0: none) */
+    int checked;              /* the f0 gate passed for checked_want since the last image change */
+    unsigned checked_want;
+} G_img;
+
+/* CONF_DONE and registers 00-01 at I2C 0xf0: PIN_RUNNING_*; why gets the reason, *design (may be NULL) the
+ * running design id (0: none of ours). A read that fails while PA3 is high (every open raises it) is
+ * retried with PA3 low, and PA3 is raised again. */
+static int fw_running(pinnacle_fx2fw_t *c, unsigned want, unsigned *design, char *why, size_t cap)
+{
+    pinnacle_fx2fw_fpga_t st;
+    int conf = pinnacle_fx2fw_fpga_status(c, &st) == PINNACLE_FX2FW_OK ? (st.conf_done ? 1 : 0) : -1;
+    uint8_t id[2] = { 0, 0 };
+    int rd = 0;
+    if (conf != 0) {
+        rd = pinnacle_fx2fw_i2c_read(c, PINNACLE_FPKT_I2C, (const uint8_t[]){ 0 }, 1, id, 2) == PINNACLE_FX2FW_OK;
+        uint8_t p[7];
+        if (!rd && pinnacle_fx2fw_port_read(c, p) == PINNACLE_FX2FW_OK && (p[2] & 0x08) && (p[0] & 0x08) &&
+            pinnacle_fx2fw_line(c, FX2FW_LINE_FPGA_BLK, FX2FW_LEVEL_LOW, NULL) == PINNACLE_FX2FW_OK) {
+            rd = pinnacle_fx2fw_i2c_read(c, PINNACLE_FPKT_I2C, (const uint8_t[]){ 0 }, 1, id, 2) == PINNACLE_FX2FW_OK;
+            pinnacle_fx2fw_line(c, FX2FW_LINE_FPGA_BLK, FX2FW_LEVEL_HIGH, NULL);
+        }
+    }
+    if (design)
+        *design = rd && id[0] == PIN_FPKT_MAGIC ? id[1] : 0;
+    return pin_image_running_check(conf, rd, id, want, why, cap);
+}
+
+/* The refusal: "error: CMD refused: WHY: load it with fw-fpga-load FILE[EXTRA] (--any-design skips this
+ * check)". want 0: any image of ours. Returns the exit code (no answer: EXIT_DEVICE, else EXIT_CHECK). */
+static int fw_refuse(const char *cmd, int r, const char *why, unsigned want, const char *extra)
+{
+    const pin_image_entry_t *e = want ? pin_image_design_default(want) : NULL;
+    printf("error: %s refused: %s: ", cmd, why);
+    if (e)
+        printf("load it with fw-fpga-load %s%s", e->file, extra ? extra : "");
+    else
+        printf("load an image of ours first (fw-fpga-load IMAGE.rbf)%s", extra ? extra : "");
+    printf(" (--any-design skips this check)\n");
+    return r == PIN_RUNNING_NO_ANSWER ? EXIT_DEVICE : EXIT_CHECK;
+}
+
+/* fw-i2c-rd / -wr at f0: an image of ours must run, of the design --expect-design or the script's
+ * expect-design names. Checked once until a line changes the image. 0 to go on, else the exit code. */
+static int fw_f0_gate(pinnacle_fx2fw_t *c, const opts_t *o, const char *cmd)
+{
+    if (o->any_design)
+        return 0;
+    unsigned want = o->expect_design ? o->expect_design : G_img.expect;
+    if (G_img.checked && G_img.checked_want == want)
+        return 0;
+    char why[240], t[48];
+    unsigned run = 0;
+    int r = fw_running(c, want, &run, why, sizeof(why));
+    if (r != PIN_RUNNING_OK)
+        return fw_refuse(cmd, r, why, want, NULL);
+    pin_image_design_text(run, t, sizeof(t));
+    printf("(image at f0: %s%s)\n", t, want ? ", as expected" : "");
+    G_img.checked = 1;
+    G_img.checked_want = want;
+    return 0;
+}
+
+/* The shipped image of a design: its manifest path from the current directory, then firmware/ and the
+ * source tree of a development build (pinnacle_mode_find_file). 0 and the path, or -1. */
+static int fw_shipped_path(const pin_image_entry_t *e, char *out, size_t cap)
+{
+    FILE *f = fopen(e->file, "rb");
+    if (f) {
+        fclose(f);
+        snprintf(out, cap, "%s", e->file);
+        return 0;
+    }
+    const char *dirs[] = { "firmware" };
+#ifdef PIN_SOURCE_DIR
+    const char *src = PIN_SOURCE_DIR;
+#else
+    const char *src = NULL;
+#endif
+    return pinnacle_mode_find_file(e, dirs, 1, src, out, cap);
+}
+
+/* Loads the shipped image of design because another one runs (why): says so, applies the load gates
+ * (manifest identity, .lint, the PCI pad gate for dv / dvout) and fw_fpga_load. The exit code. */
+static int fw_autoload(devctx_t *d, pinnacle_fx2fw_t *c, unsigned design, const char *cmd, int r, const char *why)
+{
+    const pin_image_entry_t *e = pin_image_design_default(design);
+    static char path[1024];
+    if (!e || fw_shipped_path(e, path, sizeof(path)) != 0)
+        return fw_refuse(cmd, r, why, design, ", or pass IMAGE.rbf (the shipped image was not found here)");
+    printf("%s: %s: loading the shipped %s image %s\n", cmd, why, e->name, path);
+    opts_t o;
+    opts_default(&o);
+    o.image = path;
+    o.design = design;
+    if (image_identity(&o) != 0 || lint_report(&o, 0) != 0 ||
+        ((design == PIN_FPKT_DESIGN_DV || design == FW_DV_OUT_DESIGN) && dv_lint_ok(path) != 0))
+        return EXIT_USAGE;
+    G_img.checked = 0;
+    return fw_fpga_load(d, c, &o);
+}
+
 /* LINE names / numbers 0-4. Line 5 (aux, PA1) is gone since firmware 0.3 / protocol 1.2: PA1 is
  * the FPGA / analog power enable (fw-power), the firmware answers it BAD_ARG; refused here before
  * anything is sent. */
@@ -3884,10 +4027,14 @@ static double ao_now(void)
 
 static int fw_aplay_out(devctx_t *d, pinnacle_fx2fw_t *c, aplay_ctx_t *ap, const opts_t *o)
 {
-    uint8_t id[2], r29 = 0;
-    if (ao_rd(c, 0x00, id, 2) || id[0] != 0x4d || id[1] != PIN_FPKT_DESIGN_APLAY) {
-        printf("error: the aplay image does not answer at 0xf0 (registers 00/01; PA3 low? --pa3-low)\n");
-        return EXIT_DEVICE;
+    uint8_t r29 = 0;
+    if (!o->any_design) {
+        /* not auto-loaded: a load resets the player's set-up (SAA7113, encoder, codec, source) */
+        char why[240];
+        int r = fw_running(c, PIN_FPKT_DESIGN_APLAY, NULL, why, sizeof(why));
+        if (r != PIN_RUNNING_OK)
+            return fw_refuse("fw-aplay-out", r, why, PIN_FPKT_DESIGN_APLAY,
+                             ", then set the player up (round13-lib.sh r13_playout_config) and run it with --pa3-low");
     }
     int lines = o->fill && !strcmp(o->fill, "lines");
     uint8_t ctrl = (uint8_t)(o->ctrl & ~PIN_APLAY_CTRL_RUN) | (lines ? PIN_APLAY_CTRL_RUN : 0);
@@ -4301,12 +4448,21 @@ static int fw_acap_capture(devctx_t *d, pinnacle_fx2fw_t *c, opts_t *o)
         return fw_result(c, e);
     }
     /* 3. which image runs */
-    uint8_t id[4], b3d = 0, b3e = 0;
-    if (pinnacle_fx2fw_i2c_read(c, PINNACLE_FPKT_I2C, (const uint8_t[]){ 0 }, 1, id, 4) != PINNACLE_FX2FW_OK ||
-        id[0] != PIN_FPKT_MAGIC || (id[1] != PIN_FPKT_DESIGN_ACAP && id[1] != PIN_FPKT_DESIGN_ARAW)) {
-        printf("error: no acap / araw image answers at 0xf0 (registers 00/01: %02x %02x); give IMAGE.rbf\n", id[0],
-               id[1]);
-        return EXIT_DEVICE;
+    uint8_t id[4] = { 0 }, b3d = 0, b3e = 0;
+    {
+        int rd = pinnacle_fx2fw_i2c_read(c, PINNACLE_FPKT_I2C, (const uint8_t[]){ 0 }, 1, id, 4) == PINNACLE_FX2FW_OK;
+        char why[240], t[48];
+        int r = pin_image_running_check(-1, rd, id, 0, why, sizeof(why));
+        if (r == PIN_RUNNING_OK && id[1] != PIN_FPKT_DESIGN_ACAP && id[1] != PIN_FPKT_DESIGN_ARAW) {
+            pin_image_design_text(id[1], t, sizeof(t));
+            snprintf(why, sizeof(why), "the running image is %s; this needs acap (design 2) or araw (design 4)", t);
+            r = PIN_RUNNING_OTHER_DESIGN;
+        }
+        if (r != PIN_RUNNING_OK) {
+            printf("error: fw-acap-capture refused: %s: pass the image (fw-acap-capture fpga/acap/out/acap.rbf, or "
+                   "fpga/acap/out/araw.rbf for raw samples)\n", why);
+            return r == PIN_RUNNING_NO_ANSWER ? EXIT_DEVICE : EXIT_CHECK;
+        }
     }
     d->f.dev = &d->dev;
     d->f.magic = id[0];
@@ -5073,10 +5229,12 @@ static int f1394_stream_on(void)
         printf("fw-1394: PA3 low failed\n");
         return -1;
     }
-    uint8_t id[4];
-    if (pinnacle_fx2fw_i2c_read(F.c, PINNACLE_FPKT_I2C, (const uint8_t[]){ 0 }, 1, id, 4) != PINNACLE_FX2FW_OK ||
-        id[0] != PIN_FPKT_MAGIC || id[1] != PIN_FPKT_DESIGN_DV) {
-        printf("fw-1394: the dv image does not answer at 0xf0 (fw-fpga-load .../dv.rbf first)\n");
+    uint8_t id[4] = { 0 };
+    int rd = pinnacle_fx2fw_i2c_read(F.c, PINNACLE_FPKT_I2C, (const uint8_t[]){ 0 }, 1, id, 4) == PINNACLE_FX2FW_OK;
+    char why[240];
+    int r = pin_image_running_check(-1, rd, id, PIN_FPKT_DESIGN_DV, why, sizeof(why));
+    if (r != PIN_RUNNING_OK) {
+        fw_refuse("fw-1394", r, why, PIN_FPKT_DESIGN_DV, NULL);
         return -1;
     }
     d->f.dev = &d->dev;
@@ -5741,9 +5899,16 @@ static int fw_dv_capture(devctx_t *d, pinnacle_fx2fw_t *c, opts_t *o)
     memset(&wd, 0, sizeof(wd));
     uint64_t t_start = 0, t_end = 0;
 
-    /* 1. the image (manifest / lint gated in fw_args) */
+    /* 1. the image (manifest / lint gated in fw_args); without IMAGE the running dv, or the shipped dv
+     * loaded when another image runs (owner 2026-12-19) */
     if (o->image && (code = fw_fpga_load(d, c, o)) != EXIT_OK)
         return code;
+    if (!o->image && !o->any_design) {
+        char why[240];
+        int r = fw_running(c, PIN_FPKT_DESIGN_DV, NULL, why, sizeof(why));
+        if (r != PIN_RUNNING_OK && (code = fw_autoload(d, c, PIN_FPKT_DESIGN_DV, "fw-dv-capture", r, why)) != EXIT_OK)
+            return code;
+    }
     dvcap_t *x = calloc(1, sizeof(*x));
     if (!x)
         return EXIT_DEVICE;
@@ -6304,6 +6469,14 @@ static int fw_exec(devctx_t *d, pinnacle_fx2fw_t *c, const char *cmd, opts_t *o,
     unsigned a = x->a, b = x->b;
     pinnacle_fx2fw_err_t e = PINNACLE_FX2FW_OK;
     aplay_ctx_t ap = { d, c, 0, NULL };
+    /* image registers: the running image first (fw_f0_gate) */
+    if ((!strcmp(cmd, "fw-i2c-wr") || !strcmp(cmd, "fw-i2c-rd")) && a == PINNACLE_FPKT_I2C &&
+        (code = fw_f0_gate(c, o, cmd)) != 0)
+        return code;
+    /* lines that can change the image: the next f0 access checks again */
+    if (!strcmp(cmd, "fw-fpga-load") || !strcmp(cmd, "fw-power") || !strcmp(cmd, "fw-fpga-abort") ||
+        !strcmp(cmd, "fw-acap-capture") || !strcmp(cmd, "fw-dv-capture"))
+        G_img.checked = 0;
     if ((!strcmp(cmd, "fw-line") && a == FX2FW_LINE_CODEC_RST && aplay_guard(&ap, 2, 0, NULL, 0) != 0) ||
         (!strcmp(cmd, "fw-i2c-wr") && nb >= 1 && a == PINNACLE_FPKT_I2C &&
          aplay_guard(&ap, 0, bytes[0], bytes + 1, (unsigned)nb - 1) != 0) ||
@@ -6382,11 +6555,12 @@ static int fw_exec(devctx_t *d, pinnacle_fx2fw_t *c, const char *cmd, opts_t *o,
         printf("SET_INTERFACE %u: %s\n", a, rc ? libusb_error_name(rc) : "OK");
         e = rc ? PINNACLE_FX2FW_ERR_IO : PINNACLE_FX2FW_OK;
     } else if (!strcmp(cmd, "fw-stream")) {
-        uint8_t id[4];
-        if (pinnacle_fx2fw_i2c_read(c, PINNACLE_FPKT_I2C, (const uint8_t[]){ 0 }, 1, id, 4) != PINNACLE_FX2FW_OK ||
-            id[0] != PIN_FPKT_MAGIC) {
-            printf("error: no own image answers at 0xf0 (PA3 low? --pa3-low; alt 3? --alt 3)\n");
-            code = EXIT_DEVICE;
+        uint8_t id[4] = { 0 };
+        int rd = pinnacle_fx2fw_i2c_read(c, PINNACLE_FPKT_I2C, (const uint8_t[]){ 0 }, 1, id, 4) == PINNACLE_FX2FW_OK;
+        char why[240];
+        int r = pin_image_running_check(-1, rd, id, o->expect_design, why, sizeof(why));
+        if (r != PIN_RUNNING_OK && !(o->any_design && rd)) {
+            code = fw_refuse("fw-stream", r, why, o->expect_design, " (PA3 low? --pa3-low; alt 3? --alt 3)");
         } else {
             d->f.dev = &d->dev;
             d->f.magic = id[0];
@@ -6418,7 +6592,8 @@ static void opts_default(opts_t *o);
 
 /* fw-script FILE: fw-* commands, one per line, in this one process (# comments; the "fw-" prefix may be
  * left out; a line ending in " !" goes on after a failure). Also: sleep MS (serves the bus while the
- * link is up). Not in a script: fw-load, fw-desc-check, fw-probe, fw-stream, fw-aplay-out, fw-acap-capture,
+ * link is up); expect-design NAME (the design the script's f0 lines are for: checked at once, and again
+ * after a line that can change the image; without it an f0 line needs any image of ours). Not in a script: fw-load, fw-desc-check, fw-probe, fw-stream, fw-aplay-out, fw-acap-capture,
  * fw-dv-capture, fw-script.
  * fw-1394 lines share one link (brought up by the first); any other line except fw-i2c-rd / -wr,
  * fw-info / -ports / -echo / -fpga-status takes the link and the streams down first. */
@@ -6457,7 +6632,30 @@ static int fw_script(devctx_t *d, pinnacle_fx2fw_t *c, const char *file)
         printf("\n");
         fflush(stdout);
         int rc;
-        if (!strcmp(tok[0], "sleep")) {
+        if (!strcmp(tok[0], "expect-design")) {
+            /* the image the script's f0 lines are written for: checked now, and again before the next f0
+             * line after anything that can change the image (fw-fpga-load, fw-power, fw-fpga-abort) */
+            unsigned want = n == 2 ? pin_image_design_by_name(tok[1]) : 0;
+            if (!want) {
+                printf("error: expect-design NAME (dv, acap, aplay, araw, dvout, pinmon, pciprobe, an image name or "
+                       "a hex id)\n");
+                rc = EXIT_USAGE;
+            } else {
+                char why[240], t[48];
+                G_img.expect = want;
+                G_img.checked = 0;
+                int r = fw_running(c, want, NULL, why, sizeof(why));
+                if (r != PIN_RUNNING_OK) {
+                    rc = fw_refuse("the script", r, why, want, NULL);
+                } else {
+                    pin_image_design_text(want, t, sizeof(t));
+                    printf("expect-design: %s runs\n", t);
+                    G_img.checked = 1;
+                    G_img.checked_want = want;
+                    rc = EXIT_OK;
+                }
+            }
+        } else if (!strcmp(tok[0], "sleep")) {
             unsigned ms = n == 2 ? (unsigned)atoi(tok[1]) : 0;
             if (n != 2) {
                 printf("error: sleep MS\n");
@@ -6555,6 +6753,7 @@ static int cmd_fw(const char *cmd, const char *device, opts_t *o, const char **p
         return EXIT_DEVICE;
     }
     memset(&F, 0, sizeof(F));
+    memset(&G_img, 0, sizeof(G_img));
     F.d = &d;
     F.c = &c;
     if ((code = fw_pre(&d, &c, o)) == EXIT_OK) {

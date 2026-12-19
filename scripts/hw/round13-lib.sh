@@ -128,6 +128,11 @@ r13_devices() {
     DEV_ID=(); DEV_MODEL=(); DEV_SERIAL=(); NDEV=0
     local lines
     if [ -x "$CLI" ]; then
+        # Harmless to a unit another step left running (e.g. a 700 playing bars after a fw-script
+        # exited with PA3 low): the listing reads a free unit's serial passively
+        # (pinnacle_identify_guid: no SET_CONFIGURATION to a configured unit, so our firmware does
+        # not raise PA3; only PROBE + INFO on EP1, or the vendor firmware's 80 03 08 read).
+        # Before that fix (2026-12-19) this call stopped the running image.
         lines="$("$CLI" --list-devices 2>/dev/null | sed -n 's/^  \(usb:[^ ]*\) .* 2304:\([0-9a-f]*\) *\([^ ]*\) .*/\1 \2 \3/p')"
     fi
     if [ -z "${lines:-}" ] && [ "$DRY_RUN" = 1 ]; then
@@ -436,6 +441,7 @@ r13_playout_config() {
     sc="$P_DIR/playout-$src.fwscript"
     {
         echo "# r13_playout_config $src ($STD): one process, PA3 low"
+        echo "expect-design aplay"       # refused unless aplay runs (2026-12-19: a dvout left loaded read as aplay)
         echo "line fpga-blk low"         # PA3 low: register 20 b0/b1/b4 may be set (the common interlock)
         echo "i2c-wr f0 04 00"           # streams off
         echo "i2c-wr f0 20 00"           # RUN / PIXOE / AC-link off

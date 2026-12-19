@@ -61,6 +61,11 @@ expect 1 "not the acap bitstream" -- image-check "$dir/mine.rbf" --design 2
 # fw-fpga-load refuses before opening any device
 cp "$dir/mine.rbf" "$dir/aplay_try.rbf"
 expect 1 "not the aplay bitstream this build of MarvinCapture ships" -- fw-fpga-load "$dir/aplay_try.rbf"
+# design names in --design (pin_image_design_by_name); the running-image options are checked before any
+# device is opened (--expect-design NAME must name a design)
+expect 1 "not the aplay bitstream" -- image-check "$dir/mine.rbf" --design aplay
+expect 1 "not the dvout bitstream" -- image-check "$dir/mine.rbf" --design dvout
+expect 1 "--expect-design NAME" -- fw-i2c-rd f0 2 00 --expect-design bogus
 
 # a listed image, when built here
 dv="$src/fpga/dv/out/dv.rbf"

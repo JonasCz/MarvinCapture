@@ -72,7 +72,7 @@ case $step in
     r13_load "$TX" "$TXM" "$DVOUT_IMG" "$D/01-load.txt" || r13_die "dvout load failed (see $D/01-load.txt)"
     for a in "4 00" "4 20" "1 60" "3 40" "1 3b" "3 9d"; do
         # shellcheck disable=SC2086
-        r13_tool "$TX" fw-i2c-rd f0 $a | tee -a "$D/01-regs.txt"
+        r13_tool "$TX" fw-i2c-rd f0 $a --expect-design dvout | tee -a "$D/01-regs.txt"
     done
     ;;
 2)  # PCI + link regression over the drain (no streaming): link up, the capture box (dv image) reads our ROM

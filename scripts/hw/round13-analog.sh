@@ -92,7 +92,7 @@ step_first510() {
     r13_tool "$id" fw-info 2>&1 | tee "$d/first-info.txt"
     r13_tool "$id" fw-power up 2>&1 | tee -a "$d/first-info.txt"
     r13_tool "$id" fw-fpga-load "$ACAP" 2>&1 | tee "$d/first-fpga.txt" || { r13_log "FAIL: acap load"; return 1; }
-    r13_tool "$id" fw-i2c-rd f0 8 00 2>&1 | tee "$d/first-regs.txt"      # 4d 02 ...: magic, design 2
+    r13_tool "$id" fw-i2c-rd f0 8 00 --expect-design acap 2>&1 | tee "$d/first-regs.txt"   # 4d 02 ...: magic, design 2
     r13_tool "$id" fw-i2c-rd 4a 1 00 2>&1 | tee -a "$d/first-regs.txt"   # SAA7113 version register
     local save="$CAPTURE"
     CAPTURE="510@$id:${CAP_INPUT[$k]}"

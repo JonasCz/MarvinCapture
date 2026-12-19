@@ -39,6 +39,97 @@ const char *pin_image_design_name(unsigned design)
     return NULL;
 }
 
+void pin_image_design_text(unsigned design, char *out, size_t cap)
+{
+    if (!out || !cap)
+        return;
+    const char *n = pin_image_design_name(design);
+    if (n)
+        snprintf(out, cap, "%s (design %x)", n, design);
+    else
+        snprintf(out, cap, "design %x", design);
+}
+
+unsigned pin_image_design_by_name(const char *name)
+{
+    if (!name || !*name)
+        return 0;
+    for (unsigned d = 1; d <= 0xf; d++) {
+        const char *n = pin_image_design_name(d);
+        if (n && !strcmp(n, name))
+            return d;
+    }
+    for (unsigned i = 0; i < pin_images_manifest_count; i++)
+        if (pin_images_manifest[i].kind == PIN_IMAGE_FPGA && !strcmp(pin_images_manifest[i].name, name))
+            return pin_images_manifest[i].design;
+    const char *h = name;
+    if (h[0] == '0' && (h[1] == 'x' || h[1] == 'X'))
+        h += 2;
+    if (!h[0] || h[1])
+        return 0;
+    unsigned v;
+    if (*h >= '1' && *h <= '9')
+        v = (unsigned)(*h - '0');
+    else if (*h >= 'a' && *h <= 'f')
+        v = (unsigned)(*h - 'a' + 10);
+    else if (*h >= 'A' && *h <= 'F')
+        v = (unsigned)(*h - 'A' + 10);
+    else
+        return 0;
+    return v;
+}
+
+const pin_image_entry_t *pin_image_design_default(unsigned design)
+{
+    const char *n = pin_image_design_name(design);
+    const pin_image_entry_t *first = NULL;
+    for (unsigned i = 0; i < pin_images_manifest_count; i++) {
+        const pin_image_entry_t *e = &pin_images_manifest[i];
+        if (e->kind != PIN_IMAGE_FPGA || e->design != design)
+            continue;
+        if (n && !strcmp(e->name, n))
+            return e;
+        if (!first)
+            first = e;
+    }
+    return first;
+}
+
+int pin_image_running_check(int conf_done, int read_ok, const uint8_t *id, unsigned want, char *why, size_t cap)
+{
+    char w[48], r[48];
+    if (why && cap)
+        why[0] = 0;
+    if (want)
+        pin_image_design_text(want, w, sizeof(w));
+    else
+        snprintf(w, sizeof(w), "an image of ours");
+    if (conf_done == 0) {
+        if (why)
+            snprintf(why, cap, "no FPGA image is loaded (CONF_DONE low); this needs %s", w);
+        return PIN_RUNNING_UNCONFIGURED;
+    }
+    if (!read_ok || !id) {
+        if (why)
+            snprintf(why, cap, "the FPGA image does not answer at I2C 0xf0 (registers 00-01 unreadable: PA3 high, "
+                     "or no image of ours loaded); this needs %s", w);
+        return PIN_RUNNING_NO_ANSWER;
+    }
+    if (id[0] != 0x4d) {
+        if (why)
+            snprintf(why, cap, "the running FPGA image is not one of ours (register 00 = %02x, not 4d: a vendor "
+                     "bitstream, or none); this needs %s", id[0], w);
+        return PIN_RUNNING_NOT_OURS;
+    }
+    if (want && id[1] != (want & 0xff)) {
+        pin_image_design_text(id[1], r, sizeof(r));
+        if (why)
+            snprintf(why, cap, "the running image is %s; this needs %s", r, w);
+        return PIN_RUNNING_OTHER_DESIGN;
+    }
+    return PIN_RUNNING_OK;
+}
+
 static const char *base_name(const char *path)
 {
     const char *b = path;

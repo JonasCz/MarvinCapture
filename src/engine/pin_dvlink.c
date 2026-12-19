@@ -17,6 +17,7 @@
  */
 
 #include "pin_dvlink.h"
+#include "pin_images.h"
 
 #include "../core/p1394_transport.h"
 #include "../core/p1394_transport_tunnel.h"
@@ -341,9 +342,13 @@ static int streams_on(pin_dvlink_t *lk, char *why, size_t cap)
         say(why, cap, "the FPGA could not be started (PA3)");
         return -1;
     }
-    uint8_t id[4];
-    if (pinnacle_bringup_reg_read(bu, 0x00, id, 4) != 0 || id[0] != PIN_FPKT_MAGIC || id[1] != PIN_FPKT_DESIGN_DV) {
-        say(why, cap, "the DV image does not answer");
+    uint8_t id[4] = { 0 };
+    int id_ok = pinnacle_bringup_reg_read(bu, 0x00, id, 4) == 0;
+    char idwhy[200];
+    if (pin_image_running_check(-1, id_ok, id, PIN_FPKT_DESIGN_DV, idwhy, sizeof(idwhy)) != PIN_RUNNING_OK) {
+        char m[240];
+        snprintf(m, sizeof(m), "the DV capture cannot start: %s", idwhy);
+        say(why, cap, m);
         return -1;
     }
     if (id[3] < 3) {

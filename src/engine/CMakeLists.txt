@@ -200,6 +200,10 @@ if(PIN_BUILD_TESTS)
     pinnacle_engine_test(test_pin_bringup_guid)
     target_include_directories(test_pin_bringup_guid PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../core)
     target_link_libraries(test_pin_bringup_guid PRIVATE pinnacle_core)
+    # the running image's identity: what runs vs what a mode / command needs, the reload decision
+    pinnacle_engine_test(test_pin_image_ident)
+    target_include_directories(test_pin_image_ident PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../core)
+    target_link_libraries(test_pin_image_ident PRIVATE pinnacle_core)
 endif()
 
 # analog engine (docs/handoff/analog-engine.md): capture assembly for acap / araw (frame slots from

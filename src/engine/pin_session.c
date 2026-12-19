@@ -621,20 +621,14 @@ static pinnacle_status_t session_bringup_open(pin_session_t *s)
     return st;
 }
 
-/* The mode's image (pinnacle_bringup_load), unless it runs already. Worker thread. */
+/* The mode's image, unless it runs already: pinnacle_bringup_ensure reads the running image's identity
+ * (registers 00-03) and loads the mode's image when another one runs. Worker thread. */
 static pinnacle_status_t session_load_mode(pin_session_t *s, pinnacle_mode_t mode)
 {
     pinnacle_status_t st = session_bringup_open(s);
     if (st != PINNACLE_OK)
         return st;
-    if (s->bu.mode == mode)
-        return PINNACLE_OK;
-    char dirs[PIN_IMAGE_DIRS][PIN_PATH_MAX];
-    const char *dp[PIN_IMAGE_DIRS];
-    unsigned n = image_dirs(dirs);
-    for (unsigned i = 0; i < n; i++)
-        dp[i] = dirs[i];
-    return pinnacle_bringup_load(&s->bu, mode, dp, n, image_source_dir());
+    return pin_session_load_image(&s->bu, mode);
 }
 
 pinnacle_status_t pin_session_load_image(pinnacle_bringup_t *bu, pinnacle_mode_t mode)
@@ -644,7 +638,7 @@ pinnacle_status_t pin_session_load_image(pinnacle_bringup_t *bu, pinnacle_mode_t
     unsigned n = image_dirs(dirs);
     for (unsigned i = 0; i < n; i++)
         dp[i] = dirs[i];
-    return pinnacle_bringup_load(bu, mode, dp, n, image_source_dir());
+    return pinnacle_bringup_ensure(bu, mode, dp, n, image_source_dir());
 }
 
 /* Error for a failed bring-up (our firmware, the mode's image: pinnacle_bringup.h; its message in
@@ -689,46 +683,20 @@ static int path_is_existing_file(const char *path)
     return 1;
 }
 
-/* Reads a free device's 1394 GUID as the 16 hex char serial pin_device_info_t.serial
- * reports, without a persistent cache (unlike pin_api.c's pin_enumerate(), which is called far
- * more often) -- good enough for the one-shot lookup a pin_open() by serial needs. The GUID is
- * no USB string descriptor: it takes a vendor transfer on the claimed interface, so the unit is
- * held (lock, open, claim) only for that read and let go at once. Returns 0 and fills
- * serial[17] on success, 1 if the unit is busy (its lock or its USB interface held by someone
- * else: worth asking again), -1 if the GUID could not be read. */
+/* A free unit's 16 hex char serial (pin_device_info_t.serial) for the lookup a pin_open() by
+ * serial needs: pin_devsel_probe_serial, the listing's cache and its PASSIVE read (no
+ * SET_CONFIGURATION to a configured unit, no PA3 change: a unit another process left running
+ * keeps running), the unit held (lock as a hand-over, open, claim) only for that read. Returns 0
+ * and fills serial[17] on success, 1 if the unit is busy (its lock or its USB interface held by
+ * someone else: worth asking again), -1 if the GUID could not be read. */
 static int probe_serial_once(const pinnacle_enum_entry_t *e, char *serial)
 {
-    uint32_t ghi = 0, glo = 0;
-    pinnacle_lock_t *lk = NULL;
-    /* a hand-over, as pin_api.c's probe: a pin_open() of the unit in this process meanwhile
-     * waits for the probe instead of failing with "in use" */
-    pin_handover_begin(e->id);
-    pinnacle_status_t lst = pinnacle_lock_acquire(e->id, &lk);
-    if (lst != PINNACLE_OK) {
-        pin_handover_end(e->id);
-        return lst == PINNACLE_ERR_BUSY ? 1 : -1;
-    }
-    pinnacle_device_t dev;
-    memset(&dev, 0, sizeof(dev));
-    int got = 0;
-    pinnacle_status_t ost = pinnacle_open_by_id(&dev, e->id);
-    if (ost == PINNACLE_OK) {
-        got = pinnacle_read_guid(&dev, &ghi, &glo) == PINNACLE_OK;
-        pinnacle_close(&dev);
-    }
-    pinnacle_lock_release(lk);
-    pin_handover_end(e->id);
-    if (ost == PINNACLE_ERR_BUSY || ost == PINNACLE_ERR_USB_CLAIM) {
-        pin_logf(PIN_LOG_DEBUG, "pin_open: %s is open elsewhere (%s)\n", e->id, pinnacle_strerror(ost));
-        return 1;
-    }
-    if (!got) {
-        pin_logf(PIN_LOG_DEBUG, "pin_open: could not read the serial of %s (%s)\n", e->id,
-                 ost != PINNACLE_OK ? pinnacle_strerror(ost) : "no GUID reply");
-        return -1;
-    }
-    snprintf(serial, 17, "%08X%08X", (unsigned)ghi, (unsigned)glo);
-    return 0;
+    int r = pin_devsel_probe_serial(e, serial);
+    if (r == 1)
+        pin_logf(PIN_LOG_DEBUG, "pin_open: %s is open elsewhere\n", e->id);
+    else if (r < 0)
+        pin_logf(PIN_LOG_DEBUG, "pin_open: could not read the serial of %s\n", e->id);
+    return r;
 }
 
 /* The serial a unit's lock record states (its holder published the GUID), without touching

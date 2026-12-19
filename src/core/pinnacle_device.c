@@ -182,35 +182,70 @@ pinnacle_status_t pinnacle_check_fd_id(const char *device_id)
 #endif
 }
 
-/* The tail every open shares: configuration 1, then the vendor interface. On
- * failure the handle and context are gone and dev is zeroed. */
-static pinnacle_status_t claim_device(pinnacle_device_t *dev)
+static int ops_get_configuration(void *user, int *config)
 {
-    libusb_set_auto_detach_kernel_driver(dev->handle, 1);
+    return libusb_get_configuration(((pinnacle_device_t *)user)->handle, config);
+}
 
+static int ops_set_configuration(void *user, int config)
+{
+    return libusb_set_configuration(((pinnacle_device_t *)user)->handle, config);
+}
+
+static int ops_claim_interface(void *user, int ifc)
+{
+    return libusb_claim_interface(((pinnacle_device_t *)user)->handle, ifc);
+}
+
+pinnacle_status_t pinnacle_claim_steps(const pinnacle_claim_ops_t *ops, void *user, int passive)
+{
     /* libusb_reset_device() was tried here to clear bad state without a
      * physical replug, but is suspect: a wedge reproduced even right after
      * a fresh physical replug, with byte-exact cold-boot commands, and a
      * soft USB reset on this device is one of the few remaining variables.
      * Disabled pending investigation -- see git history if reintroducing. */
 
+    /* Passive (identify only): no SET_CONFIGURATION to a unit that is configured already. Linux
+     * (usbfs: usb_reset_configuration) and Windows (WinUSB) send it on the wire even when the
+     * value does not change, and our firmware answers every SET_CONFIGURATION with PA3 high
+     * (fx2fw/src/usb.c pa3_hold): the running image's interlock, so an aplay image playing bars
+     * stopped when another process merely listed the unit (hardware, Linux, 2026-12-19). An
+     * unconfigured unit is configured: it had a bus reset since, which raised PA3 already. When
+     * the configuration cannot be read, nothing is sent (the claim below tells whether it works). */
+    int send_config = 1;
+    if (passive) {
+        int cur = -1;
+        int grc = ops->get_configuration ? ops->get_configuration(user, &cur) : -1;
+        send_config = grc == 0 && cur == 0;
+    }
+
     /* On Linux a second process gets as far as libusb_open(); it's setting
      * the configuration of an interface someone else has claimed that fails,
      * with LIBUSB_ERROR_BUSY. Report that as "in use", not as a USB fault. */
-    int rc = libusb_set_configuration(dev->handle, 1);
-    if (rc != 0) {
-        libusb_close(dev->handle);
-        libusb_exit(dev->usb_ctx);
-        memset(dev, 0, sizeof(*dev));
-        return rc == LIBUSB_ERROR_BUSY ? PINNACLE_ERR_BUSY : PINNACLE_ERR_USB_CONFIG;
+    if (send_config) {
+        int rc = ops->set_configuration(user, 1);
+        if (rc != 0)
+            return rc == LIBUSB_ERROR_BUSY ? PINNACLE_ERR_BUSY : PINNACLE_ERR_USB_CONFIG;
     }
+    /* claiming sends nothing to the unit (no SET_INTERFACE: the alt stays as it is) */
+    int rc = ops->claim_interface(user, PINNACLE_INTERFACE_NUM);
+    if (rc != 0)
+        return rc == LIBUSB_ERROR_BUSY ? PINNACLE_ERR_BUSY : PINNACLE_ERR_USB_CLAIM;
+    return PINNACLE_OK;
+}
 
-    rc = libusb_claim_interface(dev->handle, PINNACLE_INTERFACE_NUM);
-    if (rc != 0) {
+/* The tail every open shares: configuration 1, then the vendor interface. On
+ * failure the handle and context are gone and dev is zeroed. */
+static pinnacle_status_t claim_device(pinnacle_device_t *dev, int passive)
+{
+    libusb_set_auto_detach_kernel_driver(dev->handle, 1);
+    static const pinnacle_claim_ops_t ops = { ops_get_configuration, ops_set_configuration, ops_claim_interface };
+    pinnacle_status_t st = pinnacle_claim_steps(&ops, dev, passive);
+    if (st != PINNACLE_OK) {
         libusb_close(dev->handle);
         libusb_exit(dev->usb_ctx);
         memset(dev, 0, sizeof(*dev));
-        return rc == LIBUSB_ERROR_BUSY ? PINNACLE_ERR_BUSY : PINNACLE_ERR_USB_CLAIM;
+        return st;
     }
     dev->interface_claimed = 1;
     return PINNACLE_OK;
@@ -224,7 +259,7 @@ static pinnacle_status_t claim_device(pinnacle_device_t *dev)
  * the event loops in pinnacle_stream.c / pinnacle_analog.c that run on
  * dev->usb_ctx, the transfers, release and close -- works on it unchanged.
  * libusb_close() leaves the descriptor open: the caller owns it. */
-static pinnacle_status_t open_fd(pinnacle_device_t *dev, int fd)
+static pinnacle_status_t open_fd(pinnacle_device_t *dev, int fd, int passive)
 {
 #if PIN_HAVE_FD_OPEN
     /* A closed descriptor (or garbage) must fail here, not inside libusb. */
@@ -279,7 +314,7 @@ static pinnacle_status_t open_fd(pinnacle_device_t *dev, int fd)
     dev->model = model;
     dev->from_fd = 1;
     dev->sys_fd = fd;
-    pinnacle_status_t st = claim_device(dev);
+    pinnacle_status_t st = claim_device(dev, passive);
     if (st != PINNACLE_OK)
         return st;
     pin_logf(PIN_LOG_DEBUG, "pinnacle: opened %s (%04x:%04x, fd:%d), interface %d claimed\n",
@@ -287,12 +322,13 @@ static pinnacle_status_t open_fd(pinnacle_device_t *dev, int fd)
     return PINNACLE_OK;
 #else
     (void)dev;
+    (void)passive;
     pin_logf(PIN_LOG_ERROR, "pinnacle: fd:%d: %s\n", fd, pinnacle_strerror(PINNACLE_ERR_FD_UNSUPPORTED));
     return PINNACLE_ERR_FD_UNSUPPORTED;
 #endif
 }
 
-pinnacle_status_t pinnacle_open_by_id(pinnacle_device_t *dev, const char *device_id)
+static pinnacle_status_t open_by_id(pinnacle_device_t *dev, const char *device_id, int passive)
 {
     memset(dev, 0, sizeof(*dev));
 
@@ -301,7 +337,7 @@ pinnacle_status_t pinnacle_open_by_id(pinnacle_device_t *dev, const char *device
     if (fd_form < 0)
         return PINNACLE_ERR_BAD_FD;
     if (fd_form > 0)
-        return open_fd(dev, fd);
+        return open_fd(dev, fd, passive);
 
     if (libusb_init(&dev->usb_ctx) != 0)
         return PINNACLE_ERR_USB_INIT;
@@ -330,17 +366,28 @@ pinnacle_status_t pinnacle_open_by_id(pinnacle_device_t *dev, const char *device
     }
 
     dev->model = model;
-    pinnacle_status_t st = claim_device(dev);
+    pinnacle_status_t st = claim_device(dev, passive);
     if (st != PINNACLE_OK)
         return st;
 
     {
         char id[PINNACLE_ENUM_ID_MAX];
         pinnacle_enum_build_id(libusb_get_device(dev->handle), id, sizeof(id));
-        pin_logf(PIN_LOG_DEBUG, "pinnacle: opened %s (%04x:%04x, %s), interface %d claimed\n",
-                 model->name, PINNACLE_VID, model->pid, id, PINNACLE_INTERFACE_NUM);
+        pin_logf(PIN_LOG_DEBUG, "pinnacle: opened %s (%04x:%04x, %s), interface %d claimed%s\n",
+                 model->name, PINNACLE_VID, model->pid, id, PINNACLE_INTERFACE_NUM,
+                 passive ? " (passive: to identify it)" : "");
     }
     return PINNACLE_OK;
+}
+
+pinnacle_status_t pinnacle_open_by_id(pinnacle_device_t *dev, const char *device_id)
+{
+    return open_by_id(dev, device_id, 0);
+}
+
+pinnacle_status_t pinnacle_open_by_id_passive(pinnacle_device_t *dev, const char *device_id)
+{
+    return open_by_id(dev, device_id, 1);
 }
 
 pinnacle_status_t pinnacle_open(pinnacle_device_t *dev)
@@ -599,6 +646,17 @@ pinnacle_status_t pinnacle_read_guid(pinnacle_device_t *dev, uint32_t *guid_hi, 
     *guid_hi = dev->guid_hi;
     *guid_lo = dev->guid_lo;
     return PINNACLE_OK;
+}
+
+pinnacle_status_t pinnacle_identify_guid(const char *device_id, uint32_t *guid_hi, uint32_t *guid_lo)
+{
+    pinnacle_device_t dev;
+    pinnacle_status_t st = pinnacle_open_by_id_passive(&dev, device_id);
+    if (st != PINNACLE_OK)
+        return st;
+    st = pinnacle_read_guid(&dev, guid_hi, guid_lo);
+    pinnacle_close(&dev);
+    return st;
 }
 
 static void fx2_drop_handle(pinnacle_device_t *dev)

@@ -120,6 +120,41 @@ static void test_open_unit_info(void)
     pin_devsel_set_prober(NULL);
 }
 
+/* A lookup by serial (pin_session.c resolve_serial) and the listing share one cache: a unit
+ * read once is not opened again while it stays plugged in (same port, same USB address); a busy
+ * unit is not cached and is asked again; a replug (new address) reads it again. */
+static int g_busy;
+static int busy_prober(const char *id, uint32_t *hi, uint32_t *lo)
+{
+    (void)id; (void)hi; (void)lo;
+    g_busy++;
+    return -1;
+}
+
+static void test_probe_serial_cache(void)
+{
+    pinnacle_enum_entry_t e = entry("usb:92-1", PINNACLE_ENUM_READY);
+    char serial[17];
+    pin_device_info_t d;
+
+    pin_devsel_set_prober(fake_prober);
+    g_probes = 0;
+    CHECK(pin_devsel_probe_serial(&e, serial) == 0 && !strcmp(serial, "0011223344556677"), "read: %s", serial);
+    CHECK(pin_devsel_probe_serial(&e, serial) == 0 && !strcmp(serial, "0011223344556677"), "cached: %s", serial);
+    pin_devsel_fill_info(&e, &d);
+    CHECK(!strcmp(d.serial, "0011223344556677"), "the listing has it: %s", d.serial);
+    CHECK(g_probes == 1, "the unit was asked once (%d)", g_probes);
+
+    e.usb_address = 8;   /* replugged */
+    CHECK(pin_devsel_probe_serial(&e, serial) == 0 && g_probes == 2, "a replug reads it again (%d)", g_probes);
+
+    pin_devsel_set_prober(busy_prober);
+    g_busy = 0;
+    CHECK(pin_devsel_probe_serial(&e, serial) == 1 && !serial[0], "busy");
+    CHECK(pin_devsel_probe_serial(&e, serial) == 1 && g_busy == 2, "busy is asked again (%d)", g_busy);
+    pin_devsel_set_prober(NULL);
+}
+
 /* the Windows driver check of the device listing (pinnacle_enum.c), without Windows: the port
  * chain from a Plug and Play location path, and which driver services libusb can open */
 static void test_driver_check_parts(void)
@@ -146,6 +181,7 @@ int main(void)
 {
     test_driver_check_parts();
     test_open_unit_info();
+    test_probe_serial_cache();
 
     /* the capability rule */
     CHECK(pinnacle_model_can_output(0x0212, PINNACLE_OUT_ANALOG), "700-USB analog");

@@ -76,6 +76,7 @@ typedef struct {
     int power;              /* FX2FW_PWR_* (power.c), NA on the Deluxe */
     int power_ops, power_ups;
     int probe_len;          /* != 0: PROBE answers this many bytes (another build of ours, e.g. 0.3: 23) */
+    int ops[256];           /* EP1 requests received, by opcode */
 } fw_t;
 
 static void push(fw_t *f, const uint8_t *b, int n)
@@ -350,6 +351,8 @@ static int fw_out(void *user, const uint8_t *buf, int len, unsigned to)
     }
     if (f->mode != M_OURS)
         return 0;
+    if (len)
+        f->ops[buf[0]]++;
     if (f->swallow_next) {
         f->swallow_next = 0;
         return 0;
@@ -569,6 +572,110 @@ static void test_guid(void)
     client(&c, &f);
     kind = 0;
     CHECK(pinnacle_fx2fw_guid(&c, &kind, g) == 0 && kind == 0);     /* unknown: not cached */
+}
+
+/* Identifying a unit for a device list / a lookup by serial must not disturb it (hardware, Linux,
+ * 2026-12-19: a 700 playing bars from the aplay image stopped when MarvinCaptureCLI --list-devices
+ * ran, because the listing's open sent SET_CONFIGURATION and our firmware raises PA3 on it, the
+ * image's interlock). The open's configuration steps (pinnacle_claim_steps) against a fake USB
+ * device whose SET_CONFIGURATION does what usb.c does (alt 0, PA3 high), then the GUID read
+ * (pinnacle_fx2fw_guid, as pinnacle_read_guid): passive = no SET_CONFIGURATION to the configured
+ * unit, no SET_INTERFACE, nothing on EP1 but PROBE + INFO, PA3 stays low; the normal open still
+ * sends SET_CONFIGURATION (PA3 high) and the bring-up's open raises PA3 again over EP1. */
+typedef struct {
+    fw_t *f;
+    int get_rc;             /* the get_configuration op's return (0 ok) */
+    int set_configs, claims;   /* (the open has no SET_INTERFACE step at all) */
+} usbfake_t;
+
+static int uf_get(void *user, int *config)
+{
+    usbfake_t *u = user;
+    if (u->get_rc)
+        return u->get_rc;
+    *config = u->f->config;
+    return 0;
+}
+
+static int uf_set(void *user, int config)
+{
+    usbfake_t *u = user;
+    u->set_configs++;
+    u->f->config = (uint8_t)config;   /* fx2fw/src/usb.c SET_CONFIGURATION: apply_alt(0), pa3_hold() */
+    u->f->alt = 0;
+    u->f->port[LINE_FPGA_BLK_PORT] |= LINE_FPGA_BLK_BIT;
+    return 0;
+}
+
+static int uf_claim(void *user, int ifc)
+{
+    (void)ifc;
+    ((usbfake_t *)user)->claims++;   /* a claim sends nothing to the unit */
+    return 0;
+}
+
+static void running_unit(fw_t *f, usbfake_t *u, const uint8_t guid[8])
+{
+    fw_new(f, M_OURS, 1);
+    memcpy(f->info, "MCIB", 4);
+    memcpy(f->info + FX2FW_INFO_OFF_GUID, guid, 8);
+    f->config = 1;                                        /* configured by the process that set it up */
+    f->port[LINE_FPGA_BLK_PORT] &= (uint8_t)~LINE_FPGA_BLK_BIT;   /* PA3 low: the image runs (aplay bars) */
+    f->port[PORT_OEA] |= LINE_FPGA_BLK_BIT;
+    memset(u, 0, sizeof(*u));
+    u->f = f;
+}
+
+static void test_identify_passive(void)
+{
+    static const pinnacle_claim_ops_t ops = { uf_get, uf_set, uf_claim };
+    const uint8_t want[8] = { 0x00, 0x30, 0x8d, 0x12, 0x01, 0x02, 0x03, 0x04 };
+    fw_t f;
+    usbfake_t u;
+    pinnacle_fx2fw_t c;
+    uint8_t g[8];
+    int kind = 0;
+
+    /* the listing: passive open + GUID read of a configured unit whose image runs */
+    running_unit(&f, &u, want);
+    CHECK(pinnacle_claim_steps(&ops, &u, 1) == PINNACLE_OK);
+    CHECK(u.set_configs == 0 && u.claims == 1);
+    client(&c, &f);
+    CHECK(pinnacle_fx2fw_guid(&c, &kind, g) == 1 && !memcmp(g, want, 8));
+    CHECK(f.ops[FX2FW_OP_PROBE] == 1 && f.ops[FX2FW_OP_INFO] == 1 && f.outs == 2);   /* nothing else */
+    CHECK(f.ops[FX2FW_OP_LINE] == 0 && f.ops[FX2FW_OP_PORT_WRITE] == 0 && f.ops[FX2FW_OP_POWER] == 0 &&
+          f.ops[FX2FW_OP_IFCLK] == 0 && f.ops[FX2FW_OP_FIFO_RESET] == 0);
+    CHECK(!(f.port[LINE_FPGA_BLK_PORT] & LINE_FPGA_BLK_BIT));   /* PA3 still low: the image plays on */
+    CHECK(f.violations == 0);
+
+    /* a second listing in the same state: the same, still nothing moves */
+    kind = 0;
+    CHECK(pinnacle_claim_steps(&ops, &u, 1) == PINNACLE_OK && u.set_configs == 0);
+    client(&c, &f);
+    CHECK(pinnacle_fx2fw_guid(&c, &kind, g) == 1);
+    CHECK(!(f.port[LINE_FPGA_BLK_PORT] & LINE_FPGA_BLK_BIT));
+
+    /* configuration unreadable: nothing sent either (the claim decides) */
+    running_unit(&f, &u, want);
+    u.get_rc = -1;
+    CHECK(pinnacle_claim_steps(&ops, &u, 1) == PINNACLE_OK && u.set_configs == 0);
+    CHECK(!(f.port[LINE_FPGA_BLK_PORT] & LINE_FPGA_BLK_BIT));
+
+    /* unconfigured (a bus reset since, which raised PA3 already): configured */
+    running_unit(&f, &u, want);
+    f.config = 0;
+    CHECK(pinnacle_claim_steps(&ops, &u, 1) == PINNACLE_OK && u.set_configs == 1 && f.config == 1);
+
+    /* the normal open (a session's bring-up) is unchanged: SET_CONFIGURATION every time, and
+     * pinnacle_fx2fw_open raises PA3 over EP1 as well (macOS swallows an unchanged one) */
+    running_unit(&f, &u, want);
+    CHECK(pinnacle_claim_steps(&ops, &u, 0) == PINNACLE_OK && u.set_configs == 1 && u.claims == 1);
+    CHECK(f.port[LINE_FPGA_BLK_PORT] & LINE_FPGA_BLK_BIT);
+    running_unit(&f, &u, want);   /* as on macOS: the SET_CONFIGURATION did not reach the unit */
+    client(&c, &f);
+    pinnacle_fx2fw_probe_t pr;
+    CHECK(pinnacle_fx2fw_open(&c, 20, &pr) == PINNACLE_FX2FW_OK);
+    CHECK(f.ops[FX2FW_OP_LINE] == 1 && (f.port[LINE_FPGA_BLK_PORT] & LINE_FPGA_BLK_BIT));
 }
 
 /* The Deluxe GUID from its ID EEPROM: the parser on the bytes dumped from the real unit
@@ -1591,6 +1698,7 @@ static void test_image_id(void)
 int main(void)
 {
     test_image_id();
+    test_identify_passive();
     if (eeprom_dumps_missing())
         return failures ? 1 : 77;
     printf("board %d\n", BOARD);

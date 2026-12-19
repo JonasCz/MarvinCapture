@@ -18,6 +18,7 @@
 /* Analog playout on the aplay image (pin_aplayout.h). */
 
 #include "pin_aplayout.h"
+#include "pin_images.h"
 
 #include "pin_anaplay.h"
 #include "pin_aplay.h"
@@ -685,8 +686,10 @@ static int device_setup(pin_playout_t *p, int ntsc)
         return -1;
     }
     uint8_t id[4] = { 0 };
-    if (hw->reg_read(hw->user, 0x00, id, 4) != 0 || id[0] != PIN_FPKT_MAGIC || id[1] != PIN_FPKT_DESIGN_APLAY) {
-        fail(p, PIN_ERR_FIRMWARE, "the aplay image does not answer%s", NULL);
+    int id_ok = hw->reg_read(hw->user, 0x00, id, 4) == 0;
+    char idwhy[200];
+    if (pin_image_running_check(-1, id_ok, id, PIN_FPKT_DESIGN_APLAY, idwhy, sizeof(idwhy)) != PIN_RUNNING_OK) {
+        fail(p, PIN_ERR_FIRMWARE, "the playout cannot start: %s", idwhy);
         return -1;
     }
     if (wr(p, PIN_FPKT_REG_CTRL, 0) || wr(p, PIN_APLAY_REG_CTRL, 0))

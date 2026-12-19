@@ -1356,3 +1356,207 @@ sample.
 - **Limits.** This catches only the visible half (values that change sign / go full scale). Halved values
   in loud passages pass, so it is a stop-gap. Once 16.2 (3) is in, the host counts byte-5 b7 and drops
   the heuristic, or keeps it as a counter only.
+
+## 17. USB packet loss in round 13 (2026-12-19, offline analysis of the dumps; dev firmware built, not run)
+
+**Result: no packet was lost on the USB.** The "N lost in N runs" of every round-13 summary is a stop
+artefact of the host tool. The real loss is the FPGA's VDROP stubs and dropped records. They have two
+different causes:
+
+- **Mac:** the host stops resubmitting reads for ~0.1-0.4 s at a wall-clock period of 30 s.
+- **Linux:** a steady shortfall in service (64 KiB reads on that xHCI, a known case in `docs/analog.md`).
+
+The FX2 firmware changes since 0.4 (ZEROLENIN, I2C 400 kHz), the drive table and the FPGA's FIFO
+interface are ruled out by the data. Tools: `build/agent-usbloss/rawloss.py DUMP.raw` (gaps, transfer
+lengths, per-endpoint sequence steps, drop counts) and `dropctx.py DUMP.raw` (endpoint pattern around
+each FPGA drop).
+
+### 17.1 What the dumps show (11 `--raw` dumps, 39.7 M packets)
+
+Dumps checked:
+
+- 510, Mac: first510, spikes-grey / bars / vpooff, stable-acap (17:40 and 17:44).
+- 500, Mac: stable-acap, run1, run2-black, avsync.
+- 500 with the 700 as source: linux700/svideo-acap.
+
+Findings:
+
+- **Every transfer is 65,536 bytes.** There is no short transfer, no zero-length completion and no CRC
+  error or bad header in any dump. Every packet is whole. The FX2 never ended a read early: no PKTEND
+  ZLP or short packet, spurious or not. The FPGA never wrote into a full FIFO (that would lose a whole
+  packet mid-stream, with no CRC error), and SLWR never double-clocked (that would give CRC errors).
+- **Every missing sequence number is at the very end.** The gaps are runs of one packet, spaced exactly
+  2 apart, all on one endpoint's side, all after the last complete transfer of the other endpoint.
+  Example: spikes-grey, 25 "lost" = sequence numbers 5059431..5059479 (odd), all inside EP 0x82's last
+  transfer (positions 102-126 of 128). EP 0x86's matching last transfer never completed: it is one
+  transfer short (19764 / 19763).
+- **The per-second status line says `lost 0` in every second of every log, Linux included.** The count
+  appears only in the final summary, after `pin_fpkt_flush`.
+- **Round 12's "0 gaps" 300 s run had the same artefact.** `12-acap-300s-1.txt`: "21 lost in 21 runs",
+  8 broken records. Nothing changed there.
+
+**Mechanism of the artefact.** At the stop, each endpoint has a partly filled 64 KiB read in flight.
+The FPGA's streams are off, so it never fills. The loop cancels it, and `on_xfer`
+(`src/core/pinnacle_fpkt.c`) delivers data only for `LIBUSB_TRANSFER_COMPLETED`. The partial data of a
+cancelled read is thrown away. The flush then counts the other endpoint's packets past the cut as lost.
+The "broken records" and "skipped bytes" of those summaries come from the same cut.
+
+The image's packet counter agrees. spikes-grey: 5,059,529 packets sent. The highest received sequence
+number + 1 is 5,059,481, so 48 packets went past it, plus the 25 "lost" = 73 = what the two cancelled
+reads held.
+
+**The real losses are VDROP and dropped records, and their pattern locates them.**
+
+- With no event, the two endpoints are fed in perfect alternation: per-endpoint sequence steps are all 2.
+  At each event in the dumps, one endpoint goes on alone for exactly one transfer (128 packets in a row,
+  "step 1": EP 0x82 at seq 3291656-3291783 in the 510's 17:44 run), then the FPGA drops (dcnt 63 + 1),
+  then the other endpoint takes the burst.
+- So the controller kept polling until the host's queue was **empty**. One endpoint ran out one transfer
+  before the other: the reads were simply not resubmitted. This is not a bus or controller stall (that
+  would stop both endpoints at once), and not the FX2 (it serves whichever endpoint has a read).
+- `longest time with no read queued: 0 / 0 ms` cannot see this. `note_queue` runs only in the completion
+  callback, so while the event thread is held, the bookkeeping still shows reads queued that the
+  hardware has already used up.
+
+### 17.2 Mac: a 30 s wall-clock event
+
+**Every Mac event falls on the same second of the wall clock.** All round-13 Mac VDROP / drop events
+were converted to wall-clock time (stream start = log mtime - elapsed; ±1 s from the 1 s status lines).
+23 of 24 events fall at **hh:mm:08.2-09.3 or hh:mm:38.2-39.3** (one outlier, 16:31:20):
+
+- A0-1/2/3 (500, acap_diag, 10 min each): 16:12:38, 14:08, 16:38, 17:38, 19:08, 21:38, 22:38, 24:08,
+  25:08, 26:38, 27:38, 29:09, 30:38, 32:38, 34:08, 35:08, 36:38, 37:38, 39:08.
+- run1 (500): 15:48:38.
+- 510: spikes-grey 17:24:38, spikes-bars 17:28:39, stable-acap 17:45:38.
+
+Two boxes, two images and two hours, so it is not the device. Not every 30 s mark gives an event.
+
+**Size of the pauses.** The queue covers 16 x 64 KiB per endpoint = 2 MiB = ~97 ms at 21.6 MB/s. The
+drops past that (a record is ~64 us) put the pauses at ~0.25 s (510 17:44: 2309 records + 48 VDROP) to
+~0.39 s (A0-1 at 16:16:38: 14,159 samples filled = 295 ms of records). For comparison, the engine's acap
+policy (`pinnacle_mode.c`: 8 KiB x 250 ms) would not cover 0.39 s either.
+
+**Why round 12 was clean.** `fw-acap-capture` writes the AVI, the WAV and the `--raw` dump
+**synchronously inside the USB completion callback**:
+
+- `on_data` → `pin_fpkt_feed` → `ac_on_record` → `pin_wav_write` / AVI / `fwrite(raw)`, on the thread
+  that handles libusb events and resubmits.
+- The round-13 runs wrote ~21 MB/s (A0: AVI + WAV) to ~43 MB/s (AVI + raw dump).
+- The round-12 300 s run wrote no file (its log lists no .avi / .wav) and had 7 VDROP, 0 drops.
+
+The app's path (`pin_asrc_anacap.c`) instead hands transfers through a ring to a run thread.
+
+**Not yet decided:** whether the 30 s host event blocks our `write()` (a periodic flush of the dirty
+pages: most likely, given the write load) or pauses libusb's completion delivery (an IOKit / CFRunLoop
+thread, or another process touching the USB bus at :08 / :38). This decides whether the app is affected
+too. A/B M1-M2 below separates the two.
+
+### 17.3 Linux (500 on usb:1-10, own root hub with the 700)
+
+The pattern is different: **VDROP in every second from the first** (~150-290 a second, 21,388 in
+120 s), plus occasional dropped records (2,805). USB throughput is 21.1-21.3 MB/s against the 21.6
+needed. The endpoints drift apart (grey-comp: EP 0x82 2,499,072 vs EP 0x86 2,490,240 packets): the
+FPGA found the preferred endpoint full thousands of times. On the Mac they stay equal.
+
+So the host serves the FX2 too slowly all the time. Two points:
+
+- `docs/analog.md` ("USB transfer size matters", "Power saving") measured exactly this on Linux
+  xHCI / usbfs: 64 KiB reads lose data (a scatter-gather list per read), and on the i5-9500T, C-state
+  exits cause 15-35 ms gaps. The app's Linux default for that reason is many 4-8 KiB reads.
+  `fw-acap-capture` uses 16 x 64 KiB everywhere (`o->transfers = 16; o->transfer_kb = 64`) and does
+  not use the per-mode table.
+- The disk writes on the USB thread add to it (raw + AVI as on the Mac).
+
+All four Linux runs had no input signal (SAA7113 1f = c0). Unlocked VPO carries the same data rate
+(15,619 lines/s), so this does not explain the VDROP. No Linux dump was fetched, but its per-second
+`lost 0` and summary counts match the stop artefact.
+
+### 17.4 FX2 TRM check (why the firmware is not involved)
+
+- **ZEROLENIN** (`fx2.txt` §15.6.4 bit 2; §9.2.5 PKTEND): it changes only what a PKTEND pulse on an
+  empty buffer does (a ZLP is committed). fw 0.6 changed alt 3 from 0x48 to 0x4C, so only this bit
+  changed (INFM1 and AUTOIN were set before).
+- **acap never pulses PKTEND.** It builds `pkt_in` with `ZLP = 0`, so `pktend` is constant 0 at the
+  pin stage; FIFOPINPOLAR 0x3F makes PKTEND active high in alt 3.
+- **AUTOIN** with AUTOINLEN 512 commits exactly at 512 bytes, and the FPGA writes whole packets only.
+- **A spurious PKTEND** (crosstalk on pad 130) would show as short or zero-length completions. There are
+  none in 39.7 M packets and ~310,000 transfers.
+- **Read size** (4 KiB / 16 KiB / 64 KiB) cannot end a read early here: with no ZLP and no short
+  packet, a bulk read ends only when full or cancelled.
+- **I2C at 400 kHz** and the 8051 do not take part in AUTOIN streaming. `fw-acap-capture` does no I2C
+  while streaming by default (`--i2c-load 0`).
+- **The drive table** (FD / strobes 24 mA fast): its failure modes are CRC errors, double SLWR, or a
+  misread FLAGB (a whole packet written into a full FIFO, a mid-stream gap). None occur.
+
+### 17.5 Dev firmware built (for a confirming A/B only)
+
+**`build/agent-usbloss/fx2fw-0.7-nozerolenin.ihx`** (sha256 `86153a62b41855a4...`; `.bin` next to it):
+
+- fw 0.7, marvin56 full (500 / 510 / 700 / 710).
+- Alt 3: `EP2FIFOCFG = EP6FIFOCFG = 0x48` (INFM1 | AUTOIN, ZEROLENIN off: the fw 0.5 value).
+- PROBE features 0x5F (bit 0x80 cleared): the host then limits DV reads to 512 B, which does not matter
+  for acap.
+
+The flat image differs from the shipped `fx2fw/build/marvin56-full/fx2fw.bin` in exactly 4 bytes (two
+0x4C → 0x48, two feature bytes). It was built from a patched copy of `fx2fw/` in
+`build/agent-usbloss/fx2fw-nozlp/`. The shipped source and arrays are untouched. Rebuild with:
+
+```
+cd build/agent-usbloss/fx2fw-nozlp
+make BOARD=marvin56 VARIANT=full one EEPROM=ee700.bin EXTRACT=tools/fx2_desc_extract.py
+```
+
+The local copies avoid the space in the repo path, which breaks make's prerequisites.
+
+Given 17.4, the expected result is **no change**. Its only use is to close the question.
+
+### 17.6 The decisive hardware A/B
+
+`T = MarvinFpgaTool -d ID`, image `fpga/acap/out/acap.rbf`, any locked source. Note `date +%T` at the
+start and let each run cross several :08 / :38 marks.
+
+**Mac (510, usb:0-1):**
+
+| Run | Command | Expected if the pause is our disk writes | Expected if it is the OS's USB / completion path |
+|---|---|---|---|
+| M1 | `$T fw-acap-capture acap.rbf --input composite --secs 300` (no `--out`, no `--raw`: nothing written; as round 12) | 0 VDROP, 0 drops | events at :08 / :38 |
+| M2 | M1 + `--out /tmp/x --raw /tmp/x.raw` (round 13's load) | events at :08 / :38 | events at :08 / :38 |
+| M3 | M2 + `--transfers 256` (64 KiB x 256 = 16 MiB per endpoint, ~1.5 s) | 0 drops | 0 drops (a pause up to ~1.5 s is covered) |
+| M4 (optional) | `$T fw-load --ihx build/agent-usbloss/fx2fw-0.7-nozerolenin.ihx --yes`, then M2 | as M2 | as M2 |
+
+- **M1 clean, M2 not:** the cause is our synchronous writes. The fix is in the tool (17.7). The app's
+  ring path should then be clean: check it with a 10 min app capture to a file.
+- **M1 also shows :08 / :38 events:** the cause is outside our writes. Look for what runs at :08 / :38
+  (e.g. `sudo fs_usage -w -f filesys` or `log show --start` around one mark, other processes polling
+  USB). The app then needs a deeper queue than its 250 ms.
+
+**Linux (500, usb:1-10):**
+
+| Run | Command | Expected |
+|---|---|---|
+| L1 | `$T fw-acap-capture acap.rbf --test-pattern --secs 60` (generator, no signal needed, no files) | VDROP every second if the 64 KiB reads are the cause |
+| L2 | L1 + `--transfer-kb 8 --transfers 256` (2 MiB per endpoint, ~190 ms) | 0 VDROP; endpoints balanced |
+| L3 | L1 + `--transfer-kb 4 --transfers 256` | as L2 |
+| L4 | L2 with one `yes > /dev/null` running (the C-state check of analog.md) | 0 if L2 still has a few |
+
+Pass condition, beyond 0 VDROP / 0 dropped: `packets: EP 0x82` = `EP 0x86` in the summary, and
+`rawloss.py` reports per-endpoint steps of 2 only.
+
+### 17.7 Host fixes proposed (not made; `src/core/pinnacle_fpkt.c`, `src/cli/marvin_fpga.c`)
+
+1. **No more false losses at the stop.**
+   - Deliver the data of a cancelled read: in `on_xfer`, also call `cb` for
+     `LIBUSB_TRANSFER_CANCELLED` with `actual_length > 0` while not quitting. libusb fills
+     `actual_length` for a cancelled transfer on Linux (usbfs); check the darwin backend.
+   - Additionally or instead, `pin_fpkt_flush` reports gaps in the last ≤ 2 transfers of an endpoint
+     as "cut at the stop", not "lost".
+   - Until then, read loss from the per-second `lost` line, or with `rawloss.py`.
+2. **See a held event thread.** Per endpoint, add the longest interval between completions and the
+   longest time spent in `cb`, each with its wall-clock time, to `pinnacle_fpkt_loop_stats_t`, and print
+   them in `run_stream`. Today's "longest time with no read queued" cannot see this case.
+3. **`fw-acap-capture`: writes off the USB thread** (a ring and a writer thread, as
+   `pin_asrc_anacap.c`), and the queue from `pinnacle_mode_usbq(PINNACLE_MODE_ACAP, ...)` per platform
+   instead of the fixed 16 x 64 KiB (keep `--transfers` / `--transfer-kb` as overrides). Round-13 loss
+   numbers taken with the tool say nothing about the app until then.
+4. **If M1 shows the 30 s event:** raise the acap row's `queued_ms` (250 ms → ≥ 600 ms; ~13 MB per
+   stream at 21.6 MB/s) and check araw at 28 MB/s likewise.

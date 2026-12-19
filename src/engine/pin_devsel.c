@@ -86,34 +86,78 @@ void pin_devsel_set_prober(pin_devsel_prober_fn fn)
     pthread_mutex_unlock(&g_guid_cache_mtx);
 }
 
-static void probe_guid(guid_cache_entry_t *c)
+/* Asks a free unit for its GUID, passively (pinnacle_identify_guid: no SET_CONFIGURATION to a
+ * configured unit, no PA3 or port change, no SET_INTERFACE: a unit another process left running,
+ * e.g. an aplay image playing bars, keeps running). 1 GUID read, 0 asked but no GUID, -1 not
+ * asked: its lock or its USB interface is held elsewhere, -2 not asked: the open failed. */
+static int identify_unit(const char *id, uint32_t *ghi, uint32_t *glo)
 {
     if (g_prober) {
-        int r = g_prober(c->id, &c->guid_hi, &c->guid_lo);
-        c->probed = r >= 0;
-        c->guid_known = r > 0;
-        return;
+        int r = g_prober(id, ghi, glo);
+        return r > 0 ? 1 : r == 0 ? 0 : -1;
     }
-    /* probed stays 0 until the device was really asked: a lock held by another window or a
-     * failed open is not "no serial", and is tried again at the next enumeration */
     pinnacle_lock_t *lock = NULL;
     /* Registered as a hand-over, so a pin_open() of the unit during the probe does not fail
      * with "in use": its worker takes the unit once the probe let it go (pin_handover.h). */
-    pin_handover_begin(c->id);
-    if (pinnacle_lock_acquire(c->id, &lock) != PINNACLE_OK) {
-        pin_handover_end(c->id);
-        return;
+    pin_handover_begin(id);
+    pinnacle_status_t lst = pinnacle_lock_acquire(id, &lock);
+    if (lst != PINNACLE_OK) {
+        pin_handover_end(id);
+        return lst == PINNACLE_ERR_BUSY ? -1 : -2;
     }
+    /* pinnacle_identify_guid's steps, apart so a failed open (not asked) is told from a unit
+     * that answered without a GUID */
     pinnacle_device_t dev;
-    memset(&dev, 0, sizeof(dev));
-    if (pinnacle_open_by_id(&dev, c->id) == PINNACLE_OK) {
-        c->probed = 1;
-        if (pinnacle_read_guid(&dev, &c->guid_hi, &c->guid_lo) == PINNACLE_OK)
-            c->guid_known = 1;
+    int r;
+    pinnacle_status_t st = pinnacle_open_by_id_passive(&dev, id);
+    if (st == PINNACLE_OK) {
+        r = pinnacle_read_guid(&dev, ghi, glo) == PINNACLE_OK ? 1 : 0;
         pinnacle_close(&dev);
+    } else {
+        r = st == PINNACLE_ERR_BUSY || st == PINNACLE_ERR_USB_CLAIM ? -1 : -2;
     }
     pinnacle_lock_release(lock);
-    pin_handover_end(c->id);
+    pin_handover_end(id);
+    return r;
+}
+
+static void probe_guid(guid_cache_entry_t *c)
+{
+    /* probed stays 0 until the device was really asked: a lock held by another window or a
+     * failed open is not "no serial", and is tried again at the next enumeration */
+    uint32_t hi = 0, lo = 0;
+    int r = identify_unit(c->id, &hi, &lo);
+    c->probed = r >= 0;
+    if (r > 0) {
+        c->guid_hi = hi;
+        c->guid_lo = lo;
+        c->guid_known = 1;
+    }
+}
+
+int pin_devsel_probe_serial(const pinnacle_enum_entry_t *e, char serial[17])
+{
+    serial[0] = 0;
+    pthread_mutex_lock(&g_guid_cache_mtx);
+    guid_cache_entry_t *c = guid_cache_slot(e);
+    int r;
+    if (c->guid_known) {
+        r = 0;              /* read before in this process, same plug-in: the unit is not touched */
+    } else {
+        uint32_t hi = 0, lo = 0;
+        int k = identify_unit(e->id, &hi, &lo);
+        c->probed = c->probed || k >= 0;
+        if (k > 0) {
+            c->guid_hi = hi;
+            c->guid_lo = lo;
+            c->guid_known = 1;
+        }
+        r = k > 0 ? 0 : k == -1 ? 1 : -1;
+    }
+    if (c->guid_known)
+        snprintf(serial, 17, "%08X%08X", (unsigned)c->guid_hi, (unsigned)c->guid_lo);
+    pthread_mutex_unlock(&g_guid_cache_mtx);
+    return r;
 }
 
 void pin_devsel_fill_info(const pinnacle_enum_entry_t *e, pin_device_info_t *d)

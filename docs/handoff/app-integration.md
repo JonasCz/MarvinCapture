@@ -28,7 +28,16 @@ app's new path has run on a device yet (§7 lists what needs hardware).
   load (§9 item 2). Then `pinnacle_fx2fw_load_image` (power on, PRST# held, IFCLK switched while nCONFIG is low, PRST#
   released only for dv at 30 MHz: the policy comes from the manifest entry) and registers 00-03 read
   back (magic 4D, design id). After dv / dvout: the GUID check (§9 item 2). A mode whose image runs
-  already is not loaded again.
+  already is not loaded again: `pinnacle_bringup_ensure` (engine: `session_load_mode`,
+  `pin_session_load_image`) reads registers 00-03 at every mode start and keeps the image only when this
+  bringup loaded it and they still read as after that load (magic 4D, design id, format, HDL revision);
+  anything else (another design, no answer, another revision: something loaded since) loads the mode's
+  image with an INFO log line naming what was found and what is loaded (owner 2026-12-19). A failed
+  identity check after a load is an error naming both: "the FPGA image aplay was loaded, but its identity
+  check failed: the running image is dvout (design 5); this needs aplay (design 3)". The stream starts
+  (`pin_dvlink`, `pin_asrc_anacap`, `pin_aplayout`) check 00-01 again with the same message
+  (`pin_image_running_check`). The FPGA cannot report the bitstream's hash: the manifest hash is checked on
+  the file before every load.
 - **DV / HDV capture** (`src/engine/pin_dvlink.{c,h}`, `pin_dvunits.{c,h}`, `pin_session.c` `do_run_dv`):
   the proven `fw-1394` / `fw-dv-capture` sequence as an engine module: alt 3, PA3 low, dv identity
   (revision >= 3), events 55 = 03, a USB reader thread (256 x 512-byte reads per endpoint, pin_fpkt

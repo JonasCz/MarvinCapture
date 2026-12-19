@@ -48,6 +48,7 @@
  * through pout_runner_pump_failed, which the producer's failed hook turns into fdo_fatal. */
 
 #include "marvin_fpga_dvout.h"
+#include "pin_images.h"
 
 #include "pin_aplay.h"
 #include "pin_fpkt.h"
@@ -1168,10 +1169,15 @@ static int fdo_image_up(fdo_t *x)
            "revision %u)\n", id[0], id[1], id[2], id[3], ident[0], ident[1], ident[2], ident[3],
            ident[0] >= 0x20 && ident[0] < 0x7f ? ident[0] : '?', ident[1] >= 0x20 && ident[1] < 0x7f ? ident[1] : '?',
            ident[2]);
-    if (id[0] != PIN_FPKT_MAGIC || id[1] != PIN_ITREC_DESIGN_DVOUT || ident[0] != PIN_ITREC_IDENT0 ||
-        ident[1] != PIN_ITREC_IDENT1) {
-        printf("fw-dv-out: step 1: not the dvout image (want 00 = %02x, 01 = %02x, 20-21 = 'DO')\n", PIN_FPKT_MAGIC,
-               PIN_ITREC_DESIGN_DVOUT);
+    char why[240];
+    if (pin_image_running_check(1, 1, id, PIN_ITREC_DESIGN_DVOUT, why, sizeof(why)) != PIN_RUNNING_OK) {
+        printf("fw-dv-out: step 1: the loaded image fails its identity check: %s (--image PATH: a dvout image)\n",
+               why);
+        return -1;
+    }
+    if (ident[0] != PIN_ITREC_IDENT0 || ident[1] != PIN_ITREC_IDENT1) {
+        printf("fw-dv-out: step 1: not the dvout image: design %x answers, but registers 20-21 are %02x %02x, not "
+               "'DO'\n", id[1], ident[0], ident[1]);
         return -1;
     }
     if (fdo_wr(c, 0x55, 0x03) != 0 || fdo_wr(c, PIN_FPKT_REG_CTRL, PIN_FPKT_CTRL_STREAMS) != 0) {

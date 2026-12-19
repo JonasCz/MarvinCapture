@@ -422,10 +422,10 @@ static pinnacle_status_t load_bytes(pinnacle_bringup_t *b, const pin_image_entry
             st.state, st.nstatus, st.conf_done);
         return PINNACLE_ERR_USB_TRANSFER;
     }
-    if (pinnacle_bringup_reg_read(b, 0x00, b->ident, 4) != 0 || b->ident[0] != IMG_MAGIC ||
-        b->ident[1] != (e->design & 0xff)) {
-        msg(b, "the FPGA image %s was loaded but does not answer as design %u (registers %02x %02x)", e->name,
-            e->design, b->ident[0], b->ident[1]);
+    int rd = pinnacle_bringup_reg_read(b, 0x00, b->ident, 4) == 0;
+    char why[200];
+    if (pin_image_running_check(1, rd, b->ident, e->design, why, sizeof(why)) != PIN_RUNNING_OK) {
+        msg(b, "the FPGA image %s was loaded, but its identity check failed: %s", e->name, why);
         return PINNACLE_ERR_USB_TRANSFER;
     }
     return PINNACLE_OK;
@@ -524,6 +524,70 @@ static pinnacle_status_t guid_verify(pinnacle_bringup_t *b, const pin_image_entr
             pin_logf(PIN_LOG_WARN, "bringup: %s\n", m);
         return PINNACLE_ERR_USB_TRANSFER;
     }
+}
+
+int pinnacle_bringup_keep_running(const pin_image_entry_t *loaded, const uint8_t *loaded_ident, int read_ok,
+                                  const uint8_t *now, char *why, size_t cap)
+{
+    if (why && cap)
+        why[0] = 0;
+    if (!loaded) {
+        if (why)
+            snprintf(why, cap, "no image was loaded for this mode yet");
+        return 0;
+    }
+    char r[200];
+    if (pin_image_running_check(-1, read_ok, now, loaded->design, r, sizeof(r)) != PIN_RUNNING_OK) {
+        if (why)
+            snprintf(why, cap, "%s (%s was loaded before)", r, loaded->name);
+        return 0;
+    }
+    if (loaded_ident && (now[2] != loaded_ident[2] || now[3] != loaded_ident[3])) {
+        if (why)
+            snprintf(why, cap, "the running %s image has format %u, HDL revision %u, not %u / %u as %s after its "
+                     "load: another image of the same design was loaded since", pin_image_design_name(loaded->design)
+                     ? pin_image_design_name(loaded->design) : "FPGA", now[2], now[3], loaded_ident[2],
+                     loaded_ident[3], loaded->name);
+        return 0;
+    }
+    return 1;
+}
+
+pinnacle_status_t pinnacle_bringup_ensure(pinnacle_bringup_t *b, pinnacle_mode_t mode, const char *const *dirs,
+                                          unsigned ndirs, const char *source_dir)
+{
+    if (b->open && b->mode != PINNACLE_MODE_NONE) {
+        uint8_t now[4] = { 0 };
+        int rd = pinnacle_bringup_reg_read(b, 0x00, now, 4) == 0;
+        uint8_t p[7];
+        if (!rd && pinnacle_fx2fw_port_read(&b->fw, p) == PINNACLE_FX2FW_OK && (p[2] & 0x08) && (p[0] & 0x08) &&
+            pinnacle_fx2fw_line(&b->fw, FX2FW_LINE_FPGA_BLK, FX2FW_LEVEL_LOW, NULL) == PINNACLE_FX2FW_OK) {
+            /* PA3 high (pinnacle_bringup_quiesce) may hold the image's I2C block: read with it low, then
+             * raise it again (the state the mode start expects) */
+            rd = pinnacle_bringup_reg_read(b, 0x00, now, 4) == 0;
+            pinnacle_fx2fw_raise_pa3(&b->fw);
+        }
+        char why[320];
+        if (b->mode == mode &&
+            pinnacle_bringup_keep_running(b->image, b->ident, rd, now, why, sizeof(why))) {
+            pin_logf(PIN_LOG_DEBUG, "bringup: %s runs already (registers 00-03 %02x %02x %02x %02x)\n",
+                     b->image->name, now[0], now[1], now[2], now[3]);
+            b->msg[0] = 0;
+            return PINNACLE_OK;
+        }
+        const pin_image_entry_t *e = pinnacle_mode_image(b->dev ? b->dev->model : NULL, mode, NULL, 0);
+        if (b->mode != mode) {
+            char found[48];
+            if (rd && now[0] == IMG_MAGIC)
+                pin_image_design_text(now[1], found, sizeof(found));
+            else
+                snprintf(found, sizeof(found), "%s", b->image ? b->image->name : "?");
+            snprintf(why, sizeof(why), "the running image is %s (mode %s)", found, pinnacle_mode_name(b->mode));
+        }
+        pin_logf(PIN_LOG_INFO, "bringup: %s; mode %s needs %s: loading it\n", why, pinnacle_mode_name(mode),
+                 e ? e->name : "its image");
+    }
+    return pinnacle_bringup_load(b, mode, dirs, ndirs, source_dir);
 }
 
 pinnacle_status_t pinnacle_bringup_load(pinnacle_bringup_t *b, pinnacle_mode_t mode, const char *const *dirs,

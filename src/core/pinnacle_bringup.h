@@ -121,6 +121,24 @@ pinnacle_status_t pinnacle_bringup_open(pinnacle_bringup_t *b);
 pinnacle_status_t pinnacle_bringup_load(pinnacle_bringup_t *b, pinnacle_mode_t mode, const char *const *dirs,
                                         unsigned ndirs, const char *source_dir);
 
+/* The mode's image, checked against what RUNS (owner 2026-12-19: the tooling must notice another image
+ * and load the right one). When this bringup loaded the mode's image before (b->mode == mode), registers
+ * 00-03 are read again: magic 4D, the image's design id and the format / HDL revision read after that
+ * load (b->ident) must still match, else something else was loaded since (another process, a POWER
+ * cycle) and the mode's image is loaded again, with a log line naming what was found and what is loaded.
+ * Any other case (another mode's image, none loaded by us) loads it (pinnacle_bringup_load). The FPGA
+ * cannot report the bitstream's hash: the manifest hash is checked on the file before every load, and the
+ * running image is known by its registers plus b->image (the entry this bringup loaded and verified).
+ * Same results as pinnacle_bringup_load. */
+pinnacle_status_t pinnacle_bringup_ensure(pinnacle_bringup_t *b, pinnacle_mode_t mode, const char *const *dirs,
+                                          unsigned ndirs, const char *source_dir);
+
+/* The decision of pinnacle_bringup_ensure, without the device: loaded = the entry this bringup loaded for
+ * the mode (NULL: none), loaded_ident = its registers 00-03 after that load, read_ok / now = registers
+ * 00-03 read now. 1: keep it (it runs); 0: load the mode's image, why (may be NULL) gets the reason. */
+int pinnacle_bringup_keep_running(const pin_image_entry_t *loaded, const uint8_t *loaded_ident, int read_ok,
+                                  const uint8_t *now, char *why, size_t cap);
+
 /* The GUID check after a FireWire image is loaded (owner 2026-12-19). The 500/510/700/710 publish
  * the GUID of their boot EEPROM (0x1FE8) and the MovieBox Deluxe that of its ID EEPROM; PRST# resets
  * the rest of the FW3226 / FW323 and the image load resets the FPGA, so the normal open needs no

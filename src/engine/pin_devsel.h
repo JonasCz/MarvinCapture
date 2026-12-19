@@ -65,8 +65,15 @@ int pin_devsel_open_unit_info(const pinnacle_enum_entry_t *entries, int n, const
  * read earlier). */
 int pin_devsel_list_quiet(pin_device_info_t *out, int max);
 
-/* Tests: fn stands in for the short open that reads a free unit's GUID (returns 1 and the GUID,
- * 0 asked but no GUID, -1 not asked: busy or no open); NULL = the real probe. Clears the cache. */
+/* A free unit's serial for a lookup by serial (pin_open): from this process's cache when read
+ * before (same plug-in), else read passively (pinnacle_identify_guid, under the unit's lock as a
+ * hand-over) and cached. 0 and serial[17] filled; 1 busy (lock or interface held elsewhere: ask
+ * again); -1 no GUID / no open. */
+int pin_devsel_probe_serial(const pinnacle_enum_entry_t *e, char serial[17]);
+
+/* Tests: fn stands in for the short passive open that reads a free unit's GUID (returns 1 and
+ * the GUID, 0 asked but no GUID, -1 not asked: busy); NULL = the real probe
+ * (pinnacle_identify_guid). Clears the cache. */
 typedef int (*pin_devsel_prober_fn)(const char *id, uint32_t *guid_hi, uint32_t *guid_lo);
 void pin_devsel_set_prober(pin_devsel_prober_fn fn);
 

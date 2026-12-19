@@ -18,6 +18,7 @@
 /* The analog source on our acap / araw images (pin_asrc_anacap.h). */
 
 #include "pin_asrc_anacap.h"
+#include "pin_images.h"
 
 #include "pin_acapout.h"
 #include "pin_anacap_swdec.h"
@@ -786,10 +787,10 @@ static pinnacle_status_t src_open(void **ctx, const pin_asrc_open_t *o, char *wh
         return PINNACLE_ERR_USB_TRANSFER;
     }
     unsigned want = c->raw ? PIN_FPKT_DESIGN_ARAW : PIN_FPKT_DESIGN_ACAP;
-    if (c->hw.reg_read(c->hw.user, 0x00, id, 4) != 0 || id[0] != PIN_FPKT_MAGIC || id[1] != want) {
-        char m[96];
-        snprintf(m, sizeof(m), "%s (registers 00/01: %02x %02x)", c->raw ? "araw" : "acap", id[0], id[1]);
-        say(why, cap, "the analog capture image does not answer: %s", m);
+    int id_ok = c->hw.reg_read(c->hw.user, 0x00, id, 4) == 0;
+    char m[200];
+    if (pin_image_running_check(-1, id_ok, id, want, m, sizeof(m)) != PIN_RUNNING_OK) {
+        say(why, cap, "the analog capture cannot start: %s", m);
         src_free(c);
         return PINNACLE_ERR_USB_TRANSFER;
     }

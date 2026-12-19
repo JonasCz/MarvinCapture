@@ -117,7 +117,7 @@ other tools. `MarvinFpgaTool --help` lists everything.
 | `fw-echo BYTE...`, `fw-ports`, `fw-fifo-reset` | EP1 round trip; PORT_READ (IOA IOD OEA OED IOE OEE IOC, and what PRST# is doing); FIFORESET. |
 | `fw-port-write PORT MASK VALUE...`, `fw-line LINE LEVEL` | Port writes (hex triples, port 0 IOA, 1 IOD, 2 OEA, 3 OED) and named lines (`saa-ce`, `enc-rst`, `prst`, `codec-rst`, `fpga-blk` or 0-4; `low`, `high`, `float`; `aux` / 5 is gone since firmware 0.3 / protocol 1.2: PA1 is the FPGA / analog power enable, `fw-power`) under the firmware's policy (fx2fw/src/board.h), checked on the host first: a refused request is not sent. PD6 (nCONFIG) and the FPGA config pins are never writable here. |
 | `fw-ifclk 30\|48 [--invert]` | IFCLK op. Interlock (firmware and host): 48 MHz only while PRST# (PD2) is driven low; PRST# is never released at 48 MHz. Firmware 1.1 accepts the op only while the FPGA is unconfigured; the normal way is `fw-fpga-load`. |
-| `fw-i2c-wr ADDR BYTE...`, `fw-i2c-rd ADDR N [WBYTE...]`, `fw-i2c-speed 100\|400` | I2C through our firmware, 8-bit addresses `4a`, `54`, `f0` only (0xA0-0xAF and everything else refused on the host and in the firmware); write: the bytes as given (first byte = sub-address); read: up to 8 bytes written, then N (1..3d) read. |
+| `fw-i2c-wr ADDR BYTE...`, `fw-i2c-rd ADDR N [WBYTE...]`, `fw-i2c-speed 100\|400` | I2C through our firmware, 8-bit addresses `4a`, `54`, `f0` only (0xA0-0xAF and everything else refused on the host and in the firmware); write: the bytes as given (first byte = sub-address); read: up to 8 bytes written, then N (1..3d) read. `f0`: only when an image of ours runs (`--expect-design NAME`: that design; `--any-design`: no check), see "The running image is checked first". |
 | `fw-fpga-load IMAGE.rbf [--design X] [--ep2] [--clocks N] [--pulse US] [--force] [--dev-image]` | Load an FPGA image with our firmware's PS loader, after the same manifest and lint gates as `load`. Per image (design from `--design` or the file name `dv*`, `acap*`, `aplay*`, `pinmon*`, `pciprobe*`): PRST# asserted, then FPGA_BEGIN with the image's IFCLK (switched while nCONFIG is low: dv / pciprobe / pinmon 30 MHz, acap / aplay / araw 48 MHz), the data over EP1 (62 bytes per round trip) or `--ep2` (EP 0x02, alt 0, high speed), FPGA_END with N extra DCLKs (default 300, guess), and PRST# released only for dv. Unknown design: 30 MHz, PRST# held. The IFCLK and the PRST# release come from the image's manifest entry (per image, not per design: `aplay30.rbf` / `acap30.rbf` load at 30 MHz; an unlisted `--dev-image` at 30 MHz when a part of its name (split at `_`, `-`, `.`) ends in `30`, e.g. `araw30_cvbs.rbf`, or its `.lint`'s `drive=` entry does; `image-check IMAGE.rbf --dev-image` shows the IFCLK without a device). A cold unit (vendor boot: PA1 = 1, FPGA unpowered) is powered up first (firmware 0.4 POWER op, `fw-power`). |
 | `fw-power up\|down\|status\|cycle [--off-ms N]` | FPGA / analog power (FX2 PA1, active low; 500/510/700/710, protocol 1.3; the Deluxe has none). `up` = the vendor `0c 01` (resets and nCONFIG held, PA1 = 0, 250 ms settle, PD0 / PD1 released), `down` = `0c 00` (PRST# held, nCONFIG low, IFCLK off, outputs off, then PA1 = 1); both refused in a streaming alt or during a load. `cycle` = down, N ms off (default 500, a guess), up: a hardware reset of the FPGA and the analog section without a replug (the FPGA is unconfigured afterwards). handoff/fx2-own-firmware.md 5a. |
 | `fw-fpga-status`, `fw-fpga-abort`, `fw-alt N` | Loader state (nSTATUS, CONF_DONE, remaining, shifted); stop the loader (never touches nCONFIG); SET_INTERFACE N (lasts until the next invocation's open: use `--alt N` on the command that needs it). |
@@ -335,6 +335,36 @@ The `fw-*` commands that need our firmware take:
 - `--alt N` (0..3): SET_INTERFACE N right after the open, before the command;
 - `--pa3-low`: then `LINE fpga-blk low`, before the command (e.g. `fw-i2c-rd f0 4 00 --alt 3 --pa3-low`).
 
+**The running image is checked first** (owner 2026-12-19: a diagnostic `fw-script` read aplay's registers
+from the dvout image an earlier DV test had left loaded, 40-42 = dv's `00 48 3f`, and nothing said so).
+Every command that talks to the registers of a specific design reads what runs before it does anything:
+CONF_DONE (`fw-fpga-status`) and registers 00-01 at 0xf0 (one I2C read; if it fails while PA3 is high,
+PA3 is lowered for the read and raised again). The verdict and its message come from the core
+(`pin_image_running_check`, design names `pin_image_design_name` / `pin_image_design_text`, the shipped
+image `pin_image_design_default`), e.g.
+
+```
+error: the script refused: the running image is dvout (design 5); this needs aplay (design 3): load it with
+fw-fpga-load fpga/aplay/out/aplay.rbf (--any-design skips this check)
+```
+
+| Command | Needs | When something else runs |
+|---|---|---|
+| `fw-i2c-rd` / `fw-i2c-wr` at `f0` | an image of ours (CONF_DONE, 00 = 4d); with `--expect-design NAME` (or a script's `expect-design`) that design | refused (exit 4; 2 when 0xf0 does not answer) |
+| `fw-script` line `expect-design NAME` | NAME (`dv`, `acap`, `aplay`, `araw`, `dvout`, `pinmon`, `pciprobe`, an image name such as `aplay30`, or a hex id) | the line fails, so the script stops; checked again before the next f0 line after `fw-fpga-load` / `fw-power` / `fw-fpga-abort` |
+| `fw-aplay-out` | aplay | refused: not loaded by itself, a load resets the player's set-up (load, then `r13_playout_config`) |
+| `fw-acap-capture` without IMAGE | acap or araw | refused (pass the image: which of the two is the caller's choice) |
+| `fw-dv-capture` without IMAGE | dv | **the shipped `fpga/dv/out/dv.rbf` is loaded** (said so; manifest, .lint and PCI pad gates as `fw-fpga-load`) |
+| `fw-1394` | dv | refused |
+| `fw-stream` | any image of ours (`--expect-design NAME`: that one) | refused |
+| `fw-dv-out` | loads its image itself; the identity check after it names what answered | - |
+| `regs`, `rd`, `wr`, `stream` (vendor firmware) | `--design N` (now also a name: `--design aplay`), else any image of ours | refused, naming what runs |
+
+`--any-design` skips the check (generic register access on whatever runs). Within one invocation or script
+the f0 check runs once and holds until a line that can change the image. The app does the same on every
+mode start (`pinnacle_bringup_ensure`, docs/handoff/app-integration.md): it reads registers 00-03 and loads
+the mode's image when another one runs, with a log line naming both.
+
 **aplay interlocks** with our firmware: `fw-i2c-wr f0 20 ..` (PIXOE), `fw-i2c-wr 4a 11 ..` (VPO) and
 `fw-line codec-rst ..` go through the same checks as `wr` / `i2c-wr` / `reset f2` (`pin_aplay_guard_*`).
 Whether aplay runs is read first (FPGA status CONF_DONE, 0xf0 registers 00/01); with PA3 driven high the
@@ -408,7 +438,9 @@ does one operation in one run (bring-up included, ~0.3 s); `fw-script FILE` runs
 
 Script lines are the `fw-*` commands as on the command line (the `fw-` may be left out), `#` starts a
 comment, `sleep MS` waits (and serves the bus while the link is up: owed write responses, bus resets,
-keep-alive). A failing line stops the script unless it ends with ` !`. All `fw-1394` lines share one link
+keep-alive), `expect-design NAME` names the image the script's f0 lines are written for (checked at once:
+a script for aplay should start with `expect-design aplay`, as `r13_playout_config`'s does; without it an
+f0 line needs any image of ours; above). A failing line stops the script unless it ends with ` !`. All `fw-1394` lines share one link
 (the first one brings it up). Any other line except `fw-i2c-rd`, `fw-i2c-wr`, `fw-info`, `fw-ports`,
 `fw-echo`, `fw-fpga-status` takes the link and the streams down first (`fw-power`, `fw-fpga-load`,
 `fw-alt`, ...). Not in a script: `fw-load`, `fw-desc-check`, `fw-probe`, `fw-stream`, `fw-aplay-out`,

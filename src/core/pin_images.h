@@ -41,7 +41,7 @@ enum { PIN_IMAGE_FPGA = 0, PIN_IMAGE_FX2FW = 1 };
 typedef struct {
     const char *name;     /* "dv", "acap30", "marvin56-minimal", ... */
     int kind;             /* PIN_IMAGE_FPGA / PIN_IMAGE_FX2FW */
-    unsigned design;      /* FPGA: design id (register 01; 1 dv, 2 acap, 3 aplay, 4 araw, d pinmon, e pciprobe);
+    unsigned design;      /* FPGA: design id (register 01; 1 dv, 2 acap, 3 aplay, 4 araw, 5 dvout, d pinmon, e pciprobe);
                            * FX2: 0 */
     const char *file;     /* where it is built, relative to the source tree */
     uint32_t size;        /* bytes */
@@ -65,8 +65,34 @@ enum {
     PIN_IMAGE_OTHER_DESIGN = -4,    /* the hash is listed, but for another design */
 };
 
-/* "dv", "acap", "aplay", "araw", "pinmon", "pciprobe"; NULL for another id. */
+/* The design names, the one place (messages of the core, the CLI and MarvinFpgaTool): "dv", "acap",
+ * "aplay", "araw", "dvout", "pinmon", "pciprobe"; NULL for another id. */
 const char *pin_image_design_name(unsigned design);
+/* "dvout (design 5)", or "design 7" for an id without a name. */
+void pin_image_design_text(unsigned design, char *out, size_t cap);
+/* The design id of a name: a design name ("aplay"), a listed image name ("aplay30", "acap_pll"), or a hex
+ * id ("3", "0x3", 1..f). 0 if unknown. */
+unsigned pin_image_design_by_name(const char *name);
+/* The shipped image of a design to load when a command needs it: the listed FPGA entry named like the
+ * design ("aplay" -> fpga/aplay/out/aplay.rbf), else the first listed one of that design; NULL if this
+ * build ships none. */
+const pin_image_entry_t *pin_image_design_default(unsigned design);
+
+/* What runs in the FPGA, judged from registers 00-01 (magic 4D, design id) read at I2C 0xf0, against
+ * the design a command or mode needs (owner 2026-12-19: a diagnostic script read aplay registers from
+ * the dvout image and nothing said so). */
+enum {
+    PIN_RUNNING_OK = 0,
+    PIN_RUNNING_UNCONFIGURED = -1,   /* CONF_DONE low: no image is loaded */
+    PIN_RUNNING_NO_ANSWER = -2,      /* registers 00-01 could not be read at I2C 0xf0 */
+    PIN_RUNNING_NOT_OURS = -3,       /* register 00 is not 4D: not one of our images (a vendor bitstream?) */
+    PIN_RUNNING_OTHER_DESIGN = -4,   /* one of ours, another design */
+};
+/* conf_done: 1 loaded, 0 CONF_DONE low, -1 not known. read_ok: id[0..1] hold registers 00-01. want: the
+ * design needed, 0 = any image of ours. Returns PIN_RUNNING_*; why (may be NULL) gets, for anything but
+ * OK, the reason naming what runs and what is needed, e.g. "the running image is dvout (design 5); this
+ * needs aplay (design 3)" (no trailing period: callers append how to fix it). */
+int pin_image_running_check(int conf_done, int read_ok, const uint8_t *id, unsigned want, char *why, size_t cap);
 
 /* Checks a bitstream against tab (n entries; FX2 entries are ignored). design: the design id it is
  * loaded as, 0 = any of ours. label: the file name for the message. Returns PIN_IMAGE_*; *match (may
