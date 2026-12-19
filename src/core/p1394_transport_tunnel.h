@@ -85,6 +85,37 @@ typedef struct {
 #define P1394_DV_IR_RAW_OFF   0xf000u
 #define P1394_DV_IR_DESYNC    0x01
 
+/* phase 3: the dvout image (design id 5, identity 'D', 'O'; docs/handoff/phase3-dv-playout.md). The
+ * dv registers above stay; dvout adds the IT engine (60-81) and the stream-0 event drain (9d-ff). */
+#define P1394_DVOUT_R_IT_CTL    0x60   /* RW: P1394_DVOUT_IT_* below; 00 = IT reset (ring, parser, blocks, counters) */
+#define P1394_DVOUT_R_IT_CHUNK  0x61   /* RW: OUT chunk length in 512-byte packets - 1 */
+#define P1394_DVOUT_R_IT_CHAN   0x62   /* RW: b5:0 channel, b7:6 tag */
+#define P1394_DVOUT_R_IT_SPEED  0x63   /* RW: b2:0 speed (0 S100, 1 S200, 2 S400), b7:4 sy */
+#define P1394_DVOUT_R_IT_STATUS 0x64   /* R: 64-81 status (decoded by src/engine/pin_itrec) */
+#define P1394_DVOUT_IT_REGS     0x22   /* registers 60-81 as p1394_tunnel_it_status returns them */
+#define P1394_DVOUT_IT_ON       0x01   /* 60 b0: on (0 = IT reset) */
+#define P1394_DVOUT_IT_REPAY    0x02   /* 60 b1: underrun debt repaid by dropping host empty packets */
+#define P1394_DVOUT_IT_ZERO_LEN 0x04   /* 60 b2: underruns send zero-length packets (no CIP) */
+#define P1394_DVOUT_IT_FREE_K2  0x08   /* 60 b3: free block k when block k + 2 is fetched (no status writebacks) */
+#define P1394_DVOUT_IT_FWD_WB   0x10   /* 60 b4: forward the IT status writebacks as events (debug) */
+#define P1394_DVOUT_IT_EP2_ONLY 0x20   /* 60 b5: OUT records on EP 0x02 only (no EP2 / EP6 alternation) */
+#define P1394_DVOUT_R_DRAIN     0x9d   /* R: 9d waiting (sat. 255), 9e-9f popped u16 LE, a0-ff pop the record stream */
+#define P1394_DVOUT_DRAIN_MAX   57     /* record bytes per drain read: 3 + 57 = 60 = P1394_FX2FW_I2C_MAX_IO (the firmware itself would take 61) */
+
+/* OHCI 1.1 isochronous transmit (chapter 9; FW322 data sheet 5.43, 5.44, 5.58, 5.59) */
+#define P1394_OHCI_ISO_XMIT_INT_EVENT_CLEAR 0x094
+#define P1394_OHCI_ISO_XMIT_INT_MASK_CLEAR  0x09c
+#define P1394_OHCI_IT_CTX(n)        (0x200u + 16u * (unsigned)(n))   /* + P1394_OHCI_CTX_SET / _CLEAR / _CMDPTR */
+#define P1394_IT_CYCLE_MATCH_EN     0x80000000u   /* cleared by the HC once the context is active */
+#define P1394_IT_CYCLE_MATCH_SHIFT  16            /* bits 30:16: seconds bits 1:0 << 13 | cycle count */
+#define P1394_IT_CTX_RUN            0x00008000u
+#define P1394_IT_CTX_WAKE           0x00001000u
+#define P1394_IT_CTX_DEAD           0x00000800u
+#define P1394_IT_CTX_ACTIVE         0x00000400u
+#define P1394_IT_CTX_EVENT(v)       ((v) & 0x1fu) /* event code after an OUTPUT_LAST (0x11 ack_complete) */
+#define P1394_IT_DESC_BLOCKS        16            /* the dvout ring: 16 blocks of 64 bytes, Z = 3 */
+#define P1394_IT_DESC_Z             3
+
 /* OHCI 1.1 isochronous receive (chapter 10; FW322 data sheet 5.60-5.62) */
 #define P1394_OHCI_ISO_RECV_INT_EVENT_CLEAR 0x0a4
 #define P1394_OHCI_ISO_RECV_INT_MASK_CLEAR  0x0ac
@@ -141,6 +172,10 @@ typedef struct {
     unsigned ir_stop_tries;   /* ContextControl reads waiting for !active after run is cleared */
     int ir_raw;               /* 1 (bring-up): parser off, 98 b2: the FW3226's raw buffer-fill writes (header,
                                * payload, trailer) come back as events, handed to p1394_tunnel_t.ir_raw_fn */
+    /* phase 3 (docs/handoff/phase3-dv-playout.md) */
+    uint8_t ident[2];         /* image identity at registers 20-21: 'D', 'V' (dv), 'D', 'O' (dvout); 0, 0 = 'D', 'V' */
+    unsigned it_context;      /* OHCI IT context used by it_stop / it_status before an it_start (0-7) */
+    uint32_t it_desc_off;     /* the image's synthesized IT ring in region 0 (CommandPtr = tgt_base + this | Z 3) */
 } p1394_tunnel_config_t;
 
 void p1394_tunnel_config_default(p1394_tunnel_config_t *c);
@@ -215,6 +250,13 @@ typedef struct {
     void (*ir_raw_fn)(void *user, uint32_t off, uint32_t data);
     void *ir_raw_user;
     unsigned long ir_raw_quadlets;
+
+    /* isochronous transmit (dvout, p1394_tunnel_it_start / _stop) */
+    int it_running;
+    unsigned it_ctx;             /* the context of the last start (cfg.it_context until then) */
+    unsigned long it_starts, it_late_starts;
+    uint32_t it_ctl_read;        /* ContextControl read back after the start */
+    uint32_t it_start_cycle;     /* cycle timer (seconds * 8000 + count) read after the start, if cycle-matched */
 } p1394_tunnel_t;
 
 extern const p1394_transport_ops_t p1394_tunnel_ops;
@@ -262,6 +304,50 @@ int p1394_tunnel_ir_status(pinnacle_1394_t *l, uint8_t *status, uint8_t *packets
  * revision 3). Any pointer may be NULL. 0 or -1. */
 int p1394_tunnel_ir_status3(pinnacle_1394_t *l, uint8_t *status, uint8_t *packets, uint8_t *resyncs);
 
+/* --- isochronous transmit (dvout; phase3-dv-playout.md sections 4, 5, 10) ----------------------- */
+
+/* What the IT engine is set up with (registers 60-63). */
+typedef struct {
+    uint8_t control;          /* register 60: P1394_DVOUT_IT_ON | _REPAY | ... (spec: ON | REPAY) */
+    unsigned chunk_packets;   /* OUT chunk in 512-byte packets (1-256; default 32 = 16 KB) -> 61 = this - 1 */
+    unsigned channel;         /* 0-63 */
+    unsigned tag;             /* 0-3 (1: CIP, IEC 61883) */
+    unsigned speed;           /* 0 S100, 1 S200, 2 S400 */
+    unsigned sy;              /* 0-15 */
+} p1394_tunnel_dvout_it_cfg_t;
+
+void p1394_tunnel_dvout_it_cfg_default(p1394_tunnel_dvout_it_cfg_t *c);   /* ON | REPAY, 32, ch 63, tag 1, S100, sy 0 */
+
+/* The dvout IT reset in two halves (section 10 step 2), so the caller re-selects alt 2 (FIFORESET:
+ * stale OUT packets gone) between them:
+ *   p1394_tunnel_dvout_it_off    60 = 00: IT reset (ring, record parser, block state, counters);
+ *   p1394_tunnel_dvout_it_setup  61, 62, 63 in one write (auto-increment), then 60 = c->control.
+ * 0 or -1 (no register write path, a bad field, an I2C failure). */
+int p1394_tunnel_dvout_it_off(pinnacle_1394_t *l);
+int p1394_tunnel_dvout_it_setup(pinnacle_1394_t *l, const p1394_tunnel_dvout_it_cfg_t *c);
+
+/* Starts OHCI IT context ctx (0-7) on the dvout descriptor ring (section 10 step 4): ContextControlClear
+ * all, CommandPtr = tgt_base + it_desc_off | 3, IsoXmitIntMaskClear and IsoXmitIntEventClear bit ctx,
+ * ContextControlSet run (| cycleMatchEnable | match << 16), ContextControl read back.
+ * cycle_match: -1 = start at once; else S = seconds * 8000 + cycle count (as p1394_tunnel_cycle_timer
+ * returns; any seconds, the HC compares the low 2 bits, so S must be less than 4 s ahead).
+ * Returns 0 = running; 1 = running, but the cycle timer read after the start was already at or past S
+ * (the context waits until the 2-bit seconds come round, up to 4 s: stop and start again with a later
+ * S); -1 = failed (run not set or dead read back: the context is stopped again; or an I/O error). */
+int p1394_tunnel_it_start(pinnacle_1394_t *l, unsigned ctx, int32_t cycle_match);
+
+/* ContextControlClear run, waits (bounded, cfg.ir_stop_tries reads) for active to drop, then 60 = 00
+ * (skipped without a register write path). 0 or -1. */
+int p1394_tunnel_it_stop(pinnacle_1394_t *l);
+
+/* The IT context's ContextControl and dvout registers 60-81 (regs[i] = register 0x60 + i); either
+ * pointer may be NULL. 0 or -1. */
+int p1394_tunnel_it_status(pinnacle_1394_t *l, uint32_t *ctx_control, uint8_t regs[P1394_DVOUT_IT_REGS]);
+
+/* The OHCI CycleTimer: raw register, and cycle = seconds (7 bits) * 8000 + cycle count (a count
+ * >= 8000, never valid, reads as whole seconds). Either pointer may be NULL. 0 or -1. */
+int p1394_tunnel_cycle_timer(pinnacle_1394_t *l, uint32_t *raw, uint32_t *cycle);
+
 /* Raw access for tools and tests (0 or -1): one PCI configuration cycle, local RAM write, control. */
 int p1394_tunnel_cfg_write(p1394_tunnel_t *t, unsigned reg, uint32_t val);
 int p1394_tunnel_cfg_read(p1394_tunnel_t *t, unsigned reg, uint32_t *val);
@@ -294,11 +380,40 @@ typedef struct {
     int split_go;            /* 1: write the 12 entry bytes, then go separately (dv: same single entry) */
     int use_port;            /* 1: write the entry to reg_port (dv queue port) instead of entry + go */
     unsigned long entries;
+
+    /* dvout event drain (p1394_tunnel_io_i2c_drain): io.poll reads 3 + n bytes from reg_drain on */
+    int drain;
+    uint8_t reg_drain;       /* P1394_DVOUT_R_DRAIN */
+    unsigned drain_max;      /* n at most (P1394_DVOUT_DRAIN_MAX, at most 64) */
+    unsigned drain_idle;     /* n when nothing was known to be waiting (default 11: one type-2 record) */
+    unsigned drain_left;     /* committed bytes known to be waiting after the last read (255: maybe more) */
+    int drain_sync;          /* 0: the next byte position is unknown (first read, a gap, a bad header) */
+    uint16_t drain_pops;     /* expected pop count (9e-9f) of the next read */
+    int drain_pops_valid;    /* 0: no read yet (nothing to compare the pop count with) */
+    unsigned rec_hdr;        /* reassembly: header bytes seen (0-2) */
+    uint8_t rec_type;
+    unsigned rec_len, rec_have;
+    uint8_t rec[4096];
+    unsigned long drain_reads, drain_bytes, drain_pads, drain_records, drain_gaps, drain_skipped, drain_errors;
 } p1394_tunnel_i2c_io_t;
 
 /* Fills io with the I2C entry protocol over bus (s keeps its state; no event path: io->poll is
  * NULL, set it when the image has one). */
 void p1394_tunnel_io_i2c(p1394_tunnel_io_t *io, p1394_tunnel_i2c_io_t *s, const p1394_tunnel_i2c_t *bus);
+
+/* The same plus the dvout event drain as io->poll (s->drain = 1; phase3-dv-playout.md section 6): each
+ * I2C read from 9d returns the waiting count, the pop count before the read and n bytes of the
+ * stream-0 record stream (types 1 reply, 2 / 3 event, 4 notice, as the dv image's stream type 2).
+ * Records split across reads are reassembled; 0x00 at a record boundary is an empty-FIFO pad; complete
+ * records go to p1394_tunnel_record(). A pop count that does not continue (a read whose USB transfer
+ * failed popped bytes we never saw) is a gap: p1394_tunnel_stream_loss(), the partial record is dropped,
+ * and the parser resynchronises at the next record boundary the waiting count gives. */
+void p1394_tunnel_io_i2c_drain(p1394_tunnel_io_t *io, p1394_tunnel_i2c_io_t *s, const p1394_tunnel_i2c_t *bus);
+/* The drain's poll (user = the p1394_tunnel_i2c_io_t): reads while records are waiting, up to
+ * timeout_ms; the number of records handled, 0 on timeout, -1 when an I2C read failed. */
+int p1394_tunnel_i2c_drain_poll(void *user, pinnacle_1394_t *l, unsigned timeout_ms);
+/* Forgets the stream position (after the drain FIFO was flushed, register 04 b0 off / on). */
+void p1394_tunnel_i2c_drain_reset(p1394_tunnel_i2c_io_t *s);
 
 /* The I2C access over the core's image register functions (pinnacle_fpkt_read / _write: the vendor
  * firmware's config ops today). For our own FX2 firmware replace only this binding (EP1 commands

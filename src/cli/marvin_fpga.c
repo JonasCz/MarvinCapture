@@ -278,6 +278,21 @@ static void usage(void)
 "                 unless --transfers). --raw FILE: the image's raw IR mode instead (register 98 b2; --secs\n"
 "                 default 0.2; with --pause-ms: an overflow dumped raw): every FW3226 write quadlet to FILE\n"
 "                 and decoded (header / trailer layout, byte order, event codes, overflow fill; --dump N)\n"
+"  fw-dv-out FILE... [--secs N] [--play] [--channel N] [--speed s100|s200|s400] [--stall-ms N] [--zero-len]\n"
+"            [--no-debt] [--no-cycle-match] [--image PATH] [--dev-image]\n"
+"                 DV / HDV playout + virtual deck with the dvout image (phase 3, IT) in one process: loads\n"
+"                 PATH (default fpga/dvout/out/dvout.rbf; 30 MHz, PRST# released), alt 2 (EP 0x02 + 0x06 OUT),\n"
+"                 PA3 low, identity 01 = 5 / 'DO', 04 = 01, 55 = 03; link up over the tunnel with the I2C event\n"
+"                 drain and the AV/C unit directory; the virtual deck (oMPR / oPCR[0], FCP, AV/C) plays the\n"
+"                 FILEs. Transmits once a controller connects oPCR[0], or at once on a local broadcast\n"
+"                 connection on --channel N (63: no IRM). Per start: IT reset, S = cycle timer + 2000, template,\n"
+"                 prefill, context started with cycleMatch = S (late: again, bounded). --play: PLAY when the\n"
+"                 stream runs; --secs N: stop N s after the start (default: the files end or Ctrl-C). A status\n"
+"                 line a second (FPGA counters, first writeback vs S, drain, AV/C latency, ContextControl).\n"
+"                 Test knobs: --stall-ms N (the OUT writer pauses N ms once a second: forced underruns),\n"
+"                 --zero-len (underruns as zero-length packets), --no-debt, --no-cycle-match (start at once).\n"
+"                 RESULT OK: no framing error, no block overrun, first data writeback = S, no underruns\n"
+"                 (unless --stall-ms), writebacks clean; NO DATA (exit 5): nothing was transmitted\n"
 "  dv-raw FILE [--dump N]  offline: decode a fw-dv-capture --raw dump\n"
 "  fw-script FILE fw-* commands, one per line, in one process (no PA3 / image reset in between): fw-1394\n"
 "                 lines share one link; `sleep MS` serves the bus while it is up; a line ending in ' !' goes\n"
@@ -6009,6 +6024,73 @@ static int load_gates(opts_t *o)
     return 0;
 }
 
+/* ------------------------------------------------------------------ fw-dv-out (marvin_fpga_dvout.c) */
+
+/* The command is in marvin_fpga_dvout.c; here only what needs this file's static helpers: the
+ * manifest identity gate, the open of the unit with our firmware, and the image load (fw_fpga_load). */
+#include "marvin_fpga_dvout.h"
+
+typedef struct { devctx_t *d; pinnacle_fx2fw_t *c; } fw_dv_out_ctx_t;
+
+static int fw_dv_out_load(void *user, const fw_dv_out_opts_t *fo)
+{
+    fw_dv_out_ctx_t *x = user;
+    opts_t o;
+    opts_default(&o);
+    o.image = fo->image;
+    o.design = FW_DV_OUT_DESIGN;
+    o.dev_image = fo->dev_image;
+    return fw_fpga_load(x->d, x->c, &o);
+}
+
+static int fw_dv_out_main(const char *device, int argc, char **argv)
+{
+    for (int k = 0; k < argc; k++) {   /* -d and --debug may also come after the command */
+        if (!strcmp(argv[k], "-d") && k + 1 < argc) {
+            device = argv[k + 1];
+            memmove(&argv[k], &argv[k + 2], (size_t)(argc - k - 2) * sizeof(char *));
+            argc -= 2;
+            k--;
+        } else if (!strcmp(argv[k], "--debug")) {
+            g_debug = 1;
+            memmove(&argv[k], &argv[k + 1], (size_t)(argc - k - 1) * sizeof(char *));
+            argc--;
+            k--;
+        }
+    }
+    fw_dv_out_opts_t fo;
+    if (fw_dv_out_parse(argc, argv, &fo) != 0 || fw_dv_out_check(&fo) != 0)
+        return EXIT_USAGE;
+    opts_t o;
+    opts_default(&o);
+    o.image = fo.image;
+    o.design = FW_DV_OUT_DESIGN;
+    o.dev_image = fo.dev_image;
+    if (image_identity(&o) != 0 || lint_report(&o, 0) != 0)
+        return EXIT_USAGE;
+    pin_log_set_sink(log_sink, NULL);
+    signal(SIGINT, on_signal);
+    signal(SIGTERM, on_signal);
+    devctx_t d;
+    if (fw_dev_open(&d, device) != 0)
+        return EXIT_DEVICE;
+    pinnacle_fx2fw_t c;
+    pinnacle_fx2fw_attach(&c, &d.dev);
+    pinnacle_fx2fw_probe_t p;
+    pinnacle_fx2fw_err_t e = pinnacle_fx2fw_open(&c, 150, &p);
+    if (e != PINNACLE_FX2FW_OK) {
+        fprintf(stderr, "error: our firmware does not run on this unit (%s): MarvinFpgaTool fw-load --full --yes "
+                "first\n", pinnacle_fx2fw_strerror(e));
+        dev_close(&d);
+        return EXIT_DEVICE;
+    }
+    fw_dv_out_ctx_t lx = { &d, &c };
+    fw_dv_out_host_t h = { &d.dev, &c, fw_dv_out_load, &lx, &g_stop };
+    int code = cmd_fw_dv_out(&h, &fo);
+    dev_close(&d);
+    return code;
+}
+
 /* ------------------------------------------------------------------ main */
 
 static void opts_default(opts_t *o)
@@ -6048,6 +6130,8 @@ int main(int argc, char **argv)
         return EXIT_USAGE;
     }
     const char *cmd = argv[i++];
+    if (!strcmp(cmd, "fw-dv-out"))   /* its own options (marvin_fpga_dvout.c) */
+        return fw_dv_out_main(device, argc - i, argv + i);
     opts_t o;
     opts_default(&o);
     const char *pos[64];

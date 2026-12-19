@@ -403,9 +403,10 @@ if(EXISTS ${CMAKE_SOURCE_DIR}/src/api/pin_api.c)
     # MarvinFpgaTool: developer tool for our own FPGA images (docs/fpga-tool.md): load with the lint
     # gate, registers, the EP 0x82 + 0x86 packet stream, rate test, pin monitor. Not in the GUIs.
     # pin_deck.c: the AV/C transport commands of fw-dv-capture (needs only the core's p1394_avc)
-    add_executable(MarvinFpgaTool src/cli/marvin_fpga.c src/engine/pin_deck.c)
-    target_link_libraries(MarvinFpgaTool PRIVATE pinnacle_devsel pinnacle_core pinnacle_engine_pure
-        Threads::Threads)
+    # marvin_fpga_dvout.c: fw-dv-out (the playout's tape / deck / AV/C / packetizer: pinnacle_playout_pure)
+    add_executable(MarvinFpgaTool src/cli/marvin_fpga.c src/cli/marvin_fpga_dvout.c src/engine/pin_deck.c)
+    target_link_libraries(MarvinFpgaTool PRIVATE pinnacle_devsel pinnacle_playout_pure pinnacle_core
+        pinnacle_engine_pure Threads::Threads)
     if(PIN_BUILD_TESTS AND UNIX)
         # the image gates (manifest identity, --dev-image, .lint) without a device
         find_program(PIN_TEST_PYTHON3_TOOL python3)

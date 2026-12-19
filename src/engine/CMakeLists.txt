@@ -167,3 +167,10 @@ target_sources(pinnacle_engine_pure PRIVATE pin_dvcap.c)
 if(PIN_BUILD_TESTS)
     pinnacle_engine_test(test_pin_dvcap)
 endif()
+
+# dvout (DV/HDV playout image) host side: OUT record writer, CIP helpers, status decoder, drain parser,
+# C model of the FPGA IT engine (docs/handoff/phase3-dv-playout.md)
+target_sources(pinnacle_engine_pure PRIVATE pin_itrec.c)
+if(PIN_BUILD_TESTS)
+    pinnacle_engine_test(test_pin_itrec)
+endif()

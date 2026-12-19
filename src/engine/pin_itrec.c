@@ -1,0 +1,759 @@
+/* Pinnacle Studio 500-USB open driver
+ * Copyright (C) 2026 Jonas Cz.
+ *
+ * This program is free software: you can redistribute it and/or modify it
+ * under the terms of the GNU Affero General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or (at your
+ * option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful, but WITHOUT
+ * ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
+ * FITNESS FOR A PARTICULAR PURPOSE. See the GNU Affero General Public License
+ * for more details.
+ *
+ * You should have received a copy of the GNU Affero General Public License
+ * along with this program. If not, see <https://www.gnu.org/licenses/>.
+ */
+
+/* Host side of the "dvout" playout image: OUT record writer, CIP helpers, status decoder, drain
+ * parser and a C model of the FPGA's IT engine. See pin_itrec.h and docs/handoff/phase3-dv-playout.md. */
+
+#include "pin_itrec.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static uint16_t get16(const uint8_t *p)
+{
+    return (uint16_t)(p[0] | (p[1] << 8));
+}
+
+static uint32_t get32(const uint8_t *p)
+{
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+static void put16(uint8_t *p, uint16_t v)
+{
+    p[0] = (uint8_t)v;
+    p[1] = (uint8_t)(v >> 8);
+}
+
+static void put32(uint8_t *p, uint32_t v)
+{
+    p[0] = (uint8_t)v;
+    p[1] = (uint8_t)(v >> 8);
+    p[2] = (uint8_t)(v >> 16);
+    p[3] = (uint8_t)(v >> 24);
+}
+
+/* ------------------------------------------------------------------ CIP helpers */
+
+/* CIP quadlet 0 (wire order): byte 0 EOH/form + SID, byte 1 DBS, byte 2 FN/QPC/SPH, byte 3 DBC;
+ * quadlet 1: byte 4 EOH/form + FMT, bytes 5-7 FDF / SYT (IEC 61883-1 6.2.1). */
+int pin_itrec_cip_next_dbc(const uint8_t *pkt, size_t len, uint8_t *next_dbc)
+{
+    unsigned dbs, blocks;
+    if (!pkt || !next_dbc || len < PIN_ITREC_CIP || (len & 3u) || len > PIN_ITREC_MAX_PACKET) return -1;
+    dbs = pkt[1] ? pkt[1] : 256u;
+    blocks = (unsigned)((len - PIN_ITREC_CIP) / (4u * dbs));
+    *next_dbc = (uint8_t)(pkt[3] + blocks);
+    return 0;
+}
+
+int pin_itrec_cip_template(const uint8_t *pkt, size_t len, uint8_t out[PIN_ITREC_CIP])
+{
+    uint8_t dbc;
+    if (!out || pin_itrec_cip_next_dbc(pkt, len, &dbc) != 0) return -1;
+    memcpy(out, pkt, PIN_ITREC_CIP);
+    out[3] = dbc;
+    if (!(pkt[4] & 0x20)) {        /* FMT b5 clear: the format has an SYT field (DV) */
+        out[6] = 0xff;
+        out[7] = 0xff;
+    }
+    return 0;
+}
+
+/* ------------------------------------------------------------------ writer */
+
+void pin_itrec_config_default(pin_itrec_config_t *cfg)
+{
+    memset(cfg, 0, sizeof *cfg);
+    cfg->chunk_packets = PIN_ITREC_DEF_CHUNK;
+}
+
+int pin_itrec_init(pin_itrec_writer_t *w, const pin_itrec_config_t *cfg)
+{
+    pin_itrec_config_t c;
+    if (!w) return -1;
+    memset(w, 0, sizeof *w);
+    if (cfg) c = *cfg; else pin_itrec_config_default(&c);
+    if (c.chunk_packets == 0) c.chunk_packets = PIN_ITREC_DEF_CHUNK;
+    if (c.chunk_packets < 1 || c.chunk_packets > PIN_ITREC_MAX_CHUNK || !c.on_chunk) return -1;
+    w->cfg = c;
+    w->chunk_bytes = (size_t)c.chunk_packets * PIN_ITREC_PACKET;
+    w->cap = w->chunk_bytes + PIN_ITREC_HDR + PIN_ITREC_MAX_PAYLOAD;
+    w->buf = (uint8_t *)malloc(w->cap);
+    return w->buf ? 0 : -1;
+}
+
+void pin_itrec_free(pin_itrec_writer_t *w)
+{
+    if (!w) return;
+    free(w->buf);
+    w->buf = NULL;
+}
+
+void pin_itrec_reset(pin_itrec_writer_t *w)
+{
+    w->len = 0;
+    w->seq = 0;
+    w->next_dbc = 0;
+    w->have_dbc = 0;
+    w->chunk_idx = 0;
+    w->records = w->chunks = w->packets = w->data_packets = w->empty_packets = w->templates = w->pad_bytes = 0;
+}
+
+static void drain(pin_itrec_writer_t *w)
+{
+    while (w->len >= w->chunk_bytes) {
+        int ep = (w->cfg.single_ep || (w->chunk_idx & 1u) == 0) ? PIN_ITREC_EP_A : PIN_ITREC_EP_B;
+        w->cfg.on_chunk(w->cfg.user, ep, w->buf, w->chunk_bytes);
+        w->len -= w->chunk_bytes;
+        memmove(w->buf, w->buf + w->chunk_bytes, w->len);
+        w->chunk_idx++;
+        w->chunks++;
+    }
+}
+
+int pin_itrec_add_raw(pin_itrec_writer_t *w, unsigned tag, uint8_t flags, const uint8_t *payload, size_t len)
+{
+    uint8_t *p;
+    if (!w || !w->buf || tag > 15 || len > PIN_ITREC_MAX_PAYLOAD || (len && !payload && tag != PIN_ITREC_TAG_PAD))
+        return -1;
+    p = w->buf + w->len;
+    p[0] = PIN_ITREC_MAGIC;
+    p[1] = flags;
+    p[2] = w->seq++;
+    p[3] = (uint8_t)len;
+    p[4] = (uint8_t)((tag << 4) | (len >> 8));
+    if (len) {
+        if (payload) memcpy(p + PIN_ITREC_HDR, payload, len);
+        else memset(p + PIN_ITREC_HDR, 0, len);
+    }
+    w->len += PIN_ITREC_HDR + len;
+    w->records++;
+    drain(w);
+    return 0;
+}
+
+int pin_itrec_add_packet(pin_itrec_writer_t *w, const uint8_t *pkt, size_t len)
+{
+    uint8_t flags;
+    if (!w || len > PIN_ITREC_MAX_PACKET || (len & 3u) || (len && !pkt)) return -1;
+    if (len == 0) {
+        flags = w->have_dbc ? w->next_dbc : 0;
+    } else if (pin_itrec_cip_next_dbc(pkt, len, &flags) != 0) {
+        return -1;
+    }
+    if (pin_itrec_add_raw(w, PIN_ITREC_TAG_PACKET, flags, pkt, len) != 0) return -1;
+    w->next_dbc = flags;
+    w->have_dbc = 1;
+    w->packets++;
+    if (len > PIN_ITREC_CIP) w->data_packets++;
+    else w->empty_packets++;
+    return 0;
+}
+
+int pin_itrec_add_template(pin_itrec_writer_t *w, const uint8_t cip[PIN_ITREC_CIP])
+{
+    if (!cip) return -1;
+    if (pin_itrec_add_raw(w, PIN_ITREC_TAG_TEMPLATE, 0, cip, PIN_ITREC_CIP) != 0) return -1;
+    w->templates++;
+    return 0;
+}
+
+int pin_itrec_flush(pin_itrec_writer_t *w)
+{
+    if (!w || !w->buf) return -1;
+    while (w->len != 0) {
+        size_t r = w->chunk_bytes - w->len;
+        size_t plen;
+        if (r >= PIN_ITREC_HDR) {
+            plen = r - PIN_ITREC_HDR;
+            if (plen > PIN_ITREC_MAX_PAYLOAD) {
+                size_t rest;
+                plen = PIN_ITREC_MAX_PAYLOAD;
+                rest = r - (plen + PIN_ITREC_HDR);
+                if (rest >= 1 && rest < PIN_ITREC_HDR) plen -= PIN_ITREC_HDR;
+            }
+        } else {
+            plen = r - PIN_ITREC_HDR + PIN_ITREC_PACKET;   /* runs into the next packet */
+        }
+        w->pad_bytes += PIN_ITREC_HDR + plen;
+        if (pin_itrec_add_raw(w, PIN_ITREC_TAG_PAD, 0, NULL, plen) != 0) return -1;
+    }
+    return 0;
+}
+
+size_t pin_itrec_pending(const pin_itrec_writer_t *w)
+{
+    return w ? w->len : 0;
+}
+
+/* ------------------------------------------------------------------ status block */
+
+int pin_itrec_status_decode(pin_itrec_status_t *st, const uint8_t *regs, size_t len)
+{
+    const uint8_t *b = regs;
+    if (!st || !regs || len < PIN_ITREC_STATUS_BYTES) return -1;
+    memset(st, 0, sizeof *st);
+    st->control = b[0x00];
+    st->chunk_m1 = b[0x01];
+    st->chan_tag = b[0x02];
+    st->channel = b[0x02] & 0x3fu;
+    st->tag = b[0x02] >> 6;
+    st->speed_sy = b[0x03];
+    st->speed = b[0x03] & 7u;
+    st->sy = b[0x03] >> 4;
+    st->status = b[0x04];
+    st->on = b[0x04] & 1;
+    st->framing_error = (b[0x04] >> 1) & 1;
+    st->err_code = (b[0x04] >> 2) & 3;
+    st->playing = (b[0x04] >> 4) & 1;
+    st->pending = (b[0x04] >> 5) & 1;
+    st->template_ok = (b[0x04] >> 6) & 1;
+    st->block_overrun = (b[0x04] >> 7) & 1;
+    st->next_assign = b[0x05] & 0xfu;
+    st->next_free = b[0x05] >> 4;
+    st->ring_free_quadlets = get16(b + 0x06);
+    st->data_packets = get16(b + 0x08);
+    st->host_empties = get16(b + 0x0a);
+    st->underruns = get16(b + 0x0c);
+    st->skipped = get16(b + 0x0e);
+    st->debt = b[0x10];
+    st->wb_errors = b[0x11];
+    st->last_wb = get32(b + 0x12);
+    st->first_wb = get32(b + 0x16);
+    st->records = get16(b + 0x1a);
+    st->out_packets = get16(b + 0x1c);
+    st->odd_fetches = b[0x1e];
+    st->writebacks = b[0x1f];
+    st->seq_expected = b[0x20];
+    st->pending_packets = b[0x21];
+    return 0;
+}
+
+unsigned pin_itrec_wb_event(uint32_t wb) { return (wb >> 16) & 0x1fu; }
+unsigned pin_itrec_wb_cycle(uint32_t wb) { return wb & 0x1fffu; }
+unsigned pin_itrec_wb_sec3(uint32_t wb) { return (wb >> 13) & 7u; }
+
+int pin_itrec_wb_is_cycle(uint32_t wb, uint32_t s)
+{
+    return pin_itrec_wb_cycle(wb) == s % 8000u && pin_itrec_wb_sec3(wb) == (s / 8000u) % 8u;
+}
+
+uint64_t pin_itrec_extend16(uint64_t prev, uint16_t now)
+{
+    uint16_t lo = (uint16_t)prev;
+    return prev + (uint16_t)(now - lo);
+}
+
+void pin_itrec_status_line(const pin_itrec_status_t *st, char *out, size_t cap)
+{
+    if (!out || !cap) return;
+    if (!st) { out[0] = 0; return; }
+    snprintf(out, cap,
+             "60=%02x 64=%02x%s%s%s data %u empty %u underrun %u skipped %u debt %u wb %u (bad %u) "
+             "ring free %u q pending %u asg %u free %u rec %u out %u seq %02x%s%s",
+             st->control, st->status, st->on ? " on" : " off", st->playing ? " playing" : "",
+             st->template_ok ? " tpl" : "", st->data_packets, st->host_empties, st->underruns, st->skipped,
+             st->debt, st->writebacks, st->wb_errors, st->ring_free_quadlets, st->pending_packets,
+             st->next_assign, st->next_free, st->records, st->out_packets, st->seq_expected,
+             st->framing_error ? (st->err_code == PIN_ITREC_ERR_MAGIC ? " FRAMING(magic)" :
+                                  st->err_code == PIN_ITREC_ERR_SEQ ? " FRAMING(seq)" :
+                                  st->err_code == PIN_ITREC_ERR_LEN ? " FRAMING(length)" : " FRAMING")
+                                : "",
+             st->block_overrun ? " BLOCK-OVERRUN" : "");
+}
+
+/* ------------------------------------------------------------------ drain parser */
+
+void pin_itrec_drain_init(pin_itrec_drain_t *d, pin_itrec_rec_fn fn, void *user)
+{
+    memset(d, 0, sizeof *d);
+    d->on_record = fn;
+    d->user = user;
+}
+
+void pin_itrec_drain_reset(pin_itrec_drain_t *d)
+{
+    pin_itrec_rec_fn fn = d->on_record;
+    void *user = d->user;
+    pin_itrec_drain_init(d, fn, user);
+}
+
+static void drain_resync(pin_itrec_drain_t *d)
+{
+    d->synced = 0;
+    d->skip_valid = 0;
+    d->hdr = 0;
+    d->have = 0;
+}
+
+int pin_itrec_drain_feed(pin_itrec_drain_t *d, const uint8_t *rd, size_t n)
+{
+    unsigned waiting;
+    uint16_t pops, pos;
+    size_t i;
+    int recs = 0, gap = 0;
+    if (!d || !rd || n < 3) return -1;
+    d->reads++;
+    waiting = rd[0];
+    pops = get16(rd + 1);
+    d->waiting = waiting;
+    if (!d->pops_valid) {
+        d->pops_valid = 1;
+        if (pops == 0) d->synced = 1;     /* GUESS: the count starts at 0 at a record boundary */
+        else drain_resync(d);
+    } else if (d->synced && pops != d->pops) {
+        d->gaps++;
+        gap = 1;
+        drain_resync(d);
+    }
+    if (!d->synced) {
+        /* committed = popped + waiting is a record boundary (records are committed whole); with 9d
+         * saturated it is not known: skip this read and look again at the next */
+        d->skip_valid = waiting < 255;
+        d->skip_to = (uint16_t)(pops + waiting);
+    }
+    pos = pops;
+    for (i = 3; i < n; i++) {
+        uint8_t b = rd[i];
+        if (!d->synced) {
+            if (d->skip_valid && pos == d->skip_to) {
+                d->synced = 1;
+            } else {
+                d->skipped++;
+                pos++;
+                continue;
+            }
+        }
+        if (d->hdr == 0 && b == 0x00) {   /* pad at a record boundary: nothing was popped */
+            d->pads++;
+            continue;
+        }
+        pos++;
+        d->bytes++;
+        if (d->hdr == 0) {
+            d->h0 = b;
+            d->hdr = 1;
+        } else if (d->hdr == 1) {
+            d->type = d->h0 >> 4;
+            d->len = ((unsigned)(d->h0 & 0x0f) << 8) | b;
+            d->have = 0;
+            d->hdr = 2;
+            if (d->len == 0) {
+                if (d->on_record) d->on_record(d->user, d->type, d->rec, 0);
+                d->records++;
+                recs++;
+                d->hdr = 0;
+            }
+        } else {
+            d->rec[d->have++] = b;
+            if (d->have == d->len) {
+                if (d->on_record) d->on_record(d->user, d->type, d->rec, d->len);
+                d->records++;
+                recs++;
+                d->hdr = 0;
+                d->have = 0;
+            }
+        }
+    }
+    if (!d->synced && d->skip_valid && pos == d->skip_to) d->synced = 1;
+    d->pops = pos;
+    return gap ? -2 : recs;
+}
+
+/* ------------------------------------------------------------------ FPGA IT engine model */
+
+#define RING_ENTRIES 1024          /* 4096 bytes / 4: at most this many packets (empty ones use 4 + 0) */
+#define VWRAP_QUADS  8192u         /* 32 KB virtual space of the ring addresses */
+
+typedef struct {
+    unsigned len, cost;            /* wire bytes; ring bytes (header quadlet + data + wrap waste) */
+    uint8_t flags;
+    long host_index;
+    uint8_t data[PIN_ITREC_MAX_PACKET];
+} ring_ent_t;
+
+typedef struct {
+    int underrun;
+    long ent;                      /* ring entry index (absolute), -1 underrun */
+    pin_itrec_wire_t wire;
+} blk_t;
+
+enum { P_H0, P_H1, P_H2, P_H3, P_H4, P_WAIT, P_PAY };
+
+struct pin_itrec_model {
+    pin_itrec_model_config_t cfg;
+    uint8_t control, chan_reg, speed_reg;
+    /* OUT side */
+    uint8_t *q[2];
+    size_t qlen[2], qcap[2], qoff[2];
+    int cur;
+    size_t chunk_left;
+    uint64_t bytes_in;
+    int pst;
+    uint8_t flags, lo, seq_exp;
+    unsigned tag, plen, got;
+    uint8_t pay[PIN_ITREC_MAX_PAYLOAD];
+    int err, err_code;
+    uint16_t records, out_packets;
+    /* ring */
+    ring_ent_t *ring;
+    long r_head, r_pend, r_tail;   /* absolute indices: freed up to head, assigned up to pend, written up to tail */
+    unsigned used;
+    uint32_t voff;                 /* running virtual offset, quadlets */
+    long host_count;
+    uint8_t tpl[PIN_ITREC_CIP];
+    int tpl_ok;
+    /* blocks */
+    blk_t inflight[PIN_ITREC_BLOCKS];
+    unsigned n_inflight;
+    unsigned asg, done;
+    int playing, overrun, have_last;
+    uint8_t last_flags;
+    uint16_t data_pk, host_empty, underruns, skipped;
+    uint8_t debt, writebacks;
+    uint32_t last_wb, first_wb;
+    uint32_t cycle;                /* cycle of the next transmission */
+};
+
+pin_itrec_model_t *pin_itrec_model_new(const pin_itrec_model_config_t *cfg)
+{
+    pin_itrec_model_t *m;
+    if (!cfg) return NULL;
+    m = (pin_itrec_model_t *)calloc(1, sizeof *m);
+    if (!m) return NULL;
+    m->cfg = *cfg;
+    if (m->cfg.chunk_packets == 0) m->cfg.chunk_packets = PIN_ITREC_DEF_CHUNK;
+    if (m->cfg.fetch_ahead == 0) m->cfg.fetch_ahead = 2;
+    if (m->cfg.chunk_packets < 1 || m->cfg.chunk_packets > PIN_ITREC_MAX_CHUNK || m->cfg.fetch_ahead < 0 ||
+        m->cfg.fetch_ahead > PIN_ITREC_BLOCKS - 2) {
+        free(m);
+        return NULL;
+    }
+    m->ring = (ring_ent_t *)calloc(RING_ENTRIES, sizeof *m->ring);
+    if (!m->ring) {
+        free(m);
+        return NULL;
+    }
+    m->chan_reg = 0x7f;
+    pin_itrec_model_reset(m, cfg->control);
+    return m;
+}
+
+void pin_itrec_model_free(pin_itrec_model_t *m)
+{
+    if (!m) return;
+    free(m->q[0]);
+    free(m->q[1]);
+    free(m->ring);
+    free(m);
+}
+
+void pin_itrec_model_reset(pin_itrec_model_t *m, uint8_t control)
+{
+    uint8_t *q0 = m->q[0], *q1 = m->q[1];
+    size_t c0 = m->qcap[0], c1 = m->qcap[1];
+    ring_ent_t *ring = m->ring;
+    pin_itrec_model_config_t cfg = m->cfg;
+    uint8_t chan = m->chan_reg, speed = m->speed_reg;
+    memset(m, 0, sizeof *m);
+    m->cfg = cfg;
+    m->q[0] = q0; m->q[1] = q1; m->qcap[0] = c0; m->qcap[1] = c1;
+    m->ring = ring;
+    m->chan_reg = chan;
+    m->speed_reg = speed;
+    m->control = control;
+    m->chunk_left = (size_t)cfg.chunk_packets * PIN_ITREC_PACKET;
+    m->pst = P_H0;
+    m->cycle = cfg.start_cycle;
+}
+
+static unsigned ring_cost(const pin_itrec_model_t *m, unsigned len)
+{
+    uint32_t q = 1u + len / 4u, o = m->voff % VWRAP_QUADS, waste = 0;
+    if (!m->cfg.no_wrap_waste && o + q > VWRAP_QUADS) waste = VWRAP_QUADS - o;
+    return 4u * (q + waste);
+}
+
+static void ring_push(pin_itrec_model_t *m)
+{
+    ring_ent_t *e = &m->ring[m->r_tail % RING_ENTRIES];
+    unsigned cost = ring_cost(m, m->plen);
+    e->len = m->plen;
+    e->cost = cost;
+    e->flags = m->flags;
+    e->host_index = m->host_count++;
+    memcpy(e->data, m->pay, m->plen);
+    m->voff += cost / 4u;
+    m->used += cost;
+    m->r_tail++;
+}
+
+static void parse_fail(pin_itrec_model_t *m, int code)
+{
+    m->err = 1;
+    m->err_code = code;
+}
+
+/* rec_out + the writer: returns 0 when the byte could not be taken (back-pressure) */
+static int parse_byte(pin_itrec_model_t *m, uint8_t b)
+{
+    if (m->err) return 1;
+    switch (m->pst) {
+    case P_H0:
+        if (b == PIN_ITREC_MAGIC) m->pst = P_H1;
+        else parse_fail(m, PIN_ITREC_ERR_MAGIC);
+        return 1;
+    case P_H1:
+        m->flags = b;
+        m->pst = P_H2;
+        return 1;
+    case P_H2:
+        if (b == m->seq_exp) m->pst = P_H3;
+        else parse_fail(m, PIN_ITREC_ERR_SEQ);
+        return 1;
+    case P_H3:
+        m->lo = b;
+        m->pst = P_H4;
+        return 1;
+    case P_H4:
+        m->plen = (((unsigned)b & 0x0f) << 8) | m->lo;
+        m->tag = b >> 4;
+        m->got = 0;
+        m->seq_exp++;
+        m->records++;
+        if (m->tag == PIN_ITREC_TAG_PACKET && ((m->plen & 3u) || m->plen > PIN_ITREC_MAX_PACKET)) {
+            parse_fail(m, PIN_ITREC_ERR_LEN);
+            return 1;
+        }
+        if (m->tag == PIN_ITREC_TAG_TEMPLATE && m->plen != PIN_ITREC_CIP) {
+            parse_fail(m, PIN_ITREC_ERR_LEN);   /* GUESS: a template of another length is a length error */
+            return 1;
+        }
+        m->pst = m->tag == PIN_ITREC_TAG_PACKET ? P_WAIT : P_PAY;
+        if (m->pst == P_PAY && m->plen == 0) m->pst = P_H0;
+        return 1;
+    case P_WAIT:
+        /* the whole record must fit in the ring before its payload is read */
+        if (m->used + ring_cost(m, m->plen) > PIN_ITREC_RING_BYTES ||
+            m->r_tail - m->r_head >= RING_ENTRIES)
+            return 0;
+        m->pst = P_PAY;   /* plen > 0 here: pump() completes zero-length records itself */
+        /* fall through */
+    default:
+        m->pay[m->got++] = b;
+        if (m->got == m->plen) {
+            if (m->tag == PIN_ITREC_TAG_PACKET) ring_push(m);
+            else if (m->tag == PIN_ITREC_TAG_TEMPLATE) {
+                memcpy(m->tpl, m->pay, PIN_ITREC_CIP);
+                m->tpl_ok = 1;
+            }
+            m->pst = P_H0;
+        }
+        return 1;
+    }
+}
+
+static void pump(pin_itrec_model_t *m)
+{
+    size_t chunk_bytes = (size_t)m->cfg.chunk_packets * PIN_ITREC_PACKET;
+    int single = (m->control & PIN_ITREC_CTRL_EP2_ONLY) != 0;
+    if (!(m->control & PIN_ITREC_CTRL_ON)) return;
+    for (;;) {
+        int e = single ? 0 : m->cur;
+        size_t avail = m->qlen[e] - m->qoff[e];
+        /* a zero-length packet record completes on the next byte's arrival check */
+        if (m->pst == P_WAIT && m->plen == 0 &&
+            m->used + ring_cost(m, 0) <= PIN_ITREC_RING_BYTES && m->r_tail - m->r_head < RING_ENTRIES) {
+            ring_push(m);
+            m->pst = P_H0;
+            continue;
+        }
+        if (avail == 0) break;
+        if (!parse_byte(m, m->q[e][m->qoff[e]])) break;
+        m->qoff[e]++;
+        m->bytes_in++;
+        if (m->bytes_in % PIN_ITREC_PACKET == 0) m->out_packets++;
+        if (--m->chunk_left == 0) {
+            m->chunk_left = chunk_bytes;
+            if (!single) m->cur ^= 1;
+        }
+    }
+    for (int e = 0; e < 2; e++)
+        if (m->qoff[e] == m->qlen[e]) m->qoff[e] = m->qlen[e] = 0;
+}
+
+int pin_itrec_model_feed(pin_itrec_model_t *m, int ep, const uint8_t *data, size_t len)
+{
+    int e;
+    if (!m) return -1;
+    if (ep == PIN_ITREC_EP_A) e = 0;
+    else if (ep == PIN_ITREC_EP_B && !(m->control & PIN_ITREC_CTRL_EP2_ONLY)) e = 1;
+    else return -1;
+    if (len % PIN_ITREC_PACKET != 0 || (len && !data)) return -1;
+    if (m->qlen[e] + len > m->qcap[e]) {
+        size_t nc = m->qcap[e] ? m->qcap[e] : 16384;
+        uint8_t *nb;
+        if (m->qoff[e]) {
+            memmove(m->q[e], m->q[e] + m->qoff[e], m->qlen[e] - m->qoff[e]);
+            m->qlen[e] -= m->qoff[e];
+            m->qoff[e] = 0;
+        }
+        while (nc < m->qlen[e] + len) nc *= 2;
+        if (nc > m->qcap[e]) {
+            nb = (uint8_t *)realloc(m->q[e], nc);
+            if (!nb) return -1;
+            m->q[e] = nb;
+            m->qcap[e] = nc;
+        }
+    }
+    if (len) memcpy(m->q[e] + m->qlen[e], data, len);
+    m->qlen[e] += len;
+    pump(m);
+    return 0;
+}
+
+size_t pin_itrec_model_queued(const pin_itrec_model_t *m)
+{
+    return m ? (m->qlen[0] - m->qoff[0]) + (m->qlen[1] - m->qoff[1]) : 0;
+}
+
+unsigned pin_itrec_model_ring_used(const pin_itrec_model_t *m)
+{
+    return m ? m->used : 0;
+}
+
+static int is_empty_len(unsigned len)
+{
+    return len == 0 || len == PIN_ITREC_CIP;
+}
+
+/* The block decision at the FW3226's first read of block asg. */
+static void assign(pin_itrec_model_t *m)
+{
+    blk_t *b;
+    if (m->n_inflight >= PIN_ITREC_BLOCKS) {
+        m->overrun = 1;
+        return;
+    }
+    b = &m->inflight[m->n_inflight++];
+    memset(b, 0, sizeof *b);
+    while (m->debt > 0 && (m->control & PIN_ITREC_CTRL_REPAY) && m->r_pend < m->r_tail &&
+           is_empty_len(m->ring[m->r_pend % RING_ENTRIES].len)) {
+        m->r_pend++;                    /* dropped: freed with the next freed block */
+        m->skipped++;
+        m->debt--;
+    }
+    if (m->r_pend < m->r_tail) {
+        ring_ent_t *e = &m->ring[m->r_pend % RING_ENTRIES];
+        b->ent = m->r_pend++;
+        b->wire.len = e->len;
+        memcpy(b->wire.data, e->data, e->len);
+        b->wire.host_index = e->host_index;
+        m->playing = 1;
+        if (is_empty_len(e->len)) m->host_empty++;
+        else m->data_pk++;
+        m->last_flags = e->flags;
+        m->have_last = 1;
+    } else {
+        b->underrun = 1;
+        b->ent = -1;
+        b->wire.underrun = 1;
+        b->wire.host_index = -1;
+        if (m->playing) {
+            m->underruns++;
+            if (m->debt < 255) m->debt++;
+        }
+        if (m->control & PIN_ITREC_CTRL_ZERO_LEN) {
+            b->wire.len = 0;
+        } else {
+            b->wire.len = PIN_ITREC_CIP;
+            memcpy(b->wire.data, m->tpl, PIN_ITREC_CIP);
+            if (m->have_last) b->wire.data[3] = m->last_flags;
+        }
+    }
+    m->asg = (m->asg + 1) % PIN_ITREC_BLOCKS;
+}
+
+void pin_itrec_model_cycle(pin_itrec_model_t *m, pin_itrec_wire_t *out)
+{
+    blk_t b;
+    uint32_t ts, wb;
+    if (!m || !out) return;
+    memset(out, 0, sizeof *out);
+    out->host_index = -1;
+    if (!(m->control & PIN_ITREC_CTRL_ON)) {
+        out->underrun = 1;
+        out->cycle = m->cycle;
+        return;
+    }
+    pump(m);
+    while (m->n_inflight < (unsigned)m->cfg.fetch_ahead + 1u) assign(m);
+    b = m->inflight[0];
+    memmove(&m->inflight[0], &m->inflight[1], (m->n_inflight - 1) * sizeof m->inflight[0]);
+    m->n_inflight--;
+    *out = b.wire;
+    out->cycle = m->cycle;
+    /* status writeback of the block: frees the ring up to the end of its packet */
+    if (b.ent >= 0) {
+        while (m->r_head <= b.ent) {
+            m->used -= m->ring[m->r_head % RING_ENTRIES].cost;
+            m->r_head++;
+        }
+    }
+    ts = (((m->cycle / 8000u) & 7u) << 13) | (m->cycle % 8000u);
+    wb = ((uint32_t)PIN_ITREC_EVT_ACK_COMPLETE << 16) | ts;
+    m->last_wb = wb;
+    if (!b.underrun && b.wire.len > PIN_ITREC_CIP && m->first_wb == 0) m->first_wb = wb;
+    m->writebacks++;
+    m->done = (m->done + 1) % PIN_ITREC_BLOCKS;
+    m->cycle = (m->cycle + 1) % (128u * 8000u);
+    pump(m);
+}
+
+void pin_itrec_model_regs(const pin_itrec_model_t *m, uint8_t r[PIN_ITREC_STATUS_BYTES])
+{
+    long pend;
+    memset(r, 0, PIN_ITREC_STATUS_BYTES);
+    if (!m) return;
+    pend = m->r_tail - m->r_pend;
+    r[0x00] = m->control;
+    r[0x01] = (uint8_t)(m->cfg.chunk_packets - 1);
+    r[0x02] = m->chan_reg;
+    r[0x03] = m->speed_reg;
+    r[0x04] = (uint8_t)((m->control & PIN_ITREC_CTRL_ON ? PIN_ITREC_ST_ON : 0) |
+                        (m->err ? PIN_ITREC_ST_FRAMING | (m->err_code << PIN_ITREC_ST_ERR_SHIFT) : 0) |
+                        (m->playing ? PIN_ITREC_ST_PLAYING : 0) | (pend > 0 ? PIN_ITREC_ST_PENDING : 0) |
+                        (m->tpl_ok ? PIN_ITREC_ST_TEMPLATE : 0) | (m->overrun ? PIN_ITREC_ST_OVERRUN : 0));
+    r[0x05] = (uint8_t)((m->done << 4) | m->asg);
+    put16(r + 0x06, (uint16_t)((PIN_ITREC_RING_BYTES - m->used) / 4u));
+    put16(r + 0x08, m->data_pk);
+    put16(r + 0x0a, m->host_empty);
+    put16(r + 0x0c, m->underruns);
+    put16(r + 0x0e, m->skipped);
+    r[0x10] = m->debt;
+    r[0x11] = 0;
+    put32(r + 0x12, m->last_wb);
+    put32(r + 0x16, m->first_wb);
+    put16(r + 0x1a, m->records);
+    put16(r + 0x1c, m->out_packets);
+    r[0x1e] = 0;
+    r[0x1f] = m->writebacks;
+    r[0x20] = m->seq_exp;
+    r[0x21] = (uint8_t)(pend > 255 ? 255 : pend);
+}
