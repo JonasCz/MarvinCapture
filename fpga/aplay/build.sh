@@ -1,6 +1,6 @@
 #!/bin/sh
-# Builds aplay.rbf with Quartus II 11.0 in the OrbStack VM "re" (FEX-Emu launcher fpga/tools/quartus,
-# as fpga/pinmon/build.sh), runs the slow- and fast-model timing analyses (out/<img>.sta.rpt,
+# Builds aplay.rbf with Quartus II 11.0 on the Linux build host
+# (scripts/fpga-remote.sh), runs the slow- and fast-model timing analyses (out/<img>.sta.rpt,
 # out/<img>_fast.sta.rpt) and then the safety lint on the Mac (scripts/re/lint_rbf.py; on PASS it
 # writes out/<img>.rbf.lint).
 #   fpga/aplay/build.sh            -> out/aplay.rbf     IFCLK 48 MHz, SLRD from the PLL (SLRD_PS in aplay.v)
@@ -33,14 +33,13 @@ drv=$img                                   # the image's entry in the drive tabl
 img="$img${TAG:-}"                         # TAG=_x: a separate image name (parallel builds, seed searches)
 mkdir -p "$here/out"
 python3 -I "$repo/scripts/re/drive_table.py" qsf "$drv" > "$here/out/$img.drive.qsf"
-orb -m re bash -c "
+"$repo/scripts/fpga-remote.sh" run "$img" "$here" "
 set -e
-Q='$repo/fpga/tools/quartus'
-rm -rf /tmp/$img && mkdir -p /tmp/$img/aplay /tmp/$img/common
-cp '$here'/aplay.v '$here'/aplay_video.v '$here'/aplay_audio.v '$here'/aplay_afifo.v '$here'/aplay.sdc '$here'/aplay.qsf '$here'/aplay.qpf /tmp/$img/aplay/
-for f in fx2_out_rd fx2_bus_arb rec_out pkt_in rec_fifo crc32_8 regs_common i2c_slave; do cp '$here'/../common/\$f.v /tmp/$img/aplay/; done
-cp '$here'/../common/marvin700_pins.qsf /tmp/$img/common/
-cd /tmp/$img/aplay
+mkdir -p \$W/aplay \$W/common
+cp \$H/aplay.v \$H/aplay_video.v \$H/aplay_audio.v \$H/aplay_afifo.v \$H/aplay.sdc \$H/aplay.qsf \$H/aplay.qpf \$W/aplay/
+for f in fx2_out_rd fx2_bus_arb rec_out pkt_in rec_fifo crc32_8 regs_common i2c_slave; do cp \$H/../common/\$f.v \$W/aplay/; done
+cp \$H/../common/marvin700_pins.qsf \$W/common/
+cd \$W/aplay
 if [ -n '${PS:-}' ]; then sed -i 's/SLRD_PS   = \"[0-9]*\"/SLRD_PS   = \"${PS:-}\"/' aplay.v; grep -q 'SLRD_PS   = \"${PS:-}\"' aplay.v; fi
 if [ $img != aplay ]; then
     mv aplay.qsf $img.qsf; printf 'QUARTUS_VERSION = \"11.0\"\nPROJECT_REVISION = \"$img\"\n' > $img.qpf
@@ -54,30 +53,29 @@ if [ '${1:-}' = si ]; then
     echo 'set_global_assignment -name CYCLONE_OPTIMIZATION_TECHNIQUE AREA' >> $img.qsf
     printf 'set_output_delay -clock ifclk -max 9.2 [get_ports {fd[*]}]\nset_output_delay -clock ifclk -min 0 [get_ports {fd[*]}]\n' >> aplay.sdc
 fi
-cat '$here'/out/$img.drive.qsf >> $img.qsf
+cat \$H/out/$img.drive.qsf >> $img.qsf
 if [ -n '${SEED:-}' ]; then sed -i '/-name SEED /d' $img.qsf; echo 'set_global_assignment -name SEED ${SEED:-}' >> $img.qsf; fi
 \"\$Q\"/quartus_map $img > build.log 2>&1 || { tail -40 build.log; exit 1; }
 \"\$Q\"/quartus_fit $img >> build.log 2>&1 || { tail -40 build.log; exit 1; }
 \"\$Q\"/quartus_asm $img >> build.log 2>&1 || { tail -40 build.log; exit 1; }
 \"\$Q\"/quartus_sta $img >> build.log 2>&1 || true
 f=output_files/$img.rbf; [ -f \$f ] || f=$img.rbf
-mkdir -p '$here'/out
-cp \$f '$here'/out/
-cp output_files/*.rpt '$here'/out/ 2>/dev/null || cp *.rpt '$here'/out/ 2>/dev/null || true
-cp \$(ls output_files/$img.sta.rpt $img.sta.rpt 2>/dev/null | head -1) '$here'/out/$img.sta.rpt
+cp \$f \$OUT/
+cp output_files/*.rpt \$OUT/ 2>/dev/null || cp *.rpt \$OUT/ 2>/dev/null || true
+cp \$(ls output_files/$img.sta.rpt $img.sta.rpt 2>/dev/null | head -1) \$OUT/$img.sta.rpt
 \"\$Q\"/quartus_sta $img --model=fast > staf.log 2>&1 || true
 r=output_files/$img.sta.rpt; [ -f \$r ] || r=$img.sta.rpt
-cp \$r '$here'/out/${img}_fast.sta.rpt
-cp build.log '$here'/out/$img.build.log
+cp \$r \$OUT/${img}_fast.sta.rpt
+cp build.log \$OUT/$img.build.log
 "
 ls -l "$here/out/$img.rbf"
 rm -f "$here/out/$img.rbf.lint"
 ALLOW=1,2,3,4,5,6,7,144,127,128,130,131,132,133,57,61,47,48,49,50,51,52,53,55
 if [ "${1:-}" != si ]; then
     # FD is an input here: not in the allow list, so the lint proves it is never driven
-    python3 "$repo/scripts/re/lint_rbf.py" "$here/out/$img.rbf" --allow 127,128,130,131,132,133,57,61,47,48,49,50,51,52,53,55 \
+    "$repo/scripts/fpga-remote.sh" finish "$img" "$here/out" python3 "$repo/scripts/re/lint_rbf.py" "$here/out/$img.rbf" --allow 127,128,130,131,132,133,57,61,47,48,49,50,51,52,53,55 \
         --od 143 --tristate 47,48,49,50,51,52,53,55 --drive "$drv"
 else
-    python3 "$repo/scripts/re/lint_rbf.py" "$here/out/$img.rbf" --allow "$ALLOW" --od 143 \
+    "$repo/scripts/fpga-remote.sh" finish "$img" "$here/out" python3 "$repo/scripts/re/lint_rbf.py" "$here/out/$img.rbf" --allow "$ALLOW" --od 143 \
         --tristate 1,2,3,4,5,6,7,144,47,48,49,50,51,52,53,55 --drive "$drv"
 fi

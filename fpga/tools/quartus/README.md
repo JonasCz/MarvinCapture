@@ -1,4 +1,7 @@
-# Quartus II 11.0 under FEX-Emu
+# Quartus II 11.0 under FEX-Emu (retired)
+
+**Not used any more (2026-12-19):** FPGA builds run natively on the Linux build host through
+`scripts/fpga-remote.sh` (docs/building.md "FPGA builds"); the OrbStack VM stays off. Kept for reference.
 
 Quartus II 11.0 Web Edition (the last with Cyclone I) exists for Linux only as 32-bit x86; the 64-bit
 build was Subscription Edition only. In the arm64 OrbStack VM `re` Rosetta runs x86-64 only, so the

@@ -150,6 +150,60 @@ that is not built, or a name that is not in the manifest, gives a warning and is
 build does not fail. Build the images first (needs Quartus) for a `dist/` that can drive the
 device.
 
+#### FPGA builds (Quartus II 11.0 on the Linux build host)
+
+Every FPGA image is built on the Linux box `jonas@192.168.0.103` (Ubuntu 25.04, x86-64, 6 cores;
+Quartus II 11.0 Web Edition native, 32-bit, in `~/altera/11.0/quartus`). The OrbStack VM `re`
+and its FEX-Emu launcher (`fpga/tools/quartus`) are no longer used for builds. Run the build
+scripts on the Mac as before; they send the job to the box and bring the outputs back:
+
+```
+fpga/dv/build.sh                       # blocks until done; exit status = build + lint
+fpga/acap/build.sh raw &               # several at once are fine (see below)
+fpga/dv/seed_search.sh 1 2 3 4 5 6     # one job, the seeds in parallel on the box
+scripts/fpga-remote.sh list            # jobs on the box (running, kept failures)
+scripts/fpga-remote.sh log JOB         # the log of a kept (failed) job
+scripts/fpga-remote.sh clean JOB|--all # remove kept job dirs
+scripts/fpga-remote.sh check           # Quartus version, slots, numpy on the box
+```
+
+The last line of a build is one summary line, e.g.
+`fpga-build: PASS dv crc=8b98a422 setup_slack=5.795 hold_slack=0.822 les=2,859/2,910(98%) lint=PASS`
+(FAIL with the reason otherwise).
+
+How it works (`scripts/fpga-remote.sh`, usage in its header):
+
+- Each `build.sh` keeps its arguments, image names, seeds, drive-table handling and lint; only its
+  Quartus block goes to `fpga-remote.sh run IMAGE DESIGN_DIR SCRIPT`. The script ships `fpga/`
+  (without `out/` and `sim/`, with the generated `out/*.drive.qsf`), the classifier
+  (`scripts/re/solve_coded.py`, `rbf_parse.py`) and its database
+  (`docs/handoff/fpga-re-data/dbx.json`) to a fresh job dir `~/fpga-jobs/<image>-<time>-<random>`,
+  runs the Quartus flow there, and copies the outputs back into `fpga/<design>/out/` through
+  `.incoming-<job>/` and one rename per file (the `.rbf` last).
+- Parallel builds never share a directory. Every Quartus process on the box takes one of
+  `nproc` slots (flock on `~/fpga-jobs/.slots/N`); the rest queue. A second build of the same
+  image name on the Mac waits for the first (`fpga/<design>/out/.lock-<image>`, held until the
+  lint has run; `FPGA_LOCK_WAIT=0` refuses instead; a lock whose owner died is taken over).
+- A finished job's dir is removed; a failed one is kept for `log` and `clean`. Ctrl-C stops the
+  job on the box.
+- The lint (`scripts/re/lint_rbf.py`) runs on the Mac with the local Python (needs numpy); its
+  bitstream gate calls `solve_coded.py classify docs/handoff/fpga-re-data/dbx.json` directly.
+- Environment: `FPGA_HOST`, `FPGA_QUARTUS` (Quartus root on the box), `FPGA_SLOTS`, `FPGA_OUT`.
+
+Install on the box (done 2026-12-19): `sudo dpkg --add-architecture i386`, then
+`sudo apt-get install libc6:i386 libstdc++6:i386 zlib1g:i386 libx11-6:i386 libxext6:i386
+libxrender1:i386 libfreetype6:i386 libfontconfig1:i386 libsm6:i386 libice6:i386 libxft2:i386
+libxi6:i386 libxtst6:i386 libncurses6:i386 libtinfo6:i386 libpng16-16t64:i386 libuuid1:i386
+libexpat1:i386 python3-numpy`. The installer `11.0_quartus_free_linux.sh` (makeself) is unpacked
+with `--noexec --target DIR`; its own installer (`setup`, Python 2.6) fails on a current system
+(`No module named _md5`), so the files come from `DIR/linux_installer/quartus_free/install`
+(answers: `/home/jonas/altera/11.0`, then `y`), and the Cyclone device data from
+`python3 -I scripts/re/qda_extract.py DIR/devices/subscription/cyclone.qda ~/altera/11.0/quartus`.
+The dynamic linker prints a few "direct reference to protected function" warnings on every start;
+they do not change the output. Native builds are byte-identical to the VM's (dv, acap; 2026-12-19).
+
+#### Shipped images
+
 ```
 scripts/app-images.sh              source-tree path of each shipped image in the manifest
 scripts/app-images.sh --built      absolute paths of those that are built

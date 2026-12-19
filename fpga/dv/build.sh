@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds the dv image with Quartus II 11.0 in the OrbStack VM "re" (as fpga/pciprobe/build.sh), then
+# Builds the dv image with Quartus II 11.0 on the Linux build host (scripts/fpga-remote.sh) (as fpga/pciprobe/build.sh), then
 # runs the safety lint on the Mac (scripts/re/lint_rbf.py, both gates + --tristate; on PASS it writes
 # out/<image>.rbf.lint).
 #   fpga/dv/build.sh          -> out/dv.rbf      (no trace, no test source: 8+ M4K free for phase 2)
@@ -31,17 +31,16 @@ case $drv in dv_pci16) SEED="${SEED:-3}" ;; esac   # lint-clean seed of the A/B 
 img="$img${TAG:-}"                         # TAG=_x: a separate image name (parallel builds, seed searches)
 mkdir -p "$here/out"
 python3 -I "$repo/scripts/re/drive_table.py" qsf "$drv" > "$here/out/$img.drive.qsf"
-orb -m re bash -c "
+"$repo/scripts/fpga-remote.sh" run "$img" "$here" "
 set -e
-Q='$repo/fpga/tools/quartus'
-d=/tmp/$img/dv
-rm -rf /tmp/$img && mkdir -p \$d
-cp '$here'/dv.v '$here'/dv_core.v '$here'/dv_ir.v '$here'/dv_trace.v '$here'/dv.sdc \$d/
-cp '$here'/dv.qsf \$d/$img.qsf
+d=\$W/dv
+mkdir -p \$d
+cp \$H/dv.v \$H/dv_core.v \$H/dv_ir.v \$H/dv_trace.v \$H/dv.sdc \$d/
+cp \$H/dv.qsf \$d/$img.qsf
 printf 'QUARTUS_VERSION = \"11.0\"\nPROJECT_REVISION = \"$img\"\n' > \$d/$img.qpf
-for f in pci_core pci_master pci_arb pci_target i2c_slave regs_common rec_fifo pkt_in crc32_8 testsrc; do cp '$here'/../common/\$f.v \$d/; done
+for f in pci_core pci_master pci_arb pci_target i2c_slave regs_common rec_fifo pkt_in crc32_8 testsrc; do cp \$H/../common/\$f.v \$d/; done
 cd \$d
-cat '$here'/out/$img.drive.qsf >> $img.qsf
+cat \$H/out/$img.drive.qsf >> $img.qsf
 case $base in dv_dbg*) echo 'set_parameter -name HAS_TRACE 1' >> $img.qsf;; esac
 case $base in *_48) sed -i 's/-period 33.333/-period 20.833/' dv.sdc; echo 'set_parameter -name FLUSH 48000' >> $img.qsf;; esac
 if [ -n '${SEED:-}' ]; then sed -i '/-name SEED /d' $img.qsf; echo 'set_global_assignment -name SEED ${SEED:-}' >> $img.qsf; fi
@@ -49,14 +48,13 @@ if [ -n '${SEED:-}' ]; then sed -i '/-name SEED /d' $img.qsf; echo 'set_global_a
 \"\$Q\"/quartus_fit $img >> build.log 2>&1 || { tail -40 build.log; exit 1; }
 \"\$Q\"/quartus_asm $img >> build.log 2>&1 || { tail -40 build.log; exit 1; }
 \"\$Q\"/quartus_sta $img >> build.log 2>&1 || true
-mkdir -p '$here'/out
 f=output_files/$img.rbf; [ -f \$f ] || f=$img.rbf
-cp \$f '$here'/out/
-cp build.log '$here'/out/$img.build.log
-cp output_files/*.rpt '$here'/out/ 2>/dev/null || cp *.rpt '$here'/out/ 2>/dev/null || true
+cp \$f \$OUT/
+cp build.log \$OUT/$img.build.log
+cp output_files/*.rpt \$OUT/ 2>/dev/null || cp *.rpt \$OUT/ 2>/dev/null || true
 "
 ls -l "$here/out/$img.rbf"
 rm -f "$here/out/$img.rbf.lint"
 . "$here/pads.sh"
-python3 "$repo/scripts/re/lint_rbf.py" "$here/out/$img.rbf" --allow "$DV_ALLOW" --od "$DV_OD" \
+"$repo/scripts/fpga-remote.sh" finish "$img" "$here/out" python3 "$repo/scripts/re/lint_rbf.py" "$here/out/$img.rbf" --allow "$DV_ALLOW" --od "$DV_OD" \
     --pullup "$DV_PULLUP" --tristate "$DV_TRISTATE" --drive "$drv"

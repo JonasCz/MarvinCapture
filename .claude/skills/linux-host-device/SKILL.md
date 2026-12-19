@@ -1,12 +1,24 @@
 ---
 name: linux-host-device
-description: Build and run the core and MarvinCaptureCLI on the Linux SSH host (jonas@192.168.0.103) where the Pinnacle 510-USB (2304:0223) is attached; sync the tree, build, no-sudo udev access, where the Ghidra decompilation of the vendor driver lives.
+description: The Linux SSH host jonas@192.168.0.103: the FPGA build host (Quartus II 11.0 native, used by scripts/fpga-remote.sh) and the place to build and run the core and MarvinCaptureCLI on Linux; no device attached at present; sync the tree, build, no-sudo udev access, where the Ghidra decompilation of the vendor driver lives.
 ---
 
-# Linux host with the 510-USB
+# Linux host (FPGA build host)
 
-Host: `jonas@192.168.0.103` (Ubuntu). Plain `ssh` key login works from Windows Git Bash (BatchMode);
-no password is ever used. If key login fails, stop and ask the user.
+Host: `jonas@192.168.0.103` (Ubuntu 25.04, x86-64, 6 cores). Plain `ssh` key login works from the Mac
+and from Windows Git Bash (BatchMode); no password is ever used. If key login fails, stop and ask the user.
+
+**No device is attached at present** (2026-12-19). The box is the FPGA build host: native-speed Quartus,
+much faster than the emulated OrbStack VM, which is no longer used and stays off.
+
+## Quartus (FPGA builds)
+
+Quartus II 11.0 Web Edition (32-bit, with Cyclone) is installed in `~/altera/11.0/quartus`
+(`~/altera/11.0/quartus/bin/quartus_map --version`: 11.0 Build 157). i386 multiarch libraries and
+python3-numpy are installed; the unpacked installer is in `~/quartus-installer/`. Do not run Quartus
+there by hand: `fpga/<image>/build.sh` and `seed_search.sh` on the Mac send jobs through
+`scripts/fpga-remote.sh` (job dirs `~/fpga-jobs/<image>-<time>-<random>`, slots `~/fpga-jobs/.slots`;
+`scripts/fpga-remote.sh list|log|clean|check`). Install steps and details: docs/building.md "FPGA builds".
 
 ## Sync the tree (from the repo root in Git Bash)
 
@@ -27,14 +39,14 @@ bash scripts/build.sh --skip-gui                         # core, CLI, ctest
 Outputs: `build/linux-x86_64/dist/MarvinCaptureCLI`, `build/linux-x86_64/dist/libmarvin-core.so`
 (CMake tree in `build/linux-x86_64/core`), 27 ctests (all pass on Linux as of the rename).
 `scripts/build.sh` needs `ninja` (installed on the host); it works with the per-platform layout.
-Passwordless sudo is enabled for jonas. The attached device may be the 500-USB (2304:0213) or
-the 510-USB; the CLI's device table says which. `/dev/cpu_dma_latency` is `root 0600`; for
+Passwordless sudo is enabled for jonas. When a device is attached it may be the 500-USB (2304:0213)
+or the 510-USB (2304:0223); the CLI's device table says which. `/dev/cpu_dma_latency` is `root 0600`; for
 capture tests that should be clean on a quiet machine, `sudo chmod 666 /dev/cpu_dma_latency`
 (and back to 600 after), see docs/analog.md "Power saving and capture reliability". Do not
 `pkill -f` a pattern that appears in your own ssh command line (it kills the session).
 `MarvinCaptureCLI --help` ends with "No devices found." when no device is attached.
 
-## Running against the device
+## Running against a device (when one is attached)
 
 `/etc/udev/rules.d/99-pinnacle.rules` (`SUBSYSTEM=="usb", ATTR{idVendor}=="2304", MODE="0666"`)
 makes the node world-accessible: run everything as `jonas`, **no sudo** (the auto-mode

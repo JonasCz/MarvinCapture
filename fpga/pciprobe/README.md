@@ -128,7 +128,7 @@ after it; the samples before it are the pre-trigger history (up to 511). Sample 
 ## Build and lint
 
 ```
-fpga/pciprobe/build.sh            # Quartus II 11.0 in the VM "re", then the lint
+fpga/pciprobe/build.sh            # Quartus II 11.0 on the Linux build host, then the lint
 fpga/pciprobe/seed_search.sh 1 2 3 ...
 ```
 

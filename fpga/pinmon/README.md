@@ -93,7 +93,7 @@ value) came out as "no exact match" on 1-2 bits:
 `pinmon.qsf` sets SEED 9 (for the current design, seed 9 of 9, 12, 14, 15, 19 and 21-23 was clean, for both
 images). **Any
 change to the design can move routes again**: build.sh lints every build; if it fails, run
-`fpga/pinmon/seed_search.sh [pu] SEED...` (parallel fits in the VM, prints the pads the bitstream gate
+`fpga/pinmon/seed_search.sh [pu] SEED...` (parallel fits on the Linux build host, prints the pads the bitstream gate
 would reject per seed), set a clean seed, and rebuild both images. Do not loosen the lint.
 
 ## Resources and timing (v1)

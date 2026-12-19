@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Safety lint for our own FPGA images (own-bitstreams-plan.md, phase 0).
 
-usage (on the Mac; the classifier runs in the OrbStack VM "re"):
+usage (on the Mac or the build host; the classifier runs locally with this Python, which needs numpy):
   python3 scripts/re/lint_rbf.py IMAGE.rbf --allow PINS --drive NAME [--od PINS] [--pullup PINS]
                                  [--tristate PINS] [--fit FIT.rpt] [--table DRIVE-TABLE]
 
@@ -10,7 +10,7 @@ usage (on the Mac; the classifier runs in the OrbStack VM "re"):
 
 Two independent gates; both must pass.
 
-1. Bitstream gate: `solve_coded.py classify ~/fpga/dbx.json IMAGE.rbf`. A pad outside --allow/--od must
+1. Bitstream gate: `solve_coded.py classify docs/handoff/fpga-re-data/dbx.json IMAGE.rbf`. A pad outside --allow/--od must
    classify, with an exact match, as U (unused), I (input) or R (registered input); P (input with weak
    pull-up) only for pads in --pullup. Plus drive + slew from the bitstream (rbf_drive.py with
    docs/handoff/fpga-re-data/drive-bits.json): every pad with an output buffer must have the drive and
@@ -77,19 +77,18 @@ def floor_check(src, pin, drive, want, errs):
     if pin in FLOOR_VPO and pin not in want:
         errs.append('%s: pad %d (VPO) is driven but the drive table does not list it (hard floor)' % (src, pin))
 DRIVE_BITS = os.path.join(REPO, 'docs', 'handoff', 'fpga-re-data', 'drive-bits.json')
+# the classifier's per-pad bit map (solve_coded.py solve on the coded reference designs, 2026-12-15;
+# copied from ~/fpga/dbx.json of the VM "re" on 2026-12-19, sha256 23cc2c0f...)
+DBX = os.path.join(REPO, 'docs', 'handoff', 'fpga-re-data', 'dbx.json')
 
 
 def pins(s):
     return sorted({int(x) for x in s.split(',') if x.strip()}) if s else []
 
 
-def sh(s):
-    return "'" + s.replace("'", "'\\''") + "'"
-
-
 def classify_gate(rbf, allow, od, pullup, errs):
-    cmd = 'cd %s && python3 -I scripts/re/solve_coded.py classify ~/fpga/dbx.json %s' % (sh(REPO), sh(rbf))
-    r = subprocess.run(['orb', '-m', 're', 'bash', '-c', cmd], capture_output=True, text=True)
+    r = subprocess.run([sys.executable, '-I', os.path.join(REPO, 'scripts', 're', 'solve_coded.py'), 'classify',
+                        DBX, os.path.abspath(rbf)], capture_output=True, text=True, cwd=REPO)
     if r.returncode != 0:
         raise SystemExit(print(r.stdout + r.stderr) or 2)
     seen = 0
