@@ -97,6 +97,13 @@ const char *pin_version_string(void)
 
 const char *pin_app_version(void) { return PIN_APP_VERSION; }
 
+const char *pin_app_about(void)
+{
+    return "Open-source driver and capture app for the Pinnacle MovieBox USB boxes (500-USB, 510-USB, "
+           "700-USB, 710-USB, MovieBox Deluxe): DV and HDV over FireWire, S-Video and composite. "
+           "It runs on its own USB controller firmware and FPGA images.";
+}
+
 pin_status_t pin_update_check(pin_update_info_t *info, uint32_t timeout_ms)
 {
     return pin_update_net_check(info, timeout_ms);
@@ -1148,13 +1155,14 @@ void pin_format_window_title(const pin_status_snapshot_t *st, const char *device
 {
     if (!st || !out || cap == 0)
         return;
-    /* "Capturing <timecode> - <device> - MarvinCapture"; the leading part is dropped when empty */
+    /* "Capturing <timecode> - <device> - MarvinCapture"; each part is dropped when empty */
     char lead[48] = "";
     snprintf(lead, sizeof(lead), "%s%s%s",
              st->state == PIN_STATE_CAPTURING ? "Capturing" : "",
              (st->state == PIN_STATE_CAPTURING && st->timecode[0]) ? " " : "", st->timecode);
-    snprintf(out, cap, "%s%s%s - MarvinCapture", lead, lead[0] ? " - " : "",
-             device_name ? device_name : "Pinnacle 500-USB");
+    const int dev = device_name && device_name[0];
+    snprintf(out, cap, "%s%s%s%sMarvinCapture", lead, lead[0] ? " - " : "", dev ? device_name : "",
+             dev ? " - " : "");
 }
 
 /* ========================================================================

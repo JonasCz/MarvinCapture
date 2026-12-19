@@ -103,6 +103,8 @@ typedef enum {
 PIN_API uint32_t pin_api_version(void);          /* == PIN_API_VERSION */
 PIN_API const char *pin_version_string(void);    /* "marvin-core 1.0" */
 PIN_API const char *pin_app_version(void);       /* "1.0": the "version" of the top-level VERSION file */
+/* What the app is, for the About box of every GUI: one paragraph, plain text, no newline. */
+PIN_API const char *pin_app_about(void);
 PIN_API const char *pin_strerror(pin_status_t s);
 
 /* Optional. Where the FPGA bitstreams live. Searched in order: this dir,
@@ -200,7 +202,7 @@ PIN_API const char *pin_perf_fix(int kind);
 
 /* Process-wide: whether a capture keeps one CPU core busy at idle priority, so the CPUs stay
  * out of the deep idle states whose wake-up latency makes analog captures lose frames
- * (docs/analog.md, "Power saving and capture reliability"). It runs next to the USB read loop
+ * (docs/reference/analog.md, "Power saving and capture reliability"). It runs next to the USB read loop
  * and costs one core's worth of power and heat. Takes effect when the next read loop starts.
  *   AUTO  (default) Linux: only when the /dev/cpu_dma_latency request (the better remedy) is
  *         refused; Android: always, since an app cannot make that request
@@ -555,7 +557,7 @@ PIN_API pin_status_t pin_deck(pin_session_t *s, pin_deck_cmd_t cmd);
 /* Every transport mode of the AV/C Tape Recorder/Player Subunit (PLAY c3: frame steps, slow,
  * x1, fast search, forward / reverse and their pauses; WIND c4: stop, rewind, high speed
  * rewind, fast forward), by name: the CLI's --play-mode NAME and --list-play-modes. A deck has
- * only some of them (only FASTEST FORWARD / REVERSE are mandatory); docs/deck-control.md. */
+ * only some of them (only FASTEST FORWARD / REVERSE are mandatory); docs/reference/deck-control.md. */
 typedef struct {
     const char *name;       /* "slow-rev-1" (lower case, as the CLI takes it) */
     const char *label;      /* "PLAY slow reverse 1" */
@@ -628,7 +630,7 @@ typedef struct {
     int supports_aspect;
     /* Appended. 1 if the format always splits into scenes, whatever pin_capture_opts_t's
      * scene_split says: HDV to MOV / MKV (its files take the stream's timing apart and must not
-     * run across another recording, see docs/hdv.md). A GUI shows its scene split option
+     * run across another recording, see docs/reference/hdv.md). A GUI shows its scene split option
      * checked and disabled for it; pin_format_scene_split_help() says why. */
     int scene_split_forced;
 } pin_format_info_t;
@@ -643,7 +645,7 @@ typedef struct {
  * the decoder had to conceal) are encoded again from the decoded, concealed pictures as MPEG-2
  * of the same size and bit rate; the files' timestamps start at 0 and run without gaps, and
  * they always split into scenes (scene_split_forced). If the machine cannot keep up with the
- * checking or the repairs, the capture ends with an error. See docs/hdv.md ("MOV and MKV"). */
+ * checking or the repairs, the capture ends with an error. See docs/reference/hdv.md ("MOV and MKV"). */
 PIN_API int pin_formats(pin_kind_t kind, pin_format_info_t *out, int max);
 PIN_API pin_status_t pin_format_info(pin_format_t f, pin_format_info_t *out);
 
@@ -1300,6 +1302,8 @@ typedef enum {
 } pin_progress_mode_t;
 PIN_API pin_progress_mode_t pin_status_progress(const pin_status_snapshot_t *st, double idle_total_s,
                                                 double duration_total_s, double *fraction);
+/* The main window's title: "[Capturing <timecode> - ]<device> - MarvinCapture"; device_name NULL
+ * or "" (no unit selected): "[Capturing <timecode> - ]MarvinCapture". */
 PIN_API void pin_format_window_title(const pin_status_snapshot_t *st, const char *device_name,
                                      char *out, size_t cap);
 

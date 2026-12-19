@@ -721,8 +721,28 @@ static void test_analog_api(void)
     CHECK(pin_set_analog_conceal(NULL, &c) == PIN_ERR_ARG, "no session");
 }
 
+/* The window title: a unit's name when one is selected, no made-up model when none is. */
+static void test_window_title(void)
+{
+    char b[256];
+    pin_status_snapshot_t st = snap(PIN_STATE_READY);
+    pin_format_window_title(&st, "Pinnacle 700-USB", b, sizeof(b));
+    CHECK_STR(b, "Pinnacle 700-USB - MarvinCapture", "title: device");
+    pin_format_window_title(&st, NULL, b, sizeof(b));
+    CHECK_STR(b, "MarvinCapture", "title: no device");
+    pin_format_window_title(&st, "", b, sizeof(b));
+    CHECK_STR(b, "MarvinCapture", "title: empty name");
+    st = snap(PIN_STATE_CAPTURING);
+    snprintf(st.timecode, sizeof(st.timecode), "00:01:02:03");
+    pin_format_window_title(&st, NULL, b, sizeof(b));
+    CHECK_STR(b, "Capturing 00:01:02:03 - MarvinCapture", "title: capturing, no device");
+    pin_format_window_title(&st, "Pinnacle 500-USB", b, sizeof(b));
+    CHECK_STR(b, "Capturing 00:01:02:03 - Pinnacle 500-USB - MarvinCapture", "title: capturing");
+}
+
 int main(void)
 {
+    test_window_title();
     test_capture_image();
     test_analog_api();
     test_event_lines();
