@@ -61,6 +61,7 @@ packaging/
 # --- Local reference material (not redistributable) -----------------------
 docs/board-photos-highres/
 docs/datasheets/
+docs/datasheets
 fpga/rawcap/out/
 fpga/pinmon/out/
 fpga/pciprobe/out/
