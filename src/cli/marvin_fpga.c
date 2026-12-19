@@ -29,6 +29,7 @@
 #include "pin_aplay.h"
 #include "pin_deck.h"
 #include "pin_devsel.h"
+#include "pin_u32_unwrap.h"
 #include "pin_dvcap.h"
 #include "pin_dvrec.h"
 #include "pin_fpkt.h"
@@ -3822,10 +3823,18 @@ static int ac_saa_wr(pinnacle_fx2fw_t *c, uint8_t reg, uint8_t v)
     return 0;
 }
 
+static pin_u32_unwrap_t g_up; /* IFCLK uptime (register 14-17) unwrapped over the stream */
+static int g_up_ok;
+
 /* the coder on once the phase is known; a status line once a second */
 static int ac_poll(devctx_t *d, sctx_t *c, double t, int second)
 {
     acapcap_t *x = g_ac;
+    if (second && g_up_ok) { /* the 32-bit uptime wraps after 89.5 s at 48 MHz: read it each second (unwrapped) */
+        uint8_t ub[4];
+        if (rs_rd(d, 0x14, ub, 4) == 0)
+            pin_u32_unwrap_feed(&g_up, ub[0] | ub[1] << 8 | ub[2] << 16 | (uint32_t)ub[3] << 24);
+    }
     pthread_mutex_lock(&c->mu);
     int ph = pin_acap_raw_phase(x->a);
     pin_acap_stats_t s = *pin_acap_stats(x->a);
@@ -4132,9 +4141,14 @@ static int fw_acap_capture(devctx_t *d, pinnacle_fx2fw_t *c, opts_t *o)
      * host clock over the stream (the coder needs 48 MHz: at 30 MHz it loses data, acap-image.md 6) */
     uint8_t up0[4] = { 0 }, up1[4] = { 0 };
     int up_ok = rs_rd(d, 0x14, up0, 4) == 0;
+    g_up_ok = up_ok;
+    g_up = (pin_u32_unwrap_t){ 0 };
+    pin_u32_unwrap_feed(&g_up, up_ok ? up0[0] | up0[1] << 8 | up0[2] << 16 | (uint32_t)up0[3] << 24 : 0);
     uint64_t up_t0 = mono_ms();
     code = run_stream(d, &so, &sc, PIN_FPKT_CTRL_STREAMS, &bad, ac_poll);
-    up_ok = up_ok && rs_rd(d, 0x14, up1, 4) == 0;
+    up_ok = up_ok && g_up_ok && rs_rd(d, 0x14, up1, 4) == 0;
+    if (up_ok)
+        pin_u32_unwrap_feed(&g_up, up1[0] | up1[1] << 8 | up1[2] << 16 | (uint32_t)up1[3] << 24);
     uint64_t up_t1 = mono_ms();
     uint8_t cdcmax = 0, pll35 = 0;
     int cdc_ok = rs_rd(d, 0x34, &cdcmax, 1) == 0;
@@ -4218,9 +4232,7 @@ static int fw_acap_capture(devctx_t *d, pinnacle_fx2fw_t *c, opts_t *o)
             printf("PLL1 (register 35 = %02x): %u lock drop(s)%s, %u LLC-side restart(s)%s\n", pll35, pll35 & 0x0f,
                    (pll35 & 0x0f) == 15 ? " or more" : "", pll35 >> 4, pll35 ? "" : ": the LLC clock was clean all stream");
         if (up_ok && up_t1 > up_t0) {
-            uint32_t a0 = up0[0] | up0[1] << 8 | up0[2] << 16 | (uint32_t)up0[3] << 24;
-            uint32_t a1 = up1[0] | up1[1] << 8 | up1[2] << 16 | (uint32_t)up1[3] << 24;
-            printf("FPGA: IFCLK %.2f MHz (uptime register over %.1f s of host time)", (double)(uint32_t)(a1 - a0) /
+            printf("FPGA: IFCLK %.2f MHz (uptime register over %.1f s of host time)", (double)g_up.total /
                    ((double)(up_t1 - up_t0) * 1000.0), (up_t1 - up_t0) / 1000.0);
         } else {
             printf("FPGA: IFCLK not measured");

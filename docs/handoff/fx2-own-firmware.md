@@ -1,7 +1,7 @@
 # Our own FX2 firmware (`fx2fw/`): design, EP1 protocol, load procedure, review checklist
 
 Date: 2026-12-18. Status: fw 0.2 / 0.3 run on the 700 and the 500 (§14, §15); fw 0.4 run on the 700 / 500 (§16) and
-**on the MovieBox Deluxe (§18, first run of the Deluxe build: works)**; firmware 0.4, protocol 1.3 (PA1 = FPGA / analog power enable: POWER op §5a, the 0.3 LED engine
+**on the MovieBox Deluxe (§18, first run of the Deluxe build: works)**; firmware 0.5 (I2C at 400 kHz, §19), protocol 1.3 (PA1 = FPGA / analog power enable: POWER op §5a, the 0.3 LED engine
 removed; RMW-free FPGA loader; PA3 on bus reset / SET_CONFIGURATION §5b plus the host's raise on every
 open; PC6 = VBUS on the Deluxe). Implements handoff-2026-12-17.md
 §8.7 steps 2 ("minimal") and 3 ("full") for the 500/510/700/710 (QFN56 CY7C68013A, takeover without
@@ -160,9 +160,9 @@ Image sizes (what the host writes, `pinnacle_fx2_download`, 512-byte blocks from
 
 | Image | Bytes | Limit |
 |---|---|---|
-| marvin56-full | 7971 | 15872 (0x3E00, FX2LP) |
+| marvin56-full | 7977 (0.5) | 15872 (0x3E00, FX2LP) |
 | marvin56-minimal | 3213 | 15872 |
-| deluxe-full | 7543 (137 B left) | 7680 (0x1E00) |
+| deluxe-full | 7680 (0 B left, firmware 0.5; 0.4: 7652) | 7680 (0x1E00) |
 | deluxe-minimal | 3316 | 7680 |
 
 (Firmware 0.4. 0.3 with the LED engine: 8410 / 3173 / 7499 / 3298.) **Two maps since 0.3:** the
@@ -298,7 +298,7 @@ so a stuck bus returns `BUS` instead of hanging the firmware (the vendor hangs).
 no STOP is set (the engine has already released the bus); the next transaction re-STARTs without waiting
 for STOP (TRM §13.5.3 step 1) — that is the recovery attempt; `BUS` again means the bus is still held. A
 data byte is never written while I2CS.START is still set; the last read byte is taken right after STOP. Default speed: inherited
-(vendor never writes I2CTL = 100 kHz); `I2C_START_400K=1` or I2C_SPEED raises it.
+(vendor never writes I2CTL = 100 kHz); since 0.5 `I2C_START_400K=1` is the default (400 kHz at start, §19) and I2C_SPEED changes it.
 
 **FPGA load (full).** Alt 0 only. Either over EP1 (FPGA_DATA, 62 bytes per round trip, also full speed) or,
 with flag b0 at high speed, over **EP2 OUT** (512-byte packets, CPU-drained, the vendor's path):
@@ -600,7 +600,7 @@ file with the images is committed by the host side and checked against `fx2fw/` 
 2. **Pins in alts**: our alts don't touch PRST#/PA3/PD3; the host sets them with LINE. OK, or should
    alt 2/3 set PD3 = 1 / PA3 = 0 like the vendor (one build switch away)?
 3. ~~**IFCLK default**~~ inherited; per image at FPGA load, 48 MHz only with PRST# held (decided).
-4. **I2C default speed**: inherited 100 kHz, host raises to 400. Or start at 400 (`I2C_START_400K=1`)?
+4. ~~**I2C default speed**~~ 400 kHz at start since 0.5 (`I2C_START_400K=1`, default); the Deluxe ID EEPROM read stays at 100 kHz (§19).
 5. ~~**GUID after takeover**~~ info-block stash (decided).
 6. ~~**Generated images in git**~~ committed generated C file, host side (decided).
 7. ~~**Deluxe**~~ decided 2026-12-18: PD4-PD6 per-alt pattern kept as vendor; PC6 = VBUS sense (owner
@@ -808,3 +808,54 @@ Details and the board facts it settled: [fx2-deluxe-firmware.md](fx2-deluxe-firm
   400 kHz) matters for the Deluxe.
 - **Mode lines PD5 / PD6** (kept per alt, `DELUXE_ALT_LINES`): forcing the vendor's other patterns with
   PORT_WRITE changed nothing observable on audio / composite while aplay played.
+
+## 19. I2C at 400 kHz (firmware 0.5, protocol 1.3 unchanged; 2026-12-19, offline, not yet run on hardware)
+
+Handoff 2026-12-18 section 3.7: the Deluxe ran I2C at 100 kHz (inherited, the vendor never writes I2CTL), so
+the dv tunnel's config ROM reads took 2.7 s against 1.3 s on the 500.
+
+- **Change.** `I2C_START_400K` is 1 by default (`config.h`): `main.c` writes I2CTL = 400 kHz at start-up, both
+  boards. On the 500/510/700/710 this changes nothing in practice (the EEPROM boot loader already sets
+  400 kHz: C2 config byte 0x41; our takeover inherits it; a 700 probe read I2CTL 01). I2C_SPEED still changes it.
+  Build with `EXTRA_CFLAGS=-DI2C_START_400K=0` for the old behaviour.
+- **Devices on the Deluxe bus and their limits.** SAA7113 at 0x4a: bit rate up to 400 kbit/s (datasheet, features).
+  ADV717x at 0x54: SCLOCK 0..400 kHz, high >= 0.6 us, low >= 1.3 us (datasheet timing tables). FPGA slave at
+  0xf0: synchronises SCL/SDA with a 4-sample filter in the IFCLK domain and is proven at 400 kHz on the 500/700
+  (same `i2c_slave.v`, no clock stretching). The 500/700 boot EEPROM 24LC64 at 0x51: 400 kHz capable (VCC 2.5-5.5 V,
+  FC-class part: 400 kHz at 2.5 V and up); it is never written and not on the Deluxe.
+  **The Deluxe ID EEPROM (24C01 at 0x50) is the exception:** its 400 kHz support cannot be established. The part
+  is only known from its content (128 bytes, mirrored; fx2-deluxe-firmware.md section 2); the two board photos in
+  `docs/board-photos-highres/20261218_*.heic` show only the box labels, no marking; no datasheet of it is in
+  `docs/datasheets`. Many 24C01 variants (the original 24C01 / 24C01A) are 100 kHz parts at VCC below 4.5 V. The
+  board supply is unmeasured here (guess: 3.3 V FX2 rail, or 5 V; the vendor ran it at 100 kHz either way).
+- **Decision (conservative, as the brief said):** the EEPROM read runs at 100 kHz, everything else at 400 kHz.
+  `i2c_read` (Deluxe build only) sets I2CTL = 0 after the bus is idle when the transfer is the ID-EEPROM read
+  (`pol_i2c_ee_read_ok`); `ep1.c` (the only caller, `I2C_READ`) restores the previous I2CTL after the call. Every exit
+  of `i2c_read` has waited for STOP (or BERR: none pending) before that. `i2c_write` never touches I2CTL, and cannot
+  address the EEPROM. The refusal of every EEPROM write and of 0xA0-0xAF in either direction is unchanged (no code
+  path was touched). When an owner measurement or the part number shows 400 kHz is safe, delete the four lines.
+- **Size.** deluxe-full is 7680 bytes: **0 bytes left under the 0x1E00 limit** (0.4: 28 left). Any further Deluxe
+  change must first free bytes. The other images: marvin56-full 7977, both minimal 3213 / 3316 (the minimal
+  images changed only by the version byte 0.4 -> 0.5).
+- **Version.** `FW_VERSION_MINOR` 4 -> 5 (PROBE / INFO report it); protocol 1.3 unchanged (no op, length or
+  feature bit changed). No compatibility is kept (app, firmware and bitstreams ship together): the committed C
+  arrays (`src/core/fx2fw_images/`) are regenerated with `scripts/fx2fw-embed.sh`; the lead regenerates the hash manifest.
+- **Tests (2026-12-19).** `make -C fx2fw test`: policy unit tests both boards OK, static audit selftest 13 / 13,
+  ucsim runs of all four images OK. New sim checks: I2CTL after an ID-EEPROM read is back at 01 (Deluxe), other
+  I2C stays at 01, the 500/700 has 01 from start-up; `static_check.py` now allows the I2CTL write in
+  `i2c._i2c_read` (Deluxe only) besides `ep1` / `main`. `scripts/fx2fw-embed.sh --check` OK; ctest
+  `fx2fw_images_current`, `pinnacle_fx2fw_client_b0/b1` pass. The simulator cannot show the bus speed.
+- **For the Fable reviewer, before it runs on hardware:** (1) `i2c.c` `i2c_read`: the `if (ee) I2CTL = 0;` sits
+  after `bus_ready()`, before the first START; no path returns without STOP having completed (finish / wait_stop);
+  (2) `ep1.c`: I2CTL is restored on every status, including REFUSED / BUS (then nothing was changed or the bus is
+  stuck: restoring I2CTL while SCL is held is harmless); (3) the minimal and 500/700 builds contain no new I2CTL
+  write other than the start-up one (static_check output lists the writers); (4) I2CTL changes while no transfer is
+  active (nothing else uses the bus: no interrupt-driven I2C); (5) `bm400KHZ` = bit 0 (TRM I2CTL), no other bit
+  (STOPIE) is touched; (6) 400 kHz electrical margin: rise time (pull-ups on the Deluxe are unknown; spec 300 ns);
+  (7) the 7680-byte deluxe-full image ends at 0x1DFF, xdata starts at 0x1E00 (mkimage checks it).
+- **Hardware check (round 13, `scripts/hw/round13-i2c400.sh`, reads only):** load the full image, `fw-probe` shows I2CTL 01
+  (400 kHz) on the Deluxe (0.4: 00); 500 loops of SAA7113 reads (`fw-i2c-rd 4a 1 00`, `... 1f`) and FPGA reads
+  (`fw-i2c-rd f0 8 00`) with 0 errors; 50 interleaved GUID reads (`fw-i2c-rd a0 8 74`) and 400 kHz reads, then I2CTL
+  still 01 and the GUID (`00308d12:0288dbfe` on the owner's unit) unchanged, 0x74-0x77 == 0x7C-0x7F; dv tunnel
+  config ROM read time (was 2.7 s on the Deluxe) should fall to about the 500's 1.3 s. Any error: set `fw-i2c-speed 100`
+  and repeat to separate speed from other causes; scope SCL rise time on the bus if 400 kHz errors appear.

@@ -261,7 +261,7 @@ def main():
             if tgt in ('_I2CS', '_I2DAT'):
                 ok = mod == 'i2c'
             elif tgt == '_I2CTL':
-                ok = mod in ('ep1', 'main')
+                ok = mod in ('ep1', 'main') or (mod == 'i2c' and func == '_i2c_read')
             elif board == 1 and tgt == '_IOE':
                 ok = (mod == 'ports' and func == '_ports_ioe') or (mod == 'main' and func == '_board_cold_init')
             elif board == 1 and tgt == '_OEE':
