@@ -1,6 +1,39 @@
 # Using it: capture, diagnostics, and proving nothing was dropped
 
-Two ways in, both on the same core library:
+## What this version does
+
+- **Works:** DV and HDV capture over FireWire with deck control (rewind, play, stop, retry of bad
+  sections, timecode) on every model. It runs on our own FX2 firmware and our own FPGA image
+  (`dv`); no vendor firmware or bitstream is used or shipped. The 510-USB and 710-USB have not
+  been tested with our firmware yet, and the app's path on our image has not yet run against a
+  real camcorder ([testing-required.md](testing-required.md#0-our-firmware-and-images-in-the-app-2026-12-19)).
+- **Not there yet:** analog capture (S-Video, composite: the inputs are greyed out, the CLI
+  refuses `-i svideo|composite` with "not available in this version"), analog playout and DV/HDV
+  playout. They come back with our own analog images (`acap`, `araw`, `aplay`) and the planned
+  `dvout` image. The parts of this page that describe analog captures apply once it is back.
+
+### FPGA images and firmware
+
+The FX2 firmware is built into the core library. When a device is opened, the core loads it into
+the FX2's RAM (the unit's boot EEPROM is never written), then loads the FPGA image the mode needs
+(`dv` for DV/HDV capture). Each image file is checked against the core's list of hashes and
+refused if it differs. The core looks for the images in this order:
+
+1. the folder set with `pin_set_firmware_dir()`;
+2. the settings key `Paths/firmware_dir`;
+3. `firmware/` next to the core library (`marvin-core.dll`, `libmarvin-core.dylib`, `.so`);
+4. `firmware/` next to the executable;
+5. in a development build, the source tree (`fpga/<image>/out/<name>.rbf`).
+
+The build copies the images that are built into `firmware/` next to the core library
+([building.md](building.md#fpga-images)). The macOS app keeps them in
+`MarvinCapture.app/Contents/Resources/firmware/` and the Android app in its assets (copied to
+its files folder at first start); both point the core at that folder. The images are Quartus outputs and not in git: a build
+without them cannot drive the device. Details of the open path: [startup.md](startup.md).
+
+## Two ways in
+
+Both run on the same core library:
 
 - **The GUI**: `MarvinCaptureGUI.exe` on Windows
   ([gui/windows/README.md](../gui/windows/README.md)) and `MarvinCapture.app` on
@@ -10,7 +43,7 @@ Two ways in, both on the same core library:
   icon (progress bar, "REC" badge, Start / Stop Capture menu, bounce) instead of the
   taskbar button, and the settings file, which it shares with the command-line
   program, at `~/Library/Application Support/PinnacleOSS/settings.ini`.
-  Both have a device list, live preview, deck control, DV/HDV/analog capture with
+  Both have a device list, live preview, deck control, DV/HDV capture with
   scene splitting and the same integrity checks. They remember the window position
   and size, and keep a separate set of settings (output folders and names,
   formats, retry, idle/duration limits, aspect, standard, picture controls and the
@@ -71,9 +104,9 @@ Two ways in, both on the same core library:
 - **The command-line program** `MarvinCaptureCLI` in `build\windows-x86_64\dist` next to the GUI
   (`build/<os>-<arch>/dist` on macOS and Linux)
   does everything the GUI does from a command line: device list, deck control,
-  DV/HDV and analog capture, streaming to stdout, in one command line
-  ([cli.md](cli.md)). It finds its FPGA bitstreams in `firmware\` next to
-  `marvin-core.dll`. `--debug` prints the core's debug log (raw AV/C traffic,
+  DV/HDV capture, streaming to stdout, in one command line
+  ([cli.md](cli.md)). It finds the FPGA images as described above (`firmware\` next
+  to `marvin-core.dll`). `--debug` prints the core's debug log (raw AV/C traffic,
   bring-up steps) and the status as plain lines.
 
 The device must be bound to WinUSB (or libusb-compatible) rather than the vendor
@@ -93,9 +126,8 @@ The full language (settings, formats, `--split`, timecode waits, `--capture -`
 to stream to stdout, exit codes) is in [cli.md](cli.md).
 
 A capture that ends, however it ends (a wait, `--stop`, Ctrl+C), takes the same
-shutdown path: stop the receive queue,
-send the 4-packet stop sequence while still draining EP 0x88, then discard any
-frame the stop landed in the middle of, so the file always ends on a whole
+shutdown path: the frames already received are written, and a frame the stop landed
+in the middle of is dropped (`pin_dvunits_finish`), so the file always ends on a whole
 frame.
 
 The format is detected from the stream. A DV camera gives a raw DV elementary
@@ -151,7 +183,7 @@ scene number. A format change is a hard cut: it never waits for the 1 s / 1 MB m
 and a scene break still pending before it is merged into the previous file as usual.
 The name check before a capture covers both kinds' extensions. The status shows the
 confirmed format, and `PIN_EVT_INPUT_FORMAT` is sent when it changes. Nothing is lost
-at a PAL / NTSC or DV parameter change (the reassembler sizes every frame by its own
+at a PAL / NTSC or DV parameter change (the frame assembler sizes every frame by its own
 header, [protocol.md](protocol.md)); at DV <-> HDV the last DV frame is kept if it is
 complete and the HDV picture in progress is dropped ([hdv.md](hdv.md#tapes-that-mix-dv-and-hdv-or-hdv-formats)).
 
@@ -164,11 +196,12 @@ Tested with synthetic streams only (`test_replay_mixed_dv`, `test_replay_mixed_k
 what a camera or deck sends at such a change on a real tape (a bus reset, a gap) is not
 known yet.
 
-**Timing.** Bring-up takes about **5.5 s** before the first byte arrives:
-bitstream upload, a 1.5 s FPGA settle, the 1394 link start-up, finding the
-camera and connecting to its output plug ([startup.md](startup.md)). `-t`
-counts from after that. A capture window shorter than that looks empty.
-`--debug` shows each step with its time.
+**Timing.** Before the first byte arrives the core loads our FX2 firmware (if it
+does not run already; in that case the FPGA's power is cycled once), loads the `dv` image, starts the
+1394 link, finds the camera and connects to its output plug ([startup.md](startup.md)).
+How long this takes with our firmware has not been measured yet (with the vendor
+bitstream it was about 5.5 s). `-t` counts from after that. A capture window shorter
+than that looks empty. `--debug` shows each step with its time.
 
 **The camera has to be transmitting.** In tape mode with the tape stopped, the
 device produces zero bytes, which looks identical to a hardware fault. See
@@ -176,39 +209,26 @@ the next section.
 
 ## Telling device faults apart from "nothing is being sent"
 
-Zero bytes on EP 0x88 has several causes. Two checks separate them.
+No data has several causes. Two checks separate them.
 
-**The FPGA did not come up.** The `05`/`06` status reads bracketing the
-bitstream upload answer `<cmd> 01` when ready and `<cmd> 00` when not. This is
-checked, and the bring-up fails (exit 2) with
-
-```
-error: The device did not accept the FPGA bitstream ...: device reports not ready (FPGA did not come up; needs a physical USB power cycle)
-```
-
-Neither a warm reboot nor rebinding the host controller clears this, since
-neither cuts VBUS. It needs a physical replug.
+**The firmware or the FPGA image did not come up.** The open fails with a message
+that says which step failed, for example "loading our FX2 firmware failed: ...",
+"the FPGA image dv (dv.rbf) was not found next to the program (firmware/) or in the
+image folder set", or a failed load or identity read of the image (`PIN_ERR_USB`,
+exit 2). A unit that does not recover from that needs a physical replug (a warm reboot
+or rebinding the host controller does not cut VBUS).
 
 **The receiver is fine, the source is quiet.** Run with `--debug`: the bring-up
-lines show the 1394 link (`NodeID 0x8000ffc0 ... node 0 of 2`: the bus reset
-completed and we are node 0), the camera found (`camera is node 1 ... connected
-to oPCR[0] ..., channel 63`) and the receive context started, and the
-once-a-second AV/C poll shows the camera answering (`<- STABLE ...` with the
-transport state). If all of that is there and still no data arrives, the receive
-side works and the camera is not transmitting (tape stopped, nothing playing).
-
-For a closer look at the OHCI receiver itself there used to be a register probe
-(`PINNACLE_PROBE=1`). It is disabled, kept under `#if 0` in
-`src/core/pinnacle_stream.c` (`probe_registers()`, with how to re-enable it).
-On a healthy receiver it read `NodeID` `0x8000ffc0` (`iDValid`, we are node 0),
-`SelfIDCount` `0x00010014` (generation 1, no `selfIDError`), `LinkControlSet`
-`0x00300600` (cycle master and cycle timer on), a changing `CycleTimer`,
-`IR0.CtrlSet` `0xc0009400` (`run`, `wake`, `active` set, **`dead` clear**) and
-`IR0.Match` `0x2000003f` (channel 63, tag 1).
+lines show the image (`bringup: loading dv (..., IFCLK 30 MHz, PRST# released)`), the
+1394 link (`dvlink: link up, node 0 of 2`), the camera found
+(`dvlink: source node Canon HV20, channel 63 (connected on its oPCR[0])`), and the
+once-a-second AV/C poll shows the camera answering (`<- STABLE ...` with the transport
+state). If all of that is there and still no data arrives, the receive side works and
+the camera is not transmitting (tape stopped, nothing playing).
 
 ## Proving no data was dropped
 
-A 5-minute DV capture (`-t 300`) checked three independent ways: 8,967 frames
+Measured with the vendor bitstream (before our `dv` image): a 5-minute DV capture (`-t 300`) checked three independent ways: 8,967 frames
 (99.73% of the 8,991 NTSC expects; the shortfall is start-up latency), 89,670
 DIF sequences with none zero-filled, **0 CIP/DBC discontinuities** over
 2,242,030 data blocks, and `ffmpeg -f null -` decoding it with **0 errors**.
@@ -222,8 +242,8 @@ off tape), so timecode cannot verify continuity here, and ffmpeg prints
 
 What is used instead:
 
-**CIP/DBC continuity**, tracked by the DV reassembler (`dbc_gaps`, `dbc_joins`
-in `dv_reassembler.h`; the replay baseline test checks it). The shipped
+**CIP/DBC continuity**, tracked from the `dv` image's records (`pin_dvunits.h`: a DBC
+break is reported as data lost in transit; the replay tests check it). The shipped
 programs report its effect on frames rather than as a continuity line: a DV
 frame that lost some of its blocks comes out with them zero-filled and counts in
 `frames_error`, an HDV picture that data was lost from counts in `frames_error`
@@ -239,11 +259,9 @@ The IEC 61883 CIP header carries a data block counter that the *camera*
 increments once per 480-byte data block, modulo 256. A jump means data was lost
 somewhere between the camera's transmitter and the file. Empty rate-padding
 packets are skipped (implementations disagree over whether their DBC is the
-previous or the next value). The "at stream join" discontinuity is not loss:
-the isochronous ring is already running when we attach, so the first read lands
-mid-record and the framing layer resyncs by discarding bytes. Exactly one
-always appears there, so it is counted separately. A healthy run reports `0`
-real discontinuities and `1` join.
+previous or the next value); the image gives them no record at all. The start of
+the stream is not loss: the camera is already sending when the receive starts, so the
+first frame is usually partial, and it is dropped without being counted.
 
 For HDV the DBC is weak (a hole of exactly 32 source packets wraps it), so the
 per-PID TS continuity counters are authoritative there; see [hdv.md](hdv.md).
@@ -362,18 +380,17 @@ failure shows at the first frame, as a write error.
 
 ### The USB thread must never wait on the disk
 
-Found while chasing sporadic single holes in HDV captures; it applies equally
-to DV. The holes always sat ~5 s into a run (the first time the kernel's
-writeback flusher fires), each following a 40-50 ms stall in the capture
-callback (`fwrite` blocked on the filesystem). The type-9 ring addresses were
-continuous, so nothing was lost on USB: the FPGA's OHCI receive FIFO overran
-while the host was not reading, dropped whole bus cycles (~25, ~3 ms), then
-resumed. The device ends each transfer after only ~4 KB, so 32 queued
-transfers held only ~36 ms.
+Found with the vendor bitstream while chasing sporadic single holes in HDV captures; it
+applies equally to DV. The holes always sat ~5 s into a run (the first time the kernel's
+writeback flusher fires), each following a 40-50 ms stall in the capture callback
+(`fwrite` blocked on the filesystem): the device's receive FIFO overran while the host was
+not reading and dropped whole bus cycles.
 
-The fix is 256 queued transfers (~290 ms) and a 64 MB ring buffer drained by a
-second thread that runs the reassembler and writes the file (`pin_writer`). If
-the queue ever overflows, the capture stops (`DISK_SLOW`, above).
+So the USB side never touches the disk. With the `dv` image a reader thread keeps 256 reads
+of 512 bytes queued on each of EP 0x82 and EP 0x86 and puts the isochronous records into an
+8 MB ring (about 2 s of DV, `pin_dvlink.h`); the session turns them into frames and hands
+them to a 64 MB ring drained by a second thread that writes the file (`pin_writer`). If
+that queue ever overflows, the capture stops (`DISK_SLOW`, above).
 
 Closing a file is the other long wait on the disk: it drains the writer queue
 and finalises the container (HDV to MOV / MKV also waits for the GOP repairs still
@@ -387,11 +404,6 @@ session lock released, so status calls answer at once and the GUIs show
 "Finishing NAME…" (the Stop buttons read "Finishing the file…", disabled).
 Commands posted meanwhile stay pending and run after it. The free-space check adds what the files still
 being closed have queued.
-
-The reassembler concatenates type-9 payloads in arrival order and ignores their
-ring addresses. That is right while addresses advance contiguously; if an
-overrun ever shows up again (a message whose address goes backwards), honour
-the addresses instead.
 
 ## Long captures
 
@@ -501,11 +513,9 @@ binary inside the app bundle with `--debug` on macOS, which mirror the log on th
 console they were started from) is the one switch: it prints the core's
 debug log, see [cli.md](cli.md#debug-log). The old debug environment variables
 (`PINNACLE_DEBUG_1394`, `_PROBE`, `_DEBUG_EP88`, `_DEBUG_EP84`, `_RAW_DUMP`,
-`_VIDEO_QUEUE`, `_VIDEO_XFER`, `PINNACLE_LOG_LEVEL`) are gone. The code behind
-the register probe, the raw endpoint dump and the per-completion logs is kept
-under `#if 0` in `src/core/pinnacle_stream.c` and `src/core/pinnacle_1394.c`
-(each block says how to bring it back); the EP 0x88 completion log runs on the
-USB thread and adds its own stalls, so it is not for loss testing.
+`_VIDEO_QUEUE`, `_VIDEO_XFER`, `PINNACLE_LOG_LEVEL`) are gone, and so is the code
+behind them (it belonged to the vendor bitstream's path). For the FPGA side of our
+images use MarvinFpgaTool ([fpga-tool.md](fpga-tool.md)).
 
 ### The GUI's log file
 
@@ -571,6 +581,8 @@ replaces them for normal use, but they stay in git history for diagnostics:
 - `pincli`: raw DV/HDV capture with CIP/DBC continuity statistics.
 - `pindeck`: raw AV/C commands (`raw:<hex>`), 1394 register reads (`reg:`),
   `subunits`, EP 0x88 byte rate.
+
+They drive the vendor FX2 firmware and bitstreams, which this version no longer ships.
 - `pinanalog`: analog capture with raw endpoint dumps.
 - `pinlist`: device listing.
 
@@ -592,12 +604,7 @@ One environment variable remains, for testing:
 |---|---|
 | `PIN_REPLAY=<file>` | the virtual replay device, see below (used by the ctest suite) |
 
-## Two traps
-
-**The command channel blocks while EP 0x88 has an unread backlog.** Anything
-that writes to EP 0x02 while the isochronous receive context is running must
-keep reading EP 0x88 at the same time, or the write times out. The stop
-sequence does.
+## A trap
 
 **A non-transmitting camera is indistinguishable from a dead device** unless
 you check the two things above. One investigation concluded the device had been
@@ -605,14 +612,14 @@ bricked by the stop sequence when it had not.
 
 ## Testing without hardware
 
-Set `PIN_REPLAY=<file>` (a `.dv`, an MPEG-2 TS such as a `.ts` / `.m2t` HDV capture, or a
-raw EP 0x88 dump such as the `ep88-*.bin` files the ctest suite makes in
-`build/<os>-<arch>/core/tests/data/`) to
-get a virtual "replay" device that plays a recording back through the full
-pipeline:
+Set `PIN_REPLAY=<file>` or pass `-d <file>` (a `.dv`, an MPEG-2 TS such as a `.ts` / `.m2t`
+HDV capture, or a dv image USB dump: magic `MCDVUSB1`, `src/engine/pin_dvsynth.h`, such as the
+`dvusb-*.bin` files the ctest suite makes in `build/<os>-<arch>/core/tests/data/`) to get a
+virtual "replay" device that plays a recording back through the full pipeline. The old raw
+EP 0x88 dumps of the vendor bitstream are no longer accepted.
 
 ```
-MarvinCaptureCLI -d build\windows-x86_64\core\tests\data\ep88-pal.bin --capture out.dv --wait idle
+MarvinCaptureCLI -d build\windows-x86_64\core\tests\data\dvusb-pal.bin --capture out.dv --wait idle
 ```
 
 The ctest suite is built on this; see [building.md](building.md) and

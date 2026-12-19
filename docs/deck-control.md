@@ -1,5 +1,12 @@
 # Deck control (AV/C over FCP)
 
+> Since 2026-12-19 the app runs on our own FX2 firmware and `dv` FPGA image, no vendor files.
+> AV/C deck control works the same way over it: the host 1394 stack sends the same transactions
+> through the image's PCI tunnel ([startup.md](startup.md#the-open-path),
+> [handoff/host-1394-transport.md](handoff/host-1394-transport.md)). The tests and logs below
+> were made with the vendor bitstream; the EP 0x02 / EP 0x84 / EP 0x88 details are that
+> bitstream's and are kept as reference.
+
 **Status (2026-09-25): working.** Tested on a Canon HDV camcorder (company
 ID `0x000085`, 1080i/25 HDV tape) with `pindeck`, a deck-control tool since
 removed (the traffic shown below is what `MarvinCaptureCLI --debug` prints for
@@ -8,8 +15,8 @@ the same commands):
 - Play, Pause, Stop, FF, Rewind, TRANSPORT STATE and TIME CODE all work.
 - Every command is answered on a **single send**, within a few
   milliseconds, and takes effect immediately.
-- That is confirmed independently of the camera's replies by the EP 0x88
-  stream: about 3.6 MB/s of HDV while the tape moves, 0 when stopped.
+- That was confirmed independently of the camera's replies by the vendor bitstream's
+  EP 0x88 stream: about 3.6 MB/s of HDV while the tape moves, 0 when stopped.
 - The GUI and `MarvinCaptureCLI` use it through the session engine (`pin_deck`).
 - The capture flow (rewind first, time limit, no-signal stop) was
   also verified on a Pinnacle 510-USB with a DV camcorder (short tape), see
@@ -21,8 +28,9 @@ the same commands):
 The transport lives in the core library:
 [`src/core/pinnacle_1394.c`](../src/core/pinnacle_1394.c) provides
 `p1394_avc()`. It relies on the start-up described in
-[startup.md](startup.md), and the message framing on EP 0x02 / 0x84 is in
-[protocol.md](protocol.md).
+[startup.md](startup.md). Over our `dv` image it runs on the tunnel transport
+(`src/core/p1394_transport_tunnel.h`); the vendor bitstream's message framing on
+EP 0x02 / 0x84 (reference) is in [protocol.md](protocol.md).
 
 Output of the removed `pindeck` (`state play wait:6 timecode pause state ff
 wait:3 rew stop`); `MarvinCaptureCLI --debug` prints the same bytes as
@@ -73,6 +81,10 @@ the traffic of the normal commands only.
 
 ## Sending a packet (AT request context)
 
+With the vendor bitstream (reference). Over our `dv` image the host writes the same OHCI
+descriptors into the image's PCI target RAM through tunnel entries, and the completions come
+back as event records ([handoff/host-1394-transport.md](handoff/host-1394-transport.md)).
+
 `p1394_submit()` sends each transaction cold, one at a time, from RAM slot
 `0x11c0`, as one EP 0x02 transfer:
 
@@ -115,6 +127,9 @@ order** (`00 20 c3 75` as bytes), because `noByteSwapData` is cleared.
 | `0x03` | evt_missing_ack (no node at that address) |
 
 ## Receiving (AR contexts)
+
+With the vendor bitstream (reference); over our `dv` image every DMA write of the FW3226 comes
+back as an event record instead of a type-9 message.
 
 **Buffers.** The AR request buffer is device RAM `0x3000`–`0x4fff`, and the
 AR response buffer is `0x5000`–`0x6fff`.
@@ -191,7 +206,7 @@ Other tape subunit commands, all *untested* (neither test deck has been asked):
 | command | bytes | note |
 |---|---|---|
 | LOAD MEDIUM (4.10, O) | `00 20 c1 60` eject, `31` open tray, `32` close tray | optional; camcorders mostly eject by hand (a mechanical door); a stand-alone deck (DSR / GV series) may take it. TRANSPORT STATE says `c1 60` when no cassette is in (shown as "No tape"). Used: the Eject button / `--eject`, see below |
-| RECORD (4.18) | `00 20 c2 75` record, `7d` record pause (M for a recorder), `31`-`38` / `41`-`48` insert areas | MarvinPlayoutDV rejects it; nothing here records to tape |
+| RECORD (4.18) | `00 20 c2 75` record, `7d` record pause (M for a recorder), `31`-`38` / `41`-`48` insert areas | the former MarvinPlayoutDV rejected it; nothing here records to tape |
 | MEDIUM INFO (4.12, R) | `01 20 da 7f 7f` | answer: cassette type (`31` DV standard, `32` MiniDV, `33` DV medium, `60` none) and tape grade / write protect (`30` / `40` may record, `31` / `41` inhibited) |
 | RELATIVE TIME COUNTER (4.22, R) | `01 20 57 71 ...` status, `00 20 57 20 ...` search | the deck's counter, where TIME CODE is blank |
 | ABSOLUTE TRACK NUMBER (4.3) | `01 20 52 71 ...` status (M for DV), `00 20 52 20 <ATN> <medium>` search (R) | status works on the Canon; the last byte is the medium type (`0b11111` + 3 bits for DV, so `ff`, Table 11), as in the one form the DV camcorder accepted (`00 20 52 20 00 00 01 ff`; the 3 bytes before are the 23-bit track number and a flag bit, Fig 11) |
@@ -301,8 +316,8 @@ from the stream loop's tick hook, about every 100 ms). Rules that matter:
   tape winds (no stream) and, for HDV without GOP timecode, during play; every
   answer is kept as `deck_tc_frames` for the engine (where to stop winding, the
   deck position of an HDV section); while a retry winds it asks every 0.2 s.
-  Tried on the bench against MarvinPlayoutDV's virtual deck (retry.md, "Bench
-  results"), not yet on a camcorder: REW then PLAY straight from winding, how
+  Tried on the bench against MarvinPlayoutDV's virtual deck (vendor bitstream; the program was
+  removed 2026-12-19; retry.md, "Bench results"), not yet on a camcorder: REW then PLAY straight from winding, how
   far a real deck runs on after REW and PLAY, its TIME CODE answers while
   winding.
 - **Why it ended.** Every end of a capture goes through `capture_end()`, which
@@ -433,8 +448,8 @@ doing whatever it was last told when the program exits (`--stop` also stops
 it), and the camera's plug is released on exit. `--debug` logs every AV/C
 exchange and the link layer; see [cli.md](cli.md#debug-log). The old
 `pindeck` tool (with its `raw:`, `reg:` and `subunits` steps and the
-`PINNACLE_DEBUG_1394` levels) is gone; the per-record EP 0x84 dump is kept
-disabled under `#if 0` in `src/core/pinnacle_1394.c`.
+`PINNACLE_DEBUG_1394` levels) is gone, and so is the per-record EP 0x84 dump of the
+vendor bitstream.
 
 ## Open items
 

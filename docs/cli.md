@@ -14,10 +14,10 @@ Transport actions (--rew --ff --play --pause --stop --eject --play-mode --avc-pl
 Refused as probably not meant: a transport action or another --capture right after --capture, or --capture as the last action (each closes the capture before it gets a frame: put a wait after it), and any action after --eject.
 
 Settings:
-  -d, --device ID          device id (usb:2-1), serial (as on the label: its last 8 digits, e.g. 61702907), or a .dv/.ts/.m2t file to replay (default: first device). See the device list at the end of this text. Only before the first action.
+  -d, --device ID          device id (usb:2-1), serial (as on the label: its last 8 digits, e.g. 61702907), or a .dv/.ts/.m2t file or a dv image USB dump to replay (default: first device). See the device list at the end of this text. Only before the first action.
                            fd:N: the USB device behind open file descriptor N, for Android, where programs cannot list USB devices (Termux: termux-usb passes the descriptor; see docs/cli.md). Linux and Android only.
   -i, --input dv|svideo|composite
-                           dv = DV and HDV over FireWire (default)
+                           dv = DV and HDV over FireWire (default). svideo / composite: not available in this version (they come back with our own analog FPGA images)
   --std S                  analog standard: auto pal ntsc pal-m pal-n pal-60 ntsc-443 ntsc-j secam (default auto)
   --format KEY             output file format. Overrides the file extension if one is given with the file name passed to --capture; the format's extension is appended if none is given. One per input signal type:
                              analog (-i svideo|composite)  avi ffv1-mkv h264-mkv hevc-mkv
@@ -141,12 +141,19 @@ Examples:
 -h, --help, or no arguments at all: this text, followed by the device list. --list-devices: the device list alone. --version: the version.
 ```
 
-## MarvinPlayoutDV
+## Not in this version
 
-`MarvinPlayoutDV` is a separate program installed next to `MarvinCaptureCLI`. It plays DV or HDV
-files out over FireWire as a virtual deck, with the same left-to-right syntax
-(`--rew --wait --play --wait timecode=... --stop`) and wait conditions. See
-[playout.md](playout.md).
+Analog capture (`-i svideo`, `-i composite`) is refused with "not available in this version":
+it comes back with our own analog FPGA images. DV/HDV and analog playout (the former
+`MarvinPlayoutDV` and `MarvinPlayoutAnalog`) are not in this version either; see
+[playout.md](playout.md) and [playout-analog.md](playout-analog.md).
+
+## FPGA images
+
+`MarvinCaptureCLI` loads our own FX2 firmware and FPGA images, no vendor files. The images are
+looked for in this order: the folder set with `pin_set_firmware_dir()`, the settings key
+`Paths/firmware_dir`, `firmware/` next to the core library, `firmware/` next to the executable,
+then, in a development build, the source tree (`fpga/<image>/out/<name>.rbf`). See [usage.md](usage.md#fpga-images-and-firmware).
 
 ## Android (Termux)
 

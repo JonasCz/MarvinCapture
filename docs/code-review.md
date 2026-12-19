@@ -1,3 +1,10 @@
+> **2026-12-19:** these reviews read the vendor-bitstream path. That code is gone: the vendor
+> EP 0x88 stream (`dv_reassembler.c`, `pinnacle_stream.c`), the vendor 1394 transport (EP 0x02 /
+> EP 0x84, config-channel replies), the vendor analog capture and render paths and
+> MarvinPlayoutDV. Items about that code are obsolete and marked so; the DV/HDV path now runs
+> on our `dv` image (`pin_dvlink`, `pin_dvunits`). The engine, sink, GUI and CLI items still
+> apply.
+
 
 ## 17. Code review: data loss and wrong counts
 
@@ -15,13 +22,13 @@ Severity is high, medium or low, judged by how much data can go missing and how 
 
 ### 17.6 Smaller items
 
-- **OHCI `xferStatus` is not checked** (`dv_reassembler.c` `ring_feed()`). Low. Testing required (real EP 0x88 dumps).
+- **OHCI `xferStatus` is not checked** (`dv_reassembler.c` `ring_feed()`). **Obsolete (2026-12-19):** the code is removed; our `dv` image checks xferStatus itself and marks the record after a damaged packet (type 3, `pin_dvsynth.h`). Low. Testing required (real EP 0x88 dumps).
   - A packet's payload is used as it streams in, before the trailer with its `xferStatus` arrives, so a packet that completed with an error event is taken as data. Test: on DV and HDV dumps from both devices (including one with dropouts), count the trailers whose status is not `0x8411`. If there are any, hold each packet's payload until its trailer (and count a refused one as a DBC hole); if there are none, delete this item.
 - **N11 (rest). Analog: a long gap still has to be written** (`pin_writer_push_repeat()`, `sink_avi` / `sink_ffv1` / `sink_hwenc`). Low. Testing required (slow drives).
   - The stand-ins no longer take room in the writer queue, but the sink writes each one, and the frames behind them wait: a gap of N seconds needs about N x 21 MB/s / (drive or encoder rate) to drain, and more than the queue's ~25 s of it still ends the capture as DISK_SLOW. Test: on a USB 2 stick or SD card, unplug the S-Video cable for 30 s during an uncompressed AVI and an FFV1 capture (the audio runs on only if the device keeps sending it; otherwise there is no fill) and check that it goes on.
 - **AV/C TIME CODE drop-frame bit** (`pin_deck_parse_timecode()`). Low. Testing required (an NTSC drop-frame tape).
   - Read from bit 6 of the frame byte, as SMPTE 12M and the DV TC pack (IEC 61834) have it (bit 7 is the colour-frame flag); the docs have no AV/C byte layout. Test: play an NTSC drop-frame tape and check that the TIME CODE reply's frame byte has bit 6 set and the display shows `;`.
-- **EP 0x84 failure retry** (`ep84_retry()`). Low. Testing required (device).
+- **EP 0x84 failure retry** (`ep84_retry()`). **Obsolete (2026-12-19):** vendor transport, removed. Low. Testing required (device).
   - A failed EP 0x84 transfer is resubmitted from the read loop every 100 ms (after `libusb_clear_halt` on a stall), up to 20 failures in a row. Test: stall EP 0x84 during a DV capture (unplug the camera's FireWire cable for a moment) and check that the stall clears and PLAY / STOP / TIME CODE keep working.
 - **Device locks (Windows).** Low. Testing required (Windows, MSYS2).
   - The lock is a named event in `Global\` (falls back to `Local\` if refused), thread-independent, with the status record in a `Local\` mapping. Test: build with MSYS2, run `test_lock` (cross-thread case), and check that a second logged-on user opening the device gets BUSY.
@@ -112,6 +119,6 @@ A third reading of the code (November 2026), by section: USB and device, 1394 an
 ### 19.7 Suggested order for fixes and tests
 
 1. **Windows build (MSYS2):** Z1 (UTF-8 and long paths, a `Café` folder), T4 (`test_pin_cond`), device locks (`test_lock`, a second user).
-2. **Device and camera:** U1 / U2 (owed AV/C write responses), T2 / U4 (config replies, I2C NAKs on the 500-USB and 510-USB), EP 0x84 failure retry, the TIME CODE drop-frame bit (an NTSC drop-frame tape), N11 (a 30 s analog dropout onto a slow drive).
-3. **Real EP 0x88 dumps:** OHCI `xferStatus`, V4 (DBC holes no CC check sees).
+2. **Device and camera:** U1 / U2 (owed AV/C write responses), the TIME CODE drop-frame bit (an NTSC drop-frame tape), N11 (a 30 s analog dropout onto a slow drive, once analog is back). (T2 / U4 and the EP 0x84 retry are obsolete: vendor transport, removed.)
+3. **Real HDV captures with dropouts:** V4 (DBC holes no CC check sees). (The OHCI `xferStatus` item is obsolete: vendor EP 0x88 path, removed.)
 4. **Android 11-15 devices:** E7.

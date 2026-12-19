@@ -1,5 +1,13 @@
 # Analog capture (composite / S-video)
 
+> **Reference only.** Since 2026-12-19 the app no longer uses the vendor FX2 firmware or the
+> vendor bitstreams (Capture, Render), so the analog capture described here is **not available in
+> this version**: the inputs are greyed out and the CLI refuses `-i svideo|composite`. It comes
+> back with our own images (`acap`, `araw`; analog out: `aplay`), see
+> [handoff/acap-image.md](handoff/acap-image.md), [handoff/analog-engine.md](handoff/analog-engine.md)
+> and [handoff/aplay-image.md](handoff/aplay-image.md). The chip registers, clocks, A/V sync
+> findings and measurements below remain the reference for that work.
+
 Status as of **2026-09-28**: PAL (composite and S-video) and NTSC
 (composite) capture work, from a cold device or switched over from DV
 without a replug. Output is an AVI with uncompressed YUY2 video and 48 kHz
@@ -28,8 +36,11 @@ bitstreams fit together is in the last section.
 
 ## Quick start
 
+Not available in this version (the vendor Capture bitstream is no longer shipped). This is how it
+ran with the vendor bitstream, and how it will run again on our own images:
+
 ```powershell
-MarvinCaptureCLI -i composite --capture out.avi --wait wallclock=00:01:00   # 60 s, uses firmware\fpga-capture.bin
+MarvinCaptureCLI -i composite --capture out.avi --wait wallclock=00:01:00   # 60 s
 MarvinCaptureCLI -i composite --wait wallclock=00:00:05                      # bring-up and signal check only
 ```
 
@@ -77,7 +88,7 @@ is I2C over the config channel:
 | I2C address | what |
 |---|---|
 | `0x4a` | Philips SAA7113H video decoder |
-| `0xf0` | the FPGA's capture block. It exists only with the Capture bitstream: with alt 1..3 selected an I2C read of it is acknowledged under Capture and not under OHCI (that is how the warm start recognises the design, [startup.md](startup.md#warm-start)). The reply byte of "03 f0" (`cb`, `c3`, `cf`) only follows the alt setting and says nothing about the design. |
+| `0xf0` | the FPGA's capture block. It exists only with the Capture bitstream: with alt 1..3 selected an I2C read of it is acknowledged under Capture and not under OHCI (that is how the former warm start recognised the design; removed with the vendor bitstreams). The reply byte of "03 f0" (`cb`, `c3`, `cf`) only follows the alt setting and says nothing about the design. |
 
 Streams, alt setting 3:
 
@@ -822,9 +833,8 @@ Each one is embedded in the driver and can be overridden by a file in
   variants.
 - Before any bitstream is loaded, the driver requires the config-channel
   `05 00` → `05 01` ready reply (**code**).
-- `scripts/extract-bitstreams.py MarvinAVS64.sys outdir/` writes all three
-  from a copy of the vendor driver, checking each MD5. The OHCI and Capture
-  ones ship in `firmware/` (see its README for the licence caveat).
+- `scripts/extract-bitstreams.py` (removed 2026-12-19, in git history) wrote all three from a
+  copy of the vendor driver, checking each MD5. None of them is shipped or used any more.
 
 **Consequence:** analog capture is **not** a mode switch inside the running
 DV design. The device is re-initialised with the Capture bitstream. The

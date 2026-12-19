@@ -6,9 +6,38 @@ under one input can be checked in one sitting with that input.
 
 Most of what is open needs a FireWire source: a camera or deck playing a particular kind
 of tape, or a computer (or a second Marvin) acting as one. Much of the logic behind those
-items already runs in ctest on synthetic data (ffmpeg-made recordings, EP 0x88 dumps built
-by `tests/make_ep88.c`, the replay device). Such items are listed under the real input they
-have never seen, with the tests that cover the logic.
+items already runs in ctest on synthetic data (ffmpeg-made recordings, dv image USB dumps
+built by `tests/make_dvusb.c`, the replay device). Such items are listed under the real input
+they have never seen, with the tests that cover the logic.
+
+> **2026-12-19: the app no longer uses the vendor FX2 firmware or bitstreams.** It runs on our
+> own firmware and `dv` image ([startup.md](startup.md)). Everything verified below was verified
+> on the vendor path. Items that name `dv_reassembler.c`, `make_ep88`, `ep88-*.bin`, EP 0x88
+> dumps, `test_reassembler_*`, the warm start or MarvinPlayoutDV refer to removed code; their
+> successors are `pin_dvunits.c` / `pin_dvrec.c`, `make_dvusb`, the `dvusb-*.bin` dumps and the
+> replay tests on them ([../tests/data/README.md](../tests/data/README.md)). Recheck such an item
+> against the new code before testing it. Analog items (8) wait until analog capture is back.
+
+## 0. Our firmware and images in the app (2026-12-19)
+
+None of this has run on hardware as one app path yet. MarvinFpgaTool proved the pieces: our
+FX2 firmware on the 500-USB, 700-USB and MovieBox Deluxe, and bit-exact DV capture on our `dv`
+image (with the vendor MarvinPlayoutDV as the source;
+[handoff/phase2-dv-capture.md](handoff/phase2-dv-capture.md)). To test:
+
+- **The open path on each model** (`pinnacle_bringup_open`): takeover without re-enumeration on
+  the 500-USB and 700-USB, RAM load + re-enumeration on the Deluxe, an open when our firmware
+  already runs, the POWER cycle before the first image load, a missing or wrong image file (the
+  message). The **510-USB and 710-USB** have never run our firmware.
+- **DV and HDV capture from a real camcorder or deck** through the app (GUI and CLI): the `dv`
+  image rev 4 (overflow resync, watchdog) has not been rechecked on hardware.
+- **Deck control over the tunnel**: every transport command, TIME CODE while winding, retry of
+  bad sections.
+- **Bus resets** (cable moved, camera off and on): the connection restored, `CAMERA_LOST` during a
+  capture.
+- **Close and reopen**, unplug during a capture (the unit taken over anew after a replug).
+- **Timing** of the open path (not measured).
+- **Windows (WinUSB) and Android** (`-d fd:N`; the Deluxe cannot be opened from a descriptor).
 
 ## How to read this
 
@@ -203,8 +232,9 @@ The camera used so far. Everything here needs only it and a few recorded tapes.
   behind the PAT and PMT at each file start (`hdv_emit_psi()`); libavformat reads it back
   in `test_replay_mixed_kind`. Check a camera's `.m2t` in MediaInfo ("Service name") and
   that editors open it normally with the extra packet.
-- **A real EP 0x88 dump.** The generated dumps follow `make_ep88`'s model of the endpoint
-  ([protocol.md](protocol.md)), and no test runs on a real one. Keep a short HDV dump
+- **A real dv image USB dump.** The generated dumps follow `make_dvusb`'s model of our `dv`
+  image's stream ([handoff/stream-format.md](handoff/stream-format.md)), and no test runs on a
+  real one. Keep a short HDV dump
   (and a DV one, 2.1) as optional fixtures.
 - **Deck control in camera mode**: what the transport commands answer when the camera is
   not in VCR mode (NOT_IMPLEMENTED, see 5).
@@ -281,7 +311,7 @@ Also from a sender: ffmpeg can make a TS with pulldown flags.
   [usage.md](usage.md)) were checked against files only. The Sony (muting by zeros) and
   Samsung (every block STA 14) quirks come from files, not cameras. Compare a worn tape's
   error count with what is visible.
-- **A real EP 0x88 dump** as an optional fixture (1.1).
+- **A real dv image USB dump** as an optional fixture (1.1).
 - PAL and NTSC tapes, to raw `.dv`, DV AVI, DV MOV and H.264 / HEVC.
 
 ### 2.2 16:9 DV
@@ -585,8 +615,7 @@ Any input; DV is the easiest.
   ports are not driven.
 - **MovieBox Deluxe (`0206`)**: if the GUID read fails, a fixed fallback GUID is used, so two
   such units on one bus would collide.
-- **Cold start**: the warm-start shortcuts (500-USB and 510-USB) are not verified on a
-  true power-up.
+- **Our firmware on the 510-USB and 710-USB**: never run (section 0).
 
 ## 11. Hosts, operating systems and USB
 
@@ -805,9 +834,11 @@ tapes stay necessary for compatibility and tape errors.
 
 ## 16. Suggested order
 
+0. **Our firmware and images in the app** (section 0), first on the 500-USB with a camcorder.
+
 1. **The Canon HDV camcorder** (1.1): HDV MOV / MKV from a clean and a worn tape, in
    Resolve; scene split on a tape with several recordings (does the camera clock jump? do
-   recordings start on a closed GOP?); the aux stream and real EP 0x88 dumps as fixtures;
+   recordings start on a closed GOP?); the aux stream and real dv image USB dumps as fixtures;
    if it records DV, a DV/HDV tape (3.1).
 2. **Code**: the fixes in 17; the fake AV/C link and the deck items; the end-to-end gaps in 13; a CI job on
    push with sanitizer builds.
