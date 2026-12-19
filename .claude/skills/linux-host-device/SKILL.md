@@ -8,7 +8,7 @@ description: The Linux SSH host jonas@192.168.0.103: the FPGA build host (Quartu
 Host: `jonas@192.168.0.103` (Ubuntu 25.04, x86-64, 6 cores). Plain `ssh` key login works from the Mac
 and from Windows Git Bash (BatchMode); no password is ever used. If key login fails, stop and ask the user.
 
-**No device is attached at present** (2026-12-19). The box is the FPGA build host: native-speed Quartus,
+**A Studio 700-USB is attached (2026-12-19, usb:1-8, vendor firmware)**; earlier no device was. The box is the FPGA build host: native-speed Quartus,
 much faster than the emulated OrbStack VM, which is no longer used and stays off.
 
 ## Quartus (FPGA builds)
@@ -19,6 +19,20 @@ python3-numpy are installed; the unpacked installer is in `~/quartus-installer/`
 there by hand: `fpga/<image>/build.sh` and `seed_search.sh` on the Mac send jobs through
 `scripts/fpga-remote.sh` (job dirs `~/fpga-jobs/<image>-<time>-<random>`, slots `~/fpga-jobs/.slots`;
 `scripts/fpga-remote.sh list|log|clean|check`). Install steps and details: docs/building.md "FPGA builds".
+
+## One-command driver: scripts/linux-remote.sh (from the Mac)
+
+`scripts/linux-remote.sh sync|build|run|fetch|usb|all` (usage at the top of the script). Tree on the host:
+`~/marvin-main` (override `LINUX_HOST`, `LINUX_DIR`). `sync` rsyncs `git ls-files -co --exclude-standard`
+(so no build/, third_party products, decode/captures; uncommitted edits included), removes files deleted
+locally under src/tests/scripts/fx2fw (stale `src/*.c` break the CMake glob), and adds the git-ignored
+run-time files: `fpga/*/out/*.rbf` + `.rbf.lint`, `docs/datasheets/fx2-eeprom/*.bin` (that folder only),
+`tests/data/*`, and any `--data FILE`. `build` runs `scripts/build.sh --skip-gui --skip-tests` (incremental,
+no Rust decoder on the host; ~14 s after a sync, <1 s when nothing changed). `run CMD ARGS` runs in the repo
+root there, streams, returns the exit code, and prints a USB access check if the command failed and no
+Pinnacle node is accessible. `fetch REMOTE [LOCAL]` -> `build/linux-remote/`. `all [--data F] CMD ARGS` = all three.
+Example: `scripts/linux-remote.sh run build/linux-x86_64/dist/MarvinFpgaTool -d usb:1-8 fw-probe`
+(`-d` takes the id from `MarvinCaptureCLI --list-devices`, e.g. `usb:1-8`, not "700").
 
 ## Sync the tree (from the repo root in Git Bash)
 
