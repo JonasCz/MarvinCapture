@@ -87,7 +87,7 @@ typedef enum {
     PIN_ERR_NO_DRIVER,      /* Windows: device not bound to WinUSB */
     PIN_ERR_USB,
     PIN_ERR_FIRMWARE,       /* FPGA bitstream missing, unreadable or rejected; the error event says which */
-    PIN_ERR_NOT_READY,      /* device needs a power cycle (replug) */
+    PIN_ERR_NOT_READY,      /* the unit does not answer (not returned by this core; slot kept for the ABI) */
     PIN_ERR_NO_CAMERA,      /* DV: no camera / deck on the 1394 bus */
     PIN_ERR_DECK,           /* DV: AV/C command rejected */
     PIN_ERR_IO,             /* file system */

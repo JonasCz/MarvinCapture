@@ -217,7 +217,7 @@ const char *pin_strerror(pin_status_t s)
     case PIN_ERR_NO_DRIVER: return "no driver for the device (Windows: run the MarvinCapture setup again, it installs WinUSB)";
     case PIN_ERR_USB: return "USB error";
     case PIN_ERR_FIRMWARE: return "FPGA bitstream problem";
-    case PIN_ERR_NOT_READY: return "device needs a power cycle (replug)";
+    case PIN_ERR_NOT_READY: return "the unit is not ready (replug it)";
     case PIN_ERR_NO_CAMERA: return "no camera/deck found on the 1394 bus";
     case PIN_ERR_DECK: return "deck command rejected or timed out";
     case PIN_ERR_IO: return "file system error";

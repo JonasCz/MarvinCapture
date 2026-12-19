@@ -66,14 +66,16 @@ the `0c` power-up, the `80 <idx> 08` configuration-memory reads, the GUID,
 unchanged.
 
 **MovieBox Deluxe** (`0206`, "classic" firmware): differs from the CR family
-in the config channel and flags it by `cr_config = 0` in the model table:
+in the config channel (the model table marks it by its FX2 board, `PINNACLE_MODEL_FX2_DELUXE`):
 
 - no `0c` power-up and no `80 <idx> 08` reads (the vendor driver only sends them
-  for 0212/0213/0223/0224); we skip them (`config_replay_seq`, analog `power_up`).
-- the identity (the GUID that goes into our 1394 config ROM) is read as eight
-  single-byte FX2 vendor requests `0xA0`, wValue `0x78 + i` (`FUN_0002cb5c`,
-  else branch). Verified on a real unit (`read_guid_a0`); if it fails the 1394 code logs a warning and publishes the
-  fallback GUID.
+  for 0212/0213/0223/0224).
+- the identity (the GUID that goes into the 1394 config ROM) is in its ID EEPROM at I2C
+  `0xA0`, sub-addresses `0x74` / `0x78`. The vendor driver reads it as eight single-byte FX2
+  vendor requests `0xA0`, wValue `0x78 + i` (`FUN_0002cb5c`, else branch); the core reads it
+  before the takeover through the vendor firmware's I2C op `02` and cross-checks the two copies
+  (`deluxe_ee_vendor`, `pinnacle_deluxe_guid_parse` in `src/core/pinnacle_device.c`). The CR
+  family's GUID is the vendor firmware's `80 03 08` (`read_guid_vendor`).
 - the vendor driver sends the `07 00` probe first; if it is not answered `07 01`
   it assumes a blank FX2 and downloads firmware (embedded image at VA `0x49720`
   of the driver, 0x1350 bytes, or `Marvin_000.bix` / `MarvinCR_000.bix`) with
