@@ -17,7 +17,7 @@ set_global_assignment -name VERILOG_FILE regs_common.v
 set_global_assignment -name SDC_FILE acap.sdc
 set_global_assignment -name SEARCH_PATH .
 set_global_assignment -name SEED 6
-# seed: build.sh passes one per image (lint-passing seeds, rev 4: acap 4, acap30 9, araw 2); this is the fallback
+# seed: build.sh passes one per image (lint-passing seeds, see build.sh); this is the fallback
 set_global_assignment -name CYCLONE_OPTIMIZATION_TECHNIQUE AREA
 set_global_assignment -name AUTO_RESOURCE_SHARING ON
 # Every register powers up 0 as written (POR counter, inactive strobes); keep in every own image.
@@ -25,9 +25,8 @@ set_global_assignment -name ALLOW_POWER_UP_DONT_CARE OFF
 set_instance_assignment -name FAST_OUTPUT_REGISTER ON -to fd
 set_instance_assignment -name FAST_OUTPUT_REGISTER ON -to slwr
 set_instance_assignment -name FAST_INPUT_REGISTER ON -to vpo
-# Drive: every output at the default 24 mA (minimum current broke FD and FIFOADR on hardware), except
-# the AC-link outputs SDATA_OUT (57) and SYNC (61) at minimum current (4 mA): at 24 mA SDATA_OUT
-# couples onto LLC on the 500 (acap-image.md section 12, round 11). The lint (--lowdrive 57,61)
-# requires exactly this.
-set_instance_assignment -name CURRENT_STRENGTH_NEW "MINIMUM CURRENT" -to ac_sdata_out
-set_instance_assignment -name CURRENT_STRENGTH_NEW "MINIMUM CURRENT" -to ac_sync
+# FD output enable from an IOE register too (2026-12-19): the OE path from the core register was
+# the worst ifclk path (+1.95 ns at 48 MHz); in the IOE it is as short as the data path.
+set_instance_assignment -name FAST_OUTPUT_ENABLE_REGISTER ON -to fd
+# Drive strength and slew: not here. build.sh appends the image's entry of scripts/re/drive-table.txt
+# (drive_table.py qsf IMAGE -> out/<image>.drive.qsf); the lint (--drive IMAGE) checks it.

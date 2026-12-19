@@ -10,16 +10,29 @@
 #                                     below ~35 MHz input), SLRD straight from its register
 #   PS=19350 fpga/aplay/build.sh   -> out/aplay_ps19350.rbf  SLRD PLL phase sweep (slrd_sweep.sh)
 #   SEED=n fpga/aplay/build.sh [si|30]  overrides the fitter seed of aplay.qsf for this build
+#   DRIVE=aplay_vpo24 fpga/aplay/build.sh  an A/B drive variant from scripts/re/drive-table.txt
+#                                     (out/aplay_vpo24.rbf; must descend from the image built)
 # Driven pads (docs/handoff/aplay-image.md section 2): FX2 1-7, 144, 127, 128, 130-133; AC-link 57, 61;
 # SDA 143 (open drain); NEW: the pixel bus 47-53, 55 (output enable = reg 20 b1, powers up off).
-# Drive: 57 / 61 (AC-link) at minimum current (aplay.qsf, round 11), every other output at 24 mA (lint).
+# Drive + slew: the image's entry of scripts/re/drive-table.txt (appended to the .qsf as
+# out/<img>.drive.qsf; lint --drive): FIFO strobes 24 mA fast (slow in aplay30), VPO, AC-link and SDA
+# 4 mA slow.
 set -e
 here="$(cd "$(dirname "$0")" && pwd)"
 repo="$(cd "$here/../.." && pwd)"
 img=aplay
 [ "${1:-}" = "si" ] && img=aplay_si
 [ "${1:-}" = "30" ] && img=aplay30
+if [ -n "${DRIVE:-}" ]; then
+    python3 -I "$repo/scripts/re/drive_table.py" descends "$DRIVE" "$img" || {
+        echo "DRIVE=$DRIVE is not a drive-table variant of $img"; exit 2; }
+    img=$DRIVE
+fi
+drv=$img                                   # the image's entry in the drive table
 [ -n "${PS:-}" ] && img=${img}_ps$PS
+img="$img${TAG:-}"                         # TAG=_x: a separate image name (parallel builds, seed searches)
+mkdir -p "$here/out"
+python3 -I "$repo/scripts/re/drive_table.py" qsf "$drv" > "$here/out/$img.drive.qsf"
 orb -m re bash -c "
 set -e
 Q='$repo/fpga/tools/quartus'
@@ -41,6 +54,7 @@ if [ '${1:-}' = si ]; then
     echo 'set_global_assignment -name CYCLONE_OPTIMIZATION_TECHNIQUE AREA' >> $img.qsf
     printf 'set_output_delay -clock ifclk -max 9.2 [get_ports {fd[*]}]\nset_output_delay -clock ifclk -min 0 [get_ports {fd[*]}]\n' >> aplay.sdc
 fi
+cat '$here'/out/$img.drive.qsf >> $img.qsf
 if [ -n '${SEED:-}' ]; then sed -i '/-name SEED /d' $img.qsf; echo 'set_global_assignment -name SEED ${SEED:-}' >> $img.qsf; fi
 \"\$Q\"/quartus_map $img > build.log 2>&1 || { tail -40 build.log; exit 1; }
 \"\$Q\"/quartus_fit $img >> build.log 2>&1 || { tail -40 build.log; exit 1; }
@@ -62,8 +76,8 @@ ALLOW=1,2,3,4,5,6,7,144,127,128,130,131,132,133,57,61,47,48,49,50,51,52,53,55
 if [ "${1:-}" != si ]; then
     # FD is an input here: not in the allow list, so the lint proves it is never driven
     python3 "$repo/scripts/re/lint_rbf.py" "$here/out/$img.rbf" --allow 127,128,130,131,132,133,57,61,47,48,49,50,51,52,53,55 \
-        --od 143 --tristate 47,48,49,50,51,52,53,55 --lowdrive 57,61
+        --od 143 --tristate 47,48,49,50,51,52,53,55 --drive "$drv"
 else
     python3 "$repo/scripts/re/lint_rbf.py" "$here/out/$img.rbf" --allow "$ALLOW" --od 143 \
-        --tristate 1,2,3,4,5,6,7,144,47,48,49,50,51,52,53,55 --lowdrive 57,61
+        --tristate 1,2,3,4,5,6,7,144,47,48,49,50,51,52,53,55 --drive "$drv"
 fi

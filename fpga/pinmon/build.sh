@@ -8,12 +8,23 @@
 #                                  FIFOADR experiments with register 2c)
 #   SEED=n fpga/pinmon/build.sh [pu|dbg]  overrides the fitter seed of pinmon.qsf for this build.
 # Each .rbf is 78,422 bytes; the Quartus reports land next to it as out/<image>.*.rpt.
+# Drive + slew: the image's entry of scripts/re/drive-table.txt (appended to the .qsf as
+# out/<img>.drive.qsf; lint --drive). DRIVE=<variant> builds an A/B drive variant of the table.
 set -e
 here="$(cd "$(dirname "$0")" && pwd)"
 repo="$(cd "$here/../.." && pwd)"
 img=pinmon
 [ "${1:-}" = "pu" ] && img=pinmon_pu
 [ "${1:-}" = "dbg" ] && img=pinmon_dbg
+if [ -n "${DRIVE:-}" ]; then
+    python3 -I "$repo/scripts/re/drive_table.py" descends "$DRIVE" "$img" || {
+        echo "DRIVE=$DRIVE is not a drive-table variant of $img"; exit 2; }
+    img=$DRIVE
+fi
+drv=$img                                   # the image's entry in the drive table
+img="$img${TAG:-}"                         # TAG=_x: a separate image name (parallel builds, seed searches)
+mkdir -p "$here/out"
+python3 -I "$repo/scripts/re/drive_table.py" qsf "$drv" > "$here/out/$img.drive.qsf"
 orb -m re bash -c "
 set -e
 Q='$repo/fpga/tools/quartus'
@@ -25,7 +36,8 @@ cd \$d
 # the revision is named after the image (outputs $img.rbf, $img.fit.rpt, ...); top level stays pinmon
 mv pinmon.qsf $img.qsf.tmp && mv $img.qsf.tmp $img.qsf
 printf 'QUARTUS_VERSION = \"11.0\"\nPROJECT_REVISION = \"$img\"\n' > $img.qpf
-if [ $img = pinmon_pu ]; then cp '$here'/pinmon_pullups.qsf .; echo 'source pinmon_pullups.qsf' >> $img.qsf; fi
+cat '$here'/out/$img.drive.qsf >> $img.qsf
+if [ '${1:-}' = pu ]; then cp '$here'/pinmon_pullups.qsf .; echo 'source pinmon_pullups.qsf' >> $img.qsf; fi
 if [ -n '${SEED:-}' ]; then sed -i '/-name SEED /d' $img.qsf; echo 'set_global_assignment -name SEED ${SEED:-}' >> $img.qsf; fi
 \"\$Q\"/quartus_map $img > build.log 2>&1 || { tail -40 build.log; exit 1; }
 \"\$Q\"/quartus_fit $img >> build.log 2>&1 || { tail -40 build.log; exit 1; }
@@ -40,8 +52,10 @@ cp output_files/*.rpt '$here'/out/ 2>/dev/null || cp *.rpt '$here'/out/ 2>/dev/n
 ls -l "$here/out/$img.rbf"
 rm -f "$here/out/$img.rbf.lint"
 PCI=67,68,69,70,71,72,73,74,75,76,77,78,79,82,83,84,85,91,94,96,97,98,99,100,103,104,105,106,107,108,110,111,112,113,114,119,120,121,122,123,125,126
-if [ $img = pinmon_pu ]; then
-    python3 "$repo/scripts/re/lint_rbf.py" "$here/out/$img.rbf" --allow 1,2,3,4,5,6,7,144,127,128,130,131,132,133 --od 143 --pullup $PCI
+if [ "${1:-}" = pu ]; then
+    python3 "$repo/scripts/re/lint_rbf.py" "$here/out/$img.rbf" --allow 1,2,3,4,5,6,7,144,127,128,130,131,132,133 --od 143 --pullup $PCI \
+        --drive "$drv"
 else
-    python3 "$repo/scripts/re/lint_rbf.py" "$here/out/$img.rbf" --allow 1,2,3,4,5,6,7,144,127,128,130,131,132,133 --od 143
+    python3 "$repo/scripts/re/lint_rbf.py" "$here/out/$img.rbf" --allow 1,2,3,4,5,6,7,144,127,128,130,131,132,133 --od 143 \
+        --drive "$drv"
 fi

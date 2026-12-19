@@ -1,0 +1,62 @@
+# Output drive strength and slew rate per bus and per image: the one source for the .qsf assignments
+# (fpga/*/build.sh appends `drive_table.py qsf IMAGE` to the image's .qsf) and for the lint
+# (lint_rbf.py --drive IMAGE checks the fit report and the bitstream against it).
+# Why these values: docs/handoff/crosstalk-audit.md sections 7-8 (owner's decision 2026-12-19: the
+# vendor-backed per-bus table on every board).
+#
+# bus NAME PADS PORTS...
+#   PADS  comma list of FPGA pads, ranges allowed (1-7,144)
+#   PORTS the top-level port names the .qsf assignment goes to (same names in every image)
+# image NAME [: PARENT] BUS=DRIVE/SLEW ...
+#   DRIVE 4mA 8mA 12mA 16mA 24mA (3.3-V LVTTL; 4mA = Quartus "MINIMUM CURRENT"); SLEW fast or slow.
+#   PARENT: inherit the parent's entries, then override. A bus not listed is not driven by the image.
+# Rule (lint): every output / bidir pad of an image must have exactly the drive and slew its table
+# gives; a driven pad that no bus of the image lists must be at the Quartus default (24mA fast).
+# A variant (A/B image) is built with DRIVE=<name> fpga/<dir>/build.sh ...; build.sh checks that the
+# variant descends from the image it builds.
+
+bus FD      1-7,144                  fd
+bus FIFO    127,128,130-133          slrd slwr pktend fifoadr sloe
+bus PCI     67-79,82-85,91,94,96-100,103-114,119-123,125,129  pci_ad pci_cbe_n pci_frame_n pci_irdy_n pci_trdy_n pci_devsel_n pci_stop_n pci_gnt_n pci_par
+bus VPO     47-53,55                 vpo
+bus ACLINK  57,61                    ac_sdata_out ac_sync
+bus SDA     143                      i2c_sda
+
+# ---- analog capture, fpga/acap (48 MHz IFCLK: FD and strobes fast; 30 MHz: slow as the vendor)
+image acap        FD=24mA/fast FIFO=24mA/fast ACLINK=4mA/slow SDA=4mA/slow
+image acap_pll    : acap
+image araw        : acap
+image araw_pll    : acap
+image acap30      : acap FD=24mA/slow FIFO=24mA/slow
+image acap30_pll  : acap30
+image araw30      : acap30
+image araw30_pll  : acap30
+# LONG-line diagnostics (package B, build.sh diag / diag30)
+image acap_diag   : acap
+image acap_diag30 : acap30
+# A/B variants for the hardware round (crosstalk-audit.md section 8.4)
+image acap_fdslow : acap FD=24mA/slow FIFO=24mA/slow
+image acap_fd16   : acap FD=16mA/fast FIFO=16mA/fast
+image acap_sda24  : acap SDA=24mA/fast
+image acap_diag_fdslow : acap_diag FD=24mA/slow FIFO=24mA/slow
+image acap_diag_fd16   : acap_diag FD=16mA/fast FIFO=16mA/fast
+
+# ---- analog playout, fpga/aplay (FD is an input; SLRD launch phase tuned at 48 MHz: keep fast)
+image aplay       FIFO=24mA/fast VPO=4mA/slow ACLINK=4mA/slow SDA=4mA/slow
+image aplay_si    : aplay FD=24mA/fast
+image aplay30     : aplay FIFO=24mA/slow
+image aplay_vpo24 : aplay VPO=24mA/fast
+
+# ---- DV / PCI, fpga/dv and fpga/pciprobe (IFCLK = PCI clock, 30 MHz)
+image dv          FD=24mA/slow FIFO=24mA/slow PCI=24mA/fast SDA=4mA/slow
+image dv_dbg      : dv
+image dv_48       : dv FD=24mA/fast FIFO=24mA/fast
+image dv_dbg_48   : dv_48
+image dv_pci16    : dv PCI=16mA/fast
+image dvout       : dv
+image pciprobe    FIFO=24mA/slow PCI=24mA/fast SDA=4mA/slow
+
+# ---- pin monitor, fpga/pinmon (30 MHz)
+image pinmon      FD=24mA/slow FIFO=24mA/slow SDA=4mA/slow
+image pinmon_pu   : pinmon
+image pinmon_dbg  : pinmon

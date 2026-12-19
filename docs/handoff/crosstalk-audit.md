@@ -210,3 +210,193 @@ What it means for the "medium current on all boards" proposal:
   24 mA). Implementation: drive + slew columns in the lint's per-image table (the fit report already
   has "Slow Slew Rate"; `rbf_drive.py` can check the bitstream side), then the section 6 A/Bs with
   "slow" variants.
+
+## 8. Implemented (2026-12-19, offline; owner's decision: the vendor-backed per-bus table everywhere)
+
+### 8.1 The table, the .qsf and the lint
+
+- **One table, data only:** `scripts/re/drive-table.txt`. `bus NAME PADS PORTS` lines (FD 1-7,144; FIFO
+  127,128,130-133; PCI 43 pads; VPO 47-53,55; ACLINK 57,61; SDA 143) and `image NAME [: PARENT]
+  BUS=DRIVE/SLEW` lines; a variant inherits its parent and overrides buses. Parser and CLI:
+  `scripts/re/drive_table.py` (`show`, `qsf`, `list`, `descends`).
+- **.qsf:** the drive / slew assignments are no longer written by hand. Every `fpga/*/build.sh` (and
+  `seed_search.sh`) appends `drive_table.py qsf IMAGE` to the image's .qsf (copy kept as
+  `out/<image>.drive.qsf`). The hand-written `MINIMUM CURRENT` lines in acap.qsf / aplay.qsf are gone.
+- **A/B variants:** `DRIVE=<variant> fpga/<dir>/build.sh [args]` builds `out/<variant>.rbf`; build.sh
+  refuses a variant that does not descend from the image the arguments select (e.g. `DRIVE=acap_fdslow
+  fpga/acap/build.sh 30` fails: acap_fdslow is not a child of acap30). `TAG=_x` (all build.sh now) gives
+  a separate image name for parallel builds / seed searches; the drive entry stays the image's.
+- **Lint (`lint_rbf.py --drive NAME`, replaces `--lowdrive 57,61`; `--drive` is required):**
+  - fit report: every output / bidir pad has exactly the table's "Current Strength" and "Slow Slew Rate";
+    a driven pad that the image's table does not list must be at the Quartus default, 24 mA fast (the old
+    rule "no pad at a non-default drive unless allowed" kept);
+  - bitstream: new third check, `rbf_drive.decode_image` with `fpga-re-data/drive-bits.json` decodes drive
+    + slew of every pad with an output buffer and compares with the table (same default rule). Pads with
+    no output buffer (inputs, unused) are not checked here (the classifier gate covers them).
+  - All other rules unchanged (allow / od / pullup / tristate, classifier gate, 78,422 bytes). The .lint
+    file format is unchanged (the host reads it).
+  - Checked: the old acap.rbf (57 / 61 4 mA fast, SDA 24 mA fast) fails both drive checks against the new
+    table, as it must.
+
+Per-image table (drive / slew; "-" = not driven by the image):
+
+| Image | FD 1-7,144 | FIFO 127,128,130-133 | PCI (43) | VPO 47-55 | AC-link 57,61 | SDA 143 |
+|---|---|---|---|---|---|---|
+| acap, araw, acap_pll, araw_pll (48 MHz), acap_diag | 24 fast | 24 fast | - | - (input) | 4 slow | 4 slow |
+| acap30, araw30 (+ _pll), acap_diag30 (30 MHz) | 24 slow | 24 slow | - | - | 4 slow | 4 slow |
+| aplay (48 MHz) | - (input) | 24 fast | - | 4 slow | 4 slow | 4 slow |
+| aplay_si (48 MHz) | 24 fast | 24 fast | - | 4 slow | 4 slow | 4 slow |
+| aplay30 | - | 24 slow | - | 4 slow | 4 slow | 4 slow |
+| dv, dv_dbg, **dvout** (30 MHz) | 24 slow | 24 slow | 24 fast | - | - | 4 slow |
+| dv_48 (timing check only) | 24 fast | 24 fast | 24 fast | - | - | 4 slow |
+| pciprobe (30 MHz) | - | 24 slow | 24 fast | - | - | 4 slow |
+| pinmon, pinmon_pu (30 MHz) | 24 slow | 24 slow | - | - | - | 4 slow |
+| **A/B:** acap_fdslow | 24 slow | 24 slow | | | 4 slow | 4 slow |
+| **A/B:** acap_fd16 | 16 fast | 16 fast | | | 4 slow | 4 slow |
+| **A/B:** acap_diag_fdslow / acap_diag_fd16 | as acap_fdslow / acap_fd16 | | | | 4 slow | 4 slow |
+| **A/B:** acap_sda24 | 24 fast | 24 fast | | | 4 slow | **24 fast** (old setting) |
+| **A/B:** aplay_vpo24 | - | 24 fast | | **24 fast** (old) | 4 slow | 4 slow |
+| **A/B:** dv_pci16 | 24 slow | 24 slow | **16 fast** | | | 4 slow |
+
+AC-link: 4 mA slow (the vendor's render setting) instead of round 11's 4 mA fast. SDA: the vendor keeps
+24 mA; 4 mA slow is ours (I2C needs 3 mA sink; VOL 0.45 V at 4 mA), hence the `acap_sda24` A/B.
+`acap_sda24` uses 24 mA **fast** (our proven pre-2026-12-19 setting) so the A/B isolates "new vs old".
+
+### 8.2 FD / FIFO strobes at 48 MHz: slow slew and 16 mA (the owner's extra ask)
+
+What the FX2 needs (CY7C68013A datasheet, slave FIFO synchronous write, IFCLK sourced by the FX2,
+Table 23): tSFD (FD to IFCLK setup) 9.2 ns, tFDH 0 ns; tSWR (SLWR setup) 10.4 ns, tWRH 0 ns; tSPE (PKTEND)
+14.6 ns; tSFA (FIFOADR setup) **25 ns**, tFAH 10 ns. At 48 MHz (20.83 ns) FIFOADR cannot meet a one-clock
+setup anyway: `pkt_in` changes it one IFCLK after the last SLWR and waits SETTLE clocks before the next
+SLWR, so FIFOADR is a multicycle path in practice; the .sdc still checks it as one clock (10.4 ns,
+conservative). SLRD / SLOE / PKTEND are static 0 in acap / araw. The edges that matter are SLWR and FD
+at the rising IFCLK edge after launch. Hold (0 ns) only gets easier with a slower output.
+
+Where the old +1.95 ns came from: **not** the FD data path but the FD output-enable path (`on` -> fd OE,
+from a core register through 3.4 ns of routing). acap.qsf now sets `FAST_OUTPUT_ENABLE_REGISTER ON -to fd`
+(the OE register is duplicated into each FD IOE; logic unchanged). The worst ifclk path is now the FD /
+SLWR output path itself.
+
+TimeQuest (slow model, -8, 10 pF unless noted), worst setup slack per output port, acap at 48 MHz:
+
+| Setting (FD + FIFO strobes) | FD 1-7,144 | SLWR 128 | FIFOADR1 132 | at 25 pF (FD / SLWR) |
+|---|---|---|---|---|
+| 24 mA fast (acap, default) | +5.19 | +5.08 | +4.03 | +4.89 / +4.78 |
+| 16 mA fast (acap_fd16) | +4.97 | +4.85 | +4.85 | +4.52 / +4.40 |
+| 24 mA slow (acap_fdslow) | +2.81 | +2.70 | +2.70 | +2.51 / +2.40 |
+
+(FIFOADR1 is a core register, so its column moves with placement: +1.96..+4.85 across the rebuilt
+images, 8.3. 25 pF: `OUTPUT_PIN_LOAD 25` on fd / slwr / fifoadr in an analysis copy; the FX2 pin is ~10 pF plus the
+trace.) Slow slew costs 2.38 ns as the handbook says; at 48 MHz there are still ~2.4-2.8 ns in the model.
+Not in the model: the IFCLK trace from the FX2 to FPGA pad 16 (delays our launch) and the FD trace back
+(both a few hundred ps on a few cm, guess), IFCLK jitter 0.3 ns p-p (FX2). Margin left with slow slew:
+roughly 1.5-2 ns (guess). **So acap_fdslow is viable on paper but has the least margin of all our
+images; acap_fd16 changes the edge little (12-16 mA is nearly as fast as 24 mA) and keeps ~4.5 ns.**
+Phase 0's failure at 4 mA (FD read 0x00, FIFOADR wrong) was a DC/edge failure on the board, not a
+setup-time miss in the model (4 mA fast is only +1.29 ns in the model), so the model alone cannot clear
+a weaker setting: the hardware A/B decides (8.5).
+
+If slow slew at 48 MHz helps against LONG lines but runs short of margin, the clean way to buy margin is
+a **PLL-compensated IFCLK for the output registers**: the IFCLK clock-network delay is 2.78 ns
+(TimeQuest), and PLL1 in normal (zero-delay) mode removes it; a few hundred ps of negative phase shift
+buys more. PLL1 is free in the direct-LLC images (acap, araw) but used by the _pll images and by aplay
+(SLRD). That is an acap.v change (package B owns acap.v today), not done here.
+
+### 8.3 Rebuilt images (Quartus 11.0, lint PASS: classifier + bitstream drive + fit report)
+
+Worst setup / hold slack per clock (TimeQuest slow model; ns). "FD / SLWR" = worst setup slack on those
+output ports. Every image's .rbf decodes (rbf_drive.py) to exactly its table entry.
+
+| Image | Seed | LEs | Setup slack | FD / SLWR | Hold (ifclk) | .lint crc |
+|---|---|---|---|---|---|---|
+| acap (48 MHz) | 1 | 2,358 (81 %) | ifclk +3.15 (was +1.95; FIFOADR1, not an IOE register), llc +7.51, bitclk +32.8 | +5.19 / +5.08 | +0.86 | a5a7f9b8 |
+| acap30 | 9 | 2,359 (81 %) | ifclk +13.34, llc +7.51 | +14.59 / +14.48 (slow) | +0.86 | 6599ea07 |
+| araw (48) | 1 | 2,802 (96 %) | ifclk +3.18, llc +7.51 | +5.19 / +5.08 | +0.82 | 3b22a555 |
+| araw30 | 9 | 2,803 (96 %) | ifclk +12.15, llc +7.51 | +14.59 / +14.48 (slow) | +0.82 | b0d93d9f |
+| acap_pll (48) | 5 | 2,349 (81 %) | ifclk +2.93, pll +5.21 | +5.19 / +5.08 | +0.84 | 9b5989a4 |
+| araw_pll (48) | 1 | 2,796 (96 %) | ifclk +3.02, pll +5.21 | +5.19 / +5.08 | +0.82 | 406c0042 |
+| acap_diag (48, package B) | 8 | 2,625 (90 %) | ifclk +1.96 (FIFOADR1) | +5.19 / +5.08 | +0.86 | 88a08333 |
+| acap_diag30 | 1 | 2,630 (90 %) | ifclk +12.46 | +14.59 / +14.48 (slow) | +0.86 | 0489e7a3 |
+| aplay (48) | 1 | 2,737 (94 %) | ifclk +0.19 (SLRD, unchanged), **llc +3.07** (VPO 4 mA slow; was +6.08) | VPO +3.07..3.83 | +0.86 | d3e972a7 |
+| aplay30 | 1 | 2,730 (94 %) | llc +2.63 (VPO), ifclk +6.90 (SLRD slow) | VPO +2.63 | +0.86 | 989b3894 |
+| dv (30) | 3 | 2,876 (99 %) | ifclk +9.92 | +14.59 / +14.48 (slow); PCI outputs >= +12.9 | +0.82 | a9cdec17 |
+| pciprobe (30) | 2 | 2,026 (70 %) | ifclk +11.05 | PCI >= +20.3 | +0.82 | 60845d9c |
+| pinmon (30) | 6 | 2,858 (98 %) | ifclk +7.99 | FD >= +13.1 (slow) | +0.85 | e765c888 |
+| pinmon_pu (30) | 6 | 2,858 (98 %) | ifclk +7.99 | as pinmon | +0.85 | b32c38a3 |
+| **acap_fdslow** (A/B) | 2 | 2,357 | ifclk +2.70 | **+2.81 / +2.70** | +0.86 | 6692281d |
+| **acap_fd16** (A/B) | 2 | 2,357 | ifclk +4.85 | +4.97 / +4.85 | +0.86 | cda6b8ba |
+| **acap_sda24** (A/B) | 1 | 2,358 | as acap | as acap | +0.86 | 0937b4aa |
+| **acap_diag_fdslow** (A/B) | 3 | 2,625 | ifclk +2.70 | +2.81 / +2.70 | +0.85 | 472bceb1 |
+| **acap_diag_fd16** (A/B) | 6 | 2,625 | ifclk +2.09 (FIFOADR1) | +4.97 / +4.85 | +0.86 | 3d498a7d |
+| **aplay_vpo24** (A/B) | 1 | 2,737 | llc +6.08 (VPO 24 mA fast) | VPO +6.08 | +0.85 | 5cb66fa8 |
+| **dv_pci16** (A/B) | 5 | 2,876 | ifclk +6.93 | PCI >= +6.9 (other placement; AD has no IOE output register) | +0.82 | 28cceb87 |
+
+All 30 MHz images take FD / FIFO strobes at 24 mA slow with >= 13 ns of slack: none had to stay fast.
+aplay's VPO at 4 mA slow keeps +3.07 ns at 27 MHz (output delay -max 3.5, i.e. the ADV7179's setup);
+the fast-model hold of aplay stays positive (ifclk +0.14, llc +0.34; VPO hold has ~20 ns, min output
+delay -4.0). The seeds changed for most images: the lint's classifier gate is seed-sensitive (pads 50,
+109, 126 classify "1 off" in some placements); the per-image seeds are in build.sh / the .qsf.
+The acap-family rows are from the HDL with package B's DIAG hooks (896678b, DIAG = 0 except acap_diag*);
+the seeds were searched again on it. The worst ifclk path of the 48 MHz acap images is FIFOADR1 (a core
+register, placement-dependent, +1.96..+4.85; a multicycle path in practice, 8.2) or an internal pkt_in
+path, never the FD / SLWR pads.
+
+**acap_diag and the FD variants.** In the diag builds FD, FD's enable, SLWR and FIFOADR pass through one
+extra IFCLK register (the injector stage). That adds a cycle of latency, not pad timing: with
+`FAST_OUTPUT_ENABLE_REGISTER ON -to fd` (acap.qsf) Quartus duplicates that stage's OE register into
+the FD IOEs too (fit report: Output Register yes, Output Enable Register yes on all 8 FD pads), so FD /
+SLWR pad slack is identical to acap's at every drive setting (+5.19 / +2.81 / +4.97). Hence the FD A/B
+is also built as diag images (`acap_diag_fdslow`, `acap_diag_fd16`): the hardware round can read the
+step detector's counts under each drive setting directly (`DIAG=1 scripts/hw/round13-drive.sh lines`).
+
+### 8.4 A/B images for round 13 (not in the manifest: load with `--dev-image`; each .lint passes)
+
+| Image | Differs from | Question | Build |
+|---|---|---|---|
+| `acap_fdslow` | acap: FD + FIFO strobes 24 mA **slow** | Do the 48 MHz FD / strobe edges cause the residual LONG lines (handoff 3.2 (b))? Slow slew is the vendor's knob | `DRIVE=acap_fdslow fpga/acap/build.sh` |
+| `acap_fd16` | acap: FD + FIFO strobes 16 mA fast | Less current, almost the same edge (+0.23 ns); a weaker effect than slow slew | `DRIVE=acap_fd16 fpga/acap/build.sh` |
+| `acap_sda24` | acap: SDA 24 mA fast (pre-2026-12-19) | Is I2C as clean at 4 mA slow (the new default)? | `DRIVE=acap_sda24 fpga/acap/build.sh` |
+| `aplay_vpo24` | aplay: VPO 24 mA fast (pre-2026-12-19) | Does VPO 4 mA slow (new default) remove or add picture errors, per model (row 1)? | `DRIVE=aplay_vpo24 fpga/aplay/build.sh` |
+| `dv_pci16` | dv: PCI 16 mA fast | Altera's EP1C3 PCI setting vs the vendor's 24 mA (row 2) | `DRIVE=dv_pci16 fpga/dv/build.sh` |
+| `acap_diag_fdslow`, `acap_diag_fd16` | acap_diag: as acap_fdslow / acap_fd16 | the same FD question, with package B's stray-edge counters | `DRIVE=acap_diag_fdslow fpga/acap/build.sh diag` (`_fd16` likewise) |
+
+Viability: all five meet timing with margin in the model; acap_fdslow has the least (+2.70 ns at
+10 pF, +2.40 ns at 25 pF, before board skew; 8.2). Not built: a 48 MHz FD at 4 or 8 mA (phase 0 broke at
+4 mA; 8 mA fast is +0.84 ns but its real edge into the FX2 load is the 4 mA problem again, guess), and SDA
+variants of the other images (the bus and the pad are the same in every image; acap is enough).
+A/B confound: acap_fdslow / acap_fd16 use seed 2, acap and acap_sda24 seed 1 (no seed passed the lint
+for all of them);
+the FD / SLWR pads sit in IOE registers in all of them, so the pad timing is placement-independent.
+
+### 8.5 Hardware test plan (round 13): `scripts/hw/round13-drive.sh`
+
+1. **`lines`** (500, the main test; stable source with the codec running): interleaved rounds of
+   `acap`, `acap_fdslow`, `acap_fd16`, `acap30` (default 6 rounds x 300 s each = 30 min per image; with
+   `DIAG=1` the same four as acap_diag builds, so the step detector counts stray LLC edges too), each
+   after `fw-power cycle` + `fw-fpga-load`; LONG / SHORT lines per hour from the `fw-acap-capture`
+   summary. Pass: every run RESULT OK; goal 0 LONG / h on the default. Decision: if `acap_fdslow` (or
+   `acap30`) is clearly lower than `acap`, the FD edges (or the 48 MHz IFCLK) are the cause: make that
+   setting the default (the table is one line) or move acap to the PLL-compensated output clock (8.2)
+   for margin; if all are equal, FD drive is ruled out (then acap_diag, package B).
+2. **`sda`**: `acap` vs `acap_sda24`, 2,000 loops of SAA7113 write / read-back (register 0a, restored),
+   ADV7179 and FPGA register reads. Pass: 0 errors, 0 mismatches at 4 mA slow.
+3. **`aplay`** (two boxes: player -p = 700 or Deluxe, capture -c = 500): `aplay` vs `aplay_vpo24`, 60 s of
+   generated lines + tone while the 500 captures with acap, then 10 codec starts. Pass: player RESULT OK,
+   0 SHORT / LONG on the capture box, the picture as sent (no tears), all starts OK. Per model as player.
+4. **`dv`**: `dv` vs `dv_pci16`, 3 interleaved rounds: `fw-dv-capture` 60 s from the other box's DV
+   playout + a config-ROM / bus-reset script. Pass: both RESULT OK, 0 DBC breaks / USB loss, no fault
+   notice. Then pick 24 or 16 mA for PCI (and the same for dvout).
+5. Regression of the new defaults (handoff 4.2 runs anyway): acap 40 codec resets, araw coder run, aplay
+   10 starts, dv rev 4 recheck, all with the rebuilt images.
+
+### 8.6 For the other packages
+
+- **dvout (package C):** table entry `dvout : dv` already in drive-table.txt (PCI 24 mA fast, FD + FIFO
+  24 mA slow at 30 MHz, SDA 4 mA slow). Its build.sh must append `drive_table.py qsf dvout` to the .qsf
+  (as fpga/dv/build.sh) and lint with `--drive dvout`; if dv_pci16 wins, change the dv line only (dvout
+  inherits).
+- **acap_diag (package B):** `fpga/acap/build.sh diag` / `diag30` use the table entries
+  `acap_diag : acap` and `acap_diag30 : acap30`; the FD variants descend from acap_diag.
+- **Docs still naming `--lowdrive`** (not changed here): acap-image.md 12 / "Lint", aplay-image.md 2,
+  board-unknowns.md, own-bitstreams-plan.md phase-0 row, fpga/pinmon/README.md and fpga/pciprobe/README.md
+  lint examples (they now need `--drive <image>`).

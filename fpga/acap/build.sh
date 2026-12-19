@@ -14,9 +14,14 @@
 #   fpga/acap/build.sh diag30   -> out/acap_diag30.rbf the same at 30 MHz (loaded at 30 MHz by its name)
 #   SEED=n fpga/acap/build.sh   overrides the fitter seed (the lint is seed-sensitive)
 #   PARAMS="CODER_2D=0" fpga/acap/build.sh raw   top-level parameters (budget variants)
+#   DRIVE=acap_fdslow fpga/acap/build.sh  an A/B drive variant from scripts/re/drive-table.txt: builds
+#                               out/acap_fdslow.rbf; the variant must descend from the image the
+#                               arguments select (acap here; e.g. DRIVE=x fpga/acap/build.sh 30 needs x : acap30)
+#   TAG=_x                      appended to the image name (parallel builds); the drive entry stays the image's
 # Each .rbf is 78,422 bytes; reports land in out/<image>.*.rpt, the timing summary in
-# out/<image>.sta.summary. Every image drives SDATA_OUT (57) and SYNC (61) at minimum current
-# (acap.qsf; the lint's --lowdrive requires it), every other output at 24 mA.
+# out/<image>.sta.summary. Output drive + slew come from the drive table (scripts/re/drive-table.txt,
+# appended to the .qsf as out/<image>.drive.qsf; the lint's --drive checks them): 48 MHz images FD and
+# FIFO strobes 24 mA fast, 30 MHz images 24 mA slow, AC-link 57 / 61 and SDA 143 4 mA slow.
 set -e
 here="$(cd "$(dirname "$0")" && pwd)"
 repo="$(cd "$here/../.." && pwd)"
@@ -30,19 +35,38 @@ diag) img=acap_diag; PARAMS="DIAG=1 HAS_GEN=0 ${PARAMS:-}" ;;
 diag30) img=acap_diag30; sdc=acap30.sdc; hz=30000000; PARAMS="DIAG=1 HAS_GEN=0 ${PARAMS:-}" ;;
 esac
 if [ "${LLC_PLL:-0}" = 1 ]; then img=${img}_pll; PARAMS="LLC_PLL=1 ${PARAMS:-}"; fi
-# lint-passing seeds (round 11: AC-link pads at minimum current; direct LLC unless _pll; the lint is
-# seed-sensitive: acap 4, acap30 9, acap_pll 4, araw_pll 2 pass on the first try)
+base=$img
+if [ -n "${DRIVE:-}" ]; then
+    python3 -I "$repo/scripts/re/drive_table.py" descends "$DRIVE" "$img" || {
+        echo "DRIVE=$DRIVE is not a drive-table variant of $img"; exit 2; }
+    img=$DRIVE
+fi
+drv=$img                                   # the image's entry in the drive table
+# lint-passing seeds (the lint's classifier gate is seed-sensitive: pad 50 (VPO, registered input) or
+# 109 (unused) then fail to classify exactly). Searched 2026-12-19 with the drive table
+# (crosstalk-audit.md 8) on the HDL with package B's DIAG hooks (896678b): acap 1, acap30 9, araw 1,
+# araw30 9, acap_pll 5, araw_pll 1, acap_diag 8 (9, 11, 13), acap_diag30 1; A/B variants: acap_fdslow 2
+# (3), acap_fd16 2 (3), acap_sda24 1, acap_diag_fdslow 3, acap_diag_fd16 6 (7).
 case $img in
-acap) SEED="${SEED:-4}" ;;
+acap_fdslow|acap_fd16) SEED="${SEED:-2}" ;;
+acap_sda24) SEED="${SEED:-1}" ;;
+acap_diag_fdslow) SEED="${SEED:-3}" ;;
+acap_diag_fd16) SEED="${SEED:-6}" ;;
+esac
+case $base in
+acap) SEED="${SEED:-1}" ;;
 acap30) SEED="${SEED:-9}" ;;
-araw) SEED="${SEED:-7}" ;;                 # direct LLC: seeds 1, 2, 3, 5 fail (pad 50), 6, 7 pass
-acap_pll) SEED="${SEED:-4}" ;;
-acap_diag) SEED="${SEED:-5}" ;;          # 3, 9, 4 fail (pad 50)
-acap_diag30) SEED="${SEED:-9}" ;;        # 3 fails
-araw_pll) SEED="${SEED:-2}" ;;
-*) SEED="${SEED:-4}" ;;
+araw) SEED="${SEED:-1}" ;;
+araw30) SEED="${SEED:-9}" ;;
+acap_pll) SEED="${SEED:-5}" ;;
+araw_pll) SEED="${SEED:-1}" ;;
+acap_diag) SEED="${SEED:-8}" ;;
+acap_diag30) SEED="${SEED:-1}" ;;
+*) SEED="${SEED:-1}" ;;
 esac
 img="$img${TAG:-}"                       # TAG=_x: a separate image name (parallel builds)
+mkdir -p "$here/out"
+python3 -I "$repo/scripts/re/drive_table.py" qsf "$drv" > "$here/out/$img.drive.qsf"
 orb -m re bash -c "
 set -e
 Q='$repo/fpga/tools/quartus'
@@ -55,6 +79,7 @@ cd \$d
 [ $img = acap ] || mv acap.qsf $img.qsf
 printf 'QUARTUS_VERSION = \"11.0\"\nPROJECT_REVISION = \"$img\"\n' > $img.qpf
 echo 'set_parameter -name IFCLK_HZ $hz' >> $img.qsf
+cat '$here'/out/$img.drive.qsf >> $img.qsf
 for kv in ${PARAMS:-}; do echo \"set_parameter -name \${kv%%=*} \${kv#*=}\" >> $img.qsf; done
 if [ -n '${SEED:-}' ]; then sed -i '/-name SEED /d' $img.qsf; echo 'set_global_assignment -name SEED ${SEED:-}' >> $img.qsf; fi
 \"\$Q\"/quartus_map $img > build.log 2>&1 || { tail -40 build.log; exit 1; }
@@ -73,4 +98,4 @@ ls -l "$here/out/$img.rbf"
 grep -A12 "Fitter Resource Usage Summary\|; Total logic elements" "$here/out/$img.fit.rpt" | grep -E "Total logic elements|Total memory bits|M4K" | head -4 || true
 rm -f "$here/out/$img.rbf.lint"
 python3 "$repo/scripts/re/lint_rbf.py" "$here/out/$img.rbf" --allow 1,2,3,4,5,6,7,144,127,128,130,131,132,133,57,61 --od 143 \
-    --lowdrive 57,61
+    --drive "$drv"

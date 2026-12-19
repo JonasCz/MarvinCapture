@@ -26,9 +26,5 @@ set_global_assignment -name SEED 1
 set_instance_assignment -name FAST_INPUT_REGISTER OFF -to fd
 set_instance_assignment -name FAST_OUTPUT_REGISTER ON -to vpo
 set_instance_assignment -name FAST_OUTPUT_REGISTER ON -to slrd
-# Drive: every output at the default 24 mA (minimum current broke FD and FIFOADR on hardware), except
-# the AC-link outputs SDATA_OUT (57) and SYNC (61) at minimum current (4 mA): at 24 mA SDATA_OUT
-# couples onto LLC on the 500 (acap-image.md section 12, round 11). The lint (--lowdrive 57,61)
-# requires exactly this.
-set_instance_assignment -name CURRENT_STRENGTH_NEW "MINIMUM CURRENT" -to ac_sdata_out
-set_instance_assignment -name CURRENT_STRENGTH_NEW "MINIMUM CURRENT" -to ac_sync
+# Drive strength and slew: not here. build.sh appends the image's entry of scripts/re/drive-table.txt
+# (drive_table.py qsf IMAGE -> out/<image>.drive.qsf); the lint (--drive IMAGE) checks it.
