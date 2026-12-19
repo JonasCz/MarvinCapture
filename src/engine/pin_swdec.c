@@ -110,7 +110,7 @@ static void close_lib(void *lib)
 #endif
 }
 
-static int bind(void *lib, pin_swdec_t *t)
+static int bind_decoder(void *lib, pin_swdec_t *t)
 {
 #define B(field, name) if (!(*(void **)&t->field = sym(lib, name))) return -1
     B(abi_version, "mcd_abi_version");
@@ -136,7 +136,7 @@ static int try_path(const char *path)
         return 0;
     pin_swdec_t t;
     memset(&t, 0, sizeof(t));
-    if (bind(lib, &t) != 0) {
+    if (bind_decoder(lib, &t) != 0) {
         snprintf(g_why, sizeof(g_why), "%s is not a decoder library of this version", path);
         close_lib(lib);
         return -1;
