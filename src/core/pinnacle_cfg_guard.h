@@ -27,6 +27,9 @@
  *                     one (nw > 1): its second byte would already be data
  *   01 10 ..          the firmware's pseudo-device 0x10: writes FX2 port D (FPGA configuration,
  *                     resets) directly, behind the firmware's back
+ *   80 02 hi lo n     the firmware's own boot-EEPROM read (read-only: it sends the two word-address
+ *                     bytes, no data) is allowed only with n = 1..16 inside 0x0000-0x1FFF: the
+ *                     reply carries 16 bytes, and n > 60 would overrun EP1INBUF (pinnacle_bootee.h)
  *
  * pinnacle_cfg_xfer() refuses them. Header-only so the hardware-free tests can check it. */
 
@@ -49,6 +52,9 @@ static inline int pinnacle_cfg_request_forbidden(const uint8_t *req, int len)
         if (req[0] == 0x02 && (len < 4 || req[3] > 1)) /* at most one address byte in the whole EEPROM block (review 2026-12-18) */
             return 1;
     }
+    if (req[0] == 0x80 && len >= 2 && req[1] == 0x02 &&
+        (len < 5 || req[4] < 1 || req[4] > 16 || (((unsigned)req[2] << 8) | req[3]) + req[4] > 0x2000u))
+        return 1;
     return 0;
 }
 

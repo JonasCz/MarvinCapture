@@ -21,6 +21,15 @@ internal 1.5 kΩ D+ pull-up disconnected**, TRM 3.5; consequence in §12), then 
 record writing **0x00 to 0xE600 (CPUCS)** which releases the 8051 [V]. The C2 loader reads the
 EEPROM at 7-bit 0x51 over the shared I2C bus [Q boot spec].
 
+The rest of the 8 KB is 0xFF except the GUID block: 0x1FE8 the unit's 1394 GUID (8 bytes, as `80 03 08`
+returns it; 500: `fb 82 ad 03 12 8d 30 00`), 0x1FF0 / 0x1FF8 two more 8-byte words (`80 01` / `80 00`).
+The dumps `docs/datasheets/fx2-eeprom/ee500.bin` / `ee700.bin` (git-ignored; copies in
+`/Volumes/MediaArchive/shared_dev_temp/fx2-eeprom/`) are recreated read-only with
+`MarvinFpgaTool ee-dump FILE` on a freshly replugged unit (op 80 index 2 below, 16 bytes per read; checks
+the C2 header, PID, CPUCS record and GUID; docs/fpga-tool.md "ee-dump"). The 510 / 710 are dumped the same
+way (none yet). The first dumps (2026-12-17) used op `02 a2 20 02 hi lo` from a throwaway tool; the host
+guard refuses that since e3928b9 (at most one write byte to 0xA0-0xAF with op 02).
+
 **700 vs 500 differ in exactly two bytes** [V]: 0x006A (device descriptor PID low byte,
 `12`/`13`) and 0x0084 (bMaxPower in the HS config descriptor, `c8` 200 mA / `96` 150 mA).
 Everything else is bit-identical; there is no model branch in code.
@@ -241,7 +250,7 @@ retry; **unknown opcodes also get no reply**.
 | 08 | 0x03A7 | FIFORESET all FIFOs (0x0BD2) | `08` (1 byte) |
 | 09 | 0x0419 | copy 9 bytes XDATA 0xE000→EP1INBUF via autopointers | `09` + 8 bytes from 0xE001-0xE008 |
 | 0c | 0x043F | buf[1]==0 → 0x13EB (in this order): IFCONFIG=0xDF; PD2/PD0/PD1/PD3 low, PA3 **high** (SETB, corrected 2026-12-18); OEA=0x02, OEB=0, **OED=0** (all PD pins hi-Z); PA1=1 (**power off**). buf[1]!=0 → 0x11B3: **IFCONFIG=0xA3, OEA=0x8A, OED=0x7F**, PD2=0, PA3=1, PD0/1/3=0, PA1=0 (**FPGA / analog power on**, §9), PD4/5/6=0, **EZUSB_Delay(250) = 250 ms** (0x10EE, R6:R7 = 0x00FA; corrected 2026-12-18, was "~150 ms"; the op measured 253 ms), then PA3=0, PD0=1, PD1=1 | `0c 01` (2 bytes) |
-| 80 | 0x045E | `80 idx 08`: read 8 bytes from the **boot EEPROM** (I2C 7-bit 0x51): idx 0 → word 0x1FF8, idx 1 → 0x1FF0, idx 3 → **0x1FE8 (the 1394 GUID)**, idx 2 → word `buf[2]*256+buf[3]`, count buf[4]; into EP1INBUF+4 | 20 bytes: `80 idx st 00 <8 data>` |
+| 80 | 0x045E | `80 idx 08`: read 8 bytes from the **boot EEPROM** (I2C 7-bit 0x51): idx 0 → word 0x1FF8, idx 1 → 0x1FF0, idx 3 → **0x1FE8 (the 1394 GUID)**, idx 2 → word `buf[2]*256+buf[3]`, count buf[4]; into EP1INBUF+4 (index 2 at 0x04BE; all through 0x1000: 2 address bytes to 0x51 at 0x0F6A, no STOP on ACK, then the read at 0x1460; up to 50 tries) | 20 bytes: `80 idx st 00 <data>` (st 1 = I2C status 8; the length is fixed at 0x14, so at most 16 data bytes come back: the host guard allows idx 2 only with count 1..16 inside 0x0000-0x1FFF; `ee-dump` uses it) |
 | 81 | 0x04F2 | **EEPROM WRITE** (see §12 hazard): same word-address scheme, data = up to 32 bytes from the packet (idx 2: buf[4] bytes from buf[5..]) staged at 0xE00B+ | `81 idx st` (3 bytes) |
 | e0 | 0x03B8 | echo | `e0 <buf[1]>` |
 | f8 | 0x0581 | version | `f8 65` |

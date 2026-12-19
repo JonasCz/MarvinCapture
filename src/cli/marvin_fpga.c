@@ -40,6 +40,7 @@
 #include "pin_log.h"
 #include "pin_pci.h"
 #include "pinnacle_analog.h"
+#include "pinnacle_bootee.h"
 #include "pinnacle_cfg.h"
 #include "pinnacle_enum.h"
 #include "pinnacle_fpkt.h"
@@ -219,6 +220,12 @@ static void usage(void)
 "                 the vendor firmware never writes keep their values; docs/fpga-tool.md). --force: write\n"
 "                 the image even if nothing answers the probe (a held / hung 8051)\n"
 "      --chunk N       fx2-*: bytes per 0xA0 transfer (even, 2..4096, default 512)\n"
+"  ee-dump FILE   read-only dump of the boot EEPROM (24LC64 at 0x51, 8 KB) of a 500/510/700/710\n"
+"                 through the VENDOR firmware's own EEPROM read (op 80 02, 16 bytes per read; run it\n"
+"                 right after a replug, before any takeover): read twice and compared, checked (C2\n"
+"                 header, VID 2304, the unit's PID, CPUCS = 0, GUID at 1fe8 = the unit's), written to\n"
+"                 FILE (never overwritten) and compared with docs/datasheets/fx2-eeprom/ee500|ee700.bin\n"
+"                 when present. Refused for the Deluxe, our firmware, or a vendor f8 answer other than 65\n"
 "Our own FX2 firmware (fx2fw/, docs/handoff/fx2-own-firmware.md; RAM only, a replug restores the vendor's):\n"
 "  fw-desc-check [--minimal|--full] [--ihx FILE]\n"
 "                 read-only: the image's descriptors (PID / power patched from the device) against\n"
@@ -2974,6 +2981,83 @@ static int cmd_fx2_dump(devctx_t *d, const opts_t *o, const char *file)
     printf("Wrote %u bytes of FX2 RAM %04x-%04x to %s\n", (unsigned)len, (unsigned)start,
            (unsigned)(start + len - 1), file);
     return fx2_follow_release(d, id, addr, 0, 0) ? EXIT_OK : EXIT_DEVICE;
+}
+
+/* ee-dump: the boot EEPROM through the vendor firmware's op 80 02 (pinnacle_bootee.h; read-only,
+ * no I2C bytes built here). Two full reads must agree; the result must pass pinnacle_bootee_check
+ * before FILE is written (via FILE.tmp, never over an existing file). */
+static int cmd_ee_dump(devctx_t *d, const char *file)
+{
+    uint16_t pid = d->dev.model->pid;
+    FILE *f = fopen(file, "rb");
+    if (f) {
+        fclose(f);
+        fprintf(stderr, "error: %s exists: not overwritten (give a new name)\n", file);
+        return EXIT_USAGE;
+    }
+    if (!pinnacle_bootee_model_ok(pid)) {
+        fprintf(stderr, "error: PID %04x (%s) has no 24LC64 boot EEPROM at 0x51: refused\n", pid, d->dev.model->name);
+        return EXIT_USAGE;
+    }
+    static uint8_t ee[2][PINNACLE_BOOTEE_SIZE];
+    char why[256] = "";
+    uint8_t vv = 0;
+    for (int pass = 0; pass < 2; pass++) {
+        if (pinnacle_bootee_read_dev(&d->dev, ee[pass], &vv, why, sizeof(why)) != PINNACLE_OK) {
+            fprintf(stderr, "error: read %d: %s\n", pass + 1, why);
+            return EXIT_DEVICE;
+        }
+        printf("Read %d: %u bytes (vendor firmware f8 %02x, %u op-80 reads of %u bytes)\n", pass + 1,
+               PINNACLE_BOOTEE_SIZE, vv, PINNACLE_BOOTEE_SIZE / PINNACLE_BOOTEE_CHUNK, PINNACLE_BOOTEE_CHUNK);
+    }
+    if (memcmp(ee[0], ee[1], PINNACLE_BOOTEE_SIZE)) {
+        unsigned nd = 0, first = 0;
+        for (unsigned a = PINNACLE_BOOTEE_SIZE; a-- > 0;)
+            if (ee[0][a] != ee[1][a]) {
+                nd++;
+                first = a;
+            }
+        printf("RESULT: the two reads differ in %u bytes (first at %04x): nothing written\n", nd, first);
+        return EXIT_CHECK;
+    }
+    uint32_t gh = 0, gl = 0;
+    int have = pinnacle_read_guid(&d->dev, &gh, &gl) == PINNACLE_OK;
+    printf("Unit GUID: %s", have ? "" : "not readable (GUID not cross-checked)\n");
+    if (have)
+        printf("%08x%08x\n", gh, gl);
+    if (pinnacle_bootee_check(ee[0], PINNACLE_BOOTEE_SIZE, pid, have, gh, gl, why, sizeof(why)) != 0) {
+        printf("RESULT: the dump fails the check: %s: nothing written\n", why);
+        return EXIT_CHECK;
+    }
+    printf("Check: C2, VID 2304 PID %04x, CPUCS = 0, GUID at %04x %s\n", pid, PINNACLE_BOOTEE_GUID,
+           have ? "= the unit's" : "present");
+    char tmp[1200];
+    snprintf(tmp, sizeof(tmp), "%s.tmp", file);
+    f = fopen(tmp, "wb");
+    if (!f || fwrite(ee[0], 1, PINNACLE_BOOTEE_SIZE, f) != PINNACLE_BOOTEE_SIZE || fclose(f) != 0 ||
+        rename(tmp, file) != 0) {
+        fprintf(stderr, "error: cannot write %s\n", file);
+        remove(tmp);
+        return EXIT_DEVICE;
+    }
+    printf("Wrote %s (%u bytes)\n", file, PINNACLE_BOOTEE_SIZE);
+    const char *name = pinnacle_fx2ram_eeprom_name(pid);
+    char ref[1200];
+    static uint8_t known[PINNACLE_BOOTEE_SIZE + 1];
+    if (name && find_eeprom_image(name, ref, sizeof(ref)) == 0) {
+        long n = read_whole(ref, known, sizeof(known));
+        int same = n == (long)PINNACLE_BOOTEE_SIZE && !memcmp(known, ee[0], PINNACLE_BOOTEE_SIZE);
+        printf("Known dump %s: %s\n", ref, same ? "IDENTICAL" : "DIFFERS");
+        if (!same) {
+            printf("RESULT: written, but it differs from the known dump of this model (another unit's serial\n"
+                   "and GUID differ; compare with cmp -l)\n");
+            return EXIT_CHECK;
+        }
+    } else {
+        printf("Known dump: none for PID %04x%s\n", pid, name ? " found from here" : " (510 / 710: this is the first)");
+    }
+    printf("RESULT: ok\n");
+    return EXIT_OK;
 }
 
 static int cmd_fx2_load(devctx_t *d, const opts_t *o, const char *file)
@@ -6532,6 +6616,8 @@ int main(int argc, char **argv)
         if (npos) { fprintf(stderr, "error: fx2-verify takes no arguments (%s)\n", pos[0]); return EXIT_USAGE; }
     } else if (!strcmp(cmd, "fx2-dump")) {
         if (npos != 1) { fprintf(stderr, "error: fx2-dump FILE [--range START:LEN]\n"); return EXIT_USAGE; }
+    } else if (!strcmp(cmd, "ee-dump")) {
+        if (npos != 1) { fprintf(stderr, "error: ee-dump FILE\n"); return EXIT_USAGE; }
     } else if (!strcmp(cmd, "fx2-restore-vendor")) {
         if (npos) { fprintf(stderr, "error: fx2-restore-vendor takes no arguments (%s)\n", pos[0]); return EXIT_USAGE; }
         if (!o.yes) {
@@ -6590,6 +6676,8 @@ int main(int argc, char **argv)
         code = cmd_fx2_verify(&d, &o);
     } else if (!strcmp(cmd, "fx2-dump")) {
         code = cmd_fx2_dump(&d, &o, pos[0]);
+    } else if (!strcmp(cmd, "ee-dump")) {
+        code = cmd_ee_dump(&d, pos[0]);
     } else if (!strcmp(cmd, "fx2-load")) {
         code = cmd_fx2_load(&d, &o, pos[0]);
     } else if (dev_attach(&d, o.design) != 0) {

@@ -106,6 +106,7 @@ other tools. `MarvinFpgaTool --help` lists everything.
 | `pci OP... [--no-retry] [--trhfa MS] [--trace FILE ...]` | PCI session running the ops in order (hex; addresses and data as on the AD pads, i.e. pad order): `cfgrd A`, `cfgwr A D[:BE]`, `memrd A`, `memwr A D[:BE]`, `status` (op 6), `delay N` (IFCLK, hex, up to 1000000 = 2^24, 0.56 s), `badpar-a` / `badpar-d` (pciprobe revision 3: the next op's address / write data PAR inverted, E8). Configuration ops get 4 address-stepping clocks. Raw as typed (a target abort is printed and the next op runs); `--par` applies the parity handling and prints the address actually used. Stops at the first fault / refusal. |
 | `pci-trace [--out FILE]` | The trace buffer as it is: a table (stdout or FILE) or a VCD (FILE.vcd). `--trace FILE` on the session commands arms the trace before the first cycle (`--trig tunnel,frame,fault,off`, default `tunnel`; `--post N` samples after the trigger, default 384; `--change`: only samples that differ) and writes it after the session. |
 | `fx2-verify [--image FILE] [--force] [--chunk N]` | Read-only check of the FX2 RAM route (handoff-2026-12-17.md section 8.7 step 1): `f8` must answer (the vendor firmware runs; `--force` goes on without), CPUCS = 1, the code range of the C2 image (from its records: 0x0000-0x15CC for ee700/ee500) read back over 0xA0 in N-byte transfers (default 512), compared, CPUCS = 0. **The vendor firmware then re-enumerates by itself** (measured 2026-12-18 on both boxes: off USB, back after ~3 s under the same port-path id; its start-up also puts port D to inputs, so **any FPGA image is lost**): the tool follows it (`pinnacle_fx2ram_wait_back_dev`: polls the port, re-opens the unit when it left USB or came back under a new address, up to 10 s) and probes `f8` on the new handle. The output reports the compare (`Compare: MATCH`) and the re-enumeration (`Re-enumeration: yes ...`, `After: f8 answers ..`) separately. Image by PID: `docs/datasheets/fx2-eeprom/ee700.bin` (0212) or `ee500.bin` (0213), found from the current directory or the tool's directory upwards; other models need `--image` (510/710: no dump yet; the Deluxe has no EEPROM firmware). An image for another PID is refused unless `--force`. Bytes the running vendor firmware patches in its own RAM (the descriptor type bytes 0x007D / 0x0121, switched between 02 and 07 by its USBRESET / HISPEED handlers) are listed as expected, not failures. Exit 0 when the compare matched and the unit came back (answers `f8`; a different value is flagged); 4 for a mismatch; 2 when it did not come back within 10 s (replug). |
+| `ee-dump FILE` | **Read-only** dump of the FX2 boot EEPROM (24LC64, 7-bit I2C 0x51, 8 KB) of a 500 / 510 / 700 / 710, through the **vendor firmware's own EEPROM read**, config op `80 02 hi lo 16` (`pinnacle_bootee.[ch]`; the firmware sends the two word-address bytes and reads, no data byte, so no write cycle; the host builds no I2C bytes). Run it right after a replug, before any takeover. Refused unless the unit's PID is 0212 / 0213 / 0223 / 0224 and the vendor firmware answers the probe with `f8 65` (our firmware: "replug"; another vendor version: refused, its op 80 is not verified). Reads 0x0000-0x1FFF twice (512 reads of 16 bytes each), the two must agree; then the check: C2 header, VID 2304, the unit's PID, last record CPUCS = 0, GUID at 0x1FE8 = what the core reads (`80 03 08` on the 700 / 710, FX2 RAM 0x78 on the 500 / 510). Only then FILE is written (via FILE.tmp; an existing FILE is never overwritten). On a 500 / 700 it is compared with `docs/datasheets/fx2-eeprom/ee500.bin` / `ee700.bin` when found (`Known dump: IDENTICAL`). Exit 0 ok; 4 reads differ, check failed, or differs from the known dump (another unit of the model also differs in its serial / GUID); 2 device error or refused. Review checklist and history below. |
 | `fx2-dump FILE [--range START:LEN] [--chunk N]` | CPUCS = 1, read FX2 RAM (default the whole code RAM; hex START even, inside 0000-3fff or e000-e1ff), CPUCS = 0, write the bytes raw to FILE. Then follows the re-enumeration as `fx2-verify` (the FPGA image is lost); exit 2 if the unit does not come back. |
 | `fx2-load FILE.ihx --yes [--expect HEX] [--chunk N]` | Our own FX2 firmware (steps 2-3): parse the Intel HEX (sdcc `.ihx`; checksums, RAM ranges, an LJMP at 0000 required; a C2 or raw binary is refused), CPUCS = 1, write each segment, read all back and compare, CPUCS = 0, then the `f8` answer (`--expect HEX`: must be that value). **Replaces the running FX2 firmware until the unit is replugged** (RAM only; the EEPROM is never written). On a failed write or read-back the 8051 stays held: replug. |
 | `fw-desc-check [--minimal\|--full] [--ihx FILE]` | **Read-only.** The own-firmware image's descriptor block (0x0060-0x01AF) with the PID and HS bmAttributes / bMaxPower patched from the device's own descriptors, compared byte for byte with what the device returns for GET_DESCRIPTOR (device, qualifier, both configurations, strings). Nothing is written. The first hardware step for our firmware. |
@@ -142,6 +143,53 @@ Stream options (`stream`, `rate`, `pinmon`, `trace`):
 
 Exit codes: 0 ok, 1 usage, 2 device error, 4 the data was not as expected (CRC errors, lost packets,
 framing errors, bad test records), 5 `fw-dv-capture` received no packet at all.
+
+### ee-dump: the boot EEPROM read-back (docs/datasheets/fx2-eeprom)
+
+`docs/datasheets/fx2-eeprom/ee500.bin` / `ee700.bin` (git-ignored, vendor copyright; copies in
+`/Volumes/MediaArchive/shared_dev_temp/fx2-eeprom/`) are needed by `scripts/fx2fw-embed.sh` (the fx2fw
+build: descriptors byte-identical to the vendor's), `fx2-verify`, `fx2-restore-vendor` and the ctests
+pinnacle_fx2ram, pinnacle_bootee and pinnacle_fx2fw_client_* (they skip without them). To recreate one:
+replug the unit, `MarvinFpgaTool -d ID ee-dump NEW.bin`, check `RESULT: ok`, copy it in. A 510 / 710 dump
+(none yet) is made the same way; `fx2-restore-vendor` and `fx2-verify` then also need its name in
+`pinnacle_fx2ram_eeprom_name` (src/core/pinnacle_fx2ram.c).
+
+History. The two dumps were first made on 2026-12-17 with a throwaway libusb tool (session scratch
+`a0/dump.c`): vendor op `02 a2 20 02 hi lo` (op 02 = I2C write of nw bytes, no STOP, repeated-start read of
+nr bytes; here nw = 2 address bytes, so a pure random read), 32 bytes per reply `02 01 <32>`, ee700 read
+twice and identical. Since e3928b9 (2026-12-18) the host guard allows at most one write byte to 0xA0-0xAF
+with op 02 (for the Deluxe's 24C01, where a second byte is data), so that request is refused, and it stays
+refused: `ee-dump` uses the firmware's own EEPROM read instead, op 80 index 2 (disassembly of ee700.bin,
+handler 0x045E: index 2 at 0x04BE takes the word address from bytes 2-3 and the count from byte 4, calls
+0x1000, the same routine as the GUID read `80 03 08` the app sends at every open: 0x0F6A writes the 2 address
+bytes from 0xE009 to 0x51, 0x1460 reads the count into EP1INBUF+4, up to 50 tries; the reply is always 20
+bytes `80 02 st 00 <16>`, st = 1 when the I2C status is 8). No guard exception was needed; the guard was
+narrowed instead: `80 02` only with a count of 1..16 inside 0x0000-0x1FFF (a larger count would read past
+the 16 returned bytes and, above 60, past EP1INBUF).
+
+Before the first run on hardware (it is an I2C transaction aimed at the boot EEPROM), a Fable review checks:
+
+1. The disassembly claim: op 80 index 2 (0x04BE-0x04D3) and 0x1000 / 0x0F6A / 0x1460 send only the 2 word-address
+   bytes to 7-bit 0x51 (R5 = 2 at 0x1029) and then read; no path writes a data byte; the retry path (0x0056,
+   I2C reset) cannot turn into a write. Read here: 0x0F6A = START, 0xA2, the 2 bytes from 0xE009 (hi) /
+   0xE00A (lo); on ACK it returns with no STOP (C = 1), on a NACK it sets STOP (I2CS bit 6) and returns C = 0;
+   then 0x1460 / 0x1299 start the read (repeated START, 0xA3; 0x1299 itself not read in detail): the datasheet's random read. A 24LC64 starts a
+   write cycle only after at least one data byte and a STOP (to confirm on the datasheet, not in the tree today).
+2. The count: 16 bytes land in EP1INBUF+4..+19 (0xE7C4-0xE7D3), the reply length is fixed at 0x14.
+3. Only `80 02 hi lo 16` leaves the host in `ee-dump` (`pinnacle_bootee_dump` checks every request with
+   `pinnacle_cfg_request_forbidden` before sending; tests/test_bootee.c's fake fails on anything else), plus
+   the probe `f8` (fx2fw probe) and the GUID read (`80 03 08` or 0xA0 reads of RAM 0x78).
+4. The gates: PID from the opened unit (0212 / 0213 / 0223 / 0224 only; the Deluxe 0206 never), vendor
+   firmware `f8 65` only (our firmware, a blank FX2 or another vendor version: refused). For the 510 / 710 the
+   firmware is unknown: if they answer `f8 65` they are taken as the same firmware (guess: the 500 and 700
+   images differ in 2 bytes); if not, the dump is refused and their firmware needs a look first.
+5. The guard change (`pinnacle_cfg_guard.h`): only narrows (op 80 index 2 count / range); op 02 to 0xA0-0xAF
+   still at most one write byte; op 81, op 01 to 0xA0-0xAF and 0x10 still refused (test_bootee, test_pin_fpkt,
+   test_fx2fw_client).
+6. Nothing in the app calls it (`pinnacle_bootee_read_dev` is used only by MarvinFpgaTool).
+
+First hardware run: the 500 or 700 right after a replug; pass = `Known dump: IDENTICAL`, `RESULT: ok`, and the
+unit still answers `f8 65` afterwards (`fw-probe`). Then the 510 / 710.
 
 ## What the counters mean
 

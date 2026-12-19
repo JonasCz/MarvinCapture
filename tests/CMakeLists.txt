@@ -81,6 +81,14 @@ target_compile_definitions(test_fx2ram PRIVATE FX2RAM_EEPROM_DIR="${CMAKE_SOURCE
 add_test(NAME pinnacle_fx2ram COMMAND test_fx2ram)
 set_tests_properties(pinnacle_fx2ram PROPERTIES SKIP_RETURN_CODE 77)   # no docs/datasheets (git-ignored)
 
+# The boot-EEPROM dump (MarvinFpgaTool ee-dump, pinnacle_bootee.[ch]): op-80 rules, the cfg guard
+# around both EEPROMs, a dump against a fake vendor firmware backed by ee700.bin / ee500.bin, the check.
+add_executable(test_bootee test_bootee.c)
+target_link_libraries(test_bootee PRIVATE pinnacle_core)
+target_compile_definitions(test_bootee PRIVATE FX2RAM_EEPROM_DIR="${CMAKE_SOURCE_DIR}/docs/datasheets/fx2-eeprom")
+add_test(NAME pinnacle_bootee COMMAND test_bootee)
+set_tests_properties(pinnacle_bootee PROPERTIES SKIP_RETURN_CODE 77)   # no docs/datasheets (git-ignored)
+
 # The host 1394 stack's transport (docs/handoff/host-1394-transport.md): the tunnel transport brings an OHCI link up and runs transactions against a
 # model of the dv image's PCI layer + FW3226 (link-up, self-IDs, config ROM read, bus reset
 # mid-transaction, AR wrap, lost events, the I2C entry protocol).
