@@ -291,7 +291,10 @@ static void usage(void)
 "                 writes after the set-up, read back; e.g. 11=04 VPO off). acap_diag image (register 3d b4)\n"
 "                 only: --diag-inject 0..3|off (FD injector pattern: 0 all bits each idle cycle, 1 every\n"
 "                 2nd, 2 FD0 / pad 7, 3 FD7 / pad 144), --diag-thresh N, --diag-trace FILE (the trace\n"
-"                 ring around the first detection); prints the per-line evidence and statistics\n"
+"                 ring around the first detection); prints the per-line evidence and statistics. acap_acd\n"
+"                 image (register 3d b6, AC-link diagnostics) only: --acd-out FILE (per record: u16 LE first\n"
+"                 sample index, u8 record byte 5 (b2:0 n, audio flags), n x (s16 L, s16 R), the 12 trailer\n"
+"                 bytes; acap-image.md 16.5; scripts/hw/aclink-acd.py reads it)\n"
 "  fw-fpga-load IMAGE.rbf [--design X] [--ep2] [--clocks N] [--pulse US] [--force] [--dev-image]\n"
 "                 manifest and lint gates as load; PRST# asserted, the image's IFCLK (dv 30 MHz, acap / aplay\n"
 "                 48 MHz), PS load, PRST# released only for dv. --design or the file name\n"
@@ -477,6 +480,7 @@ typedef struct {
     int diag_inject;              /* acap_diag: injector pattern 0..3, -1 off */
     int diag_thresh;              /* acap_diag: register 39, -1 = the image's default */
     const char *diag_trace;       /* acap_diag: write the trace ring here */
+    const char *acd_out;          /* acap_acd: per-record samples + AC-link trailer */
     /* fw-dv-capture */
     int play, channel;            /* channel -1 = from the oPCR / 63 */
     unsigned pause_ms;
@@ -571,6 +575,7 @@ static int parse_opts(int argc, char **argv, int i, opts_t *o, const char **pos,
             else { fprintf(stderr, "error: --diag-inject 0..3|off\n"); return -1; }
         } else if (!strcmp(a, "--diag-thresh")) { NEEDV(); o->diag_thresh = atoi(v); }
         else if (!strcmp(a, "--diag-trace")) { NEEDV(); o->diag_trace = v; }
+        else if (!strcmp(a, "--acd-out")) { NEEDV(); o->acd_out = v; }
         else if (!strcmp(a, "--play")) o->play = 1;
         else if (!strcmp(a, "--node")) { NEEDV(); o->node = v; }
         else if (!strcmp(a, "--channel")) {
@@ -4334,6 +4339,7 @@ typedef struct {
     pin_acapout_raw_t *raw;
     pin_wav_t wav;
     FILE *fwav, *fu8, *fyuv;
+    FILE *facd;                 /* acap_acd: --acd-out (the worker thread writes it) */
     avi_writer_t *avi;
     int16_t *abuf;              /* audio for the AVI since the last frame */
     size_t an, acap;
@@ -4414,6 +4420,19 @@ static void ac_on_diag(void *user, const uint8_t *rec, unsigned len, const uint8
 {
     acapcap_t *x = user;
     pin_acapdiag_feed(&x->dg, rec, len, tr);
+}
+
+/* acap_acd (register 3d b6): the record's first sample index, its samples and the AC-link trailer */
+static void ac_on_acd(void *user, const uint8_t *rec, unsigned len, const uint8_t *tr)
+{
+    acapcap_t *x = user;
+    unsigned n = rec[5] & 7;
+    if (!x->facd || len < 7 + 4 * n)
+        return;
+    uint8_t h[3] = { rec[3], rec[4], rec[5] };   /* first sample index, n + audio flags (byte 5) */
+    if (fwrite(h, 1, 3, x->facd) != 3 || fwrite(rec + len - 4 * n, 1, 4 * n, x->facd) != 4 * n ||
+        fwrite(tr, 1, PIN_ACAP_DIAG_TRAILER, x->facd) != PIN_ACAP_DIAG_TRAILER)
+        x->write_error = 1;
 }
 
 static void ac_on_raw(void *user, uint64_t rec, unsigned flags, const uint8_t *data, unsigned len)
@@ -4630,6 +4649,11 @@ static int fw_acap_capture(devctx_t *d, pinnacle_fx2fw_t *c, opts_t *o)
         return EXIT_USAGE;
     }
     int diag = !is_raw && (b3d & PIN_ACAPDIAG_3D_DIAG);
+    int acd = !is_raw && (b3d & 0x40);   /* acap_acd: AC-link diagnostics trailer (acap-image.md 16.5) */
+    if (o->acd_out && !acd) {
+        printf("error: --acd-out needs the acap_acd image (register 3d b6; 3d = %02x)\n", b3d);
+        return EXIT_USAGE;
+    }
     if (!diag && (o->diag_inject >= 0 || o->diag_thresh >= 0 || o->diag_trace)) {
         printf("error: --diag-* need the acap_diag image (register 3d b4; 3d = %02x)\n", b3d);
         return EXIT_USAGE;
@@ -4824,7 +4848,7 @@ static int fw_acap_capture(devctx_t *d, pinnacle_fx2fw_t *c, opts_t *o)
     pc.on_audio = ac_on_audio;
     pc.on_raw = ac_on_raw;
     pc.on_frame = ac_on_frame;
-    pc.on_diag = diag ? ac_on_diag : NULL;
+    pc.on_diag = diag ? ac_on_diag : acd ? ac_on_acd : NULL;
     pc.user = x;
     pin_acapout_tally_init(&x->tally);
     char path[1200];
@@ -4863,6 +4887,11 @@ static int fw_acap_capture(devctx_t *d, pinnacle_fx2fw_t *c, opts_t *o)
                 goto out;
             }
         }
+    }
+    if (o->acd_out && !(x->facd = pin_fs_fopen(o->acd_out, "wb"))) {
+        perror(o->acd_out);
+        code = EXIT_USAGE;
+        goto out;
     }
 
     /* 9. stream (run_stream: reads queued, FIFORESET, 04 = 01; ac_poll each 100 ms) */
@@ -4905,7 +4934,8 @@ static int fw_acap_capture(devctx_t *d, pinnacle_fx2fw_t *c, opts_t *o)
     pin_acapout_saa_text(saa0, saa_txt, sizeof saa_txt);
     printf("SAA7113 at the start: %s%s\n", saa_txt, saa_wait ? " (after a wait for the lock)" : "");
     printf("Streaming %.1f s: %s, %s %s%s%s\n", so.secs, is_raw ? "raw" : "BT.656", svideo ? "S-Video" : "composite",
-           ntsc ? "NTSC" : "PAL", is_raw ? (coder_on ? ", coder MED + LS4 once the phase is known" : ", coder off") : "",
+           ntsc ? "NTSC" : "PAL", is_raw ? (!coder_on ? ", coder off" : coder_lanes == 1 ? ", coder MED (one lane, composite), on at once"
+                                                         : ", coder MED + LS4 once the phase is known") : "",
            o->test_pattern ? ", TEST PATTERN" : "");
     fflush(stdout);
     /* IFCLK measured: the uptime counter (14-17, IFCLK cycles, latched when 14 is read) against the
@@ -4926,6 +4956,8 @@ static int fw_acap_capture(devctx_t *d, pinnacle_fx2fw_t *c, opts_t *o)
     uint8_t cdcmax = 0, pll35 = 0;
     int cdc_ok = rs_rd(d, 0x34, &cdcmax, 1) == 0;
     int pll_ok = rs_rd(d, 0x35, &pll35, 1) == 0;
+    uint8_t glitch3f = 0;
+    int glitch_ok = d->f.revision >= 5 && rs_rd(d, 0x3f, &glitch3f, 1) == 0;
     ac_wr(d, 0x2a, 0);
     uint8_t dgr[7] = { 0 };
     int dgr_ok = 0;
@@ -5050,6 +5082,9 @@ static int fw_acap_capture(devctx_t *d, pinnacle_fx2fw_t *c, opts_t *o)
                    cdcmax >= 248 ? " (FULL: data lost there)" : "");
         else
             printf("\n");
+        if (glitch_ok)
+            printf("AC-link: %u%s BIT_CLK runt(s) %s (register 3f)\n", glitch3f, glitch3f == 255 ? "+" : "",
+                   acd ? "seen beside the BIT_CLK-clocked receiver" : "rejected by the sampled receiver");
         if (s->clk_records)
             printf("CLK records (the LLC side restarted after a PLL1 lock loss): %llu\n", (unsigned long long)s->clk_records);
         if (o->i2c_load)
@@ -5165,6 +5200,8 @@ out:
     }
     if (x->fu8)
         fclose(x->fu8);
+    if (x->facd && fclose(x->facd) != 0 && code == EXIT_OK)
+        code = EXIT_CHECK;
     if (x->fyuv)
         fclose(x->fyuv);
     if (sc.raw)

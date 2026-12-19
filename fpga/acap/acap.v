@@ -55,7 +55,9 @@ module acap #(
     parameter integer LLC_PLL  = 0,        // LLC domain straight from pin 17 (1: through PLL1, the _pll images)
     parameter integer SLIP_GUARD = 1,      // raw slip guard in the LLC side (araw; acap_llc.v)
     parameter         LLC_PS   = "0",      // PLL output phase vs LLC at the VPO registers (ps; acap.sdc)
-    parameter integer DIAG     = 0         // LONG-line diagnostics (acap_diag; BT.656 images only)
+    parameter integer DIAG     = 0,        // LONG-line diagnostics (acap_diag; BT.656 images only)
+    parameter integer ACDIAG   = 0         // AC-link diagnostics (acap_acd: the old BIT_CLK-clocked receiver
+                                           // + per-sample measurements, acap-image.md section 16.5; BT.656, DIAG = 0)
 ) (
     input  wire       ifclk,
     input  wire       llc,
@@ -79,8 +81,9 @@ module acap #(
     inout  wire       i2c_sda
 );
     localparam [3:0] DESIGN_ID = DESIGN;
-    localparam [7:0] HDL_REV   = 8'h04;    // format version 2; rev 3: AC-link gate (20 b6), register 34, raw STRAY / LONG;
-                                           // rev 4: LLC through PLL1, line flag b7 CLK, register 35, raw slip guard (SLIP b3)
+    localparam [7:0] HDL_REV   = 8'h05;    // format version 2; rev 3: AC-link gate (20 b6), register 34, raw STRAY / LONG;
+                                           // rev 4: LLC through PLL1, line flag b7 CLK, register 35, raw slip guard (SLIP b3);
+                                           // rev 5: the AC-link on IFCLK (BIT_CLK sampled + glitch filter), register 3f
 
     // ------------------------------------------------------------------ power-on reset
     reg [4:0] por;
@@ -93,6 +96,7 @@ module acap #(
     // ------------------------------------------------------------------ common registers
     wire       sda_low;
     localparam integer DG_ON = (DIAG != 0 && HAS_656 != 0 && HAS_RAW == 0) ? 1 : 0;
+    localparam integer ACD_ON = (ACDIAG != 0 && DG_ON == 0 && HAS_656 != 0 && HAS_RAW == 0) ? 1 : 0;
     wire [7:0] ctrl, fx2cfg, tlen, trate, img_addr, img_wdata, ptr;
     wire [31:0] uptime;
     wire       img_wr, rd_stb, ptr_wr, pkt_sent, stream_en, pkt_ep;
@@ -224,13 +228,27 @@ module acap #(
     // ------------------------------------------------------------------ audio
     wire        ac_ack_tog, ac_ready, smp_tog, smp_ok, smp_rdy, bclk_alive;
     wire [15:0] ac_rdata, smp_l, smp_r, smp_vt;
-    wire        ac_sync_r, ac_sdo_r;
-    ac97_cap u_ac97 (
-        .bitclk(ac_bitclk), .sync(ac_sync_r), .sdo(ac_sdo_r), .sdi(ac_sdata_in), .vt_gray_in(16'd0),
+    wire        ac_sync_r, ac_sdo_r, ac_glitch;
+    // the AC-link on IFCLK with BIT_CLK sampled and glitch-filtered (section 16.5); acap_acd: the old
+    // BIT_CLK-clocked receiver, with a second front end (ac97_fe) measuring BIT_CLK beside it
+    ac97_cap #(.SAMPLED(ACD_ON != 0 ? 0 : 1), .IFCLK_HZ(IFCLK_HZ)) u_ac97 (
+        .clk(ifclk), .bitclk(ac_bitclk), .sync(ac_sync_r), .sdo(ac_sdo_r), .sdi(ac_sdata_in), .vt_gray_in(16'd0),
         .cmd_tog_in(ac_req_tog), .cmd_rw(ac_rw), .cmd_idx(r_acidx), .cmd_data(r_acdat),
         .ack_tog(ac_ack_tog), .rd_data(ac_rdata), .codec_ready(ac_ready),
         .smp_tog(smp_tog), .smp_l(smp_l), .smp_r(smp_r), .smp_ok(smp_ok), .smp_rdy(smp_rdy), .smp_vt(smp_vt),
-        .alive(bclk_alive));
+        .alive(bclk_alive), .glitch(ac_glitch));
+    wire a_rise, a_glitch;
+    generate if (ACD_ON != 0) begin : g_acfe
+        ac97_fe #(.B(IFCLK_HZ > 40000000 ? 7 : 4), .D(IFCLK_HZ > 40000000 ? 4 : 2), .EVREG(0)) u_acfe (
+            .clk(ifclk), .bitclk(ac_bitclk), .sdi(ac_sdata_in), .rise(a_rise), .samp(), .din(), .glitch(a_glitch));
+    end else begin : g_noacfe
+        assign a_rise = 1'b0; assign a_glitch = ac_glitch;
+    end endgenerate
+    // register 3f: extra BIT_CLK edges the sampled receiver ignored this stream (u8, saturating; cleared at the start)
+    reg [7:0] n_glitch;
+    always @(posedge ifclk)
+        if (on && !on_d) n_glitch <= 8'd0;
+        else if (on && a_glitch && n_glitch != 8'hff) n_glitch <= n_glitch + 8'd1;
     // AC-link gate (register 20 b6, default 0 = closed), as aplay's reg 20 b4: SYNC and SDATA_OUT are
     // held low at the pads by an IFCLK-domain bit, so they are low while the host pulses the codec's
     // RESET# (PD3) even though BIT_CLK, and with it ac97_cap's registers, stops then (EMP202: SYNC or
@@ -250,7 +268,7 @@ module acap #(
     wire        d_par, d_busy;
     wire [3:0]  d_idx;
     wire [7:0]  d_byte;
-    acap_vprod #(.RESERVE(RESERVE), .DIAG(DG_ON)) u_vp (
+    acap_vprod #(.RESERVE(RESERVE), .DIAG(DG_ON), .ACD(ACD_ON), .NOM(IFCLK_HZ / 48000)) u_vp (
         .clk(ifclk), .clr(!on),
         .raw(m_raw), .deci(m_deci), .keep2(m_keep2), .vid_off(r_mode[5]),
         .line_len(r_line), .raw_pairs(raw_pairs), .win_first(r_wfirst), .win_last(r_wlast), .win_flags(r_wflags),
@@ -261,7 +279,7 @@ module acap #(
         .p_commit(u_commit), .p_clen(u_clen), .s_open(s_open), .s_pay(s_pay),
         .s_plen(s_plen), .s_frz(s_frz), .p_smp(u_smp), .p_hdr(u_hdr), .hold(c_hold), .hhold(c_hhold),
         .xtra16(m_raw && r_cod[1:0] != 2'd0), .c_cod(c_cod), .c_clen(c_clen),
-        .d_par(d_par), .d_idx(d_idx), .d_busy(d_busy), .d_byte(d_byte));
+        .d_par(d_par), .d_idx(d_idx), .d_busy(d_busy), .d_byte(d_byte), .a_rise(a_rise), .a_glitch(a_glitch));
 
     wire        v_start, v_en, v_commit, v_ok;
     wire [12:0] v_len, v_off, v_clen;
@@ -361,7 +379,7 @@ module acap #(
     // synthesis translate_off
     initial begin llc_to = 0; bclk_to = 0; s_ack = 0; s_rdy = 0; s_llc = 0; s_bclk = 0; on = 0;
         s_lk = 0; lkc = 0; lk_ok = 0; llc_hold = 1; lk_d = 0; lkf_d = 0; on_d = 0; n_drop = 0; n_rst = 0; pll_areset = 0;
-        r_acidx = 0; r_acdat = 0; end   // power-up 0 (the AC-link command slots are not X before a command)
+        r_acidx = 0; r_acdat = 0; n_glitch = 0; end   // power-up 0 (the AC-link command slots are not X before a command)
     // synthesis translate_on
 
     always @(*) begin
@@ -375,7 +393,8 @@ module acap #(
         8'h33: img_rd = {4'd0, AW_V[3:0]};
         8'h34: img_rd = cdc_max;             // LLC-domain register, quasi-static (read after the stream)
         8'h35: img_rd = {n_rst, n_drop};     // this stream: b7:4 LLC-side restarts, b3:0 PLL lock drops (15 = 15+)
-        8'h3d: img_rd = {2'd0, HAS_RAW != 0 && CODER_DECI != 0, DG_ON != 0, LLC_PLL != 0, HAS_656 != 0, HAS_RAW != 0,
+        8'h3f: img_rd = n_glitch;            // AC-link: BIT_CLK runts rejected this stream (acap_acd: seen beside it)
+        8'h3d: img_rd = {1'b0, ACD_ON != 0, HAS_RAW != 0 && CODER_DECI != 0, DG_ON != 0, LLC_PLL != 0, HAS_656 != 0, HAS_RAW != 0,
                          HAS_GEN != 0};
         8'h3e: img_rd = coder_id;
         default: img_rd = 8'h00;
