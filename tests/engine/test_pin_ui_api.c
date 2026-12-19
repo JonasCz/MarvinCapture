@@ -504,10 +504,9 @@ static void test_devices(void)
     d.state = PIN_DEV_NO_DRIVER;
     CHECK(pin_device_unavailable_reason(&d, b, sizeof(b)) == 1 && b[0], "no driver reason");
     CHECK(pin_device_open_problem(&d, b, sizeof(b)) == 1 && b[0], "no driver problem");
+    CHECK(strstr(b, "Zadig") == NULL, "no Zadig (the Windows setup installs WinUSB)");
 #if defined(_WIN32)
-    CHECK(strstr(b, "Zadig") != NULL, "windows: Zadig");
-#else
-    CHECK(strstr(b, "Zadig") == NULL, "no Zadig outside Windows");
+    CHECK(strstr(b, "MarvinCapture setup") != NULL, "windows: the setup installs the driver");
 #endif
     CHECK(strncmp(pin_no_devices_hint(), "No devices found.", 17) == 0, "no-devices hint");
     CHECK(strcmp(pin_devices_list_text(-1), "Looking for devices\u2026") == 0, "list text: not listed yet");

@@ -134,7 +134,7 @@ typedef enum {
     PIN_DEV_PREPARING,      /* another process is loading firmware on it */
     PIN_DEV_IN_USE,         /* another process has it open */
     PIN_DEV_OPEN_HERE,      /* this process has it open */
-    PIN_DEV_NO_DRIVER,      /* Windows: needs WinUSB (Zadig) */
+    PIN_DEV_NO_DRIVER,      /* Windows: needs WinUSB (the setup installs it); macOS / Linux: no access */
     PIN_DEV_UNSUPPORTED,    /* a sibling model we recognise but don't drive yet */
 } pin_dev_state_t;
 
@@ -1944,7 +1944,7 @@ PIN_API void pin_device_status_text(const pin_device_info_t *d, int capturing_he
 /* Tooltip for a device that can't be picked ("In use by another window (pid 123)", ...).
  * Returns 0 and "" for one that can (READY, OPEN_HERE), else 1. PIN_DEV_NO_DRIVER is
  * also what a failed permission check on macOS / Linux reports, so its text depends on
- * the platform (Windows: install WinUSB with Zadig; Linux: a udev rule; macOS: something
+ * the platform (Windows: the setup installs WinUSB; Linux: a udev rule; macOS: something
  * else holds the device). */
 PIN_API int pin_device_unavailable_reason(const pin_device_info_t *d, char *out, size_t cap);
 

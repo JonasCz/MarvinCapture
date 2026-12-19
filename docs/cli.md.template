@@ -12,13 +12,12 @@ terminal the CLI wraps it to the window width; piped, it is left unwrapped.
 
 `-i svideo` and `-i composite` capture through our own analog images: `acap` (the decoder chip's
 picture, BT.656) by default, `araw` (raw samples, decoded by this program) with `--decoder
-software` (PAL S-Video; not on phones). Nothing in this version has run on a unit yet (round 13).
+software` (PAL S-Video; not on phones).
 What a frame shows when parts of it are lost (lost USB packets, damaged lines) follows the
 settings file's `[Analog]` keys: `conceal_heavy_percent` (50: more than this share of rows bad
 counts as heavy), `conceal_light` (patch: the bad rows from the frame before), `conceal_heavy`
 (repeat: the frame before whole), `conceal_missing` (repeat), `conceal_novideo` (black); each one
-of `patch`, `repeat`, `black`, `pass`. A replay of an analog USB dump (`MarvinFpgaTool
-fw-acap-capture --raw FILE`) runs through the same path: `-d FILE -i composite`.
+of `patch`, `repeat`, `black`, `pass`.
 
 ## Not in this version
 

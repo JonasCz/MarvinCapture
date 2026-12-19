@@ -207,7 +207,7 @@ const char *pin_strerror(pin_status_t s)
     case PIN_ERR_STATE: return "not allowed in the current state";
     case PIN_ERR_NOT_FOUND: return "device not found";
     case PIN_ERR_BUSY: return "device is in use by another process";
-    case PIN_ERR_NO_DRIVER: return "device driver not bound (Windows: use Zadig)";
+    case PIN_ERR_NO_DRIVER: return "no driver for the device (Windows: run the MarvinCapture setup again, it installs WinUSB)";
     case PIN_ERR_USB: return "USB error";
     case PIN_ERR_FIRMWARE: return "FPGA bitstream problem";
     case PIN_ERR_NOT_READY: return "device needs a power cycle (replug)";
@@ -1700,19 +1700,22 @@ void pin_device_status_text(const pin_device_info_t *d, int capturing_here, char
                           "access when Android asks."
 #define NO_DEVICES_HINT "No devices found. Connect the capture box with a USB OTG adapter."
 #elif defined(_WIN32)
-#define NO_DRIVER_REASON "Needs the WinUSB driver (install it with Zadig, then reconnect)"
-#define NO_DRIVER_PROBLEM "This device needs the WinUSB driver. Install it with Zadig, then reconnect."
-#define NO_DEVICES_HINT "No devices found. Connect the Studio 500-USB and make sure it uses the WinUSB driver."
+/* the MarvinCapture setup installs WinUSB for every supported model (packaging/windows, libwdi) */
+#define NO_DRIVER_REASON "Needs the WinUSB driver (run the MarvinCapture setup again, then reconnect)"
+#define NO_DRIVER_PROBLEM "This device needs the WinUSB driver. Run the MarvinCapture setup again (it " \
+                          "installs the driver), then reconnect the device."
+#define NO_DEVICES_HINT "No devices found. Connect the capture box (it uses the WinUSB driver the MarvinCapture " \
+                        "setup installs)."
 #elif defined(__APPLE__)
 #define NO_DRIVER_REASON "The device could not be accessed (another driver or program holds it)"
 #define NO_DRIVER_PROBLEM "This device could not be accessed: another driver or program holds it. " \
                           "Close programs that use it, then reconnect it."
-#define NO_DEVICES_HINT "No devices found. Connect the Studio 500-USB."
+#define NO_DEVICES_HINT "No devices found. Connect the capture box."
 #else
 #define NO_DRIVER_REASON "No permission to open the USB device (add a udev rule for vendor 2304, then reconnect)"
 #define NO_DRIVER_PROBLEM "No permission to open this USB device. Add a udev rule for vendor 2304 " \
                           "(SUBSYSTEM==\"usb\", ATTR{idVendor}==\"2304\", MODE=\"0666\"), then reconnect it."
-#define NO_DEVICES_HINT "No devices found. Connect the Studio 500-USB and check that you may access it (udev rule)."
+#define NO_DEVICES_HINT "No devices found. Connect the capture box and check that you may access it (udev rule)."
 #endif
 
 int pin_device_unavailable_reason(const pin_device_info_t *d, char *out, size_t cap)
