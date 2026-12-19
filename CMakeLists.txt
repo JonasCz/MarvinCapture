@@ -104,6 +104,16 @@ if(WIN32)
     target_link_libraries(pinnacle_core PUBLIC avrt powrprof cfgmgr32)
 endif()
 
+# --- pinnacle_devtools: hardware code only the developer tool (MarvinFpgaTool) and the tests use, kept
+# out of the shipped marvin-core library: our images loaded through the VENDOR FX2 firmware (its EP1
+# I2C / reset / loader operations, the pciprobe sessions), the boot-EEPROM dump, putting the vendor
+# firmware back, the vendor's C2 EEPROM and Intel HEX files (src/devtools). pin_fpkt (the lint check)
+# and pin_pci come from pinnacle_engine_pure (defined in src/engine, resolved by name). ---
+file(GLOB PINNACLE_DEVTOOLS_SRCS CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/src/devtools/*.c)
+add_library(pinnacle_devtools STATIC ${PINNACLE_DEVTOOLS_SRCS})
+target_include_directories(pinnacle_devtools PUBLIC ${CMAKE_SOURCE_DIR}/src/devtools)
+target_link_libraries(pinnacle_devtools PUBLIC pinnacle_core pinnacle_engine_pure)
+
 # --- Hardware-free regression tests. ---
 if(PIN_BUILD_TESTS)
     enable_testing()
@@ -419,8 +429,8 @@ if(EXISTS ${CMAKE_SOURCE_DIR}/src/api/pin_api.c)
     # pin_deck.c: the AV/C transport commands of fw-dv-capture (needs only the core's p1394_avc)
     # marvin_fpga_dvout.c: fw-dv-out (the playout's tape / deck / AV/C / packetizer: pinnacle_playout_pure)
     add_executable(MarvinFpgaTool src/cli/marvin_fpga.c src/cli/marvin_fpga_dvout.c src/engine/pin_deck.c)
-    target_link_libraries(MarvinFpgaTool PRIVATE pinnacle_devsel pinnacle_playout_pure pinnacle_core
-        pinnacle_engine_pure Threads::Threads)
+    target_link_libraries(MarvinFpgaTool PRIVATE pinnacle_devsel pinnacle_playout_pure pinnacle_devtools
+        pinnacle_core pinnacle_engine_pure Threads::Threads)
     if(PIN_BUILD_TESTS AND UNIX)
         # the image gates (manifest identity, --dev-image, .lint) without a device
         find_program(PIN_TEST_PYTHON3_TOOL python3)

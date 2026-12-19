@@ -26,8 +26,8 @@
 #ifndef PINNACLE_PCIPROBE_H
 #define PINNACLE_PCIPROBE_H
 
-#include "../engine/pin_pci.h"
-#include "pinnacle_fpkt.h"
+#include "pin_pci.h"
+#include "pinnacle_fpkt_vendor.h"
 
 #ifdef __cplusplus
 extern "C" {

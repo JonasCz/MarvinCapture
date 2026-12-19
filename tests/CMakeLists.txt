@@ -76,7 +76,7 @@ add_test(NAME pinnacle_winusb COMMAND test_winusb)
 # pinnacle_fx2ram: FX2 RAM loader over 0xA0 (C2 / Intel HEX parsing on the real EEPROM dumps,
 # the CPUCS rules, a fake FX2 for the hold / write / read / release sequence).
 add_executable(test_fx2ram test_fx2ram.c)
-target_link_libraries(test_fx2ram PRIVATE pinnacle_core)
+target_link_libraries(test_fx2ram PRIVATE pinnacle_devtools)
 target_compile_definitions(test_fx2ram PRIVATE FX2RAM_EEPROM_DIR="${CMAKE_SOURCE_DIR}/docs/datasheets/fx2-eeprom")
 add_test(NAME pinnacle_fx2ram COMMAND test_fx2ram)
 set_tests_properties(pinnacle_fx2ram PROPERTIES SKIP_RETURN_CODE 77)   # no docs/datasheets (git-ignored)
@@ -84,7 +84,7 @@ set_tests_properties(pinnacle_fx2ram PROPERTIES SKIP_RETURN_CODE 77)   # no docs
 # The boot-EEPROM dump (MarvinFpgaTool ee-dump, pinnacle_bootee.[ch]): op-80 rules, the cfg guard
 # around both EEPROMs, a dump against a fake vendor firmware backed by ee700.bin / ee500.bin, the check.
 add_executable(test_bootee test_bootee.c)
-target_link_libraries(test_bootee PRIVATE pinnacle_core)
+target_link_libraries(test_bootee PRIVATE pinnacle_devtools)
 target_compile_definitions(test_bootee PRIVATE FX2RAM_EEPROM_DIR="${CMAKE_SOURCE_DIR}/docs/datasheets/fx2-eeprom")
 add_test(NAME pinnacle_bootee COMMAND test_bootee)
 set_tests_properties(pinnacle_bootee PROPERTIES SKIP_RETURN_CODE 77)   # no docs/datasheets (git-ignored)
@@ -108,7 +108,7 @@ add_test(NAME pinnacle_1394_tunnel_it COMMAND test_p1394_tunnel_it)
 # images); the 1394 tunnel's I2C binding.
 foreach(_fx2fw_board 0 1)
     add_executable(test_fx2fw_client_b${_fx2fw_board} test_fx2fw_client.c ${CMAKE_SOURCE_DIR}/fx2fw/src/policy.c)
-    target_link_libraries(test_fx2fw_client_b${_fx2fw_board} PRIVATE pinnacle_core)
+    target_link_libraries(test_fx2fw_client_b${_fx2fw_board} PRIVATE pinnacle_devtools)
     target_include_directories(test_fx2fw_client_b${_fx2fw_board} PRIVATE ${CMAKE_SOURCE_DIR}/fx2fw/src)
     target_compile_definitions(test_fx2fw_client_b${_fx2fw_board} PRIVATE BOARD=${_fx2fw_board}
         FX2RAM_EEPROM_DIR="${CMAKE_SOURCE_DIR}/docs/datasheets/fx2-eeprom")
