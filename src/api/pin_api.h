@@ -1530,6 +1530,8 @@ typedef struct {
     uint64_t samples_silence;   /* audio the host had not ready: silence */
     uint64_t fpga_lines_played, fpga_underruns, fpga_late; /* the image's own counters */
     int64_t lead_lines;         /* lines the host is ahead of the image */
+    uint64_t video_bytes_raw;   /* video bytes of the lines made, uncoded */
+    uint64_t video_bytes_sent;  /* the same as sent: lossless line coding (always on; aplay-image.md 3.5) */
 } pin_playout_status_t;
 
 /* Whether the unit (device_id as pin_open's; NULL or "first": the first free unit that can play)

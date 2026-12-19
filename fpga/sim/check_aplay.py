@@ -12,6 +12,7 @@ MODE 0 (host playout scenario, fpga/sim/aplay_gen.c: one line record per TL, aud
     is played; silent frames = status silence fill + empty frames; S tracks A(TL);
   - sticky framing error code 1 (the corrupted record); status IN packets: CRC, design id 3, stream 0,
     status records (type 1, 48 bytes, version 1) with non-decreasing TL.
+MODE 3: as MODE 0 on the NTSC timeline (525 lines, content lines 23-30 and 285-292).
 MODE 1/2: frames were observed (the bench checks the raster and the pattern); MODE 2 also the tone.
 """
 import os
@@ -35,7 +36,10 @@ def u32(b, o):
 
 
 def main():
+    global LPF, WIN
     d, mode = sys.argv[1], int(sys.argv[2])
+    if mode == 3:
+        LPF, WIN = 525, [(23, 30), (285, 292)]
     si = int(sys.argv[3]) if len(sys.argv) > 3 else 1
     errs = []
     lines = []
@@ -51,7 +55,7 @@ def main():
         f = l.split()
         tb[f[0]] = f[1:]
     frames = len({x[0] for x in lines})
-    if mode != 0:
+    if mode not in (0, 3):
         if frames < 1:      # the bench itself checks the line count of each complete frame
             errs.append("no complete frame observed")
         if mode == 2:
@@ -119,6 +123,9 @@ def main():
                 errs.append("TL %d played with %d good bytes, sent %d" % (tl, n, sent[tl][0]))
             played.add(tl)
             prev = (kind, tlc)
+        elif kind == 0 and tl in sent and sent[tl][1] == 4:   # sent on time, shown black (coding 3 / no video)
+            played.add(tl)
+            prev = None
         elif kind == 1 and prev == (1, tlc) and tlc < tl:
             repeats += 1
         elif kind == 0 and prev is None:
@@ -126,11 +133,11 @@ def main():
         else:
             errs.append("TL %d: wrong content (kind %d, tlc %d, n %d, previous %s)" % (tl, kind, tlc, n, prev))
     for tl, (n, kind, ns, a0) in sent.items():
-        if kind == 0 and n > 0 and tl < s_tl and tl not in played:
+        if kind in (0, 4) and (n > 0 or kind == 4) and tl < s_tl and tl not in played:
             errs.append("content TL %d sent on time but not shown" % tl)
     # every timeline line counts now (content or not): lines decided = TL now (+- the current one)
     # kind 3 (due just after the stall release): may be late or not
-    exp_played = sum(1 for tl, v in sent.items() if v[1] == 0 and tl < s_tl)
+    exp_played = sum(1 for tl, v in sent.items() if v[1] in (0, 4) and tl < s_tl)
     n3 = sum(1 for tl, v in sent.items() if v[1] == 3 and tl < s_tl)
     nlate = sum(1 for tl, v in sent.items() if v[1] == 1)
     if not (exp_played - 1 <= s_played <= exp_played + n3 + 1):
@@ -178,7 +185,7 @@ def main():
         errs.append("audio not locked to the timeline: sample - frame offsets %s" % sorted(offs)[:8])
     off = min(offs) if offs else 0
     for tl, (n, kind, ns, a0) in sent.items():
-        if kind == 0 and a0 + ns - off < s_s - 8:
+        if kind in (0, 4) and a0 + ns - off < s_s - 8:
             missing = [i for i in range(a0, a0 + ns) if i not in seen]
             if missing:
                 errs.append("samples %s of on-time TL %d not played" % (missing, tl))
@@ -187,7 +194,7 @@ def main():
         errs.append("silent frames %d vs status fill %d + empty %d" % (sil, s_fill, s_empty))
     if s_fill < 30:
         errs.append("expected silence fill for the missing lines, got %d" % s_fill)
-    a_tl = s_tl * 3456 // 1125
+    a_tl = s_tl * (3432 if mode == 3 else 3456) // 1125
     if not (0 <= a_tl - (s_s + off) <= 24):
         errs.append("S %d (+ offset %d) does not track TL %d (A = %d)" % (s_s, off, s_tl, a_tl))
 

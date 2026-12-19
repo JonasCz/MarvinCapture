@@ -210,6 +210,13 @@ static void test_round_trip(int ntsc)
     CHECKEQ(m.sample, pin_anaplay_frame_sample(ntsc, frames), "samples = frames x spf");
     CHECKEQ(s->samples_silence + s->frames_repeated + s->frames_black, 0, "no underrun");
     CHECKEQ(m.m.err, 0, "no framing error in the model");
+    /* video coding is on (lossless: pix_ok above compares every byte after the model's decoder) */
+    CHECKEQ(s->video_bytes_raw, (uint64_t)frames * (ntsc ? 480 : 576) * 1440, "video bytes counted");
+    CHECK(s->video_bytes_sent < s->video_bytes_raw, "video coded smaller");
+    CHECK(m.m.lines_coded > 0, "coded lines decoded by the model");
+    printf("  round trip %s: video %.2fx (lines raw %llu, 1-D %llu, 2-D %llu)\n", ntsc ? "NTSC" : "PAL",
+           (double)s->video_bytes_raw / (double)s->video_bytes_sent, (unsigned long long)s->video_lines_raw,
+           (unsigned long long)s->video_lines_1d, (unsigned long long)s->video_lines_2d);
     pin_anaplay_free(p);
     pin_aplay_model_free(&m.m);
 }

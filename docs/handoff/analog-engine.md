@@ -157,6 +157,11 @@ window (PAL 23-310, NTSC 23-262) on the even rows when `top_field` = 0 (PAL defa
   last one again (or black before any / `black_on_underrun`) and missing samples are silence, **and the
   same number of samples is skipped from the next pushes**, so the audio stays in place after an underrun
   (tested).
+- Video coding (2026-12-19, always on): the writer codes every full content line lossless (1-D / 2-D
+  block-width packing, raw when that does not pay; aplay-image.md 3.5) on the producer's thread, the
+  playout thread in the app. `pin_anaplay_stats_t` / `pin_playout_status_t` give video bytes raw /
+  sent (the round-trip test frames 2.02x; real DV clips 2.2-2.7x; bars ~9x); the playout logs the
+  ratio and the line counts at its end. Encoder ~4.3 us per line (6.8 % of a PAL line).
 - `status(block)`: extends the image's counters (TL / S 24 bits, event counters 16 bits) to 64 bits and
   gives the host's lead (lines made - FPGA TL). Poll at least once per ~1 s of lines.
 - `flush()` pads the last chunk.

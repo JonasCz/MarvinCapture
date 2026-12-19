@@ -3,6 +3,7 @@
 source ../common/marvin700_pins.qsf
 set_global_assignment -name TOP_LEVEL_ENTITY aplay
 set_global_assignment -name VERILOG_FILE aplay.v
+set_global_assignment -name VERILOG_FILE aplay_dec.v
 set_global_assignment -name VERILOG_FILE aplay_video.v
 set_global_assignment -name VERILOG_FILE aplay_audio.v
 set_global_assignment -name VERILOG_FILE aplay_afifo.v

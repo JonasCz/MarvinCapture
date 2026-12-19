@@ -228,6 +228,7 @@ static void run_roundtrip(const char *name, int chunk_packets, int single_ep, in
             v = len - 6 - 4 * ns;
             rand_bytes(buf, len);
             buf[4] = (uint8_t)ns;
+            buf[5] &= (uint8_t)~PIN_APLAY_LINE_CODING_MASK;   /* raw video (coded lines: test_pin_aplay_vcode) */
             CHECKEQ(pin_aplay_add_raw(&w, PIN_APLAY_TAG_LINE, buf, len), 0, "raw line");
             for (j = 0; j < 2 * ns; j++) smp[j] = (int16_t)(uint16_t)(buf[6 + 2 * j] | buf[7 + 2 * j] << 8);
             exp_line(&ev, (uint32_t)buf[0] | (uint32_t)buf[1] << 8 | (uint32_t)buf[2] << 16 |
