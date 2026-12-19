@@ -625,7 +625,7 @@ static int tun_pump(pinnacle_1394_t *l, unsigned timeout_ms)
         unsigned chunk = left;
         if (t->cfg.keepalive_ms && chunk > t->cfg.keepalive_ms)
             chunk = t->cfg.keepalive_ms;
-        n = t->io.poll(t->io.user, l, chunk);
+        n = t->io.poll(t->io.poll_user ? t->io.poll_user : t->io.user, l, chunk);
         do_rearm(t);
         keepalive(t);
         if (n != 0 || chunk >= left)

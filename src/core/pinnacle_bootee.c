@@ -22,6 +22,7 @@
 #include "pin_log.h"
 #include "pinnacle_cfg.h"
 #include "pinnacle_cfg_guard.h"
+#include "pinnacle_enum.h"
 #include "pinnacle_fx2fw.h"
 #include "pinnacle_fx2ram.h"
 
@@ -151,51 +152,79 @@ int pinnacle_bootee_needs_code_check(uint16_t pid)
     return pid == 0x0223 || pid == 0x0224;
 }
 
-int pinnacle_bootee_code_check(pinnacle_bootee_ram_read_fn rd, void *ctx, const pinnacle_fx2ram_image_t *ref,
+/* one past the highest address of the ranges: the read buffer below is indexed by address */
+#define BOOTEE_CODE_END 0x1484u
+
+int pinnacle_bootee_code_check(pinnacle_fx2ram_t *s, const pinnacle_fx2ram_image_t *ref, int *released,
                                char *why, size_t why_cap)
 {
-    if (!rd || !ref) {
+    if (released)
+        *released = 0;
+    if (!s || !ref) {
         say(why, why_cap, "no reference image (ee700.bin) for the code check");
         return -1;
     }
     for (unsigned r = 0; r < pinnacle_bootee_code_range_count; r++) {
         unsigned first = pinnacle_bootee_code_ranges[r].first, last = pinnacle_bootee_code_ranges[r].last;
+        if (last >= BOOTEE_CODE_END) {
+            say(why, why_cap, "code range %04x-%04x past the buffer", first, last);
+            return -1;
+        }
         for (unsigned a = first; a <= last; a++)
             if (!ref->used[a]) {
                 say(why, why_cap, "the reference image has no byte at %04x", a);
                 return -1;
             }
-        unsigned start = first & ~1u;
-        while (start <= last) {
-            uint8_t buf[64];
-            unsigned n = last + 1 - start;
-            if (n > sizeof(buf))
-                n = sizeof(buf);
-            if (rd(ctx, (uint16_t)start, buf, (uint16_t)n) != 0) {
-                say(why, why_cap, "0xA0 read of %04x+%u failed", start, n);
-                return -1;
-            }
-            for (unsigned k = 0; k < n; k++) {
-                unsigned a = start + k;
-                if (a < first)
-                    continue;
-                if (buf[k] != ref->mem[a]) {
-                    say(why, why_cap, "the running code differs from ee700.bin at %04x (%02x, want %02x): its "
-                        "op 80 is not the verified one: refused", a, buf[k], ref->mem[a]);
-                    return -1;
-                }
-            }
-            start += n;
+    }
+    uint8_t *ram = calloc(1, BOOTEE_CODE_END);
+    if (!ram) {
+        say(why, why_cap, "out of memory");
+        return -1;
+    }
+    /* 0xA0 uploads are defined only with the 8051 held in reset (TRM 2.3 / 3.8): hold, read, release */
+    int failed = 0;
+    pinnacle_fx2ram_err_t e = pinnacle_fx2ram_hold(s);
+    if (e != PINNACLE_FX2RAM_OK) {
+        say(why, why_cap, "CPUCS = 1 (hold the 8051) failed: %s", pinnacle_fx2ram_strerror(e));
+        failed = 1;
+    }
+    for (unsigned r = 0; !failed && r < pinnacle_bootee_code_range_count; r++) {
+        unsigned start = pinnacle_bootee_code_ranges[r].first & ~1u, last = pinnacle_bootee_code_ranges[r].last;
+        if ((e = pinnacle_fx2ram_read(s, (uint16_t)start, ram + start, last + 1 - start)) != PINNACLE_FX2RAM_OK) {
+            say(why, why_cap, "0xA0 read of %04x-%04x (8051 held) failed: %s", start, last,
+                pinnacle_fx2ram_strerror(e));
+            failed = 1;
         }
     }
+    /* always release once a hold was tried (the write may have landed even if it reported an error) */
+    if (s->held) {
+        e = pinnacle_fx2ram_release(s);
+        if (e != PINNACLE_FX2RAM_OK) {
+            size_t n = why ? strlen(why) : 0;
+            if (failed && why && n < why_cap)
+                snprintf(why + n, why_cap - n, "; then CPUCS = 0 failed: the 8051 may still be held: replug the unit");
+            else
+                say(why, why_cap, "CPUCS = 0 (release the 8051) failed: it may still be held: replug the unit");
+            free(ram);
+            return -1;
+        }
+    }
+    if (released)
+        *released = 1;
+    if (failed) {
+        free(ram);
+        return -1;
+    }
+    for (unsigned r = 0; r < pinnacle_bootee_code_range_count; r++)
+        for (unsigned a = pinnacle_bootee_code_ranges[r].first; a <= pinnacle_bootee_code_ranges[r].last; a++)
+            if (ram[a] != ref->mem[a]) {
+                say(why, why_cap, "the running code differs from ee700.bin at %04x (%02x, want %02x): its "
+                    "op 80 is not the verified one: refused", a, ram[a], ref->mem[a]);
+                free(ram);
+                return -1;
+            }
+    free(ram);
     return 0;
-}
-
-static int dev_ram_read(void *ctx, uint16_t addr, uint8_t *buf, uint16_t len)
-{
-    pinnacle_device_t *dev = ctx;
-    int rc = libusb_control_transfer(dev->handle, 0xC0, 0xA0, addr, 0, buf, len, 1000);
-    return rc == (int)len ? 0 : -1;
 }
 
 static int dev_xfer(void *ctx, const uint8_t *req, int req_len, uint8_t *reply, int reply_cap, int *reply_len)
@@ -205,14 +234,90 @@ static int dev_xfer(void *ctx, const uint8_t *req, int req_len, uint8_t *reply, 
                : -1;
 }
 
-pinnacle_status_t pinnacle_bootee_read_dev(pinnacle_device_t *dev, const pinnacle_fx2ram_image_t *ref700,
+/* op 80 goes to the vendor's f8 65 firmware only: probes f8 on dev's current handle */
+static pinnacle_status_t vendor_probe(pinnacle_device_t *dev, uint8_t *vendor_version, const char *when, char *why,
+                                      size_t why_cap)
+{
+    pinnacle_fx2fw_t fw;
+    pinnacle_fx2fw_attach(&fw, dev);
+    pinnacle_fx2fw_probe_t p;
+    memset(&p, 0, sizeof(p));
+    pinnacle_fx2fw_err_t e = pinnacle_fx2fw_probe(&fw, 20, &p);
+    if (e != PINNACLE_FX2FW_OK && e != PINNACLE_FX2FW_ERR_VENDOR) {
+        /* a vendor firmware not answering yet after a re-enumeration: one more try */
+        memset(&p, 0, sizeof(p));
+        e = pinnacle_fx2fw_probe(&fw, 50, &p);
+    }
+    if (e != PINNACLE_FX2FW_ERR_VENDOR) {
+        say(why, why_cap, e == PINNACLE_FX2FW_OK ? "%sour own FX2 firmware runs: replug the unit (the vendor "
+                                                   "firmware boots from the EEPROM), then dump"
+                                                 : "%sthe vendor firmware does not answer f8: refused", when);
+        return PINNACLE_ERR_USB_TRANSFER;
+    }
+    if (vendor_version)
+        *vendor_version = p.vendor_version;
+    if (p.vendor_version != PINNACLE_BOOTEE_VENDOR_VERSION) {
+        say(why, why_cap, "%svendor firmware version %02x, not %02x: its op 80 is not verified: refused", when,
+            p.vendor_version, PINNACLE_BOOTEE_VENDOR_VERSION);
+        return PINNACLE_ERR_USB_TRANSFER;
+    }
+    dev->fw_kind = 1;
+    return PINNACLE_OK;
+}
+
+/* The code check on the device: hold / read / release over a pinnacle_fx2ram session, then follow
+ * the re-enumeration to the new handle. 0 ok (check passed, unit back); -1 with why. */
+static int code_check_dev(pinnacle_device_t *dev, pinnacle_lock_t *lock, const pinnacle_fx2ram_image_t *ref,
+                          pinnacle_fx2ram_back_t *back, char *why, size_t why_cap)
+{
+    char id[PINNACLE_ENUM_ID_MAX];
+    int old_addr = -1;
+    /* the release re-enumerates the unit: refuse before the hold unless it can be followed */
+    if (pinnacle_device_port(dev, id, sizeof(id), &old_addr) != 0 || !id[0]) {
+        say(why, why_cap, "the code check restarts the vendor firmware, which re-enumerates the unit, and a unit "
+            "opened from a file descriptor cannot be followed: refused");
+        return -1;
+    }
+    pinnacle_fx2ram_t s;
+    if (pinnacle_fx2ram_attach(&s, dev, lock) != PINNACLE_FX2RAM_OK) {
+        say(why, why_cap, "cannot use the unit for FX2 RAM access (no device lock?): refused");
+        return -1;
+    }
+    s.io.version = NULL; /* never f8 on the handle from before: dead once the unit re-enumerates */
+    int released = 0;
+    int rc = pinnacle_bootee_code_check(&s, ref, &released, why, why_cap);
+    if (!released)
+        return -1; /* why says so (replug) */
+    pin_logf(PIN_LOG_INFO, "pinnacle: code check: 8051 released; following the re-enumeration\n");
+    pinnacle_fx2ram_back_t b;
+    memset(&b, 0, sizeof(b));
+    pinnacle_fx2ram_err_t e = pinnacle_fx2ram_wait_back_dev(dev, id, old_addr, PINNACLE_FX2RAM_BACK_TIMEOUT_MS, &b);
+    if (back)
+        *back = b;
+    if (e != PINNACLE_FX2RAM_OK || !dev->handle) {
+        size_t n = why ? strlen(why) : 0;
+        if (rc != 0 && why && n < why_cap)
+            snprintf(why + n, why_cap - n, "; and the unit did not come back after the release: replug it");
+        else
+            say(why, why_cap, "the unit did not come back within %u s after the code check (8051 released): "
+                "replug it", PINNACLE_FX2RAM_BACK_TIMEOUT_MS / 1000u);
+        return -1;
+    }
+    return rc;
+}
+
+pinnacle_status_t pinnacle_bootee_read_dev(pinnacle_device_t *dev, pinnacle_lock_t *lock,
+                                           const pinnacle_fx2ram_image_t *ref700,
                                            uint8_t ee[PINNACLE_BOOTEE_SIZE], uint8_t *vendor_version,
-                                           int *code_checked, char *why, size_t why_cap)
+                                           int *code_checked, pinnacle_fx2ram_back_t *back, char *why,
+                                           size_t why_cap)
 {
     if (vendor_version)
         *vendor_version = 0;
     if (code_checked)
         *code_checked = 0;
+    if (back)
+        memset(back, 0, sizeof(*back));
     if (!dev || !dev->handle || !dev->model || !ee) {
         say(why, why_cap, "no open unit");
         return PINNACLE_ERR_USB_TRANSFER;
@@ -223,32 +328,18 @@ pinnacle_status_t pinnacle_bootee_read_dev(pinnacle_device_t *dev, const pinnacl
         return PINNACLE_ERR_USB_TRANSFER;
     }
     /* which firmware runs: op 80 goes to the vendor's f8 65 firmware only */
-    pinnacle_fx2fw_t fw;
-    pinnacle_fx2fw_attach(&fw, dev);
-    pinnacle_fx2fw_probe_t p;
-    memset(&p, 0, sizeof(p));
-    pinnacle_fx2fw_err_t e = pinnacle_fx2fw_probe(&fw, 20, &p);
-    if (e != PINNACLE_FX2FW_ERR_VENDOR) {
-        say(why, why_cap, e == PINNACLE_FX2FW_OK ? "our own FX2 firmware runs: replug the unit (the vendor "
-                                                   "firmware boots from the EEPROM), then dump"
-                                                 : "the vendor firmware does not answer f8: refused");
+    if (vendor_probe(dev, vendor_version, "", why, why_cap) != PINNACLE_OK)
         return PINNACLE_ERR_USB_TRANSFER;
-    }
-    if (vendor_version)
-        *vendor_version = p.vendor_version;
-    if (p.vendor_version != PINNACLE_BOOTEE_VENDOR_VERSION) {
-        say(why, why_cap, "vendor firmware version %02x, not %02x: its op 80 is not verified: refused",
-            p.vendor_version, PINNACLE_BOOTEE_VENDOR_VERSION);
-        return PINNACLE_ERR_USB_TRANSFER;
-    }
-    dev->fw_kind = 1;
     if (pinnacle_bootee_needs_code_check(dev->model->pid) && !ref700) {
         say(why, why_cap, "PID %04x has no known dump: the code check against ee700.bin is needed "
             "(docs/datasheets/fx2-eeprom): refused", dev->model->pid);
         return PINNACLE_ERR_USB_TRANSFER;
     }
     if (ref700) {
-        if (pinnacle_bootee_code_check(dev_ram_read, dev, ref700, why, why_cap) != 0)
+        if (code_check_dev(dev, lock, ref700, back, why, why_cap) != 0)
+            return PINNACLE_ERR_USB_TRANSFER;
+        /* the vendor firmware started again from the EEPROM: the same f8 65 on the new handle */
+        if (vendor_probe(dev, vendor_version, "after the code check: ", why, why_cap) != PINNACLE_OK)
             return PINNACLE_ERR_USB_TRANSFER;
         if (code_checked)
             *code_checked = 1;

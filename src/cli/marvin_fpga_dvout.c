@@ -337,6 +337,7 @@ struct fdo {
     unsigned ch, sp;
     unsigned long it_starts;
     uint64_t t_first_play;       /* first successful start (for --secs) */
+    uint64_t t_serve;            /* the first serve-loop check (--secs when no PLAY ever came) */
     fdo_run_t run, tot;
     unsigned runs, runs_cm, runs_first_ok, runs_first_bad, runs_no_wb;
     int framing, framing_code, overrun;
@@ -948,7 +949,12 @@ static int hk_interrupted(void *u)
         x->end_reason = "signal";
         return 1;
     }
-    if (x->o->secs > 0 && x->t_first_play && fdo_ms() - x->t_first_play >= (uint64_t)(x->o->secs * 1000.0)) {
+    if (!x->t_serve)
+        x->t_serve = fdo_ms();
+    /* --secs: from the first PLAY; a deck that is only served (no PLAY ever) ends --secs after the
+     * serve loop began (round 13: step 2 ran forever) */
+    uint64_t t_base = x->t_first_play ? x->t_first_play : x->t_serve;
+    if (x->o->secs > 0 && fdo_ms() - t_base >= (uint64_t)(x->o->secs * 1000.0)) {
         x->end_reason = "--secs";
         return 1;
     }

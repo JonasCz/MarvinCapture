@@ -88,8 +88,11 @@ int pinnacle_bootee_check(const uint8_t *ee, size_t len, uint16_t pid, int have_
  * the I2C ISR 0x05A6-0x06AD, the EEPROM write-address phase 0x0F6A-0x1054, the read phase
  * 0x1299-0x12CC and 0x1460-0x1483 (inclusive ranges). On the 500 / 700 the f8 65 answer and ee700 /
  * ee500 vouch for it; a 510 / 710 has only f8 65 as its identity, so before its first op 80 the
- * live code is read back (0xA0 control reads, the 8051 keeps running, as pinnacle_read_guid reads
- * RAM 0x78) and compared byte for byte with ee700.bin's C2 records. */
+ * live code is read back and compared byte for byte with ee700.bin's C2 records. The read is a 0xA0
+ * upload, which the FX2 defines only while the 8051 is held in reset (TRM 2.3 / 3.8; read on a
+ * running 8051 it returned wrong bytes on a 500 and a 700, 2026-12-19): the check holds the CPU
+ * (CPUCS = 1), reads, and releases it (CPUCS = 0) through a pinnacle_fx2ram session, so the vendor
+ * firmware starts again and RE-ENUMERATES the unit (pinnacle_fx2ram_wait_back). */
 typedef struct {
     uint16_t first, last;
 } pinnacle_bootee_range_t;
@@ -99,24 +102,34 @@ extern const unsigned pinnacle_bootee_code_range_count;
 /* 1 for the PIDs that need the code check (no known dump of their own: 0x0223 510, 0x0224 710). */
 int pinnacle_bootee_needs_code_check(uint16_t pid);
 
-/* One 0xA0 control read of FX2 RAM (addr even, 1 <= len <= 64). 0 = ok. */
-typedef int (*pinnacle_bootee_ram_read_fn)(void *ctx, uint16_t addr, uint8_t *buf, uint16_t len);
-
-/* Reads the ranges above through rd (even-aligned chunks of up to 64 bytes) and compares them with
- * ref (ee700.bin parsed with pinnacle_fx2ram_parse_c2): every byte of the ranges must be in ref's
- * records and equal. 0 ok; -1 with the first difference (or the failed read) in why. */
-int pinnacle_bootee_code_check(pinnacle_bootee_ram_read_fn rd, void *ctx, const pinnacle_fx2ram_image_t *ref,
+/* On session s (pinnacle_fx2ram_attach on a device, a fake transport in the tests): hold the 8051
+ * (CPUCS = 1), read the ranges above with pinnacle_fx2ram_read (which refuses unless held), release
+ * it (CPUCS = 0; always tried once a hold was tried, also after a failed hold or read), then compare
+ * with ref (ee700.bin parsed with pinnacle_fx2ram_parse_c2): every byte of the ranges must be in
+ * ref's records and equal. *released (may be NULL) 1 when the 8051 is not left held (CPUCS = 0 was
+ * written, or the hold was refused before any CPUCS write, e.g. ERR_BUSY); 0: it may still be held:
+ * replug. 0 only if the compare passed AND the 8051 was released; -1 with the first
+ * difference (or the failed step) in why. After a release the caller follows the re-enumeration. */
+int pinnacle_bootee_code_check(pinnacle_fx2ram_t *s, const pinnacle_fx2ram_image_t *ref, int *released,
                                char *why, size_t why_cap);
 
 /* The device side: refuses unless the unit is a 24LC64 model (by the PID of the opened unit) and
  * the vendor firmware answers the probe with f8 65 (our firmware, or another vendor version,
  * is never sent op 80); then, with ref700 (ee700.bin parsed; may be NULL for the 500 / 700, where
- * the check is skipped, never for the 510 / 710: refused), the code check above; then
- * pinnacle_bootee_dump over pinnacle_cfg_xfer. vendor_version gets the f8 answer (0 if none);
- * *code_checked (may be NULL) 1 when the code check ran and passed. The caller holds the device lock. */
-pinnacle_status_t pinnacle_bootee_read_dev(pinnacle_device_t *dev, const pinnacle_fx2ram_image_t *ref700,
+ * the check is skipped, never for the 510 / 710: refused), the code check above: it needs lock (the
+ * caller's pinnacle_lock for this unit, as pinnacle_fx2ram_attach) and a unit opened by port path
+ * (an fd-opened unit cannot be followed through the re-enumeration: refused before the hold); after
+ * the release it waits for the unit (pinnacle_fx2ram_wait_back_dev: dev->handle is RE-OPENED, any
+ * FPGA image is lost), *back (may be NULL) gets what that saw, and f8 must answer 65 again on the
+ * new handle. A failed check refuses (after the release and the wait). Then pinnacle_bootee_dump over
+ * pinnacle_cfg_xfer. vendor_version gets the f8 answer (0 if none); *code_checked (may be NULL) 1
+ * when the code check ran and passed. lock may be NULL without ref700. The caller holds the device
+ * lock and makes sure nothing else in this process uses dev meanwhile. */
+pinnacle_status_t pinnacle_bootee_read_dev(pinnacle_device_t *dev, pinnacle_lock_t *lock,
+                                           const pinnacle_fx2ram_image_t *ref700,
                                            uint8_t ee[PINNACLE_BOOTEE_SIZE], uint8_t *vendor_version,
-                                           int *code_checked, char *why, size_t why_cap);
+                                           int *code_checked, pinnacle_fx2ram_back_t *back, char *why,
+                                           size_t why_cap);
 
 /* ---- the MovieBox Deluxe's ID EEPROM (ST M24C01-W at 7-bit 0x50: 128 bytes, one address byte,
  * mirrored at 0x80; fx2-deluxe-firmware.md section 2) through OUR firmware's one read-only EEPROM

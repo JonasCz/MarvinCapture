@@ -68,6 +68,10 @@ typedef struct {
      * Returns n, 0 when batching is off / unsupported (the caller then runs them one by one), -1 on a
      * failure. NULL = never batch. */
     int (*entry_batch)(void *user, pin_pci_entry_t *e, unsigned n);
+    /* The user pointer poll gets; NULL = user. user belongs to entry / reg_read / reg_write (the I2C
+     * state of p1394_tunnel_io_i2c), so a caller with a poll of its own sets this, never user
+     * (round 13: pin_dvlink set user and every tunnel access read its link struct as the I2C state). */
+    void *poll_user;
 } p1394_tunnel_io_t;
 
 /* dv image registers the transport reads (docs/handoff/dv-image.md section 3) */

@@ -43,7 +43,13 @@ tx_ready() { r13_firmware "$TX" "$TXM"; }
 rx_load() { r13_load "$RX" "$RXM" "$DV_IMG" "$D/$1-rx-load.txt" || r13_die "dv load on $RXM $RX failed (see $D/$1-rx-load.txt)"; }
 # fw-dv-out in the background on the dvout box: dvout_bg LOG ARGS...; dvout_wait checks its exit
 dvout_bg() { local log="$1"; shift; r13_tool_log "$log" "$TX" fw-dv-out "$@" & DVOUT_PID=$!; }
-dvout_wait() { wait "$DVOUT_PID" || r13_die "fw-dv-out failed (see $1)"; r13_summary "$2: fw-dv-out $(grep -o 'RESULT: [A-Z ]*' "$1" 2>/dev/null | tail -1)"; }
+# dvout_wait LOG TAG [nodata]: nodata = a serve-only step (no PLAY, no connection), where fw-dv-out's
+# "RESULT: NO DATA" (exit FDO_EXIT_NODATA) is the expected end (round 13: step 2 stopped there)
+dvout_wait() { local rc=0; wait "$DVOUT_PID" || rc=$?
+    if [ "$rc" -ne 0 ]; then
+        if [ "${3:-}" = nodata ] && grep -q "RESULT: NO DATA" "$1" 2>/dev/null; then :; else r13_die "fw-dv-out failed (exit $rc, see $1)"; fi
+    fi
+    r13_summary "$2: fw-dv-out $(grep -o 'RESULT: [A-Z ]*' "$1" 2>/dev/null | tail -1)"; }
 capture() { local tag="$1"; shift; r13_tool_log "$D/$tag-rx.txt" "$RX" fw-dv-capture "$@" --out "$D/$tag-cap" \
     || r13_die "fw-dv-capture failed (see $D/$tag-rx.txt)"; }
 # per-FCP latency (fw-dv-out logs one line per command: "playout: FCP #n ... write response X ms, FCP
@@ -73,7 +79,7 @@ case $step in
     sleep 6
     r13_tool_log "$D/02-rx-rom.txt" "$RX" fw-1394 rom other
     r13_tool_log "$D/02-rx-avc.txt" "$RX" fw-1394 avc other 01 ff 30 ff ff ff ff ff
-    dvout_wait "$D/02-tx.txt" "step 2"
+    dvout_wait "$D/02-tx.txt" "step 2" nodata
     r13_summary "step 2: AV/C $(avc_lat "$D/02-tx.txt")"
     ;;
 2ab) # FCP latency A/B (review S2, owner: measure first): the tunnel's RAM-write batching off (A) and on
@@ -87,7 +93,7 @@ case $step in
         dvout_bg "$D/2ab-$v-tx.txt" "$PAL" --secs $((10 + AVC_N)) "${extra[@]+"${extra[@]}"}"
         sleep 6
         : > "$D/2ab-$v-rx.txt"; avc_burst "$D/2ab-$v-rx.txt"
-        dvout_wait "$D/2ab-$v-tx.txt" "step 2ab $v"
+        dvout_wait "$D/2ab-$v-tx.txt" "step 2ab $v" nodata
         r13_summary "step 2ab $v${extra[*]+ ${extra[*]}}: $(avc_lat "$D/2ab-$v-tx.txt")"
     done
     ;;

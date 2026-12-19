@@ -24,6 +24,7 @@
  * records); the main thread prints the status once a second. */
 
 #include "avi_writer.h"
+#include "marvin_fpga_dvout.h"   /* FW_DV_OUT_DESIGN (load gates) */
 #include "pin_acap.h"
 #include "pin_acapout.h"
 #include "pin_acapdiag.h"
@@ -226,7 +227,9 @@ static void usage(void)
 "                 header, VID 2304, the unit's PID, CPUCS = 0, GUID at 1fe8 = the unit's), written to\n"
 "                 FILE (never overwritten) and compared with docs/datasheets/fx2-eeprom/ee500|ee700.bin\n"
 "                 when present. 510 / 710: the vendor op-80 code is first compared with ee700.bin\n"
-"                 (refused without it). Refused for our firmware or a vendor f8 answer other than 65.\n"
+"                 (refused without it; 500 / 700: when it is found), read with the 8051 held: the\n"
+"                 release re-enumerates the unit (followed; any FPGA image is lost). Refused for our\n"
+"                 firmware or a vendor f8 answer other than 65.\n"
 "                 MovieBox Deluxe: its 128-byte ID EEPROM (0x50) through OUR full firmware (fw-load\n"
 "                 --full --yes first; I2C_READ a0 with one address byte, 8 x 16 bytes), read twice,\n"
 "                 checked (C0/C2 2304/0206 header, GUID 74-7f = the unit's); --i2c-speed 100|400 first\n"
@@ -3093,9 +3096,12 @@ static int cmd_ee_dump_deluxe(devctx_t *d, const opts_t *o, const char *file)
 
 /* ee-dump: the boot EEPROM through the vendor firmware's op 80 02 (pinnacle_bootee.h; read-only,
  * no I2C bytes built here). Two full reads must agree; the result must pass pinnacle_bootee_check
- * before FILE is written (via a temp name of its own, never over an existing file). A 510 / 710
- * (no known dump) first has the vendor code op 80 runs compared with ee700.bin (refused without it).
- * The Deluxe: cmd_ee_dump_deluxe. */
+ * before FILE is written (via a temp name of its own, never over an existing file). When ee700.bin is
+ * found (always needed on a 510 / 710: refused without it), read 1 first compares the vendor code op
+ * 80 runs with it: 0xA0 reads are defined only with the 8051 held, so the core holds it (CPUCS = 1),
+ * reads, releases it, and follows the re-enumeration that the restarted vendor firmware makes to the
+ * re-opened handle in d->dev (pinnacle_bootee_read_dev with d->lock; any FPGA image is lost), where
+ * f8 must answer 65 again before op 80. The Deluxe: cmd_ee_dump_deluxe. */
 static int cmd_ee_dump(devctx_t *d, const opts_t *o, const char *file)
 {
     uint16_t pid = d->dev.model->pid;
@@ -3133,16 +3139,27 @@ static int cmd_ee_dump(devctx_t *d, const opts_t *o, const char *file)
     static uint8_t ee[2][PINNACLE_BOOTEE_SIZE];
     char why[256] = "";
     uint8_t vv = 0;
+    if (ref) {
+        printf("Code check: the 8051 is held (CPUCS = 1) for the 0xA0 reads and then released: the vendor firmware\n"
+               "starts again and re-enumerates the unit: ANY FPGA IMAGE IS LOST (load it again).\n");
+        fflush(stdout);
+    }
     for (int pass = 0; pass < 2; pass++) {
         int checked = 0;
-        if (pinnacle_bootee_read_dev(&d->dev, pass == 0 ? ref : NULL, ee[pass], &vv, &checked, why, sizeof(why)) !=
-            PINNACLE_OK) {
+        pinnacle_fx2ram_back_t b;
+        pinnacle_status_t st = pinnacle_bootee_read_dev(&d->dev, d->lock, pass == 0 ? ref : NULL, ee[pass], &vv,
+                                                        &checked, &b, why, sizeof(why));
+        if (pass == 0 && ref && (b.waited_ms || b.reenumerated || b.back))
+            printf("Re-enumeration: %s after %.2f s%s\n",
+                   b.reenumerated ? (b.seen_gone ? "yes (it left USB)" : "yes (a new device)") : "none seen",
+                   b.waited_ms / 1000.0, b.reopened ? ", handle re-opened" : "");
+        if (st != PINNACLE_OK) {
             fprintf(stderr, "error: read %d: %s\n", pass + 1, why);
             free(ref);
             return EXIT_DEVICE;
         }
         if (pass == 0)
-            printf("Vendor op-80 code (%u ranges) %s\n", pinnacle_bootee_code_range_count,
+            printf("Vendor op-80 code (%u ranges, read with the 8051 held) %s\n", pinnacle_bootee_code_range_count,
                    checked ? "identical to ee700.bin" : "not checked (ee700.bin not found; 500 / 700 only)");
         printf("Read %d: %u bytes (vendor firmware f8 %02x, %u op-80 reads of %u bytes)\n", pass + 1,
                PINNACLE_BOOTEE_SIZE, vv, PINNACLE_BOOTEE_SIZE / PINNACLE_BOOTEE_CHUNK, PINNACLE_BOOTEE_CHUNK);
@@ -3455,6 +3472,7 @@ static unsigned fw_design_by_name(const char *path)
     if (named_prefix(path, "aplay")) return 0x3;
     if (named_prefix(path, "acap")) return 0x2;
     if (named_prefix(path, "araw")) return 0x4;
+    if (named_prefix(path, "dvout")) return FW_DV_OUT_DESIGN;   /* before "dv" (round 13) */
     if (named_prefix(path, "dv")) return 0x1;
     return 0;
 }
@@ -6099,7 +6117,7 @@ static int fw_args(const char *cmd, opts_t *o, const char **pos, int npos, fw_ar
             return EXIT_USAGE;
         if (o->design == PIN_FPKT_DESIGN_TEST && pciprobe_lint_ok(o->image) != 0)
             return EXIT_USAGE;
-        if (o->design == PIN_FPKT_DESIGN_DV && dv_lint_ok(o->image) != 0)
+        if ((o->design == PIN_FPKT_DESIGN_DV || o->design == FW_DV_OUT_DESIGN) && dv_lint_ok(o->image) != 0)
             return EXIT_USAGE;
     } else if (!strcmp(cmd, "fw-1394")) {
         if (f1394_args(pos, npos) != 0) {
@@ -6457,7 +6475,7 @@ static int cmd_fw(const char *cmd, const char *device, opts_t *o, const char **p
 }
 
 /* load / image-check: the identity gate (manifest) and the lint gates, before any device is opened.
- * The design comes from --design, else the file name (pinmon*, pciprobe*, dv*), else the manifest.
+ * The design comes from --design, else the file name (pinmon*, pciprobe*, dvout*, dv*), else the manifest.
  * Returns 0 to go on. */
 static int load_gates(opts_t *o)
 {
@@ -6470,6 +6488,10 @@ static int load_gates(opts_t *o)
         o->design = PIN_FPKT_DESIGN_TEST;
         fprintf(stderr, "Taken as pciprobe by its name: design e expected\n");
     }
+    if (!o->design && named_prefix(o->image, "dvout")) {   /* before "dv": dvout.rbf is design 5 (round 13) */
+        o->design = FW_DV_OUT_DESIGN;
+        fprintf(stderr, "Taken as the dvout image by its name: design 5 expected\n");
+    }
     if (!o->design && named_prefix(o->image, "dv")) {
         o->design = PIN_FPKT_DESIGN_DV;
         fprintf(stderr, "Taken as the dv image by its name: design 1 expected\n");
@@ -6480,7 +6502,8 @@ static int load_gates(opts_t *o)
         return EXIT_USAGE;
     if (o->design == PIN_FPKT_DESIGN_TEST && pciprobe_lint_ok(o->image) != 0)
         return EXIT_USAGE;
-    if (o->design == PIN_FPKT_DESIGN_DV && dv_lint_ok(o->image) != 0)
+    /* dvout drives the same PCI pads as dv: the same pad gate (as fw-dv-out applies it) */
+    if ((o->design == PIN_FPKT_DESIGN_DV || o->design == FW_DV_OUT_DESIGN) && dv_lint_ok(o->image) != 0)
         return EXIT_USAGE;
     return 0;
 }

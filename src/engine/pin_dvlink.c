@@ -443,7 +443,7 @@ int pin_dvlink_up(pin_dvlink_t *lk, char *why, size_t cap)
     p1394_tunnel_i2c_fx2fw(&bus, &lk->cfg.bu->fw);
     p1394_tunnel_io_i2c(&io, &lk->tio, &bus);
     io.poll = tunnel_poll;
-    io.user = lk;
+    io.poll_user = lk;                 /* io.user stays the I2C state (lk->tio) */
     p1394_tunnel_config_t tc;
     p1394_tunnel_config_default(&tc);
     tc.phy_disable_ports = 0;          /* hardware round 4: no port disabled (the socket is on port 0) */

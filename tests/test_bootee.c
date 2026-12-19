@@ -214,24 +214,81 @@ static void test_deluxe(void)
 
 /* ---- the code check before op 80 on a 510 / 710 (Fable review, 2026-12-19) */
 
+/* A fake FX2 behind the 0xA0 transport. As on the hardware (2026-12-19), a 0xA0 upload while the 8051
+ * runs does not return the RAM: it gives wrong bytes (and is counted), so the check must hold the CPU. */
 typedef struct {
-    const pinnacle_fx2ram_image_t *ram; /* what the running FX2 holds */
+    const pinnacle_fx2ram_image_t *ram; /* what the FX2 holds */
     int flip;                           /* flip the byte at this address (-1: none) */
-    unsigned reads, bad;
+    int fail_read_at;                   /* a read covering this address fails (-1: none) */
+    int fail_hold, fail_release;        /* that CPUCS write fails */
+    int cpucs;                          /* 1: 8051 held */
+    unsigned reads, running_reads, bad, holds, releases;
 } rfake_t;
 
-static int rfake_read(void *ctx, uint16_t addr, uint8_t *buf, uint16_t len)
+static void rfake_init(rfake_t *f, const pinnacle_fx2ram_image_t *ram, int flip)
+{
+    memset(f, 0, sizeof(*f));
+    f->ram = ram;
+    f->flip = flip;
+    f->fail_read_at = -1;
+}
+
+static int rfake_out(void *ctx, uint16_t addr, const uint8_t *data, uint16_t len)
 {
     rfake_t *f = ctx;
-    if ((addr & 1) || len < 1 || len > 64) {
+    if (addr != PINNACLE_FX2RAM_CPUCS || len != 1 || data[0] > 1) {
+        f->bad++; /* the code check writes nothing but CPUCS */
+        return -1;
+    }
+    if (data[0]) {
+        f->holds++;
+        if (f->fail_hold)
+            return -1;
+    } else {
+        f->releases++;
+        if (f->fail_release)
+            return -1;
+    }
+    f->cpucs = data[0];
+    return 0;
+}
+
+static int rfake_in(void *ctx, uint16_t addr, uint8_t *buf, uint16_t len)
+{
+    rfake_t *f = ctx;
+    if ((addr & 1) || len < 1 || len > PINNACLE_FX2RAM_CHUNK_MAX || addr + len > 0x4000) {
         f->bad++;
         return -1;
     }
-    for (unsigned i = 0; i < len; i++)
-        buf[i] = (unsigned)(addr + i) == (unsigned)f->flip ? (uint8_t)(f->ram->mem[addr + i] ^ 0x01)
-                                                            : f->ram->mem[addr + i];
+    if (f->fail_read_at >= addr && f->fail_read_at < addr + len)
+        return -1;
+    for (unsigned i = 0; i < len; i++) {
+        uint8_t v = f->ram->mem[addr + i];
+        if ((unsigned)(addr + i) == (unsigned)f->flip)
+            v ^= 0x01;
+        buf[i] = f->cpucs ? v : (uint8_t)(v ^ 0x93); /* running: not the RAM */
+    }
     f->reads++;
+    if (!f->cpucs)
+        f->running_reads++;
     return 0;
+}
+
+static void rfake_noop_sleep(void *ctx, unsigned ms)
+{
+    (void)ctx;
+    (void)ms;
+}
+
+static int rfake_check(rfake_t *f, const pinnacle_fx2ram_image_t *ref, int *released, char *why, size_t cap)
+{
+    pinnacle_fx2ram_io_t io = { rfake_out, rfake_in, NULL, rfake_noop_sleep, f };
+    pinnacle_fx2ram_t s;
+    pinnacle_fx2ram_init(&s, &io, PINNACLE_FX2RAM_CODE_END_LP);
+    int rc = pinnacle_bootee_code_check(&s, ref, released, why, cap);
+    if (released && *released)
+        CHECK(!s.held && !s.in_use); /* the session and the process guard are free again */
+    return rc;
 }
 
 static void test_code_check(const uint8_t *e7, const uint8_t *e5)
@@ -244,24 +301,59 @@ static void test_code_check(const uint8_t *e7, const uint8_t *e5)
     if (!r7 || !r5)
         return;
     char why[256];
+    int rel = 0;
     CHECK(pinnacle_fx2ram_parse_c2(e7, PINNACLE_BOOTEE_SIZE, PINNACLE_FX2RAM_CODE_END_LP, r7, NULL, 0) == 0);
     CHECK(pinnacle_fx2ram_parse_c2(e5, PINNACLE_BOOTEE_SIZE, PINNACLE_FX2RAM_CODE_END_LP, r5, NULL, 0) == 0);
-    rfake_t f = {r7, -1, 0, 0};
-    CHECK(pinnacle_bootee_code_check(rfake_read, &f, r7, why, sizeof(why)) == 0 && f.bad == 0 && f.reads > 0);
+    /* every read with the 8051 held: one hold, one release, the CPU running again at the end */
+    rfake_t f;
+    rfake_init(&f, r7, -1);
+    CHECK(rfake_check(&f, r7, &rel, why, sizeof(why)) == 0 && rel == 1);
+    CHECK(f.bad == 0 && f.reads > 0 && f.running_reads == 0 && f.holds == 1 && f.releases == 1 && f.cpucs == 0);
     /* the 500's vendor firmware runs the same op-80 code */
-    rfake_t f5 = {r5, -1, 0, 0};
-    CHECK(pinnacle_bootee_code_check(rfake_read, &f5, r7, why, sizeof(why)) == 0);
-    /* one byte different anywhere in the ranges (first, last, an odd start) refuses */
+    rfake_t f5;
+    rfake_init(&f5, r5, -1);
+    CHECK(rfake_check(&f5, r7, &rel, why, sizeof(why)) == 0 && f5.running_reads == 0 && f5.cpucs == 0);
+    /* reads on a running 8051 (the 2026-12-19 bug) give other bytes and would refuse a good unit: the
+     * session refuses them without a hold, so the check cannot go back to them unnoticed */
+    {
+        pinnacle_fx2ram_io_t io = { rfake_out, rfake_in, NULL, rfake_noop_sleep, &f };
+        pinnacle_fx2ram_t s;
+        pinnacle_fx2ram_init(&s, &io, PINNACLE_FX2RAM_CODE_END_LP);
+        uint8_t b[2];
+        CHECK(pinnacle_fx2ram_read(&s, 0x045e, b, 2) == PINNACLE_FX2RAM_ERR_NOT_HELD); /* refused unheld */
+    }
+    /* one byte different anywhere in the ranges (first, last, an odd start) refuses, and still releases */
     for (unsigned r = 0; r < pinnacle_bootee_code_range_count; r++) {
-        rfake_t a = {r7, pinnacle_bootee_code_ranges[r].first, 0, 0};
-        rfake_t b = {r7, pinnacle_bootee_code_ranges[r].last, 0, 0};
-        CHECK(pinnacle_bootee_code_check(rfake_read, &a, r7, why, sizeof(why)) != 0);
-        CHECK(pinnacle_bootee_code_check(rfake_read, &b, r7, why, sizeof(why)) != 0);
+        rfake_t a, b;
+        rfake_init(&a, r7, pinnacle_bootee_code_ranges[r].first);
+        rfake_init(&b, r7, pinnacle_bootee_code_ranges[r].last);
+        CHECK(rfake_check(&a, r7, &rel, why, sizeof(why)) != 0 && rel == 1 && a.cpucs == 0 && a.releases == 1);
+        CHECK(strstr(why, "differs from ee700.bin") != NULL);
+        CHECK(rfake_check(&b, r7, &rel, why, sizeof(why)) != 0 && rel == 1 && b.cpucs == 0 && b.releases == 1);
     }
     /* a byte just outside a range does not matter */
-    rfake_t o = {r7, pinnacle_bootee_code_ranges[0].first - 1, 0, 0};
-    CHECK(pinnacle_bootee_code_check(rfake_read, &o, r7, why, sizeof(why)) == 0);
-    CHECK(pinnacle_bootee_code_check(rfake_read, &f, NULL, why, sizeof(why)) != 0);
+    rfake_t o;
+    rfake_init(&o, r7, pinnacle_bootee_code_ranges[0].first - 1);
+    CHECK(rfake_check(&o, r7, &rel, why, sizeof(why)) == 0);
+    /* no reference: refused before any CPUCS write */
+    rfake_init(&f, r7, -1);
+    CHECK(rfake_check(&f, NULL, &rel, why, sizeof(why)) != 0 && f.holds == 0 && f.reads == 0);
+    /* a failed read refuses, the 8051 is released all the same */
+    rfake_init(&f, r7, -1);
+    f.fail_read_at = pinnacle_bootee_code_ranges[2].first;
+    CHECK(rfake_check(&f, r7, &rel, why, sizeof(why)) != 0 && rel == 1 && f.cpucs == 0 && f.releases == 1);
+    /* a failed hold (the write may have landed): no read, the release is still written */
+    rfake_init(&f, r7, -1);
+    f.fail_hold = 1;
+    CHECK(rfake_check(&f, r7, &rel, why, sizeof(why)) != 0 && rel == 1 && f.reads == 0 && f.releases == 1);
+    /* a failed release: refused, reported as possibly held (replug) */
+    rfake_init(&f, r7, -1);
+    f.fail_release = 1;
+    CHECK(rfake_check(&f, r7, &rel, why, sizeof(why)) != 0 && rel == 0 && f.running_reads == 0);
+    CHECK(strstr(why, "replug") != NULL);
+    /* the process guard was dropped: a new session can hold again */
+    rfake_init(&f, r7, -1);
+    CHECK(rfake_check(&f, r7, &rel, why, sizeof(why)) == 0 && rel == 1);
     free(r7);
     free(r5);
 }
