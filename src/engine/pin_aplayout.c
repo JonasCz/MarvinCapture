@@ -50,9 +50,11 @@
 
 #define SAA_I2C 0x4a
 #define ADV_I2C 0x54
-#define OUT_TRANSFERS 8u        /* per endpoint: 2 x 8 x 16 KiB = 256 KiB, ~12 ms at 21.6 MB/s (guess:
-                                 * pinnacle_mode_usbq's aplay row asks 250 ms; here the producer
-                                 * runs ahead in pin_anaplay's queues, so the USB queue need not) */
+/* The OUT queue per endpoint: the mode table's aplay row (pin_session_usbq: 250 ms of the stream over
+ * both endpoints, ~165 x 16 KiB each; settings [USB] aplay_queued_ms). It was 8 (~12 ms of lead, on
+ * the guess that the producer running ahead in pin_anaplay's queues was enough): on a loaded machine
+ * (Linux, 6 cores busy with other jobs, 2026-12-19) the playout thread, which also decodes the file,
+ * was off the CPU for longer than that and the image counted ~4000 late lines in 40 s. */
 
 static void msleep(unsigned ms)
 {
@@ -102,7 +104,7 @@ typedef struct {
 struct ohw {
     pinnacle_bringup_t *bu;
     pthread_mutex_t mu;
-    oxfer_t x[2][32];
+    oxfer_t *x[2];
     unsigned nx;
     size_t chunk;
     unsigned inflight;
@@ -191,8 +193,13 @@ static void *od_events(void *arg)
 static int od_out_start(void *u, unsigned transfers, size_t chunk)
 {
     ohw_t *h = u;
-    h->nx = transfers > 32 ? 32 : transfers;
+    h->nx = transfers < 2 ? 2 : transfers > 8192 ? 8192 : transfers;
     h->chunk = chunk;
+    for (int e = 0; e < 2; e++) {
+        h->x[e] = calloc(h->nx, sizeof(oxfer_t));
+        if (!h->x[e])
+            return -1;
+    }
     for (int e = 0; e < 2; e++)
         for (unsigned k = 0; k < h->nx; k++) {
             oxfer_t *x = &h->x[e][k];
@@ -283,7 +290,7 @@ static void od_free(void *u)
     od_out_stop(h);
     int stuck = od_inflight(h) != 0;
     for (int e = 0; e < 2; e++)
-        for (unsigned k = 0; k < h->nx; k++) {
+        for (unsigned k = 0; h->x[e] && k < h->nx; k++) {
             if (stuck && h->x[e][k].busy)
                 continue;   /* never completed: left to libusb rather than freed under it */
             if (h->x[e][k].t)
@@ -291,8 +298,11 @@ static void od_free(void *u)
             free(h->x[e][k].buf);
         }
     pthread_mutex_destroy(&h->mu);
-    if (!stuck)
+    if (!stuck) {
+        free(h->x[0]);
+        free(h->x[1]);
         free(h);
+    }
 }
 
 static int hw_device(pinnacle_bringup_t *bu, pin_aplayout_hw_t *hw)
@@ -858,7 +868,13 @@ static void play(pin_playout_t *p)
     }
     if (device_setup(p, ntsc) != 0)
         goto out;
-    if (p->hw.out_start(p->hw.user, OUT_TRANSFERS, chunk) != 0) {
+    pinnacle_usbq_t q;
+    memset(&q, 0, sizeof(q));
+    pin_session_usbq(PINNACLE_MODE_APLAY, &q);
+    /* the chunk is the image's (register 23): the queue's depth in bytes at that size */
+    uint64_t qbytes = (uint64_t)q.transfers * q.transfer_bytes;
+    unsigned out_transfers = (unsigned)((qbytes + chunk - 1) / chunk);
+    if (p->hw.out_start(p->hw.user, out_transfers, chunk) != 0) {
         fail(p, PIN_ERR_USB, "the USB output could not be set up%s", NULL);
         device_off(p);
         goto out;
