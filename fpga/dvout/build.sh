@@ -1,0 +1,42 @@
+#!/bin/sh
+# Builds the dvout image (design id 5, phase 3 playout) with Quartus II 11.0 in the OrbStack VM "re"
+# (FEX launcher fpga/tools/quartus, as fpga/dv/build.sh), then runs the safety lint on the Mac
+# (scripts/re/lint_rbf.py, both gates + --tristate on the PCI pads; on PASS it writes out/<image>.rbf.lint).
+#   fpga/dvout/build.sh            -> out/dvout.rbf (IFCLK 30 MHz: the FW3226's PCI clock)
+#   SEED=n fpga/dvout/build.sh     overrides the fitter seed of dvout.qsf for this build
+#   IMG=name fpga/dvout/build.sh   writes out/<name>.rbf (and reports) instead of out/dvout.rbf;
+#                                  the VM work dir is /tmp/<name>, so parallel builds need distinct names
+# Shared sources are copied from fpga/dv (dv_core.v, dv_trace.v) and fpga/common; the allow-list is
+# pads.sh (dv's minus FD); do not widen it.
+set -e
+here="$(cd "$(dirname "$0")" && pwd)"
+repo="$(cd "$here/../.." && pwd)"
+img=dvout
+[ -n "${IMG:-}" ] && img=$IMG
+orb -m re bash -c "
+set -e
+Q='$repo/fpga/tools/quartus'
+d=/tmp/$img/dvout
+rm -rf /tmp/$img && mkdir -p \$d
+cp '$here'/dvout.v '$here'/dvout_it.v '$here'/dvout.sdc \$d/
+cp '$here'/../dv/dv_core.v '$here'/../dv/dv_trace.v \$d/
+cp '$here'/dvout.qsf \$d/$img.qsf
+printf 'QUARTUS_VERSION = \"11.0\"\nPROJECT_REVISION = \"$img\"\n' > \$d/$img.qpf
+for f in pci_core pci_master pci_arb pci_target i2c_slave regs_common rec_fifo pkt_in crc32_8 testsrc fx2_out_rd rec_out; do cp '$here'/../common/\$f.v \$d/; done
+cd \$d
+if [ -n '${SEED:-}' ]; then sed -i '/-name SEED /d' $img.qsf; echo 'set_global_assignment -name SEED ${SEED:-}' >> $img.qsf; fi
+\"\$Q\"/quartus_map $img > build.log 2>&1 || { tail -40 build.log; exit 1; }
+\"\$Q\"/quartus_fit $img >> build.log 2>&1 || { tail -40 build.log; exit 1; }
+\"\$Q\"/quartus_asm $img >> build.log 2>&1 || { tail -40 build.log; exit 1; }
+\"\$Q\"/quartus_sta $img >> build.log 2>&1 || true
+mkdir -p '$here'/out
+f=output_files/$img.rbf; [ -f \$f ] || f=$img.rbf
+cp \$f '$here'/out/
+cp build.log '$here'/out/$img.build.log
+cp output_files/*.rpt '$here'/out/ 2>/dev/null || cp *.rpt '$here'/out/ 2>/dev/null || true
+"
+ls -l "$here/out/$img.rbf"
+rm -f "$here/out/$img.rbf.lint"
+. "$here/pads.sh"
+python3 "$repo/scripts/re/lint_rbf.py" "$here/out/$img.rbf" --allow "$DVOUT_ALLOW" --od "$DVOUT_OD" \
+    --pullup "$DVOUT_PULLUP" --tristate "$DVOUT_TRISTATE"

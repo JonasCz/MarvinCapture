@@ -36,6 +36,19 @@
 //   clock), master abort ends the job with dma_err. Parks on AD/C/BE# while GNT# is asserted on an
 //   idle bus. In reset (prst_n low) everything is released. irdy_wait (bench knob) = IRDY# wait
 //   states at the first data phase of each transaction (FRAME# stays asserted until IRDY# is).
+// IT DMA (dvout phase 3; docs/handoff/phase3-dv-playout.md): context 0, 200/204 ContextControl
+//   set/clear (cycleMatchEnable 31, cycleMatch 30:16, run 15, wake 12; active 10, dead 11 read), 20C
+//   CommandPtr. Inert until run is set. A bus cycle every it_cyc_clk clocks (it_cycle counts them:
+//   seconds * 8000 + count; it_pause = that many cycle starts suppressed: a bus reset; the cycle timer
+//   runs on, the packets wait, logged "R cycle"). While running the engine
+//   fetches descriptor blocks ahead (at most it_ahead packets fetched and not yet sent, and the 4 KB IT
+//   FIFO): 12 quadlets (OUTPUT_MORE_IMMEDIATE key 2 reqCount 8 + immediate header + OUTPUT_LAST b = 3,
+//   checked; Z of the branch must be 3; dataLength == reqCount), then reqCount bytes from dataAddress,
+//   and follows the branch. With cycleMatchEnable nothing is sent before the cycle whose 2 low seconds
+//   bits and count equal cycleMatch (then the bit clears). At each cycle start one fetched packet goes
+//   out (logged to the file it_log: "T cycle len hex(wire bytes)", "M cycle" = none was ready), and its
+//   status (xferStatus = run | active | ack_complete 0x11, timeStamp = seconds[2:0] count[12:0]) is
+//   written to the OUTPUT_LAST's quadlet 3 (block + 0x2c) by the engine afterwards.
 // PAR: driven one clock behind AD whenever the model drove AD in the clock before: as target (read
 //   data), as master (address phase, write data) and while parked, as the real chip.
 //
@@ -114,6 +127,10 @@ module fw3226_model #(
     reg [31:0] ir_out [0:1279];        // the quadlets the DMA writes for one packet
     reg [4:0]  ir_bad_evt;         // != 0: the next packet's trailer event code
     reg [31:0] ir_pay [0:1023];    // the bench's staging area for ir_rx
+    // IT context 0 (dvout)
+    reg [31:0] it_ctl, it_cmdptr;
+    integer    it_cyc_clk, it_ahead, it_pause, it_cycle, it_sent, it_miss, it_dead_n, it_fetched, it_wbs;
+    integer    it_log;                 // file handle (0 = no log)
 
     initial begin
         oe_ad = 0; oe_cbe = 0; oe_frame = 0; oe_irdy = 0; oe_trdy = 0; oe_devsel = 0; oe_stop = 0;
@@ -123,6 +140,8 @@ module fw3226_model #(
         retry_next = 0; hang = 0; n_cfg = 0; n_mem = 0; n_retried = 0;
         dma_go = 0; dma_wr = 0; dma_done = 0; dma_err = 0; dma_addr = 0; dma_n = 0; dma_i = 0;
         dma_restarts = 0; dma_be0 = 4'hf; irdy_wait = 0;
+        it_ctl = 0; it_cmdptr = 0; it_cyc_clk = 3750; it_ahead = 2; it_pause = 0; it_cycle = 0;
+        it_sent = 0; it_miss = 0; it_dead_n = 0; it_fetched = 0; it_wbs = 0; it_log = 0;
         ir_ctl = 0; ir_cmdptr = 0; ir_match = 0; irq_wp = 0; irq_rp = 0; irq_n = 0; irq_pk = 0;
         ir_lost = 0; ir_done = 0; ir_refetch = 0; ir_ar_every = 0; ir_ar_base = 32'h0102_8000;
         ir_bad_evt = 0; ir_max_used = 0; ir_dead_n = 0;
@@ -161,6 +180,20 @@ module fw3226_model #(
                  be[1] ? d[15:8] : old[15:8], be[0] ? d[7:0] : old[7:0]};
     endfunction
 
+    // the cycle timer of cycle n (n = seconds * 8000 + count): IsochronousCycleTimer, cycleMatch, timeStamp
+    function [31:0] it_ct(input integer n);
+        reg [6:0] sec; reg [12:0] cnt;
+        begin sec = n / 8000; cnt = n % 8000; it_ct = {sec, cnt, 12'd0}; end
+    endfunction
+    function [14:0] it_ct15(input integer n);
+        reg [6:0] sec; reg [12:0] cnt;
+        begin sec = n / 8000; cnt = n % 8000; it_ct15 = {sec[1:0], cnt}; end
+    endfunction
+    function [15:0] it_ct16(input integer n);
+        reg [6:0] sec; reg [12:0] cnt;
+        begin sec = n / 8000; cnt = n % 8000; it_ct16 = {sec[2:0], cnt}; end
+    endfunction
+
     function [31:0] cfg_rd(input [7:0] r);
         case (r[7:2])
         6'h00: cfg_rd = {DEV, VEN};
@@ -196,6 +229,9 @@ module fw3226_model #(
         11'h088, 11'h08c: mem_rd = intmask;
         11'h400, 11'h404: mem_rd = ir_ctl;
         11'h40c: mem_rd = ir_cmdptr;
+        11'h200, 11'h204: mem_rd = it_ctl;
+        11'h20c: mem_rd = it_cmdptr;
+        11'h0f0: mem_rd = it_ct(it_cycle);   // IsochronousCycleTimer
         11'h410: mem_rd = ir_match;
         default: mem_rd = 32'd0;
         endcase
@@ -210,6 +246,9 @@ module fw3226_model #(
             11'h400: ir_ctl = ir_ctl | (d & 32'hf800_9000);   // bufferFill, isochHeader, .., run, wake
             11'h404: ir_ctl = ir_ctl & ~(d & 32'hf800_9000);
             11'h40c: ir_cmdptr = d;
+            11'h200: it_ctl = it_ctl | (d & 32'hffff_9000);   // cycleMatchEnable, cycleMatch, run, wake
+            11'h204: it_ctl = it_ctl & ~(d & 32'hffff_9000);
+            11'h20c: it_cmdptr = d;
             11'h410: ir_match = d;
             11'h088: intmask = intmask | d;
             11'h08c: intmask = intmask & ~d;
@@ -404,6 +443,95 @@ module fw3226_model #(
             end
         end
     end
+
+    // ------------------------------------------------------------ IT DMA engine (context 0)
+    reg [31:0] itq [0:1023];               // the 4 KB IT FIFO (payload quadlets)
+    integer    itq_wp, itq_n, itp_wp, itp_rp, itp_n;
+    reg [31:0] itp_hdr [0:63]; integer itp_len [0:63], itp_q [0:63]; reg [31:0] itp_wb [0:63];
+    reg [31:0] itw_addr [0:63]; reg [31:0] itw_data [0:63]; integer itw_wp, itw_rp;
+    reg [31:0] it_desc, it_b [0:11];
+    integer    it_k, it_nq, it_cc;
+    reg        it_run_d, it_matched;
+    initial begin
+        itq_wp = 0; itq_n = 0; itp_wp = 0; itp_rp = 0; itp_n = 0; itw_wp = 0; itw_rp = 0; it_run_d = 0; it_matched = 0;
+        forever begin
+            @(posedge clk);
+            if (!it_ctl[15]) begin
+                if (it_run_d) begin it_ctl[10] = 0; it_run_d = 0; itp_n = 0; itp_rp = itp_wp; itq_n = 0; end
+            end else if (!it_run_d) begin
+                it_run_d = 1; it_ctl[10] = 1; it_ctl[11] = 0; it_matched = !it_ctl[31];
+                it_desc = {it_cmdptr[31:4], 4'd0};
+                if (it_cmdptr[3:0] != 4'd3) begin $display("ERROR fw3226_model: IT CommandPtr Z %0d", it_cmdptr[3:0]); it_ctl[11] = 1; it_dead_n = it_dead_n + 1; end
+            end else if (!it_ctl[11] && command[2] && prst_n) begin
+                if (itw_rp != itw_wp) begin                       // status writebacks first
+                    dma_data[0] = itw_data[itw_rp % 64];
+                    ir_job(1, itw_addr[itw_rp % 64], 1);
+                    itw_rp = itw_rp + 1; it_wbs = it_wbs + 1;
+                end else if (itp_n < it_ahead && itp_n < 60 && itq_n + 256 <= 1024) begin
+                    ir_job(0, it_desc, 12);
+                    for (it_k = 0; it_k < 12; it_k = it_k + 1) it_b[it_k] = dma_data[it_k];
+                    if (dma_err || it_b[0] != 32'h0200_0008 || it_b[8][31:28] != 4'h1 || it_b[8][26:24] != 3'd0 ||
+                        it_b[8][19:18] != 2'b11 || it_b[10][3:0] != 4'd3 || it_b[5][31:16] != it_b[8][15:0] ||
+                        it_b[4][7:4] != 4'ha || it_b[8][15:0] > 16'd1024) begin
+                        $display("ERROR fw3226_model: IT block at %08x: %08x %08x %08x %08x / %08x %08x / %08x %08x %08x", it_desc,
+                                 it_b[0], it_b[1], it_b[2], it_b[3], it_b[4], it_b[5], it_b[8], it_b[9], it_b[10]);
+                        it_ctl[11] = 1; it_dead_n = it_dead_n + 1;
+                    end else begin
+                        it_nq = (it_b[8][15:0] + 3) / 4;
+                        itp_hdr[itp_wp % 64] = it_b[4]; itp_len[itp_wp % 64] = it_b[8][15:0];
+                        itp_q[itp_wp % 64] = itq_wp; itp_wb[itp_wp % 64] = it_desc + 32'h2c;
+                        if (it_nq > 0) begin
+                            ir_job(0, it_b[9], it_nq);
+                            if (dma_err) begin it_ctl[11] = 1; it_dead_n = it_dead_n + 1; end
+                            for (it_k = 0; it_k < it_nq; it_k = it_k + 1) itq[(itq_wp + it_k) % 1024] = dma_data[it_k];
+                        end
+                        itq_wp = (itq_wp + it_nq) % 1024; itq_n = itq_n + it_nq;
+                        itp_wp = itp_wp + 1; itp_n = itp_n + 1; it_fetched = it_fetched + 1;
+                        it_desc = {it_b[10][31:4], 4'd0};
+                    end
+                end
+            end
+        end
+    end
+    // cycle starts: one fetched packet per cycle once matched
+    always @(posedge clk) begin
+        it_cc = it_cc + 1;
+        if (it_cc >= it_cyc_clk) begin
+            it_cc = 0;
+            it_cycle = it_cycle + 1;       // the cycle timer runs on through a bus reset
+            if (it_pause > 0) begin
+                it_pause = it_pause - 1;
+                if (it_log != 0) $fwrite(it_log, "R %0d\n", it_cycle);   // no cycle start: nothing sent
+            end else begin
+                if (it_ctl[15] && it_run_d && !it_ctl[11]) begin
+                    if (!it_matched && it_ctl[31] && it_ctl[30:16] == it_ct15(it_cycle)) begin
+                        it_matched = 1; it_ctl[31] = 0;
+                    end
+                    if (it_matched) begin
+                        if (itp_n > 0) begin
+                            it_nq = (itp_len[itp_rp % 64] + 3) / 4;
+                            if (it_log != 0) begin
+                                $fwrite(it_log, "T %0d %0d %08x ", it_cycle, itp_len[itp_rp % 64], itp_hdr[itp_rp % 64]);
+                                for (it_k = 0; it_k < it_nq; it_k = it_k + 1)
+                                    $fwrite(it_log, "%02x%02x%02x%02x", itq[(itp_q[itp_rp % 64] + it_k) % 1024][7:0],
+                                            itq[(itp_q[itp_rp % 64] + it_k) % 1024][15:8], itq[(itp_q[itp_rp % 64] + it_k) % 1024][23:16],
+                                            itq[(itp_q[itp_rp % 64] + it_k) % 1024][31:24]);
+                                $fwrite(it_log, "\n");
+                            end
+                            itw_addr[itw_wp % 64] = itp_wb[itp_rp % 64];
+                            itw_data[itw_wp % 64] = {16'h8411, it_ct16(it_cycle)};
+                            itw_wp = itw_wp + 1;
+                            itq_n = itq_n - it_nq; itp_rp = itp_rp + 1; itp_n = itp_n - 1; it_sent = it_sent + 1;
+                        end else begin
+                            it_miss = it_miss + 1;
+                            if (it_log != 0) $fwrite(it_log, "M %0d\n", it_cycle);
+                        end
+                    end
+                end
+            end
+        end
+    end
+    initial it_cc = 0;
 
     // ------------------------------------------------------------ master stub + parking
     localparam X_IDLE = 0, X_ADDR = 1, X_DATA = 2, X_END = 3, X_GAP = 4;
