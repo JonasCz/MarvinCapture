@@ -571,6 +571,22 @@ static int file_next(source_t *s, int w, int h)
     return 0;
 }
 
+/* The file's audio waiting in s->aq into pin_anaplay, up to the end of frame `frames` (exclusive)
+ * counted from the file's start; the rest stays for the next frame. Not one frame's worth per frame:
+ * a file whose audio of a frame comes after its picture (an AVI with the video chunk first) had
+ * none for frame 0, and that shortfall was never made up (each frame took at most its own count),
+ * so the image played silence for it and the audio ran early from there on. */
+static void file_push_audio(pin_anaplay_t *ap, source_t *s, int ntsc, uint64_t frames, uint64_t *pushed)
+{
+    uint64_t want = pin_anaplay_frame_sample(ntsc, frames);
+    want = want > *pushed ? want - *pushed : 0;
+    size_t n = s->aq_n < want ? s->aq_n : (size_t)want;
+    unsigned took = n ? pin_anaplay_push_audio(ap, s->aq, (unsigned)n) : 0;
+    memmove(s->aq, s->aq + 2 * took, (s->aq_n - took) * 4);
+    s->aq_n -= took;
+    *pushed += took;
+}
+
 /* ------------------------------------------------------------------ the playout */
 
 typedef struct chunk {
@@ -860,7 +876,7 @@ static void play(pin_playout_t *p)
              ntsc ? "NTSC" : "PAL");
 
     uint64_t frames_max = p->o.seconds > 0 ? (uint64_t)(p->o.seconds * (ntsc ? 30000.0 / 1001.0 : 25.0) + 0.5) : 0;
-    uint64_t pushed = 0, last_poll = 0;
+    uint64_t pushed = 0, last_poll = 0, audio_pushed = 0;
     int source_end = 0;
     unsigned spf_max = ntsc ? 1602 : 1920;
     int16_t *abuf = malloc((size_t)spf_max * 4);
@@ -877,17 +893,13 @@ static void play(pin_playout_t *p)
             } else {
                 if (file_next(&src, w, h) != 0) {
                     source_end = 1;
+                    file_push_audio(ap, &src, ntsc, pushed, &audio_pushed);   /* the last frame's */
                     break;
                 }
                 if (pin_anaplay_push_frame(ap, src.uyvy, (unsigned)w * 2) != 0)
                     break;
                 src.have_frame = 0;
-                /* the audio up to this frame's end (the rest stays for the next) */
-                uint64_t want = pin_anaplay_frame_sample(ntsc, pushed + 1) - pin_anaplay_frame_sample(ntsc, pushed);
-                size_t n = src.aq_n < want ? src.aq_n : (size_t)want;
-                unsigned took = n ? pin_anaplay_push_audio(ap, src.aq, (unsigned)n) : 0;
-                memmove(src.aq, src.aq + 2 * took, (src.aq_n - took) * 4);
-                src.aq_n -= took;
+                file_push_audio(ap, &src, ntsc, pushed + 1, &audio_pushed);
             }
             pushed++;
         }
