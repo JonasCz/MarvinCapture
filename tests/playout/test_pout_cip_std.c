@@ -367,7 +367,9 @@ static void test_hdv(int pal, unsigned long bitrate, uint32_t start, unsigned fr
 {
     /* TS packets per cycle = bitrate / (188 * 8 * 8000) */
     const unsigned long long den = 188ull * 8 * 8000;
-    static uint8_t ts[POUT_CIP_HDV_MAX_SRC * 267 * 188];
+    /* the longest period is 320 cycles (50 Hz; 60 Hz: 267): at 3 per cycle 960 TS packets. Sized for
+     * 267 before, the 50 Hz run at 3 per cycle read past the end (a segfault on Windows) */
+    static uint8_t ts[POUT_CIP_HDV_MAX_SRC * 320 * 188];
     for (unsigned i = 0; i < sizeof ts; i++)
         ts[i] = (i % 188) ? (uint8_t)i : 0x47;
     pout_cip_t c;
