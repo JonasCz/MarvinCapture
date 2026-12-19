@@ -202,7 +202,7 @@ MED gets ~90 % of the ideal at a fraction of the cost, and it fits.
 PIN_APLAY_VCODE_UYVY): the three real clips **2.74x / 2.30x / 2.21x** (almost every line 2-D);
 synthetic: colour bars 8.9x, ramp 9.0x, frame counter 6.5x, black 8.8x, smooth 1.81x, gradient
 4.2x, mixed 2.77x, noise 1.00x (raw). The A/V sync clip and the anaplay round-trip frames: 2.02x.
-The sim host stream (`aplay_gen`, deliberately hard content): 90920 -> 51021 bytes.
+The sim host stream (`aplay_gen`, deliberately hard content): 85160 -> 49938 bytes (PAL).
 
 **Cost and timing.** Decoder alone: 299 LEs and 3 M4K (the 1440 x 8 reference line) with 2-D, 155
 LEs without (1-D only, measured, not built). One step per IFCLK (a header or one residual), 3-stage
@@ -221,9 +221,10 @@ record's bytes then wait in rec_out's FIFO.
 | Image | LEs | M4K | setup slack (slow) | hold | lint |
 |---|---|---|---|---|---|
 | aplay before (2026-12-18) | 2737 / 2910 (94 %) | 10 | +0.192 ns (SLRD) | +0.822 | PASS |
-| aplay with the decoder | **2800 / 2910 (96 %)** | 13 / 13 | **+0.192 ns** (SLRD; decoder paths >= +1.8 ns) | +0.822 | PASS |
-| aplay30 with the decoder | **2805 / 2910 (96 %)** | 13 / 13 | **+3.660 ns** | +0.822 | PASS |
+| aplay with the decoder (HDL rev 2) | **2802 / 2910 (96 %)** | 13 / 13 | **+0.192 ns** (SLRD; decoder paths >= +1.8 ns) | +0.822 | PASS |
+| aplay30 with the decoder | **2802 / 2910 (96 %)** | 13 / 13 | **+4.066 ns** | +0.822 | PASS |
 
+`aplay_si` (status IN) did not fit before the decoder either (section 8, second session); it is not built.
 (A first 2-stage decoder failed at 48 MHz, -0.473 ns on REF address -> MED -> history; the third
 stage fixed it. Reading the video length from the record header instead of keeping a "has video"
 register saved 65 LEs. All 13 M4K are now used: anything else that needs RAM must take it from
@@ -231,7 +232,7 @@ the slots or the audio FIFO.)
 
 **Sims** (`fpga/sim/run_aplay.sh`, Icarus): the decoder alone against the C model
 (`aplay_dec_gen` + `tb_aplay_dec.v`: random content, raw / 1-D / 2-D, records cut short and with
-extra bytes, input gaps 0 / 30 / 80 %, REF initialised to 0x55): 1500 lines, 0 errors; the whole
+extra bytes, input gaps 0 / 30 / 80 %, REF initialised to 0x55; random-byte and aborted records): 1500 lines (1572 records), 0 errors; the whole
 image with a coded host stream: `host_pal` (6 raw, 16 1-D, 42 2-D content lines, underruns, late /
 early lines, a cut short line, a corrupted record), `host_pal_raw` (vcode 0), `host_ntsc` (the host
 scenario on the NTSC raster), `host_pal_30mhz` (the host scenario at a 30 MHz IFCLK), plus the
