@@ -3614,6 +3614,10 @@ static void minutes_text(int n, char *out, size_t cap)
 static int stream_failed(pin_session_t *s, int lst)
 {
     int gone = !pinnacle_device_responds(&s->dev);
+    if (gone) {
+        s->bu_open = 0;        /* a replugged unit runs the vendor firmware again: take it over anew */
+        s->bu.mode = PINNACLE_MODE_NONE;
+    }
     const char *name = s->dev.model && s->dev.model->name ? s->dev.model->name : "capture device";
     char detail[PIN_TEXT_MAX];
     /* everything the log needs to tell a pulled cable from a stall or a host-side fault: the
@@ -5963,6 +5967,17 @@ void pin_session_close(pin_session_t *s)
     pin_holdback_free(&s->hold);
     pin_split_free(&s->split);
     dv_blank_gate_free(&s->blank_gate);
+    /* the worker is gone: the DV link and the analog source off, the image's outputs held (PA3) */
+    if (s->dvlink) {
+        pin_dvlink_free(s->dvlink);   /* down first */
+        s->dvlink = NULL;
+    }
+    if (s->asrc_ctx) {
+        s->asrc->close(s->asrc_ctx);
+        s->asrc_ctx = NULL;
+    }
+    if (s->bu_open)
+        pinnacle_bringup_quiesce(&s->bu);
     /* The interface is released before the lock, so whoever takes the lock next can claim it
      * at once instead of failing with a USB error. */
     if (!s->is_replay)
