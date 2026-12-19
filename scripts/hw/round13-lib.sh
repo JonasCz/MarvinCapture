@@ -418,7 +418,7 @@ r13_check_all() {
         video="$key ${n:-?}"
         if [ -z "$n" ] || ! awk -v x="$n" 'BEGIN { exit !(x + 0 > 0) }'; then rc=1; video="NO VIDEO ($key ${n:-?})"; fi
         r13_summary "$(printf '%-24s %-10s anacheck %s %s' "${CAP_KEY[$i]}" "$tag" "$video" \
-            "$( { sed -n 's/^RESULT: //p' "$base.check"; grep 'A/V sync' "$base.check" | sed 's/.*A\/V sync: //'; } | tr '\n' ' ')")"
+            "$( { sed -n 's/^RESULT: //p' "$base.check"; sed -n 's/^0\.audio_spikes=\(.*\)/clicks \1/p; s/^0\.aclink_errors=\(.*\)/aclink \1/p' "$base.check"; grep 'A/V sync' "$base.check" | sed 's/.*A\/V sync: //'; } | tr '\n' ' ')")"
     done
     return $rc
 }

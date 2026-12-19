@@ -523,8 +523,14 @@ void pin_format_analog_stats(const pin_analog_stats_t *st, char *out, size_t cap
         n += snprintf(out + n, cap - (size_t)n, "; %llu USB packet%s lost", (unsigned long long)lost,
                       lost == 1 ? "" : "s");
     if (n > 0 && (size_t)n < cap && st->audio_fill)
-        snprintf(out + n, cap - (size_t)n, "; %llu audio sample%s filled with silence",
-                 (unsigned long long)st->audio_fill, st->audio_fill == 1 ? "" : "s");
+        n += snprintf(out + n, cap - (size_t)n, "; %llu audio sample%s filled with silence",
+                      (unsigned long long)st->audio_fill, st->audio_fill == 1 ? "" : "s");
+    uint64_t clicks = st->audio_spikes_l + st->audio_spikes_r;
+    if (n > 0 && (size_t)n < cap && (clicks || st->audio_aclink_errors))
+        snprintf(out + n, cap - (size_t)n, "; audio damaged: %llu click%s (L %llu, R %llu), %llu AC-link error%s",
+                 (unsigned long long)clicks, clicks == 1 ? "" : "s", (unsigned long long)st->audio_spikes_l,
+                 (unsigned long long)st->audio_spikes_r, (unsigned long long)st->audio_aclink_errors,
+                 st->audio_aclink_errors == 1 ? "" : "s");
 }
 
 int pin_playout_available(const char *device_id, char *why, size_t why_cap)

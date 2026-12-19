@@ -1341,6 +1341,19 @@ a click on the analog output. Treat aplay the same way after H1 / H2.
 
 ### 16.4 Host treatment until the HDL flag exists
 
+**Built 2026-12-19 (evening), counting only (owner: the root cause is fixed in the HDL; nothing is
+concealed on the host):** `pin_acap` runs the detector below over every received sample (a gap empties
+its 5-sample window; the output is not delayed or changed) and counts `audio_spikes[2]` (L, R) and
+`audio_aclink_errors` (records with NR or INV after the first good record). Carried through
+`pin_anacap_stats_t`, `pin_analog_stats_t` (`audio_spikes_l` / `_r`, `audio_aclink_errors`;
+`pin_format_analog_stats` adds "audio damaged: N clicks ..."), the session log (a WARN line when they rise,
+at most one per 10 s, and the stream's summary line), MarvinFpgaTool fw-acap-capture (an "Audio clicks"
+line; RESULT CHECK when any), and anacheck (`audio_spikes`, `audio_spikes_l`, `audio_spikes_r`,
+`aclink_errors`). round13-analog.sh `spikes` and `avsync` pass only with `audio_spikes <= AV_MAX_SPIKES` (0)
+and `aclink_errors = 0`. Test: test_pin_acap `test_spikes` (the 16.1 patterns under a 1 kHz tone counted;
+12 kHz full scale, sine, square, noise and gap edges not; start-up NR / INV not errors). The
+"Conceal" item below is not done (owner).
+
 Never pass these samples silently. A full-scale one-sample click in a capture is worse than a concealed
 sample.
 

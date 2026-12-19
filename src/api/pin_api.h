@@ -416,11 +416,16 @@ typedef struct {
     uint64_t audio_samples, audio_fill, audio_gaps, audio_jumps;
     uint64_t packets, packets_lost, crc_errors, fpga_dropped_records;
     double speed;               /* the source's speed against nominal (1.0), 0 = not known yet */
+    /* audio damaged on the AC-link (docs/handoff/acap-image.md section 16): one-sample clicks per
+     * channel and mid-stream "codec not ready" / "invalid" records. Counted, not concealed: a capture
+     * with any of them has damaged audio. */
+    uint64_t audio_spikes_l, audio_spikes_r, audio_aclink_errors;
 } pin_analog_stats_t;
 
 PIN_API pin_status_t pin_get_analog_stats(pin_session_t *s, pin_analog_stats_t *out);
 /* One line for a status / log: "acap: 1500 frames, 3 concealed (120 rows patched), 2 repeated, 0
- * black; 1 sync loss; 0 USB packets lost" (no stream yet: ""). */
+ * black; 1 sync loss; 0 USB packets lost" (no stream yet: ""), then "; N audio samples filled with
+ * silence" and "; audio damaged: N clicks (L a, R b), M AC-link errors" when there are any. */
 PIN_API void pin_format_analog_stats(const pin_analog_stats_t *st, char *out, size_t cap);
 
 /* ---- analog controls (live, also during capture) ----------------------- */

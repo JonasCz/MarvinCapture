@@ -4955,6 +4955,22 @@ static int analog_tick(void *user)
     pin_anacap_stats_t ast_c;
     int raw_c = 0;
     int have_c = s->asrc->counters && s->asrc->counters(s->asrc_ctx, &ast_c, &raw_c) == 0;
+    if (have_c) {
+        /* audio damaged on the AC-link (acap-image.md section 16): counted and logged, never hidden */
+        uint64_t dmg = ast_c.audio_spikes[0] + ast_c.audio_spikes[1] + ast_c.audio_aclink_errors;
+        double tn = pin_session_now();
+        if (dmg < s->aclink_logged)
+            s->aclink_logged = 0;   /* a new stream: its counters started again */
+        if (dmg > s->aclink_logged && tn - s->aclink_log_t >= 10.0) {
+            pin_logf(PIN_LOG_WARN, "analog: audio damaged on the AC-link: %llu click(s) (L %llu, R %llu), %llu AC-link "
+                     "error record(s) in this stream so far\n",
+                     (unsigned long long)(ast_c.audio_spikes[0] + ast_c.audio_spikes[1]),
+                     (unsigned long long)ast_c.audio_spikes[0], (unsigned long long)ast_c.audio_spikes[1],
+                     (unsigned long long)ast_c.audio_aclink_errors);
+            s->aclink_logged = dmg;
+            s->aclink_log_t = tn;
+        }
+    }
     pin_session_lock(s);
     if (have_c) {
         s->analog_stats = ast_c;
@@ -6468,6 +6484,8 @@ pin_status_t pin_session_get_analog_stats(pin_session_t *s, pin_analog_stats_t *
     out->audio_samples = a.audio_samples; out->audio_fill = a.audio_fill; out->audio_gaps = a.audio_gaps;
     out->audio_jumps = a.audio_jumps; out->packets = a.packets; out->packets_lost = a.packets_lost;
     out->crc_errors = a.crc_errors; out->fpga_dropped_records = a.fpga_dropped_records; out->speed = a.speed;
+    out->audio_spikes_l = a.audio_spikes[0]; out->audio_spikes_r = a.audio_spikes[1];
+    out->audio_aclink_errors = a.audio_aclink_errors;
     return PIN_OK;
 }
 

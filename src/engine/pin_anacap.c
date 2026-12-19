@@ -1009,6 +1009,9 @@ const pin_anacap_stats_t *pin_anacap_stats(pin_anacap_t *c)
     s->audio_sovf = a->audio_sovf;
     s->audio_not_ready = a->audio_not_ready;
     s->audio_invalid = a->audio_invalid;
+    s->audio_spikes[0] = a->audio_spikes[0];
+    s->audio_spikes[1] = a->audio_spikes[1];
+    s->audio_aclink_errors = a->audio_aclink_errors;
     s->packets = f->stream[PIN_FPKT_ST_VIDEO].packets;
     /* the reads cut at the stop are edges, not losses (pin_fpkt cut_at_stop) */
     s->packets_cut = f->stream[PIN_FPKT_ST_VIDEO].cut_at_stop;
@@ -1093,7 +1096,7 @@ void pin_anacap_summary(pin_anacap_t *c, char *buf, size_t cap)
     snprintf(buf, cap,
              "%s %s: slots %llu (good %llu, damaged %llu, repeated %llu, black %llu, no video %llu); "
              "LONG %llu, SHORT %llu, missing lines %llu, sync losses %llu, CLK %llu, Y/C slips %llu; "
-             "audio %llu (fill %llu in %llu gaps, jumps %llu); packets lost %llu; "
+             "audio %llu (fill %llu in %llu gaps, jumps %llu, clicks L %llu R %llu, AC-link errors %llu); packets lost %llu; "
              "edges (not losses): lead-in %llu samples, tail %llu, part frames %llu, packets cut at the stop %llu; "
              "slot grid %s%llu",
              c->c.mode == PIN_ANACAP_ARAW ? "araw" : "acap", c->c.ntsc ? "NTSC" : "PAL",
@@ -1105,7 +1108,8 @@ void pin_anacap_summary(pin_anacap_t *c, char *buf, size_t cap)
              (unsigned long long)s->clk_restarts, (unsigned long long)s->yc_slips,
              (unsigned long long)s->audio_samples, (unsigned long long)s->audio_fill,
              (unsigned long long)s->audio_gaps, (unsigned long long)s->audio_jumps,
-             (unsigned long long)s->packets_lost, (unsigned long long)s->audio_lead,
+             (unsigned long long)s->audio_spikes[0], (unsigned long long)s->audio_spikes[1],
+             (unsigned long long)s->audio_aclink_errors, (unsigned long long)s->packets_lost, (unsigned long long)s->audio_lead,
              (unsigned long long)s->audio_tail, (unsigned long long)s->frames_edge, (unsigned long long)s->packets_cut,
              c->c.mode == PIN_ANACAP_ARAW ? "from the stream start (raw records), slot 0 at sample "
              : s->aligned ? "aligned, slot 0 at sample " : "NOT aligned (no frame start in the lead-in), slot 0 at sample ",

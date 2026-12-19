@@ -5114,6 +5114,10 @@ static int fw_acap_capture(devctx_t *d, pinnacle_fx2fw_t *c, opts_t *o)
                (unsigned long long)s->audio_gaps, (unsigned long long)s->audio_jumps,
                (unsigned long long)s->audio_sovf, (unsigned long long)s->audio_not_ready,
                (unsigned long long)s->audio_invalid);
+        printf("Audio clicks (one-sample spikes, AC-link slips; acap-image.md 16.4): L %llu, R %llu; mid-stream AC-link "
+               "error records %llu%s\n", (unsigned long long)s->audio_spikes[0], (unsigned long long)s->audio_spikes[1],
+               (unsigned long long)s->audio_aclink_errors,
+               s->audio_spikes[0] + s->audio_spikes[1] + s->audio_aclink_errors ? " (AUDIO DAMAGED)" : "");
         if (x->raw) {
             if (pin_acapout_raw_finish(x->raw) != 0)
                 x->write_error = 1;
@@ -5157,9 +5161,11 @@ static int fw_acap_capture(devctx_t *d, pinnacle_fx2fw_t *c, opts_t *o)
         int input = pin_acapout_input_ok(is_raw, o->test_pattern, &x->level, saa0, saa1, nowhy, sizeof nowhy);
         if (!input)
             printf("NO INPUT: %s\n", nowhy);
-        int fault = bad || s->malformed || s->raw_badcode || s->audio_jumps || x->stall.stalls;
+        /* audio clicks / AC-link error records: the audio is damaged (acap-image.md 16.4), not OK */
+        int fault = bad || s->malformed || s->raw_badcode || s->audio_jumps || x->stall.stalls ||
+                    s->audio_spikes[0] || s->audio_spikes[1] || s->audio_aclink_errors;
         printf("RESULT: %s%s\n", !input ? "CHECK (no input signal: see above)" :
-               fault ? "CHECK (losses, malformed or undecodable records, or a stall: see above)" : "OK",
+               fault ? "CHECK (losses, malformed or undecodable records, a stall, or audio clicks: see above)" : "OK",
                x->write_error ? ", WRITE ERROR" : "");
         fault |= !input;
         if (code == EXIT_OK && (fault || x->write_error))
