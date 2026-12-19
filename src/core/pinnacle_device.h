@@ -85,7 +85,6 @@ typedef struct {
      * "80 03 08" before our firmware takes over; the Deluxe's ID EEPROM) */
     int have_guid;
     uint32_t guid_hi, guid_lo;  /* the 1394 EUI-64 our node publishes */
-    uint8_t id0[8];             /* the block at index 0; meaning unknown */
     int fw_kind;                /* EP1 firmware, cached by pinnacle_read_guid: 0 not probed, 1 vendor, 2 ours */
     char guid_why[200];         /* why the last pinnacle_read_guid gave no GUID ("" when it did) */
     /* Optional bring-up progress: step is a short sentence, percent 0..100 or
@@ -109,7 +108,6 @@ typedef struct {
     int node_count;            /* nodes on the 1394 bus, us included (0 = not scanned) */
     int iso_channel;           /* channel IR context 0 listens on */
     int pcr_connected;         /* we hold a point-to-point connection on oPCR[0] */
-    char fail_detail[200];     /* why the last pinnacle_stream_start failed, for the user */
     char progress_last[96];    /* last step pinnacle_progress() logged (debug log), "" = none */
     uint64_t progress_ms;      /* monotonic ms when it was logged */
     /* 1: opened from a file descriptor the caller owns ("fd:N", pinnacle_open_by_id; sys_fd is
@@ -124,15 +122,11 @@ typedef struct {
  * new percentage is logged once. */
 void pinnacle_progress(pinnacle_device_t *dev, const char *step, int percent);
 
-/* Finds and opens the device, claims the vendor-class interface. Does not
- * touch alt settings or upload anything yet: pinnacle_bringup_open() (our
- * firmware) next. Equivalent to pinnacle_open_by_id(dev, NULL). */
-pinnacle_status_t pinnacle_open(pinnacle_device_t *dev);
-
-/* Same, but opens a specific device: device_id is a port-path id as
+/* Finds and opens the device, claims the vendor-class interface. Does not touch alt settings or
+ * upload anything yet: pinnacle_bringup_open() (our firmware) next. device_id is a port-path id as
  * reported by pinnacle_enumerate() (src/core/pinnacle_enum.h), e.g.
  * "usb:1-4.2". NULL or "first" opens the first supported device found,
- * exactly like pinnacle_open() (the first supported model libusb finds).
+ * (the first supported model libusb finds).
  * Returns PINNACLE_ERR_NOT_FOUND if no device matches, PINNACLE_ERR_BUSY if
  * a matching device exists but another process (or driver) already has it
  * open -- see pinnacle_lock.h for the cross-process story; this is only the

@@ -637,11 +637,6 @@ pin_status_t pin_control_defaults(pin_control_t c, pin_control_info_t *out)
     return PIN_OK;
 }
 
-pin_status_t pin_set_analog_half_width(pin_session_t *s, int on)
-{
-    WATCHED(pin_status_t, pin_session_set_half_width(s, on));
-}
-
 pin_status_t pin_set_sync_mode(pin_session_t *s, pin_sync_mode_t mode)
 {
     WATCHED(pin_status_t, pin_session_set_sync_mode(s, mode));

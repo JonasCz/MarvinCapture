@@ -229,16 +229,6 @@ uint8_t pinnacle_saa7113_reg(const pinnacle_analog_config_t *cfg, uint8_t reg)
     }
 }
 
-void pinnacle_analog_expand_line(uint8_t *dst, const uint8_t *src, size_t macropixels)
-{
-    /* Y0 U Y1 V -> Y0 U Y0 V  Y1 U Y1 V: each pixel twice, with its chroma. */
-    for (size_t i = 0; i < macropixels; i++, src += 4, dst += 8) {
-        uint8_t y0 = src[0], u = src[1], y1 = src[2], v = src[3];
-        dst[0] = y0; dst[1] = u; dst[2] = y0; dst[3] = v;
-        dst[4] = y1; dst[5] = u; dst[6] = y1; dst[7] = v;
-    }
-}
-
 size_t pinnacle_analog_decoder_regs(const pinnacle_analog_config_t *cfg, uint8_t (*out)[2], size_t cap)
 {
     /* the order of the analog bring-up: init table, standard (saa_apply_standard), input

@@ -20,17 +20,16 @@
 
 #include <stddef.h>
 
-/* Every PID but the Pro (0x211) takes the same three embedded bitstreams
- * (vendor FUN_0002c280). The 510-USB (0223) is handled exactly like the
- * 500-USB, the 700-USB (0212) and 710-USB (0224) like each other. See
+/* The supported models. Every one takes the same FPGA images (pinnacle_mode.c); the 510-USB (0223)
+ * is handled exactly like the 500-USB, the 710-USB (0224) like the 700-USB (0212). See
  * docs/hardware.md, "Models". */
 const pinnacle_model_t pinnacle_model_table[] = {
-    /* pid     name                                 sup  dec   cr  FX2 board                    analog out */
-    { 0x0213, "Pinnacle Studio 500-USB",          1, 0x4a, 1, PINNACLE_MODEL_FX2_MARVIN56, 0 }, /* Marvin-Lite */
-    { 0x0223, "Pinnacle Studio 510-USB",          1, 0x4a, 1, PINNACLE_MODEL_FX2_MARVIN56, 0 }, /* Marvin-510 (first contact 2026-12-19, round 13; boot EEPROM = the 500's code) */
-    { 0x0212, "Pinnacle Studio 700-USB",          1, 0x4a, 1, PINNACLE_MODEL_FX2_MARVIN56, 1 }, /* Marvin-CR */
-    { 0x0224, "Pinnacle MovieBox Plus / 710-USB", 1, 0x4a, 1, PINNACLE_MODEL_FX2_MARVIN56, 1 }, /* Marvin-710: a 700 on another board layout (owner); untested, no EEPROM dump yet */
-    { 0x0206, "Pinnacle MovieBox Deluxe",         1, 0x4a, 0, PINNACLE_MODEL_FX2_DELUXE,   1 }, /* Marvin-classic */
+    /* pid     name                                 sup  FX2 board                    analog out */
+    { 0x0213, "Pinnacle Studio 500-USB",          1, PINNACLE_MODEL_FX2_MARVIN56, 0 }, /* Marvin-Lite */
+    { 0x0223, "Pinnacle Studio 510-USB",          1, PINNACLE_MODEL_FX2_MARVIN56, 0 }, /* Marvin-510 (first contact 2026-12-19, round 13; boot EEPROM = the 500's code) */
+    { 0x0212, "Pinnacle Studio 700-USB",          1, PINNACLE_MODEL_FX2_MARVIN56, 1 }, /* Marvin-CR */
+    { 0x0224, "Pinnacle MovieBox Plus / 710-USB", 1, PINNACLE_MODEL_FX2_MARVIN56, 1 }, /* Marvin-710: a 700 on another board layout (owner); untested, no EEPROM dump yet */
+    { 0x0206, "Pinnacle MovieBox Deluxe",         1, PINNACLE_MODEL_FX2_DELUXE,   1 }, /* Marvin-classic */
 };
 const int pinnacle_model_table_count =
     (int)(sizeof(pinnacle_model_table) / sizeof(pinnacle_model_table[0]));

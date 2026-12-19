@@ -411,7 +411,6 @@ const char *pin_script_help_text(void)
         "  --delay-line on|off      PAL delay line: averages the colour of neighbouring lines against hue errors (default on)\n"
         "  --chroma-delay N         colour against brightness, in tenths of a pixel, -40 to 40 (default 0)\n"
         "  --h-position N           picture position, in pixels, -40 to 40 (default 0)\n"
-"  --half-width             USB bandwidth saving mode for the analog inputs: the device scales the picture to 360 wide, which halves the USB data rate (720x576 at 25 fps is 20.7 MB/s; two devices on one USB 2.0 host controller exceed what its shared bus carries). The horizontal resolution is halved (each pixel doubled), the file stays 720 wide. Ignored with a warning for -i dv\n"
 "  --sync-mode vtr|tv       how the decoder follows the line sync: vtr (default) for tapes; tv (fast locking) for stable sources such as a camera, broadcast or DVD. On a worn VHS copy tv lost no fewer frames and the picture wobbled more\n"
         "  --log FILE               also write everything printed (with --debug: the debug log) into FILE, overwriting it; use this rather than piping into Tee-Object: Ctrl+C on a PowerShell pipeline kills the program before it can finish the file. Only before the first action. Without it there is still a log of every run, with more detail than is printed (the core's info lines), in the same folder as the GUI's (the system's temporary folder: MarvinCaptureCLI-DATE-TIME-PID.log, deleted after 7 days); its path is printed at the start.\n"
         "  --debug                  status as one plain line per second, plus debug logging (raw AV/C traffic, bring-up details)\n"
@@ -701,13 +700,12 @@ pin_status_t pin_script_parse_args(int argc, const char *const *argv, pin_script
                 FAIL("%s needs a value", name);
         }
         int is_setting = takes_value || strcmp(name, "--split") == 0 || strcmp(name, "--keep-raw") == 0 ||
-                         strcmp(name, "--overwrite") == 0 || strcmp(name, "--retry") == 0 ||
-                         strcmp(name, "--half-width") == 0;
+                         strcmp(name, "--overwrite") == 0 || strcmp(name, "--retry") == 0;
         if (is_setting && p.capture_open)
             FAIL("%s comes after --capture %s, but a setting only applies to the --capture after it: "
                  "put %s before --capture %s", name, p.open_path, name, p.open_path);
         int is_flag = strcmp(name, "--split") == 0 || strcmp(name, "--keep-raw") == 0 ||
-                      strcmp(name, "--retry") == 0 || strcmp(name, "--half-width") == 0 ||
+                      strcmp(name, "--retry") == 0 ||
                       strcmp(name, "--overwrite") == 0 || strcmp(name, "--debug") == 0 ||
                       strcmp(name, "--exit-when-done") == 0;
         if (is_flag && inl)
@@ -903,10 +901,6 @@ pin_status_t pin_script_parse_args(int argc, const char *const *argv, pin_script
             if (!it) { rc = PIN_ERR_NOMEM; break; }
             it->kind = PIN_SITEM_SYNC;
             it->value = (int32_t)m;
-        } else if (strcmp(name, "--half-width") == 0) {
-            pin_script_item_t *it = item_add(&p);
-            if (!it) { rc = PIN_ERR_NOMEM; break; }
-            it->kind = PIN_SITEM_HALF_WIDTH;
         } else if (strcmp(name, "--rew") == 0 || strcmp(name, "--ff") == 0 || strcmp(name, "--play") == 0 ||
                    strcmp(name, "--pause") == 0 || strcmp(name, "--stop") == 0 ||
                    strcmp(name, "--eject") == 0) {

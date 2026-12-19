@@ -45,12 +45,9 @@ typedef struct {
     uint16_t pid;               /* under VID 0x2304 */
     const char *name;           /* "Pinnacle Studio 500-USB" */
     int supported;              /* 1 = the core opens and drives it */
-    uint8_t decoder_i2c;        /* 7-bit I2C address of the SAA7113-class video decoder */
-    /* 1 = "Marvin-CR" EEPROM layout family (500/510/700/710): the vendor firmware answers the
-     * 80 <idx> 08 configuration-memory reads (the GUID before our firmware takes over). 0 = the
-     * MovieBox Deluxe: the GUID is in its ID EEPROM (pinnacle_read_guid). */
-    int cr_config;
-    int fx2_board;              /* PINNACLE_MODEL_FX2_* */
+    /* PINNACLE_MODEL_FX2_*. Also where the GUID comes from before our firmware runs: the 500/510/700/710
+     * vendor firmware's "80 03 08", the Deluxe's ID EEPROM (pinnacle_read_guid). */
+    int fx2_board;
     /* 1 = has the ADV717x video encoder: analog video out (our aplay image). The 500-USB and
      * 510-USB have no analog outputs. */
     int analog_out;

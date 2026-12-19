@@ -522,13 +522,6 @@ typedef enum {
 } pin_sync_mode_t;
 
 PIN_API pin_status_t pin_set_sync_mode(pin_session_t *s, pin_sync_mode_t mode);
-/* Analog input: a USB bandwidth saving mode (docs/analog.md). The device scales the picture to
- * 360 wide, which halves the USB data rate (720x576 at 25 fps is 20.7 MB/s; two devices on one
- * USB 2.0 host controller exceed what its shared bus carries); the core widens every line back
- * to 720 by doubling each pixel, so frames, files and the status keep their size and only the
- * horizontal resolution is halved. Off by default. Takes effect at once while READY (the video
- * restarts); PIN_ERR_STATE during a capture. Survives an input switch. */
-PIN_API pin_status_t pin_set_analog_half_width(pin_session_t *s, int on);
 PIN_API pin_sync_mode_t pin_get_sync_mode(pin_session_t *s);
 
 /* ---- deck control (DV input) ------------------------------------------ */
