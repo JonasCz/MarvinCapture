@@ -265,7 +265,7 @@ pinnacle_fx2fw_err_t pinnacle_fx2fw_fpga_load(pinnacle_fx2fw_t *c, const uint8_t
 
 /* The IFCLK selector (FX2FW_IFCLK_*) for one of our images by its design id (pin_fpkt.h
  * PIN_FPKT_DESIGN_*; numbers here so the core needs no engine header): dv 1 and pciprobe e drive
- * the FW3226's PCI bus, whose PCLK is IFCLK (<= 33 MHz) -> 30 MHz; acap 2 / aplay 3 -> 48 MHz;
+ * the FW3226's PCI bus, whose PCLK is IFCLK (<= 33 MHz) -> 30 MHz; acap 2 / aplay 3 / araw 4 -> 48 MHz;
  * everything else (pinmon d, unknown) -> 30 MHz, the safe value. A table, so a new image only adds
  * a row. */
 int pinnacle_fx2fw_ifclk_for_design(unsigned design);
@@ -278,6 +278,16 @@ int pinnacle_fx2fw_release_prst_for_design(unsigned design);
  * design 3 at 30 MHz), or for an unlisted development image (listed NULL) from its design's row
  * above. Never a release at 48 MHz. */
 int pinnacle_fx2fw_image_clock(const pin_image_entry_t *listed, unsigned design, int *release_prst);
+
+/* The IFCLK selector (and PRST# release) for an UNLISTED development image (MarvinFpgaTool
+ * --dev-image), which has no manifest entry: 30 MHz with PRST# held when its file name OR its
+ * .lint's drive-table entry (pin_fpkt_lint_t.drive, the image it was built as) says 30 MHz: a name
+ * part (split at '_', '-', '.'; the directory and case ignored) ending in "30" (not "130") or
+ * "30mhz": acap30.rbf, acap_diag30.rbf, araw30_cvbs.rbf, drive=araw30. Else its design's row
+ * (pinnacle_fx2fw_image_clock with listed NULL). 30 MHz is the safe value: either source saying
+ * 30 wins, so a 30 MHz build never loads at 48 MHz by a name suffix (round-13 review: araw30_cvbs
+ * would have). name / lint_drive may be NULL. */
+int pinnacle_fx2fw_dev_image_clock(const char *name, const char *lint_drive, unsigned design, int *release_prst);
 
 /* PRST# / IFCLK interlock (owner, 2026-12-18; enforced by the firmware, mirrored here): the
  * FW3226's PCLK is the IFCLK net (<= 33 MHz), so 48 MHz only while the FW3226 is held in reset
@@ -302,6 +312,14 @@ pinnacle_fx2fw_err_t pinnacle_fx2fw_load_image(pinnacle_fx2fw_t *c, unsigned des
                                                uint32_t len, int use_ep2, uint16_t pulse_us, uint16_t clocks,
                                                void (*progress)(void *user, uint32_t done, uint32_t total),
                                                void *progress_user, pinnacle_fx2fw_fpga_t *st);
+/* An unlisted development image (dev_image = 1; MarvinFpgaTool --dev-image, the caller has checked
+ * its .lint) at the IFCLK of pinnacle_fx2fw_dev_image_clock(name, lint_drive, design); a listed
+ * image is loaded by its manifest entry as in pinnacle_fx2fw_load_image. */
+pinnacle_fx2fw_err_t pinnacle_fx2fw_load_dev_image(pinnacle_fx2fw_t *c, unsigned design, const char *name,
+                                                   const char *lint_drive, const uint8_t *data, uint32_t len,
+                                                   int use_ep2, uint16_t pulse_us, uint16_t clocks,
+                                                   void (*progress)(void *user, uint32_t done, uint32_t total),
+                                                   void *progress_user, pinnacle_fx2fw_fpga_t *st);
 
 /* The host mirror of the firmware's port policy (fx2fw/src/board.h; checked against it by the
  * tests). board UNKNOWN = both boards' intersection. */

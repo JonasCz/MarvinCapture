@@ -657,6 +657,15 @@ int pin_fpkt_lint_parse(const char *text, uint32_t image_crc, pin_fpkt_lint_t *l
             } else if ((size_t)(eq - p) == 6 && !memcmp(p, "pullup", 6)) {
                 if (parse_pad_list(eq + 1, le, l->pullup, &l->npullup))
                     return PIN_FPKT_LINT_MISMATCH;
+            } else if ((size_t)(eq - p) == 5 && !memcmp(p, "drive", 5)) {
+                const char *a = eq + 1, *z = le;
+                while (a < z && isspace((unsigned char)*a))
+                    a++;
+                while (z > a && isspace((unsigned char)z[-1]))
+                    z--;
+                size_t n = (size_t)(z - a) < sizeof(l->drive) - 1 ? (size_t)(z - a) : sizeof(l->drive) - 1;
+                memcpy(l->drive, a, n);
+                l->drive[n] = 0;
             }
             /* other keys: ignored (later additions) */
         }

@@ -1202,7 +1202,7 @@ static void test_coded_composite(void)
         unsigned long long want_bytes; /* golden: total coded bytes (the format must not drift) */
         uint32_t want_hash;            /* golden: FNV-1a of every coded lane set */
     } src[] = {
-        { "composite slice (hardware, round 13)", g_comp_slice, (unsigned)(sizeof g_comp_slice / R), 3, 918, 0xf816020du },
+        { "round-13 araw composite (hardware, no picture: flat level)", g_comp_slice, (unsigned)(sizeof g_comp_slice / R), 3, 918, 0xf816020du },
         { "synthetic PAL composite, MED", syn, NSYN, 3, 31142, 0xecfb1d64u },
         { "synthetic PAL composite, LEFT", syn, NSYN, 2, 34609, 0x4dd3fe82u },
     };
@@ -1849,6 +1849,105 @@ static void file_on_diag(void *user, const uint8_t *rec, unsigned len, const uin
     pin_acapdiag_feed(&g_dg, rec, len, tr);
 }
 
+/* ---- start edge: a gap in the lead-in restarts it; the first record's index is capped ---- */
+
+/* one BT.656 stub record (no payload) of field f, line li, with n samples from index idx */
+static void feed_stub(pin_acap_t *a, unsigned f, unsigned li, unsigned fstart, unsigned idx, unsigned n)
+{
+    uint8_t rec[7 + 4 * PIN_ACAP_MAX_SAMPLES];
+    rec[0] = (uint8_t)((f & 1) | PIN_ACAP_H_V | (fstart ? PIN_ACAP_H_FSTART : 0));
+    rec[1] = (uint8_t)li;
+    rec[2] = (uint8_t)(li >> 8);
+    rec[3] = (uint8_t)idx;
+    rec[4] = (uint8_t)(idx >> 8);
+    rec[5] = (uint8_t)n;
+    rec[6] = 0;
+    memset(rec + 7, 0x11, 4 * n);
+    pin_acap_on_record(a, 3, PIN_ACAP_REC_LINE, rec, 7 + 4 * n);
+}
+
+static void test_lead_in(void)
+{
+    pin_acap_config_t cfg;
+    /* a stall of 3 slots (5,760 samples) early in the lead-in: the lead-in restarts after it and the
+     * frame start that follows still aligns the grid (it used to give up: slot 0 = the stream start) */
+    for (int gap = 0; gap <= 1; gap++) {
+        pin_acap_config_pal(&cfg);
+        pin_acap_t *a = pin_acap_new(&cfg);
+        unsigned idx = 3, li = 100;
+        feed_stub(a, 0, li++, 0, idx, 3);           /* the first record: index 3 = start fill, not a gap */
+        idx += 3;
+        for (unsigned k = 0; k < 50; k++, idx += 3)
+            feed_stub(a, 0, li++, 0, idx, 3);
+        if (gap)
+            idx += 5760;                            /* the stall: those samples never came */
+        for (unsigned k = 0; k < 100; k++, idx += 3)
+            feed_stub(a, 0, li++, 0, idx, 3);
+        uint64_t pos = idx;                         /* the frame start's position: start fill + samples + gap fill */
+        feed_stub(a, 0, 0, 1, idx, 3);              /* F = 0, line 0: the first frame start */
+        const pin_acap_stats_t *st = pin_acap_stats(a);
+        CHECKEQ(st->aligned, 1, gap ? "lead-in: aligned after a 3-slot gap" : "lead-in: aligned");
+        CHECKEQ(st->slot0_sample, pos, "lead-in: slot 0 at the frame start");
+        CHECKEQ(st->audio_start_fill, 3, "lead-in: start fill");
+        CHECKEQ(st->lead_restarts, (uint64_t)gap, "lead-in: restarted once after the gap");
+        CHECKEQ(st->audio_jumps, 0, "lead-in: no jumps");
+        pin_acap_free(a);
+    }
+    /* no frame start: the lead-in gives up after 2 slots of samples since its last restart */
+    pin_acap_config_pal(&cfg);
+    {
+        pin_acap_t *a = pin_acap_new(&cfg);
+        unsigned idx = 0;
+        for (unsigned k = 0; k < 1500 && pin_acap_stats(a)->slot0_sample == 0 && !pin_acap_stats(a)->audio_samples; k++, idx += 3)
+            feed_stub(a, 0, 100 + k % 200, 0, idx, 3);
+        const pin_acap_stats_t *st = pin_acap_stats(a);
+        CHECK(!st->aligned && st->audio_samples >= 2 * 1921 && st->audio_samples < 2 * 1921 + 4,
+              "lead-in: gives up after 2 slots without a frame start");
+        pin_acap_free(a);
+    }
+    /* gaps over and over (every 100 records): bounded, gives up at 16 x 2 slots in all */
+    {
+        pin_acap_t *a = pin_acap_new(&cfg);
+        unsigned idx = 0, k = 0;
+        for (; k < 20000 && !pin_acap_stats(a)->audio_samples; k++, idx += 3) {
+            if (k && k % 100 == 0)
+                idx += 1000;
+            feed_stub(a, 0, 100 + k % 200, 0, idx & 0xffff, 3);
+        }
+        const pin_acap_stats_t *st = pin_acap_stats(a);
+        CHECK(!st->aligned && st->lead_restarts > 10 && st->audio_samples >= 16 * 2 * 1921 &&
+              st->audio_samples < 16 * 2 * 1921 + 1100, "lead-in: repeated gaps: bounded");
+        pin_acap_free(a);
+    }
+    /* the first record's index: up to one slot is the start offset (silence); more is a jump, not
+     * 65,535 samples of silence */
+    for (unsigned first = 1920; first <= 1921; first++) {
+        pin_acap_config_pal(&cfg);
+        cfg.align = 0;
+        pin_acap_t *a = pin_acap_new(&cfg);
+        feed_stub(a, 0, 100, 0, first, 3);
+        feed_stub(a, 0, 101, 0, first + 3, 3);
+        const pin_acap_stats_t *st = pin_acap_stats(a);
+        if (first == 1920) {
+            CHECK(st->audio_start_fill == 1920 && st->audio_jumps == 0 && st->audio_samples == 1926,
+                  "first index of one slot: filled");
+        } else {
+            CHECK(st->audio_start_fill == 0 && st->audio_jumps == 1 && st->audio_samples == 6,
+                  "first index beyond one slot: a jump, not filled");
+        }
+        pin_acap_free(a);
+    }
+    {
+        pin_acap_config_pal(&cfg);
+        cfg.align = 0;
+        pin_acap_t *a = pin_acap_new(&cfg);
+        feed_stub(a, 0, 100, 0, 65000, 3);
+        const pin_acap_stats_t *st = pin_acap_stats(a);
+        CHECK(st->audio_start_fill == 0 && st->audio_jumps == 1 && st->audio_samples == 3, "first index 65000: a jump");
+        pin_acap_free(a);
+    }
+}
+
 int main(int argc, char **argv)
 {
     if (argc > 3 && !strcmp(argv[1], "--u8"))
@@ -1948,6 +2047,7 @@ int main(int argc, char **argv)
     test_counter_wrap();
     test_garbage();
     test_clk_diag();
+    test_lead_in();
     test_file_mode();
 
     if (g_failures) {

@@ -1106,7 +1106,7 @@ Owner's request (2026-12-19): the araw coder also codes **composite**. Composite
 Records of 432 samples (the host default; 864 in brackets where measured), 8 chunks of 4 frames per
 source, the coder's 2-D / restart rules. Bits per sample (ratio against 8 bits):
 
-| Predictor | comp-locked (real composite, 700 rawcap, 2026-12-16) | comp-freerun (real) | VHS as composite (S-Video Y + C - 128) | bad tape as composite | round-13 araw composite (no picture, see 15.4) |
+| Predictor | comp-locked (real composite, 700 rawcap, 2026-12-16) | comp-freerun (real) | VHS as composite (S-Video Y + C - 128) | bad tape as composite | round-13 araw composite: NO PICTURE (flat 56-83, a dead input, not bars; 15.4) |
 |---|---|---|---|---|---|
 | LEFT (level 2) | 4.54 (1.76x) [864: 4.47] | 4.01 (1.99x) | 5.48 (1.46x) | 4.59 (1.74x) | 2.12 (3.77x) |
 | **MED (level 3, shipped)** | **4.29 (1.86x)** [864: 4.24, 1.89x] | **3.75 (2.14x)** [3.70, 2.16x] | 5.23 (1.53x) | 4.34 (1.84x) | 1.98 (4.03x) |
@@ -1126,7 +1126,8 @@ error; fitted sets with reference x1 generalise badly (fitted on one source, wor
 ### 15.3 Reference model, simulation, host (all PASS)
 
 - **C model:** `pin_acap_code_raw` one lane (unchanged). New `test_pin_acap` case `test_coded_composite`:
-  a slice of the round-13 capture (`tests/engine/acap_comp_slice.h`, 8 records) and a synthetic PAL
+  a slice of the round-13 capture (`tests/engine/acap_comp_slice.h`, 8 records; no picture, a flat level:
+  see 15.4) and a synthetic PAL
   composite (sync, burst, ramp, PAL-switched chroma; 96 records), MED (2-D where the FPGA would) and
   LEFT: through `pin_acap` byte-exact, `raw_coded_raw` exact, every record's coded length equal to an
   **independent cost model** in the test, golden total size + FNV hash pinned (918 / 31,142 / 34,609
@@ -1143,7 +1144,7 @@ error; fitted sets with reference x1 generalise badly (fitted on one source, wor
 | coder_comp864 | same, 864-pair records | 134 (131 2-D) | 1.902x |
 | coder_comp1d | same, LEFT, 1st byte, 2a = 0e (b2 / b3 set: ignored for one lane) | 269 | 1.725x |
 | coder_comp_late | coder switched on after 2 ms (host start) | 208 coded (200 2-D) | 1.881x |
-| coder_comp13 | round-13 araw composite (`gen_acap_stim.py rawdup`: each sample twice on VPO) | 269 (259 2-D) | 4.031x |
+| coder_comp13 | round-13 araw composite, NO PICTURE (flat level 56-83, 15.4; `gen_acap_stim.py rawdup`: each sample twice on VPO) | 269 (259 2-D) | 4.031x (a flat signal, not a composite ratio) |
 
 Full `run_acap.sh` with `CODER_DECI` = 1 as the default: **SIM PASS, 38 benches** (every S-Video coder,
 raw, BT.656 and diag bench unchanged). ctest 142/142 (`test_pin_rawdec` now also runs one-lane coded
@@ -1151,11 +1152,22 @@ PAL / NTSC streams with transport losses through 1-8 threads, identical to pin_a
 
 ### 15.4 Builds (Quartus 11.0, dev names: load with `--dev-image`; the lead renames them after review)
 
-| Image | Seed | LEs | ifclk setup / hold | Lint (drive table of the base image) | sha256 |
+| Image | Seed | LEs | worst setup (clock) / ifclk setup / worst hold (ifclk) | Lint (drive table of the base image) | sha256 |
 |---|---|---|---|---|---|
-| `araw_cvbs` (= araw + one lane) | 1 | 2,815 / 2,910 (97 %), 13 / 13 M4K | +3.085 / +0.822 ns | PASS, crc db1e1873 | 7f82defa... |
-| `araw_pll_cvbs` (`LLC_PLL=1`) | 4 (1, 2, 3, 5 fail the classifier gate on pad 50) | 2,809 (97 %) | +2.508 / +0.822 | PASS, crc c3b65c7a | d547f8ac... |
-| `araw30_cvbs` (30 MHz) | 9 | 2,816 (97 %) | +7.511 / +0.822 | PASS, crc 65e7a4d3 | 59dbdab3... |
+| `araw_cvbs` (= araw + one lane) | 1 | 2,815 / 2,910 (97 %), 13 / 13 M4K | +3.085 (ifclk) / +3.085 / +0.822 ns (llc +7.511) | PASS, crc db1e1873 | 7f82defa... |
+| `araw_pll_cvbs` (`LLC_PLL=1`) | 4 (1, 2, 3, 5 fail the classifier gate on pad 50) | 2,809 (97 %) | +2.508 (ifclk) / +2.508 / +0.822 (PLL1 clk +5.214) | PASS, crc c3b65c7a | d547f8ac... |
+| `araw30_cvbs` (30 MHz) | 9 | 2,816 (97 %) | +7.511 (**llc**) / +10.558 / +0.822 | PASS, crc 65e7a4d3 | 59dbdab3... |
+
+(Slack from `out/<image>.sta.txt`, quartus_sta worst case per clock. Review fix: the first version of this
+table gave araw30_cvbs's worst setup, +7.511 ns on `llc`, as its ifclk slack; ifclk is +10.558 there.)
+
+**Loading the dev images (review fix, 2026-12-19):** an unlisted image's IFCLK comes from its name or its
+`.lint`'s `drive=` entry, 30 MHz if either says so (`pinnacle_fx2fw_dev_image_clock`: a name part ending
+in `30`, so `araw30_cvbs` loads at 30 MHz), else its design's row (araw, design 4, now 48 MHz: before
+this fix design 4 had no row and an unlisted araw image, `araw_cvbs` included, loaded at **30 MHz**).
+`MarvinFpgaTool image-check IMAGE.rbf --dev-image` prints the IFCLK fw-fpga-load will use, no device needed.
+`fpga/acap/build.sh` now builds the shipped names with `CODER_DECI=0` and the `_cvbs` names (`CVBS=1` or
+`TAG=_cvbs`) with `CODER_DECI=1` (araw_pll_cvbs seed 4); `DRYRUN=1` prints the settings only.
 
 `TAG` does not change the bitstream (araw_cvbs is byte-identical to the same HDL built as `araw`), so
 shipping is a rename + `images-manifest.py`. **Seed for araw_pll after the switch: 4** (build.sh's
@@ -1172,3 +1184,175 @@ composite araw ratios; the 4.03x above is that flat signal, not bars.
 Fable review; on hardware: register 3d = 22 (araw_cvbs), composite araw with a real picture (fix 15.4's
 flat input first), coded vs uncoded the same source (re-encode check with anacheck), 0 BADCODE, ratio
 ~1.9x on tape; then rename to the shipped names, manifest, araw_pll seed 4 in build.sh.
+
+## 16. Audio spikes: AC-link bit slips under VPO switching (2026-12-19, offline analysis; HDL proposal, not built)
+
+**Finding (round 13, 500 + Deluxe composite):** the avsync capture (`build/hw-tests-round13-2026-12-19/r13/500-61702907/avsync.raw`,
+30 s, Deluxe playing aplay 21 = 23: frame counter + flash, beep on R) holds 12 isolated full-scale samples
+(single samples of 0x7fff / 0x7ffe / 0x7ffd / 0x7ffb / 0xbfff / 0x8001 / 0x8000, the neighbours at +-10). They
+are in 10 AC-link frames (8 R only, 2 L and R in the same frame). Plus one record in the middle of the
+stream with "codec not ready" and "invalid" set (record 457371, samples 1405046-48, no spike): that is
+the "codec not ready 1, invalid 1" in the tool log. It is not a start-up record.
+
+### 16.1 Where they come from (evidence)
+
+Analysis tool: a stand-alone reassembler that sorts the dump's packets by sequence number, so every byte
+keeps its packet and offset, and parses the records itself (not pin_acap / pin_fpkt). The source and the
+per-sample / per-line extracts are in the session scratchpad; not in the repo.
+
+- **(c) host parser / transport: excluded.** The values are in the record bytes as the FPGA sent them.
+  All packets are CRC-good, with no sequence gaps, and the parse is independent of pin_acap. The spike
+  records have normal headers: byte 5 = 0x03 (n = 3, no SOVF, NR or INV) and line flags 0. The samples sit
+  at packet offsets 0-445, on both endpoints. pin_acap's output (`avsync.wav`) has the same 12 values at
+  the same sample positions.
+- **(d) the source (the Deluxe's DAC) and the codec's ADC: excluded.** Each spike is one sample with normal
+  neighbours. Analog audio passes two oversampling filters (the Deluxe DAC's interpolator and the EMP202
+  ADC's decimator), and neither can produce a one-sample impulse. The corruption is digital, between
+  the ADC filter and our record.
+- **The bit pattern is a one-bit-early read from some point in the frame to its end.** Value read =
+  {the bit before the slot, the true value >> 1}. Small negative values (0xfffx) become 0x7fff-like (the
+  bit before slot 3 / 4 is slot 2's / slot 3's LSB, mostly 0). Small positive values become 0x8000 / 0x8001
+  when that bit is 1. 0xbfff is a two-bit slip: {L b1, L b0} = "10", then R >> 2 ~ -1..-4. Two cases
+  rule out a single-bit error at the slot's MSB:
+  - **L and R wrong in the same frame (sample 379517):** L 0x7fff (true ~ -1), R 0x7ffe (true ~ -4). Two
+    independent bit errors in one frame at today's rate would be ~1e-10 per frame.
+  - **The NR + INV frame:** a slip inside slot 0 reads `t_rdy` from the previous frame's last bit (0:
+    "not ready") and `t_s3` from tag bit 13 (slot 2 valid, 0: L invalid, sent as 0; the record does
+    have L = 0 at sample 1405047). `t_s4` comes from tag bit 12 (slot 3 valid, 1), so R stays valid.
+    A single flipped bit cannot set both flags.
+
+  **The next frame is always clean:** every event is one sample. So the link realigns at the next SYNC,
+  and the slip lasts until the end of the frame only.
+- **Not SYNC (the 4 mA SYNC drive).** If the codec took SYNC one bit late, every event would start in
+  slot 0, with NR + INV. Only 1 of 11 does; the others start mid-frame (after bit 56 for the R-only ones).
+- **Not a timing margin.** SDATA_IN is sampled on the falling edge, 40.7 ns after the codec launches it
+  (EMP202 tco <= 15 ns; STA slack on bitclk +32.8 ns). A one-bit-early read needs an edge-count
+  disagreement: the FPGA's `bc` counted one BIT_CLK edge more than the codec's serializer (a runt / false
+  edge at FPGA pad 93), or the codec's serializer lost one internally. The dumps cannot tell these apart
+  (16.3 H2 can).
+- **Trigger: the SAA7113's VPO bus switching all 8 bits at once.** In avsync, the picture area of every
+  spike line is mid-grey: Y 126-127 and C ~128, so VPO alternates 0x7f / 0x80 (and similar) at 27 MHz.
+  - Measured: 7-8-bit toggles between consecutive VPO bytes, per line.
+  - avsync: lines 150-310 have ~1150 of 1439 transitions toggling 7-8 bits. All 11 event lines are such
+    lines (1171-1335 toggles; lines 142-296, F = 0 and 1).
+  - Bars (stable-acap, sv700): 65-72 per line. Black (run1, run2-black): 0.
+
+  | Dump | Content | Full toggles / line | Time | Events |
+  |---|---|---|---|---|
+  | avsync | grey field + flash, beep R | ~1150 (in 70 % of lines) | 30 s | **10 spike frames + 1 NR/INV frame** |
+  | stable-acap | bars + tone | 72 | 120 s | 0 |
+  | run2-black | black, silent | 0 | 120 s | 0 |
+  | run1 | black, silent | 0 | 120 s | 1 (R 0x7fff at 78.5 s: the owner was re-cabling then; USB loss burst at ~80 s) |
+  | A0-1..3 (wav, acap_diag) | bars + tone | (bars) | 30 min | 0 |
+  | linux700/svideo-acap (700 source) | bars | 65 | 60 s | 0 |
+
+  In the tone runs a slip would be visible as well (R = +-3000: a 1-bit slip gives +-1500 or +-31000).
+  None was found (isolated |step| > 1200 on both sides).
+
+  **No relation to:**
+  - USB packet boundaries or the endpoint.
+  - The beep (spikes 0.2-1.9 s after beep onsets, the beep every 2 s).
+  - The field.
+  - LLC at the FPGA (avsync: 0 LONG, 0 PROT, 0 CLK).
+
+  Sample position k in its 3-sample record: 0 (5) or 1 (6), never 2. That is weak evidence (p ~ 1 %).
+
+  **Where in the frame:** the slips cluster after bit 56 (R only: 8, L too: 2, slot 0: 1). If they were
+  spread evenly over the frame, L would be involved more often than R alone. So they are most likely
+  while the codec drives slot 3 (L) on SDATA_IN. That fits a false BIT_CLK edge caused by SDATA_IN edges
+  on a ground that the VPO current spikes disturb, on the board around the EMP202 / FPGA (crosstalk-audit:
+  BIT_CLK, SDATA_IN and XTL_IN = LLC leave one corner of the EMP202). This is an inference; H2 below
+  tests it.
+
+**Verdict:** (b)-side receive problem: a BIT_CLK edge-count slip on the AC-link, triggered by
+board-level SSO from the SAA7113's VPO (the content is the aggressor, not our outputs). Not (c) and not (d).
+Not (a) as an ADC fault, but "the codec's serializer lost an edge" is not yet excluded against "the
+FPGA saw an extra edge". Rate with the worst-case content: ~0.4 visible events/s, ~2x that in actual
+slips. Half of all slips are invisible in silence: when the shifted-in bit equals the true MSB, the value
+just halves (true / 2). With loud content, every slip is a click (-6 dB, or a full-scale flip). Real
+footage with large mid-grey areas (fades, overcast skies, grey walls) will hit it.
+
+### 16.2 Proposed HDL fix (`ac97_cap.v`, `acap_vprod.v`; also aplay's AC-link)
+
+1. **Detect FPGA-side edge slips against IFCLK (the real fix for the detection; ~30 LEs).** An AC-link
+   frame is 256 BIT_CLK = 1000.0 IFCLK at 48 MHz (625 at 30 MHz). In `acap_vprod` (IFCLK), measure each
+   `smp_tog` interval (10-bit counter) and compare it with the mean of the previous 8 intervals (sum >> 3,
+   which absorbs ppm and VCR wander).
+   - One extra `bc` count makes the frame 255 bits: -3.9 IFCLK (-2.4 at 30 MHz). A missing one: +3.9.
+   - Flag a frame whose interval differs by >= 2 IFCLK at 48 MHz. 30 MHz needs a finer measure: count
+     both IFCLK edges, or average 2 frames.
+   - Measured quantisation is +-1, and BIT_CLK jitter is 0.75 ns, so a clean frame never reaches 2.
+   - The interval that ends at frame k's hand-off (bit 95) covers bits 96..255 of frame k-1 and 0..95 of
+     frame k, so a slip that corrupted sample k is always caught. A slip after bit 95 of frame k-1 only
+     costs one good sample.
+2. **Detect codec-side slips from the zero-stuffed bits.** The EMP202 stuffs unimplemented slots and bits
+   with 0 (datasheet 8.2), so SDATA_IN tag bits 10..0 and slots 5-12 (bits 96..255) should be 0. After a
+   1-bit slip, bit 96 is slot 4's LSB (noise: caught ~50 %). Check this in `ac97_cap`. To flag the same
+   frame's sample, move the hand-off to bit 255 with a second holding stage. Verify first in the diag
+   build that clean frames really are all-zero there.
+3. **Conceal and flag in the FPGA.** For a flagged frame, `acap_vprod` writes the previous sample again
+   (both channels; one sample at 48 kHz is inaudible) and sets **record byte 5 b7 = AC-link error**
+   (today always 0, the spare bit of `hb` 4'd7). It also counts events in a new register (u8 saturating,
+   cleared at stream start). A mid-stream NR / INV frame (a slot-0 slip) gets the same treatment: hold,
+   not 0.
+4. **Root cause, if H1 / H2 point at the FPGA pad:** take BIT_CLK out of the clock tree. Sample BIT_CLK
+   and SDATA_IN on both IFCLK edges (96 MHz effective, no PLL: PLL1 is free in the direct-clock images,
+   but BIT_CLK on CLK2 cannot reach it). Run the AC-link from IFCLK with a 2-sample glitch filter on
+   BIT_CLK, which rejects runts < ~10-20 ns (real half periods are >= 36 ns, ~3.5 samples).
+   - Take SDATA_IN a fixed 2-3 samples after the filtered rising edge: ~45-60 ns after the codec's launch
+     (tco <= 15 ns), inside the 81 ns bit.
+   - Change SYNC / SDATA_OUT on the filtered falling edge: the codec samples them at the next falling
+     edge (setup ~60 ns, hold > 10 ns).
+   - This is a rewrite of `ac97_cap` (shared by acap / araw / aplay / rawcap). Do it only once H2
+     confirms extra edges at the FPGA. If the codec loses the edge, only 1-3 apply (plus whatever lowers
+     the SSO; nothing on our side drives VPO in capture).
+5. **Codec register writes:** an extra edge in slots 0-2 while a write is in flight could hand the codec
+   a shifted address / data. Writes happen only before streaming, and `pin_acapout` reads back what it
+   writes. Keep it that way.
+
+aplay (playout) uses the same AC-link idea on the Deluxe / 700 / 500. A slip there corrupts DAC samples:
+a click on the analog output. Treat aplay the same way after H1 / H2.
+
+### 16.3 Checks to confirm
+
+- **Sim (`fpga/sim`, ac97 codec model of `tb_acap`):** inject one 3 ns runt on BIT_CLK at the FPGA
+  input (as diag_glitch does on LLC) at frame bits 10, 30, 60, 85, 150. Expected today:
+  - bit 10: NR + INV, L = 0, R halved.
+  - bit 30: L and R shifted.
+  - bit 60: R only.
+  - bits 85 / 150: no visible change.
+  - Next frame clean in every case (if the codec model resyncs on SYNC as the EMP202 does).
+
+  With 16.2 (1)/(3), all five are flagged, the held sample is written, the 85 / 150 ones cost at most one
+  good sample, and 0 flags on clean benches with +-300 ppm and 0.75 ns jitter.
+- **H1, hardware, no rebuild (500, Deluxe composite, `acap`):**
+  1. 120 s with the Deluxe's aplay 21 = 33 (frame counter + flash on the grey field, audio silence). Count
+     isolated full-scale samples in the wav (|x - x[n+-1]| > 16384); expect ~50.
+  2. The same with SAA7113 0x11 = 04 (VPO off: OEYC = 0). LLC and the codec run on, acap sends SYNTH
+     stubs with audio. Expect **0**: this proves VPO switching is the aggressor.
+  3. The same with bars (21 = 31). Expect 0 (36 min so far: 0).
+  4. Optional: the luma ramp (21 = 32), where only the Y ~ 0x7f / 0x80 columns toggle all bits. The
+     events should fall at that point of the line (sample k vs line position).
+  5. Also on the 700 (series 100 ohm on the AC-link) with the grey field.
+- **H2, diag build:** the IFCLK frame-interval check of 16.2 (1) and the zero-bit check of 16.2 (2),
+  counted into the `acap_diag` trailer or registers. Grey field, 120 s.
+  - Interval steps at the spike frames: the FPGA counted an extra edge, so 16.2 (4) is the fix.
+  - Only zero-bit violations, intervals clean: the codec slipped, and 16.2 (1)-(3) is all we can do.
+
+### 16.4 Host treatment until the HDL flag exists
+
+Never pass these samples silently. A full-scale one-sample click in a capture is worse than a concealed
+sample.
+
+- **Detect.** In `pin_acap` (`audio_out`), flag a sample when |x[n] - (x[n-1] + x[n+1]) / 2| >= 16384 per
+  channel, while |x[n-1] - x[n+1]|, |x[n-2] - x[n-1]| and |x[n+1] - x[n+2]| are all < 2048.
+  - The n+-2 terms exclude a full-scale ~12 kHz tone sampled at its peak (0, A, 0, -A), the one natural
+    pattern that looks similar.
+  - The output is delayed by 2 samples.
+- **Conceal and count.** Replace the sample with the neighbours' mean and count `audio_spikes` (per
+  channel) in `pin_acap_stats_t`, carried through `pin_anacap` into the log and anacheck. Count
+  mid-stream NR / INV records as AC-link errors too: they are the slot-0 form of the same slip.
+- **Report it.** A capture with spikes is "audio damaged", not OK. round 13's `AV_MAX_SPIKES` 0 stays.
+- **Limits.** This catches only the visible half (values that change sign / go full scale). Halved values
+  in loud passages pass, so it is a stop-gap. Once 16.2 (3) is in, the host counts byte-5 b7 and drops
+  the heuristic, or keeps it as a counter only.

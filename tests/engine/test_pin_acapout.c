@@ -622,6 +622,78 @@ static void test_stall(void)
     CHECK(!pin_acapout_stall_feed(&s, 4.6, r + 1), "stall: over when records come again");
 }
 
+/* a no-input capture never reports OK: araw without sync tips (round 13's dead composite input,
+ * every sample 56-83), acap with the SAA7113 not locked */
+typedef struct {
+    pin_acapout_level_t lv;
+} level_sink_t;
+
+static void level_raw(void *user, uint64_t rec, unsigned flags, const uint8_t *data, unsigned len)
+{
+    (void)rec;
+    pin_acapout_level_feed(&((level_sink_t *)user)->lv, flags, data, len);
+}
+
+static void level_run(level_sink_t *ls, int tips, int dec)
+{
+    static uint8_t d[2 * R];
+    pin_acapout_level_init(&ls->lv, 0x30);
+    pin_acap_config_t cfg;
+    pin_acap_config_pal(&cfg);
+    cfg.on_raw = level_raw;
+    cfg.user = ls;
+    pin_acap_t *a = pin_acap_new(&cfg);
+    unsigned n = dec ? R : 2 * R;
+    for (unsigned k = 0; k < 40; k++) {
+        for (unsigned i = 0; i < n; i++)
+            d[i] = (uint8_t)(56 + (rnd() % 28));      /* flat: 56..83 */
+        if (tips && (k & 1) == 0)
+            for (unsigned i = 0; i < 60; i++)
+                d[dec ? i : 2 * i] = 16;               /* a sync tip (Y, 1st byte of each pair) */
+        feed(a, k, d, n, NULL, 0, 0, dec);
+    }
+    pin_acap_flush(a);
+    pin_acap_free(a);
+}
+
+static void test_input(void)
+{
+    char why[200];
+    level_sink_t ls;
+    /* araw composite, no picture: CHECK */
+    level_run(&ls, 0, 1);
+    CHECKEQ(ls.lv.records, 40, "input: records seen");
+    CHECK(ls.lv.min >= 56 && ls.lv.max <= 83 && ls.lv.tip_samples == 0 && ls.lv.tip_records == 0, "input: flat range");
+    CHECK(!pin_acapout_input_ok(1, 0, &ls.lv, 0x01, 0x01, why, sizeof why) && strstr(why, "no sync tips"),
+          "input: araw without sync tips is not OK (the SAA7113 lock does not save it)");
+    /* araw S-Video, no picture: CHECK */
+    level_run(&ls, 0, 0);
+    CHECK(!pin_acapout_input_ok(1, 0, &ls.lv, -1, -1, why, sizeof why), "input: araw S-Video without tips");
+    /* with sync tips: OK, whatever the SAA7113 says in bypass */
+    level_run(&ls, 1, 1);
+    CHECKEQ(ls.lv.tip_records, 20, "input: composite records with a tip");
+    CHECK(ls.lv.min == 16 && pin_acapout_input_ok(1, 0, &ls.lv, 0x40, 0x40, why, sizeof why), "input: composite tips");
+    level_run(&ls, 1, 0);
+    CHECK(ls.lv.tip_records == 20 && pin_acapout_input_ok(1, 0, &ls.lv, -1, -1, why, sizeof why), "input: S-Video tips");
+    /* nothing at all */
+    pin_acapout_level_init(&ls.lv, 0);
+    CHECK(!pin_acapout_input_ok(1, 0, &ls.lv, 0x01, 0x01, why, sizeof why), "input: araw without samples");
+    /* undecodable records are filler: not counted */
+    uint8_t f[8] = { 0 };
+    pin_acapout_level_feed(&ls.lv, PIN_ACAP_RAW_BADCODE, f, sizeof f);
+    CHECKEQ(ls.lv.records, 0, "input: BADCODE skipped");
+    /* acap: the SAA7113's lock (0x1f b6 HLVLN = 1: not locked) at both ends */
+    CHECK(pin_acapout_input_ok(0, 0, NULL, 0x81, 0x89, why, sizeof why), "input: acap locked");
+    CHECK(!pin_acapout_input_ok(0, 0, NULL, 0xc1, 0x81, why, sizeof why) && strstr(why, "start"), "input: acap start");
+    CHECK(!pin_acapout_input_ok(0, 0, NULL, 0x81, 0x40, why, sizeof why) && strstr(why, "end"), "input: acap end");
+    CHECK(!pin_acapout_input_ok(0, 0, NULL, -1, -1, why, sizeof why), "input: acap status not read");
+    CHECK(pin_acapout_input_ok(0, 1, NULL, 0x40, 0x40, why, sizeof why), "input: acap test pattern needs none");
+    pin_acapout_saa_text(0xc1, why, sizeof why);
+    CHECK(strstr(why, "1f = c1") && strstr(why, "NOT LOCKED"), "input: status text");
+    pin_acapout_saa_text(-1, why, sizeof why);
+    CHECK(!strcmp(why, "1f not read"), "input: status not read text");
+}
+
 int main(int argc, char **argv)
 {
     if (argc >= 3 && !strcmp(argv[1], "--records"))
@@ -640,6 +712,7 @@ int main(int argc, char **argv)
     test_regs();
     test_codec();
     test_stall();
+    test_input();
     if (g_failures) {
         printf("%d failure(s)\n", g_failures);
         return 1;

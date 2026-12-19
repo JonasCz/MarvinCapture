@@ -212,6 +212,42 @@ void pin_acapout_stall_init(pin_acapout_stall_t *s, unsigned limit_ms);
 /* t in seconds since the stream started. Returns 1 while the stream is stalled. */
 int pin_acapout_stall_feed(pin_acapout_stall_t *s, double t, uint64_t records);
 
+/* ---- input present? (a no-input capture never reports OK) ----
+ *
+ * araw: the raw samples' range and their sync tips (samples below thr, default 0x30 = pin_acap's
+ * phase threshold: chroma never goes there, line-locked tips sit at 14-17). A record with at least
+ * PIN_ACAPOUT_TIP_MIN such samples has a sync tip (a line has ~60; a 432-pair record is half a
+ * line). Round 13's dead composite input (every sample 56-83) has none. Feed every on_raw record
+ * (undecodable ones are skipped: their bytes are filler). acap: the SAA7113's status byte 0x1f
+ * (b6 HLVLN: 1 = the H / V loops are not locked) at the start and the end of the stream. */
+#define PIN_ACAPOUT_TIP_MIN 8
+typedef struct {
+    unsigned thr;
+    uint64_t records;       /* records fed (decodable) */
+    uint64_t samples;
+    uint8_t min, max;       /* over every byte (valid once samples > 0) */
+    uint64_t tip_samples;   /* bytes below thr */
+    uint64_t tip_records;   /* records with at least PIN_ACAPOUT_TIP_MIN of them */
+} pin_acapout_level_t;
+
+void pin_acapout_level_init(pin_acapout_level_t *l, unsigned thr);
+/* flags: pin_acap's on_raw flags (PIN_ACAP_RAW_BADCODE records are skipped). */
+void pin_acapout_level_feed(pin_acapout_level_t *l, unsigned flags, const uint8_t *data, unsigned len);
+
+/* SAA7113 status byte 0x1f: 1 if the horizontal / vertical loops are locked (HLVLN, b6, low). */
+int pin_acapout_saa_locked(uint8_t r1f);
+/* Writes "1f = XX (locked|NOT LOCKED, 50|60 Hz, interlaced|progressive, RDCAP 0|1)" (or "1f not
+ * read" for r1f < 0). */
+void pin_acapout_saa_text(int r1f, char *buf, size_t cap);
+
+/* The verdict on the input: 1 = a signal was there, 0 = none (the result must be CHECK; *why says
+ * which test failed). araw (is_raw): at least one record with a sync tip (the level; the SAA7113's
+ * lock is logged, not used: in ADC bypass its sync processing is not confirmed). acap: the SAA7113
+ * locked at both ends (saa_start / saa_end = status byte 0x1f, -1 = not read: no lock); with
+ * test_pattern (the image's generator, no input needed) always 1. */
+int pin_acapout_input_ok(int is_raw, int test_pattern, const pin_acapout_level_t *l, int saa_start, int saa_end,
+                         char *why, size_t cap);
+
 /* The AC'97 codec set-up (MarvinRawCapture's: record source stereo mix, line-in 0 dB, every output
  * muted but master), through image registers 2c-2f: { register, value } */
 extern const uint16_t pin_acapout_ac97_init[][2];

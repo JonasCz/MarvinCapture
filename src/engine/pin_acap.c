@@ -94,6 +94,7 @@ struct pin_acap {
     int16_t *lbuf;             /* lead-in audio (delivered if no frame start comes) */
     size_t lbuf_n, lbuf_cap;
     uint64_t lead_fill, lead_gaps;
+    uint64_t lead_from;        /* sample position where the lead-in's window (re)started: a gap restarts it */
     int have_limit;            /* flush: slots from `limit` on are not emitted (the cut frame's) */
     uint64_t limit;
 };
@@ -905,12 +906,19 @@ static void audio_gap(pin_acap_t *a, unsigned idx16)
 {
     pin_acap_stats_t *s = &a->st;
     unsigned d = (idx16 - (unsigned)a->aud_next) & 0xffff;
-    if (!a->started) {
+    int first = !a->started;
+    if (first) {
         /* the first record: its index counts the samples that arrived before the FPGA opened its
-         * first record (acap_vprod.v drops them): not a loss. Silence keeps the time base. */
+         * first record (acap_vprod.v drops them, 0-3): not a loss. Silence keeps the time base, up to
+         * one slot; more is no start offset but a jump (not filled). */
+        unsigned slot = (a->c.spf_num + a->c.spf_den - 1) / (a->c.spf_den ? a->c.spf_den : 1);
         a->started = 1;
-        s->audio_start_fill = d;
-        audio_silence(a, d);
+        if (d > slot) {
+            s->audio_jumps++;
+        } else {
+            s->audio_start_fill = d;
+            audio_silence(a, d);
+        }
     } else if (d >= a->c.max_audio_gap) {
         s->audio_jumps++;
     } else if (d) {
@@ -922,6 +930,11 @@ static void audio_gap(pin_acap_t *a, unsigned idx16)
             s->audio_fill += d;
         }
         audio_silence(a, d);
+    }
+    if (d && !first && a->lead && a->aud_out != a->lead_from) {
+        /* a gap (host stall, transport loss, jump) in the lead-in: its window restarts after it */
+        a->lead_from = a->aud_out;
+        s->lead_restarts++;
     }
     a->aud_next += d;
 }
@@ -1064,8 +1077,10 @@ void pin_acap_on_record(void *user, unsigned stream, unsigned rtype, const uint8
     s->audio_received += n;
     audio_out(a, a->abuf, n);
     if (a->lead) {
-        unsigned amax = a->c.align_max ? a->c.align_max : 2 * (a->c.spf_num / a->c.spf_den + 1);
-        if (a->aud_out >= amax) {
+        /* no frame start within amax samples since the lead-in (re)started, or 16 x amax in all (the
+         * held audio is bounded): no slot grid from a frame start */
+        uint64_t amax = a->c.align_max ? a->c.align_max : 2 * (a->c.spf_num / a->c.spf_den + 1);
+        if (a->aud_out - a->lead_from >= amax || a->aud_out >= 16 * amax) {
             lead_give_up(a);
             s->lead_records = 0;   /* they were placed after all */
         }

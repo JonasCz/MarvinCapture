@@ -558,3 +558,83 @@ int pin_acapout_stall_feed(pin_acapout_stall_t *s, double t, uint64_t records)
     }
     return 0;
 }
+
+/* ------------------------------------------------------------------ input present? */
+
+void pin_acapout_level_init(pin_acapout_level_t *l, unsigned thr)
+{
+    memset(l, 0, sizeof(*l));
+    l->thr = thr ? thr : 0x30;
+    l->min = 0xff;
+}
+
+void pin_acapout_level_feed(pin_acapout_level_t *l, unsigned flags, const uint8_t *data, unsigned len)
+{
+    if (!data || !len || (flags & PIN_ACAP_RAW_BADCODE))
+        return;
+    unsigned tips = 0;
+    uint8_t mn = l->min, mx = l->max;
+    for (unsigned i = 0; i < len; i++) {
+        uint8_t v = data[i];
+        if (v < mn)
+            mn = v;
+        if (v > mx)
+            mx = v;
+        tips += v < l->thr;
+    }
+    l->min = mn;
+    l->max = mx;
+    l->records++;
+    l->samples += len;
+    l->tip_samples += tips;
+    if (tips >= PIN_ACAPOUT_TIP_MIN)
+        l->tip_records++;
+}
+
+int pin_acapout_saa_locked(uint8_t r1f)
+{
+    return !(r1f & 0x40);
+}
+
+void pin_acapout_saa_text(int r1f, char *buf, size_t cap)
+{
+    if (r1f < 0) {
+        snprintf(buf, cap, "1f not read");
+        return;
+    }
+    snprintf(buf, cap, "1f = %02x (%s, %s Hz, %s, RDCAP %u)", (unsigned)r1f,
+             pin_acapout_saa_locked((uint8_t)r1f) ? "locked" : "NOT LOCKED", (r1f & 0x20) ? "60" : "50",
+             (r1f & 0x80) ? "interlaced" : "not interlaced", (unsigned)(r1f & 1));
+}
+
+int pin_acapout_input_ok(int is_raw, int test_pattern, const pin_acapout_level_t *l, int saa_start, int saa_end,
+                         char *why, size_t cap)
+{
+    if (why && cap)
+        why[0] = 0;
+    if (is_raw) {
+        if (!l || !l->samples) {
+            if (why)
+                snprintf(why, cap, "no raw samples");
+            return 0;
+        }
+        if (!l->tip_records) {
+            if (why)
+                snprintf(why, cap, "no sync tips in the raw samples (%u..%u, none with %u below %u): no input",
+                         l->min, l->max, PIN_ACAPOUT_TIP_MIN, l->thr);
+            return 0;
+        }
+        return 1;
+    }
+    if (test_pattern)
+        return 1;
+    int ls = saa_start >= 0 && pin_acapout_saa_locked((uint8_t)saa_start);
+    int le = saa_end >= 0 && pin_acapout_saa_locked((uint8_t)saa_end);
+    if (!ls || !le) {
+        if (why)
+            snprintf(why, cap, "the SAA7113 was not locked at the %s: no input", !ls && !le ? "start and the end"
+                     : !ls ? "start" : "end");
+        return 0;
+    }
+    return 1;
+}

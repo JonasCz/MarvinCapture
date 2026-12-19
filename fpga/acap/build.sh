@@ -18,6 +18,14 @@
 #                               out/acap_fdslow.rbf; the variant must descend from the image the
 #                               arguments select (acap here; e.g. DRIVE=x fpga/acap/build.sh 30 needs x : acap30)
 #   TAG=_x                      appended to the image name (parallel builds); the drive entry stays the image's
+#   CVBS=1 fpga/acap/build.sh raw|raw30 (or TAG=_cvbs): the composite line coder (CODER_DECI=1, acap-image.md
+#                               section 15) as the dev images out/araw_cvbs.rbf, araw30_cvbs, araw_pll_cvbs
+#                               (LLC_PLL=1; seed 4): loaded with --dev-image, not in the manifest
+#   DRYRUN=1                    prints the settings and the build command, builds nothing
+# CODER_DECI (acap.v defaults to 1 since 2026-12-19) is set here per name until the owner switches the
+# shipped images (rename *_cvbs -> shipped + images-manifest.py + araw_pll seed 4): every image NOT named
+# *_cvbs is built with CODER_DECI=0 (the HDL of the shipped bitstreams, which the manifest pins), every
+# *_cvbs image with CODER_DECI=1. A CODER_DECI in PARAMS comes later in the .qsf and wins.
 # Each .rbf is 78,422 bytes; reports land in out/<image>.*.rpt, the timing summary in
 # out/<image>.sta.summary. Output drive + slew come from the drive table (scripts/re/drive-table.txt,
 # appended to the .qsf as out/<image>.drive.qsf; the lint's --drive checks them): 48 MHz images FD and
@@ -36,6 +44,12 @@ diag30) img=acap_diag30; sdc=acap30.sdc; hz=30000000; PARAMS="DIAG=1 HAS_GEN=0 $
 esac
 if [ "${LLC_PLL:-0}" = 1 ]; then img=${img}_pll; PARAMS="LLC_PLL=1 ${PARAMS:-}"; fi
 base=$img
+if [ "${CVBS:-0}" = 1 ] && [ -z "${TAG:-}" ]; then TAG=_cvbs; fi
+case "${TAG:-}" in
+_cvbs) PARAMS="CODER_DECI=1 ${PARAMS:-}"
+       case $base in araw|araw30|araw_pll) ;; *) echo "CVBS / TAG=_cvbs: only for raw, raw30 (LLC_PLL=1 raw)"; exit 2 ;; esac ;;
+*)     PARAMS="CODER_DECI=0 ${PARAMS:-}" ;;
+esac
 if [ -n "${DRIVE:-}" ]; then
     python3 -I "$repo/scripts/re/drive_table.py" descends "$DRIVE" "$img" || {
         echo "DRIVE=$DRIVE is not a drive-table variant of $img"; exit 2; }
@@ -53,6 +67,7 @@ acap_sda24) SEED="${SEED:-1}" ;;
 acap_diag_fdslow) SEED="${SEED:-3}" ;;
 acap_diag_fd16) SEED="${SEED:-3}" ;;
 esac
+[ "$base${TAG:-}" = araw_pll_cvbs ] && SEED="${SEED:-4}"   # 1, 2, 3, 5 fail the lint's classifier gate (pad 50)
 case $base in
 acap) SEED="${SEED:-1}" ;;
 acap30) SEED="${SEED:-9}" ;;
@@ -65,6 +80,13 @@ acap_diag30) SEED="${SEED:-2}" ;;
 *) SEED="${SEED:-1}" ;;
 esac
 img="$img${TAG:-}"                       # TAG=_x: a separate image name (parallel builds)
+if [ "${DRYRUN:-0}" = 1 ]; then
+    echo "image $img: sdc $sdc, IFCLK_HZ $hz, drive entry $drv, seed $SEED"
+    echo "parameters: ${PARAMS:-}"
+    echo "would run: drive_table.py qsf $drv > out/$img.drive.qsf; fpga-remote.sh run $img (quartus_map/fit/asm/sta)"
+    echo "           fpga-remote.sh finish $img: lint_rbf.py out/$img.rbf --drive $drv"
+    exit 0
+fi
 mkdir -p "$here/out"
 python3 -I "$repo/scripts/re/drive_table.py" qsf "$drv" > "$here/out/$img.drive.qsf"
 "$repo/scripts/fpga-remote.sh" run "$img" "$here" "

@@ -255,7 +255,8 @@ coder_benches() {
         bench coder_comp_late "$RAW" "+stim=$S/comp.bin +mode=19 +run=8000 +coder=03 +coder_at=2000 +ctrace $AUD" \
             "--stim $S/comp.bin --raw $RAWC --deci --keep2 --expect-coded 150 $AUDC" "--design 4"
     fi
-    # composite colour bars from the hardware (round 13: Deluxe aplay bars -> 500 composite, araw decimated)
+    # round-13 araw composite from the hardware (Deluxe -> 500 composite, araw decimated): NO PICTURE, a flat
+    # level 56-83 with no sync tips (dead composite input, acap-image.md 15.4): a coder bench, not bars
     C13="$root/build/hw-tests-round13-2026-12-19/r13/500-61702907/run1/stable-araw.u8"
     if [ -f "$C13" ]; then
         [ -f "$S/comp13.bin" ] || python3 "$here/gen_acap_stim.py" rawdup "$C13" 400000000 800000 "$S/comp13.bin"

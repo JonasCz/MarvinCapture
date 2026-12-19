@@ -203,6 +203,8 @@ int pin_fpkt_test_record_ok(const uint8_t *payload, unsigned len, uint32_t *coun
  *   allow=<pads>    pads the image may drive (push-pull)
  *   od=<pads>       open-drain pads
  *   pullup=<pads>   pads with a pull-up
+ *   drive=<name>    the drive-table entry the lint checked (scripts/re/drive-table.txt; names the
+ *                   image it was built as: araw30 for araw30_cvbs)
  * <pads> = comma-separated pin numbers. */
 enum {
     PIN_FPKT_LINT_OK = 0,
@@ -217,6 +219,7 @@ typedef struct {
     int has_lists;          /* an allow= line was there */
     unsigned nallow, nod, npullup;
     uint8_t allow[PIN_FPKT_LINT_MAX_PADS], od[PIN_FPKT_LINT_MAX_PADS], pullup[PIN_FPKT_LINT_MAX_PADS];
+    char drive[48];         /* drive= ("" if missing) */
 } pin_fpkt_lint_t;
 
 /* Reads the image and its .lint into *l; returns a PIN_FPKT_LINT_* value. */

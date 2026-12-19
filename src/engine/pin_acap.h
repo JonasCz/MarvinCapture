@@ -44,9 +44,11 @@
  * is not delivered (audio_lead), so slot 0 is the first whole frame with exactly its own samples,
  * and every slot's audio starts with its frame. Frames are placed by rounding (a frame up to half a
  * slot early or late keeps its slot). No frame start within align_max samples (no video, video off
- * without stubs ...): B = 0, the held lead-in audio is delivered as it came (unaligned, as with
+ * without stubs ...; a gap in the lead-in, a host stall or a transport loss, restarts that window
+ * after it; at most 16 x align_max samples in all): B = 0, the held lead-in audio is delivered as it came (unaligned, as with
  * align = 0 and for raw records). Unaligned, the samples before the first record are silence
- * (the time base stays the FPGA's index) counted audio_start_fill, not as a loss. At the stop
+ * (the time base stays the FPGA's index) counted audio_start_fill, not as a loss; a first index of more
+ * than one slot's samples is no start offset: an audio jump, not filled. At the stop
  * (pin_acap_flush) the frame being assembled was cut by the stop, not lost: it is counted
  * frames_cut and, if it is a video frame (it has rows, or the stop came in its first blanking after
  * a frame with rows; not a field of stubs: video off), neither its slot nor
@@ -253,7 +255,7 @@ typedef struct {
     unsigned phase_n;          /* Y / C phase: lines of the same evidence to decide (4) */
     int64_t slot_offset;       /* samples added to a frame's position before taking its slot (0) */
     int align;                 /* BT.656: slot 0 starts at the first frame start (1; above) */
-    unsigned align_max;        /* lead-in samples to wait for a frame start (0 = 2 slots) */
+    unsigned align_max;        /* lead-in samples to wait for a frame start after its (re)start (0 = 2 slots) */
     unsigned latency;          /* samples past a slot's end before it is final (1.5 slots) */
     unsigned max_bad_rows;     /* frames with up to this many missing + flagged rows are used (0) */
     int long_ok;               /* rows flagged LONG only (over-long line, its first line_len bytes
@@ -320,6 +322,7 @@ typedef struct {
     uint64_t slots_novideo;
     /* start edge */
     uint64_t lead_records;     /* records before slot 0's first record (aligned): not placed */
+    uint64_t lead_restarts;    /* gaps in the lead-in: its window restarted after each */
     uint64_t audio_lead;       /* samples before slot 0 (aligned: B): not emitted */
     uint64_t audio_start_fill; /* the first record's sample index: samples the FPGA counted before its
                                 * first record (unaligned: emitted as silence; not a loss) */

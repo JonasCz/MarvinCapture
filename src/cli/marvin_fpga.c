@@ -3477,6 +3477,22 @@ static unsigned fw_design_by_name(const char *path)
     return 0;
 }
 
+/* The IFCLK selector (and PRST# release) our firmware loads an image with: a listed image by its
+ * manifest entry, an unlisted development image by its name or its .lint's drive-table entry (30 MHz
+ * if either says so: pinnacle_fx2fw_dev_image_clock). drive (48 bytes) gets the .lint's drive= ("" if
+ * none). */
+static int image_clock_of(const char *path, unsigned design, const pin_image_entry_t *listed, int *release,
+                          char *drive)
+{
+    drive[0] = 0;
+    if (listed)
+        return pinnacle_fx2fw_image_clock(listed, design, release);
+    pin_fpkt_lint_t lt;
+    if (pin_fpkt_lint_read(path, &lt) == PIN_FPKT_LINT_OK)
+        snprintf(drive, 48, "%s", lt.drive);
+    return pinnacle_fx2fw_dev_image_clock(path, drive[0] ? drive : NULL, design, release);
+}
+
 static int fw_fpga_load(devctx_t *d, pinnacle_fx2fw_t *c, opts_t *o)
 {
     static uint8_t rbf[1 << 20];
@@ -3492,33 +3508,24 @@ static int fw_fpga_load(devctx_t *d, pinnacle_fx2fw_t *c, opts_t *o)
     char why[600];
     if (pin_image_verify("bitstream", design, rbf, (size_t)n, &listed, why, sizeof(why)) != PIN_IMAGE_OK)
         listed = NULL;
-    int release = 0, sel = pinnacle_fx2fw_image_clock(listed, design, &release);
-    printf("%s %s: IFCLK %s MHz, PRST# %s after the load\n", listed ? "Image" : "Design",
+    /* an unlisted development image (--dev-image; identity and lint were checked in fw_args): its
+     * IFCLK from its name or its .lint's drive-table entry, 30 MHz if either says so (core:
+     * pinnacle_fx2fw_dev_image_clock), never 48 MHz by a name accident */
+    char dbuf[48];
+    int release = 0, sel = image_clock_of(o->image, design, listed, &release, dbuf);
+    const char *drive = dbuf[0] ? dbuf : NULL;
+    printf("%s %s: IFCLK %s MHz, PRST# %s after the load%s%s%s\n", listed ? "Image" : "Development image",
            listed ? listed->name : pin_image_design_name(design), (sel & FX2FW_IFCLK_48MHZ) ? "48" : "30",
-           release ? "released" : "held");
+           release ? "released" : "held", listed ? "" : " (by its name / .lint drive=", listed ? "" : drive ? drive : "-",
+           listed ? "" : ")");
     pinnacle_fx2fw_fpga_t st;
-    const char *base = strrchr(o->image, '/');
-    base = base ? base + 1 : o->image;
-    size_t bl = strlen(base);
-    if (!listed && (sel & FX2FW_IFCLK_48MHZ) && bl > 6 && !strcmp(base + bl - 6, "30.rbf")) {
-        /* an unlisted development build named *30 (--dev-image; identity and lint were checked above):
-         * the listed images carry their clock in the manifest, this one only in its name. PRST# held. */
-        printf("30 MHz development build by its name: IFCLK 30 MHz instead, PRST# held\n");
-        pinnacle_fx2fw_err_t e = PINNACLE_FX2FW_OK;
-        if (pinnacle_fx2fw_has_power(c))
-            e = pinnacle_fx2fw_power_up(c, NULL);    /* cold: the vendor boot left the FPGA unpowered */
-        if (!e)
-            e = pinnacle_fx2fw_line(c, FX2FW_LINE_PRST, FX2FW_LEVEL_LOW, NULL);
-        if (!e)
-            e = pinnacle_fx2fw_fpga_load(c, rbf, (uint32_t)n, o->use_ep2, 0, (uint16_t)(o->have_pulse ? o->pulse : 50),
-                                         (uint16_t)(o->have_clocks ? o->clocks : 300), fw_progress, NULL, &st);
-        printf("FPGA: state %u, nSTATUS %u, CONF_DONE %u, shifted %u\nRESULT: %s\n", st.state, st.nstatus, st.conf_done,
-               (unsigned)st.shifted, e == PINNACLE_FX2FW_OK ? "OK" : pinnacle_fx2fw_strerror(e));
-        return e == PINNACLE_FX2FW_OK ? EXIT_OK : EXIT_DEVICE;
-    }
-    pinnacle_fx2fw_err_t e = pinnacle_fx2fw_load_image(c, design, o->dev_image, rbf, (uint32_t)n, o->use_ep2,
-                                                       (uint16_t)(o->have_pulse ? o->pulse : 50),
-                                                       (uint16_t)(o->have_clocks ? o->clocks : 300), fw_progress, NULL, &st);
+    pinnacle_fx2fw_err_t e = listed || !o->dev_image
+        ? pinnacle_fx2fw_load_image(c, design, o->dev_image, rbf, (uint32_t)n, o->use_ep2,
+                                    (uint16_t)(o->have_pulse ? o->pulse : 50),
+                                    (uint16_t)(o->have_clocks ? o->clocks : 300), fw_progress, NULL, &st)
+        : pinnacle_fx2fw_load_dev_image(c, design, o->image, drive, rbf, (uint32_t)n, o->use_ep2,
+                                        (uint16_t)(o->have_pulse ? o->pulse : 50),
+                                        (uint16_t)(o->have_clocks ? o->clocks : 300), fw_progress, NULL, &st);
     printf("FPGA: state %u, nSTATUS %u, CONF_DONE %u, overrun %u, remaining %u, shifted %u\n", st.state, st.nstatus,
            st.conf_done, st.overrun, (unsigned)st.remaining, (unsigned)st.shifted);
     printf("RESULT: %s\n", e == PINNACLE_FX2FW_OK ? "OK" : e == PINNACLE_FX2FW_ERR_STATUS ?
@@ -4030,6 +4037,7 @@ typedef struct {
     pin_acapdiag_stats_t dg;
     unsigned i2c_load;          /* register reads per poll (100 ms) while streaming */
     uint64_t i2c_reads, i2c_fail;
+    pin_acapout_level_t level;  /* araw: sample range and sync tips (USB thread, under sctx_t.mu) */
 } acapcap_t;
 
 static acapcap_t *g_ac;
@@ -4094,6 +4102,7 @@ static void ac_on_diag(void *user, const uint8_t *rec, unsigned len, const uint8
 static void ac_on_raw(void *user, uint64_t rec, unsigned flags, const uint8_t *data, unsigned len)
 {
     acapcap_t *x = user;
+    pin_acapout_level_feed(&x->level, flags, data, len);
     if (x->raw)
         pin_acapout_raw_record(x->raw, rec, flags, data, len);
 }
@@ -4231,6 +4240,15 @@ static int ac_poll(devctx_t *d, sctx_t *c, double t, int second)
         fflush(stdout);
     }
     return 0;
+}
+
+/* SAA7113 status byte 0x1f, -1 if it cannot be read */
+static int ac_saa_status(pinnacle_fx2fw_t *c)
+{
+    uint8_t r = 0;
+    if (pinnacle_fx2fw_i2c_read(c, 0x4a, (const uint8_t[]){ 0x1f }, 1, &r, 1) != PINNACLE_FX2FW_OK)
+        return -1;
+    return r;
 }
 
 static FILE *ac_open(const char *base, const char *ext, char *path, size_t cap)
@@ -4452,10 +4470,12 @@ static int fw_acap_capture(devctx_t *d, pinnacle_fx2fw_t *c, opts_t *o)
     x->coder_ph = -1;
     x->diag = diag;
     x->i2c_load = o->i2c_load;
+    pin_acapout_level_init(&x->level, 0x30);   /* pin_acap's phase threshold */
     {
         pin_acapdiag_config_t dc;
-        /* the IFCLK the image runs at: acap_diag30 by its name, else 48 MHz */
-        pin_acapdiag_config(&dc, ntsc, o->image && strstr(o->image, "30.rbf") ? 30 : 48);
+        /* the IFCLK the image runs at: acap_diag30 by its name (the dev-image rule), else 48 MHz */
+        pin_acapdiag_config(&dc, ntsc, o->image && !(pinnacle_fx2fw_dev_image_clock(o->image, NULL, PIN_FPKT_DESIGN_ACAP,
+                                                                                    NULL) & FX2FW_IFCLK_48MHZ) ? 30 : 48);
         pin_acapdiag_init(&x->dg, &dc);
     }
     pin_acapout_stall_init(&x->stall, 300);
@@ -4524,6 +4544,17 @@ static int fw_acap_capture(devctx_t *d, pinnacle_fx2fw_t *c, opts_t *o)
     secs = so.secs;
     if (o->i2c_load)
         printf("I2C load during the stream: %u register reads (8 bytes) every 100 ms\n", o->i2c_load);
+    /* the SAA7113's status at the start (waits up to 0.5 s for the H / V lock after the set-up) */
+    char saa_txt[96];
+    int saa0 = ac_saa_status(c);
+    unsigned saa_wait = 0;
+    while (saa0 >= 0 && !pin_acapout_saa_locked((uint8_t)saa0) && saa_wait < 500) {
+        sleep_ms(50);
+        saa_wait += 50;
+        saa0 = ac_saa_status(c);
+    }
+    pin_acapout_saa_text(saa0, saa_txt, sizeof saa_txt);
+    printf("SAA7113 at the start: %s%s\n", saa_txt, saa_wait ? " (after a wait for the lock)" : "");
     printf("Streaming %.1f s: %s, %s %s%s%s\n", so.secs, is_raw ? "raw" : "BT.656", svideo ? "S-Video" : "composite",
            ntsc ? "NTSC" : "PAL", is_raw ? (coder_on ? ", coder MED + LS4 once the phase is known" : ", coder off") : "",
            o->test_pattern ? ", TEST PATTERN" : "");
@@ -4542,6 +4573,7 @@ static int fw_acap_capture(devctx_t *d, pinnacle_fx2fw_t *c, opts_t *o)
     if (up_ok)
         pin_u32_unwrap_feed(&g_up, up1[0] | up1[1] << 8 | up1[2] << 16 | (uint32_t)up1[3] << 24);
     uint64_t up_t1 = mono_ms();
+    int saa1 = ac_saa_status(c);   /* the SAA7113's status at the end */
     uint8_t cdcmax = 0, pll35 = 0;
     int cdc_ok = rs_rd(d, 0x34, &cdcmax, 1) == 0;
     int pll_ok = rs_rd(d, 0x35, &pll35, 1) == 0;
@@ -4637,6 +4669,24 @@ static int fw_acap_capture(devctx_t *d, pinnacle_fx2fw_t *c, opts_t *o)
                    (unsigned long long)s->line_flag[2], (unsigned long long)s->line_flag[3],
                    (unsigned long long)s->line_flag[4], (unsigned long long)s->line_flag[5],
                    (unsigned long long)s->line_flag[6], (unsigned long long)s->line_flag[7]);
+        pin_acapout_saa_text(saa0, saa_txt, sizeof saa_txt);
+        printf("SAA7113: start %s; ", saa_txt);
+        pin_acapout_saa_text(saa1, saa_txt, sizeof saa_txt);
+        printf("end %s\n", saa_txt);
+        if (is_raw) {
+            const pin_acapout_level_t *lv = &x->level;
+            printf("Raw level: samples %u..%u over %llu bytes; sync tips (below %02x): %llu samples, %llu of %llu "
+                   "records with %u or more\n", lv->samples ? lv->min : 0, lv->samples ? lv->max : 0,
+                   (unsigned long long)lv->samples, lv->thr, (unsigned long long)lv->tip_samples,
+                   (unsigned long long)lv->tip_records, (unsigned long long)lv->records, PIN_ACAPOUT_TIP_MIN);
+            printf("Slot grid: from the stream start (raw records have no frame starts)\n");
+        } else {
+            printf("Slot grid: %s, slot 0 at sample %llu (lead-in %llu samples, %llu records, restarted %llu time(s) "
+                   "after a gap)\n", s->aligned ? "aligned to the first frame start" :
+                   "NOT aligned (no frame start in the lead-in: slot 0 = the stream start)",
+                   (unsigned long long)s->slot0_sample, (unsigned long long)s->audio_lead,
+                   (unsigned long long)s->lead_records, (unsigned long long)s->lead_restarts);
+        }
         if (pll_ok && d->f.revision >= 4)
             printf("PLL1 (register 35 = %02x): %u lock drop(s)%s, %u LLC-side restart(s)%s\n", pll35, pll35 & 0x0f,
                    (pll35 & 0x0f) == 15 ? " or more" : "", pll35 >> 4, pll35 ? "" : ": the LLC clock was clean all stream");
@@ -4741,9 +4791,15 @@ static int fw_acap_capture(devctx_t *d, pinnacle_fx2fw_t *c, opts_t *o)
                    pc.line_len / 2, height, x->avi ? " as YUY2, with the audio" : "");
         if (x->fwav)
             printf("%s.wav: %llu frames (48 kHz stereo)\n", o->out, (unsigned long long)x->wav.frames);
+        char nowhy[200];
+        int input = pin_acapout_input_ok(is_raw, o->test_pattern, &x->level, saa0, saa1, nowhy, sizeof nowhy);
+        if (!input)
+            printf("NO INPUT: %s\n", nowhy);
         int fault = bad || s->malformed || s->raw_badcode || s->audio_jumps || x->stall.stalls;
-        printf("RESULT: %s%s\n", fault ? "CHECK (losses, malformed or undecodable records, or a stall: see above)" : "OK",
+        printf("RESULT: %s%s\n", !input ? "CHECK (no input signal: see above)" :
+               fault ? "CHECK (losses, malformed or undecodable records, or a stall: see above)" : "OK",
                x->write_error ? ", WRITE ERROR" : "");
+        fault |= !input;
         if (code == EXIT_OK && (fault || x->write_error))
             code = EXIT_CHECK;
     }
@@ -6802,7 +6858,14 @@ int main(int argc, char **argv)
     if (!strcmp(cmd, "image-check")) {
         if (load_gates(&o) != 0)
             return EXIT_USAGE;
-        printf("OK: %s passes the identity and lint gates (design %x)\n", o.image, o.design);
+        const pin_image_entry_t *m = NULL;
+        char why[600], drv[48];
+        if (pin_image_verify_file(o.image, o.design, &m, why, sizeof(why)) != PIN_IMAGE_OK)
+            m = NULL;
+        int rel = 0, sel = image_clock_of(o.image, o.design ? o.design : fw_design_by_name(o.image), m, &rel, drv);
+        printf("OK: %s passes the identity and lint gates (design %x); fw-fpga-load: IFCLK %s MHz, PRST# %s "
+               "(%s%s)\n", o.image, o.design, (sel & FX2FW_IFCLK_48MHZ) ? "48" : "30", rel ? "released" : "held",
+               m ? "manifest entry " : "development image: its name / .lint drive=", m ? m->name : drv[0] ? drv : "-");
         return EXIT_OK;
     }
 

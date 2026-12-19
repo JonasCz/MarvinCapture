@@ -847,6 +847,8 @@ static const struct { unsigned design; int sel; int release_prst; } image_table[
     { 0x1, 0, 1 },                    /* dv: PCI (FW3226 PCLK = IFCLK), 30 MHz, FW3226 released */
     { 0x2, FX2FW_IFCLK_48MHZ, 0 },    /* acap: 48 MHz, FW3226 held */
     { 0x3, FX2FW_IFCLK_48MHZ, 0 },    /* aplay: 48 MHz, FW3226 held */
+    { 0x4, FX2FW_IFCLK_48MHZ, 0 },    /* araw: 48 MHz (its coder needs it), FW3226 held; araw30 by its
+                                       * manifest entry, an unlisted *30 build by its name / .lint */
     { 0xD, 0, 0 },                    /* pinmon */
     { 0xE, 0, 0 },                    /* pciprobe: its PCI sessions drive PRST# themselves */
 };
@@ -867,11 +869,12 @@ int pinnacle_fx2fw_release_prst_for_design(unsigned design)
     return 0;
 }
 
-pinnacle_fx2fw_err_t pinnacle_fx2fw_load_image(pinnacle_fx2fw_t *c, unsigned design, int dev_image,
-                                               const uint8_t *data,
-                                               uint32_t len, int use_ep2, uint16_t pulse_us, uint16_t clocks,
-                                               void (*progress)(void *user, uint32_t done, uint32_t total),
-                                               void *progress_user, pinnacle_fx2fw_fpga_t *st)
+/* dev_sel >= 0: an unlisted development image's IFCLK selector (dev_rel its PRST# release) */
+static pinnacle_fx2fw_err_t load_image_sel(pinnacle_fx2fw_t *c, unsigned design, int dev_image, int dev_sel,
+                                           int dev_rel, const uint8_t *data, uint32_t len, int use_ep2,
+                                           uint16_t pulse_us, uint16_t clocks,
+                                           void (*progress)(void *user, uint32_t done, uint32_t total),
+                                           void *progress_user, pinnacle_fx2fw_fpga_t *st)
 {
     if (!c || !data)
         return PINNACLE_FX2FW_ERR_ARG;
@@ -892,6 +895,10 @@ pinnacle_fx2fw_err_t pinnacle_fx2fw_load_image(pinnacle_fx2fw_t *c, unsigned des
      * 30 MHz); an unlisted development image falls back to its design's row. */
     int release = 0;
     int sel = pinnacle_fx2fw_image_clock(listed, design, &release);
+    if (!listed && dev_sel >= 0) {
+        sel = dev_sel;
+        release = dev_rel && !(sel & FX2FW_IFCLK_48MHZ);
+    }
     /* 0: power. From cold the vendor boot leaves PA1 = 1 (FPGA and analog section unpowered:
      * the firmware refuses the load). Board with a power enable: on first, settle included. */
     pinnacle_fx2fw_err_t e;
@@ -917,6 +924,66 @@ pinnacle_fx2fw_err_t pinnacle_fx2fw_load_image(pinnacle_fx2fw_t *c, unsigned des
     if (release)
         e = pinnacle_fx2fw_line(c, FX2FW_LINE_PRST, FX2FW_LEVEL_HIGH, NULL);
     return e;
+}
+
+pinnacle_fx2fw_err_t pinnacle_fx2fw_load_image(pinnacle_fx2fw_t *c, unsigned design, int dev_image,
+                                               const uint8_t *data,
+                                               uint32_t len, int use_ep2, uint16_t pulse_us, uint16_t clocks,
+                                               void (*progress)(void *user, uint32_t done, uint32_t total),
+                                               void *progress_user, pinnacle_fx2fw_fpga_t *st)
+{
+    return load_image_sel(c, design, dev_image, -1, 0, data, len, use_ep2, pulse_us, clocks, progress,
+                          progress_user, st);
+}
+
+pinnacle_fx2fw_err_t pinnacle_fx2fw_load_dev_image(pinnacle_fx2fw_t *c, unsigned design, const char *name,
+                                                   const char *lint_drive, const uint8_t *data, uint32_t len,
+                                                   int use_ep2, uint16_t pulse_us, uint16_t clocks,
+                                                   void (*progress)(void *user, uint32_t done, uint32_t total),
+                                                   void *progress_user, pinnacle_fx2fw_fpga_t *st)
+{
+    int rel = 0, sel = pinnacle_fx2fw_dev_image_clock(name, lint_drive, design, &rel);
+    return load_image_sel(c, design, 1, sel, rel, data, len, use_ep2, pulse_us, clocks, progress, progress_user, st);
+}
+
+/* 1 if one name part (split at '_', '-', '.') ends in "30" not preceded by another digit (acap30,
+ * acap_diag30, araw30_cvbs, aplay30), or is "30mhz" / ends in it */
+static int name_says_30(const char *s)
+{
+    if (!s)
+        return 0;
+    const char *b = s;
+    for (const char *q = s; *q; q++)
+        if (*q == '/' || *q == '\\')
+            b = q + 1;
+    while (*b) {
+        const char *e = b;
+        while (*e && *e != '_' && *e != '-' && *e != '.')
+            e++;
+        size_t n = (size_t)(e - b);
+        char t[64];
+        if (n && n < sizeof t) {
+            for (size_t i = 0; i < n; i++)
+                t[i] = (char)((b[i] >= 'A' && b[i] <= 'Z') ? b[i] + 32 : b[i]);
+            t[n] = 0;
+            if (n >= 5 && !strcmp(t + n - 5, "30mhz"))
+                n -= 3;
+            if (n >= 2 && t[n - 2] == '3' && t[n - 1] == '0' && (n == 2 || t[n - 3] < '0' || t[n - 3] > '9'))
+                return 1;
+        }
+        b = *e ? e + 1 : e;
+    }
+    return 0;
+}
+
+int pinnacle_fx2fw_dev_image_clock(const char *name, const char *lint_drive, unsigned design, int *release_prst)
+{
+    if (name_says_30(name) || name_says_30(lint_drive)) {
+        if (release_prst)
+            *release_prst = 0;   /* a development build at 30 MHz: PRST# held (as before by its name) */
+        return 0;
+    }
+    return pinnacle_fx2fw_image_clock(NULL, design, release_prst);
 }
 
 int pinnacle_fx2fw_image_clock(const pin_image_entry_t *listed, unsigned design, int *release_prst)

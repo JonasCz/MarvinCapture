@@ -838,6 +838,7 @@ static void test_client_full(void)
     CHECK(pinnacle_fx2fw_ifclk_for_design(1) == 0 && pinnacle_fx2fw_ifclk_for_design(0xE) == 0);
     CHECK(pinnacle_fx2fw_ifclk_for_design(2) == FX2FW_IFCLK_48MHZ && pinnacle_fx2fw_ifclk_for_design(3) == FX2FW_IFCLK_48MHZ);
     CHECK(pinnacle_fx2fw_ifclk_for_design(9) == 0);
+    CHECK(pinnacle_fx2fw_ifclk_for_design(4) == FX2FW_IFCLK_48MHZ && !pinnacle_fx2fw_release_prst_for_design(4));
 
     CHECK(f.violations == 0);
 }
@@ -967,6 +968,25 @@ static void test_image_clock(void)
     /* unlisted development image: its design's row */
     CHECK(pinnacle_fx2fw_image_clock(NULL, 3, &rel) == FX2FW_IFCLK_48MHZ && rel == 0);
     CHECK(pinnacle_fx2fw_image_clock(NULL, 1, &rel) == 0 && rel == 1);
+    /* unlisted development image (--dev-image): 30 MHz, PRST# held, when its name or its .lint's
+     * drive= says 30; a "30" before a suffix counts (round-13 review: araw30_cvbs.rbf loaded at 48) */
+    static const char *const at30[] = { "fpga/acap/out/araw30_cvbs.rbf", "araw30.rbf", "acap_diag30.rbf",
+                                        "/x/y/ARAW30_CVBS.RBF", "aplay30", "araw_cvbs-30.rbf", "araw_30mhz_x.rbf",
+                                        "C:\\out\\acap30_t.rbf" };
+    for (unsigned i = 0; i < sizeof at30 / sizeof at30[0]; i++) {
+        rel = -1;
+        CHECK(pinnacle_fx2fw_dev_image_clock(at30[i], NULL, 4, &rel) == 0 && rel == 0);
+    }
+    static const char *const at48[] = { "fpga/acap/out/araw_cvbs.rbf", "araw_pll_cvbs.rbf", "acap.rbf",
+                                        "acap130.rbf", "a30b.rbf", "out30/araw.rbf", "x" };
+    for (unsigned i = 0; i < sizeof at48 / sizeof at48[0]; i++)
+        CHECK(pinnacle_fx2fw_dev_image_clock(at48[i], NULL, 4, &rel) == FX2FW_IFCLK_48MHZ && rel == 0);
+    /* the .lint's drive entry: renamed to a name without the token, still 30 MHz */
+    CHECK(pinnacle_fx2fw_dev_image_clock("test.rbf", "araw30", 4, &rel) == 0 && rel == 0);
+    CHECK(pinnacle_fx2fw_dev_image_clock("araw_cvbs.rbf", "araw", 4, &rel) == FX2FW_IFCLK_48MHZ);
+    CHECK(pinnacle_fx2fw_dev_image_clock(NULL, NULL, 4, &rel) == FX2FW_IFCLK_48MHZ);
+    /* no token: the design's row (dv: 30 MHz and released) */
+    CHECK(pinnacle_fx2fw_dev_image_clock("dv_dbg.rbf", "dv_dbg", 1, &rel) == 0 && rel == 1);
 }
 
 /* ------------------------------------------------------------------ tunnel I2C binding */

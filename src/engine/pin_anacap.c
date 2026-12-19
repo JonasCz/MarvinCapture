@@ -1092,7 +1092,7 @@ void pin_anacap_summary(pin_anacap_t *c, char *buf, size_t cap)
              "%s %s: slots %llu (good %llu, damaged %llu, repeated %llu, black %llu, no video %llu); "
              "LONG %llu, SHORT %llu, missing lines %llu, sync losses %llu, CLK %llu, Y/C slips %llu; "
              "audio %llu (fill %llu in %llu gaps, jumps %llu); packets lost %llu; "
-             "edges (not losses): lead-in %llu samples, tail %llu, part frames %llu",
+             "edges (not losses): lead-in %llu samples, tail %llu, part frames %llu; slot grid %s%llu",
              c->c.mode == PIN_ANACAP_ARAW ? "araw" : "acap", c->c.ntsc ? "NTSC" : "PAL",
              (unsigned long long)s->slots, (unsigned long long)s->slots_good,
              (unsigned long long)s->slots_damaged, (unsigned long long)s->slots_repeated,
@@ -1103,5 +1103,8 @@ void pin_anacap_summary(pin_anacap_t *c, char *buf, size_t cap)
              (unsigned long long)s->audio_samples, (unsigned long long)s->audio_fill,
              (unsigned long long)s->audio_gaps, (unsigned long long)s->audio_jumps,
              (unsigned long long)s->packets_lost, (unsigned long long)s->audio_lead,
-             (unsigned long long)s->audio_tail, (unsigned long long)s->frames_edge);
+             (unsigned long long)s->audio_tail, (unsigned long long)s->frames_edge,
+             c->c.mode == PIN_ANACAP_ARAW ? "from the stream start (raw records), slot 0 at sample "
+             : s->aligned ? "aligned, slot 0 at sample " : "NOT aligned (no frame start in the lead-in), slot 0 at sample ",
+             (unsigned long long)s->slot0_sample);
 }

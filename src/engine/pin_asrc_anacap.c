@@ -1185,7 +1185,7 @@ static pinnacle_status_t src_run(void *ctx, const pin_asrc_sink_t *sink, pin_asr
             drain(c, &tmp, &tmp_cap, 0, UINT64_MAX);   /* what arrived before the streams went off */
         pin_anacap_finish(c->ac);
         counters_update(c);
-        char sum[512];
+        char sum[768];
         pin_anacap_summary(c->ac, sum, sizeof(sum));
         pin_logf(PIN_LOG_INFO, "analog: %s%s\n", sum,
                  c->ring.overflows ? " (host ring overflowed: transfers dropped)" : "");
