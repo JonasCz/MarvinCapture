@@ -108,8 +108,7 @@ end (blocks complete in order; a missing writeback is covered by the next one; a
 ring position after everything taken before it, so host empties dropped for the debt are freed too). The
 fallback "free block k when k + 2 is fetched" (reg 60 b3) was **not built** (LE budget): if the FW3226 writes no
 IT status, it needs a rebuild. The writeback's xferStatus event code is checked: anything but `ack_complete`
-(0x11) is counted (reg 71); the last writeback's timeStamp (72-73) and the first data block's (76-77, 78 b0 =
-seen) are kept: a timeStamp is the cycle the packet went out in (seconds b15:13, count b12:0).
+(0x11) is counted (reg 71); the first data block's timeStamp (76-77, 78 b0 = seen) is kept: a timeStamp is the cycle the packet went out in (seconds b15:13, count b12:0).
 
 ## 5. Underruns, cycleMatch, timing
 
@@ -154,18 +153,17 @@ seen) are kept: a timeStamp is the cycle the packet went out in (seconds b15:13,
 | 66-67 | R | ring free quadlets, u16 (0..1024) |
 | 68-69 | R | data packets assigned, u16 |
 | 6c-6d | R | underrun blocks while playing, u16 |
-| 6e-6f | R | host empties dropped for the debt, u16 |
+| 6e | R | host empties dropped for the debt, u8 |
 | 70 | R | debt (u8, saturating) |
 | 71 | R | writebacks whose event code is not 0x11 (u8, sat.) |
-| 72-73 | R | the last writeback's timeStamp |
 | 76-77, 78 | R | the first data block's writeback timeStamp; 78 b0 = it came |
 | 7e | R | odd fetches / writebacks: a block neither next nor in flight (u8, sat.) |
 | 80 | R | rec_out's expected seq8 |
 | 81 | R | packets pending in the ring (u8) |
 | 9d, 9e-9f, a0-ff | R | the event drain (section 6) |
 
-6a-6b, 74-75, 79, 7a-7d, 7f read 0 (dropped to fit: host empties assigned, xferStatus byte, records and OUT
-packets counted, writebacks seen). The host's decoder (`pin_itrec_status_decode`) reads the block 60-81 as
+6a-6b, 6f, 72-75, 79, 7a-7d, 7f read 0 (dropped to fit: host empties assigned, the last writeback, records
+and OUT packets counted, writebacks seen). The host's decoder (`pin_itrec_status_decode`) reads the block 60-81 as
 the spec first had it; those fields read 0.
 
 ## 6. Events, replies and notices over I2C (the drain port)
@@ -300,7 +298,15 @@ fast / slow, tb_dv_ir ir / refetch / slow); `run.sh` base benches: see section 1
 
 ## 13. Build (Quartus 11.0, VM `re`, `fpga/dvout/build.sh`, IFCLK 30 MHz)
 
-BUILD_RESULT
+| Image | LEs | M4K | Setup / hold slack (30 MHz) | Fmax | Lint |
+|---|---|---|---|---|---|
+| `out/dvout.rbf` (seed 3) | **2,866 / 2,910 (98 %, 44 free)** | **12 / 13** (target RAM 1, queue 1, event FIFO 1, block table + template 1, ring 8) | 6.90 / 0.82 ns | 37.8 MHz | PASS, both gates + tristate, **crc a01bd83d** |
+
+sha256 48ec34bd1a4c2687..., 78,422 bytes. No unconstrained paths, no critical warnings. Seed 1 also routes
+(2,866 LEs) but fails the lint's bitstream gate on pad 50 (unused, 1 bit off: the known seed sensitivity of the
+dv images); dvout.qsf has SEED 3. Placement and routing take ~20 min in the loaded VM (98 %). **Manifest
+entry to add (lead):** `("dvout", 0x5, "fpga/dvout/out/dvout.rbf", 30, 1)`; `fpga/dvout/out/` needs a
+`.gitignore` line like the other images.
 
 Fitting took trims (map 4,102 -> 3,6xx LEs): the ring and the block table as explicit M4Ks with byte enables
 (no read-during-write pass-through logic, no write shift register), the template in the block table's M4K
