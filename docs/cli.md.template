@@ -12,7 +12,8 @@ terminal the CLI wraps it to the window width; piped, it is left unwrapped.
 
 `-i svideo` and `-i composite` capture through our own analog images: `acap` (the decoder chip's
 picture, BT.656) by default, `araw` (raw samples, decoded by this program) with `--decoder
-software` (PAL S-Video; not on phones). Nothing in this version has run on a unit yet (round 13).
+software` (PAL S-Video; not on phones). acap through this CLI was checked on a 500-USB (Linux, 2026-12-19):
+10 minutes each of S-Video and composite, every frame good, 1920 samples per frame, nothing lost.
 What a frame shows when parts of it are lost (lost USB packets, damaged lines) follows the
 settings file's `[Analog]` keys: `conceal_heavy_percent` (50: more than this share of rows bad
 counts as heavy), `conceal_light` (patch: the bad rows from the frame before), `conceal_heavy`
@@ -20,11 +21,27 @@ counts as heavy), `conceal_light` (patch: the bad rows from the frame before), `
 of `patch`, `repeat`, `black`, `pass`. A replay of an analog USB dump (`MarvinFpgaTool
 fw-acap-capture --raw FILE`) runs through the same path: `-d FILE -i composite`.
 
+## Analog playout
+
+`--playout FILE` plays a file out of the analog outputs (S-Video, composite and the audio out at
+once) of a MovieBox Deluxe, 700-USB or 710-USB, on our `aplay` image; `--playout avsync` plays the
+A/V sync test clip. It runs alone (no session); capture on another unit with a second
+`MarvinCaptureCLI`:
+
+```
+MarvinCaptureCLI -d 60200246 --playout clip.mkv
+MarvinCaptureCLI -d 61702907 -i svideo --capture copy.mkv --wait-any nosignal=00:00:10
+```
+
+The file must be 720 x 576 at 25 fps or 720 x 480 at 29.97 fps (no scaling) in a codec the program
+reads (uncompressed, DV, MPEG-2, FFV1; not H.264: convert it first, e.g. `ffmpeg -i in.mp4 -c:v
+mpeg2video -q:v 2 -c:a pcm_s16le out.mkv`).
+
 ## Not in this version
 
-DV/HDV and analog playout from the CLI (the former `MarvinPlayoutDV` and `MarvinPlayoutAnalog`) are
-not in this version; the core has an analog playout API (`pin_playout_*`, the aplay image) that no
-program uses yet; see [playout.md](playout.md) and [playout-analog.md](playout-analog.md).
+DV/HDV playout from the CLI (the former `MarvinPlayoutDV`) is not in this version; see
+[playout.md](playout.md). [playout-analog.md](playout-analog.md) describes the removed
+`MarvinPlayoutAnalog`.
 
 ## FPGA images
 

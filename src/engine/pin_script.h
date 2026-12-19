@@ -163,6 +163,8 @@ struct pin_script {
     int exit_when_done;
     int version;                    /* --version: print the version, nothing else */
     int list_devices;               /* --list-devices: print the device list, nothing else */
+    int playout;                    /* --playout: plays playout_opts out of the unit, no session */
+    pin_playout_opts_t playout_opts;
     pin_script_settings_t initial;  /* settings given before the first action (all of them if none) */
     pin_script_item_t *items;
     int nitems, cap_items;

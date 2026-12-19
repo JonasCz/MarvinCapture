@@ -17,7 +17,7 @@ Settings:
   -d, --device ID          device id (usb:2-1), serial (as on the label: its last 8 digits, e.g. 61702907), or a .dv/.ts/.m2t file or a dv image USB dump to replay (default: first device). See the device list at the end of this text. Only before the first action.
                            fd:N: the USB device behind open file descriptor N, for Android, where programs cannot list USB devices (Termux: termux-usb passes the descriptor; see docs/cli.md). Linux and Android only.
   -i, --input dv|svideo|composite
-                           dv = DV and HDV over FireWire (default). svideo / composite: not available in this version (they come back with our own analog FPGA images)
+                           dv = DV and HDV over FireWire (default). svideo / composite: the analog inputs (S-Video, composite) with their audio
   --std S                  analog standard: auto pal ntsc pal-m pal-n pal-60 ntsc-443 ntsc-j secam (default auto)
   --format KEY             output file format. Overrides the file extension if one is given with the file name passed to --capture; the format's extension is appended if none is given. One per input signal type:
                              analog (-i svideo|composite)  avi ffv1-mkv h264-mkv hevc-mkv
@@ -105,6 +105,9 @@ Actions:
                            block until all conditions are met
   --wait [COND[,COND...]]  same as --wait-any; bare --wait is --wait-any idle
   Any number of waits can follow each other; they run one after another.
+  --playout FILE|avsync|avsync-ntsc
+                           plays FILE, or the A/V sync test clip (black with a frame counter, a white frame with a 1 kHz beep every 2 s; PAL, or NTSC with avsync-ntsc), out of the unit's analog outputs: S-Video, composite and the audio out at once. Only the MovieBox Deluxe, 700-USB and 710-USB have them. FILE: 720 x 576 at 25 fps or 720 x 480 at 29.97 fps (no scaling), uncompressed or a codec this program reads (DV, MPEG-2, FFV1), audio resampled to 48 kHz. Runs alone: only -d, --log and --debug go with it (capture on another unit with a second MarvinCaptureCLI). Ends at the end of the file, after --playout-time, or with Ctrl+C; the outputs then go dark.
+  --playout-time DUR       stop the playout after DUR (default: the end of the file; the test clip runs until Ctrl+C)
 
 Wait conditions (DUR is HH:MM:SS or HH:MM:SS:FF, no leading +; or plain: 80s, 1m30s, 2h, 1h2m3s, or a bare number of seconds such as 80; at most 99:59:59. In HH:MM:SS minutes and seconds are 0-59: write 00:01:00 or 1m, not 00:00:60. timecode= takes only HH:MM:SS:FF):
   idle[=DUR]               the deck was moving after the last transport command and is now stopped or paused, and has stayed still for DUR (default 00:00:05; never less than about 3 s). Met at once if no transport command was sent since the last idle wait and the deck is stopped or paused. DV/HDV input only.
@@ -145,7 +148,8 @@ Examples:
 
 `-i svideo` and `-i composite` capture through our own analog images: `acap` (the decoder chip's
 picture, BT.656) by default, `araw` (raw samples, decoded by this program) with `--decoder
-software` (PAL S-Video; not on phones). Nothing in this version has run on a unit yet (round 13).
+software` (PAL S-Video; not on phones). acap through this CLI was checked on a 500-USB (Linux, 2026-12-19):
+10 minutes each of S-Video and composite, every frame good, 1920 samples per frame, nothing lost.
 What a frame shows when parts of it are lost (lost USB packets, damaged lines) follows the
 settings file's `[Analog]` keys: `conceal_heavy_percent` (50: more than this share of rows bad
 counts as heavy), `conceal_light` (patch: the bad rows from the frame before), `conceal_heavy`
@@ -153,11 +157,27 @@ counts as heavy), `conceal_light` (patch: the bad rows from the frame before), `
 of `patch`, `repeat`, `black`, `pass`. A replay of an analog USB dump (`MarvinFpgaTool
 fw-acap-capture --raw FILE`) runs through the same path: `-d FILE -i composite`.
 
+## Analog playout
+
+`--playout FILE` plays a file out of the analog outputs (S-Video, composite and the audio out at
+once) of a MovieBox Deluxe, 700-USB or 710-USB, on our `aplay` image; `--playout avsync` plays the
+A/V sync test clip. It runs alone (no session); capture on another unit with a second
+`MarvinCaptureCLI`:
+
+```
+MarvinCaptureCLI -d 60200246 --playout clip.mkv
+MarvinCaptureCLI -d 61702907 -i svideo --capture copy.mkv --wait-any nosignal=00:00:10
+```
+
+The file must be 720 x 576 at 25 fps or 720 x 480 at 29.97 fps (no scaling) in a codec the program
+reads (uncompressed, DV, MPEG-2, FFV1; not H.264: convert it first, e.g. `ffmpeg -i in.mp4 -c:v
+mpeg2video -q:v 2 -c:a pcm_s16le out.mkv`).
+
 ## Not in this version
 
-DV/HDV and analog playout from the CLI (the former `MarvinPlayoutDV` and `MarvinPlayoutAnalog`) are
-not in this version; the core has an analog playout API (`pin_playout_*`, the aplay image) that no
-program uses yet; see [playout.md](playout.md) and [playout-analog.md](playout-analog.md).
+DV/HDV playout from the CLI (the former `MarvinPlayoutDV`) is not in this version; see
+[playout.md](playout.md). [playout-analog.md](playout-analog.md) describes the removed
+`MarvinPlayoutAnalog`.
 
 ## FPGA images
 
