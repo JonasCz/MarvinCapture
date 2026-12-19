@@ -45,6 +45,7 @@ def arg(name, default=None, conv=str):
 
 
 PAIRS_PER_SAMPLE = 281.25
+DIAG_TRAILER = 12                         # acap_diag record trailer (record byte 5 b6)
 DESIGN = arg('--design', 2, int)          # 2 acap, 4 araw
 
 
@@ -122,6 +123,11 @@ def parse(r):
     if r[0] != 1 or len(b) < 7:
         err('record type %d length %d' % (r[0], len(b))); return None
     n = b[5] & 7
+    dg = None
+    if b[5] & 0x40:                           # acap_diag: a 12-byte trailer after the samples
+        if len(b) < 7 + 4 * n + DIAG_TRAILER:
+            err('record too short for its diag trailer'); return None
+        dg, b = b[len(b) - DIAG_TRAILER:], b[:len(b) - DIAG_TRAILER]
     plen = len(b) - 7 - 4 * n
     if plen < 0:
         err('record too short for %d samples' % n); return None
@@ -130,7 +136,7 @@ def parse(r):
     return dict(f=b[0] & 1, v=b[0] >> 1 & 1, fstart=b[0] >> 2 & 1, synth=b[0] >> 3 & 1, resync=b[0] >> 4 & 1,
                 vdrop=b[0] >> 5 & 1, pay=b[0] >> 6 & 1, raw=b[0] >> 7, coded=(b[0] >> 7) & (b[0] >> 2) & 1, w12=int.from_bytes(b[1:3], 'little'),
                 first=int.from_bytes(b[3:5], 'little'), n=n, sovf=b[5] >> 3 & 1, nrdy=b[5] >> 4 & 1,
-                inval=b[5] >> 5 & 1, lfl=b[6], payload=b[7:7 + plen], smp=smp, drops=r[2])
+                inval=b[5] >> 5 & 1, lfl=b[6], payload=b[7:7 + plen], smp=smp, drops=r[2], dg=dg)
 
 
 # ------------------------------------------------------------------ BT.656 reference (acap_llc)
@@ -196,7 +202,7 @@ def ref656(s, start, lpairs):
                 if cur['act']:
                     cur['act'] = False; cur['noeav'] = True
                 elif not cur['had_sav']:
-                    cur['act'] = True; cur['had_sav'] = True
+                    cur['act'] = True; cur['had_sav'] = True; cur['sav'] = i
                     cur['prot'] = cur['prot'] or not ok
                     cur['fvc'] = f != cur['f'] or v != cur['v']
                     if cur['synth']:
@@ -292,6 +298,7 @@ def check_656(recs, per, line_len, stats, faults, sn):
         if r['lfl'] and r['pay']:
             stats['flagged_%02x' % r['lfl']] += 1
         r['pstart'] = x['start']
+        r['pidx'] = j - 1
     stats['records_dropped'] += skipped
     if faults:
         want = {0x01, 0x02, 0x08}

@@ -26,6 +26,7 @@
 #include "avi_writer.h"
 #include "pin_acap.h"
 #include "pin_acapout.h"
+#include "pin_acapdiag.h"
 #include "pin_aplay.h"
 #include "pin_deck.h"
 #include "pin_devsel.h"
@@ -252,6 +253,15 @@ static void usage(void)
 "                 S-Video, default on) is switched on once the host knows the Y / C phase; araw:\n"
 "                 SAA7113 fixed gain --gain (-3 dB default; agc = the vendor AGC). A stream that\n"
 "                 stops (no records for 300 ms) ends the capture with RESULT CHECK\n"
+"                 A/B and LONG-line options (acap-image.md section 14): --video-off (stubs only: the FD\n"
+"                 bus nearly idle), --aclink-off (AC-link gate closed during the stream: no SYNC /\n"
+"                 SDATA_OUT edges, no audio), --codec-hold (codec RESET# low while streaming: BIT_CLK\n"
+"                 stopped, no codec activity at all), --i2c-speed 100|400 (FX2 I2C clock for the session),\n"
+"                 --i2c-load N (N 8-byte register reads every 100 ms during the stream: I2C traffic as\n"
+"                 an aggressor; default 0 = no I2C while streaming). acap_diag image (register 3d b4)\n"
+"                 only: --diag-inject 0..3|off (FD injector pattern: 0 all bits each idle cycle, 1 every\n"
+"                 2nd, 2 FD0 / pad 7, 3 FD7 / pad 144), --diag-thresh N, --diag-trace FILE (the trace\n"
+"                 ring around the first detection); prints the per-line evidence and statistics\n"
 "  fw-fpga-load IMAGE.rbf [--design X] [--ep2] [--clocks N] [--pulse US] [--force] [--dev-image]\n"
 "                 manifest and lint gates as load; PRST# asserted, the image's IFCLK (dv 30 MHz, acap / aplay\n"
 "                 48 MHz), PS load, PRST# released only for dv. --design or the file name\n"
@@ -392,6 +402,13 @@ typedef struct {
     /* fw-acap-capture */
     const char *input, *coder, *std_name, *gain;
     int test_pattern, yuv;
+    int video_off, aclink_off;    /* fw-acap-capture A/B: stubs only / AC-link gate closed while streaming */
+    int codec_hold;               /* fw-acap-capture A/B: codec RESET# (PD3) held low while streaming */
+    unsigned i2c_speed;           /* 100 / 400 kHz for the session (0 = leave) */
+    unsigned i2c_load;            /* register reads per 100 ms during the stream (I2C as an aggressor) */
+    int diag_inject;              /* acap_diag: injector pattern 0..3, -1 off */
+    int diag_thresh;              /* acap_diag: register 39, -1 = the image's default */
+    const char *diag_trace;       /* acap_diag: write the trace ring here */
     /* fw-dv-capture */
     int play, channel;            /* channel -1 = from the oPCR / 63 */
     unsigned pause_ms;
@@ -448,6 +465,21 @@ static int parse_opts(int argc, char **argv, int i, opts_t *o, const char **pos,
         else if (!strcmp(a, "--gain")) { NEEDV(); o->gain = v; }
         else if (!strcmp(a, "--std")) { NEEDV(); o->std_name = v; }
         else if (!strcmp(a, "--test-pattern")) o->test_pattern = 1;
+        else if (!strcmp(a, "--video-off")) o->video_off = 1;
+        else if (!strcmp(a, "--aclink-off")) o->aclink_off = 1;
+        else if (!strcmp(a, "--codec-hold")) o->codec_hold = 1;
+        else if (!strcmp(a, "--i2c-speed")) {
+            NEEDV();
+            o->i2c_speed = (unsigned)atoi(v);
+            if (o->i2c_speed != 100 && o->i2c_speed != 400) { fprintf(stderr, "error: --i2c-speed 100|400\n"); return -1; }
+        } else if (!strcmp(a, "--i2c-load")) { NEEDV(); o->i2c_load = (unsigned)atoi(v); }
+        else if (!strcmp(a, "--diag-inject")) {
+            NEEDV();
+            if (!strcmp(v, "off")) o->diag_inject = -1;
+            else if (v[0] >= '0' && v[0] <= '3' && !v[1]) o->diag_inject = v[0] - '0';
+            else { fprintf(stderr, "error: --diag-inject 0..3|off\n"); return -1; }
+        } else if (!strcmp(a, "--diag-thresh")) { NEEDV(); o->diag_thresh = atoi(v); }
+        else if (!strcmp(a, "--diag-trace")) { NEEDV(); o->diag_trace = v; }
         else if (!strcmp(a, "--play")) o->play = 1;
         else if (!strcmp(a, "--node")) { NEEDV(); o->node = v; }
         else if (!strcmp(a, "--channel")) {
@@ -3724,6 +3756,11 @@ typedef struct {
     uint64_t clk_used;          /* raw CLK records counted when the lane bit was last rewritten */
     unsigned lane_rewrites, lane_held;  /* phase changes followed (one per CLK event) / not followed (no CLK) */
     pin_acapout_stall_t stall;  /* no records for 300 ms */
+    /* acap_diag (register 3d b4): the trailers (USB thread, under sctx_t.mu) */
+    int diag;
+    pin_acapdiag_stats_t dg;
+    unsigned i2c_load;          /* register reads per poll (100 ms) while streaming */
+    uint64_t i2c_reads, i2c_fail;
 } acapcap_t;
 
 static acapcap_t *g_ac;
@@ -3779,6 +3816,12 @@ static void ac_on_frame(void *user, uint64_t slot, const uint8_t *frame, unsigne
     }
 }
 
+static void ac_on_diag(void *user, const uint8_t *rec, unsigned len, const uint8_t *tr)
+{
+    acapcap_t *x = user;
+    pin_acapdiag_feed(&x->dg, rec, len, tr);
+}
+
 static void ac_on_raw(void *user, uint64_t rec, unsigned flags, const uint8_t *data, unsigned len)
 {
     acapcap_t *x = user;
@@ -3825,18 +3868,31 @@ static int ac_saa_wr(pinnacle_fx2fw_t *c, uint8_t reg, uint8_t v)
 
 static pin_u32_unwrap_t g_up; /* IFCLK uptime (register 14-17) unwrapped over the stream */
 static int g_up_ok;
+static double g_up_t; /* stream time of the last uptime read */
 
 /* the coder on once the phase is known; a status line once a second */
 static int ac_poll(devctx_t *d, sctx_t *c, double t, int second)
 {
     acapcap_t *x = g_ac;
-    if (second && g_up_ok) { /* the 32-bit uptime wraps after 89.5 s at 48 MHz: read it each second (unwrapped) */
+    /* the 32-bit uptime wraps after 89.5 s at 48 MHz: one read every 60 s keeps the unwrap exact
+     * with the least I2C traffic while streaming (I2C edges are an LLC-aggressor suspect, acap-image.md 14) */
+    if (second && g_up_ok && t - g_up_t >= 60.0) {
         uint8_t ub[4];
+        g_up_t = t;
         if (rs_rd(d, 0x14, ub, 4) == 0)
             pin_u32_unwrap_feed(&g_up, ub[0] | ub[1] << 8 | ub[2] << 16 | (uint32_t)ub[3] << 24);
     }
+    /* I2C as an aggressor (A/B, --i2c-load): reads of the image's read-only registers 30-37 */
+    for (unsigned i = 0; i < x->i2c_load; i++) {
+        uint8_t b[8];
+        if (rs_rd(d, 0x30, b, sizeof b) == 0)
+            x->i2c_reads++;
+        else
+            x->i2c_fail++;
+    }
     pthread_mutex_lock(&c->mu);
     int ph = pin_acap_raw_phase(x->a);
+    uint64_t dg_p = x->dg.det_p, dg_n = x->dg.det_n, dg_long = x->dg.long_lines;
     pin_acap_stats_t s = *pin_acap_stats(x->a);
     pin_acapout_tally_t ty = x->tally;
     pthread_mutex_unlock(&c->mu);
@@ -3899,6 +3955,9 @@ static int ac_poll(devctx_t *d, sctx_t *c, double t, int second)
                    (unsigned long long)s.lines_vdrop, (unsigned long long)s.synth, (unsigned long long)s.slots,
                    (unsigned long long)s.slots_good, (unsigned long long)s.audio_samples,
                    (unsigned long long)s.audio_fill);
+        if (x->diag)
+            printf("%6.1f s  diag: detections + %llu / - %llu, LONG %llu\n", t, (unsigned long long)dg_p,
+                   (unsigned long long)dg_n, (unsigned long long)dg_long);
         fflush(stdout);
     }
     return 0;
@@ -3955,6 +4014,23 @@ static int fw_acap_capture(devctx_t *d, pinnacle_fx2fw_t *c, opts_t *o)
     if (o->test_pattern && is_raw) {
         printf("error: --test-pattern is acap's generator (araw has none)\n");
         return EXIT_USAGE;
+    }
+    int diag = !is_raw && (b3d & PIN_ACAPDIAG_3D_DIAG);
+    if (!diag && (o->diag_inject >= 0 || o->diag_thresh >= 0 || o->diag_trace)) {
+        printf("error: --diag-* need the acap_diag image (register 3d b4; 3d = %02x)\n", b3d);
+        return EXIT_USAGE;
+    }
+    if (diag && o->test_pattern) {
+        printf("error: acap_diag has no test generator\n");
+        return EXIT_USAGE;
+    }
+    if (o->i2c_speed) {
+        uint8_t i2ctl = 0;
+        if ((e = pinnacle_fx2fw_i2c_speed(c, o->i2c_speed == 400, &i2ctl)) != PINNACLE_FX2FW_OK) {
+            printf("I2C speed: ");
+            return fw_result(c, e);
+        }
+        printf("I2C: %u kHz (I2CTL %02x)\n", o->i2c_speed, i2ctl);
     }
     int coder_on = is_raw && svideo && !(o->coder && !strcmp(o->coder, "off"));
     if (is_raw && !svideo && o->coder && !strcmp(o->coder, "on"))
@@ -4013,6 +4089,7 @@ static int fw_acap_capture(devctx_t *d, pinnacle_fx2fw_t *c, opts_t *o)
     m.ntsc = ntsc;
     m.test_pattern = o->test_pattern;
     m.decimate = is_raw && !svideo;
+    m.video_off = o->video_off;
     uint8_t ir[PIN_ACAPOUT_REGS_MAX][2];
     size_t ni = pin_acapout_image_regs(&m, ir, PIN_ACAPOUT_REGS_MAX);
     for (size_t i = 0; i < ni; i++)
@@ -4060,6 +4137,35 @@ static int fw_acap_capture(devctx_t *d, pinnacle_fx2fw_t *c, opts_t *o)
         printf("Warning: no audio (the records will say \"codec not ready\"); `fw-power cycle` recovers a codec "
                "that does not start\n");
     }
+    if (o->aclink_off || o->codec_hold) {
+        /* A/B: SYNC and SDATA_OUT held low while streaming (the codec runs on BIT_CLK, sends no frames) */
+        if (ac_wr(d, 0x20, r20))
+            return EXIT_DEVICE;
+        printf("AC-link gate closed for the stream: no SYNC / SDATA_OUT edges, no audio\n");
+    }
+    if (o->codec_hold) {
+        /* A/B: the codec held in reset (PD3 low, gate closed first): BIT_CLK stops, no codec activity at all;
+         * the next fw-acap-capture resets it again (gated) */
+        if (pinnacle_fx2fw_line(c, FX2FW_LINE_CODEC_RST, FX2FW_LEVEL_LOW, NULL) != PINNACLE_FX2FW_OK)
+            return EXIT_DEVICE;
+        sleep_ms(5);
+        rs_rd(d, 0x30, &r30, 1);
+        printf("Codec held in reset for the stream (--codec-hold): register 30 = %02x (BIT_CLK %s)\n", r30,
+               (r30 & 4) ? "STILL RUNNING" : "stopped");
+    }
+    if (diag) {
+        if (o->diag_thresh >= 0 && ac_wr(d, PIN_ACAPDIAG_REG_THRESH, (uint8_t)o->diag_thresh))
+            return EXIT_DEVICE;
+        if (ac_wr(d, PIN_ACAPDIAG_REG_INJECT, (uint8_t)pin_acapdiag_inject_reg(o->diag_inject >= 0,
+                                                                             o->diag_inject >= 0 ? (unsigned)o->diag_inject : 0)) ||
+            ac_wr(d, PIN_ACAPDIAG_REG_TRACE, 0x0d))    /* arm the trace: trigger on + and - detections */
+            return EXIT_DEVICE;
+        uint8_t th = 0;
+        rs_rd(d, PIN_ACAPDIAG_REG_THRESH, &th, 1);
+        printf("acap_diag: detection threshold %u, FD injector %s, trace armed\n", th,
+               o->diag_inject < 0 ? "off" : o->diag_inject == 0 ? "all bits every idle cycle" :
+               o->diag_inject == 1 ? "all bits every 2nd idle cycle" : o->diag_inject == 2 ? "FD0 (pad 7)" : "FD7 (pad 144)");
+    }
 
     /* 8. host side: pin_acap and the outputs */
     acapcap_t *x = calloc(1, sizeof(*x));
@@ -4070,6 +4176,14 @@ static int fw_acap_capture(devctx_t *d, pinnacle_fx2fw_t *c, opts_t *o)
     x->coder_on = coder_on;
     x->coder_reg = -1;
     x->coder_ph = -1;
+    x->diag = diag;
+    x->i2c_load = o->i2c_load;
+    {
+        pin_acapdiag_config_t dc;
+        /* the IFCLK the image runs at: acap_diag30 by its name, else 48 MHz */
+        pin_acapdiag_config(&dc, ntsc, o->image && strstr(o->image, "30.rbf") ? 30 : 48);
+        pin_acapdiag_init(&x->dg, &dc);
+    }
     pin_acapout_stall_init(&x->stall, 300);
     pin_acap_config_t pc;
     if (ntsc)
@@ -4080,6 +4194,7 @@ static int fw_acap_capture(devctx_t *d, pinnacle_fx2fw_t *c, opts_t *o)
     pc.on_audio = ac_on_audio;
     pc.on_raw = ac_on_raw;
     pc.on_frame = ac_on_frame;
+    pc.on_diag = diag ? ac_on_diag : NULL;
     pc.user = x;
     pin_acapout_tally_init(&x->tally);
     char path[1200];
@@ -4133,6 +4248,8 @@ static int fw_acap_capture(devctx_t *d, pinnacle_fx2fw_t *c, opts_t *o)
     if (so.secs <= 0)
         so.secs = 10;
     secs = so.secs;
+    if (o->i2c_load)
+        printf("I2C load during the stream: %u register reads (8 bytes) every 100 ms\n", o->i2c_load);
     printf("Streaming %.1f s: %s, %s %s%s%s\n", so.secs, is_raw ? "raw" : "BT.656", svideo ? "S-Video" : "composite",
            ntsc ? "NTSC" : "PAL", is_raw ? (coder_on ? ", coder MED + LS4 once the phase is known" : ", coder off") : "",
            o->test_pattern ? ", TEST PATTERN" : "");
@@ -4142,6 +4259,7 @@ static int fw_acap_capture(devctx_t *d, pinnacle_fx2fw_t *c, opts_t *o)
     uint8_t up0[4] = { 0 }, up1[4] = { 0 };
     int up_ok = rs_rd(d, 0x14, up0, 4) == 0;
     g_up_ok = up_ok;
+    g_up_t = 0.0;
     g_up = (pin_u32_unwrap_t){ 0 };
     pin_u32_unwrap_feed(&g_up, up_ok ? up0[0] | up0[1] << 8 | up0[2] << 16 | (uint32_t)up0[3] << 24 : 0);
     uint64_t up_t0 = mono_ms();
@@ -4154,6 +4272,23 @@ static int fw_acap_capture(devctx_t *d, pinnacle_fx2fw_t *c, opts_t *o)
     int cdc_ok = rs_rd(d, 0x34, &cdcmax, 1) == 0;
     int pll_ok = rs_rd(d, 0x35, &pll35, 1) == 0;
     ac_wr(d, 0x2a, 0);
+    uint8_t dgr[7] = { 0 };
+    int dgr_ok = 0;
+    static uint8_t tbytes[PIN_ACAPDIAG_TRACE_N * 4];
+    int trace_ok = 0;
+    if (diag) {
+        ac_wr(d, PIN_ACAPDIAG_REG_INJECT, 0);
+        dgr_ok = rs_rd(d, PIN_ACAPDIAG_REG_DETP, dgr, 7) == 0;
+        if (dgr_ok && (dgr[4] & 2)) {
+            trace_ok = 1;
+            for (unsigned pg = 0; pg < PIN_ACAPDIAG_TRACE_N / PIN_ACAPDIAG_TRACE_PAGE && trace_ok; pg++) {
+                uint8_t *q = tbytes + pg * 128;
+                if (ac_wr(d, PIN_ACAPDIAG_REG_PAGE, (uint8_t)pg) || rs_rd(d, PIN_ACAPDIAG_REG_WINDOW, q, 64) != 0 ||
+                    rs_rd(d, PIN_ACAPDIAG_REG_WINDOW + 64, q + 64, 64) != 0)
+                    trace_ok = 0;
+            }
+        }
+    }
     if (sc.p) {
         /* the stream ended in run_stream (pin_fpkt flushed): close the frame and the audio */
         pin_acap_flush(x->a);
@@ -4242,6 +4377,48 @@ static int fw_acap_capture(devctx_t *d, pinnacle_fx2fw_t *c, opts_t *o)
                    cdcmax >= 248 ? " (FULL: data lost there)" : "");
         else
             printf("\n");
+        if (s->clk_records)
+            printf("CLK records (the LLC side restarted after a PLL1 lock loss): %llu\n", (unsigned long long)s->clk_records);
+        if (o->i2c_load)
+            printf("I2C load: %llu register reads during the stream (%llu failed)\n", (unsigned long long)x->i2c_reads,
+                   (unsigned long long)x->i2c_fail);
+        if (diag) {
+            static char rep[16384];
+            pin_acapdiag_report(&x->dg, secs / 3600.0, rep, sizeof rep);
+            fputs(rep, stdout);
+            if (dgr_ok)
+                printf("  registers: + detections %u, - %u (this stream), threshold %u, trace %s\n",
+                       dgr[0] | dgr[1] << 8, dgr[2], dgr[3], (dgr[4] & 2) ? "frozen" : (dgr[4] & 1) ? "triggered" : "not triggered");
+            if (trace_ok) {
+                uint32_t raw[PIN_ACAPDIAG_TRACE_N], ord[PIN_ACAPDIAG_TRACE_N];
+                pin_acapdiag_trace_t tr;
+                unsigned wa = dgr[5] | (unsigned)(dgr[6] >> 7) << 8;
+                pin_acapdiag_trace_entries(tbytes, raw);
+                pin_acapdiag_trace_analyse(raw, wa, x->dg.c.window * 3 / 2, &tr, ord);
+                printf("  trace: detection at entry %u; N steps %+.2f LLC edges at entry %d; within +-8 cycles: SLWR %u, "
+                       "FD edges %u, SDATA_OUT edges %u, SCL edges %u, SDA edges %u (whole trace: SLWR %u, FD edges %u)\n",
+                       tr.det, tr.step, tr.step_at, tr.slwr8, tr.fde8, tr.sdo8, tr.scl8, tr.sda8, tr.slwr_all, tr.fde_all);
+                if (o->diag_trace) {
+                    FILE *ft = pin_fs_fopen(o->diag_trace, "w");
+                    if (ft) {
+                        fprintf(ft, "# acap_diag trace, oldest first: entry N[5:0] FDedges SLWR FIFOADR1 SDO SCL SDA PST DET INJ\n");
+                        for (unsigned i = 0; i < PIN_ACAPDIAG_TRACE_N; i++) {
+                            uint32_t e = ord[i];
+                            fprintf(ft, "%u %u %u %u %u %u %u %u %u %u %u\n", i, PIN_ACAPDIAG_T_N(e), PIN_ACAPDIAG_T_FDE(e),
+                                    !!(e & PIN_ACAPDIAG_T_SLWR), !!(e & PIN_ACAPDIAG_T_FA1), !!(e & PIN_ACAPDIAG_T_SDO),
+                                    !!(e & PIN_ACAPDIAG_T_SCL), !!(e & PIN_ACAPDIAG_T_SDA), !!(e & PIN_ACAPDIAG_T_PST),
+                                    !!(e & PIN_ACAPDIAG_T_DET), !!(e & PIN_ACAPDIAG_T_INJ));
+                        }
+                        fclose(ft);
+                        printf("  trace written to %s\n", o->diag_trace);
+                    } else {
+                        perror(o->diag_trace);
+                    }
+                }
+            } else if (dgr_ok) {
+                printf("  trace: not frozen (no detection in this stream)\n");
+            }
+        }
         if (x->stall.stalls)
             printf("STALL: the stream delivered no records for %.2f s (first at %.2f s, %llu stalls)\n",
                    x->stall.longest, x->stall.first_t, (unsigned long long)x->stall.stalls);
@@ -6039,6 +6216,8 @@ static void opts_default(opts_t *o)
     o->expect_version = -1;
     o->fw_variant = -1;
     o->channel = -1;
+    o->diag_inject = -1;
+    o->diag_thresh = -1;
 }
 
 int main(int argc, char **argv)

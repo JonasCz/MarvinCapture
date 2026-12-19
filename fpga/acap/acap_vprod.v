@@ -14,13 +14,18 @@
 // final. xtra16 reserves 16 more bytes per record (a coded record may exceed the raw size slightly).
 // c_cod / c_clen: a coded record's CODED flag (byte 0 b2) and real length, for the header.
 //
+// DIAG (acap_diag): every record ends with DG = 12 trailer bytes after its samples (acap_diag.v), byte 7
+// (the sample count byte) b6 says so; they are written in S_HDR before the header. The LLC side's
+// parameter words that come before the BND (L, S of the period) are handed to acap_diag (d_par).
+//
 // Admission at each BND: the payload if the window (or raw mode) wants it and the FIFO has room for
 // the whole record plus RESERVE bytes; else a stub (header + samples, VDROP when the payload was
 // wanted); else the record is dropped (the FIFO counts it; the samples of that period are lost and
 // the next record's sample index shows how many).
 module acap_vprod #(
     parameter integer RESERVE = 128,       // bytes kept free for stubs when admitting a payload
-    parameter integer MAXS    = 7          // samples per record (3 bits)
+    parameter integer MAXS    = 7,         // samples per record (3 bits)
+    parameter integer DIAG    = 0          // acap_diag: a DG-byte trailer per record
 ) (
     input  wire        clk,
     input  wire        clr,            // streams off
@@ -67,8 +72,13 @@ module acap_vprod #(
     input  wire        hhold,          // coder: no header bytes yet
     input  wire        xtra16,         // coder on: reserve 16 bytes more per record
     input  wire        c_cod,          // coder: this record is coded (CODED flag, length c_clen)
-    input  wire [12:0] c_clen
+    input  wire [12:0] c_clen,
+    // DIAG: a parameter word in the open record (f_q[15:0] is the word); trailer byte d_idx
+    output wire        d_par,
+    output wire [3:0]  d_idx,
+    input  wire [7:0]  d_byte
 );
+    localparam integer DG = DIAG != 0 ? 12 : 0;   // trailer bytes
     // ------------------------------------------------------------ words
     wire        w_dat  = !f_empty && (f_q[17] == 1'b0);
     wire        w_pair = f_q[16] == 1'b0;
@@ -104,7 +114,7 @@ module acap_vprod #(
     reg        sovf, s_nrdy, s_inv;
     reg [7:0]  lfl;                        // line flags
     reg [15:0] first;                      // first sample index of this record
-    reg [3:0]  hk;                         // header byte / sample byte index
+    reg [4:0]  hk;                         // S_HDR: trailer bytes 0..DG-1, then the header bytes
     reg        swr;                        // writing a sample (4 bytes)
     reg [1:0]  sk;
     reg [15:0] tmo;
@@ -114,17 +124,20 @@ module acap_vprod #(
     wire [11:0] pbytes  = raw ? (deci ? {2'b00, raw_pairs} : {1'b0, raw_pairs, 1'b0}) : {1'b0, line_len};
     wire        win_ok  = arg[6] && (!arg[1] || win_flags[0]) && (lno >= win_first) && (lno <= win_last) &&
                           !(arg[0] ? win_flags[2] : win_flags[1]) && !arg[3];
-    wire [12:0] len_full = 13'd9 + {1'b0, pbytes} + 13'd4 * MAXS + (xtra16 ? 13'd16 : 13'd0);
-    wire [12:0] len_stub = 13'd9 + 13'd4 * MAXS;
-    wire [12:0] clen_u   = 13'd9 + {1'b0, P} + {8'd0, n, 2'b00};
+    wire [12:0] len_full = 13'd9 + DG + {1'b0, pbytes} + 13'd4 * MAXS + (xtra16 ? 13'd16 : 13'd0);
+    wire [12:0] len_stub = 13'd9 + DG + 13'd4 * MAXS;
+    wire [12:0] clen_u   = 13'd9 + DG + {1'b0, P} + {8'd0, n, 2'b00};
     wire [12:0] clen     = c_cod ? c_clen : clen_u;   // coded: the coder's length
     wire [12:0] clen_p   = clen - 13'd2;   // the record header's length field: the bytes after it
     wire [12:0] soff     = 13'd9 + {1'b0, P} + {8'd0, n, 2'b00} + {11'd0, sk};
 
     // header bytes (written last)
     reg [7:0] hb;
+    wire [4:0] hh = hk - DG;               // header byte index in S_HDR
+    wire       h_tr = DG != 0 && hk < DG;  // a trailer byte
+    assign d_idx = hk[3:0];
     always @(*) begin
-        case (hk)
+        case (hh[3:0])
         4'd0: hb = {4'h1, clen_p[11:8]};
         4'd1: hb = clen_p[7:0];
         4'd2: hb = raw ? {1'b1, pay, !pay && want, 2'd0, c_cod, keep2, deci}
@@ -133,7 +146,7 @@ module acap_vprod #(
         4'd4: hb = raw ? rcnt[15:8] : {fcnt, lno[10:8]};
         4'd5: hb = first[7:0];
         4'd6: hb = first[15:8];
-        4'd7: hb = {2'b00, s_inv, s_nrdy, sovf, n};
+        4'd7: hb = {1'b0, DG != 0, s_inv, s_nrdy, sovf, n};
         default: hb = lfl;
         endcase
     end
@@ -153,6 +166,7 @@ module acap_vprod #(
         default: f_rd = 1'b0;
         endcase
     end
+    assign d_par = DIAG != 0 && !raw && st == S_OPEN && !swr && !s_go && w_par;
     wire take_byte = st == S_OPEN && !swr && !s_go && w_dat && !hold;
     assign s_plen = P;
     assign s_frz  = st == S_HDR && !swr;
@@ -257,11 +271,16 @@ module acap_vprod #(
             if (swr || s_go || hold) ;
             else if (pay && dcnt != P) begin
                 p_en <= 1'b1; p_off <= 13'd9 + {1'b0, dcnt}; p_data <= 8'h00; dcnt <= dcnt + 12'd1;
-            end else begin hk <= 4'd0; st <= S_HDR; end
+            end else begin hk <= 5'd0; st <= S_HDR; end
         S_HDR:                              // samples are frozen from here (a new one waits)
             if (!swr && !hhold) begin
-                p_en <= 1'b1; p_off <= {9'd0, hk}; p_data <= hb; hk <= hk + 4'd1; p_hdr <= 1'b1;
-                if (hk == 4'd8) begin
+                p_en <= 1'b1; hk <= hk + 5'd1;
+                if (h_tr) begin             // trailer byte hk after the samples
+                    p_off <= 13'd9 + {1'b0, P} + {8'd0, n, 2'b00} + {8'd0, hk}; p_data <= d_byte;
+                end else begin
+                    p_off <= {8'd0, hh}; p_data <= hb; p_hdr <= 1'b1;
+                end
+                if (hh == 5'd8) begin
                     p_commit <= 1'b1; p_clen <= clen;
                     if (raw) rcnt <= rcnt + 16'd1;
                     st <= S_IDLE;

@@ -23,6 +23,8 @@ Files: HDL `fpga/acap/` (top `acap.v`; `acap_llc.v` LLC side, `acap_gen656.v` te
 blocks in `fpga/common` (`afifo.v` dual-clock FIFO, `ac97_cap.v` AC-link, `rec_fifo.v` with the
 `PATCH` variant, `pkt_in.v`); bench `fpga/sim/tb_acap.v` + `gen_acap_stim.py` + `check_acap.py`, run
 by `fpga/sim/run_acap.sh`; host parser `src/engine/pin_acap.{c,h}` with `tests/engine/test_pin_acap.c`.
+LONG-line diagnostics (`acap_diag`, section 14): `fpga/acap/acap_diag.v`, `fpga/sim/check_acapdiag.py`,
+`src/engine/pin_acapdiag.{c,h}`, `scripts/hw/round13-longline.sh`.
 
 ## 1. What it does
 
@@ -77,7 +79,7 @@ Record header (stream-format.md section 3: type 1, 12-bit length), then:
 | 0 | BT.656: b0 F, b1 V (from the line's EAV), b2 FSTART (F changed at this EAV: first line of a field, line number 0), b3 SYNTH (no EAV: made by the timer; no video), b4 RESYNC (first real EAV after synthetic lines; after one synthetic line, which stands in for one missed EAV, the numbering goes on and FSTART is possible; after two or more, no FSTART and line numbers are 0x7ff until the next real F change), b5 VDROP (video dropped: FIFO full), b6 PAYLOAD (video bytes follow), b7 RAW = 0. Raw: b0 decimated, b1 2nd byte kept, b2 CODED (the payload is a lane set, section 6), b4:3 0, b5 VDROP, b6 PAYLOAD, b7 RAW = 1 |
 | 1-2 | BT.656: b10:0 line in field (0x7ff = not known yet), b15:11 field counter bits 4:0; raw: u16 record counter |
 | 3-4 | u16 index of this record's first sample (samples since stream start, the first is 0; mod 2^16): gaps show exactly what was lost, up to 32767 samples (0.68 s); a longer gap is ambiguous (the host counts it as a jump) |
-| 5 | b2:0 n = number of samples, b3 SOVF (more than 7 arrived: the rest dropped, counted in the index), b4 codec not ready, b5 a sample had slot 3/4 invalid (0 sent), b7:6 0 |
+| 5 | b2:0 n = number of samples, b3 SOVF (more than 7 arrived: the rest dropped, counted in the index), b4 codec not ready, b5 a sample had slot 3/4 invalid (0 sent), b6 a 12-byte diagnostics trailer follows the samples (`acap_diag` only, section 14), b7 0 |
 | 6 | line flags (SHORT and LONG only with a payload; the others are sent on stubs too): b0 SHORT (padded with 0x00), b1 LONG (truncated), b2 NOEAV (no EAV ended the data: a second SAV or the timer), b3 PROT (protection-bit error in this line's EAV or SAV), b4 FVCHG (SAV's F/V differ from the line's EAV), b5 TIMEOUT (no word from the LLC side for 2^16 IFCLK: the record was closed), b6 LOST (bytes lost in the LLC-to-IFCLK FIFO: padded from there), **b7 CLK** (HDL rev 4: the LLC clock (PLL1) was lost inside the stream and the LLC side restarted before this record: a new time base; BT.656 line numbers unknown until the next F change). **Raw records (HDL rev 3):** b0 SHORT, b1 LONG (more than `raw_pairs` pairs before the period's end: truncated), b2 STRAY (a word that is neither data nor a period start came out of the LLC-to-IFCLK FIFO in this record, or data arrived with no record open before it: a damaged word; never in simulation), **b3 SLIP** (rev 4, araw: the slip guard skipped a byte in this period to restore the Y/C pairing, section 4; this record and up to ~3 lines before it may hold the bytes one position off), b5, b6, b7 as above (raw CLK: the record counter goes on, but the pairs do not continue the previous record's, and the Y/C pair phase is new) |
 | 7.. | payload if PAYLOAD: `line_len` bytes (BT.656) or `raw_pairs` x 2 (raw) / x 1 (decimated); CODED: the lane set (section 6), whose length is the record length - 7 - 4n |
 | then | n x (s16 left, s16 right): AC'97 slots 3/4, top 16 of 20 bits |
@@ -578,7 +580,9 @@ section 8). The Y/C "flips" and LONG lines on the 500 are one-byte slips from an
 codec runs ([../rawcap.md](../rawcap.md) "Y/C order"); acap / araw now clock the LLC side from PLL1,
 which does not pass single extra or missing edges. New: register 30 b3 = PLL locked, register 35 (lock
 drops / LLC-side restarts per stream), 3d b3, line flag b7 CLK (both modes), raw line flag b3 SLIP.
-**Host side, still to do in `fw-acap-capture` (`src/cli/marvin_fpga.c`, not changed here):** read
+**(2026-12-19: `pin_acap` accepts CLK records now (it had counted them as malformed, so every lock drop gave
+RESULT CHECK and the CLK-gated lane rewrite never fired); `clk_records` counts them, a BT.656 CLK record closes
+the frame being built and its field is not used; the tool prints the count.)** **Host side, still to do in `fw-acap-capture` (`src/cli/marvin_fpga.c`, not changed here):** read
 register 35 after the stream next to 34 and print it ("PLL: n lock drops, m restarts"); count CLK (b7)
 and, for araw, SLIP (b3) in the per-flag line summary (`raw_line_flag[3]` / `[7]` are lumped into
 "other" today; `PIN_ACAP_LINE_SLIP` / `PIN_ACAP_LINE_CLK` are in `pin_acap.h` now); after a CLK record
@@ -793,3 +797,193 @@ AC'97 set-up through 2c-2f (record source stereo mix, line-in 0 dB); then the st
   line, its first 1440 bytes kept) is a good row (`lines_truncated`), so the frame is used; other flags
   still reject the frame (`max_bad_rows` 0). Round 6: 0-18 LONG lines per 4-5 s, once 970, and every one
   made a whole frame repeat (one run: 100 black slots).
+
+## 14. `acap_diag`: the LONG-line diagnostics (2026-12-19, simulation only; not run on hardware)
+
+Goal (handoff-2026-12-18 section 3.2, owner: "we don't want extra bytes"): find the cause of the residual
+LONG lines (round 12: direct LLC 9 in 400 s; `acap_pll` 2 lock-drop restarts in 41 runs) and prove the fix
+with 0 per hour. `acap_diag` is `acap` (direct LLC, 48 MHz) built with `DIAG=1` (`fpga/acap/build.sh diag`;
+`diag30` = the same at 30 MHz). Same pads, drive and lint as `acap`; no new outputs. Not in the manifest:
+load with `--dev-image` (the `.lint` must pass). The shipped images are built with `DIAG=0` and do not
+contain any of it (the parameter removes every hook).
+
+### 14.1 What the evidence must discriminate
+
+A LONG line on a stable source has two possible origins: (1) a stray LLC edge at the FPGA pin (the VPO
+register takes one byte twice), or (2) a line the SAA7113 really made longer. And for (1), which aggressor
+makes the edge: the FD bus / FIFO strobes (IFCLK domain, 24 mA fast), the 48 MHz IFCLK itself (pad 16 next
+to LLC on pad 17), the AC-link (fixed in round 11, but SYNC / SDATA_OUT still switch), I2C (SDA 24 mA, SCL
+from the FX2), or something not ours. So `acap_diag` measures, for every line period:
+
+- **L**: LLC edges from EAV to EAV as the FPGA's LLC side counted them (1728 PAL, 1716 NTSC), and **S**: edges
+  to the SAV. Every LLC edge, active part or blanking, is counted; an extra edge in the blanking makes the
+  period 1729 long without a LONG flag, so L shows the real stray-edge rate (about 1.2x the LONG rate if
+  the edges are uniform in time).
+- **A step detector against an independent time base.** The FX2's IFCLK comes from its own crystal. A free
+  4-bit Gray counter of LLC edges is synchronised into IFCLK and unwrapped (N). One block = B IFCLK cycles =
+  exactly 9 LLC periods (B = 16 at 48 MHz, 10 at 30 MHz). A = sum of N over a block;
+  D = A(k) - A(k-2) - 18 B. With a clean clock every term of the sum is 18 (rarely 17 / 19 when an edge sits
+  on a sampling instant: |D| <= 3); one extra edge adds +1 to every term for the next 2 B cycles, so D runs
+  16 (1 - f), 16, 16 f and reaches +B once whatever its phase f; a missing edge gives -B. A frequency offset
+  or a VCR's line-rate wander moves D by 18 B x the relative error: nothing. A detection = D crossing
+  +-threshold (register 39, default 3 B / 4 = 12) from below; it is logged with its position (N since the
+  period start, LLC edges: within 0..+18 of the edge, simulated 0..15) and D.
+  So: **L + 1 with a + detection = a stray edge at the FPGA; L + 1 without one = the SAA7113's line.**
+- **What our outputs did at that moment:** over the two blocks (32 IFCLK, 0.67 us) ending at the detection:
+  SLWR cycles, FD bit edges (sum of popcounts), SDATA_OUT edges, an I2C edge (SCL or SDA). The same window
+  is taken once per period at a pseudo-random position (LFSR) as a **control**; event and control windows
+  come from the same runs, so the comparison is direct. (Not at the period's end: in simulation that window
+  had 0 % SLWR, because a line's record goes into the FIFO right after it ends: the packet writes are locked
+  to the line phase. The random control reads 15.2 % against 14.5 % from the packet count.)
+- **A trace** (2 M4K ring, 512 IFCLK cycles) of N[5:0], FD edges, SLWR, FIFOADR1, SDATA_OUT, SCL, SDA, the
+  period start, detections and the injector, frozen half a ring after the first detection after an arm:
+  where exactly the step is and what switched in the cycles around it (`pin_acapdiag_trace_analyse`).
+
+A/B controls in the one image (no rebuild): the **FD injector** (register 3c: in every cycle without SLWR
+the FD pins toggle: all 8 bits, all 8 every 2nd cycle, only FD0 = pad 7 (nearest LLC / IFCLK), only FD7 =
+pad 144; the FX2 takes FD only with SLWR, so the data stays exact) makes the FD bus the strongest possible
+aggressor; **video off** (20 b5, stubs only) makes it nearly idle while the LLC side runs exactly as
+before; the **AC-link gate** (20 b6) and the **codec held in reset** (PD3) remove the AC-link / the codec;
+the host's **I2C load** and **speed** add or remove I2C traffic (the tool does no I2C while streaming by
+default). IFCLK 30 vs 48 MHz: `acap_diag30`.
+
+Not chosen: per-line counts of all IFCLK-domain activity (SLWR, FD toggles, FIFOADR, PKTEND) in the
+trailer, as first planned: the host knows them exactly from the stream (SLWR = 512 per packet, FD = the
+packet bytes, FIFOADR once per packet, PKTEND never driven), and only the timing at the event is unique to
+the FPGA (the windows). A PLL1 copy of LLC as the reference (instead of IFCLK): PLL1 lost lock on these
+events in round 12, so it would fail exactly when needed, and a running PLL next to pads 15-19 changes the
+experiment.
+
+### 14.2 Changes to the HDL (all under `DIAG`; `acap.v` parameter, default 0)
+
+- `acap_diag.v` (new, IFCLK): synchronisers, N, the detector, the windows, the per-period latches and the
+  trailer mux, the trace ring, registers 36-3c and the 80-ff window, the injector pattern.
+- `acap_llc.v` (`DIAG`): per period the edge counter (dbc), its value at the first SAV, a period counter
+  (mod 16) and a toggle at each period start (`pst_tog`); two parameter words after END and before BND
+  (`Q_DL`, `Q_DS`: b15 0 = {seq, L}, 1 = S). The other images' FIFO words are unchanged.
+- `acap_vprod.v` (`DIAG`): records 12 bytes longer (admission sizes too), the trailer written in S_HDR
+  before the header (offset 9 + P + 4n), byte 7 b6 set; the parameter words of the open record go to
+  acap_diag (`d_par`).
+- `acap.v` (`DIAG`): a 4-bit Gray counter on LLC; **one more IFCLK register in front of FD / FD enable /
+  SLWR / FIFOADR** (the IOE registers; all four one cycle later, in the same relation to each other and to
+  nothing else on the FX2 side: the flag loop gets one cycle less of pkt_in's SETTLE margin, 4 of 8; the
+  bench's fx2_model checks every FX2 timing rule) whose FD input the injector XORs in cycles without SLWR;
+  register 3d b4 = DIAG; reads 36-3c and 80-ff from acap_diag. The generator is left out (`HAS_GEN=0`, LEs).
+
+### 14.3 Record trailer and registers
+
+Record byte 5 (the sample-count byte) **b6 = 1: the record ends with 12 trailer bytes after its samples**
+(payload length = record length - 7 - 4n - 12). `pin_acap` strips it and calls `on_diag`.
+
+| Trailer byte | Field |
+|---|---|
+| 0-1 | u16: b10:0 **L** (LLC edges from the previous period start to this one's end: EAV to EAV), b14:11 LLC period counter (mod 16) |
+| 2-3 | u16: b10:0 **S** (edges to the period's first SAV, 0x7ff none), b14:11 IFCLK period counter (equal to the LLC one when both describe this record), b15 I2C edges in the period |
+| 4 | b1:0 + detections (sat 3), b3:2 - detections, b4 FD injector on, b7:5 SDATA_OUT edges in the event window (sat 7) |
+| 5-6 | u16: b10:0 first detection's position (LLC edges since the period start; 0x7ff none), b11 its sign (1 = missing edge), b12 an I2C edge in the event window, b15:13 I2C edges (SCL + SDA) in the period (sat 7) |
+| 7 / 8 | event window: SLWR cycles (0..2B) / FD bit edges (sat 255) |
+| 9 | D at the first detection (s8; +-B = one whole edge) |
+| 10 / 11 | control window (random position): SLWR cycles / FD bit edges |
+
+| Reg | R/W | Meaning |
+|---|---|---|
+| 36-37 / 38 | R | + / - detections while streams were on (u16 / u8, saturating; cleared at the stream start and by an arm; kept after the stream) |
+| 39 | RW | detection threshold (default 3 B / 4: 12 at 48 MHz, 8 at 30) |
+| 3a | W / R | W: b0 arm the trace (also clears 36-38), b1 trigger by hand, b3:2 trigger on - / + detections (power-up 11); R: b0 triggered, b1 frozen, b3:2 the mask |
+| 3b | W / R | W: trace page (0-15, 32 entries each); R: write address b7:0 (= the oldest entry once frozen) |
+| 3c | RW | b0 FD injector on, b2:1 pattern (0 all 8 bits each idle cycle, 1 every 2nd, 2 FD0 / pad 7, 3 FD7 / pad 144); R b7 write address b8 |
+| 3d | R | as section 3, plus b4 = DIAG: `acap_diag` / `acap_diag30` read 14 (BT.656, no generator) |
+| 80-ff | R | the page: entry {page, ptr[6:2]}, 4 bytes each (b7:0, b15:8, b17:16, 0) |
+
+Trace entry: b5:0 N mod 64, b9:6 FD bit edges in the cycle, b10 SLWR, b11 FIFOADR1, b12 SDATA_OUT, b13 SCL,
+b14 SDA, b15 the period-start toggle, b16 detection, b17 injector active. The I2C pads are sampled as seen
+on the pins (SCL is an input only; SDA open drain), through 3-FF synchronisers (edges at 48 MHz resolution).
+
+### 14.4 Simulation (`fpga/sim/run_acap.sh diag`; checker `check_acapdiag.py`)
+
+The bench (`tb_acap -P DIAG=1 -P HAS_GEN=0`) injects LLC faults at the FPGA pin as for the round-11
+benches (an extra 3 ns pulse in the low phase; a missing rising edge) and logs each with the LLC side's
+period index and edge count. `check_acapdiag.py` requires: a trailer on every record, both period counters
+equal, L and S per record = the stimulus' period +- the faults in it, exactly one detection of the right sign
+per fault within -4..+40 edges, none without a fault, registers 36-38 = the faults, the trace frozen with
+the detection at entry 255 and N stepping by +-1 across it, the I2C page = the ring, the control windows'
+SLWR duty within 0.5-1.5x the packets'. Clean benches also pass the full record check (`check_acap.py`
+with the trailer stripped) and the host parser.
+
+| Bench | Set-up | Result |
+|---|---|---|
+| diag_glitch | 48 MHz, direct LLC, an extra edge every 15,000 LLC periods, a missing one every 52,500 | 399 records, **59 of 59 faults detected** once each with the right sign (46 +, 13 -), position 0..+16 edges after the fault, D 12..16 (-16 for missing); L and S exact in every record (340 nominal, 59 off by one); registers 36-38 = the faults; trace frozen with the detection at entry 255, N steps +0.99 across it; control SLWR duty 15.2 % vs 14.5 % from the packets; host parser on the same packets: 399 trailers, 46 + / 13 - |
+| diag_clean | no fault, LLC +300 ppm, 0.8 ns jitter | 0 detections, every L = the stimulus', the records exact (check_acap with the trailers stripped) |
+| diag_clean_neg | no fault, LLC -2100 ppm, 1.5 ns random-walk jitter | 0 detections (with the first default threshold 10 this bench gave 2 false detections at D = 10: the bench's jitter accumulates as a random walk, 5 ns rms over a window, far beyond a real PLL clock; the default is now 3 B / 4 = 12, and D is logged so the host can tell a whole step (+-B) from noise) |
+| diag_inject | injector pattern 0 (all FD bits every idle cycle), manual trace trigger | the stream byte-exact (check_acap), FD edges in the control windows >= 8 per idle cycle, trace frozen by hand, injector bit set; no detection |
+| diag_inject2 | injector pattern 1 (every 2nd cycle) | byte-exact, no detection |
+| diag30_glitch | 30 MHz IFCLK (B = 10, threshold 8), faults as diag_glitch | 59 of 59 detected, position 0..+17, trace step -1.00 (a missing edge first) |
+
+The shipped-image benches (DIAG = 0) all pass unchanged with the edited sources (gen, raw, codec_reset*,
+raw_glitch*, raw_slipguard, raw_llcstop*, bt656, ... : `run_acap.sh` full run).
+In simulation the FD bus does not couple, of course: the injector benches only prove that it leaves the
+data exact and is visible in the windows and the trace.
+
+### 14.5 Build (Quartus 11.0, EP1C3T144C8)
+
+| Image | LEs | M4K | IFCLK slack | VPO (llc) setup | Lint |
+|---|---|---|---|---|---|
+| `acap_diag` (`build.sh diag`, 48 MHz) | **2,625 / 2,910 (90 %)** | 11 / 13 | +2.23 ns | +7.51 ns (as acap) | PASS (seed 5, crc e6e0fc66; seeds 3, 9, 4 fail on pad 50) |
+| `acap_diag30` (`build.sh diag30`) | 2,630 | 11 / 13 | +12.5 ns at 30 MHz | +7.51 ns | PASS (seed 9, crc 9515aa0e; 3 fails) |
+
+acap is 2,349 LEs with the generator; the diagnostics cost ~350 LEs (the generator, ~70, is left out) and
+2 M4K (the trace). Drive as acap (57 / 61 at 4 mA, everything else 24 mA fast); the fit report shows the FD
+output registers in the IOEs as in acap, but FD's output-enable register is not packed into the IOE here
+(acap: it is); it only changes at the stream start / stop. Not in the manifest (`--dev-image`). Rebuild
+when package A's per-image drive table lands (the .qsf / lint change).
+
+### 14.6 Host side and how to read the evidence
+
+`src/engine/pin_acapdiag.{c,h}` (test `tests/engine/test_pin_acapdiag.c`): trailer parsing, statistics
+(`pin_acapdiag_feed` from `pin_acap`'s `on_diag`), the report, the trace analysis. `MarvinFpgaTool
+fw-acap-capture` with the `acap_diag` image (register 3d b4) arms the trace, prints the detections each
+second and at the end the report, the registers and the trace verdict; `--diag-inject 0..3|off`,
+`--diag-thresh N`, `--diag-trace FILE`; A/B options for every image: `--video-off`, `--aclink-off`,
+`--codec-hold`, `--i2c-speed 100|400`, `--i2c-load N`. `test_pin_acap --diag packets.txt` runs the same
+statistics on a bench's or a `--raw` capture's packets.
+
+Reading a run (the report's lines):
+1. **"L ... +1 N (with a + detection M)"**: M = stray LLC edges at the FPGA. "+-1 without a detection" =
+   lines the SAA7113 made longer or shorter (then the FPGA is not at fault; look at the source / SAA set-up).
+2. **"first in a period: active part / blanking"**: both should appear in proportion 1440 / 288 if the edges
+   are uniform in time; a cluster in the position histogram points at something line-locked (the AC-link is
+   locked to LLC; the FIFO writes are locked to the line end, see 14.1).
+3. **"windows: SLWR busy events x % vs controls y %"** (and FD edges): x >> y = the detections happen while
+   the FD bus / strobes switch: FD-bus coupling (confirm with A2 = 0 and A3 >> A0). x ~ y: not the FD bus.
+   SDATA_OUT edges / I2C edges in the event windows likewise against A6 / A7 / A8-A10.
+4. The trace: the step's cycle and what switched within +-8 cycles of it (one event per run, the first).
+5. Rates: detections per hour in A0 vs each A/B step (`scripts/hw/round13-longline.sh`, 30 min per step at
+   ~80 per hour gives ~40 events: a drop to 0 is significant, p ~ e^-40).
+
+### 14.7 Hardware test plan (round 13; `scripts/hw/round13-longline.sh`)
+
+Stable source (Deluxe vendor bars, then the round-6 clip), composite, the codec running unless noted,
+3 x 10 min per step: A0 acap_diag baseline; A1 acap_diag30 (30 MHz IFCLK); A2 --video-off; A3-A5 the FD
+injector (all bits, FD0 / pad 7, FD7 / pad 144); A6 --aclink-off; A7 --codec-hold; A8 / A9 I2C load at 100 /
+400 kHz; A10 400 kHz without load; B0-B4 acap, acap_pll and package A's drive variants (acap_fdslow,
+acap_fd16, acap_sda24; LONG lines only). **Pass: 0 LONG lines and 0 detections in every run of the chosen
+configuration.** Then the VCR (section 12 round 11 item 5) with acap_diag: L off without a detection there
+= the SAA7113's own irregular lines, to be separated from ours.
+
+### 14.8 For the reviewer (Fable) before it runs on hardware
+
+- `acap.v` pin stage: FD / SLWR / FIFOADR / FD enable one cycle later in DIAG builds only; the injector
+  can change FD only when `slwr_pk` (the next SLWR) is 0 and FD is enabled; SLOE / SLRD / PKTEND unchanged
+  (0). Confirm nothing else on the FX2 side depends on the cycle (pkt_in's SETTLE: 4 cycles of margin left).
+- The injector at 48 MHz with all 8 FD bits is a strong aggressor by design (24 mA): is it safe for the FX2
+  (inputs only while SLWR is low, SLOE 0) and for the USB link? Default off; host-controlled.
+- `acap_llc.v`: the two extra words per period (CDC FIFO bandwidth in the blanking; the sequencer now 6
+  states long) and that the non-DIAG images' word stream is unchanged.
+- `acap_vprod.v`: S_HDR now writes trailer bytes before the header, commit with the last header byte;
+  admission lengths include the trailer.
+- `acap_diag.v`: Gray counter crossing (one bit per LLC edge; a glitch may change two: transient,
+  telescopes away in N), D's modular arithmetic, the period-latch alignment (trailer of record k = period k:
+  the period counters in bytes 1 and 3 check it in every record), the trace RAM inference (2 M4K).
+- `--codec-hold` leaves PD3 low after the run (the next capture resets the codec, gated).
+- Lint: same allow-list and `--lowdrive 57,61` as acap; the drive table will change with package A's
+  per-image table (rebuild then).

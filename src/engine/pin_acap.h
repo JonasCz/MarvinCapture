@@ -75,7 +75,10 @@ enum {
     PIN_ACAP_A_SOVF = 0x08,     /* more than 7 samples arrived: the rest dropped */
     PIN_ACAP_A_NOT_READY = 0x10,
     PIN_ACAP_A_INVALID = 0x20,  /* a sample had slot 3/4 invalid (0 sent) */
+    PIN_ACAP_A_DIAG = 0x40,     /* acap_diag: a PIN_ACAP_DIAG_TRAILER-byte trailer ends the record (after
+                                 * the samples; pin_acapdiag.h); pin_acap strips it and hands it to on_diag */
 };
+#define PIN_ACAP_DIAG_TRAILER 12
 
 /* line flags (header byte 6). Raw records: SHORT, LONG (more than raw_pairs pairs came before the
  * period's end: truncated), STRAY (b2: a word that is neither data nor a period start came through
@@ -211,6 +214,10 @@ typedef void (*pin_acap_audio_fn)(void *user, uint64_t first_sample, const int16
 /* Raw record: its index (the 16-bit record counter extended; record k covers LLC pairs
  * k * raw_pairs ...), flags (above), the raw bytes. */
 typedef void (*pin_acap_raw_fn)(void *user, uint64_t record, unsigned flags, const uint8_t *data, unsigned len);
+/* acap_diag: a record with a diagnostics trailer (header byte 5 b6). rec / len: the record without the
+ * trailer (its 7-byte header first), trailer: PIN_ACAP_DIAG_TRAILER bytes (pin_acapdiag_parse). Called
+ * for every well-formed record that has one, before the record's own processing. */
+typedef void (*pin_acap_diag_fn)(void *user, const uint8_t *rec, unsigned len, const uint8_t *trailer);
 
 typedef struct {
     unsigned line_len;         /* video bytes per line, = register 21-22 (1440) */
@@ -239,6 +246,7 @@ typedef struct {
     pin_acap_frame_fn on_frame;
     pin_acap_audio_fn on_audio;
     pin_acap_raw_fn on_raw;
+    pin_acap_diag_fn on_diag;
     void *user;
 } pin_acap_config_t;
 
@@ -251,6 +259,9 @@ typedef struct {
     uint64_t records;
     uint64_t malformed;        /* impossible per the format (lengths, reserved bits): ignored */
     uint64_t unknown;          /* other record types / streams */
+    uint64_t diag_records;     /* records with an acap_diag trailer (stripped) */
+    uint64_t clk_records;      /* records with line flag b7 CLK (the _pll images: the LLC side restarted
+                                * after a PLL1 lock loss; BT.656: the frame being built is closed) */
     uint64_t records_missing;  /* line numbers skipped inside a field (lost or dropped records) */
     /* lines (BT.656 records) */
     uint64_t lines_ok;         /* with video, flags 0 */

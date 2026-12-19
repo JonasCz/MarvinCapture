@@ -3,12 +3,13 @@
 # Stimulus from the local captures in decode/captures (not in git; benches whose input is missing
 # are skipped and reported). Output in fpga/sim/out/acap_*/. IFCLK 48 MHz unless noted. Takes
 # ~15-20 minutes for all; `run_acap.sh quick` runs only the generator and the raw bench,
-# `run_acap.sh coder` only the line-coder benches (coder_*: the records are decoded by the host
+# `run_acap.sh diag` only the acap_diag benches (DIAG = 1: check_acapdiag.py, plus check_acap.py
+# when no LLC fault is injected), `run_acap.sh coder` only the line-coder benches (coder_*: the records are decoded by the host
 # parser, test_pin_acap file mode, which also re-encodes every coded record with the reference
 # encoder and requires the FPGA's bytes exactly; compare_ctrace.py checks the coder's per-sample
 # x / p / k / z against the reference; check_acap.py then checks the decoded payloads against the
 # stimulus as for uncoded records). The host tool is built in build/wip-acap-host if missing.
-#   fpga/sim/run_acap.sh [quick|coder] [only NAME]
+#   fpga/sim/run_acap.sh [quick|coder|diag] [only NAME]
 set -u
 here="$(cd "$(dirname "$0")" && pwd)"
 c="$here/../common"
@@ -71,6 +72,67 @@ bench() {
     grep -E "^  (records|lines|stubs|synth|vdrop|records_dropped|raw_records|samples|samples_lost|pkt_drops|flagged_..):" "$d/check.txt" | tr '\n' ' ' | sed 's/^/     /'; echo
 }
 
+# acap_diag bench: NAME "iverilog -P args" "vvp plusargs" "check_acapdiag args" ["check_acap args": also
+# run the full record check (only without LLC faults: with them the lines are LONG / SHORT by design)]
+DIAGP="-Ptb_acap.DIAG=1 -Ptb_acap.HAS_GEN=0"
+dbench() {
+    n=$1; pargs=$2; vargs=$3; dargs=$4; cargs=${5-none}
+    if [ -n "$only" ] && [ "$only" != "$n" ]; then return; fi
+    d="$here/out/acap_$n"; rm -rf "$d"; mkdir -p "$d"
+    # shellcheck disable=SC2086
+    if ! (cd "$d" && "$IV" -g2001 -I"$here" -DACAP_SIM $DIAGP $pargs -o tb.vvp "$here/tb_acap.v" "$here/acap_pll_model.v" "$a"/acap*.v \
+            "$c/afifo.v" "$c/ac97_cap.v" "$c/pkt_in.v" "$c/rec_fifo.v" "$c/crc32_8.v" "$c/regs_common.v" "$c/i2c_slave.v" \
+            "$c/fx2_model.v" > build.txt 2>&1); then
+        cat "$d/build.txt"; result "$n (compile)" 1; return
+    fi
+    echo "== $n"
+    # shellcheck disable=SC2086
+    (cd "$d" && "$VVP" -n tb.vvp $vargs > tb.log 2>&1)
+    if grep -q "TB PASS" "$d/tb.log" && ! grep -q "ERROR" "$d/tb.log"; then :; else
+        grep -E "ERROR|FAIL" "$d/tb.log" | head; result "$n (bench)" 1; return; fi
+    # shellcheck disable=SC2086
+    if ! (cd "$here" && python3 "$here/check_acapdiag.py" "$d" $dargs > "$d/check_diag.txt" 2>&1); then
+        head -20 "$d/check_diag.txt"; result "$n (diag)" 1; return; fi
+    grep -E "^  (faults|faults_detected|records|det_records|pos_off_min|pos_off_max|SLWR duty|trace:)" "$d/check_diag.txt" \
+        | tr '\n' ' ' | sed 's/^/     /'; echo
+    # the host side on the same packets: pin_acap strips the trailers, pin_acapdiag counts the same detections
+    if need_host; then
+        "$HOST" --diag "$d/packets.txt" > "$d/host_diag.txt" 2>&1
+        hd=$(sed -n 's/^diag records \([0-9]*\), + detections \([0-9]*\), - detections \([0-9]*\)/\1 \2 \3/p' "$d/host_diag.txt")
+        cd_=$(sed -n 's/^  records: //p' "$d/check_diag.txt")
+        if ! grep -q "^parse errors: 0" "$d/host_diag.txt" || [ "${hd%% *}" != "$cd_" ]; then
+            tail -3 "$d/host_diag.txt"; result "$n (host parser: records ${hd%% *} vs $cd_)" 1; return; fi
+        echo "     host: diag records, + / - detections: $hd"
+    fi
+    if [ "$cargs" != "none" ]; then
+        # shellcheck disable=SC2086
+        if ! python3 "$here/check_acap.py" "$d" $cargs > "$d/check.txt" 2>&1; then
+            head -20 "$d/check.txt"; result "$n (records)" 1; return; fi
+    fi
+    result "$n" 0
+}
+diag_benches() {
+    [ -f "$AVI" ] || { summary="$summary
+SKIP  diag (no $AVI)"; return; }
+    [ -f "$S/bt656_1.bin" ] || python3 "$here/gen_acap_stim.py" bt656 "$AVI" 40 1 "$S/bt656_1.bin"
+    B1="+stim=$S/bt656_1.bin $AUD"
+    # LLC faults at the pin (direct clock, as on the 500): an extra edge every 15000 periods, a missing
+    # one every 52500 (never within 3750 periods of an extra one): every fault detected once, with its
+    # sign, L / S per record exact, the trace frozen at the first one with N stepping by one
+    dbench diag_glitch "" "$B1 +run=25000 +llc_glitch=15000 +llc_miss=52500" "--stim $S/bt656_1.bin --expect-det 40"
+    # no fault, LLC 300 ppm off with 0.8 ns jitter: no detection at all, every L the stimulus', the records
+    # exact (check_acap with the trailer stripped)
+    dbench diag_clean "" "$B1 +run=25000 +llc_ppm=300 +llc_jit=800 +llc_seed=3" "--stim $S/bt656_1.bin" "--stim $S/bt656_1.bin $AUDC"
+    dbench diag_clean_neg "" "$B1 +run=15000 +llc_ppm=-2100 +llc_jit=1500 +llc_seed=5" "--stim $S/bt656_1.bin" "--stim $S/bt656_1.bin $AUDC"
+    # the FD injector on (all bits every idle cycle; every 2nd cycle): the stream is byte-exact, FD edges
+    # in the windows, still no detection; a manual trace trigger
+    dbench diag_inject "" "$B1 +run=15000 +inject=01 +trig_man=8000" "--stim $S/bt656_1.bin --inject 01 --trig-man" "--stim $S/bt656_1.bin $AUDC"
+    dbench diag_inject2 "" "$B1 +run=10000 +inject=03" "--stim $S/bt656_1.bin --inject 03" "--stim $S/bt656_1.bin $AUDC"
+    # 30 MHz IFCLK (acap_diag30: blocks of 10 cycles), faults
+    dbench diag30_glitch "-Ptb_acap.IFCLK_MHZ=30 -Ptb_acap.HOST_CYC=300" "$B1 +run=25000 +llc_glitch=15000 +llc_miss=52500 +dthresh=8" \
+        "--stim $S/bt656_1.bin --ifclk 30 --expect-det 40"
+}
+
 # stimulus files: a path without spaces (they travel in vvp plusargs and word-split checker args)
 S="${ACAP_STIM:-${TMPDIR:-/tmp}/acap_stim}"; S="${S%/}"; mkdir -p "$S"
 AVI="$cap/marvincapture-GUI-tests/analog-hardware-decoder-0001.avi"
@@ -81,6 +143,10 @@ if [ -f "$WAV" ]; then
     AUD="+audio=$S/audio.bin"; AUDC="--audio $S/audio.bin"
 else AUD=""; AUDC=""; echo "note: no WAV, codec model sends a counter"; fi
 
+if [ "${1:-}" = "diag" ]; then
+    diag_benches
+    echo "$summary"; [ $fail -eq 0 ] && echo "SIM PASS" || echo "SIM FAIL"; exit $fail
+fi
 # Two images from one source: acap (tb defaults: design 2, BT.656 + generator) and araw ($RAW:
 # design 4, raw mode + line coder with MED + LS4). Every bench runs the image it belongs to.
 RAW="-Ptb_acap.DESIGN=4 -Ptb_acap.HAS_656=0 -Ptb_acap.HAS_RAW=1 -Ptb_acap.HAS_GEN=0"
@@ -219,6 +285,8 @@ SKIP  bt656 (no $AVI)"; fi
 bench gen_ntsc "" "+mode=06 +lpairs=858 +run=40000 +restart=20000 $AUD" "--gen ntsc --lpairs 858 $AUDC"
 # 7. araw: the line coder
 coder_benches
+# 8. acap_diag
+diag_benches
 
 echo "$summary"
 if [ $fail -ne 0 ]; then echo "SIM FAIL"; exit 1; fi

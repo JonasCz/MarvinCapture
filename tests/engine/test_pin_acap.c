@@ -34,6 +34,7 @@
  * sample, lane 0 first), as tb_acap's +ctrace writes them from the HDL (compare_ctrace.py). */
 
 #include "pin_acap.h"
+#include "pin_acapdiag.h"
 #include "pin_codec.h"
 #include "pin_fpkt.h"
 
@@ -933,6 +934,60 @@ static void test_counter_wrap(void)
     free(rv.black);
 }
 
+/* CLK records (line flag b7, the _pll images) are records, not malformed; the acap_diag trailer (byte 5
+ * b6) is stripped and handed to on_diag */
+static unsigned dg_calls, dg_len;
+static uint8_t dg_tr[PIN_ACAP_DIAG_TRAILER];
+static void on_diag_t(void *user, const uint8_t *rec, unsigned len, const uint8_t *tr)
+{
+    (void)user;
+    (void)rec;
+    dg_calls++;
+    dg_len = len;
+    memcpy(dg_tr, tr, sizeof dg_tr);
+}
+
+static void test_clk_diag(void)
+{
+    pin_acap_config_t c;
+    pin_acap_config_pal(&c);
+    c.raw_pairs = 432;
+    c.on_diag = on_diag_t;
+    pin_acap_t *a = pin_acap_new(&c);
+    static uint8_t buf[2048];
+    memset(buf, 0, sizeof buf);
+    buf[1] = 0xff;
+    buf[2] = 0x07;                                              /* line unknown */
+    buf[6] = PIN_ACAP_LINE_CLK;
+    pin_acap_on_record(a, 3, 1, buf, 7);                       /* BT.656 stub after an LLC restart */
+    buf[0] = PIN_ACAP_H_RAW | PIN_ACAP_H_PAYLOAD;
+    buf[1] = buf[2] = 0;
+    pin_acap_on_record(a, 3, 1, buf, 7 + 864);                 /* raw record with CLK */
+    const pin_acap_stats_t *s = pin_acap_stats(a);
+    CHECKEQ(s->malformed, 0, "clk: CLK records are not malformed");
+    CHECKEQ(s->clk_records, 2, "clk: counted");
+    CHECKEQ(s->raw_line_flag[7], 1, "clk: raw flag counted");
+    CHECKEQ(s->stubs, 1, "clk: the BT.656 stub taken");
+    /* a stub with one sample and a diag trailer */
+    memset(buf, 0, sizeof buf);
+    buf[1] = 0xff;
+    buf[2] = 0x07;
+    buf[3] = 3;                                                 /* first sample index 3 */
+    buf[5] = PIN_ACAP_A_DIAG | 1;
+    buf[7] = 0x11;
+    for (unsigned i = 0; i < PIN_ACAP_DIAG_TRAILER; i++)
+        buf[11 + i] = (uint8_t)(0xa0 + i);
+    pin_acap_on_record(a, 3, 1, buf, 7 + 4 + PIN_ACAP_DIAG_TRAILER);
+    CHECKEQ(s->malformed, 0, "diag: record accepted");
+    CHECKEQ(s->diag_records, 1, "diag: counted");
+    CHECKEQ(dg_calls, 1, "diag: on_diag called");
+    CHECKEQ(dg_len, 11, "diag: record length without the trailer");
+    CHECKEQ(dg_tr[0], 0xa0, "diag: trailer first byte");
+    CHECKEQ(dg_tr[11], 0xab, "diag: trailer last byte");
+    CHECKEQ(s->audio_received, 1, "diag: the sample taken, not the trailer");
+    pin_acap_free(a);
+}
+
 static void test_garbage(void)
 {
     pin_acap_config_t c;
@@ -948,12 +1003,11 @@ static void test_garbage(void)
     static uint8_t buf[4096];
     memset(buf, 0, sizeof(buf));
     pin_acap_on_record(a, 3, 1, buf, 6);                       /* short */
+    buf[5] = 0x80;
+    pin_acap_on_record(a, 3, 1, buf, 7);                       /* reserved bit in byte 5 */
     buf[5] = 0x40;
-    pin_acap_on_record(a, 3, 1, buf, 7);                       /* reserved bits in byte 5 */
+    pin_acap_on_record(a, 3, 1, buf, 7 + 11);                  /* diag trailer (12 bytes) cut short */
     buf[5] = 0;
-    buf[6] = 0x80;
-    pin_acap_on_record(a, 3, 1, buf, 7);                       /* line flags b7 */
-    buf[6] = 0;
     buf[5] = 3;
     pin_acap_on_record(a, 3, 1, buf, 7 + 8);                   /* 3 samples, 2 there */
     buf[5] = 0;
@@ -972,6 +1026,7 @@ static void test_garbage(void)
     pin_acap_on_record(a, 4, 1, buf, 100);
     const pin_acap_stats_t *s = pin_acap_stats(a);
     CHECKEQ(s->malformed, 10, "garbage: crafted malformed");
+    CHECKEQ(s->clk_records, 0, "garbage: no CLK record");
     CHECKEQ(s->unknown, 2, "garbage: unknown");
     CHECKEQ(s->audio_samples, 0, "garbage: no audio from malformed records");
     for (unsigned i = 0; i < 100000; i++) {
@@ -1658,6 +1713,15 @@ static void test_file_mode(void)
 
 /* ------------------------------------------------------------------ main */
 
+/* file mode --diag: the acap_diag trailers into pin_acapdiag (the bench's packets) */
+static pin_acapdiag_stats_t g_dg;
+static int g_dg_on;
+static void file_on_diag(void *user, const uint8_t *rec, unsigned len, const uint8_t *tr)
+{
+    (void)user;
+    pin_acapdiag_feed(&g_dg, rec, len, tr);
+}
+
 int main(int argc, char **argv)
 {
     if (argc > 3 && !strcmp(argv[1], "--u8"))
@@ -1687,6 +1751,8 @@ int main(int argc, char **argv)
                 c.raw_pairs = (unsigned)atoi(argv[++i]);
             } else if (!strcmp(argv[i], "--line-pairs") && i + 1 < argc - 1) {
                 c.pairs_per_line = (unsigned)atoi(argv[++i]);
+            } else if (!strcmp(argv[i], "--diag")) {
+                g_dg_on = 1;
             } else if (!strcmp(argv[i], "--design") && i + 1 < argc - 1) {
                 g_design = (unsigned)strtoul(argv[++i], NULL, 0);
             } else if (!strcmp(argv[i], "--trace-out") && i + 1 < argc - 1) {
@@ -1702,7 +1768,7 @@ int main(int argc, char **argv)
                     return 2;
                 }
             } else {
-                fprintf(stderr, "usage: %s [--ntsc] [--line-len N] [--max-bad N] [--raw-pairs N] [--line-pairs N] [--design N] [--raw-out FILE] [--trace-out FILE] packets.txt\n",
+                fprintf(stderr, "usage: %s [--ntsc] [--line-len N] [--max-bad N] [--raw-pairs N] [--line-pairs N] [--design N] [--diag] [--raw-out FILE] [--trace-out FILE] packets.txt\n",
                         argv[0]);
                 return 2;
             }
@@ -1712,7 +1778,20 @@ int main(int argc, char **argv)
             perror(argv[argc - 1]);
             return 2;
         }
+        if (g_dg_on) {
+            pin_acapdiag_config_t dc;
+            pin_acapdiag_config(&dc, r == &NTSC, 48);
+            pin_acapdiag_init(&g_dg, &dc);
+            c.on_diag = file_on_diag;
+        }
         unsigned err = run_packets_file(fp, &c, r, 1, NULL, raw_out);
+        if (g_dg_on) {
+            static char rep[8192];
+            pin_acapdiag_report(&g_dg, 0, rep, sizeof rep);
+            fputs(rep, stdout);
+            printf("diag records %llu, + detections %llu, - detections %llu\n", (unsigned long long)g_dg.records,
+                   (unsigned long long)g_dg.det_p, (unsigned long long)g_dg.det_n);
+        }
         fclose(fp);
         if (raw_out)
             fclose(raw_out);
@@ -1740,6 +1819,7 @@ int main(int argc, char **argv)
     test_phase();
     test_counter_wrap();
     test_garbage();
+    test_clk_diag();
     test_file_mode();
 
     if (g_failures) {

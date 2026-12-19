@@ -882,15 +882,9 @@ static void record_in(pin_anacap_t *c, unsigned stream, unsigned rtype, const ui
                 s->yc_slips++;
         }
         if (fl & PIN_ACAP_LINE_CLK) {
-            /* HDL rev 4: the LLC side restarted (a new time base). pin_acap (format of HDL rev 3)
-             * takes line flags b7 for a malformed record, so it gets the record with b7 cleared:
-             * its line numbers / record counter already say what the restart means. */
+            /* HDL rev 4: the LLC side restarted (a new time base); pin_acap parses the CLK record
+             * itself (it closes the frame being built) */
             s->clk_restarts++;
-            if (len <= PIN_FPKT_MAX_RECORD) {
-                memcpy(c->recbuf, p, len);
-                c->recbuf[6] &= 0x7f;
-                p = c->recbuf;
-            }
         }
     }
     pin_acap_on_record(c->a, stream, rtype, p, len);
