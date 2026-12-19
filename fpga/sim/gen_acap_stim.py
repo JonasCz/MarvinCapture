@@ -10,6 +10,9 @@ usage:
       (1000 bytes), a long line (1500), an EAV with a protection error, a missing EAV, an SAV with a
       protection error (lines listed in OUT.bin.faults).
   gen_acap_stim.py raw U8 OFFSET NBYTES OUT.bin       bytes of a rawcap capture, as they came off VPO
+  gen_acap_stim.py rawdup U8 OFFSET NSAMPLES OUT.bin  a decimated capture (one byte per sample, e.g.
+      fw-acap-capture's composite .u8) back to VPO pairs: each sample twice, as the SAA7113 sends
+      composite in ADC bypass (both bytes of a pair are the same sample, docs/rawcap.md)
   gen_acap_stim.py wav WAV OFFSET NFRAMES OUT.bin     s16 stereo frames (L, R) of a WAV, raw
   gen_acap_stim.py worst NBYTES OUT.bin               raw bytes that stress the line coder: segments
       of 1-3 KB, each one of: uniform noise (incompressible: raw blocks), flat with spikes (Rice
@@ -121,6 +124,11 @@ def main():
         with open(a[1], 'rb') as fh:
             fh.seek(int(a[2]))
             open(a[4], 'wb').write(fh.read(int(a[3])))
+    elif a[0] == 'rawdup':
+        with open(a[1], 'rb') as fh:
+            fh.seek(int(a[2]))
+            d = fh.read(int(a[3]))
+        open(a[4], 'wb').write(bytes(b for v in d for b in (v, v)))
     elif a[0] == 'worst':
         open(a[2], 'wb').write(worst(int(a[1])))
     elif a[0] == 'wav':

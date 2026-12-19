@@ -29,11 +29,28 @@
  * missing is a missing row; a missing field start (FSTART) is inferred from the F / field counter
  * bits of the next line.
  *
- * Timeline: the audio sample count is the clock. Frame slot k covers samples
- * [floor(k * spf_num / spf_den), floor((k + 1) * spf_num / spf_den)) (PAL 1920 per slot, NTSC
- * 1601.6). A frame's position is the sample position of its first field's FSTART record (if that
- * record is missing: estimated from the first record seen of the frame, its line number and the
- * nominal pairs per line and per sample); slot = floor((pos + slot_offset) / samples per slot).
+ * Timeline: the audio sample count is the clock (sample position = the FPGA's sample index,
+ * extended). Frame slot k covers samples [B + floor(k * spf_num / spf_den), B + floor((k + 1) *
+ * spf_num / spf_den)) (PAL 1920 per slot, NTSC 1601.6). A frame's position is the sample position of
+ * its first field's FSTART record (if that record is missing: estimated from the first record seen
+ * of the frame, its line number and the nominal pairs per line and per sample); slot =
+ * floor((pos - B + slot_offset) / samples per slot), + half a slot when aligned (below).
+ *
+ * Start and stop edges (hardware 2026-12-19: a stream starts anywhere in a frame, and the FPGA's
+ * sample index counts the samples that arrived before its first record opened: acap_vprod.v drops
+ * them, the first record's index is 0-3, not 0). align (default, BT.656 records): B = the position of
+ * the first frame start (the FSTART record of a first_f field, line 0); the records before it are
+ * the lead-in: their lines make no slot (a part frame there is counted frames_lead) and their audio
+ * is not delivered (audio_lead), so slot 0 is the first whole frame with exactly its own samples,
+ * and every slot's audio starts with its frame. Frames are placed by rounding (a frame up to half a
+ * slot early or late keeps its slot). No frame start within align_max samples (no video, video off
+ * without stubs ...): B = 0, the held lead-in audio is delivered as it came (unaligned, as with
+ * align = 0 and for raw records). Unaligned, the samples before the first record are silence
+ * (the time base stays the FPGA's index) counted audio_start_fill, not as a loss. At the stop
+ * (pin_acap_flush) the frame being assembled was cut by the stop, not lost: it is counted
+ * frames_cut and, if it is a video frame (it has rows, or the stop came in its first blanking after
+ * a frame with rows; not a field of stubs: video off), neither its slot nor
+ * any later one is emitted (their audio is the tail; aligned, that slot's audio is incomplete anyway).
  * Exactly one frame is emitted per slot, in order, once the audio has passed the slot's end by
  * `latency` samples: the good frame of that slot, else black if the slot saw synthetic lines (sync
  * loss, novideo_black), else the last good frame again (REPEATED), else black (before the first
@@ -235,6 +252,8 @@ typedef struct {
     unsigned phase_thr;        /* Y / C phase: sync-tip threshold (0x30) */
     unsigned phase_n;          /* Y / C phase: lines of the same evidence to decide (4) */
     int64_t slot_offset;       /* samples added to a frame's position before taking its slot (0) */
+    int align;                 /* BT.656: slot 0 starts at the first frame start (1; above) */
+    unsigned align_max;        /* lead-in samples to wait for a frame start (0 = 2 slots) */
     unsigned latency;          /* samples past a slot's end before it is final (1.5 slots) */
     unsigned max_bad_rows;     /* frames with up to this many missing + flagged rows are used (0) */
     int long_ok;               /* rows flagged LONG only (over-long line, its first line_len bytes
@@ -289,7 +308,9 @@ typedef struct {
     uint64_t frames_extra;     /* a second frame for a slot */
     uint64_t frames_late;      /* for a slot already emitted */
     uint64_t frames_unplaced;  /* no room to hold */
-    uint64_t frames_unemitted; /* held at flush beyond the end of the audio */
+    uint64_t frames_unemitted; /* held at flush beyond the end of the audio (a stop edge) */
+    uint64_t frames_lead;      /* part frames before slot 0 (the start edge, not a loss) */
+    uint64_t frames_cut;       /* the frame being assembled when the stream stopped (not a loss) */
     /* slots (on_frame calls) */
     uint64_t slots;
     uint64_t slots_good;
@@ -297,6 +318,13 @@ typedef struct {
     uint64_t slots_repeated;
     uint64_t slots_black;      /* NOVIDEO included */
     uint64_t slots_novideo;
+    /* start edge */
+    uint64_t lead_records;     /* records before slot 0's first record (aligned): not placed */
+    uint64_t audio_lead;       /* samples before slot 0 (aligned: B): not emitted */
+    uint64_t audio_start_fill; /* the first record's sample index: samples the FPGA counted before its
+                                * first record (unaligned: emitted as silence; not a loss) */
+    uint64_t slot0_sample;     /* B: the sample position of slot 0 */
+    int aligned;               /* slot 0 starts at a frame start */
     /* audio */
     uint64_t audio_samples;    /* emitted, fill included */
     uint64_t audio_received;   /* samples from records */
@@ -315,6 +343,7 @@ typedef struct {
     uint64_t raw_next;         /* next expected record index */
     uint64_t raw_coded;        /* coded records */
     uint64_t raw_coded_bytes;  /* their coded payload bytes (lane-set header included) */
+    uint64_t raw_coded_raw;    /* the raw payload bytes they stand for (ratio = raw_coded_raw / raw_coded_bytes) */
     uint64_t raw_coded_2d;     /* ... whose lane 0 is 2-D */
     uint64_t raw_noref;        /* 2-D records whose reference samples were missing (BADCODE) */
     uint64_t raw_badcode;      /* coded records not decodable (corrupt; noref included) */
@@ -346,10 +375,20 @@ unsigned pin_acap_height(const pin_acap_t *a);
 int pin_acap_raw_phase(const pin_acap_t *a);
 
 /* Register 2a value: coder level (0-3), chroma set (ntsc), and b3 from the phase (unknown: 0, the
- * documented default: Y taken as the 1st byte). */
+ * documented default: Y taken as the 1st byte). One-lane (decimated composite) records ignore b2 and
+ * b3: write pin_acap_coder_reg(level, ntsc, -1) at the stream start, no phase needed. */
 unsigned pin_acap_coder_reg(unsigned level, int ntsc, int phase);
 
-/* First sample of slot k: floor(k * spf_num / spf_den). */
+/* Register 3d b5 (araw since 2026-12-19, acap-image.md section 15): the coder also codes one-lane
+ * (decimated composite) records. An image without it passes composite through uncoded. */
+#define PIN_ACAP_3D_CODER_ONE_LANE 0x20u
+
+/* How many lanes the araw coder will code for this input: 2 = S-Video (two-lane pair records; the
+ * coder goes on once the Y / C phase is known), 1 = composite (decimated, one lane; on at once) if the
+ * image says it codes one-lane records (r3d = register 3d), 0 = the records stay uncoded. */
+unsigned pin_acap_coder_lanes(int svideo, unsigned r3d);
+
+/* First sample of slot k: B + floor(k * spf_num / spf_den) (B: see the start edge above; 0 until known). */
 uint64_t pin_acap_slot_start(const pin_acap_t *a, uint64_t k);
 
 #ifdef __cplusplus

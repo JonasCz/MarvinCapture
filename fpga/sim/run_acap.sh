@@ -241,9 +241,26 @@ coder_benches() {
     fi
     if [ -f "$V/comp-locked.u8" ]; then
         [ -f "$S/comp.bin" ] || python3 "$here/gen_acap_stim.py" raw "$V/comp-locked.u8" 800000000 1600000 "$S/comp.bin"
-        # composite, decimated (one lane: -P CODER_DECI=1, not in the image), 864-pair records = whole lines
-        bench coder_comp "$RAW -Ptb_acap.CODER_DECI=1" "+stim=$S/comp.bin +mode=19 +rawp4=216 +run=8000 +coder=03 +ctrace $AUD" \
+        # composite, decimated: one lane (CODER_DECI = 1, in araw since 2026-12-19, acap-image.md section 15),
+        # MED; the host's default 432-pair records (half a line: the reference is two records back) ...
+        bench coder_comp "$RAW" "+stim=$S/comp.bin +mode=19 +run=8000 +coder=03 +ctrace $AUD" \
+            "--stim $S/comp.bin --raw $RAWC --deci --keep2 --expect-coded 220 $AUDC" "--design 4"
+        # ... 864-pair records = whole lines (the reference is the previous record)
+        bench coder_comp864 "$RAW" "+stim=$S/comp.bin +mode=19 +rawp4=216 +run=8000 +coder=03 +ctrace $AUD" \
             "--stim $S/comp.bin --raw $RAWC --deci --keep2 --rawp 864 --expect-coded 120 $AUDC" "--design 4 --raw-pairs 864"
+        # LEFT (level 2), 1st byte kept; 2a b2 / b3 set (NTSC chroma set, lane bit): one lane ignores both
+        bench coder_comp1d "$RAW" "+stim=$S/comp.bin +mode=09 +run=8000 +coder=0e +ctrace $AUD" \
+            "--stim $S/comp.bin --raw $RAWC --deci --expect-coded 220 $AUDC" "--design 4"
+        # the coder switched on mid-stream (the host's start), escape-only first records do not exist here
+        bench coder_comp_late "$RAW" "+stim=$S/comp.bin +mode=19 +run=8000 +coder=03 +coder_at=2000 +ctrace $AUD" \
+            "--stim $S/comp.bin --raw $RAWC --deci --keep2 --expect-coded 150 $AUDC" "--design 4"
+    fi
+    # composite colour bars from the hardware (round 13: Deluxe aplay bars -> 500 composite, araw decimated)
+    C13="$root/build/hw-tests-round13-2026-12-19/r13/500-61702907/run1/stable-araw.u8"
+    if [ -f "$C13" ]; then
+        [ -f "$S/comp13.bin" ] || python3 "$here/gen_acap_stim.py" rawdup "$C13" 400000000 800000 "$S/comp13.bin"
+        bench coder_comp13 "$RAW" "+stim=$S/comp13.bin +mode=09 +run=8000 +coder=03 +ctrace $AUD" \
+            "--stim $S/comp13.bin --raw $RAWC --deci --expect-coded 220 $AUDC" "--design 4"
     fi
     # synthetic pictures (decode/codec/codec_bench -w) and coder stress data (gen_acap_stim.py worst)
     CB="$root/build/wip-codec/codec_bench"

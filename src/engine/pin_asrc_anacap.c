@@ -458,6 +458,7 @@ typedef struct {
     uint8_t r20;                   /* register 20 as the image registers left it (gate closed) */
     int codec_ok;
     uint8_t coder_id;              /* register 3e */
+    uint8_t r3d;                   /* register 3d: b5 the coder codes one-lane (composite) records */
     /* the run */
     ring_t ring;
     pin_anacap_t *ac;
@@ -793,6 +794,7 @@ static pinnacle_status_t src_open(void **ctx, const pin_asrc_open_t *o, char *wh
         return PINNACLE_ERR_USB_TRANSFER;
     }
     c->hw.reg_read(c->hw.user, 0x3e, &c->coder_id, 1);
+    c->hw.reg_read(c->hw.user, 0x3d, &c->r3d, 1);
     if (wr(c, PIN_FPKT_REG_CTRL, 0) || wr(c, REG_CODER, 0) || saa_setup(c, 1) || image_setup(c) || codec_setup(c)) {
         say(why, cap, "the analog set-up failed (I2C)%s", NULL);
         src_free(c);
@@ -1036,8 +1038,8 @@ static pin_anacap_t *run_new(src_t *c)
         cfg.decoder = pin_anacap_swdec_decoder(&c->sd);
     }
     pin_anacap_t *ac = pin_anacap_new(&cfg);
-    if (ac && c->raw && c->cfg.input != PINNACLE_INPUT_SVIDEO)
-        pin_anacap_coder_level(ac, 0);   /* composite is decimated: the coder codes S-Video records only */
+    if (ac && c->raw)   /* composite is decimated: one lane, coded if the image says so (3d b5) */
+        pin_anacap_coder_lanes(ac, pin_acap_coder_lanes(c->cfg.input == PINNACLE_INPUT_SVIDEO, c->r3d));
     if (ac && c->raw && c->coder_id != 1)
         pin_logf(PIN_LOG_WARN, "analog: register 3e = %u, not the line coder (1)\n", c->coder_id);
     return ac;

@@ -364,10 +364,12 @@ unsigned pin_avsync_audio(const pin_avsync_gen_t *g, uint64_t f, int16_t *pcm, u
 void pin_avsync_check_init(pin_avsync_check_t *c)
 {
     memset(c, 0, sizeof(*c));
-    c->luma_thr = 128;
-    c->level_thr = 1500;
+    c->luma_delta = 64;
+    c->level_thr = 1000;
     c->quiet_len = 480;
-    c->max_pair = 48000;
+    c->confirm_win = 4;
+    c->max_pair = 12000;
+    c->video_first = c->video_last = c->video_end = -1;
 }
 
 void pin_avsync_check_frame(pin_avsync_check_t *c, const uint8_t *uyvy, unsigned width, unsigned height,
@@ -381,64 +383,169 @@ void pin_avsync_check_frame(pin_avsync_check_t *c, const uint8_t *uyvy, unsigned
             sum += uyvy[(size_t)r * stride + 2 * x + 1];
             n++;
         }
-    int flash = n && sum / n > c->luma_thr;
-    if (flash && !c->prev_flash && c->nflash < 256)
+    if (!n)
+        return;
+    double mean = (double)sum / (double)n;
+    int flash = c->have_dark && mean >= c->dark + (double)c->luma_delta;
+    if (flash && !c->prev_flash && c->nflash < PIN_AVSYNC_MAX)
         c->flashes[c->nflash++] = pos;
+    if (!flash) {
+        c->dark = mean;
+        c->have_dark = 1;
+    }
     c->prev_flash = flash;
+    /* the span of the video: first frame start .. last frame start + its length (the one before) */
+    if (c->video_first < 0)
+        c->video_first = pos;
+    int64_t len = c->video_last >= 0 && pos > c->video_last && pos - c->video_last < 4000 ? pos - c->video_last : 1920;
+    c->video_last = pos;
+    c->video_end = pos + len;
+}
+
+static void avs_sample(const pin_avsync_check_t *c, pin_avsync_chan_t *h, int64_t s, int v)
+{
+    int thr = c->level_thr, half = c->level_thr / 2;
+    if (h->cand) {
+        if (v > h->cand_wpeak)
+            h->cand_wpeak = v;
+        if (v > h->cand_peak)
+            h->cand_peak = v;
+        if (++h->cand_n % 48 == 0) {
+            if (h->cand_wpeak < half) {
+                /* a spike or a click, not a tone: back to waiting, still armed */
+                h->spikes++;
+                h->cand = 0;
+                h->armed = 1;
+                h->quiet = c->quiet_len;
+            } else if ((unsigned)++h->cand_ok >= c->confirm_win) {
+                int level = h->cand_peak / 8 > 0 ? h->cand_peak / 8 : 1;
+                int64_t on = h->cand_cross;
+                for (int j = 47; j >= 0; j--) {
+                    on--;
+                    if (h->pre[j] <= level)
+                        break;
+                }
+                if (h->nonset < PIN_AVSYNC_MAX) {
+                    h->onsets[h->nonset] = on;
+                    h->peaks[h->nonset] = h->cand_peak;
+                    h->lens[h->nonset] = 0;
+                    h->nonset++;
+                }
+                h->cand = 0;
+                h->in_beep = 1;
+                h->last_loud = s;
+            }
+            h->cand_wpeak = 0;
+        }
+    } else if (v >= half) {
+        h->quiet = 0;
+        if (h->in_beep) {
+            h->last_loud = s;
+            if (v > h->peaks[h->nonset - 1])
+                h->peaks[h->nonset - 1] = v;
+        }
+        if (v > thr && h->armed) {
+            for (unsigned j = 0; j < 48; j++)
+                h->pre[j] = h->hist[(h->hpos + j) % 48];   /* oldest first */
+            h->cand = 1;
+            h->cand_cross = s;
+            h->cand_n = 1;
+            h->cand_wpeak = h->cand_peak = v;
+            h->cand_ok = 0;
+            h->armed = 0;
+        }
+    } else if (++h->quiet >= c->quiet_len) {
+        h->armed = 1;
+        if (h->in_beep) {
+            h->lens[h->nonset - 1] = (unsigned)(h->last_loud - h->onsets[h->nonset - 1] + 1);
+            h->in_beep = 0;
+        }
+    }
+    h->hist[h->hpos] = v;
+    h->hpos = (h->hpos + 1) % 48;
 }
 
 void pin_avsync_check_audio(pin_avsync_check_t *c, uint64_t first, const int16_t *pcm, unsigned n)
 {
-    for (unsigned i = 0; i < n; i++) {
-        int a = abs(pcm[2 * i]), b = abs(pcm[2 * i + 1]);
-        int v = a > b ? a : b;
-        if (v >= c->level_thr / 2) {
-            if (v > c->level_thr && c->armed && c->nonset < 256) {
-                /* back to the start of the rise: the last sample at or below a small level
-                 * before it (a tone starting at a zero crossing gives its first sample) */
-                int64_t on = (int64_t)(first + i);
-                for (unsigned j = i; j > 0; j--) {
-                    on--;
-                    int pa = abs(pcm[2 * (j - 1)]), pb = abs(pcm[2 * (j - 1) + 1]);
-                    if ((pa > pb ? pa : pb) <= c->level_thr / 16)
-                        break;
-                }
-                c->onsets[c->nonset++] = on;
-                c->armed = 0;
-            }
-            c->quiet = 0;
-        } else if (++c->quiet >= c->quiet_len) {
-            c->armed = 1;
-        }
+    if (!c->have_audio) {
+        c->have_audio = 1;
+        c->audio_first = first;
     }
+    for (unsigned i = 0; i < n; i++)
+        for (unsigned k = 0; k < 2; k++)
+            avs_sample(c, &c->ch[k], (int64_t)(first + i), abs(pcm[2 * i + k]));
     c->samples = first + n;
+}
+
+static int64_t avs_abs(int64_t d)
+{
+    return d < 0 ? -d : d;
 }
 
 void pin_avsync_check_result(const pin_avsync_check_t *c, pin_avsync_result_t *r)
 {
     memset(r, 0, sizeof(*r));
     r->flashes = c->nflash;
-    r->onsets = c->nonset;
-    double sum = 0;
-    for (unsigned i = 0; i < c->nonset; i++) {
-        int64_t best = 0;
-        int found = 0;
-        for (unsigned j = 0; j < c->nflash; j++) {
-            int64_t d = c->onsets[i] - c->flashes[j];
-            if ((d < 0 ? -d : d) <= (int64_t)c->max_pair && (!found || (d < 0 ? -d : d) < (best < 0 ? -best : best))) {
-                best = d;
-                found = 1;
-            }
+    for (unsigned k = 0; k < 2; k++) {
+        r->ch_onsets[k] = c->ch[k].nonset;
+        r->ch_spikes[k] = c->ch[k].spikes;
+    }
+    r->channel = c->ch[1].nonset > c->ch[0].nonset ? 1 : 0;
+    const pin_avsync_chan_t *h = &c->ch[r->channel];
+    r->onsets = h->nonset;
+    unsigned nlen = 0;
+    double lsum = 0;
+    for (unsigned i = 0; i < h->nonset; i++) {
+        if (h->peaks[i] > r->beep_peak)
+            r->beep_peak = h->peaks[i];
+        if (h->lens[i]) {
+            lsum += h->lens[i];
+            nlen++;
         }
-        if (!found)
+    }
+    r->beep_len = nlen ? lsum / nlen : 0;
+
+    /* each flash with the nearest unused beep within max_pair */
+    unsigned char used[PIN_AVSYNC_MAX];
+    memset(used, 0, sizeof(used));
+    int64_t mp = (int64_t)c->max_pair;
+    int64_t a0 = (int64_t)c->audio_first + c->quiet_len, a1 = (int64_t)c->samples;
+    int64_t v0 = c->video_first, v1 = c->video_end;
+    double sum = 0;
+    for (unsigned j = 0; j < c->nflash; j++) {
+        int64_t f = c->flashes[j];
+        int best = -1;
+        for (unsigned i = 0; i < h->nonset; i++) {
+            int64_t d = h->onsets[i] - f;
+            if (used[i] || avs_abs(d) > mp)
+                continue;
+            if (best < 0 || avs_abs(d) < avs_abs(h->onsets[best] - f))
+                best = (int)i;
+        }
+        if (best < 0) {
+            if (!c->have_audio || f - mp < a0 || f + mp + 48 * (int64_t)c->confirm_win > a1)
+                r->edge_flashes++;
+            else
+                r->unpaired_flashes++;
             continue;
-        double d = (double)best;
+        }
+        used[best] = 1;
+        double d = (double)(h->onsets[best] - f);
         if (!r->pairs || d < r->min)
             r->min = d;
         if (!r->pairs || d > r->max)
             r->max = d;
         sum += d;
         r->pairs++;
+    }
+    for (unsigned i = 0; i < h->nonset; i++) {
+        if (used[i])
+            continue;
+        int64_t on = h->onsets[i];
+        if (v0 < 0 || on - mp < v0 || on + mp > v1)
+            r->edge_onsets++;
+        else
+            r->unpaired_onsets++;
     }
     if (r->pairs) {
         r->mean = sum / r->pairs;

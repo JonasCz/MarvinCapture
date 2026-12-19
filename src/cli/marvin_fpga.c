@@ -4018,6 +4018,7 @@ typedef struct {
     uint64_t frames;
     /* main thread */
     int is_raw, ntsc, coder_on;
+    int one_lane;               /* composite: the coder codes one-lane records (no Y / C phase), on at once */
     int coder_reg;              /* register 2a as written, -1 = not yet */
     int coder_ph;               /* the Y / C phase 2a was written for, -1 = unknown (Y taken as the 1st byte) */
     double coder_t;
@@ -4190,14 +4191,15 @@ static int ac_poll(devctx_t *d, sctx_t *c, double t, int second)
             } else if (x->lane_held++ == 0) {
                 printf("%6.2f s  Y / C phase changed without a CLK record: lane bit kept\n", t);
             }
-        } else if (x->coder_reg < 0 && t >= 0.5) {
+        } else if (x->coder_reg < 0 && (t >= 0.5 || x->one_lane)) {
             want = (int)pin_acap_coder_reg(3, x->ntsc, -1);
             wph = -1;
         }
         if (want != x->coder_reg || rewrite) {
             if (ac_wr(d, 0x2a, (uint8_t)want) == 0) {
-                printf("%6.2f s  coder %s: register 2a = %02x (Y / C phase %s)%s\n", t, x->coder_reg < 0 ? "on" : "lane",
-                       want, wph < 0 ? "unknown: Y taken as the 1st byte" : wph ? "Y 2nd byte on VPO" : "Y 1st byte on VPO",
+                printf("%6.2f s  coder %s: register 2a = %02x (%s)%s\n", t, x->coder_reg < 0 ? "on" : "lane", want,
+                       x->one_lane ? "composite: one lane, MED" : wph < 0 ? "Y / C phase unknown: Y taken as the 1st byte"
+                       : wph ? "Y / C phase: Y 2nd byte on VPO" : "Y / C phase: Y 1st byte on VPO",
                        rewrite ? " after a CLK record" : "");
                 x->coder_reg = want;
                 x->coder_ph = wph;
@@ -4214,7 +4216,7 @@ static int ac_poll(devctx_t *d, sctx_t *c, double t, int second)
             printf("%6.1f s  raw records %llu, lost %llu, VDROP %llu, coded %llu (%.2fx), phase %d | audio %llu, fill %llu\n",
                    t, (unsigned long long)s.raw_records, (unsigned long long)s.raw_lost, (unsigned long long)ty.vdrop,
                    (unsigned long long)s.raw_coded,
-                   s.raw_coded_bytes ? (double)s.raw_coded * 2 * 432 / (double)s.raw_coded_bytes : 0.0, ph,
+                   s.raw_coded_bytes ? (double)s.raw_coded_raw / (double)s.raw_coded_bytes : 0.0, ph,
                    (unsigned long long)s.audio_samples, (unsigned long long)s.audio_fill);
         else
             printf("%6.1f s  lines %llu, fields %llu, video %llu, VDROP %llu, SYNTH %llu, slots %llu (good %llu) | "
@@ -4300,10 +4302,13 @@ static int fw_acap_capture(devctx_t *d, pinnacle_fx2fw_t *c, opts_t *o)
         }
         printf("I2C: %u kHz (I2CTL %02x)\n", o->i2c_speed, i2ctl);
     }
-    int coder_on = is_raw && svideo && !(o->coder && !strcmp(o->coder, "off"));
-    if (is_raw && !svideo && o->coder && !strcmp(o->coder, "on"))
-        printf("Note: composite is captured decimated (one byte per pair, 13.5 MB/s): the coder codes two-lane "
-               "S-Video records only, so it stays off\n");
+    /* S-Video: two lanes (Y, C), on once the Y / C phase is known; composite (decimated, one byte per
+     * pair): one lane, on at once, if the image codes one-lane records (3d b5, acap-image.md section 15) */
+    unsigned coder_lanes = is_raw ? pin_acap_coder_lanes(svideo, b3d) : 0;
+    int coder_on = coder_lanes && !(o->coder && !strcmp(o->coder, "off"));
+    if (is_raw && !coder_lanes && o->coder && !strcmp(o->coder, "on"))
+        printf("Note: this araw image codes two-lane S-Video records only (register 3d b5 = 0): composite stays "
+               "uncoded\n");
     if (!is_raw && o->coder && !strcmp(o->coder, "on"))
         printf("Note: acap has no line coder (araw only): --coder ignored\n");
     if (coder_on && b3e != 1)
@@ -4442,6 +4447,7 @@ static int fw_acap_capture(devctx_t *d, pinnacle_fx2fw_t *c, opts_t *o)
     x->is_raw = is_raw;
     x->ntsc = ntsc;
     x->coder_on = coder_on;
+    x->one_lane = coder_lanes == 1;
     x->coder_reg = -1;
     x->coder_ph = -1;
     x->diag = diag;
@@ -4594,7 +4600,7 @@ static int fw_acap_capture(devctx_t *d, pinnacle_fx2fw_t *c, opts_t *o)
                    (unsigned long long)s->slots_repeated, (unsigned long long)s->slots_black,
                    (unsigned long long)s->slots_novideo);
         } else {
-            double ratio = s->raw_coded_bytes ? (double)s->raw_coded * 2 * pc.raw_pairs / (double)s->raw_coded_bytes : 0;
+            double ratio = s->raw_coded_bytes ? (double)s->raw_coded_raw / (double)s->raw_coded_bytes : 0;
             printf("Raw: %llu records (%llu lost in %llu gaps), VDROP %llu, decimated %llu; coded %llu (2-D %llu): "
                    "%.3fx (%llu bytes), not decodable %llu (no reference %llu)\n", (unsigned long long)s->raw_records,
                    (unsigned long long)s->raw_lost, (unsigned long long)s->raw_gaps, (unsigned long long)t->vdrop,
@@ -4716,7 +4722,7 @@ static int fw_acap_capture(devctx_t *d, pinnacle_fx2fw_t *c, opts_t *o)
                 tt.coder_reg = x->coder_reg < 0 ? 0 : (unsigned)x->coder_reg;
                 tt.coded = s->raw_coded;
                 tt.coded_bytes = s->raw_coded_bytes;
-                tt.coded_raw_bytes = s->raw_coded * 2 * pc.raw_pairs;
+                tt.coded_raw_bytes = s->raw_coded_raw;
                 tt.coded_2d = s->raw_coded_2d;
                 tt.noref = s->raw_noref;
                 tt.audio_frames = x->wav.frames;

@@ -38,6 +38,9 @@
 #include "pin_codec.h"
 #include "pin_fpkt.h"
 
+#include "acap_comp_slice.h"
+
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -540,6 +543,9 @@ static void run_setup(run_t *t, int ntsc)
         pin_acap_config_ntsc(&t->cfg);
     else
         pin_acap_config_pal(&t->cfg);
+    /* these tests check the grid itself from sample 0 (all audio delivered, slot k from k x spf);
+     * the aligned start (slot 0 = the first frame start) is tested in test_pin_anacap (edges) */
+    t->cfg.align = 0;
     gen_init(&t->g, ntsc ? &NTSC : &PAL, &t->cfg);
     t->rv.cfg = &t->cfg;
     t->rv.r = ntsc ? &NTSC : &PAL;
@@ -1128,6 +1134,127 @@ static void feed_coded(pin_acap_t *a, const pin_acap_code_cfg_t *c, const uint8_
             rec[7 + rnd() % len] ^= (uint8_t)(1u << (rnd() % 8));
     }
     pin_acap_on_record(a, 3, PIN_ACAP_REC_LINE, rec, (unsigned)(7 + len + 8));
+}
+
+/* ---- one-lane (decimated composite) coded records (acap-image.md section 15) ---- */
+/* a synthetic PAL composite stream at 13.5 MS/s, 864 samples per line (line-locked): sync tip, burst,
+ * a luma ramp with steps and a subcarrier (4.43361875 MHz: 283.7516 cycles per line) whose V
+ * component switches sign each line, plus a little noise */
+static void gen_cvbs(uint8_t *b, size_t n)
+{
+    const double fsc = 4433618.75 / 13500000.0;
+    for (size_t i = 0; i < n; i++) {
+        unsigned x = (unsigned)(i % 864), ln = (unsigned)(i / 864);
+        double ph = 6.283185307179586 * fsc * (double)i, v;
+        int vs = (ln & 1) ? -1 : 1;
+        if (x < 64)
+            v = 16;                                            /* sync tip */
+        else if (x < 140)
+            v = 60 + (x >= 76 && x < 110 ? 20 * sin(ph + 2.356 * vs) : 0);   /* burst */
+        else {
+            double y = 70 + (double)((x - 140) / 90) * 18 + (ln % 7);
+            double u = 25 * cos(0.01 * x), w = 20 * sin(0.013 * x + 0.1 * ln);
+            v = y + u * sin(ph) + vs * w * cos(ph);
+        }
+        v += (double)(rnd() % 3) - 1;
+        b[i] = (uint8_t)(v < 0 ? 0 : v > 255 ? 255 : v);
+    }
+}
+
+/* an independent model of the coded length of a one-lane record (codec-reference.md sections 2-4,
+ * acap block 32): LEFT (1-D) or MED with the previous line, adaptive Rice, per-block raw escape */
+static size_t model_len_one_lane(const uint8_t *x, unsigned n, const uint8_t *prev)
+{
+    unsigned A = 512, bits = 0, bc = 0, m = 0;
+    for (unsigned i = 0; i < n; i++) {
+        int x1 = i ? x[i - 1] : (prev ? prev[0] : 128), p;
+        if (prev) {
+            int a0 = prev[i], aL = prev[i ? i - 1 : 0];
+            int mx = x1 > a0 ? x1 : a0, mn = x1 > a0 ? a0 : x1;
+            p = aL >= mx ? mn : aL <= mn ? mx : x1 + a0 - aL;
+        } else {
+            p = x1;
+        }
+        int e = ((x[i] - p + 128) & 255) - 128;
+        unsigned z = e >= 0 ? (unsigned)(2 * e) : (unsigned)(-2 * e - 1), k = 0;
+        while (k < 7 && (2u << k) <= (A >> 7))
+            k++;
+        bc += (z >> k) < 12 ? (z >> k) + 1 + k : 20;
+        A += 16 * z - (A >> 3);
+        if (++m == 32 || i + 1 == n) {
+            bits += 1 + (bc > 8 * m ? 8 * m : bc);
+            bc = m = 0;
+        }
+    }
+    return PIN_ACAP_LANESET_HDR + (bits + 7) / 8;
+}
+
+static void test_coded_composite(void)
+{
+    enum { R = 432, L = 864, NSYN = 96 };
+    static uint8_t syn[(size_t)NSYN * R];
+    g_rng = 4433;
+    gen_cvbs(syn, sizeof syn);
+    struct {
+        const char *name;
+        const uint8_t *d;
+        unsigned nrec, level;
+        unsigned long long want_bytes; /* golden: total coded bytes (the format must not drift) */
+        uint32_t want_hash;            /* golden: FNV-1a of every coded lane set */
+    } src[] = {
+        { "composite slice (hardware, round 13)", g_comp_slice, (unsigned)(sizeof g_comp_slice / R), 3, 918, 0xf816020du },
+        { "synthetic PAL composite, MED", syn, NSYN, 3, 31142, 0xecfb1d64u },
+        { "synthetic PAL composite, LEFT", syn, NSYN, 2, 34609, 0x4dd3fe82u },
+    };
+    for (unsigned v = 0; v < sizeof src / sizeof src[0]; v++) {
+        coded_recv_t r = {0};
+        r.expect = src[v].d;
+        r.plen = R;
+        r.nexp = src[v].nrec;
+        pin_acap_config_t cfg;
+        pin_acap_config_pal(&cfg);
+        cfg.on_raw = coded_on_raw;
+        cfg.user = &r;
+        cfg.raw_pairs = R;
+        pin_acap_t *a = pin_acap_new(&cfg);
+        unsigned long long total = 0, model_bad = 0;
+        uint32_t h = 2166136261u;
+        for (unsigned k = 0; k < src[v].nrec; k++) {
+            /* the FPGA (one lane): pred 1 (MED) where the L samples before the record were coded without
+             * a gap and not in the first records after every 64th, else 0 (LEFT); lane 1 none */
+            pin_acap_code_cfg_t c = {src[v].level == 3 ? 1u : 0u, PIN_ACAP_LANE_NONE, 1, 0, 0, 0};
+            if (k < L / R || k % 64 < L / R)
+                c.pred0 = 0;
+            const uint8_t *x = src[v].d + (size_t)k * R, *prev0 = c.pred0 ? x - L : NULL;
+            uint8_t out[PIN_ACAP_LANESET_HDR + R + 64];
+            size_t len = 0;
+            CHECKEQ(pin_acap_code_raw(&c, x, R, prev0, out, sizeof out, &len), 0, src[v].name);
+            if (len != model_len_one_lane(x, R, prev0))
+                model_bad++;
+            CHECKEQ(out[0], c.pred0 | PIN_ACAP_LANE_NONE << 4, "one lane: lane-set byte 0");
+            CHECKEQ(out[2] | out[3] << 8, R | 3u << 13, "one lane: n, version 3, no swap");
+            for (size_t i = 0; i < len; i++)
+                h = (h ^ out[i]) * 16777619u;
+            total += len;
+            feed_coded(a, &c, x, R, prev0, k, 1, 0);
+        }
+        const pin_acap_stats_t *s = pin_acap_stats(a);
+        CHECKEQ(s->malformed, 0, src[v].name);
+        CHECKEQ(r.wrong, 0, src[v].name);
+        CHECKEQ(r.bad, 0, src[v].name);
+        CHECKEQ(s->raw_coded, src[v].nrec, src[v].name);
+        CHECKEQ(s->raw_decimated, src[v].nrec, src[v].name);
+        CHECKEQ(s->raw_coded_raw, (unsigned long long)src[v].nrec * R, src[v].name);
+        CHECKEQ(s->raw_coded_bytes, total, src[v].name);
+        CHECKEQ(model_bad, 0, "the coded length equals the independent model's");
+        printf("  %s: %u records, %llu coded bytes for %u (%.3fx), hash %08x\n", src[v].name, src[v].nrec, total,
+               src[v].nrec * R, (double)src[v].nrec * R / (double)total, (unsigned)h);
+        if (src[v].want_bytes) {
+            CHECKEQ(total, src[v].want_bytes, "golden coded size");
+            CHECKEQ(h, src[v].want_hash, "golden coded bytes");
+        }
+        pin_acap_free(a);
+    }
 }
 
 static void test_coded_raw(void)
@@ -1816,6 +1943,7 @@ int main(int argc, char **argv)
     test_raw(0);
     test_raw(1);
     test_coded_raw();
+    test_coded_composite();
     test_phase();
     test_counter_wrap();
     test_garbage();

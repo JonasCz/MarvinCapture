@@ -18,15 +18,23 @@
 #   first510 first contact with a 510-USB (CAPTURE must name it): see the list below
 #   stable   playout bars + tone; acap, then araw (coded), on every capture box at once:
 #            pass = 0 LONG, 0 CLK, 0 sync losses, 0 SLIP, 0 packets lost, 0 audio fill, every frame 1920
-#            samples (PAL), every field 312 / 313 lines, araw 281.25 pairs per sample
+#            samples (PAL), every field 312 / 313 lines, araw 281.25 pairs per sample; and the content
+#            (a black / silent player fails): acap luma spread (p95 - p5, median frame) >= STABLE_MIN_LUMA
+#            (100; bars ~150, black ~2) and chroma >= STABLE_MIN_CHROMA (20; bars ~82); acap and araw:
+#            the louder channel >= STABLE_MIN_AUDIO_DB dBFS RMS (-40; the tone ~-21, silence ~-70) in
+#            >= STABLE_MIN_AUDIO_PCT % of 10 ms windows (99). araw's picture is not checked (no decoder)
 #   vcr      the VCR comparison (handoff-2026-12-18 section 3.3): the same tape section on acap, acap_pll,
 #            araw, araw_pll (rewind between runs); per capture box the four runs side by side (anacheck)
 #            (the VCR feeds the capture boxes: S-Video to one, composite to the other, if it has both)
 #   stop     acap while the source is stopped / restarted / unplugged by hand (STOPS=n, default 2):
 #            every slot delivered, 0 audio jumps / fill / packet loss, sync losses = n per box
 #   avsync   playout counter + flash every 50 frames + beep in flash frames (aplay 21 = 23) into every
-#            capture box: the A/V offset of the chain per box (pass (guess): |offset| < 2 ms, spread <= 2
-#            samples; the codecs' DAC + ADC delay ~1 ms (guess))
+#            capture box: the A/V offset of the chain per box. Pass = flashes within 1 of SECONDS x fps /
+#            AV_PERIOD (50, aplay register 34), every flash paired with one beep and no beep left over
+#            (av_unpaired_* = 0; at most AV_MAX_EDGE (2) cut by the capture's start / end), |mean offset|
+#            <= AV_MAX_OFFSET_MS (2 ms; the codecs' DAC + ADC delay ~1 ms, a guess), spread (max - min)
+#            <= AV_MAX_SPREAD samples (2), and at most AV_MAX_SPIKES single-sample spikes in the audio (0:
+#            the 2026-12-19 run had 12 full-scale ones in 30 s; a click is a capture fault too)
 #   all      devices, stable, avsync (the VCR steps need the owner at the VCR)
 #
 # Untested on the 510-USB (PID 0223, the 710 without video out), what first510 checks in order:
@@ -51,6 +59,16 @@ ACAP="${ACAP:-$IMG/acap.rbf}"
 ACAP_PLL="${ACAP_PLL:-$IMG/acap_pll.rbf}"
 ARAW="${ARAW:-$IMG/araw.rbf}"
 ARAW_PLL="${ARAW_PLL:-$IMG/araw_pll.rbf}"
+# pass criteria (environment or --conf): stable content, avsync (see STEP above)
+STABLE_MIN_LUMA="${STABLE_MIN_LUMA:-100}"
+STABLE_MIN_CHROMA="${STABLE_MIN_CHROMA:-20}"
+STABLE_MIN_AUDIO_DB="${STABLE_MIN_AUDIO_DB:--40}"
+STABLE_MIN_AUDIO_PCT="${STABLE_MIN_AUDIO_PCT:-99}"
+AV_PERIOD="${AV_PERIOD:-50}"
+AV_MAX_OFFSET_MS="${AV_MAX_OFFSET_MS:-2}"
+AV_MAX_SPREAD="${AV_MAX_SPREAD:-2}"
+AV_MAX_EDGE="${AV_MAX_EDGE:-2}"
+AV_MAX_SPIKES="${AV_MAX_SPIKES:-0}"
 fail=0
 
 step_devices() {
@@ -99,11 +117,14 @@ step_stable() {
     r13_playout_setup bars
     r13_capture_all stable-acap "$s" "$ACAP"
     r13_check_all stable-acap --eq long=0 --eq clk=0 --eq sync_losses=0 --eq packets_lost=0 --eq audio_fill=0 \
-        --eq spf_bad=0 --eq spf5_bad=0 --eq fields_odd=0 --eq repeated=0 --eq damaged=0 || fail=1
+        --eq spf_bad=0 --eq spf5_bad=0 --eq fields_odd=0 --eq repeated=0 --eq damaged=0 \
+        --min luma_range="$STABLE_MIN_LUMA" --min chroma="$STABLE_MIN_CHROMA" \
+        --min audio_db="$STABLE_MIN_AUDIO_DB" --min audio_active_pct="$STABLE_MIN_AUDIO_PCT" || fail=1
     r13_check_buses araw
     r13_capture_all stable-araw "$s" "$ARAW" --coder on
     r13_check_all stable-araw --eq slips=0 --eq clk=0 --eq raw_long=0 --eq raw_stray=0 --eq phase_changes=0 \
-        --eq packets_lost=0 --eq audio_fill=0 --max pairs_per_sample=281.26 || fail=1
+        --eq packets_lost=0 --eq audio_fill=0 --max pairs_per_sample=281.26 \
+        --min audio_db="$STABLE_MIN_AUDIO_DB" --min audio_active_pct="$STABLE_MIN_AUDIO_PCT" || fail=1
 }
 
 step_vcr() {
@@ -147,7 +168,17 @@ step_avsync() {
     r13_roles; r13_show; r13_check_buses acap; r13_check_disk acap "$s"
     r13_playout_setup flash
     r13_capture_all avsync "$s" "$ACAP"
-    r13_check_all avsync --avsync || fail=1
+    # expected flashes: SECONDS x fps / period, +-1 (the capture's phase, its start / stop edges)
+    local lo hi pmin off
+    read -r lo hi < <(awk -v s="$s" -v p="$AV_PERIOD" -v n="$([ "$STD" = ntsc ] && echo 1 || echo 0)" \
+        'BEGIN { e = s * (n ? 30000 / 1001 : 25) / p; lo = int(e) - 1; if (lo < 1) lo = 1;
+                 hi = int(e) + (e > int(e) ? 2 : 1); print lo, hi }')
+    pmin=$((lo - AV_MAX_EDGE)); [ "$pmin" -lt 1 ] && pmin=1
+    off="$(awk -v m="$AV_MAX_OFFSET_MS" 'BEGIN { print m * 48 }')"   # samples at 48 kHz
+    r13_log "avsync pass: flashes $lo..$hi, pairs >= $pmin, unpaired 0, edge <= $AV_MAX_EDGE, |offset| <= $off samples ($AV_MAX_OFFSET_MS ms), spread <= $AV_MAX_SPREAD, spikes <= $AV_MAX_SPIKES"
+    r13_check_all avsync --avsync --min av_flashes="$lo" --max av_flashes="$hi" --min av_pairs="$pmin" \
+        --eq av_unpaired_flashes=0 --eq av_unpaired_beeps=0 --max av_edge="$AV_MAX_EDGE" \
+        --max av_offset_abs="$off" --max av_spread="$AV_MAX_SPREAD" --max av_spikes="$AV_MAX_SPIKES" || fail=1
 }
 
 case "$STEP" in

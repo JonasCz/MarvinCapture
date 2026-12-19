@@ -138,25 +138,60 @@ void pin_avsync_frame(const pin_avsync_gen_t *g, uint64_t f, uint8_t *uyvy, unsi
  * holds 2 x count values. */
 unsigned pin_avsync_audio(const pin_avsync_gen_t *g, uint64_t f, int16_t *pcm, unsigned cap);
 
-/* The checker: frames (with the sample position where they start) and the PCM of a capture. A
- * flash = a frame whose mean luma is above luma_thr after one that is not; a beep onset = the
- * first sample above level_thr after quiet_len samples below level_thr / 2. Each onset is paired
- * with the nearest flash within half a period; offset = onset - flash start (samples; positive =
- * the sound is late). */
+/* The checker: frames (with the sample position where they start) and the PCM of a capture.
+ *
+ * Flash: a frame whose mean luma (rows 8.., pixels 16.., sampled) is at least luma_delta above
+ * the dark level (the mean luma of the last frame that was not a flash) after a frame that was
+ * not a flash. Relative, because the real chain's "black" is not 16 (aplay's counter pattern:
+ * bands and a moving bar, mean luma 89-128 through composite) and a fixed 128 sat on it.
+ *
+ * Beep, per channel (the bench cables may be crossed, one channel may be silent or carry
+ * something else): armed after quiet_len samples below level_thr / 2; a candidate starts at the
+ * first sample above level_thr; it is a beep only if each of the next confirm_win windows of 48
+ * samples (one 1 kHz cycle) peaks above level_thr / 2, else it is a spike (counted, the channel
+ * stays armed: today's capture had single full-scale samples that the old detector took as beeps).
+ * The onset is walked back from the crossing to the last sample at or below the beep's peak / 8
+ * (the synthetic sine from phase 0 gives its first sample; a band-limited square edge the sample
+ * before the step, past the ADC filter's pre-ringing). The channel with more beeps is used.
+ *
+ * Pairing: each flash (in order) with the nearest unused beep within max_pair samples; offset =
+ * onset - flash start (samples; positive = the sound is late). A flash or beep left over is
+ * unpaired, unless its pairing window reaches past the start or end of the capture (edge). */
+#define PIN_AVSYNC_MAX 1024
 typedef struct {
-    unsigned luma_thr;         /* 128 */
-    int level_thr;             /* 1500 */
-    unsigned quiet_len;        /* 480 samples */
-    unsigned max_pair;         /* samples: farthest pairing (half a period: 48000) */
-    /* state */
-    int prev_flash;
-    int64_t flashes[256];
-    unsigned nflash;
-    int64_t onsets[256];
-    unsigned nonset;
+    int64_t onsets[PIN_AVSYNC_MAX];
+    int peaks[PIN_AVSYNC_MAX];
+    unsigned lens[PIN_AVSYNC_MAX]; /* samples from the onset to the last loud sample (0: not ended) */
+    unsigned nonset, spikes;
     unsigned quiet;
     int armed;
-    uint64_t samples;
+    /* candidate */
+    int cand;
+    int64_t cand_cross;
+    unsigned cand_n;           /* samples since the crossing */
+    int cand_wpeak, cand_peak, cand_ok;
+    int pre[48];               /* |v| of the 48 samples before the crossing */
+    int hist[48];              /* ring: |v| of the last 48 samples */
+    unsigned hpos;
+    int64_t last_loud;         /* after a confirmed beep: its last sample above level_thr / 2 */
+    int in_beep;
+} pin_avsync_chan_t;
+
+typedef struct {
+    unsigned luma_delta;       /* 64 */
+    int level_thr;             /* 1000 */
+    unsigned quiet_len;        /* 480 samples */
+    unsigned confirm_win;      /* 4 windows of 48 samples */
+    unsigned max_pair;         /* samples: farthest pairing (12000 = 250 ms) */
+    /* state */
+    int have_dark, prev_flash;
+    double dark;
+    int64_t flashes[PIN_AVSYNC_MAX];
+    unsigned nflash;
+    int64_t video_first, video_last, video_end; /* sample span of the frames seen (-1: none) */
+    pin_avsync_chan_t ch[2];
+    int have_audio;
+    uint64_t audio_first, samples;
 } pin_avsync_check_t;
 
 void pin_avsync_check_init(pin_avsync_check_t *c);
@@ -167,8 +202,14 @@ void pin_avsync_check_frame(pin_avsync_check_t *c, const uint8_t *uyvy, unsigned
 void pin_avsync_check_audio(pin_avsync_check_t *c, uint64_t first, const int16_t *pcm, unsigned n);
 
 typedef struct {
-    unsigned flashes, onsets, pairs;
-    double mean, min, max, spread; /* offsets in samples (spread = max - min) */
+    unsigned flashes, onsets, pairs;   /* onsets: beeps on the channel used */
+    unsigned unpaired_flashes, unpaired_onsets;   /* not counting the edge ones */
+    unsigned edge_flashes, edge_onsets;
+    int channel;                       /* channel used (0 L, 1 R) */
+    unsigned ch_onsets[2], ch_spikes[2];
+    int beep_peak;                     /* largest beep peak (channel used) */
+    double beep_len;                   /* mean beep length (samples, channel used, ended beeps) */
+    double mean, min, max, spread;     /* offsets in samples (spread = max - min) */
     double mean_ms;
 } pin_avsync_result_t;
 

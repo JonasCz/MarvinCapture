@@ -26,18 +26,27 @@
  *   lines) and lock drops (CLK records: the _pll images' LLC-side restarts); Y / C slips (SLIP
  *   records) and phase changes (araw); audio samples per frame (PAL 1920, NTSC 8008 per 5) and
  *   lines per field; slots good / damaged / repeated / black; packets lost, audio fill; all also
- *   per hour of stream time, and per minute with --minutes.
+ *   per hour of stream time, and per minute with --minutes. The start and stop edges (the stream
+ *   starts and ends anywhere in a frame; slot 0 is the first whole frame) are reported apart
+ *   (edge_*): they are not losses, so repeated / damaged / audio_fill count only real ones.
  *
  * Options:
  *   --std pal|ntsc      (pal)
  *   --mode acap|araw    (from the design id of the first packet)
  *   --minutes           a per-minute table of LONG, sync losses, CLK, slips
- *   --avsync            the flash-and-beep A/V offset (aplay's sync clip played into this capture)
+ *   --avsync            the flash-and-beep A/V offset (aplay's sync clip played into this capture):
+ *                       flashes, beeps per channel, spikes rejected, pairs, unpaired / edge ones, the
+ *                       offset (mean / min / max / spread, samples); keys av_* (any av_* criterion
+ *                       turns it on)
  *   --avi FILE          acap: the assembled capture as AVI (YUY2 + PCM), what the app would write
  *   --wav FILE          the audio (every slot's samples)
  *   --kv                key=value lines (for scripts)
  *   --max KEY=N         exit 1 when KEY > N in any file (pass criteria; repeatable)
+ *   --min KEY=N         exit 1 when KEY < N in any file
  *   --eq KEY=N          exit 1 when KEY != N in any file
+ * Content (always): per frame the luma spread (p95 - p5) and the mean chroma (|Cb - 128| + |Cr - 128|)
+ * on a sampled grid, medians over the frames (acap; araw has no video here); per channel the RMS level
+ * (dBFS) and the share of 10 ms windows above -45 dBFS: a black or silent source shows here.
  * Exit: 0 OK, 1 a --max / --eq criterion failed, 2 usage / input error. */
 
 #include "avi_writer.h"
@@ -46,6 +55,7 @@
 #include "pin_anaplay.h"
 #include "pin_fs.h"
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -61,7 +71,11 @@ enum {
     K_SYNC_LOSSES, K_SYNTH, K_RESYNCS, K_CLK, K_SLIPS, K_PHASE_CHANGES, K_RAW_LONG, K_RAW_STRAY,
     K_FRAMES, K_SPF_MIN, K_SPF_MAX, K_SPF_BAD, K_SPF5_BAD, K_FIELDS, K_FIELD_MIN, K_FIELD_MAX, K_FIELDS_ODD,
     K_SLOTS, K_GOOD, K_DAMAGED, K_REPEATED, K_BLACK, K_NOVIDEO, K_EXTRA, K_HEAVY, K_ROWS_PATCHED,
-    K_AUDIO_FILL, K_AUDIO_GAPS, K_AUDIO_JUMPS, K_PAIRS_PER_SAMPLE,
+    K_AUDIO_FILL, K_AUDIO_GAPS, K_AUDIO_JUMPS,
+    K_EDGE_LEAD, K_EDGE_START_FILL, K_EDGE_TAIL, K_EDGE_FRAMES, K_PAIRS_PER_SAMPLE,
+    K_LUMA_RANGE, K_CHROMA, K_AUDIO_L_DB, K_AUDIO_R_DB, K_AUDIO_DB, K_AUDIO_ACTIVE,
+    K_AV_FLASHES, K_AV_BEEPS, K_AV_PAIRS, K_AV_UNPAIRED_FLASHES, K_AV_UNPAIRED_BEEPS, K_AV_EDGE, K_AV_SPIKES,
+    K_AV_MEAN, K_AV_ABS, K_AV_MIN, K_AV_MAX, K_AV_SPREAD, K_AV_BEEP_LEN,
     K_N
 };
 
@@ -109,7 +123,30 @@ static const struct {
     { "audio_fill", "audio samples filled with silence", 1 },
     { "audio_gaps", "audio gaps", 1 },
     { "audio_jumps", "audio index jumps (> 0.68 s lost)", 1 },
+    { "edge_lead", "edge: samples before slot 0 (the first frame start), not delivered", 0 },
+    { "edge_start_fill", "edge: samples counted before the first record (FPGA)", 0 },
+    { "edge_tail", "edge: samples after the last whole slot, not delivered", 0 },
+    { "edge_frames", "edge: part frames at the start / stop, not delivered", 0 },
     { "pairs_per_sample", "araw: LLC pairs per audio sample (281.25)", 0 },
+    { "luma_range", "luma spread p95 - p5 per frame, median (acap)", 0 },
+    { "chroma", "mean |Cb - 128| + |Cr - 128| per frame, median (acap)", 0 },
+    { "audio_l_db", "audio L RMS (dBFS)", 0 },
+    { "audio_r_db", "audio R RMS (dBFS)", 0 },
+    { "audio_db", "audio RMS, louder channel (dBFS)", 0 },
+    { "audio_active_pct", "10 ms windows above -45 dBFS, louder channel (%)", 0 },
+    { "av_flashes", "A/V: flashes", 0 },
+    { "av_beeps", "A/V: beeps (channel used)", 0 },
+    { "av_pairs", "A/V: flash / beep pairs", 0 },
+    { "av_unpaired_flashes", "A/V: flashes without a beep (not at an edge)", 0 },
+    { "av_unpaired_beeps", "A/V: beeps without a flash (not at an edge)", 0 },
+    { "av_edge", "A/V: unpaired at the capture's start / end", 0 },
+    { "av_spikes", "A/V: spikes rejected (both channels)", 0 },
+    { "av_offset_mean", "A/V: offset, audio after video, mean (samples)", 0 },
+    { "av_offset_abs", "A/V: |mean offset| (samples)", 0 },
+    { "av_offset_min", "A/V: offset min (samples)", 0 },
+    { "av_offset_max", "A/V: offset max (samples)", 0 },
+    { "av_spread", "A/V: offset spread max - min (samples)", 0 },
+    { "av_beep_len", "A/V: beep length, mean (samples)", 0 },
 };
 
 typedef struct {
@@ -149,7 +186,82 @@ typedef struct {
     int write_error;
     pin_avsync_check_t av;
     int do_av;
+    /* content */
+    uint64_t range_hist[256], chroma_hist[256], cframes;
+    double sq[2];
+    uint64_t nsq;
+    double wsq[2];
+    unsigned wn;
+    uint64_t windows, wactive[2];
 } ctx_t;
+
+/* content of one frame: luma p95 - p5 and mean chroma on a grid (rows 8.. step 4, pixel pairs step 4) */
+static void content_frame(ctx_t *x, const uint8_t *v, unsigned w, unsigned h, unsigned stride)
+{
+    unsigned hist[256] = { 0 }, n = 0;
+    uint64_t csum = 0;
+    for (unsigned r = 8; r < h; r += 4) {
+        const uint8_t *row = v + (size_t)r * stride;
+        for (unsigned p = 8; p + 1 < w; p += 8) {   /* p even: U Y V Y at 2p */
+            const uint8_t *q = row + 2 * p;
+            hist[q[1]]++;
+            hist[q[3]]++;
+            n += 2;
+            csum += (unsigned)abs(q[0] - 128) + (unsigned)abs(q[2] - 128);
+        }
+    }
+    if (!n)
+        return;
+    unsigned acc = 0, p5 = 0, p95 = 255;
+    int got5 = 0;
+    for (unsigned i = 0; i < 256; i++) {
+        acc += hist[i];
+        if (!got5 && acc * 20 >= n) {
+            p5 = i;
+            got5 = 1;
+        }
+        if (acc * 20 >= n * 19) {
+            p95 = i;
+            break;
+        }
+    }
+    unsigned c = (unsigned)(csum * 2 / n);
+    x->range_hist[p95 - p5]++;
+    x->chroma_hist[c > 255 ? 255 : c]++;
+    x->cframes++;
+}
+
+static void content_audio(ctx_t *x, const int16_t *pcm, unsigned n)
+{
+    for (unsigned i = 0; i < n; i++) {
+        for (unsigned k = 0; k < 2; k++) {
+            double d = (double)pcm[2 * i + k] * pcm[2 * i + k];
+            x->sq[k] += d;
+            x->wsq[k] += d;
+        }
+        x->nsq++;
+        if (++x->wn == 480) {   /* 10 ms; -45 dBFS RMS = 184 */
+            x->windows++;
+            for (unsigned k = 0; k < 2; k++) {
+                if (x->wsq[k] / 480.0 > 184.0 * 184.0)
+                    x->wactive[k]++;
+                x->wsq[k] = 0;
+            }
+            x->wn = 0;
+        }
+    }
+}
+
+static double hist_median(const uint64_t *h, uint64_t n)
+{
+    uint64_t acc = 0;
+    for (unsigned i = 0; i < 256; i++) {
+        acc += h[i];
+        if (n && acc * 2 >= n)
+            return i;
+    }
+    return 0;
+}
 
 static uint64_t ext16(uint64_t next, unsigned v)
 {
@@ -276,6 +388,9 @@ static void on_slot(void *user, const pin_anacap_slot_t *s)
         if (avi_write_video(x->avi, x->conv, n) != 0)
             x->write_error = 1;
     }
+    if (s->video && s->width && s->height)
+        content_frame(x, s->video, s->width, s->height, s->stride);
+    content_audio(x, s->pcm, s->nsamples);
     if (x->do_av) {
         if (s->frame_pos >= 0)
             pin_avsync_check_frame(&x->av, s->video, s->width, s->height, s->stride, s->frame_pos);
@@ -411,7 +526,7 @@ static int run_file(const char *path, const opts_t *o, result_t *r)
     const pin_fpkt_stats_t *fs = pin_fpkt_stats(fp);
     const pin_acap_stats_t *as = pin_anacap_acap_stats(x->c);
     double *v = r->v;
-    v[K_SECONDS] = (double)(s->audio_samples + s->audio_tail) / 48000.0;
+    v[K_SECONDS] = (double)(s->audio_lead + s->audio_samples + s->audio_tail) / 48000.0;
     v[K_RECORDS] = (double)x->records;
     v[K_PACKETS_LOST] = (double)fs->stream[PIN_FPKT_ST_VIDEO].lost;
     v[K_FPGA_DROPS] = (double)fs->stream[PIN_FPKT_ST_VIDEO].dropped;
@@ -451,12 +566,42 @@ static int run_file(const char *path, const opts_t *o, result_t *r)
     v[K_AUDIO_FILL] = (double)s->audio_fill;
     v[K_AUDIO_GAPS] = (double)s->audio_gaps;
     v[K_AUDIO_JUMPS] = (double)s->audio_jumps;
+    /* start / stop edges: where the stream began and ended in a frame, not losses (pin_acap.h) */
+    v[K_EDGE_LEAD] = (double)s->audio_lead;
+    v[K_EDGE_START_FILL] = (double)s->audio_start_fill;
+    v[K_EDGE_TAIL] = (double)s->audio_tail;
+    v[K_EDGE_FRAMES] = (double)s->frames_edge;
     v[K_PAIRS_PER_SAMPLE] = x->raw && as->audio_received
                                 ? (double)as->raw_next * cfg.acap.raw_pairs / (double)(s->audio_samples + s->audio_tail)
                                 : 0;
+    v[K_LUMA_RANGE] = x->raw ? 0 : hist_median(x->range_hist, x->cframes);
+    v[K_CHROMA] = x->raw ? 0 : hist_median(x->chroma_hist, x->cframes);
+    for (unsigned k = 0; k < 2; k++) {
+        double ms = x->nsq ? x->sq[k] / (double)x->nsq : 0;
+        v[K_AUDIO_L_DB + k] = ms > 0 ? 10.0 * log10(ms / (32768.0 * 32768.0)) : -200.0;
+    }
+    v[K_AUDIO_DB] = v[K_AUDIO_L_DB] > v[K_AUDIO_R_DB] ? v[K_AUDIO_L_DB] : v[K_AUDIO_R_DB];
+    {
+        uint64_t a = x->wactive[0] > x->wactive[1] ? x->wactive[0] : x->wactive[1];
+        v[K_AUDIO_ACTIVE] = x->windows ? 100.0 * (double)a / (double)x->windows : 0;
+    }
     if (x->do_av) {
         pin_avsync_check_result(&x->av, &r->av);
         r->have_av = 1;
+        const pin_avsync_result_t *a = &r->av;
+        v[K_AV_FLASHES] = a->flashes;
+        v[K_AV_BEEPS] = a->onsets;
+        v[K_AV_PAIRS] = a->pairs;
+        v[K_AV_UNPAIRED_FLASHES] = a->unpaired_flashes;
+        v[K_AV_UNPAIRED_BEEPS] = a->unpaired_onsets;
+        v[K_AV_EDGE] = a->edge_flashes + a->edge_onsets;
+        v[K_AV_SPIKES] = a->ch_spikes[0] + a->ch_spikes[1];
+        v[K_AV_MEAN] = a->mean;
+        v[K_AV_ABS] = a->mean < 0 ? -a->mean : a->mean;
+        v[K_AV_MIN] = a->min;
+        v[K_AV_MAX] = a->max;
+        v[K_AV_SPREAD] = a->spread;
+        v[K_AV_BEEP_LEN] = a->beep_len;
     }
     if (x->avi && avi_close(x->avi) != 0)
         x->write_error = 1;
@@ -496,7 +641,7 @@ static void usage(void)
 {
     fprintf(stderr,
             "usage: anacheck [--std pal|ntsc] [--mode acap|araw] [--minutes] [--avsync] [--avi FILE] [--wav FILE]\n"
-            "                [--kv] [--max KEY=N]... [--eq KEY=N]... DUMP [DUMP...]\n"
+            "                [--kv] [--max KEY=N]... [--min KEY=N]... [--eq KEY=N]... DUMP [DUMP...]\n"
             "  DUMP: MarvinFpgaTool fw-acap-capture --raw FILE (several: compared side by side)\n"
             "  keys:");
     for (int i = 0; i < K_N; i++)
@@ -512,7 +657,7 @@ int main(int argc, char **argv)
     const char *files[MAXFILES];
     int nfiles = 0;
     struct {
-        int key, eq;
+        int key, eq;           /* eq: 1 ==, 0 <= (max), -1 >= (min) */
         double n;
     } crit[MAXCRIT];
     int ncrit = 0;
@@ -532,8 +677,9 @@ int main(int argc, char **argv)
             o.avi = argv[++i];
         } else if (!strcmp(a, "--wav") && i + 1 < argc) {
             o.wav = argv[++i];
-        } else if ((!strcmp(a, "--max") || !strcmp(a, "--eq")) && i + 1 < argc && ncrit < MAXCRIT) {
-            int eq = !strcmp(a, "--eq");
+        } else if ((!strcmp(a, "--max") || !strcmp(a, "--min") || !strcmp(a, "--eq")) && i + 1 < argc &&
+                   ncrit < MAXCRIT) {
+            int eq = !strcmp(a, "--eq") ? 1 : !strcmp(a, "--min") ? -1 : 0;
             char k[64];
             const char *s = argv[++i], *e = strchr(s, '=');
             if (!e || (size_t)(e - s) >= sizeof(k)) {
@@ -548,6 +694,8 @@ int main(int argc, char **argv)
                 usage();
                 return 2;
             }
+            if (key >= K_AV_FLASHES)
+                o.avsync = 1;
             crit[ncrit].key = key;
             crit[ncrit].eq = eq;
             crit[ncrit].n = atof(e + 1);
@@ -606,8 +754,11 @@ int main(int argc, char **argv)
         for (int i = 0; i < nfiles; i++) {
             const pin_avsync_result_t *a = &res[i].av;
             printf("\n%s A/V sync: %u flashes, %u beeps, %u paired; offset (audio after video) mean %.2f samples = "
-                   "%.3f ms, min %.0f, max %.0f\n", files[i], a->flashes, a->onsets, a->pairs, a->mean, a->mean_ms,
-                   a->min, a->max);
+                   "%.3f ms, min %.0f, max %.0f, spread %.0f; unpaired %u flashes / %u beeps (edge %u / %u); "
+                   "beeps on %s (L %u, R %u), spikes rejected L %u R %u; beep peak %d, length %.0f samples\n",
+                   files[i], a->flashes, a->onsets, a->pairs, a->mean, a->mean_ms, a->min, a->max, a->spread,
+                   a->unpaired_flashes, a->unpaired_onsets, a->edge_flashes, a->edge_onsets, a->channel ? "R" : "L",
+                   a->ch_onsets[0], a->ch_onsets[1], a->ch_spikes[0], a->ch_spikes[1], a->beep_peak, a->beep_len);
         }
     if (o.kv)
         for (int i = 0; i < nfiles; i++)
@@ -617,9 +768,10 @@ int main(int argc, char **argv)
     for (int c = 0; c < ncrit; c++)
         for (int i = 0; i < nfiles; i++) {
             double v = res[i].v[crit[c].key];
-            if (crit[c].eq ? v != crit[c].n : v > crit[c].n) {
-                printf("FAIL %s: %s = %g (%s %g)\n", files[i], g_keys[crit[c].key].key, v, crit[c].eq ? "want" : "max",
-                       crit[c].n);
+            int bad = crit[c].eq > 0 ? v != crit[c].n : crit[c].eq < 0 ? v < crit[c].n : v > crit[c].n;
+            if (bad) {
+                printf("FAIL %s: %s = %g (%s %g)\n", files[i], g_keys[crit[c].key].key, v,
+                       crit[c].eq > 0 ? "want" : crit[c].eq < 0 ? "min" : "max", crit[c].n);
                 fail = 1;
             }
         }

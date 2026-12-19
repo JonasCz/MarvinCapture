@@ -139,7 +139,7 @@ the generator on (acap).
 | 33 | R | | build: b3:0 `AW_V` |
 | 34 | R | | (rev 3) highest fill of the LLC-to-IFCLK FIFO in the last stream, words (255 = 255 or more; 248 = full: data lost); cleared at the stream start, kept after it (read it after the stream) |
 | 35 | R | | (rev 4, `_pll` images; always 0 in the direct-clock images) PLL1 in the last stream: b3:0 lock drops (PLL `locked` fell, any length; 15 = 15 or more), b7:4 LLC-side restarts (unlocked > 8 IFCLK: the LLC side was held and restarted, the next record has CLK). Cleared at the stream start, kept after it. 0 = the LLC clock was clean all stream |
-| 3d | R | | build: b0 generator, b1 raw mode, b2 BT.656 mode, b3 LLC through PLL1 (acap 05, araw 02; acap_pll 0d, araw_pll 0a) |
+| 3d | R | | build: b0 generator, b1 raw mode, b2 BT.656 mode, b3 LLC through PLL1, b4 DIAG, b5 the coder codes one-lane (composite) records (section 15) (acap 05, araw 02 / with b5 22; acap_pll 0d, araw_pll 0a / 2a) |
 | 3e | R | | coder id: araw 1 = the line coder of section 6; acap 0 (none) |
 
 21-2f read as 0. HDL revision (register 03) 3 = the AC-link gate, register 34 and the raw STRAY / LONG flags; a rev-2 image ignores 20 b6 (its AC-link is never gated). Rev 4 = LLC through PLL1 (register 30 b3 = locked, 35, 3d b3, line flag b7 CLK) and araw's slip guard (raw line flag b3 SLIP). Drops are counted by common register 10-13 and in the stream (VDROP, packet drop
@@ -228,8 +228,8 @@ counts, sample-index and line gaps). Codec set-up through 2c-2f as rawcap; its R
 
 In `araw` only (acap has no raw mode, so no coder). A record filter between the producer and the
 record FIFO. With register 2a != 0 it codes every
-**raw-mode record with a payload** (S-Video pairs: two lanes; decimated: one lane, only in builds with
-`CODER_DECI=1`: 13.5 MB/s needs no coder); BT.656 lines, stubs and level 0 pass through untouched.
+**raw-mode record with a payload** (S-Video pairs: two lanes; decimated composite: one lane, `CODER_DECI=1`,
+the default since 2026-12-19, section 15); BT.656 lines, stubs and level 0 pass through untouched.
 Bitstream: [codec-reference.md](codec-reference.md) sections 2-4 and 10, bit-exact with `pin_codec`
 (reference encoder for whole records: `pin_acap_code_raw`); host decoder in `pin_acap` (`on_raw`
 gets the decoded bytes, flags `PIN_ACAP_RAW_CODED` / `BADCODE`).
@@ -1062,3 +1062,113 @@ Builds (Quartus 11.0, lint PASS with the new hard floors; 14.5 superseded):
 
 llc setup +7.51 ns in all. +48 LEs against the first build (dN, the deferral, the wider compare). Seeds 1
 and the old 8 fail the classifier gate on pad 50 (as before: placement-sensitive).
+
+## 15. The line coder on composite (one lane; 2026-12-19, simulation only, not run on hardware)
+
+Owner's request (2026-12-19): the araw coder also codes **composite**. Composite is captured decimated
+(register 20 b3: one byte per LLC pair, 13.5 MB/s, one ADC: both bytes of a pair are the same sample,
+[../rawcap.md](../rawcap.md)), so a record carries one lane of CVBS samples at 13.5 MS/s.
+
+### 15.1 Design decision: the existing one-lane path with MED, no new predictor
+
+- **No new HDL datapath.** `acap_coder.v` already had a one-lane mode behind the build parameter
+  `HAS_DECI` (`CODER_DECI` in `acap.v`, simulated in round 10 as `coder_comp`, left out of the image
+  for LEs): the decimated byte stream goes to lane 0 (LEFT / MED, the ring holds one line of composite
+  samples: MED's reference is the sample one line, `line_pairs`, earlier), lane 1 is "none" (lane-set
+  byte 0 b7:4 = 15), register 2a b2 (chroma set) and b3 (lane bit) are ignored. Turning it on costs
+  **+13 LEs** (2,802 -> 2,815): `CODER_DECI` now defaults to 1 (araw images). The bitstream is the
+  existing one (codec-reference.md sections 2-4, 10), so `pin_codec`, `pin_acap`, `pin_rawdec` and
+  `anacheck` decode it unchanged (they already handled one-lane lane sets).
+- **Register 3d b5 = 1:** the image codes one-lane records (`PIN_ACAP_3D_CODER_ONE_LANE`). The host
+  switches the coder on for composite only when it is set (`pin_acap_coder_lanes(svideo, r3d)`: 2
+  S-Video, 1 composite, 0 = leave composite uncoded), so an older araw still runs uncoded.
+- **Host start:** one lane has no Y / C phase, so 2a = `pin_acap_coder_reg(3, ntsc, -1)` (= 03 / 07)
+  is written at the stream start (fw-acap-capture: `x->one_lane`; the app path: `pin_anacap_coder_lanes`
+  1 from `pin_asrc_anacap` with register 3d). The first records are 1-D until MED has its line of history
+  (2 records of 432), as on S-Video.
+- **Why MED and not a CVBS predictor** (measured below): the subcarrier (4.4336 MHz at 13.5 MS/s, 3.045
+  samples per cycle; PAL phase -90 degrees per line, +180 two lines back, ~0 four lines back) defeats
+  every cheap predictor about equally. On real composite MED is within 1 % of the best cheap candidate
+  (`med(x1, x3, x4)`, a MED over the sample one subcarrier period back, which wins only on composite
+  made from S-Video captures); LS sets on the subcarrier (cvbs-1d, 7 taps x 4 classes) gain 5 % and
+  cvbs-2d (14 taps) 11 %, at 250-1000 LEs the EP1C3 does not have (97 % used). Four lines back (the PAL
+  subcarrier repeats) needs a 3,456-sample ring (4 M4K, none left) and loses on real content anyway.
+- **Kept flexible:** the lane-set header names the predictor per record (pin_codec ids; 12-14 are free),
+  so a later image can add a composite predictor (e.g. `med(x1, x3, x4)` as id 12: the MED comparator
+  fed from the idle lane-1 shift registers, estimated 20-30 LEs) without a format or host change beyond
+  the id; `decode/codec/codec_cvbs` re-ranks candidates on new captures. Record period: 864-pair
+  composite records (register 2b = 216, one record per line) code 1.5 % better than the host's 432 (both
+  simulated bit-exact); the host keeps 432 for now (`pin_acapout_mode_t.raw_pairs` changes it; NTSC
+  would need 856 so that n <= line_pairs keeps MED on).
+
+### 15.2 Offline measurement (`decode/codec/codec_cvbs`, exact coded size, lane-set header included)
+
+Records of 432 samples (the host default; 864 in brackets where measured), 8 chunks of 4 frames per
+source, the coder's 2-D / restart rules. Bits per sample (ratio against 8 bits):
+
+| Predictor | comp-locked (real composite, 700 rawcap, 2026-12-16) | comp-freerun (real) | VHS as composite (S-Video Y + C - 128) | bad tape as composite | round-13 araw composite (no picture, see 15.4) |
+|---|---|---|---|---|---|
+| LEFT (level 2) | 4.54 (1.76x) [864: 4.47] | 4.01 (1.99x) | 5.48 (1.46x) | 4.59 (1.74x) | 2.12 (3.77x) |
+| **MED (level 3, shipped)** | **4.29 (1.86x)** [864: 4.24, 1.89x] | **3.75 (2.14x)** [3.70, 2.16x] | 5.23 (1.53x) | 4.34 (1.84x) | 1.98 (4.03x) |
+| med(x1, x3, x4) (comb MED) | 4.33 (1.85x) | 3.82 (2.10x) | 4.71 (1.70x) | 4.15 (1.93x) | 2.11 (3.79x) |
+| med(x3, a0, a3) | 4.46 (1.79x) | 3.99 (2.01x) | 4.95 (1.62x) | 4.30 (1.86x) | 1.98 (4.03x) |
+| x1 + x3 - x4 | 4.47 (1.79x) | | 4.85 (1.65x) | 4.32 (1.85x) | 2.71 (2.95x) |
+| med(x1, x[i-4L], x[i-4L-1]) (needs 4 lines of ring) | 4.44 (1.80x) | 3.87 (2.07x) | 5.33 (1.50x) | 4.47 (1.79x) | 2.00 (4.00x) |
+| LS ref x1, taps x2-x4 + a[i+1], a0, a[i-1], fitted on comp-locked | 4.16 (1.92x) | 3.68 (2.18x) | 4.94 (1.62x) | 4.20 (1.90x) | 2.54 (3.15x) |
+| cvbs-1d (7 taps, 4 classes) | 4.07 (1.97x) | 3.53 (2.26x) | 4.58 (1.75x) | 3.97 (2.02x) | 2.58 (3.11x) |
+| cvbs-2d + KCLASS (14 taps) | 3.86 (2.07x) | 3.38 (2.37x) | 4.33 (1.85x) | 3.77 (2.12x) | 2.44 (3.28x) |
+| LS4 S-Video chroma set on composite | 8.04 (0.99x) | | 7.59 | 7.16 | 8.11 |
+
+So composite at 13.5 MB/s becomes **~7.3 MB/s (1.86x)** on real footage with MED, ~6.3 MB/s with
+`cvbs-2d` if an image ever has room. Fitted 4-tap LS sets with reference 128 lose ~1 b to their DC gain
+error; fitted sets with reference x1 generalise badly (fitted on one source, worse than MED on the others).
+
+### 15.3 Reference model, simulation, host (all PASS)
+
+- **C model:** `pin_acap_code_raw` one lane (unchanged). New `test_pin_acap` case `test_coded_composite`:
+  a slice of the round-13 capture (`tests/engine/acap_comp_slice.h`, 8 records) and a synthetic PAL
+  composite (sync, burst, ramp, PAL-switched chroma; 96 records), MED (2-D where the FPGA would) and
+  LEFT: through `pin_acap` byte-exact, `raw_coded_raw` exact, every record's coded length equal to an
+  **independent cost model** in the test, golden total size + FNV hash pinned (918 / 31,142 / 34,609
+  bytes). `pin_acap_stats_t.raw_coded_raw` (raw bytes the coded records stand for) replaces the
+  `2 x 432` ratio arithmetic in fw-acap-capture (wrong for one byte per pair). `test_pin_anacap`:
+  `pin_anacap_coder_lanes` (one lane on at t = 0, 0 lanes never). The codec_cvbs cost model agreed with
+  the HDL's coded sizes (coder_comp 1.879x simulated vs 1.86x modelled on a different slice).
+- **Simulation** (`run_acap.sh coder`, araw with `CODER_DECI` = 1 by default now; every coded record
+  re-encoded by the reference encoder and equal to the FPGA's bytes, per-sample trace equal):
+
+| Bench | Input | Records | Ratio |
+|---|---|---|---|
+| coder_comp | comp-locked, 432-pair records, MED, 2nd byte | 269 (259 2-D), 0 mismatch | 1.879x |
+| coder_comp864 | same, 864-pair records | 134 (131 2-D) | 1.902x |
+| coder_comp1d | same, LEFT, 1st byte, 2a = 0e (b2 / b3 set: ignored for one lane) | 269 | 1.725x |
+| coder_comp_late | coder switched on after 2 ms (host start) | 208 coded (200 2-D) | 1.881x |
+| coder_comp13 | round-13 araw composite (`gen_acap_stim.py rawdup`: each sample twice on VPO) | 269 (259 2-D) | 4.031x |
+
+Full `run_acap.sh` with `CODER_DECI` = 1 as the default: **SIM PASS, 38 benches** (every S-Video coder,
+raw, BT.656 and diag bench unchanged). ctest 142/142 (`test_pin_rawdec` now also runs one-lane coded
+PAL / NTSC streams with transport losses through 1-8 threads, identical to pin_acap).
+
+### 15.4 Builds (Quartus 11.0, dev names: load with `--dev-image`; the lead renames them after review)
+
+| Image | Seed | LEs | ifclk setup / hold | Lint (drive table of the base image) | sha256 |
+|---|---|---|---|---|---|
+| `araw_cvbs` (= araw + one lane) | 1 | 2,815 / 2,910 (97 %), 13 / 13 M4K | +3.085 / +0.822 ns | PASS, crc db1e1873 | 7f82defa... |
+| `araw_pll_cvbs` (`LLC_PLL=1`) | 4 (1, 2, 3, 5 fail the classifier gate on pad 50) | 2,809 (97 %) | +2.508 / +0.822 | PASS, crc c3b65c7a | d547f8ac... |
+| `araw30_cvbs` (30 MHz) | 9 | 2,816 (97 %) | +7.511 / +0.822 | PASS, crc 65e7a4d3 | 59dbdab3... |
+
+`TAG` does not change the bitstream (araw_cvbs is byte-identical to the same HDL built as `araw`), so
+shipping is a rename + `images-manifest.py`. **Seed for araw_pll after the switch: 4** (build.sh's
+default 1 fails the lint with this HDL).
+
+**Finding (round 13 data):** `stable-araw.u8` (composite, Deluxe -> 500) holds **no picture**: every
+sample 56-83 (mean 59.6, no sync tip below 40 anywhere in the 120 s), while acap's BT.656 capture of the
+same source had video lines. The araw composite ADC path on the 500 (0x11 = 0e, composite input) gave a
+flat level: check the input / ADC selection for composite in bypass on the hardware before trusting
+composite araw ratios; the 4.03x above is that flat signal, not bars.
+
+### 15.5 Left to do
+
+Fable review; on hardware: register 3d = 22 (araw_cvbs), composite araw with a real picture (fix 15.4's
+flat input first), coded vs uncoded the same source (re-encode check with anacheck), 0 BADCODE, ratio
+~1.9x on tape; then rename to the shipped names, manifest, araw_pll seed 4 in build.sh.

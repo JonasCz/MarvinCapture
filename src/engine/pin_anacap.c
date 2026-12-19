@@ -92,6 +92,7 @@ struct pin_anacap {
 
     /* coder control */
     unsigned coder_level;
+    unsigned coder_lanes;      /* 2 S-Video, 1 composite (one lane: on at once), 0 never */
     int coder_reg, coder_ph;
     uint64_t clk_used;
     double coder_t;
@@ -151,7 +152,9 @@ void pin_anacap_policy_default(pin_anacap_policy_t *p)
 
 uint64_t pin_anacap_slot_start(const pin_anacap_t *c, uint64_t k)
 {
-    return k * c->c.acap.spf_num / c->c.acap.spf_den;
+    /* pin_acap's grid: acap aligned to the first frame start (pin_acap.h, start edge); araw from the
+     * stream start */
+    return pin_acap_slot_start(c->a, k);
 }
 
 /* ------------------------------------------------------------------ audio */
@@ -811,6 +814,7 @@ pin_anacap_t *pin_anacap_new(const pin_anacap_config_t *cfg)
     c->coder_reg = -1;
     c->coder_ph = -1;
     c->coder_level = 3;
+    c->coder_lanes = 2;
     c->last_phase = -1;
     return c;
 fail:
@@ -993,6 +997,12 @@ const pin_anacap_stats_t *pin_anacap_stats(pin_anacap_t *c)
     s->raw_coded = a->raw_coded + s->raw_decoded_mt;
     s->raw_badcode = a->raw_badcode;
     s->raw_noref = a->raw_noref;
+    s->audio_lead = a->audio_lead;
+    s->audio_start_fill = a->audio_start_fill;
+    s->slot0_sample = a->slot0_sample;
+    s->aligned = a->aligned;
+    if (c->c.mode == PIN_ANACAP_ACAP)
+        s->frames_edge = a->frames_lead + a->frames_cut + a->frames_unemitted;
     s->audio_fill = a->audio_fill;
     s->audio_gaps = a->audio_gaps;
     s->audio_jumps = a->audio_jumps;
@@ -1028,9 +1038,14 @@ void pin_anacap_coder_level(pin_anacap_t *c, unsigned level)
     c->coder_level = level & 3;
 }
 
+void pin_anacap_coder_lanes(pin_anacap_t *c, unsigned lanes)
+{
+    c->coder_lanes = lanes > 2 ? 2 : lanes;
+}
+
 int pin_anacap_coder_poll(pin_anacap_t *c, double t, uint8_t *reg)
 {
-    if (c->c.mode != PIN_ANACAP_ARAW || !c->coder_level)
+    if (c->c.mode != PIN_ANACAP_ARAW || !c->coder_level || !c->coder_lanes)
         return 0;
     int ph = pin_acap_raw_phase(c->a);
     uint64_t clk = c->st.clk_restarts;
@@ -1045,7 +1060,8 @@ int pin_anacap_coder_poll(pin_anacap_t *c, double t, uint8_t *reg)
             wph = ph;
             rewrite = 1;
         }
-    } else if (c->coder_reg < 0 && t >= 0.5) {
+    } else if (c->coder_reg < 0 && (t >= 0.5 || c->coder_lanes == 1)) {
+        /* one lane (composite): no phase to wait for; S-Video: 0.5 s without one */
         want = (int)pin_acap_coder_reg(c->coder_level, c->c.ntsc, -1);
         wph = -1;
     }
@@ -1075,7 +1091,8 @@ void pin_anacap_summary(pin_anacap_t *c, char *buf, size_t cap)
     snprintf(buf, cap,
              "%s %s: slots %llu (good %llu, damaged %llu, repeated %llu, black %llu, no video %llu); "
              "LONG %llu, SHORT %llu, missing lines %llu, sync losses %llu, CLK %llu, Y/C slips %llu; "
-             "audio %llu (fill %llu in %llu gaps, jumps %llu); packets lost %llu",
+             "audio %llu (fill %llu in %llu gaps, jumps %llu); packets lost %llu; "
+             "edges (not losses): lead-in %llu samples, tail %llu, part frames %llu",
              c->c.mode == PIN_ANACAP_ARAW ? "araw" : "acap", c->c.ntsc ? "NTSC" : "PAL",
              (unsigned long long)s->slots, (unsigned long long)s->slots_good,
              (unsigned long long)s->slots_damaged, (unsigned long long)s->slots_repeated,
@@ -1085,5 +1102,6 @@ void pin_anacap_summary(pin_anacap_t *c, char *buf, size_t cap)
              (unsigned long long)s->clk_restarts, (unsigned long long)s->yc_slips,
              (unsigned long long)s->audio_samples, (unsigned long long)s->audio_fill,
              (unsigned long long)s->audio_gaps, (unsigned long long)s->audio_jumps,
-             (unsigned long long)s->packets_lost);
+             (unsigned long long)s->packets_lost, (unsigned long long)s->audio_lead,
+             (unsigned long long)s->audio_tail, (unsigned long long)s->frames_edge);
 }

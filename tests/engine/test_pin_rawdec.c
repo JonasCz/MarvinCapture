@@ -117,19 +117,23 @@ static void to_acap(void *user, const uint8_t *rec, unsigned len, unsigned flags
     pin_acap_on_record(user, 3, 1, rec, len);
 }
 
-static void run(int ntsc)
+static void run(int ntsc, int deci)
 {
-    printf("rawdec: %s\n", ntsc ? "NTSC" : "PAL");
+    printf("rawdec: %s%s\n", ntsc ? "NTSC" : "PAL", deci ? ", composite (decimated, one lane)" : "");
     asyn_t s;
     asyn_init(&s, ntsc, 1);
     s.coded = 1;
+    if (deci) {   /* one lane: the araw coder on composite (acap-image.md section 15) */
+        s.decimated = 1;
+        s.code.pred1 = PIN_ACAP_LANE_NONE;
+    }
     s.med = 1;
     s.raw_c_first = 1;
     s.noise_from = 900;
     s.noise_to = 960;
     s.rd[s.nrd++] = 3000;     /* FPGA drops: the coder restarts 1-D after the gap */
     s.rd[s.nrd++] = 3001;
-    for (uint64_t p = 2000; p < 2030; p += 7)
+    for (uint64_t p = deci ? 600 : 2000; p < (deci ? 630u : 2030u); p += 7)   /* deci: ~1,600 packets in all */
         s.lose_pkt[s.nlose++] = p;   /* transport losses: 2-D records lose their reference */
     recs_t rs;
     memset(&rs, 0, sizeof(rs));
@@ -218,8 +222,10 @@ static void run(int ntsc)
 
 int main(void)
 {
-    run(0);
-    run(1);
+    run(0, 0);
+    run(1, 0);
+    run(0, 1);
+    run(1, 1);
     if (g_failures) {
         printf("test_pin_rawdec: %d failure(s)\n", g_failures);
         return 1;

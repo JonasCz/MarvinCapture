@@ -51,7 +51,7 @@ module acap #(
     parameter integer IFCLK_HZ = 48000000, // our FX2 firmware (owner, 2026-12-18); 30000000 = vendor firmware
     parameter integer CODER_2D = 1,        // line coder: MED on Y (2 M4K ring buffer)
     parameter integer CODER_CSETS = 3,     // line coder: chroma LS4 sets, b0 PAL, b1 NTSC
-    parameter integer CODER_DECI = 0,      // line coder: one-lane (decimated) records too
+    parameter integer CODER_DECI = 1,      // line coder: one-lane (decimated composite) records too (section 15)
     parameter integer LLC_PLL  = 0,        // LLC domain straight from pin 17 (1: through PLL1, the _pll images)
     parameter integer SLIP_GUARD = 1,      // raw slip guard in the LLC side (araw; acap_llc.v)
     parameter         LLC_PS   = "0",      // PLL output phase vs LLC at the VPO registers (ps; acap.sdc)
@@ -375,7 +375,8 @@ module acap #(
         8'h33: img_rd = {4'd0, AW_V[3:0]};
         8'h34: img_rd = cdc_max;             // LLC-domain register, quasi-static (read after the stream)
         8'h35: img_rd = {n_rst, n_drop};     // this stream: b7:4 LLC-side restarts, b3:0 PLL lock drops (15 = 15+)
-        8'h3d: img_rd = {3'd0, DG_ON != 0, LLC_PLL != 0, HAS_656 != 0, HAS_RAW != 0, HAS_GEN != 0};
+        8'h3d: img_rd = {2'd0, HAS_RAW != 0 && CODER_DECI != 0, DG_ON != 0, LLC_PLL != 0, HAS_656 != 0, HAS_RAW != 0,
+                         HAS_GEN != 0};
         8'h3e: img_rd = coder_id;
         default: img_rd = 8'h00;
         endcase

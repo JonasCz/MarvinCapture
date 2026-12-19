@@ -36,7 +36,7 @@ module tb_acap;
     // the image: acap (defaults: design 2, BT.656 + generator) or araw (DESIGN=4 HAS_656=0 HAS_RAW=1
     // HAS_GEN=0: raw + line coder); line-coder build options as the images have them
     parameter integer DESIGN = 2, HAS_656 = 1, HAS_GEN = 1, HAS_RAW = 0;
-    parameter integer CODER_2D = 1, CODER_CSETS = 3, CODER_DECI = 0;
+    parameter integer CODER_2D = 1, CODER_CSETS = 3, CODER_DECI = 1;
     parameter integer LLC_PLL = 0, SLIP_GUARD = 1;
     parameter integer DIAG = 0;
     localparam T = 1250;                     // quarter of a 200 kHz I2C bit

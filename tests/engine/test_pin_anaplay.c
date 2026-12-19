@@ -27,6 +27,7 @@
 #include "pin_anaplay.h"
 #include "anacap_synth.h"
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -323,6 +324,122 @@ static void test_avsync_direct(int ntsc)
            r.mean_ms);
 }
 
+/* ---- the bench's failure modes (round 13, 2026-12-19: aplay source 23 through composite + audio
+ * into a 500, acap): the old checker counted 25 beeps for 15 flashes and paired single full-scale
+ * spikes with flashes up to 0.8 s away (mean -47.7 ms, min -38781, max +32587 samples). The real
+ * capture: the beep on R only (L silent; crossed / one-sided cables), a 1 kHz square of +-2950 with
+ * the ADC filter's pre-ringing (35, -200, then 2376, 3361, ~2950), one frame long; noise +-30; a
+ * capture that starts inside a beep; "black" frames that are a counter pattern of mean luma 89-128.
+ * Here also: a continuous tone on the other channel, beeps longer than a frame, a missing beep and
+ * a stray one. ---- */
+
+typedef struct {
+    int64_t d;                 /* beep onset - flash start (samples) */
+    unsigned beep_len;         /* samples */
+    int other_tone;            /* L: a continuous 1 kHz tone (else silence + noise) */
+    int drop_beep;             /* this flash (index) has no beep (-1: none) */
+    int64_t stray;             /* a beep at this sample with no flash (0: none) */
+} real_t;
+
+static uint32_t g_lcg = 12345;
+static int noise(int a)
+{
+    g_lcg = g_lcg * 1103515245u + 12345u;
+    return (int)((g_lcg >> 16) % (unsigned)(2 * a + 1)) - a;
+}
+
+/* the beep's sample k (0 = onset: the last sample before the step) */
+static int beep_sample(int64_t k)
+{
+    if (k == -1)
+        return 35;
+    if (k == 0)
+        return -200;
+    if (k == 1)
+        return 2376;
+    if (k == 2)
+        return 3361;
+    return ((k - 1) / 24) % 2 ? -2950 : 2950;
+}
+
+static void test_avsync_real(const real_t *t, const char *name)
+{
+    pin_avsync_check_t *c = malloc(sizeof(*c));
+    pin_avsync_check_init(c);
+    static uint8_t fr[720 * 2 * 576];
+    static int16_t pcm[2 * 1920];
+    const unsigned frames = 760, first_flash = 49, period = 50;
+    const int64_t base = 678;  /* capture sample of frame 0's start */
+    /* single-sample spikes, some within the pairing window of a flash (they made today's wild
+     * pairs), one in each channel */
+    static const int64_t spike_at[] = { 20000, 94758 - 5000, 94758 + 9000, 379517, 799346, 978745, 1065771,
+                                        1111978, 1131995, 1223586, 1267752, 1402948 };
+    unsigned nspike = (unsigned)(sizeof(spike_at) / sizeof(spike_at[0]));
+    unsigned nflash = 0, nbeep_expect = 0;
+    for (unsigned f = 0; f < frames; f++) {
+        int flash = f >= first_flash && (f - first_flash) % period == 0;
+        /* video: a counter pattern whose brightness changes every frame (top half 60..165, bottom 150),
+         * or the white flash */
+        for (unsigned r = 0; r < 576; r++) {
+            uint8_t y = flash ? 235 : (uint8_t)(r < 288 ? 60 + (f % 8) * 15 : 150);
+            uint8_t *d = fr + (size_t)r * 1440;
+            for (unsigned i = 0; i < 720; i++) {
+                d[2 * i] = 0x80;
+                d[2 * i + 1] = y;
+            }
+        }
+        int64_t pos = base + (int64_t)f * 1920;
+        pin_avsync_check_frame(c, fr, 720, 576, 1440, pos);
+        nflash += flash;
+        /* audio of this frame */
+        for (unsigned i = 0; i < 1920; i++) {
+            int64_t s = pos + i;
+            int l = noise(9), r = noise(30);
+            if (t->other_tone)
+                l = (int)(3000 * sin(2.0 * 3.14159265358979323846 * (double)s / 48.0));
+            /* the beeps: the last flash at or before (s - d) */
+            for (int64_t k = 0; k <= (int64_t)(frames / period) + 1; k++) {
+                int64_t fl = (int64_t)first_flash + (k - 1) * (int64_t)period;   /* k = 0: before the capture */
+                int64_t on = base + fl * 1920 + t->d;
+                if (k > 0 && (int)(k - 1) == t->drop_beep)
+                    continue;
+                if (s >= on - 1 && s < on + (int64_t)t->beep_len)
+                    r = beep_sample(s - on);
+            }
+            if (t->stray && s >= t->stray - 1 && s < t->stray + 1920)
+                r = beep_sample(s - t->stray);
+            for (unsigned k = 0; k < nspike; k++)
+                if (s == spike_at[k]) {
+                    r = (k % 4) ? 32767 : 16385;
+                    if (k == 3 || k == 7)
+                        l = 32767;
+                }
+            pcm[2 * i] = (int16_t)l;
+            pcm[2 * i + 1] = (int16_t)r;
+        }
+        /* fed in two uneven pieces (the checker runs across calls) */
+        pin_avsync_check_audio(c, (uint64_t)pos, pcm, 700);
+        pin_avsync_check_audio(c, (uint64_t)pos + 700, pcm + 2 * 700, 1220);
+    }
+    nbeep_expect = nflash - (t->drop_beep >= 0) + (t->stray != 0);
+    pin_avsync_result_t r;
+    pin_avsync_check_result(c, &r);
+    printf("  avsync %s: %u flashes, %u beeps (L %u R %u, spikes %u + %u), %u pairs, unpaired %u / %u, "
+           "offset %.2f .. %.2f, beep %d / %.0f samples\n", name, r.flashes, r.onsets, r.ch_onsets[0],
+           r.ch_onsets[1], r.ch_spikes[0], r.ch_spikes[1], r.pairs, r.unpaired_flashes, r.unpaired_onsets, r.min,
+           r.max, r.beep_peak, r.beep_len);
+    CHECKEQ(r.flashes, nflash, "every flash, none from the counter's brightness changes");
+    CHECKEQ(r.channel, 1, "the beeps found on R");
+    CHECKEQ(r.onsets, nbeep_expect, "one beep per beep: spikes and the cut beep at the start are not beeps");
+    CHECKEQ(r.ch_spikes[0] + r.ch_spikes[1], t->other_tone ? nspike : nspike + 2, "the spikes counted as such");
+    CHECKEQ(r.pairs, nflash - (t->drop_beep >= 0), "each flash with its own beep");
+    CHECKEQ(r.unpaired_flashes, t->drop_beep >= 0 ? 1u : 0u, "the flash without a beep reported");
+    CHECKEQ(r.unpaired_onsets, t->stray ? 1u : 0u, "the stray beep reported");
+    CHECK(r.min == (double)t->d && r.max == (double)t->d, "offset exact, to the sample");
+    CHECK(r.beep_len >= t->beep_len - 2 && r.beep_len <= t->beep_len + 2, "beep length");
+    free(c);
+}
+
 /* ---- loopback: aplay feed -> FPGA model -> wire -> acap stream -> pin_anacap -> checker ---- */
 
 typedef struct {
@@ -443,6 +560,16 @@ int main(void)
     test_loopback(0);
     test_loopback(96);
     test_loopback(-48);
+    {
+        real_t t = { 24, 1920, 0, -1, 0 };
+        test_avsync_real(&t, "bench 2026-12-19 (R only, spikes, counter)");
+        real_t t2 = { -37, 1920, 1, -1, 0 };
+        test_avsync_real(&t2, "tone on L");
+        real_t t3 = { 500, 3 * 1920, 0, 4, 0 };
+        test_avsync_real(&t3, "3-frame beeps, one missing");
+        real_t t4 = { 0, 1920, 0, -1, 678 + 274 * 1920 };
+        test_avsync_real(&t4, "a stray beep");
+    }
     if (g_failures) {
         printf("test_pin_anaplay: %d failure(s)\n", g_failures);
         return 1;

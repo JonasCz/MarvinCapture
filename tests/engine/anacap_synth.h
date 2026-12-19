@@ -177,6 +177,11 @@ static inline void asyn_init(asyn_t *s, int ntsc, int raw)
     s->boundary = -1;
 }
 
+static inline int64_t asyn_sample_pair(const asyn_t *s, uint64_t k)
+{
+    return (int64_t)(k * 1125 / 4) + s->phase;
+}
+
 static inline void asyn_start(asyn_t *s)
 {
     s->L = s->start_line;
@@ -185,11 +190,11 @@ static inline void asyn_start(asyn_t *s)
     s->li = s->L >= s->fchg[s->F] ? s->L - s->fchg[s->F] : s->L + s->lpf - s->fchg[s->F];
     s->fc = 7;
     s->li_unknown = 1;   /* the first field start sets the numbering (as after a stream start) */
-}
-
-static inline int64_t asyn_sample_pair(const asyn_t *s, uint64_t k)
-{
-    return (int64_t)(k * 1125 / 4) + s->phase;
+    /* samples before the first record (phase < 0: their pairs come before the stream's first EAV)
+     * are counted by the FPGA's sample index but sent in no record (acap_vprod.v: no record open
+     * yet), so the first record's index is then above 0, as on hardware */
+    while (asyn_sample_pair(s, s->k) < 0)
+        s->k++;
 }
 
 static inline int asyn_in(const int64_t *v, unsigned n, int64_t x)

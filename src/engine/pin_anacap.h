@@ -23,8 +23,11 @@
  *   slot: a 4:2:2 frame (UYVY) and exactly the PCM of that slot.
  *
  * Time base: the audio sample count (the AC'97 codec runs from LLC, so audio and video never
- * drift). Slot k covers samples [floor(k * spf_num / spf_den), floor((k + 1) * spf_num /
- * spf_den)): PAL exactly 1920 per slot, NTSC 8008 per 5 slots (1601 or 1602). Every slot is
+ * drift). Slot k covers samples [B + floor(k * spf_num / spf_den), B + floor((k + 1) * spf_num /
+ * spf_den)): PAL exactly 1920 per slot, NTSC 8008 per 5 slots (1601 or 1602). acap: B = the first
+ * frame start, so slot 0 is the first whole frame and each slot's audio starts with its frame; the
+ * part frames at the start and the stop are edges, not losses (pin_acap.h; stats audio_lead,
+ * frames_edge, audio_tail); araw: B = 0. Every slot is
  * delivered, in order, never skipped; what it shows when its frame is missing or damaged is the
  * concealment policy's choice (pin_anacap_policy_t below). A second frame for a slot is dropped
  * and counted. The audio of a slot is always complete: what the transport lost is silence
@@ -266,6 +269,13 @@ typedef struct {
     uint64_t audio_gaps;
     uint64_t audio_jumps;      /* index jumps too long to fill (more than ~0.68 s lost) */
     uint64_t audio_tail;       /* samples after the last whole slot at the end: not delivered */
+    /* start / stop edges (pin_acap.h: not losses; slot 0 = the first whole frame) */
+    uint64_t audio_lead;       /* samples before slot 0 (acap: before the first frame start): not delivered */
+    uint64_t audio_start_fill; /* samples the FPGA counted before its first record (unaligned: silence) */
+    uint64_t frames_edge;      /* part frames at the start (before slot 0) and the stop (cut, or whole
+                                * but their slot's audio incomplete): not delivered */
+    uint64_t slot0_sample;     /* the sample position (FPGA index) of slot 0 */
+    int aligned;               /* slot 0 starts at a frame start (acap) */
     uint64_t audio_sovf, audio_not_ready, audio_invalid;
     /* transport (pin_fpkt, only through pin_anacap_feed) */
     uint64_t packets, packets_lost, crc_errors, fpga_dropped_records;
@@ -303,6 +313,10 @@ const pin_fpkt_stats_t *pin_anacap_fpkt_stats(const pin_anacap_t *c);
  * session's tick with the seconds since the stream started: it returns 1 and the value when 2a
  * must be written; after the write succeeded call pin_anacap_coder_written(). level 0 = never on. */
 void pin_anacap_coder_level(pin_anacap_t *c, unsigned level);
+/* The lanes the coder codes for this session (pin_acap_coder_lanes): 2 = S-Video (the policy above,
+ * the default), 1 = composite (decimated, one lane: no Y / C phase, so 2a is written at once),
+ * 0 = never on (the image does not code these records). */
+void pin_anacap_coder_lanes(pin_anacap_t *c, unsigned lanes);
 int pin_anacap_coder_poll(pin_anacap_t *c, double t, uint8_t *reg);
 void pin_anacap_coder_written(pin_anacap_t *c, uint8_t reg, double t);
 int pin_anacap_raw_phase(const pin_anacap_t *c);

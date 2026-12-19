@@ -58,6 +58,8 @@ static int g_failures = 0;
 typedef struct {
     unsigned n;
     uint64_t next_slot, next_sample;
+    uint64_t first_sample0;
+    uint64_t first_sample[MAXSLOTS];
     int order_ok, audio_ok, rows_ok;
     unsigned spf_num, spf_den;
     int64_t frame_no[MAXSLOTS];     /* row 0's frame number (-1 black / none) */
@@ -68,6 +70,7 @@ typedef struct {
     pin_anacap_conceal_t how[MAXSLOTS];
     uint32_t row_frame[MAXSLOTS][4]; /* frame numbers of rows 10, 11, 100, 101 */
     int check_audio;
+    uint64_t audio_from;            /* samples before this position are not checked (start fill) */
     uint64_t audio_total;
     uint64_t fill_slots;
     uint64_t raw_bytes;
@@ -85,9 +88,16 @@ static void on_slot(void *user, const pin_anacap_slot_t *s)
     if (s->slot != r->next_slot)
         r->order_ok = 0;
     r->next_slot = s->slot + 1;
+    if (r->n == 0) {
+        /* slot 0 starts at the first frame start (acap, aligned) */
+        r->first_sample0 = s->first_sample;
+        r->next_sample = s->first_sample;
+    }
     if (s->first_sample != r->next_sample)
         r->order_ok = 0;
     uint64_t want = (s->slot + 1) * r->spf_num / r->spf_den - s->slot * r->spf_num / r->spf_den;
+    if (r->n < MAXSLOTS)
+        r->first_sample[r->n] = s->first_sample;
     if (s->nsamples != want)
         r->audio_ok = 0;
     r->next_sample = s->first_sample + s->nsamples;
@@ -97,6 +107,8 @@ static void on_slot(void *user, const pin_anacap_slot_t *s)
     if (r->check_audio && !(s->flags & PIN_ANACAP_A_FILLED)) {
         for (unsigned i = 0; i < s->nsamples; i++) {
             int16_t lr[2];
+            if (s->first_sample + i < r->audio_from)
+                continue;
             asyn_sample_default(NULL, s->first_sample + i, lr);
             if (s->pcm[2 * i] != lr[0] || s->pcm[2 * i + 1] != lr[1]) {
                 r->audio_ok = 0;
@@ -225,7 +237,8 @@ static void test_acap_clean(int ntsc)
     CHECKEQ(st->slots_repeated + st->slots_damaged, 0, "no repeats");
     CHECKEQ(pin_anacap_acap_stats(c)->malformed, 0, "no malformed records");
     /* the audio is complete: every sample generated up to the last whole slot */
-    CHECK(st->audio_samples + st->audio_tail == s.samples, "audio delivered + tail = generated");
+    CHECK(st->audio_lead + st->audio_samples + st->audio_tail == s.samples,
+          "audio lead-in + delivered + tail = generated");
     pin_anacap_free(c);
 }
 
@@ -388,7 +401,7 @@ static void test_acap_losses(void)
     CHECKEQ(st->packets_lost, s.packets_lost, "packets lost counted");
     CHECK(st->audio_fill > 0 && st->audio_gaps > 0, "audio gaps filled");
     CHECK(r.fill_slots > 0, "slots with fill flagged");
-    CHECKEQ(st->audio_samples + st->audio_tail, s.samples, "audio total exact (fill included)");
+    CHECKEQ(st->audio_lead + st->audio_samples + st->audio_tail, s.samples, "audio total exact (fill included)");
     CHECK(st->lines_missing >= 2, "missing lines counted");
     CHECKEQ(st->lines_vdrop, 4, "VDROP lines");
     CHECKEQ(st->fpga_dropped_records, 2, "FPGA drops from the packet headers");
@@ -448,9 +461,12 @@ static void test_acap_vcr_fields(void)
     s.on_record = to_record;
     s.user = c;
     /* trick-play-like fields: +200 lines in frame 4's first field, then -1 line in a few fields,
-     * +300 in frame 10: frames move against the slot grid */
+     * +300 in frame 10: frames move against the slot grid (the events are at field starts: frame
+     * 10 starts 200 lines late; together 500 lines = 1536 samples, so from frame 11 on the frames
+     * take the next slot and slot 11 has none. The stream's end is not part of this: it used to give
+     * this test its repeat, the stop edge, now not delivered) */
     s.xl[s.nxl++] = (asyn_ev_t){ 25 + 625 * 4, 200, 0 };
-    s.xl[s.nxl++] = (asyn_ev_t){ 25 + 625 * 10, 300, 0 };
+    s.xl[s.nxl++] = (asyn_ev_t){ 25 + 625 * 10 + 200, 300, 0 };
     asyn_start(&s);
     asyn_run(&s, pal_pairs(20.2));
     pin_anacap_finish(c);
@@ -458,6 +474,8 @@ static void test_acap_vcr_fields(void)
     CHECK(r.order_ok && r.audio_ok, "every slot, audio exact");
     CHECKEQ(st->audio_fill, 0, "no fill");
     CHECK(st->slots_repeated + st->slots_patched >= 1, "a slot without a whole frame: repeated or patched");
+    CHECK(r.flags[11] == PIN_ANACAP_V_REPEATED && r.frame_no[11] == 10, "slot 11: no frame, frame 10 again");
+    CHECK(r.frame_no[10] == 10 && r.frame_no[12] == 11 && r.flags[12] == 0, "frames 10, 11 in slots 10, 12");
     CHECKEQ(st->slots, r.n, "slots");
     /* frames never go backwards */
     int64_t last = -1;
@@ -470,6 +488,116 @@ static void test_acap_vcr_fields(void)
         last = r.frame_no[k];
     }
     CHECK(mono, "frame numbers never go backwards");
+    pin_anacap_free(c);
+}
+
+/* ---- start and stop edges (hardware 2026-12-19: anacheck's audio_fill 2 and repeated 1 on a clean
+ * stream were the edges): the stream starts mid-frame, with samples counted before the first record
+ * (the FPGA's first index > 0), and stops mid-frame. Aligned (default): slot 0 = the first whole
+ * frame, every slot's audio starts with its frame, the part frames at both ends are not delivered and
+ * nothing counts as a loss. Unaligned (align 0): the same, but the grid starts at sample 0 and the
+ * samples before the first record are silence (start fill, not a gap). */
+
+static void noalign_tweak(pin_anacap_config_t *cfg, void *u)
+{
+    (void)u;
+    cfg->acap.align = 0;
+}
+
+static void test_acap_edges(int ntsc, int align, unsigned start_line, double stop)
+{
+    char what[160];
+    snprintf(what, sizeof(what), "edges %s %s, start at line %u, stop %.2f into a frame", ntsc ? "NTSC" : "PAL",
+             align ? "aligned" : "unaligned", start_line, stop);
+    printf("%s\n", what);
+    rec_t r;
+    rec_init(&r, ntsc);
+    pin_anacap_t *c = mk(&r, PIN_ANACAP_ACAP, ntsc, align ? NULL : noalign_tweak, NULL);
+    CHECK(c != NULL, "new");
+    asyn_t s;
+    asyn_init(&s, ntsc, 0);
+    s.on_packet = to_packet;
+    s.user = c;
+    s.phase = -600;            /* samples 0-2 before the first record: its index is 3 */
+    s.start_line = start_line; /* mid-frame (the line numbers are unknown until the next field start) */
+    asyn_start(&s);
+    uint64_t skipped = s.k;
+    CHECK(skipped == 3, "generator: 3 samples before the first record");
+    r.audio_from = skipped;
+    unsigned frames = 12;
+    int64_t frame_pairs = (int64_t)s.lpf * s.ppl;
+    asyn_run(&s, asyn_raw_frame0(&s) + (int64_t)((frames + stop) * (double)frame_pairs));
+    asyn_pad(&s);
+    pin_anacap_finish(c);
+    const pin_anacap_stats_t *st = pin_anacap_stats(c);
+    const pin_acap_stats_t *as = pin_anacap_acap_stats(c);
+    CHECK(r.order_ok, "slots in order, contiguous samples");
+    CHECK(r.audio_ok, "every slot has exactly its samples, as sent");
+    /* nothing is a loss */
+    CHECKEQ(st->audio_fill + st->audio_gaps + st->audio_jumps, 0, "no audio fill / gaps");
+    CHECKEQ(st->slots_repeated + st->slots_damaged + st->slots_black + st->frames_heavy, 0, "no repeated / damaged");
+    CHECKEQ(st->frames_late + st->frames_extra, 0, "no late / extra frames");
+    /* slot k = frame k, the stop's part frame not delivered */
+    CHECKEQ(st->slots, frames, "slots: the whole frames");
+    unsigned good = 0;
+    for (unsigned k = 0; k < r.n && k < MAXSLOTS; k++)
+        if (r.frame_no[k] == (int64_t)k && r.flags[k] == 0)
+            good++;
+    CHECKEQ(good, frames, "slot k = frame k, good");
+    /* the edges */
+    CHECKEQ(st->audio_start_fill, skipped, "start fill = the first record's index");
+    CHECKEQ(as->frames_cut, 1, "the stop cut one frame");
+    CHECKEQ(st->frames_edge, as->frames_lead + 1, "edge frames: the start's part frame(s) + the cut one");
+    CHECK(as->frames_lead <= 1, "at most one part frame before slot 0");
+    CHECKEQ(st->audio_lead + st->audio_samples + st->audio_tail, s.samples, "lead-in + delivered + tail = generated");
+    CHECKEQ(st->aligned, align, "aligned");
+    if (align) {
+        /* slot 0 starts at frame 0's start, and so does every slot's audio (NTSC 1601.6 per slot: +-1) */
+        CHECKEQ(st->slot0_sample, s.frame_pos[0] - 1, "slot 0 = frame 0's first sample");
+        CHECKEQ(st->audio_lead, s.frame_pos[0] - 1, "lead-in = the samples before frame 0");
+        unsigned off = 0;
+        for (unsigned k = 0; k < r.n && k < frames; k++) {
+            int64_t d = (int64_t)r.first_sample[k] - (int64_t)(s.frame_pos[k] - 1);
+            if (d < -1 || d > 1 || (!ntsc && d != 0))
+                off++;
+        }
+        CHECKEQ(off, 0, "each slot's audio starts with its frame");
+    } else {
+        CHECKEQ(r.first_sample0, 0, "unaligned: slot 0 at sample 0");
+        CHECKEQ(st->audio_lead, 0, "unaligned: no lead-in");
+    }
+    pin_anacap_free(c);
+}
+
+/* No frame start in the lead-in (the source has no sync at the start): the grid falls back to the
+ * stream start (unaligned), no audio is lost, and the stop is still clean. */
+static void test_acap_edges_novideo_start(void)
+{
+    printf("edges PAL: no video for the first 3 frames\n");
+    rec_t r;
+    rec_init(&r, 0);
+    pin_anacap_t *c = mk(&r, PIN_ANACAP_ACAP, 0, NULL, NULL);
+    asyn_t s;
+    asyn_init(&s, 0, 0);
+    s.on_record = to_record;
+    s.user = c;
+    s.phase = -600;
+    s.sl[s.nsl++] = (asyn_ev_t){ 0, 625 * 3, 0 };
+    asyn_start(&s);
+    r.audio_from = s.k;
+    asyn_run(&s, asyn_raw_frame0(&s) + (int64_t)(14.4 * 625 * 864));
+    pin_anacap_finish(c);
+    const pin_anacap_stats_t *st = pin_anacap_stats(c);
+    const pin_acap_stats_t *as = pin_anacap_acap_stats(c);
+    CHECK(r.order_ok && r.audio_ok, "every slot in order with its samples");
+    CHECKEQ(st->aligned, 0, "no frame start in the lead-in: unaligned");
+    CHECKEQ(r.first_sample0, 0, "slot 0 at sample 0");
+    CHECKEQ(st->audio_lead, 0, "no audio dropped");
+    CHECKEQ(st->audio_fill + st->audio_gaps, 0, "no fill");
+    CHECKEQ(st->audio_samples + st->audio_tail, s.samples, "delivered + tail = generated");
+    CHECK(st->slots_novideo >= 2, "no-video slots at the start");
+    CHECKEQ(as->frames_cut, 1, "the stop cut one frame");
+    CHECK(r.n > 0 && r.n <= MAXSLOTS && r.flags[r.n - 1] == 0, "the last slot is a whole frame (no repeat at the stop)");
     pin_anacap_free(c);
 }
 
@@ -818,6 +946,24 @@ static void test_coder_policy(void)
     pin_anacap_coder_level(c, 0);
     CHECKEQ(pin_anacap_coder_poll(c, 0.8, &reg), 0, "level 0: never");
     pin_anacap_free(c);
+
+    /* composite (one lane, image 3d b5): on at once, no phase; an image without b5: never */
+    rec_init(&r, 0);
+    c = mk(&r, PIN_ANACAP_ARAW, 0, raw_tweak, &tw);
+    pin_anacap_coder_lanes(c, pin_acap_coder_lanes(0, PIN_ACAP_3D_CODER_ONE_LANE | 0x02));
+    CHECKEQ(pin_anacap_coder_poll(c, 0.0, &reg), 1, "one lane: on at the start");
+    CHECKEQ(reg, 0x03, "2a = level 3, PAL");
+    pin_anacap_coder_written(c, reg, 0.0);
+    CHECKEQ(pin_anacap_coder_poll(c, 0.6, &reg), 0, "one lane: written once");
+    pin_anacap_coder_lanes(c, pin_acap_coder_lanes(0, 0x02));
+    CHECKEQ(pin_acap_coder_lanes(0, 0x02), 0, "composite, image without 3d b5: 0 lanes");
+    CHECKEQ(pin_acap_coder_lanes(1, 0x02), 2, "S-Video: 2 lanes");
+    pin_anacap_free(c);
+    rec_init(&r, 0);
+    c = mk(&r, PIN_ANACAP_ARAW, 0, raw_tweak, &tw);
+    pin_anacap_coder_lanes(c, 0);
+    CHECKEQ(pin_anacap_coder_poll(c, 0.6, &reg), 0, "0 lanes: never on");
+    pin_anacap_free(c);
 }
 
 /* ------------------------------------------------------------------ swdec adapter */
@@ -934,6 +1080,15 @@ int main(int argc, char **argv)
     test_acap_sync_loss();
     test_acap_vcr_fields();
     test_acap_offspeed();
+    test_acap_edges(0, 1, 180, 0.3);    /* stop in the first field (was: the last slot repeated) */
+    test_acap_edges(0, 1, 180, 0.7);    /* stop in the second field (was: the last slot patched) */
+    test_acap_edges(0, 1, 400, 0.01);   /* start in the second field, stop in the blanking */
+    test_acap_edges(1, 1, 150, 0.4);
+    test_acap_edges(1, 1, 400, 0.8);
+    test_acap_edges(0, 0, 180, 0.3);
+    test_acap_edges(0, 0, 180, 0.7);
+    test_acap_edges(1, 0, 150, 0.4);
+    test_acap_edges_novideo_start();
     test_araw();
     test_araw_hold_limit();
     test_coder_policy();

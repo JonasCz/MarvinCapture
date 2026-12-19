@@ -38,6 +38,38 @@ Every slot is delivered, in order, never skipped, with exactly its samples. A se
 dropped (`frames_extra`); audio lost in transport is silence (`A_FILLED` on the slot, `audio_fill`); jumps
 over ~0.68 s are not filled (`audio_jumps`, pin_acap's rule).
 
+**Start and stop edges** (hardware 2026-12-19: a perfectly clean 120 s PAL capture failed round 13's
+`stable` step with `audio_fill = 2` and `repeated = 1`; both were the edges, not losses). A stream
+starts anywhere in a frame, and the FPGA's sample index counts the samples that arrived before its
+first record opened (acap_vprod.v: `sidx` runs from the stream start, a sample with no record open
+is dropped), so the first record's index is 0-3, not 0 (seen: 2, 1, 1). The old host filled those as
+a gap (`audio_fill` 1-2 in slot 0). At the stop the frame being built is cut; its slot's audio could
+be complete (the grid was not tied to frames), so the cut frame became a repeat (over half missing)
+or a patched frame. And since slot k was samples [k x 1920, ..) while frame k started anywhere in it,
+every slot's audio was off from its frame by the start phase (0-40 ms, random per capture; the
+round-13 avsync dump: 702 samples = 14.6 ms in the AVI, 24 samples after the fix). Now (pin_acap,
+`align`, default on for BT.656 records):
+- **Slot 0 = the first whole frame**: the grid starts at the first frame start B (the FSTART record
+  of a `first_f` field, line 0): slot k = samples [B + floor(k x spf), ..), so each slot's audio
+  starts with its frame (NTSC +-1 sample); frames are placed by rounding (half a slot early / late
+  keeps the slot). The lead-in records before B make no slot; a part frame there is `frames_lead`,
+  its audio `audio_lead` (not delivered). Sample positions stay the FPGA's index (`first_sample` =
+  device time).
+- No frame start within `align_max` (2 slots: no sync at the start): the grid starts at sample 0 as
+  before and the held lead-in audio is delivered (unaligned; `align = 0` and raw records the same).
+  The samples before the first record are then silence (time base) counted `audio_start_fill`, never
+  as a gap.
+- **Stop**: the frame being built at `flush` is `frames_cut`; if it is a video frame (rows came, or
+  the stop fell in its first blanking after a frame with rows; a field of stubs, video off, is not),
+  neither its slot nor any later one is delivered (their audio is `audio_tail`). Aligned, that slot's
+  audio is incomplete anyway; this matters for the unaligned grid.
+- pin_anacap: `audio_lead`, `audio_start_fill`, `frames_edge` (lead + cut + unemitted),
+  `slot0_sample`, `aligned`; anacheck `edge_*` keys. `repeated`, `damaged` and `audio_fill` count
+  only real losses. pin_acap's own tests (test_pin_acap) run the grid unaligned; the edges are tested
+  in test_pin_anacap (`test_acap_edges`: PAL / NTSC, aligned / not, start in either field, stop in
+  either field or the blanking, a start without video; anacap_synth's `phase` < 0 makes the
+  first record's index > 0).
+
 **Concealment policy** (`pin_anacap_policy_t`, owner 2026-12-19). A row is *missing* (its line never came:
 lost packets, FPGA drops, VDROP, a field cut by a sync loss or CLK) or *bad* (it came flagged: LONG, SHORT,
 NOEAV, PROT, FVCHG, TIMEOUT, LOST; araw: its records were lost, not decodable, or flagged LONG / SHORT /
@@ -131,12 +163,21 @@ window (PAL 23-310, NTSC 23-262) on the even rows when `top_field` = 0 (PAL defa
 
 **A/V sync clip:** `pin_avsync_frame` / `_audio`: every 50 frames (from frame 10) a white frame (Y 235) and,
 from exactly its first sample, 1 kHz sine at -12 dBFS for one frame; else black (+ an 8-bit frame
-counter in the corner) and silence. **Checker** (`pin_avsync_check_*`): flash = mean luma > 128 after a
-frame that was not; onset = the first sample above 1500 after 480 quiet samples, walked back to the last
-sample <= 1500 / 16; each onset paired with the nearest flash within 1 s; offset = onset - flash start
-(samples, positive = sound late). Tests: direct 0 samples; **loopback** pin_anaplay -> pin_aplay's FPGA
-model -> wire (audio delayed by D) -> synthetic acap stream -> pin_anacap -> checker: offset = D exactly
-for D = 0, +96, -48 (5 of 5 flashes paired).
+counter in the corner) and silence. **Checker** (`pin_avsync_check_*`): flash = mean luma at least 64
+above the dark level (the last non-flash frame's mean; the real chain's "black" is aplay's counter
+pattern, mean luma 89-128 through composite, so a fixed 128 was on it); beeps per channel (crossed /
+one-sided cables): armed after 480 samples below 500, a candidate at the first sample above 1000, a
+beep only if each of the next 4 windows of 48 samples peaks above 500 (else a spike: counted, still
+armed), onset walked back to the last sample <= the beep's peak / 8; the channel with more beeps is
+used. Pairing: each flash with the nearest unused beep within 12000 samples (250 ms); leftovers are
+unpaired, or edge when their window reaches past the capture's start / end; offset = onset - flash
+start (samples, positive = sound late), mean / min / max / spread, beep peak and length. Tests: direct 0
+samples; **loopback** pin_anaplay -> pin_aplay's FPGA model -> wire (audio delayed by D) -> synthetic
+acap stream -> pin_anacap -> checker: offset = D exactly for D = 0, +96, -48 (5 of 5 flashes paired);
+**bench** (`test_avsync_real`, the 2026-12-19 failure: 25 "beeps" for 15 flashes, single full-scale
+spikes paired up to 0.8 s away): R-only square beeps with the ADC's pre-ringing, noise, 12 spikes, a
+capture starting inside a beep, a counter whose brightness changes every frame; also a tone on the
+other channel, 3-frame beeps with one missing, a stray beep: counts, unpaired ones and the offset exact.
 
 ## 3. anacheck (VCR comparison, LONG lines, A/V offset)
 
@@ -148,7 +189,13 @@ LONG / sync losses / CLK / SLIP. Keys: seconds, records, packets_lost, fpga_drop
 long, short, flagged, missing, vdrop, sync_losses, synth, resyncs, clk, slips, phase_changes, raw_long,
 raw_stray, frames, spf_min, spf_max, spf_bad (frames not 1920 / 1601-1602 samples), spf5_bad (NTSC 5-frame
 groups not 8008), fields, field_min, field_max, fields_odd, slots, good, damaged, repeated, black,
-novideo, extra, audio_fill, audio_gaps, audio_jumps, pairs_per_sample (araw, 281.25). Frame and field
+novideo, extra, audio_fill, audio_gaps, audio_jumps, edge_lead, edge_start_fill, edge_tail, edge_frames
+(the start / stop edges, section 1: not losses), pairs_per_sample (araw, 281.25); content (always):
+luma_range (p95 - p5 per frame, median; acap), chroma (mean |Cb - 128| + |Cr - 128|, median; acap),
+audio_l_db / audio_r_db / audio_db (RMS dBFS; louder channel), audio_active_pct (10 ms windows above
+-45 dBFS, louder channel); with --avsync (any av_* criterion turns it on): av_flashes, av_beeps,
+av_pairs, av_unpaired_flashes, av_unpaired_beeps, av_edge, av_spikes, av_offset_mean, av_offset_abs,
+av_offset_min, av_offset_max, av_spread, av_beep_len. Criteria `--max`, `--min`, `--eq`. Frame and field
 lengths are measured from field starts and line numbers; fields cut by a sync loss, a CLK or a lost
 field-start record are not measured. `--avi` writes what the app would write (YUY2 + PCM, acap).
 Self-test (ctest `anacheck_synth`): synthetic dumps with 3 LONG, 1 CLK, a one-frame sync loss and a lost
@@ -336,7 +383,12 @@ package D's / later work).
 5. `stop`: VCR stop / play / cable unplug during an acap capture (`STOPS=n`): every slot delivered, 0 audio
    jumps / fill, sync losses = n, per box.
 6. `avsync`: playout counter + flash + beep (21 = 23) into every capture box: the A/V offset per box
-   (guess: < 2 ms, codec DAC + ADC), spread <= 2 samples. The host clip through pin_anaplay needs a
+   (guess: < 2 ms, codec DAC + ADC), spread <= 2 samples; pass also needs the flash count (secs x fps /
+   50, +-1), every flash paired and no beep left over, at most AV_MAX_SPIKES (0) spikes; `stable` also
+   checks the content (luma spread, chroma, tone level / coverage), so a black / silent player fails.
+   2026-12-19 (Deluxe -> 500 composite, 30 s): 15 flashes, 15 beeps (R only), 15 paired, offset +24
+   samples (+0.50 ms), spread 0; 12 single-sample full-scale spikes (L 2, R 10). The host clip through
+   pin_anaplay needs a
    streaming path in the tool or the session (open item 3).
 7. Not scripted: araw through the real decoder (marvindecode; pair_pos semantics assumed), and the phone
    (anabench on an arm64 phone, section 4).

@@ -27,4 +27,11 @@ build/wip-codec/codec_bench -f 2                 # every source, every layer com
   classifier and edge rules, printed as the C initializer for `g_sets`. Sources:
   `raw:REL:FRAC:LANE:W:LINES` (LANE 0 = even byte) or `avi:REL:SKIP:FRAMES:PLANE`. Changing weights
   changes the format (new predictor id or version, doc, golden vector in the test).
+- `codec_cvbs [-r R] [-L L] [-c chunks] [-n samples] [-f fitsrc] NAME=PATH:STRIDE:PHASE | NAME=sv:PATH:YODD ...`:
+  the composite (one-lane) predictor study for araw ([acap-image.md](../../docs/handoff/acap-image.md)
+  section 15): cuts each source into records of R samples as the coder does (2-D only with L samples of
+  history, 1-D restart every 64 records), ranks predictor candidates by their exact coded size (its own
+  cost model; the unit test checks that model against pin_codec) and fits least-squares candidates.
+  `STRIDE 1` = a decimated `.u8` (fw-acap-capture composite), `2` = rawcap pairs; `sv:` makes composite
+  from an S-Video rawcap (Y + C - 128). Absolute paths.
 - `codec_synth.h`: the synthetic natural-ish pictures (not real footage); `codec_io.h`: loaders.
