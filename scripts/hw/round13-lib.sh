@@ -19,9 +19,11 @@
 #                                       (a shell command) is started in the background for each run if set.
 #   R13_FORCE_BUS=1                     go on although two captures share a USB bus (they will lose data)
 #   BUS_MAX_MBS=30                      what one USB 2.0 bus is allowed to carry (MB/s, with margin)
-#   DELUXE_400K_OK=1                    allow 400 kHz I2C on a Deluxe (its 5 V ID EEPROM sits on the bus; only
-#                                       after the owner's VCC / pull-up check). Without it a Deluxe is set to
-#                                       100 kHz after each firmware load and 400 kHz steps skip it.
+#   DELUXE_I2C_KHZ=100                  the Deluxe's I2C fallback (default 400 kHz since fw 0.7, as every box;
+#                                       the app's [USB] deluxe_i2c_khz=100). Every Deluxe step dumps all 128 ID
+#                                       EEPROM bytes before and after and compares them (deluxe-ee-guard.sh;
+#                                       a difference stops the script, exit 5). DELUXE_EE_REF=FILE: compare with
+#                                       a known dump (docs/datasheets/fx2-eeprom/deluxe-<serial>.bin)
 #   R13_510_OK=1                        load images on a 510 without the first510 marker (see below)
 #
 # 510 ordering: `round13-analog.sh first510` writes OUT/510-SERIAL/first510.ok when the first contact
@@ -68,12 +70,14 @@
 #                           shipped one: its .lint must pass); output to LOG; returns 1 on failure
 #   r13_video_lines LOG     lines with video from a fw-acap-capture log (araw: raw records); "" = no summary
 #   r13_run_valid LOG [novideo]  0 when LOG has RESULT OK and video (novideo: the summary is enough)
-#   r13_deluxe_400k_ok WHAT 0 when no capture box is a Deluxe or DELUXE_400K_OK=1 (else logs a SKIP)
+#   r13_deluxe_ee ID MODEL WHEN  a Deluxe: its ID EEPROM dumped and compared (deluxe-ee-guard.sh); others: nothing
 #   r13_tool_out ID ARGS... MarvinFpgaTool -d ID ARGS, output to stdout (dry run: the command, to stderr)
 #   r13_dv_roles            DV_RX / DV_TX to units: DVR_ID, DVR_MODEL, DVR_KEY, DVR_DIR, DVT_ID, DVT_MODEL
 #   r13_summary LINE        appends to OUT/summary.txt and prints
 
 R13_HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+# shellcheck source=deluxe-ee-guard.sh
+. "$R13_HERE/scripts/hw/deluxe-ee-guard.sh"
 r13_fail=0
 
 r13_log() { echo "$*"; [ -n "${OUT:-}" ] && [ "${DRY_RUN:-0}" != 1 ] && echo "$*" >> "$OUT/round13.log"; return 0; }
@@ -195,6 +199,18 @@ r13_roles() {
         NCAP=$((NCAP + 1))
     done
     [ "$NCAP" -gt 0 ] || r13_die "no capture box (CAPTURE=\"500:composite ...\")"
+    trap r13_deluxe_ee_end EXIT
+}
+
+# at the end of every script (EXIT trap set by r13_roles / r13_dv_roles): every Deluxe in a role gets
+# its ID EEPROM dumped and compared once more (the "after" of the last step; a playout Deluxe too)
+r13_deluxe_ee_end() {
+    local rc=$? i
+    [ -n "${P_ID:-}" ] && r13_deluxe_ee "$P_ID" "${P_MODEL:-}" "end"
+    for ((i = 0; i < ${NCAP:-0}; i++)); do r13_deluxe_ee "${CAP_ID[$i]}" "${CAP_MODEL[$i]}" "end"; done
+    [ -n "${DVR_ID:-}" ] && r13_deluxe_ee "$DVR_ID" "${DVR_MODEL:-}" "end"
+    [ -n "${DVT_ID:-}" ] && r13_deluxe_ee "$DVT_ID" "${DVT_MODEL:-}" "end"
+    exit $rc
 }
 
 r13_show() {
@@ -253,14 +269,21 @@ r13_tool_log() {
     if [ "$DRY_RUN" = 1 ]; then r13_tool "$@"; else r13_tool "$@" > "$log" 2>&1; fi
 }
 
-# the I2C speed a box runs at between steps: 400 kHz (firmware 0.6), the Deluxe 100 kHz unless
-# DELUXE_400K_OK=1 (its ID EEPROM is on the bus; VCC, WC and pull-ups not measured yet)
-r13_i2c_default() { if [ "$1" = deluxe ] && [ "${DELUXE_400K_OK:-0}" != 1 ]; then echo 100; else echo 400; fi; }
+# the I2C speed a box runs at between steps: 400 kHz on every box (firmware 0.7); the Deluxe's
+# fallback DELUXE_I2C_KHZ=100 (its ID EEPROM is guarded either way: r13_deluxe_ee)
+r13_i2c_default() { if [ "$1" = deluxe ] && [ "${DELUXE_I2C_KHZ:-400}" = 100 ]; then echo 100; else echo 400; fi; }
+
+# r13_deluxe_ee ID MODEL WHEN: the Deluxe's 128 ID-EEPROM bytes dumped and compared with the baseline
+# (deluxe-ee-guard.sh: exit 5 on a difference); nothing for other models
+r13_deluxe_ee() {
+    [ "$2" = deluxe ] || return 0
+    DEE_TOOL="$TOOL" DEE_DIR="$OUT/deluxe-ee" dee_guard "$3" -d "$1" || true
+}
 r13_i2c_restore() { r13_tool "$1" fw-i2c-speed "$(r13_i2c_default "$2")" || r13_log "WARN: I2C speed not restored on $2 $1"; }
 
-# our full firmware (skipped when it runs already), the box's default I2C speed (the Deluxe 100 kHz:
-# fw 0.6 starts it at 100 already; also undoes a speed an interrupted step left), then FPGA / analog power (not
-# on the Deluxe)
+# our full firmware (skipped when it runs already), the box's default I2C speed (400 kHz; also undoes
+# a speed an interrupted step left), the Deluxe's ID EEPROM checked against its baseline (before the
+# step), then FPGA / analog power (not on the Deluxe)
 r13_firmware() {
     local id="$1" model="$2" khz
     if [ "$DRY_RUN" = 1 ] || ! "$TOOL" -d "$id" fw-probe 2>/dev/null | grep -q "Firmware: ours"; then
@@ -268,6 +291,7 @@ r13_firmware() {
     fi
     khz="$(r13_i2c_default "$model")"
     r13_tool "$id" fw-i2c-speed "$khz" || { r13_log "FAIL: I2C $khz kHz on $model $id"; return 1; }
+    r13_deluxe_ee "$id" "$model" "before-${R13_STEP:-step}"
     [ "$model" = deluxe ] || r13_tool "$id" fw-power up
 }
 
@@ -284,20 +308,6 @@ r13_gate_510() {
     [ -f "$2/first510.ok" ] && return 0
     if [ "${R13_510_OK:-0}" = 1 ]; then r13_log "R13_510_OK=1: loading onto the 510 without first510.ok"; return 0; fi
     r13_die "510 ($2): no first510.ok: run 'round13-analog.sh first510' first (R13_510_OK=1 to override)"
-}
-
-# r13_deluxe_400k_ok WHAT: 400 kHz I2C on the capture boxes is allowed (no Deluxe among them, or
-# DELUXE_400K_OK=1); otherwise logs a SKIP for WHAT and returns 1
-r13_deluxe_400k_ok() {
-    local i
-    [ "${DELUXE_400K_OK:-0}" = 1 ] && return 0
-    for ((i = 0; i < NCAP; i++)); do
-        if [ "${CAP_MODEL[$i]}" = deluxe ]; then
-            r13_summary "$1: SKIP (400 kHz I2C on the Deluxe ${CAP_KEY[$i]}: needs DELUXE_400K_OK=1 after the EEPROM VCC / pull-up check)"
-            return 1
-        fi
-    done
-    return 0
 }
 
 # r13_video_lines LOG: "lines with video" of a fw-acap-capture summary (araw: the raw records); empty
@@ -326,7 +336,6 @@ r13_capture_all() {
     R13_SKIPPED=0
     dev="$(r13_dev_flag "$img")"
     for a in "$@"; do [ "$i2c" = next ] && i2c="$a"; [ "$a" = --i2c-speed ] && i2c=next; done
-    if [ "$i2c" = 400 ] && ! r13_deluxe_400k_ok "$tag"; then R13_SKIPPED=1; return 0; fi
     if [ "$DRY_RUN" != 1 ] && [ ! -f "$img" ]; then r13_summary "$tag: SKIP (no $img)"; R13_SKIPPED=1; return 0; fi
     for ((i = 0; i < NCAP; i++)); do
         r13_gate_510 "${CAP_MODEL[$i]}" "${CAP_DIR[$i]}"
@@ -361,6 +370,8 @@ r13_capture_all() {
     if [ -n "$i2c" ]; then
         for ((i = 0; i < NCAP; i++)); do r13_i2c_restore "${CAP_ID[$i]}" "${CAP_MODEL[$i]}"; done
     fi
+    # a Deluxe among the capture boxes: its ID EEPROM right after the run
+    for ((i = 0; i < NCAP; i++)); do r13_deluxe_ee "${CAP_ID[$i]}" "${CAP_MODEL[$i]}" "after-$tag"; done
     return 0
 }
 
@@ -472,4 +483,5 @@ r13_dv_roles() {
         [ "$DVT_ID" = "$DVR_ID" ] && r13_die "DV_TX and DV_RX are the same unit $DVR_ID"
     fi
     r13_log "dv: receive $DVR_MODEL $DVR_ID -> $DVR_DIR; sender $DVT_MODEL ${DVT_ID:-(your own source)}"
+    trap r13_deluxe_ee_end EXIT
 }

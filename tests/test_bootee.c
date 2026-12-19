@@ -24,6 +24,8 @@
 
 #include "pinnacle_bootee.h"
 #include "pinnacle_cfg_guard.h"
+#include "pinnacle_device.h"
+#include "pinnacle_fx2ram.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -132,6 +134,138 @@ static int fake_xfer(void *ctx, const uint8_t *req, int len, uint8_t *reply, int
     return 0;
 }
 
+/* ---- the Deluxe's ID EEPROM (pinnacle_deluxe_ee_*) */
+
+/* the owner's unit, round 10 (2026-12-18, read-only op 02 dump; fx2-deluxe-firmware.md section 2) */
+static const uint8_t deluxe_ee[128] = {
+    0xc2, 0x04, 0x23, 0x06, 0x02, 0x00, 0x00, 0x40, 0x00, 0x03, 0x00, 0x00, 0x02, 0x00, 0x80, 0x00,
+    0x47, 0x00, 0x80, 0x78, 0x7f, 0xc2, 0xb0, 0xc2, 0xb1, 0x75, 0xb5, 0x03, 0xe4, 0xf6, 0xd8, 0xfd,
+    0x75, 0x81, 0x0a, 0xe4, 0x90, 0xe6, 0x00, 0xf0, 0x90, 0xe6, 0x01, 0xf0, 0x90, 0xe6, 0x80, 0xe0,
+    0x54, 0xfd, 0xf0, 0xd2, 0xb0, 0xd2, 0xb1, 0xe0, 0x44, 0x08, 0xf0, 0xe5, 0xa0, 0x30, 0xe6, 0xfb,
+    0x78, 0xfa, 0x79, 0xff, 0xe5, 0xa0, 0x30, 0xe6, 0xee, 0xd9, 0xf9, 0x79, 0xff, 0xd8, 0xf5, 0xe0,
+    0x54, 0xf7, 0xf0, 0xe5, 0xa0, 0x20, 0xe6, 0xe3, 0x80, 0xdd, 0x80, 0x01, 0xe6, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x0c, 0x22, 0x17, 0x25, 0x02, 0x88, 0xdb, 0xfe, 0x00, 0x30, 0x8d, 0x12, 0x02, 0x88, 0xdb, 0xfe,
+};
+
+typedef struct {
+    const uint8_t *ee;
+    unsigned reads, bad;
+    int fail_sub;              /* fail the read at this sub-address (-1: never) */
+} dfake_t;
+
+/* a 24C01 behind our firmware's one-address-byte read: 16 bytes at most, the address wraps at 128 */
+static int dfake_read(void *ctx, uint8_t sub, uint8_t *buf, unsigned n)
+{
+    dfake_t *f = ctx;
+    if (n < 1 || n > 16 || (sub & 0x0f)) {
+        f->bad++;
+        return -1;
+    }
+    if ((int)sub == f->fail_sub)
+        return -1;
+    for (unsigned i = 0; i < n; i++)
+        buf[i] = f->ee[(sub + i) & 0x7f];
+    f->reads++;
+    return 0;
+}
+
+static void test_deluxe(void)
+{
+    uint8_t got[PINNACLE_DELUXE_EE_SIZE], bad[PINNACLE_DELUXE_EE_SIZE];
+    char why[256];
+    dfake_t f = {deluxe_ee, 0, 0, -1};
+    CHECK(pinnacle_deluxe_ee_dump(dfake_read, &f, got, why, sizeof(why)) == 0);
+    CHECK(f.reads == 8 && f.bad == 0 && !memcmp(got, deluxe_ee, 128));
+    /* the GUID as the core reads it (pinnacle_deluxe_guid_parse of 0x74-0x7f) */
+    uint32_t gh = 0, gl = 0;
+    CHECK(pinnacle_deluxe_guid_parse(deluxe_ee + 0x74, &gh, &gl) == 0);
+    CHECK(pinnacle_deluxe_ee_check(got, sizeof(got), 1, gh, gl, why, sizeof(why)) == 0);
+    CHECK(pinnacle_deluxe_ee_check(got, sizeof(got), 0, 0, 0, why, sizeof(why)) == 0);
+    CHECK(pinnacle_deluxe_ee_check(got, sizeof(got), 1, gh ^ 1, gl, why, sizeof(why)) != 0);
+    CHECK(pinnacle_deluxe_ee_check(got, sizeof(got) - 1, 0, 0, 0, why, sizeof(why)) != 0);
+    memcpy(bad, got, sizeof(bad));
+    bad[0] = 0xc0;                                            /* a C0 header is fine too */
+    CHECK(pinnacle_deluxe_ee_check(bad, sizeof(bad), 1, gh, gl, why, sizeof(why)) == 0);
+    bad[0] = 0xff;                                            /* blank */
+    CHECK(pinnacle_deluxe_ee_check(bad, sizeof(bad), 0, 0, 0, why, sizeof(why)) != 0);
+    memcpy(bad, got, sizeof(bad));
+    bad[3] = 0x12;                                            /* PID 0212: a 700's */
+    CHECK(pinnacle_deluxe_ee_check(bad, sizeof(bad), 0, 0, 0, why, sizeof(why)) != 0);
+    memcpy(bad, got, sizeof(bad));
+    bad[1] = 0x47;                                            /* another VID */
+    CHECK(pinnacle_deluxe_ee_check(bad, sizeof(bad), 0, 0, 0, why, sizeof(why)) != 0);
+    memcpy(bad, got, sizeof(bad));
+    bad[0x7f] ^= 1;                                           /* the two low-word copies differ */
+    CHECK(pinnacle_deluxe_ee_check(bad, sizeof(bad), 0, 0, 0, why, sizeof(why)) != 0);
+    memcpy(bad, got, sizeof(bad));
+    memset(bad + 0x74, 0xff, 12);                             /* no GUID */
+    CHECK(pinnacle_deluxe_ee_check(bad, sizeof(bad), 0, 0, 0, why, sizeof(why)) != 0);
+    /* a failed read stops the dump */
+    dfake_t g = {deluxe_ee, 0, 0, 0x40};
+    CHECK(pinnacle_deluxe_ee_dump(dfake_read, &g, got, why, sizeof(why)) != 0 && g.reads == 4);
+    CHECK(pinnacle_deluxe_ee_dump(NULL, &g, got, why, sizeof(why)) != 0);
+    /* the host guard passes exactly these reads (board 1), and none on the 500/700 build */
+    for (unsigned a = 0; a < 128; a += 16) {
+        const uint8_t q[5] = {0x51, 0x01, 0xa0, 16, (uint8_t)a};
+        CHECK(pinnacle_fx2fw_ee_read_ok(1, q, 5) && !pinnacle_fx2fw_ee_read_ok(0, q, 5));
+    }
+}
+
+/* ---- the code check before op 80 on a 510 / 710 (Fable review, 2026-12-19) */
+
+typedef struct {
+    const pinnacle_fx2ram_image_t *ram; /* what the running FX2 holds */
+    int flip;                           /* flip the byte at this address (-1: none) */
+    unsigned reads, bad;
+} rfake_t;
+
+static int rfake_read(void *ctx, uint16_t addr, uint8_t *buf, uint16_t len)
+{
+    rfake_t *f = ctx;
+    if ((addr & 1) || len < 1 || len > 64) {
+        f->bad++;
+        return -1;
+    }
+    for (unsigned i = 0; i < len; i++)
+        buf[i] = (unsigned)(addr + i) == (unsigned)f->flip ? (uint8_t)(f->ram->mem[addr + i] ^ 0x01)
+                                                            : f->ram->mem[addr + i];
+    f->reads++;
+    return 0;
+}
+
+static void test_code_check(const uint8_t *e7, const uint8_t *e5)
+{
+    CHECK(pinnacle_bootee_needs_code_check(0x0223) && pinnacle_bootee_needs_code_check(0x0224));
+    CHECK(!pinnacle_bootee_needs_code_check(0x0212) && !pinnacle_bootee_needs_code_check(0x0213) &&
+          !pinnacle_bootee_needs_code_check(0x0206));
+    pinnacle_fx2ram_image_t *r7 = pinnacle_fx2ram_image_new(), *r5 = pinnacle_fx2ram_image_new();
+    CHECK(r7 && r5);
+    if (!r7 || !r5)
+        return;
+    char why[256];
+    CHECK(pinnacle_fx2ram_parse_c2(e7, PINNACLE_BOOTEE_SIZE, PINNACLE_FX2RAM_CODE_END_LP, r7, NULL, 0) == 0);
+    CHECK(pinnacle_fx2ram_parse_c2(e5, PINNACLE_BOOTEE_SIZE, PINNACLE_FX2RAM_CODE_END_LP, r5, NULL, 0) == 0);
+    rfake_t f = {r7, -1, 0, 0};
+    CHECK(pinnacle_bootee_code_check(rfake_read, &f, r7, why, sizeof(why)) == 0 && f.bad == 0 && f.reads > 0);
+    /* the 500's vendor firmware runs the same op-80 code */
+    rfake_t f5 = {r5, -1, 0, 0};
+    CHECK(pinnacle_bootee_code_check(rfake_read, &f5, r7, why, sizeof(why)) == 0);
+    /* one byte different anywhere in the ranges (first, last, an odd start) refuses */
+    for (unsigned r = 0; r < pinnacle_bootee_code_range_count; r++) {
+        rfake_t a = {r7, pinnacle_bootee_code_ranges[r].first, 0, 0};
+        rfake_t b = {r7, pinnacle_bootee_code_ranges[r].last, 0, 0};
+        CHECK(pinnacle_bootee_code_check(rfake_read, &a, r7, why, sizeof(why)) != 0);
+        CHECK(pinnacle_bootee_code_check(rfake_read, &b, r7, why, sizeof(why)) != 0);
+    }
+    /* a byte just outside a range does not matter */
+    rfake_t o = {r7, pinnacle_bootee_code_ranges[0].first - 1, 0, 0};
+    CHECK(pinnacle_bootee_code_check(rfake_read, &o, r7, why, sizeof(why)) == 0);
+    CHECK(pinnacle_bootee_code_check(rfake_read, &f, NULL, why, sizeof(why)) != 0);
+    free(r7);
+    free(r5);
+}
+
 static size_t read_file(const char *name, uint8_t *buf, size_t cap)
 {
     char path[1024];
@@ -186,6 +320,7 @@ int main(void)
 {
     test_rules();
     test_guard();
+    test_deluxe();
     static uint8_t e7[PINNACLE_BOOTEE_SIZE + 1], e5[PINNACLE_BOOTEE_SIZE + 1];
     size_t n7 = read_file("ee700.bin", e7, sizeof(e7)), n5 = read_file("ee500.bin", e5, sizeof(e5));
     int skip = n7 == 0 || n5 == 0;
@@ -194,6 +329,7 @@ int main(void)
         if (n7 == PINNACLE_BOOTEE_SIZE && n5 == PINNACLE_BOOTEE_SIZE) {
             test_dump_and_check("ee700.bin", 0x0212, e7);
             test_dump_and_check("ee500.bin", 0x0213, e5);
+            test_code_check(e7, e5);
             /* the 500's GUID (pinnacle_device.c, test_p1394: fb82ad03 128d3000) */
             CHECK(be32(e5 + PINNACLE_BOOTEE_GUID) == 0xfb82ad03u && be32(e5 + PINNACLE_BOOTEE_GUID + 4) == 0x128d3000u);
         }

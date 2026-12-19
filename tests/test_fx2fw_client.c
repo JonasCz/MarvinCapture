@@ -32,6 +32,7 @@
 #include "pinnacle_device.h"
 #include "pinnacle_fx2fw.h"
 #include "pinnacle_bringup.h"
+#include "pinnacle_bootee.h"
 #include "pinnacle_mode.h"
 #include "pinnacle_cfg_guard.h"
 #include "p1394_transport_i2c_fx2fw.h"
@@ -622,6 +623,24 @@ static void test_deluxe_ee_guid(void)
     CHECK(pinnacle_fx2fw_i2c_read(&c, 0xa1, &sub, 1, ee, 8) == PINNACLE_FX2FW_ERR_REFUSED);
     CHECK(pinnacle_fx2fw_i2c_write(&c, PINNACLE_DELUXE_EE_ADDR8, data, 2, NULL) == PINNACLE_FX2FW_ERR_REFUSED);
     CHECK(f.outs == outs && f.violations == 0);
+
+    /* ee-dump on the Deluxe: the whole 128 bytes in 8 one-address-byte reads of 16 (pinnacle_bootee.h) */
+    for (int i = 0; i < 0x70; i++)
+        f.ee[i] = (uint8_t)(0x30 + i);
+    f.ee[0] = 0xc2; f.ee[1] = 0x04; f.ee[2] = 0x23; f.ee[3] = 0x06; f.ee[4] = 0x02;
+    uint8_t whole[PINNACLE_DELUXE_EE_SIZE];
+    char why[200] = "";
+    int reads = f.ee_reads;
+    uint8_t ctl = 0xee;
+    outs = f.outs;
+    int rc = pinnacle_deluxe_ee_read_fw(&c, whole, &ctl, why, sizeof(why));
+#if BOARD == 1
+    CHECK(rc == 0 && f.ee_reads == reads + 8 && !memcmp(whole, f.ee, 128) && f.violations == 0);
+    CHECK(pinnacle_deluxe_ee_check(whole, sizeof(whole), 1, 0xfedb8802u, 0x128d3000u, why, sizeof(why)) == 0);
+#else
+    CHECK(rc != 0 && f.ee_reads == reads && f.violations == 0);   /* the 500/700 build: refused before any read */
+    (void)ctl;
+#endif
 }
 
 static void test_client_full(void)
@@ -1534,8 +1553,15 @@ static void test_image_id(void)
     CHECK(!pinnacle_fx2fw_info_has_image_id(info, ia));
     free(a);
     free(b);
-    /* review B1: the bring-up's I2C speed per model (Deluxe 100 kHz until the owner's measurement) */
-    CHECK(pinnacle_bringup_i2c_khz(pinnacle_model_lookup(0x0206)) == 100);
+    /* the bring-up's I2C speed per model: 400 kHz everywhere since fw 0.7 (the Deluxe's ST M24C01-W at
+     * 3.3 V with 2.7 kOhm pull-ups, owner 2026-12-19); [USB] deluxe_i2c_khz=100 is the Deluxe's fallback */
+    CHECK(pinnacle_bringup_i2c_khz(pinnacle_model_lookup(0x0206)) == 400);
+    CHECK(pinnacle_bringup_i2c_khz_opt(pinnacle_model_lookup(0x0206), 0) == 400);
+    CHECK(pinnacle_bringup_i2c_khz_opt(pinnacle_model_lookup(0x0206), 100) == 100);
+    CHECK(pinnacle_bringup_i2c_khz_opt(pinnacle_model_lookup(0x0206), 400) == 400);
+    CHECK(pinnacle_bringup_i2c_khz_opt(pinnacle_model_lookup(0x0206), 250) == 400);
+    CHECK(pinnacle_bringup_i2c_khz_opt(pinnacle_model_lookup(0x0213), 100) == 400);  /* Deluxe only */
+    CHECK(pinnacle_bringup_i2c_khz_opt(NULL, 100) == 400);
     CHECK(pinnacle_bringup_i2c_khz(pinnacle_model_lookup(0x0213)) == 400);
     CHECK(pinnacle_bringup_i2c_khz(pinnacle_model_lookup(0x0223)) == 400);
     CHECK(pinnacle_bringup_i2c_khz(pinnacle_model_lookup(0x0212)) == 400);

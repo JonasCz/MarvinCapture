@@ -136,6 +136,68 @@ int pinnacle_bootee_check(const uint8_t *ee, size_t len, uint16_t pid, int have_
     return rc;
 }
 
+const pinnacle_bootee_range_t pinnacle_bootee_code_ranges[] = {
+    { 0x045E, 0x04F1 }, /* op 80 handler */
+    { 0x05A6, 0x06AD }, /* I2C ISR */
+    { 0x0F6A, 0x1054 }, /* EEPROM address phase (START, A2, hi, lo; BERR test only) */
+    { 0x1299, 0x12CC }, /* read phase (Sr + A3) */
+    { 0x1460, 0x1483 },
+};
+const unsigned pinnacle_bootee_code_range_count =
+    sizeof(pinnacle_bootee_code_ranges) / sizeof(pinnacle_bootee_code_ranges[0]);
+
+int pinnacle_bootee_needs_code_check(uint16_t pid)
+{
+    return pid == 0x0223 || pid == 0x0224;
+}
+
+int pinnacle_bootee_code_check(pinnacle_bootee_ram_read_fn rd, void *ctx, const pinnacle_fx2ram_image_t *ref,
+                               char *why, size_t why_cap)
+{
+    if (!rd || !ref) {
+        say(why, why_cap, "no reference image (ee700.bin) for the code check");
+        return -1;
+    }
+    for (unsigned r = 0; r < pinnacle_bootee_code_range_count; r++) {
+        unsigned first = pinnacle_bootee_code_ranges[r].first, last = pinnacle_bootee_code_ranges[r].last;
+        for (unsigned a = first; a <= last; a++)
+            if (!ref->used[a]) {
+                say(why, why_cap, "the reference image has no byte at %04x", a);
+                return -1;
+            }
+        unsigned start = first & ~1u;
+        while (start <= last) {
+            uint8_t buf[64];
+            unsigned n = last + 1 - start;
+            if (n > sizeof(buf))
+                n = sizeof(buf);
+            if (rd(ctx, (uint16_t)start, buf, (uint16_t)n) != 0) {
+                say(why, why_cap, "0xA0 read of %04x+%u failed", start, n);
+                return -1;
+            }
+            for (unsigned k = 0; k < n; k++) {
+                unsigned a = start + k;
+                if (a < first)
+                    continue;
+                if (buf[k] != ref->mem[a]) {
+                    say(why, why_cap, "the running code differs from ee700.bin at %04x (%02x, want %02x): its "
+                        "op 80 is not the verified one: refused", a, buf[k], ref->mem[a]);
+                    return -1;
+                }
+            }
+            start += n;
+        }
+    }
+    return 0;
+}
+
+static int dev_ram_read(void *ctx, uint16_t addr, uint8_t *buf, uint16_t len)
+{
+    pinnacle_device_t *dev = ctx;
+    int rc = libusb_control_transfer(dev->handle, 0xC0, 0xA0, addr, 0, buf, len, 1000);
+    return rc == (int)len ? 0 : -1;
+}
+
 static int dev_xfer(void *ctx, const uint8_t *req, int req_len, uint8_t *reply, int reply_cap, int *reply_len)
 {
     return pinnacle_cfg_xfer((pinnacle_device_t *)ctx, req, req_len, reply, reply_cap, reply_len) == PINNACLE_OK
@@ -143,11 +205,14 @@ static int dev_xfer(void *ctx, const uint8_t *req, int req_len, uint8_t *reply, 
                : -1;
 }
 
-pinnacle_status_t pinnacle_bootee_read_dev(pinnacle_device_t *dev, uint8_t ee[PINNACLE_BOOTEE_SIZE],
-                                           uint8_t *vendor_version, char *why, size_t why_cap)
+pinnacle_status_t pinnacle_bootee_read_dev(pinnacle_device_t *dev, const pinnacle_fx2ram_image_t *ref700,
+                                           uint8_t ee[PINNACLE_BOOTEE_SIZE], uint8_t *vendor_version,
+                                           int *code_checked, char *why, size_t why_cap)
 {
     if (vendor_version)
         *vendor_version = 0;
+    if (code_checked)
+        *code_checked = 0;
     if (!dev || !dev->handle || !dev->model || !ee) {
         say(why, why_cap, "no open unit");
         return PINNACLE_ERR_USB_TRANSFER;
@@ -177,6 +242,101 @@ pinnacle_status_t pinnacle_bootee_read_dev(pinnacle_device_t *dev, uint8_t ee[PI
         return PINNACLE_ERR_USB_TRANSFER;
     }
     dev->fw_kind = 1;
+    if (pinnacle_bootee_needs_code_check(dev->model->pid) && !ref700) {
+        say(why, why_cap, "PID %04x has no known dump: the code check against ee700.bin is needed "
+            "(docs/datasheets/fx2-eeprom): refused", dev->model->pid);
+        return PINNACLE_ERR_USB_TRANSFER;
+    }
+    if (ref700) {
+        if (pinnacle_bootee_code_check(dev_ram_read, dev, ref700, why, why_cap) != 0)
+            return PINNACLE_ERR_USB_TRANSFER;
+        if (code_checked)
+            *code_checked = 1;
+    }
     pin_logf(PIN_LOG_INFO, "pinnacle: boot EEPROM dump (read-only, op 80 02) of PID %04x\n", dev->model->pid);
     return pinnacle_bootee_dump(dev_xfer, dev, ee, why, why_cap) == 0 ? PINNACLE_OK : PINNACLE_ERR_USB_TRANSFER;
+}
+
+/* ------------------------------------------------------------------ the Deluxe's ID EEPROM */
+
+int pinnacle_deluxe_ee_dump(pinnacle_deluxe_ee_read_fn rd, void *ctx, uint8_t ee[PINNACLE_DELUXE_EE_SIZE],
+                            char *why, size_t why_cap)
+{
+    if (!rd || !ee) {
+        say(why, why_cap, "bad argument");
+        return -1;
+    }
+    for (unsigned a = 0; a < PINNACLE_DELUXE_EE_SIZE; a += PINNACLE_DELUXE_EE_CHUNK) {
+        if (rd(ctx, (uint8_t)a, ee + a, PINNACLE_DELUXE_EE_CHUNK) != 0) {
+            say(why, why_cap, "ID EEPROM read at %02x failed", a);
+            return -1;
+        }
+    }
+    return 0;
+}
+
+int pinnacle_deluxe_ee_check(const uint8_t *ee, size_t len, int have_guid, uint32_t guid_hi, uint32_t guid_lo,
+                             char *why, size_t why_cap)
+{
+    if (!ee || len != PINNACLE_DELUXE_EE_SIZE) {
+        say(why, why_cap, "not %u bytes", PINNACLE_DELUXE_EE_SIZE);
+        return -1;
+    }
+    unsigned vid = ee[1] | (unsigned)ee[2] << 8, pid = ee[3] | (unsigned)ee[4] << 8;
+    if (ee[0] != 0xc0 && ee[0] != 0xc2) {
+        say(why, why_cap, "header byte %02x, not C0 / C2", ee[0]);
+        return -1;
+    }
+    if (vid != 0x2304 || pid != PINNACLE_DELUXE_EE_PID) {
+        say(why, why_cap, "header VID %04x PID %04x, not 2304 / %04x", vid, pid, PINNACLE_DELUXE_EE_PID);
+        return -1;
+    }
+    uint32_t gh = 0, gl = 0;
+    if (pinnacle_deluxe_guid_parse(ee + PINNACLE_DELUXE_EE_GUID, &gh, &gl) != 0) {
+        say(why, why_cap, "no valid GUID at %02x-7f (blank, or %02x-%02x differs from 7c-7f)", PINNACLE_DELUXE_EE_GUID,
+            PINNACLE_DELUXE_EE_GUID, PINNACLE_DELUXE_EE_GUID + 3);
+        return -1;
+    }
+    if (have_guid && (gh != guid_hi || gl != guid_lo)) {
+        say(why, why_cap, "GUID %08x%08x in the dump differs from the unit's %08x%08x", gh, gl, guid_hi, guid_lo);
+        return -1;
+    }
+    return 0;
+}
+
+static int fw_ee_read(void *ctx, uint8_t sub, uint8_t *buf, unsigned n)
+{
+    return pinnacle_fx2fw_i2c_read((pinnacle_fx2fw_t *)ctx, PINNACLE_DELUXE_EE_ADDR8, &sub, 1, buf, (int)n) ==
+                   PINNACLE_FX2FW_OK
+               ? 0
+               : -1;
+}
+
+int pinnacle_deluxe_ee_read_fw(pinnacle_fx2fw_t *c, uint8_t ee[PINNACLE_DELUXE_EE_SIZE], uint8_t *i2ctl,
+                               char *why, size_t why_cap)
+{
+    if (i2ctl)
+        *i2ctl = 0;
+    if (!c || !ee) {
+        say(why, why_cap, "bad argument");
+        return -1;
+    }
+    pinnacle_fx2fw_probe_t p;
+    memset(&p, 0, sizeof(p));
+    pinnacle_fx2fw_err_t e = pinnacle_fx2fw_probe(c, 50, &p);
+    if (e != PINNACLE_FX2FW_OK) {
+        say(why, why_cap, "our firmware does not answer (%s): MarvinFpgaTool fw-load --full --yes first",
+            pinnacle_fx2fw_strerror(e));
+        return -1;
+    }
+    if (p.board != PINNACLE_FX2FW_BOARD_DELUXE || p.variant != PINNACLE_FX2FW_FULL) {
+        say(why, why_cap, "our firmware runs, but not the full Deluxe build (board %d, %s): fw-load --full --yes",
+            p.board, p.variant == PINNACLE_FX2FW_FULL ? "full" : "minimal");
+        return -1;
+    }
+    if (i2ctl)
+        *i2ctl = p.i2ctl;
+    pin_logf(PIN_LOG_INFO, "pinnacle: Deluxe ID EEPROM dump (read-only, I2C_READ a0, one address byte) at %s kHz\n",
+             (p.i2ctl & 1) ? "400" : "100");
+    return pinnacle_deluxe_ee_dump(fw_ee_read, c, ee, why, why_cap);
 }

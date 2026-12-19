@@ -1,7 +1,7 @@
 # Our own FX2 firmware (`fx2fw/`): design, EP1 protocol, load procedure, review checklist
 
 Date: 2026-12-18. Status: fw 0.2 / 0.3 run on the 700 and the 500 (§14, §15); fw 0.4 run on the 700 / 500 (§16) and
-**on the MovieBox Deluxe (§18, first run of the Deluxe build: works)**; firmware 0.6 (I2C 400 kHz at start on the 500/700, Deluxe 100 kHz until measured; alt 3 ZEROLENIN; §19, §20), protocol 1.3 (PA1 = FPGA / analog power enable: POWER op §5a, the 0.3 LED engine
+**on the MovieBox Deluxe (§18, first run of the Deluxe build: works)**; firmware 0.7 (I2C 400 kHz at start on every board, the Deluxe too since 0.7: §21; alt 3 ZEROLENIN since 0.6; §19, §20), protocol 1.3 (PA1 = FPGA / analog power enable: POWER op §5a, the 0.3 LED engine
 removed; RMW-free FPGA loader; PA3 on bus reset / SET_CONFIGURATION §5b plus the host's raise on every
 open; PC6 = VBUS on the Deluxe). Implements handoff-2026-12-17.md
 §8.7 steps 2 ("minimal") and 3 ("full") for the 500/510/700/710 (QFN56 CY7C68013A, takeover without
@@ -298,8 +298,8 @@ so a stuck bus returns `BUS` instead of hanging the firmware (the vendor hangs).
 no STOP is set (the engine has already released the bus); the next transaction re-STARTs without waiting
 for STOP (TRM §13.5.3 step 1) — that is the recovery attempt; `BUS` again means the bus is still held. A
 data byte is never written while I2CS.START is still set; the last read byte is taken right after STOP. Default speed: inherited
-(vendor never writes I2CTL = 100 kHz); since 0.6 `I2C_START_400K` is 1 on the 500/510/700/710 (400 kHz at start) and 0 on the Deluxe (inherited 100 kHz until
-the owner's measurement; §19, §20); I2C_SPEED changes it, and the host sets each model's speed right after the load.
+(vendor never writes I2CTL = 100 kHz); since 0.7 `I2C_START_400K` is 1 on every board (400 kHz at start; the Deluxe was at
+the inherited 100 kHz in 0.6 until the owner's measurement; §19-§21); I2C_SPEED changes it, and the host sets each model's speed right after the load.
 
 **FPGA load (full).** Alt 0 only. Either over EP1 (FPGA_DATA, 62 bytes per round trip, also full speed) or,
 with flag b0 at high speed, over **EP2 OUT** (512-byte packets, CPU-drained, the vendor's path):
@@ -601,8 +601,8 @@ file with the images is committed by the host side and checked against `fx2fw/` 
 2. **Pins in alts**: our alts don't touch PRST#/PA3/PD3; the host sets them with LINE. OK, or should
    alt 2/3 set PD3 = 1 / PA3 = 0 like the vendor (one build switch away)?
 3. ~~**IFCLK default**~~ inherited; per image at FPGA load, 48 MHz only with PRST# held (decided).
-4. ~~**I2C default speed**~~ 400 kHz at start on the 500/510/700/710 since 0.5; the Deluxe starts at 100 kHz since 0.6 and its ID
-   EEPROM read stays at 100 kHz (`I2C_EE_100K`); Deluxe 400 kHz waits for the owner's measurement (§19, §20).
+4. ~~**I2C default speed**~~ 400 kHz at start on every board since 0.7 (the Deluxe too, its ID EEPROM read without the
+   100 kHz exception: `I2C_EE_100K` 0) after the owner's measurement (§21); fallback `[USB] deluxe_i2c_khz=100`.
 5. ~~**GUID after takeover**~~ info-block stash (decided).
 6. ~~**Generated images in git**~~ committed generated C file, host side (decided).
 7. ~~**Deluxe**~~ decided 2026-12-18: PD4-PD6 per-alt pattern kept as vendor; PC6 = VBUS sense (owner
@@ -962,4 +962,73 @@ Both pending items of §19, built once `docs/datasheets` was back (handoff-2026-
 - **Hardware check (round 13):** `fw-probe` on the Deluxe right after the load shows fw 0.6, I2CTL 00 and features
   0x9F (500/700: I2CTL 01, 0xDF); a dv capture log shows 4 KiB DV reads (not the 512 B clamp); confirm that an idle
   dv stream ends reads with a ZLP (short reads complete instead of timing out) and, if the owner wants the A/B,
-  that 0.5 (0x48) did not. Deluxe 400 kHz: only after the measurement (`DELUXE_400K_OK=1` in `round13-i2c400.sh`).
+  that 0.5 (0x48) did not. Deluxe 400 kHz: done in 0.7 (§21; the probe then shows fw 0.7, I2CTL 01 on the Deluxe).
+
+## 21. Firmware 0.7: the Deluxe at 400 kHz (protocol 1.3 unchanged; 2026-12-19, offline, not yet run on hardware)
+
+The owner measured the Deluxe's ID EEPROM (2026-12-19): **VCC 3.3 V**, **2.7 kOhm pull-ups** near it (to 3.3 V,
+presumably: the FX2 is a 3.3 V part and its data sheet asks for pull-ups to 3.3 V). Part: ST M24C01-W ("ST 24C01W6 /
+B406L", DS9398 Rev 8, `docs/datasheets/M24C01-W.pdf`). The owner: "I guess 400 kHz should be safe to try, and worst
+case it doesn't work". Checked against the data sheets:
+
+- **Levels.** M24C01-W at VCC >= 2.5 V: VIH = 0.7 VCC = **2.31 V**, VIL = 0.3 VCC = 0.99 V (table 13). A high is the
+  pull-up rail, 3.3 V: 0.99 V above VIH. A low from the FX2 is VOL <= 0.4 V (4 mA; CY7C68013A data sheet table 14),
+  0.59 V under VIL. The FX2's own inputs: VIH 2 V, VIL 0.8 V. In spec at any speed (the review-B1 worry, a 5 V EEPROM
+  with 3.3 V highs, does not apply: the part runs at 3.3 V).
+- **Sink current.** 3.3 V / 2.7 kOhm = 1.2 mA per line, well under the FX2's IOL 4 mA and the I2C 3 mA. The I2C
+  minimum pull-up at 3.3 V is (3.3 - 0.4) V / 3 mA = 0.97 kOhm; 2.7 kOhm is above it.
+- **Rise time.** I2C fast mode: tR (30 % to 70 %) <= 300 ns, tR = 0.8473 x R x C. With R = 2.7 kOhm:
+  tR = 2.29 ns per pF, so **tR reaches 300 ns at C = 131 pF**. ST's own rule (figure 11): R x C < 400 ns, i.e.
+  C < 148 pF; its AC tables assume Cbus <= 100 pF. Realistic bus capacitance on the Deluxe (guess, sum of pin
+  capacitances plus traces): FX2 <= 10 pF, M24C01-W 8 pF (SDA) / 6 pF, SAA7113 and ADV7179 ~10 pF each (guess),
+  the FPGA pad ~10 pF (guess), some cm of trace ~1 pF/cm: **~50-70 pF**, so **tR ~115-160 ns**, about half the limit.
+  At 100 pF it would be 229 ns, still inside.
+- **Timing.** M24C01-W at 400 kHz: tHIGH >= 600 ns, tLOW >= 1300 ns, tSU:DAT >= 100 ns, inputs ignore glitches
+  < 100 ns (table 15). The FX2 runs "400 kHz" at about 300 kHz measured (CY7C68013A data sheet, note 1), which only
+  adds margin. The SAA7113, the ADV717x and the FPGA slave (proven at 400 kHz on the 500/700) are unchanged.
+- **FX2 requirements (TRM 13.5, data sheet "I2C Bus").** SCL / SDA are open-drain with hysteresis inputs, pulled up
+  to 3.3 V (the TRM names 2.2 kOhm; 2.7 kOhm is close and gives the rise times above); 400 kHz is I2CTL bit 0 for
+  "I2C peripherals that support it", which every device on the Deluxe bus now does. No clock stretching on this bus.
+- **Write safety is independent of the speed.** Our firmware refuses every I2C write to 0xA0-0xAF, and its one EEPROM
+  read sends exactly one address byte (a random read, never a data byte; the M24C01-W starts a write cycle only on a
+  STOP right after a data byte's ACK). The WC pin (7) is still unmeasured; it no longer decides anything.
+
+**Decision: the Deluxe runs at 400 kHz by default, with an easy way back.**
+
+- **Firmware 0.7** (`fx2fw/src/config.h`): `I2C_START_400K` 1 on both boards (main.c writes I2CTL = 400 kHz at start-up,
+  the Deluxe too); `I2C_EE_100K` 0 (no 100 kHz exception for the ID EEPROM read; the code stays behind the switch, build
+  with `-DI2C_EE_100K=1` to get it back). `FW_VERSION_MINOR` 6 -> 7; protocol 1.3 unchanged (no op, length or feature bit).
+  Static check: deluxe-full's I2CTL writers are now `ep1._dispatch` (I2C_SPEED) and `main._fw_main` only (0.6: `ep1`, `i2c._i2c_read`).
+- **Sizes:** marvin56-full 7977, marvin56-minimal 3213, **deluxe-full 7658 (22 B left under 0x1E00; 0.6: 6)**,
+  deluxe-minimal 3316 (only the version byte changed in the minimal / marvin56 builds).
+- **Host:** `pinnacle_bringup_i2c_khz` returns 400 for every model. Fallback: settings **`[USB] deluxe_i2c_khz=100`**
+  (`pin_settings_deluxe_i2c_khz`; 100 or 400, anything else ignored) -> `pinnacle_bringup_t.deluxe_i2c_khz`, set by
+  `pin_session_bringup_init` for every engine open (capture session, analog playout); `pinnacle_bringup_i2c_khz_opt`
+  applies it to a Deluxe only. The bring-up sets and reads back the speed before any I2C transfer, as before; the log line
+  reads `bringup: I2C 400 kHz (I2CTL 01, Pinnacle MovieBox Deluxe)` (`, settings override` with the fallback).
+  The firmware's own start-up speed matters only until that I2C_SPEED (no I2C transfer runs before it).
+- **Scripts:** the `DELUXE_400K_OK` gate is gone (round13-lib.sh, round13-i2c400.sh, round13-app.sh). Every Deluxe run
+  is wrapped by the ID-EEPROM guard `scripts/hw/deluxe-ee-guard.sh`: all 128 bytes dumped with `MarvinFpgaTool ee-dump`
+  (two reads compared, header + GUID checked) before and after every step and at the script's end, compared byte for byte
+  with the first dump of the run (or `DELUXE_EE_REF=docs/datasheets/fx2-eeprom/deluxe-<serial>.bin`); a difference or an
+  inconsistent dump stops the script with exit 5 and a banner. `DELUXE_I2C_KHZ=100` is the scripts' fallback.
+- **Tests (2026-12-19):** `make -C fx2fw test`: policy both boards OK, static audit selftest 13 / 13, descriptor check
+  OK, ucsim all four images OK. sim_test: Deluxe "I2CTL 400 kHz at start" (01), "probe reports I2CTL 01", the EEPROM read
+  leaves I2CTL at 01. `scripts/fx2fw-embed.sh` regenerated the four arrays, `--check` OK. ctest: test_pin_settings
+  (the setting), pinnacle_fx2fw_client_b0/b1 (`pinnacle_bringup_i2c_khz` 400 everywhere, `_opt` with 100 / 400 / junk,
+  Deluxe only), pinnacle_bootee (the Deluxe ee-dump). The FX2 hashes in the manifest are stale until the lead
+  regenerates it (`pin_images`, `images_manifest_current` fail meanwhile, as expected).
+- **For the Fable reviewer:** (1) config.h: both defaults; no other build switch changed; (2) deluxe-full has no
+  I2CTL write in `i2c.c` and no restore in `ep1.c` I2C_READ (both behind `I2C_EE_100K`, same condition; static_check
+  list above); (3) the EEPROM policy (`pol_i2c_ee_read_ok`, `pol_i2c_allowed`, the compile-time guard in policy.c) is
+  untouched: no write path to 0xA0-0xAF; (4) the host: `pinnacle_bringup_i2c_khz_opt` takes the override only for
+  100 / 400 and only on the Deluxe; the bring-up still refuses the open when the read-back I2CTL differs; (5) the electrical
+  numbers above (VIH, tR at 131 pF, the capacitance guess); (6) the guard script stops on any byte change, also when the
+  dump itself fails or is inconsistent; (7) the new `ee-dump` Deluxe path (docs/fpga-tool.md): PROBE only, no port
+  change, one-address-byte reads of 16 bytes, never over an existing file.
+- **Hardware check (round 13):** `round13-i2c400.sh` on the Deluxe: `fw-probe` shows fw 0.7 and I2CTL 01 right after the
+  load; the EEPROM baseline; 500 loops of SAA7113 / FPGA reads at 400 kHz with 0 errors; the EEPROM equal after them,
+  after 50 GUID reads and at the end; the same loops at 100 kHz as the comparison. Then `round13-app.sh open` on the Deluxe:
+  `bringup: I2C 400 kHz ... Deluxe`, the dv tunnel's config ROM read faster than the 2.7 s at 100 kHz (about the 500's 1.3 s).
+  **If anything fails at 400 kHz:** set `[USB] deluxe_i2c_khz=100` (scripts: `DELUXE_I2C_KHZ=100`), repeat to separate
+  speed from other causes, scope SCL / SDA rise time; a changed EEPROM byte stops everything (tell the owner first).

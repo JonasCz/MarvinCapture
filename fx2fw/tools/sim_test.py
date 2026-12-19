@@ -668,8 +668,8 @@ def main():
         ep1([0x43, 0x55, 0x00], 'ifclk_after', 4)   # configured again: refused (500/700)
 
         # ---- I2C engine faults (I2CS is plain memory in the model: preset it) ----
-        # Deluxe starts at the inherited 100 kHz (fw 0.6); set 400 kHz with I2C_SPEED as the host
-        # would once allowed, so the EEPROM read's 100 kHz switch and the restore are visible
+        # fw 0.7: the Deluxe starts at 400 kHz too and its EEPROM read has no 100 kHz switch
+        # (I2C_EE_100K 0): I2C_SPEED 400 kHz answers 01 and every case below stays at 01
         if board == 1:
             ep1([0x52, 0x5F, 1], 'i2c_speed400', 4)
         def i2c_case(key, i2cs, req, n=4):
@@ -836,12 +836,12 @@ def main():
         expect('I2C START still set: BUS', res['i2c_start'], [0x50, 0x62, 0x06, 0x00])
         expect('I2C START still set: data byte not sent', res['i2c_start_i2dat'], [0x4A])
         if board == 1:
-            expect('Deluxe: I2CTL inherited 100 kHz at start (I2C_START_400K 0)', res['i2ctl0'], [0x00])
-            expect('Deluxe: probe reports I2CTL 00', [p[20]], [0x00])
+            expect('Deluxe: I2CTL 400 kHz at start (fw 0.7, I2C_START_400K 1)', res['i2ctl0'], [0x01])
+            expect('Deluxe: probe reports I2CTL 01', [p[20]], [0x01])
             expect('Deluxe: I2C_SPEED 400 kHz', res['i2c_speed400'], [0x52, 0x5F, 0x00, 0x01])
             expect('Deluxe ID EEPROM read 0xA0, 1 sub byte: passes the policy', res['ee_rd1'], [0x51, 0x63, 0x06])
             expect('... address byte 0xA0 on the bus', res['ee_rd1_i2dat'], [0xA0])
-            expect('... I2CTL back at 400 kHz after the 100 kHz EEPROM read', res['ee_rd1_i2ctl'], [0x01])
+            expect('... I2CTL still 400 kHz after the EEPROM read (no 100 kHz switch)', res['ee_rd1_i2ctl'], [0x01])
             expect('... and after the failed one-sub-byte read variant', res['ee_rd1_a1_i2ctl'], [0x01])
             expect('Deluxe: other I2C stays at 400 kHz', res['i2c_start_i2ctl'], [0x01])
             expect('Deluxe ID EEPROM read as 0xA1: passes', res['ee_rd1_a1'], [0x51, 0x64, 0x06])

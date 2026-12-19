@@ -34,8 +34,8 @@
 #   A9  acap_diag --i2c-speed 400 --i2c-load 25 (the same at 400 kHz: faster SDA / SCL edges)
 #   A10 acap_diag, no I2C while streaming, run at 100 kHz (A10-100) and at 400 kHz (A10-400): the speed
 #       alone (compare A10-100 with A10-400); --only A10 runs both
-# The --i2c-speed steps set every capture box back to its default speed after each run (400 kHz, a
-# Deluxe 100 kHz). 400 kHz steps skip when a capture box is a Deluxe, unless DELUXE_400K_OK=1.
+# The --i2c-speed steps set every capture box back to its default speed after each run (400 kHz,
+# the Deluxe too since fw 0.7; DELUXE_I2C_KHZ=100 is the fallback; Deluxe runs are framed by deluxe-ee-guard.sh dumps).
 #   B0  acap (shipped, 48 MHz)                       B1 acap_pll (PLL1)
 #   B2  acap_fdslow (FD / strobes 24 mA slow, package A)   B3 acap_fd16 (FD / strobes 16 mA)
 #   B4  acap_sda24 (SDA 24 mA)                       (B: LONG lines only, the images have no diagnostics)

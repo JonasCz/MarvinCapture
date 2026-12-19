@@ -30,12 +30,15 @@
  *
  * Not used by the app: MarvinFpgaTool ee-dump only (docs/fpga-tool.md). The dumps feed
  * docs/datasheets/fx2-eeprom (ee500.bin / ee700.bin: fx2fw build, fx2-verify, fx2-restore-vendor,
- * the ctests). */
+ * the ctests). The MovieBox Deluxe's 128-byte ID EEPROM is read through our own firmware instead
+ * (pinnacle_deluxe_ee_*, below; deluxe-<serial>.bin). */
 
 #ifndef PINNACLE_BOOTEE_H
 #define PINNACLE_BOOTEE_H
 
 #include "pinnacle_device.h"
+#include "pinnacle_fx2fw.h"
+#include "pinnacle_fx2ram.h"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -81,12 +84,68 @@ int pinnacle_bootee_dump(pinnacle_bootee_xfer_fn xfer, void *ctx, uint8_t ee[PIN
 int pinnacle_bootee_check(const uint8_t *ee, size_t len, uint16_t pid, int have_guid, uint32_t guid_hi,
                           uint32_t guid_lo, char *why, size_t why_cap);
 
+/* The vendor firmware's code that op 80 02 runs (Fable review of 2026-12-19): the handler 0x045E-0x04F1,
+ * the I2C ISR 0x05A6-0x06AD, the EEPROM write-address phase 0x0F6A-0x1054, the read phase
+ * 0x1299-0x12CC and 0x1460-0x1483 (inclusive ranges). On the 500 / 700 the f8 65 answer and ee700 /
+ * ee500 vouch for it; a 510 / 710 has only f8 65 as its identity, so before its first op 80 the
+ * live code is read back (0xA0 control reads, the 8051 keeps running, as pinnacle_read_guid reads
+ * RAM 0x78) and compared byte for byte with ee700.bin's C2 records. */
+typedef struct {
+    uint16_t first, last;
+} pinnacle_bootee_range_t;
+extern const pinnacle_bootee_range_t pinnacle_bootee_code_ranges[];
+extern const unsigned pinnacle_bootee_code_range_count;
+
+/* 1 for the PIDs that need the code check (no known dump of their own: 0x0223 510, 0x0224 710). */
+int pinnacle_bootee_needs_code_check(uint16_t pid);
+
+/* One 0xA0 control read of FX2 RAM (addr even, 1 <= len <= 64). 0 = ok. */
+typedef int (*pinnacle_bootee_ram_read_fn)(void *ctx, uint16_t addr, uint8_t *buf, uint16_t len);
+
+/* Reads the ranges above through rd (even-aligned chunks of up to 64 bytes) and compares them with
+ * ref (ee700.bin parsed with pinnacle_fx2ram_parse_c2): every byte of the ranges must be in ref's
+ * records and equal. 0 ok; -1 with the first difference (or the failed read) in why. */
+int pinnacle_bootee_code_check(pinnacle_bootee_ram_read_fn rd, void *ctx, const pinnacle_fx2ram_image_t *ref,
+                               char *why, size_t why_cap);
+
 /* The device side: refuses unless the unit is a 24LC64 model (by the PID of the opened unit) and
  * the vendor firmware answers the probe with f8 65 (our firmware, or another vendor version,
- * is never sent op 80); then pinnacle_bootee_dump over pinnacle_cfg_xfer. vendor_version gets the
- * f8 answer (0 if none). The caller holds the device lock. */
-pinnacle_status_t pinnacle_bootee_read_dev(pinnacle_device_t *dev, uint8_t ee[PINNACLE_BOOTEE_SIZE],
-                                           uint8_t *vendor_version, char *why, size_t why_cap);
+ * is never sent op 80); then, with ref700 (ee700.bin parsed; may be NULL for the 500 / 700, where
+ * the check is skipped, never for the 510 / 710: refused), the code check above; then
+ * pinnacle_bootee_dump over pinnacle_cfg_xfer. vendor_version gets the f8 answer (0 if none);
+ * *code_checked (may be NULL) 1 when the code check ran and passed. The caller holds the device lock. */
+pinnacle_status_t pinnacle_bootee_read_dev(pinnacle_device_t *dev, const pinnacle_fx2ram_image_t *ref700,
+                                           uint8_t ee[PINNACLE_BOOTEE_SIZE], uint8_t *vendor_version,
+                                           int *code_checked, char *why, size_t why_cap);
+
+/* ---- the MovieBox Deluxe's ID EEPROM (ST M24C01-W at 7-bit 0x50: 128 bytes, one address byte,
+ * mirrored at 0x80; fx2-deluxe-firmware.md section 2) through OUR firmware's one read-only EEPROM
+ * exception: I2C_READ of 0xA0 with exactly one sub-address byte and at most 16 bytes (the firmware's
+ * pol_i2c_ee_read_ok, the host guard pinnacle_fx2fw_ee_read_ok). A random read: the address byte
+ * and a repeated START, never a data byte written, so never a write cycle. No write path exists. */
+#define PINNACLE_DELUXE_EE_SIZE  128u
+#define PINNACLE_DELUXE_EE_CHUNK 16u
+#define PINNACLE_DELUXE_EE_PID   0x0206u
+
+/* One read: n (1..16) bytes from sub-address sub. 0 = ok. */
+typedef int (*pinnacle_deluxe_ee_read_fn)(void *ctx, uint8_t sub, uint8_t *buf, unsigned n);
+
+/* The whole EEPROM in 8 reads of 16 bytes (sub 0x00, 0x10 .. 0x70). 0 ok; -1 with why. */
+int pinnacle_deluxe_ee_dump(pinnacle_deluxe_ee_read_fn rd, void *ctx, uint8_t ee[PINNACLE_DELUXE_EE_SIZE],
+                            char *why, size_t why_cap);
+
+/* Checks a dump: 128 bytes; header byte C0 or C2 (the unit's is C2 with a small boot stub) with VID
+ * 2304 and PID 0206 (little-endian at 1-4); the GUID at 0x74-0x7F valid (pinnacle_deluxe_guid_parse:
+ * 0x74-0x77 == 0x7C-0x7F, no 0 / ffffffff word) and, if have_guid, equal to guid_hi:guid_lo (what
+ * pinnacle_read_guid returns). 0 ok; -1 with the reason. */
+int pinnacle_deluxe_ee_check(const uint8_t *ee, size_t len, int have_guid, uint32_t guid_hi, uint32_t guid_lo,
+                             char *why, size_t why_cap);
+
+/* Over our firmware (c attached to the unit; a PROBE is sent first): refused unless it is our full
+ * Deluxe build; then pinnacle_deluxe_ee_dump through pinnacle_fx2fw_i2c_read. *i2ctl (may be NULL)
+ * gets the I2CTL the PROBE reported (bit 0: 400 kHz). 0 ok; -1 with why. */
+int pinnacle_deluxe_ee_read_fw(pinnacle_fx2fw_t *c, uint8_t ee[PINNACLE_DELUXE_EE_SIZE], uint8_t *i2ctl,
+                               char *why, size_t why_cap);
 
 #ifdef __cplusplus
 }

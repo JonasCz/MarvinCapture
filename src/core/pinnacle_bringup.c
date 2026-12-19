@@ -64,23 +64,31 @@ static int board_of(const pinnacle_device_t *dev)
 
 unsigned pinnacle_bringup_i2c_khz(const pinnacle_model_t *m)
 {
-    /* The I2C bus speed per board (handoff 2026-12-18 section 6, review B1): the MovieBox Deluxe's
-     * ID EEPROM (24C01-class at 0xa0, probably a Microchip 24C01C: VCC 4.5-5.5 V, VIH 0.7 VCC, no
-     * WP pin; it holds the C0 VID/PID header and the GUID) shares the bus with the SAA7113, the
-     * ADV717x and the FPGA. Until the owner has measured its VCC and the pull-ups, the Deluxe runs
-     * the whole bus at 100 kHz as the vendor did. Change this line once the measurement allows
-     * 400 kHz (fx2-own-firmware.md section 19). The 500/510/700/710 boot EEPROM loader sets 400 kHz
-     * itself (C2 config 0x41). */
-    if (m && m->fx2_board == PINNACLE_MODEL_FX2_DELUXE)
-        return 100;
+    /* The I2C bus speed per board. Every device on the buses is a 400 kHz part: SAA7113, ADV717x, the
+     * FPGA slave, the 500/510/700/710 boot EEPROM 24LC64 (its loader sets 400 kHz itself: C2 config
+     * 0x41) and the MovieBox Deluxe's ID EEPROM at 0xa0, an ST M24C01-W (part marking "ST 24C01W6",
+     * DS9398: VCC 2.5-5.5 V, 400 kHz over the whole range, VIH 0.7 VCC, WC write-control pin; it holds
+     * the C2 VID/PID header and the GUID). Owner's measurement 2026-12-19: the EEPROM runs at 3.3 V
+     * with 2.7 kOhm pull-ups, so a high (3.3 V) is above VIH (2.31 V) and the rise time stays under
+     * the 300 ns limit up to ~130 pF of bus capacitance (fx2-own-firmware.md section 21). Review B1's
+     * 100 kHz rule for the Deluxe is therefore lifted; the fallback is the setting [USB]
+     * deluxe_i2c_khz=100 (pinnacle_bringup_t.deluxe_i2c_khz). */
+    (void)m;
     return 400;
 }
 
-/* The bus speed of the policy above, set and read back, before any I2C transfer of this open
- * (fw 0.5 starts at 400 kHz on every board: I2C_START_400K). 0, or -1 with b->msg. */
+unsigned pinnacle_bringup_i2c_khz_opt(const pinnacle_model_t *m, unsigned deluxe_khz)
+{
+    if (m && m->fx2_board == PINNACLE_MODEL_FX2_DELUXE && (deluxe_khz == 100 || deluxe_khz == 400))
+        return deluxe_khz;
+    return pinnacle_bringup_i2c_khz(m);
+}
+
+/* The bus speed of the policy above (with the Deluxe override), set and read back, before any I2C
+ * transfer of this open (fw 0.7 starts at 400 kHz on every board: I2C_START_400K). 0, or -1 with b->msg. */
 static int set_i2c_speed(pinnacle_bringup_t *b)
 {
-    unsigned khz = pinnacle_bringup_i2c_khz(b->dev->model);
+    unsigned khz = pinnacle_bringup_i2c_khz_opt(b->dev->model, b->deluxe_i2c_khz);
     int fast = khz >= 400;
     uint8_t i2ctl = 0xff;
     pinnacle_fx2fw_err_t e = pinnacle_fx2fw_i2c_speed(&b->fw, fast, &i2ctl);
@@ -90,7 +98,8 @@ static int set_i2c_speed(pinnacle_bringup_t *b)
         return -1;
     }
     b->i2c_khz = khz;
-    pin_logf(PIN_LOG_INFO, "bringup: I2C %u kHz (I2CTL %02x, %s)\n", khz, i2ctl, b->dev->model->name);
+    pin_logf(PIN_LOG_INFO, "bringup: I2C %u kHz (I2CTL %02x, %s%s)\n", khz, i2ctl, b->dev->model->name,
+             khz != pinnacle_bringup_i2c_khz(b->dev->model) ? ", settings override" : "");
     return 0;
 }
 

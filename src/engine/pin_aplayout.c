@@ -963,7 +963,7 @@ static void *thread_main(void *arg)
         }
         p->dev_open = 1;
         p->dev.cancel = &p->stop;
-        pinnacle_bringup_init(&p->bu, &p->dev, p->lock);
+        pin_session_bringup_init(&p->bu, &p->dev, p->lock);
         st = pinnacle_bringup_open(&p->bu);
         if (st == PINNACLE_OK)
             st = pin_session_load_image(&p->bu, PINNACLE_MODE_APLAY);

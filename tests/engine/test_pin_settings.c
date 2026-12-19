@@ -428,8 +428,27 @@ static void test_migrate_section(void)
     remove(path);
 }
 
+/* [USB] deluxe_i2c_khz: the Deluxe's I2C fallback (fx2-own-firmware.md section 21) */
+static void test_deluxe_i2c_khz(void)
+{
+    pin_settings_t s;
+    pin_settings_init(&s);
+    CHECK(pin_settings_deluxe_i2c_khz(NULL) == 0, "NULL: the policy");
+    CHECK(pin_settings_deluxe_i2c_khz(&s) == 0, "absent: the policy");
+    pin_settings_set_int(&s, "USB", "deluxe_i2c_khz", 100);
+    CHECK(pin_settings_deluxe_i2c_khz(&s) == 100, "100");
+    pin_settings_set_int(&s, "USB", "deluxe_i2c_khz", 400);
+    CHECK(pin_settings_deluxe_i2c_khz(&s) == 400, "400");
+    pin_settings_set_int(&s, "USB", "deluxe_i2c_khz", 1000);
+    CHECK(pin_settings_deluxe_i2c_khz(&s) == 0, "1000: ignored");
+    pin_settings_set_string(&s, "USB", "deluxe_i2c_khz", "fast");
+    CHECK(pin_settings_deluxe_i2c_khz(&s) == 0, "text: ignored");
+    pin_settings_free(&s);
+}
+
 int main(void)
 {
+    test_deluxe_i2c_khz();
     test_device_key();
     test_missing_file_is_empty();
     test_round_trip();

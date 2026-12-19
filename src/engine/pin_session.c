@@ -594,13 +594,25 @@ static void session_usbq(pinnacle_mode_t mode, pinnacle_usbq_t *q)
              bytes || ms ? ", settings override" : "", q->capped ? "; capped: " : "", q->capped ? q->capped : "");
 }
 
+void pin_session_bringup_init(pinnacle_bringup_t *bu, pinnacle_device_t *dev, pinnacle_lock_t *lock)
+{
+    pinnacle_bringup_init(bu, dev, lock);
+    char settings_path[PIN_PATH_MAX];
+    pin_settings_t st;
+    pin_settings_init(&st);
+    if (pin_settings_default_path(settings_path, sizeof(settings_path)) == 0 &&
+        pin_settings_load(&st, settings_path) == 0)
+        bu->deluxe_i2c_khz = pin_settings_deluxe_i2c_khz(&st);
+    pin_settings_free(&st);
+}
+
 /* The session's unit: our firmware on it (once per session; a unit our firmware already runs on
  * answers at once). Worker thread, without the lock. */
 static pinnacle_status_t session_bringup_open(pin_session_t *s)
 {
     if (s->bu_open)
         return PINNACLE_OK;
-    pinnacle_bringup_init(&s->bu, &s->dev, s->lock);
+    pin_session_bringup_init(&s->bu, &s->dev, s->lock);
     pinnacle_status_t st = pinnacle_bringup_open(&s->bu);
     if (st == PINNACLE_OK) {
         s->bu_open = 1;

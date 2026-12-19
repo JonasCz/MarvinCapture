@@ -717,3 +717,11 @@ int pin_settings_default_path(char *out, size_t out_size)
     return (n < 0 || (size_t)n >= out_size) ? -1 : 0;
 #endif
 }
+
+unsigned pin_settings_deluxe_i2c_khz(const pin_settings_t *s)
+{
+    if (!s)
+        return 0;
+    int v = pin_settings_get_int(s, "USB", PIN_SETTINGS_DELUXE_I2C_KHZ, 0);
+    return v == 100 || v == 400 ? (unsigned)v : 0;
+}

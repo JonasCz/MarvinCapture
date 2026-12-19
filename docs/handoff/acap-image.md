@@ -984,8 +984,8 @@ Reading a run (the report's lines):
 Stable source (Deluxe vendor bars, then the round-6 clip), composite, the codec running unless noted,
 3 x 10 min per step: A0 acap_diag baseline; A1 acap_diag30 (30 MHz IFCLK); A2 --video-off; A3-A5 the FD
 injector (all bits, FD0 / pad 7, FD7 / pad 144); A6 --aclink-off; A7 --codec-hold; A8 / A9 I2C load at 100 /
-400 kHz; A10 100 vs 400 kHz without load (two runs, A10-100 / A10-400; no 400 kHz on a Deluxe unless
-DELUXE_400K_OK=1); B0-B4 acap, acap_pll and package A's drive variants (acap_fdslow,
+400 kHz; A10 100 vs 400 kHz without load (two runs, A10-100 / A10-400; the Deluxe runs 400 kHz since fw 0.7, its
+EEPROM dumped and compared around every run); B0-B4 acap, acap_pll and package A's drive variants (acap_fdslow,
 acap_fd16, acap_sda24; LONG lines only). **Pass: 0 LONG lines and 0 detections in every run of the chosen
 configuration.** Then the VCR (section 12 round 11 item 5) with acap_diag: L off without a detection there
 = the SAA7113's own irregular lines, to be separated from ours.

@@ -225,7 +225,11 @@ static void usage(void)
 "                 right after a replug, before any takeover): read twice and compared, checked (C2\n"
 "                 header, VID 2304, the unit's PID, CPUCS = 0, GUID at 1fe8 = the unit's), written to\n"
 "                 FILE (never overwritten) and compared with docs/datasheets/fx2-eeprom/ee500|ee700.bin\n"
-"                 when present. Refused for the Deluxe, our firmware, or a vendor f8 answer other than 65\n"
+"                 when present. 510 / 710: the vendor op-80 code is first compared with ee700.bin\n"
+"                 (refused without it). Refused for our firmware or a vendor f8 answer other than 65.\n"
+"                 MovieBox Deluxe: its 128-byte ID EEPROM (0x50) through OUR full firmware (fw-load\n"
+"                 --full --yes first; I2C_READ a0 with one address byte, 8 x 16 bytes), read twice,\n"
+"                 checked (C0/C2 2304/0206 header, GUID 74-7f = the unit's); --i2c-speed 100|400 first\n"
 "Our own FX2 firmware (fx2fw/, docs/handoff/fx2-own-firmware.md; RAM only, a replug restores the vendor's):\n"
 "  fw-desc-check [--minimal|--full] [--ihx FILE]\n"
 "                 read-only: the image's descriptors (PID / power patched from the device) against\n"
@@ -2983,33 +2987,167 @@ static int cmd_fx2_dump(devctx_t *d, const opts_t *o, const char *file)
     return fx2_follow_release(d, id, addr, 0, 0) ? EXIT_OK : EXIT_DEVICE;
 }
 
+/* Writes buf to file, never over anything: refused when file exists; written to a temp name of its
+ * own next to it (refused if that exists too), then renamed (file checked again just before). */
+static int ee_write_new(const char *file, const uint8_t *buf, size_t n)
+{
+    if (pin_fs_exists(file)) {
+        fprintf(stderr, "error: %s exists: not overwritten (give a new name)\n", file);
+        return -1;
+    }
+    char tmp[1200];
+    snprintf(tmp, sizeof(tmp), "%s.%ld-%ld.tmp", file, (long)time(NULL), (long)clock());
+    if (pin_fs_exists(tmp)) {
+        fprintf(stderr, "error: the temp file %s exists: nothing written\n", tmp);
+        return -1;
+    }
+    FILE *f = pin_fs_fopen(tmp, "wb");
+    int ok = f && fwrite(buf, 1, n, f) == n;
+    if (f && fclose(f) != 0)
+        ok = 0;
+    if (ok && pin_fs_exists(file)) {
+        fprintf(stderr, "error: %s appeared meanwhile: not overwritten\n", file);
+        pin_fs_remove(tmp);
+        return -1;
+    }
+    if (!ok || pin_fs_rename(tmp, file) != 0) {
+        fprintf(stderr, "error: cannot write %s\n", file);
+        pin_fs_remove(tmp);
+        return -1;
+    }
+    return 0;
+}
+
+/* ee-dump on the MovieBox Deluxe: its 128-byte ID EEPROM (ST M24C01-W at 0x50) through OUR firmware's
+ * one read-only EEPROM exception (I2C_READ a0 with one address byte, 16 bytes per read; no write path
+ * exists: the firmware refuses every I2C write to 0xA0-0xAF and any other read form). Our full Deluxe
+ * build must run (fw-load --full --yes). Read twice and compared, checked (C0/C2 header 2304 / 0206,
+ * GUID at 74-7f = the unit's), then written to FILE (never over anything). --i2c-speed 100|400 sets
+ * the bus speed first (else the current one). */
+static int cmd_ee_dump_deluxe(devctx_t *d, const opts_t *o, const char *file)
+{
+    pinnacle_fx2fw_t c;
+    pinnacle_fx2fw_attach(&c, &d->dev);
+    pinnacle_fx2fw_probe_t p;
+    /* a PROBE only (as fw-probe): no PA3 or other port change, the running image keeps its state */
+    pinnacle_fx2fw_drain(&c, 20, 8);
+    pinnacle_fx2fw_err_t e = pinnacle_fx2fw_probe(&c, 150, &p);
+    if (e != PINNACLE_FX2FW_OK) {
+        fprintf(stderr, "error: our firmware does not run on this Deluxe (%s): MarvinFpgaTool fw-load --full --yes "
+                "first\n", pinnacle_fx2fw_strerror(e));
+        return EXIT_DEVICE;
+    }
+    if (o->i2c_speed) {
+        uint8_t ctl = 0;
+        if ((e = pinnacle_fx2fw_i2c_speed(&c, o->i2c_speed == 400, &ctl)) != PINNACLE_FX2FW_OK) {
+            fprintf(stderr, "error: I2C speed %u kHz: %s\n", o->i2c_speed, pinnacle_fx2fw_strerror(e));
+            return EXIT_DEVICE;
+        }
+    }
+    static uint8_t ee[2][PINNACLE_DELUXE_EE_SIZE];
+    char why[256] = "";
+    uint8_t i2ctl = 0;
+    for (int pass = 0; pass < 2; pass++) {
+        if (pinnacle_deluxe_ee_read_fw(&c, ee[pass], &i2ctl, why, sizeof(why)) != 0) {
+            fprintf(stderr, "error: read %d: %s\n", pass + 1, why);
+            return EXIT_DEVICE;
+        }
+        printf("Read %d: %u bytes (our firmware, I2C_READ a0, %u reads of %u bytes, I2C %s kHz)\n", pass + 1,
+               PINNACLE_DELUXE_EE_SIZE, PINNACLE_DELUXE_EE_SIZE / PINNACLE_DELUXE_EE_CHUNK, PINNACLE_DELUXE_EE_CHUNK,
+               (i2ctl & 1) ? "400" : "100");
+    }
+    if (memcmp(ee[0], ee[1], PINNACLE_DELUXE_EE_SIZE)) {
+        unsigned nd = 0, first = 0;
+        for (unsigned a = PINNACLE_DELUXE_EE_SIZE; a-- > 0;)
+            if (ee[0][a] != ee[1][a]) {
+                nd++;
+                first = a;
+            }
+        printf("RESULT: the two reads differ in %u bytes (first at %02x): nothing written\n", nd, first);
+        return EXIT_CHECK;
+    }
+    uint32_t gh = 0, gl = 0;
+    int have = pinnacle_read_guid(&d->dev, &gh, &gl) == PINNACLE_OK;
+    printf("Unit GUID (core): %s", have ? "" : "not readable (GUID not cross-checked)\n");
+    if (have)
+        printf("%08x%08x\n", gh, gl);
+    uint8_t info[64];
+    if (pinnacle_fx2fw_info(&c, info) == PINNACLE_FX2FW_OK && !memcmp(info, FX2FW_INFO_MAGIC, 4)) {
+        const uint8_t *g = info + FX2FW_INFO_OFF_GUID;
+        printf("INFO block GUID (stashed at the load): %02x%02x%02x%02x%02x%02x%02x%02x\n", g[0], g[1], g[2], g[3], g[4],
+               g[5], g[6], g[7]);
+    }
+    if (pinnacle_deluxe_ee_check(ee[0], PINNACLE_DELUXE_EE_SIZE, have, gh, gl, why, sizeof(why)) != 0) {
+        printf("RESULT: the dump fails the check: %s: nothing written\n", why);
+        return EXIT_CHECK;
+    }
+    printf("Check: %02x header, VID 2304 PID 0206, GUID at 74-7f valid (74-77 == 7c-7f)%s\n", ee[0][0],
+           have ? " and = the unit's" : "");
+    if (ee_write_new(file, ee[0], PINNACLE_DELUXE_EE_SIZE) != 0)
+        return EXIT_DEVICE;
+    printf("Wrote %s (%u bytes). Keep it as docs/datasheets/fx2-eeprom/deluxe-<serial>.bin\n", file,
+           PINNACLE_DELUXE_EE_SIZE);
+    printf("RESULT: ok\n");
+    return EXIT_OK;
+}
+
 /* ee-dump: the boot EEPROM through the vendor firmware's op 80 02 (pinnacle_bootee.h; read-only,
  * no I2C bytes built here). Two full reads must agree; the result must pass pinnacle_bootee_check
- * before FILE is written (via FILE.tmp, never over an existing file). */
-static int cmd_ee_dump(devctx_t *d, const char *file)
+ * before FILE is written (via a temp name of its own, never over an existing file). A 510 / 710
+ * (no known dump) first has the vendor code op 80 runs compared with ee700.bin (refused without it).
+ * The Deluxe: cmd_ee_dump_deluxe. */
+static int cmd_ee_dump(devctx_t *d, const opts_t *o, const char *file)
 {
     uint16_t pid = d->dev.model->pid;
-    FILE *f = fopen(file, "rb");
-    if (f) {
-        fclose(f);
+    if (pin_fs_exists(file)) {
         fprintf(stderr, "error: %s exists: not overwritten (give a new name)\n", file);
+        return EXIT_USAGE;
+    }
+    if (d->dev.model->fx2_board == PINNACLE_MODEL_FX2_DELUXE)
+        return cmd_ee_dump_deluxe(d, o, file);
+    if (o->i2c_speed) {
+        fprintf(stderr, "error: --i2c-speed only on the Deluxe (the vendor firmware sets its own)\n");
         return EXIT_USAGE;
     }
     if (!pinnacle_bootee_model_ok(pid)) {
         fprintf(stderr, "error: PID %04x (%s) has no 24LC64 boot EEPROM at 0x51: refused\n", pid, d->dev.model->name);
         return EXIT_USAGE;
     }
+    /* the reference code for the op-80 check (ee700.bin) */
+    pinnacle_fx2ram_image_t *ref = NULL;
+    {
+        char rpath[1200];
+        static uint8_t rb[PINNACLE_BOOTEE_SIZE + 1];
+        long n = find_eeprom_image("ee700.bin", rpath, sizeof(rpath)) == 0 ? read_whole(rpath, rb, sizeof(rb)) : -1;
+        if (n == (long)PINNACLE_BOOTEE_SIZE && (ref = pinnacle_fx2ram_image_new()) != NULL &&
+            pinnacle_fx2ram_parse_c2(rb, (size_t)n, PINNACLE_FX2RAM_CODE_END_LP, ref, NULL, 0) != PINNACLE_FX2RAM_OK) {
+            free(ref);
+            ref = NULL;
+        }
+        if (!ref && pinnacle_bootee_needs_code_check(pid)) {
+            fprintf(stderr, "error: PID %04x has no known dump: its vendor op-80 code is checked against ee700.bin "
+                    "first, which was not found (docs/datasheets/fx2-eeprom): refused\n", pid);
+            return EXIT_USAGE;
+        }
+    }
     static uint8_t ee[2][PINNACLE_BOOTEE_SIZE];
     char why[256] = "";
     uint8_t vv = 0;
     for (int pass = 0; pass < 2; pass++) {
-        if (pinnacle_bootee_read_dev(&d->dev, ee[pass], &vv, why, sizeof(why)) != PINNACLE_OK) {
+        int checked = 0;
+        if (pinnacle_bootee_read_dev(&d->dev, pass == 0 ? ref : NULL, ee[pass], &vv, &checked, why, sizeof(why)) !=
+            PINNACLE_OK) {
             fprintf(stderr, "error: read %d: %s\n", pass + 1, why);
+            free(ref);
             return EXIT_DEVICE;
         }
+        if (pass == 0)
+            printf("Vendor op-80 code (%u ranges) %s\n", pinnacle_bootee_code_range_count,
+                   checked ? "identical to ee700.bin" : "not checked (ee700.bin not found; 500 / 700 only)");
         printf("Read %d: %u bytes (vendor firmware f8 %02x, %u op-80 reads of %u bytes)\n", pass + 1,
                PINNACLE_BOOTEE_SIZE, vv, PINNACLE_BOOTEE_SIZE / PINNACLE_BOOTEE_CHUNK, PINNACLE_BOOTEE_CHUNK);
     }
+    free(ref);
     if (memcmp(ee[0], ee[1], PINNACLE_BOOTEE_SIZE)) {
         unsigned nd = 0, first = 0;
         for (unsigned a = PINNACLE_BOOTEE_SIZE; a-- > 0;)
@@ -3031,23 +3169,16 @@ static int cmd_ee_dump(devctx_t *d, const char *file)
     }
     printf("Check: C2, VID 2304 PID %04x, CPUCS = 0, GUID at %04x %s\n", pid, PINNACLE_BOOTEE_GUID,
            have ? "= the unit's" : "present");
-    char tmp[1200];
-    snprintf(tmp, sizeof(tmp), "%s.tmp", file);
-    f = fopen(tmp, "wb");
-    if (!f || fwrite(ee[0], 1, PINNACLE_BOOTEE_SIZE, f) != PINNACLE_BOOTEE_SIZE || fclose(f) != 0 ||
-        rename(tmp, file) != 0) {
-        fprintf(stderr, "error: cannot write %s\n", file);
-        remove(tmp);
+    if (ee_write_new(file, ee[0], PINNACLE_BOOTEE_SIZE) != 0)
         return EXIT_DEVICE;
-    }
     printf("Wrote %s (%u bytes)\n", file, PINNACLE_BOOTEE_SIZE);
     const char *name = pinnacle_fx2ram_eeprom_name(pid);
-    char ref[1200];
+    char ref_path[1200];
     static uint8_t known[PINNACLE_BOOTEE_SIZE + 1];
-    if (name && find_eeprom_image(name, ref, sizeof(ref)) == 0) {
-        long n = read_whole(ref, known, sizeof(known));
+    if (name && find_eeprom_image(name, ref_path, sizeof(ref_path)) == 0) {
+        long n = read_whole(ref_path, known, sizeof(known));
         int same = n == (long)PINNACLE_BOOTEE_SIZE && !memcmp(known, ee[0], PINNACLE_BOOTEE_SIZE);
-        printf("Known dump %s: %s\n", ref, same ? "IDENTICAL" : "DIFFERS");
+        printf("Known dump %s: %s\n", ref_path, same ? "IDENTICAL" : "DIFFERS");
         if (!same) {
             printf("RESULT: written, but it differs from the known dump of this model (another unit's serial\n"
                    "and GUID differ; compare with cmp -l)\n");
@@ -6677,7 +6808,7 @@ int main(int argc, char **argv)
     } else if (!strcmp(cmd, "fx2-dump")) {
         code = cmd_fx2_dump(&d, &o, pos[0]);
     } else if (!strcmp(cmd, "ee-dump")) {
-        code = cmd_ee_dump(&d, pos[0]);
+        code = cmd_ee_dump(&d, &o, pos[0]);
     } else if (!strcmp(cmd, "fx2-load")) {
         code = cmd_fx2_load(&d, &o, pos[0]);
     } else if (dev_attach(&d, o.design) != 0) {

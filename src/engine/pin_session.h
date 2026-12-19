@@ -63,6 +63,9 @@ pin_status_t pin_session_get_analog_stats(pin_session_t *s, pin_analog_stats_t *
  * firmware dir, the settings' Paths/firmware_dir, firmware/ next to the library and the program, a
  * development build's source tree). For the analog playout, which holds the unit itself. */
 pinnacle_status_t pin_session_load_image(pinnacle_bringup_t *bu, pinnacle_mode_t mode);
+/* pinnacle_bringup_init plus the settings' bring-up options: [USB] deluxe_i2c_khz (the MovieBox
+ * Deluxe's I2C fallback, pin_settings_deluxe_i2c_khz). Every engine open of a unit uses it. */
+void pin_session_bringup_init(pinnacle_bringup_t *bu, pinnacle_device_t *dev, pinnacle_lock_t *lock);
 pin_sync_mode_t pin_session_get_sync_mode(pin_session_t *s);
 
 pin_status_t pin_session_deck(pin_session_t *s, pin_deck_cmd_t cmd);

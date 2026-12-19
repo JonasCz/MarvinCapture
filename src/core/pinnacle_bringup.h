@@ -84,6 +84,10 @@ typedef struct {
     int guid_result;                /* pinnacle_guid_result_t, -1 = not checked */
     uint32_t guid_want_hi, guid_want_lo, guid_held_hi, guid_held_lo;
     unsigned guid_power_cycles;     /* POWER cycles the check did in this open */
+    unsigned deluxe_i2c_khz;        /* 0 (default): the policy (pinnacle_bringup_i2c_khz, 400 kHz); 100 or
+                                     * 400: the MovieBox Deluxe's bus at that speed instead (the fallback
+                                     * setting [USB] deluxe_i2c_khz=100 if a box misbehaves at 400 kHz;
+                                     * the engine sets it: pin_session_bringup_init). Other models ignore it */
     int use_ep2;                    /* 1: the bitstream over EP 0x02 (alt 0) instead of EP1 (default 0,
                                      * the path every hardware run used) */
     char msg[320];                  /* why the last call failed, for the user ("" on success) */
@@ -92,9 +96,14 @@ typedef struct {
 void pinnacle_bringup_init(pinnacle_bringup_t *b, pinnacle_device_t *dev, pinnacle_lock_t *lock);
 
 /* The I2C bus speed (kHz) the open sets for the model, right after our firmware answers and before
- * any I2C transfer: 100 on the MovieBox Deluxe (its ID EEPROM, until the owner's measurement allows
- * 400), 400 on the others. */
+ * any I2C transfer: 400 on every model (the Deluxe too since fw 0.7: its ID EEPROM is an ST M24C01-W,
+ * a 400 kHz part, on a 3.3 V bus with 2.7 kOhm pull-ups, owner's measurement 2026-12-19;
+ * fx2-own-firmware.md section 21). */
 unsigned pinnacle_bringup_i2c_khz(const pinnacle_model_t *m);
+
+/* The speed with the Deluxe override applied: deluxe_khz 100 or 400 on a Deluxe replaces the policy,
+ * 0 (or any other value) keeps it; other models always get the policy. */
+unsigned pinnacle_bringup_i2c_khz_opt(const pinnacle_model_t *m, unsigned deluxe_khz);
 
 /* Our firmware on the unit (see above). PINNACLE_OK, or: ERR_NO_FX2_FIRMWARE (the build has no
  * image for this board, or the load / probe failed: b->msg), ERR_FD_REENUMERATE (a Deluxe opened

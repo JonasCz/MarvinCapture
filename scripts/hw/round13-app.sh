@@ -37,36 +37,46 @@
 # Reads and plays tape; writes files under ./round13-app/. Never writes any EEPROM (the core refuses
 # it; the firmware has no such command). The deck is stopped at the end of every capture step.
 #
-# MovieBox Deluxe (review B1): the app sets its I2C bus to 100 kHz right after our firmware answers
-# (pinnacle_bringup_i2c_khz), because its ID EEPROM shares the bus and the owner has not yet measured
-# its VCC and the pull-ups. Every step checks the bring-up line "bringup: I2C ... kHz" in its log: a
-# Deluxe at 400 kHz stops the script unless DELUXE_400K_OK=1 (set only after that measurement, and
-# after the core's policy was changed to match).
+# MovieBox Deluxe (fw 0.7, fx2-own-firmware.md section 21): the app runs its I2C bus at 400 kHz like every
+# box (pinnacle_bringup_i2c_khz; owner's measurement: ID EEPROM ST M24C01-W at 3.3 V, 2.7 kOhm pull-ups).
+# Fallback: settings [USB] deluxe_i2c_khz=100 (the log then shows "bringup: I2C 100 kHz ..., settings
+# override"). Around every CLI run on a Deluxe, all 128 ID-EEPROM bytes are dumped (MarvinFpgaTool
+# ee-dump, read-only, our full firmware must run: skipped with a note before the very first open of a
+# blank Deluxe) and compared with the first dump (or DELUXE_EE_REF=FILE): a difference stops the script
+# at once (exit 5, deluxe-ee-guard.sh).
 set -u
 CLI="${MARVIN_CLI:-build/macos-arm64/dist/MarvinCaptureCLI}"
+TOOL="${MARVIN_FPGA_TOOL:-build/macos-arm64/dist/MarvinFpgaTool}"
 OUT="${ROUND13_OUT:-round13-app}"
 ID=(); [ "${1:-}" = "-d" ] && { ID=(-d "$2"); shift 2; }
 STEP="${1:-all}"
 mkdir -p "$OUT"
 fail=0
+# shellcheck source=deluxe-ee-guard.sh
+. "$(dirname "${BASH_SOURCE[0]}")/deluxe-ee-guard.sh"
+DEE_TOOL="$TOOL"; DEE_DIR="$OUT/deluxe-ee"
+DELUXE=""
+is_deluxe() {   # once: the unit is a MovieBox Deluxe (the tool's "Device:" line)
+  if [ -z "$DELUXE" ]; then
+    if "$TOOL" ${ID[@]+"${ID[@]}"} fw-probe 2>&1 | grep -q "MovieBox Deluxe"; then DELUXE=1; else DELUXE=0; fi
+  fi
+  [ "$DELUXE" = 1 ]
+}
 run() {   # name, args...: runs the CLI with --debug, keeps the log, prints the exit code
   local name="$1"; shift
+  is_deluxe && { dee_guard "before-$name" ${ID[@]+"${ID[@]}"} || true; }
   echo "== $name: $CLI ${ID[*]} --debug --log $OUT/$name.log $*"
-  "$CLI" "${ID[@]}" --debug --log "$OUT/$name.log" "$@"
+  "$CLI" ${ID[@]+"${ID[@]}"} --debug --log "$OUT/$name.log" "$@"
   local rc=$?
   echo "== $name: exit $rc"
-  i2c_guard "$name"
+  i2c_note "$name"
+  is_deluxe && { dee_guard "after-$name" ${ID[@]+"${ID[@]}"} || true; }
   return $rc
 }
-i2c_guard() {  # log: a Deluxe must run its bus at 100 kHz unless DELUXE_400K_OK=1
+i2c_note() {  # log: the bus speed the bring-up set (400 kHz on every box; a Deluxe 100 kHz only by the setting)
   local log="$OUT/$1.log"
   [ -f "$log" ] || return 0
-  if grep -q "bringup: I2C 400 kHz.*Deluxe" "$log" && [ "${DELUXE_400K_OK:-0}" != 1 ]; then
-    echo "   STOP: the Deluxe ran its I2C bus at 400 kHz (bringup line in $log) without DELUXE_400K_OK=1."
-    echo "   Its ID EEPROM is on that bus: do not go on before the owner's VCC / pull-up measurement."
-    exit 4
-  fi
-  grep -q "bringup: I2C 100 kHz.*Deluxe" "$log" && echo "   ok: Deluxe I2C at 100 kHz"
+  grep -o "bringup: I2C [0-9]* kHz.*" "$log" | head -1 | sed 's/^/   /'
   return 0
 }
 need() {  # log, pattern, what

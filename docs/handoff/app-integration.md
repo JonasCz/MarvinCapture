@@ -17,8 +17,8 @@ app's new path has run on a device yet (§7 lists what needs hardware).
     followed on its USB port path (`pinnacle_fx2ram_wait_back_dev`); from a file descriptor
     (`fd:N`, Android) this is refused with `PINNACLE_ERR_FD_REENUMERATE` (as before);
   - another build of ours, or the minimal build: loaded over (`reload`, GUID from its INFO block);
-  - every open raises PA3 (`pinnacle_fx2fw_open`), sets the model's I2C speed and reads it back (§8 B1:
-    Deluxe 100 kHz), then the GUID is read (INFO block / the Deluxe's ID EEPROM). No GUID: the open is
+  - every open raises PA3 (`pinnacle_fx2fw_open`), sets the model's I2C speed and reads it back (§8 I2C
+    policy: 400 kHz on every model since fw 0.7; Deluxe fallback `[USB] deluxe_i2c_khz=100`), then the GUID is read (INFO block / the Deluxe's ID EEPROM). No GUID: the open is
     refused (§9 item 4). The boot EEPROM is never written (core guard and firmware unchanged).
 - **Image per mode** (`pinnacle_bringup_load`): the mode's image (table below) is looked for by its
   file name in: `pin_set_firmware_dir()`, settings `Paths/firmware_dir`, `firmware/` next to the core
@@ -271,7 +271,18 @@ A review of the open path and the DV link before round 13. What changed, per fin
   read back right after our firmware answers, before any I2C transfer of the open; a mismatch refuses the open.
   Firmware default change pending (fx2-own-firmware.md §19, datasheets missing). `round13-i2c400.sh` dumps and
   compares all 128 EEPROM bytes and needs `DELUXE_400K_OK=1` for 400 kHz on the Deluxe; `round13-app.sh` stops
-  on a Deluxe log at 400 kHz.
+  on a Deluxe log at 400 kHz. **Superseded 2026-12-19 by the I2C policy below (fw 0.7).**
+
+**I2C policy (fw 0.7, 2026-12-19; fx2-own-firmware.md §21).** Every model's bus runs at 400 kHz, the MovieBox Deluxe
+too: its ID EEPROM is an ST M24C01-W (400 kHz at 2.5-5.5 V) and the owner measured VCC 3.3 V and 2.7 kOhm pull-ups
+(VIH 2.31 V against a 3.3 V high; tR 300 ns only at ~131 pF, the bus is ~50-70 pF, a guess). The bring-up sets the
+speed with I2C_SPEED and reads it back before any I2C transfer of the open (unchanged); the policy is
+`pinnacle_bringup_i2c_khz` (400 everywhere). **Fallback** if a Deluxe misbehaves at 400 kHz: settings
+`[USB] deluxe_i2c_khz=100` (read by `pin_session_bringup_init` for the capture session and the analog playout;
+100 or 400, anything else ignored; other models ignore it); the log shows `bringup: I2C 100 kHz (..., settings
+override)`. No GUI control (a diagnostic setting). Unchanged safety rule: no EEPROM write path exists (the firmware
+refuses every I2C write to 0xA0-0xAF; the Deluxe GUID read sends one address byte). The round-13 scripts dump all
+128 ID-EEPROM bytes before and after every Deluxe run and stop on any change (`scripts/hw/deluxe-ee-guard.sh`).
 - **S3, exactly the embedded build.** The takeover stamps an image id (first 8 bytes of SHA-256 over the image's
   used bytes, INFO block excluded) into INFO bytes 24-31 (`pinnacle_fx2fw_image_id`; default on, the tool's
   `fw-load` too). The firmware never reads INFO bytes 18-31 and returns all 32 as loaded, so fw 0.5 needs no
