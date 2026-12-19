@@ -60,17 +60,7 @@ module dv_core #(
     // (it is FX2 FLAGD in alt 3: 92-93, 41 b3, 8f b0 and 55 b2 read 0 / do nothing), notices carry the
     // live uptime (not latched), no live AD / C/BE# samples (43-47 read 0; 42 stays), no PAR test
     // (54 reads 0), regs_common LEAN (u16 packet / drop counters, no EP6 counter)
-    parameter integer LEAN       = 0,
-    // dvout (phase 3, docs/handoff/phase3-dv-playout.md); the defaults are the dv image as it is:
-    parameter [7:0]   DESIGN_ID  = 8'h01,      // register 01 / the packet header
-    parameter [15:0]  IDENT      = 16'h4456,   // registers 20, 21 ('D', 'V')
-    parameter [7:0]   X_LO       = 8'h98,      // extension register window (x_wr / x_rd_data)
-    parameter [7:0]   X_HI       = 8'h9f,
-    parameter integer IT_SRC     = 0,          // pci_target IT_SRC: region-3 reads, IT writebacks
-    // EV_I2C = 1: no pkt_in, no FD / SLWR (the FX2 pins are the image's); the stream-0 records go into a
-    // record FIFO that the host reads over I2C: 9d bytes waiting (sat. 255), 9e-9f bytes popped u16 LE,
-    // a0-ff each read pops the next byte (0x00 = pad when nothing is committed; writes stay the queue port)
-    parameter integer EV_I2C     = 0
+    parameter integer LEAN       = 0
 ) (
     input  wire        clk,
     input  wire        rst,
@@ -107,12 +97,6 @@ module dv_core #(
     input  wire        ir_ready,
     output wire        ir_we,
     input  wire        wb_drop,
-    // IT_SRC (dvout): see pci_core
-    output wire [1:0]  syn_rgn,
-    input  wire        wb_fwd,
-    output wire        wb_we,
-    output wire        tgt_active,
-    output wire        tgt_ad_oe,
     // extension streams (phases 2/3), flattened: stream i at [13i+12:13i], [8i+7:8i], [i]
     input  wire [((NX > 0) ? NX : 1)-1:0]      x_start,
     input  wire [13*((NX > 0) ? NX : 1)-1:0]   x_len,
@@ -134,6 +118,7 @@ module dv_core #(
     output wire        layer_on,
     output wire        fault
 );
+    localparam [7:0] DESIGN_ID = 8'h01;
     localparam integer XW = (NX > 0) ? NX : 1;
     localparam [2:0]  NX3 = NX;
     localparam integer N  = 1 + NX + ((HAS_TEST != 0) ? 1 : 0);
@@ -162,7 +147,7 @@ module dv_core #(
         .pkt_pulse(pkt_sent), .pkt_ep6(pkt_ep), .drop_n(drop_n), .uptime(uptime),
         .img_wr(img_wr), .img_addr(img_addr), .img_wdata(img_wdata), .img_rd_data(img_rd),
         .ptr(ptr), .rd_stb(rd_stb), .ptr_wr(ptr_wr));
-    assign x_wr = img_wr && img_addr >= X_LO && img_addr <= X_HI;
+    assign x_wr = img_wr && img_addr >= 8'h98 && img_addr <= 8'h9f;
     assign x_addr = img_addr; assign x_wdata = img_wdata; assign x_ptr = ptr;
     assign x_clr = rst || !stream_en;
 
@@ -191,13 +176,12 @@ module dv_core #(
     // soft end drives (a mismatch there is caught by pci_core's own readback and becomes hard).
     wire bar_in;
     pci_core #(.TGT_BASE(TGT_BASE), .RAM_AW(RAM_AW), .WD_CLKS(WD_CLKS), .HAS_TARGET(1), .ALLOW_PARK(1),
-               .SOFT_OFF(1), .IDLE_MIN(IDLE_MIN), .GNT_CLKS(GNT_CLKS), .IR_SINK(IR_SINK), .IT_SRC(IT_SRC)) u_pci (
+               .SOFT_OFF(1), .IDLE_MIN(IDLE_MIN), .GNT_CLKS(GNT_CLKS), .IR_SINK(IR_SINK)) u_pci (
         .clk(clk), .rst(rst), .off(off), .par_flip(par_flip),
         .c_start(c_start), .c_valid(c_valid), .c_data(c_data), .c_ready(c_ready),
         .p_start(k_start), .p_len(k_len), .p_ok(k_ok), .p_en(k_en), .p_data(k_data),
         .p_commit(k_commit), .p_abort(k_abort),
         .syn_addr(syn_addr), .syn_data(syn_data), .ir_ready(ir_ready), .ir_we(ir_we), .wb_drop(wb_drop),
-        .syn_rgn(syn_rgn), .wb_fwd(wb_fwd), .wb_we(wb_we), .tgt_active(tgt_active), .tgt_ad_oe(tgt_ad_oe),
         .stat_word(stat_word), .fault(fault), .ctl(ctl), .bar_in(bar_in), .dbg(dbg),
         .ad_i(ad_i), .ad_o(ad_o), .ad_oe(ad_oe), .cbe_i(cbe_i), .cbe_o(cbe_o), .cbe_oe(cbe_oe),
         .frame_i(frame_i), .frame_o(frame_o), .frame_oe(frame_oe),
@@ -493,47 +477,15 @@ module dv_core #(
         assign t_ok = 1'b0;
     end endgenerate
 
-    wire       ev_rd;                         // EV_I2C: a drain byte is loaded for the I2C master
-    wire [7:0] ev_q;
-    wire [EV_AW:0] ev_avail;
-    reg  [15:0] ev_pops;
-    // pkt_in stays one instance (the dv image's hierarchy unchanged); with EV_I2C it gets no records and
-    // is never enabled, so synthesis removes it, and the FX2 pins it would drive are the image's
-    wire [7:0] i_fd; wire i_fd_oe, i_slwr, i_slrd, i_sloe, i_sent, i_ep; wire [1:0] i_adr;
-    wire [N-1:0] i_ok, i_drop;
     pkt_in #(.N(N), .STYPES(ST_ALL[4*N-1:0]), .AWS(AW_ALL[4*N-1:0]), .DESIGN_ID(DESIGN_ID[3:0]),
              .FLUSH(FLUSH)) u_pkt (
-        .clk(clk), .rst(rst), .en(stream_en && EV_I2C == 0),
+        .clk(clk), .rst(rst), .en(stream_en),
         .flag_sel(fx2cfg[1:0]), .single_ep(fx2cfg[4]), .adr_force(1'b0), .adr_val(2'b00),
         .flaga(flaga), .flagb(flagb), .flagc(flagc),
-        .fd_out(i_fd), .fd_oe(i_fd_oe), .slwr(i_slwr), .slrd(i_slrd), .sloe(i_sloe), .fifoadr(i_adr),
-        .p_start((EV_I2C == 0) ? p_start : {N{1'b0}}), .p_len(p_len), .p_ok(i_ok), .p_en((EV_I2C == 0) ? p_en : {N{1'b0}}),
-        .p_data(p_data), .p_commit((EV_I2C == 0) ? p_commit : {N{1'b0}}), .p_abort(p_abort),
-        .pkt_sent(i_sent), .pkt_ep(i_ep), .p_drop(i_drop), .ep_now());
-    assign fd_out = (EV_I2C == 0) ? i_fd : 8'd0;     assign fd_oe = (EV_I2C == 0) && i_fd_oe;
-    assign slwr = (EV_I2C == 0) && i_slwr;          assign slrd = (EV_I2C == 0) && i_slrd;
-    assign sloe = (EV_I2C == 0) && i_sloe;          assign fifoadr = (EV_I2C == 0) ? i_adr : 2'b00;
-    assign pkt_sent = (EV_I2C == 0) && i_sent;      assign pkt_ep = (EV_I2C == 0) && i_ep;
-    wire       e_ok, e_drop;
-    wire [N-1:0] e_okv = e_ok, e_dropv = e_drop;     // stream 0 only
-    assign p_ok   = (EV_I2C == 0) ? i_ok : e_okv;
-    assign p_drop = (EV_I2C == 0) ? i_drop : e_dropv;
-    generate if (EV_I2C != 0) begin : g_evi2c
-        // stream 0 only (NX = 0, HAS_TEST = 0 in dvout): the record FIFO, drained over I2C
-        rec_fifo #(.AW(EV_AW)) u_ev (
-            .clk(clk), .clr(rst || !stream_en),
-            .wr_start(p_start[0]), .wr_len(p_len[12:0]), .wr_ok(e_ok), .wr_en(p_en[0]), .wr_data(p_data[7:0]),
-            .wr_off(13'd0), .wr_clen(13'd0), .wr_commit(p_commit[0]), .wr_abort(p_abort[0]),
-            .drop(e_drop), .open(), .rd_avail(ev_avail), .rd_pop(ev_rd), .rd_q(ev_q));
-    end else begin : g_noev
-        assign e_ok = 1'b0; assign e_drop = 1'b0; assign ev_q = 8'd0; assign ev_avail = 0;
-    end endgenerate
-    // the I2C slave loads a byte only after the master acknowledged the previous one (i2c_slave.v),
-    // so every pop is a byte the master gets
-    assign ev_rd = (EV_I2C != 0) && rd_stb && ptr >= 8'ha0 && ev_avail != 0;
-    always @(posedge clk)
-        if (rst || EV_I2C == 0) ev_pops <= 16'd0;
-        else if (ev_rd) ev_pops <= ev_pops + 16'd1;
+        .fd_out(fd_out), .fd_oe(fd_oe), .slwr(slwr), .slrd(slrd), .sloe(sloe), .fifoadr(fifoadr),
+        .p_start(p_start), .p_len(p_len), .p_ok(p_ok), .p_en(p_en), .p_data(p_data),
+        .p_commit(p_commit), .p_abort(p_abort),
+        .pkt_sent(pkt_sent), .pkt_ep(pkt_ep), .p_drop(p_drop), .ep_now());
 
     // ------------------------------------------------------------------ live bus lines (sampled, not latched)
     reg [4:0]  lines;
@@ -566,14 +518,10 @@ module dv_core #(
     // ------------------------------------------------------------------ image register reads
     always @(*) begin
         if (tr_hit) img_rd = tr_rd;
-        else if (ptr >= X_LO && ptr <= X_HI) img_rd = x_rd_data;
-        else if (EV_I2C != 0 && ptr >= 8'ha0) img_rd = (ev_avail != 0) ? ev_q : 8'h00;
+        else if (ptr >= 8'h98 && ptr <= 8'h9f) img_rd = x_rd_data;
         else case (ptr)
-        8'h20: img_rd = IDENT[15:8];          // 'D'
-        8'h21: img_rd = IDENT[7:0];           // 'V' (dvout: 'O')
-        8'h9d: img_rd = (EV_I2C == 0) ? 8'h00 : (ev_avail > 255) ? 8'hff : ev_avail[7:0];
-        8'h9e: img_rd = ev_pops[7:0];
-        8'h9f: img_rd = ev_pops[15:8];
+        8'h20: img_rd = 8'h44;                // 'D'
+        8'h21: img_rd = 8'h56;                // 'V'
         8'h22: img_rd = HDL_REV;
         8'h23: img_rd = {HAS_TRACE != 0, HAS_TEST != 0, 3'd0, NX3};   // build options
         8'h30: img_rd = acc;

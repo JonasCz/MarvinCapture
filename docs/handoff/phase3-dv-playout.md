@@ -188,7 +188,8 @@ failure after the FX2's I2C read loses those bytes, which the pop count shows.
 
 Unchanged from dv (dv-image.md §7, reviewed and hardware-tested): the master, the arbiter with GNT# parking,
 the soft switch-off, readback faults, the keep-alive, the interlock, single-quadlet disconnect. New in dvout,
-all in the **target** (`pci_target` parameter `IT_SRC`, default 0 = today's behaviour for dv / pciprobe):
+all in the **target** (`fpga/dvout/dvout_pci_target.v`, dvout's copy of `pci_target.v` with `IT_SRC = 1`; the
+shared file is unchanged, section 12):
 
 - Region 3 is claimed and **read**: the data comes from the ring M4K (or the template), registered like the
   RAM region (read address at A+1, AD driven at A+2 with TRDY#, PAR one clock later): the same timing as the
@@ -203,11 +204,11 @@ all in the **target** (`pci_target` parameter `IT_SRC`, default 0 = today's beha
   loader FIFO).
 - The PCI pads, their output enables, pull-ups and IOE registers are dv.qsf's, unchanged.
 
-**Fable review before the first load (checklist):** (1) `pci_target` with `IT_SRC = 1`: region-3 reads drive
+**Fable review before the first load (checklist):** (1) `dvout_pci_target` with `IT_SRC = 1`: region-3 reads drive
 AD only between A+1 and the clock after the last data phase, TRDY#/STOP# together, PAR one clock behind, the
 soft-off / kill paths unchanged; no new Retry on reads; the region-0 writeback path cannot stall a write
-(TRDY# at once) and cannot lose an event in the slot. (2) With `IT_SRC = 0` the module is logically identical to
-today's (dv and pciprobe unchanged: the dv sims pass, and the dv build's netlist is unchanged). (3) FD input
+(TRDY# at once) and cannot lose an event in the slot. (2) `dvout_pci_target.v` / `dvout_pci_core.v` / `dvout_core.v`
+against their originals (`diff`): only the IT_SRC / EV_I2C / identity additions; the shared files are untouched. (3) FD input
 only, SLWR / PKTEND constant 0, SLOE only with FIFOADR settled (fx2_out_rd), reader held while PA3 is high.
 (4) The lint allow-list = dv's minus FD. (5) The I2C drain pops only on acknowledged reads and never pops an
 empty FIFO. (6) No path drives a PCI pad from the IT engine (it only feeds data to the target's AD mux).
@@ -272,7 +273,7 @@ Measured after the build: section 13.
 |---|---|
 | Plan | this file |
 | HDL | `fpga/dvout/dvout.v` (top: pads, PA3 sync, dv_core with EV_I2C / IT_SRC / identity, the IT engine), `fpga/dvout/dvout_it.v` (OUT reader + rec_out, the writer, the ring, the head, block assignment / table / template, debt, writebacks, descriptor and register muxes; `dvout_ram`: an explicit M4K with byte enables), `dvout.qsf` / `dvout.sdc` / `pads.sh` / `build.sh` |
-| Shared HDL (parameters, defaults = today) | `fpga/common/pci_target.v` + `pci_core.v`: `IT_SRC` (region-3 reads from syn_data, region-0 writes >= 0x1000 to the writeback port without Retry), new ports `syn_rgn`, `wb_fwd`, `wb_we`, `tgt_active`, `tgt_ad_oe`. `fpga/dv/dv_core.v`: `DESIGN_ID`, `IDENT`, `X_LO` / `X_HI` (the extension window), `IT_SRC`, `EV_I2C` (the I2C drain instead of pkt_in; pkt_in stays one instance so dv's hierarchy is unchanged) |
+| dvout's copies of shared HDL | `fpga/dvout/dvout_pci_target.v` = `pci_target.v` + `IT_SRC` (region-3 reads from syn_data, region-0 writes >= 0x1000 to the writeback port without Retry) and the port `syn_rgn`; `dvout_pci_core.v` = `pci_core.v` + the ports `syn_rgn`, `wb_fwd`, `wb_we`, `tgt_active`, `tgt_ad_oe`; `dvout_core.v` = `fpga/dv/dv_core.v` + `DESIGN_ID`, `IDENT`, `X_LO` / `X_HI` (the extension window), `IT_SRC`, `EV_I2C` (the I2C drain instead of pkt_in). Every new parameter defaults to dv's behaviour, so the copies can be folded back into the shared files when dv is rebuilt anyway (see below) |
 | Simulation | `fpga/sim/tb_dvout.v`, `check_dvout.py`, `dvout_gen.c` (the host stream from the real `pout_cip` + `pin_itrec`), `run_dvout.sh`; `fpga/sim/pci_model.v`: an IT DMA engine for context 0 (inert unless its run bit is set) |
 | Host (package subagent) | `src/engine/pin_itrec.{c,h}` + `tests/engine/test_pin_itrec.c`; `src/core/p1394_transport_tunnel.{c,h}` additions (identity, drain io, IT start / stop / status, cycle timer, dvout IT set-up) + `tests/test_p1394_tunnel_it.c`; `src/playout/pout_tun_link.{c,h}` + `tests/playout/test_pout_tun_link.c` (the virtual deck over the tunnel); `tests/playout/test_pout_cip_std.c` (pout_cip vs IEC 61883-1/-2 and the HDV layout); `src/cli/marvin_fpga_dvout.{c,h}` + `fw-dv-out` in `marvin_fpga.c` |
 | Hardware script | `scripts/hw/round13-dvout.sh` |
@@ -293,8 +294,15 @@ first data writeback timeStamp = the cycleMatch start S in every run.
 | ntsc_reset | NTSC 1 frame, chunk 2, fetch depth 4, slow DEVSEL# + 3 wait states, a 6-cycle bus reset after 100 cycles | 250 / 250 exact; after the reset every packet 6 cycles later, nothing lost or repeated |
 | hdv | HDV ~25 Mb/s (166 TS per 40 ms), chunk 8, fetch depth 3, fast DEVSEL# | 166 / 166 data packets exact, 196 empties with the right DBC |
 
-dv regression with the shared-module changes: `run_dv.sh` all 8 variants PASS (tb_dv default / mhz48 / full /
-fast / slow, tb_dv_ir ir / refetch / slow); `run.sh` base benches: see section 13.
+**Why copies, not parameters in the shared files (measured):** the first version put the dvout changes into
+`pci_target.v`, `pci_core.v` and `dv_core.v` as parameters with today's defaults. The dv benches all passed
+(`run_dv.sh` 8 variants, `run.sh` all), but a dv rebuild from those files (seed 1, as promoted) gave a
+different netlist (2,866 LEs placed instead of 2,876) that **failed to route**: at 99 % any edit of a file in
+the dv netlist moves the fit. So the shared files are back to their state at this package's start (byte
+identical) and dvout carries its own copies; `fpga/sim/pci_model.v` (sim only: the IT DMA engine, inert unless
+its run bit is set) is the only shared file changed, and `run_dv.sh` / `run.sh` pass with it. Folding the copies
+back into the shared files is a choice for the next time dv is rebuilt anyway (e.g. the drive / slew table),
+with a seed search for dv then.
 
 ## 13. Build (Quartus 11.0, VM `re`, `fpga/dvout/build.sh`, IFCLK 30 MHz)
 
@@ -304,7 +312,8 @@ fast / slow, tb_dv_ir ir / refetch / slow); `run.sh` base benches: see section 1
 
 sha256 48ec34bd1a4c2687..., 78,422 bytes. No unconstrained paths, no critical warnings. Seed 1 also routes
 (2,866 LEs) but fails the lint's bitstream gate on pad 50 (unused, 1 bit off: the known seed sensitivity of the
-dv images); dvout.qsf has SEED 3. Placement and routing take ~20 min in the loaded VM (98 %). **Manifest
+dv images); seed 5 is lint-clean too (crc 3472ec03, slack 5.38 ns); dvout.qsf has SEED 3. The build after
+moving dvout's module copies into fpga/dvout (section 12) gave the same bitstream, byte for byte. Placement and routing take ~20 min in the loaded VM (98 %). **Manifest
 entry to add (lead):** `("dvout", 0x5, "fpga/dvout/out/dvout.rbf", 30, 1)`; `fpga/dvout/out/` needs a
 `.gitignore` line like the other images.
 
@@ -329,8 +338,7 @@ writeback = S, fetch depth from reg 65, writebacks clean); 4 / 5 DV PAL / NTSC c
 repaid, no frame lost), zero-length + no repay; 8 bus reset mid-stream; 9 HDV; 10 the vendor deck as the
 reference; 11 a camcorder (owner). Pass criteria are in the script, per step.
 
-**Before the first load (Fable review):** the checklist of section 7, plus: the shared-module parameters
-leave dv and pciprobe unchanged (dv sims pass; ideally the dv build's netlist compared); `fw-dv-out`'s
+**Before the first load (Fable review):** the checklist of section 7, plus: `fw-dv-out`'s
 sequence (alt 2, PA3, PRST# released at 30 MHz only, the IT stop before the IT reset, layer off at the end).
 
 ## 15. Open questions

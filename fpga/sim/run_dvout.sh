@@ -38,7 +38,7 @@ run() {
     if ! (cd "$d" && "$IV" -g2005 -I"$here" -o tb.vvp -Ptb_dvout.CHUNK="$chunk" -Ptb_dvout.NPK="$npk" -Ptb_dvout.CTL="$ctl" \
             -Ptb_dvout.AHEAD="$ahead" -Ptb_dvout.RESET_AT="$rst" -Ptb_dvout.DEVSEL_CLK="$dsel" -Ptb_dvout.TW="$tw" \
             "$here/tb_dvout.v" "$here/pci_model.v" "$here/aplay_fx2_model.v" "$o/dvout.v" "$o/dvout_it.v" \
-            "$d0/dv_core.v" "$d0/dv_trace.v" "$c/pci_core.v" "$c/pci_master.v" "$c/pci_arb.v" "$c/pci_target.v" \
+            "$o/dvout_core.v" "$o/dvout_pci_core.v" "$o/dvout_pci_target.v" "$d0/dv_trace.v" "$c/pci_master.v" "$c/pci_arb.v" \
             "$c/i2c_slave.v" "$c/regs_common.v" "$c/rec_fifo.v" "$c/pkt_in.v" "$c/crc32_8.v" "$c/testsrc.v" \
             "$c/fx2_out_rd.v" "$c/rec_out.v") > "$d/build.txt" 2>&1; then
         cat "$d/build.txt"; result "$name (compile)" 1; return

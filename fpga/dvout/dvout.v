@@ -1,7 +1,8 @@
 // dvout: the 1394 playout image (design id 5, tag 'DO', phase 3) for the Pinnacle 500/700/510/710-USB
 // and the MovieBox Deluxe (EP1C3T144C8, same FPGA wiring on every model). The dv image's PCI layer
 // (dv_core: tunnel master, parked arbiter, target, events) without the IR path and without the IN
-// stream, plus the isochronous transmit engine (dvout_it.v). Spec: docs/handoff/phase3-dv-playout.md.
+// stream, plus the isochronous transmit engine (dvout_it.v). dvout_core / dvout_pci_core / dvout_pci_target are
+// this image's copies of dv_core / pci_core / pci_target (the dv image must build exactly as promoted). Spec: docs/handoff/phase3-dv-playout.md.
 //
 // FX2: alt 2 of our firmware (EP2 + EP6 quad AUTOOUT, no IN endpoint), IFCLK 30 MHz (= the FW3226's
 // PCLK), PRST# released by the host. Events / tunnel replies / notices: read over I2C (dv_core EV_I2C:
@@ -97,7 +98,7 @@ module dvout #(
         .syn_data(syn_data), .wb_we(wb_we), .ad_i(pci_ad), .wb_fwd(wb_fwd),
         .x_wr(x_wr), .x_addr(x_addr), .x_wdata(x_wdata), .x_ptr(x_ptr), .x_rd(x_rd));
 
-    dv_core #(.HDL_REV(HDL_REV), .ILOCK(ILOCK), .LEASE_BITS(LEASE_BITS), .WD_CLKS(WD_CLKS), .IDLE_MIN(IDLE_MIN),
+    dvout_core #(.HDL_REV(HDL_REV), .ILOCK(ILOCK), .LEASE_BITS(LEASE_BITS), .WD_CLKS(WD_CLKS), .IDLE_MIN(IDLE_MIN),
               .GNT_CLKS(GNT_CLKS), .FLUSH(30000), .I2C_TIMEOUT(I2C_TIMEOUT), .HAS_TRACE(0), .HAS_TEST(0),
               .Q_AW(Q_AW), .EV_AW(EV_AW), .TGT_BASE(TGT_BASE), .NX(0), .IR_SINK(0), .LEAN(1),
               .DESIGN_ID(DESIGN_ID), .IDENT(16'h444f), .X_LO(8'h60), .X_HI(8'h81), .IT_SRC(1), .EV_I2C(1)) u_core (
