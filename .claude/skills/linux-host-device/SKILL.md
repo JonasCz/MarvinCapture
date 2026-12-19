@@ -52,9 +52,12 @@ No camera is attached, so only bring-up can be tested. Quick checks from `~/marv
   terminating `--wait` runs until Ctrl-C and hangs the ssh call (then `pkill MarvinCaptureCLI`).
 - Crash hunting: `gdb -batch -ex run -ex bt --args ./build/linux-x86_64/dist/MarvinCaptureCLI ...` (gdb is installed).
 
-Do not run anything that loads the FX2 firmware (`pinnacle_ensure_fx2`) against
-the 510-USB: it is a no-op there (`fx2_firmware` is NULL for every model but
-0206), and the 510 has its firmware in ROM.
+The app and MarvinFpgaTool now load our own FX2 firmware into the FX2's RAM on
+every model (`pinnacle_bringup_open`; the boot EEPROM is never written), the
+510-USB included, where it is untested. Before the round-13 first-contact step
+on the 510 has passed (`scripts/hw/round13-analog.sh first510`, which writes
+`first510.ok`), run nothing on it that loads our firmware or an image: no
+capture with the app or the CLI, no `fw-load`.
 
 ## Vendor driver decompilation on the host
 

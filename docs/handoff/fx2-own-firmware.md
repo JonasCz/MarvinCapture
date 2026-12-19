@@ -859,3 +859,35 @@ the dv tunnel's config ROM reads took 2.7 s against 1.3 s on the 500.
   still 01 and the GUID (`00308d12:0288dbfe` on the owner's unit) unchanged, 0x74-0x77 == 0x7C-0x7F; dv tunnel
   config ROM read time (was 2.7 s on the Deluxe) should fall to about the 500's 1.3 s. Any error: set `fw-i2c-speed 100`
   and repeat to separate speed from other causes; scope SCL rise time on the bus if 400 kHz errors appear.
+- **Pre-hardware review B1 (2026-12-19): the Deluxe stays at 100 kHz until measured.** The ID EEPROM is probably
+  a Microchip 24C01C (owner; VCC 4.5-5.5 V, VIH 0.7 VCC, no WP pin; it holds the C0 VID/PID header and the GUID).
+  With marginal levels on a 400 kHz bus a 0xF0 transfer could be taken as an EEPROM write (guess: the risk the
+  reviewer named; the vendor ran the bus at 100 kHz). The owner measures VCC and the pull-ups first.
+  - **Host, done:** `pinnacle_bringup_open` sets the bus speed of the model's policy (`pinnacle_bringup_i2c_khz`:
+    Deluxe 100 kHz, the 500/510/700/710 400 kHz) with I2C_SPEED right after our firmware answers (loaded or
+    already running) and before any I2C transfer of the open (the GUID read is the first one), checks the I2CTL the
+    reply returns, and refuses the open if it differs. Log line `bringup: I2C 100 kHz (I2CTL 00, <model>)`. Once
+    the measurement allows 400 kHz on the Deluxe, change that one function (and the ctest line in
+    `tests/test_fx2fw_client.c` test_image_id).
+  - **Scripts, done:** `scripts/hw/round13-i2c400.sh` sets 100 kHz on the Deluxe right after the load, dumps all
+    128 EEPROM bytes at 100 kHz (`fw-i2c-rd a0 10 00` .. `70`), runs the 400 kHz part only with `DELUXE_400K_OK=1`
+    (else the loops at 100 kHz as a baseline), and dumps and compares all 128 bytes again at the end.
+    `scripts/hw/round13-app.sh` stops when a Deluxe log shows `bringup: I2C 400 kHz` without `DELUXE_400K_OK=1`.
+  - **Firmware, PENDING (not done: `docs/datasheets` is missing today, so `fx2fw/` cannot be rebuilt — its
+    Makefile needs `docs/datasheets/fx2-eeprom/ee700.bin` — and `scripts/fx2fw-embed.sh --check` / `make -C fx2fw
+    test` cannot run; source and the committed arrays must stay consistent).** The change, once the datasheets are
+    back: in `fx2fw/src/config.h` make the default board-dependent,
+    ```c
+    #ifndef I2C_START_400K
+    #if BOARD == BOARD_DELUXE      /* board.h: -DBOARD=1 from the Makefile; config.h must see board.h */
+    #define I2C_START_400K 0       /* review B1: ID EEPROM on the bus, 400 kHz not yet measured safe */
+    #else
+    #define I2C_START_400K 1
+    #endif
+    #endif
+    ```
+    (if `config.h` is included before `board.h`, use `BOARD == 1` with a comment; the size does not grow: the `I2CTL = bm400KHZ` in `main.c` drops out
+    of deluxe-full, which frees a few bytes of its 0 left), bump `FW_VERSION_MINOR` 5 -> 6, rebuild, regenerate the
+    arrays (`scripts/fx2fw-embed.sh`), run `make -C fx2fw test` and `scripts/fx2fw-embed.sh --check`, update the
+    sim check "I2CTL 01 at start" to 00 for the Deluxe, and let the lead regenerate the manifest. The host's
+    I2C_SPEED at the open stays either way (it also fixes a unit whose firmware was loaded by an older build).

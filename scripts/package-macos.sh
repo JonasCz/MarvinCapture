@@ -47,7 +47,7 @@ usage() { sed -n '/^# Usage:/,/^$/p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//';
 
 SKIP_BUILD=0
 CONFIG="Release"
-BUILD_ARGS=()
+BUILD_ARGS=(--no-source-images)   # the package carries its images in firmware/
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --skip-build) SKIP_BUILD=1; shift ;;

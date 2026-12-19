@@ -33,6 +33,8 @@
 .PARAMETER SkipTests  Don't run ctest.
 .PARAMETER SkipGui    Build the native core and CLI only.
 .PARAMETER Clean      Delete build\windows-<arch>\ first (other platforms' output is kept).
+.PARAMETER NoSourceImages  The core does not look for FPGA images in the source tree
+                      (PIN_IMAGES_FROM_SOURCE=OFF; package-windows.ps1 passes it).
 .PARAMETER Arch       x64 or arm64 (default: this machine's).
 .PARAMETER Msys2      MSYS2 root (default C:\msys64).
 #>
@@ -42,6 +44,7 @@ param(
     [switch]$SkipTests,
     [switch]$SkipGui,
     [switch]$Clean,
+    [switch]$NoSourceImages,
     [string]$Msys2 = 'C:\msys64',
     [ValidateSet('x64', 'arm64')] [string]$Arch = $(if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'arm64' } else { 'x64' })
 )
@@ -138,8 +141,10 @@ if ($ffStale -or -not (Test-Path $ffmpeg)) {
 Step "Configuring the native core ($Config)"
 # PIN_FFMPEG_PREFIX: CMake's processor detection is unreliable under MSYS2 (see src\sinks\CMakeLists.txt)
 # (the compiler comes from $env:CC, set above)
+# PIN_IMAGES_FROM_SOURCE always explicit: a package build (OFF) must not stick to the next dev build
+$sourceImages = if ($NoSourceImages) { 'OFF' } else { 'ON' }
 Run cmake @('-G', 'Ninja', '-S', $root, '-B', $core, "-DCMAKE_BUILD_TYPE=$Config",
-            "-DPIN_FFMPEG_PREFIX=$($ffPrefix -replace '\\', '/')")
+            "-DPIN_FFMPEG_PREFIX=$($ffPrefix -replace '\\', '/')", "-DPIN_IMAGES_FROM_SOURCE=$sourceImages")
 Step 'Building the native core'
 Run cmake @('--build', $core)
 

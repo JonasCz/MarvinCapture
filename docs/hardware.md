@@ -46,9 +46,10 @@ it treats two PIDs alike they share a row's behaviour here.
 The other PIDs in the vendor driver (`0x20a`, `0x20b`, `0x211`
 Pro) are not in the INF's list for this driver and are not handled.
 
-**Bitstreams**: `MarvinAVS64.sys` embeds one OHCI, one Render and one Capture
-bitstream and uses them for every PID except `0x211`. So no model needs files
-beyond `fpga-ohci.bin` / `fpga-capture.bin` (and `fpga-render.bin` for analog playout on the 700-USB class).
+**Bitstreams** (the vendor driver, for reference): `MarvinAVS64.sys` embeds one OHCI, one Render and
+one Capture bitstream and uses them for every PID except `0x211`. The app no longer uses them: it
+loads our own FPGA images (dv, acap, araw, aplay; `src/core/pinnacle_mode.h`, checked against the
+hash manifest) from `firmware/` next to the core library, with our own FX2 firmware.
 
 **Capability word** (vendor `FUN_00019588`; nibble 0 = decoder type, nibbles 1 and 2 = two
 further chip objects, probably the analog output side and the audio part):

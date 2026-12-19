@@ -203,6 +203,7 @@ static void test_transactions(void)
     CHECK(p1394_avc(&l, CAMERA, st, 4, r, sizeof r, 1000) == 4 && r[0] == 0x0c, "AV/C quadlet");
     CHECK(p1394_avc(&l, CAMERA, tc, 8, r, sizeof r, 1000) == 8 && r[0] == 0x0c && r[3] == 0x71, "AV/C block");
     CHECK(l.n_owed == 0 && M.at_packets[1] >= rsp0 + 2, "write responses sent on AT response");
+    CHECK(l.owed_answered >= 2 && l.owed_max_ms < 1000, "write-response latency counted (review S5)");
 
     /* async AV/C (the streaming path) */
     const uint8_t play[4] = { 0x00, 0x20, 0xc3, 0x75 };
@@ -218,6 +219,7 @@ static void test_transactions(void)
         p1394_async_service(&l);
     }
     CHECK(l.n_owed == 0 && l.at_async == 0, "owed write response done");
+    CHECK(l.owed_answered >= 3, "the async path counts its write response too");
 
     /* a node that is not there */
     CHECK(p1394_read_quadlet(&l, 0xffc5, P1394_CSR_CONFIG_ROM, &v) != 0, "no ack from a missing node");

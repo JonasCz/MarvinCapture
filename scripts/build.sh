@@ -52,7 +52,7 @@
 # and iconutil. See docs/building.md.
 #
 # Usage:
-#   scripts/build.sh [--config Release|Debug] [--skip-tests] [--skip-gui] [--clean]
+#   scripts/build.sh [--config Release|Debug] [--skip-tests] [--skip-gui] [--clean] [--no-source-images]
 #
 #   --config Release|Debug  build type (default Release)
 #   --skip-tests            don't run ctest
@@ -60,6 +60,9 @@
 #                           MarvinCapture.app; Linux has no GUI yet, so no effect)
 #   --clean                 delete build/<os>-<arch>/ first (other platforms'
 #                           output is kept)
+#   --no-source-images      the core does not look for FPGA images in the source
+#                           tree (PIN_IMAGES_FROM_SOURCE=OFF; the release packages
+#                           pass it: they carry the images in firmware/)
 
 set -euo pipefail
 
@@ -69,6 +72,7 @@ CONFIG="Release"
 SKIP_TESTS=0
 SKIP_GUI=0
 CLEAN=0
+SOURCE_IMAGES=ON
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --config)
@@ -78,6 +82,7 @@ while [[ $# -gt 0 ]]; do
         --skip-tests) SKIP_TESTS=1; shift ;;
         --skip-gui)   SKIP_GUI=1; shift ;;
         --clean)      CLEAN=1; shift ;;
+        --no-source-images) SOURCE_IMAGES=OFF; shift ;;
         -h|--help)    usage; exit 0 ;;
         *) echo "build.sh: unknown option '$1'" >&2; usage >&2; exit 2 ;;
     esac
@@ -143,7 +148,8 @@ fi
 
 # --- 2. Native core, CLI, tests ----------------------------------------------------
 step "Configuring the native core (${CONFIG})"
-cmake -G Ninja -S "${ROOT}" -B "${CORE}" "-DCMAKE_BUILD_TYPE=${CONFIG}"
+# always explicit: a package build (OFF) must not leave the next development build without it
+cmake -G Ninja -S "${ROOT}" -B "${CORE}" "-DCMAKE_BUILD_TYPE=${CONFIG}" "-DPIN_IMAGES_FROM_SOURCE=${SOURCE_IMAGES}"
 step "Building the native core"
 cmake --build "${CORE}"
 

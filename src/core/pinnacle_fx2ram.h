@@ -57,7 +57,8 @@ extern "C" {
 #define PINNACLE_FX2RAM_REQ          0xA0u   /* the only bRequest this module ever sends */
 #define PINNACLE_FX2RAM_CPUCS        0xE600u
 #define PINNACLE_FX2RAM_CODE_END_LP  0x4000u /* FX2LP (CY7C68013A: 500/510/700/710) */
-#define PINNACLE_FX2RAM_CODE_END_FX2 0x2000u /* original FX2 (CY7C68013, MovieBox Deluxe) (guess: 8 KB part) */
+#define PINNACLE_FX2RAM_CODE_END_FX2 0x2000u /* original FX2 (CY7C68013-100AC, MovieBox Deluxe): 8 KB main RAM
+                                              * (owner confirmed 2026-12-18, fx2-own-firmware.md) */
 #define PINNACLE_FX2RAM_SCRATCH_LO   0xE000u
 #define PINNACLE_FX2RAM_SCRATCH_END  0xE200u
 #define PINNACLE_FX2RAM_CHUNK        512u    /* default bytes per transfer (as the vendor driver's loader) */

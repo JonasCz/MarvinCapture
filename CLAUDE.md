@@ -15,8 +15,9 @@ to develop on. `.claude/hooks/session-start.sh` switches cloud checkouts to `mai
   `src/api` the public C API (`pin_api.h`) every GUI and the CLI use; `src/sinks` output writers;
   `src/cli` MarvinCaptureCLI.
 - `gui/windows` (C#, WinUI 3), `gui/macos` (Swift), `gui/android` (Java + JNI); each has a README.
-- `decode` the software decoder for raw captures (our `araw` image, `docs/rawcap.md`): tools now,
-  the decoder later; `decode/captures` holds local test captures (only their READMEs are in git).
+- `decode` the software decoder for raw analog captures (our `araw` image, `docs/rawcap.md`): `ycdecode`
+  (Rust decoder library + `ycdec`), `analog` (anacheck, anabench), `codec` (araw compression bench),
+  `tools`; `decode/captures` holds local test captures (only their READMEs are in git).
 - `tests` ctest suite (`tests/engine` unit tests, replay tests); `scripts` build, packaging and release.
 - `docs` usage, protocol, hardware and CLI docs; `docs/logo.html` is the source of truth for the logo.
 - `.claude/skills` task guides: build-and-test, gui-changes, deck-capture-flow, frame-error-stats,

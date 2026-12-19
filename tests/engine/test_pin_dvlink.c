@@ -25,6 +25,7 @@
 #include "pin_dvsynth.h"
 #include "pin_dvunits.h"
 
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -78,6 +79,204 @@ static void on_loss(void *user)
 {
     losses++;
     pin_dvunits_usb_loss(user);
+}
+
+/* --- review S1: the loss marker and the record go in together or not at all ---------------------- */
+
+static pin_dvlink_t *s1_lk;
+static void s1_out(void *user, unsigned ep, const uint8_t *pkt)
+{
+    (void)user;
+    pin_dvlink_feed_usb(s1_lk, ep, pkt, 512, 0);
+}
+
+static unsigned s1_n, s1_len[32], s1_tag[32], s1_losses;
+static unsigned s1_seq[64];               /* the taken stream: record tag, or 1000 for a loss */
+static unsigned s1_nseq;
+static void s1_rec(void *user, unsigned stream, unsigned rtype, const uint8_t *p, unsigned len)
+{
+    (void)user;
+    (void)stream;
+    (void)rtype;
+    if (s1_n < 32) {
+        s1_len[s1_n] = len;
+        s1_tag[s1_n] = len ? p[len - 1] : 0xffff;
+    }
+    s1_n++;
+    if (s1_nseq < 64)
+        s1_seq[s1_nseq++] = len ? p[len - 1] : 0xffff;
+}
+static void s1_loss(void *user)
+{
+    (void)user;
+    s1_losses++;
+    if (s1_nseq < 64)
+        s1_seq[s1_nseq++] = 1000;
+}
+
+/* one isochronous packet as its own USB packet, ending in tag; every record "full" (CIP changes) */
+static void s1_put(pin_dvsynth_t *s, unsigned tag)
+{
+    uint8_t cip[8] = { 0x01, 0x01, (uint8_t)(tag & 1), (uint8_t)tag, 0x80, 0x00, 0xff, 0xff };
+    uint8_t d[4] = { 0x11, 0x22, 0x33, (uint8_t)tag };
+    pin_dvsynth_iso(s, cip, d, 4);
+    pin_dvsynth_pad(s);
+}
+
+static pin_dvsynth_t *s1_synth(void)
+{
+    pin_dvsynth_config_t sc;
+    memset(&sc, 0, sizeof(sc));
+    sc.out = s1_out;
+    sc.ep_mode = 1;              /* EP 0x82 only: every packet reaches the link at once, in order */
+    return pin_dvsynth_new(&sc);
+}
+
+static void test_ring_full(void)
+{
+    /* the record size R first (header 3 + what pin_fpkt hands on for one packet) */
+    pin_dvlink_cfg_t lc;
+    memset(&lc, 0, sizeof(lc));
+    lc.iso_ring_bytes = 4096;
+    s1_lk = pin_dvlink_new(&lc);
+    pin_dvsynth_t *s = s1_synth();
+    s1_put(s, 1);
+    s1_put(s, 2);
+    s1_n = 0;
+    pin_dvlink_take_iso(s1_lk, s1_rec, s1_loss, NULL, 0);
+    CHECK(s1_n >= 1, "S1: a record comes through");
+    unsigned R = 3u + s1_len[0];
+    pin_dvlink_free(s1_lk);
+    pin_dvsynth_free(s);
+    printf("S1: record size %u bytes in the ring (payload %u)\n", R, R - 3);
+
+    /* a ring of exactly 3 records: A B C fill it, D overflows (loss pending); A taken leaves R free:
+     * E needs R + 3 (marker + record) and must be refused, not written past the ring's end */
+    lc.iso_ring_bytes = 3 * R;
+    s1_lk = pin_dvlink_new(&lc);
+    s = s1_synth();
+    s1_n = s1_nseq = s1_losses = 0;
+    s1_put(s, 10);   /* A */
+    s1_put(s, 11);   /* B */
+    s1_put(s, 12);   /* C */
+    s1_put(s, 13);   /* D: overflow */
+    pin_dvlink_stats_t st;
+    pin_dvlink_get_stats(s1_lk, &st);
+    unsigned recs_in = (unsigned)st.iso_records;
+    CHECK(pin_dvlink_take_iso(s1_lk, s1_rec, s1_loss, NULL, 1) == 1, "S1: A taken");
+    s1_put(s, 14);   /* E: R free, R + 3 needed */
+    pin_dvlink_get_stats(s1_lk, &st);
+    CHECK(st.iso_ring_overflows == (uint64_t)(st.iso_records - 3), "S1: everything after C overflowed");
+    pin_dvlink_take_iso(s1_lk, s1_rec, s1_loss, NULL, 0);   /* B C */
+    s1_put(s, 15);   /* F: marker + F */
+    pin_dvlink_take_iso(s1_lk, s1_rec, s1_loss, NULL, 0);
+    pin_dvlink_get_stats(s1_lk, &st);
+    printf("S1: records in %u -> %llu, overflows %llu, taken:", recs_in, (unsigned long long)st.iso_records,
+           (unsigned long long)st.iso_ring_overflows);
+    for (unsigned i = 0; i < s1_nseq; i++)
+        printf(" %u", s1_seq[i]);
+    printf("\n");
+    /* the last record of each packet carries the tag; pin_fpkt may hold the newest packet back
+     * until the next one, so only the order and the loss's place are checked */
+    int order_ok = s1_nseq >= 4;
+    unsigned prev = 0, loss_at = 0, nloss = 0;
+    for (unsigned i = 0; i < s1_nseq; i++) {
+        if (s1_seq[i] == 1000) {
+            nloss++;
+            loss_at = i;
+            continue;
+        }
+        if (s1_seq[i] < 10 || s1_seq[i] > 15 || s1_seq[i] <= prev)
+            order_ok = 0;
+        prev = s1_seq[i];
+    }
+    CHECK(order_ok, "S1: only whole records, in order, no garbage after the full ring");
+    CHECK(nloss == 1 && s1_losses == 1 && loss_at >= 3, "S1: one loss, reported after A B C");
+    CHECK(s1_seq[0] == 10 && s1_seq[1] == 11 && s1_seq[2] == 12, "S1: A B C exact");
+    CHECK(st.iso_ring_overflows >= 2, "S1: D and E counted as overflows");
+    pin_dvlink_free(s1_lk);
+    pin_dvsynth_free(s);
+}
+
+/* --- review S2: two links at once (two boxes), each on its own thread ------------------------------ */
+
+typedef struct {
+    pin_dvlink_t *lk;
+    unsigned base;               /* frame content offset: the two links carry different frames */
+    unsigned frames, ok, want, losses;
+    uint8_t f[144000];
+} s2_t;
+
+static void s2_out(void *user, unsigned ep, const uint8_t *pkt)
+{
+    s2_t *x = user;
+    pin_dvlink_feed_usb(x->lk, ep, pkt, 512, 0);
+}
+
+static int s2_write(const uint8_t *d, size_t len, void *user)
+{
+    s2_t *x = user;
+    dif_frame(x->f, x->base + x->want);
+    x->frames++;
+    x->ok += len == 144000 && !memcmp(d, x->f, len);
+    x->want++;
+    return 0;
+}
+
+static void s2_loss(void *user)
+{
+    (void)user;
+}
+
+static void *s2_main(void *arg)
+{
+    s2_t *x = arg;
+    pin_dvunits_out_t o = { s2_write, NULL, NULL, x };
+    pin_dvunits_t *u = pin_dvunits_new(&o);
+    pin_dvsynth_config_t sc;
+    memset(&sc, 0, sizeof(sc));
+    sc.out = s2_out;
+    sc.user = x;
+    sc.xfer_packets = 8;
+    pin_dvsynth_t *s = pin_dvsynth_new(&sc);
+    uint8_t *f = malloc(144000);
+    for (unsigned i = 0; i < 40; i++) {
+        dif_frame(f, x->base + i);
+        pin_dvsynth_dv_frame(s, f, 144000);
+        pin_dvlink_take_iso(x->lk, pin_dvunits_on_record, s2_loss, u, 0);
+    }
+    pin_dvsynth_flush(s);
+    pin_dvlink_take_iso(x->lk, pin_dvunits_on_record, s2_loss, u, 0);
+    pin_dvunits_finish(u);
+    free(f);
+    pin_dvunits_free(u);
+    pin_dvsynth_free(s);
+    return NULL;
+}
+
+static void test_two_links(void)
+{
+    static s2_t x[2];
+    pthread_t th[2];
+    pin_dvlink_cfg_t lc;
+    memset(&lc, 0, sizeof(lc));
+    lc.iso_ring_bytes = 8u << 20;
+    for (int i = 0; i < 2; i++) {
+        memset(&x[i], 0, sizeof(x[i]));
+        x[i].base = i ? 100 : 0;
+        x[i].lk = pin_dvlink_new(&lc);
+        CHECK(x[i].lk != NULL, "S2: link");
+    }
+    for (int i = 0; i < 2; i++)
+        pthread_create(&th[i], NULL, s2_main, &x[i]);
+    for (int i = 0; i < 2; i++)
+        pthread_join(th[i], NULL);
+    for (int i = 0; i < 2; i++) {
+        printf("S2: link %d: %u frames, %u exact\n", i, x[i].frames, x[i].ok);
+        CHECK(x[i].frames == 40 && x[i].ok == 40, "S2: every frame of each link exact (no shared buffer)");
+        pin_dvlink_free(x[i].lk);
+    }
+    CHECK(pin_dvlink_abandoned() == 0, "no abandoned link");
 }
 
 int main(void)
@@ -139,6 +338,9 @@ int main(void)
     pin_dvlink_free(g_lk);
     pin_dvunits_free(u2);
     pin_dvsynth_free(s);
+
+    test_ring_full();
+    test_two_links();
 
     if (failures) {
         printf("test_pin_dvlink: %d failure(s)\n", failures);

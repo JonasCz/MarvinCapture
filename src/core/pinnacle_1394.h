@@ -107,9 +107,13 @@ typedef struct pinnacle_1394 {
     int fcp_seq;
     uint8_t fcp[P1394_FCP_SLOTS][512];
     int fcp_len[P1394_FCP_SLOTS];
-    struct { uint8_t tl; uint16_t src; } owed[64];
+    struct { uint8_t tl; uint16_t src; unsigned long long t_ms; } owed[64];  /* t_ms: the write arrived */
     int n_owed;
     unsigned long owed_dropped;  /* write responses not owed-listed because the table was full */
+    /* write-response latency (round 13): from the parse of the written FCP response to the ack of
+     * our write response (async path) or its xferStatus (blocking path) */
+    unsigned long owed_answered;
+    unsigned owed_last_ms, owed_max_ms;
 
     /* AT packets sent without waiting (p1394_async_service): 0 none in flight, else
      * P1394_AT_WRITE_RESP or P1394_AT_AVC. */

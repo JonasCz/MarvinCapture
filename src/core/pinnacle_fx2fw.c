@@ -22,6 +22,7 @@
 #include "pinnacle_cfg_guard.h"
 #include "pin_images.h"
 #include "pin_log.h"
+#include "pin_sha256.h"
 #include "fx2fw_proto.h"
 
 #include <stdarg.h>
@@ -1093,6 +1094,33 @@ void pinnacle_fx2fw_fill_info(pinnacle_fx2ram_image_t *img, uint8_t config, uint
     memset(img->used + FX2FW_INFO_ADDR, 1, FX2FW_INFO_LEN);
 }
 
+void pinnacle_fx2fw_image_id(const pinnacle_fx2ram_image_t *img, uint8_t id[8])
+{
+    pin_sha256_t h;
+    pin_sha256_init(&h);
+    for (uint32_t a = 0; a < 0x10000u; a++) {
+        if (!img->used[a] || (a >= FX2FW_INFO_ADDR && a < FX2FW_INFO_ADDR + FX2FW_INFO_LEN))
+            continue;
+        uint8_t t[3] = { (uint8_t)(a >> 8), (uint8_t)a, img->mem[a] };
+        pin_sha256_update(&h, t, 3);
+    }
+    uint8_t d[32];
+    pin_sha256_final(&h, d);
+    memcpy(id, d, PINNACLE_FX2FW_IMAGE_ID_LEN);
+}
+
+void pinnacle_fx2fw_info_set_image_id(pinnacle_fx2ram_image_t *img, const uint8_t id[8])
+{
+    memcpy(img->mem + FX2FW_INFO_ADDR + PINNACLE_FX2FW_INFO_OFF_IMAGE_ID, id, PINNACLE_FX2FW_IMAGE_ID_LEN);
+    memset(img->used + FX2FW_INFO_ADDR + PINNACLE_FX2FW_INFO_OFF_IMAGE_ID, 1, PINNACLE_FX2FW_IMAGE_ID_LEN);
+}
+
+int pinnacle_fx2fw_info_has_image_id(const uint8_t info[32], const uint8_t id[8])
+{
+    return !memcmp(info, FX2FW_INFO_MAGIC, 4) &&
+           !memcmp(info + PINNACLE_FX2FW_INFO_OFF_IMAGE_ID, id, PINNACLE_FX2FW_IMAGE_ID_LEN);
+}
+
 static void set_why(char *why, size_t whylen, const char *fmt, ...)
 {
     if (!why || !whylen)
@@ -1197,6 +1225,7 @@ void pinnacle_fx2fw_takeover_defaults(pinnacle_fx2fw_takeover_opts_t *o)
     o->vendor_wait_ms = 150;
     o->probe_tries = 5;
     o->probe_gap_ms = 100;
+    o->stamp_image_id = 1;
 }
 
 static void hsleep(const pinnacle_fx2fw_host_io_t *h, unsigned ms)
@@ -1315,6 +1344,10 @@ pinnacle_fx2fw_err_t pinnacle_fx2fw_takeover(pinnacle_fx2fw_t *c, pinnacle_fx2ra
             rep->guid_src = PINNACLE_FX2FW_GUID_FROM_VENDOR;
         } else {
             memset(rep->guid, 0, 8);
+            if (o->require_guid && !o->compare_only)
+                return fail(rep, PINNACLE_FX2FW_ERR_REFUSED, "the vendor firmware did not give the unit's GUID; not "
+                            "loading (without it the FireWire side would publish a fallback GUID, which two "
+                            "units on one bus would share). Replug the unit and try again");
             pin_logf(PIN_LOG_WARN, "fx2fw: takeover: the vendor firmware did not give a GUID; the info "
                      "block gets none\n");
         }
@@ -1350,6 +1383,11 @@ pinnacle_fx2fw_err_t pinnacle_fx2fw_takeover(pinnacle_fx2fw_t *c, pinnacle_fx2ra
     pinnacle_fx2fw_patch(work, o->pid, rep->hs_attr, rep->hs_power);
     pinnacle_fx2fw_fill_info(work, (uint8_t)o->load_config, (uint8_t)o->load_alt, rep->guid_ok ? rep->guid : NULL,
                              o->pid);
+    if (o->stamp_image_id) {
+        uint8_t iid[PINNACLE_FX2FW_IMAGE_ID_LEN];
+        pinnacle_fx2fw_image_id(img, iid);
+        pinnacle_fx2fw_info_set_image_id(work, iid);
+    }
     char why[200];
     e = pinnacle_fx2fw_desc_compare(work, hio->get_descriptor, hio->user, rep->high_speed, &rep->desc_bytes, why,
                                     sizeof(why));

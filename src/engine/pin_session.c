@@ -4432,15 +4432,19 @@ static void dv_units_record(void *user, unsigned stream, unsigned rtype, const u
 static int dv_loop(pin_session_t *s, dv_ctx_t *ctx)
 {
     while (!s->loop_stop) {
+        /* the bus first: an FCP response the camera wrote waits for our write response (it retries
+         * until it gets one), so owed responses go out before the records and the watchdog's I2C
+         * reads (pin_dvlink_service with 0 ms: the queued event records, then the AT queue) */
+        if (pin_dvlink_service(s->dvlink, 0) < 0)
+            return -1;
         unsigned n = pin_dvlink_take_iso(s->dvlink, dv_units_record, dv_units_usb_loss, ctx->units, 2000);
         if (n) {
             pin_session_lock(s);
             s->last_data_s = pin_session_now();
             pin_session_unlock(s);
-        }
-        int sv = pin_dvlink_service(s->dvlink, n ? 0 : DV_SERVICE_MS);
-        if (sv < 0)
+        } else if (pin_dvlink_service(s->dvlink, DV_SERVICE_MS) < 0) {
             return -1;
+        }
         int wd = pin_dvlink_watchdog(s->dvlink);
         if (wd > 0)
             pin_dvunits_ir_restart(ctx->units);  /* the open frame never merged across the gap */

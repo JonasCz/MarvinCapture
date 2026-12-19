@@ -30,8 +30,8 @@
  *             (pin_dvlink_take_iso); the watchdog (pin_dvcap_wd) restarts a desynced / dead /
  *             silent context.
  *   service   pump (async records: AR packets, AT status, self-IDs; the keep-alive), owed write
- *             responses, AT queue (async AV/C of pin_deck), a bus reset: topology again and our
- *             connection restored (IEC 61883-1: within 1 s).
+ *             responses, AT queue (async AV/C of pin_deck), a bus reset: topology again, the source
+ *             found again by its GUID and our connection re-established (IEC 61883-1: within 1 s).
  *   down      IR off, connection released, link off, the PCI layer off, streams off, PA3 high.
  *
  * The reader thread only runs pin_fpkt and splits the records: stream 2 (DMA events) to a queue the
@@ -119,6 +119,10 @@ int pin_dvlink_watchdog(pin_dvlink_t *lk);
 void pin_dvlink_down(pin_dvlink_t *lk);
 
 int pin_dvlink_is_up(const pin_dvlink_t *lk);
+/* Links (process-wide) whose USB reader thread did not stop within 5 s at streams off: such a link
+ * is never brought up again and pin_dvlink_free leaks it rather than free memory the thread may
+ * still use (logged). */
+unsigned pin_dvlink_abandoned(void);
 void pin_dvlink_get_stats(pin_dvlink_t *lk, pin_dvlink_stats_t *out);
 
 /* The reader thread's entry (also for tests without a device): one completed bulk transfer of

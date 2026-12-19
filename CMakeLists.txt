@@ -182,10 +182,12 @@ if(EXISTS ${CMAKE_SOURCE_DIR}/src/engine/pin_session.c)
         add_test(NAME test_pin_diag COMMAND test_pin_diag)
 
         # the DV link's stream split without a device: USB packets -> IR record ring (with USB-loss
-        # markers) -> the caller's thread; event records -> the tunnel's queue
+        # markers) -> the caller's thread; event records -> the tunnel's queue; a full ring (the loss
+        # marker and the record together); two links at once on two threads
         add_executable(test_pin_dvlink tests/engine/test_pin_dvlink.c)
         target_link_libraries(test_pin_dvlink PRIVATE pinnacle_engine)
         add_test(NAME test_pin_dvlink COMMAND test_pin_dvlink)
+        set_tests_properties(test_pin_dvlink PROPERTIES TIMEOUT 120)   # a corrupt ring loops in take_iso
 
         add_executable(test_pin_deck tests/engine/test_pin_deck.c src/api/pin_api.c)
         target_link_libraries(test_pin_deck PRIVATE pinnacle_engine)

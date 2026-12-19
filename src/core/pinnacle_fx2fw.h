@@ -342,6 +342,20 @@ void pinnacle_fx2fw_patch(pinnacle_fx2ram_image_t *img, uint16_t pid, uint8_t hs
 void pinnacle_fx2fw_fill_info(pinnacle_fx2ram_image_t *img, uint8_t config, uint8_t alt,
                               const uint8_t guid[8], uint16_t pid);
 
+/* The image's identity, stamped into the INFO block at the takeover so a later open can tell
+ * whether the firmware that runs is exactly the build the host carries (no revision tracking:
+ * app, firmware and bitstreams ship together). The INFO block is host-owned: the firmware never
+ * reads bytes 18..31 and returns all 32 as loaded (fx2fw_proto.h), so this needs no firmware
+ * change. The id is the first 8 bytes of SHA-256 over the image's used bytes (address order, each
+ * as address hi, lo, value), the INFO block excluded; patch points are hashed as the unpatched
+ * image has them, so the id is the same on every unit. */
+#define PINNACLE_FX2FW_INFO_OFF_IMAGE_ID 24
+#define PINNACLE_FX2FW_IMAGE_ID_LEN      8
+void pinnacle_fx2fw_image_id(const pinnacle_fx2ram_image_t *img, uint8_t id[8]);
+void pinnacle_fx2fw_info_set_image_id(pinnacle_fx2ram_image_t *img, const uint8_t id[8]);
+/* 1 when the INFO block (as FX2FW_OP_INFO returns it) is ours and carries exactly id, else 0. */
+int pinnacle_fx2fw_info_has_image_id(const uint8_t info[32], const uint8_t id[8]);
+
 /* What the device returns for a standard GET_DESCRIPTOR: bytes or -1. */
 typedef int (*pinnacle_fx2fw_getdesc_fn)(void *user, uint8_t type, uint8_t index, uint16_t langid,
                                          uint8_t *buf, int cap);
@@ -381,6 +395,9 @@ typedef struct {
     int compare_only;          /* 1: stop after the descriptor compare (read-only) */
     int reload;                /* 1: load even if our firmware already answers */
     int no_vendor_ok;          /* 1: go on when nothing answers the first probe (Deluxe without firmware) */
+    int require_guid;          /* 1: refuse the load when the vendor firmware runs but gives no GUID (a unit
+                                  without its GUID would publish a fallback one: duplicates on one bus) */
+    int stamp_image_id;        /* 1 (default): pinnacle_fx2fw_image_id of img into the INFO block */
     unsigned vendor_wait_ms;   /* default 150 */
     unsigned probe_tries;      /* after the load, default 5 */
     unsigned probe_gap_ms;     /* between them, default 100 */

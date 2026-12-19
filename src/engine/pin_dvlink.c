@@ -35,8 +35,14 @@
 #define REG_EVENTS   0x55   /* dv: event set-up (03: DMA events + fault notices) */
 #define REG_LAYER    0x3b   /* dv: the PCI layer (0 = off) */
 #define WD_POLL_MS   100u
+#define LOC_RECORDS  1024u  /* event records taken out of the queue per lock */
+#define ISO_BUF      (4096u + 8u)
 
 typedef struct { uint8_t rt, len; uint8_t d[16]; } arec_t;
+
+/* Links whose USB reader thread did not stop (streams_off gave up after 5 s): the thread may still
+ * touch the link, so pin_dvlink_free leaks it (and its pin_fpkt, mutex, buffers) instead. */
+static unsigned abandoned_links;      /* __atomic */
 
 struct pin_dvlink {
     pin_dvlink_cfg_t cfg;
@@ -64,12 +70,19 @@ struct pin_dvlink {
     size_t ring_cap, ring_head, ring_used;
     uint64_t iso_records, iso_bytes, iso_over, iso_bad_seen, iso_losses;
     int iso_loss_pending;
+    int reader_abandoned;               /* the reader thread was left running: never freed, never up again */
+
+    /* caller-thread buffers (per link: two sessions / boxes run at once) */
+    arec_t loc[LOC_RECORDS];            /* pin_dvlink_poll_async */
+    uint8_t iso_buf[ISO_BUF];           /* pin_dvlink_take_iso */
 
     /* caller side */
     int up, streaming, ir_running;
     unsigned resets_seen;
     int connected;
     uint16_t node;
+    int have_src_guid;                  /* the source's GUID (bus info block) for finding it after a reset */
+    uint32_t src_guid_hi, src_guid_lo;
     unsigned restores, restore_fails, ir_starts;
     pin_dvcap_wd_t wd;
     int wd_init;
@@ -92,28 +105,34 @@ static void sleep_ms(unsigned ms)
 
 /* --- reader side (mu held) ------------------------------------------------------------------------ */
 
+static void ring_write(pin_dvlink_t *lk, unsigned rtype, const uint8_t *p, unsigned len)
+{
+    uint8_t h[3] = { (uint8_t)rtype, (uint8_t)len, (uint8_t)(len >> 8) };
+    for (size_t i = 0; i < 3u + len; i++) {
+        uint8_t b = i < 3 ? h[i] : p[i - 3];
+        lk->ring[(lk->ring_head + lk->ring_used) % lk->ring_cap] = b;
+        lk->ring_used++;
+    }
+}
+
+/* One record of stream 1 (rtype != 0) into the ring, preceded by the 3-byte loss marker (rtype 0)
+ * when a loss is pending. The marker and the record go in together or not at all: the space check
+ * covers both. */
 static void ring_put(pin_dvlink_t *lk, unsigned rtype, const uint8_t *p, unsigned len)
 {
-    size_t need = 3u + len;
-    if (lk->ring_used + need > lk->ring_cap) {
+    size_t need = 3u + len + (lk->iso_loss_pending ? 3u : 0u);
+    if (need > lk->ring_cap - lk->ring_used) {
         /* the caller's thread fell behind by the whole ring: this record is lost; the parser must
          * hear of it as a loss before the next record it gets */
         lk->iso_over++;
         lk->iso_loss_pending = 1;
         return;
     }
-    if (lk->iso_loss_pending && rtype != 0) {
+    if (lk->iso_loss_pending) {
         lk->iso_loss_pending = 0;
-        ring_put(lk, 0, NULL, 0);
-        if (lk->iso_loss_pending)
-            return;
+        ring_write(lk, 0, NULL, 0);
     }
-    uint8_t h[3] = { (uint8_t)rtype, (uint8_t)len, (uint8_t)(len >> 8) };
-    for (size_t i = 0; i < need; i++) {
-        uint8_t b = i < 3 ? h[i] : p[i - 3];
-        lk->ring[(lk->ring_head + lk->ring_used) % lk->ring_cap] = b;
-        lk->ring_used++;
-    }
+    ring_write(lk, rtype, p, len);
 }
 
 static void on_record(void *user, unsigned stream, unsigned rtype, const uint8_t *p, unsigned len)
@@ -225,6 +244,12 @@ void pin_dvlink_free(pin_dvlink_t *lk)
     if (!lk)
         return;
     pin_dvlink_down(lk);
+    if (lk->reader_abandoned) {
+        /* its reader thread may still run on lk, lk->pk and the mutex: leak them all */
+        pin_logf(PIN_LOG_WARN, "dvlink: the link's USB reader never stopped: the link is left allocated (%u so "
+                 "far)\n", __atomic_load_n(&abandoned_links, __ATOMIC_RELAXED));
+        return;
+    }
     pin_fpkt_free(lk->pk);
     free(lk->aq);
     free(lk->ring);
@@ -234,14 +259,14 @@ void pin_dvlink_free(pin_dvlink_t *lk)
 
 int pin_dvlink_poll_async(pin_dvlink_t *lk, unsigned timeout_ms)
 {
-    static arec_t loc[1024];          /* only the caller's thread polls */
+    arec_t *loc = lk->loc;            /* only the link's caller thread polls */
     uint64_t t0 = mono_ms();
     int handled = 0;
     for (;;) {
         unsigned n = 0;
         uint64_t bad;
         pthread_mutex_lock(&lk->mu);
-        while (lk->aq_tail != lk->aq_head && n < 1024) {
+        while (lk->aq_tail != lk->aq_head && n < LOC_RECORDS) {
             loc[n++] = lk->aq[lk->aq_tail];
             lk->aq_tail = (lk->aq_tail + 1) % lk->aq_n;
         }
@@ -347,10 +372,17 @@ static void streams_off(pin_dvlink_t *lk)
         uint64_t t0 = mono_ms();
         while (!lk->reader_done && mono_ms() - t0 < 5000)
             sleep_ms(10);
-        if (lk->reader_done)
+        if (lk->reader_done) {
             pthread_join(lk->th, NULL);
-        else
-            pthread_detach(lk->th);   /* abandoned: pin_fpkt stays allocated until free */
+        } else {
+            /* abandoned: the thread may still use lk; pin_dvlink_free leaks the link, and it never
+             * comes up again (a new reader would share lk->stop with the old one) */
+            pthread_detach(lk->th);
+            lk->reader_abandoned = 1;
+            unsigned na = __atomic_add_fetch(&abandoned_links, 1u, __ATOMIC_RELAXED);
+            pin_logf(PIN_LOG_ERROR, "dvlink: the USB reader did not stop within 5 s: abandoned (%u link(s) so "
+                     "far); replug the unit\n", na);
+        }
         lk->thread_running = 0;
     }
     lk->streaming = 0;
@@ -362,6 +394,10 @@ int pin_dvlink_up(pin_dvlink_t *lk, char *why, size_t cap)
         return 0;
     if (!lk->cfg.dev || !lk->cfg.bu || !lk->l) {
         say(why, cap, "no device");
+        return -1;
+    }
+    if (lk->reader_abandoned) {
+        say(why, cap, "an earlier USB reader of this link never stopped; replug the unit");
         return -1;
     }
     pthread_mutex_lock(&lk->mu);
@@ -403,6 +439,15 @@ int pin_dvlink_up(pin_dvlink_t *lk, char *why, size_t cap)
     return 0;
 }
 
+/* A node's EUI-64 from its bus info block (IEEE 1212 / 1394: config ROM quadlets 3 and 4). */
+static int node_guid(pin_dvlink_t *lk, uint16_t node, uint32_t *hi, uint32_t *lo)
+{
+    return p1394_read_quadlet(lk->l, node, P1394_CSR_CONFIG_ROM + 12u, hi) == 0 &&
+                   p1394_read_quadlet(lk->l, node, P1394_CSR_CONFIG_ROM + 16u, lo) == 0
+               ? 0
+               : -1;
+}
+
 int pin_dvlink_find_source(pin_dvlink_t *lk)
 {
     pinnacle_device_t *dev = lk->cfg.dev;
@@ -421,6 +466,10 @@ int pin_dvlink_find_source(pin_dvlink_t *lk)
         dev->camera_node = node;
         p1394_read_identity(lk->l, node, &dev->camera_vendor_id, &dev->camera_model_id, dev->camera_vendor,
                             sizeof(dev->camera_vendor), dev->camera_model, sizeof(dev->camera_model));
+        lk->have_src_guid = node_guid(lk, node, &lk->src_guid_hi, &lk->src_guid_lo) == 0;
+        if (!lk->have_src_guid)
+            pin_logf(PIN_LOG_WARN, "dvlink: the source's GUID could not be read (after a bus reset it is "
+                     "looked for under its old node ID)\n");
         if (p1394_connect(lk->l, node, &opcr) == 0) {
             lk->connected = 1;
             lk->node = node;
@@ -483,7 +532,8 @@ int pin_dvlink_ir_stop(pin_dvlink_t *lk)
 unsigned pin_dvlink_take_iso(pin_dvlink_t *lk, pin_fpkt_record_fn fn, void (*usb_loss)(void *user), void *user,
                              unsigned max)
 {
-    static uint8_t buf[4096 + 8];      /* only the caller's thread takes */
+    uint8_t *buf = lk->iso_buf;        /* only the link's caller thread takes */
+    const unsigned bufcap = (unsigned)sizeof(lk->iso_buf);
     unsigned n = 0;
     for (;;) {
         if (max && n >= max)
@@ -497,7 +547,7 @@ unsigned pin_dvlink_take_iso(pin_dvlink_t *lk, pin_fpkt_record_fn fn, void (*usb
         for (int i = 0; i < 3; i++)
             h[i] = lk->ring[(lk->ring_head + (size_t)i) % lk->ring_cap];
         unsigned len = h[1] | (unsigned)h[2] << 8;
-        for (unsigned i = 0; i < len && i < sizeof(buf); i++)
+        for (unsigned i = 0; i < len && i < bufcap; i++)
             buf[i] = lk->ring[(lk->ring_head + 3u + i) % lk->ring_cap];
         lk->ring_head = (lk->ring_head + 3u + len) % lk->ring_cap;
         lk->ring_used -= 3u + len;
@@ -509,13 +559,46 @@ unsigned pin_dvlink_take_iso(pin_dvlink_t *lk, pin_fpkt_record_fn fn, void (*usb
             continue;
         }
         if (fn)
-            fn(user, PIN_FPKT_ST_ISO, h[0], buf, len > sizeof(buf) ? (unsigned)sizeof(buf) : len);
+            fn(user, PIN_FPKT_ST_ISO, h[0], buf, len > bufcap ? bufcap : len);
         n++;
     }
     return n;
 }
 
-/* a bus reset: the topology again, our connection restored (a lock with the plug's own value) */
+/* The source after a bus reset: node IDs are reassigned by the self-ID phase, so it is looked for by
+ * its GUID (its old node ID first, then every other node). 0 and *node, or -1 (gone). */
+static int refind_source(pin_dvlink_t *lk, uint16_t *node)
+{
+    if (!lk->have_src_guid) {
+        *node = lk->node;              /* no GUID was read: the old node ID (a guess that may be wrong) */
+        return 0;
+    }
+    uint32_t hi, lo;
+    if (node_guid(lk, lk->node, &hi, &lo) == 0 && hi == lk->src_guid_hi && lo == lk->src_guid_lo) {
+        *node = lk->node;
+        return 0;
+    }
+    for (int n = 0; n < lk->l->node_count && n < 63; n++) {
+        uint16_t id = (uint16_t)(0xffc0u | (unsigned)n);
+        if (id == lk->l->local_node || id == lk->node)
+            continue;
+        if (node_guid(lk, id, &hi, &lo) == 0 && hi == lk->src_guid_hi && lo == lk->src_guid_lo) {
+            *node = id;
+            return 0;
+        }
+    }
+    return -1;
+}
+
+/* A bus reset: the topology again, then our point-to-point connection re-established on the
+ * source's oPCR[0] (IEC 61883-1: the owner restores its connections within 1 s of a reset; from
+ * memory of the standard and of Linux firewire cmp_connection_update(), the standards folder is
+ * not available: a bus reset clears the plug's point-to-point count, so a connection is restored by
+ * the same lock that made it, an increment). The source is found again by its GUID, since node IDs
+ * may change. When the count is not 0 after the reset (a device that kept it: guess), the plug is
+ * left alone, so the connection is not counted twice. Release never decrements a count of 0
+ * (p1394_disconnect refuses it) and never touches a plug we no longer own (connected = 0 when the
+ * source is gone or the restore failed). */
 static void bus_reset(pin_dvlink_t *lk)
 {
     lk->resets_seen = lk->l->bus_resets;
@@ -523,15 +606,45 @@ static void bus_reset(pin_dvlink_t *lk)
         lk->cfg.dev->node_count = lk->l->node_count;
     if (!lk->connected)
         return;
-    uint32_t cur = 0, old = 0;
-    if (p1394_read_quadlet(lk->l, lk->node, P1394_CSR_OPCR(0), &cur) != 0 ||
-        p1394_compare_swap(lk->l, lk->node, P1394_CSR_OPCR(0), cur, cur, &old) != 0 || old != cur) {
+    uint16_t node = 0;
+    if (refind_source(lk, &node) != 0) {
         lk->restore_fails++;
-        pin_logf(PIN_LOG_WARN, "dvlink: restoring the connection after a bus reset failed (node IDs may have "
-                 "changed)\n");
-    } else {
-        lk->restores++;
+        lk->connected = 0;
+        if (lk->cfg.dev) {
+            lk->cfg.dev->pcr_connected = 0;
+            lk->cfg.dev->camera_node = 0;
+        }
+        pin_logf(PIN_LOG_WARN, "dvlink: after a bus reset the source (GUID %08x %08x) is no longer on the bus\n",
+                 lk->src_guid_hi, lk->src_guid_lo);
+        return;
     }
+    if (node != lk->node)
+        pin_logf(PIN_LOG_INFO, "dvlink: after a bus reset the source moved from node %u to %u\n", lk->node & 0x3f,
+                 node & 0x3f);
+    lk->node = node;
+    if (lk->cfg.dev)
+        lk->cfg.dev->camera_node = node;
+    uint32_t cur = 0;
+    int ok = p1394_read_quadlet(lk->l, node, P1394_CSR_OPCR(0), &cur) == 0;
+    unsigned p2p = (cur >> 24) & 0x3f;
+    if (ok && p2p == 0)
+        ok = p1394_connect(lk->l, node, &cur) == 0;
+    if (!ok) {
+        lk->restore_fails++;
+        lk->connected = 0;
+        if (lk->cfg.dev)
+            lk->cfg.dev->pcr_connected = 0;
+        pin_logf(PIN_LOG_WARN, "dvlink: re-establishing the connection on the source's oPCR[0] after a bus reset "
+                 "failed\n");
+        return;
+    }
+    lk->restores++;
+    unsigned ch = (cur >> 16) & 0x3f;
+    if (lk->cfg.dev && lk->cfg.dev->iso_channel >= 0 && ch != (unsigned)lk->cfg.dev->iso_channel)
+        pin_logf(PIN_LOG_WARN, "dvlink: after a bus reset the source's oPCR[0] names channel %u, IR listens on %d\n",
+                 ch, lk->cfg.dev->iso_channel);
+    pin_logf(PIN_LOG_INFO, "dvlink: connection re-established after a bus reset (oPCR[0] %08x%s)\n", cur,
+             p2p ? ", count kept by the device" : "");
 }
 
 int pin_dvlink_service(pin_dvlink_t *lk, unsigned ms)
@@ -609,6 +722,11 @@ void pin_dvlink_down(pin_dvlink_t *lk)
         pinnacle_bringup_quiesce(lk->cfg.bu);
     if (lk->l)
         p1394_set_transport(lk->l, NULL, NULL);
+}
+
+unsigned pin_dvlink_abandoned(void)
+{
+    return __atomic_load_n(&abandoned_links, __ATOMIC_RELAXED);
 }
 
 int pin_dvlink_is_up(const pin_dvlink_t *lk)

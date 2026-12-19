@@ -21,6 +21,12 @@
 #
 # Reads and plays tape; writes files under ./round13-app/. Never writes any EEPROM (the core refuses
 # it; the firmware has no such command). The deck is stopped at the end of every capture step.
+#
+# MovieBox Deluxe (review B1): the app sets its I2C bus to 100 kHz right after our firmware answers
+# (pinnacle_bringup_i2c_khz), because its ID EEPROM shares the bus and the owner has not yet measured
+# its VCC and the pull-ups. Every step checks the bring-up line "bringup: I2C ... kHz" in its log: a
+# Deluxe at 400 kHz stops the script unless DELUXE_400K_OK=1 (set only after that measurement, and
+# after the core's policy was changed to match).
 set -u
 CLI="${MARVIN_CLI:-build/macos-arm64/dist/MarvinCaptureCLI}"
 OUT="${ROUND13_OUT:-round13-app}"
@@ -34,7 +40,19 @@ run() {   # name, args...: runs the CLI with --debug, keeps the log, prints the 
   "$CLI" "${ID[@]}" --debug --log "$OUT/$name.log" "$@"
   local rc=$?
   echo "== $name: exit $rc"
+  i2c_guard "$name"
   return $rc
+}
+i2c_guard() {  # log: a Deluxe must run its bus at 100 kHz unless DELUXE_400K_OK=1
+  local log="$OUT/$1.log"
+  [ -f "$log" ] || return 0
+  if grep -q "bringup: I2C 400 kHz.*Deluxe" "$log" && [ "${DELUXE_400K_OK:-0}" != 1 ]; then
+    echo "   STOP: the Deluxe ran its I2C bus at 400 kHz (bringup line in $log) without DELUXE_400K_OK=1."
+    echo "   Its ID EEPROM is on that bus: do not go on before the owner's VCC / pull-up measurement."
+    exit 4
+  fi
+  grep -q "bringup: I2C 100 kHz.*Deluxe" "$log" && echo "   ok: Deluxe I2C at 100 kHz"
+  return 0
 }
 need() {  # log, pattern, what
   if grep -q -- "$2" "$OUT/$1.log"; then echo "   ok: $3"; else echo "   FAIL: $3 (no \"$2\" in $OUT/$1.log)"; fail=1; fi
@@ -50,6 +68,7 @@ step_open() {
   run open -i dv --where || fail=1
   need open "bringup: our FX2 firmware .* loaded" "our firmware loaded"
   need open "bringup: dv runs" "the dv image runs (design id read back)"
+  need open "bringup: I2C [14]00 kHz" "the bus speed set and read back before any I2C transfer"
   need open "dvlink: link up" "FireWire link up over the tunnel"
   none open "did not come back" "the unit came back (Deluxe)"
   none open "Device initialisation failed" "no bring-up error"
@@ -61,7 +80,7 @@ step_open() {
 
 step_reopen() {
   run reopen -i dv --where || fail=1
-  need reopen "already runs" "our firmware found running (nothing loaded)"
+  need reopen "already runs" "our firmware found running (nothing loaded: its image id is this build's)"
   need reopen "bringup: dv runs" "the dv image loaded again"
 }
 

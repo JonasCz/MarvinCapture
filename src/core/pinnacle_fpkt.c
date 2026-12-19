@@ -23,6 +23,7 @@
 #include "pinnacle_analog.h"      /* PINNACLE_ALT_SETTING_CAPTURE, PINNACLE_EP_VIDEO_IN / AUDIO_IN */
 #include "pinnacle_cfg.h"
 
+#include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -322,7 +323,11 @@ typedef struct {
     int parked;   /* completed during a forced stall, waiting to be resubmitted */
 } xfer_t;
 
+/* The completions (on_xfer) run in whichever thread handles libusb events: the loop's own
+ * libusb_handle_events, but also a synchronous transfer on another thread of the same context (EP1
+ * requests of our firmware while the loop streams). mu serialises the loop's state between them. */
 struct loop {
+    pthread_mutex_t mu;
     pinnacle_fpkt_data_cb cb;
     void *user;
     volatile int *stop;
@@ -362,6 +367,7 @@ static void LIBUSB_CALL on_xfer(struct libusb_transfer *t)
 {
     xfer_t *x = t->user_data;
     loop_t *l = x->l;
+    pthread_mutex_lock(&l->mu);
     uint64_t now = now_ms();
     x->queued = 0;
     l->queued[x->ep]--;
@@ -385,6 +391,7 @@ static void LIBUSB_CALL on_xfer(struct libusb_transfer *t)
         }
     }
     note_queue(l, x->ep, now);
+    pthread_mutex_unlock(&l->mu);
 }
 
 pinnacle_status_t pinnacle_fpkt_read_loop(pinnacle_fpkt_t *f, const pinnacle_fpkt_loop_cfg_t *cfg_in,
@@ -409,6 +416,7 @@ pinnacle_status_t pinnacle_fpkt_read_loop(pinnacle_fpkt_t *f, const pinnacle_fpk
     loop_t *lp = calloc(1, sizeof(*lp));
     if (!lp)
         return PINNACLE_ERR_USB_TRANSFER;
+    pthread_mutex_init(&lp->mu, NULL);
     lp->cb = cb;
     lp->user = user;
     lp->stop = stop;
@@ -417,6 +425,7 @@ pinnacle_status_t pinnacle_fpkt_read_loop(pinnacle_fpkt_t *f, const pinnacle_fpk
     unsigned neps = cfg.ep2_only ? 1 : 2, n = cfg.transfers * neps;
     xfer_t *xs = calloc(n, sizeof(*xs));
     if (!xs) {
+        pthread_mutex_destroy(&lp->mu);
         free(lp);
         return PINNACLE_ERR_USB_TRANSFER;
     }
@@ -425,6 +434,7 @@ pinnacle_status_t pinnacle_fpkt_read_loop(pinnacle_fpkt_t *f, const pinnacle_fpk
     if (cfg.stall_ms && cfg.stall_every_ms)
         lp->next_stall = t0 + cfg.stall_every_ms;
     /* interleaved, so both endpoints get their first transfers at once */
+    pthread_mutex_lock(&lp->mu);
     for (unsigned i = 0; i < n && st == PINNACLE_OK; i++) {
         xfer_t *x = &xs[i];
         x->l = lp;
@@ -444,6 +454,7 @@ pinnacle_status_t pinnacle_fpkt_read_loop(pinnacle_fpkt_t *f, const pinnacle_fpk
     }
     uint64_t last_tick = t0, cancel_ms = 0;
     int cancelled = 0, stuck = 0;
+    /* mu is held from here except around libusb_handle_events and the tick */
     for (;;) {
         unsigned queued = lp->queued[0] + lp->queued[1];
         int quitting = lp->quit || (stop && *stop) || st != PINNACLE_OK;
@@ -503,12 +514,14 @@ pinnacle_status_t pinnacle_fpkt_read_loop(pinnacle_fpkt_t *f, const pinnacle_fpk
             continue;
         }
         struct timeval tv = { 0, (cfg.stall_ms || quitting ? 2 : 50) * 1000 };
+        pthread_mutex_unlock(&lp->mu);
         libusb_handle_events_timeout_completed(f->dev->usb_ctx, &tv, NULL);
         now = now_ms();
         if (cfg.tick && now - last_tick >= 100) {
             cfg.tick(user);
             last_tick = now;
         }
+        pthread_mutex_lock(&lp->mu);
     }
     for (unsigned i = 0; i < n; i++)
         if (xs[i].t)
@@ -516,11 +529,14 @@ pinnacle_status_t pinnacle_fpkt_read_loop(pinnacle_fpkt_t *f, const pinnacle_fpk
     if (st == PINNACLE_OK && lp->error)
         st = PINNACLE_ERR_USB_TRANSFER;
     if (!stats->stuck_transfers) {   /* else leaked: a late completion still finds its xfer_t and loop_t */
+        pthread_mutex_unlock(&lp->mu);
+        pthread_mutex_destroy(&lp->mu);
         free(xs);
         free(lp);
     } else {
         lp->quit = 1;
         lp->stats = &lp->dead_stats;
+        pthread_mutex_unlock(&lp->mu);
     }
     return st;
 }

@@ -225,6 +225,7 @@ for abi in "${ABIS[@]}"; do
         -DCMAKE_BUILD_TYPE=Release \
         -DCMAKE_FIND_ROOT_PATH="${USB_PREFIX};${FF_PREFIX}" \
         -DPIN_BUILD_TESTS=OFF \
+        -DPIN_IMAGES_FROM_SOURCE=OFF \
         -DPIN_FFMPEG_PREFIX="${FF_PREFIX}"
     step "Building marvin-core for ${abi}"
     PKG_CONFIG_LIBDIR="${USB_PREFIX}/lib/pkgconfig" PKG_CONFIG_PATH="" cmake --build "${CORE}"

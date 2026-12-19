@@ -8,7 +8,8 @@ app's new path has run on a device yet (§7 lists what needs hardware).
 
 - **Open path** (`src/core/pinnacle_bringup.{c,h}`): the session opens the unit, then
   `pinnacle_bringup_open` makes our FX2 firmware answer on EP1:
-  - our firmware already runs (an earlier session since the plug-in): nothing is loaded;
+  - our firmware already runs (an earlier session since the plug-in): nothing is loaded, but only if
+    its INFO block carries this build's image id (§8 S3); any other build of ours is loaded over;
   - 500 / 510 / 700 / 710 (vendor firmware from the boot EEPROM): the GUID is read with the vendor
     firmware, our **full** firmware is loaded into RAM (`pinnacle_fx2fw_takeover`, descriptors
     compared, PID / power patched), **no re-enumeration**, the handle stays valid;
@@ -16,8 +17,9 @@ app's new path has run on a device yet (§7 lists what needs hardware).
     followed on its USB port path (`pinnacle_fx2ram_wait_back_dev`); from a file descriptor
     (`fd:N`, Android) this is refused with `PINNACLE_ERR_FD_REENUMERATE` (as before);
   - another build of ours, or the minimal build: loaded over (`reload`, GUID from its INFO block);
-  - every open raises PA3 (`pinnacle_fx2fw_open`), then the GUID is read (INFO block / the Deluxe's
-    ID EEPROM). The boot EEPROM is never written (core guard and firmware unchanged).
+  - every open raises PA3 (`pinnacle_fx2fw_open`), sets the model's I2C speed and reads it back (§8 B1:
+    Deluxe 100 kHz), then the GUID is read (INFO block / the Deluxe's ID EEPROM). The boot EEPROM is
+    never written (core guard and firmware unchanged).
 - **Image per mode** (`pinnacle_bringup_load`): the mode's image (table below) is looked for by its
   file name in: `pin_set_firmware_dir()`, settings `Paths/firmware_dir`, `firmware/` next to the core
   library, `firmware/` next to the executable, then (development builds, CMake option
@@ -32,8 +34,8 @@ app's new path has run on a device yet (§7 lists what needs hardware).
   the proven `fw-1394` / `fw-dv-capture` sequence as an engine module: alt 3, PA3 low, dv identity
   (revision >= 3), events 55 = 03, a USB reader thread (256 x 512-byte reads per endpoint, pin_fpkt
   merge), streams on, tunnel attached, `p1394_link_init`; the source (`p1394_find_camera`, its name,
-  our oPCR[0] connection, channel from its oPCR else 63); IR; the watchdog (`pin_dvcap_wd`); bus resets
-  restore the connection. The reader splits the records: stream 2 (DMA events) into a queue the tunnel
+  our oPCR[0] connection, channel from its oPCR else 63); IR; the watchdog (`pin_dvcap_wd`); a bus reset
+  finds the source again by its GUID and re-establishes the connection (§8 S4). The reader splits the records: stream 2 (DMA events) into a queue the tunnel
   drains (so synchronous 1394 calls see them), stream 1 (IR) into an 8 MB ring the session's worker
   drains. `pin_dvunits` turns the IR records into the session's units with the old reassembler's
   contract: DV frames from `pin_dvrec` (hardware-proven assembler; the first partial frame after a
@@ -176,3 +178,47 @@ Open questions for the owner: aplay on the Deluxe (§2); whether the power cycle
 image load of a fresh takeover should stay (it costs ~0.75 s and clears a stale FW3226 GUID; guess:
 keep); the transfer depth (256 x 512 bytes per endpoint, ~70 ms of DV) is the tool's value and may want
 deepening if `max_queue_empty_ms` shows host stalls.
+
+## 8. Pre-hardware review fixes (2026-12-19, offline)
+
+A review of the open path and the DV link before round 13. What changed, per finding:
+
+- **B1, the Deluxe I2C bus.** `pinnacle_bringup_i2c_khz` (Deluxe 100 kHz, others 400) is set with I2C_SPEED and
+  read back right after our firmware answers, before any I2C transfer of the open; a mismatch refuses the open.
+  Firmware default change pending (fx2-own-firmware.md §19, datasheets missing). `round13-i2c400.sh` dumps and
+  compares all 128 EEPROM bytes and needs `DELUXE_400K_OK=1` for 400 kHz on the Deluxe; `round13-app.sh` stops
+  on a Deluxe log at 400 kHz.
+- **S3, exactly the embedded build.** The takeover stamps an image id (first 8 bytes of SHA-256 over the image's
+  used bytes, INFO block excluded) into INFO bytes 24-31 (`pinnacle_fx2fw_image_id`; default on, the tool's
+  `fw-load` too). The firmware never reads INFO bytes 18-31 and returns all 32 as loaded, so fw 0.5 needs no
+  change. At the open a running firmware of ours whose INFO lacks this build's id is reloaded (GUID from its
+  INFO block on the 500/510/700/710; the Deluxe reads its ID EEPROM afterwards). A firmware of ours built for
+  the other board is refused (it was a dead clause that went on as "already runs").
+- **GUID.** The app's takeover refuses the load when the vendor firmware gives no GUID (`require_guid`):
+  without it the FireWire side would publish a fallback GUID shared by every such unit on the bus.
+- **S1, IR ring.** The 3-byte loss marker and the record after it are checked for space together (the old check
+  could overrun the ring by 3 bytes and then loop in `take_iso`). Test: a ring of exactly 3 records, full.
+- **S2, two boxes.** `pin_dvlink_poll_async`'s record buffer and `take_iso`'s record buffer are per link (were
+  `static`). Test: two links on two threads, 40 DV frames each, exact; clean under TSan.
+- **S4, bus reset.** The source's GUID (bus info block) is read when it is connected; after a reset it is looked
+  for by GUID (old node ID first), and the connection is re-established with an increment when the reset cleared
+  the plug's count (count 0); a count that survived is left alone (guess: a device that keeps it). A source that is
+  gone, or a failed restore, clears `connected`, so the release never touches another node's plug, and
+  `p1394_disconnect` never decrements a count of 0. From memory, the standards folder being empty: IEC 61883-1
+  (connections restored by their owner within 1 s of a reset) and Linux `cmp_connection_update()` (re-runs the
+  establish lock after a reset; its check refuses a plug that already counts a connection, which implies the
+  count is cleared by the reset). Not testable offline (needs a link): round 13 `unplugfw` and a bus reset by
+  plugging a second node mid-capture.
+- **S5, FCP write responses.** `dv_loop` serves the bus first (`pin_dvlink_service(0)`: queued event records,
+  owed write responses) before taking IR records and before the watchdog's I2C reads. Timing log per answered
+  FCP write: `p1394: FCP write response tl=.. to ....: event 0x.., N ms after the write arrived (max M)`
+  (`owed_answered`, `owed_last_ms`, `owed_max_ms` in `pinnacle_1394_t`). Round 13: collect these lines; the
+  camera's split timeout is about 100 ms (guess from IEEE 1394 SPLIT_TIMEOUT default).
+- **S6, abandoned reader.** A reader thread that does not stop within 5 s marks the link abandoned: it is never
+  brought up again and `pin_dvlink_free` leaks it (logged, `pin_dvlink_abandoned()` counts them) instead of
+  freeing memory and a mutex the thread may still use.
+- **pinnacle_fpkt read loop.** Completions run in whichever thread handles libusb events (also a synchronous
+  EP1 transfer on another thread); the loop's state (`queued[]`, stats, parked flags) is now under a mutex.
+- **Packaging.** `build.sh --no-source-images` / `build.ps1 -NoSourceImages` (`PIN_IMAGES_FROM_SOURCE=OFF`),
+  passed by the three package scripts; build.sh/ps1 always pass the option explicitly so a package build does
+  not stick to the next development build; Android always OFF.

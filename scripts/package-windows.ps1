@@ -137,7 +137,7 @@ if ($nsisVer -match 'v(\d+)\.' -and [int]$Matches[1] -lt 3) { throw "NSIS 3.x is
 # --- 1. application build ----------------------------------------------------------
 if (-not $SkipBuild) {
     Step 'Building the application (scripts\build.ps1)'
-    $a = @{ Config = $Config; Msys2 = $Msys2; Arch = $Arch }
+    $a = @{ Config = $Config; Msys2 = $Msys2; Arch = $Arch; NoSourceImages = $true }   # images in firmware\
     if ($SkipTests) { $a.SkipTests = $true }
     & (Join-Path $PSScriptRoot 'build.ps1') @a
     if (-not $?) { throw 'build.ps1 failed' }

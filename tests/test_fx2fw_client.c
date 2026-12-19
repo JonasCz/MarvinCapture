@@ -31,6 +31,7 @@
 
 #include "pinnacle_device.h"
 #include "pinnacle_fx2fw.h"
+#include "pinnacle_bringup.h"
 #include "pinnacle_cfg_guard.h"
 #include "p1394_transport_i2c_fx2fw.h"
 #include "fx2fw_proto.h"
@@ -1197,6 +1198,12 @@ static void test_takeover_marvin56(pinnacle_fx2ram_image_t *ee700, pinnacle_fx2r
     CHECK(d->ram[FX2FW_INFO_ADDR + FX2FW_INFO_OFF_PID] == 0x12);
     CHECK(!memcmp(d->fw.info + FX2FW_INFO_OFF_GUID, "\x00\x11\x06\x00\xde\xad\xbe\xef", 8));
     CHECK(rep.msg[0] == 0 && !rep.power_unexpected);
+    {   /* review S3: the image id of the unpatched image in the INFO block (default on) */
+        uint8_t iid[8];
+        pinnacle_fx2fw_image_id(ours, iid);
+        CHECK(!memcmp(d->ram + FX2FW_INFO_ADDR + PINNACLE_FX2FW_INFO_OFF_IMAGE_ID, iid, 8));
+        CHECK(pinnacle_fx2fw_info_has_image_id(d->ram + FX2FW_INFO_ADDR, iid));
+    }
 
     /* the 500: PID and power come from its live descriptors */
     rig(&r, d, ee500, M_VENDOR);
@@ -1319,6 +1326,15 @@ static void test_takeover_marvin56(pinnacle_fx2ram_image_t *ee700, pinnacle_fx2r
     e = pinnacle_fx2fw_takeover(&r.c, &r.ram, &r.hio, ours, &o, &rep);
     g_vendor_guid_zero = 0;
     CHECK(e == PINNACLE_FX2FW_OK && !rep.guid_ok && rep.guid_src == PINNACLE_FX2FW_GUID_FROM_NONE);
+
+    /* the same with require_guid (the app's bring-up): refused before anything is written */
+    rig(&r, d, ee700, M_VENDOR);
+    g_vendor_guid_zero = 1;
+    o.require_guid = 1;
+    e = pinnacle_fx2fw_takeover(&r.c, &r.ram, &r.hio, ours, &o, &rep);
+    o.require_guid = 0;
+    g_vendor_guid_zero = 0;
+    CHECK(e == PINNACLE_FX2FW_ERR_REFUSED && !rep.vendor_gone && !rep.load.released && strstr(rep.msg, "GUID"));
 
     /* read-back mismatch: held, replug message */
     rig(&r, d, ee700, M_VENDOR);
@@ -1469,10 +1485,54 @@ static void test_takeover_deluxe(const pinnacle_fx2ram_image_t *ours)
 
 #endif
 
+/* review S3: the image id (no EEPROM dumps needed: synthetic images) */
+static void test_image_id(void)
+{
+    pinnacle_fx2ram_image_t *a = pinnacle_fx2ram_image_new(), *b = pinnacle_fx2ram_image_new();
+    uint8_t ia[8], ib[8], info[32];
+    for (unsigned i = 0; i < 0x1000; i++) {
+        a->mem[i] = (uint8_t)(i * 7);
+        a->used[i] = 1;
+    }
+    memcpy(b, a, sizeof(*a));
+    pinnacle_fx2fw_image_id(a, ia);
+    /* the INFO block (GUID, PID, the id itself) does not change it */
+    pinnacle_fx2fw_fill_info(b, 1, 0, (const uint8_t *)"\x01\x02\x03\x04\x05\x06\x07\x08", 0x0212);
+    pinnacle_fx2fw_info_set_image_id(b, ia);
+    pinnacle_fx2fw_image_id(b, ib);
+    CHECK(!memcmp(ia, ib, 8));
+    memcpy(info, b->mem + FX2FW_INFO_ADDR, 32);
+    CHECK(pinnacle_fx2fw_info_has_image_id(info, ia));
+    CHECK(!memcmp(info + FX2FW_INFO_OFF_GUID, "\x01\x02\x03\x04\x05\x06\x07\x08", 8));
+    /* one code byte, or one more used byte, changes it */
+    b->mem[0x123] ^= 1;
+    pinnacle_fx2fw_image_id(b, ib);
+    CHECK(memcmp(ia, ib, 8) != 0);
+    b->mem[0x123] ^= 1;
+    b->used[0x1000] = 1;
+    pinnacle_fx2fw_image_id(b, ib);
+    CHECK(memcmp(ia, ib, 8) != 0);
+    /* an INFO block without it (a load that did not stamp one, or not ours) */
+    memset(info + PINNACLE_FX2FW_INFO_OFF_IMAGE_ID, 0, 8);
+    CHECK(!pinnacle_fx2fw_info_has_image_id(info, ia));
+    memcpy(info + PINNACLE_FX2FW_INFO_OFF_IMAGE_ID, ia, 8);
+    info[0] = 'X';
+    CHECK(!pinnacle_fx2fw_info_has_image_id(info, ia));
+    free(a);
+    free(b);
+    /* review B1: the bring-up's I2C speed per model (Deluxe 100 kHz until the owner's measurement) */
+    CHECK(pinnacle_bringup_i2c_khz(pinnacle_model_lookup(0x0206)) == 100);
+    CHECK(pinnacle_bringup_i2c_khz(pinnacle_model_lookup(0x0213)) == 400);
+    CHECK(pinnacle_bringup_i2c_khz(pinnacle_model_lookup(0x0223)) == 400);
+    CHECK(pinnacle_bringup_i2c_khz(pinnacle_model_lookup(0x0212)) == 400);
+    CHECK(pinnacle_bringup_i2c_khz(pinnacle_model_lookup(0x0224)) == 400);
+}
+
 int main(void)
 {
+    test_image_id();
     if (eeprom_dumps_missing())
-        return 77;
+        return failures ? 1 : 77;
     printf("board %d\n", BOARD);
     test_guard();
     test_mirror();

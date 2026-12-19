@@ -180,6 +180,7 @@ void p1394_rx_ar_packet(pinnacle_1394_t *l, int response, const uint8_t *d, unsi
         if ((size_t)l->n_owed < cap) {
             l->owed[l->n_owed].tl = (uint8_t)tl;
             l->owed[l->n_owed].src = src;
+            l->owed[l->n_owed].t_ms = now_ms();
             l->n_owed++;
         } else {
             /* The sender retries until it times out; nothing else is lost. */
@@ -405,16 +406,30 @@ static void write_resp_header(uint32_t hdr[4], uint8_t tl, uint16_t src)
     hdr[3] = 0;
 }
 
+/* The write-response latency log (hardware round 13): one INFO line per answered FCP write. */
+static void owed_done(pinnacle_1394_t *l, uint8_t tl, uint16_t src, unsigned long long t_ms, int evt)
+{
+    unsigned long long now = now_ms();
+    unsigned ms = now > t_ms ? (unsigned)(now - t_ms) : 0;
+    l->owed_answered++;
+    l->owed_last_ms = ms;
+    if (ms > l->owed_max_ms)
+        l->owed_max_ms = ms;
+    pin_logf(PIN_LOG_INFO, "p1394: FCP write response tl=%u to %04x: event 0x%02x, %u ms after the write "
+             "arrived (max %u)\n", tl, src, evt & 0xff, ms, l->owed_max_ms);
+}
+
 void p1394_answer_owed(pinnacle_1394_t *l)
 {
     while (l->n_owed > 0) {
         uint8_t tl = l->owed[0].tl;
         uint16_t src = l->owed[0].src;
+        unsigned long long t = l->owed[0].t_ms;
         memmove(l->owed, l->owed + 1, sizeof(l->owed[0]) * (size_t)--l->n_owed);
         uint32_t hdr[4];
         write_resp_header(hdr, tl, src);
         int evt = p1394_submit(l, hdr, 12, NULL, 0);
-        pin_logf(PIN_LOG_DEBUG, "p1394: write response tl=%u -> event 0x%02x\n", tl, evt);
+        owed_done(l, tl, src, t, evt);
     }
 }
 
@@ -625,8 +640,7 @@ void p1394_async_service(pinnacle_1394_t *l)
         l->at_async_tries = 0;
         if (kind == P1394_AT_WRITE_RESP) {
             if (l->n_owed > 0) {
-                pin_logf(PIN_LOG_DEBUG, "p1394: write response tl=%u -> event 0x%02x\n",
-                         l->owed[0].tl, evt);
+                owed_done(l, l->owed[0].tl, l->owed[0].src, l->owed[0].t_ms, evt);
                 pop_owed_head(l);
             }
         } else if (l->avc_pending && l->avc_state == P1394_AVC_SENT) {

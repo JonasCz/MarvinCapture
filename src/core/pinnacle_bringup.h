@@ -28,6 +28,11 @@
  *                           the image), the Deluxe (boots blank) by RAM load + re-enumeration,
  *                           followed on its port path. Every open raises PA3 (the FPGA's I2C
  *                           block held, our images' outputs cleared: pinnacle_fx2fw_open).
+ *                           A firmware of ours that already runs is kept only when its INFO
+ *                           block carries this build's image id (pinnacle_fx2fw_image_id),
+ *                           else ours is loaded over it. Then the I2C bus speed of the model
+ *                           (pinnacle_bringup_i2c_khz) is set and read back before any I2C
+ *                           transfer, then the GUID is read.
  *   pinnacle_bringup_load   the mode's image (pinnacle_mode.h) from the image directories,
  *                           checked against the hash manifest (refused otherwise), loaded with
  *                           its own IFCLK / PRST# policy (pinnacle_fx2fw_load_image: power on
@@ -62,6 +67,7 @@ typedef struct {
     int loaded_fw;                  /* this open loaded it (0: it already ran) */
     int vendor_before;              /* the vendor firmware ran before (500/510/700/710) */
     int reenumerated;               /* the Deluxe: the unit was followed to its new handle */
+    unsigned i2c_khz;               /* the I2C bus speed set at the open (pinnacle_bringup_i2c_khz) */
     /* the FPGA */
     pinnacle_mode_t mode;           /* whose image runs now (NONE: none loaded by us) */
     const pin_image_entry_t *image; /* its manifest entry */
@@ -77,6 +83,11 @@ typedef struct {
 } pinnacle_bringup_t;
 
 void pinnacle_bringup_init(pinnacle_bringup_t *b, pinnacle_device_t *dev, pinnacle_lock_t *lock);
+
+/* The I2C bus speed (kHz) the open sets for the model, right after our firmware answers and before
+ * any I2C transfer: 100 on the MovieBox Deluxe (its ID EEPROM, until the owner's measurement allows
+ * 400), 400 on the others. */
+unsigned pinnacle_bringup_i2c_khz(const pinnacle_model_t *m);
 
 /* Our firmware on the unit (see above). PINNACLE_OK, or: ERR_NO_FX2_FIRMWARE (the build has no
  * image for this board, or the load / probe failed: b->msg), ERR_FD_REENUMERATE (a Deluxe opened

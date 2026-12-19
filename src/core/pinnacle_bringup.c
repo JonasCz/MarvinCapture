@@ -59,6 +59,38 @@ static int board_of(const pinnacle_device_t *dev)
     return pinnacle_fx2fw_board_for_model(dev->model);
 }
 
+unsigned pinnacle_bringup_i2c_khz(const pinnacle_model_t *m)
+{
+    /* The I2C bus speed per board (handoff 2026-12-18 section 6, review B1): the MovieBox Deluxe's
+     * ID EEPROM (24C01-class at 0xa0, probably a Microchip 24C01C: VCC 4.5-5.5 V, VIH 0.7 VCC, no
+     * WP pin; it holds the C0 VID/PID header and the GUID) shares the bus with the SAA7113, the
+     * ADV717x and the FPGA. Until the owner has measured its VCC and the pull-ups, the Deluxe runs
+     * the whole bus at 100 kHz as the vendor did. Change this line once the measurement allows
+     * 400 kHz (fx2-own-firmware.md section 19). The 500/510/700/710 boot EEPROM loader sets 400 kHz
+     * itself (C2 config 0x41). */
+    if (m && m->fx2_board == PINNACLE_MODEL_FX2_DELUXE)
+        return 100;
+    return 400;
+}
+
+/* The bus speed of the policy above, set and read back, before any I2C transfer of this open
+ * (fw 0.5 starts at 400 kHz on every board: I2C_START_400K). 0, or -1 with b->msg. */
+static int set_i2c_speed(pinnacle_bringup_t *b)
+{
+    unsigned khz = pinnacle_bringup_i2c_khz(b->dev->model);
+    int fast = khz >= 400;
+    uint8_t i2ctl = 0xff;
+    pinnacle_fx2fw_err_t e = pinnacle_fx2fw_i2c_speed(&b->fw, fast, &i2ctl);
+    if (e != PINNACLE_FX2FW_OK || (i2ctl & 0x01) != (fast ? 0x01 : 0x00)) {
+        msg(b, "the I2C bus could not be set to %u kHz (%s, I2CTL %02x)", khz,
+            e ? pinnacle_fx2fw_strerror(e) : "read back differs", i2ctl);
+        return -1;
+    }
+    b->i2c_khz = khz;
+    pin_logf(PIN_LOG_INFO, "bringup: I2C %u kHz (I2CTL %02x, %s)\n", khz, i2ctl, b->dev->model->name);
+    return 0;
+}
+
 /* Our firmware answers already: PROBE (+ PA3 high). */
 static pinnacle_fx2fw_err_t try_open(pinnacle_bringup_t *b, unsigned vendor_wait_ms)
 {
@@ -90,35 +122,54 @@ pinnacle_status_t pinnacle_bringup_open(pinnacle_bringup_t *b)
     int board = board_of(dev);
     pinnacle_progress(dev, "Talking to the USB controller", -1);
 
-    /* 1. our firmware may run already (an earlier session since the plug-in) */
+    /* the firmware this build carries, and its identity (stamped into the INFO block at the load) */
+    const pinnacle_fx2fw_blob_t *blob = pinnacle_fx2fw_embedded(board, PINNACLE_FX2FW_FULL);
+    if (!blob) {
+        msg(b, "this build has no FX2 firmware for the %s (scripts/fx2fw-embed.sh)", dev->model->name);
+        return PINNACLE_ERR_NO_FX2_FIRMWARE;
+    }
+    uint16_t code_end = board == PINNACLE_FX2FW_BOARD_DELUXE ? PINNACLE_FX2RAM_CODE_END_FX2
+                                                              : PINNACLE_FX2RAM_CODE_END_LP;
+    pinnacle_fx2ram_image_t *img = pinnacle_fx2ram_image_new();
+    if (!img || pinnacle_fx2fw_image_from_blob(blob, code_end, img) != PINNACLE_FX2FW_OK) {
+        free(img);
+        msg(b, "the embedded FX2 firmware %s does not fit this unit", blob->name);
+        return PINNACLE_ERR_NO_FX2_FIRMWARE;
+    }
+    uint8_t image_id[PINNACLE_FX2FW_IMAGE_ID_LEN];
+    pinnacle_fx2fw_image_id(img, image_id);
+
+    /* 1. our firmware may run already (an earlier session since the plug-in); it is kept only when it
+     * is exactly this build's (the image id in its INFO block), else ours is loaded over it */
     pinnacle_fx2fw_err_t e = try_open(b, 150);
     int reload = 0;
     if (e == PINNACLE_FX2FW_OK) {
-        b->open = 1;
-        pin_logf(PIN_LOG_INFO, "bringup: our FX2 firmware %u.%u (protocol %u.%u) already runs\n", b->probe.fw_major,
-                 b->probe.fw_minor, b->probe.proto_major, b->probe.proto_minor);
-    } else {
+        uint8_t info[FX2FW_INFO_LEN];
+        if (pinnacle_fx2fw_info(&b->fw, info) == PINNACLE_FX2FW_OK && pinnacle_fx2fw_info_has_image_id(info, image_id)) {
+            b->open = 1;
+            pin_logf(PIN_LOG_INFO, "bringup: our FX2 firmware %u.%u (protocol %u.%u) already runs\n",
+                     b->probe.fw_major, b->probe.fw_minor, b->probe.proto_major, b->probe.proto_minor);
+        } else {
+            reload = 1;
+            pin_logf(PIN_LOG_INFO, "bringup: our FX2 firmware %u.%u runs but is not this build's %s (image id "
+                     "differs): loading it over\n", b->probe.fw_major, b->probe.fw_minor, blob->name);
+        }
+    } else if (e == PINNACLE_FX2FW_ERR_PROTO) {
         /* a build of ours this host does not speak, or the minimal build: load over it */
-        reload = e == PINNACLE_FX2FW_ERR_PROTO || (e == PINNACLE_FX2FW_OK && b->probe.variant != PINNACLE_FX2FW_FULL);
+        reload = 1;
+    } else if (e == PINNACLE_FX2FW_ERR_MODEL) {
+        /* ours, built for the other board: never loaded over (a wrong model table entry, or a unit
+         * that is not what its PID says) */
+        free(img);
+        return PINNACLE_ERR_NO_FX2_FIRMWARE;
     }
-    if (cancelled(b))
+    if (cancelled(b)) {
+        free(img);
         return PINNACLE_ERR_CANCELLED;
+    }
 
     if (!b->open) {
         /* 2. load it into RAM (section 8 of fx2-own-firmware.md; the EEPROM is never written) */
-        const pinnacle_fx2fw_blob_t *blob = pinnacle_fx2fw_embedded(board, PINNACLE_FX2FW_FULL);
-        if (!blob) {
-            msg(b, "this build has no FX2 firmware for the %s (scripts/fx2fw-embed.sh)", dev->model->name);
-            return PINNACLE_ERR_NO_FX2_FIRMWARE;
-        }
-        uint16_t code_end = board == PINNACLE_FX2FW_BOARD_DELUXE ? PINNACLE_FX2RAM_CODE_END_FX2
-                                                                  : PINNACLE_FX2RAM_CODE_END_LP;
-        pinnacle_fx2ram_image_t *img = pinnacle_fx2ram_image_new();
-        if (!img || pinnacle_fx2fw_image_from_blob(blob, code_end, img) != PINNACLE_FX2FW_OK) {
-            free(img);
-            msg(b, "the embedded FX2 firmware %s does not fit this unit", blob->name);
-            return PINNACLE_ERR_NO_FX2_FIRMWARE;
-        }
         char id[96] = "";
         int old_addr = -1;
         if (pinnacle_device_port(dev, id, sizeof(id), &old_addr) != 0)
@@ -142,7 +193,10 @@ pinnacle_status_t pinnacle_bringup_open(pinnacle_bringup_t *b)
         to.board = board;
         to.image_board = blob->board;
         to.pid = dev->model->pid;
-        to.read_guid = 1;
+        /* the Deluxe's GUID is its ID EEPROM's, read after the bus speed is set (step 4) */
+        to.read_guid = board != PINNACLE_FX2FW_BOARD_DELUXE;
+        to.require_guid = 1;
+        to.stamp_image_id = 1;
         to.want_alt = 0;
         to.reload = reload;
         to.no_vendor_ok = board == PINNACLE_FX2FW_BOARD_DELUXE;
@@ -151,6 +205,7 @@ pinnacle_status_t pinnacle_bringup_open(pinnacle_bringup_t *b)
         pinnacle_fx2fw_attach(&b->fw, dev);
         e = pinnacle_fx2fw_takeover(&b->fw, &ram, &hio, img, &to, &rep);
         free(img);
+        img = NULL;
         b->vendor_before = rep.vendor_before;
         if (e != PINNACLE_FX2FW_OK) {
             msg(b, "loading our FX2 firmware failed: %s%s%s", pinnacle_fx2fw_strerror(e), rep.msg[0] ? ": " : "",
@@ -193,6 +248,14 @@ pinnacle_status_t pinnacle_bringup_open(pinnacle_bringup_t *b)
         pin_logf(PIN_LOG_INFO, "bringup: our FX2 firmware %u.%u loaded (%s%s)\n", b->probe.fw_major,
                  b->probe.fw_minor, rep.vendor_before ? "the vendor firmware ran before" : "the unit was blank",
                  b->reenumerated ? ", re-enumerated" : ", no re-enumeration");
+    }
+    free(img);
+
+    /* 3b. the bus speed of the board's policy, before any I2C transfer (the GUID read below is the
+     * first one) */
+    if (set_i2c_speed(b) != 0) {
+        b->open = 0;
+        return PINNACLE_ERR_NO_FX2_FIRMWARE;
     }
 
     /* 4. the GUID (INFO block; the Deluxe: its ID EEPROM through our I2C read) */
