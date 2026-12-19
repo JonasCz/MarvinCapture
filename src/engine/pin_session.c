@@ -4939,10 +4939,14 @@ static int analog_tick(void *user)
     pin_session_unlock(s);
     /* not before a restart: that sets the field rate along with the new standard */
     if (!s->analog_restart && want_fixed != s->analog_cfg.fixed_field_rate &&
-        ASRC(s, set_fixed_field_rate, want_fixed) == PINNACLE_OK)
+        ASRC(s, set_fixed_field_rate, want_fixed) == PINNACLE_OK) {
+        /* the session's copy follows the source's (the source keeps its own cfg): without this the
+         * SAA7113 register 08 was written and this line logged on every tick (round 13, 40 / s) */
+        s->analog_cfg.fixed_field_rate = want_fixed;
         pin_logf(PIN_LOG_DEBUG, "session: analog field rate %s\n",
                  want_fixed ? (pinnacle_std_is_60hz(s->analog_cfg.standard) ? "fixed at 60 Hz" : "fixed at 50 Hz")
                             : "detected from the source");
+    }
     rate_flush(s);
 
     if (handle_inline_commands(s, 0)) {

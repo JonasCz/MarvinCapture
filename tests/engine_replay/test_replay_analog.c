@@ -55,6 +55,22 @@ static void write_dump(const char *path)
     fclose(f);
 }
 
+/* the process-wide log lines queued so far that contain `what` (NULL: just drain) */
+static int count_log_lines(const char *what)
+{
+    int n = 0;
+    pin_event_t ev;
+    for (;;) {
+        memset(&ev, 0, sizeof(ev));
+        ev.size = sizeof(ev);
+        if (!pin_poll_event(NULL, &ev))
+            break;
+        if (what && ev.kind == PIN_EVT_LOG && strstr(ev.text, what))
+            n++;
+    }
+    return n;
+}
+
 int main(void)
 {
     const char *dump = "analog_replay_acap.bin";
@@ -105,13 +121,26 @@ int main(void)
     strncpy(opts.path, out, sizeof(opts.path) - 1);
     opts.format_analog = PIN_FMT_ANALOG_AVI;
     opts.start_deck = 0;
+    /* the field rate is fixed once for the capture and freed once after it: the session's tick
+     * rewrote it (an SAA7113 write + a log line) on every tick before (round 13: 40 lines / s) */
+    pin_set_log_level(0);
+    count_log_lines(NULL);
     CHECK(pin_capture_start(s, &opts, 1) == PIN_OK);
     pin_test_wait_state(s, PIN_STATE_CAPTURING, PIN_STATE_ERROR, 5000, &snap);
     CHECK(snap.state == PIN_STATE_CAPTURING);
-    pin_test_sleep_ms(2500);
+    int rate_lines = 0;
+    for (int t = 0; t < 125; t++) {   /* 2.5 s, the log queue drained as it fills */
+        pin_test_sleep_ms(20);
+        rate_lines += count_log_lines("analog field rate");
+    }
     CHECK(pin_capture_stop(s) == PIN_OK);
     pin_test_wait_state(s, PIN_STATE_READY, PIN_STATE_ERROR, 10000, &snap);
     CHECK(snap.state == PIN_STATE_READY);
+    pin_test_sleep_ms(300);
+    rate_lines += count_log_lines("analog field rate");
+    pin_set_log_level(1);
+    printf("field rate log lines over the capture: %d\n", rate_lines);
+    CHECK(rate_lines >= 1 && rate_lines <= 2);
     printf("frames %llu, with errors %llu, dropped %llu\n", (unsigned long long)snap.frames,
            (unsigned long long)snap.frames_error, (unsigned long long)snap.frames_dropped);
     CHECK(snap.frames >= 40);
