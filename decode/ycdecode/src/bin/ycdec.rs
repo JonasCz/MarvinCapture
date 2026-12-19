@@ -9,7 +9,7 @@
 //! `--bench` reports one thread and the threads given (or the default).
 
 use marvindecode::bench::Synth;
-use marvindecode::decoder::{Config, Decoder, Input};
+use marvindecode::decoder::{Config, Decoder, Input, Sep};
 use std::fs::File;
 use std::io::{BufWriter, Read, Seek, SeekFrom, Write};
 
@@ -24,6 +24,7 @@ fn main() {
     let mut synth = false;
     let mut synth_jitter = 2.0;
     let mut bench: Option<f64> = None;
+    let mut pairs = false;
     let mut i = 0;
     let next = |i: &mut usize| -> String {
         *i += 1;
@@ -39,6 +40,12 @@ fn main() {
             "-t" => secs = next(&mut i).parse().unwrap(),
             "--y-phase" => cfg.y_phase = Some(if next(&mut i) == "even" { 0 } else { 1 }),
             "--composite" => cfg.input = Input::Composite,
+            // an old MarvinRawCapture composite file: both bytes of every pair the same
+            "--composite-pairs" => {
+                cfg.input = Input::Composite;
+                pairs = true;
+            }
+            "--sep" => cfg.sep = if next(&mut i) == "1d" { Sep::OneD } else { Sep::Transform },
             "--no-tbc" => cfg.tbc = false,
             "--no-delay-line" => cfg.delay_line = false,
             "--chroma-delay" => cfg.chroma_delay = next(&mut i).parse().unwrap(),
@@ -59,10 +66,12 @@ fn main() {
     }
     if let Some(s) = bench {
         let level = unsafe { std::ffi::CStr::from_ptr(marvindecode::mcd_cpu_level()) }.to_string_lossy();
-        println!("{level}, 1 thread: {:.2}x real time", marvindecode::bench::run(s, 1));
+        let inp = cfg.input;
+        let what = if inp == Input::Composite { "composite" } else { "S-Video" };
+        println!("{level}, {what}, 1 thread: {:.2}x real time", marvindecode::bench::run_input(s, 1, inp));
         let n = Decoder::new(Config { threads: cfg.threads, ..Config::default() }).threads();
         if n > 1 {
-            println!("{level}, {n} threads: {:.2}x real time", marvindecode::bench::run(s, cfg.threads));
+            println!("{level}, {what}, {n} threads: {:.2}x real time", marvindecode::bench::run_input(s, cfg.threads, inp));
         }
         return;
     }
@@ -81,7 +90,9 @@ fn main() {
     if let Some(o) = out.as_mut() {
         write!(o, "YUV4MPEG2 W{w} H{h} F25:1 It A16:15 C422\n").unwrap();
     }
-    let bytes_per_sec = 27_000_000f64;
+    // composite (araw, decimated): one byte a sample
+    let one = dec.config().input == Input::Composite && !pairs;
+    let bytes_per_sec = if one { 13_500_000f64 } else { 27_000_000f64 };
     let limit = if secs.is_finite() { (secs * bytes_per_sec) as u64 } else { u64::MAX };
     let mut fed = 0u64;
     let mut buf = vec![0u8; 1 << 20];
@@ -101,7 +112,19 @@ fn main() {
     } else {
         let mut f = File::open(input.expect("input file")).expect("open input");
         f.seek(SeekFrom::Start(((skip * bytes_per_sec) as u64) & !1)).unwrap();
-        Box::new(move |b: &mut [u8]| f.read(b).unwrap_or(0))
+        if pairs {
+            let mut tmp = Vec::new();
+            Box::new(move |b: &mut [u8]| {
+                tmp.resize(b.len() * 2, 0);
+                let n = f.read(&mut tmp).unwrap_or(0) / 2;
+                for k in 0..n {
+                    b[k] = tmp[2 * k];
+                }
+                n
+            })
+        } else {
+            Box::new(move |b: &mut [u8]| f.read(b).unwrap_or(0))
+        }
     };
     let t0 = std::time::Instant::now();
     let mut frames = 0u64;
@@ -116,8 +139,8 @@ fn main() {
         fed += n as u64;
         dec.push(&buf[..n]);
         drain(&mut dec, &mut out, &mut planes, &mut frames);
-        if stats && fed / 27_000_000 > sec {
-            sec = fed / 27_000_000;
+        if stats && fed / bytes_per_sec as u64 > sec {
+            sec = fed / bytes_per_sec as u64;
             let s = dec.status();
             eprintln!(
                 "{:4}s yph {} H{} V{} C{} tip {:5.1} blank {:5.1} burst {:5.1} jit {:.2} per {:.3} coast {} rep {} drop {} tipclip {:.4} whclip {:.5} gain {:+}",
