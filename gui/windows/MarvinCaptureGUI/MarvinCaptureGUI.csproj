@@ -108,7 +108,7 @@
     <PinnacleCoreFiles Include="$(PinnacleCoreDir)\marvin-core.dll" Condition="Exists('$(PinnacleCoreDir)\marvin-core.dll')" />
     <PinnacleCoreFiles Include="$(PinnacleCoreDir)\libusb-1.0.dll" Condition="Exists('$(PinnacleCoreDir)\libusb-1.0.dll')" />
     <PinnacleCoreFiles Include="$(PinnacleRuntimeDllDir)\libwinpthread-1.dll" Condition="Exists('$(PinnacleCoreDir)\marvin-core.dll') And Exists('$(PinnacleRuntimeDllDir)\libwinpthread-1.dll')" />
-    <!-- The FPGA bitstreams: the core build puts them in firmware\ next to the DLL; the core
+    <!-- Our FPGA images (dv.rbf, acap.rbf, ...): the core build puts them in firmware\ next to the DLL; the core
          looks for firmware\ next to itself. -->
     <PinnacleFirmwareFiles Include="$(PinnacleCoreDir)\firmware\*.*" />
   </ItemGroup>

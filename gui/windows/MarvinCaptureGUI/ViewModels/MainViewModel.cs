@@ -229,6 +229,35 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         PushOutputHint();
     }
 
+    // Which inputs this build has (pin_input_available; the analog ones only once the core has an
+    // analog source). Asked again on every RefreshInputs, so they come back by themselves.
+    [ObservableProperty] private bool _sVideoAvailable = true;
+    [ObservableProperty] private bool _compositeAvailable = true;
+    // null while available (no empty tooltip)
+    [ObservableProperty] private string? _sVideoUnavailableText;
+    [ObservableProperty] private string? _compositeUnavailableText;
+
+    /// <summary>The core's reason the analog inputs are off ("" while both are available), shown under the inputs.</summary>
+    [ObservableProperty] private string _analogUnavailableHint = "";
+
+    /// <summary>Re-reads which inputs the core can bring up; an unavailable selected input falls back to DV.</summary>
+    public void RefreshInputs()
+    {
+        SVideoAvailable = Native.InputAvailable(PinInput.SVideo, out var whyS);
+        CompositeAvailable = Native.InputAvailable(PinInput.Composite, out var whyC);
+        SVideoUnavailableText = SVideoAvailable || whyS.Length == 0 ? null : whyS;
+        CompositeUnavailableText = CompositeAvailable || whyC.Length == 0 ? null : whyC;
+        AnalogUnavailableHint = !SVideoAvailable ? whyS : !CompositeAvailable ? whyC : "";
+        if (UsableInput(InputIndex) != InputIndex)
+        {
+            InputIndex = (int)PinInput.Dv;
+        }
+    }
+
+    /// <summary>i if the core has that input, otherwise DV (a saved or command-line analog input).</summary>
+    private static int UsableInput(int i) =>
+        i != (int)PinInput.Dv && !Native.InputAvailable((PinInput)i, out _) ? (int)PinInput.Dv : i;
+
     // ================================================================== analog
 
     public ObservableCollection<StdItem> Standards { get; } = new();
@@ -671,6 +700,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
             _decoderOptionsAll[c] = new ControlSliderViewModel(c, OnSliderChanged);
         }
         RebuildDecoderOptions();
+        RefreshInputs();
 
         Standards.Add(new StdItem(PinStd.Auto, "Auto"));
         for (int i = 1; i < (int)PinStd.Count; i++)
@@ -1567,7 +1597,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         _loading = true;
         try
         {
-            InputIndex = Math.Clamp(LoadInt("gui.last_input", 0), 0, 2);
+            InputIndex = UsableInput(Math.Clamp(LoadInt("gui.last_input", 0), 0, 2));
             AnalogAspectIndex = Math.Clamp(LoadInt("gui.aspect_analog", 0), 0, 2);
             LoadOutput("analog", "analog", out var analogDir, out var analogName);
             AnalogOutputDir = analogDir;
@@ -1649,7 +1679,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
     {
         if (l.HasInput != 0)
         {
-            InputIndex = (int)l.Input;
+            InputIndex = UsableInput((int)l.Input); // an input this build lacks: DV
         }
         if (l.HasStd != 0)
         {

@@ -213,9 +213,22 @@
                                     </Style>
                                 </RadioButtons.Resources>
                                 <RadioButton Content="DV / HDV" AutomationProperties.HelpText="FireWire camera or deck; DV and HDV are detected automatically" />
-                                <RadioButton Content="S-Video" />
-                                <RadioButton Content="Composite" />
+                                <!-- enabled only when the core has the input (pin_input_available); the reason is
+                                     the tooltip / help text and the caption below -->
+                                <RadioButton Content="S-Video"
+                                             IsEnabled="{x:Bind VM.SVideoAvailable, Mode=OneWay}"
+                                             ToolTipService.ToolTip="{x:Bind VM.SVideoUnavailableText, Mode=OneWay}"
+                                             AutomationProperties.HelpText="{x:Bind VM.SVideoUnavailableText, Mode=OneWay}" />
+                                <RadioButton Content="Composite"
+                                             IsEnabled="{x:Bind VM.CompositeAvailable, Mode=OneWay}"
+                                             ToolTipService.ToolTip="{x:Bind VM.CompositeUnavailableText, Mode=OneWay}"
+                                             AutomationProperties.HelpText="{x:Bind VM.CompositeUnavailableText, Mode=OneWay}" />
                             </RadioButtons>
+                            <TextBlock Style="{StaticResource CaptionTextBlockStyle}"
+                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                       Text="{x:Bind VM.AnalogUnavailableHint, Mode=OneWay}"
+                                       TextWrapping="Wrap"
+                                       Visibility="{x:Bind local:MainWindow.HasText(VM.AnalogUnavailableHint), Mode=OneWay}" />
                         </StackPanel>
                     </Border>
 

@@ -171,6 +171,9 @@ final class Core {
     static native long open(String deviceId, int[] status);
     static native void close(long s);
     static native int setInput(long s, int input);
+    /** null when this build can bring up the input (pin_input_available), else the reason for the user
+     *  (the analog inputs until the core has an analog source; pin_set_input then says ERR_UNSUPPORTED). */
+    static native String inputUnavailable(int input);
     static native int setStandard(long s, int std);
     static native int[] getControl(long s, int control);
     static native String controlLabel(long s, int control);

@@ -14,6 +14,7 @@
 // You should have received a copy of the GNU Affero General Public License
 // along with this program. If not, see <https://www.gnu.org/licenses/>.
 
+import AppKit
 import SwiftUI
 
 /// Device picker and the input selector.
@@ -34,16 +35,21 @@ struct SourceCard: View {
                 .frame(maxWidth: .infinity)
             // The device itself is in the pop-up; only the USB-hub warning is worth a line of its own.
             if let d = model.selectedDevice, d.isBehindHub { HubWarning(device: d) }
-            Picker("Input", selection: $m.inputIndex) {
-                Text("DV / HDV").tag(0)
-                Text("S-Video").tag(1)
-                Text("Composite").tag(2)
+            // An input the core cannot bring up (pin_input_available) is a disabled segment with the
+            // core's reason as its tooltip and as the caption below.
+            InputSegments(
+                labels: ["DV / HDV", "S-Video", "Composite"],
+                tips: ["DV / HDV: FireWire camera or deck, DV and HDV are detected automatically",
+                       model.inputUnavailableText[1] ?? "S-Video", model.inputUnavailableText[2] ?? "Composite"],
+                enabled: (0..<3).map { model.isInputAvailable($0) },
+                selection: model.inputIndex,
+                onSelect: { m.inputIndex = $0 })
+                .disabled(!model.isIdle)
+            if let hint = model.analogUnavailableHint {
+                Text(hint)
+                    .font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .disabled(!model.isIdle)
-            .accessibilityLabel("Input")
-            .help("DV / HDV: FireWire camera or deck, DV and HDV are detected automatically")
         }
     }
 }
@@ -59,5 +65,45 @@ private struct HubWarning: View {
             .truncationMode(.middle)
             .help(device.hubHint ?? "")
             .accessibilityLabel(device.accessibilityName)
+    }
+}
+
+/// The input selector as a real segmented control: SwiftUI's segmented Picker cannot disable one
+/// segment or give it its own tooltip, NSSegmentedControl can.
+private struct InputSegments: NSViewRepresentable {
+    let labels: [String]
+    let tips: [String]
+    let enabled: [Bool]
+    let selection: Int
+    let onSelect: (Int) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeNSView(context: Context) -> NSSegmentedControl {
+        let c = NSSegmentedControl(labels: labels, trackingMode: .selectOne,
+                                   target: context.coordinator, action: #selector(Coordinator.changed(_:)))
+        c.segmentDistribution = .fillEqually
+        c.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        c.setAccessibilityLabel("Input")
+        return c
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSSegmentedControl, context: Context) -> CGSize? {
+        CGSize(width: proposal.width ?? nsView.intrinsicContentSize.width, height: nsView.intrinsicContentSize.height)
+    }
+
+    func updateNSView(_ c: NSSegmentedControl, context: Context) {
+        context.coordinator.onSelect = onSelect
+        c.isEnabled = context.environment.isEnabled
+        for i in 0..<c.segmentCount {
+            c.setEnabled(i < enabled.count ? enabled[i] : true, forSegment: i)
+            c.setToolTip(i < tips.count ? tips[i] : nil, forSegment: i)
+        }
+        if c.selectedSegment != selection { c.selectedSegment = selection }
+    }
+
+    @MainActor final class Coordinator: NSObject {
+        var onSelect: (Int) -> Void = { _ in }
+        @objc func changed(_ sender: NSSegmentedControl) { onSelect(sender.selectedSegment) }
     }
 }

@@ -77,7 +77,13 @@ final class Settings {
 
     // ---- typed accessors -------------------------------------------------------------------
 
-    static int input() { return clamp(getInt("gui.last_input", Core.INPUT_DV), 0, 2); }
+    /** The saved input; DV when this build lacks it (pin_input_available: the analog inputs until
+     *  the core has an analog source). */
+    static int input() { return usableInput(clamp(getInt("gui.last_input", Core.INPUT_DV), 0, 2)); }
+    /** i if the core can bring that input up, otherwise DV. */
+    static int usableInput(int i) {
+        return i == Core.INPUT_DV || Core.inputUnavailable(i) == null ? i : Core.INPUT_DV;
+    }
     static int standard() { return clamp(getInt("gui.std", 0), 0, Core.STD_COUNT - 1); }
     static int aspect(int kind) { return clamp(getInt("gui.aspect_" + kindKey(kind), 0), 0, 2); }
     /** The kind's format stores an aspect (not raw .dv / .m2t): only then the aspect setting is enabled. */

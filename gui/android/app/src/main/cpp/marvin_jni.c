@@ -536,6 +536,16 @@ MJ_FN(jlong, open)(JNIEnv *env, jclass c, jstring id, jintArray status)
 
 MJ_FN(void, close)(JNIEnv *env, jclass c, jlong s) { (void)env; (void)c; pin_close(S(s)); }
 MJ_FN(jint, setInput)(JNIEnv *env, jclass c, jlong s, jint in) { (void)env; (void)c; return (jint)pin_set_input(S(s), (pin_input_t)in); }
+/* Whether this build can bring up the input at all (pin_input_available): null when it can,
+ * otherwise the reason for the user (the analog inputs until the core has an analog source). */
+MJ_FN(jstring, inputUnavailable)(JNIEnv *env, jclass c, jint in)
+{
+    (void)c;
+    char why[256];
+    if (pin_input_available((pin_input_t)in, why, sizeof(why)))
+        return NULL;
+    return mj_string(env, why[0] ? why : pin_strerror(PIN_ERR_UNSUPPORTED));
+}
 MJ_FN(jint, setStandard)(JNIEnv *env, jclass c, jlong s, jint std) { (void)env; (void)c; return (jint)pin_set_standard(S(s), (pin_std_t)std); }
 MJ_FN(jint, setControl)(JNIEnv *env, jclass c, jlong s, jint ctl, jint v) { (void)env; (void)c; return (jint)pin_set_control(S(s), (pin_control_t)ctl, v); }
 MJ_FN(void, setAspect)(JNIEnv *env, jclass c, jlong s, jint a) { (void)env; (void)c; pin_set_aspect(S(s), (pin_aspect_t)a); }

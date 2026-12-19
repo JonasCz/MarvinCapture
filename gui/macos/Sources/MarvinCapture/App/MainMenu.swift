@@ -224,7 +224,7 @@ final class MenuController: NSObject, NSMenuDelegate, NSMenuItemValidation {
         if let c = Self.command(forTag: sender.tag) { model?.userRequestedDeck(c) }
     }
     @objc private func selectInput(_ sender: NSMenuItem) {
-        if let m = model, m.isIdle { m.inputIndex = sender.tag }
+        if let m = model, m.isIdle, m.isInputAvailable(sender.tag) { m.inputIndex = sender.tag }
     }
     @objc private func toggleMute(_ sender: Any?) { model?.isMuted.toggle() }
     @objc private func showCommandLineHelp(_ sender: Any?) { app?.openHelpFromMenu() }
@@ -281,7 +281,8 @@ final class MenuController: NSObject, NSMenuDelegate, NSMenuItemValidation {
             }
         case #selector(selectInput(_:)):
             item.state = m.inputIndex == item.tag ? .on : .off
-            return m.isIdle
+            item.toolTip = m.inputUnavailableText.indices.contains(item.tag) ? m.inputUnavailableText[item.tag] : nil
+            return m.isIdle && m.isInputAvailable(item.tag)
         case #selector(toggleMute(_:)):
             item.state = m.isMuted ? .on : .off
             return true

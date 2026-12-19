@@ -187,6 +187,8 @@ if(PIN_BUILD_TESTS)
     pinnacle_engine_test(test_pin_dvunits)
     pinnacle_engine_test(test_pin_mode)
     target_link_libraries(test_pin_mode PRIVATE pinnacle_core)
+endif()
+
 # analog engine (docs/handoff/analog-engine.md): capture assembly for acap / araw (frame slots from
 # the audio count) and the aplay playout feed (timeline, per-line audio, A/V sync clip)
 target_sources(pinnacle_engine_pure PRIVATE pin_anacap.c pin_anaplay.c)
