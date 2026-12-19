@@ -35,6 +35,10 @@ target_include_directories(pinnacle_playout_pure PUBLIC ${CMAKE_CURRENT_SOURCE_D
 # Threads: pout_runner.
 target_link_libraries(pinnacle_playout_pure PUBLIC pinnacle_engine_pure pinnacle_core Threads::Threads)
 target_compile_features(pinnacle_playout_pure PUBLIC c_std_11)
+if(WIN32)
+    # pout_runner: timeBeginPeriod (a 1 ms pump gap needs a 1 ms timer)
+    target_link_libraries(pinnacle_playout_pure PUBLIC winmm)
+endif()
 
 if(PIN_BUILD_TESTS)
     file(GLOB _pout_tests CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/tests/playout/test_*.c)

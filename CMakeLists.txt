@@ -331,32 +331,56 @@ if(EXISTS ${CMAKE_SOURCE_DIR}/src/api/pin_api.c)
             # cargo's own target for MinGW (MSYS2): the GNU ABI, like the rest of the build
             set(_pin_dec_target_args "")
             set(_pin_dec_out_dir release)
+            set(_pin_dec_tc nightly)
             if(WIN32 AND MINGW)
                 set(_pin_dec_target_args --target x86_64-pc-windows-gnu)
                 set(_pin_dec_out_dir x86_64-pc-windows-gnu/release)
+                # "nightly" is the host's default flavour (usually -msvc), which may lack the GNU
+                # target's std (E0463 "can't find crate for std"): then take the -gnu nightly toolchain
+                execute_process(COMMAND ${PIN_RUSTUP} target list --installed --toolchain nightly
+                    OUTPUT_VARIABLE _pin_dec_tgts RESULT_VARIABLE _r0 ERROR_QUIET)
+                if(NOT _r0 EQUAL 0 OR NOT _pin_dec_tgts MATCHES "x86_64-pc-windows-gnu")
+                    execute_process(COMMAND ${PIN_RUSTUP} target list --installed
+                            --toolchain nightly-x86_64-pc-windows-gnu
+                        OUTPUT_VARIABLE _pin_dec_tgts RESULT_VARIABLE _r0 ERROR_QUIET)
+                    if(_r0 EQUAL 0 AND _pin_dec_tgts MATCHES "x86_64-pc-windows-gnu")
+                        set(_pin_dec_tc nightly-x86_64-pc-windows-gnu)
+                    else()
+                        message(WARNING "the nightly toolchain has no x86_64-pc-windows-gnu target: the "
+                                        "decoder build will fail (rustup target add x86_64-pc-windows-gnu "
+                                        "--toolchain nightly, or set PIN_BUILD_DECODER=OFF)")
+                    endif()
+                endif()
             endif()
             # nightly's own cargo and rustc: `rustup run nightly cargo` can pick up another cargo
             # (Homebrew's) from PATH, which then builds with that one's stable rustc
-            execute_process(COMMAND ${PIN_RUSTUP} which cargo --toolchain nightly
+            execute_process(COMMAND ${PIN_RUSTUP} which cargo --toolchain ${_pin_dec_tc}
                 OUTPUT_VARIABLE _pin_dec_cargo OUTPUT_STRIP_TRAILING_WHITESPACE RESULT_VARIABLE _r1 ERROR_QUIET)
-            execute_process(COMMAND ${PIN_RUSTUP} which rustc --toolchain nightly
+            execute_process(COMMAND ${PIN_RUSTUP} which rustc --toolchain ${_pin_dec_tc}
                 OUTPUT_VARIABLE _pin_dec_rustc OUTPUT_STRIP_TRAILING_WHITESPACE RESULT_VARIABLE _r2 ERROR_QUIET)
             if(_r1 EQUAL 0 AND _r2 EQUAL 0)
                 set(_pin_dec_cargo_cmd ${_pin_dec_cargo})
                 set(_pin_dec_rustc_env RUSTC=${_pin_dec_rustc})
             else()
-                set(_pin_dec_cargo_cmd ${PIN_RUSTUP} run nightly cargo)
+                set(_pin_dec_cargo_cmd ${PIN_RUSTUP} run ${_pin_dec_tc} cargo)
                 set(_pin_dec_rustc_env "")
             endif()
-            set(_pin_dec_built ${CMAKE_SHARED_LIBRARY_PREFIX}marvindecode${CMAKE_SHARED_LIBRARY_SUFFIX})
+            # Rust names a Windows cdylib without the "lib" MinGW's CMake prefix has (marvindecode.dll),
+            # and pin_swdec_file_name / build.ps1 look for marvindecode-<level>.dll: no prefix on Windows
+            if(WIN32)
+                set(_pin_dec_prefix "")
+            else()
+                set(_pin_dec_prefix ${CMAKE_SHARED_LIBRARY_PREFIX})
+            endif()
+            set(_pin_dec_built ${_pin_dec_prefix}marvindecode${CMAKE_SHARED_LIBRARY_SUFFIX})
             file(GLOB_RECURSE _pin_dec_sources CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/decode/ycdecode/src/*.rs)
             set(_pin_dec_outputs "")
             foreach(_lvl IN LISTS _pin_dec_levels)
                 if(_lvl STREQUAL "native")
-                    set(_name ${CMAKE_SHARED_LIBRARY_PREFIX}marvindecode${CMAKE_SHARED_LIBRARY_SUFFIX})
+                    set(_name ${_pin_dec_prefix}marvindecode${CMAKE_SHARED_LIBRARY_SUFFIX})
                     set(_rflags "")
                 else()
-                    set(_name ${CMAKE_SHARED_LIBRARY_PREFIX}marvindecode-${_lvl}${CMAKE_SHARED_LIBRARY_SUFFIX})
+                    set(_name ${_pin_dec_prefix}marvindecode-${_lvl}${CMAKE_SHARED_LIBRARY_SUFFIX})
                     set(_rflags "-C target-cpu=${_lvl}")
                 endif()
                 set(_tdir ${CMAKE_BINARY_DIR}/ycdecode-${_lvl})
