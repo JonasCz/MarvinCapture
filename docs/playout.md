@@ -1,5 +1,11 @@
 # DV and HDV playout over FireWire (MarvinPlayoutDV, removed)
 
+> **DV/HDV playout is back on our own `dvout` image** (2026-12-19): `MarvinCaptureCLI --play-dv FILE`
+> ([cli.md](cli.md#dv-playout)), the core API `pin_dvplay_*` (pin_api.h), and the developer's
+> `MarvinFpgaTool fw-dv-out` share one engine (src/engine/pin_dvout.c); hardware results in
+> [handoff/phase3-dv-playout.md](handoff/phase3-dv-playout.md). The rest of this page is about the
+> removed program.
+>
 > **The `MarvinPlayoutDV` program was removed** (2026-12-19) together with the vendor FPGA
 > bitstreams it ran on (`fpga-ohci.bin`). DV/HDV playout comes back on our own `dvout` FPGA image
 > (phase 3). The hardware-free modules stay in `src/playout` and are unit-tested in

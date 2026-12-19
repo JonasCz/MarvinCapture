@@ -163,6 +163,11 @@ struct pin_script {
     int exit_when_done;
     int version;                    /* --version: print the version, nothing else */
     int list_devices;               /* --list-devices: print the device list, nothing else */
+    int play_dv;                    /* --play-dv FILE: DV playout (pin_dvplay_*), no other action */
+    char play_dv_path[PIN_PATH_MAX];
+    int play_dv_start;              /* --play-dv-start: the deck plays at once */
+    int play_dv_channel;            /* --play-dv-channel N (0: wait for the recorder) */
+    double play_dv_secs;            /* --play-dv-for DUR (0: to the end of the file) */
     pin_script_settings_t initial;  /* settings given before the first action (all of them if none) */
     pin_script_item_t *items;
     int nitems, cap_items;

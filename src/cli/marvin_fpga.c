@@ -323,7 +323,7 @@ static void usage(void)
 "                 --bus-reset-at SECS: a bus reset from this process SECS after the start (the connection\n"
 "                 is restored as after any reset; a second process opening the box would reset the image)\n"
 "  fw-dv-out FILE... [--secs N] [--play] [--channel N] [--speed s100|s200|s400] [--stall-ms N] [--zero-len]\n"
-"            [--no-debt] [--no-cycle-match] [--fcp-batch] [--image PATH] [--dev-image]\n"
+"            [--no-debt] [--no-cycle-match] [--no-fcp-batch] [--image PATH] [--dev-image]\n"
 "                 DV / HDV playout + virtual deck with the dvout image (phase 3, IT) in one process: loads\n"
 "                 PATH (default fpga/dvout/out/dvout.rbf; 30 MHz, PRST# released), alt 2 (EP 0x02 + 0x06 OUT),\n"
 "                 PA3 low, identity 01 = 5 / 'DO', 04 = 01, 55 = 03; link up over the tunnel with the I2C event\n"
@@ -335,9 +335,12 @@ static void usage(void)
 "                 line a second (FPGA counters, first writeback vs S, drain, AV/C latency, ContextControl).\n"
 "                 Test knobs: --stall-ms N (the OUT writer pauses N ms once a second: forced underruns),\n"
 "                 --zero-len (underruns as zero-length packets), --no-debt, --no-cycle-match (start at once).\n"
-"                 --fcp-batch: an experiment for the hardware A/B (round-13 dvout script): up to 5 tunnel\n"
-"                 entries per I2C write to the queue port (default off: one entry per write). Threads: the\n"
-"                 link (drain, AV/C) is pumped about every 1 ms beside the stream; one INFO line per FCP\n"
+"                 FCP batching (default): up to 5 tunnel entries per I2C write to the queue port;\n"
+"                 --no-fcp-batch: one entry per write (the A/B of round-13 step 2ab). The engine is the\n"
+"                 app's too (pin_dvplay_*, MarvinCaptureCLI --play-dv). Threads: the link (drain, AV/C,\n"
+"                 the per-second IT status) is pumped about every 1 ms beside the stream, the stream\n"
+"                 never waits for it. A bus reset stops the stream; the virtual deck keeps running (frames\n"
+"                 played meanwhile are not sent, counted in the summary). One INFO line per FCP\n"
 "                 command (arrival -> write response -> FCP response), the AV/C latency in the status line\n"
 "                 and the summary (max / avg / over the 100 ms budget). Status also: ev (drain fill, 9d),\n"
 "                 target retries (3d). Fatal: the FW3226 writes no IT status (phase3 open question 3)\n"
@@ -6998,15 +7001,16 @@ static int load_gates(opts_t *o)
 
 /* ------------------------------------------------------------------ fw-dv-out (marvin_fpga_dvout.c) */
 
-/* The command is in marvin_fpga_dvout.c; here only what needs this file's static helpers: the
+/* The command is pin_dvout_run (src/engine/pin_dvout.c), its options in marvin_fpga_dvout.c; here only what needs this file's static helpers: the
  * manifest identity gate, the open of the unit with our firmware, and the image load (fw_fpga_load). */
 #include "marvin_fpga_dvout.h"
 
-typedef struct { devctx_t *d; pinnacle_fx2fw_t *c; } fw_dv_out_ctx_t;
+typedef struct { devctx_t *d; pinnacle_fx2fw_t *c; const fw_dv_out_opts_t *fo; } fw_dv_out_ctx_t;
 
-static int fw_dv_out_load(void *user, const fw_dv_out_opts_t *fo)
+static int fw_dv_out_load(void *user)
 {
     fw_dv_out_ctx_t *x = user;
+    const fw_dv_out_opts_t *fo = x->fo;
     opts_t o;
     opts_default(&o);
     o.image = fo->image;
@@ -7060,8 +7064,8 @@ static int fw_dv_out_main(const char *device, int argc, char **argv)
         dev_close(&d);
         return EXIT_DEVICE;
     }
-    fw_dv_out_ctx_t lx = { &d, &c };
-    fw_dv_out_host_t h = { &d.dev, &c, fw_dv_out_load, &lx, &g_stop };
+    fw_dv_out_ctx_t lx = { &d, &c, &fo };
+    pin_dvout_host_t h = { &d.dev, &c, fw_dv_out_load, &lx, &g_stop, NULL, NULL, NULL };
     int code = cmd_fw_dv_out(&h, &fo);
     dev_close(&d);
     return code;

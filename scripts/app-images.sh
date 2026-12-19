@@ -32,7 +32,7 @@
 
 set -u
 
-# dvout is reserved (DV playout, phase 3): not in the manifest yet, so it gives a warning.
+# dvout: DV playout (phase 3, pin_dvplay_* / MarvinCaptureCLI --play-dv).
 APP_IMAGES="dv acap araw aplay dvout"
 if [ -n "${MARVIN_APP_IMAGES:-}" ]; then
     APP_IMAGES="$MARVIN_APP_IMAGES"

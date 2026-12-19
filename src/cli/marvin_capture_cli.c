@@ -267,6 +267,78 @@ static void print_capture_summary(pin_session_t *s)
 /* ---- help wrapping ------------------------------------------------------ */
 
 /* Terminal width of stdout in columns, or 0 when it is not a terminal (then nothing is wrapped). */
+/* ---- --play-dv: DV playout over FireWire (pin_dvplay_*) ------------------------ */
+
+static void print_log_events(int debug);
+
+static void show_dvplay(const pin_dvplay_status_t *st, int inplace)
+{
+    if (g_quiet)
+        return;
+    char line[512];
+    pin_format_dvplay_status(st, line, sizeof(line));
+    if (!inplace) {
+        say("%s", line);
+        return;
+    }
+    int w = console_width() - 1;
+    if (w < 20)
+        w = 20;
+    if (w > (int)sizeof(line) - 1)
+        w = (int)sizeof(line) - 1;
+    line[w] = '\0';
+    int len = (int)strlen(line);
+    int pad = g_inplace_width > len ? g_inplace_width : len;
+    fprintf(stderr, "\r%-*s", pad, line);
+    fflush(stderr);
+    g_inplace_width = pad;
+}
+
+static int run_play_dv(const pin_script_t *sc, const pin_dvplay_opts_t *o, int debug, int inplace)
+{
+    pin_dvplay_t *p = NULL;
+    pin_status_t st = pin_dvplay_start(pin_script_device(sc), o, &p);
+    print_log_events(debug);
+    if (st != PIN_OK) {
+        say("error: cannot start the DV playout: %s", pin_strerror(st));
+        return st == PIN_ERR_ARG || st == PIN_ERR_IO || st == PIN_ERR_CODEC ? 1 : 2;
+    }
+    say("Playing %s out over FireWire%s", o->path, o->channel ? "" : " (Ctrl+C ends it)");
+    pin_dvplay_status_t ds;
+    int last_state = -1, cancelled = 0;
+    double next_status = 0;
+    const double period = inplace ? 0.2 : 1.0;
+    for (;;) {
+        if (g_interrupts > 0 && !cancelled) {
+            cancelled = 1;
+            say("Stopping the playout...");
+            pin_dvplay_request_stop(p);
+        }
+        memset(&ds, 0, sizeof(ds));
+        ds.size = sizeof(ds);
+        pin_dvplay_get_status(p, &ds);
+        print_log_events(debug);
+        if (ds.state == PIN_DVPLAY_ENDED || ds.state == PIN_DVPLAY_FAILED)
+            break;
+        double t = now_s();
+        if ((int)ds.state != last_state) {
+            last_state = (int)ds.state;
+            finish_inplace();
+            show_dvplay(&ds, 0);
+            next_status = t + period;
+        } else if (t >= next_status) {
+            show_dvplay(&ds, inplace);
+            next_status = t + period;
+        }
+        sleep_ms(50);
+    }
+    pin_dvplay_stop(p);
+    print_log_events(debug);
+    finish_inplace();
+    show_dvplay(&ds, 0);
+    return pin_dvplay_exit_code(&ds, cancelled);
+}
+
 static int stdout_columns(void)
 {
 #if defined(_WIN32)
@@ -567,6 +639,36 @@ int main(int argc, char **argv)
         pin_set_log_level(dbg ? 0 : 2);
         int rc = print_device_table(stdout, pin_script_device(sc));
         print_log_events(dbg);
+        pin_script_free(sc);
+        return rc;
+    }
+    pin_dvplay_opts_t dvo;
+    if (pin_script_play_dv_requested(sc, &dvo)) {
+        const int debug = pin_script_debug(sc);
+        const int inplace = ISATTY_STDERR() && !debug;
+        pin_set_log_level(debug ? 0 : 2);
+        open_log(pin_script_log_path(sc), argc, argv);
+        char core_log[PIN_PATH_MAX] = "";
+        if (pin_log_file_start(NULL, "MarvinCaptureCLI", core_log, sizeof(core_log)) == PIN_OK) {
+            g_core_log = 1;
+            say("Log: %s", core_log);
+        }
+        install_interrupt_handler();
+        int rc = run_play_dv(sc, &dvo, debug, inplace);
+        if (rc != 0 && rc != 130 && core_log[0])
+            say("Log: %s", core_log);
+        if (g_core_log) {
+            char ec[32];
+            snprintf(ec, sizeof(ec), "exit code %d", rc);
+            pin_log_file_write(ec);
+            pin_log_file_stop();
+            g_core_log = 0;
+        }
+        if (g_log) {
+            fclose(g_log);
+            g_log = NULL;
+        }
+        signal_finalised();
         pin_script_free(sc);
         return rc;
     }

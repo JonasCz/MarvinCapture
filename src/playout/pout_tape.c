@@ -30,6 +30,7 @@
 
 #include "dv_subcode.h"
 #include "hdv_aux.h"
+#include "pin_fs.h"     /* UTF-8 paths on Windows */
 
 /* ------------------------------------------------------------------ */
 /* Small helpers                                                       */
@@ -806,7 +807,7 @@ void pout_tape_close(pout_tape_t *t)
 
 static int open_file(pout_tape_t *t, file_t *f, char *err, size_t cap)
 {
-    FILE *fp = fopen(f->path, "rb");
+    FILE *fp = pin_fs_fopen(f->path, "rb");
     if (!fp) {
         set_err(err, cap, "%s: cannot open", f->path);
         return -1;
@@ -1039,7 +1040,7 @@ static FILE *use_file(pout_tape_t *t, int i)
         return t->cur;
     if (t->cur)
         fclose(t->cur);
-    t->cur = fopen(t->files[i].path, "rb");
+    t->cur = pin_fs_fopen(t->files[i].path, "rb");
     t->cur_idx = t->cur ? i : -1;
     return t->cur;
 }

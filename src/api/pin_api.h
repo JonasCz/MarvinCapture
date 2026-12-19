@@ -1560,6 +1560,86 @@ PIN_API pin_status_t pin_playout_get_status(pin_playout_t *p, pin_playout_status
  * with NULL. */
 PIN_API void pin_playout_stop(pin_playout_t *p);
 
+/* ---- DV playout (to a camcorder / deck over FireWire) ----------------------- */
+
+/* Plays a DV or HDV recording out of the unit's FireWire port on the dvout image (every model: 500,
+ * 510, 700, 710, MovieBox Deluxe), as a virtual deck: the unit appears on the 1394 bus as an AV/C
+ * tape recorder (oMPR / oPCR[0], FCP), the device that records (a camcorder or deck in DV-in mode, a
+ * capture program) connects to it and sends PLAY / STOP / wind / search like to any deck. The file is
+ * the "tape". The playout takes the unit for itself: close a session on it first (pin_close), or
+ * pin_dvplay_start fails with PIN_ERR_BUSY. Everything runs on threads of the playout's own;
+ * pin_dvplay_get_status says how it goes.
+ *
+ * Behaviour: FCP answers batched (~63 ms, within the 100 ms AV/C budget); our node holds the root (cycle
+ * master) so the stream runs whatever else is on the bus. A bus reset (a device plugged in or out) stops
+ * the stream until the recorder connects again; the virtual deck keeps running meanwhile, like a real
+ * deck whose tape keeps moving: the frames played during the interruption are not sent
+ * (frames_skipped_resets). Measured on hardware: docs/handoff/phase3-dv-playout.md. */
+
+typedef struct pin_dvplay pin_dvplay_t;
+
+typedef struct {
+    uint32_t size;              /* sizeof(pin_dvplay_opts_t) */
+    char path[PIN_PATH_MAX];    /* UTF-8: a raw DV file (.dv / .dif: what the DV capture's raw sink writes)
+                                   or an HDV transport stream (.m2t / .ts); AVI / MOV are not read */
+    double seconds;             /* > 0: end this long after the first PLAY; 0: when the file ends after a
+                                   PLAY, or pin_dvplay_stop */
+    int play;                   /* 1: the virtual deck starts playing as soon as the stream runs (for a
+                                   recorder that does not send PLAY); 0: it waits for the controller's PLAY */
+    int channel;                /* 0: wait for the recorder to connect oPCR[0] (the normal case); 1..63: send
+                                   at once on this channel (a local broadcast connection, for a recorder
+                                   that only listens; 63 needs no IRM) */
+} pin_dvplay_opts_t;
+
+typedef enum {
+    PIN_DVPLAY_PREPARING = 0,   /* the unit, our firmware, the dvout image, the 1394 link */
+    PIN_DVPLAY_WAITING,         /* on the bus as a deck: no recorder has connected yet (or after a bus reset) */
+    PIN_DVPLAY_PLAYING,         /* the stream runs (the deck may be stopped: then it sends no frames) */
+    PIN_DVPLAY_ENDED,           /* the file ended (or seconds, or stopped): the unit is let go */
+    PIN_DVPLAY_FAILED,          /* see error / error_text: the unit is let go */
+} pin_dvplay_state_t;
+
+typedef struct {
+    uint32_t size;              /* sizeof(pin_dvplay_status_t) */
+    pin_dvplay_state_t state;
+    pin_status_t error;
+    char error_text[PIN_TEXT_MAX]; /* FAILED: why; ENDED: what went wrong in the stream ("" when clean) */
+    char deck[PIN_TEXT_MAX];    /* the deck: "PLAY  00:00:07:19  file 1/1 tape.dv  frames sent 194 ..." */
+    uint64_t frames_sent;       /* frames put on the stream */
+    int controller;             /* the recorder's node, -1 none yet */
+    unsigned channel;           /* while playing */
+    unsigned bus_resets;
+    uint64_t frames_skipped_resets; /* played by the deck while a bus reset kept the stream off */
+    uint64_t fcp_commands, fcp_over_budget;   /* AV/C commands answered; answers later than 100 ms */
+    unsigned fcp_max_ms, fcp_avg_ms;
+    uint64_t underruns;         /* cycles the unit sent empty because the host was late */
+    uint64_t underruns_frames;  /* ... of them while frames were queued: frames were late on the bus */
+} pin_dvplay_status_t;
+
+/* Whether the unit (device_id as pin_open's; NULL or "first": the first free unit) can play DV out:
+ * 1 yes, 0 no with the reason in why (in use, no driver, ...). */
+PIN_API int pin_dvplay_available(const char *device_id, char *why, size_t why_cap);
+/* Non-blocking: checks the file (PIN_ERR_CODEC with the reason in the log when it is no DV / HDV
+ * recording, PIN_ERR_IO when it cannot be read) and starts the playout's threads (state PREPARING,
+ * then WAITING / PLAYING). PIN_ERR_ARG for bad options, PIN_ERR_NOT_FOUND / PIN_ERR_BUSY for the unit. */
+PIN_API pin_status_t pin_dvplay_start(const char *device_id, const pin_dvplay_opts_t *o, pin_dvplay_t **out);
+/* out->size must be set. */
+PIN_API pin_status_t pin_dvplay_get_status(pin_dvplay_t *p, pin_dvplay_status_t *out);
+/* Asks the playout to end and returns at once: the stream stops, the deck leaves the bus, the state goes
+ * to ENDED (get_status shows the final counters); then pin_dvplay_stop frees it. Safe with NULL. */
+PIN_API void pin_dvplay_request_stop(pin_dvplay_t *p);
+/* Ends the playout (the stream stops, the deck leaves the bus), lets the unit go and frees p. Blocks up
+ * to ~3 s. Safe with NULL. */
+PIN_API void pin_dvplay_stop(pin_dvplay_t *p);
+/* One line for the user about the playout: "On FireWire as a deck: waiting for the recorder to connect
+ * ...", "Playing on channel 63: PLAY 00:00:07:19 ...; AV/C answers max 71 ms", "Ended: 250 frames
+ * sent", "Failed: ...". */
+PIN_API void pin_format_dvplay_status(const pin_dvplay_status_t *st, char *out, size_t cap);
+/* The CLI's exit code for a playout that has ended (cancelled: stopped by the user): 0 played, 1 the file
+ * cannot be played, 2 the unit failed, 4 the stream had a fault (error_text), 5 nothing was sent (no
+ * recorder connected), 130 cancelled. */
+PIN_API int pin_dvplay_exit_code(const pin_dvplay_status_t *st, int cancelled);
+
 /* ---- playback of captured files ----------------------------------------- */
 
 /* Plays the files a capture makes (DV raw / AVI / MOV, HDV TS / MOV / MKV, FFV1 MKV, uncompressed
@@ -1713,6 +1793,9 @@ PIN_API int pin_script_help_requested(const pin_script_t *sc);
  * does nothing else (the rest of the line is not looked at then). */
 PIN_API int pin_script_version_requested(const pin_script_t *sc);
 PIN_API int pin_script_list_devices_requested(const pin_script_t *sc);
+/* --play-dv FILE anywhere: the front end plays FILE out over FireWire (pin_dvplay_start with *o, filled
+ * here; size set) and does nothing else. 1 with *o filled, 0 when not requested. */
+PIN_API int pin_script_play_dv_requested(const pin_script_t *sc, pin_dvplay_opts_t *o);
 /* -d / --device value (an id, a serial, "fd:<n>", or a file to replay; pass it to
  * pin_open()), or NULL when none was given (= the first device). */
 PIN_API const char *pin_script_device(const pin_script_t *sc);

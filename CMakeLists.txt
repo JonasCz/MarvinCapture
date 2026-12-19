@@ -149,10 +149,11 @@ if(EXISTS ${CMAKE_SOURCE_DIR}/src/engine/pin_session.c)
         src/engine/pin_dvlink.c
         src/engine/pin_asrc_anacap.c
         src/engine/pin_aplayout.c
+        src/engine/pin_dvplay.c
     )
     target_include_directories(pinnacle_engine PUBLIC ${CMAKE_SOURCE_DIR}/src/engine
         ${CMAKE_SOURCE_DIR}/decode/ycdecode/include)
-    target_link_libraries(pinnacle_engine PUBLIC pinnacle_devsel pinnacle_core pinnacle_sinks
+    target_link_libraries(pinnacle_engine PUBLIC pinnacle_devsel pinnacle_dvout pinnacle_core pinnacle_sinks
         pinnacle_engine_pure Threads::Threads)
     if(WIN32)
         # pin_devices_wait.c: CM_Register_Notification (device hotplug);
@@ -205,6 +206,12 @@ if(EXISTS ${CMAKE_SOURCE_DIR}/src/engine/pin_session.c)
         target_link_libraries(test_pin_playout PRIVATE pinnacle_engine)
         add_test(NAME test_pin_playout COMMAND test_pin_playout)
         set_tests_properties(test_pin_playout PROPERTIES TIMEOUT 120)
+
+        # the DV playout API (pin_dvplay_*): options, end states, status line, --play-dv, a stand-in run
+        add_executable(test_pin_dvplay tests/engine/test_pin_dvplay.c src/api/pin_api.c)
+        target_link_libraries(test_pin_dvplay PRIVATE pinnacle_engine)
+        add_test(NAME test_pin_dvplay COMMAND test_pin_dvplay)
+        set_tests_properties(test_pin_dvplay PROPERTIES TIMEOUT 60)
 
         add_executable(test_pin_deck tests/engine/test_pin_deck.c src/api/pin_api.c)
         target_link_libraries(test_pin_deck PRIVATE pinnacle_engine)
@@ -417,9 +424,9 @@ if(EXISTS ${CMAKE_SOURCE_DIR}/src/api/pin_api.c)
     # MarvinFpgaTool: developer tool for our own FPGA images (docs/fpga-tool.md): load with the lint
     # gate, registers, the EP 0x82 + 0x86 packet stream, rate test, pin monitor. Not in the GUIs.
     # pin_deck.c: the AV/C transport commands of fw-dv-capture (needs only the core's p1394_avc)
-    # marvin_fpga_dvout.c: fw-dv-out (the playout's tape / deck / AV/C / packetizer: pinnacle_playout_pure)
+    # marvin_fpga_dvout.c: fw-dv-out's options; the run is pinnacle_dvout (shared with the app)
     add_executable(MarvinFpgaTool src/cli/marvin_fpga.c src/cli/marvin_fpga_dvout.c src/engine/pin_deck.c)
-    target_link_libraries(MarvinFpgaTool PRIVATE pinnacle_devsel pinnacle_playout_pure pinnacle_core
+    target_link_libraries(MarvinFpgaTool PRIVATE pinnacle_devsel pinnacle_dvout pinnacle_playout_pure pinnacle_core
         pinnacle_engine_pure Threads::Threads)
     if(PIN_BUILD_TESTS AND UNIX)
         # the image gates (manifest identity, --dev-image, .lint) without a device
@@ -444,6 +451,15 @@ if(EXISTS ${CMAKE_SOURCE_DIR}/src/api/pin_api.c)
     # The hardware-free playout modules (AV/C responder, CIP packetizer, virtual deck, script; no
     # program yet): kept for DV playout on our dvout image (phase 3). See src/playout/CMakeLists.txt.
     add_subdirectory(src/playout)
+
+    # pinnacle_dvout: DV playout and the virtual deck over the dvout image (src/engine/pin_dvout.c), one
+    # implementation for the app (pinnacle_engine: pin_dvplay_*) and MarvinFpgaTool fw-dv-out. Needs
+    # libusb (pinnacle_core) and the playout modules, not the sinks.
+    add_library(pinnacle_dvout STATIC src/engine/pin_dvout.c)
+    target_include_directories(pinnacle_dvout PUBLIC ${CMAKE_SOURCE_DIR}/src/engine)
+    target_link_libraries(pinnacle_dvout PUBLIC pinnacle_playout_pure pinnacle_core pinnacle_engine_pure
+        Threads::Threads)
+    target_compile_features(pinnacle_dvout PUBLIC c_std_11)
 
     # Hardware-free ctest coverage of the session engine, driven through
     # pin_api.h against the replay (virtual device) source -- see
