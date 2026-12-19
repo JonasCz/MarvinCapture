@@ -8,6 +8,7 @@
 //! rows into the frame. Everything here depends only on the job, so a line renders the same on any
 //! thread.
 
+use crate::composite::{CompKernels, CompScratch, Sep};
 use crate::lanes::{F8, L};
 use crate::resample::{Sinc, TAPS};
 use std::f64::consts::PI;
@@ -20,11 +21,14 @@ pub const C1: usize = 870;
 pub const LPF_TAPS: usize = 17;
 /// Picture lines a chunk holds at most.
 pub const CHUNK_LINES: usize = 24;
+/// PAL colour carrier, cycles a grid sample (864 a line).
+pub const PAL_FSC: f64 = (1135.0 / 4.0 + 1.0 / 625.0) / 864.0;
 
 /// What the workers share: the filter tables.
 pub struct Kernels {
     pub sinc: Sinc,
     pub lpf: [f32; LPF_TAPS],
+    pub comp: CompKernels,
 }
 
 impl Kernels {
@@ -42,7 +46,7 @@ impl Kernels {
         for t in lpf.iter_mut() {
             *t /= sum as f32;
         }
-        Kernels { sinc: Sinc::new(), lpf }
+        Kernels { sinc: Sinc::new(), lpf, comp: CompKernels::new(PAL_FSC) }
     }
 }
 
@@ -120,6 +124,18 @@ pub struct Chunk {
     pub ops: Vec<Op>,
     /// Rendered rows, WIDTH * 2 bytes per job.
     pub out: Vec<u8>,
+    /// Composite: the chunk is a field (`composite.rs`); the jobs are consecutive field lines,
+    /// those with no frame row (`frow` u32::MAX) only context for the 2-D filters.
+    pub composite: bool,
+    pub sep: Sep,
+    pub fsc: f64,
+    pub delay_line: bool,
+}
+
+impl Default for Sep {
+    fn default() -> Self {
+        Sep::Transform
+    }
 }
 
 impl Chunk {
@@ -129,6 +145,7 @@ impl Chunk {
         self.jobs.clear();
         self.ops.clear();
         self.out.clear();
+        self.composite = false;
     }
 }
 
@@ -151,6 +168,7 @@ pub struct Scratch {
     v: [f32; NUV],
     pu: [f32; NUV],
     pv: [f32; NUV],
+    pub comp: CompScratch,
 }
 
 impl Scratch {
@@ -167,6 +185,7 @@ impl Scratch {
             v: [0.0; NUV],
             pu: [0.0; NUV],
             pv: [0.0; NUV],
+            comp: CompScratch::default(),
         }
     }
 }
@@ -291,6 +310,10 @@ fn line_uv(k: &Kernels, j: &LineJob, data: &[u8], s: &mut Scratch, u: &mut [f32;
 
 /// Render a chunk's lines into `chunk.out`.
 pub fn render_chunk(k: &Kernels, chunk: &mut Chunk, s: &mut Scratch) {
+    if chunk.composite {
+        crate::composite::render_field(k, chunk, s);
+        return;
+    }
     let (mut u, mut v) = (s.u, s.v);
     let (mut pu, mut pv) = (s.pu, s.pv);
     if let Some(ctx) = &chunk.ctx {

@@ -24,6 +24,8 @@
 //!   amplitude (a software AGC). The decoder also asks for front-end gain steps when the sync tips
 //!   or the white peaks clip (`Status::gain_step_db10`).
 
+pub use crate::composite::Sep;
+use crate::composite::{PAD, TAIL};
 use crate::pipeline::Pipeline;
 use crate::render::{lane_rotators, Chunk, Emit, LineJob, Op, C0, C1, CHUNK_LINES};
 use crate::resample::TAPS;
@@ -66,6 +68,8 @@ pub struct Config {
     pub force_colour: bool,
     /// Rendering threads: 0 = auto (the cores but one, at most 8), 1 = all on the caller's thread.
     pub threads: usize,
+    /// Composite: Y/C separation (`composite.rs`).
+    pub sep: Sep,
 }
 
 impl Default for Config {
@@ -83,6 +87,7 @@ impl Default for Config {
             delay_line: true,
             force_colour: false,
             threads: 0,
+            sep: Sep::Transform,
         }
     }
 }
@@ -288,7 +293,7 @@ impl Decoder {
         let line = g.line;
         Decoder {
             phase,
-            phase_known: cfg.y_phase.is_some(),
+            phase_known: cfg.y_phase.is_some() || cfg.input == Input::Composite,
             cfg,
             g,
             pipe,
@@ -430,8 +435,17 @@ impl Decoder {
         self.out.len()
     }
 
-    /// Feed raw stream bytes (S-Video: Y/C pairs; composite: both bytes of a pair the same).
+    /// Feed raw stream bytes (S-Video: Y/C pairs; composite: one byte a sample, as the araw
+    /// image's decimated composite records and its .u8 files carry it).
     pub fn push(&mut self, mut data: &[u8]) {
+        if self.cfg.input == Input::Composite {
+            self.y.extend_from_slice(data);
+            self.c.extend_from_slice(data);
+            self.pairs_in += data.len() as u64;
+            self.run();
+            self.collect(false);
+            return;
+        }
         if let Some(b) = self.carry.take() {
             if data.is_empty() {
                 self.carry = Some(b);
@@ -459,6 +473,8 @@ impl Decoder {
     /// Hand the chunk being filled to the renderers.
     fn dispatch(&mut self) {
         if self.chunk.ops.is_empty() {
+            // composite context lines with no picture line after them
+            self.chunk.clear();
             return;
         }
         // the last picture line, for the delay line of the next chunk's first
@@ -852,6 +868,10 @@ impl Decoder {
 
     fn set_field(&mut self, field: usize, fline: i32) {
         let entering_first = field == 0 && (self.field != 0 || self.fline > 2);
+        if self.cfg.input == Input::Composite && !(entering_first && self.line_no > 1) {
+            // a composite chunk is one field
+            self.dispatch();
+        }
         if entering_first && self.line_no > 1 {
             self.emit_frame();
         }
@@ -958,6 +978,50 @@ impl Decoder {
         self.st_hi = 0;
     }
 
+    /// A composite line (picture or context) into the field chunk.
+    fn composite_job(&mut self, cur: f64, step: f64, x0: f64, k0: i64, n: usize, row: Option<usize>) {
+        let sync = (self.blank - self.tip).max(8.0);
+        let ampn = if self.amp > 1.0 { self.amp } else { 16.0 };
+        let mv = 150.0 / ampn;
+        let sat = self.cfg.saturation as f64;
+        let height = self.g.act_lines * 2;
+        let job = LineJob {
+            frow: row.map_or(u32::MAX, |r| (2 * r + self.field).min(height - 1) as u32),
+            c_at: 0,
+            c_len: n as u32,
+            k0: k0 as f64,
+            y_start: cur + x0 * step,
+            step,
+            x0,
+            s: self.s,
+            pal: true,
+            colour: self.colour || self.cfg.force_colour,
+            ku: (sat * mv / 0.493 * 112.0 / (0.886 * 700.0)) as f32,
+            kv: (sat * mv / 0.877 * 112.0 / (0.701 * 700.0)) as f32,
+            ky: 219.0 / (sync * 7.0 / 3.0) * self.cfg.contrast,
+            yoff: 16.0 + self.cfg.brightness,
+            blank: self.blank,
+            ..LineJob::default()
+        };
+        let ch = &mut self.chunk;
+        if !ch.composite {
+            ch.composite = true;
+            ch.sep = self.cfg.sep;
+            ch.fsc = self.g.fsc;
+            ch.delay_line = self.cfg.delay_line;
+        }
+        let mut job = job;
+        job.c_at = ch.data.len() as u32;
+        Self::copy_raw(&self.c, self.base, k0, n, &mut ch.data);
+        if row.is_some() {
+            ch.ops.push(Op::Row(ch.jobs.len() as u32));
+        }
+        ch.jobs.push(job);
+        if ch.jobs.len() >= 400 {
+            self.dispatch();
+        }
+    }
+
     /// Copy raw samples [from, from + len) into `dst`, clamped at the ends of what is kept (as
     /// `yat` / `cat` read them).
     fn copy_raw(src: &[u8], base: u64, from: i64, len: usize, dst: &mut Vec<u8>) {
@@ -981,11 +1045,17 @@ impl Decoder {
         // a VCR is crystal-stable and the line-locked sample clock follows the tape only slowly, so
         // in raw time the burst is steady; in the TBC'd grid every line's timing error (a tenth of a
         // sample is 12 degrees of carrier) would become hue noise.
-        let delay = self.cfg.chroma_delay as f64;
+        let composite = self.cfg.input == Input::Composite;
+        let delay = if composite { 0.0 } else { self.cfg.chroma_delay as f64 };
         let cstart = cur + C0 as f64 * step + delay;
         let cend = cur + C1 as f64 * step + delay;
-        let k0 = cstart.floor() as i64 - TAPS as i64;
-        let k1 = cend.ceil() as i64 + TAPS as i64;
+        let (k0, k1) = if composite {
+            // the composite grid (composite.rs): PAD samples before active sample 0 .. TAIL after
+            let ys = cur + x0 * step;
+            ((ys - PAD as f64 * step).floor() as i64 - TAPS as i64, (ys + (WIDTH + TAIL) as f64 * step).ceil() as i64 + TAPS as i64)
+        } else {
+            (cstart.floor() as i64 - TAPS as i64, cend.ceil() as i64 + TAPS as i64)
+        };
         let dc = {
             let mut sum = 0f32;
             let mut n = 0;
@@ -1133,6 +1203,10 @@ impl Decoder {
             self.colour = false;
         }
 
+        if composite {
+            self.composite_job(cur, step, x0, k0, n, row);
+            return;
+        }
         let row = match row {
             Some(r) => r,
             None => return,
