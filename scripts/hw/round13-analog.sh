@@ -97,9 +97,16 @@ step_first510() {
     local save="$CAPTURE"
     CAPTURE="510@$id:${CAP_INPUT[$k]}"
     r13_roles
+    # a live source (round 13: first510 captured with the player stopped and still passed): bars from the
+    # playout box, or the owner's source with PLAYOUT=none
+    if [ -n "${P_ID:-}" ]; then r13_playout_setup bars || fail=1; fi
     R13_IN_FIRST510=1
     r13_capture_all first510 10 "$ACAP" || fail=1
     R13_IN_FIRST510=0
+    # the tool's own verdict must be OK (since c853937 a capture without an input signal is CHECK)
+    if [ "$DRY_RUN" != 1 ] && ! grep -q "^RESULT: OK" "${CAP_DIR[0]}/first510.log"; then
+        r13_log "FAIL: first510 capture: $(grep '^RESULT' "${CAP_DIR[0]}/first510.log" | tail -1)"; fail=1
+    fi
     r13_check_all first510 --eq packets_lost=0 --eq audio_jumps=0 --eq spf_bad=0 || fail=1
     CAPTURE="$save"
     # the marker the other steps need before they load anything onto this 510 (r13_gate_510)

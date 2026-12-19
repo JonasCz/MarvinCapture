@@ -273,7 +273,8 @@ static void usage(void)
 "                 SDATA_OUT edges, no audio), --codec-hold (codec RESET# low while streaming: BIT_CLK\n"
 "                 stopped, no codec activity at all), --i2c-speed 100|400 (FX2 I2C clock for the session),\n"
 "                 --i2c-load N (N 8-byte register reads every 100 ms during the stream: I2C traffic as\n"
-"                 an aggressor; default 0 = no I2C while streaming). acap_diag image (register 3d b4)\n"
+"                 an aggressor; default 0 = no I2C while streaming), --saa-reg RR=VV (hex, up to 8: SAA7113\n"
+"                 writes after the set-up, read back; e.g. 11=04 VPO off). acap_diag image (register 3d b4)\n"
 "                 only: --diag-inject 0..3|off (FD injector pattern: 0 all bits each idle cycle, 1 every\n"
 "                 2nd, 2 FD0 / pad 7, 3 FD7 / pad 144), --diag-thresh N, --diag-trace FILE (the trace\n"
 "                 ring around the first detection); prints the per-line evidence and statistics\n"
@@ -443,6 +444,8 @@ typedef struct {
     int test_pattern, yuv;
     int video_off, aclink_off;    /* fw-acap-capture A/B: stubs only / AC-link gate closed while streaming */
     int codec_hold;               /* fw-acap-capture A/B: codec RESET# (PD3) held low while streaming */
+    uint8_t saa_reg[8][2];        /* fw-acap-capture --saa-reg RR=VV: SAA7113 writes after the set-up */
+    unsigned n_saa_reg;
     unsigned i2c_speed;           /* 100 / 400 kHz for the session (0 = leave) */
     unsigned i2c_load;            /* register reads per 100 ms during the stream (I2C as an aggressor) */
     int diag_inject;              /* acap_diag: injector pattern 0..3, -1 off */
@@ -508,6 +511,18 @@ static int parse_opts(int argc, char **argv, int i, opts_t *o, const char **pos,
         else if (!strcmp(a, "--video-off")) o->video_off = 1;
         else if (!strcmp(a, "--aclink-off")) o->aclink_off = 1;
         else if (!strcmp(a, "--codec-hold")) o->codec_hold = 1;
+        else if (!strcmp(a, "--saa-reg")) {
+            NEEDV();
+            unsigned r, val;
+            char tail;
+            if (o->n_saa_reg >= 8 || sscanf(v, "%x=%x%c", &r, &val, &tail) != 2 || r > 0xff || val > 0xff) {
+                fprintf(stderr, "error: --saa-reg RR=VV (hex, at most 8)\n");
+                return -1;
+            }
+            o->saa_reg[o->n_saa_reg][0] = (uint8_t)r;
+            o->saa_reg[o->n_saa_reg][1] = (uint8_t)val;
+            o->n_saa_reg++;
+        }
         else if (!strcmp(a, "--i2c-speed")) {
             NEEDV();
             o->i2c_speed = (unsigned)atoi(v);
@@ -2882,7 +2897,9 @@ static int cmd_fx2_verify(devctx_t *d, const opts_t *o)
             return EXIT_USAGE;
         }
         if (find_eeprom_image(name, path, sizeof(path)) != 0) {
-            fprintf(stderr, "error: docs/datasheets/fx2-eeprom/%s not found from here: give --image FILE\n", name);
+            fprintf(stderr, "error: docs/datasheets/fx2-eeprom/%s not found from here: give --image FILE (no dump of "
+                    "this model yet: make the first one with MarvinFpgaTool -d ID ee-dump FILE on a freshly plugged "
+                    "unit and keep it there under that name)\n", name);
             return EXIT_USAGE;
         }
     }
@@ -3147,9 +3164,12 @@ static int cmd_ee_dump(devctx_t *d, const opts_t *o, const char *file)
     for (int pass = 0; pass < 2; pass++) {
         int checked = 0;
         pinnacle_fx2ram_back_t b;
-        pinnacle_status_t st = pinnacle_bootee_read_dev(&d->dev, d->lock, pass == 0 ? ref : NULL, ee[pass], &vv,
+        /* A 510 / 710 (no known dump) has its op-80 code checked before EVERY pass, since the core refuses
+         * op 80 there without the check (round 13: pass 2 was refused); a 500 / 700 once (pass 1). */
+        const pinnacle_fx2ram_image_t *pref = (pass == 0 || pinnacle_bootee_needs_code_check(pid)) ? ref : NULL;
+        pinnacle_status_t st = pinnacle_bootee_read_dev(&d->dev, d->lock, pref, ee[pass], &vv,
                                                         &checked, &b, why, sizeof(why));
-        if (pass == 0 && ref && (b.waited_ms || b.reenumerated || b.back))
+        if (pref && (b.waited_ms || b.reenumerated || b.back))
             printf("Re-enumeration: %s after %.2f s%s\n",
                    b.reenumerated ? (b.seen_gone ? "yes (it left USB)" : "yes (a new device)") : "none seen",
                    b.waited_ms / 1000.0, b.reopened ? ", handle re-opened" : "");
@@ -4372,6 +4392,16 @@ static int fw_acap_capture(devctx_t *d, pinnacle_fx2fw_t *c, opts_t *o)
         printf("%.1f dB (0x03-0x05 = %02x %02x %02x)", acfg.picture.video_gain / 10.0, pinnacle_saa7113_reg(&acfg, 0x03),
                pinnacle_saa7113_reg(&acfg, 0x04), pinnacle_saa7113_reg(&acfg, 0x05));
     printf("\n");
+    /* --saa-reg RR=VV: test overrides after the set-up (e.g. 11=04: VPO off, the audio-spike check of
+     * acap-image.md 16.3), read back */
+    for (unsigned i = 0; i < o->n_saa_reg; i++) {
+        uint8_t rb = 0;
+        if (ac_saa_wr(c, o->saa_reg[i][0], o->saa_reg[i][1]))
+            return EXIT_DEVICE;
+        int rok = pinnacle_fx2fw_i2c_read(c, 0x4a, &o->saa_reg[i][0], 1, &rb, 1) == PINNACLE_FX2FW_OK;
+        printf("SAA7113 override: %02x = %02x (read back %s%02x)\n", o->saa_reg[i][0], o->saa_reg[i][1],
+               rok ? "" : "FAILED ", rb);
+    }
 
     /* 6. image registers */
     pin_acapout_mode_t m;
@@ -4849,7 +4879,9 @@ static int cmd_fx2_restore_vendor(devctx_t *d, const opts_t *o)
             return EXIT_USAGE;
         }
         if (find_eeprom_image(name, path, sizeof(path)) != 0) {
-            fprintf(stderr, "error: docs/datasheets/fx2-eeprom/%s not found from here: give --image FILE\n", name);
+            fprintf(stderr, "error: docs/datasheets/fx2-eeprom/%s not found from here: give --image FILE (no dump of "
+                    "this model yet: make the first one with MarvinFpgaTool -d ID ee-dump FILE on a freshly plugged "
+                    "unit and keep it there under that name)\n", name);
             return EXIT_USAGE;
         }
     }

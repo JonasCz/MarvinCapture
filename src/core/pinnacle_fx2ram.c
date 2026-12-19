@@ -319,6 +319,9 @@ const char *pinnacle_fx2ram_eeprom_name(uint16_t pid)
     switch (pid) {
     case 0x0212: return "ee700.bin";
     case 0x0213: return "ee500.bin";
+    case 0x0223: return "ee510.bin";   /* first dump 2026-12-19 (round 13): code = the 500's; PID, GUID, serial differ */
+    case 0x0224: return "ee710.bin";   /* none yet: make it with ee-dump (its op-80 code is checked against
+                                        * ee700.bin first); the 710 = a 700 on another board layout (owner) */
     default: return NULL;
     }
 }

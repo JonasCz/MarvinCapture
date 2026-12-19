@@ -425,6 +425,14 @@ int main(void)
             /* the 500's GUID (pinnacle_device.c, test_p1394: fb82ad03 128d3000) */
             CHECK(be32(e5 + PINNACLE_BOOTEE_GUID) == 0xfb82ad03u && be32(e5 + PINNACLE_BOOTEE_GUID + 4) == 0x128d3000u);
         }
+        /* the 510 (round 13, optional file): checks as a 510 dump; its code is the 500's (only the PID byte,
+         * the GUID and the serial area differ), so its op-80 code passes the check against ee700.bin */
+        static uint8_t e10[PINNACLE_BOOTEE_SIZE + 1];
+        if (read_file("ee510.bin", e10, sizeof(e10)) == PINNACLE_BOOTEE_SIZE) {
+            test_dump_and_check("ee510.bin", 0x0223, e10);
+            test_code_check(e7, e10);
+            CHECK(!strcmp(pinnacle_fx2ram_eeprom_name(0x0223), "ee510.bin"));
+        }
     }
     if (failures) {
         printf("%d failure(s)\n", failures);
