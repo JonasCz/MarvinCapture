@@ -449,29 +449,142 @@ static void test_big_loss(int pal)
            pal ? "PAL" : "NTSC", L, L % 256);
 }
 
+static void feed_packets(src_t *s, const uint8_t *f, unsigned k0, unsigned k1)
+{
+    for (unsigned k = k0; k < k1; k++) {
+        uint8_t cip[8];
+        cip_make(cip, 120, 0, 0, 0x00, 0x80, s->dbc, s->syt++);
+        src_packet(s, cip, f + k * 480, 480, 0);
+        s->dbc = (s->dbc + 1) & 0xff;
+    }
+}
+
 static void test_reset_emits(void)
 {
+    /* an IR restart mid-stream: the open frame goes out partial; data follows, so it is a loss */
     pin_dvrec_t *r = mk();
     src_t s;
     src_init(&s, r);
     static uint8_t f[PIN_DVREC_FRAME_MAX];
     dv_frame(f, 0, 1);
-    for (unsigned k = 0; k < 120; k++) {
-        uint8_t cip[8];
-        cip_make(cip, 120, 0, 0, 0x00, 0x80, s.dbc, s.syt++);
-        src_packet(&s, cip, f + k * 480, 480, 0);
-        s.dbc = (s.dbc + 1) & 0xff;
-    }
+    feed_packets(&s, f, 0, 120);
     pk_flush(&s.pk);
     pin_dvrec_reset(r);
+    const pin_dvrec_stats_t *st = pin_dvrec_stats(r);
     CHECKEQ(S.nframes, 1, "reset: the open frame delivered");
     CHECKEQ(S.missing[0], 1800 - 720, "reset: partial");
-    CHECKEQ(pin_dvrec_stats(r)->frame_splits, 1, "reset: counted as a split");
+    CHECK(!(S.flags[0] & PIN_DVREC_FRAME_EDGE), "reset: not flagged as an edge (not known yet)");
+    CHECKEQ(st->partial_frames + st->edge_frames + st->frame_splits, 0, "reset: counted once known");
+    s.e.have = 0;                         /* the image starts with a full record after the restart */
+    dv_frame(f, 1, 1);
+    feed_packets(&s, f, 0, 300);
+    pk_flush(&s.pk);
     pin_dvrec_flush(r);
-    CHECKEQ(S.nframes, 1, "reset: nothing more");
+    CHECKEQ(S.nframes, 2, "reset: then a whole frame");
+    CHECKEQ(st->frame_splits, 1, "reset + data after it: counted as a split");
+    CHECKEQ(st->partial_frames, 1, "reset + data after it: a partial frame (loss)");
+    CHECKEQ(st->missing_blocks, 1800 - 720, "reset + data after it: missing blocks");
+    CHECKEQ(st->edge_frames, 0, "reset + data after it: no edge");
     pin_fpkt_free(s.pk.f);
     pin_dvrec_free(r);
-    printf("ok reset delivers the open frame (partial)\n");
+
+    /* the source ended mid-frame and only IR restarts followed: the last frame is a cut edge */
+    r = mk();
+    src_init(&s, r);
+    dv_frame(f, 0, 1);
+    feed_packets(&s, f, 0, 300);
+    dv_frame(f, 1, 1);
+    feed_packets(&s, f, 0, 120);
+    pk_flush(&s.pk);
+    pin_dvrec_reset(r);
+    pin_dvrec_reset(r);                   /* restarts after the end: nothing more came */
+    pin_dvrec_flush(r);
+    st = pin_dvrec_stats(r);
+    CHECKEQ(S.nframes, 2, "source end: frames");
+    CHECKEQ(st->partial_frames + st->missing_blocks + st->frame_splits, 0, "source end: no loss");
+    CHECK(st->edge_frames == 1 && st->edge_cut == 1 && st->edge_join == 0, "source end: one cut edge");
+    CHECKEQ(st->edge_missing_blocks, 1800 - 720, "source end: edge blocks");
+    pin_fpkt_free(s.pk.f);
+    pin_dvrec_free(r);
+
+    /* a USB loss after the restart: records went missing, so not the end */
+    r = mk();
+    src_init(&s, r);
+    dv_frame(f, 0, 1);
+    feed_packets(&s, f, 0, 300);
+    dv_frame(f, 1, 1);
+    feed_packets(&s, f, 0, 120);
+    pk_flush(&s.pk);
+    pin_dvrec_reset(r);
+    pin_dvrec_loss(r);
+    pin_dvrec_flush(r);
+    st = pin_dvrec_stats(r);
+    CHECK(st->partial_frames == 1 && st->edge_frames == 0, "restart + USB loss: a loss");
+    pin_fpkt_free(s.pk.f);
+    pin_dvrec_free(r);
+    printf("ok reset delivers the open frame (partial): a loss if data follows, a cut edge if the source had ended\n");
+}
+
+/* Hardware round 13 (dvout steps 4-7): the capture joins mid-frame and stops mid-frame; the frames
+ * between are byte-identical. The first and last partial frames are edges, not loss. */
+static int lose_edges(unsigned fr, unsigned k) { return (fr == 0 && k < 100) || (fr == 3 && k >= 150); }
+static int lose_edges_mid(unsigned fr, unsigned k) { return lose_edges(fr, k) || (fr == 2 && k >= 10 && k < 12); }
+static int lose_edges_join(unsigned fr, unsigned k) { return lose_edges(fr, k) || (fr == 0 && k >= 200 && k < 203); }
+
+static void test_edges(int pal)
+{
+    unsigned np = pal ? 300 : 250, nb = np * 6;
+    pin_dvrec_t *r = mk();
+    src_t s;
+    src_init(&s, r);
+    for (unsigned fr = 0; fr < 4; fr++)
+        src_dv_frame(&s, fr, pal, lose_edges);
+    pk_flush(&s.pk);
+    pin_dvrec_flush(r);
+    const pin_dvrec_stats_t *st = pin_dvrec_stats(r);
+    CHECKEQ(S.nframes, 4, "edges: frames");
+    CHECKEQ(st->dbc_breaks, 0, "edges: no DBC break");
+    CHECKEQ(st->partial_frames + st->missing_blocks + st->frame_splits, 0, "edges: no loss");
+    CHECK(st->edge_frames == 2 && st->edge_join == 1 && st->edge_cut == 1, "edges: one join, one cut");
+    CHECKEQ(st->edge_missing_blocks, 600 + (np - 150) * 6, "edges: blocks");
+    CHECK((S.flags[0] & (PIN_DVREC_FRAME_EDGE | PIN_DVREC_FRAME_PARTIAL | PIN_DVREC_FRAME_NO_HEADER)) ==
+          (PIN_DVREC_FRAME_EDGE | PIN_DVREC_FRAME_PARTIAL | PIN_DVREC_FRAME_NO_HEADER), "edges: join flagged");
+    CHECK((S.flags[3] & (PIN_DVREC_FRAME_EDGE | PIN_DVREC_FRAME_PARTIAL)) == (PIN_DVREC_FRAME_EDGE | PIN_DVREC_FRAME_PARTIAL),
+          "edges: cut flagged");
+    CHECK(!(S.flags[1] & PIN_DVREC_FRAME_EDGE) && !(S.flags[2] & PIN_DVREC_FRAME_EDGE), "edges: the middle not flagged");
+    static uint8_t f[PIN_DVREC_FRAME_MAX];
+    dv_frame(f, 0, pal);
+    CHECK(!memcmp(S.frames[0] + 600 * 80, f + 600 * 80, (nb - 600) * 80), "edges: the join frame's blocks");
+    pin_fpkt_free(s.pk.f);
+    pin_dvrec_free(r);
+
+    /* a loss in the middle stays a loss, the edges stay edges */
+    r = mk();
+    src_init(&s, r);
+    for (unsigned fr = 0; fr < 4; fr++)
+        src_dv_frame(&s, fr, pal, lose_edges_mid);
+    pk_flush(&s.pk);
+    pin_dvrec_flush(r);
+    st = pin_dvrec_stats(r);
+    CHECK(st->partial_frames == 1 && st->missing_blocks == 12, "mid loss: one partial frame (12 blocks)");
+    CHECK(st->edge_frames == 2, "mid loss: the edges still edges");
+    pin_fpkt_free(s.pk.f);
+    pin_dvrec_free(r);
+
+    /* a loss inside the join frame: not an edge */
+    r = mk();
+    src_init(&s, r);
+    for (unsigned fr = 0; fr < 4; fr++)
+        src_dv_frame(&s, fr, pal, lose_edges_join);
+    pk_flush(&s.pk);
+    pin_dvrec_flush(r);
+    st = pin_dvrec_stats(r);
+    CHECK(st->partial_frames == 1 && st->edge_frames == 1 && st->edge_cut == 1 && st->edge_join == 0,
+          "loss in the join frame: a loss; the cut still an edge");
+    pin_fpkt_free(s.pk.f);
+    pin_dvrec_free(r);
+    printf("ok edges (%s): join / cut partials reported apart, a partial frame mid-stream stays a loss\n",
+           pal ? "PAL" : "NTSC");
 }
 
 static void src_hdv(src_t *s, unsigned npk, unsigned *tsn)
@@ -651,6 +764,8 @@ int main(int argc, char **argv)
     test_big_loss(1);
     test_big_loss(0);
     test_reset_emits();
+    test_edges(1);
+    test_edges(0);
     test_format_switch();
     test_misc();
     if (failures) {

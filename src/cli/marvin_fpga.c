@@ -6341,6 +6341,7 @@ done:
         in.secs = t_end > t_start ? (double)(t_end - t_start) / 1000.0 : 0;
         in.data_secs = x->last_ms > x->first_ms ? (double)(x->last_ms - x->first_ms) / 1000.0 : 0;
         in.rec = pin_dvrec_stats(x->rec);
+        in.ir_restarts_end = pin_dvcap_wd_end_restarts(&wd, in.rec->records);
         if (F.have_last_stats) {
             const pin_fpkt_stream_stats_t *s1 = &F.last_stats.stream[PIN_FPKT_ST_ISO];
             in.s1_packets = s1->packets;

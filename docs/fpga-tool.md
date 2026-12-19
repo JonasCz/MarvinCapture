@@ -417,6 +417,11 @@ firmware, the dv image (revision 4, the manifest's `dv`; revision 3 still works)
   `--transfers N` overrides). Ctrl-C: the first ends the capture cleanly, the second also stops the USB
   reader, the third exits at once; the USB reader returns within ~2 s of a stop even if libusb never
   completes a cancelled transfer (they are left behind and counted).
+  Edges are reported apart and are not loss: the first frame partial because the capture joined
+  mid-frame, the last one partial because the capture (or the source) stopped mid-frame (blocks one
+  unbroken run, nothing lost while it was open; a frame closed at an IR restart is an edge only if no
+  record follows), and silent IR restarts after the source ended (no packet and no record after them).
+  A partial frame anywhere else, or any other restart, is loss.
   `RESULT: OK` (exit 0) only without any loss or damage, else `CHECK` (exit 4); when no packet arrived at
   all and nothing was lost or damaged: `RESULT: NO DATA` (exit 5; no source, no signal, wrong plug).
 - **`--pause-ms N`** (1-500): the USB reads pause N ms once a second (pinnacle_fpkt_read_loop's forced

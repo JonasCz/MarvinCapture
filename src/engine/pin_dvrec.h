@@ -102,6 +102,8 @@ typedef struct {
 #define PIN_DVREC_FRAME_PARTIAL   0x1   /* blocks missing (zero-filled) */
 #define PIN_DVREC_FRAME_NO_HEADER 0x2   /* the frame's first header block (sequence 0) was not seen */
 #define PIN_DVREC_FRAME_50        0x4   /* 625/50 (12 DIF sequences), else 525/60 (10) */
+#define PIN_DVREC_FRAME_EDGE      0x8   /* partial only at the stream's edge: the capture joined mid-frame (the
+                                         * first frame) or stopped mid-frame (pin_dvrec_flush); not a loss */
 
 typedef struct {
     /* Each packet's data blocks (DV: 6 DIF blocks; HDV: n source packets). cip: the CIP in force
@@ -130,6 +132,12 @@ typedef struct {
     uint64_t frames_lost;        /* DV: whole frames never seen, resolved */
     uint64_t breaks_unresolved;  /* DBC breaks whose true packet count could not be resolved */
     uint64_t frame_splits;       /* partial frames closed early: loss, restart, position going backwards */
+    /* Edges, not loss (not in partial_frames / missing_blocks / frame_splits): partial frames whose blocks
+     * are one unbroken run with nothing lost or damaged while open, missing only the head of the stream's
+     * first frame (join: the capture started mid-frame) and / or the tail of its last (cut: the capture
+     * stopped mid-frame, or the source ended and only IR restarts (pin_dvrec_reset) followed). frames
+     * counts them too. */
+    uint64_t edge_frames, edge_join, edge_cut, edge_missing_blocks;
 } pin_dvrec_stats_t;
 
 typedef struct pin_dvrec pin_dvrec_t;
@@ -139,7 +147,9 @@ pin_dvrec_t *pin_dvrec_new(const pin_dvrec_config_t *cfg);
 void pin_dvrec_free(pin_dvrec_t *r);
 
 /* A new IR run: no CIP known, the frame in progress delivered (partial; never merged with the next
- * run's blocks), statistics kept. */
+ * run's blocks), statistics kept. A partial frame closed here that misses only its tail is counted when
+ * it is known what it was: a loss if a record (or pin_dvrec_loss) follows, an edge (cut) if
+ * pin_dvrec_flush comes first (the source had ended; on_frame has no EDGE flag for it). */
 void pin_dvrec_reset(pin_dvrec_t *r);
 
 /* One record of stream type 1. */
@@ -152,7 +162,7 @@ void pin_dvrec_on_record(void *user, unsigned stream, unsigned rtype, const uint
  * stream 1): the DBC is unknown until the next full CIP. */
 void pin_dvrec_loss(pin_dvrec_t *r);
 
-/* End of stream: the frame in progress is delivered (partial). */
+/* End of stream: the frame in progress is delivered (partial: an edge if only its tail is missing). */
 void pin_dvrec_flush(pin_dvrec_t *r);
 
 const pin_dvrec_stats_t *pin_dvrec_stats(const pin_dvrec_t *r);
