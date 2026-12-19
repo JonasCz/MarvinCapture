@@ -17,46 +17,51 @@
 
 # The FPGA images the app ships: our own images, found next to the core library in firmware/.
 #
-# The list of names is APP_IMAGES below. The path of each comes from the hash manifest
-# src/core/pin_images_manifest.c (its `{ "name", PIN_IMAGE_FPGA, ..., "fpga/.../x.rbf", ...`
-# entries). The .rbf files are Quartus outputs and not in git: a name that is not in the manifest
-# or not built gives a warning on stderr, never an error.
+# The names are APP_IMAGES (every platform) and APP_IMAGES_PHONE (Android: the modes a phone offers;
+# araw, the raw samples for the software decoder, is not one) below; they must match the core's mode
+# table (src/core/pinnacle_mode.c), which ctest app_images_shipped checks. The path and SHA-256 of
+# each come from the hash manifest src/core/pin_images_manifest.c. The shipped .rbf files (and their
+# .rbf.lint) are tracked in git at their build path fpga/<design>/out/; fpga/<design>/build.sh
+# rebuilds them (byte-identical when nothing changed), then python3 -I scripts/images-manifest.py.
 #
-#   scripts/app-images.sh              the source-tree path of each image in the manifest, one per line
-#   scripts/app-images.sh --abs        the same, absolute
-#   scripts/app-images.sh --built      only the images that are built (absolute paths)
-#   scripts/app-images.sh --copy-to D  copy the built images into D (created), print what was copied
+#   scripts/app-images.sh [--phone]              the source-tree path of each image, one per line
+#   scripts/app-images.sh [--phone] --abs        the same, absolute
+#   scripts/app-images.sh [--phone] --copy-to D  copy them into D (emptied first; a missing image or
+#                                                one that differs from the manifest: a warning)
+#   scripts/app-images.sh [--phone] --verify D   for packagers: exit 1 unless D holds exactly these
+#                                                images, each byte-identical to the manifest's
 #
-# MARVIN_APP_IMAGES="a b c" overrides the list (for a test build). scripts/build.ps1 and
-# scripts/package-windows.ps1 have the same parse in PowerShell: keep them in step.
+# --copy-to and --verify run cmake/app_images.cmake (cmake -P), the one implementation that the
+# build (CMakeLists.txt) and the Windows scripts use too.
 
 set -u
 
-# dvout is reserved (DV playout, phase 3): not in the manifest yet, so it gives a warning.
-APP_IMAGES="dv acap araw aplay dvout"
-if [ -n "${MARVIN_APP_IMAGES:-}" ]; then
-    APP_IMAGES="$MARVIN_APP_IMAGES"
-fi
+APP_IMAGES="dv dvout acap araw aplay"
+APP_IMAGES_PHONE="dv dvout acap aplay"
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 MANIFEST="$ROOT/src/core/pin_images_manifest.c"
 
+phone=0
+if [ "${1:-}" = --phone ]; then
+    phone=1
+    shift
+fi
 mode=list
-dest=
+dir=
 case "${1:-}" in
     "") ;;
     --abs) mode=abs ;;
-    --built) mode=built ;;
-    --copy-to)
-        mode=copy
-        dest="${2:-}"
-        if [ -z "$dest" ]; then
-            echo "app-images.sh: --copy-to needs a directory" >&2
+    --copy-to|--verify)
+        mode="${1#--}"
+        dir="${2:-}"
+        if [ -z "$dir" ]; then
+            echo "app-images.sh: $1 needs a directory" >&2
             exit 2
         fi
         ;;
     -h|--help)
-        sed -n '18,31p' "$0" | sed 's/^# \{0,1\}//'
+        sed -n '18,36p' "$0" | sed 's/^# \{0,1\}//'
         exit 0
         ;;
     *)
@@ -65,43 +70,29 @@ case "${1:-}" in
         ;;
 esac
 
-if [ ! -f "$MANIFEST" ]; then
-    echo "app-images.sh: warning: $MANIFEST not found, no FPGA images" >&2
-    exit 0
+if [ "$mode" = copy-to ] || [ "$mode" = verify ]; then
+    command -v cmake >/dev/null 2>&1 || { echo "app-images.sh: cmake not found" >&2; exit 1; }
+    case "$dir" in /*) ;; *) dir="$(pwd)/$dir" ;; esac
+    if [ "$mode" = copy-to ]; then
+        var=PIN_IMAGES_DEST
+    else
+        var=PIN_IMAGES_VERIFY
+    fi
+    exec cmake -DPIN_SOURCE_DIR="$ROOT" -D"$var=$dir" -DPIN_IMAGES_PHONE="$phone" -P "$ROOT/cmake/app_images.cmake"
 fi
 
-# "name path" for every FPGA entry of the manifest
-entries="$(sed -n 's/^[[:space:]]*{[[:space:]]*"\([^"]*\)",[[:space:]]*PIN_IMAGE_FPGA,[^"]*"\([^"]*\)".*/\1 \2/p' "$MANIFEST")"
-
-if [ "$mode" = copy ]; then
-    mkdir -p "$dest" || exit 1
-fi
-
-for name in $APP_IMAGES; do
-    path="$(printf '%s\n' "$entries" | awk -v n="$name" '$1 == n { print $2; exit }')"
+names="$APP_IMAGES"
+[ "$phone" = 1 ] && names="$APP_IMAGES_PHONE"
+for name in $names; do
+    path="$(sed -n "s/^[[:space:]]*{[[:space:]]*\"$name\",[[:space:]]*PIN_IMAGE_FPGA,[^\"]*\"\([^\"]*\)\".*/\1/p" "$MANIFEST" | head -n 1)"
     if [ -z "$path" ]; then
-        echo "app-images.sh: warning: image '$name' is not in the manifest (not shipped)" >&2
+        echo "app-images.sh: warning: image '$name' is not in the manifest" >&2
         continue
     fi
-    case "$mode" in
-        list)
-            echo "$path"
-            ;;
-        abs)
-            echo "$ROOT/$path"
-            ;;
-        built|copy)
-            if [ ! -f "$ROOT/$path" ]; then
-                echo "app-images.sh: warning: image '$name' is not built ($path; fpga/<image>/build.sh builds it)" >&2
-                continue
-            fi
-            if [ "$mode" = built ]; then
-                echo "$ROOT/$path"
-            else
-                cp "$ROOT/$path" "$dest/" || exit 1
-                echo "$dest/$(basename "$path")"
-            fi
-            ;;
-    esac
+    if [ "$mode" = abs ]; then
+        echo "$ROOT/$path"
+    else
+        echo "$path"
+    fi
 done
 exit 0

@@ -127,11 +127,16 @@ endif()
 # every image it ships and refuses others): SHA-256, the check and its messages, the built-in
 # manifest against the embedded FX2 images and the .rbf files when built here; the generator
 # (scripts/images-manifest.py) round trip on a scratch tree; and the committed manifest against the
-# images present (skipped when no .rbf is built here: fpga/*/out is gitignored).
+# images present (the shipped .rbf files are tracked; skipped only when none is there).
 add_executable(test_pin_images test_pin_images.c)
 target_link_libraries(test_pin_images PRIVATE pinnacle_core)
 target_compile_definitions(test_pin_images PRIVATE PIN_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 add_test(NAME pin_images COMMAND test_pin_images)
+# the shipped images (scripts/app-images.sh) are in the tree with their .lint, match the manifest,
+# and the two lists match the core's mode table (cmake/app_images.cmake)
+add_test(NAME app_images_shipped
+    COMMAND ${CMAKE_COMMAND} -DPIN_SOURCE_DIR=${CMAKE_SOURCE_DIR} -DPIN_IMAGES_CHECK_SOURCE=ON
+            -P ${CMAKE_SOURCE_DIR}/cmake/app_images.cmake)
 find_program(PIN_TEST_PYTHON3 python3)
 if(PIN_TEST_PYTHON3)
     add_test(NAME images_manifest_generator

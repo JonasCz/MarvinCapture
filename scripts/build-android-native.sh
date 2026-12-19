@@ -33,8 +33,8 @@
 #        libmarvin-core.so    the core, FFmpeg and libusb linked in
 #        libmarvin-jni.so     the app's JNI layer (needs libmarvin-core.so)
 #        MarvinCaptureCLI     the command line, for Termux (finds the .so next to it)
-#        firmware/            our FPGA images, the built ones of scripts/app-images.sh (the
-#                             Gradle build puts them in the app's assets; the app copies them out)
+#        firmware/            the FPGA images phones use (scripts/app-images.sh --phone: no araw); the
+#                             Gradle build puts them in the app's assets; the app copies them out
 #
 #   and checks that the libraries need no libusb / FFmpeg shared library, have no text
 #   relocations and that their LOAD segments are 16 KB aligned (Android 15+ devices with
@@ -249,8 +249,9 @@ for abi in "${ABIS[@]}"; do
     cp -f "${CORE}/libmarvin-core.so" "${CORE}/MarvinCaptureCLI" "${JNI}/libmarvin-jni.so" "${DIST}/"
     "${STRIP}" --strip-unneeded "${DIST}/libmarvin-core.so" "${DIST}/libmarvin-jni.so"
     "${STRIP}" "${DIST}/MarvinCaptureCLI"
-    # a warning for each image that is not built (the .rbf files are not in git), never an error
-    "${ROOT}/scripts/app-images.sh" --copy-to "${DIST}/firmware" >/dev/null
+    # the images a phone uses; a missing one fails here (they are tracked in git), unlike a desktop dev build
+    "${ROOT}/scripts/app-images.sh" --phone --copy-to "${DIST}/firmware" >/dev/null
+    "${ROOT}/scripts/app-images.sh" --phone --verify "${DIST}/firmware" >/dev/null || die "FPGA images (see above)"
 
     # checks
     for SO in "${DIST}/libmarvin-core.so" "${DIST}/libmarvin-jni.so"; do

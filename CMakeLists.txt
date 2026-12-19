@@ -316,14 +316,18 @@ if(EXISTS ${CMAKE_SOURCE_DIR}/src/api/pin_api.c)
             VERBATIM)
     endif()
 
-    # Our FPGA images (the APP_IMAGES of scripts/app-images.sh, paths from the hash manifest
-    # src/core/pin_images_manifest.c) go in firmware/ next to the core library, where the core
-    # looks for them. The .rbf files are Quartus outputs and not in git: one that is not built
-    # gives a warning, not an error. cmake/app_images.cmake is the bash-free version of the
-    # script, so this works on Windows too.
+    # Our FPGA images (APP_IMAGES of scripts/app-images.sh, APP_IMAGES_PHONE for Android; file and
+    # hash from the manifest src/core/pin_images_manifest.c) go in firmware/ next to the core library,
+    # where the core looks for them. The shipped .rbf files are tracked in git (fpga/<design>/out/);
+    # a missing or changed one gives a warning here, the packagers refuse it (app-images.sh --verify).
+    if(ANDROID)
+        set(_pin_images_phone ON)
+    else()
+        set(_pin_images_phone OFF)
+    endif()
     add_custom_command(TARGET marvin-core POST_BUILD
         COMMAND ${CMAKE_COMMAND} -DPIN_SOURCE_DIR=${CMAKE_SOURCE_DIR}
-            -DPIN_IMAGES_DEST=$<TARGET_FILE_DIR:marvin-core>/firmware
+            -DPIN_IMAGES_DEST=$<TARGET_FILE_DIR:marvin-core>/firmware -DPIN_IMAGES_PHONE=${_pin_images_phone}
             -P ${CMAKE_SOURCE_DIR}/cmake/app_images.cmake
         VERBATIM)
 
