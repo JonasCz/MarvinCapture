@@ -174,7 +174,8 @@ typedef void (*pin_anacap_raw_fn)(void *user, const uint8_t *data, size_t len);
 enum {
     PIN_ANACAP_RF_REPEATED = 0x01, /* the decoder's own stand-in on its frame grid: not used for a slot */
     PIN_ANACAP_RF_NO_HLOCK = 0x02,
-    PIN_ANACAP_RF_NO_VLOCK = 0x04, /* no vertical lock: counted as NOVIDEO */
+    PIN_ANACAP_RF_NO_VLOCK = 0x04, /* not locked to the source's sync (noise, no sync, timing not found
+                                    * yet): no usable picture, a NOVIDEO slot under the policy */
     PIN_ANACAP_RF_NO_COLOUR = 0x08,
 };
 
@@ -185,6 +186,8 @@ typedef struct {
     uint64_t pair_pos;         /* LLC pair, counted over the bytes pushed (2 per pair, or 1
                                 * decimated), where the frame starts */
     unsigned flags;            /* PIN_ANACAP_RF_* */
+    const uint8_t *stale;      /* NULL, or height bytes: nonzero = the row was not renewed for this
+                                * frame (it is the frame before's): a bad row under the policy */
 } pin_anacap_rawframe_t;
 
 typedef struct {

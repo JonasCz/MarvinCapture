@@ -75,8 +75,8 @@ static const pin_control_desc_t g_ctl[PIN_CTL_COUNT] = {
     [PIN_CTL_DECODER] = { "Decoder", 0, 1, 1, 0, PIN_CTL_KIND_CHOICE, "decoder",
                           "Hardware: the video decoder chip makes the picture. Software: the raw samples "
                           "come over USB and this program decodes them, with line and frame time base "
-                          "correction. Software does PAL S-Video for now; the picture restarts when it "
-                          "changes." },
+                          "correction, also through a tape's damaged or missing vertical sync. Software does PAL "
+                          "(S-Video and composite) for now; the picture restarts when it changes." },
     [PIN_CTL_SW_AUTO_GAIN] = { "Automatic video gain", 0, 1, 1, 1, PIN_CTL_KIND_TOGGLE, "auto-gain",
                                "The decoder sets the input gain from what it measures, slowly: sync tips "
                                "clear of the bottom of the converter, white peaks clear of the top. Turn it "

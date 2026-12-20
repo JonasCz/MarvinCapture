@@ -12,7 +12,7 @@
 extern "C" {
 #endif
 
-#define MCD_ABI_VERSION 1u
+#define MCD_ABI_VERSION 2u
 
 #define MCD_NO_TBC        1u   /* lines cut at the flywheel's prediction, not each one measured */
 #define MCD_NO_DELAY_LINE 2u   /* no PAL delay line */
@@ -22,7 +22,7 @@ extern "C" {
 typedef struct {
     uint32_t size;          /* sizeof(mcd_config_t) */
     int standard;           /* 0 PAL, 1 NTSC (not done yet) */
-    int input;              /* 0 composite (PAL; one byte a sample), 1 S-Video */
+    int input;              /* 0 composite (PAL; one byte a sample, araw's decimated records), 1 S-Video */
     int y_phase;            /* -1 find it from the sync tips, 0 / 1 the byte of each pair with Y */
     float chroma_delay;     /* C against Y, samples */
     float h_offset;         /* picture position, samples (positive: moves left) */
@@ -32,8 +32,13 @@ typedef struct {
 
 #define MCD_FRAME_REPEATED  1u   /* a stand-in on the frame grid (the source gave none) */
 #define MCD_FRAME_NO_HLOCK  2u
-#define MCD_FRAME_NO_VLOCK  4u
+#define MCD_FRAME_NO_VLOCK  4u   /* a field had no vertical sync of its own: placed by the field
+                                    counter (coasted through a damaged or missing sync): a picture */
 #define MCD_FRAME_NO_COLOUR 8u
+#define MCD_FRAME_UNLOCKED 16u   /* not locked to the source's sync for (part of) the frame: noise,
+                                    a tape's blank stretch, the first fields after sync came back
+                                    (their timing not found yet): not a usable picture */
+#define MCD_FRAME_PARTIAL  32u   /* some rows not renewed (the field timing moved): see stale */
 
 typedef struct {
     uint32_t size;
@@ -43,6 +48,8 @@ typedef struct {
                                valid until the next call on this decoder */
     uint64_t pair_pos;      /* sample-pair counter where the frame starts */
     uint64_t index;         /* position on the frame grid (625 x 864 pairs a frame) */
+    const uint8_t *stale;   /* height bytes, nonzero = the row shows the frame before (not renewed);
+                               valid as yuyv */
 } mcd_frame_t;
 
 typedef struct {
@@ -51,6 +58,8 @@ typedef struct {
     int h_locked, v_locked, colour;
     int gain_step_db10;     /* front-end gain change the decoder asks for (0 none); cleared once read */
     uint64_t pairs_in, lines, lines_coasted, frames_out, frames_repeated, frames_dropped;
+    uint64_t fields_coasted, fields_unlocked, frames_unlocked, frames_partial;
+    uint64_t vsync_rejected;   /* vertical syncs off the field counter not believed (one field's) */
     float sync_tip, blanking, burst;   /* ADC codes */
     float jitter_rms;       /* line jiggle the TBC removed, samples RMS (since the last call) */
     float line_period;      /* samples */

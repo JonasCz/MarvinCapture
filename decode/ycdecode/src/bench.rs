@@ -63,7 +63,8 @@ impl Synth {
         let half = N / 2.0;
         let first = t < half;
         let broad = matches!((ln, first), (1, _) | (2, _) | (3, true) | (313, false) | (314, _) | (315, _));
-        let eq = matches!((ln, first), (3, false) | (4, _) | (5, _) | (623, _) | (624, _) | (625, _) | (311, _) | (312, _) | (313, true) | (316, _) | (317, _) | (318, true));
+        // (line 623 starts with an hsync, its equalizing pulse is mid-line: ITU-R BT.470)
+        let eq = matches!((ln, first), (3, false) | (4, _) | (5, _) | (623, false) | (624, _) | (625, _) | (311, _) | (312, _) | (313, true) | (316, _) | (317, _) | (318, true));
         // sync pulses with a ~200 ns rise time (a step sampled as-is has no sub-sample timing)
         let pulse = |x: f64, w: f64| -> f64 {
             let r = 1.4;
@@ -80,7 +81,8 @@ impl Synth {
         let mut y = self.blank - (self.blank - self.tip) * low;
         let carrier = 2.0 * PI * fsc * self.fsc_scale * t_clock + self.phase + self.cnoise;
         let mut c = 128.0;
-        let active = !(ln <= 22 || (311..=335).contains(&ln) || ln >= 624) && (132.0..852.0).contains(&t);
+        // (line 623's picture is its first half: the equalizing pulse at its middle)
+        let active = !(ln <= 22 || (311..=335).contains(&ln) || ln >= 624) && (132.0..852.0).contains(&t) && !(ln == 623 && t >= half - 12.0);
         if active {
             let x = (t - 132.0) / 720.0;
             let bar = ((x * 6.0) as usize).min(2);

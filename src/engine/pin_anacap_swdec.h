@@ -61,10 +61,13 @@ static inline int pin_anacap_swdec_pull_(void *ctx, pin_anacap_rawframe_t *out)
     out->uyvy = s->f.yuyv;
     out->yuyv = 1;
     out->pair_pos = s->f.pair_pos;
+    /* the decoder's unlocked frames are the slot's sync loss (policy novideo); a field it coasted
+     * through a missing vertical sync (MCD_FRAME_NO_VLOCK) is a picture */
     out->flags = ((s->f.flags & MCD_FRAME_REPEATED) ? PIN_ANACAP_RF_REPEATED : 0u) |
                  ((s->f.flags & MCD_FRAME_NO_HLOCK) ? PIN_ANACAP_RF_NO_HLOCK : 0u) |
-                 ((s->f.flags & MCD_FRAME_NO_VLOCK) ? PIN_ANACAP_RF_NO_VLOCK : 0u) |
+                 ((s->f.flags & MCD_FRAME_UNLOCKED) ? PIN_ANACAP_RF_NO_VLOCK : 0u) |
                  ((s->f.flags & MCD_FRAME_NO_COLOUR) ? PIN_ANACAP_RF_NO_COLOUR : 0u);
+    out->stale = (s->f.flags & MCD_FRAME_PARTIAL) ? s->f.stale : NULL;
     return 1;
 }
 

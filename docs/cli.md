@@ -69,7 +69,7 @@ Settings:
                            the detail size, in MHz, that --sharpness works on (default 4.1); lower suits VHS. Composite only
   The color spellings (--colour-gain as --color-gain, ...) and --peaking-center work too.
   --decoder hardware|software
-                           hardware (default): the decoder chip (SAA7113) makes the picture. software: the raw capture image (araw) sends the raw samples and this program decodes them, with line and frame time base correction (PAL S-Video for now; needs the marvindecode library next to the core; not on phones). Where the software decoder cannot run (composite, NTSC, no library) the hardware decoder is used and the log says why. Put it before -i to skip a bring-up with the other decoder
+                           hardware (default): the decoder chip (SAA7113) makes the picture. software: the raw capture image (araw) sends the raw samples and this program decodes them, with line and frame time base correction, also through a tape's damaged or missing vertical sync (PAL S-Video and composite for now; needs the marvindecode library next to the core; not on phones). Where the software decoder cannot run (NTSC, no library) the hardware decoder is used and the log says why. Put it before -i to skip a bring-up with the other decoder
   Software decoder options (with --decoder software):
   --auto-gain on|off       the decoder sets the input gain from what it measures (default on); off uses --video-gain N
   --tbc on|off             line time base correction (default on)
@@ -144,7 +144,10 @@ Examples:
 
 `-i svideo` and `-i composite` capture through our own analog images: `acap` (the decoder chip's
 picture, BT.656) by default, `araw` (raw samples, decoded by this program) with `--decoder
-software` (PAL S-Video; not on phones).
+software` (PAL S-Video and composite; not on phones). The software decoder keeps fields and frames
+coming through a tape's damaged or missing vertical sync (it coasts on the line count); where it
+is not locked to the source at all (snow, a blank stretch between recordings, the first fields
+after the sync comes back) the frame counts as a sync loss and shows what `conceal_novideo` says.
 What a frame shows when parts of it are lost (lost USB packets, damaged lines) follows the
 settings file's `[Analog]` keys: `conceal_heavy_percent` (50: more than this share of rows bad
 counts as heavy), `conceal_light` (patch: the bad rows from the frame before), `conceal_heavy`

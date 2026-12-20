@@ -8,7 +8,9 @@
   camcorder yet: [testing-required.md](testing-required.md#0-our-firmware-and-images-in-the-app-2026-12-19).
 - **Analog capture** (S-Video, composite) on our own analog images: `acap` (the decoder chip's
   picture) by default, `araw` (raw samples decoded by this program) when "Software" is chosen as
-  the decoder (desktop only; phones have acap). A frame whose lines were partly lost gets them from
+  the decoder (desktop only; phones have acap; PAL S-Video and composite). The software decoder
+  keeps the picture through a tape's damaged or missing vertical sync and treats snow or a blank
+  stretch as a sync loss. A frame whose lines were partly lost gets them from
   the frame before; more than half lost, or none at all, shows the frame before; a sync loss shows
   black (the settings file's `[Analog]` keys change this: [cli.md](cli.md#analog-capture)).
 - **Not in the app yet:** playout (sending DV/HDV out over FireWire, analog out on the models with

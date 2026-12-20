@@ -644,6 +644,8 @@ typedef struct {
     unsigned ndecoded;
     uint64_t pushes;
     unsigned unlock_from, unlock_to; /* frames reported NO_VLOCK */
+    unsigned stale_no;                /* frame + 1 whose rows 10-19 come stale (0: none) */
+    uint8_t stale[576];
 } fdec_t;
 
 static void fdec_emit(fdec_t *d, int64_t frame_start)
@@ -709,6 +711,12 @@ static int fdec_pull(void *ctx, pin_anacap_rawframe_t *out)
     out->flags = 0;
     if (d->ready_no >= (int64_t)d->unlock_from && d->ready_no < (int64_t)d->unlock_to)
         out->flags = PIN_ANACAP_RF_NO_VLOCK;
+    out->stale = NULL;
+    if (d->stale_no && d->ready_no + 1 == (int64_t)d->stale_no) {
+        memset(d->stale, 0, sizeof(d->stale));
+        memset(d->stale + 10, 1, 10);
+        out->stale = d->stale;
+    }
     return 1;
 }
 
@@ -732,6 +740,7 @@ typedef struct {
     fdec_t *d;
     int nodec;
     unsigned hold;
+    int pass;   /* novideo policy PASS */
 } raw_tw_t;
 
 static void raw_tweak(pin_anacap_config_t *cfg, void *u)
@@ -745,6 +754,8 @@ static void raw_tweak(pin_anacap_config_t *cfg, void *u)
     }
     if (t->hold)
         cfg->raw_hold_max = t->hold;
+    if (t->pass)
+        cfg->policy.novideo = PIN_ANACAP_C_PASS;
 }
 
 typedef struct {
@@ -755,6 +766,8 @@ typedef struct {
     unsigned ndrop;
     unsigned hold;
     unsigned unlock_from, unlock_to;
+    int pass;            /* novideo PASS: the unlocked frames shown as decoded */
+    unsigned stale_no;   /* frame + 1 with 10 stale rows */
 } raw_case_t;
 
 static void run_raw(const char *name, const raw_case_t *rc)
@@ -776,7 +789,8 @@ static void run_raw(const char *name, const raw_case_t *rc)
     d.yuyv = rc->yuyv;
     d.unlock_from = rc->unlock_from;
     d.unlock_to = rc->unlock_to;
-    raw_tw_t tw = { &d, rc->nodec, rc->hold };
+    d.stale_no = rc->stale_no;
+    raw_tw_t tw = { &d, rc->nodec, rc->hold, rc->pass };
     pin_anacap_t *c = mk(&r, PIN_ANACAP_ARAW, rc->ntsc, raw_tweak, &tw);
     CHECK(c != NULL, "new");
     if (rc->packets) {
@@ -805,6 +819,15 @@ static void run_raw(const char *name, const raw_case_t *rc)
         for (unsigned k = 0; k < r.n && k < rc->frames; k++) {
             if (rc->unlock_to && k >= rc->unlock_from && k < rc->unlock_to) {
                 CHECK(r.flags[k] & PIN_ANACAP_V_NOVIDEO, "unlocked decoder: no video");
+                if (rc->pass)
+                    CHECKEQ(r.frame_no[k], (int64_t)k, "novideo PASS: the decoder's picture as it is");
+                else
+                    CHECK(r.frame_no[k] != (int64_t)k, "novideo: not the decoder's picture");
+                continue;
+            }
+            if (rc->stale_no && k + 1 == rc->stale_no) {
+                CHECK(r.flags[k] & PIN_ANACAP_V_DAMAGED, "stale rows: a damaged frame");
+                CHECKEQ(r.concealed[k], 10, "stale rows patched (policy PATCH)");
                 continue;
             }
             /* frames with lost records: those rows patched (DAMAGED), the frame itself still k */
@@ -816,7 +839,7 @@ static void run_raw(const char *name, const raw_case_t *rc)
             else if (bad++ < 5)
                 printf("  slot %u: frame %lld flags %x\n", k, (long long)r.frame_no[k], r.flags[k]);
         }
-        unsigned want = rc->frames - (rc->unlock_to - rc->unlock_from);
+        unsigned want = rc->frames - (rc->unlock_to - rc->unlock_from) - (rc->stale_no ? 1 : 0);
         /* records 5000-5001 are in frame 3, 9001 in frame 7 (frame 0 starts 50 records in) */
         CHECKEQ(damaged, rc->ndrop ? 2 : 0, "frames with lost records: rows patched");
         /* the last frame is complete only when the next one starts (the fake decoder) */
@@ -877,6 +900,12 @@ static void test_araw(void)
     rc.unlock_from = 5;
     rc.unlock_to = 8;
     run_raw("PAL, decoder unlocked for 3 frames (NOVIDEO)", &rc);
+    rc.pass = 1;
+    run_raw("PAL, decoder unlocked for 3 frames, novideo PASS", &rc);
+    memset(&rc, 0, sizeof(rc));
+    rc.frames = 10;
+    rc.stale_no = 5;
+    run_raw("PAL, a frame with rows the decoder did not renew (stale: bad rows)", &rc);
 }
 
 /* araw with a hold too small: records before the phase go as they came (counted) */
@@ -995,9 +1024,13 @@ static int fk_pull(mcd_decoder_t *d, mcd_frame_t *out)
     fk_pulled = 1;
     out->width = 720;
     out->height = 576;
-    out->flags = MCD_FRAME_REPEATED | MCD_FRAME_NO_VLOCK;
+    static uint8_t stale[576];
+    stale[3] = 1;
+    /* coasted (NO_VLOCK) is a picture; unlocked is the sync loss; partial brings its stale rows */
+    out->flags = MCD_FRAME_REPEATED | MCD_FRAME_NO_VLOCK | MCD_FRAME_UNLOCKED | MCD_FRAME_PARTIAL;
     out->yuyv = fk_frame;
     out->pair_pos = 12345;
+    out->stale = stale;
     return 1;
 }
 
@@ -1022,6 +1055,7 @@ static void test_swdec_adapter(void)
     CHECKEQ(f.pair_pos, 12345, "pair_pos");
     CHECKEQ(f.yuyv, 1, "YUY2");
     CHECKEQ(f.flags, PIN_ANACAP_RF_REPEATED | PIN_ANACAP_RF_NO_VLOCK, "flags");
+    CHECK(f.stale != NULL && f.stale[3] == 1, "stale rows");
     CHECKEQ(d.pull(d.ctx, &f), 0, "none");
     d.drain(d.ctx);
     pin_anacap_swdec_close(&sd);

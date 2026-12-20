@@ -31,6 +31,7 @@ typedef struct {
     int64_t pos;
     uint8_t *pix;
     uint8_t *rows;             /* PIN_ANACAP_ROW_GOOD / _BAD per row */
+    int novideo;               /* the decoder was not locked (shown only under a PASS novideo policy) */
 } pend_t;
 
 #define BAD_RING 512u          /* araw: pair ranges of bad records (lost, not decodable, flagged) */
@@ -508,10 +509,12 @@ static void raw_frame(pin_anacap_t *c, const pin_anacap_rawframe_t *f)
         s->dec_repeated++;
         return;
     }
-    if (f->flags & PIN_ANACAP_RF_NO_VLOCK) {
+    int novideo = (f->flags & PIN_ANACAP_RF_NO_VLOCK) != 0;
+    if (novideo) {
         s->dec_nolock++;
         raw_mark_novideo(c, pos);
-        return;
+        if (c->c.policy.novideo != PIN_ANACAP_C_PASS)
+            return;   /* the slot gets the policy's novideo picture */
     }
     int64_t slot = slot_of_pos(c, pos);
     if (slot < 0 || (uint64_t)slot < c->next_slot) {
@@ -553,6 +556,11 @@ static void raw_frame(pin_anacap_t *c, const pin_anacap_rawframe_t *f)
             fill_black(d + rowb, c->stride - rowb);
     }
     raw_rows(c, f->pair_pos, free_e->rows);
+    if (f->stale)   /* rows the decoder did not renew (its field timing moved): the frame before's */
+        for (unsigned r = 0; r < rows; r++)
+            if (f->stale[r])
+                free_e->rows[r] = PIN_ANACAP_ROW_BAD;
+    free_e->novideo = novideo;
     free_e->used = 1;
     free_e->slot = (uint64_t)slot;
     free_e->pos = pos;
@@ -579,6 +587,12 @@ static void raw_emit_slot(pin_anacap_t *c)
         e->pix = t;
         memcpy(c->rows_in, e->rows, c->h);
         e->used = 0;
+        if (e->novideo) {
+            /* the decoder's picture while it was not locked, as it is (novideo policy PASS); it
+             * does not become the frame repeats use */
+            deliver(c, k, c->out, PIN_ANACAP_V_NOVIDEO, e->pos, PIN_ANACAP_C_PASS, NULL, 0, 0, 0);
+            return;
+        }
         present(c, k, e->pos);
     } else {
         present_none(c, k, c->novideo[k % NOVID_RING] == k + 1);

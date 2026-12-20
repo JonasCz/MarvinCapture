@@ -1166,7 +1166,7 @@ impl Decoder {
         });
         self.vpulse = pulses;
         if self.vdebug && res.is_none() {
-            eprintln!("{:9.4} s vertical sync pulses not readable: the half-line guess", self.cur / 13.5e6);
+            eprintln!("{:9.4} s vertical sync pulses not readable: the half-line guess {:?}", self.cur / 13.5e6, self.vpulse.iter().map(|&(p, w)| (p - at as i64, w)).collect::<Vec<_>>());
         }
         res
     }

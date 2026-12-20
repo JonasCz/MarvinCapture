@@ -94,9 +94,9 @@ int pin_asrc_dump_design(const char *path);
 
 /* Which image an analog capture uses (pure): araw only when the user chose the software decoder,
  * the platform offers araw (pinnacle_mode_image: never on phones), the decoder library loads, and
- * the input and standard are ones the decoder does (S-Video, PAL: composite and NTSC are not done
- * in decode/ycdecode yet). Returns 1 = araw, 0 = acap; why gets the reason when the choice was
- * software but acap is used. */
+ * the standard is one the decoder does (PAL, S-Video or composite: NTSC is not done in
+ * decode/ycdecode yet; svideo is kept for the callers). Returns 1 = araw, 0 = acap; why gets the
+ * reason when the choice was software but acap is used. */
 int pin_asrc_use_raw(int software_chosen, int araw_offered, int decoder_loaded, int svideo, int ntsc, char *why,
                      size_t cap);
 

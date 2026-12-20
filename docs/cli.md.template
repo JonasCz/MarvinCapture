@@ -12,7 +12,10 @@ terminal the CLI wraps it to the window width; piped, it is left unwrapped.
 
 `-i svideo` and `-i composite` capture through our own analog images: `acap` (the decoder chip's
 picture, BT.656) by default, `araw` (raw samples, decoded by this program) with `--decoder
-software` (PAL S-Video; not on phones).
+software` (PAL S-Video and composite; not on phones). The software decoder keeps fields and frames
+coming through a tape's damaged or missing vertical sync (it coasts on the line count); where it
+is not locked to the source at all (snow, a blank stretch between recordings, the first fields
+after the sync comes back) the frame counts as a sync loss and shows what `conceal_novideo` says.
 What a frame shows when parts of it are lost (lost USB packets, damaged lines) follows the
 settings file's `[Analog]` keys: `conceal_heavy_percent` (50: more than this share of rows bad
 counts as heavy), `conceal_light` (patch: the bad rows from the frame before), `conceal_heavy`
