@@ -64,7 +64,7 @@ app's new path has run on a device yet (§7 lists what needs hardware).
 | Mode | Image (manifest name) | Models | Phones | GUID check | USB queue (§10) | State |
 |---|---|---|---|---|---|---|
 | DV (DV/HDV capture) | `dv` (design 1, 30 MHz, PRST# released) | all | yes | yes | 512 B (4 KiB with the ZLP firmware), 500 ms | wired (session) |
-| DVOUT (playout + virtual deck) | `dvout` (design 5, 30 MHz, PRST# released) | all | yes | yes | OUT 16 KiB chunks, 4 transfers per endpoint (`pin_dvout.c`) | wired: `pin_dvplay_*` (pin_dvplay.c over pin_dvout.c, the engine fw-dv-out runs too), `MarvinCaptureCLI --play-dv`; no GUI panel yet |
+| DVOUT (playout + virtual deck) | `dvout` (design 5, 30 MHz, PRST# released) | all | yes | yes | OUT 16 KiB chunks, 4 transfers per endpoint (`pin_dvout.c`) | wired: `pin_dvplay_*` (pin_dvplay.c over pin_dvout.c, the engine fw-dv-out runs too), `MarvinPlayoutDV` (a separate program, owner 2026-12-20); no GUI panel yet |
 | ACAP (analog capture) | `acap` (design 2, 48 MHz) | all | yes | no | 8 KiB, 250 ms | wired (session, §5) |
 | ARAW (raw + coder) | `araw` (design 4, 48 MHz) | all | **no** (§9 item 3) | no | 8 KiB, 400 ms at 11 MB/s | wired: the "Software" decoder choice (§5) |
 | APLAY (analog playout) | `aplay` (design 3, 48 MHz) | analog out: 700, 710, Deluxe (500/510 refused) | yes | no | OUT 16 KiB, 250 ms (the playout keeps 8 x 16 KiB in flight, §5) | wired: `pin_playout_*` (§5), no GUI / CLI yet |
@@ -94,7 +94,8 @@ for any not built). Keep it in step with this table.
   paths (replaced by the hook, §5).
 - Programs: MarvinPlayoutDV, MarvinPlayoutAnalog, MarvinRawCapture. `src/playout` keeps its
   hardware-free modules (AV/C responder, CIP, CSR, deck, IT, sessions, tape) as a library with their
-  tests, for phase 3 on `dvout`; `pout_out_file` no longer uses `dv_reassembler`.
+  tests, for phase 3 on `dvout`; `pout_out_file` no longer uses `dv_reassembler`. (MarvinPlayoutDV is back since
+  2026-12-20 as the front end of `pin_dvplay_*` on dvout.)
 - **Kept on purpose**: `pinnacle_cfg.*` and `pinnacle_fpkt.*` (the vendor config-channel ops) because
   `pinnacle_read_guid` reads the GUID with the vendor firmware before the takeover (fx2-own-firmware.md
   §12.4) and MarvinFpgaTool's older commands and `fx2-restore-vendor` use them. `fx2-restore-vendor`

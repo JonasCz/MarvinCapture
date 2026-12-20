@@ -16,7 +16,7 @@
  */
 /* The DV playout API (pin_dvplay_*, pin_dvplay.c) without a unit: the options into the run's
  * (pin_dvout_opts_t), the run's exit code into the end state, progress into the status, the status
- * line, the CLI's exit codes, the --play-dv command line (pin_script_parse), and a whole playout against
+ * line, the exit codes, the MarvinPlayoutDV command line (pin_dvplay_parse_args), and a whole playout against
  * a stand-in run (pin_dvplay_set_run_hook): states, request_stop, a fault, an unplugged unit. */
 
 #include "pin_dvplay.h"
@@ -148,35 +148,39 @@ static void test_end(void)
     printf("ok end states, status line, exit codes\n");
 }
 
+static pin_status_t parse(int argc, const char *const *argv, pin_dvplay_cmdline_t *c, char *err)
+{
+    memset(c, 0, sizeof(*c));
+    c->size = sizeof(*c);
+    return pin_dvplay_parse_args(argc, argv, c, err, 256);
+}
+
 static void test_cli(void)
 {
-    pin_script_t *sc = NULL;
+    pin_dvplay_cmdline_t c;
     char err[256];
-    const char *a1[] = { "-d", "usb:1-2", "--play-dv", "tape.dv", "--play-dv-start", "--play-dv-channel", "63",
-                         "--play-dv-for", "1m30s", "--debug" };
-    CHECK(pin_script_parse(10, a1, &sc, err, sizeof(err)) == PIN_OK, "parse --play-dv");
-    pin_dvplay_opts_t o;
-    CHECK(pin_script_play_dv_requested(sc, &o) == 1 && !strcmp(o.path, "tape.dv") && o.play == 1 && o.channel == 63 &&
-          o.seconds == 90 && o.size == sizeof(o), "the options");
-    CHECK(!strcmp(pin_script_device(sc), "usb:1-2") && pin_script_debug(sc), "device and debug");
-    pin_script_free(sc);
-    const char *a2[] = { "--play-dv=tape.dv" };
-    CHECK(pin_script_parse(1, a2, &sc, err, sizeof(err)) == PIN_OK && pin_script_play_dv_requested(sc, &o) &&
-          !strcmp(o.path, "tape.dv") && o.channel == 0 && !o.play && o.seconds == 0, "--play-dv=FILE, defaults");
-    pin_script_free(sc);
-    const char *a3[] = { "--play-dv", "tape.dv", "--capture", "x.avi" };
-    CHECK(pin_script_parse(4, a3, &sc, err, sizeof(err)) == PIN_ERR_ARG && strstr(err, "--capture") &&
-          strstr(err, "does not go with --play-dv"), "a capture does not go with it");
-    const char *a4[] = { "--play-dv", "tape.dv", "--play-dv-channel", "0" };
-    CHECK(pin_script_parse(4, a4, &sc, err, sizeof(err)) == PIN_ERR_ARG && strstr(err, "1 to 63"), "channel 0 refused");
-    const char *a5[] = { "--play-dv" };
-    CHECK(pin_script_parse(1, a5, &sc, err, sizeof(err)) == PIN_ERR_ARG && strstr(err, "needs a value"), "no file");
-    const char *a6[] = { "--capture", "x.avi", "--wait" };
-    CHECK(pin_script_parse(3, a6, &sc, err, sizeof(err)) == PIN_OK && !pin_script_play_dv_requested(sc, &o),
-          "a capture line is no playout");
-    pin_script_free(sc);
-    CHECK(strstr(pin_script_help(), "--play-dv FILE") != NULL, "in the help");
-    printf("ok --play-dv command line\n");
+    const char *a1[] = { "-d", "usb:1-2", "--play", "--channel", "63", "--for", "1m30s", "--debug", "tape.dv" };
+    CHECK(parse(9, a1, &c, err) == PIN_OK, "parse");
+    CHECK(!strcmp(c.opts.path, "tape.dv") && c.opts.play == 1 && c.opts.channel == 63 && c.opts.seconds == 90 &&
+          c.opts.size == sizeof(c.opts) && !strcmp(c.device, "usb:1-2") && c.debug && !c.help, "the options");
+    const char *a2[] = { "tape.dv", "--log=x.log" };
+    CHECK(parse(2, a2, &c, err) == PIN_OK && !strcmp(c.opts.path, "tape.dv") && c.opts.channel == 0 && !c.opts.play &&
+          c.opts.seconds == 0 && !c.device[0] && !strcmp(c.log_path, "x.log"), "defaults, --log=FILE");
+    const char *a3[] = { "tape.dv", "--capture", "x.avi" };
+    CHECK(parse(3, a3, &c, err) == PIN_ERR_ARG && strstr(err, "--capture"), "an unknown option");
+    const char *a4[] = { "--channel", "0", "tape.dv" };
+    CHECK(parse(3, a4, &c, err) == PIN_ERR_ARG && strstr(err, "1 to 63"), "channel 0 refused");
+    const char *a5[] = { "--play" };
+    CHECK(parse(1, a5, &c, err) == PIN_ERR_ARG && strstr(err, "no file"), "no file");
+    const char *a6[] = { "a.dv", "b.dv" };
+    CHECK(parse(2, a6, &c, err) == PIN_ERR_ARG && strstr(err, "one file"), "two files");
+    const char *a7[] = { "tape.dv", "--help" };
+    CHECK(parse(2, a7, &c, err) == PIN_OK && c.help, "help");
+    CHECK(parse(0, NULL, &c, err) == PIN_OK && c.help, "no arguments: help");
+    const char *a8[] = { "--version" };
+    CHECK(parse(1, a8, &c, err) == PIN_OK && c.version, "version");
+    CHECK(strstr(pin_dvplay_help(), "Usage: MarvinPlayoutDV") != NULL, "the help");
+    printf("ok the MarvinPlayoutDV command line\n");
 }
 
 /* the stand-in run */

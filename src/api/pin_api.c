@@ -577,6 +577,14 @@ void pin_dvplay_request_stop(pin_dvplay_t *p) { pin_dvplay_engine_request_stop(p
 
 void pin_dvplay_stop(pin_dvplay_t *p) { pin_dvplay_engine_stop(p); }
 
+pin_status_t pin_dvplay_parse_args(int argc, const char *const *argv, pin_dvplay_cmdline_t *out, char *err,
+                                   size_t err_cap)
+{
+    return pin_dvplay_cmdline_parse(argc, argv, out, err, err_cap);
+}
+
+const char *pin_dvplay_help(void) { return pin_dvplay_help_text(); }
+
 void pin_format_dvplay_status(const pin_dvplay_status_t *st, char *out, size_t cap)
 {
     pin_dvplay_format_status(st, out, cap);
@@ -2256,21 +2264,6 @@ int pin_script_help_requested(const pin_script_t *sc) { return sc && sc->help; }
 int pin_script_version_requested(const pin_script_t *sc) { return sc && sc->version; }
 
 int pin_script_list_devices_requested(const pin_script_t *sc) { return sc && sc->list_devices; }
-
-int pin_script_play_dv_requested(const pin_script_t *sc, pin_dvplay_opts_t *o)
-{
-    if (!sc || !sc->play_dv)
-        return 0;
-    if (o) {
-        memset(o, 0, sizeof(*o));
-        o->size = sizeof(*o);
-        snprintf(o->path, sizeof(o->path), "%s", sc->play_dv_path);
-        o->seconds = sc->play_dv_secs;
-        o->play = sc->play_dv_start;
-        o->channel = sc->play_dv_channel;
-    }
-    return 1;
-}
 
 const char *pin_script_device(const pin_script_t *sc)
 {

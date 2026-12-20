@@ -21,18 +21,10 @@ of `patch`, `repeat`, `black`, `pass`.
 
 ## DV playout
 
-`--play-dv FILE` plays a raw DV file (`.dv`) or an HDV transport stream (`.m2t` / `.ts`) out of the
-unit's FireWire port, on our `dvout` image, on every model: the unit appears on FireWire as a tape
-deck with the file as its tape, and the camcorder, deck or capture program on the other side
-connects to it and sends PLAY, STOP, wind and search. It is the core's `pin_dvplay_*` API (the GUIs
-can use the same); MarvinFpgaTool `fw-dv-out` runs the same engine with the developer's report.
-AVI / MOV files are not read yet. Analog playout (the aplay image, `pin_playout_*`) has no CLI verb
-yet; see [playout.md](reference/playout.md) and [playout-analog.md](reference/playout-analog.md).
-
-```
-MarvinCaptureCLI --play-dv tape.dv                          # wait for the recorder, play on its PLAY
-MarvinCaptureCLI --play-dv tape.dv --play-dv-start --play-dv-channel 63   # a recorder that only listens
-```
+DV / HDV playout over FireWire (the unit as a virtual tape deck, on our `dvout` image) is a separate
+program, `MarvinPlayoutDV FILE` (`--help` for its options), installed next to `MarvinCaptureCLI`; see
+[playout.md](reference/playout.md). Analog playout (the aplay image, `pin_playout_*`) has no program
+yet; see [playout-analog.md](reference/playout-analog.md).
 
 ## FPGA images
 

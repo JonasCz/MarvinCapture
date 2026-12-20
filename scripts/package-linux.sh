@@ -87,7 +87,7 @@ if [[ "${SKIP_BUILD}" -eq 0 ]]; then
     step "Building (scripts/build.sh ${BUILD_ARGS[*]})"
     "${ROOT}/scripts/build.sh" "${BUILD_ARGS[@]}"
 fi
-for f in MarvinCaptureCLI libmarvin-core.so firmware; do
+for f in MarvinCaptureCLI MarvinPlayoutDV libmarvin-core.so firmware; do
     [[ -e "${DIST}/${f}" ]] || die "build/linux-${ARCH}/dist/${f} is missing (run scripts/build.sh --skip-gui)"
 done
 # firmware/: exactly the shipped FPGA images, each the one the manifest lists
@@ -110,13 +110,14 @@ DOCDIR="${STAGE}/usr/share/doc/${PKG}"
 install -d -m 755 "${LIBDIR}/firmware" "${STAGE}/usr/bin" "${STAGE}/usr/lib/udev/rules.d" \
                   "${DOCDIR}" "${STAGE}/DEBIAN"
 
-install -m 755 "${DIST}/MarvinCaptureCLI" "${DIST}/libmarvin-core.so" ${DECODER_LIBS[@]+"${DECODER_LIBS[@]}"} "${LIBDIR}/"
-strip --strip-unneeded "${LIBDIR}/MarvinCaptureCLI" "${LIBDIR}/libmarvin-core.so"
+install -m 755 "${DIST}/MarvinCaptureCLI" "${DIST}/MarvinPlayoutDV" "${DIST}/libmarvin-core.so" ${DECODER_LIBS[@]+"${DECODER_LIBS[@]}"} "${LIBDIR}/"
+strip --strip-unneeded "${LIBDIR}/MarvinCaptureCLI" "${LIBDIR}/MarvinPlayoutDV" "${LIBDIR}/libmarvin-core.so"
 for f in "${DIST}/firmware/"*.rbf; do
     [[ -e "${f}" ]] && install -m 644 "${f}" "${LIBDIR}/firmware/"
 done
 # Relative link: the loader resolves $ORIGIN, and the core resolves firmware/, via the real path.
 ln -s "../lib/${PKG}/MarvinCaptureCLI" "${STAGE}/usr/bin/MarvinCaptureCLI"
+ln -s "../lib/${PKG}/MarvinPlayoutDV" "${STAGE}/usr/bin/MarvinPlayoutDV"
 for r in "${RULES[@]}"; do
     install -m 644 "${ROOT}/packaging/linux/${r}" "${STAGE}/usr/lib/udev/rules.d/${r}"
 done
@@ -124,7 +125,7 @@ done
 # --- Dependencies -----------------------------------------------------------------
 # Only libc (+ libm/libdl/libpthread/librt, all in libc6), libgcc_s and libusb may be
 # linked dynamically; anything else would need its own Depends entry.
-for bin in "${LIBDIR}/MarvinCaptureCLI" "${LIBDIR}/libmarvin-core.so"; do
+for bin in "${LIBDIR}/MarvinCaptureCLI" "${LIBDIR}/MarvinPlayoutDV" "${LIBDIR}/libmarvin-core.so"; do
     while read -r lib; do
         case "${lib}" in
             libc.so.*|libm.so.*|libdl.so.*|libpthread.so.*|librt.so.*|libgcc_s.so.*|ld-linux*|libusb-1.0.so.*|libmarvin-core.so) ;;

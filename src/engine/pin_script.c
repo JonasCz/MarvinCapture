@@ -458,13 +458,6 @@ const char *pin_script_help_text(void)
         "  - wallclock counts from the start of the wait, not from the first captured frame: after --play --capture f --wait wallclock=00:00:15 the file is shorter by the time the deck needs to start playing (about 3 s seen). Use captured= for the length of the file.\n"
         "  - Winding for a duration (--rew/--ff --wait wallclock=00:00:30) depends on the deck's wind speed, so the position reached is not precise; do not use it to position the tape. Many decks report the timecode only while playing or stopped, so timecode waits are most reliable during --play.\n"
         "\n"
-        "DV playout (a mode of its own: no capture or deck action goes with it):\n"
-        "  --play-dv FILE           plays FILE (a raw DV file, .dv, as the DV capture writes it, or an HDV .m2t / .ts) out of the unit's FireWire port, every model. The unit appears on FireWire as a tape deck with FILE as its tape: set the camcorder or deck to record from DV in (or start the capture program on the other computer); it connects and sends PLAY, STOP, wind and search like to any deck. Ends when the file has played to its end, or with Ctrl+C. A FireWire bus reset (a device plugged in or out) stops the stream until the recorder connects again; the deck keeps running meanwhile, like a real one, so what it played in between is not sent (said so at the end). Only -d, --log, --debug and the options below go with it\n"
-        "  --play-dv-start          the deck plays at once when the stream runs, for a recorder that sends no PLAY\n"
-        "  --play-dv-channel N      send at once on channel N (1 to 63) instead of waiting for the recorder to connect, for a recorder that only listens; 63 needs no isochronous resource manager on the bus\n"
-        "  --play-dv-for DUR        stop DUR after the first PLAY (DUR as in the wait conditions above)\n"
-        "  Exit codes: 0 played, 1 the file cannot be played, 2 device error, 4 the stream had a fault (frames late on FireWire, see the log), 5 nothing was sent (no recorder connected), 130 stopped with Ctrl+C.\n"
-        "\n"
         "Exit codes: 0 ok, 1 usage error, 2 device or bring-up error, 3 deck error, 4 capture ended abnormally (including a file that could not be written completely when it was closed, which gives 4 also after Ctrl-C or a deck error), 5 a capture received no video (nothing written), 130 cancelled (Ctrl-C; also SIGTERM, SIGHUP and SIGQUIT, and closing the console window on Windows: the files are finished first, and a tape this command line started is stopped. A second Ctrl-C quits at once and leaves the files unfinished; the other signals never do. A process killed outright (Task Manager, Stop-Process, taskkill /F, kill -9) can do neither: the files are left unfinished and the tape keeps running). A capture that gets no video, e.g. an empty tape, leaves no file; the later steps still run and the script exits 5 at the end, unless a more severe error (1-4, 130) occurs first.\n"
         "\n"
         "Examples:\n"
@@ -671,80 +664,6 @@ pin_status_t pin_script_parse_args(int argc, const char *const *argv, pin_script
             *out = sc;
             return PIN_OK;
         }
-    }
-
-    /* --play-dv FILE: the DV playout, a mode of its own (pin_dvplay_*): only its options, the device, the
-     * log and --debug go with it */
-    for (int i = 0; i < argc; i++) {
-        if (strcmp(argv[i], "--play-dv") != 0 && strncmp(argv[i], "--play-dv=", 10) != 0)
-            continue;
-        sc->play_dv = 1;
-        for (int j = 0; j < argc; j++) {
-            const char *a = argv[j];
-            const char *eq = strncmp(a, "--", 2) == 0 ? strchr(a, '=') : NULL;
-            char nm[32];
-            size_t n = eq ? (size_t)(eq - a) : strlen(a);
-            if (n >= sizeof(nm)) {
-                pin_script_destroy(sc);
-                return fail(&p, "\"%s\" does not go with --play-dv", a);
-            }
-            memcpy(nm, a, n);
-            nm[n] = 0;
-            if (strcmp(nm, "--debug") == 0 && !eq) {
-                sc->debug = 1;
-                continue;
-            }
-            if (strcmp(nm, "--play-dv-start") == 0 && !eq) {
-                sc->play_dv_start = 1;
-                continue;
-            }
-            int takes = strcmp(nm, "-d") == 0 || strcmp(nm, "--device") == 0 || strcmp(nm, "--log") == 0 ||
-                        strcmp(nm, "--play-dv") == 0 || strcmp(nm, "--play-dv-channel") == 0 ||
-                        strcmp(nm, "--play-dv-for") == 0;
-            if (!takes) {
-                pin_script_destroy(sc);
-                return fail(&p, "\"%s\" does not go with --play-dv (only -d, --log, --debug, --play-dv-start, "
-                                "--play-dv-channel and --play-dv-for do)", a);
-            }
-            const char *v = eq ? eq + 1 : (j + 1 < argc ? argv[++j] : NULL);
-            if (!v || !*v) {
-                pin_script_destroy(sc);
-                return fail(&p, "%s needs a value", nm);
-            }
-            if (strcmp(nm, "-d") == 0 || strcmp(nm, "--device") == 0 || strcmp(nm, "--log") == 0 ||
-                strcmp(nm, "--play-dv") == 0) {
-                char *dst = strcmp(nm, "--log") == 0 ? sc->log_path : strcmp(nm, "--play-dv") == 0 ? sc->play_dv_path
-                          : sc->device;
-                if (strlen(v) >= PIN_PATH_MAX) {
-                    pin_script_destroy(sc);
-                    return fail(&p, "%s: the value is too long", nm);
-                }
-                snprintf(dst, PIN_PATH_MAX, "%s", v);
-                if (dst == sc->device)
-                    sc->has_device = 1;
-            } else if (strcmp(nm, "--play-dv-channel") == 0) {
-                int32_t ch = 0;
-                if (!parse_int(v, &ch) || ch < 1 || ch > 63) {
-                    pin_script_destroy(sc);
-                    return fail(&p, "--play-dv-channel %s: a channel from 1 to 63", v);
-                }
-                sc->play_dv_channel = ch;
-            } else {
-                pin_tc_t d;
-                char why[128];
-                if (!pin_dur_parse(v, &d, why, sizeof(why))) {
-                    pin_script_destroy(sc);
-                    return fail(&p, "--play-dv-for %s: %s", v, why);
-                }
-                sc->play_dv_secs = pin_tc_seconds(&d, 25.0);
-                if (sc->play_dv_secs <= 0) {
-                    pin_script_destroy(sc);
-                    return fail(&p, "--play-dv-for %s: give a duration above zero", v);
-                }
-            }
-        }
-        *out = sc;
-        return PIN_OK;
     }
 
     pin_status_t rc = PIN_OK;

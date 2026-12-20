@@ -17,7 +17,7 @@
 
 /* DV / HDV playout and the virtual deck over our own FPGA image "dvout" (docs/handoff/phase3-dv-playout.md;
  * section 10 is the start / stop sequence). One implementation for the developer tool (MarvinFpgaTool
- * fw-dv-out) and the app (pin_api.h pin_dvplay_*, MarvinCaptureCLI --play-dv): the caller opens the unit
+ * fw-dv-out) and the app (pin_api.h pin_dvplay_*, MarvinPlayoutDV): the caller opens the unit
  * with our firmware and loads the dvout image (a callback), this runs the link, the virtual deck, the
  * OUT stream and the IT engine until the end, and reports through two callbacks (text lines, progress).
  *

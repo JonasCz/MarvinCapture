@@ -341,7 +341,7 @@ static void usage(void)
 "                 --zero-len (underruns as zero-length packets), --no-debt, --no-cycle-match (start at once).\n"
 "                 FCP batching (default): up to 5 tunnel entries per I2C write to the queue port;\n"
 "                 --no-fcp-batch: one entry per write (the A/B of round-13 step 2ab). The engine is the\n"
-"                 app's too (pin_dvplay_*, MarvinCaptureCLI --play-dv). Threads: the link (drain, AV/C,\n"
+"                 app's too (pin_dvplay_*, MarvinPlayoutDV). Threads: the link (drain, AV/C,\n"
 "                 the per-second IT status) is pumped about every 1 ms beside the stream, the stream\n"
 "                 never waits for it. A bus reset stops the stream; the virtual deck keeps running (frames\n"
 "                 played meanwhile are not sent, counted in the summary). One INFO line per FCP\n"

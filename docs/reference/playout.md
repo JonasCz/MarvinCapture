@@ -1,10 +1,24 @@
-# DV and HDV playout over FireWire (MarvinPlayoutDV, removed)
+# DV and HDV playout over FireWire (MarvinPlayoutDV)
 
-> **DV/HDV playout is back on our own `dvout` image** (2026-12-19): `MarvinCaptureCLI --play-dv FILE`
-> ([cli.md](../cli.md#dv-playout)), the core API `pin_dvplay_*` (pin_api.h), and the developer's
-> `MarvinFpgaTool fw-dv-out` share one engine (src/engine/pin_dvout.c); hardware results in
-> [handoff/phase3-dv-playout.md](../handoff/phase3-dv-playout.md). The rest of this page is about the
-> removed program.
+> **`MarvinPlayoutDV` is back** (2026-12-20), now on our own `dvout` FPGA image: a separate program
+> next to `MarvinCaptureCLI`, every model. It runs the core's `pin_dvplay_*` API (pin_api.h); the
+> developer's `MarvinFpgaTool fw-dv-out` runs the same engine (src/engine/pin_dvout.c). Hardware
+> results in [handoff/phase3-dv-playout.md](../handoff/phase3-dv-playout.md).
+>
+> ```
+> MarvinPlayoutDV [-d ID] [--play] [--channel N] [--for DUR] [--log FILE] [--debug] FILE
+> MarvinPlayoutDV tape.dv                         # wait for the recorder, play on its PLAY
+> MarvinPlayoutDV --play --channel 63 tape.dv     # a recorder that only listens
+> ```
+>
+> One file (`.dv`, or HDV `.m2t` / `.ts`; AVI / MOV are not read). The unit is a virtual deck: the
+> recorder connects and sends PLAY / STOP / wind / search. A bus reset stops the stream until the
+> recorder connects again; the deck keeps running meanwhile (frames played then are not sent, said
+> at the end). Exit codes: 0 played, 1 usage or a file it cannot play, 2 device, 4 the stream had a
+> fault, 5 nothing sent (no recorder connected), 130 Ctrl+C. `MarvinPlayoutDV --help` has the rest.
+> The script language below (several files, waits, actions) is not in the new program yet.
+>
+> The rest of this page describes the **old** program on the vendor bitstream:
 >
 > **The `MarvinPlayoutDV` program was removed** (2026-12-19) together with the vendor FPGA
 > bitstreams it ran on (`fpga-ohci.bin`). DV/HDV playout comes back on our own `dvout` FPGA image

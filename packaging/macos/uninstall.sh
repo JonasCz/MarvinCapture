@@ -34,7 +34,7 @@ set -euo pipefail
 
 rm -rf /Applications/MarvinCapture.app
 # only remove the symlinks if they are ours (a link in /usr/local/bin that is not one is left);
-# MarvinPlayoutDV and MarvinPlayoutAnalog: links an older version installed
+# MarvinPlayoutDV (again since 2026-12-20); MarvinPlayoutAnalog: a link an older version installed
 for tool in MarvinCaptureCLI MarvinPlayoutDV MarvinPlayoutAnalog; do
     [[ -L /usr/local/bin/${tool} ]] && rm -f /usr/local/bin/${tool}
 done

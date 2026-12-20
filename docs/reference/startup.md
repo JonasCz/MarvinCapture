@@ -27,7 +27,7 @@ page used to describe is kept at the end as reference.
    Without it the FireWire side uses a fallback GUID (a warning in the log).
 5. **The image for the mode** (`pinnacle_mode.h`): `dv` for DV/HDV capture; `acap` / `araw`
    for analog capture and `aplay` for analog playout (models with analog out only), not wired
-   into the session yet; `dvout` for DV/HDV playout (`pin_dvplay_*`, `--play-dv`). The file is looked for in the image
+   into the session yet; `dvout` for DV/HDV playout (`pin_dvplay_*`, `MarvinPlayoutDV`). The file is looked for in the image
    folders ([usage.md](../usage.md#fpga-images-and-firmware)) and checked against the hash manifest
    (`src/core/pin_images_manifest.c`: size and SHA-256). Any other file is refused. Within a
    session, an image that already runs for the mode is not loaded again.

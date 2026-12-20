@@ -1628,11 +1628,27 @@ PIN_API void pin_dvplay_request_stop(pin_dvplay_t *p);
 /* Ends the playout (the stream stops, the deck leaves the bus), lets the unit go and frees p. Blocks up
  * to ~3 s. Safe with NULL. */
 PIN_API void pin_dvplay_stop(pin_dvplay_t *p);
+/* The MarvinPlayoutDV command line (UTF-8, without the program name):
+ *   MarvinPlayoutDV [-d ID] [--play] [--channel N] [--for DUR] [--log FILE] [--debug] FILE
+ * -h / --help (or no arguments): help set; --version: version set (the rest is not looked at then).
+ * PIN_ERR_ARG with a one-line message in err for a usage error. */
+typedef struct {
+    uint32_t size;              /* sizeof(pin_dvplay_cmdline_t) */
+    pin_dvplay_opts_t opts;     /* size set, path = FILE */
+    char device[PIN_PATH_MAX];  /* -d / --device ID ("" = the first unit) */
+    char log_path[PIN_PATH_MAX];/* --log FILE ("" none) */
+    int debug, help, version;
+} pin_dvplay_cmdline_t;
+PIN_API pin_status_t pin_dvplay_parse_args(int argc, const char *const *argv, pin_dvplay_cmdline_t *out,
+                                           char *err, size_t err_cap);
+/* MarvinPlayoutDV's help text (static storage). */
+PIN_API const char *pin_dvplay_help(void);
+
 /* One line for the user about the playout: "On FireWire as a deck: waiting for the recorder to connect
  * ...", "Playing on channel 63: PLAY 00:00:07:19 ...; AV/C answers max 71 ms", "Ended: 250 frames
  * sent", "Failed: ...". */
 PIN_API void pin_format_dvplay_status(const pin_dvplay_status_t *st, char *out, size_t cap);
-/* The CLI's exit code for a playout that has ended (cancelled: stopped by the user): 0 played, 1 the file
+/* MarvinPlayoutDV's exit code for a playout that has ended (cancelled: stopped by the user): 0 played, 1 the file
  * cannot be played, 2 the unit failed, 4 the stream had a fault (error_text), 5 nothing was sent (no
  * recorder connected), 130 cancelled. */
 PIN_API int pin_dvplay_exit_code(const pin_dvplay_status_t *st, int cancelled);
@@ -1790,9 +1806,6 @@ PIN_API int pin_script_help_requested(const pin_script_t *sc);
  * does nothing else (the rest of the line is not looked at then). */
 PIN_API int pin_script_version_requested(const pin_script_t *sc);
 PIN_API int pin_script_list_devices_requested(const pin_script_t *sc);
-/* --play-dv FILE anywhere: the front end plays FILE out over FireWire (pin_dvplay_start with *o, filled
- * here; size set) and does nothing else. 1 with *o filled, 0 when not requested. */
-PIN_API int pin_script_play_dv_requested(const pin_script_t *sc, pin_dvplay_opts_t *o);
 /* -d / --device value (an id, a serial, "fd:<n>", or a file to replay; pass it to
  * pin_open()), or NULL when none was given (= the first device). */
 PIN_API const char *pin_script_device(const pin_script_t *sc);

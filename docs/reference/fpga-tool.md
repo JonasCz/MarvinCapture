@@ -454,7 +454,7 @@ MarvinFpgaTool fw-dv-capture --play --secs 5 --pause-ms 20 --raw ovf.txt     # a
 
 Phase 3's playout tool (handoff/phase3-dv-playout.md): DV / HDV files out of FireWire on the dvout image as
 a virtual deck. The engine is `src/engine/pin_dvout.c`, which the app runs too (`pin_dvplay_*`,
-`MarvinCaptureCLI --play-dv`); the tool adds its options (`src/cli/marvin_fpga_dvout.c`), the image gates
+`MarvinPlayoutDV`); the tool adds its options (`src/cli/marvin_fpga_dvout.c`), the image gates
 and the report on stdout (a line a second: deck, IT counters, drain, AV/C latency, ContextControl; a summary
 and `RESULT: OK / FAIL (why) / NO DATA / FAILED`).
 

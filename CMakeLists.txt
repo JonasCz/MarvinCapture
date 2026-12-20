@@ -459,6 +459,22 @@ if(EXISTS ${CMAKE_SOURCE_DIR}/src/api/pin_api.c)
             INSTALL_RPATH "${_pin_cli_rpath}")
     endif()
 
+    # MarvinPlayoutDV: DV / HDV playout over FireWire as a virtual deck (pin_dvplay_*), a separate
+    # program next to MarvinCaptureCLI; links nothing but marvin-core.
+    add_executable(MarvinPlayoutDV src/cli/marvin_playout_dv.c)
+    target_link_libraries(MarvinPlayoutDV PRIVATE marvin-core)
+    if(WIN32)
+        target_link_libraries(MarvinPlayoutDV PRIVATE shell32)
+    endif()
+    if(ANDROID)
+        target_link_options(MarvinPlayoutDV PRIVATE -Wl,-z,max-page-size=16384 -Wl,--enable-new-dtags)
+    endif()
+    if(NOT WIN32)
+        set_target_properties(MarvinPlayoutDV PROPERTIES
+            BUILD_WITH_INSTALL_RPATH ON
+            INSTALL_RPATH "${_pin_cli_rpath}")
+    endif()
+
     # MarvinFpgaTool: developer tool for our own FPGA images (docs/reference/fpga-tool.md): load with the lint
     # gate, registers, the EP 0x82 + 0x86 packet stream, rate test, pin monitor. Not in the GUIs.
     # pin_deck.c: the AV/C transport commands of fw-dv-capture (needs only the core's p1394_avc)

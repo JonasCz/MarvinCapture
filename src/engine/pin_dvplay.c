@@ -19,6 +19,7 @@
 #include "pin_dvplay.h"
 #include "pin_devsel.h"
 #include "pin_session.h"
+#include "pin_script.h"     /* pin_dur_parse */
 
 #include "../core/pin_fs.h"
 #include "../core/pin_log.h"
@@ -27,6 +28,7 @@
 #include "../core/pinnacle_mode.h"
 
 #include <pthread.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -156,6 +158,122 @@ void pin_dvplay_format_status(const pin_dvplay_status_t *st, char *out, size_t c
     if (n > 0 && (size_t)n < cap && st->bus_resets)
         snprintf(out + n, cap - (size_t)n, "; bus resets %u (%llu frame%s not sent meanwhile)", st->bus_resets,
                  (unsigned long long)st->frames_skipped_resets, st->frames_skipped_resets == 1 ? "" : "s");
+}
+
+const char *pin_dvplay_help_text(void)
+{
+    return
+        "Usage: MarvinPlayoutDV [options] FILE\n"
+        "\n"
+        "Plays FILE (a raw DV file, .dv, as the DV capture writes it, or an HDV .m2t / .ts) out of the unit's FireWire port, on every model. The unit appears on FireWire as a tape deck with FILE as its tape: set the camcorder or deck to record from DV in (or start the capture program on the other computer); it connects and sends PLAY, STOP, wind and search like to any deck. Ends when the file has played to its end after a PLAY, or with Ctrl+C. A FireWire bus reset (a device plugged in or out) stops the stream until the recorder connects again; the deck keeps running meanwhile, like a real one, so what it played in between is not sent (said so at the end). AVI / MOV files are not read.\n"
+        "\n"
+        "Options:\n"
+        "  -d, --device ID          the unit (an id or serial as MarvinCaptureCLI --list-devices shows it); default: the first one\n"
+        "  --play                   the deck plays at once when the stream runs, for a recorder that sends no PLAY\n"
+        "  --channel N              send at once on channel N (1 to 63) instead of waiting for the recorder to connect, for a recorder that only listens; 63 needs no isochronous resource manager on the bus\n"
+        "  --for DUR                stop DUR after the first PLAY (HH:MM:SS, 80s, 1m30s, 2h or a number of seconds)\n"
+        "  --log FILE               also write everything printed into FILE\n"
+        "  --debug                  status as one plain line per second, plus the debug log\n"
+        "  --version                the version\n"
+        "\n"
+        "Exit codes: 0 played, 1 usage error or the file cannot be played, 2 device error, 4 the stream had a fault (frames late on FireWire, see the log), 5 nothing was sent (no recorder connected), 130 stopped with Ctrl+C.\n"
+        "\n"
+        "Examples:\n"
+        "  MarvinPlayoutDV tape.dv                            wait for the recorder, play on its PLAY\n"
+        "  MarvinPlayoutDV --play --channel 63 tape.dv        a recorder that only listens\n";
+}
+
+static pin_status_t cl_fail(char *err, size_t cap, const char *fmt, ...)
+{
+    if (err && cap) {
+        va_list ap;
+        va_start(ap, fmt);
+        vsnprintf(err, cap, fmt, ap);
+        va_end(ap);
+    }
+    return PIN_ERR_ARG;
+}
+
+pin_status_t pin_dvplay_cmdline_parse(int argc, const char *const *argv, pin_dvplay_cmdline_t *out, char *err,
+                                      size_t err_cap)
+{
+    if (err && err_cap)
+        err[0] = 0;
+    if (!out || out->size < sizeof(*out))
+        return PIN_ERR_ARG;
+    memset(out, 0, sizeof(*out));
+    out->size = sizeof(*out);
+    out->opts.size = sizeof(out->opts);
+    if (argc <= 0) {
+        out->help = 1;
+        return PIN_OK;
+    }
+    for (int i = 0; i < argc; i++) {
+        if (!strcmp(argv[i], "-h") || !strcmp(argv[i], "--help")) {
+            out->help = 1;
+            return PIN_OK;
+        }
+        if (!strcmp(argv[i], "--version")) {
+            out->version = 1;
+            return PIN_OK;
+        }
+    }
+    for (int i = 0; i < argc; i++) {
+        const char *a = argv[i];
+        if (a[0] != '-' || !a[1]) {
+            if (out->opts.path[0])
+                return cl_fail(err, err_cap, "one file only (\"%s\" and \"%s\")", out->opts.path, a);
+            if (strlen(a) >= sizeof(out->opts.path))
+                return cl_fail(err, err_cap, "the file name is too long");
+            snprintf(out->opts.path, sizeof(out->opts.path), "%s", a);
+            continue;
+        }
+        const char *eq = !strncmp(a, "--", 2) ? strchr(a, '=') : NULL;
+        char nm[32];
+        size_t n = eq ? (size_t)(eq - a) : strlen(a);
+        if (n >= sizeof(nm))
+            return cl_fail(err, err_cap, "unknown option \"%s\"", a);
+        memcpy(nm, a, n);
+        nm[n] = 0;
+        if (!strcmp(nm, "-d"))
+            snprintf(nm, sizeof(nm), "--device");
+        if (!eq && !strcmp(nm, "--debug")) {
+            out->debug = 1;
+            continue;
+        }
+        if (!eq && !strcmp(nm, "--play")) {
+            out->opts.play = 1;
+            continue;
+        }
+        if (strcmp(nm, "--device") && strcmp(nm, "--log") && strcmp(nm, "--channel") && strcmp(nm, "--for"))
+            return cl_fail(err, err_cap, "unknown option \"%s\" (MarvinPlayoutDV --help)", a);
+        const char *v = eq ? eq + 1 : (i + 1 < argc ? argv[++i] : NULL);
+        if (!v || !*v)
+            return cl_fail(err, err_cap, "%s needs a value", nm);
+        if (!strcmp(nm, "--device") || !strcmp(nm, "--log")) {
+            char *dst = !strcmp(nm, "--log") ? out->log_path : out->device;
+            if (strlen(v) >= PIN_PATH_MAX)
+                return cl_fail(err, err_cap, "%s: the value is too long", nm);
+            snprintf(dst, PIN_PATH_MAX, "%s", v);
+        } else if (!strcmp(nm, "--channel")) {
+            char *end = NULL;
+            long ch = strtol(v, &end, 10);
+            if (*end || ch < 1 || ch > 63)
+                return cl_fail(err, err_cap, "--channel %s: a channel from 1 to 63", v);
+            out->opts.channel = (int)ch;
+        } else {
+            pin_tc_t d;
+            char why[128];
+            if (!pin_dur_parse(v, &d, why, sizeof(why)))
+                return cl_fail(err, err_cap, "--for %s: %s", v, why);
+            out->opts.seconds = pin_tc_seconds(&d, 25.0);
+            if (out->opts.seconds <= 0)
+                return cl_fail(err, err_cap, "--for %s: give a duration above zero", v);
+        }
+    }
+    if (!out->opts.path[0])
+        return cl_fail(err, err_cap, "no file to play (MarvinPlayoutDV --help)");
+    return PIN_OK;
 }
 
 int pin_dvplay_exit_code_of(const pin_dvplay_status_t *st, int cancelled)

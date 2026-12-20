@@ -42,6 +42,11 @@ pin_status_t pin_dvplay_opts_to_run(const pin_dvplay_opts_t *o, pin_dvout_opts_t
 void pin_dvplay_end_of(int exit_code, int unplugged, int stopped, pin_dvplay_state_t *state, pin_status_t *error);
 void pin_dvplay_progress_to_status(const pin_dvout_progress_t *pr, pin_dvplay_status_t *st);
 
+/* pin_dvplay_parse_args / pin_dvplay_help (pin_api.h) */
+pin_status_t pin_dvplay_cmdline_parse(int argc, const char *const *argv, pin_dvplay_cmdline_t *out, char *err,
+                                      size_t err_cap);
+const char *pin_dvplay_help_text(void);
+
 /* pin_format_dvplay_status / pin_dvplay_exit_code (pin_api.h) */
 void pin_dvplay_format_status(const pin_dvplay_status_t *st, char *out, size_t cap);
 int pin_dvplay_exit_code_of(const pin_dvplay_status_t *st, int cancelled);

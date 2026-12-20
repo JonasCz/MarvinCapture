@@ -123,13 +123,6 @@ How a wait is evaluated (polled about 10 times a second):
   - wallclock counts from the start of the wait, not from the first captured frame: after --play --capture f --wait wallclock=00:00:15 the file is shorter by the time the deck needs to start playing (about 3 s seen). Use captured= for the length of the file.
   - Winding for a duration (--rew/--ff --wait wallclock=00:00:30) depends on the deck's wind speed, so the position reached is not precise; do not use it to position the tape. Many decks report the timecode only while playing or stopped, so timecode waits are most reliable during --play.
 
-DV playout (a mode of its own: no capture or deck action goes with it):
-  --play-dv FILE           plays FILE (a raw DV file, .dv, as the DV capture writes it, or an HDV .m2t / .ts) out of the unit's FireWire port, every model. The unit appears on FireWire as a tape deck with FILE as its tape: set the camcorder or deck to record from DV in (or start the capture program on the other computer); it connects and sends PLAY, STOP, wind and search like to any deck. Ends when the file has played to its end, or with Ctrl+C. A FireWire bus reset (a device plugged in or out) stops the stream until the recorder connects again; the deck keeps running meanwhile, like a real one, so what it played in between is not sent (said so at the end). Only -d, --log, --debug and the options below go with it
-  --play-dv-start          the deck plays at once when the stream runs, for a recorder that sends no PLAY
-  --play-dv-channel N      send at once on channel N (1 to 63) instead of waiting for the recorder to connect, for a recorder that only listens; 63 needs no isochronous resource manager on the bus
-  --play-dv-for DUR        stop DUR after the first PLAY (DUR as in the wait conditions above)
-  Exit codes: 0 played, 1 the file cannot be played, 2 device error, 4 the stream had a fault (frames late on FireWire, see the log), 5 nothing was sent (no recorder connected), 130 stopped with Ctrl+C.
-
 Exit codes: 0 ok, 1 usage error, 2 device or bring-up error, 3 deck error, 4 capture ended abnormally (including a file that could not be written completely when it was closed, which gives 4 also after Ctrl-C or a deck error), 5 a capture received no video (nothing written), 130 cancelled (Ctrl-C; also SIGTERM, SIGHUP and SIGQUIT, and closing the console window on Windows: the files are finished first, and a tape this command line started is stopped. A second Ctrl-C quits at once and leaves the files unfinished; the other signals never do. A process killed outright (Task Manager, Stop-Process, taskkill /F, kill -9) can do neither: the files are left unfinished and the tape keeps running). A capture that gets no video, e.g. an empty tape, leaves no file; the later steps still run and the script exits 5 at the end, unless a more severe error (1-4, 130) occurs first.
 
 Examples:
@@ -160,18 +153,10 @@ of `patch`, `repeat`, `black`, `pass`.
 
 ## DV playout
 
-`--play-dv FILE` plays a raw DV file (`.dv`) or an HDV transport stream (`.m2t` / `.ts`) out of the
-unit's FireWire port, on our `dvout` image, on every model: the unit appears on FireWire as a tape
-deck with the file as its tape, and the camcorder, deck or capture program on the other side
-connects to it and sends PLAY, STOP, wind and search. It is the core's `pin_dvplay_*` API (the GUIs
-can use the same); MarvinFpgaTool `fw-dv-out` runs the same engine with the developer's report.
-AVI / MOV files are not read yet. Analog playout (the aplay image, `pin_playout_*`) has no CLI verb
-yet; see [playout.md](reference/playout.md) and [playout-analog.md](reference/playout-analog.md).
-
-```
-MarvinCaptureCLI --play-dv tape.dv                          # wait for the recorder, play on its PLAY
-MarvinCaptureCLI --play-dv tape.dv --play-dv-start --play-dv-channel 63   # a recorder that only listens
-```
+DV / HDV playout over FireWire (the unit as a virtual tape deck, on our `dvout` image) is a separate
+program, `MarvinPlayoutDV FILE` (`--help` for its options), installed next to `MarvinCaptureCLI`; see
+[playout.md](reference/playout.md). Analog playout (the aplay image, `pin_playout_*`) has no program
+yet; see [playout-analog.md](reference/playout-analog.md).
 
 ## FPGA images
 
