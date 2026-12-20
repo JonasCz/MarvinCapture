@@ -197,7 +197,7 @@ field), `test_pin_anacap` (unlocked PASS / BLACK / REPEAT for araw, the decoder'
 
 - **Composite on araw:** `pin_asrc_use_raw` takes PAL composite too (decimated records, one byte a
   sample; the decoder is made for the input in `run_new`; an S-Video <-> composite switch keeps the
-  source). NTSC still falls back to acap.
+  source). NTSC still falls back to acap (since 2026-12-20 it does not: see below).
 - **The decoder's sync (decode/ycdecode README "Sync on damaged tapes"):** fields coast through a
   missing / damaged vertical sync (a picture, `MCD_FRAME_NO_VLOCK` = coasted); a vertical sync off
   the prediction is believed only when the next field's agrees; snow, a blank stretch and the first
@@ -210,6 +210,34 @@ field), `test_pin_anacap` (unlocked PASS / BLACK / REPEAT for araw, the decoder'
   (before: 540 / 541 lost; acap's app path loses 541, 542, 546 there). tape_compare: araw QR luma
   PSNR / SSIM 18.37 / 0.691 vs acap 17.10 / 0.672; horizontal scale araw 1.0002, acap 1.0001 (the
   "1.6 % narrower" was the tool's fit).
+
+### NTSC on araw, the combs, the hue bands (2026-12-20, agent "comb")
+
+Details and every number: decode/ycdecode/README.md ("Colour on tapes", "Burst TBC and the 3-D
+comb", "Tape comb", "NTSC").
+
+- **NTSC-M on araw** (decoder ABI 3, `mcd_config_t.standard = 1`): `pin_asrc_use_raw` takes NTSC
+  (S-Video and composite) since the decoder does it; `pin_asrc_raw_standard`: PAL (B/G/D/H/I) and
+  NTSC (M) only, so PAL-M, PAL-N, PAL-60, NTSC 4.43, NTSC-J and SECAM stay on acap (before, PAL-N went
+  to araw and was decoded as PAL). `src_set_standard` refuses those on araw (the session restarts on
+  acap). Hardware (Linux rig, the 700's aplay 75 % bars into the 500, 10 s each, build/hw-tests-comb-
+  2026-12-20): NTSC composite bars within 1-2 codes of BT.601, hue -0.5 degrees, saturation 1.002;
+  NTSC S-Video -0.4 degrees, 0.985; PAL composite +0.4 degrees, 0.990. The round-13 script never set
+  aplay's NTSC raster (register 20 b2): fixed in round13-lib.sh. The CLI replay of the NTSC araw dump
+  goes through the session as araw NTSC (720 x 480); replays of araw dumps (PAL too) repeat ~half the
+  slots ("ring full: the run thread fell behind", 113 of 206 repeated in PAL): a replay-pacing matter,
+  not the decoder's (open).
+- **The 500's composite araw** (acap-image.md 15.4): fine; the round-13 flat capture had no source.
+- **Hue bands after the dropout at 14.01 s** (frames 541-544 of vcr-araw.u8): the burst FLL picked
+  its fH/2 turn near the picture's stale last measure, and lagged the VCR's own carrier swing (+0.4 %
+  in ~600 lines with the line length steady); now continuity + gain 0.05: bad bar rows 1069 in 16
+  frames -> 597 in 6. Left: the recording's start at 12.7 s, where the carrier itself sweeps -2.5 %
+  .. -5 % .. +0.3 % in 0.3 s (frames 315-324 wrong colour in every version).
+- **Combs**: tape comb (least-squares fit with each line's demodulation phase; synthetic VCR
+  multiburst 4 MHz -24 -> -2.6 dB, cross-colour 17.4 -> 11.0; on the VHS copy no change: VHS luma
+  has nothing at the carrier); stable sources: burst TBC + 3-D frame comb with motion detection, the
+  default (zone plate cross-colour 8.0 -> 2.3; a panning picture as 2-D). Speed on the Ryzen 9 5950X
+  (~45 % busy): composite 3-D 3.7x real time on 8 threads, tape comb ~6x.
 
 ### Counters (`pin_anacap_stats_t`, for the UI and logs)
 

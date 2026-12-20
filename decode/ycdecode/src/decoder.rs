@@ -87,7 +87,7 @@ impl Default for Config {
             delay_line: true,
             force_colour: false,
             threads: 0,
-            sep: Sep::Transform,
+            sep: Sep::Transform3d,
         }
     }
 }
@@ -106,6 +106,9 @@ pub const FRAME_PARTIAL: u32 = 32;
 
 /// Lines without a sync where the flywheel expects one before acquisition (a search of the line).
 const ACQ_MISSES: u32 = 30;
+/// Bursts whose phase change (two lines apart) jitters by more than this from line to line (rad
+/// RMS): a source with a time base error (a tape), whose colour carrier is not locked to its lines.
+const TBE_JIT: f64 = 0.2;
 /// A field is a picture when at least this fraction of its lines had their sync where expected.
 const UNLOCK_HITS: f64 = 0.5;
 
@@ -178,6 +181,20 @@ struct Geometry {
     burst: (usize, usize),
     fsc: f64, // carrier, cycles per grid sample
     blank_win: (usize, usize),
+    /// the field a frame starts with (in time)
+    first: usize,
+    /// the field's broad pulses start mid-line (its line 0 is half a line before)
+    broad_mid: [bool; 2],
+    /// the equalizing pulses' timing against the hsync after them says the other field
+    post_flip: bool,
+    /// white above blanking, in sync amplitudes (as a fraction, for f32 sums as before)
+    white_frac: (f32, f32),
+    /// white above blanking and the black setup, in sync amplitudes; the burst's amplitude and
+    /// the chroma's white, mV
+    white: f64,
+    setup: f64,
+    burst_mv: f64,
+    chroma_mv: f64,
 }
 
 fn geometry(std: Standard) -> Geometry {
@@ -192,17 +209,39 @@ fn geometry(std: Standard) -> Geometry {
             burst: (80, 104),
             fsc: (1135.0 / 4.0 + 1.0 / 625.0) / 864.0,
             blank_win: (85, 125),
+            first: 0,
+            broad_mid: [false, true],
+            post_flip: false,
+            white_frac: (7.0, 3.0),
+            white: 7.0 / 3.0,
+            setup: 0.0,
+            burst_mv: 150.0,
+            chroma_mv: 700.0,
         },
-        // Not done yet: the geometry is here so the flywheel runs; chroma is PAL only.
+        // NTSC-M (SMPTE 170M): field 1 (lines 1-262, broad pulses from line 4, picture lines
+        // 23-262: the odd frame rows) is the decoder's field 1 and comes first in a frame; field
+        // 2 (broad pulses from line 266.5, picture lines 285-524: the even rows) is its field 0.
+        // Line 0 of a field is line 4 / 266. 7.5 IRE setup, sync 40 IRE, burst 40 IRE p-p,
+        // chroma scaled with the luma (0.925).
         Standard::Ntsc => Geometry {
             line: 858.0,
-            field_len: [262, 263],
-            act_start: [19, 20],
+            field_len: [263, 262],
+            act_start: [19, 19],
             act_lines: 240,
             act_x0: 122.0,
-            burst: (72, 102),
+            // 9 cycles from 5.3 us (71.6 .. 106): the window inside it (30 samples, 7.95 cycles:
+            // the amplitude's estimate needs whole cycles)
+            burst: (74, 104),
             fsc: (455.0 / 2.0) / 858.0,
             blank_win: (80, 118),
+            first: 1,
+            broad_mid: [true, false],
+            post_flip: true,
+            white_frac: (5.0, 2.0),
+            white: 2.5,
+            setup: 0.1875,
+            burst_mv: 1000.0 / 7.0,
+            chroma_mv: 0.925 * 5000.0 / 7.0,
         },
     }
 }
@@ -306,7 +345,7 @@ pub struct Decoder {
     segq: [(f64, f64); NSEG],
     /// lines two apart (the same V switch), conjugated, averaged: chroma's is positive
     segc: [(f64, f64); NSEG],
-    /// the carrier's frequency as the picture last measured it (else the line-locked one)
+    /// the carrier's frequency as the picture last measured it (debug output only)
     fref: f64,
     fref_new: u32,
     /// lines to go until the line timing is steady again
@@ -330,6 +369,9 @@ pub struct Decoder {
     last_row_c: Vec<u8>,
     prev_line_no: u64,
 
+    // composite: fields handed out (the 3-D comb's history) and where its continuity broke
+    fseq: u64,
+    h_epoch: u64,
     // frames (decided in the serial stage)
     frame_flags: u32,
     frame_start: u64,
@@ -361,7 +403,7 @@ pub struct Decoder {
 impl Decoder {
     pub fn new(cfg: Config) -> Self {
         let g = geometry(cfg.standard);
-        let mut pipe = Pipeline::new(cfg.threads);
+        let mut pipe = Pipeline::new(cfg.threads, cfg.standard == Standard::Ntsc);
         let chunk = pipe.chunk();
         let height = g.act_lines * 2;
         let mut frame = vec![0u8; WIDTH * 2 * height];
@@ -446,6 +488,8 @@ impl Decoder {
             last_row: None,
             last_row_c: Vec::new(),
             prev_line_no: 0,
+            fseq: 0,
+            h_epoch: 0,
             frame_flags: 0,
             frame_start: 0,
             origin: None,
@@ -585,6 +629,11 @@ impl Decoder {
             self.last_row_c.clear();
             self.last_row_c.extend_from_slice(&self.chunk.data[j.c_at as usize..(j.c_at + j.c_len) as usize]);
             self.last_row = Some(j.clone());
+        }
+        if self.chunk.composite {
+            self.chunk.field_seq = self.fseq;
+            self.chunk.epoch = self.h_epoch;
+            self.fseq += 1;
         }
         let next = self.pipe.chunk();
         let c = std::mem::replace(&mut self.chunk, next);
@@ -1156,13 +1205,16 @@ impl Decoder {
                 k += 1;
             }
             let post = if k > last && k + 1 < n && kind(pulses[k + 1].1) == 1 { vote(pulses[k + 1].0 - pulses[k].0) } else { None };
+            // (NTSC: the equalizing pulses after the broad ones end half a line later than PAL's
+            // against the hsync after them: that vote is the other way round)
+            let post = if self.g.post_flip { post.map(|v| v ^ 1) } else { post };
             let field = match (pre, post) {
                 (Some(x), Some(y)) if x == y => x,
                 (Some(x), None) | (None, Some(x)) => x,
                 _ => return None,
             };
             let b0 = pulses[i0].0 as f64;
-            Some((field, if field == 0 { b0 } else { b0 - half }))
+            Some((field, if self.g.broad_mid[field] { b0 - half } else { b0 }))
         });
         self.vpulse = pulses;
         if self.vdebug && res.is_none() {
@@ -1188,6 +1240,8 @@ impl Decoder {
         }
         let unlocked = !synced || !self.vtrust;
         if unlocked {
+            // (the 3-D comb's history starts again)
+            self.h_epoch += 1;
             self.frame_flags |= FRAME_UNLOCKED;
             self.stats.fields_unlocked += 1;
         }
@@ -1214,7 +1268,8 @@ impl Decoder {
 
     fn set_field(&mut self, field: usize, fline: i32) {
         self.end_field();
-        let entering_first = field == 0 && (self.field != 0 || self.fline > 2);
+        let first = self.g.first;
+        let entering_first = field == first && (self.field != first || self.fline > 2);
         if self.cfg.input == Input::Composite && !(entering_first && self.line_no > 1) {
             // a composite chunk is one field
             self.dispatch();
@@ -1278,6 +1333,7 @@ impl Decoder {
             self.vtrust = confirmed || (near && self.vtrust);
             self.vcand = None;
             self.stats.vsync_moves += 1;
+            self.h_epoch += 1;
             self.set_field(field, fline);
             self.fld_vsync = true;
         } else {
@@ -1485,13 +1541,30 @@ impl Decoder {
         }
     }
 
+    /// The line's scale factors: (ku, kv, ky, yoff), from the sync amplitude (luma) and the burst
+    /// (chroma, ACC).
+    fn scales(&self) -> (f32, f32, f32, f32) {
+        let g = &self.g;
+        let sync = (self.blank - self.tip).max(8.0);
+        let ampn = if self.amp > 1.0 { self.amp } else { 16.0 };
+        let mv = g.burst_mv / ampn; // ADC codes -> mV of chroma
+        let sat = self.cfg.saturation as f64;
+        // (black at the setup: the luma's span is white - setup)
+        let span = 1.0 - (g.setup / g.white) as f32;
+        let ky = 219.0 / (sync * g.white_frac.0 / g.white_frac.1) / span * self.cfg.contrast;
+        (
+            (sat * mv / 0.493 * 112.0 / (0.886 * g.chroma_mv)) as f32,
+            (sat * mv / 0.877 * 112.0 / (0.701 * g.chroma_mv)) as f32,
+            ky,
+            16.0 + self.cfg.brightness - ky * sync * g.setup as f32,
+        )
+    }
+
     /// A composite line (picture or context) into the field chunk.
     #[allow(clippy::too_many_arguments)]
     fn composite_job(&mut self, cur: f64, step: f64, x0: f64, k0: i64, n: usize, row: Option<usize>, ch: ChromaRef) {
-        let sync = (self.blank - self.tip).max(8.0);
-        let ampn = if self.amp > 1.0 { self.amp } else { 16.0 };
-        let mv = 150.0 / ampn;
-        let sat = self.cfg.saturation as f64;
+        let (ku, kv, ky, yoff) = self.scales();
+        let pal = self.cfg.standard == Standard::Pal;
         let height = self.g.act_lines * 2;
         let job = LineJob {
             frow: row.map_or(u32::MAX, |r| (2 * r + self.field).min(height - 1) as u32),
@@ -1501,13 +1574,13 @@ impl Decoder {
             y_start: cur + x0 * step,
             step,
             x0,
-            s: self.s,
-            pal: true,
+            s: if pal { self.s } else { 1.0 },
+            pal,
             colour: self.colour || self.cfg.force_colour,
-            ku: (sat * mv / 0.493 * 112.0 / (0.886 * 700.0)) as f32,
-            kv: (sat * mv / 0.877 * 112.0 / (0.701 * 700.0)) as f32,
-            ky: 219.0 / (sync * 7.0 / 3.0) * self.cfg.contrast,
-            yoff: 16.0 + self.cfg.brightness,
+            ku,
+            kv,
+            ky,
+            yoff,
             blank: self.blank,
             cstart: ch.cstart,
             th0: ch.th0,
@@ -1523,7 +1596,11 @@ impl Decoder {
             ch.composite = true;
             ch.sep = self.cfg.sep;
             ch.fsc = self.g.fsc;
-            ch.delay_line = self.cfg.delay_line;
+            ch.delay_line = self.cfg.delay_line && pal;
+            ch.parity = self.field as u8;
+            ch.pal = pal;
+            ch.line = self.g.line;
+            ch.burst = self.g.burst;
         }
         let mut job = job;
         job.c_at = ch.data.len() as u32;
@@ -1533,6 +1610,8 @@ impl Decoder {
         }
         ch.jobs.push(job);
         if ch.jobs.len() >= 400 {
+            // (a field in two chunks: not one the 3-D comb can line up)
+            self.h_epoch += 1;
             self.dispatch();
         }
     }
@@ -1669,7 +1748,7 @@ impl Decoder {
         let mut meas_this = None;
         if valid {
             // the carrier's phase against the oscillator, from this burst
-            let meas_phi = if pal { beta - PI / 2.0 + PI / 4.0 * self.s } else { beta - PI };
+            let meas_phi = if pal { beta - PI / 2.0 + PI / 4.0 * self.s } else { beta - PI / 2.0 };
             meas_this = Some(meas_phi);
             if !self.pll_on {
                 self.phi = meas_phi;
@@ -1700,50 +1779,68 @@ impl Decoder {
                 // Frequency: from the burst-to-burst phase change two lines apart (the same V
                 // switch, so it needs none), an FLL: a tape's carrier, in the line-locked sample
                 // clock, is off by its line rate's error (crystal chroma: a VHS copy whose lines
-                // ran 0.22 % slow put it 10 kHz high), which the slow phase term alone never
-                // follows (hue turning along the line). That change is known modulo half a turn
-                // a line (fH/2, 7.8 kHz), and a burst alone cannot tell (that frequency with the
-                // V switch the other way gives the same bursts): the turn is the one nearest the
-                // picture's measure (`seg_freq`, the last one through blanking and grey
-                // pictures; the line-locked frequency until there is one).
-                // (only for a source with a time base error: a stable one's carrier is locked to
-                // its lines, as the standard has it, and its picture's luma at the carrier's
-                // frequency, a zone plate's, would pass for chroma and pull it off)
-                // It must also agree with the bursts' own average change two lines apart, modulo
-                // that change's alias (the picture's measure picks the turn, it does not move
-                // the frequency), and stay within 0.25 % (a tape's speed).
+                // ran 0.22 % slow put it 10 kHz high) and swings with the VCR's own colour loop
+                // (0.4 % within 40 ms after a dropout on that copy, the line length steady), which
+                // the slow phase term alone never follows (hue turning along the line). That
+                // change is known modulo half a turn a line (fH/2, 7.8 kHz), and a burst alone
+                // cannot tell (that frequency with the V switch the other way gives the same
+                // bursts): the FLL takes the turn nearest its own frequency (the carrier moves by
+                // a few degrees a line from one line to the next, a turn is 180), and the
+                // picture's measure (`seg_freq`, which has no such alias) moves it to another
+                // turn when 30 lines in a row say so.
+                // (Before, the turn was the one nearest the picture's last measure, kept through
+                // blanking and grey pictures: on the VHS copy the carrier drifted 80-90 degrees a
+                // line away from that stale measure, the FLL slipped to the next turn and the V
+                // switch vote with it: bands of wrong hue, frames 541-544 at 14 s. And a gain of
+                // 0.01 on jittery bursts lagged the swing by ~70 degrees a line: the same slip.)
+                // The picture's measure only for a source with a time base error (its bursts'
+                // phase change jitters by more than 0.2 rad from line to line; a stable source:
+                // ~0.03, a VHS tape: 0.25-1): a stable one's carrier is locked to its lines, as the
+                // standard has it, and its picture's luma at the carrier's frequency, a zone
+                // plate's, would pass for chroma. It must agree with the bursts' own average
+                // change two lines apart, modulo that change's alias, and lie within 3 turns a
+                // line of the FLL (1 % of the carrier; the measure itself is unambiguous to 3.4
+                // cycles a line): after a recording's start the FLL can sit turns away.
                 let agrees = |c: &f64| {
                     let (r, i) = self.avg_d2;
-                    c.abs() < 1.5 * PI && (r * r + i * i).sqrt() > 0.3 && wrap(2.0 * c - i.atan2(r)).abs() < 0.35
+                    c.abs() < 6.0 * PI && (r * r + i * i).sqrt() > 0.3 && wrap(2.0 * c - i.atan2(r)).abs() < 0.35
                 };
-                // A different turn takes 30 lines in a row that say so.
-                if let Some(c) = self.seg_freq(step, nxt - cur).filter(|c| jittery && agrees(c)) {
+                if let Some(c) = self.seg_freq(step, nxt - cur).filter(|c| self.pjit.sqrt() > TBE_JIT && agrees(c)) {
                     let cand = self.f + c / (2.0 * PI * self.g.line);
-                    if ((cand - self.fref) * self.g.line).abs() < 0.25 {
-                        self.fref = cand;
+                    self.fref = cand;
+                    if ((cand - self.f) * self.g.line).abs() < 0.25 {
                         self.fref_new = 0;
                     } else {
                         self.fref_new += 1;
                         if self.fref_new >= 30 {
                             // (straight there: the FLL would take a hundred lines, in hue
                             // turning along them)
-                            self.fref = cand;
                             self.f = cand;
                             self.fref_new = 0;
                         }
                     }
                 }
-                let off = 2.0 * PI * (self.f - self.fref) * self.g.line;
-                let fe = match self.prev_beta2 {
-                    Some(pb2) if consecutive => {
-                        let t = off + wrap(beta - pb2) / 2.0;
-                        t - PI * (t / PI).round() - off
+                // (NTSC has no V switch: the burst from one line to the next, ambiguous only by
+                // a whole turn a line, fH (15.7 kHz, 0.44 %): the FLL pulls in from +-0.22 %)
+                let fe = if !pal {
+                    match self.prev_beta {
+                        Some(pb) if consecutive => wrap(beta - pb),
+                        _ => 0.0,
                     }
-                    _ => 0.0,
+                } else {
+                    match self.prev_beta2 {
+                        Some(pb2) if consecutive => {
+                            let t = wrap(beta - pb2) / 2.0;
+                            t - PI * (t / PI).round()
+                        }
+                        _ => 0.0,
+                    }
                 };
-                let kf = if jittery { 0.01 } else { 0.05 };
+                if self.debug && std::env::var_os("YCDEC_CHROMA").is_some() {
+                    eprintln!("   fll picture {:.6} fe {:+.1} e {:+.1}", self.fref, fe.to_degrees(), e.to_degrees());
+                }
                 let (e, fe) = if steady { (e, fe) } else { (0.0, 0.0) };
-                self.f = (self.f + (0.002 * e + kf * fe) / (2.0 * PI * self.g.line)).clamp(self.g.fsc * 0.99, self.g.fsc * 1.01);
+                self.f = (self.f + (0.002 * e + 0.05 * fe) / (2.0 * PI * self.g.line)).clamp(self.g.fsc * 0.99, self.g.fsc * 1.01);
             }
             self.amp += 0.05 * (amp - self.amp);
             self.burst_miss = 0;
@@ -1758,11 +1855,11 @@ impl Decoder {
             }
         }
         if self.debug && std::env::var_os("YCDEC_CHROMA").is_some() && self.fline >= 20 && self.fline < 300 {
-            eprintln!("f{} l{} s{:+} amp{:.1} beta{:+.1} phi{:+.1} f{:.6} vote{:.2} jit{:.2}", self.field, self.fline, self.s, amp, beta.to_degrees(), self.phi.to_degrees(), self.f, self.vote, self.pjit.sqrt());
+            eprintln!("{:.5} s f{} l{} s{:+} amp{:.1} beta{:+.1} phi{:+.1} f{:.6} vote{:.2} jit{:.2} steady{} len{:.2}", self.cur / 13.5e6, self.field, self.fline, self.s, amp, beta.to_degrees(), self.phi.to_degrees(), self.f, self.vote, self.pjit.sqrt(), self.unsteady == 0, nxt - cur);
         }
         // (the picture's measure is for sources with a time base error only, see below: a
         // stable one does not spend the time on it)
-        if valid && pal && steady && self.pjit.sqrt() > 0.25 {
+        if valid && pal && steady && self.pjit.sqrt() > TBE_JIT * 0.8 {
             let seg = self.segments(cur, step, delay, dc, w, beta);
             if let (Some(p), Some(p2), true) = (self.prev_seg, self.prev_seg2, consecutive) {
                 for q in 0..NSEG {
@@ -1792,7 +1889,7 @@ impl Decoder {
         let bc = (b0 + b1) as f64 / 2.0;
         let mut ramp = 0.0;
         if let (Some(m_this), Some(bn)) = (meas_this, bnext) {
-            let m_next = if pal { bn - PI / 2.0 - PI / 4.0 * self.s } else { bn - PI };
+            let m_next = if pal { bn - PI / 2.0 - PI / 4.0 * self.s } else { bn - PI / 2.0 };
             let d = wrap(m_next - m_this);
             if d.abs() < PI / 2.0 {
                 ramp = d / self.g.line;
@@ -1814,10 +1911,7 @@ impl Decoder {
         };
 
         // the picture line, for the renderers
-        let sync = (self.blank - self.tip).max(8.0);
-        let ampn = if self.amp > 1.0 { self.amp } else { 16.0 };
-        let mv = 150.0 / ampn; // ADC codes -> mV of chroma (burst = 150 mV)
-        let sat = self.cfg.saturation as f64;
+        let (ku, kv, ky, yoff) = self.scales();
         let height = self.g.act_lines * 2;
         let y_start = cur + x0 * step;
         let ya = y_start.floor() as i64 - TAPS as i64;
@@ -1844,10 +1938,10 @@ impl Decoder {
             pal,
             colour: self.colour || self.cfg.force_colour,
             use_prev: pal && self.cfg.delay_line && self.prev_valid,
-            ku: (sat * mv / 0.493 * 112.0 / (0.886 * 700.0)) as f32,
-            kv: (sat * mv / 0.877 * 112.0 / (0.701 * 700.0)) as f32,
-            ky: 219.0 / (sync * 7.0 / 3.0) * self.cfg.contrast,
-            yoff: 16.0 + self.cfg.brightness,
+            ku,
+            kv,
+            ky,
+            yoff,
             blank: self.blank,
         };
         let ch = &mut self.chunk;

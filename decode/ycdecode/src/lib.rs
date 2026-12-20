@@ -15,7 +15,7 @@ use std::ffi::{c_char, c_int};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
 /// Bumped on any change of the C structs or functions.
-pub const MCD_ABI_VERSION: u32 = 2;
+pub const MCD_ABI_VERSION: u32 = 3;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -37,6 +37,8 @@ pub const MCD_NO_DELAY_LINE: u32 = 2;
 pub const MCD_FORCE_COLOUR: u32 = 4;
 /// Composite: the 1-D (band-pass) Y/C separation instead of the 2-D Transform PAL filter.
 pub const MCD_SEP_1D: u32 = 8;
+/// Composite: no 3-D (frame) comb on still pictures from a stable source (Transform PAL 2-D only).
+pub const MCD_SEP_2D: u32 = 16;
 
 #[repr(C)]
 pub struct McdFrame {
@@ -99,7 +101,13 @@ fn to_config(c: &McdConfig) -> Config {
         delay_line: c.flags & MCD_NO_DELAY_LINE == 0,
         force_colour: c.flags & MCD_FORCE_COLOUR != 0,
         threads: 0,
-        sep: if c.flags & MCD_SEP_1D != 0 { decoder::Sep::OneD } else { decoder::Sep::Transform },
+        sep: if c.flags & MCD_SEP_1D != 0 {
+            decoder::Sep::OneD
+        } else if c.flags & MCD_SEP_2D != 0 {
+            decoder::Sep::Transform
+        } else {
+            decoder::Sep::Transform3d
+        },
     }
 }
 

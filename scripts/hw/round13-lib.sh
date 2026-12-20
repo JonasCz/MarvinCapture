@@ -449,14 +449,16 @@ r13_playout_load() {
 # playout box (another tool run, the EEPROM guard) stops the player again, so nothing may open it while
 # a capture runs.
 r13_playout_config() {
-    local src="$1" id="$P_ID" s21 mr0 mr4 fsc sc reg
+    local src="$1" id="$P_ID" s21 mr0 mr4 fsc sc reg r20
     [ -n "$id" ] || r13_die "no playout box (PLAYOUT=deluxe|700)"
     # register 21 (aplay-image.md): b2:0 video (1 bars, 2 ramp, 3 counter + flash on mid-grey), b5:4 audio
     # (1 tone, 2 beep in flash frames, 3 silence); the silent ones for the audio-spike checks (acap-image.md 16.3)
     case "$src" in bars) s21=11 ;; flash) s21=23 ;; ramp) s21=12 ;; host) s21=00 ;;
         grey) s21=33 ;; grey-tone) s21=13 ;; bars-silent) s21=31 ;; ramp-silent) s21=32 ;;
         *) r13_die "playout source bars | flash | ramp | host | grey | grey-tone | bars-silent | ramp-silent" ;; esac
-    if [ "$STD" = ntsc ]; then mr0=00; mr4=10; fsc="1e 7c f0 21"; else mr0=05; mr4=00; fsc="cb 8a 09 2a"; fi
+    # register 20 b2: aplay's raster NTSC (525 lines; before 2026-12-20 the script left it PAL with the
+    # encoder in NTSC: a 625-line raster at NTSC colour, which no decoder locks to)
+    if [ "$STD" = ntsc ]; then mr0=00; mr4=10; fsc="1e 7c f0 21"; r20=16; else mr0=05; mr4=00; fsc="cb 8a 09 2a"; r20=12; fi
     r13_log "== playout: $P_MODEL $id, aplay, source $src (21 = $s21), S-Video + composite, $STD"
     sc="$P_DIR/playout-$src.fwscript"
     {
@@ -480,12 +482,12 @@ r13_playout_config() {
         # unmuted (18 = 0808), master 0 dB (02 = 0000)
         echo "line codec-rst high"; echo "sleep 50"
         echo "i2c-wr f0 21 $s21"
-        echo "i2c-wr f0 20 12"           # PIXOE + AC-link
+        echo "i2c-wr f0 20 $r20"         # PIXOE + AC-link (+ NTSC)
         for reg in "2a 00 00" "18 08 08" "02 00 00"; do
             echo "i2c-wr f0 26 $reg"; echo "i2c-wr f0 25 04"; echo "sleep 10"
         done
         echo "i2c-wr 54 07 88"; echo "i2c-wr 54 07 08"   # TR07 toggle: the encoder takes the timing
-        echo "i2c-rd f0 2 20"            # read back: 20 = 12, 21 = source
+        echo "i2c-rd f0 2 20"            # read back: 20 = 12 (NTSC 16), 21 = source
     } > "$sc"
     if [ "$DRY_RUN" = 1 ]; then r13_tool "$id" fw-script "$sc"; cat "$sc"; return 0; fi
     r13_tool "$id" fw-script "$sc" > "$P_DIR/playout-$src.txt" 2>&1 || {

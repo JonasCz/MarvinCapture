@@ -93,12 +93,16 @@ int pin_asrc_hw_replay(const char *path, pin_asrc_hw_t *hw, char *why, size_t ca
 int pin_asrc_dump_design(const char *path);
 
 /* Which image an analog capture uses (pure): araw only when the user chose the software decoder,
- * the platform offers araw (pinnacle_mode_image: never on phones), the decoder library loads, and
- * the standard is one the decoder does (PAL, S-Video or composite: NTSC is not done in
- * decode/ycdecode yet; svideo is kept for the callers). Returns 1 = araw, 0 = acap; why gets the
- * reason when the choice was software but acap is used. */
-int pin_asrc_use_raw(int software_chosen, int araw_offered, int decoder_loaded, int svideo, int ntsc, char *why,
+ * the platform offers araw (pinnacle_mode_image: never on phones), the decoder library loads and
+ * the standard (pinnacle_std_t) is one it decodes (pin_asrc_raw_standard: PAL B/G/D/H/I and NTSC-M,
+ * S-Video and composite, since decoder ABI 3; svideo is kept for the callers). Returns 1 = araw,
+ * 0 = acap; why gets the reason when the choice was software but acap is used. */
+int pin_asrc_use_raw(int software_chosen, int araw_offered, int decoder_loaded, int svideo, int standard, char *why,
                      size_t cap);
+
+/* 1 if the software decoder does this analog standard (pinnacle_std_t): PAL and NTSC (M). Not PAL-M,
+ * PAL-N, PAL-60, NTSC 4.43, NTSC-J (no setup), SECAM. */
+int pin_asrc_raw_standard(int standard);
 
 #ifdef __cplusplus
 }

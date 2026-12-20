@@ -16,6 +16,21 @@ pub struct Synth {
     pub fsc_scale: f64,
     /// the colour carrier's phase noise, line by line, degrees peak (a tape's colour)
     pub cjit: f64,
+    /// the colour carrier's frequency swinging around `fsc_scale` (a triangle, this fraction
+    /// peak, a period of `swing_lines` lines): a VCR's colour loop (0.4 % within ~600 lines
+    /// measured after a dropout on a VHS copy)
+    pub swing: f64,
+    pub swing_lines: f64,
+    /// luma detail: the picture's right half a grey with a sine of this frequency (MHz; 0: the
+    /// moving ramp), the same on every line (a multiburst's)
+    pub detail_mhz: f64,
+    /// NTSC-M instead (858 samples, 525 lines, 7.5 IRE setup, burst at -U; no swing, no detail;
+    /// jitter, noise, fsc_scale and cjit apply)
+    pub ntsc: bool,
+    /// (with a swing: the carrier's phase at the start of this line, and its frequency scale)
+    cph_line: f64,
+    scale_line: f64,
+    n_line: f64,
     line: u64,
     cnoise: f64,
     phase: f64,
@@ -33,6 +48,13 @@ impl Synth {
             burst: 16.0,
             fsc_scale: 1.0,
             cjit: 0.0,
+            swing: 0.0,
+            swing_lines: 1200.0,
+            detail_mhz: 0.0,
+            ntsc: false,
+            cph_line: 0.0,
+            scale_line: 1.0,
+            n_line: 0.0,
             line: 0,
             cnoise: 0.0,
             phase: 0.3,
@@ -52,6 +74,9 @@ impl Synth {
     /// 13.5 MHz samples from the start): sync, luma and the colour content follow the picture's
     /// (jittered) time base, the colour carrier the stable clock, as from a VCR: (Y, C).
     fn signal(&self, t_abs: f64, t_clock: f64) -> (f64, f64) {
+        if self.ntsc {
+            return self.signal_ntsc(t_abs, t_clock);
+        }
         const N: f64 = 864.0;
         let fsc = (1135.0 / 4.0 + 1.0 / 625.0) / 864.0;
         let white = self.blank + (self.blank - self.tip) * 7.0 / 3.0;
@@ -79,14 +104,24 @@ impl Synth {
         let p2 = pulse(t - N, 63.0);
         let low = (p0 + p1 + p2).min(1.0);
         let mut y = self.blank - (self.blank - self.tip) * low;
-        let carrier = 2.0 * PI * fsc * self.fsc_scale * t_clock + self.phase + self.cnoise;
+        let carrier = if self.swing != 0.0 {
+            self.cph_line + 2.0 * PI * fsc * self.scale_line * (t_clock - self.n_line) + self.phase + self.cnoise
+        } else {
+            2.0 * PI * fsc * self.fsc_scale * t_clock + self.phase + self.cnoise
+        };
         let mut c = 128.0;
         // (line 623's picture is its first half: the equalizing pulse at its middle)
         let active = !(ln <= 22 || (311..=335).contains(&ln) || ln >= 624) && (132.0..852.0).contains(&t) && !(ln == 623 && t >= half - 12.0);
         if active {
             let x = (t - 132.0) / 720.0;
             let bar = ((x * 6.0) as usize).min(2);
-            let lum = if x < 0.5 { [1.0, 0.6, 0.5][bar] } else { ((x - 0.5) * 2.0 + frame as f64 * 0.01) % 1.0 };
+            let lum = if x < 0.5 {
+                [1.0, 0.6, 0.5][bar]
+            } else if self.detail_mhz > 0.0 {
+                0.5 + 0.3 * (2.0 * PI * self.detail_mhz / 13.5 * t).sin()
+            } else {
+                ((x - 0.5) * 2.0 + frame as f64 * 0.01) % 1.0
+            };
             y = self.blank + (white - self.blank) * lum;
             if x < 0.5 {
                 // white, red-ish, blue-ish bars: U / V as fractions of white
@@ -101,20 +136,83 @@ impl Synth {
         (y, c)
     }
 
+    /// `signal` for NTSC-M (SMPTE 170M numbering: equalizing pulses from line 1 / 263.5, broad
+    /// ones from 4 / 266.5; picture lines 23-262 and 285-524 from 122 samples after 0H).
+    fn signal_ntsc(&self, t_abs: f64, t_clock: f64) -> (f64, f64) {
+        const N: f64 = 858.0;
+        let fsc = 227.5 / N;
+        let ire = (self.blank - self.tip) / 40.0;
+        let labs = (t_abs / N).floor();
+        let t = t_abs - labs * N;
+        let ln = (labs as i64).rem_euclid(525) + 1;
+        let frame = (labs as i64).div_euclid(525);
+        let half = N / 2.0;
+        let pulse = |x: f64, w: f64| -> f64 {
+            let r = 1.4;
+            let a = ((x + r) / (2.0 * r)).clamp(0.0, 1.0);
+            let b = ((x - w + r) / (2.0 * r)).clamp(0.0, 1.0);
+            let s = |v: f64| 0.5 - 0.5 * (PI * v).cos();
+            s(a) - s(b)
+        };
+        // half-line slot from line 1's start
+        let kind = |slot: i64| -> f64 {
+            let slot = slot.rem_euclid(1050);
+            if (6..12).contains(&slot) || (531..537).contains(&slot) {
+                half - 63.0
+            } else if (0..6).contains(&slot) || (12..18).contains(&slot) || (525..531).contains(&slot) || (537..543).contains(&slot) {
+                31.0
+            } else if slot % 2 == 0 {
+                63.0
+            } else {
+                0.0
+            }
+        };
+        let k0 = 2 * (ln - 1);
+        let mut low = pulse(t, kind(k0)) + pulse(t - half, kind(k0 + 1)) + pulse(t - N, kind(k0 + 2));
+        low = low.min(1.0);
+        let mut y = self.blank - (self.blank - self.tip) * low;
+        let carrier = 2.0 * PI * fsc * self.fsc_scale * t_clock + self.phase + self.cnoise;
+        let mut c = 128.0;
+        let active = ((23..=262).contains(&ln) || (285..=524).contains(&ln)) && (122.0..842.0).contains(&t);
+        if active {
+            let x = (t - 122.0) / 720.0;
+            let bar = ((x * 6.0) as usize).min(2);
+            let lum = if x < 0.5 { [1.0, 0.6, 0.5][bar] } else { ((x - 0.5) * 2.0 + frame as f64 * 0.01) % 1.0 };
+            y = self.blank + 100.0 * ire * (0.075 + 0.925 * lum);
+            if x < 0.5 {
+                let (u, v) = [(0.0, 0.0), (-0.1, 0.35), (0.3, -0.05)][bar];
+                c += 0.925 * 100.0 * ire * (u * carrier.sin() + v * carrier.cos());
+            }
+        } else if (72.0..106.0).contains(&t) && !(ln <= 9 || (264..=272).contains(&ln)) {
+            c += 20.0 * ire * -carrier.sin();
+        }
+        (y, c)
+    }
+
     /// One frame (625 lines) of Y/C pairs appended to out. The picture's lines start up to
     /// `jitter` samples off (a VCR's time base error, which the line-locked clock does not follow
     /// line by line); the colour carrier stays on the clock, as a VCR's reconverted colour does.
     pub fn frame(&mut self, out: &mut Vec<u8>) {
-        const N: usize = 864;
+        let (n_line, lines) = if self.ntsc { (858usize, 525u64) } else { (864usize, 625u64) };
         let l0 = self.line;
-        for l in 0..625u64 {
+        for l in 0..lines {
             let j0 = self.jit_now;
             let j1 = if self.jitter > 0.0 { self.rnd() * self.jitter } else { 0.0 };
             self.jit_now = j1;
             self.cnoise = if self.cjit > 0.0 { self.rnd() * self.cjit.to_radians() } else { 0.0 };
-            for k in 0..N {
-                let n = ((l0 + l) * N as u64 + k as u64) as f64;
-                let t = n + j0 + (j1 - j0) * k as f64 / N as f64;
+            if self.swing != 0.0 {
+                // the frequency of this line (a triangle), the phase carried on from the last
+                let fsc = (1135.0 / 4.0 + 1.0 / 625.0) / 864.0;
+                let n0 = ((l0 + l) * n_line as u64) as f64;
+                self.cph_line = (self.cph_line + 2.0 * PI * fsc * self.scale_line * (n0 - self.n_line)) % (2.0 * PI);
+                self.n_line = n0;
+                let x = ((l0 + l) as f64 / self.swing_lines).fract();
+                let tri = if x < 0.5 { 4.0 * x - 1.0 } else { 3.0 - 4.0 * x };
+                self.scale_line = self.fsc_scale + self.swing * tri;
+            }
+            for k in 0..n_line {
+                let n = ((l0 + l) * n_line as u64 + k as u64) as f64;
+                let t = n + j0 + (j1 - j0) * k as f64 / n_line as f64;
                 let (y, c) = self.signal(t, n);
                 let ny = if self.noise > 0.0 { self.rnd() * self.noise } else { 0.0 };
                 let nc = if self.noise > 0.0 { self.rnd() * self.noise } else { 0.0 };
@@ -122,7 +220,7 @@ impl Synth {
                 out.push((c + nc).round().clamp(0.0, 255.0) as u8);
             }
         }
-        self.line += 625;
+        self.line += lines;
     }
 }
 

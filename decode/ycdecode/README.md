@@ -49,20 +49,89 @@ composite resampled onto the line-locked grid, the burst phase per line, then, i
 coherent with the lines (broadcast, camera, DVD: the bursts follow the 283.7516-cycle advance),
 Transform PAL 2-D separation (32x16 FFT tiles, 50 % overlap; an idea from ld-decode / tbc-tools'
 transformpal2d, re-implemented) and demodulation on the grid; else (a tape: the colour carrier is
-not locked to the lines) a 1-D band-pass and the raw-time demodulator of the S-Video path. Luma
-= composite - chroma. `--sep 1d` / `MCD_SEP_1D` forces the band-pass.
+not locked to the lines) the raw-time demodulator of the S-Video path and the tape comb below. Luma
+= composite - chroma. `--sep 1d` / `MCD_SEP_1D` forces the band-pass (and the delay line).
+
+**Burst TBC and the 3-D comb** (stable sources; `composite.rs`; 2026-12-20). On a source whose
+carrier is locked to its lines each line's burst phase against its neighbours' (+-8 lines) is its
+own timing error, measured to a few thousandths of a sample (the sync edge gives a few hundredths):
+the line is resampled again that much moved, and with the mean length of the lines around (the
+measured 0H-to-0H length is +-1e-4 noisy: 0.08 samples at the line's end). (ld-decode refines its
+line starts from the burst the same way.) Transform PAL 2-D alone gains from it (synthetic composite:
+bars luma 42.9 -> 43.7 dB, xlum 0.89 -> 0.65, edges 32.1 -> 32.4, real 39.0 -> 39.1).
+Then the 3-D comb (the default; `--sep 2d` / `MCD_SEP_2D` turns it off): PAL's carrier is inverted
+on the same line two frames on (1250 x 283.7516 = 354691.5 cycles, same V switch), so on a still
+picture chroma = (this - two frames ago) / 2 exactly, at full resolution in every direction. The
+history row is first moved onto this one by what the bursts say beyond the half turn. Motion: |this
+- four frames ago| (in phase again) and |box(this - two frames ago)| (twice the chroma, nothing
+below the chroma band: luma that changed between the two frames the comb takes), boxes of 9 samples
+(2.96 carrier cycles) and 3 lines; 3-D below 1.1 x, 2-D above 2.9 x the same difference measured
+in each field's blanking (the noise). Only past fields: no latency; the workers share the last
+fields' grids (kept while a field handed out later may need them: any thread count gives the same
+bytes), a history starts again where sync was lost or the field timing moved. tbc-tools'
+transformpal3d (and vapoursynth-composite's transform3d) separate in a 3-D FFT over 8 fields
+centred on the output, which needs the fields after it too; this is the classic frame comb with
+motion detection, our own code. Measured (synthetic composite, 500 frames, noise 1 code; 2-D with
+the burst TBC -> 3-D): zone plate cross-colour 8.03 -> 2.33, its chroma PSNR 33.1 -> 42.0 dB,
+edges luma 32.4 -> 34.3 dB (xlum 4.31 -> 3.70), real 39.1 -> 39.5, burst chroma 50.1 -> 52.5, bars
+43.70 -> 43.75; a panning photo (1.5 px and 0.5 line a frame) the same as 2-D (40.26 dB). Speed
+(Ryzen 9 5950X, machine ~45 % busy with other work): composite 2-D 0.7x real time on one thread,
+4.6x on 8; 3-D 0.6x / 3.7x. Memory: the kept grids, ~1 MB a field (36 MB with 8 threads).
+
+**Tape comb** (`composite.rs`, `tape_comb`; 2026-12-20). On a tape no fixed comb works: the carrier's
+phase from line to line is whatever the tape did. But each line's demodulation phase theta_k(x) is
+known (raw-time oscillator + the burst's phase and ramp), and luma sits on the TBC grid, so a line
+demodulates to u_k = U - Im(H b_k), v_k = V + s_k Re(H b_k), b_k = e^{-j theta_k}, with U, V the
+chroma, s_k the V switch and H the luma around the carrier (the same down the lines where the picture
+has no vertical detail). A least-squares fit of (U, V, H) per output sample over field lines i-1, i,
+i+1 (weights 1, 2, 1, the PAL delay line's; five lines where three are ill-conditioned): with a
+broadcast carrier it is the PAL line comb, on a tape it separates whatever the phases did. Adaptive:
+weighted by the fit's conditioning, its residual against the correction it makes, and whether it
+predicts the lines two (three) away better than the 1-D answer does (luma detail down the lines:
+much better; a colour edge whose step H took up: no better); else the 1-D answer (band-pass + delay
+line). Luma = composite - band-pass + H modulated again (not the comb's chroma modulated again: a
+tape's chroma phase errs by degrees from line to line, which would stay in the luma), and H only where
+it stands clear of 0.1 x the chroma. (Our own formulation, no code from elsewhere.) Measured on the
+synthetic VCR composite set (tools/compare, 500 frames, full-bandwidth luma, carrier on its own clock,
+line jitter): multiburst 3 / 4 / 4.8 MHz -4.3 / -24.1 / -25.1 dB -> -2.3 / -2.6 / -5.2 dB,
+cross-colour (burst) 17.4 -> 11.0, zone 27.3 -> 26.7 (vertical detail: falls back), luma PSNR burst
+19.2 -> 22.9 dB, edges 30.6 -> 31.4, real 33.2 -> 33.4, chroma PSNR +0.1..4 dB, xlum unchanged
+(0.54-1.08); the extreme jitter set (vj, burst jitter 1.3 rad, the phase jumping at line starts)
+burst +3.7 dB, bars / edges luma -0.6 / +0.3 dB (xlum 0.56 -> 1.5). On the VHS copy (vcr-araw.u8) it
+changes almost nothing (QR / bars PSNR within 0.04 dB, bad hue rows the same): VHS luma ends near
+3 MHz, there is little luma at the carrier for a comb to find. Speed: one thread 1.0x real time
+(1-D: 1.6x, with the band-pass filters on lanes now; 1.1x before), 8 threads ~6x.
 
 **Colour on tapes** (both inputs; `decoder.rs`, burst PLL): the oscillator runs in raw sample time
 with an FLL from the bursts two lines apart. That change is ambiguous by fH/2 (7.8 kHz) together
-with the V switch; a stable source takes the turn nearest the line-locked frequency, a source with
-a time base error (line-to-line burst jitter) the turn the picture's own chroma measures (adjacent
-lines' burst-referenced chroma multiplied: |C|^2 turned by twice the drift since the burst, so its
-turn along the line is the frequency error; gated to chroma by lines two apart). Lines whose
-length is off by > 3 samples (head switch, skew) neither vote on the V switch nor move the FLL.
-On the 3rd-generation VHS copy (build/hw-tests-vcr-2026-12-19) the colour carrier sat +0.22 %
+with the V switch: the FLL takes the turn nearest its own frequency (continuity: the carrier moves a
+few degrees a line from line to line, a turn is 180), and the picture's own chroma decides when that
+turn is wrong (adjacent lines' burst-referenced chroma multiplied: |C|^2 turned by twice the drift
+since the burst, so its turn along the line is the frequency error, unambiguous to 3.4 cycles a line;
+gated to chroma by lines two apart): 30 lines in a row that put the frequency on another turn move it
+there. The picture's measure only for a source with a time base error (burst phase jitter > 0.2 rad:
+a stable source has ~0.03, a VHS tape 0.25-1); a stable source's carrier is locked to its lines.
+Lines whose length is off by > 3 samples (head switch, skew) neither vote on the V switch nor move
+the FLL. On the 3rd-generation VHS copy (build/hw-tests-vcr-2026-12-19) the colour carrier sat +0.22 %
 (10 kHz) off in the sample clock: before, hues turned along the line (up to 47 degrees); now the
 bars are right from the first frame of colour. Tests: `tests/colour.rs` (off-frequency jittered
-carrier, both inputs; composite thread invariance).
+carrier, both inputs; a carrier swinging +-0.4 % in 1200 lines; composite thread invariance).
+
+*The band of wrong hue after the dropout at 14.01 s (source frames 541-544), root cause* (2026-12-20):
+the FLL's turn was the one nearest the picture's *last* measure, kept through blanking and grey
+pictures; the tape's carrier (measured from the picture's chroma, a Hilbert transform of the bars:
+`decode/tools/compare/carrier_freq.py`) sat 50-80 degrees a line from that stale measure, crossed 90, the FLL
+slipped to the next turn and the V switch vote followed it (frames 541, 542). After the dropout the
+VCR's own colour loop swung the carrier by +0.4 % (18 kHz) within ~600 lines with the line length
+steady; the FLL's gain on jittery bursts (0.01) lagged that ramp by ~70 degrees a line and slipped
+the same way (543). Now: continuity as above, gain 0.05 on all bursts (a second-order loop was tried:
+it ran away on the very jittery bursts at a recording's start), the picture's measure allowed 3 turns
+from the FLL. Measured on the bars of vcr-araw.u8 (rows whose hue is > 12 degrees off or saturation
+< 0.6, 255 bars frames): 1069 bad rows in 16 frames before, 597 in 6 now (the dropout's own rows,
+the snow's edge); source frames 541-544 clean; the synthetic set unchanged except the jittered VCR
+set (edges chroma -0.17 dB). Left: at the start of the recording at 12.7 s the carrier itself sweeps
+from -2.5 % to -5 % and back to +0.3 % within 0.3 s (frames 315-324 wrong in every version, outside
+the FLL's +-1 % and the picture measure's range).
 
 Measured (synthetic 500 frames, `tools/compare`): composite Transform vs 1-D: multiburst
 cross-colour 1.2 vs 16.7, flat to 4 MHz (-0.4 dB) vs -28 dB at 4 MHz; real pictures luma PSNR
@@ -120,11 +189,36 @@ does there):
   degrees; QR read rate 1.000 / 0.989. The synthetic set did not change (same numbers to the
   digit). Speed: 60 s of composite in 8.5 s on 8 threads with the machine 45 % busy (7x real
   time; `--bench`: composite 6.5x, S-Video 21x on 8 threads, generic x86-64 build).
-- **Open:** after the dropout over the vertical interval at 14.01 s, three frames (542-544) show a
-  band of wrong hue for ~100 lines of one field (the burst PLL / V switch; it was there before).
+- The band of wrong hue after the dropout at 14.01 s (source frames 541-544): fixed, see "Colour on
+  tapes".
 - Tests: `tests/sync.rs`.
 
-Not done yet: NTSC composite, 3-D comb, adaptive 1-D/2-D on tapes.
+**NTSC** (2026-12-20; `--ntsc`, C `standard = 1`, decoder ABI 3): NTSC-M, S-Video and composite,
+720 x 480 frames (field 2, the even rows, then field 1, the odd rows, first in time: y4m `Ib`, as
+DV). Geometry (`decoder.rs`): 858 samples a line, carrier 227.5 cycles a line, burst window 74..104
+(whole cycles for its amplitude), 7.5 IRE setup (luma from black at the setup, chroma scaled 0.925
+with the luma), burst 40 IRE p-p at -U. The vertical sync: NTSC's equalizing pulses after the
+broad ones end half a line off PAL's against the hsync, so that vote is read the other way round;
+field 1's broad pulses start on a line, field 2's mid-line (line 0 of a field: line 4 / 266).
+Composite: Transform 2-D with NTSC's carrier mirror (half a cycle a field line, bins 4 / 8 / 17
+horizontally), the 3-D comb one frame back (carrier inverted) and two (in phase) for motion, the
+tape comb and the raw-time demodulator as for PAL (no V switch, no delay line). The FLL on NTSC
+bursts uses line-to-line differences (no V switch: ambiguous only by fH, 0.44 %), so it pulls in
+from +-0.22 % of carrier offset (a PAL tape needs the picture's measure for its fH/2). Measured on
+the synthetic set made NTSC (`encode_pal.py --standard ntsc`, frames from `crop_ntsc.py`, `compare.py
+--height 480`; 500 frames, noise 1): S-Video luma PSNR bars / burst / zone / edges / real 41.4 /
+31.8 / 31.0 / 39.7 / 40.8 dB, chroma 31.8 / 46.0 / 46.0 / 34.1 / 44.4, saturation 0.991, hue -0.15
+degrees; composite 1-D / 2-D / 3-D: real luma 32.7 / 35.6 / 36.9 dB, chroma 34.1 / 37.0 / 39.3, zone
+cross-colour 49.0 / 10.2 / 1.7, burst cross-colour 37.4 / 16.5 / 1.9 (the 2-D filter leaves more of
+the multiburst in the chroma than PAL's: NTSC's carrier at 3.58 MHz sits between its 3 and 4 MHz
+packets), saturation 0.992, hue -0.25 degrees. Tests: `tests/ntsc.rs` (bars as PAL decodes them,
+both inputs; a tape-like carrier 0.15 % off and jittery; thread invariance), `Synth::ntsc`.
+On hardware (the 700's aplay 75 % bars in NTSC into the 500, araw, 2026-12-20; build/hw-tests-comb-2026-12-20):
+composite bars within 1-2 codes of BT.601 (hue -0.5 degrees, saturation 1.002), S-Video -0.4 degrees,
+0.985; the PAL run the same way +0.4 degrees, 0.990. The core now takes araw for NTSC-M too
+(`pin_asrc_use_raw`; PAL-M, PAL-N, PAL-60, NTSC 4.43, NTSC-J and SECAM stay on acap: the decoder does
+not do them; before, PAL-N went to araw and was decoded as PAL).
+
 
 `YCDEC_VDEBUG=1`: one line per field (lines, syncs found where expected, vertical sync seen or
 coasted, unlocked) and every vertical sync taken / not believed. `ycdec --flags`: one line per
