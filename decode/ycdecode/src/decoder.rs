@@ -270,6 +270,8 @@ pub struct Decoder {
     /// (parity, line of the run's start) for when the pulses around them cannot be read.
     vpend: Option<(f64, usize, u64)>,
     vpulse: Vec<(i64, i64)>,
+    /// This line's sync came where the flywheel expected it.
+    line_hit: bool,
     /// The last lines' starts (line count, position): a ring.
     line_starts: [(u64, f64); 16],
     line_no: u64,
@@ -403,6 +405,7 @@ impl Decoder {
             broad_start_half: 0,
             vpend: None,
             vpulse: Vec::new(),
+            line_hit: false,
             line_starts: [(0, 0.0); 16],
             line_no: 0,
             broad_start_line: 0,
@@ -943,6 +946,7 @@ impl Decoder {
             self.miss_run = ACQ_MISSES - 1;
         }
         self.fld_hits += hit as u32;
+        self.line_hit = hit;
         if self.debug {
             if !measured {
                 eprintln!("miss f{} l{}", self.field, self.fline + 1);
@@ -1629,12 +1633,14 @@ impl Decoder {
         let consecutive = self.prev_line_no + 1 == self.line_no;
         self.prev_line_no = self.line_no;
         let pal = self.cfg.standard == Standard::Pal;
-        let valid = has_burst && amp > 2.0;
+        // (a burst far below the usual amplitude is a dropout's noise, not a burst)
+        let valid = has_burst && amp > 2.0 && amp > 0.4 * self.amp;
         // A line whose length is off by more than a few samples (a VCR's head switch, the skew
         // after it: up to 14 on a VHS copy) and the lines next to it: the sample clock is being
         // pulled, the carrier's phase from line to line means nothing for the V switch or the
         // frequency (it took both the wrong way for 20 lines after every head switch).
-        if (nxt - cur - self.g.line).abs() > 3.0 {
+        // A line whose sync was not where expected (a dropout, a jump) is no steadier.
+        if (nxt - cur - self.g.line).abs() > 3.0 || !self.line_hit {
             self.unsteady = 3;
         } else {
             self.unsteady = self.unsteady.saturating_sub(1);
@@ -1743,6 +1749,10 @@ impl Decoder {
             self.burst_miss = 0;
         } else if has_burst {
             self.burst_miss += 1;
+            if self.burst_miss > 25 {
+                // (a weaker burst for good, another recording: the level follows it down)
+                self.amp *= 0.95;
+            }
             if self.burst_miss > 50 {
                 self.pll_on = false;
             }
