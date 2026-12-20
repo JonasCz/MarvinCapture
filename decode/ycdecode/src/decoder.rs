@@ -178,6 +178,8 @@ struct Geometry {
     burst: (usize, usize),
     fsc: f64, // carrier, cycles per grid sample
     blank_win: (usize, usize),
+    /// the back porch after the burst (the line's black clamp)
+    porch: (usize, usize),
     /// the field a frame starts with (in time)
     first: usize,
     /// the field's broad pulses start mid-line (its line 0 is half a line before)
@@ -206,6 +208,8 @@ fn geometry(std: Standard) -> Geometry {
             burst: (80, 104),
             fsc: (1135.0 / 4.0 + 1.0 / 625.0) / 864.0,
             blank_win: (85, 125),
+            // after the burst (106), before a picture that starts early (a DVD player's at 124)
+            porch: (107, 119),
             first: 0,
             broad_mid: [false, true],
             post_flip: false,
@@ -231,6 +235,8 @@ fn geometry(std: Standard) -> Geometry {
             burst: (74, 104),
             fsc: (455.0 / 2.0) / 858.0,
             blank_win: (80, 118),
+            // after the burst (106), before the picture (122)
+            porch: (107, 118),
             first: 1,
             broad_mid: [true, false],
             post_flip: true,
@@ -282,6 +288,15 @@ pub struct Decoder {
     // levels
     tip: f32,
     blank: f32,
+    /// the black clamp: the blanking level near this line (the slow `blank` gives the sync's
+    /// amplitude, the gain; the DC of the source moves faster: after each vertical interval and with
+    /// the picture's content, through the input's coupling)
+    black: f32,
+    /// the sync's amplitude averaged over many fields (the gain), and the lines in it: the
+    /// fast `blank - tip` moved with the tip's noise and differed between the two fields (a source's
+    /// sync tips do), so the picture's brightness flickered with it
+    sync_avg: f32,
+    sync_n: u32,
     levels_ok: bool,
 
     // horizontal flywheel
@@ -426,6 +441,9 @@ impl Decoder {
             base: 0,
             tip: 0.0,
             blank: 0.0,
+            black: 0.0,
+            sync_avg: 0.0,
+            sync_n: 0,
             levels_ok: false,
             cur: 0.0,
             started: false,
@@ -538,6 +556,7 @@ impl Decoder {
     /// statistics start over.
     pub fn gain_changed(&mut self) {
         self.gain_hold = 100;
+        self.sync_n = 0;
         self.reset_gain_stats();
     }
 
@@ -880,6 +899,7 @@ impl Decoder {
         let (tip, blank, t) = found?;
         self.tip = tip;
         self.blank = blank;
+        self.black = blank;
         self.levels_ok = true;
         Some(t)
     }
@@ -961,7 +981,7 @@ impl Decoder {
             // after it has one too (noise, snow, a tape's dropouts make single pulses). It gives the
             // phase only: this line keeps its length and the next starts at the pulse's line boundary
             // nearest the prediction, so lines keep following time (fields and frames stay on it).
-            let levels = (self.tip, self.blank, self.levels_ok);
+            let levels = (self.tip, self.blank, self.black, self.levels_ok);
             let p = self.g.line;
             let got = self
                 .acquire(self.cur + self.period * 0.25, self.cur + self.period * 1.25)
@@ -978,7 +998,7 @@ impl Decoder {
                     self.period = p;
                     start_next = Some(pred + d);
                 }
-                None => (self.tip, self.blank, self.levels_ok) = levels,
+                None => (self.tip, self.blank, self.black, self.levels_ok) = levels,
             }
         }
         if measured {
@@ -1045,6 +1065,21 @@ impl Decoder {
             if blank - tip > 12.0 {
                 self.tip += 0.02 * (tip - self.tip);
                 self.blank += 0.02 * (blank - self.blank);
+                // The clamp follows the DC within a few lines (the slow average lagged ~50 lines
+                // behind the tilt after each vertical interval: a brightness offset between the
+                // two fields, flicker). A step limited to a twentieth of the sync keeps a
+                // dropout's or a head switch's porch from pulling it away.
+                let porch = self.mean_y(
+                    cur + self.g.porch.0 as f64,
+                    cur + self.g.porch.1 as f64,
+                );
+                let lim = 0.05 * (self.blank - self.tip);
+                self.black += 0.1 * (porch - self.black).clamp(-lim, lim);
+                // the gain: an average that starts quickly (1/n) and settles to ~4000 lines
+                // (a quarter of a second, 13 fields)
+                self.sync_n = self.sync_n.saturating_add(1);
+                let a = (1.0 / self.sync_n as f32).max(1.0 / 4000.0);
+                self.sync_avg += a * ((blank - tip) - self.sync_avg);
             }
             self.level_stats(cur);
         }
@@ -1581,7 +1616,12 @@ impl Decoder {
     /// (chroma, ACC).
     fn scales(&self) -> (f32, f32, f32, f32) {
         let g = &self.g;
-        let sync = (self.blank - self.tip).max(8.0);
+        let sync = if self.sync_n > 0 {
+            self.sync_avg
+        } else {
+            self.blank - self.tip
+        }
+        .max(8.0);
         let ampn = if self.amp > 1.0 { self.amp } else { 16.0 };
         let mv = g.burst_mv / ampn; // ADC codes -> mV of chroma
         let sat = self.cfg.saturation as f64;
@@ -1617,7 +1657,7 @@ impl Decoder {
             kv,
             ky,
             yoff,
-            blank: self.blank,
+            blank: self.black,
             cstart: ch.cstart,
             th0: ch.th0,
             w: ch.w,
@@ -1978,7 +2018,7 @@ impl Decoder {
             kv,
             ky,
             yoff,
-            blank: self.blank,
+            blank: self.black,
         };
         let ch = &mut self.chunk;
         if ch.jobs.is_empty() && job.use_prev {
