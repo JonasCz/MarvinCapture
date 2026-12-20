@@ -387,6 +387,10 @@ typedef struct {
     uint64_t audio_sovf;       /* records with SOVF */
     uint64_t audio_not_ready;  /* records with "codec not ready" */
     uint64_t audio_invalid;    /* records with an invalid sample */
+    uint64_t audio_spikes[2];  /* L, R: one-sample clicks in the received samples (acap-image.md
+                                * section 16.4 rule: AC-link bit slips); counted, not concealed */
+    uint64_t audio_aclink_errors; /* records with "codec not ready" / "invalid" after the first good
+                                * one (mid-stream: a slip inside slot 0, section 16.1) */
     /* raw */
     uint64_t raw_records;
     uint64_t raw_bytes;

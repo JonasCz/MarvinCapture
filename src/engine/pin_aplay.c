@@ -43,6 +43,7 @@ void pin_aplay_config_default(pin_aplay_config_t *cfg)
 {
     memset(cfg, 0, sizeof *cfg);
     cfg->chunk_packets = PIN_APLAY_DEF_CHUNK;
+    cfg->vcode = 1;
 }
 
 int pin_aplay_init(pin_aplay_writer_t *w, const pin_aplay_config_t *cfg)
@@ -55,6 +56,8 @@ int pin_aplay_init(pin_aplay_writer_t *w, const pin_aplay_config_t *cfg)
     if (c.chunk_packets < 1 || c.chunk_packets > PIN_APLAY_MAX_CHUNK || !c.on_chunk) return -1;
     w->cfg = c;
     w->chunk_bytes = (size_t)c.chunk_packets * PIN_APLAY_PACKET;
+    w->venc.allow_2d = 1;
+    pin_aplay_venc_reset(&w->venc);
     /* between calls len < chunk_bytes; one more record always fits */
     w->cap = w->chunk_bytes + PIN_APLAY_HDR + PIN_APLAY_MAX_PAYLOAD;
     w->buf = (uint8_t *)malloc(w->cap);
@@ -76,6 +79,7 @@ void pin_aplay_reset(pin_aplay_writer_t *w)
     w->chunk_idx = 0;
     w->records = 0;
     w->chunks = 0;
+    pin_aplay_venc_reset(&w->venc);
 }
 
 static void drain(pin_aplay_writer_t *w)
@@ -136,6 +140,19 @@ int pin_aplay_add_line(pin_aplay_writer_t *w, uint32_t tl, const int16_t *lr, si
         t[PIN_APLAY_LINE_HDR + 2 * i] = (uint8_t)((uint16_t)lr[i] & 0xff);
         t[PIN_APLAY_LINE_HDR + 2 * i + 1] = (uint8_t)((uint16_t)lr[i] >> 8);
     }
+    if (w->cfg.vcode && n_pixels) {
+        /* a coded line is never longer than the raw one (else it goes raw) */
+        int coding;
+        size_t n = pin_aplay_venc_line(&w->venc, pixels, n_pixels, w->vtmp, &coding);
+        t[5] = (uint8_t)coding;
+        return put_record(w, PIN_APLAY_TAG_LINE, t, PIN_APLAY_LINE_HDR + 4 * n_samples, w->vtmp, n, 0);
+    }
+    if (n_pixels) {             /* coding off: counted as raw lines (the same counters) */
+        size_t n = n_pixels > PIN_APLAY_LINE_BYTES ? PIN_APLAY_LINE_BYTES : n_pixels;
+        w->venc.bytes_video += n;
+        w->venc.bytes_coded += n;
+        w->venc.lines_raw++;
+    }
     return put_record(w, PIN_APLAY_TAG_LINE, t, PIN_APLAY_LINE_HDR + 4 * n_samples, pixels,
                       n_pixels, w->cfg.clip);
 }
@@ -143,6 +160,8 @@ int pin_aplay_add_line(pin_aplay_writer_t *w, uint32_t tl, const int16_t *lr, si
 int pin_aplay_add_raw(pin_aplay_writer_t *w, unsigned tag, const uint8_t *payload, size_t len)
 {
     if (len && !payload) return -1;
+    /* a line record made by hand may change the FPGA's reference line: the coder forgets it */
+    if (tag == PIN_APLAY_TAG_LINE) w->venc.ref_known = 0;
     return put_record(w, tag, NULL, 0, payload, len, 0);
 }
 
@@ -396,16 +415,29 @@ static void dispatch(pin_aplay_model_t *m)
     const uint8_t *p = m->pay;
     unsigned len = m->plen;
     if (m->tag == PIN_APLAY_TAG_LINE && len >= PIN_APLAY_LINE_HDR) {
-        size_t ns = p[4], i, nv;
-        if (PIN_APLAY_LINE_HDR + 4 * ns > len) ns = (len - PIN_APLAY_LINE_HDR) / 4;
-        nv = len - PIN_APLAY_LINE_HDR - 4 * ns;
+        size_t ns = p[4], i, nv, vb;
+        /* as the image: samples cut short by the record's end leave no video bytes */
+        int cut = PIN_APLAY_LINE_HDR + 4 * ns > len;
+        if (cut) ns = (len - PIN_APLAY_LINE_HDR) / 4;
+        vb = cut ? 0 : len - PIN_APLAY_LINE_HDR - 4 * ns;   /* video bytes in the record */
+        nv = vb;
         if (nv > PIN_APLAY_LINE_BYTES) nv = PIN_APLAY_LINE_BYTES;
         for (i = 0; i < 2 * ns; i++)
             m->smp[i] = (int16_t)(uint16_t)(p[PIN_APLAY_LINE_HDR + 2 * i] |
                                             (p[PIN_APLAY_LINE_HDR + 2 * i + 1] << 8));
-        for (i = 0; i < nv; i++) {
-            uint8_t v = p[PIN_APLAY_LINE_HDR + 4 * ns + i];
-            m->pix[i] = v == 0x00 ? 0x01 : (v == 0xFF ? 0xFE : v);
+        {
+            const uint8_t *v = p + PIN_APLAY_LINE_HDR + 4 * ns;
+            int coding = p[5] & PIN_APLAY_LINE_CODING_MASK;
+            if (coding == PIN_APLAY_LINE_CODING_RAW) {
+                for (i = 0; i < nv; i++)
+                    m->pix[i] = v[i] == 0x00 ? 0x01 : (v[i] == 0xFF ? 0xFE : v[i]);
+                pin_aplay_vdec_raw(&m->vdec, m->pix, nv);
+            } else if (coding != 3 && vb) {
+                nv = pin_aplay_vdec_line(&m->vdec, coding, v, vb, m->pix);
+                m->lines_coded++;
+            } else {
+                nv = 0;               /* reserved coding / no video: black, reference unchanged */
+            }
         }
         if (m->cfg.on_line) m->cfg.on_line(m->cfg.user, get_u32(p), m->smp, ns, m->pix, nv);
     }

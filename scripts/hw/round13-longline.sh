@@ -15,6 +15,11 @@
 # Env: IMG (fpga/acap/out), REPEAT (3), DRIVE_IMG (the drive-variant images of package A, default $IMG;
 #      images not in the manifest are loaded with --dev-image: their .lint must pass), TOOL / CLI /
 #      ANACHECK as in the library.
+#      R13_DUMP (default 0 here): 1 = the transfer dumps too (--raw, ~1.3 GB a minute per box, for anacheck).
+#      R13_AVI (default 0 here): 1 = the capture outputs too (--out: BASE.avi + BASE.wav, ~1.25 GB a minute
+#      per box: a 10-min run ~12.5 GB). The steps read only the tool's log (summary: video lines, LONG,
+#      detections, RESULT), so neither is needed. The disk check counts whatever is switched on: for one
+#      step (REPEAT runs) at the start and for the next run before each run.
 #
 # Before: the capture boxes plugged into different USB controllers (the library loads our firmware),
 # the source on their inputs playing a STABLE signal (the Deluxe's vendor MarvinPlayoutAnalog --bars, or aplay
@@ -59,6 +64,7 @@ done
 DRIVE_IMG="${DRIVE_IMG:-$IMG}"
 REPEAT="${REPEAT:-3}"
 R13_DUMP="${R13_DUMP:-0}"   # the counts come from the tool's own summary: no transfer dumps by default
+R13_AVI="${R13_AVI:-0}"     # nor the AVI / WAV (round 13: a 12.5 GB AVI per 10-min run filled the Linux disk)
 secs=$((minutes * 60))
 r13_roles
 r13_show
@@ -73,6 +79,8 @@ step() {
   trace=(); case "$(basename "$img")" in acap_diag*) trace=(--diag-trace "{BASE}.trace") ;; esac
   novideo=""; case " $* " in *" --video-off "*) novideo=novideo ;; esac   # stubs only: no video lines
   for k in $(seq 1 "$REPEAT"); do
+    # before every run too: the outputs of the runs before stay on the disk
+    [ "$DRY_RUN" = 1 ] || r13_check_disk acap "$secs"
     r13_capture_all "$name-$k" "$secs" "$img" ${trace[@]+"${trace[@]}"} "$@" || { failed=$((failed + 1)); return 0; }
     [ "$DRY_RUN" = 1 ] && continue
     [ "$R13_SKIPPED" = 1 ] && return 0

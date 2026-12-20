@@ -340,7 +340,18 @@ static void test_cli_examples(void)
     CHECK(PARSE(sc, err, "--version") == PIN_OK && sc->version && sc->nsteps == 0, "--version");
     pin_script_destroy(sc);
     CHECK(PARSE(sc, err, "-d", "usb:1-1", "--list-devices", "--bogus") == PIN_OK && sc->list_devices,
-          "--list-devices: the rest is not looked at");
+          "--list-devices: the rest is not parsed");
+    CHECK(sc->has_device && strcmp(sc->device, "usb:1-1") == 0 && !sc->debug, "--list-devices: -d before it applies");
+    pin_script_destroy(sc);
+    /* -d and --debug apply to the listing wherever they stand (handoff-2026-12-19 problem 11) */
+    CHECK(PARSE(sc, err, "--list-devices", "--debug", "--device", "...61702907") == PIN_OK && sc->list_devices &&
+          sc->debug && sc->has_device && strcmp(sc->device, "...61702907") == 0, "--list-devices --debug --device ID");
+    pin_script_destroy(sc);
+    CHECK(PARSE(sc, err, "--debug", "--list-devices", "--device=usb:2-1") == PIN_OK && sc->debug &&
+          sc->has_device && strcmp(sc->device, "usb:2-1") == 0, "--debug --list-devices --device=ID");
+    pin_script_destroy(sc);
+    CHECK(PARSE(sc, err, "--list-devices", "-d") == PIN_OK && sc->list_devices && !sc->has_device,
+          "--list-devices -d without a value: the whole list");
     pin_script_destroy(sc);
 
     /* --eject: a transport action */

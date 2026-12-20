@@ -127,7 +127,7 @@ other tools. `MarvinFpgaTool --help` lists everything.
 | `fw-dv-capture [IMAGE.rbf] [--out PATH] [--secs N] [--play] [--node NODE] [--channel N] [--pause-ms N] [--transfers N] [--raw FILE] [--dump N]` | DV / HDV capture with the dv image's IR path (HDL revision 3; 4 resyncs by itself, [handoff/phase2-dv-capture.md](../handoff/phase2-dv-capture.md)) in one process: IMAGE loaded as `fw-fpga-load` does (design 1 only; without IMAGE the running dv is used, revision < 3 refused), the link as `fw-1394 up`, the source (the first other node answering an oMPR read, or `--node`) and its identity, our point-to-point connection on its oPCR[0] (released at the end), IR on the oPCR's channel (off-line or no oPCR: 63; `--channel` overrides), `--play`: AV/C PLAY (`pin_deck`) after the start and STOP at the end. Below: "fw-dv-capture". |
 | `dv-raw FILE [--dump N]` | Offline, no device: decodes a `fw-dv-capture --raw` dump (the open questions' answers, the first N packets). |
 | `fw-script FILE` | `fw-*` commands, one per line, in one process: no SET_CONFIGURATION, PA3 or image reset between them. Below. |
-| `fw-aplay-out [--fill pad\|lines] [--secs N] [--ctrl HEX] [--ep2-only] [--transfers N] --alt 2 --pa3-low` | aplay OUT stream test: 16 KB chunks alternately on EP 0x02 / 0x06 (`pin_aplay` writer). `pad`: pad records only (the SLRD sweep, aplay-image.md 7). `lines`: one line record per timeline line (generated picture + 1 kHz tone), RUN plus the `--ctrl` bits of register 20 (02 PIXOE, 10 AC-link; the interlocks apply). The status block is polled every 200 ms (16-bit counters extended on the host); OK = the FPGA read exactly the packets the host sent and no framing error. Register 20 and 04 are cleared at the end. |
+| `fw-aplay-out [--fill pad\|lines] [--secs N] [--ctrl HEX] [--ep2-only] [--raw-video] [--transfers N] --alt 2 --pa3-low` | aplay OUT stream test: 16 KB chunks alternately on EP 0x02 / 0x06 (`pin_aplay` writer). `pad`: pad records only (the SLRD sweep, aplay-image.md 7). `lines`: one line record per timeline line (generated picture + 1 kHz tone; video lines coded as in the app, aplay-image.md 3.5, `--raw-video` uncoded for an A/B; the summary gives the video bytes and the ratio), RUN plus the `--ctrl` bits of register 20 (02 PIXOE, 10 AC-link; the interlocks apply). The status block is polled every 200 ms (16-bit counters extended on the host); OK = the FPGA read exactly the packets the host sent and no framing error. Register 20 and 04 are cleared at the end. |
 | `parse RAWFILE [--dump N] [--out FILE] [--vcd FILE] [--ep2-only]` | Offline, no device: runs a `--raw` file through the parser; for a pin monitor stream also the pad table, and `--vcd` writes a whole trace found in it. |
 
 `regs`, `rd`, `wr`, `stream`, `rate`, `pinmon` and `trace` work on the image that is running (a `load`
@@ -409,7 +409,10 @@ firmware, the dv image (revision 4, the manifest's `dv`; revision 3 still works)
   (revision 3: at once), a dead / stopped context, or a silent one (data came, then 300 ms without a
   record or a packet; the wait doubles after each silent restart); at most one restart per 2 s, 20 in
   all. A bus reset: topology again and our connection restored (a lock with the plug's own
-  value). Summary (`pin_dvcap_summary`): frames, DBC breaks (1394 side) vs stream-1 packets lost / records
+  value). The gap the reset leaves in the stream (the sender stops until the connection is made again)
+  is not loss: `pin_dvrec_bus_reset` marks it, and the packets and whole frames not received, the frame
+  cut by it and the one resumed mid-frame are counted apart (live: "gap after the bus reset (not a
+  loss)", summary: "bus resets (not loss: ...)"); a gap with no reset signalled stays a loss. Summary (`pin_dvcap_summary`): frames, DBC breaks (1394 side) vs stream-1 packets lost / records
   dropped (USB side), empty packets skipped (estimated: 8000 cycles / s - data packets, DV only),
   framing overhead (records: 2-byte headers + full CIPs; with the 512-byte USB packets), throughput,
   frames / packets lost, damaged packets dropped, resyncs (9b), IR restarts, the USB reads queued and
@@ -417,6 +420,11 @@ firmware, the dv image (revision 4, the manifest's `dv`; revision 3 still works)
   `--transfers N` overrides). Ctrl-C: the first ends the capture cleanly, the second also stops the USB
   reader, the third exits at once; the USB reader returns within ~2 s of a stop even if libusb never
   completes a cancelled transfer (they are left behind and counted).
+  Edges are reported apart and are not loss: the first frame partial because the capture joined
+  mid-frame, the last one partial because the capture (or the source) stopped mid-frame (blocks one
+  unbroken run, nothing lost while it was open; a frame closed at an IR restart is an edge only if no
+  record follows), and silent IR restarts after the source ended (no packet and no record after them).
+  A partial frame anywhere else, or any other restart, is loss.
   `RESULT: OK` (exit 0) only without any loss or damage, else `CHECK` (exit 4); when no packet arrived at
   all and nothing was lost or damaged: `RESULT: NO DATA` (exit 5; no source, no signal, wrong plug).
 - **`--pause-ms N`** (1-500): the USB reads pause N ms once a second (pinnacle_fpkt_read_loop's forced
@@ -440,6 +448,29 @@ MarvinFpgaTool fw-dv-capture fpga/dv/out/dv.rbf --raw dvraw.txt --play       # b
 MarvinFpgaTool fw-dv-capture --play --secs 60 --out tape1                    # tape1.dv (step 5)
 MarvinFpgaTool fw-dv-capture --play --secs 20 --pause-ms 5 --out stall5      # back-pressure (step 6)
 MarvinFpgaTool fw-dv-capture --play --secs 5 --pause-ms 20 --raw ovf.txt     # an overflow, raw (Q4)
+```
+
+### fw-dv-out
+
+Phase 3's playout tool (handoff/phase3-dv-playout.md): DV / HDV files out of FireWire on the dvout image as
+a virtual deck. The engine is `src/engine/pin_dvout.c`, which the app runs too (`pin_dvplay_*`,
+`MarvinPlayoutDV`); the tool adds its options (`src/cli/marvin_fpga_dvout.c`), the image gates
+and the report on stdout (a line a second: deck, IT counters, drain, AV/C latency, ContextControl; a summary
+and `RESULT: OK / FAIL (why) / NO DATA / FAILED`).
+
+- FCP batching is on (5 queue-port entries per I2C write); `--no-fcp-batch` turns it off for the A/B
+  (round13-dvout.sh 2ab); `--fcp-batch` is accepted and changes nothing.
+- The stream never waits for the link: the pump thread serves the tunnel (drain, AV/C, plug locks) every
+  ~1 ms, publishes the connection / bus resets for the producer and reads the IT status once a second.
+- A bus reset stops the IT context; the virtual deck keeps running (like a real deck), and when the
+  recorder connects again the frames played meanwhile are not sent: "connected again after the bus reset:
+  the deck ran on from frame A to B, N frame(s) not sent", in the summary as "bus resets N; ... not sent
+  (intended, not a loss)".
+- The OUT writer thread stops on a libusb event-handling error (an unplugged unit: FATAL, exit 2).
+
+```
+MarvinFpgaTool -d 700 fw-dv-out tape.dv --secs 20                    # wait for a controller, play on its PLAY
+MarvinFpgaTool -d 700 fw-dv-out tape.dv --play --channel 63 --secs 10  # local broadcast, play at once
 ```
 
 ### fw-1394 and fw-script

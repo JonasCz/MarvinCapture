@@ -309,6 +309,8 @@ typedef struct {
     uint64_t slot0_sample;     /* the sample position (FPGA index) of slot 0 */
     int aligned;               /* slot 0 starts at a frame start (acap: pin_acap's; araw: the decoder's) */
     uint64_t audio_sovf, audio_not_ready, audio_invalid;
+    uint64_t audio_spikes[2];  /* L, R: one-sample clicks (AC-link bit slips; pin_acap.h): counted, not concealed */
+    uint64_t audio_aclink_errors; /* mid-stream "codec not ready" / "invalid" records (pin_acap.h) */
     /* transport (pin_fpkt, only through pin_anacap_feed) */
     uint64_t packets, packets_lost, crc_errors, fpga_dropped_records;
     uint64_t packets_cut;          /* missing behind the last reads at the stop (pin_fpkt cut_at_stop; not in packets_lost) */

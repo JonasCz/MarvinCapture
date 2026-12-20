@@ -52,8 +52,7 @@ int main(void)
 #else
         CHECK(pinnacle_mode_image(all[i], PINNACLE_MODE_ARAW, why, sizeof(why)) != NULL, "araw on every model");
 #endif
-        CHECK(pinnacle_mode_image(all[i], PINNACLE_MODE_DVOUT, why, sizeof(why)) == NULL && strstr(why, "not in this"),
-              "dvout reserved");
+        CHECK(pinnacle_mode_image(all[i], PINNACLE_MODE_DVOUT, why, sizeof(why)) != NULL, "dvout on every model");
         int aplay = pinnacle_mode_image(all[i], PINNACLE_MODE_APLAY, why, sizeof(why)) != NULL;
         CHECK(aplay == all[i]->analog_out, "aplay exactly on the models with analog out");
     }

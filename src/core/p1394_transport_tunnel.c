@@ -564,13 +564,6 @@ void p1394_tunnel_record(pinnacle_1394_t *l, unsigned rtype, const uint8_t *p, u
     }
 }
 
-void p1394_tunnel_on_fpkt_record(void *user, unsigned stream, unsigned rtype, const uint8_t *payload,
-                                 unsigned len)
-{
-    if (stream == 2)
-        p1394_tunnel_record((pinnacle_1394_t *)user, rtype, payload, len);
-}
-
 void p1394_tunnel_stream_loss(pinnacle_1394_t *l)
 {
     p1394_tunnel_t *t = T(l);

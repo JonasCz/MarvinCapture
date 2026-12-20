@@ -431,7 +431,31 @@ static void test_summary(void)
     in.ir_restarts = 1;
     pin_dvcap_summary(&in, PIN_DVREC_FMT_DV, &s);
     CHECK(!s.clean, "an IR restart: not clean");
+    /* silent restarts after the source ended are an edge; any other restart stays a loss */
+    in.ir_restarts = 5;
+    in.ir_restarts_end = 5;
+    pin_dvcap_summary(&in, PIN_DVREC_FMT_MPEG2TS, &s);
+    CHECK(s.clean, "restarts only after the source ended: clean (HDV step 9, round 13)");
+    pin_dvcap_summary_print(null_out(), &in, &s);
+    in.ir_restarts = 6;
+    pin_dvcap_summary(&in, PIN_DVREC_FMT_MPEG2TS, &s);
+    CHECK(!s.clean, "one restart mid-stream besides the end ones: not clean");
+    in.ir_restarts_end = 0;
     in.ir_restarts = 0;
+    /* partial frames only at the join / cut: edges, clean; one partial frame elsewhere: not clean */
+    r.frames = 27;
+    r.edge_frames = 2;
+    r.edge_join = r.edge_cut = 1;
+    r.edge_missing_blocks = 900;
+    pin_dvcap_summary(&in, PIN_DVREC_FMT_DV, &s);
+    CHECK(s.clean && s.edge_frames == 2, "join / cut partials: clean, reported apart");
+    pin_dvcap_summary_print(null_out(), &in, &s);
+    r.partial_frames = 1;
+    r.missing_blocks = 6;
+    pin_dvcap_summary(&in, PIN_DVREC_FMT_DV, &s);
+    CHECK(!s.clean, "a partial frame mid-stream: not clean");
+    r.partial_frames = r.missing_blocks = 0;
+    r.edge_frames = r.edge_join = r.edge_cut = r.edge_missing_blocks = 0;
     r.damaged_packets = 1;
     pin_dvcap_summary(&in, PIN_DVREC_FMT_DV, &s);
     CHECK(!s.clean, "a damaged packet: not clean");
@@ -485,6 +509,7 @@ static void test_watchdog(void)
 {
     pin_dvcap_wd_t w;
     int ref = 0, why;
+    uint64_t t;
     const uint32_t RUN = 0xc0008411u;
     /* revision 3: the desync (99 b0) seen at the first poll restarts at once (round 8: ~0.9 s later) */
     pin_dvcap_wd_init(&w, 0, 0);
@@ -533,11 +558,34 @@ static void test_watchdog(void)
     CHECK(why == PIN_DVCAP_WD_SILENT, "silent 600 ms: restart");
     pin_dvcap_wd_restarted(&w, why, 11100, 1, 49, 0);
     CHECK(w.restarts_silent == 2, "two silent restarts");
+    /* the first silent restart was followed by packets (9a): not the end; the second by nothing */
+    CHECKEQ(pin_dvcap_wd_end_restarts(&w, 750), 1, "one silent restart after the source ended");
+    CHECKEQ(pin_dvcap_wd_end_restarts(&w, 751), 0, "a record after the last poll: no end restart");
+    CHECK(wd_step(&w, 11500, 0, 49, 0, 750, 1, RUN, &ref) == PIN_DVCAP_WD_NONE, "still silent");
+    CHECKEQ(pin_dvcap_wd_end_restarts(&w, 750), 1, "still silent: still an end restart");
+    CHECK(wd_step(&w, 11600, 0, 50, 0, 750, 1, RUN, &ref) == PIN_DVCAP_WD_NONE, "a packet (9a) after it");
+    CHECKEQ(pin_dvcap_wd_end_restarts(&w, 750), 0, "a packet after the restart: a loss, not an end");
+
+    /* HDV step 9 (round 13): the file ended; silent restarts follow with nothing after them: all end restarts */
+    pin_dvcap_wd_init(&w, 1, 0);
+    wd_step(&w, 100, 0, 10, 0, 500, 1, RUN, &ref);
+    t = 100;
+    for (unsigned k = 0; k < 400; k++) {
+        t += 100;
+        why = wd_step(&w, t, 0, 10, 0, 500, 1, RUN, &ref);
+        if (why)
+            pin_dvcap_wd_restarted(&w, why, t, 1, 10, 0);
+    }
+    CHECK(w.restarts_silent >= 3, "silent restarts after the end");
+    CHECKEQ(pin_dvcap_wd_end_restarts(&w, 500), w.restarts, "every restart after the source ended is an end restart");
+    /* a desync restart breaks the chain: what came before it is not counted as the end */
+    pin_dvcap_wd_restarted(&w, PIN_DVCAP_WD_DESYNC, t + 2500, 1, 10, 0);
+    CHECKEQ(pin_dvcap_wd_end_restarts(&w, 500), 0, "a non-silent restart last: no end restarts");
 
     /* a dead context restarts; the bound holds */
     pin_dvcap_wd_init(&w, 1, 0);
     w.max_restarts = 2;
-    uint64_t t = 0;
+    t = 0;
     unsigned done = 0;
     for (unsigned k = 0; k < 100; k++) {
         t += 100;

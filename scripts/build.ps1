@@ -132,6 +132,7 @@ Step "Assembling build\$platform\dist"
 if (Test-Path $dist) { Remove-Item -Recurse -Force $dist }
 New-Item -ItemType Directory -Force $dist | Out-Null
 Copy-Item (Join-Path $core 'MarvinCaptureCLI.exe') $dist -Force
+Copy-Item (Join-Path $core 'MarvinPlayoutDV.exe') $dist -Force
 Copy-Item (Join-Path $core 'marvin-core.dll') $dist -Force
 # The software video decoder, one DLL per CPU level (x86-64-v3 / v2); only built when rustup with a
 # nightly toolchain and the x86_64-pc-windows-gnu target is there (CMake option PIN_BUILD_DECODER).
@@ -176,7 +177,7 @@ if (-not $SkipGui) {
 # --- Check ---------------------------------------------------------------------
 Step "Checking build\$platform\dist"
 # (the FPGA images are not checked here: Copy-AppImages has warned; package-windows.ps1 verifies them)
-$expect = @('MarvinCaptureCLI.exe', 'marvin-core.dll', 'libusb-1.0.dll', 'libwinpthread-1.dll',
+$expect = @('MarvinCaptureCLI.exe', 'MarvinPlayoutDV.exe', 'marvin-core.dll', 'libusb-1.0.dll', 'libwinpthread-1.dll',
             'firmware')
 if (-not $SkipGui) {
     # the .pri holds the compiled XAML: without it the GUI exits at start without a window

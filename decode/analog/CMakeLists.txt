@@ -8,7 +8,7 @@ set(CMAKE_C_STANDARD 11)
 set(ROOT ${CMAKE_CURRENT_SOURCE_DIR}/../..)
 set(ENG ${ROOT}/src/engine)
 add_library(analog_engine STATIC ${ENG}/pin_anacap.c ${ENG}/pin_rawdec.c ${ENG}/pin_anaplay.c ${ENG}/pin_acap.c ${ENG}/pin_acapout.c
-    ${ENG}/pin_aplay.c ${ENG}/pin_codec.c ${ENG}/pin_fpkt.c ${ROOT}/src/core/pin_fs.c)
+    ${ENG}/pin_aplay.c ${ENG}/pin_aplay_vcode.c ${ENG}/pin_codec.c ${ENG}/pin_fpkt.c ${ROOT}/src/core/pin_fs.c)
 target_include_directories(analog_engine PUBLIC ${ENG} ${ROOT}/src/core)
 find_package(Threads REQUIRED)
 target_link_libraries(analog_engine PUBLIC Threads::Threads)

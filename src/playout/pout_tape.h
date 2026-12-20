@@ -17,7 +17,7 @@
  */
 
 /*
- * The "virtual tape" of MarvinPlayoutDV: one or more .dv or .m2t/.ts files
+ * The "virtual tape" of the DV playout (pin_dvout.c): one or more .dv or .m2t/.ts files
  * (each one a recording) joined in the given order and indexed, so the virtual
  * deck can play any frame and search by timecode. Files are never loaded:
  * DV frame N is file-offset arithmetic, HDV gets a light index (PCR samples

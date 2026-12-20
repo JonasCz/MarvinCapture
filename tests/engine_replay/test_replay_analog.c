@@ -190,6 +190,10 @@ int main(void)
     strncpy(opts2.path, "analog_replay_sw", sizeof(opts2.path) - 1);
     remove("analog_replay_sw.avi");
     CHECK(pin_set_control(s, PIN_CTL_DECODER, 1) == PIN_OK);
+    /* the switch shows at once: no capture until the other image is READY */
+    CHECK(pin_capture_start(s, &opts2, 1) == PIN_ERR_STATE);
+    pin_test_wait_state(s, PIN_STATE_READY, PIN_STATE_ERROR, 10000, &snap);
+    CHECK(snap.state == PIN_STATE_READY);
     CHECK(pin_capture_start(s, &opts2, 1) == PIN_OK);
     pin_test_wait_state(s, PIN_STATE_CAPTURING, PIN_STATE_ERROR, 10000, &snap);
     int switches = count_log_lines("switching to the software decoder");

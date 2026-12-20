@@ -16,7 +16,8 @@
  * along with this program. If not, see <https://www.gnu.org/licenses/>.
  */
 
-/* MarvinPlayoutDV's argument parser and sequencer. See pout_script.h. */
+/* The DV playout's script: argument parser and sequencer (from the removed MarvinPlayoutDV; the sequencer
+ * runs in pout_session). See pout_script.h. */
 
 #include "pout_script.h"
 
@@ -29,7 +30,7 @@
 const char *pout_script_help_text(void)
 {
     return
-        "Usage: MarvinPlayoutDV [settings] FILE... [settings and actions...]\n"
+        "Usage: (playout script) [settings] FILE... [settings and actions...]\n"
         "\n"
         "Plays DV (.dv) or HDV (.m2t, .ts) files out over FireWire as a tape in a virtual deck. The files are one tape, in the order given, one recording each; they may be of different formats (DV, HDV, PAL, NTSC), like a tape with mixed recordings. The deck answers AV/C commands from the device on the other end (PLAY, PAUSE, STOP, FF, REW, timecode search) and can also be driven by actions on this command line. With no actions it serves as a deck until Ctrl-C (with --dry-run: plays the whole tape once and exits).\n"
         "Arguments are processed left to right, as in MarvinCaptureCLI. Files and settings come before the first action. An action's argument is the next word unless it starts with --; --wait=idle also works.\n"
@@ -375,7 +376,7 @@ pin_status_t pout_script_parse(int argc, const char *const *argv, pout_script_t 
                         FAIL("%s %s: %s", name, inl, why);
                     pin_script_cond_t *cd = &a->conds[a->nconds++];
                     if (cd->kind == PIN_COND_SIGNAL || cd->kind == PIN_COND_NOSIGNAL || cd->kind == PIN_COND_CAPTURED)
-                        FAIL("%s %s: %s does not apply to MarvinPlayoutDV (there is no capture; use idle, "
+                        FAIL("%s %s: %s does not apply to the playout (there is no capture; use idle, "
                              "timecode=HH:MM:SS:FF or wallclock=DUR)", name, inl,
                              cd->kind == PIN_COND_SIGNAL ? "signal" : cd->kind == PIN_COND_NOSIGNAL ? "nosignal"
                                                                                                   : "captured");

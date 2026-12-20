@@ -6,6 +6,7 @@
 //           a corrupted record at the end (sticky framing error)
 //   MODE 1: NTSC, colour bars, no host stream (raster structure, bars values)
 //   MODE 2: PAL, luma ramp (E7 bit-order check), tone
+//   MODE 3: as MODE 0 on the NTSC raster (aplay_gen ... NTSC 1; content lines 23-30, 285-292)
 // Logs (in the current directory): aplay_lines.txt, aplay_audio.txt, aplay_in.txt, aplay_tb.txt
 `timescale 1ns/1ps
 module tb_aplay;
@@ -13,10 +14,13 @@ module tb_aplay;
     parameter integer CHUNK = 2;
     parameter integer NFRAMES = 4;
     parameter integer SI = 1;             // build the status-IN path
+    parameter integer MHZ = 48;           // IFCLK: 48 (aplay) or 30 (aplay30's clock; SLRD as in sim)
+    localparam integer NT = (MODE == 1 || MODE == 3);    // NTSC raster
+    localparam integer HOST = (MODE == 0 || MODE == 3);  // host stream from aplay_gen
     localparam T = 625;                   // quarter of a 400 kHz I2C bit
     reg ifclk = 0, llc = 0, bclk = 0;
     reg llc_run = 1, bclk_run = 1;        // MODE 2 stops LLC / BIT_CLK for the release tests
-    always #10.4165 ifclk = ~ifclk;          // 48 MHz (our FX2 firmware)
+    always #(500.0 / MHZ) ifclk = ~ifclk;    // 48 MHz (our FX2 firmware) or 30 MHz
     always #18.5185 if (llc_run) llc = ~llc;
     always #40.690 if (bclk_run) bclk = ~bclk;
     reg chk_en = 1;                       // BT.656 checker and audio log on
@@ -47,7 +51,7 @@ module tb_aplay;
         .i2c_scl(m_scl), .i2c_sda(sda), .ac_sdata_out(ac_sdo), .ac_sdata_in(ac_sdi), .ac_sync(ac_sync),
         .vpo(vpo));
 
-    aplay_fx2_model #(.CHUNK(CHUNK), .MAXB(1 << 18), .MHZ(48), .HOST_CYC(1090)) fx2 (
+    aplay_fx2_model #(.CHUNK(CHUNK), .MAXB(1 << 18), .MHZ(MHZ), .HOST_CYC(1090 * MHZ / 48)) fx2 (
         .ifclk(ifclk), .fd(fd), .fpga_fd_oe(dut.fd_oe === 1'b1), .slwr(slwr), .slrd(slrd), .sloe(sloe), .fifoadr(fifoadr),
         .flaga(flaga), .flagb(flagb), .flagc(flagc), .go(go), .t0(t0));
 
@@ -106,15 +110,25 @@ module tb_aplay;
     reg [7:0] b3[0:2];
     reg       cf, cv, ch, seen_line1 = 0;
     reg [7:0] act [0:1439];
-    integer   w1a = (MODE == 1) ? 23 : 23, w1b = (MODE == 1) ? 262 : 310, w2a = (MODE == 1) ? 285 : 336, w2b = (MODE == 1) ? 524 : 623;
-    function exp_f(input integer l); exp_f = (MODE == 1) ? (l <= 3 || l >= 266) : (l >= 313); endfunction
+    integer   w1a = NT ? 23 : 23, w1b = NT ? 262 : 310, w2a = NT ? 285 : 336, w2b = NT ? 524 : 623;
+    function exp_f(input integer l); exp_f = NT ? (l <= 3 || l >= 266) : (l >= 313); endfunction
     function exp_v(input integer l);
-        exp_v = (MODE == 1) ? (l <= 19 || (l >= 264 && l <= 282)) : (l <= 22 || (l >= 311 && l <= 335) || l >= 624);
+        exp_v = NT ? (l <= 19 || (l >= 264 && l <= 282)) : (l <= 22 || (l >= 311 && l <= 335) || l >= 624);
     endfunction
     task cerror(input [8*64-1:0] msg); begin
         if (cerr < 20) $display("ERROR bt656: %0s at line %0d frame %0d (t=%0t)", msg, ln, frm, $time);
         cerr = cerr + 1;
     end endtask
+    // host line content, byte j >= 4 (aplay_gen.c content(): five variants by (TL / 4) % 5)
+    function [7:0] exp_b(input integer tl, input integer j);
+        case ((tl / 4) % 5)
+        0: exp_b = 1 + (tl * 7 + j * 13) % 253;
+        1: exp_b = 1 + (tl * 7 + (j / 16) * 13) % 253;
+        2: exp_b = 1 + (tl * 3 + j) % 253;
+        3: exp_b = 1 + (j * j * 31 + tl * 17) % 253;
+        default: exp_b = 1 + ((tl / 8) * 5 + j * 13) % 253;
+        endcase
+    endfunction
     function in_win(input integer l); in_win = (l >= w1a && l <= w1b) || (l >= w2a && l <= w2b); endfunction
     task line_done;
         integer x, tlc, n, base, kind, mono, ycnt;
@@ -125,9 +139,8 @@ module tb_aplay;
             tlc = -1; n = 0;
             if (kind == 2 && act[0] >= 8'h20 && act[0] < 8'ha0 && act[1] >= 8'h20 && act[2] >= 8'h20 && act[3] >= 8'h20) begin
                 tlc = (act[0] - 8'h20) | ((act[1] - 8'h20) << 7) | ((act[2] - 8'h20) << 14) | ((act[3] - 8'h20) << 21);
-                base = (tlc * 7 + 52) % 253;
                 n = 4;
-                while (n < 1440 && act[n] == 1 + base) begin n = n + 1; base = (base + 13) % 253; end
+                while (n < 1440 && act[n] == exp_b(tlc, n)) n = n + 1;
                 kind = 1;
                 for (x = n; x < 1440; x = x + 1) if (act[x] !== (x[0] ? 8'h10 : 8'h80)) kind = 2;
             end
@@ -163,19 +176,19 @@ module tb_aplay;
                     // line numbering: PAL line 1 = F 1 -> 0; NTSC line 4 = F 1 -> 0
                     if (seen_line1) ln = ln + 1;
                     if (first_sync && cf == 0 && b3[0] == 1) begin
-                        if (seen_line1 && ln != ((MODE == 1) ? 4 : 626)) cerror("frame length");
+                        if (seen_line1 && ln != (NT ? 4 : 626)) cerror("frame length");
                         seen_line1 = 1;
-                        ln = (MODE == 1) ? 4 : 1;
+                        ln = NT ? 4 : 1;
                         frm = frm + 1;
                         if (run_frame < 0 && dut.u_video.playing) begin run_frame = frm; $fwrite(fh, "RUN %0d\n", frm); end
                     end
-                    if (MODE == 1 && ln == 526) ln = 1;
+                    if (NT && ln == 526) ln = 1;
                     b3[0] = cf;
                     if (seen_line1 && (cf != exp_f(ln) || cv != exp_v(ln))) cerror("F/V vs line number");
-                    if (first_sync && bytes_since != ((MODE == 1) ? 1716 : 1728)) cerror("line length");
+                    if (first_sync && bytes_since != (NT ? 1716 : 1728)) cerror("line length");
                     bytes_since = 0; first_sync = 1; actn = -1;
                 end else begin
-                    if (first_sync && bytes_since != ((MODE == 1) ? 272 : 284)) cerror("EAV to SAV distance");
+                    if (first_sync && bytes_since != (NT ? 272 : 284)) cerror("EAV to SAV distance");
                     actn = 0;
                 end
             end else begin
@@ -186,7 +199,7 @@ module tb_aplay;
                         if (seen_line1 && !cv) line_done;
                         actn = -1;
                     end
-                end else if (actn < 0 && bytes_since > 4 && (bytes_since < ((MODE == 1) ? 268 : 280))) begin
+                end else if (actn < 0 && bytes_since > 4 && (bytes_since < (NT ? 268 : 280))) begin
                     if (vpo !== ((bytes_since % 2) ? 8'h80 : 8'h10)) cerror("blanking byte");
                 end
             end
@@ -211,25 +224,29 @@ module tb_aplay;
         fa = $fopen("aplay_audio.txt", "w");
         ft = $fopen("aplay_tb.txt", "w");
         fx2.open_in("aplay_in.txt");
-        if (MODE == 0) fx2.load(".");
+        if (HOST) fx2.load(".");
         #1;
-        dut.u_video.ln = (MODE == 1) ? 520 : 620;      // start the raster near a frame end (sim time)
+        dut.u_video.ln = NT ? 520 : 620;      // start the raster near a frame end (sim time)
         #30000;
         i2c_read(8'h00, 4);
-        if (rbuf[0] != 8'h4d || rbuf[1] != 8'h03 || rbuf[2] != 8'h01) begin $display("ERROR identity %02x %02x %02x", rbuf[0], rbuf[1], rbuf[2]); fails = fails + 1; end
+        if (rbuf[0] != 8'h4d || rbuf[1] != 8'h03 || rbuf[2] != 8'h01 || rbuf[3] != 8'h02) begin $display("ERROR identity %02x %02x %02x %02x", rbuf[0], rbuf[1], rbuf[2], rbuf[3]); fails = fails + 1; end
         i2c_read(8'h20, 5);
         if (rbuf[0] != 0 || rbuf[3] != 31 || rbuf[4] != 3) begin $display("ERROR power-up registers"); fails = fails + 1; end
         if (dut_drv) begin $display("ERROR pixel bus driven at power-up"); fails = fails + 1; end
         saa_oe = 0;                                     // host: SAA7113 0x11 = 0x04 (VPO off) before PIXOE
         #1000;
-        if (MODE == 0) begin
+        if (HOST) begin
             wbuf[0] = 8'd23; wbuf[1] = 8'd0; wbuf[2] = 8'd30; wbuf[3] = 8'd0;
-            wbuf[4] = 8'd80; wbuf[5] = 8'd1; wbuf[6] = 8'd87; wbuf[7] = 8'd1;     // 336 = 0x150, 343 = 0x157
+            if (NT) begin
+                wbuf[4] = 8'h1d; wbuf[5] = 8'd1; wbuf[6] = 8'h24; wbuf[7] = 8'd1; // 285 = 0x11d, 292 = 0x124
+            end else begin
+                wbuf[4] = 8'd80; wbuf[5] = 8'd1; wbuf[6] = 8'd87; wbuf[7] = 8'd1; // 336 = 0x150, 343 = 0x157
+            end
             i2c_write(8'h2c, 8);
-            w1a = 23; w1b = 30; w2a = 336; w2b = 343;
+            w1a = 23; w1b = 30; w2a = NT ? 285 : 336; w2b = NT ? 292 : 343;
             wr1(8'h23, CHUNK - 1);
             wr1(8'h04, 8'h01);                         // streams on
-            wr1(8'h20, SI ? 8'h1b : 8'h13);            // RUN, PIXOE, STATIN, AC-link
+            wr1(8'h20, (SI ? 8'h1b : 8'h13) | (NT ? 8'h04 : 8'h00));   // RUN, PIXOE, STATIN, AC-link (+ NTSC)
             go = 1;                                    // records before RUN are discarded by design
             // AC'97 write 0x18 = 0x0808, then read it back
             wbuf[0] = 8'h18; wbuf[1] = 8'h08; wbuf[2] = 8'h08; i2c_write(8'h26, 3);
@@ -244,7 +261,7 @@ module tb_aplay;
             wait (dut.u_video.playing);
             t0 = 1;
             $fwrite(ft, "T0 %0t\n", $time);
-            #((NFRAMES * 40 + 2) * 1000000.0);
+            #((NFRAMES * (NT ? 33.4 : 40) + 2) * 1000000.0);
             read_status;
             $fwrite(ft, "IFCLK_PKTS %0d\n", fx2.inpk);
         end else if (MODE == 1) begin

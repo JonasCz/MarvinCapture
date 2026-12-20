@@ -160,9 +160,10 @@ endif()
 # lets both live in the same file without one seeing the other too early.
 
 # aplay (analog playout image) host record writer
-target_sources(pinnacle_engine_pure PRIVATE pin_aplay.c)
+target_sources(pinnacle_engine_pure PRIVATE pin_aplay.c pin_aplay_vcode.c)
 if(PIN_BUILD_TESTS)
     pinnacle_engine_test(test_pin_aplay)
+    pinnacle_engine_test(test_pin_aplay_vcode)
 endif()
 
 # acap lossless line codec, reference model + host decoder (docs/handoff/codec-reference.md)

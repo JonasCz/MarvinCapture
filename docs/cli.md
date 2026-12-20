@@ -142,7 +142,7 @@ Examples:
   Stop when the deck is idle and the picture has been gone for 10 s:
     --rew --wait --play --capture t.avi --wait-all idle,nosignal=00:00:10
 
--h, --help, or no arguments at all: this text, followed by the device list. --list-devices: the device list alone. --version: the version.
+-h, --help, or no arguments at all: this text, followed by the device list. --list-devices: the device list alone (with -d ID: only that unit; --debug: with the debug log). --version: the version.
 ```
 
 ## Analog capture
@@ -177,9 +177,12 @@ The file must be 720 x 576 at 25 fps or 720 x 480 at 29.97 fps (no scaling) in a
 reads (uncompressed, DV, MPEG-2, FFV1; not H.264: convert it first, e.g. `ffmpeg -i in.mp4 -c:v
 mpeg2video -q:v 2 -c:a pcm_s16le out.mkv`).
 
-## Not in this version
+## DV playout
 
-Playout of DV/HDV over FireWire is not in the command line yet.
+DV / HDV playout over FireWire (the unit as a virtual tape deck, on our `dvout` image) is a separate
+program, `MarvinPlayoutDV FILE` (`--help` for its options), installed next to `MarvinCaptureCLI`; see
+[playout.md](reference/playout.md). Analog playout (the aplay image, `pin_playout_*`) has no program
+yet; see [playout-analog.md](reference/playout-analog.md).
 
 ## FPGA images
 

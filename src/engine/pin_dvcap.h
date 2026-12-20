@@ -60,6 +60,8 @@ typedef struct {
     uint64_t ir_resyncs;           /* the image's parser resynchronised at a packet boundary (dv register 9b,
                                     * u8 deltas summed): FW3226 IR FIFO overflows / cut packets */
     uint64_t ir_restarts;          /* the host restarted IR (a desync that did not resync, a silent context) */
+    uint64_t ir_restarts_end;      /* of those, the silent restarts after the source ended (pin_dvcap_wd_end_restarts):
+                                    * no packet at all, nor a record, came after them: an edge, not a loss */
 } pin_dvcap_sum_in_t;
 
 typedef struct {
@@ -79,7 +81,9 @@ typedef struct {
      * packets dropped as damaged (type 3: cut by an overflow) */
     uint64_t lost_1394_packets, lost_frames, breaks_unresolved, damaged_packets;
     int no_data;                   /* no record arrived at all (nothing lost: not a loss / damage result) */
-    int clean;                     /* no loss, no desync-type damage (bad records, byte order, partial frames) */
+    int clean;                     /* no loss, no desync-type damage (bad records, byte order, partial frames);
+                                    * edges (pin_dvrec's edge frames, ir_restarts_end) do not count */
+    uint64_t edge_frames;          /* DV frames partial only at the join / cut (pin_dvrec edge_frames) */
 } pin_dvcap_sum_t;
 
 void pin_dvcap_summary(const pin_dvcap_sum_in_t *in, int fmt, pin_dvcap_sum_t *out);
@@ -105,6 +109,7 @@ typedef struct {
     int self_resync;               /* image revision 4: the parser resyncs by itself, 9b exists */
     /* counters */
     unsigned restarts, restarts_desync, restarts_dead, restarts_silent, refused;
+    unsigned trailing_silent;      /* silent restarts since the last IR activity (a record or a packet, 9a) */
     uint64_t resyncs;              /* 9b deltas */
     unsigned last_resyncs;         /* resyncs counted by the last poll */
     /* state */
@@ -137,6 +142,13 @@ void pin_dvcap_wd_restarted(pin_dvcap_wd_t *w, int why, uint64_t now_ms, int reg
 int pin_dvcap_wd_wants_ctl(const pin_dvcap_wd_t *w, const pin_dvcap_wd_in_t *in);
 
 const char *pin_dvcap_wd_reason(int why);
+
+/* At the stop: the silent restarts that came after the source ended (no record and no packet, 9a,
+ * after them; records = pin_dvrec's records at the stop, so a record after the last poll counts). The
+ * channel was silent before such a restart and stayed silent after it: the talker had stopped; had the
+ * context been stuck, the restart would have brought the packets back. Any other restart is a loss
+ * (sum_in ir_restarts). */
+unsigned pin_dvcap_wd_end_restarts(const pin_dvcap_wd_t *w, uint64_t records);
 
 /* --- the raw IR mode decoder -------------------------------------------------------------------- */
 

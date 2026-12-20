@@ -229,8 +229,14 @@ struct pin_session {
     void *asrc_ctx;
     int analog_raw;               /* the open source runs araw (else acap) */
     int analog_sw_at_open;        /* PIN_CTL_DECODER when the source was opened (a change: a new bring-up) */
+    /* at open: araw is offered on this unit (pinnacle_mode_image) and the software decoder library
+     * is loaded (-1: not looked for yet); with the decoder choice, the input and the standard they say which image the
+     * user's choices ask for (analog_image_current_locked()) */
+    int analog_araw_offered, analog_swdec_loaded;
     pin_anacap_policy_t conceal;  /* the concealment policy (settings [Analog], pin_set_analog_conceal) */
     pin_anacap_stats_t analog_stats; /* the source's counters, copied by the worker (analog_tick) */
+    uint64_t aclink_logged;      /* audio clicks + AC-link errors at the last log line about them */
+    double aclink_log_t;         /* when that line was written (at most one per 10 s) */
     int analog_stats_valid;
     pinnacle_analog_config_t analog_cfg;   /* as the source was opened / last changed */
     unsigned analog_width, analog_height;

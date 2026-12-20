@@ -125,6 +125,12 @@ const char *pinnacle_fpkt_loop_summary(const pinnacle_fpkt_loop_stats_t *s, char
 /* A transfer status for a message ("completed", "timed out", "stall", "no device", ...). */
 const char *pinnacle_fpkt_status_name(int libusb_transfer_status);
 
+/* What a thread that runs libusb_handle_events* does with its return (vendor era: pinnacle_analog.c /
+ * pinnacle_stream.c; the read loop here, the playout's OUT event threads): 0 go on (done,
+ * LIBUSB_ERROR_INTERRUPTED: a signal, LIBUSB_ERROR_TIMEOUT), 1 stop: the stream has failed, nothing will
+ * complete any more (*gone, may be NULL: 1 for LIBUSB_ERROR_NO_DEVICE, the unit unplugged). */
+int pinnacle_usb_events_failed(int rc, int *gone);
+
 #define PINNACLE_FPKT_CANCEL_MS 1000u
 
 /* Runs until cb or *stop asks to stop or a transfer fails. stats may be NULL. It returns within about

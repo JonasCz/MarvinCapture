@@ -965,9 +965,11 @@ final class WindowModel {
         audio.attach(session: s)
         if !isMuted { audio.start() }
         preview.attach(session: s)
-        report(Pin.setInput(s, inputIndex), "Prepare device")
+        // the standard and the controls first: the input's bring-up opens with them (the decoder
+        // choice picks the image, acap or araw), not with the defaults and then again
         if let std = selectedStandard { Pin.setStandard(s, std.std) }
         applySavedControls()
+        report(Pin.setInput(s, inputIndex), "Prepare device")
         refreshControls()
         noVideoText = "Preparing device…"
         pushOutputHint()

@@ -41,7 +41,7 @@ extern "C" {
 typedef enum {
     PINNACLE_MODE_NONE = 0,
     PINNACLE_MODE_DV,       /* DV / HDV capture over FireWire (dv image) */
-    PINNACLE_MODE_DVOUT,    /* DV / HDV playout + virtual deck (phase 3, dvout image): reserved */
+    PINNACLE_MODE_DVOUT,    /* DV / HDV playout + virtual deck (phase 3, dvout image; pin_dvplay_*) */
     PINNACLE_MODE_ACAP,     /* analog capture, BT.656 + per-line audio (acap image) */
     PINNACLE_MODE_ARAW,     /* analog capture, raw samples + lossless coder (araw image) */
     PINNACLE_MODE_APLAY,    /* analog playout (aplay image): models with analog out only */

@@ -36,7 +36,7 @@ python3 -I "$repo/scripts/re/drive_table.py" qsf "$drv" > "$here/out/$img.drive.
 "$repo/scripts/fpga-remote.sh" run "$img" "$here" "
 set -e
 mkdir -p \$W/aplay \$W/common
-cp \$H/aplay.v \$H/aplay_video.v \$H/aplay_audio.v \$H/aplay_afifo.v \$H/aplay.sdc \$H/aplay.qsf \$H/aplay.qpf \$W/aplay/
+cp \$H/aplay.v \$H/aplay_dec.v \$H/aplay_video.v \$H/aplay_audio.v \$H/aplay_afifo.v \$H/aplay.sdc \$H/aplay.qsf \$H/aplay.qpf \$W/aplay/
 for f in fx2_out_rd fx2_bus_arb rec_out pkt_in rec_fifo crc32_8 regs_common i2c_slave; do cp \$H/../common/\$f.v \$W/aplay/; done
 cp \$H/../common/marvin700_pins.qsf \$W/common/
 cd \$W/aplay

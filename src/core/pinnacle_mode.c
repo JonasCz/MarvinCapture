@@ -34,7 +34,7 @@
 static const pinnacle_mode_row_t rows[] = {
     /* mode                name     image    analog_out reserved fw1394 phone alt */
     { PINNACLE_MODE_DV,    "dv",    "dv",    0,         0,       1,     1,    3 },
-    { PINNACLE_MODE_DVOUT, "dvout", "dvout", 0,         1,       1,     1,    2 },   /* phase 3 (separate image) */
+    { PINNACLE_MODE_DVOUT, "dvout", "dvout", 0,         0,       1,     1,    2 },   /* phase 3: DV playout (pin_dvplay_*) */
     { PINNACLE_MODE_ACAP,  "acap",  "acap",  0,         0,       0,     1,    3 },
     { PINNACLE_MODE_ARAW,  "araw",  "araw",  0,         0,       0,     0,    3 },
     { PINNACLE_MODE_APLAY, "aplay", "aplay", 1,         0,       0,     1,    2 },

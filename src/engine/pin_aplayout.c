@@ -28,6 +28,7 @@
 
 #include "../core/pin_log.h"
 #include "../core/pinnacle_bringup.h"
+#include "../core/pinnacle_fpkt.h"
 #include "../core/pinnacle_lock.h"
 #include "../core/pinnacle_mode.h"
 #include "../core/pinnacle_winusb.h"
@@ -116,6 +117,9 @@ struct ohw {
     size_t chunk;
     unsigned inflight;
     int failed;
+    int gone;                     /* a transfer or the event handling said LIBUSB_*_NO_DEVICE */
+    int ev_rc;                    /* libusb_handle_events*'s error that stopped the event thread, 0 none */
+    int xfer_status;              /* the first failed transfer's status (LIBUSB_TRANSFER_*), 0 none */
     pthread_t ev;
     volatile int ev_stop;
     int ev_running;
@@ -173,9 +177,14 @@ static void LIBUSB_CALL od_cb(struct libusb_transfer *t)
     x->busy = 0;
     h->inflight--;
     if (t->status != LIBUSB_TRANSFER_COMPLETED || t->actual_length != t->length) {
-        if (!h->ev_stop)
+        if (!h->ev_stop && !h->failed)
             pin_logf(PIN_LOG_WARN, "playout: EP %02x: transfer %s (%d of %d bytes)\n", t->endpoint,
-                     t->status == LIBUSB_TRANSFER_TIMED_OUT ? "timed out" : "failed", t->actual_length, t->length);
+                     t->status == LIBUSB_TRANSFER_NO_DEVICE ? "failed: the unit is gone (unplugged or powered off)"
+                     : t->status == LIBUSB_TRANSFER_TIMED_OUT ? "timed out" : "failed", t->actual_length, t->length);
+        if (!h->xfer_status && t->status != LIBUSB_TRANSFER_CANCELLED)
+            h->xfer_status = t->status == LIBUSB_TRANSFER_COMPLETED ? -1 : (int)t->status;   /* -1: short */
+        if (t->status == LIBUSB_TRANSFER_NO_DEVICE)
+            h->gone = 1;
         h->failed = 1;
     }
     pthread_mutex_unlock(&h->mu);
@@ -191,10 +200,44 @@ static void *od_events(void *arg)
     pin_logf(PIN_LOG_INFO, "playout: USB thread priority %s\n", pin_thread_boost_desc(&b));
     while (!h->ev_stop) {
         struct timeval tv = { 0, 20000 };
-        libusb_handle_events_timeout_completed(h->bu->dev->usb_ctx, &tv, NULL);
+        int rc = libusb_handle_events_timeout_completed(h->bu->dev->usb_ctx, &tv, NULL);
+        int gone = 0;
+        if (!pinnacle_usb_events_failed(rc, &gone))
+            continue;
+        /* the output cannot go on: nothing completes any more. Marked failed, so the producer's
+         * next out_queue stops it with the reason (out_failure); out_stop's bounded wait then leaves
+         * the transfers still in flight to libusb (od_free) */
+        pthread_mutex_lock(&h->mu);
+        h->failed = 1;
+        h->ev_rc = rc;
+        if (gone)
+            h->gone = 1;
+        pthread_mutex_unlock(&h->mu);
+        pin_logf(PIN_LOG_ERROR, "playout: USB event handling failed: %s (%d): the output stops\n",
+                 libusb_error_name(rc), rc);
+        break;
     }
     pin_thread_unboost(&b);
     return NULL;
+}
+
+static int od_failure(void *u, char *why, size_t cap)
+{
+    ohw_t *h = u;
+    pthread_mutex_lock(&h->mu);
+    int gone = h->gone, ev_rc = h->ev_rc, xs = h->xfer_status;
+    pthread_mutex_unlock(&h->mu);
+    if (gone)
+        snprintf(why, cap, "the unit was disconnected");
+    else if (ev_rc)
+        snprintf(why, cap, "USB event handling failed: %s", libusb_error_name(ev_rc));
+    else if (xs > 0)
+        snprintf(why, cap, "a USB transfer %s", xs == LIBUSB_TRANSFER_TIMED_OUT ? "timed out" : "failed");
+    else if (xs < 0)
+        snprintf(why, cap, "a USB transfer was cut short");
+    else
+        snprintf(why, cap, "a USB transfer could not be submitted");
+    return gone;
 }
 
 static int od_out_start(void *u, unsigned transfers, size_t chunk)
@@ -249,6 +292,8 @@ static int od_out_queue(void *u, int ep, const uint8_t *data, size_t len)
         x->busy = 0;
         h->inflight--;
         h->failed = 1;
+        if (rc == LIBUSB_ERROR_NO_DEVICE)
+            h->gone = 1;
     }
     pthread_mutex_unlock(&h->mu);
     return rc ? -1 : 0;
@@ -329,6 +374,7 @@ static int hw_device(pinnacle_bringup_t *bu, pin_aplayout_hw_t *hw)
     hw->line = od_line;
     hw->out_start = od_out_start;
     hw->out_queue = od_out_queue;
+    hw->out_failure = od_failure;
     hw->out_inflight = od_inflight;
     hw->out_stop = od_out_stop;
     hw->sleep_ms = od_sleep;
@@ -846,6 +892,8 @@ static void publish(pin_playout_t *p, const pin_anaplay_stats_t *a, int ntsc)
     p->st.fpga_underruns = a->fpga_underrun;
     p->st.fpga_late = a->fpga_late;
     p->st.lead_lines = a->lead_lines;
+    p->st.video_bytes_raw = a->video_bytes_raw;
+    p->st.video_bytes_sent = a->video_bytes_sent;
     pthread_mutex_unlock(&p->mu);
 }
 
@@ -957,7 +1005,9 @@ static void play(pin_playout_t *p)
         t[1] = mono_us();
         /* lines while the USB queue takes them; underruns only when it runs low */
         if (push_chunks(p) != 0) {
-            fail(p, PIN_ERR_USB, "the unit stopped taking the stream (USB)%s", NULL);
+            char why[160] = "USB";
+            int gone = p->hw.out_failure ? p->hw.out_failure(p->hw.user, why, sizeof(why)) : 0;
+            fail(p, gone ? PIN_ERR_UNPLUGGED : PIN_ERR_USB, "the unit stopped taking the stream (%s)", why);
             break;
         }
         if (p->oom) {
@@ -1033,6 +1083,18 @@ static void play(pin_playout_t *p)
     }
     status_poll(p, ap);
     publish(p, pin_anaplay_stats(ap), ntsc);
+    {
+        const pin_anaplay_stats_t *as = pin_anaplay_stats(ap);
+        pin_logf(PIN_LOG_INFO,
+                 "playout: %llu frames, FPGA played %llu lines, underrun %llu, late %llu; video coded %.2fx "
+                 "(%llu -> %llu bytes; lines raw %llu, 1-D %llu, 2-D %llu)\n",
+                 (unsigned long long)as->frames, (unsigned long long)as->fpga_played,
+                 (unsigned long long)as->fpga_underrun, (unsigned long long)as->fpga_late,
+                 as->video_bytes_sent ? (double)as->video_bytes_raw / (double)as->video_bytes_sent : 0.0,
+                 (unsigned long long)as->video_bytes_raw, (unsigned long long)as->video_bytes_sent,
+                 (unsigned long long)as->video_lines_raw, (unsigned long long)as->video_lines_1d,
+                 (unsigned long long)as->video_lines_2d);
+    }
     p->hw.out_stop(p->hw.user);
     device_off(p);
     pthread_mutex_lock(&p->mu);

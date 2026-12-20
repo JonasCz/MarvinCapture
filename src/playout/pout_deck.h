@@ -17,7 +17,7 @@
  */
 
 /*
- * MarvinPlayoutDV's virtual deck: the transport of a "tape" as a pure state
+ * The DV playout's virtual deck (pin_dvout.c): the transport of a "tape" as a pure state
  * machine on a caller-supplied clock (double seconds, any monotonic origin),
  * so it is unit-tested with a fake clock and needs no hardware.
  *

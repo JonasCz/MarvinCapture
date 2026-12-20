@@ -87,14 +87,14 @@ case $step in
     dvout_wait "$D/02-tx.txt" "step 2" nodata
     r13_summary "step 2: AV/C $(avc_lat "$D/02-tx.txt")"
     ;;
-2ab) # FCP latency A/B (review S2, owner: measure first): the tunnel's RAM-write batching off (A) and on
-    #   (B, --fcp-batch: up to 5 entries per queue-port I2C write), AVC_N commands each, the deck stopped.
+2ab) # FCP latency A/B: the tunnel's RAM-write batching off (A, --no-fcp-batch) and on (B, the default since
+    #   2026-12-19: up to 5 entries per queue-port I2C write), AVC_N commands each, the deck stopped.
     #   Record: per-command write-response / FCP-response ms (fw-dv-out's "playout: FCP #" lines), the
-    #   batch counters at the end. PASS (A): every FCP response < 100 ms. B is kept for the decision only if
-    #   it is faster AND shows 0 bad reply records ("reply record ... status") and 0 batch failures.
+    #   batch counters at the end. PASS: every FCP response < 100 ms with B; B faster than A, 0 bad reply
+    #   records ("reply record ... status") and 0 batch failures.
     tx_ready; rx_load 2ab
     for v in A B; do
-        extra=(); [ "$v" = B ] && extra=(--fcp-batch)
+        extra=(); [ "$v" = A ] && extra=(--no-fcp-batch)
         dvout_bg "$D/2ab-$v-tx.txt" "$PAL" --secs $((10 + AVC_N)) "${extra[@]+"${extra[@]}"}"
         sleep 6
         : > "$D/2ab-$v-rx.txt"; avc_burst "$D/2ab-$v-rx.txt"

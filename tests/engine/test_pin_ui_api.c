@@ -710,6 +710,11 @@ static void test_analog_api(void)
     pin_format_analog_stats(&st, line, sizeof(line));
     CHECK(strncmp(line, "araw: ", 6) == 0 && strstr(line, "1 USB packet lost") &&
           strstr(line, "48 audio samples filled with silence"), "araw, losses");
+    st.audio_spikes_l = 2;
+    st.audio_spikes_r = 9;
+    st.audio_aclink_errors = 1;
+    pin_format_analog_stats(&st, line, sizeof(line));
+    CHECK(strstr(line, "; audio damaged: 11 clicks (L 2, R 9), 1 AC-link error") != NULL, "audio clicks reported");
     pin_format_analog_stats(&st, line, 8);
     CHECK(strlen(line) == 7, "truncated to the buffer");
 

@@ -71,12 +71,13 @@ void pin_dvcap_summary(const pin_dvcap_sum_in_t *in, int fmt, pin_dvcap_sum_t *s
     s->lost_frames = r->frames_lost;
     s->breaks_unresolved = r->breaks_unresolved;
     s->damaged_packets = r->damaged_packets;
+    s->edge_frames = r->edge_frames;
     s->no_data = r->records == 0 && !in->s1_lost && !in->s1_dropped && !in->s1_framing_errors && !r->bad_records &&
                  !r->dbc_breaks;
     s->clean = !r->dbc_breaks && !in->s1_lost && !in->s1_dropped && !in->s1_framing_errors && !r->bad_records &&
                !r->byte_order && !r->partial_frames && !r->dif_bad_ids && !r->ts_sync_errors && !r->ts_partial &&
                !r->compact_without_cip && !r->unknown_type && !r->full_prev_bad && !r->damaged_packets &&
-               !r->packets_lost && !r->frames_lost && !r->breaks_unresolved && !in->ir_resyncs && !in->ir_restarts &&
+               !r->packets_lost && !r->frames_lost && !r->breaks_unresolved && !in->ir_resyncs && in->ir_restarts <= in->ir_restarts_end &&
                r->records > 0;
 }
 
@@ -102,9 +103,23 @@ void pin_dvcap_summary_print(FILE *fp, const pin_dvcap_sum_in_t *in, const pin_d
                 "early\n", (unsigned long long)r->packets_lost, (unsigned long long)r->frames_lost,
                 (unsigned long long)r->breaks_unresolved, (unsigned long long)r->damaged_packets,
                 (unsigned long long)r->damaged_blocks, (unsigned long long)r->frame_splits);
+    if (r->edge_frames)
+        fprintf(fp, "fw-dv-capture: edges (not loss): %llu partial frame(s) at the join / cut (%llu joined mid-frame, "
+                "%llu cut at the stop or the source's end; %llu blocks)\n", (unsigned long long)r->edge_frames,
+                (unsigned long long)r->edge_join, (unsigned long long)r->edge_cut,
+                (unsigned long long)r->edge_missing_blocks);
+    if (r->bus_resets)
+        fprintf(fp, "fw-dv-capture: bus resets (not loss: a reset stops the stream until the connection is made "
+                "again): %llu reset(s), %llu gap(s) after them, %llu packet(s) / ~%llu whole frame(s) not received in "
+                "them, %llu frame(s) cut by a gap (%llu blocks)\n", (unsigned long long)r->bus_resets,
+                (unsigned long long)r->reset_gaps, (unsigned long long)r->reset_packets,
+                (unsigned long long)r->reset_frames_missed, (unsigned long long)r->reset_frames,
+                (unsigned long long)r->reset_missing_blocks);
     if (in->ir_resyncs || in->ir_restarts)
         fprintf(fp, "fw-dv-capture: IR: %llu parser resync(s) in the image (FW3226 FIFO overflows / cut packets), "
-                "%llu host IR restart(s)\n", (unsigned long long)in->ir_resyncs, (unsigned long long)in->ir_restarts);
+                "%llu host IR restart(s) (%llu silent after the source ended: an edge, not loss)\n",
+                (unsigned long long)in->ir_resyncs, (unsigned long long)in->ir_restarts,
+                (unsigned long long)in->ir_restarts_end);
     fprintf(fp, "fw-dv-capture: USB side: stream 1 %llu packet(s) lost, %llu record(s) dropped by the FPGA, %llu "
             "framing error(s); %llu loss event(s), %llu compact record(s) with the DBC unknown\n",
             (unsigned long long)in->s1_lost, (unsigned long long)in->s1_dropped,
@@ -552,6 +567,8 @@ int pin_dvcap_wd_poll(pin_dvcap_wd_t *w, const pin_dvcap_wd_in_t *in, int *refus
         w->have_regs = 1;
     }
     w->records = in->records;
+    if (moving)
+        w->trailing_silent = 0;
     w->desync_polls = (in->regs_ok && (in->s99 & 0x01)) ? w->desync_polls + 1 : 0;
     if (moving || !in->had_data)
         w->t_quiet = in->now_ms;
@@ -579,6 +596,7 @@ int pin_dvcap_wd_poll(pin_dvcap_wd_t *w, const pin_dvcap_wd_in_t *in, int *refus
 void pin_dvcap_wd_restarted(pin_dvcap_wd_t *w, int why, uint64_t now_ms, int regs_ok, uint8_t p9a, uint8_t r9b)
 {
     w->restarts++;
+    w->trailing_silent = why == PIN_DVCAP_WD_SILENT ? w->trailing_silent + 1 : 0;
     if (why == PIN_DVCAP_WD_SILENT) {
         w->restarts_silent++;
         if (w->silent_ms < 8000)
@@ -604,4 +622,9 @@ const char *pin_dvcap_wd_reason(int why)
     case PIN_DVCAP_WD_SILENT: return "silent IR context (no record, no packet)";
     default: return "none";
     }
+}
+
+unsigned pin_dvcap_wd_end_restarts(const pin_dvcap_wd_t *w, uint64_t records)
+{
+    return records == w->records ? w->trailing_silent : 0;
 }

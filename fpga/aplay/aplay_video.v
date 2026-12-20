@@ -6,6 +6,8 @@
 // sampled directly; single bits (run, flush, pixoe, snap_req, wt[]) go through 2 FFs here. The slot
 // tags/lengths (tag_*, len_*) are IFCLK registers that only change while their slot is empty, and
 // are read here only while it is full (wt[k] != rt[k] after synchronisation), so they are stable.
+// (A coded line's length is written on the same IFCLK edge as its wt toggle: the 2-FF synchroniser
+// is the whole margin, and enough, as the length is used only once the slot is on screen.)
 module aplay_video #(
     parameter integer NSLOT   = 3,
     parameter integer LB      = 1440,     // video bytes per line slot

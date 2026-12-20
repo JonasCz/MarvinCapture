@@ -52,8 +52,7 @@ typedef struct {
     /* Runs one tunnel entry (op, cmd, be, flags, addr, data; the callee sets the tag) and fills r.
      * 0 = a reply came (r->status says how the cycle went), -1 = no reply (transport failure). */
     int (*entry)(void *user, pin_pci_entry_t *e, pin_pci_reply_t *r);
-    /* Waits up to timeout_ms for event records and hands each to p1394_tunnel_record() (or a whole
-     * stream to p1394_tunnel_on_fpkt_record). Returns the number handled, 0 on timeout, < 0 on an
+    /* Waits up to timeout_ms for event records and hands each to p1394_tunnel_record(). Returns the number handled, 0 on timeout, < 0 on an
      * error. NULL = no event path (register access only: no self-IDs, AR or AT status). */
     int (*poll)(void *user, pinnacle_1394_t *l, unsigned timeout_ms);
     /* Reads n image registers from reg on (dv: 20-23 identity, 41 status); 0 or -1. NULL = the
@@ -288,9 +287,6 @@ void p1394_tunnel_attach(pinnacle_1394_t *l, p1394_tunnel_t *t, const p1394_tunn
  * Record type 1 (entry replies) is the io's business and ignored here; type 4 (notices) is counted
  * (notices, inta_level, last_fault). */
 void p1394_tunnel_record(pinnacle_1394_t *l, unsigned rtype, const uint8_t *payload, unsigned len);
-/* The same with pin_fpkt_record_fn's signature (user = the pinnacle_1394_t); other streams ignored. */
-void p1394_tunnel_on_fpkt_record(void *user, unsigned stream, unsigned rtype, const uint8_t *payload,
-                                 unsigned len);
 /* Records of stream type 2 were lost (or streams were just (re)started, events may have been
  * discarded before): type-3 records are dropped until the next type 2, and the
  * AR reassembly waits for the next packet boundary. */

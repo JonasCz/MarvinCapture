@@ -73,7 +73,8 @@ do_sync() {
     if have_rsync; then
         rs --from0 --files-from="$list" --itemize-changes ./ "$HOST:$RDIR/" | grep -v '^\.' | sed 's/^/  /' | tail -20 || true
     else
-        # no rsync (Windows): ship each file whose size or mtime differs from the last successful sync
+        # no rsync (Windows): ship each file whose size or mtime differs from the last successful sync; unpacked
+        # with the arrival time (tar -m), so a file with an old mtime is never older than its build output
         # (a state file per host + tree: "path<TAB>mtime<TAB>size"); a missing remote tree ships everything
         local state="$repo/build/.linux-remote-state-$(printf '%s_%s' "$HOST" "$RDIR" | tr -c 'A-Za-z0-9_.-' '_')"
         local sel cur; sel="$(mktemp)"; cur="$(mktemp)"
@@ -84,7 +85,7 @@ do_sync() {
         else tr '\n' '\0' < <(cut -f1 "$cur") > "$sel"; fi
         mkdir -p "$repo/build"
         echo "linux-remote: tar upload of $(tr -cd '\0' < "$sel" | wc -c | tr -d ' ') changed files"
-        if [ -s "$sel" ]; then tar --null -czf - -T "$sel" | rsh "tar -xzf - -C $RDIR" && cp "$cur" "$state"
+        if [ -s "$sel" ]; then tar --null -czf - -T "$sel" | rsh "tar -xzmf - -C $RDIR" && cp "$cur" "$state"
         else cp "$cur" "$state"; fi
         rm -f "$sel" "$cur"
     fi

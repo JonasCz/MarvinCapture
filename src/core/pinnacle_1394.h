@@ -23,8 +23,7 @@
  * docs/handoff/host-1394-transport.md. This module turns that into ordinary 1394 operations: OHCI
  * register access, asynchronous transactions (quadlet read, lock, write, write response) and
  * FCP/AV-C commands. docs/reference/deck-control.md describes the AV/C side. (The vendor image's EP 0x02 /
- * EP 0x84 transport was removed with the vendor images, 2026-12-19; comments below that still name
- * EP 0x84 mean "the transport's async path".)
+ * EP 0x84 transport was removed with the vendor images, 2026-12-19.)
  *
  * Not thread-safe: one thread drives a link (p1394_pump and every call that waits).
  */
@@ -68,7 +67,7 @@ extern "C" {
  * record as handle_ar_packet() got it: header quadlets in host order (12
  * bytes for a quadlet read, 16 otherwise), payload in wire order, then the
  * trailer quadlet whose bits 20:16 are the ack our link sent (also passed as
- * ack). Called from inside p1394_pump()/p1394_parse_ep84(), for every request
+ * ack). Called from inside the transport's event processing (p1394_pump() or a read loop), for every request
  * except FCP responses to us and PHY packets. Return 1 if the request is
  * handled: the core then logs nothing and sends no write response, the
  * handler answers (later, not from inside this call: p1394_submit() would
@@ -169,9 +168,8 @@ void p1394_config_rom_build(uint32_t rom[P1394_ROM_WORDS], uint32_t guid_hi, uin
 /* IEEE 1212 CRC-16 (CRC-CCITT 0x1021, each quadlet most significant byte first) of n quadlets. */
 uint16_t p1394_rom_crc16(const uint32_t *q, unsigned n);
 
-/* Reads EP 0x84 once (up to timeout_ms) and processes what arrived.
- * Returns the number of bytes read, 0 on timeout, <0 on a USB error.
- * (Any transport: waits for and processes incoming traffic through l->tp->pump.) */
+/* Waits up to timeout_ms for the transport's incoming traffic (l->tp->pump) and processes it.
+ * Returns the amount handled, 0 on timeout, <0 on a USB error. */
 int p1394_pump(pinnacle_1394_t *l, unsigned timeout_ms);
 
 int p1394_reg_write(pinnacle_1394_t *l, uint16_t ohci_off, uint32_t val);
@@ -182,8 +180,8 @@ int p1394_reg_read(pinnacle_1394_t *l, uint16_t ohci_off, uint32_t *val);
  * a change of this register means the bus topology may have changed. */
 #define P1394_OHCI_SELF_ID_COUNT 0x068
 
-/* Non-blocking OHCI register read for use while a read loop owns EP 0x84
- * (it feeds the reply to p1394_parse_ep84): _begin sends the request, _poll
+/* Non-blocking OHCI register read for use while a read loop owns the event stream
+ * (it hands the reply to the transport): _begin sends the request, _poll
  * returns 1 and fills *val once the reply has arrived, else 0. */
 int p1394_reg_read_begin(pinnacle_1394_t *l, uint16_t off);
 int p1394_reg_read_poll(pinnacle_1394_t *l, uint16_t off, uint32_t *val);
@@ -205,9 +203,9 @@ int p1394_compare_swap(pinnacle_1394_t *l, uint16_t node, uint32_t off,
                        uint32_t arg, uint32_t data, uint32_t *old);
 
 /* Answers every FCP response the camera wrote to us with a write response
- * (it retries until it gets one). Blocking: reads EP 0x84 itself, so not for
- * use while a read loop owns that endpoint (p1394_async_service() does the
- * same there). */
+ * (it retries until it gets one). Blocking: reads the transport's events itself, so
+ * not for use while a read loop owns them (p1394_async_service() does the same
+ * there). */
 void p1394_answer_owed(pinnacle_1394_t *l);
 
 /* Sends an AV/C command frame to node's FCP_COMMAND register and waits up
@@ -223,18 +221,17 @@ int p1394_avc(pinnacle_1394_t *l, uint16_t node, const uint8_t *cmd, unsigned le
 int p1394_avc_response_matches(const uint8_t *cmd, unsigned len, const uint8_t *resp,
                                unsigned rlen);
 
-/* Drives the AT packets sent without waiting while a read loop owns EP 0x84:
- * collects the ack of the packet in flight (from p1394_parse_ep84()), resends
- * on ack_busy, answers owed write responses one at a time and then sends a
- * queued async AV/C command. Never reads EP 0x84 itself and never blocks.
- * Call it every tick, after new EP 0x84 bytes have been parsed
- * (pinnacle_stream_read_loop_ex() does). */
+/* Drives the AT packets sent without waiting while a read loop owns the event stream:
+ * collects the ack of the packet in flight (from the records the loop handed to the
+ * transport), resends on ack_busy, answers owed write responses one at a time and
+ * then sends a queued async AV/C command. Never reads the events itself and never
+ * blocks. Call it every tick, after the loop has handed over new records. */
 void p1394_async_service(pinnacle_1394_t *l);
 
 /* Non-blocking AV/C: begin() queues the command and sends it at once when no
  * write response is owed and the AT context is free (else at a later
- * p1394_async_service()); poll() (call it every tick, after new EP 0x84 bytes
- * have gone through p1394_parse_ep84()) reports 0 while still waiting, the
+ * p1394_async_service()); poll() (call it every tick, after the read loop has handed
+ * over new event records) reports 0 while still waiting, the
  * response length once one arrives (matching p1394_avc()'s ctype-byte
  * convention, including NOT_IMPLEMENTED == busy, the caller's job to
  * retry), or -1 on send failure, a refused or lost ack, or timeout. One
@@ -256,18 +253,6 @@ int p1394_link_init(pinnacle_1394_t *l);
  * Does not wait for the bus to settle. 0, or -1 on a USB error. */
 int p1394_bus_reset(pinnacle_1394_t *l);
 
-/* Whether a bus reset happened since the last call: reads OHCI IntEvent bit 17 (busReset) and
- * clears it. Unlike the SelfIDCount generation, which on this FPGA changed only ~1.5 s after a
- * reset (seen 2026-11-20), the bit is set at once (MarvinBus64 reacts to it as well).
- * 1 = a reset happened, 0 = none, -1 on a USB error. */
-int p1394_take_bus_reset(pinnacle_1394_t *l);
-
-/* Makes our node the bus root, so that our cycleMaster bit (set by p1394_link_init) takes effect
- * and cycle start packets are sent: isochronous transmit needs them, and a root that is not cycle
- * master (an idle Marvin) sends none. If we are not root, sets PHY RHB and resets the bus, then
- * reads the topology again. 0 = we are root, 1 = still not root, -1 on a USB error. */
-int p1394_ensure_root(pinnacle_1394_t *l);
-
 /* Finds the first other node that has an output master plug register. */
 int p1394_find_camera(pinnacle_1394_t *l, uint16_t *node, uint32_t *ompr);
 
@@ -275,7 +260,7 @@ int p1394_find_camera(pinnacle_1394_t *l, uint16_t *node, uint32_t *ompr);
  * (key 0x03) and model id (key 0x17), and the textual descriptor leaves that follow them (key
  * 0x81), e.g. "Canon" / "HV20". Every output is optional; strings are "" where the ROM has none
  * (a minimal ROM, or a leaf in another character set). Reads quadlets one by one, so not while a
- * read loop owns EP 0x84 (call it at bring-up, like p1394_find_camera()). 0 if the root
+ * read loop owns the event stream (call it at bring-up, like p1394_find_camera()). 0 if the root
  * directory could be read, -1 if not. */
 int p1394_read_identity(pinnacle_1394_t *l, uint16_t node, uint32_t *vendor_id, uint32_t *model_id,
                         char *vendor, size_t vendor_cap, char *model, size_t model_cap);
@@ -302,7 +287,7 @@ int p1394_restore_connection(pinnacle_1394_t *l, int have_guid, uint32_t guid_hi
                              uint16_t *node, uint32_t *opcr, int *kept);
 
 /* Starts / stops isochronous receive of a channel on IR context 0 (the
- * data arrives on EP 0x88). */
+ * data arrives as the image's stream-1 records). */
 int p1394_ir_start(pinnacle_1394_t *l, unsigned channel);
 int p1394_ir_stop(pinnacle_1394_t *l);
 
