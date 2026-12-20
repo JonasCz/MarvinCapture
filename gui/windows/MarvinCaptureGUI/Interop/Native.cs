@@ -991,6 +991,40 @@ public static unsafe partial class Native
         return pin_device_unavailable_reason(in d, buf, (nuint)cap) != 0 ? Utf8Fixed.Get(buf, cap) : null;
     }
 
+    [LibraryImport(Lib, StringMarshalling = StringMarshalling.Utf8)]
+    private static partial int pin_device_pick_initial(PinDeviceInfo* devs, int n, string? wanted, string? remembered,
+                                                       byte* note, nuint cap);
+
+    /// <summary>
+    /// The device to open while none is open (pin_device_pick_initial): --device, else the one used last
+    /// time, else the first usable one. Index into <paramref name="devs"/> or -1; <paramref name="note"/> is
+    /// the core's sentence when that is not the device asked for / used last time, else "".
+    /// </summary>
+    public static int DevicePickInitial(PinDeviceInfo[] devs, string? wanted, string? remembered, out string note)
+    {
+        const int cap = 1024;
+        byte* buf = stackalloc byte[cap];
+        int i;
+        fixed (PinDeviceInfo* p = devs)
+        {
+            i = pin_device_pick_initial(p, devs.Length, wanted, remembered, buf, (nuint)cap);
+        }
+        note = Utf8Fixed.Get(buf, cap);
+        return i;
+    }
+
+    [LibraryImport(Lib)]
+    private static partial void pin_device_remember_value(in PinDeviceInfo d, byte* out_, nuint cap);
+
+    /// <summary>What to store as gui.last_device for this device ("" = store nothing; pin_device_remember_value).</summary>
+    public static string DeviceRememberValue(in PinDeviceInfo d)
+    {
+        const int cap = 128;
+        byte* buf = stackalloc byte[cap];
+        pin_device_remember_value(in d, buf, (nuint)cap);
+        return Utf8Fixed.Get(buf, cap);
+    }
+
     [LibraryImport(Lib)]
     private static partial int pin_device_open_problem(in PinDeviceInfo d, byte* out_, nuint cap);
 

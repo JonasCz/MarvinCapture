@@ -241,6 +241,12 @@ if(EXISTS ${CMAKE_SOURCE_DIR}/src/engine/pin_session.c)
         target_link_libraries(test_pin_ui_api PRIVATE pinnacle_engine)
         add_test(NAME test_pin_ui_api COMMAND test_pin_ui_api)
 
+        # the unit a GUI opens while none is open (--device, the one used last time, the first
+        # usable) and the note when it is another one (pin_device_pick_initial)
+        add_executable(test_pin_devpick tests/engine/test_pin_devpick.c src/api/pin_api.c)
+        target_link_libraries(test_pin_devpick PRIVATE pinnacle_engine)
+        add_test(NAME test_pin_devpick COMMAND test_pin_devpick)
+
         # the calls for Android: pin_usb_model, pin_open("fd:N"), pin_set_app_dirs, format list and
         # warnings per platform, pin_set_cpu_keep_busy (pin_api.c)
         add_executable(test_pin_platform_api tests/engine/test_pin_platform_api.c src/api/pin_api.c)

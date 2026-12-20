@@ -82,8 +82,12 @@ public sealed partial class DeviceItemViewModel
             StatusBrushKey == "SystemFillColorCriticalBrush" ? "TextOnAccentFillColorPrimaryBrush" : "TextFillColorSecondaryBrush",
             out var b) ? b as Microsoft.UI.Xaml.Media.Brush : null;
 
+    /// <summary>The core's entry this row was made from (for the core's pick / remember rules).</summary>
+    public PinDeviceInfo Info { get; }
+
     public DeviceItemViewModel(PinDeviceInfo info, bool capturingHere = false)
     {
+        Info = info;
         IsCapturingHere = capturingHere;
         Id = info.Id;
         Name = Native.DeviceDisplayName(in info);

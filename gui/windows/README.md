@@ -317,6 +317,14 @@ MarvinCaptureGUI/
   is saved. Global: window geometry (`gui.window*`), the last used device
   (`gui.last_device`) and mute (`gui.muted`). Older flat `gui.*` options are not
   migrated and are ignored.
+- Which device opens while none is open (start-up, a device list change) is the
+  core's rule (`pin_device_pick_initial`): `--device`, else the device used last
+  time (`gui.last_device`, its GUID or, with none known, its USB port id:
+  `pin_device_remember_value`), else the first usable one. When that is not the
+  one asked for or used last time (not connected, in use by another window) the
+  InfoBar says so and which one was opened instead; never silently. A
+  `gui.last_device` of another form (an older version's) is forgotten without a
+  word.
 - Window position, size and maximised state are saved on close
   (`gui.window`, `gui.window_maximized`) and restored at start. A saved
   rectangle that no longer touches any monitor falls back to the centred

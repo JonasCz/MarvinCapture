@@ -148,6 +148,10 @@ final class WindowModel {
     // MARK: devices
 
     private(set) var devices: [DeviceItem] = []
+    /// The core's entries `devices` was made from, in the same order (for the core's pick / remember rules).
+    @ObservationIgnored private var deviceInfos: [pin_device_info_t] = []
+    /// The last note pickInitialDevice showed (shown once, not on every list change).
+    @ObservationIgnored private var lastPickNote = ""
     /// The picker's selection (a DeviceItem.id). Setting it loads that device's settings and opens it.
     var selectedDeviceID: String? {
         didSet { if selectedDeviceID != oldValue { selectedDeviceChanged() } }
@@ -882,6 +886,7 @@ final class WindowModel {
             return
         }
         devicesPending = false
+        deviceInfos = infos
         let fresh = infos.map { info -> DeviceItem in
             let id = info.idString
             return DeviceItem(info, capturingHere: isCapturing && id == openedDeviceID)
@@ -898,21 +903,14 @@ final class WindowModel {
         }
     }
 
-    /// The device to use at startup: launch preset, else last-used, else the first usable one.
+    /// The device to open while none is open (startup, device list changes): the core's rule
+    /// (pin_device_pick_initial: --device, else the one used last time, else the first usable one).
+    /// When that is not the device asked for / used last time the core says so, shown once.
     func pickInitialDevice(preferred: String?) -> String? {
-        var pick: DeviceItem?
-        if let p = preferred, !p.isEmpty, p != "first" {
-            // --device: an id, a serial, or a replay file (the core lists that as "replay:<name>")
-            pick = devices.first { $0.isUsable && ($0.id == p || $0.serial.caseInsensitiveCompare(p) == .orderedSame) }
-        }
-        if pick == nil, preferred != "first" {
-            let last = loadGlobalSetting("gui.last_device")
-            if !last.isEmpty {
-                pick = devices.first { $0.isUsable && ($0.id == last || $0.serial.caseInsensitiveCompare(last) == .orderedSame) }
-            }
-        }
-        if pick == nil { pick = devices.first { $0.isUsable } }   // in-use devices can't be picked at all
-        return pick?.id
+        let (i, note) = Pin.devicePickInitial(deviceInfos, wanted: preferred, remembered: loadGlobalSetting("gui.last_device"))
+        if !note.isEmpty, note != lastPickNote { showInfo("", note, i >= 0 ? .info : .warning) }
+        lastPickNote = note
+        return i >= 0 && i < devices.count ? devices[i].id : nil
     }
 
     private func selectedDeviceChanged() {
@@ -956,7 +954,11 @@ final class WindowModel {
         }
         session = s
         openedDeviceID = dev.id
-        saveGlobalSetting("gui.last_device", dev.serial.isEmpty ? dev.id : dev.serial)
+        if let info = deviceInfos.first(where: { $0.idString == dev.id }) {
+            let remember = Pin.deviceRememberValue(info)   // "" for a replay file: keep the last unit
+            if !remember.isEmpty { saveGlobalSetting("gui.last_device", remember) }
+        }
+        lastPickNote = ""
 
         appliedAspect = nil
         applyPreviewAspect()
@@ -1052,7 +1054,8 @@ final class WindowModel {
             closeSession()
             preview.detach()
         }
-        // Nothing open (none connected before, or the previous one went away): take the first usable one.
+        // Nothing open (none connected before, or the previous one went away): the core picks (the one
+        // used last time if it is free, else the first usable one, and says so).
         if selectedDevice == nil || openedDeviceID == nil {
             selectedDeviceID = pickInitialDevice(preferred: nil)
         }

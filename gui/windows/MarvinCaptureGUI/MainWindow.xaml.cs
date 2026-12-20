@@ -657,7 +657,8 @@ public sealed partial class MainWindow : Window
             _openedDeviceId = null;
             _preview?.ResetFrameState();
         }
-        // Nothing open (none connected before, or the previous one went away): take the first usable one.
+        // Nothing open (none connected before, or the previous one went away): the core picks (the one
+        // used last time if it is free, else the first usable one, and says so).
         if (VM.SelectedDevice is null || _openedDeviceId is null)
         {
             VM.SelectedDevice = VM.PickInitialDevice(null);

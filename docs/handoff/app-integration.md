@@ -614,7 +614,7 @@ bound to nothing of ours.
 | No-signal capture (CLI `-i composite --capture`, 10 s) | runs, status "no signal", exit 0, 250 frames written (the SAA7113's own black, Y 24-28); all 253 slots counted **good**, not `black` (open, below) |
 | acap test generator, 300 s, `--out` + `--raw` (12.8 GB written) | **0 lost, 0 FPGA drops, 0 VDROP, 0 audio fill**, RESULT OK, endpoints equal (6322096 / 6322095 packets), ring drop 0, ring most held 1.2 of 64 MB; CPU 38.3 s (12.8 % of one core, writes included). Same as the Mac (M2-after) and Linux (L-after) results |
 | held-thread stats (that run) | longest between full completions 28 ms (20:36:31, both EPs, `ev` 29 ms: the loop thread itself was held, during the file writes); longest event-loop gap 66 ms (at the start); `cb` up to ~2.1 ms in 43 of 300 seconds (also without files: 2.1-2.2 ms at 4 / 8 KiB, 0.7 ms at 64 KiB; the work is an 8 KiB copy, so most likely preemption of the boosted thread) |
-| GUI (dist, `--debug`) | starts, lists both units (usb:1-8 under the owner's name "MV890"), DV / S-Video / Composite enabled (analog engine wired), composite no-signal panel sane, later "Locked · Composite · PAL" on the VCR. **It opened usb:1-8 although `[gui] last_device=usb:2-1`** (open, below); the label of usb:2-1 in the list and a GUI capture were not checked |
+| GUI (dist, `--debug`) | starts, lists both units (usb:1-8 under the owner's name "MV890"), DV / S-Video / Composite enabled (analog engine wired), composite no-signal panel sane, later "Locked · Composite · PAL" on the VCR. It opened usb:1-8, **the remembered unit** (not a GUI bug: below); the label of usb:2-1 in the list and a GUI capture were not checked |
 | Unplug | not provoked (no replug allowed; the shell is not elevated for `pnputil /restart-device`) |
 
 Read size, 60 s acap generator runs without files (`--transfer-kb N`, queue ~250 ms; process CPU incl.
@@ -644,9 +644,19 @@ MarvinFpgaTool (packaging/windows/README.md).
 Open from this round:
 - No-signal slots count as `good`: the acap source does not mark the SAA7113's free-running black as
   `black` / `no video`, though the session reports "no signal" (the CLI wrote 10 s of black, exit 0).
-- The GUI's start-up pick ignored `[gui] last_device=usb:2-1` and opened usb:1-8 (started with
-  `--debug`; also, `SaveGlobalSetting` is skipped while `_loading`, so the start-up open never stores the
-  device). Cause not found yet (`PickInitialDevice` looks right on paper).
+- ~~The GUI's start-up pick ignored `last_device=usb:2-1`~~ **Not a GUI bug** (guidev, 2026-12-20). The
+  edit to `last_device=usb:2-1` was made with the agent's Bash tool, whose sandbox shows (and writes) its
+  own copy of `%APPDATA%\PinnacleOSS\settings.ini` (seen there: 734 bytes, old flat keys); Windows
+  programs (the GUI, PowerShell) see the real file (2333 bytes). The real file had
+  `last_device=6463E804128D3000` (= usb:1-8, ...82338660, labelled MV890) and its mtime is
+  2026-12-19 20:52:39.88, the second the GUI opened usb:1-8: so the GUI read the remembered unit,
+  opened it and saved it again (`_loading` did not skip the save). Agents: read / edit user
+  settings with PowerShell, not Bash. Still fixed from the review: the pick is now the core's
+  (`pin_device_pick_initial`, test_pin_devpick; Windows and macOS call it), and a GUI no longer
+  takes another unit silently: when the unit asked for (`--device`) or used last time is not
+  connected or is in use elsewhere, the info bar says so and which unit was opened instead; a
+  `last_device` value this version does not write (older versions', a replay file) is forgotten
+  without a word.
 - The ~2 ms `cb` on Windows; the one dvout link_init failure.
 
 ## 12. App-level hardware checks (2026-12-19 evening, Linux rig: 500 captures, 700 plays out)
