@@ -411,6 +411,8 @@ const char *pin_script_help_text(void)
         "  --delay-line on|off      PAL delay line: averages the colour of neighbouring lines against hue errors (default on)\n"
         "  --chroma-delay N         colour against brightness, in tenths of a pixel, -40 to 40 (default 0)\n"
         "  --h-position N           picture position, in pixels, -40 to 40 (default 0)\n"
+        "  --unlocked pass|black|repeat\n"
+        "                           what the file shows while the video decoder has lost the vertical sync (tape snow, the gap between two recordings, the rolling picture of a new recording until the decoder locks): pass (default) keeps what the decoder made, black, or repeat the last frame. Pictures on a damaged stretch of tape are kept either way. Both decoders; the default comes from the settings file's [Analog] unlocked\n"
 "  --sync-mode vtr|tv       how the decoder follows the line sync: vtr (default) for tapes; tv (fast locking) for stable sources such as a camera, broadcast or DVD. On a worn VHS copy tv lost no fewer frames and the picture wobbled more\n"
         "  --log FILE               also write everything printed (with --debug: the debug log) into FILE, overwriting it; use this rather than piping into Tee-Object: Ctrl+C on a PowerShell pipeline kills the program before it can finish the file. Only before the first action. Without it there is still a log of every run, with more detail than is printed (the core's info lines), in the same folder as the GUI's (the system's temporary folder: MarvinCaptureCLI-DATE-TIME-PID.log, deleted after 7 days); its path is printed at the start.\n"
         "  --debug                  status as one plain line per second, plus debug logging (raw AV/C traffic, bring-up details)\n"

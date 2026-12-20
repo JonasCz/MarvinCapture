@@ -104,7 +104,7 @@ does there):
   its timing came from a vertical sync since sync was last lost. Otherwise its frame carries
   `FRAME_UNLOCKED` (C: `MCD_FRAME_UNLOCKED`): snow, a blank stretch, the first field after sync
   comes back (a rolled picture). The frame grid goes on (A/V sync); the app shows the setting
-  `conceal_novideo` (black by default, `pass`, `repeat`). `FRAME_NO_VLOCK` now means a field
+  `[Analog] unlocked` / `--unlocked` (pass by default, `black`, `repeat`). `FRAME_NO_VLOCK` now means a field
   placed by the counter without its own vertical sync (coasted: a picture). Rows not renewed for a
   frame (the field timing moved) are `FRAME_PARTIAL` with `stale` (the app: bad rows, the 50 %
   rule). Memory: nothing depends on how long sync is missing (the counter, a 16-line ring, the

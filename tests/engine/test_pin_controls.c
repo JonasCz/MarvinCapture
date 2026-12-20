@@ -102,13 +102,31 @@ int main(void)
         int seen_sw = 0, seen_hw_only = 0;
         for (int i = 0; i < n; i++) {
             CHECK(list[i] >= PIN_CTL_FIRST_DECODER_OPTION, "only Additional options");
-            seen_sw |= list[i] > PIN_CTL_DECODER;
+            seen_sw |= list[i] > PIN_CTL_DECODER && list[i] != PIN_CTL_UNLOCKED;   /* both decoders' */
             seen_hw_only |= list[i] == PIN_CTL_WHITE_PEAK || list[i] == PIN_CTL_COMB_FILTER;
         }
         CHECK(sw ? seen_sw && !seen_hw_only : !seen_sw && seen_hw_only, "each decoder its own options");
         CHECK(*pin_controls_group(list[1], sw), "the first option opens a group");
     }
     CHECK(pin_controls_option_list(1, NULL, 0) > 0, "count without a buffer");
+
+    /* what an unlocked decoder's frames show: both decoders, pass through by default */
+    CHECK(pin_controls_from_option("unlocked", &c) && c == PIN_CTL_UNLOCKED, "unlocked option");
+    CHECK(pin_controls_kind(PIN_CTL_UNLOCKED) == PIN_CTL_KIND_CHOICE && pin_controls_desc(PIN_CTL_UNLOCKED)->def == 0,
+          "unlocked: a choice, pass by default");
+    CHECK(pin_controls_parse_value(PIN_CTL_UNLOCKED, "repeat", &v) && v == 2, "unlocked repeat");
+    CHECK(pin_controls_parse_value(PIN_CTL_UNLOCKED, "Black", &v) && v == 1, "unlocked black");
+    CHECK(!pin_controls_parse_value(PIN_CTL_UNLOCKED, "patch", &v), "unlocked: no patch");
+    expect_text(PIN_CTL_UNLOCKED, 0, "Pass through");
+    expect_text(PIN_CTL_UNLOCKED, 2, "Repeat last frame");
+    CHECK(!strcmp(pin_controls_choice_words(PIN_CTL_UNLOCKED), "pass|black|repeat"), "unlocked words");
+    for (int sw = 0; sw < 2; sw++) {
+        pin_control_t list[PIN_CTL_COUNT];
+        int n = pin_controls_option_list(sw, list, PIN_CTL_COUNT), has = 0;
+        for (int i = 0; i < n; i++)
+            has |= list[i] == PIN_CTL_UNLOCKED;
+        CHECK(has && *pin_controls_group(PIN_CTL_UNLOCKED, sw), "unlocked in both lists, its own group");
+    }
 
     if (g_failures) {
         printf("%d failure(s)\n", g_failures);

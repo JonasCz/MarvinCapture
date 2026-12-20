@@ -31,7 +31,6 @@ typedef struct {
     int64_t pos;
     uint8_t *pix;
     uint8_t *rows;             /* PIN_ANACAP_ROW_GOOD / _BAD per row */
-    int novideo;               /* the decoder was not locked (shown only under a PASS novideo policy) */
 } pend_t;
 
 #define BAD_RING 512u          /* araw: pair ranges of bad records (lost, not decodable, flagged) */
@@ -53,6 +52,10 @@ struct pin_anacap {
     int have_prev;
     uint8_t *rows_in;          /* the frame's rows: GOOD / BAD / MISSING */
     uint8_t *rows_out;         /* what was done per row (slot.rows) */
+    unsigned xflags;           /* added to the slot being delivered (V_UNLOCKED) */
+    int cur_transport;         /* the slot being delivered: its frame saw transport losses */
+    int dec_unlocked;          /* the decoder's own status says not locked */
+    uint64_t tl_last;          /* araw: transport losses counted up to the last slot */
 
     /* audio, samples [ab_base, ab_base + ab_n) not yet delivered */
     int16_t *ab;
@@ -87,7 +90,7 @@ struct pin_anacap {
     pend_t *pend;
     unsigned npend;
     uint64_t next_slot;
-    uint64_t novideo[NOVID_RING];   /* slot + 1 of slots that saw an unlocked decoder */
+    uint64_t unl[NOVID_RING];  /* araw: slot + 1 of slots that had a frame from an unlocked decoder */
     uint64_t bad_lo[BAD_RING], bad_hi[BAD_RING]; /* pushed-pair ranges [lo, hi) of bad records */
     unsigned bad_n;            /* written (ring index = bad_n % BAD_RING) */
 
@@ -149,6 +152,7 @@ void pin_anacap_policy_default(pin_anacap_policy_t *p)
     p->heavy = PIN_ANACAP_C_REPEAT;
     p->missing = PIN_ANACAP_C_REPEAT;
     p->novideo = PIN_ANACAP_C_BLACK;
+    p->unlocked = PIN_ANACAP_C_PASS;
 }
 
 uint64_t pin_anacap_slot_start(const pin_anacap_t *c, uint64_t k)
@@ -240,16 +244,19 @@ static void deliver(pin_anacap_t *c, uint64_t k, const uint8_t *video, unsigned 
             c->fills[j++] = c->fills[i];
     c->nfills = j;
 
+    flags |= c->xflags;
     s->slots++;
     if (flags & PIN_ANACAP_V_NOVIDEO)
         s->slots_novideo++;
+    if (flags & PIN_ANACAP_V_UNLOCKED)
+        s->slots_unlocked++;
     if (flags & (PIN_ANACAP_V_BLACK | PIN_ANACAP_V_NONE))
         s->slots_black++;
     else if (flags & PIN_ANACAP_V_REPEATED)
         s->slots_repeated++;
     else if (flags & PIN_ANACAP_V_DAMAGED)
         s->slots_damaged++;
-    else
+    else if (!(flags & PIN_ANACAP_V_UNLOCKED))
         s->slots_good++;
     if ((flags & PIN_ANACAP_V_DAMAGED) && !(flags & (PIN_ANACAP_V_REPEATED | PIN_ANACAP_V_BLACK))) {
         if (conceal == PIN_ANACAP_C_PASS)
@@ -280,6 +287,7 @@ static void deliver(pin_anacap_t *c, uint64_t k, const uint8_t *video, unsigned 
         o.rows_missing = rows_missing;
         o.rows_bad = rows_bad;
         o.rows_patched = rows_patched;
+        o.transport_loss = c->cur_transport;
         c->c.on_slot(c->c.user, &o);
     }
     memmove(c->ab, c->ab + 2 * n, (c->ab_n - n) * 4);
@@ -309,6 +317,21 @@ static void present_none(pin_anacap_t *c, uint64_t k, int novideo)
         deliver(c, k, c->prev, PIN_ANACAP_V_REPEATED | nv, -1, st, NULL, 0, 0, 0);
     else
         deliver(c, k, c->black, PIN_ANACAP_V_BLACK | nv, -1, PIN_ANACAP_C_BLACK, NULL, 0, 0, 0);
+}
+
+/* A slot of an unlocked decoder whose policy hides it (BLACK, REPEAT; c->xflags has V_UNLOCKED). */
+static void present_unlocked(pin_anacap_t *c, uint64_t k)
+{
+    if (c->c.policy.unlocked == PIN_ANACAP_C_REPEAT && c->have_prev)
+        deliver(c, k, c->prev, PIN_ANACAP_V_REPEATED, -1, PIN_ANACAP_C_REPEAT, NULL, 0, 0, 0);
+    else
+        deliver(c, k, c->black, PIN_ANACAP_V_BLACK, -1, PIN_ANACAP_C_BLACK, NULL, 0, 0, 0);
+}
+
+/* The unlocked policy hides the picture (PASS and PATCH show it through the other rules). */
+static int unlocked_hides(const pin_anacap_t *c)
+{
+    return c->c.policy.unlocked == PIN_ANACAP_C_BLACK || c->c.policy.unlocked == PIN_ANACAP_C_REPEAT;
 }
 
 static void copy_row(pin_anacap_t *c, unsigned r, const uint8_t *from)
@@ -395,23 +418,39 @@ static void present(pin_anacap_t *c, uint64_t k, int64_t pos)
 
 /* ------------------------------------------------------------------ acap: pin_acap's slots */
 
+static void frame_in(pin_anacap_t *c, uint64_t slot, const uint8_t *frame, const pin_acap_frame_info_t *info);
+
 static void on_frame(void *user, uint64_t slot, const uint8_t *frame, unsigned line_len, unsigned height,
                      unsigned flags, const pin_acap_frame_info_t *info)
 {
     pin_anacap_t *c = user;
     (void)line_len;
     (void)height;
+    int unl = (flags & PIN_ACAP_FRAME_UNLOCKED) || c->dec_unlocked;
+    c->xflags = unl ? PIN_ANACAP_V_UNLOCKED : 0;
+    c->cur_transport = 0;
     if (flags & PIN_ACAP_FRAME_BLACK) {
         if (flags & PIN_ACAP_FRAME_NOVIDEO)
             present_none(c, slot, 1);
+        else if (unl && unlocked_hides(c))
+            present_unlocked(c, slot);
         else
             deliver(c, slot, c->black, PIN_ANACAP_V_BLACK, -1, PIN_ANACAP_C_BLACK, NULL, 0, 0, 0);
-        return;
-    }
-    if (flags & PIN_ACAP_FRAME_REPEATED) {
+    } else if (unl && unlocked_hides(c)) {
+        present_unlocked(c, slot);
+    } else if (flags & PIN_ACAP_FRAME_REPEATED) {
         present_none(c, slot, 0);
-        return;
+    } else {
+        c->cur_transport = info ? info->transport_loss : 0;
+        frame_in(c, slot, frame, info);
     }
+    c->xflags = 0;
+    c->cur_transport = 0;
+}
+
+/* pin_acap's frame for slot k into the policy */
+static void frame_in(pin_anacap_t *c, uint64_t slot, const uint8_t *frame, const pin_acap_frame_info_t *info)
+{
     memcpy(c->out, frame, c->fsize);
     for (unsigned r = 0; r < c->h; r++) {
         unsigned st = info && info->row_status ? info->row_status[r] : PIN_ACAP_ROW_GOOD;
@@ -449,11 +488,11 @@ static int64_t pair_to_sample(const pin_anacap_t *c, uint64_t pair)
     return (int64_t)q + (int64_t)(within * a->pps_den / a->pps_num);
 }
 
-static void raw_mark_novideo(pin_anacap_t *c, int64_t pos)
+static void raw_mark_unlocked(pin_anacap_t *c, int64_t pos)
 {
     int64_t s = slot_of_pos(c, pos);
     if (s >= 0)
-        c->novideo[(uint64_t)s % NOVID_RING] = (uint64_t)s + 1;
+        c->unl[(uint64_t)s % NOVID_RING] = (uint64_t)s + 1;
 }
 
 /* araw: a pushed-pair range [lo, hi) whose bytes are not what the source sent */
@@ -509,12 +548,12 @@ static void raw_frame(pin_anacap_t *c, const pin_anacap_rawframe_t *f)
         s->dec_repeated++;
         return;
     }
-    int novideo = (f->flags & PIN_ANACAP_RF_NO_VLOCK) != 0;
-    if (novideo) {
+    if (f->flags & PIN_ANACAP_RF_NO_VLOCK) {
+        /* the decoder unlocked: the slot is V_UNLOCKED; its frame is used unless the policy hides it */
         s->dec_nolock++;
-        raw_mark_novideo(c, pos);
-        if (c->c.policy.novideo != PIN_ANACAP_C_PASS)
-            return;   /* the slot gets the policy's novideo picture */
+        raw_mark_unlocked(c, pos);
+        if (unlocked_hides(c))
+            return;
     }
     int64_t slot = slot_of_pos(c, pos);
     if (slot < 0 || (uint64_t)slot < c->next_slot) {
@@ -560,7 +599,6 @@ static void raw_frame(pin_anacap_t *c, const pin_anacap_rawframe_t *f)
         for (unsigned r = 0; r < rows; r++)
             if (f->stale[r])
                 free_e->rows[r] = PIN_ANACAP_ROW_BAD;
-    free_e->novideo = novideo;
     free_e->used = 1;
     free_e->slot = (uint64_t)slot;
     free_e->pos = pos;
@@ -577,26 +615,34 @@ static void raw_emit_slot(pin_anacap_t *c)
                 c->pend[i].used = 0;
         }
     uint64_t k = c->next_slot++;
+    /* transport losses since the slot before (lost records, packets) */
+    const pin_acap_stats_t *as = pin_acap_stats(c->a);
+    uint64_t tl = as->raw_lost + pin_fpkt_stats(c->fp)->stream[PIN_FPKT_ST_VIDEO].lost;
+    c->cur_transport = tl != c->tl_last;
+    c->tl_last = tl;
     if (!c->c.decoder.push) {
         deliver(c, k, NULL, PIN_ANACAP_V_NONE, -1, PIN_ANACAP_C_BLACK, NULL, 0, 0, 0);
+        c->cur_transport = 0;
         return;
     }
-    if (e) {
+    int unl = c->unl[k % NOVID_RING] == k + 1 || c->dec_unlocked;
+    c->xflags = unl ? PIN_ANACAP_V_UNLOCKED : 0;
+    if (unl && unlocked_hides(c)) {
+        if (e)
+            e->used = 0;
+        present_unlocked(c, k);
+    } else if (e) {
         uint8_t *t = c->out;
         c->out = e->pix;
         e->pix = t;
         memcpy(c->rows_in, e->rows, c->h);
         e->used = 0;
-        if (e->novideo) {
-            /* the decoder's picture while it was not locked, as it is (novideo policy PASS); it
-             * does not become the frame repeats use */
-            deliver(c, k, c->out, PIN_ANACAP_V_NOVIDEO, e->pos, PIN_ANACAP_C_PASS, NULL, 0, 0, 0);
-            return;
-        }
         present(c, k, e->pos);
     } else {
-        present_none(c, k, c->novideo[k % NOVID_RING] == k + 1);
+        present_none(c, k, 0);
     }
+    c->xflags = 0;
+    c->cur_transport = 0;
 }
 
 static void raw_emit_ready(pin_anacap_t *c, int flush)
@@ -1002,6 +1048,10 @@ const pin_anacap_stats_t *pin_anacap_stats(pin_anacap_t *c)
     s->lines_vdrop = a->lines_vdrop;
     s->resyncs = a->resyncs;
     s->field_parity = a->field_parity;
+    s->fields_vcut = a->fields_vcut;
+    s->fields_dead = a->fields_dead;
+    s->unlocks = a->unlocks;
+    s->vperiods_bad = a->vperiods_bad;
     if (c->c.mode == PIN_ANACAP_ACAP) {
         s->frames_extra = a->frames_extra;
         s->frames_late = a->frames_late + a->frames_unplaced;
@@ -1040,6 +1090,18 @@ const pin_acap_stats_t *pin_anacap_acap_stats(const pin_anacap_t *c)
 const pin_fpkt_stats_t *pin_anacap_fpkt_stats(const pin_anacap_t *c)
 {
     return pin_fpkt_stats(c->fp);
+}
+
+void pin_anacap_set_decoder_lock(pin_anacap_t *c, int locked)
+{
+    if (c)
+        c->dec_unlocked = !locked;
+}
+
+void pin_anacap_set_policy(pin_anacap_t *c, const pin_anacap_policy_t *p)
+{
+    if (c && p)
+        c->c.policy = *p;
 }
 
 int pin_anacap_raw_phase(const pin_anacap_t *c)
@@ -1105,8 +1167,8 @@ void pin_anacap_summary(pin_anacap_t *c, char *buf, size_t cap)
 {
     const pin_anacap_stats_t *s = pin_anacap_stats(c);
     snprintf(buf, cap,
-             "%s %s: slots %llu (good %llu, damaged %llu, repeated %llu, black %llu, no video %llu); "
-             "LONG %llu, SHORT %llu, missing lines %llu, sync losses %llu, CLK %llu, Y/C slips %llu; "
+             "%s %s: slots %llu (good %llu, damaged %llu, repeated %llu, black %llu, no video %llu, "
+             "decoder unlocked %llu); V sync: unlocked %llu time(s), fields started at V %llu, dead %llu; LONG %llu, SHORT %llu, missing lines %llu, sync losses %llu, CLK %llu, Y/C slips %llu; "
              "audio %llu (fill %llu in %llu gaps, jumps %llu); packets lost %llu; "
              "edges (not losses): lead-in %llu samples, tail %llu, part frames %llu, packets cut at the stop %llu; "
              "slot grid %s%llu",
@@ -1114,6 +1176,8 @@ void pin_anacap_summary(pin_anacap_t *c, char *buf, size_t cap)
              (unsigned long long)s->slots, (unsigned long long)s->slots_good,
              (unsigned long long)s->slots_damaged, (unsigned long long)s->slots_repeated,
              (unsigned long long)s->slots_black, (unsigned long long)s->slots_novideo,
+             (unsigned long long)s->slots_unlocked, (unsigned long long)s->unlocks,
+             (unsigned long long)s->fields_vcut, (unsigned long long)s->fields_dead,
              (unsigned long long)(s->lines_long + s->raw_long), (unsigned long long)(s->lines_short + s->raw_short),
              (unsigned long long)s->lines_missing, (unsigned long long)s->sync_losses,
              (unsigned long long)s->clk_restarts, (unsigned long long)s->yc_slips,
