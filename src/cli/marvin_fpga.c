@@ -295,7 +295,10 @@ static void usage(void)
 "                 writes after the set-up, read back; e.g. 11=04 VPO off). acap_diag image (register 3d b4)\n"
 "                 only: --diag-inject 0..3|off (FD injector pattern: 0 all bits each idle cycle, 1 every\n"
 "                 2nd, 2 FD0 / pad 7, 3 FD7 / pad 144), --diag-thresh N, --diag-trace FILE (the trace\n"
-"                 ring around the first detection); prints the per-line evidence and statistics\n"
+"                 ring around the first detection); prints the per-line evidence and statistics. acap_acd\n"
+"                 image (register 3d b6, AC-link diagnostics) only: --acd-out FILE (per record: u16 LE first\n"
+"                 sample index, u8 record byte 5 (b2:0 n, audio flags), n x (s16 L, s16 R), the 12 trailer\n"
+"                 bytes; acap-image.md 16.5; scripts/hw/aclink-acd.py reads it)\n"
 "  fw-fpga-load IMAGE.rbf [--design X] [--ep2] [--clocks N] [--pulse US] [--force] [--dev-image]\n"
 "                 manifest and lint gates as load; PRST# asserted, the image's IFCLK (dv 30 MHz, acap / aplay\n"
 "                 48 MHz), PS load, PRST# released only for dv. --design or the file name\n"
@@ -327,7 +330,7 @@ static void usage(void)
 "                 --bus-reset-at SECS: a bus reset from this process SECS after the start (the connection\n"
 "                 is restored as after any reset; a second process opening the box would reset the image)\n"
 "  fw-dv-out FILE... [--secs N] [--play] [--channel N] [--speed s100|s200|s400] [--stall-ms N] [--zero-len]\n"
-"            [--no-debt] [--no-cycle-match] [--fcp-batch] [--image PATH] [--dev-image]\n"
+"            [--no-debt] [--no-cycle-match] [--no-fcp-batch] [--image PATH] [--dev-image]\n"
 "                 DV / HDV playout + virtual deck with the dvout image (phase 3, IT) in one process: loads\n"
 "                 PATH (default fpga/dvout/out/dvout.rbf; 30 MHz, PRST# released), alt 2 (EP 0x02 + 0x06 OUT),\n"
 "                 PA3 low, identity 01 = 5 / 'DO', 04 = 01, 55 = 03; link up over the tunnel with the I2C event\n"
@@ -339,9 +342,12 @@ static void usage(void)
 "                 line a second (FPGA counters, first writeback vs S, drain, AV/C latency, ContextControl).\n"
 "                 Test knobs: --stall-ms N (the OUT writer pauses N ms once a second: forced underruns),\n"
 "                 --zero-len (underruns as zero-length packets), --no-debt, --no-cycle-match (start at once).\n"
-"                 --fcp-batch: an experiment for the hardware A/B (round-13 dvout script): up to 5 tunnel\n"
-"                 entries per I2C write to the queue port (default off: one entry per write). Threads: the\n"
-"                 link (drain, AV/C) is pumped about every 1 ms beside the stream; one INFO line per FCP\n"
+"                 FCP batching (default): up to 5 tunnel entries per I2C write to the queue port;\n"
+"                 --no-fcp-batch: one entry per write (the A/B of round-13 step 2ab). The engine is the\n"
+"                 app's too (pin_dvplay_*, MarvinPlayoutDV). Threads: the link (drain, AV/C,\n"
+"                 the per-second IT status) is pumped about every 1 ms beside the stream, the stream\n"
+"                 never waits for it. A bus reset stops the stream; the virtual deck keeps running (frames\n"
+"                 played meanwhile are not sent, counted in the summary). One INFO line per FCP\n"
 "                 command (arrival -> write response -> FCP response), the AV/C latency in the status line\n"
 "                 and the summary (max / avg / over the 100 ms budget). Status also: ev (drain fill, 9d),\n"
 "                 target retries (3d). Fatal: the FW3226 writes no IT status (phase3 open question 3)\n"
@@ -481,6 +487,7 @@ typedef struct {
     int diag_inject;              /* acap_diag: injector pattern 0..3, -1 off */
     int diag_thresh;              /* acap_diag: register 39, -1 = the image's default */
     const char *diag_trace;       /* acap_diag: write the trace ring here */
+    const char *acd_out;          /* acap_acd: per-record samples + AC-link trailer */
     /* fw-dv-capture */
     int play, channel;            /* channel -1 = from the oPCR / 63 */
     unsigned pause_ms;
@@ -575,6 +582,7 @@ static int parse_opts(int argc, char **argv, int i, opts_t *o, const char **pos,
             else { fprintf(stderr, "error: --diag-inject 0..3|off\n"); return -1; }
         } else if (!strcmp(a, "--diag-thresh")) { NEEDV(); o->diag_thresh = atoi(v); }
         else if (!strcmp(a, "--diag-trace")) { NEEDV(); o->diag_trace = v; }
+        else if (!strcmp(a, "--acd-out")) { NEEDV(); o->acd_out = v; }
         else if (!strcmp(a, "--play")) o->play = 1;
         else if (!strcmp(a, "--node")) { NEEDV(); o->node = v; }
         else if (!strcmp(a, "--channel")) {
@@ -3936,6 +3944,7 @@ struct ao_s {
     int lines, stop, err, single;
     uint64_t host_empty;        /* completions that found no chunk ready (the producer fell behind) */
     int xerr_status, xerr_actual, xerr_len, xerr_ep;   /* the first failed transfer, printed by main */
+    int ev_rc;                  /* libusb_handle_events*'s error that ended the event thread (0 none) */
     pthread_t ev;
     int ev_running;
     volatile int ev_stop;
@@ -4090,7 +4099,15 @@ static void *ao_events(void *arg)
     pin_thread_boost(&b);
     while (!a->ev_stop) {
         struct timeval tv = { 0, 20000 };
-        libusb_handle_events_timeout_completed(a->ctx, &tv, NULL);
+        int rc = libusb_handle_events_timeout_completed(a->ctx, &tv, NULL);
+        if (!pinnacle_usb_events_failed(rc, NULL))
+            continue;
+        /* nothing completes any more: the main loop stops on err, main prints ev_rc */
+        pthread_mutex_lock(&a->mu);
+        a->ev_rc = rc;
+        a->err = 2;
+        pthread_mutex_unlock(&a->mu);
+        break;
     }
     pin_thread_unboost(&b);
     return NULL;
@@ -4271,6 +4288,9 @@ static int fw_aplay_out(devctx_t *d, pinnacle_fx2fw_t *c, aplay_ctx_t *ap, const
         pthread_join(a->ev, NULL);
         a->ev_running = 0;
     }
+    if (a->ev_rc)
+        fprintf(stderr, "USB event handling failed: %s (%d): the event thread stopped\n", libusb_error_name(a->ev_rc),
+                a->ev_rc);
     if (a->xerr_len)
         fprintf(stderr, "EP %02x: transfer %s (%d of %d bytes)\n", a->xerr_ep,
                 a->xerr_status == LIBUSB_TRANSFER_TIMED_OUT ? "timed out" : "failed", a->xerr_actual, a->xerr_len);
@@ -4298,9 +4318,10 @@ static int fw_aplay_out(devctx_t *d, pinnacle_fx2fw_t *c, aplay_ctx_t *ap, const
                (unsigned long long)ex.under, (unsigned long long)ex.early, (unsigned long long)ex.late,
                (unsigned long long)ex.aempty, (unsigned long long)ex.afill);
     int match = sok && ex.pk == hpk;
-    printf("RESULT: %s (packets %s, framing %s%s)\n", match && !ferr && a->err != 1 && !stuck ? "OK" : "FAIL",
-           match ? "match" : "differ", ferr ? "ERROR" : "clean", a->err == 2 ? ", a transfer failed" : "");
-    if (!(match && !ferr && !stuck && a->err != 1))
+    printf("RESULT: %s (packets %s, framing %s%s)\n", match && !ferr && a->err != 1 && !a->ev_rc && !stuck ? "OK" : "FAIL",
+           match ? "match" : "differ", ferr ? "ERROR" : "clean",
+           a->ev_rc ? ", USB event handling failed" : a->err == 2 ? ", a transfer failed" : "");
+    if (!(match && !ferr && !stuck && a->err != 1 && !a->ev_rc))
         code = EXIT_CHECK;
 out:
     if (a->ev_running) {
@@ -4343,6 +4364,7 @@ typedef struct {
     pin_acapout_raw_t *raw;
     pin_wav_t wav;
     FILE *fwav, *fu8, *fyuv;
+    FILE *facd;                 /* acap_acd: --acd-out (the worker thread writes it) */
     avi_writer_t *avi;
     int16_t *abuf;              /* audio for the AVI since the last frame */
     size_t an, acap;
@@ -4423,6 +4445,19 @@ static void ac_on_diag(void *user, const uint8_t *rec, unsigned len, const uint8
 {
     acapcap_t *x = user;
     pin_acapdiag_feed(&x->dg, rec, len, tr);
+}
+
+/* acap_acd (register 3d b6): the record's first sample index, its samples and the AC-link trailer */
+static void ac_on_acd(void *user, const uint8_t *rec, unsigned len, const uint8_t *tr)
+{
+    acapcap_t *x = user;
+    unsigned n = rec[5] & 7;
+    if (!x->facd || len < 7 + 4 * n)
+        return;
+    uint8_t h[3] = { rec[3], rec[4], rec[5] };   /* first sample index, n + audio flags (byte 5) */
+    if (fwrite(h, 1, 3, x->facd) != 3 || fwrite(rec + len - 4 * n, 1, 4 * n, x->facd) != 4 * n ||
+        fwrite(tr, 1, PIN_ACAP_DIAG_TRAILER, x->facd) != PIN_ACAP_DIAG_TRAILER)
+        x->write_error = 1;
 }
 
 static void ac_on_raw(void *user, uint64_t rec, unsigned flags, const uint8_t *data, unsigned len)
@@ -4639,6 +4674,11 @@ static int fw_acap_capture(devctx_t *d, pinnacle_fx2fw_t *c, opts_t *o)
         return EXIT_USAGE;
     }
     int diag = !is_raw && (b3d & PIN_ACAPDIAG_3D_DIAG);
+    int acd = !is_raw && (b3d & 0x40);   /* acap_acd: AC-link diagnostics trailer (acap-image.md 16.5) */
+    if (o->acd_out && !acd) {
+        printf("error: --acd-out needs the acap_acd image (register 3d b6; 3d = %02x)\n", b3d);
+        return EXIT_USAGE;
+    }
     if (!diag && (o->diag_inject >= 0 || o->diag_thresh >= 0 || o->diag_trace)) {
         printf("error: --diag-* need the acap_diag image (register 3d b4; 3d = %02x)\n", b3d);
         return EXIT_USAGE;
@@ -4833,7 +4873,7 @@ static int fw_acap_capture(devctx_t *d, pinnacle_fx2fw_t *c, opts_t *o)
     pc.on_audio = ac_on_audio;
     pc.on_raw = ac_on_raw;
     pc.on_frame = ac_on_frame;
-    pc.on_diag = diag ? ac_on_diag : NULL;
+    pc.on_diag = diag ? ac_on_diag : acd ? ac_on_acd : NULL;
     pc.user = x;
     pin_acapout_tally_init(&x->tally);
     char path[1200];
@@ -4872,6 +4912,11 @@ static int fw_acap_capture(devctx_t *d, pinnacle_fx2fw_t *c, opts_t *o)
                 goto out;
             }
         }
+    }
+    if (o->acd_out && !(x->facd = pin_fs_fopen(o->acd_out, "wb"))) {
+        perror(o->acd_out);
+        code = EXIT_USAGE;
+        goto out;
     }
 
     /* 9. stream (run_stream: reads queued, FIFORESET, 04 = 01; ac_poll each 100 ms) */
@@ -4914,7 +4959,8 @@ static int fw_acap_capture(devctx_t *d, pinnacle_fx2fw_t *c, opts_t *o)
     pin_acapout_saa_text(saa0, saa_txt, sizeof saa_txt);
     printf("SAA7113 at the start: %s%s\n", saa_txt, saa_wait ? " (after a wait for the lock)" : "");
     printf("Streaming %.1f s: %s, %s %s%s%s\n", so.secs, is_raw ? "raw" : "BT.656", svideo ? "S-Video" : "composite",
-           ntsc ? "NTSC" : "PAL", is_raw ? (coder_on ? ", coder MED + LS4 once the phase is known" : ", coder off") : "",
+           ntsc ? "NTSC" : "PAL", is_raw ? (!coder_on ? ", coder off" : coder_lanes == 1 ? ", coder MED (one lane, composite), on at once"
+                                                         : ", coder MED + LS4 once the phase is known") : "",
            o->test_pattern ? ", TEST PATTERN" : "");
     fflush(stdout);
     /* IFCLK measured: the uptime counter (14-17, IFCLK cycles, latched when 14 is read) against the
@@ -4935,6 +4981,8 @@ static int fw_acap_capture(devctx_t *d, pinnacle_fx2fw_t *c, opts_t *o)
     uint8_t cdcmax = 0, pll35 = 0;
     int cdc_ok = rs_rd(d, 0x34, &cdcmax, 1) == 0;
     int pll_ok = rs_rd(d, 0x35, &pll35, 1) == 0;
+    uint8_t glitch3f = 0;
+    int glitch_ok = d->f.revision >= 5 && rs_rd(d, 0x3f, &glitch3f, 1) == 0;
     ac_wr(d, 0x2a, 0);
     uint8_t dgr[7] = { 0 };
     int dgr_ok = 0;
@@ -5067,6 +5115,9 @@ static int fw_acap_capture(devctx_t *d, pinnacle_fx2fw_t *c, opts_t *o)
                    cdcmax >= 248 ? " (FULL: data lost there)" : "");
         else
             printf("\n");
+        if (glitch_ok)
+            printf("AC-link: %u%s BIT_CLK runt(s) %s (register 3f)\n", glitch3f, glitch3f == 255 ? "+" : "",
+                   acd ? "seen beside the BIT_CLK-clocked receiver" : "rejected by the sampled receiver");
         if (s->clk_records)
             printf("CLK records (the LLC side restarted after a PLL1 lock loss): %llu\n", (unsigned long long)s->clk_records);
         if (o->i2c_load)
@@ -5118,6 +5169,10 @@ static int fw_acap_capture(devctx_t *d, pinnacle_fx2fw_t *c, opts_t *o)
                (unsigned long long)s->audio_gaps, (unsigned long long)s->audio_jumps,
                (unsigned long long)s->audio_sovf, (unsigned long long)s->audio_not_ready,
                (unsigned long long)s->audio_invalid);
+        printf("Audio clicks (one-sample spikes, AC-link slips; acap-image.md 16.4): L %llu, R %llu; mid-stream AC-link "
+               "error records %llu%s\n", (unsigned long long)s->audio_spikes[0], (unsigned long long)s->audio_spikes[1],
+               (unsigned long long)s->audio_aclink_errors,
+               s->audio_spikes[0] + s->audio_spikes[1] + s->audio_aclink_errors ? " (AUDIO DAMAGED)" : "");
         if (x->raw) {
             if (pin_acapout_raw_finish(x->raw) != 0)
                 x->write_error = 1;
@@ -5161,9 +5216,11 @@ static int fw_acap_capture(devctx_t *d, pinnacle_fx2fw_t *c, opts_t *o)
         int input = pin_acapout_input_ok(is_raw, o->test_pattern, &x->level, saa0, saa1, nowhy, sizeof nowhy);
         if (!input)
             printf("NO INPUT: %s\n", nowhy);
-        int fault = bad || s->malformed || s->raw_badcode || s->audio_jumps || x->stall.stalls;
+        /* audio clicks / AC-link error records: the audio is damaged (acap-image.md 16.4), not OK */
+        int fault = bad || s->malformed || s->raw_badcode || s->audio_jumps || x->stall.stalls ||
+                    s->audio_spikes[0] || s->audio_spikes[1] || s->audio_aclink_errors;
         printf("RESULT: %s%s\n", !input ? "CHECK (no input signal: see above)" :
-               fault ? "CHECK (losses, malformed or undecodable records, or a stall: see above)" : "OK",
+               fault ? "CHECK (losses, malformed or undecodable records, a stall, or audio clicks: see above)" : "OK",
                x->write_error ? ", WRITE ERROR" : "");
         fault |= !input;
         if (code == EXIT_OK && (fault || x->write_error))
@@ -5182,6 +5239,8 @@ out:
     }
     if (x->fu8)
         fclose(x->fu8);
+    if (x->facd && fclose(x->facd) != 0 && code == EXIT_OK)
+        code = EXIT_CHECK;
     if (x->fyuv)
         fclose(x->fyuv);
     if (sc.raw)
@@ -5895,7 +5954,11 @@ static void dvc_on_event(void *user, const pin_dvrec_event_t *ev)
                c->sid, c->dbc, r);
         break;
     case PIN_DVREC_EV_DBC_BREAK:
-        if (ev->resolved)
+        if (ev->bus_reset)
+            printf("%6.2f s  gap after the bus reset (not a loss): DBC +%u mod 256%s%llu packet(s), %u whole frame(s) "
+                   "not received (record %llu, DBC now %u)\n", dvc_t(x), ev->blocks_lost, ev->resolved ? ", " : ", not resolved; ",
+                   (unsigned long long)ev->packets_lost, ev->frames_lost, r, c->dbc);
+        else if (ev->resolved)
             printf("%6.2f s  DBC break: %llu packet(s) lost on the 1394 side (DBC +%u mod 256), %u whole frame(s) "
                    "(record %llu, DBC now %u)\n", dvc_t(x), (unsigned long long)ev->packets_lost, ev->blocks_lost,
                    ev->frames_lost, r, c->dbc);
@@ -6041,6 +6104,13 @@ static void dvc_deck(uint16_t node, pin_deck_cmd_t cmd, const char *name)
 static void dvc_bus_reset(uint16_t *node, int *connected)
 {
     F.resets_seen = F.l.bus_resets;
+    /* the stream's gap that follows is the reset's (the talker stops until the connection is made
+     * again): pin_dvrec counts it apart from loss */
+    if (g_dvc) {
+        pthread_mutex_lock(&F.sc.mu);
+        pin_dvrec_bus_reset(g_dvc->rec);
+        pthread_mutex_unlock(&F.sc.mu);
+    }
     int tr = p1394_read_topology(&F.l);
     printf("fw-dv-capture: bus reset (%u so far): topology %s, %d node(s)\n", F.l.bus_resets, tr ? "FAILED" : "read",
            F.l.node_count);
@@ -6358,6 +6428,7 @@ done:
         in.secs = t_end > t_start ? (double)(t_end - t_start) / 1000.0 : 0;
         in.data_secs = x->last_ms > x->first_ms ? (double)(x->last_ms - x->first_ms) / 1000.0 : 0;
         in.rec = pin_dvrec_stats(x->rec);
+        in.ir_restarts_end = pin_dvcap_wd_end_restarts(&wd, in.rec->records);
         if (F.have_last_stats) {
             const pin_fpkt_stream_stats_t *s1 = &F.last_stats.stream[PIN_FPKT_ST_ISO];
             in.s1_packets = s1->packets;
@@ -6984,15 +7055,16 @@ static int load_gates(opts_t *o)
 
 /* ------------------------------------------------------------------ fw-dv-out (marvin_fpga_dvout.c) */
 
-/* The command is in marvin_fpga_dvout.c; here only what needs this file's static helpers: the
+/* The command is pin_dvout_run (src/engine/pin_dvout.c), its options in marvin_fpga_dvout.c; here only what needs this file's static helpers: the
  * manifest identity gate, the open of the unit with our firmware, and the image load (fw_fpga_load). */
 #include "marvin_fpga_dvout.h"
 
-typedef struct { devctx_t *d; pinnacle_fx2fw_t *c; } fw_dv_out_ctx_t;
+typedef struct { devctx_t *d; pinnacle_fx2fw_t *c; const fw_dv_out_opts_t *fo; } fw_dv_out_ctx_t;
 
-static int fw_dv_out_load(void *user, const fw_dv_out_opts_t *fo)
+static int fw_dv_out_load(void *user)
 {
     fw_dv_out_ctx_t *x = user;
+    const fw_dv_out_opts_t *fo = x->fo;
     opts_t o;
     opts_default(&o);
     o.image = fo->image;
@@ -7046,8 +7118,8 @@ static int fw_dv_out_main(const char *device, int argc, char **argv)
         dev_close(&d);
         return EXIT_DEVICE;
     }
-    fw_dv_out_ctx_t lx = { &d, &c };
-    fw_dv_out_host_t h = { &d.dev, &c, fw_dv_out_load, &lx, &g_stop };
+    fw_dv_out_ctx_t lx = { &d, &c, &fo };
+    pin_dvout_host_t h = { &d.dev, &c, fw_dv_out_load, &lx, &g_stop, NULL, NULL, NULL };
     int code = cmd_fw_dv_out(&h, &fo);
     dev_close(&d);
     return code;

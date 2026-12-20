@@ -12,6 +12,8 @@
 #   TOOL=.../MarvinFpgaTool  CLI=.../MarvinCaptureCLI  ANACHECK=.../anacheck
 #   DRY_RUN=1                           print the commands, run nothing (also: --dry-run)
 #   R13_DUMP=0                          no transfer dumps (--raw; acap ~1.3 GB a minute per box): no anacheck then
+#   R13_AVI=0                           no capture outputs (no --out: acap BASE.avi + BASE.wav, ~1.25 GB a minute
+#                                       per box; araw BASE.u8 + .wav + .txt): only the log and its summary (default 1)
 #   DV_RX="500"                         DV tests only: the box running the dv image (model[@SELECTOR])
 #   DV_TX="deluxe"                      DV tests only: the box sending DV over the FireWire cable (model[@SELECTOR]
 #                                       or none = a camera / deck / other source of yours). The tool does not
@@ -51,13 +53,14 @@
 #                           CAP_INPUT[i], CAP_DIR[i], CAP_KEY[i], NCAP
 #   r13_show                prints the roles, buses, hub depth
 #   r13_check_buses MODE    MODE acap | araw | araw-raw: refuses (exit 3) when two captures overload one bus
-#   r13_check_disk MODE SECS  refuses when the dumps will not fit
+#   r13_check_disk MODE SECS  refuses when what the captures write will not fit: the dumps (R13_DUMP) and
+#                           the outputs (R13_AVI), SECS of capture per box in all
 #   r13_tool ID ARGS...     MarvinFpgaTool -d ID ARGS (dry run: printed)
 #   r13_firmware ID MODEL   our full firmware on the unit (skipped when it already runs) + power up
 #   r13_capture_all TAG SECS IMAGE [fw-acap-capture options; {BASE} = the box's DIR/TAG]
 #                           every capture box: image loaded first (one by one), then the captures start
 #                           together (background, common start) and are waited for; per box
-#                           DIR/TAG.raw (the transfer dump), DIR/TAG.log, DIR/TAG.* outputs
+#                           DIR/TAG.raw (the transfer dump, R13_DUMP), DIR/TAG.log, DIR/TAG.* outputs (R13_AVI)
 #   r13_check_all TAG [anacheck options]   anacheck per box -> DIR/TAG.check, a summary line per box;
 #                           a box without video (acap: lines 0, araw: records 0) fails
 #   r13_playout_setup SOURCE  r13_playout_load + r13_playout_config SOURCE on the playout box
@@ -261,14 +264,23 @@ r13_check_buses() {
     return 0
 }
 
+# MB/s a capture's outputs take (--out): acap BASE.avi (720 x 576 x 2 x 25 or 720 x 480 x 2 x 29.97
+# YUY2 = 20.7 MB/s) + BASE.wav (48 kHz stereo 16-bit, 0.19 MB/s); araw BASE.u8 (the raw samples as the
+# uncoded stream, ~27 MB/s) + .wav + .txt
+r13_out_rate() { case "$1" in araw|araw-raw) echo 27.2 ;; *) echo 21 ;; esac; }
+
 r13_check_disk() {
-    local mode="$1" secs="$2" need avail
-    [ "${R13_DUMP:-1}" = 0 ] && return 0
-    need="$(echo "$(r13_rate "$mode") * $secs * $NCAP * 1.1 / 1" | bc)"   # MB
+    local mode="$1" secs="$2" need avail rate=0 what=""
+    if [ "${R13_DUMP:-1}" != 0 ]; then rate="$(r13_rate "$mode")"; what="dumps"; fi
+    if [ "${R13_AVI:-1}" != 0 ]; then
+        rate="$(awk -v a="$rate" -v b="$(r13_out_rate "$mode")" 'BEGIN { print a + b }')"; what="${what:+$what + }outputs (AVI / WAV)"
+    fi
+    [ -n "$what" ] || return 0
+    need="$(awk -v r="$rate" -v s="$secs" -v n="$NCAP" 'BEGIN { printf "%d", r * s * n * 1.1 }')"   # MB
     avail="$(df -m "$OUT" | awk 'NR==2 {print $4}')"
-    r13_log "disk: ~$need MB of dumps for $NCAP box(es), $avail MB free"
+    r13_log "disk: ~$need MB of $what for $NCAP box(es), $avail MB free"
     [ "$DRY_RUN" = 1 ] && return 0
-    [ "$avail" -gt "$need" ] || r13_die "not enough disk for the dumps ($need MB needed): shorter runs or another OUT"
+    [ "$avail" -gt "$need" ] || r13_die "not enough disk for the $what ($need MB needed): shorter runs, R13_AVI=0 / R13_DUMP=0, or another OUT"
 }
 
 r13_tool() {
@@ -361,13 +373,14 @@ r13_capture_all() {
     for ((i = 0; i < NCAP; i++)); do
         local base="${CAP_DIR[$i]}/$tag" args=() dump=()
         [ "${R13_DUMP:-1}" != 0 ] && dump=(--raw "$base.raw")
+        [ "${R13_AVI:-1}" != 0 ] && dump+=(--out "$base")
         for a in "$@"; do args+=("${a//\{BASE\}/$base}"); done   # {BASE} = this box's DIR/TAG
         if [ "$DRY_RUN" = 1 ]; then
             r13_tool "${CAP_ID[$i]}" fw-acap-capture --input "${CAP_INPUT[$i]}" --std "$STD" --secs "$secs" \
-                --out "$base" ${dump[@]+"${dump[@]}"} ${args[@]+"${args[@]}"}
+                ${dump[@]+"${dump[@]}"} ${args[@]+"${args[@]}"}
         else
             r13_tool "${CAP_ID[$i]}" fw-acap-capture --input "${CAP_INPUT[$i]}" --std "$STD" --secs "$secs" \
-                --out "$base" ${dump[@]+"${dump[@]}"} ${args[@]+"${args[@]}"} > "$base.log" 2>&1 &
+                ${dump[@]+"${dump[@]}"} ${args[@]+"${args[@]}"} > "$base.log" 2>&1 &
             pids[$i]=$!
         fi
     done
@@ -405,7 +418,7 @@ r13_check_all() {
         video="$key ${n:-?}"
         if [ -z "$n" ] || ! awk -v x="$n" 'BEGIN { exit !(x + 0 > 0) }'; then rc=1; video="NO VIDEO ($key ${n:-?})"; fi
         r13_summary "$(printf '%-24s %-10s anacheck %s %s' "${CAP_KEY[$i]}" "$tag" "$video" \
-            "$( { sed -n 's/^RESULT: //p' "$base.check"; grep 'A/V sync' "$base.check" | sed 's/.*A\/V sync: //'; } | tr '\n' ' ')")"
+            "$( { sed -n 's/^RESULT: //p' "$base.check"; sed -n 's/^0\.audio_spikes=\(.*\)/clicks \1/p; s/^0\.aclink_errors=\(.*\)/aclink \1/p' "$base.check"; grep 'A/V sync' "$base.check" | sed 's/.*A\/V sync: //'; } | tr '\n' ' ')")"
     done
     return $rc
 }

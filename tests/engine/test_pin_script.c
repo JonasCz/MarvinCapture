@@ -340,7 +340,18 @@ static void test_cli_examples(void)
     CHECK(PARSE(sc, err, "--version") == PIN_OK && sc->version && sc->nsteps == 0, "--version");
     pin_script_destroy(sc);
     CHECK(PARSE(sc, err, "-d", "usb:1-1", "--list-devices", "--bogus") == PIN_OK && sc->list_devices,
-          "--list-devices: the rest is not looked at");
+          "--list-devices: the rest is not parsed");
+    CHECK(sc->has_device && strcmp(sc->device, "usb:1-1") == 0 && !sc->debug, "--list-devices: -d before it applies");
+    pin_script_destroy(sc);
+    /* -d and --debug apply to the listing wherever they stand (handoff-2026-12-19 problem 11) */
+    CHECK(PARSE(sc, err, "--list-devices", "--debug", "--device", "...61702907") == PIN_OK && sc->list_devices &&
+          sc->debug && sc->has_device && strcmp(sc->device, "...61702907") == 0, "--list-devices --debug --device ID");
+    pin_script_destroy(sc);
+    CHECK(PARSE(sc, err, "--debug", "--list-devices", "--device=usb:2-1") == PIN_OK && sc->debug &&
+          sc->has_device && strcmp(sc->device, "usb:2-1") == 0, "--debug --list-devices --device=ID");
+    pin_script_destroy(sc);
+    CHECK(PARSE(sc, err, "--list-devices", "-d") == PIN_OK && sc->list_devices && !sc->has_device,
+          "--list-devices -d without a value: the whole list");
     pin_script_destroy(sc);
 
     /* --eject: a transport action */
@@ -771,9 +782,43 @@ static void test_decoder_options(void)
     CHECK(strstr(help, "--video-gain auto|N") && strstr(help, "--peaking-centre 4.1|3.8|2.9|2.6"), "help text");
 }
 
+/* --playout: alone (only -d, --log, --debug), file or the test clip, --playout-time */
+static void test_playout(void)
+{
+    pin_script_t *sc = NULL;
+    char err[256];
+    CHECK(PARSE(sc, err, "-d", "60200246", "--playout", "clip.mkv") == PIN_OK && sc && sc->playout,
+          "--playout FILE");
+    if (sc) {
+        CHECK(sc->playout_opts.source == PIN_PLAYOUT_FILE && strcmp(sc->playout_opts.path, "clip.mkv") == 0 &&
+              sc->playout_opts.seconds == 0 && sc->playout_opts.size == sizeof(pin_playout_opts_t),
+              "--playout FILE: opts");
+        CHECK(sc->nsteps == 0 && strcmp(sc->device, "60200246") == 0, "--playout: no steps, the device kept");
+    }
+    pin_script_destroy(sc);
+    sc = NULL;
+    CHECK(PARSE(sc, err, "--playout-time", "1m30s", "--debug", "--playout", "avsync-ntsc", "--log", "p.log") == PIN_OK &&
+          sc && sc->playout, "--playout avsync-ntsc");
+    if (sc)
+        CHECK(sc->playout_opts.source == PIN_PLAYOUT_TEST_CLIP && sc->playout_opts.ntsc == 1 &&
+              sc->playout_opts.seconds == 90 && sc->debug, "--playout avsync-ntsc --playout-time 1m30s");
+    pin_script_destroy(sc);
+    sc = NULL;
+    CHECK(PARSE(sc, err, "--playout=AVSYNC") == PIN_OK && sc && sc->playout_opts.source == PIN_PLAYOUT_TEST_CLIP &&
+          !sc->playout_opts.ntsc, "--playout=avsync (any case)");
+    pin_script_destroy(sc);
+    EXPECT_ERROR("runs alone", "--playout", "a.mkv", "--capture", "x.avi", "--wait", "captured=10");
+    EXPECT_ERROR("runs alone", "-i", "svideo", "--playout", "a.mkv");
+    EXPECT_ERROR("given twice", "--playout", "a.mkv", "--playout", "b.mkv");
+    EXPECT_ERROR("without --playout", "--playout-time", "10", "--wait", "wallclock=5");
+    EXPECT_ERROR("--playout-time", "--playout", "a.mkv", "--playout-time", "soon");
+    EXPECT_ERROR("needs a value", "--playout");
+}
+
 int main(void)
 {
     test_timecodes();
+    test_playout();
     test_conditions();
     test_extensions();
     test_cli_examples();

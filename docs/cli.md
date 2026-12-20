@@ -69,7 +69,7 @@ Settings:
                            the detail size, in MHz, that --sharpness works on (default 4.1); lower suits VHS. Composite only
   The color spellings (--colour-gain as --color-gain, ...) and --peaking-center work too.
   --decoder hardware|software
-                           hardware (default): the decoder chip (SAA7113) makes the picture. software: the raw capture image (araw) sends the raw samples and this program decodes them, with line and frame time base correction, also through a tape's damaged or missing vertical sync (PAL and NTSC, S-Video and composite; needs the marvindecode library next to the core; not on phones). Where the software decoder cannot run (no library) the hardware decoder is used and the log says why. Put it before -i to skip a bring-up with the other decoder
+                           hardware (default): the decoder chip (SAA7113) makes the picture. software: the raw capture image (araw) sends the raw samples and this program decodes them, with line and frame time base correction, also through a tape's damaged or missing vertical sync (PAL and NTSC, S-Video and composite; needs the marvindecode library next to the core; not on phones). Where the software decoder cannot run (PAL-M, PAL-N, PAL-60, NTSC 4.43, NTSC-J, SECAM, no library) the hardware decoder is used and the log says why. Given before the first action, the input comes up on the chosen decoder at once
   Software decoder options (with --decoder software):
   --auto-gain on|off       the decoder sets the input gain from what it measures (default on); off uses --video-gain N
   --tbc on|off             line time base correction (default on)
@@ -106,6 +106,9 @@ Actions:
                            block until all conditions are met
   --wait [COND[,COND...]]  same as --wait-any; bare --wait is --wait-any idle
   Any number of waits can follow each other; they run one after another.
+  --playout FILE|avsync|avsync-ntsc
+                           plays FILE, or the A/V sync test clip (black with a frame counter, a white frame with a 1 kHz beep every 2 s; PAL, or NTSC with avsync-ntsc), out of the unit's analog outputs: S-Video, composite and the audio out at once. Only the MovieBox Deluxe, 700-USB and 710-USB have them. FILE: 720 x 576 at 25 fps or 720 x 480 at 29.97 fps (no scaling), uncompressed or a codec this program reads (DV, MPEG-2, FFV1), audio resampled to 48 kHz. Runs alone: only -d, --log and --debug go with it (capture on another unit with a second MarvinCaptureCLI). Ends at the end of the file, after --playout-time, or with Ctrl+C; the outputs then go dark.
+  --playout-time DUR       stop the playout after DUR (default: the end of the file; the test clip runs until Ctrl+C)
 
 Wait conditions (DUR is HH:MM:SS or HH:MM:SS:FF, no leading +; or plain: 80s, 1m30s, 2h, 1h2m3s, or a bare number of seconds such as 80; at most 99:59:59. In HH:MM:SS minutes and seconds are 0-59: write 00:01:00 or 1m, not 00:00:60. timecode= takes only HH:MM:SS:FF):
   idle[=DUR]               the deck was moving after the last transport command and is now stopped or paused, and has stayed still for DUR (default 00:00:05; never less than about 3 s). Met at once if no transport command was sent since the last idle wait and the deck is stopped or paused. DV/HDV input only.
@@ -139,7 +142,7 @@ Examples:
   Stop when the deck is idle and the picture has been gone for 10 s:
     --rew --wait --play --capture t.avi --wait-all idle,nosignal=00:00:10
 
--h, --help, or no arguments at all: this text, followed by the device list. --list-devices: the device list alone. --version: the version.
+-h, --help, or no arguments at all: this text, followed by the device list. --list-devices: the device list alone (with -d ID: only that unit; --debug: with the debug log). --version: the version.
 ```
 
 ## Analog capture
@@ -158,10 +161,28 @@ of `patch`, `repeat`, `black`, `pass`. `unlocked` (pass, black or repeat; defaul
 show while the video decoder has lost the vertical sync (tape snow, no sync between recordings, a
 rolling picture): the default of `--unlocked`.
 
-## Not in this version
+## Analog playout
 
-Playout (sending DV/HDV out over FireWire, or analog out on the models with outputs) is not in the
-command line yet.
+`--playout FILE` plays a file out of the analog outputs (S-Video, composite and the audio out at
+once) of a MovieBox Deluxe, 700-USB or 710-USB, on our `aplay` image; `--playout avsync` plays the
+A/V sync test clip. It runs alone (no session); capture on another unit with a second
+`MarvinCaptureCLI`:
+
+```
+MarvinCaptureCLI -d usb:1-8 --playout clip.mkv
+MarvinCaptureCLI -d usb:1-10 -i svideo --capture copy.mkv --wait-any nosignal=00:00:10
+```
+
+The file must be 720 x 576 at 25 fps or 720 x 480 at 29.97 fps (no scaling) in a codec the program
+reads (uncompressed, DV, MPEG-2, FFV1; not H.264: convert it first, e.g. `ffmpeg -i in.mp4 -c:v
+mpeg2video -q:v 2 -c:a pcm_s16le out.mkv`).
+
+## DV playout
+
+DV / HDV playout over FireWire (the unit as a virtual tape deck, on our `dvout` image) is a separate
+program, `MarvinPlayoutDV FILE` (`--help` for its options), installed next to `MarvinCaptureCLI`; see
+[playout.md](reference/playout.md). Analog playout (the aplay image, `pin_playout_*`) has no program
+yet; see [playout-analog.md](reference/playout-analog.md).
 
 ## FPGA images
 

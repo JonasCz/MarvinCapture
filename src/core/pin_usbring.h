@@ -43,6 +43,9 @@ typedef struct {
     uint64_t puts, put_bytes;  /* stored */
     uint64_t overflows;        /* transfers thrown away: no room (never waited for) */
     uint64_t overflow_bytes;
+    /* how long the producer (the USB thread) was inside pin_usbring_put at most, and how much of that
+     * was waiting for the ring's lock (the consumer held it): a held USB thread's cause */
+    unsigned max_put_us, max_put_wait_us;
 } pin_usbring_stats_t;
 
 #define PIN_USBRING_HEADER 13u   /* per record: u32 len, u8 endpoint, u64 arrival ms */

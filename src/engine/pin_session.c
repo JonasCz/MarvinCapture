@@ -570,9 +570,9 @@ pin_status_t pin_session_image_path(const pinnacle_model_t *model, pinnacle_mode
 }
 
 /* The USB stream queue of a mode (pinnacle_mode_usbq: the core's table), with the settings'
- * overrides [USB] <mode>_transfer_bytes and <mode>_queued_ms (0 / absent: the table's). For the DV link
- * now; the analog source (pin_asrc) and dvout take theirs from here when they are wired. */
-static void session_usbq(pinnacle_mode_t mode, pinnacle_usbq_t *q)
+ * overrides [USB] <mode>_transfer_bytes and <mode>_queued_ms (0 / absent: the table's): the DV link,
+ * the analog source (pin_asrc) and the analog playout (pin_aplayout). */
+void pin_session_usbq(pinnacle_mode_t mode, pinnacle_usbq_t *q)
 {
     unsigned bytes = 0, ms = 0;
     char settings_path[PIN_PATH_MAX];
@@ -3659,7 +3659,7 @@ static int stream_failed(pin_session_t *s, int lst)
         snprintf(detail, sizeof(detail), "the USB connection to the %s failed", name);
     pin_session_lock(s);
     capture_end(s, gone ? PIN_STOP_DEVICE_LOST : PIN_STOP_ERROR, detail, 0);
-    set_error(s, gone ? PIN_ERR_NOT_FOUND : PIN_ERR_USB,
+    set_error(s, gone ? PIN_ERR_UNPLUGGED : PIN_ERR_USB,
               gone ? "The capture device was disconnected. Reconnect it to continue."
                    : "The USB connection to the capture device failed.");
     pin_session_unlock(s);
@@ -4523,7 +4523,7 @@ static void do_run_dv(pin_session_t *s)
         lc.bu = &s->bu;
         lc.link = &s->link;
         pinnacle_usbq_t q;
-        session_usbq(PINNACLE_MODE_DV, &q);
+        pin_session_usbq(PINNACLE_MODE_DV, &q);
         lc.transfers = q.transfers;
         lc.transfer_bytes = q.transfer_bytes;
         s->dvlink = pin_dvlink_new(&lc);
@@ -4936,6 +4936,12 @@ static int analog_tick(void *user)
         s->analog_restart = 1;
         s->analog_target_std = (pinnacle_std_t)(s->requested_std - 1);
     }
+    /* The same for the decoder choice (acap / araw): set while READY (the CLI's --decoder after -i,
+     * right before its capture start), the other image comes up first and a capture start posted
+     * with it waits for it (handle_inline_commands()). Checked only after the commands before:
+     * the capture then started on the old image and the choice was dropped without a word. */
+    if (s->state == PIN_STATE_READY && (SW_OPT(s, PIN_CTL_DECODER) != 0) != (s->analog_sw_at_open != 0))
+        s->decoder_restart = 1;
     /* The field rate is fixed to the standard while a capture runs, Auto too: the file's frame
      * rate cannot change, and with automatic field detection the decoder free-runs at 50 Hz
      * without a signal, so a 60 Hz capture would get a fill every fifth frame. Outside a capture
@@ -4950,10 +4956,14 @@ static int analog_tick(void *user)
     pin_session_unlock(s);
     /* not before a restart: that sets the field rate along with the new standard */
     if (!s->analog_restart && want_fixed != s->analog_cfg.fixed_field_rate &&
-        ASRC(s, set_fixed_field_rate, want_fixed) == PINNACLE_OK)
+        ASRC(s, set_fixed_field_rate, want_fixed) == PINNACLE_OK) {
+        /* the session's copy follows the source's (the source keeps its own cfg): without this the
+         * SAA7113 register 08 was written and this line logged on every tick (round 13, 40 / s) */
+        s->analog_cfg.fixed_field_rate = want_fixed;
         pin_logf(PIN_LOG_DEBUG, "session: analog field rate %s\n",
                  want_fixed ? (pinnacle_std_is_60hz(s->analog_cfg.standard) ? "fixed at 60 Hz" : "fixed at 50 Hz")
                             : "detected from the source");
+    }
     rate_flush(s);
 
     if (handle_inline_commands(s, 0)) {
@@ -4966,6 +4976,22 @@ static int analog_tick(void *user)
     pin_anacap_stats_t ast_c;
     int raw_c = 0;
     int have_c = s->asrc->counters && s->asrc->counters(s->asrc_ctx, &ast_c, &raw_c) == 0;
+    if (have_c) {
+        /* audio damaged on the AC-link (acap-image.md section 16): counted and logged, never hidden */
+        uint64_t dmg = ast_c.audio_spikes[0] + ast_c.audio_spikes[1] + ast_c.audio_aclink_errors;
+        double tn = pin_session_now();
+        if (dmg < s->aclink_logged)
+            s->aclink_logged = 0;   /* a new stream: its counters started again */
+        if (dmg > s->aclink_logged && tn - s->aclink_log_t >= 10.0) {
+            pin_logf(PIN_LOG_WARN, "analog: audio damaged on the AC-link: %llu click(s) (L %llu, R %llu), %llu AC-link "
+                     "error record(s) in this stream so far\n",
+                     (unsigned long long)(ast_c.audio_spikes[0] + ast_c.audio_spikes[1]),
+                     (unsigned long long)ast_c.audio_spikes[0], (unsigned long long)ast_c.audio_spikes[1],
+                     (unsigned long long)ast_c.audio_aclink_errors);
+            s->aclink_logged = dmg;
+            s->aclink_log_t = tn;
+        }
+    }
     pin_session_lock(s);
     if (have_c) {
         s->analog_stats = ast_c;
@@ -5182,7 +5208,7 @@ static int analog_open(pin_session_t *s, const pinnacle_analog_config_t *cfg)
         }
     }
     pinnacle_usbq_t q;
-    session_usbq(raw ? PINNACLE_MODE_ARAW : PINNACLE_MODE_ACAP, &q);
+    pin_session_usbq(raw ? PINNACLE_MODE_ARAW : PINNACLE_MODE_ACAP, &q);
     pin_asrc_open_t o;
     memset(&o, 0, sizeof(o));
     o.bu = s->is_replay ? NULL : &s->bu;
@@ -5393,6 +5419,8 @@ static void do_run_analog_any(pin_session_t *s, pin_input_t input, int reuse)
         int again = s->decoder_restart && !s->loop_stop && !superseded(s) && s->state != PIN_STATE_ERROR;
         s->decoder_restart = 0;
         if (again) {
+            pin_logf(PIN_LOG_INFO, "session: switching to the %s decoder\n",
+                     SW_OPT(s, PIN_CTL_DECODER) ? "software" : "hardware");
             strncpy(s->step_text, "Switching the decoder", sizeof(s->step_text) - 1);
             s->progress_pct = -1;
             set_state(s, PIN_STATE_PREPARING);
@@ -6554,6 +6582,8 @@ pin_status_t pin_session_get_analog_stats(pin_session_t *s, pin_analog_stats_t *
     if (size >= sizeof(*out)) {
         out->slots_unlocked = a.slots_unlocked; out->unlocks = a.unlocks;
         out->fields_vcut = a.fields_vcut; out->fields_dead = a.fields_dead;
+        out->audio_spikes_l = a.audio_spikes[0]; out->audio_spikes_r = a.audio_spikes[1];
+        out->audio_aclink_errors = a.audio_aclink_errors;
     }
     return PIN_OK;
 }

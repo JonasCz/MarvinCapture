@@ -17,7 +17,7 @@
  */
 
 /*
- * MarvinPlayoutDV's AV/C target: the other side of src/engine/pin_deck.c. A pure
+ * The DV playout's AV/C target: the other side of src/engine/pin_deck.c. A pure
  * function turns one FCP command frame into the response frame and applies
  * control commands to the virtual deck (pout_deck.h). The 1394 layer
  * (pout_csr and the device glue, to be written for the dvout image) only carries the frames.

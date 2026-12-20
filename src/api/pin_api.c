@@ -42,6 +42,7 @@
 #include "../engine/pin_swdec.h"
 #include "../engine/pin_asrc_anacap.h"
 #include "../engine/pin_aplayout.h"
+#include "../engine/pin_dvplay.h"
 #include "../engine/pin_update.h"
 #include "../engine/pin_usb_topology.h"
 #include "../engine/pin_devsel.h"
@@ -227,6 +228,7 @@ const char *pin_strerror(pin_status_t s)
     case PIN_ERR_NOMEM: return "out of memory";
     case PIN_ERR_INTERNAL: return "internal error";
     case PIN_ERR_UNSUPPORTED: return "not available";
+    case PIN_ERR_UNPLUGGED: return "the device was disconnected";
     }
     return "?";
 }
@@ -269,6 +271,11 @@ int pin_device_table_text(const pin_device_info_t *devs, int n, int shown, char 
     if (!out || !cap)
         return 0;
     return pin_devsel_table_text(out, cap, devs, n, shown, -1, no_driver, behind_hub);
+}
+
+int pin_device_filter(pin_device_info_t *devs, int n, const char *device_id)
+{
+    return pin_devsel_filter(devs, n, device_id);
 }
 
 int pin_perf_check(void) { return pin_host_perf_check(); }
@@ -525,8 +532,14 @@ void pin_format_analog_stats(const pin_analog_stats_t *st, char *out, size_t cap
         n += snprintf(out + n, cap - (size_t)n, "; %llu USB packet%s lost", (unsigned long long)lost,
                       lost == 1 ? "" : "s");
     if (n > 0 && (size_t)n < cap && st->audio_fill)
-        snprintf(out + n, cap - (size_t)n, "; %llu audio sample%s filled with silence",
-                 (unsigned long long)st->audio_fill, st->audio_fill == 1 ? "" : "s");
+        n += snprintf(out + n, cap - (size_t)n, "; %llu audio sample%s filled with silence",
+                      (unsigned long long)st->audio_fill, st->audio_fill == 1 ? "" : "s");
+    uint64_t clicks = st->audio_spikes_l + st->audio_spikes_r;
+    if (n > 0 && (size_t)n < cap && (clicks || st->audio_aclink_errors))
+        snprintf(out + n, cap - (size_t)n, "; audio damaged: %llu click%s (L %llu, R %llu), %llu AC-link error%s",
+                 (unsigned long long)clicks, clicks == 1 ? "" : "s", (unsigned long long)st->audio_spikes_l,
+                 (unsigned long long)st->audio_spikes_r, (unsigned long long)st->audio_aclink_errors,
+                 st->audio_aclink_errors == 1 ? "" : "s");
 }
 
 int pin_playout_available(const char *device_id, char *why, size_t why_cap)
@@ -545,6 +558,80 @@ pin_status_t pin_playout_get_status(pin_playout_t *p, pin_playout_status_t *out)
 }
 
 void pin_playout_stop(pin_playout_t *p) { pin_aplayout_stop(p); }
+
+int pin_dvplay_available(const char *device_id, char *why, size_t why_cap)
+{
+    return pin_dvplay_engine_available(device_id, why, why_cap);
+}
+
+pin_status_t pin_dvplay_start(const char *device_id, const pin_dvplay_opts_t *o, pin_dvplay_t **out)
+{
+    WATCHED(pin_status_t, pin_dvplay_engine_start(device_id, o, out));
+}
+
+pin_status_t pin_dvplay_get_status(pin_dvplay_t *p, pin_dvplay_status_t *out)
+{
+    return pin_dvplay_engine_status(p, out);
+}
+
+void pin_dvplay_request_stop(pin_dvplay_t *p) { pin_dvplay_engine_request_stop(p); }
+
+void pin_dvplay_stop(pin_dvplay_t *p) { pin_dvplay_engine_stop(p); }
+
+pin_status_t pin_dvplay_parse_args(int argc, const char *const *argv, pin_dvplay_cmdline_t *out, char *err,
+                                   size_t err_cap)
+{
+    return pin_dvplay_cmdline_parse(argc, argv, out, err, err_cap);
+}
+
+const char *pin_dvplay_help(void) { return pin_dvplay_help_text(); }
+
+void pin_format_dvplay_status(const pin_dvplay_status_t *st, char *out, size_t cap)
+{
+    pin_dvplay_format_status(st, out, cap);
+}
+
+int pin_dvplay_exit_code(const pin_dvplay_status_t *st, int cancelled)
+{
+    return pin_dvplay_exit_code_of(st, cancelled);
+}
+
+void pin_format_playout_status(const pin_playout_status_t *st, char *out, size_t cap)
+{
+    if (!out || !cap)
+        return;
+    out[0] = 0;
+    if (!st)
+        return;
+    long long t = st->seconds > 0 ? (long long)st->seconds : 0;
+    char tm[32];
+    if (t >= 3600)
+        snprintf(tm, sizeof(tm), "%lld:%02lld:%02lld", t / 3600, t / 60 % 60, t % 60);
+    else
+        snprintf(tm, sizeof(tm), "%02lld:%02lld", t / 60, t % 60);
+    char counts[256];
+    snprintf(counts, sizeof(counts), "%llu frames %s, repeated %llu, black %llu, silence %llu samples; "
+             "image: lines %llu, underruns %llu, late %llu",
+             (unsigned long long)st->frames, st->ntsc ? "NTSC" : "PAL", (unsigned long long)st->frames_repeated,
+             (unsigned long long)st->frames_black, (unsigned long long)st->samples_silence,
+             (unsigned long long)st->fpga_lines_played, (unsigned long long)st->fpga_underruns,
+             (unsigned long long)st->fpga_late);
+    switch (st->state) {
+    case PIN_PLAYOUT_PREPARING:
+        snprintf(out, cap, "Preparing the playout");
+        break;
+    case PIN_PLAYOUT_PLAYING:
+        snprintf(out, cap, "PLAY  %s  %s; lead %lld lines", tm, counts, (long long)st->lead_lines);
+        break;
+    case PIN_PLAYOUT_ENDED:
+        snprintf(out, cap, "Playout ended after %s: %s", tm, counts);
+        break;
+    default:
+        snprintf(out, cap, "Playout failed: %s", st->error_text[0] ? st->error_text : pin_strerror(st->error));
+        pin_utf8_trim_end(out);
+        break;
+    }
+}
 
 pin_status_t pin_set_input(pin_session_t *s, pin_input_t input)
 {
@@ -2215,6 +2302,15 @@ int pin_script_help_requested(const pin_script_t *sc) { return sc && sc->help; }
 int pin_script_version_requested(const pin_script_t *sc) { return sc && sc->version; }
 
 int pin_script_list_devices_requested(const pin_script_t *sc) { return sc && sc->list_devices; }
+
+int pin_script_playout_requested(const pin_script_t *sc, pin_playout_opts_t *out)
+{
+    if (!sc || !sc->playout)
+        return 0;
+    if (out)
+        *out = sc->playout_opts;
+    return 1;
+}
 
 const char *pin_script_device(const pin_script_t *sc)
 {

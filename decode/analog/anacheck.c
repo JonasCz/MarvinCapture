@@ -26,7 +26,9 @@
  *   lines) and lock drops (CLK records: the _pll images' LLC-side restarts); Y / C slips (SLIP
  *   records) and phase changes (araw); audio samples per frame (PAL 1920, NTSC 8008 per 5) and
  *   lines per field; slots good / damaged / repeated / black; packets lost, audio fill; all also
- *   per hour of stream time, and per minute with --minutes. The start and stop edges (the stream
+ *   per hour of stream time, and per minute with --minutes. Audio clicks (audio_spikes, _l, _r: the
+ *   core's one-sample spike counter, acap-image.md section 16.4) and mid-stream AC-link error records
+ *   (aclink_errors) over every received sample. The start and stop edges (the stream
  *   starts and ends anywhere in a frame; slot 0 is the first whole frame) are reported apart
  *   (edge_*): they are not losses, so repeated / damaged / audio_fill count only real ones.
  *
@@ -71,7 +73,7 @@ enum {
     K_SYNC_LOSSES, K_SYNTH, K_RESYNCS, K_CLK, K_SLIPS, K_PHASE_CHANGES, K_RAW_LONG, K_RAW_STRAY,
     K_FRAMES, K_SPF_MIN, K_SPF_MAX, K_SPF_BAD, K_SPF5_BAD, K_FIELDS, K_FIELD_MIN, K_FIELD_MAX, K_FIELDS_ODD,
     K_SLOTS, K_GOOD, K_DAMAGED, K_REPEATED, K_BLACK, K_NOVIDEO, K_UNLOCKED, K_UNLOCKS, K_VCUT, K_DEAD, K_EXTRA, K_HEAVY, K_ROWS_PATCHED,
-    K_AUDIO_FILL, K_AUDIO_GAPS, K_AUDIO_JUMPS,
+    K_AUDIO_FILL, K_AUDIO_GAPS, K_AUDIO_JUMPS, K_AUDIO_SPIKES, K_AUDIO_SPIKES_L, K_AUDIO_SPIKES_R, K_ACLINK_ERRORS,
     K_EDGE_LEAD, K_EDGE_START_FILL, K_EDGE_TAIL, K_EDGE_FRAMES, K_PAIRS_PER_SAMPLE,
     K_LUMA_RANGE, K_CHROMA, K_AUDIO_L_DB, K_AUDIO_R_DB, K_AUDIO_DB, K_AUDIO_ACTIVE,
     K_AV_FLASHES, K_AV_BEEPS, K_AV_PAIRS, K_AV_UNPAIRED_FLASHES, K_AV_UNPAIRED_BEEPS, K_AV_EDGE, K_AV_SPIKES,
@@ -127,6 +129,10 @@ static const struct {
     { "audio_fill", "audio samples filled with silence", 1 },
     { "audio_gaps", "audio gaps", 1 },
     { "audio_jumps", "audio index jumps (> 0.68 s lost)", 1 },
+    { "audio_spikes", "audio clicks, both channels (one-sample spikes: AC-link slips)", 1 },
+    { "audio_spikes_l", "audio clicks L", 1 },
+    { "audio_spikes_r", "audio clicks R", 1 },
+    { "aclink_errors", "mid-stream codec-not-ready / invalid records (AC-link)", 1 },
     { "edge_lead", "edge: samples before slot 0 (the first frame start), not delivered", 0 },
     { "edge_start_fill", "edge: samples counted before the first record (FPGA)", 0 },
     { "edge_tail", "edge: samples after the last whole slot, not delivered", 0 },
@@ -144,7 +150,7 @@ static const struct {
     { "av_unpaired_flashes", "A/V: flashes without a beep (not at an edge)", 0 },
     { "av_unpaired_beeps", "A/V: beeps without a flash (not at an edge)", 0 },
     { "av_edge", "A/V: unpaired at the capture's start / end", 0 },
-    { "av_spikes", "A/V: spikes rejected (both channels)", 0 },
+    { "av_spikes", "A/V: beep candidates rejected as spikes (not a click count: audio_spikes)", 0 },
     { "av_offset_mean", "A/V: offset, audio after video, mean (samples)", 0 },
     { "av_offset_abs", "A/V: |mean offset| (samples)", 0 },
     { "av_offset_min", "A/V: offset min (samples)", 0 },
@@ -574,6 +580,12 @@ static int run_file(const char *path, const opts_t *o, result_t *r)
     v[K_AUDIO_FILL] = (double)s->audio_fill;
     v[K_AUDIO_GAPS] = (double)s->audio_gaps;
     v[K_AUDIO_JUMPS] = (double)s->audio_jumps;
+    /* the click counter of the core (pin_acap, acap-image.md section 16.4) over every received sample,
+     * whatever the content: the A/V check's av_spikes only sees rejected beep candidates */
+    v[K_AUDIO_SPIKES_L] = (double)s->audio_spikes[0];
+    v[K_AUDIO_SPIKES_R] = (double)s->audio_spikes[1];
+    v[K_AUDIO_SPIKES] = (double)(s->audio_spikes[0] + s->audio_spikes[1]);
+    v[K_ACLINK_ERRORS] = (double)s->audio_aclink_errors;
     /* start / stop edges: where the stream began and ended in a frame, not losses (pin_acap.h) */
     v[K_EDGE_LEAD] = (double)s->audio_lead;
     v[K_EDGE_START_FILL] = (double)s->audio_start_fill;

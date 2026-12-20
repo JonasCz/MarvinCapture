@@ -34,6 +34,8 @@ image araw30_pll  : acap30
 # LONG-line diagnostics (package B, build.sh diag / diag30)
 image acap_diag   : acap
 image acap_diag30 : acap30
+# AC-link diagnostics (the old BIT_CLK-clocked receiver + trailer; build.sh acd, acap-image.md 16.5)
+image acap_acd    : acap
 # A/B variants for the hardware round (crosstalk-audit.md section 8.4)
 image acap_fdslow : acap FD=24mA/slow FIFO=24mA/slow
 image acap_fd16   : acap FD=16mA/fast FIFO=16mA/fast

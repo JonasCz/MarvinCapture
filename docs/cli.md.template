@@ -24,10 +24,28 @@ of `patch`, `repeat`, `black`, `pass`. `unlocked` (pass, black or repeat; defaul
 show while the video decoder has lost the vertical sync (tape snow, no sync between recordings, a
 rolling picture): the default of `--unlocked`.
 
-## Not in this version
+## Analog playout
 
-Playout (sending DV/HDV out over FireWire, or analog out on the models with outputs) is not in the
-command line yet.
+`--playout FILE` plays a file out of the analog outputs (S-Video, composite and the audio out at
+once) of a MovieBox Deluxe, 700-USB or 710-USB, on our `aplay` image; `--playout avsync` plays the
+A/V sync test clip. It runs alone (no session); capture on another unit with a second
+`MarvinCaptureCLI`:
+
+```
+MarvinCaptureCLI -d usb:1-8 --playout clip.mkv
+MarvinCaptureCLI -d usb:1-10 -i svideo --capture copy.mkv --wait-any nosignal=00:00:10
+```
+
+The file must be 720 x 576 at 25 fps or 720 x 480 at 29.97 fps (no scaling) in a codec the program
+reads (uncompressed, DV, MPEG-2, FFV1; not H.264: convert it first, e.g. `ffmpeg -i in.mp4 -c:v
+mpeg2video -q:v 2 -c:a pcm_s16le out.mkv`).
+
+## DV playout
+
+DV / HDV playout over FireWire (the unit as a virtual tape deck, on our `dvout` image) is a separate
+program, `MarvinPlayoutDV FILE` (`--help` for its options), installed next to `MarvinCaptureCLI`; see
+[playout.md](reference/playout.md). Analog playout (the aplay image, `pin_playout_*`) has no program
+yet; see [playout-analog.md](reference/playout-analog.md).
 
 ## FPGA images
 

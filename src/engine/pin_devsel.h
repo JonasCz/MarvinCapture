@@ -134,6 +134,12 @@ int pin_devsel_serial_matches(const char *serial, const char *want);
 int pin_devsel_pick(const pin_device_info_t *devs, int n, pinnacle_output_t kind, const char *want,
                     int *index, char *err, size_t err_cap);
 
+/* --list-devices -d WANT: keeps, in place and in order, the entries WANT names as pin_devsel_pick()
+ * finds a unit: the id exactly as listed, else (WANT looks like a serial) the units whose serial
+ * matches it (pin_devsel_serial_matches). WANT NULL / "" / "first": every entry kept. Returns how many
+ * are kept (0: none matches). */
+int pin_devsel_filter(pin_device_info_t *devs, int n, const char *want);
+
 /* pin_devsel_list() + pin_devsel_pick(): the id of the unit in id (PINNACLE_ENUM_ID_MAX) and its
  * listing entry in *info (may be NULL). */
 int pin_devsel_choose(pinnacle_output_t kind, const char *want, char *id, size_t id_cap,

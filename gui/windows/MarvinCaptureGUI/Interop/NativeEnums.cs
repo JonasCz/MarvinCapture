@@ -26,6 +26,7 @@ public enum PinStatus : int
     ErrNoMem,
     ErrInternal,
     ErrUnsupported, // not available in this build / on this model (pin_input_available says why)
+    ErrUnplugged,   // the unit was unplugged during the session (state Error; reconnect and reopen)
 }
 
 public enum PinDevState : int

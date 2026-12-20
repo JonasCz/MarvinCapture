@@ -1948,6 +1948,149 @@ static void test_lead_in(void)
     }
 }
 
+/* ---- the click counter (acap-image.md 16.4) and mid-stream AC-link error records ---- */
+
+typedef struct {
+    pin_acap_t *a;
+    unsigned idx;      /* the FPGA's 16-bit sample index of the next record */
+    unsigned line;
+    int16_t got[4096 * 2];
+    unsigned got_n;
+} spk_t;
+
+static void spk_audio(void *user, uint64_t first, const int16_t *pcm, unsigned n)
+{
+    spk_t *k = user;
+    (void)first;
+    for (unsigned i = 0; i < n && k->got_n < 4096; i++, k->got_n++) {
+        k->got[2 * k->got_n] = pcm[2 * i];
+        k->got[2 * k->got_n + 1] = pcm[2 * i + 1];
+    }
+}
+
+/* one stub record (no video) with n stereo samples; flags = header byte 5 bits above b2:0 */
+static void spk_rec(spk_t *k, const int16_t *lr, unsigned n, unsigned flags)
+{
+    uint8_t r[PIN_ACAP_HEADER + 4 * PIN_ACAP_MAX_SAMPLES];
+    memset(r, 0, sizeof(r));
+    r[0] = 0;
+    r[1] = (uint8_t)(k->line & 0xff);
+    r[2] = (uint8_t)((k->line >> 8) & 7);
+    r[3] = (uint8_t)(k->idx & 0xff);
+    r[4] = (uint8_t)(k->idx >> 8);
+    r[5] = (uint8_t)(n | flags);
+    for (unsigned i = 0; i < 2 * n; i++) {
+        r[PIN_ACAP_HEADER + 2 * i] = (uint8_t)((uint16_t)lr[i] & 0xff);
+        r[PIN_ACAP_HEADER + 2 * i + 1] = (uint8_t)((uint16_t)lr[i] >> 8);
+    }
+    pin_acap_on_record(k->a, 3, PIN_ACAP_REC_LINE, r, PIN_ACAP_HEADER + 4 * n);
+    k->idx = (k->idx + n) & 0xffff;
+    k->line = (k->line + 1) % 300;
+}
+
+/* feeds L / R in records of 3 samples; skip > 0: that many samples are left out (a gap) before
+ * sample skip_at */
+static void spk_feed(spk_t *k, const int16_t *l, const int16_t *r, unsigned n, unsigned skip_at, unsigned skip)
+{
+    for (unsigned i = 0; i < n; i += 3) {
+        if (skip && i == skip_at)
+            k->idx = (k->idx + skip) & 0xffff;
+        int16_t lr[6];
+        unsigned m = n - i < 3 ? n - i : 3;
+        for (unsigned j = 0; j < m; j++) {
+            lr[2 * j] = l[i + j];
+            lr[2 * j + 1] = r[i + j];
+        }
+        spk_rec(k, lr, m, 0);
+    }
+}
+
+static void spk_new(spk_t *k)
+{
+    memset(k, 0, sizeof(*k));
+    pin_acap_config_t c;
+    pin_acap_config_pal(&c);
+    c.align = 0;
+    c.on_audio = spk_audio;
+    c.user = k;
+    k->a = pin_acap_new(&c);
+}
+
+static void test_spikes(void)
+{
+    static int16_t l[3000], r[3000];
+    spk_t k;
+
+    /* a 1 kHz tone at +-3000 (the round-13 tone) with the slips of acap-image.md 16.1: a small value read
+     * one bit early (0x7fff), a positive one with the bit before = 1 (0x8000), a two-bit slip (0xbfff) */
+    for (unsigned i = 0; i < 3000; i++) {
+        l[i] = (int16_t)(3000.0 * sin(2 * 3.14159265358979 * 1000.0 * i / 48000.0));
+        r[i] = (int16_t)(-l[i] / 2);
+    }
+    l[600] = 0x7fff;
+    r[601] = (int16_t)0x8000;
+    r[1488] = (int16_t)0xbfff;   /* true value ~0 (a zero crossing), as in avsync */
+    r[2400] = 0x7ffe;
+    l[2400] = 0x7fff;   /* L and R in the same frame (sample 379517 of avsync) */
+    spk_new(&k);
+    CHECK(k.a != NULL, "spikes: context");
+    spk_feed(&k, l, r, 3000, 0, 0);
+    pin_acap_flush(k.a);
+    const pin_acap_stats_t *st = pin_acap_stats(k.a);
+    CHECKEQ(st->audio_spikes[0], 2, "spikes: L clicks");
+    CHECKEQ(st->audio_spikes[1], 3, "spikes: R clicks");
+    CHECKEQ(st->audio_aclink_errors, 0, "spikes: no AC-link error records");
+    CHECK(k.got_n == 3000 && k.got[2 * 600] == 0x7fff && k.got[2 * 1488 + 1] == (int16_t)0xbfff,
+          "spikes: counted, not concealed: the samples are delivered as received");
+    pin_acap_free(k.a);
+
+    /* natural content never counts: a full-scale 12 kHz tone (0, A, 0, -A), a full-scale 1 kHz sine,
+     * full-scale square waves (steps, not one-sample spikes), noise */
+    for (unsigned i = 0; i < 3000; i++) {
+        static const int16_t q[4] = { 0, 32767, 0, -32767 };
+        l[i] = q[i % 4];
+        r[i] = (int16_t)(32767.0 * sin(2 * 3.14159265358979 * 1000.0 * i / 48000.0));
+    }
+    spk_new(&k);
+    spk_feed(&k, l, r, 3000, 0, 0);
+    for (unsigned i = 0; i < 3000; i++) {
+        l[i] = (i / 24) % 2 ? 32767 : -32768;
+        r[i] = (int16_t)((int)(rnd() % 4001u) - 2000);
+    }
+    spk_feed(&k, l, r, 3000, 0, 0);
+    st = pin_acap_stats(k.a);
+    CHECKEQ(st->audio_spikes[0] + st->audio_spikes[1], 0, "spikes: none in 12 kHz / sine / square / noise");
+    pin_acap_free(k.a);
+
+    /* a gap (lost record): the window holds received, contiguous samples only (the silence filled in
+     * next to loud samples makes no click) */
+    for (unsigned i = 0; i < 3000; i++)
+        l[i] = r[i] = 20000;
+    spk_new(&k);
+    spk_feed(&k, l, r, 3000, 1500, 30);
+    st = pin_acap_stats(k.a);
+    CHECKEQ(st->audio_gaps, 1, "spikes: the gap");
+    CHECKEQ(st->audio_spikes[0] + st->audio_spikes[1], 0, "spikes: none at a gap's edges");
+    pin_acap_free(k.a);
+
+    /* codec not ready / invalid: the start-up records are not errors, the same after a good record are */
+    spk_new(&k);
+    int16_t z[6] = { 0 };
+    spk_rec(&k, z, 3, PIN_ACAP_A_NOT_READY | PIN_ACAP_A_INVALID);
+    spk_rec(&k, z, 3, PIN_ACAP_A_NOT_READY);
+    spk_rec(&k, z, 0, 0);   /* no samples: not "good" yet */
+    spk_rec(&k, z, 3, PIN_ACAP_A_INVALID);
+    CHECKEQ(pin_acap_stats(k.a)->audio_aclink_errors, 0, "aclink: start-up records");
+    spk_rec(&k, z, 3, 0);
+    spk_rec(&k, z, 3, PIN_ACAP_A_NOT_READY | PIN_ACAP_A_INVALID);
+    spk_rec(&k, z, 3, 0);
+    spk_rec(&k, z, 3, PIN_ACAP_A_INVALID);
+    st = pin_acap_stats(k.a);
+    CHECKEQ(st->audio_aclink_errors, 2, "aclink: mid-stream NR / INV records");
+    CHECKEQ(st->audio_not_ready, 3, "aclink: not-ready records all counted as before");
+    pin_acap_free(k.a);
+}
+
 /* ------------------------------------------------------------------ vertical sync (b1, 2026-12-19) */
 
 /* A field-level model of the SAA7113 on a bad tape, record by record straight into pin_acap (no
@@ -2321,6 +2464,7 @@ int main(int argc, char **argv)
     test_phase();
     test_counter_wrap();
     test_garbage();
+    test_spikes();
     test_clk_diag();
     test_lead_in();
     test_file_mode();

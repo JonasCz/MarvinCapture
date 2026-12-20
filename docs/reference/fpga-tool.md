@@ -409,7 +409,10 @@ firmware, the dv image (revision 4, the manifest's `dv`; revision 3 still works)
   (revision 3: at once), a dead / stopped context, or a silent one (data came, then 300 ms without a
   record or a packet; the wait doubles after each silent restart); at most one restart per 2 s, 20 in
   all. A bus reset: topology again and our connection restored (a lock with the plug's own
-  value). Summary (`pin_dvcap_summary`): frames, DBC breaks (1394 side) vs stream-1 packets lost / records
+  value). The gap the reset leaves in the stream (the sender stops until the connection is made again)
+  is not loss: `pin_dvrec_bus_reset` marks it, and the packets and whole frames not received, the frame
+  cut by it and the one resumed mid-frame are counted apart (live: "gap after the bus reset (not a
+  loss)", summary: "bus resets (not loss: ...)"); a gap with no reset signalled stays a loss. Summary (`pin_dvcap_summary`): frames, DBC breaks (1394 side) vs stream-1 packets lost / records
   dropped (USB side), empty packets skipped (estimated: 8000 cycles / s - data packets, DV only),
   framing overhead (records: 2-byte headers + full CIPs; with the 512-byte USB packets), throughput,
   frames / packets lost, damaged packets dropped, resyncs (9b), IR restarts, the USB reads queued and
@@ -417,6 +420,11 @@ firmware, the dv image (revision 4, the manifest's `dv`; revision 3 still works)
   `--transfers N` overrides). Ctrl-C: the first ends the capture cleanly, the second also stops the USB
   reader, the third exits at once; the USB reader returns within ~2 s of a stop even if libusb never
   completes a cancelled transfer (they are left behind and counted).
+  Edges are reported apart and are not loss: the first frame partial because the capture joined
+  mid-frame, the last one partial because the capture (or the source) stopped mid-frame (blocks one
+  unbroken run, nothing lost while it was open; a frame closed at an IR restart is an edge only if no
+  record follows), and silent IR restarts after the source ended (no packet and no record after them).
+  A partial frame anywhere else, or any other restart, is loss.
   `RESULT: OK` (exit 0) only without any loss or damage, else `CHECK` (exit 4); when no packet arrived at
   all and nothing was lost or damaged: `RESULT: NO DATA` (exit 5; no source, no signal, wrong plug).
 - **`--pause-ms N`** (1-500): the USB reads pause N ms once a second (pinnacle_fpkt_read_loop's forced
@@ -440,6 +448,29 @@ MarvinFpgaTool fw-dv-capture fpga/dv/out/dv.rbf --raw dvraw.txt --play       # b
 MarvinFpgaTool fw-dv-capture --play --secs 60 --out tape1                    # tape1.dv (step 5)
 MarvinFpgaTool fw-dv-capture --play --secs 20 --pause-ms 5 --out stall5      # back-pressure (step 6)
 MarvinFpgaTool fw-dv-capture --play --secs 5 --pause-ms 20 --raw ovf.txt     # an overflow, raw (Q4)
+```
+
+### fw-dv-out
+
+Phase 3's playout tool (handoff/phase3-dv-playout.md): DV / HDV files out of FireWire on the dvout image as
+a virtual deck. The engine is `src/engine/pin_dvout.c`, which the app runs too (`pin_dvplay_*`,
+`MarvinPlayoutDV`); the tool adds its options (`src/cli/marvin_fpga_dvout.c`), the image gates
+and the report on stdout (a line a second: deck, IT counters, drain, AV/C latency, ContextControl; a summary
+and `RESULT: OK / FAIL (why) / NO DATA / FAILED`).
+
+- FCP batching is on (5 queue-port entries per I2C write); `--no-fcp-batch` turns it off for the A/B
+  (round13-dvout.sh 2ab); `--fcp-batch` is accepted and changes nothing.
+- The stream never waits for the link: the pump thread serves the tunnel (drain, AV/C, plug locks) every
+  ~1 ms, publishes the connection / bus resets for the producer and reads the IT status once a second.
+- A bus reset stops the IT context; the virtual deck keeps running (like a real deck), and when the
+  recorder connects again the frames played meanwhile are not sent: "connected again after the bus reset:
+  the deck ran on from frame A to B, N frame(s) not sent", in the summary as "bus resets N; ... not sent
+  (intended, not a loss)".
+- The OUT writer thread stops on a libusb event-handling error (an unplugged unit: FATAL, exit 2).
+
+```
+MarvinFpgaTool -d 700 fw-dv-out tape.dv --secs 20                    # wait for a controller, play on its PLAY
+MarvinFpgaTool -d 700 fw-dv-out tape.dv --play --channel 63 --secs 10  # local broadcast, play at once
 ```
 
 ### fw-1394 and fw-script

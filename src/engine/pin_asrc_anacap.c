@@ -1115,8 +1115,10 @@ static pinnacle_status_t src_run(void *ctx, const pin_asrc_sink_t *sink, pin_asr
         pin_usbring_stats(c->ring, &rs);
         pin_logf(PIN_LOG_INFO, "analog: %s\n", sum);
         pin_logf(rs.overflows ? PIN_LOG_WARN : PIN_LOG_INFO, "analog: host ring %zu KiB, most held %zu KiB; %llu "
-                 "transfer(s) (%llu bytes) thrown away: ring full (the run thread fell behind)\n", rs.cap >> 10,
-                 rs.max_used >> 10, (unsigned long long)rs.overflows, (unsigned long long)rs.overflow_bytes);
+                 "transfer(s) (%llu bytes) thrown away: ring full (the run thread fell behind); longest put %u us, "
+                 "of it waiting for the ring's lock %u us\n", rs.cap >> 10,
+                 rs.max_used >> 10, (unsigned long long)rs.overflows, (unsigned long long)rs.overflow_bytes,
+                 rs.max_put_us, rs.max_put_wait_us);
         pin_anacap_free(c->ac);
         c->ac = NULL;
         passes++;

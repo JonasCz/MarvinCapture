@@ -3,11 +3,15 @@
 # gray code and 2-FF synchronisers.
 create_clock -name ifclk -period 20.833 [get_ports ifclk]
 create_clock -name llc -period 35.0 [get_ports llc]
+# BIT_CLK: since HDL rev 5 (acap-image.md 16.5) a data input sampled on both IFCLK edges, like SDATA_IN
+# (asynchronous, into first-stage registers: no timing path to analyse). The clock stays declared for
+# acap_acd (ACDIAG = 1), whose old receiver is still clocked by BIT_CLK; there it covers that domain.
 create_clock -name ac_bitclk -period 81.38 [get_ports ac_bitclk]
 # The LLC domain runs on PLL1's copy of LLC (acap.v LLC_PLL = 1; x1, normal mode, phase LLC_PS):
 # LLC's period is 35-39 ns (SAA7113 Tcy; the PLL is set up for 37.037), analysed at the minimum.
 derive_pll_clocks
 set_clock_groups -asynchronous -group {ifclk} -group [get_clocks {llc *u_pll|pll|clk[0]}] -group {ac_bitclk}
+set_false_path -from [get_ports {ac_bitclk ac_sdata_in}] -to [get_clocks {ifclk}]
 # SAA7113 VPO: valid 22 ns after LLC rises until 4 ns after the next rise (datasheet tPD / tOHD,
 # rise / fall times included), plus +-1.5 ns for the board (VPO through RN5 / RN6 47 ohm, LLC through
 # R53 to three loads: the arrival skew between LLC and VPO at the FPGA pins is not measured)

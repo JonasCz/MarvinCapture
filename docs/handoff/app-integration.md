@@ -64,7 +64,7 @@ app's new path has run on a device yet (§7 lists what needs hardware).
 | Mode | Image (manifest name) | Models | Phones | GUID check | USB queue (§10) | State |
 |---|---|---|---|---|---|---|
 | DV (DV/HDV capture) | `dv` (design 1, 30 MHz, PRST# released) | all | yes | yes | 512 B (4 KiB with the ZLP firmware), 500 ms | wired (session) |
-| DVOUT (playout + virtual deck) | `dvout` | all | yes | yes | OUT 16 KiB, 250 ms | **reserved**: phase 3, separate image (another package); refused "not in this version" |
+| DVOUT (playout + virtual deck) | `dvout` (design 5, 30 MHz, PRST# released) | all | yes | yes | OUT 16 KiB chunks, 4 transfers per endpoint (`pin_dvout.c`) | wired: `pin_dvplay_*` (pin_dvplay.c over pin_dvout.c, the engine fw-dv-out runs too), `MarvinPlayoutDV` (a separate program, owner 2026-12-20); no GUI panel yet |
 | ACAP (analog capture) | `acap` (design 2, 48 MHz) | all | yes | no | 8 KiB, 250 ms | wired (session, §5) |
 | ARAW (raw + coder) | `araw` (design 4, 48 MHz) | all | **no** (§9 item 3) | no | 8 KiB, 400 ms at 11 MB/s | wired: the "Software" decoder choice (§5) |
 | APLAY (analog playout) | `aplay` (design 3, 48 MHz) | analog out: 700, 710, Deluxe (500/510 refused) | yes | no | OUT 16 KiB, 250 ms (the playout keeps 8 x 16 KiB in flight, §5) | wired: `pin_playout_*` (§5), no GUI / CLI yet |
@@ -94,7 +94,8 @@ for any not built). Keep it in step with this table.
   paths (replaced by the hook, §5).
 - Programs: MarvinPlayoutDV, MarvinPlayoutAnalog, MarvinRawCapture. `src/playout` keeps its
   hardware-free modules (AV/C responder, CIP, CSR, deck, IT, sessions, tape) as a library with their
-  tests, for phase 3 on `dvout`; `pout_out_file` no longer uses `dv_reassembler`.
+  tests, for phase 3 on `dvout`; `pout_out_file` no longer uses `dv_reassembler`. (MarvinPlayoutDV is back since
+  2026-12-20 as the front end of `pin_dvplay_*` on dvout.)
 - **Kept on purpose**: `pinnacle_cfg.*` and `pinnacle_fpkt.*` (the vendor config-channel ops) because
   `pinnacle_read_guid` reads the GUID with the vendor firmware before the takeover (fx2-own-firmware.md
   §12.4) and MarvinFpgaTool's older commands and `fx2-restore-vendor` use them. `fx2-restore-vendor`
@@ -206,9 +207,8 @@ through the app.
   "Software" falls back to acap with the reason. The `chroma_delay` / `h_offset` units (tenths of a pixel /
   pixels) are passed as decoder samples (guess: check with marvindecode). The decoder's own status (lock,
   tip clip) is not shown.
-- Playout: no GUI or CLI command yet (an `--playout` CLI verb and a GUI panel are the next step); the
-  hardware set-up order is the round-13 script's, unproven; file playout has no scaling and no 32 kHz DV
-  audio test.
+- Playout: the CLI has `--playout FILE|avsync|avsync-ntsc` (2026-12-19 evening; set-up order proven on
+  the 700, section 12); no GUI panel yet; file playout has no scaling and no 32 kHz DV audio test.
 - Concealment / counters: no GUI surface (by design for now); the CLI has no options for them (settings
   file only).
 
@@ -470,7 +470,7 @@ were the cause (acap-image.md 17.6).
 | `pin_dvlink` (app DV) | the copy | pin_fpkt parsing on the worker (ring 8 MB, ~2 s of DV) |
 | `pin_asrc_anacap` (app analog) | `pin_usbring_put` only (no worker in the loop: its ring is the hand-off; the run thread takes) | already off; its private ring replaced by the core's `pin_usbring` |
 | `fw-aplay-out` (tool, OUT) | was: generated the records in the completion callback (`ao_get`), printed there, polled I2C on the event thread | dedicated event thread `ao_events` (boosted, events only); `ao_cb` takes a ready chunk or parks the transfer (`host_empty`); the main thread generates (`ao_fill`), resubmits parked ones, polls, prints |
-| `pin_aplayout` `od_events`, `marvin_fpga_dvout` `fdo_writer_main` (OUT) | events / chunk copies only (already) | nothing to move; boosted now |
+| `pin_aplayout` `od_events`, `pin_dvout` `fdo_writer_main` (OUT; fw-dv-out and the app) | events / chunk copies only (already) | nothing to move; boosted now |
 
 `pin_usbring` (src/core/pin_usbring.c): one producer, one consumer, records `[u32 len][u8 ep][u64 arrival
 ms][data]`. The producer never waits: no room = the transfer is thrown away and counted (`overflows`,
@@ -515,20 +515,20 @@ vendor code kept 4 MB). Tests: test_pin_mode (pick rows, overrides, the Linux ca
 
 | # | Lesson | Before | Now | Status |
 |---|---|---|---|---|
-| 1 | Boost the thread that runs `libusb_handle_events` (MMCSS "Capture" / user-interactive QoS / SCHED_FIFO 10 or nice -10) | pinnacle_analog.c:1005, pinnacle_stream.c:638, pin_rawsrc.c:357, pinnacle_render.c:981, pout_hw_session.c:414, pout_hw_link.c:597 | **was missing everywhere**; now pinnacle_fpkt.c:675 (all read loops; cfg `no_boost`), pin_aplayout.c:181 `od_events`, marvin_fpga_dvout.c `fdo_writer_main`, marvin_fpga.c `ao_events` | ported |
+| 1 | Boost the thread that runs `libusb_handle_events` (MMCSS "Capture" / user-interactive QoS / SCHED_FIFO 10 or nice -10) | pinnacle_analog.c:1005, pinnacle_stream.c:638, pin_rawsrc.c:357, pinnacle_render.c:981, pout_hw_session.c:414, pout_hw_link.c:597 | **was missing everywhere**; now pinnacle_fpkt.c:675 (all read loops; cfg `no_boost`), pin_aplayout.c:181 `od_events`, pin_dvout.c `fdo_writer_main`, marvin_fpga.c `ao_events` | ported |
 | 2 | Linux: `/dev/cpu_dma_latency` = 0 or a keep-busy core (C-state exits were the real loss cause, analog.md "Power saving") | inside `pin_thread_boost` | same call as 1; `pin_host_perf`'s "keeps one core busy" text and `pin_set_cpu_keep_busy` are true / effective again | ported |
 | 3 | macOS: the thread that completes transfers gets USER_INTERACTIVE QoS once | pinnacle_analog.c:855 `slot_cb` | pinnacle_fpkt.c:528 `on_xfer` | ported |
 | 4 | WinUSB RAW_IO on the IN pipes while idle before the first submit, off at the end | pinnacle_analog.c:973 `set_raw_io` | pinnacle_fpkt.c:687 / :816 (`stats.raw_io`, `RAW_IO` in the summary) | ported; **on hardware (510, Windows, 11.7)**: every acap / dv read loop reports `raised, RAW_IO` |
-| 5 | WinUSB PIPE_TRANSFER_TIMEOUT 3000 ms on OUT pipes (a killed process leaves the unit "in use" otherwise), after the last alt change | pinnacle_render.c:775 | pin_aplayout.c:123 `od_setup`; marvin_fpga_dvout.c `fdo_pipe_timeout` after both alt-2 selects | ported (fw-aplay-out: not, the tool's alt is set by `--alt`); **on hardware (510, Windows, 11.7)**: fw-dv-out logs `driver-side transfer timeout 3000 ms on 2 endpoint(s)` (libusb 1.0.30 x64: the handle search finds WinUSB's handle) |
+| 5 | WinUSB PIPE_TRANSFER_TIMEOUT 3000 ms on OUT pipes (a killed process leaves the unit "in use" otherwise), after the last alt change | pinnacle_render.c:775 | pin_aplayout.c:123 `od_setup`; pin_dvout.c `fdo_pipe_timeout` after both alt-2 selects | ported (fw-aplay-out: not, the tool's alt is set by `--alt`); **on hardware (510, Windows, 11.7)**: fw-dv-out logs `driver-side transfer timeout 3000 ms on 2 endpoint(s)` (libusb 1.0.30 x64: the handle search finds WinUSB's handle) |
 | 6 | Per-platform transfer size: Linux 4 KiB, macOS 64 KiB (8 KiB cost ~15 % of a core in the darwin backend), Windows 8 KiB | pinnacle_analog.c:790-845 | table: 8 KiB on every desktop (owner decision §10) | **Windows: 8 KiB kept** (measured 11.7: 4 KiB ~1.6x the CPU of 8 KiB, 64 KiB about half; all lossless); macOS / Linux: still open, measure the CPU there the same way before adding a row |
 | 7 | Stay inside usbfs_memory_mb | pinnacle_stream.c:391 (4 MB) | pinnacle_mode.c:135 (14 MB on desktop Linux) | ported |
 | 8 | A failed initial submit: run with what was queued ("only N of M"), fail only with none | pinnacle_analog.c:896, pinnacle_stream.c:643 | pinnacle_fpkt.c:720 (`queued_at_start`) | ported |
-| 9 | `libusb_handle_events`: INTERRUPTED is no error, anything else ends the loop, logged | pinnacle_analog.c:1028, pinnacle_stream.c:689 | pinnacle_fpkt.c:803 | ported (read loop; the OUT event threads still ignore it) |
+| 9 | `libusb_handle_events`: INTERRUPTED is no error, anything else ends the loop, logged | pinnacle_analog.c:1028, pinnacle_stream.c:689 | pinnacle_fpkt.c:803 | ported: one rule, `pinnacle_usb_events_failed()` (INTERRUPTED / TIMEOUT go on, anything else stops; NO_DEVICE = gone), used by the read loop, the app's playout OUT thread (pin_aplayout.c `od_events`: output marked failed, the producer stops with the reason, PIN_ERR_UNPLUGGED / PIN_ERR_USB) and fw-aplay-out's `ao_events` (RESULT FAIL, the error printed), and the DV playout's OUT writer (pin_dvout.c `fdo_writer_main`, fw-dv-out and pin_dvplay: the run fails with the reason, an unplugged unit = PIN_ERR_UNPLUGGED; transfers that never complete keep the run's state alive) |
 | 10 | One thread delivers; the data is handed out off the callback | pinnacle_stream.c:383 | with `ring_bytes` the worker delivers; without it `cb` may still run on a thread doing a sync EP1 transfer (anacap's `ring_put`: harmless) | ported where it matters |
 | 11 | Nothing but reap / resubmit on the USB thread; frames through a ring, files through `pin_writer` | pinnacle_analog.c:1063 | app: anacap ring, pin_writer; tool: now the worker (11.1) | ported |
 | 12 | Threads made from a boosted thread start at normal priority | `pin_thread_create_normal` | the loop's worker uses it; pin_writer, sinks, closer already did | present |
 | 13 | Bounded cancel at the stop; leak, never free, transfers that never come back | pinnacle_analog.c:925 | pinnacle_fpkt.c (2 x `PINNACLE_FPKT_CANCEL_MS`) | present |
-| 14 | Name the failed status; NO_DEVICE = unplugged, not a stream error | pinnacle_stream.c:396 | pinnacle_fpkt.c:572 (`pinnacle_fpkt_status_name`, `stats.no_device`, the tool prints "the unit is gone") | ported (the session still maps it to a USB error; a distinct status code is left for the GUI work) |
+| 14 | Name the failed status; NO_DEVICE = unplugged, not a stream error | pinnacle_stream.c:396 | pinnacle_fpkt.c:572 (`pinnacle_fpkt_status_name`, `stats.no_device`, the tool prints "the unit is gone") | ported: the session's own code `PIN_ERR_UNPLUGGED` (appended to pin_status_t; Windows' PinStatus mirror too) for a unit gone during a session (stream_failed: was PIN_ERR_NOT_FOUND) and for the playout's OUT side; test_replay_unplug, test_pin_playout |
 | 15 | EP 0x84 STALL: clear_halt and resubmit | pinnacle_stream.c:441 | EP 0x84 is gone (events are fpkt records) | not applicable |
 | 16 | Reads timeout 0, OUT finite | analog / render | pinnacle_fpkt.c (0), aplayout 2000, dvout | present |
 | 17 | Zero-length / short completions counted, resubmitted | dv | pinnacle_fpkt.c | present |
@@ -617,3 +617,79 @@ Open from this round:
   device). Cause not found yet (`PickInitialDevice` looks right on paper).
 - The ~2 ms `cb` on Windows; the one dvout link_init failure.
 
+## 12. App-level hardware checks (2026-12-19 evening, Linux rig: 500 captures, 700 plays out)
+
+Everything through MarvinCaptureCLI (session path, acap = the desktop default), the 700 playing the
+source with the new `--playout` verb (section 7 caveat list updated). Results:
+
+| Run | Result |
+|---|---|
+| acap composite 20 s, bars from the 700 | 500 frames, 0 errors / dropped; slots 504 all good; audio 967,680 samples = 504 x 1920 |
+| acap S-Video 10 min to AVI | 15,000 frames, 0 errors, 0 dropped; slots 15,003 all good; LONG / SHORT / sync / CLK / slips 0; audio 28,805,760 = 15,003 x 1920, fill 0; packets lost 0; host ring overflow 0; longest completion gap 3 ms, longest in a completion 1.0 ms (at the start), event-loop gap 57 ms (at the start) |
+| acap composite 10 min to AVI | 15,002 frames, 0 errors / dropped; slots 15,006 good; audio 28,811,520 = 15,006 x 1920; packets lost 0; completion gap 4 ms; longest in a completion 3.7 ms (EP 0x86, mid-run) |
+| QR-clip drift, S-Video, FFV1, 61 min (new ring) | analog-engine.md 3 "A/V drift through the app": +0.520 ms in every minute, 0.000 ms/h. Capture side: 91,536 frames; slots 91,541 (good 91,533, damaged 6, repeated 2: all at the end where the playout stopped); LONG / SHORT / missing lines / sync / CLK / slips 0; audio 175,758,720 = 91,541 x 1920 (+ edges), fill 0; packets lost 0; ring thrown away 0; longest gap between completions 4 ms, **longest in a completion 430 us** (was 1.0-3.7 ms with the old ring), longest put 424 us of which 417 us waiting for the ring's lock, event-loop gap 55 ms (at the start) |
+| araw S-Video 20.5 min, QR clip (2026-12-20, after fixes 7 and 8; the host has Rust now) | 30,753 frames, 0 errors, 0 dropped; slots 30,760 (good 30,759, 1 black = no video at the very start); LONG / SHORT / missing / sync / CLK / slips 0; audio 59,059,200 = 30,760 x 1920 (- tail), fill 0; packets lost 0; longest in a completion 74 us; longest put 48 us (43 us lock wait); decoder library x86-64-v3. QR analysis: 0 missing, 0 duplicate, 0 audio missing; offset **+2.240 ms** constant, 0.000 ms/h; but +36.48 and +13.96 ms in two more 80 s runs: the araw slot grid starts at the stream start, open (analog-engine.md 3) |
+| 700 capture (problem 6, S-Video field boundary) | not run: the 700 has no source on this rig |
+
+Handoff-2026-12-19 problems seen / not seen: **3** (one 27 ms completion): not seen again; the longest
+was 3.7 ms. **10** (a burst): not seen. **6**: not testable (above).
+
+### 12.1 Fixes from these runs
+
+1. **Field-rate register written every tick** (c654eb4): the session compared the wanted fixed field
+   rate with `analog_cfg.fixed_field_rate` but never stored it after `set_fixed_field_rate`, so SAA7113
+   register 08 was rewritten and "analog field rate fixed at 50 Hz" logged ~40 times a second (1,010 lines
+   in 20 s). Now stored; replay test counts 1-2 such lines.
+2. **File playout: audio one frame early, frame 0 silent** (fb8ca71): `pin_playout` pushed at most one
+   frame's samples per frame, so a video-first file (our own AVIs) never caught up the first frame's
+   audio. Now the audio is pushed up to `pin_anaplay_frame_sample(frames)` from the file's start. Test:
+   both interleavings, 0 samples of silence.
+3. **MarvinCaptureCLI `--playout FILE|avsync|avsync-ntsc [--playout-time DUR]`** (5b1edfc): analog
+   playout through `pin_playout_*`; parser and status text in the core (pin_script, `pin_format_playout_status`).
+   On the 700: `--playout avsync --playout-time 15`: 375 frames, 0 underruns.
+4. **USB ring lock held during copies** (359b796 instrumentation, 2d6d082 fix): `pin_usbring_put` (the
+   SCHED_FIFO USB thread) waited for the ring's lock while the normal-priority consumer, preempted, held
+   it during its 8 KiB copy out: a priority inversion inside a completion. Single producer / single
+   consumer, so both copies now run outside the lock (the lock guards head / used / counters; a reset
+   bumps a generation so a copy that raced it is voided); the lock is priority-inheriting where the
+   platform has it (Linux, Apple, Android API 28+). Test: a 48 MiB take held the producer 36.5 ms on the
+   old ring, now it does not; a 200k-record race test. The summary shows `longest put` / `of it waiting for
+   the ring's lock` so a hardware run can confirm. Hardware (61 min S-Video, host loaded by other agents'
+   simulations): longest in a completion 430 us vs 1.0 / 3.7 ms in the two 10 min runs on the old ring.
+   **A/B on the 500 (2026-12-20), same load** (10 min acap composite, the 700 playing the A/V clip, six
+   busy loops on the 6-core host): old ring (instrumented, `dist-a`): longest in a completion **2,938 us**,
+   longest put 2,933 us of which **2,931 us waiting for the ring's lock**; new ring: longest in a
+   completion **164 us**, longest put 157 us (73 us lock wait). Both 15,000 frames, 0 errors, 0 lost.
+   The remaining wait is the holder's few counter updates (PI-boosted); 417 us once in the 61 min run
+   under heavier foreign load.
+5. **Playout OUT queue** (f7eae58): 8 x 16 KiB per endpoint (~12 ms lead) underran under host load (other
+   agents' simulations on all 6 cores): 14,455 late lines in 6.5 min, seen in the capture as 57
+   missing / undecodable frames and 301 frames of missing audio. The queue now comes from the mode table's
+   aplay row like every read path (`pin_session_usbq`, now public; 250 ms over both endpoints = 165 x
+   16 KiB each; settings `[USB] aplay_queued_ms`). Lead ~4,060 lines. Run 2 (61 min, load average 4-14):
+   0 underruns for 15 min, then **one** event at 15:00 of the playout: 41,859 late lines within ~3 s
+   (lead went -4,078 / -6,286 lines, i.e. the playout thread was off the CPU for 2-3 s at load average
+   12.8), none after. A 250 ms queue cannot cover a multi-second hold; (9ffc4f5) now logs every pass of
+   the playout loop over 100 ms with where the time went (source / lines + USB / status poll / sleep), so
+   the next one says whether it was the file read, the decode or scheduling. **Open:** the playout loop
+   (decode + line build) runs at normal priority on purpose (USB threads only do USB); whether the hold
+   was the scheduler or the disk is not known yet. Check with the new log (5 min `--playout qr.mkv
+   --playout-time 5:00` while the host transcoded and ran simulations, load average 11): 0 underruns,
+   longest pass 41 ms (source 19, lines + USB 10, status poll 15 ms), none over 100 ms.
+6. **Cut file playout ended in silence** (c74621b): with `--playout-time`, the last frame's audio stored
+   after its picture was never read: 1,536 samples of silence at the end (seen on the 700). Now the source
+   reads on to the next picture before the end. Test: cut after 8 frames, both interleavings.
+7. **araw never loaded after acap** (c7634eb): the session's switch to the software decoder loaded araw
+   with acap's capture alt still selected; the FX2 firmware refuses FPGA_BEGIN outside alt 0 (STATE):
+   "loading the FPGA image araw failed: STATE (nSTATUS 0, CONF_DONE 0)" every time. `pinnacle_bringup_load`
+   now selects alt 0 first. Checked on the 500.
+8. **`--decoder software` was dropped or came late** (bc2665d, b68fdd0): set right before a capture start
+   the choice was checked only after the posted commands, so the capture ran on acap without a word; and
+   the script runner brought the input up on acap before applying a `--decoder` given before the first
+   action, then switched. Now the session checks the choice before the posted commands and logs a switch,
+   and the runner applies a pre-step `--decoder` before the input comes up (araw at once). Replay tests:
+   decoder set + capture start at once = 1 switch before CAPTURING (0 before); a script with `--decoder
+   software` = 0 switches (1 before).
+9. **Playout start underran** (8ce6c88): the streams went on before the source's first pass, so a slow
+   first read / GOP (37 ms in the source at 11:31) showed as 701 underruns at the start. The timeline now
+   starts after the first pass has filled pin_anaplay. On the 700: 0 underruns on four uncached copies.

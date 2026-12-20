@@ -100,6 +100,7 @@ typedef struct {
     unsigned win_gap_ms[2], win_cb_us[2], win_events_gap_ms;
     /* the worker's ring (ring_bytes > 0) */
     size_t ring_bytes, ring_max_used;
+    unsigned ring_max_put_us, ring_max_put_wait_us;   /* pin_usbring_stats_t's */
     uint64_t ring_dropped_transfers, ring_dropped_bytes;   /* thrown away: the ring was full */
     unsigned cancel_failed;    /* libusb_cancel_transfer errors at the exit */
     unsigned stuck_transfers;  /* cancelled transfers that never completed (left behind: the loop
@@ -123,6 +124,12 @@ const char *pinnacle_fpkt_loop_summary(const pinnacle_fpkt_loop_stats_t *s, char
 
 /* A transfer status for a message ("completed", "timed out", "stall", "no device", ...). */
 const char *pinnacle_fpkt_status_name(int libusb_transfer_status);
+
+/* What a thread that runs libusb_handle_events* does with its return (vendor era: pinnacle_analog.c /
+ * pinnacle_stream.c; the read loop here, the playout's OUT event threads): 0 go on (done,
+ * LIBUSB_ERROR_INTERRUPTED: a signal, LIBUSB_ERROR_TIMEOUT), 1 stop: the stream has failed, nothing will
+ * complete any more (*gone, may be NULL: 1 for LIBUSB_ERROR_NO_DEVICE, the unit unplugged). */
+int pinnacle_usb_events_failed(int rc, int *gone);
 
 #define PINNACLE_FPKT_CANCEL_MS 1000u
 
