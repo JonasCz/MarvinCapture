@@ -887,16 +887,11 @@ static void play(pin_playout_t *p)
         goto out;
     }
     pin_anaplay_start(ap);
-    if (wr(p, PIN_FPKT_REG_CTRL, PIN_FPKT_CTRL_STREAMS) != 0) {
-        fail(p, PIN_ERR_USB, "the streams did not start%s", NULL);
-        goto off;
-    }
-    pthread_mutex_lock(&p->mu);
-    p->st.state = PIN_PLAYOUT_PLAYING;
-    p->st.ntsc = ntsc;
-    pthread_mutex_unlock(&p->mu);
-    pin_logf(PIN_LOG_INFO, "playout: %s, %s\n", p->o.source == PIN_PLAYOUT_FILE ? p->o.path : "the A/V sync clip",
-             ntsc ? "NTSC" : "PAL");
+    /* The streams (the image's timeline) start in the first pass below, after the source has filled
+     * pin_anaplay's queues: the first frames of a file take a while (the file read from disk, the
+     * decoder's first GOP), and with the timeline already running the image counted those
+     * milliseconds as underruns (701 lines at the start of a file on the 700, 2026-12-20). */
+    int streaming = 0;
 
     uint64_t frames_max = p->o.seconds > 0 ? (uint64_t)(p->o.seconds * (ntsc ? 30000.0 / 1001.0 : 25.0) + 0.5) : 0;
     uint64_t pushed = 0, last_poll = 0, audio_pushed = 0;
@@ -945,6 +940,19 @@ static void play(pin_playout_t *p)
                     file_next(&src, w, h);
                 file_push_audio(ap, &src, ntsc, pushed, &audio_pushed);
             }
+        }
+        if (!streaming) {
+            if (wr(p, PIN_FPKT_REG_CTRL, PIN_FPKT_CTRL_STREAMS) != 0) {
+                fail(p, PIN_ERR_USB, "the streams did not start%s", NULL);
+                break;
+            }
+            streaming = 1;
+            pthread_mutex_lock(&p->mu);
+            p->st.state = PIN_PLAYOUT_PLAYING;
+            p->st.ntsc = ntsc;
+            pthread_mutex_unlock(&p->mu);
+            pin_logf(PIN_LOG_INFO, "playout: %s, %s\n",
+                     p->o.source == PIN_PLAYOUT_FILE ? p->o.path : "the A/V sync clip", ntsc ? "NTSC" : "PAL");
         }
         t[1] = mono_us();
         /* lines while the USB queue takes them; underruns only when it runs low */
@@ -1025,7 +1033,6 @@ static void play(pin_playout_t *p)
     }
     status_poll(p, ap);
     publish(p, pin_anaplay_stats(ap), ntsc);
-off:
     p->hw.out_stop(p->hw.user);
     device_off(p);
     pthread_mutex_lock(&p->mu);
