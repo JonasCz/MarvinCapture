@@ -658,11 +658,27 @@ typedef struct {
     unsigned unlock_from, unlock_to; /* frames reported NO_VLOCK */
     unsigned stale_no;                /* frame + 1 whose rows 10-19 come stale (0: none) */
     uint8_t stale[576];
+    /* finished frames in order (a threaded decoder's queue): pulled only once more than `lag` are
+     * queued, or released by wait() (pin_anacap_decoder_t.wait) */
+    int64_t q_no[64];
+    uint64_t q_pos[64];
+    unsigned q_n, lag, released, waits;
 } fdec_t;
 
 static void fdec_emit(fdec_t *d, int64_t frame_start)
 {
     int64_t no = asyn_raw_frame_no(d->line0, d->bpp);
+    if (d->q_n < 64) {
+        d->q_no[d->q_n] = no;
+        d->q_pos[d->q_n++] = (uint64_t)frame_start;
+    }
+    if (d->ndecoded < 2048)
+        d->decoded[d->ndecoded++] = no;
+}
+
+/* the frame's bytes (its number in the first pixels) */
+static void fdec_make(fdec_t *d, int64_t no, uint64_t frame_start)
+{
     memset(d->frame, 0x80, 720 * 2 * 576);
     uint32_t u = (uint32_t)no;
     uint8_t b[4] = { (uint8_t)u, (uint8_t)(u >> 8), (uint8_t)(u >> 16), (uint8_t)(u >> 24) };
@@ -677,9 +693,7 @@ static void fdec_emit(fdec_t *d, int64_t frame_start)
     }
     d->ready = 1;
     d->ready_no = no;
-    d->ready_pos = (uint64_t)frame_start;
-    if (d->ndecoded < 2048)
-        d->decoded[d->ndecoded++] = no;
+    d->ready_pos = frame_start;
 }
 
 static int fdec_push(void *ctx, const uint8_t *data, size_t len)
@@ -711,8 +725,14 @@ static int fdec_push(void *ctx, const uint8_t *data, size_t len)
 static int fdec_pull(void *ctx, pin_anacap_rawframe_t *out)
 {
     fdec_t *d = ctx;
-    if (!d->ready)
+    if (!d->q_n || (d->q_n <= d->lag && !d->released))
         return 0;
+    if (d->released)
+        d->released--;
+    fdec_make(d, d->q_no[0], d->q_pos[0]);
+    d->q_n--;
+    memmove(d->q_no, d->q_no + 1, d->q_n * sizeof(d->q_no[0]));
+    memmove(d->q_pos, d->q_pos + 1, d->q_n * sizeof(d->q_pos[0]));
     d->ready = 0;
     out->width = 720;
     out->height = 576;
@@ -734,7 +754,18 @@ static int fdec_pull(void *ctx, pin_anacap_rawframe_t *out)
 
 static void fdec_drain(void *ctx)
 {
-    (void)ctx;
+    fdec_t *d = ctx;
+    d->released = d->q_n;   /* the end: everything out */
+}
+
+static int fdec_wait(void *ctx)
+{
+    fdec_t *d = ctx;
+    if (d->released >= d->q_n)
+        return 0;
+    d->released++;
+    d->waits++;
+    return 1;
 }
 
 static void fdec_init(fdec_t *d, const asyn_t *s)
@@ -753,6 +784,7 @@ typedef struct {
     int nodec;
     unsigned hold;
     int unl_pol;               /* policy.unlocked + 1, 0 = the default (PASS) */
+    int wait;                  /* the decoder has wait() */
 } raw_tw_t;
 
 static void raw_tweak(pin_anacap_config_t *cfg, void *u)
@@ -763,6 +795,8 @@ static void raw_tweak(pin_anacap_config_t *cfg, void *u)
         cfg->decoder.push = fdec_push;
         cfg->decoder.pull = fdec_pull;
         cfg->decoder.drain = fdec_drain;
+        if (t->wait)
+            cfg->decoder.wait = fdec_wait;
     }
     if (t->hold)
         cfg->raw_hold_max = t->hold;
@@ -780,6 +814,8 @@ typedef struct {
     unsigned unlock_from, unlock_to;
     int unl_pol;
     unsigned stale_no;   /* frame + 1 with 10 stale rows */
+    unsigned lag;        /* the decoder's frames come out this many frames late (its threads) */
+    int wait;            /* ... and it has wait() */
 } raw_case_t;
 
 static void run_raw(const char *name, const raw_case_t *rc)
@@ -802,7 +838,8 @@ static void run_raw(const char *name, const raw_case_t *rc)
     d.unlock_from = rc->unlock_from;
     d.unlock_to = rc->unlock_to;
     d.stale_no = rc->stale_no;
-    raw_tw_t tw = { &d, rc->nodec, rc->hold, rc->unl_pol };
+    d.lag = rc->lag;
+    raw_tw_t tw = { &d, rc->nodec, rc->hold, rc->unl_pol, rc->wait };
     pin_anacap_t *c = mk(&r, PIN_ANACAP_ARAW, rc->ntsc, raw_tweak, &tw);
     CHECK(c != NULL, "new");
     if (rc->packets) {
@@ -872,6 +909,8 @@ static void run_raw(const char *name, const raw_case_t *rc)
             CHECK(st->raw_held > 0, "records held until the phase was known");
         CHECKEQ(st->raw_unknown, 0, "no record sent with an unknown phase");
     }
+    if (rc->lag && rc->wait)
+        CHECK(st->dec_waits > 0 && st->frames_late == 0, "due slots waited for the decoder's late frames");
     if (rc->coded) {
         CHECKEQ(st->raw_coded, s.records, "coded records");
         CHECKEQ(st->raw_badcode, 0, "all decodable");
@@ -909,6 +948,12 @@ static void test_araw(void)
     rc.frames = 8;
     rc.decimated = 1;
     run_raw("PAL, decimated (composite)", &rc);
+    /* a threaded decoder's frames come out late (here 6 frames: composite fields queued on its
+     * threads; the slots' latency is 3): a due slot waits for them (decoder.wait), none repeated */
+    rc.frames = 16;
+    rc.lag = 6;
+    rc.wait = 1;
+    run_raw("PAL, decimated, the decoder's frames 6 late, slots wait for them", &rc);
     memset(&rc, 0, sizeof(rc));
     rc.frames = 6;
     rc.nodec = 1;
