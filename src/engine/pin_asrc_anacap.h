@@ -72,6 +72,10 @@ typedef struct pin_asrc_hw {
     void (*free)(void *user);
     int replay;                   /* a dump: the run is paced to real time and the ring never drops */
     int no_status;                /* no SAA7113 status (replay): get_status follows the stream */
+    /* Optional: the clock the stream is timed by, in ms (the ring's arrival stamps, the run's ticks,
+     * the host buffer's lag and keep-up verdict); NULL = the monotonic clock. A test's model sets
+     * its stream time here, so the verdicts do not depend on how the test machine schedules. */
+    uint64_t (*now_ms)(void *user);
 } pin_asrc_hw_t;
 
 /* The source's ops (pin_session_set_analog_source). open uses pin_asrc_hw_device() for a unit and

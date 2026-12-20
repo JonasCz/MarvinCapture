@@ -493,12 +493,18 @@ void pin_asrc_anacap_set_hw_factory(int (*make)(const pin_asrc_open_t *o, pin_as
     g_hw_factory = make;
 }
 
+/* The stream's clock (pin_asrc_hw_t.now_ms): the monotonic one unless the hardware has its own. */
+static uint64_t src_now(const src_t *c)
+{
+    return c->hw.now_ms ? c->hw.now_ms(c->hw.user) : mono_ms();
+}
+
 /* the reader's data callback: on the USB thread, so only the copy into the ring (never waits there;
  * a replay ring waits for room, its reader is no USB thread) */
 static void ring_put(void *user, unsigned ep, const uint8_t *data, size_t len)
 {
     src_t *c = user;
-    pin_usbring_put(c->ring, ep, data, len, mono_ms());
+    pin_usbring_put(c->ring, ep, data, len, src_now(c));
 }
 
 static int wr(src_t *c, uint8_t reg, uint8_t v)
@@ -1040,28 +1046,32 @@ static size_t drain(src_t *c, uint8_t **tmp, size_t *tmp_cap, unsigned wait_ms, 
     size_t fed = 0;
     unsigned ep = 0;
     size_t n;
-    uint64_t t = 0, t0 = mono_ms();
+    uint64_t t = 0, t0 = src_now(c);
     /* at most a tick's worth: a slow decoder must not hold off the tick (keepup_tick, commands) */
-    while (!c->cb_stop && fed < max_bytes && (!fed || mono_ms() - t0 < TICK_MS)) {
+    while (!c->cb_stop && fed < max_bytes && (!fed || src_now(c) - t0 < TICK_MS)) {
         n = pin_usbring_take(c->ring, tmp, tmp_cap, &ep, &t, fed ? 0 : wait_ms);
         if (!n) {
             c->drained = 1;   /* nothing waiting: caught up */
             break;
         }
         c->taken_t = t;
-        pin_anacap_feed(c->ac, ep, *tmp, n, mono_ms());
+        pin_anacap_feed(c->ac, ep, *tmp, n, src_now(c));
         fed += n;
     }
     return fed;
 }
 
 /* how the run thread keeps up (a tick; live runs only): pin_keepup, the status, a log line per
- * change */
+ * change. now: taken right here (the tick's own work, the decoder fed held records, may have stalled
+ * since the loop read the clock). The lag: how long ago the last data the decoding took arrived, while
+ * data waits in the ring; "the ring ran empty" (drained) may be from before such a stall, so the ring
+ * itself says whether anything waits: that missed a 1.5 s stall in the tick (lag 0, and by the next
+ * tick a fast decoder had half the backlog done). */
 static void keepup_tick(src_t *c, uint64_t now)
 {
     pin_usbring_stats_t rs;
     pin_usbring_stats(c->ring, &rs);
-    unsigned lag = c->drained || !c->taken_t || now < c->taken_t ? 0 : (unsigned)(now - c->taken_t);
+    unsigned lag = !rs.used || !c->taken_t || now < c->taken_t ? 0 : (unsigned)(now - c->taken_t);
     pin_keepup_state_t st = pin_keepup_update(&c->ku, now, rs.used, lag, c->drained, rs.overflows);
     c->drained = 0;
     pthread_mutex_lock(&c->cmu);
@@ -1131,7 +1141,7 @@ static pinnacle_status_t src_run(void *ctx, const pin_asrc_sink_t *sink, pin_asr
             result = PINNACLE_ERR_USB_TRANSFER;
             break;
         }
-        uint64_t t0 = mono_ms(), last_tick = 0, last_data = t0;
+        uint64_t t0 = src_now(c), last_tick = 0, last_data = t0;
         {
             pin_usbring_stats_t rs0;
             pin_usbring_stats(c->ring, &rs0);
@@ -1143,14 +1153,14 @@ static pinnacle_status_t src_run(void *ctx, const pin_asrc_sink_t *sink, pin_asr
         uint64_t audio0 = c->audio_delivered;
         int ended = 0;
         while (!*stop && !c->cb_stop) {
-            uint64_t now = mono_ms();
+            uint64_t now = src_now(c);
             /* a replay plays in real time: the audio delivered is the stream's clock */
             int ahead = c->hw.replay &&
                         (double)(c->audio_delivered - audio0) / 48.0 > (double)(now - t0) + 100.0;
             size_t fed = ahead ? 0 : drain(c, &tmp, &tmp_cap, 10, 1u << 20);
             if (ahead)
                 c->hw.sleep_ms(c->hw.user, 5);
-            now = mono_ms();
+            now = src_now(c);
             if (fed)
                 last_data = now;
             if (now - last_tick >= TICK_MS) {
@@ -1166,7 +1176,7 @@ static pinnacle_status_t src_run(void *ctx, const pin_asrc_sink_t *sink, pin_asr
                 swdec_gain(c);
                 counters_update(c);
                 if (!c->hw.replay)
-                    keepup_tick(c, now);
+                    keepup_tick(c, src_now(c));
                 if (sink->tick && sink->tick(sink->user)) {
                     c->cb_stop = 1;
                     break;
@@ -1194,8 +1204,8 @@ static pinnacle_status_t src_run(void *ctx, const pin_asrc_sink_t *sink, pin_asr
         if (!ended) {
             /* what arrived before the streams went off; a backlog the decoder cannot finish within
              * 2 s is left (the capture ended before the stop: nothing waits for those frames) */
-            uint64_t td = mono_ms();
-            while (drain(c, &tmp, &tmp_cap, 0, UINT64_MAX) > 0 && mono_ms() - td < 2000)
+            uint64_t td = src_now(c);
+            while (drain(c, &tmp, &tmp_cap, 0, UINT64_MAX) > 0 && src_now(c) - td < 2000)
                 ;
             size_t left = pin_usbring_used(c->ring);
             if (left)

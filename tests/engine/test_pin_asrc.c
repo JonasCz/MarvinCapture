@@ -66,6 +66,8 @@ typedef struct {
     uint64_t *pk_ms;              /* the packet's time in the stream (live pacing) */
     size_t npk, cap;
     int live;                     /* a unit at its own pace: packets at their stream time, the ring never waits */
+    uint64_t vclock;              /* live: the model's stream time (ms, from VCLOCK0), the source's clock
+                                   * (pin_asrc_hw_t.now_ms): the stream time of the packet sent last */
     pthread_t th;
     int running;
     volatile int stop;
@@ -134,6 +136,14 @@ static uint64_t now_ms_(void)
     return (uint64_t)ts.tv_sec * 1000u + (uint64_t)ts.tv_nsec / 1000000u;
 }
 
+/* The model's clock: what the source times the stream by (its ring stamps, ticks, lag, verdicts), and
+ * what the fake decoder's speed and stalls are measured in. So the keep-up verdicts follow the modelled
+ * stream, not how busy the test machine is (a full parallel ctest delayed this thread, and the 1.5 s
+ * stall showed less lag than it caused). */
+#define VCLOCK0 1000u
+static uint64_t vnow(void) { return __atomic_load_n(&M.vclock, __ATOMIC_ACQUIRE); }
+static uint64_t m_now(void *u) { (void)u; return vnow(); }
+
 static void *m_main(void *a)
 {
     (void)a;
@@ -148,6 +158,8 @@ static void *m_main(void *a)
             struct timespec ts = { 0, 1000000 };
             nanosleep(&ts, NULL);
         }
+        if (M.live)
+            __atomic_store_n(&M.vclock, VCLOCK0 + M.pk_ms[i], __ATOMIC_RELEASE);
         M.data(M.cb, M.pk_ep[i], M.pk + i * PIN_FPKT_SIZE, PIN_FPKT_SIZE);
     }
     M.ended = 1;
@@ -198,6 +210,7 @@ static int make_hw(const pin_asrc_open_t *o, pin_asrc_hw_t *hw, char *why, size_
     hw->sleep_ms = m_sleep;
     hw->free = m_free;
     hw->replay = !M.live;   /* the model sends faster than a unit: the ring waits for room (and the run paces) */
+    hw->now_ms = M.live ? m_now : NULL;
     return 0;
 }
 
@@ -213,6 +226,7 @@ static void model_reset(int design)
     M.regs[3] = 4;
     M.regs[0x3e] = 1;
     M.regs[0x30] = 0x0d;   /* codec ready, BIT_CLK and LLC running: the codec needs no reset */
+    M.vclock = VCLOCK0;
 }
 
 /* ------------------------------------------------------------------ the sink */
@@ -386,33 +400,39 @@ static uint64_t fd_bytes, fd_next, fd_f0;
 static int fd_ready;
 static uint64_t fd_pos;
 static unsigned fd_bpp = 2;          /* bytes a pair: 2 S-Video, 1 composite (decimated) */
-static double fd_speed;              /* > 0: decodes at this multiple of real time (sleeps) */
+static double fd_speed;              /* > 0: decodes at this multiple of real time (model time) */
 static uint64_t fd_stall_at;         /* > 0: once at this many bytes, stalls fd_stall_ms (a host stall) */
 static unsigned fd_stall_ms;
-static double fd_debt_ms;
+static double fd_busy_until;         /* fd_speed: the model time its work so far takes it to */
 
-static void fd_sleep_ms(unsigned ms)
+/* The decoder busy until model time t: waits for the model's stream to get there (not once the
+ * stream is over or stopped: nothing moves the clock then). */
+static void fd_wait_model(double t)
 {
-    struct timespec ts = { (time_t)(ms / 1000u), (long)(ms % 1000u) * 1000000L };
-    nanosleep(&ts, NULL);
+    while ((double)vnow() < t && !M.stop && !M.ended) {
+        struct timespec ts = { 0, 1000000 };
+        nanosleep(&ts, NULL);
+    }
 }
 static uint8_t fd_frame[720 * 2 * 576];
-static mcd_decoder_t *fd_create(const mcd_config_t *c) { (void)c; fd_bytes = 0; fd_next = 1; fd_ready = 0; fd_debt_ms = 0; return (mcd_decoder_t *)(uintptr_t)0x10; }
+static mcd_decoder_t *fd_create(const mcd_config_t *c) { (void)c; fd_bytes = 0; fd_next = 1; fd_ready = 0; fd_busy_until = 0; return (mcd_decoder_t *)(uintptr_t)0x10; }
 static void fd_destroy(mcd_decoder_t *d) { (void)d; }
 static int fd_push(mcd_decoder_t *d, const uint8_t *p, size_t n)
 {
     (void)d;
     (void)p;
     if (fd_stall_at && fd_bytes < fd_stall_at && fd_bytes + n >= fd_stall_at)
-        fd_sleep_ms(fd_stall_ms);
+        fd_wait_model((double)vnow() + fd_stall_ms);   /* stalls while the stream goes on */
     fd_bytes += n;
     if (fd_speed > 0) {
-        fd_debt_ms += (double)n / fd_bpp / 13500.0 / fd_speed;   /* 13.5 M pairs a second */
-        if (fd_debt_ms >= 5) {   /* what it actually slept (coarse sleeps on Windows) */
-            uint64_t t = now_ms_();
-            fd_sleep_ms((unsigned)fd_debt_ms);
-            fd_debt_ms -= (double)(now_ms_() - t);
-        }
+        /* n bytes take it n / (13.5 M pairs a second * speed), from when it is free: when its last
+         * work ended, unless it was idle (waited for data) for longer than a wait overshoots (a
+         * coarse sleep must not slow it) */
+        double t = (double)vnow();
+        double from = fd_busy_until > t - 50 ? fd_busy_until : t;
+        fd_busy_until = from + (double)n / fd_bpp / 13500.0 / fd_speed;
+        if (fd_busy_until - t >= 5)
+            fd_wait_model(fd_busy_until);
     }
     return 0;
 }
@@ -548,7 +568,7 @@ static int ku_tick(void *user)
         u->behind = 1;
     if (hb.state == PIN_KEEPUP_CANNOT && !u->cannot) {
         u->cannot = 1;
-        u->cannot_ms = now_ms_() - u->t0;
+        u->cannot_ms = vnow() - u->t0;   /* stream time */
         u->at_cannot = hb;
         *u->stop = 1;   /* what the session does: the capture ends */
     }
@@ -624,7 +644,7 @@ static void keepup_run(double seconds, size_t ring, double speed, uint64_t stall
     u->ctx = ctx;
     u->stop = &stop;
     u->k = k;
-    u->t0 = now_ms_();
+    u->t0 = vnow();
     pin_asrc_sink_t sink = { ku_video, ku_audio, ku_tick, u };
     pin_asrc_stats_t stats;
     memset(&stats, 0, sizeof(stats));
@@ -647,19 +667,23 @@ static void test_keepup(void)
     printf("slow decoder: cannot keep up after %llu ms: %s; %u slots, %u repeated\n",
            (unsigned long long)u.cannot_ms, u.at_cannot.why, k.frames, k.repeated);
     CHECK(u.cannot, "a decoder at 0.5x: cannot keep up");
-    CHECK(u.cannot_ms > 1000 && u.cannot_ms < 3500, "...within ~2 s (80 % of 16 MB at ~7 MB/s)");
+    CHECK(u.cannot_ms > 1500 && u.cannot_ms < 2500, "...within ~2 s of stream time (80 % of 16 MB at ~7 MB/s)");
     CHECK(u.at_cannot.lost == 0, "...before a transfer was thrown away");
     CHECK(strstr(u.at_cannot.why, "host buffer") != NULL, "...says why");
     CHECK(k.repeated == 0, "no slot repeated up to the stop");
 
-    /* a fast decoder that stalls 1.5 s once after 1 s of input (a host stall), a 32 MB buffer
+    /* a fast decoder that stalls 1.5 s (of the model's stream time) once after 1 s of input (a host
+     * stall), a 32 MB buffer
      * (2.2 s of composite): behind, caught up, every slot a fresh frame, nothing lost */
     keepup_run(4.0, 32u << 20, 0, (uint64_t)(1.0 * 25 * 625 * 864), 1500, &u, &k);
     printf("1.5 s stall: behind %u ms at most, buffer %zu of %zu KiB at most; %u slots, %u fresh, %u repeated, "
            "lost %llu, state at the end %d\n", u.last.max_lag_ms, u.last.max_used >> 10, u.last.cap >> 10,
            k.frames, k.fresh, k.repeated, (unsigned long long)u.last.lost, u.last.state);
     CHECK(!u.cannot, "1.5 s stall: absorbed (never 'cannot')");
-    CHECK(u.behind && u.last.max_lag_ms >= 1300, "1.5 s stall: behind for a while");
+    /* the decoder took its last data before the stall and the stream ran on 1.5 s (model time)
+     * meanwhile: the first tick after it sees at least that (the tick reads the clock itself and the
+     * ring's own fill, so a stall in the tick's own work counts too) */
+    CHECK(u.behind && u.last.max_lag_ms >= 1500 && u.last.max_lag_ms < 1800, "1.5 s stall: behind for a while");
     CHECK(u.last.lost == 0, "1.5 s stall: nothing thrown away");
     CHECK(k.repeated == 0 && k.frames >= 85, "1.5 s stall: every slot fresh");
     CHECK(u.last.state == PIN_KEEPUP_OK, "1.5 s stall: caught up again");
