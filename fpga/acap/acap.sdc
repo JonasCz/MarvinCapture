@@ -3,7 +3,7 @@
 # gray code and 2-FF synchronisers.
 create_clock -name ifclk -period 20.833 [get_ports ifclk]
 create_clock -name llc -period 35.0 [get_ports llc]
-# BIT_CLK: since HDL rev 5 (acap-image.md 16.5) a data input sampled on both IFCLK edges, like SDATA_IN
+# BIT_CLK: since HDL rev 5 (docs/reference/fpga-acap.md#ac-link-audio-on-ifclk) a data input sampled on both IFCLK edges, like SDATA_IN
 # (asynchronous, into first-stage registers: no timing path to analyse). The clock stays declared for
 # acap_acd (ACDIAG = 1), whose old receiver is still clocked by BIT_CLK; there it covers that domain.
 create_clock -name ac_bitclk -period 81.38 [get_ports ac_bitclk]

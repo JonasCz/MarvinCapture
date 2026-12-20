@@ -1,4 +1,4 @@
-// aplay_video: the LLC side of aplay (docs/handoff/aplay-image.md section 3.3): BT.656 raster
+// aplay_video: the LLC side of aplay (docs/reference/fpga-aplay.md#video-timeline): BT.656 raster
 // generator (PAL 625 / NTSC 525), test patterns, the line player over NSLOT line slots in M4K
 // (written by the IFCLK side), the pixel-bus output stage, and the LLC counters with their snapshot.
 //
@@ -127,7 +127,7 @@ module aplay_video #(
     end
 
     // ------------------------------------------------------------ line player
-    // One record per timeline line (aplay-image.md 3.3): TL tag, that line's audio samples, and video
+    // One record per timeline line (docs/reference/fpga-aplay.md#video-timeline): TL tag, that line's audio samples, and video
     // for content lines. The slots are not a ring: the IFCLK side fills any free slot, the player picks
     // by tag. Queued = full, not the slot on screen (kept for video repeats) and not being copied.
     // Queued lines with tag < TL are late and are dropped at any time (one per cycle). At the start of

@@ -5053,7 +5053,7 @@ static int analog_tick(void *user)
     int raw_c = 0;
     int have_c = s->asrc->counters && s->asrc->counters(s->asrc_ctx, &ast_c, &raw_c) == 0;
     if (have_c) {
-        /* audio damaged on the AC-link (acap-image.md section 16): counted and logged, never hidden */
+        /* audio damaged on the AC-link (docs/reference/fpga-acap.md#ac-link-audio-on-ifclk): counted and logged, never hidden */
         uint64_t dmg = ast_c.audio_spikes[0] + ast_c.audio_spikes[1] + ast_c.audio_aclink_errors;
         double tn = pin_session_now();
         if (dmg < s->aclink_logged)
@@ -5271,7 +5271,7 @@ static int swdec_opts_locked(const pin_session_t *s, mcd_config_t *mc)
     mc->size = sizeof(*mc);
     mc->chroma_delay = SW_OPT(s, PIN_CTL_SW_CHROMA_DELAY) / 10.0f;      /* (guess) pixels = samples here */
     mc->h_offset = (float)SW_OPT(s, PIN_CTL_SW_H_POSITION);
-    mc->flags = (SW_OPT(s, PIN_CTL_SW_TBC) ? 0u : MCD_NO_TBC) | (SW_OPT(s, PIN_CTL_SW_DELAY_LINE) ? 0u : MCD_NO_DELAY_LINE) |
+    mc->flags = (SW_OPT(s, PIN_CTL_SW_DELAY_LINE) ? 0u : MCD_NO_DELAY_LINE) |
                 (s->want_picture.force_colour ? MCD_FORCE_COLOUR : 0u);
     return SW_OPT(s, PIN_CTL_SW_AUTO_GAIN) != 0;
 }

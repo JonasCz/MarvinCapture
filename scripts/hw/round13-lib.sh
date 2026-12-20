@@ -207,7 +207,7 @@ r13_roles() {
         [ "$spec" != "$e" ] || input="composite"
         case "$input" in svideo|composite) ;; *) r13_die "capture $e: input svideo or composite" ;; esac
         r13_pick "$spec"
-        case "$R_MODEL" in 500|510|700|710) ;; deluxe) echo "note: analog capture on the Deluxe is untested (same FPGA wiring as the 500, board-unknowns.md; no POWER op)" ;; *) r13_die "unknown capture model $R_MODEL" ;; esac
+        case "$R_MODEL" in 500|510|700|710) ;; deluxe) echo "note: analog capture on the Deluxe is untested (same FPGA wiring as the 500, docs/board-schematic.md 8; no POWER op)" ;; *) r13_die "unknown capture model $R_MODEL" ;; esac
         [ "$R_ID" = "$P_ID" ] && r13_die "$R_ID is the playout box: one image at a time, it cannot capture too"
         for ((j = 0; j < NCAP; j++)); do [ "${CAP_ID[$j]}" = "$R_ID" ] && r13_die "$R_ID given twice"; done
         CAP_ID[$NCAP]="$R_ID"; CAP_MODEL[$NCAP]="$R_MODEL"; CAP_SERIAL[$NCAP]="$R_SERIAL"; CAP_INPUT[$NCAP]="$input"
@@ -423,9 +423,9 @@ r13_check_all() {
     return $rc
 }
 
-# aplay on the playout box (aplay-image.md sections 4-6): SAA7113 VPO off (checked), ADV7179 reset
+# aplay on the playout box (docs/reference/fpga-aplay.md#registers, #device-set-up-sequence): SAA7113 VPO off (checked), ADV7179 reset
 # and set up for S-Video AND composite at once (MR1 = 0x10 all DACs on, MR3 = 0x08: DAC A = Y,
-# B = CVBS, C = C; on the 700 they go to ST18 S-Video and ST4 composite, board-unknowns.md; the
+# B = CVBS, C = C; on the 700 they go to ST18 S-Video and ST4 composite, docs/board-schematic.md 3.10; the
 # Deluxe's jack wiring is not confirmed: check both outputs), the codec (AC-link) for the tone /
 # beep, the source, PIXOE (the tool's interlock reads SAA 0x11 first), TR0 toggle.
 r13_playout_setup() {
@@ -443,7 +443,7 @@ r13_playout_load() {
 
 # r13_playout_config SOURCE: the device set-up after an aplay image (any variant) is loaded.
 # ONE fw-script run (one process): every tool open raises FX2 PA3, and PA3 high clears aplay's register 20
-# b0 RUN, b1 PIXOE and b4 AC-link (aplay-image.md, register 20). Round 13 (2026-12-19): the set-up was
+# b0 RUN, b1 PIXOE and b4 AC-link (docs/reference/fpga-aplay.md, register 20). Round 13 (2026-12-19): the set-up was
 # spread over ~30 tool runs and never took PA3 low, so the player sent black and silence while every write
 # was acknowledged. The script takes PA3 low first and leaves it low at its end; the next open of the
 # playout box (another tool run, the EEPROM guard) stops the player again, so nothing may open it while
@@ -451,8 +451,8 @@ r13_playout_load() {
 r13_playout_config() {
     local src="$1" id="$P_ID" s21 mr0 mr4 fsc sc reg r20
     [ -n "$id" ] || r13_die "no playout box (PLAYOUT=deluxe|700)"
-    # register 21 (aplay-image.md): b2:0 video (1 bars, 2 ramp, 3 counter + flash on mid-grey), b5:4 audio
-    # (1 tone, 2 beep in flash frames, 3 silence); the silent ones for the audio-spike checks (acap-image.md 16.3)
+    # register 21 (docs/reference/fpga-aplay.md): b2:0 video (1 bars, 2 ramp, 3 counter + flash on mid-grey), b5:4 audio
+    # (1 tone, 2 beep in flash frames, 3 silence); the silent ones for the audio-spike checks (docs/reference/fpga-acap.md#the-slip)
     case "$src" in bars) s21=11 ;; flash) s21=23 ;; ramp) s21=12 ;; host) s21=00 ;;
         grey) s21=33 ;; grey-tone) s21=13 ;; bars-silent) s21=31 ;; ramp-silent) s21=32 ;;
         *) r13_die "playout source bars | flash | ramp | host | grey | grey-tone | bars-silent | ramp-silent" ;; esac

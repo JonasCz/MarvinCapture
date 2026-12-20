@@ -6,7 +6,7 @@
  * PA1 = 0 powers the FPGA and the analog section (700, hardware A/B finding
  * 2026-12-18; the front LED only shows the rail). The vendor firmware: boot
  * PA1 = 1, `0c 01` (0x11B3) powers up, `0c 00` (0x13EB) powers down
- * (docs/handoff/fx2-vendor-firmware.md sections 6 and 9, disassembly of
+ * (docs/reference/fx2-firmware.md#vendor-ep1-ops, #vendor-500700-port-pins, disassembly of
  * ee700.bin). This is the only code that changes PA1 or its OE bit (through
  * ports_pwr; static_check.py refuses any other caller). The takeover never
  * moves it: power_init only reads the inherited state.
@@ -31,7 +31,7 @@
  * makes PA7 FLAGD, and then IOA.7 / OEA.7 do not reach the pin (TRM 13.4,
  * Fig. 13-3b). The net is also the FW3226 INTA# (open drain) and FPGA pad
  * 124, so OEA.7 = 0 keeps PA7 an input should PORTACFG.7 ever be cleared
- * (fx2-own-firmware.md 5a; sim_test checks it).
+ * (docs/reference/fx2-firmware.md#fpga-and-analog-power-pa1; sim_test checks it).
  *
  * POWER_DOWN (vendor `0c 00`: IFCONFIG = 0xDF; PD2 = 0, PA3 = 1, PD0 = PD1 =
  * PD3 = 0; OEA = 0x02, OEB = 0, OED = 0; PA1 = 1), outputs safe first:
@@ -67,6 +67,7 @@ static void put_state(__xdata uint8_t *out)
 
 static void power_up(void)
 {
+    FPGA_STAMP_CLEAR();                                         /* nCONFIG goes low below */
     ports_iod_raw((uint8_t)(sh_iod & 0x80));                    /* 1 */
     ports_write(PORT_IOA, (uint8_t)(sh_ioa | LINE_FPGA_BLK_BIT)); /* 2 */
     ports_write(PORT_OEA, (uint8_t)(OEA | LINE_FPGA_BLK_BIT));
@@ -79,6 +80,7 @@ static void power_up(void)
 
 static void power_down(void)
 {
+    FPGA_STAMP_CLEAR();
     ports_iod_raw((uint8_t)(sh_iod & 0x80));                    /* 1 */
     ports_write(PORT_IOA, (uint8_t)(sh_ioa | LINE_FPGA_BLK_BIT)); /* 2 */
     if (IFCONFIG != POWER_DOWN_IFCONFIG)                        /* 3 */

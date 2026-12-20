@@ -1,32 +1,33 @@
 #!/usr/bin/env python3
-"""Safety lint for our own FPGA images (own-bitstreams-plan.md, phase 0).
+"""Safety lint for our own FPGA images (docs/reference/fpga-images.md#design-decisions, phase 0).
 
-usage (on the Mac or the build host; the classifier runs locally with this Python, which needs numpy):
+usage (any python3; no numpy needed):
   python3 scripts/re/lint_rbf.py IMAGE.rbf --allow PINS --drive NAME [--od PINS] [--pullup PINS]
-                                 [--tristate PINS] [--fit FIT.rpt] [--table DRIVE-TABLE]
+                                 [--tristate PINS] [--fit FIT.rpt] [--log BUILD.log] [--table DRIVE-TABLE]
 
   PINS is a comma list, e.g. --allow 1,2,3,4,5,6,7,144,127,128,130,131,132 --od 143
   NAME is the image's entry in the drive table (scripts/re/drive-table.txt), e.g. --drive acap30
 
-Two independent gates; both must pass.
+Gates (owner 2026-12-20: we trust Quartus, so the gates read what Quartus reports, not the bitstream;
+the bitstream classifier gate and the seed searches it needed are gone):
 
-1. Bitstream gate: `solve_coded.py classify docs/handoff/fpga-re-data/dbx.json IMAGE.rbf`. A pad outside --allow/--od must
-   classify, with an exact match, as U (unused), I (input) or R (registered input); P (input with weak
-   pull-up) only for pads in --pullup. Plus drive + slew from the bitstream (rbf_drive.py with
-   docs/handoff/fpga-re-data/drive-bits.json): every pad with an output buffer must have the drive and
-   slew the table gives for it. The decoded set of pads with an output buffer must equal the fit
-   report's Output + Bidir pads (so this gate cannot pass with nothing decoded) and lie within --allow
-   + --od.
-2. Fit-report gate (IMAGE's Quartus .fit.rpt, default: next to the .rbf, same base name): every output
+1. Fit-report gate (IMAGE's Quartus .fit.rpt, default: next to the .rbf, same base name): every output
    or bidir pin must be in --allow or --od; every --od pin must be open drain; no pin has bus hold; a weak
    pull-up only on --pullup pads; in the "All Package Pins" table no pad outside the lists is an output
    or bidir; every --tristate pad (allowed pads that must never be driven permanently, e.g. PCI) has an
    output enable: "Output Enable Register" = yes or a non-empty "Output Enable Source" (or is an input).
+   Every pin of the design was placed by its .qsf ("Location assigned by" = User: no port auto-placed).
    Drive strength and slew: every output or bidir pad has the "Current Strength" and "Slow Slew Rate"
    the drive table gives for the image (--drive NAME); a driven pad the image's table does not list
    fails (no silent default).
+2. Build-log gate (IMAGE's .build.log next to the .rbf, --log FILE; required): no "No exact pin location
+   assignment" (a port Quartus placed itself), and the fitter ran on this image (the log names it).
+   Location assignments to nodes that do not exist (the shared board pin file,
+   fpga/common/marvin700_pins.qsf, names every board net; an image declares only the ports it uses) are
+   expected and stay unreserved tri-stated inputs. The source-level check scripts/re/check_pins.py
+   (ctest fpga_pin_assignments) covers port names and pin numbers.
 
-Hard floors (both gates, independent of the table: a table edit cannot relax them; review 2026-12-19):
+Hard floors (independent of the table: a table edit cannot relax them; review 2026-12-19):
   AC-link 57 / 61, when driven: at most 4 mA (24 mA fast there is the known LLC aggressor);
   FD 1-7, 144 and the FIFO strobes / address 127, 128, 130-133: at least 16 mA (4 mA broke the FIFO);
   PCI pads: at least 16 mA; VPO 47-53, 55: never driven unless the table lists it (no default by omission).
@@ -34,7 +35,7 @@ Hard floors (both gates, independent of the table: a table edit cannot relax the
 Drive-strength rule: phase 0 found that 4 mA on FD / FIFOADR breaks the FIFO interface; round 11
 (2026-12-18) found that the AC'97 SDATA_OUT at 24 mA fast couples onto LLC (pad 17) on the 500. Since
 2026-12-19 (owner) every image follows a per-bus table backed by what the vendor bitstreams use
-(docs/handoff/crosstalk-audit.md sections 7-8): FD / FIFO strobes 24 mA (fast at 48 MHz, slow at 30 MHz),
+(docs/reference/fpga-images.md#what-the-vendor-images-use, #drive-strength-and-slew): FD / FIFO strobes 24 mA (fast at 48 MHz, slow at 30 MHz),
 PCI 24 mA fast, VPO and AC-link 4 mA slow, SDA 4 mA slow. The table is data
 (scripts/re/drive-table.txt), the .qsf assignments are generated from it (drive_table.py qsf), and this
 lint checks that Quartus applied exactly that and nothing else.
@@ -63,7 +64,7 @@ FLOOR_VPO = (47, 48, 49, 50, 51, 52, 53, 55)                  # only when the ta
 
 
 def floor_check(src, pin, drive, want, errs):
-    """The hard floors for one driven pad (src: 'fit' / 'bitstream'); drive as '4mA'..'24mA'."""
+    """The hard floors for one driven pad (src: 'fit'); drive as '4mA'..'24mA'."""
     ma = MA.get(drive)
     if ma is None:
         errs.append('%s: pad %d drive %r not understood' % (src, pin, drive))
@@ -76,36 +77,10 @@ def floor_check(src, pin, drive, want, errs):
         errs.append('%s: pad %d (PCI) drives %s: at least 16mA (hard floor)' % (src, pin, drive))
     if pin in FLOOR_VPO and pin not in want:
         errs.append('%s: pad %d (VPO) is driven but the drive table does not list it (hard floor)' % (src, pin))
-DRIVE_BITS = os.path.join(REPO, 'docs', 'handoff', 'fpga-re-data', 'drive-bits.json')
-# the classifier's per-pad bit map (solve_coded.py solve on the coded reference designs, 2026-12-15;
-# copied from ~/fpga/dbx.json of the VM "re" on 2026-12-19, sha256 23cc2c0f...)
-DBX = os.path.join(REPO, 'docs', 'handoff', 'fpga-re-data', 'dbx.json')
 
 
 def pins(s):
     return sorted({int(x) for x in s.split(',') if x.strip()}) if s else []
-
-
-def classify_gate(rbf, allow, od, pullup, errs):
-    r = subprocess.run([sys.executable, '-I', os.path.join(REPO, 'scripts', 're', 'solve_coded.py'), 'classify',
-                        DBX, os.path.abspath(rbf)], capture_output=True, text=True, cwd=REPO)
-    if r.returncode != 0:
-        raise SystemExit(print(r.stdout + r.stderr) or 2)
-    seen = 0
-    for line in r.stdout.splitlines():
-        m = re.match(r'\s+PIN_(\d+)\s+(\S)\s', line)
-        if not m:
-            continue
-        seen += 1
-        pin, mode = int(m.group(1)), m.group(2)
-        if pin in allow or pin in od:
-            continue
-        ok = set('UIR') | (set('P') if pin in pullup else set())
-        if mode not in ok or 'NO EXACT MATCH' in line:
-            errs.append('bitstream: ' + line.strip())
-    if seen < 90:
-        errs.append('bitstream: classifier listed only %d pads' % seen)
-    return seen
 
 
 def tables(rpt):
@@ -140,30 +115,17 @@ def norm_current(cs):
     return c.replace('ma', 'mA') if re.fullmatch(r'\d+ma', c) else (cs or '?')
 
 
-def drive_gate(rbf, want, errs, fit_drv, allow, od):
-    """Bitstream side of the drive rule: decode drive + slew of every pad with an output buffer. The
-    decoded drivers must be exactly the fit report's Output + Bidir pads (fit_drv; None: the fit
-    report was unreadable, an error already) and lie within allow + od."""
-    import rbf_drive
-    db = rbf_drive.json.load(open(DRIVE_BITS))
-    dec = set()
-    for pin, x in sorted(rbf_drive.decode_image(db, rbf).items()):
-        if not x['drv']:
-            continue
-        dec.add(pin)
-        if pin not in want:
-            errs.append('bitstream: pad %d drives %s %s but the image\'s drive table does not list it' % (pin, x['drive'], x['slew']))
-        elif (x['drive'], x['slew']) != want[pin]:
-            errs.append('bitstream: pad %d drives %s %s, the drive table says %s %s' % (pin, x['drive'], x['slew'], *want[pin]))
-        floor_check('bitstream', pin, x['drive'], want, errs)
-    if not dec:
-        errs.append('bitstream: no output driver decoded (drive bits database?)')
-    if fit_drv is not None and dec != fit_drv:
-        errs.append('bitstream: decoded drivers %s differ from the fit report\'s output / bidir pads %s (only decoded %s, only in the fit %s)'
-                    % (sorted(dec), sorted(fit_drv), sorted(dec - fit_drv), sorted(fit_drv - dec)))
-    if dec - set(allow) - set(od):
-        errs.append('bitstream: drivers outside --allow / --od: %s' % sorted(dec - set(allow) - set(od)))
-    return len(dec)
+def log_gate(log, img, errs):
+    """The Quartus build log: no auto-placed pin, and it is the log of this image."""
+    if not os.path.exists(log):
+        errs.append('build log missing: %s' % log)
+        return
+    text = open(log, errors='replace').read()
+    for line in text.splitlines():
+        if re.search(r'No exact pin location assignment', line, re.I):
+            errs.append('log: ' + line.strip())
+    if not re.search(r'quartus_fit|Fitter was successful|Running Quartus II Fitter', text):
+        errs.append('log: %s does not look like a Quartus fit log' % os.path.basename(log))
 
 
 def fit_gate(rpt, allow, od, pullup, errs, tristate=frozenset(), want=None):
@@ -193,6 +155,11 @@ def fit_gate(rpt, allow, od, pullup, errs, tristate=frozenset(), want=None):
             except ValueError:
                 continue
             name = r.get('Name')
+            by = r.get('Location assigned by')
+            if by is not None and by != 'User':
+                errs.append('fit: pad %d (%s) was placed by %s, not by the .qsf' % (pin, name, by or '?'))
+            elif by is None and title in ('Input Pins', 'Output Pins', 'Bidir Pins'):
+                errs.append('fit: %s has no "Location assigned by" column' % title)
             if title in ('Output Pins', 'Bidir Pins') and pin not in allow and pin not in od:
                 errs.append('fit: %s %d (%s) is not allowed to drive' % (title[:-5].lower(), pin, name))
             if pin in od and r.get('Open Drain', 'no') != 'yes':
@@ -234,7 +201,8 @@ def main(argv):
         print(__doc__)
         return 2
     rbf = os.path.abspath(argv[1])
-    opt = {'--allow': '', '--od': '', '--pullup': '', '--tristate': '', '--drive': '', '--fit': '', '--table': ''}
+    opt = {'--allow': '', '--od': '', '--pullup': '', '--tristate': '', '--drive': '', '--fit': '', '--log': '',
+           '--table': ''}
     a = argv[2:]
     while a:
         if a[0] not in opt or len(a) < 2:
@@ -261,9 +229,9 @@ def main(argv):
     errs = []
     if len(data) != 78422:
         errs.append('%s is %d bytes, not 78,422' % (rbf, len(data)))
-    seen = classify_gate(rbf, set(allow), set(od), set(pullup), errs)
+    log = opt['--log'] or re.sub(r'\.rbf$', '.build.log', rbf)
     fit_drv = fit_gate(rpt, set(allow), set(od), set(pullup), errs, set(tristate), want)
-    ndrv = drive_gate(rbf, want, errs, fit_drv, allow, od)
+    log_gate(log, os.path.basename(rbf), errs)
     lint = rbf + '.lint'
     if errs:
         if real_table and os.path.exists(lint):
@@ -284,9 +252,9 @@ def main(argv):
     nd = {}
     for p, v in want.items():
         nd.setdefault('%s %s' % v, []).append(p)
-    print('PASS: %s (%d pads classified, %d output drivers decoded, fit report checked; allow %s, od %s, pullup %s%s; '
+    print('PASS: %s (fit report and build log checked, %d output / bidir pads; allow %s, od %s, pullup %s%s; '
           'drive table %s: %s); %s (crc %s)' % (
-        os.path.basename(rbf), seen, ndrv, j(allow), j(od) or '-', j(pullup) or '-',
+        os.path.basename(rbf), len(fit_drv or ()), j(allow), j(od) or '-', j(pullup) or '-',
         (', tristate ' + j(tristate)) if tristate else '', opt['--drive'],
         '; '.join('%s %s' % (k, j(sorted(v))) for k, v in sorted(nd.items())), wrote, crc))
     return 0

@@ -1,0 +1,427 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="2000" height="1640" viewBox="0 0 2000 1640">
+<title>500/510/700/710-USB board schematic (700-USB measured)</title>
+<style>
+  .t { font-family:Consolas,'DejaVu Sans Mono',monospace; fill:#111; }
+  .h { font-family:Consolas,'DejaVu Sans Mono',monospace; fill:#000; }
+  .s { font-family:Consolas,'DejaVu Sans Mono',monospace; fill:#444; }
+  .r { font-family:Consolas,'DejaVu Sans Mono',monospace; fill:#7a3e00; }
+  .w { font-family:Consolas,'DejaVu Sans Mono',monospace; fill:#0b3d91; }
+  .p { font-family:Consolas,'DejaVu Sans Mono',monospace; fill:#b34700; }
+  .chip { fill:#f6f8fc; stroke:#223; stroke-width:1.6; }
+  .conn { fill:#fbf7ee; stroke:#665; stroke-width:1.2; }
+  .note { fill:#ffffff; stroke:#999; stroke-width:1; }
+  .res { fill:#fff; stroke:#7a3e00; stroke-width:1.2; }
+  .m { fill:none; stroke:#111; stroke-width:1.4; }
+  .bus { fill:none; stroke:#111; stroke-width:4; }
+  .busp { fill:none; stroke:#3a6ea5; stroke-width:4; stroke-dasharray:10 5; }
+  .ph { fill:none; stroke:#3a6ea5; stroke-width:1.4; stroke-dasharray:6 4; }
+  .pend { fill:none; stroke:#d35400; stroke-width:2; stroke-dasharray:3 3; }
+  .dot { fill:#111; }
+</style>
+<rect x="0" y="0" width="2000" height="1640" fill="#ffffff"/>
+<text x="40" y="34" class="h" font-size="20" text-anchor="start" font-weight="bold">Pinnacle 500 / 510 / 700 / 710-USB ('Marvin') - IC connections</text>
+<text x="40" y="56" class="s" font-size="12" text-anchor="start">Measured on the 700-USB (Marvin-CR, PCB 5101 8830-1.1). Same FPGA wiring on the 500 (pin monitor, PCI AD solve). Text and full tables: docs/board-schematic.md</text>
+<rect x="60" y="150" width="330" height="900" class="chip"/>
+<rect x="640" y="150" width="420" height="820" class="chip"/>
+<rect x="1300" y="150" width="320" height="470" class="chip"/>
+<rect x="1300" y="690" width="320" height="270" class="chip"/>
+<rect x="580" y="1110" width="300" height="230" class="chip"/>
+<rect x="960" y="1110" width="300" height="230" class="chip"/>
+<text x="225" y="1000" class="h" font-size="14" text-anchor="middle" font-weight="bold">FX2 (U11?)</text>
+<text x="225" y="1017" class="s" font-size="11" text-anchor="middle">CY7C68013A-56LFXC, QFN-56</text>
+<text x="225" y="1032" class="s" font-size="11" text-anchor="middle">USB 2.0; boot EEPROM 0x51</text>
+<text x="850" y="905" class="h" font-size="14" text-anchor="middle" font-weight="bold">U4  FPGA</text>
+<text x="850" y="922" class="s" font-size="11" text-anchor="middle">Altera Cyclone EP1C3T144C8N</text>
+<text x="850" y="937" class="s" font-size="11" text-anchor="middle">TQFP-144, no config flash</text>
+<text x="850" y="952" class="s" font-size="11" text-anchor="middle">(passive serial from the FX2)</text>
+<text x="1460" y="588" class="h" font-size="13" text-anchor="middle" font-weight="bold">U3  FW3226 (LFW3226-100)</text>
+<text x="1460" y="605" class="s" font-size="11" text-anchor="middle">1394a OHCI link+PHY, PCI, TQFP-100</text>
+<text x="1460" y="900" class="h" font-size="13" text-anchor="middle" font-weight="bold">U1  EMP202</text>
+<text x="1460" y="916" class="s" font-size="11" text-anchor="middle">AC'97 codec, LQFP-48</text>
+<text x="730" y="1262" class="h" font-size="13" text-anchor="middle" font-weight="bold">U6  SAA7113H</text>
+<text x="730" y="1278" class="s" font-size="11" text-anchor="middle">video decoder, QFP-44, I2C 0x4a</text>
+<text x="1110" y="1262" class="h" font-size="13" text-anchor="middle" font-weight="bold">U7  ADV7179 (700/710 only)</text>
+<text x="1110" y="1278" class="s" font-size="11" text-anchor="middle">video encoder, LFCSP-40, I2C 0x54</text>
+<polyline points="390,190 640,190" class="m"/>
+<text x="384" y="194" class="t" font-size="11" text-anchor="end">13 IFCLK</text>
+<text x="646" y="194" class="t" font-size="11" text-anchor="start">16 CLK0</text>
+<rect x="564" y="185" width="22" height="10" class="res"/>
+<text x="575" y="181" class="r" font-size="10" text-anchor="middle">~50 Ω</text>
+<text x="470" y="186" class="w" font-size="10" text-anchor="middle">IFCLK 30/48 MHz [M]</text>
+<circle cx="520" cy="190" r="3.2" class="dot"/>
+<polyline points="390,240 640,240" class="bus"/>
+<text x="384" y="244" class="t" font-size="11" text-anchor="end">18-25 PB0-7 FD[0:7]</text>
+<text x="646" y="244" class="t" font-size="11" text-anchor="start">7,6,5,4,3,2,1,144</text>
+<text x="515.0" y="236" class="w" font-size="10" text-anchor="middle">FD[0:7] 8-bit [P,H]</text>
+<polyline points="390,290 640,290" class="m"/>
+<text x="384" y="294" class="t" font-size="11" text-anchor="end">1 RDY0/SLRD</text>
+<text x="646" y="294" class="t" font-size="11" text-anchor="start">127</text>
+<text x="515.0" y="286" class="w" font-size="10" text-anchor="middle">SLRD [M]</text>
+<polyline points="390,315 640,315" class="m"/>
+<text x="384" y="319" class="t" font-size="11" text-anchor="end">2 RDY1/SLWR</text>
+<text x="646" y="319" class="t" font-size="11" text-anchor="start">128</text>
+<text x="515.0" y="311" class="w" font-size="10" text-anchor="middle">SLWR [M]</text>
+<polyline points="390,340 640,340" class="m"/>
+<text x="384" y="344" class="t" font-size="11" text-anchor="end">35 PA2/SLOE</text>
+<text x="646" y="344" class="t" font-size="11" text-anchor="start">133</text>
+<text x="515.0" y="336" class="w" font-size="10" text-anchor="middle">SLOE [M]</text>
+<polyline points="390,365 640,365" class="m"/>
+<text x="384" y="369" class="t" font-size="11" text-anchor="end">37 PA4/FIFOADR0</text>
+<text x="646" y="369" class="t" font-size="11" text-anchor="start">131</text>
+<text x="515.0" y="361" class="w" font-size="10" text-anchor="middle">FIFOADR0 [M]</text>
+<polyline points="390,390 640,390" class="m"/>
+<text x="384" y="394" class="t" font-size="11" text-anchor="end">38 PA5/FIFOADR1</text>
+<text x="646" y="394" class="t" font-size="11" text-anchor="start">132</text>
+<text x="515.0" y="386" class="w" font-size="10" text-anchor="middle">FIFOADR1 [H]</text>
+<polyline points="390,415 640,415" class="m"/>
+<text x="384" y="419" class="t" font-size="11" text-anchor="end">39 PA6/PKTEND</text>
+<text x="646" y="419" class="t" font-size="11" text-anchor="start">130</text>
+<text x="515.0" y="411" class="w" font-size="10" text-anchor="middle">PKTEND [M]</text>
+<polyline points="390,455 640,455" class="m"/>
+<text x="384" y="459" class="t" font-size="11" text-anchor="end">29 CTL0/FLAGA</text>
+<text x="646" y="459" class="t" font-size="11" text-anchor="start">141</text>
+<text x="515.0" y="451" class="w" font-size="10" text-anchor="middle">FLAGA [M]</text>
+<polyline points="390,480 640,480" class="m"/>
+<text x="384" y="484" class="t" font-size="11" text-anchor="end">30 CTL1/FLAGB</text>
+<text x="646" y="484" class="t" font-size="11" text-anchor="start">140</text>
+<text x="515.0" y="476" class="w" font-size="10" text-anchor="middle">FLAGB [M]</text>
+<polyline points="390,505 640,505" class="m"/>
+<text x="384" y="509" class="t" font-size="11" text-anchor="end">31 CTL2/FLAGC</text>
+<text x="646" y="509" class="t" font-size="11" text-anchor="start">139</text>
+<text x="515.0" y="501" class="w" font-size="10" text-anchor="middle">FLAGC [M]</text>
+<polyline points="390,530 640,530" class="m"/>
+<text x="384" y="534" class="t" font-size="11" text-anchor="end">40 PA7/FLAGD</text>
+<text x="646" y="534" class="t" font-size="11" text-anchor="start">124</text>
+<text x="515.0" y="526" class="w" font-size="10" text-anchor="middle">FLAGD only [M,H]</text>
+<polyline points="390,570 640,570" class="m"/>
+<text x="384" y="574" class="t" font-size="11" text-anchor="end">36 PA3</text>
+<text x="646" y="574" class="t" font-size="11" text-anchor="start">134 DPCLK</text>
+<text x="515.0" y="566" class="w" font-size="10" text-anchor="middle">PA3: soft reset [M,H]</text>
+<polyline points="390,615 640,615" class="m"/>
+<text x="384" y="619" class="t" font-size="11" text-anchor="end">49 PD4</text>
+<text x="646" y="619" class="t" font-size="11" text-anchor="start">24 DCLK</text>
+<text x="515.0" y="611" class="w" font-size="10" text-anchor="middle">DCLK [M]</text>
+<polyline points="390,640 640,640" class="m"/>
+<text x="384" y="644" class="t" font-size="11" text-anchor="end">50 PD5</text>
+<text x="646" y="644" class="t" font-size="11" text-anchor="start">13 DATA0</text>
+<text x="515.0" y="636" class="w" font-size="10" text-anchor="middle">DATA0 [M]</text>
+<polyline points="390,665 640,665" class="m"/>
+<text x="384" y="669" class="t" font-size="11" text-anchor="end">51 PD6</text>
+<text x="646" y="669" class="t" font-size="11" text-anchor="start">14 nCONFIG</text>
+<text x="515.0" y="661" class="w" font-size="10" text-anchor="middle">nCONFIG [M]</text>
+<polyline points="390,690 640,690" class="m"/>
+<text x="384" y="694" class="t" font-size="11" text-anchor="end">52 PD7</text>
+<text x="646" y="694" class="t" font-size="11" text-anchor="start">87 nSTATUS</text>
+<text x="515.0" y="686" class="w" font-size="10" text-anchor="middle">nSTATUS [M]</text>
+<polyline points="390,715 640,715" class="m"/>
+<text x="384" y="719" class="t" font-size="11" text-anchor="end">33 PA0</text>
+<text x="646" y="719" class="t" font-size="11" text-anchor="start">86 CONF_DONE</text>
+<text x="515.0" y="711" class="w" font-size="10" text-anchor="middle">CONF_DONE [M]</text>
+<text x="384" y="255" class="s" font-size="10" text-anchor="end">(FD0 = pin 18)</text>
+<text x="646" y="255" class="s" font-size="10" text-anchor="start">(FD0 = 7 ... FD7 = 144)</text>
+<rect x="589" y="710" width="22" height="10" class="res"/>
+<text x="600" y="732" class="r" font-size="10" text-anchor="middle">R64 pull-up</text>
+<polyline points="520,190 520,112 1200,112 1200,200" class="m"/>
+<rect x="689" y="107" width="22" height="10" class="res"/>
+<text x="700" y="103" class="r" font-size="10" text-anchor="middle">~50 Ω</text>
+<text x="950" y="106" class="w" font-size="10" text-anchor="middle">PCI clock = IFCLK branch [M]</text>
+<circle cx="1200" cy="200" r="3.2" class="dot"/>
+<polyline points="1060,200 1300,200" class="m"/>
+<text x="1054" y="204" class="t" font-size="11" text-anchor="end">92 CLK3 (PCI clk net)</text>
+<text x="1306" y="204" class="t" font-size="11" text-anchor="start">11 PCLK</text>
+<polyline points="330,150 330,88 1560,88 1560,150" class="m"/>
+<text x="330" y="165" class="t" font-size="11" text-anchor="middle">47 PD2</text>
+<text x="1560" y="166" class="t" font-size="11" text-anchor="middle">7 PRST#</text>
+<text x="950" y="82" class="w" font-size="10" text-anchor="middle">PRST# (FX2 owns the 1394 reset) [M]</text>
+<rect x="389" y="83" width="22" height="10" class="res"/>
+<text x="400" y="78" class="r" font-size="10" text-anchor="middle">10 k to GND</text>
+<polyline points="1060,245 1300,245" class="bus"/>
+<text x="1054" y="249" class="t" font-size="11" text-anchor="end">AD[31:0] (32 pads)</text>
+<text x="1306" y="249" class="t" font-size="11" text-anchor="start">AD[31:0] (32 pins)</text>
+<text x="1180.0" y="241" class="w" font-size="10" text-anchor="middle">AD bus [M anchors, H]</text>
+<polyline points="1060,285 1300,285" class="bus"/>
+<text x="1054" y="289" class="t" font-size="11" text-anchor="end">111,94,91,75</text>
+<text x="1306" y="289" class="t" font-size="11" text-anchor="start">58,47,36,23</text>
+<text x="1180.0" y="281" class="w" font-size="10" text-anchor="middle">C/BE#[0:3] [M]</text>
+<polyline points="1060,320 1300,320" class="m"/>
+<text x="1054" y="324" class="t" font-size="11" text-anchor="end">100 FRAME#</text>
+<text x="1306" y="324" class="t" font-size="11" text-anchor="start">37 FRAME#</text>
+<text x="1180.0" y="316" class="w" font-size="10" text-anchor="middle">FRAME# [M]</text>
+<polyline points="1060,345 1300,345" class="m"/>
+<text x="1054" y="349" class="t" font-size="11" text-anchor="end">99 IRDY#</text>
+<text x="1306" y="349" class="t" font-size="11" text-anchor="start">39 IRDY#</text>
+<text x="1180.0" y="341" class="w" font-size="10" text-anchor="middle">IRDY# [M]</text>
+<polyline points="1060,370 1300,370" class="m"/>
+<text x="1054" y="374" class="t" font-size="11" text-anchor="end">98 TRDY#</text>
+<text x="1306" y="374" class="t" font-size="11" text-anchor="start">40 TRDY#</text>
+<text x="1180.0" y="366" class="w" font-size="10" text-anchor="middle">TRDY# [M]</text>
+<polyline points="1060,395 1300,395" class="m"/>
+<text x="1054" y="399" class="t" font-size="11" text-anchor="end">97 DEVSEL#</text>
+<text x="1306" y="399" class="t" font-size="11" text-anchor="start">41 DEVSEL#</text>
+<text x="1180.0" y="391" class="w" font-size="10" text-anchor="middle">DEVSEL# [M]</text>
+<polyline points="1060,420 1300,420" class="m"/>
+<text x="1054" y="424" class="t" font-size="11" text-anchor="end">96 STOP#</text>
+<text x="1306" y="424" class="t" font-size="11" text-anchor="start">42 STOP#</text>
+<text x="1180.0" y="416" class="w" font-size="10" text-anchor="middle">STOP# [M]</text>
+<polyline points="1060,450 1300,450" class="m"/>
+<text x="1054" y="454" class="t" font-size="11" text-anchor="end">129 PAR</text>
+<text x="1306" y="454" class="t" font-size="11" text-anchor="start">46 PAR</text>
+<text x="1180.0" y="446" class="w" font-size="10" text-anchor="middle">PAR [M]</text>
+<polyline points="1060,480 1300,480" class="m"/>
+<text x="1054" y="484" class="t" font-size="11" text-anchor="end">125 GNT#</text>
+<text x="1306" y="484" class="t" font-size="11" text-anchor="start">8 GNT#</text>
+<text x="1180.0" y="476" class="w" font-size="10" text-anchor="middle">GNT# [M]</text>
+<polyline points="1060,520 1300,520" class="m"/>
+<text x="1054" y="524" class="t" font-size="11" text-anchor="end">126 INTA#</text>
+<text x="1306" y="524" class="t" font-size="11" text-anchor="start">6 INTA#</text>
+<text x="1180.0" y="516" class="w" font-size="10" text-anchor="middle">INTA# [H]</text>
+<text x="1180" y="548" class="p" font-size="10" text-anchor="middle">(was 124: wrong)</text>
+<text x="1306" y="270" class="s" font-size="10" text-anchor="start">(table at right)</text>
+<polyline points="1620,200 1660,200" class="m"/>
+<text x="1614" y="204" class="t" font-size="11" text-anchor="end">82-85 TPB0-/+ TPA0-/+</text>
+<text x="1666" y="204" class="s" font-size="10" text-anchor="start">RN2 4x56 Ω -&gt; ST3 1394 [P,H]</text>
+<polyline points="1620,235 1660,235" class="m"/>
+<text x="1614" y="239" class="t" font-size="11" text-anchor="end">77-81 port 1</text>
+<text x="1666" y="239" class="s" font-size="10" text-anchor="start">no termination: unused [P]</text>
+<polyline points="1620,270 1660,270" class="m"/>
+<text x="1614" y="274" class="t" font-size="11" text-anchor="end">93/94 XI/XO</text>
+<text x="1666" y="274" class="s" font-size="10" text-anchor="start">Q1 24.576 MHz [P,H]</text>
+<polyline points="1620,305 1660,305" class="m"/>
+<text x="1614" y="309" class="t" font-size="11" text-anchor="end">95 RESETN</text>
+<text x="1666" y="309" class="s" font-size="10" text-anchor="start">RC network [P]</text>
+<polyline points="1620,340 1660,340" class="m"/>
+<text x="1614" y="344" class="t" font-size="11" text-anchor="end">3/4 ROM_CLK/AD</text>
+<text x="1666" y="344" class="s" font-size="10" text-anchor="start">R25/R27 10 k, no ROM [P,H]</text>
+<polyline points="1620,375 1660,375" class="m"/>
+<text x="1614" y="379" class="t" font-size="11" text-anchor="end">9 REQ#</text>
+<text x="1666" y="379" class="s" font-size="10" text-anchor="start">not connected [P]</text>
+<polyline points="1620,410 1660,410" class="m"/>
+<text x="1614" y="414" class="t" font-size="11" text-anchor="end">10 PME#</text>
+<text x="1666" y="414" class="s" font-size="10" text-anchor="start">no trace seen [P]</text>
+<polyline points="1620,445 1660,445" class="m"/>
+<text x="1614" y="449" class="t" font-size="11" text-anchor="end">24 IDSEL</text>
+<text x="1666" y="449" class="s" font-size="10" text-anchor="start">strapped, no AD line [H]</text>
+<polyline points="1620,480 1660,480" class="m"/>
+<text x="1614" y="484" class="t" font-size="11" text-anchor="end">44 PERR#</text>
+<text x="1666" y="484" class="s" font-size="10" text-anchor="start">10 k pull-up [P]</text>
+<polyline points="1620,515 1660,515" class="m"/>
+<text x="1614" y="519" class="t" font-size="11" text-anchor="end">45 SERR#</text>
+<text x="1666" y="519" class="s" font-size="10" text-anchor="start">10 k pull-up [P]</text>
+<polyline points="1060,735 1300,735" class="m"/>
+<text x="1054" y="739" class="t" font-size="11" text-anchor="end">57</text>
+<text x="1306" y="739" class="t" font-size="11" text-anchor="start">5 SDATA_OUT</text>
+<text x="1150" y="731" class="w" font-size="10" text-anchor="middle">SDATA_OUT [M]</text>
+<polyline points="1060,760 1300,760" class="m"/>
+<text x="1054" y="764" class="t" font-size="11" text-anchor="end">59</text>
+<text x="1306" y="764" class="t" font-size="11" text-anchor="start">8 SDATA_IN</text>
+<text x="1150" y="756" class="w" font-size="10" text-anchor="middle">SDATA_IN [M]</text>
+<polyline points="1060,785 1300,785" class="m"/>
+<text x="1054" y="789" class="t" font-size="11" text-anchor="end">61</text>
+<text x="1306" y="789" class="t" font-size="11" text-anchor="start">10 SYNC</text>
+<text x="1150" y="781" class="w" font-size="10" text-anchor="middle">SYNC 48 kHz [M]</text>
+<polyline points="1060,810 1300,810" class="m"/>
+<text x="1054" y="814" class="t" font-size="11" text-anchor="end">93 CLK2</text>
+<text x="1306" y="814" class="t" font-size="11" text-anchor="start">6 BIT_CLK</text>
+<text x="1150" y="806" class="w" font-size="10" text-anchor="middle">BIT_CLK 12.288 [M]</text>
+<rect x="1245" y="749" width="10" height="22" class="res"/>
+<text x="1250" y="728" class="r" font-size="10" text-anchor="middle">100 Ω row</text>
+<text x="1280" y="835" class="t" font-size="11" text-anchor="middle"></text>
+<text x="1306" y="860" class="s" font-size="10" text-anchor="start">10 k pull-down on SYNC</text>
+<polyline points="1620,715 1660,715" class="m"/>
+<text x="1614" y="719" class="t" font-size="11" text-anchor="end">23/24 LINE_IN</text>
+<text x="1666" y="719" class="s" font-size="10" text-anchor="start">ST2 audio in [H]</text>
+<polyline points="1620,740 1660,740" class="m"/>
+<text x="1614" y="744" class="t" font-size="11" text-anchor="end">35/36 LINE_OUT</text>
+<text x="1666" y="744" class="s" font-size="10" text-anchor="start">ST1 audio out [H]</text>
+<rect x="1110" y="860" width="150" height="70" class="conn"/>
+<text x="1185" y="880" class="h" font-size="12" text-anchor="middle" font-weight="bold">ST5 2x5 JTAG</text>
+<text x="1185" y="896" class="s" font-size="10" text-anchor="middle">1 TCK 3 TDO 5 TMS 9 TDI</text>
+<text x="1185" y="910" class="s" font-size="10" text-anchor="middle">2,10 GND  4 VCC?</text>
+<text x="1185" y="924" class="s" font-size="10" text-anchor="middle">(ByteBlaster pattern)</text>
+<polyline points="1060,895 1110,895" class="ph"/>
+<text x="1054" y="891" class="t" font-size="11" text-anchor="end">88 TCK 89 TMS</text>
+<text x="1054" y="905" class="t" font-size="11" text-anchor="end">90 TDO 95 TDI</text>
+<text x="1085" y="887" class="w" font-size="10" text-anchor="middle">[P]</text>
+<polyline points="700,970 700,1110" class="bus"/>
+<circle cx="700" cy="1050" r="3.2" class="dot"/>
+<text x="706" y="990" class="t" font-size="11" text-anchor="start">47-53,55 VPO</text>
+<polyline points="700,1050 1010,1050 1010,1110" class="bus"/>
+<rect x="686" y="1066" width="28" height="22" class="res"/>
+<text x="722" y="1081" class="r" font-size="10" text-anchor="start">RN5/RN6 8x47 Ω</text>
+<text x="706" y="1104" class="t" font-size="11" text-anchor="start"></text>
+<text x="600" y="1128" class="t" font-size="11" text-anchor="start">12-15 VPO7-4</text>
+<text x="600" y="1142" class="t" font-size="11" text-anchor="start">19-22 VPO3-0</text>
+<text x="1016" y="1128" class="t" font-size="11" text-anchor="start">P0-4: 35-39</text>
+<text x="1016" y="1142" class="t" font-size="11" text-anchor="start">P5-7: 3-5</text>
+<text x="855" y="1044" class="w" font-size="10" text-anchor="middle">shared pixel bus [M; ADV P = VPO bit for bit, H]</text>
+<polyline points="840,1110 840,1012" class="m"/>
+<rect x="835" y="1075" width="10" height="22" class="res"/>
+<text x="830" y="1100" class="r" font-size="10" text-anchor="end">R53 ~50 Ω</text>
+<circle cx="840" cy="1012" r="3.2" class="dot"/>
+<polyline points="840,1012 840,970" class="m"/>
+<text x="846" y="988" class="t" font-size="11" text-anchor="start">17 CLK1</text>
+<polyline points="840,1012 1200,1012 1200,1110" class="m"/>
+<polyline points="1200,1012 1340,1012 1340,960" class="m"/>
+<circle cx="1200" cy="1012" r="3.2" class="dot"/>
+<text x="1300" y="1006" class="w" font-size="10" text-anchor="middle">LLC 27 MHz [M,H]</text>
+<text x="870" y="1128" class="t" font-size="11" text-anchor="end">17 LLC</text>
+<text x="1206" y="1128" class="t" font-size="11" text-anchor="start">1 CLOCK</text>
+<text x="1346" y="978" class="t" font-size="10" text-anchor="start">2 XTL-IN [H]</text>
+<text x="1346" y="935" class="s" font-size="10" text-anchor="start">3 XTL-OUT to GND</text>
+<text x="588" y="1160" class="s" font-size="10" text-anchor="start">4 AI11 &lt;- ST6 composite in</text>
+<text x="588" y="1178" class="s" font-size="10" text-anchor="start">7 AI12 + 1 AI22 &lt;- ST19 S-video in</text>
+<text x="588" y="1196" class="s" font-size="10" text-anchor="start">31/32 XTAL &lt;- Q2 24.576 MHz</text>
+<text x="588" y="1214" class="s" font-size="10" text-anchor="start">25-27 RTCO/RTS0/RTS1: no FPGA pad [H]</text>
+<text x="968" y="1160" class="s" font-size="10" text-anchor="start">28 DAC B (CVBS) -&gt; ST4</text>
+<text x="968" y="1178" class="s" font-size="10" text-anchor="start">29 DAC A (Y), 24 DAC C (C) -&gt; ST18</text>
+<text x="968" y="1196" class="s" font-size="10" text-anchor="start">13 HSYNC#, 14 FIELD#: 10 k to VAA [M]</text>
+<text x="968" y="1214" class="s" font-size="10" text-anchor="start">15 BLANK#: 10 k to GND [M]</text>
+<text x="968" y="1232" class="s" font-size="10" text-anchor="start">16 ALSB low [H]; 32 SCRESET: ?</text>
+<polyline points="640,790 470,790 470,1440" class="m"/>
+<polyline points="640,815 500,815 500,1465" class="m"/>
+<text x="646" y="794" class="t" font-size="11" text-anchor="start">142 SCL (input only)</text>
+<text x="646" y="819" class="t" font-size="11" text-anchor="start">143 SDA (open drain)</text>
+<rect x="549" y="785" width="22" height="10" class="res"/>
+<text x="560" y="781" class="r" font-size="10" text-anchor="middle">~50 Ω (SAA 24 side)</text>
+<circle cx="470" cy="1440" r="3.2" class="dot"/>
+<circle cx="500" cy="1465" r="3.2" class="dot"/>
+<polyline points="110,1440 1060,1440" class="m"/>
+<polyline points="135,1465 1100,1465" class="m"/>
+<text x="60" y="1436" class="h" font-size="11" text-anchor="start" font-weight="bold">SCL</text>
+<text x="60" y="1461" class="h" font-size="11" text-anchor="start" font-weight="bold">SDA</text>
+<text x="880" y="1434" class="w" font-size="10" text-anchor="middle">I2C bus, FX2 = master, 400 kHz (SCL [M], SDA [H]: every device answers)</text>
+<polyline points="110,1050 110,1440" class="m"/>
+<circle cx="110" cy="1440" r="3.2" class="dot"/>
+<polyline points="135,1050 135,1465" class="m"/>
+<circle cx="135" cy="1465" r="3.2" class="dot"/>
+<text x="110" y="1064" class="t" font-size="10" text-anchor="middle">15</text>
+<text x="135" y="1078" class="t" font-size="10" text-anchor="middle">16</text>
+<polyline points="700,1340 700,1440" class="m"/>
+<circle cx="700" cy="1440" r="3.2" class="dot"/>
+<polyline points="740,1340 740,1465" class="m"/>
+<circle cx="740" cy="1465" r="3.2" class="dot"/>
+<text x="700" y="1333" class="t" font-size="10" text-anchor="middle">24 SCL</text>
+<text x="752" y="1320" class="t" font-size="10" text-anchor="middle">23 SDA</text>
+<polyline points="1060,1340 1060,1440" class="m"/>
+<circle cx="1060" cy="1440" r="3.2" class="dot"/>
+<polyline points="1100,1340 1100,1465" class="m"/>
+<circle cx="1100" cy="1465" r="3.2" class="dot"/>
+<text x="1060" y="1333" class="t" font-size="10" text-anchor="middle">21 SCLOCK</text>
+<text x="1112" y="1320" class="t" font-size="10" text-anchor="middle">22 SDATA</text>
+<rect x="36" y="1500" width="150" height="64" class="chip"/>
+<text x="111" y="1522" class="h" font-size="12" text-anchor="middle" font-weight="bold">Boot EEPROM</text>
+<text x="111" y="1538" class="s" font-size="10" text-anchor="middle">24LC64-class 0x51</text>
+<text x="111" y="1552" class="s" font-size="10" text-anchor="middle">C2 firmware, GUID</text>
+<polyline points="155,1440 155,1500" class="m"/>
+<circle cx="155" cy="1440" r="3.2" class="dot"/>
+<polyline points="175,1465 175,1500" class="m"/>
+<circle cx="175" cy="1465" r="3.2" class="dot"/>
+<rect x="280" y="1500" width="180" height="64" class="conn"/>
+<text x="370" y="1522" class="h" font-size="12" text-anchor="middle" font-weight="bold">ST13 1x4 header</text>
+<text x="370" y="1538" class="s" font-size="10" text-anchor="middle">S G 3 S = SCL GND 3V3 SDA</text>
+<text x="370" y="1552" class="s" font-size="10" text-anchor="middle">RN4 I2C pull-ups near FX2</text>
+<polyline points="320,1440 320,1500" class="m"/>
+<circle cx="320" cy="1440" r="3.2" class="dot"/>
+<polyline points="420,1465 420,1500" class="m"/>
+<circle cx="420" cy="1465" r="3.2" class="dot"/>
+<text x="200" y="1064" class="t" font-size="10" text-anchor="middle">45</text>
+<text x="225" y="1078" class="t" font-size="10" text-anchor="middle">46</text>
+<text x="250" y="1064" class="t" font-size="10" text-anchor="middle">48</text>
+<text x="290" y="1078" class="t" font-size="10" text-anchor="middle">34</text>
+<polyline points="200,1050 200,1590 840,1590 840,1340" class="m"/>
+<polyline points="225,1050 225,1605 1240,1605 1240,1340" class="m"/>
+<polyline points="250,1050 250,1620 1590,1620 1590,960" class="m"/>
+<text x="846" y="1584" class="w" font-size="10" text-anchor="start">PD0 -&gt; SAA7113 40 CE [M]</text>
+<text x="1246" y="1599" class="w" font-size="10" text-anchor="start">PD1 -&gt; ADV7179 20 RESET# [H], 10 k pull-down [M]</text>
+<text x="1596" y="1614" class="w" font-size="10" text-anchor="start">PD3 -&gt; EMP202 11 RESET# [M]</text>
+<text x="840" y="1333" class="t" font-size="10" text-anchor="middle">40 CE</text>
+<text x="1234" y="1333" class="t" font-size="10" text-anchor="end">20 RESET#</text>
+<text x="1584" y="952" class="t" font-size="10" text-anchor="end">11 RESET#</text>
+<polyline points="290,1050 290,1100 300,1100" class="m"/>
+<text x="304" y="1104" class="w" font-size="10" text-anchor="start">PA1 = power enable of</text>
+<text x="304" y="1118" class="w" font-size="10" text-anchor="start">FPGA + analog section,</text>
+<text x="304" y="1132" class="w" font-size="10" text-anchor="start">active low [H]; the LED</text>
+<text x="304" y="1146" class="s" font-size="10" text-anchor="start">only shows the rail</text>
+<text x="70" y="175" class="s" font-size="10" text-anchor="start">4/5 XTAL &lt;- Q3 24.000 MHz</text>
+<text x="70" y="790" class="s" font-size="10" text-anchor="start">8/9 D+/D- &lt;- USB</text>
+<text x="70" y="806" class="s" font-size="10" text-anchor="start">42 RESET# &lt;- RC (C105)</text>
+<text x="70" y="822" class="s" font-size="10" text-anchor="start">54 CLKOUT: unused</text>
+<text x="70" y="838" class="s" font-size="10" text-anchor="start">44 WAKEUP: ?</text>
+<rect x="1650" y="980" width="335" height="340" class="note"/>
+<text x="1660" y="1000" class="h" font-size="12" text-anchor="start" font-weight="bold">PCI bus FW3226 pin -&gt; FPGA pad</text>
+<text x="1660" y="1022" class="s" font-size="10" text-anchor="start">signal</text>
+<text x="1770" y="1022" class="s" font-size="10" text-anchor="start">FW3226 pins</text>
+<text x="1905" y="1022" class="s" font-size="10" text-anchor="start">FPGA</text>
+<text x="1660" y="1040" class="t" font-size="10" text-anchor="start">AD0-7</text>
+<text x="1770" y="1040" class="t" font-size="10" text-anchor="start">69 68 65 64 63 61 60 59</text>
+<text x="1905" y="1040" class="t" font-size="10" text-anchor="start">67-74</text>
+<text x="1660" y="1058" class="t" font-size="10" text-anchor="start">AD8-11</text>
+<text x="1770" y="1058" class="t" font-size="10" text-anchor="start">56 55 54 53</text>
+<text x="1905" y="1058" class="t" font-size="10" text-anchor="start">76-79</text>
+<text x="1660" y="1076" class="t" font-size="10" text-anchor="start">AD12-15</text>
+<text x="1770" y="1076" class="t" font-size="10" text-anchor="start">51 50 49 48</text>
+<text x="1905" y="1076" class="t" font-size="10" text-anchor="start">82-85</text>
+<text x="1660" y="1094" class="t" font-size="10" text-anchor="start">AD16-21</text>
+<text x="1770" y="1094" class="t" font-size="10" text-anchor="start">35 34 31 30 29 28</text>
+<text x="1905" y="1094" class="t" font-size="10" text-anchor="start">103-108</text>
+<text x="1660" y="1112" class="t" font-size="10" text-anchor="start">AD22, AD23</text>
+<text x="1770" y="1112" class="t" font-size="10" text-anchor="start">26 25</text>
+<text x="1905" y="1112" class="t" font-size="10" text-anchor="start">109, 110</text>
+<text x="1660" y="1130" class="t" font-size="10" text-anchor="start">AD24-26</text>
+<text x="1770" y="1130" class="t" font-size="10" text-anchor="start">21 20 19</text>
+<text x="1905" y="1130" class="t" font-size="10" text-anchor="start">112-114</text>
+<text x="1660" y="1148" class="t" font-size="10" text-anchor="start">AD27-31</text>
+<text x="1770" y="1148" class="t" font-size="10" text-anchor="start">18 16 15 14 13</text>
+<text x="1905" y="1148" class="t" font-size="10" text-anchor="start">119-123</text>
+<text x="1660" y="1166" class="t" font-size="10" text-anchor="start">C/BE0#..3#</text>
+<text x="1770" y="1166" class="t" font-size="10" text-anchor="start">58 47 36 23</text>
+<text x="1905" y="1166" class="t" font-size="10" text-anchor="start">111 94 91 75</text>
+<text x="1660" y="1184" class="t" font-size="10" text-anchor="start">FRAME# IRDY#</text>
+<text x="1770" y="1184" class="t" font-size="10" text-anchor="start">37 39</text>
+<text x="1905" y="1184" class="t" font-size="10" text-anchor="start">100 99</text>
+<text x="1660" y="1202" class="t" font-size="10" text-anchor="start">TRDY# DEVSEL#</text>
+<text x="1770" y="1202" class="t" font-size="10" text-anchor="start">40 41</text>
+<text x="1905" y="1202" class="t" font-size="10" text-anchor="start">98 97</text>
+<text x="1660" y="1220" class="t" font-size="10" text-anchor="start">STOP# PAR</text>
+<text x="1770" y="1220" class="t" font-size="10" text-anchor="start">42 46</text>
+<text x="1905" y="1220" class="t" font-size="10" text-anchor="start">96 129</text>
+<text x="1660" y="1238" class="t" font-size="10" text-anchor="start">GNT# PCLK</text>
+<text x="1770" y="1238" class="t" font-size="10" text-anchor="start">8 11</text>
+<text x="1905" y="1238" class="t" font-size="10" text-anchor="start">125 92</text>
+<text x="1660" y="1256" class="t" font-size="10" text-anchor="start">INTA#</text>
+<text x="1770" y="1256" class="t" font-size="10" text-anchor="start">6</text>
+<text x="1905" y="1256" class="t" font-size="10" text-anchor="start">126</text>
+<text x="1660" y="1274" class="t" font-size="10" text-anchor="start">PRST#</text>
+<text x="1770" y="1274" class="t" font-size="10" text-anchor="start">7</text>
+<text x="1905" y="1274" class="t" font-size="10" text-anchor="start">FX2 PD2</text>
+<text x="1660" y="1296" class="s" font-size="10" text-anchor="start">AD order: data solve on the 500 [H] + 6 anchors</text>
+<text x="1660" y="1310" class="s" font-size="10" text-anchor="start">measured on the 700 [M]; pins in ascending order.</text>
+<rect x="1290" y="1050" width="285" height="300" class="note"/>
+<text x="1300" y="1068" class="h" font-size="11" text-anchor="start" font-weight="bold">FPGA pads with no connection</text>
+<text x="1300" y="1086" class="t" font-size="10" text-anchor="start">(owner, photos 2026-12-20):</text>
+<text x="1300" y="1104" class="t" font-size="10" text-anchor="start">10, 11, 12, 25-28, 31-42,</text>
+<text x="1300" y="1122" class="t" font-size="10" text-anchor="start">54, 56, 58, 60, 62</text>
+<text x="1300" y="1140" class="t" font-size="10" text-anchor="start"></text>
+<text x="1300" y="1159" class="h" font-size="11" text-anchor="start" font-weight="bold">Model differences</text>
+<text x="1300" y="1177" class="t" font-size="10" text-anchor="start">500: no ADV7179 (U7) and its</text>
+<text x="1300" y="1195" class="t" font-size="10" text-anchor="start">  parts; FW3226; PHY port 0 only</text>
+<text x="1300" y="1213" class="t" font-size="10" text-anchor="start">510: = 710 without video out;</text>
+<text x="1300" y="1231" class="t" font-size="10" text-anchor="start">  FW3227 1394 chip</text>
+<text x="1300" y="1249" class="t" font-size="10" text-anchor="start">710: = 700 (unmeasured)</text>
+<text x="1300" y="1267" class="t" font-size="10" text-anchor="start">All: same FPGA images and</text>
+<text x="1300" y="1285" class="t" font-size="10" text-anchor="start">  FPGA wiring (500 measured by</text>
+<text x="1300" y="1303" class="t" font-size="10" text-anchor="start">  pin monitor + PCI AD solve)</text>
+<rect x="1660" y="1370" width="340" height="180" class="note"/>
+<text x="1670" y="1388" class="h" font-size="12" text-anchor="start" font-weight="bold">Legend</text>
+<polyline points="1672,1404 1722,1404" class="m"/>
+<text x="1732" y="1408" class="t" font-size="11" text-anchor="start">measured, seen, or used + working</text>
+<polyline points="1672,1424 1722,1424" class="ph"/>
+<text x="1732" y="1428" class="t" font-size="11" text-anchor="start">guess (not confirmed)</text>
+<polyline points="1672,1464 1722,1464" class="bus"/>
+<text x="1732" y="1468" class="t" font-size="11" text-anchor="start">bus (pins at both ends)</text>
+<rect x="1686" y="1479" width="22" height="10" class="res"/>
+<text x="1732" y="1488" class="t" font-size="11" text-anchor="start">series / pull resistor</text>
+<text x="1672" y="1508" class="t" font-size="11" text-anchor="start">Tags: M measured  H hardware test</text>
+<text x="1672" y="1524" class="t" font-size="11" text-anchor="start">P photo  B bitstream  I inference</text>
+<text x="1672" y="1540" class="t" font-size="11" text-anchor="start">Pins: chip pin numbers, FPGA = pad</text>
+</svg>

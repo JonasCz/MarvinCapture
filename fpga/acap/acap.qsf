@@ -18,7 +18,7 @@ set_global_assignment -name VERILOG_FILE regs_common.v
 set_global_assignment -name SDC_FILE acap.sdc
 set_global_assignment -name SEARCH_PATH .
 set_global_assignment -name SEED 6
-# seed: build.sh passes one per image (lint-passing seeds, see build.sh); this is the fallback
+# seed: build.sh passes a fixed one per image (reproducible builds); this is the fallback
 set_global_assignment -name CYCLONE_OPTIMIZATION_TECHNIQUE AREA
 set_global_assignment -name AUTO_RESOURCE_SHARING ON
 # Every register powers up 0 as written (POR counter, inactive strobes); keep in every own image.

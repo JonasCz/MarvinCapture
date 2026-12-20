@@ -50,7 +50,7 @@ static int g_failures = 0;
         }                                                                    \
     } while (0)
 
-/* The two 510s of the Windows bug report (app-integration.md 11.7): usb:1-8 = ...82338660
+/* The two 510s of the Windows bug report (docs/reference/core-runtime.md#windows-on-hardware): usb:1-8 = ...82338660
  * (labelled "MV890"), usb:2-1 = ...03502862. Serials as the core lists them (stored order). */
 #define SER_18 "6463E804128D3000"
 #define SER_21 "0E733500128D3000"

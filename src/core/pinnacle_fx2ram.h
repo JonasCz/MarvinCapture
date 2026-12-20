@@ -18,8 +18,8 @@
 
 /*
  * FX2 RAM access over the EZ-USB core's own "Firmware Load" request 0xA0, on a unit whose
- * vendor firmware is running (handoff-2026-12-17.md section 8.7; fx2-vendor-firmware.md
- * section 11). RAM only: nothing here can reach the boot EEPROM.
+ * vendor firmware is running (handoff-2026-12-17.md section 8.7; docs/reference/fx2-firmware.md#ram-load-over-0xa0).
+ * RAM only: nothing here can reach the boot EEPROM.
  *
  *   0x40 / 0xA0 wValue=addr   download (write) RAM; CPUCS (0xE600) is the only register it may write
  *   0xC0 / 0xA0 wValue=addr   upload (read) RAM, start address even
@@ -58,7 +58,7 @@ extern "C" {
 #define PINNACLE_FX2RAM_CPUCS        0xE600u
 #define PINNACLE_FX2RAM_CODE_END_LP  0x4000u /* FX2LP (CY7C68013A: 500/510/700/710) */
 #define PINNACLE_FX2RAM_CODE_END_FX2 0x2000u /* original FX2 (CY7C68013-100AC, MovieBox Deluxe): 8 KB main RAM
-                                              * (owner confirmed 2026-12-18, fx2-own-firmware.md) */
+                                              * (owner confirmed 2026-12-18, docs/reference/fx2-firmware.md) */
 #define PINNACLE_FX2RAM_SCRATCH_LO   0xE000u
 #define PINNACLE_FX2RAM_SCRATCH_END  0xE200u
 #define PINNACLE_FX2RAM_CHUNK        512u    /* default bytes per transfer (as the vendor driver's loader) */

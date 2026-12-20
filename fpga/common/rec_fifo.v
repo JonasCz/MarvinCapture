@@ -1,4 +1,4 @@
-// rec_fifo: byte FIFO in M4K with whole-record commit (docs/handoff/stream-format.md section 3).
+// rec_fifo: byte FIFO in M4K with whole-record commit (docs/reference/stream-format.md#records).
 //
 // Producer: pulse wr_start with wr_len = the whole record in bytes (2-byte header + payload). If
 // there is room for all of it (wr_ok, combinational, = wr_len <= free, where free counts committed

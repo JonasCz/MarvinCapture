@@ -1,4 +1,4 @@
-// tb_dvout: the dvout image (fpga/dvout, phase 3: docs/handoff/phase3-dv-playout.md) against
+// tb_dvout: the dvout image (fpga/dvout, phase 3: docs/reference/fpga-dv.md#the-dvout-image) against
 // fw3226_model's IT DMA (descriptor blocks fetched ahead, payload reads, one packet per bus cycle,
 // cycleMatch, status writebacks), aplay_fx2_model (EP2/EP6 OUT, the host stream from dvout_gen) and
 // pci_check on every edge. The host programs everything through the tunnel over I2C, as
@@ -158,7 +158,7 @@ module tb_dvout;
         i2c_read(8'h00, 4);
         if (rbuf[0] != 8'h4d || rbuf[1] != 8'h05) fail("identity: magic 4d, design 5");
         i2c_read(8'h20, 4);
-        if (rbuf[0] != 8'h44 || rbuf[1] != 8'h4f || rbuf[2] != 8'h01) fail("identity: 'D' 'O' rev 1");
+        if (rbuf[0] != 8'h44 || rbuf[1] != 8'h4f || rbuf[2] != 8'h03) fail("identity: 'D' 'O' rev 3");
         i2c_read(8'h60, 1);
         if (rbuf[0] != 8'h00) fail("IT control power-up 00");
         if (slrd !== 1'b0 || sloe !== 1'b0) fail("SLRD / SLOE before the IT engine is on");

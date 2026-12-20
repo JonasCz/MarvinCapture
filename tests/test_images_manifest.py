@@ -53,7 +53,7 @@ def main():
         acap = b"\x5a" * 1000
         write(os.path.join(root, "fpga/dv/out/dv.rbf"), dv)
         write(os.path.join(root, "fpga/acap/out/acap.rbf"), acap)
-        write(os.path.join(root, "fpga/aplay/out/aplay_ps19350.rbf"), b"sweep")   # an experiment: not listed
+        write(os.path.join(root, "fpga/dv/out/dv_48.rbf"), b"margin")   # an experiment: not listed
         fx2 = bytes([0x02, 0x01, 0xd5, 0x32, 0xff])
         arr = ", ".join(f"0x{b:02x}" for b in fx2)
         write(os.path.join(root, "src/core/fx2fw_images/fx2fw_marvin56_minimal.c"),
@@ -89,10 +89,10 @@ def main():
         check(rc == 0, f"--check after regenerating: {msg}")
 
         # an image built here but missing from the manifest: --check fails
-        write(os.path.join(root, "fpga/pinmon/out/pinmon.rbf"), b"pm" * 100)
+        write(os.path.join(root, "fpga/aplay/out/aplay.rbf"), b"ap" * 100)
         rc, msg = run(script, root, out, "--check")
         check(rc == 1 and "not listed" in msg, f"--check with an unlisted built image: {msg}")
-        os.remove(os.path.join(root, "fpga/pinmon/out/pinmon.rbf"))
+        os.remove(os.path.join(root, "fpga/aplay/out/aplay.rbf"))
 
         # files absent: their entries are kept on regeneration; --check skips with no .rbf at all
         before = entries(out)

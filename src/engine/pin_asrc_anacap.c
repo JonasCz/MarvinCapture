@@ -543,7 +543,7 @@ static int ac97(src_t *c, uint8_t reg, uint16_t val)
 }
 
 /* the picture the decoder gets: araw runs the SAA7113 in ADC bypass with a fixed front-end gain
- * (the AGC clipped the sync tips at 0 there and ramped after every start: acap-image.md 13) */
+ * (the AGC clipped the sync tips at 0 there and ramped after every start: docs/reference/fpga-acap.md#host-capture-sequence) */
 static pinnacle_analog_config_t eff_cfg(const src_t *c)
 {
     pinnacle_analog_config_t a = c->cfg;

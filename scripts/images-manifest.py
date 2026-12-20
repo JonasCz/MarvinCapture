@@ -24,13 +24,12 @@ import re
 import sys
 
 # (name, design id, file, IFCLK MHz, PRST# released after the load): the bitstreams we ship.
-# Experiments (aplay_ps*, dv_48, *_dbg, acap_all) are not listed: MarvinFpgaTool --dev-image loads
+# Experiments (dv_48, *_dbg, acap_all) are not listed: MarvinFpgaTool --dev-image loads
 # those. The IFCLK belongs to the IMAGE, not the design id (hardware run 2, 2026-12-18: aplay30 is
 # design 3 and must load at 30 MHz): *30 -> 30 MHz; dv -> 30 MHz (its PCI target, the FW3226,
 # takes IFCLK as PCLK, <= 33 MHz) with PRST# released after the load; acap / araw / aplay -> 48 MHz with
-# PRST# held (the FW3226 never sees 48 MHz out of reset); pinmon / pciprobe -> 30 MHz, held (the
-# pciprobe sessions drive PRST# themselves). acap / araw clock LLC straight from the pin; acap_pll /
-# araw_pll (build.sh LLC_PLL=1) through PLL1, kept for the VCR comparison (acap-image.md section 12).
+# PRST# held (the FW3226 never sees 48 MHz out of reset). acap / araw clock LLC straight from the pin; acap_pll /
+# araw_pll (build.sh LLC_PLL=1) through PLL1, kept for the VCR comparison (docs/reference/fpga-acap.md#hardware-results).
 FPGA = [
     ("dv", 0x1, "fpga/dv/out/dv.rbf", 30, 1),
     ("acap", 0x2, "fpga/acap/out/acap.rbf", 48, 0),
@@ -42,9 +41,6 @@ FPGA = [
     ("aplay", 0x3, "fpga/aplay/out/aplay.rbf", 48, 0),
     ("dvout", 0x5, "fpga/dvout/out/dvout.rbf", 30, 1),
     ("aplay30", 0x3, "fpga/aplay/out/aplay30.rbf", 30, 0),
-    ("pinmon", 0xD, "fpga/pinmon/out/pinmon.rbf", 30, 0),
-    ("pinmon_pu", 0xD, "fpga/pinmon/out/pinmon_pu.rbf", 30, 0),
-    ("pciprobe", 0xE, "fpga/pciprobe/out/pciprobe.rbf", 30, 0),
 ]
 # (name, file): the embedded FX2 firmware images (C arrays of the image bytes)
 FX2FW = [

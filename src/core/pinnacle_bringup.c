@@ -19,6 +19,7 @@
 #include "pinnacle_bringup.h"
 #include "pinnacle_fx2ram.h"
 #include "p1394_transport_i2c_fx2fw.h"
+#include "p1394_transport.h"
 #include "p1394_transport_tunnel.h"
 #include "fx2fw_proto.h"
 #include "pin_fs.h"
@@ -70,7 +71,7 @@ unsigned pinnacle_bringup_i2c_khz(const pinnacle_model_t *m)
      * DS9398: VCC 2.5-5.5 V, 400 kHz over the whole range, VIH 0.7 VCC, WC write-control pin; it holds
      * the C2 VID/PID header and the GUID). Owner's measurement 2026-12-19: the EEPROM runs at 3.3 V
      * with 2.7 kOhm pull-ups, so a high (3.3 V) is above VIH (2.31 V) and the rise time stays under
-     * the 300 ns limit up to ~130 pF of bus capacitance (fx2-own-firmware.md section 21). Review B1's
+     * the 300 ns limit up to ~130 pF of bus capacitance (docs/reference/fx2-firmware.md#i2c-speed). Review B1's
      * 100 kHz rule for the Deluxe is therefore lifted; the fallback is the setting [USB]
      * deluxe_i2c_khz=100 (pinnacle_bringup_t.deluxe_i2c_khz). */
     (void)m;
@@ -181,7 +182,7 @@ pinnacle_status_t pinnacle_bringup_open(pinnacle_bringup_t *b)
     }
 
     if (!b->open) {
-        /* 2. load it into RAM (section 8 of fx2-own-firmware.md; the EEPROM is never written) */
+        /* 2. load it into RAM (section 8 of docs/reference/fx2-firmware.md; the EEPROM is never written) */
         char id[96] = "";
         int old_addr = -1;
         if (pinnacle_device_port(dev, id, sizeof(id), &old_addr) != 0)
@@ -553,20 +554,157 @@ int pinnacle_bringup_keep_running(const pin_image_entry_t *loaded, const uint8_t
     return 1;
 }
 
+int pinnacle_bringup_keep_stamped(const pin_image_entry_t *want, int stamp_valid, const uint8_t *stamp,
+                                  int read_ok, const uint8_t *now, int ifclk_ok, char *why, size_t cap)
+{
+    uint8_t s[16];
+    char r[200];
+    if (why && cap)
+        why[0] = 0;
+    if (!want || pin_image_stamp(want, s) != 0) {
+        if (why)
+            snprintf(why, cap, "the mode's image has no manifest hash");
+        return 0;
+    }
+    if (!stamp_valid || !stamp) {
+        if (why)
+            snprintf(why, cap, "our firmware holds no stamp of a running image (none loaded since it started, "
+                     "or reconfigured / powered since)");
+        return 0;
+    }
+    if (memcmp(stamp, s, sizeof(s)) != 0) {
+        if (why)
+            snprintf(why, cap, "the running image's stamp %02x%02x%02x%02x... is not %s's %.8s...", stamp[0],
+                     stamp[1], stamp[2], stamp[3], want->name, want->sha256);
+        return 0;
+    }
+    if (pin_image_running_check(-1, read_ok, now, want->design, r, sizeof(r)) != PIN_RUNNING_OK) {
+        if (why)
+            snprintf(why, cap, "%s (stamped as %s)", r, want->name);
+        return 0;
+    }
+    if (!ifclk_ok) {
+        if (why)
+            snprintf(why, cap, "IFCLK is not %s's (%u MHz)", want->name, want->ifclk_mhz ? want->ifclk_mhz : 30);
+        return 0;
+    }
+    return 1;
+}
+
+int pinnacle_bringup_reset_seen(uint32_t up_before, uint32_t up_after, unsigned ifclk_mhz)
+{
+    uint32_t limit = (ifclk_mhz ? ifclk_mhz : 30) * 100000u;   /* 100 ms of IFCLK */
+    return up_before >= limit && up_after < limit;
+}
+
+/* Registers 00-03 now. PA3 high (pinnacle_bringup_quiesce) may hold the image's I2C block: read with it
+ * low, then raise it again (the state the mode start expects). */
+static int read_ident(pinnacle_bringup_t *b, uint8_t now[4])
+{
+    int rd = pinnacle_bringup_reg_read(b, 0x00, now, 4) == 0;
+    uint8_t p[7];
+    if (!rd && pinnacle_fx2fw_port_read(&b->fw, p) == PINNACLE_FX2FW_OK && (p[2] & 0x08) && (p[0] & 0x08) &&
+        pinnacle_fx2fw_line(&b->fw, FX2FW_LINE_FPGA_BLK, FX2FW_LEVEL_LOW, NULL) == PINNACLE_FX2FW_OK) {
+        rd = pinnacle_bringup_reg_read(b, 0x00, now, 4) == 0;
+        pinnacle_fx2fw_raise_pa3(&b->fw);
+    }
+    return rd;
+}
+
+static int read_uptime(pinnacle_bringup_t *b, uint32_t *up)
+{
+    uint8_t u[4];
+    if (pinnacle_bringup_reg_read(b, 0x14, u, 4) != 0)
+        return -1;
+    *up = (uint32_t)u[0] | (uint32_t)u[1] << 8 | (uint32_t)u[2] << 16 | (uint32_t)u[3] << 24;
+    return 0;
+}
+
+/* A fresh bringup keeps the mode's image when an earlier one loaded it (pinnacle_bringup_ensure): 1 =
+ * kept (soft-reset, b->mode / image / ident set), 0 = load it (the reason logged). */
+static int pinnacle_bringup_adopt(pinnacle_bringup_t *b, pinnacle_mode_t mode)
+{
+    pinnacle_device_t *dev = b->dev;
+    const pin_image_entry_t *e = pinnacle_mode_image(dev ? dev->model : NULL, mode, NULL, 0);
+    if (!e)
+        return 0;
+    uint8_t stamp[PINNACLE_FX2FW_STAMP_LEN];
+    int valid = 0;
+    if (pinnacle_fx2fw_fpga_stamp(&b->fw, NULL, &valid, stamp) != PINNACLE_FX2FW_OK) {
+        pin_logf(PIN_LOG_INFO, "bringup: %s: loading %s\n", b->fw.last_status == FX2FW_ST_NOT_BUILT
+                 ? "this firmware keeps no FPGA stamp (the Deluxe build: no code space)"
+                 : "the FPGA stamp could not be read", e->name);
+        return 0;
+    }
+    if (!valid) {
+        /* the usual case after a plug-in: say it once, quietly */
+        pin_logf(PIN_LOG_INFO, "bringup: no stamped FPGA image runs: loading %s\n", e->name);
+        return 0;
+    }
+    pinnacle_progress(dev, "Checking the running FPGA image", -1);
+    uint8_t now[4] = { 0 };
+    int rd = read_ident(b, now);
+    int rel = 0;
+    int sel = pinnacle_fx2fw_image_clock(e, e->design, &rel);
+    uint8_t ifc = b->fw.ifc_known ? b->fw.ifc : b->probe.ifconfig;
+    /* IFCONFIG as the load leaves it (0xA3 | 48 MHz 0x40 | inverted 0x10; pinnacle_fx2fw_fpga_begin) */
+    uint8_t want_ifc = (uint8_t)(0xA0 | ((sel & FX2FW_IFCLK_48MHZ) ? 0x40 : 0) |
+                                 ((sel & FX2FW_IFCLK_INVERT) ? 0x10 : 0));
+    char why[320];
+    if (!pinnacle_bringup_keep_stamped(e, valid, stamp, rd, now, (ifc & 0xF0) == want_ifc, why, sizeof(why))) {
+        pin_logf(PIN_LOG_INFO, "bringup: %s: loading %s\n", why, e->name);
+        return 0;
+    }
+    /* alt 0 (as before a load), the FW3226 into reset (a load holds it during the bitstream), then the
+     * image's power-on reset again: registers, counters, FIFOs and state machines as after a load */
+    uint32_t up0 = 0, up1 = 0;
+    const uint8_t sr = PINNACLE_FPGA_SOFT_RESET;
+    if (set_alt(b, 0) != 0 || read_uptime(b, &up0) != 0 ||
+        pinnacle_fx2fw_line(&b->fw, FX2FW_LINE_PRST, FX2FW_LEVEL_LOW, NULL) != PINNACLE_FX2FW_OK ||
+        pinnacle_bringup_reg_write(b, 0x09, &sr, 1) != 0) {
+        pin_logf(PIN_LOG_WARN, "bringup: the soft reset of %s could not be sent: loading it\n", e->name);
+        return 0;
+    }
+    p1394_sleep_ms(2);   /* the STOP, then 16 IFCLK of reset: microseconds */
+    if (read_uptime(b, &up1) != 0 || !pinnacle_bringup_reset_seen(up0, up1, e->ifclk_mhz)) {
+        pin_logf(PIN_LOG_INFO, "bringup: %s did not show its soft reset (uptime %u -> %u): loading it\n", e->name,
+                 up0, up1);
+        return 0;
+    }
+    if (rel && pinnacle_fx2fw_line(&b->fw, FX2FW_LINE_PRST, FX2FW_LEVEL_HIGH, NULL) != PINNACLE_FX2FW_OK) {
+        pin_logf(PIN_LOG_WARN, "bringup: PRST# could not be released after the soft reset: loading %s\n", e->name);
+        return 0;
+    }
+    if (pinnacle_bringup_reg_read(b, 0x00, b->ident, 4) != 0 ||
+        pin_image_running_check(1, 1, b->ident, e->design, why, sizeof(why)) != PIN_RUNNING_OK) {
+        pin_logf(PIN_LOG_WARN, "bringup: %s after its soft reset: loading it\n", why);
+        return 0;
+    }
+    const pinnacle_mode_row_t *row = pinnacle_mode_row(mode);
+    if (row && row->fw1394 && b->guid_check) {
+        /* our GUID must be held (no power cycle here: a mismatch goes through the load, which has it) */
+        guid_ctx_t g = { b, e, NULL, NULL, 0, row->stream_alt };
+        p1394_tunnel_guid(dev, &b->guid_want_hi, &b->guid_want_lo);
+        if (guid_check_hw(&g, &b->guid_held_hi, &b->guid_held_lo) != 0) {
+            pin_logf(PIN_LOG_INFO, "bringup: the FireWire chip does not hold our GUID: loading %s\n", e->name);
+            return 0;
+        }
+        b->guid_result = PINNACLE_GUID_OURS;
+    }
+    b->mode = mode;
+    b->image = e;
+    b->msg[0] = 0;
+    pin_logf(PIN_LOG_INFO, "bringup: %s runs already (stamped, format %u, HDL revision %u): kept, soft-reset, "
+             "not loaded again\n", e->name, b->ident[2], b->ident[3]);
+    return 1;
+}
+
 pinnacle_status_t pinnacle_bringup_ensure(pinnacle_bringup_t *b, pinnacle_mode_t mode, const char *const *dirs,
                                           unsigned ndirs, const char *source_dir)
 {
     if (b->open && b->mode != PINNACLE_MODE_NONE) {
         uint8_t now[4] = { 0 };
-        int rd = pinnacle_bringup_reg_read(b, 0x00, now, 4) == 0;
-        uint8_t p[7];
-        if (!rd && pinnacle_fx2fw_port_read(&b->fw, p) == PINNACLE_FX2FW_OK && (p[2] & 0x08) && (p[0] & 0x08) &&
-            pinnacle_fx2fw_line(&b->fw, FX2FW_LINE_FPGA_BLK, FX2FW_LEVEL_LOW, NULL) == PINNACLE_FX2FW_OK) {
-            /* PA3 high (pinnacle_bringup_quiesce) may hold the image's I2C block: read with it low, then
-             * raise it again (the state the mode start expects) */
-            rd = pinnacle_bringup_reg_read(b, 0x00, now, 4) == 0;
-            pinnacle_fx2fw_raise_pa3(&b->fw);
-        }
+        int rd = read_ident(b, now);
         char why[320];
         if (b->mode == mode &&
             pinnacle_bringup_keep_running(b->image, b->ident, rd, now, why, sizeof(why))) {
@@ -586,6 +724,8 @@ pinnacle_status_t pinnacle_bringup_ensure(pinnacle_bringup_t *b, pinnacle_mode_t
         }
         pin_logf(PIN_LOG_INFO, "bringup: %s; mode %s needs %s: loading it\n", why, pinnacle_mode_name(mode),
                  e ? e->name : "its image");
+    } else if (b->open && pinnacle_bringup_adopt(b, mode)) {
+        return PINNACLE_OK;
     }
     return pinnacle_bringup_load(b, mode, dirs, ndirs, source_dir);
 }
@@ -653,6 +793,12 @@ pinnacle_status_t pinnacle_bringup_load(pinnacle_bringup_t *b, pinnacle_mode_t m
         return st;
     b->mode = mode;
     b->image = e;
+    /* the stamp a later bringup keeps it by (pinnacle_bringup_adopt); failing it only costs a reload */
+    uint8_t stamp[PINNACLE_FX2FW_STAMP_LEN];
+    if ((pin_image_stamp(e, stamp) != 0 || pinnacle_fx2fw_fpga_stamp(&b->fw, stamp, NULL, NULL) != PINNACLE_FX2FW_OK) &&
+        b->fw.last_status != FX2FW_ST_NOT_BUILT)
+        pin_logf(PIN_LOG_WARN, "bringup: the FPGA stamp of %s could not be set (it is loaded again next time)\n",
+                 e->name);
     pin_logf(PIN_LOG_INFO, "bringup: %s runs (format %u, HDL revision %u)\n", e->name, b->ident[2], b->ident[3]);
     return PINNACLE_OK;
 }

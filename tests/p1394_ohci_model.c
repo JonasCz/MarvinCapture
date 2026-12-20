@@ -367,7 +367,7 @@ static uint32_t reg_read(p1394_ohci_model_t *m, unsigned off)
     case 0x050: case 0x054: return m->hc;
     case 0x064: return m->selfid_buf;
     case 0x068: return m->selfid_count;
-    case 0x080: case 0x084: return m->int_event;
+    case 0x080: case 0x084: m->int_event_reads++; return m->int_event;
     case 0x088: case 0x08c: return m->int_mask;
     case 0x0e0: case 0x0e4: return m->link_ctl;
     case 0x0e8: return m->node_id;
@@ -638,6 +638,12 @@ int p1394_ohci_entry(void *user, pin_pci_entry_t *e, pin_pci_reply_t *r)
     return 0;
 }
 
+int p1394_ohci_inta_n(const p1394_ohci_model_t *m)
+{
+    /* OHCI 1.1 6.1: INTA# asserted while masterIntEnable and any IntEvent bit with its IntMask bit set */
+    return !((m->int_mask & 0x80000000u) && (m->int_event & m->int_mask & 0x7fffffffu));
+}
+
 int p1394_ohci_reg_read(void *user, uint8_t reg, uint8_t *buf, unsigned n)
 {
     p1394_ohci_model_t *m = user;
@@ -650,7 +656,8 @@ int p1394_ohci_reg_read(void *user, uint8_t reg, uint8_t *buf, unsigned n)
         if (a == 0x20) v = m->ident_id[0];
         else if (a == 0x21) v = m->ident_id[1];
         else if (a == 0x22) v = (uint8_t)m->ident_rev;
-        else if (a == 0x41) v = (uint8_t)((m->bar0_in_window ? 0x80 : 0) | (m->keepalive_expired ? 0x20 : 0));
+        else if (a == 0x41) v = (uint8_t)((m->bar0_in_window ? 0x80 : 0) | (m->keepalive_expired ? 0x20 : 0) |
+                                          (p1394_ohci_inta_n(m) ? 0x08 : 0));
         else if (a == 0x98) v = m->dv98;
         else if (a == 0x99) v = m->dv99;
         else if (a == 0x9a) v = m->dv9a;
@@ -706,7 +713,7 @@ int p1394_ohci_poll(void *user, pinnacle_1394_t *l, unsigned timeout_ms)
         if (m->drop_event_at > 0 && --m->drop_event_at == 0) {
             p1394_tunnel_stream_loss(l);              /* what the stream parser reports */
             /* the FPGA's serializer may go on with a type 3 (address = previous + 4): the host must
-             * drop type 3 until the next type 2 (dv-image.md 2); have_next stays */
+             * drop type 3 until the next type 2 (docs/reference/fpga-dv.md#host-interface); have_next stays */
             continue;
         }
         p1394_tunnel_record(l, rtype, rec, len);

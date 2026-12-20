@@ -17,7 +17,7 @@
  */
 
 /*
- * The tunnel transport (p1394_transport_tunnel.h, docs/handoff/host-1394-transport.md).
+ * The tunnel transport (p1394_transport_tunnel.h, docs/reference/host-1394.md).
  *
  * Host memory as the FW3226 sees it (defaults of p1394_tunnel_config_default, all GUESSES until
  * fpga/dv fixes them):
@@ -79,11 +79,11 @@ void p1394_tunnel_config_default(p1394_tunnel_config_t *c)
     memset(c, 0, sizeof(*c));
     c->pci_setup = 1;
     c->cfg_base = 0;                 /* IDSEL strapped (handoff section 5) */
-    c->pci_id = 0x581111c1u;         /* Agere FW322/323 (phase1-pci.md: the FW3226's config 00) */
+    c->pci_id = 0x581111c1u;         /* Agere FW322/323 (docs/reference/fpga-dv.md: the FW3226's config 00) */
     c->pci_ready_ms = 1000;          /* PCI 2.2: up to 2^25 clocks (1 s at 33 MHz) after RST# */
     c->bar0 = 0x02000000u;           /* GUESS: any 4 KB aligned address outside the target window */
-    c->tgt_base = 0x01000000u;       /* phase1-pci.md §5 TGT_BASE default */
-    c->ram_size = 512;               /* one M4K, 128 quadlets (phase1-pci.md §5) */
+    c->tgt_base = 0x01000000u;       /* docs/reference/fpga-dv.md#target-host-memory TGT_BASE default */
+    c->ram_size = 512;               /* one M4K, 128 quadlets (docs/reference/fpga-dv.md#target-host-memory) */
     c->rom_off = 0x000;
     c->atreq_off = 0x0a0;
     c->atrsp_off = 0x0d0;
@@ -113,7 +113,9 @@ void p1394_tunnel_config_default(p1394_tunnel_config_t *c)
     c->ident[0] = 'D';
     c->ident[1] = 'V';
     c->it_context = 0;
-    c->it_desc_off = 0x1000;         /* phase3-dv-playout.md 4: 16 blocks at region-0 offset 0x1000 + 64 k */
+    c->it_desc_off = 0x1000;         /* docs/reference/fpga-dv.md#it-descriptors: 16 blocks at region-0 offset 0x1000 + 64 k */
+    c->int_mask = P1394_INT_UNRECOVERABLE | P1394_INT_CYCLE_TOO_LONG | P1394_INT_POSTED_WRITE_ERR |
+                  P1394_INT_REG_ACCESS_FAIL;
 }
 
 /* The one place that owns the order of the 1394 GUID we publish (PCI config 70/74, OHCI GUIDHi/Lo, the
@@ -284,6 +286,8 @@ static int keepalive(p1394_tunnel_t *t)
         return -1;
     }
     t->status41 = st;
+    if (t->cfg.int_mask && t->int_armed && !(st & P1394_DV_ST_INTA))
+        t->inta_pending = 1;      /* INTA# low: a notice may have been missed (streams off, stream 0 full) */
     if ((st & (P1394_DV_ST_KEEPALIVE | P1394_DV_ST_FAULT)) && !t->layer_off) {
         t->layer_off = 1;
         pin_logf(PIN_LOG_ERROR, "p1394 tunnel: the dv PCI layer is off (41 = %02x:%s%s); bring the link up again\n", st,
@@ -557,6 +561,8 @@ void p1394_tunnel_record(pinnacle_1394_t *l, unsigned rtype, const uint8_t *p, u
         if (p[0] == 1) {
             t->inta_level = p[1] & 1;
             t->inta_changes++;
+            if (!t->inta_level && t->cfg.int_mask && t->int_armed)
+                t->inta_pending = 1;     /* handled by the next pump (no register cycle from inside a record) */
         } else if (p[0] == 2) {
             t->fault_notices++;
             t->last_fault = p[1];
@@ -600,6 +606,60 @@ static void do_rearm(p1394_tunnel_t *t)
     }
 }
 
+/* INTA# asserted (a notice with level 0, or 41 b3 low at a keep-alive): read IntEvent, handle and clear the
+ * masked bits, again until none is left, then check the live level (41 b3). INTA# is level-sensitive: an
+ * event that comes while it is still low makes no new edge, so the loop runs until the line is high again
+ * (bounded; the keep-alive's 41 read re-arms it if it is not). OHCI 1.1 6.1; Linux firewire-ohci irq_handler
+ * as the cross-check (cycleTooLong: cycleMaster set again). */
+static void inta_service(p1394_tunnel_t *t)
+{
+    pinnacle_1394_t *l = t->l;
+    uint32_t mask = t->cfg.int_mask & ~P1394_INT_MASTER_ENABLE;
+    if (!t->inta_pending || !mask || !t->int_armed)
+        return;
+    t->inta_pending = 0;
+    for (int round = 0; round < 4; round++) {
+        uint32_t ev = 0;
+        t->int_services++;
+        if (rd(l, P1394_OHCI_INT_EVENT_SET, &ev) != 0) {
+            t->inta_pending = 1;           /* try again at the next pump */
+            return;
+        }
+        ev &= mask;
+        if (ev) {
+            t->int_last = ev;
+            if (p1394_reg_write(l, P1394_OHCI_INT_EVENT_CLEAR, ev) != 0) {
+                t->inta_pending = 1;
+                return;
+            }
+            if (ev & P1394_INT_UNRECOVERABLE)
+                t->int_unrecoverable++;
+            if (ev & P1394_INT_POSTED_WRITE_ERR)
+                t->int_posted_write_err++;
+            if (ev & P1394_INT_REG_ACCESS_FAIL)
+                t->int_reg_access_fail++;
+            if (ev & P1394_INT_CYCLE_TOO_LONG) {
+                t->int_cycle_too_long++;
+                /* the HC cleared cycleMaster: isochronous cycles stop until it is set again */
+                if (t->cfg.cycle_master)
+                    p1394_reg_write(l, P1394_OHCI_LINK_CONTROL_SET, P1394_LC_CYCLE_MASTER);
+            }
+            pin_logf(PIN_LOG_WARN, "p1394 tunnel: interrupt (INTA#): IntEvent %08x%s%s%s%s\n", ev,
+                     (ev & P1394_INT_UNRECOVERABLE) ? " unrecoverableError (a DMA context is dead)" : "",
+                     (ev & P1394_INT_CYCLE_TOO_LONG) ? " cycleTooLong (cycle master set again)" : "",
+                     (ev & P1394_INT_POSTED_WRITE_ERR) ? " postedWriteErr" : "",
+                     (ev & P1394_INT_REG_ACCESS_FAIL) ? " regAccessFail" : "");
+            continue;                      /* read again: another event may have come meanwhile */
+        }
+        uint8_t st = P1394_DV_ST_INTA;
+        if (!t->io.reg_read || img_read(t, P1394_DV_R_STATUS, &st, 1) != 0 || (st & P1394_DV_ST_INTA))
+            return;                        /* high again (or not readable: the keep-alive checks later) */
+        /* low with no masked event pending: an unmasked bit cannot assert it (masterIntEnable gates all);
+         * a new event between the read and now: once more */
+    }
+    t->inta_pending = 1;                   /* still low after 4 rounds: the next pump tries again */
+}
+
 /* Waits for event records. A long wait is cut into pieces of at most keepalive_ms with the
  * keep-alive read between them, so a host that only pumps keeps the dv layer on. */
 static int tun_pump(pinnacle_1394_t *l, unsigned timeout_ms)
@@ -607,9 +667,11 @@ static int tun_pump(pinnacle_1394_t *l, unsigned timeout_ms)
     p1394_tunnel_t *t = T(l);
     do_rearm(t);
     keepalive(t);
+    inta_service(t);
     if (!t->io.poll) {
         p1394_sleep_ms(timeout_ms < 5 ? timeout_ms : 5);
         keepalive(t);
+        inta_service(t);
         return 0;
     }
     unsigned left = timeout_ms;
@@ -621,6 +683,7 @@ static int tun_pump(pinnacle_1394_t *l, unsigned timeout_ms)
         n = t->io.poll(t->io.poll_user ? t->io.poll_user : t->io.user, l, chunk);
         do_rearm(t);
         keepalive(t);
+        inta_service(t);
         if (n != 0 || chunk >= left)
             break;
         left -= chunk;
@@ -932,7 +995,7 @@ static int pci_setup(p1394_tunnel_t *t)
         program_bar0(t) != 0 ||
         p1394_tunnel_cfg_write(t, 0x04, 0x0002) != 0)                     /* memory space */
         return -1;
-    /* IntMask = 0 at once: INTA# shares the FX2 FLAGD net (phase1-pci.md §6) */
+    /* IntMask = 0 at once (undefined after reset); link_init sets cfg.int_mask at its end */
     if (p1394_reg_write(l, P1394_OHCI_INT_MASK_CLEAR, 0xffffffffu) != 0)
         return -1;
     step(l, "PCI bus master on, GNT# parked, target on");
@@ -958,6 +1021,8 @@ static int tun_link_init(pinnacle_1394_t *l)
     t->ev_valid = 0;
 
     t->layer_off = 0;
+    t->int_armed = 0;
+    t->inta_pending = 0;
     if (c->pci_setup && pci_setup(t) != 0)
         return -1;
     if (program_guid(t) != 0)
@@ -1082,6 +1147,15 @@ static int tun_link_init(pinnacle_1394_t *l)
     if (p1394_reg_write(l, P1394_OHCI_INT_EVENT_CLEAR, P1394_INT_BUS_RESET) != 0)
         return -1;
     t->reset_pending = 0;
+    if (c->int_mask) {
+        /* INTA# (docs/reference/fpga-dv.md#inta-interrupts): what the bring-up left (regAccessFail of the SCLK wait) cleared first */
+        uint32_t m = c->int_mask & ~P1394_INT_MASTER_ENABLE;
+        step(l, "enabling the interrupts (INTA#)");
+        if (p1394_reg_write(l, P1394_OHCI_INT_EVENT_CLEAR, m) != 0 ||
+            p1394_reg_write(l, P1394_OHCI_INT_MASK_SET, m | P1394_INT_MASTER_ENABLE) != 0)
+            return -1;
+        t->int_armed = 1;
+    }
     return 0;
 }
 
@@ -1117,7 +1191,7 @@ static int ir_ctx_halt(p1394_tunnel_t *t, uint32_t clear)
     return ctx_halt(t, P1394_OHCI_IR_CTX(t->cfg.ir_context), clear, "IR", t->cfg.ir_context);
 }
 
-/* Buffer-fill + isochHeader into the image's synthesized descriptor ring (phase2-dv-capture.md 2,
+/* Buffer-fill + isochHeader into the image's synthesized descriptor ring (docs/reference/fpga-dv.md#isochronous-receive,
  * 5). Order: the context is stopped before the parser is reset, and the parser runs before the
  * context, so the parser never starts inside a packet. Needs streams on (alt 3): the parser's
  * records go to stream 1. */
@@ -1391,7 +1465,7 @@ void p1394_tunnel_reply_decode(const uint8_t in[8], pin_pci_reply_t *r)
     r->data = get32(in + 4);
 }
 
-/* pinnacle_pciprobe_entry()'s protocol over any I2C access (dv image: 24-2f is the entry port, one
+/* The tunnel entry protocol of the former PCI bring-up image over any I2C access (dv image: 24-2f is the entry port, one
  * entry per 12 bytes, the go byte at 30 is ignored, 30 counts entries handed to the core and 31
  * replies, so the protocol is the same): check nothing is running, write the entry and "go" in one
  * transfer, poll the done count, require exactly one start (an I2C write
@@ -1541,7 +1615,7 @@ void p1394_tunnel_io_i2c(p1394_tunnel_io_t *io, p1394_tunnel_i2c_io_t *s, const 
     io->user = s;
 }
 
-/* --- the dvout event drain (phase3-dv-playout.md section 6) ---------------------------------------- */
+/* --- the dvout event drain (docs/reference/fpga-dv.md#event-drain-over-i2c) ---------------------------------------- */
 
 void p1394_tunnel_i2c_drain_reset(p1394_tunnel_i2c_io_t *s)
 {

@@ -6,7 +6,7 @@
 // the rising edge; slot 0 bit 15 is the bit after the rising edge that raises SYNC (AC'97 2.x). One
 // register command (slots 1/2) per toggle of cmd_tog_in; reads complete when the codec returns the index.
 //
-// Clocking (acap-image.md section 16.5). SAMPLED = 1 (every shipped image since 2026-12-19): the whole
+// Clocking (docs/reference/fpga-acap.md#ac-link-audio-on-ifclk). SAMPLED = 1 (every shipped image since 2026-12-19): the whole
 // link runs on IFCLK (clk). BIT_CLK and SDATA_IN are sampled as data on both IFCLK edges and BIT_CLK is
 // edge-detected with a blanking interval (ac97_fe): one `tick` per BIT_CLK period advances the frame
 // counter, SDATA_IN is taken a fixed number of samples after the tick's edge. Root cause it removes: on

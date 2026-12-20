@@ -1,5 +1,5 @@
 // dvout_it: the isochronous transmit (IT) engine of the dvout image (phase 3, design id 5).
-// Spec: docs/handoff/phase3-dv-playout.md sections 2-5. One IFCLK domain (IFCLK = the FW3226's PCLK).
+// Spec: docs/reference/fpga-dv.md#dvout-data-path, #underruns-and-debt. One IFCLK domain (IFCLK = the FW3226's PCLK).
 //
 //   FX2 EP2/EP6 OUT (alt 2) -> fx2_out_rd -> rec_out (0xA5, seq8, len/tag) -> writer -> ring (M4K)
 //   the FW3226's IT DMA reads descriptor block k (region 0, 0x1000 + 64 k, synthesized here from the

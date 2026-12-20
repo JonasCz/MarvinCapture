@@ -19,7 +19,7 @@
 /*
  * The transport under the host 1394 stack (pinnacle_1394.c): how OHCI register cycles, PHY access,
  * AT packets and the link bring-up reach the FW3226, and how what it writes into "host memory"
- * (AR packets, AT xferStatus, self-IDs) comes back. docs/handoff/host-1394-transport.md.
+ * (AR packets, AT xferStatus, self-IDs) comes back. docs/reference/host-1394.md.
  *
  *   tunnel  (p1394_transport_tunnel.h)  our own dv image: register cycles through the PCI tunnel,
  *                                       host memory = the image's PCI target, DMA writes as event
@@ -94,9 +94,14 @@ extern "C" {
 #define P1394_LC_RCV_SELF_ID    0x00000400u
 #define P1394_LC_CYCLE_TIMER    0x00100000u
 #define P1394_LC_CYCLE_MASTER   0x00200000u
-/* IntEvent */
+/* IntEvent / IntMask (OHCI 1.1 6.1) */
+#define P1394_INT_POSTED_WRITE_ERR 0x00000100u
 #define P1394_INT_SELF_ID_COMPLETE 0x00010000u
 #define P1394_INT_BUS_RESET        0x00020000u
+#define P1394_INT_REG_ACCESS_FAIL  0x00040000u
+#define P1394_INT_UNRECOVERABLE    0x01000000u
+#define P1394_INT_CYCLE_TOO_LONG   0x02000000u
+#define P1394_INT_MASTER_ENABLE    0x80000000u   /* IntMask only: masterIntEnable */
 /* ContextControl */
 #define P1394_CTX_RUN    0x8000u
 #define P1394_CTX_WAKE   0x1000u

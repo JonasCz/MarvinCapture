@@ -2,8 +2,8 @@
 
 The codec itself is `src/engine/pin_codec.{c,h}` (built into `pinnacle_engine_pure`, unit test
 `tests/engine/test_pin_codec.c`). The bitstream, the layers and the measurements are in
-[docs/handoff/codec-reference.md](../../docs/handoff/codec-reference.md). This folder holds the
-research and golden-vector tools around it; they are not part of the main build.
+[codec.md](../../docs/reference/codec.md). This folder holds the
+benchmark and golden-vector tools around it; they are not part of the main build.
 
 ```sh
 cmake -S decode/codec -B build/wip-codec -DCMAKE_BUILD_TYPE=Release   # -DCODEC_SANITIZE=ON: ASan + UBSan
@@ -23,15 +23,8 @@ build/wip-codec/codec_bench -f 2                 # every source, every layer com
   REF is added by the encoder).
 - `codec_bench -w FILE [frames] [yodd]`: writes the synthetic pictures as raw S-Video pairs (C, Y with
   yodd = 1), 625 x 864 pairs per frame: stimulus for the acap coder benches (`fpga/sim/run_acap.sh coder`).
-- `codec_fit PRED SOURCE...`: least-squares weights for a predictor set with the codec's own taps,
-  classifier and edge rules, printed as the C initializer for `g_sets`. Sources:
-  `raw:REL:FRAC:LANE:W:LINES` (LANE 0 = even byte) or `avi:REL:SKIP:FRAMES:PLANE`. Changing weights
-  changes the format (new predictor id or version, doc, golden vector in the test).
-- `codec_cvbs [-r R] [-L L] [-c chunks] [-n samples] [-f fitsrc] NAME=PATH:STRIDE:PHASE | NAME=sv:PATH:YODD ...`:
-  the composite (one-lane) predictor study for araw ([acap-image.md](../../docs/handoff/acap-image.md)
-  section 15): cuts each source into records of R samples as the coder does (2-D only with L samples of
-  history, 1-D restart every 64 records), ranks predictor candidates by their exact coded size (its own
-  cost model; the unit test checks that model against pin_codec) and fits least-squares candidates.
-  `STRIDE 1` = a decimated `.u8` (fw-acap-capture composite), `2` = rawcap pairs; `sv:` makes composite
-  from an S-Video rawcap (Y + C - 128). Absolute paths.
+- The predictor fitter (`codec_fit`) and the composite predictor study (`codec_cvbs`) were removed on
+  2026-12-20 when the weights and the composite predictor were settled; how the shipped weights were
+  found is in [codec.md](../../docs/reference/codec.md). Changing weights changes the
+  format (new predictor id or version, doc, golden vector in the test).
 - `codec_synth.h`: the synthetic natural-ish pictures (not real footage); `codec_io.h`: loaders.

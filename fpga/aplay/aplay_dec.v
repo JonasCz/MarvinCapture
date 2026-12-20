@@ -1,4 +1,4 @@
-// aplay_dec: decoder for host-coded video lines (docs/handoff/aplay-image.md section 3.5; C model
+// aplay_dec: decoder for host-coded video lines (docs/reference/fpga-aplay.md#video-line-coding; C model
 // src/engine/pin_aplay_vcode.c, which is normative: this module must match it bit for bit).
 //
 // A coded line is 180 blocks of 8 output bytes (Cb Y Cr Y Cb Y Cr Y); each block: a 6-bit header

@@ -23,7 +23,7 @@ they have never seen, with the tests that cover the logic.
 None of this has run on hardware as one app path yet. MarvinFpgaTool proved the pieces: our
 FX2 firmware on the 500-USB, 700-USB and MovieBox Deluxe, and bit-exact DV capture on our `dv`
 image (with the vendor MarvinPlayoutDV as the source;
-[handoff/phase2-dv-capture.md](handoff/phase2-dv-capture.md)). To test:
+[fpga-dv.md](reference/fpga-dv.md#isochronous-receive)). To test:
 
 - **The open path on each model** (`pinnacle_bringup_open`): takeover without re-enumeration on
   the 500-USB and 700-USB, RAM load + re-enumeration on the Deluxe, an open when our firmware
@@ -98,7 +98,7 @@ attached: the device table showed the 510-USB, so section 10 is still open for t
 - **MarvinPlayoutDV transmits** since four fixes of 2026-11-20 (cycle master / force root, no s
   bit, EP 0x84 drained while EP 0x06 waits, bus reset from IntEvent bit 17): the 500-USB captured the 510's playout bit-exactly, PAL and NTSC, also as a
   virtual deck driven over AV/C (section 15 step 5). See
-  [playout.md](reference/playout.md#second-session-2026-11-20-playout-works).
+  [playout.md](reference/playout.md#vendor-bitstream-results-2026-11).
 
 **Verified:**
 
@@ -106,7 +106,7 @@ attached: the device table showed the 510-USB, so section 10 is still open for t
   running"), uploads the OHCI design and comes up; warm start then skips the upload (500 and
   510, DV and analog). Not a true power-up from the wall, but the FPGA was empty.
 - **T2 / U4 config replies**: analog bring-up (composite and S-video) on the 500-USB and the
-  510-USB shows no I2C NAK and no config-reply error ([code-review.md](reference/code-review.md)).
+  510-USB shows no I2C NAK and no config-reply error ([open-items.md](handoff/open-items.md#older-code-reviews)).
 - **Plug connection to another Marvin**: the 500-USB found MarvinPlayoutDV on the 510 as
   "camera node 0/1 (oMPR `0x3f000001`)" and connected its oPCR[0] on channel 63
   (compare-swap, through MarvinPlayoutDV's CSR target), section 6 / 7 "plug emulation".
@@ -171,12 +171,12 @@ attached: the device table showed the 510-USB, so section 10 is still open for t
 | Other hosts | Android on a phone, Windows on Arm, Intel macOS, USB controllers, sleep | [11](#11-hosts-operating-systems-and-usb) |
 | Each GUI, built | aspect, title and help texts, HDV MOV / MKV options | [12](#12-the-guis) |
 | No hardware | what is left to test in code | [13](#13-no-hardware-in-code) |
-| Code review | data loss and wrong counts found by reading the code: fixes and tests | [17](#17-code-review-data-loss-and-wrong-counts) |
+| Code review | data loss and wrong counts found by reading the code: fixes and tests | [open items](handoff/open-items.md#older-code-reviews) |
 
 Open decisions are in [section 14](#14-open-decisions), how to set up a sender in
 [section 15](#15-setting-up-a-sender), a suggested order in
 [section 16](#16-suggested-order), and bugs found by reading the code (data loss, wrong
-counts) in [section 17](#17-code-review-data-loss-and-wrong-counts).
+counts) in [handoff/open-items.md](handoff/open-items.md#older-code-reviews).
 
 ---
 
@@ -233,7 +233,7 @@ The camera used so far. Everything here needs only it and a few recorded tapes.
   in `test_replay_mixed_kind`. Check a camera's `.m2t` in MediaInfo ("Service name") and
   that editors open it normally with the extra packet.
 - **A real dv image USB dump.** The generated dumps follow `make_dvusb`'s model of our `dv`
-  image's stream ([handoff/stream-format.md](handoff/stream-format.md)), and no test runs on a
+  image's stream ([stream-format.md](reference/stream-format.md)), and no test runs on a
   real one. Keep a short HDV dump
   (and a DV one, 2.1) as optional fixtures.
 - **Deck control in camera mode**: what the transport commands answer when the camera is
@@ -620,7 +620,7 @@ Any input; DV is the easiest.
 ## 11. Hosts, operating systems and USB
 
 - **Android on a phone**: never run against the box. Only the API 34 emulator with the
-  replay device has run ([handoff/android-plan.md](handoff/android-plan.md)). Open: USB
+  replay device has run ([gui/android/README.md](../gui/android/README.md)). Open: USB
   permission and the attach intent, firmware upload, unplug, thermal behaviour, Android
   11-13 and 15-16, 16 KB page devices, the MediaCodec encoder (the emulator's stopped
   after 18 s, "took no picture for 10 s"), HDV MOV / MKV on a phone's CPU (1.1).
@@ -773,7 +773,7 @@ Two MovieBoxes joined by a FireWire cable, one sending. None of this has been tr
 - The USB interface has an OUT endpoint for it: EP 0x06 OUT in alt 1, the DV/HDV setting;
   alt 2 is "output to the camera (not used)".
 - The vendor driver exposes the unit to Windows as an ordinary 1394 bus
-  (`MarvinBus64.sys`, [windows-driver.md](reference/windows-driver.md)), so the Windows DV stack can
+  (`MarvinBus64.sys`, [windows-driver.md](windows-driver.md#developers)), so the Windows DV stack can
   send through it. The analog "Render" bitstream goes to a TV, not 1394.
 
 **Why it would beat a FireWire PC:**
@@ -799,7 +799,7 @@ Two MovieBoxes joined by a FireWire cable, one sending. None of this has been tr
    written to `IsoXmitIntMaskSet` (`0x098`) read back as `0x000000ff`. IT0 transmits, and the
    transmit path (questions 2 and 4) is answered and working: a second Marvin captured the
    stream bit-exactly on 2026-11-20, see
-   [playout.md](reference/playout.md#second-session-2026-11-20-playout-works).
+   [playout.md](reference/playout.md#vendor-bitstream-results-2026-11).
 2. **How do data and descriptors reach the device?** On receive, descriptors in device RAM
    point at a buffer, and address bit 23 routes it to EP 0x88 ([startup.md](reference/startup.md)).
    Transmit presumably mirrors that, with packet data written on EP 0x06 and

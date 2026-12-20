@@ -153,3 +153,51 @@ fn blank_stretch_and_noise_are_unlocked_then_locks_again() {
         assert_eq!(f.1 & FRAME_UNLOCKED, 0, "frame {} unlocked", f.0);
     }
 }
+
+/// A VHS deck's playback (measured from a Studio 510-USB's composite): no equalizing pulses
+/// before the vertical sync, the broad pulses one block at sync level without serrations (6.3
+/// lines from a third of a line into the field's first line), two equalizing pulses after it, then
+/// the hsyncs. The SAA7113 locks to it; the picture must come out where a standard sync puts it.
+fn vcr_vertical_sync(d: &mut [u8], frames: usize) {
+    const TIP: u8 = 14;
+    const BLANK: u8 = 56;
+    let fill = |d: &mut [u8], a: usize, w: usize, v: u8| d[a..a + w].fill(v);
+    for f in 0..frames {
+        // field line 0: PAL line 1 / line 313 (0-based 0 / 312); the block's start and length,
+        // its equalizing pulses and the hsync after them, samples from it (the deck's)
+        for (l0, start, len, eq, hs) in [(0usize, 330usize, 5453usize, [6044usize, 6478], 6912usize), (312, 748, 5472, [6478, 6912], 7776)] {
+            let base = f * FRAME + l0 * N;
+            if base < 3 * N {
+                continue;
+            }
+            // from two lines before line 0 (the standard's equalizing pulses) to the hsync after
+            let a = base - 2 * N;
+            fill(d, a, base + hs - a, BLANK);
+            for l in 0..2 {
+                fill(d, a + l * N, 63, TIP);
+            }
+            fill(d, base, 63, TIP);
+            fill(d, base + start, len, TIP);
+            for e in eq {
+                fill(d, base + e, 30, TIP);
+            }
+        }
+    }
+}
+
+#[test]
+fn unserrated_vertical_sync_block_locks_in_place() {
+    let clean = synth(30);
+    let mut vcr = clean.clone();
+    vcr_vertical_sync(&mut vcr, 30);
+    let a = decode(&clean);
+    let b = decode(&vcr);
+    assert!(b.fields_coasted <= 4, "coasted {}", b.fields_coasted);
+    for i in 3..28 {
+        let fa = by_index(&a, i).expect("clean frame");
+        let fb = by_index(&b, i).unwrap_or_else(|| panic!("frame {i} missing"));
+        assert_eq!(fb.1 & FRAME_UNLOCKED, 0, "frame {i} unlocked");
+        let d = luma_diff(&fa.2, &fb.2);
+        assert!(d < 1.0, "frame {i}: luma differs by {d} (moved)");
+    }
+}

@@ -1,5 +1,5 @@
-// rec_out: OUT (host to device) record parser for the playout images (own-bitstreams-plan.md
-// section 2). Not used by an image yet (phases 3 and 5).
+// rec_out: OUT (host to device) record parser for the playout images (docs/reference/fpga-images.md).
+// Not used by an image yet (phases 3 and 5).
 //
 // Record (5-byte header, then the payload):
 //   byte 0     magic (MAGIC, default 0xA5)

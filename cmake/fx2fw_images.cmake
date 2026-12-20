@@ -1,4 +1,4 @@
-# Our own FX2 firmware (fx2fw/, docs/handoff/fx2-own-firmware.md) in the core.
+# Our own FX2 firmware (fx2fw/, docs/reference/fx2-firmware.md) in the core.
 #
 # - fx2fw/include (fx2fw_proto.h, the EP1 protocol shared with the firmware) on pinnacle_core's
 #   include path;

@@ -1,5 +1,5 @@
-// dv_trace: the PCI bus trace of the dv image, ported from fpga/pciprobe/pciprobe.v (same registers,
-// same readout, so MarvinFpgaTool pci-trace works with a dv-specific bit map). 2^AW samples x 72 bits
+// dv_trace: the PCI bus trace of the dv image, ported from the PCI bring-up image pciprobe (removed
+// 2026-12-20; same registers, same readout as its trace, with a dv-specific bit map). 2^AW samples x 72 bits
 // (AW = 9: 512 samples, 8 M4K), one per IFCLK or, in change-only mode, only when bits 59:0 change
 // (plus one whenever the 12-bit time stamp wraps). Arm, trigger, then `post` samples; the samples
 // before the trigger are the pre-trigger history.

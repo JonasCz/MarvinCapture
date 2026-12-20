@@ -88,7 +88,13 @@ int main(void)
     CHECK(pin_controls_from_option("decoder", &c) && c == PIN_CTL_DECODER, "decoder option");
     CHECK(pin_controls_parse_value(PIN_CTL_DECODER, "software", &v) && v == 1, "decoder software");
     CHECK(pin_controls_parse_value(PIN_CTL_DECODER, "Hardware", &v) && v == 0, "decoder hardware");
-    CHECK(pin_controls_from_option("tbc", &c) && c == PIN_CTL_SW_TBC, "tbc option");
+    CHECK(!pin_controls_from_option("tbc", &c), "no tbc option (the line TBC is always on)");
+    for (int sw = 0; sw <= 1; sw++) {
+        pin_control_t l[PIN_CTL_COUNT];
+        int n = pin_controls_option_list(sw, l, PIN_CTL_COUNT);
+        for (int i = 0; i < n; i++)
+            CHECK(l[i] != PIN_CTL_RESERVED_1, "the unused slot is not listed");
+    }
     expect_text(PIN_CTL_DECODER, 1, "Software");
     expect_text(PIN_CTL_SW_CHROMA_DELAY, -15, "-1.5 px");
     expect_text(PIN_CTL_SW_H_POSITION, 4, "+4 px");

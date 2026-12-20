@@ -18,7 +18,7 @@
 /* Lossless line codec of the acap FPGA image, reference model (format version 1).
  *
  * The bit-exact golden model for the FPGA coder and the decoder every host app uses. The exact
- * bitstream is specified in docs/handoff/codec-reference.md; this file and that doc must agree.
+ * bitstream is specified in docs/reference/codec.md; this file and that doc must agree.
  *
  * Unit of coding: one LANE-LINE = up to 4095 8-bit samples of one channel of one line (S-Video Y,
  * S-Video C, composite, BT.656 Y / Cb / Cr). Every lane-line is coded on its own: all adaptive

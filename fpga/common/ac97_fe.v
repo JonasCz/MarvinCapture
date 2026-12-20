@@ -1,4 +1,4 @@
-// ac97_fe: the AC-link front end of ac97_cap (docs/handoff/acap-image.md section 16.5). BIT_CLK and
+// ac97_fe: the AC-link front end of ac97_cap (docs/reference/fpga-acap.md#ac-link-audio-on-ifclk). BIT_CLK and
 // SDATA_IN are sampled as DATA on both IFCLK edges (96 MHz at 48 MHz IFCLK, 60 MHz at 30 MHz); BIT_CLK
 // never clocks a flip-flop, so a runt / false edge at FPGA pad 93 (the 500's AC-link slips under
 // SAA7113 VPO switching, section 16) can no longer advance the frame counter.
@@ -15,7 +15,7 @@
 // no event adds or loses a period (an acceptance at B still lies in the next high phase, so a late one
 // is followed by an on-time or equally late one). Not covered: runts in the last pre-edge sample of
 // 4-5 consecutive periods (2-3 at 60 MHz) compound and would add a period; the hardware shows isolated
-// runts (acap-image.md 16.5).
+// runts (docs/reference/fpga-acap.md#ac-link-audio-on-ifclk).
 //
 // SDATA_IN: the sample D samples after the accepted one (D = 4 at 96 MHz: 42-52 ns after the codec's
 // rising edge, 33-63 ns with a runt / dip; D = 2 at 60 MHz: 33-50 ns, 18-67 ns with a runt / dip),

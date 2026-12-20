@@ -1,5 +1,5 @@
 #!/bin/sh
-# Simulates the aplay image (fpga/aplay, docs/handoff/aplay-image.md) with iverilog and checks the logs
+# Simulates the aplay image (fpga/aplay, docs/reference/fpga-aplay.md) with iverilog and checks the logs
 # with check_aplay.py. Output in fpga/sim/out/aplay/<run>/. Exit status non-zero on any failure.
 #   fpga/sim/run_aplay.sh          all runs (host playout scenario PAL with the status-IN path and chunks of
 #                                  2 packets, the same without status IN and 1-packet chunks, the same with every

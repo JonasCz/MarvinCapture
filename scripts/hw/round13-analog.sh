@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Round 13, package E: the analog engine (docs/handoff/analog-engine.md section 7) on real captures,
+# Round 13, package E: the analog engine (docs/reference/analog-engine.md#usb-bandwidth-per-bus) on real captures,
 # with one playout box and several capture boxes at once (scripts/hw/round13-lib.sh: roles, box
 # selection, USB bus check, per-box directories, common start, dry run).
 #
@@ -36,8 +36,6 @@
 #            <= AV_MAX_SPREAD samples (2), and at most AV_MAX_SPIKES single-sample clicks in the audio
 #            (anacheck audio_spikes; 0: the 2026-12-19 run had 12 full-scale ones in 30 s; a click is a
 #            capture fault too) and 0 mid-stream AC-link error records (aclink_errors)
-#   aclink   AC-link slips (acap-image.md 16.5): grey + tone VPO on / off, bars on ACLINK_IMG (default
-#            acap_acd: .acd evidence files; acap: the fix, clicks from the wav), no dumps unless R13_DUMP=1
 #   all      devices, stable, avsync (the VCR steps need the owner at the VCR)
 #
 # Untested on the 510-USB (PID 0223, the 710 without video out), what first510 checks in order:
@@ -45,10 +43,11 @@
 #      never compared: fw-load refuses on a difference, then stop and report)
 #   2. the PID 0223 path in the core and the tool (model table: supported, untested)
 #   3. POWER on PA1 (as the 500), IFCLK 48 MHz with PRST# held
-#   4. the same FPGA pinout as the 500 (pinmon showed it on 500 / 700 / Deluxe; not on the 510):
+#   4. the same FPGA pinout as the 500 (the former pin monitor image showed it on 500 / 700 / Deluxe; not on
+#      the 510):
 #      acap's registers answer (magic 4D, design 2), the SAA7113 at 4a, the codec at the AC-link
 #   5. a 10 s acap capture on its input, anacheck clean
-#   No vendor-firmware restore without a replug: fx2-restore-vendor refuses the 510 (no EEPROM dump).
+#   The vendor firmware comes back only with a replug (fx2-restore-vendor is gone).
 #   When all pass it writes OUT/510-SERIAL/first510.ok; every other step (and the other round-13 scripts)
 #   refuses to load anything onto that 510 without it (R13_510_OK=1 overrides).
 # Every check also needs video: a box with 0 lines with video (araw: 0 records) fails.
@@ -118,7 +117,7 @@ step_first510() {
     elif [ "$fail" -ne 0 ]; then
         rm -f "$d/first510.ok"; r13_log "510: first contact failed: no first510.ok (the other steps refuse this 510)"
     fi
-    r13_log "510: replug it to get the vendor firmware back (fx2-restore-vendor has no EEPROM dump for it)"
+    r13_log "510: replug it to get the vendor firmware back"
 }
 
 step_stable() {
@@ -173,7 +172,7 @@ step_stop() {
     r13_check_all stop --eq sync_losses="${STOPS:-2}" --eq audio_jumps=0 --eq audio_fill=0 --eq packets_lost=0 || fail=1
 }
 
-# AC-link bit slips under VPO switching (acap-image.md section 16): the frame-counter field (mid-grey, the
+# AC-link bit slips under VPO switching (docs/reference/fpga-acap.md#ac-link-audio-on-ifclk): the frame-counter field (mid-grey, the
 # worst case for VPO) with the 1 kHz tone (every slip a click), acap SECS s; the same with the capture box's
 # SAA7113 VPO off (--saa-reg 11=04: no video, the trigger gone); then bars + tone. Judged per run by the
 # core's click counter (anacheck audio_spikes = L + R, section 16.4 rule over every received sample, and
@@ -191,35 +190,6 @@ step_spikes() {
     r13_log "spikes pass: audio_spikes <= $AV_MAX_SPIKES and aclink_errors = 0 in every run"
     for tag in spikes-grey spikes-vpooff spikes-bars; do
         r13_check_all "$tag" --max audio_spikes="$AV_MAX_SPIKES" --eq aclink_errors=0 || fail=1
-    done
-}
-
-# AC-link evidence and fix check (acap-image.md section 16.5): grey + tone (the worst case) SECS s with VPO
-# on, VPO off (--saa-reg 11=04), then bars, on ACLINK_IMG. The acap_acd image (default) also writes
-# DIR/TAG.acd (--acd-out: per sample the IFCLK interval, the sampler's rises and the extra BIT_CLK edges
-# it ignored); scripts/hw/aclink-acd.py reads it (short frames, clicks on short frames) or, for any other
-# image (ACLINK_IMG=.../acap.rbf: the fix), the wav (clicks; register 3f in the log: edges ignored).
-# Transfer dumps only with R13_DUMP=1 (default off here: 3 runs x SECS of ~1.3 GB a minute).
-step_aclink() {
-    local s="${SECS:-120}" img="${ACLINK_IMG:-$IMG/acap_acd.rbf}" tag i acd=()
-    R13_DUMP="${R13_DUMP:-0}"
-    case "$(basename "$img")" in acap_acd*) acd=(--acd-out "{BASE}.acd") ;; esac
-    r13_roles; r13_show; r13_check_buses acap; r13_check_disk acap $((s * 3))
-    r13_playout_setup grey-tone
-    r13_capture_all aclink-grey "$s" "$img" ${acd[@]+"${acd[@]}"}
-    r13_capture_all aclink-vpooff "$s" "$img" --saa-reg 11=04 ${acd[@]+"${acd[@]}"}
-    r13_playout_config bars
-    r13_capture_all aclink-bars "$s" "$img" ${acd[@]+"${acd[@]}"}
-    for tag in aclink-grey aclink-vpooff aclink-bars; do
-        for ((i = 0; i < NCAP; i++)); do
-            local base="${CAP_DIR[$i]}/$tag" f
-            f="$base.wav"; [ ${#acd[@]} -gt 0 ] && f="$base.acd"
-            [ "$DRY_RUN" = 1 ] && { echo "DRY-RUN: aclink-acd.py $f"; continue; }
-            python3 "$(dirname "$0")/aclink-acd.py" "$f" > "$base.aclink" 2>&1
-            r13_summary "$(printf '%-24s %-14s %s | %s' "${CAP_KEY[$i]}" "$tag" \
-                "$(grep -E '^clicks|^short frames|^clicks on|^extra' "$base.aclink" | tr '\n' ' ')" \
-                "$(grep -E 'AC-link: |^Audio: ' "$base.log" | tr '\n' ' ')")"
-        done
     done
 }
 
@@ -250,7 +220,6 @@ case "$STEP" in
     stop) step_stop ;;
     avsync) step_avsync ;;
     spikes) step_spikes ;;
-    aclink) step_aclink ;;
     all) step_devices; step_stable; step_avsync ;;
     *) sed -n '/^#   scripts/,/^set -u/p' "$0" | sed 's/^# \{0,1\}//' | grep -v '^set -u'; exit 2 ;;
 esac

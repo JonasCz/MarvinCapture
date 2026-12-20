@@ -16,7 +16,7 @@
  */
 
 /* Config-channel requests that must never reach the vendor FX2 firmware, because they can write
- * the FX2's boot EEPROM (docs/handoff/fx2-vendor-firmware.md sections 6 and 12):
+ * the FX2's boot EEPROM (docs/reference/fx2-firmware.md#vendor-ep1-ops, #hazards):
  *
  *   81 ..             the firmware's EEPROM write
  *   01 a8 ..          an I2C write to the EEPROM (8-bit address 0xA2; 0xA0-0xAF refused, the
@@ -58,13 +58,13 @@ static inline int pinnacle_cfg_request_forbidden(const uint8_t *req, int len)
     return 0;
 }
 
-/* Our own FX2 firmware (fx2fw/, docs/handoff/fx2-own-firmware.md section 5) speaks a different
+/* Our own FX2 firmware (fx2fw/, docs/reference/fx2-firmware.md#ep1-protocol) speaks a different
  * protocol on the same endpoints: [op] [tag] [args..], 2..64 bytes. Its requests go through
  * this allow-list instead (pinnacle_fx2fw.c checks it before every send):
  *
  *   - only our opcodes (values as in fx2fw/include/fx2fw_proto.h; tests/test_fx2fw_client.c checks
  *     they agree): f8 47 45 (both variants), 40-44, 50-52, 60-64 (full), 48 (POWER, protocol 1.3; 46 = the
- *     removed LED op of 1.2: refused);
+ *     removed LED op of 1.2: refused), 65 (FPGA_STAMP, protocol 1.4);
  *   - I2C ops (50, 51): the 8-bit address in req[2] must be 0x4A/0x4B, 0x54/0x55 or 0xF0/0xF1, the
  *     same allow-list as the firmware; 0xA0-0xAF (the boot EEPROM's block) and 0x10 never;
  *   - everything the vendor guard above refuses stays refused (no opcode of ours collides with it,
@@ -85,6 +85,7 @@ static inline int pinnacle_fx2fw_request_forbidden(const uint8_t *req, int len)
     case 0x52:                                             /* I2C_SPEED */
     case 0x48:                                             /* POWER (1.3) */
     case 0x60: case 0x61: case 0x62: case 0x63: case 0x64: /* FPGA_BEGIN DATA END STATUS ABORT */
+    case 0x65:                                             /* FPGA_STAMP (1.4) */
         return 0;
     case 0x50: case 0x51: {                                /* I2C_WRITE I2C_READ */
         if (len < 3)
@@ -102,7 +103,7 @@ static inline int pinnacle_fx2fw_request_forbidden(const uint8_t *req, int len)
 /* The one EEPROM exception, our firmware's Deluxe build only (fx2fw/src/policy.c
  * pol_i2c_ee_read_ok): a random read of the MovieBox Deluxe's C0 ID EEPROM (7-bit 0x50,
  * 24C01, 1-byte addressing), which holds the unit's 1394 GUID at 0x74-0x7B
- * (docs/handoff/fx2-deluxe-firmware.md section 8). Exactly `51 tag a0 nr sub`: I2C_READ, 8-bit
+ * (docs/reference/fx2-firmware.md#deluxe-id-eeprom-read). Exactly `51 tag a0 nr sub`: I2C_READ, 8-bit
  * address 0xA0, one sub-address byte (sets the address pointer; no data byte is ever sent),
  * nr 1..16. board = the PROBE's board id (1 = Deluxe); anything else -> 0. Nothing writes it. */
 static inline int pinnacle_fx2fw_ee_read_ok(int board, const uint8_t *req, int len)

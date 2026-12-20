@@ -15,7 +15,7 @@
  * along with this program. If not, see <https://www.gnu.org/licenses/>.
  */
 
-/* pin_anaplay (aplay playout feed, docs/handoff/analog-engine.md) through pin_aplay's model of
+/* pin_anaplay (aplay playout feed, docs/reference/analog-engine.md) through pin_aplay's model of
  * the FPGA's OUT path: every timeline line once, in order, with exactly A(TL) .. A(TL + 1) - 1
  * of the PCM and, on content lines, the right row of the right frame (PAL, NTSC field order);
  * production gating and underruns (repeated / black frames, silence whose samples are skipped

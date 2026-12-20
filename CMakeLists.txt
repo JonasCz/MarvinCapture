@@ -105,10 +105,9 @@ if(WIN32)
 endif()
 
 # --- pinnacle_devtools: hardware code only the developer tool (MarvinFpgaTool) and the tests use, kept
-# out of the shipped marvin-core library: our images loaded through the VENDOR FX2 firmware (its EP1
-# I2C / reset / loader operations, the pciprobe sessions), the boot-EEPROM dump, putting the vendor
-# firmware back, the vendor's C2 EEPROM and Intel HEX files (src/devtools). pin_fpkt (the lint check)
-# and pin_pci come from pinnacle_engine_pure (defined in src/engine, resolved by name). ---
+# out of the shipped marvin-core library: the boot-EEPROM dump (ee-dump) and the vendor's C2 EEPROM and
+# Intel HEX files (src/devtools). pin_fpkt (the lint check) and pin_pci come from pinnacle_engine_pure
+# (defined in src/engine, resolved by name). ---
 file(GLOB PINNACLE_DEVTOOLS_SRCS CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/src/devtools/*.c)
 add_library(pinnacle_devtools STATIC ${PINNACLE_DEVTOOLS_SRCS})
 target_include_directories(pinnacle_devtools PUBLIC ${CMAKE_SOURCE_DIR}/src/devtools)
@@ -216,10 +215,6 @@ if(EXISTS ${CMAKE_SOURCE_DIR}/src/engine/pin_session.c)
         target_link_libraries(test_pin_playout PRIVATE pinnacle_engine)
         add_test(NAME test_pin_playout COMMAND test_pin_playout)
         set_tests_properties(test_pin_playout PROPERTIES TIMEOUT 120)
-        # the same API on a real unit (developer check, not a ctest, never in dist): tests/hw
-        add_executable(aplay_playcheck tests/hw/aplay_playcheck.c src/api/pin_api.c)
-        target_link_libraries(aplay_playcheck PRIVATE pinnacle_engine)
-        target_include_directories(aplay_playcheck PRIVATE ${CMAKE_SOURCE_DIR}/src/api)
 
         # the DV playout API (pin_dvplay_*): options, end states, status line, --play-dv, a stand-in run
         add_executable(test_pin_dvplay tests/engine/test_pin_dvplay.c src/api/pin_api.c)
@@ -485,15 +480,16 @@ if(EXISTS ${CMAKE_SOURCE_DIR}/src/api/pin_api.c)
             INSTALL_RPATH "${_pin_cli_rpath}")
     endif()
 
-    # MarvinFpgaTool: developer tool for our own FPGA images (docs/reference/fpga-tool.md): load with the lint
-    # gate, registers, the EP 0x82 + 0x86 packet stream, rate test, pin monitor. Not in the GUIs.
+    # MarvinFpgaTool: developer tool for our own FPGA images (docs/reference/fpga-tool.md), through our FX2
+    # firmware: load with the identity and lint gates, registers, the packet stream, capture / playout
+    # tests; ee-dump. Not in the GUIs.
     # pin_deck.c: the AV/C transport commands of fw-dv-capture (needs only the core's p1394_avc)
     # marvin_fpga_dvout.c: fw-dv-out's options; the run is pinnacle_dvout (shared with the app)
     add_executable(MarvinFpgaTool src/cli/marvin_fpga.c src/cli/marvin_fpga_dvout.c src/engine/pin_deck.c)
     target_link_libraries(MarvinFpgaTool PRIVATE pinnacle_devsel pinnacle_dvout pinnacle_playout_pure pinnacle_devtools
         pinnacle_core pinnacle_engine_pure Threads::Threads)
     if(PIN_BUILD_TESTS AND UNIX)
-        # the image gates (manifest identity, --dev-image, .lint) without a device
+        # the image gates of fw-fpga-load (manifest identity, --dev-image, .lint) without a device
         find_program(PIN_TEST_PYTHON3_TOOL python3)
         if(PIN_TEST_PYTHON3_TOOL)
             add_test(NAME fpga_tool_image_gate

@@ -1,6 +1,6 @@
 #!/bin/sh
-# Builds the analog capture images with Quartus II 11.0 on the Linux build host (scripts/fpga-remote.sh) (as
-# fpga/pinmon/build.sh), then runs the safety lint on the Mac (scripts/re/lint_rbf.py; on PASS it
+# Builds the analog capture images with Quartus II 11.0 on the Linux build host (scripts/fpga-remote.sh),
+# then runs the safety lint on the Mac (scripts/re/lint_rbf.py; on PASS it
 # writes out/<image>.rbf.lint). One source (acap.v), two designs (owner, 2026-12-18):
 #   fpga/acap/build.sh          -> out/acap.rbf     design 2: BT.656 + per-line audio + test generator, 48 MHz
 #   fpga/acap/build.sh 30       -> out/acap30.rbf   the same timed at 30 MHz, FLUSH for 30 MHz
@@ -10,19 +10,19 @@
 #                               the LLC domain through PLL1 (rev 4's clock) instead of straight from pin 17
 #                               (the default again since round 11; register 3d b3 = 1 in the _pll images)
 #   fpga/acap/build.sh diag     -> out/acap_diag.rbf  acap + the LONG-line diagnostics (DIAG=1, no generator;
-#                               acap-image.md section 14), 48 MHz; not in the manifest (--dev-image)
+#                               docs/reference/fpga-acap.md#long-line-diagnostics), 48 MHz; not in the manifest (--dev-image)
 #   fpga/acap/build.sh diag30   -> out/acap_diag30.rbf the same at 30 MHz (loaded at 30 MHz by its name)
 #   fpga/acap/build.sh acd      -> out/acap_acd.rbf   acap with the OLD BIT_CLK-clocked AC-link receiver + the
-#                               AC-link diagnostics trailer (ACDIAG=1, acap-image.md section 16.5), 48 MHz;
+#                               AC-link diagnostics trailer (ACDIAG=1, docs/reference/fpga-acap.md#ac-link-audio-on-ifclk), 48 MHz;
 #                               not in the manifest (--dev-image)
-#   SEED=n fpga/acap/build.sh   overrides the fitter seed (the lint is seed-sensitive)
+#   SEED=n fpga/acap/build.sh   overrides the fitter seed
 #   PARAMS="CODER_2D=0" fpga/acap/build.sh raw   top-level parameters (budget variants)
-#   DRIVE=acap_fdslow fpga/acap/build.sh  an A/B drive variant from scripts/re/drive-table.txt: builds
-#                               out/acap_fdslow.rbf; the variant must descend from the image the
+#   DRIVE=NAME fpga/acap/build.sh  an A/B drive variant NAME from scripts/re/drive-table.txt (none listed
+#                               now): builds out/NAME.rbf; the variant must descend from the image the
 #                               arguments select (acap here; e.g. DRIVE=x fpga/acap/build.sh 30 needs x : acap30)
 #   TAG=_x                      appended to the image name (parallel builds); the drive entry stays the image's
 #   DRYRUN=1                    prints the settings and the build command, builds nothing
-# The araw images code composite too (CODER_DECI = 1, acap.v's default, acap-image.md section 15; shipped
+# The araw images code composite too (CODER_DECI = 1, acap.v's default, docs/reference/fpga-acap.md#composite-coding; shipped
 # since 2026-12-20 after the hardware re-encode check, section 16.5); PARAMS="CODER_DECI=0" builds the
 # S-Video-only coder.
 # Each .rbf is 78,422 bytes; reports land in out/<image>.*.rpt, the timing summary in
@@ -50,25 +50,13 @@ if [ -n "${DRIVE:-}" ]; then
     img=$DRIVE
 fi
 drv=$img                                   # the image's entry in the drive table
-# lint-passing seeds (the lint's classifier gate is seed-sensitive: pad 50 (VPO, registered input) or
-# 109 (unused) then fail to classify exactly). Searched 2026-12-19 with the drive table
-# (crosstalk-audit.md 8) on the HDL with package B's DIAG hooks (896678b): acap 1, acap30 9, araw 1,
-# araw30 9, acap_pll 5, araw_pll 1, acap_diag 2; with the IFCLK-sampled AC-link (HDL rev 5, acap-image.md
-# 16.5): acap 5 (1, 2, 3, 4 fail on pad 50), acap30 9, acap_pll 5, acap_acd 1; with the composite coder:
-# araw 1 (7 fails), araw30 3 (9, 1, 2 fail), araw_pll 4; acap_diag30 2 (review-fix HDL, 2026-12-19; 1 and the old 8 fail); A/B variants: acap_fdslow 2
-# (3), acap_fd16 2 (3), acap_sda24 1, acap_diag_fdslow 3, acap_diag_fd16 3.
-case $img in
-acap_fdslow|acap_fd16) SEED="${SEED:-2}" ;;
-acap_sda24) SEED="${SEED:-1}" ;;
-acap_diag_fdslow) SEED="${SEED:-3}" ;;
-acap_diag_fd16) SEED="${SEED:-3}" ;;
-esac
+# fixed fitter seed per image (reproducible builds; the seeds the shipped images were built with)
 case $base in
 acap) SEED="${SEED:-5}" ;;
-acap30) SEED="${SEED:-9}" ;;
-araw) SEED="${SEED:-1}" ;;
-araw30) SEED="${SEED:-3}" ;;
-acap_pll) SEED="${SEED:-5}" ;;
+acap30) SEED="${SEED:-1}" ;;
+araw) SEED="${SEED:-4}" ;;
+araw30) SEED="${SEED:-5}" ;;
+acap_pll) SEED="${SEED:-1}" ;;
 araw_pll) SEED="${SEED:-4}" ;;
 acap_diag) SEED="${SEED:-2}" ;;
 acap_diag30) SEED="${SEED:-2}" ;;

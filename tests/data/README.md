@@ -39,7 +39,7 @@ changed. It takes about a second.
 
 The DV and TS files are ffmpeg's `testsrc2` pattern and a tone (the exact commands are in
 `make_fixtures.cmake`). The `dvusb-*.bin` dumps are what our own dv FPGA image would send
-for those files (docs/handoff/stream-format.md, docs/handoff/phase2-dv-capture.md section 3):
+for those files (docs/reference/stream-format.md, docs/reference/fpga-dv.md#ir-records):
 `make_dvusb` (through `src/engine/pin_dvsynth.c`) wraps each DV frame / TS packet into IEC
 61883 packets, the image's stream-1 records (full CIP on the first record and on a change,
 compact otherwise; empty packets give no record) and 512-byte USB packets alternating EP 0x82 /

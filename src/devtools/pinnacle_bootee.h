@@ -17,7 +17,7 @@
 
 /* Read-only dump of the 500/510/700/710's FX2 boot EEPROM (24LC64, 7-bit I2C 0x51, 8 KB, 2-byte
  * word addresses) through the VENDOR firmware's own EEPROM read, config op 80 index 2
- * (docs/handoff/fx2-vendor-firmware.md sections 6 and 12):
+ * (docs/reference/fx2-firmware.md#vendor-ep1-ops, #hazards):
  *
  *   request  80 02 hi lo n        n bytes from word address hi:lo (n = 1..16 here)
  *   reply    80 02 st 00 <16>     20 bytes; st = 1 when the I2C read finished (status 8)
@@ -132,7 +132,7 @@ pinnacle_status_t pinnacle_bootee_read_dev(pinnacle_device_t *dev, pinnacle_lock
                                            size_t why_cap);
 
 /* ---- the MovieBox Deluxe's ID EEPROM (ST M24C01-W at 7-bit 0x50: 128 bytes, one address byte,
- * mirrored at 0x80; fx2-deluxe-firmware.md section 2) through OUR firmware's one read-only EEPROM
+ * mirrored at 0x80; docs/reference/fx2-firmware.md#deluxe-id-eeprom-and-guid) through OUR firmware's one read-only EEPROM
  * exception: I2C_READ of 0xA0 with exactly one sub-address byte and at most 16 bytes (the firmware's
  * pol_i2c_ee_read_ok, the host guard pinnacle_fx2fw_ee_read_ok). A random read: the address byte
  * and a repeated START, never a data byte written, so never a write cycle. No write path exists. */

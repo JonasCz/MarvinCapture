@@ -1,5 +1,5 @@
 // aplay_fx2_model (simulation only): the FX2 side of the slave FIFO for the aplay image (alt 2 of our
-// firmware, docs/handoff/aplay-image.md 3.1): EP2 and EP6 bulk OUT, 4 x 512 each (AUTOOUT: a packet
+// firmware, docs/reference/fpga-aplay.md#out-stream-transport): EP2 and EP6 bulk OUT, 4 x 512 each (AUTOOUT: a packet
 // becomes readable whole), and, for the optional status-IN path, an IN FIFO at FIFOADR 11 (EP8,
 // 2 x 512, taken by the host at once).
 //

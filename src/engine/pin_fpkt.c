@@ -608,19 +608,6 @@ void pin_fpkt_flush(pin_fpkt_t *f)
 
 /* ------------------------------------------------------------------ helpers */
 
-int pin_fpkt_test_record_ok(const uint8_t *payload, unsigned len, uint32_t *counter)
-{
-    if (len < 4)
-        return 0;
-    uint32_t c = rd32(payload);
-    if (counter)
-        *counter = c;
-    for (unsigned i = 0; i + 4 < len; i++)
-        if (payload[4 + i] != (uint8_t)(c + i))
-            return 0;
-    return 1;
-}
-
 /* "1,2,3" (may be empty) into out[]; 0 ok, -1 malformed (not 1..255 numbers, too many) */
 static int parse_pad_list(const char *p, const char *end, uint8_t *out, unsigned *n)
 {
@@ -769,42 +756,6 @@ int pin_fpkt_lint_check(const char *image_path, uint32_t *crc_out)
     if (crc_out && r != PIN_FPKT_LINT_NO_IMAGE)
         *crc_out = l.image_crc;
     return r;
-}
-
-static int in_set(uint8_t v, const uint8_t *set, unsigned n)
-{
-    for (unsigned i = 0; i < n; i++)
-        if (set[i] == v)
-            return 1;
-    return 0;
-}
-
-int pin_fpkt_lint_pinmon_ok(const pin_fpkt_lint_t *l, char *why, size_t cap)
-{
-    static const uint8_t allow_ok[] = { 1, 2, 3, 4, 5, 6, 7, 144, 127, 128, 130, 131, 132, 133 };
-    static const uint8_t od_ok[] = { 143 };
-    if (why && cap)
-        why[0] = 0;
-    if (!l->has_lists) {
-        if (why)
-            snprintf(why, cap, "the .lint file has no allow= list (lint it again with the current lint_rbf.py)");
-        return 0;
-    }
-    for (unsigned i = 0; i < l->nallow; i++)
-        if (!in_set(l->allow[i], allow_ok, sizeof(allow_ok))) {
-            if (why)
-                snprintf(why, cap, "pad %u is in the allow list (the pin monitor may drive only FD 144, 1-7 and "
-                         "127, 128, 130, 131, 132, 133)", l->allow[i]);
-            return 0;
-        }
-    for (unsigned i = 0; i < l->nod; i++)
-        if (!in_set(l->od[i], od_ok, sizeof(od_ok))) {
-            if (why)
-                snprintf(why, cap, "pad %u is in the open-drain list (the pin monitor's only one is 143, SDA)",
-                         l->od[i]);
-            return 0;
-        }
-    return 1;
 }
 
 const char *pin_fpkt_lint_text(int result)

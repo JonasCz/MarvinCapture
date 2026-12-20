@@ -15,7 +15,7 @@
  * along with this program. If not, see <https://www.gnu.org/licenses/>.
  */
 
-/* The dv image's isochronous records (stream type 1; docs/handoff/phase2-dv-capture.md section 3)
+/* The dv image's isochronous records (stream type 1; docs/reference/fpga-dv.md#ir-records)
  * back into the IEC 61883 streams: DV (61883-2) as DIF blocks and whole frames, HDV (61883-4) as
  * MPEG-2 transport stream packets, with the 1394-side losses (DBC breaks) and USB-side losses
  * reported.

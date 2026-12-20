@@ -1,4 +1,4 @@
-// dv_ir: the isochronous receive path of the dv image (phase 2; docs/handoff/phase2-dv-capture.md).
+// dv_ir: the isochronous receive path of the dv image (phase 2; docs/reference/fpga-dv.md#isochronous-receive).
 //
 // The FW3226's IR DMA (buffer-fill + isochHeader, descriptors synthesized in region 0 by dv.v) writes
 // every received packet into target region 3: the isochronous header quadlet (a value: dataLength

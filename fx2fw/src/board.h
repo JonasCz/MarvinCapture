@@ -5,8 +5,8 @@
  * Pure macros: included by the 8051 sources AND by the host-side unit tests
  * (tests/test_policy.c), so nothing here may use sdcc keywords.
  *
- * Sources: docs/handoff/fx2-vendor-firmware.md sections 8-9 (500/510/700/710,
- * QFN56) and docs/handoff/fx2-deluxe-firmware.md section 9 (MovieBox Deluxe,
+ * Sources: docs/reference/fx2-firmware.md#vendor-500700-port-pins (500/510/700/710,
+ * QFN56) and docs/reference/fx2-firmware.md#deluxe-board-map (MovieBox Deluxe,
  * 100-pin). (guess) marks roles not measured.
  */
 #ifndef FX2FW_BOARD_H
@@ -41,7 +41,7 @@
 #define BOARD_HS_ATTR           0x80
 #define BOARD_HS_POWER          0xC8
 
-/* FPGA passive-serial pins (fx2-vendor-firmware.md section 8): PD6 nCONFIG,
+/* FPGA passive-serial pins (docs/reference/fx2-firmware.md#vendor-500700-port-pins): PD6 nCONFIG,
  * PD7 nSTATUS (in), PA0 CONF_DONE (in), PD4 DCLK, PD5 DATA0.
  * Every IOD write is a whole-byte write built from the latch shadow (ports.c,
  * fpga.c): no bit op on a PDx pin anywhere (a bit op is a read-modify-write
@@ -146,7 +146,7 @@
  * PRST# held across the IFCONFIG write), after the OE set-up 0x6B = the
  * vendor's first TD_Poll pass (PD0 = PD1 = 1, PD2 = 0, PD3 = 1, PD4 = 0,
  * PD5 = PD6 = 1, PD7 = 0); IOA 0x08 = PA3 high (FPGA I2C block held), the
- * other PA bits are inputs / FLAGD. fx2-deluxe-firmware.md section 3. */
+ * other PA bits are inputs / FLAGD. docs/reference/fx2-firmware.md#deluxe-build. */
 #define BOARD_IOD_PRE           0x00
 #define BOARD_IOD_INIT          0x6B
 #define BOARD_IOA_INIT          0x08
@@ -175,8 +175,8 @@
 #define POLICY_OEE_WR  0x00
 #define POLICY_IOC_WR  0x00
 
-/* Vendor per-alt pattern of the unknown mode lines (fx2-deluxe-firmware.md
- * section 5): PD5 = (alt <= 1), PD6 = (alt != 1), PD4 = 0. Roles unknown
+/* Vendor per-alt pattern of the unknown mode lines (docs/reference/fx2-firmware.md#deluxe-build):
+ * PD5 = (alt <= 1), PD6 = (alt != 1), PD4 = 0. Roles unknown
  * (guess: LEDs / DV-analog select). Kept so the board behaves as with the
  * vendor image; switch off with -DDELUXE_ALT_LINES=0. */
 #ifndef DELUXE_ALT_LINES

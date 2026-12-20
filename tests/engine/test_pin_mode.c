@@ -98,7 +98,7 @@ int main(void)
 
     /* the USB stream queue per mode: small transfers, depth by time (owner 2026-12-19) */
     pinnacle_usbq_t q;
-    /* dv: 4 KiB reads, ended early by the image's zero-length packet after idle (dv-image.md 15); the
+    /* dv: 4 KiB reads, ended early by the image's zero-length packet after idle (docs/reference/fpga-dv.md#zero-length-packet-after-idle); the
      * runtime firmware rule (pinnacle_mode_usbq_fw) makes them 512 B without ZEROLENIN */
     CHECK(pinnacle_mode_usbq(PINNACLE_MODE_DV, PINNACLE_PLATFORM_DESKTOP, 0, 0, &q) == 0 && q.endpoints == 2 &&
               q.queued_ms >= 499 && !q.out && !q.capped && q.transfer_bytes == 4096 && q.transfers > 220 &&

@@ -1,4 +1,4 @@
-// pkt_in: multi-stream IN packetizer for the FX2 slave FIFO (docs/handoff/stream-format.md).
+// pkt_in: multi-stream IN packetizer for the FX2 slave FIFO (docs/reference/stream-format.md).
 //
 // N streams, each with its own record FIFO (rec_fifo), stream type, u32 sequence, drop counter and
 // "first packet" flag. Producers write whole records into their stream's FIFO (rec_fifo semantics:
@@ -36,7 +36,7 @@
 // high. SLRD and SLOE are held at 0 (inactive) by construction: SLOE active while FD drives would be
 // bus contention. single_ep = EP2 only. FD is driven and SLWR can pulse only while `en`.
 //
-// Zero-length packet after idle (ZLP = 1, the dv image; docs/handoff/dv-image.md section 15). With
+// Zero-length packet after idle (ZLP = 1, the dv image; docs/reference/fpga-dv.md#zero-length-packet-after-idle). With
 // ZLP = 0 (the default) `pktend` is constant 0 and nothing else changes. With ZLP = 1 and `zlp_en`:
 // a host that reads in transfers of several packets (e.g. 4 KiB = 8 packets) would wait for the rest
 // of a transfer while the stream is idle; a zero-length IN packet ends it. Rule: once no packet has

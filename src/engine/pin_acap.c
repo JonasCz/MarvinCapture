@@ -114,7 +114,7 @@ struct pin_acap {
     uint64_t aud_out;          /* sample position of the next sample (the slot clock; the lead-in
                                 * included, emitted or not) */
     int16_t abuf[PIN_ACAP_MAX_SAMPLES * 2];
-    /* click counter (acap-image.md section 16.4): the last 5 received samples per channel (sk[c][4]
+    /* click counter (docs/reference/fpga-acap.md#host-click-counter): the last 5 received samples per channel (sk[c][4]
      * newest), how many of them are contiguous (a gap empties the window) */
     int32_t sk[2][5];
     unsigned sk_n;
@@ -1134,7 +1134,7 @@ static void on_raw(pin_acap_t *a, const uint8_t *p, unsigned plen)
 
 /* ------------------------------------------------------------------ audio */
 
-/* acap-image.md section 16.4: a one-sample click (an AC-link bit slip read one or two bits early) is
+/* docs/reference/fpga-acap.md#host-click-counter: a one-sample click (an AC-link bit slip read one or two bits early) is
  * a sample that departs by half the full scale or more from the mean of its neighbours while the
  * neighbourhood is smooth (|x[n-1] - x[n+1]|, |x[n-2] - x[n-1]|, |x[n+1] - x[n+2]| < 2048; the n+-2
  * terms keep a full-scale ~12 kHz tone sampled at its peaks out). Counted only: the samples are

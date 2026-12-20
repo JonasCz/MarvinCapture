@@ -348,7 +348,7 @@ PIN_API pin_status_t pin_set_input(pin_session_t *s, pin_input_t input);
  * PIN_ERR_UNSUPPORTED. GUIs disable / hide the analog inputs when this says 0. */
 PIN_API int pin_input_available(pin_input_t input, char *why, size_t why_cap);
 
-/* The FPGA image analog capture uses (our own images; docs/handoff/app-integration.md section 2):
+/* The FPGA image analog capture uses (our own images; docs/reference/core-runtime.md#mode-and-image-table):
  * ACAP = BT.656 + per-line audio (cheap to decode), ARAW = raw samples + lossless coder, decoded by
  * the software Y/C decoder. */
 typedef enum {
@@ -367,8 +367,8 @@ PIN_API int pin_capture_image_available(pin_capture_image_t image, char *why, si
 /* ---- analog capture: concealment and counters ------------------------------ */
 
 /* What a frame slot shows when its frame is missing or damaged (rows that never came, or came
- * flagged: lost USB packets, FPGA drops, LONG / SHORT lines, ...; docs/handoff/analog-engine.md
- * section 1). Owner's rule (2026-12-19), the defaults: a frame with up to heavy_percent of its rows
+ * flagged: lost USB packets, FPGA drops, LONG / SHORT lines, ...; docs/reference/analog-engine.md#concealment-policy).
+ * Owner's rule (2026-12-19), the defaults: a frame with up to heavy_percent of its rows
  * bad gets those rows from the frame before (PATCH); more than that, or no frame at all, shows the
  * frame before whole (REPEAT); a sync loss (no video) is black. */
 typedef enum {
@@ -427,7 +427,7 @@ typedef struct {
     uint64_t unlocks;           /* times it was taken as vertically unlocked */
     uint64_t fields_vcut;       /* fields started at the end of V blanking (the decoder's F stuck) */
     uint64_t fields_dead;       /* fields without any start for too long: no video */
-    /* audio damaged on the AC-link (docs/handoff/acap-image.md section 16): one-sample clicks per
+    /* audio damaged on the AC-link (docs/reference/fpga-acap.md#ac-link-audio-on-ifclk): one-sample clicks per
      * channel and mid-stream "codec not ready" / "invalid" records. Counted, not concealed: a capture
      * with any of them has damaged audio. */
     uint64_t audio_spikes_l, audio_spikes_r, audio_aclink_errors;
@@ -486,7 +486,9 @@ typedef enum {
                                hardware one is used). Not listed / disabled where araw is not offered
                                (phones: pin_capture_image_available) */
     PIN_CTL_SW_AUTO_GAIN,   /* toggle: the software decoder steers the front-end gain (default on), else PIN_CTL_VIDEO_GAIN */
-    PIN_CTL_SW_TBC,         /* toggle: line time base correction (default on) */
+    PIN_CTL_RESERVED_1,     /* unused: was the line time base correction toggle (removed, the software
+                               decoder always corrects every line); kept so the numbers after it, and
+                               settings saved by them, stay. Not listed, no option, does nothing */
     PIN_CTL_SW_DELAY_LINE,  /* toggle: PAL delay line (default on) */
     PIN_CTL_SW_CHROMA_DELAY, /* colour against brightness, tenths of a pixel, -40..40 (default 0) */
     PIN_CTL_SW_H_POSITION,  /* picture position, pixels, -40..40 (default 0) */
@@ -1556,14 +1558,14 @@ PIN_API int pin_monitor_available(pin_session_t *s);
  * 500 / 510 have none). The playout takes the unit for itself: close a session on it first
  * (pin_close), or pin_playout_start fails with PIN_ERR_BUSY. Everything runs on a thread of the
  * playout's own; pin_playout_get_status says how it goes. On hardware 2026-12-20 (700: the A/V clip and a DV
- * file, 0 underruns while playing; aplay-image.md 3.5). */
+ * file, 0 underruns while playing; docs/reference/fpga-aplay.md#video-line-coding). */
 
 typedef struct pin_playout pin_playout_t;
 
 typedef enum {
     PIN_PLAYOUT_TEST_CLIP = 0,  /* the A/V sync clip: black with a frame counter, a white frame and a
                                    1 kHz beep every 2 s (from frame 10): for an A/V offset check through
-                                   a capture (docs/handoff/analog-engine.md section 2) */
+                                   a capture (docs/reference/analog-engine.md#av-sync-clip-and-checker) */
     PIN_PLAYOUT_FILE,           /* a file: 720 x 576 at 25 fps or 720 x 480 at 29.97 fps (what the analog
                                    and DV captures write; other sizes are refused, no scaling yet) */
 } pin_playout_source_t;
@@ -1597,7 +1599,7 @@ typedef struct {
     uint64_t fpga_lines_played, fpga_underruns, fpga_late; /* the image's own counters */
     int64_t lead_lines;         /* lines the host is ahead of the image */
     uint64_t video_bytes_raw;   /* video bytes of the lines made, uncoded */
-    uint64_t video_bytes_sent;  /* the same as sent: lossless line coding (always on; aplay-image.md 3.5) */
+    uint64_t video_bytes_sent;  /* the same as sent: lossless line coding (always on; docs/reference/fpga-aplay.md#video-line-coding) */
 } pin_playout_status_t;
 
 /* Whether the unit (device_id as pin_open's; NULL or "first": the first free unit that can play)
@@ -1631,7 +1633,7 @@ PIN_API void pin_format_playout_status(const pin_playout_status_t *st, char *out
  * master) so the stream runs whatever else is on the bus. A bus reset (a device plugged in or out) stops
  * the stream until the recorder connects again; the virtual deck keeps running meanwhile, like a real
  * deck whose tape keeps moving: the frames played during the interruption are not sent
- * (frames_skipped_resets). Measured on hardware: docs/handoff/phase3-dv-playout.md. */
+ * (frames_skipped_resets). Measured on hardware: docs/reference/fpga-dv.md#the-dvout-image. */
 
 typedef struct pin_dvplay pin_dvplay_t;
 

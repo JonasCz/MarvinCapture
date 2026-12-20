@@ -152,7 +152,7 @@ the core refuses any other file.
 So a checkout, CI and every packager have them without Quartus, and there is one copy: a rebuild
 overwrites it in place, then `python3 -I scripts/images-manifest.py` updates the manifest and both
 are committed together. A rebuild from unchanged sources is byte-identical. Development images
-(`acap30`, `araw_pll`, `pinmon`, ...) stay untracked.
+(`acap30`, `araw_pll`, `dv_dbg`, ...) stay untracked.
 
 `scripts/app-images.sh` names the images the app ships: `APP_IMAGES` (`dv dvout acap araw
 aplay`) and, for Android, `APP_IMAGES_PHONE` (the same without `araw`: phones do not offer the
@@ -357,8 +357,8 @@ src/engine/    session engine: state machine, deck, preview, scene split, settin
 src/sinks/     file writers (raw, AVI, MOV/MKV rewrap, FFV1)
 src/api/       pin_api.h / pin_api.c, the flat C API the GUI links
 src/cli/       MarvinCaptureCLI (and MarvinFpgaTool, marvin_fpga.c)
-src/devtools/  developer-only hardware code (pinnacle_devtools: the vendor firmware's EP1 ops, the
-               vendor-hosted FPGA loader, boot-EEPROM / FX2 RAM tools); linked by MarvinFpgaTool
+src/devtools/  developer-only hardware code (pinnacle_devtools: the boot-EEPROM dump, the vendor's C2
+               EEPROM and Intel HEX files); linked by MarvinFpgaTool
                and the tests, not by the shipped core library
 src/playout/   hardware-free playout modules: virtual tape/deck, IEC 61883 packetizer, AV/C target,
                script (docs/reference/playout.md), for DV playout on the dvout image (not in the app yet)

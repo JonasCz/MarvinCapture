@@ -1,4 +1,4 @@
-# Standalone build of the analog engine tools (docs/handoff/analog-engine.md): anacheck and anabench.
+# Standalone build of the analog engine tools (docs/reference/analog-engine.md): anacheck and anabench.
 # They are also built (and anacheck / anabench tested) by the main build (tests/CMakeLists.txt).
 #   cmake -S decode/analog -B build/wip-analog -DCMAKE_BUILD_TYPE=Release && cmake --build build/wip-analog
 # Android arm64 (anabench): decode/analog/build-android.sh

@@ -22,10 +22,10 @@ Traps (all learned the hard way):
 - All-zero audio blocks are normal (silence, unused second channel pair of
   32 kHz/4-channel recordings: 34-40 of 45 blocks in a camera's recording). Only a
   PARTIAL zero pattern in the first half of the sequences counts (Sony mute).
-- A raw EP 0x88 dump of a real camera contains real losses (shifted blocks): all
-  its frames are "with error"; do not assert zero errors on one. The fixtures the
-  suite generates (tests/data/README.md: the `.dv` files, `hdv.ts`, and the
-  `ep88-*.bin` dumps `make_ep88` wraps around them) are clean and are asserted to be.
+- A raw USB dump of a real camera (`fw-dv-capture --raw`) contains real losses: its frames
+  can be "with error"; do not assert zero errors on one. The fixtures the suite generates
+  (tests/data/README.md: the `.dv` files, `hdv.ts`, and the `dvusb-*.bin` dv image USB dumps
+  `make_dvusb` wraps around them) are clean and are asserted to be.
 - HDV: one unit = one picture (video PES start to the next). A continuity gap on
   the first packet of a unit is charged to that unit (the loss is between two
   pictures), and it also damages the reference picture before it (it may have lost
@@ -66,29 +66,25 @@ Traps (all learned the hard way):
   the closer from the sink's `final_status`) and the open sink's (asked in the snapshot).
   `frames_dropped` there = the repeated frames. `test_hdv_repair` checks the sink's counts,
   `test_replay_hdv_mov` the status.
-- DV data lost in transit is told apart by where it fell: a frame that loses some of its
-  sequences (even its first) is emitted zero-padded and is an error frame
-  (`dv_reassembler.c` `place_sequence()` starts a new frame when the numbering goes back
-  or the DBC says a frame's worth was lost, so two damaged neighbours stay two frames); a
-  frame that never arrived is only counted: `frames_lost` and the `on_loss` callback, which
-  the session adds to `frames_dropped` / `clip_frames_dropped` (not to `frames`). The DBC
-  jump in blocks goes to `lost_blocks`, a diagnostic that is never shown (it wraps at 256):
-  users see frames. An HDV hole has no padding: `dv_on_loss()` sets `hdv_loss_pending` and the
-  next picture (the one the hole fell into) gets `hdv_err_state_t.lost_data`, so it is damaged
-  and taints like a lost video packet, even when the CC check misses it (16 packets of a PID);
-  a stream break (>1 s) clears it. `test_replay_hdv_loss` has the case. The number of lost frames is worked out from the
-  blocks received between two sequence headers (stream offsets) plus the blocks the DBC
-  holes between them lost (25 per sequence, known modulo 256), matched against the DIF
-  numbering, so it is right for holes of any length at any packet offset, up to about 25
-  frames. A header is only accepted with a matching subcode block after it, and a header
-  inside the 12,000 bytes after another ends that sequence early (lost data inside it).
-  `tests/test_reassembler_loss.c` and `test_reassembler_holes.c` have the cases,
-  `test_replay_dv_loss` the status.
+- DV data lost in transit is told apart by where it fell (`pin_dvrec.c` assembles frames from
+  the dv image's IR records by DIF block ID, `pin_dvunits.c` turns them into the session's units;
+  docs/reference/fpga-dv.md#isochronous-receive): a frame that loses some of its blocks or
+  sequences is emitted zero-filled and is an error frame; a frame closes when a block's position
+  (Dseq * 150 + index) is not after the last placed one, at a restart and at a DBC break that
+  crosses a frame boundary, so two damaged neighbours stay two frames and frames are never merged
+  across a loss. The first frame after a (re)start and a partial frame at the end are dropped. A
+  frame that never arrived is only counted: the DBC break goes to `on_loss` with the data blocks
+  and the whole frames lost, which the session adds to `frames_dropped` / `clip_frames_dropped`
+  (not to `frames`). The DBC is 8 bits; `pin_dvrec` resolves the true count from the DIF position
+  before and after the break (exact up to 2.56 s of loss at 625/50, ~4.3 s at 525/60). Records lost
+  on USB are reported by `pin_dvunits_usb_loss()`. An HDV hole has no padding: `dv_on_loss()` sets
+  `hdv_loss_pending` and the next picture (the one the hole fell into) gets
+  `hdv_err_state_t.lost_data`, so it is damaged and taints like a lost video packet, even when the
+  CC check misses it (16 packets of a PID); a stream break (>1 s) clears it.
+  `tests/engine/test_pin_dvrec.c` and `test_pin_dvunits.c` have the cases, `test_replay_dv_loss`
+  and `test_replay_hdv_loss` the status.
 - The only shipped views of these counters are the status line / snapshot fields
-  of `MarvinCaptureCLI` and the GUI; the old CIP/DBC continuity line of `pincli` is
-  gone (`dbc_gaps` / `dbc_joins` still live in `dv_reassembler.h` and the replay
-  baseline test checks them; so do the format-change counters `format_switches`,
-  `fmt_dropped_packets`, `std_switches`, `ts_pid_switches`, `ts_pic_overflows`,
-  printed by `tests/replay_reassembler` and checked by `test_reassembler_mixed`,
-  not in the status). Check a change with the replay tests and, for the
-  live behaviour, a `MarvinCaptureCLI --debug` capture.
+  of `MarvinCaptureCLI` and the GUI. The unit assembler's own counters (`pin_dvunits_stats_t`:
+  `format_switches`, `hdv_pid_switches`, `usb_losses`, dropped partial frames / pictures) are
+  checked by the unit tests, not in the status. Check a change with the replay tests and, for the
+live behaviour, a `MarvinCaptureCLI --debug` capture.

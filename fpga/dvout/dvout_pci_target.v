@@ -1,6 +1,6 @@
 // dvout_pci_target: the dvout image's copy of fpga/common/pci_target.v with IT_SRC (region-3 reads, IT
 // writebacks without Retry). Kept separate so dv / pciprobe build exactly as promoted. Original header:
-// pci_target: the FPGA as "host memory" for the FW3226's DMA (docs/handoff/phase1-pci.md section 5).
+// pci_target: the FPGA as "host memory" for the FW3226's DMA (docs/reference/fpga-dv.md#target-host-memory).
 //
 // Claims memory cycles (Memory Read 0110, Write 0111, Read Multiple 1100, Read Line 1110, Write and
 // Invalidate 1111) with addr[31:18] == TGT_BASE[31:18], medium DEVSEL# (sampled at A+2), while `en`
@@ -15,7 +15,7 @@
 //      while ir_ready (else Retry), independently of the event slot; reads return 0
 // IR_SINK = 1 also swallows writes to region 0 below offset 0x100 (the synthesized IR descriptors'
 // status writebacks) while wb_drop is high, instead of making them events.
-// IT_SRC = 1 (dvout, phase 3: docs/handoff/phase3-dv-playout.md section 7): region 3 is claimed and its
+// IT_SRC = 1 (dvout, phase 3: docs/reference/fpga-dv.md#block-assignment-and-freeing): region 3 is claimed and its
 // reads return syn_data (the image decodes syn_rgn / syn_addr: the IT packet ring), like region 0; a
 // write to region 0 at offset >= 0x1000 (the IT descriptors' status writebacks) is taken at once
 // (TRDY#, never Retry) and goes out on the writeback port (wb_we with the data on ad_i, the address in

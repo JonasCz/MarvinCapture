@@ -1,6 +1,6 @@
-e7a20662
+8ba7f313
 allow=47,48,49,50,51,52,53,55,57,61,127,128,130,131,132,133
 od=143
 pullup=
 drive=aplay
-drive_table=dd64fbb499bc4915
+drive_table=fb29b5e06f5efea7

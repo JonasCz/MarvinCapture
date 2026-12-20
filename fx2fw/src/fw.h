@@ -70,6 +70,17 @@ uint8_t fpga_end(const __xdata uint8_t *args, __xdata uint8_t *out);
 uint8_t fpga_status(__xdata uint8_t *out);
 void fpga_abort(void);
 void fpga_poll(void);
+/* FPGA_STAMP (proto 1.4): the 500/510/700/710 image only; the Deluxe's 8 KB FX2 has no room for
+ * it (~20 bytes of code space left; the op costs ~180): NOT_BUILT there, the host reloads */
+#if BOARD != BOARD_DELUXE
+#define FPGA_STAMP_BUILT 1
+extern __data uint8_t fpga_stamp_set;
+#define FPGA_STAMP_CLEAR() (fpga_stamp_set = 0)
+uint8_t fpga_stamp_op(const __xdata uint8_t *d, uint8_t n, __xdata uint8_t *out);
+#else
+#define FPGA_STAMP_BUILT 0
+#define FPGA_STAMP_CLEAR() ((void)0)
+#endif
 
 #if BOARD_HAS_PWR_EN
 /* power.c: FPGA / analog power enable (PA1); the Deluxe has none (POWER NOT_BUILT) */

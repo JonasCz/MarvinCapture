@@ -1,8 +1,0 @@
-
-== VHS vhs.u8 C
-  LS4 1 class /16                      Rice 2.020  +k/class 2.020  +pair-mode 2.029 | H0 1.953  idealAC 1.886
-  LS4 4 amplitude classes /16          Rice 1.973  +k/class 1.959  +pair-mode 1.999 | H0 1.994  idealAC 1.910
-  NEAR=1 LS4 1 class                   Rice 1.260  +k/class 1.260  +pair-mode 1.013 | H0 0.890  idealAC 0.840 | maxerr 1 PSNR 50.1 dB
-  NEAR=1 LS4 4 classes                 Rice 1.253  +k/class 1.251  +pair-mode 0.973 | H0 0.884  idealAC 0.817 | maxerr 1 PSNR 50.3 dB
-  NEAR=2 LS4 1 class                   Rice 1.129  +k/class 1.129  +pair-mode 0.677 | H0 0.545  idealAC 0.513 | maxerr 2 PSNR 45.8 dB
-  NEAR=2 LS4 4 classes                 Rice 1.133  +k/class 1.133  +pair-mode 0.646 | H0 0.584  idealAC 0.465 | maxerr 2 PSNR 46.4 dB

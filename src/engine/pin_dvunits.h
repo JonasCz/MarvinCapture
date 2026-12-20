@@ -22,8 +22,8 @@
  * plus what was lost in transit. Replaces dv_reassembler (the vendor EP 0x88 stream, removed
  * 2026-12-19) with the same output contract:
  *
- *   DV   pin_dvrec assembles frames by DIF block ID (hardware-proven bit-exact, phase2-dv-capture.md
- *        section 13); missing blocks are zero-filled. The first frame after a (re)start is dropped
+ *   DV   pin_dvrec assembles frames by DIF block ID (hardware-proven bit-exact, docs/reference/fpga-dv.md#hardware-results);
+ *        missing blocks are zero-filled. The first frame after a (re)start is dropped
  *        when it is partial (the stream was joined in the middle of it); a partial frame at the end
  *        (pin_dvunits_finish) is dropped too, so a file never ends on half a frame.
  *   HDV  the TS packets go into pictures: a picture is everything from one video PES start (the

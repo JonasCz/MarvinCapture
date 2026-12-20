@@ -1,5 +1,5 @@
 # Pin assignments for our own EP1C3T144C8 designs on the Pinnacle 700-USB ("Marvin-CR") board.
-# Source of every line: docs/handoff/fpga-own-design.md (continuity-measured unless marked).
+# Source of every line: docs/board-schematic.md (continuity-measured unless marked).
 # Include from a project's .qsf with:   source ../common/marvin700_pins.qsf
 # Only declare the ports your design uses; unused pins stay tri-stated inputs (set below).
 #
@@ -44,11 +44,11 @@ set_location_assignment PIN_130 -to pktend       ;# FX2 PA6/PKTEND (pin 39)     
 set_location_assignment PIN_141 -to flaga        ;# FX2 CTL0/FLAGA (pin 29)
 set_location_assignment PIN_140 -to flagb        ;# FX2 CTL1/FLAGB (pin 30)
 set_location_assignment PIN_139 -to flagc        ;# FX2 CTL2/FLAGC (pin 31)
-set_location_assignment PIN_124 -to flagd        ;# FX2 PA7/FLAGD (pin 40) = also FW3226 INTA#: input only, never drive
+set_location_assignment PIN_124 -to flagd        ;# FX2 PA7/FLAGD (pin 40): input only, never drive (not INTA#: measured 2026-12-17)
 
 # --- FX2 GPIO ------------------------------------------------------------------------------------
 set_location_assignment PIN_134 -to fx2_pa3      ;# FX2 PA3 (pin 36): global net in the vendor designs; the 'reset 0xf0' line (opcodes 03/04)
-# FX2 PA1/INT1# (pin 34): its FPGA pad is not known (129, inferred earlier, is PCI PAR: measured 2026-12-17)
+# FX2 PA1/INT1# (pin 34): not on the FPGA; it is the FPGA / analog power enable (active low)
 
 # --- SAA7113 video port (8-bit ITU-656, 47 ohm series packs RN5/RN6; shared with the ADV7179) -----
 set_location_assignment PIN_52  -to vpo[0]       ;# U6 pin 22
@@ -60,7 +60,7 @@ set_location_assignment PIN_51  -to vpo[5]       ;# U6 pin 14
 set_location_assignment PIN_53  -to vpo[6]       ;# U6 pin 13
 set_location_assignment PIN_55  -to vpo[7]       ;# U6 pin 12
 
-# --- EMP202 AC-link (codec is clock master: BIT_CLK comes from its crystal) ---------------------
+# --- EMP202 AC-link (codec is clock master: BIT_CLK from its XTL-IN = LLC; no crystal) -----------
 set_location_assignment PIN_57  -to ac_sdata_out ;# U1 pin 5 (FPGA output)
 set_location_assignment PIN_59  -to ac_sdata_in  ;# U1 pin 8 (FPGA input)
 set_location_assignment PIN_61  -to ac_sync      ;# U1 pin 10 (10k pull-down at the codec)
@@ -82,6 +82,7 @@ set_location_assignment PIN_111 -to pci_cbe_n[0]
 set_location_assignment PIN_75  -to pci_cbe_n[3]
 set_location_assignment PIN_129 -to pci_par      ;# FW3226 46 PCI_PAR, measured 2026-12-17 (the vendor ohci image drives 129)
 set_location_assignment PIN_125 -to pci_gnt_n    ;# FPGA is the arbiter; REQ# is not wired; PRST# is FX2 PD2
+set_location_assignment PIN_126 -to pci_inta_n   ;# FW3226 6 INTA# (open drain): traced on the photos, measured 2026-12-20 (docs/reference/fpga-dv.md#inta-interrupts). INPUT ONLY
 set_location_assignment PIN_67  -to pci_ad[0]
 set_location_assignment PIN_68  -to pci_ad[1]
 set_location_assignment PIN_85  -to pci_ad[15]
@@ -89,5 +90,5 @@ set_location_assignment PIN_109 -to pci_ad[22]
 set_location_assignment PIN_110 -to pci_ad[23]
 set_location_assignment PIN_112 -to pci_ad[24]
 # Other AD bits: the remaining ohci pads 69-74, 76-79, 82-84, 103-108, 113-114, 119-123 (order from a
-# config read, fpga-own-design.md 2.8). PAR: 129 (measured); 126 is not PAR (it stays 1 through
+# config read: ascending, docs/board-schematic.md 3.8). PAR: 129 (measured); 126 is not PAR (it stays 1 through
 # odd-parity read data, 2026-12-17).

@@ -14,7 +14,7 @@ resync must be type 3 (full, "previous bad": the host drops the cut packet), unl
 was taken for a good one (not allowed here); "E" an empty packet was cut: the next record is full;
 "Z" the next packet has a bad header: it is discarded, the next record is full (type 2).
 
-Checks (docs/handoff/phase2-dv-capture.md section 3): CRC, design id 1, stream-1 sequence without gaps
+Checks (docs/reference/fpga-dv.md#ir-records): CRC, design id 1, stream-1 sequence without gaps
 and no dropped records in the packet headers; every accepted non-empty packet (outside Y..X) is one
 record, in order, with exactly the payload and the record type the rules give: 1 compact (data
 only) when the static CIP fields equal the previous record's and DBC = previous DBC + its data blocks

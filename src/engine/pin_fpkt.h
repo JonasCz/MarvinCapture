@@ -15,7 +15,7 @@
  * along with this program. If not, see <https://www.gnu.org/licenses/>.
  */
 
-/* The USB stream of our own FPGA images (docs/handoff/stream-format.md, format version 1), host
+/* The USB stream of our own FPGA images (docs/reference/stream-format.md, format version 1), host
  * side, hardware-free: CRC-32, packet header check, the two-way merge of the packets that arrive
  * on EP 0x82 and EP 0x86 back into each stream's sequence order, loss counting, and the
  * reassembly of each stream's record stream into records.
@@ -67,9 +67,7 @@ enum {
     PIN_FPKT_DESIGN_ACAP = 0x2,
     PIN_FPKT_DESIGN_APLAY = 0x3,
     PIN_FPKT_DESIGN_ARAW = 0x4,     /* raw analog capture + line coder (acap's records, raw mode) */
-    PIN_FPKT_DESIGN_DVOUT = 0x5,    /* DV / HDV playout + virtual deck (phase3-dv-playout.md) */
-    PIN_FPKT_DESIGN_PINMON = 0xD,
-    PIN_FPKT_DESIGN_TEST = 0xE,
+    PIN_FPKT_DESIGN_DVOUT = 0x5,    /* DV / HDV playout + virtual deck (docs/reference/fpga-dv.md#the-dvout-image) */
 };
 
 /* common registers (I2C 0xf0) */
@@ -151,7 +149,7 @@ typedef struct {
     uint64_t cut_at_stop;     /* of lost: decided only by pin_fpkt_flush, at the end of the stream: missing
                                * packets behind the last ones received, i.e. a read cut at the stop (its
                                * data not delivered), not a loss on the USB while streaming
-                               * (acap-image.md section 17.1), and the packets held behind the first of
+                               * (docs/reference/fpga-acap.md#usb-loss-findings), and the packets held behind the first of
                                * them (not delivered: the stream ends at the cut, pin_fpkt_flush). Report
                                * it apart from lost */
     uint64_t duplicates;      /* already delivered / held, or from before a restart */
@@ -201,11 +199,6 @@ void pin_fpkt_flush(pin_fpkt_t *f);
 
 const pin_fpkt_stats_t *pin_fpkt_stats(const pin_fpkt_t *f);
 
-/* Test records (stream type 7, record type 1): payload = u32 LE counter, then (counter + i) & 0xff
- * for i = 0... Returns 1 if payload is a well-formed test record (len >= 4) and stores the counter
- * in *counter (may be NULL), 0 if not. */
-int pin_fpkt_test_record_ok(const uint8_t *payload, unsigned len, uint32_t *counter);
-
 /* The lint gate: IMAGE.rbf.lint (scripts/re/lint_rbf.py writes it only when the image passes) must
  * exist and its first line hold the lowercase hex CRC-32 of the image. Then, one per line (each may
  * be missing in an old file; lists may be empty; other keys are ignored):
@@ -237,9 +230,6 @@ int pin_fpkt_lint_read(const char *image_path, pin_fpkt_lint_t *l);
 int pin_fpkt_lint_parse(const char *text, uint32_t image_crc, pin_fpkt_lint_t *l);
 /* crc_out (may be NULL) receives the image's CRC-32 when the image was read. */
 int pin_fpkt_lint_check(const char *image_path, uint32_t *crc_out);
-/* 1 if the lists allow nothing beyond the pin monitor's pads: allow within FD 1-7, 144 and 127,
- * 128, 130, 131, 132; od within 143. 0 (and why, may be NULL) otherwise, also without lists. */
-int pin_fpkt_lint_pinmon_ok(const pin_fpkt_lint_t *l, char *why, size_t cap);
 const char *pin_fpkt_lint_text(int result);
 
 #ifdef __cplusplus

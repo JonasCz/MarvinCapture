@@ -290,7 +290,7 @@ static void LIBUSB_CALL on_xfer(struct libusb_transfer *t)
         if (t->actual_length > 0)
             deliver(l, x->ep, t->buffer, (size_t)t->actual_length, now);
     } else if (t->status == LIBUSB_TRANSFER_CANCELLED) {
-        /* the stop: a partly filled read still holds whole packets (acap-image.md section 17.1) */
+        /* the stop: a partly filled read still holds whole packets (docs/reference/fpga-acap.md#usb-loss-findings) */
         if (t->actual_length > 0 && !l->error) {
             s->transfers[x->ep]++;
             s->bytes[x->ep] += (uint64_t)t->actual_length;

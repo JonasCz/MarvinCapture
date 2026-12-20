@@ -627,8 +627,8 @@ static void test_interlock(void)
         }
 }
 
-/* The guard layer (pin_aplay_guard_*): what the tool calls around `wr 20`, `i2c-wr 4a 11` and the
- * codec reset line; reads back only when the write needs it, refuses on a failed readback. */
+/* The guard layer (pin_aplay_guard_*): what the tool calls around `fw-i2c-wr f0 20`, `fw-i2c-wr 4a 11`
+ * and the codec reset line; reads back only when the write needs it, refuses on a failed readback. */
 typedef struct {
     int saa_ok, ctrl_ok;
     uint8_t saa, ctrl;

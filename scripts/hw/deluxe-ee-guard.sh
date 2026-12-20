@@ -1,8 +1,8 @@
 # shellcheck shell=bash
 # Sourced by the round-13 scripts (round13-lib.sh, round13-app.sh, round13-i2c400.sh): the MovieBox
 # Deluxe's ID EEPROM guard. Since firmware 0.7 the Deluxe's I2C bus runs at 400 kHz (its EEPROM is an
-# ST M24C01-W, a 400 kHz part; the owner measured 3.3 V and 2.7 kOhm pull-ups; fx2-own-firmware.md
-# section 21). The scripts dump all 128 EEPROM bytes before and after every Deluxe run and compare them
+# ST M24C01-W, a 400 kHz part; the owner measured 3.3 V and 2.7 kOhm pull-ups; docs/reference/fx2-firmware.md#i2c-speed).
+# The scripts dump all 128 EEPROM bytes before and after every Deluxe run and compare them
 # with a baseline, so a changed byte is seen at once and the script stops (exit 5).
 #
 # The dump is `MarvinFpgaTool ee-dump FILE` (read-only: our full firmware's one-address-byte read of

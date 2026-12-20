@@ -7,7 +7,7 @@ usage: check_stream.py PACKETS.txt PRODUCER.txt DESIGN_ID STREAMS
 packets.txt:  "P <ep> <cycle> <hex>" per packet, "N" = the stream was restarted (new session)
 producer.txt: "R <stream> <cycle> <hex record>", "D <stream> <cycle>" (record dropped), "N"
 
-Checks (docs/handoff/stream-format.md): packet length, CRC-32, design id / version, known stream
+Checks (docs/reference/stream-format.md): packet length, CRC-32, design id / version, known stream
 type, per-endpoint sequence order, the EP2/EP6 merge (sequence numbers 0..n-1 without gaps), the
 first-packet flag, the first-boundary offset of every packet, pads only as a run to the end of a
 packet, records == committed records in order, drop counts in the headers == drops logged, test

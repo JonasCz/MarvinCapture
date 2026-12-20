@@ -15,11 +15,15 @@ to develop on. `.claude/hooks/session-start.sh` switches cloud checkouts to `mai
   `src/api` the public C API (`pin_api.h`) every GUI and the CLI use; `src/sinks` output writers;
   `src/cli` MarvinCaptureCLI.
 - `gui/windows` (C#, WinUI 3), `gui/macos` (Swift), `gui/android` (Java + JNI); each has a README.
-- `decode` the software decoder for raw analog captures (our `araw` image, `docs/reference/rawcap.md`): `ycdecode`
+- `decode` the software decoder for raw analog captures (our `araw` image, `docs/reference/fpga-acap.md`, `codec.md`): `ycdecode`
   (Rust decoder library + `ycdec`), `analog` (anacheck, anabench), `codec` (araw compression bench),
   `tools`; `decode/captures` holds local test captures (only their READMEs are in git).
 - `tests` ctest suite (`tests/engine` unit tests, replay tests); `scripts` build, packaging and release.
-- `docs` usage, protocol, hardware and CLI docs; `docs/logo.html` is the source of truth for the logo.
+- `docs` user docs (usage, CLI, retry, building); `docs/README.md` is the index. `docs/reference` holds the current
+  truth per area: hardware, `fx2-firmware`, `fpga-images` + `stream-format` + one page per image (`fpga-dv`,
+  `fpga-acap`, `fpga-aplay`), `codec`, `core-runtime`, `host-1394`, `analog-engine`, deck control, HDV, playout.
+  `docs/board-schematic.md` is the board document. `docs/handoff` holds only the dated session handoffs (history,
+  never rewritten) and `open-items.md` (everything still open). `docs/logo.html` is the source of truth for the logo.
 - FPGA builds (Quartus 11.0), HDL sims (iverilog 12) and the FX2 firmware (SDCC 4.6, `~/.local/bin`) run on the
   Linux host (`scripts/fpga-remote.sh`, `scripts/linux-remote.sh`; both also work from Windows Git Bash). The shipped
   images are tracked in `fpga/<design>/out/` (.rbf + .rbf.lint): commit them with the regenerated manifest.

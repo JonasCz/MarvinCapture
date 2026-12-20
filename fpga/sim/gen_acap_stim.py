@@ -12,7 +12,7 @@ usage:
   gen_acap_stim.py raw U8 OFFSET NBYTES OUT.bin       bytes of a rawcap capture, as they came off VPO
   gen_acap_stim.py rawdup U8 OFFSET NSAMPLES OUT.bin  a decimated capture (one byte per sample, e.g.
       fw-acap-capture's composite .u8) back to VPO pairs: each sample twice, as the SAA7113 sends
-      composite in ADC bypass (both bytes of a pair are the same sample, docs/rawcap.md)
+      composite in ADC bypass (both bytes of a pair are the same sample, docs/reference/fpga-acap.md#sample-format-and-clocks)
   gen_acap_stim.py wav WAV OFFSET NFRAMES OUT.bin     s16 stereo frames (L, R) of a WAV, raw
   gen_acap_stim.py worst NBYTES OUT.bin               raw bytes that stress the line coder: segments
       of 1-3 KB, each one of: uniform noise (incompressible: raw blocks), flat with spikes (Rice

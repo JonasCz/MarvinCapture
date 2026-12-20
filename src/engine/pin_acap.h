@@ -16,7 +16,7 @@
  */
 
 /* The records of the acap image (analog capture, design id 2, record format version 2;
- * docs/handoff/acap-image.md sections 1-2), host side, hardware-free.
+ * docs/reference/fpga-acap.md#what-it-does, #record-format), host side, hardware-free.
  *
  * One stream (type 3), one record type (1), one record per line period: a 7-byte header, the
  * line's video (PAYLOAD) or nothing (a stub: VBI, VDROP, SYNTH), then the 0-7 stereo samples that
@@ -60,7 +60,7 @@
  *
  * Frames are UYVY (4:2:2, line_len bytes per row); black is 0x80 0x10 repeated.
  *
- * Fields and vertical sync (2026-12-19, docs/handoff/analog-engine.md "Fields without a field
+ * Fields and vertical sync (2026-12-19, docs/reference/analog-engine.md "Fields without a field
  * start"). On a bad tape the SAA7113 keeps its vertical blanking (V) every 312/313 lines but its F
  * bit stops toggling, so no field start comes and the FPGA's line number runs on (it saturates at
  * 2046, then 0x7ff): one "field" of up to 2000+ lines that holds several real fields. The host
@@ -160,7 +160,7 @@ enum {
 /* ---- Y / C phase of raw S-Video (two bytes per pair) ----
  *
  * The SAA7113 in ADC bypass gives no phase marker on VPO, and which byte of a pair is Y depends on
- * where the image's pair counter started (docs/reference/rawcap.md). pin_acap finds it from the content: Y has
+ * where the image's pair counter started (docs/reference/fpga-acap.md#raw-saa7113-samples). pin_acap finds it from the content: Y has
  * sync tips (ADC codes below `phase_thr`, ~60 per line) that chroma, centred on 128, never reaches
  * (rawcap captures: 0 chroma samples below 0x30 in any line, PAL / NTSC / bars / DVD; Y 8-860 per
  * line). Over each line's worth of records (pairs_per_line pairs) it counts the samples below the
@@ -171,7 +171,7 @@ enum {
  * wait for the phase, then set register 2a b3 (pin_acap_coder_reg) and switch the coder on: the
  * coder takes 2a at each record's start. With raw_y_first (default) on_raw gets Y first. */
 
-/* ---- Coded raw records (acap-image.md section 6, codec-reference.md section 10) ----
+/* ---- Coded raw records (docs/reference/fpga-acap.md#the-line-coder-in-araw, docs/reference/codec.md#block-interleaved-lanes) ----
  *
  * Raw-mode records with header byte 0 b2 (CODED) carry, instead of the raw bytes, a LANE SET: the
  * raw bytes split into lanes (two lanes: lane 0 = one byte of each pair (S-Video Y), lane 1 = the
@@ -387,8 +387,8 @@ typedef struct {
     uint64_t audio_sovf;       /* records with SOVF */
     uint64_t audio_not_ready;  /* records with "codec not ready" */
     uint64_t audio_invalid;    /* records with an invalid sample */
-    uint64_t audio_spikes[2];  /* L, R: one-sample clicks in the received samples (acap-image.md
-                                * section 16.4 rule: AC-link bit slips); counted, not concealed */
+    uint64_t audio_spikes[2];  /* L, R: one-sample clicks in the received samples (docs/reference/fpga-acap.md#host-click-counter
+                                * rule: AC-link bit slips); counted, not concealed */
     uint64_t audio_aclink_errors; /* records with "codec not ready" / "invalid" after the first good
                                 * one (mid-stream: a slip inside slot 0, section 16.1) */
     /* raw */
@@ -436,7 +436,7 @@ int pin_acap_raw_phase(const pin_acap_t *a);
  * b3: write pin_acap_coder_reg(level, ntsc, -1) at the stream start, no phase needed. */
 unsigned pin_acap_coder_reg(unsigned level, int ntsc, int phase);
 
-/* Register 3d b5 (araw since 2026-12-19, acap-image.md section 15): the coder also codes one-lane
+/* Register 3d b5 (araw since 2026-12-19, docs/reference/fpga-acap.md#composite-coding): the coder also codes one-lane
  * (decimated composite) records. An image without it passes composite through uncoded. */
 #define PIN_ACAP_3D_CODER_ONE_LANE 0x20u
 

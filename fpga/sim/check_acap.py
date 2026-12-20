@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check an acap simulation (tb_acap.v) against a reference model of docs/handoff/acap-image.md,
+"""Check an acap simulation (tb_acap.v) against a reference model of docs/reference/fpga-acap.md,
 format version 2 (one record per line period, with that period's audio).
 
 usage: check_acap.py DIR [--stim FILE | --gen pal|ntsc] [--audio FILE] [--raw] [--deci] [--keep2]

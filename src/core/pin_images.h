@@ -41,7 +41,7 @@ enum { PIN_IMAGE_FPGA = 0, PIN_IMAGE_FX2FW = 1 };
 typedef struct {
     const char *name;     /* "dv", "acap30", "marvin56-minimal", ... */
     int kind;             /* PIN_IMAGE_FPGA / PIN_IMAGE_FX2FW */
-    unsigned design;      /* FPGA: design id (register 01; 1 dv, 2 acap, 3 aplay, 4 araw, 5 dvout, d pinmon, e pciprobe);
+    unsigned design;      /* FPGA: design id (register 01; 1 dv, 2 acap, 3 aplay, 4 araw, 5 dvout);
                            * FX2: 0 */
     const char *file;     /* where it is built, relative to the source tree */
     uint32_t size;        /* bytes */
@@ -66,7 +66,7 @@ enum {
 };
 
 /* The design names, the one place (messages of the core, the CLI and MarvinFpgaTool): "dv", "acap",
- * "aplay", "araw", "dvout", "pinmon", "pciprobe"; NULL for another id. */
+ * "aplay", "araw", "dvout"; NULL for another id. */
 const char *pin_image_design_name(unsigned design);
 /* "dvout (design 5)", or "design 7" for an id without a name. */
 void pin_image_design_text(unsigned design, char *out, size_t cap);
@@ -107,6 +107,9 @@ int pin_image_verify(const char *label, unsigned design, const uint8_t *data, si
 /* Reads the file (up to 4 MB) and checks it against the built-in manifest. */
 int pin_image_verify_file(const char *path, unsigned design, const pin_image_entry_t **match, char *why,
                           size_t cap);
+/* The 16-byte stamp our FX2 firmware keeps for a loaded image (FX2FW_OP_FPGA_STAMP): the first 16 bytes
+ * of the entry's SHA-256. 0, or -1 (no entry, or its sha256 is not 64 hex digits). */
+int pin_image_stamp(const pin_image_entry_t *e, uint8_t out[16]);
 /* The manifest entry of that kind and name, or NULL. */
 const pin_image_entry_t *pin_image_find(int kind, const char *name);
 

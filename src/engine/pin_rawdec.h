@@ -15,8 +15,8 @@
  * along with this program. If not, see <https://www.gnu.org/licenses/>.
  */
 
-/* The araw decompressor on worker threads (docs/handoff/analog-engine.md section 4): coded raw
- * records (acap-image.md section 6, the lane sets of the FPGA's line coder) in, the same records
+/* The araw decompressor on worker threads (docs/reference/analog-engine.md#the-araw-decompressor): coded raw
+ * records (docs/reference/fpga-acap.md#the-line-coder-in-araw, the lane sets of the FPGA's line coder) in, the same records
  * with their payload decompressed out, in the same order. Hardware-free, plain C + pthreads.
  *
  * It knows only the record format and the codec (pin_acap_decode_raw, which is stateless: it takes

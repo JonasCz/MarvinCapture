@@ -1,5 +1,5 @@
 #!/bin/sh
-# Simulates the dvout image (fpga/dvout, phase 3 playout: docs/handoff/phase3-dv-playout.md) with
+# Simulates the dvout image (fpga/dvout, phase 3 playout: docs/reference/fpga-dv.md#the-dvout-image) with
 # iverilog: tb_dvout against fw3226_model's IT DMA, aplay_fx2_model (EP2/EP6 OUT) and pci_check, with the
 # host stream built by dvout_gen from the real host code (pout_cip + pin_itrec); check_dvout.py checks the
 # bus, the drain and the counters. Output in fpga/sim/out/dvout/<run>/. Exit status non-zero on any failure.

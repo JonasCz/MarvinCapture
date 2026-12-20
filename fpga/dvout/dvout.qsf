@@ -1,5 +1,5 @@
 # dvout image (design id 5, tag 'DO'): DV/HDV playout (IT) + the dv PCI layer. Build: fpga/dvout/build.sh.
-# docs/handoff/phase3-dv-playout.md; the pads: fpga/dvout/pads.sh (dv's minus FD).
+# docs/reference/fpga-dv.md#the-dvout-image; the pads: fpga/dvout/pads.sh (dv's minus FD).
 set_global_assignment -name FAMILY Cyclone
 set_global_assignment -name DEVICE EP1C3T144C8
 set_global_assignment -name CYCLONE_CONFIGURATION_SCHEME "PASSIVE SERIAL"
@@ -33,7 +33,8 @@ set_global_assignment -name SEARCH_PATH .
 set_global_assignment -name ALLOW_POWER_UP_DONT_CARE OFF
 # the device is nearly full: optimise for area (timing at 30 MHz has margin)
 set_global_assignment -name CYCLONE_OPTIMIZATION_TECHNIQUE AREA
-# Fitter seed: 3 (seed 1 routes but fails the lint on pad 50, unused, 1 bit off, as dv seeds do; the lint's bitstream gate must classify every pad exactly).
+# Fitter seed: fixed for reproducible builds (any seed that routes and meets timing is fine: the lint
+# reads the fit report, not the bitstream, since 2026-12-20).
 set_global_assignment -name SEED 7
 
 # --- clock: IFCLK (FX2 pin 13), also the PCI clock (the FW3226's PCLK branch reaches pad 92, unused)
@@ -56,11 +57,12 @@ set_location_assignment PIN_133 -to sloe
 set_location_assignment PIN_141 -to flaga
 set_location_assignment PIN_140 -to flagb
 set_location_assignment PIN_139 -to flagc
-set_location_assignment PIN_124 -to pci_inta_n
+set_location_assignment PIN_124 -to flagd
+set_location_assignment PIN_126 -to pci_inta_n
 set_location_assignment PIN_134 -to fx2_pa3
 set_location_assignment PIN_142 -to i2c_scl
 set_location_assignment PIN_143 -to i2c_sda
-# --- PCI (fpga-own-design.md 2.8; AD order proven on the 500, phase1-pci.md 12.z3 = pad order)
+# --- PCI (docs/board-schematic.md#38-pci-between-the-fpga-and-the-fw3226; AD order proven on the 500, docs/reference/fpga-dv.md#pci-pins-and-the-fw3226 = pad order)
 set_location_assignment PIN_100 -to pci_frame_n
 set_location_assignment PIN_99  -to pci_irdy_n
 set_location_assignment PIN_98  -to pci_trdy_n

@@ -3,7 +3,7 @@
 > Since 2026-12-19 the app runs on our own FX2 firmware and `dv` FPGA image, no vendor files.
 > AV/C deck control works the same way over it: the host 1394 stack sends the same transactions
 > through the image's PCI tunnel ([startup.md](startup.md#the-open-path),
-> [handoff/host-1394-transport.md](../handoff/host-1394-transport.md)). The tests and logs below
+> [host-1394.md](host-1394.md)). The tests and logs below
 > were made with the vendor bitstream; the EP 0x02 / EP 0x84 / EP 0x88 details are that
 > bitstream's and are kept as reference.
 
@@ -30,7 +30,7 @@ The transport lives in the core library:
 `p1394_avc()`. It relies on the start-up described in
 [startup.md](startup.md). Over our `dv` image it runs on the tunnel transport
 (`src/core/p1394_transport_tunnel.h`); the vendor bitstream's message framing on
-EP 0x02 / 0x84 (reference) is in [protocol.md](protocol.md).
+EP 0x02 / 0x84 (reference) is in [host-1394.md](host-1394.md).
 
 Output of the removed `pindeck` (`state play wait:6 timecode pause state ff
 wait:3 rew stop`); `MarvinCaptureCLI --debug` prints the same bytes as
@@ -83,7 +83,7 @@ the traffic of the normal commands only.
 
 With the vendor bitstream (reference). Over our `dv` image the host writes the same OHCI
 descriptors into the image's PCI target RAM through tunnel entries, and the completions come
-back as event records ([handoff/host-1394-transport.md](../handoff/host-1394-transport.md)).
+back as event records ([host-1394.md](host-1394.md)).
 
 `p1394_submit()` sends each transaction cold, one at a time, from RAM slot
 `0x11c0`, as one EP 0x02 transfer:
@@ -450,7 +450,7 @@ tape (1440x1080 25 fps, 7+ minutes recorded), 2026-10-03:
 [cli.md](../cli.md)) and the GUI drive the deck through `pin_deck`. The tape keeps
 doing whatever it was last told when the program exits (`--stop` also stops
 it), and the camera's plug is released on exit. `--debug` logs every AV/C
-exchange and the link layer; see [cli.md](../cli.md#debug-log). The old
+exchange and the link layer; see [cli.md](../cli.md#log-file-and-stopping). The old
 `pindeck` tool (with its `raw:`, `reg:` and `subunits` steps and the
 `PINNACLE_DEBUG_1394` levels) is gone, and so is the per-record EP 0x84 dump of the
 vendor bitstream.

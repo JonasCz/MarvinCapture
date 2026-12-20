@@ -26,7 +26,7 @@
  *           composite at once (MR0-MR4, TR0 = 08: subordinate mode 0, the subcarrier); the codec out of
  *           reset while the AC-link is off; the OUT parser reset, chunk size, host source; RUN + PIXOE
  *           + AC-link (+ NTSC); AC'97 VRA off, PCM out unmuted, master 0 dB; the TR0 toggle; streams on
- *           (aplay-image.md sections 4-6, scripts/hw/round13-lib.sh r13_playout_config: the sequence
+ *           (docs/reference/fpga-aplay.md#registers, #device-set-up-sequence, scripts/hw/round13-lib.sh r13_playout_config: the sequence
  *           the hardware round runs by hand)
  *   play    the source's frames and PCM into pin_anaplay; its line records out as 16 KiB chunks
  *           on EP 0x02 / 0x06 (the USB back-pressure paces it); underruns allowed only when the

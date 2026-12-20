@@ -80,7 +80,7 @@ connected with [USBTreeView](https://www.uwe-sieber.de/usbtreeview_e.html)
 (Uwe Sieber). Some computers route their own ports through a built-in hub;
 then the warning can be ignored. Hover over the entry for the same advice.
 (The core reports it: `pin_device_info_t.hub_depth > 0`, text from
-`pin_usb_hub_hint()`; see also the [main README](../../README.md#connection-via-usb-hub).)
+`pin_usb_hub_hint()`; see also the [main README](../../README.md#all-systems).)
 
 ## Format settings
 

@@ -19,8 +19,8 @@
 /* ctest for pinnacle_fx2fw.[ch] and p1394_transport_i2c_fx2fw.c, built once per board
  * (-DBOARD=0 marvin56, -DBOARD=1 Deluxe) together with the firmware's own fx2fw/src/policy.c:
  *
- *  - a fake device that answers EP1 as our firmware does (docs/handoff/fx2-own-firmware.md
- *    section 5), its refuse decisions made by the firmware's policy code itself; every request
+ *  - a fake device that answers EP1 as our firmware does (docs/reference/fx2-firmware.md#ep1-protocol),
+ *    its refuse decisions made by the firmware's policy code itself; every request
  *    the firmware would refuse by policy counts as a violation (the host must not send it);
  *  - the vendor firmware (2-byte f8 answer, silence otherwise) and a stale vendor reply in
  *    front of ours;
@@ -33,7 +33,6 @@
 #include "pinnacle_fx2fw.h"
 #include "pinnacle_bringup.h"
 #include "pinnacle_bootee.h"
-#include "pinnacle_fx2fw_restore.h"
 #include "pinnacle_fx2ram_files.h"
 #include "pinnacle_mode.h"
 #include "pinnacle_cfg_guard.h"
@@ -70,6 +69,8 @@ typedef struct {
     uint8_t info[32];
     int fpga_state;
     uint32_t remaining, shifted;
+    uint8_t stamp[16];      /* FPGA_STAMP (fpga.c fpga_stamp_op) */
+    int stamp_set;
     int ifclk_ops;
     int begin_flags;        /* flags of the last FPGA_BEGIN, -1 = none */
     int stale_next;         /* push a reply with another tag before the next real one */
@@ -280,6 +281,7 @@ static uint8_t dispatch(fw_t *f, const uint8_t *req, int len, uint8_t *rep, int 
             return FX2FW_ST_STATE;     /* IFCLK not driven out (vendor boot 0xDF) */
         }
         f->begin_flags = req[6];
+        f->stamp_set = 0;          /* fpga_begin: the image is about to go */
         f->remaining = l;
         f->shifted = 0;
         f->fpga_state = FX2FW_FPGA_ACTIVE;
@@ -311,6 +313,26 @@ static uint8_t dispatch(fw_t *f, const uint8_t *req, int len, uint8_t *rep, int 
     case FX2FW_OP_FPGA_ABORT:
         f->fpga_state = FX2FW_FPGA_IDLE;
         return 0;
+    case FX2FW_OP_FPGA_STAMP: {                     /* fpga.c fpga_stamp_op (500/700 build only) */
+        if (BOARD != 0)
+            return FX2FW_ST_NOT_BUILT;
+        int ok = f->fpga_state == FX2FW_FPGA_IDLE, args = len - 2;
+        st = 0;
+        if (args != 0 && args != FX2FW_STAMP_LEN)
+            return FX2FW_ST_BAD_LEN;
+        if (args && !ok) {
+            st = FX2FW_ST_STATE;
+        } else if (args) {
+            memcpy(f->stamp, req + 2, FX2FW_STAMP_LEN);
+            f->stamp_set = 1;
+        }
+        ok = ok && f->stamp_set;
+        rep[3] = (uint8_t)ok;
+        for (int i = 0; i < FX2FW_STAMP_LEN; i++)
+            rep[4 + i] = ok ? f->stamp[i] : 0;
+        *n = FX2FW_STAMP_REPLY_LEN;
+        return st;
+    }
     case FX2FW_OP_POWER:                            /* power.c power_op */
         if (BOARD != 0)
             return FX2FW_ST_NOT_BUILT;
@@ -322,10 +344,12 @@ static uint8_t dispatch(fw_t *f, const uint8_t *req, int len, uint8_t *rep, int 
             if (f->alt != 0 || f->fpga_state == FX2FW_FPGA_ACTIVE) {
                 st = FX2FW_ST_STATE;
             } else if (req[2] == FX2FW_PWR_UP && f->power != FX2FW_PWR_ON) {
+                f->stamp_set = 0;
                 f->power = FX2FW_PWR_ON;
                 f->power_ups++;
                 f->port[1] = 0x83; f->port[3] = 0x7F; f->port[0] &= (uint8_t)~0x02; f->port[2] |= 0x0A;
             } else if (req[2] == FX2FW_PWR_DOWN && f->power != FX2FW_PWR_OFF) {
+                f->stamp_set = 0;
                 f->power = FX2FW_PWR_OFF;
                 f->port[1] = 0x00; f->port[3] = 0x00; f->port[0] |= 0x0A; f->port[2] = 0x02;
                 f->ifconfig = 0xDF;
@@ -439,7 +463,7 @@ static void test_guard(void)
     const uint8_t ours[] = { FX2FW_OP_PROBE, FX2FW_OP_ECHO, FX2FW_OP_INFO, FX2FW_OP_PORT_READ, FX2FW_OP_PORT_WRITE,
                              FX2FW_OP_LINE, FX2FW_OP_IFCLK, FX2FW_OP_FIFO_RESET, FX2FW_OP_I2C_SPEED,
                              FX2FW_OP_FPGA_BEGIN, FX2FW_OP_FPGA_DATA, FX2FW_OP_FPGA_END, FX2FW_OP_FPGA_STATUS,
-                             FX2FW_OP_FPGA_ABORT, FX2FW_OP_POWER };
+                             FX2FW_OP_FPGA_ABORT, FX2FW_OP_POWER, FX2FW_OP_FPGA_STAMP };
     for (unsigned i = 0; i < sizeof(ours); i++) {
         uint8_t r[4] = { ours[i], 0x11, 0, 0 };
         CHECK(!pinnacle_fx2fw_request_forbidden(r, 4));
@@ -454,7 +478,7 @@ static void test_guard(void)
     }
     /* vendor ops, unknown ops, lengths */
     const uint8_t bad_ops[] = { 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0c, 0x80, 0x81, 0xe0, 0x46,
-                                0x53, 0x65, 0x00, 0xff };
+                                0x53, 0x66, 0x00, 0xff };   /* 0x65 = FPGA_STAMP since 1.4 */
     for (unsigned i = 0; i < sizeof(bad_ops); i++) {
         uint8_t r[5] = { bad_ops[i], 0x11, 0x4a, 1, 0 };
         CHECK(pinnacle_fx2fw_request_forbidden(r, 5));
@@ -903,6 +927,28 @@ static void test_client_full(void)
     /* dv (design 1): 30 MHz, PRST# released after the load */
     CHECK(pinnacle_fx2fw_load_image(&c, 1, 1, rbf, 1000, 0, 50, 300, NULL, NULL, &fs) == PINNACLE_FX2FW_OK);
     CHECK(f.ifconfig == 0xA3 && (f.port[1] & 4));
+    /* FPGA_STAMP (1.4): none after a load until the host sets it; set, read back; the next BEGIN clears it.
+     * The Deluxe build has no room for it: NOT_BUILT, never valid */
+#if BOARD != 0
+    {
+        int valid = -1;
+        CHECK(pinnacle_fx2fw_fpga_stamp(&c, NULL, &valid, NULL) == PINNACLE_FX2FW_ERR_STATUS && valid == 0 &&
+              c.last_status == FX2FW_ST_NOT_BUILT);
+    }
+#else
+    {
+        uint8_t stw[PINNACLE_FX2FW_STAMP_LEN], str[PINNACLE_FX2FW_STAMP_LEN];
+        int valid = -1;
+        for (int i = 0; i < PINNACLE_FX2FW_STAMP_LEN; i++)
+            stw[i] = (uint8_t)(0x40 + i);
+        CHECK(pinnacle_fx2fw_fpga_stamp(&c, NULL, &valid, str) == PINNACLE_FX2FW_OK && valid == 0 && str[0] == 0);
+        CHECK(pinnacle_fx2fw_fpga_stamp(&c, stw, &valid, NULL) == PINNACLE_FX2FW_OK && valid == 1);
+        CHECK(pinnacle_fx2fw_fpga_stamp(&c, NULL, &valid, str) == PINNACLE_FX2FW_OK && valid == 1 &&
+              !memcmp(str, stw, sizeof(stw)));
+        CHECK(pinnacle_fx2fw_load_image(&c, 1, 1, rbf, 1000, 0, 50, 300, NULL, NULL, &fs) == PINNACLE_FX2FW_OK);
+        CHECK(pinnacle_fx2fw_fpga_stamp(&c, NULL, &valid, str) == PINNACLE_FX2FW_OK && valid == 0);
+    }
+#endif
     CHECK(pinnacle_fx2fw_release_prst_for_design(1) && !pinnacle_fx2fw_release_prst_for_design(2) &&
           !pinnacle_fx2fw_release_prst_for_design(3) && !pinnacle_fx2fw_release_prst_for_design(0xE));
     /* a 48 MHz load refused when PRST# cannot be held is not possible via load_image (it asserts);
@@ -1520,105 +1566,6 @@ static void test_takeover_marvin56(pinnacle_fx2ram_image_t *ee700, pinnacle_fx2r
     free(d);
 }
 
-
-/* fx2-restore-vendor: our POWER_DOWN first, then the vendor's C2 image into RAM (fake FX2) */
-static void test_restore_vendor(pinnacle_fx2ram_image_t *ee700, pinnacle_fx2ram_image_t *ee500)
-{
-    printf("restore vendor\n");
-    fakedev_t *d = calloc(1, sizeof(fakedev_t));
-    rig_t r;
-    pinnacle_fx2fw_restore_opts_t o;
-    pinnacle_fx2fw_restore_report_t rep;
-    pinnacle_fx2fw_restore_defaults(&o);
-    o.pid = 0x0212;
-
-    /* ours (full) runs, powered, I2C at 100 kHz: POWER_DOWN, I2C speed as the boot loader
-     * (config 0x41: 400 kHz), hold / write / read back / release, RAM = the vendor image */
-    rig(&r, d, ee700, M_OURS);
-    memset(d->ram, 0x5a, 0x4000);          /* our firmware in RAM */
-    d->fw.variant = 1;
-    d->fw.i2ctl = 0;
-    pinnacle_fx2fw_err_t e = pinnacle_fx2fw_restore_vendor(&r.c, &r.ram, ee700, &o, &rep);
-    if (e)
-        printf("  %s\n", rep.msg);
-    CHECK(e == PINNACLE_FX2FW_OK && rep.ours_before && !rep.ours_other && rep.powered_down);
-    CHECK(d->fw.power == FX2FW_PWR_OFF && rep.power.state == FX2FW_PWR_OFF && d->fw.power_ops == 1);
-    CHECK(rep.i2ctl_set && d->fw.i2ctl == (ee700->config & 1) && (ee700->config & 1) == 1);
-    CHECK(rep.load.released && !r.ram.held && d->ram_violations == 0 && !strcmp(d->order, "HwrR"));
-    unsigned diff = 0;
-    for (unsigned a = 0; a < 0x4000; a++)
-        diff += ee700->used[a] && d->ram[a] != ee700->mem[a];
-    CHECK(diff == 0 && d->ram[0x6A] == 0x12 && d->ram[0x6B] == 0x02);
-    CHECK(r.c.board == PINNACLE_FX2FW_BOARD_UNKNOWN && r.c.power == -1 && r.c.features == -1);
-
-    /* the 500: its own image */
-    rig(&r, d, ee500, M_OURS);
-    d->fw.variant = 1;
-    o.pid = 0x0213;
-    CHECK(pinnacle_fx2fw_restore_vendor(&r.c, &r.ram, ee500, &o, &rep) == PINNACLE_FX2FW_OK &&
-          rep.powered_down && d->ram[0x6A] == 0x13);
-
-    /* the image for another PID: refused before anything is sent */
-    rig(&r, d, ee700, M_OURS);
-    d->fw.variant = 1;
-    e = pinnacle_fx2fw_restore_vendor(&r.c, &r.ram, ee700, &o, &rep);
-    CHECK(e == PINNACLE_FX2FW_ERR_MODEL && d->fw.outs == 0 && d->norder == 0);
-    o.pid = 0x0212;
-
-    /* ours streaming (alt 3): POWER_DOWN refused -> nothing written */
-    rig(&r, d, ee700, M_OURS);
-    d->fw.variant = 1;
-    d->fw.alt = 3;
-    e = pinnacle_fx2fw_restore_vendor(&r.c, &r.ram, ee700, &o, &rep);
-    CHECK(e == PINNACLE_FX2FW_ERR_STATUS && d->norder == 0 && d->fw.power == FX2FW_PWR_ON && strstr(rep.msg, "alt 0"));
-
-    /* ours, minimal (no POWER / I2C op): straight to the load */
-    rig(&r, d, ee700, M_OURS);
-    e = pinnacle_fx2fw_restore_vendor(&r.c, &r.ram, ee700, &o, &rep);
-    CHECK(e == PINNACLE_FX2FW_OK && !rep.powered_down && !rep.i2ctl_set && d->fw.power_ops == 0 &&
-          !strcmp(d->order, "HwrR"));
-
-    /* another build of ours (0.3's 23-byte PROBE): not spoken to, loaded */
-    rig(&r, d, ee700, M_OURS);
-    d->fw.variant = 1;
-    d->fw.probe_len = 23;
-    e = pinnacle_fx2fw_restore_vendor(&r.c, &r.ram, ee700, &o, &rep);
-    CHECK(e == PINNACLE_FX2FW_OK && rep.ours_other && !rep.powered_down && d->fw.power_ops == 0 &&
-          !strcmp(d->order, "HwrR"));
-
-    /* the vendor runs: restarted from the image, no op of ours sent */
-    rig(&r, d, ee700, M_VENDOR);
-    e = pinnacle_fx2fw_restore_vendor(&r.c, &r.ram, ee700, &o, &rep);
-    CHECK(e == PINNACLE_FX2FW_OK && rep.vendor_before && d->fw.outs == 1 && !strcmp(d->order, "HwrR"));
-
-    /* nothing answers: refused, unless forced */
-    rig(&r, d, ee700, M_SILENT);
-    CHECK(pinnacle_fx2fw_restore_vendor(&r.c, &r.ram, ee700, &o, &rep) == PINNACLE_FX2FW_ERR_TIMEOUT &&
-          d->norder == 0);
-    o.force = 1;
-    CHECK(pinnacle_fx2fw_restore_vendor(&r.c, &r.ram, ee700, &o, &rep) == PINNACLE_FX2FW_OK &&
-          !strcmp(d->order, "HwrR"));
-    o.force = 0;
-
-    /* read-back mismatch: the 8051 stays held, replug */
-    rig(&r, d, ee700, M_OURS);
-    d->fw.variant = 1;
-    d->corrupt_readback = 1;
-    e = pinnacle_fx2fw_restore_vendor(&r.c, &r.ram, ee700, &o, &rep);
-    CHECK(e == PINNACLE_FX2FW_ERR_LOAD && r.ram.held && d->releases == 0 && strstr(rep.msg, "Replug"));
-    pinnacle_fx2ram_release(&r.ram);
-
-    /* not a C2 image (our own blob form): refused */
-    pinnacle_fx2ram_image_t *notc2 = pinnacle_fx2ram_image_new();
-    memcpy(notc2, ee700, sizeof(*notc2));
-    notc2->is_c2 = 0;
-    rig(&r, d, ee700, M_OURS);
-    CHECK(pinnacle_fx2fw_restore_vendor(&r.c, &r.ram, notc2, &o, &rep) == PINNACLE_FX2FW_ERR_IMAGE &&
-          d->fw.outs == 0);
-    free(notc2);
-    free(d);
-}
-
 #endif
 
 #if BOARD == 1
@@ -1721,7 +1668,6 @@ int main(void)
 #if BOARD == 0
         /* the vendor image itself stands in for ours (identical descriptor block) */
         test_takeover_marvin56(ee700, ee500, ee700, "ee700.bin as the image");
-        test_restore_vendor(ee700, ee500);
 #endif
     }
     printf("embedded images: %d\n", pinnacle_fx2fw_embedded_count());

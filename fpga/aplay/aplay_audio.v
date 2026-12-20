@@ -1,8 +1,8 @@
-// aplay_audio: the BIT_CLK side of aplay (docs/handoff/aplay-image.md section 3.4): AC-link
+// aplay_audio: the BIT_CLK side of aplay (docs/reference/fpga-aplay.md#audio-per-line): AC-link
 // controller (frame timing, SYNC, slot 0 tag, codec register commands in slots 1/2, PCM out in slots
 // 3/4) and the sample player.
 //
-// AC-link timing as fpga/rawcap's ac97_link (proven on the 700 with codec register reads/writes):
+// AC-link timing as the former rawcap image's ac97_link (proven on the 700 with codec register reads/writes):
 // 256-bit frames at 48 kHz; SYNC and SDATA_OUT change on the rising edge, SDATA_IN is sampled on the
 // falling edge; slot 0 bit 15 is the bit after the rising edge that raises SYNC.
 //

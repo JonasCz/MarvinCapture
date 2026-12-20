@@ -16,10 +16,9 @@
  */
 
 /* Our own FPGA images, USB side: the IN read loop that keeps transfers queued on both EP 0x82 and
- * EP 0x86 (alt 3, docs/handoff/stream-format.md). The packets go to the caller, which parses them with
+ * EP 0x86 (alt 3, docs/reference/stream-format.md). The packets go to the caller, which parses them with
  * src/engine/pin_fpkt.h. The image is loaded and its registers at I2C 0xf0 reached through our FX2
- * firmware (pinnacle_bringup.h); the developer tool's load over the vendor firmware is in
- * src/devtools/pinnacle_fpkt_vendor.h. */
+ * firmware (pinnacle_bringup.h). */
 
 #ifndef PINNACLE_FPKT_H
 #define PINNACLE_FPKT_H
@@ -48,16 +47,16 @@ typedef struct {
  * logging (owner 2026-12-19: "the USB thread is only for USB"). With ring_bytes it runs on the loop's
  * worker thread, in arrival order, after the data went through a pin_usbring; the USB thread only
  * copies. Not called for a transfer that completed with no data: a zero-length packet (the dv image
- * ends a transfer with one once the stream is idle, docs/handoff/dv-image.md section 15) is counted
+ * ends a transfer with one once the stream is idle, docs/reference/fpga-dv.md#zero-length-packet-after-idle) is counted
  * (stats zero_length) and the read resubmitted. The data of a read cancelled at the stop (partly filled)
- * is delivered too (stats cancelled_bytes; acap-image.md section 17.1: it used to be thrown away and
+ * is delivered too (stats cancelled_bytes; docs/reference/fpga-acap.md#usb-loss-findings: it used to be thrown away and
  * the other endpoint's packets past it were then counted lost). */
 typedef int (*pinnacle_fpkt_data_cb)(void *user, unsigned ep, const uint8_t *data, size_t len);
 
 typedef struct {
     unsigned transfers;        /* per endpoint (default 16) */
     unsigned transfer_bytes;   /* multiple of 512 (default 64 KB); a transfer completes when full,
-                                * so small ones for slow streams (pinmon: 4-16 KB) */
+                                * so small ones for slow streams (4-16 KB) */
     int ep2_only;              /* 1: no reads on EP 0x86 (single-endpoint mode, reg 05 b4) */
     /* Forced-stall test hook: every stall_every_ms, completed transfers are not resubmitted for
      * stall_ms (those still queued keep taking data; the stall bites once they are full). 0 = off. */
@@ -85,7 +84,7 @@ typedef struct {
     unsigned queued_at_start[2];   /* reads queued at the start (fewer than asked: a submit failed) */
     unsigned max_queue_empty_ms[2];  /* longest time an endpoint had no transfer queued (as the
                                       * completions see it: blind while the event thread is held) */
-    /* A held USB thread (acap-image.md section 17): per endpoint the longest interval between two
+    /* A held USB thread (docs/reference/fpga-acap.md#usb-loss-findings): per endpoint the longest interval between two
      * completions of full transfers in a row (only while streaming: a stream that went idle ends a
      * transfer short or not at all), the longest time one completion took inside the handler (the
      * ring copy, or cb without a ring), and the longest interval between two returns of
@@ -138,8 +137,8 @@ int pinnacle_usb_events_failed(int rc, int *gone);
  * stats->stuck_transfers; such transfers are left to libusb, not freed).
  * Buffering: the reads queued (transfers x transfer_bytes per endpoint) are what absorbs the time
  * the host does not read; past it the FX2 (4 KB), the image's FIFO and, for DV, the FW3226's 4 KB IR
- * FIFO hold ~3.3 ms more at 3.6 MB/s before the FW3226 overflows (docs/handoff/phase2-dv-capture.md
- * section 14). The default (16 x 64 KB per endpoint) covers ~0.5 s of DV.
+ * FIFO hold ~3.3 ms more at 3.6 MB/s before the FW3226 overflows (docs/reference/fpga-dv.md#ir-parser-and-resync).
+ * The default (16 x 64 KB per endpoint) covers ~0.5 s of DV.
  * With cfg ring_bytes, every transfer that arrived has been passed to cb (or counted as dropped) when
  * it returns: the worker drains the ring and is joined first. The loop's thread is boosted for its
  * duration (unless cfg no_boost) and restored before the return. */

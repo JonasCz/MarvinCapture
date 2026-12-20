@@ -1,9 +1,0 @@
-# Raw SAA7113 ADC + AC'97 capture design for the 700-USB. Build: fpga/rawcap/build.sh
-source ../common/marvin700_pins.qsf
-set_global_assignment -name TOP_LEVEL_ENTITY rawcap
-set_global_assignment -name VERILOG_FILE rawcap.v
-set_global_assignment -name SDC_FILE rawcap.sdc
-set_instance_assignment -name FAST_INPUT_REGISTER ON -to vpo
-set_instance_assignment -name FAST_OUTPUT_REGISTER ON -to fd
-set_instance_assignment -name FAST_OUTPUT_ENABLE_REGISTER ON -to fd
-set_instance_assignment -name FAST_OUTPUT_REGISTER ON -to slwr

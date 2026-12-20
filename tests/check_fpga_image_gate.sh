@@ -15,11 +15,12 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with this program. If not, see <https://www.gnu.org/licenses/>.
 
-# MarvinFpgaTool's image gates without a device (image-check, and fw-fpga-load's refusals, which
-# come before the device is opened): an image not in the manifest is refused with the clear message;
-# --dev-image loads it only with a passing .lint (--force does not help); an image listed for another
-# design is refused even with --dev-image; a listed image (fpga/dv/out/dv.rbf, when built here)
-# passes as its design.
+# MarvinFpgaTool's image gates without a device: fw-fpga-load checks the image (manifest identity,
+# .lint) before it opens the unit, and -d no-such-unit makes sure no real unit is ever touched (an image
+# that passes the gates ends at "no device with id", exit 2). An image not in the manifest is refused
+# with the clear message; --dev-image loads it only with a passing .lint (--force does not help); an
+# image listed for another design is refused even with --dev-image; a listed image
+# (fpga/dv/out/dv.rbf, when built here) passes as its design.
 # Usage: check_fpga_image_gate.sh MARVINFPGATOOL SOURCE_DIR PYTHON3
 set -u
 tool="$1"; src="$2"; py="$3"
@@ -43,37 +44,44 @@ lint() {   # FILE: a .lint for it (CRC-32 and empty pad lists)
     printf '%s\nallow=\nod=\npullup=\n' "$crc" > "$1.lint"
 }
 
+# load ARGS: fw-fpga-load ARGS against a unit that does not exist
+nodev="-d no-such-unit"
+gone="no device with id no-such-unit"
+
 # an unlisted bitstream (a dev build, a stale file)
 head -c 78422 /dev/zero | tr '\0' 'x' > "$dir/mine.rbf"
-expect 1 "not the acap bitstream this build of MarvinCapture ships" -- image-check "$dir/mine.rbf" --design 2
-expect 1 "Rebuild or reinstall." -- image-check "$dir/mine.rbf" --design 2
-expect 1 "--dev-image loads an unlisted image if its .lint passes" -- image-check "$dir/mine.rbf" --design 2
-expect 1 "not a bitstream this build of MarvinCapture ships" -- image-check "$dir/mine.rbf"
-expect 1 "ships no bitstream for design 9" -- image-check "$dir/mine.rbf" --design 9
+expect 1 "not the acap bitstream this build of MarvinCapture ships" -- fw-fpga-load "$dir/mine.rbf" --design 2 $nodev
+expect 1 "Rebuild or reinstall." -- fw-fpga-load "$dir/mine.rbf" --design 2 $nodev
+expect 1 "--dev-image loads an unlisted image if its .lint passes" -- fw-fpga-load "$dir/mine.rbf" --design 2 $nodev
+expect 1 "not a bitstream this build of MarvinCapture ships" -- fw-fpga-load "$dir/mine.rbf" $nodev
+expect 1 "ships no bitstream for design 9" -- fw-fpga-load "$dir/mine.rbf" --design 9 $nodev
 # --dev-image needs a passing .lint; --force does not stand in for it
-expect 1 "needs a passing .lint" -- image-check "$dir/mine.rbf" --design 2 --dev-image
-expect 1 "needs a passing .lint" -- image-check "$dir/mine.rbf" --design 2 --dev-image --force
+expect 1 "needs a passing .lint" -- fw-fpga-load "$dir/mine.rbf" --design 2 --dev-image $nodev
+expect 1 "needs a passing .lint" -- fw-fpga-load "$dir/mine.rbf" --design 2 --dev-image --force $nodev
 lint "$dir/mine.rbf"
-expect 0 "OK:" -- image-check "$dir/mine.rbf" --design 2 --dev-image
-expect 0 "development image" -- image-check "$dir/mine.rbf" --design 9 --dev-image
+expect 2 "development image" -- fw-fpga-load "$dir/mine.rbf" --design 2 --dev-image $nodev
+expect 2 "$gone" -- fw-fpga-load "$dir/mine.rbf" --design 2 --dev-image $nodev
+expect 2 "development image" -- fw-fpga-load "$dir/mine.rbf" --design 9 --dev-image $nodev
 # the lint is not a way in by itself
-expect 1 "not the acap bitstream" -- image-check "$dir/mine.rbf" --design 2
-# fw-fpga-load refuses before opening any device
+expect 1 "not the acap bitstream" -- fw-fpga-load "$dir/mine.rbf" --design 2 $nodev
+# the design from the file name
 cp "$dir/mine.rbf" "$dir/aplay_try.rbf"
-expect 1 "not the aplay bitstream this build of MarvinCapture ships" -- fw-fpga-load "$dir/aplay_try.rbf"
+expect 1 "not the aplay bitstream this build of MarvinCapture ships" -- fw-fpga-load "$dir/aplay_try.rbf" $nodev
 # design names in --design (pin_image_design_by_name); the running-image options are checked before any
 # device is opened (--expect-design NAME must name a design)
-expect 1 "not the aplay bitstream" -- image-check "$dir/mine.rbf" --design aplay
-expect 1 "not the dvout bitstream" -- image-check "$dir/mine.rbf" --design dvout
-expect 1 "--expect-design NAME" -- fw-i2c-rd f0 2 00 --expect-design bogus
+expect 1 "not the aplay bitstream" -- fw-fpga-load "$dir/mine.rbf" --design aplay $nodev
+expect 1 "not the dvout bitstream" -- fw-fpga-load "$dir/mine.rbf" --design dvout $nodev
+expect 1 "--expect-design NAME" -- fw-i2c-rd f0 2 00 --expect-design bogus $nodev
 
 # a listed image, when built here
 dv="$src/fpga/dv/out/dv.rbf"
-if [ -f "$dv" ] && [ -f "$dv.lint" ] && "$tool" image-check "$dv" >"$dir/out" 2>&1; then
-    expect 0 "Image identity: dv (design 1)" -- image-check "$dv"
-    expect 1 "it is the dv image dv (design 1), not design 2" -- image-check "$dv" --design 2
-    expect 1 "it is the dv image" -- image-check "$dv" --design 2 --dev-image
-    expect 1 "it is the dv image" -- fw-fpga-load "$dv" --design 3
+rm -f "$dir/out"
+[ -f "$dv" ] && [ -f "$dv.lint" ] && "$tool" fw-fpga-load "$dv" $nodev >"$dir/out" 2>&1
+if grep -qF "Image identity: dv (design 1)" "$dir/out" 2>/dev/null; then
+    expect 2 "Image identity: dv (design 1)" -- fw-fpga-load "$dv" $nodev
+    expect 1 "it is the dv image dv (design 1), not design 2" -- fw-fpga-load "$dv" --design 2 $nodev
+    expect 1 "it is the dv image" -- fw-fpga-load "$dv" --design 2 --dev-image $nodev
+    expect 1 "it is the dv image" -- fw-fpga-load "$dv" --design 3 $nodev
 else
     echo "skip: $dv not built here, or not the one in the manifest (python3 -I scripts/images-manifest.py)"
 fi

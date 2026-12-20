@@ -2,13 +2,13 @@
 
 > **Reference.** Analog capture runs on our own FPGA images: `acap` (the SAA7113's BT.656 picture,
 > the default) and `araw` (raw samples for the software decoder); analog out comes with `aplay`.
-> How they work: [handoff/acap-image.md](../handoff/acap-image.md),
-> [handoff/analog-engine.md](../handoff/analog-engine.md) and
-> [handoff/aplay-image.md](../handoff/aplay-image.md). This page is the chip and signal reference
+> How they work: [fpga-acap.md](fpga-acap.md),
+> [analog-engine.md](analog-engine.md) and
+> [fpga-aplay.md](fpga-aplay.md). This page is the chip and signal reference
 > from the earlier version of the app, which ran on Pinnacle's FPGA designs: the SAA7113 / AC'97
 > registers, clocks, A/V sync findings and measurements, most of which still hold. Where it
 > describes the vendor's capture block (its registers, EP 0x82 framing, half width), that block is
-> gone; our images' stream format is [handoff/stream-format.md](../handoff/stream-format.md).
+> gone; our images' stream format is [stream-format.md](stream-format.md).
 
 Status as of **2026-09-28**: PAL (composite and S-video) and NTSC
 (composite) capture work, from a cold device or switched over from DV

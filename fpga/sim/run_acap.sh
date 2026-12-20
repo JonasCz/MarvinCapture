@@ -10,7 +10,7 @@
 # x / p / k / z against the reference; check_acap.py then checks the decoded payloads against the
 # stimulus as for uncoded records). The host tool is built in build/wip-acap-host (ACAP_HOST_BUILD=dir:
 # another) if missing.
-# `run_acap.sh aclink` only the AC-link benches (acap-image.md section 16.5: runts on BIT_CLK at the FPGA
+# `run_acap.sh aclink` only the AC-link benches (docs/reference/fpga-acap.md#ac-link-audio-on-ifclk: runts on BIT_CLK at the FPGA
 # pin, BIT_CLK duty / jitter, the codec's setup / hold; check_aclink.py, plus check_acap.py where the
 # audio must stay bit-exact).
 #   fpga/sim/run_acap.sh [quick|coder|diag|aclink] [only NAME]
@@ -258,7 +258,7 @@ if [ -f "$U8" ]; then
     bench codec_reset_ungated "$RAW" "+stim=$S/raw.bin +mode=01 +run=6000 +codec_reset=2 $AUD" "--stim $S/raw.bin --raw $RAWC $AUDC"
 fi
 # 2c. araw: LLC glitches at the FPGA pin (an extra edge every 20000 periods, a missing one every
-# 150000: the 500's fault before round 11's drive fix, docs/rawcap.md "Y/C order"); araw_pll
+# 150000: the 500's fault before round 11's drive fix, docs/reference/fpga-acap.md#yc-order); araw_pll
 # (LLC_PLL=1): every record is byte-exact (no slip). raw_glitch_direct: the direct clock (the default
 # since round 11) without the slip guard must slip (the check must fail); raw_slipguard: the default
 # araw (direct clock + slip guard), glitch edges only: each slip is undone within a few records (SLIP
@@ -323,7 +323,7 @@ coder_benches() {
     fi
     if [ -f "$V/comp-locked.u8" ]; then
         [ -f "$S/comp.bin" ] || python3 "$here/gen_acap_stim.py" raw "$V/comp-locked.u8" 800000000 1600000 "$S/comp.bin"
-        # composite, decimated: one lane (CODER_DECI = 1, in araw since 2026-12-19, acap-image.md section 15),
+        # composite, decimated: one lane (CODER_DECI = 1, in araw since 2026-12-19, docs/reference/fpga-acap.md#composite-coding),
         # MED; the host's default 432-pair records (half a line: the reference is two records back) ...
         bench coder_comp "$RAW" "+stim=$S/comp.bin +mode=19 +run=8000 +coder=03 +ctrace $AUD" \
             "--stim $S/comp.bin --raw $RAWC --deci --keep2 --expect-coded 220 $AUDC" "--design 4"
@@ -338,7 +338,7 @@ coder_benches() {
             "--stim $S/comp.bin --raw $RAWC --deci --keep2 --expect-coded 150 $AUDC" "--design 4"
     fi
     # round-13 araw composite from the hardware (Deluxe -> 500 composite, araw decimated): NO PICTURE, a flat
-    # level 56-83 with no sync tips (dead composite input, acap-image.md 15.4): a coder bench, not bars
+    # level 56-83 with no sync tips (dead composite input, docs/reference/fpga-acap.md#hardware-results): a coder bench, not bars
     C13="$root/build/hw-tests-round13-2026-12-19/r13/500-61702907/run1/stable-araw.u8"
     if [ -f "$C13" ]; then
         [ -f "$S/comp13.bin" ] || python3 "$here/gen_acap_stim.py" rawdup "$C13" 400000000 800000 "$S/comp13.bin"

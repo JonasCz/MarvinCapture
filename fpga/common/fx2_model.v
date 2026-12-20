@@ -1,5 +1,5 @@
 // fx2_model (simulation only): the FX2 side of the slave FIFO in alt setting 3, as our images use
-// it (docs/handoff/stream-format.md section 1): EP2 and EP6, each a quad-buffered 512-byte AUTOIN
+// it (docs/reference/stream-format.md#two-endpoints-for-one-stream): EP2 and EP6, each a quad-buffered 512-byte AUTOIN
 // FIFO, written by the FPGA on IFCLK; flags of the FIFOADR-selected FIFO (FLAGB = full,
 // FLAGC = empty, active-high) with a delay of FLAG_DLY IFCLK cycles; a host that takes one committed
 // packet every HOST_CYC cycles from whichever endpoint has one (alternating), unless stalled.

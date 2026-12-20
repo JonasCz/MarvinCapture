@@ -1,5 +1,5 @@
-// pci_arb: PCI arbiter for the FPGA-as-host on the Marvin boards (docs/handoff/phase1-pci.md
-// section 4). Two bus masters: the FPGA's own tunnel master (m_req / m_gnt) and the FW3226 (GNT# on
+// pci_arb: PCI arbiter for the FPGA-as-host on the Marvin boards (docs/reference/fpga-dv.md#arbiter-and-gnt-parking).
+// Two bus masters: the FPGA's own tunnel master (m_req / m_gnt) and the FW3226 (GNT# on
 // pad 125). REQ# of the FW3226 is not wired, so the FW3226 can only master while its GNT# is
 // asserted: when `park_fw` is set, GNT# is parked on the FW3226 whenever the tunnel master does not
 // need the bus. When `park_fw` is clear (the reset state) GNT# stays deasserted and the FW3226 can

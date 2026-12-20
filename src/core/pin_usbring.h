@@ -22,7 +22,7 @@
  * (overflows / overflow_bytes), so a slow disk or decoder shows as a counted host-side loss instead
  * of a stalled read queue. Only a replay (block = 1: a file read as fast as it goes) waits for room.
  * Used by pinnacle_fpkt_read_loop (cfg ring_bytes) and the app's analog source (pin_asrc_anacap.c).
- * docs/handoff/app-integration.md section 11. */
+ * docs/reference/core-runtime.md#usb-threads. */
 
 #ifndef PIN_USBRING_H
 #define PIN_USBRING_H

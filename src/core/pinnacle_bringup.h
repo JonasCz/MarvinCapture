@@ -18,7 +18,7 @@
 
 /*
  * The normal open path: our own FX2 firmware and our own FPGA images, no vendor fallback (owner,
- * 2026-12-19; docs/handoff/app-integration.md). What MarvinFpgaTool proved on hardware
+ * 2026-12-19; docs/reference/core-runtime.md). What MarvinFpgaTool proved on hardware
  * (fw-load, fw-power, fw-fpga-load) as one core module the session engine and the CLI use:
  *
  *   pinnacle_bringup_open   our firmware answers on EP1: if it already runs, nothing is loaded;
@@ -98,7 +98,7 @@ void pinnacle_bringup_init(pinnacle_bringup_t *b, pinnacle_device_t *dev, pinnac
 /* The I2C bus speed (kHz) the open sets for the model, right after our firmware answers and before
  * any I2C transfer: 400 on every model (the Deluxe too since fw 0.7: its ID EEPROM is an ST M24C01-W,
  * a 400 kHz part, on a 3.3 V bus with 2.7 kOhm pull-ups, owner's measurement 2026-12-19;
- * fx2-own-firmware.md section 21). */
+ * docs/reference/fx2-firmware.md#i2c-speed). */
 unsigned pinnacle_bringup_i2c_khz(const pinnacle_model_t *m);
 
 /* The speed with the Deluxe override applied: deluxe_khz 100 or 400 on a Deluxe replaces the policy,
@@ -126,10 +126,14 @@ pinnacle_status_t pinnacle_bringup_load(pinnacle_bringup_t *b, pinnacle_mode_t m
  * 00-03 are read again: magic 4D, the image's design id and the format / HDL revision read after that
  * load (b->ident) must still match, else something else was loaded since (another process, a POWER
  * cycle) and the mode's image is loaded again, with a log line naming what was found and what is loaded.
- * Any other case (another mode's image, none loaded by us) loads it (pinnacle_bringup_load). The FPGA
- * cannot report the bitstream's hash: the manifest hash is checked on the file before every load, and the
- * running image is known by its registers plus b->image (the entry this bringup loaded and verified).
- * Same results as pinnacle_bringup_load. */
+ * A fresh bringup (none loaded by it: a new session or process) keeps an image an earlier one loaded
+ * (owner 2026-12-20) when our firmware's FPGA_STAMP holds the first 16 bytes of the mode image's
+ * manifest SHA-256 (set after every verified load; the firmware clears it on any FPGA_BEGIN or POWER
+ * change), registers 00-03 answer with its design, IFCLK is the image's and, for dv / dvout, our GUID is
+ * held: the image is soft-reset (register 09 = A5: its power-on reset again, the bitstream kept; proven
+ * by its uptime counter starting again), PRST# pulsed as a load does, and nothing is sent
+ * (pinnacle_bringup_adopt). Anything else loads it (pinnacle_bringup_load). Same results as
+ * pinnacle_bringup_load. */
 pinnacle_status_t pinnacle_bringup_ensure(pinnacle_bringup_t *b, pinnacle_mode_t mode, const char *const *dirs,
                                           unsigned ndirs, const char *source_dir);
 
@@ -139,12 +143,27 @@ pinnacle_status_t pinnacle_bringup_ensure(pinnacle_bringup_t *b, pinnacle_mode_t
 int pinnacle_bringup_keep_running(const pin_image_entry_t *loaded, const uint8_t *loaded_ident, int read_ok,
                                   const uint8_t *now, char *why, size_t cap);
 
+/* The decision of a fresh bringup to keep an image it did not load (pinnacle_bringup_ensure), without the
+ * device: want = the mode's manifest entry; stamp_valid / stamp = FPGA_STAMP's reply; read_ok / now =
+ * registers 00-03; ifclk_ok = IFCONFIG is the image's IFCLK. 1: keep it (then soft-reset it); 0: load,
+ * why (may be NULL) gets the reason. */
+int pinnacle_bringup_keep_stamped(const pin_image_entry_t *want, int stamp_valid, const uint8_t *stamp,
+                                  int read_ok, const uint8_t *now, int ifclk_ok, char *why, size_t cap);
+
+/* 1 when the image's uptime counter (registers 14-17, IFCLK cycles) shows the soft reset took: up_after
+ * (read after it) is below 100 ms of IFCLK and up_before (read before it) was at or above that, so the
+ * counter cannot simply have kept counting. ifclk_mhz 0 = 30. */
+int pinnacle_bringup_reset_seen(uint32_t up_before, uint32_t up_after, unsigned ifclk_mhz);
+
+/* Register 09's soft-reset value (regs_common.v) */
+#define PINNACLE_FPGA_SOFT_RESET 0xA5
+
 /* The GUID check after a FireWire image is loaded (owner 2026-12-19). The 500/510/700/710 publish
  * the GUID of their boot EEPROM (0x1FE8) and the MovieBox Deluxe that of its ID EEPROM; PRST# resets
  * the rest of the FW3226 / FW323 and the image load resets the FPGA, so the normal open needs no
  * power cycle. Only PCI config 70/74 survive (write-once until power loss): a driver that ran since
  * the box was powered may have written another value there (the vendor driver writes the IEEE
- * halves swapped, host-1394-transport.md section 11). The decision, with the hardware steps as ops:
+ * halves swapped, docs/reference/host-1394.md#guid). The decision, with the hardware steps as ops:
  *   check               0: our GUID is held (written now, or already), 1: another value is held
  *                       (*held_*), -1: the check itself failed;
  *   power_cycle_reload  POWER down / up, the same image loaded again; 0 or -1.

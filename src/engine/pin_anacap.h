@@ -15,7 +15,7 @@
  * along with this program. If not, see <https://www.gnu.org/licenses/>.
  */
 
-/* Analog capture assembly for the acap and araw images (docs/handoff/analog-engine.md),
+/* Analog capture assembly for the acap and araw images (docs/reference/analog-engine.md),
  * hardware-free. What the session engine calls between the USB reader and the sink:
  *
  *   USB transfers (EP 0x82 / 0x86) -> pin_fpkt -> [araw: pin_rawdec, the decompressor on worker
@@ -187,7 +187,7 @@ typedef struct {
 typedef void (*pin_anacap_slot_fn)(void *user, const pin_anacap_slot_t *s);
 
 /* araw: the raw bytes as they go to the decoder (Y first, two bytes per pair, or one per pair
- * when decimated; lost records filled), in stream order. The rawcap .u8 format (docs/reference/rawcap.md). */
+ * when decimated; lost records filled), in stream order. The rawcap .u8 format (docs/reference/fpga-acap.md#raw-saa7113-samples). */
 typedef void (*pin_anacap_raw_fn)(void *user, const uint8_t *data, size_t len);
 
 /* ---- raw frame decoder (araw) ---- */

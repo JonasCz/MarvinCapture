@@ -94,8 +94,8 @@ int pin_settings_set_double(pin_settings_t *s, const char *section, const char *
 int pin_settings_set_bool(pin_settings_t *s, const char *section, const char *key, int value);
 
 /* [USB] deluxe_i2c_khz: the MovieBox Deluxe's I2C bus speed override, the fallback if a box
- * misbehaves at the default 400 kHz (pinnacle_bringup_t.deluxe_i2c_khz; fx2-own-firmware.md
- * section 21). 100 or 400 when set to one of them; 0 (the policy) when absent or anything else.
+ * misbehaves at the default 400 kHz (pinnacle_bringup_t.deluxe_i2c_khz; docs/reference/fx2-firmware.md#i2c-speed).
+ * 100 or 400 when set to one of them; 0 (the policy) when absent or anything else.
  * s may be NULL (0). */
 #define PIN_SETTINGS_DELUXE_I2C_KHZ "deluxe_i2c_khz"
 unsigned pin_settings_deluxe_i2c_khz(const pin_settings_t *s);

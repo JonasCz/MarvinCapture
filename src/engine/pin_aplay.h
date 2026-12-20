@@ -15,7 +15,7 @@
  * along with this program. If not, see <https://www.gnu.org/licenses/>.
  */
 
-/* Host side of the analog playout FPGA image "aplay" (docs/handoff/aplay-image.md), hardware-free:
+/* Host side of the analog playout FPGA image "aplay" (docs/reference/fpga-aplay.md), hardware-free:
  *  - the OUT record writer: builds the byte stream of records (magic, flags, seq8, tag/length;
  *    line records with their audio, pads) and hands it out in chunks of chunk_packets x 512 bytes, each tagged with
  *    the bulk OUT endpoint it must be sent on (0x02, 0x06, 0x02, ...; section 3.1, 3.2);
@@ -51,7 +51,7 @@ extern "C" {
 #define PIN_APLAY_REC_MAX_SAMPLES 255   /* stereo samples a line record can carry (u8 n) */
 #define PIN_APLAY_LINE_MAX_SAMPLES 8     /* stereo samples per line the FPGA plays (rest dropped) */
 #define PIN_APLAY_LINE_HDR      6        /* line payload header: u32 TL, u8 n, u8 flags */
-/* flags b1:0 = video coding of the line (docs/handoff/aplay-image.md 3.5, pin_aplay_vcode.h): 0 raw,
+/* flags b1:0 = video coding of the line (docs/reference/fpga-aplay.md#video-line-coding, pin_aplay_vcode.h): 0 raw,
  * 1 coded 1-D, 2 coded 2-D (against the previous video line record), 3 reserved (the line shows black).
  * Other flag bits reserved, 0. */
 #define PIN_APLAY_LINE_CODING_MASK 0x03

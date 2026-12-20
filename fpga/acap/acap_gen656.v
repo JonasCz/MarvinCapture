@@ -1,4 +1,4 @@
-// acap_gen656: BT.656 test raster on LLC (docs/handoff/acap-image.md section 1, "Test pattern").
+// acap_gen656: BT.656 test raster on LLC (docs/reference/fpga-acap.md#what-it-does, "Test pattern").
 //
 // PAL: 625 lines x 1728 bytes: EAV at 0-3, blanking (80 10 ..) 4-283, SAV 284-287, active 288-1727.
 //      F = 0 on lines 1-312, 1 on 313-625; V = 1 on 1-22, 311-335, 624-625.

@@ -19,7 +19,7 @@
 /*
  * Where the packetizer's isochronous packets go: the 1394 IT output on the device (not written
  * yet: DV playout on our dvout image, phase 3) or the file output below (--dry-run, no device).
- * The interface is the one in docs/handoff/playout-plan.md; `priv` is the only addition, for an
+ * The interface is the one in docs/reference/playout.md; `priv` is the only addition, for an
  * implementation's own state. An implementation embeds pout_out_t as its first member (so a
  * pointer converts both ways) or points `priv` at its state.
  */

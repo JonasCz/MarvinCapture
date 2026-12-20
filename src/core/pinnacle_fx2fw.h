@@ -17,7 +17,7 @@
  */
 
 /*
- * Host side of our own FX2 firmware (fx2fw/, docs/handoff/fx2-own-firmware.md):
+ * Host side of our own FX2 firmware (fx2fw/, docs/reference/fx2-firmware.md):
  *
  *  1. the EP1 client for its protocol (section 5; constants from fx2fw/include/fx2fw_proto.h):
  *     tagged request/reply, replies with another op/tag read past (a stale vendor reply may
@@ -164,7 +164,7 @@ pinnacle_fx2fw_err_t pinnacle_fx2fw_probe(pinnacle_fx2fw_t *c, unsigned vendor_w
 /* Every open of our firmware (hardware run 2, 2026-12-18): drain EP1 IN, PROBE, then PA3 high
  * (LINE fpga-blk: the FPGA's I2C block held, our images clear their outputs) before anything else.
  * The firmware raises PA3 on SET_CONFIGURATION and on a bus reset, but macOS answers an unchanged
- * SET_CONFIGURATION itself (fx2-own-firmware.md 15.2), so the host guarantees it; callers that
+ * SET_CONFIGURATION itself (docs/reference/fx2-firmware.md#pa3-policy), so the host guarantees it; callers that
  * stream lower it afterwards (LINE fpga-blk low). Not raised by the minimal image (no ports) or
  * while the FPGA / analog power is off (nothing is driven into the unpowered FPGA; the firmware's
  * own reset rule latches it). Returns the probe's result. */
@@ -208,7 +208,7 @@ pinnacle_fx2fw_err_t pinnacle_fx2fw_i2c_read(pinnacle_fx2fw_t *c, uint8_t addr8,
 /* fast: 0 = 100 kHz, 1 = 400 kHz; *i2ctl the new I2CTL (may be NULL). */
 pinnacle_fx2fw_err_t pinnacle_fx2fw_i2c_speed(pinnacle_fx2fw_t *c, int fast, uint8_t *i2ctl);
 
-/* FPGA / analog power (protocol 1.3; fx2-own-firmware.md section 5a). PA1 is the power enable
+/* FPGA / analog power (protocol 1.3; docs/reference/fx2-firmware.md#fpga-and-analog-power-pa1). PA1 is the power enable
  * of the FPGA and the analog section on the 500/510/700/710 (active low; 700 measured, the rest
  * a guess); the Deluxe has none (PROBE without FX2FW_FEAT_POWER, the op answers NOT_BUILT).
  * action FX2FW_PWR_UP / DOWN / STATUS. UP is the vendor `0c 01` (the reply comes after the
@@ -250,6 +250,14 @@ pinnacle_fx2fw_err_t pinnacle_fx2fw_fpga_end(pinnacle_fx2fw_t *c, uint16_t clock
 pinnacle_fx2fw_err_t pinnacle_fx2fw_fpga_status(pinnacle_fx2fw_t *c, pinnacle_fx2fw_fpga_t *st);
 pinnacle_fx2fw_err_t pinnacle_fx2fw_fpga_abort(pinnacle_fx2fw_t *c);
 
+#define PINNACLE_FX2FW_STAMP_LEN 16   /* FX2FW_STAMP_LEN */
+/* FPGA_STAMP (proto 1.4): set NULL reads the stamp, else sets these PINNACLE_FX2FW_STAMP_LEN bytes
+ * (refused with ERR_STATUS / last_status STATE while no image is configured or a load runs).
+ * *valid (may be NULL) = 1 when the firmware holds a stamp for the image that runs now (it clears it
+ * on every FPGA_BEGIN and POWER UP / DOWN); stamp (may be NULL) gets it, zeros when not valid. */
+pinnacle_fx2fw_err_t pinnacle_fx2fw_fpga_stamp(pinnacle_fx2fw_t *c, const uint8_t *set, int *valid,
+                                               uint8_t stamp[PINNACLE_FX2FW_STAMP_LEN]);
+
 /* A whole bitstream: BEGIN, the data over EP1 (62 bytes per round trip) or, with use_ep2, over
  * EP 0x02 (alt 0 at high speed; status polled until remaining = 0), END with clocks extra DCLKs.
  * ifclk_sel: the IFCLK the image runs at (FX2FW_IFCLK_* bits, pinnacle_fx2fw_ifclk_for_design),
@@ -264,13 +272,13 @@ pinnacle_fx2fw_err_t pinnacle_fx2fw_fpga_load(pinnacle_fx2fw_t *c, const uint8_t
                                               void *progress_user, pinnacle_fx2fw_fpga_t *st);
 
 /* The IFCLK selector (FX2FW_IFCLK_*) for one of our images by its design id (pin_fpkt.h
- * PIN_FPKT_DESIGN_*; numbers here so the core needs no engine header): dv 1 and pciprobe e drive
- * the FW3226's PCI bus, whose PCLK is IFCLK (<= 33 MHz) -> 30 MHz; acap 2 / aplay 3 / araw 4 -> 48 MHz;
- * everything else (pinmon d, unknown) -> 30 MHz, the safe value. A table, so a new image only adds
+ * PIN_FPKT_DESIGN_*; numbers here so the core needs no engine header): dv 1 drives the FW3226's
+ * PCI bus, whose PCLK is IFCLK (<= 33 MHz) -> 30 MHz; acap 2 / aplay 3 / araw 4 -> 48 MHz;
+ * everything else (unknown) -> 30 MHz, the safe value. A table, so a new image only adds
  * a row. */
 int pinnacle_fx2fw_ifclk_for_design(unsigned design);
 /* 1 if PRST# is released after that image is loaded (dv: the FW3226 is its PCI target), 0 if it
- * stays held (acap / aplay at 48 MHz, pinmon, pciprobe whose sessions drive PRST# themselves). */
+ * stays held (acap / aplay at 48 MHz, unknown designs). */
 int pinnacle_fx2fw_release_prst_for_design(unsigned design);
 
 /* The IFCLK selector for one image and whether PRST# is released after its load: from the image's
@@ -389,7 +397,7 @@ pinnacle_fx2fw_err_t pinnacle_fx2fw_desc_compare(const pinnacle_fx2ram_image_t *
                                                  pinnacle_fx2fw_getdesc_fn get, void *user, int high_speed,
                                                  unsigned *compared, char *why, size_t whylen);
 
-/* The model's expected HS bmAttributes / bMaxPower (fx2-own-firmware.md section 8), for a
+/* The model's expected HS bmAttributes / bMaxPower (docs/reference/fx2-firmware.md#load-procedure), for a
  * warning only (the patch takes the live values): 0 and the values if known, -1 if not. */
 int pinnacle_fx2fw_expected_power(uint16_t pid, uint8_t *hs_attr, uint8_t *hs_power);
 

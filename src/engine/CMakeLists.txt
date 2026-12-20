@@ -63,7 +63,6 @@ add_library(pinnacle_engine_pure STATIC
     pin_dvrec.c
     pin_dvsynth.c
     pin_pci.c
-    pin_i2cdec.c
 )
 
 target_include_directories(pinnacle_engine_pure PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
@@ -143,7 +142,6 @@ if(PIN_BUILD_TESTS)
         set_tests_properties(dvusb_roundtrip_${_name} PROPERTIES FIXTURES_REQUIRED pin_test_data)
     endforeach()
     pinnacle_engine_test(test_pin_pci)
-    pinnacle_engine_test(test_pin_i2cdec)
     # also check the recordings the fixture-setup test pin_test_data makes at test time
     # (tests/CMakeLists.txt, tests/data/README.md), and test_dv_error a camera's recording
     # in tests/data when there
@@ -168,7 +166,7 @@ if(PIN_BUILD_TESTS)
     pinnacle_engine_test(test_pin_aplay_vcode)
 endif()
 
-# acap lossless line codec, reference model + host decoder (docs/handoff/codec-reference.md)
+# acap lossless line codec, reference model + host decoder (docs/reference/codec.md)
 target_sources(pinnacle_engine_pure PRIVATE pin_codec.c)
 if(PIN_BUILD_TESTS)
     pinnacle_engine_test(test_pin_codec)
@@ -212,7 +210,7 @@ if(PIN_BUILD_TESTS)
     target_link_libraries(test_pin_image_ident PRIVATE pinnacle_core)
 endif()
 
-# analog engine (docs/handoff/analog-engine.md): capture assembly for acap / araw (frame slots from
+# analog engine (docs/reference/analog-engine.md): capture assembly for acap / araw (frame slots from
 # the audio count) and the aplay playout feed (timeline, per-line audio, A/V sync clip)
 target_sources(pinnacle_engine_pure PRIVATE pin_anacap.c pin_anaplay.c pin_rawdec.c)
 if(PIN_BUILD_TESTS)
@@ -224,7 +222,7 @@ if(PIN_BUILD_TESTS)
 endif()
 
 # dvout (DV/HDV playout image) host side: OUT record writer, CIP helpers, status decoder, drain parser,
-# C model of the FPGA IT engine (docs/handoff/phase3-dv-playout.md)
+# C model of the FPGA IT engine (docs/reference/fpga-dv.md#the-dvout-image)
 target_sources(pinnacle_engine_pure PRIVATE pin_itrec.c)
 if(PIN_BUILD_TESTS)
     pinnacle_engine_test(test_pin_itrec)

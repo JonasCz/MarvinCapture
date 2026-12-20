@@ -1,5 +1,5 @@
 // regs_common: I2C slave 0xf0 (7-bit 0x78) and the common registers 0x00-0x1f of every own image
-// (docs/handoff/stream-format.md section 4). Registers from 0x20 belong to the image: writes are
+// (docs/reference/stream-format.md#common-registers). Registers from 0x20 belong to the image: writes are
 // passed out (img_wr/img_addr/img_wdata), reads come from img_rd_data (selected by `ptr`).
 //
 //   00 R  magic 0x4D        01 R  design id        02 R  format version (1)     03 R  HDL revision
@@ -11,6 +11,10 @@
 //         flags and strobes active-high, SLRD/SLOE never asserted)
 //   06 R  b3:0 FLAGA..FLAGD now, b4 a stream overflowed since the last read (cleared by reading),
 //         b5 FX2 PA3 (pin 134) now: 1 = streams held off by the interlock
+//   09 W  soft reset: writing A5 restarts the image's power-on reset at the I2C STOP that ends the
+//         write (soft_rst, one cycle, to the top level's POR counter): all logic as right after
+//         configuration, the bitstream stays (a host keeps a running image of ours and resets it
+//         instead of loading it again). Any other value: nothing. Reads 0.
 //   07 RW test record payload length in 4-byte units minus one      08 RW test rate (0 = fast, n us)
 //   0c-0f packets sent, 10-13 records dropped, 14-17 uptime (IFCLK cycles): u32 LE, latched when the
 //   low byte (0c / 10 / 14) is read, so one I2C read of four bytes is consistent.
@@ -51,16 +55,19 @@ module regs_common #(
     input  wire [7:0] img_rd_data,
     output wire [7:0] ptr,
     output wire       rd_stb,
-    output wire       ptr_wr
+    output wire       ptr_wr,
+    output reg        soft_rst        // register 09 = A5: one cycle at the STOP; the top restarts its POR
 );
     wire       wr_en;
+    wire       bus_stop;
+    reg        srst_arm;              // A5 written to 09; fires at the STOP so the write's ACK completes
     wire [7:0] wr_addr, wr_data;
     reg  [7:0] rd;
 
     i2c_slave #(.ADDR(7'h78), .TIMEOUT(I2C_TIMEOUT)) u_i2c (
         .clk(clk), .rst(rst), .scl_in(scl_in), .sda_in(sda_in), .sda_low(sda_low),
         .wr_en(wr_en), .wr_addr(wr_addr), .wr_data(wr_data), .ptr(ptr), .rd_data(rd),
-        .rd_stb(rd_stb), .ptr_wr(ptr_wr));
+        .rd_stb(rd_stb), .ptr_wr(ptr_wr), .bus_stop(bus_stop));
 
     reg [3:0]  fl1, fl2;
     reg        pa3_1, pa3_2;
@@ -79,7 +86,9 @@ module regs_common #(
         fl1 <= flags; fl2 <= fl1;
         pa3_1 <= pa3; pa3_2 <= pa3_1;
         img_wr <= 1'b0;
+        soft_rst <= 1'b0;
         if (rst) begin
+            srst_arm <= 1'b0;
             ctrl <= 8'd0; fx2cfg <= 8'd0; tlen <= 8'd0; trate <= 8'd0;
             ovf <= 1'b0; pkts <= 0; pkts6 <= 32'd0; drops <= 0; uptime <= 32'd0;
         end else begin
@@ -89,6 +98,8 @@ module regs_common #(
             drops <= drops + drop_n;
             if (drop_n != 3'd0) ovf <= 1'b1;
             else if (rd_stb && ptr == 8'h06) ovf <= 1'b0;
+            if (srst_arm && bus_stop) begin srst_arm <= 1'b0; soft_rst <= 1'b1; end
+            if (wr_en && wr_addr == 8'h09 && wr_data == 8'ha5) srst_arm <= 1'b1;
             if (wr_en) begin
                 if (wr_addr[7:5] != 3'd0) begin
                     img_wr <= 1'b1; img_addr <= wr_addr; img_wdata <= wr_data;
@@ -109,7 +120,7 @@ module regs_common #(
     end
 
     // synthesis translate_off
-    initial begin ctrl = 8'd0; fx2cfg = 8'd0; pa3_1 = 1'b1; pa3_2 = 1'b1; end    // power-up value of the FPGA registers
+    initial begin ctrl = 8'd0; fx2cfg = 8'd0; pa3_1 = 1'b1; pa3_2 = 1'b1; srst_arm = 1'b0; soft_rst = 1'b0; end    // power-up value of the FPGA registers
     // synthesis translate_on
 
     always @(*) begin

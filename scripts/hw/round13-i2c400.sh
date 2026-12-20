@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Round 13, package F + DX: the FX2 firmware 0.7 runs I2C at 400 kHz on every board from the start, the
-# MovieBox Deluxe too (fx2-own-firmware.md section 21), and no longer drops to 100 kHz for its ID EEPROM read.
+# MovieBox Deluxe too (docs/reference/fx2-firmware.md#i2c-speed), and no longer drops to 100 kHz for its ID EEPROM read.
 # Run with one unit attached (a MovieBox Deluxe, a 500 or a 700), our full firmware loaded by this script:
 #   scripts/hw/round13-i2c400.sh [-d ID] [N]      N = loops (default 500)
 #
@@ -74,6 +74,6 @@ else
   echo "== 500/700: no ID EEPROM at 0xa0 (the boot EEPROM 24LC64 is 400 kHz rated and never addressed)"
 fi
 echo "== tunnel timing: dv config ROM read (was 2.7 s at 100 kHz on the Deluxe, 1.3 s on the 500): time it"
-echo "   load dv, then: time $TOOL fw-1394 ...   (see fx2-own-firmware.md section 19)"
+echo "   load dv, then: time $TOOL fw-1394 ...   (see docs/reference/fx2-firmware.md#i2c-speed)"
 [ "$fail" -eq 0 ] && echo "PASS (400 kHz)" || echo "FAIL"
 exit "$fail"

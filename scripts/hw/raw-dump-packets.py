@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Convert a fw-acap-capture --raw dump into the HDL simulation's packet file, so test_pin_acap's file
 mode can replay a hardware capture (and re-encode every coded raw record with the reference encoder:
-the coder's bit-exactness on hardware, acap-image.md section 15).
+the coder's bit-exactness on hardware, docs/reference/fpga-acap.md#composite-coding).
 
 usage: raw-dump-packets.py DUMP.raw OUT.txt [--max-mb N]
 then:  test_pin_acap [--ntsc] --design 4 OUT.txt

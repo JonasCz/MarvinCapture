@@ -15,8 +15,8 @@
  * along with this program. If not, see <https://www.gnu.org/licenses/>.
  */
 
-/* Developer tool only: the vendor's C2 EEPROM images and Intel HEX files (MarvinFpgaTool fx2-load,
- * fx2-verify, fx2-restore-vendor, ee-dump; pinnacle_fx2ram_files.h). The app loads the firmware embedded
+/* Developer tool only: the vendor's C2 EEPROM images and Intel HEX files (MarvinFpgaTool fw-load
+ * --ihx, ee-dump; pinnacle_fx2ram_files.h). The app loads the firmware embedded
  * in the core (pinnacle_fx2fw_embedded). */
 
 #include "pinnacle_fx2ram_files.h"

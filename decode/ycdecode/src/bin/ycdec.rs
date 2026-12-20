@@ -1,7 +1,7 @@
 //! ycdec: decode a MarvinRawCapture .u8 file (line-locked, S-Video PAL) to y4m.
 //!
 //!   ycdec IN.u8 [-o OUT.y4m|-] [--skip SEC] [-t SEC] [--y-phase even|odd] [--composite]
-//!         [--no-tbc] [--no-delay-line] [--chroma-delay N] [--hoffset N] [--stats] [--synth]
+//!         [--no-delay-line] [--chroma-delay N] [--hoffset N] [--stats] [--synth]
 //!         [--bench SEC] [--threads N] [--unlocked pass|black|repeat] [--flags] [--ntsc] [--sep 1d|2d|3d]
 //!
 //! Without -o only the statistics are printed. `--synth` decodes generated test video instead.
@@ -58,7 +58,6 @@ fn main() {
                     _ => Sep::Transform3d,
                 }
             }
-            "--no-tbc" => cfg.tbc = false,
             "--no-delay-line" => cfg.delay_line = false,
             "--chroma-delay" => cfg.chroma_delay = next(&mut i).parse().unwrap(),
             "--hoffset" => cfg.h_offset = next(&mut i).parse().unwrap(),

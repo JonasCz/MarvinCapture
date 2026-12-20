@@ -1,4 +1,4 @@
-// acap_diag: LONG-line diagnostics of the acap_diag image (acap.v DIAG = 1; acap-image.md section 14).
+// acap_diag: LONG-line diagnostics of the acap_diag image (acap.v DIAG = 1; docs/reference/fpga-acap.md#long-line-diagnostics).
 // IFCLK domain. Finds out whether a LONG line is a stray LLC edge at the FPGA (and when, and what the
 // IFCLK-domain outputs were doing at that moment) or a line the SAA7113 really made longer.
 //

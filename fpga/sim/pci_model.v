@@ -1,5 +1,5 @@
 // pci_model (simulation only): a FW3226-like PCI agent and a bus contention checker
-// (docs/handoff/phase1-pci.md section 8).
+// (docs/reference/fpga-dv.md#bus-safety).
 //
 // fw3226_model: target + bus master on the shared PCI wires (true AD order).
 //   Target: type-0 configuration cycles when IDSEL is high in the address phase (AD[1:0] = 00),
@@ -12,7 +12,7 @@
 //   OHCI registers: 000 Version 0x01010010, 018 ConfigROMhdr RW, 01C BusID "1394",
 //   050/054 HCControl set/clear, 080 IntEvent (RO 0), 088/08C IntMask set/clear; IR context 0:
 //   400/404 ContextControl set/clear, 40C CommandPtr, 410 ContextMatch; others read 0.
-// IR DMA (dv phase 2; docs/handoff/phase2-dv-capture.md): context 0 in buffer-fill + isochHeader
+// IR DMA (dv phase 2; docs/reference/fpga-dv.md#isochronous-receive): context 0 in buffer-fill + isochHeader
 //   mode, as OHCI 1.1 / the FW322 data sheet describe it. The bench hands received packets to the
 //   4 KB IR FIFO (task ir_rx: header quadlet + payload; a packet that does not fit is lost and counted,
 //   ir_lost, as the real FIFO overflowing). While run is set and the FIFO holds a packet the engine
@@ -36,7 +36,7 @@
 //   clock), master abort ends the job with dma_err. Parks on AD/C/BE# while GNT# is asserted on an
 //   idle bus. In reset (prst_n low) everything is released. irdy_wait (bench knob) = IRDY# wait
 //   states at the first data phase of each transaction (FRAME# stays asserted until IRDY# is).
-// IT DMA (dvout phase 3; docs/handoff/phase3-dv-playout.md): context 0, 200/204 ContextControl
+// IT DMA (dvout phase 3; docs/reference/fpga-dv.md#the-dvout-image): context 0, 200/204 ContextControl
 //   set/clear (cycleMatchEnable 31, cycleMatch 30:16, run 15, wake 12; active 10, dead 11 read), 20C
 //   CommandPtr. Inert until run is set. A bus cycle every it_cyc_clk clocks (it_cycle counts them:
 //   seconds * 8000 + count; it_pause = that many cycle starts suppressed: a bus reset; the cycle timer

@@ -24,13 +24,13 @@
 // rules are quiet while a fault is injected; master IRDY# wait states and model PAR (master,
 // parked) against our target; grant timeout (status 7); BAR0 inside the target window (41 b7);
 // the event lost when streams stop mid-record is counted (90-91).
-// Revision 5 (ZLP after idle, dv-image.md section 15): the host model reads in transfers of XFER
+// Revision 5 (ZLP after idle, docs/reference/fpga-dv.md#zero-length-packet-after-idle): the host model reads in transfers of XFER
 // packets (8 = 4 KiB); after a tunnel reply in an idle stream the transfer holding it must end within
 // FLUSH + 2 ZLP periods (a zero-length packet per endpoint with a data packet since its last one);
 // register 55 b3 switches it off (the transfer then stays open) and on again; fx2_model checks every
 // PKTEND (never with SLWR, no partial packet, not into a full FIFO, FIFOADR setup/hold, at least
 // ZLP_GAP cycles after the last SLWR, i.e. never inside a packet or while a stream flows at rate; a
-// trickle stream can get a ZLP between its padded packets, dv-image.md section 15). ZLP = 0 (variant
+// trickle stream can get a ZLP between its padded packets, docs/reference/fpga-dv.md#zero-length-packet-after-idle). ZLP = 0 (variant
 // nozlp): PKTEND constant 0.
 `timescale 1ns/1ps
 module tb_dv;
@@ -39,7 +39,6 @@ module tb_dv;
     parameter integer HAS_TRACE = 0;             // image build options (dv.v)
     parameter integer HAS_TEST = 0;
     parameter integer HAS_IR = 1;                // phase 2 (the image as built); the IR path: tb_dv_ir.v
-    parameter integer LEAN = 1;                  // dv_core LEAN (as built): no INTA# monitor, live notice time
     parameter integer ZLP = 1;                   // zero-length packet after idle (as built)
     parameter integer FLUSH_TICK = 1;            // pad flush in ticks (as built)
     parameter integer ZLP_TB = 10;               // the time base here: uptime bit 10 (2048 IFCLK; image: 13)
@@ -83,7 +82,7 @@ module tb_dv;
     assign sda = m_sda ? 1'bz : 1'b0;
     pullup (sda);
     wire sda_bus = sda;
-    dv #(.LEASE_BITS(18), .WD_CLKS(100), .GNT_CLKS(3000), .FLUSH(3000), .HAS_TRACE(HAS_TRACE), .HAS_TEST(HAS_TEST), .HAS_IR(HAS_IR), .LEAN(LEAN),
+    dv #(.LEASE_BITS(18), .WD_CLKS(100), .GNT_CLKS(3000), .FLUSH(3000), .HAS_TRACE(HAS_TRACE), .HAS_TEST(HAS_TEST), .HAS_IR(HAS_IR),
          .ZLP(ZLP), .FLUSH_TICK(FLUSH_TICK), .TICK_TB(ZLP_TB)) dut (
         .ifclk(clk), .fd(fd), .slrd(slrd), .slwr(slwr), .pktend(pktend), .fifoadr(fifoadr), .sloe(sloe),
         .flaga(flaga), .flagb(flagb), .flagc(flagc), .pci_inta_n(inta_n),
@@ -418,9 +417,9 @@ module tb_dv;
         repeat (40) @(posedge clk);
         // ---------------- identity
         i2c_read(8'h00, 4);
-        if (rbuf[0] != 8'h4d || rbuf[1] != 8'h01 || rbuf[2] != 8'h01 || rbuf[3] != 8'h05) fail("common identity");
+        if (rbuf[0] != 8'h4d || rbuf[1] != 8'h01 || rbuf[2] != 8'h01 || rbuf[3] != 8'h07) fail("common identity");
         i2c_read(8'h20, 4);
-        if (rbuf[0] != 8'h44 || rbuf[1] != 8'h56 || rbuf[2] != 8'h05 || rbuf[3] != {HAS_TRACE != 0, HAS_TEST != 0, 5'd0, HAS_IR != 0}) fail("image tag 'DV' / revision / options");
+        if (rbuf[0] != 8'h44 || rbuf[1] != 8'h56 || rbuf[2] != 8'h07 || rbuf[3] != {HAS_TRACE != 0, HAS_TEST != 0, 5'd0, HAS_IR != 0}) fail("image tag 'DV' / revision / options");
         i2c_read(8'h94, 1); if (rbuf[0] != 8'd32) fail("queue capacity 32 entries");
         // streams can't start while PA3 is high (interlock)
         wr1(8'h04, 8'h01); repeat (10) @(posedge clk);
@@ -559,7 +558,14 @@ module tb_dv;
         inta_n = 0; repeat (30) @(posedge clk); inta_n = 1; repeat (30) @(posedge clk);
         inta_n = 0; repeat (3) @(posedge clk); inta_n = 1;     // glitch: filtered
         repeat (200) @(posedge clk);
-        i2c_read(8'h92, 2); if (rbuf[0] != ((LEAN != 0) ? 0 : 1)) fail("INTA# falling edges 1 (LEAN: 0)");
+        i2c_read(8'h92, 2); if (rbuf[0] != 0 || rbuf[1] != 0) fail("92-93 read 0 (no falling-edge counter)");
+        // INTA# level: 41 b3 live, 8f b0 debounced (both builds)
+        inta_n = 0; repeat (30) @(posedge clk);
+        i2c_read(8'h41, 1); if (rbuf[0][3] != 0) fail("41 b3 = INTA# low");
+        i2c_read(8'h8f, 1); if (rbuf[0][0] != 0) fail("8f b0 = INTA# low");
+        inta_n = 1; repeat (30) @(posedge clk);
+        i2c_read(8'h41, 1); if (rbuf[0][3] != 1) fail("41 b3 = INTA# high");
+        i2c_read(8'h8f, 1); if (rbuf[0][0] != 1) fail("8f b0 = INTA# high");
         // test source alongside (stream 1)
         if (HAS_TEST) begin
             wbuf[0] = 8'd10; wbuf[1] = 8'd2; i2c_write(8'h07, 2);
@@ -589,12 +595,11 @@ module tb_dv;
         wr1(8'h3b, 8'h00); repeat (300) @(posedge clk);
         status(sw); if (!sw[4] || sw[3:0] != 6) fail("host off: fault code 6");
         if (gnt_n !== 1'b1 || dut.gnt_oe) fail("host off: GNT# not released");
-        if (LEAN != 0) begin
-            if (n_note != 1 || note_kind[0] != 2 || note_arg[0] != 8'h46) fail("LEAN: one notice expected (fault)");
-        end else if (n_note < 3) fail("notices: 3 expected (INTA# low, high, fault)");
+        if (n_note != 5) fail("notices: 5 expected (INTA# low, high, low, high, fault)");
         else begin
             if (note_kind[0] != 1 || note_arg[0] != 0 || note_kind[1] != 1 || note_arg[1] != 1) fail("INTA# notices");
-            if (note_kind[2] != 2 || note_arg[2] != 8'h46) begin $display("  notice %0d %02x", note_kind[2], note_arg[2]); fail("fault notice"); end
+            if (note_kind[2] != 1 || note_arg[2] != 0 || note_kind[3] != 1 || note_arg[3] != 1) fail("INTA# notices (level test)");
+            if (note_kind[4] != 2 || note_arg[4] != 8'h46) begin $display("  notice %0d %02x", note_kind[4], note_arg[4]); fail("fault notice"); end
         end
         ctlw(32'h8); ctlw(32'h7);
         // ---------------- command queue: overflow, partial entry, flush

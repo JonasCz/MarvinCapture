@@ -3,7 +3,7 @@
  * Copyright (C) 2026 Jonas Cz.  SPDX-License-Identifier: AGPL-3.0-or-later
  *
  * Plain C, no compiler extensions: the host core may include this file.
- * Full specification: docs/handoff/fx2-own-firmware.md section 5.
+ * Full specification: docs/reference/fx2-firmware.md#ep1-protocol.
  *
  * Transport: EP1 OUT (0x01) carries one request per bulk packet, EP1 IN (0x81)
  * one reply per request. Both <= 64 bytes. Every request gets exactly one reply.
@@ -26,10 +26,11 @@
 #define FX2FW_PROTO_H
 
 #define FX2FW_PROTO_MAJOR 1
-#define FX2FW_PROTO_MINOR 3 /* 1.1: FPGA_BEGIN IFCLK flags, FEAT_IFCLK_AT_LOAD, IFCLK interlocks;
+#define FX2FW_PROTO_MINOR 4 /* 1.1: FPGA_BEGIN IFCLK flags, FEAT_IFCLK_AT_LOAD, IFCLK interlocks;
                             * 1.2: LED op, FEAT_LED, PA1 (LINE_AUX) no longer host-writable;
                             * 1.3: LED op removed (PA1 is the FPGA/analog power enable, not an
-                            *      LED), POWER op, FEAT_POWER, PROBE power byte (24 bytes) */
+                            *      LED), POWER op, FEAT_POWER, PROBE power byte (24 bytes);
+                            * 1.4: FPGA_STAMP op (full build; no feature bit is left: proto >= 1.4) */
 #define FX2FW_MAX_PKT     64
 
 /* ---- opcodes ---- */
@@ -50,6 +51,7 @@
 #define FX2FW_OP_FPGA_END    0x62
 #define FX2FW_OP_FPGA_STATUS 0x63
 #define FX2FW_OP_FPGA_ABORT  0x64
+#define FX2FW_OP_FPGA_STAMP  0x65 /* 1.4: the host's stamp of the running image */
 
 /* ---- status byte ---- */
 #define FX2FW_ST_OK          0x00
@@ -145,12 +147,23 @@
 #define FX2FW_FPGA_ACTIVE 1
 #define FX2FW_FPGA_ERROR  2
 
+/* ---- FPGA_STAMP op (1.4, the 500/510/700/710 full build; Deluxe: NOT_BUILT, no code space): [65] [tag] (read) or [65] [tag] [16 bytes] (set) ----
+ * A host-owned 16-byte stamp of the image the FPGA runs (the host: the first 16 bytes of the
+ * .rbf's SHA-256), so a later session can keep the image instead of loading it again. The
+ * firmware clears it whenever the FPGA may be reconfigured or unpowered: FPGA_BEGIN (before
+ * nCONFIG goes low) and POWER UP / DOWN; RAM starts with none. Set is accepted only while no load
+ * is active and CONF_DONE is high (else STATE, nothing changed). Reply data (read and set):
+ * [0] 1 = valid (a stamp is set, CONF_DONE high, no load active), else 0; [1..16] the last stamp
+ * set (meaningful only when valid) -> reply length 3 + 17 = 20 (also with BAD_LEN / STATE). */
+#define FX2FW_STAMP_LEN       16
+#define FX2FW_STAMP_REPLY_LEN 20
+
 /* ---- POWER op (1.3): [48] [tag] [action], 3 bytes ----
  * PA1 = the FPGA / analog power enable, active LOW (700 measured 2026-12-18;
  * guess for the 500/510/710). Reply data (every status that reaches the op):
  * [0] power state FX2FW_PWR_*, [1] IOA latch (shadow), [2] OEA, [3] IOD latch
  * (shadow), [4] OED  -> reply length 3 + 5 = 8.
- * UP   = the vendor `0c 01` (fx2-own-firmware.md section 5a): PD0-PD6 latched
+ * UP   = the vendor `0c 01` (docs/reference/fx2-firmware.md#fpga-and-analog-power-pa1): PD0-PD6 latched
  *        low (PRST#, SAA CE, encoder and codec resets held, nCONFIG low, DCLK /
  *        DATA0 low), PA3 high and driven, OED = 0x7F, then PA1 = 0, POWER_SETTLE_MS
  *        (250 ms; the reply comes after it), then PD0 / PD1 released. nCONFIG stays

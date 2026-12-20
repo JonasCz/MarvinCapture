@@ -6,7 +6,7 @@
 #define FX2FW_CONFIG_H
 
 #define FW_VERSION_MAJOR 0
-#define FW_VERSION_MINOR 7
+#define FW_VERSION_MINOR 8
 
 /* VARIANT_FULL = 1: ports, I2C, FPGA loader, IFCLK.  0 = "minimal" (handoff
  * 8.7 step 2): descriptors + EP0 + EP1 PROBE/ECHO/INFO only, ports and
@@ -28,7 +28,7 @@
  * the FW3226's PCI clock (max 33 MHz) and the running FPGA image was built for
  * it. The host picks the IFCLK per FPGA image at FPGA_BEGIN time
  * (FX2FW_FPGA_SET_IFCLK) or with the IFCLK op while the FPGA is unconfigured.
- * docs/handoff/fx2-own-firmware.md sections 5 and 7. */
+ * docs/reference/fx2-firmware.md#ep1-protocol, #start-up-and-takeover. */
 #ifdef IFCLK_DEFAULT
 #error "IFCLK_DEFAULT was removed: IFCLK is inherited; the host switches it at FPGA load"
 #endif
@@ -45,7 +45,7 @@
  * ADV717x and the FPGA slave are 400 kHz parts. The Deluxe's ID EEPROM is an ST M24C01-W
  * (400 kHz at VCC 2.5-5.5 V); the owner measured VCC 3.3 V and 2.7 kOhm pull-ups on the board
  * (2026-12-19), so a high is 3.3 V >= VIH 2.31 V and tR = 0.8473 * 2.7 kOhm * C stays under
- * 300 ns up to ~130 pF (fx2-own-firmware.md section 21). The host sets each model's speed with
+ * 300 ns up to ~130 pF (docs/reference/fx2-firmware.md#i2c-speed). The host sets each model's speed with
  * I2C_SPEED right after the takeover anyway (pinnacle_bringup_i2c_khz, settings override
  * [USB] deluxe_i2c_khz=100). Build with -DI2C_START_400K=0 for the inherited rate. */
 #ifndef I2C_START_400K
@@ -54,7 +54,7 @@
 
 /* Deluxe: 1 = the ID EEPROM read (i2c.c) always runs at 100 kHz and ep1.c puts I2CTL back
  * afterwards (fw 0.5 / 0.6). 0 (fw 0.7 default) = it runs at the current I2CTL like every other
- * transfer: the EEPROM is a 400 kHz part on a 3.3 V bus (section 21 of fx2-own-firmware.md).
+ * transfer: the EEPROM is a 400 kHz part on a 3.3 V bus (section 21 of docs/reference/fx2-firmware.md).
  * Build with -DI2C_EE_100K=1 to get the exception back (deluxe-full ~22 bytes larger). */
 #ifndef I2C_EE_100K
 #define I2C_EE_100K 0

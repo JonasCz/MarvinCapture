@@ -842,6 +842,27 @@ pinnacle_fx2fw_err_t pinnacle_fx2fw_fpga_abort(pinnacle_fx2fw_t *c)
     return simple(c, FX2FW_OP_FPGA_ABORT, NULL, 0, NULL, 0, 0, NULL);
 }
 
+typedef char stamp_len_matches_fx2fw_proto[PINNACLE_FX2FW_STAMP_LEN == FX2FW_STAMP_LEN ? 1 : -1];
+
+pinnacle_fx2fw_err_t pinnacle_fx2fw_fpga_stamp(pinnacle_fx2fw_t *c, const uint8_t *set, int *valid,
+                                               uint8_t stamp[PINNACLE_FX2FW_STAMP_LEN])
+{
+    uint8_t d[FX2FW_STAMP_REPLY_LEN - 3];
+    int got = 0;
+    if (valid)
+        *valid = 0;
+    if (stamp)
+        memset(stamp, 0, FX2FW_STAMP_LEN);
+    pinnacle_fx2fw_err_t e = simple(c, FX2FW_OP_FPGA_STAMP, set, set ? FX2FW_STAMP_LEN : 0, d, sizeof(d), -1, &got);
+    if (got != (int)sizeof(d))
+        return e ? e : PINNACLE_FX2FW_ERR_PROTO;
+    if (valid)
+        *valid = d[0] == 1;
+    if (stamp && d[0] == 1)
+        memcpy(stamp, d + 1, FX2FW_STAMP_LEN);
+    return e;
+}
+
 /* Per image (owner, 2026-12-18): IFCLK and what happens to PRST# after the load. */
 static const struct { unsigned design; int sel; int release_prst; } image_table[] = {
     { 0x1, 0, 1 },                    /* dv: PCI (FW3226 PCLK = IFCLK), 30 MHz, FW3226 released */
@@ -849,8 +870,6 @@ static const struct { unsigned design; int sel; int release_prst; } image_table[
     { 0x3, FX2FW_IFCLK_48MHZ, 0 },    /* aplay: 48 MHz, FW3226 held */
     { 0x4, FX2FW_IFCLK_48MHZ, 0 },    /* araw: 48 MHz (its coder needs it), FW3226 held; araw30 by its
                                        * manifest entry, an unlisted *30 build by its name / .lint */
-    { 0xD, 0, 0 },                    /* pinmon */
-    { 0xE, 0, 0 },                    /* pciprobe: its PCI sessions drive PRST# themselves */
 };
 
 int pinnacle_fx2fw_ifclk_for_design(unsigned design)
@@ -1273,7 +1292,7 @@ int pinnacle_fx2fw_expected_power(uint16_t pid, uint8_t *hs_attr, uint8_t *hs_po
     case 0x0212: a = 0x80; p = 0xC8; break;   /* 700-USB (ee700.bin) */
     case 0x0213: a = 0x80; p = 0x96; break;   /* 500-USB (ee500.bin) */
     case 0x0224: a = 0x80; p = 0xC8; break;   /* 710-USB (guess: as the 700) */
-    case 0x0206: a = 0xC0; p = 0x00; break;   /* MovieBox Deluxe (fx2-deluxe-firmware.md) */
+    case 0x0206: a = 0xC0; p = 0x00; break;   /* MovieBox Deluxe (docs/reference/fx2-firmware.md#deluxe-build) */
     default: return -1;                       /* 510-USB 0223: unknown */
     }
     if (hs_attr)
@@ -1535,7 +1554,7 @@ pinnacle_fx2fw_err_t pinnacle_fx2fw_takeover(pinnacle_fx2fw_t *c, pinnacle_fx2ra
         pin_logf(PIN_LOG_WARN, "fx2fw: takeover: the firmware reports alt %u, %d was set\n", rep->probe.alt,
                  o->want_alt);
     /* 8: PA3 high (the image's outputs off): the SET_CONFIGURATION above may never reach the
-     * firmware (macOS answers it itself, fx2-own-firmware.md 15.2) */
+     * firmware (macOS answers it itself, docs/reference/fx2-firmware.md#pa3-policy) */
     pinnacle_fx2fw_raise_pa3(c);
     rep->stage = PINNACLE_FX2FW_STAGE_DONE;
     return PINNACLE_FX2FW_OK;

@@ -1,5 +1,5 @@
 // fx2_out_rd: reader for the FX2 slave-FIFO OUT endpoints (host to FPGA), synchronous mode on IFCLK.
-// Used by the aplay image (docs/handoff/aplay-image.md section 3.1); usable by any playout image.
+// Used by the aplay image (docs/reference/fpga-aplay.md#out-stream-transport); usable by any playout image.
 //
 // The host sends only whole 512-byte packets (AUTOOUT: a packet appears in the FIFO whole), cut into
 // chunks of `chunk`+1 packets that alternate between EP2 (FIFOADR 00) and EP6 (FIFOADR 10), starting

@@ -1,7 +1,7 @@
 // dvout_pci_core: the dvout image's copy of fpga/common/pci_core.v with IT_SRC (dvout_pci_target) and the ports
 // syn_rgn, wb_fwd, wb_we, tgt_active, tgt_ad_oe. Kept separate so dv / pciprobe build exactly as promoted.
 // Original header:
-// pci_core: the shared PCI layer of the "dv" image (docs/handoff/phase1-pci.md): tunnel master,
+// pci_core: the shared PCI layer of the "dv" image (docs/reference/fpga-dv.md): tunnel master,
 // arbiter, target, the entry assembler (command bytes from the OUT record parser), the record
 // serializer (replies and DMA-write events into one stream FIFO), the control register and the
 // readback fault check. Pins are split into in / out / oe; the image top level makes the pads.

@@ -15,7 +15,7 @@
  * along with this program. If not, see <https://www.gnu.org/licenses/>.
  */
 
-/* pin_anacap (analog capture assembly, docs/handoff/analog-engine.md) on synthetic acap / araw
+/* pin_anacap (analog capture assembly, docs/reference/analog-engine.md) on synthetic acap / araw
  * record streams (anacap_synth.h): frame slots from the audio count (PAL 1920, NTSC 8008 / 5),
  * every slot delivered with exactly its samples, repeats / black / concealment, the counters;
  * lost packets, FPGA drops, sync loss (VCR stop), irregular fields (VCR), CLK records, an

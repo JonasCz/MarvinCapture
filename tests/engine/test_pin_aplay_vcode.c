@@ -20,7 +20,7 @@
  * reference, short / raw lines between coded ones, truncated records, the golden vector (format
  * freeze), the size bound (never above raw), the writer -> parser model round trip with coding on,
  * and the encoder speed. With PIN_APLAY_VCODE_UYVY=file (720 x 576 UYVY frames) it also reports the
- * ratio on those frames (the measurements in aplay-image.md 3.5). */
+ * ratio on those frames (the measurements in docs/reference/fpga-aplay.md#video-line-coding). */
 
 #include "pin_aplay.h"
 #include "pin_aplay_vcode.h"

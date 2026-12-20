@@ -7,7 +7,7 @@
  * served with SUDPTR in auto mode. Behind it only the standard requests are
  * answered; every vendor/class request STALLs (0xA0 never reaches the 8051:
  * the core answers it, TRM Table 2-2).
- * Register values per alt: docs/handoff/fx2-own-firmware.md section 6.
+ * Register values per alt: docs/reference/fx2-firmware.md#register-values-per-alt.
  */
 #include "fw.h"
 
@@ -16,7 +16,7 @@
 #define EV_HS    0x04
 #define EV_SUSP  0x08
 
-/* Vendor RAM addresses (fx2-vendor-firmware.md section 3). */
+/* Vendor RAM addresses (docs/reference/fx2-firmware.md#vendor-descriptors). */
 #define D_DEV  0x0060
 #define D_QUAL 0x0072
 #define D_HS   0x007C

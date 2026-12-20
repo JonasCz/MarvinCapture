@@ -11,7 +11,7 @@
       - Any filter drivers (UpperFilters/LowerFilters) on the relevant device or class keys.
 
     This script performs NO changes. It does not call pnputil /add-driver, /delete-driver,
-    /disable-device, Disable-PnpDevice, or write to the registry. See docs/reference/windows-driver.md
+    /disable-device, Disable-PnpDevice, or write to the registry. See docs/windows-driver.md#developers
     for the (manual, Zadig-based) procedure to actually switch drivers.
 
 .NOTES
@@ -83,7 +83,7 @@ if (-not $pnpDevices) {
             switch -Regex ($svcProp.Data) {
                 'WinUSB'          { Write-Host "  -> Bound to WinUSB. libusb should be able to open this device." -ForegroundColor Green }
                 'libusbK|libusb0' { Write-Host "  -> Bound to libusbK/libusb0. libusb should be able to open this device." -ForegroundColor Green }
-                'PinnacleMarvinAVS' { Write-Host "  -> Bound to the VENDOR driver (MarvinAVS64.sys). libusb_open() will fail with LIBUSB_ERROR_NOT_SUPPORTED / access denied until this is switched to WinUSB (see docs/reference/windows-driver.md)." -ForegroundColor DarkYellow }
+                'PinnacleMarvinAVS' { Write-Host "  -> Bound to the VENDOR driver (MarvinAVS64.sys). libusb_open() will fail with LIBUSB_ERROR_NOT_SUPPORTED / access denied until this is switched to WinUSB (see docs/windows-driver.md#developers)." -ForegroundColor DarkYellow }
                 default           { Write-Host "  -> Unrecognised service; check manually." -ForegroundColor DarkYellow }
             }
         } else {
@@ -147,7 +147,7 @@ if ($marvinBus) {
         Write-Host "Description : $($dev.FriendlyName)"
         Write-Host "Status      : $($dev.Status)"
     }
-    Write-Host "This is a SOFTWARE device (root\MarvinBus), not the physical USB device. It does not need to be touched to use WinUSB on the USB device — see docs/reference/windows-driver.md section 1." -ForegroundColor DarkGray
+    Write-Host "This is a SOFTWARE device (root\MarvinBus), not the physical USB device. It does not need to be touched to use WinUSB on the USB device — see docs/windows-driver.md#the-pinnacle-driver-packages." -ForegroundColor DarkGray
 } else {
     Write-Host "Not present (package removed, or has never started)." -ForegroundColor DarkYellow
 }
@@ -202,4 +202,4 @@ if ($procs) {
 }
 
 Write-Host ""
-Write-Host "Done. This script made no changes. See docs/reference/windows-driver.md for the Zadig procedure." -ForegroundColor Yellow
+Write-Host "Done. This script made no changes. See docs/windows-driver.md#developers for the Zadig procedure." -ForegroundColor Yellow

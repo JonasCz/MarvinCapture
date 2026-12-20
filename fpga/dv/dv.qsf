@@ -1,5 +1,5 @@
 # dv image (design id 1, tag 'DV'): the shared PCI layer for the 1394 modes. Build: fpga/dv/build.sh.
-# docs/handoff/dv-image.md has the driven-pad list, the registers and the lint invocation.
+# docs/reference/fpga-dv.md has the driven-pad list, the registers and the lint invocation.
 set_global_assignment -name FAMILY Cyclone
 set_global_assignment -name DEVICE EP1C3T144C8
 set_global_assignment -name CYCLONE_CONFIGURATION_SCHEME "PASSIVE SERIAL"
@@ -29,8 +29,8 @@ set_global_assignment -name SDC_FILE dv.sdc
 set_global_assignment -name SEARCH_PATH .
 # Every register powers up 0 as written (power-on reset, inactive outputs); keep in every own image.
 set_global_assignment -name ALLOW_POWER_UP_DONT_CARE OFF
-# Fitter seed (seed_search.sh): the lint's bitstream gate must classify every pad exactly. Revision 1: seeds 3 and 7 of 2-9 clean (the others fail on pad 50, unused, 1 bit off).
-# 2026-12-19 (drive table, crosstalk-audit.md 8): seed 3 clean; 2 fails the lint (pad 50), 1 and 4 do not route.
+# Fitter seed: fixed for reproducible builds (any seed that routes and meets timing is fine: the lint
+# reads the fit report, not the bitstream, since 2026-12-20).
 set_global_assignment -name SEED 2
 
 # --- clock: IFCLK (FX2 pin 13), also the PCI clock (the FW3226's PCLK branch reaches pad 92, unused)
@@ -53,11 +53,12 @@ set_location_assignment PIN_133 -to sloe
 set_location_assignment PIN_141 -to flaga
 set_location_assignment PIN_140 -to flagb
 set_location_assignment PIN_139 -to flagc
-set_location_assignment PIN_124 -to pci_inta_n
+set_location_assignment PIN_124 -to flagd
+set_location_assignment PIN_126 -to pci_inta_n
 set_location_assignment PIN_134 -to fx2_pa3
 set_location_assignment PIN_142 -to i2c_scl
 set_location_assignment PIN_143 -to i2c_sda
-# --- PCI (fpga-own-design.md 2.8; AD order proven on the 500, phase1-pci.md 12.z3 = pad order)
+# --- PCI (docs/board-schematic.md#38-pci-between-the-fpga-and-the-fw3226; AD order proven on the 500, docs/reference/fpga-dv.md#pci-pins-and-the-fw3226 = pad order)
 set_location_assignment PIN_100 -to pci_frame_n
 set_location_assignment PIN_99  -to pci_irdy_n
 set_location_assignment PIN_98  -to pci_trdy_n
@@ -127,7 +128,7 @@ set_instance_assignment -name FAST_OUTPUT_ENABLE_REGISTER ON -to pci_trdy_n
 set_instance_assignment -name FAST_OUTPUT_ENABLE_REGISTER ON -to pci_devsel_n
 set_instance_assignment -name FAST_OUTPUT_ENABLE_REGISTER ON -to pci_stop_n
 set_instance_assignment -name FAST_OUTPUT_ENABLE_REGISTER ON -to pci_gnt_n
-# FX2 side as pinmon / rawcap
+# FX2 side
 set_instance_assignment -name FAST_OUTPUT_REGISTER ON -to fd
 set_instance_assignment -name FAST_OUTPUT_REGISTER ON -to slwr
 set_instance_assignment -name FAST_OUTPUT_REGISTER ON -to pktend

@@ -19,7 +19,7 @@ VARIANT ?= full
 EEPROM  := ../docs/datasheets/fx2-eeprom/ee700.bin
 EXTRACT := ../scripts/re/fx2_desc_extract.py
 
-# Memory map (docs/handoff/fx2-own-firmware.md section 4). One map for both
+# Memory map (docs/reference/fx2-firmware.md#memory-map). One map for both
 # boards, so every image fits the original FX2 of the Deluxe (CY7C68013-100AC, confirmed
 # from a board photo: 8 KB main RAM 0x0000-0x1FFF); mkimage.py fails the build otherwise.
 XRAM_SIZE := 0x0200
@@ -28,7 +28,7 @@ HOME_LOC  := 0x01D0
 ifeq ($(BOARD),marvin56)
 # FX2LP (CY7C68013A, 16 KB): xdata at the top of the 16 KB, code below it. Moved up
 # from the shared 0x1E00 map in fw 0.3; fw 0.4 (power op, RMW-free loader, no LED
-# engine) is ~8.0 KB, still over 0x1E00 (fx2-own-firmware.md section 4).
+# engine) is ~8.0 KB, still over 0x1E00 (docs/reference/fx2-firmware.md#memory-map).
 CODE_SIZE := 0x3E00
 XRAM_LOC  := 0x3E00
 RAM_TOP   := 0x4000

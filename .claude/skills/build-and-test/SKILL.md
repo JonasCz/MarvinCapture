@@ -84,7 +84,7 @@ manual activity: use the **test-with-hardware-device** skill (MarvinCaptureCLI,
 environment variable (the replay device).
 
 The recordings are made at test time with the ffmpeg command-line tool (found on PATH
-at configure time) and `tests/make_ep88.c`, into `build/<os>-<arch>/core/tests/data/`;
+at configure time) and `tests/make_dvusb.c` (wraps them into dv image USB dumps, `dvusb-*.bin`), into `build/<os>-<arch>/core/tests/data/`;
 nothing is committed (`tests/data/README.md`). Without ffmpeg those tests print SKIP
 and pass, unless `CI` is set: then they fail. Install it with
 `scripts/install-deps.sh --tests` / `scripts\install-deps.ps1 -Tests`.

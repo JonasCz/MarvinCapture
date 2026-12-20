@@ -18,13 +18,13 @@
 
 /*
  * The tunnel transport of the host 1394 stack: our own dv image, where the host is the FW3226's PCI
- * host. OHCI register cycles go through the image's PCI tunnel (tunnel entries, phase1-pci.md §2),
+ * host. OHCI register cycles go through the image's PCI tunnel (tunnel entries, docs/reference/fpga-dv.md#tunnel-entries-and-replies),
  * "host memory" is the image's PCI target (§5: region 1 = a small RAM the host fills with entry op 4,
  * region 2 = write-through), and every DMA write of the FW3226 comes back as an event record of
  * stream type 2 (record types 2 and 3). The host does the whole OHCI 1.1 bring-up itself: soft
  * reset, LPS, link enable, self-ID buffer, config ROM, AR and AT contexts.
  *
- * Two pluggable layers below it (docs/handoff/host-1394-transport.md):
+ * Two pluggable layers below it (docs/reference/host-1394.md):
  *   p1394_tunnel_io_t   runs one tunnel entry and delivers event records: the mock OHCI model in
  *                       tests, or the I2C entry protocol below, or later a USB-record path;
  *   p1394_tunnel_i2c_t  register reads/writes on the image's I2C slave (0xf0) over EP1 of our own
@@ -56,7 +56,7 @@ typedef struct {
      * error. NULL = no event path (register access only: no self-IDs, AR or AT status). */
     int (*poll)(void *user, pinnacle_1394_t *l, unsigned timeout_ms);
     /* Reads n image registers from reg on (dv: 20-23 identity, 41 status); 0 or -1. NULL = the
-     * identity and BAR0 checks of the bring-up are skipped (pciprobe-style images, tests). */
+     * identity and BAR0 checks of the bring-up are skipped (tests). */
     int (*reg_read)(void *user, uint8_t reg, uint8_t *buf, unsigned n);
     void *user;
     /* Writes n image registers from reg on (dv: 98, the IR parser); 0 or -1. NULL = ir_start fails.
@@ -73,13 +73,14 @@ typedef struct {
     void *poll_user;
 } p1394_tunnel_io_t;
 
-/* dv image registers the transport reads (docs/handoff/dv-image.md section 3) */
+/* dv image registers the transport reads (docs/reference/fpga-dv.md#registers) */
 #define P1394_DV_R_IDENT   0x20   /* 'D', 'V', HDL revision, build options */
 #define P1394_DV_R_STATUS  0x41   /* status: b1 fault, b5 keep-alive expired, b7 BAR0 inside the target window */
 #define P1394_DV_ST_FAULT          0x02   /* b1: fault */
+#define P1394_DV_ST_INTA           0x08   /* b3 (dv rev 7, dvout rev 3): FW3226 INTA# (pad 126) live, 1 = high (not asserted) */
 #define P1394_DV_ST_KEEPALIVE      0x20   /* b5: keep-alive expired (no I2C for 2.2 s: the layer switched off) */
 #define P1394_DV_ST_BAR0_IN_WINDOW 0x80
-/* phase 2 (docs/handoff/phase2-dv-capture.md): the IR parser (dv_ir.v) */
+/* phase 2 (docs/reference/fpga-dv.md#isochronous-receive): the IR parser (dv_ir.v) */
 #define P1394_DV_R_IR_CTL     0x98   /* RW: b0 parser on (0 resets it), b1 forward the descriptor writebacks as events */
 #define P1394_DV_R_IR_STATUS  0x99   /* R: b0 desync (rev 3: stuck until a restart: stop the context, 98 = 0, 1; rev 4:
                                       * live, the parser hunts for the next header by itself), b1 in a packet,
@@ -92,7 +93,7 @@ typedef struct {
 #define P1394_DV_IR_RAW_OFF   0xf000u
 #define P1394_DV_IR_DESYNC    0x01
 
-/* phase 3: the dvout image (design id 5, identity 'D', 'O'; docs/handoff/phase3-dv-playout.md). The
+/* phase 3: the dvout image (design id 5, identity 'D', 'O'; docs/reference/fpga-dv.md#the-dvout-image). The
  * dv registers above stay; dvout adds the IT engine (60-81) and the stream-0 event drain (9d-ff). */
 #define P1394_DVOUT_R_IT_CTL    0x60   /* RW: P1394_DVOUT_IT_* below; 00 = IT reset (ring, parser, blocks, counters) */
 #define P1394_DVOUT_R_IT_CHUNK  0x61   /* RW: OUT chunk length in 512-byte packets - 1 */
@@ -174,23 +175,30 @@ typedef struct {
     uint32_t at_retries;      /* ATRetries */
     unsigned gnt_retries;     /* repeats of an entry answered status 7 (grant timeout: nothing was driven) */
     unsigned lps_tries;       /* reads of HCControl / BusOptions waiting for SCLK after LPS */
-    /* round 4 (host-1394-transport.md section 10) */
+    /* round 4 (docs/reference/host-1394.md#hardware-results) */
     int guid_cfg;             /* 1: the GUID goes into the FW3226's PCI config 70 (hi) / 74 (lo), write-once
                                * per power-up; its OHCI GUIDHi/Lo (024/028) are read-only */
     unsigned rsp_timeout_cycles;  /* AT response expiry: CycleTimer + this many 125 us cycles (8000 = 1 s) */
     unsigned keepalive_ms;    /* image register read (41) when the I2C slave was idle this long; the dv
                                * layer switches itself off after 2^26 IFCLK (2.2 s) without I2C. 0 = off */
-    /* phase 2: isochronous receive (docs/handoff/phase2-dv-capture.md) */
+    /* phase 2: isochronous receive (docs/reference/fpga-dv.md#isochronous-receive) */
     unsigned ir_context;      /* OHCI IR context used (0-7; the FW3226 has 8) */
     uint32_t ir_desc_off;     /* the image's synthesized INPUT_MORE ring in region 0 (CommandPtr = tgt_base + this | Z 1) */
     int ir_fwd_writebacks;    /* 1: dv register 98 b1, the descriptor status writebacks come as events (debug) */
     unsigned ir_stop_tries;   /* ContextControl reads waiting for !active after run is cleared */
     int ir_raw;               /* 1 (bring-up): parser off, 98 b2: the FW3226's raw buffer-fill writes (header,
                                * payload, trailer) come back as events, handed to p1394_tunnel_t.ir_raw_fn */
-    /* phase 3 (docs/handoff/phase3-dv-playout.md) */
+    /* phase 3 (docs/reference/fpga-dv.md#the-dvout-image) */
     uint8_t ident[2];         /* image identity at registers 20-21: 'D', 'V' (dv), 'D', 'O' (dvout); 0, 0 = 'D', 'V' */
     unsigned it_context;      /* OHCI IT context used by it_stop / it_status before an it_start (0-7) */
     uint32_t it_desc_off;     /* the image's synthesized IT ring in region 0 (CommandPtr = tgt_base + this | Z 3) */
+    /* INTA# (docs/reference/fpga-dv.md#inta-interrupts): IntMask set at the end of link_init (masterIntEnable is added). The
+     * events here have no DMA write of their own; bus resets, self-IDs, AR packets and AT status do and are
+     * never masked in. The image reports INTA# edges as notices (register 55 b2 must be set by the caller);
+     * the transport then reads IntEvent, handles and clears the masked bits until none is left (the line
+     * is level-sensitive), and the keep-alive's read of 41 b3 catches a low level a notice missed.
+     * 0 = IntMask stays 0 (no interrupts, as before revision 7). */
+    uint32_t int_mask;
 } p1394_tunnel_config_t;
 
 void p1394_tunnel_config_default(p1394_tunnel_config_t *c);
@@ -225,6 +233,13 @@ typedef struct {
     unsigned long notices, inta_changes, fault_notices;
     unsigned inta_level, last_fault;   /* last INTA# level; last fault arg (off reasons b7:4, code b3:0) */
     uint32_t notice_uptime;
+
+    /* INTA# (cfg.int_mask): int_armed once link_init has set IntMask; inta_pending: a low level was
+     * reported (notice or 41 b3) and IntEvent is to be read */
+    int int_armed, inta_pending;
+    unsigned long int_services;        /* IntEvent reads done for INTA# */
+    unsigned long int_unrecoverable, int_cycle_too_long, int_posted_write_err, int_reg_access_fail;
+    uint32_t int_last;                 /* the last masked IntEvent bits handled */
 
     /* self-ID buffer shadow; valid[i]: quadlet i written since the current reset's first packet */
     uint32_t selfid[512];
@@ -282,10 +297,11 @@ extern const p1394_transport_ops_t p1394_tunnel_ops;
 void p1394_tunnel_attach(pinnacle_1394_t *l, p1394_tunnel_t *t, const p1394_tunnel_io_t *io,
                          const p1394_tunnel_config_t *cfg);
 
-/* One record of stream type 2 (stream-format.md / phase1-pci.md §2): rtype 2 event (9 bytes:
+/* One record of stream type 2 (docs/reference/stream-format.md / docs/reference/fpga-dv.md#tunnel-entries-and-replies): rtype 2 event (9 bytes:
  * addr u32 LE, byte enables, data u32 LE), 3 event+ (4 bytes: data, at the previous address + 4).
  * Record type 1 (entry replies) is the io's business and ignored here; type 4 (notices) is counted
- * (notices, inta_level, last_fault). */
+ * (notices, inta_level, last_fault); an INTA# notice with level 0 makes the next pump read IntEvent
+ * (cfg.int_mask). */
 void p1394_tunnel_record(pinnacle_1394_t *l, unsigned rtype, const uint8_t *payload, unsigned len);
 /* Records of stream type 2 were lost (or streams were just (re)started, events may have been
  * discarded before): type-3 records are dropped until the next type 2, and the
@@ -330,7 +346,7 @@ int p1394_tunnel_ir_status(pinnacle_1394_t *l, uint8_t *status, uint8_t *packets
  * revision 3). Any pointer may be NULL. 0 or -1. */
 int p1394_tunnel_ir_status3(pinnacle_1394_t *l, uint8_t *status, uint8_t *packets, uint8_t *resyncs);
 
-/* --- isochronous transmit (dvout; phase3-dv-playout.md sections 4, 5, 10) ----------------------- */
+/* --- isochronous transmit (dvout; docs/reference/fpga-dv.md#it-descriptors, #underruns-and-debt) ----------------------- */
 
 /* What the IT engine is set up with (registers 60-63). */
 typedef struct {
@@ -344,7 +360,7 @@ typedef struct {
 
 void p1394_tunnel_dvout_it_cfg_default(p1394_tunnel_dvout_it_cfg_t *c);   /* ON | REPAY, 32, ch 63, tag 1, S100, sy 0 */
 
-/* The dvout IT reset in two halves (section 10 step 2), so the caller re-selects alt 2 (FIFORESET:
+/* The dvout IT reset in two halves (host-1394.md "Isochronous transmit host side" step 2), so the caller re-selects alt 2 (FIFORESET:
  * stale OUT packets gone) between them:
  *   p1394_tunnel_dvout_it_off    60 = 00: IT reset (ring, record parser, block state, counters);
  *   p1394_tunnel_dvout_it_setup  61, 62, 63 in one write (auto-increment), then 60 = c->control.
@@ -352,7 +368,7 @@ void p1394_tunnel_dvout_it_cfg_default(p1394_tunnel_dvout_it_cfg_t *c);   /* ON 
 int p1394_tunnel_dvout_it_off(pinnacle_1394_t *l);
 int p1394_tunnel_dvout_it_setup(pinnacle_1394_t *l, const p1394_tunnel_dvout_it_cfg_t *c);
 
-/* Starts OHCI IT context ctx (0-7) on the dvout descriptor ring (section 10 step 4): ContextControlClear
+/* Starts OHCI IT context ctx (0-7) on the dvout descriptor ring (host-1394.md "Isochronous transmit host side" step 4): ContextControlClear
  * all, CommandPtr = tgt_base + it_desc_off | 3, IsoXmitIntMaskClear and IsoXmitIntEventClear bit ctx,
  * ContextControlSet run (| cycleMatchEnable | match << 16), ContextControl read back.
  * cycle_match: -1 = start at once; else S = seconds * 8000 + cycle count (as p1394_tunnel_cycle_timer
@@ -390,8 +406,8 @@ typedef struct {
     void *user;
 } p1394_tunnel_i2c_t;
 
-/* Tunnel registers on that slave: pciprobe's (fpga/pciprobe/README.md); the dv image draft
- * (fpga/dv/dv_core.v) keeps them and adds a queue port at 0xa0. */
+/* Tunnel registers on that slave (those of the former PCI bring-up image, docs/reference/fpga-dv.md):
+ * the dv image (fpga/dv/dv_core.v) keeps them and adds a queue port at 0xa0. */
 #define P1394_I2C_R_ENTRY 0x24    /* 12 entry bytes, then 0x30 */
 #define P1394_I2C_R_GO    0x30    /* W: start (dv: ignored); R: entries started (dv: handed to the core), 8 bit */
 #define P1394_I2C_R_DONE  0x31    /* R: entries completed (8 bit) */
@@ -407,7 +423,7 @@ typedef struct {
     int split_go;            /* 1: write the 12 entry bytes, then go separately (dv: same single entry) */
     int use_port;            /* 1: write the entry to reg_port (dv queue port) instead of entry + go */
     unsigned long entries;
-    /* RAM-write batching through the queue port (io.entry_batch; phase3-dv-playout.md 9, review S2):
+    /* RAM-write batching through the queue port (io.entry_batch; docs/reference/host-1394.md#isochronous-transmit-host-side, review S2):
      * 0 = off (default), else entries per I2C write (at most P1394_I2C_BATCH_MAX: our FX2 firmware
      * takes 61 bytes per I2C write, i.e. 5 x 12). The replies are not read one by one: the done count
      * (31) must advance by exactly the batch and the last reply (33-3a) must be ok with the last tag;
@@ -435,7 +451,7 @@ typedef struct {
  * NULL, set it when the image has one). */
 void p1394_tunnel_io_i2c(p1394_tunnel_io_t *io, p1394_tunnel_i2c_io_t *s, const p1394_tunnel_i2c_t *bus);
 
-/* The same plus the dvout event drain as io->poll (s->drain = 1; phase3-dv-playout.md section 6): each
+/* The same plus the dvout event drain as io->poll (s->drain = 1; docs/reference/fpga-dv.md#event-drain-over-i2c): each
  * I2C read from 9d returns the waiting count, the pop count before the read and n bytes of the
  * stream-0 record stream (types 1 reply, 2 / 3 event, 4 notice, as the dv image's stream type 2).
  * Records split across reads are reassembled; 0x00 at a record boundary is an empty-FIFO pad; complete
@@ -449,7 +465,7 @@ int p1394_tunnel_i2c_drain_poll(void *user, pinnacle_1394_t *l, unsigned timeout
 /* Forgets the stream position (after the drain FIFO was flushed, register 04 b0 off / on). */
 void p1394_tunnel_i2c_drain_reset(p1394_tunnel_i2c_io_t *s);
 
-/* The 12-byte entry and 8-byte reply encodings (phase1-pci.md §2; the same as pin_pci.c's, here
+/* The 12-byte entry and 8-byte reply encodings (docs/reference/fpga-dv.md#tunnel-entries-and-replies; the same as pin_pci.c's, here
  * so the core needs nothing from the engine library). */
 void p1394_tunnel_entry_encode(const pin_pci_entry_t *e, uint8_t out[12]);
 void p1394_tunnel_reply_decode(const uint8_t in[8], pin_pci_reply_t *r);

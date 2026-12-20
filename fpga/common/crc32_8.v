@@ -1,6 +1,6 @@
 // crc32_8: one byte of CRC-32 (IEEE 802.3 / zlib: reflected, polynomial 0xEDB88320), combinational.
 // The register value is the raw (not inverted) state: start with 32'hffffffff, transmit ~crc.
-// Format: docs/handoff/stream-format.md section 2.
+// Format: docs/reference/stream-format.md#packet.
 module crc32_8 (
     input  wire [31:0] crc_in,
     input  wire [7:0]  d,

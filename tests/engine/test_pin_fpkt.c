@@ -15,7 +15,7 @@
  * along with this program. If not, see <https://www.gnu.org/licenses/>.
  */
 
-/* pin_fpkt against a packet generator that follows docs/handoff/stream-format.md: record streams
+/* pin_fpkt against a packet generator that follows docs/reference/stream-format.md: record streams
  * cut into 512-byte packets (records spanning packets, headers split across packets, padding,
  * offset 0x3ff), sent over EP 0x82 / 0x86 in arbitrary interleavings, with lost and corrupted
  * packets, sequence wrap, restarts and drop counters. Every record that lies wholly in delivered
@@ -382,7 +382,7 @@ static void run_one(const char *what, int dist, unsigned loss_pm, unsigned corru
                     unsigned tmax, unsigned skew, unsigned endpoints)
 {
     gen_t g;
-    g_random(&g, PIN_FPKT_ST_VIDEO, PIN_FPKT_DESIGN_TEST, 400000);
+    g_random(&g, PIN_FPKT_ST_VIDEO, 0xE, 400000);
     unsigned np;
     gpkt_t *p = g_packets(&g, seq0, 1, &np);
     epq_t e;
@@ -399,7 +399,7 @@ static void run_one(const char *what, int dist, unsigned loss_pm, unsigned corru
     }
     recv_t rv;
     memset(&rv, 0, sizeof(rv));
-    pin_fpkt_config_t cfg = { PIN_FPKT_DESIGN_TEST, endpoints, 4096, 1000000, on_record, &rv };
+    pin_fpkt_config_t cfg = { 0xE, endpoints, 4096, 1000000, on_record, &rv };
     pin_fpkt_t *f = pin_fpkt_new(&cfg);
     feed_all(f, &e, tmax, skew, NULL);
     pin_fpkt_flush(f);
@@ -469,7 +469,7 @@ static void test_crafted(void)
     gen_t g;
     memset(&g, 0, sizeof(g));
     g.stream = PIN_FPKT_ST_TEST;
-    g.design = PIN_FPKT_DESIGN_PINMON;
+    g.design = 0xD;
     g_record(&g, 1, 497);          /* bytes 0..498 */
     g_record(&g, 2, 10);           /* header at 499 and 500 */
     g_record(&g, 3, 0);            /* a bare header */
@@ -528,7 +528,7 @@ static void test_crc_and_headers(void)
 
     uint8_t pay[PIN_FPKT_PAYLOAD], pkt[PIN_FPKT_SIZE];
     memset(pay, 0, sizeof(pay));
-    pin_fpkt_header_t h = { 7, 3, PIN_FPKT_DESIGN_TEST, 1, 0x12345678u, 0x3ff, 63 }, o;
+    pin_fpkt_header_t h = { 7, 3, 0xE, 1, 0x12345678u, 0x3ff, 63 }, o;
     pin_fpkt_build(pkt, &h, pay);
     CHECK(pin_fpkt_parse_header(pkt, 0, &o) == PIN_FPKT_OK, "header ok");
     CHECK(o.stream == 7 && o.flags == 3 && o.design == 0xE && o.version == 1 && o.seq == 0x12345678u &&
@@ -660,7 +660,7 @@ static void test_two_streams(int pattern)
 static void test_timeout(void)
 {
     gen_t g;
-    g_random(&g, PIN_FPKT_ST_MONITOR, PIN_FPKT_DESIGN_PINMON, 20000);
+    g_random(&g, PIN_FPKT_ST_MONITOR, 0xD, 20000);
     unsigned np;
     gpkt_t *p = g_packets(&g, 0, 1, &np);
     recv_t rv;
@@ -701,7 +701,7 @@ static void test_timeout(void)
     g_free(&g);
 }
 
-/* The round-13 stop artefact (acap-image.md 17.1): at the stop, one endpoint's last read was cancelled
+/* The round-13 stop artefact (docs/reference/fpga-acap.md#usb-loss-findings): at the stop, one endpoint's last read was cancelled
  * and its data not delivered, while the other endpoint delivered packets past it. The flush ends the
  * stream at the first of those gaps: they and the packets past them are lost and cut_at_stop, none of
  * them delivered (records with holes, araw audio filled for each); a loss in mid-stream (decided by
@@ -820,8 +820,8 @@ static void test_small_window(void)
 static void test_restart_and_join(void)
 {
     gen_t g1, g2;
-    g_random(&g1, PIN_FPKT_ST_TEST, PIN_FPKT_DESIGN_TEST, 50000);
-    g_random(&g2, PIN_FPKT_ST_TEST, PIN_FPKT_DESIGN_TEST, 50000);
+    g_random(&g1, PIN_FPKT_ST_TEST, 0xE, 50000);
+    g_random(&g2, PIN_FPKT_ST_TEST, 0xE, 50000);
     unsigned n1, n2;
     gpkt_t *p1 = g_packets(&g1, 0, 1, &n1);
     gpkt_t *p2 = g_packets(&g2, 0, 1, &n2);
@@ -921,17 +921,6 @@ static void test_restart_and_join(void)
     g_free(&g2);
 }
 
-static void test_test_records(void)
-{
-    uint8_t r[16] = { 0xfe, 0xff, 0xff, 0xff, 0xfe, 0xff, 0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09 };
-    uint32_t c = 0;
-    CHECK(pin_fpkt_test_record_ok(r, 16, &c) && c == 0xfffffffeu, "test record ok");
-    CHECK(pin_fpkt_test_record_ok(r, 4, NULL), "test record, counter only");
-    r[9] ^= 1;
-    CHECK(!pin_fpkt_test_record_ok(r, 16, NULL), "test record, bad byte");
-    CHECK(!pin_fpkt_test_record_ok(r, 3, NULL), "test record, too short");
-}
-
 static void test_lint(void)
 {
     const char *img = "test_pin_fpkt_image.rbf", *lint = "test_pin_fpkt_image.rbf.lint";
@@ -969,8 +958,6 @@ static void test_lint(void)
     CHECK(pin_fpkt_lint_read(img, &l) == PIN_FPKT_LINT_OK, "lint4: ok");
     CHECK(l.has_lists && l.nallow == 13 && l.allow[7] == 144 && l.nod == 1 && l.od[0] == 143 && l.npullup == 0,
           "lint4: lists");
-    char why[200];
-    CHECK(pin_fpkt_lint_pinmon_ok(&l, why, sizeof(why)), "lint4: pinmon allowed");
     CHECK(pin_fpkt_lint_check(img, NULL) == PIN_FPKT_LINT_OK, "lint4: check accepts it");
     remove(lint);
     remove(img);
@@ -979,11 +966,11 @@ static void test_lint(void)
     CHECK(pin_fpkt_lint_parse("0000abcd\r\nallow=1, 2,144\r\nod=\r\npullup=7\r\n", 0xabcd, &l) == PIN_FPKT_LINT_OK &&
           l.nallow == 3 && l.allow[2] == 144 && l.nod == 0 && l.npullup == 1, "lint parse: CRLF, spaces");
     CHECK(pin_fpkt_lint_parse("0000abcd\nallow=1,2,54\nod=143\n", 0xabcd, &l) == PIN_FPKT_LINT_OK &&
-          !pin_fpkt_lint_pinmon_ok(&l, why, sizeof(why)), "lint parse: pinmon refused, pad 54 driven");
+          l.nallow == 3 && l.allow[2] == 54 && l.nod == 1, "lint parse: no pullup= line");
     CHECK(pin_fpkt_lint_parse("0000abcd\nallow=1,2\nod=143,142\n", 0xabcd, &l) == PIN_FPKT_LINT_OK &&
-          !pin_fpkt_lint_pinmon_ok(&l, NULL, 0), "lint parse: pinmon refused, 142 open drain");
-    CHECK(pin_fpkt_lint_parse("0000abcd\n", 0xabcd, &l) == PIN_FPKT_LINT_OK && !l.has_lists &&
-          !pin_fpkt_lint_pinmon_ok(&l, NULL, 0), "lint parse: old format, no lists: pinmon refused");
+          l.nod == 2 && l.od[1] == 142, "lint parse: two open-drain pads");
+    CHECK(pin_fpkt_lint_parse("0000abcd\n", 0xabcd, &l) == PIN_FPKT_LINT_OK && !l.has_lists,
+          "lint parse: old format, no lists");
     CHECK(pin_fpkt_lint_parse("0000abcd\nallow=1,x\n", 0xabcd, &l) == PIN_FPKT_LINT_MISMATCH, "lint parse: bad list");
     CHECK(pin_fpkt_lint_parse("0000abcd\nallow=1\nod=143\npullup=\ndrive= araw30 \ndrive_table=dd64fbb499bc4915\n", 0xabcd,
                               &l) == PIN_FPKT_LINT_OK && !strcmp(l.drive, "araw30"), "lint parse: drive=");
@@ -992,7 +979,7 @@ static void test_lint(void)
     CHECK(pin_fpkt_lint_parse("0000abcd\nallow=1,,2\n", 0xabcd, &l) == PIN_FPKT_LINT_MISMATCH, "lint parse: empty item");
     CHECK(pin_fpkt_lint_parse("0000abcd\nnonsense\n", 0xabcd, &l) == PIN_FPKT_LINT_MISMATCH, "lint parse: no key");
     CHECK(pin_fpkt_lint_parse("0000abcd\nallow=\nfuture=1\n", 0xabcd, &l) == PIN_FPKT_LINT_OK && l.has_lists &&
-          l.nallow == 0 && pin_fpkt_lint_pinmon_ok(&l, NULL, 0), "lint parse: empty allow, unknown key");
+          l.nallow == 0, "lint parse: empty allow, unknown key");
     /* lint_rbf.py since 2026-12-19: drive= and drive_table= after the lists (ignored here) */
     CHECK(pin_fpkt_lint_parse("0000abcd\nallow=1,2,57\nod=143\npullup=\ndrive=acap_diag\ndrive_table=dd64fbb499bc4915\n",
                               0xabcd, &l) == PIN_FPKT_LINT_OK && l.has_lists && l.nallow == 3 && l.nod == 1,
@@ -1035,7 +1022,6 @@ int main(void)
     test_crc_and_headers();
     test_crafted();
     test_framing_error();
-    test_test_records();
     test_lint();
     test_cfg_guard();
 

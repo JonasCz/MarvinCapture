@@ -1,0 +1,326 @@
+# Analog engine: capture assembly and playout feed
+
+The host side of analog capture (acap / araw images) and analog playout (aplay image): from USB
+transfers to frame slots with exactly their audio, and from frames + PCM to aplay line records. Plain C,
+hardware-free, unit-tested; used by the session (`pin_asrc_anacap.c`) and the playout
+(`pin_aplayout.c`). The images: [fpga-acap.md](fpga-acap.md), [fpga-aplay.md](fpga-aplay.md); the
+record format: [stream-format.md](stream-format.md); the araw coder: [codec.md](codec.md); how the app
+wires it: [core-runtime.md](core-runtime.md).
+
+## Files
+
+| File | What |
+|---|---|
+| `src/engine/pin_anacap.{c,h}` | capture assembly: USB transfers -> frame slots (UYVY frame + exactly that slot's PCM), concealment policy, counters, araw coder control |
+| `src/engine/pin_rawdec.{c,h}` | the araw decompressor on worker threads (coded records in, the same records decompressed out, in order) |
+| `src/engine/pin_anacap_swdec.h` | adapter: the software decoder (`pin_swdec.h`, marvindecode / decode/ycdecode) as pin_anacap's raw frame decoder |
+| `src/engine/pin_acap.{c,h}` | records, audio gap fill, Y/C phase, fields and the slot grid (used by pin_anacap) |
+| `src/engine/pin_asrc_anacap.c` | the session's analog source: image, set-up, the USB ring, pin_anacap |
+| `src/engine/pin_keepup.{c,h}` | host buffer sizing and the keep-up verdict (DECODE_SLOW) |
+| `src/engine/pin_anaplay.{c,h}` | playout feed: frames + PCM -> aplay line records, underruns, status extension; the A/V sync clip and its checker |
+| `tests/engine/test_pin_anacap.c`, `test_pin_anaplay.c`, `test_pin_rawdec.c`, `test_pin_keepup.c`, `test_pin_asrc.c` | unit tests |
+| `tests/engine/anacap_synth.h` | synthetic acap / araw record streams and packets (tests, bench, anacheck self-test) |
+| `decode/analog/anacheck.c` | analysis of `fw-acap-capture --raw` dumps (VCR comparison, LONG lines, A/V offset); ctest `anacheck_synth` (`tests/check_anacheck.cmake`) |
+| `decode/analog/anabench.c` | decode benchmark (desktop / Android arm64); ctest `anabench_quick` |
+| `decode/analog/u8dump.c` | a rawcap `.u8` file as an araw `--raw` dump, for replays with the real decoder |
+
+## Capture pipeline
+
+`pin_anacap_feed(ep, transfer)` -> pin_fpkt (merge, loss, CRC) -> [araw: pin_rawdec] -> pin_acap (records,
+audio gap fill, Y/C phase, fields) -> pin_anacap -> `on_slot` once per frame slot.
+
+**Time base = the audio sample count** (the codec runs from LLC, so samples are locked to the video).
+Slot k = samples [B + floor(k x spf), B + floor((k + 1) x spf)): PAL 1920, NTSC 1601 / 1602 (8008 per 5).
+Every slot is delivered, in order, never skipped, with exactly its samples. A second frame for a slot is
+dropped (`frames_extra`); audio lost in transport is silence (`A_FILLED`, `audio_fill`); jumps over
+~0.68 s are not filled (`audio_jumps`).
+
+**Off-speed source:** LLC is line-locked to the source, so a source 2 % fast gives 2 % more lines and
+samples per host second; slots stay 1920 samples, nothing is resampled or dropped, the file plays 2 % slow
+with picture and sound together. `stats.speed` = samples per host second / 48000.
+
+**VCR stop / unplug:** the SAA7113 free-runs, the FPGA makes synthetic lines: NOVIDEO black slots, audio
+continuous, `sync_losses` +1 per run; frames come back at the first field start after RESYNC. Irregular
+fields (trick play) give repeats and extras, counted; frames never go backwards.
+
+**CLK records** (`_pll` images): counted (`clk_restarts`; pin_acap's `clk_records`). In BT.656 a CLK record
+closes the frame being built (a new time base): that frame goes through the concealment policy; the half
+frame after it is a second frame for the same slot (`frames_extra`). araw: the CLK only counts and lets the
+coder control follow a Y/C phase change.
+
+## Slot grid, start and stop
+
+**acap** (pin_acap `align`, default on for BT.656 records):
+
+- **Slot 0 = the first whole frame**: the grid starts at the first frame start B (the FSTART record of a
+  `first_f` field, line 0), so each slot's audio starts with its frame (NTSC +-1 sample); frames go to the
+  nearest slot (half a slot early / late keeps the slot). The lead-in before B makes no slot
+  (`frames_lead`, `audio_lead`). Sample positions stay the FPGA's index (`first_sample` = device time). The
+  FPGA's first record's index is 0-3, not 0 (samples before the first record opened are counted).
+- No frame start within `align_max` (2 slots): the grid starts at sample 0 and the lead-in audio is
+  delivered; the samples before the first record are silence counted `audio_start_fill`, not a gap.
+- **Stop**: the frame being built at `flush` is `frames_cut`; if it is a video frame, neither its slot nor
+  any later one is delivered (`audio_tail`).
+- Counters: `audio_lead`, `audio_start_fill`, `frames_edge` (lead + cut + unemitted), `slot0_sample`,
+  `aligned`; anacheck `edge_*`. `repeated`, `damaged` and `audio_fill` count only real losses.
+
+**araw** (pin_anacap keeps its own grid): no slot is delivered until two decoded frames in a row are
+locked and one frame apart (+-2.5 samples); slot 0 = the first of them (B = its sample position). Then the
+grid never moves: each frame goes to the nearest slot start, so a decoder re-lock that moves its frame start
+by a few lines changes nothing. No such pair within `raw_align_max` (3 s): B = 0 (unaligned).
+
+**Source phase jumps** (an edit, a player restart): the grid is never re-aligned (owner, 2026-12-20). A
+frame always takes the nearest slot, so after a jump each fresh frame's audio starts within half a frame of
+the frame (PAL -882 .. +943 samples), each jump costs at most one repeated or dropped frame, and offsets
+never add up. Tested in `test_acap_jumps` / `test_araw_jumps` (26 random jumps per stream); hardware: a
+playout restart gave -802 samples (audio 16.7 ms early), constant afterwards.
+
+## Concealment policy
+
+`pin_anacap_policy_t` (owner 2026-12-19). A row is *missing* (its line never came: lost packets, FPGA
+drops, VDROP, a field cut by a sync loss or CLK) or *bad* (it came flagged: LONG, SHORT, NOEAV, PROT, FVCHG,
+TIMEOUT, LOST; araw: records lost, not decodable, or flagged LONG / SHORT / STRAY / TIMEOUT / LOST, and ~3
+lines before a SLIP).
+
+| Case | Default | Flags |
+|---|---|---|
+| good frame | shown | 0 |
+| bad + missing rows <= `heavy_frac` (0.5) | `light` = PATCH: those rows from the previous frame | `V_DAMAGED` |
+| more than half bad / missing | `heavy` = REPEAT: the previous frame whole | `V_REPEATED` + `V_DAMAGED` |
+| no frame for the slot | `missing` = REPEAT | `V_REPEATED` |
+| sync loss (synthetic lines), no frame | `novideo` = BLACK | `V_BLACK` + `V_NOVIDEO` |
+| decoder vertically unlocked | `unlocked` = PASS | `V_UNLOCKED` |
+| before the first frame | black | `V_BLACK` |
+| araw without a decoder | nothing (video NULL) | `V_NONE` |
+
+Each case takes PATCH, REPEAT, BLACK or PASS (as received: bad rows as sent, missing rows black). An
+optional hook (`decide`) sees each damaged frame and may change the choice. Every slot carries `conceal`
+(what was done) and `rows` (per row GOOD / PATCHED / BAD / MISSING). "Previous frame" = the last frame
+shown fresh. pin_acap hands every frame over (`max_bad_rows` unlimited), so the policy alone decides.
+
+**LONG lines** are bad rows like any other flagged line, counted per flag; no special handling (owner: the
+cause is to be fixed at the source).
+
+**Unlocked** (`V_UNLOCKED`): pin_acap marked the slot, the SAA7113's status (0x1f HLVLN, from the session's
+status poll, acap: `pin_anacap_set_decoder_lock`) says not locked, or (araw) the software decoder's frame
+is NO_VLOCK. `policy.unlocked` decides: PASS (default), BLACK or REPEAT. Unlocked slots are not counted
+good (`slots_unlocked`). The session control **PIN_CTL_UNLOCKED** (settings `[Analog] unlocked`, CLI
+`--unlocked`, the desktop GUIs' "Lost sync" option; not on Android) sets it live.
+
+**Transport loss:** every slot carries `transport_loss` (records lost or dropped while its frame was made):
+a repeated frame is logged as "came short ... USB" only then, else as "damaged at the source"
+(`PIN_DROP_ANALOG_DAMAGED`).
+
+## Fields without a field start
+
+Found on a worn VHS copy (2026-12-20): the SAA7113 kept its V blanking every 312/313 lines while its F bit
+stopped toggling for 2-7 fields, so fields merged into one of up to 2180 lines (the FPGA's line number
+saturates at 0x7fe / 0x7ff) and source frames were lost. pin_acap now:
+
+- keeps a **host line count** (one per BT.656 record plus the gaps the line numbers show) and places rows
+  from each field's first active line;
+- **cuts a field at the end of V blanking** when no field start came and 280-350 lines (NTSC 235-294)
+  passed: parity = the other one, field number + 1 (`fields_vcut`);
+- a field start begins at the end of its V blanking; **parity follows the alternation, not F**, while
+  locked (F came inverted for a few fields after a stuck stretch); F is followed after 4 disagreeing
+  field starts in a row, while unlocked, after a dead field and for the first field (`parity_alt`);
+- **dead field**: 700 lines (NTSC 588) with no start and no valid cut: the frame is closed, its lines not
+  placed (`lines_dead`), slots NOVIDEO until a start or cut (`fields_dead`); at most 288 rows per field;
+- **unlocked**: 3 V periods in a row outside 310-315 (NTSC 260-265) until 2 in range (`unlocks`,
+  `vperiods_bad`, `fields_unlocked`); those fields' slots are marked unlocked, also retroactively (the
+  1.5-slot latency covers 3 fields). Single odd periods stay locked.
+
+Measured on that tape (anacheck): 1501 slots = 1478 good, 22 damaged, 0 repeated (before: 11 repeated and
+3 source frames lost); 20 fields cut at V blanking, 3 unlocked stretches. Fields whose F is inverted
+against their timing are placed one frame line high (a slight comb on those frames).
+
+## araw specifics
+
+- **Records**: decompressed by pin_rawdec before pin_acap; lost records are filled with repeats of the last
+  pair (the time base stays exact); records before the Y/C phase is known are held (up to `raw_hold_max`,
+  1 MiB) and released Y first (beyond: passed as they came, `raw_unknown`). The bytes go to `on_raw` (the
+  rawcap `.u8` format) and to the frame decoder (`pin_anacap_decoder_t`: push / pull / drain / wait).
+- A decoded frame's `pair_pos` is mapped to a sample position through the records' first-sample indexes
+  (a 16384-record map), then slotted with a latency of 3 slots. The decoder's `pair_pos` = 0H of line 1
+  within one pair (checked on its own generator), the same reference as acap's FSTART.
+- The decoder's own stand-in frames (`MCD_FRAME_REPEATED`) are ignored (pin_anacap repeats itself);
+  `MCD_FRAME_UNLOCKED` / NO_VLOCK frames make the slot V_UNLOCKED; rows the decoder did not renew
+  (`MCD_FRAME_PARTIAL`, `stale`) are bad rows. A frame's bad rows come from the pair ranges of its bad
+  records, mapped to rows by the BT.656 line numbers of the geometry.
+- **Standards on araw**: PAL (B/D/G/H/I) and NTSC-M, S-Video and composite (`pin_asrc_raw_standard`);
+  PAL-M, PAL-N, PAL-60, NTSC 4.43, NTSC-J and SECAM stay on acap (the session restarts on acap).
+- **Coder control** (register 2a): `pin_anacap_coder_poll` / `_coder_written`: off until the Y/C phase is
+  known, then `pin_acap_coder_reg(3, ntsc, phase)`; after 0.5 s without a phase on with Y taken as the 1st
+  byte, rewritten when the phase shows; later a phase change is followed only after a CLK record.
+- **Decoder waits**: a due slot without its frame waits for the decoder's oldest piece in flight
+  (`mcd_wait`, decoder ABI 4) until that frame or a later one is out, so input pushed faster than real time
+  (a replay, the backlog after a host stall) never turns slots into repeats (`dec_waits`). Measured on a
+  replay: 32 repeated slots -> 0.
+
+## The araw decompressor
+
+**Layers**: (1) pin_rawdec: acap records in (coded or not), the same records out in order with the lane
+sets replaced by raw ADC bytes; it calls only `pin_acap_decode_raw` and knows nothing about video;
+(2) pin_acap + pin_anacap: phase, fill, hold, `on_raw`, slots; (3) the frame decoder behind
+`pin_anacap_decoder_t` (the Rust decoder through `pin_anacap_swdec.h`, a test double, or none).
+
+**Threading per record group**, not per frame: the coder restarts 1-D every 64 records, so the stream
+splits into independent ~64-record segments (~2 ms). Records collect in batches (1024, ~33 ms); a full
+batch is cut where no 2-D record reaches back past the cut (checked per record, so lost records and other
+reference distances are handled), its segments go to the worker pool (cores - 1, at most 8;
+`rawdec.threads`) while the next batch fills. A batch is delivered in order when the next one is full, by
+`pin_anacap_poll` once a part batch is `rawdec_hold_ms` (40) old, or at the end. Records without their
+reference or corrupt pass on still coded: pin_acap decodes them and reports BADCODE / noref as before.
+Latency added: up to two batches (~66 ms). `test_pin_rawdec`: output identical byte for byte to pin_acap
+alone, with 1-8 threads and batch sizes 1-1024 (clean under ASan, UBSan, TSan).
+
+**Single-thread cost**: the adaptive Rice decode per sample dominates (~87 % after inlining one block
+decoder per predictor); CRC-32 in pin_fpkt is slicing-by-8 (it was 11 %).
+
+## Keeping up
+
+- **Host buffer** (`pin_usbring`, USB thread -> run thread) sized for a 3 s host stall at the stream's
+  highest USB rate (`pin_keepup_ring_bytes`): araw 87 MB (29 MB/s uncoded S-Video), acap 65 MB
+  (21.6 MB/s); phones 8 MB. The writer queue in front of the disk is 512 MB (~25 s).
+- **Verdict** (`pin_keepup.c`, each tick on the run thread): CANNOT when the ring is 80 % full and no
+  emptier than a second before, 95 % full, the lag grew by >= 250 ms in each of two 10 s windows without
+  the ring running empty, or a transfer was thrown away. A stall it absorbs shows as BEHIND, then OK.
+  CANNOT ends the capture with **PIN_STOP_DECODE_SLOW** (GUI dialog, CLI exit 4), the file complete up to
+  there. Status: `analog_buffer_percent`, `analog_buffer_lag_ms`, `analog_behind` (CLI "behind N s
+  (buffer P %)"); `pin_analog_stats_t` `host_buffer_*`, `host_lag_*`, `host_lost`, `host_behind`.
+- **Decoder speed** (ycdec, Ryzen 9 5950X, busy machine; multiples of real time with 1 / 2 / 4 / 8
+  threads): PAL composite 3-D comb 0.37 / 0.70 / 1.34 / 2.35; PAL composite VHS (tape comb) 0.57 / 1.25 /
+  2.35 / 4.27; NTSC S-Video 3.9 / 8.7 / 11.2 / 11.1. A 2-thread machine stops with DECODE_SLOW on
+  composite 3-D.
+- Hardware (2026-12-20, composite araw coded, ~4 MB/s): 1 decoder thread -> DECODE_SLOW after 30 s, the
+  file 293 frames, 0 dropped / repeated; default threads: 40 s, buffer <= 152 KiB, never behind.
+
+### USB bandwidth per bus
+
+Each capture unit should be on its own USB bus (root hub / controller) unless the rates fit: acap
+~21.5 MB/s, araw coded ~11 MB/s (uncoded ~27), USB 2.0 bulk ~35-40 MB/s in practice, so ~30 MB/s per bus
+is the working limit. Two acap units on one bus (a hub, a dock, one controller) do not fit; two coded araw
+units do. A USB 3 hub puts all its USB 2 devices on one bus. A playout unit's internal test sources use no
+USB bandwidth.
+
+## Counters
+
+`pin_anacap_stats_t`, for the UI and logs: slots (good / damaged / repeated / black / novideo / unlocked),
+fields cut at V / dead, unlocks, odd V periods, frames extra / late / rejected; lines, LONG, SHORT, other
+flags, missing, VDROP, rows missing / concealed; sync losses, synthetic lines, resyncs, CLK, field parity;
+raw records / lost / fill bytes / LONG / SHORT / STRAY, Y/C slips, Y/C phase changes, coded / badcode /
+noref, held / unknown; decoder frames / repeated / unlocked / errors / waits; audio samples / fill / gaps /
+jumps / tail / SOVF / not ready / invalid; packets / lost / CRC errors / FPGA drops; speed; the edge
+counters above. `pin_anacap_summary()` gives one log line.
+
+## Playout feed
+
+Frames (UYVY) and PCM in, pin_aplay's OUT stream out ([fpga-aplay.md](fpga-aplay.md#video-timeline)).
+TL 0 = line 1 of the first frame after RUN; line TL carries samples A(TL) .. A(TL + 1) - 1, so frame f
+carries exactly samples floor(f x 1920) .. (PAL) / floor(f x 8008 / 5) .. (NTSC). Rows: field 0's window
+(PAL 23-310, NTSC 23-262) on the even rows when `top_field` = 0 (PAL default), field 1's (336-623 /
+285-524) when 1 (NTSC default, bottom field first).
+
+- `push_frame` / `push_audio` queue (8 frames, 2 s of audio; full: refused, counted).
+- `produce(max_lines, allow_underrun)`: a frame's lines are made only when the frame and all its samples
+  are queued; with `allow_underrun` (the transfer queue runs low) a missing frame is the last one again
+  (or black) and missing samples are silence, **and the same number of samples is skipped from the next
+  pushes**, so the audio stays in place after an underrun.
+- Video coding: every full content line is coded lossless on the producer's thread (the playout thread);
+  `pin_anaplay_stats_t` / `pin_playout_status_t` give video bytes raw / sent. Encoder ~4.3 us per line.
+- `status(block)`: extends the image's counters (TL / S 24 bits, events 16 bits) to 64 bits and gives
+  the host's lead (lines made - FPGA TL). Poll at least once per ~1 s of lines.
+- `flush()` pads the last chunk.
+
+The device side (set-up, transfers, interlocks) is `pin_aplayout.c`: [fpga-aplay.md](fpga-aplay.md#device-set-up-sequence).
+
+### A/V sync clip and checker
+
+`pin_avsync_frame` / `_audio`: every 50 frames (from frame 10) a white frame (Y 235) and, from exactly its
+first sample, 1 kHz sine at -12 dBFS for one frame; else black with an 8-bit frame counter and silence
+(`MarvinCaptureCLI --playout avsync`).
+
+**Checker** (`pin_avsync_check_*`): flash = mean luma at least 64 above the last non-flash frame's mean;
+beeps per channel: armed after 480 samples below 500, a candidate at the first sample above 1000, a beep
+only if each of the next 4 windows of 48 samples peaks above 500 (else a spike), onset walked back to the
+last sample <= the beep's peak / 8; the channel with more beeps is used. Each flash pairs with the nearest
+unused beep within 12000 samples; offset = onset - flash start (samples, positive = sound late). Tests:
+direct (0), a loopback through pin_aplay's FPGA model and a synthetic acap stream (offset = the inserted
+delay exactly), and a bench with the ADC's pre-ringing, noise, spikes and a counter.
+
+## anacheck
+
+`anacheck [--std pal|ntsc] [--mode acap|araw] [--minutes] [--avsync] [--avi F] [--wav F] [--kv]
+[--max KEY=N] [--min KEY=N] [--eq KEY=N] DUMP...` reads `fw-acap-capture --raw FILE` dumps (mode from the
+design id), runs pin_fpkt + pin_anacap and tallies the records. Several dumps print side by side, with
+per-hour rates and (`--minutes`) a per-minute table of LONG / sync losses / CLK / SLIP. Keys include
+records, packets_lost, fpga_drops, crc_errors, lines, long, short, missing, vdrop, sync_losses, clk, slips,
+frames, spf_bad (frames not 1920 / 1601-1602 samples), spf5_bad, fields, slots, good, damaged, repeated,
+black, novideo, audio_fill, audio_gaps, edge_*, pairs_per_sample (araw, 281.25); content: luma_range,
+chroma, audio levels, audio_active_pct; with `--avsync`: av_flashes, av_beeps, av_pairs, av_unpaired_*,
+av_spikes, av_offset_*, av_spread. `--avi` writes what the app would write (YUY2 + PCM, acap). Self-test
+`anacheck_synth`: synthetic dumps with LONG lines, a CLK, a sync loss, a lost packet, a SLIP: all counts
+exact.
+
+## anabench
+
+`decode/analog/anabench` (ctest `anabench_quick`): `--threads LIST` (default `1,2,4,0`: 1 = no workers,
+0 = auto), `--batch N`, `--frames N`, `--seconds S`, `--u8 FILE [--skip B] [--yodd]`; prints the load
+average before and after (only an idle machine gives comparable numbers), then `araw-dec` (pin_rawdec
+alone), `araw-full` (the whole host path), `araw-acap` and `acap-full`. Android: `decode/analog/build-android.sh`
+builds `build/android-arm64-v8a/analog/anabench` and `anacheck`; push with adb and run there. No idle-machine
+or phone numbers have been taken yet.
+
+## A/V offset
+
+**Measured:** audio arrives **25-26 samples late (+0.52-0.55 ms)**, the same through the Deluxe and the 700
+into the 500, the same for acap and araw, constant within a run, moving by one sample between runs.
+
+Where it comes from (Deluxe aplay -> composite + audio -> 500 acap, 2026-12-19; unit 1 sample = 20.833 us
+= 562.5 LLC = 256 BIT_CLK):
+
+| Term | Samples | Source |
+|---|---|---|
+| Both codecs' digital filters (playout DAC + capture ADC) + the playout box's AC-link phase phi_p (0-1) | 26.08 +-0.06 | derived from the sum |
+| A step lies half a sample before its first sample | -0.5 | theory |
+| Capture frame start B: aplay EAV (+0.004), ADV7179 pipeline 48 clocks + 7 ns (+0.086), SAA7113 157 LLC + analog (+0.283), sync references cancel (+0.004), acap EAV detect (+0.022), sample to record producer (-0.381), the 500's AC'97 grid phase u (+0.916, measured) | -0.934 total | HDL, data sheets, measured |
+| The checker's onset is the last sample <= peak / 8 | -0.65 | measured |
+| **Reported** | **+24** | |
+
+So the two codecs' filters make up 25.1-26.1 samples (522-543 us) together; no data sheet gives that figure
+(STAC9750/51: group delay max 1 ms; EMP202: none). The video path cancels to within 0.02 samples; no
+whole-line term (F changes at line 1 on both sides). The phases phi_p and u depend on when each codec's
+AC-link started, so the offset is 24 +-1 between runs (never outside 22-26 if this account is right).
+
+How to split DAC from ADC (not done): feed the composite signal into the 500's audio L input and the beep
+into R; the vertical interval's step in the mean level goes through the same ADC as the beep, which gives
+the ADC delay and the playout box's own offset to ~0.1-0.2 sample.
+
+### A/V drift
+
+Both boxes clock the codec from the SAA7113's LLC (no codec crystal): the 700's ADV7179 and codec run from
+that LLC and aplay places 1920 samples per PAL frame by timeline line; the 500's codec runs from the LLC
+locked to the incoming video and every slot carries exactly 1920 samples. The host resamples nothing. So
+audio and picture share one clock at each end and the offset can only be constant.
+
+Measured with a 61 min QR-code + LTC clip, 700 (`--playout`) -> 500 S-Video, all through the app:
+
+| Run | Length | Offset (audio late) | Drift |
+|---|---|---|---|
+| acap, FFV1 | 61 min, 89,950 frames judged | +0.520 ms in every minute | 0.000 ms/h |
+| araw, software decoder | 20.5 min | constant per run | 0.000 ms/h |
+| araw (aligned grid) and acap, 80 s each | 1340-1390 frames each | 25.51-26.52 samples | constant within each run |
+
+The frames missing in the 61 min run all came from one 2-3 s hold of the playout thread on a loaded host
+(playout underruns), not from the capture.
+
+## Tests
+
+`test_pin_anacap`: PAL / NTSC clean (slot k = frame k, field order, exact samples per slot); the policy
+(patched rows, VDROP -> previous frame, CLK, PASS, REPEAT, the hook); lost packets and FPGA drops; VCR stop;
+irregular fields; a 2 % fast source; araw with a fake decoder through pin_rawdec (coded / uncoded, phase,
+escape blocks, lost records, NTSC, decimated, no decoder, unlocked, hold limit, phase alignment over 24
+start phases, re-locks, source jumps); the coder policy; the swdec adapter; start / stop edges.
+`test_pin_acap` `test_vsync_*` (stuck F, dead fields, unlocked runs), `test_pin_anaplay` (underrun audio
+skip, the A/V checker, the loopback), `test_pin_rawdec`, `test_pin_keepup`, `test_pin_asrc` (keep-up through
+the real source and ring), `test_replay_analog`.

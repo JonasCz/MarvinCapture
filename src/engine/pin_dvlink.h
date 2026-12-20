@@ -19,7 +19,7 @@
 /*
  * The DV / HDV link of the session engine: our dv image over our FX2 firmware, the host 1394 stack
  * on the tunnel transport, isochronous receive. What MarvinFpgaTool fw-1394 / fw-dv-capture proved
- * on hardware (phase2-dv-capture.md sections 12-14), as the app's path:
+ * on hardware (docs/reference/fpga-dv.md#hardware-results, #ir-parser-and-resync), as the app's path:
  *
  *   up        alt 3, PA3 low (the image's I2C block running), the dv image's identity, event set-up
  *             (55 = 03, 05 = 0), a USB reader thread on EP 0x82 + 0x86 (pin_fpkt merge), streams

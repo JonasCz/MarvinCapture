@@ -72,7 +72,6 @@ Settings:
                            hardware (default): the decoder chip (SAA7113) makes the picture. software: the raw capture image (araw) sends the raw samples and this program decodes them, with line and frame time base correction, also through a tape's damaged or missing vertical sync (PAL and NTSC, S-Video and composite; needs the marvindecode library next to the core; not on phones). Where the software decoder cannot run (PAL-M, PAL-N, PAL-60, NTSC 4.43, NTSC-J, SECAM, no library) the hardware decoder is used and the log says why. If this computer cannot decode in real time (a host buffer rides out stalls of about 3 s), a capture stops before a frame is lost, exit 4, and says so: use the hardware decoder then. Given before the first action, the input comes up on the chosen decoder at once
   Software decoder options (with --decoder software):
   --auto-gain on|off       the decoder sets the input gain from what it measures (default on); off uses --video-gain N
-  --tbc on|off             line time base correction (default on)
   --delay-line on|off      PAL delay line: averages the colour of neighbouring lines against hue errors (default on)
   --chroma-delay N         colour against brightness, in tenths of a pixel, -40 to 40 (default 0)
   --h-position N           picture position, in pixels, -40 to 40 (default 0)
@@ -182,7 +181,7 @@ mpeg2video -q:v 2 -c:a pcm_s16le out.mkv`).
 DV / HDV playout over FireWire (the unit as a virtual tape deck, on our `dvout` image) is a separate
 program, `MarvinPlayoutDV FILE` (`--help` for its options), installed next to `MarvinCaptureCLI`; see
 [playout.md](reference/playout.md). Analog playout is `MarvinCaptureCLI --playout` (above; details in
-[playout-analog.md](reference/playout-analog.md)).
+[fpga-aplay.md](reference/fpga-aplay.md#vendor-render-design-notes)).
 
 ## FPGA images
 

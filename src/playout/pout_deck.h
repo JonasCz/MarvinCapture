@@ -36,7 +36,7 @@
  * consequence: with nothing calling next_output the position in PLAY does not
  * move; the timecode reported in PLAY is that of the next frame to be sent.
  *
- * Timing (docs/handoff/playout-plan.md, all of it a guess until a real
+ * Timing (docs/reference/playout.md, all of it a guess until a real
  * receiver has been tried; pout_deck_timing_t is adjustable):
  *   - A command changes the state the controller sees at once, as AV/C decks
  *     do after ACCEPTED, but what comes out follows after the delay: stop or

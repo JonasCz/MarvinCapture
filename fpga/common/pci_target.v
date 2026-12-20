@@ -1,4 +1,4 @@
-// pci_target: the FPGA as "host memory" for the FW3226's DMA (docs/handoff/phase1-pci.md section 5).
+// pci_target: the FPGA as "host memory" for the FW3226's DMA (docs/reference/fpga-dv.md#target-host-memory).
 //
 // Claims memory cycles (Memory Read 0110, Write 0111, Read Multiple 1100, Read Line 1110, Write and
 // Invalidate 1111) with addr[31:18] == TGT_BASE[31:18], medium DEVSEL# (sampled at A+2), while `en`

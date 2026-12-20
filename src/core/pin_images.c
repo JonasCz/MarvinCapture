@@ -33,8 +33,6 @@ const char *pin_image_design_name(unsigned design)
     case 0x3: return "aplay";
     case 0x4: return "araw";
     case 0x5: return "dvout";
-    case 0xd: return "pinmon";
-    case 0xe: return "pciprobe";
     }
     return NULL;
 }
@@ -262,4 +260,27 @@ const pin_image_entry_t *pin_image_find(int kind, const char *name)
         if (pin_images_manifest[i].kind == kind && !strcmp(pin_images_manifest[i].name, name))
             return &pin_images_manifest[i];
     return NULL;
+}
+
+static int hexval(char c)
+{
+    if (c >= '0' && c <= '9')
+        return c - '0';
+    if (c >= 'a' && c <= 'f')
+        return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F')
+        return c - 'A' + 10;
+    return -1;
+}
+
+int pin_image_stamp(const pin_image_entry_t *e, uint8_t out[16])
+{
+    if (!e || !e->sha256 || strlen(e->sha256) != 64 || !out)
+        return -1;
+    for (unsigned i = 0; i < 64; i++)
+        if (hexval(e->sha256[i]) < 0)
+            return -1;
+    for (unsigned i = 0; i < 16; i++)
+        out[i] = (uint8_t)(hexval(e->sha256[2 * i]) << 4 | hexval(e->sha256[2 * i + 1]));
+    return 0;
 }

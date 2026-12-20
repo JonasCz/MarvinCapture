@@ -16,7 +16,8 @@ audio monitor, the USB plumbing, the capture service and its notification.
   monitor), both prebuilt by `scripts/build-android-native.sh`; Gradle has no CMake or
   NDK step
 - Distributed as an APK on GitHub releases, our FPGA images bundled (no Google Play
-  build; see [the plan](../../docs/handoff/android-plan.md#google-play) for why)
+  build: checked 2026-11-02, when the app still needed Pinnacle's bitstreams; the review is in git
+  history, `git show 394248e^:docs/handoff/android-plan.md`, section "Google Play")
 
 ## Build
 

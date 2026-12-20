@@ -46,8 +46,8 @@ extern "C" {
 #endif
 
 /* The app uses only pinnacle_cfg_xfer / pinnacle_cfg_op: the GUID read "80 03 08" and the f8 probe while the
- * vendor firmware runs (before our takeover). The I2C, reset and FPGA-loader operations are in the
- * developer library (src/devtools/pinnacle_cfg_vendor.h). */
+ * vendor firmware runs (before our takeover). The vendor firmware's I2C, reset and FPGA-loader
+ * operations are not used (the developer tool's commands for them were removed 2026-12-20). */
 
 /* One request/reply exchange. reply may be NULL. Only a reply that answers this request
  * counts (pinnacle_cfg_reply_matches); a few late replies to earlier requests are read past. */

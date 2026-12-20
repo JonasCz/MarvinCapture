@@ -20,14 +20,14 @@
  *
  * Input: the transfer dumps MarvinFpgaTool fw-acap-capture writes with --raw FILE (every bulk
  * transfer: u8 endpoint 0x82 / 0x86, 3 zero bytes, u32 LE length, the data). Each dump is run
- * through pin_fpkt and pin_anacap (the app's capture assembly, docs/handoff/analog-engine.md) and
+ * through pin_fpkt and pin_anacap (the app's capture assembly, docs/reference/analog-engine.md) and
  * the records are tallied on the way. Reported per file (several files: side by side):
  *   LONG / SHORT / other flagged lines, missing lines, VDROP; sync losses (runs of synthetic
  *   lines) and lock drops (CLK records: the _pll images' LLC-side restarts); Y / C slips (SLIP
  *   records) and phase changes (araw); audio samples per frame (PAL 1920, NTSC 8008 per 5) and
  *   lines per field; slots good / damaged / repeated / black; packets lost, audio fill; all also
  *   per hour of stream time, and per minute with --minutes. Audio clicks (audio_spikes, _l, _r: the
- *   core's one-sample spike counter, acap-image.md section 16.4) and mid-stream AC-link error records
+ *   core's one-sample spike counter, docs/reference/fpga-acap.md#host-click-counter) and mid-stream AC-link error records
  *   (aclink_errors) over every received sample. The start and stop edges (the stream
  *   starts and ends anywhere in a frame; slot 0 is the first whole frame) are reported apart
  *   (edge_*): they are not losses, so repeated / damaged / audio_fill count only real ones.
@@ -580,7 +580,7 @@ static int run_file(const char *path, const opts_t *o, result_t *r)
     v[K_AUDIO_FILL] = (double)s->audio_fill;
     v[K_AUDIO_GAPS] = (double)s->audio_gaps;
     v[K_AUDIO_JUMPS] = (double)s->audio_jumps;
-    /* the click counter of the core (pin_acap, acap-image.md section 16.4) over every received sample,
+    /* the click counter of the core (pin_acap, docs/reference/fpga-acap.md#host-click-counter) over every received sample,
      * whatever the content: the A/V check's av_spikes only sees rejected beep candidates */
     v[K_AUDIO_SPIKES_L] = (double)s->audio_spikes[0];
     v[K_AUDIO_SPIKES_R] = (double)s->audio_spikes[1];

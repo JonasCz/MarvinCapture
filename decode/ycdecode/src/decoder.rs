@@ -60,8 +60,6 @@ pub struct Config {
     pub saturation: f32,
     pub contrast: f32,
     pub brightness: f32,
-    /// Measure and correct every line (the TBC). Off: lines are cut at the flywheel's prediction.
-    pub tbc: bool,
     /// PAL delay line (average U/V of adjacent lines: removes hue errors).
     pub delay_line: bool,
     /// Colour even when the burst is weak or missing.
@@ -83,7 +81,6 @@ impl Default for Config {
             saturation: 1.0,
             contrast: 1.0,
             brightness: 0.0,
-            tbc: true,
             delay_line: true,
             force_colour: false,
             threads: 0,
@@ -946,9 +943,7 @@ impl Decoder {
                     start_next = Some(t);
                 } else {
                     hit = true;
-                    if self.cfg.tbc || !self.hlock {
-                        nxt = t;
-                    }
+                    nxt = t;
                     if self.hlock && d.abs() < 10.0 {
                         self.jit_acc += d * d;
                         self.jit_n += 1;
@@ -1056,7 +1051,9 @@ impl Decoder {
 
         // a vertical sync seen a few lines back: its field and where its line 0 is
         if let Some((at, wf, wline)) = self.vpend {
-            if cur >= at + 7.0 * g_line {
+            // (a VCR's unserrated vertical sync block is over 6 lines, its pulses after it end
+            // past 8 lines: read once they are in)
+            if cur >= at + 9.0 * g_line {
                 self.vpend = None;
                 // (unreadable: the half-line guess, which a time base jump puts half a line off,
                 // only while acquiring; locked, the field coasts)
@@ -1098,9 +1095,12 @@ impl Decoder {
         // (the windows allow the pulses +-60 samples off the line grid: on a VHS copy the
         // vertical interval's pulses are off the lines' timing by that much, the time base jumping
         // in it as at the head switch)
+        // (or no serration at all: some VCRs' playback replaces the vertical sync's pulses by one
+        // block at sync level, over 6 lines; the SAA7113 locks to it)
         let broad = |h: usize| {
             let a = cur + h as f64 * half;
-            self.mean_y(a + 100.0 * sc, a + 300.0 * sc) < sl && self.count_above(a + 300.0 * sc, a + 500.0 * sc, sl) >= 16
+            self.mean_y(a + 100.0 * sc, a + 300.0 * sc) < sl
+                && (self.count_above(a + 300.0 * sc, a + 500.0 * sc, sl) >= 16 || self.mean_y(a + 300.0 * sc, a + 400.0 * sc) < sl)
         };
         let broad = [broad(0), broad(1)];
         for (h, &b) in broad.iter().enumerate() {
@@ -1156,7 +1156,7 @@ impl Decoder {
     /// ld-decode's / vhs-decode's; this is a re-implementation for a streaming decoder.)
     fn vsync_pulses(&mut self, at: f64) -> Option<(usize, f64)> {
         let p = self.g.line;
-        let (a, b) = ((at - 4.0 * p) as i64, (at + 8.2 * p) as i64);
+        let (a, b) = ((at - 4.0 * p) as i64, (at + 10.0 * p) as i64);
         let sl = self.slice();
         let mut f = std::mem::take(&mut self.yfb);
         self.fill_yf(a, b, &mut f);
@@ -1177,12 +1177,14 @@ impl Decoder {
             }
         }
         self.yfb = f;
-        // kinds: 0 equalizing, 1 hsync, 2 broad, 3 other
+        // kinds: 0 equalizing, 1 hsync, 2 broad, 3 other, 4 a whole unserrated vertical sync
+        let (lmin, lmax) = ((2.0 * p) as i64, (9.0 * p) as i64);
         let kind = |w: i64| -> u8 {
             match w {
                 18..=44 => 0,
                 45..=90 => 1,
                 280..=420 => 2,
+                _ if w >= lmin && w <= lmax => 4,
                 _ => 3,
             }
         };
@@ -1197,6 +1199,10 @@ impl Decoder {
                 && near(pulses[i + 1].0 - pulses[i].0, half)
                 && near(pulses[i + 2].0 - pulses[i + 1].0, half)
         });
+        // else one block (a VCR's: no equalizing pulses before it, two after; measured on a
+        // Studio 510-USB's composite from a VHS deck)
+        let block = if first.is_none() { (0..n).find(|&i| kind(pulses[i].1) == 4) } else { None };
+        let first = first.or(block);
         let res = first.and_then(|i0| {
             let mut last = i0;
             while last + 1 < n && kind(pulses[last + 1].1) == 2 {
@@ -1232,7 +1238,19 @@ impl Decoder {
                 _ => return None,
             };
             let b0 = pulses[i0].0 as f64;
-            Some((field, if self.g.broad_mid[field] { b0 - half } else { b0 }))
+            let line0 = if self.g.broad_mid[field] { b0 - half } else { b0 };
+            if block.is_some() {
+                // the block starts off the line grid (that deck: a third of a line late): its line
+                // 0 is the last line start before it, on the grid of the hsync after its pulses
+                // (as the SAA7113 places it; the hsync is there: the field needs `post`, `pre`
+                // has no equalizing pulses to read)
+                if k > last && k + 1 < n && kind(pulses[k + 1].1) == 1 {
+                    let h = pulses[k + 1].0 as f64;
+                    return Some((field, h - ((h - line0) / p).ceil() * p));
+                }
+                return None;
+            }
+            Some((field, line0))
         });
         self.vpulse = pulses;
         if self.vdebug && res.is_none() {

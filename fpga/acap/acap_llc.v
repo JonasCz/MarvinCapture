@@ -1,4 +1,4 @@
-// acap_llc: the LLC side of acap, format version 2 (docs/handoff/acap-image.md sections 1, 2, 4).
+// acap_llc: the LLC side of acap, format version 2 (docs/reference/fpga-acap.md#what-it-does, #record-format, #design).
 // BT.656 parser or raw sampler, cutting the LLC time line into line periods and writing 18-bit
 // words into the clock-crossing FIFO (afifo):
 //

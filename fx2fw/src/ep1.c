@@ -264,6 +264,11 @@ static uint8_t dispatch(uint8_t len)
     case FX2FW_OP_FPGA_ABORT:
         fpga_abort();
         return FX2FW_ST_OK;
+#if FPGA_STAMP_BUILT
+    case FX2FW_OP_FPGA_STAMP:
+        rep_len = FX2FW_STAMP_REPLY_LEN;
+        return fpga_stamp_op(&req[2], (uint8_t)(len - 2), &rep[3]);
+#endif
 #if BOARD_HAS_PWR_EN
     case FX2FW_OP_POWER:
         st = power_op(req[2], &rep[3]);

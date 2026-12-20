@@ -16,7 +16,7 @@
  */
 
 /* Host side of the "dvout" playout image: OUT record writer, CIP helpers, status decoder, drain
- * parser and a C model of the FPGA's IT engine. See pin_itrec.h and docs/handoff/phase3-dv-playout.md. */
+ * parser and a C model of the FPGA's IT engine. See pin_itrec.h and docs/reference/fpga-dv.md#the-dvout-image. */
 
 #include "pin_itrec.h"
 

@@ -15,7 +15,7 @@
  * along with this program. If not, see <https://www.gnu.org/licenses/>.
  */
 
-/* Host side of the DV/HDV playout FPGA image "dvout" (docs/handoff/phase3-dv-playout.md), hardware-free:
+/* Host side of the DV/HDV playout FPGA image "dvout" (docs/reference/fpga-dv.md#the-dvout-image), hardware-free:
  *  - the dvout register map (I2C 0xf0, registers 60-81 and the drain port 9d-ff);
  *  - the OUT record writer: iso packets (tag 1, flags = the DBC an empty packet sent right after it
  *    carries), the underrun template (tag 2), pads; chunks of chunk_packets x 512 bytes alternating

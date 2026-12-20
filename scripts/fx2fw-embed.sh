@@ -8,7 +8,7 @@
 #                                     differ (commit the regenerated ones), 77 (= ctest "skipped") if
 #                                     sdcc 4.6 or the EEPROM dumps in docs/datasheets are missing
 #
-# Owner's decision (2026-12-18, fx2-own-firmware.md section 12 item 6): the generated C arrays are
+# Owner's decision (2026-12-18, docs/reference/fx2-firmware.md#decisions item 6): the generated C arrays are
 # committed, so the core builds without sdcc (no other compiler targets the 8051); this script is the
 # only way they change. sdcc 4.6 is pinned because another version may emit different code.
 set -euo pipefail

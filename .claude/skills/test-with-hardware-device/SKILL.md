@@ -81,10 +81,9 @@ is in git history: `git worktree add ../old febfca6~1`, build the `pindeck`
 target there (cmake as in docs/building.md; also pincli, pinanalog, pinlist;
 pinctl is in `3614da4~1`), details in docs/usage.md (Diagnostics); the log shows
 the traffic of the normal commands (the 1 Hz state/timecode poll appears as two
-lines per second). The register probe, raw EP 0x88 dump, per-completion and
-EP 0x84 logging live on as `#if 0` blocks in `src/core/pinnacle_stream.c` and
-`src/core/pinnacle_1394.c` (each says how to re-enable it; rebuild with the
-script). Test hooks that remain: `PIN_REPLAY=<file>` (virtual replay device, no
+lines per second). For the raw USB stream and the image's registers use the
+developer tool (docs/reference/fpga-tool.md: `fw-dv-capture --raw`, `fw-1394 reg`,
+`fw-i2c-rd`). Test hooks that remain: `PIN_REPLAY=<file>` (virtual replay device, no
 hardware).
 
 The GUI takes `--debug` too: start `build\windows-x86_64\dist\MarvinCaptureGUI.exe --debug`
@@ -101,8 +100,8 @@ from a console, or with stdout redirected to a file, to read its log.
 
 ## Diagnosing "USB error" / device not ready
 
-The engine error text names the failing step (`stream_fail` in
-`src/core/pinnacle_stream.c`, step markers in `src/core/pinnacle_1394.c`); with
+The engine error text names the failing step (the open path in `src/core/pinnacle_bringup.c`
+and `src/engine/pin_dvlink.c`, step markers in `src/core/pinnacle_1394.c`); with
 `--debug` the steps before it are in the log.
 
 - `FireWire link init failed while waiting for the FireWire bus to come up (no

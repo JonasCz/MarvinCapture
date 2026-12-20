@@ -127,7 +127,10 @@ static void test_link_up(void)
     CHECK(M.command == 6 && M.bar0 == T.cfg.bar0, "PCI: memory + bus master, BAR0");
     CHECK(M.latency_timer == 0, "FW3226 latency timer 0");
     CHECK((M.ctl & (PIN_PCI_CTL_ENABLE | PIN_PCI_CTL_PARK | PIN_PCI_CTL_TARGET)) == 7, "layer, GNT# parked, target");
-    CHECK(M.int_mask == 0, "IntMask stays 0");
+    CHECK(M.int_mask == (T.cfg.int_mask | P1394_INT_MASTER_ENABLE) && T.int_armed,
+          "IntMask: the events without a DMA write of their own, masterIntEnable");
+    CHECK(!(M.int_mask & (P1394_INT_BUS_RESET | P1394_INT_SELF_ID_COMPLETE)), "bus reset / self-IDs never masked in");
+    CHECK(p1394_ohci_inta_n(&M), "INTA# high after the bring-up");
     CHECK((M.hc & (P1394_HC_LPS | P1394_HC_LINK_ENABLE | P1394_HC_BIB_VALID)) ==
           (P1394_HC_LPS | P1394_HC_LINK_ENABLE | P1394_HC_BIB_VALID), "LPS, linkEnable, BIBimageValid");
     CHECK(!(M.hc & P1394_HC_NO_BYTE_SWAP), "payloads in wire order");
@@ -447,7 +450,7 @@ static void test_i2c(void)
     printf("ok: I2C entry protocol (%lu entries, %lu I2C writes)\n", s.entries, I2C.writes);
 }
 
-/* --- round 4 (host-1394-transport.md section 10) ------------------------------------------------ */
+/* --- round 4 (docs/reference/host-1394.md#hardware-results) ------------------------------------------------ */
 
 /* PCI config 70/74 already written since power-up (the vendor driver ran: it writes the IEEE halves
  * swapped): the write is ignored, the transport reports it and builds the ROM with the held GUID so
@@ -644,6 +647,77 @@ static void test_keepalive(void)
     printf("ok: keep-alive (%lu register reads in 300 ms idle)\n", kreads);
 }
 
+/* INTA# (docs/reference/fpga-dv.md#inta-interrupts): a notice with level 0 makes the next pump read IntEvent, handle and clear the
+ * masked bits until INTA# is high again; the keep-alive's 41 read catches a missed notice; IntMask 0
+ * (int_mask 0) keeps the old behaviour (no IntEvent read at all). */
+static void notice_inta(pinnacle_1394_t *l, unsigned level)
+{
+    uint8_t n[6] = { 1, (uint8_t)level, 0, 0, 0, 0 };
+    p1394_tunnel_record(l, 4, n, 6);
+}
+
+static void test_inta(void)
+{
+    static pinnacle_1394_t l;
+    p1394_tunnel_config_t cfg;
+    p1394_tunnel_config_default(&cfg);
+    setup(&l, &cfg);
+    CHECK(p1394_link_init(&l) == 0, "link init");
+    CHECK(p1394_ohci_inta_n(&M) && !T.inta_pending, "INTA# high, nothing pending");
+
+    /* an unmasked event (selfIDComplete, busReset) never asserts it */
+    M.int_event |= P1394_INT_SELF_ID_COMPLETE;
+    CHECK(p1394_ohci_inta_n(&M), "unmasked bits: INTA# stays high");
+
+    /* cycleTooLong: the HC dropped cycleMaster; the notice makes the pump set it again and clear the bit */
+    M.link_ctl &= ~P1394_LC_CYCLE_MASTER;
+    M.int_event |= P1394_INT_CYCLE_TOO_LONG;
+    CHECK(!p1394_ohci_inta_n(&M), "masked bit: INTA# low");
+    unsigned long r0 = M.int_event_reads;
+    notice_inta(&l, 0);
+    CHECK(T.inta_pending && M.int_event_reads == r0, "pending; no register cycle from inside the record");
+    p1394_pump(&l, 0);
+    CHECK(p1394_ohci_inta_n(&M) && !T.inta_pending, "serviced: INTA# high again");
+    CHECK(T.int_cycle_too_long == 1 && (M.link_ctl & P1394_LC_CYCLE_MASTER), "cycleTooLong: cycleMaster set again");
+    CHECK(M.int_event & P1394_INT_SELF_ID_COMPLETE, "unmasked bits are left alone");
+    CHECK(T.int_last == P1394_INT_CYCLE_TOO_LONG, "the bit handled");
+
+    /* the level notice going high again changes nothing */
+    r0 = M.int_event_reads;
+    notice_inta(&l, 1);
+    p1394_pump(&l, 0);
+    CHECK(M.int_event_reads == r0 && !T.inta_pending, "a high notice: no read");
+
+    /* two events, the second while the line is still low (no new edge): one service clears both */
+    M.int_event |= P1394_INT_UNRECOVERABLE;
+    notice_inta(&l, 0);
+    M.int_event |= P1394_INT_POSTED_WRITE_ERR;
+    p1394_pump(&l, 0);
+    CHECK(p1394_ohci_inta_n(&M) && T.int_unrecoverable == 1 && T.int_posted_write_err == 1, "both handled, high");
+
+    /* a missed notice (streams off, stream 0 full): the keep-alive's read of 41 b3 finds the low level */
+    M.int_event |= P1394_INT_REG_ACCESS_FAIL;
+    CHECK(!p1394_ohci_inta_n(&M), "low, and no notice comes");
+    T.last_io_ms = 1;                       /* the keep-alive is due */
+    CHECK(p1394_tunnel_keepalive(&l) == 1 && T.inta_pending, "41 b3 low: pending");
+    p1394_pump(&l, 0);
+    CHECK(p1394_ohci_inta_n(&M) && T.int_reg_access_fail == 1, "serviced from the keep-alive");
+
+    /* int_mask 0: IntMask stays 0, notices are only counted */
+    cfg.int_mask = 0;
+    setup(&l, &cfg);
+    CHECK(p1394_link_init(&l) == 0, "link init");
+    CHECK(M.int_mask == 0 && !T.int_armed, "IntMask 0");
+    M.int_event |= P1394_INT_CYCLE_TOO_LONG;
+    r0 = M.int_event_reads;
+    notice_inta(&l, 0);
+    T.last_io_ms = 1;
+    p1394_tunnel_keepalive(&l);
+    p1394_pump(&l, 0);
+    CHECK(M.int_event_reads == r0 && !T.inta_pending && T.inta_changes == 1, "no IntEvent read with int_mask 0");
+    printf("ok: INTA# (notice -> IntEvent read, cleared until high; keep-alive catches a missed edge)\n");
+}
+
 static void test_dv_image(void)
 {
     static pinnacle_1394_t l;
@@ -687,7 +761,7 @@ static void test_dv_image(void)
     setup(&l, &cfg);
     M.ident_id[0] = 'P';
     M.ident_id[1] = 'C';
-    CHECK(p1394_link_init(&l) != 0 && M.cfg_cycles == 0, "pciprobe's identity refused before any PCI cycle");
+    CHECK(p1394_link_init(&l) != 0 && M.cfg_cycles == 0, "the 'PC' identity (the former bring-up image) refused before any PCI cycle");
     setup(&l, &cfg);
     M.ident_id[1] = 'X';
     CHECK(p1394_link_init(&l) != 0 && M.cfg_cycles == 0, "another design refused before any PCI cycle");
@@ -703,7 +777,7 @@ static void raw_cb(void *u, uint32_t o, uint32_t d)
     (*nraw_p)++;
 }
 
-/* Phase 2: IR context programming (phase2-dv-capture.md 5): buffer-fill + isochHeader, tag 1 +
+/* Phase 2: IR context programming (docs/reference/host-1394.md#isochronous-receive-host-side): buffer-fill + isochHeader, tag 1 +
  * channel, CommandPtr = the image's synthesized ring | Z, the parser (98) reset and enabled while the
  * context is stopped and before run; stop clears run and the parser; failures reported. */
 static void test_ir(void)
@@ -776,6 +850,7 @@ int main(void)
     test_rsp_timestamp();
     test_stale_dma();
     test_keepalive();
+    test_inta();
     test_ir();
     printf("all p1394 tunnel tests passed\n");
     return 0;

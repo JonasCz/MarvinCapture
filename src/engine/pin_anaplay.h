@@ -15,8 +15,8 @@
  * along with this program. If not, see <https://www.gnu.org/licenses/>.
  */
 
-/* Analog playout feed for the aplay image (docs/handoff/aplay-image.md section 3,
- * docs/handoff/analog-engine.md), hardware-free: frames (UYVY 4:2:2) and 48 kHz stereo PCM in,
+/* Analog playout feed for the aplay image (docs/reference/fpga-aplay.md#out-stream-transport,
+ * docs/reference/analog-engine.md), hardware-free: frames (UYVY 4:2:2) and 48 kHz stereo PCM in,
  * the OUT stream out (pin_aplay's writer: one line record per timeline line with its samples and,
  * on content lines, its video; chunks tagged with their endpoint).
  *

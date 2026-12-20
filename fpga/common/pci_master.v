@@ -1,4 +1,4 @@
-// pci_master: the PCI transaction tunnel (docs/handoff/phase1-pci.md section 3). The host sends
+// pci_master: the PCI transaction tunnel (docs/reference/fpga-dv.md#master-the-transaction-tunnel). The host sends
 // entries {op, PCI command, byte enables, address, data}; this block runs each one and returns one
 // reply per entry. No init sequencer: configuration and every OHCI register access come from the host.
 //

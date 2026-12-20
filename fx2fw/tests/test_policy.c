@@ -216,6 +216,11 @@ static void test_lengths(void)
     CHECK(pol_req_len(FX2FW_OP_POWER, 3) == FX2FW_ST_OK);
     CHECK(pol_req_len(FX2FW_OP_POWER, 2) == FX2FW_ST_BAD_LEN);
     CHECK(pol_req_len(FX2FW_OP_POWER, 4) == FX2FW_ST_BAD_LEN);
+    /* 1.4: FPGA_STAMP read (2) or set (18); the handler refuses the lengths between */
+    CHECK(pol_req_len(FX2FW_OP_FPGA_STAMP, 2) == FX2FW_ST_OK);
+    CHECK(pol_req_len(FX2FW_OP_FPGA_STAMP, 2 + FX2FW_STAMP_LEN) == FX2FW_ST_OK);
+    CHECK(pol_req_len(FX2FW_OP_FPGA_STAMP, 3 + FX2FW_STAMP_LEN) == FX2FW_ST_BAD_LEN);
+    CHECK(!pol_needs_power(FX2FW_OP_FPGA_STAMP));
     /* none of the vendor opcodes is ours: a vendor command sent to us is answered UNKNOWN */
     {
         static const uint8_t vendor_ops[] = { 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09,

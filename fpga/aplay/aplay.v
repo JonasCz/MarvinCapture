@@ -1,7 +1,7 @@
 // aplay: analog playout image (design id 3) for the Pinnacle 700/710-USB (EP1C3T144C8).
-// Spec: docs/handoff/aplay-image.md. Stream format / common registers: docs/handoff/stream-format.md.
+// Spec: docs/reference/fpga-aplay.md. Stream format / common registers: docs/reference/stream-format.md.
 //
-// SAFETY (aplay-image.md section 2): outputs are SLRD 127, SLWR 128, PKTEND 130 (held 0), FIFOADR
+// SAFETY (docs/reference/fpga-aplay.md#safety-and-driven-pads): outputs are SLRD 127, SLWR 128, PKTEND 130 (held 0), FIFOADR
 // 131/132, SLOE 133, FD 144/1-7 (only inside a status-IN window: reg 20 b3, default off), AC-link
 // SDATA_OUT 57 and SYNC 61 (held 0 while the link is off), SDA 143 (open drain) and the pixel bus
 // 47-53/55 (= SAA7113 VPO = ADV7179 P0-P7, NEW: driven only while reg 20 b1 PIXOE = 1; powers up 0;
@@ -26,7 +26,7 @@ module aplay #(
     parameter integer FLUSH_PKT = 48000,      // pkt_in flush timer (1 ms at 48 MHz)
     parameter integer INCLK_PS  = 20833,      // IFCLK period for the PLL (48 MHz; a 30 MHz build: 33333 and its own SLRD_PS)
     parameter         SLRD_PS   = "19723"     // phase of the SLRD launch clock (PLL on IFCLK, ps; 19723 = 1.1 ns
-                                              // ahead of IFCLK at 48 MHz). Chosen by timing analysis, see aplay-image.md
+                                              // ahead of IFCLK at 48 MHz). Chosen by timing analysis, see docs/reference/fpga-aplay.md
 ) (
     input  wire       ifclk,
     input  wire       llc,
@@ -49,7 +49,7 @@ module aplay #(
     inout  wire [7:0] vpo
 );
     localparam [7:0] DESIGN_ID = 8'h03;
-    localparam [7:0] HDL_REV   = 8'h02;   // 2: the video line decoder (aplay-image.md 3.5)
+    localparam [7:0] HDL_REV   = 8'h03;   // 2: the video line decoder (docs/reference/fpga-aplay.md#video-line-coding); 3: soft reset (register 09)
     localparam integer NSLOT = 3;
     localparam integer LB    = 1440;
     localparam integer SS    = 1472;   // slot stride: 1440 video bytes, then 8 samples (32 bytes)
@@ -67,7 +67,8 @@ module aplay #(
     initial por = 5'd0;
     // synthesis translate_on
     wire rst = !por[4];
-    always @(posedge ifclk) if (rst) por <= por + 5'd1;
+    wire soft_rst;                           // regs_common register 09 = A5: the POR again (bitstream kept)
+    always @(posedge ifclk) if (soft_rst) por <= 5'd0; else if (rst) por <= por + 5'd1;
 
     // ------------------------------------------------------------------ common registers
     wire       sda_low;
@@ -84,7 +85,7 @@ module aplay #(
         .flags({1'b1, flagc, flagb, flaga}),
         .pkt_pulse(pkt_sent), .pkt_ep6(pkt_ep), .drop_n({2'd0, p_drop}), .uptime(uptime),
         .img_wr(img_wr), .img_addr(img_addr), .img_wdata(img_wdata), .img_rd_data(img_rd),
-        .ptr(ptr), .rd_stb(rd_stb), .ptr_wr(ptr_wr));
+        .ptr(ptr), .rd_stb(rd_stb), .ptr_wr(ptr_wr), .soft_rst(soft_rst));
 
     // ------------------------------------------------------------------ image registers
     reg  [7:0] r_ctl, r_src, r_out, r_chunk, r_stat, r_acidx, r_flash;
@@ -449,7 +450,7 @@ module aplay #(
             end
         end
     end
-    // 48-byte status block (aplay-image.md section 5); one mux shared by the record writer and I2C
+    // 48-byte status block (docs/reference/fpga-aplay.md#status-block); one mux shared by the record writer and I2C
     // counters from LLC / BIT_CLK: the snapshot; IFCLK values (flags, seq, records, packets, fill): live
     wire [7:0]   st_flags = {h_misc[5], h_misc[6], s_rdy[2], ntsc, perr_code, perr, h_misc[7]};
     wire [15:0]  z16 = 16'd0;

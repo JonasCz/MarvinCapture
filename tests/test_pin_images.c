@@ -146,7 +146,7 @@ static void test_verify_table(void)
     CHECK(pin_image_verify_in(&only_fx2, 1, "x.rbf", 0, img_acap, 100, &m, why, sizeof(why)) == PIN_IMAGE_NOT_LISTED,
           "an FX2 image's hash is not a bitstream");
 
-    CHECK(!strcmp(pin_image_design_name(1), "dv") && !strcmp(pin_image_design_name(0xe), "pciprobe") &&
+    CHECK(!strcmp(pin_image_design_name(1), "dv") && pin_image_design_name(0xe) == NULL &&
           pin_image_design_name(9) == NULL, "design names");
     printf("ok: manifest check against a test table\n");
 }

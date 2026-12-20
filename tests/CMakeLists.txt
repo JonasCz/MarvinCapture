@@ -89,19 +89,19 @@ target_compile_definitions(test_bootee PRIVATE FX2RAM_EEPROM_DIR="${CMAKE_SOURCE
 add_test(NAME pinnacle_bootee COMMAND test_bootee)
 set_tests_properties(pinnacle_bootee PROPERTIES SKIP_RETURN_CODE 77)   # no docs/datasheets (git-ignored)
 
-# The host 1394 stack's transport (docs/handoff/host-1394-transport.md): the tunnel transport brings an OHCI link up and runs transactions against a
+# The host 1394 stack's transport (docs/reference/host-1394.md): the tunnel transport brings an OHCI link up and runs transactions against a
 # model of the dv image's PCI layer + FW3226 (link-up, self-IDs, config ROM read, bus reset
 # mid-transaction, AR wrap, lost events, the I2C entry protocol).
 add_executable(test_p1394_tunnel test_p1394_tunnel.c p1394_ohci_model.c)
 target_link_libraries(test_p1394_tunnel PRIVATE pinnacle_core)
 add_test(NAME pinnacle_1394_tunnel COMMAND test_p1394_tunnel)
-# phase 3 (docs/handoff/phase3-dv-playout.md): the dvout image's identity, the I2C event drain and
+# phase 3 (docs/reference/fpga-dv.md#the-dvout-image): the dvout image's identity, the I2C event drain and
 # the IT context control
 add_executable(test_p1394_tunnel_it test_p1394_tunnel_it.c p1394_ohci_model.c)
 target_link_libraries(test_p1394_tunnel_it PRIVATE pinnacle_core)
 add_test(NAME pinnacle_1394_tunnel_it COMMAND test_p1394_tunnel_it)
 
-# pinnacle_fx2fw: the host side of our own FX2 firmware (docs/handoff/fx2-own-firmware.md): EP1
+# pinnacle_fx2fw: the host side of our own FX2 firmware (docs/reference/fx2-firmware.md): EP1
 # client against a fake device that answers as the firmware does, its refuse decisions taken by the
 # firmware's own fx2fw/src/policy.c, built once per board; the host policy mirror against board.h;
 # the takeover against a fake FX2 with the real ee700.bin / ee500.bin descriptors (and the embedded
@@ -145,9 +145,13 @@ if(PIN_TEST_PYTHON3)
     add_test(NAME images_manifest_current
         COMMAND ${PIN_TEST_PYTHON3} -I ${CMAKE_SOURCE_DIR}/scripts/images-manifest.py --check)
     set_tests_properties(images_manifest_current PROPERTIES SKIP_RETURN_CODE 77)
+    # every top-level port of each FPGA design is assigned in its .qsf to its board pin, inside the
+    # design's allow set, unused pins reserved as tri-stated inputs (scripts/re/check_pins.py)
+    add_test(NAME fpga_pin_assignments
+        COMMAND ${PIN_TEST_PYTHON3} -I ${CMAKE_SOURCE_DIR}/scripts/re/check_pins.py --root ${CMAKE_SOURCE_DIR})
 endif()
 
-# Analog engine tools (decode/analog, docs/handoff/analog-engine.md): anacheck (the VCR comparison /
+# Analog engine tools (decode/analog, docs/reference/analog-engine.md): anacheck (the VCR comparison /
 # LONG-line analysis of fw-acap-capture --raw dumps) and anabench (the host's analog capture path at
 # the real rate; the phone benchmark). anacheck_synth runs anacheck on synthetic dumps with known
 # faults that test_pin_anacap --write-dump makes (check_anacheck.cmake).

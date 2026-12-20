@@ -18,7 +18,7 @@
 
 /*
  * The virtual deck's 1394 target side over any p1394 transport (our dvout image's PCI tunnel,
- * docs/handoff/phase3-dv-playout.md section 9). The counterpart of pout_hw_link's request
+ * docs/reference/host-1394.md#isochronous-transmit-host-side). The counterpart of pout_hw_link's request
  * handling, without its device and transport code: the caller owns a pinnacle_1394_t that is
  * already set up (p1394_init, the tunnel transport attached, rom_avc_unit = 1 before
  * p1394_link_init) and hands it in. No libusb call is made from here.

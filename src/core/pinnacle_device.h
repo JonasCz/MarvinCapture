@@ -48,7 +48,7 @@ extern "C" {
 #define PINNACLE_EP_CONFIG_IN  0x81
 #define PINNACLE_EP_CMD_OUT    0x02 /* alt 0: FPGA load data (our firmware, optional); vendor-era name */
 #define PINNACLE_EP_CMD_IN     0x84 /* replies/status for the command channel */
-/* Our images' streaming set-up (our firmware, fx2-own-firmware.md section 12): alt 3 = capture,
+/* Our images' streaming set-up (our firmware, docs/reference/fx2-firmware.md#decisions): alt 3 = capture,
  * the 512-byte packet stream (src/engine/pin_fpkt.h) on both IN endpoints, EP2 and EP6 quad. */
 #define PINNACLE_ALT_SETTING_CAPTURE 3
 #define PINNACLE_EP_VIDEO_IN 0x82
@@ -212,7 +212,7 @@ pinnacle_status_t pinnacle_read_guid(pinnacle_device_t *dev, uint32_t *guid_hi, 
 pinnacle_status_t pinnacle_identify_guid(const char *device_id, uint32_t *guid_hi, uint32_t *guid_lo);
 
 /* MovieBox Deluxe: the per-unit GUID is in its C0 ID EEPROM (7-bit I2C 0x50, 24C01, 1-byte
- * addressing; docs/handoff/fx2-deluxe-firmware.md section 8): 0x74-0x77 the GUID's low word,
+ * addressing; docs/reference/fx2-firmware.md#deluxe-id-eeprom-read): 0x74-0x77 the GUID's low word,
  * 0x78-0x7B its high word (Pinnacle OUI 00308d + 12), both big-endian, 0x7C-0x7F the low word
  * again (0x70-0x73 hold the box label's first 9 digits). pinnacle_read_guid reads it: with the
  * vendor firmware through its I2C op 02 (two 8-byte random reads at 0x74 and 0x78), with ours

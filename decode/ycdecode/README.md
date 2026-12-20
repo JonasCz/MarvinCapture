@@ -36,7 +36,7 @@ What it does (src/decoder.rs has the details):
   (3 x threads + 2 pieces: S-Video 24 lines a piece, about a frame; composite one field a piece, up
   to 13 frames with 8 threads, when the input comes faster than real time: a replay, a backlog);
   `wait_one()` (C: `mcd_wait`, decoder ABI 4) waits for the oldest piece and takes the frames it
-  finishes, without handing out partial work (the app's slots wait with it: analog-engine.md
+  finishes, without handing out partial work (the app's slots wait with it: docs/reference/analog-engine.md
   "Keeping up"); `flush()` (C: `mcd_push` with length 0) waits for the rest at the end of a stream.
   Any thread count gives the same bytes.
 - **SIMD.** The kernels use eight f32 lanes (`src/lanes.rs`: NEON, SSE2 or AVX via `core::arch`,

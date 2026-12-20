@@ -15,7 +15,7 @@
  * along with this program. If not, see <https://www.gnu.org/licenses/>.
  */
 
-/* Synthetic record streams of the acap / araw images (docs/handoff/acap-image.md section 2), for
+/* Synthetic record streams of the acap / araw images (docs/reference/fpga-acap.md#record-format), for
  * the analog engine's tests, the decode benchmark and the analysis tool's self-test. Header only.
  *
  * Source model: a line-locked source, PAL 625 x 864 LLC pairs or NTSC 525 x 858, sample k of the
@@ -26,7 +26,7 @@
  * optionally coded by the reference encoder (pin_acap_code_raw). Events: sync loss (synthetic
  * lines every line_pairs + 32 pairs, RESYNC after), extra / missing lines in a field (VCR),
  * flagged lines (LONG, SHORT, ...), VDROP, records dropped by the FPGA, packets lost in
- * transport. Packets: the stream-format.md 512-byte packets, alternately on both endpoints. */
+ * transport. Packets: the docs/reference/stream-format.md 512-byte packets, alternately on both endpoints. */
 
 #ifndef ANACAP_SYNTH_H
 #define ANACAP_SYNTH_H

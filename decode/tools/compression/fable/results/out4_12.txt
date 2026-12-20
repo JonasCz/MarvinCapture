@@ -1,8 +1,0 @@
-
-== bad tape C*
-  LS4 1 class /16                      Rice 1.830  +k/class 1.830  +pair-mode 1.851 | H0 1.740  idealAC 1.671
-  LS4 4 amplitude classes /16          Rice 1.761  +k/class 1.752  +pair-mode 1.792 | H0 1.715  idealAC 1.657
-  NEAR=1 LS4 1 class                   Rice 1.174  +k/class 1.174  +pair-mode 0.793 | H0 0.680  idealAC 0.634 | maxerr 1 PSNR 50.3 dB
-  NEAR=1 LS4 4 classes                 Rice 1.149  +k/class 1.148  +pair-mode 0.719 | H0 0.611  idealAC 0.567 | maxerr 1 PSNR 50.5 dB
-  NEAR=2 LS4 1 class                   Rice 1.085  +k/class 1.085  +pair-mode 0.546 | H0 0.402  idealAC 0.377 | maxerr 2 PSNR 46.0 dB
-  NEAR=2 LS4 4 classes                 Rice 1.064  +k/class 1.064  +pair-mode 0.456 | H0 0.339  idealAC 0.272 | maxerr 2 PSNR 47.2 dB

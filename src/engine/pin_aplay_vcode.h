@@ -15,7 +15,7 @@
  * along with this program. If not, see <https://www.gnu.org/licenses/>.
  */
 
-/* Lossless video coding of aplay line records (docs/handoff/aplay-image.md section 3.5): the host
+/* Lossless video coding of aplay line records (docs/reference/fpga-aplay.md#video-line-coding): the host
  * encoder and a bit-exact C model of the FPGA decoder (fpga/aplay/aplay_dec.v).
  *
  * A content line (1440 bytes Cb Y Cr Y ...) is sent raw (flags b1:0 = 0) or coded:

@@ -1,9 +1,0 @@
-#!/usr/bin/env python3
-"""Offline stand-in for MarvinCaptureCLI (board_map_700.py --selftest)."""
-import sys
-a = sys.argv[1:]
-if "--list-devices" in a:
-    print("usb:1-1  Pinnacle Studio 700-USB  2304:0227  ready\nusb:1-2  Pinnacle Studio 500-USB  2304:021a  ready")
-elif "--capture" in a:
-    open(a[a.index("--capture") + 1], "wb").write(b"fake")
-    print("captured (fake)")

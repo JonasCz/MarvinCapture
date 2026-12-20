@@ -1,5 +1,5 @@
-// acap_coder: the lossless line coder of acap (docs/handoff/acap-image.md section 6, bitstream
-// docs/handoff/codec-reference.md, golden model src/engine/pin_codec.c + pin_acap_code_raw()).
+// acap_coder: the lossless line coder of acap (docs/reference/fpga-acap.md#the-line-coder-in-araw, bitstream
+// docs/reference/codec.md, golden model src/engine/pin_codec.c + pin_acap_code_raw()).
 //
 // A record filter between the producer (acap_vprod) and the record FIFO (rec_fifo PATCH port). It
 // codes raw-mode records (S-Video pairs: two lanes; decimated: one lane) and passes everything else

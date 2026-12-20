@@ -9,7 +9,7 @@ cycle brings the vendor firmware back.
 first load** (checklist in the design doc).
 
 Design, memory map, EP1 protocol (byte layouts), register values, load procedure, risks:
-[docs/handoff/fx2-own-firmware.md](../docs/handoff/fx2-own-firmware.md).
+[fx2-firmware.md](../docs/reference/fx2-firmware.md).
 
 ```sh
 make            # 4 images: build/{marvin56,deluxe}-{full,minimal}/

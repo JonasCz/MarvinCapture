@@ -15,13 +15,13 @@
  * along with this program. If not, see <https://www.gnu.org/licenses/>.
  */
 
-/* Capture outputs of the acap / araw images (docs/handoff/acap-image.md), hardware-free: what
+/* Capture outputs of the acap / araw images (docs/reference/fpga-acap.md), hardware-free: what
  * MarvinFpgaTool fw-acap-capture does with pin_acap's callbacks, and the register values it
  * writes. pin_acap itself parses the records, fills audio gaps with silence and decodes coded raw
  * records; this file turns its output into files:
  *
  *   - pin_wav_*: a streaming 16-bit PCM WAV (sizes patched at the end)
- *   - pin_acapout_raw_*: raw records (pin_acap on_raw) -> the rawcap .u8 (docs/reference/rawcap.md: one
+ *   - pin_acapout_raw_*: raw records (pin_acap on_raw) -> the rawcap .u8 (docs/reference/fpga-acap.md#raw-saa7113-samples: one
  *     byte per sample in capture order, Y first in S-Video); records lost in transport are filled
  *     with repeats of the last pair so the time base stays right (as MarvinRawCapture does);
  *     two-byte records delivered before the Y / C phase is known are held (up to hold_max bytes)
@@ -100,7 +100,7 @@ int pin_acapout_raw_finish(pin_acapout_raw_t *w);
 const pin_acapout_raw_stats_t *pin_acapout_raw_stats(const pin_acapout_raw_t *w);
 void pin_acapout_raw_free(pin_acapout_raw_t *w);
 
-/* BASE.txt of a raw capture (keys as MarvinRawCapture's, docs/reference/rawcap.md) */
+/* BASE.txt of a raw capture (keys as MarvinRawCapture's, docs/reference/fpga-acap.md#raw-saa7113-samples) */
 typedef struct {
     const char *base;           /* the file names BASE.u8 / BASE.wav */
     const char *source;         /* e.g. "MarvinFpgaTool fw-acap-capture, araw image" */
@@ -190,7 +190,7 @@ pin_acapout_codec_step_t pin_acapout_codec_next(pin_acapout_codec_t *c, uint8_t 
 /* Fixed front-end gain of the SAA7113 in ADC bypass (araw), dB * 10: the minimum, -3 dB. With the
  * AGC (the vendor set-up) S-Video sync tips sat at code 0 (hardware 2026-12-18: `tipclip` 0.999) and
  * the gain ramped for ~1.9 s after every start; at -3 dB line-locked sync tips sit at 14-17 with
- * peaks ~208 (rawcap, docs/reference/rawcap.md). */
+ * peaks ~208 (rawcap, docs/reference/fpga-acap.md#raw-saa7113-samples). */
 #define PIN_ACAPOUT_BYPASS_GAIN_DB10 (-30)
 
 /* ---- stream stall ---- */

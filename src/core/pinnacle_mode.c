@@ -63,12 +63,12 @@ const char *pinnacle_mode_name(pinnacle_mode_t mode)
     return r ? r->name : "none";
 }
 
-/* The USB queue per mode (app-integration.md section 9). Rates: DV 25 Mbit/s with framing ~3.7 MB/s
- * (HDV less); acap ~21.6 MB/s with packets (acap-image.md); araw coded ~11 MB/s (analog-engine.md;
+/* The USB queue per mode (docs/reference/core-runtime.md#usb-stream-queue-policy). Rates: DV 25 Mbit/s with framing ~3.7 MB/s
+ * (HDV less); acap ~21.6 MB/s with packets (docs/reference/fpga-acap.md); araw coded ~11 MB/s (docs/reference/analog-engine.md;
  * uncoded 28 MB/s, so a noisy picture gets ~40 % of the time); dvout OUT the DV rate, aplay OUT ~21 MB/s.
  * Sizes: DV 4 KiB: the dv image pads a packet after 1 ms (never a short data packet: fixed 512-byte
  * packets with a CRC) and, once the streams have been idle for 0.55-1.1 ms more, ends the host's transfer
- * with a zero-length packet on each endpoint that got data (dv-image.md section 15), so an AV/C event
+ * with a zero-length packet on each endpoint that got data (docs/reference/fpga-dv.md#zero-length-packet-after-idle), so an AV/C event
  * record reaches the host within ~2.1 ms of its commit even while no DV flows (deck commands before PLAY;
  * FCP write responses are due within ~100 ms). 512 B (one read per packet) stays the fallback setting
  * ([USB] dv_transfer_bytes = 512; the round-13 A/B compares 512 / 4 KiB / 16 KiB).
@@ -77,7 +77,7 @@ const char *pinnacle_mode_name(pinnacle_mode_t mode)
  * data at idle (pin_fpkt gives up the unfinished packets after 1 s), not only latency (review S2). So
  * the 4 KiB here is only what the table asks for: pinnacle_mode_usbq_fw clamps DV reads to 512 B
  * (same queued time) unless the running firmware advertises FX2FW_FEAT_ZEROLENIN in its PROBE reply
- * (fx2-own-firmware.md section 19 PENDING 2; a runtime check, no compile-time switch).
+ * (docs/reference/fx2-firmware.md#i2c-speed PENDING 2; a runtime check, no compile-time switch).
  * acap 8 KiB (docs/reference/analog.md:
  * no losses at 8 / 4 KiB on the Intel xHCI host that lost data at 64 KiB). OUT: the images' chunk (32 x
  * 512 = 16 KiB, register 23 / IT 61 default), alternated between EP 0x02 and EP 0x06. */

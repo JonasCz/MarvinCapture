@@ -1,7 +1,7 @@
 /* 4 lines (3,456 samples) of araw composite from the hardware: round 13 (2026-12-19), the 500's
  * composite input (meant: the Deluxe's aplay colour bars) araw decimated (one byte per pair). It holds
  * NO PICTURE: a flat level (59-60 here, 56-83 in the whole capture, no sync tips: the composite input
- * was dead, acap-image.md 15.4); coder test data only, not bars.
+ * was dead, docs/reference/fpga-acap.md#hardware-results); coder test data only, not bars.
  * build/hw-tests-round13-2026-12-19/r13/500-61702907/run1/stable-araw.u8 at byte 432,000,000
  * (record 1,000,000 of 432 pairs). Generated; test data for test_pin_acap (one-lane coder). */
 static const unsigned char g_comp_slice[3456] = {

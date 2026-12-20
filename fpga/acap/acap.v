@@ -5,7 +5,7 @@
 //   araw  (build.sh raw: HAS_656=0 HAS_RAW=1 HAS_GEN=0 DESIGN=4 CODER_2D=1)
 //                                 raw mode (rawcap) + per-line audio + the lossless line coder
 // Format version 2: one record per line period carrying its video (optional) and its AC'97 audio.
-// Spec: docs/handoff/acap-image.md; packets and common registers: docs/handoff/stream-format.md.
+// Spec: docs/reference/fpga-acap.md; packets and common registers: docs/reference/stream-format.md.
 //
 // SAFETY: the only outputs are FD (144, 1-7; driven only while streams are enabled), SLRD 127 (0),
 // SLWR 128, PKTEND 130 (0), FIFOADR 131/132, SLOE 133 (0), SDATA_OUT 57, SYNC 61 and SDA 143 (open
@@ -18,10 +18,10 @@
 // (quasi-static mode bits, status, PLL lock).
 //
 // LLC clock (round 11, 2026-12-18): on the 500 the LLC net carried an extra (rarely a missing) edge
-// while the AC'97 codec ran (docs/rawcap.md "Y/C order"); clocked directly, the LLC side then took one
+// while the AC'97 codec ran (docs/reference/fpga-acap.md#yc-order); clocked directly, the LLC side then took one
 // VPO byte twice (raw: the Y/C pairing slips by a byte; BT.656: LONG lines). Root cause: SDATA_OUT
 // (pad 57) at 24 mA coupling onto LLC; the fix is SDATA_OUT / SYNC at minimum current (acap.qsf), and
-// with it the direct clock is clean (acap-image.md section 12, round 11). So the default is again
+// with it the direct clock is clean (docs/reference/fpga-acap.md#hardware-results, round 11). So the default is again
 // LLC straight from pin 17 (LLC_PLL = 0: acap, acap30, araw); register 35 then stays 0 and 30 b3 means
 // "an LLC edge in the last 80 us". The PLL build (LLC_PLL = 1: build.sh LLC_PLL=1 -> acap_pll,
 // araw_pll) stays for the VHS comparison (a VCR's head-switch steps: the direct clock cannot lose
@@ -34,7 +34,7 @@
 // reset then (lock filtered in IFCLK: lk_ok); a restart inside a stream flags the next record (line
 // flags b7 CLK) and is counted (register 35). Register 3d b3 tells the builds apart.
 //
-// DIAG = 1 (acap_diag, build.sh diag / diag30; BT.656 only, acap-image.md section 14): the LONG-line
+// DIAG = 1 (acap_diag, build.sh diag / diag30; BT.656 only, docs/reference/fpga-acap.md#long-line-diagnostics): the LONG-line
 // diagnostics of acap_diag.v. Same pads, drive and lint as acap. Adds: a free 4-bit Gray counter of
 // LLC edges (the step detector's input), the LLC side's L / S words per period, a 12-byte trailer per
 // record (byte 5 b6), registers 36-3c and the trace window 80-ff, and an IFCLK pin stage for FD / SLWR /
@@ -57,7 +57,7 @@ module acap #(
     parameter         LLC_PS   = "0",      // PLL output phase vs LLC at the VPO registers (ps; acap.sdc)
     parameter integer DIAG     = 0,        // LONG-line diagnostics (acap_diag; BT.656 images only)
     parameter integer ACDIAG   = 0         // AC-link diagnostics (acap_acd: the old BIT_CLK-clocked receiver
-                                           // + per-sample measurements, acap-image.md section 16.5; BT.656, DIAG = 0)
+                                           // + per-sample measurements, docs/reference/fpga-acap.md#ac-link-audio-on-ifclk; BT.656, DIAG = 0)
 ) (
     input  wire       ifclk,
     input  wire       llc,
@@ -81,7 +81,7 @@ module acap #(
     inout  wire       i2c_sda
 );
     localparam [3:0] DESIGN_ID = DESIGN;
-    localparam [7:0] HDL_REV   = 8'h05;    // format version 2; rev 3: AC-link gate (20 b6), register 34, raw STRAY / LONG;
+    localparam [7:0] HDL_REV   = 8'h06;    // 6: soft reset (register 09); format version 2; rev 3: AC-link gate (20 b6), register 34, raw STRAY / LONG;
                                            // rev 4: LLC through PLL1, line flag b7 CLK, register 35, raw slip guard (SLIP b3);
                                            // rev 5: the AC-link on IFCLK (BIT_CLK sampled + glitch filter), register 3f
 
@@ -91,7 +91,8 @@ module acap #(
     initial por = 5'd0;
     // synthesis translate_on
     wire rst = !por[4];
-    always @(posedge ifclk) if (rst) por <= por + 5'd1;
+    wire soft_rst;                           // regs_common register 09 = A5: the POR again (bitstream kept)
+    always @(posedge ifclk) if (soft_rst) por <= 5'd0; else if (rst) por <= por + 5'd1;
 
     // ------------------------------------------------------------------ common registers
     wire       sda_low;
@@ -111,7 +112,7 @@ module acap #(
         .flags({flagd, flagc, flagb, flaga}),
         .pkt_pulse(pkt_sent), .pkt_ep6(pkt_ep), .drop_n({2'd0, p_drop}), .uptime(uptime),
         .img_wr(img_wr), .img_addr(img_addr), .img_wdata(img_wdata), .img_rd_data(img_rd),
-        .ptr(ptr), .rd_stb(rd_stb), .ptr_wr(ptr_wr));
+        .ptr(ptr), .rd_stb(rd_stb), .ptr_wr(ptr_wr), .soft_rst(soft_rst));
 
     // ------------------------------------------------------------------ image registers
     reg [7:0]  r_mode;

@@ -657,11 +657,16 @@ def main():
         read_ports('ports_48rel')
         ep1([0x42, 0x54, 2, 0], 'fb_hold', 10)
         s.cmds.append('set hw port[0] 0xff')     # CONF_DONE reads high again (end of load)
+        # FPGA_STAMP (1.4, 500/700 build): set with CONF_DONE high, read back; FPGA_BEGIN clears it
+        ep1([0x65, 0x70] + list(range(0x40, 0x50)), 'stamp_set', 20)
+        ep1([0x65, 0x71], 'stamp_rd', 20)
+        ep1([0x65, 0x72, 1, 2, 3], 'stamp_badlen', 20)
         # FPGA load over EP1 at 48 MHz (switched while nCONFIG is low); nSTATUS
         # reads high in the simulator (pins float high)
         ep1([0x60, 0x40, 4, 0, 0, 0, 0x06, 50, 0], 'fpga_begin', 5)
         s.read('fpga_begin_ifc', 'xram', X['IFCONFIG'])
         read_ports('ports_fpga')
+        ep1([0x65, 0x73], 'stamp_after_begin', 20)
         ep1([0x61, 0x41, 0xA5, 0x5A, 0xFF, 0x00], 'fpga_data', 7)
         ep1([0x61, 0x42, 0x01], 'fpga_over', 3)
         ep1([0x62, 0x43, 0x10, 0x00], 'fpga_end', 15)
@@ -797,7 +802,14 @@ def main():
         expect('FPGA_END header (CONF_DONE high in sim)', fe[:3], [0x62, 0x43, 0x00])
         expect('FPGA_END shifted 4', fe[11:15], [4, 0, 0, 0])
     if full:
-        expect('probe proto 1.3', p[7:9], [1, 3])
+        expect('probe proto 1.4', p[7:9], [1, 4])
+        if board == 0:
+            expect('FPGA_STAMP set (CONF_DONE high)', res['stamp_set'], [0x65, 0x70, 0x00, 1] + list(range(0x40, 0x50)))
+            expect('FPGA_STAMP read back', res['stamp_rd'], [0x65, 0x71, 0x00, 1] + list(range(0x40, 0x50)))
+            expect('FPGA_STAMP bad length', res['stamp_badlen'][:3], [0x65, 0x72, 0x02])
+            expect('FPGA_STAMP cleared by FPGA_BEGIN', res['stamp_after_begin'][:4], [0x65, 0x73, 0x00, 0])
+        else:  # no code space on the Deluxe
+            expect('FPGA_STAMP not built (Deluxe)', res['stamp_rd'][:3], [0x65, 0x71, 0x09])
         expect('probe features incl. IFCLK_AT_LOAD, ZEROLENIN (+ POWER on the 500/700)', [p[17]], [0xDF if board == 0 else 0x9F])
         if board == 0:
             expect('IFCLK op refused while CONF_DONE high', res['ifclk_live'], [0x43, 0x44, 0x07, 0xA3])

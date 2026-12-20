@@ -87,7 +87,7 @@ size_t pin_aplayout_adv_regs(int ntsc, uint8_t (*out)[2], size_t cap)
 {
     /* MR0 standard + luma filter, MR1 0x10 (all three DACs on), MR2 0, MR3 0x08 (DAC A = Y, B = CVBS,
      * C = C: S-Video and composite at once), MR4; TR0 0x08 (subordinate mode 0: EAV / SAV, BLANK
-     * input off), TR1 0; the subcarrier (FSC 0-3). analog-playout-re.md section 6, round13-lib.sh. */
+     * input off), TR1 0; the subcarrier (FSC 0-3). docs/reference/fpga-aplay.md#encoder-set-up, round13-lib.sh. */
     const uint8_t pal[] = { 0x05, 0x10, 0x00, 0x08, 0x00, 0x08, 0x00, 0xcb, 0x8a, 0x09, 0x2a };
     const uint8_t nts[] = { 0x00, 0x10, 0x00, 0x08, 0x10, 0x08, 0x00, 0x1e, 0x7c, 0xf0, 0x21 };
     const uint8_t regs[] = { 0x00, 0x01, 0x02, 0x03, 0x04, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c };
@@ -947,7 +947,7 @@ static void play(pin_playout_t *p)
     uint64_t pushed = 0, last_poll = 0, audio_pushed = 0;
     /* The lead is bounded in TIME, not only in bytes. The transfer pool holds the aplay row's
      * queued_ms of the stream at its raw rate (21.6 MB/s); the image takes the stream at the
-     * timeline's pace, so with the line coding (aplay-image.md 3.5: 3-10x fewer bytes) the same pool
+     * timeline's pace, so with the line coding (docs/reference/fpga-aplay.md#video-line-coding: 3-10x fewer bytes) the same pool
      * held seconds of timeline: the last transfers waited longer than the 2 s transfer timeout and
      * the playout failed "transfer timed out" after ~3 s (700, 2026-12-20). So lines are made only
      * while the host's TL is less than queued_ms ahead of the image's TL: the status read every

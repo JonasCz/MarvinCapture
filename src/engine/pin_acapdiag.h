@@ -15,7 +15,7 @@
  * along with this program. If not, see <https://www.gnu.org/licenses/>.
  */
 
-/* The acap_diag image's LONG-line diagnostics, host side, hardware-free (acap-image.md section 14;
+/* The acap_diag image's LONG-line diagnostics, host side, hardware-free (docs/reference/fpga-acap.md#long-line-diagnostics;
  * HDL fpga/acap/acap_diag.v).
  *
  * Every record of acap_diag ends with a 12-byte trailer (record byte 5 b6; pin_acap strips it and
@@ -55,7 +55,7 @@ extern "C" {
 #define PIN_ACAPDIAG_TRACE_N 512      /* entries */
 #define PIN_ACAPDIAG_TRACE_PAGE 32    /* entries per I2C page (128 bytes at 80-ff) */
 
-/* image registers (acap-image.md section 14) */
+/* image registers (docs/reference/fpga-acap.md#long-line-diagnostics) */
 enum {
     PIN_ACAPDIAG_REG_DETP = 0x36,     /* 36-37 + detections this stream (u16 LE, sat) */
     PIN_ACAPDIAG_REG_DETN = 0x38,     /* - detections (sat 255) */

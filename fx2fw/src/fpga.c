@@ -19,6 +19,12 @@ static __data uint8_t fpga_src_ep2;
 static __data uint8_t fpga_overrun;
 static __xdata uint32_t fpga_remaining;
 __xdata uint32_t fpga_shifted;
+/* FPGA_STAMP (fx2fw_proto.h): the host's stamp of the running image; cleared on anything that may
+ * reconfigure or unpower the FPGA (fpga_begin, power.c) */
+#if FPGA_STAMP_BUILT
+static __xdata uint8_t fpga_stamp[FX2FW_STAMP_LEN];
+__data uint8_t fpga_stamp_set;    /* FPGA_STAMP_CLEAR() (fw.h) */
+#endif
 
 /* shift_cnt bytes from shift_src out to the FPGA */
 static const __xdata uint8_t * __data shift_src;
@@ -270,6 +276,7 @@ uint8_t fpga_begin(const __xdata uint8_t *args, __xdata uint8_t *out)
     if (pulse < 40)
         pulse = 50;
 
+    FPGA_STAMP_CLEAR(); /* the image is about to go */
     fpga_state = FX2FW_FPGA_IDLE;
 #if FPGA_LOADER_UART1
     SCON1 = 0x20; /* mode 0, SM2 = 1: shift clock CLKOUT/4 (vendor value) */
@@ -386,3 +393,28 @@ void fpga_abort(void)
         fpga_state = FX2FW_FPGA_IDLE;
     fpga_src_ep2 = 0;
 }
+
+#if FPGA_STAMP_BUILT
+/* d / n: the request's argument bytes (0 = read, FX2FW_STAMP_LEN = set); out: 17 bytes. Compact (the
+ * 500/510/700/710 build only: fw.h): the stamp bytes are the last ones set,
+ * meaningful only with out[0] = 1. */
+uint8_t fpga_stamp_op(const __xdata uint8_t *d, uint8_t n, __xdata uint8_t *out)
+{
+    uint8_t i, st = FX2FW_ST_OK, ok = (uint8_t)(fpga_state == FX2FW_FPGA_IDLE && FPGA_CONF_DONE());
+    if (n) {
+        if (n != FX2FW_STAMP_LEN)
+            return FX2FW_ST_BAD_LEN;
+        if (ok)
+            fpga_stamp_set = 1;
+        else
+            st = FX2FW_ST_STATE;
+    }
+    out[0] = (uint8_t)(ok & fpga_stamp_set);
+    for (i = 0; i < FX2FW_STAMP_LEN; i++) {
+        if (n && !st)
+            fpga_stamp[i] = d[i];
+        out[1 + i] = fpga_stamp[i];
+    }
+    return st;
+}
+#endif

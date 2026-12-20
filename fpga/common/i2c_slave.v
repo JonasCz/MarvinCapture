@@ -1,10 +1,10 @@
-// i2c_slave: register-port I2C slave (from fpga/rawcap, proven on the 700-USB).
+// i2c_slave: register-port I2C slave (from the former rawcap image, proven on the 700-USB).
 // Register pointer = first byte written, auto-increment; reads continue at the pointer.
 // SCL is an input only, SDA is only ever pulled low (sda_low; the top level makes the open drain).
 // Added for the common register file: rd_stb (combinational) is high in the cycle in which the
 // byte at `ptr` is loaded for transmission (rd_data is sampled at the end of that cycle), so a
 // register file can latch other bytes at the same clock edge; ptr_wr pulses when the pointer is
-// written.
+// written. bus_stop pulses with a STOP condition on the bus (any address).
 // rst (synchronous) and a bus timeout: when a transfer is in progress and SCL has not changed for
 // TIMEOUT clocks (default 1,500,000 = 50 ms at 30 MHz), the slave goes idle and releases SDA, so a
 // master that abandons a read while we hold SDA low cannot leave the bus stuck.
@@ -23,7 +23,8 @@ module i2c_slave #(
     output reg  [7:0] ptr,
     input  wire [7:0] rd_data,
     output wire       rd_stb,
-    output reg        ptr_wr
+    output reg        ptr_wr,
+    output wire       bus_stop        // a STOP condition this cycle (regs_common's soft reset waits for it)
 );
     reg [2:0] scl_s, sda_s;
     reg [3:0] scl_h, sda_h;
@@ -42,6 +43,7 @@ module i2c_slave #(
     wire stop  = scl && scl_d && !sda_d && sda;
     wire rise  = scl && !scl_d;
     wire fall  = !scl && scl_d;
+    assign bus_stop = stop;
 
     localparam S_IDLE = 3'd0, S_ADDR = 3'd1, S_AACK = 3'd2, S_WR = 3'd3, S_WACK = 3'd4, S_RD = 3'd5, S_RACK = 3'd6;
     reg [2:0] st;

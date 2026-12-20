@@ -1,8 +1,0 @@
-
-== bars good C
-  LS4 1 class /16                      Rice 2.412  +k/class 2.412  +pair-mode 2.421 | H0 2.542  idealAC 2.321
-  LS4 4 amplitude classes /16          Rice 2.620  +k/class 2.609  +pair-mode 2.648 | H0 2.765  idealAC 2.517
-  NEAR=1 LS4 1 class                   Rice 1.459  +k/class 1.459  +pair-mode 1.304 | H0 1.302  idealAC 1.171 | maxerr 1 PSNR 50.1 dB
-  NEAR=1 LS4 4 classes                 Rice 1.519  +k/class 1.521  +pair-mode 1.365 | H0 1.410  idealAC 1.251 | maxerr 1 PSNR 50.2 dB
-  NEAR=2 LS4 1 class                   Rice 1.254  +k/class 1.254  +pair-mode 0.954 | H0 0.877  idealAC 0.805 | maxerr 2 PSNR 45.6 dB
-  NEAR=2 LS4 4 classes                 Rice 1.284  +k/class 1.284  +pair-mode 1.055 | H0 0.974  idealAC 0.895 | maxerr 2 PSNR 45.8 dB

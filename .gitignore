@@ -64,9 +64,6 @@ docs/datasheets/
 docs/datasheets
 # FPGA build outputs, except the shipped images and their lint (scripts/app-images.sh APP_IMAGES):
 # those are tracked at their build path, so the manifest, the packagers and CI use the same files.
-fpga/rawcap/out/
-fpga/pinmon/out/
-fpga/pciprobe/out/
 fpga/sim/out/
 fpga/dv/out/*
 !fpga/dv/out/dv.rbf

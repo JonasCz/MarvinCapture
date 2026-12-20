@@ -18,7 +18,7 @@
 
 /*
  * Hardware modes and the one place that answers "which FPGA image does this mode take on this
- * model" (docs/handoff/app-integration.md). A data table: a new image (or a model that needs a
+ * model" (docs/reference/core-runtime.md). A data table: a new image (or a model that needs a
  * different one) is a row, nothing else. The image is named by its manifest name
  * (src/core/pin_images_manifest.c); its clock / reset policy (IFCLK, PRST#) comes from the
  * manifest entry, not from here. The image file is looked for by its file name in the image

@@ -14,7 +14,7 @@ extern "C" {
 
 #define MCD_ABI_VERSION 4u   /* 3: NTSC (standard 1), MCD_SEP_2D; 4: mcd_wait */
 
-#define MCD_NO_TBC        1u   /* lines cut at the flywheel's prediction, not each one measured */
+/* 1u: was MCD_NO_TBC (lines cut at the flywheel's prediction); removed, ignored: every line is measured */
 #define MCD_NO_DELAY_LINE 2u   /* no PAL delay line */
 #define MCD_FORCE_COLOUR  4u   /* no colour killer */
 #define MCD_SEP_1D        8u   /* composite: 1-D band-pass Y/C separation, not Transform PAL */

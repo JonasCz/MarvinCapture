@@ -103,8 +103,8 @@ ir_bench ir
 if [ "${1:-}" != "quick" ]; then
     echo "== dv image at IFCLK 48 MHz (logic only: the FW3226's PCI clock is rated 33 MHz)"
     dv_bench mhz48 -Ptb_dv.HALF=10.417
-    echo "== dv image with the trace and the test source (build.sh dbg options), LEAN = 0 (INTA# monitor etc.)"
-    dv_bench full -Ptb_dv.HAS_TRACE=1 -Ptb_dv.HAS_TEST=1 -Ptb_dv.LEAN=0
+    echo "== dv image with the trace and the test source (build.sh dbg options)"
+    dv_bench full -Ptb_dv.HAS_TRACE=1 -Ptb_dv.HAS_TEST=1
     echo "== dv image, fast DEVSEL# / no wait state and slow / 3 wait states at the model"
     dv_bench fast -Ptb_dv.DEVSEL_CLK=1 -Ptb_dv.TW=0
     dv_bench slow -Ptb_dv.DEVSEL_CLK=3 -Ptb_dv.TW=3

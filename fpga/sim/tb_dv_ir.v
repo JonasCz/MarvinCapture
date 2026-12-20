@@ -1,4 +1,4 @@
-// tb_dv_ir: the dv image's isochronous receive path (phase 2, docs/handoff/phase2-dv-capture.md)
+// tb_dv_ir: the dv image's isochronous receive path (phase 2, docs/reference/fpga-dv.md#isochronous-receive)
 // against fw3226_model's IR DMA (buffer-fill + isochHeader, its 4 KB IR FIFO, the master stub
 // honouring disconnect and Retry) and fx2_model, with pci_check watching every edge.
 // The host programs everything through the tunnel as p1394_transport_tunnel.c does (PCI set-up, IR
@@ -24,7 +24,7 @@
 // packet's record must be followed by a type 3 record (the host drops it), the loss shows as a DBC
 // break; a bad header resyncs the same way. Log lines: "B n" = the packet n was cut (its record's
 // payload is not checked), "Z" = the next packet has a bad header (discarded).
-// Revision 5 (ZLP after idle, dv-image.md section 15): the host model reads 8-packet (4 KiB)
+// Revision 5 (ZLP after idle, docs/reference/fpga-dv.md#zero-length-packet-after-idle): the host model reads 8-packet (4 KiB)
 // transfers; no zero-length packet while DV / HDV flows (including the 1 ms and the long host stall),
 // at least ZLP_GAP cycles after the last SLWR for every one (fx2_model), every transfer ended at the
 // end, data integrity unchanged (check_stream.py, check_dv_ir.py).
@@ -319,7 +319,7 @@ module tb_dv_ir;
         fw.ir_refetch = REFETCH;
         repeat (40) @(posedge clk);
         i2c_read(8'h20, 4);
-        if (rbuf[0] != 8'h44 || rbuf[1] != 8'h56 || rbuf[2] != 8'h05 || rbuf[3][2:0] != 3'd1) fail("identity: dv rev 5 with one extension stream");
+        if (rbuf[0] != 8'h44 || rbuf[1] != 8'h56 || rbuf[2] != 8'h07 || rbuf[3][2:0] != 3'd1) fail("identity: dv rev 7 with one extension stream");
         pa3 = 0; repeat (40) @(posedge clk);
         prst_n = 1; repeat (20) @(posedge clk);
         mask = 0;

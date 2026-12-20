@@ -14,7 +14,7 @@
 //           +coder_at=US register 2a = +coder only after US of streaming (the host's start: coder
 //                        off until it knows the Y / C phase)
 //           +llc_glitch=N an extra LLC edge at the FPGA pin (a 3 ns pulse in the low phase) every N
-//                        LLC periods (the 500's glitch, docs/rawcap.md "Y/C order"); the SAA7113 side
+//                        LLC periods (the 500's glitch, docs/reference/fpga-acap.md#yc-order); the SAA7113 side
 //                        (the VPO stimulus) does not see it
 //           +llc_miss=N  one LLC rising edge missing at the FPGA pin every N periods
 //           +llc_stop_at=US +llc_stop=US  LLC stops (low) for US after US of streaming (SAA7113 reset)
@@ -25,7 +25,7 @@
 //           period index and edge count (GLITCH / MISS p dbc), arms the trace (3a = 0d) before the
 //           stream, reads 36-3c and one trace page over I2C after it (REG / TPAGE lines) and dumps the
 //           whole ring (TRACE lines, by hierarchy) for check_acapdiag.py.
-//           AC-link (acap-image.md section 16.5): +bclk_hi=PS BIT_CLK high time (default half of 81.38 ns;
+//           AC-link (docs/reference/fpga-acap.md#ac-link-audio-on-ifclk): +bclk_hi=PS BIT_CLK high time (default half of 81.38 ns;
 //           EMP202 36-45 ns) +bclk_jit=PS random +-jitter per half period +bclk_seed=N;
 //           +runt_every=N one runt pulse on BIT_CLK at the FPGA pin only (the codec does not see it) in
 //           every N-th codec frame, at frame bits 10, 30, 60, 85, 150 in turn (+runt_bits=B: always B),

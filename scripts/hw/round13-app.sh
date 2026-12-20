@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Round 13, package D: the app's own path (our FX2 firmware + our images, no vendor fallback) on
-# hardware. docs/handoff/app-integration.md section 7 has the steps, the pass criteria and what to
-# record. Run from the repo root of a build of this branch, the images built (fpga/<image>/out) and
+# hardware. docs/handoff/open-items.md#app-integration lists what still needs checking on hardware;
+# Run from the repo root of a build of this branch, the images built (fpga/<image>/out) and
 # the manifest regenerated (python3 -I scripts/images-manifest.py --check passes).
 #
 #   scripts/hw/round13-app.sh [-d ID] STEP
@@ -16,7 +16,7 @@
 #   retry     a capture with --retry 2 over a tape with a known bad spot
 #   hdv       60 s HDV capture (HDV camcorder / deck)
 #   unplugfw  a capture during which the FireWire cable is pulled (by hand, when told)
-#   analog    analog capture through the app (app-integration.md section 5): a replayed synthetic dump
+#   analog    analog capture through the app (docs/reference/core-runtime.md#analog-in-the-app): a replayed synthetic dump
 #             first (no hardware), then acap on composite and S-Video, then araw (--decoder software,
 #             S-Video PAL) for 20 s each from a running source (a VCR / camera / the playout box):
 #             frames, concealment counters, sync losses, no USB packet loss. ANALOG_INPUTS="composite
@@ -24,7 +24,7 @@
 #   guidheld  the GUID check after another writer put a FOREIGN value in PCI config 70/74 since power-up
 #   usbab     A/B of the DV USB read size at the same queued time (512 B, 4 KiB = the default, 16 KiB):
 #             AV/C round trips with the deck stopped, then a 60 s capture each. Needs an FX2 firmware
-#             with ZEROLENIN (FX2FW_FEAT_ZEROLENIN, fx2-own-firmware.md section 19): refused without
+#             with ZEROLENIN (FX2FW_FEAT_ZEROLENIN, docs/reference/fx2-firmware.md#i2c-speed): refused without
 #   all       open, reopen, where, modes, capture, analog
 #
 # GUID check (owner 2026-12-19): no power cycle in the normal open. After dv is loaded the core writes
@@ -37,7 +37,7 @@
 # Reads and plays tape; writes files under ./round13-app/. Never writes any EEPROM (the core refuses
 # it; the firmware has no such command). The deck is stopped at the end of every capture step.
 #
-# MovieBox Deluxe (fw 0.7, fx2-own-firmware.md section 21): the app runs its I2C bus at 400 kHz like every
+# MovieBox Deluxe (fw 0.7, docs/reference/fx2-firmware.md#i2c-speed): the app runs its I2C bus at 400 kHz like every
 # box (pinnacle_bringup_i2c_khz; owner's measurement: ID EEPROM ST M24C01-W at 3.3 V, 2.7 kOhm pull-ups).
 # Fallback: settings [USB] deluxe_i2c_khz=100 (the log then shows "bringup: I2C 100 kHz ..., settings
 # override"). Around every CLI run on a Deluxe, all 128 ID-EEPROM bytes are dumped (MarvinFpgaTool
@@ -199,7 +199,7 @@ step_guidheld() {
 step_usbab() {
   # Per size: (1) AV/C round trips with no DV flowing (SPECIFIC INQUIRY of the play modes: the deck is
   # stopped, so only event records move; the dv image ends each USB read with a zero-length packet
-  # 0.55-1.1 ms after the stream goes idle, dv-image.md section 15), then (2) a 60 s capture with PLAY.
+  # 0.55-1.1 ms after the stream goes idle, docs/reference/fpga-dv.md#zero-length-packet-after-idle), then (2) a 60 s capture with PLAY.
   # The core's default is 4 KiB; 512 B is the fallback setting; 16 KiB the upper end.
   local size
   for size in 512 4096 16384; do
@@ -214,7 +214,7 @@ step_usbab() {
     if ! grep -q "dvlink: FX2 firmware ZEROLENIN: yes" "$OUT/usbab-idle-$size.log"; then
       echo "   STOP: the running FX2 firmware does not advertise ZEROLENIN (no 'dvlink: FX2 firmware ZEROLENIN: yes'"
       echo "   in $OUT/usbab-idle-$size.log): DV reads stay 512 B, the A/B needs the firmware rebuild"
-      echo "   (fx2-own-firmware.md section 19 PENDING 2)."
+      echo "   (docs/reference/fx2-firmware.md#i2c-speed PENDING 2)."
       fail=1
       return 0
     fi
@@ -236,7 +236,7 @@ step_usbab() {
   echo "   ZLP adds at most ~2.1 ms: 1 ms pad + 0.55-1.1 ms idle); no AV/C timeout; the capture's frames and"
   echo "   drops equal to 512 B's; zero-length reads only at idle / before PLAY / at the end, none while DV or"
   echo "   HDV flows at rate (a trickle stream below ~0.9 MB/s may get them between padded packets: fine,"
-  echo "   dv-image.md section 15)."
+  echo "   docs/reference/fpga-dv.md#zero-length-packet-after-idle)."
 }
 
 avc_rtt() {  # log: the AV/C round trips (p1394, one line per final response) and their maximum

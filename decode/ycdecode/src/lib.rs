@@ -29,10 +29,10 @@ pub struct McdConfig {
     pub saturation: f32,
     pub contrast: f32,
     pub brightness: f32,
-    pub flags: u32, // MCD_NO_TBC, MCD_NO_DELAY_LINE, MCD_FORCE_COLOUR
+    pub flags: u32, // MCD_NO_DELAY_LINE, MCD_FORCE_COLOUR
 }
 
-pub const MCD_NO_TBC: u32 = 1;
+// 1 was MCD_NO_TBC (removed: every line is measured); the bit is ignored.
 pub const MCD_NO_DELAY_LINE: u32 = 2;
 pub const MCD_FORCE_COLOUR: u32 = 4;
 /// Composite: the 1-D (band-pass) Y/C separation instead of the 2-D Transform PAL filter.
@@ -97,7 +97,6 @@ fn to_config(c: &McdConfig) -> Config {
         saturation: c.saturation,
         contrast: c.contrast,
         brightness: c.brightness,
-        tbc: c.flags & MCD_NO_TBC == 0,
         delay_line: c.flags & MCD_NO_DELAY_LINE == 0,
         force_colour: c.flags & MCD_FORCE_COLOUR != 0,
         threads: 0,

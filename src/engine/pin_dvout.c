@@ -15,8 +15,8 @@
  * along with this program. If not, see <https://www.gnu.org/licenses/>.
  */
 
-/* DV / HDV playout and the virtual deck over the dvout image (pin_dvout.h; docs/handoff/phase3-dv-playout.md,
- * section 10 is the sequence followed here). Hardware-proven in round 13 (500 / 510 / 700 -> 500 / Deluxe).
+/* DV / HDV playout and the virtual deck over the dvout image (pin_dvout.h; docs/reference/fpga-dv.md#the-dvout-image;
+ * the start / stop steps 1-6 followed here: docs/reference/host-1394.md#isochronous-transmit-host-side). Hardware-proven in round 13 (500 / 510 / 700 -> 500 / Deluxe).
  *
  * Pieces (all existing, none duplicated):
  *   - the tape, deck, AV/C target and packetizer: pout_session (transport-free) with pout_tape / pout_deck /
@@ -664,7 +664,7 @@ static int fdo_status_locked(fdo_t *x)
 
 /* ------------------------------------------------------------------ IT reset / start / stop */
 
-/* Section 10 step 2: 60 = 00, alt 2 again (FIFORESET: stale OUT packets gone), 61-63, 60 = on.
+/* Step 2: 60 = 00, alt 2 again (FIFORESET: stale OUT packets gone), 61-63, 60 = on.
  * Register 60 (and its b4, IT writebacks forwarded as events) must only change with the IT context
  * stopped: this is the only place the tool writes it apart from the stop sequence
  * (p1394_tunnel_it_stop: ContextControlClear run, wait !active, then 60 = 00) and the tear-down
@@ -723,7 +723,7 @@ static int fdo_it_reset(fdo_t *x, unsigned ch, unsigned sp)
     return 0;
 }
 
-/* Section 10 step 4: called once the prefill is in (the producer would wait for room). */
+/* Step 4: called once the prefill is in (the producer would wait for room). */
 static void fdo_try_start(fdo_t *x)
 {
     x->start_tried = 1;
@@ -773,7 +773,7 @@ static void fdo_try_start(fdo_t *x)
     fdo_fatal(x, m);
 }
 
-/* Section 10 step 6. drain: let what is queued go out first (end of files, --secs, disconnect). */
+/* Step 6. drain: let what is queued go out first (end of files, --secs, disconnect). */
 static void fdo_it_stop(fdo_t *x, int drain)
 {
     if (!x->armed)
@@ -1222,7 +1222,7 @@ static void hk_status_extra(void *u, char *buf, size_t cap)
         snprintf(buf, cap, "%s", x->local_ch >= 0 ? "local connection" : "no controller yet");
 }
 
-/* Section 10 step 1 after the load: PRST# released, alt 2, PA3 low, identity, 55 = 03, 04 = 01. */
+/* Step 1 after the load: PRST# released, alt 2, PA3 low, identity, 55 = 07, 04 = 01. */
 static int fdo_image_up(fdo_t *x)
 {
     pinnacle_fx2fw_t *c = x->c;
@@ -1262,15 +1262,15 @@ static int fdo_image_up(fdo_t *x)
                "'DO'\n", id[1], ident[0], ident[1]);
         return -1;
     }
-    if (fdo_wr(c, 0x55, 0x03) != 0 || fdo_wr(c, PIN_FPKT_REG_CTRL, PIN_FPKT_CTRL_STREAMS) != 0) {
+    if (fdo_wr(c, 0x55, 0x07) != 0 || fdo_wr(c, PIN_FPKT_REG_CTRL, PIN_FPKT_CTRL_STREAMS) != 0) {
         say(x, "fw-dv-out: step 1: register writes 55 / 04 FAILED\n");
         return -1;
     }
-    say(x, "fw-dv-out: step 1: 55 = 03 (hold events, fault notices), 04 = 01 (streams / drain on)\n");
+    say(x, "fw-dv-out: step 1: 55 = 07 (hold events, fault and INTA# notices), 04 = 01 (streams / drain on)\n");
     return 0;
 }
 
-/* Section 10 step 1, the link: tunnel attach ('D','O', I2C fx2fw binding, event drain), AV/C ROM,
+/* Step 1, the link: tunnel attach ('D','O', I2C fx2fw binding, event drain), AV/C ROM,
  * p1394_link_init. */
 static int fdo_link_up(fdo_t *x)
 {
@@ -1326,6 +1326,7 @@ static void fdo_link_down(fdo_t *x)
                "bus resets %u\n", t->entries, t->entry_failures, t->cycle_errors, t->gnt_timeouts, t->events,
                t->ar[0].packets, t->ar[0].errors, t->ar[1].packets, t->ar[1].errors, t->notices, t->fault_notices,
                t->last_fault, t->keepalives, x->l.bus_resets);
+        p1394_reg_write(&x->l, P1394_OHCI_INT_MASK_CLEAR, 0xffffffffu);   /* INTA# released (docs/reference/fpga-dv.md#inta-interrupts) */
         p1394_reg_write(&x->l, P1394_OHCI_HC_CONTROL_CLEAR, P1394_HC_LINK_ENABLE);
         p1394_reg_write(&x->l, P1394_OHCI_HC_CONTROL_CLEAR, P1394_HC_LPS);
         p1394_tunnel_ctl(t, 0);

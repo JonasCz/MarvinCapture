@@ -106,7 +106,7 @@ public enum PinControl : int
     // pin_decoder_option_list)
     Decoder,
     SwAutoGain,
-    SwTbc,
+    Reserved1, // unused: was the line TBC toggle (removed); kept so the numbers after it stay
     SwDelayLine,
     SwChromaDelay,
     SwHPosition,

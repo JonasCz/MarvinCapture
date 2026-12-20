@@ -24,14 +24,14 @@
  *     packet; SYT: a cycle-based value on a frame's first packet, 0xFFFF on the others). HDV: n source
  *     packets (4-byte SPH + 188-byte TS packet) behind the CIP (DBS 6, FN 3, SPH 1, FMT 0x20, FDF 0,
  *     DBC +8 per source packet).
- *  2. The records of fpga/dv/dv_ir.v (docs/handoff/phase2-dv-capture.md section 3) on stream 1: one
+ *  2. The records of fpga/dv/dv_ir.v (docs/reference/fpga-dv.md#ir-records) on stream 1: one
  *     per non-empty packet; type 2 (full: the 8 CIP bytes + the data) on the first record after a
  *     (re)start, when the static fields (CIP bytes 0-2, 4-5) differ from the previous non-empty
  *     packet's, when the DBC is not the previous record's DBC + its data blocks, and after a packet
  *     with a bad xferStatus; type 3 instead of 2 for the record right after a damaged one; type 1
  *     (compact: the data only) otherwise. Empty (CIP-only) packets give no record and change nothing
  *     (they carry the DBC of the next data block). SYT is never compared.
- *  3. The common packetizer (docs/handoff/stream-format.md): the record stream cut into 500-byte
+ *  3. The common packetizer (docs/reference/stream-format.md): the record stream cut into 500-byte
  *     payloads, header (stream 1, design id 1, version 1, sequence number from 0, offset of the first
  *     record boundary, flag "start" on the first packet after a (re)start, no drops: dv_ir never
  *     drops, it back-pressures), CRC-32. The rest of a packet is padded with 0x00 only by

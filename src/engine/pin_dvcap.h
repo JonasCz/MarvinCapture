@@ -15,8 +15,8 @@
  * along with this program. If not, see <https://www.gnu.org/licenses/>.
  */
 
-/* The pure parts of MarvinFpgaTool fw-dv-capture (docs/reference/fpga-tool.md, docs/handoff/phase2-dv-capture.md
- * section 12): the receive channel from the source's oPCR, the capture summary (framing overhead,
+/* The pure parts of MarvinFpgaTool fw-dv-capture (docs/reference/fpga-tool.md, docs/reference/fpga-dv.md#hardware-results):
+ * the receive channel from the source's oPCR, the capture summary (framing overhead,
  * 1394-side vs USB-side loss, throughput), and the decoder of the dv image's raw IR mode (register
  * 98 b2: the FW3226's buffer-fill + isochHeader writes, header / payload / trailer quadlets as they
  * were written, handed over by p1394_tunnel_t.ir_raw_fn) with its dump file format. The raw decoder
@@ -234,7 +234,7 @@ void pin_dvcap_raw_gap(pin_dvcap_raw_t *d);
 void pin_dvcap_raw_finish(pin_dvcap_raw_t *d);
 
 /* The answers to the open questions from the counters, as text lines. Returns 1 if the layout is as
- * phase2-dv-capture.md section 2.3 assumes (headers parse unswapped, CIPs in wire order, trailers
+ * docs/reference/fpga-dv.md#what-the-fw3226-writes assumes (headers parse unswapped, CIPs in wire order, trailers
  * with run set, ack_complete on every packet), 0 if anything differs. */
 int pin_dvcap_raw_report(FILE *fp, const pin_dvcap_raw_stats_t *s);
 

@@ -18,7 +18,7 @@
 
 /*
  * The session engine's analog source: the interface the analog capture modules plug into
- * (docs/handoff/app-integration.md section 5). The implementation is pin_asrc_anacap.c (our acap /
+ * (docs/reference/core-runtime.md#analog-in-the-app). The implementation is pin_asrc_anacap.c (our acap /
  * araw images through pin_anacap: frames from BT.656 or from raw samples decoded by the software
  * Y/C decoder, frame slots from the audio count: 1920 samples per PAL frame, 8008 per 5 NTSC
  * frames), registered by pin_api.c at library init (pin_session_set_analog_source). Without one

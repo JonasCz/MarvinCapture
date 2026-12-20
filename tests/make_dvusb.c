@@ -19,8 +19,8 @@
 /*
  * make_dvusb -- builds a "dv image USB dump" (src/engine/pin_dvsynth.h: magic "MCDVUSB1", then
  * units of 1 byte endpoint index + one 512-byte packet, in arrival order): the USB stream our own dv
- * FPGA image sends while its isochronous receive runs (docs/handoff/stream-format.md, records of
- * docs/handoff/phase2-dv-capture.md section 3), made from plain DV and MPEG-2 TS files by
+ * FPGA image sends while its isochronous receive runs (docs/reference/stream-format.md, records of
+ * docs/reference/fpga-dv.md#ir-records), made from plain DV and MPEG-2 TS files by
  * pin_dvsynth, so the replay tests can drive the session without a recording of the device.
  *
  * usage: make_dvusb [options] <out.bin> <in.dv|in.ts>[@N]...

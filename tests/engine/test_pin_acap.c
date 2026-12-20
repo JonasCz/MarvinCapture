@@ -16,7 +16,7 @@
  */
 
 /* pin_acap against a generator of the acap image's record stream (format version 2,
- * docs/handoff/acap-image.md sections 1-2): a BT.656 raster (PAL 625 x 864 pairs or NTSC 525 x 858)
+ * docs/reference/fpga-acap.md#what-it-does, #record-format): a BT.656 raster (PAL 625 x 864 pairs or NTSC 525 x 858)
  * with the image's test pattern, one record per line period (video lines with payload, VBI stubs,
  * VDROP stubs, synthetic lines during sync loss with RESYNC after), each carrying the samples whose
  * LLC pair (floor(k * 281.25) + phase) falls in its period; or raw records every raw_pairs pairs.
@@ -1136,7 +1136,7 @@ static void feed_coded(pin_acap_t *a, const pin_acap_code_cfg_t *c, const uint8_
     pin_acap_on_record(a, 3, PIN_ACAP_REC_LINE, rec, (unsigned)(7 + len + 8));
 }
 
-/* ---- one-lane (decimated composite) coded records (acap-image.md section 15) ---- */
+/* ---- one-lane (decimated composite) coded records (docs/reference/fpga-acap.md#composite-coding) ---- */
 /* a synthetic PAL composite stream at 13.5 MS/s, 864 samples per line (line-locked): sync tip, burst,
  * a luma ramp with steps and a subcarrier (4.43361875 MHz: 283.7516 cycles per line) whose V
  * component switches sign each line, plus a little noise */
@@ -1161,7 +1161,7 @@ static void gen_cvbs(uint8_t *b, size_t n)
     }
 }
 
-/* an independent model of the coded length of a one-lane record (codec-reference.md sections 2-4,
+/* an independent model of the coded length of a one-lane record (docs/reference/codec.md#lane-line-format, #adaptive-state-and-entropy-coder,
  * acap block 32): LEFT (1-D) or MED with the previous line, adaptive Rice, per-block raw escape */
 static size_t model_len_one_lane(const uint8_t *x, unsigned n, const uint8_t *prev)
 {
@@ -1948,7 +1948,7 @@ static void test_lead_in(void)
     }
 }
 
-/* ---- the click counter (acap-image.md 16.4) and mid-stream AC-link error records ---- */
+/* ---- the click counter (docs/reference/fpga-acap.md#host-click-counter) and mid-stream AC-link error records ---- */
 
 typedef struct {
     pin_acap_t *a;
@@ -2021,7 +2021,7 @@ static void test_spikes(void)
     static int16_t l[3000], r[3000];
     spk_t k;
 
-    /* a 1 kHz tone at +-3000 (the round-13 tone) with the slips of acap-image.md 16.1: a small value read
+    /* a 1 kHz tone at +-3000 (the round-13 tone) with the slips of docs/reference/fpga-acap.md#the-slip: a small value read
      * one bit early (0x7fff), a positive one with the bit before = 1 (0x8000), a two-bit slip (0xbfff) */
     for (unsigned i = 0; i < 3000; i++) {
         l[i] = (int16_t)(3000.0 * sin(2 * 3.14159265358979 * 1000.0 * i / 48000.0));

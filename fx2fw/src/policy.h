@@ -29,7 +29,7 @@ uint8_t pol_i2c_is_eeprom(uint8_t addr8);
 uint8_t pol_i2c_allowed(uint8_t addr8);
 
 #if BOARD == BOARD_DELUXE
-/* The one EEPROM exception, Deluxe build only (docs/handoff/fx2-deluxe-firmware.md section 8):
+/* The one EEPROM exception, Deluxe build only (docs/reference/fx2-firmware.md#deluxe-id-eeprom-read):
  * a READ of the C0 ID EEPROM at 7-bit 0x50 (8-bit 0xA0 / 0xA1), which holds the unit's 1394
  * GUID at 0x74-0x7B. Only as a random read with exactly one sub-address byte (nw == 1): that
  * byte only sets the 24C01's address pointer, no data byte is ever sent, so no write cycle can
@@ -61,7 +61,7 @@ uint8_t pol_ifconfig(uint8_t sel, uint8_t *ifconfig);
 #define POL_IFC_48  0x40
 #define POL_IFC_OE  0x20
 /* 1 if the FX2 drives IFCLK out (internal source, IFCLKOE). The vendor boot value
- * 0xDF (fx2-vendor-firmware.md section 2, before its `0c 01`) does NOT. */
+ * 0xDF (docs/reference/fx2-firmware.md#vendor-boot-state, before its `0c 01`) does NOT. */
 uint8_t pol_ifclk_out(uint8_t ifconfig);
 /* 1 if IFCLK is actually driven out at 48 MHz (internal, 3048MHZ, IFCLKOE). */
 uint8_t pol_ifclk_out48(uint8_t ifconfig);

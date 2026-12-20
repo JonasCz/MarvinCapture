@@ -34,7 +34,7 @@
 #include <string.h>
 #include <time.h>
 
-#define REG_EVENTS   0x55   /* dv: event set-up (03: DMA events + fault notices) */
+#define REG_EVENTS   0x55   /* dv: event set-up (07: DMA events held, fault and INTA# notices) */
 #define REG_LAYER    0x3b   /* dv: the PCI layer (0 = off) */
 #define WD_POLL_MS   100u
 #define LOC_RECORDS  1024u  /* event records taken out of the queue per lock */
@@ -359,7 +359,7 @@ static int streams_on(pin_dvlink_t *lk, char *why, size_t cap)
         say(why, cap, "the running DV image has no receive path (HDL revision < 3)");
         return -1;
     }
-    if (reg_wr(lk, REG_EVENTS, 0x03) != 0 || reg_wr(lk, PIN_FPKT_REG_FX2, 0) != 0) {
+    if (reg_wr(lk, REG_EVENTS, 0x07) != 0 || reg_wr(lk, PIN_FPKT_REG_FX2, 0) != 0) {
         say(why, cap, "the DV image's set-up failed");
         return -1;
     }
@@ -726,6 +726,7 @@ void pin_dvlink_down(pin_dvlink_t *lk)
     if (lk->up) {
         pin_dvlink_ir_stop(lk);
         pin_dvlink_release_source(lk);
+        p1394_reg_write(lk->l, P1394_OHCI_INT_MASK_CLEAR, 0xffffffffu);   /* INTA# released (docs/reference/fpga-dv.md#inta-interrupts) */
         p1394_reg_write(lk->l, P1394_OHCI_HC_CONTROL_CLEAR, P1394_HC_LINK_ENABLE);
         p1394_reg_write(lk->l, P1394_OHCI_HC_CONTROL_CLEAR, P1394_HC_LPS);
         p1394_tunnel_ctl(&lk->t, 0);

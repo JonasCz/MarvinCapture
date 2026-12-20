@@ -81,9 +81,8 @@ static const pin_control_desc_t g_ctl[PIN_CTL_COUNT] = {
                                "The decoder sets the input gain from what it measures, slowly: sync tips "
                                "clear of the bottom of the converter, white peaks clear of the top. Turn it "
                                "off for the fixed gain below." },
-    [PIN_CTL_SW_TBC] = { "Line time base correction", 0, 1, 1, 1, PIN_CTL_KIND_TOGGLE, "tbc",
-                         "Measures where every line starts and straightens it, which removes the line "
-                         "jiggle of a VCR. The decoder chip's line lock does the rough part." },
+    [PIN_CTL_RESERVED_1] = { "Unused", 0, 1, 1, 1, PIN_CTL_KIND_TOGGLE, NULL,
+                             "Unused (was the line time base correction, which is now always on)." },
     [PIN_CTL_SW_DELAY_LINE] = { "PAL delay line", 0, 1, 1, 1, PIN_CTL_KIND_TOGGLE, "delay-line",
                                 "Averages the colour of neighbouring lines, which cancels hue errors "
                                 "(PAL's own correction). Off keeps more vertical colour detail." },
@@ -231,7 +230,7 @@ static const pin_control_t g_hw_list[] = {
     PIN_CTL_COMB_FILTER, PIN_CTL_LUMA_DELAY, PIN_CTL_PREFILTER, PIN_CTL_PEAKING_CENTRE, PIN_CTL_UNLOCKED,
 };
 static const pin_control_t g_sw_list[] = {
-    PIN_CTL_DECODER, PIN_CTL_SW_AUTO_GAIN, PIN_CTL_VIDEO_GAIN, PIN_CTL_SW_TBC, PIN_CTL_FORCE_COLOUR,
+    PIN_CTL_DECODER, PIN_CTL_SW_AUTO_GAIN, PIN_CTL_VIDEO_GAIN, PIN_CTL_FORCE_COLOUR,
     PIN_CTL_SW_DELAY_LINE, PIN_CTL_SW_CHROMA_DELAY, PIN_CTL_SW_H_POSITION, PIN_CTL_UNLOCKED,
 };
 
@@ -249,7 +248,6 @@ const char *pin_controls_group(pin_control_t c, int software)
     if (software) {
         switch (c) {
         case PIN_CTL_SW_AUTO_GAIN: return "Video level";
-        case PIN_CTL_SW_TBC:       return "Time base";
         case PIN_CTL_FORCE_COLOUR: return "Colour";
         case PIN_CTL_SW_H_POSITION: return "Picture";
         case PIN_CTL_UNLOCKED:     return "Lost sync";

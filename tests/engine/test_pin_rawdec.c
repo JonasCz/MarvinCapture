@@ -123,7 +123,7 @@ static void run(int ntsc, int deci)
     asyn_t s;
     asyn_init(&s, ntsc, 1);
     s.coded = 1;
-    if (deci) {   /* one lane: the araw coder on composite (acap-image.md section 15) */
+    if (deci) {   /* one lane: the araw coder on composite (docs/reference/fpga-acap.md#composite-coding) */
         s.decimated = 1;
         s.code.pred1 = PIN_ACAP_LANE_NONE;
     }

@@ -19,7 +19,7 @@ Static parse only; never executes or modifies the image.
 
 The blob layout (all offsets even, so a copy at an even address works with SUDPTR):
   dev(18) qual(10) hs_cfg(wTotalLength) fs_cfg(wTotalLength) str0 str1 str2 ...
-Vendor RAM addresses (fx2-vendor-firmware.md section 3): dev 0x0060, qual 0x0072,
+Vendor RAM addresses (docs/reference/fx2-firmware.md#vendor-descriptors): dev 0x0060, qual 0x0072,
 HS config 0x007C, FS config 0x0120, strings 0x0140.  The type byte of the two
 config descriptors is the boot value (02); the vendor's reset ISRs patch it to
 02/07 at run time; our firmware does the same on each GET_DESCRIPTOR.

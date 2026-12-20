@@ -22,7 +22,7 @@
  * continuous with silence for the lost samples; the never-known phase, decimated records, the
  * record tally, the register lists and BASE.txt.
  *
- * test_pin_acapout --records FILE [--raw-pairs N]: a record file of MarvinFpgaTool stream --out
+ * test_pin_acapout --records FILE [--raw-pairs N]: a record file of MarvinFpgaTool fw-stream --out
  * (u8 stream, u8 type, u16 LE length, payload) through pin_acap + the tally, summary printed. */
 
 #include "pin_acap.h"

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check the AC-link runt benches of tb_acap.v (+runt_every, acap-image.md section 16.5).
+"""Check the AC-link runt benches of tb_acap.v (+runt_every, docs/reference/fpga-acap.md#ac-link-audio-on-ifclk).
 
 usage: check_aclink.py DIR [--old] [--expect-glitch] [--ifclk 48|30]
 

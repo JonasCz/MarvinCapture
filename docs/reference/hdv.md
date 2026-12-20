@@ -2,14 +2,14 @@
 
 > **Reference.** HDV capture runs on our own `dv` FPGA image (the same image and start sequence
 > as DV; the host reassembles the MPEG-2 transport stream). The framing sections below describe the
-> earlier version, which ran on Pinnacle's FPGA design (EP 0x88, [protocol.md](protocol.md)); our
-> image's stream is [handoff/stream-format.md](../handoff/stream-format.md). The HDV findings (the
+> earlier version, which ran on Pinnacle's FPGA design (EP 0x88, [host-1394.md](host-1394.md)); our
+> image's stream is [stream-format.md](stream-format.md). The HDV findings (the
 > source packets, the TS checks, the camera behaviour) still hold.
 
 Status as of **2026-09-25**. HDV over the FireWire port works with the same
 hardware, the same unmodified FPGA bitstream and the same start sequence as DV.
 Only the host-side reassembly is different. Read
-[protocol.md](protocol.md) first for the two
+[host-1394.md](host-1394.md) first for the two
 outer framing layers, which are shared.
 
 ## Why it works

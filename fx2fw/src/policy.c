@@ -227,6 +227,7 @@ uint8_t pol_req_len(uint8_t op, uint8_t len)
     case FX2FW_OP_FPGA_DATA:    lo = 3; hi = 64; break; /* 1..62 data bytes */
     case FX2FW_OP_FPGA_END:     lo = 4; hi = 4; break;
     case FX2FW_OP_POWER:        lo = 3; hi = 3; break; /* action */
+    case FX2FW_OP_FPGA_STAMP:   lo = 2; hi = 2 + FX2FW_STAMP_LEN; break; /* read or set: 2 or 18 (handler) */
     default: return FX2FW_ST_UNKNOWN_OP;
     }
     return (len < lo || len > hi) ? FX2FW_ST_BAD_LEN : FX2FW_ST_OK;

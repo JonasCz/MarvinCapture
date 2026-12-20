@@ -16,7 +16,7 @@
  * along with this program. If not, see <https://www.gnu.org/licenses/>.
  */
 
-/* The tunnel transport's phase-3 additions for the dvout image (docs/handoff/phase3-dv-playout.md),
+/* The tunnel transport's phase-3 additions for the dvout image (docs/reference/fpga-dv.md#the-dvout-image),
  * no device: the configurable image identity (against p1394_ohci_model), the I2C event drain
  * (records split across reads, empty-FIFO pads, a record committed during a read, a pop-count gap
  * after a failed read, a bad header) and the IT control: dvout registers 60-63, the exact OHCI

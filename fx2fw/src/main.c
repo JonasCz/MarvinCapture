@@ -12,7 +12,7 @@
 
 #if BOARD_COLD_INIT
 /* Deluxe: the FX2 boots blank, nothing is inherited; the vendor TD_Init's
- * port set-up (fx2-deluxe-firmware.md section 3), nCONFIG held low until the
+ * port set-up (docs/reference/fx2-firmware.md#deluxe-build), nCONFIG held low until the
  * host loads the FPGA. */
 static void board_cold_init(void)
 {
@@ -51,6 +51,7 @@ void fw_main(void)
 #endif
 #if VARIANT_FULL
     ports_init();  /* latch shadows from the inherited (or cold-init) values */
+    FPGA_STAMP_CLEAR(); /* no stamp from RAM contents: a fresh firmware knows no image */
 #if BOARD_HAS_PWR_EN
     power_init();  /* the inherited PA1 power state: read, never written */
 #endif

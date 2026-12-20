@@ -23,7 +23,10 @@
  *   pin_image_design_text / _by_name / _default  the design names in one place, the shipped image
  *                                  a refusal points to (and MarvinFpgaTool auto-loads);
  *   pinnacle_bringup_keep_running  the mode start's decision: keep the image this bringup loaded only
- *                                  while registers 00-03 still read as after that load. */
+ *                                  while registers 00-03 still read as after that load;
+ *   pinnacle_bringup_keep_stamped  a fresh bringup keeps an image an earlier one loaded (owner
+ *   pin_image_stamp                2026-12-20) only by our firmware's stamp of its manifest hash, its
+ *   pinnacle_bringup_reset_seen    registers and IFCLK, and only after its soft reset showed. */
 
 #include "pin_images.h"
 #include "pinnacle_bringup.h"
@@ -132,11 +135,56 @@ static void test_keep(void)
           "not ours: reload");
 }
 
+static void test_stamped(void)
+{
+    char why[320];
+    const pin_image_entry_t *aplay = pin_image_find(PIN_IMAGE_FPGA, "aplay");
+    const pin_image_entry_t *dv = pin_image_find(PIN_IMAGE_FPGA, "dv");
+    CHECK(aplay && dv, "aplay and dv listed");
+    if (!aplay || !dv)
+        return;
+    uint8_t st[16], other[16];
+    CHECK(pin_image_stamp(aplay, st) == 0, "stamp of aplay");
+    char hex[3];
+    snprintf(hex, sizeof(hex), "%02x", st[0]);
+    CHECK(!strncmp(hex, aplay->sha256, 2), "stamp = the sha256's first bytes");
+    snprintf(hex, sizeof(hex), "%02x", st[15]);
+    CHECK(!strncmp(hex, aplay->sha256 + 30, 2), "stamp byte 15 = hex digits 30-31");
+    CHECK(pin_image_stamp(dv, other) == 0 && memcmp(st, other, 16) != 0, "another image, another stamp");
+    CHECK(pin_image_stamp(NULL, other) == -1, "no entry");
+    pin_image_entry_t bad = *aplay;
+    bad.sha256 = "12zz";
+    CHECK(pin_image_stamp(&bad, other) == -1, "not a sha256");
+
+    const uint8_t now[4] = { 0x4d, 0x03, 0x01, 0x03 };
+    CHECK(pinnacle_bringup_keep_stamped(aplay, 1, st, 1, now, 1, why, sizeof(why)) == 1 && !why[0], "stamped: kept");
+    CHECK(pinnacle_bringup_keep_stamped(aplay, 0, st, 1, now, 1, why, sizeof(why)) == 0 && strstr(why, "no stamp"),
+          "no stamp (fresh firmware, reconfigured, powered): load");
+    CHECK(pinnacle_bringup_keep_stamped(aplay, 1, other, 1, now, 1, why, sizeof(why)) == 0 &&
+          strstr(why, "is not aplay's"), "another image's stamp: load");
+    CHECK(pinnacle_bringup_keep_stamped(aplay, 1, st, 0, now, 1, why, sizeof(why)) == 0 &&
+          strstr(why, "does not answer"), "no answer: load");
+    const uint8_t dvout[4] = { 0x4d, 0x05, 0x01, 0x02 };
+    CHECK(pinnacle_bringup_keep_stamped(aplay, 1, st, 1, dvout, 1, why, sizeof(why)) == 0 &&
+          strstr(why, "dvout (design 5)"), "registers name another design: load");
+    CHECK(pinnacle_bringup_keep_stamped(aplay, 1, st, 1, now, 0, why, sizeof(why)) == 0 && strstr(why, "IFCLK"),
+          "IFCLK not the image's: load");
+    CHECK(pinnacle_bringup_keep_stamped(NULL, 1, st, 1, now, 1, why, sizeof(why)) == 0, "no image for the mode");
+
+    /* the soft reset's proof: the uptime counter (IFCLK cycles) started again */
+    CHECK(pinnacle_bringup_reset_seen(48000000u * 20, 9600, 48), "20 s up, then 200 us: reset");
+    CHECK(!pinnacle_bringup_reset_seen(48000000u * 20, 48000000u * 20 + 9600, 48), "kept counting: no reset");
+    CHECK(!pinnacle_bringup_reset_seen(1000, 9600, 48), "up < 100 ms before: cannot tell, load");
+    CHECK(pinnacle_bringup_reset_seen(3000000, 2999999, 0) && !pinnacle_bringup_reset_seen(3000000, 3000000, 30),
+          "30 MHz (0 = 30): 100 ms = 3,000,000 cycles");
+}
+
 int main(void)
 {
     test_names();
     test_running();
     test_keep();
+    test_stamped();
     if (failures) {
         printf("%d failure(s)\n", failures);
         return 1;

@@ -1,6 +1,6 @@
 // fx2_bus_arb: shares the FX2 slave-FIFO bus (FD, SLRD, SLWR, SLOE, FIFOADR) between an OUT reader
 // (fx2_out_rd, normally owns the bus) and an IN packetizer (pkt_in, given short windows), for an
-// image that plays out and sends a little status back (aplay, docs/handoff/aplay-image.md 5).
+// image that plays out and sends a little status back (aplay, docs/reference/fpga-aplay.md#status-block).
 //
 // With in_en = 0 the reader owns the bus all the time and FD is never driven by the FPGA.
 // With in_en = 1, every PERIOD cycles: the reader is asked to release (it stops between bytes, drops

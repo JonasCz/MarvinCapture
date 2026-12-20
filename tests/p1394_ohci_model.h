@@ -25,7 +25,7 @@
  * a test can make a bus reset happen between a request and its response.
  *
  * Only what the stack uses is modelled; OHCI behaviour that the real chip may do differently is
- * marked GUESS in docs/handoff/host-1394-transport.md. */
+ * marked GUESS in docs/reference/host-1394.md. */
 
 #ifndef P1394_OHCI_MODEL_H
 #define P1394_OHCI_MODEL_H
@@ -47,6 +47,7 @@ typedef struct {
 
     /* OHCI */
     uint32_t hc, int_event, int_mask, link_ctl, node_id, selfid_buf, selfid_count;
+    unsigned long int_event_reads;               /* IntEvent register reads (080 / 084) */
     uint32_t rom_hdr, bus_opts, guid_hi, guid_lo, rom_map, at_retries, phy_ctl;
     uint32_t areq_filter_hi;
     struct { uint32_t ctl, cmdptr; } ctx[4];      /* AT req, AT rsp, AR req, AR rsp */
@@ -78,7 +79,7 @@ typedef struct {
     unsigned bar0_writes;
     int drop_event_at;              /* > 0: the n-th event record from now is lost */
 
-    /* round 4 (host-1394-transport.md section 10) */
+    /* round 4 (docs/reference/host-1394.md#hardware-results) */
     uint32_t cycles;                /* the cycle timer in 125 us cycles mod 8 s (64000); + cycles_per_entry each entry */
     unsigned cycles_per_entry;      /* init 20 (~2.5 ms per I2C entry) */
     unsigned long at_timeouts;      /* AT responses dropped: timeStamp already passed (evt_timeout) */
@@ -113,6 +114,8 @@ void p1394_ohci_model_init(p1394_ohci_model_t *m, const p1394_tunnel_config_t *m
 int p1394_ohci_entry(void *user, pin_pci_entry_t *e, pin_pci_reply_t *r);
 /* the image registers (20-23, 41) */
 int p1394_ohci_reg_read(void *user, uint8_t reg, uint8_t *buf, unsigned n);
+/* The FW3226's INTA# as the image sees it on pad 126 (register 41 b3): 1 = high (not asserted). */
+int p1394_ohci_inta_n(const p1394_ohci_model_t *m);
 int p1394_ohci_reg_write(void *user, uint8_t reg, const uint8_t *buf, unsigned n);
 int p1394_ohci_poll(void *user, pinnacle_1394_t *l, unsigned timeout_ms);
 

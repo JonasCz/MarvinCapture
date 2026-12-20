@@ -1,4 +1,4 @@
-// acap_vprod: acap's record producer, format version 2 (docs/handoff/acap-image.md sections 2, 4).
+// acap_vprod: acap's record producer, format version 2 (docs/reference/fpga-acap.md#record-format, #design).
 // One record per line period, with that period's audio. Reads acap_llc's words from the
 // clock-crossing FIFO (show-ahead) and the AC'97 samples (toggle + holding registers of ac97_cap),
 // and writes through a rec_fifo PATCH producer port: every byte at an offset in the open record, the
@@ -18,7 +18,7 @@
 // (the sample count byte) b6 says so; they are written in S_HDR before the header. The LLC side's
 // parameter words that come before the BND (L, S of the period) are handed to acap_diag (d_par).
 //
-// ACD (acap_acd, acap-image.md section 16.5; with DIAG = 0): the same 12-byte trailer (byte 7 b6),
+// ACD (acap_acd, docs/reference/fpga-acap.md#ac-link-audio-on-ifclk; with DIAG = 0): the same 12-byte trailer (byte 7 b6),
 // filled here with the AC-link diagnostics of each stored sample k < 6: byte 2k = the IFCLK cycles
 // between this sample's arrival and the previous one's, minus NOM (the frame period in IFCLK: 1000 at 48
 // MHz), signed, saturated; byte 2k+1 = {b7:4 BIT_CLK runts the IFCLK sampler rejected in that interval

@@ -1,6 +1,6 @@
 #!/bin/sh
-# Builds the dv image with Quartus II 11.0 on the Linux build host (scripts/fpga-remote.sh) (as fpga/pciprobe/build.sh), then
-# runs the safety lint on the Mac (scripts/re/lint_rbf.py, both gates + --tristate; on PASS it writes
+# Builds the dv image with Quartus II 11.0 on the Linux build host (scripts/fpga-remote.sh), then
+# runs the safety lint (scripts/re/lint_rbf.py: fit report + build log, --tristate; on PASS it writes
 # out/<image>.rbf.lint).
 #   fpga/dv/build.sh          -> out/dv.rbf      (no trace, no test source: 8+ M4K free for phase 2)
 #   fpga/dv/build.sh dbg      -> out/dv_dbg.rbf  (HAS_TRACE = 1: the PCI trace for bring-up, if it fits)
@@ -8,11 +8,11 @@
 #   MHZ=48 fpga/dv/build.sh   timing margin check only (out/dv_48.rbf, period 20.833, FLUSH 48000)
 #   SEED=n fpga/dv/build.sh   overrides the fitter seed of dv.qsf for this build
 #   IMG=name fpga/dv/build.sh  writes out/<name>.rbf (and reports) instead of out/dv.rbf
-#   DRIVE=dv_pci16 fpga/dv/build.sh  an A/B drive variant from scripts/re/drive-table.txt
-#                             (out/dv_pci16.rbf; must descend from the image built)
+#   DRIVE=NAME fpga/dv/build.sh  an A/B drive variant NAME from scripts/re/drive-table.txt (none listed
+#                             now; out/NAME.rbf; must descend from the image built)
 # Drive + slew: the image's entry of scripts/re/drive-table.txt (appended to the .qsf as
 # out/<img>.drive.qsf; lint --drive): PCI 24 mA fast, FD + FIFO strobes 24 mA slow (30 MHz), SDA 4 mA slow.
-# The allow-list is the image's whole set of driven pads (pads.sh, dv-image.md "Safety"); do not widen it.
+# The allow-list is the image's whole set of driven pads (pads.sh, docs/reference/fpga-dv.md#bus-safety); do not widen it.
 set -e
 here="$(cd "$(dirname "$0")" && pwd)"
 repo="$(cd "$here/../.." && pwd)"
@@ -26,9 +26,8 @@ if [ -n "${DRIVE:-}" ]; then
     img=$DRIVE
 fi
 drv=$img                                   # the image's entry in the drive table
-case $drv in dv_pci16) SEED="${SEED:-3}" ;; esac   # lint-clean seed of the A/B variant (rev 5: 3; 5 does not route) (dv.qsf: dv's own)
 [ -n "${IMG:-}" ] && img=$IMG              # another output name (e.g. IMG=dv_p2: a phase-2 trial next to dv.rbf)
-img="$img${TAG:-}"                         # TAG=_x: a separate image name (parallel builds, seed searches)
+img="$img${TAG:-}"                         # TAG=_x: a separate image name (parallel builds)
 mkdir -p "$here/out"
 python3 -I "$repo/scripts/re/drive_table.py" qsf "$drv" > "$here/out/$img.drive.qsf"
 "$repo/scripts/fpga-remote.sh" run "$img" "$here" "

@@ -17,7 +17,7 @@
 
 /* pin_dvcap (MarvinFpgaTool fw-dv-capture's pure parts): the channel rule, the capture summary's
  * numbers, and the raw IR decoder against a model of the FW3226's buffer-fill + isochHeader writes
- * (phase2-dv-capture.md 2.3): packed 4 KB buffer with packets across its end, descriptor re-read per
+ * (docs/reference/fpga-dv.md#what-the-fw3226-writes): packed 4 KB buffer with packets across its end, descriptor re-read per
  * packet, byte-reversed payload, byte-swapped headers, a bad event code, gaps, the dump file. */
 
 #include "pin_dvcap.h"

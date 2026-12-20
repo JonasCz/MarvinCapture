@@ -15,7 +15,7 @@
  * along with this program. If not, see <https://www.gnu.org/licenses/>.
  */
 
-/* Lossless line codec, reference model. Spec: docs/handoff/codec-reference.md. Keep the two in
+/* Lossless line codec, reference model. Spec: docs/reference/codec.md. Keep the two in
  * step: every constant and rule below is part of the bitstream format. */
 
 #include "pin_codec.h"
@@ -64,7 +64,7 @@ typedef struct {
 static const pc_set g_sets[PIN_CODEC_P_COUNT] = {
     [PIN_CODEC_P_LEFT] = {"left", 1, 0, REF_X1, 0, CLS_ACT1D, {6, 10, 18}, 0, {0}, {0}, {{0}}},
     [PIN_CODEC_P_MED] = {"med", 2, 1, REF_X1, 0, CLS_ACT2D, {8, 13, 24}, 0, {0}, {0}, {{0}}},
-    /* compression-study.md: decode/tools/compression/fable exp4, results/out4_all.txt */
+    /* the compression study's sets (2, 4, 5, 6): how they were found, docs/reference/codec.md#prediction */
     [PIN_CODEC_P_SV_Y2D] = {"sv-y-2d", 0, 1, REF_X1, 3, CLS_ACT2D, {8, 13, 24}, 6, T_Y2D_ROW,
                             T_Y2D_DX,
                             {{-1, -1, 1, -1, 1, 0},
@@ -83,7 +83,7 @@ static const pc_set g_sets[PIN_CODEC_P_COUNT] = {
                               {-15, 21, -25, 11, 4, -1, -2, -1, 1, -3, 3, -1, 4, -2},
                               {-27, 24, -29, 21, -3, 1, -2, -1, 1, -6, 4, -1, 6, -3},
                               {-31, 44, -53, 32, -12, 9, -5, 2, -5, -2, -1, 5, 3, 0}}},
-    /* fitted with decode/codec/codec_fit on comp-locked (0.2, 0.8) and comp-freerun (0.6) */
+    /* least-squares fit on comp-locked (0.2, 0.8) and comp-freerun (0.6): docs/reference/codec.md#prediction */
     [PIN_CODEC_P_CVBS_1D] = {"cvbs-1d", 0, 0, REF_X1, 5, CLS_ACT1D, {6, 10, 18}, 7, T_CV1D_ROW,
                              T_CV1D_DX,
                              {{-10, 19, -13, 2, 4, -3, 1},

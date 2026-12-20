@@ -20,7 +20,7 @@
  * IEEE 1394 link layer (host OHCI stack) over a transport (p1394_transport.h). The one transport
  * is the PCI tunnel of our dv FPGA image (p1394_transport_tunnel.h): the host drives the FW3226's
  * OHCI registers through tunnel entries and gets its DMA writes back as event records.
- * docs/handoff/host-1394-transport.md. This module turns that into ordinary 1394 operations: OHCI
+ * docs/reference/host-1394.md. This module turns that into ordinary 1394 operations: OHCI
  * register access, asynchronous transactions (quadlet read, lock, write, write response) and
  * FCP/AV-C commands. docs/reference/deck-control.md describes the AV/C side. (The vendor image's EP 0x02 /
  * EP 0x84 transport was removed with the vendor images, 2026-12-19.)

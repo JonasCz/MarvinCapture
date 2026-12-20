@@ -46,8 +46,8 @@ pinnacle_fx2ram_err_t pinnacle_fx2ram_parse_ihx(const char *text, size_t len, ui
 
 /* Bytes the vendor firmware rewrites in its own RAM while it runs, so a dump of a running
  * (then held) unit may differ there from the EEPROM: the descriptor type bytes 0x007D and
- * 0x0121, switched between 02 and 07 by the USBRESET / HISPEED ISRs (fx2-vendor-firmware.md
- * section 2). Extend when hardware shows more. */
+ * 0x0121, switched between 02 and 07 by the USBRESET / HISPEED ISRs (docs/reference/fx2-firmware.md#vendor-boot-state).
+ * Extend when hardware shows more. */
 extern const uint16_t pinnacle_fx2ram_vendor_volatile[];
 extern const unsigned pinnacle_fx2ram_vendor_volatile_count;
 

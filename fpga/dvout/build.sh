@@ -1,12 +1,12 @@
 #!/bin/sh
 # Builds the dvout image (design id 5, phase 3 playout) with Quartus II 11.0 on the Linux build host
 # (scripts/fpga-remote.sh), then runs the safety lint on the Mac
-# (scripts/re/lint_rbf.py, both gates + --tristate on the PCI pads; on PASS it writes out/<image>.rbf.lint).
+# (scripts/re/lint_rbf.py: fit report + build log, --tristate on the PCI pads; on PASS it writes out/<image>.rbf.lint).
 #   fpga/dvout/build.sh            -> out/dvout.rbf (IFCLK 30 MHz: the FW3226's PCI clock)
 #   SEED=n fpga/dvout/build.sh     overrides the fitter seed of dvout.qsf for this build
 #   IMG=name fpga/dvout/build.sh   writes out/<name>.rbf (and reports) instead of out/dvout.rbf;
 #                                  each build gets its own job dir on the host; same-name builds wait (lock)
-#   TAG=_x                         appended to the image name (parallel builds, seed searches)
+#   TAG=_x                         appended to the image name (parallel builds)
 #   DRIVE=name fpga/dvout/build.sh an A/B drive variant from scripts/re/drive-table.txt (must descend
 #                                  from dvout; out/<name>.rbf)
 # Drive + slew: the image's entry of scripts/re/drive-table.txt (dvout : dv; appended to the .qsf as

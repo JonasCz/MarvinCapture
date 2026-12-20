@@ -428,7 +428,7 @@ static void test_migrate_section(void)
     remove(path);
 }
 
-/* [USB] deluxe_i2c_khz: the Deluxe's I2C fallback (fx2-own-firmware.md section 21) */
+/* [USB] deluxe_i2c_khz: the Deluxe's I2C fallback (docs/reference/fx2-firmware.md#i2c-speed) */
 static void test_deluxe_i2c_khz(void)
 {
     pin_settings_t s;

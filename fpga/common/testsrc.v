@@ -1,4 +1,4 @@
-// testsrc: test records for the stream format (docs/handoff/stream-format.md section 3).
+// testsrc: test records for the stream format (docs/reference/stream-format.md#records).
 // Record type 1 (on a stream of type 7): payload = u32 LE record counter, then (counter + i) & 0xff
 // for i = 0, 1, ... (i counts the bytes after the counter).
 //

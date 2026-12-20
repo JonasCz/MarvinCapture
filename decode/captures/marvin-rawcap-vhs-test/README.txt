@@ -11,7 +11,7 @@ vhs_y_fix.tbc(.json/.log)  cvbs-decode with fixed levels: python ../../tools/cvb
 marvin-rawcap-vhs-luma.mp4               tbc-video-export --luma-only --h264 of vhs_y.tbc
 marvin-rawcap-vhs-luma-fixedlevels.mp4   the same of vhs_y_fix.tbc
 
-decode/tools/cvbs_fixed.py: cvbs-decode launcher with fixed black level / gain (run with the vhs-decode venv's python).
+decode/tools/cvbs_fixed.py (removed 2026-12-20, in git history): cvbs-decode launcher with fixed black level / gain (run with the vhs-decode venv's python).
 60 / 0 are this capture's blanking / sync-tip codes in vhs_y.u8.
 
 Earlier captures, DVD player with the QR-code test disc (not the VHS), same day, SAA7113 AGC on:
@@ -48,8 +48,8 @@ sv-ntsc-tape-locked-gain-3db.*   the same, line-locked. Y = EVEN byte in this on
                     is set at stream start). Clean: no Y sample at 0 or 255; sync tips ~14-17,
                     peaks ~208.
 
-Known issues (docs/reference/rawcap.md "Not done"):
+Known issues (docs/reference/fpga-acap.md#free-run-and-the-clamp):
 - Y/C order is set at each stream start (Y odd in some files, even in others; see each .txt).
   To be fixed so files always have the same order.
 - Free-run clamp: the SAA7113's clamp pulse comes from its own PLL, so with HPLL open the DC level
-  wanders and sync tips clip. The FPGA cannot time the clamp; ideas are in docs/reference/rawcap.md.
+  wanders and sync tips clip. The FPGA cannot time the clamp; ideas are in docs/reference/fpga-acap.md#raw-saa7113-samples.

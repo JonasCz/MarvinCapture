@@ -15,7 +15,7 @@
  * along with this program. If not, see <https://www.gnu.org/licenses/>.
  */
 
-/* pin_codec (docs/handoff/codec-reference.md): round trip over every predictor x layer x block
+/* pin_codec (docs/reference/codec.md): round trip over every predictor x layer x block
  * size on synthetic lines (noise, edges, carriers, extremes), the worst-case bound and the raw
  * escapes, the per-line reset (a line codes the same whatever came before, lines decode out of
  * order), the header checks, a golden vector that freezes the format, and corrupted input
@@ -313,7 +313,7 @@ static uint32_t crc32(const uint8_t *p, size_t n)
 }
 
 /* Golden vector: freezes format version 1. If this changes, the format changed: bump the
- * version, update docs/handoff/codec-reference.md and the HDL test vectors. */
+ * version, update docs/reference/codec.md and the HDL test vectors. */
 #define GOLDEN_CRC 0xd2df82fdu
 #define GOLDEN_BYTES 2959u
 static void test_golden(void)

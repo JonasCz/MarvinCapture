@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check an acap_diag simulation (tb_acap.v with -P tb_acap.DIAG=1, acap-image.md section 14): the
+"""Check an acap_diag simulation (tb_acap.v with -P tb_acap.DIAG=1, docs/reference/fpga-acap.md#long-line-diagnostics): the
 12-byte record trailers, the detection totals (registers 36-38) and the trace ring, against the
 bench's own log of the LLC edge faults it injected (tb.txt GLITCH / MISS: the LLC side's period index
 and its edge count at that moment) and the stimulus' periods (check_acap.py's BT.656 reference).

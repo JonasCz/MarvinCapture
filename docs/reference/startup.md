@@ -44,8 +44,8 @@ page used to describe is kept at the end as reference.
    on, the PCI tunnel attached. The host then runs the whole OHCI 1.1 bring-up of the FW3226
    through the tunnel (`p1394_link_init`: soft reset, LPS, self-ID buffer, config ROM, AR and AT
    contexts, the GUID into the FW3226, link enable, bus reset). Details:
-   [handoff/host-1394-transport.md](../handoff/host-1394-transport.md),
-   [handoff/phase2-dv-capture.md](../handoff/phase2-dv-capture.md).
+   [host-1394.md](host-1394.md),
+   [fpga-dv.md](fpga-dv.md#isochronous-receive).
 9. **The source** (`pin_dvlink_find_source`): the first other node with an oMPR, its name from
    its config ROM, our point-to-point connection on its oPCR[0], the channel from the oPCR (see
    "The camera" below).

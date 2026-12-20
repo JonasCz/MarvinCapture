@@ -1,5 +1,5 @@
 // tb_pci: pci_core (tunnel master, arbiter, target) against fw3226_model with pci_check watching
-// every edge (docs/handoff/phase1-pci.md section 8).
+// every edge (docs/reference/fpga-dv.md#bus-safety).
 //   SCRAMBLE = 1: the AD pads are wired to the model in a scrambled order (anchors AD0/1/15/22/23/24
 //   kept), as on a board before the bit order is known: the IDSEL scan finds the one pad that answers,
 //   the returned IDs are unscrambled, then configuration reads/writes through the host-side

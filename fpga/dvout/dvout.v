@@ -2,11 +2,11 @@
 // and the MovieBox Deluxe (EP1C3T144C8, same FPGA wiring on every model). The dv image's PCI layer
 // (dv_core: tunnel master, parked arbiter, target, events) without the IR path and without the IN
 // stream, plus the isochronous transmit engine (dvout_it.v). dvout_core / dvout_pci_core / dvout_pci_target are
-// this image's copies of dv_core / pci_core / pci_target (the dv image must build exactly as promoted). Spec: docs/handoff/phase3-dv-playout.md.
+// this image's copies of dv_core / pci_core / pci_target (the dv image must build exactly as promoted). Spec: docs/reference/fpga-dv.md#the-dvout-image.
 //
 // FX2: alt 2 of our firmware (EP2 + EP6 quad AUTOOUT, no IN endpoint), IFCLK 30 MHz (= the FW3226's
 // PCLK), PRST# released by the host. Events / tunnel replies / notices: read over I2C (dv_core EV_I2C:
-// 9d-9f, a0-ff). IT registers 60-81 (dvout_it.v). Everything else as the dv image (dv-image.md).
+// 9d-9f, a0-ff). IT registers 60-81 (dvout_it.v). Everything else as the dv image (docs/reference/fpga-dv.md).
 //
 // SAFETY: driven pads, and nothing else (lint allow-list, pads.sh):
 //   - FD 144, 1-7: NEVER (input only: the OUT reader). 128 SLWR and 130 PKTEND: constant 0.
@@ -16,7 +16,7 @@
 //   - PCI exactly as the dv image (dv.v): master, GNT#, target; the target additionally answers reads
 //     of region 3 (the IT ring) and takes region-0 writes at >= 0x1000 (IT status) without Retry
 //     (pci_target IT_SRC). Weak pull-ups on FRAME#, IRDY#, TRDY#, DEVSEL#, STOP#, GNT#, PAR.
-//   - Never driven: 124 (FX2 PA7/FLAGD), 126, 134 (PA3), 92, PRST# (not an FPGA pad).
+//   - Never driven: 124 (FX2 PA7/FLAGD), 126 (FW3226 INTA#), 134 (PA3), 92, PRST# (not an FPGA pad).
 module dvout #(
     parameter integer ILOCK      = 1,          // 1: PA3 low = streams/PCI allowed
     parameter integer LEASE_BITS = 26,
@@ -39,7 +39,7 @@ module dvout #(
     input  wire        flaga,                 // 141
     input  wire        flagb,                 // 140
     input  wire        flagc,                 // 139: EF of the FIFOADR-selected OUT FIFO, active high (alt 2)
-    input  wire        pci_inta_n,            // 124: input only
+    input  wire        flagd,                 // 124: FX2 PA7/FLAGD, input only
     input  wire        fx2_pa3,               // 134
     input  wire        i2c_scl,               // 142, input only
     inout  wire        i2c_sda,               // 143, open drain
@@ -51,9 +51,10 @@ module dvout #(
     inout  wire        pci_devsel_n,
     inout  wire        pci_stop_n,
     inout  wire        pci_gnt_n,
-    inout  wire        pci_par
+    inout  wire        pci_par,
+    input  wire        pci_inta_n             // 126: FW3226 INTA# (pin 6, open drain): input only, never driven
 );
-    localparam [7:0]  HDL_REV  = 8'h01;
+    localparam [7:0]  HDL_REV  = 8'h03;          // 3: INTA# on pad 126 (docs/reference/fpga-dv.md#inta-interrupts); 2: soft reset (register 09)
     localparam [31:0] TGT_BASE = 32'h0100_0000;
 
     reg [4:0] por;
@@ -61,7 +62,8 @@ module dvout #(
     initial por = 5'd0;
     // synthesis translate_on
     wire rst = !por[4];
-    always @(posedge ifclk) if (rst) por <= por + 5'd1;
+    wire soft_rst;                           // regs_common register 09 = A5: the POR again (bitstream kept)
+    always @(posedge ifclk) if (soft_rst) por <= 5'd0; else if (rst) por <= por + 5'd1;
 
     wire sda_low;
     assign i2c_sda = sda_low ? 1'b0 : 1'bz;
@@ -100,10 +102,11 @@ module dvout #(
 
     dvout_core #(.HDL_REV(HDL_REV), .ILOCK(ILOCK), .LEASE_BITS(LEASE_BITS), .WD_CLKS(WD_CLKS), .IDLE_MIN(IDLE_MIN),
               .GNT_CLKS(GNT_CLKS), .FLUSH(30000), .I2C_TIMEOUT(I2C_TIMEOUT), .HAS_TRACE(0), .HAS_TEST(0),
-              .Q_AW(Q_AW), .EV_AW(EV_AW), .TGT_BASE(TGT_BASE), .NX(0), .IR_SINK(0), .LEAN(1),
+              .Q_AW(Q_AW), .EV_AW(EV_AW), .TGT_BASE(TGT_BASE), .NX(0), .IR_SINK(0),
               .DESIGN_ID(DESIGN_ID), .IDENT(16'h444f), .X_LO(8'h60), .X_HI(8'h81), .IT_SRC(1), .EV_I2C(1)) u_core (
+        .soft_rst(soft_rst),
         .clk(ifclk), .rst(rst),
-        .flaga(flaga), .flagb(flagb), .flagc(flagc), .pad124(pci_inta_n),
+        .flaga(flaga), .flagb(flagb), .flagc(flagc), .flagd(flagd), .inta_n(pci_inta_n),
         .fd_out(), .fd_oe(), .slwr(), .slrd(), .sloe(), .fifoadr(),
         .fx2_pa3(fx2_pa3), .i2c_scl(i2c_scl), .i2c_sda(i2c_sda), .sda_low(sda_low),
         .ad_i(pci_ad), .ad_o(ad_o), .ad_oe(ad_oe), .cbe_i(pci_cbe_n), .cbe_o(cbe_o), .cbe_oe(cbe_oe),

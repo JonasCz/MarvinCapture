@@ -198,7 +198,7 @@ and a scene break still pending before it is merged into the previous file as us
 The name check before a capture covers both kinds' extensions. The status shows the
 confirmed format, and `PIN_EVT_INPUT_FORMAT` is sent when it changes. Nothing is lost
 at a PAL / NTSC or DV parameter change (the frame assembler sizes every frame by its own
-header, [protocol.md](reference/protocol.md)); at DV <-> HDV the last DV frame is kept if it is
+header, [host-1394.md](reference/host-1394.md)); at DV <-> HDV the last DV frame is kept if it is
 complete and the HDV picture in progress is dropped ([hdv.md](reference/hdv.md#tapes-that-mix-dv-and-hdv-or-hdv-formats)).
 
 Standard output (`--capture -`) cannot start a new file: a standard, aspect, audio or
@@ -525,7 +525,7 @@ both encoders, so the whole path runs on Linux (`tests/sinks/test_hwenc_sink.c`,
 `MarvinCaptureCLI --debug` (and `MarvinCaptureGUI --debug` on Windows, or the
 binary inside the app bundle with `--debug` on macOS, which mirror the log on the
 console they were started from) is the one switch: it prints the core's
-debug log, see [cli.md](cli.md#debug-log).
+debug log, see [cli.md](cli.md#log-file-and-stopping).
 
 ### The GUI's log file
 

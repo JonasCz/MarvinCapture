@@ -26,35 +26,34 @@
 
 **How the device works** ([reference/](reference/))
 
-The app runs on our own FX2 firmware and FPGA images. The reference pages were mostly written for
-the earlier version on Pinnacle's FPGA designs; each says at the top what still holds.
+The app runs on our own FX2 firmware and FPGA images. Each reference page states the current truth;
+history is in the dated handoff files below.
 
-- [reference/hardware.md](reference/hardware.md): models, board facts, USB descriptors, endpoints, what the FPGA is.
-- [reference/startup.md](reference/startup.md): the open path (our firmware, the image per mode, the DV link) and the camera connection.
-- [reference/deck-control.md](reference/deck-control.md): play/stop/FF/REW over AV/C.
-- [reference/hdv.md](reference/hdv.md): HDV over FireWire, MPEG-2 transport stream output.
-- [reference/analog.md](reference/analog.md): the SAA7113 / AC'97 registers, clocks and A/V sync; the other Marvin models.
-- [reference/fpga-tool.md](reference/fpga-tool.md): MarvinFpgaTool, the developer tool for our FPGA images (not shipped).
-- [reference/windows-driver.md](reference/windows-driver.md): the vendor driver packages, WinUSB by hand (Zadig).
-- Earlier version only (kept for the findings in them): [reference/protocol.md](reference/protocol.md)
-  (the vendor bitstream's command word and EP 0x88 framing), [reference/playout.md](reference/playout.md)
-  and [reference/playout-analog.md](reference/playout-analog.md) (the removed playout programs; the
-  plans for dvout / aplay), [reference/rawcap.md](reference/rawcap.md) (raw SAA7113 samples; the
-  hardware measurements still hold), [reference/code-review.md](reference/code-review.md).
+- Hardware: [reference/hardware.md](reference/hardware.md) (models, USB descriptors, endpoints);
+  **[board-schematic.md](board-schematic.md)** (every chip, connection and FPGA pad, with diagrams);
+  [reference/adv717x.md](reference/adv717x.md) (the ADV7174/7179 encoder, data-sheet summary).
+- FX2 firmware: [reference/fx2-firmware.md](reference/fx2-firmware.md) (build, boards, EP1 protocol, takeover
+  and load, power, the Deluxe, the vendor-firmware facts we rely on).
+- FPGA images: [reference/fpga-images.md](reference/fpga-images.md) (the images, loading, manifest, build,
+  lint, drive strength), [reference/stream-format.md](reference/stream-format.md) (USB packets, records,
+  common registers); per image: [reference/fpga-dv.md](reference/fpga-dv.md) (dv and dvout: PCI tunnel,
+  isochronous receive and transmit, interrupts), [reference/fpga-acap.md](reference/fpga-acap.md) (acap and
+  araw), [reference/fpga-aplay.md](reference/fpga-aplay.md) (analog playout);
+  [reference/codec.md](reference/codec.md) (the araw lossless line coder).
+- Host side: [reference/core-runtime.md](reference/core-runtime.md) (modes and images in the app, USB
+  queues and threads), [reference/startup.md](reference/startup.md) (the open path and the camera
+  connection), [reference/host-1394.md](reference/host-1394.md) (the 1394 stack over the PCI tunnel),
+  [reference/deck-control.md](reference/deck-control.md) (AV/C deck control),
+  [reference/hdv.md](reference/hdv.md) (HDV, MPEG-2 transport stream output),
+  [reference/analog.md](reference/analog.md) (SAA7113 / AC'97, clocks and A/V sync, the other Marvin
+  models), [reference/analog-engine.md](reference/analog-engine.md) (analog capture assembly and playout
+  feed), [reference/playout.md](reference/playout.md) (MarvinPlayoutDV and the virtual deck).
+- Tools: [reference/fpga-tool.md](reference/fpga-tool.md) (MarvinFpgaTool, the developer tool, not
+  shipped); [windows-driver.md](windows-driver.md#developers) (WinUSB by hand with Zadig, driver checks).
 
-**Our firmware and FPGA images** ([handoff/](handoff/))
+**History and open items** ([handoff/](handoff/))
 
-- Where things stand: [handoff/handoff-2026-12-19.md](handoff/handoff-2026-12-19.md) (previous:
-  [12-18](handoff/handoff-2026-12-18.md), [12-17](handoff/handoff-2026-12-17.md));
-  [handoff/cleanup-2026-12-19.md](handoff/cleanup-2026-12-19.md) (vendor-era leftovers, packaging).
-- FX2: [handoff/fx2-own-firmware.md](handoff/fx2-own-firmware.md); the vendor's, for the takeover:
-  [handoff/fx2-vendor-firmware.md](handoff/fx2-vendor-firmware.md), [handoff/fx2-deluxe-firmware.md](handoff/fx2-deluxe-firmware.md).
-- FPGA: [handoff/own-bitstreams-plan.md](handoff/own-bitstreams-plan.md),
-  [handoff/fpga-own-design.md](handoff/fpga-own-design.md), [handoff/stream-format.md](handoff/stream-format.md);
-  the images: [handoff/dv-image.md](handoff/dv-image.md), [handoff/phase3-dv-playout.md](handoff/phase3-dv-playout.md)
-  (dvout), [handoff/acap-image.md](handoff/acap-image.md) (acap, araw), [handoff/aplay-image.md](handoff/aplay-image.md).
-- Host side: [handoff/app-integration.md](handoff/app-integration.md), [handoff/host-1394-transport.md](handoff/host-1394-transport.md),
-  [handoff/analog-engine.md](handoff/analog-engine.md).
-- Board facts: [handoff/fpga-pinout-re.md](handoff/fpga-pinout-re.md), [handoff/board-nets-700usb.md](handoff/board-nets-700usb.md),
-  [handoff/board-nets-pci-700usb.md](handoff/board-nets-pci-700usb.md), [handoff/board-unknowns.md](handoff/board-unknowns.md),
-  [handoff/crosstalk-audit.md](handoff/crosstalk-audit.md), [handoff/adv717x-reference.md](handoff/adv717x-reference.md).
+- [handoff/open-items.md](handoff/open-items.md): everything still open, in one list.
+- Session handoffs (history, not updated): [handoff/handoff-2026-12-20.md](handoff/handoff-2026-12-20.md)
+  (previous: [12-19](handoff/handoff-2026-12-19.md), [12-18](handoff/handoff-2026-12-18.md),
+  [12-17](handoff/handoff-2026-12-17.md)). They link docs that were since folded into docs/reference.

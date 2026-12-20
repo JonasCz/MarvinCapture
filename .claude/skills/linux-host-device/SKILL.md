@@ -16,7 +16,7 @@ much faster than the emulated OrbStack VM, which is no longer used and stays off
 Quartus II 11.0 Web Edition (32-bit, with Cyclone) is installed in `~/altera/11.0/quartus`
 (`~/altera/11.0/quartus/bin/quartus_map --version`: 11.0 Build 157). i386 multiarch libraries and
 python3-numpy are installed; the unpacked installer is in `~/quartus-installer/`. Do not run Quartus
-there by hand: `fpga/<image>/build.sh` and `seed_search.sh` on the Mac send jobs through
+there by hand: `fpga/<image>/build.sh` on the Mac / Windows sends jobs through
 `scripts/fpga-remote.sh` (job dirs `~/fpga-jobs/<image>-<time>-<random>`, slots `~/fpga-jobs/.slots`;
 `scripts/fpga-remote.sh list|log|clean|check`). Install steps and details: docs/building.md "FPGA builds".
 

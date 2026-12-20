@@ -16,7 +16,7 @@
  */
 
 /* Host side of the "aplay" playout image: record writer, timeline helpers, status decoder and a
- * C model of the FPGA's OUT path. See pin_aplay.h and docs/handoff/aplay-image.md. */
+ * C model of the FPGA's OUT path. See pin_aplay.h and docs/reference/fpga-aplay.md. */
 
 #include "pin_aplay.h"
 

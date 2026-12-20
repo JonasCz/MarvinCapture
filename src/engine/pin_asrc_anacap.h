@@ -16,7 +16,7 @@
  */
 
 /* The session's analog source (pin_asrc.h) on our acap / araw images: what MarvinFpgaTool
- * fw-acap-capture proved as a sequence (acap-image.md section 13), as the app's path.
+ * fw-acap-capture proved as a sequence (docs/reference/fpga-acap.md#host-capture-sequence), as the app's path.
  *
  *   open    alt 3, PA3 low, the image's identity (design 2 acap / 4 araw), streams and coder off,
  *           SAA7113 CE pulsed and set up (pinnacle_analog_decoder_regs; araw: ADC bypass 0x11 | 0a,

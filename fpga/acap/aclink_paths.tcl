@@ -1,4 +1,4 @@
-# quartus_sta -t aclink_paths.tcl IMAGE: the AC-link pad delays behind acap-image.md 16.5's output
+# quartus_sta -t aclink_paths.tcl IMAGE: the AC-link pad delays behind docs/reference/fpga-acap.md#ac-link-audio-on-ifclk's output
 # timing (they are false paths in the SDC: BIT_CLK / SDATA_IN are sampled as data, SYNC / SDATA_OUT are
 # timed by the codec's BIT_CLK, not by an SDC clock). Writes aclink_paths.txt: pad -> first sample
 # registers (bp / bn / dp / dn), and the SYNC / SDATA_OUT registers -> pads, per timing model.

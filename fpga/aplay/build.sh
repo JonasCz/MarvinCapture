@@ -8,11 +8,10 @@
 #                                     fx2_bus_arb; needs a firmware layout with an IN endpoint)
 #   fpga/aplay/build.sh 30         -> out/aplay30.rbf   IFCLK 30 MHz fallback: no PLL (it does not lock
 #                                     below ~35 MHz input), SLRD straight from its register
-#   PS=19350 fpga/aplay/build.sh   -> out/aplay_ps19350.rbf  SLRD PLL phase sweep (slrd_sweep.sh)
 #   SEED=n fpga/aplay/build.sh [si|30]  overrides the fitter seed of aplay.qsf for this build
-#   DRIVE=aplay_vpo24 fpga/aplay/build.sh  an A/B drive variant from scripts/re/drive-table.txt
-#                                     (out/aplay_vpo24.rbf; must descend from the image built)
-# Driven pads (docs/handoff/aplay-image.md section 2): FX2 1-7, 144, 127, 128, 130-133; AC-link 57, 61;
+#   DRIVE=NAME fpga/aplay/build.sh  an A/B drive variant NAME from scripts/re/drive-table.txt (none
+#                                     listed now; out/NAME.rbf; must descend from the image built)
+# Driven pads (docs/reference/fpga-aplay.md#safety-and-driven-pads): FX2 1-7, 144, 127, 128, 130-133; AC-link 57, 61;
 # SDA 143 (open drain); NEW: the pixel bus 47-53, 55 (output enable = reg 20 b1, powers up off).
 # Drive + slew: the image's entry of scripts/re/drive-table.txt (appended to the .qsf as
 # out/<img>.drive.qsf; lint --drive): FIFO strobes 24 mA fast (slow in aplay30), VPO, AC-link and SDA
@@ -29,8 +28,7 @@ if [ -n "${DRIVE:-}" ]; then
     img=$DRIVE
 fi
 drv=$img                                   # the image's entry in the drive table
-[ -n "${PS:-}" ] && img=${img}_ps$PS
-img="$img${TAG:-}"                         # TAG=_x: a separate image name (parallel builds, seed searches)
+img="$img${TAG:-}"                         # TAG=_x: a separate image name (parallel builds)
 mkdir -p "$here/out"
 python3 -I "$repo/scripts/re/drive_table.py" qsf "$drv" > "$here/out/$img.drive.qsf"
 "$repo/scripts/fpga-remote.sh" run "$img" "$here" "
@@ -40,7 +38,6 @@ cp \$H/aplay.v \$H/aplay_dec.v \$H/aplay_video.v \$H/aplay_audio.v \$H/aplay_afi
 for f in fx2_out_rd fx2_bus_arb rec_out pkt_in rec_fifo crc32_8 regs_common i2c_slave; do cp \$H/../common/\$f.v \$W/aplay/; done
 cp \$H/../common/marvin700_pins.qsf \$W/common/
 cd \$W/aplay
-if [ -n '${PS:-}' ]; then sed -i 's/SLRD_PS   = \"[0-9]*\"/SLRD_PS   = \"${PS:-}\"/' aplay.v; grep -q 'SLRD_PS   = \"${PS:-}\"' aplay.v; fi
 if [ $img != aplay ]; then
     mv aplay.qsf $img.qsf; printf 'QUARTUS_VERSION = \"11.0\"\nPROJECT_REVISION = \"$img\"\n' > $img.qpf
 fi

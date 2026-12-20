@@ -109,7 +109,7 @@ in the config channel (the model table marks it by its FX2 board, `PINNACLE_MODE
   link clean; Render bitstream + `MarvinPlayoutAnalog` play out with **both audio channels**;
   `MarvinPlayoutDV` (virtual deck) transmits DV PAL and NTSC bit-exactly to a 500-USB.
   **The GUID it publishes is the constant `ffff0101 0909a4a4`** (config ROM quadlets 3-4), not the
-  `ff400100 0902a400` predicted from the RAM contents ([handoff/fx2-deluxe-firmware.md](../handoff/fx2-deluxe-firmware.md)
+  `ff400100 0902a400` predicted from the RAM contents ([fx2-firmware.md](fx2-firmware.md#deluxe-build)
   section 2): every single-byte `0xA0` read at an odd address returns the byte of the even address
   below it (0x78 `ff`, 0x7A `01`, 0x7C `09`, 0x7E `a4`), consistent with "0xA0 reads start on an even
   address". Every Deluxe therefore published this same GUID; two on one bus would collide.
@@ -121,10 +121,10 @@ in the config channel (the model table marks it by its FX2 board, `PINNACLE_MODE
   `203560741542523646`), the lock record, our firmware's INFO stash and the 1394 GUID (FW323 PCI config
   70/74, in the vendor driver's order: the 32-bit halves swapped against IEEE EUI-64, so a box the vendor
   driver ran on already holds our value; owner 2026-12-19). If the read fails the open is refused (owner 2026-12-19; no fallback to the constant)
-  ([handoff/fx2-deluxe-firmware.md](../handoff/fx2-deluxe-firmware.md) section 2).
+  ([fx2-firmware.md](fx2-firmware.md#deluxe-id-eeprom-and-guid)).
 
   **Bench, 2026-12-18 (round 9, our FX2 firmware 0.4 on the Deluxe; `build/hw-tests-2026-12-18-r9/`,
-  details in [handoff/fx2-deluxe-firmware.md](../handoff/fx2-deluxe-firmware.md) section 12):** our Deluxe
+  details in [fx2-firmware.md](fx2-firmware.md#hardware-results)):** our Deluxe
   images (minimal and full) RAM-load and re-enumerate (~2 s) with descriptors byte-identical to the
   vendor's; the core's `07 00` probe gets no `07 01` from ours, so any normal bring-up RAM-loads the
   vendor firmware again (no replug needed). Board facts measured: **FX2 PE7 = FPGA nSTATUS, PE6 =
@@ -161,7 +161,7 @@ transport, and WinUSB/libusb support is straightforward.
 |---|---|---|
 | 0 | 0x01 OUT, 0x81 IN, 0x02 OUT | idle / config channel and bitstream upload |
 | 1 | 0x01, 0x81, 0x02, **0x84 IN, 0x06 OUT, 0x88 IN** | **DV/HDV**: the operational setting for the OHCI design |
-| 2 | 0x01, 0x81, 0x02, 0x06 OUT | **analog playout** with the Render design: video on bulk EP 0x02, audio on bulk EP 0x06 (see [playout-analog.md](playout-analog.md)); DV/HDV is not sent here (the vendor transmits it on EP 0x06 in alt 1; see [handoff/playout-feasibility.md](../handoff/playout-feasibility.md)) |
+| 2 | 0x01, 0x81, 0x02, 0x06 OUT | **analog playout** with the Render design: video on bulk EP 0x02, audio on bulk EP 0x06 (see [fpga-aplay.md](fpga-aplay.md#vendor-render-design-notes)); DV/HDV is not sent here (the vendor transmits it on EP 0x06 in alt 1; see [playout.md](playout.md)) |
 | 3 | 0x01, 0x81, **0x82 IN, 0x86 IN** | **analog capture**: video on 0x82, audio on 0x86 |
 
 The endpoint numbers 1, 2, 4, 6, 8 are exactly the FX2's endpoint set (EP1 plus
@@ -208,7 +208,7 @@ of framing sit on top of the DIF data (variable-length type-9 messages, then
 OHCI buffer-fill records holding IEC 61883 CIP packets). Strip both and you get a
 byte-exact DV elementary stream (a DIF sequence is 150 × 80 = 12,000 bytes;
 10 sequences per NTSC frame, 12 per PAL). The framing, the command word format
-and the register usage are in [protocol.md](protocol.md); the bring-up sequence
+and the register usage are in [host-1394.md](host-1394.md); the bring-up sequence
 in [startup.md](startup.md); AV/C deck control in [deck-control.md](deck-control.md);
 HDV in [hdv.md](hdv.md).
 

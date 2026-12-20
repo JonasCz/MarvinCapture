@@ -1,4 +1,4 @@
-/* Capture loaders shared by codec_bench and codec_fit (decode/codec). */
+/* Capture loaders of codec_bench (decode/codec). */
 #ifndef CODEC_IO_H
 #define CODEC_IO_H
 
