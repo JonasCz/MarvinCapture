@@ -15,7 +15,7 @@
  * along with this program. If not, see <https://www.gnu.org/licenses/>.
  */
 
-/* MarvinFpgaTool: developer tool for our own FPGA images (docs/fpga-tool.md): load an image (after
+/* MarvinFpgaTool: developer tool for our own FPGA images (docs/reference/fpga-tool.md): load an image (after
  * the lint gate), read and write the common and image registers, receive the packet stream from
  * EP 0x82 + EP 0x86 (docs/handoff/stream-format.md) with per-stream statistics, the test-source
  * rate test with forced host stalls, and the pin monitor (fpga/pinmon/README.md).
@@ -46,10 +46,14 @@
 #include "pinnacle_analog.h"
 #include "pinnacle_bootee.h"
 #include "pinnacle_cfg.h"
+#include "pinnacle_cfg_vendor.h"
 #include "pinnacle_enum.h"
 #include "pinnacle_fpkt.h"
+#include "pinnacle_fpkt_vendor.h"
 #include "pinnacle_fx2ram.h"
+#include "pinnacle_fx2ram_files.h"
 #include "pinnacle_fx2fw.h"
+#include "pinnacle_fx2fw_restore.h"
 #include "fx2fw_proto.h"
 #include "pinnacle_lock.h"
 #include "pinnacle_mode.h"
@@ -112,7 +116,7 @@ static void sleep_ms(unsigned ms)
 static void usage(void)
 {
     fprintf(stderr,
-"MarvinFpgaTool: developer tool for our own FPGA images (docs/fpga-tool.md).\n"
+"MarvinFpgaTool: developer tool for our own FPGA images (docs/reference/fpga-tool.md).\n"
 "\n"
 "Usage: MarvinFpgaTool [-d ID] [--debug] COMMAND [options]\n"
 "\n"
@@ -230,7 +234,7 @@ static void usage(void)
 "                 unit's own EEPROM C2 image (by PID: ee700.bin 0212 / ee500.bin 0213; 510 / 710 / Deluxe:\n"
 "                 refused, no dump) written to RAM, read back, released; follows the vendor's\n"
 "                 re-enumeration and probes f8. Not a full replug: the FX2 itself is not reset (registers\n"
-"                 the vendor firmware never writes keep their values; docs/fpga-tool.md). --force: write\n"
+"                 the vendor firmware never writes keep their values; docs/reference/fpga-tool.md). --force: write\n"
 "                 the image even if nothing answers the probe (a held / hung 8051)\n"
 "      --chunk N       fx2-*: bytes per 0xA0 transfer (even, 2..4096, default 512)\n"
 "  ee-dump FILE   read-only dump of the boot EEPROM (24LC64 at 0x51, 8 KB) of a 500/510/700/710\n"
@@ -746,6 +750,11 @@ static int dev_attach(devctx_t *d, unsigned design)
         uint8_t id[2] = { d->f.magic, d->f.design };
         if (d->f.magic && pin_image_running_check(1, 1, id, design, why, sizeof(why)) != PIN_RUNNING_OK)
             fprintf(stderr, "error: refused: %s (--design): load the right image first (load IMAGE.rbf)\n", why);
+        else if (st == PINNACLE_ERR_NOT_READY)
+            /* not the core's "needs a power cycle": these commands ask the vendor firmware's op 06, which
+             * our firmware answers 00 (seen on a 510 with dv running: fw-i2c-rd f0 read 4d 01) */
+            fprintf(stderr, "error: no image reported running (op 06). With our FX2 firmware this command does not "
+                    "apply: use the fw-* commands (fw-probe, fw-i2c-rd f0 N 00 --any-design, fw-stream)\n");
         else
             fprintf(stderr, "error: no own image running (load one first): %s\n", pinnacle_strerror(st));
         return -1;
@@ -5283,7 +5292,7 @@ static int cmd_fx2_restore_vendor(devctx_t *d, const opts_t *o)
  * are tunnel entries through EP1 I2C ops to the image's slave 0xf0 (p1394_tunnel_i2c_fx2fw), the
  * FW3226's DMA writes come back as stream-2 records (alt 3, PA3 low, streams on), read by a USB thread
  * into a queue that the stack's pump drains (f1394_poll). One process: every tool open raises PA3
- * and resets the image state (docs/fpga-tool.md "fw-1394"). */
+ * and resets the image state (docs/reference/fpga-tool.md "fw-1394"). */
 
 typedef struct { uint8_t rt, len; uint8_t d[16]; } f1394_rec_t;
 #define F1394_Q 65536

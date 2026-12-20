@@ -74,7 +74,7 @@ flight on EP 0x88.
 
 ### What goes down EP 0x06
 
-EP 0x06 uses the **same message framing as EP 0x02** ([protocol.md](../protocol.md)).
+EP 0x06 uses the **same message framing as EP 0x02** ([protocol.md](../reference/protocol.md)).
 The host builds the whole OHCI IT DMA program and streams it, packet by
 packet.
 
@@ -139,7 +139,7 @@ and here our code would.
 
 ## Virtual deck
 
-The bus driver has no AV/C code (as [deck-control.md](../deck-control.md)
+The bus driver has no AV/C code (as [deck-control.md](../reference/deck-control.md)
 says). On Windows the target side does not exist at all. Here it would be
 entirely ours, built on primitives we already have:
 
@@ -173,7 +173,7 @@ logs everything else as unexpected. A target must add:
 
 Controllers look for an AV/C unit directory (unit spec ID `0x00A02D`,
 version `0x010001`). Our ROM's unit directory carries Pinnacle's own specifier
-([startup.md](../startup.md#our-config-rom)). In virtual-deck mode,
+([startup.md](../reference/startup.md#our-config-rom)). In virtual-deck mode,
 `build_config_rom()` would publish the AV/C unit directory instead (CRCs
 computed the vendor's way).
 
@@ -183,7 +183,7 @@ The target would be a pure function: command frame in, response frame and
 transport action out, with the deck state taken from the file position.
 
 Commands the controllers send, taken from what Windows sent to the camera at
-enumeration ([startup.md](../startup.md), "What was dropped"):
+enumeration ([startup.md](../reference/startup.md), "What was dropped"):
 
 - UNIT INFO: answer VCR / tape recorder.
 - SUBUNIT INFO, PLUG INFO.

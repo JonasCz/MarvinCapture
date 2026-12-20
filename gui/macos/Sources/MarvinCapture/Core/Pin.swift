@@ -70,6 +70,9 @@ enum Pin {
     /// The app version the core reports (e.g. "1.0").
     static var appVersion: String { String(cString: pin_app_version()) }
 
+    /// What the app is, for the About panel (the core's text, the same in every GUI).
+    static var appAbout: String { String(cString: pin_app_about()) }
+
     /// Blocking (network, at most once a week: otherwise the core answers from its last check), so run it
     /// off the main thread. nil = no newer version known (or the check is disabled / failed and none was
     /// remembered).
@@ -416,7 +419,8 @@ enum Pin {
     static func formatStorageDetail(_ st: pin_status_snapshot_t) -> String {
         withStatus(st) { p in format { pin_format_storage_detail(p, $0, $1) } }
     }
-    static func formatWindowTitle(_ st: pin_status_snapshot_t, deviceName: String) -> String {
+    /// deviceName nil when no unit is selected.
+    static func formatWindowTitle(_ st: pin_status_snapshot_t, deviceName: String?) -> String {
         withStatus(st) { p in format { pin_format_window_title(p, deviceName, $0, $1) } }
     }
     static func formatBytes(_ bytes: UInt64) -> String { format { pin_format_bytes(bytes, $0, $1) } }

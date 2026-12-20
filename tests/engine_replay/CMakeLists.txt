@@ -110,7 +110,7 @@ add_test(NAME test_replay_hdv_mov COMMAND test_replay_hdv_mov
 pin_engine_replay_test_env(test_replay_hdv_mov)
 set_tests_properties(test_replay_hdv_mov PROPERTIES TIMEOUT 60)
 
-# Frames lost in transit (a synthetic EP 0x88 dump): lost frames dropped, the frames next to
+# Frames lost in transit (a synthetic dv image USB dump): lost frames dropped, the frames next to
 # the holes errors, the first frame of the tape written.
 pin_engine_replay_test(test_replay_dv_loss "${PIN_TEST_DATA}/dv-ntsc.dv")
 target_link_libraries(test_replay_dv_loss PRIVATE pinnacle_engine_pure)   # pin_dvsynth (dvusb_write.h)

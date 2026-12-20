@@ -4,7 +4,7 @@ Date: 2026-12-19. Part of [own-bitstreams-plan.md](own-bitstreams-plan.md) (phas
 [handoff-2026-12-17.md](handoff-2026-12-17.md) §6.3 / §8.8. Builds on the dv image ([dv-image.md](dv-image.md),
 [phase2-dv-capture.md](phase2-dv-capture.md)), the host transport ([host-1394-transport.md](host-1394-transport.md)),
 the packet format ([stream-format.md](stream-format.md)) and the vendor-path playout that already works on
-hardware ([../playout.md](../playout.md): packetizer `pout_cip`, AV/C target `pout_avc`, deck `pout_deck`,
+hardware ([../playout.md](../reference/playout.md): packetizer `pout_cip`, AV/C target `pout_avc`, deck `pout_deck`,
 plug registers `pout_csr`). Guesses are marked **(guess)**. Status: **plan written first, then built offline: HDL,
 simulation, Quartus build + lint, host side, tool command, hardware script (sections 11-14). Nothing on
 hardware.** No device was attached.

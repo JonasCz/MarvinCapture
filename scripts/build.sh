@@ -27,12 +27,14 @@
 #   3. Assembles build/<os>-<arch>/dist:
 #
 #        MarvinCaptureCLI           the command-line program
-#        MarvinFpgaTool             developer tool for our own FPGA images (docs/fpga-tool.md)
+#        MarvinFpgaTool             developer tool for our own FPGA images (docs/reference/fpga-tool.md);
+#                                   never packaged (package-linux.sh / package-macos.sh take an
+#                                   explicit list)
 #        libmarvin-core.dylib       the core library (.so on Linux)
 #        libusb-1.0.0.dylib         macOS only: bundled libusb (Linux uses the
 #                                   system's libusb-1.0)
-#        firmware/                  our FPGA images (scripts/app-images.sh: the ones that are built;
-#                                   the .rbf files are Quartus outputs, not in git)
+#        firmware/                  our FPGA images (scripts/app-images.sh; tracked in git at
+#                                   fpga/<design>/out/)
 #        MarvinCapture.app          macOS only: the native GUI (gui/macos), ad-hoc
 #                                   signed; core, libusb and firmware are inside
 #                                   (Contents/Frameworks, Contents/Resources/firmware)
@@ -161,8 +163,6 @@ fi
 # --- 3. Assemble build/<os>-<arch>/dist ----------------------------------------------
 step "Assembling build/${PLATFORM}/dist"
 mkdir -p "${DIST}"
-# programs that were removed with the vendor files (left over from an older build)
-rm -f "${DIST}/MarvinPlayoutDV" "${DIST}/MarvinPlayoutAnalog" "${DIST}/MarvinRawCapture"
 # Remove before copying: cp over a signed Mach-O in place keeps the inode, and macOS (arm64) then kills
 # the new binary with SIGKILL (its cached code signature no longer matches; round 13, 2026-12-19).
 rm -f "${DIST}/MarvinCaptureCLI" "${DIST}/MarvinFpgaTool" "${DIST}/${CORE_LIB}" "${DIST}"/libmarvindecode*."${LIB_EXT}"
@@ -179,7 +179,8 @@ done
 [[ ${#DECODER_LIBS[@]} -eq 0 ]] && echo "note: no software decoder library (rustup / nightly missing?); the Software decoder choice will say so"
 # After the libraries are in dist: the CLI loads them (a clean tree has no dist yet).
 "${ROOT}/scripts/sync-cli-help.sh" "${DIST}/MarvinCaptureCLI"   # help text -> docs/cli.md
-# Our FPGA images: each one that is built (a warning for each that is not; never an error).
+# Our FPGA images (a warning for one that is missing or differs from the manifest; the packagers
+# refuse that: app-images.sh --verify).
 rm -rf "${DIST}/firmware"
 "${ROOT}/scripts/app-images.sh" --copy-to "${DIST}/firmware" >/dev/null
 
@@ -257,7 +258,7 @@ fi
 
 # --- Check ---------------------------------------------------------------------------
 step "Checking build/${PLATFORM}/dist"
-# (the FPGA images are not checked: app-images.sh has warned about any that are not built)
+# (the FPGA images are not checked here: app-images.sh has warned; the packagers verify them)
 expect=(MarvinCaptureCLI MarvinFpgaTool "${CORE_LIB}" ${LIBUSB_LIB} firmware)
 [[ "${OS}" == macos && "${SKIP_GUI}" -eq 0 ]] && expect+=(MarvinCapture.app/Contents/MacOS/MarvinCapture
         MarvinCapture.app/Contents/Info.plist MarvinCapture.app/Contents/Resources/AppIcon.icns

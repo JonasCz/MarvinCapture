@@ -773,7 +773,7 @@ int p1394_avc_cancel(pinnacle_1394_t *l)
 /* Our own node's configuration ROM, laid out as MarvinBus64 publishes it:
  * bus info block, root directory, unit directory and two text leaves, as
  * big-endian quadlets. Only the GUID differs between units; it is read from
- * the device (see pinnacle_init_hardware). Decoded in docs/startup.md.
+ * the device (see pinnacle_init_hardware). Decoded in docs/reference/startup.md.
  *
  * MarvinBus64 computes the IEEE 1212 CRC-16 (CRC-CCITT, polynomial 0x1021)
  * over each quadlet's bytes in little-endian order rather than the

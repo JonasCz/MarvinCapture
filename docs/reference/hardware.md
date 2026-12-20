@@ -66,14 +66,16 @@ the `0c` power-up, the `80 <idx> 08` configuration-memory reads, the GUID,
 unchanged.
 
 **MovieBox Deluxe** (`0206`, "classic" firmware): differs from the CR family
-in the config channel and flags it by `cr_config = 0` in the model table:
+in the config channel (the model table marks it by its FX2 board, `PINNACLE_MODEL_FX2_DELUXE`):
 
 - no `0c` power-up and no `80 <idx> 08` reads (the vendor driver only sends them
-  for 0212/0213/0223/0224); we skip them (`config_replay_seq`, analog `power_up`).
-- the identity (the GUID that goes into our 1394 config ROM) is read as eight
-  single-byte FX2 vendor requests `0xA0`, wValue `0x78 + i` (`FUN_0002cb5c`,
-  else branch). Verified on a real unit (`read_guid_a0`); if it fails the 1394 code logs a warning and publishes the
-  fallback GUID.
+  for 0212/0213/0223/0224).
+- the identity (the GUID that goes into the 1394 config ROM) is in its ID EEPROM at I2C
+  `0xA0`, sub-addresses `0x74` / `0x78`. The vendor driver reads it as eight single-byte FX2
+  vendor requests `0xA0`, wValue `0x78 + i` (`FUN_0002cb5c`, else branch); the core reads it
+  before the takeover through the vendor firmware's I2C op `02` and cross-checks the two copies
+  (`deluxe_ee_vendor`, `pinnacle_deluxe_guid_parse` in `src/core/pinnacle_device.c`). The CR
+  family's GUID is the vendor firmware's `80 03 08` (`read_guid_vendor`).
 - the vendor driver sends the `07 00` probe first; if it is not answered `07 01`
   it assumes a blank FX2 and downloads firmware (embedded image at VA `0x49720`
   of the driver, 0x1350 bytes, or `Marvin_000.bix` / `MarvinCR_000.bix`) with
@@ -107,7 +109,7 @@ in the config channel and flags it by `cr_config = 0` in the model table:
   link clean; Render bitstream + `MarvinPlayoutAnalog` play out with **both audio channels**;
   `MarvinPlayoutDV` (virtual deck) transmits DV PAL and NTSC bit-exactly to a 500-USB.
   **The GUID it publishes is the constant `ffff0101 0909a4a4`** (config ROM quadlets 3-4), not the
-  `ff400100 0902a400` predicted from the RAM contents ([handoff/fx2-deluxe-firmware.md](handoff/fx2-deluxe-firmware.md)
+  `ff400100 0902a400` predicted from the RAM contents ([handoff/fx2-deluxe-firmware.md](../handoff/fx2-deluxe-firmware.md)
   section 2): every single-byte `0xA0` read at an odd address returns the byte of the even address
   below it (0x78 `ff`, 0x7A `01`, 0x7C `09`, 0x7E `a4`), consistent with "0xA0 reads start on an even
   address". Every Deluxe therefore published this same GUID; two on one bus would collide.
@@ -119,10 +121,10 @@ in the config channel and flags it by `cr_config = 0` in the model table:
   `203560741542523646`), the lock record, our firmware's INFO stash and the 1394 GUID (FW323 PCI config
   70/74, in the vendor driver's order: the 32-bit halves swapped against IEEE EUI-64, so a box the vendor
   driver ran on already holds our value; owner 2026-12-19). If the read fails the open is refused (owner 2026-12-19; no fallback to the constant)
-  ([handoff/fx2-deluxe-firmware.md](handoff/fx2-deluxe-firmware.md) section 2).
+  ([handoff/fx2-deluxe-firmware.md](../handoff/fx2-deluxe-firmware.md) section 2).
 
   **Bench, 2026-12-18 (round 9, our FX2 firmware 0.4 on the Deluxe; `build/hw-tests-2026-12-18-r9/`,
-  details in [handoff/fx2-deluxe-firmware.md](handoff/fx2-deluxe-firmware.md) section 12):** our Deluxe
+  details in [handoff/fx2-deluxe-firmware.md](../handoff/fx2-deluxe-firmware.md) section 12):** our Deluxe
   images (minimal and full) RAM-load and re-enumerate (~2 s) with descriptors byte-identical to the
   vendor's; the core's `07 00` probe gets no `07 01` from ours, so any normal bring-up RAM-loads the
   vendor firmware again (no replug needed). Board facts measured: **FX2 PE7 = FPGA nSTATUS, PE6 =
@@ -159,7 +161,7 @@ transport, and WinUSB/libusb support is straightforward.
 |---|---|---|
 | 0 | 0x01 OUT, 0x81 IN, 0x02 OUT | idle / config channel and bitstream upload |
 | 1 | 0x01, 0x81, 0x02, **0x84 IN, 0x06 OUT, 0x88 IN** | **DV/HDV**: the operational setting for the OHCI design |
-| 2 | 0x01, 0x81, 0x02, 0x06 OUT | **analog playout** with the Render design: video on bulk EP 0x02, audio on bulk EP 0x06 (see [playout-analog.md](playout-analog.md)); DV/HDV is not sent here (the vendor transmits it on EP 0x06 in alt 1; see [handoff/playout-feasibility.md](handoff/playout-feasibility.md)) |
+| 2 | 0x01, 0x81, 0x02, 0x06 OUT | **analog playout** with the Render design: video on bulk EP 0x02, audio on bulk EP 0x06 (see [playout-analog.md](playout-analog.md)); DV/HDV is not sent here (the vendor transmits it on EP 0x06 in alt 1; see [handoff/playout-feasibility.md](../handoff/playout-feasibility.md)) |
 | 3 | 0x01, 0x81, **0x82 IN, 0x86 IN** | **analog capture**: video on 0x82, audio on 0x86 |
 
 The endpoint numbers 1, 2, 4, 6, 8 are exactly the FX2's endpoint set (EP1 plus
@@ -221,7 +223,7 @@ Matching only `1f 07 00` finds sequence 0 alone and undercounts ~10×.
   written to EP 0x02 while the receive context is running must keep reading
   EP 0x88 too. It is the single most load-bearing fact about the command channel.
 - **An FPGA that did not come up needs a physical USB power cycle**; a warm
-  reboot does not cut VBUS ([usage.md](usage.md)).
+  reboot does not cut VBUS ([usage.md](../usage.md)).
 - **The 1394 connection is managed properly**: the camera node is found by reading
   each node's oMPR, the oPCR is read and compare-swapped, receive listens on
   the channel the plug reports, and it is released on stop. A bus reset
@@ -231,5 +233,5 @@ Matching only `1f 07 00` finds sequence 0 alone and undercounts ~10×.
   connected again; carrying on in the same file would hide a loose cable.
   The stream is then restarted as when idle (link init, find the camera,
   connect its plug: its node number may have changed). See
-  [usage.md](usage.md#when-a-capture-stops-by-itself). **Untested**: no camera
+  [usage.md](../usage.md#when-a-capture-stops-by-itself). **Untested**: no camera
   was attached when this was written.

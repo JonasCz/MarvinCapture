@@ -17,11 +17,12 @@ extern "C" {
 #define MCD_NO_TBC        1u   /* lines cut at the flywheel's prediction, not each one measured */
 #define MCD_NO_DELAY_LINE 2u   /* no PAL delay line */
 #define MCD_FORCE_COLOUR  4u   /* no colour killer */
+#define MCD_SEP_1D        8u   /* composite: 1-D band-pass Y/C separation, not Transform PAL */
 
 typedef struct {
     uint32_t size;          /* sizeof(mcd_config_t) */
     int standard;           /* 0 PAL, 1 NTSC (not done yet) */
-    int input;              /* 0 composite (not done yet), 1 S-Video */
+    int input;              /* 0 composite (PAL; one byte a sample), 1 S-Video */
     int y_phase;            /* -1 find it from the sync tips, 0 / 1 the byte of each pair with Y */
     float chroma_delay;     /* C against Y, samples */
     float h_offset;         /* picture position, samples (positive: moves left) */

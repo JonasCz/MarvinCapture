@@ -23,7 +23,7 @@
  *
  * Model support lives in one table (pinnacle_model_table) so adding a
  * future Marvin model is a one-line change here, never something baked
- * into a specific unit's data path -- see docs/analog.md, "Models
+ * into a specific unit's data path -- see docs/reference/analog.md, "Models
  * (from marvinavs64.inf)", for where the PID/name list comes from.
  */
 
@@ -52,8 +52,8 @@ typedef enum {
      * holds without the lock is READY until an open of it fails. */
     PINNACLE_ENUM_IN_USE,
     /* Windows only: the device has no WinUSB/libusbK/libusb-win32 driver
-     * bound, so libusb_open() can't succeed until it's bound (Zadig, or the
-     * future installer). Detected from the driver Plug and Play bound to it,
+     * bound, so libusb_open() can't succeed until it's bound (the MarvinCapture
+     * setup installs WinUSB). Detected from the driver Plug and Play bound to it,
      * without opening it -- see pinnacle_enum.c.
      * Never produced on POSIX (there is no equivalent "wrong driver"
      * state there; a permissions problem is PINNACLE_ENUM_NO_PERMISSION

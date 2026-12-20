@@ -17,8 +17,7 @@
  */
 
 /*
- * .dv / .ts passthrough: byte-identical to what pincli has always written
- * (dv_output_file() before this refactor). The sink itself adds nothing, hence
+ * .dv / .ts passthrough: the units byte for byte. The sink itself adds nothing, hence
  * supports_title = 0: a raw .dv has no place for a title, and a raw .m2t / .ts
  * gets its title as a DVB SDT packet the session puts among the units
  * (hdv_emit_psi() in pin_session.c).
@@ -76,9 +75,8 @@ static pin_status_t raw_write_unit_call(pin_sink_t *s, const uint8_t *data, size
         return PIN_ERR_STATE;
 
     /* HDV pictures vary in size (a GOP's worth of TS packets); only DV
-     * frames have a fixed, checkable size. See dv_reassembler.h: a unit can
-     * exceed 10/12 sequences after a bogus resync, and this is exactly the
-     * check the header asks every sink to make. */
+     * frames have a fixed, checkable size; this is the check pin_sink.h
+     * asks every sink to make. */
     if (p->kind == PIN_KIND_DV && !is_valid_dv_unit_len(len)) {
         p->st.units_damaged++;
         pin_logf(PIN_LOG_WARN, "sink_raw: dropping a %zu-byte DV unit (not 10 or 12 whole "

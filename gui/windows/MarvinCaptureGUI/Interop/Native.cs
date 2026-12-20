@@ -48,6 +48,12 @@ public static unsafe partial class Native
     /// <summary>The application version ("1.0"), the core's VERSION file.</summary>
     public static string AppVersion() => PtrToUtf8(pin_app_version());
 
+    [LibraryImport(Lib)]
+    private static partial nint pin_app_about();
+
+    /// <summary>What the app is, for the About box (the core's text, the same in every GUI).</summary>
+    public static string AppAbout() => PtrToUtf8(pin_app_about());
+
     // ---- update check ---------------------------------------------------
 
     [LibraryImport(Lib)]
@@ -702,9 +708,10 @@ public static unsafe partial class Native
     }
 
     [LibraryImport(Lib, StringMarshalling = StringMarshalling.Utf8)]
-    private static partial void pin_format_window_title(in PinStatusSnapshot st, string deviceName, byte* out_, nuint cap);
+    private static partial void pin_format_window_title(in PinStatusSnapshot st, string? deviceName, byte* out_, nuint cap);
 
-    public static string FormatWindowTitle(in PinStatusSnapshot st, string deviceName)
+    /// <summary>The window title; deviceName null when no unit is selected.</summary>
+    public static string FormatWindowTitle(in PinStatusSnapshot st, string? deviceName)
     {
         const int cap = 512;
         byte* buf = stackalloc byte[cap];

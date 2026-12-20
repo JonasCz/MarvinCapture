@@ -11,7 +11,7 @@ built by `tests/make_dvusb.c`, the replay device). Such items are listed under t
 they have never seen, with the tests that cover the logic.
 
 > **2026-12-19: the app no longer uses the vendor FX2 firmware or bitstreams.** It runs on our
-> own firmware and `dv` image ([startup.md](startup.md)). Everything verified below was verified
+> own firmware and `dv` image ([startup.md](reference/startup.md)). Everything verified below was verified
 > on the vendor path. Items that name `dv_reassembler.c`, `make_ep88`, `ep88-*.bin`, EP 0x88
 > dumps, `test_reassembler_*`, the warm start or MarvinPlayoutDV refer to removed code; their
 > successors are `pin_dvunits.c` / `pin_dvrec.c`, `make_dvusb`, the `dvusb-*.bin` dumps and the
@@ -56,11 +56,11 @@ image (with the vendor MarvinPlayoutDV as the source;
 
 - **HDV**: one Canon HDV camcorder, 1080i/25 (1440x1080, PIDs video `0x810`, audio
   `0x814`, PMT `0x81`), on a 500-USB and a 510-USB: capture to raw `.m2t` / `.ts` and to
-  standard output, deck control, timecode while winding ([hdv.md](hdv.md),
-  [deck-control.md](deck-control.md)).
+  standard output, deck control, timecode while winding ([hdv.md](reference/hdv.md),
+  [deck-control.md](reference/deck-control.md)).
 - **DV**: one DV camcorder (make and model not recorded) with a short tape, on a 510-USB
   under Windows; one camcorder in "AV to DV" passthrough for 60 minutes.
-- **Analog**: PAL composite, PAL S-video, NTSC composite ([analog.md](analog.md)).
+- **Analog**: PAL composite, PAL S-video, NTSC composite ([analog.md](reference/analog.md)).
 - **Units**: 500-USB (`0213`) and 510-USB (`0223`). **Hosts**: Windows x64, Apple Silicon
   macOS, Linux x86_64.
 
@@ -98,7 +98,7 @@ attached: the device table showed the 510-USB, so section 10 is still open for t
 - **MarvinPlayoutDV transmits** since four fixes of 2026-11-20 (cycle master / force root, no s
   bit, EP 0x84 drained while EP 0x06 waits, bus reset from IntEvent bit 17): the 500-USB captured the 510's playout bit-exactly, PAL and NTSC, also as a
   virtual deck driven over AV/C (section 15 step 5). See
-  [playout.md](playout.md#second-session-2026-11-20-playout-works).
+  [playout.md](reference/playout.md#second-session-2026-11-20-playout-works).
 
 **Verified:**
 
@@ -106,7 +106,7 @@ attached: the device table showed the 510-USB, so section 10 is still open for t
   running"), uploads the OHCI design and comes up; warm start then skips the upload (500 and
   510, DV and analog). Not a true power-up from the wall, but the FPGA was empty.
 - **T2 / U4 config replies**: analog bring-up (composite and S-video) on the 500-USB and the
-  510-USB shows no I2C NAK and no config-reply error ([code-review.md](code-review.md)).
+  510-USB shows no I2C NAK and no config-reply error ([code-review.md](reference/code-review.md)).
 - **Plug connection to another Marvin**: the 500-USB found MarvinPlayoutDV on the 510 as
   "camera node 0/1 (oMPR `0x3f000001`)" and connected its oPCR[0] on channel 63
   (compare-swap, through MarvinPlayoutDV's CSR target), section 6 / 7 "plug emulation".
@@ -182,7 +182,7 @@ counts) in [section 17](#17-code-review-data-loss-and-wrong-counts).
 
 ## 1. HDV sources
 
-The format is read from the stream ([hdv.md](hdv.md#format-what-the-stream-says)): size,
+The format is read from the stream ([hdv.md](reference/hdv.md#format-what-the-stream-says)): size,
 frame rate (`frame_rate_code` with the sequence extension), interlaced or progressive
 (`progressive_sequence`), field order (`top_field_first`) and aspect
 (`aspect_ratio_information`). Until the first sequence header, 1080i/29.97 16:9 top field
@@ -197,7 +197,7 @@ The camera used so far. Everything here needs only it and a few recorded tapes.
 - **HDV MOV / MKV from a real tape.** `sink_hdvmux.c` writes these live: it decodes every
   GOP to check it, passes undamaged GOPs through, re-encodes damaged ones from the decoded
   pictures, repeats lost pictures, puts silence where audio is lost, and counts as errors
-  the frames it re-encoded or silenced ([hdv.md](hdv.md#mov-and-mkv-written-live-damaged-gops-repaired)).
+  the frames it re-encoded or silenced ([hdv.md](reference/hdv.md#mov-and-mkv-written-live-damaged-gops-repaired)).
   Tested in code: `test_hdv_repair`, `test_hdv_stages`, `test_replay_hdv_mov`,
   `test_pin_closer`. It has not run with a camera. Check:
   - a clean tape: no errors, files as long as the recording, decoding from the first frame;
@@ -211,11 +211,11 @@ The camera used so far. Everything here needs only it and a few recorded tapes.
 - **Scene split on a real tape** (`--split` on raw `.m2t`; MOV and MKV always split). A
   break is a GOP timecode jump or a jump of the camera clock (the DTS of the video PES that
   opens each GOP), settled over three GOPs and cut at the first picture of the new
-  recording ([hdv.md](hdv.md#scene-split---split)). Tested in code: `test_replay_hdv_split`,
+  recording ([hdv.md](reference/hdv.md#scene-split---split)). Tested in code: `test_replay_hdv_split`,
   `test_pin_scene`, `test_pin_holdback`, `test_replay_hdv_mov`. Record a tape with several
   short recordings, some paused and resumed, and check:
   - **zero GOP timecode**: this camera writes 00:00:00:00 in every GOP header
-    ([deck-control.md](deck-control.md)), and a standing zero timecode never splits
+    ([deck-control.md](reference/deck-control.md)), and a standing zero timecode never splits
     (`test_hdv_zero_tc_never_cuts`). On its tapes only the camera clock can split. Unknown:
     whether the clock jumps at a new recording on tape. If it runs on, nothing splits.
     Also check whether the timecode is zero both in camera mode and when playing a tape;
@@ -293,7 +293,7 @@ PES headers.
 `repeat_first_field` is not read. 24p carried with 2:3 pulldown flags (Sony, Canon 24F)
 shows as 1080i/29.97, and frame modes such as 25F and 30F as 1080i. `captured_seconds()`
 (the length in the stop message), `unit_seconds()` and the scene split count pictures at
-the coded rate, and HDV MOV / MKV time each picture as one frame ([hdv.md](hdv.md)).
+the coded rate, and HDV MOV / MKV time each picture as one frame ([hdv.md](reference/hdv.md)).
 Unknown what JVC, Sony and Canon write in these modes. With a tape in each mode, check the
 status, the length in the stop message against the real one, the scene split, video and
 audio length in MOV and MKV, and that the raw `.m2t` plays right. What to do about 24p is
@@ -361,7 +361,7 @@ Never tested, as sources or as decks. Check capture in every DV format and deck 
 ## 3. Tapes that mix DV and HDV, or PAL and NTSC
 
 How a capture follows a change ([usage.md](usage.md#running-a-capture),
-[hdv.md](hdv.md#tapes-that-mix-dv-and-hdv-or-hdv-formats)):
+[hdv.md](reference/hdv.md#tapes-that-mix-dv-and-hdv-or-hdv-formats)):
 
 - **Reassembler.** It switches between DV and HDV after 256 data packets of the other
   format in a row (`DV_FMT_SWITCH_PACKETS`); a shorter run is dropped and counted
@@ -398,7 +398,7 @@ DV). Check:
   `PIN_STOP_CAMERA_LOST`, section 6), a gap, or a burst of garbage. Unknown. Note: how long the gap
   is, whether empty packets of the new format follow, and when the oPCR payload and the AV/C
   OUTPUT PLUG SIGNAL FORMAT answer change;
-- **MarvinPlayoutDV guesses this** (`src/playout/pout_switch.c`, [playout.md](playout.md#tapes-that-mix-formats)):
+- **MarvinPlayoutDV guesses this** (`src/playout/pout_switch.c`, [playout.md](reference/playout.md#tapes-that-mix-formats)):
   DV <-> HDV: no packets for 1.0 s, then 0.2 s of empty packets of the new format, no bus reset, the
   IT context restarts. **Once a real camera has been observed (bus reset? gap length? garbage?
   oPCR/format change timing?), change the playout's defaults to match it** (and use `--switch` to try
@@ -443,7 +443,7 @@ Any DV or HDV camera, with a tape that has unrecorded gaps, pauses and stills. C
   restarts the HDV error tracking. The start gate is re-armed per pass, not per gap.
 - **Blank tape**: a capture that starts on blank tape never gets a first frame and stays
   "capturing"; the end of the tape shows only through the no-signal timeout
-  ([deck-control.md](deck-control.md)). The no-signal timeout does not run before the
+  ([deck-control.md](reference/deck-control.md)). The no-signal timeout does not run before the
   first frame (by design: the user may still have to press play), except for a capture
   that pressed PLAY itself (`start_deck`): there it runs from that PLAY. Stop works while
   waiting (`test_replay_stop_waiting`). DV frames with a black picture and no sound count
@@ -492,7 +492,7 @@ HVR-M15 / M25, JVC BR-HD50). The deck code is in `pin_deck.c` and the deck parts
   only ATN or a counter gives no timecode; `--wait timecode=` against such decks. No seek
   (neither tested camera implements `51 20` or `52 20`): check whether decks do.
 - **The camera matrix.** For each new camera or deck, record in
-  [deck-control.md](deck-control.md): the UNIT INFO and SUBUNIT INFO answers; the
+  [deck-control.md](reference/deck-control.md): the UNIT INFO and SUBUNIT INFO answers; the
   transport-state bytes in every mode; the TIME CODE answers in camera and VCR mode; the
   oMPR / oPCR values; a `--debug` AV/C log; a short capture of each format it records
   (kept as optional fixtures). Priority: a Sony DV or DVCAM deck; a Panasonic and a JVC
@@ -508,7 +508,7 @@ Any FireWire source; some items need a second device on the bus.
 
 - **Bus reset during a capture** ends it with `PIN_STOP_CAMERA_LOST` ("the FireWire
   connection to the camera was interrupted") and restarts the stream as when idle
-  ([hardware.md](hardware.md)). Never seen: move the cable, switch the camera off and on,
+  ([hardware.md](reference/hardware.md)). Never seen: move the cable, switch the camera off and on,
   load a tape, let it power-save. A capture still waiting for its first frame keeps
   waiting.
 - **Plugs and channels.** Only `oPCR[0]` is connected (compare-swap, up to 4 retries).
@@ -558,12 +558,12 @@ What only a sender can show:
 
 - **Standards never tested**: NTSC S-video, PAL-M, PAL-N, PAL-60, NTSC-4.43, NTSC-J,
   SECAM. The vendor's NTSC audio packet size is unknown; ours is 1600 samples, and any
-  size works ([analog.md](analog.md#not-done-yet)).
+  size works ([analog.md](reference/analog.md#not-done-yet)).
 - **The standard changes during a capture** (a VCR tape with PAL and NTSC). The analog
   restart happens only in READY (`analog_tick()`); geometry and audio packet size are fixed
   at the start. With `--std auto` the status shows the new standard while the file keeps
   the old geometry. The format watch of section 3 covers DV and HDV only.
-- **The signal drops or returns mid-capture** ([analog.md](analog.md)). The assembler
+- **The signal drops or returns mid-capture** ([analog.md](reference/analog.md)). The assembler
   fills lost video black (a gap of a second or more; 250 frames or more only while audio
   ran on) and lost audio with silence, and leaves a gap in both streams unfilled
   (`test_analog_assembler`). Whether that fill ever runs is unknown:
@@ -768,12 +768,12 @@ Two MovieBoxes joined by a FireWire cable, one sending. None of this has been tr
 
 **Why it should be possible:**
 
-- The FPGA design is a standard OHCI-1394 controller ([hardware.md](hardware.md)), and
+- The FPGA design is a standard OHCI-1394 controller ([hardware.md](reference/hardware.md)), and
   OHCI has isochronous transmit (IT) contexts as well as receive contexts.
 - The USB interface has an OUT endpoint for it: EP 0x06 OUT in alt 1, the DV/HDV setting;
   alt 2 is "output to the camera (not used)".
 - The vendor driver exposes the unit to Windows as an ordinary 1394 bus
-  (`MarvinBus64.sys`, [windows-driver.md](windows-driver.md)), so the Windows DV stack can
+  (`MarvinBus64.sys`, [windows-driver.md](reference/windows-driver.md)), so the Windows DV stack can
   send through it. The analog "Render" bitstream goes to a TV, not 1394.
 
 **Why it would beat a FireWire PC:**
@@ -799,9 +799,9 @@ Two MovieBoxes joined by a FireWire cable, one sending. None of this has been tr
    written to `IsoXmitIntMaskSet` (`0x098`) read back as `0x000000ff`. IT0 transmits, and the
    transmit path (questions 2 and 4) is answered and working: a second Marvin captured the
    stream bit-exactly on 2026-11-20, see
-   [playout.md](playout.md#second-session-2026-11-20-playout-works).
+   [playout.md](reference/playout.md#second-session-2026-11-20-playout-works).
 2. **How do data and descriptors reach the device?** On receive, descriptors in device RAM
-   point at a buffer, and address bit 23 routes it to EP 0x88 ([startup.md](startup.md)).
+   point at a buffer, and address bit 23 routes it to EP 0x88 ([startup.md](reference/startup.md)).
    Transmit presumably mirrors that, with packet data written on EP 0x06 and
    OUTPUT_MORE / OUTPUT_LAST descriptors reading it (a guess). Read it in the Ghidra
    output of `MarvinBus64.sys` (IT register writes around OHCI offset 0x200, the EP 0x06

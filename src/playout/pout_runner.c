@@ -27,6 +27,11 @@
 #include <sys/time.h>
 #include <time.h>
 
+#ifdef _WIN32
+#include <windows.h>
+#include <timeapi.h>
+#endif
+
 struct pout_runner {
     pout_runner_cfg_t cfg;
 
@@ -155,10 +160,21 @@ int pout_runner_run(pout_runner_t *r, pout_session_t *s, char *err, size_t err_c
         return POUT_EXIT_DEVICE;
     }
     r->sess = s;
+#ifdef _WIN32
+    /* The pump gap is ~1 ms (pump_gap_us), but Windows ends timed waits on its timer tick, 15.6 ms by
+     * default: every link event (FCP request, async write, bus reset) would wait up to 16 ms longer for
+     * its pump (test_pout_runner: 19 pumps in a 312 ms block, longest gap 16.0 ms). Ask for a 1 ms
+     * resolution while the runner runs (per process since Windows 10 2004; undone at the end). */
+    int timer_1ms = timeBeginPeriod(1) == TIMERR_NOERROR;
+#endif
     pthread_t th;
     if (pthread_create(&th, NULL, producer_main, r) != 0) {
         if (err && err_cap)
             snprintf(err, err_cap, "cannot start the producer thread");
+#ifdef _WIN32
+        if (timer_1ms)
+            timeEndPeriod(1);
+#endif
         return POUT_EXIT_DEVICE;
     }
 
@@ -192,6 +208,17 @@ int pout_runner_run(pout_runner_t *r, pout_session_t *s, char *err, size_t err_c
         if (r->done)
             break;
         /* the gap between pumps (the link lock is free meanwhile); after a failure only wait for the end */
+#ifdef _WIN32
+        /* winpthreads ends a timed wait on its 15.6 ms tick count whatever the timer resolution
+         * (measured: 100 x 1 ms waits = 1.56 s, with timeBeginPeriod(1) too; Sleep(1) then takes ~2 ms):
+         * the short gap is a plain sleep, unlocked (done / failed are checked right after it). */
+        if (!r->failed) {
+            pthread_mutex_unlock(&r->mu);
+            Sleep((r->cfg.pump_gap_us + 999u) / 1000u);
+            pthread_mutex_lock(&r->mu);
+            continue;
+        }
+#endif
         struct timespec ts;
         abs_time_us(&ts, r->failed ? 20000u : r->cfg.pump_gap_us);
         pthread_cond_timedwait(&r->cv, &r->mu, &ts);
@@ -201,6 +228,10 @@ int pout_runner_run(pout_runner_t *r, pout_session_t *s, char *err, size_t err_c
         snprintf(err, err_cap, "%s", r->err);
     pthread_mutex_unlock(&r->mu);
     pthread_join(th, NULL);
+#ifdef _WIN32
+    if (timer_1ms)
+        timeEndPeriod(1);
+#endif
     return code;
 }
 

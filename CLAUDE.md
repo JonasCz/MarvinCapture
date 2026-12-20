@@ -15,11 +15,14 @@ to develop on. `.claude/hooks/session-start.sh` switches cloud checkouts to `mai
   `src/api` the public C API (`pin_api.h`) every GUI and the CLI use; `src/sinks` output writers;
   `src/cli` MarvinCaptureCLI.
 - `gui/windows` (C#, WinUI 3), `gui/macos` (Swift), `gui/android` (Java + JNI); each has a README.
-- `decode` the software decoder for raw analog captures (our `araw` image, `docs/rawcap.md`): `ycdecode`
+- `decode` the software decoder for raw analog captures (our `araw` image, `docs/reference/rawcap.md`): `ycdecode`
   (Rust decoder library + `ycdec`), `analog` (anacheck, anabench), `codec` (araw compression bench),
   `tools`; `decode/captures` holds local test captures (only their READMEs are in git).
 - `tests` ctest suite (`tests/engine` unit tests, replay tests); `scripts` build, packaging and release.
 - `docs` usage, protocol, hardware and CLI docs; `docs/logo.html` is the source of truth for the logo.
+- FPGA builds (Quartus 11.0), HDL sims (iverilog 12) and the FX2 firmware (SDCC 4.6, `~/.local/bin`) run on the
+  Linux host (`scripts/fpga-remote.sh`, `scripts/linux-remote.sh`; both also work from Windows Git Bash). The shipped
+  images are tracked in `fpga/<design>/out/` (.rbf + .rbf.lint): commit them with the regenerated manifest.
 - `.claude/skills` task guides: build-and-test, gui-changes, deck-capture-flow, frame-error-stats,
   linux-host-device, test-with-hardware-device. Read the matching one before working in that area.
 
@@ -30,7 +33,7 @@ PCI standards, and the boot-EEPROM dumps (`fx2-eeprom/ee500.bin`, `ee700.bin`) t
 and several tests need. If it is present: never delete, move, overwrite or replace it, never commit it
 or a symlink to it (a merged symlink once wiped it), and check every merge or checkout that touches the
 path. Worktrees link to it; they never commit the link. Recovery: handoff-2026-12-18.md §7.4 and
-`docs/fpga-tool.md` "ee-dump".
+`docs/reference/fpga-tool.md` "ee-dump".
 
 ## GUI changes
 

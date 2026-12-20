@@ -25,7 +25,7 @@ Modern, native GUIs for Windows, Mac & Android, plus a flexible command-line app
 * Native applications for Mac/Windows/Android
 * Application for Android, (intended mostly for use with tapeless camcorder setups, does not have all features) ([screenshot](docs/images/MarvinCapture-android-screenshot.avif))
 * Command-line interface for Mac/Windows/Linux, exposing all features that the GUI has and designed for automated use, exposing deck controls/capture actions, and timeouts. The GUI can also be launched via command line and given configuration and actions to execute.
-* Playout (sending DV out, and analog out on devices with outputs) is being rebuilt on our own FPGA images; the earlier playout tools used the vendor bitstreams and were removed with them.
+* Playout (sending DV out, and analog out on devices with outputs) is not in the app yet: our FPGA images for it run on the hardware, the app support is being added.
 
 **FireWire/DV**:
 * DV capture, (dv/avi/mov, lossless and non-lossless options)
@@ -63,7 +63,7 @@ Pinnacle also made some devices which are not supported:
 
 All devices I've looked are exactly the same hardware:
 * Video decoder SAA7113H
-* Video output DAC ADV7179 (classic, 700, 710). (Analog playout on it comes with our own `aplay` FPGA image.)
+* Video output DAC ADV7179 (classic, 700, 710).
 * Audio ADC/DAC EMP202 (Capture, as well as output on devices that have output)
 * FireWire Agere FW323-06 (Classic), LFW3226-001 (500, 700), or LFW-3227-100 (510, 710 - beetle shaped devices). Functionally and interface-wise, these are all the same.
 * FPGA Cyclone EP1C3T144
@@ -73,7 +73,7 @@ All take the same FPGA image, uploaded on start. MarvinCapture uses its own FPGA
 
 Internal Board/PCB photos: [docs/images/internal-board-pcb-photos](docs/images/internal-board-pcb-photos).
 
-More details in [docs/hardware.md](docs/hardware.md). (of interesting note: the device implements a standard OHCI-1394 host controller on an FPGA, it can likely work with any Firewire-100 device and likely isn't limited to DV, although this project focuses on DV video)
+More details in [docs/reference/hardware.md](docs/reference/hardware.md). (of interesting note: the device implements a standard OHCI-1394 host controller on an FPGA, it can likely work with any Firewire-100 device and likely isn't limited to DV, although this project focuses on DV video)
 
 ## Installation & Usage
 
@@ -120,7 +120,7 @@ Needs 64-bit Windows 10 or later (Intel/AMD).
 
 The installer puts the GUI, `MarvinCaptureCLI.exe` and the firmware in `C:\Program Files\MarvinCapture`, adds Start menu entries, and optionally a desktop shortcut and a PATH entry for the CLI.
 
-It also installs the **WinUSB driver** for all five devices (500-USB, 510-USB, 700-USB, 710-USB, MovieBox Deluxe), using [libwdi](https://github.com/pbatard/libwdi) as [Zadig](https://zadig.akeo.ie/) does. Plug the device in before installing if you can; otherwise it should pick up the driver when you plug it in (replug it if it doesn't). The driver is generated on your PC and signed with a throw-away certificate that the installer adds to the trusted stores; no test mode or Secure Boot change is needed. It takes over from Pinnacle's own driver (`MarvinAVS64`), which stays installed. Untick "USB driver" to skip this, e.g. if you set up WinUSB with Zadig yourself ([docs/windows-driver.md](docs/windows-driver.md)).
+It also installs the **WinUSB driver** for all five devices (500-USB, 510-USB, 700-USB, 710-USB, MovieBox Deluxe), using [libwdi](https://github.com/pbatard/libwdi) as [Zadig](https://zadig.akeo.ie/) does. Plug the device in before installing if you can; otherwise it should pick up the driver when you plug it in (replug it if it doesn't). The driver is generated on your PC and signed with a throw-away certificate that the installer adds to the trusted stores; no test mode or Secure Boot change is needed. It takes over from Pinnacle's own driver (`MarvinAVS64`), which stays installed. Untick "USB driver" to skip this, e.g. if you set up WinUSB with Zadig yourself ([docs/reference/windows-driver.md](docs/reference/windows-driver.md)).
 
 To uninstall: Settings > Apps > Installed apps > MarvinCapture (or the Start menu entry). This also removes the WinUSB driver packages and certificates it added (untick "Remove the USB driver" to keep them); the device then goes back to Pinnacle's driver if that is installed, after a replug.
 
@@ -237,8 +237,8 @@ The Android app (`gui/android`) is cross-built on Linux or macOS with
 [docs/building.md](docs/building.md#android)) into
 `build/android/MarvinCapture-<version>-android.apk`.
 
-The device has to be bound to WinUSB, not the vendor driver
-([docs/windows-driver.md](docs/windows-driver.md)). Then either run
+On Windows the device needs the WinUSB driver: the setup installs it, or see
+[docs/windows-driver.md](docs/windows-driver.md). Then either run
 `MarvinCaptureGUI.exe`, or from `build\windows-x86_64\dist`:
 
 ```powershell
@@ -267,22 +267,27 @@ MarvinCaptureCLI            ──┘                   src/api/pin_api.h)
 
 ## Documentation
 
+**Using it**
+
 | | |
 |---|---|
-| [docs/building.md](docs/building.md) | Build script, output layout, tests, repository layout |
-| [docs/ci.md](docs/ci.md) | GitHub Actions build: installers for all platforms, releases |
-| [docs/usage.md](docs/usage.md) | Running captures, diagnostics, proving no data was dropped |
-| [docs/hardware.md](docs/hardware.md) | USB descriptors, endpoints, initialisation, what the FPGA is |
-| [docs/protocol.md](docs/protocol.md) | Command word, OHCI access, EP 0x88 framing |
-| [docs/startup.md](docs/startup.md) | Plug-in to first stream byte, step by step |
-| [docs/deck-control.md](docs/deck-control.md) | AV/C deck control |
-| [docs/hdv.md](docs/hdv.md) | HDV capture |
-| [docs/analog.md](docs/analog.md) | Analog capture, other Marvin models, the vendor bitstreams (background) |
-| [docs/playout.md](docs/playout.md) | DV/HDV playout and a virtual deck (being rebuilt on our dvout image) |
-| [docs/playout-analog.md](docs/playout-analog.md) | Analog playout (being rebuilt on our aplay image) |
-| [docs/windows-driver.md](docs/windows-driver.md) | Switching the device to WinUSB |
+| [docs/usage.md](docs/usage.md) | What this version does, running captures, diagnostics, proving no data was dropped |
+| [docs/cli.md](docs/cli.md) | MarvinCaptureCLI: every option |
+| [docs/retry.md](docs/retry.md) | Retry of bad sections |
+| [docs/windows-driver.md](docs/windows-driver.md) | Windows: the USB driver |
 | [gui/windows/README.md](gui/windows/README.md) | The Windows GUI |
 | [gui/macos/README.md](gui/macos/README.md) | The macOS GUI |
+| [gui/android/README.md](gui/android/README.md) | The Android app |
+
+**Developers** (index: [docs/README.md](docs/README.md))
+
+| | |
+|---|---|
+| [docs/building.md](docs/building.md) | Build script, output layout, FPGA images, tests, installers, repository layout |
+| [docs/ci.md](docs/ci.md) | GitHub Actions build: installers for all platforms, releases |
+| [docs/testing-required.md](docs/testing-required.md) | What still needs testing |
+| [docs/reference/](docs/reference/) | How the device works: hardware, start-up, deck control, HDV, analog, and pages about the earlier version on Pinnacle's FPGA designs |
+| [docs/handoff/](docs/handoff/) | Design notes and work logs: our FX2 firmware and FPGA images |
 
 Note this documentation was written by an LLM, primarily for other LLM usage.
 
@@ -297,8 +302,8 @@ FFmpeg is linked statically under LGPL-2.1+ ([third_party/README.md](third_party
 ### Firmware
 
 The FPGA images (sources in `fpga/`) and the FX2 firmware (sources in `fx2fw/`) are this
-project's own and under the same licence. The images are built with Quartus; the app ships
-the ones listed in `scripts/app-images.sh`, in `firmware/` next to the core library. No
-Pinnacle bitstream or firmware is included or used.
+project's own and under the same licence. The images are built with Quartus; the ones the app
+ships (listed in `scripts/app-images.sh`) are in git and go into `firmware/` next to the core
+library. No Pinnacle bitstream or firmware is included or used.
 
 The vendor driver binaries and installer are **not** included.

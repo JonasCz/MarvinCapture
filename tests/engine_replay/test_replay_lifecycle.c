@@ -25,7 +25,7 @@
  *     with WRITE_ERROR and the session in ERROR, CAPTURE_ENDED before ERROR, no hang;
  *   - a failed close with a long non-ASCII file name: the status' stop_text keeps the whole
  *     "could not be written completely" sentence as valid UTF-8, the event names the whole file;
- *   - a raw EP 0x88 dump that ends by itself: END_OF_TAPE, the file has the dump's frames;
+ *   - a dv image USB dump that ends by itself: END_OF_TAPE, the file has the dump's frames;
  *   - a script cancelled (Ctrl-C) whose capture then fails to close exits 4, not 130;
  *   - the queue overflows as the last file is finished (the units held for a scene cut go out
  *     together, onto a slow drive): the capture ends with DISK_SLOW.

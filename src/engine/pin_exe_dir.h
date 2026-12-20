@@ -17,8 +17,8 @@
  */
 
 /*
- * The directory of the running executable (UTF-8, no trailing separator). Shared by the firmware
- * lookup in pin_session.c and MarvinPlayoutDV, which both look for firmware/ next to the program.
+ * The directory of the running executable (UTF-8, no trailing separator). For the firmware lookup
+ * in pin_session.c (firmware/ next to the program).
  */
 
 #ifndef PIN_EXE_DIR_H
