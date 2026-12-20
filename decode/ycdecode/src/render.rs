@@ -8,7 +8,7 @@
 //! rows into the frame. Everything here depends only on the job, so a line renders the same on any
 //! thread.
 
-use crate::composite::{CompKernels, CompScratch, Sep};
+use crate::composite::{CompKernels, CompScratch, History, Sep};
 use crate::lanes::{F8, L};
 use crate::resample::{Sinc, TAPS};
 use std::f64::consts::PI;
@@ -29,6 +29,8 @@ pub struct Kernels {
     pub sinc: Sinc,
     pub lpf: [f32; LPF_TAPS],
     pub comp: CompKernels,
+    /// composite: the last fields' grids (the 3-D comb)
+    pub hist: History,
 }
 
 impl Kernels {
@@ -46,7 +48,7 @@ impl Kernels {
         for t in lpf.iter_mut() {
             *t /= sum as f32;
         }
-        Kernels { sinc: Sinc::new(), lpf, comp: CompKernels::new(PAL_FSC) }
+        Kernels { sinc: Sinc::new(), lpf, comp: CompKernels::new(PAL_FSC), hist: History::default() }
     }
 }
 
@@ -136,6 +138,11 @@ pub struct Chunk {
     pub sep: Sep,
     pub fsc: f64,
     pub delay_line: bool,
+    /// composite: the field's number in the stream, the history's epoch (the 3-D comb uses fields
+    /// of the same epoch only), the field (0 / 1)
+    pub field_seq: u64,
+    pub epoch: u64,
+    pub parity: u8,
 }
 
 impl Default for Sep {

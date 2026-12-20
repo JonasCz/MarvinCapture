@@ -93,6 +93,7 @@ impl Pipeline {
                 p.max_in_flight = 3 * p.workers.len() + 2;
             }
         }
+        p.kern.hist.set_in_flight(p.max_in_flight.max(1));
         p
     }
 

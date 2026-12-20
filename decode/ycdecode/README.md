@@ -52,6 +52,32 @@ transformpal2d, re-implemented) and demodulation on the grid; else (a tape: the 
 not locked to the lines) the raw-time demodulator of the S-Video path and the tape comb below. Luma
 = composite - chroma. `--sep 1d` / `MCD_SEP_1D` forces the band-pass (and the delay line).
 
+**Burst TBC and the 3-D comb** (stable sources; `composite.rs`; 2026-12-20). On a source whose
+carrier is locked to its lines each line's burst phase against its neighbours' (+-8 lines) is its
+own timing error, measured to a few thousandths of a sample (the sync edge gives a few hundredths):
+the line is resampled again that much moved, and with the mean length of the lines around (the
+measured 0H-to-0H length is +-1e-4 noisy: 0.08 samples at the line's end). (ld-decode refines its
+line starts from the burst the same way.) Transform PAL 2-D alone gains from it (synthetic composite:
+bars luma 42.9 -> 43.7 dB, xlum 0.89 -> 0.65, edges 32.1 -> 32.4, real 39.0 -> 39.1).
+Then the 3-D comb (the default; `--sep 2d` / `MCD_SEP_2D` turns it off): PAL's carrier is inverted
+on the same line two frames on (1250 x 283.7516 = 354691.5 cycles, same V switch), so on a still
+picture chroma = (this - two frames ago) / 2 exactly, at full resolution in every direction. The
+history row is first moved onto this one by what the bursts say beyond the half turn. Motion: |this
+- four frames ago| (in phase again) and |box(this - two frames ago)| (twice the chroma, nothing
+below the chroma band: luma that changed between the two frames the comb takes), boxes of 9 samples
+(2.96 carrier cycles) and 3 lines; 3-D below 1.1 x, 2-D above 2.9 x the same difference measured
+in each field's blanking (the noise). Only past fields: no latency; the workers share the last
+fields' grids (kept while a field handed out later may need them: any thread count gives the same
+bytes), a history starts again where sync was lost or the field timing moved. tbc-tools'
+transformpal3d (and vapoursynth-composite's transform3d) separate in a 3-D FFT over 8 fields
+centred on the output, which needs the fields after it too; this is the classic frame comb with
+motion detection, our own code. Measured (synthetic composite, 500 frames, noise 1 code; 2-D with
+the burst TBC -> 3-D): zone plate cross-colour 8.03 -> 2.33, its chroma PSNR 33.1 -> 42.0 dB,
+edges luma 32.4 -> 34.3 dB (xlum 4.31 -> 3.70), real 39.1 -> 39.5, burst chroma 50.1 -> 52.5, bars
+43.70 -> 43.75; a panning photo (1.5 px and 0.5 line a frame) the same as 2-D (40.26 dB). Speed
+(Ryzen 9 5950X, machine ~45 % busy with other work): composite 2-D 0.7x real time on one thread,
+4.6x on 8; 3-D 0.6x / 3.7x. Memory: the kept grids, ~1 MB a field (36 MB with 8 threads).
+
 **Tape comb** (`composite.rs`, `tape_comb`; 2026-12-20). On a tape no fixed comb works: the carrier's
 phase from line to line is whatever the tape did. But each line's demodulation phase theta_k(x) is
 known (raw-time oscillator + the burst's phase and ramp), and luma sits on the TBC grid, so a line
@@ -167,7 +193,7 @@ does there):
   tapes".
 - Tests: `tests/sync.rs`.
 
-Not done yet: NTSC composite, 3-D comb.
+Not done yet: NTSC composite.
 
 `YCDEC_VDEBUG=1`: one line per field (lines, syncs found where expected, vertical sync seen or
 coasted, unlocked) and every vertical sync taken / not believed. `ycdec --flags`: one line per

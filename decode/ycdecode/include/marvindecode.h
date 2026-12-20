@@ -18,6 +18,7 @@ extern "C" {
 #define MCD_NO_DELAY_LINE 2u   /* no PAL delay line */
 #define MCD_FORCE_COLOUR  4u   /* no colour killer */
 #define MCD_SEP_1D        8u   /* composite: 1-D band-pass Y/C separation, not Transform PAL */
+#define MCD_SEP_2D       16u   /* composite: no 3-D (frame) comb on still pictures (Transform PAL 2-D only) */
 
 typedef struct {
     uint32_t size;          /* sizeof(mcd_config_t) */

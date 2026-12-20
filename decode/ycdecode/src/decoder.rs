@@ -87,7 +87,7 @@ impl Default for Config {
             delay_line: true,
             force_colour: false,
             threads: 0,
-            sep: Sep::Transform,
+            sep: Sep::Transform3d,
         }
     }
 }
@@ -333,6 +333,9 @@ pub struct Decoder {
     last_row_c: Vec<u8>,
     prev_line_no: u64,
 
+    // composite: fields handed out (the 3-D comb's history) and where its continuity broke
+    fseq: u64,
+    h_epoch: u64,
     // frames (decided in the serial stage)
     frame_flags: u32,
     frame_start: u64,
@@ -449,6 +452,8 @@ impl Decoder {
             last_row: None,
             last_row_c: Vec::new(),
             prev_line_no: 0,
+            fseq: 0,
+            h_epoch: 0,
             frame_flags: 0,
             frame_start: 0,
             origin: None,
@@ -588,6 +593,11 @@ impl Decoder {
             self.last_row_c.clear();
             self.last_row_c.extend_from_slice(&self.chunk.data[j.c_at as usize..(j.c_at + j.c_len) as usize]);
             self.last_row = Some(j.clone());
+        }
+        if self.chunk.composite {
+            self.chunk.field_seq = self.fseq;
+            self.chunk.epoch = self.h_epoch;
+            self.fseq += 1;
         }
         let next = self.pipe.chunk();
         let c = std::mem::replace(&mut self.chunk, next);
@@ -1191,6 +1201,8 @@ impl Decoder {
         }
         let unlocked = !synced || !self.vtrust;
         if unlocked {
+            // (the 3-D comb's history starts again)
+            self.h_epoch += 1;
             self.frame_flags |= FRAME_UNLOCKED;
             self.stats.fields_unlocked += 1;
         }
@@ -1281,6 +1293,7 @@ impl Decoder {
             self.vtrust = confirmed || (near && self.vtrust);
             self.vcand = None;
             self.stats.vsync_moves += 1;
+            self.h_epoch += 1;
             self.set_field(field, fline);
             self.fld_vsync = true;
         } else {
@@ -1527,6 +1540,7 @@ impl Decoder {
             ch.sep = self.cfg.sep;
             ch.fsc = self.g.fsc;
             ch.delay_line = self.cfg.delay_line;
+            ch.parity = self.field as u8;
         }
         let mut job = job;
         job.c_at = ch.data.len() as u32;
@@ -1536,6 +1550,8 @@ impl Decoder {
         }
         ch.jobs.push(job);
         if ch.jobs.len() >= 400 {
+            // (a field in two chunks: not one the 3-D comb can line up)
+            self.h_epoch += 1;
             self.dispatch();
         }
     }

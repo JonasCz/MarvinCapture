@@ -40,6 +40,8 @@ pub const GN: usize = PAD + WIDTH + TAIL;
 pub enum Sep {
     OneD,
     Transform,
+    /// Transform PAL 2-D and, on still pictures from a stable source, the 3-D (frame) comb
+    Transform3d,
 }
 
 const XT: usize = 32;
@@ -208,6 +210,8 @@ pub struct CompScratch {
     hb: Vec<(f32, f32)>,
     /// e^{-j theta} per line and output
     b: Vec<(f64, f64)>,
+    /// 3-D comb: motion per grid sample
+    mot: Vec<f32>,
 }
 
 /// Transform PAL over the field: chroma (modulated) out of the composite grid.
@@ -574,6 +578,218 @@ fn remodulate(chunk: &Chunk, cs: &mut CompScratch) {
     }
 }
 
+/// A field's TBC'd composite grid, kept for the 3-D comb of the fields after it.
+pub struct FieldGrid {
+    seq: u64,
+    epoch: u64,
+    parity: u8,
+    /// its bursts followed the line-locked carrier (a stable source)
+    coherent: bool,
+    /// frame row of every grid row (u32::MAX: context)
+    rows: Vec<u32>,
+    grid: Vec<f32>,
+    /// carrier phase per row (the bursts', smoothed) against the fixed reference
+    phase: Vec<f64>,
+}
+
+/// The last fields' grids, shared by the workers (each field publishes its grid as soon as it has
+/// it; the 3-D comb waits for the ones it needs, which were handed out earlier, so a worker has
+/// them or had them). Fields are kept while a field handed out after them may still need them (the
+/// chunks in flight and 8 more), so what a field gets does not depend on the threads' timing.
+#[derive(Default)]
+pub struct History {
+    m: std::sync::Mutex<HistQ>,
+    cv: std::sync::Condvar,
+}
+
+#[derive(Default)]
+struct HistQ {
+    q: std::collections::VecDeque<std::sync::Arc<FieldGrid>>,
+    /// fields below this were let go
+    gone_below: u64,
+    keep: usize,
+}
+
+impl History {
+    /// Chunks that can be in flight at once (the pipeline's limit).
+    pub fn set_in_flight(&self, n: usize) {
+        self.m.lock().unwrap_or_else(|e| e.into_inner()).keep = n + 10;
+    }
+
+    fn publish(&self, f: FieldGrid) {
+        let mut h = self.m.lock().unwrap_or_else(|e| e.into_inner());
+        let newest = h.q.iter().map(|g| g.seq).max().unwrap_or(0).max(f.seq);
+        h.q.push_back(std::sync::Arc::new(f));
+        let keep = h.keep.max(10) as u64;
+        while h.q.front().map_or(false, |g| g.seq + keep < newest) {
+            let g = h.q.pop_front().unwrap();
+            h.gone_below = h.gone_below.max(g.seq + 1);
+        }
+        self.cv.notify_all();
+    }
+
+    /// Field `seq`, waiting for it if it is not there yet; None if it was let go, or after 2 s (a
+    /// worker that failed on it).
+    fn get(&self, seq: u64) -> Option<std::sync::Arc<FieldGrid>> {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        let mut h = self.m.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            if let Some(f) = h.q.iter().find(|f| f.seq == seq) {
+                return Some(f.clone());
+            }
+            if seq < h.gone_below {
+                return None;
+            }
+            let now = std::time::Instant::now();
+            if now >= deadline {
+                return None;
+            }
+            h = self.cv.wait_timeout(h, deadline - now).unwrap_or_else(|e| e.into_inner()).0;
+        }
+    }
+}
+
+/// 3-D comb for still pictures from a stable source: PAL's carrier is inverted on the same line two
+/// frames on (1250 lines x 283.7516 cycles = 354691.5) with the same V switch, so there chroma =
+/// (this - two frames ago) / 2 exactly, at full resolution in every direction (no 2-D filter's
+/// cross-colour on fine diagonal luma, no hanging dots at colour edges). Where the picture moved it
+/// is not: the motion detector compares this field with four frames ago (carrier in phase again:
+/// a still picture is the same to the noise) and checks that this field less two frames ago has
+/// nothing below the chroma band (luma that changed between the two), smoothed over 9 samples and 3
+/// lines, and blends to the
+/// Transform PAL 2-D chroma from 2 to 6 codes of difference. Only past fields (a streaming decoder:
+/// no latency added); a field's history starts again when sync was lost or the field timing moved.
+/// (tbc-tools' transformpal3d and vapoursynth-composite's transform3d separate in a 3-D FFT over 8
+/// fields centred on the output, which needs the fields after it too; this is the classic frame
+/// comb with motion detection, our own code.)
+fn comb3d(chunk: &Chunk, cs: &mut CompScratch, h: &History, fg: &FieldGrid) {
+    if !fg.coherent || chunk.field_seq < 8 {
+        return;
+    }
+    let ok = |f: &Option<std::sync::Arc<FieldGrid>>| f.as_ref().map_or(false, |f| f.epoch == fg.epoch && f.parity == fg.parity && f.coherent);
+    let f2 = h.get(chunk.field_seq - 4);
+    let f4 = h.get(chunk.field_seq - 8);
+    if !(ok(&f2) && ok(&f4)) {
+        return;
+    }
+    let (f2, f4) = (f2.unwrap(), f4.unwrap());
+    let index = |f: &FieldGrid| {
+        let mut m = vec![u32::MAX; 1024];
+        for (i, &r) in f.rows.iter().enumerate() {
+            if (r as usize) < m.len() {
+                m[r as usize] = i as u32;
+            }
+        }
+        m
+    };
+    let (i2, i4) = (index(&f2), index(&f4));
+    let n = chunk.jobs.len();
+    // A history row, moved onto this row: the carrier must be half a turn (two frames) or whole
+    // turns (four) off; what the bursts say beyond that is the two lines' timing difference (the
+    // TBC's 0H, a few hundredths of a sample: 0.05 leaves 10 % of the chroma in the luma), taken
+    // out by a cubic interpolation.
+    let w = 2.0 * PI * chunk.fsc;
+    let moved = |f: &FieldGrid, k: usize, i: usize, half: bool, out: &mut Vec<f32>| {
+        let src = &f.grid[k * GN..(k + 1) * GN];
+        let want = cs.phase[i] + if half { PI } else { 0.0 };
+        let e = (f.phase[k] - want + PI).rem_euclid(2.0 * PI) - PI;
+        // (the history's carrier e ahead: its row is read dx = e / w samples back)
+        let dx = (e / w).clamp(-0.5, 0.5);
+        out.clear();
+        out.resize(GN, 0.0);
+        for x in 0..GN {
+            let p = x as f64 - dx;
+            let i0 = p.floor();
+            let t = (p - i0) as f32;
+            let at = |q: isize| src[q.clamp(0, GN as isize - 1) as usize];
+            let q = i0 as isize;
+            let (y0, y1, y2, y3) = (at(q - 1), at(q), at(q + 1), at(q + 2));
+            // Catmull-Rom
+            out[x] = y1 + 0.5 * t * (y2 - y0 + t * (2.0 * y0 - 5.0 * y1 + 4.0 * y2 - y3 + t * (3.0 * (y1 - y2) + y3 - y0)));
+        }
+    };
+    let (mut ra, mut rb) = (Vec::new(), Vec::new());
+    // |this - 4 frames ago| per row (picture rows with both pasts), then the box
+    cs.mot.clear();
+    cs.mot.resize(n * GN, f32::INFINITY);
+    let mut have = vec![false; n];
+    for (i, j) in chunk.jobs.iter().enumerate() {
+        let r = j.frow as usize;
+        if j.frow == u32::MAX || r >= 1024 || i2[r] == u32::MAX || i4[r] == u32::MAX {
+            continue;
+        }
+        have[i] = true;
+        moved(&f2, i2[r] as usize, i, true, &mut ra);
+        moved(&f4, i4[r] as usize, i, false, &mut rb);
+        let g = &cs.grid[i * GN..(i + 1) * GN];
+        let (a, b) = (&ra, &rb);
+        let d = &mut cs.mot[i * GN..(i + 1) * GN];
+        // horizontal boxes of 9 (running sums; 9 samples are 2.96 carrier cycles: the box nearly
+        // nulls chroma): |this - 4 frames ago| (anything changed, chroma too), and |box(this - 2
+        // frames ago)| (for a still picture that difference is twice the chroma, nothing below
+        // it: what is left is luma that changed between the two frames the comb takes)
+        let (mut run4, mut run2) = (0f32, 0f32);
+        for x in 0..GN {
+            run4 += (g[x] - b[x]).abs();
+            run2 += g[x] - a[x];
+            if x >= 9 {
+                run4 -= (g[x - 9] - b[x - 9]).abs();
+                run2 -= g[x - 9] - a[x - 9];
+            }
+            if x >= 4 {
+                d[x - 4] = (run4 / 9.0).max(2.0 * (run2 / 9.0).abs());
+            }
+        }
+        for x in GN - 4..GN {
+            d[x] = d[GN - 5];
+        }
+    }
+    // the noise: the same difference over the blanking after the burst (the burst itself and
+    // the blanking are the same four frames on), as the motion detector's box sees it
+    let (mut nz, mut nn) = (0f64, 0f64);
+    for i in 0..n {
+        if have[i] {
+            for x in 50..PAD - 8 {
+                nz += cs.mot[i * GN + x] as f64;
+                nn += 1.0;
+            }
+        }
+    }
+    let base = if nn > 0.0 { (nz / nn) as f32 } else { 1.6 };
+    let (t0, t1) = ((M3D.0 * base).max(1.0), (M3D.1 * base).max(2.5));
+    for i in 0..n {
+        if !have[i] {
+            continue;
+        }
+        let j = &chunk.jobs[i];
+        let r = j.frow as usize;
+        moved(&f2, i2[r] as usize, i, true, &mut ra);
+        let g = &cs.grid[i * GN..(i + 1) * GN];
+        let a = &ra;
+        let up = if i > 0 && have[i - 1] { i - 1 } else { i };
+        let dn = if i + 1 < n && have[i + 1] { i + 1 } else { i };
+        for x in 0..GN {
+            // (the most motion of the line and its neighbours)
+            let m = cs.mot[i * GN + x].max(cs.mot[up * GN + x]).max(cs.mot[dn * GN + x]);
+            let k = ((t1 - m) / (t1 - t0)).clamp(0.0, 1.0);
+            if k > 0.0 {
+                let c3 = 0.5 * (g[x] - a[x]);
+                let c = &mut cs.chroma[i * GN + x];
+                *c += k * (c3 - *c);
+            }
+        }
+    }
+}
+
+/// Lines each side whose burst phases make a line's reference (burst TBC).
+const BURST_TBC_LINES: usize = 8;
+
+/// The 3-D comb's motion thresholds, in multiples of the noise's own difference (measured in the
+/// blanking each field): all 3-D below the first, all 2-D above the second. (Synthetic, noise 1
+/// code: 1.5 / 4 codes; tighter kept moving pictures as good as 2-D, looser lost a still zone
+/// plate's gain.)
+const M3D: (f32, f32) = (1.1, 2.9);
+
 /// Render a field chunk (composite) into `chunk.out` (rows for the jobs with a frame row).
 pub fn render_field(k: &Kernels, chunk: &mut Chunk, s: &mut Scratch) {
     let ck = &k.comp;
@@ -631,14 +847,15 @@ pub fn render_field(k: &Kernels, chunk: &mut Chunk, s: &mut Scratch) {
     }
     let coherent = ne > 20 && (e2 / ne as f64).sqrt() < 0.2;
     // (not coherent: the 1-D band-pass on the grid; the tape comb below refines it)
-    let sep_grid = if coherent { chunk.sep } else { Sep::OneD };
+    let sep_grid = if coherent { if chunk.sep == Sep::OneD { Sep::OneD } else { Sep::Transform } } else { Sep::OneD };
     let sep = chunk.sep;
-    // smoothed phase: lines n-2 .. n+2, the advance taken out
+    // smoothed phase: lines n-R .. n+R, the advance taken out
     let raw_phase = cs.phase.clone();
     if coherent {
+        let rad = BURST_TBC_LINES as isize;
         for i in 0..n {
             let (mut sr, mut si) = (0.0, 0.0);
-            for d in -2isize..=2 {
+            for d in -rad..=rad {
                 let m = i as isize + d;
                 if m < 0 || m as usize >= n || cs.amp[m as usize] <= 2.0 {
                     continue;
@@ -652,15 +869,72 @@ pub fn render_field(k: &Kernels, chunk: &mut Chunk, s: &mut Scratch) {
                 cs.phase[i] = si.atan2(sr);
             }
         }
+        // Burst TBC: on a stable source the carrier is locked to the lines, so a line's burst
+        // phase against its neighbours' is its own timing error (the 0H measurement's: a few
+        // hundredths of a sample, from noise on the sync edge), measured to a few thousandths;
+        // the line is resampled again that much moved. The combs need it: a line 0.05 samples
+        // off against the one it is combed with leaves 10 % of the chroma in the luma.
+        // (ld-decode refines its line starts from the burst the same way for stable sources.)
+        // And the line's length: on a stable source every line is as long as the flywheel's
+        // period; the measured 0H-to-0H length has the edges' noise (+-1e-4 of the line, 0.08
+        // samples at its end), so the step is the mean of the lines around.
+        let rad = BURST_TBC_LINES as isize;
+        for (i, j) in chunk.jobs.iter().enumerate() {
+            let (mut ss, mut ns) = (0.0, 0.0);
+            for d in -rad..=rad {
+                let m = i as isize + d;
+                if m >= 0 && (m as usize) < n {
+                    ss += chunk.jobs[m as usize].step;
+                    ns += 1.0;
+                }
+            }
+            let step = ss / ns;
+            let mut dx = 0.0;
+            if cs.amp[i] > 2.0 {
+                let e = wrap(raw_phase[i] - cs.phase[i]);
+                dx = -e / (2.0 * PI * fsc);
+                if dx.abs() > 0.5 {
+                    dx = 0.0;
+                }
+            }
+            let c = &chunk.data[j.c_at as usize..(j.c_at + j.c_len) as usize];
+            cs.src.clear();
+            cs.src.extend(c.iter().map(|&v| v as f32));
+            let start = j.y_start + (dx - PAD as f64) * step;
+            let row = &mut cs.grid[i * GN..(i + 1) * GN];
+            k.sinc.run([&cs.src], j.k0, start, step, 0, [row]);
+            let b = j.blank;
+            row.iter_mut().for_each(|v| *v -= b);
+        }
     }
+    // the grid for the fields after this one (3-D comb)
+    let fg = FieldGrid {
+        seq: chunk.field_seq,
+        epoch: chunk.epoch,
+        parity: chunk.parity,
+        coherent,
+        rows: chunk.jobs.iter().map(|j| j.frow).collect(),
+        grid: cs.grid[..n * GN].to_vec(),
+        phase: cs.phase[..n].to_vec(),
+    };
     // 3. separation: chroma (modulated) of every line
     let colour_any = chunk.jobs.iter().any(|j| j.colour);
     if !colour_any {
         cs.chroma.iter_mut().for_each(|v| *v = 0.0);
+        k.hist.publish(fg);
     } else {
         match sep_grid {
-            Sep::Transform => transform(ck, &cs.grid, n, &mut cs.chroma),
-            Sep::OneD => {
+            Sep::Transform => {
+                transform(ck, &cs.grid, n, &mut cs.chroma);
+                let (pseq, pep, ppar) = (fg.seq, fg.epoch, fg.parity);
+                k.hist.publish(fg);
+                if sep == Sep::Transform3d {
+                    let me = FieldGrid { seq: pseq, epoch: pep, parity: ppar, coherent, rows: Vec::new(), grid: Vec::new(), phase: Vec::new() };
+                    comb3d(chunk, cs, &k.hist, &me);
+                }
+            }
+            Sep::OneD | Sep::Transform3d => {
+                k.hist.publish(fg);
                 for i in 0..n {
                     fir_same(&cs.grid[i * GN..(i + 1) * GN], &ck.bp, &mut cs.chroma[i * GN..(i + 1) * GN]);
                 }

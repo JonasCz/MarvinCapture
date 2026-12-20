@@ -51,7 +51,13 @@ fn main() {
                 cfg.input = Input::Composite;
                 pairs = true;
             }
-            "--sep" => cfg.sep = if next(&mut i) == "1d" { Sep::OneD } else { Sep::Transform },
+            "--sep" => {
+                cfg.sep = match next(&mut i).as_str() {
+                    "1d" => Sep::OneD,
+                    "2d" => Sep::Transform,
+                    _ => Sep::Transform3d,
+                }
+            }
             "--no-tbc" => cfg.tbc = false,
             "--no-delay-line" => cfg.delay_line = false,
             "--chroma-delay" => cfg.chroma_delay = next(&mut i).parse().unwrap(),
