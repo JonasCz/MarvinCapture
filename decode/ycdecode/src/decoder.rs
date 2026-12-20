@@ -266,6 +266,12 @@ pub struct Decoder {
     vbad: u32,
     broad_run: u32,
     broad_start_half: usize,
+    /// Broad pulses seen: where the first is (about), and the half-line guess of the field
+    /// (parity, line of the run's start) for when the pulses around them cannot be read.
+    vpend: Option<(f64, usize, u64)>,
+    vpulse: Vec<(i64, i64)>,
+    /// The last lines' starts (line count, position): a ring.
+    line_starts: [(u64, f64); 16],
     line_no: u64,
     broad_start_line: u64,
     /// The field timing came from a vertical sync since sync was last lost.
@@ -395,6 +401,9 @@ impl Decoder {
             vbad: 0,
             broad_run: 0,
             broad_start_half: 0,
+            vpend: None,
+            vpulse: Vec::new(),
+            line_starts: [(0, 0.0); 16],
             line_no: 0,
             broad_start_line: 0,
             vtrust: false,
@@ -746,6 +755,11 @@ impl Decoder {
                 && self.mean_y((i - 18) as f64, (i - 3) as f64) > sl
             {
                 let t = i as f64 + ((a - sl) / (a - b)) as f64;
+                // a jump only to a whole hsync: an equalizing pulse (2.35 us) sits at the half
+                // lines too, and taking one puts the line grid half a line off
+                if (t - pred).abs() > 30.0 && self.mean_y((i + 36) as f64, (i + 52) as f64) >= sl {
+                    continue;
+                }
                 if best.map_or(true, |bt| (t - pred).abs() < (bt - pred).abs()) {
                     best = Some(t);
                 }
@@ -822,7 +836,8 @@ impl Decoder {
             self.step();
         }
         // drop what no line needs any more
-        let keep_from = (self.cur - 64.0).max(self.base as f64) as u64;
+        // (the vertical sync's pulses are read back up to a dozen lines: `vsync_pulses`)
+        let keep_from = (self.cur - 64.0 - 16.0 * self.g.line).max(self.base as f64) as u64;
         let drop = (keep_from - self.base) as usize;
         if drop > 1 << 20 {
             self.y.drain(..drop);
@@ -834,9 +849,19 @@ impl Decoder {
     fn step(&mut self) {
         let pred = self.cur + self.period;
         // narrow while lines follow; after a miss wide enough for a VHS head switch (the time base
-        // jumps by up to a few hundred samples there), but clear of the half-line pulses at 432
-        let w = if self.hlock && self.miss_run == 0 { 10.0 } else { 200.0 };
-        let narrow = w < 200.0;
+        // jumps by up to a few hundred samples there), but clear of the half-line pulses at 432;
+        // after two lines without one wider still (a dropout over a head switch that moved the
+        // lines by 250-340: measured on a VHS copy; 200 lost the lines until the vertical
+        // interval, where a half-line pulse was taken for the line start and the field's parity
+        // came out wrong)
+        let w = if self.hlock && self.miss_run == 0 {
+            10.0
+        } else if self.miss_run >= 2 {
+            380.0
+        } else {
+            200.0
+        };
+        let narrow = w < 100.0;
         let mut nxt = pred;
         let mut start_next = None;
         let mut measured = false;
@@ -940,6 +965,7 @@ impl Decoder {
 
     fn process_line(&mut self, cur: f64, nxt: f64, measured: bool) {
         self.line_no += 1;
+        self.line_starts[(self.line_no % 16) as usize] = (self.line_no, cur);
         let g_line = self.g.line;
         let sl = self.slice();
 
@@ -957,6 +983,33 @@ impl Decoder {
             self.level_stats(cur);
         }
 
+        // a vertical sync seen a few lines back: its field and where its line 0 is
+        if let Some((at, wf, wline)) = self.vpend {
+            if cur >= at + 7.0 * g_line {
+                self.vpend = None;
+                // (unreadable: the half-line guess, which a time base jump puts half a line off,
+                // only while acquiring; locked, the field coasts)
+                let got = match self.vsync_pulses(at) {
+                    Some((f, line0)) => {
+                        // the line (by count: the time base can jump between) starting nearest it
+                        let (mut best, mut bd) = (None, f64::MAX);
+                        for &(n, c) in self.line_starts.iter() {
+                            if n != 0 && (c - line0).abs() < bd {
+                                bd = (c - line0).abs();
+                                best = Some(n);
+                            }
+                        }
+                        best.filter(|_| bd < g_line / 3.0).map(|n| (f, (self.line_no - n) as i32))
+                    }
+                    None if !self.vtrust => Some((wf, (self.line_no - wline) as i32)),
+                    None => None,
+                };
+                if let Some((field, fl)) = got {
+                    // (this line is counted below)
+                    self.vsync(field, fl - 1);
+                }
+            }
+        }
         // vertical: the field counter coasts at 312 / 313 lines, the parity alternating; broad
         // pulses (low over a half line but its last 4.7 us, the serration) confirm or move it
         self.fline += 1;
@@ -986,12 +1039,12 @@ impl Decoder {
                     self.broad_start_half = h;
                 }
                 self.broad_run += 1;
-                if self.broad_run == 3 {
+                if self.broad_run == 3 && self.vpend.is_none() {
                     // first field: broad from the start of its line 0 (PAL line 1); second: from
-                    // the middle of its line 0 (PAL line 313)
-                    let wf = self.broad_start_half;
-                    let wl = (self.line_no - self.broad_start_line) as i32;
-                    self.vsync(wf, wl);
+                    // the middle of its line 0 (PAL line 313). Decided a few lines on, from the
+                    // pulses around them (`vsync_pulses`).
+                    let at = cur - (self.line_no - self.broad_start_line) as f64 * g_line + self.broad_start_half as f64 * g_line / 2.0;
+                    self.vpend = Some((at, self.broad_start_half, self.broad_start_line));
                 }
             } else {
                 self.broad_run = 0;
@@ -1019,6 +1072,99 @@ impl Decoder {
             // the V switch goes on line by line through the lines not decoded
             self.s = -self.s;
         }
+    }
+
+    /// The vertical sync's pulses around `at` (about where the first broad pulse starts), read
+    /// from the samples: the field from the equalizing pulses' timing against the hsyncs next to
+    /// them, before and after the broad pulses (first field: the last hsync half a line before
+    /// the first equalizing pulse, and the first hsync half a line after the last; second field:
+    /// a whole line), so it does not depend on the line grid, which a VHS copy's time base jumps
+    /// in and around the vertical interval can put half a line off. Returns the field and the
+    /// position of its line 0 (first field: the first broad pulse; second: half a line before).
+    /// (The idea of classifying the pulses by width and reading the field from their pattern is
+    /// ld-decode's / vhs-decode's; this is a re-implementation for a streaming decoder.)
+    fn vsync_pulses(&mut self, at: f64) -> Option<(usize, f64)> {
+        let p = self.g.line;
+        let (a, b) = ((at - 4.0 * p) as i64, (at + 8.2 * p) as i64);
+        let sl = self.slice();
+        let mut f = std::mem::take(&mut self.yfb);
+        self.fill_yf(a, b, &mut f);
+        let mut pulses = std::mem::take(&mut self.vpulse);
+        pulses.clear();
+        let mut start = None;
+        for (k, &v) in f.iter().enumerate() {
+            match (v < sl, start) {
+                (true, None) => start = Some(k),
+                (false, Some(s0)) => {
+                    let w = (k - s0) as i64;
+                    if w >= 15 {
+                        pulses.push((a + s0 as i64, w));
+                    }
+                    start = None;
+                }
+                _ => {}
+            }
+        }
+        self.yfb = f;
+        // kinds: 0 equalizing, 1 hsync, 2 broad, 3 other
+        let kind = |w: i64| -> u8 {
+            match w {
+                18..=44 => 0,
+                45..=90 => 1,
+                280..=420 => 2,
+                _ => 3,
+            }
+        };
+        let near = |d: i64, x: f64| (d as f64 - x).abs() < 110.0;
+        let half = p / 2.0;
+        // the first broad pulse followed by two more half a line apart
+        let n = pulses.len();
+        let first = (0..n.saturating_sub(2)).find(|&i| {
+            kind(pulses[i].1) == 2
+                && kind(pulses[i + 1].1) == 2
+                && kind(pulses[i + 2].1) == 2
+                && near(pulses[i + 1].0 - pulses[i].0, half)
+                && near(pulses[i + 2].0 - pulses[i + 1].0, half)
+        });
+        let res = first.and_then(|i0| {
+            let mut last = i0;
+            while last + 1 < n && kind(pulses[last + 1].1) == 2 {
+                last += 1;
+            }
+            let vote = |d: i64| {
+                if near(d, half) {
+                    Some(0usize)
+                } else if near(d, p) {
+                    Some(1usize)
+                } else {
+                    None
+                }
+            };
+            // before: equalizing pulses back to an hsync
+            let mut j = i0;
+            while j > 0 && kind(pulses[j - 1].1) == 0 {
+                j -= 1;
+            }
+            let pre = if j < i0 && j > 0 && kind(pulses[j - 1].1) == 1 { vote(pulses[j].0 - pulses[j - 1].0) } else { None };
+            // after: equalizing pulses on to an hsync
+            let mut k = last;
+            while k + 1 < n && kind(pulses[k + 1].1) == 0 {
+                k += 1;
+            }
+            let post = if k > last && k + 1 < n && kind(pulses[k + 1].1) == 1 { vote(pulses[k + 1].0 - pulses[k].0) } else { None };
+            let field = match (pre, post) {
+                (Some(x), Some(y)) if x == y => x,
+                (Some(x), None) | (None, Some(x)) => x,
+                _ => return None,
+            };
+            let b0 = pulses[i0].0 as f64;
+            Some((field, if field == 0 { b0 } else { b0 - half }))
+        });
+        self.vpulse = pulses;
+        if self.vdebug && res.is_none() {
+            eprintln!("{:9.4} s vertical sync pulses not readable: the half-line guess", self.cur / 13.5e6);
+        }
+        res
     }
 
     /// The field just ended (or cut short): was it a picture? Its lines' sync must mostly have come
