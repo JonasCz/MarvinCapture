@@ -69,7 +69,7 @@ Settings:
                            the detail size, in MHz, that --sharpness works on (default 4.1); lower suits VHS. Composite only
   The color spellings (--colour-gain as --color-gain, ...) and --peaking-center work too.
   --decoder hardware|software
-                           hardware (default): the decoder chip (SAA7113) makes the picture. software: the raw capture image (araw) sends the raw samples and this program decodes them, with line and frame time base correction (PAL S-Video for now; needs the marvindecode library next to the core; not on phones). Where the software decoder cannot run (composite, NTSC, no library) the hardware decoder is used and the log says why. Put it before -i to skip a bring-up with the other decoder
+                           hardware (default): the decoder chip (SAA7113) makes the picture. software: the raw capture image (araw) sends the raw samples and this program decodes them, with line and frame time base correction (PAL S-Video for now; needs the marvindecode library next to the core; not on phones). Where the software decoder cannot run (composite, NTSC, no library) the hardware decoder is used and the log says why. Given before the first action, the input comes up on the chosen decoder at once
   Software decoder options (with --decoder software):
   --auto-gain on|off       the decoder sets the input gain from what it measures (default on); off uses --video-gain N
   --tbc on|off             line time base correction (default on)

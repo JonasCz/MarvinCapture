@@ -316,9 +316,24 @@ from the ADV's crystal, audio from the codec's, 2-15 ppm apart, docs/playout-ana
 |---|---|---|---|---|
 | 1 (8 OUT transfers per endpoint) | 6.2 min (9249 frames judged) | **+0.520 ms** in every minute (p1..p99 +0.520 .. +0.520) | slope +0.05 ms/h (from the underrun minutes only; per-minute medians all +0.520) | 0 duplicate; 57 missing / undecodable and 301 audio frames missing, all after 4:08 = the playout's underruns (host load, see app-integration.md 12) |
 | 2 (250 ms OUT queue) | **61 min** (89,950 frames judged, the whole clip) | **+0.520 ms** in every one of the 60 minutes (p1..p99 +0.520 .. +0.520; peak +0.52 ms) | **0.000 ms/h** | 0 duplicate; 65 missing / undecodable in two runs (clip frames 21734+35, 21796+30) and 69 audio frames, all from one 2-3 s hold of the playout thread on the loaded host (app-integration.md 12.1 item 5); capture side 91,536 frames, 0 USB loss, the 6 damaged + 2 repeated at the very end where the playout stopped |
+| 3: **araw** (software decoder, S-Video, 2026-12-20) | 20.5 min (30,199 frames judged) | **+2.240 ms** in every minute (p1..p99 +2.240 .. +2.240); two more 80 s araw runs: +36.48 and +13.96 ms (below) | **0.000 ms/h** | 0 missing, 0 duplicate, 0 audio missing; capture 30,753 frames, 0 errors |
 
 +0.520 ms = 25 samples (0.013 frame; the analyzer resolves 0.04 ms): the codecs' filter delay of analog-engine.md 3 (prediction 23-25 samples), the same
 through the 700 as through the Deluxe. **No drift.**
+
+**araw: no drift, but the offset changes from capture to capture** (2026-12-20, three araw captures of
+the same clip: **+2.24 ms** (20.5 min), **+36.48 ms** and **+13.96 ms** (80 s each), each constant
+within its run; acap: +0.52 ms every time). Known reason: in araw the slot grid starts at the stream
+start (pin_acap `base` 0, summary "slot grid from the stream start (raw records), slot 0 at sample 0");
+acap's lead-in instead waits for the first frame start and puts slot 0 there (`lead_align`). A decoded
+araw frame goes into the slot that holds its first sample (pin_anacap `raw_frame` / `slot_of_pos`), so
+each frame is paired with audio that starts up to one frame (0-40 ms) before the picture: audio late by
+the codec delay plus the phase of the stream start against the frame grid, random per capture. **Open,
+not fixed here** (pin_acap / pin_anacap, the analog engine's code): align araw's grid to the first frame
+the software decoder reports (hold the lead-in audio until it does, then slot 0 = that frame's sample
+position; give up to the stream start after the lead window as acap does), with a synthetic-stream test
+(araw records with a known frame phase: the offset must not depend on it). The same applies after a
+source phase jump (the grid never re-aligns; handoff-2026-12-18 composite coder note).
 
 ## 4. The araw decompressor (pin_rawdec) and the benchmark (anabench)
 
