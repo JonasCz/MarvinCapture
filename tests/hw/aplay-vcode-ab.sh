@@ -20,7 +20,7 @@ ACAP="$R13_HERE/fpga/acap/out/acap.rbf"
 r13_roles; r13_show; r13_check_buses acap
 [ -n "$P_ID" ] || { echo "needs a playout box (PLAYOUT=700|deluxe)"; exit 2; }
 [ "$NCAP" -eq 1 ] || { echo "needs exactly one capture box (CAPTURE=500:svideo)"; exit 2; }
-r13_check_disk acap $((SECS * 2))
+R13_DUMP=0   # no transfer dumps: the --yuv frames are compared (deleted afterwards)
 ntsc=""; [ "$STD" = ntsc ] && ntsc=--ntsc
 failed=0
 r13_playout_load || exit 1
@@ -31,7 +31,7 @@ for m in raw coded; do
     r13_tool_log "$f-play.txt" "$P_ID" fw-aplay-out --fill lines --ctrl 12 ${flag[@]+"${flag[@]}"} \
         --secs $((SECS + LEAD)) --alt 2 --pa3-low &
     pp=$!; sleep 3
-    R13_DUMP=0 r13_capture_all "vcode-$m" "$SECS" "$ACAP" --yuv || { wait $pp; exit 1; }
+    r13_capture_all "vcode-$m" "$SECS" "$ACAP" --yuv || { wait $pp; exit 1; }
     prc=0; wait $pp || prc=$?
     [ "$DRY_RUN" = 1 ] && continue
     r13_summary "$m: player rc $prc: $(grep -m1 '^Host:' "$f-play.txt")"
@@ -56,7 +56,7 @@ if [ "${APP:-0}" = 1 ]; then
         if [ "$DRY_RUN" = 1 ]; then echo "DRY-RUN: $PC -d $P_ID ${args[*]}"; continue; fi
         "$PC" -d "$P_ID" "${args[@]}" > "$P_DIR/vcode-app-$src.txt" 2>&1 &
         pp=$!; sleep 8
-        R13_DUMP=0 r13_capture_all "vcode-app-$src" "$SECS" "$ACAP" || { wait $pp; exit 1; }
+        r13_capture_all "vcode-app-$src" "$SECS" "$ACAP" || { wait $pp; exit 1; }
         prc=0; wait $pp || prc=$?
         r13_summary "app $src: rc $prc: $(grep -E '^(PASS|FAIL)' "$P_DIR/vcode-app-$src.txt")"
         lf="${CAP_DIR[0]}/vcode-app-$src.log"
