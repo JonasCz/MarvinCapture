@@ -56,8 +56,22 @@ int main(void)
     CHECK(pin_stop_abnormal(PIN_STOP_DEVICE_LOST) && pin_stop_abnormal(PIN_STOP_CAMERA_LOST) &&
               pin_stop_abnormal(PIN_STOP_DISK_FULL) && pin_stop_abnormal(PIN_STOP_WRITE_ERROR) &&
               pin_stop_abnormal(PIN_STOP_ERROR) && pin_stop_abnormal(PIN_STOP_PIPE_SLOW) &&
-              pin_stop_abnormal(PIN_STOP_PIPE_CLOSED) && pin_stop_abnormal(PIN_STOP_DISK_SLOW),
+              pin_stop_abnormal(PIN_STOP_PIPE_CLOSED) && pin_stop_abnormal(PIN_STOP_DISK_SLOW) &&
+              pin_stop_abnormal(PIN_STOP_DECODE_SLOW),
           "abnormal ends");
+    {
+        char d[200];
+        pin_stop_decode_slow_text(1, "it fell 2.7 s behind", d, sizeof(d));
+        pin_stop_message(PIN_STOP_DECODE_SLOW, 30, d, b, sizeof(b));
+        CHECK(strcmp(b, "Capture stopped after capturing 30s, because this computer could not run the software "
+                        "decoder fast enough (it fell 2.7 s behind); set Decoder to Hardware (MarvinCaptureCLI: "
+                        "--decoder hardware), or close other programs.") == 0, "decode slow wording (software)");
+        pin_stop_decode_slow_text(0, NULL, d, sizeof(d));
+        CHECK(strcmp(d, "this computer could not keep up with the analog stream; close other programs") == 0,
+              "decode slow wording (hardware decoder)");
+        pin_stop_message(PIN_STOP_DECODE_SLOW, 30, NULL, b, sizeof(b));
+        CHECK(strstr(b, "could not keep up with the analog stream") != NULL, "decode slow default wording");
+    }
     pin_stop_message(PIN_STOP_PIPE_SLOW, 30, NULL, b, sizeof(b));
     CHECK(strcmp(b, "Capture stopped after capturing 30s, because the program reading the output "
                     "can't keep up.") == 0, "pipe slow wording");

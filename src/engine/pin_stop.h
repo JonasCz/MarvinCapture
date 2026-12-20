@@ -81,6 +81,12 @@ void pin_stop_format_duration(double seconds, char *out, size_t cap);
 void pin_stop_message(pin_stop_reason_t reason, double captured_s, const char *detail,
                       char *out, size_t cap);
 
+/* PIN_STOP_DECODE_SLOW's detail (for pin_stop_message): "this computer could not run the software
+ * decoder fast enough (<why>); set Decoder to Hardware (MarvinCaptureCLI: --decoder hardware), or
+ * close other programs" (software: araw), else that it could not keep up with the analog stream.
+ * why: pin_keepup_why()'s text, may be NULL / "". */
+void pin_stop_decode_slow_text(int software, const char *why, char *out, size_t cap);
+
 /* "No video received; nothing was captured to PATH." for a capture that ended
  * without a single frame (path "-" or NULL: "... to standard output"), then, unless
  * reason is PIN_STOP_USER, " The capture stopped because <detail>." (detail as for

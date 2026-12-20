@@ -90,6 +90,18 @@ typedef struct {
     uint64_t audio_blocks, audio_missing, audio_short;
 } pin_asrc_stats_t;
 
+/* The host buffer between the USB thread and the run thread (pin_keepup.h): its fill, how far the
+ * run thread is behind the unit, and whether it keeps up (state: pin_keepup_state_t; why: the
+ * reason when not OK). */
+typedef struct {
+    size_t used, cap, max_used;
+    unsigned lag_ms, max_lag_ms;
+    uint64_t lost;             /* transfers thrown away (no room) in this run */
+    int state;                 /* PIN_KEEPUP_OK / BEHIND / CANNOT */
+    int valid;                 /* 0: no live run yet (a replay paces itself: never set) */
+    char why[200];
+} pin_asrc_hostbuf_t;
+
 /* What the session hands the source at open. */
 typedef struct {
     /* our firmware on the unit with the mode's image loaded (bu->mode: PINNACLE_MODE_ACAP or
@@ -109,6 +121,8 @@ typedef struct {
     const struct pin_swdec *swdec;
     const void *swdec_cfg;
     int swdec_auto_gain;          /* araw: the decoder steers the front-end gain (its gain_step) */
+    size_t ring_bytes;            /* the host buffer (USB thread -> run thread); 0 = sized for a host
+                                   * stall of PIN_KEEPUP_STALL_S (pin_keepup_ring_bytes; tests: smaller) */
 } pin_asrc_open_t;
 
 typedef struct pin_asrc_ops {
@@ -139,6 +153,9 @@ typedef struct pin_asrc_ops {
      * h_offset, flags; the rest is the source's) and whether it steers the front-end gain; set
      * before set_picture. Nothing for acap (may be NULL). */
     pinnacle_status_t (*set_swdec)(void *ctx, const void *swdec_cfg, int auto_gain);
+    /* The host buffer (pin_asrc_hostbuf_t), any thread; 0, or -1 when the source has none (may be
+     * NULL). The session ends a capture whose source says PIN_KEEPUP_CANNOT. */
+    int (*hostbuf)(void *ctx, pin_asrc_hostbuf_t *out);
 } pin_asrc_ops_t;
 
 #ifdef __cplusplus

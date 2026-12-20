@@ -431,6 +431,14 @@ typedef struct {
      * channel and mid-stream "codec not ready" / "invalid" records. Counted, not concealed: a capture
      * with any of them has damaged audio. */
     uint64_t audio_spikes_l, audio_spikes_r, audio_aclink_errors;
+    /* the host buffer between the USB reads and the decoding (appended; live streams, 0 on a
+     * replay): bytes now / its size / the most it held, how far the decoding was behind the unit
+     * now / at most (ms), transfers thrown away for want of room, and the keep-up state (0 keeps
+     * up, 1 behind, 2 cannot: a capture stops with PIN_STOP_DECODE_SLOW) */
+    uint64_t host_buffer_used, host_buffer_size, host_buffer_max;
+    uint32_t host_lag_ms, host_lag_max_ms;
+    uint64_t host_lost;
+    int host_behind;
 } pin_analog_stats_t;
 
 PIN_API pin_status_t pin_get_analog_stats(pin_session_t *s, pin_analog_stats_t *out);
@@ -1027,6 +1035,11 @@ typedef enum {
     PIN_STOP_PIPE_CLOSED,       /* output to stdout ("-"): the reading program exited. Appended. */
     PIN_STOP_DISK_SLOW,         /* the output drive could not keep up and the queue in front of
                                    it filled: the file ends before the first lost unit. Appended. */
+    PIN_STOP_DECODE_SLOW,       /* analog: this computer could not keep up with the stream (the
+                                   software decoder slower than real time, or a stall longer than
+                                   the host buffer holds): stopped before a frame was lost, the file
+                                   complete up to there; the text suggests the hardware decoder.
+                                   Appended. */
 } pin_stop_reason_t;
 
 typedef struct {
@@ -1281,6 +1294,13 @@ typedef struct {
      * tape-end condition; an "Automatic rewind & capture" (start_deck) ends with
      * PIN_STOP_END_OF_TAPE on it. */
     int deck_left_play;
+    /* Appended. Analog: the buffer between the USB reads and the decoding (araw: the software
+     * decoder) while a live stream runs: how full it is (percent), how far the decoding is behind
+     * the unit (ms), and whether it keeps up: 0 yes, 1 behind (catching up after a stall, or
+     * falling behind), 2 it cannot (a capture stops: PIN_STOP_DECODE_SLOW). All 0 otherwise. */
+    int analog_buffer_percent;
+    unsigned analog_buffer_lag_ms;
+    int analog_behind;
 } pin_status_snapshot_t;
 
 /* Non-blocking. out->size is the caller's sizeof(): a caller built against an older, shorter

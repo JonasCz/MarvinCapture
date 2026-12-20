@@ -35,6 +35,7 @@
 #include "pin_av_level.h"
 #include "pin_format_opts.h"
 #include "pin_stop.h"
+#include "pin_keepup.h"
 #include "pin_vidfmt.h"
 #include "pin_ui_text.h"
 #include "pin_naming.h"
@@ -5049,13 +5050,30 @@ static int analog_tick(void *user)
             s->aclink_log_t = tn;
         }
     }
+    pin_asrc_hostbuf_t hb;
+    memset(&hb, 0, sizeof(hb));
+    int have_hb = s->asrc->hostbuf && s->asrc->hostbuf(s->asrc_ctx, &hb) == 0;
     pin_session_lock(s);
     if (have_c) {
         s->analog_stats = ast_c;
         s->analog_stats_valid = 1;
         analog_unlock_log(ctx, &ast_c, unlocked_conceal(SW_OPT(s, PIN_CTL_UNLOCKED)));
     }
+    if (have_hb)
+        s->analog_hb = hb;
+    /* The host does not keep up (pin_keepup.h): the software decoder slower than real time, or a
+     * stall longer than the host buffer holds. Stopped before (or as soon as) a frame is lost, the
+     * file closed and complete up to there, never silently going on with repeated frames. */
+    int decode_slow = have_hb && hb.state == PIN_KEEPUP_CANNOT && s->state == PIN_STATE_CAPTURING;
+    if (decode_slow) {
+        char detail[PIN_TEXT_MAX];
+        pin_stop_decode_slow_text(s->analog_raw, hb.why, detail, sizeof(detail));
+        capture_end(s, PIN_STOP_DECODE_SLOW, detail, 0);
+        set_state(s, PIN_STATE_READY);
+    }
     pin_session_unlock(s);
+    if (decode_slow)
+        rate_flush(s);
     if (s->decoder_restart)
         return 1;
     analog_stop_check(s, idle_stop, should_stop);
@@ -5307,6 +5325,7 @@ static int analog_open(pin_session_t *s, const pinnacle_analog_config_t *cfg)
     pin_session_lock(s);
     s->analog_raw = raw;
     s->analog_stats_valid = 0;
+    memset(&s->analog_hb, 0, sizeof(s->analog_hb));
     pin_session_unlock(s);
     if (s->is_replay)
         pin_logf(PIN_LOG_INFO, "session: analog: replaying an %s dump (decoder chosen: %s)\n", raw ? "araw" : "acap",
@@ -6656,6 +6675,7 @@ pin_status_t pin_session_get_analog_stats(pin_session_t *s, pin_analog_stats_t *
     pin_anacap_stats_t a = s->analog_stats;
     out->valid = s->analog_stats_valid;
     out->image = s->analog_raw ? PIN_CAPTURE_IMAGE_ARAW : PIN_CAPTURE_IMAGE_ACAP;
+    pin_asrc_hostbuf_t hb = s->analog_hb;
     pin_session_unlock(s);
     if (!out->valid)
         return PIN_OK;
@@ -6672,11 +6692,16 @@ pin_status_t pin_session_get_analog_stats(pin_session_t *s, pin_analog_stats_t *
     out->audio_samples = a.audio_samples; out->audio_fill = a.audio_fill; out->audio_gaps = a.audio_gaps;
     out->audio_jumps = a.audio_jumps; out->packets = a.packets; out->packets_lost = a.packets_lost;
     out->crc_errors = a.crc_errors; out->fpga_dropped_records = a.fpga_dropped_records; out->speed = a.speed;
-    if (size >= sizeof(*out)) {
+    if (size >= offsetof(pin_analog_stats_t, audio_aclink_errors) + sizeof(out->audio_aclink_errors)) {
         out->slots_unlocked = a.slots_unlocked; out->unlocks = a.unlocks;
         out->fields_vcut = a.fields_vcut; out->fields_dead = a.fields_dead;
         out->audio_spikes_l = a.audio_spikes[0]; out->audio_spikes_r = a.audio_spikes[1];
         out->audio_aclink_errors = a.audio_aclink_errors;
+    }
+    if (size >= offsetof(pin_analog_stats_t, host_behind) + sizeof(out->host_behind) && hb.valid) {
+        out->host_buffer_used = hb.used; out->host_buffer_size = hb.cap; out->host_buffer_max = hb.max_used;
+        out->host_lag_ms = hb.lag_ms; out->host_lag_max_ms = hb.max_lag_ms;
+        out->host_lost = hb.lost; out->host_behind = hb.state;
     }
     return PIN_OK;
 }
@@ -7185,6 +7210,11 @@ static void status_fill_locked(pin_session_t *s, pin_status_snapshot_t *out)
     }
     out->camera_present = s->camera_present;
     out->deck_left_play = s->tapeend.ended;
+    if (s->analog_hb.valid) {
+        out->analog_buffer_percent = s->analog_hb.cap ? (int)((uint64_t)s->analog_hb.used * 100u / s->analog_hb.cap) : 0;
+        out->analog_buffer_lag_ms = s->analog_hb.lag_ms;
+        out->analog_behind = s->analog_hb.state;
+    }
     out->stop_reason = s->stop_reason;
     out->stop_no_video = s->stop_no_video;
     out->stop_captured_s = s->stop_captured_s;

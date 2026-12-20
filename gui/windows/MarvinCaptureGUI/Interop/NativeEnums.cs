@@ -279,6 +279,7 @@ public enum PinStopReason : int
     PipeSlow,       // output to stdout: the reading program could not keep up
     PipeClosed,     // output to stdout: the reading program exited
     DiskSlow,       // the output drive could not keep up; the file ends before the first lost unit
+    DecodeSlow,     // analog: the computer could not keep up (software decoder too slow); suggests the hardware decoder
 }
 
 public enum PinMatrix : int

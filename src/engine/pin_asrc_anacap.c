@@ -23,6 +23,7 @@
 #include "pin_acapout.h"
 #include "pin_anacap_swdec.h"
 #include "pin_fpkt.h"
+#include "pin_keepup.h"
 #include "pin_swdec.h"
 
 #include "../core/pin_fs.h"
@@ -472,6 +473,12 @@ typedef struct {
     int have_fresh;                /* a fresh frame was delivered (repeats show it) */
     int last_novideo;              /* the last slot saw a sync loss */
     uint64_t audio_delivered;      /* samples in slots this run (replay pacing) */
+    /* keeping up (pin_keepup.h; the run thread; live only) */
+    pin_keepup_t ku;
+    uint64_t taken_t;              /* arrival time of the record taken last (0 none yet) */
+    int drained;                   /* the ring was found empty since the last tick */
+    int ku_logged;                 /* the state last logged */
+    pin_asrc_hostbuf_t hb;         /* for any thread (cmu) */
     /* counters for any thread */
     pthread_mutex_t cmu;
     pin_anacap_stats_t counters;
@@ -684,12 +691,15 @@ static pinnacle_status_t src_open(void **ctx, const pin_asrc_open_t *o, char *wh
         src_free(c);
         return PINNACLE_ERR_NOT_READY;
     }
-    /* the ring: twice the queued reads (what the host side may fall behind by), 8 MB at least
-     * (phones: at most 16 MB in all, usbfs and this together) */
+    /* the ring: a host stall of PIN_KEEPUP_STALL_S at the stream's highest rate (pin_keepup.h:
+     * araw ~87 MB, acap ~65 MB), at least twice the queued reads and 8 MB; phones 8 MB (at most
+     * 16 MB in all, usbfs and this together; no araw there) */
     size_t qbytes = (size_t)c->transfers * c->transfer_bytes * 2;
-    size_t rcap = qbytes * 2 < (8u << 20) ? (8u << 20) : qbytes * 2;
-    size_t rmax = pinnacle_platform_build() == PINNACLE_PLATFORM_PHONE ? (8u << 20) : (64u << 20);
-    c->ring = pin_usbring_new(rcap > rmax ? rmax : rcap, c->hw.replay);
+    size_t rmin = qbytes * 2 < (8u << 20) ? (8u << 20) : qbytes * 2;
+    int phone = pinnacle_platform_build() == PINNACLE_PLATFORM_PHONE;
+    size_t rcap = o->ring_bytes ? o->ring_bytes
+                  : phone ? (rmin < (8u << 20) ? rmin : (8u << 20)) : pin_keepup_ring_bytes(c->raw, rmin, 0);
+    c->ring = pin_usbring_new(rcap, c->hw.replay);
     if (!c->ring) {
         src_free(c);
         return PINNACLE_ERR_NOT_READY;
@@ -947,6 +957,15 @@ static void on_slot(void *user, const pin_anacap_slot_t *s)
     }
 }
 
+static int src_hostbuf(void *ctx, pin_asrc_hostbuf_t *out)
+{
+    src_t *c = ctx;
+    pthread_mutex_lock(&c->cmu);
+    *out = c->hb;
+    pthread_mutex_unlock(&c->cmu);
+    return out->valid ? 0 : -1;
+}
+
 static void counters_update(src_t *c)
 {
     const pin_anacap_stats_t *st = pin_anacap_stats(c->ac);
@@ -1020,11 +1039,52 @@ static size_t drain(src_t *c, uint8_t **tmp, size_t *tmp_cap, unsigned wait_ms, 
     size_t fed = 0;
     unsigned ep = 0;
     size_t n;
-    while (!c->cb_stop && fed < max_bytes && (n = pin_usbring_take(c->ring, tmp, tmp_cap, &ep, NULL, fed ? 0 : wait_ms)) > 0) {
+    uint64_t t = 0, t0 = mono_ms();
+    /* at most a tick's worth: a slow decoder must not hold off the tick (keepup_tick, commands) */
+    while (!c->cb_stop && fed < max_bytes && (!fed || mono_ms() - t0 < TICK_MS)) {
+        n = pin_usbring_take(c->ring, tmp, tmp_cap, &ep, &t, fed ? 0 : wait_ms);
+        if (!n) {
+            c->drained = 1;   /* nothing waiting: caught up */
+            break;
+        }
+        c->taken_t = t;
         pin_anacap_feed(c->ac, ep, *tmp, n, mono_ms());
         fed += n;
     }
     return fed;
+}
+
+/* how the run thread keeps up (a tick; live runs only): pin_keepup, the status, a log line per
+ * change */
+static void keepup_tick(src_t *c, uint64_t now)
+{
+    pin_usbring_stats_t rs;
+    pin_usbring_stats(c->ring, &rs);
+    unsigned lag = c->drained || !c->taken_t || now < c->taken_t ? 0 : (unsigned)(now - c->taken_t);
+    pin_keepup_state_t st = pin_keepup_update(&c->ku, now, rs.used, lag, c->drained, rs.overflows);
+    c->drained = 0;
+    pthread_mutex_lock(&c->cmu);
+    c->hb.used = c->ku.used;
+    c->hb.cap = c->ku.cap;
+    c->hb.max_used = c->ku.max_used;
+    c->hb.lag_ms = c->ku.lag_ms;
+    c->hb.max_lag_ms = c->ku.max_lag_ms;
+    c->hb.lost = c->ku.lost;
+    c->hb.state = (int)st;
+    c->hb.valid = 1;
+    pin_keepup_why(&c->ku, c->hb.why, sizeof(c->hb.why));
+    pthread_mutex_unlock(&c->cmu);
+    if ((int)st != c->ku_logged) {
+        if (st == PIN_KEEPUP_CANNOT)
+            pin_logf(PIN_LOG_WARN, "analog: the host does not keep up with the %s stream: %s\n",
+                     c->raw ? "raw (software decoder)" : "analog", c->hb.why);
+        else if (st == PIN_KEEPUP_BEHIND && c->ku_logged == PIN_KEEPUP_OK)
+            pin_logf(PIN_LOG_INFO, "analog: the run thread is %s\n", c->hb.why);
+        else if (st == PIN_KEEPUP_OK)
+            pin_logf(PIN_LOG_INFO, "analog: the run thread caught up (it was %.1f s behind at most, host buffer "
+                     "%zu of %zu KiB at most)\n", c->ku.max_lag_ms / 1000.0, c->ku.max_used >> 10, c->ku.cap >> 10);
+        c->ku_logged = (int)st;
+    }
 }
 
 static void swdec_gain(src_t *c)
@@ -1071,6 +1131,14 @@ static pinnacle_status_t src_run(void *ctx, const pin_asrc_sink_t *sink, pin_asr
             break;
         }
         uint64_t t0 = mono_ms(), last_tick = 0, last_data = t0;
+        {
+            pin_usbring_stats_t rs0;
+            pin_usbring_stats(c->ring, &rs0);
+            pin_keepup_init(&c->ku, rs0.cap);
+        }
+        c->taken_t = 0;
+        c->drained = 0;
+        c->ku_logged = PIN_KEEPUP_OK;
         uint64_t audio0 = c->audio_delivered;
         int ended = 0;
         while (!*stop && !c->cb_stop) {
@@ -1078,7 +1146,7 @@ static pinnacle_status_t src_run(void *ctx, const pin_asrc_sink_t *sink, pin_asr
             /* a replay plays in real time: the audio delivered is the stream's clock */
             int ahead = c->hw.replay &&
                         (double)(c->audio_delivered - audio0) / 48.0 > (double)(now - t0) + 100.0;
-            size_t fed = ahead ? 0 : drain(c, &tmp, &tmp_cap, 10, 4u << 20);
+            size_t fed = ahead ? 0 : drain(c, &tmp, &tmp_cap, 10, 1u << 20);
             if (ahead)
                 c->hw.sleep_ms(c->hw.user, 5);
             now = mono_ms();
@@ -1096,6 +1164,8 @@ static pinnacle_status_t src_run(void *ctx, const pin_asrc_sink_t *sink, pin_asr
                 }
                 swdec_gain(c);
                 counters_update(c);
+                if (!c->hw.replay)
+                    keepup_tick(c, now);
                 if (sink->tick && sink->tick(sink->user)) {
                     c->cb_stop = 1;
                     break;
@@ -1120,8 +1190,17 @@ static pinnacle_status_t src_run(void *ctx, const pin_asrc_sink_t *sink, pin_asr
             }
         }
         streams_off(c);
-        if (!ended)
-            drain(c, &tmp, &tmp_cap, 0, UINT64_MAX);   /* what arrived before the streams went off */
+        if (!ended) {
+            /* what arrived before the streams went off; a backlog the decoder cannot finish within
+             * 2 s is left (the capture ended before the stop: nothing waits for those frames) */
+            uint64_t td = mono_ms();
+            while (drain(c, &tmp, &tmp_cap, 0, UINT64_MAX) > 0 && mono_ms() - td < 2000)
+                ;
+            size_t left = pin_usbring_used(c->ring);
+            if (left)
+                pin_logf(PIN_LOG_INFO, "analog: %zu KiB not decoded at the stop (the run thread was behind)\n",
+                         left >> 10);
+        }
         pin_anacap_finish(c->ac);
         counters_update(c);
         char sum[1024];
@@ -1131,9 +1210,10 @@ static pinnacle_status_t src_run(void *ctx, const pin_asrc_sink_t *sink, pin_asr
         pin_logf(PIN_LOG_INFO, "analog: %s\n", sum);
         pin_logf(rs.overflows ? PIN_LOG_WARN : PIN_LOG_INFO, "analog: host ring %zu KiB, most held %zu KiB; %llu "
                  "transfer(s) (%llu bytes) thrown away: ring full (the run thread fell behind); longest put %u us, "
-                 "of it waiting for the ring's lock %u us\n", rs.cap >> 10,
+                 "of it waiting for the ring's lock %u us; the run thread %.1f s behind at most%s\n", rs.cap >> 10,
                  rs.max_used >> 10, (unsigned long long)rs.overflows, (unsigned long long)rs.overflow_bytes,
-                 rs.max_put_us, rs.max_put_wait_us);
+                 rs.max_put_us, rs.max_put_wait_us, c->ku.max_lag_ms / 1000.0,
+                 c->hw.replay ? " (a replay: paced, the ring waits)" : "");
         pin_anacap_free(c->ac);
         c->ac = NULL;
         passes++;
@@ -1176,6 +1256,7 @@ static const pin_asrc_ops_t g_ops = {
     .counters = src_counters,
     .close = src_close,
     .set_swdec = src_set_swdec,
+    .hostbuf = src_hostbuf,
 };
 
 const pin_asrc_ops_t *pin_asrc_anacap_ops(void)

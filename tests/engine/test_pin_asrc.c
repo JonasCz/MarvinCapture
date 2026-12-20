@@ -22,6 +22,7 @@
  * the controls, the araw coder register, and the image choice (pin_asrc_use_raw). */
 
 #include "pin_asrc_anacap.h"
+#include "pin_keepup.h"
 #include "pin_swdec.h"
 
 #include "anacap_synth.h"
@@ -62,7 +63,9 @@ typedef struct {
     /* the stream */
     uint8_t *pk;                  /* packets (ep in pk_ep) */
     uint8_t *pk_ep;
+    uint64_t *pk_ms;              /* the packet's time in the stream (live pacing) */
     size_t npk, cap;
+    int live;                     /* a unit at its own pace: packets at their stream time, the ring never waits */
     pthread_t th;
     int running;
     volatile int stop;
@@ -76,13 +79,14 @@ static model_t M;
 static void collect(void *user, unsigned ep, const uint8_t *pkt, uint64_t now_ms)
 {
     (void)user;
-    (void)now_ms;
     if (M.npk == M.cap) {
         M.cap = M.cap ? M.cap * 2 : 4096;
         M.pk = realloc(M.pk, M.cap * PIN_FPKT_SIZE);
         M.pk_ep = realloc(M.pk_ep, M.cap);
+        M.pk_ms = realloc(M.pk_ms, M.cap * sizeof(uint64_t));
     }
     memcpy(M.pk + M.npk * PIN_FPKT_SIZE, pkt, PIN_FPKT_SIZE);
+    M.pk_ms[M.npk] = now_ms;
     M.pk_ep[M.npk++] = (uint8_t)ep;
 }
 
@@ -123,6 +127,13 @@ static int m_line(void *u, unsigned line, int high)
 }
 static int m_fifo(void *u) { (void)u; return 0; }
 
+static uint64_t now_ms_(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000u + (uint64_t)ts.tv_nsec / 1000000u;
+}
+
 static void *m_main(void *a)
 {
     (void)a;
@@ -131,8 +142,14 @@ static void *m_main(void *a)
         struct timespec ts = { 0, 1000000 };
         nanosleep(&ts, NULL);
     }
-    for (size_t i = 0; i < M.npk && !M.stop; i++)
+    uint64_t t0 = now_ms_();
+    for (size_t i = 0; i < M.npk && !M.stop; i++) {
+        while (M.live && !M.stop && now_ms_() - t0 < M.pk_ms[i]) {
+            struct timespec ts = { 0, 1000000 };
+            nanosleep(&ts, NULL);
+        }
         M.data(M.cb, M.pk_ep[i], M.pk + i * PIN_FPKT_SIZE, PIN_FPKT_SIZE);
+    }
     M.ended = 1;
     return NULL;
 }
@@ -180,7 +197,7 @@ static int make_hw(const pin_asrc_open_t *o, pin_asrc_hw_t *hw, char *why, size_
     hw->reader_state = m_reader_state;
     hw->sleep_ms = m_sleep;
     hw->free = m_free;
-    hw->replay = 1;   /* the model sends faster than a unit: the ring waits for room (and the run paces) */
+    hw->replay = !M.live;   /* the model sends faster than a unit: the ring waits for room (and the run paces) */
     return 0;
 }
 
@@ -188,6 +205,7 @@ static void model_reset(int design)
 {
     free(M.pk);
     free(M.pk_ep);
+    free(M.pk_ms);
     memset(&M, 0, sizeof(M));
     M.design = design;
     M.regs[0] = PIN_FPKT_MAGIC;
@@ -354,21 +372,42 @@ static void test_acap(void)
 static uint64_t fd_bytes, fd_next;
 static int fd_ready;
 static uint64_t fd_pos;
+static unsigned fd_bpp = 2;          /* bytes a pair: 2 S-Video, 1 composite (decimated) */
+static double fd_speed;              /* > 0: decodes at this multiple of real time (sleeps) */
+static uint64_t fd_stall_at;         /* > 0: once at this many bytes, stalls fd_stall_ms (a host stall) */
+static unsigned fd_stall_ms;
+static double fd_debt_ms;
+
+static void fd_sleep_ms(unsigned ms)
+{
+    struct timespec ts = { (time_t)(ms / 1000u), (long)(ms % 1000u) * 1000000L };
+    nanosleep(&ts, NULL);
+}
 static uint8_t fd_frame[720 * 2 * 576];
-static mcd_decoder_t *fd_create(const mcd_config_t *c) { (void)c; fd_bytes = 0; fd_next = 1; fd_ready = 0; return (mcd_decoder_t *)(uintptr_t)0x10; }
+static mcd_decoder_t *fd_create(const mcd_config_t *c) { (void)c; fd_bytes = 0; fd_next = 1; fd_ready = 0; fd_debt_ms = 0; return (mcd_decoder_t *)(uintptr_t)0x10; }
 static void fd_destroy(mcd_decoder_t *d) { (void)d; }
 static int fd_push(mcd_decoder_t *d, const uint8_t *p, size_t n)
 {
     (void)d;
     (void)p;
+    if (fd_stall_at && fd_bytes < fd_stall_at && fd_bytes + n >= fd_stall_at)
+        fd_sleep_ms(fd_stall_ms);
     fd_bytes += n;
+    if (fd_speed > 0) {
+        fd_debt_ms += (double)n / fd_bpp / 13500.0 / fd_speed;   /* 13.5 M pairs a second */
+        if (fd_debt_ms >= 5) {   /* what it actually slept (coarse sleeps on Windows) */
+            uint64_t t = now_ms_();
+            fd_sleep_ms((unsigned)fd_debt_ms);
+            fd_debt_ms -= (double)(now_ms_() - t);
+        }
+    }
     return 0;
 }
 static int fd_pull(mcd_decoder_t *d, mcd_frame_t *out)
 {
     (void)d;
     uint64_t fp = 625u * 864u;
-    if (fd_bytes / 2 < (fd_next + 1) * fp)
+    if (fd_bytes / fd_bpp < (fd_next + 1) * fp)
         return 0;
     fd_pos = fd_next * fp;
     fd_next++;
@@ -461,13 +500,157 @@ static void test_araw(void)
     pin_asrc_anacap_set_hw_factory(NULL);
 }
 
+/* araw composite from a unit at its own pace (live: the ring never waits) into a decoder that is
+ * slower than real time, or that stalls once (a host stall): the host buffer's verdict
+ * (pin_keepup.h) through the source's hostbuf, the slots. */
+typedef struct {
+    const pin_asrc_ops_t *ops;
+    void *ctx;
+    volatile int *stop;
+    sink_t *k;
+    int cannot, behind;
+    uint64_t t0, cannot_ms;
+    pin_asrc_hostbuf_t at_cannot, last;
+} ku_sink_t;
+
+static int ku_tick(void *user)
+{
+    ku_sink_t *u = user;
+    u->k->ticks++;
+    pin_asrc_hostbuf_t hb;
+    if (u->ops->hostbuf(u->ctx, &hb) != 0)
+        return 0;
+    u->last = hb;
+    if (hb.state == PIN_KEEPUP_BEHIND)
+        u->behind = 1;
+    if (hb.state == PIN_KEEPUP_CANNOT && !u->cannot) {
+        u->cannot = 1;
+        u->cannot_ms = now_ms_() - u->t0;
+        u->at_cannot = hb;
+        *u->stop = 1;   /* what the session does: the capture ends */
+    }
+    return 0;
+}
+
+static int ku_video(const pin_asrc_frame_t *f, void *user)
+{
+    ku_sink_t *u = user;
+    return on_video(f, u->k);
+}
+
+static int ku_audio(const pin_asrc_audio_t *a, void *user)
+{
+    ku_sink_t *u = user;
+    return on_audio(a, u->k);
+}
+
+static void keepup_run(double seconds, size_t ring, double speed, uint64_t stall_at, unsigned stall_ms, ku_sink_t *u,
+                       sink_t *k)
+{
+    model_reset(PIN_FPKT_DESIGN_ARAW);
+    M.live = 1;
+    asyn_t s;
+    asyn_init(&s, 0, 1);
+    s.decimated = 1;
+    s.on_packet = collect;
+    asyn_start(&s);
+    asyn_run(&s, (int64_t)(seconds * 25 * 625 * 864));
+    asyn_pad(&s);
+
+    pin_swdec_t lib;
+    memset(&lib, 0, sizeof(lib));
+    lib.create = fd_create;
+    lib.destroy = fd_destroy;
+    lib.push = fd_push;
+    lib.pull_frame = fd_pull;
+    lib.set_config = fd_setcfg;
+    mcd_config_t mc;
+    memset(&mc, 0, sizeof(mc));
+    mc.size = sizeof(mc);
+    fd_bpp = 1;
+    fd_speed = speed;
+    fd_stall_at = stall_at;
+    fd_stall_ms = stall_ms;
+
+    pin_asrc_anacap_set_hw_factory(make_hw);
+    const pin_asrc_ops_t *ops = pin_asrc_anacap_ops();
+    pinnacle_analog_config_t cfg;
+    pinnacle_analog_config_defaults(&cfg);
+    cfg.input = PINNACLE_INPUT_COMPOSITE;
+    cfg.standard = PINNACLE_STD_PAL;
+    pin_asrc_open_t o;
+    memset(&o, 0, sizeof(o));
+    o.cfg = &cfg;
+    o.raw = 1;
+    o.swdec = &lib;
+    o.swdec_cfg = &mc;
+    o.ring_bytes = ring;
+    pin_anacap_policy_default(&o.policy);
+    void *ctx = NULL;
+    char why[256] = "";
+    CHECKEQ(ops->open(&ctx, &o, why, sizeof(why)), PINNACLE_OK, "open (araw, live)");
+    if (!ctx)
+        return;
+    volatile int stop = 0;
+    memset(k, 0, sizeof(*k));
+    k->raw = 1;
+    k->stop = &stop;
+    k->stop_after = (unsigned)(seconds * 25) - 10;   /* the end of the stream (live: no end of a dump) */
+    memset(u, 0, sizeof(*u));
+    u->ops = ops;
+    u->ctx = ctx;
+    u->stop = &stop;
+    u->k = k;
+    u->t0 = now_ms_();
+    pin_asrc_sink_t sink = { ku_video, ku_audio, ku_tick, u };
+    pin_asrc_stats_t stats;
+    memset(&stats, 0, sizeof(stats));
+    CHECKEQ(ops->run(ctx, &sink, &stats, &stop), PINNACLE_OK, "run (araw, live)");
+    ops->close(ctx);
+    pin_asrc_anacap_set_hw_factory(NULL);
+    fd_bpp = 2;
+    fd_speed = 0;
+    fd_stall_at = 0;
+    M.live = 0;
+}
+
+static void test_keepup(void)
+{
+    ku_sink_t u;
+    sink_t k;
+    /* a decoder at half real time, a 16 MB host buffer (1.1 s of composite): it cannot keep up,
+     * said before anything was thrown away, and no slot was repeated up to there */
+    keepup_run(4.0, 16u << 20, 0.5, 0, 0, &u, &k);
+    printf("slow decoder: cannot keep up after %llu ms: %s; %u slots, %u repeated\n",
+           (unsigned long long)u.cannot_ms, u.at_cannot.why, k.frames, k.repeated);
+    CHECK(u.cannot, "a decoder at 0.5x: cannot keep up");
+    CHECK(u.cannot_ms > 1000 && u.cannot_ms < 3500, "...within ~2 s (80 % of 16 MB at ~7 MB/s)");
+    CHECK(u.at_cannot.lost == 0, "...before a transfer was thrown away");
+    CHECK(strstr(u.at_cannot.why, "host buffer") != NULL, "...says why");
+    CHECK(k.repeated == 0, "no slot repeated up to the stop");
+
+    /* a fast decoder that stalls 1.5 s once after 1 s of input (a host stall), a 32 MB buffer
+     * (2.2 s of composite): behind, caught up, every slot a fresh frame, nothing lost */
+    keepup_run(4.0, 32u << 20, 0, (uint64_t)(1.0 * 25 * 625 * 864), 1500, &u, &k);
+    printf("1.5 s stall: behind %u ms at most, buffer %zu of %zu KiB at most; %u slots, %u fresh, %u repeated, "
+           "lost %llu, state at the end %d\n", u.last.max_lag_ms, u.last.max_used >> 10, u.last.cap >> 10,
+           k.frames, k.fresh, k.repeated, (unsigned long long)u.last.lost, u.last.state);
+    CHECK(!u.cannot, "1.5 s stall: absorbed (never 'cannot')");
+    CHECK(u.behind && u.last.max_lag_ms >= 1300, "1.5 s stall: behind for a while");
+    CHECK(u.last.lost == 0, "1.5 s stall: nothing thrown away");
+    CHECK(k.repeated == 0 && k.frames >= 85, "1.5 s stall: every slot fresh");
+    CHECK(u.last.state == PIN_KEEPUP_OK, "1.5 s stall: caught up again");
+}
+
 int main(void)
 {
     test_choice();
     test_acap();
     test_araw();
+    test_keepup();
     free(M.pk);
     free(M.pk_ep);
+    free(M.pk_ms);
     if (failures) {
         printf("%d failure(s)\n", failures);
         return 1;

@@ -94,6 +94,7 @@ int pin_stop_abnormal(pin_stop_reason_t reason)
     case PIN_STOP_PIPE_SLOW:
     case PIN_STOP_PIPE_CLOSED:
     case PIN_STOP_DISK_SLOW:
+    case PIN_STOP_DECODE_SLOW:
         return 1;
     default:
         return 0;
@@ -127,8 +128,24 @@ static const char *default_detail(pin_stop_reason_t reason)
     case PIN_STOP_PIPE_SLOW:   return "the program reading the output can't keep up";
     case PIN_STOP_PIPE_CLOSED: return "the program reading the output exited";
     case PIN_STOP_DISK_SLOW:   return "the output drive could not keep up";
+    case PIN_STOP_DECODE_SLOW: return "this computer could not keep up with the analog stream";
     default:                   return NULL;
     }
+}
+
+void pin_stop_decode_slow_text(int software, const char *why, char *out, size_t cap)
+{
+    if (!out || !cap)
+        return;
+    const char *w = why && why[0] ? why : NULL;
+    if (software)
+        snprintf(out, cap, "this computer could not run the software decoder fast enough%s%s%s; set Decoder to "
+                 "Hardware (MarvinCaptureCLI: --decoder hardware), or close other programs",
+                 w ? " (" : "", w ? w : "", w ? ")" : "");
+    else
+        snprintf(out, cap, "this computer could not keep up with the analog stream%s%s%s; close other programs",
+                 w ? " (" : "", w ? w : "", w ? ")" : "");
+    pin_utf8_trim_end(out);
 }
 
 void pin_stop_message_no_video(pin_stop_reason_t reason, const char *path, const char *detail,

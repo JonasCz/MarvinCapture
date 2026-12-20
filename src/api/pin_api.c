@@ -536,10 +536,14 @@ void pin_format_analog_stats(const pin_analog_stats_t *st, char *out, size_t cap
                       (unsigned long long)st->audio_fill, st->audio_fill == 1 ? "" : "s");
     uint64_t clicks = st->audio_spikes_l + st->audio_spikes_r;
     if (n > 0 && (size_t)n < cap && (clicks || st->audio_aclink_errors))
-        snprintf(out + n, cap - (size_t)n, "; audio damaged: %llu click%s (L %llu, R %llu), %llu AC-link error%s",
+        n += snprintf(out + n, cap - (size_t)n, "; audio damaged: %llu click%s (L %llu, R %llu), %llu AC-link error%s",
                  (unsigned long long)clicks, clicks == 1 ? "" : "s", (unsigned long long)st->audio_spikes_l,
                  (unsigned long long)st->audio_spikes_r, (unsigned long long)st->audio_aclink_errors,
                  st->audio_aclink_errors == 1 ? "" : "s");
+    if (n > 0 && (size_t)n < cap && st->size >= sizeof(*st) && (st->host_lag_max_ms >= 1000 || st->host_lost))
+        snprintf(out + n, cap - (size_t)n, "; decoding %.1f s behind at most (host buffer %llu of %llu MB)%s",
+                 st->host_lag_max_ms / 1000.0, (unsigned long long)(st->host_buffer_max >> 20),
+                 (unsigned long long)(st->host_buffer_size >> 20), st->host_lost ? ", data lost" : "");
 }
 
 int pin_playout_available(const char *device_id, char *why, size_t why_cap)
@@ -1221,10 +1225,16 @@ void pin_format_status_line(const pin_status_snapshot_t *st, char *out, size_t c
             else
                 snprintf(nosig, sizeof(nosig), "  (no signal %lld:%02lld)", t / 60, t % 60);
         }
-        snprintf(out, cap, "REC%s%s%s  scene %d  %.1f MB  %.0f s  err %llu  drops %llu%s",
+        /* analog: the decoding behind the unit (catching up after a stall, or falling behind) */
+        char behind[48] = "";
+        if (st->size >= offsetof(pin_status_snapshot_t, analog_behind) + sizeof(st->analog_behind) &&
+            st->analog_behind)
+            snprintf(behind, sizeof(behind), "  behind %.1f s (buffer %d %%)", st->analog_buffer_lag_ms / 1000.0,
+                     st->analog_buffer_percent);
+        snprintf(out, cap, "REC%s%s%s  scene %d  %.1f MB  %.0f s  err %llu  drops %llu%s%s",
                  tc, deck, nosig, st->scene, mb, st->elapsed_s,
                  (unsigned long long)st->frames_error,
-                 (unsigned long long)(st->frames_dropped + st->write_dropped), retry);
+                 (unsigned long long)(st->frames_dropped + st->write_dropped), retry, behind);
     } else if (st->state == PIN_STATE_ERROR) {
         snprintf(out, cap, "Error: %s", st->error_text);
         pin_utf8_trim_end(out);     /* a short buffer cuts the text: not inside a character */

@@ -238,6 +238,7 @@ struct pin_session {
     uint64_t aclink_logged;      /* audio clicks + AC-link errors at the last log line about them */
     double aclink_log_t;         /* when that line was written (at most one per 10 s) */
     int analog_stats_valid;
+    pin_asrc_hostbuf_t analog_hb;    /* the source's host buffer (analog_tick), valid when .valid */
     pinnacle_analog_config_t analog_cfg;   /* as the source was opened / last changed */
     unsigned analog_width, analog_height;
 
