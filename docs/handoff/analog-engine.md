@@ -239,6 +239,55 @@ comb", "Tape comb", "NTSC").
   default (zone plate cross-colour 8.0 -> 2.3; a panning picture as 2-D). Speed on the Ryzen 9 5950X
   (~45 % busy): composite 3-D 3.7x real time on 8 threads, tape comb ~6x.
 
+### Keeping up: the host buffer, DECODE_SLOW, replays (2026-12-20, agent "decspeed")
+
+- **Replays repeated ~half the slots** (113 of 206 in the comb agent's PAL replay): not pacing. The
+  software decoder hands its threads composite one field per piece, up to 3 x threads + 2 pieces in
+  flight (13 frames with 8 threads), and a frame comes out only when its field is rendered. pin_anacap
+  delivers a slot once the audio is 3 frames past its end; input pushed faster than real time (a replay,
+  and equally the backlog after a host stall) overtook the threads and the slots went out as repeats.
+  Now a due slot without its frame waits for the decoder's oldest piece in flight (decoder ABI 4,
+  `mcd_wait`; `pin_anacap_decoder_t.wait`) until a frame of it or a later slot is out (the output is in
+  order). Replayed PAL composite bars (`u8dump` of build/hw-tests-comb-2026-12-20/araw-500-pal-composite-
+  3s.u8, `PIN_REPLAY`-style `-d DUMP --decoder software`, Windows): slots 72, repeated 32 -> 0, black at
+  the start 11 -> 1; `dec_waits` 35 (slots that waited). `decode/analog/u8dump.c`: a rawcap .u8 as an
+  araw --raw dump (anacap_synth.h `raw_pair`), for replays with the real decoder.
+- **The host buffer** (`pin_usbring`, USB thread -> run thread) was 8.6 MB: 0.6 s of araw composite,
+  0.3 s of S-Video (twice the queued reads, 8 MB at least). Now sized for a host stall of 3 s at the
+  stream's highest USB rate (`pin_keepup_ring_bytes`): araw 87 MB (29 MB/s, uncoded S-Video; composite
+  measured 14.3 MB/s on the 500: 6 s; coded S-Video ~9 MB/s: ~9 s), acap 65 MB (21.6 MB/s); phones 8 MB
+  as before. The memory is touched as the ring wraps: 87 MB resident with araw (the writer queue in
+  front of the disk is 512 MB for analog already). The decoder's own queue is bounded (above) and the
+  frames go to the writer queue (512 MB, ~25 s), so the USB ring is the one that matters.
+- **Keep-up verdict** (`src/engine/pin_keepup.c`, each tick on the run thread of a live run): the lag
+  (now - arrival of the record taken last), the fill, whether the ring ran empty, transfers thrown away.
+  CANNOT when the ring is 80 % full and no emptier than a second before, 95 % full, the lag grew by
+  >= 250 ms in each of two 10 s windows without the ring running empty (decoder <= 0.975x), or a
+  transfer was thrown away (a stall longer than the ring). A stall it absorbs grows the lag once and
+  shrinks it after: BEHIND, then OK. The session ends a capture on CANNOT with **PIN_STOP_DECODE_SLOW**
+  (abnormal: GUI dialog, CLI exit 4): "this computer could not run the software decoder fast enough
+  (it fell 2.7 s behind and the host buffer (87 MB) is 81 % full); set Decoder to Hardware
+  (MarvinCaptureCLI: --decoder hardware), or close other programs" (acap: "could not keep up with the
+  analog stream"), the file complete up to there, no repeated frame in it. Status: `pin_status_snapshot_t`
+  analog_buffer_percent / analog_buffer_lag_ms / analog_behind (CLI REC line "behind N s (buffer P %)"),
+  `pin_analog_stats_t` host_buffer_* / host_lag_* / host_lost / host_behind; log lines when it falls
+  behind, catches up, cannot. The run thread hands the decoder at most a tick's worth before each tick
+  (a slow decoder still gets its verdict), and the end-of-run drain stops after 2 s.
+- **Decoder speed** (ycdec on real captures, file in, y4m to NUL; Ryzen 9 5950X with the machine ~70 %
+  busy with other work; the best of two runs), multiples of real time, rendering threads 1 / 2 / 4 / 8:
+  PAL composite stable (3-D comb) 0.37 / 0.70 / 1.34 / 2.35; PAL composite VHS (tape comb, vcr-araw.u8
+  at 20 s) 0.57 / 1.25 / 2.35 / 4.27; NTSC S-Video 3.9 / 8.7 / 11.2 / 11.1. So a 3 s stall: S-Video caught
+  up in < 1 s; composite 3-D on 8 threads in 2.2 s, on 4 threads (a laptop-class CPU, estimated from
+  these) in ~9 s; with 2 threads composite 3-D is too slow and stops with DECODE_SLOW after ~16 s (80 %
+  of 87 MB at 4.3 MB/s of growth). (The speed work itself is a to-do: section 8.)
+- Tests: test_pin_keepup (a modelled ring: 3 s stall at 1.5x absorbed, 2.6 s at 29 MB/s absorbed, a 2 s
+  stall at 1.05x absorbed, 0.95x stopped after 20 s before a loss, 0.5x S-Video stopped at 80 %, a 4 s
+  stall at 29 MB/s stopped); test_pin_asrc keepup (the unit model at its own pace through the real
+  source, ring and pin_anacap, a fake decoder: 0.5x stopped at 86 % of 16 MB after 1.9 s, nothing
+  lost, 0 repeated; a 1.5 s stall in a 32 MB ring absorbed: 1.45 s behind at most, 93 of 93 slots
+  fresh, caught up); test_pin_anacap (a decoder 6 frames late: every slot its frame, it waited);
+  cargo `wait_one_takes_what_is_in_flight`; test_pin_stop (the wording).
+
 ### Counters (`pin_anacap_stats_t`, for the UI and logs)
 
 slots (good / damaged / repeated / black / novideo / unlocked), fields cut at V / dead, unlocks, odd V
@@ -654,3 +703,10 @@ boxes at once (summary per box and run), bars + tone from the playout box when `
    source).
 6. Concealment experiments (later): the policy and the per-slot row states are in place; a tool that
    renders the strategies side by side for given USB stall lengths is not built (owner: not now).
+7. **To do (owner 2026-12-20, later): the software decoder's speed.** Composite 3-D is 0.37x on one
+   thread, 1.34x on 4, 2.35x on 8 (above; machine busy): marginal on a slow computer, and a 2-thread
+   machine stops with DECODE_SLOW. Profile per stage and thread (PAL composite 3-D, tape comb, S-Video),
+   then SIMD (x86-64-v2 / v3 builds exist, aarch64 NEON for macOS arm64), data layout, fewer passes and
+   allocations, thread scaling 1-16; bit-identical output where the algorithm is unchanged (the
+   determinism tests). Goal: comfortably real time on a 4-core laptop-class CPU for the default paths.
+   Also later: a full 3-D transform comb with one frame of latency (not built).

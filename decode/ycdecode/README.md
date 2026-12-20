@@ -32,9 +32,13 @@ What it does (src/decoder.rs has the details):
   resample, filter and pack them; the rows are put back in order into the frame. The delay line's
   previous line comes along with a chunk's first line. Threads: the cores but one, at most 8
   (`Config::threads`, `MARVINDECODE_THREADS`, `ycdec --threads N`; 1 = everything on the caller's
-  thread). Frames come out up to about a frame later than the input that completes them;
-  `flush()` (C: `mcd_push` with length 0) waits for the rest at the end of a stream. Any thread
-  count gives the same bytes.
+  thread). Frames come out later than the input that completes them by up to the threads' queue
+  (3 x threads + 2 pieces: S-Video 24 lines a piece, about a frame; composite one field a piece, up
+  to 13 frames with 8 threads, when the input comes faster than real time: a replay, a backlog);
+  `wait_one()` (C: `mcd_wait`, decoder ABI 4) waits for the oldest piece and takes the frames it
+  finishes, without handing out partial work (the app's slots wait with it: analog-engine.md
+  "Keeping up"); `flush()` (C: `mcd_push` with length 0) waits for the rest at the end of a stream.
+  Any thread count gives the same bytes.
 - **SIMD.** The kernels use eight f32 lanes (`src/lanes.rs`: NEON, SSE2 or AVX via `core::arch`,
   no fused multiply-add, so a lane computes exactly what scalar code does): the 8-tap sinc runs
   eight outputs at once where their windows are consecutive (nearly always, the TBC step is close
