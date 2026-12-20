@@ -19,9 +19,10 @@
   through", the default), black, or the last frame repeated: "While the sync is lost" under
   "Additional options" on the desktop (`--unlocked pass|black|repeat` on the command line, the
   settings file's `[Analog] unlocked`). Real pictures on a damaged stretch are kept either way.
-- **Not in the app yet:** playout (sending DV/HDV out over FireWire, analog out on the models with
-  outputs). Our FPGA images for it (`dvout`, `aplay`) run on the hardware; the app and the
-  command line do not offer it yet.
+- **Playout is on the command line only** (not in the GUIs yet): `MarvinPlayoutDV FILE` sends
+  DV/HDV out over FireWire (the unit as a virtual tape deck, `dvout` image), and
+  `MarvinCaptureCLI --playout FILE` plays a file out of the analog outputs of the models that have
+  them (MovieBox Deluxe, 700-USB, 710-USB; `aplay` image). See [cli.md](cli.md#analog-playout).
 
 ### FPGA images and firmware
 

@@ -2,9 +2,9 @@
 
 > **The `MarvinPlayoutAnalog` program was removed** (2026-12-19) together with the vendor
 > "Render" bitstream it ran on (`fpga-render.bin`) and the core's driver for it
-> (`pinnacle_render.c`). Analog playout on the 700/710 comes back on our own `aplay` FPGA image
-> (`fpga/aplay`, [handoff/aplay-image.md](../handoff/aplay-image.md)). This page describes the removed
-> program, for reference: its options and limits are a starting point for the new one.
+> (`pinnacle_render.c`). Analog playout on the 700/710 is now `MarvinCaptureCLI --playout FILE` on our
+> own `aplay` FPGA image (`fpga/aplay`, [handoff/aplay-image.md](../handoff/aplay-image.md); usage in
+> [cli.md](../cli.md#analog-playout)). This page describes the removed program, for reference.
 
 `MarvinPlayoutAnalog` plays uncompressed video and PCM audio out of the analog **composite** and
 **S-Video** outputs and the **line audio** output of a Pinnacle Studio 700-USB, 710-USB or MovieBox

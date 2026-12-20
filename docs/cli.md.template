@@ -44,8 +44,8 @@ mpeg2video -q:v 2 -c:a pcm_s16le out.mkv`).
 
 DV / HDV playout over FireWire (the unit as a virtual tape deck, on our `dvout` image) is a separate
 program, `MarvinPlayoutDV FILE` (`--help` for its options), installed next to `MarvinCaptureCLI`; see
-[playout.md](reference/playout.md). Analog playout (the aplay image, `pin_playout_*`) has no program
-yet; see [playout-analog.md](reference/playout-analog.md).
+[playout.md](reference/playout.md). Analog playout is `MarvinCaptureCLI --playout` (above; details in
+[playout-analog.md](reference/playout-analog.md)).
 
 ## FPGA images
 
