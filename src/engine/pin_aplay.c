@@ -147,6 +147,12 @@ int pin_aplay_add_line(pin_aplay_writer_t *w, uint32_t tl, const int16_t *lr, si
         t[5] = (uint8_t)coding;
         return put_record(w, PIN_APLAY_TAG_LINE, t, PIN_APLAY_LINE_HDR + 4 * n_samples, w->vtmp, n, 0);
     }
+    if (n_pixels) {             /* coding off: counted as raw lines (the same counters) */
+        size_t n = n_pixels > PIN_APLAY_LINE_BYTES ? PIN_APLAY_LINE_BYTES : n_pixels;
+        w->venc.bytes_video += n;
+        w->venc.bytes_coded += n;
+        w->venc.lines_raw++;
+    }
     return put_record(w, PIN_APLAY_TAG_LINE, t, PIN_APLAY_LINE_HDR + 4 * n_samples, pixels,
                       n_pixels, w->cfg.clip);
 }

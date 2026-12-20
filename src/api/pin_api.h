@@ -1487,7 +1487,8 @@ PIN_API int pin_monitor_available(pin_session_t *s);
  * out) on the aplay image: MovieBox Deluxe, 700-USB, 710-USB (models with analog outputs; the
  * 500 / 510 have none). The playout takes the unit for itself: close a session on it first
  * (pin_close), or pin_playout_start fails with PIN_ERR_BUSY. Everything runs on a thread of the
- * playout's own; pin_playout_get_status says how it goes. Not on hardware yet (2026-12-19). */
+ * playout's own; pin_playout_get_status says how it goes. On hardware 2026-12-20 (700: the A/V clip and a DV
+ * file, 0 underruns while playing; aplay-image.md 3.5). */
 
 typedef struct pin_playout pin_playout_t;
 

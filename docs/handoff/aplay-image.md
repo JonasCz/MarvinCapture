@@ -230,6 +230,25 @@ stage fixed it. Reading the video length from the record header instead of keepi
 register saved 65 LEs. All 13 M4K are now used: anything else that needs RAM must take it from
 the slots or the audio FIFO.)
 
+**Hardware (2026-12-20, Linux rig: 700 ...60200246 plays, 500 ...61702907 captures S-Video with acap;
+`tests/hw/aplay-vcode-ab.sh 12`, APP=1, a 40 s DV clip from tape as FILE).** Same image (aplay.rbf,
+HDL rev 2), fw-aplay-out's generated picture + tone, 37 s each:
+
+| Run | Host -> FPGA | FPGA | 500 capture |
+|---|---|---|---|
+| A: `--raw-video` | 1,524,512 packets, **21.10 MB/s** | every packet read, framing clean, RESULT OK | 172,892 video lines, RESULT OK |
+| B: coded | 168,960 packets, **2.34 MB/s**; video 791.6 MB -> 74.6 MB (**10.6x**; 1-D 5726, 2-D 543,987 lines, raw 0) | every packet read, framing clean, RESULT OK | 172,710 video lines, RESULT OK |
+
+`aplay_ab_compare.py` (each B frame against the closest A frame, vs A against itself one 120-frame
+period later): noise floor median 2.750 / p99 4.528 / max 4.815, B vs A median 2.869 / p99 4.772 /
+max 4.800 mean absolute difference (8-bit): B is within the capture chain's own noise, no garbage
+or torn lines (a decoding fault gives whole wrong lines). The app path (`aplay_playcheck`, the
+public pin_playout_* API: our firmware, manifest-checked aplay load, set-up, pin_anaplay):
+A/V sync clip 925 frames, **0 underruns while playing**, 0 late, 0 host repeats, video 10.66x;
+the DV clip (decoded by FFmpeg on the playout thread, then coded) 936 frames, 0 underruns while
+playing (80 underrun / late lines counted before PLAYING, the image waiting for the first
+records), 0 host repeats, video **3.19x** (776 MB -> 244 MB). Both captures RESULT OK.
+
 **Sims** (`fpga/sim/run_aplay.sh`, Icarus): the decoder alone against the C model
 (`aplay_dec_gen` + `tb_aplay_dec.v`: random content, raw / 1-D / 2-D, records cut short and with
 extra bytes, input gaps 0 / 30 / 80 %, REF initialised to 0x55; random-byte and aborted records): 1500 lines (1572 records), 0 errors; the whole
