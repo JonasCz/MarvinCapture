@@ -136,9 +136,6 @@ the background.
 
 ### dv and dvout, host 1394 ([fpga-dv.md](../reference/fpga-dv.md), [host-1394.md](../reference/host-1394.md))
 
-- `fw-dv-out --play --channel 63` with the other unit idle often fails at once (bulk OUT on EP 02 timed out,
-  6144 of 16384 bytes; the IT context never starts): 5 of 6 runs, more often when not root. It ran when the
-  receiver's link came up first.
 - Cancelled USB reads that never come back after an IR restart: root cause unknown (counted as
   `stuck_transfers`, `cancel_failed`).
 - The IR parser's resync (dv revision 4) has not been seen on a real FW3226 IR FIFO overflow; redo the

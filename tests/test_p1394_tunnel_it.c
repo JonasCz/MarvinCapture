@@ -91,6 +91,8 @@ static struct {
     uint32_t ohci[0x400];          /* plain registers (by offset / 4) */
     uint32_t itc[8];               /* IT ContextControl */
     uint32_t cycle_timer;
+    uint32_t int_event;            /* IntEvent (read at 0x080, cleared by writes to 0x084) */
+    uint32_t int_event_on_run;     /* knob: set in IntEvent when an IT context's run is set */
     int it_dead_on_run;            /* knob: the context goes dead when run is set */
     int it_stuck;                  /* knob: clearing run does not clear active */
     op_t ops[256];
@@ -148,13 +150,21 @@ static int mock_entry(void *user, pin_pci_entry_t *e, pin_pci_reply_t *r)
             r->data = K.itc[n];
         } else if ((off & 0xf) == 0) {
             K.itc[n] |= e->data & 0xffff9000u;   /* settable: cycleMatch, run, wake */
-            if (e->data & P1394_IT_CTX_RUN)
+            if (e->data & P1394_IT_CTX_RUN) {
                 K.itc[n] |= K.it_dead_on_run ? P1394_IT_CTX_DEAD : P1394_IT_CTX_ACTIVE;
+                K.int_event |= K.int_event_on_run;
+            }
         } else if ((off & 0xf) == 4) {
             K.itc[n] &= ~(e->data & 0xffff9000u);
             if ((e->data & P1394_IT_CTX_RUN) && !K.it_stuck)
                 K.itc[n] &= ~(P1394_IT_CTX_ACTIVE | P1394_IT_CTX_DEAD);
         }
+        return 0;
+    }
+    if (off == P1394_OHCI_INT_EVENT_SET || off == P1394_OHCI_INT_EVENT_CLEAR) {
+        if (wr && off == P1394_OHCI_INT_EVENT_CLEAR)
+            K.int_event &= ~e->data;
+        r->data = K.int_event;
         return 0;
     }
     if (off == P1394_OHCI_CYCLE_TIMER) {
@@ -382,13 +392,17 @@ static void test_it_start_stop(void)
     K.nops = 0;
     int32_t S = 49000;
     uint32_t match = (2u << 13) | 1000u;
+    K.int_event = P1394_INT_CYCLE_INCONSISTENT | P1394_INT_BUS_RESET;   /* stale, from the link-up */
     CHECK(p1394_tunnel_it_start(&L, 0, S) == 0, "start");
     CHECK(op_is(0, 1, 0x204, 0xffffffffu), "ContextControlClear all");
     CHECK(op_is(1, 0, 0x200, 0), "ContextControl read: not active");
-    CHECK(op_is(2, 1, 0x20c, 0x01001003u), "CommandPtr = TGT_BASE + 0x1000 | 3");
-    CHECK(op_is(3, 1, 0x09c, 1) && op_is(4, 1, 0x094, 1), "IsoXmitIntMaskClear, IsoXmitIntEventClear bit 0");
-    CHECK(op_is(5, 1, 0x200, 0x80008000u | match << 16), "ContextControlSet run | cycleMatchEnable | match");
-    CHECK(op_is(6, 0, 0x200, 0) && op_is(7, 0, 0x0f0, 0) && K.nops == 8, "read back, cycle timer");
+    CHECK(op_is(2, 1, 0x084, P1394_INT_CYCLE_INCONSISTENT) && K.int_event == P1394_INT_BUS_RESET,
+          "IntEventClear cycleInconsistent (only it), with the context stopped (OHCI 9.5.1)");
+    CHECK(op_is(3, 1, 0x20c, 0x01001003u), "CommandPtr = TGT_BASE + 0x1000 | 3");
+    CHECK(op_is(4, 1, 0x09c, 1) && op_is(5, 1, 0x094, 1), "IsoXmitIntMaskClear, IsoXmitIntEventClear bit 0");
+    CHECK(op_is(6, 1, 0x200, 0x80008000u | match << 16), "ContextControlSet run | cycleMatchEnable | match");
+    CHECK(op_is(7, 0, 0x200, 0) && op_is(8, 0, 0x0f0, 0) && op_is(9, 0, 0x080, 0) && K.nops == 10,
+          "read back, cycle timer, IntEvent");
     CHECK(T.it_running && T.it_starts == 1 && T.it_ctx == 0 && (T.it_ctl_read & P1394_IT_CTX_RUN) &&
           T.it_start_cycle == 47000, "state");
 
@@ -404,7 +418,7 @@ static void test_it_start_stop(void)
     K.nops = 0;
     CHECK(p1394_tunnel_it_start(&L, 2, -1) == 0, "start at once");
     CHECK(op_is(2, 1, 0x22c, 0x01001003u) && op_is(3, 1, 0x09c, 4) && op_is(4, 1, 0x094, 4) &&
-          op_is(5, 1, 0x220, P1394_IT_CTX_RUN) && K.nops == 7, "context 2 registers");
+          op_is(5, 1, 0x220, P1394_IT_CTX_RUN) && K.nops == 7, "context 2 registers (no cycle match: no IntEvent)");
     uint32_t ctl = 0;
     uint8_t regs[P1394_DVOUT_IT_REGS];
     for (unsigned i = 0; i < P1394_DVOUT_IT_REGS; i++)
@@ -423,6 +437,16 @@ static void test_it_start_stop(void)
     /* wrap: now = 127 s + 7999, S = 2000 cycles later = 1999 of second 0 */
     K.cycle_timer = (127u << 25) | (7999u << 12);
     CHECK(p1394_tunnel_it_start(&L, 0, 1999) == 0, "a start across the 128 s wrap");
+    p1394_tunnel_it_stop(&L);
+    /* cycleInconsistent again while starting: the match is off (9.5.1), so 1 (start again) though S is ahead */
+    K.cycle_timer = (5u << 25) | (7000u << 12);
+    K.int_event_on_run = P1394_INT_CYCLE_INCONSISTENT;
+    CHECK(p1394_tunnel_it_start(&L, 0, 49000) == 1 && T.it_running && T.it_late_starts == 4,
+          "cycleInconsistent during the start: start again");
+    p1394_tunnel_it_stop(&L);
+    K.int_event_on_run = 0;
+    CHECK(p1394_tunnel_it_start(&L, 0, 49000) == 0 && !(K.int_event & P1394_INT_CYCLE_INCONSISTENT),
+          "the next start clears it and runs");
     p1394_tunnel_it_stop(&L);
 
     /* a context that goes dead: -1, and run is cleared again */

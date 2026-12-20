@@ -1348,6 +1348,16 @@ int p1394_tunnel_it_start(pinnacle_1394_t *l, unsigned ctx, int32_t cycle_match)
     step(l, "stopping the IT context");
     if (ctx_halt(t, base, 0xffffffffu, "IT", ctx) != 0)
         return -1;
+    if (cycle_match >= 0) {
+        /* OHCI 1.1 9.5.1: while IntEvent.cycleInconsistent is set, an IT context with cycleMatchEnable stays
+         * inactive for good; it is cleared with the context stopped. The link sets it when its cycle timer
+         * first takes over another node's cycle starts (a unit whose link ran before ours: its timer is
+         * seconds apart), so a stale one is usual here; without this the context never fetched and the OUT
+         * endpoint stalled with the FIFO full ("bulk OUT on EP 02 timed out ... no data writeback"). */
+        step(l, "clearing cycleInconsistent");
+        if (p1394_reg_write(l, P1394_OHCI_INT_EVENT_CLEAR, P1394_INT_CYCLE_INCONSISTENT) != 0)
+            return -1;
+    }
     step(l, "starting the IT context on the dvout descriptor ring");
     if (p1394_reg_write(l, (uint16_t)(base + P1394_OHCI_CTX_CMDPTR),
                         (t->cfg.tgt_base + t->cfg.it_desc_off) | P1394_IT_DESC_Z) != 0 ||
@@ -1371,6 +1381,16 @@ int p1394_tunnel_it_start(pinnacle_1394_t *l, unsigned ctx, int32_t cycle_match)
     if (p1394_tunnel_cycle_timer(l, NULL, &now) != 0)
         return -1;
     t->it_start_cycle = now;
+    uint32_t ev = 0;
+    if (p1394_reg_read(l, P1394_OHCI_INT_EVENT_SET, &ev) != 0)
+        return -1;
+    if (ev & P1394_INT_CYCLE_INCONSISTENT) {
+        /* came again while starting: the match is off until a stop and a clear (9.5.1): start again */
+        t->it_late_starts++;
+        pin_logf(PIN_LOG_WARN, "p1394 tunnel: cycleInconsistent while the IT context %u was starting "
+                 "(cycle timer at %u): its cycle match is off, again\n", ctx, now);
+        return 1;
+    }
     uint32_t ahead = (s + CYCLES_128S - now) % CYCLES_128S;
     if (ahead == 0 || ahead >= CYCLES_128S / 2 || ahead >= 32000u) {
         /* passed (or now): the 2-bit seconds come round only in up to 4 s; more than 4 s ahead: the

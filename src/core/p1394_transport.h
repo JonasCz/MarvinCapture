@@ -99,6 +99,7 @@ extern "C" {
 #define P1394_INT_SELF_ID_COMPLETE 0x00010000u
 #define P1394_INT_BUS_RESET        0x00020000u
 #define P1394_INT_REG_ACCESS_FAIL  0x00040000u
+#define P1394_INT_CYCLE_INCONSISTENT 0x00800000u   /* while set, cycle-matched IT contexts stay inactive (9.5.1) */
 #define P1394_INT_UNRECOVERABLE    0x01000000u
 #define P1394_INT_CYCLE_TOO_LONG   0x02000000u
 #define P1394_INT_MASTER_ENABLE    0x80000000u   /* IntMask only: masterIntEnable */

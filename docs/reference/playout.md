@@ -227,6 +227,11 @@ because the stream is re-paced), virtual deck and script mode, a bus reset mid-s
 that still hold:
 
 - Without a cycle master no cycle starts come and the IT context never runs (the root hold-off above).
+- A stale IntEvent.cycleInconsistent keeps a cycle-matched IT context inactive for good (OHCI 9.5.1); the
+  link sets it when it first takes over the other unit's cycle starts, whose timer is seconds apart. Until
+  2026-12-20 the start did not clear it: with the other unit idle, playout often failed at once ("bulk OUT on
+  EP 02 timed out (6144 of 16384 bytes), no data writeback"). Not a receiver dependency: broadcast on
+  channel 63 needs no listener.
 - Bus resets must be taken from the interrupt event at once, not from SelfIDCount (which lagged ~1.5 s): a
   controller reconnects within milliseconds of its reset, and a late rescan wiped the new connection
   (virtual deck: PLAY, 0 frames sent).
