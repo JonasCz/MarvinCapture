@@ -104,6 +104,9 @@ Actions:
                            block until all conditions are met
   --wait [COND[,COND...]]  same as --wait-any; bare --wait is --wait-any idle
   Any number of waits can follow each other; they run one after another.
+  --playout FILE|avsync|avsync-ntsc
+                           plays FILE, or the A/V sync test clip (black with a frame counter, a white frame with a 1 kHz beep every 2 s; PAL, or NTSC with avsync-ntsc), out of the unit's analog outputs: S-Video, composite and the audio out at once. Only the MovieBox Deluxe, 700-USB and 710-USB have them. FILE: 720 x 576 at 25 fps or 720 x 480 at 29.97 fps (no scaling), uncompressed or a codec this program reads (DV, MPEG-2, FFV1), audio resampled to 48 kHz. Runs alone: only -d, --log and --debug go with it (capture on another unit with a second MarvinCaptureCLI). Ends at the end of the file, after --playout-time, or with Ctrl+C; the outputs then go dark.
+  --playout-time DUR       stop the playout after DUR (default: the end of the file; the test clip runs until Ctrl+C)
 
 Wait conditions (DUR is HH:MM:SS or HH:MM:SS:FF, no leading +; or plain: 80s, 1m30s, 2h, 1h2m3s, or a bare number of seconds such as 80; at most 99:59:59. In HH:MM:SS minutes and seconds are 0-59: write 00:01:00 or 1m, not 00:00:60. timecode= takes only HH:MM:SS:FF):
   idle[=DUR]               the deck was moving after the last transport command and is now stopped or paused, and has stayed still for DUR (default 00:00:05; never less than about 3 s). Met at once if no transport command was sent since the last idle wait and the deck is stopped or paused. DV/HDV input only.
@@ -151,10 +154,25 @@ counts as heavy), `conceal_light` (patch: the bad rows from the frame before), `
 (repeat: the frame before whole), `conceal_missing` (repeat), `conceal_novideo` (black); each one
 of `patch`, `repeat`, `black`, `pass`.
 
+## Analog playout
+
+`--playout FILE` plays a file out of the analog outputs (S-Video, composite and the audio out at
+once) of a MovieBox Deluxe, 700-USB or 710-USB, on our `aplay` image; `--playout avsync` plays the
+A/V sync test clip. It runs alone (no session); capture on another unit with a second
+`MarvinCaptureCLI`:
+
+```
+MarvinCaptureCLI -d usb:1-8 --playout clip.mkv
+MarvinCaptureCLI -d usb:1-10 -i svideo --capture copy.mkv --wait-any nosignal=00:00:10
+```
+
+The file must be 720 x 576 at 25 fps or 720 x 480 at 29.97 fps (no scaling) in a codec the program
+reads (uncompressed, DV, MPEG-2, FFV1; not H.264: convert it first, e.g. `ffmpeg -i in.mp4 -c:v
+mpeg2video -q:v 2 -c:a pcm_s16le out.mkv`).
+
 ## Not in this version
 
-Playout (sending DV/HDV out over FireWire, or analog out on the models with outputs) is not in the
-command line yet.
+Playout of DV/HDV over FireWire is not in the command line yet.
 
 ## FPGA images
 

@@ -27,8 +27,8 @@ A/V sync test clip. It runs alone (no session); capture on another unit with a s
 `MarvinCaptureCLI`:
 
 ```
-MarvinCaptureCLI -d 60200246 --playout clip.mkv
-MarvinCaptureCLI -d 61702907 -i svideo --capture copy.mkv --wait-any nosignal=00:00:10
+MarvinCaptureCLI -d usb:1-8 --playout clip.mkv
+MarvinCaptureCLI -d usb:1-10 -i svideo --capture copy.mkv --wait-any nosignal=00:00:10
 ```
 
 The file must be 720 x 576 at 25 fps or 720 x 480 at 29.97 fps (no scaling) in a codec the program
