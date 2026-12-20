@@ -42,12 +42,41 @@ struct pin_acap {
     size_t fsize;
     pin_acap_stats_t st;
 
-    /* current field */
+    /* current field (the host's: from a field start, or cut at the end of V blanking) */
     int have_field;
     int fld_dead;              /* cut by sync loss: its lines are not placed until the next field */
+    int dead_long;             /* dead because it ran dead_lines without a start: slots NOVIDEO */
     unsigned cur_F;
-    uint32_t cur_fc;           /* field counter, extended from bits 4:0 */
-    unsigned cur_li;
+    uint32_t cur_fc;           /* field counter, extended from bits 4:0 (+ the cut fields) */
+    uint64_t row0;             /* host line number of the field's first active row */
+    uint64_t fld_l0;           /* host line number of the field's line 0 */
+    /* the decoder's field (the last field start, given or inferred): its F, counter bits, line */
+    int have_hw;
+    unsigned hw_F, hw_fc5;
+    unsigned cur_li;           /* its last line number (counted on past the FPGA's 2046) */
+    int hw_sat;                /* the FPGA's line number saturated (0x7fe, then 0x7ff) */
+    uint64_t hw_base;          /* host line number of its line 0 */
+    /* host line count: one per BT.656 record, plus the records the line numbers show missing */
+    uint64_t aln;
+    int64_t last_qx;
+    int had_line;
+    /* V blanking: in a run of V = 1 lines; the last end of V blanking (first V = 0 line after it) */
+    int in_v, have_vs, fs_since_vs;
+    uint64_t vs_aln;
+    int64_t vs_x;
+    /* vertical lock */
+    unsigned bad_run, good_run;
+    int64_t bad_mid[8], good_mid[8]; /* middle (x) of the fields of the current bad / good run */
+    uint64_t unl_slot[NOVIDEO_RING]; /* slot + 1 of slots marked unlocked, with a count of fields */
+    unsigned unl_cnt[NOVIDEO_RING];
+    unsigned par_miss;         /* field starts in a row whose F was not the alternation's */
+    /* a field start waiting for the end of its V blanking */
+    int pend_fs, pend_exact;
+    unsigned pend_F;
+    uint32_t pend_fc;
+    int64_t pend_x;
+    uint64_t pend_l0;
+    uint64_t tl_open;          /* transport-loss counters when the frame being built was opened */
 
     /* frame being assembled (asmb holds its pixels and row status). Positions "x" are in units of
      * 1 / pps_num samples. */
@@ -146,6 +175,14 @@ void pin_acap_config_pal(pin_acap_config_t *c)
     c->long_ok = 1;
     c->max_audio_gap = 0x8000;
     c->novideo_black = 1;
+    c->vcut = 1;
+    c->vcut_min = 280;
+    c->vcut_max = 350;
+    c->dead_lines = 700;     /* 2 x 313 + 74 */
+    c->lock_min = 310;
+    c->lock_max = 315;
+    c->unlock_n = 3;
+    c->relock_n = 2;
 }
 
 void pin_acap_config_ntsc(pin_acap_config_t *c)
@@ -166,6 +203,12 @@ void pin_acap_config_ntsc(pin_acap_config_t *c)
     c->spf_num = 8008;
     c->spf_den = 5;
     c->latency = 2402;
+    /* the PAL values scaled to 262 / 263 lines per field */
+    c->vcut_min = 235;
+    c->vcut_max = 294;
+    c->dead_lines = 588;
+    c->lock_min = 260;
+    c->lock_max = 265;
 }
 
 /* ------------------------------------------------------------------ setup */
@@ -200,7 +243,10 @@ pin_acap_t *pin_acap_new(const pin_acap_config_t *cfg)
     if (c.line_len < 1 || c.line_len > LINE_MAX_LEN || c.field_lines[0] < 1 || c.field_lines[1] < 1 ||
         !(c.field_lines[top] == c.field_lines[bot] || c.field_lines[top] == c.field_lines[bot] + 1) ||
         c.field_first[0] > 2046 || c.field_first[1] > 2046 || c.spf_num == 0 || c.spf_den == 0 ||
-        c.pps_num == 0 || c.pps_den == 0 || c.first_f > 1 || c.top_f > 1)
+        c.pps_num == 0 || c.pps_den == 0 || c.first_f > 1 || c.top_f > 1 ||
+        (c.lock_max && (c.lock_min > c.lock_max || c.unlock_n < 1 || c.unlock_n > 8 || c.relock_n < 1 ||
+                        c.relock_n > 8)) ||
+        (c.vcut && c.vcut_min > c.vcut_max))
         return NULL;
     pin_acap_t *a = calloc(1, sizeof(*a));
     if (!a)
@@ -225,6 +271,7 @@ pin_acap_t *pin_acap_new(const pin_acap_config_t *cfg)
     }
     a->phase = -1;
     a->ph_cand = -2;
+    a->aln = 1u << 20;   /* the host line count: room below for a first field's line number */
     fill_black(a->last.pix, a->fsize);
     memset(a->last.rows, PIN_ACAP_ROW_MISSING, a->h);
     fill_black(a->black.pix, a->fsize);
@@ -284,6 +331,8 @@ static void emit(pin_acap_t *a, const fbuf_t *b, unsigned flags)
     s->slots++;
     if (flags & PIN_ACAP_FRAME_NOVIDEO)
         s->slots_novideo++;
+    if (flags & PIN_ACAP_FRAME_UNLOCKED)
+        s->slots_unlocked++;
     if (flags & PIN_ACAP_FRAME_BLACK)
         s->slots_black++;
     else if (flags & PIN_ACAP_FRAME_REPEATED)
@@ -298,6 +347,13 @@ static void emit(pin_acap_t *a, const fbuf_t *b, unsigned flags)
         a->c.on_frame(a->c.user, a->next_slot, b->pix, a->c.line_len, a->h, flags,
                       (flags & PIN_ACAP_FRAME_BLACK) ? NULL : &info);
     }
+}
+
+/* the counters that say records were lost or dropped on the way (transport, FPGA FIFO) */
+static uint64_t transport_count(const pin_acap_t *a)
+{
+    const pin_acap_stats_t *s = &a->st;
+    return s->records_missing + s->lines_vdrop + s->audio_gaps + s->audio_jumps;
 }
 
 static void frame_close(pin_acap_t *a)
@@ -364,11 +420,18 @@ static void frame_close(pin_acap_t *a)
     free_e->info.rows_missing = missing;
     free_e->info.rows_flagged = flagged;
     free_e->info.row_status = NULL;
+    free_e->info.transport_loss = transport_count(a) != a->tl_open;
+}
+
+static int slot_unlocked(const pin_acap_t *a, uint64_t k)
+{
+    return a->unl_slot[k % NOVIDEO_RING] == k + 1 && a->unl_cnt[k % NOVIDEO_RING] > 0;
 }
 
 static void emit_slot(pin_acap_t *a)
 {
     fbuf_t *e = NULL;
+    unsigned unl = slot_unlocked(a, a->next_slot) ? PIN_ACAP_FRAME_UNLOCKED : 0;
     for (unsigned i = 0; i < a->npend; i++) {
         if (!a->pend[i].used)
             continue;
@@ -379,7 +442,7 @@ static void emit_slot(pin_acap_t *a)
     }
     if (e) {
         unsigned flags = (e->info.rows_missing || e->info.rows_flagged) ? PIN_ACAP_FRAME_DAMAGED : 0;
-        emit(a, e, flags);
+        emit(a, e, flags | unl);
         fbuf_t t = a->last;
         a->last = *e;
         *e = t;
@@ -387,9 +450,9 @@ static void emit_slot(pin_acap_t *a)
         a->last.used = 0;
         a->have_last = 1;
     } else if (a->novideo[a->next_slot % NOVIDEO_RING] == a->next_slot + 1 && a->c.novideo_black) {
-        emit(a, &a->black, PIN_ACAP_FRAME_BLACK | PIN_ACAP_FRAME_NOVIDEO);
+        emit(a, &a->black, PIN_ACAP_FRAME_BLACK | PIN_ACAP_FRAME_NOVIDEO | unl);
     } else {
-        emit(a, &a->last, a->have_last ? PIN_ACAP_FRAME_REPEATED : PIN_ACAP_FRAME_BLACK);
+        emit(a, &a->last, (a->have_last ? PIN_ACAP_FRAME_REPEATED : PIN_ACAP_FRAME_BLACK) | unl);
     }
     a->next_slot++;
 }
@@ -416,19 +479,24 @@ static void frame_open(pin_acap_t *a)
     a->fr_open = 1;
     a->fr_has_first = a->fr_has_second = 0;
     a->fr_filled = a->fr_flagged = 0;
+    a->tl_open = transport_count(a);
     memset(a->asmb.rows, PIN_ACAP_ROW_MISSING, a->h);
 }
 
-/* A new field: F, its (extended) counter, the position of its line 0 (exact or estimated). */
-static void field_begin(pin_acap_t *a, unsigned F, uint32_t fc, int64_t startx, int exact, unsigned li)
+/* A new field: F, its (extended) counter, the position of its line 0 (exact or estimated), and
+ * the host line numbers of its line 0 and of its first active row. */
+static void field_begin(pin_acap_t *a, unsigned F, uint32_t fc, int64_t startx, int exact, uint64_t l0,
+                        uint64_t row0)
 {
     const pin_acap_config_t *c = &a->c;
     unsigned first = c->first_f, second = first ^ 1;
     a->have_field = 1;
     a->fld_dead = 0;
+    a->dead_long = 0;
     a->cur_F = F;
     a->cur_fc = fc;
-    a->cur_li = li;
+    a->fld_l0 = l0;
+    a->row0 = row0;
     if (F == second && a->fr_open && a->fr_has_first && !a->fr_has_second && fc - a->fr_fc == 1) {
         a->fr_has_second = 1;
         return;
@@ -456,6 +524,148 @@ static void mark_novideo(pin_acap_t *a, uint64_t q)
         a->novideo[(uint64_t)s % NOVIDEO_RING] = (uint64_t)s + 1;
 }
 
+/* A field taken as unlocked (d = 1), or given back by a relock (d = -1): its slot, by the middle
+ * of its active part (x). Slots already emitted are not changed. */
+static void mark_unlocked(pin_acap_t *a, int64_t midx, int d)
+{
+    int64_t s = slot_of_x(a, midx, 0);
+    if (s < 0 || a->lead || (uint64_t)s < a->next_slot)
+        return;
+    unsigned i = (unsigned)((uint64_t)s % NOVIDEO_RING);
+    if (a->unl_slot[i] != (uint64_t)s + 1) {
+        if (d < 0)
+            return;
+        a->unl_slot[i] = (uint64_t)s + 1;
+        a->unl_cnt[i] = 0;
+    }
+    if (d > 0) {
+        a->unl_cnt[i]++;
+        a->st.fields_unlocked++;
+    } else if (a->unl_cnt[i]) {
+        a->unl_cnt[i]--;
+        a->st.fields_unlocked--;
+    }
+}
+
+/* One V period (per lines) ended: the field that began at its start (x = its first active line)
+ * is classified; the lock state follows (pin_acap.h, "Fields and vertical sync"). */
+static void lock_period(pin_acap_t *a, uint64_t per, int64_t x)
+{
+    pin_acap_stats_t *s = &a->st;
+    const pin_acap_config_t *c = &a->c;
+    s->vperiods++;
+    if (!c->lock_max)
+        return;
+    int64_t mid = x + (int64_t)(c->field_lines[0] / 2) * c->pairs_per_line * c->pps_den;
+    if (per < c->lock_min || per > c->lock_max) {
+        s->vperiods_bad++;
+        a->good_run = 0;
+        if (s->unlocked) {
+            mark_unlocked(a, mid, 1);
+            return;
+        }
+        a->bad_mid[a->bad_run % 8] = mid;
+        a->bad_run++;
+        if (a->bad_run >= c->unlock_n) {
+            s->unlocked = 1;
+            s->unlocks++;
+            for (unsigned k = a->bad_run - c->unlock_n; k < a->bad_run; k++)
+                mark_unlocked(a, a->bad_mid[k % 8], 1);
+            a->bad_run = 0;
+        }
+        return;
+    }
+    a->bad_run = 0;
+    if (!s->unlocked)
+        return;
+    /* in range while unlocked: unlocked until relock_n of them in a row, then given back */
+    a->good_mid[a->good_run] = mid;
+    a->good_run++;
+    mark_unlocked(a, mid, 1);
+    if (a->good_run >= c->relock_n) {
+        for (unsigned k = 0; k < a->good_run; k++)
+            mark_unlocked(a, a->good_mid[k], -1);
+        a->good_run = 0;
+        s->unlocked = 0;
+    }
+}
+
+/* A field start of the decoder waits for the end of its V blanking (its first active line): it
+ * begins there, with that line as its first row if it is within 3 lines of where the geometry has
+ * it (else the geometry's). Its parity: the alternation (the field before's other one), not its F,
+ * while locked: the SAA7113's F is unreliable on a VCR (datasheet 14.4; on the bad tape of
+ * 2026-12-19, after fields with F stuck, F came inverted for a few fields: by the frame counter on
+ * the picture the alternation was right, F was not). PAR_FOLLOW field starts in a row whose F
+ * disagrees: F is followed (the source's field order changed); likewise at once while unlocked
+ * (a new recording) or for the first field. */
+#define PAR_FOLLOW 4
+static void begin_pending(pin_acap_t *a, int vend)
+{
+    const pin_acap_config_t *c = &a->c;
+    unsigned F = a->pend_F;
+    if (a->have_field && !a->st.unlocked && F != (a->cur_F ^ 1) && ++a->par_miss < PAR_FOLLOW) {
+        a->st.parity_alt++;
+        F = a->cur_F ^ 1;
+    } else {
+        a->par_miss = 0;
+    }
+    uint64_t row0 = a->pend_l0 + c->field_first[F];
+    if (vend && a->aln + 3 >= row0 && a->aln <= row0 + 3)
+        row0 = a->aln;
+    a->pend_fs = 0;
+    field_begin(a, F, a->pend_fc, a->pend_x, a->pend_exact, a->pend_l0, row0);
+}
+
+/* The end of V blanking (the first V = 0 line after V = 1) at host line aln, sample x qx: the V
+ * period since the last one; a pending field start begins here, or a field the decoder did not
+ * start (F stuck) does. */
+static void vblank_end(pin_acap_t *a, int64_t qx)
+{
+    pin_acap_stats_t *s = &a->st;
+    const pin_acap_config_t *c = &a->c;
+    uint64_t per = a->have_vs ? a->aln - a->vs_aln : 0;
+    if (a->have_vs)
+        lock_period(a, per, a->vs_x);
+    if (a->pend_fs) {
+        begin_pending(a, 1);
+    } else if (a->have_vs && !a->fs_since_vs && a->have_field && c->vcut && per >= c->vcut_min &&
+               per <= c->vcut_max) {
+        unsigned F = a->cur_F ^ 1;
+        s->fields_vcut++;
+        int64_t startx = qx - (int64_t)c->field_first[F] * c->pairs_per_line * c->pps_den;
+        field_begin(a, F, a->cur_fc + 1, startx, 0, a->aln - c->field_first[F], a->aln);
+    }
+    a->have_vs = 1;
+    a->vs_aln = a->aln;
+    a->vs_x = qx;
+    a->fs_since_vs = 0;
+}
+
+/* A field start from the decoder at line li of record aln: given (FSTART: it begins at the end of
+ * its V blanking) or inferred (its start record lost: it begins now). */
+static void hw_field(pin_acap_t *a, unsigned F, unsigned fc5, unsigned li, uint32_t fc, int64_t qx, int exact,
+                     int inferred)
+{
+    const pin_acap_config_t *c = &a->c;
+    a->have_hw = 1;
+    a->hw_F = F;
+    a->hw_fc5 = fc5;
+    a->cur_li = li;
+    a->hw_sat = li >= 0x7fe;
+    a->hw_base = a->aln - li;
+    a->fs_since_vs = 1;
+    a->fld_l0 = a->hw_base;   /* a field start: not a dead field */
+    a->dead_long = 0;
+    a->pend_fs = 1;
+    a->pend_F = F;
+    a->pend_fc = fc;
+    a->pend_x = qx - (int64_t)li * c->pairs_per_line * c->pps_den;
+    a->pend_exact = exact;
+    a->pend_l0 = a->hw_base;
+    if (inferred)
+        begin_pending(a, 0);
+}
+
 /* A BT.656 record (validated), q = sample position of its first sample. */
 static void on_line(pin_acap_t *a, const uint8_t *p, unsigned plen, uint64_t q)
 {
@@ -463,10 +673,19 @@ static void on_line(pin_acap_t *a, const uint8_t *p, unsigned plen, uint64_t q)
     const pin_acap_config_t *c = &a->c;
     unsigned b0 = p[0];
     unsigned F = b0 & 1;
+    unsigned V = (b0 & PIN_ACAP_H_V) != 0;
     unsigned w = rd16(p + 1);
     unsigned li = w & 0x7ff, fc5 = w >> 11;
     unsigned flags = p[6];
     int payload = plen > 0;
+    int64_t qx = (int64_t)q * c->pps_num;
+    int64_t lx = (int64_t)c->pairs_per_line * c->pps_den;   /* one line in x */
+    uint64_t prev_aln = a->aln;
+    int64_t prev_qx = a->last_qx;
+    int had_line = a->had_line;
+    a->aln++;
+    a->last_qx = qx;
+    a->had_line = 1;
 
     if (b0 & PIN_ACAP_H_RESYNC)
         s->resyncs++;
@@ -475,60 +694,100 @@ static void on_line(pin_acap_t *a, const uint8_t *p, unsigned plen, uint64_t q)
          * is cut like at a sync loss, its lines are not placed until the next field start */
         frame_close(a);
         a->fld_dead = 1;
+        a->dead_long = 0;
+        a->have_vs = 0;
+        a->pend_fs = 0;
     }
     if (b0 & PIN_ACAP_H_SYNTH) {
         s->synth++;
         mark_novideo(a, q);
         frame_close(a);
         a->fld_dead = 1;
-        if (a->have_field && li != 0x7ff && F == a->cur_F && fc5 == (a->cur_fc & 31))
+        a->dead_long = 0;
+        /* no V period across a sync loss */
+        a->in_v = 0;
+        a->have_vs = 0;
+        a->pend_fs = 0;
+        if (a->have_hw && li != 0x7ff && F == a->hw_F && fc5 == a->hw_fc5)
             a->cur_li = li;
         return;
     }
-    if (li == 0x7ff) {
+    /* the line number: the FPGA's, or counted on once it saturated in this field */
+    int sat = li == 0x7ff && a->have_hw && a->hw_sat;
+    if (li == 0x7ff && !sat) {
         if (payload)
             s->lines_unplaced++;
         else if (b0 & PIN_ACAP_H_VDROP)
             s->lines_vdrop++;
         else
             s->stubs++;
+        a->in_v = 0;   /* no line count to measure a V period with */
+        a->have_vs = 0;
         return;
     }
-    int64_t qx = (int64_t)q * c->pps_num;
-    if (b0 & PIN_ACAP_H_FSTART) {
+    if (sat) {
+        a->cur_li++;
+    } else if (b0 & PIN_ACAP_H_FSTART) {
         s->field_starts++;
         uint32_t fc = fc5;
-        if (a->have_field) {
-            unsigned d = (fc5 - a->cur_fc) & 31;
+        if (a->have_hw) {
+            unsigned d = (fc5 - a->hw_fc5) & 31;
             if (d == 0)
                 d = 32;
-            if (((d & 1) ^ a->cur_F) != F)
+            if (((d & 1) ^ a->hw_F) != F)
                 s->field_parity++;
-            fc = a->cur_fc + d;
+            fc = (a->pend_fs ? a->pend_fc : a->cur_fc) + d;
         }
-        int64_t startx = qx - (int64_t)li * c->pairs_per_line * c->pps_den;
-        field_begin(a, F, fc, startx, li == 0, li);
-    } else if (!a->have_field || F != a->cur_F || fc5 != (a->cur_fc & 31)) {
+        hw_field(a, F, fc5, li, fc, qx, li == 0, 0);
+    } else if (!a->have_hw || F != a->hw_F || fc5 != a->hw_fc5) {
         /* the field start record is missing: infer the field from the counter bits */
         uint32_t fc = fc5;
-        if (a->have_field) {
-            unsigned d = (fc5 - a->cur_fc) & 31;
-            if (d == 0 || (((d & 1) ^ a->cur_F) != F)) {
+        if (a->have_hw) {
+            unsigned d = (fc5 - a->hw_fc5) & 31;
+            if (d == 0 || (((d & 1) ^ a->hw_F) != F)) {
                 if (payload)
                     s->lines_unplaced++;
                 return;
             }
-            fc = a->cur_fc + d;
+            fc = (a->pend_fs ? a->pend_fc : a->cur_fc) + d;
+        }
+        /* records were lost before it: the host line count goes on by the time that passed */
+        if (had_line && qx > prev_qx) {
+            uint64_t n = (uint64_t)((qx - prev_qx + lx / 2) / lx);
+            if (n > 1)
+                a->aln = prev_aln + n;
         }
         s->fields_inferred++;
         s->records_missing += li;
-        int64_t startx = qx - (int64_t)li * c->pairs_per_line * c->pps_den;
-        field_begin(a, F, fc, startx, 0, li);
+        hw_field(a, F, fc5, li, fc, qx, 0, 1);
     } else {
         if (li > a->cur_li + 1)
             s->records_missing += li - a->cur_li - 1;
+        if (li > a->cur_li && a->hw_base + li > prev_aln)
+            a->aln = a->hw_base + li;   /* lost records: the line number says how many */
         a->cur_li = li;
+        if (li >= 0x7fe)
+            a->hw_sat = 1;
     }
+
+    /* V blanking: its end is where a field begins (the decoder's, or one it did not start) */
+    if (V) {
+        a->in_v = 1;
+    } else if (a->in_v) {
+        a->in_v = 0;
+        vblank_end(a, qx);
+    } else if (a->pend_fs) {
+        begin_pending(a, 0);   /* a field start on an active line: no V blanking to wait for */
+    }
+    /* a field that runs on with no start: dead, its slots no video, until a start or a valid cut */
+    if (a->have_field && !a->fld_dead && c->dead_lines && a->aln - a->fld_l0 >= c->dead_lines) {
+        frame_close(a);
+        a->fld_dead = 1;
+        a->dead_long = 1;
+        s->fields_dead++;
+    }
+    if (a->dead_long)
+        mark_novideo(a, q);
 
     if (!payload) {
         if (b0 & PIN_ACAP_H_VDROP)
@@ -551,10 +810,15 @@ static void on_line(pin_acap_t *a, const uint8_t *p, unsigned plen, uint64_t q)
         flags = 0;
     }
     if (a->fld_dead) {
-        s->lines_late++;
+        if (a->dead_long)
+            s->lines_dead++;
+        else
+            s->lines_late++;
         return;
     }
-    if (li < c->field_first[F] || li - c->field_first[F] >= c->field_lines[F]) {
+    /* rows by the host's line count from the field's first active row */
+    unsigned Fh = a->cur_F;
+    if (a->aln < a->row0 || a->aln - a->row0 >= c->field_lines[Fh]) {
         s->lines_outside++;
         return;
     }
@@ -562,8 +826,8 @@ static void on_line(pin_acap_t *a, const uint8_t *p, unsigned plen, uint64_t q)
         s->lines_late++;
         return;
     }
-    unsigned i = li - c->field_first[F];
-    unsigned row = F == c->top_f ? 2 * i : 2 * i + 1;
+    unsigned i = (unsigned)(a->aln - a->row0);
+    unsigned row = Fh == c->top_f ? 2 * i : 2 * i + 1;
     if (a->asmb.rows[row] != PIN_ACAP_ROW_MISSING) {
         s->lines_duplicate++;
         return;
@@ -1099,6 +1363,8 @@ void pin_acap_flush(pin_acap_t *a)
         lead_give_up(a);
         a->st.lead_records = 0;
     }
+    if (a->pend_fs)
+        begin_pending(a, 0);   /* the stop came in a field's blanking: it began (and is cut) */
     if (a->fr_open) {
         /* cut by the stop (not lost). A video frame (rows came; or none could yet: the stop came in
          * its first field's blanking and the frame before had rows): its slot and the ones after are

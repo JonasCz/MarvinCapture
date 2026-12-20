@@ -732,6 +732,7 @@ typedef struct {
     fdec_t *d;
     int nodec;
     unsigned hold;
+    int unl_pol;               /* policy.unlocked + 1, 0 = the default (PASS) */
 } raw_tw_t;
 
 static void raw_tweak(pin_anacap_config_t *cfg, void *u)
@@ -745,6 +746,8 @@ static void raw_tweak(pin_anacap_config_t *cfg, void *u)
     }
     if (t->hold)
         cfg->raw_hold_max = t->hold;
+    if (t->unl_pol)
+        cfg->policy.unlocked = (pin_anacap_conceal_t)(t->unl_pol - 1);
 }
 
 typedef struct {
@@ -755,6 +758,7 @@ typedef struct {
     unsigned ndrop;
     unsigned hold;
     unsigned unlock_from, unlock_to;
+    int unl_pol;
 } raw_case_t;
 
 static void run_raw(const char *name, const raw_case_t *rc)
@@ -776,7 +780,7 @@ static void run_raw(const char *name, const raw_case_t *rc)
     d.yuyv = rc->yuyv;
     d.unlock_from = rc->unlock_from;
     d.unlock_to = rc->unlock_to;
-    raw_tw_t tw = { &d, rc->nodec, rc->hold };
+    raw_tw_t tw = { &d, rc->nodec, rc->hold, rc->unl_pol };
     pin_anacap_t *c = mk(&r, PIN_ANACAP_ARAW, rc->ntsc, raw_tweak, &tw);
     CHECK(c != NULL, "new");
     if (rc->packets) {
@@ -804,7 +808,17 @@ static void run_raw(const char *name, const raw_case_t *rc)
         unsigned good = 0, bad = 0, damaged = 0;
         for (unsigned k = 0; k < r.n && k < rc->frames; k++) {
             if (rc->unlock_to && k >= rc->unlock_from && k < rc->unlock_to) {
-                CHECK(r.flags[k] & PIN_ANACAP_V_NOVIDEO, "unlocked decoder: no video");
+                /* the decoder unlocked: V_UNLOCKED, never NOVIDEO (that is a sync loss); PASS shows
+                 * the decoder's frame, BLACK black, REPEAT the frame before */
+                CHECK((r.flags[k] & PIN_ANACAP_V_UNLOCKED) && !(r.flags[k] & PIN_ANACAP_V_NOVIDEO), "unlocked decoder");
+                if (rc->unl_pol == 0)
+                    CHECK(r.frame_no[k] == (int64_t)k && !(r.flags[k] & (PIN_ANACAP_V_BLACK | PIN_ANACAP_V_REPEATED)),
+                          "unlocked, PASS: the decoder's frame");
+                else if (rc->unl_pol == PIN_ANACAP_C_BLACK + 1)
+                    CHECK(r.flags[k] & PIN_ANACAP_V_BLACK, "unlocked, BLACK: black");
+                else
+                    CHECK((r.flags[k] & PIN_ANACAP_V_REPEATED) && r.frame_no[k] == (int64_t)rc->unlock_from - 1,
+                          "unlocked, REPEAT: the frame before");
                 continue;
             }
             /* frames with lost records: those rows patched (DAMAGED), the frame itself still k */
@@ -876,7 +890,11 @@ static void test_araw(void)
     rc.frames = 14;
     rc.unlock_from = 5;
     rc.unlock_to = 8;
-    run_raw("PAL, decoder unlocked for 3 frames (NOVIDEO)", &rc);
+    run_raw("PAL, decoder unlocked for 3 frames (PASS, the default)", &rc);
+    rc.unl_pol = PIN_ANACAP_C_BLACK + 1;
+    run_raw("PAL, decoder unlocked for 3 frames (BLACK)", &rc);
+    rc.unl_pol = PIN_ANACAP_C_REPEAT + 1;
+    run_raw("PAL, decoder unlocked for 3 frames (REPEAT)", &rc);
 }
 
 /* araw with a hold too small: records before the phase go as they came (counted) */
