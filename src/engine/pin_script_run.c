@@ -172,7 +172,9 @@ static int poll(run_t *r, pin_status_snapshot_t *st)
         int c = collect_capture_end(r);
         if (c > 0)
             return c;
-        if (r->capture_open && !r->ext_checked && st->state == PIN_STATE_CAPTURING) {
+        /* once the stream's kind is known: a capture that waits for its first frame is already
+         * CAPTURING to the caller, with stream_kind still the default (analog) */
+        if (r->capture_open && !r->ext_checked && st->state == PIN_STATE_CAPTURING && st->stream_kind_known) {
             r->ext_checked = 1;
             int k = (int)st->stream_kind;
             if (r->cap && k >= 0 && k < 3 && (r->cap->warn_mask & (1u << k)))

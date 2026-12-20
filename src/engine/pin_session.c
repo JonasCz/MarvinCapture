@@ -7096,6 +7096,7 @@ static void status_fill_locked(pin_session_t *s, pin_status_snapshot_t *out)
     pin_utf8_copy(out->error_text, sizeof(out->error_text), s->error_text);
     out->input = s->input;
     out->stream_kind = s->stream_kind;
+    out->stream_kind_known = s->stream_kind_known;
     out->signal = s->signal;
     out->is_60hz = s->is_60hz;
     out->width = s->width; out->height = s->height;

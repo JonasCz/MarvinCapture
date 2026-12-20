@@ -57,6 +57,8 @@ typedef struct {
     int no_video_events;            /* PIN_EVT_NO_VIDEO seen */
     char no_video_text[PIN_PATH_MAX];
     int file_events;                /* PIN_EVT_FILE_OPENED / _CLOSED seen */
+    int ext_warnings;               /* "the file name's extension does not suit ..." log lines */
+    char ext_warning[PIN_PATH_MAX]; /* the last of them */
 } outcome_t;
 
 static pin_script_t *parse(const char *const *argv, int argc)
@@ -93,6 +95,15 @@ static void wait_done(pin_session_t *s, outcome_t *o, int timeout_ms)
                 o->done = 1;
                 o->code = ev.a;
                 snprintf(o->text, sizeof(o->text), "%s", ev.text);
+            }
+            ev.size = sizeof(ev);
+        }
+        /* the core's log lines (process-wide queue) */
+        ev.size = sizeof(ev);
+        while (pin_poll_event(NULL, &ev)) {
+            if (ev.kind == PIN_EVT_LOG && strstr(ev.text, "extension does not suit")) {
+                o->ext_warnings++;
+                snprintf(o->ext_warning, sizeof(o->ext_warning), "%s", ev.text);
             }
             ev.size = sizeof(ev);
         }
@@ -193,7 +204,29 @@ int main(int argc, char **argv)
     pin_get_status(s, &snap);
     CHECK_EQ_I(snap.state, PIN_STATE_READY); /* the capture was finalised */
     CHECK(snap.stop_reason == PIN_STOP_USER || snap.stop_reason == PIN_STOP_END_OF_TAPE);
+    CHECK_EQ_I(o.ext_warnings, 0);   /* .dv suits DV */
     printf("OK: --capture script_a.dv --wait wallclock=00:00:02 (%ld bytes)\n", file_size("script_a.dv"));
+
+    /* 1b. an extension the arriving kind has no format for warns, naming that kind (DV), once the
+     * kind is known: the first frame is held back, so the capture waits for it at first (visible
+     * as CAPTURING, the kind still unknown) */
+    {
+        pin_test_setenv("PIN_REPLAY_HOLD_MS", "800");
+        pin_session_t *ws = pin_test_open_replay(trace);
+        remove("script_w.dv");
+        sc = PARSE("--capture", "script_w.m2t", "--wait", "wallclock=00:00:02");
+        CHECK(pin_script_run(ws, sc) == PIN_OK);
+        pin_script_free(sc);
+        wait_done(ws, &o, 30000);
+        pin_test_setenv("PIN_REPLAY_HOLD_MS", "");
+        CHECK(o.done && o.code == 0);
+        CHECK_EQ_I(o.ext_warnings, 1);
+        CHECK(strstr(o.ext_warning, "does not suit DV video") && strstr(o.ext_warning, "(.dv)"));
+        CHECK(file_size("script_w.dv") > 0);
+        printf("OK: --capture script_w.m2t of DV: %s", o.ext_warning);
+        pin_close(ws);
+        remove("script_w.dv");
+    }
 
     /* 2. the same name again: an error without --overwrite, fine with it */
     sc = PARSE("--capture", "script_a.dv", "--wait", "wallclock=00:00:01");
@@ -372,6 +405,9 @@ int main(int argc, char **argv)
         CHECK_EQ_I(o.no_video_events, 1);
         CHECK(strcmp(o.no_video_text, o.text) == 0);
         CHECK_EQ_I(o.file_events, 0);                  /* no file was opened or closed */
+        /* no frame, so no kind known: nothing to say about the extension (it once said "does not
+         * suit analog video", stream_kind's default) */
+        CHECK_EQ_I(o.ext_warnings, 0);
         CHECK(file_size("nv_a.dv") < 0);
         pin_get_status(es, &snap);
         CHECK_EQ_I(snap.state, PIN_STATE_READY);

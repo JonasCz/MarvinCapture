@@ -1049,7 +1049,8 @@ typedef struct {
     char error_text[PIN_TEXT_MAX];
 
     pin_input_t input;
-    pin_kind_t stream_kind;     /* what is actually arriving (DV vs HDV detected) */
+    pin_kind_t stream_kind;     /* what is actually arriving (DV vs HDV detected); only once
+                                   stream_kind_known (appended below) is 1 */
     int signal;                 /* analog: decoder locked; DV: data arriving */
     int is_60hz;
     int width, height;
@@ -1301,6 +1302,10 @@ typedef struct {
     int analog_buffer_percent;
     unsigned analog_buffer_lag_ms;
     int analog_behind;
+    /* Appended. 1 once stream_kind says what arrives: the first frame (DV), GOP (HDV) or analog
+     * picture of this input was seen. 0 before that (a new input, a capture waiting for its first
+     * frame): stream_kind is then PIN_KIND_ANALOG (0) by default and means nothing. */
+    int stream_kind_known;
 } pin_status_snapshot_t;
 
 /* Non-blocking. out->size is the caller's sizeof(): a caller built against an older, shorter
