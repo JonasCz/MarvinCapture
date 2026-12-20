@@ -16,6 +16,15 @@ pub struct Synth {
     pub fsc_scale: f64,
     /// the colour carrier's phase noise, line by line, degrees peak (a tape's colour)
     pub cjit: f64,
+    /// the colour carrier's frequency swinging around `fsc_scale` (a triangle, this fraction
+    /// peak, a period of `swing_lines` lines): a VCR's colour loop (0.4 % within ~600 lines
+    /// measured after a dropout on a VHS copy)
+    pub swing: f64,
+    pub swing_lines: f64,
+    /// (with a swing: the carrier's phase at the start of this line, and its frequency scale)
+    cph_line: f64,
+    scale_line: f64,
+    n_line: f64,
     line: u64,
     cnoise: f64,
     phase: f64,
@@ -33,6 +42,11 @@ impl Synth {
             burst: 16.0,
             fsc_scale: 1.0,
             cjit: 0.0,
+            swing: 0.0,
+            swing_lines: 1200.0,
+            cph_line: 0.0,
+            scale_line: 1.0,
+            n_line: 0.0,
             line: 0,
             cnoise: 0.0,
             phase: 0.3,
@@ -79,7 +93,11 @@ impl Synth {
         let p2 = pulse(t - N, 63.0);
         let low = (p0 + p1 + p2).min(1.0);
         let mut y = self.blank - (self.blank - self.tip) * low;
-        let carrier = 2.0 * PI * fsc * self.fsc_scale * t_clock + self.phase + self.cnoise;
+        let carrier = if self.swing != 0.0 {
+            self.cph_line + 2.0 * PI * fsc * self.scale_line * (t_clock - self.n_line) + self.phase + self.cnoise
+        } else {
+            2.0 * PI * fsc * self.fsc_scale * t_clock + self.phase + self.cnoise
+        };
         let mut c = 128.0;
         // (line 623's picture is its first half: the equalizing pulse at its middle)
         let active = !(ln <= 22 || (311..=335).contains(&ln) || ln >= 624) && (132.0..852.0).contains(&t) && !(ln == 623 && t >= half - 12.0);
@@ -112,6 +130,16 @@ impl Synth {
             let j1 = if self.jitter > 0.0 { self.rnd() * self.jitter } else { 0.0 };
             self.jit_now = j1;
             self.cnoise = if self.cjit > 0.0 { self.rnd() * self.cjit.to_radians() } else { 0.0 };
+            if self.swing != 0.0 {
+                // the frequency of this line (a triangle), the phase carried on from the last
+                let fsc = (1135.0 / 4.0 + 1.0 / 625.0) / 864.0;
+                let n0 = ((l0 + l) * N as u64) as f64;
+                self.cph_line = (self.cph_line + 2.0 * PI * fsc * self.scale_line * (n0 - self.n_line)) % (2.0 * PI);
+                self.n_line = n0;
+                let x = ((l0 + l) as f64 / self.swing_lines).fract();
+                let tri = if x < 0.5 { 4.0 * x - 1.0 } else { 3.0 - 4.0 * x };
+                self.scale_line = self.fsc_scale + self.swing * tri;
+            }
             for k in 0..N {
                 let n = ((l0 + l) * N as u64 + k as u64) as f64;
                 let t = n + j0 + (j1 - j0) * k as f64 / N as f64;

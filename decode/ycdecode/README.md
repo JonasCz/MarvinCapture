@@ -54,15 +54,34 @@ not locked to the lines) a 1-D band-pass and the raw-time demodulator of the S-V
 
 **Colour on tapes** (both inputs; `decoder.rs`, burst PLL): the oscillator runs in raw sample time
 with an FLL from the bursts two lines apart. That change is ambiguous by fH/2 (7.8 kHz) together
-with the V switch; a stable source takes the turn nearest the line-locked frequency, a source with
-a time base error (line-to-line burst jitter) the turn the picture's own chroma measures (adjacent
-lines' burst-referenced chroma multiplied: |C|^2 turned by twice the drift since the burst, so its
-turn along the line is the frequency error; gated to chroma by lines two apart). Lines whose
-length is off by > 3 samples (head switch, skew) neither vote on the V switch nor move the FLL.
-On the 3rd-generation VHS copy (build/hw-tests-vcr-2026-12-19) the colour carrier sat +0.22 %
+with the V switch: the FLL takes the turn nearest its own frequency (continuity: the carrier moves a
+few degrees a line from line to line, a turn is 180), and the picture's own chroma decides when that
+turn is wrong (adjacent lines' burst-referenced chroma multiplied: |C|^2 turned by twice the drift
+since the burst, so its turn along the line is the frequency error, unambiguous to 3.4 cycles a line;
+gated to chroma by lines two apart): 30 lines in a row that put the frequency on another turn move it
+there. The picture's measure only for a source with a time base error (burst phase jitter > 0.2 rad:
+a stable source has ~0.03, a VHS tape 0.25-1); a stable source's carrier is locked to its lines.
+Lines whose length is off by > 3 samples (head switch, skew) neither vote on the V switch nor move
+the FLL. On the 3rd-generation VHS copy (build/hw-tests-vcr-2026-12-19) the colour carrier sat +0.22 %
 (10 kHz) off in the sample clock: before, hues turned along the line (up to 47 degrees); now the
 bars are right from the first frame of colour. Tests: `tests/colour.rs` (off-frequency jittered
-carrier, both inputs; composite thread invariance).
+carrier, both inputs; a carrier swinging +-0.4 % in 1200 lines; composite thread invariance).
+
+*The band of wrong hue after the dropout at 14.01 s (source frames 541-544), root cause* (2026-12-20):
+the FLL's turn was the one nearest the picture's *last* measure, kept through blanking and grey
+pictures; the tape's carrier (measured from the picture's chroma, a Hilbert transform of the bars:
+`decode/tools/compare/carrier_freq.py`) sat 50-80 degrees a line from that stale measure, crossed 90, the FLL
+slipped to the next turn and the V switch vote followed it (frames 541, 542). After the dropout the
+VCR's own colour loop swung the carrier by +0.4 % (18 kHz) within ~600 lines with the line length
+steady; the FLL's gain on jittery bursts (0.01) lagged that ramp by ~70 degrees a line and slipped
+the same way (543). Now: continuity as above, gain 0.05 on all bursts (a second-order loop was tried:
+it ran away on the very jittery bursts at a recording's start), the picture's measure allowed 3 turns
+from the FLL. Measured on the bars of vcr-araw.u8 (rows whose hue is > 12 degrees off or saturation
+< 0.6, 255 bars frames): 1069 bad rows in 16 frames before, 597 in 6 now (the dropout's own rows,
+the snow's edge); source frames 541-544 clean; the synthetic set unchanged except the jittered VCR
+set (edges chroma -0.17 dB). Left: at the start of the recording at 12.7 s the carrier itself sweeps
+from -2.5 % to -5 % and back to +0.3 % within 0.3 s (frames 315-324 wrong in every version, outside
+the FLL's +-1 % and the picture measure's range).
 
 Measured (synthetic 500 frames, `tools/compare`): composite Transform vs 1-D: multiburst
 cross-colour 1.2 vs 16.7, flat to 4 MHz (-0.4 dB) vs -28 dB at 4 MHz; real pictures luma PSNR
@@ -120,8 +139,8 @@ does there):
   degrees; QR read rate 1.000 / 0.989. The synthetic set did not change (same numbers to the
   digit). Speed: 60 s of composite in 8.5 s on 8 threads with the machine 45 % busy (7x real
   time; `--bench`: composite 6.5x, S-Video 21x on 8 threads, generic x86-64 build).
-- **Open:** after the dropout over the vertical interval at 14.01 s, three frames (542-544) show a
-  band of wrong hue for ~100 lines of one field (the burst PLL / V switch; it was there before).
+- The band of wrong hue after the dropout at 14.01 s (source frames 541-544): fixed, see "Colour on
+  tapes".
 - Tests: `tests/sync.rs`.
 
 Not done yet: NTSC composite, 3-D comb, adaptive 1-D/2-D on tapes.

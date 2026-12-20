@@ -106,6 +106,9 @@ pub const FRAME_PARTIAL: u32 = 32;
 
 /// Lines without a sync where the flywheel expects one before acquisition (a search of the line).
 const ACQ_MISSES: u32 = 30;
+/// Bursts whose phase change (two lines apart) jitters by more than this from line to line (rad
+/// RMS): a source with a time base error (a tape), whose colour carrier is not locked to its lines.
+const TBE_JIT: f64 = 0.2;
 /// A field is a picture when at least this fraction of its lines had their sync where expected.
 const UNLOCK_HITS: f64 = 0.5;
 
@@ -306,7 +309,7 @@ pub struct Decoder {
     segq: [(f64, f64); NSEG],
     /// lines two apart (the same V switch), conjugated, averaged: chroma's is positive
     segc: [(f64, f64); NSEG],
-    /// the carrier's frequency as the picture last measured it (else the line-locked one)
+    /// the carrier's frequency as the picture last measured it (debug output only)
     fref: f64,
     fref_new: u32,
     /// lines to go until the line timing is steady again
@@ -1700,50 +1703,59 @@ impl Decoder {
                 // Frequency: from the burst-to-burst phase change two lines apart (the same V
                 // switch, so it needs none), an FLL: a tape's carrier, in the line-locked sample
                 // clock, is off by its line rate's error (crystal chroma: a VHS copy whose lines
-                // ran 0.22 % slow put it 10 kHz high), which the slow phase term alone never
-                // follows (hue turning along the line). That change is known modulo half a turn
-                // a line (fH/2, 7.8 kHz), and a burst alone cannot tell (that frequency with the
-                // V switch the other way gives the same bursts): the turn is the one nearest the
-                // picture's measure (`seg_freq`, the last one through blanking and grey
-                // pictures; the line-locked frequency until there is one).
-                // (only for a source with a time base error: a stable one's carrier is locked to
-                // its lines, as the standard has it, and its picture's luma at the carrier's
-                // frequency, a zone plate's, would pass for chroma and pull it off)
-                // It must also agree with the bursts' own average change two lines apart, modulo
-                // that change's alias (the picture's measure picks the turn, it does not move
-                // the frequency), and stay within 0.25 % (a tape's speed).
+                // ran 0.22 % slow put it 10 kHz high) and swings with the VCR's own colour loop
+                // (0.4 % within 40 ms after a dropout on that copy, the line length steady), which
+                // the slow phase term alone never follows (hue turning along the line). That
+                // change is known modulo half a turn a line (fH/2, 7.8 kHz), and a burst alone
+                // cannot tell (that frequency with the V switch the other way gives the same
+                // bursts): the FLL takes the turn nearest its own frequency (the carrier moves by
+                // a few degrees a line from one line to the next, a turn is 180), and the
+                // picture's measure (`seg_freq`, which has no such alias) moves it to another
+                // turn when 30 lines in a row say so.
+                // (Before, the turn was the one nearest the picture's last measure, kept through
+                // blanking and grey pictures: on the VHS copy the carrier drifted 80-90 degrees a
+                // line away from that stale measure, the FLL slipped to the next turn and the V
+                // switch vote with it: bands of wrong hue, frames 541-544 at 14 s. And a gain of
+                // 0.01 on jittery bursts lagged the swing by ~70 degrees a line: the same slip.)
+                // The picture's measure only for a source with a time base error (its bursts'
+                // phase change jitters by more than 0.2 rad from line to line; a stable source:
+                // ~0.03, a VHS tape: 0.25-1): a stable one's carrier is locked to its lines, as the
+                // standard has it, and its picture's luma at the carrier's frequency, a zone
+                // plate's, would pass for chroma. It must agree with the bursts' own average
+                // change two lines apart, modulo that change's alias, and lie within 3 turns a
+                // line of the FLL (1 % of the carrier; the measure itself is unambiguous to 3.4
+                // cycles a line): after a recording's start the FLL can sit turns away.
                 let agrees = |c: &f64| {
                     let (r, i) = self.avg_d2;
-                    c.abs() < 1.5 * PI && (r * r + i * i).sqrt() > 0.3 && wrap(2.0 * c - i.atan2(r)).abs() < 0.35
+                    c.abs() < 6.0 * PI && (r * r + i * i).sqrt() > 0.3 && wrap(2.0 * c - i.atan2(r)).abs() < 0.35
                 };
-                // A different turn takes 30 lines in a row that say so.
-                if let Some(c) = self.seg_freq(step, nxt - cur).filter(|c| jittery && agrees(c)) {
+                if let Some(c) = self.seg_freq(step, nxt - cur).filter(|c| self.pjit.sqrt() > TBE_JIT && agrees(c)) {
                     let cand = self.f + c / (2.0 * PI * self.g.line);
-                    if ((cand - self.fref) * self.g.line).abs() < 0.25 {
-                        self.fref = cand;
+                    self.fref = cand;
+                    if ((cand - self.f) * self.g.line).abs() < 0.25 {
                         self.fref_new = 0;
                     } else {
                         self.fref_new += 1;
                         if self.fref_new >= 30 {
                             // (straight there: the FLL would take a hundred lines, in hue
                             // turning along them)
-                            self.fref = cand;
                             self.f = cand;
                             self.fref_new = 0;
                         }
                     }
                 }
-                let off = 2.0 * PI * (self.f - self.fref) * self.g.line;
                 let fe = match self.prev_beta2 {
                     Some(pb2) if consecutive => {
-                        let t = off + wrap(beta - pb2) / 2.0;
-                        t - PI * (t / PI).round() - off
+                        let t = wrap(beta - pb2) / 2.0;
+                        t - PI * (t / PI).round()
                     }
                     _ => 0.0,
                 };
-                let kf = if jittery { 0.01 } else { 0.05 };
+                if self.debug && std::env::var_os("YCDEC_CHROMA").is_some() {
+                    eprintln!("   fll picture {:.6} fe {:+.1} e {:+.1}", self.fref, fe.to_degrees(), e.to_degrees());
+                }
                 let (e, fe) = if steady { (e, fe) } else { (0.0, 0.0) };
-                self.f = (self.f + (0.002 * e + kf * fe) / (2.0 * PI * self.g.line)).clamp(self.g.fsc * 0.99, self.g.fsc * 1.01);
+                self.f = (self.f + (0.002 * e + 0.05 * fe) / (2.0 * PI * self.g.line)).clamp(self.g.fsc * 0.99, self.g.fsc * 1.01);
             }
             self.amp += 0.05 * (amp - self.amp);
             self.burst_miss = 0;
@@ -1758,11 +1770,11 @@ impl Decoder {
             }
         }
         if self.debug && std::env::var_os("YCDEC_CHROMA").is_some() && self.fline >= 20 && self.fline < 300 {
-            eprintln!("f{} l{} s{:+} amp{:.1} beta{:+.1} phi{:+.1} f{:.6} vote{:.2} jit{:.2}", self.field, self.fline, self.s, amp, beta.to_degrees(), self.phi.to_degrees(), self.f, self.vote, self.pjit.sqrt());
+            eprintln!("{:.5} s f{} l{} s{:+} amp{:.1} beta{:+.1} phi{:+.1} f{:.6} vote{:.2} jit{:.2} steady{} len{:.2}", self.cur / 13.5e6, self.field, self.fline, self.s, amp, beta.to_degrees(), self.phi.to_degrees(), self.f, self.vote, self.pjit.sqrt(), self.unsteady == 0, nxt - cur);
         }
         // (the picture's measure is for sources with a time base error only, see below: a
         // stable one does not spend the time on it)
-        if valid && pal && steady && self.pjit.sqrt() > 0.25 {
+        if valid && pal && steady && self.pjit.sqrt() > TBE_JIT * 0.8 {
             let seg = self.segments(cur, step, delay, dc, w, beta);
             if let (Some(p), Some(p2), true) = (self.prev_seg, self.prev_seg2, consecutive) {
                 for q in 0..NSEG {

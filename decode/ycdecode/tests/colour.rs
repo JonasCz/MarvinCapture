@@ -1,7 +1,7 @@
 //! Composite input, and colour from a tape-like source: the same frames on any thread count for
 //! composite too, and the right hue when the colour carrier is off frequency in the sample clock
 //! (a tape whose lines run slow, its colour crystal-stable) and jitters line by line, for
-//! S-Video and composite alike.
+//! S-Video and composite alike, also while the carrier's frequency swings (a VCR's colour loop).
 
 use marvindecode::bench::{composite_of, Synth};
 use marvindecode::decoder::{Config, Decoder, Input};
@@ -64,17 +64,20 @@ fn uv(frame: &[u8], x0: usize, x1: usize, r0: usize, r1: usize) -> (f64, f64) {
     (u / n, v / n)
 }
 
-fn check(input: Input) {
+fn check(input: Input, swing: f64) {
     let prep = |d: Vec<u8>| if input == Input::Composite { composite_of(&d) } else { d };
-    let clean = decode(input, 2, &prep(synth(8, |_| {})));
+    let frames = if swing > 0.0 { 12 } else { 8 };
+    let clean = decode(input, 2, &prep(synth(frames, |_| {})));
     let tape = decode(
         input,
         2,
-        &prep(synth(8, |s| {
+        &prep(synth(frames, |s| {
             s.jitter = 1.5;
             s.noise = 2.0;
             s.fsc_scale = 1.0022;
             s.cjit = 30.0;
+            s.swing = swing;
+            s.swing_lines = 1200.0;
         })),
     );
     // the last frames (the first ones lock); the red-ish and the blue-ish bar
@@ -91,10 +94,23 @@ fn check(input: Input) {
 
 #[test]
 fn tape_colour_svideo() {
-    check(Input::SVideo);
+    check(Input::SVideo, 0.0);
 }
 
 #[test]
 fn tape_colour_composite() {
-    check(Input::Composite);
+    check(Input::Composite, 0.0);
+}
+
+/// The carrier swinging by +-0.4 % (0.8 % in 600 lines; the VHS copy: 0.4 % in ~600 lines after a
+/// dropout; the decoder before 2026-12-20 lost the V switch in most rows at that rate):
+/// the FLL follows it without slipping to the next turn (hue bands, frames 541-544 there).
+#[test]
+fn tape_colour_swing_svideo() {
+    check(Input::SVideo, 0.004);
+}
+
+#[test]
+fn tape_colour_swing_composite() {
+    check(Input::Composite, 0.004);
 }
