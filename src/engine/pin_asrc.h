@@ -135,6 +135,10 @@ typedef struct pin_asrc_ops {
      * source runs araw; any thread. 0, or -1 before the first run (may be NULL). */
     int (*counters)(void *ctx, pin_anacap_stats_t *out, int *raw);
     void (*close)(void *ctx);
+    /* araw: the software decoder's own options while running (from an mcd_config_t: chroma_delay,
+     * h_offset, flags; the rest is the source's) and whether it steers the front-end gain; set
+     * before set_picture. Nothing for acap (may be NULL). */
+    pinnacle_status_t (*set_swdec)(void *ctx, const void *swdec_cfg, int auto_gain);
 } pin_asrc_ops_t;
 
 #ifdef __cplusplus

@@ -348,12 +348,13 @@ public final class CaptureService extends Service {
         Core.audioAttach(MarvinApp.monitor, s);
         Core.audioSetRunning(MarvinApp.monitor, monitorWanted);
         Core.previewAttach(MarvinApp.renderer, s);
-        Core.setInput(s, Settings.input());
+        // the standard and the controls first: the input's bring-up opens with them
         Core.setStandard(s, Settings.standard());
         for (int c = 0; c < Core.CTL_COUNT; c++) {
             int v = Settings.getInt("gui.control_" + c, Integer.MIN_VALUE);
             if (v != Integer.MIN_VALUE) Core.setControl(s, c, v);
         }
+        Core.setInput(s, Settings.input());
         cardText = "Preparing device…";
         pushOutputHint();
         if (listener != null) listener.onSessionChanged();

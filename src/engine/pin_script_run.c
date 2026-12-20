@@ -766,18 +766,24 @@ static int do_capture(run_t *r, const pin_script_capture_t *c)
     r->capture_open = 1;
     r->cap = c;
     r->ext_checked = c->warn_mask == 0;
-    /* the worker takes the command; the capture itself may wait for its first frame */
-    double t0 = pin_session_now();
+    /* the worker takes the command; the capture itself may wait for its first frame. A
+     * capture start posted with a change the analog source does not run yet (the decoder
+     * choice, the standard) waits for the new bring-up: that time does not count. */
+    double t0 = pin_session_now(), first = t0;
     for (;;) {
         pin_session_lock(r->s);
         int pending = r->s->cmd.pending;
         pin_session_unlock(r->s);
         if (!pending)
             return 0;
-        rc = poll(r, NULL);
+        pin_status_snapshot_t pst;
+        rc = poll(r, &pst);
         if (rc)
             return rc;
-        if (pin_session_now() - t0 > 15.0)
+        double now = pin_session_now();
+        if (pst.state == PIN_STATE_PREPARING && now - first < 300.0)
+            t0 = now;
+        if (now - t0 > 15.0)
             return failf(r, EXIT_DEVICE, "the capture did not start");
         nap(20);
     }
@@ -847,6 +853,40 @@ static int precheck_targets(run_t *r, pin_input_t start_input)
     return 0;
 }
 
+/* An analog setting item (--std, a control, --sync-mode) on the session, for input in. */
+static void apply_setting(run_t *r, const pin_script_item_t *it, pin_input_t in)
+{
+    pin_session_t *s = r->s;
+    switch (it->kind) {
+    case PIN_SITEM_STD:
+        if (in == PIN_INPUT_DV)
+            pin_logf(PIN_LOG_WARN, "script: --std ignored: the DV input has no video standard setting\n");
+        else if (pin_session_set_standard(s, it->std) != PIN_OK)
+            pin_logf(PIN_LOG_WARN, "script: the standard could not be set\n");
+        break;
+    case PIN_SITEM_CONTROL:
+        if (in == PIN_INPUT_DV)
+            pin_logf(PIN_LOG_WARN, "script: analog control ignored: the DV input has none\n");
+        else if (pin_session_set_control(s, it->ctl, it->value) != PIN_OK)
+            pin_logf(PIN_LOG_WARN, "script: analog control %d could not be set to %d\n", (int)it->ctl,
+                     (int)it->value);
+        break;
+    case PIN_SITEM_SYNC:
+        if (in == PIN_INPUT_DV)
+            pin_logf(PIN_LOG_WARN, "script: --sync-mode ignored: the DV input has no decoder\n");
+        else if (pin_session_set_sync_mode(s, (pin_sync_mode_t)it->value) != PIN_OK)
+            pin_logf(PIN_LOG_WARN, "script: the sync mode could not be set\n");
+        break;
+    default:
+        break;
+    }
+}
+
+static int is_setting(const pin_script_item_t *it)
+{
+    return it->kind == PIN_SITEM_STD || it->kind == PIN_SITEM_CONTROL || it->kind == PIN_SITEM_SYNC;
+}
+
 static int run_items(run_t *r)
 {
     pin_script_t *sc = r->sc;
@@ -871,9 +911,22 @@ static int run_items(run_t *r)
         }
     pin_status_snapshot_t st = { .size = sizeof(st) };
     pin_session_get_status(s, &st);
-    int rc = precheck_targets(r, have_pre || st.state == PIN_STATE_CLOSED ? pre : st.input);
+    pin_input_t first_in = have_pre || st.state == PIN_STATE_CLOSED ? pre : st.input;
+    int rc = precheck_targets(r, first_in);
     if (rc)
         return rc;
+    /* The settings before the first step go on before the input is brought up: the session
+     * opens the analog input with them (the decoder choice picks the image, acap or araw; the
+     * standard the frame size), rather than on the defaults and then again. They are not
+     * applied a second time below. */
+    int pre_end = 0;
+    while (pre_end < sc->nitems && sc->items[pre_end].kind != PIN_SITEM_STEP)
+        pre_end++;
+    int pre_done = first_in != PIN_INPUT_DV;
+    if (pre_done)
+        for (int i = 0; i < pre_end; i++)
+            if (is_setting(&sc->items[i]))
+                apply_setting(r, &sc->items[i], first_in);
     if (have_pre || st.state == PIN_STATE_CLOSED)
         rc = ensure_input(r, pre);
     else
@@ -891,23 +944,10 @@ static int run_items(run_t *r)
             rc = ensure_input(r, it->input);
             break;
         case PIN_SITEM_STD:
-            if (st.input == PIN_INPUT_DV)
-                pin_logf(PIN_LOG_WARN, "script: --std ignored: the DV input has no video standard setting\n");
-            else if (pin_session_set_standard(s, it->std) != PIN_OK)
-                pin_logf(PIN_LOG_WARN, "script: the standard could not be set\n");
-            break;
         case PIN_SITEM_CONTROL:
-            if (st.input == PIN_INPUT_DV)
-                pin_logf(PIN_LOG_WARN, "script: analog control ignored: the DV input has none\n");
-            else if (pin_session_set_control(s, it->ctl, it->value) != PIN_OK)
-                pin_logf(PIN_LOG_WARN, "script: analog control %d could not be set to %d\n", (int)it->ctl,
-                         (int)it->value);
-            break;
         case PIN_SITEM_SYNC:
-            if (st.input == PIN_INPUT_DV)
-                pin_logf(PIN_LOG_WARN, "script: --sync-mode ignored: the DV input has no decoder\n");
-            else if (pin_session_set_sync_mode(s, (pin_sync_mode_t)it->value) != PIN_OK)
-                pin_logf(PIN_LOG_WARN, "script: the sync mode could not be set\n");
+            if (!(pre_done && i < pre_end))
+                apply_setting(r, it, st.input);
             break;
         case PIN_SITEM_STEP: {
             char desc[PIN_PATH_MAX + 32];

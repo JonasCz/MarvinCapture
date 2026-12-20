@@ -774,6 +774,21 @@ static pinnacle_status_t src_set_picture(void *ctx, const pinnacle_picture_t *p)
     return saa_picture(c);
 }
 
+static pinnacle_status_t src_set_swdec(void *ctx, const void *swdec_cfg, int auto_gain)
+{
+    src_t *c = ctx;
+    const mcd_config_t *m = swdec_cfg;
+    if (!m)
+        return PINNACLE_OK;
+    c->sw_auto_gain = auto_gain != 0;
+    c->mcd.chroma_delay = m->chroma_delay;
+    c->mcd.h_offset = m->h_offset;
+    c->mcd.flags = m->flags;
+    if (c->raw && c->sd_open)
+        c->swdec->set_config(c->sd.d, &c->mcd);
+    return PINNACLE_OK;
+}
+
 static pinnacle_status_t src_set_fixed_field_rate(void *ctx, int fixed)
 {
     src_t *c = ctx;
@@ -1151,6 +1166,7 @@ static const pin_asrc_ops_t g_ops = {
     .set_policy = src_set_policy,
     .counters = src_counters,
     .close = src_close,
+    .set_swdec = src_set_swdec,
 };
 
 const pin_asrc_ops_t *pin_asrc_anacap_ops(void)
