@@ -2,19 +2,18 @@
 
 ## What this version does
 
-- **Works:** DV and HDV capture over FireWire with deck control (rewind, play, stop, retry of bad
+- **DV and HDV capture** over FireWire with deck control (rewind, play, stop, retry of bad
   sections, timecode) on every model. It runs on our own FX2 firmware and our own FPGA image
-  (`dv`); no vendor firmware or bitstream is used or shipped. The 510-USB and 710-USB have not
-  been tested with our firmware yet, and the app's path on our image has not yet run against a
-  real camcorder ([testing-required.md](testing-required.md#0-our-firmware-and-images-in-the-app-2026-12-19)).
-- **Analog capture** (S-Video, composite) runs on our own analog images: `acap` (the decoder
-  chip's picture) by default, `araw` (raw samples decoded by this program) when "Software" is
-  chosen as the decoder (PAL S-Video; not on phones, which have acap only). Not run on a unit yet
-  (round 13). A frame whose lines were partly lost gets them from the frame before; more than
-  half lost, or none at all, shows the frame before; a sync loss shows black (the settings file's
-  `[Analog]` keys change this: [cli.md](cli.md#analog-capture)).
-- **Not there yet:** DV/HDV playout (the planned `dvout` image). Analog playout has a core API
-  (the `aplay` image) but no program uses it yet.
+  (`dv`); no Pinnacle firmware or FPGA design is used or shipped. What has not run against a real
+  camcorder yet: [testing-required.md](testing-required.md#0-our-firmware-and-images-in-the-app-2026-12-19).
+- **Analog capture** (S-Video, composite) on our own analog images: `acap` (the decoder chip's
+  picture) by default, `araw` (raw samples decoded by this program) when "Software" is chosen as
+  the decoder (desktop only; phones have acap). A frame whose lines were partly lost gets them from
+  the frame before; more than half lost, or none at all, shows the frame before; a sync loss shows
+  black (the settings file's `[Analog]` keys change this: [cli.md](cli.md#analog-capture)).
+- **Not in the app yet:** playout (sending DV/HDV out over FireWire, analog out on the models with
+  outputs). Our FPGA images for it (`dvout`, `aplay`) run on the hardware; the app and the
+  command line do not offer it yet.
 
 ### FPGA images and firmware
 
@@ -32,8 +31,8 @@ refused if it differs. The core looks for the images in this order:
 The build copies the images that are built into `firmware/` next to the core library
 ([building.md](building.md#fpga-images)). The macOS app keeps them in
 `MarvinCapture.app/Contents/Resources/firmware/` and the Android app in its assets (copied to
-its files folder at first start); both point the core at that folder. The images are Quartus outputs and not in git: a build
-without them cannot drive the device. Details of the open path: [startup.md](startup.md).
+its files folder at first start); both point the core at that folder. The shipped images are in
+git (`fpga/<design>/out/`), and the installers refuse to build without them. Details of the open path: [startup.md](reference/startup.md).
 
 ## Two ways in
 
@@ -82,7 +81,7 @@ Both run on the same core library:
   per section and how many seconds at the start to leave alone; how far and how
   to wind back is learned as it goes: see [retry.md](retry.md).
   The time a retry spends winding back counts towards neither limit.
-  How this works inside: [deck-control.md](deck-control.md#capture-flow-in-the-session-engine).
+  How this works inside: [deck-control.md](reference/deck-control.md#capture-flow-in-the-session-engine).
   The "Name and title" field is the files' name and also their title, stored in each file
   whose format has one (AVI, MOV, MKV, and HDV `.m2t` as its DVB service name; raw `.dv`
   has none); its tooltip
@@ -113,8 +112,8 @@ Both run on the same core library:
   to `marvin-core.dll`). `--debug` prints the core's debug log (raw AV/C traffic,
   bring-up steps) and the status as plain lines.
 
-The device must be bound to WinUSB (or libusb-compatible) rather than the vendor
-driver: see [windows-driver.md](windows-driver.md).
+On Windows the device needs the WinUSB driver, which the setup installs:
+[windows-driver.md](windows-driver.md).
 
 ## Running a capture
 
@@ -136,7 +135,7 @@ frame.
 
 The format is detected from the stream. A DV camera gives a raw DV elementary
 stream (`.dv`); an **HDV camera gives an MPEG-2 transport stream (`.ts`)**, so
-name the output accordingly ([hdv.md](hdv.md)). NTSC and PAL are both handled.
+name the output accordingly ([hdv.md](reference/hdv.md)). NTSC and PAL are both handled.
 Audio comes through as two `pcm_s16le` 32 kHz stereo tracks.
 
 ```
@@ -155,9 +154,9 @@ behind (the very first file is always created). Only content-triggered splits
 are deferred this way; a hard size limit would not be. Details:
 `src/engine/pin_split.h`. HDV has only the GOP timecode: a break counts after three
 GOPs, and the new file starts with PAT, PMT and the picture that opens the GOP where
-the new timecode begins ([hdv.md](hdv.md#scene-split---split)). HDV to MOV / MKV always
+the new timecode begins ([hdv.md](reference/hdv.md#scene-split---split)). HDV to MOV / MKV always
 splits, `--split` or not: those files are written live with damaged GOPs repaired and
-timestamps from 0 ([hdv.md](hdv.md#mov-and-mkv-written-live-damaged-gops-repaired)).
+timestamps from 0 ([hdv.md](reference/hdv.md#mov-and-mkv-written-live-damaged-gops-repaired)).
 
 **Tapes that mix formats.** The capture follows the stream: DV <-> HDV, PAL <-> NTSC,
 DV's 4:3 / 16:9 and audio mode (sample rate, channels, 12 / 16 bit), HDV's size, frame
@@ -188,8 +187,8 @@ and a scene break still pending before it is merged into the previous file as us
 The name check before a capture covers both kinds' extensions. The status shows the
 confirmed format, and `PIN_EVT_INPUT_FORMAT` is sent when it changes. Nothing is lost
 at a PAL / NTSC or DV parameter change (the frame assembler sizes every frame by its own
-header, [protocol.md](protocol.md)); at DV <-> HDV the last DV frame is kept if it is
-complete and the HDV picture in progress is dropped ([hdv.md](hdv.md#tapes-that-mix-dv-and-hdv-or-hdv-formats)).
+header, [protocol.md](reference/protocol.md)); at DV <-> HDV the last DV frame is kept if it is
+complete and the HDV picture in progress is dropped ([hdv.md](reference/hdv.md#tapes-that-mix-dv-and-hdv-or-hdv-formats)).
 
 Standard output (`--capture -`) cannot start a new file: a standard, aspect, audio or
 HDV format change goes on in the same stream (raw DIF and TS carry it), but DV <-> HDV
@@ -202,9 +201,8 @@ known yet.
 
 **Timing.** Before the first byte arrives the core loads our FX2 firmware (if it
 does not run already; in that case the FPGA's power is cycled once), loads the `dv` image, starts the
-1394 link, finds the camera and connects to its output plug ([startup.md](startup.md)).
-How long this takes with our firmware has not been measured yet (with the vendor
-bitstream it was about 5.5 s). `-t` counts from after that. A capture window shorter
+1394 link, finds the camera and connects to its output plug ([startup.md](reference/startup.md)).
+`-t` counts from after that. A capture window shorter
 than that looks empty. `--debug` shows each step with its time.
 
 **The camera has to be transmitting.** In tape mode with the tape stopped, the
@@ -232,7 +230,8 @@ the camera is not transmitting (tape stopped, nothing playing).
 
 ## Proving no data was dropped
 
-Measured with the vendor bitstream (before our `dv` image): a 5-minute DV capture (`-t 300`) checked three independent ways: 8,967 frames
+Measured with the earlier version of the app (on Pinnacle's FPGA design, before our `dv` image;
+with ours, DV and HDV sent from a second box arrive byte-identical, PAL, NTSC and HDV): a 5-minute DV capture (`-t 300`) checked three independent ways: 8,967 frames
 (99.73% of the 8,991 NTSC expects; the shortfall is start-up latency), 89,670
 DIF sequences with none zero-filled, **0 CIP/DBC discontinuities** over
 2,242,030 data blocks, and `ffmpeg -f null -` decoding it with **0 errors**.
@@ -268,7 +267,7 @@ the stream is not loss: the camera is already sending when the receive starts, s
 first frame is usually partial, and it is dropped without being counted.
 
 For HDV the DBC is weak (a hole of exactly 32 source packets wraps it), so the
-per-PID TS continuity counters are authoritative there; see [hdv.md](hdv.md).
+per-PID TS continuity counters are authoritative there; see [hdv.md](reference/hdv.md).
 
 **An independent decode.** `ffmpeg -v error -i out.dv -f null -` should print
 nothing (apart from the timecode line above); `-map 0:v:0` for `.ts`. Compare
@@ -276,7 +275,7 @@ the frame count with the wall-clock duration.
 
 For analog, the capture's frame-error counters count dropped frames: the ones
 repeated for a lost frame and the ones the device itself sent twice (bit-exact
-duplicates); a clean run shows zeros ([analog.md](analog.md)).
+duplicates); a clean run shows zeros ([analog.md](reference/analog.md)).
 
 ### Frames with error (live counters)
 
@@ -356,7 +355,7 @@ capture starts (not for the user's own stop).
 | `CAMERA_LOST` | DV / HDV: the FireWire bus was reset while the capture was under way (cable moved, camera switched off): frames were lost, so it stops rather than carry on in the same file |
 | `DISK_FULL` | free space on the output drive fell below what finishing the file needs: 64 MB, plus what the disk writer still has queued. Checked once a second. Also an analog file on a FAT32 drive that reached its 4 GiB limit (see "Long captures") |
 | `WRITE_ERROR` | writing a file failed, or the next file (split, pass, format change) could not be created. The file keeps what reached the drive: a raw `.dv` / `.m2t` ends with a cut frame or picture, an AVI or MOV was not finished (its index or `moov` could not be written). An AVI can still be read by scanning it (ffmpeg does; many players and editors cannot), a MOV without its `moov` cannot be opened at all. MKV, raw `.dv` and `.m2t` stay readable. A drive that is full gives `DISK_FULL` instead, before writing fails |
-| `ERROR` | any other error: a USB failure, a failed video encoder, HDV to MOV / MKV whose checking (decoding every GOP) or repair of damaged GOPs cannot keep up with the capture ([hdv.md](hdv.md#mov-and-mkv-written-live-damaged-gops-repaired)), and standard output seeing the tape change between DV and HDV |
+| `ERROR` | any other error: a USB failure, a failed video encoder, HDV to MOV / MKV whose checking (decoding every GOP) or repair of damaged GOPs cannot keep up with the capture ([hdv.md](reference/hdv.md#mov-and-mkv-written-live-damaged-gops-repaired)), and standard output seeing the tape change between DV and HDV |
 | `DISK_SLOW` | the output drive could not keep up and the disk writer's queue filled (64 MB for DV / HDV, ~18 s; 512 MB for analog, ~25 s). The file ends cleanly before the first unit that did not fit, rather than going on with a hole: the sinks count frames, so a lost analog frame would shift the audio against the video for the rest of the file |
 
 A capture that drives the deck (`start_deck`) stops the tape when it ends for
@@ -384,8 +383,7 @@ failure shows at the first frame, as a write error.
 
 ### The USB thread must never wait on the disk
 
-Found with the vendor bitstream while chasing sporadic single holes in HDV captures; it
-applies equally to DV. The holes always sat ~5 s into a run (the first time the kernel's
+Found while chasing sporadic single holes in HDV captures; it applies equally to DV and analog. The holes always sat ~5 s into a run (the first time the kernel's
 writeback flusher fires), each following a 40-50 ms stall in the capture callback
 (`fwrite` blocked on the filesystem): the device's receive FIFO overran while the host was
 not reading and dropped whole bus cycles.
@@ -515,11 +513,7 @@ both encoders, so the whole path runs on Linux (`tests/sinks/test_hwenc_sink.c`,
 `MarvinCaptureCLI --debug` (and `MarvinCaptureGUI --debug` on Windows, or the
 binary inside the app bundle with `--debug` on macOS, which mirror the log on the
 console they were started from) is the one switch: it prints the core's
-debug log, see [cli.md](cli.md#debug-log). The old debug environment variables
-(`PINNACLE_DEBUG_1394`, `_PROBE`, `_DEBUG_EP88`, `_DEBUG_EP84`, `_RAW_DUMP`,
-`_VIDEO_QUEUE`, `_VIDEO_XFER`, `PINNACLE_LOG_LEVEL`) are gone, and so is the code
-behind them (it belonged to the vendor bitstream's path). For the FPGA side of our
-images use MarvinFpgaTool ([fpga-tool.md](fpga-tool.md)).
+debug log, see [cli.md](cli.md#debug-log).
 
 ### The GUI's log file
 
@@ -577,32 +571,7 @@ For a window that stops responding ("not responding") the log says why:
 - `diag: ... waited ... ms for the session lock (held by ...)` and `diag: ... held the
   session lock for ... ms` for waits on, and long holds of, the session's lock.
 
-### Old low-level tools (git history)
-
-Commit `febfca6` removed the low-level command-line tools; MarvinCaptureCLI
-replaces them for normal use, but they stay in git history for diagnostics:
-
-- `pincli`: raw DV/HDV capture with CIP/DBC continuity statistics.
-- `pindeck`: raw AV/C commands (`raw:<hex>`), 1394 register reads (`reg:`),
-  `subunits`, EP 0x88 byte rate.
-
-They drive the vendor FX2 firmware and bitstreams, which this version no longer ships.
-- `pinanalog`: analog capture with raw endpoint dumps.
-- `pinlist`: device listing.
-
-The last tree containing them is `febfca6~1`. Build, for example, pindeck from it:
-
-```
-git worktree add ../old febfca6~1
-cd ../old
-cmake -S . -B build -G Ninja && cmake --build build --target pindeck
-```
-
-(same toolchain as [building.md](building.md); the targets are `pincli`,
-`pindeck`, `pinanalog`, `pinlist`). `pinctl`, the older tool MarvinCaptureCLI
-replaced first, is in the tree before commit `3614da4` (`3614da4~1`).
-
-One environment variable remains, for testing:
+One environment variable, for testing:
 
 | variable | effect |
 |---|---|
@@ -619,8 +588,7 @@ bricked by the stop sequence when it had not.
 Set `PIN_REPLAY=<file>` or pass `-d <file>` (a `.dv`, an MPEG-2 TS such as a `.ts` / `.m2t`
 HDV capture, or a dv image USB dump: magic `MCDVUSB1`, `src/engine/pin_dvsynth.h`, such as the
 `dvusb-*.bin` files the ctest suite makes in `build/<os>-<arch>/core/tests/data/`) to get a
-virtual "replay" device that plays a recording back through the full pipeline. The old raw
-EP 0x88 dumps of the vendor bitstream are no longer accepted.
+virtual "replay" device that plays a recording back through the full pipeline.
 
 ```
 MarvinCaptureCLI -d build\windows-x86_64\core\tests\data\dvusb-pal.bin --capture out.dv --wait idle

@@ -153,7 +153,7 @@ counts, sample-index and line gaps). Codec set-up through 2c-2f as rawcap; its R
   lock on a VCR's line-phase steps. VPO timing direct (acap): setup +7.51 ns. The PLL1 clock below is
   the build option `LLC_PLL=1` (`acap_pll`, `araw_pll`), kept for the VCR comparison.
   **PLL1 (rev 4, `_pll` images):** the LLC domain runs on PLL1's copy of LLC, not on the pin. On the
-  500 the LLC net carries an extra (rarely a missing) edge while the AC'97 codec runs ([../rawcap.md](../rawcap.md)
+  500 the LLC net carries an extra (rarely a missing) edge while the AC'97 codec runs ([../rawcap.md](../reference/rawcap.md)
   "Y/C order"); clocked from the pin, the VPO register took one SAA7113 byte twice (raw: the Y/C pairing
   slipped; BT.656: LONG lines). LLC is on pin 17 = CLK1, a dedicated input of PLL1 (Cyclone: PLL1 takes
   CLK0 or CLK1, one at a time; acap uses no other PLL; the fitter confirms `Inclk0 = llc, Dedicated Pin`,
@@ -254,7 +254,7 @@ records after every 64th (1-D restart, so a host that lost a record recovers, an
 decode in parallel); otherwise the record's lane 0 is LEFT (the header says which).
 
 **Y / C phase (host side, owner 2026-12-18):** which byte of a pair is Y depends on where the pair
-counter started (no phase marker on VPO, docs/rawcap.md), and the coder must know it (2a b3) before it
+counter started (no phase marker on VPO, docs/reference/rawcap.md), and the coder must know it (2a b3) before it
 codes: with Y and C on the wrong lanes colour bars coded at 1.25x instead of 2.6x (measured). It costs no FPGA logic:
 the host starts the stream with the coder off, `pin_acap` finds the phase from the first lines (Y's
 sync tips, 4 lines = 8 records, ~0.25 ms; `pin_acap_raw_phase`), the host writes 2a =
@@ -578,7 +578,7 @@ firmware playing real content (`MarvinPlayoutAnalog --loop`, the QR test-disc ca
 
 **Rev 4 (2026-12-18, simulation only): LLC through PLL1 and the slip guard** (section 4; benches in
 section 8). The Y/C "flips" and LONG lines on the 500 are one-byte slips from an extra LLC edge while the
-codec runs ([../rawcap.md](../rawcap.md) "Y/C order"); acap / araw now clock the LLC side from PLL1,
+codec runs ([../rawcap.md](../reference/rawcap.md) "Y/C order"); acap / araw now clock the LLC side from PLL1,
 which does not pass single extra or missing edges. New: register 30 b3 = PLL locked, register 35 (lock
 drops / LLC-side restarts per stream), 3d b3, line flag b7 CLK (both modes), raw line flag b3 SLIP.
 **(2026-12-19: `pin_acap` accepts CLK records now (it had counted them as malformed, so every lock drop gave
@@ -767,7 +767,7 @@ AC'97 set-up through 2c-2f (record source stereo mix, line-in 0 dB); then the st
   0x03 GAFIX with 0x04 / 0x05 = 0 (`pinnacle_saa7113_reg`, `PIN_ACAPOUT_BYPASS_GAIN_DB10`). With the AGC
   the S-Video sync tips clipped at 0 in bypass (ycdec `tipclip` 0.999, it asked for -5 dB) and the gain
   ramped for ~1.9 s after every start (CE pulse); -3 dB is the SAA7113's minimum, where rawcap measured
-  line-locked sync tips at 14-17 and peaks ~208 (docs/rawcap.md; its bars capture was made at -3 dB).
+  line-locked sync tips at 14-17 and peaks ~208 (docs/reference/rawcap.md; its bars capture was made at -3 dB).
   The AGC acts on the decoder path, whose targets do not fit the ADC codes in bypass; a fixed gain also
   makes the level reproducible. acap (BT.656) keeps the AGC. Check on hardware: `ycdec` tipclip ~0.
 
@@ -779,7 +779,7 @@ AC'97 set-up through 2c-2f (record source stereo mix, line-in 0 dB); then the st
   release build).
 - **Outputs (`--out BASE`):** acap: `BASE.avi` (OpenDML, YUY2 = the UYVY frames byte-swapped, one per
   slot from `pin_acap`, the audio interleaved before each frame as it arrived; `--yuv`: `BASE.yuv`, raw UYVY 720 x 576 / 480
-  frames), `BASE.wav`. araw: `BASE.u8` (docs/rawcap.md: one byte per sample, Y first; records before the
+  frames), `BASE.wav`. araw: `BASE.u8` (docs/reference/rawcap.md: one byte per sample, Y first; records before the
   phase was known are held, up to 16 MiB, and written Y first once it is; a record lost in transport is
   filled with repeats of the last pair; never-known phase: the bytes as they came, said in `BASE.txt`),
   `BASE.wav` (continuous: the lost samples as silence, from the sample index), `BASE.txt` (rawcap's keys
@@ -1067,7 +1067,7 @@ and the old 8 fail the classifier gate on pad 50 (as before: placement-sensitive
 
 Owner's request (2026-12-19): the araw coder also codes **composite**. Composite is captured decimated
 (register 20 b3: one byte per LLC pair, 13.5 MB/s, one ADC: both bytes of a pair are the same sample,
-[../rawcap.md](../rawcap.md)), so a record carries one lane of CVBS samples at 13.5 MS/s.
+[../rawcap.md](../reference/rawcap.md)), so a record carries one lane of CVBS samples at 13.5 MS/s.
 
 ### 15.1 Design decision: the existing one-lane path with MED, no new predictor
 
@@ -1377,7 +1377,7 @@ artefact of the host tool. The real loss is the FPGA's VDROP stubs and dropped r
 different causes:
 
 - **Mac:** the host stops resubmitting reads for ~0.1-0.4 s at a wall-clock period of 30 s.
-- **Linux:** a steady shortfall in service (64 KiB reads on that xHCI, a known case in `docs/analog.md`).
+- **Linux:** a steady shortfall in service (64 KiB reads on that xHCI, a known case in `docs/reference/analog.md`).
 
 The FX2 firmware changes since 0.4 (ZEROLENIN, I2C 400 kHz), the drive table and the FPGA's FIFO
 interface are ruled out by the data. Tools: `build/agent-usbloss/rawloss.py DUMP.raw` (gaps, transfer
@@ -1473,7 +1473,7 @@ FPGA found the preferred endpoint full thousands of times. On the Mac they stay 
 
 So the host serves the FX2 too slowly all the time. Two points:
 
-- `docs/analog.md` ("USB transfer size matters", "Power saving") measured exactly this on Linux
+- `docs/reference/analog.md` ("USB transfer size matters", "Power saving") measured exactly this on Linux
   xHCI / usbfs: 64 KiB reads lose data (a scatter-gather list per read), and on the i5-9500T, C-state
   exits cause 15-35 ms gaps. The app's Linux default for that reason is many 4-8 KiB reads.
   `fw-acap-capture` uses 16 x 64 KiB everywhere (`o->transfers = 16; o->transfer_kb = 64`) and does

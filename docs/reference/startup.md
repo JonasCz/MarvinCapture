@@ -3,9 +3,9 @@
 What the core does between opening a unit and receiving the first stream byte. Since
 2026-12-19 the app uses only our own FX2 firmware and our own FPGA images: no vendor firmware
 or bitstream is loaded or shipped. The open path is in
-[`src/core/pinnacle_bringup.h`](../src/core/pinnacle_bringup.h) (firmware and image),
-[`src/core/pinnacle_mode.h`](../src/core/pinnacle_mode.h) (which image a mode takes) and
-[`src/engine/pin_dvlink.h`](../src/engine/pin_dvlink.h) (the DV link). The vendor bring-up this
+[`src/core/pinnacle_bringup.h`](../../src/core/pinnacle_bringup.h) (firmware and image),
+[`src/core/pinnacle_mode.h`](../../src/core/pinnacle_mode.h) (which image a mode takes) and
+[`src/engine/pin_dvlink.h`](../../src/engine/pin_dvlink.h) (the DV link). The vendor bring-up this
 page used to describe is kept at the end as reference.
 
 ## The open path
@@ -28,7 +28,7 @@ page used to describe is kept at the end as reference.
 5. **The image for the mode** (`pinnacle_mode.h`): `dv` for DV/HDV capture; `acap` / `araw`
    for analog capture and `aplay` for analog playout (models with analog out only), not wired
    into the session yet; `dvout` for DV/HDV playout (`pin_dvplay_*`, `--play-dv`). The file is looked for in the image
-   folders ([usage.md](usage.md#fpga-images-and-firmware)) and checked against the hash manifest
+   folders ([usage.md](../usage.md#fpga-images-and-firmware)) and checked against the hash manifest
    (`src/core/pin_images_manifest.c`: size and SHA-256). Any other file is refused. Within a
    session, an image that already runs for the mode is not loaded again.
 6. **POWER cycle.** Before the first image load of an open that loaded our firmware, the FPGA's
@@ -44,8 +44,8 @@ page used to describe is kept at the end as reference.
    on, the PCI tunnel attached. The host then runs the whole OHCI 1.1 bring-up of the FW3226
    through the tunnel (`p1394_link_init`: soft reset, LPS, self-ID buffer, config ROM, AR and AT
    contexts, the GUID into the FW3226, link enable, bus reset). Details:
-   [handoff/host-1394-transport.md](handoff/host-1394-transport.md),
-   [handoff/phase2-dv-capture.md](handoff/phase2-dv-capture.md).
+   [handoff/host-1394-transport.md](../handoff/host-1394-transport.md),
+   [handoff/phase2-dv-capture.md](../handoff/phase2-dv-capture.md).
 9. **The source** (`pin_dvlink_find_source`): the first other node with an oMPR, its name from
    its config ROM, our point-to-point connection on its oPCR[0], the channel from the oPCR (see
    "The camera" below).

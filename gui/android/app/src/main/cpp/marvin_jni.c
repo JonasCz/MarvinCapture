@@ -126,6 +126,7 @@ static pin_session_t *S(jlong h) { return (pin_session_t *)(intptr_t)h; }
 MJ_FN(jint, apiVersion)(JNIEnv *env, jclass c) { (void)env; (void)c; return (jint)pin_api_version(); }
 MJ_FN(jstring, versionString)(JNIEnv *env, jclass c) { (void)c; return mj_string(env, pin_version_string()); }
 MJ_FN(jstring, appVersion)(JNIEnv *env, jclass c) { (void)c; return mj_string(env, pin_app_version()); }
+MJ_FN(jstring, appAbout)(JNIEnv *env, jclass c) { (void)c; return mj_string(env, pin_app_about()); }
 MJ_FN(jstring, strerror)(JNIEnv *env, jclass c, jint st) { (void)c; return mj_string(env, pin_strerror((pin_status_t)st)); }
 MJ_FN(jstring, noDevicesHint)(JNIEnv *env, jclass c) { (void)c; return mj_string(env, pin_no_devices_hint()); }
 

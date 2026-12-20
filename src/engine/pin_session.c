@@ -4919,12 +4919,6 @@ static int analog_tick(void *user)
         s->analog_restart = 1;
         s->analog_target_std = (pinnacle_std_t)(s->requested_std - 1);
     }
-    /* Likewise the USB width (half-width mode), which the capture block takes at start. */
-    if (s->state == PIN_STATE_READY && !s->analog_restart &&
-        (s->want_half_width != 0) != (s->analog_cfg.half_width != 0)) {
-        s->analog_restart = 1;
-        s->analog_target_std = s->analog_cfg.standard;
-    }
     /* The field rate is fixed to the standard while a capture runs, Auto too: the file's frame
      * rate cannot change, and with automatic field detection the decoder free-runs at 50 Hz
      * without a signal, so a 60 Hz capture would get a fill every fifth frame. Outside a capture
@@ -5180,7 +5174,6 @@ static void do_run_analog(pin_session_t *s, pin_input_t input, int reuse)
     cfg.input = input == PIN_INPUT_SVIDEO ? PINNACLE_INPUT_SVIDEO : PINNACLE_INPUT_COMPOSITE;
     pin_session_lock(s);
     cfg.picture = s->want_picture;
-    cfg.half_width = s->want_half_width;
     s->ctl_dirty_picture = 0;
     s->ctl_dirty_gain = 1; /* the gain goes on after the source started */
     pin_session_unlock(s);
@@ -5199,7 +5192,6 @@ static void do_run_analog(pin_session_t *s, pin_input_t input, int reuse)
         pin_logf(PIN_LOG_DEBUG, "session: switching the analog input without a new bring-up\n");
         pinnacle_progress(&s->dev, "Switching the input", -1);
         s->analog_cfg.picture = s->want_picture;
-        s->analog_cfg.half_width = cfg.half_width;
         s->analog_cfg.fixed_field_rate = cfg.fixed_field_rate;
         s->analog_cfg.input = cfg.input;
         pst = ASRC(s, set_input, cfg.input);
@@ -5290,7 +5282,6 @@ static void do_run_analog(pin_session_t *s, pin_input_t input, int reuse)
         if (!restart)
             break;
         /* new standard: geometry and audio slots are fixed at start */
-        s->analog_cfg.half_width = s->want_half_width != 0;
         s->analog_cfg.fixed_field_rate = s->requested_std != PIN_STD_AUTO;
         ASRC(s, set_fixed_field_rate, s->analog_cfg.fixed_field_rate);
         pinnacle_status_t sst = ASRC(s, set_standard, target);
@@ -5568,7 +5559,7 @@ static int replay_run_ts(pin_session_t *s, FILE *f)
 
 /* A plain MPEG-2 TS: the sync byte 0x47 at the start of each of its first (up to) four
  * 188-byte packets, whatever the file is called (a .dv file starts with a DIF header
- * block, 0x1F; an EP 0x88 dump has no such 188-byte pattern). */
+ * block, 0x1F; a dv image USB dump starts with its magic, MCDVUSB1). */
 static int replay_looks_like_ts(const uint8_t *head, size_t n)
 {
     size_t packets = 0;
@@ -6486,20 +6477,6 @@ pin_status_t pin_session_get_analog_stats(pin_session_t *s, pin_analog_stats_t *
     out->crc_errors = a.crc_errors; out->fpga_dropped_records = a.fpga_dropped_records; out->speed = a.speed;
     out->audio_spikes_l = a.audio_spikes[0]; out->audio_spikes_r = a.audio_spikes[1];
     out->audio_aclink_errors = a.audio_aclink_errors;
-    return PIN_OK;
-}
-
-pin_status_t pin_session_set_half_width(pin_session_t *s, int on)
-{
-    if (!s) return PIN_ERR_ARG;
-    pin_session_lock(s);
-    /* the frame rate on the USB is fixed at start, like the standard's geometry */
-    if (s->state == PIN_STATE_CAPTURING || s->state == PIN_STATE_STOPPING) {
-        pin_session_unlock(s);
-        return PIN_ERR_STATE;
-    }
-    s->want_half_width = on != 0;
-    pin_session_unlock(s);
     return PIN_OK;
 }
 

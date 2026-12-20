@@ -71,8 +71,6 @@ void pinnacle_progress(pinnacle_device_t *dev, const char *step, int percent)
         dev->progress(dev->progress_user, step, percent);
 }
 
-#define BULK_TIMEOUT_MS 2000
-
 const char *pinnacle_strerror(pinnacle_status_t status)
 {
     switch (status) {
@@ -83,12 +81,12 @@ const char *pinnacle_strerror(pinnacle_status_t status)
     case PINNACLE_ERR_USB_CONFIG: return "failed to set USB configuration";
     case PINNACLE_ERR_USB_CLAIM: return "failed to claim interface (another driver/process attached?)";
     case PINNACLE_ERR_USB_TRANSFER: return "USB bulk transfer failed";
-    case PINNACLE_ERR_BITSTREAM_READ: return "failed to read FPGA bitstream file";
-    case PINNACLE_ERR_NOT_READY: return "device reports not ready (FPGA did not come up; needs a physical USB power cycle)";
+    case PINNACLE_ERR_BITSTREAM_READ: return "the FPGA image for this mode is missing or is not one this build ships";
+    case PINNACLE_ERR_NOT_READY: return "the unit is not ready (its firmware does not answer; replug it)";
     case PINNACLE_ERR_BUSY: return "device already open in another process";
     case PINNACLE_ERR_LOCK: return "internal locking error";
     case PINNACLE_ERR_NO_FX2_FIRMWARE:
-        return "the device's USB controller has no firmware loaded and the host-side download failed (is firmware/fx2-marvin.bin present?)";
+        return "loading MarvinCapture's firmware into the unit's USB controller failed";
     case PINNACLE_ERR_BAD_FD:
         return "the file descriptor is not an open USB device of a supported model";
     case PINNACLE_ERR_FD_UNSUPPORTED:
@@ -256,8 +254,8 @@ static pinnacle_status_t claim_device(pinnacle_device_t *dev, int passive)
  * after the user allowed it and hands the app the descriptor. The context is
  * created without device discovery (it would find nothing there anyway, and
  * fail trying), the handle wraps the descriptor, and everything after that --
- * the event loops in pinnacle_stream.c / pinnacle_analog.c that run on
- * dev->usb_ctx, the transfers, release and close -- works on it unchanged.
+ * the packet loop in pinnacle_fpkt.c that runs on dev->usb_ctx, the
+ * transfers, release and close -- works on it unchanged.
  * libusb_close() leaves the descriptor open: the caller owns it. */
 static pinnacle_status_t open_fd(pinnacle_device_t *dev, int fd, int passive)
 {
@@ -390,11 +388,6 @@ pinnacle_status_t pinnacle_open_by_id_passive(pinnacle_device_t *dev, const char
     return open_by_id(dev, device_id, 1);
 }
 
-pinnacle_status_t pinnacle_open(pinnacle_device_t *dev)
-{
-    return pinnacle_open_by_id(dev, NULL);
-}
-
 int pinnacle_device_responds(pinnacle_device_t *dev)
 {
     if (!dev || !dev->handle)
@@ -423,74 +416,24 @@ void pinnacle_close(pinnacle_device_t *dev)
     memset(dev, 0, sizeof(*dev));
 }
 
-static pinnacle_status_t config_exchange(pinnacle_device_t *dev,
-                                          const uint8_t *req, int req_len)
+/* The vendor firmware's "80 03 08" (before our firmware takes over): 8 bytes of its configuration
+ * memory, index 3 = the 1394 GUID the vendor driver publishes in the node's config ROM. The reply
+ * echoes the opcode and index in bytes 0..1; bytes 2..3 are not the request's (80 03 01 00 on the
+ * 500/510-USB; see pinnacle_cfg_reply_matches). */
+static pinnacle_status_t read_guid_vendor(pinnacle_device_t *dev)
 {
+    static const uint8_t req[10] = { 0x80, 0x03, 0x08 };
     uint8_t reply[64];
     int transferred = 0;
-
-    pinnacle_status_t st = pinnacle_cfg_xfer(dev, req, req_len, reply, sizeof(reply), &transferred);
+    pinnacle_status_t st = pinnacle_cfg_xfer(dev, req, sizeof(req), reply, sizeof(reply), &transferred);
     if (st != PINNACLE_OK)
         return st;
-
-    /* "80 <index> 08 00..." reads 8 bytes of the device's configuration
-     * memory; the reply echoes the opcode and index in bytes 0..1, bytes 2..3
-     * are not the request's (80 03 01 00 on the 500/510-USB; see
-     * pinnacle_cfg_reply_matches). Index 3 is the 1394 GUID that MarvinBus64
-     * publishes in the node's config ROM (byte-identical in the cold-boot
-     * trace). Index 0 is another 8-byte ID (fb82ad03 8d615d0e on the
-     * development unit; meaning unknown). */
-    if (req_len >= 3 && req[0] == 0x80 && req[2] == 0x08) {
-        if (req[1] == 0x03) {
-            dev->guid_hi = ((uint32_t)reply[4] << 24) | ((uint32_t)reply[5] << 16) |
-                           ((uint32_t)reply[6] << 8) | reply[7];
-            dev->guid_lo = ((uint32_t)reply[8] << 24) | ((uint32_t)reply[9] << 16) |
-                           ((uint32_t)reply[10] << 8) | reply[11];
-            dev->have_guid = 1;
-            pin_logf(PIN_LOG_DEBUG, "pinnacle: device GUID %08x%08x\n", dev->guid_hi, dev->guid_lo);
-        } else if (req[1] == 0x00) {
-            memcpy(dev->id0, reply + 4, 8);
-        }
-    }
-
-    /* The 2-byte 05/06 exchanges bracketing the bitstream upload are status
-     * reads: the device answers "<cmd> 01" when it is ready and "<cmd> 00"
-     * when it is not. A device that never came up would otherwise look
-     * identical to a healthy one until the command channel silently refused
-     * to answer much later, so anything but "<cmd> 01" (a short reply too) is
-     * reported. */
-    if (req_len == 2 && (req[0] == 0x05 || req[0] == 0x06)) {
-        if (transferred < 2 || reply[1] != 0x01) {
-            pin_logf(PIN_LOG_WARN,
-                    "pinnacle: WARNING: device reports NOT READY to status read %02x "
-                    "(replied %d byte(s): %02x %02x, expected %02x 01).\n"
-                    "pinnacle: the FPGA has not come up; this normally needs a physical "
-                    "power cycle (unplug/replug USB) -- a warm reboot or a USB controller "
-                    "reset does not clear it.\n",
-                    req[0], transferred, reply[0], transferred >= 2 ? reply[1] : 0, req[0]);
-            return PINNACLE_ERR_NOT_READY;
-        }
-    }
-
-    return PINNACLE_OK;
-}
-
-/* "Classic" firmware (no 80 <idx> 08 command): the vendor driver reads the
- * same 8 bytes as eight single-byte FX2 vendor requests, bRequest 0xA0 (the
- * Cypress "internal RAM" request), wValue 0x78 + i (MarvinAVS64.sys
- * FUN_0002cb5c, else branch). Verified on a MovieBox Deluxe. */
-static pinnacle_status_t read_guid_a0(pinnacle_device_t *dev)
-{
-    uint8_t b[8];
-    for (int i = 0; i < 8; i++) {
-        int rc = libusb_control_transfer(dev->handle, 0xC0, 0xA0, (uint16_t)(0x78 + i), 0,
-                                          &b[i], 1, BULK_TIMEOUT_MS);
-        if (rc != 1)
-            return PINNACLE_ERR_USB_TRANSFER;
-    }
-    dev->guid_hi = ((uint32_t)b[0] << 24) | ((uint32_t)b[1] << 16) | ((uint32_t)b[2] << 8) | b[3];
-    dev->guid_lo = ((uint32_t)b[4] << 24) | ((uint32_t)b[5] << 16) | ((uint32_t)b[6] << 8) | b[7];
+    if (transferred < 12)
+        return PINNACLE_ERR_USB_TRANSFER; /* short or malformed reply */
+    dev->guid_hi = ((uint32_t)reply[4] << 24) | ((uint32_t)reply[5] << 16) | ((uint32_t)reply[6] << 8) | reply[7];
+    dev->guid_lo = ((uint32_t)reply[8] << 24) | ((uint32_t)reply[9] << 16) | ((uint32_t)reply[10] << 8) | reply[11];
     dev->have_guid = 1;
+    pin_logf(PIN_LOG_DEBUG, "pinnacle: device GUID %08x%08x\n", dev->guid_hi, dev->guid_lo);
     return PINNACLE_OK;
 }
 
@@ -609,11 +552,10 @@ static pinnacle_status_t read_guid_deluxe(pinnacle_device_t *dev)
 
 pinnacle_status_t pinnacle_read_guid(pinnacle_device_t *dev, uint32_t *guid_hi, uint32_t *guid_lo)
 {
-    static const uint8_t req[10] = { 0x80, 0x03, 0x08 };
     dev->have_guid = 0;
     dev->guid_why[0] = 0;
-    if (dev->model && !dev->model->cr_config) {
-        pinnacle_status_t st = dev->model->fx2_board == PINNACLE_MODEL_FX2_DELUXE ? read_guid_deluxe(dev) : read_guid_a0(dev);
+    if (dev->model && dev->model->fx2_board == PINNACLE_MODEL_FX2_DELUXE) {
+        pinnacle_status_t st = read_guid_deluxe(dev);
         if (st != PINNACLE_OK)
             return st;
         *guid_hi = dev->guid_hi;
@@ -638,11 +580,9 @@ pinnacle_status_t pinnacle_read_guid(pinnacle_device_t *dev, uint32_t *guid_hi, 
             return PINNACLE_OK;
         }
     }
-    pinnacle_status_t st = config_exchange(dev, req, sizeof(req));
+    pinnacle_status_t st = read_guid_vendor(dev);
     if (st != PINNACLE_OK)
         return st;
-    if (!dev->have_guid)
-        return PINNACLE_ERR_USB_TRANSFER; /* short or malformed reply */
     *guid_hi = dev->guid_hi;
     *guid_lo = dev->guid_lo;
     return PINNACLE_OK;

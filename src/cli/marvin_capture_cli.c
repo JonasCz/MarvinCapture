@@ -516,8 +516,13 @@ static int print_device_table(FILE *f, const char *want)
     char table[4096];
     pin_device_table_text(devs, n, shown, table, sizeof(table), &no_driver, &behind_hub);
     fputs(table, f);
-    if (no_driver)
-        fprintf(f, "A device has no driver: bind WinUSB to it (e.g. with Zadig), see docs/usage.md.\n");
+    for (int i = 0; no_driver && i < shown; i++) {
+        char why[256];
+        if (devs[i].state == PIN_DEV_NO_DRIVER && pin_device_unavailable_reason(&devs[i], why, sizeof(why))) {
+            fprintf(f, "%s: %s.\n", devs[i].id, why);   /* the platform's remedy (pin_api.c) */
+            break;
+        }
+    }
     print_performance_recommendations(f, behind_hub);
     return 0;
 }

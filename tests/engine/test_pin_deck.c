@@ -36,7 +36,7 @@ int main(void)
 {
     pin_deck_timecode_t tc;
 
-    /* the Canon's answer from docs/deck-control.md: 00:01:33:06 */
+    /* the Canon's answer from docs/reference/deck-control.md: 00:01:33:06 */
     const uint8_t ok[8] = { 0x0c, 0x20, 0x51, 0x71, 0x06, 0x33, 0x01, 0x00 };
     CHECK(pin_deck_parse_timecode(ok, 8, &tc) == 0 && tc.valid, "valid answer parses");
     CHECK(tc.hour == 0 && tc.minute == 1 && tc.second == 33 && tc.frame == 6, "fields");

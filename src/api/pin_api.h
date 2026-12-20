@@ -87,7 +87,7 @@ typedef enum {
     PIN_ERR_NO_DRIVER,      /* Windows: device not bound to WinUSB */
     PIN_ERR_USB,
     PIN_ERR_FIRMWARE,       /* FPGA bitstream missing, unreadable or rejected; the error event says which */
-    PIN_ERR_NOT_READY,      /* device needs a power cycle (replug) */
+    PIN_ERR_NOT_READY,      /* the unit does not answer (not returned by this core; slot kept for the ABI) */
     PIN_ERR_NO_CAMERA,      /* DV: no camera / deck on the 1394 bus */
     PIN_ERR_DECK,           /* DV: AV/C command rejected */
     PIN_ERR_IO,             /* file system */
@@ -107,6 +107,8 @@ typedef enum {
 PIN_API uint32_t pin_api_version(void);          /* == PIN_API_VERSION */
 PIN_API const char *pin_version_string(void);    /* "marvin-core 1.0" */
 PIN_API const char *pin_app_version(void);       /* "1.0": the "version" of the top-level VERSION file */
+/* What the app is, for the About box of every GUI: one paragraph, plain text, no newline. */
+PIN_API const char *pin_app_about(void);
 PIN_API const char *pin_strerror(pin_status_t s);
 
 /* Optional. Where the FPGA bitstreams live. Searched in order: this dir,
@@ -138,7 +140,7 @@ typedef enum {
     PIN_DEV_PREPARING,      /* another process is loading firmware on it */
     PIN_DEV_IN_USE,         /* another process has it open */
     PIN_DEV_OPEN_HERE,      /* this process has it open */
-    PIN_DEV_NO_DRIVER,      /* Windows: needs WinUSB (Zadig) */
+    PIN_DEV_NO_DRIVER,      /* Windows: needs WinUSB (the setup installs it); macOS / Linux: no access */
     PIN_DEV_UNSUPPORTED,    /* a sibling model we recognise but don't drive yet */
 } pin_dev_state_t;
 
@@ -210,7 +212,7 @@ PIN_API const char *pin_perf_fix(int kind);
 
 /* Process-wide: whether a capture keeps one CPU core busy at idle priority, so the CPUs stay
  * out of the deep idle states whose wake-up latency makes analog captures lose frames
- * (docs/analog.md, "Power saving and capture reliability"). It runs next to the USB read loop
+ * (docs/reference/analog.md, "Power saving and capture reliability"). It runs next to the USB read loop
  * and costs one core's worth of power and heat. Takes effect when the next read loop starts.
  *   AUTO  (default) Linux: only when the /dev/cpu_dma_latency request (the better remedy) is
  *         refused; Android: always, since an app cannot make that request
@@ -537,13 +539,6 @@ typedef enum {
 } pin_sync_mode_t;
 
 PIN_API pin_status_t pin_set_sync_mode(pin_session_t *s, pin_sync_mode_t mode);
-/* Analog input: a USB bandwidth saving mode (docs/analog.md). The device scales the picture to
- * 360 wide, which halves the USB data rate (720x576 at 25 fps is 20.7 MB/s; two devices on one
- * USB 2.0 host controller exceed what its shared bus carries); the core widens every line back
- * to 720 by doubling each pixel, so frames, files and the status keep their size and only the
- * horizontal resolution is halved. Off by default. Takes effect at once while READY (the video
- * restarts); PIN_ERR_STATE during a capture. Survives an input switch. */
-PIN_API pin_status_t pin_set_analog_half_width(pin_session_t *s, int on);
 PIN_API pin_sync_mode_t pin_get_sync_mode(pin_session_t *s);
 
 /* ---- deck control (DV input) ------------------------------------------ */
@@ -577,7 +572,7 @@ PIN_API pin_status_t pin_deck(pin_session_t *s, pin_deck_cmd_t cmd);
 /* Every transport mode of the AV/C Tape Recorder/Player Subunit (PLAY c3: frame steps, slow,
  * x1, fast search, forward / reverse and their pauses; WIND c4: stop, rewind, high speed
  * rewind, fast forward), by name: the CLI's --play-mode NAME and --list-play-modes. A deck has
- * only some of them (only FASTEST FORWARD / REVERSE are mandatory); docs/deck-control.md. */
+ * only some of them (only FASTEST FORWARD / REVERSE are mandatory); docs/reference/deck-control.md. */
 typedef struct {
     const char *name;       /* "slow-rev-1" (lower case, as the CLI takes it) */
     const char *label;      /* "PLAY slow reverse 1" */
@@ -650,7 +645,7 @@ typedef struct {
     int supports_aspect;
     /* Appended. 1 if the format always splits into scenes, whatever pin_capture_opts_t's
      * scene_split says: HDV to MOV / MKV (its files take the stream's timing apart and must not
-     * run across another recording, see docs/hdv.md). A GUI shows its scene split option
+     * run across another recording, see docs/reference/hdv.md). A GUI shows its scene split option
      * checked and disabled for it; pin_format_scene_split_help() says why. */
     int scene_split_forced;
 } pin_format_info_t;
@@ -665,7 +660,7 @@ typedef struct {
  * the decoder had to conceal) are encoded again from the decoded, concealed pictures as MPEG-2
  * of the same size and bit rate; the files' timestamps start at 0 and run without gaps, and
  * they always split into scenes (scene_split_forced). If the machine cannot keep up with the
- * checking or the repairs, the capture ends with an error. See docs/hdv.md ("MOV and MKV"). */
+ * checking or the repairs, the capture ends with an error. See docs/reference/hdv.md ("MOV and MKV"). */
 PIN_API int pin_formats(pin_kind_t kind, pin_format_info_t *out, int max);
 PIN_API pin_status_t pin_format_info(pin_format_t f, pin_format_info_t *out);
 
@@ -1140,8 +1135,8 @@ typedef struct {
      *     with >= 90 % of their blocks missing (written zero-padded), analog repeated
      *     frames, HDV MOV / MKV frames that repeat a neighbour because their picture was lost;
      *   not in the output at all (so not in `frames`): DV frames lost in transit
-     *     whole (estimated from the DBC and the DIF sequence numbering, see
-     *     dv_reassembler.c; a frame that loses only some sequences, or only its
+     *     whole (estimated from the CIP DBC and the DIF block IDs, see
+     *     pin_dvunits.h; a frame that loses only some sequences, or only its
      *     first, comes out padded and counts as an error instead), DV units that
      *     cannot be parsed as a frame (frames_damaged), and HDV pictures lost
      *     after a format change because a file must start on a sequence header.
@@ -1322,6 +1317,8 @@ typedef enum {
 } pin_progress_mode_t;
 PIN_API pin_progress_mode_t pin_status_progress(const pin_status_snapshot_t *st, double idle_total_s,
                                                 double duration_total_s, double *fraction);
+/* The main window's title: "[Capturing <timecode> - ]<device> - MarvinCapture"; device_name NULL
+ * or "" (no unit selected): "[Capturing <timecode> - ]MarvinCapture". */
 PIN_API void pin_format_window_title(const pin_status_snapshot_t *st, const char *device_name,
                                      char *out, size_t cap);
 
@@ -2049,7 +2046,7 @@ PIN_API void pin_device_status_text(const pin_device_info_t *d, int capturing_he
 /* Tooltip for a device that can't be picked ("In use by another window (pid 123)", ...).
  * Returns 0 and "" for one that can (READY, OPEN_HERE), else 1. PIN_DEV_NO_DRIVER is
  * also what a failed permission check on macOS / Linux reports, so its text depends on
- * the platform (Windows: install WinUSB with Zadig; Linux: a udev rule; macOS: something
+ * the platform (Windows: the setup installs WinUSB; Linux: a udev rule; macOS: something
  * else holds the device). */
 PIN_API int pin_device_unavailable_reason(const pin_device_info_t *d, char *out, size_t cap);
 

@@ -26,7 +26,7 @@
  *            does; plus a PM QoS request of 0 us on /dev/cpu_dma_latency (when
  *            the node is writable) so the CPUs stay out of deep idle states
  *            for the duration, or a keep-busy thread instead (see
- *            pin_thread_set_keep_busy); docs/analog.md, "Power saving and
+ *            pin_thread_set_keep_busy); docs/reference/analog.md, "Power saving and
  *            capture reliability".
  *
  * Failing any of it is not an error: the thread just stays as it was.

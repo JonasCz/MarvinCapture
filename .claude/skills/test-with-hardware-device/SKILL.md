@@ -52,7 +52,7 @@ Switching between DV and analog is just another invocation (the next run's
 bring-up reloads the other FPGA bitstream); no replug needed.
 
 Warm start: a run finds out which design the FPGA already holds
-(`pinnacle_probe_fpga`, docs/startup.md "Warm start") and skips the upload when it
+(`pinnacle_probe_fpga`, docs/reference/startup.md "Warm start") and skips the upload when it
 is the wanted one, so back-to-back runs of the same kind start in 0.2 s (analog) /
 ~1 s (DV). The debug log says `FPGA: capture design already loaded, skipping the
 upload` / `OHCI design already loaded ...`. There is no switch to force the cold path any
@@ -121,4 +121,4 @@ User plays a QR-coded test DVD (frame number per frame) into S-Video and
 captures ~65 min in the GUI; analyze with
 `python analyze_qrcode_video.py "<file>.mkv" --max-duration 0` from
 `C:\Users\Jonas\Desktop\scripts\analyze-qrcode`. Baseline: 0 missing / 0 dup /
-0 undecodable. See `docs/analog.md`.
+0 undecodable. See `docs/reference/analog.md`.

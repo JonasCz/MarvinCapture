@@ -532,8 +532,13 @@ int pin_devsel_pick(const pin_device_info_t *devs, int n, pinnacle_output_t kind
         return -1;
     }
     if (d->state == PIN_DEV_NO_DRIVER) {
-        snprintf(err, err_cap, "the %s (%s) has no driver: bind WinUSB to it (e.g. with Zadig), see "
-                 "docs/usage.md", d->name, d->id);
+#ifdef _WIN32
+        snprintf(err, err_cap, "the %s (%s) has no WinUSB driver: run the MarvinCapture setup again (it installs "
+                 "the driver), then reconnect it", d->name, d->id);
+#else
+        snprintf(err, err_cap, "the %s (%s) cannot be opened (no access: on Linux the udev rule, see "
+                 "docs/usage.md)", d->name, d->id);
+#endif
         return -1;
     }
     if (d->state == PIN_DEV_UNSUPPORTED) {
@@ -573,21 +578,5 @@ int pin_devsel_choose(pinnacle_output_t kind, const char *want, char *id, size_t
     pin_str_copy(id, id_cap, devs[idx].id);
     if (info)
         *info = devs[idx];
-    return 0;
-}
-
-int pin_devsel_print_list(FILE *f, pinnacle_output_t kind)
-{
-    pin_device_info_t devs[16];
-    int n = pin_devsel_list(devs, 16);
-    char table[4096];
-    int no_driver = 0, behind_hub = 0;
-    pin_devsel_table_text(table, sizeof(table), devs, n, n > 16 ? 16 : n, (int)kind, &no_driver,
-                          &behind_hub);
-    fputs(table, f);
-    if (no_driver)
-        fprintf(f, "A device has no driver: bind WinUSB to it (e.g. with Zadig), see docs/usage.md.\n");
-    if (behind_hub)
-        fprintf(f, "%s\n", pin_usb_hub_hint_text());
     return 0;
 }

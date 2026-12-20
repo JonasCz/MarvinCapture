@@ -22,7 +22,7 @@
  * so with the test seam PIN_TEST_RETRY_REPLAY the engine holds frames back, holds a damaged
  * section until it is let go (the window, or the end of the capture) and releases everything in
  * order. The file and the frame counts must be the same as without retry, for
- *   - a raw EP 0x88 dump of a real camera (it has real losses: error frames, a held section),
+ *   - a dv image USB dump with losses (error frames, a held section),
  *   - an HDV transport stream (GOP slots, the continuity counter fix: one read, no change),
  * and the status must say the capture retries (retry_on) and, after it, how many sections.
  *

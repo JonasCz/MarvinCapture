@@ -166,7 +166,7 @@ typedef struct {
 typedef void (*pin_anacap_slot_fn)(void *user, const pin_anacap_slot_t *s);
 
 /* araw: the raw bytes as they go to the decoder (Y first, two bytes per pair, or one per pair
- * when decimated; lost records filled), in stream order. The rawcap .u8 format (docs/rawcap.md). */
+ * when decimated; lost records filled), in stream order. The rawcap .u8 format (docs/reference/rawcap.md). */
 typedef void (*pin_anacap_raw_fn)(void *user, const uint8_t *data, size_t len);
 
 /* ---- raw frame decoder (araw) ---- */

@@ -108,7 +108,6 @@ private final class StopFlag: @unchecked Sendable {
 /// in pin_devices_wait. There is no other polling.
 @MainActor @Observable
 final class WindowModel {
-    private static let defaultDeviceName = "Pinnacle Studio 500-USB"
     static let meterFloorDb = -60.0
     private static let meterDecayDbPerSecond = 30.0
 
@@ -1425,7 +1424,7 @@ final class WindowModel {
         set(\.deckAvailable, !isDvInput || st.camera_present != 0)
         set(\.deckCanEject, isDvInput ? st.deck_can_eject : 0)
 
-        set(\.windowTitle, Pin.formatWindowTitle(st, deviceName: selectedDevice?.displayName ?? Self.defaultDeviceName))
+        set(\.windowTitle, Pin.formatWindowTitle(st, deviceName: selectedDevice?.displayName))
     }
 
     /// Assigns only when the value changed: an @Observable setter notifies even for an equal value, which

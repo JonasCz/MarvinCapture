@@ -167,7 +167,7 @@ which search the camera takes and its speed ("Reverse search: PLAY 4D, 9x real t
 many winds were by search and by REW (`retry_searches`, `retry_search_op`, `retry_search_speed`).
 
 What the AV/C Tape Recorder/Player Subunit Specification 2.4 (TA 2004005) says (see
-[deck-control.md](deck-control.md#reverse-search-and-other-transport-commands)): FASTEST REVERSE
+[deck-control.md](reference/deck-control.md#reverse-search-and-other-transport-commands)): FASTEST REVERSE
 (`4f`) is **mandatory** for every tape subunit, FAST REVERSE 1..6 optional, faster with the
 number; a deck may take any FAST n as its only speed, so the first probe normally succeeds and the
 others are for decks that do not follow the spec. WIND "typically" unloads the heads from the
@@ -259,7 +259,7 @@ per session (kept across captures while the device is open); they are not stored
 ## Testing it without a dirty tape
 
 Not possible in this version: `MarvinPlayoutDV` ran on the vendor bitstream and was removed on
-2026-12-19. The virtual deck comes back on our `dvout` image ([playout.md](playout.md)); its
+2026-12-19. The virtual deck comes back on our `dvout` image ([playout.md](reference/playout.md)); its
 dirt seam (`src/playout/pout_dirt.h`) is still in the tree. How it worked:
 
 `MarvinPlayoutDV` on a second unit was a virtual deck that answers AV/C (PLAY, REW, TIME CODE, wind at

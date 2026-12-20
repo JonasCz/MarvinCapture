@@ -4,13 +4,13 @@ How the host talks to the device once the FPGA bitstream is loaded. Start with
 [hardware.md](hardware.md) for the endpoints. How the 1394 link is brought up
 step by step is in [startup.md](startup.md), AV/C deck control in
 [deck-control.md](deck-control.md), and how to run and verify a capture in
-[usage.md](usage.md).
+[usage.md](../usage.md).
 
 > **Reference only.** Since 2026-12-19 the app no longer uses the vendor FX2 firmware or the
 > vendor FPGA bitstreams: it runs on our own firmware and our own `dv` image, which drives the
 > FireWire chip through a PCI tunnel and sends its records on EP 0x82 / EP 0x86 (no EP 0x88)
-> ([startup.md](startup.md), [handoff/stream-format.md](handoff/stream-format.md),
-> [handoff/phase2-dv-capture.md](handoff/phase2-dv-capture.md)). This page describes the vendor
+> ([startup.md](startup.md), [handoff/stream-format.md](../handoff/stream-format.md),
+> [handoff/phase2-dv-capture.md](../handoff/phase2-dv-capture.md)). This page describes the vendor
 > OHCI bitstream's command channel and EP 0x88 framing as reverse-engineered; the AV/C and
 > IEC 61883 parts still apply.
 
@@ -51,7 +51,7 @@ bits 15:0   device RAM address    (payload messages)
 | 8 | block write to device RAM (`len` bytes follow) |
 | 9 | block read / device→host data (`len` bytes follow) |
 | 10 | OHCI `IntEvent` report |
-| 11 | isochronous transmit only (EP 0x06): `0xb0000000 \| first<<26 \| seq&0x3f`, most likely "wait until transmit packet `seq` has gone out"; see [handoff/playout-feasibility.md](handoff/playout-feasibility.md) |
+| 11 | isochronous transmit only (EP 0x06): `0xb0000000 \| first<<26 \| seq&0x3f`, most likely "wait until transmit packet `seq` has gone out"; see [handoff/playout-feasibility.md](../handoff/playout-feasibility.md) |
 
 So the sequences we had been replaying blind are readable now. For example
 `00 04 01 20 | 00 90 00 00` is "write OHCI `0x400`
@@ -138,7 +138,7 @@ reading EP 0x88 too; the stop sequence does.
 **A quiet camera looks exactly like a wedged device.** The `05`/`06` status reads
 around the bitstream are checked (`PINNACLE_ERR_NOT_READY`, "needs a physical
 power cycle"), and `IR0.ContextControl` read back with `run` and `active` set
-and `dead` clear says the receiver is fine. See [usage.md](usage.md).
+and `dead` clear says the receiver is fine. See [usage.md](../usage.md).
 
 **Receive must be queued, not synchronous.** With one synchronous
 `libusb_bulk_transfer()` at a time the endpoint is unserviced between transfers,
@@ -147,7 +147,7 @@ keeps ~80 URBs outstanding. The read loop is a ring of asynchronous transfers,
 each resubmitted from its completion callback and consumed strictly in
 submission order; the EP 0x84 status drain rides the same event loop so only one
 thread calls `libusb_handle_events()`. Queue depth and disk-stall handling are
-in [usage.md](usage.md).
+in [usage.md](../usage.md).
 
 **Nothing is sent during steady streaming.** The isochronous receive context is
 a "listen forever" switch: no keepalive, no timer, no watchdog anywhere in the

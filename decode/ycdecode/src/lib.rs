@@ -3,6 +3,7 @@
 //! through the C ABI below (`include/marvindecode.h`); one build per CPU level.
 
 pub mod bench;
+pub mod composite;
 pub mod decoder;
 mod lanes;
 mod pipeline;
@@ -34,6 +35,8 @@ pub struct McdConfig {
 pub const MCD_NO_TBC: u32 = 1;
 pub const MCD_NO_DELAY_LINE: u32 = 2;
 pub const MCD_FORCE_COLOUR: u32 = 4;
+/// Composite: the 1-D (band-pass) Y/C separation instead of the 2-D Transform PAL filter.
+pub const MCD_SEP_1D: u32 = 8;
 
 #[repr(C)]
 pub struct McdFrame {
@@ -88,6 +91,7 @@ fn to_config(c: &McdConfig) -> Config {
         delay_line: c.flags & MCD_NO_DELAY_LINE == 0,
         force_colour: c.flags & MCD_FORCE_COLOUR != 0,
         threads: 0,
+        sep: if c.flags & MCD_SEP_1D != 0 { decoder::Sep::OneD } else { decoder::Sep::Transform },
     }
 }
 

@@ -3,7 +3,7 @@
 > **The `MarvinRawCapture` program was removed** (2026-12-19), with its FPGA design
 > `fpga-rawcap.bin` and the core code behind it (`pinnacle_rawcap.c`, `rawcap_stream.c`,
 > `pin_rawsrc.c`). Our `araw` image replaces it: `MarvinFpgaTool fw-acap-capture` captures raw
-> samples with it now ([fpga-tool.md](fpga-tool.md), [handoff/acap-image.md](handoff/acap-image.md)),
+> samples with it now ([fpga-tool.md](fpga-tool.md), [handoff/acap-image.md](../handoff/acap-image.md)),
 > and the app will later. The software decoder in `decode/` stays and is meant for `araw` captures.
 > This page describes the removed program; the measurements (sample clock, audio clock, Y/C order)
 > are properties of the hardware and still hold.
@@ -12,7 +12,7 @@
 Studio 700-USB, plus line-in audio. Nothing is decoded on the device. The output is for software
 decoders such as cvbs-decode / vhs-decode (`https://github.com/oyvindln/vhs-decode`). The program
 uses our own FPGA design, `firmware/fpga-rawcap.bin`. Its source, stream format and registers are
-in [fpga/rawcap/README.md](../fpga/rawcap/README.md).
+in [fpga/rawcap/README.md](../../fpga/rawcap/README.md).
 
 The 700-USB is the only model where it is tested. The 710-USB and MovieBox Deluxe are likely
 wired the same, but that is not checked. The 500/510 are not supported.
@@ -207,7 +207,7 @@ coder-on SHORT/LOST records are a separate FPGA bug (the coder hold against the 
   on the captures at both phases (VHS, bars, NTSC tape, bad tape, DVD, free-run: phase found after
   4 lines, Y first in every record after; no-signal and composite: unknown):
   `test_pin_acap --u8 FILE OFFSET`. The line coder needs the phase too (register 2a b3): the host
-  starts with the coder off and switches it on once the phase is known ([handoff/acap-image.md](handoff/acap-image.md)
+  starts with the coder off and switches it on once the phase is known ([handoff/acap-image.md](../handoff/acap-image.md)
   section 6). rawcap itself (the old image) still writes the order it got.
 - **A usable clamp in free-run (to solve).** The SAA7113 has no clamp input: the clamp pulse (HCL)
   comes from its own horizontal PLL, so with HPLL open it lands anywhere in the line and the

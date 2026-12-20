@@ -78,7 +78,7 @@ const char *pinnacle_mode_name(pinnacle_mode_t mode)
  * the 4 KiB here is only what the table asks for: pinnacle_mode_usbq_fw clamps DV reads to 512 B
  * (same queued time) unless the running firmware advertises FX2FW_FEAT_ZEROLENIN in its PROBE reply
  * (fx2-own-firmware.md section 19 PENDING 2; a runtime check, no compile-time switch).
- * acap 8 KiB (docs/analog.md:
+ * acap 8 KiB (docs/reference/analog.md:
  * no losses at 8 / 4 KiB on the Intel xHCI host that lost data at 64 KiB). OUT: the images' chunk (32 x
  * 512 = 16 KiB, register 23 / IT 61 default), alternated between EP 0x02 and EP 0x06. */
 typedef struct {
@@ -129,7 +129,7 @@ int pinnacle_mode_usbq(pinnacle_mode_t mode, pinnacle_platform_t platform, unsig
                                                               : "64 MB in all";
 #if defined(__linux__)
     /* desktop Linux has the same usbfs budget as a phone: usbfs_memory_mb, 16 MB for all usbfs users
-     * of the system by default (vendor era: pinnacle_stream.c kept 4 MB); 14 MB leaves room for the
+     * of the system by default; 14 MB leaves room for the
      * other endpoints and processes */
     if (platform == PINNACLE_PLATFORM_DESKTOP) {
         cap_total = 14u << 20;

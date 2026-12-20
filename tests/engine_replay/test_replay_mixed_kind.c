@@ -18,7 +18,7 @@
 
 /*
  * ctest: a tape with DV, then HDV, then DV again (dvusb-dv-hdv-dv.bin: PAL DV 14
- * frames, HDV 1080i 50 pictures, NTSC DV 30 frames, as one EP 0x88 stream), captured
+ * frames, HDV 1080i 50 pictures, NTSC DV 30 frames, as one dv image stream), captured
  * end to end through pin_api.h on the replay device from its start to its end:
  *   - to files (raw DV / raw HDV, no scene split): "name.dv" with every PAL frame,
  *     "name-0002.m2t" starting with PAT, PMT and a picture with a sequence header,
