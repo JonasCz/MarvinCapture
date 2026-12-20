@@ -291,6 +291,16 @@ comb", "Tape comb", "NTSC").
   up in < 1 s; composite 3-D on 8 threads in 2.2 s, on 4 threads (a laptop-class CPU, estimated from
   these) in ~9 s; with 2 threads composite 3-D is too slow and stops with DECODE_SLOW after ~16 s (80 %
   of 87 MB at 4.3 MB/s of growth). (The speed work itself is a to-do: section 8.)
+- **Hardware** (Linux rig, 2026-12-20, logs in build/hw-tests-decspeed-2026-12-20; the 700 playing the
+  avsync clip into the 500's composite, araw, the line coder on: ~4 MB/s on USB, so the 87 MB buffer
+  holds ~21 s of it): `MARVINDECODE_THREADS=1` (3-D comb ~0.39x on that host): the REC line went
+  "behind 14.3 s (buffer 62 %)" ... "behind 18.0 s (buffer 78 %)", then DECODE_SLOW after 30 s
+  ("it fell further behind for 20 s (18.3 s behind now)"), exit 4, the file 293 frames, 0 dropped,
+  0 repeated, 0 thrown away. Default threads (5): 40 s, 1000 frames, 0 dropped, the buffer 152 KiB at
+  most, never behind. Without a signal the decoder is fast (unlocked frames). Seen on the way: the
+  700's playout from this tree (main's aplay.rbf, md5 600a0d1a..., the coded playout) stopped after
+  ~3 s twice ("EP 02: transfer timed out (6656 of 16384 bytes)"); the comb agent's build (aplay.rbf
+  d9600841...) played fine: not this work's, for the aplay owner.
 - Tests: test_pin_keepup (a modelled ring: 3 s stall at 1.5x absorbed, 2.6 s at 29 MB/s absorbed, a 2 s
   stall at 1.05x absorbed, 0.95x stopped after 20 s before a loss, 0.5x S-Video stopped at 80 %, a 4 s
   stall at 29 MB/s stopped); test_pin_asrc keepup (the unit model at its own pace through the real
