@@ -17,7 +17,7 @@
  */
 
 /*
- * What MarvinPlayoutDV does when the tape changes format under the head: DV with HDV, DV PAL with
+ * What the DV playout does when the tape changes format under the head: DV with HDV, DV PAL with
  * NTSC, HDV 1080i with 720p (a tape with mixed recordings, pout_tape.h). EVERYTHING HERE IS A
  * GUESS. Nobody has yet observed what a real camera sends over FireWire when its tape switches
  * format, so the whole behaviour sits in one small table, one entry per kind of switch, that is
@@ -46,7 +46,7 @@
  *                   encoder/decoder chain restarts on a new sequence.
  * If several things change at once the switch counts as the most severe: KIND, then HDV_FMT, then STD.
  *
- * For experiments the table can be overridden (MarvinPlayoutDV --switch, pout_switch_set()):
+ * For experiments the table can be overridden (pout_switch_set()):
  *     KIND=gap:SEC,blank:SEC,reset:0|1,restart:0|1       KIND is std, hdv-format or kind
  * Keys not mentioned keep their current value.
  */

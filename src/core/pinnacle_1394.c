@@ -569,17 +569,17 @@ int p1394_avc(pinnacle_1394_t *l, uint16_t node, const uint8_t *cmd, unsigned le
     return -1;
 }
 
-/* --- AT packets without waiting (for use while something else owns EP 0x84) ---
+/* --- AT packets without waiting (for use while a read loop owns the event stream) ---
  *
- * p1394_submit() blocks in p1394_pump(), a synchronous libusb read of EP 0x84:
- * fine when nothing else is streaming, wrong once pinnacle_stream_read_loop_ex()
- * has its own transfer outstanding on that endpoint (a second reader can take
- * a record the loop's transfer should have had), and a blocking wait on the USB
- * thread holds up the resubmission of the EP 0x88 queue.
+ * p1394_submit() blocks in p1394_pump(), which reads the transport's events itself:
+ * fine when nothing else is streaming, wrong once a capture's read loop (pin_fpkt)
+ * delivers the event records (a second reader can take a record the loop should
+ * have had), and a blocking wait on the USB thread holds up the loop's
+ * resubmissions.
  *
  * So while streaming, AT packets are only *written* (p1394_send()), and their
- * xferStatus writeback is picked up from whatever already went through
- * p1394_parse_ep84() -- the stream loop's own EP 0x84 completion handler. One
+ * xferStatus writeback is picked up from the event records the read loop has
+ * already handed to the transport. One
  * packet is in flight at a time (the single AT descriptor slot); the write
  * responses we owe go before a queued AV/C command, because a camera waiting
  * for one answers new commands with ack_busy. */
@@ -704,7 +704,7 @@ int p1394_avc_begin(pinnacle_1394_t *l, uint16_t node, const uint8_t *cmd, unsig
     return 0;
 }
 
-/* Call every tick (after feeding new EP 0x84 bytes to p1394_parse_ep84()).
+/* Call every tick (after the read loop has handed the new event records to the transport).
  * Returns >0 = response length in resp (command complete, whether accepted
  * or rejected -- the caller checks resp[0] same as p1394_avc()), 0 = still
  * pending, -1 = not delivered, timed out or no async command in flight.
@@ -866,8 +866,8 @@ void p1394_config_rom_build(uint32_t rom[ROM_WORDS], uint32_t guid_hi, uint32_t 
 /* --- PHY access, bus reset -------------------------------------------------
  *
  * Through PhyControl, unless the transport has its own access (the tunnel waits for wrReg to
- * clear, as OHCI 1.1 5.12 wants). These are the vendor's messages exactly: a write is one
- * register write, sent after delay ms, then EP 0x84 drained. */
+ * clear, as OHCI 1.1 5.12 wants). A write is one register write, sent after delay ms, then the
+ * transport's events processed. */
 
 /* PHY register access through PhyControl: rdReg (bit 15) + regAddr, and the
  * value comes back in PhyControl bits 23:16 once rdDone (bit 31) is set;
@@ -908,38 +908,6 @@ int p1394_bus_reset(pinnacle_1394_t *l)
     if (p1394_phy_read(l, 1, &phy) != 0)
         return -1;
     return p1394_phy_write(l, 1, (uint8_t)(phy | 0x40), 4);
-}
-
-int p1394_take_bus_reset(pinnacle_1394_t *l)
-{
-    uint32_t v = 0;
-    if (p1394_reg_read(l, 0x080, &v) != 0)          /* IntEvent */
-        return -1;
-    if (!(v & 0x00020000u))                         /* busReset */
-        return 0;
-    if (p1394_reg_write(l, 0x084, 0x00020000u) != 0)
-        return -1;
-    return 1;
-}
-
-int p1394_ensure_root(pinnacle_1394_t *l)
-{
-    uint32_t id = 0;
-    uint8_t phy = 0;
-    if (p1394_reg_read(l, OHCI_NODE_ID, &id) != 0)
-        return -1;
-    if (id & 0x40000000u)                           /* NodeID bit 30: root */
-        return 0;
-    /* PHY register 1: RHB (bit 7) makes this PHY take root at the next tree identify, IBR (bit 6)
-     * starts that bus reset; the gap count stays. RHB stays set, so later resets keep us root. */
-    if (p1394_phy_read(l, 1, &phy) != 0 || p1394_phy_write(l, 1, (uint8_t)(phy | 0xc0), 4) != 0)
-        return -1;
-    sleep_ms(50);
-    if (p1394_read_topology(l) != 0)
-        return -1;
-    if (p1394_take_bus_reset(l) < 0 || p1394_reg_read(l, OHCI_NODE_ID, &id) != 0)
-        return -1;
-    return (id & 0x40000000u) ? 0 : 1;
 }
 
 int p1394_link_init(pinnacle_1394_t *l)
