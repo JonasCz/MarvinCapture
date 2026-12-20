@@ -659,6 +659,13 @@ typedef struct {
     unsigned stale_no;                /* frame + 1 whose rows 10-19 come stale (0: none) */
     uint8_t stale[576];
     int partial_first;                /* first a part frame at pair 0 (the real decoder's first) */
+    /* source phase jumps: frame n + 1 starts fp + jump[n] pairs after frame n (njump_frames > 0;
+     * the frames are numbered by this decoder, start pairs kept in start_of) */
+    unsigned njump_frames;
+    int64_t *jump;
+    int64_t *start_of;
+    int64_t next_start;
+    unsigned next_no;
     int64_t shift_from, shift_pairs;  /* frames from shift_from on report their start moved */
 } fdec_t;
 
@@ -692,6 +699,32 @@ static int fdec_push(void *ctx, const uint8_t *data, size_t len)
         int64_t pair = (int64_t)(d->bytes / d->bpp);
         unsigned sub = (unsigned)(d->bytes % d->bpp);
         d->bytes++;
+        if (d->njump_frames) {
+            if (sub == 0 && pair == d->next_start) {
+                unsigned n = d->next_no;
+                if (d->have_cur) {
+                    fdec_emit(d, d->cur_frame_start);
+                    d->ready_no = n - 1;
+                    uint32_t u = n - 1;   /* its number in the frame (UYVY / YUY2 as fdec_emit) */
+                    uint8_t b[4] = { (uint8_t)u, (uint8_t)(u >> 8), (uint8_t)(u >> 16), (uint8_t)(u >> 24) };
+                    if (d->yuyv) {
+                        d->frame[0] = b[1]; d->frame[1] = b[0]; d->frame[2] = b[3]; d->frame[3] = b[2];
+                    } else {
+                        memcpy(d->frame, b, 4);
+                    }
+                }
+                d->cur_frame_start = pair;
+                d->have_cur = 1;
+                if (n < d->njump_frames) {
+                    d->start_of[n] = pair;
+                    d->next_start = pair + d->fp + d->jump[n];
+                } else {
+                    d->next_start = INT64_MAX;
+                }
+                d->next_no = n + 1;
+            }
+            continue;
+        }
         int64_t rel = pair - d->f0;
         if (rel < 0)
             continue;
@@ -1154,6 +1187,191 @@ static void test_araw_relock(void)
     CHECKEQ(a.aligned, 0, "unaligned");
 }
 
+/* ------------------------------------------------------------------ repeated source phase jumps */
+
+/* The source's frame timing jumps again and again (a VCR / player stopped and started, an edit):
+ * random phases, and ten jumps of +0.42 frame in a row. The grid stays (owner 2026-12-20: no
+ * re-align), so after every jump each fresh frame's audio starts within half a frame of the frame
+ * (the offset never accumulates), the audio stays continuous at exactly a slot's samples, and a jump
+ * costs at most one repeated or dropped frame. acap: extra lines at a field end (the synth); araw: the
+ * decoder's frames start that much later. */
+
+#define NJUMP 26
+#define JUMP_EVERY 7   /* frames between jumps */
+
+static void jump_plan(int ntsc, int64_t *lines, unsigned seed)
+{
+    unsigned lpf = ntsc ? 525 : 625;
+    uint32_t r = seed;
+    for (unsigned j = 0; j < NJUMP; j++) {
+        r = r * 1103515245u + 12345u;
+        if (j >= 8 && j < 18)
+            lines[j] = (int64_t)(lpf * 42 / 100);   /* +0.42 frame, ten times */
+        else
+            lines[j] = 1 + (int64_t)((r >> 8) % (lpf - 1));
+    }
+}
+
+typedef struct {
+    int64_t off_min, off_max;
+    unsigned fresh, lost, slots;
+    unsigned worst_seg;   /* most repeats / drops between two jumps */
+} jump_res_t;
+
+/* offsets of the fresh slots; frame_sample(n) = sample where frame n starts */
+static void jump_eval(const rec_t *r, const pin_anacap_stats_t *st, int64_t (*frame_sample)(void *, int64_t), void *u,
+                      unsigned first_jump_frame, int row_idx, jump_res_t *res)
+{
+    memset(res, 0, sizeof(*res));
+    res->off_min = INT64_MAX;
+    res->off_max = INT64_MIN;
+    res->slots = r->n;
+    int64_t last = -1;
+    unsigned seg_lost[NJUMP + 2];
+    memset(seg_lost, 0, sizeof(seg_lost));
+    for (unsigned k = 0; k < r->n && k < MAXSLOTS; k++) {
+        /* the frame is identified by its first field's rows (its position is that field's start; NTSC's
+         * first field is the bottom one): row_idx into row_frame, or -1 = row 0's number */
+        int64_t n = row_idx < 0 || r->frame_no[k] < 0 ? r->frame_no[k] : (int64_t)(int32_t)r->row_frame[k][row_idx];
+        /* (a damaged frame patched from the frame before can read as that frame: a repeat too) */
+        if ((r->flags[k] & (PIN_ANACAP_V_REPEATED | PIN_ANACAP_V_BLACK)) || n < 0 || n <= last) {
+            int64_t seg = last < (int64_t)first_jump_frame ? 0 : 1 + (last - first_jump_frame) / JUMP_EVERY;
+            if (seg > NJUMP)
+                seg = NJUMP;
+            seg_lost[seg]++;
+            continue;
+        }
+        if (last >= 0 && n > last + 1) {
+            /* frames skipped (dropped) */
+            int64_t seg = last < (int64_t)first_jump_frame ? 0 : 1 + (last - first_jump_frame) / JUMP_EVERY;
+            seg_lost[seg > NJUMP ? NJUMP : seg] += (unsigned)(n - last - 1);
+        }
+        last = n;
+        res->fresh++;
+        int64_t off = (int64_t)r->first_sample[k] - frame_sample(u, n);
+        if (getenv("JUMP_DEBUG"))
+            printf("    slot %u frame %lld off %lld flags %x\n", k, (long long)n, (long long)off, r->flags[k]);
+        res->off_min = off < res->off_min ? off : res->off_min;
+        res->off_max = off > res->off_max ? off : res->off_max;
+    }
+    for (unsigned i = 0; i <= NJUMP; i++) {
+        res->lost += seg_lost[i];
+        if (seg_lost[i] > res->worst_seg)
+            res->worst_seg = seg_lost[i];
+    }
+    (void)st;
+}
+
+static int64_t acap_frame_sample(void *u, int64_t n)
+{
+    const asyn_t *s = u;
+    return n >= 0 && n < 4096 && s->frame_pos[n] ? (int64_t)s->frame_pos[n] - 1 : INT64_MIN / 4;
+}
+
+static void jump_check(const char *what, int ntsc, const rec_t *r, const pin_anacap_stats_t *st, const jump_res_t *jr)
+{
+    int64_t half = ntsc ? 800 : 960;   /* half a slot, samples (NTSC 800.8) */
+    printf("  %s: %u slots, %u fresh, %u repeated / dropped (worst %u between two jumps), audio - frame start %lld .. %lld samples\n",
+           what, jr->slots, jr->fresh, jr->lost, jr->worst_seg, (long long)jr->off_min, (long long)jr->off_max);
+    CHECK(r->order_ok && r->audio_ok, "jumps: slots in order, each with exactly its samples (1920 / 8008 per 5)");
+    CHECKEQ(st->audio_fill + st->audio_gaps + st->audio_jumps, 0, "jumps: audio continuous");
+    CHECK(jr->off_min >= -half && jr->off_max <= half + 1, "jumps: every fresh frame's audio within half a frame (not cumulative)");
+    CHECK(jr->worst_seg <= 1, "jumps: at most one repeated or dropped frame per jump");
+    CHECK(jr->lost <= NJUMP, "jumps: at most one per jump in all");
+    CHECK(jr->fresh + jr->lost + 2 >= jr->slots, "jumps: the other slots show fresh frames");
+}
+
+static void test_acap_jumps(int ntsc, unsigned seed)
+{
+    printf("acap %s: %d source phase jumps\n", ntsc ? "NTSC" : "PAL", NJUMP);
+    rec_t r;
+    rec_init(&r, ntsc);
+    pin_anacap_t *c = mk(&r, PIN_ANACAP_ACAP, ntsc, NULL, NULL);
+    asyn_t s;
+    asyn_init(&s, ntsc, 0);
+    s.on_record = to_record;
+    s.user = c;
+    int64_t lines[NJUMP];
+    jump_plan(ntsc, lines, seed);
+    /* the jumps: extra lines at the end of the first field of frame 5 + 7 j (generator line of that
+     * field's start: the stream starts 25 lines before frame 0, fields shift with the lines added) */
+    int64_t add = 0;
+    unsigned first = 5;
+    /* generator line of frame 0's start (its first field's F change) */
+    int64_t g0 = ((int64_t)s.fchg[s.g.first_f] - (int64_t)s.start_line + s.lpf) % s.lpf;
+    for (unsigned j = 0; j < NJUMP; j++) {
+        int64_t f = first + (int64_t)JUMP_EVERY * j;
+        s.xl[s.nxl++] = (asyn_ev_t){ g0 + (int64_t)s.lpf * f + add, lines[j], 0 };
+        add += lines[j];
+    }
+    asyn_start(&s);
+    int64_t frames = first + (int64_t)JUMP_EVERY * NJUMP + 6;
+    asyn_run(&s, (int64_t)((frames + 0.3) * s.lpf * s.ppl) + add * s.ppl);
+    asyn_pad(&s);
+    pin_anacap_finish(c);
+    const pin_anacap_stats_t *st = pin_anacap_stats(c);
+    jump_res_t jr;
+    /* row_frame holds rows 10, 11, ...: 10 is in the top field, 11 in the bottom one */
+    jump_eval(&r, st, acap_frame_sample, &s, first, s.g.first_f == s.g.top_f ? 0 : 1, &jr);
+    jump_check("acap", ntsc, &r, st, &jr);
+    pin_anacap_free(c);
+}
+
+typedef struct {
+    const asyn_t *s;
+    const fdec_t *d;
+} araw_fs_t;
+
+static int64_t araw_frame_sample(void *u, int64_t n)
+{
+    const araw_fs_t *a = u;
+    if (n < 0 || (unsigned)n >= a->d->njump_frames)
+        return INT64_MIN / 4;
+    return asyn_first_sample_at(a->s, a->d->start_of[n]);
+}
+
+static void test_araw_jumps(int ntsc, unsigned seed)
+{
+    printf("araw %s: %d source phase jumps\n", ntsc ? "NTSC" : "PAL", NJUMP);
+    rec_t r;
+    rec_init(&r, ntsc);
+    asyn_t s;
+    asyn_init(&s, ntsc, 1);
+    fdec_t d;
+    fdec_init(&d, &s);
+    unsigned first = 5;
+    unsigned nf = first + JUMP_EVERY * NJUMP + 8;
+    int64_t lines[NJUMP];
+    jump_plan(ntsc, lines, seed);
+    d.njump_frames = nf;
+    d.jump = calloc(nf, sizeof(int64_t));
+    d.start_of = calloc(nf, sizeof(int64_t));
+    for (unsigned j = 0; j < NJUMP; j++)
+        d.jump[first + JUMP_EVERY * j] = lines[j] * s.ppl;
+    d.next_start = asyn_raw_frame0(&s);
+    raw_tw_t tw = { &d, 0, 0, 0 };
+    pin_anacap_t *c = mk(&r, PIN_ANACAP_ARAW, ntsc, raw_tweak, &tw);
+    s.on_record = to_record;
+    s.user = c;
+    asyn_start(&s);
+    int64_t end = d.next_start;
+    for (unsigned n = 0; n + 2 < nf; n++)
+        end += d.fp + d.jump[n];
+    asyn_run(&s, end + (int64_t)(0.3 * d.fp));
+    asyn_pad(&s);
+    pin_anacap_finish(c);
+    const pin_anacap_stats_t *st = pin_anacap_stats(c);
+    CHECKEQ(st->aligned, 1, "aligned");
+    araw_fs_t a = { &s, &d };
+    jump_res_t jr;
+    jump_eval(&r, st, araw_frame_sample, &a, first, -1, &jr);
+    jump_check("araw", ntsc, &r, st, &jr);
+    pin_anacap_free(c);
+    free(d.frame);
+    free(d.jump);
+    free(d.start_of);
+}
+
 /* araw with a hold too small: records before the phase go as they came (counted) */
 static void test_araw_hold_limit(void)
 {
@@ -1373,6 +1591,12 @@ int main(int argc, char **argv)
     test_araw();
     test_araw_phase();
     test_araw_relock();
+    test_acap_jumps(0, 7);
+    test_acap_jumps(0, 99);
+    test_acap_jumps(1, 7);
+    test_araw_jumps(0, 7);
+    test_araw_jumps(0, 99);
+    test_araw_jumps(1, 7);
     test_araw_hold_limit();
     test_coder_policy();
     test_swdec_adapter();
