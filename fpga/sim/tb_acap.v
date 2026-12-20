@@ -25,6 +25,17 @@
 //           period index and edge count (GLITCH / MISS p dbc), arms the trace (3a = 0d) before the
 //           stream, reads 36-3c and one trace page over I2C after it (REG / TPAGE lines) and dumps the
 //           whole ring (TRACE lines, by hierarchy) for check_acapdiag.py.
+//           AC-link (acap-image.md section 16.5): +bclk_hi=PS BIT_CLK high time (default half of 81.38 ns;
+//           EMP202 36-45 ns) +bclk_jit=PS random +-jitter per half period +bclk_seed=N;
+//           +runt_every=N one runt pulse on BIT_CLK at the FPGA pin only (the codec does not see it) in
+//           every N-th codec frame, at frame bits 10, 30, 60, 85, 150 in turn (+runt_bits=B: always B),
+//           +runt_w=PS its width (default 3000), in BIT_CLK's low phase (a false rising edge); logged
+//           as RUNT <codec frame> <bit>; +runt_sweep=1 puts it 1..18 ns before the next rising edge
+//           instead; +dip_every=N a dip (low for +runt_w) 0..20 ns after a rising edge, logged DIP;
+//           +bclk_stop_hi=1 the pin floats high while the codec's BIT_CLK is stopped; +sdi_tco=PS the
+//           codec's SDATA_IN clock-to-output (default 5000). +tco=PS: SYNC / SDATA_OUT reach the codec this much after the
+//           FPGA's register (default 13000: the STA's ifclk / ac_bitclk -> pad times); the bench checks
+//           the codec's 10 ns setup / hold at its falling edges (ERROR ... SETUP / HOLD).
 // LLC_PLL (parameter): the image's LLC clock direct from the pin (0, the default images) or through
 // PLL1 (1, the _pll images; acap_pll_model.v);
 // SLIP_GUARD: araw's raw slip guard (acap_llc.v) built (1) or not.
@@ -39,6 +50,7 @@ module tb_acap;
     parameter integer CODER_2D = 1, CODER_CSETS = 3, CODER_DECI = 1;
     parameter integer LLC_PLL = 0, SLIP_GUARD = 1;
     parameter integer DIAG = 0;
+    parameter integer ACDIAG = 0;
     localparam T = 1250;                     // quarter of a 200 kHz I2C bit
     localparam real IFH = 500.0 / IFCLK_MHZ;
     reg ifclk = 0, llc = 0, bclk_osc = 0;
@@ -109,7 +121,18 @@ module tb_acap;
             #3 gl = 0; n_glitch = n_glitch + 1;
         end
     end
-    always #40.6901 bclk_osc = ~bclk_osc;    // 562.5 LLC per 256 BIT_CLK, as on the board
+    // BIT_CLK: 81.38 ns (562.5 LLC per 256 BIT_CLK, as on the board), high time +bclk_hi, jitter +bclk_jit
+    integer bclk_hi = 40690, bclk_jit = 0, bclk_seed = 7;
+    initial begin
+        if (!$value$plusargs("bclk_hi=%d", bclk_hi)) bclk_hi = 40690;
+        if (!$value$plusargs("bclk_jit=%d", bclk_jit)) bclk_jit = 0;
+        if (!$value$plusargs("bclk_seed=%d", bclk_seed)) bclk_seed = 7;
+    end
+    always begin
+        #((bclk_osc ? bclk_hi : 81380 - bclk_hi) / 1000.0 +
+          (bclk_jit != 0 ? ($random(bclk_seed) % (bclk_jit + 1)) / 1000.0 : 0.0));
+        bclk_osc = ~bclk_osc;
+    end
 
     wire flaga, flagb, flagc, flagd;
     reg  m_scl = 1, m_sda = 1;
@@ -132,6 +155,39 @@ module tb_acap;
         codec_test = 1; $display("  codec: RESET# released with SYNC %b SDATA_OUT %b: test mode, no BIT_CLK", sync, sdo);
     end
     wire bclk = bclk_osc && codec_run;
+    // the FPGA's BIT_CLK pin: the codec's BIT_CLK plus injected runts (+runt_every) and dips
+    // (+dip_every); +bclk_stop_hi: the pin reads high while the codec's BIT_CLK is stopped (floating)
+    reg  runt = 0, dip = 0;
+    integer stop_hi = 0;
+    initial if (!$value$plusargs("bclk_stop_hi=%d", stop_hi)) stop_hi = 0;
+    wire bclk_pin = codec_run ? (bclk && !dip) || runt : stop_hi != 0;
+    // SYNC / SDATA_OUT as the codec sees them (+tco after the FPGA's registers)
+    integer tco = 13000;
+    initial if (!$value$plusargs("tco=%d", tco)) tco = 13000;
+    reg sync_c = 0, sdo_c = 0;
+    always @(sync) sync_c <= #(tco / 1000.0) sync;
+    always @(sdo)  sdo_c  <= #(tco / 1000.0) sdo;
+    // the codec's setup / hold (EMP202: 10 / 10 ns at its falling edge), from the stream start on; a
+    // pad change made by the AC-link gate (register 20 b6, an I2C write: asynchronous to BIT_CLK by
+    // design, only around the codec's RESET#) is not a link output and not checked
+    realtime t_cfall = -1000.0, t_cchg = -1000.0, t_gate = -1000.0;
+    always @(dut.r_mode[6]) t_gate = $realtime + tco / 1000.0;
+    integer n_setup = 0, n_hold = 0;
+    reg chk_on = 0, runt_on = 0;
+    always @(sync_c or sdo_c) begin
+        t_cchg = $realtime;
+        if (chk_on && codec_run && t_cchg - t_cfall < 10.0 && (t_cchg - t_gate > 0.5 || t_cchg - t_gate < -0.5)) begin
+            n_hold = n_hold + 1;
+            if (n_hold <= 5) $display("ERROR AC-link HOLD: SYNC / SDATA_OUT changed %0.1f ns after the codec's falling edge", t_cchg - t_cfall);
+        end
+    end
+    always @(negedge bclk) begin
+        t_cfall = $realtime;
+        if (chk_on && t_cfall - t_cchg < 10.0 && (t_cchg - t_gate > 0.5 || t_cchg - t_gate < -0.5)) begin
+            n_setup = n_setup + 1;
+            if (n_setup <= 5) $display("ERROR AC-link SETUP: SYNC / SDATA_OUT changed %0.1f ns before the codec's falling edge", t_cfall - t_cchg);
+        end
+    end
     integer fails = 0, j;
     integer coder = 0, ctf = 0, coder_at = -1;
     reg [7:0] wbuf [0:63]; reg [7:0] rbuf [0:63];
@@ -139,8 +195,8 @@ module tb_acap;
     acap #(.IFCLK_HZ(IFCLK_MHZ * 1000000), .DESIGN(DESIGN), .HAS_656(HAS_656), .HAS_GEN(HAS_GEN),
            .HAS_RAW(HAS_RAW), .CODER_2D(CODER_2D),
            .CODER_CSETS(CODER_CSETS), .CODER_DECI(CODER_DECI), .LLC_PLL(LLC_PLL), .SLIP_GUARD(SLIP_GUARD),
-           .DIAG(DIAG)) dut (
-        .ifclk(ifclk), .llc(llc_pin), .ac_bitclk(bclk), .fd(fd), .slrd(slrd), .slwr(slwr), .sloe(sloe),
+           .DIAG(DIAG), .ACDIAG(ACDIAG)) dut (
+        .ifclk(ifclk), .llc(llc_pin), .ac_bitclk(bclk_pin), .fd(fd), .slrd(slrd), .slwr(slwr), .sloe(sloe),
         .fifoadr(fifoadr), .pktend(pktend), .flaga(flaga), .flagb(flagb), .flagc(flagc), .flagd(flagd),
         .fx2_pa3(pa3), .vpo(vpo), .ac_sdata_out(sdo), .ac_sdata_in(sdi), .ac_sync(sync),
         .i2c_scl(m_scl), .i2c_sda(sda));
@@ -178,7 +234,7 @@ module tb_acap;
     reg [255:0] fr;
     reg [15:0]  sl, sr;
     always @(negedge bclk) begin
-        if (sync && !sync_d) begin
+        if (sync_c && !sync_d) begin
             // build the next frame
             if (af != 0) begin
                 sl[7:0] = $fgetc(af); sl[15:8] = $fgetc(af); sr[7:0] = $fgetc(af); sr[15:8] = $fgetc(af);
@@ -195,14 +251,55 @@ module tb_acap;
             cframes = cframes + 1;
             run = 1; cb = 0;
         end
-        sync_d <= sync;
+        sync_d <= sync_c;
     end
     always @(posedge bclk) begin
         if (run) begin
-            sdi <= fr[255 - cb];
+            sdi <= #(sdi_tco / 1000.0) fr[255 - cb];   // EMP202 tco <= 15 ns
             cb = cb + 1;
             if (cb == 256) run = 0;
-        end else sdi <= 1'b0;
+        end else sdi <= #(sdi_tco / 1000.0) 1'b0;
+    end
+    // runts: a false rising edge in BIT_CLK's low phase at the FPGA pin, during codec frame bit B
+    // (the bit the codec launched at the last rising edge: cb - 1)
+    // +runt_sweep=1: the runt ends 1..18 ns (stepping 1.3 ns per runt) before the codec's next rising
+    // edge instead of 15..19 ns after the falling one (the sampler's last pre-edge samples)
+    // dips: +dip_every=N (frames, as runt_every; at the same bits, one per bit list entry) BIT_CLK low
+    // for +runt_w at the pin, 0..20 ns (stepping 1.7 ns) after the codec's rising edge; logged DIP
+    // sdi: +sdi_tco=PS the codec's SDATA_IN clock-to-output (default 5000; EMP202 <= 15 ns)
+    integer runt_every = 0, runt_bits = -1, runt_w = 3000, n_runt = 0, rsel = 0, rbit, runt_sweep = 0,
+            dip_every = 0, n_dip = 0, dsel = 0, dbit, sdi_tco = 5000;
+    initial begin
+        if (!$value$plusargs("runt_every=%d", runt_every)) runt_every = 0;
+        if (!$value$plusargs("runt_bits=%d", runt_bits)) runt_bits = -1;
+        if (!$value$plusargs("runt_w=%d", runt_w)) runt_w = 3000;
+        if (!$value$plusargs("runt_sweep=%d", runt_sweep)) runt_sweep = 0;
+        if (!$value$plusargs("dip_every=%d", dip_every)) dip_every = 0;
+        if (!$value$plusargs("sdi_tco=%d", sdi_tco)) sdi_tco = 5000;
+    end
+    always @(negedge bclk) if (runt_every != 0 && run && runt_on && cframes % runt_every == runt_every / 2) begin
+        rbit = runt_bits >= 0 ? runt_bits : (rsel == 0 ? 10 : rsel == 1 ? 30 : rsel == 2 ? 60 : rsel == 3 ? 85 : 150);
+        if (cb - 1 == rbit) begin
+            if (runt_sweep != 0)
+                #((81380 - bclk_hi - runt_w - 1000 - (n_runt * 1300) % 18000) / 1000.0);
+            else
+                #(15.0 + (n_runt % 5));
+            runt = 1;
+            #(runt_w / 1000.0); runt = 0;
+            $fwrite(fh, "RUNT %0d %0d\n", cframes - 1, rbit);
+            n_runt = n_runt + 1; rsel = (rsel + 1) % 5;
+        end
+    end
+    // (decided at the falling edge before it, as the runts: cb is updated at the rising edges)
+    always @(negedge bclk) if (dip_every != 0 && run && runt_on && cframes % dip_every == dip_every / 2) begin
+        dbit = runt_bits >= 0 ? runt_bits : (dsel == 0 ? 10 : dsel == 1 ? 30 : dsel == 2 ? 60 : dsel == 3 ? 85 : 150);
+        if (cb == dbit) begin
+            @(posedge bclk);
+            #(((n_dip * 1700) % 20400) / 1000.0); dip = 1;
+            #(runt_w / 1000.0); dip = 0;
+            $fwrite(fh, "DIP %0d %0d\n", cframes - 1, dbit);
+            n_dip = n_dip + 1; dsel = (dsel + 1) % 5;
+        end
     end
 
     // ------------------------------------------------------------ coder trace (S2: x, p, k, z per sample)
@@ -258,9 +355,10 @@ module tb_acap;
         if (!$value$plusargs("dthresh=%d", dthresh)) dthresh = -1;
         if (!$value$plusargs("trig_man=%d", trig_man)) trig_man = -1;
         #200000;
+        chk_on = 1;
         i2c_read(8'h00, 4);
         $display("  id: %02x %02x %02x %02x", rbuf[0], rbuf[1], rbuf[2], rbuf[3]);
-        if (rbuf[0] != 8'h4d || rbuf[1] != DESIGN || rbuf[2] != 8'h01 || rbuf[3] != 8'h04) begin $display("ERROR identity registers"); fails = fails + 1; end
+        if (rbuf[0] != 8'h4d || rbuf[1] != DESIGN || rbuf[2] != 8'h01 || rbuf[3] != 8'h05) begin $display("ERROR identity registers"); fails = fails + 1; end
         i2c_read(8'h20, 12);
         $display("  defaults 20-2b: %02x %02x%02x %02x%02x %02x%02x %02x%02x %02x %02x %02x", rbuf[0], rbuf[2], rbuf[1],
                  rbuf[4], rbuf[3], rbuf[6], rbuf[5], rbuf[8], rbuf[7], rbuf[9], rbuf[10], rbuf[11]);
@@ -274,7 +372,12 @@ module tb_acap;
             if (creset == 1) wr1(8'h20, mode);
             @(posedge dut.ac_sync_r); #200;
             codec_rstn = 0; $display("  codec: RESET# low with SYNC (link side) %b, pad %b", dut.ac_sync_r, sync);
-            #5000000;
+            #4000000;
+            i2c_read(8'h30, 1);                // BIT_CLK stopped (low, or floating high: +bclk_stop_hi)
+            if ((rbuf[0] & 8'h04) != 0) begin
+                $display("ERROR status 30 = %02x: BIT_CLK running while the codec is in reset", rbuf[0]); fails = fails + 1;
+            end
+            #1000000;
             codec_rstn = 1;
             #200000;
             i2c_read(8'h30, 1);
@@ -306,6 +409,7 @@ module tb_acap;
         end
         $fwrite(fh, "START %0t\n", $time);
         wr1(8'h04, 8'h01);                   // streams on
+        runt_on = 1;
         if (trig_man >= 0) begin
             #(trig_man * 1000);
             wr1(8'h3a, 8'h02); $fwrite(fh, "TRIGMAN %0t\n", $time);
@@ -345,7 +449,11 @@ module tb_acap;
         wr1(8'h04, 8'h00);
         pa3 = 0;
         #500000;
+        runt_on = 0;
         i2c_read(8'h35, 1); $fwrite(fh, "REG pll %0d\n", rbuf[0]);
+        i2c_read(8'h3f, 1); $fwrite(fh, "REG glitch %0d\nREG runts %0d\nREG dips %0d\n", rbuf[0], n_runt, n_dip);
+        $display("  AC-link: %0d runts, %0d dips injected, register 3f %0d; codec setup / hold violations %0d / %0d",
+                 n_runt, n_dip, rbuf[0], n_setup, n_hold);
         $display("  register 35 (PLL): %0d LLC-side restarts, %0d lock drops; LLC pin: %0d glitch edges, %0d missing edges",
                  rbuf[0] >> 4, rbuf[0] & 15, n_glitch, n_miss);
         if (LLC_PLL != 0 && llc_stop_at < 0 && rbuf[0] != 0) begin $display("ERROR PLL lock lost (register 35 = %02x)", rbuf[0]); fails = fails + 1; end

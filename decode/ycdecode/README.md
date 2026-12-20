@@ -71,9 +71,64 @@ cross-colour 1.2 vs 16.7, flat to 4 MHz (-0.4 dB) vs -28 dB at 4 MHz; real pictu
 tape_compare.py`, 24 bars and ~70 QR frames each): bars luma SSIM araw 0.519 / acap 0.488, chroma
 PSNR 22.6 / 21.8 dB, hue spread 24.5 / 27.9 degrees, hue error -0.9 / -1.0; QR frames luma PSNR
 17.1 / 17.4, SSIM 0.677 / 0.685 (the tape's softness dominates; araw has straight vertical edges
-where acap wobbles and echoes, see the PNGs; araw's picture is 1.6 % narrower, not yet explained).
+where acap wobbles and echoes, see the PNGs). (An earlier "araw 1.6 % narrower" was the tool's
+scale fit, a phase correlation of the whole frame, locking on the picture's borders; fitted to
+64-pixel strips' local shifts, and read from the QR codes' corners: araw 1.0002, acap 1.0001, the
+QR code 379 / 380 / 377 pixels wide in araw / acap / the original. No width error.)
+
+**Sync on damaged tapes** (`decoder.rs`; measured on the 3rd-generation VHS copy,
+build/hw-tests-vcr-2026-12-19/vcr-araw.u8, 60 s: VCR start in snow, a blank stretch between
+recordings, dropouts over the vertical sync; build/agents/vsync-report.md has what the SAA7113
+does there):
+
+- **Lines:** an hsync must look like one (low for its 4.7 us, front and back porch at blanking): in
+  snow the nearest falling edge to a prediction was always close, so the flywheel "locked" to
+  noise. A jump (head switch) goes only to a whole hsync, never to an equalizing pulse at the half
+  line; after two lost lines the search widens to +-380 samples (a head switch under a dropout
+  moved the lines by 250-340 there). Acquisition takes a pulse only when the next line has one
+  too, and only its phase: the line keeps its length, so lines keep following time and the field
+  counter stays on the frame grid through any stretch without sync.
+- **Fields:** a flywheel. The counter coasts at 312 / 313 lines with the parity alternating; a
+  vertical sync where it predicts confirms it; one elsewhere (a dropout's dark band, a damaged
+  interval) is believed only when the next field's agrees with it; one or two lines off (or the
+  other parity one line off: the tape's interlace changing) is taken at once; after sync was lost
+  the first one is taken and trusted once the next agrees. The field and its line 0 come from the
+  vertical interval's pulse pattern, read from the samples a few lines later: pulses classified by
+  width, the equalizing pulses' timing against the hsyncs before and after the broad pulses (half
+  a line: first field; a whole line: second), counted in lines (the time base jumps inside the
+  vertical interval of a VHS copy by ~60 samples and at the head switch just before it). The idea
+  of classifying the pulses and reading the field from their pattern, and of snapping to a sync
+  only near the previous field's prediction, is ld-decode's / vhs-decode's (and tape-decode-rs's
+  line-0 fallback, GPLv3): re-implemented here for a streaming decoder, no code taken.
+- **Unlocked:** a field is a picture when at least half its lines had their sync where expected and
+  its timing came from a vertical sync since sync was last lost. Otherwise its frame carries
+  `FRAME_UNLOCKED` (C: `MCD_FRAME_UNLOCKED`): snow, a blank stretch, the first field after sync
+  comes back (a rolled picture). The frame grid goes on (A/V sync); the app shows the setting
+  `[Analog] unlocked` / `--unlocked` (pass by default, `black`, `repeat`). `FRAME_NO_VLOCK` now means a field
+  placed by the counter without its own vertical sync (coasted: a picture). Rows not renewed for a
+  frame (the field timing moved) are `FRAME_PARTIAL` with `stale` (the app: bad rows, the 50 %
+  rule). Memory: nothing depends on how long sync is missing (the counter, a 16-line ring, the
+  samples back to 16 lines).
+- **Measured** (vcr-araw.u8, whole 60 s): before, 252 frames emitted and dropped (fields restarted
+  in the snow), snow / gap / the first rolled fields came out as pictures, and at the damaged spot
+  (13.8-14.2 s) source frames 540 / 541 were lost (one garbled frame). Now 1502 frames, 12 dropped
+  (at the three acquisitions), 0 repeated; 47 unlocked (start, snow 8.8-9.4 s, blank 11.5-12.6 s,
+  end of tape 46.4 s), 2 partial (one-field interlace flips); 154 fields coasted, 22 vertical syncs
+  moved (+-1 line around head-switch disturbances, acquisitions), 1 not believed; source frames
+  535-550 all there, in order (bars counter). tape_compare (fair frames): QR luma PSNR / SSIM araw
+  18.37 / 0.691, acap 17.10 / 0.672; bars chroma PSNR 22.13 / 21.11 dB, hue spread 27.7 / 32.9
+  degrees; QR read rate 1.000 / 0.989. The synthetic set did not change (same numbers to the
+  digit). Speed: 60 s of composite in 8.5 s on 8 threads with the machine 45 % busy (7x real
+  time; `--bench`: composite 6.5x, S-Video 21x on 8 threads, generic x86-64 build).
+- **Open:** after the dropout over the vertical interval at 14.01 s, three frames (542-544) show a
+  band of wrong hue for ~100 lines of one field (the burst PLL / V switch; it was there before).
+- Tests: `tests/sync.rs`.
 
 Not done yet: NTSC composite, 3-D comb, adaptive 1-D/2-D on tapes.
+
+`YCDEC_VDEBUG=1`: one line per field (lines, syncs found where expected, vertical sync seen or
+coasted, unlocked) and every vertical sync taken / not believed. `ycdec --flags`: one line per
+frame; `--unlocked pass|black|repeat` as the app's setting.
 
 ```
 rustup run nightly cargo build --release

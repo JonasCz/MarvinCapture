@@ -1185,7 +1185,7 @@ Fable review; on hardware: register 3d = 22 (araw_cvbs), composite araw with a r
 flat input first), coded vs uncoded the same source (re-encode check with anacheck), 0 BADCODE, ratio
 ~1.9x on tape; then rename to the shipped names, manifest, araw_pll seed 4 in build.sh.
 
-## 16. Audio spikes: AC-link bit slips under VPO switching (2026-12-19, offline analysis; HDL proposal, not built)
+## 16. Audio spikes: AC-link bit slips under VPO switching (2026-12-19; root cause and fix: 16.5, HDL rev 5)
 
 **Finding (round 13, 500 + Deluxe composite):** the avsync capture (`build/hw-tests-round13-2026-12-19/r13/500-61702907/avsync.raw`,
 30 s, Deluxe playing aplay 21 = 23: frame counter + flash, beep on R) holds 12 isolated full-scale samples
@@ -1356,6 +1356,121 @@ sample.
 - **Limits.** This catches only the visible half (values that change sign / go full scale). Halved values
   in loud passages pass, so it is a stop-gap. Once 16.2 (3) is in, the host counts byte-5 b7 and drops
   the heuristic, or keeps it as a counter only.
+
+### 16.5 The fix: the AC-link on IFCLK (HDL rev 5, 2026-12-19)
+
+**Design (`fpga/common/ac97_fe.v`, `ac97_cap.v` SAMPLED = 1, every shipped acap / araw image).** BIT_CLK
+(pad 93) never clocks a flip-flop any more. BIT_CLK and SDATA_IN (pad 59) are sampled as data on both
+IFCLK edges (96 MHz at 48 MHz IFCLK, 60 MHz at 30 MHz) and the whole link runs on IFCLK with one `tick`
+per BIT_CLK period:
+
+- **Rise detector with blanking.** A rise is accepted at the first high sample at least B samples after
+  the last accepted one (B = 7 at 96 MHz, 4 at 60 MHz: real rises are 7-8 / 4-5 samples apart, the high
+  phase ends within 5 / 3), and only after a low sample since then (BIT_CLK stuck or floating high gives
+  no tick, so register 30 b2 "BIT_CLK running" stays honest). A runt in the low phase or a dip in the high
+  phase inside the blanking is ignored and counted (**register 3f**, u8 saturating, cleared at the stream
+  start). A single event moves an acceptance by at most one sample (a runt in the last pre-edge sample:
+  one early; a dip on the first high sample: one late) and never adds or loses a period. Not covered:
+  runts in that last pre-edge sample in 4-5 consecutive periods (2-3 at 30 MHz) compound into an extra
+  period.
+- **SDATA_IN** is taken D samples after the accepted one (D = 4 / 2): 42-52 ns after the codec's rising
+  edge at 48 MHz (33-63 ns with an event), less the pads' skew (pad 59's path is 1.6-4 ns longer).
+- **SYNC / SDATA_OUT** change a fixed 3 (48 MHz) / 2 (30 MHz) IFCLK after the sample that saw the edge:
+  a newer-slot (negedge) acceptance goes out through a negedge copy, the select switching at the negedge
+  while both copies are equal (glitch-free). With the build's pad delays (`out/<image>.aclink_paths.txt`,
+  written by `aclink_paths.tcl`: pad 93 -> sampler 1.1-2.6 ns, registers -> pads 3.0-9.9 ns, fast / slow
+  model) that is 66.5-85.5 ns after the codec's rising edge at 48 MHz (~58-96 ns with an event), inside
+  its window of 55-107.4 ns (hold 10 ns after its falling edge at <= 45 ns, setup 10 ns before the next
+  one at >= 117.4). So the codec takes a change one BIT_CLK later than before: SDATA_IN bit 0 is the
+  sample with `dpos = bc - 2` (was `bc - 1`).
+- **30 MHz images (acap30, araw30; the app uses the 48 MHz ones):** nominal ~71-96 ns, inside; with an
+  event 56-113 ns, so a late acceptance can miss the codec's setup when the high time is short, and an
+  early one samples SDATA_IN ~14.6 ns after the edge (codec tco <= 15 ns). Both need a runt / dip in the
+  one critical sample; documented limit.
+
+**Diagnostics image `acap_acd` (`build.sh acd`, dev only, register 3d b6).** The old BIT_CLK-clocked
+receiver (SAMPLED = 0) plus an `ac97_fe` beside it, and a 12-byte trailer per record (record byte 5 b6,
+stripped by pin_acap): per sample k < 6, byte 2k = IFCLK between this sample's arrival and the previous
+one's minus 1000, byte 2k+1 = {b7:4 extra edges the sampler ignored in that interval, b3:0 its accepted
+rises - 256}. `fw-acap-capture --acd-out FILE` writes them, `scripts/hw/aclink-acd.py` reads them. An
+extra edge at the FPGA pad shows as a short interval (-3.9 IFCLK) with 256 accepted rises and an extra
+edge counted; a slip inside the codec would show a clean interval.
+
+**Simulation (`fpga/sim/run_acap.sh aclink`, 28 benches, all pass).** tb_acap models the pads: runts at
+the FPGA pin only (+runt_every, at frame bits 10 / 30 / 60 / 85 / 150, 3-12 ns), runts swept 1-18 ns
+before a real edge (+runt_sweep), dips 0-20 ns after it (+dip_every), BIT_CLK high time 36 / 45 ns with
+0.75-1.5 ns jitter, SYNC / SDATA_OUT pad delay 6-18 ns (+tco), the codec's SDATA_IN tco 0 / 15 ns
+(+sdi_tco), BIT_CLK floating high during RESET# (+bclk_stop_hi), and checks the codec's 10 / 10 ns setup /
+hold at every falling edge (gate writes excepted). Results:
+- Shipped receiver, 48 and 30 MHz: every runt / dip / sweep / duty / tco bench bit-exact against the codec
+  model's counter audio, 0 setup / hold violations, register 3f <= the events injected (8 ns runts: 152
+  of 205 seen at 48 MHz, 102 at 30 MHz; 3 ns: 60). Codec RESET# gated / ungated / floating high: pass.
+- `acap_acd`: the old receiver slips exactly as on the 500: a runt at bit B < 96 corrupts that frame's
+  sample with an interval of -3.9 IFCLK per runt and the sampler's rises 256 - k; at bit 10 the tag's
+  ready / valid bits are already in and L / R come halved (NR / INV records need a runt in bits 0-4); at
+  bit 150 the next frame is short and both samples are exact. Clean: every interval within +-2.
+
+**Builds (Quartus 11.0, lint PASS; LEs of 2,910):**
+
+| Image | Seed | LEs (before) | Setup slack | crc |
+|---|---|---|---|---|
+| acap | 5 (1-4 fail on pad 50) | 2,404 (2,358) | +2.814 | 7442a6f1 |
+| acap30 | 9 | 2,405 (2,359) | +5.820 | 478c8aaa |
+| acap_pll | 5 | 2,396 (2,349) | +2.323 | 921bf7d7 |
+| araw (composite coder, CODER_DECI = 1) | 1 (7 fails) | 2,854 (2,802 without both) | +2.361 | 95796d28 |
+| araw30 (composite coder) | 3 (9, 1, 2 fail) | 2,862 (2,803) | +5.768 | 26b1d100 |
+| araw_pll (composite coder) | 4 | 2,848 (2,796) | +2.167 | 4f0fcac2 |
+| acap_acd (dev) | 1 | 2,500 | +3.256 | df4fac77 |
+
+aplay keeps its own BIT_CLK-clocked AC-link (`aplay_audio.v`): the 700's playout measured 0 clicks
+(VPO-off control, section 16), aplay is ~94 % full and its codec work runs in parallel; the same front end
+fits there if a board ever shows slips in playout.
+
+**Hardware (500 ...61702907 on Linux, composite from the 700 ...60200246 playing aplay; 2026-12-20;
+`scripts/hw/round13-analog.sh aclink`, period test = a sample that differs by > 1000 from the samples one
+tone period (48) before and after while those two agree: catches halved samples, not only clicks):**
+
+| Image, source | s | Clicks (L / R) | Period-test odd samples (L / R) | Short frames (old receiver) | Extra edges seen by the IFCLK sampler | NR / INV |
+|---|---|---|---|---|---|---|
+| acap_acd, grey + tone, VPO on | 120 | 4 / 8 (10 frames) | 18 / 27 | **86** (85 x -3 / -4 IFCLK = one bit, 1 x -7) | **0** (rises = window, 0 glitches) | 0 / 0 |
+| acap_acd, grey + tone, VPO off | 120 | 0 | - | 0 | 0 | 0 |
+| acap_acd, bars + tone | 120 | 0 | 0 / 0 | 0 | 0 | 0 |
+| **acap rev 5**, grey + tone, VPO on | 120 | **0** | **0 / 0** | - | register 3f = 0 | 0 / 0 |
+| **acap rev 5**, grey + tone, VPO on | 300 | **0** | **0 / 0** | - | register 3f = 0 | 0 / 0 |
+| acap rev 5, grey + tone, VPO off | 120 | 0 | 0 / 0 | - | 0 | 0 |
+| acap rev 5, bars + tone | 120 | 0 | 0 / 0 | - | 0 | 0 |
+
+All runs: RESULT OK, 0 silence fill, 0 jumps, every slot good (VPO off: black, as expected).
+
+**araw and the composite coder switch (section 15, the same session; 700 playing bars + tone; each
+capture's `--raw` dump replayed by `test_pin_acap --design 4` through `scripts/hw/raw-dump-packets.py`,
+which re-encodes every coded record with the reference encoder and compares it with the FPGA's bytes):**
+
+| Image (rev 5) | Input | s | Records (lost) | Coded | Ratio | Re-encoded bit-exact / mismatches | Audio |
+|---|---|---|---|---|---|---|---|
+| araw (CODER_DECI = 0 build) | S-Video | 40 | 1,252,611 (0) | 1,249,474 (2-D 1,210,426) | 3.673x | 1,249,474 / **0** | 0 fill, NR / INV 0 |
+| araw_cvbs (= shipped araw now) | composite | 40 | 1,251,399 (0) | 1,248,263 | 1.497x | 1,248,263 / **0** | 0 fill, NR / INV 0 |
+| araw_cvbs | composite | 20 | 625,694 (0) | 622,556 | 1.474x | 622,556 / **0** | 0 fill |
+| araw_pll_cvbs (= araw_pll) | composite | 20 | 626,594 (0) | 623,458 | 1.486x | 623,458 / **0** | 0 fill |
+
+(The rev 4 araw_cvbs, 40 s composite: 1,249,075 coded records, 1.470x, also 0 mismatches.) With the
+check passed, `build.sh` builds the shipped araw images with the composite coder (araw seed 1, araw30 3,
+araw_pll 4; the `CVBS=1` / `_cvbs` dev names are gone); the shipped bitstreams are byte-identical to the
+tested `_cvbs` builds (same crc). fw-acap-capture's start line now says "coder MED (one lane,
+composite), on at once" for composite. araw30 was not run on hardware (fallback image; same HDL).
+
+**Root cause (H2).** Every click sits on a short frame of the old BIT_CLK-clocked receiver (10 of 10),
+and a short frame is exactly one BIT_CLK (-3.9 IFCLK): the FPGA's frame counter took one clock edge
+more than BIT_CLK has. In the same frames the IFCLK sampler on the same pad counted exactly the real
+rises and **no extra transition at all** (0 of 86): the extra edge is shorter than the 10.4 ns sample
+spacing, i.e. a sub-nanosecond double crossing at a BIT_CLK edge inside the FPGA's BIT_CLK clock path
+(pad 93's input buffer and the clock net) while the VPO bus switches all 8 bits (ground bounce / input
+threshold shift on a slow edge). The codec is not involved (its frame stays 256 bits; VPO off and bars:
+0). A clocked design counts such a glitch; a sampled one cannot (a double crossing within one sample
+period at an edge is one transition). Rev 5 removes it at the root: 0 slips in 420 s of the worst case
+where the old receiver showed ~0.7 per second, and the sampler's glitch counter (register 3f) stayed 0,
+so the blanking never even had to act.
+
 
 ## 17. USB packet loss in round 13 (2026-12-19, offline analysis of the dumps; dev firmware built, not run)
 

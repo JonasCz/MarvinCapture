@@ -77,13 +77,13 @@ static void say(char *why, size_t cap, const char *fmt, const char *arg)
 int pin_asrc_use_raw(int software_chosen, int araw_offered, int decoder_loaded, int svideo, int ntsc, char *why,
                      size_t cap)
 {
+    (void)svideo;   /* S-Video and composite both decode */
     if (why && cap)
         why[0] = 0;
     if (!software_chosen)
         return 0;
     const char *r = !araw_offered ? "the raw capture image (araw) is not offered on this platform"
                     : !decoder_loaded ? "the software decoder library is not installed"
-                    : !svideo ? "the software decoder does S-Video only (composite is not done yet)"
                     : ntsc ? "the software decoder does PAL only (NTSC is not done yet)"
                     : NULL;
     if (r) {
@@ -728,8 +728,8 @@ static pinnacle_status_t src_set_input(void *ctx, pinnacle_input_t input)
 {
     src_t *c = ctx;
     c->cfg.input = input;
-    if (c->raw && input != PINNACLE_INPUT_SVIDEO)
-        return PINNACLE_ERR_NOT_READY;   /* the session brings araw up again as acap (pin_asrc_use_raw) */
+    /* araw: S-Video <-> composite changes the record format (image_setup: decimated for
+     * composite) and the decoder, which the next run makes for the input (run_new) */
     return saa_setup(c, 0) == 0 && image_setup(c) == 0 ? PINNACLE_OK : PINNACLE_ERR_USB_TRANSFER;
 }
 
@@ -812,6 +812,10 @@ static pinnacle_status_t src_get_status(void *ctx, pinnacle_analog_status_t *st)
     st->locked = !(r & 0x40);
     st->is_60hz = (r & 0x20) != 0;
     st->interlaced = (r & 0x80) != 0;
+    /* the decoder's own lock: its slots while not locked are V_UNLOCKED (not counted good; the
+     * unlocked policy). acap only: in ADC bypass (araw) the software decoder says it (NO_VLOCK) */
+    if (c->ac && !c->raw)
+        pin_anacap_set_decoder_lock(c->ac, st->locked);
     return PINNACLE_OK;
 }
 
@@ -826,6 +830,8 @@ static void src_set_policy(void *ctx, const pin_anacap_policy_t *p)
 {
     src_t *c = ctx;
     c->policy = *p;
+    if (c->ac)   /* a running stream: from its next slot on (the same thread: the session's tick) */
+        pin_anacap_set_policy(c->ac, p);
 }
 
 static int src_counters(void *ctx, pin_anacap_stats_t *out, int *raw)
@@ -871,6 +877,7 @@ static void on_slot(void *user, const pin_anacap_slot_t *s)
         f.index = c->out_index++;
         f.seq = (uint16_t)s->slot;
         f.device_time = s->first_sample;
+        f.lost_in_transport = s->transport_loss;
         int repeated = (s->flags & PIN_ANACAP_V_REPEATED) != 0;
         int black = (s->flags & PIN_ANACAP_V_BLACK) != 0;
         if (repeated) {
@@ -944,9 +951,10 @@ static pin_anacap_t *run_new(src_t *c)
     if (c->raw) {
         sd_close(c);
         mcd_config_t mc = c->mcd;
+        int sv = c->cfg.input == PINNACLE_INPUT_SVIDEO;
         mc.standard = 0;
-        mc.input = 1;
-        mc.y_phase = 0;   /* pin_anacap delivers Y first once the phase is known */
+        mc.input = sv ? 1 : 0;   /* composite: decimated, one byte a sample */
+        mc.y_phase = sv ? 0 : -1;   /* S-Video: pin_anacap delivers Y first once the phase is known */
         if (pin_anacap_swdec_open(&c->sd, c->swdec, &mc) != 0) {
             pin_logf(PIN_LOG_WARN, "analog: the software decoder could not be made\n");
             return NULL;

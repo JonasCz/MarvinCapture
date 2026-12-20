@@ -102,7 +102,13 @@ pub struct Emit {
     pub index: u64,
     pub pair_pos: u64,
     pub flags: u32,
+    /// Frame rows not rendered since the last frame (bit r of word r / 64): they still show
+    /// the frame before.
+    pub stale: [u64; ROW_WORDS],
 }
+
+/// Words of a frame's row bitmap (576 rows).
+pub const ROW_WORDS: usize = 9;
 
 #[derive(Clone, Debug)]
 pub enum Op {

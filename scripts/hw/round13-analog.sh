@@ -35,6 +35,8 @@
 #            <= AV_MAX_OFFSET_MS (2 ms; the codecs' DAC + ADC delay ~1 ms, a guess), spread (max - min)
 #            <= AV_MAX_SPREAD samples (2), and at most AV_MAX_SPIKES single-sample spikes in the audio (0:
 #            the 2026-12-19 run had 12 full-scale ones in 30 s; a click is a capture fault too)
+#   aclink   AC-link slips (acap-image.md 16.5): grey + tone VPO on / off, bars on ACLINK_IMG (default
+#            acap_acd: .acd evidence files; acap: the fix, clicks from the wav), no dumps unless R13_DUMP=1
 #   all      devices, stable, avsync (the VCR steps need the owner at the VCR)
 #
 # Untested on the 510-USB (PID 0223, the 710 without video out), what first510 checks in order:
@@ -185,6 +187,35 @@ step_spikes() {
     for tag in spikes-grey spikes-vpooff spikes-bars; do r13_check_all "$tag" --avsync || true; done
 }
 
+# AC-link evidence and fix check (acap-image.md section 16.5): grey + tone (the worst case) SECS s with VPO
+# on, VPO off (--saa-reg 11=04), then bars, on ACLINK_IMG. The acap_acd image (default) also writes
+# DIR/TAG.acd (--acd-out: per sample the IFCLK interval, the sampler's rises and the extra BIT_CLK edges
+# it ignored); scripts/hw/aclink-acd.py reads it (short frames, clicks on short frames) or, for any other
+# image (ACLINK_IMG=.../acap.rbf: the fix), the wav (clicks; register 3f in the log: edges ignored).
+# Transfer dumps only with R13_DUMP=1 (default off here: 3 runs x SECS of ~1.3 GB a minute).
+step_aclink() {
+    local s="${SECS:-120}" img="${ACLINK_IMG:-$IMG/acap_acd.rbf}" tag i acd=()
+    R13_DUMP="${R13_DUMP:-0}"
+    case "$(basename "$img")" in acap_acd*) acd=(--acd-out "{BASE}.acd") ;; esac
+    r13_roles; r13_show; r13_check_buses acap; r13_check_disk acap $((s * 3))
+    r13_playout_setup grey-tone
+    r13_capture_all aclink-grey "$s" "$img" ${acd[@]+"${acd[@]}"}
+    r13_capture_all aclink-vpooff "$s" "$img" --saa-reg 11=04 ${acd[@]+"${acd[@]}"}
+    r13_playout_config bars
+    r13_capture_all aclink-bars "$s" "$img" ${acd[@]+"${acd[@]}"}
+    for tag in aclink-grey aclink-vpooff aclink-bars; do
+        for ((i = 0; i < NCAP; i++)); do
+            local base="${CAP_DIR[$i]}/$tag" f
+            f="$base.wav"; [ ${#acd[@]} -gt 0 ] && f="$base.acd"
+            [ "$DRY_RUN" = 1 ] && { echo "DRY-RUN: aclink-acd.py $f"; continue; }
+            python3 "$(dirname "$0")/aclink-acd.py" "$f" > "$base.aclink" 2>&1
+            r13_summary "$(printf '%-24s %-14s %s | %s' "${CAP_KEY[$i]}" "$tag" \
+                "$(grep -E '^clicks|^short frames|^clicks on|^extra' "$base.aclink" | tr '\n' ' ')" \
+                "$(grep -E 'AC-link: |^Audio: ' "$base.log" | tr '\n' ' ')")"
+        done
+    done
+}
+
 step_avsync() {
     local s="${SECS:-60}"
     r13_roles; r13_show; r13_check_buses acap; r13_check_disk acap "$s"
@@ -211,6 +242,7 @@ case "$STEP" in
     stop) step_stop ;;
     avsync) step_avsync ;;
     spikes) step_spikes ;;
+    aclink) step_aclink ;;
     all) step_devices; step_stable; step_avsync ;;
     *) sed -n '/^#   scripts/,/^set -u/p' "$0" | sed 's/^# \{0,1\}//' | grep -v '^set -u'; exit 2 ;;
 esac
