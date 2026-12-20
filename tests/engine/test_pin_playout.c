@@ -54,12 +54,31 @@ typedef struct {
     unsigned chunks, wrong_ep, wrong_len, line_records;
     int next_ep;                  /* the endpoint the next chunk must come on */
     uint32_t last_tl;
+    /* the image's TL in its status: 0 = the last line received + 1 (it plays what it gets at once);
+     * 1 = paced: the timeline runs at the line rate from streams on, as the real image's does */
+    int paced;
+    double paced_t0;              /* when streams went on (s) */
+    double line_rate;
+    long long lead_max_seen;      /* paced: max of (TL received - the image's TL) at each chunk */
     int tl_order_bad;
     unsigned fail_after;          /* out_queue fails from this chunk on (0: never) */
     int fail_gone;                /* out_failure says: the unit is gone */
 } model_t;
 
 static model_t M;
+
+static double now_s(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return ts.tv_sec + ts.tv_nsec / 1e9;
+}
+static uint32_t model_tl(void)
+{
+    if (M.paced)
+        return M.paced_t0 > 0 ? (uint32_t)((now_s() - M.paced_t0) * M.line_rate) : 0;
+    return M.last_tl == UINT32_MAX ? 0 : M.last_tl + 1;
+}
 
 /* parses the record stream across chunks (pin_aplay's format: A5, flags, seq8, length lo,
  * tag << 4 | length hi, payload; records run on across packets and chunks) */
@@ -94,6 +113,8 @@ static int m_wr(void *u, uint8_t r, uint8_t v)
     if (r == PIN_APLAY_REG_CTRL && (v & PIN_APLAY_CTRL_PIXOE) && (M.saa[0x11] & 0x08))
         M.pixoe_with_vpo = 1;
     M.regs[r] = v;
+    if (r == 0x04 && (v & 1) && M.paced_t0 == 0)
+        M.paced_t0 = now_s();      /* streams on: the timeline runs */
     return 0;
 }
 static int m_rd(void *u, uint8_t r, uint8_t *v, unsigned n)
@@ -103,6 +124,12 @@ static int m_rd(void *u, uint8_t r, uint8_t *v, unsigned n)
         v[i] = M.regs[(uint8_t)(r + i)];
     if (r == PIN_APLAY_REG_STATUS && n >= 1)
         v[0] = 1;   /* status block version 1 */
+    if (r == PIN_APLAY_REG_STATUS && n >= 8) {
+        pthread_mutex_lock(&M.mu);
+        uint32_t tl = model_tl() & 0xffffff;
+        pthread_mutex_unlock(&M.mu);
+        v[4] = (uint8_t)tl; v[5] = (uint8_t)(tl >> 8); v[6] = (uint8_t)(tl >> 16); v[7] = 0;
+    }
     return 0;
 }
 static int m_i2c_wr(void *u, uint8_t a, const uint8_t *b, unsigned n)
@@ -175,6 +202,11 @@ static int m_out_queue(void *u, int ep, const uint8_t *d, size_t len)
         M.wrong_len++;
     for (size_t i = 0; i < len; i++)
         parse_byte(d[i]);
+    if (M.paced && M.last_tl != UINT32_MAX) {
+        long long lead = (long long)M.last_tl - (long long)model_tl();
+        if (lead > M.lead_max_seen)
+            M.lead_max_seen = lead;
+    }
     pthread_mutex_unlock(&M.mu);
     return 0;
 }
@@ -258,6 +290,32 @@ static void test_clip(int ntsc)
     CHECK(M.tl_order_bad == 0, "timeline lines in order");
     CHECK(P.bad == 0, "the record stream parses (magic, seq8)");
     CHECK(M.regs[PIN_APLAY_REG_CTRL] == 0 && M.regs[0x04] == 0, "outputs dark, streams off at the end");
+    pin_playout_stop(p);
+}
+
+/* The host's lead is bounded in time (the aplay row's queued_ms, 250 ms), whatever the bytes per
+ * line: the coded clip is ~10x smaller than raw, and the byte-sized pool alone let the host run
+ * seconds ahead, past the 2 s transfer timeout (700, 2026-12-20). The model plays at the line rate. */
+static void test_lead_bounded(int ntsc)
+{
+    model_reset();
+    M.paced = 1;
+    M.line_rate = ntsc ? 525.0 * 30000.0 / 1001.0 : 15625.0;
+    pin_playout_opts_t o;
+    memset(&o, 0, sizeof(o));
+    o.size = sizeof(o);
+    o.source = PIN_PLAYOUT_TEST_CLIP;
+    o.ntsc = ntsc;
+    o.seconds = 1.5;
+    pin_playout_t *p = NULL;
+    CHECK(pin_playout_start(NULL, &o, &p) == PIN_OK && p, "start (paced)");
+    pin_playout_status_t st = wait_end(p, 20000);
+    CHECK(st.state == PIN_PLAYOUT_ENDED, "ended (paced)");
+    CHECK(st.video_bytes_sent * 3 < st.video_bytes_raw, "the clip is coded");
+    /* 250 ms of lines, + one chunk's worth and a production batch of slack */
+    double ms = M.lead_max_seen * 1000.0 / M.line_rate;
+    printf("  lead bound %s: max lead %lld lines (%.0f ms)\n", ntsc ? "NTSC" : "PAL", M.lead_max_seen, ms);
+    CHECK(ms < 400.0, "the host's lead stays near queued_ms (not seconds)");
     pin_playout_stop(p);
 }
 
@@ -440,6 +498,8 @@ int main(void)
     test_args();
     test_clip(0);
     test_clip(1);
+    test_lead_bounded(0);
+    test_lead_bounded(1);
     test_stop();
     test_file(0, 0);
     test_file(1, 0);
