@@ -193,6 +193,24 @@ saturation, no V blanking (dead), unlocked 321 / 342 runs vs the 305 + 320 glitc
 field), `test_pin_anacap` (unlocked PASS / BLACK / REPEAT for araw, the decoder's lock, transport_loss),
 `test_pin_controls`, `test_pin_drop_log`, `test_replay_analog` (the control and the conceal API).
 
+### araw composite and the software decoder's own sync loss (2026-12-20, agent "composite")
+
+- **Composite on araw:** `pin_asrc_use_raw` takes PAL composite too (decimated records, one byte a
+  sample; the decoder is made for the input in `run_new`; an S-Video <-> composite switch keeps the
+  source). NTSC still falls back to acap.
+- **The decoder's sync (decode/ycdecode README "Sync on damaged tapes"):** fields coast through a
+  missing / damaged vertical sync (a picture, `MCD_FRAME_NO_VLOCK` = coasted); a vertical sync off
+  the prediction is believed only when the next field's agrees; snow, a blank stretch and the first
+  field after sync returns are `MCD_FRAME_UNLOCKED` -> `PIN_ANACAP_RF_NO_VLOCK` -> V_UNLOCKED under
+  `policy.unlocked` (the same `[Analog] unlocked` setting as acap). Rows the decoder did not renew
+  (`MCD_FRAME_PARTIAL`, `mcd_frame_t.stale`, ABI 2) are bad rows (the 50 % rule).
+- **Measured** (vcr-araw.u8, 60 s, the tape of the vsync report): 1502 frames, 0 repeated, 12
+  dropped (acquisitions; before: 252 in the snow), 47 unlocked (start, snow, blank stretch, end of
+  tape), 2 partial; at the damaged spot 13.8-14.2 s source frames 535-550 all present in order
+  (before: 540 / 541 lost; acap's app path loses 541, 542, 546 there). tape_compare: araw QR luma
+  PSNR / SSIM 18.37 / 0.691 vs acap 17.10 / 0.672; horizontal scale araw 1.0002, acap 1.0001 (the
+  "1.6 % narrower" was the tool's fit).
+
 ### Counters (`pin_anacap_stats_t`, for the UI and logs)
 
 slots (good / damaged / repeated / black / novideo / unlocked), fields cut at V / dead, unlocks, odd V
