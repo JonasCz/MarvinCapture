@@ -282,6 +282,44 @@ That gives D_adc and the playout box's own A/V offset, each to ~0.1-0.2 sample. 
 make each run exact: an aplay status register latching `bc` at the `flash` edge (phi_p to 1 BIT_CLK),
 and anacheck printing u from the record sample counts.
 
+### A/V drift through the app: QR-code clip, 700 -> 500 (2026-12-19 evening, Linux rig)
+
+Owner's ask: the ~0.5 ms offset stays, but check for **drift**. Set-up, all through the app's own paths:
+
+- **Source:** `Z:\tests\out_PAL_25_WAV.mkv` (61 min, 720 x 576 / 25, a QR code with the frame number per
+  frame, LTC timecode on the **left** audio channel; the right one is silent, so the 700's faulty right
+  line-out does not matter and nothing was swapped). H.264 is not in our FFmpeg build (decoders: DV,
+  MPEG-2, FFV1, PCM, FLAC, MP2), so it was converted once, losslessly in audio and frame-exact:
+  `ffmpeg -i out_PAL_25_WAV.mkv -c:v mpeg2video -q:v 2 -g 12 -c:a copy qr.mkv` (1.77 GB; the analyzer
+  reads it as 0 missing / 0 duplicate / offset 0.000 ms).
+- **Playout:** the 700 (...60200246) with `MarvinCaptureCLI -d 60200246 --playout qr.mkv` (new CLI verb
+  over `pin_playout_*`, aplay image, S-Video + composite + audio out).
+- **Capture:** the 500 (...61702907) with `MarvinCaptureCLI -d 61702907 -i svideo --std pal --format
+  ffv1-mkv --capture qr_sv --wait-any nosignal=00:00:10,captured=01:01:30` (session path, acap = the
+  default decoder, FFV1 + FLAC).
+- **Check:** the file transcoded on the Linux host to H.264 (audio copied bit-exact) and run through
+  `analyze_qrcode_video.py` (QR frame numbers + `ltcdump`, Python 3.11 on the Windows PC; its per-frame
+  "found audio offset" has 0.04 ms steps); per-minute medians and the least-squares slope of that offset
+  over the capture by a small script (scratch, not in the repo).
+
+**Why no drift is expected (the known reason):** on both boxes the AC'97 codec has no crystal of its own;
+its clock is the SAA7113's LLC (acap-image.md "Why it works"; aplay-image.md 3.4). On the 700 the ADV7179
+and the codec both run from that LLC, and aplay places 1920 samples per PAL frame by timeline line; on the
+500 the codec runs from the LLC locked to the incoming video, and every frame slot carries exactly 1920
+samples (pin_anacap). The host resamples nothing (48 kHz file -> 48 kHz). So audio and picture share one
+clock at each end, and an offset can only be constant. (The vendor Render design was different: video
+from the ADV's crystal, audio from the codec's, 2-15 ppm apart, docs/playout-analog.md.)
+
+**Results:**
+
+| Run | Length | Offset (audio late) | Drift | Frames |
+|---|---|---|---|---|
+| 1 (8 OUT transfers per endpoint) | 6.2 min (9249 frames judged) | **+0.520 ms** in every minute (p1..p99 +0.520 .. +0.520) | slope +0.05 ms/h (from the underrun minutes only; per-minute medians all +0.520) | 0 duplicate; 57 missing / undecodable and 301 audio frames missing, all after 4:08 = the playout's underruns (host load, see app-integration.md 12) |
+| 2 (250 ms OUT queue) | RUN2_LEN | RUN2_OFFSET | RUN2_DRIFT | RUN2_FRAMES |
+
++0.520 ms = 25 samples: the codecs' filter delay of analog-engine.md 3 (prediction 23-25 samples), the same
+through the 700 as through the Deluxe. **No drift.**
+
 ## 4. The araw decompressor (pin_rawdec) and the benchmark (anabench)
 
 **Separation.** Three layers, each with a plain interface: (1) **pin_rawdec**, the decompressor: acap
@@ -482,8 +520,8 @@ boxes at once (summary per box and run), bars + tone from the playout box when `
 2. **NTSC geometry:** pin_acap's NTSC rows (guess: active from frame lines 20 / 283) differ from aplay's
    window (23-262 / 285-524, the DV lines) by 3 / 2 lines. Settle with the SAA7113 on hardware, then make
    both agree.
-3. The host A/V clip needs a playout path: `fw-aplay-out` has no clip mode (marvin_fpga.c is not this
-   package's) and the session's aplay path is not written yet.
+3. Done (2026-12-19 evening): the host A/V clip plays through the app's path, `MarvinCaptureCLI
+   --playout avsync` (pin_playout_*); files with `--playout FILE` (section 3, A/V drift).
 4. Phones: measure anabench with threads (section 4) before araw is offered there; acap as the phone
    default (guess).
 5. LONG lines: a bad row under the policy, counted, nothing else (owner 2026-12-19: to be fixed at the
