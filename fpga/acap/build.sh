@@ -21,14 +21,10 @@
 #                               out/acap_fdslow.rbf; the variant must descend from the image the
 #                               arguments select (acap here; e.g. DRIVE=x fpga/acap/build.sh 30 needs x : acap30)
 #   TAG=_x                      appended to the image name (parallel builds); the drive entry stays the image's
-#   CVBS=1 fpga/acap/build.sh raw|raw30 (or TAG=_cvbs): the composite line coder (CODER_DECI=1, acap-image.md
-#                               section 15) as the dev images out/araw_cvbs.rbf, araw30_cvbs, araw_pll_cvbs
-#                               (LLC_PLL=1; seed 4): loaded with --dev-image, not in the manifest
 #   DRYRUN=1                    prints the settings and the build command, builds nothing
-# CODER_DECI (acap.v defaults to 1 since 2026-12-19) is set here per name until the owner switches the
-# shipped images (rename *_cvbs -> shipped + images-manifest.py + araw_pll seed 4): every image NOT named
-# *_cvbs is built with CODER_DECI=0 (the HDL of the shipped bitstreams, which the manifest pins), every
-# *_cvbs image with CODER_DECI=1. A CODER_DECI in PARAMS comes later in the .qsf and wins.
+# The araw images code composite too (CODER_DECI = 1, acap.v's default, acap-image.md section 15; shipped
+# since 2026-12-20 after the hardware re-encode check, section 16.5); PARAMS="CODER_DECI=0" builds the
+# S-Video-only coder.
 # Each .rbf is 78,422 bytes; reports land in out/<image>.*.rpt, the timing summary in
 # out/<image>.sta.summary. Output drive + slew come from the drive table (scripts/re/drive-table.txt,
 # appended to the .qsf as out/<image>.drive.qsf; the lint's --drive checks them): 48 MHz images FD and
@@ -48,12 +44,6 @@ acd) img=acap_acd; PARAMS="ACDIAG=1 HAS_GEN=0 ${PARAMS:-}" ;;
 esac
 if [ "${LLC_PLL:-0}" = 1 ]; then img=${img}_pll; PARAMS="LLC_PLL=1 ${PARAMS:-}"; fi
 base=$img
-if [ "${CVBS:-0}" = 1 ] && [ -z "${TAG:-}" ]; then TAG=_cvbs; fi
-case "${TAG:-}" in
-_cvbs) PARAMS="CODER_DECI=1 ${PARAMS:-}"
-       case $base in araw|araw30|araw_pll) ;; *) echo "CVBS / TAG=_cvbs: only for raw, raw30 (LLC_PLL=1 raw)"; exit 2 ;; esac ;;
-*)     PARAMS="CODER_DECI=0 ${PARAMS:-}" ;;
-esac
 if [ -n "${DRIVE:-}" ]; then
     python3 -I "$repo/scripts/re/drive_table.py" descends "$DRIVE" "$img" || {
         echo "DRIVE=$DRIVE is not a drive-table variant of $img"; exit 2; }
@@ -64,7 +54,8 @@ drv=$img                                   # the image's entry in the drive tabl
 # 109 (unused) then fail to classify exactly). Searched 2026-12-19 with the drive table
 # (crosstalk-audit.md 8) on the HDL with package B's DIAG hooks (896678b): acap 1, acap30 9, araw 1,
 # araw30 9, acap_pll 5, araw_pll 1, acap_diag 2; with the IFCLK-sampled AC-link (HDL rev 5, acap-image.md
-# 16.5): acap 5 (1, 2, 3, 4 fail on pad 50), araw 7, acap30 9, araw30 9, acap_pll 5, araw_pll 1, acap_acd 1; acap_diag30 2 (review-fix HDL, 2026-12-19; 1 and the old 8 fail); A/B variants: acap_fdslow 2
+# 16.5): acap 5 (1, 2, 3, 4 fail on pad 50), acap30 9, acap_pll 5, acap_acd 1; with the composite coder:
+# araw 1 (7 fails), araw30 3 (9, 1, 2 fail), araw_pll 4; acap_diag30 2 (review-fix HDL, 2026-12-19; 1 and the old 8 fail); A/B variants: acap_fdslow 2
 # (3), acap_fd16 2 (3), acap_sda24 1, acap_diag_fdslow 3, acap_diag_fd16 3.
 case $img in
 acap_fdslow|acap_fd16) SEED="${SEED:-2}" ;;
@@ -72,14 +63,13 @@ acap_sda24) SEED="${SEED:-1}" ;;
 acap_diag_fdslow) SEED="${SEED:-3}" ;;
 acap_diag_fd16) SEED="${SEED:-3}" ;;
 esac
-[ "$base${TAG:-}" = araw_pll_cvbs ] && SEED="${SEED:-4}"   # 1, 2, 3, 5 fail the lint's classifier gate (pad 50)
 case $base in
 acap) SEED="${SEED:-5}" ;;
 acap30) SEED="${SEED:-9}" ;;
-araw) SEED="${SEED:-7}" ;;
-araw30) SEED="${SEED:-9}" ;;
+araw) SEED="${SEED:-1}" ;;
+araw30) SEED="${SEED:-3}" ;;
 acap_pll) SEED="${SEED:-5}" ;;
-araw_pll) SEED="${SEED:-1}" ;;
+araw_pll) SEED="${SEED:-4}" ;;
 acap_diag) SEED="${SEED:-2}" ;;
 acap_diag30) SEED="${SEED:-2}" ;;
 *) SEED="${SEED:-1}" ;;
