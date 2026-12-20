@@ -18,6 +18,14 @@
 // (the sample count byte) b6 says so; they are written in S_HDR before the header. The LLC side's
 // parameter words that come before the BND (L, S of the period) are handed to acap_diag (d_par).
 //
+// ACD (acap_acd, acap-image.md section 16.5; with DIAG = 0): the same 12-byte trailer (byte 7 b6),
+// filled here with the AC-link diagnostics of each stored sample k < 6: byte 2k = the IFCLK cycles
+// between this sample's arrival and the previous one's, minus NOM (the frame period in IFCLK: 1000 at 48
+// MHz), signed, saturated; byte 2k+1 = {b7:4 BIT_CLK runts the IFCLK sampler rejected in that interval
+// (saturating 15), b3:0 its filtered BIT_CLK rising edges - 256, signed, saturated to -8..7}. The
+// samples come from the BIT_CLK-clocked receiver (ac97_cap SAMPLED = 0): an extra BIT_CLK edge counted
+// at the pad shortens its frame by one bit (-3.9 IFCLK at 48 MHz) while the filtered edges stay 256.
+//
 // Admission at each BND: the payload if the window (or raw mode) wants it and the FIFO has room for
 // the whole record plus RESERVE bytes; else a stub (header + samples, VDROP when the payload was
 // wanted); else the record is dropped (the FIFO counts it; the samples of that period are lost and
@@ -25,7 +33,9 @@
 module acap_vprod #(
     parameter integer RESERVE = 128,       // bytes kept free for stubs when admitting a payload
     parameter integer MAXS    = 7,         // samples per record (3 bits)
-    parameter integer DIAG    = 0          // acap_diag: a DG-byte trailer per record
+    parameter integer DIAG    = 0,         // acap_diag: a DG-byte trailer per record
+    parameter integer ACD     = 0,         // acap_acd: the AC-link diagnostics trailer
+    parameter integer NOM     = 1000       // ACD: IFCLK per AC-link frame
 ) (
     input  wire        clk,
     input  wire        clr,            // streams off
@@ -77,9 +87,12 @@ module acap_vprod #(
     output wire        d_par,
     output wire [3:0]  d_idx,
     output wire        d_busy,         // the trailer is being written: acap_diag holds its latches
-    input  wire [7:0]  d_byte
+    input  wire [7:0]  d_byte,
+    // ACD: ac97_fe's events (IFCLK)
+    input  wire        a_rise,
+    input  wire        a_glitch
 );
-    localparam integer DG = DIAG != 0 ? 12 : 0;   // trailer bytes
+    localparam integer DG = (DIAG != 0 || ACD != 0) ? 12 : 0;   // trailer bytes
     // ------------------------------------------------------------ words
     wire        w_dat  = !f_empty && (f_q[17] == 1'b0);
     wire        w_pair = f_q[16] == 1'b0;
@@ -99,6 +112,7 @@ module acap_vprod #(
     reg       pend;                        // a sample waits to be stored
     reg [9:0] age;                         // IFCLK since it arrived (dropped when too old)
     reg [15:0] sidx;                       // index of the next sample to store (or drop)
+
 
     // ------------------------------------------------------------ record state
     localparam [3:0] S_IDLE = 0, S_LP = 1, S_ADM = 2, S_FULL = 3, S_STUB = 4, S_OPEN = 5,
@@ -156,6 +170,39 @@ module acap_vprod #(
     // a sample can be stored now: a record is open and its sample count is not frozen
     wire s_room = (st == S_OPEN || st == S_PAD);
     wire s_go   = pend && !swr && s_room && n != MAXS;
+    wire a_store = s_go && !stb;           // ACD: a sample is stored now (index n of the open record)
+
+    // ------------------------------------------------------------ ACD: per-frame AC-link measurements
+    wire [7:0] a_byte;
+    generate if (ACD != 0) begin : g_acd
+        reg [10:0] ivc;                    // IFCLK since the last arrival
+        reg [8:0]  rc;                     // filtered rises since then
+        reg [3:0]  gc;                     // rejected runts since then (saturating)
+        reg [15:0] pdg;                    // the pending sample's diag word
+        reg [15:0] dga [0:5];              // the open record's stored samples' words
+        wire signed [11:0] dv = {1'b0, ivc} - NOM;
+        wire signed [9:0]  dr = {1'b0, rc} - 10'sd256;
+        wire [7:0] dv8 = dv > 127 ? 8'd127 : dv < -128 ? 8'h80 : dv[7:0];
+        wire [3:0] dr4 = dr > 7 ? 4'd7 : dr < -8 ? 4'h8 : dr[3:0];
+        always @(posedge clk) begin
+            if (stb) begin
+                pdg <= {dv8, gc, dr4};
+                ivc <= 11'd1; rc <= {8'd0, a_rise}; gc <= {3'd0, a_glitch};
+            end else begin
+                if (ivc != 11'h7ff) ivc <= ivc + 11'd1;
+                if (a_rise && rc != 9'h1ff) rc <= rc + 9'd1;
+                if (a_glitch && gc != 4'hf) gc <= gc + 4'd1;
+            end
+            if (a_store && n < 3'd6) dga[n] <= pdg;
+        end
+        wire [15:0] w = hk[3:1] < 3'd6 && hk[3:1] < n ? dga[hk[3:1]] : 16'd0;
+        assign a_byte = hk[0] ? w[7:0] : w[15:8];
+        // synthesis translate_off
+        initial begin ivc = 0; rc = 0; gc = 0; pdg = 0; end
+        // synthesis translate_on
+    end else begin : g_noacd
+        assign a_byte = 8'h00;
+    end endgenerate
 
     always @(*) begin
         f_rd = 1'b0;
@@ -278,7 +325,7 @@ module acap_vprod #(
             if (!swr && !hhold) begin
                 p_en <= 1'b1; hk <= hk + 5'd1;
                 if (h_tr) begin             // trailer byte hk after the samples
-                    p_off <= 13'd9 + {1'b0, P} + {8'd0, n, 2'b00} + {8'd0, hk}; p_data <= d_byte;
+                    p_off <= 13'd9 + {1'b0, P} + {8'd0, n, 2'b00} + {8'd0, hk}; p_data <= ACD != 0 ? a_byte : d_byte;
                 end else begin
                     p_off <= {8'd0, hh}; p_data <= hb; p_hdr <= 1'b1;
                 end

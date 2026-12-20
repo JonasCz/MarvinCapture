@@ -110,6 +110,8 @@ public enum PinControl : int
     SwDelayLine,
     SwChromaDelay,
     SwHPosition,
+    // both decoders (appended): what an unlocked decoder's frames show (pass / black / repeat)
+    Unlocked,
     Count,
     FirstDecoderOption = VideoAgc,
 }

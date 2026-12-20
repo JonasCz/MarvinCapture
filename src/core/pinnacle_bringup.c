@@ -630,6 +630,15 @@ pinnacle_status_t pinnacle_bringup_load(pinnacle_bringup_t *b, pinnacle_mode_t m
         free(data);
         return PINNACLE_ERR_CANCELLED;
     }
+    /* The firmware's FPGA_BEGIN answers STATE outside alt 0 (the streaming alts hand EP2 / EP6 to the
+     * slave FIFO, and the FPGA is about to be reset under them). A stream that ran on the image before
+     * (the session switching acap -> araw for the software decoder) leaves its alt selected: back to
+     * alt 0 first. Its transfers are gone by now (the source was closed before a load). */
+    if (set_alt(b, 0) != 0) {
+        free(data);
+        msg(b, "the unit did not go back to its idle USB setting before the FPGA image %s", e->name);
+        return PINNACLE_ERR_USB_TRANSFER;
+    }
     /* no power cycle here (owner 2026-12-19): the GUID check below does one only on a mismatch */
     b->mode = PINNACLE_MODE_NONE;
     b->image = NULL;

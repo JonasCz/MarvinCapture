@@ -9,6 +9,7 @@ set_global_assignment -name VERILOG_FILE acap_diag.v
 set_global_assignment -name VERILOG_FILE acap_coder.v
 set_global_assignment -name VERILOG_FILE afifo.v
 set_global_assignment -name VERILOG_FILE ac97_cap.v
+set_global_assignment -name VERILOG_FILE ac97_fe.v
 set_global_assignment -name VERILOG_FILE crc32_8.v
 set_global_assignment -name VERILOG_FILE rec_fifo.v
 set_global_assignment -name VERILOG_FILE pkt_in.v

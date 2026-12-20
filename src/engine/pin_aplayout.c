@@ -51,9 +51,11 @@
 
 #define SAA_I2C 0x4a
 #define ADV_I2C 0x54
-#define OUT_TRANSFERS 8u        /* per endpoint: 2 x 8 x 16 KiB = 256 KiB, ~12 ms at 21.6 MB/s (guess:
-                                 * pinnacle_mode_usbq's aplay row asks 250 ms; here the producer
-                                 * runs ahead in pin_anaplay's queues, so the USB queue need not) */
+/* The OUT queue per endpoint: the mode table's aplay row (pin_session_usbq: 250 ms of the stream over
+ * both endpoints, ~165 x 16 KiB each; settings [USB] aplay_queued_ms). It was 8 (~12 ms of lead, on
+ * the guess that the producer running ahead in pin_anaplay's queues was enough): on a loaded machine
+ * (Linux, 6 cores busy with other jobs, 2026-12-19) the playout thread, which also decodes the file,
+ * was off the CPU for longer than that and the image counted ~4000 late lines in 40 s. */
 
 static void msleep(unsigned ms)
 {
@@ -63,6 +65,13 @@ static void msleep(unsigned ms)
     struct timespec ts = { (time_t)(ms / 1000u), (long)(ms % 1000u) * 1000000L };
     nanosleep(&ts, NULL);
 #endif
+}
+
+static uint64_t mono_us(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000u + (uint64_t)ts.tv_nsec / 1000u;
 }
 
 static uint64_t mono_ms(void)
@@ -103,7 +112,7 @@ typedef struct {
 struct ohw {
     pinnacle_bringup_t *bu;
     pthread_mutex_t mu;
-    oxfer_t x[2][32];
+    oxfer_t *x[2];
     unsigned nx;
     size_t chunk;
     unsigned inflight;
@@ -234,8 +243,13 @@ static int od_failure(void *u, char *why, size_t cap)
 static int od_out_start(void *u, unsigned transfers, size_t chunk)
 {
     ohw_t *h = u;
-    h->nx = transfers > 32 ? 32 : transfers;
+    h->nx = transfers < 2 ? 2 : transfers > 8192 ? 8192 : transfers;
     h->chunk = chunk;
+    for (int e = 0; e < 2; e++) {
+        h->x[e] = calloc(h->nx, sizeof(oxfer_t));
+        if (!h->x[e])
+            return -1;
+    }
     for (int e = 0; e < 2; e++)
         for (unsigned k = 0; k < h->nx; k++) {
             oxfer_t *x = &h->x[e][k];
@@ -328,7 +342,7 @@ static void od_free(void *u)
     od_out_stop(h);
     int stuck = od_inflight(h) != 0;
     for (int e = 0; e < 2; e++)
-        for (unsigned k = 0; k < h->nx; k++) {
+        for (unsigned k = 0; h->x[e] && k < h->nx; k++) {
             if (stuck && h->x[e][k].busy)
                 continue;   /* never completed: left to libusb rather than freed under it */
             if (h->x[e][k].t)
@@ -336,8 +350,11 @@ static void od_free(void *u)
             free(h->x[e][k].buf);
         }
     pthread_mutex_destroy(&h->mu);
-    if (!stuck)
+    if (!stuck) {
+        free(h->x[0]);
+        free(h->x[1]);
         free(h);
+    }
 }
 
 static int hw_device(pinnacle_bringup_t *bu, pin_aplayout_hw_t *hw)
@@ -617,6 +634,22 @@ static int file_next(source_t *s, int w, int h)
     return 0;
 }
 
+/* The file's audio waiting in s->aq into pin_anaplay, up to the end of frame `frames` (exclusive)
+ * counted from the file's start; the rest stays for the next frame. Not one frame's worth per frame:
+ * a file whose audio of a frame comes after its picture (an AVI with the video chunk first) had
+ * none for frame 0, and that shortfall was never made up (each frame took at most its own count),
+ * so the image played silence for it and the audio ran early from there on. */
+static void file_push_audio(pin_anaplay_t *ap, source_t *s, int ntsc, uint64_t frames, uint64_t *pushed)
+{
+    uint64_t want = pin_anaplay_frame_sample(ntsc, frames);
+    want = want > *pushed ? want - *pushed : 0;
+    size_t n = s->aq_n < want ? s->aq_n : (size_t)want;
+    unsigned took = n ? pin_anaplay_push_audio(ap, s->aq, (unsigned)n) : 0;
+    memmove(s->aq, s->aq + 2 * took, (s->aq_n - took) * 4);
+    s->aq_n -= took;
+    *pushed += took;
+}
+
 /* ------------------------------------------------------------------ the playout */
 
 typedef struct chunk {
@@ -888,29 +921,40 @@ static void play(pin_playout_t *p)
     }
     if (device_setup(p, ntsc) != 0)
         goto out;
-    if (p->hw.out_start(p->hw.user, OUT_TRANSFERS, chunk) != 0) {
+    pinnacle_usbq_t q;
+    memset(&q, 0, sizeof(q));
+    pin_session_usbq(PINNACLE_MODE_APLAY, &q);
+    /* the chunk is the image's (register 23): the queue's depth in bytes at that size */
+    uint64_t qbytes = (uint64_t)q.transfers * q.transfer_bytes;
+    unsigned out_transfers = (unsigned)((qbytes + chunk - 1) / chunk);
+    if (p->hw.out_start(p->hw.user, out_transfers, chunk) != 0) {
         fail(p, PIN_ERR_USB, "the USB output could not be set up%s", NULL);
         device_off(p);
         goto out;
     }
     pin_anaplay_start(ap);
-    if (wr(p, PIN_FPKT_REG_CTRL, PIN_FPKT_CTRL_STREAMS) != 0) {
-        fail(p, PIN_ERR_USB, "the streams did not start%s", NULL);
-        goto off;
-    }
-    pthread_mutex_lock(&p->mu);
-    p->st.state = PIN_PLAYOUT_PLAYING;
-    p->st.ntsc = ntsc;
-    pthread_mutex_unlock(&p->mu);
-    pin_logf(PIN_LOG_INFO, "playout: %s, %s\n", p->o.source == PIN_PLAYOUT_FILE ? p->o.path : "the A/V sync clip",
-             ntsc ? "NTSC" : "PAL");
+    /* The streams (the image's timeline) start in the first pass below, after the source has filled
+     * pin_anaplay's queues: the first frames of a file take a while (the file read from disk, the
+     * decoder's first GOP), and with the timeline already running the image counted those
+     * milliseconds as underruns (701 lines at the start of a file on the 700, 2026-12-20). */
+    int streaming = 0;
 
     uint64_t frames_max = p->o.seconds > 0 ? (uint64_t)(p->o.seconds * (ntsc ? 30000.0 / 1001.0 : 25.0) + 0.5) : 0;
-    uint64_t pushed = 0, last_poll = 0;
+    uint64_t pushed = 0, last_poll = 0, audio_pushed = 0;
     int source_end = 0;
     unsigned spf_max = ntsc ? 1602 : 1920;
     int16_t *abuf = malloc((size_t)spf_max * 4);
+    /* a held playout thread: the longest pass of this loop and what it spent its time on (the source:
+     * file read + decode; the lines + USB submits; the status poll: two control transfers; the sleep),
+     * logged when a pass takes longer than HELD_WARN_MS, and the maxima at the end */
+    enum { T_SRC, T_LINES, T_STATUS, T_SLEEP, T_N };
+    static const char *const t_name[T_N] = { "source", "lines + USB", "status poll", "sleep" };
+    uint64_t t_max[T_N] = { 0 }, pass_max = 0, pass_max_at = 0;
+    unsigned held = 0;
+    const unsigned HELD_WARN_MS = 100;
     while (!p->stop && abuf) {
+        uint64_t t[T_N + 1];
+        t[0] = mono_us();
         /* the source into pin_anaplay's queues */
         while (!source_end && (!frames_max || pushed < frames_max)) {
             if (p->o.source == PIN_PLAYOUT_TEST_CLIP) {
@@ -923,22 +967,40 @@ static void play(pin_playout_t *p)
             } else {
                 if (file_next(&src, w, h) != 0) {
                     source_end = 1;
+                    file_push_audio(ap, &src, ntsc, pushed, &audio_pushed);   /* the last frame's */
                     break;
                 }
                 if (pin_anaplay_push_frame(ap, src.uyvy, (unsigned)w * 2) != 0)
                     break;
                 src.have_frame = 0;
-                /* the audio up to this frame's end (the rest stays for the next) */
-                uint64_t want = pin_anaplay_frame_sample(ntsc, pushed + 1) - pin_anaplay_frame_sample(ntsc, pushed);
-                size_t n = src.aq_n < want ? src.aq_n : (size_t)want;
-                unsigned took = n ? pin_anaplay_push_audio(ap, src.aq, (unsigned)n) : 0;
-                memmove(src.aq, src.aq + 2 * took, (src.aq_n - took) * 4);
-                src.aq_n -= took;
+                file_push_audio(ap, &src, ntsc, pushed + 1, &audio_pushed);
             }
             pushed++;
         }
-        if (frames_max && pushed >= frames_max)
+        if (frames_max && pushed >= frames_max && !source_end) {
             source_end = 1;
+            if (p->o.source == PIN_PLAYOUT_FILE) {
+                /* the last frame's audio may come after its picture in the file (our own AVIs: video
+                 * first): read on to the next picture so it is queued, then push it */
+                if (!src.have_frame)
+                    file_next(&src, w, h);
+                file_push_audio(ap, &src, ntsc, pushed, &audio_pushed);
+            }
+        }
+        if (!streaming) {
+            if (wr(p, PIN_FPKT_REG_CTRL, PIN_FPKT_CTRL_STREAMS) != 0) {
+                fail(p, PIN_ERR_USB, "the streams did not start%s", NULL);
+                break;
+            }
+            streaming = 1;
+            pthread_mutex_lock(&p->mu);
+            p->st.state = PIN_PLAYOUT_PLAYING;
+            p->st.ntsc = ntsc;
+            pthread_mutex_unlock(&p->mu);
+            pin_logf(PIN_LOG_INFO, "playout: %s, %s\n",
+                     p->o.source == PIN_PLAYOUT_FILE ? p->o.path : "the A/V sync clip", ntsc ? "NTSC" : "PAL");
+        }
+        t[1] = mono_us();
         /* lines while the USB queue takes them; underruns only when it runs low */
         if (push_chunks(p) != 0) {
             char why[160] = "USB";
@@ -965,14 +1027,50 @@ static void play(pin_playout_t *p)
         const pin_anaplay_stats_t *as = pin_anaplay_stats(ap);
         if (source_end && as->lines >= pushed * pin_aplay_lpf(ntsc))
             break;   /* every frame's lines made: the end (flushed below) */
+        t[2] = mono_us();
         uint64_t now = mono_ms();
         if (now - last_poll >= 200) {
             last_poll = now;
             status_poll(p, ap);
             publish(p, pin_anaplay_stats(ap), ntsc);
         }
+        t[3] = mono_us();
         if (!made)
             p->hw.sleep_ms(p->hw.user, 2);
+        t[4] = mono_us();
+        for (int k = 0; k < T_N; k++)
+            if (t[k + 1] - t[k] > t_max[k])
+                t_max[k] = t[k + 1] - t[k];
+        uint64_t pass = t[4] - t[0];
+        if (pass > pass_max) {
+            pass_max = pass;
+            pass_max_at = (uint64_t)time(NULL);
+        }
+        if (pass >= HELD_WARN_MS * 1000u) {
+            held++;
+            pin_logf(PIN_LOG_WARN, "playout: the playout thread was held %llu ms (source %llu, lines + USB %llu, "
+                     "status poll %llu, sleep %llu ms); lead %lld lines, image underruns %llu\n",
+                     (unsigned long long)(pass / 1000), (unsigned long long)((t[1] - t[0]) / 1000),
+                     (unsigned long long)((t[2] - t[1]) / 1000), (unsigned long long)((t[3] - t[2]) / 1000),
+                     (unsigned long long)((t[4] - t[3]) / 1000), (long long)as->lead_lines,
+                     (unsigned long long)as->fpga_underrun);
+        }
+    }
+    {
+        char at[32] = "";
+        time_t tt = (time_t)pass_max_at;
+        struct tm tmv;
+#if defined(_WIN32)
+        localtime_s(&tmv, &tt);
+#else
+        localtime_r(&tt, &tmv);
+#endif
+        strftime(at, sizeof(at), "%H:%M:%S", &tmv);
+        pin_logf(held ? PIN_LOG_WARN : PIN_LOG_INFO, "playout: longest pass of the playout thread %llu ms at %s "
+                 "(%u over %u ms); longest %s %llu ms, %s %llu ms, %s %llu ms, %s %llu ms\n",
+                 (unsigned long long)(pass_max / 1000), at, held, HELD_WARN_MS, t_name[0],
+                 (unsigned long long)(t_max[0] / 1000), t_name[1], (unsigned long long)(t_max[1] / 1000), t_name[2],
+                 (unsigned long long)(t_max[2] / 1000), t_name[3], (unsigned long long)(t_max[3] / 1000));
     }
     free(abuf);
     pin_anaplay_flush(ap);
@@ -983,7 +1081,6 @@ static void play(pin_playout_t *p)
     }
     status_poll(p, ap);
     publish(p, pin_anaplay_stats(ap), ntsc);
-off:
     p->hw.out_stop(p->hw.user);
     device_off(p);
     pthread_mutex_lock(&p->mu);

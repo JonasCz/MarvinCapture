@@ -60,6 +60,9 @@ typedef struct {
                               * concealed (patched from the frame before) or as received (the
                               * concealment policy, pin_anacap_policy_t): a frame with errors */
     unsigned rows_patched;   /* of those, rows shown from the frame before */
+    int lost_in_transport;   /* records / packets were lost on the way while it was made (USB, the
+                              * FPGA's FIFO): rows it lacks may be the transport's; 0: every record
+                              * came, what it lacks the source (decoder, tape) never gave */
 } pin_asrc_frame_t;
 
 /* The audio of one stretch, in output order (16-bit LE stereo, 48 kHz). */

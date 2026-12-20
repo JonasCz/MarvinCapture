@@ -455,6 +455,91 @@ static int print_device_table(FILE *f, const char *want)
     return 0;
 }
 
+/* ---- --playout ---------------------------------------------------------- */
+
+static void print_log_events(int debug);
+
+/* --playout: no session; the playout takes the unit itself (pin_playout_*). Status once a second
+ * (in place on a terminal), Ctrl+C stops it. Exit 0 at the end (file end / --playout-time), 130
+ * after Ctrl+C, 2 when the unit cannot play or the playout failed. */
+static int run_playout(const pin_script_t *sc, const pin_playout_opts_t *po, int inplace)
+{
+    const char *dev = pin_script_device(sc);
+    char why[512] = "";
+    if (!pin_playout_available(dev, why, sizeof(why))) {
+        print_log_events(pin_script_debug(sc));
+        say("error: cannot play out: %s", why[0] ? why : "no unit with analog outputs");
+        return 2;
+    }
+    if (po->source == PIN_PLAYOUT_FILE)
+        say("Playout of %s%s", po->path, po->seconds > 0 ? " (limited by --playout-time)" : "");
+    else
+        say("Playout of the A/V sync test clip (%s)", po->ntsc ? "NTSC" : "PAL");
+    pin_playout_t *p = NULL;
+    pin_status_t st = pin_playout_start(dev, po, &p);
+    print_log_events(pin_script_debug(sc));
+    if (st != PIN_OK) {
+        say("error: cannot start the playout: %s", pin_strerror(st));
+        return st == PIN_ERR_ARG ? 1 : 2;
+    }
+    int cancelled = 0, exit_code;
+    double next_status = 0;
+    const double period = inplace ? 0.2 : 1.0;
+    pin_playout_status_t ps;
+    char line[PIN_TEXT_MAX + 256];
+    for (;;) {
+        print_log_events(pin_script_debug(sc));
+        if (g_interrupts > 0 && !cancelled) {
+            cancelled = 1;
+            say("Stopping the playout...");
+            break;
+        }
+        memset(&ps, 0, sizeof(ps));
+        ps.size = sizeof(ps);
+        if (pin_playout_get_status(p, &ps) != PIN_OK)
+            break;
+        if (ps.state == PIN_PLAYOUT_ENDED || ps.state == PIN_PLAYOUT_FAILED)
+            break;
+        double t = now_s();
+        if (t >= next_status && !g_quiet) {
+            pin_format_playout_status(&ps, line, sizeof(line));
+            if (inplace) {
+                int w = console_width() - 1;
+                if (w < 20)
+                    w = 20;
+                if (w < (int)sizeof(line))
+                    line[w] = 0;
+                int len = (int)strlen(line);
+                int pad = g_inplace_width > len ? g_inplace_width : len;
+                fprintf(stderr, "\r%-*s", pad, line);
+                fflush(stderr);
+                g_inplace_width = pad;
+            } else {
+                say("%s", line);
+            }
+            next_status = t + period;
+        }
+        sleep_ms(50);
+    }
+    memset(&ps, 0, sizeof(ps));
+    ps.size = sizeof(ps);
+    pin_playout_get_status(p, &ps);
+    pin_playout_stop(p);
+    print_log_events(pin_script_debug(sc));
+    finish_inplace();
+    if (ps.state == PIN_PLAYOUT_FAILED) {
+        pin_format_playout_status(&ps, line, sizeof(line));
+        say("error: %s", line);
+        exit_code = ps.error == PIN_ERR_CODEC ? 1 : 2;
+    } else {
+        ps.state = PIN_PLAYOUT_ENDED;   /* the totals as of the end or the stop */
+        pin_format_playout_status(&ps, line, sizeof(line));
+        say("%s%s", line, cancelled ? " (stopped by Ctrl+C)" : "");
+        exit_code = cancelled ? 130 : 0;
+    }
+    return exit_code;
+}
+
 /* ---- main --------------------------------------------------------------- */
 
 static const char *log_level_name(int level)
@@ -572,6 +657,37 @@ int main(int argc, char **argv)
         pin_set_log_level(dbg ? 0 : 2);
         int rc = print_device_table(stdout, pin_script_device(sc));
         print_log_events(dbg);
+        pin_script_free(sc);
+        return rc;
+    }
+    pin_playout_opts_t playout;
+    memset(&playout, 0, sizeof(playout));
+    if (pin_script_playout_requested(sc, &playout)) {
+        const int debug = pin_script_debug(sc);
+        pin_set_log_level(debug ? 0 : 2);
+        open_log(pin_script_log_path(sc), argc, argv);
+        char core_log[PIN_PATH_MAX] = "";
+        if (pin_log_file_start(NULL, "MarvinCaptureCLI", core_log, sizeof(core_log)) == PIN_OK) {
+            g_core_log = 1;
+            pin_log_file_write("MarvinCaptureCLI --playout");
+            say("Log: %s", core_log);
+        }
+        install_interrupt_handler();
+        int rc = run_playout(sc, &playout, ISATTY_STDERR() && !debug);
+        if (rc != 0 && rc != 130 && core_log[0])
+            say("Log: %s", core_log);
+        if (g_core_log) {
+            char ec[32];
+            snprintf(ec, sizeof(ec), "exit code %d", rc);
+            pin_log_file_write(ec);
+            pin_log_file_stop();
+            g_core_log = 0;
+        }
+        if (g_log) {
+            fclose(g_log);
+            g_log = NULL;
+        }
+        signal_finalised();
         pin_script_free(sc);
         return rc;
     }

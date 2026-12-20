@@ -60,6 +60,29 @@
  *
  * Frames are UYVY (4:2:2, line_len bytes per row); black is 0x80 0x10 repeated.
  *
+ * Fields and vertical sync (2026-12-19, docs/handoff/analog-engine.md "Fields without a field
+ * start"). On a bad tape the SAA7113 keeps its vertical blanking (V) every 312/313 lines but its F
+ * bit stops toggling, so no field start comes and the FPGA's line number runs on (it saturates at
+ * 2046, then 0x7ff): one "field" of up to 2000+ lines that holds several real fields. The host
+ * keeps its own line count (records, with the line numbers' gaps for lost records) and:
+ * - vcut: at the first line with V = 0 after V blanking, when no field start (FSTART or an
+ *   inferred one) came since the previous end of V blanking and vcut_min..vcut_max lines passed
+ *   since it, a new field begins there: the other parity than the field before (F alternates),
+ *   the next field number, that line is its first active row. Rows are placed by the host's line
+ *   count from a field's first active row; at most field_lines rows per field, the rest are
+ *   dropped (lines_outside). A field start still starts a field as before (its F is followed).
+ * - dead_lines: a field that runs that many lines from its line 0 with neither a field start nor a
+ *   valid cut is dead: the frame being built is closed, its lines are not placed (lines_dead), and
+ *   its slots are NOVIDEO (black, or the caller's no-video policy), until the next field start or
+ *   valid cut. Nothing is allocated by field length.
+ * - Lock: the V period (lines from one end of V blanking to the next) of a locked decoder is
+ *   lock_min..lock_max. unlock_n periods in a row outside it: the decoder is taken as vertically
+ *   unlocked (VCR snow, no sync on the tape, a rolling picture while it pulls in) until relock_n
+ *   periods in a row are in range. The fields of that stretch (from the first of the bad periods;
+ *   not the in-range periods that ended it) mark their slots FRAME_UNLOCKED; frames are assembled
+ *   as always, the caller decides what an unlocked slot shows. Marks reach slots not yet emitted
+ *   (the latency covers unlock_n fields).
+ *
  * Not thread-safe: one context is used from one thread at a time. One context per stream session
  * (after a stream restart make a new one: the sample index and the counters restart). */
 
@@ -203,7 +226,11 @@ enum {
     PIN_ACAP_FRAME_REPEATED = 0x01, /* no usable frame for this slot: the last good one again */
     PIN_ACAP_FRAME_BLACK = 0x02,    /* black: no good frame yet, or no video (with NOVIDEO) */
     PIN_ACAP_FRAME_DAMAGED = 0x04,  /* accepted with missing / flagged rows (max_bad_rows > 0) */
-    PIN_ACAP_FRAME_NOVIDEO = 0x08,  /* the slot saw synthetic lines (sync loss) and had no frame */
+    PIN_ACAP_FRAME_NOVIDEO = 0x08,  /* the slot saw synthetic lines (sync loss) or a dead field
+                                     * (dead_lines without a field start), and had no frame */
+    PIN_ACAP_FRAME_UNLOCKED = 0x10, /* a field of the slot came while the decoder was vertically
+                                     * unlocked (below): the frame is what the decoder made (snow,
+                                     * a rolling picture); any of the flags above may come with it */
 };
 
 /* row_status values */
@@ -220,6 +247,9 @@ typedef struct {
     unsigned rows_missing;
     unsigned rows_flagged;
     const uint8_t *row_status; /* height entries, PIN_ACAP_ROW_*; for REPEATED: the repeated frame's */
+    int transport_loss;        /* records were lost or dropped (missing line records, VDROP, audio
+                                * gaps) while the frame was assembled: its missing rows may be the
+                                * transport's; 0: every record came, rows missing are the source's */
 } pin_acap_frame_info_t;
 
 /* One per slot, in order. frame: height rows of line_len bytes, valid during the call only. For
@@ -263,6 +293,15 @@ typedef struct {
                                 * give a few per second: hardware 2026-12-18) */
     unsigned max_audio_gap;    /* sample index jumps of this or more are not filled (0x8000) */
     int novideo_black;         /* slots with synthetic lines and no frame: black, not repeated (1) */
+    /* Fields without a field start (F stuck), and the decoder's vertical lock (below, "Fields and
+     * vertical sync"). 0 in vcut / dead_lines / lock_max switches that part off. */
+    int vcut;                  /* start a field at the end of V blanking that had no field start (1) */
+    unsigned vcut_min, vcut_max; /* V periods (lines) such a cut accepts: PAL 280-350, NTSC 235-294 */
+    unsigned dead_lines;       /* lines since the field's line 0 with neither a field start nor a
+                                * valid cut: the field is dead (PAL 700, NTSC 588) */
+    unsigned lock_min, lock_max; /* V periods of a locked decoder: PAL 310-315, NTSC 260-265 */
+    unsigned unlock_n;         /* this many V periods in a row outside lock_min..max: unlocked (3) */
+    unsigned relock_n;         /* this many in range: locked again (2); both 1..8 */
     unsigned pending;          /* frames held for their slot (0 = from latency) */
     pin_acap_frame_fn on_frame;
     pin_acap_audio_fn on_audio;
@@ -301,6 +340,16 @@ typedef struct {
     uint64_t field_starts;     /* FSTART records */
     uint64_t fields_inferred;  /* FSTART record missing: field taken from the line records */
     uint64_t field_parity;     /* F not alternating with the field counter */
+    uint64_t fields_vcut;      /* fields started at the end of V blanking, no field start (F stuck) */
+    uint64_t parity_alt;       /* field starts placed by the alternation against their F (F taken
+                                * once it disagrees PAR_FOLLOW (4) times in a row, or while unlocked) */
+    uint64_t fields_dead;      /* fields that ran dead_lines with no start or valid cut (slots NOVIDEO) */
+    uint64_t lines_dead;       /* lines with video in a dead field: not placed */
+    uint64_t vperiods;         /* V periods measured (end of V blanking to the next) */
+    uint64_t vperiods_bad;     /* ... outside lock_min..lock_max */
+    uint64_t unlocks;          /* times the decoder was taken as vertically unlocked */
+    uint64_t fields_unlocked;  /* fields taken as unlocked (net of those a relock gave back) */
+    int unlocked;              /* the decoder is taken as vertically unlocked now */
     /* frames */
     uint64_t frames;           /* closed (good or not) */
     uint64_t frames_good;      /* every row present, flags 0 */
@@ -320,6 +369,7 @@ typedef struct {
     uint64_t slots_repeated;
     uint64_t slots_black;      /* NOVIDEO included */
     uint64_t slots_novideo;
+    uint64_t slots_unlocked;   /* slots with FRAME_UNLOCKED (in any of the counts above) */
     /* start edge */
     uint64_t lead_records;     /* records before slot 0's first record (aligned): not placed */
     uint64_t lead_restarts;    /* gaps in the lead-in: its window restarted after each */

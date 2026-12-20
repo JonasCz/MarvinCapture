@@ -105,7 +105,8 @@ rawcap .u8 format) and to the raw frame decoder (`pin_anacap_decoder_t`: push / 
 frame's `pair_pos` (pairs pushed) is mapped to a sample position through the records' first-sample
 indexes (a 16384-record map; a filled record's position is interpolated), then slotted as above with a
 default latency of 3 slots (the decoder's delay). The decoder's own stand-in frames (`MCD_FRAME_REPEATED`)
-are ignored (pin_anacap repeats itself); `NO_VLOCK` frames mark the slot NOVIDEO. A decoded frame's bad
+are ignored (pin_anacap repeats itself); `NO_VLOCK` frames mark the slot V_UNLOCKED (the unlocked policy
+below; before 2026-12-20 NOVIDEO, black). A decoded frame's bad
 rows come from the pair ranges of its bad records, mapped to rows by the BT.656 line numbers of the
 geometry (frame line t from the frame's start; (guess) the decoder's rows follow them: check with
 marvindecode); then the policy as for acap.
@@ -134,9 +135,86 @@ of `fw-acap-capture` moved into the engine: off until the phase is known, then
 `pin_acap_coder_reg(3, ntsc, phase)`; after 0.5 s without a phase on with Y taken as the 1st byte, rewritten
 when the phase shows up; later a phase change is followed only after a CLK record.
 
+### Fields without a field start, and the unlocked decoder (2026-12-20, agent "fieldfix")
+
+On a worn VHS copy (3rd generation, `build/hw-tests-vcr-2026-12-19/vcr-acap2.raw`, analysis
+`build/agents/vsync-report.md`) the SAA7113 kept its V blanking every 312/313 lines while its F bit
+stopped toggling: no field start for 2-7 real fields, so the host merged them into one "field" of up to
+2180 lines (the FPGA's line number saturates at 0x7fe, then 0x7ff) and kept only the first 288 lines.
+Source frames 541, 542 and 546 were lost at the damaged spot. pin_acap now (owner's option b1):
+
+- keeps a **host line count** (one per BT.656 record, plus the gaps the line numbers show; across a lost
+  field start by the time that passed) and places rows from each field's first active line;
+- **cuts a field at the end of V blanking** (the first V = 0 line after V = 1) when no field start came
+  since the last end of V blanking and 280-350 lines passed since it (NTSC 235-294): parity = the other
+  one than the field before, field number + 1 (`fields_vcut`);
+- a decoder **field start begins at the end of its V blanking**, its first row at that line when within
+  3 lines of the geometry's (fields whose F says 0 but whose first active line is 23 lose no row any
+  more). **Parity follows the alternation, not F**, while locked: after fields with F stuck, F came
+  inverted for a few fields, and the frame counter on the picture showed the alternation right
+  (`parity_alt`); F is followed after 4 disagreeing field starts in a row, while unlocked, after a dead
+  field and for the first field;
+- **dead field**: 700 lines (NTSC 588) from a field's line 0 with no start and no valid cut: the frame
+  being built is closed, its lines are not placed (`lines_dead`), its slots are NOVIDEO (the novideo
+  policy, black) until a start or a valid cut (`fields_dead`). At most 288 rows per field, the rest
+  `lines_outside`; nothing is allocated by field length;
+- **unlocked**: 3 V periods in a row outside 310-315 (NTSC 260-265) = vertically unlocked until 2 in
+  range (`unlocks`, `vperiods_bad`, `fields_unlocked`). The fields of that stretch (from the first odd
+  period; not the 2 that relock) mark their slots FRAME_UNLOCKED, also retroactively for slots not yet
+  emitted (the 1.5-slot latency covers 3 fields). The damaged spot's single odd periods (305 + 320,
+  321 + 305) stay locked, so its real pictures are kept.
+
+pin_anacap: a slot is **V_UNLOCKED** when pin_acap marked it, when the SAA7113's status (0x1f HLVLN, read
+by the session's status poll, acap only: `pin_anacap_set_decoder_lock`) says not locked, or (araw) the
+software decoder's frame is NO_VLOCK. `policy.unlocked` decides what it shows: **PASS (default, owner
+2026-12-19)** = the frame as the decoder made it, through the other rules; BLACK; REPEAT (the last fresh
+frame). V_UNLOCKED slots are not counted good (`slots_unlocked`): a free-running decoder with no signal no
+longer makes "good" slots. The session's control **PIN_CTL_UNLOCKED** (pass / black / repeat; settings
+`[Analog] unlocked`, CLI `--unlocked`, the desktop GUIs' Additional options, group "Lost sync"; not on
+Android) sets it live (`pin_anacap_set_policy` through the source's `set_policy`, from the next slot); the
+session logs each unlocked stretch and its end. Every slot carries `transport_loss` (records lost or
+dropped while its frame was made): a frame repeated for its missing rows is logged as "came short ... USB"
+only then, else as the new cause "damaged at the source" (`PIN_DROP_ANALOG_DAMAGED`, "not a USB problem").
+
+**Measured on the dump** (anacheck, offline; the CLI replay gives the same slots): before: 1501 slots =
+1467 good, 23 damaged, 11 repeated; source frames 541, 542, 546 missing, 539 / 540 / 545 twice. After:
+1501 slots = 1478 good, 22 damaged, **0 repeated**, 1 extra frame dropped; 20 fields cut at V blanking
+(= the report's 20 missing F toggles), 3 unlocked stretches (VCR snow 8.2-8.6 s, the no-sync gap
+10.9-11.1 s, the rolled pull-in 12.0 s), 16 unlocked slots; no dead field. Slots 330-341 show source
+frames 537 ... 548, each once and in order (read from the counter on the picture, field by field); 541's
+first field is the tape's dropout (noise), its second field sits 8 lines low (the decoder's V glitch).
+The damaged slots: 15 in the unlocked stretches (snow / gap / pull-in), 2 at the first picture after
+the snow (servo settling), 2 at the damaged spot (4 and 8 rows), and 3 one-field frames. Fields whose F
+is inverted against their timing (F0 with li 23) are placed one frame line high (before: one low with
+row 0 missing): a slight comb on those frames (QR clip slots 761, 1192, 1458).
+
+Tests: `test_pin_acap` (`test_vsync_*`: F stuck 2 / 8 / 9 fields PAL and NTSC incl. the line number's
+saturation, no V blanking (dead), unlocked 321 / 342 runs vs the 305 + 320 glitch, the 2180-line snow
+field), `test_pin_anacap` (unlocked PASS / BLACK / REPEAT for araw, the decoder's lock, transport_loss),
+`test_pin_controls`, `test_pin_drop_log`, `test_replay_analog` (the control and the conceal API).
+
+### araw composite and the software decoder's own sync loss (2026-12-20, agent "composite")
+
+- **Composite on araw:** `pin_asrc_use_raw` takes PAL composite too (decimated records, one byte a
+  sample; the decoder is made for the input in `run_new`; an S-Video <-> composite switch keeps the
+  source). NTSC still falls back to acap.
+- **The decoder's sync (decode/ycdecode README "Sync on damaged tapes"):** fields coast through a
+  missing / damaged vertical sync (a picture, `MCD_FRAME_NO_VLOCK` = coasted); a vertical sync off
+  the prediction is believed only when the next field's agrees; snow, a blank stretch and the first
+  field after sync returns are `MCD_FRAME_UNLOCKED` -> `PIN_ANACAP_RF_NO_VLOCK` -> V_UNLOCKED under
+  `policy.unlocked` (the same `[Analog] unlocked` setting as acap). Rows the decoder did not renew
+  (`MCD_FRAME_PARTIAL`, `mcd_frame_t.stale`, ABI 2) are bad rows (the 50 % rule).
+- **Measured** (vcr-araw.u8, 60 s, the tape of the vsync report): 1502 frames, 0 repeated, 12
+  dropped (acquisitions; before: 252 in the snow), 47 unlocked (start, snow, blank stretch, end of
+  tape), 2 partial; at the damaged spot 13.8-14.2 s source frames 535-550 all present in order
+  (before: 540 / 541 lost; acap's app path loses 541, 542, 546 there). tape_compare: araw QR luma
+  PSNR / SSIM 18.37 / 0.691 vs acap 17.10 / 0.672; horizontal scale araw 1.0002, acap 1.0001 (the
+  "1.6 % narrower" was the tool's fit).
+
 ### Counters (`pin_anacap_stats_t`, for the UI and logs)
 
-slots (good / damaged / repeated / black / novideo), frames extra / late / rejected; lines, LONG, SHORT,
+slots (good / damaged / repeated / black / novideo / unlocked), fields cut at V / dead, unlocks, odd V
+periods, frames extra / late / rejected; lines, LONG, SHORT,
 other flags, missing, VDROP, rows missing / concealed; sync losses, synthetic lines, resyncs, CLK, field
 parity; raw records / lost / fill bytes / LONG / SHORT / STRAY, Y/C slips (SLIP), Y/C phase changes, coded /
 badcode / noref, held / unknown; decoder frames / repeated / unlocked / errors; audio samples / fill /
@@ -281,6 +359,59 @@ line 1's 0H leaves the ADV at t0 + 0.133 (0.004 + 24 LLC + 0.086), so D_adc = (L
 That gives D_adc and the playout box's own A/V offset, each to ~0.1-0.2 sample. Cheap additions that
 make each run exact: an aplay status register latching `bc` at the `flash` edge (phi_p to 1 BIT_CLK),
 and anacheck printing u from the record sample counts.
+
+### A/V drift through the app: QR-code clip, 700 -> 500 (2026-12-19 evening, Linux rig)
+
+Owner's ask: the ~0.5 ms offset stays, but check for **drift**. Set-up, all through the app's own paths:
+
+- **Source:** `Z:\tests\out_PAL_25_WAV.mkv` (61 min, 720 x 576 / 25, a QR code with the frame number per
+  frame, LTC timecode on the **left** audio channel; the right one is silent, so the 700's faulty right
+  line-out does not matter and nothing was swapped). H.264 is not in our FFmpeg build (decoders: DV,
+  MPEG-2, FFV1, PCM, FLAC, MP2), so it was converted once, losslessly in audio and frame-exact:
+  `ffmpeg -i out_PAL_25_WAV.mkv -c:v mpeg2video -q:v 2 -g 12 -c:a copy qr.mkv` (1.77 GB; the analyzer
+  reads it as 0 missing / 0 duplicate / offset 0.000 ms).
+- **Playout:** the 700 (...60200246) with `MarvinCaptureCLI -d 60200246 --playout qr.mkv` (new CLI verb
+  over `pin_playout_*`, aplay image, S-Video + composite + audio out).
+- **Capture:** the 500 (...61702907) with `MarvinCaptureCLI -d 61702907 -i svideo --std pal --format
+  ffv1-mkv --capture qr_sv --wait-any nosignal=00:00:10,captured=01:01:30` (session path, acap = the
+  default decoder, FFV1 + FLAC).
+- **Check:** the file transcoded on the Linux host to H.264 (audio copied bit-exact) and run through
+  `analyze_qrcode_video.py` (QR frame numbers + `ltcdump`, Python 3.11 on the Windows PC; its per-frame
+  "found audio offset" has 0.04 ms steps); per-minute medians and the least-squares slope of that offset
+  over the capture by a small script (scratch, not in the repo).
+
+**Why no drift is expected (the known reason):** on both boxes the AC'97 codec has no crystal of its own;
+its clock is the SAA7113's LLC (acap-image.md "Why it works"; aplay-image.md 3.4). On the 700 the ADV7179
+and the codec both run from that LLC, and aplay places 1920 samples per PAL frame by timeline line; on the
+500 the codec runs from the LLC locked to the incoming video, and every frame slot carries exactly 1920
+samples (pin_anacap). The host resamples nothing (48 kHz file -> 48 kHz). So audio and picture share one
+clock at each end, and an offset can only be constant. (The vendor Render design was different: video
+from the ADV's crystal, audio from the codec's, 2-15 ppm apart, docs/playout-analog.md.)
+
+**Results:**
+
+| Run | Length | Offset (audio late) | Drift | Frames |
+|---|---|---|---|---|
+| 1 (8 OUT transfers per endpoint) | 6.2 min (9249 frames judged) | **+0.520 ms** in every minute (p1..p99 +0.520 .. +0.520) | slope +0.05 ms/h (from the underrun minutes only; per-minute medians all +0.520) | 0 duplicate; 57 missing / undecodable and 301 audio frames missing, all after 4:08 = the playout's underruns (host load, see app-integration.md 12) |
+| 2 (250 ms OUT queue) | **61 min** (89,950 frames judged, the whole clip) | **+0.520 ms** in every one of the 60 minutes (p1..p99 +0.520 .. +0.520; peak +0.52 ms) | **0.000 ms/h** | 0 duplicate; 65 missing / undecodable in two runs (clip frames 21734+35, 21796+30) and 69 audio frames, all from one 2-3 s hold of the playout thread on the loaded host (app-integration.md 12.1 item 5); capture side 91,536 frames, 0 USB loss, the 6 damaged + 2 repeated at the very end where the playout stopped |
+| 3: **araw** (software decoder, S-Video, 2026-12-20) | 20.5 min (30,199 frames judged) | **+2.240 ms** in every minute (p1..p99 +2.240 .. +2.240); two more 80 s araw runs: +36.48 and +13.96 ms (below) | **0.000 ms/h** | 0 missing, 0 duplicate, 0 audio missing; capture 30,753 frames, 0 errors |
+
++0.520 ms = 25 samples (0.013 frame; the analyzer resolves 0.04 ms): the codecs' filter delay of analog-engine.md 3 (prediction 23-25 samples), the same
+through the 700 as through the Deluxe. **No drift.**
+
+**araw: no drift, but the offset changes from capture to capture** (2026-12-20, three araw captures of
+the same clip: **+2.24 ms** (20.5 min), **+36.48 ms** and **+13.96 ms** (80 s each), each constant
+within its run; acap: +0.52 ms every time). Known reason: in araw the slot grid starts at the stream
+start (pin_acap `base` 0, summary "slot grid from the stream start (raw records), slot 0 at sample 0");
+acap's lead-in instead waits for the first frame start and puts slot 0 there (`lead_align`). A decoded
+araw frame goes into the slot that holds its first sample (pin_anacap `raw_frame` / `slot_of_pos`), so
+each frame is paired with audio that starts up to one frame (0-40 ms) before the picture: audio late by
+the codec delay plus the phase of the stream start against the frame grid, random per capture. **Open,
+not fixed here** (pin_acap / pin_anacap, the analog engine's code): align araw's grid to the first frame
+the software decoder reports (hold the lead-in audio until it does, then slot 0 = that frame's sample
+position; give up to the stream start after the lead window as acap does), with a synthetic-stream test
+(araw records with a known frame phase: the offset must not depend on it). The same applies after a
+source phase jump (the grid never re-aligns; handoff-2026-12-18 composite coder note).
 
 ## 4. The araw decompressor (pin_rawdec) and the benchmark (anabench)
 
@@ -482,8 +613,8 @@ boxes at once (summary per box and run), bars + tone from the playout box when `
 2. **NTSC geometry:** pin_acap's NTSC rows (guess: active from frame lines 20 / 283) differ from aplay's
    window (23-262 / 285-524, the DV lines) by 3 / 2 lines. Settle with the SAA7113 on hardware, then make
    both agree.
-3. The host A/V clip needs a playout path: `fw-aplay-out` has no clip mode (marvin_fpga.c is not this
-   package's) and the session's aplay path is not written yet.
+3. Done (2026-12-19 evening): the host A/V clip plays through the app's path, `MarvinCaptureCLI
+   --playout avsync` (pin_playout_*); files with `--playout FILE` (section 3, A/V drift).
 4. Phones: measure anabench with threads (section 4) before araw is offered there; acap as the phone
    default (guess).
 5. LONG lines: a bad row under the policy, counted, nothing else (owner 2026-12-19: to be fixed at the

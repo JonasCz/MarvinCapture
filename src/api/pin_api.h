@@ -386,6 +386,9 @@ typedef struct {
     pin_conceal_t heavy;        /* more than heavy_percent bad (REPEAT) */
     pin_conceal_t missing;      /* no frame for the slot (REPEAT) */
     pin_conceal_t novideo;      /* sync loss: the source stopped / unplugged (BLACK) */
+    pin_conceal_t unlocked;     /* the decoder vertically unlocked (snow, no sync between recordings,
+                                 * a rolling picture): PASS (default), BLACK or REPEAT; the same value
+                                 * as PIN_CTL_UNLOCKED (appended: an older, shorter struct is taken) */
 } pin_analog_conceal_t;
 
 /* The session's policy: the settings' [Analog] conceal_heavy_percent, conceal_light / _heavy /
@@ -418,6 +421,12 @@ typedef struct {
     uint64_t audio_samples, audio_fill, audio_gaps, audio_jumps;
     uint64_t packets, packets_lost, crc_errors, fpga_dropped_records;
     double speed;               /* the source's speed against nominal (1.0), 0 = not known yet */
+    /* the decoder's vertical sync (acap; appended: an older, shorter struct is filled up to here) */
+    uint64_t slots_unlocked;    /* slots while the decoder was unlocked (in the counts above as shown,
+                                 * not in slots_good) */
+    uint64_t unlocks;           /* times it was taken as vertically unlocked */
+    uint64_t fields_vcut;       /* fields started at the end of V blanking (the decoder's F stuck) */
+    uint64_t fields_dead;       /* fields without any start for too long: no video */
     /* audio damaged on the AC-link (docs/handoff/acap-image.md section 16): one-sample clicks per
      * channel and mid-stream "codec not ready" / "invalid" records. Counted, not concealed: a capture
      * with any of them has damaged audio. */
@@ -473,6 +482,12 @@ typedef enum {
     PIN_CTL_SW_DELAY_LINE,  /* toggle: PAL delay line (default on) */
     PIN_CTL_SW_CHROMA_DELAY, /* colour against brightness, tenths of a pixel, -40..40 (default 0) */
     PIN_CTL_SW_H_POSITION,  /* picture position, pixels, -40..40 (default 0) */
+    /* Both decoders (appended): */
+    PIN_CTL_UNLOCKED,       /* choice: what a frame shows while the decoder is vertically unlocked (tape
+                               snow, no sync between recordings, the rolling picture while it pulls in;
+                               pin_anacap V_UNLOCKED): 0 pass through (default: as the decoder made it),
+                               1 black, 2 repeat the last frame. Live; default from the settings'
+                               [Analog] unlocked = pass | black | repeat; --unlocked in the CLI */
     PIN_CTL_COUNT
 } pin_control_t;
 
@@ -1556,6 +1571,10 @@ PIN_API pin_status_t pin_playout_get_status(pin_playout_t *p, pin_playout_status
 /* Ends the playout (the outputs go dark), lets the unit go and frees p. Blocks up to ~2 s. Safe
  * with NULL. */
 PIN_API void pin_playout_stop(pin_playout_t *p);
+/* The status as one line for a status display / the CLI: "Preparing the playout", "PLAY  01:23
+ * (2075 frames)  repeated 0  black 0  silence 0  underruns 0  late 0  lead 1234 lines", "Playout
+ * ended: ...", "Playout failed: ...". */
+PIN_API void pin_format_playout_status(const pin_playout_status_t *st, char *out, size_t cap);
 
 /* ---- DV playout (to a camcorder / deck over FireWire) ----------------------- */
 
@@ -1806,6 +1825,10 @@ PIN_API int pin_script_help_requested(const pin_script_t *sc);
  * does nothing else (the rest of the line is not looked at then). */
 PIN_API int pin_script_version_requested(const pin_script_t *sc);
 PIN_API int pin_script_list_devices_requested(const pin_script_t *sc);
+/* --playout: 1 and *out = what to play (source, path / test clip, --playout-time as seconds), else 0.
+ * The front end then runs pin_playout_start(pin_script_device(sc), out, ...) instead of a session
+ * (the script has no steps: pin_script_needs_session() is 0). out may be NULL. */
+PIN_API int pin_script_playout_requested(const pin_script_t *sc, pin_playout_opts_t *out);
 /* -d / --device value (an id, a serial, "fd:<n>", or a file to replay; pass it to
  * pin_open()), or NULL when none was given (= the first device). */
 PIN_API const char *pin_script_device(const pin_script_t *sc);
