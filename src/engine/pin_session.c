@@ -5634,6 +5634,31 @@ static double replay_hold_s(void)
     return v && v[0] ? (double)strtoul(v, NULL, 10) / 1000.0 : 0;
 }
 
+/* Test seams for the order of things on a loaded machine, read as a replay starts:
+ * PIN_REPLAY_PLAY_WAITS_CAPTURE=1: after PLAY the DV replay sends nothing until a capture is
+ *   running or asked for, so a test's "PLAY, then capture start" gets the tape's first frame however
+ *   late its thread posts the capture start;
+ * PIN_REPLAY_END_HOLD_FILE=<path>: at the end of its file the DV replay waits while that file exists
+ *   (the capture goes on without data), so a test can look at a running capture's status after the
+ *   last frame; it removes the file to let the tape end. */
+static int replay_play_waits_capture(void)
+{
+    const char *v = getenv("PIN_REPLAY_PLAY_WAITS_CAPTURE");
+    return v && v[0] == '1';
+}
+
+static int replay_end_held(void)
+{
+    const char *p = getenv("PIN_REPLAY_END_HOLD_FILE");
+    if (!p || !p[0])
+        return 0;
+    FILE *f = fopen(p, "rb");
+    if (!f)
+        return 0;
+    fclose(f);
+    return 1;
+}
+
 /* The replay loops' share of what a hardware loop keeps up to date in the status (the DV and
  * analog ticks): the capture time, the writer backlog, the bytes on disk, the file-opened event
  * and the rate window behind the time-left estimate. At most every 100 ms (*last: the loop's
@@ -5908,6 +5933,7 @@ static int replay_run(pin_session_t *s)
     int unplugged = 0;
     double stats_t = 0;
     double hold_until = pin_session_now() + replay_hold_s();
+    int play_waits = replay_play_waits_capture();
     double rewind_until = 0;
     s->loop_stop = 0;
     while (!s->loop_stop) {
@@ -5925,6 +5951,7 @@ static int replay_run(pin_session_t *s)
         capture_guard(s, 0);
         replay_stats(s, &stats_t);
         pin_deck_state_t d = s->deck;
+        int cap_on = capture_active(s);
         if (unplug_after && s->sink && s->frames >= unplug_after)
             unplugged = 1;
         pin_session_unlock(s);
@@ -5932,6 +5959,7 @@ static int replay_run(pin_session_t *s)
         if (d != PIN_DECK_REWINDING)
             rewind_until = 0;
         if (d == PIN_DECK_STOPPED || d == PIN_DECK_PAUSED) { sleep_ms(50); continue; }
+        if (d == PIN_DECK_PLAYING && play_waits && !cap_on) { sleep_ms(5); continue; }   /* test seam */
         if (d == PIN_DECK_REWINDING && replay_rewinding(&rewind_until))
             continue;
         if (d == PIN_DECK_REWINDING) {
@@ -5961,6 +5989,12 @@ static int replay_run(pin_session_t *s)
         if (is_dump)
             n -= n % PIN_DVUSB_UNIT;
         if (n == 0 || (frame_size && n != (size_t)frame_size)) {
+            if (replay_end_held()) {   /* test seam: the tape's end waits */
+                if (n)
+                    fseek(f, -(long)n, SEEK_CUR);
+                sleep_ms(10);
+                continue;
+            }
             if (units) {
                 /* the dump's last frame goes into the pass that is ending, and the next pass
                  * starts afresh (no half frame from the end glued to the start) */

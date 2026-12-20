@@ -54,8 +54,10 @@ static file_t read_file(const char *path)
     return b;
 }
 
-/* Plays the tape from its start (the replay winds back in 2 s, then PLAY and the capture
- * start together) and captures it to its end; returns the final status. */
+/* Plays the tape from its start (the replay winds back in 2 s, then PLAY and the capture start;
+ * PIN_REPLAY_PLAY_WAITS_CAPTURE holds the tape after PLAY until the capture is asked for, so it gets
+ * the first frame however late this thread posts the start) and captures it to its end; returns the
+ * final status. */
 static pin_status_snapshot_t capture_tape(const char *dump, const pin_capture_opts_t *opts)
 {
     pin_session_t *s = pin_test_open_replay(dump);
@@ -116,6 +118,7 @@ int main(int argc, char **argv)
     snprintf(ntsc_path, sizeof(ntsc_path), "%s/dv-ntsc.dv", argv[1]);
     pin_test_require_fixture(pal_ntsc);
     pin_test_require_fixture(audio);
+    pin_test_setenv("PIN_REPLAY_PLAY_WAITS_CAPTURE", "1");
 
     /* 1. PAL -> NTSC, raw DV: a new file at the first NTSC frame */
     remove("mixed_std.dv");

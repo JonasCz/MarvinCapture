@@ -128,8 +128,15 @@ int main(int argc, char **argv)
     opts.max_duration_minutes = 9;
     opts.start_deck = 0;
     /* a drive a little slower than the tape: the first file still has a queue when it is handed
-     * over, so its bytes reach the total only as the closer finishes it */
+     * over, so its bytes reach the total only as the closer finishes it. The tape's end waits
+     * (PIN_REPLAY_END_HOLD_FILE) until that was seen with the capture still running: on a loaded
+     * machine this thread may otherwise look only after the capture ended */
     pin_test_setenv("PIN_TEST_SINK_DELAY_MS", "45");
+    const char *hold = "status_numbers.hold";
+    FILE *hf = fopen(hold, "wb");
+    CHECK(hf);
+    fclose(hf);
+    pin_test_setenv("PIN_REPLAY_END_HOLD_FILE", hold);
     CHECK(pin_deck(s, PIN_DECK_CMD_PLAY) == PIN_OK);
     CHECK(pin_capture_start(s, &opts, 1) == PIN_OK);
 
@@ -147,11 +154,11 @@ int main(int argc, char **argv)
             saw_limits |= snap.capture_idle_stop_s == 420.0 && snap.capture_duration_s == 540.0 &&
                           snap.capture_with_deck == 0 && snap.capture_files >= 1;
         }
-        /* also while STOPPING: the second file is only ~1 s of tape, so on a loaded machine the
-         * first file's close is seen only once the capture is already finishing */
         if ((snap.state == PIN_STATE_CAPTURING || snap.state == PIN_STATE_STOPPING) && first_closed &&
             !closed_in_total && snap.total_bytes_written >= (uint64_t)file_size("status_numbers.dv"))
             closed_in_total = 1;
+        if (closed_in_total || i == 10000)   /* seen (or given up: 20 s and more): the tape may end */
+            remove(hold);
         pin_event_t ev;
         memset(&ev, 0, sizeof(ev));
         ev.size = sizeof(ev);
@@ -168,6 +175,8 @@ int main(int argc, char **argv)
         pin_test_sleep_ms(2);
     }
     pin_test_setenv("PIN_TEST_SINK_DELAY_MS", "");
+    pin_test_setenv("PIN_REPLAY_END_HOLD_FILE", "");
+    remove(hold);
     CHECK(saw_limits);
     CHECK(first_closed);
     CHECK(closed_in_total);
