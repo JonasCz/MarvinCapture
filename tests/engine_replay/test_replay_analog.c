@@ -194,6 +194,47 @@ int main(void)
     CHECK(snap.state == PIN_STATE_ERROR);
     printf("DV on the dump: %s\n", snap.error_text);
     pin_close(s);
+
+    /* the CLI's "-i composite --decoder software --capture": the decoder choice reaches the session
+     * before the input comes up, so the input opens on it at once, no switch afterwards (before, the
+     * runner brought the input up on the hardware decoder and set the choice only after it) */
+    {
+        CHECK(pin_open(dump, &s) == PIN_OK);
+        pin_set_log_level(0);
+        count_log_lines(NULL);
+        const char *argv2[] = { "-i", "composite", "--decoder", "software", "--overwrite", "--capture",
+                                "analog_replay_scr", "--wait", "captured=00:00:01" };
+        pin_script_t *sc = NULL;
+        char err[256] = "";
+        if (pin_script_parse(9, argv2, &sc, err, sizeof(err)) != PIN_OK)
+            printf("parse: %s\n", err);
+        CHECK(sc != NULL);
+        CHECK(pin_script_run(s, sc) == PIN_OK);
+        pin_script_free(sc);
+        int done = 0, code = -1, sw_lines = 0;
+        for (int t = 0; t < 1500 && !done; t++) {
+            pin_event_t ev;
+            memset(&ev, 0, sizeof(ev));
+            ev.size = sizeof(ev);
+            while (pin_poll_event(s, &ev)) {
+                if (ev.kind == PIN_EVT_DONE) {
+                    done = 1;
+                    code = (int)ev.a;
+                }
+                memset(&ev, 0, sizeof(ev));
+                ev.size = sizeof(ev);
+            }
+            sw_lines += count_log_lines("switching to the software decoder");
+            pin_test_sleep_ms(20);
+        }
+        sw_lines += count_log_lines("switching to the software decoder");
+        pin_set_log_level(1);
+        printf("script with --decoder software: done %d, code %d, decoder switches %d\n", done, code, sw_lines);
+        CHECK(done && code == 0);
+        CHECK(sw_lines == 0);
+        pin_close(s);
+        remove("analog_replay_scr.avi");
+    }
     remove(dump);
     printf("test_replay_analog: done\n");
     return 0;
