@@ -813,6 +813,10 @@ static pinnacle_status_t src_get_status(void *ctx, pinnacle_analog_status_t *st)
     st->locked = !(r & 0x40);
     st->is_60hz = (r & 0x20) != 0;
     st->interlaced = (r & 0x80) != 0;
+    /* the decoder's own lock: its slots while not locked are V_UNLOCKED (not counted good; the
+     * unlocked policy). acap only: in ADC bypass (araw) the software decoder says it (NO_VLOCK) */
+    if (c->ac && !c->raw)
+        pin_anacap_set_decoder_lock(c->ac, st->locked);
     return PINNACLE_OK;
 }
 
@@ -827,6 +831,8 @@ static void src_set_policy(void *ctx, const pin_anacap_policy_t *p)
 {
     src_t *c = ctx;
     c->policy = *p;
+    if (c->ac)   /* a running stream: from its next slot on (the same thread: the session's tick) */
+        pin_anacap_set_policy(c->ac, p);
 }
 
 static int src_counters(void *ctx, pin_anacap_stats_t *out, int *raw)
@@ -872,6 +878,7 @@ static void on_slot(void *user, const pin_anacap_slot_t *s)
         f.index = c->out_index++;
         f.seq = (uint16_t)s->slot;
         f.device_time = s->first_sample;
+        f.lost_in_transport = s->transport_loss;
         int repeated = (s->flags & PIN_ANACAP_V_REPEATED) != 0;
         int black = (s->flags & PIN_ANACAP_V_BLACK) != 0;
         if (repeated) {

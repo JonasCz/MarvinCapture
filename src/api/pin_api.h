@@ -374,6 +374,9 @@ typedef struct {
     pin_conceal_t heavy;        /* more than heavy_percent bad (REPEAT) */
     pin_conceal_t missing;      /* no frame for the slot (REPEAT) */
     pin_conceal_t novideo;      /* sync loss: the source stopped / unplugged (BLACK) */
+    pin_conceal_t unlocked;     /* the decoder vertically unlocked (snow, no sync between recordings,
+                                 * a rolling picture): PASS (default), BLACK or REPEAT; the same value
+                                 * as PIN_CTL_UNLOCKED (appended: an older, shorter struct is taken) */
 } pin_analog_conceal_t;
 
 /* The session's policy: the settings' [Analog] conceal_heavy_percent, conceal_light / _heavy /
@@ -406,6 +409,12 @@ typedef struct {
     uint64_t audio_samples, audio_fill, audio_gaps, audio_jumps;
     uint64_t packets, packets_lost, crc_errors, fpga_dropped_records;
     double speed;               /* the source's speed against nominal (1.0), 0 = not known yet */
+    /* the decoder's vertical sync (acap; appended: an older, shorter struct is filled up to here) */
+    uint64_t slots_unlocked;    /* slots while the decoder was unlocked (in the counts above as shown,
+                                 * not in slots_good) */
+    uint64_t unlocks;           /* times it was taken as vertically unlocked */
+    uint64_t fields_vcut;       /* fields started at the end of V blanking (the decoder's F stuck) */
+    uint64_t fields_dead;       /* fields without any start for too long: no video */
 } pin_analog_stats_t;
 
 PIN_API pin_status_t pin_get_analog_stats(pin_session_t *s, pin_analog_stats_t *out);
@@ -456,6 +465,12 @@ typedef enum {
     PIN_CTL_SW_DELAY_LINE,  /* toggle: PAL delay line (default on) */
     PIN_CTL_SW_CHROMA_DELAY, /* colour against brightness, tenths of a pixel, -40..40 (default 0) */
     PIN_CTL_SW_H_POSITION,  /* picture position, pixels, -40..40 (default 0) */
+    /* Both decoders (appended): */
+    PIN_CTL_UNLOCKED,       /* choice: what a frame shows while the decoder is vertically unlocked (tape
+                               snow, no sync between recordings, the rolling picture while it pulls in;
+                               pin_anacap V_UNLOCKED): 0 pass through (default: as the decoder made it),
+                               1 black, 2 repeat the last frame. Live; default from the settings'
+                               [Analog] unlocked = pass | black | repeat; --unlocked in the CLI */
     PIN_CTL_COUNT
 } pin_control_t;
 

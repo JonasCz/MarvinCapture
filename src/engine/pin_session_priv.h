@@ -207,6 +207,7 @@ struct pin_session {
     pinnacle_picture_t want_picture;
     int want_gain_db10;
     int ctl_dirty_picture, ctl_dirty_gain;
+    int ctl_dirty_policy;         /* PIN_CTL_UNLOCKED changed: the worker hands the source the policy */
     int analog_restart;           /* analog: the standard changed; restart video at the target */
     pinnacle_std_t analog_target_std;
     /* analog: the analog source is open (its image running, decoder and codec initialised) and

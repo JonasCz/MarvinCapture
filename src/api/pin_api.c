@@ -490,6 +490,7 @@ void pin_analog_conceal_defaults(pin_analog_conceal_t *out)
     out->heavy = (pin_conceal_t)p.heavy;
     out->missing = (pin_conceal_t)p.missing;
     out->novideo = (pin_conceal_t)p.novideo;
+    out->unlocked = (pin_conceal_t)p.unlocked;
 }
 
 pin_status_t pin_get_analog_stats(pin_session_t *s, pin_analog_stats_t *out)
