@@ -160,6 +160,26 @@ int main(void)
     printf("%s\n", line);
     CHECK(strncmp(line, "acap: ", 6) == 0);
 
+    /* the decoder choice set right before a capture start (the CLI's -i svideo --decoder software
+     * --capture): the other image comes up first, then the capture (it started on the old one and
+     * the choice was lost, 2026-12-20 on the 500) */
+    pin_set_log_level(0);
+    count_log_lines(NULL);
+    pin_capture_opts_t opts2 = opts;
+    strncpy(opts2.path, "analog_replay_sw", sizeof(opts2.path) - 1);
+    remove("analog_replay_sw.avi");
+    CHECK(pin_set_control(s, PIN_CTL_DECODER, 1) == PIN_OK);
+    CHECK(pin_capture_start(s, &opts2, 1) == PIN_OK);
+    pin_test_wait_state(s, PIN_STATE_CAPTURING, PIN_STATE_ERROR, 10000, &snap);
+    int switches = count_log_lines("switching to the software decoder");
+    printf("decoder switches before the capture: %d (state %d)\n", switches, (int)snap.state);
+    CHECK(snap.state == PIN_STATE_CAPTURING);
+    CHECK(switches == 1);
+    CHECK(pin_capture_stop(s) == PIN_OK);
+    pin_test_wait_state(s, PIN_STATE_READY, PIN_STATE_ERROR, 10000, &snap);
+    pin_set_log_level(1);
+    remove("analog_replay_sw.avi");
+
     pin_close(s);
     /* the file: ~60 frames of 720 x 576 YUY2 */
     long long sz = file_size_of(out_avi);

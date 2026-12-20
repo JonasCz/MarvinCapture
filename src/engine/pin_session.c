@@ -4919,6 +4919,12 @@ static int analog_tick(void *user)
         s->analog_restart = 1;
         s->analog_target_std = (pinnacle_std_t)(s->requested_std - 1);
     }
+    /* The same for the decoder choice (acap / araw): set while READY (the CLI's --decoder after -i,
+     * right before its capture start), the other image comes up first and a capture start posted
+     * with it waits for it (handle_inline_commands()). Checked only after the commands before:
+     * the capture then started on the old image and the choice was dropped without a word. */
+    if (s->state == PIN_STATE_READY && (SW_OPT(s, PIN_CTL_DECODER) != 0) != (s->analog_sw_at_open != 0))
+        s->decoder_restart = 1;
     /* The field rate is fixed to the standard while a capture runs, Auto too: the file's frame
      * rate cannot change, and with automatic field detection the decoder free-runs at 50 Hz
      * without a signal, so a 60 Hz capture would get a fill every fifth frame. Outside a capture
@@ -5318,6 +5324,8 @@ static void do_run_analog_any(pin_session_t *s, pin_input_t input, int reuse)
         int again = s->decoder_restart && !s->loop_stop && !superseded(s) && s->state != PIN_STATE_ERROR;
         s->decoder_restart = 0;
         if (again) {
+            pin_logf(PIN_LOG_INFO, "session: switching to the %s decoder\n",
+                     SW_OPT(s, PIN_CTL_DECODER) ? "software" : "hardware");
             strncpy(s->step_text, "Switching the decoder", sizeof(s->step_text) - 1);
             s->progress_pct = -1;
             set_state(s, PIN_STATE_PREPARING);
