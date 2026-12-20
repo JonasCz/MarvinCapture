@@ -105,7 +105,8 @@ rawcap .u8 format) and to the raw frame decoder (`pin_anacap_decoder_t`: push / 
 frame's `pair_pos` (pairs pushed) is mapped to a sample position through the records' first-sample
 indexes (a 16384-record map; a filled record's position is interpolated), then slotted as above with a
 default latency of 3 slots (the decoder's delay). The decoder's own stand-in frames (`MCD_FRAME_REPEATED`)
-are ignored (pin_anacap repeats itself); `NO_VLOCK` frames mark the slot NOVIDEO. A decoded frame's bad
+are ignored (pin_anacap repeats itself); `NO_VLOCK` frames mark the slot V_UNLOCKED (the unlocked policy
+below; before 2026-12-20 NOVIDEO, black). A decoded frame's bad
 rows come from the pair ranges of its bad records, mapped to rows by the BT.656 line numbers of the
 geometry (frame line t from the frame's start; (guess) the decoder's rows follow them: check with
 marvindecode); then the policy as for acap.
@@ -134,9 +135,86 @@ of `fw-acap-capture` moved into the engine: off until the phase is known, then
 `pin_acap_coder_reg(3, ntsc, phase)`; after 0.5 s without a phase on with Y taken as the 1st byte, rewritten
 when the phase shows up; later a phase change is followed only after a CLK record.
 
+### Fields without a field start, and the unlocked decoder (2026-12-20, agent "fieldfix")
+
+On a worn VHS copy (3rd generation, `build/hw-tests-vcr-2026-12-19/vcr-acap2.raw`, analysis
+`build/agents/vsync-report.md`) the SAA7113 kept its V blanking every 312/313 lines while its F bit
+stopped toggling: no field start for 2-7 real fields, so the host merged them into one "field" of up to
+2180 lines (the FPGA's line number saturates at 0x7fe, then 0x7ff) and kept only the first 288 lines.
+Source frames 541, 542 and 546 were lost at the damaged spot. pin_acap now (owner's option b1):
+
+- keeps a **host line count** (one per BT.656 record, plus the gaps the line numbers show; across a lost
+  field start by the time that passed) and places rows from each field's first active line;
+- **cuts a field at the end of V blanking** (the first V = 0 line after V = 1) when no field start came
+  since the last end of V blanking and 280-350 lines passed since it (NTSC 235-294): parity = the other
+  one than the field before, field number + 1 (`fields_vcut`);
+- a decoder **field start begins at the end of its V blanking**, its first row at that line when within
+  3 lines of the geometry's (fields whose F says 0 but whose first active line is 23 lose no row any
+  more). **Parity follows the alternation, not F**, while locked: after fields with F stuck, F came
+  inverted for a few fields, and the frame counter on the picture showed the alternation right
+  (`parity_alt`); F is followed after 4 disagreeing field starts in a row, while unlocked, after a dead
+  field and for the first field;
+- **dead field**: 700 lines (NTSC 588) from a field's line 0 with no start and no valid cut: the frame
+  being built is closed, its lines are not placed (`lines_dead`), its slots are NOVIDEO (the novideo
+  policy, black) until a start or a valid cut (`fields_dead`). At most 288 rows per field, the rest
+  `lines_outside`; nothing is allocated by field length;
+- **unlocked**: 3 V periods in a row outside 310-315 (NTSC 260-265) = vertically unlocked until 2 in
+  range (`unlocks`, `vperiods_bad`, `fields_unlocked`). The fields of that stretch (from the first odd
+  period; not the 2 that relock) mark their slots FRAME_UNLOCKED, also retroactively for slots not yet
+  emitted (the 1.5-slot latency covers 3 fields). The damaged spot's single odd periods (305 + 320,
+  321 + 305) stay locked, so its real pictures are kept.
+
+pin_anacap: a slot is **V_UNLOCKED** when pin_acap marked it, when the SAA7113's status (0x1f HLVLN, read
+by the session's status poll, acap only: `pin_anacap_set_decoder_lock`) says not locked, or (araw) the
+software decoder's frame is NO_VLOCK. `policy.unlocked` decides what it shows: **PASS (default, owner
+2026-12-19)** = the frame as the decoder made it, through the other rules; BLACK; REPEAT (the last fresh
+frame). V_UNLOCKED slots are not counted good (`slots_unlocked`): a free-running decoder with no signal no
+longer makes "good" slots. The session's control **PIN_CTL_UNLOCKED** (pass / black / repeat; settings
+`[Analog] unlocked`, CLI `--unlocked`, the desktop GUIs' Additional options, group "Lost sync"; not on
+Android) sets it live (`pin_anacap_set_policy` through the source's `set_policy`, from the next slot); the
+session logs each unlocked stretch and its end. Every slot carries `transport_loss` (records lost or
+dropped while its frame was made): a frame repeated for its missing rows is logged as "came short ... USB"
+only then, else as the new cause "damaged at the source" (`PIN_DROP_ANALOG_DAMAGED`, "not a USB problem").
+
+**Measured on the dump** (anacheck, offline; the CLI replay gives the same slots): before: 1501 slots =
+1467 good, 23 damaged, 11 repeated; source frames 541, 542, 546 missing, 539 / 540 / 545 twice. After:
+1501 slots = 1478 good, 22 damaged, **0 repeated**, 1 extra frame dropped; 20 fields cut at V blanking
+(= the report's 20 missing F toggles), 3 unlocked stretches (VCR snow 8.2-8.6 s, the no-sync gap
+10.9-11.1 s, the rolled pull-in 12.0 s), 16 unlocked slots; no dead field. Slots 330-341 show source
+frames 537 ... 548, each once and in order (read from the counter on the picture, field by field); 541's
+first field is the tape's dropout (noise), its second field sits 8 lines low (the decoder's V glitch).
+The damaged slots: 15 in the unlocked stretches (snow / gap / pull-in), 2 at the first picture after
+the snow (servo settling), 2 at the damaged spot (4 and 8 rows), and 3 one-field frames. Fields whose F
+is inverted against their timing (F0 with li 23) are placed one frame line high (before: one low with
+row 0 missing): a slight comb on those frames (QR clip slots 761, 1192, 1458).
+
+Tests: `test_pin_acap` (`test_vsync_*`: F stuck 2 / 8 / 9 fields PAL and NTSC incl. the line number's
+saturation, no V blanking (dead), unlocked 321 / 342 runs vs the 305 + 320 glitch, the 2180-line snow
+field), `test_pin_anacap` (unlocked PASS / BLACK / REPEAT for araw, the decoder's lock, transport_loss),
+`test_pin_controls`, `test_pin_drop_log`, `test_replay_analog` (the control and the conceal API).
+
+### araw composite and the software decoder's own sync loss (2026-12-20, agent "composite")
+
+- **Composite on araw:** `pin_asrc_use_raw` takes PAL composite too (decimated records, one byte a
+  sample; the decoder is made for the input in `run_new`; an S-Video <-> composite switch keeps the
+  source). NTSC still falls back to acap.
+- **The decoder's sync (decode/ycdecode README "Sync on damaged tapes"):** fields coast through a
+  missing / damaged vertical sync (a picture, `MCD_FRAME_NO_VLOCK` = coasted); a vertical sync off
+  the prediction is believed only when the next field's agrees; snow, a blank stretch and the first
+  field after sync returns are `MCD_FRAME_UNLOCKED` -> `PIN_ANACAP_RF_NO_VLOCK` -> V_UNLOCKED under
+  `policy.unlocked` (the same `[Analog] unlocked` setting as acap). Rows the decoder did not renew
+  (`MCD_FRAME_PARTIAL`, `mcd_frame_t.stale`, ABI 2) are bad rows (the 50 % rule).
+- **Measured** (vcr-araw.u8, 60 s, the tape of the vsync report): 1502 frames, 0 repeated, 12
+  dropped (acquisitions; before: 252 in the snow), 47 unlocked (start, snow, blank stretch, end of
+  tape), 2 partial; at the damaged spot 13.8-14.2 s source frames 535-550 all present in order
+  (before: 540 / 541 lost; acap's app path loses 541, 542, 546 there). tape_compare: araw QR luma
+  PSNR / SSIM 18.37 / 0.691 vs acap 17.10 / 0.672; horizontal scale araw 1.0002, acap 1.0001 (the
+  "1.6 % narrower" was the tool's fit).
+
 ### Counters (`pin_anacap_stats_t`, for the UI and logs)
 
-slots (good / damaged / repeated / black / novideo), frames extra / late / rejected; lines, LONG, SHORT,
+slots (good / damaged / repeated / black / novideo / unlocked), fields cut at V / dead, unlocks, odd V
+periods, frames extra / late / rejected; lines, LONG, SHORT,
 other flags, missing, VDROP, rows missing / concealed; sync losses, synthetic lines, resyncs, CLK, field
 parity; raw records / lost / fill bytes / LONG / SHORT / STRAY, Y/C slips (SLIP), Y/C phase changes, coded /
 badcode / noref, held / unknown; decoder frames / repeated / unlocked / errors; audio samples / fill /

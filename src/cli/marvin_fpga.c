@@ -5021,6 +5021,14 @@ static int fw_acap_capture(devctx_t *d, pinnacle_fx2fw_t *c, opts_t *o)
                    (unsigned long long)s->slots_good, (unsigned long long)s->slots_damaged,
                    (unsigned long long)s->slots_repeated, (unsigned long long)s->slots_black,
                    (unsigned long long)s->slots_novideo);
+            printf("  vertical sync: fields started at V blanking %llu (field starts by the alternation against F %llu), "
+                   "dead fields %llu (%llu lines), V periods %llu (%llu out of range), unlocked %llu time(s), "
+                   "%llu field(s), %llu slot(s)\n",
+                   (unsigned long long)s->fields_vcut, (unsigned long long)s->parity_alt,
+                   (unsigned long long)s->fields_dead, (unsigned long long)s->lines_dead,
+                   (unsigned long long)s->vperiods, (unsigned long long)s->vperiods_bad,
+                   (unsigned long long)s->unlocks, (unsigned long long)s->fields_unlocked,
+                   (unsigned long long)s->slots_unlocked);
         } else {
             double ratio = s->raw_coded_bytes ? (double)s->raw_coded_raw / (double)s->raw_coded_bytes : 0;
             printf("Raw: %llu records (%llu lost in %llu gaps), VDROP %llu, decimated %llu; coded %llu (2-D %llu): "

@@ -86,6 +86,9 @@ enum {
     PIN_ANACAP_V_DAMAGED = 0x04,    /* the slot's frame had missing / bad rows (see conceal, rows) */
     PIN_ANACAP_V_NOVIDEO = 0x08,    /* the slot saw a sync loss (synthetic lines / decoder unlocked) */
     PIN_ANACAP_V_NONE = 0x10,       /* araw without a decoder: no video at all (video NULL) */
+    PIN_ANACAP_V_UNLOCKED = 0x20,   /* the decoder was vertically unlocked (snow, no sync on the tape, a
+                                     * rolling picture: pin_acap.h; araw: the software decoder's NO_VLOCK;
+                                     * or the SAA7113's status said not locked): policy.unlocked */
     PIN_ANACAP_A_FILLED = 0x100,    /* some of the slot's audio is silence filled for a loss */
 };
 
@@ -98,6 +101,7 @@ enum {
  *   more than heavy_frac (50 %) of rows bad     -> the previous frame whole (REPEAT)
  *   up to heavy_frac                            -> those rows from the previous frame (PATCH)
  *   sync loss (no video)                        -> black
+ *   decoder unlocked                            -> as received (PASS; owner 2026-12-19)
  * Every choice is a strategy, so other policies can be tried (e.g. to compare what USB stalls of
  * different lengths look like); a hook may decide per frame. The slot says what was done and which
  * rows (slot.rows). "Previous frame" = the last frame delivered as fresh (patched or not). */
@@ -135,7 +139,10 @@ typedef struct {
     pin_anacap_conceal_t light;   /* PATCH */
     pin_anacap_conceal_t heavy;   /* REPEAT */
     pin_anacap_conceal_t missing; /* no frame for the slot: REPEAT (or BLACK) */
-    pin_anacap_conceal_t novideo; /* sync loss / decoder unlocked: BLACK (or REPEAT) */
+    pin_anacap_conceal_t novideo; /* sync loss (synthetic lines, a dead field): BLACK (or REPEAT) */
+    pin_anacap_conceal_t unlocked;/* decoder unlocked (V_UNLOCKED): PASS = the frame as the decoder made it,
+                                   * through the rules above (default); BLACK; REPEAT = the last frame
+                                   * delivered as fresh (black if none). PATCH counts as PASS */
     pin_anacap_conceal_fn decide; /* optional, per damaged frame */
     void *decide_user;
 } pin_anacap_policy_t;
@@ -161,6 +168,9 @@ typedef struct {
     unsigned rows_missing;     /* rows not received */
     unsigned rows_bad;         /* rows received flagged / damaged */
     unsigned rows_patched;     /* rows replaced by the previous frame's */
+    int transport_loss;        /* records / packets were lost on the way while the frame was made:
+                                * rows it lacks may be the transport's (USB, the FPGA's FIFO); 0: all came,
+                                * what it lacks the source / decoder never gave */
 } pin_anacap_slot_t;
 
 typedef void (*pin_anacap_slot_fn)(void *user, const pin_anacap_slot_t *s);
@@ -174,7 +184,8 @@ typedef void (*pin_anacap_raw_fn)(void *user, const uint8_t *data, size_t len);
 enum {
     PIN_ANACAP_RF_REPEATED = 0x01, /* the decoder's own stand-in on its frame grid: not used for a slot */
     PIN_ANACAP_RF_NO_HLOCK = 0x02,
-    PIN_ANACAP_RF_NO_VLOCK = 0x04, /* no vertical lock: counted as NOVIDEO */
+    PIN_ANACAP_RF_NO_VLOCK = 0x04, /* not locked to the source's sync (noise, no sync, timing not found
+                                    * yet): the slot is V_UNLOCKED, policy.unlocked decides */
     PIN_ANACAP_RF_NO_COLOUR = 0x08,
 };
 
@@ -185,6 +196,8 @@ typedef struct {
     uint64_t pair_pos;         /* LLC pair, counted over the bytes pushed (2 per pair, or 1
                                 * decimated), where the frame starts */
     unsigned flags;            /* PIN_ANACAP_RF_* */
+    const uint8_t *stale;      /* NULL, or height bytes: nonzero = the row was not renewed for this
+                                * frame (it is the frame before's): a bad row under the policy */
 } pin_anacap_rawframe_t;
 
 typedef struct {
@@ -231,6 +244,7 @@ void pin_anacap_config_default(pin_anacap_config_t *cfg, pin_anacap_mode_t mode,
 typedef struct {
     /* slots (one callback each) */
     uint64_t slots, slots_good, slots_damaged, slots_repeated, slots_black, slots_novideo;
+    uint64_t slots_unlocked;   /* slots with V_UNLOCKED (not in slots_good; in the others as shown) */
     uint64_t slots_patched;    /* damaged frames shown with rows patched */
     uint64_t slots_passed;     /* damaged frames shown as received (PASS) */
     uint64_t frames_heavy;     /* frames with more than heavy_frac of their rows bad */
@@ -254,6 +268,11 @@ typedef struct {
     uint64_t clk_restarts;     /* records with CLK (_pll images: the LLC PLL lost lock and the LLC
                                 * side restarted) = lock drops seen in the stream */
     uint64_t field_parity;     /* F not alternating with the field counter */
+    /* vertical sync (acap, pin_acap.h "Fields and vertical sync") */
+    uint64_t fields_vcut;      /* fields started at the end of V blanking (the decoder's F stuck) */
+    uint64_t fields_dead;      /* fields without a start for too long: their slots no video */
+    uint64_t unlocks;          /* times the decoder was taken as vertically unlocked (V periods) */
+    uint64_t vperiods_bad;     /* V periods outside the locked range */
     /* raw (araw) */
     uint64_t raw_records, raw_lost, raw_fill_bytes;
     uint64_t raw_long, raw_short, raw_stray;
@@ -321,6 +340,12 @@ void pin_anacap_coder_lanes(pin_anacap_t *c, unsigned lanes);
 int pin_anacap_coder_poll(pin_anacap_t *c, double t, uint8_t *reg);
 void pin_anacap_coder_written(pin_anacap_t *c, uint8_t reg, double t);
 int pin_anacap_raw_phase(const pin_anacap_t *c);
+
+/* The decoder's own lock as last read (the SAA7113's status, 1 = locked): while 0, every slot is
+ * V_UNLOCKED. Call from the thread that feeds (the session's status poll); default locked. */
+void pin_anacap_set_decoder_lock(pin_anacap_t *c, int locked);
+/* A new policy for the slots still to come (the same thread). */
+void pin_anacap_set_policy(pin_anacap_t *c, const pin_anacap_policy_t *p);
 
 /* First sample of slot k. */
 uint64_t pin_anacap_slot_start(const pin_anacap_t *c, uint64_t k);

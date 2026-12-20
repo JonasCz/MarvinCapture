@@ -15,7 +15,7 @@ use std::ffi::{c_char, c_int};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
 /// Bumped on any change of the C structs or functions.
-pub const MCD_ABI_VERSION: u32 = 1;
+pub const MCD_ABI_VERSION: u32 = 2;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -47,6 +47,7 @@ pub struct McdFrame {
     pub yuyv: *const u8, // width * 2 bytes a row; valid until the next mcd_ call on this decoder
     pub pair_pos: u64,
     pub index: u64,
+    pub stale: *const u8, // height bytes, nonzero = row not renewed; valid as yuyv
 }
 
 #[repr(C)]
@@ -63,6 +64,11 @@ pub struct McdStatus {
     pub frames_out: u64,
     pub frames_repeated: u64,
     pub frames_dropped: u64,
+    pub fields_coasted: u64,
+    pub fields_unlocked: u64,
+    pub frames_unlocked: u64,
+    pub frames_partial: u64,
+    pub vsync_rejected: u64,
     pub sync_tip: f32,
     pub blanking: f32,
     pub burst: f32,
@@ -75,6 +81,8 @@ pub struct McdStatus {
 pub struct McdDecoder {
     dec: Decoder,
     held: Option<Frame>,
+    /// the held frame's stale rows, one byte each
+    stale: Vec<u8>,
 }
 
 fn to_config(c: &McdConfig) -> Config {
@@ -148,7 +156,7 @@ pub unsafe extern "C" fn mcd_create(cfg: *const McdConfig) -> *mut McdDecoder {
         return std::ptr::null_mut();
     }
     let c = to_config(&*cfg);
-    guard(std::ptr::null_mut(), || Box::into_raw(Box::new(McdDecoder { dec: Decoder::new(c), held: None })))
+    guard(std::ptr::null_mut(), || Box::into_raw(Box::new(McdDecoder { dec: Decoder::new(c), held: None, stale: Vec::new() })))
 }
 
 #[no_mangle]
@@ -214,6 +222,9 @@ pub unsafe extern "C" fn mcd_pull_frame(d: *mut McdDecoder, out: *mut McdFrame) 
                 o.yuyv = f.yuyv.as_ptr();
                 o.pair_pos = f.pair_pos;
                 o.index = f.index;
+                dd.stale.clear();
+                dd.stale.extend((0..f.height).map(|r| ((f.stale[r / 64] >> (r % 64)) & 1) as u8));
+                o.stale = dd.stale.as_ptr();
                 1
             }
         }
@@ -239,6 +250,11 @@ pub unsafe extern "C" fn mcd_get_status(d: *mut McdDecoder, out: *mut McdStatus)
         o.frames_out = s.frames_out;
         o.frames_repeated = s.frames_repeated;
         o.frames_dropped = s.frames_dropped;
+        o.fields_coasted = s.fields_coasted;
+        o.fields_unlocked = s.fields_unlocked;
+        o.frames_unlocked = s.frames_unlocked;
+        o.frames_partial = s.frames_partial;
+        o.vsync_rejected = s.vsync_rejected;
         o.sync_tip = s.sync_tip;
         o.blanking = s.blanking;
         o.burst = s.burst;

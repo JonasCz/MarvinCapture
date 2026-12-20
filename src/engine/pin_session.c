@@ -57,6 +57,7 @@
 
 /* a software decoder option as the user set it (session locked) */
 #define SW_OPT(s, c) ((s)->sw_opts[(c) - PIN_CTL_DECODER])
+static pin_anacap_policy_t session_policy_locked(const pin_session_t *s);
 #include "../sinks/sinks_internal.h"
 #include "../sinks/pin_stdout.h"
 #include "../sinks/pin_hwenc.h"
@@ -4630,6 +4631,11 @@ typedef struct {
     double dbg_win_s;
     int dbg_win_n, dbg_skipped;
     pin_siggap_t gap;       /* frames the decoder made none for: signal gap or dropped */
+    /* the decoder vertically unlocked (pin_anacap V_UNLOCKED), for the log: counters as last seen,
+     * the slots when the stretch began */
+    uint64_t unl_events, unl_slots, unl_from;
+    int unl_in;
+    double unl_last_s;      /* when the last unlocked slot was seen */
 } analog_ctx_t;
 
 /* The cause of frames the decoder made none for, once ctx->gap has decided it: n where the
@@ -4726,8 +4732,11 @@ static int analog_video_cb(const pin_asrc_frame_t *f, void *user)
             int r = pin_siggap_missing(&ctx->gap, pin_session_now());
             analog_missing(s, r > 0, r < 0);
         } else if (lost) {
-            log_drop(s, f->repeated ? PIN_DROP_ANALOG_SHORT : PIN_DROP_ANALOG_DUP, 1, NULL,
-                     f->repeated ? "it arrived short" : NULL);
+            /* a frame repeated for its missing / damaged rows: the USB transfer's doing only if
+             * records were lost on the way; otherwise the source gave none (tape, sync) */
+            pin_drop_cause_t cause = !f->repeated ? PIN_DROP_ANALOG_DUP
+                                   : f->lost_in_transport ? PIN_DROP_ANALOG_SHORT : PIN_DROP_ANALOG_DAMAGED;
+            log_drop(s, cause, 1, NULL, cause == PIN_DROP_ANALOG_SHORT ? "it arrived short" : NULL);
         }
     }
 
@@ -4799,6 +4808,9 @@ static void analog_stop_check(pin_session_t *s, int idle_stop, int should_stop)
 /* Runs at least every 50 ms whether or not frames arrive: without an input
  * signal the SAA7113 sends nothing at all, so commands, signal / standard
  * polling and the idle timeout must not depend on analog_video_cb(). */
+static void analog_unlock_log(analog_ctx_t *ctx, const pin_anacap_stats_t *a, pin_anacap_conceal_t pol);
+static pin_anacap_conceal_t unlocked_conceal(int v);
+
 static int analog_tick(void *user)
 {
     analog_ctx_t *ctx = user;
@@ -4810,12 +4822,17 @@ static int analog_tick(void *user)
      * GUI calls from its UI thread many times a second, needs the lock. Only this thread uses
      * s->analog's transfers. */
     pin_session_lock(s);
-    int set_picture = s->ctl_dirty_picture, set_gain = s->ctl_dirty_gain;
+    int set_picture = s->ctl_dirty_picture, set_gain = s->ctl_dirty_gain, set_policy = s->ctl_dirty_policy;
     pinnacle_picture_t picture = s->want_picture;
     int gain_db10 = s->want_gain_db10;
+    pin_anacap_policy_t policy = session_policy_locked(s);
     s->ctl_dirty_picture = 0;
     s->ctl_dirty_gain = 0;
+    s->ctl_dirty_policy = 0;
     pin_session_unlock(s);
+    /* the unlocked choice: live, from the running stream's next slot on (this thread runs it) */
+    if (set_policy && s->asrc && s->asrc->set_policy && s->asrc_ctx)
+        s->asrc->set_policy(s->asrc_ctx, &policy);
     if (set_picture)
         ASRC(s, set_picture, &picture);
     if (set_gain)
@@ -4953,6 +4970,7 @@ static int analog_tick(void *user)
     if (have_c) {
         s->analog_stats = ast_c;
         s->analog_stats_valid = 1;
+        analog_unlock_log(ctx, &ast_c, unlocked_conceal(SW_OPT(s, PIN_CTL_UNLOCKED)));
     }
     /* the decoder choice changed while READY: the other image (acap / araw), a new bring-up */
     if (s->state == PIN_STATE_READY && (SW_OPT(s, PIN_CTL_DECODER) != 0) != (s->analog_sw_at_open != 0))
@@ -4962,6 +4980,37 @@ static int analog_tick(void *user)
         return 1;
     analog_stop_check(s, idle_stop, should_stop);
     return s->loop_stop ? 1 : 0;
+}
+
+/* One log line when the decoder is taken as vertically unlocked (V periods out of range, or its own
+ * status) and one when it is locked again, with the frames in between (counters restart with the
+ * stream: then only the new ones count). */
+static void analog_unlock_log(analog_ctx_t *ctx, const pin_anacap_stats_t *a, pin_anacap_conceal_t pol)
+{
+    if (a->unlocks < ctx->unl_events || a->slots_unlocked < ctx->unl_slots) {
+        ctx->unl_events = ctx->unl_slots = ctx->unl_from = 0;   /* a new stream */
+        ctx->unl_in = 0;
+    }
+    int more = a->slots_unlocked > ctx->unl_slots;
+    double now = pin_session_now();
+    if (more)
+        ctx->unl_last_s = now;
+    if (more && !ctx->unl_in) {
+        ctx->unl_in = 1;
+        ctx->unl_from = ctx->unl_slots;
+        pin_logf(PIN_LOG_INFO, "session: analog: the video decoder lost the vertical sync (tape snow, no sync "
+                 "between recordings, a new recording rolling in); its frames are %s\n",
+                 pol == PIN_ANACAP_C_BLACK ? "black" : pol == PIN_ANACAP_C_REPEAT ? "the last frame repeated"
+                                                                                 : "kept as the decoder made them");
+    } else if (!more && ctx->unl_in && now - ctx->unl_last_s >= 1.0) {   /* a second without one */
+        ctx->unl_in = 0;
+        pin_logf(PIN_LOG_INFO, "session: analog: the video decoder is locked again after %llu frame(s) "
+                 "(unlocked %llu time(s) in this stream, %llu field(s) started at V blanking)\n",
+                 (unsigned long long)(a->slots_unlocked - ctx->unl_from), (unsigned long long)a->unlocks,
+                 (unsigned long long)a->fields_vcut);
+    }
+    ctx->unl_events = a->unlocks;
+    ctx->unl_slots = a->slots_unlocked;
 }
 
 static int analog_audio_cb(const pin_asrc_audio_t *b, void *user)
@@ -5020,6 +5069,28 @@ static pin_anacap_conceal_t conceal_word(const char *w, pin_anacap_conceal_t def
     return def;
 }
 
+/* PIN_CTL_UNLOCKED's value <-> the policy's strategy (pass, black, repeat) */
+static pin_anacap_conceal_t unlocked_conceal(int v)
+{
+    return v == 1 ? PIN_ANACAP_C_BLACK : v == 2 ? PIN_ANACAP_C_REPEAT : PIN_ANACAP_C_PASS;
+}
+
+static int unlocked_ctl(pin_anacap_conceal_t c)
+{
+    return c == PIN_ANACAP_C_BLACK ? 1 : c == PIN_ANACAP_C_REPEAT ? 2 : 0;
+}
+
+/* The policy the source gets: the concealment rules, the unlocked choice from its control
+ * (session locked). */
+static pin_anacap_policy_t session_policy_locked(const pin_session_t *s)
+{
+    pin_anacap_policy_t p = s->conceal;
+    p.unlocked = unlocked_conceal(SW_OPT(s, PIN_CTL_UNLOCKED));
+    return p;
+}
+
+/* ... and [Analog] unlocked = pass | black | repeat (the decoder vertically unlocked: the
+ * default of PIN_CTL_UNLOCKED; owner 2026-12-19: pass) */
 static void conceal_from_settings(pin_anacap_policy_t *p)
 {
     pin_anacap_policy_default(p);
@@ -5035,6 +5106,13 @@ static void conceal_from_settings(pin_anacap_policy_t *p)
         p->heavy = conceal_word(pin_settings_get_string(&st, "Analog", "conceal_heavy", ""), p->heavy);
         p->missing = conceal_word(pin_settings_get_string(&st, "Analog", "conceal_missing", ""), p->missing);
         p->novideo = conceal_word(pin_settings_get_string(&st, "Analog", "conceal_novideo", ""), p->novideo);
+        const char *u = pin_settings_get_string(&st, "Analog", "unlocked", "");
+        if (u && u[0]) {
+            if (!strcasecmp(u, "pass") || !strcasecmp(u, "black") || !strcasecmp(u, "repeat"))
+                p->unlocked = conceal_word(u, p->unlocked);
+            else
+                pin_logf(PIN_LOG_WARN, "session: [Analog] unlocked \"%s\" unknown (pass, black, repeat)\n", u);
+        }
     }
     pin_settings_free(&st);
 }
@@ -5048,7 +5126,7 @@ static int analog_open(pin_session_t *s, const pinnacle_analog_config_t *cfg)
 {
     pin_session_lock(s);
     int sw = SW_OPT(s, PIN_CTL_DECODER) != 0;
-    pin_anacap_policy_t policy = s->conceal;
+    pin_anacap_policy_t policy = session_policy_locked(s);
     int sw_auto_gain = SW_OPT(s, PIN_CTL_SW_AUTO_GAIN) != 0;
     mcd_config_t mc;
     memset(&mc, 0, sizeof(mc));
@@ -5246,7 +5324,8 @@ static void do_run_analog(pin_session_t *s, pin_input_t input, int reuse)
         memset(&stats, 0, sizeof(stats));
         if (s->asrc->set_policy) {
             pin_session_lock(s);
-            pin_anacap_policy_t pol = s->conceal;
+            pin_anacap_policy_t pol = session_policy_locked(s);
+            s->ctl_dirty_policy = 0;
             pin_session_unlock(s);
             s->asrc->set_policy(s->asrc_ctx, &pol);
         }
@@ -6079,6 +6158,7 @@ pin_status_t pin_session_open(const char *device_id, pin_session_t **out)
     for (int c = PIN_CTL_DECODER; c < PIN_CTL_COUNT; c++)
         s->sw_opts[c - PIN_CTL_DECODER] = pin_controls_desc((pin_control_t)c)->def;
     conceal_from_settings(&s->conceal);
+    s->sw_opts[PIN_CTL_UNLOCKED - PIN_CTL_DECODER] = unlocked_ctl(s->conceal.unlocked);
     s->asrc = g_asrc;   /* the analog source registered for the process (NULL: no analog input) */
 
     if (!s->closer || !s->mon_buf) {
@@ -6390,6 +6470,10 @@ pin_status_t pin_session_set_control(pin_session_t *s, pin_control_t c, int32_t 
     if (c == PIN_CTL_AUDIO_GAIN) {
         s->want_gain_db10 = value;
         s->ctl_dirty_gain = 1;
+    } else if (c == PIN_CTL_UNLOCKED) {
+        *ctl_field(s, c) = value;
+        s->conceal.unlocked = unlocked_conceal(value);
+        s->ctl_dirty_policy = 1;
     } else {
         *ctl_field(s, c) = value;
         s->ctl_dirty_picture = 1; /* the worker applies it (analog_tick) */
@@ -6400,21 +6484,25 @@ pin_status_t pin_session_set_control(pin_session_t *s, pin_control_t c, int32_t 
 
 pin_status_t pin_session_get_analog_conceal(pin_session_t *s, pin_analog_conceal_t *out)
 {
-    if (!s || !out || out->size < sizeof(*out)) return PIN_ERR_ARG;
+    if (!s || !out || out->size < offsetof(pin_analog_conceal_t, unlocked)) return PIN_ERR_ARG;
     pin_session_lock(s);
-    pin_anacap_policy_t p = s->conceal;
+    pin_anacap_policy_t p = session_policy_locked(s);
     pin_session_unlock(s);
     out->heavy_percent = (int)(p.heavy_frac * 100.0 + 0.5);
     out->light = (pin_conceal_t)p.light;
     out->heavy = (pin_conceal_t)p.heavy;
     out->missing = (pin_conceal_t)p.missing;
     out->novideo = (pin_conceal_t)p.novideo;
+    if (out->size >= sizeof(*out))
+        out->unlocked = (pin_conceal_t)p.unlocked;
     return PIN_OK;
 }
 
 pin_status_t pin_session_set_analog_conceal(pin_session_t *s, const pin_analog_conceal_t *in)
 {
-    if (!s || !in || in->size < sizeof(*in) || in->heavy_percent < 0 || in->heavy_percent > 100 ||
+    int has_unl = in && in->size >= sizeof(*in);
+    if (!s || !in || in->size < offsetof(pin_analog_conceal_t, unlocked) || in->heavy_percent < 0 ||
+        in->heavy_percent > 100 || (has_unl && (unsigned)in->unlocked >= PIN_CONCEAL_COUNT) ||
         (unsigned)in->light >= PIN_CONCEAL_COUNT || (unsigned)in->heavy >= PIN_CONCEAL_COUNT ||
         (unsigned)in->missing >= PIN_CONCEAL_COUNT || (unsigned)in->novideo >= PIN_CONCEAL_COUNT)
         return PIN_ERR_ARG;
@@ -6424,6 +6512,10 @@ pin_status_t pin_session_set_analog_conceal(pin_session_t *s, const pin_analog_c
     s->conceal.heavy = (pin_anacap_conceal_t)in->heavy;
     s->conceal.missing = (pin_anacap_conceal_t)in->missing;
     s->conceal.novideo = (pin_anacap_conceal_t)in->novideo;
+    if (has_unl) {
+        s->conceal.unlocked = (pin_anacap_conceal_t)in->unlocked;
+        s->sw_opts[PIN_CTL_UNLOCKED - PIN_CTL_DECODER] = unlocked_ctl(s->conceal.unlocked);
+    }
     /* READY on an analog input: the stream restarts with it (as for a standard change) */
     if (s->state == PIN_STATE_READY && s->input != PIN_INPUT_DV && s->asrc_ctx && !s->analog_restart) {
         s->analog_restart = 1;
@@ -6435,9 +6527,9 @@ pin_status_t pin_session_set_analog_conceal(pin_session_t *s, const pin_analog_c
 
 pin_status_t pin_session_get_analog_stats(pin_session_t *s, pin_analog_stats_t *out)
 {
-    if (!s || !out || out->size < sizeof(*out)) return PIN_ERR_ARG;
+    if (!s || !out || out->size < offsetof(pin_analog_stats_t, slots_unlocked)) return PIN_ERR_ARG;
     uint32_t size = out->size;
-    memset(out, 0, sizeof(*out));
+    memset(out, 0, size < sizeof(*out) ? size : sizeof(*out));   /* an older caller's struct is shorter */
     out->size = size;
     pin_session_lock(s);
     pin_anacap_stats_t a = s->analog_stats;
@@ -6459,6 +6551,10 @@ pin_status_t pin_session_get_analog_stats(pin_session_t *s, pin_analog_stats_t *
     out->audio_samples = a.audio_samples; out->audio_fill = a.audio_fill; out->audio_gaps = a.audio_gaps;
     out->audio_jumps = a.audio_jumps; out->packets = a.packets; out->packets_lost = a.packets_lost;
     out->crc_errors = a.crc_errors; out->fpga_dropped_records = a.fpga_dropped_records; out->speed = a.speed;
+    if (size >= sizeof(*out)) {
+        out->slots_unlocked = a.slots_unlocked; out->unlocks = a.unlocks;
+        out->fields_vcut = a.fields_vcut; out->fields_dead = a.fields_dead;
+    }
     return PIN_OK;
 }
 

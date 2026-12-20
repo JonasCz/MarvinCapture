@@ -75,8 +75,8 @@ static const pin_control_desc_t g_ctl[PIN_CTL_COUNT] = {
     [PIN_CTL_DECODER] = { "Decoder", 0, 1, 1, 0, PIN_CTL_KIND_CHOICE, "decoder",
                           "Hardware: the video decoder chip makes the picture. Software: the raw samples "
                           "come over USB and this program decodes them, with line and frame time base "
-                          "correction. Software does PAL S-Video for now; the picture restarts when it "
-                          "changes." },
+                          "correction, also through a tape's damaged or missing vertical sync. Software does PAL "
+                          "(S-Video and composite) for now; the picture restarts when it changes." },
     [PIN_CTL_SW_AUTO_GAIN] = { "Automatic video gain", 0, 1, 1, 1, PIN_CTL_KIND_TOGGLE, "auto-gain",
                                "The decoder sets the input gain from what it measures, slowly: sync tips "
                                "clear of the bottom of the converter, white peaks clear of the top. Turn it "
@@ -92,9 +92,17 @@ static const pin_control_desc_t g_ctl[PIN_CTL_COUNT] = {
                                   "colour that sits beside the outlines lines up again." },
     [PIN_CTL_SW_H_POSITION] = { "Horizontal position", -40, 40, 1, 0, PIN_CTL_KIND_SLIDER, "h-position",
                                 "Moves the picture left or right, in pixels." },
+    [PIN_CTL_UNLOCKED] = { "While the sync is lost", 0, 2, 1, 0, PIN_CTL_KIND_CHOICE, "unlocked",
+                           "What the file shows while the video decoder has lost the picture's vertical "
+                           "sync: tape snow, the gap between two recordings, or the rolling picture of a "
+                           "new recording until the decoder locks. Pass through keeps what the decoder "
+                           "made; Black and Repeat last frame hide it. Real pictures on a damaged stretch "
+                           "of tape are kept either way." },
 };
 
 static const char *const g_decoder[] = { "Hardware", "Software" };
+static const char *const g_unlocked[] = { "Pass through", "Black", "Repeat last frame" };
+static const char *const g_unlocked_words[] = { "pass", "black", "repeat" };
 static const char *const g_decoder_words[] = { "hardware", "software" };
 
 static const char *const g_bandwidth[] = { "Narrow (620 kHz)", "Nominal (800 kHz)", "Medium (920 kHz)",
@@ -136,6 +144,7 @@ static const char *const *choice_names(pin_control_t c, int words)
     case PIN_CTL_COLOUR_LOCK:      return words ? g_lock_words : g_lock;
     case PIN_CTL_PEAKING_CENTRE:   return words ? g_centre_words : g_centre;
     case PIN_CTL_DECODER:          return words ? g_decoder_words : g_decoder;
+    case PIN_CTL_UNLOCKED:         return words ? g_unlocked_words : g_unlocked;
     default:                       return NULL;
     }
 }
@@ -211,6 +220,7 @@ const char *pin_controls_choice_words(pin_control_t c)
     case PIN_CTL_COLOUR_LOCK:      return "auto|nominal|fast";
     case PIN_CTL_PEAKING_CENTRE:   return "4.1|3.8|2.9|2.6";
     case PIN_CTL_DECODER:          return "hardware|software";
+    case PIN_CTL_UNLOCKED:         return "pass|black|repeat";
     default:                       return "";
     }
 }
@@ -218,11 +228,11 @@ const char *pin_controls_choice_words(pin_control_t c)
 static const pin_control_t g_hw_list[] = {
     PIN_CTL_DECODER, PIN_CTL_VIDEO_AGC, PIN_CTL_VIDEO_GAIN, PIN_CTL_WHITE_PEAK, PIN_CTL_COLOUR_AGC,
     PIN_CTL_COLOUR_GAIN, PIN_CTL_FORCE_COLOUR, PIN_CTL_COLOUR_BANDWIDTH, PIN_CTL_COLOUR_LOCK,
-    PIN_CTL_COMB_FILTER, PIN_CTL_LUMA_DELAY, PIN_CTL_PREFILTER, PIN_CTL_PEAKING_CENTRE,
+    PIN_CTL_COMB_FILTER, PIN_CTL_LUMA_DELAY, PIN_CTL_PREFILTER, PIN_CTL_PEAKING_CENTRE, PIN_CTL_UNLOCKED,
 };
 static const pin_control_t g_sw_list[] = {
     PIN_CTL_DECODER, PIN_CTL_SW_AUTO_GAIN, PIN_CTL_VIDEO_GAIN, PIN_CTL_SW_TBC, PIN_CTL_FORCE_COLOUR,
-    PIN_CTL_SW_DELAY_LINE, PIN_CTL_SW_CHROMA_DELAY, PIN_CTL_SW_H_POSITION,
+    PIN_CTL_SW_DELAY_LINE, PIN_CTL_SW_CHROMA_DELAY, PIN_CTL_SW_H_POSITION, PIN_CTL_UNLOCKED,
 };
 
 int pin_controls_option_list(int software, pin_control_t *out, int cap)
@@ -242,6 +252,7 @@ const char *pin_controls_group(pin_control_t c, int software)
         case PIN_CTL_SW_TBC:       return "Time base";
         case PIN_CTL_FORCE_COLOUR: return "Colour";
         case PIN_CTL_SW_H_POSITION: return "Picture";
+        case PIN_CTL_UNLOCKED:     return "Lost sync";
         default:                   return "";
         }
     }
@@ -249,6 +260,7 @@ const char *pin_controls_group(pin_control_t c, int software)
     case PIN_CTL_VIDEO_AGC:  return "Video level";
     case PIN_CTL_COLOUR_AGC: return "Colour";
     case PIN_CTL_LUMA_DELAY: return "Luma";
+    case PIN_CTL_UNLOCKED:   return "Lost sync";
     default:                 return "";
     }
 }

@@ -79,7 +79,27 @@ int main(void)
     cp.size = sizeof(cp);
     CHECK(pin_get_analog_conceal(s, &cp) == PIN_OK);
     CHECK(cp.heavy_percent == 50 && cp.light == PIN_CONCEAL_PATCH && cp.heavy == PIN_CONCEAL_REPEAT &&
-          cp.missing == PIN_CONCEAL_REPEAT && cp.novideo == PIN_CONCEAL_BLACK);
+          cp.missing == PIN_CONCEAL_REPEAT && cp.novideo == PIN_CONCEAL_BLACK && cp.unlocked == PIN_CONCEAL_PASS);
+    /* the unlocked choice: a decoder option (live), the same value as the policy's */
+    pin_control_info_t ci;
+    memset(&ci, 0, sizeof(ci));
+    ci.size = sizeof(ci);
+    CHECK(pin_get_control(s, PIN_CTL_UNLOCKED, &ci) == PIN_OK && ci.value == 0 && ci.enabled);
+    CHECK(pin_set_control(s, PIN_CTL_UNLOCKED, 2) == PIN_OK);
+    CHECK(pin_get_analog_conceal(s, &cp) == PIN_OK && cp.unlocked == PIN_CONCEAL_REPEAT);
+    cp.unlocked = PIN_CONCEAL_BLACK;
+    CHECK(pin_set_analog_conceal(s, &cp) == PIN_OK);
+    CHECK(pin_get_control(s, PIN_CTL_UNLOCKED, &ci) == PIN_OK && ci.value == 1);
+    {
+        /* a caller from before the field: its shorter struct is taken, the choice kept */
+        pin_analog_conceal_t old = cp;
+        old.size = (uint32_t)offsetof(pin_analog_conceal_t, unlocked);
+        old.unlocked = (pin_conceal_t)77;
+        CHECK(pin_set_analog_conceal(s, &old) == PIN_OK);
+        CHECK(pin_get_control(s, PIN_CTL_UNLOCKED, &ci) == PIN_OK && ci.value == 1);
+    }
+    CHECK(pin_set_control(s, PIN_CTL_UNLOCKED, 0) == PIN_OK);
+    cp.unlocked = PIN_CONCEAL_PASS;
     pin_analog_conceal_t d;
     pin_analog_conceal_defaults(&d);
     CHECK(d.heavy_percent == cp.heavy_percent && d.light == cp.light);
@@ -126,6 +146,7 @@ int main(void)
     CHECK(as.valid && as.image == PIN_CAPTURE_IMAGE_ACAP);
     CHECK(as.slots > 0 && as.slots_good > 0);
     CHECK(as.packets_lost == 0 && as.audio_fill == 0);
+    CHECK(as.slots_unlocked == 0 && as.unlocks == 0 && as.fields_vcut == 0 && as.fields_dead == 0);
     char line[512];
     pin_format_analog_stats(&as, line, sizeof(line));
     printf("%s\n", line);

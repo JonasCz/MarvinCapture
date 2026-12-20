@@ -69,13 +69,15 @@ Settings:
                            the detail size, in MHz, that --sharpness works on (default 4.1); lower suits VHS. Composite only
   The color spellings (--colour-gain as --color-gain, ...) and --peaking-center work too.
   --decoder hardware|software
-                           hardware (default): the decoder chip (SAA7113) makes the picture. software: the raw capture image (araw) sends the raw samples and this program decodes them, with line and frame time base correction (PAL S-Video for now; needs the marvindecode library next to the core; not on phones). Where the software decoder cannot run (composite, NTSC, no library) the hardware decoder is used and the log says why. Put it before -i to skip a bring-up with the other decoder
+                           hardware (default): the decoder chip (SAA7113) makes the picture. software: the raw capture image (araw) sends the raw samples and this program decodes them, with line and frame time base correction, also through a tape's damaged or missing vertical sync (PAL S-Video and composite for now; needs the marvindecode library next to the core; not on phones). Where the software decoder cannot run (NTSC, no library) the hardware decoder is used and the log says why. Put it before -i to skip a bring-up with the other decoder
   Software decoder options (with --decoder software):
   --auto-gain on|off       the decoder sets the input gain from what it measures (default on); off uses --video-gain N
   --tbc on|off             line time base correction (default on)
   --delay-line on|off      PAL delay line: averages the colour of neighbouring lines against hue errors (default on)
   --chroma-delay N         colour against brightness, in tenths of a pixel, -40 to 40 (default 0)
   --h-position N           picture position, in pixels, -40 to 40 (default 0)
+  --unlocked pass|black|repeat
+                           what the file shows while the video decoder has lost the vertical sync (tape snow, the gap between two recordings, the rolling picture of a new recording until the decoder locks): pass (default) keeps what the decoder made, black, or repeat the last frame. Pictures on a damaged stretch of tape are kept either way. Both decoders; the default comes from the settings file's [Analog] unlocked
   --sync-mode vtr|tv       how the decoder follows the line sync: vtr (default) for tapes; tv (fast locking) for stable sources such as a camera, broadcast or DVD. On a worn VHS copy tv lost no fewer frames and the picture wobbled more
   --log FILE               also write everything printed (with --debug: the debug log) into FILE, overwriting it; use this rather than piping into Tee-Object: Ctrl+C on a PowerShell pipeline kills the program before it can finish the file. Only before the first action. Without it there is still a log of every run, with more detail than is printed (the core's info lines), in the same folder as the GUI's (the system's temporary folder: MarvinCaptureCLI-DATE-TIME-PID.log, deleted after 7 days); its path is printed at the start.
   --debug                  status as one plain line per second, plus debug logging (raw AV/C traffic, bring-up details)
@@ -144,12 +146,17 @@ Examples:
 
 `-i svideo` and `-i composite` capture through our own analog images: `acap` (the decoder chip's
 picture, BT.656) by default, `araw` (raw samples, decoded by this program) with `--decoder
-software` (PAL S-Video; not on phones).
+software` (PAL S-Video and composite; not on phones). The software decoder keeps fields and frames
+coming through a tape's damaged or missing vertical sync (it coasts on the line count); where it
+is not locked to the source at all (snow, a blank stretch between recordings, the first fields
+after the sync comes back) its frames show what `unlocked` / `--unlocked` says (below).
 What a frame shows when parts of it are lost (lost USB packets, damaged lines) follows the
 settings file's `[Analog]` keys: `conceal_heavy_percent` (50: more than this share of rows bad
 counts as heavy), `conceal_light` (patch: the bad rows from the frame before), `conceal_heavy`
 (repeat: the frame before whole), `conceal_missing` (repeat), `conceal_novideo` (black); each one
-of `patch`, `repeat`, `black`, `pass`.
+of `patch`, `repeat`, `black`, `pass`. `unlocked` (pass, black or repeat; default pass) is what frames
+show while the video decoder has lost the vertical sync (tape snow, no sync between recordings, a
+rolling picture): the default of `--unlocked`.
 
 ## Not in this version
 

@@ -1,0 +1,155 @@
+//! Sync through a damaged source (composite, as araw captures a tape): fields coast through a
+//! missing vertical sync with the picture intact, a stretch without any sync or with noise comes
+//! out as unlocked frames on the frame grid (never as a picture), and the decoder locks again
+//! after it, also when the source's field timing moved.
+
+use marvindecode::bench::{composite_of, Synth};
+use marvindecode::decoder::{Config, Decoder, Input, FRAME_REPEATED, FRAME_UNLOCKED};
+
+const N: usize = 864;
+const FRAME: usize = 625 * N;
+
+struct Out {
+    frames: Vec<(u64, u32, Vec<u8>)>,
+    fields_coasted: u64,
+    vsync_rejected: u64,
+}
+
+fn decode(data: &[u8]) -> Out {
+    let mut dec = Decoder::new(Config { threads: 2, input: Input::Composite, ..Config::default() });
+    let mut frames = Vec::new();
+    let take = |dec: &mut Decoder, frames: &mut Vec<(u64, u32, Vec<u8>)>| {
+        while let Some(f) = dec.next_frame() {
+            frames.push((f.index, f.flags, f.yuyv.to_vec()));
+            dec.recycle(f);
+        }
+    };
+    for c in data.chunks(77_777) {
+        dec.push(c);
+        take(&mut dec, &mut frames);
+    }
+    dec.flush();
+    take(&mut dec, &mut frames);
+    let s = dec.status();
+    Out { frames, fields_coasted: s.fields_coasted, vsync_rejected: s.vsync_rejected }
+}
+
+fn synth(frames: usize) -> Vec<u8> {
+    let mut s = Synth::new();
+    s.jitter = 1.0;
+    s.noise = 2.0;
+    let mut v = Vec::new();
+    for _ in 0..frames {
+        s.frame(&mut v);
+    }
+    composite_of(&v)
+}
+
+/// Lines `lines` (0 = PAL line 1) of frame `f` at the blanking level (no sync: a dropout).
+fn blank_lines(d: &mut [u8], f: usize, lines: std::ops::Range<usize>, level: u8) {
+    for l in lines {
+        let a = f * FRAME + l * N;
+        d[a..a + N].fill(level);
+    }
+}
+
+/// Mean absolute luma difference of two YUY2 frames.
+fn luma_diff(a: &[u8], b: &[u8]) -> f64 {
+    let s: u64 = a.iter().zip(b).step_by(2).map(|(x, y)| (*x as i64 - *y as i64).unsigned_abs()).sum();
+    s as f64 / (a.len() / 2) as f64
+}
+
+fn by_index(o: &Out, i: u64) -> Option<&(u64, u32, Vec<u8>)> {
+    o.frames.iter().find(|f| f.0 == i && f.1 & FRAME_REPEATED == 0)
+}
+
+#[test]
+fn coasts_through_missing_vertical_syncs() {
+    let clean = synth(30);
+    let mut bad = clean.clone();
+    // frames 10..16: both fields' vertical intervals gone (PAL lines 1-6 and 311-319)
+    for f in 10..16 {
+        blank_lines(&mut bad, f, 0..6, 64);
+        blank_lines(&mut bad, f, 310..319, 64);
+    }
+    let a = decode(&clean);
+    let b = decode(&bad);
+    assert!(b.fields_coasted >= 10, "coasted {}", b.fields_coasted);
+    for i in 3..28 {
+        let fa = by_index(&a, i).expect("clean frame");
+        let fb = by_index(&b, i).unwrap_or_else(|| panic!("frame {i} missing"));
+        assert_eq!(fb.1 & FRAME_UNLOCKED, 0, "frame {i} unlocked");
+        let d = luma_diff(&fa.2, &fb.2);
+        assert!(d < 1.0, "frame {i}: luma differs by {d}");
+    }
+}
+
+#[test]
+fn false_vertical_sync_is_not_believed() {
+    let clean = synth(24);
+    let mut bad = clean.clone();
+    // a vertical interval in the middle of frame 10's first field (a dropout over the picture
+    // showing the pulses of another field: PAL lines 622-8 copied over lines 150-161)
+    let src = 9 * FRAME + 621 * N;
+    let piece = clean[src..src + 12 * N].to_vec();
+    bad[10 * FRAME + 150 * N..10 * FRAME + 162 * N].copy_from_slice(&piece);
+    let a = decode(&clean);
+    let b = decode(&bad);
+    assert!(b.vsync_rejected >= 1, "rejected {}", b.vsync_rejected);
+    for i in 3..22 {
+        let fa = by_index(&a, i).expect("clean frame");
+        let fb = by_index(&b, i).unwrap_or_else(|| panic!("frame {i} missing"));
+        assert_eq!(fb.1 & FRAME_UNLOCKED, 0, "frame {i} unlocked");
+        if i != 10 {
+            assert!(luma_diff(&fa.2, &fb.2) < 1.0, "frame {i} moved");
+        }
+    }
+}
+
+#[test]
+fn blank_stretch_and_noise_are_unlocked_then_locks_again() {
+    let mut d = synth(12);
+    // frames 6..12: no sync at all (a blank stretch between recordings)
+    for f in 6..12 {
+        blank_lines(&mut d, f, 0..625, 64);
+    }
+    // then noise (snow) for 4 frames (12..16)
+    let mut x = 12345u32;
+    let mut noise = vec![0u8; 4 * FRAME];
+    for v in noise.iter_mut() {
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        *v = (x % 165) as u8;
+    }
+    // then the next recording, its field timing 137 lines on
+    let mut s = Synth::new();
+    s.noise = 2.0;
+    let mut v = Vec::new();
+    for _ in 0..14 {
+        s.frame(&mut v);
+    }
+    let next = composite_of(&v);
+    d.extend_from_slice(&noise);
+    d.extend_from_slice(&next[137 * N..]);
+    let o = decode(&d);
+    // the frame grid goes on: about 12 + 4 + 13.8 frames, each index once
+    let n = o.frames.len();
+    assert!((28..=31).contains(&n), "{n} frames");
+    for w in o.frames.windows(2) {
+        assert_eq!(w[1].0, w[0].0 + 1, "frame indices");
+    }
+    let unlocked: Vec<u64> = o.frames.iter().filter(|f| f.1 & FRAME_UNLOCKED != 0).map(|f| f.0).collect();
+    // the blank stretch and the noise: unlocked (frame 6's first lines still had sync)
+    for i in 7..16 {
+        assert!(unlocked.contains(&i), "frame {i} not unlocked: {unlocked:?}");
+    }
+    // the next recording: locked again within three frames
+    for f in o.frames.iter().filter(|f| f.0 >= 19) {
+        assert_eq!(f.1 & FRAME_UNLOCKED, 0, "frame {} still unlocked", f.0);
+    }
+    // and before the stretch, locked
+    for f in o.frames.iter().filter(|f| (2..6).contains(&f.0)) {
+        assert_eq!(f.1 & FRAME_UNLOCKED, 0, "frame {} unlocked", f.0);
+    }
+}

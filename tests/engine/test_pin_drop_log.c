@@ -87,6 +87,9 @@ int main(void)
     /* analog: a frame the decoder never made is the source's doing, at a signal change or not */
     CHECK(strstr(pin_drop_hint(PIN_DROP_ANALOG_MISSING, 0), "not a USB problem") != NULL, "missing: not USB");
     CHECK(strstr(pin_drop_hint(PIN_DROP_ANALOG_SIGNAL, 0), "not a USB problem") != NULL, "signal: not USB");
+    /* a frame repeated for rows the source never gave (every record came): not the USB bus */
+    CHECK(strstr(pin_drop_hint(PIN_DROP_ANALOG_DAMAGED, 0), "not a USB problem") != NULL, "damaged: not USB");
+    CHECK(strstr(pin_drop_hint(PIN_DROP_ANALOG_SHORT, 0), "USB") != NULL, "short: USB");
     memset(&c, 0, sizeof(c));
     c.n[PIN_DROP_ANALOG_SIGNAL] = 3;
     c.n[PIN_DROP_ANALOG_MISSING] = 1;
