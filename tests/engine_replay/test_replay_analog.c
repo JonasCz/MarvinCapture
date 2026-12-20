@@ -309,7 +309,9 @@ int main(void)
         CHECK(snap.state == PIN_STATE_CAPTURING);
         int warns = 0, seen_line = 0;
         char line[512];
-        for (int t = 0; t < 200; t++) {   /* 4 s: the stretch at 1.2 s comes once at least */
+        /* until a whole stretch (16 frames) is in, said and shown (the dump loops every 3.6 s; 30 s
+         * at most: counted, not timed, so a slow machine only takes longer) */
+        for (int t = 0; t < 1500 && !(snap.frames_unlocked >= 16 && warns >= 1 && seen_line); t++) {
             pin_test_sleep_ms(20);
             pin_event_t ev;
             for (;;) {
@@ -317,7 +319,7 @@ int main(void)
                 ev.size = sizeof(ev);
                 if (!pin_poll_event(NULL, &ev))
                     break;
-                if (ev.kind == PIN_EVT_LOG && ev.a >= 2 && strstr(ev.text, "lost the vertical sync"))
+                if (ev.kind == PIN_EVT_LOG && ev.a >= 2 && strstr(ev.text, "vertical sync"))
                     warns++;
             }
             pin_get_status(s, &snap);
@@ -335,8 +337,7 @@ int main(void)
         CHECK(pin_get_capture_end_status(s, &es) == PIN_OK);
         pin_format_capture_summary(&es, line, sizeof(line));
         printf("%s; warnings %d\n", line, warns);
-        /* 4 s of a 3.6 s dump that loops: one whole stretch of 16 frames at least */
-        CHECK(es.frames_unlocked >= 10 && es.frames_unlocked < es.frames);
+        CHECK(es.frames_unlocked >= 16 && es.frames_unlocked < es.frames);
         /* written as the decoder made them (PASS), not dropped: the drops are the few frames the
          * longer fields pushed off the grid */
         CHECK(es.frames_dropped * 4 < es.frames_unlocked);
