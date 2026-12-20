@@ -718,14 +718,8 @@ static int fdec_push(void *ctx, const uint8_t *data, size_t len)
                 unsigned n = d->next_no;
                 if (d->have_cur) {
                     fdec_emit(d, d->cur_frame_start);
-                    d->ready_no = n - 1;
-                    uint32_t u = n - 1;   /* its number in the frame (UYVY / YUY2 as fdec_emit) */
-                    uint8_t b[4] = { (uint8_t)u, (uint8_t)(u >> 8), (uint8_t)(u >> 16), (uint8_t)(u >> 24) };
-                    if (d->yuyv) {
-                        d->frame[0] = b[1]; d->frame[1] = b[0]; d->frame[2] = b[3]; d->frame[3] = b[2];
-                    } else {
-                        memcpy(d->frame, b, 4);
-                    }
+                    if (d->q_n)   /* numbered by this decoder (fdec_make writes it into the frame) */
+                        d->q_no[d->q_n - 1] = n - 1;
                 }
                 d->cur_frame_start = pair;
                 d->have_cur = 1;
@@ -1375,9 +1369,10 @@ static int64_t araw_frame_sample(void *u, int64_t n)
     return asyn_first_sample_at(a->s, a->d->start_of[n]);
 }
 
-static void test_araw_jumps(int ntsc, unsigned seed)
+static void test_araw_jumps(int ntsc, unsigned seed, unsigned lag)
 {
-    printf("araw %s: %d source phase jumps\n", ntsc ? "NTSC" : "PAL", NJUMP);
+    printf("araw %s: %d source phase jumps%s\n", ntsc ? "NTSC" : "PAL", NJUMP,
+           lag ? " (the decoder's frames 6 late, slots wait for them)" : "");
     rec_t r;
     rec_init(&r, ntsc);
     asyn_t s;
@@ -1394,7 +1389,8 @@ static void test_araw_jumps(int ntsc, unsigned seed)
     for (unsigned j = 0; j < NJUMP; j++)
         d.jump[first + JUMP_EVERY * j] = lines[j] * s.ppl;
     d.next_start = asyn_raw_frame0(&s);
-    raw_tw_t tw = { &d, 0, 0, 0 };
+    d.lag = lag;
+    raw_tw_t tw = { &d, 0, 0, 0, lag != 0 };
     pin_anacap_t *c = mk(&r, PIN_ANACAP_ARAW, ntsc, raw_tweak, &tw);
     s.on_record = to_record;
     s.user = c;
@@ -1639,9 +1635,10 @@ int main(int argc, char **argv)
     test_acap_jumps(0, 7);
     test_acap_jumps(0, 99);
     test_acap_jumps(1, 7);
-    test_araw_jumps(0, 7);
-    test_araw_jumps(0, 99);
-    test_araw_jumps(1, 7);
+    test_araw_jumps(0, 7, 0);
+    test_araw_jumps(0, 99, 0);
+    test_araw_jumps(1, 7, 0);
+    test_araw_jumps(0, 7, 6);
     test_araw_hold_limit();
     test_coder_policy();
     test_swdec_adapter();
