@@ -164,7 +164,27 @@ its config says composite and NTSC are "not done yet"); otherwise acap, with the
 (`session: software decoder chosen, but ...`). An Auto standard that turns out NTSC on araw brings the input
 up again as acap; S-Video -> composite on araw likewise (the input switch's reuse fails over to a new open).
 The decoder choice re-brings the input up when it changes while READY (the old tick restarted it on every
-tick with "software" set). GUIs: `pin_decoder_option_list` drops `PIN_CTL_DECODER` and the control is
+tick with "software" set). **A capture never runs with the other decoder** (2026-12-20, `swdecapp`): the CLI
+`--decoder software --capture X` captured with acap, because the script runner brought the input up before
+it handed the session its settings, and the change was only looked at by the analog tick after the command
+handling, while the capture start had already been taken. Now (a) the runner applies the settings given
+before the first step (`--std`, the controls, `--sync-mode`) before the first `pin_set_input`, and the GUIs
+set the saved standard and controls before `pin_set_input`, so the one bring-up opens with them; (b)
+`pin_set_control(DECODER)` while READY shows PREPARING ("Switching the decoder") at once when the other
+image is due (`analog_image_current_locked`: the choice with input and standard, as `pin_asrc_use_raw`
+decides), so `pin_capture_start` needs the new READY; (c) the worker defers a capture start whose decoder
+choice or chosen standard the source does not run yet, and checks the choice before the commands (a start
+posted together with a change waits for the new bring-up); the runner does not time out a capture start
+while the session prepares; (d) the choice cannot change while a capture is starting (`capture_active`).
+The software decoder's own options (TBC, delay line, colour delay, H position, auto gain, force colour)
+were taken at open only; they now apply while running (`pin_asrc_ops_t.set_swdec` -> `mcd_set_config`).
+On the 510 an image switch on an open unit failed ("loading the FPGA image araw failed: STATE"): the
+stream had left alt 3 and the firmware loads only at alt 0; `pinnacle_bringup_load` now selects alt 0
+first (acap -> araw and araw -> acap in one session: both load in ~0.9 s, capture on the new image).
+Measured (510 `...82338660`, VHS PAL composite, 2 min FFV1 each): `--decoder software`: araw loaded at the
+first bring-up, araw slots 3011 (good 3005, damaged 1, repeated 5, unlocked 1), LONG 0 / SHORT 0, packets
+lost 0, audio fill 0; hardware: acap slots 3005 (good 3001, unlocked 4), LONG 0 / SHORT 0, packets lost 0,
+audio fill 0. Tests: `test_replay_analog_decoder`. GUIs: `pin_decoder_option_list` drops `PIN_CTL_DECODER` and the control is
 disabled where araw is not offered; Windows / macOS show the choice only when
 `pin_capture_image_available(ARAW)`; Android has no decoder options (acap only).
 

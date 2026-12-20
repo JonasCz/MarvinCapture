@@ -977,12 +977,14 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         {
             _audio.Start();
         }
-        Report(Native.SetInput(Session, SelectedInput), "Prepare device");
+        // the standard and the controls first: the input's bring-up opens with them (the decoder
+        // choice picks the image, acap or araw), not with the defaults and then again
         if (SelectedStandard is not null)
         {
             Native.SetStandard(Session, SelectedStandard.Std);
         }
         ApplySavedControls();
+        Report(Native.SetInput(Session, SelectedInput), "Prepare device");
         RefreshControls();
         NoVideoText = "Preparing device…";
         PushOutputHint();

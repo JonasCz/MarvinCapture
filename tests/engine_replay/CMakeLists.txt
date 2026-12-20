@@ -263,3 +263,13 @@ target_include_directories(test_replay_analog PRIVATE ${CMAKE_SOURCE_DIR}/tests/
 add_test(NAME test_replay_analog COMMAND test_replay_analog)
 pin_engine_replay_test_env(test_replay_analog)
 set_tests_properties(test_replay_analog PROPERTIES TIMEOUT 60)
+
+# The decoder choice (acap / araw) reaches the analog source before a capture starts: a script's
+# --decoder before its first bring-up, a change while READY shows PREPARING at once and a capture
+# waits for it, never a capture with the other decoder (pin_session.c, pin_script_run.c).
+add_executable(test_replay_analog_decoder test_replay_analog_decoder.c)
+target_link_libraries(test_replay_analog_decoder PRIVATE marvin-core pinnacle_engine_pure)
+target_include_directories(test_replay_analog_decoder PRIVATE ${CMAKE_SOURCE_DIR}/tests/engine ${CMAKE_SOURCE_DIR}/src/engine)
+add_test(NAME test_replay_analog_decoder COMMAND test_replay_analog_decoder)
+pin_engine_replay_test_env(test_replay_analog_decoder)
+set_tests_properties(test_replay_analog_decoder PROPERTIES TIMEOUT 120)
