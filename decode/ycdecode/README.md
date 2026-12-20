@@ -49,8 +49,32 @@ composite resampled onto the line-locked grid, the burst phase per line, then, i
 coherent with the lines (broadcast, camera, DVD: the bursts follow the 283.7516-cycle advance),
 Transform PAL 2-D separation (32x16 FFT tiles, 50 % overlap; an idea from ld-decode / tbc-tools'
 transformpal2d, re-implemented) and demodulation on the grid; else (a tape: the colour carrier is
-not locked to the lines) a 1-D band-pass and the raw-time demodulator of the S-Video path. Luma
-= composite - chroma. `--sep 1d` / `MCD_SEP_1D` forces the band-pass.
+not locked to the lines) the raw-time demodulator of the S-Video path and the tape comb below. Luma
+= composite - chroma. `--sep 1d` / `MCD_SEP_1D` forces the band-pass (and the delay line).
+
+**Tape comb** (`composite.rs`, `tape_comb`; 2026-12-20). On a tape no fixed comb works: the carrier's
+phase from line to line is whatever the tape did. But each line's demodulation phase theta_k(x) is
+known (raw-time oscillator + the burst's phase and ramp), and luma sits on the TBC grid, so a line
+demodulates to u_k = U - Im(H b_k), v_k = V + s_k Re(H b_k), b_k = e^{-j theta_k}, with U, V the
+chroma, s_k the V switch and H the luma around the carrier (the same down the lines where the picture
+has no vertical detail). A least-squares fit of (U, V, H) per output sample over field lines i-1, i,
+i+1 (weights 1, 2, 1, the PAL delay line's; five lines where three are ill-conditioned): with a
+broadcast carrier it is the PAL line comb, on a tape it separates whatever the phases did. Adaptive:
+weighted by the fit's conditioning, its residual against the correction it makes, and whether it
+predicts the lines two (three) away better than the 1-D answer does (luma detail down the lines:
+much better; a colour edge whose step H took up: no better); else the 1-D answer (band-pass + delay
+line). Luma = composite - band-pass + H modulated again (not the comb's chroma modulated again: a
+tape's chroma phase errs by degrees from line to line, which would stay in the luma), and H only where
+it stands clear of 0.1 x the chroma. (Our own formulation, no code from elsewhere.) Measured on the
+synthetic VCR composite set (tools/compare, 500 frames, full-bandwidth luma, carrier on its own clock,
+line jitter): multiburst 3 / 4 / 4.8 MHz -4.3 / -24.1 / -25.1 dB -> -2.3 / -2.6 / -5.2 dB,
+cross-colour (burst) 17.4 -> 11.0, zone 27.3 -> 26.7 (vertical detail: falls back), luma PSNR burst
+19.2 -> 22.9 dB, edges 30.6 -> 31.4, real 33.2 -> 33.4, chroma PSNR +0.1..4 dB, xlum unchanged
+(0.54-1.08); the extreme jitter set (vj, burst jitter 1.3 rad, the phase jumping at line starts)
+burst +3.7 dB, bars / edges luma -0.6 / +0.3 dB (xlum 0.56 -> 1.5). On the VHS copy (vcr-araw.u8) it
+changes almost nothing (QR / bars PSNR within 0.04 dB, bad hue rows the same): VHS luma ends near
+3 MHz, there is little luma at the carrier for a comb to find. Speed: one thread 1.0x real time
+(1-D: 1.6x, with the band-pass filters on lanes now; 1.1x before), 8 threads ~6x.
 
 **Colour on tapes** (both inputs; `decoder.rs`, burst PLL): the oscillator runs in raw sample time
 with an FLL from the bursts two lines apart. That change is ambiguous by fH/2 (7.8 kHz) together
@@ -143,7 +167,7 @@ does there):
   tapes".
 - Tests: `tests/sync.rs`.
 
-Not done yet: NTSC composite, 3-D comb, adaptive 1-D/2-D on tapes.
+Not done yet: NTSC composite, 3-D comb.
 
 `YCDEC_VDEBUG=1`: one line per field (lines, syncs found where expected, vertical sync seen or
 coasted, unlocked) and every vertical sync taken / not believed. `ycdec --flags`: one line per

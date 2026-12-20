@@ -21,6 +21,9 @@ pub struct Synth {
     /// measured after a dropout on a VHS copy)
     pub swing: f64,
     pub swing_lines: f64,
+    /// luma detail: the picture's right half a grey with a sine of this frequency (MHz; 0: the
+    /// moving ramp), the same on every line (a multiburst's)
+    pub detail_mhz: f64,
     /// (with a swing: the carrier's phase at the start of this line, and its frequency scale)
     cph_line: f64,
     scale_line: f64,
@@ -44,6 +47,7 @@ impl Synth {
             cjit: 0.0,
             swing: 0.0,
             swing_lines: 1200.0,
+            detail_mhz: 0.0,
             cph_line: 0.0,
             scale_line: 1.0,
             n_line: 0.0,
@@ -104,7 +108,13 @@ impl Synth {
         if active {
             let x = (t - 132.0) / 720.0;
             let bar = ((x * 6.0) as usize).min(2);
-            let lum = if x < 0.5 { [1.0, 0.6, 0.5][bar] } else { ((x - 0.5) * 2.0 + frame as f64 * 0.01) % 1.0 };
+            let lum = if x < 0.5 {
+                [1.0, 0.6, 0.5][bar]
+            } else if self.detail_mhz > 0.0 {
+                0.5 + 0.3 * (2.0 * PI * self.detail_mhz / 13.5 * t).sin()
+            } else {
+                ((x - 0.5) * 2.0 + frame as f64 * 0.01) % 1.0
+            };
             y = self.blank + (white - self.blank) * lum;
             if x < 0.5 {
                 // white, red-ish, blue-ish bars: U / V as fractions of white
