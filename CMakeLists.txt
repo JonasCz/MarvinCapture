@@ -104,6 +104,16 @@ if(WIN32)
     target_link_libraries(pinnacle_core PUBLIC avrt powrprof cfgmgr32)
 endif()
 
+# --- pinnacle_devtools: hardware code only the developer tool (MarvinFpgaTool) and the tests use, kept
+# out of the shipped marvin-core library: our images loaded through the VENDOR FX2 firmware (its EP1
+# I2C / reset / loader operations, the pciprobe sessions), the boot-EEPROM dump, putting the vendor
+# firmware back, the vendor's C2 EEPROM and Intel HEX files (src/devtools). pin_fpkt (the lint check)
+# and pin_pci come from pinnacle_engine_pure (defined in src/engine, resolved by name). ---
+file(GLOB PINNACLE_DEVTOOLS_SRCS CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/src/devtools/*.c)
+add_library(pinnacle_devtools STATIC ${PINNACLE_DEVTOOLS_SRCS})
+target_include_directories(pinnacle_devtools PUBLIC ${CMAKE_SOURCE_DIR}/src/devtools)
+target_link_libraries(pinnacle_devtools PUBLIC pinnacle_core pinnacle_engine_pure)
+
 # --- Hardware-free regression tests. ---
 if(PIN_BUILD_TESTS)
     enable_testing()
@@ -306,14 +316,18 @@ if(EXISTS ${CMAKE_SOURCE_DIR}/src/api/pin_api.c)
             VERBATIM)
     endif()
 
-    # Our FPGA images (the APP_IMAGES of scripts/app-images.sh, paths from the hash manifest
-    # src/core/pin_images_manifest.c) go in firmware/ next to the core library, where the core
-    # looks for them. The .rbf files are Quartus outputs and not in git: one that is not built
-    # gives a warning, not an error. cmake/app_images.cmake is the bash-free version of the
-    # script, so this works on Windows too.
+    # Our FPGA images (APP_IMAGES of scripts/app-images.sh, APP_IMAGES_PHONE for Android; file and
+    # hash from the manifest src/core/pin_images_manifest.c) go in firmware/ next to the core library,
+    # where the core looks for them. The shipped .rbf files are tracked in git (fpga/<design>/out/);
+    # a missing or changed one gives a warning here, the packagers refuse it (app-images.sh --verify).
+    if(ANDROID)
+        set(_pin_images_phone ON)
+    else()
+        set(_pin_images_phone OFF)
+    endif()
     add_custom_command(TARGET marvin-core POST_BUILD
         COMMAND ${CMAKE_COMMAND} -DPIN_SOURCE_DIR=${CMAKE_SOURCE_DIR}
-            -DPIN_IMAGES_DEST=$<TARGET_FILE_DIR:marvin-core>/firmware
+            -DPIN_IMAGES_DEST=$<TARGET_FILE_DIR:marvin-core>/firmware -DPIN_IMAGES_PHONE=${_pin_images_phone}
             -P ${CMAKE_SOURCE_DIR}/cmake/app_images.cmake
         VERBATIM)
 
@@ -438,13 +452,13 @@ if(EXISTS ${CMAKE_SOURCE_DIR}/src/api/pin_api.c)
             INSTALL_RPATH "${_pin_cli_rpath}")
     endif()
 
-    # MarvinFpgaTool: developer tool for our own FPGA images (docs/fpga-tool.md): load with the lint
+    # MarvinFpgaTool: developer tool for our own FPGA images (docs/reference/fpga-tool.md): load with the lint
     # gate, registers, the EP 0x82 + 0x86 packet stream, rate test, pin monitor. Not in the GUIs.
     # pin_deck.c: the AV/C transport commands of fw-dv-capture (needs only the core's p1394_avc)
     # marvin_fpga_dvout.c: fw-dv-out (the playout's tape / deck / AV/C / packetizer: pinnacle_playout_pure)
     add_executable(MarvinFpgaTool src/cli/marvin_fpga.c src/cli/marvin_fpga_dvout.c src/engine/pin_deck.c)
-    target_link_libraries(MarvinFpgaTool PRIVATE pinnacle_devsel pinnacle_playout_pure pinnacle_core
-        pinnacle_engine_pure Threads::Threads)
+    target_link_libraries(MarvinFpgaTool PRIVATE pinnacle_devsel pinnacle_playout_pure pinnacle_devtools
+        pinnacle_core pinnacle_engine_pure Threads::Threads)
     if(PIN_BUILD_TESTS AND UNIX)
         # the image gates (manifest identity, --dev-image, .lint) without a device
         find_program(PIN_TEST_PYTHON3_TOOL python3)

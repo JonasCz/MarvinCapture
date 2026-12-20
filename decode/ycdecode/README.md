@@ -43,7 +43,37 @@ What it does (src/decoder.rs has the details):
   ece0c30; U / V differ by one code in about one sample in a million (the recurrences). No nightly
   feature is used; x86-64-v2 / v3 builds give the same bytes as aarch64.
 
-Not done yet: composite (Y/C separation), NTSC, 3D comb.
+**Composite (PAL)** (`src/composite.rs`; input one byte a sample, araw's decimated records;
+`--composite`, `--composite-pairs` for old rawcap files with both bytes equal). Per field: the
+composite resampled onto the line-locked grid, the burst phase per line, then, if the carrier is
+coherent with the lines (broadcast, camera, DVD: the bursts follow the 283.7516-cycle advance),
+Transform PAL 2-D separation (32x16 FFT tiles, 50 % overlap; an idea from ld-decode / tbc-tools'
+transformpal2d, re-implemented) and demodulation on the grid; else (a tape: the colour carrier is
+not locked to the lines) a 1-D band-pass and the raw-time demodulator of the S-Video path. Luma
+= composite - chroma. `--sep 1d` / `MCD_SEP_1D` forces the band-pass.
+
+**Colour on tapes** (both inputs; `decoder.rs`, burst PLL): the oscillator runs in raw sample time
+with an FLL from the bursts two lines apart. That change is ambiguous by fH/2 (7.8 kHz) together
+with the V switch; a stable source takes the turn nearest the line-locked frequency, a source with
+a time base error (line-to-line burst jitter) the turn the picture's own chroma measures (adjacent
+lines' burst-referenced chroma multiplied: |C|^2 turned by twice the drift since the burst, so its
+turn along the line is the frequency error; gated to chroma by lines two apart). Lines whose
+length is off by > 3 samples (head switch, skew) neither vote on the V switch nor move the FLL.
+On the 3rd-generation VHS copy (build/hw-tests-vcr-2026-12-19) the colour carrier sat +0.22 %
+(10 kHz) off in the sample clock: before, hues turned along the line (up to 47 degrees); now the
+bars are right from the first frame of colour. Tests: `tests/colour.rs` (off-frequency jittered
+carrier, both inputs; composite thread invariance).
+
+Measured (synthetic 500 frames, `tools/compare`): composite Transform vs 1-D: multiburst
+cross-colour 1.2 vs 16.7, flat to 4 MHz (-0.4 dB) vs -28 dB at 4 MHz; real pictures luma PSNR
+39.0 / chroma 42.8 / SSIM 0.962 (S-Video 41.1 / 44.1 / 0.967). Saturation 1.004 (burst window now
+80..104; was 1.067). On the VCR tape against the original by QR number (`tools/compare/
+tape_compare.py`, 24 bars and ~70 QR frames each): bars luma SSIM araw 0.519 / acap 0.488, chroma
+PSNR 22.6 / 21.8 dB, hue spread 24.5 / 27.9 degrees, hue error -0.9 / -1.0; QR frames luma PSNR
+17.1 / 17.4, SSIM 0.677 / 0.685 (the tape's softness dominates; araw has straight vertical edges
+where acap wobbles and echoes, see the PNGs; araw's picture is 1.6 % narrower, not yet explained).
+
+Not done yet: NTSC composite, 3-D comb, adaptive 1-D/2-D on tapes.
 
 ```
 rustup run nightly cargo build --release

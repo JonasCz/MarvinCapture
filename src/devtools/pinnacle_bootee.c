@@ -25,6 +25,7 @@
 #include "pinnacle_enum.h"
 #include "pinnacle_fx2fw.h"
 #include "pinnacle_fx2ram.h"
+#include "pinnacle_fx2ram_files.h"
 
 #include <stdarg.h>
 #include <stdio.h>

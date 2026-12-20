@@ -8,6 +8,7 @@
 //! rows into the frame. Everything here depends only on the job, so a line renders the same on any
 //! thread.
 
+use crate::composite::{CompKernels, CompScratch, Sep};
 use crate::lanes::{F8, L};
 use crate::resample::{Sinc, TAPS};
 use std::f64::consts::PI;
@@ -20,11 +21,14 @@ pub const C1: usize = 870;
 pub const LPF_TAPS: usize = 17;
 /// Picture lines a chunk holds at most.
 pub const CHUNK_LINES: usize = 24;
+/// PAL colour carrier, cycles a grid sample (864 a line).
+pub const PAL_FSC: f64 = (1135.0 / 4.0 + 1.0 / 625.0) / 864.0;
 
 /// What the workers share: the filter tables.
 pub struct Kernels {
     pub sinc: Sinc,
     pub lpf: [f32; LPF_TAPS],
+    pub comp: CompKernels,
 }
 
 impl Kernels {
@@ -42,7 +46,7 @@ impl Kernels {
         for t in lpf.iter_mut() {
             *t /= sum as f32;
         }
-        Kernels { sinc: Sinc::new(), lpf }
+        Kernels { sinc: Sinc::new(), lpf, comp: CompKernels::new(PAL_FSC) }
     }
 }
 
@@ -120,6 +124,18 @@ pub struct Chunk {
     pub ops: Vec<Op>,
     /// Rendered rows, WIDTH * 2 bytes per job.
     pub out: Vec<u8>,
+    /// Composite: the chunk is a field (`composite.rs`); the jobs are consecutive field lines,
+    /// those with no frame row (`frow` u32::MAX) only context for the 2-D filters.
+    pub composite: bool,
+    pub sep: Sep,
+    pub fsc: f64,
+    pub delay_line: bool,
+}
+
+impl Default for Sep {
+    fn default() -> Self {
+        Sep::Transform
+    }
 }
 
 impl Chunk {
@@ -129,11 +145,12 @@ impl Chunk {
         self.jobs.clear();
         self.ops.clear();
         self.out.clear();
+        self.composite = false;
     }
 }
 
 /// LPF outputs a line has (U/V at the even active samples) and the grid samples they read.
-const NUV: usize = WIDTH / 2;
+pub const NUV: usize = WIDTH / 2;
 const NZ: usize = WIDTH + LPF_TAPS - 1; // 736
 const NZH: usize = NZ / 2; // 368 even and 368 odd
 
@@ -151,6 +168,7 @@ pub struct Scratch {
     v: [f32; NUV],
     pu: [f32; NUV],
     pv: [f32; NUV],
+    pub comp: CompScratch,
 }
 
 impl Scratch {
@@ -167,6 +185,7 @@ impl Scratch {
             v: [0.0; NUV],
             pu: [0.0; NUV],
             pv: [0.0; NUV],
+            comp: CompScratch::default(),
         }
     }
 }
@@ -192,8 +211,8 @@ pub fn lane_rotators(th: f64, w: f64) -> ([f64; L], [f64; L], f64, f64) {
 
 /// Chroma: demodulated in raw sample time against the local carrier, the baseband resampled with
 /// the line's TBC map, low-passed at the even grid samples, rotated to the burst, V switched.
-fn line_uv(k: &Kernels, j: &LineJob, data: &[u8], s: &mut Scratch, u: &mut [f32; NUV], v: &mut [f32; NUV]) {
-    let c = &data[j.c_at as usize..(j.c_at + j.c_len) as usize];
+/// `c`: the line's C samples (raw time, from `j.k0`), as stored (u8) or filtered (f32).
+pub fn line_uv<T: Copy + Into<f32>>(k: &Kernels, j: &LineJob, c: &[T], s: &mut Scratch, u: &mut [f32; NUV], v: &mut [f32; NUV]) {
     let n = c.len();
     let nz = C1 - C0;
 
@@ -220,7 +239,7 @@ fn line_uv(k: &Kernels, j: &LineJob, data: &[u8], s: &mut Scratch, u: &mut [f32;
             let cc = &c[i..i + L];
             let (or, oi) = (&mut s.rzr[i..i + L], &mut s.rzi[i..i + L]);
             for l in 0..L {
-                let x = (cc[l] as f32 - dc) as f64;
+                let x = (cc[l].into() - dc) as f64;
                 or[l] = (x * cr[l]) as f32;
                 oi[l] = (x * ci[l]) as f32;
                 let nr = cr[l] * dr - ci[l] * di;
@@ -230,7 +249,7 @@ fn line_uv(k: &Kernels, j: &LineJob, data: &[u8], s: &mut Scratch, u: &mut [f32;
             i += L;
         }
         for (l, i) in (i..d1).enumerate() {
-            let x = (c[i] as f32 - dc) as f64;
+            let x = (c[i].into() - dc) as f64;
             s.rzr[i] = (x * cr[l]) as f32;
             s.rzi[i] = (x * ci[l]) as f32;
         }
@@ -291,14 +310,18 @@ fn line_uv(k: &Kernels, j: &LineJob, data: &[u8], s: &mut Scratch, u: &mut [f32;
 
 /// Render a chunk's lines into `chunk.out`.
 pub fn render_chunk(k: &Kernels, chunk: &mut Chunk, s: &mut Scratch) {
+    if chunk.composite {
+        crate::composite::render_field(k, chunk, s);
+        return;
+    }
     let (mut u, mut v) = (s.u, s.v);
     let (mut pu, mut pv) = (s.pu, s.pv);
     if let Some(ctx) = &chunk.ctx {
-        line_uv(k, ctx, &chunk.data, s, &mut pu, &mut pv);
+        line_uv(k, ctx, &chunk.data[ctx.c_at as usize..(ctx.c_at + ctx.c_len) as usize], s, &mut pu, &mut pv);
     }
     chunk.out.resize(chunk.jobs.len() * WIDTH * 2, 0);
     for (j, line) in chunk.jobs.iter().zip(chunk.out.chunks_exact_mut(WIDTH * 2)) {
-        line_uv(k, j, &chunk.data, s, &mut u, &mut v);
+        line_uv(k, j, &chunk.data[j.c_at as usize..(j.c_at + j.c_len) as usize], s, &mut u, &mut v);
 
         // luma
         let y = &chunk.data[j.y_at as usize..(j.y_at + j.y_len) as usize];

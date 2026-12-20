@@ -18,7 +18,7 @@
 
 /*
  * ctest: a DV tape whose format changes, captured end to end through pin_api.h on the
- * replay device (raw EP 0x88 dumps of fixtures back to back, tests/make_fixtures.cmake),
+ * replay device (dv image USB dumps of fixtures back to back, tests/make_fixtures.cmake),
  * from the tape's start to its end, no scene split:
  *   - PAL then NTSC as raw .dv: two files, "name.dv" with every PAL frame and
  *     "name-0002.dv" with the NTSC frames from the first one (the replay drops the frame

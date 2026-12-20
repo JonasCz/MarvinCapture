@@ -18,7 +18,7 @@
 
 /*
  * HDV (MPEG-2 transport stream) to MOV or MKV, written live, every GOP checked by decoding it,
- * damaged GOPs repaired (PIN_FMT_HDV_MOV, PIN_FMT_HDV_MKV). docs/hdv.md ("MOV and MKV") has the
+ * damaged GOPs repaired (PIN_FMT_HDV_MOV, PIN_FMT_HDV_MKV). docs/reference/hdv.md ("MOV and MKV") has the
  * whole story; hdv_demux.h the three stages of the HDV pipeline, of which this file is the
  * third, the MPEG-2 output:
  *

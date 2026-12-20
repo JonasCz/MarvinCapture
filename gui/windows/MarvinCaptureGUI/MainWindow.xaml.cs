@@ -1365,7 +1365,7 @@ public sealed partial class MainWindow : Window
         var appVersion = Native.AppVersion();
         var text = $"MarvinCapture {appVersion}\n" +
                    $"{Native.VersionString()} (API {Native.ApiVersion()})\n\n" +
-                   "Open driver for the Pinnacle Studio 500-USB.\n" +
+                   $"{Native.AppAbout()}\n" +
                    "Licensed under the GNU Affero General Public License v3.0.";
         await ShowDialogAsync("About MarvinCapture", text, null, "Close");
     }

@@ -438,7 +438,7 @@ table row per mode, transfer size and the host stall the queue must cover. The i
 - **Limits:** phones at most 8 MB for both endpoints (Android usbfs: `usbfs_memory_mb`, default 16 MB for
   all usbfs users of the system); elsewhere 64 MB; at most 8192 transfers per endpoint (guess: libusb's
   darwin backend sends a Mach message per submit, WinUSB an overlapped request; nothing above 256 was
-  run). Linux usbfs turns reads over 16 KiB into scatter-gather (docs/analog.md); all sizes here are at
+  run). Linux usbfs turns reads over 16 KiB into scatter-gather (docs/reference/analog.md); all sizes here are at
   most 16 KiB. `q.capped` says when a limit cut the depth.
 - **Overrides:** settings `[USB] <mode>_transfer_bytes`, `<mode>_queued_ms` (e.g. `dv_transfer_bytes=4096`),
   read by `session_usbq` in pin_session.c (logged: `session: USB queue for dv: ...`). MarvinFpgaTool keeps
@@ -447,7 +447,7 @@ table row per mode, transfer size and the host stall the queue must cover. The i
   dvout take theirs from `session_usbq` when they are wired (§5).
 - **Summary:** `dvlink: USB reads N x B per endpoint (~T ms of DV over both); longest with none queued:
   EP 0x82 a ms, EP 0x86 b ms; transfers ..., bytes ...` at every link stop (the INFO log).
-- History respected: docs/analog.md "USB transfer size matters" (vendor firmware, Intel xHCI: 64 KiB+
+- History respected: docs/reference/analog.md "USB transfer size matters" (vendor firmware, Intel xHCI: 64 KiB+
   lost data, 8 / 4 KiB none, depth was not the issue; the root cause there was CPU idle states);
   phase2-dv-capture.md (fw-dv-capture 256 x 512 B).
 
@@ -518,9 +518,9 @@ vendor code kept 4 MB). Tests: test_pin_mode (pick rows, overrides, the Linux ca
 | 1 | Boost the thread that runs `libusb_handle_events` (MMCSS "Capture" / user-interactive QoS / SCHED_FIFO 10 or nice -10) | pinnacle_analog.c:1005, pinnacle_stream.c:638, pin_rawsrc.c:357, pinnacle_render.c:981, pout_hw_session.c:414, pout_hw_link.c:597 | **was missing everywhere**; now pinnacle_fpkt.c:675 (all read loops; cfg `no_boost`), pin_aplayout.c:181 `od_events`, marvin_fpga_dvout.c `fdo_writer_main`, marvin_fpga.c `ao_events` | ported |
 | 2 | Linux: `/dev/cpu_dma_latency` = 0 or a keep-busy core (C-state exits were the real loss cause, analog.md "Power saving") | inside `pin_thread_boost` | same call as 1; `pin_host_perf`'s "keeps one core busy" text and `pin_set_cpu_keep_busy` are true / effective again | ported |
 | 3 | macOS: the thread that completes transfers gets USER_INTERACTIVE QoS once | pinnacle_analog.c:855 `slot_cb` | pinnacle_fpkt.c:528 `on_xfer` | ported |
-| 4 | WinUSB RAW_IO on the IN pipes while idle before the first submit, off at the end | pinnacle_analog.c:973 `set_raw_io` | pinnacle_fpkt.c:687 / :816 (`stats.raw_io`, `RAW_IO` in the summary) | ported (Windows only; not built here) |
-| 5 | WinUSB PIPE_TRANSFER_TIMEOUT 3000 ms on OUT pipes (a killed process leaves the unit "in use" otherwise), after the last alt change | pinnacle_render.c:775 | pin_aplayout.c:123 `od_setup`; marvin_fpga_dvout.c `fdo_pipe_timeout` after both alt-2 selects | ported (fw-aplay-out: not, the tool's alt is set by `--alt`) |
-| 6 | Per-platform transfer size: Linux 4 KiB, macOS 64 KiB (8 KiB cost ~15 % of a core in the darwin backend), Windows 8 KiB | pinnacle_analog.c:790-845 | table: 8 KiB on every desktop (owner decision §10) | **open**: no macOS / Linux row; measure the CPU cost of 8 KiB on the Mac in the A/B (M2-after vs `--transfer-kb 64`) before deciding |
+| 4 | WinUSB RAW_IO on the IN pipes while idle before the first submit, off at the end | pinnacle_analog.c:973 `set_raw_io` | pinnacle_fpkt.c:687 / :816 (`stats.raw_io`, `RAW_IO` in the summary) | ported; **on hardware (510, Windows, 11.7)**: every acap / dv read loop reports `raised, RAW_IO` |
+| 5 | WinUSB PIPE_TRANSFER_TIMEOUT 3000 ms on OUT pipes (a killed process leaves the unit "in use" otherwise), after the last alt change | pinnacle_render.c:775 | pin_aplayout.c:123 `od_setup`; marvin_fpga_dvout.c `fdo_pipe_timeout` after both alt-2 selects | ported (fw-aplay-out: not, the tool's alt is set by `--alt`); **on hardware (510, Windows, 11.7)**: fw-dv-out logs `driver-side transfer timeout 3000 ms on 2 endpoint(s)` (libusb 1.0.30 x64: the handle search finds WinUSB's handle) |
+| 6 | Per-platform transfer size: Linux 4 KiB, macOS 64 KiB (8 KiB cost ~15 % of a core in the darwin backend), Windows 8 KiB | pinnacle_analog.c:790-845 | table: 8 KiB on every desktop (owner decision §10) | **Windows: 8 KiB kept** (measured 11.7: 4 KiB ~1.6x the CPU of 8 KiB, 64 KiB about half; all lossless); macOS / Linux: still open, measure the CPU there the same way before adding a row |
 | 7 | Stay inside usbfs_memory_mb | pinnacle_stream.c:391 (4 MB) | pinnacle_mode.c:135 (14 MB on desktop Linux) | ported |
 | 8 | A failed initial submit: run with what was queued ("only N of M"), fail only with none | pinnacle_analog.c:896, pinnacle_stream.c:643 | pinnacle_fpkt.c:720 (`queued_at_start`) | ported |
 | 9 | `libusb_handle_events`: INTERRUPTED is no error, anything else ends the loop, logged | pinnacle_analog.c:1028, pinnacle_stream.c:689 | pinnacle_fpkt.c:803 | ported (read loop; the OUT event threads still ignore it) |
@@ -563,3 +563,57 @@ small `cb` and a big `usb gap` on both endpoints at that second, the pause is in
 (not our work): then raise the acap row's `queued_ms` (§10, 250 → ≥ 600 ms; acap-image.md 17.7 item 4).
 The app: a 10 min analog capture to a file per rig; the `analog: USB thread ...` and `analog: host ring`
 log lines must show no drops.
+
+### 11.7 Windows on hardware (2026-12-19 evening, 510 ...03502862 on usb:2-1, nothing connected)
+
+Windows 10 22H2, AMD host (two xHCI controllers), libusb 1.0.30 (MSYS2 UCRT64) on WinUSB, this tree's
+`scripts\build.ps1` (ctest 141/141; Windows lacks only the bash / sdcc checks). The two
+`VID_2304&PID_0223` nodes Windows lists are **two 510s**, not a stale node: Port 1 Hub 2 = usb:2-1
+(...03502862, the test unit), Port 8 Hub 1 = usb:1-8 (...82338660, the Mac rig's 510, now on the
+owner's VCR). Both on WinUSB (libwdi INF); the vendor's MarvinBus root device is still installed but
+bound to nothing of ours.
+
+| Check | Result |
+|---|---|
+| Open path (CLI, vendor firmware running) | takeover without re-enumeration, our FX2 firmware 0.7, `I2C 400 kHz (I2CTL 01)`, acap loaded (design 2, HDL rev 4), RAW_IO on; later opens: "0.7 already runs" |
+| Listing (CLI) | `usb:2-1 ...03502862`, `usb:1-8 ...82338660` (label style) |
+| dv (CLI, no FireWire peer) | GUID check `want 0035730e 00308d12, held .. (ours)`, 0 power cycles; dv rev 5, `ZEROLENIN: yes`, 226 x 4 KiB; node 0 of 1, "no source on the bus". `fw-1394`: GUID = the label serial, S400, root / IRM us (a ROM read of our own node fails: xferStatus 03, no loopback) |
+| dvout (`fw-dv-out`, alone on the bus) | 3 of 4 runs RESULT OK (link_init ~280 ms, virtual deck, channel 63, writebacks clean); the first run (right after fw-1394 and a refused `regs`) failed link_init in 1879 ms with "p1394 tunnel: no reply to entry 105 (op 1)": not reproduced (repeat after dv, after dvout, with / without `--play`) |
+| No-signal capture (CLI `-i composite --capture`, 10 s) | runs, status "no signal", exit 0, 250 frames written (the SAA7113's own black, Y 24-28); all 253 slots counted **good**, not `black` (open, below) |
+| acap test generator, 300 s, `--out` + `--raw` (12.8 GB written) | **0 lost, 0 FPGA drops, 0 VDROP, 0 audio fill**, RESULT OK, endpoints equal (6322096 / 6322095 packets), ring drop 0, ring most held 1.2 of 64 MB; CPU 38.3 s (12.8 % of one core, writes included). Same as the Mac (M2-after) and Linux (L-after) results |
+| held-thread stats (that run) | longest between full completions 28 ms (20:36:31, both EPs, `ev` 29 ms: the loop thread itself was held, during the file writes); longest event-loop gap 66 ms (at the start); `cb` up to ~2.1 ms in 43 of 300 seconds (also without files: 2.1-2.2 ms at 4 / 8 KiB, 0.7 ms at 64 KiB; the work is an 8 KiB copy, so most likely preemption of the boosted thread) |
+| GUI (dist, `--debug`) | starts, lists both units (usb:1-8 under the owner's name "MV890"), DV / S-Video / Composite enabled (analog engine wired), composite no-signal panel sane, later "Locked · Composite · PAL" on the VCR. **It opened usb:1-8 although `[gui] last_device=usb:2-1`** (open, below); the label of usb:2-1 in the list and a GUI capture were not checked |
+| Unplug | not provoked (no replug allowed; the shell is not elevated for `pnputil /restart-device`) |
+
+Read size, 60 s acap generator runs without files (`--transfer-kb N`, queue ~250 ms; process CPU incl.
+~2 s set-up; all six RESULT OK, 0 lost, 0 VDROP, 0 fill):
+
+| Size | Queue | CPU (two runs) | Share of one core |
+|---|---|---|---|
+| 4 KiB | 660 x 4 KiB | 5.0 / 7.5 s | 8-12 % |
+| 8 KiB (table) | 330 x 8 KiB | 4.0 / 3.8 s | ~6.5 % |
+| 64 KiB | 42 x 64 KiB | 1.9 / 2.9 s | 3-5 % |
+
+Decision for Windows: **keep 8 KiB** (the vendor-era Windows value, lossless here and in the 300 s run;
+64 KiB saves ~2 % of a core, but analog.md's history lost data with 64 KiB+ reads on Intel xHCI).
+
+Fixed for Windows during this round: `pin_swdec.c` `bind()` clashed with winsock's; the decoder DLL is built
+with `nightly-x86_64-pc-windows-gnu` when `nightly` (msvc) lacks the GNU target, and named
+`marvindecode-<level>.dll` (as `pin_swdec_file_name` / build.ps1 expect: it had never reached dist);
+`test_pout_cip_std` read 30 KB past its buffer at full HDV rate (crashed on Windows only); `pout_runner`:
+winpthreads ends every timed wait on its 15.6 ms tick (also under `timeBeginPeriod(1)`; measured 100 x
+1 ms waits = 1.56 s), so the 1 ms pump gap was 16 ms (each FCP / async request up to 16 ms later); on
+Windows the gap is now a `Sleep()` under `timeBeginPeriod(1)` while the runner runs (max gap 2.1 ms).
+The core's other timed waits are signalled or >= 20 ms, but any new sub-20 ms timed wait on Windows has
+the same trap. MarvinFpgaTool `regs` / `rd` / `wr` / `stream` under our firmware said "needs a physical
+USB power cycle" (op 06 is the vendor's): now names the fw-* commands. Windows package: dist less
+MarvinFpgaTool (packaging/windows/README.md).
+
+Open from this round:
+- No-signal slots count as `good`: the acap source does not mark the SAA7113's free-running black as
+  `black` / `no video`, though the session reports "no signal" (the CLI wrote 10 s of black, exit 0).
+- The GUI's start-up pick ignored `[gui] last_device=usb:2-1` and opened usb:1-8 (started with
+  `--debug`; also, `SaveGlobalSetting` is skipped while `_loading`, so the start-up open never stores the
+  device). Cause not found yet (`PickInitialDevice` looks right on paper).
+- The ~2 ms `cb` on Windows; the one dvout link_init failure.
+

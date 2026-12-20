@@ -26,6 +26,7 @@
 #include "pinnacle_cfg_guard.h"
 #include "pinnacle_device.h"
 #include "pinnacle_fx2ram.h"
+#include "pinnacle_fx2ram_files.h"
 
 #include <stdio.h>
 #include <stdlib.h>

@@ -16,11 +16,12 @@
 
        MarvinCaptureGUI.exe       the GUI
        MarvinCaptureCLI.exe       the command-line program
-       MarvinFpgaTool.exe         developer tool for our own FPGA images (docs\fpga-tool.md)
        marvin-core.dll            the core library (+ libusb-1.0.dll,
                                   libwinpthread-1.dll)
-       firmware\                  our FPGA images (the built ones of scripts/app-images.sh;
-                                  the .rbf files are Quartus outputs, not in git)
+       firmware\                  our FPGA images (scripts/app-images.sh; tracked in git)
+
+  dist\ is what the installer packs (packaging\windows\MarvinCapture.nsi takes all of it), so it
+  holds only what ships: the developer tool MarvinFpgaTool.exe stays in build\windows-<arch>\core.
 
   Build output is per platform (build\<os>-<arch>\), so a macOS or Linux build
   (scripts/build.sh) can live in the same tree.
@@ -70,44 +71,13 @@ function Run {
     if ($LASTEXITCODE -ne 0) { throw "$Exe failed with exit code $LASTEXITCODE" }
 }
 
-# Our FPGA images: the PowerShell side of scripts/app-images.sh (keep the two in step). The names
-# are the APP_IMAGES="..." line of that script, the path of each its entry in the hash manifest
-# src\core\pin_images_manifest.c (`{ "name", PIN_IMAGE_FPGA, ..., "fpga/.../x.rbf", ...`). The
-# .rbf files are Quartus outputs and not in git: an image missing from the manifest or not built
-# gives a warning, never an error. Copies each built one into $Dest (created, emptied first).
+# Our FPGA images into $Dest (emptied first): cmake/app_images.cmake, the one implementation that
+# scripts/app-images.sh and the core build use too (APP_IMAGES of scripts/app-images.sh, file and hash
+# from the manifest). The shipped .rbf files are tracked in git; a missing or changed one is a warning
+# here, package-windows.ps1 refuses it.
 function Copy-AppImages([string]$Root, [string]$Dest) {
-    $script = Join-Path $Root 'scripts\app-images.sh'
-    $manifest = Join-Path $Root 'src\core\pin_images_manifest.c'
-    if (Test-Path $Dest) { Remove-Item -Recurse -Force $Dest }
-    New-Item -ItemType Directory -Force $Dest | Out-Null
-    $line = Get-Content $script | Where-Object { $_ -match '^APP_IMAGES="([^"]*)"' } | Select-Object -First 1
-    if (-not $line -or $line -notmatch '^APP_IMAGES="([^"]*)"') {
-        Write-Warning "no APP_IMAGES line in $script`: no FPGA images copied"
-        return
-    }
-    $names = $Matches[1] -split '\s+' | Where-Object { $_ -ne '' }
-    if (-not (Test-Path $manifest)) {
-        Write-Warning "$manifest not found: no FPGA images copied"
-        return
-    }
-    $entries = @{}
-    foreach ($l in Get-Content $manifest) {
-        if ($l -match '^\s*\{\s*"([^"]*)",\s*PIN_IMAGE_FPGA,[^"]*"([^"]*)"') {
-            if (-not $entries.ContainsKey($Matches[1])) { $entries[$Matches[1]] = $Matches[2] }
-        }
-    }
-    foreach ($n in $names) {
-        if (-not $entries.ContainsKey($n)) {
-            Write-Warning "FPGA image '$n' is not in the manifest: not shipped"
-            continue
-        }
-        $src = Join-Path $Root ($entries[$n] -replace '/', '\')
-        if (-not (Test-Path $src)) {
-            Write-Warning "FPGA image '$n' is not built ($($entries[$n]); fpga/<image>/build.sh builds it)"
-            continue
-        }
-        Copy-Item $src $Dest -Force
-    }
+    Run cmake @("-DPIN_SOURCE_DIR=$($Root -replace '\\', '/')", "-DPIN_IMAGES_DEST=$($Dest -replace '\\', '/')",
+                '-P', (Join-Path $Root 'cmake\app_images.cmake'))
 }
 
 $ucrt = Join-Path $Msys2 "$msysEnv\bin"
@@ -162,7 +132,6 @@ Step "Assembling build\$platform\dist"
 if (Test-Path $dist) { Remove-Item -Recurse -Force $dist }
 New-Item -ItemType Directory -Force $dist | Out-Null
 Copy-Item (Join-Path $core 'MarvinCaptureCLI.exe') $dist -Force
-Copy-Item (Join-Path $core 'MarvinFpgaTool.exe') $dist -Force     # developer tool for own FPGA images (docs\fpga-tool.md)
 Copy-Item (Join-Path $core 'marvin-core.dll') $dist -Force
 # The software video decoder, one DLL per CPU level (x86-64-v3 / v2); only built when rustup with a
 # nightly toolchain and the x86_64-pc-windows-gnu target is there (CMake option PIN_BUILD_DECODER).
@@ -188,23 +157,26 @@ Copy-AppImages $root (Join-Path $dist 'firmware')
 # --- 4. GUI --------------------------------------------------------------------
 if (-not $SkipGui) {
     $proj = Join-Path $root 'gui\windows\MarvinCaptureGUI\MarvinCaptureGUI.csproj'
+    # the exe's file / product version (Explorer, the installer's uninstall entry) from VERSION, as the
+    # About box (pin_app_version) and the macOS / Android builds take it
+    $appVersion = [string](Get-Content (Join-Path $root 'VERSION') -Raw | ConvertFrom-Json).version
     if ($Config -eq 'Release') {
         # publish, not build: trimming, ReadyToRun and the pruning of debug DLLs and WinUI
         # languages only happen on publish (see the csproj and docs\windows-size.md)
         Step 'Publishing the GUI (trimmed, ReadyToRun)'
         Run dotnet @('publish', $proj, '-c', $Config, "-p:Platform=$dotnetPlatform",
-                     "-p:PinnacleCoreDir=$core", "-p:PinnacleRuntimeDllDir=$ucrt", '-o', "$dist\")
+                     "-p:PinnacleCoreDir=$core", "-p:Version=$appVersion", "-p:PinnacleRuntimeDllDir=$ucrt", '-o', "$dist\")
     } else {
         Step 'Building the GUI'
         Run dotnet @('build', $proj, '-c', $Config, "-p:Platform=$dotnetPlatform",
-                     "-p:PinnacleCoreDir=$core", "-p:PinnacleRuntimeDllDir=$ucrt", "-p:OutDir=$dist\")
+                     "-p:PinnacleCoreDir=$core", "-p:Version=$appVersion", "-p:PinnacleRuntimeDllDir=$ucrt", "-p:OutDir=$dist\")
     }
 }
 
 # --- Check ---------------------------------------------------------------------
 Step "Checking build\$platform\dist"
-# (the FPGA images are not checked: Copy-AppImages has warned about any that are not built)
-$expect = @('MarvinCaptureCLI.exe', 'MarvinFpgaTool.exe', 'marvin-core.dll', 'libusb-1.0.dll', 'libwinpthread-1.dll',
+# (the FPGA images are not checked here: Copy-AppImages has warned; package-windows.ps1 verifies them)
+$expect = @('MarvinCaptureCLI.exe', 'marvin-core.dll', 'libusb-1.0.dll', 'libwinpthread-1.dll',
             'firmware')
 if (-not $SkipGui) {
     # the .pri holds the compiled XAML: without it the GUI exits at start without a window

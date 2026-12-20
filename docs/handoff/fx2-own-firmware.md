@@ -741,7 +741,7 @@ Tests: `test_fx2fw_client` (23-byte PROBE: reload OK with the GUID kept, refused
 
 ## 17. Vendor restore without a replug (`MarvinFpgaTool fx2-restore-vendor`, 2026-12-18; not yet run on hardware)
 
-`pinnacle_fx2fw_restore_vendor` (core) + the CLI command (docs/fpga-tool.md). Order:
+`pinnacle_fx2fw_restore_vendor` (core) + the CLI command (docs/reference/fpga-tool.md). Order:
 
 1. Image: the unit's own EEPROM C2 dump by PID (`pinnacle_fx2ram_eeprom_name`: 0212 `ee700.bin`, 0213
    `ee500.bin`), parsed with `pinnacle_fx2ram_parse_c2`; its PID must equal the unit's (else nothing is
@@ -1024,7 +1024,7 @@ case it doesn't work". Checked against the data sheets:
   untouched: no write path to 0xA0-0xAF; (4) the host: `pinnacle_bringup_i2c_khz_opt` takes the override only for
   100 / 400 and only on the Deluxe; the bring-up still refuses the open when the read-back I2CTL differs; (5) the electrical
   numbers above (VIH, tR at 131 pF, the capacitance guess); (6) the guard script stops on any byte change, also when the
-  dump itself fails or is inconsistent; (7) the new `ee-dump` Deluxe path (docs/fpga-tool.md): PROBE only, no port
+  dump itself fails or is inconsistent; (7) the new `ee-dump` Deluxe path (docs/reference/fpga-tool.md): PROBE only, no port
   change, one-address-byte reads of 16 bytes, never over an existing file.
 - **Hardware check (round 13):** `round13-i2c400.sh` on the Deluxe: `fw-probe` shows fw 0.7 and I2CTL 01 right after the
   load; the EEPROM baseline; 500 loops of SAA7113 / FPGA reads at 400 kHz with 0 errors; the EEPROM equal after them,

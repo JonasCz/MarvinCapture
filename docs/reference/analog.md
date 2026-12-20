@@ -1,12 +1,14 @@
 # Analog capture (composite / S-video)
 
-> **Reference only.** Since 2026-12-19 the app no longer uses the vendor FX2 firmware or the
-> vendor bitstreams (Capture, Render), so the analog capture described here is **not available in
-> this version**: the inputs are greyed out and the CLI refuses `-i svideo|composite`. It comes
-> back with our own images (`acap`, `araw`; analog out: `aplay`), see
-> [handoff/acap-image.md](handoff/acap-image.md), [handoff/analog-engine.md](handoff/analog-engine.md)
-> and [handoff/aplay-image.md](handoff/aplay-image.md). The chip registers, clocks, A/V sync
-> findings and measurements below remain the reference for that work.
+> **Reference.** Analog capture runs on our own FPGA images: `acap` (the SAA7113's BT.656 picture,
+> the default) and `araw` (raw samples for the software decoder); analog out comes with `aplay`.
+> How they work: [handoff/acap-image.md](../handoff/acap-image.md),
+> [handoff/analog-engine.md](../handoff/analog-engine.md) and
+> [handoff/aplay-image.md](../handoff/aplay-image.md). This page is the chip and signal reference
+> from the earlier version of the app, which ran on Pinnacle's FPGA designs: the SAA7113 / AC'97
+> registers, clocks, A/V sync findings and measurements, most of which still hold. Where it
+> describes the vendor's capture block (its registers, EP 0x82 framing, half width), that block is
+> gone; our images' stream format is [handoff/stream-format.md](../handoff/stream-format.md).
 
 Status as of **2026-09-28**: PAL (composite and S-video) and NTSC
 (composite) capture work, from a cold device or switched over from DV
@@ -36,21 +38,18 @@ bitstreams fit together is in the last section.
 
 ## Quick start
 
-Not available in this version (the vendor Capture bitstream is no longer shipped). This is how it
-ran with the vendor bitstream, and how it will run again on our own images:
 
 ```powershell
 MarvinCaptureCLI -i composite --capture out.avi --wait wallclock=00:01:00   # 60 s
 MarvinCaptureCLI -i composite --wait wallclock=00:00:05                      # bring-up and signal check only
 ```
 
-Options (settings, [cli.md](cli.md)): `-i composite|svideo`,
+Options (settings, [cli.md](../cli.md)): `-i composite|svideo`,
 `--std auto|pal|ntsc|pal-m|pal-n|pal-60|ntsc-443|ntsc-j|secam` (`auto`, the
 default, picks PAL or NTSC from what the decoder sees), `--brightness`,
 `--contrast`, `--saturation`, `--hue`, `--sharpness`, `--audio-gain`,
 `--sync-mode vtr|tv` (the decoder's line-sync timing: `vtr`, the default, for tapes; `tv`,
-fast locking, for stable sources; API `pin_set_sync_mode()`, see "Worn tapes" below),
-`--half-width` (USB bandwidth saving, see "Half width" below). The GUIs
+fast locking, for stable sources; API `pin_set_sync_mode()`, see "Worn tapes" below). The GUIs
 have no control for the sync mode; one started with a command line that has steps applies it
 (the script runner sets it). `--debug` shows the bring-up steps and the detected standard.
 
@@ -479,8 +478,10 @@ Still lost with FOET: a frame where the decoder loses horizontal lock outright, 
 (a frame 1.5 frames after the one before, twice within a few frames; the grid fills one frame
 for the pair).
 
-## Half width (USB bandwidth saving)
+## Half width (USB bandwidth saving; vendor design only, removed)
 
+The vendor capture block could scale lines to half width. Our images do not, and the
+`--half-width` option and `pin_set_analog_half_width()` were removed (2026-12-19). As it was:
 A 720x576 frame at 25 fps is 20.7 MB/s on the USB, which is most of what a USB 2.0 host
 controller's shared high-speed bus carries: two devices on one controller lose data. With
 `--half-width` (CLI only; API `pin_set_analog_half_width()`) the capture block's register 0 gets
@@ -738,7 +739,7 @@ frame, came out 2-8 % larger than the range coder alone (it helped only with 4 s
 on real tapes "smallest" is worth measuring before relying on it.
 
 H.264 / HEVC with the system's encoder (lossy, much smaller): see
-[usage.md](usage.md#h264--hevc-the-systems-video-encoder).
+[usage.md](../usage.md#h264--hevc-the-systems-video-encoder).
 
 ## Not done yet
 

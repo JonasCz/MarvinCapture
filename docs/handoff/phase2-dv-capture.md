@@ -288,7 +288,7 @@ stall buffer).
 
 ## 12. Hardware test plan (owner's DV camcorder / deck as the source; HDV only if a source exists)
 
-The tool: `MarvinFpgaTool fw-dv-capture` (docs/fpga-tool.md "fw-dv-capture"; pure parts in
+The tool: `MarvinFpgaTool fw-dv-capture` (docs/reference/fpga-tool.md "fw-dv-capture"; pure parts in
 `src/engine/pin_dvcap.{c,h}` + `tests/engine/test_pin_dvcap.c`): link up as `fw-1394 up`, the source
 (first other node with an oMPR, or `--node`) connected on its oPCR[0], `p1394_ir_start` on the oPCR's
 channel (else 63; `--channel N`), stream 1 through `pin_fpkt` into `pin_dvrec` (`pin_dvrec_loss` on

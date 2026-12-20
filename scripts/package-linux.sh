@@ -87,10 +87,18 @@ if [[ "${SKIP_BUILD}" -eq 0 ]]; then
     step "Building (scripts/build.sh ${BUILD_ARGS[*]})"
     "${ROOT}/scripts/build.sh" "${BUILD_ARGS[@]}"
 fi
-# firmware/: our FPGA images (scripts/app-images.sh); build.sh has warned about any not built
 for f in MarvinCaptureCLI libmarvin-core.so firmware; do
     [[ -e "${DIST}/${f}" ]] || die "build/linux-${ARCH}/dist/${f} is missing (run scripts/build.sh --skip-gui)"
 done
+# firmware/: exactly the shipped FPGA images, each the one the manifest lists
+"${ROOT}/scripts/app-images.sh" --verify "${DIST}/firmware" || die "the FPGA images in dist/firmware are not the shipped set"
+# the software video decoder (one library per CPU level on x86-64; the core picks one)
+DECODER_LIBS=()
+for f in "${DIST}"/libmarvindecode*.so; do
+    [[ -e "${f}" ]] && DECODER_LIBS+=("${f}")
+done
+[[ ${#DECODER_LIBS[@]} -gt 0 ]] ||
+    echo "WARNING: no software decoder library in dist (rustup + a nightly toolchain build it): the package's Software decoder choice will say it is not installed" >&2
 
 # --- 2. Stage the package tree ----------------------------------------------------
 step "Staging ${PKG} ${VERSION} (${DEB_ARCH})"
@@ -102,7 +110,7 @@ DOCDIR="${STAGE}/usr/share/doc/${PKG}"
 install -d -m 755 "${LIBDIR}/firmware" "${STAGE}/usr/bin" "${STAGE}/usr/lib/udev/rules.d" \
                   "${DOCDIR}" "${STAGE}/DEBIAN"
 
-install -m 755 "${DIST}/MarvinCaptureCLI" "${DIST}/libmarvin-core.so" "${LIBDIR}/"
+install -m 755 "${DIST}/MarvinCaptureCLI" "${DIST}/libmarvin-core.so" ${DECODER_LIBS[@]+"${DECODER_LIBS[@]}"} "${LIBDIR}/"
 strip --strip-unneeded "${LIBDIR}/MarvinCaptureCLI" "${LIBDIR}/libmarvin-core.so"
 for f in "${DIST}/firmware/"*.rbf; do
     [[ -e "${f}" ]] && install -m 644 "${f}" "${LIBDIR}/firmware/"

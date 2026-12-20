@@ -56,7 +56,7 @@ Outputs: `build/linux-x86_64/dist/MarvinCaptureCLI`, `build/linux-x86_64/dist/li
 Passwordless sudo is enabled for jonas. When a device is attached it may be the 500-USB (2304:0213)
 or the 510-USB (2304:0223); the CLI's device table says which. `/dev/cpu_dma_latency` is `root 0600`; for
 capture tests that should be clean on a quiet machine, `sudo chmod 666 /dev/cpu_dma_latency`
-(and back to 600 after), see docs/analog.md "Power saving and capture reliability". Do not
+(and back to 600 after), see docs/reference/analog.md "Power saving and capture reliability". Do not
 `pkill -f` a pattern that appears in your own ssh command line (it kills the session).
 `MarvinCaptureCLI --help` ends with "No devices found." when no device is attached.
 
@@ -90,9 +90,9 @@ capture with the app or the CLI, no `fw-load`.
 `~/tools/decompiled_avs.c` (MarvinAVS64.sys, Ghidra, `FUN_0002c280` bitstream select at
 line ~19899, PID branches by grepping `0x223`), `~/tools/decompiled_all.c` (MarvinBus64),
 `~/pinnacle-driver/marvin/*.sys` (the binaries), Ghidra in `~/tools/ghidra_12.1.4_PUBLIC`.
-What the PID branches say is summarised in docs/hardware.md (Models).
+What the PID branches say is summarised in docs/reference/hardware.md (Models).
 
-Useful starting points in `decompiled_avs.c` (see docs/hardware.md, Models): `FUN_00019588`
+Useful starting points in `decompiled_avs.c` (see docs/reference/hardware.md, Models): `FUN_00019588`
 (capability word per PID, `0xc4` = PID field), `FUN_0002c280` (bitstream per PID), `FUN_0002bf8c`
 (FX2 `.bix` download), `FUN_0002cb5c`/`FUN_0002cc90` (identity reads: `80 idx 08` for the CR
 family, vendor request 0xA0 for classic). `grep -n '0x206\|0x212\|0x224'` finds every PID branch.

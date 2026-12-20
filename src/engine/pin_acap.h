@@ -160,7 +160,7 @@ enum {
 /* ---- Y / C phase of raw S-Video (two bytes per pair) ----
  *
  * The SAA7113 in ADC bypass gives no phase marker on VPO, and which byte of a pair is Y depends on
- * where the image's pair counter started (docs/rawcap.md). pin_acap finds it from the content: Y has
+ * where the image's pair counter started (docs/reference/rawcap.md). pin_acap finds it from the content: Y has
  * sync tips (ADC codes below `phase_thr`, ~60 per line) that chroma, centred on 128, never reaches
  * (rawcap captures: 0 chroma samples below 0x30 in any line, PAL / NTSC / bars / DVD; Y 8-860 per
  * line). Over each line's worth of records (pairs_per_line pairs) it counts the samples below the
