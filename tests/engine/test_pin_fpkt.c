@@ -356,6 +356,27 @@ static uint64_t dropped_expected(const gpkt_t *p, unsigned np, uint64_t *sat)
     return n;
 }
 
+/* Where pin_fpkt_flush ends the stream: the first missing packet (lost or corrupt) above the lowest
+ * of the endpoints' last delivered packets (a read cut at the stop); np when there is none. From it
+ * on nothing is delivered, held or not. */
+static unsigned stop_cut_from(const gpkt_t *p, unsigned np, unsigned endpoints)
+{
+    int last_ep[2] = { -1, -1 };
+    for (unsigned k = 0; k < np; k++)
+        if (!p[k].lost && !p[k].corrupt && p[k].ep < 2)
+            last_ep[p[k].ep] = (int)k;
+    int low = -1;
+    for (unsigned e = 0; e < endpoints && e < 2; e++)
+        if (last_ep[e] >= 0 && (low < 0 || last_ep[e] < low))
+            low = last_ep[e];
+    if (low < 0)
+        return np;
+    for (unsigned k = (unsigned)low + 1; k < np; k++)
+        if (p[k].lost || p[k].corrupt)
+            return k;
+    return np;
+}
+
 /* One stream, distributed as dist, loss_permille packets lost and corrupt_permille corrupted. */
 static void run_one(const char *what, int dist, unsigned loss_pm, unsigned corrupt_pm, uint32_t seq0,
                     unsigned tmax, unsigned skew, unsigned endpoints)
@@ -389,11 +410,34 @@ static void run_one(const char *what, int dist, unsigned loss_pm, unsigned corru
         nlost += p[k].lost;
         ncorrupt += p[k].corrupt;
     }
+    /* the stream ends at a read cut at the stop (pin_fpkt_flush): the packets that came from there on
+     * are not handed on; they and the missing ones between them are lost and cut_at_stop */
+    unsigned cut_from = stop_cut_from(p, np, endpoints);
+    uint64_t want_lost = lost_expected(p, np), want_cut = 0;
+    if (cut_from < np) {
+        int last = -1;   /* the last packet that came: the flush counts up to it */
+        for (unsigned k = 0; k < np; k++)
+            if (!p[k].lost && !p[k].corrupt)
+                last = (int)k;
+        want_lost = 0;
+        for (unsigned k = 0; k < cut_from; k++)
+            want_lost += p[k].lost || p[k].corrupt;
+        if (last >= (int)cut_from)
+            want_cut = (uint64_t)last - cut_from + 1;
+        want_lost += want_cut;
+        for (unsigned k = cut_from; k < np; k++)
+            if (!p[k].lost && !p[k].corrupt) {
+                p[k].lost = 1;   /* not delivered */
+                nlost++;
+            }
+    }
     char msg[200];
     snprintf(msg, sizeof(msg), "%s: packets", what);
     CHECKEQ(ss->packets, np - nlost - ncorrupt, msg);
     snprintf(msg, sizeof(msg), "%s: lost", what);
-    CHECKEQ(ss->lost, lost_expected(p, np), msg);
+    CHECKEQ(ss->lost, want_lost, msg);
+    snprintf(msg, sizeof(msg), "%s: cut at the stop", what);
+    CHECKEQ(ss->cut_at_stop, want_cut, msg);
     snprintf(msg, sizeof(msg), "%s: crc errors", what);
     CHECKEQ(st->crc_errors[0] + st->crc_errors[1], ncorrupt, msg);
     uint64_t sat;
@@ -658,9 +702,10 @@ static void test_timeout(void)
 }
 
 /* The round-13 stop artefact (acap-image.md 17.1): at the stop, one endpoint's last read was cancelled
- * and its data not delivered, while the other endpoint delivered packets past it. Those gaps are decided
- * only by the flush: lost, and counted cut_at_stop too; a loss in mid-stream (decided by the
- * two-endpoint rule while streaming) is not. */
+ * and its data not delivered, while the other endpoint delivered packets past it. The flush ends the
+ * stream at the first of those gaps: they and the packets past them are lost and cut_at_stop, none of
+ * them delivered (records with holes, araw audio filled for each); a loss in mid-stream (decided by
+ * the two-endpoint rule while streaming) is not cut_at_stop. */
 static void test_cut_at_stop(void)
 {
     gen_t g;
@@ -686,9 +731,21 @@ static void test_cut_at_stop(void)
     CHECKEQ(ss->lost, 1, "cut: only the mid-stream loss while streaming (the per-second 'lost')");
     CHECKEQ(ss->cut_at_stop, 0, "cut: nothing cut before the flush");
     pin_fpkt_flush(f);
-    CHECKEQ(ss->lost, 1 + cut, "cut: the flush decides the tail gaps");
-    CHECKEQ(ss->cut_at_stop, cut, "cut: and counts them cut at the stop");
+    /* the stream ends at the first cut packet (EP 0x86's first one past its last delivered): it, the
+     * other cut ones and the packets EP 0x82 sent past it (held, not delivered) are cut_at_stop */
+    unsigned first_cut = np, last_fed = 0;
+    for (unsigned k = 0; k < np; k++) {
+        if (p[k].lost && k != 7 && first_cut == np)
+            first_cut = k;
+        if (!p[k].lost)
+            last_fed = k;
+    }
+    unsigned tail = last_fed - first_cut + 1;
+    CHECK(tail >= cut && tail < cut + 12, "cut: the cut ones and the few EP 0x82 sent past them");
+    CHECKEQ(ss->lost, 1 + tail, "cut: the flush ends the stream at the first gap above EP 0x86's last packet");
+    CHECKEQ(ss->cut_at_stop, tail, "cut: from there everything counts as cut at the stop");
     CHECKEQ(ss->lost - ss->cut_at_stop, 1, "cut: the real loss stays apart");
+    CHECKEQ(ss->packets, first_cut - 1, "cut: delivered up to the first cut packet (less the mid-stream loss)");
     pin_fpkt_free(f);
     recv_free(&rv);
 

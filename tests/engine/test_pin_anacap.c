@@ -1010,6 +1010,84 @@ static void test_araw(void)
     run_raw("PAL, a frame with rows the decoder did not renew (stale: bad rows)", &rc);
 }
 
+/* ------------------------------------------------------------------ the stop: a cut read */
+
+typedef struct {
+    uint8_t *pk, *ep;
+    uint64_t *ms;
+    size_t n, cap;
+} pkbuf_t;
+
+static void pk_collect(void *user, unsigned ep, const uint8_t *pkt, uint64_t now_ms)
+{
+    pkbuf_t *b = user;
+    if (b->n == b->cap) {
+        b->cap = b->cap ? b->cap * 2 : 4096;
+        b->pk = realloc(b->pk, b->cap * PIN_FPKT_SIZE);
+        b->ep = realloc(b->ep, b->cap);
+        b->ms = realloc(b->ms, b->cap * sizeof(uint64_t));
+    }
+    memcpy(b->pk + b->n * PIN_FPKT_SIZE, pkt, PIN_FPKT_SIZE);
+    b->ep[b->n] = (uint8_t)ep;
+    b->ms[b->n++] = now_ms;
+}
+
+/* The stop of a live araw stream (2026-12-20 on the 500, composite): one endpoint's last reads were
+ * cut (their data never came), the other one delivered packets past them. The stream ends where its
+ * data stops being whole: nothing behind the first hole is delivered, so no audio is filled with
+ * silence for those holes (it was: "fill 124 in 15 gaps" = "packets cut at the stop 15", the stop's
+ * edge counted as gaps, and in a close during a capture the filled slots went into the file). The
+ * holes are edges (packets_cut), not losses. */
+static void run_stop_cut(pin_anacap_mode_t mode, unsigned cut_span)
+{
+    printf("%s: the last reads of one endpoint cut at the stop (%u packets)\n",
+           mode == PIN_ANACAP_ARAW ? "araw" : "acap", cut_span);
+    rec_t r;
+    rec_init(&r, 0);
+    asyn_t s;
+    asyn_init(&s, 0, mode == PIN_ANACAP_ARAW);
+    s.decimated = mode == PIN_ANACAP_ARAW;
+    fdec_t d;
+    fdec_init(&d, &s);
+    raw_tw_t tw = { &d, 0, 0, 0, 0 };
+    pin_anacap_t *c = mk(&r, mode, 0, mode == PIN_ANACAP_ARAW ? raw_tweak : NULL, &tw);
+    pkbuf_t b;
+    memset(&b, 0, sizeof(b));
+    s.on_packet = pk_collect;
+    s.user = &b;
+    asyn_start(&s);
+    asyn_run(&s, (int64_t)(8.3 * s.lpf * s.ppl));
+    asyn_pad(&s);
+    unsigned cut = 0;
+    for (size_t k = 0; k < b.n; k++) {
+        if (k + cut_span >= b.n && b.ep[k] == 1) {   /* EP 0x86's last read: cancelled */
+            cut++;
+            continue;
+        }
+        pin_anacap_feed(c, b.ep[k], b.pk + k * PIN_FPKT_SIZE, PIN_FPKT_SIZE, b.ms[k]);
+    }
+    pin_anacap_finish(c);
+    const pin_anacap_stats_t *st = pin_anacap_stats(c);
+    printf("  slots %llu, audio fill %llu in %llu gaps, packets cut at the stop %llu (of them not sent %u), "
+           "lost %llu\n", (unsigned long long)st->slots, (unsigned long long)st->audio_fill,
+           (unsigned long long)st->audio_gaps, (unsigned long long)st->packets_cut, cut,
+           (unsigned long long)st->packets_lost);
+    CHECK(cut > 0, "the cut happened");
+    CHECK(r.order_ok && r.audio_ok, "slots in order with their samples");
+    CHECKEQ(st->audio_fill, 0, "no audio filled for the cut");
+    CHECKEQ(st->audio_gaps, 0, "the cut is no audio gap");
+    CHECK(st->packets_cut >= cut, "the cut packets are counted as the stop's edge");
+    CHECKEQ(st->packets_lost, 0, "...not as lost");
+    CHECK(st->slots >= 7, "the slots before the cut");
+    for (unsigned k = 0; k < r.n; k++)
+        CHECK(!(r.flags[k] & PIN_ANACAP_A_FILLED), "no slot with filled audio");
+    pin_anacap_free(c);
+    free(d.frame);
+    free(b.pk);
+    free(b.ep);
+    free(b.ms);
+}
+
 /* ------------------------------------------------------------------ araw: the slot grid */
 
 /* sample position of the first sample at or after stream pair X (the synth's codec timing) */
@@ -1630,6 +1708,9 @@ int main(int argc, char **argv)
     test_acap_edges(1, 0, 150, 0.4);
     test_acap_edges_novideo_start();
     test_araw();
+    run_stop_cut(PIN_ANACAP_ARAW, 40);
+    run_stop_cut(PIN_ANACAP_ARAW, 400);
+    run_stop_cut(PIN_ANACAP_ACAP, 40);
     test_araw_phase();
     test_araw_relock();
     test_acap_jumps(0, 7);

@@ -556,12 +556,53 @@ void pin_fpkt_poll(pin_fpkt_t *f, uint64_t now_ms)
     check_timeouts(f, now_ms);
 }
 
+/* The end of a stream. A missing packet below the lowest endpoint's last one (every endpoint that
+ * sent got past it) is an ordinary loss, as while streaming. One above it is where the lagging
+ * endpoint's last read was cut at the stop: the stream ends there. What is held behind it came from
+ * the other endpoint past the cut; delivering it would hand on records with holes (araw: audio filled
+ * with silence for each, the last slots with it in a file closed after the source), the stop's edge
+ * as if it were losses. From there everything is cut_at_stop. */
+static void flush_tail(pin_fpkt_t *f, unsigned type, stream_t *s)
+{
+    pin_fpkt_stream_stats_t *ss = &f->st.stream[type];
+    if (!s->synced && ss->held)
+        sync_at_lo(f, type, s);
+    int have = 0;
+    uint32_t low = 0;   /* the lowest of the endpoints' last packets */
+    for (unsigned e = 0; e < f->cfg.endpoints && e < PIN_FPKT_EPS; e++)
+        if (s->have_wm[e] && (!have || (int32_t)(s->wm[e] - low) < 0)) {
+            low = s->wm[e];
+            have = 1;
+        }
+    int cut = 0;
+    while (ss->held > 0) {
+        unsigned i = s->next & (f->cfg.window - 1);
+        int here = s->present[i] && s->rseq[i] == s->next;
+        if (!cut && !here && have && (int32_t)(s->next - low) > 0)
+            cut = 1;
+        if (!cut) {
+            f->flushing = 0;            /* a delivery, or a loss every endpoint got past */
+            advance_one(f, type, s, 0);
+            f->flushing = 1;
+            continue;
+        }
+        if (here) {
+            s->present[i] = 0;
+            ss->held--;
+        }
+        lose(f, type, s, 1, 0);
+        s->next++;
+    }
+    s->blocked = 0;
+    ss->next_seq = s->next;
+}
+
 void pin_fpkt_flush(pin_fpkt_t *f)
 {
     f->flushing = 1;
     for (unsigned type = 0; type < PIN_FPKT_STREAMS; type++)
         if (f->s[type])
-            flush_stream(f, type, f->s[type], 0);
+            flush_tail(f, type, f->s[type]);
     f->flushing = 0;
 }
 

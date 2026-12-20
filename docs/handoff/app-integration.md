@@ -510,6 +510,18 @@ is never given up while its data sits in the ring.
   tool prints `N lost ... (M more cut at the stop)` with `lost - cut` and fails only on that;
   `pin_anacap` puts them in `packets_cut` (not `packets_lost`) and its summary's edges. Test:
   test_pin_fpkt `test_cut_at_stop` (the round-13 pattern: one endpoint's last read missing).
+- 2026-12-20 (end-to-end run on main 9d18f08, araw composite on the 500): `audio ... fill 124 in 15 gaps` with
+  `packets cut at the stop 15` (acap 0 / 0): the flush still delivered the packets the other endpoint sent
+  past the cut, so each cut packet became a record hole and an audio gap filled with silence, counted as
+  gaps. In that run the capture had stopped (file closed) before the stream ended, so the fill reached no
+  file; but a stream that ends while a capture is open (input switch, close, standard restart: the source's
+  run returns before `capture_end`) emits its last slots into the file, and with a longer cut one of them
+  carried the fill (test_pin_anacap `run_stop_cut`, 400 packets: a slot with `A_FILLED`). Fix at the root:
+  `pin_fpkt_flush` ends the stream at the first missing packet above the lowest endpoint's last one; it and
+  everything behind it (missing or held) is `cut_at_stop`, nothing of it delivered. A gap every endpoint got
+  past is still an ordinary loss. Tests: `run_stop_cut` (araw 40 / 400 packets, acap 40: fill 0 in 0 gaps,
+  no slot filled, `packets_cut` >= the cut ones, `packets_lost` 0), test_pin_fpkt (`test_cut_at_stop`, and
+  the random-loss runs expect the stream to end at such a cut).
 
 ### 11.3 A held USB thread is visible
 
