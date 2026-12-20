@@ -472,6 +472,23 @@ enum Pin {
         pin_device_label_set(serial, id, label)
     }
     static var deviceLabelMax: Int { Int(PIN_DEVICE_LABEL_MAX) }
+
+    /// The device to open while none is open (pin_device_pick_initial): --device, else the one used last
+    /// time, else the first usable one. Index into `devs` or -1, and the core's note when that is not the
+    /// device asked for / used last time ("" otherwise).
+    static func devicePickInitial(_ devs: [pin_device_info_t], wanted: String?, remembered: String?) -> (index: Int, note: String) {
+        var index: Int32 = -1
+        let note = devs.withUnsafeBufferPointer { p in
+            format(capacity: 1024) { buf, cap in
+                index = pin_device_pick_initial(p.baseAddress, Int32(p.count), wanted, remembered, buf, cap)
+            }
+        }
+        return (Int(index), note)
+    }
+    /// What to store as gui.last_device for this device ("" = store nothing).
+    static func deviceRememberValue(_ d: pin_device_info_t) -> String {
+        withUnsafePointer(to: d) { p in format { pin_device_remember_value(p, $0, $1) } }
+    }
     static func deviceLabelTitle() -> String { String(cString: pin_device_label_title()) }
     static func deviceLabelHelp() -> String { String(cString: pin_device_label_help()) }
     static func deviceLabelResetHelp() -> String { String(cString: pin_device_label_reset_help()) }

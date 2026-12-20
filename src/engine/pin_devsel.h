@@ -140,6 +140,38 @@ int pin_devsel_pick(const pin_device_info_t *devs, int n, pinnacle_output_t kind
  * are kept (0: none matches). */
 int pin_devsel_filter(pin_device_info_t *devs, int n, const char *want);
 
+/* Which listed unit a GUI opens while it has none open (pin_device_pick_initial() builds the
+ * user's note from this). A unit is usable when its state is READY or OPEN_HERE. */
+typedef enum {
+    PIN_DEVSEL_ASK_NONE = 0,    /* nothing asked for (or an unrecognised remembered value: ignored) */
+    PIN_DEVSEL_ASK_OK,          /* listed and usable: it is the pick */
+    PIN_DEVSEL_ASK_ABSENT,      /* not listed */
+    PIN_DEVSEL_ASK_UNUSABLE,    /* listed, but in use elsewhere / no driver / unsupported */
+} pin_devsel_ask_t;
+
+typedef struct {
+    int index;                  /* the unit to open, -1: none */
+    pin_devsel_ask_t wanted;    /* the --device value */
+    int wanted_index;           /* its entry when listed, else -1 */
+    pin_devsel_ask_t remembered;/* the unit used last time (only looked at when wanted is not OK) */
+    int remembered_index;       /* its entry when listed, else -1 */
+    int serial_unknown;         /* usable-kind units without a known serial (the remembered serial
+                                   may be one of them): counted when the remembered one is ABSENT */
+} pin_devsel_initial_t;
+
+/* The rule: wanted (--device: an id or a serial as pin_devsel_pick() takes it; NULL / "" none;
+ * "first": the first usable unit, the remembered one is not looked at) if it is listed and usable;
+ * else the remembered unit (the GUI's "gui.last_device": a 16-hex serial or a USB port id
+ * "usb:...", as pin_devsel_remember_value() gives it) if listed and usable; else the first usable
+ * unit. A remembered value of another form (an older version's key, a replay file) counts as none,
+ * so it is forgotten without a word. Never crashes on any string. */
+void pin_devsel_pick_initial(const pin_device_info_t *devs, int n, const char *wanted,
+                             const char *remembered, pin_devsel_initial_t *out);
+
+/* The value a GUI stores as "gui.last_device" for the unit it opened: the serial when known, else
+ * the id; "" for the replay device (a file is not a unit to come back to). */
+void pin_devsel_remember_value(const pin_device_info_t *d, char *out, size_t cap);
+
 /* pin_devsel_list() + pin_devsel_pick(): the id of the unit in id (PINNACLE_ENUM_ID_MAX) and its
  * listing entry in *info (may be NULL). */
 int pin_devsel_choose(pinnacle_output_t kind, const char *want, char *id, size_t id_cap,

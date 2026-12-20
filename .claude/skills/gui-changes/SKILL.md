@@ -116,7 +116,11 @@ only a thin wrapper in `Core/Pin.swift`, if any). Prefer reusing an existing cal
   device = defaults, nothing saved). Only window geometry, `gui.last_device`
   and `gui.muted` are global: use `SaveGlobalSetting`/`LoadGlobalSetting`.
   Startup order matters: select the device (loads its settings), then
-  `ApplyLaunch`, then open. No migration of old flat keys.
+  `ApplyLaunch`, then open. No migration of old flat keys. Which device is selected
+  while none is open is the core's `pin_device_pick_initial` (with its note for the
+  InfoBar); what is stored as `gui.last_device` is `pin_device_remember_value`.
+  Agents: the Bash tool's sandbox has its own copy of `%APPDATA%` files: read or
+  edit the GUI's `settings.ini` with PowerShell.
 - Command line: the core parses it (`pin_script_parse`, language in
   `docs/cli.md`); the GUI applies the settings it has fields for
   (`pin_script_settings`) in `ApplyScriptSettings`, and runs the steps with

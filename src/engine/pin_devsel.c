@@ -566,6 +566,85 @@ int pin_devsel_filter(pin_device_info_t *devs, int n, const char *want)
     return k;
 }
 
+static int usable_state(pin_dev_state_t s)
+{
+    return s == PIN_DEV_READY || s == PIN_DEV_OPEN_HERE;
+}
+
+/* The entry want names (id exactly, else a serial as -d takes it), -1 if none. */
+static int find_unit(const pin_device_info_t *devs, int n, const char *want)
+{
+    for (int i = 0; i < n; i++)
+        if (strcmp(devs[i].id, want) == 0)
+            return i;
+    if (pin_devsel_looks_like_serial(want))
+        for (int i = 0; i < n; i++)
+            if (devs[i].serial[0] && pin_devsel_serial_matches(devs[i].serial, want))
+                return i;
+    return -1;
+}
+
+static pin_devsel_ask_t ask_state(const pin_device_info_t *devs, int idx)
+{
+    return idx < 0 ? PIN_DEVSEL_ASK_ABSENT : usable_state(devs[idx].state) ? PIN_DEVSEL_ASK_OK
+                                                                           : PIN_DEVSEL_ASK_UNUSABLE;
+}
+
+void pin_devsel_pick_initial(const pin_device_info_t *devs, int n, const char *wanted,
+                             const char *remembered, pin_devsel_initial_t *out)
+{
+    if (!out)
+        return;
+    memset(out, 0, sizeof(*out));
+    out->index = out->wanted_index = out->remembered_index = -1;
+    if (!devs || n < 0)
+        n = 0;
+    int first_only = wanted && strcmp(wanted, "first") == 0;
+
+    if (wanted && wanted[0] && !first_only) {
+        out->wanted_index = find_unit(devs, n, wanted);
+        out->wanted = ask_state(devs, out->wanted_index);
+        if (out->wanted == PIN_DEVSEL_ASK_OK) {
+            out->index = out->wanted_index;
+            return;
+        }
+    }
+    /* Only this version's own forms: a 16-hex serial or a USB port id. Anything else (an older
+     * version's key, "REPLAY", a hand-edited value) is no remembered unit. */
+    if (!first_only && remembered && (is_hex16(remembered) || strncmp(remembered, "usb:", 4) == 0)) {
+        out->remembered_index = -1;
+        for (int i = 0; i < n && out->remembered_index < 0; i++)
+            if (strcmp(devs[i].id, remembered) == 0 ||
+                (is_hex16(remembered) && devs[i].serial[0] && strcasecmp(devs[i].serial, remembered) == 0))
+                out->remembered_index = i;
+        out->remembered = ask_state(devs, out->remembered_index);
+        if (out->remembered == PIN_DEVSEL_ASK_OK) {
+            out->index = out->remembered_index;
+            return;
+        }
+        if (out->remembered == PIN_DEVSEL_ASK_ABSENT && is_hex16(remembered))
+            for (int i = 0; i < n; i++)
+                if (!devs[i].serial[0] && devs[i].state != PIN_DEV_UNSUPPORTED &&
+                    strncmp(devs[i].id, "replay:", 7) != 0)
+                    out->serial_unknown++;
+    }
+    for (int i = 0; i < n; i++)
+        if (usable_state(devs[i].state)) {
+            out->index = i;
+            return;
+        }
+}
+
+void pin_devsel_remember_value(const pin_device_info_t *d, char *out, size_t cap)
+{
+    if (!out || cap == 0)
+        return;
+    out[0] = 0;
+    if (!d || strncmp(d->id, "replay:", 7) == 0)
+        return;
+    pin_str_copy(out, cap, d->serial[0] ? d->serial : d->id);
+}
+
 int pin_devsel_choose(pinnacle_output_t kind, const char *want, char *id, size_t id_cap,
                       pin_device_info_t *info, char *err, size_t err_cap)
 {

@@ -58,6 +58,7 @@
 
 #include <ctype.h>
 #include <math.h>
+#include <stdarg.h>
 #include <stddef.h> /* offsetof */
 #include <pthread.h>
 #include <stdio.h>
@@ -1882,6 +1883,113 @@ const char *pin_no_devices_hint(void) { return NO_DEVICES_HINT; }
 const char *pin_devices_list_text(int count)
 {
     return count < 0 ? "Looking for devices\u2026" : count == 0 ? "No device connected" : "No device open";
+}
+
+/* "Pinnacle Studio 510-USB (NV-GS17E)": the name and the label, as the GUIs' lists show a unit. */
+static void pick_unit_text(const pin_device_info_t *d, char *out, size_t cap)
+{
+    char label[256];
+    pin_device_label(d->serial, d->id, label, sizeof(label));
+    snprintf(out, cap, "%s (%s)", d->name, label);
+}
+
+/* The reason a listed unit can't be opened, starting in lower case to follow a colon. */
+static void pick_reason_text(const pin_device_info_t *d, char *out, size_t cap)
+{
+    if (!pin_device_unavailable_reason(d, out, cap))
+        snprintf(out, cap, "not available");
+    if (out[0] >= 'A' && out[0] <= 'Z')
+        out[0] = (char)(out[0] - 'A' + 'a');
+}
+
+static void note_add(char *note, size_t cap, const char *fmt, ...)
+{
+    size_t len = strlen(note);
+    if (len >= cap)
+        return;
+    if (len > 0 && len + 1 < cap) {
+        note[len++] = ' ';
+        note[len] = 0;
+    }
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(note + len, cap - len, fmt, ap);
+    va_end(ap);
+}
+
+int pin_device_pick_initial(const pin_device_info_t *devs, int n, const char *wanted,
+                            const char *remembered, char *note, size_t note_cap)
+{
+    char scratch[8];
+    if (!note || note_cap == 0) {
+        note = scratch;
+        note_cap = sizeof(scratch);
+    }
+    note[0] = 0;
+    /* copied with the caller's stride: a caller built against an older pin_device_info_t */
+    pin_device_info_t list[16];
+    if (!devs || n < 0)
+        n = 0;
+    if (n > 16)
+        n = 16;
+    size_t stride = n > 0 ? device_info_stride(devs) : sizeof(pin_device_info_t);
+    for (int i = 0; i < n; i++) {
+        memset(&list[i], 0, sizeof(list[i]));
+        memcpy(&list[i], (const char *)devs + (size_t)i * stride, stride < sizeof(list[i]) ? stride : sizeof(list[i]));
+        list[i].size = sizeof(list[i]);
+        if (stride < sizeof(list[i]))
+            list[i].hub_depth = -1;
+        /* the strings must end inside their fields whatever the caller passed */
+        list[i].id[sizeof(list[i].id) - 1] = 0;
+        list[i].name[sizeof(list[i].name) - 1] = 0;
+        list[i].serial[sizeof(list[i].serial) - 1] = 0;
+    }
+
+    pin_devsel_initial_t r;
+    pin_devsel_pick_initial(list, n, wanted, remembered, &r);
+
+    char unit[400], reason[300];
+    int problem = 0;
+    if (r.wanted == PIN_DEVSEL_ASK_ABSENT) {
+        note_add(note, note_cap, "The device asked for on the command line (%s) is not connected.", wanted);
+        problem = 1;
+    } else if (r.wanted == PIN_DEVSEL_ASK_UNUSABLE) {
+        pick_unit_text(&list[r.wanted_index], unit, sizeof(unit));
+        pick_reason_text(&list[r.wanted_index], reason, sizeof(reason));
+        note_add(note, note_cap, "The device asked for on the command line, %s, can't be opened: %s.", unit, reason);
+        problem = 1;
+    }
+    if (r.remembered == PIN_DEVSEL_ASK_ABSENT) {
+        char label[256];
+        /* a serial shows its label (or "...61702907"), an id as it is */
+        if (strncmp(remembered, "usb:", 4) == 0)
+            snprintf(label, sizeof(label), "%s", remembered);
+        else
+            pin_device_label(remembered, "", label, sizeof(label));
+        note_add(note, note_cap, "The device used last time (%s) is not connected.", label);
+        if (r.serial_unknown > 0)
+            note_add(note, note_cap, "%d connected device%s could not be identified yet; it may be %s.",
+                     r.serial_unknown, r.serial_unknown == 1 ? "" : "s", r.serial_unknown == 1 ? "that one" : "one of them");
+        problem = 1;
+    } else if (r.remembered == PIN_DEVSEL_ASK_UNUSABLE) {
+        pick_unit_text(&list[r.remembered_index], unit, sizeof(unit));
+        pick_reason_text(&list[r.remembered_index], reason, sizeof(reason));
+        note_add(note, note_cap, "The device used last time, %s, can't be opened: %s.", unit, reason);
+        problem = 1;
+    }
+    if (problem && r.index >= 0 && r.index != r.wanted_index && r.index != r.remembered_index) {
+        pick_unit_text(&list[r.index], unit, sizeof(unit));
+        note_add(note, note_cap, "Opened %s instead.", unit);
+    } else if (problem && r.index >= 0 && r.index == r.remembered_index) {
+        pick_unit_text(&list[r.index], unit, sizeof(unit));
+        note_add(note, note_cap, "Opened the device used last time, %s, instead.", unit);
+    }
+    return r.index;
+}
+
+void pin_device_remember_value(const pin_device_info_t *d, char *out, size_t cap)
+{
+    pin_devsel_remember_value(d, out, cap);
 }
 
 int pin_device_fd_problem(const pin_device_info_t *d, char *out, size_t cap)

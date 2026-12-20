@@ -260,7 +260,8 @@ kept), its tooltip `pin_format_scene_split_help` (`Pin.formatSceneSplitHelp`).
 
 The settings file is shared with the command-line program:
 `~/Library/Application Support/PinnacleOSS/settings.ini`. As on Windows, options
-are per device (`dev_<GUID>.gui.*`); the last used device and mute are global.
+are per device (`dev_<GUID>.gui.*`); the last used device and mute are global. The device opened while none is open is the core's pick
+(`pin_device_pick_initial`, as on Windows: the note when it is not the one used last time shows in the info bar).
 The window frame is stored by AppKit, not in that file.
 
 File > Relabel Device… gives the selected unit a label (up to 40 characters, one line)

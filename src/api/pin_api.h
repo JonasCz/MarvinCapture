@@ -2120,6 +2120,24 @@ PIN_API const char *pin_no_devices_hint(void);
  * -1 "Looking for devices...", 0 "No device connected", more "No device open". Static. */
 PIN_API const char *pin_devices_list_text(int count);
 
+/* The unit a GUI opens while it has none open: at start-up, and when the device list changes
+ * with nothing open. devs / n: the pin_devices_list() entries. wanted: the command line's
+ * --device (an id or a serial; NULL / "" = none; "first" = the first usable unit, the remembered
+ * one is not looked at). remembered: the "gui.last_device" setting, as
+ * pin_device_remember_value() made it (NULL / "" = none). Returns the index to open, -1 none.
+ * Rule: the wanted unit if listed and usable (READY / OPEN_HERE), else the remembered one if
+ * listed and usable, else the first usable one. A different unit than the one asked for or used
+ * last time is never taken silently: note (may be NULL) is then one or two sentences for the
+ * user ("The device used last time (NV-GS17E) is not connected. Opened Pinnacle Studio 510-USB
+ * (MV890) instead."), else "". A remembered value this version does not write (a key of an older
+ * version, a replay file) is ignored: forgotten without a word. */
+PIN_API int pin_device_pick_initial(const pin_device_info_t *devs, int n, const char *wanted,
+                                    const char *remembered, char *note, size_t note_cap);
+
+/* What a GUI stores as "gui.last_device" after opening d: its serial when known, else its id;
+ * "" for the replay device (nothing to store: keep the previous value). */
+PIN_API void pin_device_remember_value(const pin_device_info_t *d, char *out, size_t cap);
+
 /* Device labels: a name the user gives a unit on this computer ("Sony DSR-11", "Canon XL1"),
  * shown in device lists in place of its serial. Stored in the settings, per device
  * (pin_device_settings_key(), key "label"), not on the device. serial and id are the

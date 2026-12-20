@@ -918,24 +918,23 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         }
     }
 
-    /// <summary>Picks the device to use at startup: launch preset, else last-used, else first usable.</summary>
+    private string _lastPickNote = "";
+
+    /// <summary>
+    /// The device to open while none is open (startup, device list changes): the core's rule
+    /// (pin_device_pick_initial: --device, else the one used last time, else the first usable one).
+    /// When that is not the device asked for / used last time the core says so, shown once.
+    /// </summary>
     public DeviceItemViewModel? PickInitialDevice(string? preferredId)
     {
-        DeviceItemViewModel? pick = null;
-        if (!string.IsNullOrEmpty(preferredId) && preferredId != "first")
+        var infos = Devices.Select(d => d.Info).ToArray();
+        int i = Native.DevicePickInitial(infos, preferredId, LoadGlobalSetting("gui.last_device"), out var note);
+        if (note.Length > 0 && note != _lastPickNote)
         {
-            // --device: an id, a serial, or a replay file (the core lists that as "replay:<name>")
-            pick = Devices.FirstOrDefault(d => d.IsUsable && (d.Id == preferredId ||
-                       string.Equals(d.Serial, preferredId, StringComparison.OrdinalIgnoreCase)));
+            ShowInfo("", note, i >= 0 ? 0 : 2);
         }
-        if (pick is null && preferredId != "first")
-        {
-            var last = LoadGlobalSetting("gui.last_device");
-            pick = Devices.FirstOrDefault(d => d.IsUsable && last.Length > 0 &&
-                       (d.Id == last || string.Equals(d.Serial, last, StringComparison.OrdinalIgnoreCase)));
-        }
-        pick ??= Devices.FirstOrDefault(d => d.IsUsable); // in-use devices can't be picked at all
-        return pick;
+        _lastPickNote = note;
+        return i >= 0 && i < Devices.Count ? Devices[i] : null;
     }
 
     /// <summary>Opens <see cref="SelectedDevice"/>, closing whatever was open before.</summary>
@@ -965,7 +964,12 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
 
         Session = session;
         _openedDeviceId = dev.Id;
-        SaveGlobalSetting("gui.last_device", dev.Serial.Length > 0 ? dev.Serial : dev.Id);
+        var remember = Native.DeviceRememberValue(dev.Info); // "" for a replay file: keep the last unit
+        if (remember.Length > 0)
+        {
+            SaveGlobalSetting("gui.last_device", remember);
+        }
+        _lastPickNote = "";
 
         _appliedAspect = null;
         ApplyPreviewAspect();
