@@ -252,7 +252,7 @@ dvrescue's dvmerge; see `dv_error.h`):
 
 The camera's name is read from its configuration ROM at bring-up (`p1394_read_identity()`: vendor and
 model textual leaves, IEEE company and model id) and logged
-(`dvlink: source node Canon HV20, channel 63 ...`); the status carries it
+(`dvlink: source node 1, Canon HV20; channel 63 ...`); the status carries it
 (`camera_name`), the retry tooltip shows it. The wind speed and the cost of a retry cycle are learned
 per session (kept across captures while the device is open); they are not stored per model yet.
 

@@ -18,6 +18,7 @@
 
 #include "pin_dvlink.h"
 #include "pin_images.h"
+#include "pin_ui_text.h"
 
 #include "../core/p1394_transport.h"
 #include "../core/p1394_transport_tunnel.h"
@@ -510,10 +511,33 @@ int pin_dvlink_find_source(pin_dvlink_t *lk)
     }
     dev->pcr_connected = lk->connected;
     dev->iso_channel = (int)pin_dvcap_channel(-1, have_opcr, opcr, NULL);
-    pin_logf(PIN_LOG_INFO, "dvlink: %s%s%s%s, channel %d%s\n", found ? "source node " : "no source on the bus",
-             found ? dev->camera_vendor : "", found ? " " : "", found ? dev->camera_model : "", dev->iso_channel,
+    char src[200] = "no source on the bus";
+    if (found) {
+        char who[160];
+        pin_dvlink_source_text(node, dev->camera_vendor, dev->camera_model, dev->camera_vendor_id,
+                               dev->camera_model_id, who, sizeof(who));
+        snprintf(src, sizeof(src), "source %s", who);
+    }
+    pin_logf(PIN_LOG_INFO, "dvlink: %s; channel %d%s\n", src, dev->iso_channel,
              lk->connected ? " (connected on its oPCR[0])" : "");
     return found ? 0 : 1;
+}
+
+void pin_dvlink_source_text(uint16_t node, const char *vendor, const char *model, uint32_t vendor_id,
+                            uint32_t model_id, char *out, size_t cap)
+{
+    if (!out || !cap)
+        return;
+    vendor = vendor ? vendor : "";
+    model = model ? model : "";
+    unsigned n = node & 0x3fu;
+    if (vendor[0] || model[0]) {
+        snprintf(out, cap, "node %u, %s%s%s", n, vendor, vendor[0] && model[0] ? " " : "", model);
+        return;
+    }
+    const char *brand = pin_ui_camera_vendor_name(vendor_id);
+    snprintf(out, cap, "node %u%s%s (vendor %06x, model %06x; no name in its ROM)", n, brand ? ", " : "",
+             brand ? brand : "", (unsigned)(vendor_id & 0xffffffu), (unsigned)(model_id & 0xffffffu));
 }
 
 void pin_dvlink_release_source(pin_dvlink_t *lk)

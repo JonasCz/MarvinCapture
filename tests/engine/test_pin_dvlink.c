@@ -279,8 +279,24 @@ static void test_two_links(void)
     CHECK(pin_dvlink_abandoned() == 0, "no abandoned link");
 }
 
+/* the source's line in the log: names from its ROM, else the brand of its company id and the ids;
+ * the node number always */
+static void test_source_text(void)
+{
+    char t[160];
+    pin_dvlink_source_text(0xffc1, "Sony", "DCR-TRV900", 0x080046, 1, t, sizeof(t));
+    CHECK(strcmp(t, "node 1, Sony DCR-TRV900") == 0, t);
+    pin_dvlink_source_text(0xffc2, "", "DSR-11", 0x080046, 2, t, sizeof(t));
+    CHECK(strcmp(t, "node 2, DSR-11") == 0, t);
+    pin_dvlink_source_text(0xffc1, "", "", 0x080046, 0x10, t, sizeof(t));
+    CHECK(strcmp(t, "node 1, Sony (vendor 080046, model 000010; no name in its ROM)") == 0, t);
+    pin_dvlink_source_text(0xffc0, NULL, NULL, 0x123456, 1, t, sizeof(t));
+    CHECK(strcmp(t, "node 0 (vendor 123456, model 000001; no name in its ROM)") == 0, t);
+}
+
 int main(void)
 {
+    test_source_text();
     pin_dvlink_cfg_t lc;
     memset(&lc, 0, sizeof(lc));
     lc.iso_ring_bytes = 8u << 20;

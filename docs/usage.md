@@ -231,7 +231,7 @@ or rebinding the host controller does not cut VBUS).
 **The receiver is fine, the source is quiet.** Run with `--debug`: the bring-up
 lines show the image (`bringup: loading dv (..., IFCLK 30 MHz, PRST# released)`), the
 1394 link (`dvlink: link up, node 0 of 2`), the camera found
-(`dvlink: source node Canon HV20, channel 63 (connected on its oPCR[0])`), and the
+(`dvlink: source node 1, Canon HV20; channel 63 (connected on its oPCR[0])`), and the
 once-a-second AV/C poll shows the camera answering (`<- STABLE ...` with the transport
 state). If all of that is there and still no data arrives, the receive side works and
 the camera is not transmitting (tape stopped, nothing playing).

@@ -106,6 +106,12 @@ int pin_dvlink_up(pin_dvlink_t *lk, char *why, size_t cap);
 int pin_dvlink_find_source(pin_dvlink_t *lk);
 /* Releases our connection (if any). */
 void pin_dvlink_release_source(pin_dvlink_t *lk);
+/* The source for the log: "node 1, Sony DCR-TRV900" from its ROM's texts; without them the brand
+ * of its company id and the ids ("node 1, Sony (vendor 080046, model 000001; no name in its ROM)"),
+ * "node 1 (vendor 123456, model 000001; no name in its ROM)" for an unknown company. node is the
+ * 16-bit node ID (the low 6 bits are printed). */
+void pin_dvlink_source_text(uint16_t node, const char *vendor, const char *model, uint32_t vendor_id,
+                            uint32_t model_id, char *out, size_t cap);
 
 /* IR on dev->iso_channel / off. 0 or -1. */
 int pin_dvlink_ir_start(pin_dvlink_t *lk);
