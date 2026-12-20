@@ -27,7 +27,7 @@
 pub use crate::composite::Sep;
 use crate::composite::{PAD, TAIL};
 use crate::pipeline::Pipeline;
-use crate::render::{lane_rotators, Chunk, Emit, LineJob, Op, C0, C1, CHUNK_LINES};
+use crate::render::{lane_rotators, Chunk, Emit, LineJob, Op, C0, C1, CHUNK_LINES, ROW_WORDS};
 use crate::resample::TAPS;
 use std::collections::VecDeque;
 use std::f64::consts::PI;
@@ -94,8 +94,20 @@ impl Default for Config {
 
 pub const FRAME_REPEATED: u32 = 1;
 pub const FRAME_NO_HLOCK: u32 = 2;
+/// A field of the frame had no vertical sync of its own: placed by the field counter (coasted).
 pub const FRAME_NO_VLOCK: u32 = 4;
 pub const FRAME_NO_COLOUR: u32 = 8;
+/// Not locked to the source's sync for (part of) the frame: noise, a tape's blank stretch, the
+/// first fields after sync came back (their timing not found yet): no usable picture.
+pub const FRAME_UNLOCKED: u32 = 16;
+/// Some rows were not rendered for this frame (the field timing moved): they show the frame
+/// before (`Frame::stale`).
+pub const FRAME_PARTIAL: u32 = 32;
+
+/// Lines without a sync where the flywheel expects one before acquisition (a search of the line).
+const ACQ_MISSES: u32 = 30;
+/// A field is a picture when at least this fraction of its lines had their sync where expected.
+const UNLOCK_HITS: f64 = 0.5;
 
 /// The active line's chroma in NSEG segments of SEGW grid samples from SEG0: the carrier's
 /// frequency from the picture (see `seg_freq`)
@@ -113,6 +125,8 @@ pub struct Frame {
     /// Index on the frame grid.
     pub index: u64,
     pub flags: u32,
+    /// Rows not rendered for this frame (FRAME_PARTIAL), bit r of word r / 64.
+    pub stale: [u64; ROW_WORDS],
 }
 
 #[derive(Clone, Debug, Default)]
@@ -125,6 +139,17 @@ pub struct Status {
     pub pairs_in: u64,
     pub lines: u64,
     pub lines_coasted: u64,
+    /// Lines whose sync was found (near the prediction or as a jump).
+    pub lines_measured: u64,
+    /// Fields with no vertical sync of their own (coasted), fields not locked to the source.
+    pub fields_coasted: u64,
+    pub fields_unlocked: u64,
+    /// Vertical syncs not where the field counter had them: not believed (one field's), taken.
+    pub vsync_rejected: u64,
+    pub vsync_moves: u64,
+    /// Frames with FRAME_UNLOCKED / FRAME_PARTIAL.
+    pub frames_unlocked: u64,
+    pub frames_partial: u64,
     /// Time-base jumps followed (VHS head switches, edits).
     pub jumps: u64,
     pub frames_out: u64,
@@ -243,6 +268,17 @@ pub struct Decoder {
     broad_start_half: usize,
     line_no: u64,
     broad_start_line: u64,
+    /// The field timing came from a vertical sync since sync was last lost.
+    vtrust: bool,
+    /// A vertical sync not believed yet: its field and the line its field starts on.
+    vcand: Option<(usize, i64)>,
+    /// This field: lines, lines whose sync came where expected, a vertical sync seen.
+    fld_lines: u32,
+    fld_hits: u32,
+    fld_vsync: bool,
+    /// Frame rows rendered since the last frame.
+    rows_new: [u64; ROW_WORDS],
+    vdebug: bool,
 
     // chroma
     /// the oscillator's frequency, cycles a raw sample
@@ -361,6 +397,13 @@ impl Decoder {
             broad_start_half: 0,
             line_no: 0,
             broad_start_line: 0,
+            vtrust: false,
+            vcand: None,
+            fld_lines: 0,
+            fld_hits: 0,
+            fld_vsync: false,
+            rows_new: [0; ROW_WORDS],
+            vdebug: std::env::var_os("YCDEC_VDEBUG").is_some(),
             f,
             prev_beta: None,
             prev_beta2: None,
@@ -558,6 +601,7 @@ impl Decoder {
                                     pair_pos: e.pair_pos,
                                     index: e.repeat_from + k as u64,
                                     flags: FRAME_REPEATED | e.flags,
+                                    stale: [0; ROW_WORDS],
                                 });
                             }
                         }
@@ -566,7 +610,7 @@ impl Decoder {
                         buf.extend_from_slice(&self.frame);
                         let f = Arc::new(buf);
                         self.last_frame = Some(f.clone());
-                        self.out.push_back(Frame { yuyv: f, width: WIDTH, height, pair_pos: e.pair_pos, index: e.index, flags: e.flags });
+                        self.out.push_back(Frame { yuyv: f, width: WIDTH, height, pair_pos: e.pair_pos, index: e.index, flags: e.flags, stale: e.stale });
                     }
                 }
             }
@@ -669,6 +713,12 @@ impl Decoder {
         s / (b - a).max(1) as f32
     }
 
+    /// Samples in [a, b) above `level`.
+    fn count_above(&self, a: f64, b: f64, level: f32) -> usize {
+        let (a, b) = (a as i64, b as i64);
+        (a..b).filter(|&i| self.yat(i) > level).count()
+    }
+
     fn slice(&self) -> f32 {
         (self.tip + self.blank) * 0.5
     }
@@ -686,7 +736,15 @@ impl Decoder {
         self.fill_yf(lo, hi + 1, &mut f);
         for (k, i) in (lo..hi).enumerate() {
             let (a, b) = (f[k], f[k + 1]);
-            if a >= sl && b < sl && self.mean_y((i + 6) as f64, (i + 22) as f64) < sl {
+            // an hsync's shape: low for most of its 4.7 us, the back porch after it at blanking
+            // (the burst averages to it), the front porch before it (noise, snow and a tape's
+            // dropouts are full of falling edges: the nearest one is always close to a prediction)
+            if a >= sl
+                && b < sl
+                && self.mean_y((i + 6) as f64, (i + 40) as f64) < sl
+                && self.mean_y((i + 72) as f64, (i + 100) as f64) > sl
+                && self.mean_y((i - 18) as f64, (i - 3) as f64) > sl
+            {
                 let t = i as f64 + ((a - sl) / (a - b)) as f64;
                 if best.map_or(true, |bt| (t - pred).abs() < (bt - pred).abs()) {
                     best = Some(t);
@@ -756,7 +814,9 @@ impl Decoder {
                 self.cur = self.base as f64 + 8.0;
                 self.started = true;
             }
-            if self.cur + self.period * 1.25 + margin + 16.0 > end {
+            // acquisition confirms a pulse by the next line's: a line more of input
+            let ahead = if self.miss_run >= ACQ_MISSES { 2.5 } else { 1.25 };
+            if self.cur + self.period * ahead + margin + 16.0 > end {
                 break;
             }
             self.step();
@@ -780,7 +840,8 @@ impl Decoder {
         let mut nxt = pred;
         let mut start_next = None;
         let mut measured = false;
-        if self.miss_run < 30 {
+        let mut hit = false;
+        if self.miss_run < ACQ_MISSES {
             let found = self.find_edge(pred, w).or_else(|| if narrow { self.find_edge(pred, 200.0) } else { None });
             if let Some(t) = found {
                 let d = t - pred;
@@ -789,6 +850,7 @@ impl Decoder {
                     // a jump: this line keeps its predicted length, the next starts at the edge
                     start_next = Some(t);
                 } else {
+                    hit = true;
                     if self.cfg.tbc || !self.hlock {
                         nxt = t;
                     }
@@ -804,11 +866,40 @@ impl Decoder {
                     }
                 }
             }
-        } else if let Some(t) = self.acquire(self.cur + self.period * 0.25, self.cur + self.period * 1.25) {
-            nxt = t;
-            measured = true;
+        } else {
+            // Acquisition: an hsync-shaped pulse anywhere in the next line, taken only when the line
+            // after it has one too (noise, snow, a tape's dropouts make single pulses). It gives the
+            // phase only: this line keeps its length and the next starts at the pulse's line boundary
+            // nearest the prediction, so lines keep following time (fields and frames stay on it).
+            let levels = (self.tip, self.blank, self.levels_ok);
+            let p = self.g.line;
+            let got = self
+                .acquire(self.cur + self.period * 0.25, self.cur + self.period * 1.25)
+                .filter(|&t| self.find_edge(t + p, 12.0).is_some());
+            match got {
+                Some(t) => {
+                    let mut d = t - pred;
+                    if d < -p / 2.0 {
+                        d += p;
+                    } else if d >= p / 2.0 {
+                        d -= p;
+                    }
+                    measured = true;
+                    self.period = p;
+                    start_next = Some(pred + d);
+                }
+                None => (self.tip, self.blank, self.levels_ok) = levels,
+            }
         }
         if measured {
+            self.stats.lines_measured += 1;
+        } else {
+            self.stats.lines_coasted += 1;
+        }
+        // Lock: lines whose sync comes where the flywheel says (a jump, a pulse found far off, is
+        // not one: in noise there is always some edge within reach). Thirty lines without one: the
+        // sync is lost, acquisition.
+        if hit {
             self.miss_run = 0;
             self.hit_run += 1;
             if self.hit_run >= 8 {
@@ -817,12 +908,16 @@ impl Decoder {
         } else {
             self.hit_run = 0;
             self.miss_run += 1;
-            self.stats.lines_coasted += 1;
-            if self.miss_run >= 30 {
+            if self.miss_run >= ACQ_MISSES {
                 self.hlock = false;
                 self.period = self.g.line;
             }
         }
+        if measured && start_next.is_some() && self.miss_run >= ACQ_MISSES {
+            // the acquired pulse: tracking from the next line on
+            self.miss_run = ACQ_MISSES - 1;
+        }
+        self.fld_hits += hit as u32;
         if self.debug {
             if !measured {
                 eprintln!("miss f{} l{}", self.field, self.fline + 1);
@@ -862,8 +957,10 @@ impl Decoder {
             self.level_stats(cur);
         }
 
-        // vertical: broad pulses (low over most of a half line)
+        // vertical: the field counter coasts at 312 / 313 lines, the parity alternating; broad
+        // pulses (low over a half line but its last 4.7 us, the serration) confirm or move it
         self.fline += 1;
+        self.fld_lines += 1;
         if self.fline >= self.g.field_len[self.field] {
             self.vmiss += 1;
             if self.vmiss > 2 {
@@ -872,11 +969,16 @@ impl Decoder {
             let f = self.field ^ 1;
             self.set_field(f, 0);
         }
-        let half = g_line / 2.0;
-        let broad = [
-            self.mean_y(cur + 100.0, cur + 300.0) < sl,
-            self.mean_y(cur + half + 100.0, cur + half + 300.0) < sl,
-        ];
+        let half = (nxt - cur) / 2.0;
+        let sc = (nxt - cur) / g_line;
+        // (the windows allow the pulses +-60 samples off the line grid: on a VHS copy the
+        // vertical interval's pulses are off the lines' timing by that much, the time base jumping
+        // in it as at the head switch)
+        let broad = |h: usize| {
+            let a = cur + h as f64 * half;
+            self.mean_y(a + 100.0 * sc, a + 300.0 * sc) < sl && self.count_above(a + 300.0 * sc, a + 500.0 * sc, sl) >= 16
+        };
+        let broad = [broad(0), broad(1)];
         for (h, &b) in broad.iter().enumerate() {
             if b {
                 if self.broad_run == 0 {
@@ -884,10 +986,11 @@ impl Decoder {
                     self.broad_start_half = h;
                 }
                 self.broad_run += 1;
-                if self.broad_run == 2 {
-                    // first field: broad from the start of its line 1; second: from mid line 313
-                    let (wf, wl) = if self.broad_start_half == 0 { (0, 0) } else { (1, 1) };
-                    let wl = wl + (self.line_no - self.broad_start_line - if wf == 0 { 0 } else { 1 }) as i32;
+                if self.broad_run == 3 {
+                    // first field: broad from the start of its line 0 (PAL line 1); second: from
+                    // the middle of its line 0 (PAL line 313)
+                    let wf = self.broad_start_half;
+                    let wl = (self.line_no - self.broad_start_line) as i32;
                     self.vsync(wf, wl);
                 }
             } else {
@@ -897,14 +1000,15 @@ impl Decoder {
         if !self.hlock {
             self.frame_flags |= FRAME_NO_HLOCK;
         }
-        if !self.vlock {
-            self.frame_flags |= FRAME_NO_VLOCK;
-        }
 
         // the line's picture and burst
         let a0 = self.g.act_start[self.field];
         let row = self.fline - a0;
         let active = row >= 0 && (row as usize) < self.g.act_lines;
+        if active {
+            let r = 2 * row as usize + self.field;
+            self.rows_new[r / 64] |= 1 << (r % 64);
+        }
         let has_burst = self.fline >= 7 && self.fline <= self.g.field_len[self.field] - 2;
         if active || has_burst {
             self.decode_line(cur, nxt, if active { Some(row as usize) } else { None }, has_burst);
@@ -917,7 +1021,49 @@ impl Decoder {
         }
     }
 
+    /// The field just ended (or cut short): was it a picture? Its lines' sync must mostly have come
+    /// where the flywheel said, and the field timing must be one a vertical sync gave (not a guess
+    /// carried over a loss of sync, which shows a rolled picture).
+    fn end_field(&mut self) {
+        let n = self.fld_lines;
+        if n < 20 {
+            // a field start moved by a line or two: what it had counts with the next
+            return;
+        }
+        // (a field cut short by a vertical sync that moved the timing: judged by what it had)
+        let synced = self.fld_hits as f64 >= UNLOCK_HITS * n as f64;
+        if !synced {
+            // sync lost over a field: the field timing must be found again
+            self.vtrust = false;
+        }
+        let unlocked = !synced || !self.vtrust;
+        if unlocked {
+            self.frame_flags |= FRAME_UNLOCKED;
+            self.stats.fields_unlocked += 1;
+        }
+        if !self.fld_vsync {
+            self.frame_flags |= FRAME_NO_VLOCK;
+            self.stats.fields_coasted += 1;
+        }
+        if self.vdebug {
+            eprintln!(
+                "{:9.4} s field {} lines {:3} hits {:3} vsync {} {}{}",
+                self.cur / 13.5e6,
+                self.field,
+                n,
+                self.fld_hits,
+                if self.fld_vsync { "seen" } else { "coast" },
+                if unlocked { "UNLOCKED" } else { "ok" },
+                if self.vtrust { "" } else { " (timing not found yet)" }
+            );
+        }
+        self.fld_lines = 0;
+        self.fld_hits = 0;
+        self.fld_vsync = false;
+    }
+
     fn set_field(&mut self, field: usize, fline: i32) {
+        self.end_field();
         let entering_first = field == 0 && (self.field != 0 || self.fline > 2);
         if self.cfg.input == Input::Composite && !(entering_first && self.line_no > 1) {
             // a composite chunk is one field
@@ -931,21 +1077,73 @@ impl Decoder {
         self.prev_valid = false;
     }
 
+    /// A vertical sync: the broad pulses say this line is `fline` of field `field`.
+    ///
+    /// A flywheel, as for the lines: the field counter keeps 312 / 313 lines with the parity
+    /// alternating, a sync where it predicts confirms it; one somewhere else (a tape's dropout over
+    /// the vertical interval, noise, a head switch's skew) is not believed until the next field's
+    /// sync agrees with it (then the source's timing did change: an edit, the start of another
+    /// recording). A sync one line off with the other parity is the tape's interlace changing
+    /// (a VCR's pause, an assemble edit): taken at once. After a loss of sync (no field timing to
+    /// keep), the first clean one is taken.
     fn vsync(&mut self, field: usize, fline: i32) {
         if self.field == field && self.fline == fline {
+            self.fld_vsync = true;
             self.vlock = true;
+            self.vtrust = true;
             self.vmiss = 0;
             self.vbad = 0;
+            self.vcand = None;
             return;
         }
-        let near_end = self.fline >= self.g.field_len[self.field] - 8;
-        if !self.vlock || near_end || self.vbad >= 2 {
+        // the line (counted from the stream start) where this sync's field starts, and where the
+        // counter has the current field start
+        let start = self.line_no as i64 - fline as i64;
+        let cur_start = self.line_no as i64 - self.fline as i64;
+        // one line off with the other parity: the interlace changed; up to two lines off with the
+        // same: lines miscounted through a disturbance (a head switch's skew) or a tape's speed
+        let near = (start - cur_start).abs() <= if field != self.field { 1 } else { 2 };
+        let confirmed = match self.vcand {
+            Some((f, s)) => f ^ 1 == field && (start - (s + self.g.field_len[f] as i64)).abs() <= 1,
+            None => false,
+        };
+        // (while acquiring only with the lines locked: snow is full of broad-pulse look-alikes)
+        if near || confirmed || (!self.vtrust && self.hlock) {
+            if self.vdebug {
+                eprintln!(
+                    "{:9.4} s vsync field {} line {} taken (was field {} line {}{})",
+                    self.cur / 13.5e6,
+                    field,
+                    fline,
+                    self.field,
+                    self.fline,
+                    if confirmed { ", confirmed" } else if near { ", near" } else { ", acquiring" }
+                );
+            }
             self.vbad = 0;
             self.vmiss = 0;
-            self.vlock = near_end;
+            self.vlock = true;
+            // (taken while acquiring, it is trusted once the next field's sync agrees: in noise
+            // there are syncs anywhere)
+            self.vtrust = confirmed || (near && self.vtrust);
+            self.vcand = None;
+            self.stats.vsync_moves += 1;
             self.set_field(field, fline);
+            self.fld_vsync = true;
         } else {
+            if self.vdebug {
+                eprintln!(
+                    "{:9.4} s vsync field {} line {} not believed (field {} line {})",
+                    self.cur / 13.5e6,
+                    field,
+                    fline,
+                    self.field,
+                    self.fline
+                );
+            }
+            self.stats.vsync_rejected += 1;
             self.vbad += 1;
+            self.vcand = Some((field, start));
         }
     }
 
@@ -966,12 +1164,30 @@ impl Decoder {
         let repeats = if self.emitted { (idx - self.last_index - 1).min(50) as u32 } else { 0 };
         self.stats.frames_repeated += repeats as u64;
         self.stats.frames_out += repeats as u64 + 1;
+        let height = self.g.act_lines * 2;
+        let mut stale = [0u64; ROW_WORDS];
+        let mut nstale = 0;
+        for r in 0..height {
+            if self.rows_new[r / 64] & (1 << (r % 64)) == 0 {
+                stale[r / 64] |= 1 << (r % 64);
+                nstale += 1;
+            }
+        }
+        self.rows_new = [0; ROW_WORDS];
+        if nstale > 0 {
+            flags |= FRAME_PARTIAL;
+            self.stats.frames_partial += 1;
+        }
+        if flags & FRAME_UNLOCKED != 0 {
+            self.stats.frames_unlocked += 1;
+        }
         self.chunk.ops.push(Op::Emit(Emit {
             repeats,
             repeat_from: (self.last_index + 1) as u64,
             index: idx as u64,
             pair_pos: self.frame_start,
             flags,
+            stale,
         }));
         self.dispatch();
         self.emitted = true;

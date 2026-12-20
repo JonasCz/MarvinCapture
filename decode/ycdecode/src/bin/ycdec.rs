@@ -2,14 +2,18 @@
 //!
 //!   ycdec IN.u8 [-o OUT.y4m|-] [--skip SEC] [-t SEC] [--y-phase even|odd] [--composite]
 //!         [--no-tbc] [--no-delay-line] [--chroma-delay N] [--hoffset N] [--stats] [--synth]
-//!         [--bench SEC] [--threads N]
+//!         [--bench SEC] [--threads N] [--unlocked pass|black|repeat] [--flags]
 //!
 //! Without -o only the statistics are printed. `--synth` decodes generated test video instead.
 //! `--threads N`: rendering threads (default: the cores but one, at most 8; 1 = one thread).
 //! `--bench` reports one thread and the threads given (or the default).
+//! `--unlocked`: what a frame shows when the decoder was not locked to the source's sync (noise, a
+//! tape's blank stretch, the first fields after sync came back): the picture as decoded (pass, the
+//! default), black, or the last locked frame (repeat). `--flags`: one line per frame on stderr
+//! (index, flags, rows not renewed).
 
 use marvindecode::bench::Synth;
-use marvindecode::decoder::{Config, Decoder, Input, Sep};
+use marvindecode::decoder::{Config, Decoder, Input, Sep, FRAME_NO_COLOUR, FRAME_NO_HLOCK, FRAME_NO_VLOCK, FRAME_PARTIAL, FRAME_REPEATED, FRAME_UNLOCKED};
 use std::fs::File;
 use std::io::{BufWriter, Read, Seek, SeekFrom, Write};
 
@@ -25,6 +29,8 @@ fn main() {
     let mut synth_jitter = 2.0;
     let mut bench: Option<f64> = None;
     let mut pairs = false;
+    let mut unlocked = Unlocked::Pass;
+    let mut flags = false;
     let mut i = 0;
     let next = |i: &mut usize| -> String {
         *i += 1;
@@ -56,6 +62,18 @@ fn main() {
             "--synth-jitter" => synth_jitter = next(&mut i).parse().unwrap(),
             "--bench" => bench = Some(next(&mut i).parse().unwrap()),
             "--threads" => cfg.threads = next(&mut i).parse().unwrap(),
+            "--unlocked" => {
+                unlocked = match next(&mut i).as_str() {
+                    "pass" => Unlocked::Pass,
+                    "black" => Unlocked::Black,
+                    "repeat" => Unlocked::Repeat,
+                    v => {
+                        eprintln!("--unlocked: pass, black or repeat, not {v}");
+                        std::process::exit(2)
+                    }
+                }
+            }
+            "--flags" => flags = true,
             a if !a.starts_with('-') => input = Some(a.to_string()),
             a => {
                 eprintln!("unknown option {a}");
@@ -129,6 +147,7 @@ fn main() {
     let t0 = std::time::Instant::now();
     let mut frames = 0u64;
     let mut planes = vec![0u8; w * h * 2];
+    let mut sink = Sink { unlocked, flags, planes: Vec::new(), have_good: false, unlocked_n: 0, partial_n: 0 };
     let mut sec = 0u64;
     while fed < limit {
         let want = buf.len().min((limit - fed) as usize);
@@ -138,7 +157,7 @@ fn main() {
         }
         fed += n as u64;
         dec.push(&buf[..n]);
-        drain(&mut dec, &mut out, &mut planes, &mut frames);
+        drain(&mut dec, &mut out, &mut planes, &mut frames, &mut sink);
         if stats && fed / bytes_per_sec as u64 > sec {
             sec = fed / bytes_per_sec as u64;
             let s = dec.status();
@@ -151,7 +170,7 @@ fn main() {
     }
     // the end: the frames still being rendered
     dec.flush();
-    drain(&mut dec, &mut out, &mut planes, &mut frames);
+    drain(&mut dec, &mut out, &mut planes, &mut frames, &mut sink);
     if let Some(o) = out.as_mut() {
         o.flush().unwrap();
     }
@@ -168,13 +187,50 @@ fn main() {
         s.frames_repeated,
         s.frames_dropped
     );
+    eprintln!(
+        "frames unlocked {} partial {}; fields coasted {} unlocked {}; vertical syncs moved {} not believed {}",
+        sink.unlocked_n, sink.partial_n, s.fields_coasted, s.fields_unlocked, s.vsync_moves, s.vsync_rejected
+    );
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Unlocked {
+    Pass,
+    Black,
+    Repeat,
+}
+
+struct Sink {
+    unlocked: Unlocked,
+    flags: bool,
+    /// the last frame written that was locked (planar), for --unlocked repeat
+    planes: Vec<u8>,
+    have_good: bool,
+    unlocked_n: u64,
+    partial_n: u64,
 }
 
 /// Frames ready into the y4m (planar 4:2:2).
-fn drain(dec: &mut Decoder, out: &mut Option<Box<dyn Write>>, planes: &mut [u8], frames: &mut u64) {
+fn drain(dec: &mut Decoder, out: &mut Option<Box<dyn Write>>, planes: &mut [u8], frames: &mut u64, sink: &mut Sink) {
     let (w, h) = dec.frame_size();
     while let Some(fr) = dec.next_frame() {
         *frames += 1;
+        let bad = fr.flags & FRAME_UNLOCKED != 0;
+        sink.unlocked_n += bad as u64;
+        let stale = (0..h).filter(|&r| fr.stale[r / 64] & (1 << (r % 64)) != 0).count();
+        sink.partial_n += (fr.flags & FRAME_PARTIAL != 0) as u64;
+        if sink.flags {
+            let names = [
+                (FRAME_REPEATED, "repeated"),
+                (FRAME_NO_HLOCK, "no-hlock"),
+                (FRAME_NO_VLOCK, "coasted"),
+                (FRAME_NO_COLOUR, "no-colour"),
+                (FRAME_UNLOCKED, "UNLOCKED"),
+                (FRAME_PARTIAL, "partial"),
+            ];
+            let f: Vec<&str> = names.iter().filter(|(b, _)| fr.flags & b != 0).map(|(_, n)| *n).collect();
+            eprintln!("frame {} index {} {} stale rows {}", *frames - 1, fr.index, f.join(" "), stale);
+        }
         if let Some(o) = out.as_mut() {
             let (yp, rest) = planes.split_at_mut(w * h);
             let (up, vp) = rest.split_at_mut(w * h / 2);
@@ -183,6 +239,20 @@ fn drain(dec: &mut Decoder, out: &mut Option<Box<dyn Write>>, planes: &mut [u8],
                 yp[2 * k + 1] = px[2];
                 up[k] = px[1];
                 vp[k] = px[3];
+            }
+            match (bad, sink.unlocked) {
+                (true, Unlocked::Black) | (true, Unlocked::Repeat) if !(sink.unlocked == Unlocked::Repeat && sink.have_good) => {
+                    yp.fill(16);
+                    up.fill(128);
+                    vp.fill(128);
+                }
+                (true, Unlocked::Repeat) => planes.copy_from_slice(&sink.planes),
+                (false, _) => {
+                    sink.planes.clear();
+                    sink.planes.extend_from_slice(planes);
+                    sink.have_good = true;
+                }
+                _ => {}
             }
             o.write_all(b"FRAME\n").unwrap();
             o.write_all(planes).unwrap();
