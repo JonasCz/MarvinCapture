@@ -18,10 +18,12 @@
 
 /*
  * pout_runner without a device: the session (realtime, serve mode, the dv-pal fixture) runs on the
- * producer thread into a fake output that blocks once for 300 ms (back-pressure); a fake pump plays
- * the link:
- *  - the pump keeps running at its rate while the producer is blocked (pumps during the block, the
- *    longest interval between two pumps well under the block);
+ * producer thread into a fake output that blocks once (back-pressure) for at least 300 ms and until
+ * the pump has run 20 times meanwhile; a fake pump plays the link:
+ *  - the pump keeps running while the producer is blocked (the block ends only after 20 pumps in it,
+ *    so a pump held by the blocked producer shows as a block that never ends: it gives up after
+ *    10 s, a failure). Counted, not timed: a loaded machine (a full parallel ctest) runs the pump
+ *    late, it does not stop it;
  *  - the link lock is exclusive: the producer's hooks that take it (tx_changed, period_end, as the
  *    tool's IT start / register polls) never overlap a pump;
  *  - the deck lock is exclusive: the pump's AV/C answers (pout_avc_handle: STATUS queries and a
@@ -43,6 +45,8 @@ static int failures;
 #define CHECK(c) do { if (!(c)) { fprintf(stderr, "%s:%d: FAIL %s\n", __FILE__, __LINE__, #c); failures++; } } while (0)
 
 #define STALL_MS 300.0
+#define STALL_PUMPS 20ul        /* the block lasts until this many pumps ran in it */
+#define STALL_GIVE_UP_MS 10000.0
 
 typedef struct {
     pout_runner_t *r;
@@ -113,7 +117,16 @@ static int out_packet(pout_out_t *o, const uint8_t *pkt, unsigned len)
     }
     pthread_mutex_unlock(&c->mu);
     if (stall) {
-        pout_sleep_seconds(STALL_MS / 1000.0);    /* no lock held, as fdo_on_chunk */
+        /* no lock held, as fdo_on_chunk: at least STALL_MS, and until the pump ran STALL_PUMPS times */
+        for (;;) {
+            pout_sleep_seconds(0.005);
+            double held = now_ms() - c->t0 - c->stall_from;
+            pthread_mutex_lock(&c->mu);
+            unsigned long in = c->pumps_in_stall;
+            pthread_mutex_unlock(&c->mu);
+            if ((held >= STALL_MS && in >= STALL_PUMPS) || held >= STALL_GIVE_UP_MS)
+                break;
+        }
         pthread_mutex_lock(&c->mu);
         c->stall_to = now_ms() - c->t0;
         pthread_mutex_unlock(&c->mu);
@@ -137,10 +150,18 @@ static void producer_link_use(ctx_t *c, double hold_s)
     pout_runner_link_leave(c->r);
 }
 
+/* the run's end: after stop_after_ms, once the block is over and the pump got AV/C answers (a loaded
+ * machine needs longer for them, so the end waits for them; 30 s at most) */
 static int hk_interrupted(void *u)
 {
     ctx_t *c = (ctx_t *)u;
-    return now_ms() - c->t0 >= c->stop_after_ms;
+    double t = now_ms() - c->t0;
+    if (t >= 30000.0)
+        return 1;
+    pthread_mutex_lock(&c->mu);
+    int done = c->stall_to > 0 && c->avc_answers > 5;
+    pthread_mutex_unlock(&c->mu);
+    return t >= c->stop_after_ms && (done || c->fail_after_ms > 0);
 }
 
 static int hk_failed(void *u, char *msg, size_t cap)
@@ -181,8 +202,11 @@ static int avc(ctx_t *c, const uint8_t *cmd, unsigned len)
     if (pout_session_deck_ready(c->s))
         n = pout_avc_handle(&c->avc, pout_session_deck(c->s), pout_session_time(c->s), cmd, len, resp, sizeof resp);
     deck_unlock(c);
-    if (n > 0)
+    if (n > 0) {
+        pthread_mutex_lock(&c->mu);
         c->avc_answers++;
+        pthread_mutex_unlock(&c->mu);
+    }
     return n > 0 ? resp[0] : -1;
 }
 
@@ -198,7 +222,9 @@ static int pump(void *u, unsigned timeout_ms, char *why, size_t cap)
     int in_stall = c->stalled && !c->stall_to;
     pthread_mutex_unlock(&c->mu);
     if (in_stall) {
+        pthread_mutex_lock(&c->mu);
         c->pumps_in_stall++;
+        pthread_mutex_unlock(&c->mu);
         if (c->last_pump > 0 && t - c->last_pump > c->max_gap_in_stall)
             c->max_gap_in_stall = t - c->last_pump;
     }
@@ -313,9 +339,10 @@ int main(void)
         CHECK(code == POUT_EXIT_CANCELLED);
         CHECK(c->tx_starts == 1);
         CHECK(c->stalled && c->stall_to - c->stall_from >= STALL_MS - 1);
-        /* with a 1 ms gap the pump would run ~300 times in the block; a loaded machine gets fewer */
-        CHECK(c->pumps_in_stall >= 20);
-        CHECK(c->max_gap_in_stall < STALL_MS / 3);
+        /* the block ended because the pump ran in it, not by giving up (the gap between two pumps is
+         * printed, not checked: it is the machine's scheduling) */
+        CHECK(c->pumps_in_stall >= STALL_PUMPS);
+        CHECK(c->stall_to - c->stall_from < STALL_GIVE_UP_MS);
         CHECK(c->link_overlaps == 0);
         CHECK(c->deck_overlaps == 0);
         CHECK(c->play_sent && c->play_answer == POUT_AVC_ACCEPTED);
@@ -330,14 +357,12 @@ int main(void)
     /* 2. a pump failure ends the run through the failed hook */
     {
         ctx_t *c = (ctx_t *)calloc(1, sizeof *c);
-        c->stop_after_ms = 5000;
+        c->stop_after_ms = 20000;   /* the run would end CANCELLED then: DEVICE says the failure ended it */
         c->fail_after_ms = 100;
         char err[256] = "";
-        double t0 = now_ms();
         int code = run(pal, c, err, sizeof err);
         CHECK(code == POUT_EXIT_DEVICE);
         CHECK(strstr(err, "boom") != NULL);
-        CHECK(now_ms() - t0 < 2500);
         free(c);
     }
 
