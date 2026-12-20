@@ -3830,12 +3830,12 @@ static void maybe_begin_capture(pin_session_t *s, uint16_t camera_node)
 static int swdec_opts_locked(const pin_session_t *s, mcd_config_t *mc);
 
 /* Whether the open analog source runs the image (acap / araw) the user's choices ask for now:
- * the decoder choice (PIN_CTL_DECODER) with the input and the standard (ntsc: 60 Hz) it runs at,
+ * the decoder choice (PIN_CTL_DECODER) with the input and the standard it runs at,
  * as pin_asrc_use_raw() decides at open (the software decoder does PAL only, needs araw on the
  * unit and the decoder library). why gets the reason when the software decoder is chosen but
  * cannot run. A replay's dump decides its image: there a change of the choice reopens it. Caller
  * holds the lock; meaningful only while an analog source is open. 0: a new bring-up is due. */
-static int analog_image_current_locked(const pin_session_t *s, int ntsc, char *why, size_t cap)
+static int analog_image_current_locked(const pin_session_t *s, pinnacle_std_t std, char *why, size_t cap)
 {
     int sw = SW_OPT(s, PIN_CTL_DECODER) != 0;
     if (why && cap)
@@ -3843,17 +3843,17 @@ static int analog_image_current_locked(const pin_session_t *s, int ntsc, char *w
     if (s->is_replay)
         return sw == (s->analog_sw_at_open != 0);
     int raw = pin_asrc_use_raw(sw, s->analog_araw_offered, s->analog_swdec_loaded != 0, s->input == PIN_INPUT_SVIDEO,
-                               ntsc, why, cap);
+                               (int)std, why, cap);
     return raw == (s->analog_raw != 0);
 }
 
 /* The standard the running analog source is at, or will be restarted at (a chosen one); worker
  * thread (analog_cfg is the worker's). */
-static int analog_target_60hz(const pin_session_t *s)
+static pinnacle_std_t analog_target_std(const pin_session_t *s)
 {
     if (s->requested_std != PIN_STD_AUTO)
-        return pinnacle_std_is_60hz((pinnacle_std_t)(s->requested_std - 1));
-    return pinnacle_std_is_60hz(s->analog_cfg.standard);
+        return (pinnacle_std_t)(s->requested_std - 1);
+    return s->analog_cfg.standard;
 }
 
 /* True if a command is waiting that must interrupt the streaming loop
@@ -3871,7 +3871,7 @@ static int handle_inline_commands(pin_session_t *s, uint16_t camera_node)
         return 1; /* caller must break out of the streaming loop */
     }
     if (kind == PIN_CMD_CAPTURE_START && s->input != PIN_INPUT_DV && s->asrc_ctx &&
-        (!analog_image_current_locked(s, analog_target_60hz(s), NULL, 0) ||
+        (!analog_image_current_locked(s, analog_target_std(s), NULL, 0) ||
          (s->requested_std != PIN_STD_AUTO && (pinnacle_std_t)(s->requested_std - 1) != s->analog_cfg.standard))) {
         /* the decoder choice or the standard was changed and the source does not run it yet
          * (set just before this capture start, after the tick looked): the capture waits for
@@ -4990,7 +4990,7 @@ static int analog_tick(void *user)
     {
         char dwhy[PIN_TEXT_MAX];
         int sw = SW_OPT(s, PIN_CTL_DECODER) != 0;
-        int cur = analog_image_current_locked(s, analog_target_60hz(s), dwhy, sizeof(dwhy));
+        int cur = analog_image_current_locked(s, analog_target_std(s), dwhy, sizeof(dwhy));
         if (!cur && s->state == PIN_STATE_READY) {
             s->decoder_restart = 1;
         } else if (cur && !s->is_replay && sw != (s->analog_sw_at_open != 0)) {
@@ -5242,8 +5242,8 @@ static int analog_open(pin_session_t *s, const pinnacle_analog_config_t *cfg)
         int offered = pinnacle_mode_image(s->dev.model, PINNACLE_MODE_ARAW, mwhy, sizeof(mwhy)) != NULL;
         if (sw && offered)
             lib = pin_session_swdec(NULL, 0);
-        raw = pin_asrc_use_raw(sw, offered, lib != NULL, cfg->input == PINNACLE_INPUT_SVIDEO,
-                               pinnacle_std_is_60hz(cfg->standard), why, sizeof(why));
+        raw = pin_asrc_use_raw(sw, offered, lib != NULL, cfg->input == PINNACLE_INPUT_SVIDEO, (int)cfg->standard, why,
+                               sizeof(why));
         /* what decided it, for a later change of the choice or the standard (the library is
          * only looked for once the software decoder is chosen: until then -1, taken as there) */
         pin_session_lock(s);
@@ -5350,7 +5350,7 @@ static void do_run_analog(pin_session_t *s, pin_input_t input, int reuse)
     if (reuse && s->asrc_ctx) {
         /* not when the decoder choice changed meanwhile: the other image needs a bring-up */
         pin_session_lock(s);
-        reuse = analog_image_current_locked(s, pinnacle_std_is_60hz(cfg.standard), NULL, 0);
+        reuse = analog_image_current_locked(s, cfg.standard, NULL, 0);
         pin_session_unlock(s);
     }
     if (reuse && s->asrc_ctx) {
@@ -5456,8 +5456,8 @@ static void do_run_analog(pin_session_t *s, pin_input_t input, int reuse)
         pinnacle_status_t sst = ASRC(s, set_standard, target);
         if (sst == PINNACLE_OK) {
             s->analog_cfg.standard = target;
-        } else if (s->analog_raw && pinnacle_std_is_60hz(target)) {
-            /* the software decoder does PAL only: brought up again with acap at the new standard */
+        } else if (s->analog_raw && !pin_asrc_raw_standard((int)target)) {
+            /* a standard the software decoder does not do: brought up again with acap */
             pin_session_lock(s);
             s->decoder_restart = 1;
             if (s->requested_std == PIN_STD_AUTO)
@@ -6523,7 +6523,7 @@ static int control_enabled(const pin_session_t *s, pin_control_t c)
     if (c == PIN_CTL_DECODER && !pinnacle_mode_image(NULL, PINNACLE_MODE_ARAW, NULL, 0))
         return 0;   /* araw not on this platform (phones): the hardware decoder only */
     if (SW_OPT(s, PIN_CTL_DECODER)) {
-        /* the software decoder: PAL, no hue; its own gain control; the choice itself not while a
+        /* the software decoder: no hue (none in its config yet), no sharpness; its own gain control; the choice itself not while a
          * capture runs (the picture restarts) */
         switch (c) {
         case PIN_CTL_HUE:
@@ -6592,9 +6592,7 @@ pin_status_t pin_session_set_control(pin_session_t *s, pin_control_t c, int32_t 
          * the script runner and the GUIs wait for READY) instead of starting on the image that
          * runs now; the worker starts it at its next tick (analog_tick()). The standard it runs
          * at: the chosen one, with Auto the detected one. */
-        int ntsc = s->requested_std != PIN_STD_AUTO ? pinnacle_std_is_60hz((pinnacle_std_t)(s->requested_std - 1))
-                                                    : s->is_60hz;
-        if (!analog_image_current_locked(s, ntsc, NULL, 0)) {
+        if (!analog_image_current_locked(s, analog_target_std(s), NULL, 0)) {
             s->decoder_restart = 1;
             snprintf(s->step_text, sizeof(s->step_text), "Switching the decoder");
             s->progress_pct = -1;

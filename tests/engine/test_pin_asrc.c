@@ -270,8 +270,18 @@ static void test_choice(void)
     CHECKEQ(pin_asrc_use_raw(1, 1, 0, 1, 0, why, sizeof(why)), 0, "no decoder library: acap");
     CHECK(strstr(why, "not installed") != NULL, "says why (library)");
     CHECKEQ(pin_asrc_use_raw(1, 1, 1, 0, 0, why, sizeof(why)), 1, "software, composite PAL: araw");
-    CHECKEQ(pin_asrc_use_raw(1, 1, 1, 1, 1, why, sizeof(why)), 0, "NTSC: acap");
-    CHECK(strstr(why, "PAL only") != NULL, "says why (NTSC)");
+    CHECKEQ(pin_asrc_use_raw(1, 1, 1, 1, PINNACLE_STD_NTSC, why, sizeof(why)), 1, "software, S-Video NTSC: araw");
+    CHECKEQ(pin_asrc_use_raw(1, 1, 1, 0, PINNACLE_STD_NTSC, why, sizeof(why)), 1, "software, composite NTSC: araw");
+    CHECK(why[0] == 0, "no reason when araw is used");
+    static const int other[] = { PINNACLE_STD_PAL_M, PINNACLE_STD_PAL_N, PINNACLE_STD_PAL_60, PINNACLE_STD_NTSC_443,
+                                 PINNACLE_STD_NTSC_J, PINNACLE_STD_SECAM };
+    for (size_t i = 0; i < sizeof(other) / sizeof(other[0]); i++) {
+        CHECKEQ(pin_asrc_use_raw(1, 1, 1, 0, other[i], why, sizeof(why)), 0, "other standards: acap");
+        CHECK(strstr(why, "NTSC (M) only") != NULL, "says why (standard)");
+        CHECKEQ(pin_asrc_raw_standard(other[i]), 0, "not a raw standard");
+    }
+    CHECKEQ(pin_asrc_raw_standard(PINNACLE_STD_PAL), 1, "PAL raw");
+    CHECKEQ(pin_asrc_raw_standard(PINNACLE_STD_NTSC), 1, "NTSC raw");
 }
 
 static void test_acap(void)
@@ -442,7 +452,8 @@ static void test_araw(void)
     CHECKEQ(M.saa[0x11] & 0x0a, 0x0a, "still ADC bypass");
     CHECKEQ(M.regs[0x20] & 0x08, 0x08, "araw composite: decimated records (20 b3)");
     ops->set_input(ctx, PINNACLE_INPUT_SVIDEO);
-    CHECKEQ(ops->set_standard(ctx, PINNACLE_STD_NTSC), PINNACLE_ERR_NOT_READY, "araw + NTSC: refused");
+    CHECKEQ(ops->set_standard(ctx, PINNACLE_STD_NTSC), PINNACLE_OK, "araw + NTSC: taken (decoder ABI 3)");
+    CHECKEQ(ops->set_standard(ctx, PINNACLE_STD_PAL_M), PINNACLE_ERR_NOT_READY, "araw + PAL-M: refused");
     ops->set_standard(ctx, PINNACLE_STD_PAL);
 
     volatile int stop = 0;

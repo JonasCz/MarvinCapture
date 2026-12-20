@@ -12,17 +12,18 @@
 extern "C" {
 #endif
 
-#define MCD_ABI_VERSION 2u
+#define MCD_ABI_VERSION 3u   /* 3: NTSC (standard 1), MCD_SEP_2D */
 
 #define MCD_NO_TBC        1u   /* lines cut at the flywheel's prediction, not each one measured */
 #define MCD_NO_DELAY_LINE 2u   /* no PAL delay line */
 #define MCD_FORCE_COLOUR  4u   /* no colour killer */
 #define MCD_SEP_1D        8u   /* composite: 1-D band-pass Y/C separation, not Transform PAL */
+#define MCD_SEP_2D       16u   /* composite: no 3-D (frame) comb on still pictures (Transform PAL 2-D only) */
 
 typedef struct {
     uint32_t size;          /* sizeof(mcd_config_t) */
-    int standard;           /* 0 PAL, 1 NTSC (not done yet) */
-    int input;              /* 0 composite (PAL; one byte a sample, araw's decimated records), 1 S-Video */
+    int standard;           /* 0 PAL, 1 NTSC-M (7.5 IRE setup; 720 x 480 frames, field 1 = odd rows first) */
+    int input;              /* 0 composite (one byte a sample, araw's decimated records), 1 S-Video */
     int y_phase;            /* -1 find it from the sync tips, 0 / 1 the byte of each pair with Y */
     float chroma_delay;     /* C against Y, samples */
     float h_offset;         /* picture position, samples (positive: moves left) */
@@ -42,12 +43,13 @@ typedef struct {
 
 typedef struct {
     uint32_t size;
-    int width, height;      /* 720 x 576 */
+    int width, height;      /* 720 x 576 (PAL), 720 x 480 (NTSC) */
     uint32_t flags;         /* MCD_FRAME_* */
-    const uint8_t *yuyv;    /* width * 2 bytes a row, both fields woven, top field first;
+    const uint8_t *yuyv;    /* width * 2 bytes a row, both fields woven (PAL: the top field first in time,
+                               NTSC: the bottom one);
                                valid until the next call on this decoder */
     uint64_t pair_pos;      /* sample-pair counter where the frame starts */
-    uint64_t index;         /* position on the frame grid (625 x 864 pairs a frame) */
+    uint64_t index;         /* position on the frame grid (625 x 864 pairs a frame; NTSC 525 x 858) */
     const uint8_t *stale;   /* height bytes, nonzero = the row shows the frame before (not renewed);
                                valid as yuyv */
 } mcd_frame_t;

@@ -1,6 +1,6 @@
 """Objective comparison of decoded captures against the source (decode/ycdecode/README.md "Comparison").
 
-  python compare.py SRC.yuv TEST.y4m|TEST.avi|TEST.uyvy [--name N] [--png DIR] [--json OUT]
+  python compare.py SRC.yuv TEST.y4m|TEST.avi|TEST.uyvy [--name N] [--png DIR] [--json OUT] [--height 480]
 
 SRC.yuv: the yuv422p frames gen_patterns.py / the source clip holds (720 x 576), every frame with
 its index stamped in rows 4-19. TEST: a decoded capture of the same clip (ycdec's y4m, an acap AVI
@@ -157,7 +157,12 @@ def main():
     ap.add_argument("--json", default=None)
     ap.add_argument("--max", type=int, default=100000)
     ap.add_argument("--shift", default=None, help="dx,dy instead of searching")
+    ap.add_argument("--height", type=int, default=576, help="480: NTSC frames (encode_pal.py --standard ntsc)")
     a = ap.parse_args()
+    global H, FS, CROP
+    H = a.height
+    FS = W * H * 2
+    CROP = (slice(26, H - 6), slice(24, 696))
     name = a.name or os.path.basename(a.test)
     src = read_src(a.src)
     nsrc = len(src)
@@ -206,7 +211,7 @@ def main():
             ty, tcb, tcr = aligned(k)
             sy, scb, scr = split422p(src[idx])
             for (c0, c1) in bar_cols:
-                r = slice(60, 540)
+                r = slice(60, H - 36)
                 ys_l.append(sy[r, c0:c1].mean())
                 yt_l.append(ty[r, c0:c1].mean())
                 cs_l.append(complex(scb[r, c0 // 2:c1 // 2].mean() - 128, scr[r, c0 // 2:c1 // 2].mean() - 128))
@@ -254,8 +259,8 @@ def main():
                 acc.add(seg, "xlum", float(np.sqrt((bp[m] ** 2).mean())))
         # bars: overshoot at luma steps, chroma transition width
         if seg == "bars" and 5 <= idx < 45:
-            prof = fy[60:540].mean(axis=0)
-            sprof = sy[60:540].mean(axis=0)
+            prof = fy[60:H - 36].mean(axis=0)
+            sprof = sy[60:H - 36].mean(axis=0)
             osh = []
             for i in range(1, 8):
                 e = i * W // 8
@@ -271,7 +276,7 @@ def main():
                 acc.add(seg, "overshoot_pct", float(np.mean(osh)))
             # Cr profile red (bar 5) -> blue (bar 6): 10-90 % width in luma pixels
             for plane, sp in ((fcr, scr), (fcb, scb)):
-                cp = plane[60:540].mean(axis=0)
+                cp = plane[60:H - 36].mean(axis=0)
                 e = 6 * W // 16  # chroma sample of the 5/6 boundary
                 a0, a1 = cp[e - 12:e - 5].mean(), cp[e + 5:e + 12].mean()
                 if abs(a1 - a0) > 20:
