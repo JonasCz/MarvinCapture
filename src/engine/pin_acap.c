@@ -597,13 +597,14 @@ static void lock_period(pin_acap_t *a, uint64_t per, int64_t x)
  * 2026-12-19, after fields with F stuck, F came inverted for a few fields: by the frame counter on
  * the picture the alternation was right, F was not). PAR_FOLLOW field starts in a row whose F
  * disagrees: F is followed (the source's field order changed); likewise at once while unlocked
- * (a new recording) or for the first field. */
+ * (a new recording), after a dead field (sync loss, CLK, too long without a start) or for the
+ * first field. */
 #define PAR_FOLLOW 4
 static void begin_pending(pin_acap_t *a, int vend)
 {
     const pin_acap_config_t *c = &a->c;
     unsigned F = a->pend_F;
-    if (a->have_field && !a->st.unlocked && F != (a->cur_F ^ 1) && ++a->par_miss < PAR_FOLLOW) {
+    if (a->have_field && !a->fld_dead && !a->st.unlocked && F != (a->cur_F ^ 1) && ++a->par_miss < PAR_FOLLOW) {
         a->st.parity_alt++;
         F = a->cur_F ^ 1;
     } else {

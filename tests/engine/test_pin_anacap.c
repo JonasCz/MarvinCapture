@@ -73,6 +73,7 @@ typedef struct {
     uint64_t audio_from;            /* samples before this position are not checked (start fill) */
     uint64_t audio_total;
     uint64_t fill_slots;
+    uint64_t transport_slots;       /* slots whose frame saw transport losses (slot.transport_loss) */
     uint64_t raw_bytes;
     pin_anacap_t *c;
 } rec_t;
@@ -123,6 +124,7 @@ static void on_slot(void *user, const pin_anacap_slot_t *s)
         r->concealed[i] = s->rows_patched;
         r->missing[i] = s->rows_missing;
         r->how[i] = s->conceal;
+        r->transport_slots += s->transport_loss != 0;
         static const unsigned rr[4] = { 10, 11, 100, 101 };
         for (unsigned j = 0; j < 4; j++)
             r->row_state[i][j] = s->rows && rr[j] < s->height ? s->rows[rr[j]] : 0xff;
@@ -204,12 +206,17 @@ static int64_t ntsc_pairs(double frames)
 
 /* ------------------------------------------------------------------ acap tests */
 
-static void test_acap_clean(int ntsc)
+static void test_acap_clean(int ntsc, int no_lock)
 {
     rec_t r;
     rec_init(&r, ntsc);
     pin_anacap_t *c = mk(&r, PIN_ANACAP_ACAP, ntsc, NULL, NULL);
     CHECK(c != NULL, "new");
+    if (no_lock) {
+        /* the decoder's own status says not locked (no signal, the SAA7113 free-running): the
+         * frames are shown (PASS) but every slot is V_UNLOCKED and none counts as good */
+        pin_anacap_set_decoder_lock(c, 0);
+    }
     asyn_t s;
     asyn_init(&s, ntsc, 0);
     s.on_record = to_record;
@@ -227,12 +234,16 @@ static void test_acap_clean(int ntsc)
     /* slot k holds frame k */
     unsigned good = 0;
     for (unsigned k = 0; k < r.n && k < frames; k++) {
-        if (r.frame_no[k] == (int64_t)k && r.flags[k] == 0)
+        if (r.frame_no[k] == (int64_t)k && r.flags[k] == (no_lock ? (unsigned)PIN_ANACAP_V_UNLOCKED : 0u))
             good++;
         else
             printf("  slot %u: frame %lld flags %x\n", k, (long long)r.frame_no[k], r.flags[k]);
     }
     CHECKEQ(good, frames, "slot k = frame k, good");
+    CHECKEQ(st->slots_good, no_lock ? 0 : st->slots, "no lock: not good");
+    CHECKEQ(st->slots_unlocked, no_lock ? st->slots : 0, "no lock: unlocked");
+    CHECKEQ(r.transport_slots, 0, "nothing lost on the way");
+    CHECKEQ(st->fields_vcut + st->fields_dead + st->unlocks, 0, "clean: fields as the decoder started them");
     CHECKEQ(st->lines_long + st->lines_short + st->lines_missing + st->audio_fill + st->sync_losses, 0, "no faults");
     CHECKEQ(st->slots_repeated + st->slots_damaged, 0, "no repeats");
     CHECKEQ(pin_anacap_acap_stats(c)->malformed, 0, "no malformed records");
@@ -406,6 +417,7 @@ static void test_acap_losses(void)
     CHECKEQ(st->lines_vdrop, 4, "VDROP lines");
     CHECKEQ(st->fpga_dropped_records, 2, "FPGA drops from the packet headers");
     CHECK(st->slots_damaged >= 2, "frames with missing rows: damaged");
+    CHECK(r.transport_slots >= 2, "their frames saw transport losses (the drop hint: USB)");
     CHECKEQ(st->slots_black, 0, "no black slot");
     CHECKEQ(st->slots, r.n, "slots");
     pin_anacap_free(c);
@@ -1090,8 +1102,9 @@ int main(int argc, char **argv)
 {
     if (argc >= 3 && !strcmp(argv[1], "--write-dump"))
         return write_dump(argc, argv);
-    test_acap_clean(0);
-    test_acap_clean(1);
+    test_acap_clean(0, 0);
+    test_acap_clean(0, 1);
+    test_acap_clean(1, 0);
     test_acap_flags();
     test_acap_policy();
     test_acap_losses();
