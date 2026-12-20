@@ -868,15 +868,17 @@ static void device_off(pin_playout_t *p)
     wr(p, PIN_FPKT_REG_CTRL, 0);
 }
 
-static void status_poll(pin_playout_t *p, pin_anaplay_t *ap)
+/* 1 when the image's status (its TL) was read */
+static int status_poll(pin_playout_t *p, pin_anaplay_t *ap)
 {
     uint8_t blk[PIN_APLAY_STATUS_BYTES];
     pin_aplay_status_t st;
     if (wr(p, PIN_APLAY_REG_CMD, PIN_APLAY_CMD_LATCH) != 0 ||
         p->hw.reg_read(p->hw.user, PIN_APLAY_REG_STATUS, blk, sizeof(blk)) != 0 ||
         pin_aplay_status_decode(&st, blk, sizeof(blk)) != 0)
-        return;
+        return 0;
     pin_anaplay_status(ap, &st);
+    return 1;
 }
 
 static void publish(pin_playout_t *p, const pin_anaplay_stats_t *a, int ntsc)
@@ -943,6 +945,18 @@ static void play(pin_playout_t *p)
 
     uint64_t frames_max = p->o.seconds > 0 ? (uint64_t)(p->o.seconds * (ntsc ? 30000.0 / 1001.0 : 25.0) + 0.5) : 0;
     uint64_t pushed = 0, last_poll = 0, audio_pushed = 0;
+    /* The lead is bounded in TIME, not only in bytes. The transfer pool holds the aplay row's
+     * queued_ms of the stream at its raw rate (21.6 MB/s); the image takes the stream at the
+     * timeline's pace, so with the line coding (aplay-image.md 3.5: 3-10x fewer bytes) the same pool
+     * held seconds of timeline: the last transfers waited longer than the 2 s transfer timeout and
+     * the playout failed "transfer timed out" after ~3 s (700, 2026-12-20). So lines are made only
+     * while the host's TL is less than queued_ms ahead of the image's TL: the status read every
+     * 200 ms, advanced by the line rate since (the image's timeline runs at that rate, underruns
+     * included). Without a status (none read yet, or the reads fail) only the pool bounds it. */
+    const double line_rate = ntsc ? 525.0 * 30000.0 / 1001.0 : 15625.0;   /* lines per second */
+    const uint64_t lead_max = (uint64_t)((q.queued_ms ? q.queued_ms : 250u) * line_rate / 1000.0);
+    uint64_t status_ms = 0;
+    int status_ok = 0;
     int source_end = 0;
     unsigned spf_max = ntsc ? 1602 : 1920;
     int16_t *abuf = malloc((size_t)spf_max * 4);
@@ -995,6 +1009,10 @@ static void play(pin_playout_t *p)
                 break;
             }
             streaming = 1;
+            if (status_poll(p, ap)) {   /* the image's TL from the start: the lead bound needs it */
+                status_ok = 1;
+                status_ms = last_poll = mono_ms();
+            }
             pthread_mutex_lock(&p->mu);
             p->st.state = PIN_PLAYOUT_PLAYING;
             p->st.ntsc = ntsc;
@@ -1015,7 +1033,15 @@ static void play(pin_playout_t *p)
             break;
         }
         int made = 0;
-        if (p->cq_n < 2) {
+        int lead_ok = 1;
+        {
+            const pin_anaplay_stats_t *ls = pin_anaplay_stats(ap);
+            if (status_ok && ls->have_status) {
+                uint64_t fpga = ls->fpga_tl + (uint64_t)((double)(mono_ms() - status_ms) * line_rate / 1000.0);
+                lead_ok = ls->tl < fpga + lead_max;
+            }
+        }
+        if (p->cq_n < 2 && lead_ok) {
             int low = p->hw.out_inflight(p->hw.user) < 2;
             unsigned max = 64;
             if (source_end) {
@@ -1033,7 +1059,10 @@ static void play(pin_playout_t *p)
         uint64_t now = mono_ms();
         if (now - last_poll >= 200) {
             last_poll = now;
-            status_poll(p, ap);
+            if (status_poll(p, ap)) {
+                status_ok = 1;
+                status_ms = now;
+            }
             publish(p, pin_anaplay_stats(ap), ntsc);
         }
         t[3] = mono_us();
