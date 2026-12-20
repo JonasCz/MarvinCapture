@@ -3783,13 +3783,18 @@ static int waiting_first_frame(const pin_session_t *s)
            !s->rewind_before_capture;
 }
 
-/* Where the no-signal timeout counts from: the last frame, or for a capture waiting for its
- * first frame the PLAY it sent, whichever is later. Caller holds the lock. */
+/* Where the no-signal time counts from: the last frame; for a capture waiting to begin (for its
+ * first frame, or for the stream kind) its start, or the PLAY it sent, if later: the time before
+ * the capture (bring-up, a stopped deck) is not the capture's. Caller holds the lock. */
 static double idle_since(const pin_session_t *s)
 {
-    if (waiting_first_frame(s) && s->start_play_s > s->last_data_s)
-        return s->start_play_s;
-    return s->last_data_s;
+    double t = s->last_data_s;
+    if (s->state == PIN_STATE_READY && s->capture_want_start && !s->rewind_before_capture &&
+        s->capture_req_s > t)
+        t = s->capture_req_s;
+    if (waiting_first_frame(s) && s->start_play_s > t)
+        t = s->start_play_s;
+    return t;
 }
 
 /* Called right after a CAPTURE_START command, and again from dv_on_unit()/
@@ -3927,6 +3932,7 @@ static int handle_inline_commands(pin_session_t *s, uint16_t camera_node)
         pin_closer_take_failure(s->closer, NULL, NULL, 0);
         s->capture_began = 0;
         s->capture_want_start = 1;
+        s->capture_req_s = pin_session_now();
         s->rewind_before_capture = 0;
         s->rewind_done = 0;
         s->start_play_sent = 0;
@@ -5600,6 +5606,7 @@ static void replay_stats(pin_session_t *s, double *last)
     *last = now;
     if (s->state == PIN_STATE_CAPTURING && s->capture_start_s > 0)
         s->elapsed_s = now - s->capture_start_s;
+    s->idle_s = now - idle_since(s);
     closer_collect_counts(s);
     if (!s->writer)
         return;
@@ -5864,7 +5871,14 @@ static int replay_run(pin_session_t *s)
     s->loop_stop = 0;
     while (!s->loop_stop) {
         if (handle_inline_commands(s, 0)) { s->loop_stop = 1; break; }
-        if (pin_session_now() < hold_until) { sleep_ms(10); continue; }
+        if (pin_session_now() < hold_until) {
+            /* a unit that sends nothing yet: its status goes on (the no-signal time) */
+            pin_session_lock(s);
+            replay_stats(s, &stats_t);
+            pin_session_unlock(s);
+            sleep_ms(10);
+            continue;
+        }
 
         pin_session_lock(s);
         capture_guard(s, 0);

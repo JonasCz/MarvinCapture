@@ -376,6 +376,8 @@ struct pin_session {
     double deck_cmd_done_s;       /* when the last transport command was answered */
     int rewind_done;              /* CAPTURE_START: the rewind-to-start has finished */
     int start_play_sent;          /* CAPTURE_START: PLAY already sent for this capture */
+    double capture_req_s;         /* CAPTURE_START: when it came; the no-signal time of a capture
+                                     waiting to begin counts from it (idle_since()) */
     double start_play_s;          /* when (maybe_begin_capture()): the no-signal timeout of a
                                      capture still waiting for its first frame counts from it */
     int rewind_failed;            /* the deck refused or did not answer that rewind's REW */

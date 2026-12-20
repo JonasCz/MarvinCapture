@@ -19,7 +19,9 @@
 /*
  * ctest: a capture stopped while it waits for its first frame (the replay holds the first byte
  * back for 60 s, there is no timeout for that wait). The API shows it as capturing, the
- * stop takes effect at once: state READY, stop reason USER, no video, no file on disk.
+ * stop takes effect at once: state READY, stop reason USER, no video, no file on disk. While it
+ * waits, the no-signal time counts from the capture's start, not from the session's (the status line
+ * once said "no signal 0:14" right after PLAY: the bring-up and the wait before the capture).
  *
  * Usage: test_replay_stop_waiting <dv-ntsc.dv>
  */
@@ -34,6 +36,7 @@ int main(int argc, char **argv)
     pin_test_setenv("PIN_REPLAY_HOLD_MS", "60000");
     pin_session_t *s = pin_test_open_replay(argv[1]);
     pin_test_prepare_dv(s);
+    pin_test_sleep_ms(2500);   /* the session idles without a signal before the capture starts */
     pin_capture_opts_t opts;
     pin_capture_opts_defaults(&opts);
     strncpy(opts.path, "stop_waiting_cap", sizeof(opts.path) - 1);
@@ -47,6 +50,13 @@ int main(int argc, char **argv)
     pin_get_status(s, &snap);
     CHECK(snap.state == PIN_STATE_CAPTURING);
     CHECK_EQ_I(snap.frames, 0);
+    CHECK(!snap.signal);
+    printf("waiting: no signal for %.2f s\n", snap.idle_s);
+    CHECK(snap.idle_s >= 0.3 && snap.idle_s < 2.0);   /* since the start (~0.5 s), not the open (~3 s) */
+    char line[256];
+    pin_format_status_line(&snap, line, sizeof(line));
+    printf("status: %s\n", line);
+    CHECK(strstr(line, "(no signal 0:00)") || strstr(line, "(no signal 0:01)"));
 
     CHECK(pin_capture_stop(s) == PIN_OK);
     pin_test_wait_state(s, PIN_STATE_READY, PIN_STATE_ERROR, 3000, &snap);
