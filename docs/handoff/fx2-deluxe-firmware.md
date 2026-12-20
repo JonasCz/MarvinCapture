@@ -67,7 +67,7 @@ Byte diff of 0x0060-0x01AF against `ee700.bin` (`fx2_portmap.py --desc-diff`) â€
   descriptor layout at 0x0060) or the core switches the Deluxe to a fixed/derived GUID. To compare on the device:
   the GUID the CLI logs for a Deluxe today. **Measured 2026-12-18 (round 8): `ffff0101 0909a4a4`**: the
   even-address bytes of the prediction, each twice (a single-byte 0xA0 read at an odd address returns the
-  byte below it); still a constant for every Deluxe ([../hardware.md](../hardware.md), MovieBox Deluxe).
+  byte below it); still a constant for every Deluxe ([../hardware.md](../reference/hardware.md), MovieBox Deluxe).
 - **The real per-unit GUID is in the C0 ID EEPROM** (round 10, 2026-12-18, read-only dump with op 02,
   `build/hw-tests-2026-12-18-r10/deluxe-c0-eeprom.txt`): a 24C01 (128 bytes, mirrored at 0x80), C2 header
   `c2 2304 0206` + a small boot stub at 0x00-0x5B, zeros to 0x6F, then
@@ -111,7 +111,7 @@ Byte diff of 0x0060-0x01AF against `ee700.bin` (`fx2_portmap.py --desc-diff`) â€
   **Re-enumerates** (0x0847-0x088D): if no SETUP yet, sub 0x0003 sets USBCS |= 0x0A (DISCON + RENUM), waits
   **1500 ms** (0x0016: R6:R7 = 0x05DC), clears USBIRQ/EPIRQ, drops DISCON; then spins up to 0x00049240 loop
   passes waiting for SUDAV and repeats the pulse if none arrived. (700: 0.45 s.) Matches the measured 2-3 s
-  until the Deluxe answers after the download (docs/hardware.md).
+  until the Deluxe answers after the download (docs/reference/hardware.md).
 - Main loop 0x089B: SETUP -> SetupCommand; suspend (0x11E2: WAKEUPCS, SUSPEND, PCON.0) with remote wakeup
   via USBCS.0 pulse (0x113D, 20 ms); **PC6 gate (0x08CF): every pass, PC6 = 1 -> USBCS.DISCON = 0
   (connected), PC6 = 0 -> DISCON = 1 (the device leaves the bus)**; then TD_Poll. OEC = 0 so PC6 is an input.
@@ -207,7 +207,7 @@ nCONFIG low >= 40 Âµs.
 
 ## 8. I2C [V]
 
-Runtime 100 kHz (I2CTL never written). Our firmware 0.7 runs the Deluxe at 400 kHz like every board (`I2C_START_400K` 1, the host sets 400 kHz too; the ID EEPROM read has no 100 kHz exception any more, `I2C_EE_100K` 0): the ID EEPROM is an ST M24C01-W (400 kHz at 2.5-5.5 V) and the owner measured VCC 3.3 V with 2.7 kOhm pull-ups (2026-12-19; numbers in fx2-own-firmware.md section 21). Fallback: settings `[USB] deluxe_i2c_khz=100`. The whole 128-byte ID EEPROM can be read over USB with `MarvinFpgaTool ee-dump` through our firmware (docs/fpga-tool.md; keep it as `docs/datasheets/fx2-eeprom/deluxe-<serial>.bin`). Transactions the firmware starts by itself: **0x50 read** (EEPROM PID,
+Runtime 100 kHz (I2CTL never written). Our firmware 0.7 runs the Deluxe at 400 kHz like every board (`I2C_START_400K` 1, the host sets 400 kHz too; the ID EEPROM read has no 100 kHz exception any more, `I2C_EE_100K` 0): the ID EEPROM is an ST M24C01-W (400 kHz at 2.5-5.5 V) and the owner measured VCC 3.3 V with 2.7 kOhm pull-ups (2026-12-19; numbers in fx2-own-firmware.md section 21). Fallback: settings `[USB] deluxe_i2c_khz=100`. The whole 128-byte ID EEPROM can be read over USB with `MarvinFpgaTool ee-dump` through our firmware (docs/reference/fpga-tool.md; keep it as `docs/datasheets/fx2-eeprom/deluxe-<serial>.bin`). Transactions the firmware starts by itself: **0x50 read** (EEPROM PID,
 once at TD_Init) and **0x78 (8-bit 0xF0) sub 8, read 8 bytes** every >= 10 USB frames in alt 2 while PA3 = 0
 (0x0A7C). It **never writes an EEPROM by itself**; the dead block at 0x103C (no callers; I2C wait helper) is not
 reachable. The host can still write any address through op 01 â€” including **0xA0 (the 0x50 PID EEPROM)**: the

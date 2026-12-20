@@ -96,6 +96,17 @@ for f in MarvinCapture.app MarvinCaptureCLI libmarvin-core.dylib libusb-1.0.0.dy
     [[ -e "${DIST}/${f}" ]] || die "${DIST}/${f} is missing; run scripts/build.sh (or leave out --skip-build)"
 done
 codesign --verify --deep --strict "${DIST}/MarvinCapture.app" || die "MarvinCapture.app has no valid signature"
+# exactly the shipped FPGA images, each the one the manifest lists (CLI payload and the app's copy)
+"${ROOT}/scripts/app-images.sh" --verify "${DIST}/firmware" || die "the FPGA images in dist/firmware are not the shipped set"
+"${ROOT}/scripts/app-images.sh" --verify "${DIST}/MarvinCapture.app/Contents/Resources/firmware" ||
+    die "the FPGA images in MarvinCapture.app are not the shipped set"
+# the software video decoder (the CLI payload gets it too; the app has it in Contents/Frameworks)
+DECODER_LIBS=()
+for f in "${DIST}"/libmarvindecode*.dylib; do
+    [[ -e "${f}" ]] && DECODER_LIBS+=("$(basename "${f}")")
+done
+[[ ${#DECODER_LIBS[@]} -gt 0 ]] ||
+    echo "WARNING: no software decoder library in dist (rustup + a nightly toolchain build it): the package's Software decoder choice will say it is not installed" >&2
 
 # --- 2. Stage the two payloads ---------------------------------------------------------
 step "Staging"
@@ -111,13 +122,13 @@ codesign --force --sign - "${STAGE}/app/MarvinCapture.app"
 codesign --verify --deep --strict "${STAGE}/app/MarvinCapture.app"
 
 LIBDIR="${STAGE}/cli/lib/marvincapture"
-for f in MarvinCaptureCLI libmarvin-core.dylib libusb-1.0.0.dylib; do
+for f in MarvinCaptureCLI libmarvin-core.dylib libusb-1.0.0.dylib ${DECODER_LIBS[@]+"${DECODER_LIBS[@]}"}; do
     ditto --norsrc --noextattr "${DIST}/${f}" "${LIBDIR}/${f}"
 done
 ditto --norsrc --noextattr "${DIST}/firmware" "${LIBDIR}/firmware"
 install -m 755 "${RES}/uninstall.sh" "${LIBDIR}/uninstall.sh"
 # arm64 needs a signature on every binary; ad-hoc is enough (build.sh's output already has one).
-for f in MarvinCaptureCLI libmarvin-core.dylib libusb-1.0.0.dylib; do
+for f in MarvinCaptureCLI libmarvin-core.dylib libusb-1.0.0.dylib ${DECODER_LIBS[@]+"${DECODER_LIBS[@]}"}; do
     codesign --force --sign - "${LIBDIR}/${f}" 2>/dev/null
 done
 # relative symlink: the CLI resolves @loader_path and firmware/ through the real path

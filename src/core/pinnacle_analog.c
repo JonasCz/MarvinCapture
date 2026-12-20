@@ -18,7 +18,7 @@
 
 /*
  * The SAA7113 video decoder's register values (input, standard, picture controls), pure: no device
- * access. The values come from the vendor driver MarvinAVS64.sys (docs/analog.md); our analog
+ * access. The values come from the vendor driver MarvinAVS64.sys (docs/reference/analog.md); our analog
  * images (acap / araw) program the decoder with them over our FX2 firmware's I2C
  * (MarvinFpgaTool fw-acap-capture; the app's analog modes later). The vendor Capture image's
  * capture path that used to live here was removed with the vendor images (2026-12-19).
@@ -171,12 +171,12 @@ uint8_t pinnacle_saa7113_reg(const pinnacle_analog_config_t *cfg, uint8_t reg)
          * off); bit5 FOET, forced odd/even toggle; bits 4:3 HTC, 01 = VTR timing (tape
          * sources; the vendor default) or, with fast_lock, 11 = fast locking (the vendor's VCR
          * mode off; for stable sources: on a worn tape it lost no fewer frames and gave more
-         * line-to-line jitter, docs/analog.md "Worn tapes"). FOET is on, as in the vendor's
+         * line-to-line jitter, docs/reference/analog.md "Worn tapes"). FOET is on, as in the vendor's
          * init table (0xb8, whose HTC bits its VCR-mode setter then changes, giving 0xa8): the
          * field ID toggles every field even when the decoder thinks the source is not
          * interlaced. Without it a worn tape whose sync makes the decoder drop INTL for a
          * moment loses a whole frame (presumably the FPGA waits for the field ID it expects);
-         * with it, those frames come through (docs/analog.md, "Worn tapes"). */
+         * with it, those frames come through (docs/reference/analog.md, "Worn tapes"). */
         uint8_t v = (uint8_t)((cfg->fixed_field_rate ? 0 : 0x80) | 0x20 | (p->fast_lock ? 0x18 : 0x08));
         return is60 ? (uint8_t)(v | 0x40) : v;
     }
@@ -226,16 +226,6 @@ uint8_t pinnacle_saa7113_reg(const pinnacle_analog_config_t *cfg, uint8_t reg)
         return (uint8_t)(0x0c | (p->force_colour ? 1 : 0));
     default:
         return 0;
-    }
-}
-
-void pinnacle_analog_expand_line(uint8_t *dst, const uint8_t *src, size_t macropixels)
-{
-    /* Y0 U Y1 V -> Y0 U Y0 V  Y1 U Y1 V: each pixel twice, with its chroma. */
-    for (size_t i = 0; i < macropixels; i++, src += 4, dst += 8) {
-        uint8_t y0 = src[0], u = src[1], y1 = src[2], v = src[3];
-        dst[0] = y0; dst[1] = u; dst[2] = y0; dst[3] = v;
-        dst[4] = y1; dst[5] = u; dst[6] = y1; dst[7] = v;
     }
 }
 

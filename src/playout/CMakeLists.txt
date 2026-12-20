@@ -15,7 +15,7 @@
 # along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 # The hardware-free playout modules: the AV/C target and virtual deck, the IEC 61883 packetizer,
-# the CSR/config ROM, the tape, the script and the format switch policy (docs/playout.md), the
+# the CSR/config ROM, the tape, the script and the format switch policy (docs/reference/playout.md), the
 # tunnel link's target side (pout_tun_link) and the two-thread runner (pout_runner: the session on a
 # producer thread, the link served on the other). MarvinFpgaTool fw-dv-out (phase 3, dvout image)
 # builds on these modules.
@@ -35,6 +35,10 @@ target_include_directories(pinnacle_playout_pure PUBLIC ${CMAKE_CURRENT_SOURCE_D
 # Threads: pout_runner.
 target_link_libraries(pinnacle_playout_pure PUBLIC pinnacle_engine_pure pinnacle_core Threads::Threads)
 target_compile_features(pinnacle_playout_pure PUBLIC c_std_11)
+if(WIN32)
+    # pout_runner: timeBeginPeriod (a 1 ms pump gap needs a 1 ms timer)
+    target_link_libraries(pinnacle_playout_pure PUBLIC winmm)
+endif()
 
 if(PIN_BUILD_TESTS)
     file(GLOB _pout_tests CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/tests/playout/test_*.c)

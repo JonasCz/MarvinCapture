@@ -114,6 +114,8 @@ final class Core {
     static native int apiVersion();
     static native String versionString();
     static native String appVersion();
+    /** What the app is, for the About box (the core's text, the same in every GUI). */
+    static native String appAbout();
     static native String strerror(int status);
     static native String noDevicesHint();
     static native int setAppDirs(String config, String runtime, String temp);

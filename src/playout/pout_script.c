@@ -51,7 +51,7 @@ const char *pout_script_help_text(void)
         "  --realtime               with --dry-run: pace like the bus instead of as fast as possible\n"
         "  --stay                   keep serving the virtual deck after the actions, until Ctrl-C\n"
         "  --switch KIND=gap:SEC,blank:SEC,reset:0|1,restart:0|1\n"
-        "                           for experiments: change what the player does when the tape changes format (KIND: std = DV PAL/NTSC, hdv-format = 1080i/720p, kind = DV/HDV; gap = seconds without packets, blank = seconds of empty packets after it, reset = initiate a bus reset, restart = restart the stream). Can be given several times; docs/playout.md.\n"
+        "                           for experiments: change what the player does when the tape changes format (KIND: std = DV PAL/NTSC, hdv-format = 1080i/720p, kind = DV/HDV; gap = seconds without packets, blank = seconds of empty packets after it, reset = initiate a bus reset, restart = restart the stream). Can be given several times; docs/reference/playout.md.\n"
         "\n"
         "Actions:\n"
         "  --play --pause --stop --ff --rew\n"

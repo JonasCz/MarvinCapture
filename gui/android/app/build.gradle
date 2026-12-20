@@ -64,9 +64,9 @@ def stageNativeLibs = tasks.register('stageNativeLibs', Sync) {
 }
 
 // Our FPGA images as assets (the app copies them to its files dir at first start): the firmware/
-// directory scripts/build-android-native.sh puts in dist (scripts/app-images.sh: the images that
-// are built). The images are the same for every ABI: the first one's are taken. The FX2 firmware
-// is inside the core library.
+// directory scripts/build-android-native.sh puts in dist and verifies (scripts/app-images.sh --phone:
+// the images a phone uses, no araw). The images are the same for every ABI: the first one's are
+// taken. The FX2 firmware is inside the core library.
 def stageAssets = tasks.register('stageAssets', Sync) {
     into assetStage
     if (!abis.isEmpty()) {

@@ -5,7 +5,7 @@ description: How the session engine drives the camera/deck during a DV/HDV captu
 
 # Deck / capture flow (src/engine/pin_session.c, pin_deck.c)
 
-Details and the AV/C byte values: `docs/deck-control.md` ("Capture flow in the
+Details and the AV/C byte values: `docs/reference/deck-control.md` ("Capture flow in the
 session engine"). The traps:
 
 - **Send deck commands only with `deck_send()`.** `pin_deck_async_t` is one
@@ -17,7 +17,7 @@ session engine"). The traps:
   a real 1394 link; replay sessions skip `dv_tick()`'s deck part. Unit tests cover
   only the pure parts (`tests/engine/test_pin_deck.c`). Anything else needs the
   camera: say in the commit/report what was reasoned and not verified, and
-  list it under "Capture flow" in `docs/deck-control.md`.
+  list it under "Capture flow" in `docs/reference/deck-control.md`.
 - **ACCEPTED is not done.** A status query right after REW/STOP can report the old
   mode; BOT/stopped is trusted only 3 s after the command was acknowledged
   (`deck_cmd_done_s`). NOT_IMPLEMENTED (08) echoes the command: never map it to a

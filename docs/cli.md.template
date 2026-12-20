@@ -12,23 +12,21 @@ terminal the CLI wraps it to the window width; piped, it is left unwrapped.
 
 `-i svideo` and `-i composite` capture through our own analog images: `acap` (the decoder chip's
 picture, BT.656) by default, `araw` (raw samples, decoded by this program) with `--decoder
-software` (PAL S-Video; not on phones). Nothing in this version has run on a unit yet (round 13).
+software` (PAL S-Video; not on phones).
 What a frame shows when parts of it are lost (lost USB packets, damaged lines) follows the
 settings file's `[Analog]` keys: `conceal_heavy_percent` (50: more than this share of rows bad
 counts as heavy), `conceal_light` (patch: the bad rows from the frame before), `conceal_heavy`
 (repeat: the frame before whole), `conceal_missing` (repeat), `conceal_novideo` (black); each one
-of `patch`, `repeat`, `black`, `pass`. A replay of an analog USB dump (`MarvinFpgaTool
-fw-acap-capture --raw FILE`) runs through the same path: `-d FILE -i composite`.
+of `patch`, `repeat`, `black`, `pass`.
 
 ## Not in this version
 
-DV/HDV and analog playout from the CLI (the former `MarvinPlayoutDV` and `MarvinPlayoutAnalog`) are
-not in this version; the core has an analog playout API (`pin_playout_*`, the aplay image) that no
-program uses yet; see [playout.md](playout.md) and [playout-analog.md](playout-analog.md).
+Playout (sending DV/HDV out over FireWire, or analog out on the models with outputs) is not in the
+command line yet.
 
 ## FPGA images
 
-`MarvinCaptureCLI` loads our own FX2 firmware and FPGA images, no vendor files. The images are
+`MarvinCaptureCLI` loads MarvinCapture's own FX2 firmware and FPGA images. The images are
 looked for in this order: the folder set with `pin_set_firmware_dir()`, the settings key
 `Paths/firmware_dir`, `firmware/` next to the core library, `firmware/` next to the executable,
 then, in a development build, the source tree (`fpga/<image>/out/<name>.rbf`). See [usage.md](usage.md#fpga-images-and-firmware).

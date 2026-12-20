@@ -1,5 +1,11 @@
 # HDV capture
 
+> **Reference.** HDV capture runs on our own `dv` FPGA image (the same image and start sequence
+> as DV; the host reassembles the MPEG-2 transport stream). The framing sections below describe the
+> earlier version, which ran on Pinnacle's FPGA design (EP 0x88, [protocol.md](protocol.md)); our
+> image's stream is [handoff/stream-format.md](../handoff/stream-format.md). The HDV findings (the
+> source packets, the TS checks, the camera behaviour) still hold.
+
 Status as of **2026-09-25**. HDV over the FireWire port works with the same
 hardware, the same unmodified FPGA bitstream and the same start sequence as DV.
 Only the host-side reassembly is different. Read
@@ -104,7 +110,7 @@ memory (`src/engine/pin_holdback.h`), so the cut is back-dated exactly: the new 
 starts with the PAT, the PMT (and the title's SDT, see above), then the picture that
 opens the GOP where the new timecode begins (with its sequence header), and decodes from
 its first packet; the previous file ends with the picture before it. The 1 s / 1 MB
-minimum for a new file ([usage.md](usage.md)) counts pictures at the stream's frame
+minimum for a new file ([usage.md](../usage.md)) counts pictures at the stream's frame
 rate. A camera that writes 00:00:00:00 in every GOP header gives no timecode split.
 
 The camera's clock is a break too: the DTS of the video PES that opens each GOP
@@ -236,7 +242,7 @@ picture. Pulldown (`repeat_first_field`, 720p24 in 60p) is timed as one frame pe
   gate (PAT/PMT, then a picture with a sequence header; PIDs and continuity counters
   learnt afresh). The session then confirms the new kind over its own cool-down (3 GOPs,
   or 5 DV frames) and starts a new file in the other kind's format and extension from
-  the first unit of the new kind ([usage.md](usage.md#running-a-capture)); on standard
+  the first unit of the new kind ([usage.md](../usage.md#running-a-capture)); on standard
   output the capture ends instead.
 - **1080i <-> 720p, or another frame rate.** A change of the sequence header's size,
   frame rate or `progressive_sequence` counts after 3 GOPs in a row say it (a single
@@ -308,7 +314,7 @@ reads, with timecode-driven starts and stops (`--wait timecode=HH:MM:SS:FF`).
   about 5 s in. Cause: a filesystem flush blocked the thread that keeps the
   USB queue full, the FPGA's receive FIFO overran and dropped bus cycles. Not
   the camera, not the bus. the capture now decouples disk writes from USB reads;
-  see [usage.md](usage.md#the-usb-thread-must-never-wait-on-the-disk)
+  see [usage.md](../usage.md#the-usb-thread-must-never-wait-on-the-disk)
   for the evidence and the A/B. A hole, if one ever occurs, is kept as received
   and only counted (TS has no fixed-size unit to zero-pad, unlike DV).
 - **Live mode only.** As with DV, this receives whatever the camera transmits.

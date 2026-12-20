@@ -26,8 +26,7 @@ final class About {
 
     static String text() {
         return Core.versionString() + " (API " + Core.apiVersion() + ")\n\n"
-                + "Open driver and capture app for the Pinnacle Studio 500-USB family: DV and HDV over "
-                + "FireWire, S-Video and composite.\n\n"
+                + Core.appAbout() + "\n\n"
                 + "Copyright (C) 2026 Jonas Cz. Free software under the GNU Affero General Public License v3.0 "
                 + "(AGPL-3.0): you may use, study, share and change it; a changed version you offer to others "
                 + "must come with its source. No warranty.\n\n"

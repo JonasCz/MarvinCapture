@@ -33,6 +33,8 @@
 #include "pinnacle_fx2fw.h"
 #include "pinnacle_bringup.h"
 #include "pinnacle_bootee.h"
+#include "pinnacle_fx2fw_restore.h"
+#include "pinnacle_fx2ram_files.h"
 #include "pinnacle_mode.h"
 #include "pinnacle_cfg_guard.h"
 #include "p1394_transport_i2c_fx2fw.h"

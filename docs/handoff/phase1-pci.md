@@ -265,7 +265,7 @@ trigger and pre-trigger history.
   against an emulated FW322 with random pad permutations), `src/core/pinnacle_pciprobe.{c,h}` (tunnel
   over I2C with a start-count check against repeated I2C writes, the session: checks, alt 1, Trhfa,
   enable / off, alt 3), `MarvinFpgaTool pci-status | pci-off | pci-scan | pci-discover [--mem] | pci
-  OP.. | pci-trace` ([../fpga-tool.md](../fpga-tool.md)).
+  OP.. | pci-trace` ([../fpga-tool.md](../reference/fpga-tool.md)).
 
 **Findings while building the discovery (from the FW322 07 T100 / 06 data sheets):**
 

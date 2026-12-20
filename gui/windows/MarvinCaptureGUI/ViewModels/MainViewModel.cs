@@ -25,8 +25,6 @@ public sealed partial record StdItem(PinStd Std, string Name)
 /// </summary>
 public sealed partial class MainViewModel : ObservableObject, IDisposable
 {
-    private const string DefaultDeviceName = "Pinnacle Studio 500-USB";
-
     // ================================================================== devices
 
     public ObservableCollection<DeviceItemViewModel> Devices { get; } = new();
@@ -1345,7 +1343,7 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         DeckAvailable = !IsDvInput || st.CameraPresent != 0;
         DeckCanEject = IsDvInput ? st.DeckCanEject : 0;
 
-        WindowTitle = Native.FormatWindowTitle(in st, SelectedDevice?.DisplayName ?? DefaultDeviceName);
+        WindowTitle = Native.FormatWindowTitle(in st, SelectedDevice?.DisplayName);
     }
 
     /// <summary>

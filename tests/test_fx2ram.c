@@ -21,6 +21,7 @@
  * FX2 that fails the test on any transfer a real one must never get. */
 
 #include "pinnacle_fx2ram.h"
+#include "pinnacle_fx2ram_files.h"
 
 #include <stdio.h>
 #include <stdlib.h>

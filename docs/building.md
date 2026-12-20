@@ -100,16 +100,20 @@ MarvinCaptureGUI.exe, *.dll, *.xbf ...   the GUI (self-contained, unpackaged)
 marvin-core.dll, libusb-1.0.dll          the native core
 libwinpthread-1.dll                      runtime DLL the core imports
 MarvinCaptureCLI.exe                     the command-line program (shares the DLL and firmware\)
-MarvinFpgaTool.exe                       developer tool for our FPGA images (docs/fpga-tool.md)
 firmware\                                our FPGA images (see "FPGA images" below)
 ```
+
+The installer packs `dist\` whole, so it holds only what ships: the developer tools
+(`MarvinFpgaTool.exe`, docs/reference/fpga-tool.md; `anacheck`, `anabench`) stay in
+`build\windows-x86_64\core`, and `package-windows.ps1` refuses a `dist\` that has one.
 
 `dist/` on macOS and Linux (`build/macos-arm64/dist`, `build/linux-x86_64/dist`, ...):
 
 ```
 MarvinCapture.app/                       macOS only: the GUI (see below), ad-hoc signed
 MarvinCaptureCLI                         the command-line program
-MarvinFpgaTool                           developer tool for our FPGA images (docs/fpga-tool.md)
+MarvinFpgaTool                           developer tool for our FPGA images (docs/reference/fpga-tool.md; not packaged)
+libmarvindecode*.dylib                   the software video decoder (.so on Linux; when rustup was there)
 libmarvin-core.dylib                     the native core (libmarvin-core.so on Linux)
 libusb-1.0.0.dylib                       macOS only: libusb, bundled from Homebrew
 firmware/                                our FPGA images (see "FPGA images" below)
@@ -138,76 +142,40 @@ quarantined by Gatekeeper; see [../gui/macos/README.md](../gui/macos/README.md#d
 
 The app uses our own FPGA images and FX2 firmware only; no vendor file is shipped or loaded.
 The FX2 firmware is compiled into the core (`fx2fw/`, `src/core/fx2fw_images`). The FPGA
-images are Quartus outputs (`fpga/<image>/build.sh` writes `fpga/<image>/out/<name>.rbf`) and
-not in git; the hash manifest `src/core/pin_images_manifest.c` identifies them.
+images are Quartus outputs (`fpga/<design>/build.sh` writes `fpga/<design>/out/<name>.rbf` and its
+lint `<name>.rbf.lint`); the hash manifest `src/core/pin_images_manifest.c` identifies them, and
+the core refuses any other file.
 
-`scripts/app-images.sh` names the images the app ships (`APP_IMAGES`: `dv acap araw aplay`,
-and `dvout` once it exists) and finds each one's path in the manifest. The builds copy each
-image that is built into `firmware/` next to the core library: CMake after linking the core
-(`cmake/app_images.cmake`, the same parse without bash), `build.sh`,
-`build-android-native.sh` and `build.ps1` (its own PowerShell parse) into `dist/`. An image
-that is not built, or a name that is not in the manifest, gives a warning and is left out; the
-build does not fail. Build the images first (needs Quartus) for a `dist/` that can drive the
-device.
+**The shipped images are in git**, at their build path (`fpga/dv/out/dv.rbf`,
+`fpga/dvout/out/dvout.rbf`, `fpga/acap/out/acap.rbf`, `fpga/acap/out/araw.rbf`,
+`fpga/aplay/out/aplay.rbf`, each with its `.rbf.lint`; `.gitignore` lets exactly these through).
+So a checkout, CI and every packager have them without Quartus, and there is one copy: a rebuild
+overwrites it in place, then `python3 -I scripts/images-manifest.py` updates the manifest and both
+are committed together. A rebuild from unchanged sources is byte-identical. Development images
+(`acap30`, `araw_pll`, `pinmon`, ...) stay untracked.
 
-#### FPGA builds (Quartus II 11.0 on the Linux build host)
+`scripts/app-images.sh` names the images the app ships: `APP_IMAGES` (`dv dvout acap araw
+aplay`) and, for Android, `APP_IMAGES_PHONE` (the same without `araw`: phones do not offer the
+software decoder). The two lists must match the core's mode table (`src/core/pinnacle_mode.c`,
+the image of every mode; the phone column), and every shipped image must be present with its
+lint and match the manifest: ctest `app_images_shipped` checks all of that.
+`cmake/app_images.cmake` is the one implementation (no bash, so Windows uses it too):
 
-Every FPGA image is built on the Linux box `jonas@192.168.0.103` (Ubuntu 25.04, x86-64, 6 cores;
-Quartus II 11.0 Web Edition native, 32-bit, in `~/altera/11.0/quartus`). The OrbStack VM `re`
-and its FEX-Emu launcher (`fpga/tools/quartus`) are no longer used for builds. Run the build
-scripts on the Mac as before; they send the job to the box and bring the outputs back:
-
-```
-fpga/dv/build.sh                       # blocks until done; exit status = build + lint
-fpga/acap/build.sh raw &               # several at once are fine (see below)
-fpga/dv/seed_search.sh 1 2 3 4 5 6     # one job, the seeds in parallel on the box
-scripts/fpga-remote.sh list            # jobs on the box (running, kept failures)
-scripts/fpga-remote.sh log JOB         # the log of a kept (failed) job
-scripts/fpga-remote.sh clean JOB|--all # remove kept job dirs
-scripts/fpga-remote.sh check           # Quartus version, slots, numpy on the box
-```
-
-The last line of a build is one summary line, e.g.
-`fpga-build: PASS dv crc=8b98a422 setup_slack=5.795 hold_slack=0.822 les=2,859/2,910(98%) lint=PASS`
-(FAIL with the reason otherwise).
-
-How it works (`scripts/fpga-remote.sh`, usage in its header):
-
-- Each `build.sh` keeps its arguments, image names, seeds, drive-table handling and lint; only its
-  Quartus block goes to `fpga-remote.sh run IMAGE DESIGN_DIR SCRIPT`. The script ships `fpga/`
-  (without `out/` and `sim/`, with the generated `out/*.drive.qsf`), the classifier
-  (`scripts/re/solve_coded.py`, `rbf_parse.py`) and its database
-  (`docs/handoff/fpga-re-data/dbx.json`) to a fresh job dir `~/fpga-jobs/<image>-<time>-<random>`,
-  runs the Quartus flow there, and copies the outputs back into `fpga/<design>/out/` through
-  `.incoming-<job>/` and one rename per file (the `.rbf` last).
-- Parallel builds never share a directory. Every Quartus process on the box takes one of
-  `nproc` slots (flock on `~/fpga-jobs/.slots/N`); the rest queue. A second build of the same
-  image name on the Mac waits for the first (`fpga/<design>/out/.lock-<image>`, held until the
-  lint has run; `FPGA_LOCK_WAIT=0` refuses instead; a lock whose owner died is taken over).
-- A finished job's dir is removed; a failed one is kept for `log` and `clean`. Ctrl-C stops the
-  job on the box.
-- The lint (`scripts/re/lint_rbf.py`) runs on the Mac with the local Python (needs numpy); its
-  bitstream gate calls `solve_coded.py classify docs/handoff/fpga-re-data/dbx.json` directly.
-- Environment: `FPGA_HOST`, `FPGA_QUARTUS` (Quartus root on the box), `FPGA_SLOTS`, `FPGA_OUT`.
-
-Install on the box (done 2026-12-19): `sudo dpkg --add-architecture i386`, then
-`sudo apt-get install libc6:i386 libstdc++6:i386 zlib1g:i386 libx11-6:i386 libxext6:i386
-libxrender1:i386 libfreetype6:i386 libfontconfig1:i386 libsm6:i386 libice6:i386 libxft2:i386
-libxi6:i386 libxtst6:i386 libncurses6:i386 libtinfo6:i386 libpng16-16t64:i386 libuuid1:i386
-libexpat1:i386 python3-numpy`. The installer `11.0_quartus_free_linux.sh` (makeself) is unpacked
-with `--noexec --target DIR`; its own installer (`setup`, Python 2.6) fails on a current system
-(`No module named _md5`), so the files come from `DIR/linux_installer/quartus_free/install`
-(answers: `/home/jonas/altera/11.0`, then `y`), and the Cyclone device data from
-`python3 -I scripts/re/qda_extract.py DIR/devices/subscription/cyclone.qda ~/altera/11.0/quartus`.
-The dynamic linker prints a few "direct reference to protected function" warnings on every start;
-they do not change the output. Native builds are byte-identical to the VM's (dv, acap; 2026-12-19).
+- **copy**: after linking the core, CMake copies the images into `firmware/` next to it (the
+  phone set on Android); `build.sh`, `build-android-native.sh` and `build.ps1` do the same into
+  `dist/`. A missing image, or one that differs from the manifest, gives a warning: a
+  development tree in the middle of a rebuild still builds.
+- **verify**: the packagers (`package-linux.sh`, `package-macos.sh` for dist and the app,
+  `package-windows.ps1`, `build-android-native.sh`) fail unless the directory holds exactly the
+  shipped images, each byte-identical to the manifest's.
 
 #### Shipped images
 
 ```
-scripts/app-images.sh              source-tree path of each shipped image in the manifest
-scripts/app-images.sh --built      absolute paths of those that are built
-scripts/app-images.sh --copy-to D  copy the built ones into D
+scripts/app-images.sh [--phone]              source-tree path of each shipped image
+scripts/app-images.sh [--phone] --abs        the same, absolute
+scripts/app-images.sh [--phone] --copy-to D  copy them into D (emptied first; warnings only)
+scripts/app-images.sh [--phone] --verify D   exit 1 unless D holds exactly them, as the manifest lists
 ```
 
 libusb: on macOS the build copies Homebrew's `libusb-1.0.0.dylib` next to the
@@ -230,7 +198,7 @@ e.g. `libusb-1.0-0`).
 3. **Tests**: `ctest --test-dir build/<os>-<arch>/core --output-on-failure`.
 4. **dist**: copies the CLI, the core library, libusb (Windows `libusb-1.0.dll`,
    macOS `libusb-1.0.0.dylib`; Windows also
-   `libwinpthread-1.dll`) and our built FPGA images (`firmware/`) into `dist/`.
+   `libwinpthread-1.dll`) and our FPGA images (`firmware/`) into `dist/`.
 5. **GUI**:
    - Windows: `dotnet publish gui\windows\MarvinCaptureGUI -c Release
      -p:Platform=x64 ...` against `build\windows-x86_64\core`, output into `dist\`
@@ -295,7 +263,7 @@ What `build-android-native.sh` does, per ABI:
 libmarvin-core.so      the core with FFmpeg and libusb linked in; exports pin_api.h only
 libmarvin-jni.so       the app's JNI layer (needs libmarvin-core.so)
 MarvinCaptureCLI       the command line, for Termux (RUNPATH $ORIGIN: the .so next to it)
-firmware/              our FPGA images (the built ones)
+firmware/              the FPGA images phones use (app-images.sh --phone; verified)
 ```
 
 It then checks that the two libraries need no shared libusb or FFmpeg (only `libc`,
@@ -388,10 +356,14 @@ src/core/      hardware layer: USB device, 1394 link, streams, DV/HDV reassembly
 src/engine/    session engine: state machine, deck, preview, scene split, settings
 src/sinks/     file writers (raw, AVI, MOV/MKV rewrap, FFV1)
 src/api/       pin_api.h / pin_api.c, the flat C API the GUI links
-src/cli/       MarvinCaptureCLI
+src/cli/       MarvinCaptureCLI (and MarvinFpgaTool, marvin_fpga.c)
+src/devtools/  developer-only hardware code (pinnacle_devtools: the vendor firmware's EP1 ops, the
+               vendor-hosted FPGA loader, boot-EEPROM / FX2 RAM tools); linked by MarvinFpgaTool
+               and the tests, not by the shipped core library
 src/playout/   hardware-free playout modules: virtual tape/deck, IEC 61883 packetizer, AV/C target,
-               script (docs/playout.md); no program until DV playout on the dvout image
-fpga/          our FPGA images (Verilog, Quartus projects; outputs in fpga/<image>/out, not in git)
+               script (docs/reference/playout.md), for DV playout on the dvout image (not in the app yet)
+fpga/          our FPGA images (Verilog, Quartus projects; outputs in fpga/<design>/out: the shipped
+               .rbf + .rbf.lint are in git, the rest is ignored)
 fx2fw/         our FX2 firmware (compiled into the core)
 gui/windows/   WinUI 3 app
 gui/macos/     SwiftUI/AppKit app (SwiftPM)
