@@ -269,7 +269,7 @@ static void test_stop(void)
     CHECK(M.regs[PIN_APLAY_REG_CTRL] == 0, "stopped: outputs dark");
 }
 
-static void test_file(void)
+static void test_file(int video_first, double seconds)
 {
     const char *path = "test_pin_playout.avi";
     avi_writer_t *w = avi_open_titled(path, 720, 576, 25, 1, 4, 3, 48000, 2, NULL);
@@ -285,8 +285,13 @@ static void test_file(void)
         }
         for (int i = 0; i < 1920 * 2; i++)
             pcm[i] = (int16_t)(f * 100);
-        avi_write_audio(w, (const uint8_t *)pcm, sizeof(pcm));
-        avi_write_video(w, frame, sizeof(frame));
+        if (video_first) {
+            avi_write_video(w, frame, sizeof(frame));
+            avi_write_audio(w, (const uint8_t *)pcm, sizeof(pcm));
+        } else {
+            avi_write_audio(w, (const uint8_t *)pcm, sizeof(pcm));
+            avi_write_video(w, frame, sizeof(frame));
+        }
     }
     avi_close(w);
 
@@ -296,16 +301,29 @@ static void test_file(void)
     o.size = sizeof(o);
     o.source = PIN_PLAYOUT_FILE;
     snprintf(o.path, sizeof(o.path), "%s", path);
+    o.seconds = seconds;   /* 0.32 s: cut after frame 8 (--playout-time), the rest of the file unread */
     pin_playout_t *p = NULL;
     CHECK(pin_playout_start(NULL, &o, &p) == PIN_OK, "start (file)");
     pin_playout_status_t st = wait_end(p, 20000);
     if (st.state != PIN_PLAYOUT_ENDED)
         printf("file: state %d: %s\n", (int)st.state, st.error_text);
     CHECK(st.state == PIN_PLAYOUT_ENDED, "the file played to its end");
-    CHECK(st.frames >= 12 && st.frames <= 13, "its 12 frames");
+    if (seconds > 0)
+        CHECK(st.frames == 8, "8 frames for 0.32 s");
+    else
+        CHECK(st.frames >= 12 && st.frames <= 13, "its 12 frames");
     CHECK(!st.ntsc, "PAL from the file's size");
+    /* every frame's audio was there when its lines were made: no silence stand-ins, also when a
+     * frame's audio chunk comes after its picture (it had none for frame 0 before: silence there,
+     * the audio a frame early from then on) */
+    if (st.samples_silence)
+        printf("file (%s first%s): %llu samples of silence\n", video_first ? "video" : "audio",
+               seconds > 0 ? ", cut" : "", (unsigned long long)st.samples_silence);
+    CHECK(st.samples_silence == 0, "no silence stand-ins");
     pin_playout_stop(p);
     remove(path);
+    if (video_first || seconds > 0)
+        return;
 
     /* another size: refused with the reason */
     w = avi_open_titled(path, 640, 480, 25, 1, 4, 3, 48000, 2, NULL);
@@ -336,14 +354,49 @@ static void test_args(void)
     CHECK(pin_aplayout_adv_regs(0, adv, 16) == 11, "ADV7179 set-up: 11 registers");
 }
 
+/* pin_format_playout_status: the CLI's status line */
+static void test_format(void)
+{
+    pin_playout_status_t st;
+    memset(&st, 0, sizeof(st));
+    st.size = sizeof(st);
+    char line[512];
+    pin_format_playout_status(&st, line, sizeof(line));
+    CHECK(strcmp(line, "Preparing the playout") == 0, "format: preparing");
+    st.state = PIN_PLAYOUT_PLAYING;
+    st.seconds = 83.4;
+    st.frames = 2085;
+    st.fpga_lines_played = 1303125;
+    st.lead_lines = 1234;
+    pin_format_playout_status(&st, line, sizeof(line));
+    printf("%s\n", line);
+    CHECK(strncmp(line, "PLAY  01:23  2085 frames PAL, repeated 0", 40) == 0 && strstr(line, "lead 1234 lines"),
+          "format: playing");
+    st.state = PIN_PLAYOUT_ENDED;
+    st.seconds = 3661;
+    pin_format_playout_status(&st, line, sizeof(line));
+    CHECK(strncmp(line, "Playout ended after 1:01:01: ", 29) == 0, "format: ended");
+    st.state = PIN_PLAYOUT_FAILED;
+    snprintf(st.error_text, sizeof(st.error_text), "the picture is 640 x 480");
+    pin_format_playout_status(&st, line, sizeof(line));
+    CHECK(strcmp(line, "Playout failed: the picture is 640 x 480") == 0, "format: failed");
+    char small[8];
+    pin_format_playout_status(&st, small, sizeof(small));
+    CHECK(strlen(small) == 7, "format: cut to the buffer");
+}
+
 int main(void)
 {
     pin_aplayout_set_hw_factory(make_hw);
+    test_format();
     test_args();
     test_clip(0);
     test_clip(1);
     test_stop();
-    test_file();
+    test_file(0, 0);
+    test_file(1, 0);
+    test_file(1, 0.32);   /* the last frame's audio comes after its picture: read it before the end */
+    test_file(0, 0.32);
     if (failures) {
         printf("%d failure(s)\n", failures);
         return 1;

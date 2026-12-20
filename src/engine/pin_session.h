@@ -66,6 +66,9 @@ pinnacle_status_t pin_session_load_image(pinnacle_bringup_t *bu, pinnacle_mode_t
 /* pinnacle_bringup_init plus the settings' bring-up options: [USB] deluxe_i2c_khz (the MovieBox
  * Deluxe's I2C fallback, pin_settings_deluxe_i2c_khz). Every engine open of a unit uses it. */
 void pin_session_bringup_init(pinnacle_bringup_t *bu, pinnacle_device_t *dev, pinnacle_lock_t *lock);
+/* The USB stream queue of a mode: the core's table (pinnacle_mode_usbq) with the settings' [USB]
+ * <mode>_transfer_bytes / <mode>_queued_ms overrides; logged. */
+void pin_session_usbq(pinnacle_mode_t mode, pinnacle_usbq_t *q);
 pin_sync_mode_t pin_session_get_sync_mode(pin_session_t *s);
 
 pin_status_t pin_session_deck(pin_session_t *s, pin_deck_cmd_t cmd);

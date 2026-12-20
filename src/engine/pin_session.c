@@ -570,9 +570,9 @@ pin_status_t pin_session_image_path(const pinnacle_model_t *model, pinnacle_mode
 }
 
 /* The USB stream queue of a mode (pinnacle_mode_usbq: the core's table), with the settings'
- * overrides [USB] <mode>_transfer_bytes and <mode>_queued_ms (0 / absent: the table's). For the DV link
- * now; the analog source (pin_asrc) and dvout take theirs from here when they are wired. */
-static void session_usbq(pinnacle_mode_t mode, pinnacle_usbq_t *q)
+ * overrides [USB] <mode>_transfer_bytes and <mode>_queued_ms (0 / absent: the table's): the DV link,
+ * the analog source (pin_asrc) and the analog playout (pin_aplayout). */
+void pin_session_usbq(pinnacle_mode_t mode, pinnacle_usbq_t *q)
 {
     unsigned bytes = 0, ms = 0;
     char settings_path[PIN_PATH_MAX];
@@ -4562,7 +4562,7 @@ static void do_run_dv(pin_session_t *s)
         lc.bu = &s->bu;
         lc.link = &s->link;
         pinnacle_usbq_t q;
-        session_usbq(PINNACLE_MODE_DV, &q);
+        pin_session_usbq(PINNACLE_MODE_DV, &q);
         lc.transfers = q.transfers;
         lc.transfer_bytes = q.transfer_bytes;
         s->dvlink = pin_dvlink_new(&lc);
@@ -5013,10 +5013,14 @@ static int analog_tick(void *user)
     pin_session_unlock(s);
     /* not before a restart: that sets the field rate along with the new standard */
     if (!s->analog_restart && want_fixed != s->analog_cfg.fixed_field_rate &&
-        ASRC(s, set_fixed_field_rate, want_fixed) == PINNACLE_OK)
+        ASRC(s, set_fixed_field_rate, want_fixed) == PINNACLE_OK) {
+        /* the session's copy follows the source's (the source keeps its own cfg): without this the
+         * SAA7113 register 08 was written and this line logged on every tick (round 13, 40 / s) */
+        s->analog_cfg.fixed_field_rate = want_fixed;
         pin_logf(PIN_LOG_DEBUG, "session: analog field rate %s\n",
                  want_fixed ? (pinnacle_std_is_60hz(s->analog_cfg.standard) ? "fixed at 60 Hz" : "fixed at 50 Hz")
                             : "detected from the source");
+    }
     rate_flush(s);
 
     if (handle_inline_commands(s, 0)) {
@@ -5256,7 +5260,7 @@ static int analog_open(pin_session_t *s, const pinnacle_analog_config_t *cfg)
         }
     }
     pinnacle_usbq_t q;
-    session_usbq(raw ? PINNACLE_MODE_ARAW : PINNACLE_MODE_ACAP, &q);
+    pin_session_usbq(raw ? PINNACLE_MODE_ARAW : PINNACLE_MODE_ACAP, &q);
     pin_asrc_open_t o;
     memset(&o, 0, sizeof(o));
     o.bu = s->is_replay ? NULL : &s->bu;
@@ -5479,6 +5483,8 @@ static void do_run_analog_any(pin_session_t *s, pin_input_t input, int reuse)
         int again = s->decoder_restart && !s->loop_stop && !superseded(s) && s->state != PIN_STATE_ERROR;
         s->decoder_restart = 0;
         if (again) {
+            pin_logf(PIN_LOG_INFO, "session: switching to the %s decoder\n",
+                     SW_OPT(s, PIN_CTL_DECODER) ? "software" : "hardware");
             strncpy(s->step_text, "Switching the decoder", sizeof(s->step_text) - 1);
             s->progress_pct = -1;
             set_state(s, PIN_STATE_PREPARING);

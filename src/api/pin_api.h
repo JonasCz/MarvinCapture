@@ -1556,6 +1556,10 @@ PIN_API pin_status_t pin_playout_get_status(pin_playout_t *p, pin_playout_status
 /* Ends the playout (the outputs go dark), lets the unit go and frees p. Blocks up to ~2 s. Safe
  * with NULL. */
 PIN_API void pin_playout_stop(pin_playout_t *p);
+/* The status as one line for a status display / the CLI: "Preparing the playout", "PLAY  01:23
+ * (2075 frames)  repeated 0  black 0  silence 0  underruns 0  late 0  lead 1234 lines", "Playout
+ * ended: ...", "Playout failed: ...". */
+PIN_API void pin_format_playout_status(const pin_playout_status_t *st, char *out, size_t cap);
 
 /* ---- playback of captured files ----------------------------------------- */
 
@@ -1710,6 +1714,10 @@ PIN_API int pin_script_help_requested(const pin_script_t *sc);
  * does nothing else (the rest of the line is not looked at then). */
 PIN_API int pin_script_version_requested(const pin_script_t *sc);
 PIN_API int pin_script_list_devices_requested(const pin_script_t *sc);
+/* --playout: 1 and *out = what to play (source, path / test clip, --playout-time as seconds), else 0.
+ * The front end then runs pin_playout_start(pin_script_device(sc), out, ...) instead of a session
+ * (the script has no steps: pin_script_needs_session() is 0). out may be NULL. */
+PIN_API int pin_script_playout_requested(const pin_script_t *sc, pin_playout_opts_t *out);
 /* -d / --device value (an id, a serial, "fd:<n>", or a file to replay; pass it to
  * pin_open()), or NULL when none was given (= the first device). */
 PIN_API const char *pin_script_device(const pin_script_t *sc);

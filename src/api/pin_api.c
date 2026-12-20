@@ -546,6 +546,43 @@ pin_status_t pin_playout_get_status(pin_playout_t *p, pin_playout_status_t *out)
 
 void pin_playout_stop(pin_playout_t *p) { pin_aplayout_stop(p); }
 
+void pin_format_playout_status(const pin_playout_status_t *st, char *out, size_t cap)
+{
+    if (!out || !cap)
+        return;
+    out[0] = 0;
+    if (!st)
+        return;
+    long long t = st->seconds > 0 ? (long long)st->seconds : 0;
+    char tm[32];
+    if (t >= 3600)
+        snprintf(tm, sizeof(tm), "%lld:%02lld:%02lld", t / 3600, t / 60 % 60, t % 60);
+    else
+        snprintf(tm, sizeof(tm), "%02lld:%02lld", t / 60, t % 60);
+    char counts[256];
+    snprintf(counts, sizeof(counts), "%llu frames %s, repeated %llu, black %llu, silence %llu samples; "
+             "image: lines %llu, underruns %llu, late %llu",
+             (unsigned long long)st->frames, st->ntsc ? "NTSC" : "PAL", (unsigned long long)st->frames_repeated,
+             (unsigned long long)st->frames_black, (unsigned long long)st->samples_silence,
+             (unsigned long long)st->fpga_lines_played, (unsigned long long)st->fpga_underruns,
+             (unsigned long long)st->fpga_late);
+    switch (st->state) {
+    case PIN_PLAYOUT_PREPARING:
+        snprintf(out, cap, "Preparing the playout");
+        break;
+    case PIN_PLAYOUT_PLAYING:
+        snprintf(out, cap, "PLAY  %s  %s; lead %lld lines", tm, counts, (long long)st->lead_lines);
+        break;
+    case PIN_PLAYOUT_ENDED:
+        snprintf(out, cap, "Playout ended after %s: %s", tm, counts);
+        break;
+    default:
+        snprintf(out, cap, "Playout failed: %s", st->error_text[0] ? st->error_text : pin_strerror(st->error));
+        pin_utf8_trim_end(out);
+        break;
+    }
+}
+
 pin_status_t pin_set_input(pin_session_t *s, pin_input_t input)
 {
     WATCHED(pin_status_t, pin_session_set_input(s, input));
@@ -2215,6 +2252,15 @@ int pin_script_help_requested(const pin_script_t *sc) { return sc && sc->help; }
 int pin_script_version_requested(const pin_script_t *sc) { return sc && sc->version; }
 
 int pin_script_list_devices_requested(const pin_script_t *sc) { return sc && sc->list_devices; }
+
+int pin_script_playout_requested(const pin_script_t *sc, pin_playout_opts_t *out)
+{
+    if (!sc || !sc->playout)
+        return 0;
+    if (out)
+        *out = sc->playout_opts;
+    return 1;
+}
 
 const char *pin_script_device(const pin_script_t *sc)
 {

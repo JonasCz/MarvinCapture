@@ -226,9 +226,8 @@ through the app.
   "Software" falls back to acap with the reason. The `chroma_delay` / `h_offset` units (tenths of a pixel /
   pixels) are passed as decoder samples (guess: check with marvindecode). The decoder's own status (lock,
   tip clip) is not shown.
-- Playout: no GUI or CLI command yet (an `--playout` CLI verb and a GUI panel are the next step); the
-  hardware set-up order is the round-13 script's, unproven; file playout has no scaling and no 32 kHz DV
-  audio test.
+- Playout: the CLI has `--playout FILE|avsync|avsync-ntsc` (2026-12-19 evening; set-up order proven on
+  the 700, section 12); no GUI panel yet; file playout has no scaling and no 32 kHz DV audio test.
 - Concealment / counters: no GUI surface (by design for now); the CLI has no options for them (settings
   file only).
 
@@ -637,3 +636,79 @@ Open from this round:
   device). Cause not found yet (`PickInitialDevice` looks right on paper).
 - The ~2 ms `cb` on Windows; the one dvout link_init failure.
 
+## 12. App-level hardware checks (2026-12-19 evening, Linux rig: 500 captures, 700 plays out)
+
+Everything through MarvinCaptureCLI (session path, acap = the desktop default), the 700 playing the
+source with the new `--playout` verb (section 7 caveat list updated). Results:
+
+| Run | Result |
+|---|---|
+| acap composite 20 s, bars from the 700 | 500 frames, 0 errors / dropped; slots 504 all good; audio 967,680 samples = 504 x 1920 |
+| acap S-Video 10 min to AVI | 15,000 frames, 0 errors, 0 dropped; slots 15,003 all good; LONG / SHORT / sync / CLK / slips 0; audio 28,805,760 = 15,003 x 1920, fill 0; packets lost 0; host ring overflow 0; longest completion gap 3 ms, longest in a completion 1.0 ms (at the start), event-loop gap 57 ms (at the start) |
+| acap composite 10 min to AVI | 15,002 frames, 0 errors / dropped; slots 15,006 good; audio 28,811,520 = 15,006 x 1920; packets lost 0; completion gap 4 ms; longest in a completion 3.7 ms (EP 0x86, mid-run) |
+| QR-clip drift, S-Video, FFV1, 61 min (new ring) | analog-engine.md 3 "A/V drift through the app": +0.520 ms in every minute, 0.000 ms/h. Capture side: 91,536 frames; slots 91,541 (good 91,533, damaged 6, repeated 2: all at the end where the playout stopped); LONG / SHORT / missing lines / sync / CLK / slips 0; audio 175,758,720 = 91,541 x 1920 (+ edges), fill 0; packets lost 0; ring thrown away 0; longest gap between completions 4 ms, **longest in a completion 430 us** (was 1.0-3.7 ms with the old ring), longest put 424 us of which 417 us waiting for the ring's lock, event-loop gap 55 ms (at the start) |
+| araw S-Video 20.5 min, QR clip (2026-12-20, after fixes 7 and 8; the host has Rust now) | 30,753 frames, 0 errors, 0 dropped; slots 30,760 (good 30,759, 1 black = no video at the very start); LONG / SHORT / missing / sync / CLK / slips 0; audio 59,059,200 = 30,760 x 1920 (- tail), fill 0; packets lost 0; longest in a completion 74 us; longest put 48 us (43 us lock wait); decoder library x86-64-v3. QR analysis: 0 missing, 0 duplicate, 0 audio missing; offset **+2.240 ms** constant, 0.000 ms/h; but +36.48 and +13.96 ms in two more 80 s runs: the araw slot grid starts at the stream start, open (analog-engine.md 3) |
+| 700 capture (problem 6, S-Video field boundary) | not run: the 700 has no source on this rig |
+
+Handoff-2026-12-19 problems seen / not seen: **3** (one 27 ms completion): not seen again; the longest
+was 3.7 ms. **10** (a burst): not seen. **6**: not testable (above).
+
+### 12.1 Fixes from these runs
+
+1. **Field-rate register written every tick** (c654eb4): the session compared the wanted fixed field
+   rate with `analog_cfg.fixed_field_rate` but never stored it after `set_fixed_field_rate`, so SAA7113
+   register 08 was rewritten and "analog field rate fixed at 50 Hz" logged ~40 times a second (1,010 lines
+   in 20 s). Now stored; replay test counts 1-2 such lines.
+2. **File playout: audio one frame early, frame 0 silent** (fb8ca71): `pin_playout` pushed at most one
+   frame's samples per frame, so a video-first file (our own AVIs) never caught up the first frame's
+   audio. Now the audio is pushed up to `pin_anaplay_frame_sample(frames)` from the file's start. Test:
+   both interleavings, 0 samples of silence.
+3. **MarvinCaptureCLI `--playout FILE|avsync|avsync-ntsc [--playout-time DUR]`** (5b1edfc): analog
+   playout through `pin_playout_*`; parser and status text in the core (pin_script, `pin_format_playout_status`).
+   On the 700: `--playout avsync --playout-time 15`: 375 frames, 0 underruns.
+4. **USB ring lock held during copies** (359b796 instrumentation, 2d6d082 fix): `pin_usbring_put` (the
+   SCHED_FIFO USB thread) waited for the ring's lock while the normal-priority consumer, preempted, held
+   it during its 8 KiB copy out: a priority inversion inside a completion. Single producer / single
+   consumer, so both copies now run outside the lock (the lock guards head / used / counters; a reset
+   bumps a generation so a copy that raced it is voided); the lock is priority-inheriting where the
+   platform has it (Linux, Apple, Android API 28+). Test: a 48 MiB take held the producer 36.5 ms on the
+   old ring, now it does not; a 200k-record race test. The summary shows `longest put` / `of it waiting for
+   the ring's lock` so a hardware run can confirm. Hardware (61 min S-Video, host loaded by other agents'
+   simulations): longest in a completion 430 us vs 1.0 / 3.7 ms in the two 10 min runs on the old ring.
+   **A/B on the 500 (2026-12-20), same load** (10 min acap composite, the 700 playing the A/V clip, six
+   busy loops on the 6-core host): old ring (instrumented, `dist-a`): longest in a completion **2,938 us**,
+   longest put 2,933 us of which **2,931 us waiting for the ring's lock**; new ring: longest in a
+   completion **164 us**, longest put 157 us (73 us lock wait). Both 15,000 frames, 0 errors, 0 lost.
+   The remaining wait is the holder's few counter updates (PI-boosted); 417 us once in the 61 min run
+   under heavier foreign load.
+5. **Playout OUT queue** (f7eae58): 8 x 16 KiB per endpoint (~12 ms lead) underran under host load (other
+   agents' simulations on all 6 cores): 14,455 late lines in 6.5 min, seen in the capture as 57
+   missing / undecodable frames and 301 frames of missing audio. The queue now comes from the mode table's
+   aplay row like every read path (`pin_session_usbq`, now public; 250 ms over both endpoints = 165 x
+   16 KiB each; settings `[USB] aplay_queued_ms`). Lead ~4,060 lines. Run 2 (61 min, load average 4-14):
+   0 underruns for 15 min, then **one** event at 15:00 of the playout: 41,859 late lines within ~3 s
+   (lead went -4,078 / -6,286 lines, i.e. the playout thread was off the CPU for 2-3 s at load average
+   12.8), none after. A 250 ms queue cannot cover a multi-second hold; (9ffc4f5) now logs every pass of
+   the playout loop over 100 ms with where the time went (source / lines + USB / status poll / sleep), so
+   the next one says whether it was the file read, the decode or scheduling. **Open:** the playout loop
+   (decode + line build) runs at normal priority on purpose (USB threads only do USB); whether the hold
+   was the scheduler or the disk is not known yet. Check with the new log (5 min `--playout qr.mkv
+   --playout-time 5:00` while the host transcoded and ran simulations, load average 11): 0 underruns,
+   longest pass 41 ms (source 19, lines + USB 10, status poll 15 ms), none over 100 ms.
+6. **Cut file playout ended in silence** (c74621b): with `--playout-time`, the last frame's audio stored
+   after its picture was never read: 1,536 samples of silence at the end (seen on the 700). Now the source
+   reads on to the next picture before the end. Test: cut after 8 frames, both interleavings.
+7. **araw never loaded after acap** (c7634eb): the session's switch to the software decoder loaded araw
+   with acap's capture alt still selected; the FX2 firmware refuses FPGA_BEGIN outside alt 0 (STATE):
+   "loading the FPGA image araw failed: STATE (nSTATUS 0, CONF_DONE 0)" every time. `pinnacle_bringup_load`
+   now selects alt 0 first. Checked on the 500.
+8. **`--decoder software` was dropped or came late** (bc2665d, b68fdd0): set right before a capture start
+   the choice was checked only after the posted commands, so the capture ran on acap without a word; and
+   the script runner brought the input up on acap before applying a `--decoder` given before the first
+   action, then switched. Now the session checks the choice before the posted commands and logs a switch,
+   and the runner applies a pre-step `--decoder` before the input comes up (araw at once). Replay tests:
+   decoder set + capture start at once = 1 switch before CAPTURING (0 before); a script with `--decoder
+   software` = 0 switches (1 before).
+9. **Playout start underran** (8ce6c88): the streams went on before the source's first pass, so a slow
+   first read / GOP (37 ms in the source at 11:31) showed as 701 underruns at the start. The timeline now
+   starts after the first pass has filled pin_anaplay. On the 700: 0 underruns on four uncached copies.
