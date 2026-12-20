@@ -21,7 +21,9 @@
  * real time through pin_anacap; the session's analog pipeline takes the slots: READY on the
  * input, a capture to an uncompressed AVI, the frame counters (frames with LONG lines patched
  * from the frame before count as frames with errors, nothing dropped), the analog counters and
- * the concealment API. DV on an analog dump is refused with the reason. */
+ * the concealment API. DV on an analog dump is refused with the reason. A stream whose decoder
+ * loses the vertical sync for a stretch: the frames written without sync are counted
+ * (frames_unlocked, the status line and the summary say so) and the console gets a warning. */
 
 #include "replay_test_util.h"
 
@@ -51,6 +53,31 @@ static void write_dump(const char *path)
     }
     asyn_start(&s);
     asyn_run(&s, (int64_t)(90.2 * 625 * 864));   /* 3.6 s */
+    asyn_pad(&s);
+    fclose(f);
+}
+
+/* a stream whose V periods are 10 lines too long for 16 frames (the decoder taken as vertically
+ * unlocked: pin_acap.h lock_min..max), looping like the other one */
+static void write_dump_unlocked(const char *path)
+{
+    FILE *f = fopen(path, "wb");
+    CHECK(f != NULL);
+    asyn_t s;
+    asyn_init(&s, 0, 0);
+    s.on_packet = asyn_dump_packet;
+    s.user = f;
+    /* generator lines of frame 0's field starts (F changes; the stream starts before frame 0) */
+    int64_t g0 = ((int64_t)s.fchg[s.g.first_f] - (int64_t)s.start_line + s.lpf) % s.lpf;
+    int64_t g1 = g0 + ((int64_t)s.fchg[1 - s.g.first_f] - (int64_t)s.fchg[s.g.first_f] + s.lpf) % s.lpf;
+    int64_t add = 0;
+    for (int fr = 30; fr < 46; fr++)
+        for (int half = 0; half < 2; half++) {   /* both fields of the frame, each 10 lines longer */
+            s.xl[s.nxl++] = (asyn_ev_t){ (half ? g1 : g0) + s.lpf * (int64_t)fr + add, 10, 0 };
+            add += 10;
+        }
+    asyn_start(&s);
+    asyn_run(&s, (int64_t)(90.2 * 625 * 864) + add * 864);   /* 3.6 s */
     asyn_pad(&s);
     fclose(f);
 }
@@ -261,6 +288,68 @@ int main(void)
         remove("analog_replay_scr.avi");
     }
     remove(dump);
+
+    /* the decoder unlocked for a stretch: the frames are written as the decoder made them (the
+     * default), counted, and said */
+    {
+        const char *ud = "analog_replay_unl.bin";
+        write_dump_unlocked(ud);
+        CHECK(pin_open(ud, &s) == PIN_OK);
+        CHECK(pin_set_input(s, PIN_INPUT_COMPOSITE) == PIN_OK);
+        pin_test_wait_state(s, PIN_STATE_READY, PIN_STATE_ERROR, 5000, &snap);
+        CHECK(snap.state == PIN_STATE_READY);
+        pin_capture_opts_t uo;
+        pin_capture_opts_defaults(&uo);
+        strncpy(uo.path, "analog_replay_unl", sizeof(uo.path) - 1);
+        uo.format_analog = PIN_FMT_ANALOG_AVI;
+        remove("analog_replay_unl.avi");
+        count_log_lines(NULL);
+        CHECK(pin_capture_start(s, &uo, 1) == PIN_OK);
+        pin_test_wait_state(s, PIN_STATE_CAPTURING, PIN_STATE_ERROR, 5000, &snap);
+        CHECK(snap.state == PIN_STATE_CAPTURING);
+        int warns = 0, seen_line = 0;
+        char line[512];
+        for (int t = 0; t < 200; t++) {   /* 4 s: the stretch at 1.2 s comes once at least */
+            pin_test_sleep_ms(20);
+            pin_event_t ev;
+            for (;;) {
+                memset(&ev, 0, sizeof(ev));
+                ev.size = sizeof(ev);
+                if (!pin_poll_event(NULL, &ev))
+                    break;
+                if (ev.kind == PIN_EVT_LOG && ev.a >= 2 && strstr(ev.text, "lost the vertical sync"))
+                    warns++;
+            }
+            pin_get_status(s, &snap);
+            pin_format_status_line(&snap, line, sizeof(line));
+            if (strstr(line, "no sync ") && !seen_line) {
+                seen_line = 1;
+                printf("status: %s\n", line);
+            }
+        }
+        CHECK(pin_capture_stop(s) == PIN_OK);
+        pin_test_wait_state(s, PIN_STATE_READY, PIN_STATE_ERROR, 10000, &snap);
+        pin_status_snapshot_t es;
+        memset(&es, 0, sizeof(es));
+        es.size = sizeof(es);
+        CHECK(pin_get_capture_end_status(s, &es) == PIN_OK);
+        pin_format_capture_summary(&es, line, sizeof(line));
+        printf("%s; warnings %d\n", line, warns);
+        CHECK(es.frames_unlocked >= 10 && es.frames_unlocked < es.frames);
+        /* written as the decoder made them (PASS), not dropped: the drops are the few frames the
+         * longer fields pushed off the grid */
+        CHECK(es.frames_dropped * 4 < es.frames_unlocked);
+        CHECK(strstr(line, ", without sync ") != NULL);
+        CHECK(seen_line);
+        CHECK(warns >= 1);
+        pin_analog_stats_t ua;
+        memset(&ua, 0, sizeof(ua));
+        ua.size = sizeof(ua);
+        CHECK(pin_get_analog_stats(s, &ua) == PIN_OK && ua.slots_unlocked > 0);
+        pin_close(s);
+        remove("analog_replay_unl.avi");
+        remove(ud);
+    }
     printf("test_replay_analog: done\n");
     return 0;
 }

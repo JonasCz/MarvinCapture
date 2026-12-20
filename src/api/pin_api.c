@@ -1194,6 +1194,16 @@ static const char *deck_name(pin_deck_state_t d)
     return "";
 }
 
+/* A caller's snapshot has this field (one built against an older, shorter struct does not). */
+#define ST_HAS(st, f) ((st)->size >= offsetof(pin_status_snapshot_t, f) + sizeof((st)->f))
+
+/* Analog frames that came while the decoder was unlocked (no signal, snow): the total, 0 for a
+ * caller's struct without the field. */
+static uint64_t st_unlocked(const pin_status_snapshot_t *st)
+{
+    return ST_HAS(st, frames_unlocked) ? st->frames_unlocked : 0;
+}
+
 void pin_format_status_line(const pin_status_snapshot_t *st, char *out, size_t cap)
 {
     if (!st || !out || cap == 0)
@@ -1224,17 +1234,23 @@ void pin_format_status_line(const pin_status_snapshot_t *st, char *out, size_t c
                 snprintf(nosig, sizeof(nosig), "  (no signal %lld:%02lld:%02lld)", t / 3600, t / 60 % 60, t % 60);
             else
                 snprintf(nosig, sizeof(nosig), "  (no signal %lld:%02lld)", t / 60, t % 60);
+        } else if (st->signal && ST_HAS(st, video_unlocked) && st->video_unlocked) {
+            /* analog: a signal, but the decoder lost the vertical sync (tape snow, a rolling picture) */
+            snprintf(nosig, sizeof(nosig), "  (sync lost)");
         }
+        /* analog: the frames written without sync, once there are any */
+        char unl[40] = "";
+        if (st_unlocked(st))
+            snprintf(unl, sizeof(unl), "  no sync %llu", (unsigned long long)st_unlocked(st));
         /* analog: the decoding behind the unit (catching up after a stall, or falling behind) */
         char behind[48] = "";
-        if (st->size >= offsetof(pin_status_snapshot_t, analog_behind) + sizeof(st->analog_behind) &&
-            st->analog_behind)
+        if (ST_HAS(st, analog_behind) && st->analog_behind)
             snprintf(behind, sizeof(behind), "  behind %.1f s (buffer %d %%)", st->analog_buffer_lag_ms / 1000.0,
                      st->analog_buffer_percent);
-        snprintf(out, cap, "REC%s%s%s  scene %d  %.1f MB  %.0f s  err %llu  drops %llu%s%s",
+        snprintf(out, cap, "REC%s%s%s  scene %d  %.1f MB  %.0f s  err %llu  drops %llu%s%s%s",
                  tc, deck, nosig, st->scene, mb, st->elapsed_s,
                  (unsigned long long)st->frames_error,
-                 (unsigned long long)(st->frames_dropped + st->write_dropped), retry, behind);
+                 (unsigned long long)(st->frames_dropped + st->write_dropped), unl, retry, behind);
     } else if (st->state == PIN_STATE_ERROR) {
         snprintf(out, cap, "Error: %s", st->error_text);
         pin_utf8_trim_end(out);     /* a short buffer cuts the text: not inside a character */
@@ -1615,7 +1631,13 @@ void pin_format_frames(const pin_status_snapshot_t *st, char *out, size_t cap)
     pin_ui_format_count(st->frames, f, sizeof(f));
     pin_ui_format_count(st->frames_error, e, sizeof(e));
     pin_ui_format_count(st->frames_dropped + st->write_dropped, d, sizeof(d));
-    snprintf(out, cap, "Frames %s " MIDDOT " %s err " MIDDOT " %s drop", f, e, d);
+    char u[48] = "";
+    if (st_unlocked(st)) {
+        char n[32];
+        pin_ui_format_count(st_unlocked(st), n, sizeof(n));
+        snprintf(u, sizeof(u), " " MIDDOT " %s no sync", n);
+    }
+    snprintf(out, cap, "Frames %s " MIDDOT " %s err " MIDDOT " %s drop%s", f, e, d, u);
 }
 
 void pin_format_capture_summary(const pin_status_snapshot_t *st, char *out, size_t cap)
@@ -1635,7 +1657,13 @@ void pin_format_capture_summary(const pin_status_snapshot_t *st, char *out, size
     } else {
         snprintf(w, sizeof(w), "nothing written");
     }
-    snprintf(out, cap, "Frames %s, with errors %s, dropped %s; %s", f, e, d, w);
+    char u[48] = "";
+    if (st_unlocked(st)) {
+        char n[32];
+        pin_ui_format_count(st_unlocked(st), n, sizeof(n));
+        snprintf(u, sizeof(u), ", without sync %s", n);
+    }
+    snprintf(out, cap, "Frames %s, with errors %s, dropped %s%s; %s", f, e, d, u, w);
 }
 
 void pin_format_frames_detail(const pin_status_snapshot_t *st, char *out, size_t cap)
@@ -1649,13 +1677,24 @@ void pin_format_frames_detail(const pin_status_snapshot_t *st, char *out, size_t
     pin_ui_format_count(st->clip_frames, cf, sizeof(cf));
     pin_ui_format_count(st->clip_frames_error, ce, sizeof(ce));
     pin_ui_format_count(st->clip_frames_dropped, cd, sizeof(cd));
+    /* analog frames without sync, once there are any */
+    char u[48] = "", cu[48] = "", unote[160] = "";
+    if (st_unlocked(st)) {
+        char n[32];
+        pin_ui_format_count(st_unlocked(st), n, sizeof(n));
+        snprintf(u, sizeof(u), "\nWithout sync: %s", n);
+        pin_ui_format_count(ST_HAS(st, clip_frames_unlocked) ? st->clip_frames_unlocked : 0, n, sizeof(n));
+        snprintf(cu, sizeof(cu), "\nWithout sync: %s", n);
+        snprintf(unote, sizeof(unote), "\nWithout sync: the video decoder had no signal or lost the\n"
+                 "sync (tape snow, between recordings).");
+    }
     snprintf(out, cap,
-             "Total (since %s)\nFrames: %s\nWith errors: %s\nDropped: %s\n\n"
-             "Current clip\nFrames: %s\nWith errors: %s\nDropped: %s\n\n"
+             "Total (since %s)\nFrames: %s\nWith errors: %s\nDropped: %s%s\n\n"
+             "Current clip\nFrames: %s\nWith errors: %s\nDropped: %s%s\n\n"
              "A frame has an error if the camera reports it was damaged,\n"
-             "data was missing, or (HDV) it depends on a damaged picture.",
+             "data was missing, or (HDV) it depends on a damaged picture.%s",
              pin_state_is_capturing(st->state) ? "capture start" : "the last capture or input switch",
-             f, e, d, cf, ce, cd);
+             f, e, d, u, cf, ce, cd, cu, unote);
 }
 
 void pin_format_sizes(const pin_status_snapshot_t *st, char *out, size_t cap)

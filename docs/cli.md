@@ -252,9 +252,13 @@ own console window (or by closing that window).
 While capturing, the CLI rewrites one status line on stderr, e.g.
 `REC 00:01:02:03  scene 1  12.5 MB  4 s  err 2  drops 0` (and while `--retry` works on a
 section, e.g. `Retry 1/2: rewinding to a 14 s section`). While the signal is gone it says for
-how long, e.g. `REC 00:01:02:03  (no signal 0:42)  scene 1 ...`, so a `nosignal=` wait can be
+how long (counted from the capture's start or its last frame), e.g.
+`REC 00:01:02:03  (no signal 0:42)  scene 1 ...`, so a `nosignal=` wait can be
 seen counting. `err` counts frames
 with errors (damaged DV/HDV data, see [usage.md](usage.md)); `drops` counts frames missing
-from the output. When a capture ends, a line stays on screen with the totals, e.g.
-`Frames 1,234, with errors 2, dropped 0` (plus `, N lost blocks` if any). Errors do not change
-the exit code.
+from the output. Analog: frames written while the video decoder had no signal or lost the
+vertical sync (snow; what they show is `--unlocked`'s choice) are counted as `no sync N` at the
+end of the line, `(sync lost)` says the decoder lost the sync on a signal, and a warning line says
+when such a stretch begins and ends. When a capture ends, a line stays on screen with the totals,
+e.g. `Frames 1,234, with errors 2, dropped 0; 1.5 GB in 1 file` (analog with such frames:
+`..., dropped 0, without sync 500; ...`). Errors do not change the exit code.

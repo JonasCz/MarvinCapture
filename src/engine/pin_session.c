@@ -1754,6 +1754,7 @@ static void reset_frame_counters(pin_session_t *s)
     s->write_dropped = s->audio_write_dropped = 0;
     s->frames_error = 0;
     s->clip_frames = s->clip_frames_error = s->clip_frames_dropped = s->clip_write_dropped = 0;
+    s->frames_unlocked = s->clip_frames_unlocked = 0;
     s->sinkf_error = s->sinkf_repeated = 0;
     s->err_video_blocks = s->err_audio_blocks = s->err_missing_blocks = 0;
     memset(&s->drops, 0, sizeof(s->drops));
@@ -2046,6 +2047,7 @@ static void open_sink_for_scene(pin_session_t *s)
     /* the clip counters restart with every file (frames still held back by a
      * pending split were counted into the previous clip: at most ~1 s) */
     s->clip_frames = s->clip_frames_error = s->clip_frames_dropped = s->clip_write_dropped = 0;
+    s->clip_frames_unlocked = 0;
     /* a file is announced when its first unit has been written; stdout has no file to wait for */
     s->file_announced = to_stdout;
     if (to_stdout)
@@ -4682,6 +4684,11 @@ typedef struct {
     uint64_t unl_events, unl_slots, unl_from;
     int unl_in;
     double unl_last_s;      /* when the last unlocked slot was seen */
+    /* ... while a capture writes, those lines are warnings (the CLI's console shows them): the
+     * capture they are for (its start), how many it had, and whether the open stretch had one */
+    double unl_cap_t;
+    unsigned unl_warns;
+    int unl_warned;
 } analog_ctx_t;
 
 /* The cause of frames the decoder made none for, once ctx->gap has decided it: n where the
@@ -4725,6 +4732,7 @@ static int analog_video_cb(const pin_asrc_frame_t *f, void *user)
     int has_signal = ctx->locked != 0;
     if (has_signal)
         s->signal = 1;
+    s->video_unlocked = f->unlocked;
     s->width = (int)f->width; s->height = (int)f->height;
     pin_aspect_t asp = s->aspect_override;
     s->dar_num = asp == PIN_ASPECT_16_9 ? 16 : 4;
@@ -4773,6 +4781,10 @@ static int analog_video_cb(const pin_asrc_frame_t *f, void *user)
          * picture (the one before it). A fresh frame with rows patched from the frame before (or
          * shown as received) is one with errors (the concealment policy, pin_anacap.h). */
         count_frame(s, f->damaged && !lost, lost);
+        if (f->unlocked && counting(s)) {   /* in the file as the unlocked policy made it */
+            s->frames_unlocked++;
+            s->clip_frames_unlocked++;
+        }
         if (f->repeated && f->received && counting(s)) s->frames_damaged++; /* ...because it arrived short */
         if (missing) {
             int r = pin_siggap_missing(&ctx->gap, pin_session_now());
@@ -5086,30 +5098,59 @@ static int analog_tick(void *user)
     return s->loop_stop ? 1 : 0;
 }
 
+/* Warnings about the sync per capture; the rest are info lines (the log file only). */
+#define UNLOCK_WARNS_PER_CAPTURE 10u
+
 /* One log line when the decoder is taken as vertically unlocked (V periods out of range, or its own
- * status) and one when it is locked again, with the frames in between (counters restart with the
- * stream: then only the new ones count). */
+ * status: no signal) and one when it is locked again, with the frames in between (counters restart
+ * with the stream: then only the new ones count). While a capture writes they are warnings, so the
+ * console says that the file gets frames without a picture (a capture that starts without sync
+ * says so at its start); at most UNLOCK_WARNS_PER_CAPTURE stretches a capture, so a worn tape does
+ * not flood it. Caller holds the lock. */
 static void analog_unlock_log(analog_ctx_t *ctx, const pin_anacap_stats_t *a, pin_anacap_conceal_t pol)
 {
+    pin_session_t *s = ctx->s;
     if (a->unlocks < ctx->unl_events || a->slots_unlocked < ctx->unl_slots) {
         ctx->unl_events = ctx->unl_slots = ctx->unl_from = 0;   /* a new stream */
         ctx->unl_in = 0;
+    }
+    int writing = s->sink != NULL && s->state == PIN_STATE_CAPTURING;
+    if (writing && ctx->unl_cap_t != s->capture_start_s) {   /* a new capture */
+        ctx->unl_cap_t = s->capture_start_s;
+        ctx->unl_warns = 0;
+        ctx->unl_warned = 0;
     }
     int more = a->slots_unlocked > ctx->unl_slots;
     double now = pin_session_now();
     if (more)
         ctx->unl_last_s = now;
+    const char *shown = pol == PIN_ANACAP_C_BLACK ? "black" : pol == PIN_ANACAP_C_REPEAT ? "the last frame repeated"
+                                                                                         : "kept as the decoder made them";
+    int warn = writing && ctx->unl_warns < UNLOCK_WARNS_PER_CAPTURE;
+    const char *last = warn && ctx->unl_warns + 1 == UNLOCK_WARNS_PER_CAPTURE
+                           ? " (further ones in this capture: in the log file only)" : "";
     if (more && !ctx->unl_in) {
         ctx->unl_in = 1;
         ctx->unl_from = ctx->unl_slots;
-        pin_logf(PIN_LOG_INFO, "session: analog: the video decoder lost the vertical sync (tape snow, no sync "
-                 "between recordings, a new recording rolling in); its frames are %s\n",
-                 pol == PIN_ANACAP_C_BLACK ? "black" : pol == PIN_ANACAP_C_REPEAT ? "the last frame repeated"
-                                                                                 : "kept as the decoder made them");
+        if (warn) {
+            ctx->unl_warns++;
+            ctx->unl_warned = 1;
+        }
+        pin_logf(warn ? PIN_LOG_WARN : PIN_LOG_INFO, "session: analog: the video decoder lost the vertical sync "
+                 "(no signal, tape snow, no sync between recordings, a new recording rolling in); its frames "
+                 "are %s%s\n", shown, last);
+    } else if (ctx->unl_in && warn && !ctx->unl_warned) {
+        /* the capture began in such a stretch */
+        ctx->unl_warns++;
+        ctx->unl_warned = 1;
+        pin_logf(PIN_LOG_WARN, "session: analog: the capture starts without a picture: the video decoder has no "
+                 "signal or no vertical sync (tape snow); its frames are %s%s\n", shown, last);
     } else if (!more && ctx->unl_in && now - ctx->unl_last_s >= 1.0) {   /* a second without one */
         ctx->unl_in = 0;
-        pin_logf(PIN_LOG_INFO, "session: analog: the video decoder is locked again after %llu frame(s) "
-                 "(unlocked %llu time(s) in this stream, %llu field(s) started at V blanking)\n",
+        int w = ctx->unl_warned && writing;
+        ctx->unl_warned = 0;
+        pin_logf(w ? PIN_LOG_WARN : PIN_LOG_INFO, "session: analog: the video decoder is locked again after "
+                 "%llu frame(s) (unlocked %llu time(s) in this stream, %llu field(s) started at V blanking)\n",
                  (unsigned long long)(a->slots_unlocked - ctx->unl_from), (unsigned long long)a->unlocks,
                  (unsigned long long)a->fields_vcut);
     }
@@ -6104,6 +6145,7 @@ static void *worker_main(void *arg)
             s->stream_kind_known = 0;
             pin_fmtwatch_init(&s->fmtw); /* a new input: its format is learnt afresh */
             s->signal = 0;
+            s->video_unlocked = 0;
             s->hdv_tc_live = 0;
             reset_frame_counters(s);
             s->camera_present = -1;
@@ -6482,6 +6524,7 @@ pin_status_t pin_session_set_input(pin_session_t *s, pin_input_t input)
     snprintf(s->step_text, sizeof(s->step_text), "Stopping the current input");
     s->progress_pct = -1;
     s->signal = 0;
+    s->video_unlocked = 0;
     s->camera_present = -1;
     s->eject_asked = 0;
     s->deck = PIN_DECK_UNKNOWN;
@@ -7111,6 +7154,9 @@ static void status_fill_locked(pin_session_t *s, pin_status_snapshot_t *out)
     out->input = s->input;
     out->stream_kind = s->stream_kind;
     out->stream_kind_known = s->stream_kind_known;
+    out->frames_unlocked = s->frames_unlocked;
+    out->clip_frames_unlocked = s->clip_frames_unlocked;
+    out->video_unlocked = s->input != PIN_INPUT_DV && s->video_unlocked;
     out->signal = s->signal;
     out->is_60hz = s->is_60hz;
     out->width = s->width; out->height = s->height;

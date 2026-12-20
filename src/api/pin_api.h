@@ -1306,6 +1306,16 @@ typedef struct {
      * picture of this input was seen. 0 before that (a new input, a capture waiting for its first
      * frame): stream_kind is then PIN_KIND_ANALOG (0) by default and means nothing. */
     int stream_kind_known;
+    /* Appended. Analog: frames_unlocked the frames (in `frames`) that came while the video decoder
+     * was unlocked: no signal on the input, tape snow, no sync between recordings, a new recording
+     * rolling in. They are in the file as "While the sync is lost" says (pin_analog_conceal_t
+     * .unlocked: as the decoder made them by default, or black, or the frame before; the last ones
+     * also count as dropped). clip_frames_unlocked the same for the current file. video_unlocked 1
+     * while the latest frame was such a one. All 0 for DV / HDV. pin_format_status_line() and
+     * pin_format_capture_summary() show them. */
+    uint64_t frames_unlocked;
+    uint64_t clip_frames_unlocked;
+    int video_unlocked;
 } pin_status_snapshot_t;
 
 /* Non-blocking. out->size is the caller's sizeof(): a caller built against an older, shorter
@@ -1322,7 +1332,10 @@ PIN_API pin_status_t pin_get_capture_end_status(pin_session_t *s, pin_status_sna
 /* Ready-made text so every GUI shows the same thing. While capturing:
  * "REC <timecode> [deck]  scene 2  123.4 MB  60 s  err 0  drops 0" (and while a retry works on
  * a section, two spaces and pin_format_retry_status()), all of it the
- * whole capture's (MB = total_bytes_written, frames since the capture started). */
+ * whole capture's (MB = total_bytes_written, frames since the capture started). Without a
+ * signal "  (no signal 0:14)" after the deck (seconds since the capture's start or its last
+ * frame), analog with a signal but the decoder unlocked "  (sync lost)"; analog frames written
+ * without sync (frames_unlocked) "  no sync 120" after the drops, once there are any. */
 PIN_API void pin_format_status_line(const pin_status_snapshot_t *st, char *out, size_t cap);
 /* Seconds as "5m30s" / "1h02m10s" / "45s" (rounded up), for the stop countdowns
  * (idle_stop_remaining_s, duration_remaining_s). */
@@ -2077,12 +2090,14 @@ PIN_API void pin_format_signal(const pin_status_snapshot_t *st, char *out, size_
 PIN_API int pin_preview_message(const pin_status_snapshot_t *st, int has_picture, int shown,
                                 char *out, size_t cap);
 
-/* "Frames 1,234 · 2 err · 0 drop" (dropped = frames_dropped + write_dropped),
+/* "Frames 1,234 · 2 err · 0 drop" (dropped = frames_dropped + write_dropped; analog with frames
+ * without sync " · 120 no sync" added, frames_unlocked),
  * and its multi-line tooltip: totals (since capture start while capturing, else since
  * the last capture or input switch, which both zero them), the current clip, and what counts as an error. */
 PIN_API void pin_format_frames(const pin_status_snapshot_t *st, char *out, size_t cap);
 /* One line for the end of a capture: "Frames 1,234, with errors 2, dropped 0; 1.5 GB in 2 files"
- * (total_bytes_written, capture_files; "nothing written" when no file got video). */
+ * (total_bytes_written, capture_files; "nothing written" when no file got video); analog frames
+ * written without sync (frames_unlocked) as ", without sync 120" after the drops, when any. */
 PIN_API void pin_format_capture_summary(const pin_status_snapshot_t *st, char *out, size_t cap);
 PIN_API void pin_format_frames_detail(const pin_status_snapshot_t *st, char *out, size_t cap);
 

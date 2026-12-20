@@ -144,6 +144,10 @@ struct pin_session {
     uint64_t bytes_written, writer_backlog, writer_backlog_max;
     uint64_t write_dropped;     /* video units the writer queue refused, see pin_status_snapshot_t */
     uint64_t clip_write_dropped;  /* the same for the open file */
+    uint64_t frames_unlocked;     /* analog: frames written while the decoder was unlocked (no signal,
+                                     snow: pin_status_snapshot_t.frames_unlocked) */
+    uint64_t clip_frames_unlocked; /* the same for the open file */
+    int video_unlocked;           /* analog: the latest frame came while the decoder was unlocked */
     uint64_t audio_write_dropped; /* audio blocks it refused (analog), logged at the end */
     /* error stats (see dv_error.h / hdv_error.h): total = since capture start
      * (or session start while not capturing), clip = since the current file

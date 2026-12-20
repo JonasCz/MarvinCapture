@@ -377,6 +377,17 @@ public unsafe struct PinStatusSnapshot
     public int DeckCanEject;
     // Appended later: the deck left PLAY by itself (the end of the tape); 0 again after our next command.
     public int DeckLeftPlay;
+    // Appended later: analog host buffer (percent full, lag, 0 keeps up / 1 behind / 2 cannot).
+    public int AnalogBufferPercent;
+    public uint AnalogBufferLagMs;
+    public int AnalogBehind;
+    // Appended later: StreamKind is meaningful (the first frame of this input was seen).
+    public int StreamKindKnown;
+    // Appended later: analog frames written while the decoder was unlocked (no signal, tape snow),
+    // total and current file, and whether the latest frame was one. pin_format_frames() shows them.
+    public ulong FramesUnlocked;
+    public ulong ClipFramesUnlocked;
+    public int VideoUnlocked;
 
     public string CameraName { get { fixed (byte* p = CameraNameBuf) return Utf8Fixed.Get(p, 96); } }
 

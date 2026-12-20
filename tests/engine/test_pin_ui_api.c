@@ -340,6 +340,43 @@ static void test_counters(void)
         pin_format_status_line(&ns, b, sizeof(b));
         CHECK(strstr(b, "no signal") == NULL, "a retry winding back: no \"no signal\"");
     }
+    {
+        /* analog: frames written while the decoder was unlocked (no signal, tape snow) */
+        pin_status_snapshot_t us = st;
+        us.signal = 1;
+        us.frames_unlocked = 0;
+        pin_format_status_line(&us, b, sizeof(b));
+        CHECK(strstr(b, "sync") == NULL, "no frames without sync: nothing said");
+        us.frames_unlocked = 480;
+        us.video_unlocked = 1;
+        pin_format_status_line(&us, b, sizeof(b));
+        CHECK(strstr(b, "  (sync lost)  scene 2") != NULL, "a signal, decoder unlocked: sync lost");
+        CHECK(strstr(b, "drops 1501  no sync 480") != NULL, "the frames without sync after the drops");
+        us.signal = 0;
+        us.idle_s = 19.2;
+        pin_format_status_line(&us, b, sizeof(b));
+        CHECK(strstr(b, "  (no signal 0:19)  scene 2") != NULL && strstr(b, "sync lost") == NULL,
+              "no signal: says that, not sync lost");
+        CHECK(strstr(b, "no sync 480") != NULL, "...and the frames without sync");
+        us.video_unlocked = 0;
+        us.signal = 1;
+        pin_format_status_line(&us, b, sizeof(b));
+        CHECK(strstr(b, "(sync lost)") == NULL && strstr(b, "no sync 480") != NULL,
+              "locked again: the count stays, the note goes");
+        pin_format_frames(&us, b, sizeof(b));
+        CHECK_STR(b, "Frames 1,234 \xc2\xb7 2 err \xc2\xb7 1,501 drop \xc2\xb7 480 no sync", "frames text");
+        pin_format_capture_summary(&us, b, sizeof(b));
+        CHECK_STR(b, "Frames 1,234, with errors 2, dropped 1,501, without sync 480; 110.0 MB in 3 files",
+                  "summary with frames without sync");
+        us.clip_frames_unlocked = 30;
+        pin_format_frames_detail(&us, b, sizeof(b));
+        CHECK(strstr(b, "Dropped: 1,501\nWithout sync: 480\n") != NULL, "tooltip: total without sync");
+        CHECK(strstr(b, "Without sync: 30\n") != NULL, "tooltip: the clip's");
+        /* a caller built before the fields: not read */
+        us.size = (uint32_t)offsetof(pin_status_snapshot_t, frames_unlocked);
+        pin_format_capture_summary(&us, b, sizeof(b));
+        CHECK(strstr(b, "sync") == NULL, "an older caller's struct: no frames without sync");
+    }
     pin_format_frames(&st, b, sizeof(b));
     CHECK(strstr(b, "block") == NULL, "no lost blocks in the frames text");
     pin_format_frames_detail(&st, b, sizeof(b));

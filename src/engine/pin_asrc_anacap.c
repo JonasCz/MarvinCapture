@@ -910,6 +910,7 @@ static void on_slot(void *user, const pin_anacap_slot_t *s)
         f.seq = (uint16_t)s->slot;
         f.device_time = s->first_sample;
         f.lost_in_transport = s->transport_loss;
+        f.unlocked = (s->flags & PIN_ANACAP_V_UNLOCKED) != 0;
         int repeated = (s->flags & PIN_ANACAP_V_REPEATED) != 0;
         int black = (s->flags & PIN_ANACAP_V_BLACK) != 0;
         if (repeated) {

@@ -63,6 +63,9 @@ typedef struct {
     int lost_in_transport;   /* records / packets were lost on the way while it was made (USB, the
                               * FPGA's FIFO): rows it lacks may be the transport's; 0: every record
                               * came, what it lacks the source (decoder, tape) never gave */
+    int unlocked;            /* the decoder was vertically unlocked for it (no signal, snow, a rolling
+                              * picture): the frame is what the unlocked policy made of it (as the
+                              * decoder made it, black, or the frame before) */
 } pin_asrc_frame_t;
 
 /* The audio of one stretch, in output order (16-bit LE stereo, 48 kHz). */

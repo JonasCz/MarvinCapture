@@ -19,6 +19,8 @@
   through", the default), black, or the last frame repeated: "While the sync is lost" under
   "Additional options" on the desktop (`--unlocked pass|black|repeat` on the command line, the
   settings file's `[Analog] unlocked`). Real pictures on a damaged stretch are kept either way.
+  Those frames are counted ("no sync" next to the frame counts, "without sync" in the capture's
+  summary), so a capture of an input without a signal does not look like a clean one.
 - **Playout is on the command line only** (not in the GUIs yet): `MarvinPlayoutDV FILE` sends
   DV/HDV out over FireWire (the unit as a virtual tape deck, `dvout` image), and
   `MarvinCaptureCLI --playout FILE` plays a file out of the analog outputs of the models that have
