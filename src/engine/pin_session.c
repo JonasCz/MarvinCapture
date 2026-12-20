@@ -5154,8 +5154,8 @@ static int analog_open(pin_session_t *s, const pinnacle_analog_config_t *cfg)
         int offered = pinnacle_mode_image(s->dev.model, PINNACLE_MODE_ARAW, mwhy, sizeof(mwhy)) != NULL;
         if (sw && offered)
             lib = pin_session_swdec(NULL, 0);
-        raw = pin_asrc_use_raw(sw, offered, lib != NULL, cfg->input == PINNACLE_INPUT_SVIDEO,
-                               pinnacle_std_is_60hz(cfg->standard), why, sizeof(why));
+        raw = pin_asrc_use_raw(sw, offered, lib != NULL, cfg->input == PINNACLE_INPUT_SVIDEO, (int)cfg->standard, why,
+                               sizeof(why));
         if (why[0])
             pin_logf(PIN_LOG_WARN, "session: software decoder chosen, but %s\n", why);
         pinnacle_status_t pst = session_bringup_open(s);
@@ -5350,8 +5350,8 @@ static void do_run_analog(pin_session_t *s, pin_input_t input, int reuse)
         pinnacle_status_t sst = ASRC(s, set_standard, target);
         if (sst == PINNACLE_OK) {
             s->analog_cfg.standard = target;
-        } else if (s->analog_raw && pinnacle_std_is_60hz(target)) {
-            /* the software decoder does PAL only: brought up again with acap at the new standard */
+        } else if (s->analog_raw && !pin_asrc_raw_standard((int)target)) {
+            /* a standard the software decoder does not do: brought up again with acap */
             pin_session_lock(s);
             s->decoder_restart = 1;
             if (s->requested_std == PIN_STD_AUTO)
@@ -6415,7 +6415,7 @@ static int control_enabled(const pin_session_t *s, pin_control_t c)
     if (c == PIN_CTL_DECODER && !pinnacle_mode_image(NULL, PINNACLE_MODE_ARAW, NULL, 0))
         return 0;   /* araw not on this platform (phones): the hardware decoder only */
     if (SW_OPT(s, PIN_CTL_DECODER)) {
-        /* the software decoder: PAL, no hue; its own gain control; the choice itself not while a
+        /* the software decoder: no hue (none in its config yet), no sharpness; its own gain control; the choice itself not while a
          * capture runs (the picture restarts) */
         switch (c) {
         case PIN_CTL_HUE:

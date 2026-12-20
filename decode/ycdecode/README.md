@@ -193,7 +193,32 @@ does there):
   tapes".
 - Tests: `tests/sync.rs`.
 
-Not done yet: NTSC composite.
+**NTSC** (2026-12-20; `--ntsc`, C `standard = 1`, decoder ABI 3): NTSC-M, S-Video and composite,
+720 x 480 frames (field 2, the even rows, then field 1, the odd rows, first in time: y4m `Ib`, as
+DV). Geometry (`decoder.rs`): 858 samples a line, carrier 227.5 cycles a line, burst window 74..104
+(whole cycles for its amplitude), 7.5 IRE setup (luma from black at the setup, chroma scaled 0.925
+with the luma), burst 40 IRE p-p at -U. The vertical sync: NTSC's equalizing pulses after the
+broad ones end half a line off PAL's against the hsync, so that vote is read the other way round;
+field 1's broad pulses start on a line, field 2's mid-line (line 0 of a field: line 4 / 266).
+Composite: Transform 2-D with NTSC's carrier mirror (half a cycle a field line, bins 4 / 8 / 17
+horizontally), the 3-D comb one frame back (carrier inverted) and two (in phase) for motion, the
+tape comb and the raw-time demodulator as for PAL (no V switch, no delay line). The FLL on NTSC
+bursts uses line-to-line differences (no V switch: ambiguous only by fH, 0.44 %), so it pulls in
+from +-0.22 % of carrier offset (a PAL tape needs the picture's measure for its fH/2). Measured on
+the synthetic set made NTSC (`encode_pal.py --standard ntsc`, frames from `crop_ntsc.py`, `compare.py
+--height 480`; 500 frames, noise 1): S-Video luma PSNR bars / burst / zone / edges / real 41.4 /
+31.8 / 31.0 / 39.7 / 40.8 dB, chroma 31.8 / 46.0 / 46.0 / 34.1 / 44.4, saturation 0.991, hue -0.15
+degrees; composite 1-D / 2-D / 3-D: real luma 32.7 / 35.6 / 36.9 dB, chroma 34.1 / 37.0 / 39.3, zone
+cross-colour 49.0 / 10.2 / 1.7, burst cross-colour 37.4 / 16.5 / 1.9 (the 2-D filter leaves more of
+the multiburst in the chroma than PAL's: NTSC's carrier at 3.58 MHz sits between its 3 and 4 MHz
+packets), saturation 0.992, hue -0.25 degrees. Tests: `tests/ntsc.rs` (bars as PAL decodes them,
+both inputs; a tape-like carrier 0.15 % off and jittery; thread invariance), `Synth::ntsc`.
+On hardware (the 700's aplay 75 % bars in NTSC into the 500, araw, 2026-12-20; build/hw-tests-comb-2026-12-20):
+composite bars within 1-2 codes of BT.601 (hue -0.5 degrees, saturation 1.002), S-Video -0.4 degrees,
+0.985; the PAL run the same way +0.4 degrees, 0.990. The core now takes araw for NTSC-M too
+(`pin_asrc_use_raw`; PAL-M, PAL-N, PAL-60, NTSC 4.43, NTSC-J and SECAM stay on acap: the decoder does
+not do them; before, PAL-N went to araw and was decoded as PAL).
+
 
 `YCDEC_VDEBUG=1`: one line per field (lines, syncs found where expected, vertical sync seen or
 coasted, unlocked) and every vertical sync taken / not believed. `ycdec --flags`: one line per

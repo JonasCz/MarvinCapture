@@ -36,9 +36,9 @@ pub struct Pipeline {
 
 impl Pipeline {
     /// `threads`: rendering threads (0 = auto, 1 = inline on the caller's thread).
-    pub fn new(threads: usize) -> Self {
+    pub fn new(threads: usize, ntsc: bool) -> Self {
         let n = if threads == 0 { auto_threads() } else { threads };
-        let kern = Arc::new(Kernels::new());
+        let kern = Arc::new(Kernels::new(ntsc));
         let mut p = Pipeline {
             kern: kern.clone(),
             jobs: None,

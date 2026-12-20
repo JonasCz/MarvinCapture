@@ -12,7 +12,7 @@ terminal the CLI wraps it to the window width; piped, it is left unwrapped.
 
 `-i svideo` and `-i composite` capture through our own analog images: `acap` (the decoder chip's
 picture, BT.656) by default, `araw` (raw samples, decoded by this program) with `--decoder
-software` (PAL S-Video and composite; not on phones). The software decoder keeps fields and frames
+software` (PAL and NTSC, S-Video and composite; not on phones). The software decoder keeps fields and frames
 coming through a tape's damaged or missing vertical sync (it coasts on the line count); where it
 is not locked to the source at all (snow, a blank stretch between recordings, the first fields
 after the sync comes back) its frames show what `unlocked` / `--unlocked` says (below).

@@ -2,7 +2,7 @@
 //!
 //!   ycdec IN.u8 [-o OUT.y4m|-] [--skip SEC] [-t SEC] [--y-phase even|odd] [--composite]
 //!         [--no-tbc] [--no-delay-line] [--chroma-delay N] [--hoffset N] [--stats] [--synth]
-//!         [--bench SEC] [--threads N] [--unlocked pass|black|repeat] [--flags]
+//!         [--bench SEC] [--threads N] [--unlocked pass|black|repeat] [--flags] [--ntsc] [--sep 1d|2d|3d]
 //!
 //! Without -o only the statistics are printed. `--synth` decodes generated test video instead.
 //! `--threads N`: rendering threads (default: the cores but one, at most 8; 1 = one thread).
@@ -13,7 +13,7 @@
 //! (index, flags, rows not renewed).
 
 use marvindecode::bench::Synth;
-use marvindecode::decoder::{Config, Decoder, Input, Sep, FRAME_NO_COLOUR, FRAME_NO_HLOCK, FRAME_NO_VLOCK, FRAME_PARTIAL, FRAME_REPEATED, FRAME_UNLOCKED};
+use marvindecode::decoder::{Config, Decoder, Input, Sep, Standard, FRAME_NO_COLOUR, FRAME_NO_HLOCK, FRAME_NO_VLOCK, FRAME_PARTIAL, FRAME_REPEATED, FRAME_UNLOCKED};
 use std::fs::File;
 use std::io::{BufWriter, Read, Seek, SeekFrom, Write};
 
@@ -80,6 +80,7 @@ fn main() {
                 }
             }
             "--flags" => flags = true,
+            "--ntsc" => cfg.standard = Standard::Ntsc,
             a if !a.starts_with('-') => input = Some(a.to_string()),
             a => {
                 eprintln!("unknown option {a}");
@@ -112,7 +113,9 @@ fn main() {
         }
     });
     if let Some(o) = out.as_mut() {
-        write!(o, "YUV4MPEG2 W{w} H{h} F25:1 It A16:15 C422\n").unwrap();
+        // (NTSC: field 1, the odd rows, first in time)
+        let (rate, order, aspect) = if dec.config().standard == Standard::Ntsc { ("30000:1001", "Ib", "10:11") } else { ("25:1", "It", "16:15") };
+        write!(o, "YUV4MPEG2 W{w} H{h} F{rate} {order} A{aspect} C422\n").unwrap();
     }
     // composite (araw, decimated): one byte a sample
     let one = dec.config().input == Input::Composite && !pairs;

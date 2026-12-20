@@ -23,6 +23,8 @@ pub const LPF_TAPS: usize = 17;
 pub const CHUNK_LINES: usize = 24;
 /// PAL colour carrier, cycles a grid sample (864 a line).
 pub const PAL_FSC: f64 = (1135.0 / 4.0 + 1.0 / 625.0) / 864.0;
+/// NTSC colour carrier, cycles a grid sample (858 a line).
+pub const NTSC_FSC: f64 = 227.5 / 858.0;
 
 /// What the workers share: the filter tables.
 pub struct Kernels {
@@ -34,7 +36,7 @@ pub struct Kernels {
 }
 
 impl Kernels {
-    pub fn new() -> Self {
+    pub fn new(ntsc: bool) -> Self {
         let mut lpf = [0f32; LPF_TAPS];
         let fc = 1.5 / 13.5;
         let mut sum = 0.0;
@@ -48,7 +50,7 @@ impl Kernels {
         for t in lpf.iter_mut() {
             *t /= sum as f32;
         }
-        Kernels { sinc: Sinc::new(), lpf, comp: CompKernels::new(PAL_FSC), hist: History::default() }
+        Kernels { sinc: Sinc::new(), lpf, comp: if ntsc { CompKernels::new(NTSC_FSC, true) } else { CompKernels::new(PAL_FSC, false) }, hist: History::default() }
     }
 }
 
@@ -143,6 +145,10 @@ pub struct Chunk {
     pub field_seq: u64,
     pub epoch: u64,
     pub parity: u8,
+    /// composite: PAL (else NTSC), samples a line, the burst window (grid samples after 0H)
+    pub pal: bool,
+    pub line: f64,
+    pub burst: (usize, usize),
 }
 
 impl Default for Sep {

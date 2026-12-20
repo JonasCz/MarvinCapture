@@ -74,7 +74,12 @@ static void say(char *why, size_t cap, const char *fmt, const char *arg)
 
 /* ------------------------------------------------------------------ the image choice (pure) */
 
-int pin_asrc_use_raw(int software_chosen, int araw_offered, int decoder_loaded, int svideo, int ntsc, char *why,
+int pin_asrc_raw_standard(int standard)
+{
+    return standard == PINNACLE_STD_PAL || standard == PINNACLE_STD_NTSC;
+}
+
+int pin_asrc_use_raw(int software_chosen, int araw_offered, int decoder_loaded, int svideo, int standard, char *why,
                      size_t cap)
 {
     (void)svideo;   /* S-Video and composite both decode */
@@ -84,7 +89,7 @@ int pin_asrc_use_raw(int software_chosen, int araw_offered, int decoder_loaded, 
         return 0;
     const char *r = !araw_offered ? "the raw capture image (araw) is not offered on this platform"
                     : !decoder_loaded ? "the software decoder library is not installed"
-                    : ntsc ? "the software decoder does PAL only (NTSC is not done yet)"
+                    : !pin_asrc_raw_standard(standard) ? "the software decoder does PAL (B/G/D/H/I) and NTSC (M) only"
                     : NULL;
     if (r) {
         say(why, cap, "%s: the hardware decoder (acap) is used", r);
@@ -737,7 +742,9 @@ static pinnacle_status_t src_set_standard(void *ctx, pinnacle_std_t std)
 {
     src_t *c = ctx;
     c->cfg.standard = std;
-    if (c->raw && pinnacle_std_is_60hz(std))
+    /* araw: the next run makes the decoder for the standard (run_new); one it does not do is
+     * refused (the session brings the source up again with acap) */
+    if (c->raw && !pin_asrc_raw_standard(std))
         return PINNACLE_ERR_NOT_READY;
     return saa_setup(c, 0) == 0 && image_setup(c) == 0 ? PINNACLE_OK : PINNACLE_ERR_USB_TRANSFER;
 }
@@ -952,7 +959,7 @@ static pin_anacap_t *run_new(src_t *c)
         sd_close(c);
         mcd_config_t mc = c->mcd;
         int sv = c->cfg.input == PINNACLE_INPUT_SVIDEO;
-        mc.standard = 0;
+        mc.standard = c->cfg.standard == PINNACLE_STD_NTSC ? 1 : 0;
         mc.input = sv ? 1 : 0;   /* composite: decimated, one byte a sample */
         mc.y_phase = sv ? 0 : -1;   /* S-Video: pin_anacap delivers Y first once the phase is known */
         if (pin_anacap_swdec_open(&c->sd, c->swdec, &mc) != 0) {

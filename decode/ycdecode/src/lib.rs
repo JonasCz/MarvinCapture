@@ -15,7 +15,7 @@ use std::ffi::{c_char, c_int};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
 /// Bumped on any change of the C structs or functions.
-pub const MCD_ABI_VERSION: u32 = 2;
+pub const MCD_ABI_VERSION: u32 = 3;
 
 #[repr(C)]
 #[derive(Clone, Copy)]

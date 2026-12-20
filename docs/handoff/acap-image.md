@@ -1179,10 +1179,20 @@ same source had video lines. The araw composite ADC path on the 500 (0x11 = 0e, 
 flat level: check the input / ADC selection for composite in bypass on the hardware before trusting
 composite araw ratios; the 4.03x above is that flat signal, not bars.
 
+**Checked on the 500 (2026-12-20, comb agent): not a register setting, not a board difference.** The
+700 playing aplay bars (composite out) into the 500's composite input, the shipped araw image, the same
+SAA7113 set-up (0x11 = 0e, gain fixed -3 dB, 02 = c0): PAL 10 s: raw level 16..159, sync tips in 304,203
+of 312,970 records, 1f = 91 (locked, 50 Hz) start to end, the software decoder's bars within 1-2 codes of
+BT.601 75 % (hue +0.4 degrees, saturation 0.990); NTSC (700 raster NTSC: aplay register 20 b2, which
+round13-lib.sh did not set before) 1f = b1, raw level 19..157, bars hue -0.5 degrees, saturation 1.002.
+So the round-13 flat capture was the player sending nothing (as the Fable review said, handoff-2026-12-18
+section 7.4 row "araw composite flat (withdrawn)"); the 500's composite araw path is good. Samples and
+decodes: build/hw-tests-comb-2026-12-20 (README.txt).
+
 ### 15.5 Left to do
 
-Fable review; on hardware: register 3d = 22 (araw_cvbs), composite araw with a real picture (fix 15.4's
-flat input first), coded vs uncoded the same source (re-encode check with anacheck), 0 BADCODE, ratio
+Fable review; on hardware: register 3d = 22 (araw_cvbs), composite araw with a real picture (15.4's
+flat input: no fault, checked 2026-12-20), coded vs uncoded the same source (re-encode check with anacheck), 0 BADCODE, ratio
 ~1.9x on tape; then rename to the shipped names, manifest, araw_pll seed 4 in build.sh.
 
 ## 16. Audio spikes: AC-link bit slips under VPO switching (2026-12-19, offline analysis; HDL proposal, not built)

@@ -3,7 +3,7 @@
 Turns 720 x 576 yuv422p frames (BT.601 limited range) into what the araw image captures: the
 SAA7113's ADC samples at 13.5 MHz, line-locked (864 a line), as a .u8 file.
 
-  python encode_pal.py SRC.yuv OUT.u8 --mode svideo|composite [--noise 1.0] [--frames N]
+  python encode_pal.py SRC.yuv OUT.u8 --mode svideo|composite [--noise 1.0] [--frames N] [--standard ntsc]
 
 svideo: Y/C byte pairs, Y first (2 bytes a sample); composite: one byte a sample (the decimated
 araw composite format). Levels like a capture at the fixed -3 dB gain: sync tip 16, blanking 64,
@@ -11,6 +11,12 @@ white 176 (luma and composite), chroma centred on 128 in S-Video. The colour car
 283.75 + 1/625 cycles a line, the V switch alternates line by line, burst +-135 degrees, 10 cycles
 from 5.6 us; chroma low-passed to ~1.3 MHz before modulation (as an encoder does), luma to
 ~5.5 MHz. Lines 23-310 / 336-623 carry the picture (frame rows 0, 2, ... / 1, 3, ...).
+
+--standard ntsc: NTSC-M (SMPTE 170M) instead: 858 samples a line, 525 lines, carrier 227.5 cycles a
+line (3.579545 MHz), 7.5 IRE setup, sync 40 IRE (tip 16, blanking 64, white 184 codes), chroma
+scaled by 0.925 with the luma, burst 9 cycles at 180 degrees (-U) from 5.3 us, 40 IRE p-p. SRC
+frames 720 x 480 (crop_ntsc.py makes them from the 576-line set); field 2 lines 285-524 are frame
+rows 0, 2, ..., field 1 lines 23-262 rows 1, 3, ... (the bottom field first in time, as DV has it)
 """
 import argparse
 import sys
@@ -196,6 +202,87 @@ def encode(src, out, mode, noise, frames, seed=1, vcr=False, cjit=None):
             print(f"frame {fi}/{nfr}", file=sys.stderr)
 
 
+NN = 858
+FSC_N = 227.5 / NN
+HN = 480
+
+
+def sync_line_ntsc(ln):
+    """NTSC sync / blanking of frame line ln (1..525, SMPTE 170M numbering) in units of 'low'."""
+    t = np.arange(NN, dtype=float)
+    half = NN / 2
+
+    def pulse(x, w):
+        r = 1.4
+        sm = lambda v: 0.5 - 0.5 * np.cos(np.pi * np.clip(v, 0, 1))
+        return sm((x + r) / (2 * r)) - sm((x - w + r) / (2 * r))
+
+    # half-line slots counted from line 1's start: 2 * (ln - 1) + h
+    eq = set(range(0, 6)) | set(range(12, 18)) | set(range(525, 531)) | set(range(537, 543))
+    broad = set(range(6, 12)) | set(range(531, 537))
+    low = np.zeros(NN)
+    for h in (0, 1):
+        k = 2 * (ln - 1) + h
+        x = t - h * half
+        sl = (t < half) if h == 0 else (t >= half)
+        if k in broad:
+            low += pulse(x, half - 63.0) * sl
+        elif k in eq:
+            low += pulse(x, 31.0) * sl
+        elif h == 0:
+            low += pulse(x, 63.0) * sl
+    nxt = ln % 525 + 1
+    kn = 2 * (nxt - 1)
+    low += pulse(t - NN, (half - 63.0) if kn in broad else 31.0 if kn in eq else 63.0)
+    return np.minimum(low, 1.0)
+
+
+def encode_ntsc(src, out, mode, noise, frames, seed=1):
+    rng = np.random.default_rng(seed)
+    syncs = [None] + [sync_line_ntsc(ln) for ln in range(1, 526)]
+    tip, blank = 16.0, 64.0
+    ire = (blank - tip) / 40.0
+    unit = 100 * ire
+    fs = W * HN * 2
+    nfr = len(src) // fs if frames is None else frames
+    t = np.arange(NN, dtype=float)
+    win = ((t >= 72) & (t < 72 + 9 / FSC_N)).astype(float)
+    benv = np.convolve(win, np.hanning(7) / np.hanning(7).sum(), mode="same")
+    x0 = 122
+    line_abs = 0
+    for fi in range(nfr):
+        f = src[fi * fs:(fi + 1) * fs]
+        y = f[:W * HN].reshape(HN, W)
+        cb = f[W * HN:W * HN + W * HN // 2].reshape(HN, W // 2)
+        cr = f[W * HN + W * HN // 2:].reshape(HN, W // 2)
+        yl, u, v = frame_lines(y, cb, cr)
+        ys = np.empty((525, NN))
+        cs = np.empty((525, NN))
+        for ln in range(1, 526):
+            ph = 2 * np.pi * FSC_N * (line_abs * NN + t)
+            lum = np.full(NN, blank) - (blank - tip) * syncs[ln]
+            c = np.zeros(NN)
+            row = 2 * (ln - 23) + 1 if 23 <= ln <= 262 else 2 * (ln - 285) if 285 <= ln <= 524 else None
+            if row is not None:
+                a = slice(x0, x0 + W)
+                lum[a] = blank + unit * (0.075 + 0.925 * yl[row])
+                c[a] = 0.925 * unit * (u[row] * np.sin(ph[a]) + v[row] * np.cos(ph[a]))
+            if not (ln <= 9 or 264 <= ln <= 272):
+                c += benv * (20 * ire) * -np.sin(ph)
+            ys[ln - 1] = lum
+            cs[ln - 1] = c
+            line_abs += 1
+        if mode == "svideo":
+            a = ys + rng.normal(0, noise, ys.shape)
+            b = CMID + cs + rng.normal(0, noise, cs.shape)
+            out.write(np.clip(np.rint(np.stack([a, b], axis=-1)), 0, 255).astype(np.uint8).tobytes())
+        else:
+            a = ys + cs + rng.normal(0, noise, ys.shape)
+            out.write(np.clip(np.rint(a), 0, 255).astype(np.uint8).tobytes())
+        if fi % 50 == 0:
+            print(f"frame {fi}/{nfr}", file=sys.stderr)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("src")
@@ -206,8 +293,14 @@ def main():
     ap.add_argument("--start", type=int, default=0)
     ap.add_argument("--vcr", action="store_true", help="VCR-like impairments (see class Vcr)")
     ap.add_argument("--cjit", type=float, help="VCR: per-line chroma phase noise, degrees (default 4)")
+    ap.add_argument("--standard", default="pal", choices=["pal", "ntsc"])
     a = ap.parse_args()
     src = np.memmap(a.src, np.uint8, "r")
+    if a.standard == "ntsc":
+        src = src[a.start * W * HN * 2:]
+        with open(a.out, "wb") as out:
+            encode_ntsc(src, out, a.mode, a.noise, a.frames)
+        return
     src = src[a.start * W * H * 2:]
     with open(a.out, "wb") as out:
         encode(src, out, a.mode, a.noise, a.frames, vcr=a.vcr, cjit=a.cjit)

@@ -46,9 +46,6 @@ pub enum Sep {
 
 const XT: usize = 32;
 const YT: usize = 16;
-const XLO: usize = 5; // 0.5 fsc
-const XHI: usize = 10; // fsc (bin 10.51)
-const XMIR: usize = 21; // 2 fsc in bins
 const NB: usize = XT / 2 + 1;
 
 /// Filter tables for composite.
@@ -63,6 +60,14 @@ pub struct CompKernels {
     /// chroma low-pass for the demodulated U / V
     lpf: Vec<f32>,
     pub threshold: f32,
+    /// bins: 0.5 fsc, fsc, 2 fsc (the mirror); PAL 5, 10, 21 (fsc at 10.51 of 32), NTSC 4, 8, 17
+    /// (8.48)
+    xlo: usize,
+    xhi: usize,
+    xmir: usize,
+    /// the chroma's vertical carrier mirror: PAL's U / V at a quarter cycle a field line (mirror
+    /// y -> 8 - y), NTSC's at a half (y -> 16 - y)
+    ymir: usize,
 }
 
 fn bitrev(n: usize) -> Vec<usize> {
@@ -91,7 +96,7 @@ fn design_lpf(fc: f64, taps: usize) -> Vec<f32> {
 }
 
 impl CompKernels {
-    pub fn new(fsc: f64) -> Self {
+    pub fn new(fsc: f64, ntsc: bool) -> Self {
         let mut win = [[0f32; XT]; YT];
         for (y, r) in win.iter_mut().enumerate() {
             for (x, w) in r.iter_mut().enumerate() {
@@ -123,6 +128,10 @@ impl CompKernels {
             bp,
             lpf: design_lpf(1.3 / 13.5, 23),
             threshold: 0.4,
+            xlo: (fsc * XT as f64 / 2.0).floor() as usize,
+            xhi: (fsc * XT as f64).floor() as usize,
+            xmir: (2.0 * fsc * XT as f64).round() as usize,
+            ymir: if ntsc { YT } else { YT / 2 + YT },
         }
     }
 }
@@ -242,12 +251,12 @@ fn transform(k: &CompKernels, grid: &[f32], n: usize, out: &mut [f32]) {
                     ri[x] = 0.0;
                 }
                 fft(&mut rr, &mut ri, &k.tw32, &k.br32, false);
-                for b in XLO..NB {
+                for b in k.xlo..NB {
                     fr[y][b] = rr[b];
                     fi[y][b] = ri[b];
                 }
             }
-            for b in XLO..NB {
+            for b in k.xlo..NB {
                 for y in 0..YT {
                     cr[y] = fr[y][b];
                     ci[y] = fi[y][b];
@@ -261,9 +270,9 @@ fn transform(k: &CompKernels, grid: &[f32], n: usize, out: &mut [f32]) {
             }
             // the symmetry test (x in 0.5 fsc .. fsc against its mirror fsc .. 1.5 fsc)
             for y in 0..YT {
-                let yr = (YT / 2 + YT - y) % YT;
-                for x in XLO..=XHI {
-                    let xr = XMIR - x;
+                let yr = (k.ymir - y) % YT;
+                for x in k.xlo..=k.xhi {
+                    let xr = k.xmir - x;
                     let m1 = fr[y][x] * fr[y][x] + fi[y][x] * fi[y][x];
                     let m2 = fr[yr][xr] * fr[yr][xr] + fi[yr][xr] * fi[yr][xr];
                     if !(m1 < m2 * th2 || m2 < m1 * th2) {
@@ -273,7 +282,7 @@ fn transform(k: &CompKernels, grid: &[f32], n: usize, out: &mut [f32]) {
                 }
             }
             for y in 0..YT {
-                for b in XLO..NB {
+                for b in k.xlo..NB {
                     if !keep[y][b] {
                         fr[y][b] = 0.0;
                         fi[y][b] = 0.0;
@@ -281,7 +290,7 @@ fn transform(k: &CompKernels, grid: &[f32], n: usize, out: &mut [f32]) {
                 }
             }
             // inverse: columns, then rows (Hermitian: real output)
-            for b in XLO..NB {
+            for b in k.xlo..NB {
                 for y in 0..YT {
                     cr[y] = fr[y][b];
                     ci[y] = fi[y][b];
@@ -300,7 +309,7 @@ fn transform(k: &CompKernels, grid: &[f32], n: usize, out: &mut [f32]) {
                 }
                 rr.iter_mut().for_each(|v| *v = 0.0);
                 ri.iter_mut().for_each(|v| *v = 0.0);
-                for b in XLO..NB {
+                for b in k.xlo..NB {
                     rr[b] = fr[y][b];
                     ri[b] = fi[y][b];
                     if b != 0 && b != XT / 2 {
@@ -663,12 +672,15 @@ impl History {
 /// fields centred on the output, which needs the fields after it too; this is the classic frame
 /// comb with motion detection, our own code.)
 fn comb3d(chunk: &Chunk, cs: &mut CompScratch, h: &History, fg: &FieldGrid) {
-    if !fg.coherent || chunk.field_seq < 8 {
+    // PAL: two frames (four fields) back the carrier is inverted, four frames in phase; NTSC: one
+    // frame (two fields) and two (four)
+    let (back, back2) = if chunk.pal { (4, 8) } else { (2, 4) };
+    if !fg.coherent || chunk.field_seq < back2 {
         return;
     }
     let ok = |f: &Option<std::sync::Arc<FieldGrid>>| f.as_ref().map_or(false, |f| f.epoch == fg.epoch && f.parity == fg.parity && f.coherent);
-    let f2 = h.get(chunk.field_seq - 4);
-    let f4 = h.get(chunk.field_seq - 8);
+    let f2 = h.get(chunk.field_seq - back);
+    let f4 = h.get(chunk.field_seq - back2);
     if !(ok(&f2) && ok(&f4)) {
         return;
     }
@@ -819,8 +831,8 @@ pub fn render_field(k: &Kernels, chunk: &mut Chunk, s: &mut Scratch) {
     // 2. burst phase per line against the fixed reference e^{j w g}
     for (i, j) in chunk.jobs.iter().enumerate() {
         let row = &cs.grid[i * GN..(i + 1) * GN];
-        let b0 = (80.0 - (j.x0 - PAD as f64)).round().max(0.0) as usize;
-        let b1 = (b0 + 24).min(GN);
+        let b0 = (chunk.burst.0 as f64 - (j.x0 - PAD as f64)).round().max(0.0) as usize;
+        let b1 = (b0 + chunk.burst.1 - chunk.burst.0).min(GN);
         let mean = row[b0..b1].iter().sum::<f32>() / (b1 - b0) as f32;
         let (mut br, mut bi) = (0f64, 0f64);
         for g in b0..b1 {
@@ -832,10 +844,11 @@ pub fn render_field(k: &Kernels, chunk: &mut Chunk, s: &mut Scratch) {
         let amp = 2.0 * (br * br + bi * bi).sqrt() / (b1 - b0) as f64;
         let beta = bi.atan2(br);
         cs.amp[i] = amp;
-        cs.phase[i] = beta - PI / 2.0 + PI / 4.0 * j.s;
+        // (the burst: -U, and PAL's V switch +-45 degrees about it)
+        cs.phase[i] = beta - PI / 2.0 + if chunk.pal { PI / 4.0 * j.s } else { 0.0 };
     }
     // the carrier advance per line, and how well the bursts follow it
-    let dl = 2.0 * PI * (864.0 * fsc).fract();
+    let dl = 2.0 * PI * (chunk.line * fsc).fract();
     let wrap = |a: f64| (a + PI).rem_euclid(2.0 * PI) - PI;
     let (mut e2, mut ne) = (0.0, 0);
     for i in 2..n {
@@ -1076,7 +1089,7 @@ mod tests {
 
     #[test]
     fn transform_keeps_flat_chroma() {
-        let k = CompKernels::new(PAL_FSC);
+        let k = CompKernels::new(PAL_FSC, false);
         let n = 64;
         let g = flat_chroma(n, 20.0, 30.0);
         let mut out = vec![0f32; n * GN];
@@ -1103,7 +1116,7 @@ mod edge {
     /// A horizontal colour edge: the transform's error stays within a tile height of it.
     #[test]
     fn transform_edge_error_is_local() {
-        let k = CompKernels::new(PAL_FSC);
+        let k = CompKernels::new(PAL_FSC, false);
         let n = 64;
         let w = 2.0 * PI * PAL_FSC;
         let mut g = vec![0f32; n * GN];
