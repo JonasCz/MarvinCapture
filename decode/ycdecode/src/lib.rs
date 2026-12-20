@@ -15,7 +15,7 @@ use std::ffi::{c_char, c_int};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
 /// Bumped on any change of the C structs or functions.
-pub const MCD_ABI_VERSION: u32 = 3;
+pub const MCD_ABI_VERSION: u32 = 4;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -272,6 +272,22 @@ pub unsafe extern "C" fn mcd_get_status(d: *mut McdDecoder, out: *mut McdStatus)
         o.white_clip = s.white_clip;
         0
     })
+}
+
+/// Waits for the oldest piece of work the rendering threads have (a composite field, or a chunk of
+/// S-Video lines) and takes the frames finished with it: 1 = it waited for one, 0 = none in
+/// flight (everything pushed that can be rendered yet is out), -1 error. For a caller that needs
+/// the frame of some input now (its frame slot is due) and must not take "not out yet" for "none":
+/// a frame is otherwise ready up to the rendering threads' queue later than the input that
+/// completes it (a composite field each: up to 13 frames with 8 threads), which a replay or a
+/// backlog after a host stall, pushed faster than real time, reaches. The input stays as it is
+/// (unlike a push of length 0, no partial work is handed out).
+#[no_mangle]
+pub unsafe extern "C" fn mcd_wait(d: *mut McdDecoder) -> c_int {
+    if d.is_null() {
+        return -1;
+    }
+    guard(-1, || if (*d).dec.wait_one() { 1 } else { 0 })
 }
 
 /// The front-end gain changed: the level statistics start over.

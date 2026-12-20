@@ -161,6 +161,10 @@ if(UNIX AND NOT APPLE)
     target_link_libraries(anabench PRIVATE m)
 endif()
 add_test(NAME anabench_quick COMMAND anabench --quick)
+# u8dump: a rawcap .u8 capture as an araw --raw dump, for the app's replay with the real decoder
+add_executable(u8dump ${CMAKE_SOURCE_DIR}/decode/analog/u8dump.c)
+target_include_directories(u8dump PRIVATE ${CMAKE_SOURCE_DIR}/tests/engine)
+target_link_libraries(u8dump PRIVATE pinnacle_engine_pure)
 add_test(NAME anacheck_synth
     COMMAND "${CMAKE_COMMAND}" -DGEN=$<TARGET_FILE:test_pin_anacap> -DCHECK=$<TARGET_FILE:anacheck>
             -DOUT=${CMAKE_CURRENT_BINARY_DIR}/anacheck-data -P "${CMAKE_CURRENT_SOURCE_DIR}/check_anacheck.cmake")

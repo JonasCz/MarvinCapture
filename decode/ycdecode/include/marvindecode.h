@@ -12,7 +12,7 @@
 extern "C" {
 #endif
 
-#define MCD_ABI_VERSION 3u   /* 3: NTSC (standard 1), MCD_SEP_2D */
+#define MCD_ABI_VERSION 4u   /* 3: NTSC (standard 1), MCD_SEP_2D; 4: mcd_wait */
 
 #define MCD_NO_TBC        1u   /* lines cut at the flywheel's prediction, not each one measured */
 #define MCD_NO_DELAY_LINE 2u   /* no PAL delay line */
@@ -82,6 +82,13 @@ int mcd_set_config(mcd_decoder_t *d, const mcd_config_t *cfg); /* picture option
  * mcd_destroy stops the threads. */
 int mcd_push(mcd_decoder_t *d, const uint8_t *data, size_t len);
 int mcd_pull_frame(mcd_decoder_t *d, mcd_frame_t *out);         /* 1 got one, 0 none */
+/* Waits for the oldest piece of work on the rendering threads (a composite field, or S-Video
+ * lines) and takes the frames it finishes: 1 = waited for one (pull again), 0 = none in flight
+ * (every frame the input so far completes is out), -1 error. For a caller whose frame slot is
+ * due: without it a frame comes out up to the threads' queue later than its input (composite:
+ * a field per piece, up to ~13 frames with 8 threads), which input pushed faster than real time
+ * (a replay, the backlog after a host stall) reaches. Hands out no partial work (unlike len 0). */
+int mcd_wait(mcd_decoder_t *d);
 int mcd_get_status(mcd_decoder_t *d, mcd_status_t *out);
 void mcd_gain_changed(mcd_decoder_t *d);
 double mcd_benchmark(double seconds);                 /* speed in multiples of real time, threads as mcd_create */

@@ -51,6 +51,8 @@ typedef void (*asyn_packet_fn)(void *user, unsigned ep, const uint8_t *pkt, uint
 /* content: row of frame f (line_len bytes, UYVY), sample k (L, R) */
 typedef void (*asyn_row_fn)(void *user, int64_t frame, unsigned row, uint8_t *dst, unsigned n);
 typedef void (*asyn_sample_fn)(void *user, uint64_t k, int16_t *lr);
+/* raw content instead of the built-in pattern: Y / C of stream pair p (a capture file's samples) */
+typedef void (*asyn_rawpair_fn)(void *user, int64_t p, uint8_t *y, uint8_t *c);
 
 typedef struct {
     int64_t line;              /* generator line number (0 = first line of the stream) */
@@ -78,6 +80,7 @@ struct asyn {
     uint64_t lose_pkt[ASYN_MAXEV]; unsigned nlose; /* packet numbers lost in transport */
     asyn_row_fn row;
     asyn_sample_fn sample;
+    asyn_rawpair_fn raw_pair;  /* raw: the content (NULL: asyn_raw_pair's pattern), with cuser */
     void *cuser;
     asyn_record_fn on_record;  /* direct (no packets) */
     asyn_packet_fn on_packet;  /* packets */
@@ -497,7 +500,10 @@ static inline void asyn_raw_record(asyn_t *s)
     unsigned n = s->raw_pairs, plen;
     for (unsigned i = 0; i < n; i++) {
         uint8_t y, c;
-        asyn_raw_pair(s, s->pair + i, &y, &c);
+        if (s->raw_pair)
+            s->raw_pair(s->cuser, s->pair + i, &y, &c);
+        else
+            asyn_raw_pair(s, s->pair + i, &y, &c);
         if (r >= s->noise_from && r < s->noise_to) {
             y = (uint8_t)(0x30 + asyn_rnd() % 200);
             c = (uint8_t)(0x30 + asyn_rnd() % 200);

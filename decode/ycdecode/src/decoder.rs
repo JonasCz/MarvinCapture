@@ -617,6 +617,19 @@ impl Decoder {
         self.collect(true);
     }
 
+    /// Wait for the oldest chunk the renderers have (in stream order) and take it and any others
+    /// done; false when none is in flight.
+    pub fn wait_one(&mut self) -> bool {
+        match self.pipe.next(true) {
+            Some(c) => {
+                self.take_chunk(c);
+                self.collect(false);
+                true
+            }
+            None => false,
+        }
+    }
+
     /// Hand the chunk being filled to the renderers.
     fn dispatch(&mut self) {
         if self.chunk.ops.is_empty() {
@@ -642,41 +655,46 @@ impl Decoder {
 
     /// Rendered chunks, in order, into the frame; finished frames into the queue.
     fn collect(&mut self, wait: bool) {
-        let row_bytes = WIDTH * 2;
         while let Some(c) = self.pipe.next(wait) {
-            for op in &c.ops {
-                match op {
-                    Op::Row(i) => {
-                        let i = *i as usize;
-                        let r = c.jobs[i].frow as usize;
-                        self.frame[r * row_bytes..(r + 1) * row_bytes].copy_from_slice(&c.out[i * row_bytes..(i + 1) * row_bytes]);
-                    }
-                    Op::Emit(e) => {
-                        let height = self.g.act_lines * 2;
-                        if let Some(last) = &self.last_frame {
-                            for k in 0..e.repeats {
-                                self.out.push_back(Frame {
-                                    yuyv: last.clone(),
-                                    width: WIDTH,
-                                    height,
-                                    pair_pos: e.pair_pos,
-                                    index: e.repeat_from + k as u64,
-                                    flags: FRAME_REPEATED | e.flags,
-                                    stale: [0; ROW_WORDS],
-                                });
-                            }
+            self.take_chunk(c);
+        }
+    }
+
+    /// One rendered chunk (the next in order) into the frame; finished frames into the queue.
+    fn take_chunk(&mut self, c: Chunk) {
+        let row_bytes = WIDTH * 2;
+        for op in &c.ops {
+            match op {
+                Op::Row(i) => {
+                    let i = *i as usize;
+                    let r = c.jobs[i].frow as usize;
+                    self.frame[r * row_bytes..(r + 1) * row_bytes].copy_from_slice(&c.out[i * row_bytes..(i + 1) * row_bytes]);
+                }
+                Op::Emit(e) => {
+                    let height = self.g.act_lines * 2;
+                    if let Some(last) = &self.last_frame {
+                        for k in 0..e.repeats {
+                            self.out.push_back(Frame {
+                                yuyv: last.clone(),
+                                width: WIDTH,
+                                height,
+                                pair_pos: e.pair_pos,
+                                index: e.repeat_from + k as u64,
+                                flags: FRAME_REPEATED | e.flags,
+                                stale: [0; ROW_WORDS],
+                            });
                         }
-                        let mut buf = self.spare_frames.pop().unwrap_or_default();
-                        buf.clear();
-                        buf.extend_from_slice(&self.frame);
-                        let f = Arc::new(buf);
-                        self.last_frame = Some(f.clone());
-                        self.out.push_back(Frame { yuyv: f, width: WIDTH, height, pair_pos: e.pair_pos, index: e.index, flags: e.flags, stale: e.stale });
                     }
+                    let mut buf = self.spare_frames.pop().unwrap_or_default();
+                    buf.clear();
+                    buf.extend_from_slice(&self.frame);
+                    let f = Arc::new(buf);
+                    self.last_frame = Some(f.clone());
+                    self.out.push_back(Frame { yuyv: f, width: WIDTH, height, pair_pos: e.pair_pos, index: e.index, flags: e.flags, stale: e.stale });
                 }
             }
-            self.pipe.recycle(c);
         }
+        self.pipe.recycle(c);
     }
 
     fn push_pairs(&mut self, d: &[u8]) {

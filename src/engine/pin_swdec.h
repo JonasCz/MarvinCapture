@@ -44,6 +44,7 @@ typedef struct pin_swdec {
     int (*get_status)(mcd_decoder_t *d, mcd_status_t *out);
     void (*gain_changed)(mcd_decoder_t *d);
     double (*benchmark)(double seconds);
+    int (*wait)(mcd_decoder_t *d);   /* ABI 4: the oldest rendering work done (mcd_wait) */
     char path[1024];
 } pin_swdec_t;
 

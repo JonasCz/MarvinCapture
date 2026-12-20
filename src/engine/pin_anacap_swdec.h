@@ -71,6 +71,12 @@ static inline int pin_anacap_swdec_pull_(void *ctx, pin_anacap_rawframe_t *out)
     return 1;
 }
 
+static inline int pin_anacap_swdec_wait_(void *ctx)
+{
+    pin_anacap_swdec_t *s = (pin_anacap_swdec_t *)ctx;
+    return s->lib->wait ? (s->lib->wait(s->d) > 0) : 0;
+}
+
 static inline void pin_anacap_swdec_drain_(void *ctx)
 {
     pin_anacap_swdec_t *s = (pin_anacap_swdec_t *)ctx;
@@ -93,6 +99,7 @@ static inline pin_anacap_decoder_t pin_anacap_swdec_decoder(pin_anacap_swdec_t *
     d.push = pin_anacap_swdec_push_;
     d.pull = pin_anacap_swdec_pull_;
     d.drain = pin_anacap_swdec_drain_;
+    d.wait = pin_anacap_swdec_wait_;
     return d;
 }
 

@@ -208,6 +208,12 @@ typedef struct {
     int (*pull)(void *ctx, pin_anacap_rawframe_t *out);
     /* End of stream: decode everything pushed (may be NULL). */
     void (*drain)(void *ctx);
+    /* Waits for the oldest work the decoder has in flight (its worker threads): 1 = waited (pull
+     * again), 0 = none in flight (may be NULL: a decoder whose frames are out when push returns).
+     * A slot that is due and has no frame yet waits for this before it is given up as missing:
+     * a threaded decoder's frames come out up to its queue later than their input, which input
+     * fed faster than real time (a replay, the backlog after a host stall) would overtake. */
+    int (*wait)(void *ctx);
 } pin_anacap_decoder_t;
 
 /* ---- configuration ---- */
@@ -282,6 +288,8 @@ typedef struct {
     uint64_t raw_decoded_mt;   /* decoded by pin_rawdec (the rest of raw_coded by pin_acap: bad ones) */
     uint64_t raw_held, raw_unknown; /* records held until the phase was known / sent as they came */
     uint64_t dec_frames, dec_repeated, dec_nolock, dec_errors;
+    uint64_t dec_waits;        /* due slots that waited for the decoder's threads (pin_anacap_decoder_t
+                                * wait): input ahead of them by more than the latency */
     /* audio */
     uint64_t audio_samples;    /* delivered in slots */
     uint64_t audio_fill;       /* silence for lost samples */

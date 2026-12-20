@@ -90,6 +90,7 @@ struct pin_anacap {
     pend_t *pend;
     unsigned npend;
     uint64_t next_slot;
+    int64_t dec_slot;          /* araw: the slot of the latest frame the decoder gave (-1 none) */
     uint64_t unl[NOVID_RING];  /* araw: slot + 1 of slots that had a frame from an unlocked decoder */
     uint64_t bad_lo[BAD_RING], bad_hi[BAD_RING]; /* pushed-pair ranges [lo, hi) of bad records */
     unsigned bad_n;            /* written (ring index = bad_n % BAD_RING) */
@@ -544,6 +545,9 @@ static void raw_frame(pin_anacap_t *c, const pin_anacap_rawframe_t *f)
     pin_anacap_stats_t *s = &c->st;
     s->dec_frames++;
     int64_t pos = pair_to_sample(c, f->pair_pos);
+    int64_t fs = slot_of_pos(c, pos);
+    if (fs > c->dec_slot)
+        c->dec_slot = fs;
     if (f->flags & PIN_ANACAP_RF_REPEATED) {
         s->dec_repeated++;
         return;
@@ -645,12 +649,33 @@ static void raw_emit_slot(pin_anacap_t *c)
     c->cur_transport = 0;
 }
 
+static int raw_has_frame(const pin_anacap_t *c, uint64_t slot)
+{
+    for (unsigned i = 0; i < c->npend; i++)
+        if (c->pend[i].used && c->pend[i].slot == slot)
+            return 1;
+    return 0;
+}
+
+static void dec_pull(pin_anacap_t *c);
+
 static void raw_emit_ready(pin_anacap_t *c, int flush)
 {
     for (;;) {
         uint64_t end = pin_anacap_slot_start(c, c->next_slot + 1);
         if (aud_end(c) < end + (flush ? 0 : c->c.latency))
             break;
+        /* the slot is due: a frame the decoder's threads still work on is not a missing one (its
+         * output is in order: once a frame of this slot or a later one is out, nothing more comes
+         * for this one). Waits only where the input ran ahead of the threads by more than the
+         * latency: a replay, the backlog after a host stall, a decoder slower than real time. */
+        if (c->c.decoder.wait) {
+            while (!raw_has_frame(c, c->next_slot) && c->dec_slot < (int64_t)c->next_slot &&
+                   c->c.decoder.wait(c->c.decoder.ctx) > 0) {
+                c->st.dec_waits++;
+                dec_pull(c);
+            }
+        }
         raw_emit_slot(c);
     }
 }
@@ -811,6 +836,7 @@ pin_anacap_t *pin_anacap_new(const pin_anacap_config_t *cfg)
     if (!c)
         return NULL;
     c->c = *cfg;
+    c->dec_slot = -1;
     pin_acap_config_t ac = cfg->acap;
     if (!ac.spf_num || !ac.spf_den || !ac.pps_num || !ac.pps_den) {
         free(c);
@@ -1192,4 +1218,9 @@ void pin_anacap_summary(pin_anacap_t *c, char *buf, size_t cap)
              c->c.mode == PIN_ANACAP_ARAW ? "from the stream start (raw records), slot 0 at sample "
              : s->aligned ? "aligned, slot 0 at sample " : "NOT aligned (no frame start in the lead-in), slot 0 at sample ",
              (unsigned long long)s->slot0_sample);
+    size_t n = strlen(buf);
+    if (c->c.mode == PIN_ANACAP_ARAW && n < cap)
+        snprintf(buf + n, cap - n, "; decoder frames %llu (late %llu), slots that waited for its threads %llu",
+                 (unsigned long long)s->dec_frames, (unsigned long long)s->frames_late,
+                 (unsigned long long)s->dec_waits);
 }

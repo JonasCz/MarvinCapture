@@ -124,6 +124,7 @@ static int swdec_bind(void *lib, pin_swdec_t *t)
     B(get_status, "mcd_get_status");
     B(gain_changed, "mcd_gain_changed");
     B(benchmark, "mcd_benchmark");
+    B(wait, "mcd_wait");
 #undef B
     return 0;
 }
