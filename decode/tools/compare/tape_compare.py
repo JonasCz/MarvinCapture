@@ -9,7 +9,7 @@ is looked at: its QR code gives the original's frame (out_PAL_25_WAV.mkv has 30 
 colour bars, then QR codes counting from 0: the offset is read off the original's own QR code at
 80 s, as ffmpeg seeks), frames without one (the bars) take the offset of the nearest frames that
 had one. The original's frame is scaled and moved onto the test frame's geometry (one for the
-file: the horizontal scale whose phase correlation peaks highest), luma levels fitted
+file: a line fitted to the local horizontal shifts of 64-pixel strips of the QR frames), luma levels fitted
 (gain, offset), and compared inside the picture (overscan and the head-switching lines left out):
 PSNR and SSIM of the luma, PSNR of the chroma (raw, and with a fitted gain each), and the chroma's
 hue and saturation against the original's where it has colour. One JSON line per test file, PNG
@@ -128,19 +128,34 @@ def main():
         if not pairs:
             print(json.dumps({"name": name, "error": "no frame numbers read"}))
             continue
-        # one geometry for the file (a tape copy's picture can be wider or narrower): the
-        # horizontal scale whose shift correlates best over the QR frames (sharp edges)
+        # one geometry for the file (a tape copy's picture can be wider or narrower): the local
+        # horizontal shift of strips 64 pixels wide over the QR frames (sharp edges), fitted with a
+        # line (offset + scale about the centre). (A phase correlation of the whole frame per trial
+        # scale was fooled by the picture's borders: it found araw 1.6 % narrower where the QR
+        # codes' corners and the strips show the same width as acap and the original.)
         win = cv2.createHanningWindow((W, H), cv2.CV_32F)
         qf = [(f, o) for _, _, q, f, o in pairs if q][:12]
-        best = (-1.0, 1.0, 0.0, 0.0)
-        for sx in np.linspace(0.97, 1.03, 31) if qf else []:
-            rs, xs, ys = [], [], []
-            for f, o in qf:
-                (ddx, ddy), r = cv2.phaseCorrelate(warp(o[0], sx, 0, 0), f[0].copy(), win)
-                rs.append(r), xs.append(ddx), ys.append(ddy)
-            if np.median(rs) > best[0]:
-                best = (float(np.median(rs)), float(sx), float(np.median(xs)), float(np.median(ys)))
-        _, sx, dx, dy = best
+        xs, ds = [], []
+        for f, o in qf:
+            for x0 in range(X0, X1 - 64, 32):
+                sa = o[0][Y0:Y1, x0:x0 + 64].astype(np.float32)
+                sb = f[0][Y0:Y1, x0:x0 + 64].astype(np.float32)
+                if sa.std() < 10:
+                    continue
+                (ddx, _), r = cv2.phaseCorrelate(sa, sb)
+                if r > 0.2:
+                    xs.append(x0 + 32 - W / 2), ds.append(ddx)
+        sx, dx = 1.0, 0.0
+        if len(xs) >= 8:
+            xs, ds = np.array(xs), np.array(ds)
+            keep = np.ones(len(xs), bool)
+            for _ in range(3):
+                k, c = np.polyfit(xs[keep], ds[keep], 1)
+                res = np.abs(ds - (k * xs + c))
+                keep = res < max(3 * np.median(res[keep]), 0.5)
+            sx, dx = 1.0 + float(k), float(c)
+        dys = [cv2.phaseCorrelate(warp(o[0], sx, dx, 0), f[0].copy(), win)[0][1] for f, o in qf]
+        dy = float(np.median(dys)) if dys else 0.0
         acc = {"qr": [], "bars": []}
         for i, n, q, f, o in pairs:
             ty, tcb, tcr = f

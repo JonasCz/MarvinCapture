@@ -47,7 +47,8 @@ def sync_line(ln):
 
     first = t < half
     broad_lines = {1: (1, 1), 2: (1, 1), 3: (1, 0), 313: (0, 1), 314: (1, 1), 315: (1, 1)}
-    eq_lines = {3: (0, 1), 4: (1, 1), 5: (1, 1), 623: (1, 1), 624: (1, 1), 625: (1, 1), 311: (1, 1),
+    # (line 623: an hsync, its picture's first half, an equalizing pulse at its middle: BT.470)
+    eq_lines = {3: (0, 1), 4: (1, 1), 5: (1, 1), 623: (0, 1), 624: (1, 1), 625: (1, 1), 311: (1, 1),
                 312: (1, 1), 313: (1, 0), 316: (1, 1), 317: (1, 1), 318: (1, 0)}
     low = np.zeros(N)
     for h, sl in ((0, first), (1, ~first)):
@@ -177,6 +178,9 @@ def encode(src, out, mode, noise, frames, seed=1, vcr=False, cjit=None):
                 c += be * (0.15 / 0.7 * UNIT) * (-np.sin(phv) + vsw * np.cos(phv)) / np.sqrt(2)
                 if ln in range(306, 311) or ln in range(619, 624):  # head-switch noise
                     lum += vc.rng.normal(0, 6.0, N)
+            if ln == 623:  # the second half is the equalizing pulse's
+                lum[N // 2 - 12:] = (BLANK - SYNC * SYNCS[ln])[N // 2 - 12:]
+                c = np.asarray(c, dtype=float) * (np.arange(N) < N // 2 - 12)
             ys[ln - 1] = lum
             cs[ln - 1] = c
             line_abs += 1

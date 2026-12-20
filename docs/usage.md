@@ -8,9 +8,17 @@
   camcorder yet: [testing-required.md](testing-required.md#0-our-firmware-and-images-in-the-app-2026-12-19).
 - **Analog capture** (S-Video, composite) on our own analog images: `acap` (the decoder chip's
   picture) by default, `araw` (raw samples decoded by this program) when "Software" is chosen as
-  the decoder (desktop only; phones have acap). A frame whose lines were partly lost gets them from
+  the decoder (desktop only; phones have acap; PAL S-Video and composite). The software decoder
+  keeps the picture through a tape's damaged or missing vertical sync and treats snow or a blank
+  stretch as a sync loss. A frame whose lines were partly lost gets them from
   the frame before; more than half lost, or none at all, shows the frame before; a sync loss shows
-  black (the settings file's `[Analog]` keys change this: [cli.md](cli.md#analog-capture)).
+  black (the settings file's `[Analog]` keys change this: [cli.md](cli.md#analog-capture)). On a
+  worn tape whose decoder loses the field order, the fields are still found and kept. While the video
+  decoder has lost the vertical sync (tape snow at the start of play, the gap between two recordings,
+  the rolling picture of a new recording until it locks), the file shows what it makes ("pass
+  through", the default), black, or the last frame repeated: "While the sync is lost" under
+  "Additional options" on the desktop (`--unlocked pass|black|repeat` on the command line, the
+  settings file's `[Analog] unlocked`). Real pictures on a damaged stretch are kept either way.
 - **Not in the app yet:** playout (sending DV/HDV out over FireWire, analog out on the models with
   outputs). Our FPGA images for it (`dvout`, `aplay`) run on the hardware; the app and the
   command line do not offer it yet.

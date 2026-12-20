@@ -73,16 +73,20 @@ do_sync() {
     if have_rsync; then
         rs --from0 --files-from="$list" --itemize-changes ./ "$HOST:$RDIR/" | grep -v '^\.' | sed 's/^/  /' | tail -20 || true
     else
-        # no rsync (Windows): ship only files newer than the last sync stamp (all on the first sync)
-        local stamp="$repo/build/.linux-remote-sync-$(printf '%s_%s' "$HOST" "$RDIR" | tr -c 'A-Za-z0-9_.-' '_')"
-        local sel; sel="$(mktemp)"
-        if [ -f "$stamp" ] && rsh "test -d $RDIR/src"; then
-            while IFS= read -r -d '' f; do [ "$f" -nt "$stamp" ] && printf '%s\0' "$f"; done < "$list" > "$sel"
-        else cp "$list" "$sel"; fi
-        mkdir -p "$repo/build"; touch "$stamp.new"
+        # no rsync (Windows): ship each file whose size or mtime differs from the last successful sync
+        # (a state file per host + tree: "path<TAB>mtime<TAB>size"); a missing remote tree ships everything
+        local state="$repo/build/.linux-remote-state-$(printf '%s_%s' "$HOST" "$RDIR" | tr -c 'A-Za-z0-9_.-' '_')"
+        local sel cur; sel="$(mktemp)"; cur="$(mktemp)"
+        tr '\0' '\n' < "$list" | while IFS= read -r f; do printf '%s\t%s\n' "$f" "$(stat -c '%Y\t%s' -- "$f")"; done \
+            | LC_ALL=C sort > "$cur"
+        if [ -f "$state" ] && rsh "test -d $RDIR/src"; then
+            LC_ALL=C comm -23 "$cur" "$state" | cut -f1 | tr '\n' '\0' > "$sel"
+        else tr '\n' '\0' < <(cut -f1 "$cur") > "$sel"; fi
+        mkdir -p "$repo/build"
         echo "linux-remote: tar upload of $(tr -cd '\0' < "$sel" | wc -c | tr -d ' ') changed files"
-        tar --null -czf - -T "$sel" | rsh "tar -xzf - -C $RDIR" && mv "$stamp.new" "$stamp"
-        rm -f "$sel"
+        if [ -s "$sel" ]; then tar --null -czf - -T "$sel" | rsh "tar -xzf - -C $RDIR" && cp "$cur" "$state"
+        else cp "$cur" "$state"; fi
+        rm -f "$sel" "$cur"
     fi
     # remove files deleted or renamed locally in the source dirs (a stale src/*.c is globbed by CMake)
     local sd=(src tests scripts fx2fw) stale

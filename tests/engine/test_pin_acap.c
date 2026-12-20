@@ -1948,6 +1948,281 @@ static void test_lead_in(void)
     }
 }
 
+/* ------------------------------------------------------------------ vertical sync (b1, 2026-12-19) */
+
+/* A field-level model of the SAA7113 on a bad tape, record by record straight into pin_acap (no
+ * packets): physical fields alternate (PAL F0 313 lines with active 22..309, F1 312 with 23..310;
+ * NTSC from the config), each active line carries (source field, line) in its payload. Per field:
+ * the decoder's F may stop toggling (no field start; its line number runs on, saturating at 0x7fe,
+ * then 0x7ff), the field may have another length (an unlocked decoder), or no V blanking at all. */
+typedef struct {
+    pin_acap_config_t c;
+    pin_acap_t *a;
+    uint64_t pairs;            /* LLC pairs so far */
+    uint64_t samples;          /* samples carried so far */
+    unsigned li;               /* the FPGA's line number in its field (0x7ff unknown) */
+    unsigned hwF, fc;
+    int started;
+    /* what came out */
+    unsigned nslots, good, partial, mixed, wrong_order, black, repeated, novideo, unlocked;
+    int64_t last_src;          /* source frame of the last complete slot */
+    int64_t first_src;         /* ... of the first */
+    uint64_t seen[64];         /* source frames shown complete (bitmap, frames 0..4095) */
+} vs_t;
+
+static void vs_on_frame(void *user, uint64_t slot, const uint8_t *frame, unsigned line_len, unsigned height,
+                        unsigned flags, const pin_acap_frame_info_t *info)
+{
+    vs_t *v = user;
+    (void)slot;
+    v->nslots++;
+    if (flags & PIN_ACAP_FRAME_UNLOCKED)
+        v->unlocked++;
+    if (flags & PIN_ACAP_FRAME_NOVIDEO)
+        v->novideo++;
+    if (flags & PIN_ACAP_FRAME_BLACK) {
+        v->black++;
+        return;
+    }
+    if (flags & PIN_ACAP_FRAME_REPEATED) {
+        v->repeated++;
+        return;
+    }
+    if (info && info->rows_missing) {
+        v->partial++;
+        return;
+    }
+    /* every row: (source field, line); the frame = fields 2m (top_f rows... first_f) and 2m + 1 */
+    int64_t m = -1;
+    int ok = 1;
+    for (unsigned r = 0; r < height && ok; r++) {
+        const uint8_t *p = frame + (size_t)r * line_len;
+        uint32_t fld = (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16;
+        unsigned ln = (unsigned)p[3] | (unsigned)p[4] << 8;
+        unsigned par = (r & 1) ^ v->c.top_f;   /* the parity of the field on this row */
+        if (m < 0)
+            m = (int64_t)(fld >> 1);
+        if (fld != 2 * (uint32_t)m + par || ln != r / 2)
+            ok = 0;
+    }
+    if (!ok) {
+        v->mixed++;
+        return;
+    }
+    v->good++;
+    if (v->last_src >= 0 && m <= v->last_src)
+        v->wrong_order++;
+    if (v->first_src < 0)
+        v->first_src = m;
+    v->last_src = m;
+    if (m >= 0 && m < 4096)
+        v->seen[m >> 6] |= 1ull << (m & 63);
+}
+
+static void vs_init(vs_t *v, int ntsc)
+{
+    memset(v, 0, sizeof(*v));
+    if (ntsc)
+        pin_acap_config_ntsc(&v->c);
+    else
+        pin_acap_config_pal(&v->c);
+    v->c.on_frame = vs_on_frame;
+    v->c.user = v;
+    v->c.max_bad_rows = 1u << 20;   /* every frame comes through: the counts say what it was */
+    v->a = pin_acap_new(&v->c);
+    v->li = 0x7ff;
+    v->last_src = v->first_src = -1;
+}
+
+/* one line record: V, F, FSTART, payload (source field, line) or a stub */
+static void vs_line(vs_t *v, unsigned F, int V, int fstart, int payload, uint32_t fld, unsigned ln)
+{
+    static uint8_t rec[7 + 2048 + 28];
+    const pin_acap_config_t *c = &v->c;
+    uint64_t pairs = v->pairs + c->pairs_per_line;
+    uint64_t s_end = pairs * c->pps_den / c->pps_num;
+    unsigned n = (unsigned)(s_end - v->samples);
+    unsigned w = (v->li & 0x7ff) | (v->fc & 31) << 11;
+    rec[0] = (uint8_t)((F & 1) | (V ? PIN_ACAP_H_V : 0) | (fstart ? PIN_ACAP_H_FSTART : 0) |
+                       (payload ? PIN_ACAP_H_PAYLOAD : 0));
+    rec[1] = (uint8_t)w;
+    rec[2] = (uint8_t)(w >> 8);
+    rec[3] = (uint8_t)v->samples;
+    rec[4] = (uint8_t)(v->samples >> 8);
+    rec[5] = (uint8_t)n;
+    rec[6] = 0;
+    unsigned len = 7;
+    if (payload) {
+        memset(rec + 7, 0x80, c->line_len);
+        rec[7] = (uint8_t)fld;
+        rec[8] = (uint8_t)(fld >> 8);
+        rec[9] = (uint8_t)(fld >> 16);
+        rec[10] = (uint8_t)ln;
+        rec[11] = (uint8_t)(ln >> 8);
+        len += c->line_len;
+    }
+    memset(rec + len, 0, 4 * n);
+    len += 4 * n;
+    pin_acap_on_record(v->a, 3, PIN_ACAP_REC_LINE, rec, len);
+    v->pairs = pairs;
+    v->samples = s_end;
+}
+
+enum { VS_STUCK = 1, VS_NOV = 2 };
+
+/* physical field k: its parity alternates; total lines (0 = nominal); flags: F stuck (no field
+ * start, the decoder's F and line number run on), no V blanking (every line active) */
+static void vs_field(vs_t *v, uint32_t k, unsigned total, unsigned flags)
+{
+    const pin_acap_config_t *c = &v->c;
+    unsigned p = k & 1;
+    if (!total)
+        total = c->field_total[p];
+    unsigned first = c->field_first[p], lines = c->field_lines[p];
+    int stuck = (flags & VS_STUCK) && v->started;
+    if (!stuck) {
+        if (v->started)
+            v->fc++;
+        v->hwF = p;
+        v->li = 0;
+        v->started = 1;
+    }
+    for (unsigned j = 0; j < total; j++) {
+        int act = (flags & VS_NOV) || (j >= first && j < first + lines);
+        unsigned ln = j >= first ? j - first : 0;
+        vs_line(v, v->hwF, !act, !stuck && j == 0, act, k, ln);
+        if (v->li != 0x7ff)
+            v->li = v->li < 0x7fe ? v->li + 1 : 0x7ff;   /* saturates at 0x7fe, then unknown */
+    }
+}
+
+static int vs_seen(const vs_t *v, int64_t m)
+{
+    return m >= 0 && m < 4096 && ((v->seen[m >> 6] >> (m & 63)) & 1);
+}
+
+static void vs_report(const char *what, vs_t *v)
+{
+    const pin_acap_stats_t *s = pin_acap_stats(v->a);
+    printf("  %s: slots %u good %u partial %u mixed %u black %u repeated %u (no video %u, unlocked %u); "
+           "cut %llu dead %llu unlocks %llu, vperiods bad %llu, parity by alternation %llu\n",
+           what, v->nslots, v->good, v->partial, v->mixed, v->black, v->repeated, v->novideo, v->unlocked,
+           (unsigned long long)s->fields_vcut, (unsigned long long)s->fields_dead, (unsigned long long)s->unlocks,
+           (unsigned long long)s->vperiods_bad, (unsigned long long)s->parity_alt);
+}
+
+/* F stuck for `stuck` fields from field `from` (the line number saturates past 2046): every source
+ * frame still comes whole, in order, from fields cut at V blanking */
+static void test_vsync_stuck(int ntsc, unsigned from, unsigned stuck)
+{
+    char m[160];
+    vs_t v;
+    vs_init(&v, ntsc);
+    CHECK(v.a != NULL, "vsync: new");
+    uint32_t nf = 80;
+    for (uint32_t k = 0; k < nf; k++)
+        vs_field(&v, k, 0, k >= from && k < from + stuck ? VS_STUCK : 0);
+    pin_acap_flush(v.a);
+    snprintf(m, sizeof m, "vsync %s, F stuck for %u fields", ntsc ? "NTSC" : "PAL", stuck);
+    vs_report(m, &v);
+    const pin_acap_stats_t *s = pin_acap_stats(v.a);
+    CHECKEQ(s->fields_vcut, stuck, m);   /* each stuck field is cut from the one before */
+    CHECKEQ(v.partial + v.mixed + v.repeated + v.black + v.wrong_order, 0, m);
+    CHECKEQ(s->unlocks + s->fields_dead + v.unlocked, 0, m);
+    for (int64_t f = v.first_src; f <= v.last_src; f++)
+        if (!vs_seen(&v, f)) {
+            printf("  source frame %lld missing\n", (long long)f);
+            g_failures++;
+            break;
+        }
+    CHECK(v.last_src - v.first_src + 1 == (int64_t)v.good, m);
+    CHECK(v.good >= nf / 2 - 3, m);
+    pin_acap_free(v.a);
+}
+
+/* no V blanking and no field start for a while: the field is dead after dead_lines, its slots no
+ * video; nothing grows; then fields come back */
+static void test_vsync_dead(void)
+{
+    vs_t v;
+    vs_init(&v, 0);
+    for (uint32_t k = 0; k < 20; k++)
+        vs_field(&v, k, 0, 0);
+    for (uint32_t k = 20; k < 30; k++)
+        vs_field(&v, k, 0, VS_STUCK | VS_NOV);
+    for (uint32_t k = 30; k < 60; k++)
+        vs_field(&v, k, 0, 0);
+    pin_acap_flush(v.a);
+    vs_report("vsync: no V blanking for 10 fields", &v);
+    const pin_acap_stats_t *s = pin_acap_stats(v.a);
+    CHECKEQ(s->fields_dead, 1, "dead: one dead field");
+    CHECK(s->lines_dead > 2000, "dead: its lines not placed");
+    CHECK(v.novideo >= 3 && v.novideo <= 6, "dead: its slots no video");
+    CHECKEQ(v.mixed + v.wrong_order, 0, "dead: nothing misplaced");
+    if (!(vs_seen(&v, 8) && vs_seen(&v, 16) && vs_seen(&v, 27))) {
+        for (int f = 0; f < 30; f++) printf("%d", vs_seen(&v, f));
+        printf("\n");
+    }
+    CHECK(vs_seen(&v, 8) && vs_seen(&v, 16) && vs_seen(&v, 27), "dead: frames before and after it");
+    pin_acap_free(v.a);
+}
+
+/* an unlocked decoder: 6 fields of 321 lines (F toggling, as in the gap between recordings), 3 of
+ * 342 (pull-in): unlocked from the first odd period until 2 good ones; the damaged spot's single
+ * odd periods (305 + 320) leave it locked */
+static void test_vsync_unlock(void)
+{
+    vs_t v;
+    vs_init(&v, 0);
+    uint32_t k = 0;
+    for (; k < 30; k++)
+        vs_field(&v, k, 0, 0);
+    vs_field(&v, k++, 305, 0);
+    vs_field(&v, k++, 320, 0);
+    for (; k < 60; k++)
+        vs_field(&v, k, 0, 0);
+    const pin_acap_stats_t *s = pin_acap_stats(v.a);
+    CHECKEQ(s->unlocks, 0, "unlock: two odd periods stay locked");
+    for (; k < 66; k++)
+        vs_field(&v, k, 321, 0);
+    for (; k < 69; k++)
+        vs_field(&v, k, 342, 0);
+    CHECKEQ(s->unlocked, 1, "unlock: unlocked now");
+    for (; k < 120; k++)
+        vs_field(&v, k, 0, 0);
+    pin_acap_flush(v.a);
+    vs_report("vsync: unlocked for 9 fields", &v);
+    CHECKEQ(s->unlocks, 1, "unlock: once");
+    CHECKEQ(s->unlocked, 0, "unlock: locked again");
+    CHECK(v.unlocked >= 4 && v.unlocked <= 7, "unlock: its slots (4.5 frames, +-)");
+    CHECKEQ(s->fields_unlocked, 9, "unlock: its fields, not the two that relocked");
+    CHECK(vs_seen(&v, 12) && vs_seen(&v, 25) && vs_seen(&v, 50) && vs_seen(&v, 58), "unlock: locked frames");
+    pin_acap_free(v.a);
+}
+
+/* a 2180-line "field" (VCR snow: seven V periods 305 / 321, F stuck): bounded, counted, unlocked */
+static void test_vsync_long(void)
+{
+    vs_t v;
+    vs_init(&v, 0);
+    uint32_t k = 0;
+    for (; k < 20; k++)
+        vs_field(&v, k, 0, 0);
+    static const unsigned per[7] = { 305, 321, 305, 305, 305, 318, 321 };
+    for (unsigned i = 0; i < 7; i++, k++)
+        vs_field(&v, k, per[i], VS_STUCK);
+    for (; k < 60; k++)
+        vs_field(&v, k, 0, 0);
+    pin_acap_flush(v.a);
+    vs_report("vsync: a 2180-line field", &v);
+    const pin_acap_stats_t *s = pin_acap_stats(v.a);
+    CHECKEQ(s->fields_vcut, 7, "long: cut at each V blanking");
+    CHECKEQ(s->unlocks, 1, "long: snow periods: unlocked");
+    CHECKEQ(s->fields_dead, 0, "long: never dead (valid cuts)");
+    CHECK(vs_seen(&v, 5) && vs_seen(&v, 27), "long: frames around it");
+    pin_acap_free(v.a);
+}
+
 int main(int argc, char **argv)
 {
     if (argc > 3 && !strcmp(argv[1], "--u8"))
@@ -2049,6 +2324,12 @@ int main(int argc, char **argv)
     test_clk_diag();
     test_lead_in();
     test_file_mode();
+    test_vsync_stuck(0, 30, 2);
+    test_vsync_stuck(0, 30, 8);     /* 2500 lines: the FPGA's line number saturates */
+    test_vsync_stuck(1, 30, 9);
+    test_vsync_dead();
+    test_vsync_unlock();
+    test_vsync_long();
 
     if (g_failures) {
         printf("test_pin_acap: %d failure(s)\n", g_failures);

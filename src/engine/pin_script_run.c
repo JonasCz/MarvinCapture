@@ -874,6 +874,14 @@ static int run_items(run_t *r)
     int rc = precheck_targets(r, have_pre || st.state == PIN_STATE_CLOSED ? pre : st.input);
     if (rc)
         return rc;
+    /* The decoder choice given before the first step (--decoder, wherever it stands against -i)
+     * goes to the session before the input comes up: the input then opens on that decoder's image
+     * at once instead of bringing up the other one first and switching (the session switches only
+     * an input already running). Applied again in its place below, a no-op then. */
+    if ((have_pre || st.state == PIN_STATE_CLOSED) && pre != PIN_INPUT_DV)
+        for (int i = 0; i < sc->nitems && sc->items[i].kind != PIN_SITEM_STEP; i++)
+            if (sc->items[i].kind == PIN_SITEM_CONTROL && sc->items[i].ctl == PIN_CTL_DECODER)
+                pin_session_set_control(s, PIN_CTL_DECODER, sc->items[i].value);
     if (have_pre || st.state == PIN_STATE_CLOSED)
         rc = ensure_input(r, pre);
     else

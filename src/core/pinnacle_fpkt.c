@@ -128,11 +128,12 @@ void pinnacle_fpkt_loop_window(pinnacle_fpkt_loop_stats_t *s, unsigned gap_ms[2]
 
 const char *pinnacle_fpkt_loop_summary(const pinnacle_fpkt_loop_stats_t *s, char *buf, size_t cap)
 {
-    char ga[2][16], ca[2][16], ea[16], ring[160] = "";
+    char ga[2][16], ca[2][16], ea[16], ring[256] = "";
     if (s->ring_bytes)
         snprintf(ring, sizeof(ring), "; worker ring %zu KiB, most held %zu KiB, thrown away (ring full) %llu "
-                 "transfer(s), %llu bytes", s->ring_bytes >> 10, s->ring_max_used >> 10,
-                 (unsigned long long)s->ring_dropped_transfers, (unsigned long long)s->ring_dropped_bytes);
+                 "transfer(s), %llu bytes, longest put %u us (waiting for its lock %u us)", s->ring_bytes >> 10,
+                 s->ring_max_used >> 10, (unsigned long long)s->ring_dropped_transfers,
+                 (unsigned long long)s->ring_dropped_bytes, s->ring_max_put_us, s->ring_max_put_wait_us);
     snprintf(buf, cap, "USB thread (%s%s): longest between full completions EP 0x82 %u ms at %s, EP 0x86 %u ms at "
              "%s; longest in a completion %u us at %s / %u us at %s; longest between event-loop returns %u ms at "
              "%s; cut by the stop (delivered) %llu / %llu bytes%s", s->boost[0] ? s->boost : "?",
@@ -549,6 +550,8 @@ pinnacle_status_t pinnacle_fpkt_read_loop(pinnacle_fpkt_t *f, const pinnacle_fpk
         pin_usbring_stats_t rs;
         pin_usbring_stats(ring, &rs);
         stats->ring_max_used = rs.max_used;
+        stats->ring_max_put_us = rs.max_put_us;
+        stats->ring_max_put_wait_us = rs.max_put_wait_us;
     }
     if (!stats->stuck_transfers) {   /* else leaked: a late completion still finds its xfer_t and loop_t */
         pthread_mutex_unlock(&lp->mu);

@@ -256,8 +256,7 @@ static void test_choice(void)
     CHECK(strstr(why, "not offered") != NULL, "says why (platform)");
     CHECKEQ(pin_asrc_use_raw(1, 1, 0, 1, 0, why, sizeof(why)), 0, "no decoder library: acap");
     CHECK(strstr(why, "not installed") != NULL, "says why (library)");
-    CHECKEQ(pin_asrc_use_raw(1, 1, 1, 0, 0, why, sizeof(why)), 0, "composite: acap");
-    CHECK(strstr(why, "S-Video only") != NULL, "says why (composite)");
+    CHECKEQ(pin_asrc_use_raw(1, 1, 1, 0, 0, why, sizeof(why)), 1, "software, composite PAL: araw");
     CHECKEQ(pin_asrc_use_raw(1, 1, 1, 1, 1, why, sizeof(why)), 0, "NTSC: acap");
     CHECK(strstr(why, "PAL only") != NULL, "says why (NTSC)");
 }
@@ -420,8 +419,10 @@ static void test_araw(void)
     CHECKEQ(M.saa[0x11] & 0x0a, 0x0a, "ADC bypass (0x11 VIPB + OEYC)");
     CHECKEQ(M.saa[0x13], 0, "0x13 = 0");
     CHECKEQ(M.saa[0x03] & 0x04, 0x04, "fixed front-end gain (GAFIX)");
-    CHECKEQ(ops->set_input(ctx, PINNACLE_INPUT_COMPOSITE), PINNACLE_ERR_NOT_READY,
-            "araw + composite: refused (the session brings acap up)");
+    CHECKEQ(ops->set_input(ctx, PINNACLE_INPUT_COMPOSITE), PINNACLE_OK, "araw S-Video -> composite");
+    CHECKEQ(M.saa[0x02], 0xc0, "composite input (02 = c0)");
+    CHECKEQ(M.saa[0x11] & 0x0a, 0x0a, "still ADC bypass");
+    CHECKEQ(M.regs[0x20] & 0x08, 0x08, "araw composite: decimated records (20 b3)");
     ops->set_input(ctx, PINNACLE_INPUT_SVIDEO);
     CHECKEQ(ops->set_standard(ctx, PINNACLE_STD_NTSC), PINNACLE_ERR_NOT_READY, "araw + NTSC: refused");
     ops->set_standard(ctx, PINNACLE_STD_PAL);

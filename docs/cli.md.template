@@ -12,17 +12,37 @@ terminal the CLI wraps it to the window width; piped, it is left unwrapped.
 
 `-i svideo` and `-i composite` capture through our own analog images: `acap` (the decoder chip's
 picture, BT.656) by default, `araw` (raw samples, decoded by this program) with `--decoder
-software` (PAL S-Video; not on phones).
+software` (PAL S-Video and composite; not on phones). The software decoder keeps fields and frames
+coming through a tape's damaged or missing vertical sync (it coasts on the line count); where it
+is not locked to the source at all (snow, a blank stretch between recordings, the first fields
+after the sync comes back) its frames show what `unlocked` / `--unlocked` says (below).
 What a frame shows when parts of it are lost (lost USB packets, damaged lines) follows the
 settings file's `[Analog]` keys: `conceal_heavy_percent` (50: more than this share of rows bad
 counts as heavy), `conceal_light` (patch: the bad rows from the frame before), `conceal_heavy`
 (repeat: the frame before whole), `conceal_missing` (repeat), `conceal_novideo` (black); each one
-of `patch`, `repeat`, `black`, `pass`.
+of `patch`, `repeat`, `black`, `pass`. `unlocked` (pass, black or repeat; default pass) is what frames
+show while the video decoder has lost the vertical sync (tape snow, no sync between recordings, a
+rolling picture): the default of `--unlocked`.
+
+## Analog playout
+
+`--playout FILE` plays a file out of the analog outputs (S-Video, composite and the audio out at
+once) of a MovieBox Deluxe, 700-USB or 710-USB, on our `aplay` image; `--playout avsync` plays the
+A/V sync test clip. It runs alone (no session); capture on another unit with a second
+`MarvinCaptureCLI`:
+
+```
+MarvinCaptureCLI -d usb:1-8 --playout clip.mkv
+MarvinCaptureCLI -d usb:1-10 -i svideo --capture copy.mkv --wait-any nosignal=00:00:10
+```
+
+The file must be 720 x 576 at 25 fps or 720 x 480 at 29.97 fps (no scaling) in a codec the program
+reads (uncompressed, DV, MPEG-2, FFV1; not H.264: convert it first, e.g. `ffmpeg -i in.mp4 -c:v
+mpeg2video -q:v 2 -c:a pcm_s16le out.mkv`).
 
 ## Not in this version
 
-Playout (sending DV/HDV out over FireWire, or analog out on the models with outputs) is not in the
-command line yet.
+Playout of DV/HDV over FireWire is not in the command line yet.
 
 ## FPGA images
 

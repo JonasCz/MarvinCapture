@@ -10,7 +10,10 @@
 # x / p / k / z against the reference; check_acap.py then checks the decoded payloads against the
 # stimulus as for uncoded records). The host tool is built in build/wip-acap-host (ACAP_HOST_BUILD=dir:
 # another) if missing.
-#   fpga/sim/run_acap.sh [quick|coder|diag] [only NAME]
+# `run_acap.sh aclink` only the AC-link benches (acap-image.md section 16.5: runts on BIT_CLK at the FPGA
+# pin, BIT_CLK duty / jitter, the codec's setup / hold; check_aclink.py, plus check_acap.py where the
+# audio must stay bit-exact).
+#   fpga/sim/run_acap.sh [quick|coder|diag|aclink] [only NAME]
 set -u
 here="$(cd "$(dirname "$0")" && pwd)"
 c="$here/../common"
@@ -49,7 +52,7 @@ bench() {
     d="$here/out/acap_$n"; rm -rf "$d"; mkdir -p "$d"
     # shellcheck disable=SC2086
     if ! (cd "$d" && "$IV" -g2001 -I"$here" -DACAP_SIM $pargs -o tb.vvp "$here/tb_acap.v" "$here/acap_pll_model.v" "$a"/acap*.v "$c/afifo.v" \
-            "$c/ac97_cap.v" "$c/pkt_in.v" "$c/rec_fifo.v" "$c/crc32_8.v" "$c/regs_common.v" "$c/i2c_slave.v" \
+            "$c/ac97_cap.v" "$c/ac97_fe.v" "$c/pkt_in.v" "$c/rec_fifo.v" "$c/crc32_8.v" "$c/regs_common.v" "$c/i2c_slave.v" \
             "$c/fx2_model.v" > build.txt 2>&1); then
         cat "$d/build.txt"; result "$n (compile)" 1; return
     fi
@@ -83,7 +86,7 @@ dbench() {
     d="$here/out/acap_$n"; rm -rf "$d"; mkdir -p "$d"
     # shellcheck disable=SC2086
     if ! (cd "$d" && "$IV" -g2001 -I"$here" -DACAP_SIM $DIAGP $pargs -o tb.vvp "$here/tb_acap.v" "$here/acap_pll_model.v" "$a"/acap*.v \
-            "$c/afifo.v" "$c/ac97_cap.v" "$c/pkt_in.v" "$c/rec_fifo.v" "$c/crc32_8.v" "$c/regs_common.v" "$c/i2c_slave.v" \
+            "$c/afifo.v" "$c/ac97_cap.v" "$c/ac97_fe.v" "$c/pkt_in.v" "$c/rec_fifo.v" "$c/crc32_8.v" "$c/regs_common.v" "$c/i2c_slave.v" \
             "$c/fx2_model.v" > build.txt 2>&1); then
         cat "$d/build.txt"; result "$n (compile)" 1; return
     fi
@@ -151,6 +154,85 @@ if [ -f "$WAV" ]; then
     AUD="+audio=$S/audio.bin"; AUDC="--audio $S/audio.bin"
 else AUD=""; AUDC=""; echo "note: no WAV, codec model sends a counter"; fi
 
+# AC-link bench: NAME "iverilog -P args" "vvp plusargs" "check_acap args" | none, "check_aclink args"
+abench() {
+    n=$1; pargs=$2; vargs=$3; cargs=$4; largs=$5
+    if [ -n "$only" ] && [ "$only" != "$n" ]; then return; fi
+    d="$here/out/acap_$n"; rm -rf "$d"; mkdir -p "$d"
+    # shellcheck disable=SC2086
+    if ! (cd "$d" && "$IV" -g2001 -I"$here" -DACAP_SIM $pargs -o tb.vvp "$here/tb_acap.v" "$here/acap_pll_model.v" "$a"/acap*.v \
+            "$c/afifo.v" "$c/ac97_cap.v" "$c/ac97_fe.v" "$c/pkt_in.v" "$c/rec_fifo.v" "$c/crc32_8.v" "$c/regs_common.v" \
+            "$c/i2c_slave.v" "$c/fx2_model.v" > build.txt 2>&1); then
+        cat "$d/build.txt"; result "$n (compile)" 1; return
+    fi
+    echo "== $n"
+    # shellcheck disable=SC2086
+    (cd "$d" && "$VVP" -n tb.vvp $vargs > tb.log 2>&1)
+    grep "AC-link:" "$d/tb.log" | sed 's/^ */     /'
+    if grep -q "TB PASS" "$d/tb.log" && ! grep -q "ERROR" "$d/tb.log"; then :; else
+        grep -E "ERROR|FAIL" "$d/tb.log" | head; result "$n (bench)" 1; return; fi
+    # shellcheck disable=SC2086
+    if ! (cd "$here" && python3 "$here/check_aclink.py" "$d" $largs > "$d/check_aclink.txt" 2>&1); then
+        head -20 "$d/check_aclink.txt"; result "$n (aclink)" 1; return; fi
+    grep -E "^  (samples|runts)" "$d/check_aclink.txt" | sed 's/^ */     /'
+    if [ "$cargs" != "none" ]; then
+        # shellcheck disable=SC2086
+        if ! python3 "$here/check_acap.py" "$d" $cargs > "$d/check.txt" 2>&1; then
+            head -20 "$d/check.txt"; result "$n (records)" 1; return; fi
+    fi
+    result "$n" 0
+}
+aclink_benches() {
+    G30="-Ptb_acap.IFCLK_MHZ=30 -Ptb_acap.HOST_CYC=300"
+    ACD="-Ptb_acap.ACDIAG=1"
+    # the shipped receiver (BIT_CLK sampled on IFCLK, glitch filter): runts at bits 10 / 30 / 60 / 85 /
+    # 150 in turn change no sample (check_acap: bit-exact, counter audio); 8 ns runts are always seen
+    # (register 3f), 3 ns ones sometimes; 48 and 30 MHz
+    abench aclink_runt "" "+mode=02 +run=20000 +runt_every=25 +runt_w=8000" "--gen pal" "--expect-glitch"
+    abench aclink_runt3 "" "+mode=02 +run=20000 +runt_every=25 +runt_w=3000" "--gen pal" ""
+    abench aclink30_runt "$G30" "+mode=02 +run=20000 +runt_every=25 +runt_w=12000" "--gen pal" "--expect-glitch --ifclk 30"
+    abench aclink30_runt3 "$G30" "+mode=02 +run=20000 +runt_every=25 +runt_w=3000" "--gen pal" "--ifclk 30"
+    # BIT_CLK duty at the EMP202's limits (high 36 / 45 ns) with 1.5 ns jitter, slow / fast pads (tco):
+    # bit-exact audio and no codec setup / hold violation (the bench's ERROR SETUP / HOLD)
+    for m in 48 30; do
+        gp=""; ca=""; [ $m = 30 ] && { gp="$G30"; ca="--ifclk 30"; }
+        abench "aclink${m}_hi36" "$gp" "+mode=02 +run=8000 +bclk_hi=36000 +bclk_jit=1500 +tco=13000 +runt_every=40 +runt_w=6000" "--gen pal" "$ca"
+        abench "aclink${m}_hi45" "$gp" "+mode=02 +run=8000 +bclk_hi=45000 +bclk_jit=1500 +tco=13000 +runt_every=40 +runt_w=6000" "--gen pal" "$ca"
+        abench "aclink${m}_tco6" "$gp" "+mode=02 +run=8000 +bclk_hi=45000 +bclk_jit=1500 +tco=6000 +runt_every=40 +runt_w=6000" "--gen pal" "$ca"
+        abench "aclink${m}_tco18" "$gp" "+mode=02 +run=8000 +bclk_hi=36000 +bclk_jit=1500 +tco=18000 +runt_every=40 +runt_w=6000" "--gen pal" "$ca"
+    done
+    # the sampler's edge cases (Fable review 2026-12-19): runts in the last samples before a real edge
+    # (an acceptance one sample early), dips 0-20 ns after it (one sample late), at the duty / pad
+    # corners where the codec's setup / hold is tightest; the codec's SDATA_IN tco at 0 and 15 ns
+    for m in 48 30; do
+        gp=""; ca=""; [ $m = 30 ] && { gp="$G30"; ca="--ifclk 30"; }
+        abench "aclink${m}_sweep_hi45" "$gp" "+mode=02 +run=10000 +bclk_hi=45000 +bclk_jit=750 +tco=6000 +runt_every=13 +runt_sweep=1 +runt_w=4000" "--gen pal" "$ca"
+        abench "aclink${m}_dip_hi36" "$gp" "+mode=02 +run=10000 +bclk_hi=36000 +bclk_jit=750 +tco=13000 +dip_every=13 +runt_w=4000" "--gen pal" "$ca"
+        abench "aclink${m}_sdi0" "$gp" "+mode=02 +run=6000 +sdi_tco=0 +runt_every=13 +runt_sweep=1 +runt_w=4000" "--gen pal" "$ca"
+        abench "aclink${m}_sdi15" "$gp" "+mode=02 +run=6000 +sdi_tco=15000 +bclk_jit=750 +dip_every=13 +runt_w=4000" "--gen pal" "$ca"
+    done
+    # the codec RESET# pulse while SYNC is high (as 2b, on the generator: no capture files needed), 48 and
+    # 30 MHz: gated, BIT_CLK starts; ungated, the codec model's test mode is reproduced, then recovered
+    bench aclink_codec_reset "" "+mode=02 +run=6000 +codec_reset=1" "--gen pal"
+    bench aclink_codec_reset_ungated "" "+mode=02 +run=6000 +codec_reset=2" "--gen pal"
+    bench aclink30_codec_reset "$G30" "+mode=02 +run=6000 +codec_reset=1" "--gen pal"
+    # BIT_CLK floating high while the codec is in reset: no rise, status 30 b2 (BIT_CLK running) stays 0
+    bench aclink_codec_reset_hi "" "+mode=02 +run=6000 +codec_reset=1 +bclk_stop_hi=1" "--gen pal"
+    # acap_acd (ACDIAG = 1): the old BIT_CLK-clocked receiver slips at each runt as on the 500 (section
+    # 16.1), and its trailer shows the short frame (-3.9 IFCLK per runt) with 256 filtered BIT_CLK rises
+    # minus the frame's shortening; five runts per frame (bits 10 / 30 / 60 / 85 / 150), one at bit 10
+    # (NR + INV), one at 150 (the next frame short, both samples exact); clean without runts
+    # (check_acap with the trailer stripped)
+    abench acd_runt "$ACD" "+mode=02 +run=20000 +runt_every=25 +runt_w=3000" none "--old"
+    abench acd_runt10 "$ACD" "+mode=02 +run=10000 +runt_every=25 +runt_bits=10 +runt_w=3000" none "--old"
+    abench acd_runt150 "$ACD" "+mode=02 +run=10000 +runt_every=25 +runt_bits=150 +runt_w=3000" none "--old"
+    abench acd_clean "$ACD" "+mode=02 +run=20000 +bclk_jit=750" "--gen pal" "--old"
+}
+
+if [ "${1:-}" = "aclink" ]; then
+    aclink_benches
+    echo "$summary"; [ $fail -eq 0 ] && echo "SIM PASS" || echo "SIM FAIL"; exit $fail
+fi
 if [ "${1:-}" = "diag" ]; then
     diag_benches
     echo "$summary"; [ $fail -eq 0 ] && echo "SIM PASS" || echo "SIM FAIL"; exit $fail
@@ -313,6 +395,8 @@ bench gen_ntsc "" "+mode=06 +lpairs=858 +run=40000 +restart=20000 $AUD" "--gen n
 coder_benches
 # 8. acap_diag
 diag_benches
+# 9. the AC-link (runts, duty, codec timing) and acap_acd
+aclink_benches
 
 echo "$summary"
 if [ $fail -ne 0 ]; then echo "SIM FAIL"; exit 1; fi

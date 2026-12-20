@@ -2,9 +2,29 @@
 // one sample handed out per AC-link frame.
 //
 // 256-bit frames at 48 kHz on BIT_CLK (the codec is the clock master; on these boards its clock is
-// derived from LLC). SYNC and SDATA_OUT change on the rising edge, SDATA_IN is sampled on the falling
-// edge; slot 0 bit 15 is the bit after the rising edge that raises SYNC (AC'97 2.x). One register
-// command (slots 1/2) per toggle of cmd_tog_in; reads complete when the codec returns the index.
+// derived from LLC). The codec samples SYNC and SDATA_OUT on the falling edge and launches SDATA_IN on
+// the rising edge; slot 0 bit 15 is the bit after the rising edge that raises SYNC (AC'97 2.x). One
+// register command (slots 1/2) per toggle of cmd_tog_in; reads complete when the codec returns the index.
+//
+// Clocking (acap-image.md section 16.5). SAMPLED = 1 (every shipped image since 2026-12-19): the whole
+// link runs on IFCLK (clk). BIT_CLK and SDATA_IN are sampled as data on both IFCLK edges and BIT_CLK is
+// edge-detected with a blanking interval (ac97_fe): one `tick` per BIT_CLK period advances the frame
+// counter, SDATA_IN is taken a fixed number of samples after the tick's edge. Root cause it removes: on
+// the 500, SAA7113 VPO switching (mid-grey video) puts runt edges on the BIT_CLK net at FPGA pad 93;
+// with BIT_CLK as the clock (SAMPLED = 0, the old design, kept for the acap_acd diagnostics image) a
+// runt advanced the frame counter by one, so the rest of that frame was read one bit early (full-scale
+// one-sample clicks, codec-not-ready / invalid records).
+// The tick is BIT_CLK's rising edge: SYNC / SDATA_OUT change 3 IFCLK (48 MHz, tick registered) / 2 IFCLK
+// (30 MHz, combinational) after the sample that saw the edge. With the pad delays of the build
+// (out/<image>.aclink_paths.txt: pad 93 -> sampler 1.1-2.6 ns, register -> pads 61 / 57 3.0-9.9 ns, fast
+// / slow model) that is 66.5-85.5 ns (48 MHz) / ~71-96 ns (30 MHz) after the codec's rising edge; its
+// setup / hold window there is 55-107.4 ns (hold 10 ns after its falling edge at <= 45 ns, setup 10 ns
+// before the next one at >= 117.4). A runt / dip that moves the accepted edge by one sample: ~58-96 ns
+// (48 MHz), inside; 56-113 ns (30 MHz): the late case can miss the setup when the high time is short
+// (one of the 30 MHz images' limits, section 16.5). So the codec takes a change one BIT_CLK later than with
+// SAMPLED = 0, and SDATA_IN bit 0 of a frame is the sample with dpos = bc - 2 (bc - 1 with SAMPLED =
+// 0). Outputs are in the clk domain (SAMPLED = 0: the BIT_CLK domain); the readers' synchronisers stay
+// valid either way.
 //
 // Every frame (whatever its tag says) updates the holding registers smp_* and toggles smp_tog:
 // smp_l / smp_r = slots 3 / 4 (top 16 of 20 bits, 0 when the slot is marked invalid), smp_ok = both
@@ -13,10 +33,14 @@
 // second; the reader decodes it). The holding registers are stable after each toggle for most of a
 // frame (smp_l until bit 75 of the next frame, the others until its bit 95: >= 180 BIT_CLK =
 // 14.6 us), so another domain may synchronise the toggle and then read them.
-module ac97_cap (
-    input  wire        bitclk,
-    output reg         sync,
-    output reg         sdo,
+module ac97_cap #(
+    parameter integer SAMPLED  = 1,          // 1: IFCLK-sampled BIT_CLK (shipped); 0: BIT_CLK as the clock
+    parameter integer IFCLK_HZ = 48000000
+) (
+    input  wire        clk,             // IFCLK (SAMPLED = 1)
+    input  wire        bitclk,          // pad 93: data (SAMPLED = 1) or the clock (0)
+    output wire        sync,
+    output wire        sdo,
     input  wire        sdi,
     input  wire [15:0] vt_gray_in,     // Gray-coded time base from another domain (low 16 bits)
     input  wire        cmd_tog_in,
@@ -32,13 +56,40 @@ module ac97_cap (
     output reg         smp_ok,
     output reg         smp_rdy,
     output reg  [15:0] smp_vt,
-    output wire        alive            // BIT_CLK / 256
+    output wire        alive,           // BIT_CLK / 256
+    output wire        glitch           // SAMPLED = 1: an extra BIT_CLK edge ignored (one clk pulse)
 );
+    localparam integer FAST = IFCLK_HZ > 40000000 ? 1 : 0;
+    // the body's clock and enable: IFCLK + one tick per BIT_CLK period, or BIT_CLK itself
+    wire bclk = SAMPLED != 0 ? clk : bitclk;
+    wire tick, rnew, samp, sbit;
+    reg  sync_q, sdo_q;
+    generate if (SAMPLED != 0) begin : g_fe
+        ac97_fe #(.B(FAST ? 7 : 4), .D(FAST ? 4 : 2), .EVREG(FAST ? 1 : 0)) u_fe (
+            .clk(clk), .bitclk(bitclk), .sdi(sdi), .rise(tick), .rnew(rnew), .samp(samp), .din(sbit),
+            .glitch(glitch));
+        // SYNC / SDATA_OUT a half IFCLK later when the edge was taken on the newer (negedge) sample, so
+        // they always change a fixed 3 (48 MHz) / 2 (30 MHz) IFCLK after the sample that saw the edge:
+        // the sampling phase is the only spread (section 16.5). The select changes at the negedge inside
+        // the tick's cycle, while sync_n == sync_q (the last data change is >= 2.4 cycles old), so the
+        // pad mux never sees its select and a data input move together: glitch-free.
+        reg onew, sync_n, sdo_n;
+        always @(negedge clk) if (tick) onew <= rnew;
+        always @(negedge clk) begin sync_n <= sync_q; sdo_n <= sdo_q; end
+        assign sync = onew ? sync_n : sync_q;
+        assign sdo  = onew ? sdo_n : sdo_q;
+        // synthesis translate_off
+        initial begin onew = 0; sync_n = 0; sdo_n = 0; end
+        // synthesis translate_on
+    end else begin : g_bc
+        assign tick = 1'b1; assign rnew = 1'b0; assign samp = 1'b1; assign sbit = 1'b0; assign glitch = 1'b0;
+        assign sync = sync_q; assign sdo = sdo_q;
+    end endgenerate
     reg [7:0]  bc;
     reg [2:0]  tog_s;
     reg [15:0] vg1;
     assign alive = bc[7];
-    always @(posedge bitclk) begin
+    always @(posedge bclk) if (tick) begin
         tog_s <= {tog_s[1:0], cmd_tog_in};
         vg1 <= vt_gray_in;
     end
@@ -59,20 +110,22 @@ module ac97_cap (
 
     reg       din;
     reg [7:0] dpos;
-    always @(negedge bitclk) begin
-        din  <= sdi;
-        dpos <= bc - 8'd1;
-    end
+    generate if (SAMPLED != 0) begin : g_din
+        // SDATA_IN of this BIT_CLK period (after its tick, before the next one) and its position
+        always @(posedge clk) if (samp) begin din <= sbit; dpos <= bc - 8'd2; end
+    end else begin : g_din_bc
+        always @(negedge bitclk) begin din <= sdi; dpos <= bc - 8'd1; end
+    end endgenerate
 
     // input slots: a 20-bit shift register, taken apart at the end of slots 0-4
     reg  [19:0] sh;
     wire [19:0] shn = {sh[18:0], din};
     reg         t_rdy, t_s1, t_s3, t_s4, idx_ok;
 
-    always @(posedge bitclk) begin
+    always @(posedge bclk) if (tick) begin
         bc   <= c_n;
-        sync <= c_n < 8'd16;
-        sdo  <= (c_n == 8'd0) ? 1'b0 : obit;
+        sync_q <= c_n < 8'd16;
+        sdo_q  <= (c_n == 8'd0) ? 1'b0 : obit;
 
         if (c_n == 8'd0) begin
             if (cact) begin
@@ -108,6 +161,6 @@ module ac97_cap (
 
     // synthesis translate_off
     initial begin bc = 0; cact = 0; waiting = 0; seen = 0; ack_tog = 0; smp_tog = 0; tog_s = 0;
-                  codec_ready = 0; dpos = 8'hff; end
+                  codec_ready = 0; dpos = 8'hff; sync_q = 0; sdo_q = 0; end
     // synthesis translate_on
 endmodule
