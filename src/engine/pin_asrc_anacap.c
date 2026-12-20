@@ -529,7 +529,6 @@ static int ac97(src_t *c, uint8_t reg, uint16_t val)
 static pinnacle_analog_config_t eff_cfg(const src_t *c)
 {
     pinnacle_analog_config_t a = c->cfg;
-    a.half_width = 0;   /* acap / araw send whole lines */
     if (c->raw)
         a.picture.video_agc = 0;   /* the gain: video_gain (src_open: -3 dB to start with) */
     return a;

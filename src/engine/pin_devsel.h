@@ -17,8 +17,8 @@
  */
 
 /*
- * Device listing and selection shared by MarvinCaptureCLI (through pin_enumerate()) and the two
- * playout programs (MarvinPlayoutDV, MarvinPlayoutAnalog): what a listing entry says about a
+ * Device listing and selection shared by MarvinCaptureCLI (through pin_enumerate()) and the developer
+ * tool MarvinFpgaTool (-d, --list-devices): what a listing entry says about a
  * unit (state, serial, hub depth), the text table --list-devices prints, and how -d ID picks a
  * unit for an output (an id such as usb:2-1, a serial, or nothing = the first free unit
  * that can do the output). Which models can do an output is pinnacle_model_can_output().
@@ -138,10 +138,6 @@ int pin_devsel_pick(const pin_device_info_t *devs, int n, pinnacle_output_t kind
  * listing entry in *info (may be NULL). */
 int pin_devsel_choose(pinnacle_output_t kind, const char *want, char *id, size_t id_cap,
                       pin_device_info_t *info, char *err, size_t err_cap);
-
-/* --list-devices of a playout program: pin_devsel_list() and the table for kind (with its "can
- * play" column), then a line for a unit without driver. Returns 0. */
-int pin_devsel_print_list(FILE *f, pinnacle_output_t kind);
 
 #ifdef __cplusplus
 }

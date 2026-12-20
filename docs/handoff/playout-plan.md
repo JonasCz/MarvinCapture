@@ -2,7 +2,7 @@
 
 Written 2026-11-07, from [playout-feasibility.md](playout-feasibility.md). This is
 the contract the modules were built against, updated to what was built (the
-user documentation is [../playout.md](../playout.md)). Nothing has run on
+user documentation is [../playout.md](../reference/playout.md)). Nothing has run on
 hardware yet: everything that touches the device is a best guess from the
 decompiled vendor driver and must be checked once a device is attached.
 
@@ -14,7 +14,7 @@ decompiled vendor driver and must be checked once a device is attached.
   `.m2t`/`.ts` files, concatenated in the order given (each file is one
   recording; timecode comes from the files, or is made up where they have none). The files may
   be of different formats (DV with HDV, PAL with NTSC, 1080i with 720p): what the player does at
-  a change is the guess in `pout_switch.h` (docs/playout.md, "Tapes that mix formats").
+  a change is the guess in `pout_switch.h` (docs/reference/playout.md, "Tapes that mix formats").
 - It answers **AV/C deck commands** from another node (PLAY, PAUSE, STOP,
   FF, REW, TIME CODE search, status queries), so a capture program on the
   other side can drive it like a real VCR.

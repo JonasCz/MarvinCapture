@@ -3,7 +3,7 @@
 > Since 2026-12-19 the app runs on our own FX2 firmware and `dv` FPGA image, no vendor files.
 > AV/C deck control works the same way over it: the host 1394 stack sends the same transactions
 > through the image's PCI tunnel ([startup.md](startup.md#the-open-path),
-> [handoff/host-1394-transport.md](handoff/host-1394-transport.md)). The tests and logs below
+> [handoff/host-1394-transport.md](../handoff/host-1394-transport.md)). The tests and logs below
 > were made with the vendor bitstream; the EP 0x02 / EP 0x84 / EP 0x88 details are that
 > bitstream's and are kept as reference.
 
@@ -26,7 +26,7 @@ the same commands):
   "Verified on the Canon HDV camcorder".
 
 The transport lives in the core library:
-[`src/core/pinnacle_1394.c`](../src/core/pinnacle_1394.c) provides
+[`src/core/pinnacle_1394.c`](../../src/core/pinnacle_1394.c) provides
 `p1394_avc()`. It relies on the start-up described in
 [startup.md](startup.md). Over our `dv` image it runs on the tunnel transport
 (`src/core/p1394_transport_tunnel.h`); the vendor bitstream's message framing on
@@ -83,7 +83,7 @@ the traffic of the normal commands only.
 
 With the vendor bitstream (reference). Over our `dv` image the host writes the same OHCI
 descriptors into the image's PCI target RAM through tunnel entries, and the completions come
-back as event records ([handoff/host-1394-transport.md](handoff/host-1394-transport.md)).
+back as event records ([handoff/host-1394-transport.md](../handoff/host-1394-transport.md)).
 
 `p1394_submit()` sends each transaction cold, one at a time, from RAM slot
 `0x11c0`, as one EP 0x02 transfer:
@@ -186,7 +186,7 @@ PLAY (`00 20 c3 <operand>`):
 | `32`-`37` / `42`-`47` | SLOW FORWARD / SLOW REVERSE 6..1 (O; 1 is the fastest slow speed) | untested |
 | `38` / `48` | X1 / X1 REVERSE (O) | untested |
 | `39`-`3e`, `3f` | FAST FORWARD 1..6 (O), FASTEST FORWARD (**M**) | untested |
-| `49`-`4e`, `4f` | FAST REVERSE 1..6 (O), FASTEST REVERSE (**M**) | the retry winds back with these ([retry.md](retry.md#winding-back)); untested on a camcorder |
+| `49`-`4e`, `4f` | FAST REVERSE 1..6 (O), FASTEST REVERSE (**M**) | the retry winds back with these ([retry.md](../retry.md#winding-back)); untested on a camcorder |
 
 Speeds rise with the number: SLOWEST <= SLOW 6 <= .. <= SLOW 1 <= X1 <= FAST 1 <= .. <= FAST 6 <=
 FASTEST (4.15). Only FASTEST FORWARD / REVERSE are mandatory. A deck with one speed in a group may
@@ -307,7 +307,7 @@ from the stream loop's tick hook, about every 100 ms). Rules that matter:
   started with `start_deck`. `pin_capture_stop_ex(s, PIN_STOP_DECK_NO | _YES)`
   overrides that either way (the GUI's "continue tape" / "stop tape" buttons);
   the Stop goes through `deck_send()` like every other deck command.
-- **Retry of bad sections** (replaces multi-pass; [retry.md](retry.md)). The
+- **Retry of bad sections** (replaces multi-pass; [retry.md](../retry.md)). The
   retry engine (`pin_retry.c`) asks for a reverse search (PLAY `49`-`4f`, sent with
   `deck_send_bytes()` and one NOT_IMPLEMENTED retry), REW and PLAY through `retry_tick()`,
   which sends them with `deck_send()` and tells the engine when the deck refused
@@ -447,10 +447,10 @@ tape (1440x1080 25 fps, 7+ minutes recorded), 2026-10-03:
 ## Tool
 
 `MarvinCaptureCLI` (`--rew`, `--ff`, `--play`, `--pause`, `--stop`, `--wait`,
-[cli.md](cli.md)) and the GUI drive the deck through `pin_deck`. The tape keeps
+[cli.md](../cli.md)) and the GUI drive the deck through `pin_deck`. The tape keeps
 doing whatever it was last told when the program exits (`--stop` also stops
 it), and the camera's plug is released on exit. `--debug` logs every AV/C
-exchange and the link layer; see [cli.md](cli.md#debug-log). The old
+exchange and the link layer; see [cli.md](../cli.md#debug-log). The old
 `pindeck` tool (with its `raw:`, `reg:` and `subunits` steps and the
 `PINNACLE_DEBUG_1394` levels) is gone, and so is the per-record EP 0x84 dump of the
 vendor bitstream.

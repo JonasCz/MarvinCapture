@@ -17,22 +17,22 @@
  */
 
 /*
- * AV/C deck control, factored out of src/cli/pindeck.c so pin_session.c can
- * drive the same commands. Two flavours, matching the plan's "Deck control
+ * AV/C deck control (AV/C Tape Recorder/Player subunit, docs/reference/deck-control.md)
+ * for pin_session.c and MarvinFpgaTool. Two flavours, matching "Deck control
  * during capture":
  *
  *   - pin_deck_cmd_sync() uses the blocking pinnacle_1394.h calls directly.
- *     Only safe when nothing else is reading EP 0x84 -- i.e. while READY,
- *     not streaming.
+ *     Only safe when nothing else is driving the link's transactions --
+ *     i.e. while READY, not streaming.
  *   - pin_deck_async_t is a small state machine built on
  *     p1394_avc_begin()/p1394_avc_poll() (pinnacle_1394.h) so a command can
- *     be driven from pinnacle_stream_read_loop_ex()'s tick hook while a
+ *     be driven from the capture loop's tick hook (pinnacle_fpkt.h) while a
  *     capture is running: begin() fires the command, poll() is called every
  *     tick and returns once it's done (retrying a NOT_IMPLEMENTED/busy
- *     response up to 5 times at 0.7 s, the same rule pindeck.c has always
- *     used for a camera whose mechanism is still changing mode).
+ *     response up to 5 times at 0.7 s, for a camera whose mechanism is still
+ *     changing mode).
  *
- * docs/deck-control.md has the AV/C opcodes this wraps.
+ * docs/reference/deck-control.md has the AV/C opcodes this wraps.
  */
 
 #ifndef PIN_DECK_H
@@ -55,16 +55,15 @@ typedef struct {
 
 /* Fills *out from an AV/C response's transport opcode/mode byte pair
  * (resp[2], resp[3] after a TRANSPORT STATE or PLAY/WIND command/response;
- * see pindeck.c's transport_name() for the table this mirrors). */
+ * the AV/C tape subunit spec's transport state table). */
 pin_deck_state_t pin_deck_state_from_avc(uint8_t transport_op, uint8_t mode);
 
 /* Builds the raw AV/C command bytes for cmd into out (caller-sized, >= 8
  * bytes). Returns the length. */
 unsigned pin_deck_build_cmd(pin_deck_cmd_t cmd, uint8_t *out);
 
-/* Blocking, retries NOT_IMPLEMENTED up to 5x/0.7s like pindeck.c. Only call
- * while nothing else owns EP 0x84 (i.e. not while pinnacle_stream_read_loop*
- * is running). Returns PIN_OK with *resp_len/resp filled (resp may be NULL
+/* Blocking, retries NOT_IMPLEMENTED up to 5x/0.7s. Only call while nothing
+ * else drives the link's transactions (i.e. not while a capture loop runs). Returns PIN_OK with *resp_len/resp filled (resp may be NULL
  * to discard), PIN_ERR_DECK if the camera rejected it or never answered,
  * PIN_ERR_NO_CAMERA if node is 0. */
 pin_status_t pin_deck_cmd_sync(pinnacle_1394_t *link, uint16_t node, pin_deck_cmd_t cmd,

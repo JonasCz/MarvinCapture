@@ -104,6 +104,16 @@ if(WIN32)
     target_link_libraries(pinnacle_core PUBLIC avrt powrprof cfgmgr32)
 endif()
 
+# --- pinnacle_devtools: hardware code only the developer tool (MarvinFpgaTool) and the tests use, kept
+# out of the shipped marvin-core library: our images loaded through the VENDOR FX2 firmware (its EP1
+# I2C / reset / loader operations, the pciprobe sessions), the boot-EEPROM dump, putting the vendor
+# firmware back, the vendor's C2 EEPROM and Intel HEX files (src/devtools). pin_fpkt (the lint check)
+# and pin_pci come from pinnacle_engine_pure (defined in src/engine, resolved by name). ---
+file(GLOB PINNACLE_DEVTOOLS_SRCS CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/src/devtools/*.c)
+add_library(pinnacle_devtools STATIC ${PINNACLE_DEVTOOLS_SRCS})
+target_include_directories(pinnacle_devtools PUBLIC ${CMAKE_SOURCE_DIR}/src/devtools)
+target_link_libraries(pinnacle_devtools PUBLIC pinnacle_core pinnacle_engine_pure)
+
 # --- Hardware-free regression tests. ---
 if(PIN_BUILD_TESTS)
     enable_testing()
@@ -306,14 +316,18 @@ if(EXISTS ${CMAKE_SOURCE_DIR}/src/api/pin_api.c)
             VERBATIM)
     endif()
 
-    # Our FPGA images (the APP_IMAGES of scripts/app-images.sh, paths from the hash manifest
-    # src/core/pin_images_manifest.c) go in firmware/ next to the core library, where the core
-    # looks for them. The .rbf files are Quartus outputs and not in git: one that is not built
-    # gives a warning, not an error. cmake/app_images.cmake is the bash-free version of the
-    # script, so this works on Windows too.
+    # Our FPGA images (APP_IMAGES of scripts/app-images.sh, APP_IMAGES_PHONE for Android; file and
+    # hash from the manifest src/core/pin_images_manifest.c) go in firmware/ next to the core library,
+    # where the core looks for them. The shipped .rbf files are tracked in git (fpga/<design>/out/);
+    # a missing or changed one gives a warning here, the packagers refuse it (app-images.sh --verify).
+    if(ANDROID)
+        set(_pin_images_phone ON)
+    else()
+        set(_pin_images_phone OFF)
+    endif()
     add_custom_command(TARGET marvin-core POST_BUILD
         COMMAND ${CMAKE_COMMAND} -DPIN_SOURCE_DIR=${CMAKE_SOURCE_DIR}
-            -DPIN_IMAGES_DEST=$<TARGET_FILE_DIR:marvin-core>/firmware
+            -DPIN_IMAGES_DEST=$<TARGET_FILE_DIR:marvin-core>/firmware -DPIN_IMAGES_PHONE=${_pin_images_phone}
             -P ${CMAKE_SOURCE_DIR}/cmake/app_images.cmake
         VERBATIM)
 
@@ -331,32 +345,56 @@ if(EXISTS ${CMAKE_SOURCE_DIR}/src/api/pin_api.c)
             # cargo's own target for MinGW (MSYS2): the GNU ABI, like the rest of the build
             set(_pin_dec_target_args "")
             set(_pin_dec_out_dir release)
+            set(_pin_dec_tc nightly)
             if(WIN32 AND MINGW)
                 set(_pin_dec_target_args --target x86_64-pc-windows-gnu)
                 set(_pin_dec_out_dir x86_64-pc-windows-gnu/release)
+                # "nightly" is the host's default flavour (usually -msvc), which may lack the GNU
+                # target's std (E0463 "can't find crate for std"): then take the -gnu nightly toolchain
+                execute_process(COMMAND ${PIN_RUSTUP} target list --installed --toolchain nightly
+                    OUTPUT_VARIABLE _pin_dec_tgts RESULT_VARIABLE _r0 ERROR_QUIET)
+                if(NOT _r0 EQUAL 0 OR NOT _pin_dec_tgts MATCHES "x86_64-pc-windows-gnu")
+                    execute_process(COMMAND ${PIN_RUSTUP} target list --installed
+                            --toolchain nightly-x86_64-pc-windows-gnu
+                        OUTPUT_VARIABLE _pin_dec_tgts RESULT_VARIABLE _r0 ERROR_QUIET)
+                    if(_r0 EQUAL 0 AND _pin_dec_tgts MATCHES "x86_64-pc-windows-gnu")
+                        set(_pin_dec_tc nightly-x86_64-pc-windows-gnu)
+                    else()
+                        message(WARNING "the nightly toolchain has no x86_64-pc-windows-gnu target: the "
+                                        "decoder build will fail (rustup target add x86_64-pc-windows-gnu "
+                                        "--toolchain nightly, or set PIN_BUILD_DECODER=OFF)")
+                    endif()
+                endif()
             endif()
             # nightly's own cargo and rustc: `rustup run nightly cargo` can pick up another cargo
             # (Homebrew's) from PATH, which then builds with that one's stable rustc
-            execute_process(COMMAND ${PIN_RUSTUP} which cargo --toolchain nightly
+            execute_process(COMMAND ${PIN_RUSTUP} which cargo --toolchain ${_pin_dec_tc}
                 OUTPUT_VARIABLE _pin_dec_cargo OUTPUT_STRIP_TRAILING_WHITESPACE RESULT_VARIABLE _r1 ERROR_QUIET)
-            execute_process(COMMAND ${PIN_RUSTUP} which rustc --toolchain nightly
+            execute_process(COMMAND ${PIN_RUSTUP} which rustc --toolchain ${_pin_dec_tc}
                 OUTPUT_VARIABLE _pin_dec_rustc OUTPUT_STRIP_TRAILING_WHITESPACE RESULT_VARIABLE _r2 ERROR_QUIET)
             if(_r1 EQUAL 0 AND _r2 EQUAL 0)
                 set(_pin_dec_cargo_cmd ${_pin_dec_cargo})
                 set(_pin_dec_rustc_env RUSTC=${_pin_dec_rustc})
             else()
-                set(_pin_dec_cargo_cmd ${PIN_RUSTUP} run nightly cargo)
+                set(_pin_dec_cargo_cmd ${PIN_RUSTUP} run ${_pin_dec_tc} cargo)
                 set(_pin_dec_rustc_env "")
             endif()
-            set(_pin_dec_built ${CMAKE_SHARED_LIBRARY_PREFIX}marvindecode${CMAKE_SHARED_LIBRARY_SUFFIX})
+            # Rust names a Windows cdylib without the "lib" MinGW's CMake prefix has (marvindecode.dll),
+            # and pin_swdec_file_name / build.ps1 look for marvindecode-<level>.dll: no prefix on Windows
+            if(WIN32)
+                set(_pin_dec_prefix "")
+            else()
+                set(_pin_dec_prefix ${CMAKE_SHARED_LIBRARY_PREFIX})
+            endif()
+            set(_pin_dec_built ${_pin_dec_prefix}marvindecode${CMAKE_SHARED_LIBRARY_SUFFIX})
             file(GLOB_RECURSE _pin_dec_sources CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/decode/ycdecode/src/*.rs)
             set(_pin_dec_outputs "")
             foreach(_lvl IN LISTS _pin_dec_levels)
                 if(_lvl STREQUAL "native")
-                    set(_name ${CMAKE_SHARED_LIBRARY_PREFIX}marvindecode${CMAKE_SHARED_LIBRARY_SUFFIX})
+                    set(_name ${_pin_dec_prefix}marvindecode${CMAKE_SHARED_LIBRARY_SUFFIX})
                     set(_rflags "")
                 else()
-                    set(_name ${CMAKE_SHARED_LIBRARY_PREFIX}marvindecode-${_lvl}${CMAKE_SHARED_LIBRARY_SUFFIX})
+                    set(_name ${_pin_dec_prefix}marvindecode-${_lvl}${CMAKE_SHARED_LIBRARY_SUFFIX})
                     set(_rflags "-C target-cpu=${_lvl}")
                 endif()
                 set(_tdir ${CMAKE_BINARY_DIR}/ycdecode-${_lvl})
@@ -414,13 +452,13 @@ if(EXISTS ${CMAKE_SOURCE_DIR}/src/api/pin_api.c)
             INSTALL_RPATH "${_pin_cli_rpath}")
     endif()
 
-    # MarvinFpgaTool: developer tool for our own FPGA images (docs/fpga-tool.md): load with the lint
+    # MarvinFpgaTool: developer tool for our own FPGA images (docs/reference/fpga-tool.md): load with the lint
     # gate, registers, the EP 0x82 + 0x86 packet stream, rate test, pin monitor. Not in the GUIs.
     # pin_deck.c: the AV/C transport commands of fw-dv-capture (needs only the core's p1394_avc)
     # marvin_fpga_dvout.c: fw-dv-out (the playout's tape / deck / AV/C / packetizer: pinnacle_playout_pure)
     add_executable(MarvinFpgaTool src/cli/marvin_fpga.c src/cli/marvin_fpga_dvout.c src/engine/pin_deck.c)
-    target_link_libraries(MarvinFpgaTool PRIVATE pinnacle_devsel pinnacle_playout_pure pinnacle_core
-        pinnacle_engine_pure Threads::Threads)
+    target_link_libraries(MarvinFpgaTool PRIVATE pinnacle_devsel pinnacle_playout_pure pinnacle_devtools
+        pinnacle_core pinnacle_engine_pure Threads::Threads)
     if(PIN_BUILD_TESTS AND UNIX)
         # the image gates (manifest identity, --dev-image, .lint) without a device
         find_program(PIN_TEST_PYTHON3_TOOL python3)

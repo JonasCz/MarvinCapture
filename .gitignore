@@ -62,14 +62,26 @@ packaging/
 docs/board-photos-highres/
 docs/datasheets/
 docs/datasheets
+# FPGA build outputs, except the shipped images and their lint (scripts/app-images.sh APP_IMAGES):
+# those are tracked at their build path, so the manifest, the packagers and CI use the same files.
 fpga/rawcap/out/
 fpga/pinmon/out/
 fpga/pciprobe/out/
-fpga/dv/out/
-fpga/acap/out/
-fpga/aplay/out/
-fpga/dvout/out/
 fpga/sim/out/
+fpga/dv/out/*
+!fpga/dv/out/dv.rbf
+!fpga/dv/out/dv.rbf.lint
+fpga/dvout/out/*
+!fpga/dvout/out/dvout.rbf
+!fpga/dvout/out/dvout.rbf.lint
+fpga/acap/out/*
+!fpga/acap/out/acap.rbf
+!fpga/acap/out/acap.rbf.lint
+!fpga/acap/out/araw.rbf
+!fpga/acap/out/araw.rbf.lint
+fpga/aplay/out/*
+!fpga/aplay/out/aplay.rbf
+!fpga/aplay/out/aplay.rbf.lint
 
 # --- Decoder test captures (decode/captures) ---------------------------------
 # Raw captures (GBs) stay local; only the folders' README.txt files are committed.

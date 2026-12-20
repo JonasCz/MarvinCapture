@@ -19,7 +19,7 @@
 /*
  * On-the-fly rewrap for DV (-> type-2 AVI or MOV).
  *
- * DV: each reassembled frame (dv_reassembler's whole-unit callback) is
+ * DV: each reassembled frame (pin_dvunits' whole-unit callback) is
  * muxed as one dvvideo packet -- the DIF bytes are DV's own bitstream, no
  * transcoding needed, exactly like piping raw .dv through `ffmpeg -f dv`.
  * codecpar (width/height/field_order/SAR/colour) is set once, from the
@@ -52,10 +52,10 @@
  * frame whose header doesn't match any entry ("stype NN is invalid" in the
  * log) yields no audio stream for that one frame even though its video is
  * otherwise fine and gets written normally. This does happen occasionally
- * on real tapes (a handful of frames in the tests/data/ep88-*.bin samples this
- * project ships hit it) -- almost certainly genuine header noise on the
+ * on real tapes (a handful of frames in the project's early tape samples
+ * hit it) -- almost certainly genuine header noise on the
  * source tape rather than something this driver introduces, since
- * dv_reassembler already validated the frame's length. The output stays
+ * the frame's length was already checked. The output stays
  * correct where it can be: that frame's video plays, and dv_write_unit
  * pads its audio with silence so later audio stays in sync. See the risk
  * list for a capture-wide fallback if this turns out to matter in
@@ -187,7 +187,7 @@ static int64_t mem_seek(void *opaque, int64_t offset, int whence)
  * demux doesn't reliably hand back exactly
  * one frame's worth: a frame with header noise can yield none (see the
  * file's "Known limitation" comment), and -- observed on
- * tests/data/ep88-ntsc.bin's 32 kHz footage -- an occasional frame
+ * an early 32 kHz NTSC tape sample -- an occasional frame
  * yields *two* packets on the same stream, together holding roughly twice
  * a normal frame's bytes, apparently a quirk of how libavformat/dv.c
  * segments that particular frame's AAUX data rather than this driver's
@@ -315,7 +315,7 @@ static pin_status_t rewrap_dv_extract_audio(rewrap_priv_t *p, const uint8_t *dat
      * already-open track's apts silently fell behind the video timeline
      * with no padding -- and every later frame's audio in that track then
      * landed at the wrong offset in the output, a real A/V sync bug (seen
-     * on tests/data/ep88-pal.bin PAL). Padding here for every established
+     * on an early PAL tape sample). Padding here for every established
      * track on every single frame, whether or not this frame's demux
      * mentions it, is what keeps that invariant unconditional. */
     for (int pair = 0; pair < 2 && p->header_written; pair++) {
@@ -365,7 +365,7 @@ static pin_status_t rewrap_dv_extract_audio(rewrap_priv_t *p, const uint8_t *dat
          * measured to come back from an AVI round-trip in the *wrong* byte
          * count when read back (more silence than was ever written, and
          * misaligned with the next frame's real audio) -- reproducible on
-         * tests/data/ep88-ntsc.bin's 32 kHz audio, where a 1-sample pad
+         * an early 32 kHz NTSC tape sample, where a 1-sample pad
          * packet immediately preceding a real packet on the same stream is
          * exactly the case that triggered it. Whether that's an
          * interleaving quirk in libavformat/avienc.c's buffering of very

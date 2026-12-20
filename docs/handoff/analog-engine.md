@@ -315,9 +315,9 @@ from the ADV's crystal, audio from the codec's, 2-15 ppm apart, docs/playout-ana
 | Run | Length | Offset (audio late) | Drift | Frames |
 |---|---|---|---|---|
 | 1 (8 OUT transfers per endpoint) | 6.2 min (9249 frames judged) | **+0.520 ms** in every minute (p1..p99 +0.520 .. +0.520) | slope +0.05 ms/h (from the underrun minutes only; per-minute medians all +0.520) | 0 duplicate; 57 missing / undecodable and 301 audio frames missing, all after 4:08 = the playout's underruns (host load, see app-integration.md 12) |
-| 2 (250 ms OUT queue) | RUN2_LEN | RUN2_OFFSET | RUN2_DRIFT | RUN2_FRAMES |
+| 2 (250 ms OUT queue) | **61 min** (89,950 frames judged, the whole clip) | **+0.520 ms** in every one of the 60 minutes (p1..p99 +0.520 .. +0.520; peak +0.52 ms) | **0.000 ms/h** | 0 duplicate; 65 missing / undecodable in two runs (clip frames 21734+35, 21796+30) and 69 audio frames, all from one 2-3 s hold of the playout thread on the loaded host (app-integration.md 12.1 item 5); capture side 91,536 frames, 0 USB loss, the 6 damaged + 2 repeated at the very end where the playout stopped |
 
-+0.520 ms = 25 samples: the codecs' filter delay of analog-engine.md 3 (prediction 23-25 samples), the same
++0.520 ms = 25 samples (0.013 frame; the analyzer resolves 0.04 ms): the codecs' filter delay of analog-engine.md 3 (prediction 23-25 samples), the same
 through the 700 as through the Deluxe. **No drift.**
 
 ## 4. The araw decompressor (pin_rawdec) and the benchmark (anabench)

@@ -17,7 +17,7 @@ Settings:
   -d, --device ID          device id (usb:2-1), serial (as on the label: its last 8 digits, e.g. 61702907), or a .dv/.ts/.m2t file or a dv image USB dump to replay (default: first device). See the device list at the end of this text. Only before the first action.
                            fd:N: the USB device behind open file descriptor N, for Android, where programs cannot list USB devices (Termux: termux-usb passes the descriptor; see docs/cli.md). Linux and Android only.
   -i, --input dv|svideo|composite
-                           dv = DV and HDV over FireWire (default). svideo / composite: the analog inputs (S-Video, composite) with their audio
+                           dv = DV and HDV over FireWire (default). svideo / composite = the analog inputs (picture and stereo audio)
   --std S                  analog standard: auto pal ntsc pal-m pal-n pal-60 ntsc-443 ntsc-j secam (default auto)
   --format KEY             output file format. Overrides the file extension if one is given with the file name passed to --capture; the format's extension is appended if none is given. One per input signal type:
                              analog (-i svideo|composite)  avi ffv1-mkv h264-mkv hevc-mkv
@@ -53,7 +53,7 @@ Settings:
   --hue N                  -128 to 127 (default 0); works on NTSC only, ignored for PAL and SECAM
   --sharpness N            0 to 3 (default 2); the decoder chip has four steps only
   --audio-gain N           in tenths of a dB, -345 to 120 in steps of 15 (default 0 = 0 dB)
-  Analog decoder options (svideo/composite only; with defaults, which are the vendor driver's):
+  Analog decoder options (svideo/composite only; the defaults are the decoder chip's usual settings):
   --video-gain auto|N      automatic video gain (default), or a fixed gain in tenths of a dB, -30 to 60 (-3 to +6 dB), for a picture whose brightness pumps (copy protection, a damaged sync)
   --white-peak on|off      the automatic gain turns down where bright parts would clip (default off)
   --colour-gain auto|N     automatic colour gain (default), or a fixed one, 0 to 127: 0 = 0.5 times, 36 = nominal (1.125), 127 = 7.5 times. Not for SECAM
@@ -69,14 +69,13 @@ Settings:
                            the detail size, in MHz, that --sharpness works on (default 4.1); lower suits VHS. Composite only
   The color spellings (--colour-gain as --color-gain, ...) and --peaking-center work too.
   --decoder hardware|software
-                           hardware (default): the decoder chip makes the picture, as with the manufacturer's driver. software: the raw capture image (araw) sends the raw samples and this program decodes them, with line and frame time base correction (PAL S-Video for now; needs the marvindecode library next to the core; not on phones). Where the software decoder cannot run (composite, NTSC, no library) the hardware decoder is used and the log says why. Put it before -i to skip a bring-up with the other decoder
+                           hardware (default): the decoder chip (SAA7113) makes the picture. software: the raw capture image (araw) sends the raw samples and this program decodes them, with line and frame time base correction (PAL S-Video for now; needs the marvindecode library next to the core; not on phones). Where the software decoder cannot run (composite, NTSC, no library) the hardware decoder is used and the log says why. Put it before -i to skip a bring-up with the other decoder
   Software decoder options (with --decoder software):
   --auto-gain on|off       the decoder sets the input gain from what it measures (default on); off uses --video-gain N
   --tbc on|off             line time base correction (default on)
   --delay-line on|off      PAL delay line: averages the colour of neighbouring lines against hue errors (default on)
   --chroma-delay N         colour against brightness, in tenths of a pixel, -40 to 40 (default 0)
   --h-position N           picture position, in pixels, -40 to 40 (default 0)
-  --half-width             USB bandwidth saving mode for the analog inputs: the device scales the picture to 360 wide, which halves the USB data rate (720x576 at 25 fps is 20.7 MB/s; two devices on one USB 2.0 host controller exceed what its shared bus carries). The horizontal resolution is halved (each pixel doubled), the file stays 720 wide. Ignored with a warning for -i dv
   --sync-mode vtr|tv       how the decoder follows the line sync: vtr (default) for tapes; tv (fast locking) for stable sources such as a camera, broadcast or DVD. On a worn VHS copy tv lost no fewer frames and the picture wobbled more
   --log FILE               also write everything printed (with --debug: the debug log) into FILE, overwriting it; use this rather than piping into Tee-Object: Ctrl+C on a PowerShell pipeline kills the program before it can finish the file. Only before the first action. Without it there is still a log of every run, with more detail than is printed (the core's info lines), in the same folder as the GUI's (the system's temporary folder: MarvinCaptureCLI-DATE-TIME-PID.log, deleted after 7 days); its path is printed at the start.
   --debug                  status as one plain line per second, plus debug logging (raw AV/C traffic, bring-up details)
@@ -105,9 +104,6 @@ Actions:
                            block until all conditions are met
   --wait [COND[,COND...]]  same as --wait-any; bare --wait is --wait-any idle
   Any number of waits can follow each other; they run one after another.
-  --playout FILE|avsync|avsync-ntsc
-                           plays FILE, or the A/V sync test clip (black with a frame counter, a white frame with a 1 kHz beep every 2 s; PAL, or NTSC with avsync-ntsc), out of the unit's analog outputs: S-Video, composite and the audio out at once. Only the MovieBox Deluxe, 700-USB and 710-USB have them. FILE: 720 x 576 at 25 fps or 720 x 480 at 29.97 fps (no scaling), uncompressed or a codec this program reads (DV, MPEG-2, FFV1), audio resampled to 48 kHz. Runs alone: only -d, --log and --debug go with it (capture on another unit with a second MarvinCaptureCLI). Ends at the end of the file, after --playout-time, or with Ctrl+C; the outputs then go dark.
-  --playout-time DUR       stop the playout after DUR (default: the end of the file; the test clip runs until Ctrl+C)
 
 Wait conditions (DUR is HH:MM:SS or HH:MM:SS:FF, no leading +; or plain: 80s, 1m30s, 2h, 1h2m3s, or a bare number of seconds such as 80; at most 99:59:59. In HH:MM:SS minutes and seconds are 0-59: write 00:01:00 or 1m, not 00:00:60. timecode= takes only HH:MM:SS:FF):
   idle[=DUR]               the deck was moving after the last transport command and is now stopped or paused, and has stayed still for DUR (default 00:00:05; never less than about 3 s). Met at once if no transport command was sent since the last idle wait and the deck is stopped or paused. DV/HDV input only.
@@ -148,40 +144,21 @@ Examples:
 
 `-i svideo` and `-i composite` capture through our own analog images: `acap` (the decoder chip's
 picture, BT.656) by default, `araw` (raw samples, decoded by this program) with `--decoder
-software` (PAL S-Video; not on phones). acap through this CLI was checked on a 500-USB (Linux, 2026-12-19):
-10 minutes each of S-Video and composite, every frame good, 1920 samples per frame, nothing lost.
+software` (PAL S-Video; not on phones).
 What a frame shows when parts of it are lost (lost USB packets, damaged lines) follows the
 settings file's `[Analog]` keys: `conceal_heavy_percent` (50: more than this share of rows bad
 counts as heavy), `conceal_light` (patch: the bad rows from the frame before), `conceal_heavy`
 (repeat: the frame before whole), `conceal_missing` (repeat), `conceal_novideo` (black); each one
-of `patch`, `repeat`, `black`, `pass`. A replay of an analog USB dump (`MarvinFpgaTool
-fw-acap-capture --raw FILE`) runs through the same path: `-d FILE -i composite`.
-
-## Analog playout
-
-`--playout FILE` plays a file out of the analog outputs (S-Video, composite and the audio out at
-once) of a MovieBox Deluxe, 700-USB or 710-USB, on our `aplay` image; `--playout avsync` plays the
-A/V sync test clip. It runs alone (no session); capture on another unit with a second
-`MarvinCaptureCLI`:
-
-```
-MarvinCaptureCLI -d 60200246 --playout clip.mkv
-MarvinCaptureCLI -d 61702907 -i svideo --capture copy.mkv --wait-any nosignal=00:00:10
-```
-
-The file must be 720 x 576 at 25 fps or 720 x 480 at 29.97 fps (no scaling) in a codec the program
-reads (uncompressed, DV, MPEG-2, FFV1; not H.264: convert it first, e.g. `ffmpeg -i in.mp4 -c:v
-mpeg2video -q:v 2 -c:a pcm_s16le out.mkv`).
+of `patch`, `repeat`, `black`, `pass`.
 
 ## Not in this version
 
-DV/HDV playout from the CLI (the former `MarvinPlayoutDV`) is not in this version; see
-[playout.md](playout.md). [playout-analog.md](playout-analog.md) describes the removed
-`MarvinPlayoutAnalog`.
+Playout (sending DV/HDV out over FireWire, or analog out on the models with outputs) is not in the
+command line yet.
 
 ## FPGA images
 
-`MarvinCaptureCLI` loads our own FX2 firmware and FPGA images, no vendor files. The images are
+`MarvinCaptureCLI` loads MarvinCapture's own FX2 firmware and FPGA images. The images are
 looked for in this order: the folder set with `pin_set_firmware_dir()`, the settings key
 `Paths/firmware_dir`, `firmware/` next to the core library, `firmware/` next to the executable,
 then, in a development build, the source tree (`fpga/<image>/out/<name>.rbf`). See [usage.md](usage.md#fpga-images-and-firmware).

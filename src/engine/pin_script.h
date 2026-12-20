@@ -108,7 +108,6 @@ typedef enum {
     PIN_SITEM_STD,
     PIN_SITEM_CONTROL,
     PIN_SITEM_SYNC,         /* --sync-mode: value = pin_sync_mode_t */
-    PIN_SITEM_HALF_WIDTH,   /* --half-width */
 } pin_sitem_kind_t;
 
 typedef struct {

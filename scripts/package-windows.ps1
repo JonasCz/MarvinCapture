@@ -26,7 +26,9 @@
      throw-away self-signed certificate (put into LocalMachine Root + TrustedPublisher, private
      key destroyed) and installs it. For a device that is not plugged in it only stages the
      package (SetupCopyOEMInf), so Windows binds it on the next plug-in.
-  3. Runs makensis on packaging\windows\MarvinCapture.nsi.
+  3. Stages the user-facing files of dist\ in build\windows-<arch>\package (dist\ less the
+     developer tools: MarvinFpgaTool.exe; owner 2026-12-19: a release ships the GUI, the CLI and
+     what they need) and runs makensis on packaging\windows\MarvinCapture.nsi with it.
 
   Requires, besides what build.ps1 needs:
     * NSIS 3.x: the official installer (https://nsis.sourceforge.io/Download, default path
@@ -142,11 +144,33 @@ if (-not $SkipBuild) {
     & (Join-Path $PSScriptRoot 'build.ps1') @a
     if (-not $?) { throw 'build.ps1 failed' }
 }
-# firmware\ holds our FPGA images (scripts/app-images.sh); build.ps1 has warned about any not built
 $expect = @('MarvinCaptureGUI.exe', 'MarvinCaptureCLI.exe', 'marvin-core.dll', 'libusb-1.0.dll',
             'libwinpthread-1.dll', 'firmware')
 $missing = $expect | Where-Object { -not (Test-Path (Join-Path $dist $_)) }
 if ($missing) { throw "missing from $dist (run without -SkipBuild): $($missing -join ', ')" }
+# dist\ is packed whole (File /r): nothing but what ships. Developer tools stay in build\<platform>\core.
+$devTools = @('MarvinFpgaTool.exe', 'anacheck.exe', 'anabench.exe', 'ycdec.exe') | Where-Object { Test-Path (Join-Path $dist $_) }
+if ($devTools) { throw "developer tools in $dist (not shipped): $($devTools -join ', ')" }
+# firmware\: exactly the shipped FPGA images, each the one the manifest lists (cmake/app_images.cmake)
+$cmakeExe = @((Join-Path $Msys2 'ucrt64\bin\cmake.exe'), (Join-Path $Msys2 'clangarm64\bin\cmake.exe')) |
+    Where-Object { Test-Path $_ } | Select-Object -First 1
+if (-not $cmakeExe) { $cmakeExe = (Get-Command cmake -ErrorAction SilentlyContinue).Source }
+if (-not $cmakeExe) { throw "cmake not found (MSYS2 $Msys2): needed to verify the FPGA images" }
+& $cmakeExe "-DPIN_SOURCE_DIR=$($root -replace '\\', '/')" "-DPIN_IMAGES_VERIFY=$((Join-Path $dist 'firmware') -replace '\\', '/')" `
+    -P (Join-Path $root 'cmake\app_images.cmake')
+if ($LASTEXITCODE -ne 0) { throw "the FPGA images in $dist\firmware are not the shipped set (see above)" }
+
+# The installer packs the staged copy: dist\ less the developer tools (build.ps1 puts them there for
+# development; they are not part of a release) and the debug symbols.
+$devOnly = @('MarvinFpgaTool.exe')
+$stage = Join-Path $build 'package'
+if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
+New-Item -ItemType Directory -Force $stage | Out-Null
+Get-ChildItem $dist | Where-Object { $devOnly -notcontains $_.Name } | Copy-Item -Destination $stage -Recurse -Force
+Get-ChildItem $stage -Recurse -File -Filter '*.pdb' | Remove-Item -Force
+$left = $devOnly | Where-Object { Test-Path (Join-Path $stage $_) }
+if ($left) { throw "developer tools in the package: $($left -join ', ')" }
+Write-Host "package files: $stage ($((Get-ChildItem $stage -Recurse -File).Count) files; left out: $($devOnly -join ', '))"
 
 # --- 2. libwdi: wdi-simple.exe ---------------------------------------------------------
 $wdiExe = Join-Path $wdiOut 'wdi-simple.exe'
@@ -263,8 +287,8 @@ $licText = [IO.File]::ReadAllText((Join-Path $root 'LICENSE')) -replace "`r?`n",
 $ulist = Join-Path $outDir 'uninstall-files.nsh'
 $ufiles = New-Object Collections.Generic.List[string]
 $udirs = New-Object Collections.Generic.HashSet[string]
-$distFull = (Resolve-Path $dist).Path.TrimEnd('\')
-foreach ($f in Get-ChildItem $dist -Recurse -File | Where-Object { $_.Extension -ne '.pdb' }) {
+$distFull = (Resolve-Path $stage).Path.TrimEnd('\')
+foreach ($f in Get-ChildItem $stage -Recurse -File | Where-Object { $_.Extension -ne '.pdb' }) {
     $ufiles.Add($f.FullName.Substring($distFull.Length + 1))
 }
 $ufiles.Add('installer\driver-install.ps1'); $ufiles.Add('installer\driver-uninstall.ps1'); $ufiles.Add('installer\path-edit.ps1')
@@ -288,7 +312,7 @@ $nsisArgs = @(
     "/DVERSION=$version",
     "/DVERSION_NUM=$versionNum",
     "/DARCH=$Arch",
-    "/DDIST=$dist",
+    "/DDIST=$stage",
     "/DROOT=$root",
     "/DLICENSE_FILE=$lic",
     "/DOUTFILE=$out",
