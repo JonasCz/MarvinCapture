@@ -49,7 +49,7 @@ module aplay #(
     inout  wire [7:0] vpo
 );
     localparam [7:0] DESIGN_ID = 8'h03;
-    localparam [7:0] HDL_REV   = 8'h01;
+    localparam [7:0] HDL_REV   = 8'h02;   // 2: the video line decoder (aplay-image.md 3.5)
     localparam integer NSLOT = 3;
     localparam integer LB    = 1440;
     localparam integer SS    = 1472;   // slot stride: 1440 video bytes, then 8 samples (32 bytes)
@@ -241,8 +241,11 @@ module aplay #(
     wire        r_valid, r_last;
     wire [7:0]  r_data;
     reg         r_ready;
+    wire        rec_in_ready;
+    wire        dhold;                    // a coded line's tail is still decoding: the next record waits
+    assign o_ready = rec_in_ready && !dhold;
     rec_out #(.MAGIC(8'ha5)) u_rec (
-        .clk(ifclk), .clr(pclr), .in_valid(o_valid), .in_data(o_data), .in_ready(o_ready),
+        .clk(ifclk), .clr(pclr), .in_valid(o_valid && !dhold), .in_data(o_data), .in_ready(rec_in_ready),
         .hdr_stb(hdr_stb), .hdr_flags(hdr_flags), .hdr_tag(hdr_tag), .hdr_len(hdr_len),
         .o_valid(r_valid), .o_data(r_data), .o_last(r_last), .o_ready(r_ready),
         .err(perr), .err_code(perr_code), .seq_exp(seq_exp), .rec_count(rec_count));
@@ -253,6 +256,10 @@ module aplay #(
     // go to the slot audio RAM, the rest are dropped; video bytes go to the slot RAM (max 1440, 00/FF
     // clipped). Both go into the slot RAM: video at slot*SS, samples at slot*SS + 1440. The slot is
     // handed to the LLC side at the last byte. Other tags: read and discarded.
+    // Video coding (flags b1:0, section 3.5): 0 raw (also written to the decoder's reference line),
+    // 1 / 2 coded (the video bytes go through aplay_dec, which writes the decoded bytes; the slot is
+    // handed over when both the record and the decoder are done; while the decoder finishes a line
+    // after the record's last byte the parser holds the next record), 3 reserved: black.
     localparam M_SKIP = 1'b0, M_LINE = 1'b1;
     reg         mode;
     reg  [11:0] j;                        // payload byte index
@@ -271,48 +278,82 @@ module aplay #(
     wire slot_free = (sfree != 0);
     wire [1:0] wsel = sfree[0] ? 2'd0 : sfree[1] ? 2'd1 : 2'd2;
 
+    reg         craw;                     // coding 0: raw video
+    reg         cod;                      // coded line in progress (until its slot is handed over)
+    reg         ceof;                     // ... and its record has ended
+    wire        d_act, d_done, d_ready, d_we;
+    wire [10:0] d_count, d_addr;
+    wire [7:0]  d_data;
     wire        nmode = (!run || vflush || hdr_len < 12'd6 || hdr_tag != 4'd1) ? M_SKIP : M_LINE;
     wire        m  = hdr_stb ? nmode : mode;
     wire [11:0] jj = hdr_stb ? 12'd0 : j;
-    always @(*) r_ready = (m == M_LINE && jj == 12'd3) ? slot_free : 1'b1;
+    wire        vid = (jj >= 12'd6 && jj >= vstart);   // a video byte (valid from byte 5 on)
+    always @(*) r_ready = (m == M_LINE && jj == 12'd3) ? slot_free :
+                          (m == M_LINE && cod && vid && d_act) ? d_ready : 1'b1;
     wire take = r_valid && r_ready;
     wire [7:0] clipd = (r_data == 8'h00) ? 8'h01 : (r_data == 8'hff) ? 8'hfe : r_data;
     wire [11:0] vs_n = 12'd6 + {2'd0, r_data, 2'b00};          // at byte 4: 6 + 4n
-    wire [11:0] vlen = (hdr_len > vs_n) ? hdr_len - vs_n : 12'd0;
+    wire [11:0] vlen = hdr_len - vstart;                       // at byte 5 (vstart registered at 4)
+    wire        vnz  = (hdr_len > vstart);                     // the record has video bytes
     wire [11:0] sb   = jj - 12'd6;                              // sample byte index
     wire [11:0] pj   = jj - vstart;                             // video byte index
     reg        v_we;
     reg [12:0] v_wa;
     reg [7:0]  v_wd;
     wire [12:0] sbase = (wslot == 2'd0) ? 13'd0 : (wslot == 2'd1) ? SS : 2 * SS;
+    wire       rec_end = take && r_last && m == M_LINE;
+    wire       d_init  = take && m == M_LINE && jj == 12'd5 && vnz && (r_data[1:0] == 2'd1 || r_data[1:0] == 2'd2);
+    wire       raw_v   = take && m == M_LINE && craw && vid && pj < 12'd1440;
+    wire       c_hand  = cod && (ceof || rec_end) && (d_done || !d_act);
+    assign dhold = cod && ceof && d_act;
+
+    aplay_dec u_dec (
+        .clk(ifclk), .clr(vflush), .init(d_init), .mode2d(r_data[1]),
+        .in_valid(r_valid && m == M_LINE && cod && vid), .in_data(r_data), .in_ready(d_ready),
+        .eof(ceof), .act(d_act), .done(d_done), .count(d_count),
+        .o_we(d_we), .o_addr(d_addr), .o_data(d_data),
+        .r_we(raw_v), .r_addr(pj[10:0]), .r_data(clipd));
 
     always @(posedge ifclk) begin
         v_we <= 1'b0;
         if (hdr_stb) begin mode <= nmode; j <= 12'd0; end
         if (vflush) begin
-            wt <= {NSLOT{1'b0}}; wslot <= 2'd0; mode <= M_SKIP;
-        end else if (take) begin
-            j <= jj + 12'd1;
-            ab <= {r_data, ab[31:8]};
-            if (m == M_LINE) begin
-                if (jj == 12'd3) begin
-                    wslot <= wsel;
-                    tags[TW*wsel +: TW] <= {r_data, ab[31:8]};
+            wt <= {NSLOT{1'b0}}; wslot <= 2'd0; mode <= M_SKIP; cod <= 1'b0; ceof <= 1'b0;
+        end else begin
+            if (take) begin
+                j <= jj + 12'd1;
+                ab <= {r_data, ab[31:8]};
+                if (m == M_LINE) begin
+                    if (jj == 12'd3) begin
+                        wslot <= wsel;
+                        tags[TW*wsel +: TW] <= {r_data, ab[31:8]};
+                    end
+                    if (jj == 12'd4) begin
+                        vstart <= vs_n;
+                        nsm[4*wslot +: 4] <= (r_data > 8'd8) ? 4'd8 : r_data[3:0];
+                    end
+                    if (jj == 12'd5) begin                          // flags b1:0 = video coding
+                        craw <= (r_data[1:0] == 2'd0);
+                        // raw: the video length (max 1440); coded: set when decoded; 3: black
+                        lens[11*wslot +: 11] <= (r_data[1:0] != 2'd0 || !vnz) ? 11'd0 :
+                                                (vlen > 12'd1440) ? 11'd1440 : vlen[10:0];
+                        if (d_init) cod <= 1'b1;
+                    end
+                    if (jj >= 12'd6 && jj < vstart && sb < 12'd32) begin        // samples 0..7, raw bytes
+                        v_we <= 1'b1; v_wa <= sbase + 13'd1440 + {1'b0, sb}; v_wd <= r_data;
+                    end
+                    if (raw_v) begin
+                        v_we <= 1'b1; v_wa <= sbase + {1'b0, pj}; v_wd <= clipd;
+                    end
+                    if (r_last && !cod) wt[wslot] <= ~wt[wslot];
                 end
-                if (jj == 12'd4) begin
-                    vstart <= vs_n;
-                    nsm[4*wslot +: 4] <= (r_data > 8'd8) ? 4'd8 : r_data[3:0];
-                    lens[11*wslot +: 11] <= (vlen > 12'd1440) ? 11'd1440 : vlen[10:0];
-                end
-                if (jj == 12'd5 && r_data[1:0] != 2'd0)               // flags b1:0 = video coding:
-                    lens[11*wslot +: 11] <= 11'd0;                       // only 0 (raw) so far: else black
-                if (jj >= 12'd6 && jj < vstart && sb < 12'd32) begin        // samples 0..7, raw bytes
-                    v_we <= 1'b1; v_wa <= sbase + 13'd1440 + {1'b0, sb}; v_wd <= r_data;
-                end
-                if (jj >= 12'd6 && jj >= vstart && pj < 12'd1440) begin
-                    v_we <= 1'b1; v_wa <= sbase + {1'b0, pj}; v_wd <= clipd;
-                end
-                if (r_last) wt[wslot] <= ~wt[wslot];
+            end
+            if (d_we) begin v_we <= 1'b1; v_wa <= sbase + {2'd0, d_addr}; v_wd <= d_data; end
+            if (rec_end && cod) ceof <= 1'b1;
+            if (c_hand) begin
+                lens[11*wslot +: 11] <= d_count;
+                wt[wslot] <= ~wt[wslot];
+                cod <= 1'b0; ceof <= 1'b0;
             end
         end
     end
@@ -437,7 +478,7 @@ module aplay #(
     // synthesis translate_off
     initial begin
         r_ctl = 0; snap_req = 0; snap_busy = 0; emit_on = 0; emit_pend = 0; wt = 0; wslot = 0; mode = 0;
-        pcs = 0; vfs = 0; v_we = 0; s_vfb = 2'b11; s_vfl = 2'b11; s_pa3 = 0; s_lock = 0; nsm = 0; tags = 0; lens = 0; rt1 = 0; rts = 0;
+        pcs = 0; vfs = 0; v_we = 0; cod = 0; ceof = 0; craw = 0; s_vfb = 2'b11; s_vfl = 2'b11; s_pa3 = 0; s_lock = 0; nsm = 0; tags = 0; lens = 0; rt1 = 0; rts = 0;
     end
     // synthesis translate_on
 endmodule

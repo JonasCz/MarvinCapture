@@ -274,8 +274,10 @@ static void usage(void)
 "                 --expect-design NAME (or the script's expect-design) names; --any-design: no check\n"
 "  fw-i2c-speed 100|400\n"
 "  fw-stream [stream options] --alt 3 --pa3-low: as stream, registers through our firmware\n"
-"  fw-aplay-out [--fill pad|lines] [--secs N] [--ctrl HEX] [--ep2-only] [--transfers N] --alt 2 --pa3-low\n"
+"  fw-aplay-out [--fill pad|lines] [--secs N] [--ctrl HEX] [--ep2-only] [--raw-video] [--transfers N] --alt 2\n"
+"               --pa3-low\n"
 "                 aplay OUT stream test (alt 2): pad records only (SLRD sweep) or generated lines + tone\n"
+"                 (video lines coded as the app does; --raw-video: uncoded, for an A/B)\n"
 "                 (RUN + --ctrl bits, interlocks apply); status every 200 ms, packet count compared\n"
 "  fw-acap-capture [IMAGE.rbf] [--input composite|svideo] [--std pal|ntsc] [--coder on|off]\n"
 "                 [--gain DB|agc] [--secs N] [--out BASE] [--yuv] [--test-pattern] [--transfers N]\n"
@@ -434,6 +436,7 @@ static int parse_hex(const char *s, unsigned max, unsigned *v)
 
 typedef struct {
     int ep2_only;
+    int raw_video;                /* fw-aplay-out: video lines uncoded (A/B against the line coding) */
     unsigned transfers, transfer_kb, timeout_ms;
     unsigned transfer_bytes;      /* 0: transfer_kb x 1024 */
     int have_transfer_kb;
@@ -505,6 +508,7 @@ static int parse_opts(int argc, char **argv, int i, opts_t *o, const char **pos,
         const char *a = argv[i], *v = i + 1 < argc ? argv[i + 1] : NULL;
 #define NEEDV() do { if (!v) { fprintf(stderr, "error: %s needs a value\n", a); return -1; } i++; } while (0)
         if (!strcmp(a, "--ep2-only")) o->ep2_only = 1;
+        else if (!strcmp(a, "--raw-video")) o->raw_video = 1;
         else if (!strcmp(a, "--ring-mb")) { NEEDV(); o->ring_mb = (unsigned)atoi(v); }
         else if (!strcmp(a, "--transfers")) { NEEDV(); o->transfers = (unsigned)atoi(v); o->have_transfers = 1; }
         else if (!strcmp(a, "--transfer-kb")) { NEEDV(); o->transfer_kb = (unsigned)atoi(v); o->have_transfer_kb = 1; }
@@ -4188,6 +4192,7 @@ static int fw_aplay_out(devctx_t *d, pinnacle_fx2fw_t *c, aplay_ctx_t *ap, const
     pin_aplay_config_t cfg;
     pin_aplay_config_default(&cfg);
     cfg.single_ep = o->ep2_only;
+    cfg.vcode = !o->raw_video;
     cfg.on_chunk = ao_on_chunk;
     cfg.user = a;
     if (pin_aplay_init(&a->w, &cfg) != 0) { free(a); return EXIT_DEVICE; }
@@ -4310,6 +4315,13 @@ static int fw_aplay_out(devctx_t *d, pinnacle_fx2fw_t *c, aplay_ctx_t *ap, const
     printf("Host: %llu packets accepted (%llu on 0x02, %llu on 0x06) in %.1f s = %.2f MB/s%s\n",
            (unsigned long long)hpk, (unsigned long long)(a->sent[0] / 512), (unsigned long long)(a->sent[1] / 512), el,
            el > 0 ? hpk * 512 / el / 1e6 : 0, stuck ? ", transfers stuck (cancelled)" : "");
+    if (lines) {
+        const pin_aplay_venc_t *v = &a->w.venc;
+        printf("Video: %s, %llu -> %llu bytes (%.2fx); lines raw %llu, 1-D %llu, 2-D %llu\n",
+               o->raw_video ? "uncoded (--raw-video)" : "line coding", (unsigned long long)v->bytes_video,
+               (unsigned long long)v->bytes_coded, v->bytes_coded ? (double)v->bytes_video / (double)v->bytes_coded : 0.0,
+               (unsigned long long)v->lines_raw, (unsigned long long)v->lines_1d, (unsigned long long)v->lines_2d);
+    }
     if (sok)
         printf("FPGA: %llu OUT packets read, records %u (16 bit), framing error %d (code %d), seq next %02x, reg 29 = %02x (PLL %s)\n"
                "      TL %u, played %llu, underrun %llu, early %llu, late %llu, audio empty %llu, silence fill %llu\n",

@@ -33,6 +33,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "pin_aplay_vcode.h"
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -49,11 +51,13 @@ extern "C" {
 #define PIN_APLAY_REC_MAX_SAMPLES 255   /* stereo samples a line record can carry (u8 n) */
 #define PIN_APLAY_LINE_MAX_SAMPLES 8     /* stereo samples per line the FPGA plays (rest dropped) */
 #define PIN_APLAY_LINE_HDR      6        /* line payload header: u32 TL, u8 n, u8 flags */
-/* flags b1:0 = video coding of the line: 0 raw (the only one the image decodes so far; any other value
- * shows the line black). 1-3 are reserved for compressed video (host-side encoder, FPGA decoder: planned,
- * docs/handoff/aplay-image.md 3.5). Other flag bits reserved, 0. */
+/* flags b1:0 = video coding of the line (docs/handoff/aplay-image.md 3.5, pin_aplay_vcode.h): 0 raw,
+ * 1 coded 1-D, 2 coded 2-D (against the previous video line record), 3 reserved (the line shows black).
+ * Other flag bits reserved, 0. */
 #define PIN_APLAY_LINE_CODING_MASK 0x03
 #define PIN_APLAY_LINE_CODING_RAW  0x00
+#define PIN_APLAY_LINE_CODING_1D   0x01
+#define PIN_APLAY_LINE_CODING_2D   0x02
 #define PIN_APLAY_PACKET        512
 #define PIN_APLAY_DEF_CHUNK     32       /* packets per chunk (reg 23 = 31) */
 #define PIN_APLAY_MAX_CHUNK     4096
@@ -120,6 +124,8 @@ typedef struct {
     int chunk_packets;           /* 1..PIN_APLAY_MAX_CHUNK; 0 = default 32 */
     int single_ep;               /* nonzero: every chunk on EP 0x02 (reg 22 b0 = 1) */
     int clip;                    /* nonzero: also clip 0x00/0xFF to 0x01/0xFE in add_line() */
+    int vcode;                   /* nonzero (default): lossless video coding of the lines (pin_aplay_vcode.h;
+                                  * needs an aplay image with the decoder); 0: every line raw */
     pin_aplay_chunk_fn on_chunk; /* required */
     void *user;
 } pin_aplay_config_t;
@@ -132,9 +138,11 @@ typedef struct {
     uint32_t chunk_idx;          /* chunks emitted since reset (parity selects the endpoint) */
     uint64_t records;            /* records written since reset (pads included) */
     uint64_t chunks;             /* chunks emitted since reset */
+    pin_aplay_venc_t venc;       /* video coder state (reference line, counters) */
+    uint8_t vtmp[PIN_APLAY_LINE_BYTES];   /* the coded line */
 } pin_aplay_writer_t;
 
-/* Fills cfg with the defaults (32 packets, both endpoints, no host clipping, no callback). */
+/* Fills cfg with the defaults (32 packets, both endpoints, no host clipping, video coding on, no callback). */
 void pin_aplay_config_default(pin_aplay_config_t *cfg);
 
 /* Allocates the one stream buffer. cfg NULL = defaults (but a callback is required, so NULL is
@@ -150,9 +158,10 @@ void pin_aplay_reset(pin_aplay_writer_t *w);
 
 /* Line record (tag 1), one for EVERY timeline line (all 625/525 lines per frame; blanking lines
  * carry audio only). Payload: u32 LE tl (the FPGA compares the low 24 bits), u8 n = n_samples,
- * u8 flags (0), n x (s16 LE left, s16 LE right), then n_pixels video bytes Cb Y Cr Y ... (fewer
- * than 1440 = rest black, more are discarded by the FPGA; 0x00/0xFF are clipped to 0x01/0xFE by the
- * FPGA, and also here when cfg.clip). Video bytes only matter on content-window lines; other
+ * u8 flags (video coding), n x (s16 LE left, s16 LE right), then the video: n_pixels bytes Cb Y Cr Y
+ * ... (fewer than 1440 = rest black, more are discarded by the FPGA; 0x00/0xFF are clipped to
+ * 0x01/0xFE by the FPGA, and also here when cfg.clip or cfg.vcode). With cfg.vcode a 1440-byte line
+ * goes out coded when that is shorter (pin_aplay_vcode.h; flags b1:0 = 1 / 2), else raw. Video bytes only matter on content-window lines; other
  * lines send n_pixels = 0. Record length 6 + 4n + v <= 4095.
  * lr: 2 * n_samples values (L, R, ...), may be NULL if n_samples == 0; pixels may be NULL if
  * n_pixels == 0. The FPGA plays only the first PIN_APLAY_LINE_MAX_SAMPLES (8) samples of a line and
@@ -164,7 +173,9 @@ void pin_aplay_reset(pin_aplay_writer_t *w);
 int pin_aplay_add_line(pin_aplay_writer_t *w, uint32_t tl, const int16_t *lr, size_t n_samples,
                        const uint8_t *pixels, size_t n_pixels);
 
-/* Any record (tests; tag 2 is reserved/ignored): tag 0..15, len <= 4095 (payload may be NULL only if len == 0). */
+/* Any record (tests; tag 2 is reserved/ignored): tag 0..15, len <= 4095 (payload may be NULL only if len == 0).
+ * A line record (tag 1) sent this way makes the video coder forget the reference line (the next full
+ * line goes 1-D or raw). */
 int pin_aplay_add_raw(pin_aplay_writer_t *w, unsigned tag, const uint8_t *payload, size_t len);
 
 /* Pads the stream with pad records up to the next chunk boundary and hands the chunk out (no-op
@@ -315,6 +326,8 @@ typedef struct {
     uint8_t seq_exp;
     uint32_t rec_count;          /* records parsed (headers accepted) */
     uint64_t bytes_in;           /* bytes consumed from the endpoints */
+    pin_aplay_vdec_t vdec;       /* the decoder's reference line (not cleared by a reset, as in the FPGA) */
+    uint64_t lines_coded;        /* line records with coded video decoded */
 } pin_aplay_model_t;
 
 /* Returns 0, or -1 (bad config / out of memory). */

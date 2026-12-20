@@ -216,6 +216,10 @@ if(EXISTS ${CMAKE_SOURCE_DIR}/src/engine/pin_session.c)
         target_link_libraries(test_pin_playout PRIVATE pinnacle_engine)
         add_test(NAME test_pin_playout COMMAND test_pin_playout)
         set_tests_properties(test_pin_playout PROPERTIES TIMEOUT 120)
+        # the same API on a real unit (developer check, not a ctest, never in dist): tests/hw
+        add_executable(aplay_playcheck tests/hw/aplay_playcheck.c src/api/pin_api.c)
+        target_link_libraries(aplay_playcheck PRIVATE pinnacle_engine)
+        target_include_directories(aplay_playcheck PRIVATE ${CMAKE_SOURCE_DIR}/src/api)
 
         # the DV playout API (pin_dvplay_*): options, end states, status line, --play-dv, a stand-in run
         add_executable(test_pin_dvplay tests/engine/test_pin_dvplay.c src/api/pin_api.c)

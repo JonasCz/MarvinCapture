@@ -244,6 +244,11 @@ unsigned pin_anaplay_produce(pin_anaplay_t *p, unsigned max_lines, int allow_und
         made++;
     }
     s->lead_lines = s->have_status ? (int64_t)(s->tl - s->fpga_tl) : (int64_t)s->tl;
+    s->video_bytes_raw = p->w.venc.bytes_video;
+    s->video_bytes_sent = p->w.venc.bytes_coded;
+    s->video_lines_raw = p->w.venc.lines_raw;
+    s->video_lines_1d = p->w.venc.lines_1d;
+    s->video_lines_2d = p->w.venc.lines_2d;
     return made;
 }
 

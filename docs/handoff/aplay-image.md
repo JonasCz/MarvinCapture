@@ -98,7 +98,7 @@ until the stream is reset (reg 04 b0 off/on, or reg 25 b0). Records span packets
 | Tag | Record | Payload |
 |---|---|---|
 | 0 | pad | ignored. Fills a chunk to its end: with r bytes left, a pad of length r - 5 (r >= 5) or r - 5 + 512 (r < 5, it runs into the next packet) |
-| 1 | **line** (one per timeline line) | u32 LE **TL** (3.3); u8 **n** = stereo samples carried (0..255; the FPGA plays the first 8, drops the rest); u8 flags (reserved, 0); n x (s16 LE left, s16 LE right); then the video bytes Cb0 Y0 Cr0 Y1 Cb1 ... (1440 for a full line; only used on content lines, 0 on the others). Fewer video bytes: the rest of the line is black; more: discarded. Video bytes 0x00 / 0xFF (BT.656 timing codes) are clipped to 0x01 / 0xFE (samples are not). Length = 6 + 4n + video; < 6: ignored |
+| 1 | **line** (one per timeline line) | u32 LE **TL** (3.3); u8 **n** = stereo samples carried (0..255; the FPGA plays the first 8, drops the rest); u8 flags (b1:0 video coding, 3.5: 0 raw, 1 coded 1-D, 2 coded 2-D, 3 black; b7:2 reserved, 0); n x (s16 LE left, s16 LE right); then the video bytes Cb0 Y0 Cr0 Y1 Cb1 ... (1440 for a full line; only used on content lines, 0 on the others). Fewer video bytes: the rest of the line is black; more: discarded. Video bytes 0x00 / 0xFF (BT.656 timing codes) are clipped to 0x01 / 0xFE (samples are not). Coded lines: "video" is the coded bytes (3.5). Length = 6 + 4n + video; < 6: ignored |
 | 2-15 | reserved | ignored (read and discarded). Tag 2 was the separate audio record of the first version |
 
 ### 3.3 Video timeline
@@ -155,28 +155,111 @@ until the stream is reset (reg 04 b0 off/on, or reg 25 b0). Records span packets
   IFCLK-side audio FIFO, the per-sample late/early logic and the host rule "small audio records in
   timeline order".
 
-### 3.5 Compressed video (owner, 2026-12-18: planned, not built yet)
+### 3.5 Video line coding (lossless, always on; built 2026-12-19)
 
-The record format is ready for it: flags b1:0 of a line record = video coding, 0 = raw (the only
-coding the image decodes; 1-3 show the line black today). The plan, from
-[compression-study.md](compression-study.md) turned around:
-- **Decoder on the IFCLK side**, between the record parser and the slot RAM (the slot holds decoded
-  Cb Y Cr Y bytes, so the LLC side does not change). It only has to keep up with the line rate
-  (21 MB/s of decoded bytes against 48 M symbols/s of IFCLK), not with LLC.
-- **The host encoder can be as good as the decoder allows**: it may search per line for the best
-  parameters (predictor set, initial Rice k, run mode on/off) and signal them in the line header,
-  costing the FPGA nothing; only the decode structure is fixed: per lane (Y, Cb, Cr) a predictor
-  over the decoded neighbours, an adaptive Rice/Golomb code (exp-decay k), escape to raw for a bad
-  line. Vertical prediction needs the line above (same field): 2-3 spare M4K exist (10 of 13 used).
-- **Budget:** the study estimates 100-300 LEs for the activity-classified predictor, 50 for run mode,
-  plus ~100-150 for a one-symbol-per-cycle Rice decoder; free in the default image: **~170 LEs**
-  (2737 of 2910 used). So a horizontal-DPCM + Rice decoder fits about as is; the stronger predictors
-  need space (candidates to drop: the bars / frame-counter test patterns ~100 LEs, the 16-bit status
-  counter widths). Gain for playout: USB time and host-queue stall margin (2.5-3x on tape-like
-  material); bandwidth itself is not short (21 MB/s needed at 48 MHz IFCLK).
-- Next step (needs an owner go): fix the coding together with acap's coder so one host library
-  encodes for aplay and decodes acap, then the decoder HDL against a C reference model in
-  `src/engine/pin_aplay`, as the record parser was done.
+Owner decision 2026-12-19: lossless, always on. The host codes the video bytes of every full line
+record; `fpga/aplay/aplay_dec.v` decodes them on the IFCLK side, between the record parser and the
+slot RAM, so the LLC side (`aplay_video.v`) and the per-line A/V record structure, the slots, the
+timeline and the underrun behaviour are unchanged. **The C model `src/engine/pin_aplay_vcode.c` is
+normative** (encoder `pin_aplay_venc_*`, decoder model `pin_aplay_vdec_*`); the HDL matches it bit
+for bit (sims below).
+
+**Format.** Flags (byte 5 of a line record) b1:0 = video coding: 0 raw (3.2), 1 coded 1-D, 2 coded
+2-D, 3 reserved (the line shows black). A coded line = 180 blocks of 8 output bytes (Cb Y Cr Y Cb Y
+Cr Y). Each block: a 6-bit header (b2:0 width code of its 4 chroma bytes, b5:3 of its 4 luma bytes;
+code 0..6 = that many bits, 7 = 8 bits), then the 8 residuals in that order, each in two's
+complement of its lane's width (width 0: residual 0, no bits). Bits LSB first, the line padded to a
+byte. Byte i = clip((p + e) mod 256) with clip 00 -> 01, FF -> FE (so a coded line obeys the same
+BT.656 rule as a raw one). Predictor p:
+- 1-D: the previous byte of the same lane (luma 2 back, Cb/Cr 4 back);
+- 2-D: MED(left, up, up-left) (LOCO-I median edge detector), "up" = the **reference line**: the
+  video bytes of the previous line record that carried video, raw or coded, as the image wrote
+  them (bytes past a short line's end keep their older value).
+History before byte 0 (left of the line and of the reference): 128 16 128 16 (Cb Y Cr Y black).
+The decoder stops after 1440 bytes or when the record ends inside a header or residual (the
+rest of the line black, as for a short raw line).
+
+**Host.** `pin_aplay_venc_line` codes a 1440-byte line as 1-D and, once a full line has been sent
+since the last stream reset (`ref_known`), as 2-D, and sends the smaller; if both are >= 1440 bytes
+the line goes raw (raw = the clipped input). So a line is **never bigger than raw**: the worst case
+(noise) costs exactly today's bandwidth. Short lines (< 1440 video bytes) and lines without video
+go raw. The writer (`pin_aplay_add_line`, `pin_aplay_config_t.vcode`, default 1) does it on the
+caller's thread: in the app that is pin_anaplay's producer, the playout thread, never a USB thread.
+`pin_aplay_reset` and a raw tag-1 record (`pin_aplay_add_raw`) make the coder forget the reference.
+The image keeps the reference in sync because it decodes every line record it parses (late and early
+lines too: the player decides those later); records skipped before RUN or during a stream reset
+are never sent by the host in a coded stream (it resets its coder with the stream).
+
+**Why this scheme** (measured on the host first, C, 3 DV clips from tape, 6-8 frames each, decoded to
+UYVY): ideal adaptive Rice with LEFT prediction 2.07-2.50x, with MED 2.45-3.02x; block-width
+packing (B = 8, fixed 6-bit header) 1.88-2.30x LEFT only and **2.19-2.71x with MED best-of**. The
+Rice decoder needs a run-length unary stage (variable bits per symbol, k adaptation per lane): 2-3x
+the LEs of the width decoder, which does one residual of <= 8 bits per clock with a 16-bit window.
+Header variants (a "same as before" bit, per-lane headers) gained ~1 %. Block-width packing with
+MED gets ~90 % of the ideal at a fraction of the cost, and it fits.
+
+**Ratios** (video bytes raw / sent, from the encoder; test_pin_aplay_vcode, env
+PIN_APLAY_VCODE_UYVY): the three real clips **2.74x / 2.30x / 2.21x** (almost every line 2-D);
+synthetic: colour bars 8.9x, ramp 9.0x, frame counter 6.5x, black 8.8x, smooth 1.81x, gradient
+4.2x, mixed 2.77x, noise 1.00x (raw). The A/V sync clip and the anaplay round-trip frames: 2.02x.
+The sim host stream (`aplay_gen`, deliberately hard content): 85160 -> 49938 bytes (PAL).
+
+**Cost and timing.** Decoder alone: 299 LEs and 3 M4K (the 1440 x 8 reference line) with 2-D, 155
+LEs without (1-D only, measured, not built). One step per IFCLK (a header or one residual), 3-stage
+pipeline (step: REF read; B: REF / up-left registered; C: MED, add, clip, slot + REF write; REF[i]
+is read three cycles before it is overwritten). A line takes at most 180 + 1440 = 1620 steps plus
+the record's 6 + 4n header and audio bytes: 35 us at 48 MHz, **55 us at 30 MHz** (aplay30), against
+63.6 us (NTSC) / 64 us (PAL) per line, so even the slow variant keeps line rate with every line
+coded. A coded line always costs ~1650 IFCLK (a raw one ~1470), so the rate at which the image
+catches up a host backlog drops: aplay30 ~1.16x real time instead of ~1.3x; aplay (48 MHz) ~1.8x.
+The image's HDL revision (register 03) is 2 from this decoder on (1 before: coded lines black). The
+host does not check it (owner, 2026-12-18: app and bitstreams ship together, the image is checked by
+its hash before the load); for an A/B on hardware `MarvinFpgaTool fw-aplay-out --fill lines
+--raw-video` sends every line uncoded. The parser waits (dhold) while a decoder tail runs after the record's last byte; the next
+record's bytes then wait in rec_out's FIFO.
+
+| Image | LEs | M4K | setup slack (slow) | hold | lint |
+|---|---|---|---|---|---|
+| aplay before (2026-12-18) | 2737 / 2910 (94 %) | 10 | +0.192 ns (SLRD) | +0.822 | PASS |
+| aplay with the decoder (HDL rev 2) | **2802 / 2910 (96 %)** | 13 / 13 | **+0.192 ns** (SLRD; decoder paths >= +1.8 ns) | +0.822 | PASS |
+| aplay30 with the decoder | **2802 / 2910 (96 %)** | 13 / 13 | **+4.066 ns** | +0.822 | PASS |
+
+`aplay_si` (status IN) did not fit before the decoder either (section 8, second session); it is not built.
+(A first 2-stage decoder failed at 48 MHz, -0.473 ns on REF address -> MED -> history; the third
+stage fixed it. Reading the video length from the record header instead of keeping a "has video"
+register saved 65 LEs. All 13 M4K are now used: anything else that needs RAM must take it from
+the slots or the audio FIFO.)
+
+**Hardware (2026-12-20, Linux rig: 700 ...60200246 plays, 500 ...61702907 captures S-Video with acap;
+`tests/hw/aplay-vcode-ab.sh 12`, APP=1, a 40 s DV clip from tape as FILE).** Same image (aplay.rbf,
+HDL rev 2), fw-aplay-out's generated picture + tone, 37 s each:
+
+| Run | Host -> FPGA | FPGA | 500 capture |
+|---|---|---|---|
+| A: `--raw-video` | 1,524,512 packets, **21.10 MB/s** | every packet read, framing clean, RESULT OK | 172,892 video lines, RESULT OK |
+| B: coded | 168,960 packets, **2.34 MB/s**; video 791.6 MB -> 74.6 MB (**10.6x**; 1-D 5726, 2-D 543,987 lines, raw 0) | every packet read, framing clean, RESULT OK | 172,710 video lines, RESULT OK |
+
+`aplay_ab_compare.py` (each B frame against the closest A frame, vs A against itself one 120-frame
+period later): noise floor median 2.750 / p99 4.528 / max 4.815, B vs A median 2.869 / p99 4.772 /
+max 4.800 mean absolute difference (8-bit): B is within the capture chain's own noise, no garbage
+or torn lines (a decoding fault gives whole wrong lines). The app path (`aplay_playcheck`, the
+public pin_playout_* API: our firmware, manifest-checked aplay load, set-up, pin_anaplay):
+A/V sync clip 925 frames, **0 underruns while playing**, 0 late, 0 host repeats, video 10.66x;
+the DV clip (decoded by FFmpeg on the playout thread, then coded) 936 frames, 0 underruns while
+playing (80 underrun / late lines counted before PLAYING, the image waiting for the first
+records), 0 host repeats, video **3.19x** (776 MB -> 244 MB). Both captures RESULT OK.
+
+**Sims** (`fpga/sim/run_aplay.sh`, Icarus): the decoder alone against the C model
+(`aplay_dec_gen` + `tb_aplay_dec.v`: random content, raw / 1-D / 2-D, records cut short and with
+extra bytes, input gaps 0 / 30 / 80 %, REF initialised to 0x55; random-byte and aborted records): 1500 lines (1572 records), 0 errors; the whole
+image with a coded host stream: `host_pal` (6 raw, 16 1-D, 42 2-D content lines, underruns, late /
+early lines, a cut short line, a corrupted record), `host_pal_raw` (vcode 0), `host_ntsc` (the host
+scenario on the NTSC raster), `host_pal_30mhz` (the host scenario at a 30 MHz IFCLK), plus the
+existing pattern runs. The host scenario's frame 3 also carries hand-made records (a coded line cut
+short: the decoded part shown, the rest black; a coded line with 37 extra bytes; coding 3; a coded
+flag without video bytes: black). The decoder bench also feeds random bytes as coded records and
+aborts records halfway with clr (a stream reset mid-line: the decoder goes idle and writes nothing
+more).
 
 ## 4. Registers (I2C 0xf0; 00-1f common, stream-format.md section 4)
 

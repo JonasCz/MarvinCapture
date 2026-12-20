@@ -892,6 +892,8 @@ static void publish(pin_playout_t *p, const pin_anaplay_stats_t *a, int ntsc)
     p->st.fpga_underruns = a->fpga_underrun;
     p->st.fpga_late = a->fpga_late;
     p->st.lead_lines = a->lead_lines;
+    p->st.video_bytes_raw = a->video_bytes_raw;
+    p->st.video_bytes_sent = a->video_bytes_sent;
     pthread_mutex_unlock(&p->mu);
 }
 
@@ -1081,6 +1083,18 @@ static void play(pin_playout_t *p)
     }
     status_poll(p, ap);
     publish(p, pin_anaplay_stats(ap), ntsc);
+    {
+        const pin_anaplay_stats_t *as = pin_anaplay_stats(ap);
+        pin_logf(PIN_LOG_INFO,
+                 "playout: %llu frames, FPGA played %llu lines, underrun %llu, late %llu; video coded %.2fx "
+                 "(%llu -> %llu bytes; lines raw %llu, 1-D %llu, 2-D %llu)\n",
+                 (unsigned long long)as->frames, (unsigned long long)as->fpga_played,
+                 (unsigned long long)as->fpga_underrun, (unsigned long long)as->fpga_late,
+                 as->video_bytes_sent ? (double)as->video_bytes_raw / (double)as->video_bytes_sent : 0.0,
+                 (unsigned long long)as->video_bytes_raw, (unsigned long long)as->video_bytes_sent,
+                 (unsigned long long)as->video_lines_raw, (unsigned long long)as->video_lines_1d,
+                 (unsigned long long)as->video_lines_2d);
+    }
     p->hw.out_stop(p->hw.user);
     device_off(p);
     pthread_mutex_lock(&p->mu);

@@ -73,6 +73,9 @@ typedef struct {
     uint64_t samples_pushed, samples_dropped, samples_sent;
     uint64_t samples_silence;   /* underrun: silence sent for missing samples */
     uint64_t chunks;
+    /* video coding (pin_aplay_vcode, always on): bytes of the video lines as raw, as sent; lines */
+    uint64_t video_bytes_raw, video_bytes_sent;
+    uint64_t video_lines_raw, video_lines_1d, video_lines_2d;
     /* FPGA side (status block, counters extended to 64 bits) */
     int have_status;
     uint64_t fpga_tl, fpga_s;
