@@ -541,10 +541,17 @@ continuous). Before the restart +25.51 samples; after it **-802 samples (-16.7 m
 constant (p1..p99 -804.5 .. -798.5): the restarted source's frames sit 0.42 frame off the grid and keep
 their nearest slot. acap does the same (its grid never re-aligns either). A decoder re-lock on the same
 source timing (tape dropout, snow) moves nothing (test_pin_anacap `test_araw_relock`: starts moved +-2
-and +-7 lines keep every frame in its slot). **Open (decision):** re-align the grid at a confirmed source
-phase change (e.g. 3 locked frames in a row off by more than 1 ms, the same offset): the slot at the
-change starts at the new frame, keeping 1920 samples per slot by dropping up to 20 ms of audio there
-(frames late) or filling up to 20 ms of silence (frames early), counted; for acap and araw alike.
+and +-7 lines keep every frame in its slot). **Owner 2026-12-20: no re-align**; up to one frame's worth (+-20 ms PAL) after a source
+restart is fine as long as it never accumulates, and dropping / repeating frames to keep the output
+timing is part of the design. **The bound, tested** (test_pin_anacap `test_acap_jumps`,
+`test_araw_jumps`, PAL with two seeds and NTSC): 26 source phase jumps in one stream, 7 frames apart,
+random phases (1-624 lines; NTSC 1-524) plus ten jumps of +0.42 frame in a row; acap by extra lines at
+a field end, araw by the decoder's frames starting that much later. After every jump each fresh frame's
+audio starts within half a frame of the frame (PAL -882 .. +943 samples, NTSC -769 .. +769 of +-800.8),
+the slots stay in order with exactly 1920 (8008 per 5) samples, no fill, and each jump costs at most one
+repeated (or patched-from-the-frame-before) slot or dropped frame (12-13 for 26 jumps). The offset is the
+new phase against the fixed grid, so it never adds up: the grid does not move, a frame always takes the
+nearest slot. acap and araw give the same numbers.
 
 ## 4. The araw decompressor (pin_rawdec) and the benchmark (anabench)
 
