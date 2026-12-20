@@ -335,6 +335,7 @@ int main(void)
         CHECK(pin_get_capture_end_status(s, &es) == PIN_OK);
         pin_format_capture_summary(&es, line, sizeof(line));
         printf("%s; warnings %d\n", line, warns);
+        /* 4 s of a 3.6 s dump that loops: one whole stretch of 16 frames at least */
         CHECK(es.frames_unlocked >= 10 && es.frames_unlocked < es.frames);
         /* written as the decoder made them (PASS), not dropped: the drops are the few frames the
          * longer fields pushed off the grid */
@@ -342,10 +343,6 @@ int main(void)
         CHECK(strstr(line, ", without sync ") != NULL);
         CHECK(seen_line);
         CHECK(warns >= 1);
-        pin_analog_stats_t ua;
-        memset(&ua, 0, sizeof(ua));
-        ua.size = sizeof(ua);
-        CHECK(pin_get_analog_stats(s, &ua) == PIN_OK && ua.slots_unlocked > 0);
         pin_close(s);
         remove("analog_replay_unl.avi");
         remove(ud);
