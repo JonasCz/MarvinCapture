@@ -27,7 +27,7 @@
  * spf_den)): PAL exactly 1920 per slot, NTSC 8008 per 5 slots (1601 or 1602). acap: B = the first
  * frame start, so slot 0 is the first whole frame and each slot's audio starts with its frame; the
  * part frames at the start and the stop are edges, not losses (pin_acap.h; stats audio_lead,
- * frames_edge, audio_tail); araw: B = 0. Every slot is
+ * frames_edge, audio_tail); araw: B = the first decoded frame's start (below). Every slot is
  * delivered, in order, never skipped; what it shows when its frame is missing or damaged is the
  * concealment policy's choice (pin_anacap_policy_t below). A second frame for a slot is dropped
  * and counted. The audio of a slot is always complete: what the transport lost is silence
@@ -43,7 +43,18 @@
  * are held and released Y first once it is, and the raw bytes go to a raw frame decoder
  * (pin_anacap_decoder_t: the Rust Y/C decoder through pin_anacap_swdec.h, or a test double); its
  * frames carry the pair position where they start, which is mapped to the sample position through
- * the records' first-sample indexes, and slotted as above. Rows whose records were lost, not
+ * the records' first-sample indexes, and slotted as above. The araw grid (2026-12-20; before, B
+ * was the stream start, so the audio was late by a random 0-40 ms per capture): while acap.align
+ * is set and there is a decoder, slots wait (lead-in) for two decoded frames in a row that are
+ * locked (not REPEATED / NO_VLOCK / NO_HLOCK) and one frame apart (+-3 samples: a start the
+ * decoder moved by a line or more, or its first part frame, is not taken); B = the first one's
+ * sample position, it is slot 0, and the samples before it are audio_lead. Then the grid stays:
+ * a frame goes to the nearest slot (half a slot early or late keeps it), so a decoder that moves
+ * its frame start by a few lines (re-lock after an unlocked stretch, a head switch) keeps its
+ * slots, and a real phase jump of the source (an edit) shows as one repeat or one extra frame,
+ * as on acap. No such pair within raw_align_max samples (no signal, snow at the start): B = 0
+ * (unaligned, stats aligned 0) and frames go to the slot holding their first sample, as before.
+ * Rows whose records were lost, not
  * decodable or flagged are the frame's bad rows (mapped by the BT.656 line numbers of the
  * geometry: (guess) the decoder's rows follow them). Without a decoder the module still delivers
  * the audio slots (video NULL) and the raw bytes (on_raw).
@@ -232,6 +243,8 @@ typedef struct {
                                 * acap 1.5 slots, araw 3 slots, the decoder's delay) */
     unsigned raw_hold_max;     /* araw: bytes held while the Y / C phase is unknown (0 = 1 MiB);
                                 * beyond it the bytes go on as they came (counted) */
+    unsigned raw_align_max;    /* araw: samples from the stream start to wait for the decoder's first
+                                * frames to align the slot grid (0 = 3 s); acap.align 0: no wait */
     unsigned width;            /* araw: decoder frame size (720 x 576 / 480 by default) */
     unsigned height;
     pin_fpkt_config_t fpkt;    /* used by pin_anacap_feed (on_record / user are set here) */
@@ -302,7 +315,7 @@ typedef struct {
     uint64_t frames_edge;      /* part frames at the start (before slot 0) and the stop (cut, or whole
                                 * but their slot's audio incomplete): not delivered */
     uint64_t slot0_sample;     /* the sample position (FPGA index) of slot 0 */
-    int aligned;               /* slot 0 starts at a frame start (acap) */
+    int aligned;               /* slot 0 starts at a frame start (acap: pin_acap's; araw: the decoder's) */
     uint64_t audio_sovf, audio_not_ready, audio_invalid;
     uint64_t audio_spikes[2];  /* L, R: one-sample clicks (AC-link bit slips; pin_acap.h): counted, not concealed */
     uint64_t audio_aclink_errors; /* mid-stream "codec not ready" / "invalid" records (pin_acap.h) */

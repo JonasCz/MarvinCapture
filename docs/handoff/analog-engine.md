@@ -103,8 +103,19 @@ records from before the Y / C phase is known are held (up to `raw_hold_max`, 1 M
 once it is (beyond the hold: sent as they came, counted `raw_unknown`); the bytes go to `on_raw` (the
 rawcap .u8 format) and to the raw frame decoder (`pin_anacap_decoder_t`: push / pull / drain). A decoded
 frame's `pair_pos` (pairs pushed) is mapped to a sample position through the records' first-sample
-indexes (a 16384-record map; a filled record's position is interpolated), then slotted as above with a
-default latency of 3 slots (the decoder's delay). The decoder's own stand-in frames (`MCD_FRAME_REPEATED`)
+indexes (a 16384-record map; a filled record's position is interpolated), then slotted with a
+default latency of 3 slots (the decoder's delay). **araw slot grid (2026-12-20, agent "arawsync"):**
+pin_anacap keeps its own grid for araw (pin_acap's raw grid is the stream start). Lead-in: no slot
+is delivered until two decoded frames in a row are locked (not REPEATED / unlocked / NO_HLOCK) and
+one frame apart (+-2.5 samples; the decoder's first frame, the part from the stream start with
+`pair_pos` 0, and a start it moved by a line or more are not taken); slot 0 = the first of them
+(B = its sample position, `slot0_sample`, `aligned` 1), the audio before it is `audio_lead`, the
+frames before it `frames_edge`. Then the grid never moves: each frame goes to the nearest slot
+start (half a slot early / late keeps its slot), so a re-lock that moves the decoder's frame start
+by a few lines changes nothing, and a real phase jump of the source (an edit) shows as one repeated
+(or one extra) slot, as on acap. No such pair within `raw_align_max` (3 s: no signal or snow at the
+start): B = 0 (unaligned, the old placement: the slot holding the frame's first sample).
+`acap.align` 0 or no decoder: no lead-in. The decoder's own stand-in frames (`MCD_FRAME_REPEATED`)
 are ignored (pin_anacap repeats itself); `NO_VLOCK` frames mark the slot V_UNLOCKED (the unlocked policy
 below; before 2026-12-20 NOVIDEO, black). A decoded frame's bad
 rows come from the pair ranges of its bad records, mapped to rows by the BT.656 line numbers of the
@@ -488,12 +499,42 @@ start (pin_acap `base` 0, summary "slot grid from the stream start (raw records)
 acap's lead-in instead waits for the first frame start and puts slot 0 there (`lead_align`). A decoded
 araw frame goes into the slot that holds its first sample (pin_anacap `raw_frame` / `slot_of_pos`), so
 each frame is paired with audio that starts up to one frame (0-40 ms) before the picture: audio late by
-the codec delay plus the phase of the stream start against the frame grid, random per capture. **Open,
-not fixed here** (pin_acap / pin_anacap, the analog engine's code): align araw's grid to the first frame
-the software decoder reports (hold the lead-in audio until it does, then slot 0 = that frame's sample
-position; give up to the stream start after the lead window as acap does), with a synthetic-stream test
-(araw records with a known frame phase: the offset must not depend on it). The same applies after a
-source phase jump (the grid never re-aligns; handoff-2026-12-18 composite coder note).
+the codec delay plus the phase of the stream start against the frame grid, random per capture.
+
+**Fixed (2026-12-20, agent "arawsync"; section 1 "araw slot grid"):** pin_anacap aligns araw's grid to the
+decoder's first two locked frames one frame apart; slot 0 = the first of them. Synthetic test
+(test_pin_anacap `test_araw_phase`, 24 random stream start phases, PAL / NTSC / composite, with and without
+the decoder's part frame): each slot's audio starts with its frame within -2 .. 0 samples (NTSC: the
+1601.6 grid adds one), against -1911 .. -15 with the old grid. Hardware (700 plays the QR clip, 500 S-Video,
+80 s each, Linux, merged main; offsets to 0.01 sample from the analyzer's LTC times and frame indexes,
+its csv rounds to 0.04 ms):
+
+| Capture | Decoder | Offset (audio late) | Spread in the run | Frames |
+|---|---|---|---|---|
+| s2 | araw (slot 0 at sample 2603) | **+0.5525 ms = 26.52 samples** | p1..p99 26.50 .. 26.52 | 1390 judged, 0 missing / duplicate |
+| s3 | araw (2753) | **+0.5315 ms = 25.51** | 25.51 .. 25.51 | 1339, 0 / 0 |
+| s4 | araw (2884) | **+0.5315 ms = 25.51** | 25.51 .. 25.51 | 1338, 0 / 0 |
+| h1 | acap (slot 0 at sample 305) | **+0.5315 ms = 25.51** | 25.51 .. 25.51 | 1385, 0 / 0 |
+| a1 | acap (earlier build) | +0.5525 ms = 26.52 | 26.50 .. 26.52 | 1392, 0 / 0 |
+
+araw = acap within one sample; both move by one sample between runs (the codecs' AC-link phases
+against the video, section 3 above: "24 +-1 between runs"; araw adds the record map's +-1). The
+"+0.520 ms" of the earlier runs is the analyzer's 0.013-frame rounding of the same 25-26 samples. The
+decoder's frame start was checked on its own generator (ycdecode `Synth`): `pair_pos` = 0H of line 1
+within one pair, the same reference as acap's FSTART record. (Captures r1-r3 of this agent's first
+build said `--decoder software` but ran acap: main's fix 948f92c was not in it; they gave 28.49 /
+26.52 / 26.52 samples, acap's run-to-run spread.)
+
+**After a source phase change** (capture j1, araw: the 700's playout stopped at ~35 s and started again
+4 s later): 33 slots decoder-unlocked, 0 repeated, 3 damaged, the grid stayed (no slot lost, audio
+continuous). Before the restart +25.51 samples; after it **-802 samples (-16.7 ms, audio early)**,
+constant (p1..p99 -804.5 .. -798.5): the restarted source's frames sit 0.42 frame off the grid and keep
+their nearest slot. acap does the same (its grid never re-aligns either). A decoder re-lock on the same
+source timing (tape dropout, snow) moves nothing (test_pin_anacap `test_araw_relock`: starts moved +-2
+and +-7 lines keep every frame in its slot). **Open (decision):** re-align the grid at a confirmed source
+phase change (e.g. 3 locked frames in a row off by more than 1 ms, the same offset): the slot at the
+change starts at the new frame, keeping 1920 samples per slot by dropping up to 20 ms of audio there
+(frames late) or filling up to 20 ms of silence (frames early), counted; for acap and araw alike.
 
 ## 4. The araw decompressor (pin_rawdec) and the benchmark (anabench)
 

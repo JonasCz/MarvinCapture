@@ -663,6 +663,8 @@ typedef struct {
     int64_t q_no[64];
     uint64_t q_pos[64];
     unsigned q_n, lag, released, waits;
+    int partial_first;                /* first a part frame at pair 0 (the real decoder's first) */
+    int64_t shift_from, shift_pairs;  /* frames from shift_from on report their start moved */
 } fdec_t;
 
 static void fdec_emit(fdec_t *d, int64_t frame_start)
@@ -710,8 +712,13 @@ static int fdec_push(void *ctx, const uint8_t *data, size_t len)
         int64_t f = rel / d->fp, inf = rel % d->fp;
         if (inf == 0 && sub == 0) {
             /* a new frame starts: the previous one is complete */
-            if (d->have_cur)
+            if (d->have_cur) {
                 fdec_emit(d, d->cur_frame_start);
+            } else if (d->partial_first) {
+                /* the stream start up to here (the real decoder's first frame has pair_pos 0) */
+                fdec_emit(d, 0);
+                d->ready_no = -1;
+            }
             d->cur_frame_start = pair;
             d->have_cur = 1;
             (void)f;
@@ -740,6 +747,8 @@ static int fdec_pull(void *ctx, pin_anacap_rawframe_t *out)
     out->uyvy = d->frame;
     out->yuyv = d->yuyv;
     out->pair_pos = d->ready_pos;
+    if (d->shift_pairs && d->ready_no >= d->shift_from)
+        out->pair_pos = (uint64_t)((int64_t)d->ready_pos + d->shift_pairs);
     out->flags = 0;
     if (d->ready_no >= (int64_t)d->unlock_from && d->ready_no < (int64_t)d->unlock_to)
         out->flags = PIN_ANACAP_RF_NO_VLOCK;
@@ -855,7 +864,8 @@ static void run_raw(const char *name, const raw_case_t *rc)
     const pin_anacap_stats_t *st = pin_anacap_stats(c);
     CHECK(r.order_ok && r.audio_ok, "slots in order with their samples");
     CHECKEQ(st->slots, r.n, "slots");
-    CHECKEQ(st->audio_samples + st->audio_tail, s.samples, "audio total");
+    CHECKEQ(st->audio_lead + st->audio_samples + st->audio_tail, s.samples, "audio total");
+    CHECKEQ(st->aligned, !rc->nodec, "araw grid aligned to the decoder's frames (none without one)");
     uint64_t total_pairs = (uint64_t)s.rec_ctr * s.raw_pairs;
     CHECKEQ(r.raw_bytes, total_pairs * (rc->decimated ? 1 : 2), "raw bytes = every pair (lost records filled)");
     CHECKEQ(st->raw_lost, rc->ndrop, "lost records");
@@ -973,6 +983,222 @@ static void test_araw(void)
     run_raw("PAL, a frame with rows the decoder did not renew (stale: bad rows)", &rc);
 }
 
+/* ------------------------------------------------------------------ araw: the slot grid */
+
+/* sample position of the first sample at or after stream pair X (the synth's codec timing) */
+static int64_t asyn_first_sample_at(const asyn_t *s, int64_t X)
+{
+    int64_t k = (X - s->phase) * 4 / 1125 - 2;
+    if (k < 0)
+        k = 0;
+    while (asyn_sample_pair(s, (uint64_t)k) < X)
+        k++;
+    return k;
+}
+
+typedef struct {
+    int ntsc, decimated, align0;
+    int64_t phase;               /* the synth's sample-0 pair (the stream start against the codec) */
+    unsigned start_line;         /* frame line the stream starts at (frame -1) */
+    unsigned frames;
+    int partial_first;
+    unsigned unlock_from, unlock_to;
+    int64_t shift_from, shift_pairs;
+    unsigned align_max;          /* raw_align_max (0 = default) */
+} align_case_t;
+
+typedef struct {
+    int aligned;
+    int64_t off_min, off_max;    /* slot audio start - its frame's start, over the shown frames */
+    unsigned first_frame;        /* frame shown in slot 0 */
+    unsigned shown, repeated, extra, late, lead_frames;
+    int in_order;                /* frame numbers never go back, slot k = frame k + first (no shift) */
+} align_res_t;
+
+static void align_tweak(pin_anacap_config_t *cfg, void *u)
+{
+    const align_case_t *ac = ((void **)u)[1];
+    raw_tweak(cfg, ((void **)u)[0]);
+    if (ac->align0)
+        cfg->acap.align = 0;
+    if (ac->align_max)
+        cfg->raw_align_max = ac->align_max;
+}
+
+static void run_align(const align_case_t *ac, align_res_t *res)
+{
+    rec_t r;
+    rec_init(&r, ac->ntsc);
+    asyn_t s;
+    asyn_init(&s, ac->ntsc, 1);
+    s.decimated = ac->decimated;
+    s.phase = ac->phase;
+    s.start_line = ac->start_line;
+    fdec_t d;
+    fdec_init(&d, &s);
+    d.partial_first = ac->partial_first;
+    d.unlock_from = ac->unlock_from;
+    d.unlock_to = ac->unlock_to;
+    d.shift_from = ac->shift_from;
+    d.shift_pairs = ac->shift_pairs;
+    raw_tw_t tw = { &d, 0, 0, 0 };
+    void *u[2] = { &tw, (void *)ac };
+    pin_anacap_t *c = mk(&r, PIN_ANACAP_ARAW, ac->ntsc, align_tweak, u);
+    CHECK(c != NULL, "new");
+    s.on_record = to_record;
+    s.user = c;
+    asyn_start(&s);
+    r.audio_from = s.k;
+    asyn_run(&s, asyn_raw_frame0(&s) + (int64_t)((ac->frames + 0.3) * s.lpf * s.ppl));
+    asyn_pad(&s);
+    pin_anacap_finish(c);
+    const pin_anacap_stats_t *st = pin_anacap_stats(c);
+    CHECK(r.order_ok && r.audio_ok, "slots in order, each with exactly its samples (the grid never jumps)");
+    CHECKEQ(st->audio_lead + st->audio_samples + st->audio_tail, s.samples, "lead-in + delivered + tail = generated");
+    memset(res, 0, sizeof(*res));
+    res->aligned = st->aligned;
+    res->off_min = INT64_MAX;
+    res->off_max = INT64_MIN;
+    res->first_frame = r.n ? (unsigned)r.frame_no[0] : 0;
+    res->in_order = 1;
+    res->extra = (unsigned)st->frames_extra;
+    res->late = (unsigned)st->frames_late;
+    res->lead_frames = (unsigned)st->frames_edge;
+    int64_t last = -1;
+    int64_t fp = (int64_t)s.lpf * s.ppl, f0 = asyn_raw_frame0(&s);
+    for (unsigned k = 0; k < r.n && k < MAXSLOTS; k++) {
+        if (r.flags[k] & PIN_ANACAP_V_REPEATED)
+            res->repeated++;
+        if (r.flags[k] & (PIN_ANACAP_V_REPEATED | PIN_ANACAP_V_BLACK | PIN_ANACAP_V_UNLOCKED) || r.frame_no[k] < 0)
+            continue;
+        int64_t n = r.frame_no[k];
+        if (n <= last)
+            res->in_order = 0;
+        last = n;
+        res->shown++;
+        int64_t off = (int64_t)r.first_sample[k] - asyn_first_sample_at(&s, f0 + n * fp);
+        if (off < res->off_min)
+            res->off_min = off;
+        if (off > res->off_max)
+            res->off_max = off;
+    }
+    CHECKEQ(st->slot0_sample, r.first_sample0, "stats: slot 0's sample");
+    pin_anacap_free(c);
+    free(d.frame);
+}
+
+/* The stream starts at a random point of a frame (start line, the codec's phase against the
+ * pairs): aligned, every slot's audio starts with its frame (+-1 sample: the record map), so the
+ * A/V offset is the same in every capture; unaligned (the old grid from the stream start) it is
+ * anywhere in 0 .. one frame. */
+static void test_araw_phase(void)
+{
+    printf("araw: random stream start phases\n");
+    uint32_t rng = 12345;
+    int64_t amin = INT64_MAX, amax = INT64_MIN, umin = INT64_MAX, umax = INT64_MIN;
+    for (int run = 0; run < 24; run++) {
+        align_case_t ac;
+        memset(&ac, 0, sizeof(ac));
+        ac.ntsc = run % 6 == 5;
+        ac.decimated = !ac.ntsc && run % 4 == 1;
+        ac.frames = 8;
+        rng = rng * 1103515245u + 12345u;
+        unsigned lpf = ac.ntsc ? 525 : 625;
+        ac.start_line = 2 + (rng >> 8) % (lpf - 2);
+        rng = rng * 1103515245u + 12345u;
+        ac.phase = (int64_t)((rng >> 8) % 1200) - 600;
+        ac.partial_first = run % 3 == 2;
+        align_res_t a, u;
+        run_align(&ac, &a);
+        ac.align0 = 1;
+        run_align(&ac, &u);
+        CHECKEQ(a.aligned, 1, "aligned");
+        CHECKEQ(u.aligned, 0, "align 0: unaligned");
+        CHECKEQ(a.first_frame, 0, "slot 0 = frame 0 (the first whole frame)");
+        CHECKEQ(a.lead_frames, ac.partial_first ? 1 : 0, "lead-in frames: the decoder's part frame");
+        CHECK(a.shown + 1 >= ac.frames, "every frame shown");
+        CHECK(a.in_order, "frames in order");
+        CHECKEQ(a.repeated + a.extra + a.late, 0, "no repeats / extras / late frames");
+        /* +-1: the record map (a record's first sample against its start); NTSC +-1 more: slot k starts
+         * at floor(k x 1601.6) */
+        int tol = ac.ntsc ? 2 : 1;
+        CHECK(a.off_min >= -tol && a.off_max <= tol, "aligned: each slot's audio starts with its frame (+-1)");
+        if (a.off_min < -tol || a.off_max > tol)
+            printf("  run %d (%s, start line %u, phase %lld): offset %lld .. %lld\n", run, ac.ntsc ? "NTSC" : "PAL",
+                   ac.start_line, (long long)ac.phase, (long long)a.off_min, (long long)a.off_max);
+        amin = a.off_min < amin ? a.off_min : amin;
+        amax = a.off_max > amax ? a.off_max : amax;
+        umin = u.off_min < umin ? u.off_min : umin;
+        umax = u.off_max > umax ? u.off_max : umax;
+    }
+    printf("  audio start - frame start over 24 random starts: aligned %lld .. %lld samples, from the stream "
+           "start (old) %lld .. %lld\n", (long long)amin, (long long)amax, (long long)umin, (long long)umax);
+    CHECK(umax - umin > 960, "the old grid's offset depends on the start (the bug this fixes)");
+}
+
+/* After the grid is set it stays: an unlocked stretch whose re-lock moves the decoder's frame start
+ * by a few lines keeps every frame in its slot; a real phase jump of the source (an edit) of more
+ * than half a frame shows as one repeated slot, nothing lost or doubled; the unlocked start and the
+ * give-up */
+static void test_araw_relock(void)
+{
+    align_case_t ac;
+    align_res_t a;
+    int64_t line = 864;
+    static const int64_t shifts[] = { 2, -2, 7, -7 };
+    for (unsigned i = 0; i < sizeof(shifts) / sizeof(shifts[0]); i++) {
+        printf("araw: decoder unlocked for frames 5-7, its frame start %+lld lines after\n", (long long)shifts[i]);
+        memset(&ac, 0, sizeof(ac));
+        ac.frames = 14;
+        ac.start_line = 300;
+        ac.unlock_from = 5;
+        ac.unlock_to = 8;
+        ac.shift_from = 5;
+        ac.shift_pairs = shifts[i] * line;
+        run_align(&ac, &a);
+        CHECKEQ(a.aligned, 1, "aligned");
+        CHECKEQ(a.first_frame, 0, "slot 0 = frame 0");
+        CHECK(a.in_order, "frames in order");
+        CHECKEQ(a.repeated + a.extra + a.late, 0, "no frame lost or doubled");
+        CHECK(a.shown + 1 >= ac.frames - 3, "the locked frames shown");
+        /* the grid did not follow the decoder's moved start: each frame's audio still starts with it */
+        CHECK(a.off_min >= -1 && a.off_max <= 1, "the grid stays");
+    }
+    printf("araw: the source's phase jumps by 0.6 frames at frame 6 (an edit)\n");
+    memset(&ac, 0, sizeof(ac));
+    ac.frames = 14;
+    ac.start_line = 300;
+    ac.shift_from = 6;
+    ac.shift_pairs = 375000;   /* 0.6 x 625 x 864 */
+    run_align(&ac, &a);
+    CHECK(a.in_order, "frames in order");
+    CHECKEQ(a.repeated, 1, "one slot repeated (the frame came 0.6 frames late)");
+    CHECKEQ(a.extra, 0, "none doubled");
+    CHECK(a.late <= 1, "none dropped (but the last one: its slot is past the stop)");
+    printf("araw: the decoder unlocked for the first 3 frames\n");
+    memset(&ac, 0, sizeof(ac));
+    ac.frames = 10;
+    ac.start_line = 100;
+    ac.unlock_from = 0;
+    ac.unlock_to = 3;
+    ac.partial_first = 1;
+    run_align(&ac, &a);
+    CHECKEQ(a.aligned, 1, "aligned on the first locked frames");
+    CHECKEQ(a.first_frame, 3, "slot 0 = the first locked frame");
+    CHECKEQ(a.lead_frames, 4, "lead-in: the part frame and the 3 unlocked ones");
+    CHECK(a.off_min >= -1 && a.off_max <= 1, "audio starts with its frame");
+    CHECKEQ(a.repeated + a.extra + a.late, 0, "no repeats / extras");
+    printf("araw: never locked within raw_align_max: the grid from the stream start\n");
+    memset(&ac, 0, sizeof(ac));
+    ac.frames = 10;
+    ac.start_line = 100;
+    ac.unlock_from = 0;
+    ac.unlock_to = 100;
+    ac.align_max = 4 * 1920;
+    run_align(&ac, &a);
+    CHECKEQ(a.aligned, 0, "unaligned");
+}
+
 /* araw with a hold too small: records before the phase go as they came (counted) */
 static void test_araw_hold_limit(void)
 {
@@ -983,7 +1209,7 @@ static void test_araw_hold_limit(void)
     s.raw_c_first = 1;
     fdec_t d;
     fdec_init(&d, &s);
-    raw_tw_t tw = { &d, 0, 864 * 2 };
+    raw_tw_t tw = { &d, 0, 864 * 2, 0 };
     pin_anacap_t *c = mk(&r, PIN_ANACAP_ARAW, 0, raw_tweak, &tw);
     s.on_record = to_record;
     s.user = c;
@@ -1003,7 +1229,7 @@ static void test_coder_policy(void)
 {
     rec_t r;
     rec_init(&r, 0);
-    raw_tw_t tw = { NULL, 1, 0 };
+    raw_tw_t tw = { NULL, 1, 0, 0 };
     pin_anacap_t *c = mk(&r, PIN_ANACAP_ARAW, 0, raw_tweak, &tw);
     uint8_t reg = 0;
     CHECKEQ(pin_anacap_coder_poll(c, 0.1, &reg), 0, "no phase yet, < 0.5 s: nothing");
@@ -1190,6 +1416,8 @@ int main(int argc, char **argv)
     test_acap_edges(1, 0, 150, 0.4);
     test_acap_edges_novideo_start();
     test_araw();
+    test_araw_phase();
+    test_araw_relock();
     test_araw_hold_limit();
     test_coder_policy();
     test_swdec_adapter();

@@ -91,6 +91,12 @@ struct pin_anacap {
     unsigned npend;
     uint64_t next_slot;
     int64_t dec_slot;          /* araw: the slot of the latest frame the decoder gave (-1 none) */
+    /* araw slot grid (pin_anacap.h: aligned to the decoder's frames) */
+    int rg_lead;               /* waiting for two locked decoded frames one frame apart */
+    int rg_aligned;
+    uint64_t rg_base;          /* B: the sample position of slot 0 */
+    int rg_have;               /* lead-in: pend[0] holds the last locked frame (not placed) */
+    uint64_t rg_max;           /* lead-in: give up (B = 0) once the audio reaches this */
     uint64_t unl[NOVID_RING];  /* araw: slot + 1 of slots that had a frame from an unlocked decoder */
     uint64_t bad_lo[BAD_RING], bad_hi[BAD_RING]; /* pushed-pair ranges [lo, hi) of bad records */
     unsigned bad_n;            /* written (ring index = bad_n % BAD_RING) */
@@ -158,8 +164,10 @@ void pin_anacap_policy_default(pin_anacap_policy_t *p)
 
 uint64_t pin_anacap_slot_start(const pin_anacap_t *c, uint64_t k)
 {
-    /* pin_acap's grid: acap aligned to the first frame start (pin_acap.h, start edge); araw from the
-     * stream start */
+    /* acap: pin_acap's grid, aligned to the first frame start (pin_acap.h, start edge); araw: our
+     * own, aligned to the decoder's first frames (raw_align) */
+    if (c->c.mode == PIN_ANACAP_ARAW)
+        return c->rg_base + k * c->c.acap.spf_num / c->c.acap.spf_den;
     return pin_acap_slot_start(c->a, k);
 }
 
@@ -463,13 +471,21 @@ static void frame_in(pin_anacap_t *c, uint64_t slot, const uint8_t *frame, const
 
 /* ------------------------------------------------------------------ araw */
 
+/* araw: the slot of a frame starting at sample position pos. Aligned: the nearest slot start (a
+ * frame half a slot early or late keeps its slot: the decoder's start moving by a few lines, a
+ * re-lock, does not move a frame); unaligned (B = 0): the slot holding its first sample. */
 static int64_t slot_of_pos(const pin_anacap_t *c, int64_t pos)
 {
     const pin_acap_config_t *a = &c->c.acap;
-    return floordiv((pos + a->slot_offset) * (int64_t)a->spf_den, (int64_t)a->spf_num);
+    int64_t x = (pos - (int64_t)c->rg_base + a->slot_offset) * (int64_t)a->spf_den;
+    if (c->rg_aligned)
+        return floordiv(2 * x + (int64_t)a->spf_num, 2 * (int64_t)a->spf_num);
+    return floordiv(x, (int64_t)a->spf_num);
 }
 
-/* sample position of a pushed pair position */
+/* sample position of a pushed pair position: the record's first sample (the first that arrived
+ * after the record started) plus the pairs into it at the nominal rate, rounded (unbiased: the
+ * first sample's own phase against the record start is not known; +-1 sample) */
 static int64_t pair_to_sample(const pin_anacap_t *c, uint64_t pair)
 {
     const pin_acap_config_t *a = &c->c.acap;
@@ -482,11 +498,11 @@ static int64_t pair_to_sample(const pin_anacap_t *c, uint64_t pair)
     } else if (c->have_q) {
         /* not kept (too old, or not yet seen): from the last known record, nominal rate */
         int64_t dp = ((int64_t)rec - (int64_t)c->last_q_rec) * rp;
-        return (int64_t)c->last_q + floordiv((dp + (int64_t)within) * a->pps_den, a->pps_num);
+        return (int64_t)c->last_q + floordiv(2 * (dp + (int64_t)within) * a->pps_den + a->pps_num, 2 * (int64_t)a->pps_num);
     } else {
         q = 0;
     }
-    return (int64_t)q + (int64_t)(within * a->pps_den / a->pps_num);
+    return (int64_t)q + (int64_t)((2 * within * a->pps_den + a->pps_num) / (2 * (uint64_t)a->pps_num));
 }
 
 static void raw_mark_unlocked(pin_anacap_t *c, int64_t pos)
@@ -540,19 +556,110 @@ static void raw_rows(pin_anacap_t *c, uint64_t P, uint8_t *rows)
     }
 }
 
+/* a decoded frame into a pend entry (UYVY, the output geometry; its bad rows) */
+static void raw_store(pin_anacap_t *c, pend_t *e, const pin_anacap_rawframe_t *f, int64_t pos)
+{
+    unsigned rows = f->height < c->h ? f->height : c->h;
+    size_t rowb = (size_t)(f->width < c->w ? f->width : c->w) * 2;
+    for (unsigned r = 0; r < c->h; r++) {
+        uint8_t *d = e->pix + (size_t)r * c->stride;
+        if (r >= rows) {
+            fill_black(d, c->stride);
+            continue;
+        }
+        const uint8_t *src = f->uyvy + (size_t)r * f->stride;
+        if (f->yuyv) {
+            for (size_t i = 0; i + 1 < rowb; i += 2) {
+                d[i] = src[i + 1];
+                d[i + 1] = src[i];
+            }
+        } else {
+            memcpy(d, src, rowb);
+        }
+        if (rowb < c->stride)
+            fill_black(d + rowb, c->stride - rowb);
+    }
+    raw_rows(c, f->pair_pos, e->rows);
+    if (f->stale)   /* rows the decoder did not renew (its field timing moved): the frame before's */
+        for (unsigned r = 0; r < rows; r++)
+            if (f->stale[r])
+                e->rows[r] = PIN_ANACAP_ROW_BAD;
+    e->pos = pos;
+}
+
+/* araw lead-in: no slot grid yet. Two locked frames one frame apart (+-2.5 samples) align it: slot
+ * 0 = the first of them (kept in pend[0] meanwhile). Returns 1 when the grid was set (the frame
+ * is then placed as any other), 0 when the frame was taken by the lead-in. */
+static int raw_lead_frame(pin_anacap_t *c, const pin_anacap_rawframe_t *f, int64_t pos)
+{
+    const pin_acap_config_t *a = &c->c.acap;
+    pend_t *e = &c->pend[0];
+    int usable = !(f->flags & (PIN_ANACAP_RF_NO_VLOCK | PIN_ANACAP_RF_NO_HLOCK));
+    if (usable && c->rg_have && pos > e->pos) {
+        int64_t d2 = 2 * ((pos - e->pos) * (int64_t)a->spf_den - (int64_t)a->spf_num);
+        if (d2 >= -5 * (int64_t)a->spf_den && d2 <= 5 * (int64_t)a->spf_den) {
+            c->rg_lead = 0;
+            c->rg_aligned = 1;
+            c->rg_base = (uint64_t)e->pos;
+            c->rg_have = 0;
+            e->used = 1;
+            e->slot = 0;
+            return 1;
+        }
+    }
+    if (c->rg_have)
+        c->st.frames_edge++;   /* not the start of a pair: before slot 0 */
+    c->rg_have = 0;
+    if (!usable || pos < 0) {
+        c->st.frames_edge++;
+        return 0;
+    }
+    raw_store(c, e, f, pos);
+    c->rg_have = 1;
+    return 0;
+}
+
+/* araw lead-in without an aligning pair in time (or the stop): slot 0 at the stream start */
+static void raw_lead_give_up(pin_anacap_t *c)
+{
+    c->rg_lead = 0;
+    c->rg_aligned = 0;
+    c->rg_base = 0;
+    if (c->rg_have)
+        c->st.frames_edge++;
+    c->rg_have = 0;
+}
+
+/* the decoder's output got this far (its frames come in order): a due slot before it waits for no
+ * more (raw_emit_ready). Only on the slot grid: none during the lead-in (no slot is due then). */
+static void raw_dec_progress(pin_anacap_t *c, int64_t pos)
+{
+    if (c->rg_lead)
+        return;
+    int64_t fs = slot_of_pos(c, pos);
+    if (fs > c->dec_slot)
+        c->dec_slot = fs;
+}
+
 static void raw_frame(pin_anacap_t *c, const pin_anacap_rawframe_t *f)
 {
     pin_anacap_stats_t *s = &c->st;
     s->dec_frames++;
     int64_t pos = pair_to_sample(c, f->pair_pos);
-    int64_t fs = slot_of_pos(c, pos);
-    if (fs > c->dec_slot)
-        c->dec_slot = fs;
     if (f->flags & PIN_ANACAP_RF_REPEATED) {
         s->dec_repeated++;
+        raw_dec_progress(c, pos);
         return;
     }
-    if (f->flags & PIN_ANACAP_RF_NO_VLOCK) {
+    int lead = c->rg_lead;
+    if (lead) {
+        if (f->flags & PIN_ANACAP_RF_NO_VLOCK)
+            s->dec_nolock++;
+        if (!raw_lead_frame(c, f, pos))
+            return;
+    }
+    raw_dec_progress(c, pos);
+    if (!lead && (f->flags & PIN_ANACAP_RF_NO_VLOCK)) {
         /* the decoder unlocked: the slot is V_UNLOCKED; its frame is used unless the policy hides it */
         s->dec_nolock++;
         raw_mark_unlocked(c, pos);
@@ -577,35 +684,9 @@ static void raw_frame(pin_anacap_t *c, const pin_anacap_rawframe_t *f)
         s->frames_late++;   /* no room: more frames ahead than the latency allows */
         return;
     }
-    /* copy into the output geometry (UYVY) */
-    unsigned rows = f->height < c->h ? f->height : c->h;
-    size_t rowb = (size_t)(f->width < c->w ? f->width : c->w) * 2;
-    for (unsigned r = 0; r < c->h; r++) {
-        uint8_t *d = free_e->pix + (size_t)r * c->stride;
-        if (r >= rows) {
-            fill_black(d, c->stride);
-            continue;
-        }
-        const uint8_t *src = f->uyvy + (size_t)r * f->stride;
-        if (f->yuyv) {
-            for (size_t i = 0; i + 1 < rowb; i += 2) {
-                d[i] = src[i + 1];
-                d[i + 1] = src[i];
-            }
-        } else {
-            memcpy(d, src, rowb);
-        }
-        if (rowb < c->stride)
-            fill_black(d + rowb, c->stride - rowb);
-    }
-    raw_rows(c, f->pair_pos, free_e->rows);
-    if (f->stale)   /* rows the decoder did not renew (its field timing moved): the frame before's */
-        for (unsigned r = 0; r < rows; r++)
-            if (f->stale[r])
-                free_e->rows[r] = PIN_ANACAP_ROW_BAD;
+    raw_store(c, free_e, f, pos);
     free_e->used = 1;
     free_e->slot = (uint64_t)slot;
-    free_e->pos = pos;
 }
 
 static void raw_emit_slot(pin_anacap_t *c)
@@ -661,6 +742,12 @@ static void dec_pull(pin_anacap_t *c);
 
 static void raw_emit_ready(pin_anacap_t *c, int flush)
 {
+    if (c->rg_lead) {
+        /* no slot before the grid is known; the audio waits in the buffer (bounded by rg_max) */
+        if (!flush && aud_end(c) < c->rg_max)
+            return;
+        raw_lead_give_up(c);
+    }
     for (;;) {
         uint64_t end = pin_anacap_slot_start(c, c->next_slot + 1);
         if (aud_end(c) < end + (flush ? 0 : c->c.latency))
@@ -880,6 +967,9 @@ pin_anacap_t *pin_anacap_new(const pin_anacap_config_t *cfg)
         c->hold = malloc(c->hold_cap);
         c->npend = c->c.latency / spf + 3;
         c->pend = calloc(c->npend, sizeof(*c->pend));
+        /* the slot grid waits for the decoder's first frames (raw_lead_frame) */
+        c->rg_lead = ac.align && cfg->decoder.push != NULL;
+        c->rg_max = cfg->raw_align_max ? cfg->raw_align_max : 3u * 48000u;
         if (!c->hold || !c->pend)
             goto fail;
         for (unsigned i = 0; i < c->npend; i++)
@@ -1087,10 +1177,17 @@ const pin_anacap_stats_t *pin_anacap_stats(pin_anacap_t *c)
     s->raw_coded = a->raw_coded + s->raw_decoded_mt;
     s->raw_badcode = a->raw_badcode;
     s->raw_noref = a->raw_noref;
-    s->audio_lead = a->audio_lead;
     s->audio_start_fill = a->audio_start_fill;
-    s->slot0_sample = a->slot0_sample;
-    s->aligned = a->aligned;
+    if (c->c.mode == PIN_ANACAP_ARAW) {
+        /* our own grid (pin_acap's raw grid is the stream start) */
+        s->audio_lead = c->rg_base;
+        s->slot0_sample = c->rg_base;
+        s->aligned = c->rg_aligned;
+    } else {
+        s->audio_lead = a->audio_lead;
+        s->slot0_sample = a->slot0_sample;
+        s->aligned = a->aligned;
+    }
     if (c->c.mode == PIN_ANACAP_ACAP)
         s->frames_edge = a->frames_lead + a->frames_cut + a->frames_unemitted;
     s->audio_fill = a->audio_fill;
@@ -1215,7 +1312,10 @@ void pin_anacap_summary(pin_anacap_t *c, char *buf, size_t cap)
              (unsigned long long)s->audio_spikes[0], (unsigned long long)s->audio_spikes[1],
              (unsigned long long)s->audio_aclink_errors, (unsigned long long)s->packets_lost, (unsigned long long)s->audio_lead,
              (unsigned long long)s->audio_tail, (unsigned long long)s->frames_edge, (unsigned long long)s->packets_cut,
-             c->c.mode == PIN_ANACAP_ARAW ? "from the stream start (raw records), slot 0 at sample "
+             c->c.mode == PIN_ANACAP_ARAW
+                 ? (s->aligned ? "aligned to the decoder's first frame, slot 0 at sample "
+                    : c->rg_lead ? "not yet aligned (waiting for the decoder's frames), slot 0 at sample "
+                    : "NOT aligned (no locked decoder frames in the lead-in), slot 0 at sample ")
              : s->aligned ? "aligned, slot 0 at sample " : "NOT aligned (no frame start in the lead-in), slot 0 at sample ",
              (unsigned long long)s->slot0_sample);
     size_t n = strlen(buf);
