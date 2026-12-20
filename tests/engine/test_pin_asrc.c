@@ -206,11 +206,18 @@ typedef struct {
     volatile int *stop;
     unsigned ticks;
     int raw;
+    int have_t0;
+    uint64_t video_t0, audio_t0;   /* device time (sample position) of the first video / audio slot */
+    unsigned time_mismatch;        /* a slot whose video and audio device times differ */
+    uint64_t last_video_t;
 } sink_t;
 
 static int on_video(const pin_asrc_frame_t *f, void *user)
 {
     sink_t *k = user;
+    if (!k->frames)
+        k->video_t0 = f->device_time;
+    k->last_video_t = f->device_time;
     k->frames++;
     if (f->repeated) k->repeated++;
     else if (f->black) k->black++;
@@ -232,6 +239,12 @@ static int on_video(const pin_asrc_frame_t *f, void *user)
 static int on_audio(const pin_asrc_audio_t *a, void *user)
 {
     sink_t *k = user;
+    if (!k->have_t0) {
+        k->have_t0 = 1;
+        k->audio_t0 = a->device_time;
+    }
+    if (a->device_time != k->last_video_t)
+        k->time_mismatch++;
     k->samples += a->samples;
     if (a->padded) k->filled_blocks++;
     return 0;
@@ -340,8 +353,8 @@ static void test_acap(void)
     pin_asrc_anacap_set_hw_factory(NULL);
 }
 
-/* araw: a fake software decoder (a frame at every 625 x 864 pairs, two bytes per pair) */
-static uint64_t fd_bytes, fd_next;
+/* araw: a fake software decoder (a frame at every 625 x 864 pairs from fd_f0, two bytes per pair) */
+static uint64_t fd_bytes, fd_next, fd_f0;
 static int fd_ready;
 static uint64_t fd_pos;
 static uint8_t fd_frame[720 * 2 * 576];
@@ -358,9 +371,9 @@ static int fd_pull(mcd_decoder_t *d, mcd_frame_t *out)
 {
     (void)d;
     uint64_t fp = 625u * 864u;
-    if (fd_bytes / 2 < (fd_next + 1) * fp)
+    if (fd_bytes / 2 < fd_f0 + (fd_next + 1) * fp)
         return 0;
-    fd_pos = fd_next * fp;
+    fd_pos = fd_f0 + fd_next * fp;
     fd_next++;
     memset(fd_frame, 0x80, sizeof(fd_frame));
     out->width = 720;
@@ -381,6 +394,11 @@ static void test_araw(void)
     asyn_start(&s);
     asyn_run(&s, (int64_t)(20.2 * 625 * 864));
     asyn_pad(&s);
+    /* the decoder's frames start where the stream's do (frame 0 begins asyn_raw_frame0 pairs in) */
+    fd_f0 = (uint64_t)asyn_raw_frame0(&s);
+    uint64_t want_t0 = 0;
+    while (asyn_sample_pair(&s, want_t0) < (int64_t)(fd_f0 + 625u * 864u))
+        want_t0++;
 
     pin_swdec_t lib;
     memset(&lib, 0, sizeof(lib));
@@ -440,6 +458,11 @@ static void test_araw(void)
     CHECK(k.frames >= 12, "12 slots at least");
     CHECK(k.fresh >= 8, "decoded frames reach the slots");
     CHECKEQ(k.samples, (uint64_t)k.frames * 1920, "1920 samples per slot");
+    /* the slot grid starts at the decoder's first frame (its frame 1 here: fd_next starts at 1), not
+     * at the stream start, so the audio of each slot starts with its picture */
+    CHECK(k.video_t0 + 1 >= want_t0 && k.video_t0 <= want_t0 + 1, "slot 0 at the first decoded frame's start");
+    CHECKEQ(k.audio_t0, k.video_t0, "the first audio block starts with slot 0");
+    CHECKEQ(k.time_mismatch, 0, "every slot's audio and picture at the same device time");
     CHECK(M.coder_written, "the coder register (2a) switched on once the Y / C phase was known");
     pin_anacap_stats_t cs;
     int raw = 0;

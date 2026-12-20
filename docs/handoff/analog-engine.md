@@ -103,8 +103,19 @@ records from before the Y / C phase is known are held (up to `raw_hold_max`, 1 M
 once it is (beyond the hold: sent as they came, counted `raw_unknown`); the bytes go to `on_raw` (the
 rawcap .u8 format) and to the raw frame decoder (`pin_anacap_decoder_t`: push / pull / drain). A decoded
 frame's `pair_pos` (pairs pushed) is mapped to a sample position through the records' first-sample
-indexes (a 16384-record map; a filled record's position is interpolated), then slotted as above with a
-default latency of 3 slots (the decoder's delay). The decoder's own stand-in frames (`MCD_FRAME_REPEATED`)
+indexes (a 16384-record map; a filled record's position is interpolated), then slotted with a
+default latency of 3 slots (the decoder's delay). **araw slot grid (2026-12-20, agent "arawsync"):**
+pin_anacap keeps its own grid for araw (pin_acap's raw grid is the stream start). Lead-in: no slot
+is delivered until two decoded frames in a row are locked (not REPEATED / unlocked / NO_HLOCK) and
+one frame apart (+-2.5 samples; the decoder's first frame, the part from the stream start with
+`pair_pos` 0, and a start it moved by a line or more are not taken); slot 0 = the first of them
+(B = its sample position, `slot0_sample`, `aligned` 1), the audio before it is `audio_lead`, the
+frames before it `frames_edge`. Then the grid never moves: each frame goes to the nearest slot
+start (half a slot early / late keeps its slot), so a re-lock that moves the decoder's frame start
+by a few lines changes nothing, and a real phase jump of the source (an edit) shows as one repeated
+(or one extra) slot, as on acap. No such pair within `raw_align_max` (3 s: no signal or snow at the
+start): B = 0 (unaligned, the old placement: the slot holding the frame's first sample).
+`acap.align` 0 or no decoder: no lead-in. The decoder's own stand-in frames (`MCD_FRAME_REPEATED`)
 are ignored (pin_anacap repeats itself); `NO_VLOCK` frames mark the slot V_UNLOCKED (the unlocked policy
 below; before 2026-12-20 NOVIDEO, black). A decoded frame's bad
 rows come from the pair ranges of its bad records, mapped to rows by the BT.656 line numbers of the
