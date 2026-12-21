@@ -26,7 +26,7 @@ it treats two PIDs alike they share a row's behaviour here.
 | <a href="images/500-usb.jpg"><img src="images/500-usb.jpg" width="80" alt="Studio 500-USB"></a> | `0213` | Marvin-Lite | Studio **500-USB** | supported, tested |
 | <a href="images/510-usb.jpg"><img src="images/510-usb.jpg" width="80" alt="Studio 510-USB"></a> | `0223` | Marvin-510 | Studio **510-USB** | supported; tested with the vendor firmware (Windows: bring-up, DV capture, deck control, stdout streaming) and with ours |
 | <a href="images/700-usb.jpg"><img src="images/700-usb.jpg" width="80" alt="Studio 700-USB"></a> | `0212` | Marvin-CR | Studio **700-USB** | supported, tested |
-| <a href="images/710-usb.jpg"><img src="images/710-usb.jpg" width="80" alt="MovieBox Plus 710-USB"></a> | `0224` | Marvin-710 | **MovieBox Plus / 710-USB** | supported; tested with the vendor firmware; ours untested, but the board is the 510's with video out populated |
+| <a href="images/710-usb.jpg"><img src="images/710-usb.jpg" width="80" alt="MovieBox Plus 710-USB"></a> | `0224` | Marvin-710 | **MovieBox Plus / 710-USB** | supported; tested with the vendor firmware; ours untested, but the board is the 510's with video out populated (same chips: [iXBT review, 2007](https://www.ixbt.com/divideo/movie-box.shtml)) |
 | <a href="images/moviebox-deluxe.jpg"><img src="images/moviebox-deluxe.jpg" width="80" alt="MovieBox Deluxe"></a> | `0206` | Marvin-classic | **MovieBox Deluxe** | supported, tested; it boots blank and the host loads our FX2 firmware into RAM (see below) |
 
 **Board families** (owner, 2026-12-18): four.
@@ -41,7 +41,9 @@ it treats two PIDs alike they share a row's behaviour here.
 - **510 / 710** (`0223` / `0224`): **one PCB; the 710 has the video-out parts populated, the 510 not**. Both have an LED; whether it, too, only shows a PA1 power rail is unknown
   (owner to confirm). PA1 is the power enable on all four EEPROM-booted models (one firmware
   image; measured on the 700 and the 500 (`fw-power cycle`, 2026-12-18); the 510 runs our firmware and images;
-  the 710 is untested with our firmware, but it is the 510's PCB with the video-out parts populated, so almost certainly the same).
+  the 710 is untested with our firmware, but it is the 510's PCB with the video-out parts populated, so almost certainly the same;
+  the iXBT review of the MovieBox Plus USB (2007) shows that board with the EP1C3, an FW3226, the EMP202 and the SAA7113, bus
+  powered, a steady green LED while in use, composite / S-video / audio out).
   The owner's rule: the 710 is supported like the 700 (same features, other board layout), the 510 like
   the 500.
 

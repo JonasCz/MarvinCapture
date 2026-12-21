@@ -413,15 +413,20 @@ pads. Background: [fpga-images.md](reference/fpga-images.md#what-the-vendor-imag
 
 | | 500-USB (0213, Marvin-Lite) | 510-USB (0223) | 700-USB (0212, Marvin-CR) | 710-USB (0224) | MovieBox Deluxe (0206, classic) |
 |---|---|---|---|---|---|
-| PCB | own PCB | the 710's PCB without the video-out parts; a 2 x 4 header near the FX2 | 5101 8830-1.1, photographed and measured | the 510's PCB with the video-out parts populated | own PCB |
+| PCB | own PCB | the 710's PCB without the video-out parts; a 2 x 4 header near the FX2 | 5101 8830-1.1, photographed and measured | the 510's PCB with the video-out parts populated (iXBT photos) | own PCB |
 | FX2 | CY7C68013A QFN-56, EEPROM boot (0x51) | same | same | same | **CY7C68013-100AC** (original FX2, 8 KB), TQFP-100, RAM-loaded by the host; ID EEPROM 24C01 at 0x50 |
-| FPGA wiring | = 700 (pin monitor, PCI AD solve; FD, IFCLK, LLC, BIT_CLK, PA3, 130-133, PAR checked) | = 500 (our images run) | measured | = 510 (untested) | = 500 on the FPGA side (pin monitor level-identical); configuration over UART1 / port E (section 8) |
-| 1394 | FW3226, PHY port 0 only | **FW3227** | FW3226, port 0 | FW3226/7 (not checked) | **FW323-06**, 3-port PHY |
-| Video out | **none** (no ADV7179; capability 0x101) | none (not populated) | ADV7179 | ADV7179 | ADV7179 (answers at 0x54) |
-| Codec | EMP202 | EMP202 (assumed) | EMP202 | EMP202 (assumed) | **SigmaTel STAC9751** |
+| FPGA wiring | = 700 (pin monitor, PCI AD solve; FD, IFCLK, LLC, BIT_CLK, PA3, 130-133, PAR checked) | = 500 (our images run) | measured | = 510 (our firmware untested); EP1C3T144C8N (iXBT) | = 500 on the FPGA side (pin monitor level-identical); configuration over UART1 / port E (section 8) |
+| 1394 | FW3226, PHY port 0 only | **FW3227** | FW3226, port 0 | FW3226 (Agere LFW3226, iXBT) | **FW323-06**, 3-port PHY |
+| Video out | **none** (no ADV7179; capability 0x101) | none (not populated) | ADV7179 | composite + S-video out (iXBT; encoder chip not named there) | ADV7179 (answers at 0x54) |
+| Codec | EMP202 | EMP202 (assumed) | EMP202 | EMP202 (iXBT) | **SigmaTel STAC9751** |
 | Power enable | PA1 (measured) | PA1 (works) | PA1 (measured) | PA1 (untested, = 510) | none: FPGA and analog powered at plug-in |
-| LED | none | yes (role unknown) | shows the PA1 rail | yes (role unknown) | on a power rail, not controllable |
+| LED | none | yes (role unknown) | shows the PA1 rail | steady green while in use (iXBT), likely the PA1 rail as on the 700 | on a power rail, not controllable |
 | Board quirks | SDATA_OUT couples onto LLC at 24 mA | | | | - |
+
+710 source: the Pinnacle MovieBox Plus USB review on iXBT.com (16 April 2007,
+<https://www.ixbt.com/divideo/movie-box.shtml>): board photos and the chips Altera EP1C3T144C8N, Agere LFW3226,
+EMPIA EMP202, Philips SAA7113H; USB 2.0, bus-powered; Windows lists it as "Pinnacle 710-USB"; composite,
+S-video and stereo audio in and out, 1394 in. It matches the 500/510/700 design.
 
 On the 500/510 the VPO pads go only to the SAA7113. All models run the same FPGA images; aplay runs on the
 700/710 and the Deluxe.
