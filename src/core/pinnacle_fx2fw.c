@@ -1291,9 +1291,10 @@ int pinnacle_fx2fw_expected_power(uint16_t pid, uint8_t *hs_attr, uint8_t *hs_po
     switch (pid) {
     case 0x0212: a = 0x80; p = 0xC8; break;   /* 700-USB (ee700.bin) */
     case 0x0213: a = 0x80; p = 0x96; break;   /* 500-USB (ee500.bin) */
-    case 0x0224: a = 0x80; p = 0xC8; break;   /* 710-USB (guess: as the 700) */
+    case 0x0223: a = 0x80; p = 0x96; break;   /* 510-USB (ee510.bin: the 500's code) */
+    case 0x0224: a = 0x80; p = 0xC8; break;   /* 710-USB (guess: as the 700; no dump) */
     case 0x0206: a = 0xC0; p = 0x00; break;   /* MovieBox Deluxe (docs/reference/fx2-firmware.md#deluxe-build) */
-    default: return -1;                       /* 510-USB 0223: unknown */
+    default: return -1;
     }
     if (hs_attr)
         *hs_attr = a;

@@ -200,7 +200,7 @@ Byte identity with what the running vendor firmware serves is what lets the take
   The vendor 700 / 500 images differ in exactly 0x006A and 0x0084. **The host patches from the device's live
   descriptors** before the load and refuses to load on any difference in the compare (500/700; the Deluxe only
   warns: it re-enumerates). We never read an EEPROM for this. Expected values for a warning
-  (`pinnacle_fx2fw_expected_power`): 700 / 710 80 / C8, 500 80 / 96, 510 unknown (live value), Deluxe C0 / 00.
+  (`pinnacle_fx2fw_expected_power`): 700 80 / C8, 500 and 510 80 / 96 (the dumps), 710 80 / C8 (a guess: as the 700, no dump), Deluxe C0 / 00.
 - The config type bytes are patched in RAM exactly as the vendor's reset / high-speed ISRs do (0x007D / 0x0121
   = 02 for the current speed, 07 for the other). The descriptor compare normalises only that byte.
 - Served with SUDPTR auto mode (EP0 max packet 64, all offsets even; length clipped to wLength by the core).

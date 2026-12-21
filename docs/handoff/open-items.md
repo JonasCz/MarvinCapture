@@ -218,7 +218,7 @@ the background.
 - The 500 ms power-cycle off time is a guess.
 - The 710 (0224) boot-EEPROM dump doesn't exist yet (`ee510.bin` does): read it with `ee-dump`, add it to
   `pinnacle_fx2ram_eeprom_name`.
-- `pinnacle_fx2fw_expected_power` has no entry for the 510 (ee510.bin holds the 500's code, so 80 / 96).
+- The 710's expected HS power (`pinnacle_fx2fw_expected_power`) is a guess, as the 700 (80 / C8), until its dump exists.
 - Suspend is not implemented: real idle or leave it.
 - Deluxe: the nets of PD4-PD7 and FX2 pin 79 (WAKEUP) unknown (on the 500/510/700/710 PD4-PD7 are the FPGA
   loader pins); the M24C01-W WC pin 7 unmeasured
