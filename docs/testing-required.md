@@ -28,7 +28,7 @@ image (with the vendor MarvinPlayoutDV as the source;
 - **The open path on each model** (`pinnacle_bringup_open`): takeover without re-enumeration on
   the 500-USB and 700-USB, RAM load + re-enumeration on the Deluxe, an open when our firmware
   already runs, the POWER cycle before the first image load, a missing or wrong image file (the
-  message). The **510-USB and 710-USB** have never run our firmware.
+  message). The 510-USB runs our firmware; the **710-USB** has not (the 510's PCB with video out populated).
 - **DV and HDV capture from a real camcorder or deck** through the app (GUI and CLI): the `dv`
   image rev 4 (overflow resync, watchdog) has not been rechecked on hardware.
 - **Deck control over the tunnel**: every transport command, TIME CODE while winding, retry of
@@ -615,7 +615,7 @@ Any input; DV is the easiest.
   ports are not driven.
 - **MovieBox Deluxe (`0206`)**: if the GUID read fails, a fixed fallback GUID is used, so two
   such units on one bus would collide.
-- **Our firmware on the 510-USB and 710-USB**: never run (section 0).
+- **Our firmware on the 710-USB**: never run (section 0); the 510, the same PCB, works.
 
 ## 11. Hosts, operating systems and USB
 

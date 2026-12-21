@@ -159,8 +159,8 @@
 #define FX2FW_STAMP_REPLY_LEN 20
 
 /* ---- POWER op (1.3): [48] [tag] [action], 3 bytes ----
- * PA1 = the FPGA / analog power enable, active LOW (700 measured 2026-12-18;
- * guess for the 500/510/710). Reply data (every status that reaches the op):
+ * PA1 = the FPGA / analog power enable, active LOW (700 and 500 measured 2026-12-18,
+ * the 510 works; the 710, the 510's PCB, untested). Reply data (every status that reaches the op):
  * [0] power state FX2FW_PWR_*, [1] IOA latch (shadow), [2] OEA, [3] IOD latch
  * (shadow), [4] OED  -> reply length 3 + 5 = 8.
  * UP   = the vendor `0c 01` (docs/reference/fx2-firmware.md#fpga-and-analog-power-pa1): PD0-PD6 latched

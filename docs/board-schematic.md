@@ -8,7 +8,8 @@ fpga-own-design and fpga-pinout-re, and `fpga-re-data/board-connections-700usb.t
 
 The board that was photographed and continuity-measured is a **700-USB** (Marvin-CR, PCB 5101 8830-1.1).
 The 500 was checked with the pin monitor and the PCI bit-order solve; the MovieBox Deluxe with the pin
-monitor and our images. The 510 and 710 are not measured.
+monitor and our images. The 510 runs our firmware and images (owner, 2026-12-21); the 710 is untested, but it is
+the 510's PCB with the video-out parts populated.
 
 Quartus pin assignments for our images: [`fpga/common/marvin700_pins.qsf`](../fpga/common/marvin700_pins.qsf)
 (and the designs' own `.qsf` files). Data sheets: `docs/datasheets/` (local only, not in git).
@@ -96,7 +97,7 @@ of the FIFOADR-selected FIFO; proven by rawcap). FX2 RDY0 and RDY1 are not conne
 ### 3.3 FPGA configuration (passive serial, bit-banged by the FX2 on port D)
 
 On the 500, 510, 700 and 710 the FX2 loads the FPGA through PD4-PD7 and PA0 (measured on the 700, loads work on
-the 500 and 700; 510/710 run the same firmware, unmeasured). Only the Deluxe differs: it loads through port E
+the 500, 510 and 700; the 710 is the 510's PCB, untested). Only the Deluxe differs: it loads through port E
 (section 8.2), and there PD4-PD7 are the vendor's mode lines with unknown nets.
 
 | FX2 pin | FX2 port | U4 pad | FPGA pin | Conf |
@@ -115,7 +116,7 @@ drives PD6 low outside a load (`fx2fw/src/board.h`).
 
 | FX2 pin | Port | Goes to | Active | Conf | Notes |
 |---|---|---|---|---|---|
-| 34 | PA1 / INT1# | **power enable of the FPGA and the analog section** | low | H (700, A/B in one plug cycle, and 500, `fw-power cycle`, 2026-12-18) | Not an FPGA pad (FX2 34 against pads 10-12 reads only the LED path). Vendor boot PA1 = 1 (off), `0c 01` sets 0, `0c 00` back to 1. With PA1 = 1 nSTATUS stays low and no load starts; a PWM on PA1 browned the FPGA out. The front LED only shows that rail. Assumed the same on the 510/710 |
+| 34 | PA1 / INT1# | **power enable of the FPGA and the analog section** | low | H (700, A/B in one plug cycle, and 500, `fw-power cycle`, 2026-12-18) | Not an FPGA pad (FX2 34 against pads 10-12 reads only the LED path). Vendor boot PA1 = 1 (off), `0c 01` sets 0, `0c 00` back to 1. With PA1 = 1 nSTATUS stays low and no load starts; a PWM on PA1 browned the FPGA out. The front LED only shows that rail. 510: works (our POWER op and loads run on it); 710: untested, the 510's PCB |
 | 36 | PA3 / WU2 | U4 134 (DPCLK2) | high = hold | M, H | the "reset 0xf0" line (config ops 03/04 address f0); our images use it as the soft reset / I2C-block reset |
 | 45 | PD0 | U6 40 CE | low = held | M | ops 03/04 address 4a |
 | 46 | PD1 | U7 20 RESET# | low | H (E4: `reset 54` returns MR1 to its reset value 0x58); 10 k pull-down M | holds the encoder in reset while port D is hi-Z |
@@ -394,8 +395,8 @@ pads. Background: [fpga-images.md](reference/fpga-images.md#what-the-vendor-imag
 
 ## 6. Resets, power and start-up order
 
-- **Power:** FX2 PA1 = 0 switches on the FPGA and analog section (500 and 700 measured, the 510/710
-  assumed). The FX2 runs on USB power. Only our firmware's POWER op moves PA1. Before any FPGA load from a
+- **Power:** FX2 PA1 = 0 switches on the FPGA and analog section (500, 510 and 700 measured; the 710, the
+  510's PCB, untested). The FX2 runs on USB power. Only our firmware's POWER op moves PA1. Before any FPGA load from a
   cold unit PA1 must be 0 (power up, 250 ms settle), as the vendor's `0c 01` does.
 - **FPGA:** nCONFIG (PD6) low resets it; a load = nCONFIG pulse, 78,422 bytes on DCLK/DATA0, CONF_DONE on PA0.
   Inside our images: a 16-cycle power-on reset counter after configuration and the soft reset on PA3 (134).
@@ -412,13 +413,13 @@ pads. Background: [fpga-images.md](reference/fpga-images.md#what-the-vendor-imag
 
 | | 500-USB (0213, Marvin-Lite) | 510-USB (0223) | 700-USB (0212, Marvin-CR) | 710-USB (0224) | MovieBox Deluxe (0206, classic) |
 |---|---|---|---|---|---|
-| PCB | own PCB | = 710 without the video-out parts; a 2 x 4 header near the FX2 | 5101 8830-1.1, photographed and measured | very similar to the 510 | own PCB |
+| PCB | own PCB | the 710's PCB without the video-out parts; a 2 x 4 header near the FX2 | 5101 8830-1.1, photographed and measured | the 510's PCB with the video-out parts populated | own PCB |
 | FX2 | CY7C68013A QFN-56, EEPROM boot (0x51) | same | same | same | **CY7C68013-100AC** (original FX2, 8 KB), TQFP-100, RAM-loaded by the host; ID EEPROM 24C01 at 0x50 |
-| FPGA wiring | = 700 (pin monitor, PCI AD solve; FD, IFCLK, LLC, BIT_CLK, PA3, 130-133, PAR checked) | assumed = 700 | measured | assumed = 700 | = 500 on the FPGA side (pin monitor level-identical); configuration over UART1 / port E (section 8) |
+| FPGA wiring | = 700 (pin monitor, PCI AD solve; FD, IFCLK, LLC, BIT_CLK, PA3, 130-133, PAR checked) | = 500 (our images run) | measured | = 510 (untested) | = 500 on the FPGA side (pin monitor level-identical); configuration over UART1 / port E (section 8) |
 | 1394 | FW3226, PHY port 0 only | **FW3227** | FW3226, port 0 | FW3226/7 (not checked) | **FW323-06**, 3-port PHY |
 | Video out | **none** (no ADV7179; capability 0x101) | none (not populated) | ADV7179 | ADV7179 | ADV7179 (answers at 0x54) |
 | Codec | EMP202 | EMP202 (assumed) | EMP202 | EMP202 (assumed) | **SigmaTel STAC9751** |
-| Power enable | PA1 (measured) | PA1 (assumed) | PA1 (measured) | PA1 (assumed) | none: FPGA and analog powered at plug-in |
+| Power enable | PA1 (measured) | PA1 (works) | PA1 (measured) | PA1 (untested, = 510) | none: FPGA and analog powered at plug-in |
 | LED | none | yes (role unknown) | shows the PA1 rail | yes (role unknown) | on a power rail, not controllable |
 | Board quirks | SDATA_OUT couples onto LLC at 24 mA | | | | - |
 
@@ -561,7 +562,7 @@ LLC (as the EMP202 on the 700) or a crystal is not known.
 1. ~~INTA# on pad 126~~: settled on hardware 2026-12-20 (section 3.8).
 2. SDA continuity U6 23 / U7 22 - U4 143 not measured (works on hardware).
 3. ADV7179 32 SCRESET/RTC: destination unknown (only needed for RTC genlock loop-through).
-4. 510 and 710 not measured; PA1 as the power enable is assumed there (measured on the 500 and 700).
+4. The 710 is untested with our firmware, but it is the 510's PCB with the video-out parts populated, so almost certainly the same.
 5. Deluxe: no continuity at all; FW323-06 sideband (INTA#, REQ#, IDSEL, PERR#, SERR#), codec clock source,
    PD4-PD7, WAKEUP, PA1, ST12/ST13 unknown (PD4-PD7 and PA1 are known on the other models: FPGA configuration
    and power enable); analog capture not run.

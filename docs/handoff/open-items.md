@@ -213,11 +213,12 @@ the background.
 - Firmware 0.7, the Deluxe at 400 kHz: not run on hardware (does the dv tunnel's config ROM read fall from
   2.7 s to ~1.3 s?).
 - Firmware 0.8's FPGA_STAMP keep / adopt path: not run on hardware.
-- PA1 as the power enable is unmeasured on the 510 / 710 (measured on the 700 and 500).
+- The 710 has not run our firmware; it is the 510's PCB with the video-out parts populated (the 510 works),
+  so almost certainly the same.
 - The 500 ms power-cycle off time is a guess.
-- The 510 (0223) and 710 (0224) boot-EEPROM dumps don't exist yet: read them with `ee-dump`, add them to
+- The 710 (0224) boot-EEPROM dump doesn't exist yet (`ee510.bin` does): read it with `ee-dump`, add it to
   `pinnacle_fx2ram_eeprom_name`.
-- 510 HS bmAttributes / bMaxPower unknown (`pinnacle_fx2fw_expected_power`).
+- `pinnacle_fx2fw_expected_power` has no entry for the 510 (ee510.bin holds the 500's code, so 80 / 96).
 - Suspend is not implemented: real idle or leave it.
 - Deluxe: the nets of PD4-PD7 and FX2 pin 79 (WAKEUP) unknown (on the 500/510/700/710 PD4-PD7 are the FPGA
   loader pins); the M24C01-W WC pin 7 unmeasured

@@ -479,7 +479,7 @@ session can keep the image instead of loading it again (owner 2026-12-20).
 
 **Measured 2026-12-18 on the 700 (A/B in one plug cycle) and confirmed on the 500:** FX2 **PA1 is the power
 enable of the FPGA and the analog section, active low** (PA1 = 0 -> powered). The front LED only shows that
-rail; it is not separately controllable. 510 / 710: assumed the same (one image; unmeasured). With PA1 = 1 (the
+rail; it is not separately controllable. 510: the same (our firmware and images run on it). 710: untested, but the 510's PCB with video out populated. With PA1 = 1 (the
 vendor's boot state) nSTATUS stays low and every load times out. A PWM on PA1 (firmware 0.3's LED engine)
 browned out the FPGA: **never PWM PA1**. The Deluxe has no PA1 output (its rails are on from plug-in, its LED
 hangs on a power rail): no POWER op there.
@@ -878,5 +878,5 @@ Owner decisions with their reasons:
 | I2C 400 kHz on every board, Deluxe fallback setting | measured EEPROM supply and pull-ups allow it; halves the dv tunnel's ROM read time |
 | FPGA_STAMP on the 500/700 only | no code space on the Deluxe |
 
-Still open: suspend (implement real idle or leave); PA1 = power enable on the 510 / 710; the 500 ms power-cycle
+Still open: suspend (implement real idle or leave); our firmware on the 710 (the 510's PCB); the 500 ms power-cycle
 off time; the Deluxe PD4-PD7 nets (on the other models they are the FPGA loader pins) and the Deluxe WAKEUP pin.

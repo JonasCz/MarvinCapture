@@ -38,10 +38,11 @@
 #            capture fault too) and 0 mid-stream AC-link error records (aclink_errors)
 #   all      devices, stable, avsync (the VCR steps need the owner at the VCR)
 #
-# Untested on the 510-USB (PID 0223, the 710 without video out), what first510 checks in order:
+# First contact with a 510-USB (PID 0223, the 710's PCB without video out; the 510 runs our firmware),
+# what first510 checks in order:
 #   1. our firmware takeover without re-enumeration (as on the 500 / 700; the 510's descriptors were
 #      never compared: fw-load refuses on a difference, then stop and report)
-#   2. the PID 0223 path in the core and the tool (model table: supported, untested)
+#   2. the PID 0223 path in the core and the tool (model table: supported)
 #   3. POWER on PA1 (as the 500), IFCLK 48 MHz with PRST# held
 #   4. the same FPGA pinout as the 500 (the former pin monitor image showed it on 500 / 700 / Deluxe; not on
 #      the 510):
