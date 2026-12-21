@@ -72,7 +72,9 @@ pub struct CompKernels {
 
 fn bitrev(n: usize) -> Vec<usize> {
     let bits = n.trailing_zeros();
-    (0..n).map(|i| i.reverse_bits() >> (usize::BITS - bits)).collect()
+    (0..n)
+        .map(|i| i.reverse_bits() >> (usize::BITS - bits))
+        .collect()
 }
 
 fn raised(e: usize, l: usize) -> f64 {
@@ -84,7 +86,11 @@ fn design_lpf(fc: f64, taps: usize) -> Vec<f32> {
     let mut v: Vec<f64> = (0..taps)
         .map(|i| {
             let x = i as f64 - h;
-            let s = if x == 0.0 { 2.0 * fc } else { (2.0 * PI * fc * x).sin() / (PI * x) };
+            let s = if x == 0.0 {
+                2.0 * fc
+            } else {
+                (2.0 * PI * fc * x).sin() / (PI * x)
+            };
             s * (0.42 + 0.5 * (PI * x / (h + 1.0)).cos() + 0.08 * (2.0 * PI * x / (h + 1.0)).cos())
         })
         .collect();
@@ -118,7 +124,11 @@ impl CompKernels {
         // band-pass: fsc +- 1.3 MHz (13.5 MHz grid), a low-pass shifted to fsc
         let lp = design_lpf(1.3 / 13.5, 25);
         let h = (lp.len() / 2) as f64;
-        let bp = lp.iter().enumerate().map(|(i, &t)| 2.0 * t * (2.0 * PI * fsc * (i as f64 - h)).cos() as f32).collect();
+        let bp = lp
+            .iter()
+            .enumerate()
+            .map(|(i, &t)| 2.0 * t * (2.0 * PI * fsc * (i as f64 - h)).cos() as f32)
+            .collect();
         CompKernels {
             win,
             tw32,
@@ -150,7 +160,11 @@ fn fir_same(src: &[f32], taps: &[f32], out: &mut [f32]) {
     };
     // outputs x whose window x - h .. x - h + taps lies inside
     let lo = h.min(n);
-    let hi = if n + h >= taps.len() { (n + h + 1 - taps.len()).max(lo) } else { lo };
+    let hi = if n + h >= taps.len() {
+        (n + h + 1 - taps.len()).max(lo)
+    } else {
+        lo
+    };
     let mut x = lo;
     while x + L <= hi {
         let mut acc = F8::splat(0.0);
@@ -360,7 +374,10 @@ fn tape_comb(chunk: &Chunk, cs: &mut CompScratch) {
     for j in &chunk.jobs {
         // as line_uv: output m sits at grid x = C0 + round(x0 - C0) + 2m
         let xr = C0 as f64 + (j.x0 - C0 as f64).round();
-        let t0 = j.th0 + j.w * (j.cstart + (xr - C0 as f64) * j.step - j.k0) + j.phi + j.ramp * (j.x0 - j.bc);
+        let t0 = j.th0
+            + j.w * (j.cstart + (xr - C0 as f64) * j.step - j.k0)
+            + j.phi
+            + j.ramp * (j.x0 - j.bc);
         let dt = 2.0 * (j.w * j.step + j.ramp);
         cs.th.push((t0, dt));
     }
@@ -381,11 +398,20 @@ fn tape_comb(chunk: &Chunk, cs: &mut CompScratch) {
     let cs_ = &*cs;
     let line = |k: usize, m: usize| -> Obs {
         let (br, bi) = cs_.b[k * nuv + m];
-        Obs { u: cs_.pu[k * nuv + m] as f64, v: cs_.pv[k * nuv + m] as f64, s: chunk.jobs[k].s, br, bi }
+        Obs {
+            u: cs_.pu[k * nuv + m] as f64,
+            v: cs_.pv[k * nuv + m] as f64,
+            s: chunk.jobs[k].s,
+            br,
+            bi,
+        }
     };
     const SETS: [(&[(isize, f64)], [isize; 2]); 2] = [
         (&[(-1, 1.0), (0, 2.0), (1, 1.0)], [-2, 2]),
-        (&[(-2, 1.0), (-1, 1.0), (0, 2.0), (1, 1.0), (2, 1.0)], [-3, 3]),
+        (
+            &[(-2, 1.0), (-1, 1.0), (0, 2.0), (1, 1.0), (2, 1.0)],
+            [-3, 3],
+        ),
     ];
     let mut res = Vec::with_capacity(n * nuv);
     for i in 0..n {
@@ -458,7 +484,10 @@ fn tape_comb(chunk: &Chunk, cs: &mut CompScratch) {
             res.push((
                 (d1.0 + a * (f.uc - f.u1)) as f32,
                 (d1.1 + a * (f.vc - f.v1)) as f32,
-                ((b * (f.hr * me.br - f.hi * me.bi)) as f32, (b * (f.hr * me.bi + f.hi * me.br)) as f32),
+                (
+                    (b * (f.hr * me.br - f.hi * me.bi)) as f32,
+                    (b * (f.hr * me.bi + f.hi * me.br)) as f32,
+                ),
             ));
         }
     }
@@ -498,11 +527,15 @@ struct Fit {
 
 impl Fit {
     fn predict(&self, o: &Obs) -> (f64, f64) {
-        (self.uc - (self.hr * o.bi + self.hi * o.br), self.vc + o.s * (self.hr * o.br - self.hi * o.bi))
+        (
+            self.uc - (self.hr * o.bi + self.hi * o.br),
+            self.vc + o.s * (self.hr * o.br - self.hi * o.bi),
+        )
     }
 
     fn weight(&self) -> f64 {
-        ((self.kappa - CK.0) / CK.1).clamp(0.0, 1.0) * (1.0 - (self.rho - CR.0) / CR.1).clamp(0.0, 1.0)
+        ((self.kappa - CK.0) / CK.1).clamp(0.0, 1.0)
+            * (1.0 - (self.rho - CR.0) / CR.1).clamp(0.0, 1.0)
     }
 }
 
@@ -525,7 +558,16 @@ fn fit(obs: &[(Obs, f64)]) -> Fit {
         yy += wk * (o.u * o.u + o.v * o.v);
     }
     let (u1, v1) = (gu / w, gv / w);
-    let mut f = Fit { u1, v1, uc: u1, vc: v1, hr: 0.0, hi: 0.0, kappa: 0.0, rho: 0.0 };
+    let mut f = Fit {
+        u1,
+        v1,
+        uc: u1,
+        vc: v1,
+        hr: 0.0,
+        hi: 0.0,
+        kappa: 0.0,
+        rho: 0.0,
+    };
     let (m11, m12, m21, m22) = (-sbi, -sbr, ssbr, -ssbi);
     let k11 = w - (m11 * m11 + m21 * m21) / w;
     let k12 = -(m11 * m12 + m21 * m22) / w;
@@ -578,7 +620,11 @@ fn remodulate(chunk: &Chunk, cs: &mut CompScratch) {
         let (sd, cd) = (dt / 2.0).sin_cos();
         for x in 0..WIDTH {
             let m = x / 2;
-            let (r, im) = if x % 2 == 0 || m + 1 >= nuv { hb[m] } else { (0.5 * (hb[m].0 + hb[m + 1].0), 0.5 * (hb[m].1 + hb[m + 1].1)) };
+            let (r, im) = if x % 2 == 0 || m + 1 >= nuv {
+                hb[m]
+            } else {
+                (0.5 * (hb[m].0 + hb[m + 1].0), 0.5 * (hb[m].1 + hb[m + 1].1))
+            };
             // Re{H b e^{j theta}}
             let y = r * ct as f32 - im * st as f32;
             c[PAD + x] -= y;
@@ -653,7 +699,11 @@ impl History {
             if now >= deadline {
                 return None;
             }
-            h = self.cv.wait_timeout(h, deadline - now).unwrap_or_else(|e| e.into_inner()).0;
+            h = self
+                .cv
+                .wait_timeout(h, deadline - now)
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
         }
     }
 }
@@ -678,7 +728,11 @@ fn comb3d(chunk: &Chunk, cs: &mut CompScratch, h: &History, fg: &FieldGrid) {
     if !fg.coherent || chunk.field_seq < back2 {
         return;
     }
-    let ok = |f: &Option<std::sync::Arc<FieldGrid>>| f.as_ref().map_or(false, |f| f.epoch == fg.epoch && f.parity == fg.parity && f.coherent);
+    let ok = |f: &Option<std::sync::Arc<FieldGrid>>| {
+        f.as_ref().map_or(false, |f| {
+            f.epoch == fg.epoch && f.parity == fg.parity && f.coherent
+        })
+    };
     let f2 = h.get(chunk.field_seq - back);
     let f4 = h.get(chunk.field_seq - back2);
     if !(ok(&f2) && ok(&f4)) {
@@ -717,7 +771,12 @@ fn comb3d(chunk: &Chunk, cs: &mut CompScratch, h: &History, fg: &FieldGrid) {
             let q = i0 as isize;
             let (y0, y1, y2, y3) = (at(q - 1), at(q), at(q + 1), at(q + 2));
             // Catmull-Rom
-            out[x] = y1 + 0.5 * t * (y2 - y0 + t * (2.0 * y0 - 5.0 * y1 + 4.0 * y2 - y3 + t * (3.0 * (y1 - y2) + y3 - y0)));
+            out[x] = y1
+                + 0.5
+                    * t
+                    * (y2 - y0
+                        + t * (2.0 * y0 - 5.0 * y1 + 4.0 * y2 - y3
+                            + t * (3.0 * (y1 - y2) + y3 - y0)));
         }
     };
     let (mut ra, mut rb) = (Vec::new(), Vec::new());
@@ -782,7 +841,9 @@ fn comb3d(chunk: &Chunk, cs: &mut CompScratch, h: &History, fg: &FieldGrid) {
         let dn = if i + 1 < n && have[i + 1] { i + 1 } else { i };
         for x in 0..GN {
             // (the most motion of the line and its neighbours)
-            let m = cs.mot[i * GN + x].max(cs.mot[up * GN + x]).max(cs.mot[dn * GN + x]);
+            let m = cs.mot[i * GN + x]
+                .max(cs.mot[up * GN + x])
+                .max(cs.mot[dn * GN + x]);
             let k = ((t1 - m) / (t1 - t0)).clamp(0.0, 1.0);
             if k > 0.0 {
                 let c3 = 0.5 * (g[x] - a[x]);
@@ -814,7 +875,12 @@ pub fn render_field(k: &Kernels, chunk: &mut Chunk, s: &mut Scratch) {
     cs.phase.resize(n, 0.0);
     if cs.refw != w || cs.refc.len() != GN {
         cs.refw = w;
-        cs.refc = (0..GN).map(|g| { let (sn, cn) = (-(w * g as f64)).sin_cos(); (cn as f32, sn as f32) }).collect();
+        cs.refc = (0..GN)
+            .map(|g| {
+                let (sn, cn) = (-(w * g as f64)).sin_cos();
+                (cn as f32, sn as f32)
+            })
+            .collect();
     }
     cs.amp.resize(n, 0.0);
     // 1. TBC onto the grid, blanking at 0
@@ -831,7 +897,9 @@ pub fn render_field(k: &Kernels, chunk: &mut Chunk, s: &mut Scratch) {
     // 2. burst phase per line against the fixed reference e^{j w g}
     for (i, j) in chunk.jobs.iter().enumerate() {
         let row = &cs.grid[i * GN..(i + 1) * GN];
-        let b0 = (chunk.burst.0 as f64 - (j.x0 - PAD as f64)).round().max(0.0) as usize;
+        let b0 = (chunk.burst.0 as f64 - (j.x0 - PAD as f64))
+            .round()
+            .max(0.0) as usize;
         let b1 = (b0 + chunk.burst.1 - chunk.burst.0).min(GN);
         let mean = row[b0..b1].iter().sum::<f32>() / (b1 - b0) as f32;
         let (mut br, mut bi) = (0f64, 0f64);
@@ -860,7 +928,15 @@ pub fn render_field(k: &Kernels, chunk: &mut Chunk, s: &mut Scratch) {
     }
     let coherent = ne > 20 && (e2 / ne as f64).sqrt() < 0.2;
     // (not coherent: the 1-D band-pass on the grid; the tape comb below refines it)
-    let sep_grid = if coherent { if chunk.sep == Sep::OneD { Sep::OneD } else { Sep::Transform } } else { Sep::OneD };
+    let sep_grid = if coherent {
+        if chunk.sep == Sep::OneD {
+            Sep::OneD
+        } else {
+            Sep::Transform
+        }
+    } else {
+        Sep::OneD
+    };
     let sep = chunk.sep;
     // smoothed phase: lines n-R .. n+R, the advance taken out
     let raw_phase = cs.phase.clone();
@@ -942,14 +1018,26 @@ pub fn render_field(k: &Kernels, chunk: &mut Chunk, s: &mut Scratch) {
                 let (pseq, pep, ppar) = (fg.seq, fg.epoch, fg.parity);
                 k.hist.publish(fg);
                 if sep == Sep::Transform3d {
-                    let me = FieldGrid { seq: pseq, epoch: pep, parity: ppar, coherent, rows: Vec::new(), grid: Vec::new(), phase: Vec::new() };
+                    let me = FieldGrid {
+                        seq: pseq,
+                        epoch: pep,
+                        parity: ppar,
+                        coherent,
+                        rows: Vec::new(),
+                        grid: Vec::new(),
+                        phase: Vec::new(),
+                    };
                     comb3d(chunk, cs, &k.hist, &me);
                 }
             }
             Sep::OneD | Sep::Transform3d => {
                 k.hist.publish(fg);
                 for i in 0..n {
-                    fir_same(&cs.grid[i * GN..(i + 1) * GN], &ck.bp, &mut cs.chroma[i * GN..(i + 1) * GN]);
+                    fir_same(
+                        &cs.grid[i * GN..(i + 1) * GN],
+                        &ck.bp,
+                        &mut cs.chroma[i * GN..(i + 1) * GN],
+                    );
                 }
             }
         }
@@ -963,30 +1051,30 @@ pub fn render_field(k: &Kernels, chunk: &mut Chunk, s: &mut Scratch) {
     let mut zi = vec![0f32; GN];
     let mut comb = false;
     if coherent {
-    for (i, j) in chunk.jobs.iter().enumerate() {
-        let ch = &cs.chroma[i * GN..(i + 1) * GN];
-        // r = 2 z e^{-j phi}: z = chroma e^{-j w g}
-        let (ps, pc) = (-cs.phase[i]).sin_cos();
-        let (ps, pc) = (2.0 * ps as f32, 2.0 * pc as f32);
-        for g in 0..GN {
-            // e^{-j w g} e^{-j phi}
-            let (rr, ri) = cs.refc[g];
-            let (er, ei) = (rr * pc - ri * ps, rr * ps + ri * pc);
-            zr[g] = ch[g] * er;
-            zi[g] = ch[g] * ei;
-        }
-        for m in 0..nuv {
-            let g = PAD + 2 * m;
-            let (mut ar, mut ai) = (0f32, 0f32);
-            for (t, &c) in ck.lpf.iter().enumerate() {
-                let x = g + t - h;
-                ar += zr[x] * c;
-                ai += zi[x] * c;
+        for (i, j) in chunk.jobs.iter().enumerate() {
+            let ch = &cs.chroma[i * GN..(i + 1) * GN];
+            // r = 2 z e^{-j phi}: z = chroma e^{-j w g}
+            let (ps, pc) = (-cs.phase[i]).sin_cos();
+            let (ps, pc) = (2.0 * ps as f32, 2.0 * pc as f32);
+            for g in 0..GN {
+                // e^{-j w g} e^{-j phi}
+                let (rr, ri) = cs.refc[g];
+                let (er, ei) = (rr * pc - ri * ps, rr * ps + ri * pc);
+                zr[g] = ch[g] * er;
+                zi[g] = ch[g] * ei;
             }
-            cs.pu[i * nuv + m] = -ai;
-            cs.pv[i * nuv + m] = ar * j.s as f32;
+            for m in 0..nuv {
+                let g = PAD + 2 * m;
+                let (mut ar, mut ai) = (0f32, 0f32);
+                for (t, &c) in ck.lpf.iter().enumerate() {
+                    let x = g + t - h;
+                    ar += zr[x] * c;
+                    ai += zi[x] * c;
+                }
+                cs.pu[i * nuv + m] = -ai;
+                cs.pv[i * nuv + m] = ar * j.s as f32;
+            }
         }
-    }
     } else {
         // Not locked to the lines (a VCR): chroma demodulated in raw sample time against the serial
         // stage's burst-locked oscillator (render::line_uv, as for S-Video), from the band-passed
@@ -1051,7 +1139,10 @@ pub fn render_field(k: &Kernels, chunk: &mut Chunk, s: &mut Scratch) {
                 (cs.pu[i * nuv + m], cs.pv[i * nuv + m])
             };
             let (cb, cr) = if j.colour {
-                ((128.0 + u * j.ku).round().clamp(1.0, 254.0) as u32, (128.0 + v * j.kv).round().clamp(1.0, 254.0) as u32)
+                (
+                    (128.0 + u * j.ku).round().clamp(1.0, 254.0) as u32,
+                    (128.0 + v * j.kv).round().clamp(1.0, 254.0) as u32,
+                )
             } else {
                 (128, 128)
             };
@@ -1129,7 +1220,13 @@ mod edge {
         }
         let mut out = vec![0f32; n * GN];
         transform(&k, &g, n, &mut out);
-        let rms = |i: usize| ((250..350).map(|x| (out[i * GN + x] - g[i * GN + x]).powi(2)).sum::<f32>() / 100.0).sqrt();
+        let rms = |i: usize| {
+            ((250..350)
+                .map(|x| (out[i * GN + x] - g[i * GN + x]).powi(2))
+                .sum::<f32>()
+                / 100.0)
+                .sqrt()
+        };
         for i in (8..24).chain(41..56) {
             assert!(rms(i) < 0.5, "line {i}: {}", rms(i));
         }

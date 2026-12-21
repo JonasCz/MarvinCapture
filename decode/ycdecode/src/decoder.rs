@@ -540,7 +540,12 @@ impl Decoder {
 
     /// Picture options can change while running; the standard, input and Y phase cannot.
     pub fn set_config(&mut self, cfg: Config) {
-        let (std, input, yp, th) = (self.cfg.standard, self.cfg.input, self.cfg.y_phase, self.cfg.threads);
+        let (std, input, yp, th) = (
+            self.cfg.standard,
+            self.cfg.input,
+            self.cfg.y_phase,
+            self.cfg.threads,
+        );
         self.cfg = cfg;
         self.cfg.standard = std;
         self.cfg.input = input;
@@ -562,7 +567,11 @@ impl Decoder {
 
     pub fn status(&mut self) -> Status {
         let mut s = self.stats.clone();
-        s.y_phase = if self.phase_known { self.phase as i32 } else { -1 };
+        s.y_phase = if self.phase_known {
+            self.phase as i32
+        } else {
+            -1
+        };
         s.h_locked = self.hlock;
         s.v_locked = self.vlock;
         s.colour = self.colour;
@@ -570,7 +579,11 @@ impl Decoder {
         s.sync_tip = self.tip;
         s.blanking = self.blank;
         s.burst = self.amp as f32;
-        s.jitter_rms = if self.jit_n > 0 { (self.jit_acc / self.jit_n as f64).sqrt() as f32 } else { 0.0 };
+        s.jitter_rms = if self.jit_n > 0 {
+            (self.jit_acc / self.jit_n as f64).sqrt() as f32
+        } else {
+            0.0
+        };
         s.line_period = self.period as f32;
         s.tip_clip = self.tip_clip;
         s.white_clip = self.white_clip;
@@ -656,7 +669,8 @@ impl Decoder {
         // the last picture line, for the delay line of the next chunk's first
         if let Some(j) = self.chunk.jobs.last() {
             self.last_row_c.clear();
-            self.last_row_c.extend_from_slice(&self.chunk.data[j.c_at as usize..(j.c_at + j.c_len) as usize]);
+            self.last_row_c
+                .extend_from_slice(&self.chunk.data[j.c_at as usize..(j.c_at + j.c_len) as usize]);
             self.last_row = Some(j.clone());
         }
         if self.chunk.composite {
@@ -684,7 +698,8 @@ impl Decoder {
                 Op::Row(i) => {
                     let i = *i as usize;
                     let r = c.jobs[i].frow as usize;
-                    self.frame[r * row_bytes..(r + 1) * row_bytes].copy_from_slice(&c.out[i * row_bytes..(i + 1) * row_bytes]);
+                    self.frame[r * row_bytes..(r + 1) * row_bytes]
+                        .copy_from_slice(&c.out[i * row_bytes..(i + 1) * row_bytes]);
                 }
                 Op::Emit(e) => {
                     let height = self.g.act_lines * 2;
@@ -706,7 +721,15 @@ impl Decoder {
                     buf.extend_from_slice(&self.frame);
                     let f = Arc::new(buf);
                     self.last_frame = Some(f.clone());
-                    self.out.push_back(Frame { yuyv: f, width: WIDTH, height, pair_pos: e.pair_pos, index: e.index, flags: e.flags, stale: e.stale });
+                    self.out.push_back(Frame {
+                        yuyv: f,
+                        width: WIDTH,
+                        height,
+                        pair_pos: e.pair_pos,
+                        index: e.index,
+                        flags: e.flags,
+                        stale: e.stale,
+                    });
                 }
             }
         }
@@ -747,7 +770,9 @@ impl Decoder {
                     prof[k] += self.det[l * pl + 2 * k + p] as f32;
                 }
             }
-            let sm: Vec<f32> = (0..n).map(|k| (0..9).map(|i| prof[(k + n + i - 4) % n]).sum::<f32>() / (9.0 * 64.0)).collect();
+            let sm: Vec<f32> = (0..n)
+                .map(|k| (0..9).map(|i| prof[(k + n + i - 4) % n]).sum::<f32>() / (9.0 * 64.0))
+                .collect();
             let mut sorted = sm.clone();
             sorted.sort_by(|a, b| a.partial_cmp(b).unwrap());
             dips[p] = sorted[n / 2] - sorted[0];
@@ -787,7 +812,10 @@ impl Decoder {
         let b = hi + 1 - self.base as i64;
         if a >= 0 && b <= self.y.len() as i64 && lo < hi {
             let y = &self.y[a as usize..b as usize];
-            out.extend(y.windows(3).map(|w| (w[0] as f32 + 2.0 * w[1] as f32 + w[2] as f32) * 0.25));
+            out.extend(
+                y.windows(3)
+                    .map(|w| (w[0] as f32 + 2.0 * w[1] as f32 + w[2] as f32) * 0.25),
+            );
         } else {
             out.extend((lo..hi).map(|p| self.yf(p)));
         }
@@ -799,7 +827,10 @@ impl Decoder {
         let (ia, ib) = (a - self.base as i64, b - self.base as i64);
         if ia >= 0 && ib <= self.y.len() as i64 && ia <= ib {
             // integer sums: exact, so the same as adding the codes one by one as floats (< 2^24)
-            s = self.y[ia as usize..ib as usize].iter().map(|&v| v as u32).sum::<u32>() as f32;
+            s = self.y[ia as usize..ib as usize]
+                .iter()
+                .map(|&v| v as u32)
+                .sum::<u32>() as f32;
         } else {
             for i in a..b {
                 s += self.yat(i);
@@ -916,7 +947,11 @@ impl Decoder {
                 self.started = true;
             }
             // acquisition confirms a pulse by the next line's: a line more of input
-            let ahead = if self.miss_run >= ACQ_MISSES { 2.5 } else { 1.25 };
+            let ahead = if self.miss_run >= ACQ_MISSES {
+                2.5
+            } else {
+                1.25
+            };
             if self.cur + self.period * ahead + margin + 16.0 > end {
                 break;
             }
@@ -954,7 +989,13 @@ impl Decoder {
         let mut measured = false;
         let mut hit = false;
         if self.miss_run < ACQ_MISSES {
-            let found = self.find_edge(pred, w).or_else(|| if narrow { self.find_edge(pred, 200.0) } else { None });
+            let found = self.find_edge(pred, w).or_else(|| {
+                if narrow {
+                    self.find_edge(pred, 200.0)
+                } else {
+                    None
+                }
+            });
             if let Some(t) = found {
                 let d = t - pred;
                 measured = true;
@@ -1033,7 +1074,12 @@ impl Decoder {
             if !measured {
                 eprintln!("miss f{} l{}", self.field, self.fline + 1);
             } else if start_next.is_some() {
-                eprintln!("jump f{} l{} {:+.1}", self.field, self.fline + 1, start_next.unwrap() - pred);
+                eprintln!(
+                    "jump f{} l{} {:+.1}",
+                    self.field,
+                    self.fline + 1,
+                    start_next.unwrap() - pred
+                );
             }
         }
         // the period relaxes towards nominal while coasting
@@ -1056,12 +1102,14 @@ impl Decoder {
         let sl = self.slice();
 
         // levels, from ordinary hsync lines (the pulse is still low at 40, over at 75)
-        let normal = measured
-            && self.yat((cur + 40.0) as i64) < sl
-            && self.yat((cur + 75.0) as i64) > sl;
+        let normal =
+            measured && self.yat((cur + 40.0) as i64) < sl && self.yat((cur + 75.0) as i64) > sl;
         if normal {
             let tip = self.mean_y(cur + 12.0, cur + 50.0);
-            let blank = self.mean_y(cur + self.g.blank_win.0 as f64, cur + self.g.blank_win.1 as f64);
+            let blank = self.mean_y(
+                cur + self.g.blank_win.0 as f64,
+                cur + self.g.blank_win.1 as f64,
+            );
             if blank - tip > 12.0 {
                 self.tip += 0.02 * (tip - self.tip);
                 self.blank += 0.02 * (blank - self.blank);
@@ -1102,7 +1150,8 @@ impl Decoder {
                                 best = Some(n);
                             }
                         }
-                        best.filter(|_| bd < g_line / 3.0).map(|n| (f, (self.line_no - n) as i32))
+                        best.filter(|_| bd < g_line / 3.0)
+                            .map(|n| (f, (self.line_no - n) as i32))
                     }
                     None if !self.vtrust => Some((wf, (self.line_no - wline) as i32)),
                     None => None,
@@ -1135,7 +1184,8 @@ impl Decoder {
         let broad = |h: usize| {
             let a = cur + h as f64 * half;
             self.mean_y(a + 100.0 * sc, a + 300.0 * sc) < sl
-                && (self.count_above(a + 300.0 * sc, a + 500.0 * sc, sl) >= 16 || self.mean_y(a + 300.0 * sc, a + 400.0 * sc) < sl)
+                && (self.count_above(a + 300.0 * sc, a + 500.0 * sc, sl) >= 16
+                    || self.mean_y(a + 300.0 * sc, a + 400.0 * sc) < sl)
         };
         let broad = [broad(0), broad(1)];
         for (h, &b) in broad.iter().enumerate() {
@@ -1149,7 +1199,8 @@ impl Decoder {
                     // first field: broad from the start of its line 0 (PAL line 1); second: from
                     // the middle of its line 0 (PAL line 313). Decided a few lines on, from the
                     // pulses around them (`vsync_pulses`).
-                    let at = cur - (self.line_no - self.broad_start_line) as f64 * g_line + self.broad_start_half as f64 * g_line / 2.0;
+                    let at = cur - (self.line_no - self.broad_start_line) as f64 * g_line
+                        + self.broad_start_half as f64 * g_line / 2.0;
                     self.vpend = Some((at, self.broad_start_half, self.broad_start_line));
                 }
             } else {
@@ -1170,7 +1221,12 @@ impl Decoder {
         }
         let has_burst = self.fline >= 7 && self.fline <= self.g.field_len[self.field] - 2;
         if active || has_burst {
-            self.decode_line(cur, nxt, if active { Some(row as usize) } else { None }, has_burst);
+            self.decode_line(
+                cur,
+                nxt,
+                if active { Some(row as usize) } else { None },
+                has_burst,
+            );
         } else {
             self.prev_beta = None;
             self.prev_beta2 = None;
@@ -1234,9 +1290,14 @@ impl Decoder {
                 && near(pulses[i + 1].0 - pulses[i].0, half)
                 && near(pulses[i + 2].0 - pulses[i + 1].0, half)
         });
-        // else one block (a VCR's: no equalizing pulses before it, two after; measured on a
-        // Studio 510-USB's composite from a VHS deck)
-        let block = if first.is_none() { (0..n).find(|&i| kind(pulses[i].1) == 4) } else { None };
+        // else one block, 2-9 lines at sync level without serrations (a VHS tape's: no equalizing
+        // pulses before it, two after; measured on a Studio 510-USB's composite; vhs-decode needs
+        // --fallback_vsync for the same tape's RF)
+        let block = if first.is_none() {
+            (0..n).find(|&i| kind(pulses[i].1) == 4)
+        } else {
+            None
+        };
         let first = first.or(block);
         let res = first.and_then(|i0| {
             let mut last = i0;
@@ -1257,39 +1318,75 @@ impl Decoder {
             while j > 0 && kind(pulses[j - 1].1) == 0 {
                 j -= 1;
             }
-            let pre = if j < i0 && j > 0 && kind(pulses[j - 1].1) == 1 { vote(pulses[j].0 - pulses[j - 1].0) } else { None };
+            let pre = if j < i0 && j > 0 && kind(pulses[j - 1].1) == 1 {
+                vote(pulses[j].0 - pulses[j - 1].0)
+            } else {
+                None
+            };
             // after: equalizing pulses on to an hsync
             let mut k = last;
             while k + 1 < n && kind(pulses[k + 1].1) == 0 {
                 k += 1;
             }
-            let post = if k > last && k + 1 < n && kind(pulses[k + 1].1) == 1 { vote(pulses[k + 1].0 - pulses[k].0) } else { None };
+            let post = if k > last && k + 1 < n && kind(pulses[k + 1].1) == 1 {
+                vote(pulses[k + 1].0 - pulses[k].0)
+            } else {
+                None
+            };
             // (NTSC: the equalizing pulses after the broad ones end half a line later than PAL's
             // against the hsync after them: that vote is the other way round)
-            let post = if self.g.post_flip { post.map(|v| v ^ 1) } else { post };
+            let post = if self.g.post_flip {
+                post.map(|v| v ^ 1)
+            } else {
+                post
+            };
+            let b0 = pulses[i0].0 as f64;
+            if block.is_some() {
+                // (vhs-decode's fallback vsync, the same idea: line 0 is the last line start before
+                // the block, on the grid of the hsync after its pulses, or of the last one before
+                // it; where the SAA7113 puts it too. The field from the pulses after it; without
+                // them from where on its line the block starts, as the broad pulses would: that
+                // tape's starts a third of a line in, the other field's half a line later)
+                let h = if k > last && k + 1 < n && kind(pulses[k + 1].1) == 1 {
+                    pulses[k + 1].0 as f64
+                } else {
+                    let hb = (0..i0).rev().find(|&j| kind(pulses[j].1) == 1)?;
+                    pulses[hb].0 as f64
+                };
+                let line0 = h + ((b0 - h) / p).floor() * p;
+                let field = match (pre, post) {
+                    (Some(x), Some(y)) if x == y => x,
+                    (Some(x), None) | (None, Some(x)) => x,
+                    (None, None) => {
+                        let mid = b0 - line0 >= half;
+                        self.g.broad_mid.iter().position(|&m| m == mid)?
+                    }
+                    _ => return None,
+                };
+                return Some((field, line0));
+            }
             let field = match (pre, post) {
                 (Some(x), Some(y)) if x == y => x,
                 (Some(x), None) | (None, Some(x)) => x,
                 _ => return None,
             };
-            let b0 = pulses[i0].0 as f64;
-            let line0 = if self.g.broad_mid[field] { b0 - half } else { b0 };
-            if block.is_some() {
-                // the block starts off the line grid (that deck: a third of a line late): its line
-                // 0 is the last line start before it, on the grid of the hsync after its pulses
-                // (as the SAA7113 places it; the hsync is there: the field needs `post`, `pre`
-                // has no equalizing pulses to read)
-                if k > last && k + 1 < n && kind(pulses[k + 1].1) == 1 {
-                    let h = pulses[k + 1].0 as f64;
-                    return Some((field, h - ((h - line0) / p).ceil() * p));
-                }
-                return None;
-            }
+            let line0 = if self.g.broad_mid[field] {
+                b0 - half
+            } else {
+                b0
+            };
             Some((field, line0))
         });
         self.vpulse = pulses;
         if self.vdebug && res.is_none() {
-            eprintln!("{:9.4} s vertical sync pulses not readable: the half-line guess {:?}", self.cur / 13.5e6, self.vpulse.iter().map(|&(p, w)| (p - at as i64, w)).collect::<Vec<_>>());
+            eprintln!(
+                "{:9.4} s vertical sync pulses not readable: the half-line guess {:?}",
+                self.cur / 13.5e6,
+                self.vpulse
+                    .iter()
+                    .map(|&(p, w)| (p - at as i64, w))
+                    .collect::<Vec<_>>()
+            );
         }
         res
     }
@@ -1329,7 +1426,11 @@ impl Decoder {
                 self.fld_hits,
                 if self.fld_vsync { "seen" } else { "coast" },
                 if unlocked { "UNLOCKED" } else { "ok" },
-                if self.vtrust { "" } else { " (timing not found yet)" }
+                if self.vtrust {
+                    ""
+                } else {
+                    " (timing not found yet)"
+                }
             );
         }
         self.fld_lines = 0;
@@ -1393,7 +1494,13 @@ impl Decoder {
                     fline,
                     self.field,
                     self.fline,
-                    if confirmed { ", confirmed" } else if near { ", near" } else { ", acquiring" }
+                    if confirmed {
+                        ", confirmed"
+                    } else if near {
+                        ", near"
+                    } else {
+                        ", acquiring"
+                    }
                 );
             }
             self.vbad = 0;
@@ -1438,7 +1545,11 @@ impl Decoder {
             self.stats.frames_dropped += 1;
             return;
         }
-        let repeats = if self.emitted { (idx - self.last_index - 1).min(50) as u32 } else { 0 };
+        let repeats = if self.emitted {
+            (idx - self.last_index - 1).min(50) as u32
+        } else {
+            0
+        };
         self.stats.frames_repeated += repeats as u64;
         self.stats.frames_out += repeats as u64 + 1;
         let height = self.g.act_lines * 2;
@@ -1476,7 +1587,10 @@ impl Decoder {
         let b = self.base as i64;
         let ix = |p: f64| ((p as i64) - b).clamp(0, self.y.len() as i64 - 1) as usize;
         let (t0, t1) = (ix(cur + 12.0), ix(cur + 50.0));
-        let (a0, a1) = (ix(cur + self.g.act_x0), ix(cur + self.g.act_x0 + WIDTH as f64));
+        let (a0, a1) = (
+            ix(cur + self.g.act_x0),
+            ix(cur + self.g.act_x0 + WIDTH as f64),
+        );
         let tips = &self.y[t0..t1];
         self.st_tip_n += tips.len() as u64;
         self.st_tip_clip += tips.iter().map(|&v| (v <= 1) as u32).sum::<u32>() as u64;
@@ -1524,7 +1638,15 @@ impl Decoder {
 
     /// This line's chroma in segments, against the oscillator and turned back by the burst's
     /// phase `beta`.
-    fn segments(&self, cur: f64, step: f64, delay: f64, dc: f32, w: f64, beta: f64) -> [(f64, f64); NSEG] {
+    fn segments(
+        &self,
+        cur: f64,
+        step: f64,
+        delay: f64,
+        dc: f32,
+        w: f64,
+        beta: f64,
+    ) -> [(f64, f64); NSEG] {
         let mut out = [(0f64, 0f64); NSEG];
         let (sb, cb) = beta.sin_cos();
         for (q, o) in out.iter_mut().enumerate() {
@@ -1544,7 +1666,10 @@ impl Decoder {
                 }
                 k += 4;
             }
-            let (r, i) = ((nr[0] + nr[1]) + (nr[2] + nr[3]), (ni[0] + ni[1]) + (ni[2] + ni[3]));
+            let (r, i) = (
+                (nr[0] + nr[1]) + (nr[2] + nr[3]),
+                (ni[0] + ni[1]) + (ni[2] + ni[3]),
+            );
             *o = (r * cb + i * sb, i * cb - r * sb);
         }
         out
@@ -1602,7 +1727,10 @@ impl Decoder {
             }
             k += 4;
         }
-        let (nr, ni) = ((nr[0] + nr[1]) + (nr[2] + nr[3]), (ni[0] + ni[1]) + (ni[2] + ni[3]));
+        let (nr, ni) = (
+            (nr[0] + nr[1]) + (nr[2] + nr[3]),
+            (ni[0] + ni[1]) + (ni[2] + ni[3]),
+        );
         let cnt = (nb1 - nb0).max(1) as f64;
         let (nr, ni) = (2.0 * nr / cnt, 2.0 * ni / cnt);
         if (nr * nr + ni * ni).sqrt() > 2.0 {
@@ -1638,7 +1766,16 @@ impl Decoder {
 
     /// A composite line (picture or context) into the field chunk.
     #[allow(clippy::too_many_arguments)]
-    fn composite_job(&mut self, cur: f64, step: f64, x0: f64, k0: i64, n: usize, row: Option<usize>, ch: ChromaRef) {
+    fn composite_job(
+        &mut self,
+        cur: f64,
+        step: f64,
+        x0: f64,
+        k0: i64,
+        n: usize,
+        row: Option<usize>,
+        ch: ChromaRef,
+    ) {
         let (ku, kv, ky, yoff) = self.scales();
         let pal = self.cfg.standard == Standard::Pal;
         let height = self.g.act_lines * 2;
@@ -1716,15 +1853,25 @@ impl Decoder {
         // in raw time the burst is steady; in the TBC'd grid every line's timing error (a tenth of a
         // sample is 12 degrees of carrier) would become hue noise.
         let composite = self.cfg.input == Input::Composite;
-        let delay = if composite { 0.0 } else { self.cfg.chroma_delay as f64 };
+        let delay = if composite {
+            0.0
+        } else {
+            self.cfg.chroma_delay as f64
+        };
         let cstart = cur + C0 as f64 * step + delay;
         let cend = cur + C1 as f64 * step + delay;
         let (k0, k1) = if composite {
             // the composite grid (composite.rs): PAD samples before active sample 0 .. TAIL after
             let ys = cur + x0 * step;
-            ((ys - PAD as f64 * step).floor() as i64 - TAPS as i64, (ys + (WIDTH + TAIL) as f64 * step).ceil() as i64 + TAPS as i64)
+            (
+                (ys - PAD as f64 * step).floor() as i64 - TAPS as i64,
+                (ys + (WIDTH + TAIL) as f64 * step).ceil() as i64 + TAPS as i64,
+            )
         } else {
-            (cstart.floor() as i64 - TAPS as i64, cend.ceil() as i64 + TAPS as i64)
+            (
+                cstart.floor() as i64 - TAPS as i64,
+                cend.ceil() as i64 + TAPS as i64,
+            )
         };
         let dc = {
             let mut sum = 0f32;
@@ -1759,7 +1906,11 @@ impl Decoder {
             let mut i = d0;
             while i < need {
                 for l in 0..4.min(need - i) {
-                    let raw = if direct { self.c[a as usize + i + l] as f32 } else { self.cat(k0 + (i + l) as i64) };
+                    let raw = if direct {
+                        self.c[a as usize + i + l] as f32
+                    } else {
+                        self.cat(k0 + (i + l) as i64)
+                    };
                     let v = (raw - dc) as f64;
                     self.rzr[i + l] = (v * cr[l]) as f32;
                     self.rzi[i + l] = (v * ci[l]) as f32;
@@ -1775,7 +1926,14 @@ impl Decoder {
         let (mut br, mut bi) = (0f64, 0f64);
         {
             let [zr, zi] = &mut self.zb;
-            self.pipe.kernels().sinc.run([&self.rzr, &self.rzi], k0 as f64, cstart, step, b0 - C0, [&mut zr[..nb], &mut zi[..nb]]);
+            self.pipe.kernels().sinc.run(
+                [&self.rzr, &self.rzi],
+                k0 as f64,
+                cstart,
+                step,
+                b0 - C0,
+                [&mut zr[..nb], &mut zi[..nb]],
+            );
             for j in 0..b1 - b0 {
                 br += self.zb[0][j] as f64;
                 bi += self.zb[1][j] as f64;
@@ -1805,7 +1963,11 @@ impl Decoder {
         // line to the next against a continuous carrier) votes on its phase
         self.s = -self.s;
         // The burst of the next line (it is in already): for the V switch and the ramp below.
-        let bnext = if valid { self.next_burst(nxt, step, delay, dc, w) } else { None };
+        let bnext = if valid {
+            self.next_burst(nxt, step, delay, dc, w)
+        } else {
+            None
+        };
         if valid && consecutive && steady {
             if let (Some(pb), Some(bn)) = (self.prev_beta, bnext) {
                 // The swing against the mean of the lines before and after (whose swing is the
@@ -1824,7 +1986,11 @@ impl Decoder {
         let mut meas_this = None;
         if valid {
             // the carrier's phase against the oscillator, from this burst
-            let meas_phi = if pal { beta - PI / 2.0 + PI / 4.0 * self.s } else { beta - PI / 2.0 };
+            let meas_phi = if pal {
+                beta - PI / 2.0 + PI / 4.0 * self.s
+            } else {
+                beta - PI / 2.0
+            };
             meas_this = Some(meas_phi);
             if !self.pll_on {
                 self.phi = meas_phi;
@@ -1848,7 +2014,10 @@ impl Decoder {
                 self.prev_d2 = d2;
                 if let (Some(d), true) = (d2, steady) {
                     let (sn, cs) = d.sin_cos();
-                    self.avg_d2 = (self.avg_d2.0 + 0.05 * (cs - self.avg_d2.0), self.avg_d2.1 + 0.05 * (sn - self.avg_d2.1));
+                    self.avg_d2 = (
+                        self.avg_d2.0 + 0.05 * (cs - self.avg_d2.0),
+                        self.avg_d2.1 + 0.05 * (sn - self.avg_d2.1),
+                    );
                 }
                 let jittery = self.pjit.sqrt() > 0.3;
                 self.phi = wrap(self.phi + if jittery { e } else { 0.8 * e });
@@ -1879,9 +2048,14 @@ impl Decoder {
                 // cycles a line): after a recording's start the FLL can sit turns away.
                 let agrees = |c: &f64| {
                     let (r, i) = self.avg_d2;
-                    c.abs() < 6.0 * PI && (r * r + i * i).sqrt() > 0.3 && wrap(2.0 * c - i.atan2(r)).abs() < 0.35
+                    c.abs() < 6.0 * PI
+                        && (r * r + i * i).sqrt() > 0.3
+                        && wrap(2.0 * c - i.atan2(r)).abs() < 0.35
                 };
-                if let Some(c) = self.seg_freq(step, nxt - cur).filter(|c| self.pjit.sqrt() > TBE_JIT && agrees(c)) {
+                if let Some(c) = self
+                    .seg_freq(step, nxt - cur)
+                    .filter(|c| self.pjit.sqrt() > TBE_JIT && agrees(c))
+                {
                     let cand = self.f + c / (2.0 * PI * self.g.line);
                     self.fref = cand;
                     if ((cand - self.f) * self.g.line).abs() < 0.25 {
@@ -1913,10 +2087,16 @@ impl Decoder {
                     }
                 };
                 if self.debug && std::env::var_os("YCDEC_CHROMA").is_some() {
-                    eprintln!("   fll picture {:.6} fe {:+.1} e {:+.1}", self.fref, fe.to_degrees(), e.to_degrees());
+                    eprintln!(
+                        "   fll picture {:.6} fe {:+.1} e {:+.1}",
+                        self.fref,
+                        fe.to_degrees(),
+                        e.to_degrees()
+                    );
                 }
                 let (e, fe) = if steady { (e, fe) } else { (0.0, 0.0) };
-                self.f = (self.f + (0.002 * e + 0.05 * fe) / (2.0 * PI * self.g.line)).clamp(self.g.fsc * 0.99, self.g.fsc * 1.01);
+                self.f = (self.f + (0.002 * e + 0.05 * fe) / (2.0 * PI * self.g.line))
+                    .clamp(self.g.fsc * 0.99, self.g.fsc * 1.01);
             }
             self.amp += 0.05 * (amp - self.amp);
             self.burst_miss = 0;
@@ -1930,7 +2110,11 @@ impl Decoder {
                 self.pll_on = false;
             }
         }
-        if self.debug && std::env::var_os("YCDEC_CHROMA").is_some() && self.fline >= 20 && self.fline < 300 {
+        if self.debug
+            && std::env::var_os("YCDEC_CHROMA").is_some()
+            && self.fline >= 20
+            && self.fline < 300
+        {
             eprintln!("{:.5} s f{} l{} s{:+} amp{:.1} beta{:+.1} phi{:+.1} f{:.6} vote{:.2} jit{:.2} steady{} len{:.2}", self.cur / 13.5e6, self.field, self.fline, self.s, amp, beta.to_degrees(), self.phi.to_degrees(), self.f, self.vote, self.pjit.sqrt(), self.unsteady == 0, nxt - cur);
         }
         // (the picture's measure is for sources with a time base error only, see below: a
@@ -1955,7 +2139,11 @@ impl Decoder {
             self.prev_seg = None;
             self.prev_seg2 = None;
         }
-        self.prev_beta2 = if valid && consecutive { self.prev_beta } else { None };
+        self.prev_beta2 = if valid && consecutive {
+            self.prev_beta
+        } else {
+            None
+        };
         self.prev_beta = if valid { Some(beta) } else { None };
 
         // The carrier's frequency within this line: the next line's burst (its samples are in
@@ -1965,7 +2153,11 @@ impl Decoder {
         let bc = (b0 + b1) as f64 / 2.0;
         let mut ramp = 0.0;
         if let (Some(m_this), Some(bn)) = (meas_this, bnext) {
-            let m_next = if pal { bn - PI / 2.0 - PI / 4.0 * self.s } else { bn - PI / 2.0 };
+            let m_next = if pal {
+                bn - PI / 2.0 - PI / 4.0 * self.s
+            } else {
+                bn - PI / 2.0
+            };
             let d = wrap(m_next - m_this);
             if d.abs() < PI / 2.0 {
                 ramp = d / self.g.line;
@@ -1978,7 +2170,22 @@ impl Decoder {
         }
 
         if composite {
-            self.composite_job(cur, step, x0, k0, n, row, ChromaRef { cstart, th0, w, ramp, bc, dc });
+            self.composite_job(
+                cur,
+                step,
+                x0,
+                k0,
+                n,
+                row,
+                ChromaRef {
+                    cstart,
+                    th0,
+                    w,
+                    ramp,
+                    bc,
+                    dc,
+                },
+            );
             return;
         }
         let row = match row {

@@ -203,7 +203,8 @@ if(EXISTS ${CMAKE_SOURCE_DIR}/src/engine/pin_session.c)
 
         # the analog source on acap / araw against a model of the unit (open sequence, run with a
         # synthetic stream through the reader thread and the ring, controls, araw with a fake decoder)
-        add_executable(test_pin_asrc tests/engine/test_pin_asrc.c)
+        # pin_api.c: pin_strerror (pin_aplayout -> pin_session, since the loop-through set-up)
+        add_executable(test_pin_asrc tests/engine/test_pin_asrc.c src/api/pin_api.c)
         target_link_libraries(test_pin_asrc PRIVATE pinnacle_engine)
         target_include_directories(test_pin_asrc PRIVATE ${CMAKE_SOURCE_DIR}/tests/engine)
         add_test(NAME test_pin_asrc COMMAND test_pin_asrc)
@@ -401,6 +402,7 @@ if(EXISTS ${CMAKE_SOURCE_DIR}/src/api/pin_api.c)
             set(_pin_dec_built ${_pin_dec_prefix}marvindecode${CMAKE_SHARED_LIBRARY_SUFFIX})
             file(GLOB_RECURSE _pin_dec_sources CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/decode/ycdecode/src/*.rs)
             set(_pin_dec_outputs "")
+            set(_pin_dec_bins "")
             foreach(_lvl IN LISTS _pin_dec_levels)
                 if(_lvl STREQUAL "native")
                     set(_name ${_pin_dec_prefix}marvindecode${CMAKE_SHARED_LIBRARY_SUFFIX})
@@ -411,17 +413,32 @@ if(EXISTS ${CMAKE_SOURCE_DIR}/src/api/pin_api.c)
                 endif()
                 set(_tdir ${CMAKE_BINARY_DIR}/ycdecode-${_lvl})
                 set(_out ${CMAKE_BINARY_DIR}/decoder/${_name})
-                add_custom_command(OUTPUT ${_out}
+                # the last level (x86-64-v2, or native) also builds ycdec, the offline decoder for
+                # raw samples (MarvinCaptureCLI --write-raw-samples): a developer tool, next to
+                # MarvinFpgaTool in the build folder, not in dist
+                list(GET _pin_dec_levels -1 _pin_dec_last)
+                set(_bin_args "")
+                set(_bin_cmd "")
+                set(_bin_out "")
+                if(_lvl STREQUAL _pin_dec_last)
+                    set(_bin_args --bin ycdec)
+                    set(_bin_out ${CMAKE_BINARY_DIR}/ycdec${CMAKE_EXECUTABLE_SUFFIX})
+                    set(_bin_cmd COMMAND ${CMAKE_COMMAND} -E copy
+                        ${_tdir}/${_pin_dec_out_dir}/ycdec${CMAKE_EXECUTABLE_SUFFIX} ${_bin_out})
+                endif()
+                add_custom_command(OUTPUT ${_out} ${_bin_out}
                     COMMAND ${CMAKE_COMMAND} -E env "RUSTFLAGS=${_rflags}" CARGO_TARGET_DIR=${_tdir} ${_pin_dec_rustc_env}
-                        ${_pin_dec_cargo_cmd} build --release --lib ${_pin_dec_target_args}
+                        ${_pin_dec_cargo_cmd} build --release --lib ${_bin_args} ${_pin_dec_target_args}
                     COMMAND ${CMAKE_COMMAND} -E copy ${_tdir}/${_pin_dec_out_dir}/${_pin_dec_built} ${_out}
+                    ${_bin_cmd}
                     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}/decode/ycdecode
                     DEPENDS ${_pin_dec_sources} ${CMAKE_SOURCE_DIR}/decode/ycdecode/Cargo.toml
                     COMMENT "Building the software video decoder (${_lvl})"
                     VERBATIM)
                 list(APPEND _pin_dec_outputs ${_out})
+                list(APPEND _pin_dec_bins ${_bin_out})
             endforeach()
-            add_custom_target(marvindecode ALL DEPENDS ${_pin_dec_outputs})
+            add_custom_target(marvindecode ALL DEPENDS ${_pin_dec_outputs} ${_pin_dec_bins})
             # next to the core library, where pin_session_swdec() looks
             add_custom_command(TARGET marvindecode POST_BUILD
                 COMMAND ${CMAKE_COMMAND} -E copy_if_different ${_pin_dec_outputs} $<TARGET_FILE_DIR:marvin-core>

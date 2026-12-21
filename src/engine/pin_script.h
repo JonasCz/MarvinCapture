@@ -157,6 +157,7 @@ struct pin_script {
     char device[PIN_PATH_MAX];
     int has_device;
     char log_path[PIN_PATH_MAX];    /* --log: everything printed also goes into this file ("" none) */
+    char raw_samples[PIN_PATH_MAX]; /* --write-raw-samples BASE ("" none): pin_session_set_raw_samples */
     int help;
     int debug;
     int exit_when_done;

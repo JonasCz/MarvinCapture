@@ -2281,6 +2281,8 @@ void pin_preview_enable(pin_session_t *s, int enabled) { if (s) pin_previewer_en
 
 void pin_set_aspect(pin_session_t *s, pin_aspect_t aspect) { WATCHED_VOID(pin_session_set_aspect(s, aspect)); }
 
+pin_status_t pin_set_raw_samples(pin_session_t *s, const char *base) { WATCHED(pin_status_t, pin_session_set_raw_samples(s, base)); }
+
 void pin_fit_rect(int dar_num, int dar_den, int w, int h, int *x, int *y, int *rw, int *rh)
 {
     if (dar_num <= 0 || dar_den <= 0 || w <= 0 || h <= 0) {

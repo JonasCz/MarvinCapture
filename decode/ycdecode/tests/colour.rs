@@ -11,7 +11,13 @@ fn decode(input: Input, threads: usize, data: &[u8]) -> Vec<Vec<u8>> {
 }
 
 fn decode_sep(input: Input, threads: usize, data: &[u8], sep: Sep) -> Vec<Vec<u8>> {
-    let mut dec = Decoder::new(Config { threads, input, y_phase: Some(0), sep, ..Config::default() });
+    let mut dec = Decoder::new(Config {
+        threads,
+        input,
+        y_phase: Some(0),
+        sep,
+        ..Config::default()
+    });
     let mut out = Vec::new();
     for c in data.chunks(98_765) {
         dec.push(c);
@@ -69,7 +75,13 @@ fn uv(frame: &[u8], x0: usize, x1: usize, r0: usize, r1: usize) -> (f64, f64) {
 }
 
 fn check(input: Input, swing: f64) {
-    let prep = |d: Vec<u8>| if input == Input::Composite { composite_of(&d) } else { d };
+    let prep = |d: Vec<u8>| {
+        if input == Input::Composite {
+            composite_of(&d)
+        } else {
+            d
+        }
+    };
     let frames = if swing > 0.0 { 12 } else { 8 };
     let clean = decode(input, 2, &prep(synth(frames, |_| {})));
     let tape = decode(
@@ -147,13 +159,22 @@ fn tape_comb_luma_detail() {
                 }
             }
         }
-        ((c2 / nc).sqrt(), (y2 / ny - (y / ny).powi(2)).sqrt() * 2f64.sqrt())
+        (
+            (c2 / nc).sqrt(),
+            (y2 / ny - (y / ny).powi(2)).sqrt() * 2f64.sqrt(),
+        )
     };
     let comb = decode_sep(Input::Composite, 2, &data, Sep::Transform);
     let oned = decode_sep(Input::Composite, 2, &data, Sep::OneD);
     for (f, (a, b)) in comb.iter().zip(&oned).enumerate().skip(4) {
         let ((xc_a, y_a), (xc_b, y_b)) = (measure(a), measure(b));
-        assert!(xc_a < 0.4 * xc_b, "frame {f}: cross-colour comb {xc_a:.1} vs 1-D {xc_b:.1}");
-        assert!(y_a > 2.0 * y_b && y_a > 30.0, "frame {f}: 4 MHz luma comb {y_a:.1} vs 1-D {y_b:.1} (source ~66)");
+        assert!(
+            xc_a < 0.4 * xc_b,
+            "frame {f}: cross-colour comb {xc_a:.1} vs 1-D {xc_b:.1}"
+        );
+        assert!(
+            y_a > 2.0 * y_b && y_a > 30.0,
+            "frame {f}: 4 MHz luma comb {y_a:.1} vs 1-D {y_b:.1} (source ~66)"
+        );
     }
 }

@@ -89,9 +89,21 @@ pub struct McdDecoder {
 
 fn to_config(c: &McdConfig) -> Config {
     Config {
-        standard: if c.standard == 1 { Standard::Ntsc } else { Standard::Pal },
-        input: if c.input == 0 { Input::Composite } else { Input::SVideo },
-        y_phase: if c.y_phase == 0 || c.y_phase == 1 { Some(c.y_phase as usize) } else { None },
+        standard: if c.standard == 1 {
+            Standard::Ntsc
+        } else {
+            Standard::Pal
+        },
+        input: if c.input == 0 {
+            Input::Composite
+        } else {
+            Input::SVideo
+        },
+        y_phase: if c.y_phase == 0 || c.y_phase == 1 {
+            Some(c.y_phase as usize)
+        } else {
+            None
+        },
         chroma_delay: c.chroma_delay,
         h_offset: c.h_offset,
         saturation: c.saturation,
@@ -122,7 +134,11 @@ pub extern "C" fn mcd_abi_version() -> u32 {
 /// The CPU level this build was made for ("x86-64-v3", "x86-64-v2", "aarch64", ...).
 #[no_mangle]
 pub extern "C" fn mcd_cpu_level() -> *const c_char {
-    let s: &'static [u8] = if cfg!(all(target_arch = "x86_64", target_feature = "avx2", target_feature = "fma")) {
+    let s: &'static [u8] = if cfg!(all(
+        target_arch = "x86_64",
+        target_feature = "avx2",
+        target_feature = "fma"
+    )) {
         b"x86-64-v3\0"
     } else if cfg!(all(target_arch = "x86_64", target_feature = "sse4.2")) {
         b"x86-64-v2\0"
@@ -163,7 +179,13 @@ pub unsafe extern "C" fn mcd_create(cfg: *const McdConfig) -> *mut McdDecoder {
         return std::ptr::null_mut();
     }
     let c = to_config(&*cfg);
-    guard(std::ptr::null_mut(), || Box::into_raw(Box::new(McdDecoder { dec: Decoder::new(c), held: None, stale: Vec::new() })))
+    guard(std::ptr::null_mut(), || {
+        Box::into_raw(Box::new(McdDecoder {
+            dec: Decoder::new(c),
+            held: None,
+            stale: Vec::new(),
+        }))
+    })
 }
 
 #[no_mangle]
@@ -194,7 +216,11 @@ pub unsafe extern "C" fn mcd_push(d: *mut McdDecoder, data: *const u8, len: usiz
     if d.is_null() || (data.is_null() && len > 0) {
         return -1;
     }
-    let s = if len == 0 { &[][..] } else { std::slice::from_raw_parts(data, len) };
+    let s = if len == 0 {
+        &[][..]
+    } else {
+        std::slice::from_raw_parts(data, len)
+    };
     guard(-1, || {
         if let Some(f) = (*d).held.take() {
             (*d).dec.recycle(f);
@@ -230,7 +256,8 @@ pub unsafe extern "C" fn mcd_pull_frame(d: *mut McdDecoder, out: *mut McdFrame) 
                 o.pair_pos = f.pair_pos;
                 o.index = f.index;
                 dd.stale.clear();
-                dd.stale.extend((0..f.height).map(|r| ((f.stale[r / 64] >> (r % 64)) & 1) as u8));
+                dd.stale
+                    .extend((0..f.height).map(|r| ((f.stale[r / 64] >> (r % 64)) & 1) as u8));
                 o.stale = dd.stale.as_ptr();
                 1
             }

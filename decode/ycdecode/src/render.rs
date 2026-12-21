@@ -42,7 +42,11 @@ impl Kernels {
         let mut sum = 0.0;
         for (i, t) in lpf.iter_mut().enumerate() {
             let x = i as f64 - (LPF_TAPS / 2) as f64;
-            let s = if x == 0.0 { 2.0 * fc } else { (2.0 * PI * fc * x).sin() / (PI * x) };
+            let s = if x == 0.0 {
+                2.0 * fc
+            } else {
+                (2.0 * PI * fc * x).sin() / (PI * x)
+            };
             let w = 0.54 + 0.46 * (PI * x / (LPF_TAPS / 2 + 1) as f64).cos();
             *t = (s * w) as f32;
             sum += s * w;
@@ -50,7 +54,16 @@ impl Kernels {
         for t in lpf.iter_mut() {
             *t /= sum as f32;
         }
-        Kernels { sinc: Sinc::new(), lpf, comp: if ntsc { CompKernels::new(NTSC_FSC, true) } else { CompKernels::new(PAL_FSC, false) }, hist: History::default() }
+        Kernels {
+            sinc: Sinc::new(),
+            lpf,
+            comp: if ntsc {
+                CompKernels::new(NTSC_FSC, true)
+            } else {
+                CompKernels::new(PAL_FSC, false)
+            },
+            hist: History::default(),
+        }
     }
 }
 
@@ -231,7 +244,14 @@ pub fn lane_rotators(th: f64, w: f64) -> ([f64; L], [f64; L], f64, f64) {
 /// Chroma: demodulated in raw sample time against the local carrier, the baseband resampled with
 /// the line's TBC map, low-passed at the even grid samples, rotated to the burst, V switched.
 /// `c`: the line's C samples (raw time, from `j.k0`), as stored (u8) or filtered (f32).
-pub fn line_uv<T: Copy + Into<f32>>(k: &Kernels, j: &LineJob, c: &[T], s: &mut Scratch, u: &mut [f32; NUV], v: &mut [f32; NUV]) {
+pub fn line_uv<T: Copy + Into<f32>>(
+    k: &Kernels,
+    j: &LineJob,
+    c: &[T],
+    s: &mut Scratch,
+    u: &mut [f32; NUV],
+    v: &mut [f32; NUV],
+) {
     let n = c.len();
     let nz = C1 - C0;
 
@@ -243,7 +263,8 @@ pub fn line_uv<T: Copy + Into<f32>>(k: &Kernels, j: &LineJob, c: &[T], s: &mut S
     // ... and the raw samples those read
     let rel = |g: usize| j.cstart + g as f64 * j.step - j.k0;
     let d0 = ((rel(g_lo).floor() as isize) - (TAPS / 2) as isize + 1).clamp(0, n as isize) as usize;
-    let d1 = ((rel(g_hi - 1).floor() as isize) + (TAPS / 2) as isize + 1).clamp(d0 as isize, n as isize) as usize;
+    let d1 = ((rel(g_hi - 1).floor() as isize) + (TAPS / 2) as isize + 1)
+        .clamp(d0 as isize, n as isize) as usize;
 
     // demodulate: eight oscillators a step of 8 samples apart (f64, so no drift over the line)
     s.rzr.resize(n, 0.0);
@@ -275,7 +296,14 @@ pub fn line_uv<T: Copy + Into<f32>>(k: &Kernels, j: &LineJob, c: &[T], s: &mut S
     }
 
     // resample to the grid (TBC)
-    k.sinc.run([&s.rzr, &s.rzi], j.k0, j.cstart, j.step, g_lo, [&mut s.zr[g_lo..g_hi], &mut s.zi[g_lo..g_hi]]);
+    k.sinc.run(
+        [&s.rzr, &s.rzi],
+        j.k0,
+        j.cstart,
+        j.step,
+        g_lo,
+        [&mut s.zr[g_lo..g_hi], &mut s.zi[g_lo..g_hi]],
+    );
     if g_hi - g_lo == NZ && kz0 >= 0 {
         for p in 0..NZH {
             let g = kz0 as usize + 2 * p;
@@ -300,7 +328,10 @@ pub fn line_uv<T: Copy + Into<f32>>(k: &Kernels, j: &LineJob, c: &[T], s: &mut S
     let th0 = -(j.phi + j.ramp * (j.x0 - j.bc));
     let dth = -2.0 * j.ramp;
     let (lr, li, sr, si) = lane_rotators(0.0, dth);
-    let (lr, li) = (F8::from_array(lr.map(|v| v as f32)), F8::from_array(li.map(|v| v as f32)));
+    let (lr, li) = (
+        F8::from_array(lr.map(|v| v as f32)),
+        F8::from_array(li.map(|v| v as f32)),
+    );
     let (mut bi, mut br) = th0.sin_cos();
     let vs = if j.pal { j.s as f32 } else { 1.0 };
     for m0 in (0..NUV).step_by(L) {
@@ -336,11 +367,25 @@ pub fn render_chunk(k: &Kernels, chunk: &mut Chunk, s: &mut Scratch) {
     let (mut u, mut v) = (s.u, s.v);
     let (mut pu, mut pv) = (s.pu, s.pv);
     if let Some(ctx) = &chunk.ctx {
-        line_uv(k, ctx, &chunk.data[ctx.c_at as usize..(ctx.c_at + ctx.c_len) as usize], s, &mut pu, &mut pv);
+        line_uv(
+            k,
+            ctx,
+            &chunk.data[ctx.c_at as usize..(ctx.c_at + ctx.c_len) as usize],
+            s,
+            &mut pu,
+            &mut pv,
+        );
     }
     chunk.out.resize(chunk.jobs.len() * WIDTH * 2, 0);
     for (j, line) in chunk.jobs.iter().zip(chunk.out.chunks_exact_mut(WIDTH * 2)) {
-        line_uv(k, j, &chunk.data[j.c_at as usize..(j.c_at + j.c_len) as usize], s, &mut u, &mut v);
+        line_uv(
+            k,
+            j,
+            &chunk.data[j.c_at as usize..(j.c_at + j.c_len) as usize],
+            s,
+            &mut u,
+            &mut v,
+        );
 
         // luma
         let y = &chunk.data[j.y_at as usize..(j.y_at + j.y_len) as usize];
@@ -350,7 +395,12 @@ pub fn render_chunk(k: &Kernels, chunk: &mut Chunk, s: &mut Scratch) {
 
         // YUY2, 8 pixel pairs at a time
         let (yoff, blank, ky) = (F8::splat(j.yoff), F8::splat(j.blank), F8::splat(j.ky));
-        let (ku, kv, half, mid) = (F8::splat(j.ku), F8::splat(j.kv), F8::splat(0.5), F8::splat(128.0));
+        let (ku, kv, half, mid) = (
+            F8::splat(j.ku),
+            F8::splat(j.kv),
+            F8::splat(0.5),
+            F8::splat(128.0),
+        );
         for m0 in (0..NUV).step_by(L) {
             let (mut y0, mut y1) = ([0f32; L], [0f32; L]);
             for l in 0..L {
@@ -365,7 +415,10 @@ pub fn render_chunk(k: &Kernels, chunk: &mut Chunk, s: &mut Scratch) {
                 cv = half * (cv + F8::load(&pv[m0..]));
             }
             let (cb, crv) = if j.colour {
-                ((mid + cu * ku).to_u32_rounded(1.0, 254.0), (mid + cv * kv).to_u32_rounded(1.0, 254.0))
+                (
+                    (mid + cu * ku).to_u32_rounded(1.0, 254.0),
+                    (mid + cv * kv).to_u32_rounded(1.0, 254.0),
+                )
             } else {
                 ([128; L], [128; L])
             };

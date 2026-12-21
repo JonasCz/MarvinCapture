@@ -54,7 +54,15 @@ impl Sinc {
 
     /// Like `line`, for outputs i0.. (out[q] is output i0 + q), of N sources at the same positions.
     #[inline]
-    pub fn run<const N: usize>(&self, src: [&[f32]; N], src_pos0: f64, start: f64, step: f64, i0: usize, out: [&mut [f32]; N]) {
+    pub fn run<const N: usize>(
+        &self,
+        src: [&[f32]; N],
+        src_pos0: f64,
+        start: f64,
+        step: f64,
+        i0: usize,
+        out: [&mut [f32]; N],
+    ) {
         let len = out[0].len();
         let n = src[0].len() as isize;
         let mut q = 0;
@@ -64,13 +72,21 @@ impl Sinc {
             let (b7, r7) = self.locate(src_pos0, start, step, i + L - 1);
             // positions rise linearly: with the last window L-1 after the first, every window in
             // between is consecutive too, and its row lies between the two ends'
-            if b7 == b0 + L as isize - 1 && b0 >= 0 && b7 + TAPS as isize <= n && r0.abs_diff(r7) <= 1 {
+            if b7 == b0 + L as isize - 1
+                && b0 >= 0
+                && b7 + TAPS as isize <= n
+                && r0.abs_diff(r7) <= 1
+            {
                 let b = b0 as usize;
                 let ra = &self.table[r0];
                 let mut second = [0u32; L];
                 if r0 != r7 {
                     for (k, mk) in second.iter_mut().enumerate().skip(1) {
-                        *mk = if self.locate(src_pos0, start, step, i + k).1 == r7 { !0 } else { 0 };
+                        *mk = if self.locate(src_pos0, start, step, i + k).1 == r7 {
+                            !0
+                        } else {
+                            0
+                        };
                     }
                 }
                 for s in 0..N {

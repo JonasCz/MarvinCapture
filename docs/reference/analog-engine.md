@@ -139,7 +139,7 @@ against their timing are placed one frame line high (a slight comb on those fram
 - **Records**: decompressed by pin_rawdec before pin_acap; lost records are filled with repeats of the last
   pair (the time base stays exact); records before the Y/C phase is known are held (up to `raw_hold_max`,
   1 MiB) and released Y first (beyond: passed as they came, `raw_unknown`). The bytes go to `on_raw` (the
-  rawcap `.u8` format) and to the frame decoder (`pin_anacap_decoder_t`: push / pull / drain / wait).
+  rawcap `.u8` format; [Raw samples](#raw-samples)) and to the frame decoder (`pin_anacap_decoder_t`: push / pull / drain / wait).
 - A decoded frame's `pair_pos` is mapped to a sample position through the records' first-sample indexes
   (a 16384-record map), then slotted with a latency of 3 slots. The decoder's `pair_pos` = 0H of line 1
   within one pair (checked on its own generator), the same reference as acap's FSTART.
@@ -156,6 +156,21 @@ against their timing are placed one frame line high (a slight comb on those fram
   (`mcd_wait`, decoder ABI 4) until that frame or a later one is out, so input pushed faster than real time
   (a replay, the backlog after a host stall) never turns slots into repeats (`dec_waits`). Measured on a
   replay: 32 repeated slots -> 0.
+
+## Raw samples
+
+`MarvinCaptureCLI --decoder software --write-raw-samples BASE` (`pin_set_raw_samples`, a developer
+option) writes the bytes the decoder gets (`on_raw`, so after decompression, the Y/C phase hold and the
+fill of lost records) into files, one byte per sample at the line-locked 13.5 MHz (864 samples a line
+PAL, 858 NTSC). The names carry the format, the rest follows from it and the file size: S-Video as
+`BASE.pal.y.u8` + `BASE.pal.c.u8` (sample i of one is sample i of the other), composite as
+`BASE.pal.cvbs.u8`; `ntsc` in place of `pal` for NTSC (`pin_rawsamples.[ch]`, test
+`test_pin_rawsamples`; the hook in `test_pin_asrc`). The session makes the writer at the first araw open
+and keeps it across re-opens; every run after the first is appended and is a break in the time base: the
+log says at which sample it starts. A run with another input or standard is not written. Writing starts when the input comes up, not with `--capture`, so a capture
+next to it holds the same pictures the files decode to. Existing files are never written over; with the
+hardware decoder nothing is written (logged). `ycdec BASE` decodes them offline
+(`build/<platform>/core/ycdec`, built with the decoder; decode/ycdecode/README.md).
 
 ## The araw decompressor
 

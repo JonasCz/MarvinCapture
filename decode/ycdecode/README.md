@@ -228,9 +228,16 @@ not do them; before, PAL-N went to araw and was decoded as PAL).
 coasted, unlocked) and every vertical sync taken / not believed. `ycdec --flags`: one line per
 frame; `--unlocked pass|black|repeat` as the app's setting.
 
+Input: the raw samples `MarvinCaptureCLI --decoder software --write-raw-samples BASE` writes (`BASE` or
+one of its files: S-Video `BASE.pal.y.u8` + `BASE.pal.c.u8`, composite `BASE.pal.cvbs.u8`, `ntsc` for NTSC;
+one byte per sample; input and standard from the names; docs/reference/analog-engine.md#raw-samples), or one
+interleaved `.u8` (MarvinFpgaTool `fw-acap-capture`, MarvinRawCapture: S-Video PAL unless `--composite` /
+`--ntsc`). The CMake build puts `ycdec` in `build/<platform>/core` (a developer tool, not in dist).
+
 ```
 rustup run nightly cargo build --release
-target/release/ycdec CAPTURE.u8 --skip 20 -t 8 --stats -o out.y4m     # y4m 4:2:2, top field first
+target/release/ycdec BASE --skip 20 -t 8 --stats -o out.y4m            # y4m 4:2:2, top field first
+target/release/ycdec CAPTURE.u8 --composite -o out.y4m                 # an interleaved / older capture
 target/release/ycdec --synth -t 3 -o synth.y4m                          # generated colour bars, jittered
 target/release/ycdec --bench 10 [--threads N]                          # speed, multiples of real time
 YCDEC_DEBUG=1 target/release/ycdec ...                                  # missed / jumped lines

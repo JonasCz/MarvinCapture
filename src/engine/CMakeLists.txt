@@ -60,6 +60,7 @@ add_library(pinnacle_engine_pure STATIC
     pin_fpkt.c
     pin_acap.c
     pin_acapdiag.c
+    pin_rawsamples.c
     pin_dvrec.c
     pin_dvsynth.c
     pin_pci.c
@@ -129,6 +130,7 @@ if(PIN_BUILD_TESTS)
     pinnacle_engine_test(test_pin_fpkt)
     pinnacle_engine_test(test_pin_acap)
     pinnacle_engine_test(test_pin_acapdiag)
+    pinnacle_engine_test(test_pin_rawsamples)
     pinnacle_engine_test(test_pin_dvrec)
     pinnacle_engine_test(test_pin_dvsynth)
     # the dv image USB dumps make_dvusb writes for the replay tests (pin_test_data) decode back to

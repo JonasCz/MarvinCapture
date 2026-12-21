@@ -16,7 +16,11 @@ struct Out {
 }
 
 fn decode(data: &[u8]) -> Out {
-    let mut dec = Decoder::new(Config { threads: 2, input: Input::Composite, ..Config::default() });
+    let mut dec = Decoder::new(Config {
+        threads: 2,
+        input: Input::Composite,
+        ..Config::default()
+    });
     let mut frames = Vec::new();
     let take = |dec: &mut Decoder, frames: &mut Vec<(u64, u32, Vec<u8>)>| {
         while let Some(f) = dec.next_frame() {
@@ -31,7 +35,11 @@ fn decode(data: &[u8]) -> Out {
     dec.flush();
     take(&mut dec, &mut frames);
     let s = dec.status();
-    Out { frames, fields_coasted: s.fields_coasted, vsync_rejected: s.vsync_rejected }
+    Out {
+        frames,
+        fields_coasted: s.fields_coasted,
+        vsync_rejected: s.vsync_rejected,
+    }
 }
 
 fn synth(frames: usize) -> Vec<u8> {
@@ -55,12 +63,19 @@ fn blank_lines(d: &mut [u8], f: usize, lines: std::ops::Range<usize>, level: u8)
 
 /// Mean absolute luma difference of two YUY2 frames.
 fn luma_diff(a: &[u8], b: &[u8]) -> f64 {
-    let s: u64 = a.iter().zip(b).step_by(2).map(|(x, y)| (*x as i64 - *y as i64).unsigned_abs()).sum();
+    let s: u64 = a
+        .iter()
+        .zip(b)
+        .step_by(2)
+        .map(|(x, y)| (*x as i64 - *y as i64).unsigned_abs())
+        .sum();
     s as f64 / (a.len() / 2) as f64
 }
 
 fn by_index(o: &Out, i: u64) -> Option<&(u64, u32, Vec<u8>)> {
-    o.frames.iter().find(|f| f.0 == i && f.1 & FRAME_REPEATED == 0)
+    o.frames
+        .iter()
+        .find(|f| f.0 == i && f.1 & FRAME_REPEATED == 0)
 }
 
 #[test]
@@ -139,10 +154,18 @@ fn blank_stretch_and_noise_are_unlocked_then_locks_again() {
     for w in o.frames.windows(2) {
         assert_eq!(w[1].0, w[0].0 + 1, "frame indices");
     }
-    let unlocked: Vec<u64> = o.frames.iter().filter(|f| f.1 & FRAME_UNLOCKED != 0).map(|f| f.0).collect();
+    let unlocked: Vec<u64> = o
+        .frames
+        .iter()
+        .filter(|f| f.1 & FRAME_UNLOCKED != 0)
+        .map(|f| f.0)
+        .collect();
     // the blank stretch and the noise: unlocked (frame 6's first lines still had sync)
     for i in 7..16 {
-        assert!(unlocked.contains(&i), "frame {i} not unlocked: {unlocked:?}");
+        assert!(
+            unlocked.contains(&i),
+            "frame {i} not unlocked: {unlocked:?}"
+        );
     }
     // the next recording: locked again within three frames
     for f in o.frames.iter().filter(|f| f.0 >= 19) {
@@ -158,14 +181,18 @@ fn blank_stretch_and_noise_are_unlocked_then_locks_again() {
 /// before the vertical sync, the broad pulses one block at sync level without serrations (6.3
 /// lines from a third of a line into the field's first line), two equalizing pulses after it, then
 /// the hsyncs. The SAA7113 locks to it; the picture must come out where a standard sync puts it.
-fn vcr_vertical_sync(d: &mut [u8], frames: usize) {
+/// Also without the equalizing pulses (the field then from where the block starts on its line).
+fn vcr_vertical_sync(d: &mut [u8], frames: usize, eq_after: bool) {
     const TIP: u8 = 14;
     const BLANK: u8 = 56;
     let fill = |d: &mut [u8], a: usize, w: usize, v: u8| d[a..a + w].fill(v);
     for f in 0..frames {
         // field line 0: PAL line 1 / line 313 (0-based 0 / 312); the block's start and length,
         // its equalizing pulses and the hsync after them, samples from it (the deck's)
-        for (l0, start, len, eq, hs) in [(0usize, 330usize, 5453usize, [6044usize, 6478], 6912usize), (312, 748, 5472, [6478, 6912], 7776)] {
+        for (l0, start, len, eq, hs) in [
+            (0usize, 330usize, 5453usize, [6044usize, 6478], 6912usize),
+            (312, 748, 5472, [6478, 6912], 7776),
+        ] {
             let base = f * FRAME + l0 * N;
             if base < 3 * N {
                 continue;
@@ -178,8 +205,17 @@ fn vcr_vertical_sync(d: &mut [u8], frames: usize) {
             }
             fill(d, base, 63, TIP);
             fill(d, base + start, len, TIP);
-            for e in eq {
-                fill(d, base + e, 30, TIP);
+            if eq_after {
+                for e in eq {
+                    fill(d, base + e, 30, TIP);
+                }
+            } else {
+                // hsyncs straight after the block
+                let mut l = (start + len) / N + 1;
+                while l * N < hs {
+                    fill(d, base + l * N, 63, TIP);
+                    l += 1;
+                }
             }
         }
     }
@@ -189,15 +225,19 @@ fn vcr_vertical_sync(d: &mut [u8], frames: usize) {
 fn unserrated_vertical_sync_block_locks_in_place() {
     let clean = synth(30);
     let mut vcr = clean.clone();
-    vcr_vertical_sync(&mut vcr, 30);
+    vcr_vertical_sync(&mut vcr, 30, true);
+    let mut bare = clean.clone();
+    vcr_vertical_sync(&mut bare, 30, false);
     let a = decode(&clean);
-    let b = decode(&vcr);
-    assert!(b.fields_coasted <= 4, "coasted {}", b.fields_coasted);
-    for i in 3..28 {
-        let fa = by_index(&a, i).expect("clean frame");
-        let fb = by_index(&b, i).unwrap_or_else(|| panic!("frame {i} missing"));
-        assert_eq!(fb.1 & FRAME_UNLOCKED, 0, "frame {i} unlocked");
-        let d = luma_diff(&fa.2, &fb.2);
-        assert!(d < 1.0, "frame {i}: luma differs by {d} (moved)");
+    for vcr in [vcr, bare] {
+        let b = decode(&vcr);
+        assert!(b.fields_coasted <= 4, "coasted {}", b.fields_coasted);
+        for i in 3..28 {
+            let fa = by_index(&a, i).expect("clean frame");
+            let fb = by_index(&b, i).unwrap_or_else(|| panic!("frame {i} missing"));
+            assert_eq!(fb.1 & FRAME_UNLOCKED, 0, "frame {i} unlocked");
+            let d = luma_diff(&fa.2, &fb.2);
+            assert!(d < 1.0, "frame {i}: luma differs by {d} (moved)");
+        }
     }
 }

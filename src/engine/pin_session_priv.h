@@ -242,6 +242,8 @@ struct pin_session {
     uint64_t aclink_logged;      /* audio clicks + AC-link errors at the last log line about them */
     double aclink_log_t;         /* when that line was written (at most one per 10 s) */
     int analog_stats_valid;
+    int analog_gain_live;            /* the software decoder's automatic video gain, dB * 10 (analog_tick) */
+    int analog_gain_valid;           /* analog_gain_live is current (software decoder, auto gain, running) */
     pin_asrc_hostbuf_t analog_hb;    /* the source's host buffer (analog_tick), valid when .valid */
     pinnacle_analog_config_t analog_cfg;   /* as the source was opened / last changed */
     unsigned analog_width, analog_height;
@@ -411,6 +413,11 @@ struct pin_session {
     /* replay (virtual device) */
     int is_replay;
     char replay_path[PIN_PATH_MAX];
+
+    /* --write-raw-samples: araw's raw samples also into files (pin_rawsamples.h); made at the
+     * first analog open with a base, closed by pin_session_close */
+    char raw_samples_base[PIN_PATH_MAX];
+    struct pin_rawsamples *raw_samples;
 
     /* preview */
     pin_preview_t *preview;

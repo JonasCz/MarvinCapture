@@ -6,7 +6,13 @@ use marvindecode::bench::{composite_of, Synth};
 use marvindecode::decoder::{Config, Decoder, Input, Standard};
 
 fn decode(std: Standard, input: Input, threads: usize, data: &[u8]) -> (Vec<Vec<u8>>, usize) {
-    let mut dec = Decoder::new(Config { threads, input, standard: std, y_phase: Some(0), ..Config::default() });
+    let mut dec = Decoder::new(Config {
+        threads,
+        input,
+        standard: std,
+        y_phase: Some(0),
+        ..Config::default()
+    });
     let h = dec.frame_size().1;
     let mut out = Vec::new();
     for c in data.chunks(65_432) {
@@ -54,7 +60,13 @@ fn ntsc_bars_as_pal() {
     let pal = synth(false, 6);
     let ntsc = synth(true, 7);
     for input in [Input::SVideo, Input::Composite] {
-        let prep = |d: &Vec<u8>| if input == Input::Composite { composite_of(d) } else { d.clone() };
+        let prep = |d: &Vec<u8>| {
+            if input == Input::Composite {
+                composite_of(d)
+            } else {
+                d.clone()
+            }
+        };
         let (p, hp) = decode(Standard::Pal, input, 2, &prep(&pal));
         let (n, hn) = decode(Standard::Ntsc, input, 2, &prep(&ntsc));
         assert_eq!((hp, hn), (576, 480));
@@ -64,11 +76,17 @@ fn ntsc_bars_as_pal() {
         for (x0, x1) in [(20, 100), (140, 210), (260, 330)] {
             let (yp, up, vp) = bar(fp, x0, x1, 100, 470);
             let (yn, un, vn) = bar(fnt, x0, x1, 80, 400);
-            assert!((yp - yn).abs() < 2.0, "{input:?} bar {x0}: luma PAL {yp:.1} NTSC {yn:.1}");
+            assert!(
+                (yp - yn).abs() < 2.0,
+                "{input:?} bar {x0}: luma PAL {yp:.1} NTSC {yn:.1}"
+            );
             if up.hypot(vp) > 10.0 {
                 let hue = ((vn.atan2(un) - vp.atan2(up)).to_degrees() + 540.0) % 360.0 - 180.0;
                 let sat = un.hypot(vn) / up.hypot(vp);
-                assert!(hue.abs() < 3.0 && (0.96..1.04).contains(&sat), "{input:?} bar {x0}: hue {hue:.1} sat {sat:.3}");
+                assert!(
+                    hue.abs() < 3.0 && (0.96..1.04).contains(&sat),
+                    "{input:?} bar {x0}: hue {hue:.1} sat {sat:.3}"
+                );
             }
         }
     }
@@ -107,7 +125,13 @@ fn ntsc_tape_colour() {
     };
     let (clean, tape) = (mk(false), mk(true));
     for input in [Input::SVideo, Input::Composite] {
-        let prep = |d: &Vec<u8>| if input == Input::Composite { composite_of(d) } else { d.clone() };
+        let prep = |d: &Vec<u8>| {
+            if input == Input::Composite {
+                composite_of(d)
+            } else {
+                d.clone()
+            }
+        };
         let (a, _) = decode(Standard::Ntsc, input, 2, &prep(&clean));
         let (b, _) = decode(Standard::Ntsc, input, 2, &prep(&tape));
         for (f, (x, y)) in a.iter().zip(&b).enumerate().skip(4) {
@@ -116,7 +140,10 @@ fn ntsc_tape_colour() {
                 let (_, u1, v1) = bar(y, x0, x1, 80, 400);
                 let hue = ((v1.atan2(u1) - v0.atan2(u0)).to_degrees() + 540.0) % 360.0 - 180.0;
                 let sat = u1.hypot(v1) / u0.hypot(v0);
-                assert!(hue.abs() < 6.0 && (0.85..1.15).contains(&sat), "{input:?} frame {f} bar {x0}: hue {hue:.1} sat {sat:.2}");
+                assert!(
+                    hue.abs() < 6.0 && (0.85..1.15).contains(&sat),
+                    "{input:?} frame {f} bar {x0}: hue {hue:.1} sat {sat:.2}"
+                );
             }
         }
     }

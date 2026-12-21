@@ -13,12 +13,22 @@ Arguments are processed left to right. Settings change what the steps after them
 Transport actions (--rew --ff --play --pause --stop --eject --play-mode --avc-play --avc-wind) return as soon as the deck has accepted the command, not when it has finished. Use a wait to wait for it to complete (for example --rew --wait).
 Refused as probably not meant: a transport action or another --capture right after --capture, or --capture as the last action (each closes the capture before it gets a frame: put a wait after it), and any action after --eject.
 
-Settings:
+Settings cannot change while a capture is open (from --capture until the next transport action, --capture or the end of the arguments).
+
+General:
   -d, --device ID          device id (usb:2-1), serial (as on the label: its last 8 digits, e.g. 61702907), or a .dv/.ts/.m2t file or a dv image USB dump to replay (default: first device). See the device list at the end of this text. Only before the first action.
                            fd:N: the USB device behind open file descriptor N, for Android, where programs cannot list USB devices (Termux: termux-usb passes the descriptor; see docs/cli.md). Linux and Android only.
+  --log FILE               also write everything printed (with --debug: the debug log) into FILE, overwriting it; use this rather than piping into Tee-Object: Ctrl+C on a PowerShell pipeline kills the program before it can finish the file. Only before the first action. Without it there is still a log of every run, with more detail than is printed (the core's info lines), in the same folder as the GUI's (the system's temporary folder: MarvinCaptureCLI-DATE-TIME-PID.log, deleted after 7 days); its path is printed at the start.
+  --debug                  status as one plain line per second, plus debug logging (raw AV/C traffic, bring-up details)
+  --overwrite              overwrite an existing target file (else an error)
+  --exit-when-done         GUI only: close the window when the steps finish, with the exit code below. The CLI always exits when done and ignores this.
+
+Input:
   -i, --input dv|svideo|composite
                            dv = DV and HDV over FireWire (default). svideo / composite = the analog inputs (picture and stereo audio)
   --std S                  analog standard: auto pal ntsc pal-m pal-n pal-60 ntsc-443 ntsc-j secam (default auto)
+
+Output file:
   --format KEY             output file format. Overrides the file extension if one is given with the file name passed to --capture; the format's extension is appended if none is given. One per input signal type:
                              analog (-i svideo|composite)  avi ffv1-mkv h264-mkv hevc-mkv
                              DV  (-i dv, DV tape)          dv dv-avi dv-mov dv-h264-mkv dv-hevc-mkv
@@ -32,8 +42,10 @@ Settings:
   --split                  scene split (DV/HDV): a confirmed timecode or recording-date break (HDV: or a jump of the camera's clock) starts a new file. Always on for hdv-mov and hdv-mkv. Files are named NAME-0001.EXT, NAME-0002.EXT, ... (NAME is the --capture path without its extension). A new file is only started once the new scene is at least 1 s and 1 MB long; shorter scraps are appended to the previous file.
   --title T                metadata title, stored by avi, ffv1-mkv, h264-mkv, hevc-mkv, dv-avi, dv-mov, dv-h264-mkv, dv-hevc-mkv, hdv-mov, hdv-mkv and the analog NUT stream on stdout, and by raw .ts/.m2t (hdv-ts, also on stdout) as the DVB service name (ffprobe: the program's service_name; MediaInfo: "Service name"). Raw .dv (dv) files have no title. A tape that switches between DV and HDV gets it in each file whose format stores one.
   --keep-raw               keep the raw .dv/.ts next to a rewrapped file
-  --retry                  DV/HDV: retry bad sections with 2 re-reads of each at most (the GUIs' default); see --retry-attempts. Off unless given.
-  --retry-attempts N       DV/HDV: retry bad sections, N re-reads of each at most (1 to 10; 0 = off, the default). When the camera reads damage (dirt, a dropout), the capture winds back, reads the section again and keeps the best of every read (DV block by block, HDV GOP by GOP), so the file gets the cleanest copy the tape gives; a section with damage left gets all N. Bad spots close together are re-read in one go. Needs a camera that takes deck commands (start the tape with --play as usual); not with --capture -. Like the other --retry settings, it comes before the first action and applies to every capture.
+
+DV / HDV: retrying bad sections (before the first action; every capture):
+  --retry                  retry bad sections with 2 re-reads of each at most (the GUIs' default); see --retry-attempts. Off unless given.
+  --retry-attempts N       retry bad sections, N re-reads of each at most (1 to 10; 0 = off, the default). When the camera reads damage (dirt, a dropout), the capture winds back, reads the section again and keeps the best of every read (DV block by block, HDV GOP by GOP), so the file gets the cleanest copy the tape gives; a section with damage left gets all N. Bad spots close together are re-read in one go. Needs a camera that takes deck commands (start the tape with --play as usual); not with --capture -. Like the other --retry settings, it comes before the first action and applies to every capture.
   --retry-window S         the longest stretch of tape held for one retry, 10 to 3600 seconds (at most 600 with --retry-store ram), or 0 (default): automatic, up to the whole tape
   --retry-preroll S        how far before a bad section the deck starts playing again, 1 to 30 seconds, or 0 (default): learned, just enough for how precisely the deck lands (twice the scatter of its landings plus a second to settle; 3 s for reverse search and 6 s for rewind until measured)
   --retry-ignore S         do not re-read damage within S seconds of the start or end of a recording or a scene change, 0 to 600 (default 5; 0 = off): partial frames are normal there, and a deck needs a moment to lock on after PLAY (--retry-ignore-start: the old name)
@@ -45,19 +57,34 @@ Settings:
                            section: rewind as soon as a bad stretch is over (quickest for a few bad spots; a lone spot is re-read at once, the more damage follows the more is re-read in one go). whole: read to the end of the recording, then rewind once and re-read from the first damage, pass after pass: far fewer rewinds, less deck and tape wear, the file is written at the end and the drive needs room for the tape twice. auto (default): section, and whole once the tape turns out very poor
   --retry-store auto|ram|file
                            where held tape is kept: auto (default) memory for the first 60 s held, a temporary file next to the output beyond that (deleted afterwards); ram (at most 600 s); file (all of it). whole always uses a file
-  --overwrite              overwrite an existing target file (else an error)
-  Analog picture and audio controls (svideo/composite only; with defaults):
-  --brightness N           0 to 255 (default 128)
-  --contrast N             0 to 127 (default 64)
-  --saturation N           0 to 127 (default 64)
-  --hue N                  -128 to 127 (default 0); works on NTSC only, ignored for PAL and SECAM
-  --sharpness N            0 to 3 (default 2); the decoder chip has four steps only
-  --audio-gain N           in tenths of a dB, -345 to 120 in steps of 15 (default 0 = 0 dB)
-  Analog decoder options (svideo/composite only; the defaults are the decoder chip's usual settings):
-  --video-gain auto|N      automatic video gain (default), or a fixed gain in tenths of a dB, -30 to 60 (-3 to +6 dB), for a picture whose brightness pumps (copy protection, a damaged sync)
-  --white-peak on|off      the automatic gain turns down where bright parts would clip (default off)
+
+Analog input (-i svideo|composite): the signal path
+  Picture: input -> input gain (--video-gain, --auto-gain) -> converter (in the decoder chip) -> decoder -> brightness, contrast, saturation -> file. The decoder is the chip itself (--decoder hardware) or this program, which gets the raw samples over USB (--decoder software). The input gain and brightness, contrast and saturation are there with either decoder.
+  Sound: line input -> --audio-gain (in the audio chip) -> file, the same with either decoder.
+  Below: [both] = with either decoder, [hw] = hardware decoder only, [sw] = software decoder only; an option for the other decoder is kept and does nothing.
+
+Analog: decoder
+  --decoder hardware|software
+                           hardware (default): the decoder chip (SAA7113) makes the picture. software: the raw capture image (araw) sends the raw samples and this program decodes them, with line and frame time base correction, also through a tape's damaged or missing vertical sync (PAL and NTSC, S-Video and composite; needs the marvindecode library next to the core; not on phones). Where the software decoder cannot run (PAL-M, PAL-N, PAL-60, NTSC 4.43, NTSC-J, SECAM, no library) the hardware decoder is used and the log says why. If this computer cannot decode in real time (a host buffer rides out stalls of about 3 s), a capture stops before a frame is lost, exit 4, and says so: use the hardware decoder then. Given before the first action, the input comes up on the chosen decoder at once
+  --unlocked pass|black|repeat
+                           [both] what the file shows while the video decoder has lost the vertical sync (tape snow, the gap between two recordings, the rolling picture of a new recording until the decoder locks): pass (default) keeps what the decoder made, black, or repeat the last frame. Pictures on a damaged stretch of tape are kept either way. The default comes from the settings file's [Analog] unlocked
+
+Analog: picture and sound (both decoders unless marked):
+  --brightness N           [both] 0 to 255 (default 128)
+  --contrast N             [both] 0 to 127 (default 64)
+  --saturation N           [both] 0 to 127 (default 64)
+  --hue N                  [hw] -128 to 127 (default 0); works on NTSC only, ignored for PAL and SECAM
+  --sharpness N            [hw] 0 to 3 (default 2); the decoder chip has four steps only
+  --audio-gain N           [both] the audio chip's line input gain, in tenths of a dB, -345 to 120 in steps of 15 (default 0 = 0 dB)
+  --video-gain auto|N      [both] the input gain before the converter: automatic (default), or a fixed gain in tenths of a dB, -30 to 60 (-3 to +6 dB), for a picture whose brightness pumps (copy protection, a damaged sync)
+                           with the hardware decoder auto is the chip's own automatic gain; with the software decoder auto is --auto-gain on, and a fixed N needs --auto-gain off
+  --auto-gain on|off       [sw] the software decoder sets the input gain from what it measures, slowly: sync tips clear of the bottom of the converter, white peaks clear of the top (default on); off uses --video-gain N
+  --white-peak on|off      [hw] the automatic gain turns down where bright parts would clip (default off)
+  --force-colour on|off    [both] keep the colour on where the decoder would switch it off (the colour killer): for weak colour that flickers to black and white (default off)
+
+Analog: hardware decoder options (the decoder chip's own; the defaults are its usual settings):
+  --sync-mode vtr|tv       how the decoder follows the line sync: vtr (default) for tapes; tv (fast locking) for stable sources such as a camera, broadcast or DVD. On a worn VHS copy tv lost no fewer frames and the picture wobbled more
   --colour-gain auto|N     automatic colour gain (default), or a fixed one, 0 to 127: 0 = 0.5 times, 36 = nominal (1.125), 127 = 7.5 times. Not for SECAM
-  --force-colour on|off    keep the colour on where the decoder would switch it off (the colour killer): for weak colour that flickers to black and white (default off)
   --colour-bandwidth narrow|nominal|medium|wide
                            colour detail: 620, 800 (default), 920 or 1000 kHz. Narrow cuts VHS colour noise, wide suits S-Video, broadcast or DVD. Not for SECAM
   --colour-lock auto|nominal|fast
@@ -68,22 +95,14 @@ Settings:
   --peaking-centre 4.1|3.8|2.9|2.6
                            the detail size, in MHz, that --sharpness works on (default 4.1); lower suits VHS. Composite only
   The color spellings (--colour-gain as --color-gain, ...) and --peaking-center work too.
-  --decoder hardware|software
-                           hardware (default): the decoder chip (SAA7113) makes the picture. software: the raw capture image (araw) sends the raw samples and this program decodes them, with line and frame time base correction, also through a tape's damaged or missing vertical sync (PAL and NTSC, S-Video and composite; needs the marvindecode library next to the core; not on phones). Where the software decoder cannot run (PAL-M, PAL-N, PAL-60, NTSC 4.43, NTSC-J, SECAM, no library) the hardware decoder is used and the log says why. If this computer cannot decode in real time (a host buffer rides out stalls of about 3 s), a capture stops before a frame is lost, exit 4, and says so: use the hardware decoder then. Given before the first action, the input comes up on the chosen decoder at once
-  Software decoder options (with --decoder software):
-  --auto-gain on|off       the decoder sets the input gain from what it measures (default on); off uses --video-gain N
+
+Analog: software decoder options (--decoder software):
   --delay-line on|off      PAL delay line: averages the colour of neighbouring lines against hue errors (default on)
   --chroma-delay N         colour against brightness, in tenths of a pixel, -40 to 40 (default 0)
   --h-position N           picture position, in pixels, -40 to 40 (default 0)
-  --unlocked pass|black|repeat
-                           what the file shows while the video decoder has lost the vertical sync (tape snow, the gap between two recordings, the rolling picture of a new recording until the decoder locks): pass (default) keeps what the decoder made, black, or repeat the last frame. Pictures on a damaged stretch of tape are kept either way. Both decoders; the default comes from the settings file's [Analog] unlocked
-  --sync-mode vtr|tv       how the decoder follows the line sync: vtr (default) for tapes; tv (fast locking) for stable sources such as a camera, broadcast or DVD. On a worn VHS copy tv lost no fewer frames and the picture wobbled more
-  --log FILE               also write everything printed (with --debug: the debug log) into FILE, overwriting it; use this rather than piping into Tee-Object: Ctrl+C on a PowerShell pipeline kills the program before it can finish the file. Only before the first action. Without it there is still a log of every run, with more detail than is printed (the core's info lines), in the same folder as the GUI's (the system's temporary folder: MarvinCaptureCLI-DATE-TIME-PID.log, deleted after 7 days); its path is printed at the start.
-  --debug                  status as one plain line per second, plus debug logging (raw AV/C traffic, bring-up details)
-  --exit-when-done         GUI only: close the window when the steps finish, with the exit code below. The CLI always exits when done and ignores this.
-  Settings cannot change while a capture is open (from --capture until the next transport action, --capture or the end of the arguments).
+  --write-raw-samples BASE developer option, with --decoder software: also write the raw samples the software decoder gets, one byte per sample at 13.5 MHz: BASE.pal.y.u8 and BASE.pal.c.u8 (S-Video: luma, chroma) or BASE.pal.cvbs.u8 (composite); ntsc in place of pal for NTSC. They grow by 27 MB (S-Video) or 13.5 MB (composite) a second, from the moment the input comes up, not only while capturing. Decode them offline with ycdec (decode/ycdecode/README.md). Existing files are never written over. Only before the first action
 
-Actions:
+Deck actions (DV/HDV input):
   --rew --ff --play --pause --stop --eject
                            transport command; returns as soon as the deck accepted it (use a wait to wait for the action to complete). Closes an open capture first (the tape keeps running); --stop also stops the tape; --eject stops a moving tape and ejects the cassette (only on a deck that can eject on command: most camcorders cannot, exit 3). DV/HDV input only.
   --play-mode NAME         transport command with any PLAY (search, slow, frame step, reverse) or WIND mode of the AV/C tape spec, like the actions above (closes an open capture first; returns once the deck accepted it). A deck has only some of them: one it refuses or does not have fails with exit 3 (see --list-play-modes). Names (speeds rise left to right: slow 6 is slower than slow 1, fast 6 faster than fast 1):
@@ -96,6 +115,8 @@ Actions:
   --seek HH:MM:SS:FF       winds the tape to this timecode and leaves the deck paused there (within a few frames): FF or REW to a few seconds before it (watching the deck's timecode while it winds), then PLAY up to it and PAUSE. --play --capture FILE after it captures from there. Closes an open capture first. Fails with exit 3 when the tape ends first or the deck shows no timecode (blank tape). DV/HDV input only.
   --where                  prints where the tape is: the deck's state, its timecode and the camera's name. Moves nothing; an open capture stays open (its state and timecode come from the capture then). DV/HDV input only.
   --list-play-modes        asks the deck which of the modes above it has (AV/C SPECIFIC INQUIRY, answered without moving the tape) and prints one line per mode: IMPLEMENTED, NOT IMPLEMENTED, REJECTED or no answer. DV/HDV input only.
+
+Capture and wait:
   --capture PATH           start capturing to PATH; the file format comes from --format, else from the extension, else the default (see --format). It stays open across any number of waits and closes at the next transport action, the next --capture or the end of the arguments, whichever comes first. Put a wait after it, or the end of the arguments is reached at once and the capture closes immediately.
                            A tape that changes format (DV/HDV, PAL/NTSC, HDV 1080i/720p; aspect or audio mode too, except into raw .dv) goes on in a new file in the new format, NAME-0002.EXT and so on (with --split: the next scene number). On a FAT32 drive, which takes no file over 4 GiB, a DV or HDV file goes on in the next one the same way before it gets there; an analog capture stops there, exit 4.
                            PATH - writes the stream to stdout (pipe it into a program): DV as raw DIF, HDV as MPEG-TS, analog as NUT (YUY2 + PCM). --format is ignored; --split is refused; once per command line. If the reader exits or cannot keep up, or the tape changes between DV and HDV, the capture stops, exit 4.
@@ -105,9 +126,12 @@ Actions:
                            block until all conditions are met
   --wait [COND[,COND...]]  same as --wait-any; bare --wait is --wait-any idle
   Any number of waits can follow each other; they run one after another.
+
+Playout:
   --playout FILE|avsync|avsync-ntsc
                            plays FILE, or the A/V sync test clip (black with a frame counter, a white frame with a 1 kHz beep every 2 s; PAL, or NTSC with avsync-ntsc), out of the unit's analog outputs: S-Video, composite and the audio out at once. Only the MovieBox Deluxe, 700-USB and 710-USB have them. FILE: 720 x 576 at 25 fps or 720 x 480 at 29.97 fps (no scaling), uncompressed or a codec this program reads (DV, MPEG-2, FFV1), audio resampled to 48 kHz. Runs alone: only -d, --log and --debug go with it (capture on another unit with a second MarvinCaptureCLI). Ends at the end of the file, after --playout-time, or with Ctrl+C; the outputs then go dark.
   --playout-time DUR       stop the playout after DUR (default: the end of the file; the test clip runs until Ctrl+C)
+  DV / HDV playout over FireWire (the unit as a tape deck) is a separate program: MarvinPlayoutDV FILE (MarvinPlayoutDV --help).
 
 Wait conditions (DUR is HH:MM:SS or HH:MM:SS:FF, no leading +; or plain: 80s, 1m30s, 2h, 1h2m3s, or a bare number of seconds such as 80; at most 99:59:59. In HH:MM:SS minutes and seconds are 0-59: write 00:01:00 or 1m, not 00:00:60. timecode= takes only HH:MM:SS:FF):
   idle[=DUR]               the deck was moving after the last transport command and is now stopped or paused, and has stayed still for DUR (default 00:00:05; never less than about 3 s). Met at once if no transport command was sent since the last idle wait and the deck is stopped or paused. DV/HDV input only.

@@ -21,8 +21,8 @@ sw.avi / sw-capture.log  30 s through the software decoder (araw), 20:33, before
   MarvinCaptureCLI --debug -d 82338660 -i composite --decoder software --capture sw.avi --wait wallclock=00:00:30
 cap2.u8 / .wav / .txt / capture2.log  20 s raw samples of the same deck (20:35), the stretch that shows it.
 
-Why the software decoder had no vertical sync (2026-12-20): this deck's playback has a non-standard vertical
-sync. No equalizing pulses before it; the broad pulses are one solid block at sync level, ~5460 samples (6.3
+Why the software decoder had no vertical sync (2026-12-20): the tape has a non-standard vertical sync (on
+the tape itself: vhs-decode needs --fallback_vsync for its RF). No equalizing pulses before it; the broad pulses are one solid block at sync level, ~5460 samples (6.3
 lines) without serrations, starting a third of a line into the field's first line; then two equalizing pulses
 (~30 samples, half a line apart) and the hsyncs. The decoder looked only for serrated broad pulses (low over a
 half line, high in its last 4.7 us) and never saw one, so the field counter coasted at 312/313 lines from where
@@ -30,7 +30,9 @@ it started: steady (the line lock is good, ~300/312 lines hit) but at an arbitra
 field flagged unlocked. The SAA7113 locks because its vertical detector integrates the long low stretch.
 Fix (decode/ycdecode/src/decoder.rs): a half line low throughout also counts as broad; `vsync_pulses` takes a
 2-9 line block when there are no broad pulses, the field from the equalizing pulses after it against the
-hsync, line 0 the last line start before the block (on the hsync's grid): where the SAA7113 puts it (the head
-switch band starts at row ~564 in both). cap2.u8: 501 frames, 1 unlocked (was all). cap.u8: 461 unlocked,
+hsync (without them from where on its line the block starts), line 0 the last line start before the block (on
+the hsync's grid): vhs-decode's fallback vsync anchor, and where the SAA7113 puts it (the head switch band
+starts at row ~564 in both). vhs-decode's --relaxed_line0 (line 0 where the last field predicts it) is the
+field flywheel ycdecode always has. cap2.u8: 501 frames, 1 unlocked (was all). cap.u8: 461 unlocked,
 all in 14-32 s, which has no sync at all; 0-14 s is the deck's blue screen with a standard sync, unchanged.
 Test: tests/sync.rs unserrated_vertical_sync_block_locks_in_place.

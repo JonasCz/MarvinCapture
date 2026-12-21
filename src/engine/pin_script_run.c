@@ -41,6 +41,7 @@
 #include "pin_deck.h"
 #include "pin_deck_modes.h"
 #include "pin_locate.h"
+#include "pin_rawsamples.h"
 #include "pin_retry.h"
 #include "pin_script_eval.h"
 #include "pin_session.h"
@@ -917,6 +918,15 @@ static int run_items(run_t *r)
     int rc = precheck_targets(r, first_in);
     if (rc)
         return rc;
+    if (sc->raw_samples[0]) {
+        char there[PIN_PATH_MAX];
+        if (pin_rawsamples_exists(sc->raw_samples, there, sizeof(there)))
+            return failf(r, EXIT_USAGE, "--write-raw-samples: %s already exists (raw samples are never written "
+                         "over: remove it or pick another name)", there);
+        if (pin_session_set_raw_samples(s, sc->raw_samples) != PIN_OK)
+            return failf(r, EXIT_USAGE, "--write-raw-samples %s: the session has raw-sample files open already",
+                         sc->raw_samples);
+    }
     /* The settings before the first step go on before the input is brought up: the session
      * opens the analog input with them (the decoder choice picks the image, acap or araw; the
      * standard the frame size), rather than on the defaults and then again. They are not

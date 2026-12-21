@@ -25,6 +25,7 @@
 #include "pin_aplayout.h"
 #include "pin_fpkt.h"
 #include "pin_keepup.h"
+#include "pin_rawsamples.h"
 #include "pin_swdec.h"
 
 #include "../core/pin_fs.h"
@@ -467,6 +468,7 @@ typedef struct {
     int sw_auto_gain;
     pin_anacap_swdec_t sd;
     int sd_open;
+    pin_rawsamples_t *raw_samples;  /* --write-raw-samples (the session's), NULL = none */
     /* hardware state */
     uint8_t r20;                   /* register 20 as the image registers left it (gate closed) */
     int codec_ok;
@@ -491,6 +493,7 @@ typedef struct {
     int drained;                   /* the ring was found empty since the last tick */
     int ku_logged;                 /* the state last logged */
     pin_asrc_hostbuf_t hb;         /* for any thread (cmu) */
+    int live_gain, live_gain_valid; /* the automatic video gain now, dB * 10 (cmu; counters_update) */
     /* counters for any thread */
     pthread_mutex_t cmu;
     pin_anacap_stats_t counters;
@@ -711,6 +714,7 @@ static pinnacle_status_t src_open(void **ctx, const pin_asrc_open_t *o, char *wh
     c->rawdec_threads = o->rawdec_threads;
     c->swdec = o->swdec;
     c->sw_auto_gain = o->swdec_auto_gain;
+    c->raw_samples = o->raw_samples;
     if (o->swdec_cfg)
         memcpy(&c->mcd, o->swdec_cfg, sizeof(c->mcd));
     if (c->raw && c->sw_auto_gain)
@@ -932,6 +936,13 @@ static int src_counters(void *ctx, pin_anacap_stats_t *out, int *raw)
 }
 
 /* one slot to the session (on the run thread, inside pin_anacap) */
+/* araw: the bytes the decoder gets, also into the raw-sample files */
+static void on_raw(void *user, const uint8_t *data, size_t len)
+{
+    src_t *c = user;
+    pin_rawsamples_write(c->raw_samples, data, len);
+}
+
 static void on_slot(void *user, const pin_anacap_slot_t *s)
 {
     src_t *c = user;
@@ -1019,10 +1030,22 @@ static int src_hostbuf(void *ctx, pin_asrc_hostbuf_t *out)
     return out->valid ? 0 : -1;
 }
 
+static int src_live_gain(void *ctx, int *db10)
+{
+    src_t *c = ctx;
+    pthread_mutex_lock(&c->cmu);
+    int ok = c->live_gain_valid;
+    *db10 = c->live_gain;
+    pthread_mutex_unlock(&c->cmu);
+    return ok ? 0 : -1;
+}
+
 static void counters_update(src_t *c)
 {
     const pin_anacap_stats_t *st = pin_anacap_stats(c->ac);
     pthread_mutex_lock(&c->cmu);
+    c->live_gain_valid = c->raw && c->sw_auto_gain;
+    c->live_gain = c->cfg.picture.video_gain;
     c->counters = *st;
     c->have_counters = 1;
     pthread_mutex_unlock(&c->cmu);
@@ -1055,6 +1078,14 @@ static pin_anacap_t *run_new(src_t *c)
         }
         c->sd_open = 1;
         cfg.decoder = pin_anacap_swdec_decoder(&c->sd);
+        if (c->raw_samples) {
+            char why[300];
+            int w = pin_rawsamples_start(c->raw_samples, sv, ntsc, why, sizeof(why));
+            if (w == 1)
+                cfg.on_raw = on_raw;
+            if (w != 1 || why[0])
+                pin_logf(PIN_LOG_WARN, "analog: raw samples: %s\n", w < 0 ? "a write failed: no more are written" : why);
+        }
     }
     pin_anacap_t *ac = pin_anacap_new(&cfg);
     if (ac && c->raw)   /* composite is decimated: one lane, coded if the image says so (3d b5) */
@@ -1316,6 +1347,7 @@ static const pin_asrc_ops_t g_ops = {
     .close = src_close,
     .set_swdec = src_set_swdec,
     .hostbuf = src_hostbuf,
+    .live_gain = src_live_gain,
 };
 
 const pin_asrc_ops_t *pin_asrc_anacap_ops(void)

@@ -1011,6 +1011,23 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         RebuildDecoderOptions();
     }
 
+    /// <summary>With the software decoder's automatic gain the video gain slider is disabled and shows the gain
+    /// the decoder has set now (the core returns it as the value, pin_get_control): re-read it on every tick,
+    /// only while it is disabled. LoadFrom does not write the value back (the user's fixed gain stays).</summary>
+    private void RefreshLiveGain()
+    {
+        if (Session is not { IsInvalid: false } ||
+            !_decoderOptionsAll.TryGetValue(PinControl.VideoGain, out var gain) || gain.IsEnabled)
+        {
+            return;
+        }
+        if (Native.GetControl(Session, PinControl.VideoGain, out var info) == PinStatus.Ok &&
+            info.Enabled == 0 && info.Value != gain.Value)
+        {
+            gain.LoadFrom(in info);
+        }
+    }
+
     public void CloseSession()
     {
         if (Session is null)
@@ -1233,6 +1250,8 @@ public sealed partial class MainViewModel : ObservableObject, IDisposable
         {
             ApplyStatus(in st);
         }
+
+        RefreshLiveGain();
 
         // A handler can end the session (the window closes, a device is dropped): stop draining
         // then, the next tick has a session again or none.

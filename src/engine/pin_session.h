@@ -105,6 +105,9 @@ int pin_session_capture_busy(pin_session_t *s);
 
 void pin_session_set_aspect(pin_session_t *s, pin_aspect_t aspect);
 
+/* pin_set_raw_samples (pin_api.h). */
+pin_status_t pin_session_set_raw_samples(pin_session_t *s, const char *base);
+
 void pin_session_monitor_enable(pin_session_t *s, int enabled);
 int pin_session_monitor_read(pin_session_t *s, int16_t *out, int max_frames);
 int pin_session_monitor_available(pin_session_t *s);

@@ -467,7 +467,7 @@ typedef enum {
      * (PIN_CTL_FIRST_DECODER_OPTION .. PIN_CTL_COUNT - 1). pin_control_kind() says how to
      * show each, pin_format_control_value() names a value, pin_control_help() explains it. */
     PIN_CTL_VIDEO_AGC,      /* toggle: 1 = automatic video gain (default), 0 = PIN_CTL_VIDEO_GAIN */
-    PIN_CTL_VIDEO_GAIN,     /* fixed video gain, dB * 10, -30..60; enabled while the AGC is off */
+    PIN_CTL_VIDEO_GAIN,     /* fixed video gain, dB * 10, -30..60; enabled while the AGC is off. With the software decoder and PIN_CTL_SW_AUTO_GAIN it is disabled and pin_control_info_t.value is the gain the automatic gain has set now (the fixed value is kept) */
     PIN_CTL_WHITE_PEAK,     /* toggle: the AGC's white peak limiter (default off); enabled with the AGC */
     PIN_CTL_COLOUR_AGC,     /* toggle: 1 = automatic colour gain (default), 0 = PIN_CTL_COLOUR_GAIN */
     PIN_CTL_COLOUR_GAIN,    /* fixed colour gain, 0..127 (36 = nominal); enabled while the colour AGC is off */
@@ -1519,6 +1519,15 @@ PIN_API void pin_preview_enable(pin_session_t *s, int enabled);
 /* Aspect override for the preview of whatever arrives (and what an analog capture's AUTO aspect
  * resolves to). The files take theirs from pin_capture_opts_t (aspect, aspect_hdv). */
 PIN_API void pin_set_aspect(pin_session_t *s, pin_aspect_t aspect);
+
+/* Raw samples (developer option, MarvinCaptureCLI --write-raw-samples BASE): with the software
+ * decoder (araw), the bytes the decoder gets are also written, one byte per sample at the
+ * line-locked 13.5 MHz: BASE.pal.y.u8 + BASE.pal.c.u8 (S-Video) or BASE.pal.cvbs.u8 (composite);
+ * "ntsc" in place of "pal" for NTSC. ycdec (decode/ycdecode) decodes them
+ * offline. Takes effect when the analog input is next opened; with the hardware decoder nothing is
+ * written (the log says so). Files that are there already are never written over. base NULL / ""
+ * turns it off. PIN_ERR_STATE once the files are open (until pin_close). */
+PIN_API pin_status_t pin_set_raw_samples(pin_session_t *s, const char *base);
 
 /* Letterbox helper: the largest rectangle with display aspect dar inside a
  * w x h surface, centred. */

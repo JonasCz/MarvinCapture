@@ -53,6 +53,7 @@
 #include "pin_dvsynth.h"
 #include "pin_dvcap.h"
 #include "pin_asrc_anacap.h"
+#include "pin_rawsamples.h"
 #include "../core/pinnacle_mode.h"
 #include "../core/p1394_transport.h"
 
@@ -5071,7 +5072,12 @@ static int analog_tick(void *user)
     pin_asrc_hostbuf_t hb;
     memset(&hb, 0, sizeof(hb));
     int have_hb = s->asrc->hostbuf && s->asrc->hostbuf(s->asrc_ctx, &hb) == 0;
+    int live_gain = 0;
+    int have_gain = s->asrc->live_gain && s->asrc->live_gain(s->asrc_ctx, &live_gain) == 0;
     pin_session_lock(s);
+    s->analog_gain_valid = have_gain;
+    if (have_gain)
+        s->analog_gain_live = live_gain;
     if (have_c) {
         s->analog_stats = ast_c;
         s->analog_stats_valid = 1;
@@ -5281,6 +5287,8 @@ static int swdec_opts_locked(const pin_session_t *s, mcd_config_t *mc)
  * firmware, the manifest, the platform rule), the USB queue (session_usbq), the concealment
  * policy. A replay session opens the source on its dump (its design decides acap / araw).
  * 0, or -1 after the error was set. Worker thread, without the lock. */
+static void raw_samples_close(pin_session_t *s);
+
 static int analog_open(pin_session_t *s, const pinnacle_analog_config_t *cfg)
 {
     pin_session_lock(s);
@@ -5354,6 +5362,16 @@ static int analog_open(pin_session_t *s, const pinnacle_analog_config_t *cfg)
     o.swdec = raw ? lib : NULL;
     o.swdec_cfg = raw ? &mc : NULL;
     o.swdec_auto_gain = sw_auto_gain;
+    if (s->raw_samples_base[0]) {
+        if (!raw) {
+            pin_logf(PIN_LOG_WARN, "session: raw samples (%s) are written only with the software decoder: "
+                     "this input runs the hardware decoder, nothing is written\n", s->raw_samples_base);
+        } else {
+            if (!s->raw_samples && !(s->raw_samples = pin_rawsamples_new(s->raw_samples_base)))
+                pin_logf(PIN_LOG_WARN, "session: raw samples: cannot write %s\n", s->raw_samples_base);
+            o.raw_samples = s->raw_samples;
+        }
+    }
     {
         char sp[PIN_PATH_MAX];
         pin_settings_t st;
@@ -5381,6 +5399,7 @@ static int analog_open(pin_session_t *s, const pinnacle_analog_config_t *cfg)
     s->analog_raw = raw;
     s->analog_stats_valid = 0;
     memset(&s->analog_hb, 0, sizeof(s->analog_hb));
+    s->analog_gain_valid = 0;
     pin_session_unlock(s);
     if (s->is_replay)
         pin_logf(PIN_LOG_INFO, "session: analog: replaying an %s dump (decoder chosen: %s)\n", raw ? "araw" : "acap",
@@ -6474,6 +6493,7 @@ void pin_session_close(pin_session_t *s)
         s->asrc->close(s->asrc_ctx);
         s->asrc_ctx = NULL;
     }
+    raw_samples_close(s);
     if (s->bu_open)
         pinnacle_bringup_quiesce(&s->bu);
     /* The interface is released before the lock, so whoever takes the lock next can claim it
@@ -6679,6 +6699,11 @@ pin_status_t pin_session_get_control(pin_session_t *s, pin_control_t c, pin_cont
     int *f = ctl_field(s, c);
     out->value = f ? *f : c == PIN_CTL_AUDIO_GAIN ? s->want_gain_db10 : d->def;
     out->enabled = control_enabled(s, c);
+    /* the software decoder's automatic gain: the slider shows the gain it has set now (the user's
+     * fixed value stays in want_picture; the control is disabled, so a GUI never writes this back) */
+    if (c == PIN_CTL_VIDEO_GAIN && SW_OPT(s, PIN_CTL_DECODER) && SW_OPT(s, PIN_CTL_SW_AUTO_GAIN) &&
+        s->analog_gain_valid)
+        out->value = s->analog_gain_live;
     pin_session_unlock(s);
     return PIN_OK;
 }
@@ -7486,6 +7511,42 @@ pin_status_t pin_session_get_capture_end_status(pin_session_t *s, pin_status_sna
         full = s->end_status;
     pin_session_unlock(s);
     return have ? status_copy_out(out, &full) : PIN_ERR_STATE;
+}
+
+pin_status_t pin_session_set_raw_samples(pin_session_t *s, const char *base)
+{
+    if (!s)
+        return PIN_ERR_ARG;
+    if (base && strlen(base) + 16 >= sizeof(s->raw_samples_base))
+        return PIN_ERR_ARG;
+    pin_session_lock(s);
+    int busy = s->raw_samples != NULL;
+    if (!busy)
+        snprintf(s->raw_samples_base, sizeof(s->raw_samples_base), "%s", base ? base : "");
+    pin_session_unlock(s);
+    return busy ? PIN_ERR_STATE : PIN_OK;
+}
+
+/* After the analog source is closed: the summary in the log. */
+static void raw_samples_close(pin_session_t *s)
+{
+    if (!s->raw_samples)
+        return;
+    const pin_rawsamples_stats_t *st = pin_rawsamples_stats(s->raw_samples);
+    int started = st->started, svideo = st->svideo, ntsc = st->ntsc;
+    unsigned runs = st->runs;
+    unsigned long long n = (unsigned long long)st->samples;
+    int rc = pin_rawsamples_close(s->raw_samples);
+    s->raw_samples = NULL;
+    if (!started) {
+        pin_logf(PIN_LOG_WARN, "session: raw samples: nothing written to %s\n", s->raw_samples_base);
+        return;
+    }
+    char y[PIN_PATH_MAX + 32], c[PIN_PATH_MAX + 32];
+    pin_rawsamples_paths(s->raw_samples_base, svideo, ntsc, y, c, sizeof(y));
+    pin_logf(rc == 0 ? PIN_LOG_INFO : PIN_LOG_WARN, "session: raw samples: %s%s%s, %llu samples (%.1f s), %u run(s)%s\n",
+             y, svideo ? " + " : "", c, n, (double)n / 13.5e6, runs,
+             rc == 0 ? "" : ": A WRITE FAILED, the files are incomplete");
 }
 
 void pin_session_set_aspect(pin_session_t *s, pin_aspect_t aspect)

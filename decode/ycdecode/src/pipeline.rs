@@ -10,10 +10,15 @@ use std::thread::JoinHandle;
 /// Worker threads to use for `threads == 0` (auto): the cores but one (the caller's thread runs
 /// the serial stage), at most 8. `MARVINDECODE_THREADS` overrides it.
 pub fn auto_threads() -> usize {
-    if let Some(n) = std::env::var("MARVINDECODE_THREADS").ok().and_then(|v| v.parse::<usize>().ok()) {
+    if let Some(n) = std::env::var("MARVINDECODE_THREADS")
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok())
+    {
         return n.clamp(1, 64);
     }
-    let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
+    let cores = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1);
     cores.saturating_sub(1).clamp(1, 8)
 }
 
@@ -37,7 +42,11 @@ pub struct Pipeline {
 impl Pipeline {
     /// `threads`: rendering threads (0 = auto, 1 = inline on the caller's thread).
     pub fn new(threads: usize, ntsc: bool) -> Self {
-        let n = if threads == 0 { auto_threads() } else { threads };
+        let n = if threads == 0 {
+            auto_threads()
+        } else {
+            threads
+        };
         let kern = Arc::new(Kernels::new(ntsc));
         let mut p = Pipeline {
             kern: kern.clone(),
@@ -71,7 +80,10 @@ impl Pipeline {
                                 _ => break,
                             };
                             // a panic (a bug) must not lose the chunk: the decoder waits for it
-                            let ok = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| render_chunk(&kern, &mut c, &mut s))).is_ok();
+                            let ok = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                                render_chunk(&kern, &mut c, &mut s)
+                            }))
+                            .is_ok();
                             if !ok {
                                 c.out.resize(c.jobs.len() * crate::render::WIDTH * 2, 0);
                                 s = Scratch::new();

@@ -1,7 +1,8 @@
-"""Line levels straight from an araw PAL composite capture (cap.u8: 864 samples a line, line-locked),
+"""Line levels straight from an araw PAL capture, one byte per sample (864 samples a line, line-locked:
+BASE.pal.cvbs.u8 or the luma BASE.pal.y.u8 of MarvinCaptureCLI --write-raw-samples, or a composite cap.u8),
 per field type and field line: the ground truth to hold a decoder's brightness against.
 
-  python rawlevels.py cap.u8 [--secs 20] [--white 150:260]
+  python rawlevels.py BASE.pal.cvbs.u8 [--secs 20] [--white 150:260]
 
 Per field line (from the first broad pulse) and for each of the two field types (312 / 313 lines
 to the next vertical sync): the 0H position, sync tip, the blanking (back porch after the burst),

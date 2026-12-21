@@ -24,6 +24,7 @@
 #include "pin_aplayout.h"
 #include "pin_asrc_anacap.h"
 #include "pin_keepup.h"
+#include "pin_rawsamples.h"
 #include "pin_swdec.h"
 
 #include "anacap_synth.h"
@@ -33,6 +34,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+
+#include "../../src/core/pin_fs.h"
 
 static int failures;
 #define CHECK(c, msg)                                                               \
@@ -413,6 +416,8 @@ static void test_acap(void)
     int raw = -1;
     CHECKEQ(ops->counters(ctx, &cs, &raw), 0, "counters");
     CHECKEQ(raw, 0, "acap");
+    int lg = 0;
+    CHECKEQ(ops->live_gain(ctx, &lg), -1, "acap: no automatic gain to show");
     CHECKEQ(cs.slots, k.frames, "counters: slots");
     CHECKEQ(cs.packets_lost, 0, "no packets lost");
     ops->close(ctx);
@@ -441,10 +446,17 @@ static void fd_wait_model(double t)
 static uint8_t fd_frame[720 * 2 * 576];
 static mcd_decoder_t *fd_create(const mcd_config_t *c) { (void)c; fd_bytes = 0; fd_next = 1; fd_ready = 0; fd_busy_until = 0; return (mcd_decoder_t *)(uintptr_t)0x10; }
 static void fd_destroy(mcd_decoder_t *d) { (void)d; }
+/* the first bytes pushed (the raw-sample files must hold the same) */
+static uint8_t fd_head[1 << 16];
+static size_t fd_head_n;
 static int fd_push(mcd_decoder_t *d, const uint8_t *p, size_t n)
 {
     (void)d;
-    (void)p;
+    if (fd_head_n < sizeof(fd_head)) {
+        size_t k = n < sizeof(fd_head) - fd_head_n ? n : sizeof(fd_head) - fd_head_n;
+        memcpy(fd_head + fd_head_n, p, k);
+        fd_head_n += k;
+    }
     if (fd_stall_at && fd_bytes < fd_stall_at && fd_bytes + n >= fd_stall_at)
         fd_wait_model((double)vnow() + fd_stall_ms);   /* stalls while the stream goes on */
     fd_bytes += n;
@@ -522,9 +534,19 @@ static void test_araw(void)
     o.swdec = &lib;
     o.swdec_cfg = &mc;
     o.swdec_auto_gain = 1;
+    /* --write-raw-samples: the bytes the decoder gets, split into Y and C */
+    const char *rbase = "test_asrc_rawsamples";
+    char ry[256], rc[256];
+    pin_rawsamples_paths(rbase, 1, 0, ry, rc, sizeof(ry));
+    pin_fs_remove(ry);
+    pin_fs_remove(rc);
+    pin_rawsamples_t *rs = pin_rawsamples_new(rbase);
+    o.raw_samples = rs;
+    fd_head_n = 0;
     CHECKEQ(ops->open(&ctx, &o, why, sizeof(why)), PINNACLE_OK, "open (araw)");
     if (!ctx) {
         printf("open: %s\n", why);
+        pin_rawsamples_close(rs);
         return;
     }
     CHECKEQ(M.saa[0x11] & 0x0a, 0x0a, "ADC bypass (0x11 VIPB + OEYC)");
@@ -563,8 +585,31 @@ static void test_araw(void)
     CHECKEQ(ops->counters(ctx, &cs, &raw), 0, "counters");
     CHECKEQ(raw, 1, "araw");
     CHECK(cs.raw_records > 0 && cs.dec_frames > 0, "raw records, decoder frames");
+    /* the automatic gain's value now, for the gain slider while it is disabled (it starts at -3 dB) */
+    int live = 99;
+    CHECKEQ(ops->live_gain(ctx, &live), 0, "araw + auto gain: a live gain");
+    CHECK(live >= -30 && live <= 60, "the live gain is in the slider's range");
     ops->close(ctx);
     pin_asrc_anacap_set_hw_factory(NULL);
+
+    const pin_rawsamples_stats_t *rst = pin_rawsamples_stats(rs);
+    CHECK(rst->started && rst->svideo && !rst->ntsc, "raw samples: PAL S-Video");
+    CHECKEQ(rst->runs, 1, "raw samples: one run");
+    CHECKEQ(rst->samples * 2, fd_bytes, "raw samples: every byte the decoder got");
+    CHECKEQ(pin_rawsamples_close(rs), 0, "raw samples written");
+    CHECKEQ(pin_fs_size(ry), (long long)fd_bytes / 2, "Y file");
+    CHECKEQ(pin_fs_size(rc), (long long)fd_bytes / 2, "C file");
+    FILE *fy = pin_fs_fopen(ry, "rb"), *fc = pin_fs_fopen(rc, "rb");
+    int same = fy && fc;
+    for (size_t i = 0; same && i + 1 < fd_head_n; i += 2)
+        same = fgetc(fy) == fd_head[i] && fgetc(fc) == fd_head[i + 1];
+    CHECK(same, "the files hold the decoder's bytes, Y even, C odd");
+    if (fy)
+        fclose(fy);
+    if (fc)
+        fclose(fc);
+    pin_fs_remove(ry);
+    pin_fs_remove(rc);
 }
 
 /* araw composite from a unit at its own pace (live: the ring never waits) into a decoder that is

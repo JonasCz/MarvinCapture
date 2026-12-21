@@ -794,6 +794,18 @@ final class WindowModel {
         }
     }
 
+    /// With the software decoder's automatic gain the video gain slider is disabled and shows the gain the
+    /// decoder has set now (the core returns it as the value): re-read it every tick, only while disabled.
+    /// `load(from:)` does not write it back (the user's fixed gain stays).
+    private func refreshLiveGain() {
+        guard let s = session,
+              let gain = allDecoderOptions.first(where: { $0.control == PIN_CTL_VIDEO_GAIN }),
+              !gain.isEnabled,
+              let info = Pin.control(s, PIN_CTL_VIDEO_GAIN),
+              info.enabled == 0, Int(info.value) != gain.value else { return }
+        gain.load(from: info)
+    }
+
     func refreshControls() {
         guard let s = session else { return }
         for slider in allSliders {
@@ -1314,6 +1326,7 @@ final class WindowModel {
                 hiddenTicks = 0
                 if let st = Pin.status(s) { applyStatus(st) }
             }
+            refreshLiveGain()
             while let s = session, let e = Pin.pollEvent(s) { handleEvent(e) }
         }
         flushPendingFinished()

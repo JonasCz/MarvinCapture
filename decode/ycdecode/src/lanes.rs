@@ -99,7 +99,10 @@ mod imp {
     pub fn to_u32_rounded(v: V, lo: f32, hi: f32) -> [u32; 8] {
         let mut r = [0u32; 8];
         unsafe {
-            let a = _mm256_add_ps(_mm256_min_ps(_mm256_max_ps(v, _mm256_set1_ps(lo)), _mm256_set1_ps(hi)), _mm256_set1_ps(0.5));
+            let a = _mm256_add_ps(
+                _mm256_min_ps(_mm256_max_ps(v, _mm256_set1_ps(lo)), _mm256_set1_ps(hi)),
+                _mm256_set1_ps(0.5),
+            );
             _mm256_storeu_si256(r.as_mut_ptr() as *mut __m256i, _mm256_cvttps_epi32(a));
         }
         r
@@ -143,7 +146,10 @@ mod imp {
         unsafe {
             let p = m.as_ptr() as *const f32;
             let (m0, m1) = (_mm_loadu_ps(p), _mm_loadu_ps(p.add(4)));
-            (_mm_or_ps(_mm_and_ps(m0, a.0), _mm_andnot_ps(m0, b.0)), _mm_or_ps(_mm_and_ps(m1, a.1), _mm_andnot_ps(m1, b.1)))
+            (
+                _mm_or_ps(_mm_and_ps(m0, a.0), _mm_andnot_ps(m0, b.0)),
+                _mm_or_ps(_mm_and_ps(m1, a.1), _mm_andnot_ps(m1, b.1)),
+            )
         }
     }
     #[inline(always)]

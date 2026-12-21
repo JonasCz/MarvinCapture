@@ -1,9 +1,15 @@
-//! ycdec: decode a MarvinRawCapture .u8 file (line-locked, S-Video PAL) to y4m.
+//! ycdec: decode raw samples (line-locked SAA7113 ADC bytes) to y4m.
 //!
-//!   ycdec IN.u8 [-o OUT.y4m|-] [--skip SEC] [-t SEC] [--y-phase even|odd] [--composite]
+//!   ycdec IN [-o OUT.y4m|-] [--skip SEC] [-t SEC] [--y-phase even|odd] [--composite]
 //!         [--no-delay-line] [--chroma-delay N] [--hoffset N] [--stats] [--synth]
 //!         [--bench SEC] [--threads N] [--unlocked pass|black|repeat] [--flags] [--ntsc] [--sep 1d|2d|3d]
 //!
+//! IN: the files MarvinCaptureCLI --write-raw-samples BASE writes (BASE or any of
+//! BASE.pal.y.u8 + BASE.pal.c.u8 (S-Video: luma, chroma) / BASE.pal.cvbs.u8 (composite), ntsc in
+//! place of pal for NTSC: the input and the standard come from the names, --composite / --ntsc
+//! override them), or one
+//! interleaved .u8 (MarvinFpgaTool fw-acap-capture, MarvinRawCapture: S-Video PAL unless
+//! --composite / --ntsc say otherwise).
 //! Without -o only the statistics are printed. `--synth` decodes generated test video instead.
 //! `--threads N`: rendering threads (default: the cores but one, at most 8; 1 = one thread).
 //! `--bench` reports one thread and the threads given (or the default).
@@ -13,7 +19,10 @@
 //! (index, flags, rows not renewed).
 
 use marvindecode::bench::Synth;
-use marvindecode::decoder::{Config, Decoder, Input, Sep, Standard, FRAME_NO_COLOUR, FRAME_NO_HLOCK, FRAME_NO_VLOCK, FRAME_PARTIAL, FRAME_REPEATED, FRAME_UNLOCKED};
+use marvindecode::decoder::{
+    Config, Decoder, Input, Sep, Standard, FRAME_NO_COLOUR, FRAME_NO_HLOCK, FRAME_NO_VLOCK,
+    FRAME_PARTIAL, FRAME_REPEATED, FRAME_UNLOCKED,
+};
 use std::fs::File;
 use std::io::{BufWriter, Read, Seek, SeekFrom, Write};
 
@@ -31,6 +40,8 @@ fn main() {
     let mut pairs = false;
     let mut unlocked = Unlocked::Pass;
     let mut flags = false;
+    let mut explicit_input = false;
+    let mut explicit_std = false;
     let mut i = 0;
     let next = |i: &mut usize| -> String {
         *i += 1;
@@ -45,7 +56,10 @@ fn main() {
             "--skip" => skip = next(&mut i).parse().unwrap(),
             "-t" => secs = next(&mut i).parse().unwrap(),
             "--y-phase" => cfg.y_phase = Some(if next(&mut i) == "even" { 0 } else { 1 }),
-            "--composite" => cfg.input = Input::Composite,
+            "--composite" => {
+                cfg.input = Input::Composite;
+                explicit_input = true;
+            }
             // an old MarvinRawCapture composite file: both bytes of every pair the same
             "--composite-pairs" => {
                 cfg.input = Input::Composite;
@@ -79,7 +93,10 @@ fn main() {
                 }
             }
             "--flags" => flags = true,
-            "--ntsc" => cfg.standard = Standard::Ntsc,
+            "--ntsc" => {
+                cfg.standard = Standard::Ntsc;
+                explicit_std = true;
+            }
             a if !a.starts_with('-') => input = Some(a.to_string()),
             a => {
                 eprintln!("unknown option {a}");
@@ -89,18 +106,55 @@ fn main() {
         i += 1;
     }
     if let Some(s) = bench {
-        let level = unsafe { std::ffi::CStr::from_ptr(marvindecode::mcd_cpu_level()) }.to_string_lossy();
+        let level =
+            unsafe { std::ffi::CStr::from_ptr(marvindecode::mcd_cpu_level()) }.to_string_lossy();
         let inp = cfg.input;
-        let what = if inp == Input::Composite { "composite" } else { "S-Video" };
-        println!("{level}, {what}, 1 thread: {:.2}x real time", marvindecode::bench::run_input(s, 1, inp));
-        let n = Decoder::new(Config { threads: cfg.threads, ..Config::default() }).threads();
+        let what = if inp == Input::Composite {
+            "composite"
+        } else {
+            "S-Video"
+        };
+        println!(
+            "{level}, {what}, 1 thread: {:.2}x real time",
+            marvindecode::bench::run_input(s, 1, inp)
+        );
+        let n = Decoder::new(Config {
+            threads: cfg.threads,
+            ..Config::default()
+        })
+        .threads();
         if n > 1 {
-            println!("{level}, {what}, {n} threads: {:.2}x real time", marvindecode::bench::run_input(s, cfg.threads, inp));
+            println!(
+                "{level}, {what}, {n} threads: {:.2}x real time",
+                marvindecode::bench::run_input(s, cfg.threads, inp)
+            );
         }
         return;
     }
     if synth {
         cfg.y_phase = Some(0);
+    }
+    // a --write-raw-samples set: separate files, the format in their names
+    let set = if synth || bench.is_some() {
+        None
+    } else {
+        input.as_deref().and_then(RawSet::find)
+    };
+    if let Some(rs) = &set {
+        if !explicit_input {
+            cfg.input = if rs.chroma.is_some() {
+                Input::SVideo
+            } else {
+                Input::Composite
+            };
+        }
+        if !explicit_std {
+            cfg.standard = if rs.ntsc { Standard::Ntsc } else { Standard::Pal };
+        }
+        if rs.chroma.is_some() && cfg.input == Input::SVideo {
+            cfg.y_phase = Some(0);
+        }
+        eprintln!("{}", rs.describe());
     }
     let mut dec = Decoder::new(cfg);
     let (w, h) = dec.frame_size();
@@ -108,18 +162,29 @@ fn main() {
         if p == "-" {
             Box::new(BufWriter::with_capacity(1 << 22, std::io::stdout()))
         } else {
-            Box::new(BufWriter::with_capacity(1 << 22, File::create(p).expect("create output")))
+            Box::new(BufWriter::with_capacity(
+                1 << 22,
+                File::create(p).expect("create output"),
+            ))
         }
     });
     if let Some(o) = out.as_mut() {
         // (NTSC: field 1, the odd rows, first in time)
-        let (rate, order, aspect) = if dec.config().standard == Standard::Ntsc { ("30000:1001", "Ib", "10:11") } else { ("25:1", "It", "16:15") };
+        let (rate, order, aspect) = if dec.config().standard == Standard::Ntsc {
+            ("30000:1001", "Ib", "10:11")
+        } else {
+            ("25:1", "It", "16:15")
+        };
         write!(o, "YUV4MPEG2 W{w} H{h} F{rate} {order} A{aspect} C422\n").unwrap();
     }
     // composite (araw, decimated): one byte a sample
     let one = dec.config().input == Input::Composite && !pairs;
     let bytes_per_sec = if one { 13_500_000f64 } else { 27_000_000f64 };
-    let limit = if secs.is_finite() { (secs * bytes_per_sec) as u64 } else { u64::MAX };
+    let limit = if secs.is_finite() {
+        (secs * bytes_per_sec) as u64
+    } else {
+        u64::MAX
+    };
     let mut fed = 0u64;
     let mut buf = vec![0u8; 1 << 20];
     let mut src: Box<dyn FnMut(&mut [u8]) -> usize> = if synth {
@@ -135,9 +200,12 @@ fn main() {
             pend.drain(..b.len());
             b.len()
         })
+    } else if let Some(rs) = set {
+        rs.reader(skip, cfg_svideo_pairs(&dec))
     } else {
         let mut f = File::open(input.expect("input file")).expect("open input");
-        f.seek(SeekFrom::Start(((skip * bytes_per_sec) as u64) & !1)).unwrap();
+        f.seek(SeekFrom::Start(((skip * bytes_per_sec) as u64) & !1))
+            .unwrap();
         if pairs {
             let mut tmp = Vec::new();
             Box::new(move |b: &mut [u8]| {
@@ -155,7 +223,14 @@ fn main() {
     let t0 = std::time::Instant::now();
     let mut frames = 0u64;
     let mut planes = vec![0u8; w * h * 2];
-    let mut sink = Sink { unlocked, flags, planes: Vec::new(), have_good: false, unlocked_n: 0, partial_n: 0 };
+    let mut sink = Sink {
+        unlocked,
+        flags,
+        planes: Vec::new(),
+        have_good: false,
+        unlocked_n: 0,
+        partial_n: 0,
+    };
     let mut sec = 0u64;
     while fed < limit {
         let want = buf.len().min((limit - fed) as usize);
@@ -201,6 +276,135 @@ fn main() {
     );
 }
 
+/// S-Video decoding of a two-file set: the decoder gets Y, C pairs.
+fn cfg_svideo_pairs(dec: &Decoder) -> bool {
+    dec.config().input == Input::SVideo
+}
+
+/// The files of MarvinCaptureCLI --write-raw-samples BASE (src/engine/pin_rawsamples.h):
+/// BASE.<pal|ntsc>.y.u8 + .c.u8 (S-Video) or BASE.<pal|ntsc>.cvbs.u8 (composite).
+struct RawSet {
+    base: String,
+    /// the luma or the composite file
+    luma: String,
+    /// the chroma file (S-Video)
+    chroma: Option<String>,
+    ntsc: bool,
+}
+
+impl RawSet {
+    /// IN as BASE or one of its files; None for any other file (an interleaved .u8).
+    fn find(arg: &str) -> Option<RawSet> {
+        let exists = |f: &str| std::path::Path::new(f).exists();
+        let mut cands: Vec<(String, bool)> = Vec::new();
+        let mut named = false;
+        for std in ["pal", "ntsc"] {
+            for kind in ["y", "c", "cvbs"] {
+                if let Some(b) = arg.strip_suffix(&format!(".{std}.{kind}.u8")) {
+                    cands = vec![(b.to_string(), std == "ntsc")];
+                    named = true;
+                }
+            }
+        }
+        if !named {
+            cands = vec![(arg.to_string(), false), (arg.to_string(), true)];
+        }
+        let mut found = Vec::new();
+        for (base, ntsc) in cands {
+            let std = if ntsc { "ntsc" } else { "pal" };
+            let (y, c, cv) = (
+                format!("{base}.{std}.y.u8"),
+                format!("{base}.{std}.c.u8"),
+                format!("{base}.{std}.cvbs.u8"),
+            );
+            if exists(&y) || exists(&c) {
+                if !(exists(&y) && exists(&c)) {
+                    eprintln!("{base}: {y} and {c} belong together, one is missing");
+                    std::process::exit(2);
+                }
+                found.push(RawSet { base: base.clone(), luma: y, chroma: Some(c), ntsc });
+            }
+            if exists(&cv) {
+                found.push(RawSet { base, luma: cv, chroma: None, ntsc });
+            }
+        }
+        match found.len() {
+            0 if named => {
+                eprintln!("{arg}: not found");
+                std::process::exit(2)
+            }
+            0 => None,
+            1 => found.pop(),
+            _ => {
+                eprintln!("{arg}: more than one set of raw samples; name one file:");
+                for f in &found {
+                    eprintln!("  {}", f.luma);
+                }
+                std::process::exit(2)
+            }
+        }
+    }
+
+    fn describe(&self) -> String {
+        format!(
+            "{}: {} {}, {}",
+            self.base,
+            if self.ntsc { "NTSC" } else { "PAL" },
+            if self.chroma.is_some() { "S-Video" } else { "composite" },
+            match &self.chroma {
+                Some(c) => format!("{} + {}", self.luma, c),
+                None => self.luma.clone(),
+            }
+        )
+    }
+
+    /// The decoder's input: Y, C pairs (S-Video), or the one file's bytes. `skip` in seconds.
+    fn reader(self, skip: f64, pairs: bool) -> Box<dyn FnMut(&mut [u8]) -> usize> {
+        let at = (skip * 13_500_000f64) as u64;
+        let mut fy = File::open(&self.luma).expect("open luma");
+        fy.seek(SeekFrom::Start(at)).unwrap();
+        match self.chroma {
+            Some(c) => {
+                let mut fc = File::open(&c).expect("open chroma");
+                fc.seek(SeekFrom::Start(at)).unwrap();
+                let (mut ty, mut tc) = (Vec::new(), Vec::new());
+                Box::new(move |b: &mut [u8]| {
+                    let n = b.len() / 2;
+                    ty.resize(n, 0);
+                    tc.resize(n, 0);
+                    let ny = read_full(&mut fy, &mut ty);
+                    let nc = read_full(&mut fc, &mut tc);
+                    let m = ny.min(nc);
+                    if pairs {
+                        for k in 0..m {
+                            b[2 * k] = ty[k];
+                            b[2 * k + 1] = tc[k];
+                        }
+                        2 * m
+                    } else {
+                        // --composite on an S-Video set: the luma file alone
+                        b[..m].copy_from_slice(&ty[..m]);
+                        m
+                    }
+                })
+            }
+            None => Box::new(move |b: &mut [u8]| read_full(&mut fy, b)),
+        }
+    }
+}
+
+/// Reads until b is full or the file ends.
+fn read_full(f: &mut File, b: &mut [u8]) -> usize {
+    let mut n = 0;
+    while n < b.len() {
+        match f.read(&mut b[n..]) {
+            Ok(0) | Err(_) => break,
+            Ok(k) => n += k,
+        }
+    }
+    n
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Unlocked {
     Pass,
@@ -219,13 +423,21 @@ struct Sink {
 }
 
 /// Frames ready into the y4m (planar 4:2:2).
-fn drain(dec: &mut Decoder, out: &mut Option<Box<dyn Write>>, planes: &mut [u8], frames: &mut u64, sink: &mut Sink) {
+fn drain(
+    dec: &mut Decoder,
+    out: &mut Option<Box<dyn Write>>,
+    planes: &mut [u8],
+    frames: &mut u64,
+    sink: &mut Sink,
+) {
     let (w, h) = dec.frame_size();
     while let Some(fr) = dec.next_frame() {
         *frames += 1;
         let bad = fr.flags & FRAME_UNLOCKED != 0;
         sink.unlocked_n += bad as u64;
-        let stale = (0..h).filter(|&r| fr.stale[r / 64] & (1 << (r % 64)) != 0).count();
+        let stale = (0..h)
+            .filter(|&r| fr.stale[r / 64] & (1 << (r % 64)) != 0)
+            .count();
         sink.partial_n += (fr.flags & FRAME_PARTIAL != 0) as u64;
         if sink.flags {
             let names = [
@@ -236,8 +448,18 @@ fn drain(dec: &mut Decoder, out: &mut Option<Box<dyn Write>>, planes: &mut [u8],
                 (FRAME_UNLOCKED, "UNLOCKED"),
                 (FRAME_PARTIAL, "partial"),
             ];
-            let f: Vec<&str> = names.iter().filter(|(b, _)| fr.flags & b != 0).map(|(_, n)| *n).collect();
-            eprintln!("frame {} index {} {} stale rows {}", *frames - 1, fr.index, f.join(" "), stale);
+            let f: Vec<&str> = names
+                .iter()
+                .filter(|(b, _)| fr.flags & b != 0)
+                .map(|(_, n)| *n)
+                .collect();
+            eprintln!(
+                "frame {} index {} {} stale rows {}",
+                *frames - 1,
+                fr.index,
+                f.join(" "),
+                stale
+            );
         }
         if let Some(o) = out.as_mut() {
             let (yp, rest) = planes.split_at_mut(w * h);
@@ -249,7 +471,9 @@ fn drain(dec: &mut Decoder, out: &mut Option<Box<dyn Write>>, planes: &mut [u8],
                 vp[k] = px[3];
             }
             match (bad, sink.unlocked) {
-                (true, Unlocked::Black) | (true, Unlocked::Repeat) if !(sink.unlocked == Unlocked::Repeat && sink.have_good) => {
+                (true, Unlocked::Black) | (true, Unlocked::Repeat)
+                    if !(sink.unlocked == Unlocked::Repeat && sink.have_good) =>
+                {
                     yp.fill(16);
                     up.fill(128);
                     vp.fill(128);

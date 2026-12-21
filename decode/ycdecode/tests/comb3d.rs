@@ -6,7 +6,13 @@ use marvindecode::bench::{composite_of, Synth};
 use marvindecode::decoder::{Config, Decoder, Input, Sep};
 
 fn decode(threads: usize, sep: Sep, data: &[u8]) -> Vec<Vec<u8>> {
-    let mut dec = Decoder::new(Config { threads, input: Input::Composite, y_phase: Some(0), sep, ..Config::default() });
+    let mut dec = Decoder::new(Config {
+        threads,
+        input: Input::Composite,
+        y_phase: Some(0),
+        sep,
+        ..Config::default()
+    });
     let mut out = Vec::new();
     for c in data.chunks(77_777) {
         dec.push(c);
@@ -67,6 +73,9 @@ fn comb3d_still_detail() {
     };
     for (f, (a, b)) in d2.iter().zip(&d3).enumerate().skip(6) {
         let (x2, x3) = (xc(a), xc(b));
-        assert!(x3 <= x2 + 0.3 && x3 < 2.0, "frame {f}: cross-colour 3-D {x3:.2} vs 2-D {x2:.2}");
+        assert!(
+            x3 <= x2 + 0.3 && x3 < 2.0,
+            "frame {f}: cross-colour 3-D {x3:.2} vs 2-D {x2:.2}"
+        );
     }
 }

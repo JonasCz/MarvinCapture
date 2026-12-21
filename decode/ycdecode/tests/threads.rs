@@ -5,7 +5,11 @@ use marvindecode::bench::Synth;
 use marvindecode::decoder::{Config, Decoder};
 
 fn decode(threads: usize, input: &[u8]) -> Vec<(u64, u32, Vec<u8>)> {
-    let mut dec = Decoder::new(Config { threads, y_phase: Some(0), ..Config::default() });
+    let mut dec = Decoder::new(Config {
+        threads,
+        y_phase: Some(0),
+        ..Config::default()
+    });
     let mut out = Vec::new();
     // odd chunk sizes, so pairs and lines straddle the pushes
     for c in input.chunks(123_457) {
@@ -50,7 +54,11 @@ fn drop_mid_stream() {
         s.frame(&mut input);
     }
     for _ in 0..20 {
-        let mut dec = Decoder::new(Config { threads: 4, y_phase: Some(0), ..Config::default() });
+        let mut dec = Decoder::new(Config {
+            threads: 4,
+            y_phase: Some(0),
+            ..Config::default()
+        });
         assert_eq!(dec.threads(), 4);
         dec.push(&input);
         drop(dec);
@@ -73,7 +81,11 @@ fn wait_one_takes_what_is_in_flight() {
     let input = composite_of(&pairs);
     let half = input.len() / 2;
     let run = |waits: bool| -> (usize, Vec<Vec<u8>>) {
-        let mut dec = Decoder::new(Config { threads: 6, input: Input::Composite, ..Config::default() });
+        let mut dec = Decoder::new(Config {
+            threads: 6,
+            input: Input::Composite,
+            ..Config::default()
+        });
         let mut out = Vec::new();
         dec.push(&input[..half]);
         let mut at_half = 0;

@@ -1,15 +1,15 @@
 ---
 name: software-decoder-debug
-description: Capture the raw analog samples (araw image) before the software decoder, plus matching hardware- and software-decoder captures, and compare them (flicker, brightness, field offset) with ffmpeg + numpy; decode the raw capture offline with ycdec to try decoder changes. Use when debugging or tuning decode/ycdecode (the software decoder) against the SAA7113 hardware decoder.
+description: Capture the raw analog samples the software decoder gets (MarvinCaptureCLI --write-raw-samples), plus matching hardware- and software-decoder captures, and compare them (flicker, brightness, field offset) with ffmpeg + numpy; decode the raw capture offline with ycdec to try decoder changes. Use when debugging or tuning decode/ycdecode (the software decoder) against the SAA7113 hardware decoder.
 ---
 
 # Debugging the software decoder against raw captures
 
 The software decoder (`decode/ycdecode`, Rust; `marvindecode-*.dll` in the app) turns the raw ADC
-samples of the `araw` FPGA image into pictures. To debug it: capture the raw samples once, decode
+samples of the `araw` FPGA image into pictures. To debug it: capture the raw samples once (MarvinCaptureCLI `--write-raw-samples`), decode
 them offline as often as needed with `ycdec`, and hold the result against (a) the raw levels
 themselves and (b) a hardware-decoder capture of the same source. Background:
-`docs/reference/fpga-acap.md`, `docs/reference/rawcap.md`, `decode/ycdecode/README.md`. Read the
+`docs/reference/fpga-acap.md#raw-saa7113-samples`, `docs/reference/analog-engine.md#raw-samples`, `decode/ycdecode/README.md`. Read the
 `test-with-hardware-device` skill first (device ownership, replug rule).
 
 ## 1. Captures (one folder per session in `decode/captures/<name>/`)
@@ -18,41 +18,47 @@ Only the folder's `README.txt` goes into git (commands, results, what the captur
 stay local. Use a static, known source: the QR test DVD (white margin, frame number) is good for
 brightness work, colour bars for colour.
 
-Pick the unit: `MarvinCaptureCLI` (no arguments) lists ids and serials. The CLI takes the serial
-(`-d 82338660`); MarvinFpgaTool often cannot read it ("units did not tell their serial"), so give it
-the id (`-d usb:1-8`).
+Pick the unit: `MarvinCaptureCLI` (no arguments) lists ids and serials; `-d` takes either.
 
 ```bash
-R=/c/Users/Jonas/Desktop/MarvinCapture; B=$R/build/windows-x86_64/dist
+R=/c/Users/Jonas/Desktop/MarvinCapture; B=$R/build/windows-x86_64/dist; T=$R/build/windows-x86_64/core
 cd $R/decode/captures/<name>
 # hardware decoder (SAA7113, acap image), 30 s
 $B/MarvinCaptureCLI.exe -d <serial> -i composite --decoder hardware --capture hw.avi --wait wallclock=00:00:30 2> hw-capture.log
-# software decoder (araw image, decoded live by marvindecode)
-$B/MarvinCaptureCLI.exe -d <serial> -i composite --decoder software --brightness 110 --capture sw.avi --wait wallclock=00:00:30 2> sw-capture.log
-# raw samples: cap.u8 (+ cap.wav, cap.txt), 30 s
-PATH="$B:$PATH" $R/build/windows-x86_64/core/MarvinFpgaTool.exe -d usb:1-8 fw-acap-capture \
-  $R/fpga/acap/out/araw.rbf --input composite --std pal --secs 30 --out cap > raw-capture.log 2>&1
+# software decoder (araw), and the raw samples it decoded: sw.avi + cap.pal.cvbs.u8 (S-Video:
+# cap.pal.y.u8 + cap.pal.c.u8), the same pictures
+$B/MarvinCaptureCLI.exe -d <serial> -i composite --decoder software --write-raw-samples cap --brightness 110 \
+  --capture sw.avi --wait wallclock=00:00:30 2> sw-capture.log
 ```
 
+- `--write-raw-samples BASE` (docs/reference/analog-engine.md#raw-samples): one byte per sample at
+  13.5 MHz, line-locked (864 samples a line PAL, 858 NTSC); the names say the input and standard. It
+  writes from the moment the input comes up (27 MB/s S-Video, 13.5 MB/s composite), so the files start
+  a little before `sw.avi`. Needs `--decoder software`; existing files are never written over.
 - **Brightness**: the software decoder's picture is darker at the same setting; `--brightness 110`
   (instead of 128) about matches the hardware's level (background Y 229.5 against 232.3). Compare at
   matched brightness, or the eye reads the darker picture as worse.
-- MarvinFpgaTool needs the dist folder on PATH (libusb / winpthread DLLs), else exit 127.
-- The raw capture must end `RESULT: OK` with 0 lost records, 0 VDROP, 0 line flags and the SAA7113
-  locked at start and end (`1f = 91`). `cap.txt` says the layout (composite: one byte per sample,
-  13.5 MHz, line-locked: 864 samples a line for PAL).
-- Captures one after another show different stretches of the source. For an A/B on identical
-  content, decode `cap.u8` offline (step 2) and compare that with the hardware AVI statistically
-  (same source type, static area), or replay the source from the same point for each capture.
+- The capture must end without lost records or a host-buffer warning (sw-capture.log), and the log's
+  `raw samples:` summary should say `1 run(s)` (more = the input restarted: breaks in the time base,
+  each logged with the sample it starts at).
+- Hardware and software captures one after another show different stretches of the source. For an
+  A/B on identical content, decode `cap` offline (step 2) and compare that with `sw.avi` (same
+  pictures) or with the hardware AVI statistically (same source type, static area), or replay the
+  source from the same point for each capture.
 - Before blaming the decoder for an empty or rolling capture, check the source: a hardware run
   `MarvinCaptureCLI -d <serial> -i composite --wait wallclock=5s` that says `no signal` means the
   source stopped (a DVD at its end).
+- Older captures in `decode/captures/` are one interleaved `cap.u8` from `MarvinFpgaTool
+  fw-acap-capture` (docs/reference/fpga-tool.md); ycdec still reads them (`--composite`).
 
 ## 2. Offline decode with ycdec
 
+`ycdec` is built with the decoder (`scripts/build.ps1`, CMake target `marvindecode`) into
+`build/<platform>/core` (not dist). While changing the decoder, build it from its folder:
+
 ```bash
-cd $R/decode/ycdecode && cargo build --release
-./target/release/ycdec.exe ../captures/<name>/cap.u8 --composite -o out.y4m --stats
+$T/ycdec.exe cap -o out.y4m --stats            # cap or any cap.*.u8: input / standard from the names
+cd $R/decode/ycdecode && cargo build --release && ./target/release/ycdec.exe ../captures/<name>/cap -o out.y4m --stats
 ```
 
 `--stats` prints per second: tip, blank, burst, line jitter, coasted lines, gain requests. Other
@@ -66,7 +72,7 @@ Keep the old decode before a change (`out-old.y4m`) to compare on identical cont
 
 ```bash
 python decode/tools/flicker/flicker.py hw.avi sw.avi out-old.y4m out-new.y4m
-python decode/tools/flicker/rawlevels.py cap.u8 --secs 20
+python decode/tools/flicker/rawlevels.py cap.pal.cvbs.u8 --secs 20   # S-Video: cap.pal.y.u8
 ```
 
 `flicker.py` measures a static background (default: the QR DVD's white margin; `--regions` for

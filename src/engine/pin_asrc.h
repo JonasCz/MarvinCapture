@@ -128,6 +128,10 @@ typedef struct {
                                    * outputs while the source is open (settings [Analog] loop_through) */
     size_t ring_bytes;            /* the host buffer (USB thread -> run thread); 0 = sized for a host
                                    * stall of PIN_KEEPUP_STALL_S (pin_keepup_ring_bytes; tests: smaller) */
+    /* araw: every run's raw samples (what the decoder gets) also into these files
+     * (pin_rawsamples.h, --write-raw-samples); NULL = none. The caller owns it and closes it
+     * after the source is closed. */
+    struct pin_rawsamples *raw_samples;
 } pin_asrc_open_t;
 
 typedef struct pin_asrc_ops {
@@ -161,6 +165,9 @@ typedef struct pin_asrc_ops {
     /* The host buffer (pin_asrc_hostbuf_t), any thread; 0, or -1 when the source has none (may be
      * NULL). The session ends a capture whose source says PIN_KEEPUP_CANNOT. */
     int (*hostbuf)(void *ctx, pin_asrc_hostbuf_t *out);
+    /* The video gain (dB * 10) the software decoder's automatic gain has set now, any thread; 0, or
+     * -1 when the source has no such gain (acap, or the gain is fixed) (may be NULL). */
+    int (*live_gain)(void *ctx, int *db10);
 } pin_asrc_ops_t;
 
 #ifdef __cplusplus
