@@ -427,10 +427,6 @@ typedef struct {
     uint64_t unlocks;           /* times it was taken as vertically unlocked */
     uint64_t fields_vcut;       /* fields started at the end of V blanking (the decoder's F stuck) */
     uint64_t fields_dead;       /* fields without any start for too long: no video */
-    /* audio damaged on the AC-link (docs/reference/fpga-acap.md#ac-link-audio-on-ifclk): one-sample clicks per
-     * channel and mid-stream "codec not ready" / "invalid" records. Counted, not concealed: a capture
-     * with any of them has damaged audio. */
-    uint64_t audio_spikes_l, audio_spikes_r, audio_aclink_errors;
     /* the host buffer between the USB reads and the decoding (appended; live streams, 0 on a
      * replay): bytes now / its size / the most it held, how far the decoding was behind the unit
      * now / at most (ms), transfers thrown away for want of room, and the keep-up state (0 keeps
@@ -444,7 +440,7 @@ typedef struct {
 PIN_API pin_status_t pin_get_analog_stats(pin_session_t *s, pin_analog_stats_t *out);
 /* One line for a status / log: "acap: 1500 frames, 3 concealed (120 rows patched), 2 repeated, 0
  * black; 1 sync loss; 0 USB packets lost" (no stream yet: ""), then "; N audio samples filled with
- * silence" and "; audio damaged: N clicks (L a, R b), M AC-link errors" when there are any. */
+ * silence" when there are any. */
 PIN_API void pin_format_analog_stats(const pin_analog_stats_t *st, char *out, size_t cap);
 
 /* How full the unit's own buffers got over the last 5 minutes, counted in frames (7,500 at 25 fps,

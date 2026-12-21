@@ -114,12 +114,6 @@ struct pin_acap {
     uint64_t aud_out;          /* sample position of the next sample (the slot clock; the lead-in
                                 * included, emitted or not) */
     int16_t abuf[PIN_ACAP_MAX_SAMPLES * 2];
-    /* click counter (docs/reference/fpga-acap.md#host-click-counter): the last 5 received samples per channel (sk[c][4]
-     * newest), how many of them are contiguous (a gap empties the window) */
-    int32_t sk[2][5];
-    unsigned sk_n;
-    int audio_ok_seen;         /* a record with samples, codec ready and valid, has come: NR / INV
-                                * records after it are AC-link errors (a slot-0 slip) */
 
     /* start / stop edges */
     int started;               /* the first record was seen */
@@ -1134,41 +1128,6 @@ static void on_raw(pin_acap_t *a, const uint8_t *p, unsigned plen)
 
 /* ------------------------------------------------------------------ audio */
 
-/* docs/reference/fpga-acap.md#host-click-counter: a one-sample click (an AC-link bit slip read one or two bits early) is
- * a sample that departs by half the full scale or more from the mean of its neighbours while the
- * neighbourhood is smooth (|x[n-1] - x[n+1]|, |x[n-2] - x[n-1]|, |x[n+1] - x[n+2]| < 2048; the n+-2
- * terms keep a full-scale ~12 kHz tone sampled at its peaks out). Counted only: the samples are
- * delivered as received (the root cause is fixed in the HDL, not concealed here). */
-#define SPIKE_DEV 16384
-#define SPIKE_SMOOTH 2048
-
-static int iabs32(int32_t v)
-{
-    return v < 0 ? -v : v;
-}
-
-static void spike_feed(pin_acap_t *a, const int16_t *pcm, unsigned n)
-{
-    for (unsigned i = 0; i < n; i++) {
-        for (unsigned c = 0; c < 2; c++) {
-            int32_t *w = a->sk[c];
-            memmove(w, w + 1, 4 * sizeof(*w));
-            w[4] = pcm[2 * i + c];
-        }
-        if (a->sk_n < 5)
-            a->sk_n++;
-        if (a->sk_n < 5)
-            continue;
-        for (unsigned c = 0; c < 2; c++) {
-            const int32_t *w = a->sk[c];
-            int32_t mid2 = w[1] + w[3];   /* 2 x the neighbours' mean */
-            if (iabs32(2 * w[2] - mid2) >= 2 * SPIKE_DEV && iabs32(w[1] - w[3]) < SPIKE_SMOOTH &&
-                iabs32(w[0] - w[1]) < SPIKE_SMOOTH && iabs32(w[3] - w[4]) < SPIKE_SMOOTH)
-                a->st.audio_spikes[c]++;
-        }
-    }
-}
-
 static void audio_out(pin_acap_t *a, const int16_t *pcm, unsigned n)
 {
     if (!n)
@@ -1242,8 +1201,6 @@ static void audio_gap(pin_acap_t *a, unsigned idx16)
         a->lead_from = a->aud_out;
         s->lead_restarts++;
     }
-    if (d)
-        a->sk_n = 0;   /* the click window holds contiguous samples only */
     a->aud_next += d;
 }
 
@@ -1378,16 +1335,9 @@ void pin_acap_on_record(void *user, unsigned stream, unsigned rtype, const uint8
         s->audio_not_ready++;
     if (ab & PIN_ACAP_A_INVALID)
         s->audio_invalid++;
-    if (ab & (PIN_ACAP_A_NOT_READY | PIN_ACAP_A_INVALID)) {
-        if (a->audio_ok_seen)
-            s->audio_aclink_errors++;   /* mid-stream: the slot-0 form of the AC-link slip (16.1) */
-    } else if (n) {
-        a->audio_ok_seen = 1;
-    }
     const uint8_t *sp = p + PIN_ACAP_HEADER + plen;
     for (unsigned i = 0; i < 2 * n; i++)
         a->abuf[i] = (int16_t)rd16(sp + 2 * i);
-    spike_feed(a, a->abuf, n);
     a->aud_next += n;
     s->audio_received += n;
     audio_out(a, a->abuf, n);

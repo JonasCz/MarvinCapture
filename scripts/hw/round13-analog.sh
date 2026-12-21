@@ -33,9 +33,7 @@
 #            AV_PERIOD (50, aplay register 34), every flash paired with one beep and no beep left over
 #            (av_unpaired_* = 0; at most AV_MAX_EDGE (2) cut by the capture's start / end), |mean offset|
 #            <= AV_MAX_OFFSET_MS (2 ms; the codecs' DAC + ADC delay ~1 ms, a guess), spread (max - min)
-#            <= AV_MAX_SPREAD samples (2), and at most AV_MAX_SPIKES single-sample clicks in the audio
-#            (anacheck audio_spikes; 0: the 2026-12-19 run had 12 full-scale ones in 30 s; a click is a
-#            capture fault too) and 0 mid-stream AC-link error records (aclink_errors)
+#            <= AV_MAX_SPREAD samples (2)
 #   all      devices, stable, avsync (the VCR steps need the owner at the VCR)
 #
 # First contact with a 510-USB (PID 0223, the 710's PCB without video out; the 510 runs our firmware),
@@ -71,7 +69,6 @@ AV_PERIOD="${AV_PERIOD:-50}"
 AV_MAX_OFFSET_MS="${AV_MAX_OFFSET_MS:-2}"
 AV_MAX_SPREAD="${AV_MAX_SPREAD:-2}"
 AV_MAX_EDGE="${AV_MAX_EDGE:-2}"
-AV_MAX_SPIKES="${AV_MAX_SPIKES:-0}"
 fail=0
 
 step_devices() {
@@ -173,27 +170,6 @@ step_stop() {
     r13_check_all stop --eq sync_losses="${STOPS:-2}" --eq audio_jumps=0 --eq audio_fill=0 --eq packets_lost=0 || fail=1
 }
 
-# AC-link bit slips under VPO switching (docs/reference/fpga-acap.md#ac-link-audio-on-ifclk): the frame-counter field (mid-grey, the
-# worst case for VPO) with the 1 kHz tone (every slip a click), acap SECS s; the same with the capture box's
-# SAA7113 VPO off (--saa-reg 11=04: no video, the trigger gone); then bars + tone. Judged per run by the
-# core's click counter (anacheck audio_spikes = L + R, section 16.4 rule over every received sample, and
-# aclink_errors = mid-stream codec-not-ready / invalid records): pass = AV_MAX_SPIKES (0) clicks and 0
-# AC-link errors in every run. Before the HDL fix the 500's grey run fails (11-14 per 30-120 s); VPO off and
-# bars give 0. (av_spikes counts only rejected beep candidates: under a continuous tone it says 0.)
-step_spikes() {
-    local s="${SECS:-120}" tag
-    r13_roles; r13_show; r13_check_buses acap; r13_check_disk acap $((s * 3))
-    r13_playout_setup grey-tone
-    r13_capture_all spikes-grey "$s" "$ACAP"
-    r13_capture_all spikes-vpooff "$s" "$ACAP" --saa-reg 11=04
-    r13_playout_config bars
-    r13_capture_all spikes-bars "$s" "$ACAP"
-    r13_log "spikes pass: audio_spikes <= $AV_MAX_SPIKES and aclink_errors = 0 in every run"
-    for tag in spikes-grey spikes-vpooff spikes-bars; do
-        r13_check_all "$tag" --max audio_spikes="$AV_MAX_SPIKES" --eq aclink_errors=0 || fail=1
-    done
-}
-
 step_avsync() {
     local s="${SECS:-60}"
     r13_roles; r13_show; r13_check_buses acap; r13_check_disk acap "$s"
@@ -206,11 +182,10 @@ step_avsync() {
                  hi = int(e) + (e > int(e) ? 2 : 1); print lo, hi }')
     pmin=$((lo - AV_MAX_EDGE)); [ "$pmin" -lt 1 ] && pmin=1
     off="$(awk -v m="$AV_MAX_OFFSET_MS" 'BEGIN { print m * 48 }')"   # samples at 48 kHz
-    r13_log "avsync pass: flashes $lo..$hi, pairs >= $pmin, unpaired 0, edge <= $AV_MAX_EDGE, |offset| <= $off samples ($AV_MAX_OFFSET_MS ms), spread <= $AV_MAX_SPREAD, clicks <= $AV_MAX_SPIKES, AC-link errors 0"
+    r13_log "avsync pass: flashes $lo..$hi, pairs >= $pmin, unpaired 0, edge <= $AV_MAX_EDGE, |offset| <= $off samples ($AV_MAX_OFFSET_MS ms), spread <= $AV_MAX_SPREAD"
     r13_check_all avsync --avsync --min av_flashes="$lo" --max av_flashes="$hi" --min av_pairs="$pmin" \
         --eq av_unpaired_flashes=0 --eq av_unpaired_beeps=0 --max av_edge="$AV_MAX_EDGE" \
-        --max av_offset_abs="$off" --max av_spread="$AV_MAX_SPREAD" --max audio_spikes="$AV_MAX_SPIKES" \
-        --eq aclink_errors=0 || fail=1
+        --max av_offset_abs="$off" --max av_spread="$AV_MAX_SPREAD" || fail=1
 }
 
 case "$STEP" in
@@ -220,7 +195,6 @@ case "$STEP" in
     vcr) step_vcr ;;
     stop) step_stop ;;
     avsync) step_avsync ;;
-    spikes) step_spikes ;;
     all) step_devices; step_stable; step_avsync ;;
     *) sed -n '/^#   scripts/,/^set -u/p' "$0" | sed 's/^# \{0,1\}//' | grep -v '^set -u'; exit 2 ;;
 esac

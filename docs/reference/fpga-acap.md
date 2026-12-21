@@ -543,19 +543,6 @@ minus 1000, byte 2k+1 = {b7:4 extra edges the sampler ignored, b3:0 its accepted
 (`fw-acap-capture --acd-out FILE`). An extra edge at the pad shows as -3.9 IFCLK with an extra edge counted;
 a codec slip would show a clean interval.
 
-### Host click counter
-
-`pin_acap` counts damaged audio and never hides it (owner: the root cause is fixed in the HDL; nothing is
-concealed on the host). Over every received sample (a gap empties its 5-sample window; output not delayed or
-changed) a sample is a **click** when |x[n] - (x[n-1] + x[n+1]) / 2| >= 16384 while |x[n-1] - x[n+1]|,
-|x[n-2] - x[n-1]| and |x[n+1] - x[n+2]| are all < 2048 (the n+-2 terms exclude a full-scale ~12 kHz tone
-sampled at its peak). Counted as `audio_spikes[2]` (L, R); records with NR or INV after the first good
-record count as `audio_aclink_errors` (the slot-0 form of the same slip). Carried through
-`pin_anacap_stats_t`, `pin_analog_stats_t` ("audio damaged: N clicks ..."), the session log (a WARN line,
-at most one per 10 s), `fw-acap-capture` (an "Audio clicks" line, RESULT CHECK) and anacheck
-(`audio_spikes`, `aclink_errors`). It catches the visible half of slips only (sign change / full scale).
-Test: `test_pin_acap` `test_spikes`.
-
 ## USB loss findings
 
 Offline analysis of the round-13 `--raw` dumps (39.7 M packets, 2026-12-19); fixes made and confirmed on

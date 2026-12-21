@@ -69,7 +69,7 @@
 #                           ADV7179 for S-Video and composite at once (MR3 = 0x08), codec, source, PIXOE.
 #                           SOURCE bars | flash (counter + flash every 50 frames + beep) | ramp | host
 #                           | grey (21 = 33: counter + flash, mid-grey field, silence) | grey-tone (13: the same with the
-#                           1 kHz tone: every AC-link slip a click) | bars-silent (31) | ramp-silent (32)
+#                           1 kHz tone) | bars-silent (31) | ramp-silent (32)
 #                           (no test pattern: the host streams, fw-aplay-out)
 #   r13_load ID MODEL IMAGE LOG   power cycle (not the Deluxe), fw-fpga-load IMAGE (--dev-image when not a
 #                           shipped one: its .lint must pass); output to LOG; returns 1 on failure
@@ -418,7 +418,7 @@ r13_check_all() {
         video="$key ${n:-?}"
         if [ -z "$n" ] || ! awk -v x="$n" 'BEGIN { exit !(x + 0 > 0) }'; then rc=1; video="NO VIDEO ($key ${n:-?})"; fi
         r13_summary "$(printf '%-24s %-10s anacheck %s %s' "${CAP_KEY[$i]}" "$tag" "$video" \
-            "$( { sed -n 's/^RESULT: //p' "$base.check"; sed -n 's/^0\.audio_spikes=\(.*\)/clicks \1/p; s/^0\.aclink_errors=\(.*\)/aclink \1/p' "$base.check"; grep 'A/V sync' "$base.check" | sed 's/.*A\/V sync: //'; } | tr '\n' ' ')")"
+            "$( { sed -n 's/^RESULT: //p' "$base.check"; grep 'A/V sync' "$base.check" | sed 's/.*A\/V sync: //'; } | tr '\n' ' ')")"
     done
     return $rc
 }
@@ -452,7 +452,7 @@ r13_playout_config() {
     local src="$1" id="$P_ID" s21 mr0 mr4 fsc sc reg r20
     [ -n "$id" ] || r13_die "no playout box (PLAYOUT=deluxe|700)"
     # register 21 (docs/reference/fpga-aplay.md): b2:0 video (1 bars, 2 ramp, 3 counter + flash on mid-grey), b5:4 audio
-    # (1 tone, 2 beep in flash frames, 3 silence); the silent ones for the audio-spike checks (docs/reference/fpga-acap.md#the-slip)
+    # (1 tone, 2 beep in flash frames, 3 silence)
     case "$src" in bars) s21=11 ;; flash) s21=23 ;; ramp) s21=12 ;; host) s21=00 ;;
         grey) s21=33 ;; grey-tone) s21=13 ;; bars-silent) s21=31 ;; ramp-silent) s21=32 ;;
         *) r13_die "playout source bars | flash | ramp | host | grey | grey-tone | bars-silent | ramp-silent" ;; esac

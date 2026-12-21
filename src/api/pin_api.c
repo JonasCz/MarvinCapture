@@ -536,12 +536,6 @@ void pin_format_analog_stats(const pin_analog_stats_t *st, char *out, size_t cap
     if (n > 0 && (size_t)n < cap && st->audio_fill)
         n += snprintf(out + n, cap - (size_t)n, "; %llu audio sample%s filled with silence",
                       (unsigned long long)st->audio_fill, st->audio_fill == 1 ? "" : "s");
-    uint64_t clicks = st->audio_spikes_l + st->audio_spikes_r;
-    if (n > 0 && (size_t)n < cap && (clicks || st->audio_aclink_errors))
-        n += snprintf(out + n, cap - (size_t)n, "; audio damaged: %llu click%s (L %llu, R %llu), %llu AC-link error%s",
-                 (unsigned long long)clicks, clicks == 1 ? "" : "s", (unsigned long long)st->audio_spikes_l,
-                 (unsigned long long)st->audio_spikes_r, (unsigned long long)st->audio_aclink_errors,
-                 st->audio_aclink_errors == 1 ? "" : "s");
     if (n > 0 && (size_t)n < cap && st->size >= sizeof(*st) && (st->host_lag_max_ms >= 1000 || st->host_lost))
         snprintf(out + n, cap - (size_t)n, "; decoding %.1f s behind at most (host buffer %llu of %llu MB)%s",
                  st->host_lag_max_ms / 1000.0, (unsigned long long)(st->host_buffer_max >> 20),

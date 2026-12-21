@@ -240,8 +240,6 @@ struct pin_session {
     int analog_araw_offered, analog_swdec_loaded;
     pin_anacap_policy_t conceal;  /* the concealment policy (settings [Analog], pin_set_analog_conceal) */
     pin_anacap_stats_t analog_stats; /* the source's counters, copied by the worker (analog_tick) */
-    uint64_t aclink_logged;      /* audio clicks + AC-link errors at the last log line about them */
-    double aclink_log_t;         /* when that line was written (at most one per 10 s) */
     int analog_stats_valid;
     int analog_gain_live;            /* the software decoder's automatic video gain, dB * 10 (analog_tick) */
     int analog_gain_valid;           /* analog_gain_live is current (software decoder, auto gain, running) */
