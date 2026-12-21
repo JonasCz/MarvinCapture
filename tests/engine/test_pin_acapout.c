@@ -156,6 +156,7 @@ static void test_raw_pipeline(unsigned yb, unsigned lost_from, unsigned lost_n, 
     pin_acap_config_pal(&cfg);
     cfg.on_raw = sink_raw;
     cfg.on_audio = sink_audio;
+    cfg.audio_plain_fill = 1;   /* the WAV checked sample by sample: the lost samples as zeros */
     cfg.user = &s;
     pin_acap_t *a = pin_acap_new(&cfg);
     pin_acap_code_cfg_t cc = { 0, 4, 1, 0, yb, 0 };   /* LEFT on Y, LS4 PAL on C, 32-sample blocks */

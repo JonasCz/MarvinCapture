@@ -25,7 +25,11 @@
  * pin_acap_on_record() has the pin_fpkt_record_fn signature: give it to pin_fpkt as on_record with
  * user = the pin_acap_t. Records that pin_fpkt lost (or the FPGA dropped whole) are simply missing:
  * the 16-bit first-sample index of the next record shows exactly how many samples are gone; they
- * are filled with silence, so the audio output is always continuous. A line whose record is
+ * are filled (exactly that many samples, so the audio output is always continuous and the slot clock
+ * stays exact) and concealed without added latency: a gap of up to PIN_ACAP_INTERP_MAX samples is
+ * interpolated (a straight line from the last sample to the next record's first); a longer one fades
+ * the audio out (the audio before it mirrored, raised cosine over PIN_ACAP_FADE samples), is silent,
+ * and the received samples after it fade in over PIN_ACAP_FADE (audio_plain_fill: zeros). A line whose record is
  * missing is a missing row; a missing field start (FSTART) is inferred from the F / field counter
  * bits of the next line.
  *
@@ -99,6 +103,12 @@ extern "C" {
 #define PIN_ACAP_REC_LINE   1   /* the only record type (stream 3) */
 #define PIN_ACAP_HEADER     7   /* payload bytes before the video / raw bytes */
 #define PIN_ACAP_MAX_SAMPLES 7
+/* Audio gap concealment (48 kHz). Up to 2 ms (a stall of up to ~31 lines) a straight line from the
+ * last sample to the next one is a short dull spot, not a click; a longer straight line is audible as
+ * a dropout anyway, so it fades out / in instead. 3 ms raised-cosine fades: no click (the step is
+ * spread over ~170 Hz and below), short enough to keep most of the audio around a gap. */
+#define PIN_ACAP_INTERP_MAX 96  /* gaps up to this many samples are interpolated */
+#define PIN_ACAP_FADE      144  /* fade-out / fade-in length around a longer gap, samples */
 
 /* header byte 0 */
 enum {
@@ -257,7 +267,8 @@ typedef struct {
 typedef void (*pin_acap_frame_fn)(void *user, uint64_t slot, const uint8_t *frame, unsigned line_len,
                                   unsigned height, unsigned flags, const pin_acap_frame_info_t *info);
 /* Continuous stereo PCM: first_sample is the running sample position (the slot clock; equal to the
- * FPGA's sample index unless a jump of max_audio_gap or more was seen). Gaps come as zeros. */
+ * FPGA's sample index unless a jump of max_audio_gap or more was seen). Gaps come concealed
+ * (interpolated, or faded out / silence / faded in; above), or as zeros with audio_plain_fill. */
 typedef void (*pin_acap_audio_fn)(void *user, uint64_t first_sample, const int16_t *interleaved,
                                   unsigned nframes);
 /* Raw record: its index (the 16-bit record counter extended; record k covers LLC pairs
@@ -292,6 +303,7 @@ typedef struct {
                                 * kept) count as good rows, not flagged ones (1; composite sources
                                 * give a few per second: hardware 2026-12-18) */
     unsigned max_audio_gap;    /* sample index jumps of this or more are not filled (0x8000) */
+    int audio_plain_fill;      /* gaps are plain zeros, no interpolation / fades (0; exact-compare tools) */
     int novideo_black;         /* slots with synthetic lines and no frame: black, not repeated (1) */
     /* Fields without a field start (F stuck), and the decoder's vertical lock (below, "Fields and
      * vertical sync"). 0 in vcut / dead_lines / lock_max switches that part off. */
@@ -382,7 +394,8 @@ typedef struct {
     uint64_t audio_samples;    /* emitted, fill included */
     uint64_t audio_received;   /* samples from records */
     uint64_t audio_gaps;
-    uint64_t audio_fill;       /* samples of silence filled in */
+    uint64_t audio_fill;       /* samples filled in for gaps (concealed: interpolated or faded / silence) */
+    uint64_t audio_gaps_interp;/* of audio_gaps: interpolated (up to PIN_ACAP_INTERP_MAX samples) */
     uint64_t audio_jumps;      /* index jumps of max_audio_gap or more: not filled */
     uint64_t audio_sovf;       /* records with SOVF */
     uint64_t audio_not_ready;  /* records with "codec not ready" */

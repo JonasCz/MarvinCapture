@@ -125,7 +125,7 @@ static const struct {
     { "extra", "frames dropped (second frame for a slot)", 1 },
     { "heavy", "frames with over 50 % of rows bad (replaced whole)", 1 },
     { "rows_patched", "rows patched from the previous frame", 1 },
-    { "audio_fill", "audio samples filled with silence", 1 },
+    { "audio_fill", "audio samples lost and concealed (bridged / faded)", 1 },
     { "audio_gaps", "audio gaps", 1 },
     { "audio_jumps", "audio index jumps (> 0.68 s lost)", 1 },
     { "edge_lead", "edge: samples before slot 0 (the first frame start), not delivered", 0 },

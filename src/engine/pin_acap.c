@@ -18,11 +18,14 @@
 #include "pin_acap.h"
 #include "pin_codec.h"
 
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
 #define LINE_MAX_LEN 2047
 #define FILL_FRAMES 1024   /* silence buffer, stereo frames */
+#define ACAP_PI 3.14159265358979323846
+#define AHIST 256          /* emitted audio kept for the fade-out of a gap fill (> PIN_ACAP_FADE) */
 #define NOVIDEO_RING 64
 #define YH_SIZE 4096       /* lane-0 history of coded raw records (>= line_pairs + raw_pairs) */
 #define YH_RECS 64
@@ -114,6 +117,10 @@ struct pin_acap {
     uint64_t aud_out;          /* sample position of the next sample (the slot clock; the lead-in
                                 * included, emitted or not) */
     int16_t abuf[PIN_ACAP_MAX_SAMPLES * 2];
+    /* gap concealment: the last AHIST emitted stereo frames (a ring, by aud_out), the fade-in still to
+     * apply to the samples after a long gap (samples left of PIN_ACAP_FADE) */
+    int16_t ahist[AHIST * 2];
+    unsigned fade_in;
 
     /* start / stop edges */
     int started;               /* the first record was seen */
@@ -122,7 +129,7 @@ struct pin_acap {
     uint64_t base;             /* B: sample position of slot 0 */
     int16_t *lbuf;             /* lead-in audio (delivered if no frame start comes) */
     size_t lbuf_n, lbuf_cap;
-    uint64_t lead_fill, lead_gaps;
+    uint64_t lead_fill, lead_gaps, lead_interp;
     uint64_t lead_from;        /* sample position where the lead-in's window (re)started: a gap restarts it */
     int have_limit;            /* flush: slots from `limit` on are not emitted (the cut frame's) */
     uint64_t limit;
@@ -1132,6 +1139,12 @@ static void audio_out(pin_acap_t *a, const int16_t *pcm, unsigned n)
 {
     if (!n)
         return;
+    /* what goes out (fill included), for the fade-out of the next gap's fill */
+    for (unsigned i = 0; i < n; i++) {
+        unsigned h = (unsigned)((a->aud_out + i) % AHIST);
+        a->ahist[2 * h] = pcm[2 * i];
+        a->ahist[2 * h + 1] = pcm[2 * i + 1];
+    }
     if (a->lead) {
         /* lead-in: held until the slot grid is known (dropped if aligned) */
         if (a->lbuf_n + n > a->lbuf_cap) {
@@ -1166,8 +1179,81 @@ static void audio_silence(pin_acap_t *a, uint64_t d)
     }
 }
 
-/* The gap before a record whose first sample has index idx16. */
-static void audio_gap(pin_acap_t *a, unsigned idx16)
+/* The emitted stereo frame `back` frames before the next one (1 = the last). */
+static const int16_t *audio_past(const pin_acap_t *a, unsigned back)
+{
+    return a->ahist + 2 * (unsigned)((a->aud_out + AHIST - back) % AHIST);
+}
+
+static int16_t clamp16(double v)
+{
+    long r = lrint(v);
+    return (int16_t)(r > 32767 ? 32767 : r < -32768 ? -32768 : r);
+}
+
+/* The raised-cosine fade-in gain of the j-th sample after a long gap (j < PIN_ACAP_FADE). */
+static double fade_in_gain(unsigned j)
+{
+    return 0.5 * (1.0 - cos(ACAP_PI * (j + 1) / (PIN_ACAP_FADE + 1)));
+}
+
+/* Fills a gap of d samples that the 16-bit sample index showed (dropped records), d samples exactly
+ * (the slot clock counts them). next: the first stereo frame after the gap (the record that showed
+ * it), NULL if that record has no samples.
+ *
+ * Concealment, no added latency (every sample still goes out as soon as it is known):
+ *   d <= PIN_ACAP_INTERP_MAX (2 ms) and next known: a straight line per channel from the last
+ *     emitted frame to next (no step; on a stall of a few lines it is barely a dull spot);
+ *   else: the fill starts with the audio before the gap mirrored at the last emitted frame
+ *     (x[e + k] = x[e - k], continuous) under a raised-cosine fade-out over min(d, PIN_ACAP_FADE)
+ *     samples, then silence; the PIN_ACAP_FADE received samples after the gap are faded in (raised
+ *     cosine, audio_conceal_in) instead of starting at full level from silence.
+ * audio_plain_fill: zeros, as before. Returns 1 if interpolated. */
+static int audio_fill_gap(pin_acap_t *a, unsigned d, const int16_t *next)
+{
+    if (a->c.audio_plain_fill) {
+        audio_silence(a, d);
+        return 0;
+    }
+    int16_t buf[PIN_ACAP_FADE * 2];
+    const int16_t *last = audio_past(a, 1);
+    if (next && d <= PIN_ACAP_INTERP_MAX) {
+        /* toward next as it will go out: still under the fade-in of an earlier gap, if any */
+        double gn = a->fade_in ? fade_in_gain(PIN_ACAP_FADE - a->fade_in) : 1.0;
+        for (unsigned k = 0; k < d; k++) {
+            double t = (double)(k + 1) / (d + 1);
+            for (unsigned ch = 0; ch < 2; ch++)
+                buf[2 * k + ch] = clamp16(last[ch] + (next[ch] * gn - last[ch]) * t);
+        }
+        audio_out(a, buf, d);
+        return 1;
+    }
+    unsigned fo = d < PIN_ACAP_FADE ? d : PIN_ACAP_FADE;
+    for (unsigned k = 0; k < fo; k++) {
+        double g = 0.5 * (1.0 + cos(ACAP_PI * (k + 1) / (fo + 1)));
+        const int16_t *m = audio_past(a, k + 2);   /* x[e + 1 + k] = x[e - 1 - k], e = the last */
+        buf[2 * k] = clamp16(m[0] * g);
+        buf[2 * k + 1] = clamp16(m[1] * g);
+    }
+    audio_out(a, buf, fo);
+    audio_silence(a, d - fo);
+    a->fade_in = PIN_ACAP_FADE;
+    return 0;
+}
+
+/* The fade-in after a long gap's fill, on the received samples pcm (n frames, in place). */
+static void audio_conceal_in(pin_acap_t *a, int16_t *pcm, unsigned n)
+{
+    for (unsigned i = 0; i < n && a->fade_in; i++, a->fade_in--) {
+        double g = fade_in_gain(PIN_ACAP_FADE - a->fade_in);
+        pcm[2 * i] = clamp16(pcm[2 * i] * g);
+        pcm[2 * i + 1] = clamp16(pcm[2 * i + 1] * g);
+    }
+}
+
+/* The gap before a record whose first sample has index idx16; next: that record's first stereo
+ * frame (NULL: the record has no samples). */
+static void audio_gap(pin_acap_t *a, unsigned idx16, const int16_t *next)
 {
     pin_acap_stats_t *s = &a->st;
     unsigned d = (idx16 - (unsigned)a->aud_next) & 0xffff;
@@ -1194,7 +1280,12 @@ static void audio_gap(pin_acap_t *a, unsigned idx16)
             s->audio_gaps++;
             s->audio_fill += d;
         }
-        audio_silence(a, d);
+        if (audio_fill_gap(a, d, next)) {
+            if (a->lead)
+                a->lead_interp++;
+            else
+                s->audio_gaps_interp++;
+        }
     }
     if (d && !first && a->lead && a->aud_out != a->lead_from) {
         /* a gap (host stall, transport loss, jump) in the lead-in: its window restarts after it */
@@ -1240,6 +1331,7 @@ static void lead_give_up(pin_acap_t *a)
     s->slot0_sample = 0;
     s->audio_gaps += a->lead_gaps;
     s->audio_fill += a->lead_fill;
+    s->audio_gaps_interp += a->lead_interp;
     uint64_t pos = a->aud_out - a->lbuf_n;
     if (a->c.on_audio && a->lbuf_n)
         a->c.on_audio(a->c.user, pos, a->lbuf, (unsigned)a->lbuf_n);
@@ -1316,7 +1408,13 @@ void pin_acap_on_record(void *user, unsigned stream, unsigned rtype, const uint8
         a->lead = a->c.align && !(b0 & PIN_ACAP_H_RAW);
         a->base = 0;
     }
-    audio_gap(a, rd16(p + 3));
+    const uint8_t *sp = p + len - 4 * n;   /* the samples (after the payload) */
+    int16_t next[2] = { 0, 0 };
+    if (n) {
+        next[0] = (int16_t)rd16(sp);
+        next[1] = (int16_t)rd16(sp + 2);
+    }
+    audio_gap(a, rd16(p + 3), n ? next : NULL);
     if (a->lead) {
         if (is_frame_start(a, p))
             lead_align(a);
@@ -1335,11 +1433,11 @@ void pin_acap_on_record(void *user, unsigned stream, unsigned rtype, const uint8
         s->audio_not_ready++;
     if (ab & PIN_ACAP_A_INVALID)
         s->audio_invalid++;
-    const uint8_t *sp = p + PIN_ACAP_HEADER + plen;
     for (unsigned i = 0; i < 2 * n; i++)
         a->abuf[i] = (int16_t)rd16(sp + 2 * i);
     a->aud_next += n;
     s->audio_received += n;
+    audio_conceal_in(a, a->abuf, n);
     audio_out(a, a->abuf, n);
     if (a->lead) {
         /* no frame start within amax samples since the lead-in (re)started, or 16 x amax in all (the

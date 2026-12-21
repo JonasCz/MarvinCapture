@@ -384,7 +384,7 @@ after every start (CE pulse); the AGC's targets are for the decoder path, not th
   to 16 MiB, and written Y first once it is; a never-known phase: the bytes as they came, said in
   `BASE.txt`), composite one byte per sample at 13.5 MS/s; a record lost in transport is filled with
   repeats of the last pair so the time base stays right. `BASE.wav` (48 kHz stereo s16, continuous: lost
-  samples as silence). `BASE.txt`: key = value lines (input, standard, sample rate, layout, Y phase,
+  samples concealed as in the session, see [analog-engine.md](analog-engine.md) "Audio gaps"). `BASE.txt`: key = value lines (input, standard, sample rate, layout, Y phase,
   counters, records, lost records, the coder register and ratio, the measured LLC pairs per audio sample).
 - Summary and exit codes: [fpga-tool.md](fpga-tool.md). Composite LONG-only rows (an over-long line, its
   first 1440 bytes kept) are good rows (`pin_acap_config_t.long_ok`, `lines_truncated`); other flags still

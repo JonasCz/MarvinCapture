@@ -32,8 +32,29 @@ audio gap fill, Y/C phase, fields) -> pin_anacap -> `on_slot` once per frame slo
 **Time base = the audio sample count** (the codec runs from LLC, so samples are locked to the video).
 Slot k = samples [B + floor(k x spf), B + floor((k + 1) x spf)): PAL 1920, NTSC 1601 / 1602 (8008 per 5).
 Every slot is delivered, in order, never skipped, with exactly its samples. A second frame for a slot is
-dropped (`frames_extra`); audio lost in transport is silence (`A_FILLED`, `audio_fill`); jumps over
-~0.68 s are not filled (`audio_jumps`).
+dropped (`frames_extra`); audio lost in transport is filled, exactly as many samples as the index shows,
+and concealed (below; `A_FILLED`, `audio_fill`); jumps over ~0.68 s are not filled (`audio_jumps`).
+
+**Audio gaps** (pin_acap `audio_fill_gap`): records the host did not read in time are missing, and the next
+record's 16-bit sample index shows exactly how many samples went with them (a short stall: under 1 ms, e.g.
+40 samples; a long one 15-20 ms). The fill is always that many samples (the slot clock counts them;
+`audio_fill` / `audio_gaps` count them as before), but a hard cut to 0 and back pops, so it is concealed,
+with **no added latency** (every sample still goes out as soon as it is known; the record that shows the gap
+carries the first sample after it):
+
+- **Up to 96 samples (2 ms, `PIN_ACAP_INTERP_MAX`)**: a straight line per channel from the last emitted
+  sample to the next record's first (`audio_gaps_interp`). No step; over 2 ms or less the missing content is
+  a dull spot, not a click. A longer line would be an audible dropout anyway.
+- **Longer** (or the next record has no samples): the fill starts with the audio before the gap mirrored at
+  its last sample (`x[e+k] = x[e-k]`: continuous, real spectral content) under a raised-cosine fade-out over
+  min(gap, 144) samples (3 ms, `PIN_ACAP_FADE`), then silence; the 144 received samples after the gap fade
+  in (raised cosine). The largest step stays the signal's own plus the fade slope (test: a 1 kHz sine at
+  -4 dBFS, step 2616 against 20000 with zeros).
+- Fading the real audio *before* the gap would need a lookahead (delaying `on_audio` by the fade length);
+  the mirrored continuation gives the same edge without it. A short gap during a fade-in aims at the next
+  sample as it will go out (faded).
+- `audio_plain_fill = 1`: zeros as before (exact-compare tests, e.g. test_pin_acapout's WAV check). Jumps
+  and the unaligned start fill (`audio_start_fill`) stay unfilled / silence.
 
 **Off-speed source:** LLC is line-locked to the source, so a source 2 % fast gives 2 % more lines and
 samples per host second; slots stay 1920 samples, nothing is resampled or dropped, the file plays 2 % slow

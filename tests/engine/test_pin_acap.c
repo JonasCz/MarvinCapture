@@ -582,8 +582,15 @@ static void check_common(const char *what, run_t *t)
     CHECKEQ(t->rv.bad_content, 0, m);
     snprintf(m, sizeof(m), "%s: audio continuous and exact", what);
     CHECKEQ(t->rv.audio_noncontig, 0, m);
-    CHECKEQ(t->rv.audio_bad, 0, m);
-    CHECKEQ(t->rv.audio_zero, s->audio_fill, m);
+    if (t->cfg.audio_plain_fill) {
+        CHECKEQ(t->rv.audio_bad, 0, m);
+        CHECKEQ(t->rv.audio_zero, s->audio_fill, m);
+    } else {
+        /* concealed: only the filled samples and the fade-in after a long gap may differ (a short
+         * gap's line reproduces this linear test signal: often exact) */
+        CHECK(t->rv.audio_bad + t->rv.audio_zero <=
+                  s->audio_fill + (s->audio_gaps - s->audio_gaps_interp) * PIN_ACAP_FADE, m);
+    }
     CHECKEQ(t->rv.audio_n, total, m);
     CHECKEQ(s->audio_samples, total, m);
     CHECKEQ(s->audio_received + s->audio_fill, total, m);
@@ -670,10 +677,11 @@ static void test_loss(const char *what, unsigned loss, unsigned burst_from, unsi
     run_free(&t);
 }
 
-static void test_record_drops(void)
+static void test_record_drops(int plain)
 {
     run_t t;
     run_setup(&t, 0);
+    t.cfg.audio_plain_fill = plain;   /* 1: the gaps as zeros, checked sample by sample */
     t.g.rd_from = 3 * 625 + 100;   /* 10 records of frame 3 */
     t.g.rd_to = 3 * 625 + 110;
     t.g.drop_rec[t.g.ndrop_rec++] = 5 * 625;        /* FSTART of frame 5 (F = 0) */
@@ -690,6 +698,181 @@ static void test_record_drops(void)
     CHECK(t.rv.flags[6] == 0 && t.rv.src[6] == 6 && t.rv.pos_exact[6], "record drops: frame 6 good");
     CHECKEQ(s->slots_good, 7, "record drops: good");
     run_free(&t);
+}
+
+/* ---- audio gap concealment: direct raw records (raw_pairs 0, 3 samples each) of a 1 kHz sine */
+
+#define AC_AMP 20000.0
+#define AC_MAX 20000
+
+typedef struct {
+    int16_t pcm[2 * AC_MAX];
+    uint64_t n, noncontig;
+} ac_recv_t;
+
+static void ac_on_audio(void *user, uint64_t first, const int16_t *pcm, unsigned n)
+{
+    ac_recv_t *r = user;
+    if (first != r->n)
+        r->noncontig++;
+    for (unsigned i = 0; i < n; i++, r->n++)
+        if (r->n < AC_MAX) {
+            r->pcm[2 * r->n] = pcm[2 * i];
+            r->pcm[2 * r->n + 1] = pcm[2 * i + 1];
+        }
+}
+
+static int16_t ac_sine(uint64_t i, unsigned ch)
+{
+    return (int16_t)lrint(AC_AMP * sin(2 * 3.14159265358979 * (double)i / 48.0 + (ch ? 1.0 : 0.0)));
+}
+
+/* Records 0..nrec-1 (3 samples each), the ones in [lost_from, lost_to) not given; record jump_at (if
+ * any) and those after it have their sample index moved by 0x9000 (an index jump). */
+static const pin_acap_stats_t *ac_run(pin_acap_t **pa, ac_recv_t *r, int plain, unsigned nrec,
+                                      unsigned lost_from, unsigned lost_to, unsigned jump_at)
+{
+    pin_acap_config_t c;
+    pin_acap_config_pal(&c);
+    c.raw_pairs = 0;
+    c.audio_plain_fill = plain;
+    c.on_audio = ac_on_audio;
+    c.user = r;
+    memset(r, 0, sizeof(*r));
+    pin_acap_t *a = pin_acap_new(&c);
+    uint8_t rec[7 + 2 + 12];
+    for (unsigned j = 0; j < nrec; j++) {
+        uint64_t k = 3 * (uint64_t)j;
+        if (j >= lost_from && j < lost_to)
+            continue;
+        unsigned idx = (unsigned)k + (jump_at && j >= jump_at ? 0x9000u : 0);
+        rec[0] = PIN_ACAP_H_RAW | PIN_ACAP_H_PAYLOAD;
+        rec[1] = (uint8_t)j;
+        rec[2] = (uint8_t)(j >> 8);
+        rec[3] = (uint8_t)idx;
+        rec[4] = (uint8_t)(idx >> 8);
+        rec[5] = 3;
+        rec[6] = 0;
+        rec[7] = 0x80;
+        rec[8] = 0x10;
+        for (unsigned i = 0; i < 3; i++) {
+            int16_t l = ac_sine(k + i, 0), rr = ac_sine(k + i, 1);
+            rec[9 + 4 * i] = (uint8_t)l;
+            rec[10 + 4 * i] = (uint8_t)((uint16_t)l >> 8);
+            rec[11 + 4 * i] = (uint8_t)rr;
+            rec[12 + 4 * i] = (uint8_t)((uint16_t)rr >> 8);
+        }
+        pin_acap_on_record(a, 3, PIN_ACAP_REC_LINE, rec, sizeof(rec));
+    }
+    pin_acap_flush(a);
+    *pa = a;
+    return pin_acap_stats(a);
+}
+
+/* the largest sample-to-sample step of the output in [from, to) */
+static int ac_max_step(const ac_recv_t *r, uint64_t from, uint64_t to)
+{
+    int m = 0;
+    for (uint64_t i = from ? from : 1; i < to && i < r->n; i++)
+        for (unsigned ch = 0; ch < 2; ch++) {
+            int d = abs(r->pcm[2 * i + ch] - r->pcm[2 * (i - 1) + ch]);
+            if (d > m)
+                m = d;
+        }
+    return m;
+}
+
+static void test_audio_conceal(void)
+{
+    /* the sine's own largest step: 20000 x 2 pi / 48 = 2618 */
+    const int natural = (int)(AC_AMP * 2 * 3.14159265358979 / 48.0) + 2;
+    const unsigned nrec = 2000;
+    pin_acap_t *a;
+    static ac_recv_t r;
+
+    /* short gap: 13 records = 39 samples (0.8 ms), interpolated: a line, no step */
+    const pin_acap_stats_t *s = ac_run(&a, &r, 0, nrec, 500, 513, 0);
+    uint64_t g0 = 1500, g1 = 1539;
+    CHECKEQ(r.n, 3 * nrec, "conceal short: every sample position (slot clock)");
+    CHECKEQ(r.noncontig, 0, "conceal short: continuous");
+    CHECKEQ(s->audio_gaps, 1, "conceal short: one gap");
+    CHECKEQ(s->audio_fill, 39, "conceal short: fill = gap length");
+    CHECKEQ(s->audio_gaps_interp, 1, "conceal short: interpolated");
+    CHECKEQ(s->audio_samples, 3 * nrec, "conceal short: samples");
+    unsigned off = 0;
+    for (uint64_t i = g0; i < g1; i++)
+        for (unsigned ch = 0; ch < 2; ch++) {
+            double t = (double)(i - g0 + 1) / (double)(g1 - g0 + 1);
+            double want = ac_sine(g0 - 1, ch) + (ac_sine(g1, ch) - ac_sine(g0 - 1, ch)) * t;
+            off += fabs(r.pcm[2 * i + ch] - want) > 1.0;
+        }
+    CHECKEQ(off, 0, "conceal short: the gap is the line from the sample before to the one after");
+    CHECK(ac_max_step(&r, 1, r.n) <= natural, "conceal short: no step anywhere");
+    unsigned exact = 0;
+    for (uint64_t i = 0; i < r.n; i++)
+        exact += (i < g0 || i >= g1) && r.pcm[2 * i] == ac_sine(i, 0) && r.pcm[2 * i + 1] == ac_sine(i, 1);
+    CHECKEQ(exact, 3 * nrec - 39, "conceal short: the received samples untouched");
+    pin_acap_free(a);
+
+    /* long gap: 200 records = 600 samples (12.5 ms): fade out, silence, fade in */
+    s = ac_run(&a, &r, 0, nrec, 500, 700, 0);
+    g0 = 1500;
+    g1 = 2100;
+    CHECKEQ(r.n, 3 * nrec, "conceal long: every sample position (slot clock)");
+    CHECKEQ(r.noncontig, 0, "conceal long: continuous");
+    CHECKEQ(s->audio_gaps, 1, "conceal long: one gap");
+    CHECKEQ(s->audio_fill, 600, "conceal long: fill = gap length");
+    CHECKEQ(s->audio_gaps_interp, 0, "conceal long: not interpolated");
+    CHECKEQ(s->audio_samples, 3 * nrec, "conceal long: samples");
+    /* the edges: no step above the sine's own plus the fades' slope (20000 x pi / 2 / 145 = 217) */
+    CHECK(ac_max_step(&r, g0 - 2, g0 + PIN_ACAP_FADE + 2) <= natural + 250, "conceal long: fade-out edge, no step");
+    CHECK(ac_max_step(&r, g1 - 2, g1 + PIN_ACAP_FADE + 2) <= natural + 250, "conceal long: fade-in edge, no step");
+    CHECK(ac_max_step(&r, 1, r.n) <= natural + 250, "conceal long: no step anywhere");
+    /* envelope: the fade-out never louder than its raised cosine, which falls; silence; the fade-in
+     * = the sine times a rising raised cosine; exact after it */
+    unsigned env_bad = 0, sil_bad = 0, in_bad = 0, after_bad = 0;
+    for (unsigned k = 0; k < PIN_ACAP_FADE; k++) {
+        double g = 0.5 * (1.0 + cos(3.14159265358979 * (k + 1) / (PIN_ACAP_FADE + 1)));
+        for (unsigned ch = 0; ch < 2; ch++)
+            env_bad += abs(r.pcm[2 * (g0 + k) + ch]) > g * AC_AMP + 1.0;
+    }
+    for (uint64_t i = g0 + PIN_ACAP_FADE; i < g1; i++)
+        sil_bad += r.pcm[2 * i] != 0 || r.pcm[2 * i + 1] != 0;
+    double gprev = 0;
+    for (unsigned j = 0; j < PIN_ACAP_FADE; j++) {
+        double g = 0.5 * (1.0 - cos(3.14159265358979 * (j + 1) / (PIN_ACAP_FADE + 1)));
+        in_bad += g < gprev;
+        gprev = g;
+        for (unsigned ch = 0; ch < 2; ch++)
+            in_bad += fabs(r.pcm[2 * (g1 + j) + ch] - ac_sine(g1 + j, ch) * g) > 1.0;
+    }
+    for (uint64_t i = g1 + PIN_ACAP_FADE; i < r.n; i++)
+        after_bad += r.pcm[2 * i] != ac_sine(i, 0) || r.pcm[2 * i + 1] != ac_sine(i, 1);
+    for (uint64_t i = 0; i < g0; i++)
+        after_bad += r.pcm[2 * i] != ac_sine(i, 0) || r.pcm[2 * i + 1] != ac_sine(i, 1);
+    CHECKEQ(env_bad, 0, "conceal long: fade-out within its falling envelope");
+    CHECKEQ(sil_bad, 0, "conceal long: silence between the fades");
+    CHECKEQ(in_bad, 0, "conceal long: fade-in = the sine under a rising raised cosine");
+    CHECKEQ(after_bad, 0, "conceal long: the audio before the gap and after the fade-in untouched");
+    printf("  conceal long gap: largest step %d (the sine's own %d)\n", ac_max_step(&r, 1, r.n), natural);
+    pin_acap_free(a);
+
+    /* the same gap with audio_plain_fill: zeros (a step of up to the full amplitude) */
+    s = ac_run(&a, &r, 1, nrec, 500, 700, 0);
+    unsigned zeros = 0;
+    for (uint64_t i = 1500; i < 2100; i++)
+        zeros += r.pcm[2 * i] == 0 && r.pcm[2 * i + 1] == 0;
+    CHECKEQ(zeros, 600, "conceal plain: zeros");
+    CHECKEQ(s->audio_fill, 600, "conceal plain: fill");
+    CHECK(ac_max_step(&r, 1, r.n) > natural + 250, "conceal plain: the step concealment avoids");
+    pin_acap_free(a);
+
+    /* an index jump (>= max_audio_gap) is still not filled */
+    s = ac_run(&a, &r, 0, nrec, 0, 0, 1000);
+    CHECKEQ(s->audio_jumps, 1, "conceal jump: counted");
+    CHECKEQ(s->audio_gaps + s->audio_fill, 0, "conceal jump: not filled");
+    CHECKEQ(r.n, 3 * nrec, "conceal jump: only the received samples");
+    pin_acap_free(a);
 }
 
 /* sync loss with novideo_black = 0 (pin_acap's own option; pin_anacap always marks black): the
@@ -1812,7 +1995,9 @@ int main(void)
 {
     test_clean("clean PAL", 0, 8);
     test_loss("heavy loss + burst", 3000, 1500, 400);
-    test_record_drops();
+    test_record_drops(0);
+    test_record_drops(1);
+    test_audio_conceal();
     test_sync_loss_repeat();
     test_flags(0);
     test_flags(1);
