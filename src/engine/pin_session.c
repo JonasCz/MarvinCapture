@@ -4581,9 +4581,13 @@ static int dv_loop(pin_session_t *s, dv_ctx_t *ctx)
             /* the FW3226 IR FIFO's overflows (9b, counted by the IR watchdog's 1 s poll) */
             pin_dvlink_stats_t ls;
             pin_dvlink_get_stats(s->dvlink, &ls);
+            int bp = -1;
+            if (pin_dvlink_take_backpressure(s->dvlink, &bp) != 0)
+                bp = -1;
             pin_session_lock(s);
             uint64_t pos = devbuf_begin(s, 2, s->frames);
-            pin_devbuf_feed_dv(&s->devbuf, pos, ls.wd.resyncs);
+            pin_devbuf_feed_dv(&s->devbuf, pos, ls.wd.resyncs,
+                               ls.hdl_revision >= 8 ? ls.fpkt.stream[PIN_FPKT_ST_ISO].fillq : NULL, bp);
             pin_session_unlock(s);
         }
         if (wd > 0)
@@ -5143,12 +5147,12 @@ static int analog_tick(void *user)
     if (have_hb)
         s->analog_hb = hb;
     if (have_c && pin_session_now() - s->devbuf_t >= 1.0) {
-        int cdc = -1;
-        if (!s->asrc->dev_fifo || s->asrc->dev_fifo(s->asrc_ctx, &cdc) != 0)
-            cdc = -1;
+        int cdc = -1, fq = 0;
+        if (!s->asrc->dev_fifo || s->asrc->dev_fifo(s->asrc_ctx, &cdc, &fq) != 0)
+            cdc = -1, fq = 0;
         uint64_t pos = devbuf_begin(s, 1, ast_c.slots);
         pin_devbuf_feed_analog(&s->devbuf, pos, cdc, ast_c.lines_vdrop, ast_c.fpga_dropped_records,
-                               pin_devbuf_vdrop_pct(raw_c ? 864u : 1440u));
+                               pin_devbuf_vdrop_pct(raw_c ? 864u : 1440u), fq ? ast_c.fillq : NULL);
     }
     /* The host does not keep up (pin_keepup.h): the software decoder slower than real time, or a
      * stall longer than the host buffer holds. Stopped before (or as soon as) a frame is lost, the
@@ -6906,6 +6910,10 @@ static void devbuf_out(pin_device_buffer_t *d, const pin_devbuf_obs_t *o, int si
     d->peak_hi = o->hi;
     d->full = o->full;
     d->since_start = since;
+    d->peak = o->est;
+    d->average = pin_devbuf_avg(o);
+    if (!d->known && (d->peak >= 0 || d->average >= 0))
+        d->known = 1;
 }
 
 pin_status_t pin_session_get_device_buffers(pin_session_t *s, pin_device_buffers_t *out)
@@ -6929,6 +6937,7 @@ pin_status_t pin_session_get_device_buffers(pin_session_t *s, pin_device_buffers
     devbuf_out(&out->fpga_record, &w[PIN_DEVBUF_REC], since[PIN_DEVBUF_REC]);
     devbuf_out(&out->fpga_cdc, &w[PIN_DEVBUF_CDC], since[PIN_DEVBUF_CDC]);
     devbuf_out(&out->fw3226_ir, &w[PIN_DEVBUF_IR], since[PIN_DEVBUF_IR]);
+    devbuf_out(&out->total, &w[PIN_DEVBUF_TOTAL], -1);
     return PIN_OK;
 }
 
@@ -7356,6 +7365,13 @@ static void status_fill_locked(pin_session_t *s, pin_status_snapshot_t *out)
     out->counters_frozen = s->counters_frozen;
     out->counters_age_s = s->counters_t0 > 0 ? pin_session_now() - s->counters_t0 : 0;
     out->capture_end_time = s->capture_end_time;
+    out->device_buffer_peak = out->device_buffer_avg = -1;
+    if (s->devbuf_kind) {
+        pin_devbuf_obs_t w[PIN_DEVBUF_COUNT];
+        pin_devbuf_window(&s->devbuf, w, NULL);
+        out->device_buffer_peak = w[PIN_DEVBUF_TOTAL].est;
+        out->device_buffer_avg = pin_devbuf_avg(&w[PIN_DEVBUF_TOTAL]);
+    }
     out->signal = s->signal;
     out->is_60hz = s->is_60hz;
     out->width = s->width; out->height = s->height;

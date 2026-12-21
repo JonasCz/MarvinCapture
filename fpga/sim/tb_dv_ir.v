@@ -261,9 +261,10 @@ module tb_dv_ir;
     // a host stall until the model's FIFO overflows (cuts a packet), then on: the parser must resync
     task ovf_test(input integer mode, input integer extra, input integer silence, input [8*60-1:0] what);
         integer c0, l0, w;
-        reg [7:0] n9b, s;
+        reg [7:0] n9b, s, bp, bp2;
         begin
             i2c_read(8'h9b, 1); n9b = rbuf[0];
+            i2c_read(8'h9c, 1);                            // clears the back-pressure run (9c)
             fw.ir_ovf_mode = mode; fw.ir_ovf_extra = extra; fw.ir_ovf_silence = silence;
             c0 = fw.ir_cuts; l0 = fw.ir_lost;
             stall_all = 1;
@@ -271,9 +272,13 @@ module tb_dv_ir;
             repeat (CYC) @(posedge clk);                   // one more packet into the full FIFO
             stall_all = 0;
             cycles(40);
+            i2c_read(8'h9c, 1); bp = rbuf[0];
+            i2c_read(8'h9c, 1); bp2 = rbuf[0];
             rd1(8'h99, s); i2c_read(8'h9b, 1);
-            $display("  overflow (%0s): %0d cut, %0d lost whole; 99 = %02x, 9b %0d -> %0d", what,
-                     fw.ir_cuts - c0, fw.ir_lost - l0, s, n9b, rbuf[0]);
+            $display("  overflow (%0s): %0d cut, %0d lost whole; 99 = %02x, 9b %0d -> %0d; 9c back-pressure run %0d ticks, then %0d",
+                     what, fw.ir_cuts - c0, fw.ir_lost - l0, s, n9b, rbuf[0], bp, bp2);
+            if (bp < 20) fail("overflow: 9c did not see the back-pressure run (FW3226 FIFO full after ~33 ticks)");
+            if (bp2 > 1) fail("overflow: 9c not cleared by its read");
             if (fw.ir_cuts == c0) fail("overflow: no packet was cut");
             if (s[0]) fail("overflow: the parser is still hunting (desync)");
             if (rbuf[0] == n9b) fail("overflow: 9b did not count the event");
@@ -319,7 +324,7 @@ module tb_dv_ir;
         fw.ir_refetch = REFETCH;
         repeat (40) @(posedge clk);
         i2c_read(8'h20, 4);
-        if (rbuf[0] != 8'h44 || rbuf[1] != 8'h56 || rbuf[2] != 8'h07 || rbuf[3][2:0] != 3'd1) fail("identity: dv rev 7 with one extension stream");
+        if (rbuf[0] != 8'h44 || rbuf[1] != 8'h56 || rbuf[2] != 8'h08 || rbuf[3][2:0] != 3'd1) fail("identity: dv rev 8 with one extension stream");
         pa3 = 0; repeat (40) @(posedge clk);
         prst_n = 1; repeat (20) @(posedge clk);
         mask = 0;

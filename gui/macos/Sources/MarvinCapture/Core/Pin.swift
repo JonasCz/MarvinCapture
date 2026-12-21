@@ -408,7 +408,7 @@ enum Pin {
         withStatus(st) { p in format { pin_format_frames(p, $0, $1) } }
     }
     static func formatFramesDetail(_ st: pin_status_snapshot_t) -> String {
-        withStatus(st) { p in format { pin_format_frames_detail(p, $0, $1) } }
+        withStatus(st) { p in format(capacity: 1024) { pin_format_frames_detail(p, $0, $1) } }
     }
     static func formatSizes(_ st: pin_status_snapshot_t) -> String {
         withStatus(st) { p in format { pin_format_sizes(p, $0, $1) } }

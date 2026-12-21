@@ -1278,6 +1278,14 @@ int p1394_tunnel_ir_status3(pinnacle_1394_t *l, uint8_t *status, uint8_t *packet
     return 0;
 }
 
+int p1394_tunnel_ir_backpressure(pinnacle_1394_t *l, uint8_t *ticks)
+{
+    p1394_tunnel_t *t = T(l);
+    if (!t->io.reg_read || img_read(t, P1394_DV_R_IR_BACKPRESSURE, ticks, 1) != 0)
+        return -1;
+    return 0;
+}
+
 /* --- isochronous transmit (phase 3, the dvout image) ------------------------------------------- */
 
 #define CYCLES_128S 1024000u   /* the cycle timer's range: 128 seconds of 8000 cycles */

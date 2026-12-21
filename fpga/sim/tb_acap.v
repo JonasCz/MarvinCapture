@@ -253,6 +253,9 @@ module tb_acap;
         end
         sync_d <= sync_c;
     end
+    // (declared before use: iverilog 13; the plusargs below set them)
+    integer runt_every = 0, runt_bits = -1, runt_w = 3000, n_runt = 0, rsel = 0, rbit, runt_sweep = 0,
+            dip_every = 0, n_dip = 0, dsel = 0, dbit, sdi_tco = 5000;
     always @(posedge bclk) begin
         if (run) begin
             sdi <= #(sdi_tco / 1000.0) fr[255 - cb];   // EMP202 tco <= 15 ns
@@ -267,8 +270,6 @@ module tb_acap;
     // dips: +dip_every=N (frames, as runt_every; at the same bits, one per bit list entry) BIT_CLK low
     // for +runt_w at the pin, 0..20 ns (stepping 1.7 ns) after the codec's rising edge; logged DIP
     // sdi: +sdi_tco=PS the codec's SDATA_IN clock-to-output (default 5000; EMP202 <= 15 ns)
-    integer runt_every = 0, runt_bits = -1, runt_w = 3000, n_runt = 0, rsel = 0, rbit, runt_sweep = 0,
-            dip_every = 0, n_dip = 0, dsel = 0, dbit, sdi_tco = 5000;
     initial begin
         if (!$value$plusargs("runt_every=%d", runt_every)) runt_every = 0;
         if (!$value$plusargs("runt_bits=%d", runt_bits)) runt_bits = -1;
@@ -358,7 +359,7 @@ module tb_acap;
         chk_on = 1;
         i2c_read(8'h00, 4);
         $display("  id: %02x %02x %02x %02x", rbuf[0], rbuf[1], rbuf[2], rbuf[3]);
-        if (rbuf[0] != 8'h4d || rbuf[1] != DESIGN || rbuf[2] != 8'h01 || rbuf[3] != 8'h05) begin $display("ERROR identity registers"); fails = fails + 1; end
+        if (rbuf[0] != 8'h4d || rbuf[1] != DESIGN || rbuf[2] != 8'h01 || rbuf[3] != 8'h07) begin $display("ERROR identity registers"); fails = fails + 1; end
         i2c_read(8'h20, 12);
         $display("  defaults 20-2b: %02x %02x%02x %02x%02x %02x%02x %02x%02x %02x %02x %02x", rbuf[0], rbuf[2], rbuf[1],
                  rbuf[4], rbuf[3], rbuf[6], rbuf[5], rbuf[8], rbuf[7], rbuf[9], rbuf[10], rbuf[11]);

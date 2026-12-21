@@ -497,6 +497,7 @@ typedef struct {
     pin_asrc_hostbuf_t hb;         /* for any thread (cmu) */
     int live_gain, live_gain_valid; /* the automatic video gain now, dB * 10 (cmu; counters_update) */
     int cdc_max;                   /* register 34 at the last poll, -1 not read this stream (cmu) */
+    unsigned hdl_rev;              /* the running image's HDL revision (register 03; 0 replay) */
     /* counters for any thread */
     pthread_mutex_t cmu;
     pin_anacap_stats_t counters;
@@ -774,6 +775,7 @@ static pinnacle_status_t src_open(void **ctx, const pin_asrc_open_t *o, char *wh
         src_free(c);
         return PINNACLE_ERR_USB_TRANSFER;
     }
+    c->hdl_rev = c->hw.replay ? 0 : id[3];
     c->hw.reg_read(c->hw.user, 0x3e, &c->coder_id, 1);
     c->loop_through = o->loop_through && !c->raw && c->hw.enc_write;
     c->hw.reg_read(c->hw.user, 0x3d, &c->r3d, 1);
@@ -1034,9 +1036,10 @@ static int src_hostbuf(void *ctx, pin_asrc_hostbuf_t *out)
     return out->valid ? 0 : -1;
 }
 
-static int src_dev_fifo(void *ctx, int *cdc_max)
+static int src_dev_fifo(void *ctx, int *cdc_max, int *fillq_ok)
 {
     src_t *c = ctx;
+    *fillq_ok = c->hdl_rev >= 7;   /* acap / araw HDL rev 7: the fill quartile in every packet header */
     pthread_mutex_lock(&c->cmu);
     *cdc_max = c->cdc_max;
     pthread_mutex_unlock(&c->cmu);

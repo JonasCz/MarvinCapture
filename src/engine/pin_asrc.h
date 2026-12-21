@@ -169,8 +169,10 @@ typedef struct pin_asrc_ops {
     int (*live_gain)(void *ctx, int *db10);
     /* The unit's own FIFOs (docs/reference/device-buffers.md), any thread: *cdc_max = image register 34
      * at the last poll (the LLC-to-IFCLK FIFO's highest fill this stream, words; 248 = full), -1 not
-     * read yet in this stream or a replay. 0, or -1 when the source has none (may be NULL). */
-    int (*dev_fifo)(void *ctx, int *cdc_max);
+     * read yet in this stream or a replay; *fillq_ok = 1 when the image puts the record FIFO's fill
+     * quartile in its packet headers (HDL rev 7; pin_anacap_stats_t fillq). 0, or -1 when the source
+     * has none (may be NULL). */
+    int (*dev_fifo)(void *ctx, int *cdc_max, int *fillq_ok);
 } pin_asrc_ops_t;
 
 #ifdef __cplusplus

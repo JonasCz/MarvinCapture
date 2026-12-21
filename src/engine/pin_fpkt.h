@@ -107,6 +107,9 @@ typedef struct {
 
 #define PIN_FPKT_FLAG_DROPPED 0x1
 #define PIN_FPKT_FLAG_START   0x2
+/* b3:2: the stream FIFO's fill quartile when the packet started (dv HDL rev 8, acap / araw rev 7;
+ * 0 in older images and the others; docs/reference/device-buffers.md) */
+#define PIN_FPKT_FLAG_FILLQ(f) (((f) >> 2) & 3u)
 
 /* Header check results */
 enum {
@@ -158,6 +161,9 @@ typedef struct {
     uint64_t record_bytes;    /* payload bytes of the records */
     uint64_t pad_bytes;
     uint64_t dropped;         /* records dropped by the FPGA, from the headers (sum of the counts) */
+    uint64_t fillq[4];        /* delivered packets per fill quartile of the stream's FPGA FIFO (header
+                               * byte 0 b3:2: below 1/4, 1/2, 3/4, from 3/4 up; all in [0] for images
+                               * without it) */
     uint64_t drop_saturated;  /* packets whose drop count was 63 (63 or more) */
     uint64_t framing_errors;  /* offset field disagrees with the record stream: resynchronised */
     uint64_t broken_records;  /* partial records thrown away (loss or framing error) */

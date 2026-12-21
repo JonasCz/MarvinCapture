@@ -63,6 +63,7 @@ static pin_status_snapshot_t snap(pin_state_t state)
     st.est_seconds_left = -1;
     st.progress_percent = -1;
     st.camera_present = -1;
+    st.device_buffer_peak = st.device_buffer_avg = -1;
     return st;
 }
 
@@ -424,6 +425,22 @@ static void test_counters(void)
               "DV tooltip, capturing");
     pin_format_frames(&st, b, sizeof(b));
     CHECK_STR(b, "61.8k frames \xc2\xb7 45 err \xc2\xb7 3 drop", "DV bar, capturing");
+    /* the device buffer (FPGA stream FIFO + FW3226 IR FIFO), last 5 minutes */
+    st.device_buffer_peak = 62;
+    st.device_buffer_avg = 18;
+    pin_format_frames_detail(&st, b, sizeof(b));
+    CHECK(strstr(b, "3 not written: the disk was too slow\n\n62 % peak \xc2\xb7 18 % average (device buffer, last 5 min)"
+                    "\n\nThis file") != NULL, "DV tooltip: the device buffer");
+    st.device_buffer_avg = -1;
+    pin_format_frames_detail(&st, b, sizeof(b));
+    CHECK(strstr(b, "\n62 % peak (device buffer, last 5 min)") != NULL, "DV tooltip: peak only");
+    {
+        pin_status_snapshot_t old = st;
+        old.size = (uint32_t)offsetof(pin_status_snapshot_t, device_buffer_peak);
+        pin_format_frames_detail(&old, b, sizeof(b));
+        CHECK(strstr(b, "device buffer") == NULL, "an older caller's struct: no device buffer");
+    }
+    st.device_buffer_peak = -1;
     /* HDV MOV: the file counts its own errors, no window */
     st.window_valid = 0;
     pin_format_frames_detail(&st, b, sizeof(b));
@@ -484,6 +501,16 @@ static void test_counters(void)
         a.audio_fill_samples = 48000 * 3 / 2;
         pin_format_frames_detail(&a, b, sizeof(b));
         CHECK(strstr(b, "source speed") == NULL && strstr(b, "\n1.5 s of audio lost") != NULL, "speed unknown, 1.5 s");
+        a.device_buffer_peak = 87;
+        a.device_buffer_avg = 13;
+        char bl[1024];   /* the GUIs' buffer: the analog tooltip runs past 512 bytes */
+        pin_format_frames_detail(&a, bl, sizeof(bl));
+        {
+            const char *want = "\n87 % peak \xc2\xb7 13 % average (device buffer, last 5 min)";
+            const char *at = strstr(bl, want);
+            CHECK(at && strstr(bl, "audio lost in transfer") < at && strlen(at) == strlen(want),
+                  "analog tooltip: the device buffer, the last line after the audio");
+        }
     }
     /* short counts */
     {
@@ -785,19 +812,31 @@ static void test_analog_api(void)
     db.valid = 1;
     db.window_frames = 7500;
     db.frames_in_window = 7500;
-    db.fpga_record = (pin_device_buffer_t){ 1, 60, 100, 0, 100 };
-    db.fpga_cdc = (pin_device_buffer_t){ 1, 0, 25, 0, 25 };
+    db.fpga_record = (pin_device_buffer_t){ .known = 1, .peak_lo = 60, .peak_hi = 100, .since_start = 100, .peak = -1, .average = -1 };
+    db.fpga_cdc = (pin_device_buffer_t){ .known = 1, .peak_lo = 0, .peak_hi = 25, .since_start = 25, .peak = -1, .average = -1 };
     pin_format_device_buffers(&db, tip, sizeof(tip));
     CHECK_STR(tip, "Unit buffers, last 5 minutes:\nFPGA record FIFO: peak at least 60 %\n"
               "FPGA clock-crossing FIFO: peak at most 25 %; highest seen 25 %\nUSB chip (FX2) buffers: not measurable yet",
-              "device buffers: analog");
+              "device buffers: analog, an image without the fill in its headers");
+    db.fpga_record.peak = 87;
+    db.fpga_record.average = 13;
+    db.total = db.fpga_record;
+    db.total.peak_lo = db.total.peak_hi = -1;
+    pin_format_device_buffers(&db, tip, sizeof(tip));
+    CHECK(strstr(tip, "Unit buffers, last 5 minutes:\nDevice buffer: 87 % peak \xc2\xb7 13 % average\n"
+                       "FPGA record FIFO: peak at least 60 %; 87 % peak \xc2\xb7 13 % average\n") == tip,
+          "device buffers: analog with the fill quartiles");
+    memset(&db.total, 0, sizeof(db.total));
+    db.fpga_cdc.known = 0;
+    db.fpga_record.known = 0;
     db.dv = 1;
     db.frames_in_window = 2997;
     db.window_frames = 8991;
-    db.fw3226_ir = (pin_device_buffer_t){ 1, 100, 100, 2, 100 };
+    db.fw3226_ir = (pin_device_buffer_t){ .known = 1, .peak_lo = 100, .peak_hi = 100, .full = 2, .since_start = 100, .peak = -1, .average = -1 };
     pin_format_device_buffers(&db, tip, sizeof(tip));
-    CHECK_STR(tip, "Unit buffers, last 5 minutes (100 s so far):\nFireWire chip (FW3226) receive FIFO: peak 100 %, "
-              "full 2 times\nUSB chip (FX2) buffers: not measurable yet", "device buffers: dv");
+    CHECK_STR(tip, "Unit buffers, last 5 minutes (100 s so far):\nFPGA stream FIFO: not measurable yet\n"
+              "FireWire chip (FW3226) receive FIFO: peak 100 %, full 2 times\nUSB chip (FX2) buffers: not measurable yet",
+              "device buffers: dv");
     pin_format_device_buffers(&db, tip, 10);
     CHECK(strlen(tip) == 9, "device buffers: truncated to the buffer");
 

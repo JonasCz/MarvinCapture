@@ -404,6 +404,9 @@ public unsafe struct PinStatusSnapshot
     public int CountersFrozen;
     public double CountersAgeS;
     public long CaptureEndTime;
+    // the device buffer over the last 5 minutes (pin_api.h): peak / average percent, -1 not known
+    public int DeviceBufferPeak;
+    public int DeviceBufferAvg;
 
     public string CameraName { get { fixed (byte* p = CameraNameBuf) return Utf8Fixed.Get(p, 96); } }
 
@@ -559,6 +562,8 @@ public struct PinDeviceBuffer
     public int PeakLo, PeakHi;
     public uint Full;
     public int SinceStart;
+    public int Peak;
+    public int Average;
 }
 
 /// <summary>pin_device_buffers_t (pin_get_device_buffers); the text comes from Native.FormatDeviceBuffers.</summary>
@@ -574,6 +579,7 @@ public unsafe struct PinDeviceBuffers
     public PinDeviceBuffer FpgaRecord;
     public PinDeviceBuffer FpgaCdc;
     public PinDeviceBuffer Fw3226Ir;
+    public PinDeviceBuffer Total;
 
     public static PinDeviceBuffers Create()
     {

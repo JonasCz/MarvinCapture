@@ -450,9 +450,11 @@ PIN_API void pin_format_analog_stats(const pin_analog_stats_t *st, char *out, si
  * the USB reads and the decoding is pin_analog_stats_t host_buffer_* / analog_buffer_percent. */
 typedef struct {
     int known;                  /* 0: not measurable on this unit / image yet (the rest 0 / -1) */
-    int peak_lo, peak_hi;       /* the peak fill in the window, percent; -1 not known */
+    int peak_lo, peak_hi;       /* bounds on the peak fill in the window, percent; -1 not known */
     uint32_t full;              /* times it overflowed in the window (data dropped there) */
     int since_start;            /* the highest exact fill since the window started, percent; -1 none */
+    int peak;                   /* the peak estimate (packet-header fill quartiles, dv's Retry run), -1 none */
+    int average;                /* the average fill (from the same samples), percent, -1 none */
 } pin_device_buffer_t;
 
 typedef struct {
@@ -465,6 +467,8 @@ typedef struct {
     pin_device_buffer_t fpga_record;  /* analog: the FPGA's record FIFO (4 KB) */
     pin_device_buffer_t fpga_cdc;     /* analog: the FPGA's clock-crossing FIFO (256 words) */
     pin_device_buffer_t fw3226_ir;    /* dv: the FW3226's IR FIFO (4 KB) */
+    pin_device_buffer_t total;        /* the device buffer: analog fpga_record; dv fpga_record + fw3226_ir
+                                       * (8 KB; peak / average only) */
 } pin_device_buffers_t;
 
 PIN_API pin_status_t pin_get_device_buffers(pin_session_t *s, pin_device_buffers_t *out);
@@ -1380,6 +1384,12 @@ typedef struct {
     int counters_frozen;
     double counters_age_s;
     int64_t capture_end_time;
+    /* Appended. The device buffer over the last 5 minutes of frames (pin_get_device_buffers() .total:
+     * analog the FPGA's record FIFO, DV / HDV the FPGA's stream FIFO and the FW3226's receive FIFO
+     * together): its peak and average fill, percent; -1 not known (no stream, an image without the fill
+     * in its packet headers). pin_format_frames_detail() shows them. */
+    int device_buffer_peak;
+    int device_buffer_avg;
 } pin_status_snapshot_t;
 
 /* Non-blocking. out->size is the caller's sizeof(): a caller built against an older, shorter
@@ -2216,7 +2226,10 @@ PIN_API int pin_preview_message(const pin_status_snapshot_t *st, int has_picture
  * 3 files)" (counters_frozen), then the frames by cause (pin_status_snapshot_t "Frame counters by
  * cause"): DV / HDV with errors (percent, and the last 5 minutes while counting), lost in transfer,
  * not written (only when any), and "This file" while a capture has one open; analog the unlocked /
- * lost / damaged / rate lines, the source speed and the audio silence filled in ms. */
+ * lost / damaged / rate lines, the source speed and the audio silence filled in ms. Both then the
+ * device buffer's peak and average over the last 5 minutes ("62 % peak · 18 % average (device
+ * buffer, last 5 min)", device_buffer_peak / _avg) when known. Pass a 1024-byte buffer (analog runs
+ * past 512). */
 PIN_API void pin_format_frames(const pin_status_snapshot_t *st, char *out, size_t cap);
 /* One line for the end of a capture: "Frames 1,234, with errors 2, dropped 0; 1.5 GB in 2 files"
  * (total_bytes_written, capture_files; "nothing written" when no file got video); analog frames

@@ -308,6 +308,7 @@ static void deliver(pin_fpkt_t *f, unsigned type, stream_t *s, const uint8_t *pk
     pin_fpkt_header_t h;
     header_fields(pkt, &h);
     ss->packets++;
+    ss->fillq[(h.flags >> 2) & 3]++;
     ss->dropped += h.dropped;
     if (h.dropped >= 63)
         ss->drop_saturated++;

@@ -232,15 +232,15 @@ the background.
 
 ### Device buffer fill ([device-buffers.md](../reference/device-buffers.md))
 
-- **Owner's decision pending:** real fill levels (peak + average) need hardware changes; today the core
-  shows only bounds from overflow events and acap / araw register 34. Proposed, cheapest first: (B) the
-  record FIFO's fill quartile in packet header byte 0 b3:2 (~4-8 LEs per image, dv / acap / araw
-  rebuilds); (A) an FX2 `FIFO_STAT` op with the EP2 / EP6 NPAK high-water and average (~100 B, firmware
-  0.9, not the Deluxe); (C) register 34 clear-on-read and synchronised (~13 LEs), a record-FIFO
-  high-water register (~30 LEs, fits acap only without savings); (D) dv: the longest PCI Retry run
-  (~15 LEs) as the FW3226 IR FIFO estimate.
-- Register 34 is now read mid-stream (twice, equal reads taken): not yet run on hardware.
-- No GUI shows `pin_format_device_buffers` yet (the status bar's tooltip, being reworked).
+- **The images are not rebuilt yet** with B (fill quartile in the packet header) and D (dv register 9c):
+  the HDL, benches and core are in; `fpga/dv/build.sh`, `fpga/acap/build.sh` and `fpga/acap/build.sh raw`
+  (seed search for dv / araw at 98 %), then the manifest. The Linux build host was unreachable (SSH timed
+  out) on 2026-12-21. Until then the shipped images (dv rev 7, acap / araw rev 6) give no device buffer line.
+- B and D not run on hardware: device-buffers.md "To check on the unit". Register 34 read mid-stream (twice,
+  equal reads taken): not run on hardware either.
+- Not done (owner's choice): (A) an FX2 `FIFO_STAT` op for the EP2 / EP6 buffers; (C) register 34
+  clear-on-read and synchronised, a record-FIFO high-water register.
+- The FW3226's share of the dv average is not measured (9c gives the longest Retry run, not the time).
 
 ## To-do (owner, not started)
 

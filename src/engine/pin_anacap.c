@@ -1202,6 +1202,7 @@ const pin_anacap_stats_t *pin_anacap_stats(pin_anacap_t *c)
     s->packets_lost = f->stream[PIN_FPKT_ST_VIDEO].lost - s->packets_cut;
     s->crc_errors = f->crc_errors[0] + f->crc_errors[1];
     s->fpga_dropped_records = f->stream[PIN_FPKT_ST_VIDEO].dropped;
+    memcpy(s->fillq, f->stream[PIN_FPKT_ST_VIDEO].fillq, sizeof(s->fillq));
     return s;
 }
 

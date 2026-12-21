@@ -120,6 +120,7 @@ module dv_core #(
     output wire [7:0]  x_addr,
     output wire [7:0]  x_wdata,
     output wire [7:0]  x_ptr,
+    output wire        x_rd_stb,         // a register byte is read now (at x_ptr): clear-on-read
     input  wire [7:0]  x_rd_data,
     // status for the image
     output wire [31:0] uptime,
@@ -156,7 +157,7 @@ module dv_core #(
         .img_wr(img_wr), .img_addr(img_addr), .img_wdata(img_wdata), .img_rd_data(img_rd),
         .ptr(ptr), .rd_stb(rd_stb), .ptr_wr(ptr_wr), .soft_rst(soft_rst));
     assign x_wr = img_wr && img_addr >= 8'h98 && img_addr <= 8'h9f;
-    assign x_addr = img_addr; assign x_wdata = img_wdata; assign x_ptr = ptr;
+    assign x_addr = img_addr; assign x_wdata = img_wdata; assign x_ptr = ptr; assign x_rd_stb = rd_stb;
     assign x_clr = rst || !stream_en;
 
     // image control register 55: b0 hold DMA events while streams are off (else discard + count),
@@ -478,7 +479,7 @@ module dv_core #(
     end endgenerate
 
     pkt_in #(.N(N), .STYPES(ST_ALL[4*N-1:0]), .AWS(AW_ALL[4*N-1:0]), .DESIGN_ID(DESIGN_ID[3:0]),
-             .FLUSH(FLUSH), .ZLP(ZLP), .FLUSH_TICK(FLUSH_TICK)) u_pkt (
+             .FLUSH(FLUSH), .ZLP(ZLP), .FLUSH_TICK(FLUSH_TICK), .FILLQ(1)) u_pkt (
         .clk(clk), .rst(rst), .en(stream_en),
         .flag_sel(fx2cfg[1:0]), .single_ep(fx2cfg[4]), .adr_force(1'b0), .adr_val(2'b00),
         .flaga(flaga), .flagb(flagb), .flagc(flagc),

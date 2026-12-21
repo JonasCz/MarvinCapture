@@ -38,6 +38,10 @@
 //   99 R  b0 hunting (desync, live), b1 inside a packet, b2 the next record is full (forced: frc)
 //   9a    R packets seen (header quadlets, empty ones included), u8, wraps
 //   9b    R desync events (bad header or bad trailer: FW3226 FIFO overflows), u8, wraps
+//   9c    R back-pressure: the longest run of the holding register staying full (every region-3 write
+//         answered Retry, the FW3226's IR FIFO filling at the stream's rate) since the last read of 9c, in
+//         rising edges of `tick` (uptime bit 9: 1024 IFCLK = 34 us at 30 MHz), u8 saturating, cleared by
+//         the read (HDL revision 8; docs/reference/device-buffers.md)
 module dv_ir (
     input  wire        clk,
     input  wire        rst,
@@ -60,7 +64,9 @@ module dv_ir (
     input  wire [7:0]  r_addr,
     input  wire [7:0]  r_wdata,
     input  wire [7:0]  r_ptr,
-    output reg  [7:0]  r_rd
+    output reg  [7:0]  r_rd,
+    input  wire        r_stb,            // a register byte is read (at r_ptr)
+    input  wire        tick              // time base of 9c
 );
     localparam [3:0] S_HDR = 4'd0, S_C0 = 4'd1, S_C1 = 4'd2, S_H0 = 4'd3, S_H1 = 4'd4, S_Q0 = 4'd5,
                      S_Q1 = 4'd6, S_DAT = 4'd7, S_TRL = 4'd8, S_DSY = 4'd10;
@@ -117,6 +123,17 @@ module dv_ir (
             default: take = 1'b0;
             endcase
         end
+    end
+
+    // back-pressure runs (9c)
+    reg  [7:0]  bp_cur, bp_max;
+    reg         tk_d;
+    always @(posedge clk) begin
+        tk_d <= tick;
+        if (rst || !hold_v) bp_cur <= 8'd0;
+        else if (tick && !tk_d && bp_cur != 8'hff) bp_cur <= bp_cur + 8'd1;
+        if (rst || (r_stb && r_ptr == 8'h9c)) bp_max <= 8'd0;
+        else if (bp_cur > bp_max) bp_max <= bp_cur;
     end
 
     // synthesis translate_off
@@ -202,6 +219,7 @@ module dv_ir (
         8'h99:   r_rd = {5'd0, frc, st != S_HDR, st == S_DSY};
         8'h9a:   r_rd = pkts;
         8'h9b:   r_rd = rsy;
+        8'h9c:   r_rd = bp_max;
         default: r_rd = 8'h00;
         endcase
     end

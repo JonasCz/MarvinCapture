@@ -336,6 +336,7 @@ Host order: the parser is started (98 = 0 then 1) before the context and stopped
 | 99 | R | b0 hunting (desync), b1 inside a packet, b2 the next record is full (the reset state reads 04) |
 | 9a | R | packets seen (headers, empty ones included), u8 |
 | 9b | R | desync events (bad headers and trailers: FW3226 IR FIFO overflows), u8 |
+| 9c | R | back-pressure (HDL revision 8): the longest run of the holding register staying full (every region-3 write answered Retry, the FW3226's IR FIFO filling at the stream's rate) since the last read of 9c, in ticks of uptime bit 9 (1024 IFCLK = 34 us), u8 saturating, cleared by the read. ~33 ticks = the FW3226's 4 KB full; [device-buffers.md](device-buffers.md) |
 
 ### Buffering and back-pressure
 
@@ -345,6 +346,8 @@ Host order: the parser is started (98 = 0 then 1) before the context and stopped
 | dv_ir holding register + stream-1 FIFO | 4 bytes + 4 KB | ~1.1 ms |
 | FW3226 IR FIFO | 4 KB (part of it its working set) | ~1.1 ms |
 
+Every packet header carries the stream FIFO's fill quartile (byte 0 b3:2, revision 8) and register 9c the
+longest Retry run, the two halves of the core's "device buffer" figure ([device-buffers.md](device-buffers.md)).
 A record opens only when the FIFO has room for all of it; until then the target answers Retry to every
 region-3 write and the FW3226's FIFO fills. While Retrying, the FW3226 releases the bus between attempts, so
 tunnel entries and AR events still get through. Simulated: FX2 full after 1.06 ms of host stall, the image's

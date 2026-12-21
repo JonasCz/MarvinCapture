@@ -1,11 +1,16 @@
 # Device buffer fill
 
 How full the unit's own buffers get during a stream (the FX2's endpoint FIFOs, the FPGA's FIFOs, the
-FW3226's IR FIFO), as a peak (and, once the hardware can say it, an average) over the last 5 minutes. The
-host buffer between the USB reads and the decoding is a separate figure (`analog_buffer_percent`,
-`host_buffer_*`: [core-runtime.md](core-runtime.md)). Status: what is readable today is implemented
-(`src/engine/pin_devbuf.*`, `pin_get_device_buffers`); the HDL and firmware parts below are a proposal
-that waits for the owner's decision.
+FW3226's IR FIFO), as a peak and an average over the last 5 minutes. The host buffer between the USB
+reads and the decoding is a separate figure (`analog_buffer_percent`, `host_buffer_*`:
+[core-runtime.md](core-runtime.md)).
+
+**Status (2026-12-21):** options B and D below were approved by the owner and are implemented: the fill
+quartile in every packet header (dv HDL revision 8, acap / araw 7) and dv register 9c (the longest PCI
+Retry run). The core turns them into one **device buffer** figure, `62 % peak · 18 % average (device
+buffer, last 5 min)` in the frame counter's tooltip (`pin_format_frames_detail`, status fields
+`device_buffer_peak` / `_avg`); per buffer in `pin_get_device_buffers` / `pin_format_device_buffers`.
+Simulated (iverilog benches), not yet run on hardware. A and C are not done.
 
 ## The buffers
 
@@ -17,10 +22,11 @@ that waits for the owner's decision.
 | FPGA stream-1 FIFO + `dv_ir` holding register | dv | 4 KB + 4 B | ~1.1 ms | **no**: back-pressure is PCI Retry, never a drop; the 8-bit Retry count in the status word (3c-3f) wraps (thousands per stall), so a 1 s poll cannot tell 0 from 256 |
 | FW3226 IR FIFO | dv | 4 KB (part of it its working set) | ~1.1 ms | **overflows only**: register 9b (desync events = IR FIFO overflows, u8, HDL rev 4+), already polled at 1 Hz by the IR watchdog (`pin_dvlink_watchdog`); OHCI has no IR FIFO fill register |
 
-So no device buffer has a fill *level* that can be sampled during a stream; what exists are threshold
-events and one monotonic high-water mark.
+Before B and D no device buffer had a fill *level* that could be sampled during a stream, only
+threshold events and one monotonic high-water mark (the table above). They still give the bounds below;
+with B and D the core also has samples (next section).
 
-### What the core makes of it today
+### Bounds from the events
 
 Each second the core turns these into a bound on the peak fill in that second, `lo <= peak <= hi`
 (percent), and keeps them in a window of the last 5 minutes **counted in frames** (7,500 at 25 fps,
@@ -39,14 +45,40 @@ while no frames arrive):
 | FX2 endpoints | (always) | not known |
 
 The window's peak is `max lo .. max hi`, shown as one number when they meet, "at least lo" or "below hi"
-otherwise. No average: none of these sources can give one. `pin_format_device_buffers` makes the text
-(one line per buffer, for a tooltip); `pin_device_buffers_t` carries the numbers.
+otherwise. These sources give no average.
+
+### The device buffer figure (B + D)
+
+Per second, from the new sources:
+
+- **Record / stream FIFO** (all three images): the packets' fill quartiles since the last poll
+  (`pin_fpkt_stream_stats_t.fillq`). Each quartile counts as its middle (12, 37, 62, 87 %): the
+  **average** is the mean over every packet, the **peak** the highest quartile's middle. A dropped
+  record (analog) counts as 100 %, a VDROP lifts the peak to at least the admission threshold.
+- **FW3226 IR FIFO** (dv): register 9c, the longest Retry run in 34 us ticks; while the target Retries
+  the FW3226 takes in ~123 bytes per tick (3.6 MB/s) it cannot hand on, so its fill is about
+  `ticks x 123` bytes (4 KB = ~33 ticks: the bench measures 33-37 ticks at an overflow). A run of 1 tick
+  is ignored (a quadlet held across a tick edge). A 9b overflow counts as 100 %.
+- **Device buffer** (`PIN_DEVBUF_TOTAL`): analog the record FIFO; dv the FPGA's stream FIFO and the
+  FW3226's IR FIFO as one 8 KB buffer. The FW3226 only fills while the FPGA FIFO is full (back-pressure),
+  so a second with a Retry run peaks at `(4096 + ticks x 123) / 8192`, else at half the FPGA FIFO's. The
+  average is the FPGA FIFO's samples, halved; the FW3226's share of the average is not measured (9c gives
+  the longest run, not the time): it shows only in the peak.
+
+**Why the sum is made on the host, not in the FPGA:** the header sample is taken when a packet starts,
+and no packet starts while the FX2 is full, which is exactly when the target Retries and the FW3226
+fills; by the next packet the Retry run has ended. A sum in the FPGA would need a running FW3226 byte
+estimate beside the quartile (a second counter, an adder and a compare: ~40 LEs) in an image at 98 % logic
+that also needs D. The host has both halves each second and adds them for free.
+
+The window is the last 5 minutes **counted in frames**, as above. Peak = the highest per-second peak in it,
+average = the mean of all samples in it.
 
 Indirect estimates considered and rejected: USB completion gaps (the host queues ~500 ms of reads, so a
 completion gap says when the host thread ran, not when the FX2 was full); the PCI Retry count (wraps);
 DBC breaks (the same events as 9b, seen later and also caused by USB loss).
 
-## Proposal: real fill levels (needs an HDL / firmware change: owner's decision)
+## The options (B and D implemented; A and C not done)
 
 Two numbers per buffer, both clear-on-read so the host's 1 s poll gives the peak of *that* second, and
 a 5-minute window of those: **peak** = max of the per-second peaks, **average** = mean of the per-second
@@ -68,7 +100,8 @@ Packet header byte 0 b3:2 are reserved (0) and the host ignores them. `pkt_in` p
 the stream FIFO's fill (`rd_avail` of `rec_fifo`, 0 = below 25 %, 3 = 75 % or more) there when it starts
 a packet. That is a sample every 512 bytes (19 us at 27 MB/s, 140 us at DV): the host gets a peak and a
 true time average from the stream itself, no register, no poll, no I2C. Cost: two compares and a mux,
-~4-8 LEs per image; fits dv (49 LEs free) and araw (44 free). Packets are only started when the FX2 has
+~4-8 LEs per image (`pkt_in` parameter `FILLQ`, on in dv, acap, araw; off in dvout and aplay, so their
+images are unchanged); fits dv (49 LEs free) and araw (44 free). Packets are only started when the FX2 has
 room, so the samples come right after the FIFO was at its fullest (good for the peak). Format version
 stays 1 (reserved bits, old hosts ignore them); `pin_fpkt` reads them into a per-stream histogram.
 Finer than quartiles would need more header bits (none free) or a register.
@@ -86,16 +119,17 @@ Finer than quartiles would need more header bits (none free) or a register.
 While `pci_target` Retries region-3 writes, the FW3226 receives ~3.6 KB/ms it cannot write out, so its
 IR FIFO fill is about rate x the length of the Retry run (full after ~1.1 ms, overflow after ~3.3 ms
 from an empty FX2, [fpga-dv.md](fpga-dv.md#buffering-and-back-pressure)). A register with the longest
-continuous Retry run since the last read, in uptime ticks (0.55 ms; u8 saturating, clear-on-read):
-~15 LEs. The core turns it into an estimated FW3226 fill (min(100, ticks x 0.55 ms x rate / 4 KB)).
-Fits dv only tightly (49 LEs free, seed-sensitive at 98 %): with B, ~25 LEs together.
+continuous Retry run since the last read, clear-on-read: register 9c (`dv_ir`: the run is the holding
+register staying full, which is when region-3 writes are answered Retry), counted in ticks of uptime
+bit 9 (34 us: the 0.55 ms ticks of bit 13 would give only 2 ticks to a full FIFO), u8 saturating
+(8.7 ms). The core turns it into an estimated FW3226 fill (min(4 KB, ticks x 123 bytes)). Fits dv only
+tightly (49 LEs free, seed-sensitive at 98 %): with B, ~25 LEs together.
 
-### Recommended order
+### To check on the unit (B and D)
 
-1. B (record FIFO quartiles in the header): smallest change, gives peak and average for the FPGA FIFO in
-   every image, rebuild of dv, acap, araw (seed search for dv / araw).
-2. A (FX2 `FIFO_STAT`): firmware 0.9 / protocol 1.5, the 500 / 510 / 700 / 710.
-3. C's clear-on-read 34 (acap / araw) and D (dv) if the owner wants the CDC and FW3226 figures exact.
-
-The core side is ready for them: `pin_devbuf_add` takes a `lo .. hi` per buffer per second plus an
-average when one is known (the averaging is the only part to add), and the API struct appends fields.
+- dv: a DV capture's tooltip shows the device buffer line with a low average (a few %) and a peak that
+  rises on host stalls (e.g. drag a window, load the disk); a stall long enough to lose DV (9b counts)
+  shows 100 %. `MarvinFpgaTool` / an I2C read of 9c during a stall: up to ~33 ticks before an overflow.
+- acap / araw: the line in the analog tooltip; araw at 27 MB/s should sit mostly in the lowest quartile.
+- Old images (dv rev 7, acap / araw 6) give no line (the core checks the HDL revision).
+- The images' resources and timing after the rebuild (dv at 98 % logic).

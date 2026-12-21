@@ -320,6 +320,7 @@ typedef struct {
     /* transport (pin_fpkt, only through pin_anacap_feed) */
     uint64_t packets, packets_lost, crc_errors, fpga_dropped_records;
     uint64_t packets_cut;          /* missing behind the last reads at the stop (pin_fpkt cut_at_stop; not in packets_lost) */
+    uint64_t fillq[4];             /* packets per fill quartile of the FPGA record FIFO (pin_fpkt fillq) */
     /* speed */
     double speed;              /* samples per host second / 48000 (1.0 = nominal), 0 = not known */
 } pin_anacap_stats_t;

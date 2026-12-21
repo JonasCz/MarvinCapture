@@ -11,7 +11,7 @@ Checks (docs/reference/stream-format.md): packet length, CRC-32, design id / ver
 type, per-endpoint sequence order, the EP2/EP6 merge (sequence numbers 0..n-1 without gaps), the
 first-packet flag, the first-boundary offset of every packet, pads only as a run to the end of a
 packet, records == committed records in order, drop counts in the headers == drops logged, test
-record contents (type 7). Exit 0 = pass.
+record contents (type 7); counts the fill quartiles (byte 0 b3:2) per stream type. Exit 0 = pass.
 """
 import sys, zlib, collections
 
@@ -55,8 +55,8 @@ def parse_packets(pk, design, smap, sn, stats):
         st = data[0] >> 4
         if st not in smap:
             err('unknown stream type %d' % st); continue
-        if data[0] & 0x0c:
-            err('reserved flag bits set: %02x' % data[0])
+        # b3:2: the stream FIFO's fill quartile at the packet start (pkt_in FILLQ = 1; 0 without it)
+        stats['fillq%d_%d' % (st, data[0] >> 2 & 3)] += 1
         s = smap[st]
         seq = int.from_bytes(data[2:6], 'little')
         w = int.from_bytes(data[6:8], 'little')

@@ -547,14 +547,30 @@ pin_status_t pin_get_device_buffers(pin_session_t *s, pin_device_buffers_t *out)
     WATCHED(pin_status_t, pin_session_get_device_buffers(s, out));
 }
 
+#ifndef MIDDOT
+#define MIDDOT "\xc2\xb7"           /* U+00B7 */
+#endif
 static int devbuf_line(char *out, size_t cap, int n, const char *name, const pin_device_buffer_t *b, int since)
 {
     if (n < 0 || (size_t)n >= cap)
         return n;
     char t[96] = "not measurable yet";
-    if (b->known) {
-        pin_devbuf_obs_t o = { b->peak_lo, b->peak_hi, b->full };
+    if (b->known && b->peak_lo >= 0) {
+        pin_devbuf_obs_t o;
+        pin_devbuf_obs_none(&o);
+        o.lo = b->peak_lo;
+        o.hi = b->peak_hi;
+        o.full = b->full;
         pin_devbuf_peak_text(&o, t, sizeof(t));
+    } else if (b->known) {
+        snprintf(t, sizeof(t), "%s", b->full ? "overflowed" : "");
+    }
+    if (b->known && b->peak >= 0) {
+        size_t l = strlen(t);
+        snprintf(t + l, sizeof(t) - l, "%s%d %% peak", l ? "; " : "", b->peak);
+        l = strlen(t);
+        if (b->average >= 0)
+            snprintf(t + l, sizeof(t) - l, " " MIDDOT " %d %% average", b->average);
     }
     int k = snprintf(out + n, cap - (size_t)n, "\n%s: %s", name, t);
     if (k > 0 && since && b->known && b->since_start >= 0 && (size_t)(n + k) < cap)
@@ -573,7 +589,10 @@ void pin_format_device_buffers(const pin_device_buffers_t *d, char *out, size_t 
                 ? snprintf(out, cap, "Unit buffers, last 5 minutes (%u s so far):",
                            (unsigned)(d->frames_in_window * 300 / d->window_frames))
                 : snprintf(out, cap, "Unit buffers, last 5 minutes:");
+    if (d->total.known && d->total.peak >= 0)
+        n = devbuf_line(out, cap, n, "Device buffer", &d->total, 0);
     if (d->dv) {
+        n = devbuf_line(out, cap, n, "FPGA stream FIFO", &d->fpga_record, 0);
         n = devbuf_line(out, cap, n, "FireWire chip (FW3226) receive FIFO", &d->fw3226_ir, 0);
     } else {
         n = devbuf_line(out, cap, n, "FPGA record FIFO", &d->fpga_record, 0);
@@ -1348,7 +1367,9 @@ void pin_format_window_title(const pin_status_snapshot_t *st, const char *device
 
 #define ELLIPSIS "\xe2\x80\xa6"     /* U+2026 */
 #define EM_DASH "\xe2\x80\x94"      /* U+2014 */
+#ifndef MIDDOT
 #define MIDDOT "\xc2\xb7"           /* U+00B7 */
+#endif
 
 void pin_format_bytes(uint64_t bytes, char *out, size_t cap) { pin_ui_format_bytes(bytes, out, cap); }
 
@@ -1793,6 +1814,18 @@ static size_t add_text(char *out, size_t cap, size_t n, const char *fmt, ...)
     return n < cap ? n : cap;
 }
 
+/* "62 % peak · 18 % average (device buffer, last 5 min)" on a line of its own, when known */
+static size_t add_devbuf(const pin_status_snapshot_t *st, char *out, size_t cap, size_t n)
+{
+    if (st->size < offsetof(pin_status_snapshot_t, device_buffer_avg) + sizeof(st->device_buffer_avg) ||
+        st->device_buffer_peak < 0)
+        return n;
+    n = add_text(out, cap, n, "\n%d %% peak", st->device_buffer_peak);
+    if (st->device_buffer_avg >= 0)
+        n = add_text(out, cap, n, " " MIDDOT " %d %% average", st->device_buffer_avg);
+    return add_text(out, cap, n, " (device buffer, last 5 min)");
+}
+
 void pin_format_frames_detail(const pin_status_snapshot_t *st, char *out, size_t cap)
 {
     if (!st || !out || cap == 0)
@@ -1862,6 +1895,7 @@ void pin_format_frames_detail(const pin_status_snapshot_t *st, char *out, size_t
             if (st->audio_long_gaps)
                 n = add_line(out, cap, n, st->audio_long_gaps, " audio gap%s longer than 0.68 s, not filled",
                              st->audio_long_gaps == 1 ? "" : "s");
+            n = add_devbuf(st, out, cap, n);
         }
         return;
     }
@@ -1879,6 +1913,11 @@ void pin_format_frames_detail(const pin_status_snapshot_t *st, char *out, size_t
     n = add_line(out, cap, n, st->frames_dropped, " lost in transfer (the computer didn't read in time)");
     if (st->write_dropped)
         n = add_line(out, cap, n, st->write_dropped, " not written: the disk was too slow");
+    if (causes && st->device_buffer_peak >= 0 &&
+        st->size >= offsetof(pin_status_snapshot_t, device_buffer_avg) + sizeof(st->device_buffer_avg)) {
+        n = add_text(out, cap, n, "\n");
+        n = add_devbuf(st, out, cap, n);
+    }
     if (capturing && !frozen && st->clip_frames > 0) {
         n = add_text(out, cap, n, "\n\nThis file");
         if (st->scene > 0)

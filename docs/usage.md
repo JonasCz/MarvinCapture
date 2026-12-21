@@ -349,7 +349,13 @@ counted, until the next capture or input switch) and then, one line per cause:
   speed against nominal and the audio lost in transfer in ms (its gaps are bridged or faded,
   [analog-engine.md](reference/analog-engine.md)).
 
-The fields are in `pin_status_snapshot_t` ("Frame counters by cause").
+Both then show the unit's own **device buffer** over the last 5 minutes of frames, e.g. `62 % peak ·
+18 % average (device buffer, last 5 min)`: analog the FPGA's record FIFO, DV / HDV the FPGA's stream
+FIFO and the FireWire chip's receive FIFO together. A peak near 100 % means the computer read late
+enough that the unit nearly (or at 100 %: really) had to drop data. Only with the images that report
+it (dv HDL revision 8, acap / araw 7); [device-buffers.md](reference/device-buffers.md).
+
+The fields are in `pin_status_snapshot_t` ("Frame counters by cause", `device_buffer_peak` / `_avg`).
 
 ### Sizes and time left (live)
 

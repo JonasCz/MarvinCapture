@@ -81,7 +81,7 @@ module acap #(
     inout  wire       i2c_sda
 );
     localparam [3:0] DESIGN_ID = DESIGN;
-    localparam [7:0] HDL_REV   = 8'h06;    // 6: soft reset (register 09); format version 2; rev 3: AC-link gate (20 b6), register 34, raw STRAY / LONG;
+    localparam [7:0] HDL_REV   = 8'h07;    // 7: fill quartile in the packet header (b3:2); 6: soft reset (register 09); format version 2; rev 3: AC-link gate (20 b6), register 34, raw STRAY / LONG;
                                            // rev 4: LLC through PLL1, line flag b7 CLK, register 35, raw slip guard (SLIP b3);
                                            // rev 5: the AC-link on IFCLK (BIT_CLK sampled + glitch filter), register 3f
 
@@ -306,7 +306,7 @@ module acap #(
     wire       fd_oe, slwr_pk;
     wire [1:0] fifoadr_pk;
     pkt_in #(.N(1), .STYPES(4'h3), .AWS(AW_V[3:0]), .DESIGN_ID(DESIGN_ID), .PATCH(1),
-             .FLUSH(IFCLK_HZ / 1000)) u_pkt (
+             .FLUSH(IFCLK_HZ / 1000), .FILLQ(1)) u_pkt (
         .clk(ifclk), .rst(rst), .en(stream_en),
         .flag_sel(fx2cfg[1:0]), .single_ep(fx2cfg[4]), .adr_force(1'b0), .adr_val(2'b00),
         .flaga(flaga), .flagb(flagb), .flagc(flagc),

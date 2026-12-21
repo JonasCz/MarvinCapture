@@ -65,7 +65,7 @@ module dv #(
     inout  wire        pci_par,
     input  wire        pci_inta_n             // 126: FW3226 INTA# (pin 6, open drain): input only, never driven
 );
-    localparam [7:0] HDL_REV = 8'h07;          // 7: INTA# on pad 126 (monitor + notices, docs/reference/fpga-dv.md#inta-interrupts; LEAN parameter gone); 6: soft reset (register 09); 2: PCI-safety review fixes (docs/reference/fpga-dv.md#bus-safety); 3: IR (phase 2); 4: IR resync (hunt), 9b; 5: ZLP after idle
+    localparam [7:0] HDL_REV = 8'h08;          // 8: fill quartile in the packet header (b3:2), register 9c (back-pressure run); 7: INTA# on pad 126 (monitor + notices, docs/reference/fpga-dv.md#inta-interrupts; LEAN parameter gone); 6: soft reset (register 09); 2: PCI-safety review fixes (docs/reference/fpga-dv.md#bus-safety); 3: IR (phase 2); 4: IR resync (hunt), 9b; 5: ZLP after idle
     localparam [31:0] TGT_BASE = 32'h0100_0000;
 
     // power-on reset: registers power up 0 (ALLOW_POWER_UP_DONT_CARE OFF), rst high for 16 IFCLK
@@ -111,12 +111,14 @@ module dv #(
     // IR path
     wire        ir_ready, ir_we, wb_drop, x_ok, x_clr, x_wr, x_start, x_en, x_commit;
     wire [7:0]  x_addr, x_wdata, x_ptr, x_rd, x_data;
+    wire        x_rd_stb;
     wire [12:0] x_len;
     generate if (HAS_IR != 0) begin : g_ir
         dv_ir u_ir (
             .clk(ifclk), .rst(rst), .clr(x_clr), .ir_we(ir_we), .ad_i(pci_ad), .ir_ready(ir_ready),
             .wb_drop(wb_drop), .raw(ir_raw), .p_start(x_start), .p_len(x_len), .p_ok(x_ok), .p_en(x_en), .p_data(x_data),
-            .p_commit(x_commit), .r_wr(x_wr), .r_addr(x_addr), .r_wdata(x_wdata), .r_ptr(x_ptr), .r_rd(x_rd));
+            .p_commit(x_commit), .r_wr(x_wr), .r_addr(x_addr), .r_wdata(x_wdata), .r_ptr(x_ptr), .r_rd(x_rd),
+            .r_stb(x_rd_stb), .tick(uptime[9]));
     end else begin : g_noir
         assign ir_ready = 1'b0; assign wb_drop = 1'b0; assign x_start = 1'b0; assign x_len = 13'd0; assign ir_raw = 1'b0;
         assign x_en = 1'b0; assign x_data = 8'd0; assign x_commit = 1'b0; assign x_rd = 8'd0;
@@ -142,7 +144,7 @@ module dv #(
         .gnt_i(pci_gnt_n), .gnt_o(gnt_o), .gnt_oe(gnt_oe),
         .syn_addr(syn_addr), .syn_data(syn_data), .ir_ready(ir_ready), .ir_we(ir_we), .wb_drop(wb_drop),
         .x_start(x_start), .x_len(x_len), .x_ok(x_ok), .x_en(x_en), .x_data(x_data), .x_commit(x_commit), .x_abort(1'b0),
-        .x_drop(), .x_clr(x_clr), .x_wr(x_wr), .x_addr(x_addr), .x_wdata(x_wdata), .x_ptr(x_ptr), .x_rd_data(x_rd),
+        .x_drop(), .x_clr(x_clr), .x_wr(x_wr), .x_addr(x_addr), .x_wdata(x_wdata), .x_ptr(x_ptr), .x_rd_data(x_rd), .x_rd_stb(x_rd_stb),
         .uptime(uptime), .layer_on(), .fault());
 
     assign pci_ad       = ad_oe     ? ad_o     : 32'bz;

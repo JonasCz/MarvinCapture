@@ -5,7 +5,8 @@
 // start / bytes / commit, or dropped whole when there is no room). This block cuts the record
 // streams into 512-byte packets:
 //
-//   0      b7:4 stream type, b1 first packet since (re)start, b0 records dropped since the previous packet
+//   0      b7:4 stream type, b3:2 fill quartile (FILLQ = 1, else 0), b1 first packet since (re)start,
+//          b0 records dropped since the previous packet
 //   1      b7:4 design id, b3:0 format version (1)
 //   2-5    u32 LE per-stream sequence
 //   6-7    u16 LE: b9:0 offset of the first record boundary (relative to byte 8, 0x3ff = none),
@@ -22,6 +23,10 @@
 // in the current record (state 0: at a boundary, 1: after header byte 0, 2: in the payload with
 // `rem` bytes left); in state 1 it peeks at the head byte (length bits 7:0) through the show-ahead
 // FIFO output.
+//
+// FILLQ = 1 (dv, acap, araw; docs/reference/device-buffers.md): header byte 0 b3:2 = how full the stream's
+// FIFO is when the packet starts, in quarters of its size (committed bytes: 0 below 1/4, 1 below 1/2, 2
+// below 3/4, 3 from 3/4 up to full). A sample per packet: the host takes the peak and the average.
 //
 // FX2 side (section 1 of the spec): whole packets to EP2 (FIFOADR 00) or EP6 (FIFOADR 10). After
 // each packet the other endpoint is addressed; a packet starts only when the "full" flag of the
@@ -60,7 +65,8 @@ module pkt_in #(
     parameter integer      SETTLE    = 8,
     parameter integer      PATCH     = 0,           // rec_fifo PATCH variant (p_off / p_clen used)
     parameter integer      ZLP       = 0,           // 1: zero-length packet after idle (header comment)
-    parameter integer      FLUSH_TICK = 0           // 1: the flush wait in `tick` edges (header comment)
+    parameter integer      FLUSH_TICK = 0,          // 1: the flush wait in `tick` edges (header comment)
+    parameter integer      FILLQ     = 0            // 1: the fill quartile in header byte 0 b3:2 (header comment)
 ) (
     input  wire            clk,
     input  wire            rst,
@@ -137,6 +143,7 @@ module pkt_in #(
     wire [6*N-1:0]  dcnt_b;
     wire [N-1:0]    first_b;
     wire [10*N-1:0] off_b;
+    wire [2*N-1:0]  fq_b;                  // fill quartile per stream (FILLQ)
 
     genvar i;
     generate for (i = 0; i < N; i = i + 1) begin : g
@@ -209,6 +216,7 @@ module pkt_in #(
                             ((rem < 12'd500) ? rem[9:0] : 10'h3ff);
 
         assign avail_b[13*i+12:13*i] = avail;
+        assign fq_b[2*i+1:2*i]       = (FILLQ == 0) ? 2'd0 : avail[AW] ? 2'd3 : avail[AW-1:AW-2];
         assign q_b[8*i+7:8*i]        = q;
         assign seq_b[32*i+31:32*i]   = seq;
         assign dcnt_b[6*i+5:6*i]     = dcnt;
@@ -243,6 +251,7 @@ module pkt_in #(
     wire [5:0]  s_dcnt  = dcnt_b[6*sel +: 6];
     wire [9:0]  s_off   = off_b[10*sel +: 10];
     wire [3:0]  s_type  = STYPES[4*sel +: 4];
+    wire [1:0]  s_fq    = fq_b[2*sel +: 2];
     wire [7:0]  c_q     = q_b[8*cur +: 8];
 
     // ------------------------------------------------------------ packet state machine
@@ -279,7 +288,7 @@ module pkt_in #(
                 ep_now <= 1'b0; sc <= SETTLE;
             end else if (start) begin
                 cur <= sel;
-                hdr <= {s_type, 2'b00, first_b[sel], s_dcnt != 6'd0,
+                hdr <= {s_type, s_fq, first_b[sel], s_dcnt != 6'd0,
                         DESIGN_ID, FMT_VER,
                         s_seq[7:0], s_seq[15:8], s_seq[23:16], s_seq[31:24],
                         s_off[7:0], s_dcnt, s_off[9:8]};

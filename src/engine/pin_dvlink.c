@@ -89,6 +89,10 @@ struct pin_dvlink {
     pin_dvcap_wd_t wd;
     int wd_init;
     uint64_t wd_last;
+    /* register 9c (HDL rev 8): the longest Retry run, read once a second by the watchdog; the most
+     * since pin_dvlink_take_backpressure (mu) */
+    uint64_t bp_last;
+    int bp_peak;
     uint64_t last_records;
 };
 
@@ -698,8 +702,14 @@ int pin_dvlink_watchdog(pin_dvlink_t *lk)
     memset(&wi, 0, sizeof(wi));
     wi.now_ms = now;
     wi.regs_ok = p1394_tunnel_ir_status3(lk->l, &wi.s99, &wi.p9a, &wi.r9b) == 0;
+    uint8_t bp = 0;
+    int bp_ok = lk->fp.revision >= 8 && now - lk->bp_last >= 1000 && p1394_tunnel_ir_backpressure(lk->l, &bp) == 0;
+    if (bp_ok)
+        lk->bp_last = now;
     pthread_mutex_lock(&lk->mu);
     wi.records = lk->iso_records;
+    if (bp_ok && (int)bp > lk->bp_peak)
+        lk->bp_peak = bp;
     pthread_mutex_unlock(&lk->mu);
     wi.had_data = wi.records > lk->last_records || wi.records > 0;
     if (pin_dvcap_wd_wants_ctl(&lk->wd, &wi))
@@ -753,6 +763,18 @@ int pin_dvlink_is_up(const pin_dvlink_t *lk)
     return lk && lk->up;
 }
 
+int pin_dvlink_take_backpressure(pin_dvlink_t *lk, int *ticks)
+{
+    *ticks = 0;
+    if (lk->fp.revision < 8)
+        return -1;
+    pthread_mutex_lock(&lk->mu);
+    *ticks = lk->bp_peak;
+    lk->bp_peak = 0;
+    pthread_mutex_unlock(&lk->mu);
+    return 0;
+}
+
 void pin_dvlink_get_stats(pin_dvlink_t *lk, pin_dvlink_stats_t *out)
 {
     memset(out, 0, sizeof(*out));
@@ -771,6 +793,7 @@ void pin_dvlink_get_stats(pin_dvlink_t *lk, pin_dvlink_stats_t *out)
     out->connection_restores = lk->restores;
     out->connection_restore_failures = lk->restore_fails;
     out->ir_starts = lk->ir_starts;
+    out->hdl_revision = lk->fp.revision;
     out->wd = lk->wd;
     out->max_queue_empty_ms[0] = lk->lstats.max_queue_empty_ms[0];
     out->max_queue_empty_ms[1] = lk->lstats.max_queue_empty_ms[1];

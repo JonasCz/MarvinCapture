@@ -83,6 +83,7 @@ typedef struct {
     unsigned bus_resets;
     unsigned connection_restores, connection_restore_failures;
     unsigned ir_starts;
+    unsigned hdl_revision;         /* the running dv image's (register 03); 8+: fill quartiles, 9c */
     pin_dvcap_wd_t wd;             /* the watchdog's counters */
     unsigned max_queue_empty_ms[2];
     uint64_t usb_zero_length[2];   /* reads ended by a zero-length packet with no data (EP 0x82 / 0x86) */
@@ -142,6 +143,9 @@ int pin_dvlink_is_up(const pin_dvlink_t *lk);
  * still use (logged). */
 unsigned pin_dvlink_abandoned(void);
 void pin_dvlink_get_stats(pin_dvlink_t *lk, pin_dvlink_stats_t *out);
+/* The longest PCI Retry run (register 9c, 34 us ticks) the watchdog read since the last call, and starts
+ * over; -1 (ticks 0) when the image has no 9c (HDL revision < 8). */
+int pin_dvlink_take_backpressure(pin_dvlink_t *lk, int *ticks);
 
 /* The reader thread's entry (also for tests without a device): one completed bulk transfer of
  * endpoint ep (0 = EP 0x82, 1 = EP 0x86). Thread-safe. */

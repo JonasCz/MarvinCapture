@@ -125,9 +125,10 @@ test source switches the generator on in acap). Write image registers while stre
 | 3f | R | | AC-link: BIT_CLK runts / dips rejected this stream (u8 saturating; cleared at stream start) |
 
 21-2f read as 0. Drops are counted by common registers 10-13 and in the stream (VDROP, packet drop counts,
-sample-index and line gaps). HDL revisions: 3 = AC-link gate, register 34, raw STRAY / LONG; 4 = LLC through
+sample-index and line gaps). The packet headers carry the record FIFO's fill quartile (byte 0 b3:2, HDL
+revision 7; [device-buffers.md](device-buffers.md)). HDL revisions: 3 = AC-link gate, register 34, raw STRAY / LONG; 4 = LLC through
 PLL1 (`_pll`), register 35, CLK flag, slip guard; 5 = AC-link on IFCLK, register 3f; 6 = soft reset (common
-register 09).
+register 09); 7 = the fill quartile in the packet header.
 
 ## Design
 

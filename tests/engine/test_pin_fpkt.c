@@ -573,6 +573,47 @@ static void test_crc_and_headers(void)
     pin_fpkt_free(f);
 }
 
+/* Header byte 0 b3:2: the FPGA FIFO's fill quartile (docs/reference/device-buffers.md), counted per
+ * stream; the records are unaffected. */
+static void test_fill_quartiles(void)
+{
+    gen_t g;
+    memset(&g, 0, sizeof(g));
+    g.stream = PIN_FPKT_ST_ISO;
+    g.design = PIN_FPKT_DESIGN_DV;
+    for (int r = 0; r < 12; r++)
+        g_record(&g, 1, 480);
+    g_pad_to_packet_end(&g);
+    unsigned np;
+    gpkt_t *p = g_packets(&g, 0, 1, &np);
+    unsigned want[4] = { 0, 0, 0, 0 };
+    for (unsigned k = 0; k < np; k++) {
+        pin_fpkt_header_t h;
+        CHECK(pin_fpkt_parse_header(p[k].data, 0, &h) == PIN_FPKT_OK, "quartiles: header");
+        unsigned q = (k * 7u) % 4u;
+        h.flags |= q << 2;
+        want[q]++;
+        pin_fpkt_build(p[k].data, &h, g.bytes + (size_t)k * PIN_FPKT_PAYLOAD);
+        CHECK(pin_fpkt_parse_header(p[k].data, 0, &h) == PIN_FPKT_OK && PIN_FPKT_FLAG_FILLQ(h.flags) == q,
+              "quartiles: parsed back");
+    }
+    recv_t rv;
+    memset(&rv, 0, sizeof(rv));
+    pin_fpkt_config_t cfg = { 0, 2, 0, 0, on_record, &rv };
+    pin_fpkt_t *f = pin_fpkt_new(&cfg);
+    for (unsigned k = 0; k < np; k++)
+        pin_fpkt_feed(f, k & 1, p[k].data, PIN_FPKT_SIZE, 0);
+    const pin_fpkt_stream_stats_t *ss = &pin_fpkt_stats(f)->stream[PIN_FPKT_ST_ISO];
+    for (unsigned q = 0; q < 4; q++)
+        CHECKEQ(ss->fillq[q], want[q], "quartiles counted");
+    CHECKEQ(ss->records, 12, "quartiles: the records unaffected");
+    CHECKEQ(ss->framing_errors, 0, "quartiles: no framing error");
+    pin_fpkt_free(f);
+    recv_free(&rv);
+    free(p);
+    g_free(&g);
+}
+
 /* A packet whose offset disagrees with the record stream (good CRC): framing error, resync. */
 static void test_framing_error(void)
 {
@@ -1020,6 +1061,7 @@ static void test_cfg_guard(void)
 int main(void)
 {
     test_crc_and_headers();
+    test_fill_quartiles();
     test_crafted();
     test_framing_error();
     test_lint();

@@ -935,7 +935,7 @@ public static unsafe partial class Native
     /// <summary>The frames item's multi-line tooltip.</summary>
     public static string FormatFramesDetail(in PinStatusSnapshot st)
     {
-        const int cap = 512;
+        const int cap = 1024;   // the analog tooltip with the device buffer line runs past 512
         byte* buf = stackalloc byte[cap];
         pin_format_frames_detail(in st, buf, (nuint)cap);
         return Utf8Fixed.Get(buf, cap);
