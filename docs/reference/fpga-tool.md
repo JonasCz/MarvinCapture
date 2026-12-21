@@ -145,14 +145,13 @@ Before the first run on hardware (it is an I2C transaction aimed at the boot EEP
 
 1. The disassembly claim: op 80 index 2 (0x04BE-0x04D3) and 0x1000 / 0x0F6A / 0x1460 send only the 2 word-address
    bytes to 7-bit 0x51 (R5 = 2 at 0x1029) and then read; no path writes a data byte; the retry path (0x0056,
-   I2C reset) cannot turn into a write. **Corrected by the Fable review (2026-12-19):** 0x0F6A clocks out
+   I2C reset) cannot turn into a write. 0x0F6A clocks out
    START, 0xA2, hi (0xE009), lo (0xE00A) whether or not the EEPROM ACKs: it tests only I2CS bit 2 (BERR, at
    0x0F8E / 0x0FB2), never the ACK bit (bit 1), sets no STOP and returns C = 1. A STOP comes only on a bus
    error, after at most A2 + hi + lo (R5 = 2 fixed at 0x1029), so never after a data byte. Read phase: 0x1299
    sends a repeated START + 0xA3; on a NACK of 0xA3 the I2C ISR (0x05A6) sets state 7 with no STOP, and 0x1000
    retries with a fresh START up to 50 times (0x0056 only clears 0x47 and re-enables interrupts). So a busy or
-   absent EEPROM gives st = 0 after 50 tries and leaves the bus without a STOP; never a write. The earlier
-   reading here ("on a NACK it sets STOP") was wrong; the safety conclusion stands and is stronger: an
+   absent EEPROM gives st = 0 after 50 tries and leaves the bus without a STOP; never a write. An
    EEPROM write cycle needs a data byte followed by a STOP, and neither path produces that sequence.
 2. The count: 16 bytes land in EP1INBUF+4..+19 (0xE7C4-0xE7D3), the reply length is fixed at 0x14.
 3. Only `80 02 hi lo 16` leaves the host in `ee-dump` (`pinnacle_bootee_dump` checks every request with

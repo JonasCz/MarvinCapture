@@ -1,10 +1,8 @@
 # Board schematic: the Marvin boards (500 / 510 / 700 / 710-USB and MovieBox Deluxe)
 
 The one document for what is wired to what on the boards: chips, every known connection with the pin
-number on both ends, the FPGA pad map, passives, clocks, resets, power, the per-model differences, and how
-each fact was established. It replaces the board notes that were spread over `docs/handoff/`
-(board-unknowns, board-nets-700usb, board-nets-pci-700usb, board-map-runbook, the pin-map parts of
-fpga-own-design and fpga-pinout-re, and `fpga-re-data/board-connections-700usb.txt`).
+number on both ends, the FPGA pad map, passives, clocks, resets, power and the per-model differences, each
+with how sure it is.
 
 The board that was photographed and continuity-measured is a **700-USB** (Marvin-CR, PCB 5101 8830-1.1).
 The 500 was checked with the pin monitor and the PCI bit-order solve; the MovieBox Deluxe with the pin
@@ -89,7 +87,7 @@ four are driven by other chips. Our images take the PCI clock from pad 16 and le
 | 29 | CTL0 / FLAGA | 141 | in | M, P |
 | 30 | CTL1 / FLAGB | 140 | in | M, P |
 | 31 | CTL2 / FLAGC | 139 | in | M |
-| 40 | PA7 / FLAGD / SLCS# | **124** | in | M; H: pad 124 follows FLAGD (182 edges in ~6 s with the FW3226's IntMask 0), **not** INTA# |
+| 40 | PA7 / FLAGD / SLCS# | **124** | in | M; H (pad 124 follows FLAGD) |
 
 FIFOADR: 00 = EP2, 01 = EP4, 10 = EP6, 11 = EP8. Flags and strobes are active-high in alt 2/3 (FLAGB = full
 of the FIFOADR-selected FIFO; proven by rawcap). FX2 RDY0 and RDY1 are not connected to each other (M).
@@ -210,7 +208,7 @@ The FPGA is the PCI host and the arbiter; the FW3226 is a 32-bit PCI master/targ
 | GNT# | 8 | 125 | M |
 | PCLK | 11 | 92 (+ FX2 13 via ~50 Ω) | M |
 | PRST# | 7 | none: FX2 PD2 (47), 10 k pull-down | M |
-| **INTA#** | **6** | **126** | **H (2026-12-20, 700 + 500 on one bus: with IntMask busReset set, pad 126 went low on each bus reset and high after IntEventClear; pad 124 never moved) + P (photo trace) + B (the vendor ohci image reads 126). Open drain, pulled up on the board (the image has no pull-up); input only.** |
+| **INTA#** | **6** | **126** | H (with IntMask busReset set, pad 126 goes low on each bus reset and high after IntEventClear) + P + B (the vendor ohci image reads 126). Open drain, pulled up on the board (the image has no pull-up); input only. |
 | REQ# | 9 | not connected (no trace leaves the pin, outward or under the chip) | P (owner, 2026-12-17) |
 | IDSEL | 24 | no AD line, no FPGA pad: strapped (a config cycle with no AD line high is claimed) | H |
 | PERR#, SERR# | 44, 45 | 10 k ("103") each, probably to 3.3 V; not to the FPGA | P (owner) |
@@ -223,10 +221,7 @@ The FPGA is the PCI host and the arbiter; the FW3226 is a 32-bit PCI master/targ
   [handoff/fpga-re-data/pci-admap-500-2026-12-17.txt](handoff/fpga-re-data/pci-admap-500-2026-12-17.txt)):
   **the AD pads are in ascending order** (AD0 = 67 ... AD31 = 123, skipping the control pads). The six anchors
   measured on the 700 agree, and the dv image runs the 1394 link on the 500, 700 and Deluxe.
-- **INTA#:** until 2026-12-20 the docs had INTA# on pad 124 (a photo guess, "124 = INTA# + FLAGD"). That was
-  wrong: pad 124 is FX2 FLAGD only (H, 2026-12-17), and the FX2's PA7 is not on the INTA# net as far as
-  measured. INTA# is pad **126** (H, 2026-12-20): the dv (HDL rev 7) and dvout (rev 3) images watch it there
-  and report its edges as notices; the host services IntEvent on them ([fpga-dv.md](reference/fpga-dv.md#inta-interrupts)).
+- **INTA#:** the dv and dvout images watch pad 126 and report its edges as notices; the host services IntEvent on them ([fpga-dv.md](reference/fpga-dv.md#inta-interrupts)).
 - **INTA# pull-up (inferred, not located):** INTA# is open drain, so something must pull pad 126 high. Our images
   have no pull-up on 126 (fit reports: plain input, weak pull-up off), yet it reads a steady 1 whenever INTA# is
   not asserted (dv rev 7 on the 700, 2026-12-20; pinmon without pull-ups on the 500, 2026-12-17). So the board
@@ -245,7 +240,7 @@ The FPGA is the PCI host and the arbiter; the FW3226 is a 32-bit PCI master/targ
 | 95 | RESETN | RC network east of U3 (C53 / C36 / C27 group) | P |
 | 5 | TEST0 | ground (via above the pad) | P |
 | 1, 2, 96-98 | TEST2, TEST1, PTEST, SM, SE | straps (data sheet: TEST2 high, the others ground) | Q |
-| 70 | PCI_VIOS | 3.3 V plane (AD0 once read "160 k to a plane": the probe sat on 70) | I |
+| 70 | PCI_VIOS | 3.3 V plane | I |
 
 The GUID comes from the FX2 boot EEPROM (op 80 03, address 0x1FE8) and is written into the FW3226's PCI
 config registers 0x70/0x74 (write-once per power-up).
@@ -292,7 +287,7 @@ FIELD and BLANK are not needed. A 100 Ω "R29" sits near U7 (P; its net is not t
 
 ## 4. FPGA pad map (EP1C3T144, all 144 pads)
 
-100 user I/O pads. **76 are wired** (76 measured or proven; INTA# on 126 traced on the photos and measured 2026-12-20), **24 have no
+100 user I/O pads. **76 are wired** (measured or proven), **24 have no
 connection**: the owner checked each one on the board photos (2026-12-20) and found no trace leaving the
 pad: **10, 11, 12, 25-28, 31-42, 54, 56, 58, 60, 62**. That matches every earlier test: on the 500
 (2026-12-17) and the 700 (2026-12-18, E1) all of them read a steady 1 with no edges in every alt setting
@@ -521,54 +516,12 @@ to this chip (H for the bus; no single pin pair is measured).
 11 RESET# (FX2 PD3); 23/24 LINE_IN, 35/36 LINE_OUT. BIT_CLK 12.287 MHz at the FPGA (H). Whether XTL_IN takes
 LLC (as the EMP202 on the 700) or a crystal is not known.
 
-## 9. How the map was established
+## 9. Open items
 
-- **2026-12-15, bitstreams:** Quartus 11.0 as an oracle decoded the vendor images' per-pad IOE settings
-  ([fpga-images.md](reference/fpga-images.md#vendor-bitstreams); tables `handoff/fpga-re-data/vendor-ioe.txt`,
-  `vendor-routing.txt`): which pads are outputs, inputs and clocks in the ohci, capture and render images.
-- **2026-12-15, photos:** the 700's top and bottom were stitched and registered at 50 px/mm (tools since removed; photos kept, git-ignored, in `docs/board-photos-highres/`);
-  traces were followed for the FD bundle, flags, VPO packs, FW3226 orientation, ST5/ST13 and the PCI bundles.
-  Most left- and right-side FPGA pads route inward to vias under the package, which the photos cannot follow.
-- **2026-12-15 to 12-17, continuity:** five sessions with the meter and the net tracer web app (removed 2026-12-20)
-  measured the capture side, configuration lines, clocks, PCI control lines, six AD anchors and PAR. Every
-  record is in section 3 (the old export `fpga-re-data/board-connections-700usb.txt` is merged here).
-- **2026-12-17, 500, pin monitor and pciprobe:** the AD bit order (32 of 32), PAR, IDSEL strapped, the FIFO
-  pins, E3 (codec clock = LLC), E9 (no FW3226 serial ROM on the bus).
-- **2026-12-17, 700, owner measurements:** ADV7179 CLOCK = LLC; HSYNC/FIELD/BLANK pulls; PA1 not on the FPGA;
-  PERR#/SERR# 10 k; REQ# not connected.
-- **2026-12-18, 700, software experiments** (runner `scripts/hw/board_map_700.py`, removed 2026-12-20): E1 all unmapped pads steady 1;
-  E2 RTS0/RTS1/RTCO on no pad; E4 ADV7179 RESET# = PD1; E5 encoder bars with only I2C + LLC; then PA1 = power
-  enable, pixel-bus order P[i] = VPO[i], pad 124 = FLAGD (not INTA#).
-- **2026-12-18, Deluxe round 9:** section 8.
-- **2026-12-20, photos (owner):** the 24 unconnected pads; INTA# (U3 6) traced to pad 126.
-
-### 9.1 Corrections (earlier records that were wrong)
-
-| Earlier record | Correct | How |
-|---|---|---|
-| INTA# (U3 6) = pad 124 [P], "124 = INTA# + FLAGD" | 124 = FLAGD only; INTA# = 126 (H 2026-12-20) | H 2026-12-17/18, owner photo 2026-12-20 |
-| PRST# = 123, GNT# = 122 (photo bundle order) | PRST# = FX2 PD2; GNT# = 125; 122/123 = AD30/AD31 | M, H |
-| "probe-list" records 129-FX2 39, 130-FX2 37, 131-FX2 38, 132-FX2 35, 133-FX2 34 | 130 = PKTEND (39), 131 = FIFOADR0 (37), 132 = FIFOADR1 (38), 133 = SLOE (35), 129 = PAR; FX2 34 is not on the FPGA | M, H 2026-12-17 |
-| FX2 PA1 = front LED | power enable of the FPGA / analog section, active low | H 2026-12-18 |
-| ADV7179 CLOCK = PLL1_OUT 26/27 (ppm hypothesis) | LLC | M + E5 |
-| Pad 126 = PERR#/SERR# candidate | PERR#/SERR# go to 10 k only; 126 = INTA# | P |
-| C/BE3# on 111 (bundle order) | C/BE3# = 75, C/BE0# = 111 (crossed) | M, rechecked |
-| AD0 "160 k to a plane" | AD0 = 67 (the probe sat on pin 70 PCI_VIOS) | M recheck |
-| PD1/PD2 "to FPGA 136/138" | 136/138 are FPGA GND pads: the records mean 10 k pull-downs | M notes |
-| EMP202 BIT_CLK "from its crystal" | no crystal; XTL-IN = LLC | H |
-| "ADV7171 on the 700" (early guess) | ADV7179KCPZ | photo marking |
-| U3 pin 1 bottom-right | top-right | P |
-| photo pad map (`chips.py`, removed) U4 pin 108 at y 3260.8 | y 3238.6 (pitch 25.15 px): right-side markers above pad ~90 were off by up to one pitch | P |
-| FW3227 as the 500's 1394 chip | 500 and 700: FW3226; 510: FW3227 | photos |
-| IDSEL = resistor to one AD line | strapped (no AD line) | H (pciprobe) |
-
-## 10. Open items
-
-1. ~~INTA# on pad 126~~: settled on hardware 2026-12-20 (section 3.8).
-2. SDA continuity U6 23 / U7 22 - U4 143 not measured (works on hardware).
-3. ADV7179 32 SCRESET/RTC: destination unknown (only needed for RTC genlock loop-through).
-4. The 710 is untested with our firmware, but it is the 510's PCB with the video-out parts populated, so almost certainly the same.
-5. Deluxe: no continuity at all; FW323-06 sideband (INTA#, REQ#, IDSEL, PERR#, SERR#), codec clock source,
+1. SDA continuity U6 23 / U7 22 - U4 143 not measured (works on hardware).
+2. ADV7179 32 SCRESET/RTC: destination unknown (only needed for RTC genlock loop-through).
+3. The 710 is untested with our firmware, but it is the 510's PCB with the video-out parts populated, so almost certainly the same.
+4. Deluxe: no continuity at all; FW323-06 sideband (INTA#, REQ#, IDSEL, PERR#, SERR#), codec clock source,
    PD4-PD7, WAKEUP, PA1, ST12/ST13 unknown (PD4-PD7 and PA1 are known on the other models: FPGA configuration
    and power enable); analog capture not run.
-6. ST5 JTAG: the FPGA pin names rest on the ByteBlaster pattern (the traces to the header pins are certain).
+5. ST5 JTAG: the FPGA pin names rest on the ByteBlaster pattern (the traces to the header pins are certain).

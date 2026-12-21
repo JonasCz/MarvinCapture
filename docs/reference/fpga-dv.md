@@ -225,7 +225,6 @@ Measured on the 500-USB (2026-12-17) and used by every image since:
   every address phase with odd parity even with Command bit 6 (parity response) off; with PAR driven every
   cycle is accepted.
 - **INTA# = FW3226 pin 6 -> FPGA pad 126** (open drain, pulled up on the board; the image has no pull-up).
-  Pad 124 is FX2 PA7/FLAGD, not INTA# (it never followed INTA#).
 - **Configuration space** (whole 00-fc read): 00 581111c1 (Agere FW322), 04 02900000 after reset, 08 0c001061
   (class 0c0010, revision 61), 10 BAR0 (4 KB: sizing reads fffff000), 2c 581111c1 (subsystem), 34 44
   (capability pointer), 3c 180c0100, 44 7e020001 (power management), **70/74 and mirrors 80/84 = the GUID**

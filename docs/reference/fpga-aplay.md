@@ -62,7 +62,7 @@ b4 (AC-link) are cleared by the power-on reset, the soft reset and whenever FX2 
 off). The host enforces the order in code ([host side](#host-side-and-interlocks)).
 
 Inputs: 16 IFCLK, 17 LLC, 93 BIT_CLK, 59 SDATA_IN, 139-141 FLAGA-C, 134 PA3, 142 SCL (input only).
-Pad 124 (FLAGD = INTA#) is unused; all other pads are tri-stated inputs. The PLL is used internally only
+Pads 124 (FLAGD) and 126 (INTA#) are unused; all other pads are tri-stated inputs. The PLL is used internally only
 (no PLL output pad).
 
 Lint (`build.sh` runs `scripts/re/lint_rbf.py`): `aplay` `--allow 127,128,130,131,132,133,57,61,47-53,55

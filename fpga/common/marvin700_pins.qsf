@@ -30,11 +30,7 @@ set_location_assignment PIN_3   -to fd[4]        ;# FX2 PB4 (pin 22)
 set_location_assignment PIN_2   -to fd[5]        ;# FX2 PB5 (pin 23)
 set_location_assignment PIN_1   -to fd[6]        ;# FX2 PB6 (pin 24)
 set_location_assignment PIN_144 -to fd[7]        ;# FX2 PB7 (pin 25)
-# 130/131/133 re-measured 2026-12-17 by the owner (visible traces on the 700): FPGA 130 -> FX2 39,
-# FX2 37 -> FPGA 131, FX2 35 -> FPGA 133. 132 (PA5) and 129 (PA1) are inferred from that and from the
-# vendor capture image driving 127, 128, 130, 131, 132, 133. The earlier map (130 FIFOADR0, 131
-# FIFOADR1, 132 SLOE, 129 PKTEND) was wrong: with it, "EP6" packets went to EP4 (disabled) and SLOE
-# floated.
+# 130, 131, 133 measured on the 700; 132 (PA5) proven on hardware (EP6 reached with 132 high).
 set_location_assignment PIN_127 -to slrd         ;# FX2 RDY0/SLRD (pin 1)
 set_location_assignment PIN_128 -to slwr         ;# FX2 RDY1/SLWR (pin 2)
 set_location_assignment PIN_133 -to sloe         ;# FX2 PA2/SLOE (pin 35)        measured 2026-12-17
@@ -44,7 +40,7 @@ set_location_assignment PIN_130 -to pktend       ;# FX2 PA6/PKTEND (pin 39)     
 set_location_assignment PIN_141 -to flaga        ;# FX2 CTL0/FLAGA (pin 29)
 set_location_assignment PIN_140 -to flagb        ;# FX2 CTL1/FLAGB (pin 30)
 set_location_assignment PIN_139 -to flagc        ;# FX2 CTL2/FLAGC (pin 31)
-set_location_assignment PIN_124 -to flagd        ;# FX2 PA7/FLAGD (pin 40): input only, never drive (not INTA#: measured 2026-12-17)
+set_location_assignment PIN_124 -to flagd        ;# FX2 PA7/FLAGD (pin 40): input only, never drive
 
 # --- FX2 GPIO ------------------------------------------------------------------------------------
 set_location_assignment PIN_134 -to fx2_pa3      ;# FX2 PA3 (pin 36): global net in the vendor designs; the 'reset 0xf0' line (opcodes 03/04)
