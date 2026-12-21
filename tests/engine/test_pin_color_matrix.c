@@ -23,7 +23,7 @@
  * grey, and 100% red -- for both matrices.
  */
 
-#include "pin_api.h"
+#include "../../src/api/pin_api.h"
 
 #include <math.h>
 #include <stdio.h>

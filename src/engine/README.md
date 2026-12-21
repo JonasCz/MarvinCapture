@@ -27,8 +27,7 @@ executables in `tests/engine/` (no framework, nonzero exit = failure).
 
 - **`dv_blank.[ch]`** — black picture + no sound counts as "no signal" (DV): the
   per-frame test from the DC coefficients and the audio peak, and the gate that
-  holds a short run and drops a confirmed one. Tests: `test_dv_blank`,
-  `test_replay_dv_blank`.
+  holds a short run and drops a confirmed one (disabled for now, no tests).
 
 - **`pin_estimate.[ch]`** — capture size estimates: default data rates (DV and
   HDV 13 GB/h, analog AVI computed from the picture size, FFV1 30 GB/h), the
@@ -62,8 +61,8 @@ executables in `tests/engine/` (no framework, nonzero exit = failure).
 - **`pin_split.[ch]`** — split lookahead: a scene cut only becomes a new
   file once the new segment has >= 1 MB and >= 1 s; until then its units are
   held, and a later cut or the end of the capture/pass writes them to the
-  previous file instead. Pure (callbacks), unit tested in
-  `tests/engine/test_pin_split.c`.
+  previous file instead. Pure (callbacks); exercised end to end by
+  `test_replay_dv_scene` and `test_replay_hdv_split`.
 
 - **`pin_naming.[ch]`** — output filename generation (`base.ext`,
   `base-0001.ext`, `base-pass-2.ext`, `base-pass-2-0001.ext`) and a

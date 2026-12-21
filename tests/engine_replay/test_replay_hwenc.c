@@ -21,7 +21,9 @@
  * pin_formats() once the encoder probe finds an encoder, captured from DV (deinterlaced, and
  * with a caller that passes the pin_capture_opts_t of before the format settings), refused
  * with PIN_ERR_CODEC and a message when the encoder is missing, and the time-left estimate
- * following the quality setting. Linux has no H.264 encoder, so FFV1 stands in for it
+ * following the quality setting, an encoder that fails, writes that fail, and an encoder that is
+ * slow to open (the capture reaches CAPTURING at once, frames keep arriving while nothing is
+ * written yet, none is lost). Linux has no H.264 encoder, so FFV1 stands in for it
  * (PIN_HWENC_ENCODER, tests only) wherever the probe finds none.
  *
  * Argument: the PAL DV recording to replay (dv-pal.dv, made at test time, see
@@ -35,6 +37,10 @@
 
 #include <math.h>
 #include <stddef.h>
+
+#if !defined(_WIN32)
+#include <time.h>
+#endif
 
 static int listed(pin_kind_t kind, pin_format_t f)
 {
@@ -54,11 +60,20 @@ static int listed(pin_kind_t kind, pin_format_t f)
 /* Captures whose status was read while they ran: the replay device keeps the capture time and
  * the bytes on disk up to date, like the hardware loops. */
 static int live_checks;
+/* Set where a capture's status while it runs is not looked at: the replay then runs unpaced
+ * (PIN_REPLAY_FAST) and the capture may be over before the first poll. */
+static int unpaced;
 
 static void capture(pin_session_t *s, const pin_capture_opts_t *o)
 {
     CHECK(pin_capture_start(s, o, 1) == PIN_OK);
     pin_status_snapshot_t snap;
+    if (unpaced) {
+        pin_test_wait_capture_end(s, 15000, &snap);
+        CHECK(snap.state == PIN_STATE_READY);
+        CHECK(snap.stop_reason == PIN_STOP_END_OF_TAPE);
+        return;
+    }
     pin_test_wait_state(s, PIN_STATE_CAPTURING, PIN_STATE_ERROR, 5000, &snap);
     if (snap.state != PIN_STATE_CAPTURING)
         printf("  not capturing: state %d, stop reason %d: %s\n", (int)snap.state, (int)snap.stop_reason, snap.stop_text);
@@ -148,6 +163,111 @@ static double est_bph(pin_session_t *s, pin_capture_opts_t *o)
     return st.est_bytes_per_hour;
 }
 
+#define OPEN_DELAY_MS 800
+
+static double now_ms(void)
+{
+#if defined(_WIN32)
+    return (double)GetTickCount64();
+#else
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return ts.tv_sec * 1000.0 + ts.tv_nsec / 1e6;
+#endif
+}
+
+static pin_status_snapshot_t status_of(pin_session_t *s)
+{
+    pin_status_snapshot_t snap;
+    memset(&snap, 0, sizeof(snap));
+    snap.size = sizeof(snap);
+    CHECK(pin_get_status(s, &snap) == PIN_OK);
+    return snap;
+}
+
+static int64_t video_packets(const char *path)
+{
+    AVFormatContext *in = NULL;
+    CHECK(avformat_open_input(&in, path, NULL, NULL) == 0);
+    CHECK(avformat_find_stream_info(in, NULL) >= 0);
+    int vi = av_find_best_stream(in, AVMEDIA_TYPE_VIDEO, -1, -1, NULL, 0);
+    CHECK(vi >= 0);
+    AVPacket *pkt = av_packet_alloc();
+    int64_t n = 0;
+    while (av_read_frame(in, pkt) >= 0) {
+        if (pkt->stream_index == vi)
+            n++;
+        av_packet_unref(pkt);
+    }
+    av_packet_free(&pkt);
+    avformat_close_input(&in);
+    return n;
+}
+
+/* A hardware encoder that is slow to open (NVIDIA's Media Foundation transform takes ~0.6 s) does
+ * not hold up the capture: the engine's lazy file sink opens it on the writer thread at the first
+ * video unit, the units that arrive meanwhile wait in the writer queue. PIN_HWENC_OPEN_DELAY_MS
+ * makes the open take OPEN_DELAY_MS longer. */
+static void test_open_delay(const char *trace)
+{
+    char delay[16];
+    snprintf(delay, sizeof(delay), "%d", OPEN_DELAY_MS);
+    pin_test_setenv("PIN_HWENC_OPEN_DELAY_MS", delay);
+
+    pin_session_t *s = pin_test_open_replay(trace);
+    pin_test_prepare_dv(s);
+    pin_test_sleep_ms(200);     /* a few frames, so the session knows it is DV */
+
+    pin_capture_opts_t o;
+    pin_capture_opts_defaults(&o);
+    snprintf(o.path, sizeof(o.path), "replay_hwenc_open");
+    o.format_dv = PIN_FMT_DV_H264_MKV;
+    o.deinterlace = PIN_DEINTERLACE_KEEP_FIELDS;    /* one picture per DV frame */
+    remove("replay_hwenc_open.mkv");
+
+    const double t0 = now_ms();
+    CHECK(pin_capture_start(s, &o, 1) == PIN_OK);
+    pin_status_snapshot_t snap;
+    pin_test_wait_state(s, PIN_STATE_CAPTURING, PIN_STATE_ERROR, 5000, &snap);
+    const double to_capturing = now_ms() - t0;
+    printf("  CAPTURING after %.0f ms\n", to_capturing);
+    CHECK(snap.state == PIN_STATE_CAPTURING);
+    /* the open (OPEN_DELAY_MS and more) is not in the way */
+    CHECK(to_capturing < OPEN_DELAY_MS / 2);
+
+    /* While the encoder opens, the worker goes on taking frames; the file has nothing yet. */
+    uint64_t frames_during_open = 0;
+    while (now_ms() - t0 < OPEN_DELAY_MS * 3 / 4) {
+        snap = status_of(s);
+        if (snap.state != PIN_STATE_CAPTURING)
+            break;
+        if (snap.total_bytes_written == 0 && snap.frames > frames_during_open)
+            frames_during_open = snap.frames;
+        pin_test_sleep_ms(20);
+    }
+    printf("  %llu frames taken while the encoder was still opening\n",
+           (unsigned long long)frames_during_open);
+    CHECK(frames_during_open >= 5);     /* 25 per second for most of OPEN_DELAY_MS */
+
+    /* to the end of the recording; every frame counted reaches the file */
+    pin_test_wait_state(s, PIN_STATE_READY, PIN_STATE_ERROR, 15000, &snap);
+    CHECK(snap.state == PIN_STATE_READY);
+    printf("  ended: reason %d, %llu frames, %llu dropped, %llu write-dropped\n", (int)snap.stop_reason,
+           (unsigned long long)snap.frames, (unsigned long long)snap.frames_dropped,
+           (unsigned long long)snap.write_dropped);
+    CHECK(snap.stop_reason == PIN_STOP_END_OF_TAPE);
+    CHECK(snap.frames_dropped == 0 && snap.write_dropped == 0);
+    CHECK(snap.frames > frames_during_open);
+    const int64_t pictures = video_packets("replay_hwenc_open.mkv");
+    printf("  replay_hwenc_open.mkv: %lld pictures\n", (long long)pictures);
+    CHECK(pictures == (int64_t)snap.frames);
+
+    pin_close(s);
+    pin_test_setenv("PIN_HWENC_OPEN_DELAY_MS", "");
+    remove("replay_hwenc_open.mkv");
+    printf("  OK: a slow encoder open holds up neither the capture start nor the frames\n");
+}
+
 int main(int argc, char **argv)
 {
     CHECK(argc == 2);
@@ -211,13 +331,19 @@ int main(int argc, char **argv)
     snprintf(old->path, sizeof(old->path), "replay_hwenc_old");
     snprintf(old->title, sizeof(old->title), "old caller");
     old->format_dv = PIN_FMT_DV_HEVC_MKV;
+    pin_test_setenv("PIN_REPLAY_FAST", "1");   /* only the file is looked at */
+    unpaced = 1;
     capture(s, old);
+    unpaced = 0;
+    pin_test_setenv("PIN_REPLAY_FAST", "");
     check_file("replay_hwenc_old.mkv", "old caller", 2);
+
+    pin_close(s);
+    test_open_delay(trace);
 
     /* an encoder that fails during the capture ends it with an error (PIN_HWENC_FAIL_AFTER is
      * read when the file is opened). A new session: the replay stopped at the end of the
      * recording. */
-    pin_close(s);
     s = pin_test_open_replay(trace);
     pin_test_prepare_dv(s);
     pin_test_sleep_ms(300);
@@ -226,8 +352,7 @@ int main(int argc, char **argv)
     snprintf(o.path, sizeof(o.path), "replay_hwenc_fail");
     CHECK(pin_capture_start(s, &o, 1) == PIN_OK);
     pin_status_snapshot_t fs;
-    pin_test_wait_state(s, PIN_STATE_CAPTURING, PIN_STATE_ERROR, 5000, &fs);
-    pin_test_wait_state(s, PIN_STATE_READY, PIN_STATE_ERROR, 15000, &fs);
+    pin_test_wait_capture_end(s, 15000, &fs);
     pin_test_setenv("PIN_HWENC_FAIL_AFTER", "");
     printf("  encoder failing: %s\n", fs.stop_text);
     CHECK(fs.state == PIN_STATE_READY);
@@ -243,8 +368,7 @@ int main(int argc, char **argv)
     pin_test_setenv("PIN_TEST_WRITE_FAIL_AFTER", "100000");
     snprintf(o.path, sizeof(o.path), "replay_hwenc_wfail");
     CHECK(pin_capture_start(s, &o, 1) == PIN_OK);
-    pin_test_wait_state(s, PIN_STATE_CAPTURING, PIN_STATE_ERROR, 5000, &fs);
-    pin_test_wait_state(s, PIN_STATE_READY, PIN_STATE_ERROR, 15000, &fs);
+    pin_test_wait_capture_end(s, 15000, &fs);
     pin_test_setenv("PIN_TEST_WRITE_FAIL_AFTER", "");
     printf("  writes failing: %s\n", fs.stop_text);
     CHECK(fs.state == PIN_STATE_READY);

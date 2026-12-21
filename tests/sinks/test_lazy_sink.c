@@ -161,14 +161,18 @@ int main(void)
     CHECK(fr);
 
     /* nothing arrives: no file, in every container */
-    empty_leaves_nothing(PIN_FMT_DV_RAW, PIN_KIND_DV, "lazy_a.dv", NULL);
-    empty_leaves_nothing(PIN_FMT_HDV_TS, PIN_KIND_HDV, "lazy_a.ts", NULL);
-    empty_leaves_nothing(PIN_FMT_DV_AVI, PIN_KIND_DV, "lazy_a.avi", NULL);
-    empty_leaves_nothing(PIN_FMT_DV_MOV, PIN_KIND_DV, "lazy_a.mov", NULL);
-    empty_leaves_nothing(PIN_FMT_HDV_MKV, PIN_KIND_HDV, "lazy_a.mkv", "lazy_a.mkv.rawts.tmp");
-    empty_leaves_nothing(PIN_FMT_HDV_MOV, PIN_KIND_HDV, "lazy_a_h.mov", "lazy_a_h.mov.rawts.tmp");
-    empty_leaves_nothing(PIN_FMT_ANALOG_AVI, PIN_KIND_ANALOG, "lazy_a2.avi", NULL);
-    empty_leaves_nothing(PIN_FMT_ANALOG_FFV1_MKV, PIN_KIND_ANALOG, "lazy_a2.mkv", NULL);
+    static const struct { pin_format_t fmt; pin_kind_t kind; const char *path, *tmp; } empty[] = {
+        { PIN_FMT_DV_RAW, PIN_KIND_DV, "lazy_a.dv", NULL },
+        { PIN_FMT_HDV_TS, PIN_KIND_HDV, "lazy_a.ts", NULL },
+        { PIN_FMT_DV_AVI, PIN_KIND_DV, "lazy_a.avi", NULL },
+        { PIN_FMT_DV_MOV, PIN_KIND_DV, "lazy_a.mov", NULL },
+        { PIN_FMT_HDV_MKV, PIN_KIND_HDV, "lazy_a.mkv", "lazy_a.mkv.rawts.tmp" },
+        { PIN_FMT_HDV_MOV, PIN_KIND_HDV, "lazy_a_h.mov", "lazy_a_h.mov.rawts.tmp" },
+        { PIN_FMT_ANALOG_AVI, PIN_KIND_ANALOG, "lazy_a2.avi", NULL },
+        { PIN_FMT_ANALOG_FFV1_MKV, PIN_KIND_ANALOG, "lazy_a2.mkv", NULL },
+    };
+    for (size_t i = 0; i < sizeof(empty) / sizeof(empty[0]); i++)
+        empty_leaves_nothing(empty[i].fmt, empty[i].kind, empty[i].path, empty[i].tmp);
     printf("OK: no unit, no file (raw, rewrap, analog)\n");
 
     /* a unit the sink drops as damaged is not video: no count, and a file with only those is removed */

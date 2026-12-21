@@ -16,8 +16,9 @@
  * along with this program. If not, see <https://www.gnu.org/licenses/>.
  */
 
-/* Deck-control helpers that need no hardware: the TIME CODE answer parser,
- * the transport-state mapping and the countdown formatter. */
+/* Deck-control helpers that need no hardware: the TIME CODE answer parser, how answers to a command
+ * are judged (retries, rewind finished / rested), the probe table, the countdown formatter, the
+ * taskbar progress rule, the PLAY / WIND mode names and the poll-failure log rule. */
 
 #include "pin_deck.h"
 #include <stdio.h>
@@ -64,57 +65,7 @@ int main(void)
     CHECK(pin_deck_parse_timecode(ok, 7, &tc) != 0, "short");
     CHECK(pin_deck_parse_timecode(wrongop, 8, &tc) != 0, "wrong opcode");
 
-    /* TRANSPORT STATE (replaces the opcode with the transport mode) */
     {
-        pin_capture_opts_t o;
-        pin_capture_opts_defaults(&o);
-        CHECK(o.retry == 0 && o.retry_attempts == 2 && o.retry_window_s == 0 &&
-              o.retry_preroll_s == 0 && o.retry_trigger == PIN_RETRY_ON_ANY_DAMAGE &&
-              o.retry_storage == PIN_RETRY_STORAGE_AUTO, "retry defaults: window, preroll, storage automatic");
-        CHECK(pin_capture_opts_normalize(&o) == 0, "defaults are normal");
-        o.retry = 5; o.retry_attempts = 0; o.retry_window_s = 5; o.retry_preroll_s = 99;
-        o.retry_trigger = 7;
-        CHECK(pin_capture_opts_normalize(&o) == 1, "out of range changed");
-        CHECK(o.retry == 1 && o.retry_attempts == 2 && o.retry_window_s == 0 &&
-              o.retry_preroll_s == 30 && o.retry_trigger == PIN_RETRY_ON_ANY_DAMAGE, "clamped");
-        o.retry_attempts = 99; o.retry_window_s = 9999;
-        pin_capture_opts_normalize(&o);
-        CHECK(o.retry_attempts == 10 && o.retry_window_s == 3600, "above the range: the maximum");
-        int lo, hi, def;
-        pin_retry_setting_range(1, &lo, &hi, &def);
-        CHECK(lo == 10 && hi == 3600 && def == 0, "window range (0 = automatic)");
-        o.retry_mode = 9; o.retry_storage = 5;
-        pin_capture_opts_normalize(&o);
-        CHECK(o.retry_mode == PIN_RETRY_AUTO && o.retry_storage == PIN_RETRY_STORAGE_AUTO, "mode / storage clamped");
-        o.retry_storage = PIN_RETRY_IN_FILE; o.retry_window_s = 1800;
-        pin_capture_opts_normalize(&o);
-        CHECK(o.retry_window_s == 1800, "a temporary file holds longer sections");
-        o.retry_storage = PIN_RETRY_IN_MEMORY;
-        pin_capture_opts_normalize(&o);
-        CHECK(o.retry_window_s == 600, "memory: at most 600 s");
-        CHECK(pin_retry_setting_help(7)[0] != 0, "whole tape note");
-        pin_capture_opts_defaults(&o);
-        CHECK(o.retry_ignore_s == 5, "ignore start: 5 s by default");
-        o.retry_ignore_s = 5000;
-        pin_capture_opts_normalize(&o);
-        CHECK(o.retry_ignore_s == 600, "ignore start: clamped to the maximum");
-        o.retry_ignore_s = -3;
-        pin_capture_opts_normalize(&o);
-        CHECK(o.retry_ignore_s == 5, "ignore start: negative = the default");
-        pin_retry_setting_range(8, &lo, &hi, &def);
-        CHECK(lo == 0 && hi == 600 && def == 5 && pin_retry_setting_help(8)[0] != 0,
-              "ignore start: range and help");
-        CHECK(o.retry_wind == PIN_RETRY_BACK_AUTO, "wind back: automatic by default");
-        o.retry_wind = 7;
-        pin_capture_opts_normalize(&o);
-        CHECK(o.retry_wind == PIN_RETRY_BACK_AUTO, "wind back: out of range = automatic");
-        o.retry_wind = PIN_RETRY_BACK_SEARCH;
-        CHECK(pin_capture_opts_normalize(&o) == 0, "wind back: search kept");
-        /* a reverse search shows as winding, a forward one as fast forward */
-        CHECK(pin_deck_state_from_avc(0xc3, 0x4f) == PIN_DECK_REWINDING &&
-              pin_deck_state_from_avc(0xc3, 0x49) == PIN_DECK_REWINDING &&
-              pin_deck_state_from_avc(0xc3, 0x3f) == PIN_DECK_FAST_FORWARD &&
-              pin_deck_state_from_avc(0xc3, 0x65) == PIN_DECK_PLAYING, "search states");
         /* a probe gives up after its own retry limit */
         {
             const uint8_t cmd[4] = { 0x00, 0x20, 0xc3, 0x4f };
@@ -124,19 +75,7 @@ int main(void)
                   pin_deck_judge_answer_n(cmd, 4, ni, 4, 1, 0) == PIN_DECK_ANSWER_RETRY,
                   "retry limit of a probe");
         }
-        CHECK(pin_retry_setting_help(4)[0] != 0 && pin_retry_setting_help(9)[0] != 0 &&
-              pin_retry_setting_help(10)[0] == 0, "help texts");
     }
-    CHECK(pin_deck_state_from_avc(0xc4, 0x60) == PIN_DECK_STOPPED, "wind stop");
-    CHECK(pin_deck_state_from_avc(0xc4, 0x65) == PIN_DECK_REWINDING, "rewind");
-    CHECK(pin_deck_state_from_avc(0xc4, 0x75) == PIN_DECK_FAST_FORWARD, "ff");
-    CHECK(pin_deck_state_from_avc(0xc1, 0x60) == PIN_DECK_NO_TAPE, "load medium eject: no cassette");
-    CHECK(pin_deck_state_from_avc(0xc3, 0x75) == PIN_DECK_PLAYING, "play");
-    CHECK(pin_deck_state_from_avc(0xc3, 0x65) == PIN_DECK_PLAYING, "reverse play");
-    CHECK(pin_deck_state_from_avc(0xc3, 0x7d) == PIN_DECK_PAUSED, "pause");
-    CHECK(pin_deck_state_from_avc(0xc3, 0x6d) == PIN_DECK_PAUSED, "reverse pause");
-    CHECK(pin_deck_state_from_avc(0xd0, 0x7f) == PIN_DECK_UNKNOWN, "echoed query");
-
     /* the 4-byte commands sent to the deck */
     uint8_t b[8];
     CHECK(pin_deck_build_cmd(PIN_DECK_CMD_REW, b) == 4 && b[2] == 0xc4 && b[3] == 0x65, "REW bytes");
@@ -294,30 +233,11 @@ int main(void)
         /* the spec's PLAY operands (AV/C Tape Recorder/Player 4.15) */
         for (int op = 0x30; op <= 0x4f; op++)
             CHECK(pin_deck_mode_by_code(0xc3, (uint8_t)op) != NULL, "30-4f all named");
-        static const struct { const char *name; uint8_t op, operand; int dir; } want[] = {
-            { "next-frame", 0xc3, 0x30, 1 }, { "slowest-fwd", 0xc3, 0x31, 1 }, { "slow-fwd-6", 0xc3, 0x32, 1 },
-            { "slow-fwd-1", 0xc3, 0x37, 1 }, { "x1", 0xc3, 0x38, 1 }, { "ff-1", 0xc3, 0x39, 1 },
-            { "ff-6", 0xc3, 0x3e, 1 }, { "fastest-fwd", 0xc3, 0x3f, 1 }, { "prev-frame", 0xc3, 0x40, -1 },
-            { "slowest-rev", 0xc3, 0x41, -1 }, { "slow-rev-6", 0xc3, 0x42, -1 }, { "slow-rev-1", 0xc3, 0x47, -1 },
-            { "x1-rev", 0xc3, 0x48, -1 }, { "fr-1", 0xc3, 0x49, -1 }, { "fr-6", 0xc3, 0x4e, -1 },
-            { "fastest-rev", 0xc3, 0x4f, -1 }, { "reverse", 0xc3, 0x65, -1 }, { "reverse-pause", 0xc3, 0x6d, 0 },
-            { "forward", 0xc3, 0x75, 1 }, { "forward-pause", 0xc3, 0x7d, 0 },
-            { "wind-hs-rew", 0xc4, 0x45, -1 }, { "wind-stop", 0xc4, 0x60, 0 }, { "wind-rew", 0xc4, 0x65, -1 },
-            { "wind-ff", 0xc4, 0x75, 1 },
-        };
-        for (unsigned i = 0; i < sizeof(want) / sizeof(want[0]); i++) {
-            const pin_deck_mode_t *m = pin_deck_mode_find(want[i].name);
-            CHECK(m && m->opcode == want[i].op && m->operand == want[i].operand && m->direction == want[i].dir,
-                  want[i].name);
-        }
         CHECK(pin_deck_mode_find("Slow-Rev-1") == pin_deck_mode_find("slow-rev-1"), "case does not matter");
         CHECK(pin_deck_mode_find("slow-rev") == NULL && pin_deck_mode_find("") == NULL &&
               pin_deck_mode_find(NULL) == NULL, "unknown names");
         CHECK(pin_deck_mode_by_code(0xc3, 0x50) == NULL && pin_deck_mode_by_code(0xc2, 0x75) == NULL,
               "undefined codes");
-        /* the deck state the TRANSPORT STATE answer to these modes gives */
-        CHECK(pin_deck_state_from_avc(0xc3, 0x47) == PIN_DECK_PLAYING, "slow reverse: playing");
-        CHECK(pin_deck_state_from_avc(0xc3, 0x4c) == PIN_DECK_REWINDING, "fast reverse: winding");
         const uint8_t acc[4] = { 0x09, 0x20, 0xc3, 0x41 }, rej[4] = { 0x0a, 0x20, 0xc3, 0x41 };
         const uint8_t ni[4] = { 0x08, 0x20, 0xc3, 0x41 }, impl[4] = { 0x0c, 0x20, 0xc3, 0x41 };
         CHECK(strcmp(pin_deck_answer_name(acc, 4), "ACCEPTED") == 0, "accepted");

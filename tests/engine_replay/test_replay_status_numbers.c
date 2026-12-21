@@ -131,6 +131,8 @@ int main(int argc, char **argv)
      * over, so its bytes reach the total only as the closer finishes it. The tape's end waits
      * (PIN_REPLAY_END_HOLD_FILE) until that was seen with the capture still running: on a loaded
      * machine this thread may otherwise look only after the capture ended */
+    pin_test_setenv("PIN_REPLAY_FAST", "1");   /* the drive is the slow part */
+    pin_test_setenv("PIN_REPLAY_PLAY_WAITS_CAPTURE", "1");
     pin_test_setenv("PIN_TEST_SINK_DELAY_MS", "45");
     const char *hold = "status_numbers.hold";
     FILE *hf = fopen(hold, "wb");

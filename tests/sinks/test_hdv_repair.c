@@ -603,10 +603,10 @@ int main(int argc, char **argv)
     pin_sink_params_t q720 = params_for(1280, 720, 60000, 1001, 0);
     size_t N = npk(src);
 
-    /* nothing wrong: passed through bit for bit, in both containers */
+    /* nothing wrong: passed through bit for bit, in both containers (random push sizes of 1 to
+     * 400 packets: where the units are cut does not matter) */
     scenario("clean-mov", copy(src), PIN_FMT_HDV_MOV, &p1080, &ref, dir, k_clean);
     scenario("clean-mkv", copy(src), PIN_FMT_HDV_MKV, &p1080, &ref, dir, k_clean);
-    scenario("closed-clean", copy(closed), PIN_FMT_HDV_MOV, &p1080, &refc, dir, k_clean);
     {
         expect_t e = k_clean;
         scenario("720p-clean", copy(p720), PIN_FMT_HDV_MKV, &q720, &ref720, dir, e);

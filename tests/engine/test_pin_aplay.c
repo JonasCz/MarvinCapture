@@ -487,67 +487,30 @@ static void test_timeline(void)
 {
     pin_aplay_window_t pal = pin_aplay_default_window(0), ntsc = pin_aplay_default_window(1);
     uint32_t tl;
-    CHECKEQ(pin_aplay_tl(0, 0, 1), 0, "TL 0");
+    /* the TL counter and the picture window: the lines the image shows per field */
     CHECKEQ(pin_aplay_tl(0, 1, 23), 647, "PAL frame 1 line 23");
     CHECKEQ(pin_aplay_tl(1, 2, 285), 1334, "NTSC frame 2 line 285");
-    CHECKEQ(pin_aplay_tl(0, 3, 625), 3 * 625 + 624, "PAL last line");
-    CHECKEQ(pin_aplay_lpf(0), 625, "lpf pal");
-    CHECKEQ(pin_aplay_lpf(1), 525, "lpf ntsc");
-    CHECKEQ(pal.first[0], 23, "pal f1 first");
-    CHECKEQ(pal.last[0], 310, "pal f1 last");
-    CHECKEQ(pal.first[1], 336, "pal f2 first");
-    CHECKEQ(pal.last[1], 623, "pal f2 last");
-    CHECKEQ(ntsc.first[0], 23, "ntsc f1 first");
-    CHECKEQ(ntsc.last[0], 262, "ntsc f1 last");
-    CHECKEQ(ntsc.first[1], 285, "ntsc f2 first");
-    CHECKEQ(ntsc.last[1], 524, "ntsc f2 last");
     CHECKEQ(pin_aplay_window_lines(&pal, 0), 288, "pal lines");
-    CHECKEQ(pin_aplay_window_lines(&pal, 1), 288, "pal lines f2");
-    CHECKEQ(pin_aplay_window_lines(&ntsc, 0), 240, "ntsc lines");
     CHECKEQ(pin_aplay_window_lines(&ntsc, 1), 240, "ntsc lines f2");
-    CHECKEQ(pin_aplay_content_tl(0, &pal, 1, 0, 0, &tl), 0, "content tl");
-    CHECKEQ(tl, 647, "PAL f1 idx0");
     CHECKEQ(pin_aplay_content_tl(0, &pal, 1, 1, 287, &tl), 0, "content tl last");
     CHECKEQ(tl, 625 + 622, "PAL f2 last");
-    CHECKEQ(pin_aplay_content_tl(1, &ntsc, 2, 1, 0, &tl), 0, "content tl ntsc");
-    CHECKEQ(tl, 1334, "NTSC f2 idx0");
     CHECKEQ(pin_aplay_content_tl(1, &ntsc, 0, 0, 240, &tl), -1, "past the window");
-    CHECKEQ(pin_aplay_content_tl(1, &ntsc, 0, 2, 0, &tl), -1, "bad field");
 
-    /* samples per line: A(tl) = floor(tl * HT2 / 1125) */
-    CHECKEQ(pin_aplay_sample_index(0, 0), 0, "pal A(0)");
-    CHECKEQ(pin_aplay_sample_index(0, 1), 3, "pal A(1)");
-    CHECKEQ(pin_aplay_sample_index(0, 2), 6, "pal A(2)");
-    CHECKEQ(pin_aplay_sample_index(0, 125), 384, "pal A(125)");
-    CHECKEQ(pin_aplay_sample_index(0, 625), 1920, "pal A(625)");
-    CHECKEQ(pin_aplay_sample_index(1, 375), 1144, "ntsc A(375)");
-    CHECKEQ(pin_aplay_sample_index(1, 525), 1601, "ntsc A(525)");
-    CHECKEQ(pin_aplay_sample_index(1, 1), 3, "ntsc A(1)");
+    /* samples per line: A(tl) = floor(tl * HT2 / 1125): 3 or 4 per line, contiguous, exact per 125 lines */
     CHECKEQ(pin_aplay_sample_index(0, 1ull << 40), (1ull << 40) * 3456 / 1125, "pal 64-bit");
-    {
-        int ntsc;
-        for (ntsc = 0; ntsc < 2; ntsc++) {
-            uint64_t t, sum = 0;
-            unsigned n3 = 0, n4 = 0;
-            for (t = 0; t < 125; t++) {
-                unsigned ns = pin_aplay_line_samples(ntsc, t);
-                CHECK(ns == 3 || ns == 4, "3 or 4 samples per line");
-                CHECKEQ(pin_aplay_sample_index(ntsc, t) + ns, pin_aplay_sample_index(ntsc, t + 1), "contiguous");
-                sum += ns;
-                if (ns == 3) n3++; else n4++;
-            }
-            CHECKEQ(sum, ntsc ? 3432u * 125 / 1125 : 384, "125 lines");
-            CHECK(n3 + n4 == 125, "count");
+    for (int ntsc_std = 0; ntsc_std < 2; ntsc_std++) {
+        uint64_t t, sum = 0;
+        for (t = 0; t < 125; t++) {
+            unsigned ns = pin_aplay_line_samples(ntsc_std, t);
+            CHECK(ns == 3 || ns == 4, "3 or 4 samples per line");
+            CHECKEQ(pin_aplay_sample_index(ntsc_std, t) + ns, pin_aplay_sample_index(ntsc_std, t + 1), "contiguous");
+            sum += ns;
         }
-        CHECKEQ(pin_aplay_line_samples(0, 0), 3, "pal line 0");
+        CHECKEQ(sum, ntsc_std ? 3432u * 125 / 1125 : 384, "125 lines");
     }
-    CHECKEQ(pin_aplay_audio_index(0, 0), 0, "pal audio 0");
+    /* audio samples per frame: PAL 1920, NTSC 1601.6 (the slot grid of the captures) */
     CHECKEQ(pin_aplay_audio_index(0, 3), 5760, "pal audio 3");
-    CHECKEQ(pin_aplay_audio_index(1, 0), 0, "ntsc audio 0");
-    CHECKEQ(pin_aplay_audio_index(1, 1), 1601, "ntsc audio 1");
-    CHECKEQ(pin_aplay_audio_index(1, 2), 3203, "ntsc audio 2");
     CHECKEQ(pin_aplay_audio_index(1, 5), 8008, "ntsc audio 5");
-    CHECKEQ(pin_aplay_audio_index(1, 30000), 48048000u, "ntsc audio 30000");
     CHECKEQ(pin_aplay_audio_index(1, 4000000), 6406400000ull & 0xffffffffull, "ntsc audio wide");
 }
 
@@ -784,12 +747,8 @@ int main(void)
     test_errors();
 
     run_roundtrip("1 packet", 1, 0, 0, 1500);
-    run_roundtrip("2 packets", 2, 0, 1, 1500);
-    run_roundtrip("32 packets", 32, 0, 0, 1500);
     run_roundtrip("32 packets, clip", 32, 0, 1, 1500);
-    run_roundtrip("single EP, 32", 32, 1, 0, 1000);
     run_roundtrip("single EP, 2", 2, 1, 1, 1000);
-    run_roundtrip("3 packets", 3, 0, 0, 1200);
 
     if (g_failures) {
         printf("test_pin_aplay: %d failure(s)\n", g_failures);

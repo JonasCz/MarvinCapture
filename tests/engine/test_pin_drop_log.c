@@ -76,12 +76,7 @@ int main(void)
     CHECK(pin_drop_summary(&c, small, sizeof(small)) == 15, "total with a short buffer");
     CHECK(memchr(small, 0, sizeof(small)) != NULL && strncmp(small, "15 dropped", 10) == 0, small);
 
-    /* every cause has a text and a hint; the transit hint depends on the frame before */
-    for (int i = 0; i < PIN_DROP_CAUSES; i++) {
-        CHECK(pin_drop_cause_text((pin_drop_cause_t)i)[0] != 0, "cause text");
-        const char *h = pin_drop_hint((pin_drop_cause_t)i, 0);
-        CHECK(h[0] != 0 && h[strlen(h) - 1] == '.', "hint is a sentence");
-    }
+    /* the transit hint depends on the frame before */
     CHECK(strstr(pin_drop_hint(PIN_DROP_TRANSIT, 1), "tape") != NULL, "tape errors before: tape");
     CHECK(strstr(pin_drop_hint(PIN_DROP_TRANSIT, 0), "USB") != NULL, "clean before: the link");
     /* analog: a frame the decoder never made is the source's doing, at a signal change or not */

@@ -14,10 +14,9 @@
  * You should have received a copy of the GNU Affero General Public License
  * along with this program. If not, see <https://www.gnu.org/licenses/>.
  */
-/* The DV playout API (pin_dvplay_*, pin_dvplay.c) without a unit: the options into the run's
- * (pin_dvout_opts_t), the run's exit code into the end state, progress into the status, the status
- * line, the exit codes, the MarvinPlayoutDV command line (pin_dvplay_parse_args), and a whole playout against
- * a stand-in run (pin_dvplay_set_run_hook): states, request_stop, a fault, an unplugged unit. */
+/* The DV playout API (pin_dvplay_*, pin_dvplay.c) without a unit: the MarvinPlayoutDV command line
+ * (pin_dvplay_parse_args), and a whole playout against a stand-in run (pin_dvplay_set_run_hook): states,
+ * request_stop, a fault, an unplugged unit, the options and exit code it ends with. */
 
 #include "pin_dvplay.h"
 #include "../../src/api/pin_api.h"
@@ -49,103 +48,6 @@ static void opts(pin_dvplay_opts_t *o, const char *path)
     memset(o, 0, sizeof(*o));
     o->size = sizeof(*o);
     snprintf(o->path, sizeof(o->path), "%s", path);
-}
-
-static void test_opts(void)
-{
-    pin_dvplay_opts_t o;
-    pin_dvout_opts_t r;
-    opts(&o, "a.dv");
-    CHECK(pin_dvplay_opts_to_run(&o, &r) == PIN_OK && r.nfiles == 1 && !strcmp(r.files[0], "a.dv") &&
-          r.channel == -1 && !r.play && r.secs == 0 && !r.fcp_unbatched && !r.stall_ms, "defaults: wait for a recorder, batched");
-    o.channel = 63;
-    o.play = 1;
-    o.seconds = 12.5;
-    CHECK(pin_dvplay_opts_to_run(&o, &r) == PIN_OK && r.channel == 63 && r.play == 1 && r.secs == 12.5, "channel, play, secs");
-    o.channel = 64;
-    CHECK(pin_dvplay_opts_to_run(&o, &r) == PIN_ERR_ARG, "channel 64 refused");
-    o.channel = -1;
-    CHECK(pin_dvplay_opts_to_run(&o, &r) == PIN_ERR_ARG, "channel -1 refused");
-    opts(&o, "");
-    CHECK(pin_dvplay_opts_to_run(&o, &r) == PIN_ERR_ARG, "no path refused");
-    opts(&o, "a.dv");
-    o.seconds = -1;
-    CHECK(pin_dvplay_opts_to_run(&o, &r) == PIN_ERR_ARG, "negative seconds refused");
-    opts(&o, "a.dv");
-    o.size = 8;
-    CHECK(pin_dvplay_opts_to_run(&o, &r) == PIN_ERR_ARG, "short size refused");
-    printf("ok options\n");
-}
-
-static void test_end(void)
-{
-    pin_dvplay_state_t s;
-    pin_status_t e;
-    pin_dvplay_end_of(PIN_DVOUT_EXIT_OK, 0, 0, &s, &e);
-    CHECK(s == PIN_DVPLAY_ENDED && e == PIN_OK, "ok: ended");
-    pin_dvplay_end_of(PIN_DVOUT_EXIT_NODATA, 0, 0, &s, &e);
-    CHECK(s == PIN_DVPLAY_ENDED && e == PIN_OK, "no data: ended");
-    pin_dvplay_end_of(PIN_DVOUT_EXIT_CHECK, 0, 0, &s, &e);
-    CHECK(s == PIN_DVPLAY_ENDED && e == PIN_OK, "a fault in the stream: ended (error_text says it)");
-    pin_dvplay_end_of(PIN_DVOUT_EXIT_USAGE, 0, 0, &s, &e);
-    CHECK(s == PIN_DVPLAY_FAILED && e == PIN_ERR_CODEC, "a file it cannot play: failed, codec");
-    pin_dvplay_end_of(PIN_DVOUT_EXIT_DEVICE, 0, 0, &s, &e);
-    CHECK(s == PIN_DVPLAY_FAILED && e == PIN_ERR_USB, "device: failed, usb");
-    pin_dvplay_end_of(PIN_DVOUT_EXIT_DEVICE, 1, 0, &s, &e);
-    CHECK(s == PIN_DVPLAY_FAILED && e == PIN_ERR_UNPLUGGED, "unplugged");
-    pin_dvplay_end_of(PIN_DVOUT_EXIT_DEVICE, 1, 1, &s, &e);
-    CHECK(s == PIN_DVPLAY_FAILED && e == PIN_ERR_UNPLUGGED, "unplugged while stopping: still unplugged");
-    pin_dvplay_end_of(PIN_DVOUT_EXIT_DEVICE, 0, 1, &s, &e);
-    CHECK(s == PIN_DVPLAY_ENDED && e == PIN_OK, "stopped while preparing: ended");
-
-    pin_dvout_progress_t pr;
-    pin_dvplay_status_t st;
-    memset(&pr, 0, sizeof(pr));
-    memset(&st, 0, sizeof(st));
-    pr.state = PIN_DVOUT_ST_SERVING;
-    pin_dvplay_progress_to_status(&pr, &st);
-    CHECK(st.state == PIN_DVPLAY_WAITING, "serving = waiting");
-    pr.state = PIN_DVOUT_ST_TRANSMITTING;
-    pr.channel = 63;
-    pr.frames_sent = 194;
-    pr.bus_resets = 1;
-    pr.frames_skipped_resets = 14;
-    pr.fcp_commands = 40;
-    pr.fcp_max_ms = 71;
-    pr.underruns = 3;
-    snprintf(pr.deck, sizeof(pr.deck), "PLAY  00:00:07:19");
-    pin_dvplay_progress_to_status(&pr, &st);
-    CHECK(st.state == PIN_DVPLAY_PLAYING && st.channel == 63 && st.frames_sent == 194 && st.frames_skipped_resets == 14 &&
-          st.fcp_max_ms == 71 && st.underruns == 3 && !strcmp(st.deck, "PLAY  00:00:07:19"), "transmitting = playing, counters");
-    pr.state = PIN_DVOUT_ST_ENDED;
-    pin_dvplay_progress_to_status(&pr, &st);
-    CHECK(st.state == PIN_DVPLAY_PLAYING, "ended: the exit code decides, not the progress");
-
-    char line[512];
-    pin_format_dvplay_status(&st, line, sizeof(line));
-    CHECK(!strcmp(line, "Playing on channel 63: PLAY  00:00:07:19; AV/C answers max 71 ms; bus resets 1 (14 frames not "
-                        "sent meanwhile)"), "the playing line");
-    st.state = PIN_DVPLAY_WAITING;
-    pin_format_dvplay_status(&st, line, sizeof(line));
-    CHECK(strstr(line, "after a FireWire bus reset") != NULL, "waiting again after a reset");
-    st.state = PIN_DVPLAY_ENDED;
-    st.underruns_frames = 88;
-    snprintf(st.error_text, sizeof(st.error_text), "underruns without --stall-ms");
-    pin_format_dvplay_status(&st, line, sizeof(line));
-    CHECK(strstr(line, "Ended: 194 frames sent; the stream had a fault: underruns") == line &&
-          strstr(line, "88 cycles late while frames were queued"), "the end line with a fault");
-    CHECK(pin_dvplay_exit_code(&st, 0) == 4, "a fault: 4");
-    st.error_text[0] = 0;
-    CHECK(pin_dvplay_exit_code(&st, 0) == 0, "played: 0");
-    CHECK(pin_dvplay_exit_code(&st, 1) == 130, "cancelled: 130");
-    st.frames_sent = 0;
-    CHECK(pin_dvplay_exit_code(&st, 0) == 5, "nothing sent: 5");
-    st.state = PIN_DVPLAY_FAILED;
-    st.error = PIN_ERR_CODEC;
-    CHECK(pin_dvplay_exit_code(&st, 1) == 1, "a file it cannot play: 1 (also after Ctrl+C)");
-    st.error = PIN_ERR_UNPLUGGED;
-    CHECK(pin_dvplay_exit_code(&st, 0) == 2, "unplugged: 2");
-    printf("ok end states, status line, exit codes\n");
 }
 
 static pin_status_t parse(int argc, const char *const *argv, pin_dvplay_cmdline_t *c, char *err)
@@ -305,8 +207,6 @@ static void test_run(void)
 
 int main(void)
 {
-    test_opts();
-    test_end();
     test_cli();
     test_run();
     if (failures) {

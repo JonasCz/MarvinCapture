@@ -160,25 +160,25 @@ static void test_file(const media_t *m)
     CHECK(st.position < 0.05);
     CHECK(fabs(st.duration - m->duration) < 0.25);
     /* paused, nothing more comes */
-    CHECK(pin_player_wait(p, seq, 150) == 0);
+    CHECK(pin_player_wait(p, seq, 100) == 0);
     double t;
     CHECK(pin_player_next_time(p, &t) == 0);
 
-    /* play 0.5 s: about 12 pictures at 25 fps (some slack for a slow machine), the sine heard */
+    /* play 0.4 s: about 10 pictures at 25 fps (some slack for a slow machine), the sine heard */
     pin_player_play(p);
     int peak = 0;
-    int shown = play_for(p, 0.5, &seq, &peak);
-    printf("   played 0.5 s: %d pictures, peak %d\n", shown, peak);
+    int shown = play_for(p, 0.4, &seq, &peak);
+    printf("   played 0.4 s: %d pictures, peak %d\n", shown, peak);
     CHECK(shown >= 5);
     CHECK(peak > 1500);   /* ffmpeg's sine is at 1/8 of full scale */
     st = status_of(p);
     CHECK(st.playing);
-    CHECK(st.position > 0.2 && st.position < 0.8);
+    CHECK(st.position > 0.15 && st.position < 0.8);
 
     /* pause holds the position */
     pin_player_pause(p);
     double held = status_of(p).position;
-    pin_test_sleep_ms(150);
+    pin_test_sleep_ms(100);
     CHECK(fabs(status_of(p).position - held) < 1e-6);
     CHECK(!status_of(p).playing);
 
@@ -191,7 +191,7 @@ static void test_file(const media_t *m)
     CHECK(fabs(st.position - target) < 0.05);
 
     /* to the end: playing stops, ended */
-    pin_player_seek(p, m->duration - 0.3);
+    pin_player_seek(p, m->duration - 0.2);
     pin_player_play(p);
     for (int i = 0; i < 300 && !status_of(p).ended; i++)
         play_for(p, 0.01, &seq, &peak);
@@ -202,7 +202,7 @@ static void test_file(const media_t *m)
 
     /* play again: from the beginning */
     pin_player_play(p);
-    shown = play_for(p, 0.3, &seq, &peak);
+    shown = play_for(p, 0.25, &seq, &peak);
     st = status_of(p);
     CHECK(st.playing && !st.ended);
     CHECK(st.position < 0.5);

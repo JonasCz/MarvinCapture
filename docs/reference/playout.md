@@ -5,8 +5,9 @@
 decision 2026-12-20: not a CLI verb) and a thin front end of the core's `pin_dvplay_*` API
 (`src/api/pin_api.h`). It runs on our own `dvout` FPGA image; the image (IT engine, OUT records,
 registers, events) is described in [fpga-dv.md](fpga-dv.md), the host 1394 stack in
-[host-1394.md](host-1394.md). Analog playout is `MarvinCaptureCLI --playout`
-([core-runtime.md](core-runtime.md#analog-playout-in-the-app)).
+[host-1394.md](host-1394.md). Analog playout is the separate program `MarvinPlayoutAnalog`
+([../cli.md](../cli.md#analog-playout-marvinplayoutanalog), [core-runtime.md](core-runtime.md#analog-playout-in-the-app),
+[fpga-aplay.md](fpga-aplay.md)).
 
 **Status:** DV PAL / NTSC and HDV played byte-identical (DV) / picture-exact (HDV) into a second Marvin,
 as a virtual deck driven over AV/C and through bus resets ([Hardware results](#hardware-results)). Not

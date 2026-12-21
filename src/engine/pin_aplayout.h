@@ -25,7 +25,7 @@
  *           the PIXOE interlock, pin_aplay_guard_*); ADV7179 reset and set up for S-Video and
  *           composite at once (MR0-MR4, TR0 = 08: subordinate mode 0, the subcarrier); the codec out of
  *           reset while the AC-link is off; the OUT parser reset, chunk size, host source; RUN + PIXOE
- *           + AC-link (+ NTSC); AC'97 VRA off, PCM out unmuted, master 0 dB; the TR0 toggle; streams on
+ *           + AC-link (+ NTSC); AC'97 VRA off, PCM out unmuted, master 0 dB (or the volume); the TR0 toggle; streams on
  *           (docs/reference/fpga-aplay.md#registers, #device-set-up-sequence, scripts/hw/round13-lib.sh r13_playout_config: the sequence
  *           the hardware round runs by hand)
  *   play    the source's frames and PCM into pin_anaplay; its line records out as 16 KiB chunks
@@ -33,10 +33,14 @@
  *           transfer queue runs low; the status block every 200 ms (pin_anaplay_status)
  *   end     the last chunk padded, the queue drained, RUN / PIXOE / AC-link off, streams off.
  *
- * Sources: the A/V sync clip (flash and beep, pin_avsync_*), or a file decoded with FFmpeg whose
- * picture is 720 x 576 at 25 fps (PAL) or 720 x 480 at 29.97 fps (NTSC): the files the analog and
- * DV captures write (other sizes and rates are refused with the reason; no scaling yet). Audio is
- * resampled to 48 kHz stereo. */
+ * Sources: a file, or stdin ("-": a stream, e.g. ffmpeg ... -f nut -), decoded with FFmpeg (DV,
+ * MPEG-2, FFV1, or uncompressed yuyv422 / uyvy422 / yuv422p / yuv420p / yuv411p, which our FFmpeg
+ * has no decoder for: the packets are the pictures) whose picture is 720 x 576 at 25 fps (625 lines)
+ * or 720 x 480 at 29.97 fps (525 lines): the files the analog and DV captures write (other sizes and
+ * rates are refused with the reason; no scaling). Audio is resampled to 48 kHz stereo. A file can
+ * loop; after its end the last frame can be held. Or the image's own colour bars (register 21 =
+ * 0x31: no host stream). The encoder settings (standard, outputs, filters, WSS / CGMS, ...) are
+ * pin_playout_opts_t's: pin_aplayout_adv_regs_for. */
 
 #ifndef PIN_APLAYOUT_H
 #define PIN_APLAYOUT_H
@@ -91,6 +95,27 @@ void pin_aplayout_stop(pin_playout_t *p);
 /* The ADV7179 set-up for a standard (registers 00.. as (reg, value) pairs, both outputs on: MR1 =
  * 0x10, MR3 = 0x08 Y / CVBS / C; TR0 = 0x08; the subcarrier). Returns the count (<= cap). */
 size_t pin_aplayout_adv_regs(int ntsc, uint8_t (*out)[2], size_t cap);
+/* The same for the options' encoder settings (o NULL: the defaults) and a standard (PAL, PAL-N, NTSC,
+ * NTSC-J, PAL-60, NTSC 4.43; AUTO = PAL): MR0-MR4, TR0, TR1, FSC0-3, then the subcarrier phase (0x0d)
+ * and CGMS / WSS (0x17, 0x18, 0x16) only when set. Up to 15 pairs. */
+size_t pin_aplayout_adv_regs_for(const pin_playout_opts_t *o, pin_std_t std, uint8_t (*out)[2], size_t cap);
+/* TR0 for the options (0x08 + the luma delay): the timing reset toggles bit 7 on it */
+uint8_t pin_aplayout_adv_tr0(const pin_playout_opts_t *o);
+/* 1 for the 525-line standards (NTSC, NTSC-J, PAL-60, NTSC 4.43, PAL-M) */
+int pin_aplayout_std_525(pin_std_t std);
+const char *pin_aplayout_std_name(pin_std_t std);
+/* Options the playout can take (pin_playout_start refuses the others with PIN_ERR_ARG): 0, or -1 with
+ * why. pin_aplayout_std_check: the settings that hang on the standard (pedestal: 525 lines; WSS: 625;
+ * CGMS-A: 525), for a standard given or found from the file. */
+int pin_aplayout_opts_check(const pin_playout_opts_t *o, char *why, size_t cap);
+int pin_aplayout_std_check(const pin_playout_opts_t *o, pin_std_t std, char *why, size_t cap);
+
+/* MarvinPlayoutAnalog's command line, help and exit code (pin_playout_parse_args / _help / _exit_code;
+ * pin_aplayout_cli.c) */
+pin_status_t pin_aplayout_cmdline_parse(int argc, const char *const *argv, pin_playout_cmdline_t *out, char *err,
+                                        size_t err_cap);
+const char *pin_aplayout_help_text(void);
+int pin_aplayout_exit_code_of(const pin_playout_status_t *st, int cancelled);
 
 #ifdef __cplusplus
 }

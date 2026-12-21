@@ -39,6 +39,8 @@
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
 #include <libavutil/frame.h>
+#include <libavutil/imgutils.h>
+#include <libavutil/mem.h>
 #include <libusb-1.0/libusb.h>
 #include <pthread.h>
 #include <stdio.h>
@@ -46,7 +48,12 @@
 #include <string.h>
 #include <time.h>
 #if defined(_WIN32)
+#include <fcntl.h>
+#include <io.h>
 #include <windows.h>
+#else
+#include <errno.h>
+#include <unistd.h>
 #endif
 
 #define SAA_I2C 0x4a
@@ -83,20 +90,152 @@ static uint64_t mono_ms(void)
 
 /* ------------------------------------------------------------------ ADV7179 */
 
-size_t pin_aplayout_adv_regs(int ntsc, uint8_t (*out)[2], size_t cap)
+int pin_aplayout_std_525(pin_std_t std)
 {
-    /* MR0 standard + luma filter, MR1 0x10 (all three DACs on), MR2 0, MR3 0x08 (DAC A = Y, B = CVBS,
-     * C = C: S-Video and composite at once), MR4; TR0 0x08 (subordinate mode 0: EAV / SAV, BLANK
-     * input off), TR1 0; the subcarrier (FSC 0-3). docs/reference/fpga-aplay.md#encoder-set-up, round13-lib.sh. */
-    const uint8_t pal[] = { 0x05, 0x10, 0x00, 0x08, 0x00, 0x08, 0x00, 0xcb, 0x8a, 0x09, 0x2a };
-    const uint8_t nts[] = { 0x00, 0x10, 0x00, 0x08, 0x10, 0x08, 0x00, 0x1e, 0x7c, 0xf0, 0x21 };
-    const uint8_t regs[] = { 0x00, 0x01, 0x02, 0x03, 0x04, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c };
+    return std == PIN_STD_NTSC || std == PIN_STD_NTSC_J || std == PIN_STD_PAL_60 || std == PIN_STD_NTSC_443 ||
+           std == PIN_STD_PAL_M;
+}
+
+const char *pin_aplayout_std_name(pin_std_t std)
+{
+    static const char *const names[PIN_STD_COUNT] = {
+        "auto", "PAL", "NTSC", "PAL-M", "PAL-N", "PAL-60", "NTSC 4.43", "NTSC-J", "SECAM",
+    };
+    return (unsigned)std < PIN_STD_COUNT ? names[std] : "?";
+}
+
+/* the subcarrier (FSC3..0 as one word): the data sheet's NTSC / PAL values, the vendor's for the others */
+static uint32_t adv_fsc(pin_std_t std)
+{
+    switch (std) {
+    case PIN_STD_NTSC:
+    case PIN_STD_NTSC_J: return 0x21F07C1Eu;
+    case PIN_STD_NTSC_443: return 0x2A098AC6u;
+    case PIN_STD_PAL_N: return 0x21F69446u;
+    default: return 0x2A098ACBu;   /* PAL B/D/G/H/I, PAL-60 */
+    }
+}
+
+size_t pin_aplayout_adv_regs_for(const pin_playout_opts_t *o, pin_std_t std, uint8_t (*out)[2], size_t cap)
+{
+    static const pin_playout_opts_t none;
+    if (!o)
+        o = &none;
+    if (std == PIN_STD_AUTO)
+        std = PIN_STD_PAL;
+    const int is525 = pin_aplayout_std_525(std);
+    /* MR0: the standard (0 NTSC / 525-line timing, 1 PAL B/D/G/H/I and N), the luma filter (default: the
+     * standard's low-pass: PAL's for PAL, PAL-N and PAL-60, as the data sheet's tables), the chroma filter */
+    const uint8_t stdbits = is525 ? 0 : 1;
+    const int lf = o->luma_filter > 0 ? o->luma_filter - 1
+                   : (std == PIN_STD_PAL || std == PIN_STD_PAL_N || std == PIN_STD_PAL_60) ? 1 : 0;
+    /* MR1: MR14 must be 1; DAC A = Y, B = CVBS, C = C: composite only powers A and C down, S-Video only B */
+    uint8_t mr1 = 0x10;
+    if (o->output == 1)
+        mr1 |= 0x40 | 0x08;
+    else if (o->output == 2)
+        mr1 |= 0x20;
+    /* MR4: the 7.5 IRE pedestal (525-line only: "invalid in PAL mode"), the active video filter */
+    const int ped = is525 && (o->pedestal == 1 || (o->pedestal == 0 && std == PIN_STD_NTSC));
+    const uint32_t fsc = adv_fsc(std);
+    const uint8_t v[][2] = {
+        { 0x00, (uint8_t)(stdbits | (lf & 7) << 2 | (o->chroma_filter & 7) << 5) },
+        { 0x01, mr1 },
+        { 0x02, (uint8_t)((o->narrow_line ? 0x08 : 0) | (o->mono ? 0x10 : 0) | (o->no_burst ? 0x20 : 0) |
+                          (o->low_power ? 0x40 : 0)) },
+        { 0x03, (uint8_t)(0x08 | (o->black_zero ? 0x80 : 0)) },          /* MR33: DAC A = Y */
+        { 0x04, (uint8_t)((ped ? 0x10 : 0) | (o->active_video_filter ? 0x20 : 0)) },
+        { 0x07, pin_aplayout_adv_tr0(o) },                                /* subordinate mode 0, BLANK off */
+        { 0x08, 0x00 },
+        { 0x09, (uint8_t)fsc }, { 0x0a, (uint8_t)(fsc >> 8) }, { 0x0b, (uint8_t)(fsc >> 16) },
+        { 0x0c, (uint8_t)(fsc >> 24) },
+    };
     size_t n = 0;
-    for (size_t i = 0; i < sizeof(regs) && n < cap; i++, n++) {
-        out[n][0] = regs[i];
-        out[n][1] = ntsc ? nts[i] : pal[i];
+    for (size_t i = 0; i < sizeof(v) / sizeof(v[0]) && n < cap; i++, n++) {
+        out[n][0] = v[i][0];
+        out[n][1] = v[i][1];
+    }
+    /* after a reset the rest are 0: written only when set */
+    if (o->sch_phase && n < cap) {
+        out[n][0] = 0x0d;
+        out[n++][1] = (uint8_t)o->sch_phase;
+    }
+    int cw = !is525 && o->wss_on ? o->wss : is525 && o->cgms_on ? o->cgms : -1;
+    if (cw >= 0 && n + 3 <= cap) {
+        out[n][0] = 0x17;
+        out[n++][1] = (uint8_t)((cw >> 8) & 0x3f);    /* W8..W13 / C8..C13 */
+        out[n][0] = 0x18;
+        out[n++][1] = (uint8_t)cw;                    /* W0..W7 / C0..C7 */
+        out[n][0] = 0x16;                             /* WSS on; CGMS on both fields, its CRC by the encoder */
+        out[n++][1] = is525 ? 0x70 : 0x80;
     }
     return n;
+}
+
+uint8_t pin_aplayout_adv_tr0(const pin_playout_opts_t *o)
+{
+    return (uint8_t)(0x08 | ((o ? o->luma_delay : 0) & 3) << 4);
+}
+
+size_t pin_aplayout_adv_regs(int ntsc, uint8_t (*out)[2], size_t cap)
+{
+    return pin_aplayout_adv_regs_for(NULL, ntsc ? PIN_STD_NTSC : PIN_STD_PAL, out, cap);
+}
+
+int pin_aplayout_opts_check(const pin_playout_opts_t *o, char *why, size_t cap)
+{
+#define BAD(...) do { if (why && cap) snprintf(why, cap, __VA_ARGS__); return -1; } while (0)
+    if (why && cap)
+        why[0] = 0;
+    if (!o || o->size < sizeof(*o))
+        BAD("no options");
+    if ((unsigned)o->source > PIN_PLAYOUT_BARS)
+        BAD("unknown source");
+    if (o->source == PIN_PLAYOUT_FILE && !o->path[0])
+        BAD("no file to play");
+    if ((unsigned)o->std >= PIN_STD_COUNT)
+        BAD("unknown standard");
+    if (o->std == PIN_STD_PAL_M)
+        BAD("PAL-M: the video encoder (ADV7179) cannot make it");
+    if (o->std == PIN_STD_SECAM)
+        BAD("SECAM: the video encoder cannot make it");
+    if (o->seconds < 0 || o->seconds > 1e6)
+        BAD("the duration is out of range");
+    if (o->loop && (o->source != PIN_PLAYOUT_FILE || !strcmp(o->path, "-")))
+        BAD("looping needs a file (not stdin, not the colour bars)");
+    if (o->output < 0 || o->output > 2 || o->pedestal < 0 || o->pedestal > 2 || o->luma_filter < 0 ||
+        o->luma_filter > 7 || o->chroma_filter < 0 || o->chroma_filter > 6 || o->chroma_filter == 4 ||
+        o->luma_delay < 0 || o->luma_delay > 3 || o->sch_phase < 0 || o->sch_phase > 255)
+        BAD("a video encoder setting is out of range");
+    if ((o->wss_on && (o->wss < 0 || o->wss > 0x3fff)) || (o->cgms_on && (o->cgms < 0 || o->cgms > 0x3fff)))
+        BAD("WSS and CGMS-A take 14 bits");
+    if (o->wss_on && o->cgms_on)
+        BAD("WSS is for 625-line standards, CGMS-A for 525-line ones: not both");
+    if (o->volume_steps < 0 || o->volume_steps > 31)
+        BAD("the volume is 0 to -46.5 dB");
+    if (o->std != PIN_STD_AUTO)
+        return pin_aplayout_std_check(o, o->std, why, cap);
+    return 0;
+#undef BAD
+}
+
+int pin_aplayout_std_check(const pin_playout_opts_t *o, pin_std_t std, char *why, size_t cap)
+{
+    const int is525 = pin_aplayout_std_525(std);
+    const char *name = pin_aplayout_std_name(std);
+    if (o->pedestal == 1 && !is525) {
+        snprintf(why, cap, "the 7.5 IRE pedestal is for 525-line standards (NTSC), not %s", name);
+        return -1;
+    }
+    if (o->wss_on && is525) {
+        snprintf(why, cap, "WSS is for 625-line standards (PAL); %s takes CGMS-A", name);
+        return -1;
+    }
+    if (o->cgms_on && !is525) {
+        snprintf(why, cap, "CGMS-A is for 525-line standards (NTSC); %s takes WSS", name);
+        return -1;
+    }
+    return 0;
 }
 
 /* ------------------------------------------------------------------ the unit (our firmware) */
@@ -385,22 +524,20 @@ static int hw_device(pinnacle_bringup_t *bu, pin_aplayout_hw_t *hw)
 /* ------------------------------------------------------------------ sources */
 
 typedef struct {
-    /* the test clip */
-    pin_avsync_gen_t gen;
-    uint64_t frame;
-    /* a file */
     AVFormatContext *fmt;
+    AVIOContext *stdin_io;         /* path "-": our reader on stdin (a stream: no seeking) */
     AVCodecContext *vdec, *adec;
     int vi, ai;
-    int raw_yuyv;                  /* uncompressed YUY2 (the analog AVI): the packets are the frames */
+    int raw_fmt;                   /* uncompressed video (AV_PIX_FMT_*, -1 none): the packets are the frames */
     AVPacket *pkt;
     AVFrame *fr;
     int eof;
+    unsigned loops;
     pin_resampler_t rs;
     int16_t *pcm, *rsb;
     size_t pcm_cap, rsb_cap;
     /* what is ready to push */
-    uint8_t *uyvy;                 /* one frame */
+    uint8_t *uyvy;                 /* one frame (the last one stays: --hold) */
     int have_frame;
     int16_t *aq;                   /* audio waiting (stereo frames) */
     size_t aq_n, aq_cap;
@@ -444,22 +581,24 @@ static int16_t smp(const AVFrame *f, int ch, int i)
     }
 }
 
-/* a decoded picture into UYVY 720 x h (4:2:0 / 4:1:1 / 4:2:2 planar, YUYV / UYVY packed); 0 / -1 */
-static int to_uyvy(const AVFrame *f, uint8_t *dst, int w, int h)
+/* a picture (planes as AVFrame's: 4:2:0 / 4:1:1 / 4:2:2 planar, YUYV / UYVY packed) into UYVY w x h;
+ * 0 / -1 */
+static int to_uyvy(uint8_t *const data[], const int linesize[], int fw, int fh, int format, uint8_t *dst, int w,
+                   int h)
 {
-    if (f->width != w || f->height != h)
+    if (fw != w || fh != h)
         return -1;
     int cw = 0, chs = 0;   /* chroma subsampling: horizontal shift, vertical shift */
-    switch (f->format) {
+    switch (format) {
     case AV_PIX_FMT_YUV420P: cw = 1; chs = 1; break;
     case AV_PIX_FMT_YUV411P: cw = 2; chs = 0; break;
     case AV_PIX_FMT_YUV422P: cw = 1; chs = 0; break;
     case AV_PIX_FMT_YUYV422:
     case AV_PIX_FMT_UYVY422:
         for (int y = 0; y < h; y++) {
-            const uint8_t *s = f->data[0] + (size_t)y * f->linesize[0];
+            const uint8_t *s = data[0] + (size_t)y * linesize[0];
             uint8_t *d = dst + (size_t)y * w * 2;
-            if (f->format == AV_PIX_FMT_UYVY422) {
+            if (format == AV_PIX_FMT_UYVY422) {
                 memcpy(d, s, (size_t)w * 2);
             } else {
                 for (int x = 0; x < w * 2; x += 2) {
@@ -473,13 +612,13 @@ static int to_uyvy(const AVFrame *f, uint8_t *dst, int w, int h)
         return -1;
     }
     for (int y = 0; y < h; y++) {
-        const uint8_t *py = f->data[0] + (size_t)y * f->linesize[0];
+        const uint8_t *py = data[0] + (size_t)y * linesize[0];
         /* 4:2:0 interlaced: the chroma line of the same field (rows y and y +- 2 share one) */
         int cy = chs ? ((y >> 2) << 1) + (y & 1) : y;
         if (chs && cy >= (h >> 1))
             cy = (h >> 1) - 1;
-        const uint8_t *pu = f->data[1] + (size_t)cy * f->linesize[1];
-        const uint8_t *pv = f->data[2] + (size_t)cy * f->linesize[2];
+        const uint8_t *pu = data[1] + (size_t)cy * linesize[1];
+        const uint8_t *pv = data[2] + (size_t)cy * linesize[2];
         uint8_t *d = dst + (size_t)y * w * 2;
         for (int x = 0; x < w; x += 2) {
             int c = x >> cw;
@@ -490,6 +629,39 @@ static int to_uyvy(const AVFrame *f, uint8_t *dst, int w, int h)
         }
     }
     return 0;
+}
+
+/* Uncompressed video: the pixel format from the stream, else from its fourcc (our FFmpeg has no rawvideo
+ * decoder, which is what would fill it in), one of those to_uyvy takes; -1 another */
+static int raw_format(const AVCodecParameters *cp)
+{
+    if (cp->codec_id != AV_CODEC_ID_RAWVIDEO)
+        return -1;
+    int f = cp->format;
+    if (f == AV_PIX_FMT_NONE) {
+        static const struct { uint32_t tag; int fmt; } t[] = {
+            { MKTAG('Y', 'U', 'Y', '2'), AV_PIX_FMT_YUYV422 }, { MKTAG('Y', 'U', 'Y', 'V'), AV_PIX_FMT_YUYV422 },
+            { MKTAG('Y', '4', '2', '2'), AV_PIX_FMT_YUYV422 }, { MKTAG('V', '4', '2', '2'), AV_PIX_FMT_YUYV422 },
+            { MKTAG('Y', 'U', 'N', 'V'), AV_PIX_FMT_YUYV422 }, { MKTAG('U', 'Y', 'V', 'Y'), AV_PIX_FMT_UYVY422 },
+            { MKTAG('H', 'D', 'Y', 'C'), AV_PIX_FMT_UYVY422 }, { MKTAG('U', 'Y', 'N', 'V'), AV_PIX_FMT_UYVY422 },
+            { MKTAG('U', 'Y', 'N', 'Y'), AV_PIX_FMT_UYVY422 }, { MKTAG('2', 'v', 'u', 'y'), AV_PIX_FMT_UYVY422 },
+            { MKTAG('2', 'V', 'u', 'y'), AV_PIX_FMT_UYVY422 }, { MKTAG('I', '4', '2', '0'), AV_PIX_FMT_YUV420P },
+            { MKTAG('I', 'Y', 'U', 'V'), AV_PIX_FMT_YUV420P }, { MKTAG('Y', '4', '2', 'B'), AV_PIX_FMT_YUV422P },
+            { MKTAG('P', '4', '2', '2'), AV_PIX_FMT_YUV422P }, { MKTAG('4', '2', '2', 'P'), AV_PIX_FMT_YUV422P },
+            { MKTAG('I', '4', '2', '2'), AV_PIX_FMT_YUV422P }, { MKTAG('Y', '4', '1', 'B'), AV_PIX_FMT_YUV411P },
+            { MKTAG('4', '1', '1', 'P'), AV_PIX_FMT_YUV411P }, { MKTAG('I', '4', '1', '1'), AV_PIX_FMT_YUV411P },
+        };
+        for (size_t i = 0; i < sizeof(t) / sizeof(t[0]); i++)
+            if (cp->codec_tag == t[i].tag)
+                f = t[i].fmt;
+    }
+    switch (f) {
+    case AV_PIX_FMT_YUYV422: case AV_PIX_FMT_UYVY422: case AV_PIX_FMT_YUV420P: case AV_PIX_FMT_YUV422P:
+    case AV_PIX_FMT_YUV411P:
+        return f;
+    default:
+        return -1;
+    }
 }
 
 static AVCodecContext *open_dec(AVStream *st)
@@ -508,28 +680,71 @@ static AVCodecContext *open_dec(AVStream *st)
     return c;
 }
 
+/* stdin as the demuxer's input (binary; a pipe, so no seeking) */
+static int stdin_read(void *opaque, uint8_t *buf, int n)
+{
+    (void)opaque;
+#if defined(_WIN32)
+    int got = _read(0, buf, (unsigned)n);
+#else
+    ssize_t got;
+    do
+        got = read(0, buf, (size_t)n);
+    while (got < 0 && errno == EINTR);
+#endif
+    return got > 0 ? (int)got : AVERROR_EOF;
+}
+
 static void file_close(source_t *s)
 {
     avcodec_free_context(&s->vdec);
     avcodec_free_context(&s->adec);
     if (s->fmt)
         avformat_close_input(&s->fmt);
+    if (s->stdin_io) {
+        av_freep(&s->stdin_io->buffer);
+        avio_context_free(&s->stdin_io);
+    }
     av_packet_free(&s->pkt);
     av_frame_free(&s->fr);
 }
 
-/* opens a file; *ntsc from its size. 0, or -1 with why */
+/* opens a file ("-": stdin); *ntsc from its size. 0, or -1 with why */
 static int file_open(source_t *s, const char *path, int *ntsc, char *why, size_t cap)
 {
     pin_sink_av_log_install();
-    if (avformat_open_input(&s->fmt, path, NULL, NULL) < 0 || avformat_find_stream_info(s->fmt, NULL) < 0) {
-        snprintf(why, cap, "%s cannot be read as a media file", path);
+    const int is_stdin = !strcmp(path, "-");
+    const char *name = is_stdin ? "stdin" : path;
+    if (is_stdin) {
+#if defined(_WIN32)
+        _setmode(0, _O_BINARY);
+#endif
+        unsigned char *buf = av_malloc(65536);
+        s->fmt = avformat_alloc_context();
+        s->stdin_io = buf ? avio_alloc_context(buf, 65536, 0, NULL, stdin_read, NULL, NULL) : NULL;
+        if (!s->fmt || !s->stdin_io) {
+            if (!s->stdin_io)
+                av_free(buf);
+            snprintf(why, cap, "out of memory");
+            return -1;
+        }
+        s->stdin_io->seekable = 0;
+        s->fmt->pb = s->stdin_io;
+        s->fmt->flags |= AVFMT_FLAG_CUSTOM_IO;
+    }
+    if (avformat_open_input(&s->fmt, is_stdin ? "" : path, NULL, NULL) < 0) {
+        snprintf(why, cap, "%s cannot be read as a media file%s", name,
+                 is_stdin ? " (send NUT, Matroska, AVI, MOV, MPEG-TS or raw DV: ffmpeg ... -f nut -)" : "");
+        return -1;
+    }
+    if (avformat_find_stream_info(s->fmt, NULL) < 0) {
+        snprintf(why, cap, "%s cannot be read as a media file", name);
         return -1;
     }
     s->vi = av_find_best_stream(s->fmt, AVMEDIA_TYPE_VIDEO, -1, -1, NULL, 0);
     s->ai = av_find_best_stream(s->fmt, AVMEDIA_TYPE_AUDIO, -1, s->vi, NULL, 0);
     if (s->vi < 0) {
-        snprintf(why, cap, "the file has no picture");
+        snprintf(why, cap, "%s has no picture", name);
         return -1;
     }
     AVStream *vs = s->fmt->streams[s->vi];
@@ -542,24 +757,47 @@ static int file_open(source_t *s, const char *path, int *ntsc, char *why, size_t
         *ntsc = 1;
     } else {
         snprintf(why, cap, "the picture is %d x %d at %.3f fps: the playout takes 720 x 576 at 25 fps or 720 x 480 "
-                 "at 29.97 fps (no scaling yet)", w, h, rate);
+                 "at 29.97 fps (no scaling; ffmpeg can convert: -vf scale=720:576 -r 25)", w, h, rate);
         return -1;
     }
-    s->raw_yuyv = vs->codecpar->codec_id == AV_CODEC_ID_RAWVIDEO &&
-                  (vs->codecpar->format == AV_PIX_FMT_YUYV422 || vs->codecpar->codec_tag == MKTAG('Y', 'U', 'Y', '2'));
-    s->vdec = s->raw_yuyv ? NULL : open_dec(vs);
-    if (!s->vdec && !s->raw_yuyv) {
-        snprintf(why, cap, "the picture's codec (%s) cannot be decoded here", avcodec_get_name(vs->codecpar->codec_id));
+    s->raw_fmt = raw_format(vs->codecpar);
+    if (s->raw_fmt < 0 && vs->codecpar->codec_id == AV_CODEC_ID_RAWVIDEO) {
+        snprintf(why, cap, "uncompressed video in this pixel format cannot be played: send yuyv422, uyvy422, "
+                 "yuv422p, yuv420p or yuv411p");
         return -1;
     }
-    if (s->ai >= 0)
+    s->vdec = s->raw_fmt >= 0 ? NULL : open_dec(vs);
+    if (!s->vdec && s->raw_fmt < 0) {
+        snprintf(why, cap, "the picture's codec (%s) cannot be decoded here (uncompressed, DV, MPEG-2 and FFV1 can)",
+                 avcodec_get_name(vs->codecpar->codec_id));
+        return -1;
+    }
+    if (s->ai >= 0) {
         s->adec = open_dec(s->fmt->streams[s->ai]);
+        if (!s->adec)
+            pin_logf(PIN_LOG_WARN, "playout: the sound's codec (%s) cannot be decoded here: played silent\n",
+                     avcodec_get_name(s->fmt->streams[s->ai]->codecpar->codec_id));
+    }
     s->pkt = av_packet_alloc();
     s->fr = av_frame_alloc();
     if (!s->pkt || !s->fr) {
         snprintf(why, cap, "out of memory");
         return -1;
     }
+    return 0;
+}
+
+/* --loop: back to the file's start; 0, -1 when it cannot seek */
+static int file_rewind(source_t *s)
+{
+    if (s->stdin_io || av_seek_frame(s->fmt, -1, 0, AVSEEK_FLAG_BACKWARD) < 0)
+        return -1;
+    if (s->vdec)
+        avcodec_flush_buffers(s->vdec);
+    if (s->adec)
+        avcodec_flush_buffers(s->adec);
+    s->eof = 0;
+    s->loops++;
     return 0;
 }
 
@@ -600,15 +838,14 @@ static int file_next(source_t *s, int w, int h)
             s->eof = 1;
             if (s->vdec)
                 avcodec_send_packet(s->vdec, NULL);
-        } else if (s->raw_yuyv && s->pkt->stream_index == s->vi) {
-            /* YUY2 as stored: Y Cb Y Cr -> Cb Y Cr Y */
-            if (s->pkt->size == w * h * 2) {
-                for (int i = 0; i < w * h * 2; i += 2) {
-                    s->uyvy[i] = s->pkt->data[i + 1];
-                    s->uyvy[i + 1] = s->pkt->data[i];
-                }
+        } else if (s->raw_fmt >= 0 && s->pkt->stream_index == s->vi) {
+            /* uncompressed: the packet is the picture as stored */
+            uint8_t *data[4];
+            int ls[4];
+            if (s->pkt->size >= av_image_get_buffer_size(s->raw_fmt, w, h, 1) &&
+                av_image_fill_arrays(data, ls, s->pkt->data, s->raw_fmt, w, h, 1) >= 0 &&
+                to_uyvy(data, ls, w, h, s->raw_fmt, s->uyvy, w, h) == 0)
                 s->have_frame = 1;
-            }
             av_packet_unref(s->pkt);
             continue;
         } else {
@@ -626,7 +863,7 @@ static int file_next(source_t *s, int w, int h)
             }
         }
         if (s->vdec && avcodec_receive_frame(s->vdec, s->fr) == 0) {
-            if (to_uyvy(s->fr, s->uyvy, w, h) == 0)
+            if (to_uyvy(s->fr->data, s->fr->linesize, s->fr->width, s->fr->height, s->fr->format, s->uyvy, w, h) == 0)
                 s->have_frame = 1;
             av_frame_unref(s->fr);
         }
@@ -635,11 +872,12 @@ static int file_next(source_t *s, int w, int h)
 }
 
 /* The file's audio waiting in s->aq into pin_anaplay, up to the end of frame `frames` (exclusive)
- * counted from the file's start; the rest stays for the next frame. Not one frame's worth per frame:
+ * counted from the playout's start; the rest stays for the next frame. Not one frame's worth per frame:
  * a file whose audio of a frame comes after its picture (an AVI with the video chunk first) had
  * none for frame 0, and that shortfall was never made up (each frame took at most its own count),
- * so the image played silence for it and the audio ran early from there on. */
-static void file_push_audio(pin_anaplay_t *ap, source_t *s, int ntsc, uint64_t frames, uint64_t *pushed)
+ * so the image played silence for it and the audio ran early from there on. silence: what the file
+ * has not got is filled with silence (the held last frame after the end). */
+static void file_push_audio(pin_anaplay_t *ap, source_t *s, int ntsc, uint64_t frames, uint64_t *pushed, int silence)
 {
     uint64_t want = pin_anaplay_frame_sample(ntsc, frames);
     want = want > *pushed ? want - *pushed : 0;
@@ -648,6 +886,18 @@ static void file_push_audio(pin_anaplay_t *ap, source_t *s, int ntsc, uint64_t f
     memmove(s->aq, s->aq + 2 * took, (s->aq_n - took) * 4);
     s->aq_n -= took;
     *pushed += took;
+    want -= took;
+    if (silence && want && took == n) {
+        static const int16_t zero[2 * 512];
+        while (want) {
+            unsigned k = want > 512 ? 512u : (unsigned)want;
+            unsigned t = pin_anaplay_push_audio(ap, zero, k);
+            *pushed += t;
+            want -= t;
+            if (t < k)
+                break;
+        }
+    }
 }
 
 /* ------------------------------------------------------------------ the playout */
@@ -766,9 +1016,11 @@ static int ac97(pin_playout_t *p, uint8_t reg, uint16_t val)
     return -1;
 }
 
-/* the device set-up of pin_aplayout.h; 0, or -1 with the failure set */
-static int device_setup(pin_playout_t *p, int ntsc)
+/* the device set-up of pin_aplayout.h for the standard std; src: register 21 (0 the host's picture and
+ * sound, 0x31 the image's colour bars with silence); 0, or -1 with the failure set */
+static int device_setup(pin_playout_t *p, pin_std_t std, uint8_t src)
 {
+    const int ntsc = pin_aplayout_std_525(std);
     pin_aplayout_hw_t *hw = &p->hw;
     char why[256] = "";
     pin_aplay_guard_io_t gio = { guard_saa11, guard_ctrl20, p };
@@ -826,7 +1078,7 @@ static int device_setup(pin_playout_t *p, int ntsc)
         goto i2c;
     hw->sleep_ms(hw->user, 50);
     uint8_t adv[16][2];
-    size_t na = pin_aplayout_adv_regs(ntsc, adv, 16);
+    size_t na = pin_aplayout_adv_regs_for(&p->o, std, adv, 16);
     for (size_t i = 0; i < na; i++)
         if (hw->i2c_write(hw->user, ADV_I2C, adv[i], 2) != 0)
             goto i2c;
@@ -840,7 +1092,7 @@ static int device_setup(pin_playout_t *p, int ntsc)
     hw->sleep_ms(hw->user, 50);
     /* the OUT parser: both endpoints, the chunk size, reset; the host's picture and sound */
     if (wr(p, PIN_APLAY_REG_FX2OUT, 0) || wr(p, PIN_APLAY_REG_CHUNK, PIN_APLAY_DEF_CHUNK - 1) ||
-        wr(p, PIN_APLAY_REG_CMD, PIN_APLAY_CMD_RESET) || wr(p, PIN_APLAY_REG_SRC, 0x00))
+        wr(p, PIN_APLAY_REG_CMD, PIN_APLAY_CMD_RESET) || wr(p, PIN_APLAY_REG_SRC, src))
         goto i2c;
     uint8_t ctrl = (uint8_t)(PIN_APLAY_CTRL_RUN | PIN_APLAY_CTRL_PIXOE | PIN_APLAY_CTRL_AC | (ntsc ? PIN_APLAY_CTRL_NTSC : 0));
     if (pin_aplay_guard_fpga_write(PIN_APLAY_REG_CTRL, &ctrl, 1, &gio, why, sizeof(why)) != PIN_APLAY_GUARD_OK) {
@@ -849,11 +1101,14 @@ static int device_setup(pin_playout_t *p, int ntsc)
     }
     if (wr(p, PIN_APLAY_REG_CTRL, ctrl))
         goto i2c;
-    /* AC'97: VRA off, PCM out unmuted, master 0 dB (a codec that does not answer: no sound) */
-    if (ac97(p, 0x2a, 0x0000) || ac97(p, 0x18, 0x0808) || ac97(p, 0x02, 0x0000))
+    /* AC'97: VRA off, PCM out unmuted, master 0 dB or the volume / muted (a codec that does not answer: no
+     * sound) */
+    uint16_t master = p->o.mute_audio ? 0x8000 : (uint16_t)(p->o.volume_steps << 8 | p->o.volume_steps);
+    if (ac97(p, 0x2a, 0x0000) || ac97(p, 0x18, 0x0808) || ac97(p, 0x02, master))
         pin_logf(PIN_LOG_WARN, "playout: the codec did not take its set-up: no sound\n");
     /* the encoder takes the timing (TR0 toggle) */
-    uint8_t t1[2] = { 0x07, 0x88 }, t2[2] = { 0x07, 0x08 };
+    const uint8_t tr0 = pin_aplayout_adv_tr0(&p->o);
+    uint8_t t1[2] = { 0x07, (uint8_t)(tr0 | 0x80) }, t2[2] = { 0x07, tr0 };
     if (hw->i2c_write(hw->user, ADV_I2C, t1, 2) != 0 || hw->i2c_write(hw->user, ADV_I2C, t2, 2) != 0)
         goto i2c;
     return 0;
@@ -881,12 +1136,19 @@ static int status_poll(pin_playout_t *p, pin_anaplay_t *ap)
     return 1;
 }
 
-static void publish(pin_playout_t *p, const pin_anaplay_stats_t *a, int ntsc)
+static void publish(pin_playout_t *p, const pin_anaplay_stats_t *a, pin_std_t std, int holding, unsigned loops)
 {
+    const int ntsc = pin_aplayout_std_525(std);
+    /* the colour bars: no frames made, the image's timeline is the count */
+    const uint64_t frames = p->o.source == PIN_PLAYOUT_BARS ? a->fpga_tl / pin_aplay_lpf(ntsc) : a->frames;
     pthread_mutex_lock(&p->mu);
     p->st.ntsc = ntsc;
-    p->st.frames = a->frames;
-    p->st.seconds = ntsc ? a->frames * 1001.0 / 30000.0 : a->frames / 25.0;
+    p->st.std = std;
+    p->st.source = p->o.source;
+    p->st.holding = holding;
+    p->st.loops = loops;
+    p->st.frames = frames;
+    p->st.seconds = ntsc ? frames * 1001.0 / 30000.0 : frames / 25.0;
     p->st.frames_repeated = a->frames_repeated;
     p->st.frames_black = a->frames_black;
     p->st.samples_silence = a->samples_silence;
@@ -899,20 +1161,87 @@ static void publish(pin_playout_t *p, const pin_anaplay_stats_t *a, int ntsc)
     pthread_mutex_unlock(&p->mu);
 }
 
+static void set_playing(pin_playout_t *p, pin_std_t std)
+{
+    pthread_mutex_lock(&p->mu);
+    p->st.state = PIN_PLAYOUT_PLAYING;
+    p->st.ntsc = pin_aplayout_std_525(std);
+    p->st.std = std;
+    pthread_mutex_unlock(&p->mu);
+}
+
+/* The image's own colour bars (register 21 = 0x31, silence): no stream from the host, the status polled
+ * until stopped or o.seconds (docs/reference/fpga-aplay.md#device-set-up-sequence: the bench set-up). */
+static void play_bars(pin_playout_t *p, pin_std_t std, pin_anaplay_t *ap)
+{
+    const int ntsc = pin_aplayout_std_525(std);
+    if (device_setup(p, std, 0x31) != 0)
+        return;
+    if (wr(p, PIN_FPKT_REG_CTRL, PIN_FPKT_CTRL_STREAMS) != 0) {
+        fail(p, PIN_ERR_USB, "the playout did not start%s", NULL);
+        device_off(p);
+        return;
+    }
+    set_playing(p, std);
+    pin_logf(PIN_LOG_INFO, "playout: the image's colour bars, %s\n", pin_aplayout_std_name(std));
+    const uint64_t t0 = mono_ms();
+    while (!p->stop) {
+        status_poll(p, ap);
+        publish(p, pin_anaplay_stats(ap), std, 0, 0);
+        if (p->o.seconds > 0 && pin_anaplay_stats(ap)->have_status &&
+            pin_anaplay_stats(ap)->fpga_tl >= (uint64_t)(p->o.seconds * (ntsc ? 525.0 * 30000.0 / 1001.0 : 15625.0)))
+            break;
+        if (p->o.seconds > 0 && mono_ms() - t0 > (uint64_t)(p->o.seconds * 1000.0) + 2000)
+            break;   /* no status to count by: the clock */
+        for (int i = 0; i < 20 && !p->stop; i++)
+            p->hw.sleep_ms(p->hw.user, 10);
+    }
+    status_poll(p, ap);
+    publish(p, pin_anaplay_stats(ap), std, 0, 0);
+    device_off(p);
+    pthread_mutex_lock(&p->mu);
+    if (p->st.state == PIN_PLAYOUT_PLAYING)
+        p->st.state = PIN_PLAYOUT_ENDED;
+    pthread_mutex_unlock(&p->mu);
+}
+
 static void play(pin_playout_t *p)
 {
     source_t src;
     memset(&src, 0, sizeof(src));
-    int ntsc = p->o.ntsc != 0;
+    src.raw_fmt = -1;
+    pin_std_t std = p->o.std;
+    int ntsc = pin_aplayout_std_525(std);
     char why[PIN_TEXT_MAX] = "";
-    if (p->o.source == PIN_PLAYOUT_FILE && file_open(&src, p->o.path, &ntsc, why, sizeof(why)) != 0) {
-        fail(p, PIN_ERR_CODEC, "%s", why);
+    if (p->o.source == PIN_PLAYOUT_FILE) {
+        if (file_open(&src, p->o.path, &ntsc, why, sizeof(why)) != 0) {
+            fail(p, PIN_ERR_CODEC, "%s", why);
+            file_close(&src);
+            return;
+        }
+        if (std == PIN_STD_AUTO) {
+            std = ntsc ? PIN_STD_NTSC : PIN_STD_PAL;
+        } else if (pin_aplayout_std_525(std) != ntsc) {
+            snprintf(why, sizeof(why), "the picture has %d lines, %s takes %d", ntsc ? 480 : 576,
+                     pin_aplayout_std_name(std), ntsc ? 576 : 480);
+            fail(p, PIN_ERR_ARG, "%s", why);
+            file_close(&src);
+            return;
+        }
+    } else if (std == PIN_STD_AUTO) {
+        std = PIN_STD_PAL;
+    }
+    if (pin_aplayout_std_check(&p->o, std, why, sizeof(why)) != 0) {
+        fail(p, PIN_ERR_ARG, "%s", why);
         file_close(&src);
         return;
     }
-    int w = 720, h = ntsc ? 480 : 576;
-    pin_avsync_gen_default(&src.gen, ntsc);
+    const int w = 720, h = ntsc ? 480 : 576;
     src.uyvy = malloc((size_t)w * h * 2);
+    for (size_t i = 0; src.uyvy && i < (size_t)w * h * 2; i += 2) {
+        src.uyvy[i] = 0x80;   /* black until the first picture */
+        src.uyvy[i + 1] = 0x10;
+    }
     pin_anaplay_config_t cfg;
     pin_anaplay_config_default(&cfg, ntsc);
     cfg.writer.on_chunk = on_chunk;
@@ -923,7 +1252,11 @@ static void play(pin_playout_t *p)
         fail(p, PIN_ERR_NOMEM, "out of memory%s", NULL);
         goto out;
     }
-    if (device_setup(p, ntsc) != 0)
+    if (p->o.source == PIN_PLAYOUT_BARS) {
+        play_bars(p, std, ap);
+        goto out;
+    }
+    if (device_setup(p, std, 0x00) != 0)
         goto out;
     pinnacle_usbq_t q;
     memset(&q, 0, sizeof(q));
@@ -943,8 +1276,14 @@ static void play(pin_playout_t *p)
      * milliseconds as underruns (701 lines at the start of a file on the 700, 2026-12-20). */
     int streaming = 0;
 
-    uint64_t frames_max = p->o.seconds > 0 ? (uint64_t)(p->o.seconds * (ntsc ? 30000.0 / 1001.0 : 25.0) + 0.5) : 0;
+    const double fps = ntsc ? 30000.0 / 1001.0 : 25.0;
+    uint64_t frames_max = p->o.seconds > 0 ? (uint64_t)(p->o.seconds * fps + 0.5) : 0;
     uint64_t pushed = 0, last_poll = 0, audio_pushed = 0;
+    /* --hold: after the file's end the last frame again, with silence, for hold_frames (0: until stopped) */
+    int holding = 0;
+    const uint64_t hold_frames = p->o.hold > 0 ? (uint64_t)(p->o.hold * fps + 0.5) : 0;
+    uint64_t held_frames = 0;
+    uint64_t loop_mark = 0;   /* pushed when the file last started again: a loop that gave no frame ends */
     /* The lead is bounded in TIME, not only in bytes. The transfer pool holds the aplay row's
      * queued_ms of the stream at its raw rate (21.6 MB/s); the image takes the stream at the
      * timeline's pace, so with the line coding (docs/reference/fpga-aplay.md#video-line-coding: 3-10x fewer bytes) the same pool
@@ -958,8 +1297,6 @@ static void play(pin_playout_t *p)
     uint64_t status_ms = 0;
     int status_ok = 0;
     int source_end = 0;
-    unsigned spf_max = ntsc ? 1602 : 1920;
-    int16_t *abuf = malloc((size_t)spf_max * 4);
     /* a held playout thread: the longest pass of this loop and what it spent its time on (the source:
      * file read + decode; the lines + USB submits; the status poll: two control transfers; the sleep),
      * logged when a pass takes longer than HELD_WARN_MS, and the maxima at the end */
@@ -968,39 +1305,51 @@ static void play(pin_playout_t *p)
     uint64_t t_max[T_N] = { 0 }, pass_max = 0, pass_max_at = 0;
     unsigned held = 0;
     const unsigned HELD_WARN_MS = 100;
-    while (!p->stop && abuf) {
+    while (!p->stop) {
         uint64_t t[T_N + 1];
         t[0] = mono_us();
         /* the source into pin_anaplay's queues */
         while (!source_end && (!frames_max || pushed < frames_max)) {
-            if (p->o.source == PIN_PLAYOUT_TEST_CLIP) {
-                pin_avsync_frame(&src.gen, src.frame, src.uyvy, (unsigned)w * 2);
-                unsigned n = pin_avsync_audio(&src.gen, src.frame, abuf, spf_max);
+            if (holding) {
+                if (hold_frames && held_frames >= hold_frames) {
+                    source_end = 1;
+                    break;
+                }
                 if (pin_anaplay_push_frame(ap, src.uyvy, (unsigned)w * 2) != 0)
                     break;
-                pin_anaplay_push_audio(ap, abuf, n);
-                src.frame++;
+                file_push_audio(ap, &src, ntsc, pushed + 1, &audio_pushed, 1);
+                held_frames++;
             } else {
                 if (file_next(&src, w, h) != 0) {
+                    if (p->o.loop && pushed > loop_mark && file_rewind(&src) == 0) {
+                        loop_mark = pushed;
+                        pin_logf(PIN_LOG_DEBUG, "playout: the file from its start again (%u)\n", src.loops);
+                        continue;
+                    }
+                    file_push_audio(ap, &src, ntsc, pushed, &audio_pushed, 0);   /* the last frame's */
+                    if (p->o.hold != 0) {
+                        holding = 1;
+                        pin_logf(PIN_LOG_INFO, "playout: the file has ended: holding its last frame\n");
+                        continue;
+                    }
                     source_end = 1;
-                    file_push_audio(ap, &src, ntsc, pushed, &audio_pushed);   /* the last frame's */
                     break;
                 }
                 if (pin_anaplay_push_frame(ap, src.uyvy, (unsigned)w * 2) != 0)
                     break;
                 src.have_frame = 0;
-                file_push_audio(ap, &src, ntsc, pushed + 1, &audio_pushed);
+                file_push_audio(ap, &src, ntsc, pushed + 1, &audio_pushed, 0);
             }
             pushed++;
         }
         if (frames_max && pushed >= frames_max && !source_end) {
             source_end = 1;
-            if (p->o.source == PIN_PLAYOUT_FILE) {
+            if (!holding) {
                 /* the last frame's audio may come after its picture in the file (our own AVIs: video
                  * first): read on to the next picture so it is queued, then push it */
                 if (!src.have_frame)
                     file_next(&src, w, h);
-                file_push_audio(ap, &src, ntsc, pushed, &audio_pushed);
+                file_push_audio(ap, &src, ntsc, pushed, &audio_pushed, 0);
             }
         }
         if (!streaming) {
@@ -1013,12 +1362,9 @@ static void play(pin_playout_t *p)
                 status_ok = 1;
                 status_ms = last_poll = mono_ms();
             }
-            pthread_mutex_lock(&p->mu);
-            p->st.state = PIN_PLAYOUT_PLAYING;
-            p->st.ntsc = ntsc;
-            pthread_mutex_unlock(&p->mu);
-            pin_logf(PIN_LOG_INFO, "playout: %s, %s\n",
-                     p->o.source == PIN_PLAYOUT_FILE ? p->o.path : "the A/V sync clip", ntsc ? "NTSC" : "PAL");
+            set_playing(p, std);
+            pin_logf(PIN_LOG_INFO, "playout: %s, %s\n", strcmp(p->o.path, "-") ? p->o.path : "stdin",
+                     pin_aplayout_std_name(std));
         }
         t[1] = mono_us();
         /* lines while the USB queue takes them; underruns only when it runs low */
@@ -1063,7 +1409,7 @@ static void play(pin_playout_t *p)
                 status_ok = 1;
                 status_ms = now;
             }
-            publish(p, pin_anaplay_stats(ap), ntsc);
+            publish(p, pin_anaplay_stats(ap), std, holding, src.loops);
         }
         t[3] = mono_us();
         if (!made)
@@ -1103,7 +1449,6 @@ static void play(pin_playout_t *p)
                  (unsigned long long)(t_max[0] / 1000), t_name[1], (unsigned long long)(t_max[1] / 1000), t_name[2],
                  (unsigned long long)(t_max[2] / 1000), t_name[3], (unsigned long long)(t_max[3] / 1000));
     }
-    free(abuf);
     pin_anaplay_flush(ap);
     {
         uint64_t t0 = mono_ms();
@@ -1111,7 +1456,7 @@ static void play(pin_playout_t *p)
             p->hw.sleep_ms(p->hw.user, 2);
     }
     status_poll(p, ap);
-    publish(p, pin_anaplay_stats(ap), ntsc);
+    publish(p, pin_anaplay_stats(ap), std, holding, src.loops);
     {
         const pin_anaplay_stats_t *as = pin_anaplay_stats(ap);
         pin_logf(PIN_LOG_INFO,
@@ -1200,10 +1545,14 @@ int pin_aplayout_available(const char *device_id, char *why, size_t cap)
 
 pin_status_t pin_aplayout_start(const char *device_id, const pin_playout_opts_t *o, pin_playout_t **out)
 {
-    if (!o || !out || o->size < sizeof(*o) || (unsigned)o->source > PIN_PLAYOUT_FILE ||
-        (o->source == PIN_PLAYOUT_FILE && !o->path[0]) || o->seconds < 0)
+    if (!out)
         return PIN_ERR_ARG;
     *out = NULL;
+    char why[256];
+    if (pin_aplayout_opts_check(o, why, sizeof(why)) != 0) {
+        pin_logf(PIN_LOG_WARN, "playout: %s\n", why);
+        return PIN_ERR_ARG;
+    }
     pin_playout_t *p = calloc(1, sizeof(*p));
     if (!p)
         return PIN_ERR_NOMEM;
@@ -1211,7 +1560,9 @@ pin_status_t pin_aplayout_start(const char *device_id, const pin_playout_opts_t 
     pthread_mutex_init(&p->mu, NULL);
     p->st.size = sizeof(p->st);
     p->st.state = PIN_PLAYOUT_PREPARING;
-    p->st.ntsc = o->ntsc != 0;
+    p->st.source = o->source;
+    p->st.std = o->std;
+    p->st.ntsc = pin_aplayout_std_525(o->std);
     if (!g_make_hw) {
         char err[512];
         pin_device_info_t info;

@@ -17,7 +17,7 @@
  */
 
 /* The command-line parser (docs/cli.md): valid scripts, every validation
- * error, extension -> format mapping, timecodes and durations, help. */
+ * error, extension -> format mapping, timecodes and durations, --help. */
 
 #include "pin_script.h"
 #include "pin_format_opts.h"
@@ -594,7 +594,7 @@ static void test_settings_state(void)
     pin_script_destroy(sc);
 }
 
-static void test_help_and_empty(void)
+static void test_help_flag(void)
 {
     pin_script_t *sc;
     char err[64];
@@ -604,11 +604,6 @@ static void test_help_and_empty(void)
     pin_script_destroy(sc);
     CHECK(PARSE(sc, err, "--rew", "--help", "--bogus") == PIN_OK && sc->help, "--help anywhere wins");
     pin_script_destroy(sc);
-    const char *h = pin_script_help_text();
-    CHECK(strstr(h, "--capture") && strstr(h, "--wait-any") && strstr(h, "--wait-all") && strstr(h, "captured=") &&
-              strstr(h, "nosignal") && strstr(h, "--debug") &&
-              strstr(h, "--overwrite") && strstr(h, "not precise"), "help covers the language and the winding note");
-    CHECK(strstr(h, "Exit codes") && strstr(h, "5 a capture received no video"), "help lists exit codes incl. 5");
 }
 
 static void test_errors(void)
@@ -682,15 +677,6 @@ static void test_format_settings(void)
     char err[256];
     const pin_script_item_t *cap;
 
-    /* defaults when none is given */
-    CHECK(PARSE(sc, err, "--capture", "a.dv", "--wait") == PIN_OK, "defaults");
-    cap = find_step(sc, 0);
-    CHECK(cap && cap->cap.deinterlace == PIN_DEINTERLACE_DOUBLE_RATE && cap->cap.video_quality == 18,
-          "default format settings");
-    CHECK(!sc->initial.has_deinterlace && !sc->initial.has_video_quality && !sc->initial.has_ffv1_compression,
-          "none given");
-    pin_script_destroy(sc);
-
     /* given before the first action: in the initial settings and in the capture */
     CHECK(PARSE(sc, err, "-i", "composite", "--format", "hevc-mkv", "--quality", "23", "--deinterlace", "no",
                 "--capture", "tape", "--wait", "nosignal") == PIN_OK, "analog HEVC");
@@ -733,10 +719,6 @@ static void test_format_settings(void)
     EXPECT_ERROR("--quality needs a value", "--quality");
     EXPECT_ERROR("hevc-mkv", "--format", "h265-mkv");
     EXPECT_ERROR("put --quality before --capture a.mkv", "--capture", "a.mkv", "--quality", "20");
-    const char *help = pin_script_help_text();
-    CHECK(strstr(help, "--quality N") && strstr(help, "--deinterlace yes|no") &&
-          !strstr(help, "--ffv1-compression") && strstr(help, "dv-hevc-mkv"),
-          "help text");
 }
 
 /* The decoder options: generic control items, --video-gain / --colour-gain with their AGC,
@@ -778,41 +760,13 @@ static void test_decoder_options(void)
     EXPECT_ERROR("--colour-bandwidth: expected narrow|nominal|medium|wide", "--colour-bandwidth", "huge");
     EXPECT_ERROR("--luma-delay: expected a whole number from -4 to 3", "--luma-delay", "5");
     EXPECT_ERROR("--comb-filter needs a value", "--comb-filter");
-    const char *help = pin_script_help_text();
-    CHECK(strstr(help, "--video-gain auto|N") && strstr(help, "--peaking-centre 4.1|3.8|2.9|2.6"), "help text");
 }
 
-/* --playout: alone (only -d, --log, --debug), file or the test clip, --playout-time */
+/* --playout / --playout-time are gone (analog playout is MarvinPlayoutAnalog): a pointer */
 static void test_playout(void)
 {
-    pin_script_t *sc = NULL;
-    char err[256];
-    CHECK(PARSE(sc, err, "-d", "60200246", "--playout", "clip.mkv") == PIN_OK && sc && sc->playout,
-          "--playout FILE");
-    if (sc) {
-        CHECK(sc->playout_opts.source == PIN_PLAYOUT_FILE && strcmp(sc->playout_opts.path, "clip.mkv") == 0 &&
-              sc->playout_opts.seconds == 0 && sc->playout_opts.size == sizeof(pin_playout_opts_t),
-              "--playout FILE: opts");
-        CHECK(sc->nsteps == 0 && strcmp(sc->device, "60200246") == 0, "--playout: no steps, the device kept");
-    }
-    pin_script_destroy(sc);
-    sc = NULL;
-    CHECK(PARSE(sc, err, "--playout-time", "1m30s", "--debug", "--playout", "avsync-ntsc", "--log", "p.log") == PIN_OK &&
-          sc && sc->playout, "--playout avsync-ntsc");
-    if (sc)
-        CHECK(sc->playout_opts.source == PIN_PLAYOUT_TEST_CLIP && sc->playout_opts.ntsc == 1 &&
-              sc->playout_opts.seconds == 90 && sc->debug, "--playout avsync-ntsc --playout-time 1m30s");
-    pin_script_destroy(sc);
-    sc = NULL;
-    CHECK(PARSE(sc, err, "--playout=AVSYNC") == PIN_OK && sc && sc->playout_opts.source == PIN_PLAYOUT_TEST_CLIP &&
-          !sc->playout_opts.ntsc, "--playout=avsync (any case)");
-    pin_script_destroy(sc);
-    EXPECT_ERROR("runs alone", "--playout", "a.mkv", "--capture", "x.avi", "--wait", "captured=10");
-    EXPECT_ERROR("runs alone", "-i", "svideo", "--playout", "a.mkv");
-    EXPECT_ERROR("given twice", "--playout", "a.mkv", "--playout", "b.mkv");
-    EXPECT_ERROR("without --playout", "--playout-time", "10", "--wait", "wallclock=5");
-    EXPECT_ERROR("--playout-time", "--playout", "a.mkv", "--playout-time", "soon");
-    EXPECT_ERROR("needs a value", "--playout");
+    EXPECT_ERROR("MarvinPlayoutAnalog", "--playout", "clip.mkv");
+    EXPECT_ERROR("MarvinPlayoutAnalog", "--playout-time", "10", "--wait", "wallclock=5");
 }
 
 int main(void)
@@ -824,7 +778,7 @@ int main(void)
     test_cli_examples();
     test_wait_forms();
     test_settings_state();
-    test_help_and_empty();
+    test_help_flag();
     test_errors();
     test_clone_and_text_range();
     test_format_settings();

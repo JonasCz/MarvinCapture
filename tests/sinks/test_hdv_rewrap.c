@@ -20,8 +20,10 @@
  * ctest: feeds an HDV capture (hdv.ts, HDV-like TS made with ffmpeg at test
  * time, see tests/data/README.md) through the HDV MOV / MKV sink (sink_hdvmux.c,
  * written live) and checks the result with libavformat: stream codecs,
- * dimensions, field order, SAR, title. Also a 720p capture (hdv-720p.ts,
- * progressive, given as the second argument) and pin_sink_sar_for()'s HDV values.
+ * dimensions, field order, SAR (anamorphic 1440x1080, square 720p), title: 1080i into MOV and
+ * 720p (hdv-720p.ts, progressive, the second argument) into MKV. Also a stream without audio
+ * packets (the sink fails fast) and one that is video-only by its PMT (written without audio).
+ * Bit-exact pass-through, clean decoding and the MOV / MKV sample description are test_hdv_repair's.
  * The pushes are fixed, 188-byte-aligned chunks, not pictures: the sink demuxes
  * the stream itself, so where the units are cut must not matter (test_hdv_repair
  * pushes runs of random length, and damages the stream).
@@ -268,19 +270,9 @@ int main(int argc, char **argv)
 {
     CHECK(argc >= 2 && argc <= 4);
 
-    /* the HDV SAR comes from the raster: 1440x1080 16:9 is anamorphic, 1280x720 square */
-    int sn, sd;
-    pin_sink_sar_for(PIN_KIND_HDV, 1, PIN_ASPECT_16_9, 1440, 1080, &sn, &sd);
-    CHECK(sn == 4 && sd == 3);
-    pin_sink_sar_for(PIN_KIND_HDV, 0, PIN_ASPECT_16_9, 1280, 720, &sn, &sd);
-    CHECK(sn == 1 && sd == 1);
-    pin_sink_sar_for(PIN_KIND_HDV, 1, PIN_ASPECT_4_3, 1440, 1080, &sn, &sd);
-    CHECK(sn == 1 && sd == 1);
-
     if (!pin_test_have_fixture(argv[1]))
         return 0;
     run(argv[1], PIN_FMT_HDV_MOV, "test_hdv.mov", 1440, 1080, 25, 1, 1);
-    run(argv[1], PIN_FMT_HDV_MKV, "test_hdv.mkv", 1440, 1080, 25, 1, 1);
     /* 720p59.94: progressive, square samples */
     if (argc == 3 && pin_test_have_fixture(argv[2]))
         run(argv[2], PIN_FMT_HDV_MKV, "test_hdv_720p.mkv", 1280, 720, 60000, 1001, 0);

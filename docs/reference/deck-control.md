@@ -358,7 +358,7 @@ from the stream loop's tick hook, about every 100 ms). Rules that matter:
   and recording date are cleared, the no-signal timeout runs, and the retry engine sees the
   signal end there (no re-reads of black tape). A shorter black run (a fade) goes on in order.
   Thresholds: every luma block Y <= 32, chroma within 8 of neutral, audio peak below -50 dBFS.
-  Tested with `test_dv_blank` and `test_replay_dv_blank`; a real 2005 tape's black section
+  Its tests were removed with the feature switched off; a real 2005 tape's black section
   (Y 20, sound peak -57 dBFS) is detected in every frame. Not tried live on a camera.
 - Not yet verified on hardware: `pin_capture_stop_ex` variants (GUI only) and
   bus reset / camera loss during a capture.

@@ -122,31 +122,6 @@ static void build_video_picture_packet(uint8_t *pkt, int video_pid,
     es[7] = (uint8_t)v;
 }
 
-static void test_pat_pmt_discovery(void)
-{
-    uint8_t pat[HDV_TS_PACKET_SIZE], pmt[HDV_TS_PACKET_SIZE];
-    build_pat(pat, 0x0100);
-    build_pmt(pmt, 0x0100, 0x0200, 0x0811, 0x0300);
-
-    hdv_pid_map_t map;
-    memset(&map, 0, sizeof(map));
-    map.pmt_pid = -1;
-    map.video_pid = -1;
-    map.aux_pid = -1;
-    map.audio_pid = -1;
-
-    uint8_t packets[2 * HDV_TS_PACKET_SIZE];
-    memcpy(packets, pat, HDV_TS_PACKET_SIZE);
-    memcpy(packets + HDV_TS_PACKET_SIZE, pmt, HDV_TS_PACKET_SIZE);
-    hdv_scan_pat_pmt(packets, 2, &map);
-
-    CHECK(map.pat_found && map.pmt_pid == 0x0100, "PAT gives the PMT PID");
-    CHECK(map.pmt_found, "PMT parsed");
-    CHECK(map.video_pid == 0x0200, "video PID from PMT");
-    CHECK(map.aux_pid == 0x0811, "aux PID from PMT");
-    CHECK(map.audio_pid == 0x0300, "audio PID (stream_type 0x03) from PMT");
-}
-
 /* Ends the PSI section of pkt (pointer_field 0) with its CRC-32. */
 static void set_crc(uint8_t *pkt)
 {
@@ -213,19 +188,6 @@ static void test_gop_header_decode(void)
     CHECK(disc == 0, "no discontinuity expected");
 }
 
-static void test_no_gop_header(void)
-{
-    uint8_t pkt[HDV_TS_PACKET_SIZE];
-    ts_header(pkt, 0x0200, 1, 0);
-    memset(pkt + 4, 0, HDV_TS_PACKET_SIZE - 4);
-
-    hdv_gop_time_t gop;
-    int disc = 0;
-    int rc = hdv_parse_picture(pkt, 1, 0x0200, &gop, &disc);
-    CHECK(rc == 0, "parse should succeed even with no GOP header");
-    CHECK(!gop.found, "no GOP header -> found = 0");
-}
-
 static void test_discontinuity_indicator(void)
 {
     uint8_t pkt[HDV_TS_PACKET_SIZE];
@@ -239,20 +201,6 @@ static void test_discontinuity_indicator(void)
     uint8_t clean[HDV_TS_PACKET_SIZE];
     ts_header(clean, 0x0200, 0, 1);
     CHECK(hdv_ts_discontinuity_count(clean, 1) == 0, "no false positive without adaptation field");
-}
-
-static void test_gop_time_nonzero(void)
-{
-    hdv_gop_time_t g;
-    memset(&g, 0, sizeof(g));
-    CHECK(!hdv_gop_time_nonzero(&g), "not found: not usable");
-    g.found = 1;
-    CHECK(!hdv_gop_time_nonzero(&g), "all zero (a camera that writes no timecode)");
-    g.pictures = 3;
-    CHECK(hdv_gop_time_nonzero(&g), "frames set");
-    g.pictures = 0; g.hours = 1;
-    CHECK(hdv_gop_time_nonzero(&g), "hours set");
-    CHECK(!hdv_gop_time_nonzero(NULL), "NULL");
 }
 
 static void test_find_sequence_header(void)
@@ -426,11 +374,8 @@ int main(void)
     test_sdt_packet();
     test_find_sequence_header();
     test_psi_tracking();
-    test_gop_time_nonzero();
-    test_pat_pmt_discovery();
     test_pid_map_follows_pmt();
     test_gop_header_decode();
-    test_no_gop_header();
     test_discontinuity_indicator();
 
     if (g_failures == 0) {

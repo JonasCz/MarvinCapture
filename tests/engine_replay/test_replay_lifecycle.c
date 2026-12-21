@@ -27,6 +27,10 @@
  *     "could not be written completely" sentence as valid UTF-8, the event names the whole file;
  *   - a dv image USB dump that ends by itself: END_OF_TAPE, the file has the dump's frames;
  *   - a script cancelled (Ctrl-C) whose capture then fails to close exits 4, not 130;
+ *   - a capture stopped while it waits for its first frame (no timeout there): at once READY, stop
+ *     reason USER, no video, no file; the no-signal time counts from the capture's start;
+ *   - pin_enumerate() lists the replay device with serial "REPLAY"; pin_check_output() finds no
+ *     collision for a free name (free space known, first path), and one once the file exists;
  *   - the queue overflows as the last file is finished (the units held for a scene cut go out
  *     together, onto a slow drive): the capture ends with DISK_SLOW.
  *
@@ -185,6 +189,7 @@ static void test_long_name(const char *dv)
     snprintf(file, sizeof(file), "%s.dv", base);
     remove(file);
     pin_test_setenv("PIN_TEST_CLOSE_FAIL", "1");
+    pin_test_setenv("PIN_REPLAY_FAST", "1");   /* only how the capture ends is looked at */
     pin_session_t *s = pin_test_open_replay(dv);
     pin_test_prepare_dv(s);
     pin_capture_opts_t o;
@@ -203,6 +208,7 @@ static void test_long_name(const char *dv)
     CHECK(strstr(e.ended_text, file) != NULL);      /* the event has the whole name */
     pin_close(s);
     pin_test_setenv("PIN_TEST_CLOSE_FAIL", "");
+    pin_test_setenv("PIN_REPLAY_FAST", "");
     remove(file);
     printf("OK: a long file name keeps the failure sentence whole\n");
 }
@@ -211,6 +217,7 @@ static void test_long_name(const char *dv)
 static void test_end_of_tape(const char *dump)
 {
     remove("lc_pass.dv");
+    pin_test_setenv("PIN_REPLAY_FAST", "1");   /* no real-time pacing; the rewind takes 0.1 s, not 2 s */
     pin_session_t *s = pin_test_open_replay(dump);
     pin_test_prepare_dv(s);
     pin_status_snapshot_t snap = { .size = sizeof(snap) };
@@ -235,6 +242,7 @@ static void test_end_of_tape(const char *dump)
     printf("end of tape: %ld bytes\n", a);
     CHECK(a > 0 && a % 144000 == 0);
     pin_close(s);
+    pin_test_setenv("PIN_REPLAY_FAST", "");
     remove("lc_pass.dv");
     printf("OK: a raw dump ends by itself\n");
 }
@@ -309,16 +317,112 @@ static void test_cancel_then_close_fail(const char *dv)
     printf("OK: Ctrl-C and a failed close: exit 4\n");
 }
 
+/* Stop while the capture waits for its first frame (the replay holds the first byte back for
+ * 60 s): the API shows it as capturing, the stop takes effect at once, no file. The no-signal
+ * time counts from the capture's start, not from the session's (the status line once said
+ * "no signal 0:14" right after PLAY: the bring-up and the wait before the capture). */
+static void test_stop_waiting(const char *dv)
+{
+    pin_test_setenv("PIN_REPLAY_HOLD_MS", "60000");
+    pin_session_t *s = pin_test_open_replay(dv);
+    pin_test_prepare_dv(s);
+    pin_test_sleep_ms(1500);   /* the session idles without a signal before the capture starts */
+    pin_capture_opts_t opts;
+    pin_capture_opts_defaults(&opts);
+    strncpy(opts.path, "stop_waiting_cap", sizeof(opts.path) - 1);
+    opts.format_dv = PIN_FMT_DV_RAW;
+    CHECK(pin_capture_start(s, &opts, 1) == PIN_OK);
+
+    pin_status_snapshot_t snap;
+    pin_test_wait_state(s, PIN_STATE_CAPTURING, -1, 3000, &snap);
+    CHECK(snap.state == PIN_STATE_CAPTURING);
+    pin_test_sleep_ms(500); /* still waiting for the first frame */
+    pin_get_status(s, &snap);
+    CHECK(snap.state == PIN_STATE_CAPTURING);
+    CHECK_EQ_I(snap.frames, 0);
+    CHECK(!snap.signal);
+    printf("waiting: no signal for %.2f s\n", snap.idle_s);
+    CHECK(snap.idle_s >= 0.3 && snap.idle_s < 1.2);   /* since the start (~0.5 s), not the open (~2 s) */
+    char line[256];
+    pin_format_status_line(&snap, line, sizeof(line));
+    printf("status: %s\n", line);
+    CHECK(strstr(line, "(no signal 0:00)") || strstr(line, "(no signal 0:01)"));
+
+    CHECK(pin_capture_stop(s) == PIN_OK);
+    pin_test_wait_state(s, PIN_STATE_READY, PIN_STATE_ERROR, 3000, &snap);
+    CHECK(snap.state == PIN_STATE_READY);
+    CHECK(snap.stop_reason == PIN_STOP_USER);
+    CHECK(snap.stop_no_video);
+    CHECK(snap.stop_text[0] != 0);
+    printf("stop text: %s\n", snap.stop_text);
+    CHECK(!pin_test_file_exists("stop_waiting_cap.dv"));
+    CHECK(!pin_test_file_exists("stop_waiting_cap"));
+
+    pin_close(s);
+    pin_test_setenv("PIN_REPLAY_HOLD_MS", "");
+    printf("OK: stopped while waiting for the first frame\n");
+}
+
+/* pin_enumerate() marks the replay device (serial "REPLAY", unlike a real 1394 GUID);
+ * pin_check_output(): free name, then a collision. */
+static void test_check_output(const char *dv)
+{
+    remove("check_output_test.dv");
+    pin_session_t *s = pin_test_open_replay(dv);
+
+    pin_device_info_t devs[16];
+    for (int i = 0; i < 16; i++) { memset(&devs[i], 0, sizeof(devs[i])); devs[i].size = sizeof(devs[i]); }
+    int n = pin_enumerate(devs, 16);
+    int found_replay = 0;
+    for (int i = 0; i < n && i < 16; i++) {
+        if (strncmp(devs[i].id, "replay:", 7) == 0) {
+            found_replay = 1;
+            CHECK(strcmp(devs[i].serial, "REPLAY") == 0);
+        }
+    }
+    CHECK(found_replay);
+
+    pin_test_prepare_dv(s);
+    pin_test_sleep_ms(200); /* let a frame or two flow so stream_kind settles to DV */
+    pin_capture_opts_t opts;
+    pin_capture_opts_defaults(&opts);
+    strncpy(opts.path, "check_output_test", sizeof(opts.path) - 1);
+    opts.format_dv = PIN_FMT_DV_RAW;
+
+    pin_output_check_t chk;
+    memset(&chk, 0, sizeof(chk));
+    chk.size = sizeof(chk);
+    CHECK(pin_check_output(s, &opts, &chk) == PIN_OK);
+    CHECK(!chk.collision);
+    CHECK(chk.free_bytes > 0);
+    CHECK(strcmp(chk.first_path, "check_output_test.dv") == 0);
+
+    FILE *f = fopen("check_output_test.dv", "wb");   /* now create that exact file and check again */
+    CHECK(f);
+    fputc('x', f);
+    fclose(f);
+    memset(&chk, 0, sizeof(chk));
+    chk.size = sizeof(chk);
+    CHECK(pin_check_output(s, &opts, &chk) == PIN_OK);
+    CHECK(chk.collision);
+    CHECK(chk.message[0] != '\0');
+    pin_close(s);
+    remove("check_output_test.dv");
+    printf("OK: replay device serial, no collision on a free name, a collision on an existing file\n");
+}
+
 int main(int argc, char **argv)
 {
     CHECK(argc == 3);
     pin_test_require_fixture(argv[1]);
     pin_test_require_fixture(argv[2]);
     test_commands(argv[1]);
+    test_stop_waiting(argv[1]);
+    test_check_output(argv[1]);
     test_open_fail(argv[1]);
-    test_long_name(argv[1]);
+    test_long_name(argv[2]);
     test_end_of_tape(argv[2]);
     test_cancel_then_close_fail(argv[1]);
-    test_disk_slow_at_end(argv[1]);
+    test_disk_slow_at_end(argv[2]);
     return 0;
 }

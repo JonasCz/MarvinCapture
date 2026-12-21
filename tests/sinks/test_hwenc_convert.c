@@ -18,8 +18,9 @@
 
 /*
  * ctest: sink_hwenc's hand-written pixel conversions (hwenc_convert.c) on small synthetic
- * pictures: YUY2 -> 4:2:2, 4:2:2 and 4:1:1 -> 4:2:0 per field (an interlaced frame: chroma
- * rows never mix the fields) and progressively, 4:2:0 copied, into NV12 and YUV420P alike.
+ * pictures: 4:1:1 (NTSC DV) -> 4:2:0 per field (an interlaced frame: chroma rows never mix
+ * the fields) and progressively, 4:2:2 -> 4:2:0 progressively, 4:2:0 (PAL DV) copied, into NV12
+ * and YUV420P alike. Analog YUY2 -> 4:2:2 -> 4:2:0 per field is test_hwenc_sink's pixel check.
  */
 
 #include "test_util.h"
@@ -135,24 +136,6 @@ static void from_420(enum AVPixelFormat df)
     av_frame_free(&d);
 }
 
-static void yuyv(void)
-{
-    uint8_t buf[W * H * 2];
-    for (int i = 0; i < W * H * 2; i++)
-        buf[i] = (uint8_t)(i * 13 + 5);
-    AVFrame *d = frame(AV_PIX_FMT_YUV422P, W, H);
-    pin_hwenc_yuyv_to_422p(buf, W, H, d);
-    for (int y = 0; y < H; y++)
-        for (int x = 0; x < W / 2; x++) {
-            const uint8_t *p = buf + y * W * 2 + 4 * x;
-            CHECK(d->data[0][y * d->linesize[0] + 2 * x] == p[0]);
-            CHECK(d->data[1][y * d->linesize[1] + x] == p[1]);
-            CHECK(d->data[0][y * d->linesize[0] + 2 * x + 1] == p[2]);
-            CHECK(d->data[2][y * d->linesize[2] + x] == p[3]);
-        }
-    av_frame_free(&d);
-}
-
 static void refuses(void)
 {
     AVFrame *s = frame(AV_PIX_FMT_YUV422P, W, H), *d = frame(AV_PIX_FMT_NV12, W, H);
@@ -175,13 +158,11 @@ int main(void)
 {
     const enum AVPixelFormat outs[2] = { AV_PIX_FMT_NV12, AV_PIX_FMT_YUV420P };
     for (int o = 0; o < 2; o++) {
-        for (int fa = 0; fa < 2; fa++) {
-            full_height(AV_PIX_FMT_YUV422P, 1, outs[o], fa);
+        full_height(AV_PIX_FMT_YUV422P, 1, outs[o], 0);   /* the per-field one is in test_hwenc_sink */
+        for (int fa = 0; fa < 2; fa++)
             full_height(AV_PIX_FMT_YUV411P, 2, outs[o], fa);
-        }
         from_420(outs[o]);
     }
-    yuyv();
     refuses();
     printf("test_hwenc_convert: ok\n");
     return 0;

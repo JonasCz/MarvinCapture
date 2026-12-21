@@ -17,8 +17,8 @@
  */
 
 /*
- * pout_cip against the IEC 61883 text (docs/datasheets/dv-standards/md/iec61883). It adds to
- * test_pout_cip.c, which checks byte values, payload copy and packet counts per frame:
+ * pout_cip against the IEC 61883 text (docs/datasheets/dv-standards/md/iec61883), plus the payload
+ * copy and the refusals of malformed frames:
  *
  * - every CIP header decoded bit by bit per 61883-1 6.2.1 Figure 5 (EOH/Form, SID, DBS, FN,
  *   QPC, SPH, rsv, DBC; FMT, FDF, SYT), with the per-format values of 61883-2 5.4/5.5 (DV)
@@ -39,7 +39,8 @@
  *   T_M + (T_M+1 - T_M) * n / K, transmission_delay_limit 450 us;
  * - HDV source packet headers (61883-1 Figure 6, Table 3): 7 reserved bits 0, cycle count
  *   0..7999, offset 0..3071, cycle count = send cycle + delay, strictly increasing over the
- *   whole stream, and within a bounded distance of a constant-rate schedule.
+ *   whole stream, and within a bounded distance of a constant-rate schedule;
+ * - payload byte for byte, refusals, NTSC 3000-frame cycle total (test_payload_and_refusals).
  */
 
 #include "pout_cip.h"
@@ -359,6 +360,89 @@ static void test_sid(void)
     free(frame);
 }
 
+/* Payload and refusals (what the byte-value test of the earlier test_pout_cip.c checked): the data
+ * packets carry the frame / TS packets byte for byte, in order, behind the SPH of each source packet;
+ * lengths that fit no packetisation are refused; a failing callback ends the frame; and the NTSC
+ * cadence adds up exactly over a long run (3000 frames = 800800 cycles). */
+typedef struct {
+    uint8_t *buf;
+    size_t n;
+    int hdv;
+} pay_t;
+
+static int pay_cb(void *user, const uint8_t *pkt, unsigned len)
+{
+    pay_t *a = (pay_t *)user;
+    if (len <= 8)
+        return 0;
+    if (!a->hdv) {
+        memcpy(a->buf + a->n, pkt + 8, len - 8);
+        a->n += len - 8;
+    } else {
+        for (unsigned o = 8; o + 192 <= len; o += 192) {
+            memcpy(a->buf + a->n, pkt + o + 4, 188); /* behind the 4-byte source packet header */
+            a->n += 188;
+        }
+    }
+    return 0;
+}
+
+static int fail_cb(void *u, const uint8_t *p, unsigned l)
+{
+    (void)u; (void)p; (void)l;
+    return 1;
+}
+
+static int null_cb(void *u, const uint8_t *p, unsigned l)
+{
+    (void)u; (void)p; (void)l;
+    return 0;
+}
+
+static void test_payload_and_refusals(void)
+{
+    for (int pal = 0; pal <= 1; pal++) {
+        size_t len = pal ? POUT_CIP_DV_FRAME_PAL : POUT_CIP_DV_FRAME_NTSC;
+        uint8_t *frame = make_dv(len), *out = (uint8_t *)malloc(len);
+        pout_cip_t c;
+        pout_cip_init(&c, POUT_CIP_DV, pal, 0x2A);
+        pay_t a = { out, 0, 0 };
+        CHECK(pout_cip_frame(&c, frame, len, pay_cb, &a) > 0);
+        CHECK(a.n == len && memcmp(out, frame, len) == 0); /* DV: the frame, byte for byte */
+        CHECK(pout_cip_frame(&c, frame, len - 480, null_cb, NULL) < 0);                          /* short frame */
+        CHECK(pout_cip_frame(&c, frame, pal ? POUT_CIP_DV_FRAME_NTSC : POUT_CIP_DV_FRAME_PAL, null_cb, NULL) < 0);
+        CHECK(pout_cip_frame(&c, frame, len, fail_cb, NULL) < 0);                                /* callback fails */
+        free(frame);
+        free(out);
+    }
+
+    static uint8_t ts[960 * 188], out[960 * 188];
+    for (unsigned i = 0; i < sizeof ts; i++)
+        ts[i] = (i % 188) ? (uint8_t)(i * 13 + i / 188) : 0x47;
+    pout_cip_t h;
+    pout_cip_init(&h, POUT_CIP_HDV, 1, 5);
+    const unsigned counts[] = { 0, 1, 100, 400, 700 };
+    for (unsigned t = 0; t < sizeof counts / sizeof *counts; t++) {
+        pay_t a = { out, 0, 1 };
+        CHECK(pout_cip_frame(&h, ts, (size_t)counts[t] * 188, pay_cb, &a) > 0);
+        CHECK(a.n == (size_t)counts[t] * 188 && memcmp(out, ts, a.n) == 0);
+    }
+    CHECK(pout_cip_frame(&h, ts, 100, null_cb, NULL) < 0);                          /* not a multiple of 188 */
+    CHECK(pout_cip_frame(&h, ts, (size_t)961 * 188, null_cb, NULL) < 0);            /* > 3 per cycle */
+    CHECK(pout_cip_max_packet() == 584);
+
+    static uint8_t nt[POUT_CIP_DV_FRAME_NTSC];
+    pout_cip_t n;
+    pout_cip_init(&n, POUT_CIP_DV, 0, 1);
+    unsigned long cycles = 0;
+    for (int fr = 0; fr < 3000; fr++) {
+        int k = pout_cip_frame(&n, nt, sizeof nt, null_cb, NULL);
+        CHECK(k == 266 || k == 267);
+        cycles += (unsigned long)k;
+    }
+    CHECK(cycles == 800800); /* 3000 frames * 8000 * 1001 / 30000 */
+}
+
 /*
  * HDV at a constant TS packet rate (bits per second); the caller hands in the TS packets
  * that fall in each frame period from an exact accumulator, as a CBR source would.
@@ -474,6 +558,7 @@ int main(void)
     test_dv_blank_between(1);
     test_dv_blank_between(0);
     test_sid();
+    test_payload_and_refusals();
     /* HDV: HDV1 720p ~19.7 Mbit/s, HDV2 1080i 25 Mbit/s TS, and 3 per cycle (the maximum) */
     test_hdv(1, 19700000ul, 7900, 60);
     test_hdv(0, 19700000ul, 0, 60);

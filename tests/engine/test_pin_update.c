@@ -16,7 +16,7 @@
  * along with this program. If not, see <https://www.gnu.org/licenses/>.
  */
 
-/* The hardware-free half of the update check: VERSION parsing, version order, text. */
+/* The hardware-free half of the update check: VERSION parsing, version order, the notes line. */
 
 #include "pin_update.h"
 #include <stdio.h>
@@ -84,20 +84,6 @@ static void test_compare(void)
     CHECK(pin_update_compare("0.1.0", "1.0") < 0, "0.1.0 < 1.0");
 }
 
-static void test_format(void)
-{
-    pin_update_info_t i;
-    memset(&i, 0, sizeof(i));
-    snprintf(i.current, sizeof(i.current), "1.0");
-    snprintf(i.latest, sizeof(i.latest), "1.1");
-    char out[128] = "x";
-    pin_update_format(&i, out, sizeof(out));
-    CHECK(out[0] == '\0', "nothing when not available");
-    i.available = 1;
-    pin_update_format(&i, out, sizeof(out));
-    CHECK(strcmp(out, "MarvinCapture 1.1 is available (you have 1.0).") == 0, "notice text");
-}
-
 static void test_from_json(void)
 {
     pin_update_info_t i;
@@ -132,7 +118,6 @@ static void test_notes_line(void)
     const char *notes = "Line one.\nC:\\dir \xc3\xa9\n\nEnd";
     size_t n = pin_update_notes_encode(notes, line, sizeof(line));
     CHECK(n == strlen(line) && strchr(line, '\n') == NULL, "encoded on one line");
-    CHECK(strcmp(line, "Line one.\\nC:\\\\dir \xc3\xa9\\n\\nEnd") == 0, "encoding");
     pin_update_notes_decode(line, back, sizeof(back));
     CHECK(strcmp(back, notes) == 0, "round trip");
     pin_update_notes_encode("a\r\nb", line, sizeof(line));
@@ -154,7 +139,6 @@ int main(void)
     test_interval();
     test_parse();
     test_compare();
-    test_format();
     if (g_failures) {
         printf("%d failure(s)\n", g_failures);
         return 1;

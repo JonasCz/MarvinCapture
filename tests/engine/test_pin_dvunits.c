@@ -17,10 +17,11 @@
  */
 
 /* pin_dvunits: the session's units from a synthesized dv image stream (pin_dvsynth -> pin_fpkt ->
- * pin_dvunits): DV frames whole and exact, a frame joined in the middle and a half frame at the end
- * dropped, a 1394 loss reported with its whole frames, a USB loss; HDV pictures split at the video
- * PES starts with the PAT / PMT unit first (write only), the picture in progress dropped at the end,
- * a move to another video PID; discard calls nothing. */
+ * pin_dvunits): a frame joined in the middle and a half frame at the end dropped, empty packets and
+ * zero-filled DIF blocks make no phantom frame; HDV pictures split at the video PES starts with the
+ * PAT / PMT unit first (write only), the picture in progress dropped at the end, a move to another
+ * video PID; discard calls nothing. (Whole DV frames and a 1394 loss run end to end in
+ * test_replay_dv_baseline and test_replay_dv_loss.) */
 
 #include "pin_dvunits.h"
 #include "pin_dvsynth.h"
@@ -157,27 +158,6 @@ static unsigned dv_frame(uint8_t *f, unsigned fr, int pal)
 
 static uint8_t F[144000];
 
-static void test_dv_clean(void)
-{
-    pin_dvsynth_config_t cfg = { 0 };
-    cfg.xfer_packets = 8;
-    rx_t *x = rx_new(&cfg);
-    for (unsigned i = 0; i < 5; i++)
-        pin_dvsynth_dv_frame(x->s, F, dv_frame(F, i, 1));
-    pin_dvsynth_flush(x->s);
-    pin_dvunits_finish(x->u);
-    CHECKEQ(x->dv, 5, "DV: 5 frames");
-    CHECKEQ(x->writes, 5, "DV: 5 writes");
-    int exact = 1;
-    for (unsigned i = 0; i < 5 && i < x->writes; i++)
-        exact &= x->wlen[i] == 144000 && dv_frame(F, i, 1) && !memcmp(x->wdata[i], F, 144000);
-    CHECK(exact, "DV: frames exact");
-    CHECKEQ(x->loss_calls, 0, "DV: no loss");
-    CHECK(pin_dvunits_format(x->u) == PIN_DVUNITS_FMT_DV, "DV: format");
-    printf("ok DV: 5 PAL frames whole and exact\n");
-    rx_free(x);
-}
-
 static void test_dv_join_and_tail(void)
 {
     pin_dvsynth_config_t cfg = { 0 };
@@ -193,39 +173,6 @@ static void test_dv_join_and_tail(void)
     CHECK(x->writes >= 1 && dv_frame(F, 1, 0) && !memcmp(x->wdata[0], F, 120000), "join + tail: frame 1 first");
     CHECKEQ(pin_dvunits_stats(x->u)->dv_dropped_partial, 2, "join + tail: two partial frames dropped");
     printf("ok DV: a frame joined in the middle and a half frame at the end are dropped\n");
-    rx_free(x);
-}
-
-static void test_dv_loss(void)
-{
-    pin_dvsynth_config_t cfg = { 0 };
-    cfg.drop_iso_at = 400;         /* frame 1, packet 100 .. */
-    cfg.drop_iso_n = 800;          /* .. to the end of frame 3: frames 2 and 3 never arrive */
-    rx_t *x = rx_new(&cfg);
-    for (unsigned i = 0; i < 8; i++)
-        pin_dvsynth_dv_frame(x->s, F, dv_frame(F, i, 1));
-    pin_dvsynth_flush(x->s);
-    pin_dvunits_finish(x->u);
-    CHECKEQ(x->loss_calls, 1, "1394 loss: reported once");
-    CHECKEQ(x->loss_frames, 2, "1394 loss: 2 whole frames");
-    CHECKEQ(x->loss_blocks, 800, "1394 loss: 800 packets (data blocks)");
-    printf("ok DV: a 1394 loss of 800 packets is 2 whole frames lost (%u frames out)\n", x->dv);
-    rx_free(x);
-}
-
-static void test_usb_loss(void)
-{
-    pin_dvsynth_config_t cfg = { 0 };
-    cfg.drop_usb_at = 300;
-    cfg.drop_usb_n = 1;
-    rx_t *x = rx_new(&cfg);
-    for (unsigned i = 0; i < 6; i++)
-        pin_dvsynth_dv_frame(x->s, F, dv_frame(F, i, 1));
-    pin_dvsynth_flush(x->s);
-    pin_dvunits_finish(x->u);
-    CHECKEQ(pin_dvunits_stats(x->u)->usb_losses, 1, "USB loss: reported");
-    CHECK(pin_dvunits_stats(x->u)->dv_partial >= 1, "USB loss: a partial frame");
-    printf("ok DV: a USB loss gives a partial frame (%u frames out)\n", x->dv);
     rx_free(x);
 }
 
@@ -411,10 +358,7 @@ static void test_discard(void)
 
 int main(void)
 {
-    test_dv_clean();
     test_dv_join_and_tail();
-    test_dv_loss();
-    test_usb_loss();
     test_dv_source_end();
     test_hdv();
     test_discard();

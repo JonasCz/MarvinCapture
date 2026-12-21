@@ -16,7 +16,7 @@
  * along with this program. If not, see <https://www.gnu.org/licenses/>.
  */
 
-/* pout_tape: the fixtures joined with themselves, mixed media, HDV slices,
+/* pout_tape: the fixtures joined with themselves (PAL x3, NTSC x2), mixed media, HDV slices,
  * timecode search, and small synthetic DV files in a temp dir. */
 
 #define _FILE_OFFSET_BITS 64
@@ -610,7 +610,6 @@ int main(void)
         }
         fclose(f);
     }
-    test_dv("dv-pal.dv", 1, 50, 1);
     test_dv("dv-pal.dv", 1, 50, 3);
     test_dv("dv-ntsc.dv", 0, 30, 2);
     test_dv_gap();

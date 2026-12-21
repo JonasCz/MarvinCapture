@@ -22,9 +22,10 @@
  * (made by FFmpeg's DV muxer at test time, and a camera's recording when
  * one is there). This is the actual correctness check for the
  * shuffle/expansion dv_audio.h documents as "transcribed from FFmpeg,
- * validated against real captures"; tests/engine/test_dv_audio.c only
- * checks the algorithm is *wired up* correctly (synthetic data at
- * hand-picked shuffle-table positions).
+ * validated against real captures". It also holds a few synthetic-frame
+ * cases FFmpeg's muxer can't produce: 12-bit audio (pair routing of a
+ * 4-channel frame, the second half of a 2-channel one ignored), a frame
+ * without an AAUX pack, and a bad buffer length.
  *
  * Method, per real DV frame in the file: run it through dv_audio_extract()
  * and, separately, through FFmpeg's "dv" demuxer opened on just that one
@@ -54,6 +55,7 @@
  */
 
 #include "dv_audio.h"
+#include "dv_subcode.h"
 #include "../test_fixture.h"
 
 #include <libavformat/avformat.h>
@@ -71,6 +73,177 @@ static int g_failures = 0;
             g_failures++;                                                    \
         }                                                                    \
     } while (0)
+
+/* ---- Synthetic frames: the cases FFmpeg's muxer can't make (12-bit audio) and the
+ * rejects of dv_audio_extract(). The 16-bit deshuffle itself is what the files below
+ * check against FFmpeg. ---- */
+
+static uint8_t *block_at(uint8_t *frame, unsigned seq, unsigned block_in_seq)
+{
+    return frame + (size_t)seq * DV_SEQ_SIZE + (size_t)block_in_seq * DV_BLOCK_SIZE;
+}
+
+/* Real audio block position: 6 header/subcode/VAUX blocks, then AV
+ * sequence j's audio block at 6 + j*16 (see dv_audio.c's file header and
+ * dv_subcode.c's layout_section(), which documents the same real layout). */
+static uint8_t *audio_block(uint8_t *frame, unsigned seq, unsigned j)
+{
+    return block_at(frame, seq, 6 + j * 16);
+}
+
+static size_t build_ntsc_skeleton(uint8_t *frame, int stype, int quant, int freq_code)
+{
+    size_t len = (size_t)DV_SEQ_COUNT_NTSC * DV_SEQ_SIZE;
+    memset(frame, 0xFF, len);
+
+    for (unsigned s = 0; s < DV_SEQ_COUNT_NTSC; s++) {
+        uint8_t *hdr = block_at(frame, s, 0);
+        hdr[0] = 0x00; /* section 0: header */
+        hdr[3] = 0x00; /* DSF = 0 -> NTSC */
+        for (unsigned j = 0; j < 9; j++)
+            audio_block(frame, s, j)[0] = 0x60; /* section 3: audio */
+    }
+
+    /* AAUX SOURCE pack (0x50) in sequence 0's first audio block: PC1=smpls
+     * (0 here, so the *minimum* sample count for this rate applies), PC3
+     * (offset 6) = STYPE, PC4 (offset 7) = SMP<<3 | QU. */
+    uint8_t *first_audio = audio_block(frame, 0, 0);
+    first_audio[3] = 0x50;
+    first_audio[4] = 0x00; /* PC1: smpls = 0 */
+    first_audio[5] = 0x00; /* PC2 */
+    first_audio[6] = (uint8_t)stype;
+    first_audio[7] = (uint8_t)((freq_code << 3) | quant);
+    return len;
+}
+
+static void test_no_audio_pack_is_not_an_error(void)
+{
+    static uint8_t frame[(size_t)DV_SEQ_COUNT_NTSC * DV_SEQ_SIZE];
+    memset(frame, 0xFF, sizeof(frame));
+    dv_audio_pcm_t pcm;
+    int rc = dv_audio_extract(frame, sizeof(frame), &pcm);
+    CHECK(rc == 0, "a frame with no AAUX SOURCE pack is not treated as malformed");
+    CHECK(!pcm.valid, "pcm.valid is 0 when no usable audio info was found");
+    CHECK(pcm.pair1_samples == 0, "no samples produced");
+}
+
+static void test_bad_length_rejected(void)
+{
+    uint8_t tiny[100] = { 0 };
+    dv_audio_pcm_t pcm;
+    CHECK(dv_audio_extract(tiny, sizeof(tiny), &pcm) == -1,
+          "a non-multiple-of-DV_SEQ_SIZE buffer is rejected");
+    CHECK(dv_audio_extract(NULL, 0, &pcm) == -1, "NULL/zero-length is rejected");
+}
+
+/* 4-channel 12-bit nonlinear: STYPE=2, QU=1. Only checks that the two
+ * pairs land in the right *buffer* (pair1 vs pair2) via a segment from
+ * each half and a couple of hand-picked 12-bit codes -- the expansion
+ * curve itself isn't independently re-derived here (see dv_audio.h: it's
+ * transcribed, not re-verified, against real 12-bit tape audio). */
+static void test_12bit_4channel_pair_routing(void)
+{
+    static uint8_t frame[(size_t)DV_SEQ_COUNT_NTSC * DV_SEQ_SIZE];
+    build_ntsc_skeleton(frame, 0x02 /* 4ch */, 1 /* 12-bit */, 2 /* 32000 */);
+
+    const uint16_t code_a = 0x123, code_b = 0x0AB;
+    uint8_t g0 = (uint8_t)(code_a >> 4);
+    uint8_t g1 = (uint8_t)(((code_a & 0xF) << 4) | (code_b >> 8));
+    uint8_t g2 = (uint8_t)(code_b & 0xFF);
+
+    for (unsigned i = 0; i < DV_SEQ_COUNT_NTSC; i++) {
+        for (unsigned j = 0; j < 9; j++) {
+            uint8_t *payload = audio_block(frame, i, j) + 8;
+            for (int g = 0; g < 24; g++) {
+                payload[g * 3 + 0] = g0;
+                payload[g * 3 + 1] = g1;
+                payload[g * 3 + 2] = g2;
+            }
+        }
+    }
+
+    dv_audio_pcm_t pcm;
+    int rc = dv_audio_extract(frame, sizeof(frame), &pcm);
+    CHECK(rc == 0, "dv_audio_extract succeeds on a 4-channel frame");
+    CHECK(pcm.valid, "AAUX SOURCE pack recognised (4ch)");
+    CHECK(pcm.sample_rate == 32000, "sample rate decoded as 32000");
+    CHECK(pcm.four_channel, "4-channel mode recognised");
+    CHECK(pcm.pair1_samples > 0 && pcm.pair2_samples > 0, "both pairs produced samples");
+
+    /* Same pair of codes (L=code_a, R=code_b) everywhere -> every L slot
+     * (even index) in each pair should carry one consistent value and
+     * every R slot (odd index) another -- checked per parity rather than
+     * expecting a single value overall, since L and R differ. */
+    int mismatch1_even = 0, mismatch1_odd = 0, mismatch2_even = 0, mismatch2_odd = 0;
+    int16_t even1 = 0, odd1 = 0, even2 = 0, odd2 = 0;
+    int have_even1 = 0, have_odd1 = 0, have_even2 = 0, have_odd2 = 0;
+    for (int i = 0; i < pcm.pair1_samples * 2; i++) {
+        if (pcm.pair1[i] == 0) continue;
+        if (i % 2 == 0) {
+            if (!have_even1) { even1 = pcm.pair1[i]; have_even1 = 1; }
+            else if (pcm.pair1[i] != even1) mismatch1_even++;
+        } else {
+            if (!have_odd1) { odd1 = pcm.pair1[i]; have_odd1 = 1; }
+            else if (pcm.pair1[i] != odd1) mismatch1_odd++;
+        }
+    }
+    for (int i = 0; i < pcm.pair2_samples * 2; i++) {
+        if (pcm.pair2[i] == 0) continue;
+        if (i % 2 == 0) {
+            if (!have_even2) { even2 = pcm.pair2[i]; have_even2 = 1; }
+            else if (pcm.pair2[i] != even2) mismatch2_even++;
+        } else {
+            if (!have_odd2) { odd2 = pcm.pair2[i]; have_odd2 = 1; }
+            else if (pcm.pair2[i] != odd2) mismatch2_odd++;
+        }
+    }
+    CHECK(have_even1 && have_odd1 && have_even2 && have_odd2,
+          "both pairs have both L and R samples");
+    CHECK(mismatch1_even == 0 && mismatch1_odd == 0, "pair1's L/R values are each consistent");
+    CHECK(mismatch2_even == 0 && mismatch2_odd == 0, "pair2's L/R values are each consistent");
+    CHECK(even1 == even2 && odd1 == odd2, "pair1 and pair2 decoded the same codes identically");
+    printf("OK: 4-channel 12-bit routing: L=%d R=%d in both pairs\n", even1, odd1);
+}
+
+/* 12-bit nonlinear in 2-channel mode: only the first half of the segments carries audio (one
+ * stereo pair). The second half must neither be read for a pair 2 nor be taken for more of
+ * pair 1: its codes (and the shuffle rows past the table it would index) stay out. */
+static void test_12bit_2channel_second_half_ignored(void)
+{
+    static uint8_t frame[(size_t)DV_SEQ_COUNT_NTSC * DV_SEQ_SIZE];
+    build_ntsc_skeleton(frame, 0x00 /* 2ch */, 1 /* 12-bit */, 0 /* 48000: 12-bit at 32 kHz would be 4-channel */);
+
+    const uint16_t code_a = 0x123, code_b = 0x0AB;    /* the first half */
+    const uint16_t code_c = 0x7F1, code_d = 0x5C3;    /* the second half */
+    for (unsigned i = 0; i < DV_SEQ_COUNT_NTSC; i++) {
+        uint16_t l = i < DV_SEQ_COUNT_NTSC / 2 ? code_a : code_c;
+        uint16_t r = i < DV_SEQ_COUNT_NTSC / 2 ? code_b : code_d;
+        for (unsigned j = 0; j < 9; j++) {
+            uint8_t *payload = audio_block(frame, i, j) + 8;
+            for (int g = 0; g < 24; g++) {
+                payload[g * 3 + 0] = (uint8_t)(l >> 4);
+                payload[g * 3 + 1] = (uint8_t)(r >> 4);
+                payload[g * 3 + 2] = (uint8_t)(((l & 0xF) << 4) | (r & 0xF));
+            }
+        }
+    }
+
+    dv_audio_pcm_t pcm;
+    CHECK(dv_audio_extract(frame, sizeof(frame), &pcm) == 0, "dv_audio_extract succeeds on a 2-channel 12-bit frame");
+    CHECK(pcm.valid && !pcm.four_channel && pcm.pair2_samples == 0, "one pair");
+    int16_t a = 0, b = 0;
+    int seen_a = 0, seen_b = 0, foreign = 0;
+    for (int i = 0; i < pcm.pair1_samples * 2; i += 2) {
+        if (pcm.pair1[i] == 0 && pcm.pair1[i + 1] == 0)
+            continue;
+        if (!seen_a) { a = pcm.pair1[i]; b = pcm.pair1[i + 1]; seen_a = 1; }
+        if (pcm.pair1[i] != a || pcm.pair1[i + 1] != b)
+            foreign++;
+        seen_b++;
+    }
+    CHECK(seen_a && seen_b > 0, "pair 1 has samples");
+    CHECK(foreign == 0, "no sample of the second half of the segments reached pair 1");
+}
 
 typedef struct { const uint8_t *base; size_t size, pos; } mem_ctx_t;
 
@@ -291,6 +464,11 @@ int main(int argc, char **argv)
         return 1;
     }
 
+    test_no_audio_pack_is_not_an_error();
+    test_bad_length_rejected();
+    test_12bit_4channel_pair_routing();
+    test_12bit_2channel_second_half_ignored();
+
     /* The files made at test time must be there (no ffmpeg: skip, or fail
      * when CI is set); the ones after --optional only when present. */
     int optional = 0;
@@ -300,7 +478,7 @@ int main(int argc, char **argv)
             continue;
         }
         if (!optional && !pin_test_have_fixture(argv[i]))
-            return 0;
+            return g_failures ? 1 : 0;
     }
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--optional") == 0)

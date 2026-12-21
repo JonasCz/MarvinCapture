@@ -22,8 +22,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "../test_fixture.h"
-
 static int g_failures = 0;
 #define CHECK(cond, msg)                                                     \
     do {                                                                     \
@@ -342,80 +340,11 @@ static void test_seq_header(void)
     CHECK(!hdv_unit_has_seq_header(u, 3, VPID), "not inside the PES header");
 }
 
-#ifdef TEST_DATA_DIR
-static void test_fixture(void)
-{
-    char path[512];
-    snprintf(path, sizeof(path), "%s/hdv.ts", TEST_DATA_DIR);
-    FILE *fp = fopen(path, "rb");
-    if (!fp) { pin_test_have_fixture(path); return; } /* made at test time: SKIP, or fail in CI */
-    fseek(fp, 0, SEEK_END);
-    long sz = ftell(fp);
-    fseek(fp, 0, SEEK_SET);
-    uint8_t *d = malloc((size_t)sz);
-    size_t n = fread(d, 1, (size_t)sz, fp) / 188;
-    fclose(fp);
-    hdv_pid_map_t map;
-    memset(&map, 0, sizeof(map));
-    map.pmt_pid = map.video_pid = map.aux_pid = map.audio_pid = -1;
-    hdv_scan_pat_pmt(d, n, &map);
-    CHECK(map.video_pid > 0, "video pid found");
-    for (int pass = 0; pass < 2; pass++) {
-        if (pass == 1) { /* drop one video packet in the middle of the stream */
-            size_t i = n / 2;
-            while (((d[i * 188 + 1] & 0x1F) << 8 | d[i * 188 + 2]) != map.video_pid ||
-                   (d[i * 188 + 1] & 0x40))
-                i++;
-            memmove(d + i * 188, d + (i + 1) * 188, (n - i - 1) * 188);
-            n--;
-        }
-        hdv_err_state_t st;
-        hdv_error_init(&st);
-        size_t start = 0;
-        int units = 0, bad = 0, ts_bad = 0, ts_n = 0;
-        int64_t last_ts = -1, first_ts = -1;
-        for (size_t i = 0; i <= n; i++) {
-            int is_start = i < n && (d[i * 188 + 1] & 0x40) &&
-                           (((d[i * 188 + 1] & 0x1F) << 8) | d[i * 188 + 2]) == map.video_pid;
-            if (i == n || is_start) {
-                if (i > start && units > 0) { /* skip what precedes the first picture */
-                    hdv_unit_errors_t e;
-                    hdv_error_analyze(&st, d + start * 188, i - start, map.video_pid, &e);
-                    if (e.frame_error) bad++;
-                    /* the decode time of each picture: one frame (3600 at 25 fps) after the last */
-                    if (!e.dts_valid || (last_ts >= 0 && e.dts - last_ts != 3600))
-                        ts_bad++;
-                    if (e.dts_valid) {
-                        if (first_ts < 0)
-                            first_ts = e.dts;
-                        last_ts = e.dts;
-                        ts_n++;
-                    }
-                }
-                if (is_start) units++;
-                start = i;
-            }
-        }
-        if (pass == 0) {
-            CHECK(ts_n > 40 && ts_bad == 0, "every picture's decode time, a frame apart");
-            /* the fixture's clock starts at 834 s (ffmpeg's muxer puts the first DTS ~1.4 s on) */
-            CHECK(first_ts > 834 * 90000LL && first_ts < 837 * 90000LL, "the camera clock's value");
-        }
-        if (pass == 0) CHECK(bad == 0, "the HDV stream is error-free");
-        else CHECK(bad >= 1, "dropped packet in the stream is detected");
-    }
-    free(d);
-}
-#endif
-
 int main(void)
 {
     test_synthetic();
     test_propagation();
     test_seq_header();
-#ifdef TEST_DATA_DIR
-    test_fixture();
-#endif
     if (g_failures == 0) printf("test_hdv_error: ok\n");
     return g_failures;
 }

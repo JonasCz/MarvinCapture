@@ -20,10 +20,11 @@
  * 10 x 150, six blocks per 61883-2 packet, empty packets dropped by the image), HDV source packets
  * (61883-4: DBS 6, FN 3, SPH), encoded as the image does (first record full, compact while the CIP
  * is as expected, full on a change or a DBC break, type 3 after a bad status), cut into 512-byte
- * packets and fed through pin_fpkt. Covered: byte-exact frames, a 1394-side loss (DBC break with
- * the number of blocks, partial frame), a USB-side loss (pin_dvrec_loss, unknown DBC, partial frame,
- * no false break), the frame header lost, a bad status, DV -> HDV -> DV, byte-swapped CIP, compact
- * records before any CIP.
+ * packets and fed through pin_fpkt. Covered: a USB-side loss (pin_dvrec_loss, unknown DBC, partial
+ * frame, no false break), the frame header lost, a bad status, a FIFO overflow, a loss of many frames
+ * in one event, IR restarts and capture edges, a bus reset, byte-swapped CIP, compact records before
+ * any CIP. (Whole frames byte for byte, DV -> HDV -> DV and a 1394-side loss of a few packets run end
+ * to end in test_replay_dv_baseline, test_replay_mixed_kind and test_replay_dv_loss.)
  *
  * With a path argument: reads a packet file as the HDL simulation writes it ("P <ep 2|6> <cycle>
  * <hex>", fpga/sim/out/dv/ir/dv_packets.txt from tb_dv_ir.v) and prints what pin_dvrec makes of
@@ -246,62 +247,6 @@ static pin_dvrec_t *mk(void)
     memset(&S, 0, sizeof(S));
     pin_dvrec_config_t c = { NULL, on_frame, on_ts, on_event, &S };
     return pin_dvrec_new(&c);
-}
-
-static void test_dv_clean(int pal)
-{
-    pin_dvrec_t *r = mk();
-    src_t s;
-    src_init(&s, r);
-    for (unsigned fr = 0; fr < 3; fr++)
-        src_dv_frame(&s, fr, pal, lose_none);
-    pk_flush(&s.pk);
-    pin_dvrec_flush(r);
-    const pin_dvrec_stats_t *st = pin_dvrec_stats(r);
-    unsigned np = (pal ? 12u : 10u) * 25;
-    CHECKEQ(S.nframes, 3, "clean DV: frames");
-    static uint8_t f[PIN_DVREC_FRAME_MAX];
-    for (unsigned fr = 0; fr < 3; fr++) {
-        dv_frame(f, fr, pal);
-        CHECKEQ(S.flen[fr], np * 480, "clean DV: frame length");
-        CHECK(!memcmp(S.frames[fr], f, np * 480), "clean DV: frame bytes");
-        CHECKEQ(S.missing[fr], 0, "clean DV: missing blocks");
-        CHECKEQ(S.flags[fr], pal ? PIN_DVREC_FRAME_50 : 0, "clean DV: flags");
-    }
-    CHECKEQ(st->full, 1, "clean DV: one full CIP");
-    CHECKEQ(st->compact, 3 * np - 1, "clean DV: compact records");
-    CHECKEQ(st->dbc_breaks + st->bad_records + st->dif_bad_ids, 0, "clean DV: no errors");
-    CHECKEQ(S.ev[PIN_DVREC_EV_FORMAT], 1, "clean DV: one format event");
-    /* overhead: record headers + the one CIP over the data */
-    CHECKEQ(st->record_bytes + 2 * st->records - st->data_bytes, 2 * 3 * np + 8, "clean DV: framing bytes");
-    printf("ok clean DV (%s): 3 frames byte-exact, %llu records, 1 full\n", pal ? "PAL" : "NTSC",
-           (unsigned long long)st->records);
-    pin_fpkt_free(s.pk.f);
-    pin_dvrec_free(r);
-}
-
-static void test_dv_loss_1394(void)
-{
-    pin_dvrec_t *r = mk();
-    src_t s;
-    src_init(&s, r);
-    for (unsigned fr = 0; fr < 3; fr++)
-        src_dv_frame(&s, fr, 1, lose_1394);
-    pk_flush(&s.pk);
-    pin_dvrec_flush(r);
-    const pin_dvrec_stats_t *st = pin_dvrec_stats(r);
-    CHECKEQ(st->dbc_breaks, 1, "1394 loss: one DBC break");
-    CHECKEQ(S.blocks_lost, 6, "1394 loss: 6 data blocks (packets)");
-    CHECKEQ(st->full, 2, "1394 loss: a full CIP after the break");
-    CHECKEQ(S.nframes, 3, "1394 loss: frames");
-    CHECKEQ(S.missing[1], 36, "1394 loss: 36 DIF blocks missing in frame 1");
-    CHECK(S.flags[1] & PIN_DVREC_FRAME_PARTIAL, "1394 loss: partial");
-    CHECKEQ(S.missing[0] + S.missing[2], 0, "1394 loss: the other frames whole");
-    CHECKEQ(st->packets_lost, 6, "1394 loss: 6 packets resolved");
-    CHECKEQ(st->frames_lost + st->frame_splits + st->breaks_unresolved, 0, "1394 loss: no frame split");
-    pin_fpkt_free(s.pk.f);
-    pin_dvrec_free(r);
-    printf("ok 1394-side loss: DBC break of 6 blocks, frame 1 partial (36 DIF blocks)\n");
 }
 
 static void test_dv_loss_usb(void)
@@ -655,51 +600,6 @@ static void test_bus_reset(void)
     printf("ok bus reset: the gap after a signalled reset counted apart (frames not received, cut / resumed frames)\n");
 }
 
-static void src_hdv(src_t *s, unsigned npk, unsigned *tsn)
-{
-    for (unsigned k = 0; k < npk; k++) {
-        unsigned n = 1 + k % 3;
-        uint8_t data[3 * 192], cip[8];
-        for (unsigned j = 0; j < n; j++) {
-            uint8_t *sp = data + 192 * j;
-            uint32_t sph = 0x01000000u | *tsn;
-            sp[0] = (uint8_t)(sph >> 24); sp[1] = (uint8_t)(sph >> 16); sp[2] = (uint8_t)(sph >> 8); sp[3] = (uint8_t)sph;
-            sp[4] = 0x47; sp[5] = (uint8_t)(*tsn >> 8); sp[6] = (uint8_t)*tsn;
-            for (unsigned i = 7; i < 192; i++)
-                sp[i] = (uint8_t)(i + *tsn);
-            (*tsn)++;
-        }
-        cip_make(cip, 6, 3, 1, 0x20, 0x00, s->dbc, 0xffff);
-        src_packet(s, cip, data, 192 * n, 0);
-        s->dbc = (s->dbc + 8 * n) & 0xff;
-    }
-}
-
-static void test_format_switch(void)
-{
-    pin_dvrec_t *r = mk();
-    src_t s;
-    src_init(&s, r);
-    unsigned tsn = 0;
-    src_dv_frame(&s, 0, 1, lose_none);
-    src_hdv(&s, 30, &tsn);
-    src_dv_frame(&s, 1, 0, lose_none);
-    pk_flush(&s.pk);
-    pin_dvrec_flush(r);
-    const pin_dvrec_stats_t *st = pin_dvrec_stats(r);
-    CHECKEQ(st->format_changes, 2, "switch: DV -> HDV -> DV");
-    CHECKEQ(st->full, 3, "switch: a full CIP at each change");
-    CHECKEQ(st->ts_packets, 60, "switch: 60 TS packets");
-    CHECKEQ(S.ts_bad + st->ts_sync_errors, 0, "switch: TS sync and SPH");
-    CHECKEQ(st->dbc_breaks, 0, "switch: no break (HDV DBC +8 per source packet)");
-    CHECKEQ(S.nframes, 2, "switch: two DV frames");
-    CHECK(S.missing[0] == 0 && S.missing[1] == 0 && S.flags[0] == PIN_DVREC_FRAME_50 && S.flags[1] == 0,
-          "switch: PAL frame, then NTSC frame, both whole");
-    pin_fpkt_free(s.pk.f);
-    pin_dvrec_free(r);
-    printf("ok DV -> HDV -> DV: 60 TS packets, frames whole\n");
-}
-
 static void test_misc(void)
 {
     /* byte-swapped CIP */
@@ -822,20 +722,14 @@ int main(int argc, char **argv)
 {
     if (argc > 1)
         return file_mode(argv[1]);
-    test_dv_clean(1);
-    test_dv_clean(0);
-    test_dv_loss_1394();
     test_dv_loss_usb();
     test_dv_header_lost();
     test_bad_status();
     test_overflow_fill();
     test_big_loss(1);
-    test_big_loss(0);
     test_reset_emits();
     test_edges(1);
-    test_edges(0);
     test_bus_reset();
-    test_format_switch();
     test_misc();
     if (failures) {
         printf("%d failures\n", failures);

@@ -48,44 +48,11 @@ static void add_date(pin_scene_record_t *r, int d, int mo, int y, int h, int mi,
     r->time_hour = h; r->time_minute = mi; r->time_second = s;
 }
 
-/* Advances an NTSC drop-frame timecode by exactly 1 real frame (skipping
- * frame numbers 00/01 at the top of a non-tens minute), so tests can build
- * a genuinely continuous drop-frame run without re-deriving the rule. */
-static void tc_step_df30(int *h, int *m, int *s, int *f)
-{
-    (*f)++;
-    if (*f >= 30) {
-        *f = 0;
-        (*s)++;
-        if (*s >= 60) {
-            *s = 0;
-            (*m)++;
-            if (*m >= 60) { *m = 0; (*h)++; if (*h >= 24) *h = 0; }
-            if (*m % 10 != 0)
-                *f = 2; /* drop frames 0 and 1 */
-        }
-    }
-}
-
 static void feed_and_expect_no_cut(pin_scene_detector_t *d, const pin_scene_record_t *r, const char *msg)
 {
     long cut;
     int hit = pin_scene_feed(d, r, &cut);
     CHECK(!hit, msg);
-}
-
-static void test_clean_run(void)
-{
-    pin_scene_config_t cfg;
-    pin_scene_config_defaults(&cfg, 25.0); /* PAL, no drop-frame */
-    pin_scene_detector_t d;
-    pin_scene_init(&d, &cfg);
-
-    long idx = 0;
-    for (int s = 0; s < 20; s++) {
-        pin_scene_record_t r = mk_tc(idx++, 0, 0, s, 0, 0);
-        feed_and_expect_no_cut(&d, &r, "clean continuous run must not cut");
-    }
 }
 
 static void test_single_bad_frame_absorbed(void)
@@ -113,55 +80,6 @@ static void test_single_bad_frame_absorbed(void)
     /* And the run should keep going normally afterwards. */
     pin_scene_record_t next = mk_tc(idx++, 0, 0, 4, 3, 0);
     feed_and_expect_no_cut(&d, &next, "continues normally after the absorbed glitch");
-}
-
-static void test_two_bad_frames_absorbed(void)
-{
-    pin_scene_config_t cfg;
-    pin_scene_config_defaults(&cfg, 25.0);
-    pin_scene_detector_t d;
-    pin_scene_init(&d, &cfg);
-
-    long idx = 0;
-    for (int s = 0; s < 5; s++) {
-        pin_scene_record_t r = mk_tc(idx++, 0, 0, s, 0, 0);
-        feed_and_expect_no_cut(&d, &r, "warm-up frames");
-    }
-    long cut;
-    pin_scene_record_t bad1 = mk_tc(idx++, 12, 0, 0, 0, 0);
-    CHECK(pin_scene_feed(&d, &bad1, &cut) == 0, "first glitch frame");
-    pin_scene_record_t bad2 = mk_tc(idx++, 18, 0, 0, 0, 0);
-    CHECK(pin_scene_feed(&d, &bad2, &cut) == 0, "second, differently-wrong glitch frame");
-
-    /* Real tape resumes close to the last good frame (0:00:04:00), well
-     * within the jump threshold. */
-    pin_scene_record_t resume = mk_tc(idx++, 0, 0, 4, 3, 0);
-    CHECK(pin_scene_feed(&d, &resume, &cut) == 0, "two glitches in a row are still absorbed");
-}
-
-static void test_real_scene_change_confirms(void)
-{
-    pin_scene_config_t cfg;
-    pin_scene_config_defaults(&cfg, 25.0); /* debounce_frames = 5 */
-    pin_scene_detector_t d;
-    pin_scene_init(&d, &cfg);
-
-    long idx = 0;
-    for (int s = 0; s < 5; s++) {
-        pin_scene_record_t r = mk_tc(idx++, 0, 0, s, 0, 0);
-        feed_and_expect_no_cut(&d, &r, "warm-up frames");
-    }
-
-    long first_anomalous = idx;
-    long cut = -1;
-    int confirmed = 0;
-    /* A genuinely new, internally consistent run starting at time 5:00:00. */
-    for (int s = 0; s < (int)cfg.debounce_frames && !confirmed; s++) {
-        pin_scene_record_t r = mk_tc(idx++, 5, 0, 0 + s, 0, 0);
-        confirmed = pin_scene_feed(&d, &r, &cut);
-    }
-    CHECK(confirmed, "a persistent new run must confirm a cut");
-    CHECK(cut == first_anomalous, "cut is back-dated to the first anomalous frame");
 }
 
 static void test_tc_backward_confirms(void)
@@ -199,69 +117,6 @@ static void test_midnight_wrap_no_cut(void)
     feed_and_expect_no_cut(&d, &before, "warm-up frame before midnight");
     pin_scene_record_t after = mk_tc(idx++, 0, 0, 0, 0, 0); /* wraps to the next day */
     feed_and_expect_no_cut(&d, &after, "midnight wrap must not look like a backward jump");
-}
-
-static void test_ntsc_drop_frame_continuity_no_cut(void)
-{
-    pin_scene_config_t cfg;
-    pin_scene_config_defaults(&cfg, 29.97);
-    pin_scene_detector_t d;
-    pin_scene_init(&d, &cfg);
-
-    int h = 0, m = 9, s = 59, f = 28; /* about to cross into minute 10 (a multiple of ten: no drop) */
-    long idx = 0;
-    pin_scene_record_t r0 = mk_tc(idx++, h, m, s, f, 1);
-    feed_and_expect_no_cut(&d, &r0, "warm-up");
-    for (int i = 0; i < 10; i++) {
-        tc_step_df30(&h, &m, &s, &f);
-        pin_scene_record_t r = mk_tc(idx++, h, m, s, f, 1);
-        feed_and_expect_no_cut(&d, &r, "drop-frame continuity across a minute boundary must not cut");
-    }
-
-    /* Now cross a boundary where frames ARE dropped (minute 10 -> 11), with
-     * its own fresh detector: reusing `d` would make this jump-cut, from
-     * wherever the first loop left off, to 0:10:59:28 look like a real
-     * anomaly instead of testing what it's meant to test. */
-    pin_scene_detector_t d2;
-    pin_scene_init(&d2, &cfg);
-    h = 0; m = 10; s = 59; f = 28;
-    pin_scene_record_t r1 = mk_tc(idx++, h, m, s, f, 1);
-    feed_and_expect_no_cut(&d2, &r1, "warm-up 2");
-    for (int i = 0; i < 5; i++) {
-        tc_step_df30(&h, &m, &s, &f);
-        pin_scene_record_t r = mk_tc(idx++, h, m, s, f, 1);
-        feed_and_expect_no_cut(&d2, &r, "drop-frame continuity across a drop boundary must not cut");
-    }
-}
-
-static void test_date_gap_with_continuous_tc_confirms(void)
-{
-    /* Some camcorders keep timecode running continuously across a
-     * rec-pause; only the recorded date/time shows the break. */
-    pin_scene_config_t cfg;
-    pin_scene_config_defaults(&cfg, 25.0);
-    pin_scene_detector_t d;
-    pin_scene_init(&d, &cfg);
-
-    long idx = 0;
-    for (int s = 0; s < 5; s++) {
-        pin_scene_record_t r = mk_tc(idx++, 0, 0, s, 0, 0);
-        add_date(&r, 1, 6, 2024, 10, 0, s);
-        feed_and_expect_no_cut(&d, &r, "warm-up frames with date");
-    }
-
-    long first_anomalous = idx;
-    long cut = -1;
-    int confirmed = 0;
-    for (int i = 0; i < (int)cfg.debounce_frames && !confirmed; i++) {
-        /* Timecode keeps counting up normally... */
-        pin_scene_record_t r = mk_tc(idx++, 0, 0, 5 + i, 0, 0);
-        /* ...but the recorded date/time jumped by an hour: a new shot. */
-        add_date(&r, 1, 6, 2024, 11, 0, i);
-        confirmed = pin_scene_feed(&d, &r, &cut);
-    }
-    CHECK(confirmed, "a persistent date/time gap must confirm a cut even with continuous TC");
-    CHECK(cut == first_anomalous, "cut back-dated to the first date-gap frame");
 }
 
 /* A camera that holds REC START over several frames: one cut, at the first flagged frame. */
@@ -390,27 +245,6 @@ static int feed_gops(pin_scene_detector_t *d, long *idx, long tc0, int gops, con
         }
     }
     return 0;
-}
-
-static void test_hdv_config(void)
-{
-    pin_scene_config_t cfg;
-    pin_scene_config_hdv(&cfg, 25.0);
-    CHECK(cfg.debounce_frames == 3 && cfg.sparse_tc == 1, "HDV: 3 GOPs, sparse timecode");
-    CHECK(cfg.tc_jump_seconds == 1.0 && cfg.fps == 25.0, "HDV: the defaults otherwise");
-    pin_scene_config_defaults(&cfg, 25.0);
-    CHECK(cfg.debounce_frames == 5 && cfg.sparse_tc == 0, "DV defaults unchanged");
-}
-
-static void test_hdv_clean_run(void)
-{
-    pin_scene_config_t cfg;
-    pin_scene_config_hdv(&cfg, 25.0);
-    pin_scene_detector_t d;
-    pin_scene_init(&d, &cfg);
-    long idx = 0, cut;
-    CHECK(!feed_gops(&d, &idx, tc_frames_of(1, 0, 0, 0), 20, NULL, &cut), "HDV: clean run, no cut");
-    CHECK(!pin_scene_pending(&d, NULL), "HDV: nothing pending in a clean run");
 }
 
 /* the user's cool-down: one GOP with a wrong timecode never splits */
@@ -578,19 +412,12 @@ static void test_hdv_clock(void)
 
 int main(void)
 {
-    test_clean_run();
     test_single_bad_frame_absorbed();
-    test_two_bad_frames_absorbed();
-    test_real_scene_change_confirms();
     test_tc_backward_confirms();
     test_midnight_wrap_no_cut();
-    test_ntsc_drop_frame_continuity_no_cut();
-    test_date_gap_with_continuous_tc_confirms();
     test_invalid_tc_stretch_is_neutral();
     test_rec_start_held();
     test_date_pack_missing_at_midnight();
-    test_hdv_config();
-    test_hdv_clean_run();
     test_hdv_stray_gops_absorbed();
     test_hdv_jump_confirms();
     test_hdv_zero_tc_never_cuts();

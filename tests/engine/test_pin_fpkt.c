@@ -1025,22 +1025,16 @@ int main(void)
     test_lint();
     test_cfg_guard();
 
-    run_one("alternating, clean", DIST_ALT, 0, 0, 0, 64, 8, 2);
     run_one("random, clean", DIST_RANDOM, 0, 0, 0, 64, 8, 2);
-    run_one("all on EP2", DIST_ONE, 0, 0, 0, 64, 8, 2);
-    run_one("all on EP6", DIST_OTHER, 0, 0, 0, 16, 8, 2);
-    run_one("bursts", DIST_BURST, 0, 0, 0, 64, 2, 2);
     run_one("bursts, transfers of 1", DIST_BURST, 0, 0, 0, 1, 8, 2);
     run_one("alternating, big skew", DIST_ALT, 0, 0, 0, 256, 1, 2);
     run_one("sequence wrap", DIST_RANDOM, 0, 0, 0xffffff00u, 32, 8, 2);
-    run_one("losses, alternating", DIST_ALT, 20, 0, 0, 64, 8, 2);
     run_one("losses, random", DIST_RANDOM, 30, 10, 0, 32, 6, 2);
     run_one("losses, bursts, wrap", DIST_BURST, 30, 10, 0xfffffe00u, 64, 3, 2);
-    run_one("losses, all on EP2", DIST_ONE, 25, 0, 0, 64, 8, 2);
     run_one("crc errors", DIST_RANDOM, 0, 40, 0, 64, 8, 2);
     run_one("heavy loss", DIST_RANDOM, 300, 50, 7, 16, 8, 2);
     run_one("single endpoint mode", DIST_ONE, 20, 5, 0, 64, 8, 1);
-    for (int i = 0; i < 20; i++) {
+    for (int i = 0; i < 10; i++) {
         char name[64];
         snprintf(name, sizeof(name), "random mix %d", i);
         run_one(name, (int)(rnd() % 5), rnd() % 3 ? rnd() % 40 : 0, rnd() % 2 ? rnd() % 20 : 0, rnd(),

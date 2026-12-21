@@ -28,28 +28,41 @@ rolling picture): the default of `--unlocked`.
 appears on its composite and S-Video outputs while an analog capture with the hardware decoder is set up
 (for a TV beside the capture); the software decoder leaves them dark. `[Analog] loop_through=0` turns it off.
 
-## Analog playout
+## Analog playout: MarvinPlayoutAnalog
 
-`--playout FILE` plays a file out of the analog outputs (S-Video, composite and the audio out at
-once) of a MovieBox Deluxe, 700-USB or 710-USB, on our `aplay` image; `--playout avsync` plays the
-A/V sync test clip. It runs alone (no session); capture on another unit with a second
-`MarvinCaptureCLI`:
+Analog playout is a separate program, `MarvinPlayoutAnalog`, installed next to `MarvinCaptureCLI`
+(`MarvinPlayoutAnalog --help` prints all its options, in sections). It plays a file, or a stream on
+stdin (`-`), out of the analog outputs (S-Video, composite and the audio out at once) of a MovieBox
+Deluxe, 700-USB or 710-USB, on our `aplay` image; `--bars` shows the image's own colour bars instead.
+It takes the unit for itself; capture on another unit with `MarvinCaptureCLI` at the same time:
 
 ```
-MarvinCaptureCLI -d usb:1-8 --playout clip.mkv
+MarvinPlayoutAnalog -d usb:1-8 clip.mkv
 MarvinCaptureCLI -d usb:1-10 -i svideo --capture copy.mkv --wait-any nosignal=00:00:10
 ```
 
-The file must be 720 x 576 at 25 fps or 720 x 480 at 29.97 fps (no scaling) in a codec the program
-reads (uncompressed, DV, MPEG-2, FFV1; not H.264: convert it first, e.g. `ffmpeg -i in.mp4 -c:v
-mpeg2video -q:v 2 -c:a pcm_s16le out.mkv`).
+The picture must be 720 x 576 at 25 fps or 720 x 480 at 29.97 fps (no scaling): uncompressed
+(yuyv422, uyvy422, yuv422p, yuv420p, yuv411p), DV, MPEG-2 or FFV1, in NUT, Matroska, AVI, MOV, MPEG-TS
+or raw DV; the sound PCM s16, FLAC or MP2 at any rate (resampled to 48 kHz). Anything else goes
+through ffmpeg into a pipe:
 
-## DV playout
+```
+ffmpeg -i in.mp4 -vf scale=720:576,fps=25 -c:v rawvideo -pix_fmt yuyv422 -c:a pcm_s16le -ar 48000 -f nut - | MarvinPlayoutAnalog -
+```
+
+`--std` picks the standard the video encoder (ADV7179) makes (pal, pal-n for 576 lines; ntsc,
+ntsc-j, pal-60, ntsc-443 for 480; default from the picture's height); `--output`, `--pedestal`, the
+luma / chroma filters, `--mono`, `--no-burst`, `--wss` / `--cgms` and the others are the encoder's own
+settings, `--volume` / `--mute-audio` the audio codec's. `--loop` plays a file over and over, `--hold
+SEC` keeps the last frame up after the end, `--duration` stops after a time. Exit codes: 0 played, 1
+usage error or the input cannot be played, 2 device error, 130 Ctrl+C. Details:
+[fpga-aplay.md](reference/fpga-aplay.md), [playout.md](reference/playout.md).
+
+## DV playout: MarvinPlayoutDV
 
 DV / HDV playout over FireWire (the unit as a virtual tape deck, on our `dvout` image) is a separate
 program, `MarvinPlayoutDV FILE` (`--help` for its options), installed next to `MarvinCaptureCLI`; see
-[playout.md](reference/playout.md). Analog playout is `MarvinCaptureCLI --playout` (above; details in
-[fpga-aplay.md](reference/fpga-aplay.md#vendor-render-design-notes)).
+[playout.md](reference/playout.md).
 
 ## FPGA images
 

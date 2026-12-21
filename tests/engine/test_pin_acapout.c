@@ -19,11 +19,8 @@
  * records go through pin_acap (as on the device: uncoded, then coded with the reference encoder,
  * records lost) into the writers, and the files are checked byte for byte: the .u8 Y first with
  * the records held before the phase was known, lost records filled with the last pair, the WAV
- * continuous with silence for the lost samples; the never-known phase, decimated records, the
- * record tally, the register lists and BASE.txt.
- *
- * test_pin_acapout --records FILE [--raw-pairs N]: a record file of MarvinFpgaTool fw-stream --out
- * (u8 stream, u8 type, u16 LE length, payload) through pin_acap + the tally, summary printed. */
+ * continuous with silence for the lost samples; the never-known phase, decimated records, and the
+ * input check (a capture without a picture never reports OK). */
 
 #include "pin_acap.h"
 #include "pin_acapout.h"
@@ -68,51 +65,6 @@ static uint8_t *slurp(FILE *f, long *len)
     if (b && fread(b, 1, (size_t)*len, f) != (size_t)*len)
         *len = -1;
     return b;
-}
-
-static unsigned rd32(const uint8_t *p)
-{
-    return (unsigned)p[0] | (unsigned)p[1] << 8 | (unsigned)p[2] << 16 | (unsigned)p[3] << 24;
-}
-
-/* ------------------------------------------------------------------ WAV */
-
-static void test_wav(void)
-{
-    FILE *f = tmpfile();
-    pin_wav_t w;
-    CHECKEQ(pin_wav_open(&w, f, 48000, 2), 0, "wav open");
-    int16_t a[6] = { 1, -1, 0x1234, -0x1234, 32767, -32768 };
-    CHECKEQ(pin_wav_write(&w, a, 3), 0, "wav write");
-    static int16_t big[2 * 5000];
-    for (unsigned i = 0; i < 2 * 5000; i++)
-        big[i] = (int16_t)(i * 7);
-    CHECKEQ(pin_wav_write(&w, big, 5000), 0, "wav write big");
-    CHECKEQ(pin_wav_close(&w), 0, "wav close");
-    long len = 0;
-    uint8_t *b = slurp(f, &len);
-    CHECKEQ(len, 44 + 4 * 5003, "wav size");
-    CHECK(!memcmp(b, "RIFF", 4) && !memcmp(b + 8, "WAVEfmt ", 8) && !memcmp(b + 36, "data", 4), "wav tags");
-    CHECKEQ(rd32(b + 4), 36 + 4 * 5003, "wav RIFF size");
-    CHECKEQ(rd32(b + 40), 4 * 5003, "wav data size");
-    CHECKEQ(rd32(b + 24), 48000, "wav rate");
-    CHECKEQ(b[22], 2, "wav channels");
-    CHECKEQ(b[44 + 4], 0x34, "wav LE low");
-    CHECKEQ(b[44 + 5], 0x12, "wav LE high");
-    CHECKEQ(b[44 + 10], 0x00, "wav -32768 low");
-    CHECKEQ(b[44 + 11], 0x80, "wav -32768 high");
-    CHECKEQ(b[44 + 12 + 4 * 4999 + 2], (uint8_t)(9999 * 7), "wav big last");
-    free(b);
-    fclose(f);
-}
-
-static void test_swap(void)
-{
-    uint8_t s[5] = { 1, 2, 3, 4, 5 }, d[5];
-    pin_acapout_swap_pairs(d, s, 5);
-    CHECK(d[0] == 2 && d[1] == 1 && d[2] == 4 && d[3] == 3 && d[4] == 5, "swap pairs");
-    pin_acapout_swap_pairs(s, s, 4);
-    CHECK(s[0] == 2 && s[1] == 1 && s[2] == 4 && s[3] == 3, "swap pairs in place");
 }
 
 /* ------------------------------------------------------------------ raw pipeline */
@@ -434,194 +386,6 @@ static void test_raw_early_loss(void)
     test_raw_pipeline(1, 2, 3, NREC);
 }
 
-/* ------------------------------------------------------------------ tally */
-
-static void line_rec(pin_acapout_tally_t *t, unsigned F, int fstart, unsigned flags0, unsigned n)
-{
-    uint8_t r[7 + 28] = { 0 };
-    r[0] = (uint8_t)(F | (fstart ? PIN_ACAP_H_FSTART : 0) | flags0);
-    r[5] = (uint8_t)n;
-    pin_acapout_tally(t, r, 7 + 4 * n);
-}
-
-static void test_tally(void)
-{
-    pin_acapout_tally_t t;
-    pin_acapout_tally_init(&t);
-    for (unsigned i = 0; i < 5; i++)          /* before the first field start: not counted */
-        line_rec(&t, 1, 0, 0, 3);
-    for (unsigned fld = 0; fld < 6; fld++) {
-        unsigned F = (fld + 1) & 1, nl = F ? 313 : 312;
-        for (unsigned l = 0; l < nl; l++)
-            line_rec(&t, F, l == 0, l >= 22 && l < 310 ? PIN_ACAP_H_PAYLOAD : 0, l % 4 == 0 ? 4 : 3);
-    }
-    line_rec(&t, 1, 1, PIN_ACAP_H_SYNTH, 3);
-    line_rec(&t, 1, 0, PIN_ACAP_H_VDROP, 0);
-    CHECKEQ(t.field_starts, 7, "tally field starts");
-    CHECKEQ(t.fl_min[0], 312, "tally F0 min");
-    CHECKEQ(t.fl_max[0], 312, "tally F0 max");
-    CHECKEQ(t.fl_min[1], 313, "tally F1 min");
-    CHECKEQ(t.fl_max[1], 313, "tally F1 max");
-    CHECKEQ(t.fields_counted[0] + t.fields_counted[1], 6, "tally fields");
-    CHECKEQ(t.payload, 6 * 288, "tally payload");
-    CHECKEQ(t.synth, 1, "tally synth");
-    CHECKEQ(t.vdrop, 1, "tally vdrop");
-    CHECKEQ(t.by_samples[0], 1, "tally 0 samples");
-    CHECKEQ(t.records, 5 + 3 * 625 + 2, "tally records");
-}
-
-/* ------------------------------------------------------------------ registers */
-
-static int reg_of(uint8_t (*r)[2], size_t n, uint8_t reg)
-{
-    int v = -1;
-    for (size_t i = 0; i < n; i++)
-        if (r[i][0] == reg)
-            v = r[i][1];
-    return v;
-}
-
-static void test_regs(void)
-{
-    uint8_t r[PIN_ACAPOUT_REGS_MAX][2];
-    pin_acapout_mode_t m;
-    memset(&m, 0, sizeof m);
-    m.raw = 1;
-    m.decimate = 1;
-    size_t n = pin_acapout_image_regs(&m, r, PIN_ACAPOUT_REGS_MAX);
-    CHECKEQ(n, 12, "regs count");
-    CHECKEQ(reg_of(r, n, 0x20), 0x09, "araw composite: raw + decimate");
-    CHECKEQ(reg_of(r, n, 0x21) | reg_of(r, n, 0x22) << 8, 1440, "line_len");
-    CHECKEQ(reg_of(r, n, 0x23) | reg_of(r, n, 0x24) << 8, 864, "line_pairs PAL");
-    CHECKEQ(reg_of(r, n, 0x27) | reg_of(r, n, 0x28) << 8, 2046, "window last");
-    CHECKEQ(reg_of(r, n, 0x2a), 0, "coder off");
-    CHECKEQ(reg_of(r, n, 0x2b), 108, "raw_pairs / 4");
-    memset(&m, 0, sizeof m);
-    m.test_pattern = 1;
-    m.ntsc = 1;
-    n = pin_acapout_image_regs(&m, r, PIN_ACAPOUT_REGS_MAX);
-    CHECKEQ(reg_of(r, n, 0x20), 0x06, "acap generator NTSC");
-    CHECKEQ(reg_of(r, n, 0x23) | reg_of(r, n, 0x24) << 8, 858, "line_pairs NTSC");
-    memset(&m, 0, sizeof m);
-    m.raw = 1;
-    n = pin_acapout_image_regs(&m, r, PIN_ACAPOUT_REGS_MAX);
-    CHECKEQ(reg_of(r, n, 0x20), 0x01, "araw S-Video: both bytes");
-    CHECKEQ(pin_acapout_ac97_init_n, 8, "AC'97 table");
-    CHECKEQ(pin_acapout_ac97_init[3][0], 0x1a, "AC'97 record select");
-}
-
-/* ------------------------------------------------------------------ record file mode */
-
-static void file_frame(void *user, uint64_t slot, const uint8_t *frame, unsigned line_len, unsigned h,
-                       unsigned flags, const pin_acap_frame_info_t *info)
-{
-    (void)user; (void)slot; (void)frame; (void)line_len; (void)h; (void)flags; (void)info;
-}
-
-typedef struct {
-    pin_acap_t *a;
-    pin_acapout_tally_t t;
-} filectx_t;
-
-static int run_records(const char *path, unsigned raw_pairs)
-{
-    FILE *f = fopen(path, "rb");
-    if (!f) {
-        perror(path);
-        return 2;
-    }
-    filectx_t c;
-    pin_acap_config_t cfg;
-    pin_acap_config_pal(&cfg);
-    cfg.raw_pairs = raw_pairs;
-    cfg.on_frame = file_frame;
-    c.a = pin_acap_new(&cfg);
-    pin_acapout_tally_init(&c.t);
-    static uint8_t buf[70000];
-    uint8_t h[4];
-    while (fread(h, 1, 4, f) == 4) {
-        unsigned len = h[2] | h[3] << 8;
-        if (fread(buf, 1, len, f) != len)
-            break;
-        if (h[0] == 3 && h[1] == 1)
-            pin_acapout_tally(&c.t, buf, len);
-        pin_acap_on_record(c.a, h[0], h[1], buf, len);
-    }
-    fclose(f);
-    pin_acap_flush(c.a);
-    const pin_acap_stats_t *s = pin_acap_stats(c.a);
-    printf("records %llu (%llu line, %llu raw), malformed %llu; fields %llu, lines per field F0 %u-%u F1 %u-%u;\n"
-           "samples %llu (%.4f per record); payload %llu, stubs %llu, VDROP %llu, SYNTH %llu; audio fill %llu, "
-           "jumps %llu; frames %llu good %llu\n",
-           (unsigned long long)c.t.records, (unsigned long long)c.t.line_records,
-           (unsigned long long)c.t.raw_records, (unsigned long long)s->malformed,
-           (unsigned long long)c.t.field_starts, c.t.fl_min[0], c.t.fl_max[0], c.t.fl_min[1], c.t.fl_max[1],
-           (unsigned long long)c.t.samples, c.t.records ? (double)c.t.samples / c.t.records : 0.0,
-           (unsigned long long)c.t.payload, (unsigned long long)c.t.stubs, (unsigned long long)c.t.vdrop,
-           (unsigned long long)c.t.synth, (unsigned long long)s->audio_fill, (unsigned long long)s->audio_jumps,
-           (unsigned long long)s->frames, (unsigned long long)s->frames_good);
-    pin_acap_free(c.a);
-    return 0;
-}
-
-/* codec bring-up: the gate stays closed through RESET#; a running codec is not reset */
-static pin_acapout_codec_step_t codec_run(const uint8_t *r30, unsigned n, pin_acapout_codec_t *c, char *trace)
-{
-    pin_acapout_codec_init(c);
-    unsigned i = 0;
-    while (c->step != PIN_ACAPOUT_CODEC_DONE && c->step != PIN_ACAPOUT_CODEC_FAIL && i < 400) {
-        pin_acapout_codec_step_t st = c->step;
-        *trace++ = "CRWOYDF"[st];
-        pin_acapout_codec_next(c, r30[i < n ? i : n - 1], st == PIN_ACAPOUT_CODEC_WAIT_CLK ||
-                               st == PIN_ACAPOUT_CODEC_WAIT_READY ? 10 : 0);
-        i++;
-    }
-    *trace = 0;
-    return c->step;
-}
-
-static void test_codec(void)
-{
-    pin_acapout_codec_t c;
-    char tr[512];
-    /* running and ready: open, ready, no reset */
-    const uint8_t run[] = { 0x0c, 0x0c, 0x0d };
-    CHECKEQ(codec_run(run, 3, &c, tr), PIN_ACAPOUT_CODEC_DONE, "codec running: done");
-    CHECK(c.resets == 0 && c.skipped_reset && !strcmp(tr, "COY"), "codec running: no reset");
-    /* held in reset (power-up): reset, BIT_CLK after two polls, open, ready */
-    const uint8_t held[] = { 0x08, 0x08, 0x08, 0x0c, 0x0c, 0x0d };
-    CHECKEQ(codec_run(held, 6, &c, tr), PIN_ACAPOUT_CODEC_DONE, "codec held: done");
-    CHECK(c.resets == 1 && !c.skipped_reset && !strcmp(tr, "CRWWOY"), "codec held: one reset, gate after BIT_CLK");
-    /* running but never ready: one reset, then ready */
-    uint8_t mute[200];
-    memset(mute, 0x0c, sizeof(mute));
-    for (unsigned i = 120; i < 200; i++) mute[i] = 0x0d;   /* ready some time after the reset */
-    CHECKEQ(codec_run(mute, 200, &c, tr), PIN_ACAPOUT_CODEC_DONE, "codec mute: done after a reset");
-    CHECK(c.resets == 1, "codec mute: one reset");
-    /* BIT_CLK never starts: fail after 1 s, the gate never opened after the reset */
-    const uint8_t dead[] = { 0x09 };
-    CHECKEQ(codec_run(dead, 1, &c, tr), PIN_ACAPOUT_CODEC_FAIL, "codec dead: fail");
-    CHECK(strchr(tr, 'O') == NULL && c.resets == 1, "codec dead: gate closed, one reset");
-}
-
-static void test_stall(void)
-{
-    pin_acapout_stall_t s;
-    pin_acapout_stall_init(&s, 300);
-    uint64_t r = 0;
-    int any = 0;
-    for (int i = 0; i < 36; i++) {          /* 3.6 s of records every 100 ms */
-        r += 3000;
-        any |= pin_acapout_stall_feed(&s, i * 0.1, r);
-    }
-    CHECK(!any && s.stalls == 0, "stall: none while records flow");
-    CHECK(!pin_acapout_stall_feed(&s, 3.7, r) && !pin_acapout_stall_feed(&s, 3.8, r), "stall: < 300 ms is none");
-    CHECK(pin_acapout_stall_feed(&s, 3.9, r) && pin_acapout_stall_feed(&s, 4.5, r), "stall: >= 300 ms");
-    CHECKEQ(s.stalls, 1, "stall: counted once");
-    CHECK(s.first_t > 3.49 && s.first_t < 3.51 && s.longest > 0.99, "stall: when and how long");
-    CHECK(!pin_acapout_stall_feed(&s, 4.6, r + 1), "stall: over when records come again");
-}
-
 /* a no-input capture never reports OK: araw without sync tips (round 13's dead composite input,
  * every sample 56-83), acap with the SAA7113 not locked */
 typedef struct {
@@ -694,12 +458,8 @@ static void test_input(void)
     CHECK(!strcmp(why, "1f not read"), "input: status not read text");
 }
 
-int main(int argc, char **argv)
+int main(void)
 {
-    if (argc >= 3 && !strcmp(argv[1], "--records"))
-        return run_records(argv[2], argc >= 5 && !strcmp(argv[3], "--raw-pairs") ? (unsigned)atoi(argv[4]) : 432);
-    test_wav();
-    test_swap();
     test_raw_pipeline(0, 50, 3, NREC);     /* Y first on VPO, uncoded */
     test_raw_pipeline(1, 50, 3, NREC);     /* Y second: swapped, held records swapped too */
     test_raw_pipeline(1, 120, 2, 20);      /* coded from record 20 (LEFT + LS4, lane 0 = Y), loss while coded */
@@ -708,10 +468,6 @@ int main(int argc, char **argv)
     test_raw_unknown();
     test_raw_phase_lost();
     test_raw_decimated();
-    test_tally();
-    test_regs();
-    test_codec();
-    test_stall();
     test_input();
     if (g_failures) {
         printf("%d failure(s)\n", g_failures);

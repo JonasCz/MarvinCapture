@@ -25,7 +25,7 @@ Modern, native GUIs for Windows, Mac & Android, plus a flexible command-line app
 * Native applications for Mac/Windows/Android
 * Application for Android, (intended mostly for use with tapeless camcorder setups, does not have all features) ([screenshot](docs/images/MarvinCapture-android-screenshot.avif))
 * Command-line interface for Mac/Windows/Linux, exposing all features that the GUI has and designed for automated use, exposing deck controls/capture actions, and timeouts. The GUI can also be launched via command line and given configuration and actions to execute.
-* Playout (sending DV out, and analog out on devices with outputs) is on the command line (`MarvinPlayoutDV` for DV/HDV over FireWire, `MarvinCaptureCLI --playout` for analog out), not in the GUIs yet.
+* Playout (sending DV out, and analog out on devices with outputs) is on the command line (`MarvinPlayoutDV` for DV/HDV over FireWire, `MarvinPlayoutAnalog` for analog out), not in the GUIs yet.
 
 **FireWire/DV**:
 * DV capture, (dv/avi/mov, lossless and non-lossless options)

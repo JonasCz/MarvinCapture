@@ -87,16 +87,8 @@ static void capture(const char *trace, const char *base, pin_format_t fmt, const
     strncpy(opts.path, base, sizeof(opts.path) - 1);
     opts.format_dv = fmt;
     CHECK(pin_capture_start(s, &opts, 1) == PIN_OK);
-    pin_test_wait_state(s, PIN_STATE_CAPTURING, PIN_STATE_ERROR, 3000, &r->snap);
-    CHECK(r->snap.state == PIN_STATE_CAPTURING);
     /* it ends by itself (the replay file's end is 2 s away at most); no hang while finishing */
-    int waited = 0;
-    do {
-        pin_test_sleep_ms(20);
-        waited += 20;
-        pin_get_status(s, &r->snap);
-    } while (r->snap.stop_reason == PIN_STOP_NONE && waited < 10000);
-    pin_test_wait_state(s, PIN_STATE_READY, -1, 10000, &r->snap);
+    pin_test_wait_capture_end(s, 10000, &r->snap);
     CHECK(r->snap.state == PIN_STATE_READY);
 
     r->frames = (unsigned long long)(r->snap.stop_captured_s * 25.0 + 0.5);
@@ -209,14 +201,14 @@ static void test_write_error(const char *trace)
 static void test_close_error(const char *trace)
 {
     result_t r;
-    const char *env[] = { "PIN_TEST_CLOSE_FAIL", "1", NULL };
+    const char *env[] = { "PIN_TEST_CLOSE_FAIL", "1", "PIN_REPLAY_FAST", "1", NULL };
     capture(trace, "close_error_raw", PIN_FMT_DV_RAW, env, &r);
     CHECK(r.snap.stop_reason == PIN_STOP_WRITE_ERROR);
     CHECK(strstr(r.snap.stop_text, "close_error_raw.dv could not be written completely") != NULL);
     CHECK(r.closed_status != PIN_OK && r.closed_status != -1);
 
     /* the old file of a size cut fails to close: the capture ends there, not at the tape's end */
-    const char *env2[] = { "PIN_TEST_CLOSE_FAIL", "1", "PIN_TEST_FAT32_LIMIT", "2000000", NULL };
+    const char *env2[] = { "PIN_TEST_CLOSE_FAIL", "1", "PIN_TEST_FAT32_LIMIT", "2000000", "PIN_REPLAY_FAST", "1", NULL };
     capture(trace, "close_error_cut", PIN_FMT_DV_RAW, env2, &r);
     CHECK(r.snap.stop_reason == PIN_STOP_WRITE_ERROR);
     CHECK(strstr(r.snap.stop_text, "close_error_cut.dv could not be written completely") != NULL);

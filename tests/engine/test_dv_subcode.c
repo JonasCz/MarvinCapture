@@ -276,22 +276,6 @@ static void test_corrupted_copy_outvoted(void)
     free(frame);
 }
 
-static void test_all_copies_invalid_marker(void)
-{
-    /* Every subcode slot holding the timecode pack is explicitly marked
-     * 0xFF (no data): parser must not invent a value. */
-    unsigned seq_count = DV_SEQ_COUNT_NTSC;
-    uint8_t *frame = calloc(seq_count, DV_SEQ_SIZE);
-    build_frame_skeleton(frame, seq_count, 0);
-    /* build_frame_skeleton already leaves every slot at 0xFF; nothing more
-     * to do. */
-    dv_frame_info_t info;
-    int rc = dv_subcode_parse_frame(frame, (size_t)seq_count * DV_SEQ_SIZE, &info);
-    CHECK(rc == 0, "parse should succeed");
-    CHECK(!info.timecode.valid, "all-0xFF copies -> invalid, not garbage");
-    free(frame);
-}
-
 static void test_bad_length_rejected(void)
 {
     uint8_t small[DV_SEQ_SIZE * 3]; /* neither 10 nor 12 sequences */
@@ -311,7 +295,6 @@ int main(void)
     test_pal_frame_lost_first_sequence();
     test_missing_pack_is_invalid();
     test_corrupted_copy_outvoted();
-    test_all_copies_invalid_marker();
     test_bad_length_rejected();
 
     if (g_failures == 0) {

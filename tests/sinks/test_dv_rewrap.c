@@ -452,29 +452,6 @@ static void run_one(const char *trace_path, const char *tag)
             printf("  32 kHz mode: %lld samples, exactly %lld valid frames' worth\n",
                    (long long)avi_asamples, (long long)valid_frames);
 
-        /* non-silent check on the AVI's audio */
-        AVFormatContext *fc = NULL;
-        CHECK(avformat_open_input(&fc, avi_path, NULL, NULL) >= 0);
-        CHECK(avformat_find_stream_info(fc, NULL) >= 0);
-        int aidx = -1;
-        for (unsigned i = 0; i < fc->nb_streams; i++)
-            if (fc->streams[i]->codecpar->codec_type == AVMEDIA_TYPE_AUDIO && aidx < 0)
-                aidx = (int)i;
-        int nonzero = 0;
-        AVPacket *pkt = av_packet_alloc();
-        while (av_read_frame(fc, pkt) >= 0) {
-            if (pkt->stream_index == aidx) {
-                const int16_t *s = (const int16_t *)pkt->data;
-                for (int i = 0; i < pkt->size / 2 && !nonzero; i++)
-                    if (s[i] != 0)
-                        nonzero = 1;
-            }
-            av_packet_unref(pkt);
-        }
-        av_packet_free(&pkt);
-        avformat_close_input(&fc);
-        CHECK(nonzero);
-
         /* dvaudio_check, frame by frame: independently re-demux each valid
          * frame's own bytes (demux_one_frame_pair1(), a separate
          * implementation from sink_rewrap.c's, not the sink reused) and
@@ -505,6 +482,10 @@ static void run_one(const char *trace_path, const char *tag)
         }
         av_packet_free(&pkt2);
         avformat_close_input(&afc);
+        int nonzero = 0;
+        for (size_t k = 0; k < (size_t)avi_asamples * achan && !nonzero; k++)
+            nonzero = avi_pcm[k] != 0;
+        CHECK(nonzero);   /* the recording's audio is not silence */
 
         int64_t cumulative = 0, compared_frames = 0, padded_frames = 0;
         size_t vi = 0;   /* index into frames.{frames,lens}, valid units only */
@@ -527,19 +508,9 @@ static void run_one(const char *trace_path, const char *tag)
             if (pad == 0 && need > 0) {
                 int mm = memcmp(frame_pcm, (const uint8_t *)avi_pcm + (size_t)cumulative * achan * 2,
                             (size_t)need * achan * 2);
-                if (mm) {
-                    fprintf(stderr, "MISMATCH2 vi=%zu fi=%zu need=%lld avail=%lld cumulative=%lld frame_ch=%d achan=%d\n",
-                            vi, fi, (long long)need, (long long)avail, (long long)cumulative, frame_ch, achan);
-                    const uint8_t *a = (const uint8_t*)frame_pcm;
-                    const uint8_t *b = (const uint8_t *)avi_pcm + (size_t)cumulative*achan*2;
-                    for (size_t k=0;k<(size_t)need*achan*2;k++) {
-                        if (a[k]!=b[k]) { fprintf(stderr, "  first diff at byte %zu: a=%d b=%d\n", k, a[k], b[k]); break; }
-                    }
-                    for (int k=0;k<16;k++) fprintf(stderr, " a[%d]=%d", k, a[k]);
-                    fprintf(stderr, "\n");
-                    for (int k=0;k<16;k++) fprintf(stderr, " b[%d]=%d", k, b[k]);
-                    fprintf(stderr, "\n");
-                }
+                if (mm)
+                    fprintf(stderr, "MISMATCH vi=%zu fi=%zu need=%lld avail=%lld cumulative=%lld\n", vi, fi,
+                            (long long)need, (long long)avail, (long long)cumulative);
                 CHECK(mm == 0);
                 compared_frames++;
             } else if (need > 0) {

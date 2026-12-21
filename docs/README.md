@@ -5,7 +5,7 @@
 - [usage.md](usage.md): what this version does (DV/HDV capture with deck control, analog capture;
   playout not in the app yet), where the FPGA images are, running captures, telling device faults
   from a quiet camera, proving nothing was dropped, diagnostics and the log.
-- [cli.md](cli.md): MarvinCaptureCLI, every option (generated from its `--help`).
+- [cli.md](cli.md): MarvinCaptureCLI, every option (generated from its `--help`); MarvinPlayoutAnalog (analog playout) and MarvinPlayoutDV (DV / HDV playout over FireWire), the separate playout programs.
 - [retry.md](retry.md): retry of bad sections (DV / HDV).
 - [windows-driver.md](windows-driver.md): Windows, the USB driver the setup installs.
 - The GUIs: [Windows](../gui/windows/README.md) (and its command line), [macOS](../gui/macos/README.md),

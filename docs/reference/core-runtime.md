@@ -90,7 +90,7 @@ pinout on all boards; a model column comes the day a model needs another image).
 | DVOUT (DV playout, virtual deck) | `dvout` (5) | 30 MHz, PRST# released | all | yes | yes | 2 | `pin_dvplay_*`, MarvinPlayoutDV ([playout.md](playout.md)); no GUI panel |
 | ACAP (analog capture) | `acap` (2) | 48 MHz | all | yes | no | 3 | capture session (default on every platform) |
 | ARAW (raw samples + coder) | `araw` (4) | 48 MHz | all | **no** | no | 3 | capture session, "Software" decoder choice (desktop) |
-| APLAY (analog playout) | `aplay` (3) | 48 MHz | 700, 710, Deluxe (`analog_out`) | yes | no | 2 | `pin_playout_*`, `MarvinCaptureCLI --playout`; no GUI panel |
+| APLAY (analog playout) | `aplay` (3) | 48 MHz | 700, 710, Deluxe (`analog_out`) | yes | no | 2 | `pin_playout_*`, `MarvinPlayoutAnalog`; no GUI panel |
 
 - **aplay needs the ADV717x encoder** (I2C 0x54): the 500 / 510 are refused ("no analog outputs"). The
   Deluxe has it and ran aplay on hardware.
@@ -279,13 +279,24 @@ the decoder library. Check: a synthetic 6 s acap dump -> CLI -> AVI = 78 frames 
 `src/engine/pin_aplayout.{c,h}`, a playout object like `pin_player`:
 `pin_playout_available(device_id, why)` (`pin_devsel_choose(PINNACLE_OUT_ANALOG)`: Deluxe / 700 / 710),
 `pin_playout_start(device_id, opts, &p)`, `pin_playout_get_status` (PREPARING / PLAYING / ENDED / FAILED,
-frames, stand-ins, the image's counters, the host's lead), `pin_playout_stop`. CLI:
-`MarvinCaptureCLI --playout FILE|avsync|avsync-ntsc [--playout-time DUR]` (status text in the core,
-`pin_format_playout_status`).
+frames, stand-ins, the image's counters, the host's lead), `pin_playout_stop`. Program:
+`MarvinPlayoutAnalog` (`src/cli/marvin_playout_analog.c`, a thin shell like `MarvinPlayoutDV`); its command
+line, help text and exit codes are in the core (`pin_playout_parse_args`, `pin_playout_help`,
+`pin_playout_exit_code`: `src/engine/pin_aplayout_cli.c`), the status text too (`pin_format_playout_status`).
 
-- **Sources:** `PIN_PLAYOUT_TEST_CLIP` (the flash-and-beep A/V clip) or `PIN_PLAYOUT_FILE`: 720 x 576 @ 25
-  or 720 x 480 @ 29.97, uncompressed YUY2 or anything FFmpeg decodes to 4:2:0 / 4:1:1 / 4:2:2, audio
-  resampled to 48 kHz. Other sizes are refused with the reason (no scaling).
+- **Sources:** `PIN_PLAYOUT_FILE`: a file or stdin (`-`, read through a custom AVIOContext: a stream, no
+  seeking; NUT is best), 720 x 576 @ 25 or 720 x 480 @ 29.97; uncompressed yuyv422 / uyvy422 / yuv422p /
+  yuv420p / yuv411p (our FFmpeg has no rawvideo decoder: the packets are the pictures, the pixel format
+  from the stream or its fourcc), or DV / MPEG-2 / FFV1; audio resampled to 48 kHz. Other sizes are refused
+  with the reason (no scaling). `loop` (a file) starts it again at its end; `hold` keeps its last frame
+  up afterwards with silence. `PIN_PLAYOUT_BARS`: the image's own 75 % colour bars (register 21 = 0x31),
+  no host stream. The A/V sync test clip (`PIN_PLAYOUT_TEST_CLIP`, `--playout avsync`) was removed on
+  2026-12-21 with `--playout`; the image's own flash-and-beep source (21 = 0x23) does that job on a bench.
+- **Encoder and codec settings** (`pin_playout_opts_t`, 0 = default): the standard (PAL, PAL-N; NTSC,
+  NTSC-J, PAL-60, NTSC 4.43; AUTO from the picture's height; PAL-M and SECAM refused), outputs, pedestal,
+  luma / chroma filter, luma delay, colour / burst kill, 702/710-pixel line, black for code 0, active
+  video filter, low power, subcarrier phase, WSS (625) / CGMS-A (525), the AC'97 master volume / mute:
+  `pin_aplayout_adv_regs_for` ([adv717x.md](adv717x.md)).
 - **The unit:** the playout takes it itself (lock, our firmware, aplay via `pin_session_load_image`); a
   session on the unit must be closed first.
 - **Set-up order** (proven on the 700): alt 2, PA3 low; streams and 20 off; SAA7113 out of reset and set
@@ -301,7 +312,7 @@ frames, stand-ins, the image's counters, the host's lead), `pin_playout_stop`. C
 - **Timeline:** it starts after the source's first pass has filled `pin_anaplay` (a slow first read / GOP
   showed as 701 underruns at the start). File audio is pushed up to `pin_anaplay_frame_sample(frames)` from
   the file's start (a video-first file otherwise left frame 0 silent and the audio one frame early), and a
-  cut (`--playout-time`) reads on to the next picture so the last frame's audio is not lost.
+  cut (`--duration`) reads on to the next picture so the last frame's audio is not lost.
 - **Threads:** the playout loop (decode + line build) runs at normal priority on purpose (USB threads only
   do USB); the OUT event thread `od_events` is boosted. Every pass over 100 ms is logged with where the
   time went (source / lines + USB / status poll / sleep).
@@ -459,7 +470,7 @@ Kept from the removed vendor-path code (owner rule: keep every improvement made 
 | acap composite 10 min to AVI | 15,002 frames, 0 errors / dropped; packets lost 0; completion gap 4 ms |
 | QR clip, S-Video, FFV1, 61 min | 91,536 frames; slots good 91,533, damaged 6, repeated 2 (all where the playout stopped); fill 0; lost 0; A/V offset +0.520 ms every minute, 0.000 ms/h drift; longest in a completion 430 us |
 | araw S-Video 20.5 min, QR clip | 30,753 frames, 0 errors / dropped; fill 0; lost 0; longest in a completion 74 us |
-| analog playout `--playout avsync --playout-time 15` (700) | 375 frames, 0 underruns |
+| analog playout of the A/V clip (`--playout avsync --playout-time 15`, since removed; 700) | 375 frames, 0 underruns |
 | playout under heavy host load (load average 4-14), 61 min | one 2-3 s hold of the playout thread at 15:00 (41,859 late lines), none after; a 250 ms queue cannot cover that. With the pass logging, 5 min at load average 11: 0 underruns, longest pass 41 ms |
 
 A/V offset and drift in detail: [analog-engine.md](analog-engine.md).

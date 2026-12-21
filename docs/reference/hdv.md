@@ -146,7 +146,7 @@ H.264 / HEVC one): `hdv_demux` (transport stream to GOPs and audio frames), `hdv
 (every picture decoded, a verdict per picture) and the output, here `sink_hdvmux.c`.
 `src/sinks/hdv_demux.h` says how they fit together and what of `sink_hdvmux.c` (the
 timeline, the audio placement, the error counts) a second output should share rather than
-copy; `test_hdv_stages` tests the first two on their own.
+copy; `test_hdv_repair` (damaged streams in, files out) exercises both.
 
 **Threads.** The capture's writer thread demuxes: it reads the PAT and PMT, puts the
 PES packets back together, cuts the video into pictures at their start codes and GOPs

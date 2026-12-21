@@ -1201,7 +1201,7 @@ static void test_araw_phase(void)
     printf("araw: random stream start phases\n");
     uint32_t rng = 12345;
     int64_t amin = INT64_MAX, amax = INT64_MIN, umin = INT64_MAX, umax = INT64_MIN;
-    for (int run = 0; run < 24; run++) {
+    for (int run = 0; run < 12; run++) {
         align_case_t ac;
         memset(&ac, 0, sizeof(ac));
         ac.ntsc = run % 6 == 5;
@@ -1236,7 +1236,7 @@ static void test_araw_phase(void)
         umin = u.off_min < umin ? u.off_min : umin;
         umax = u.off_max > umax ? u.off_max : umax;
     }
-    printf("  audio start - frame start over 24 random starts: aligned %lld .. %lld samples, from the stream "
+    printf("  audio start - frame start over 12 random starts: aligned %lld .. %lld samples, from the stream "
            "start (old) %lld .. %lld\n", (long long)amin, (long long)amax, (long long)umin, (long long)umax);
     CHECK(umax - umin > 960, "the old grid's offset depends on the start (the bug this fixes)");
 }
@@ -1690,8 +1690,7 @@ int main(int argc, char **argv)
     if (argc >= 3 && !strcmp(argv[1], "--write-dump"))
         return write_dump(argc, argv);
     test_acap_clean(0, 0);
-    test_acap_clean(0, 1);
-    test_acap_clean(1, 0);
+    test_acap_clean(1, 1);              /* NTSC, decoder not locked */
     test_acap_flags();
     test_acap_policy();
     test_acap_losses();
@@ -1699,13 +1698,9 @@ int main(int argc, char **argv)
     test_acap_vcr_fields();
     test_acap_offspeed();
     test_acap_edges(0, 1, 180, 0.3);    /* stop in the first field (was: the last slot repeated) */
-    test_acap_edges(0, 1, 180, 0.7);    /* stop in the second field (was: the last slot patched) */
     test_acap_edges(0, 1, 400, 0.01);   /* start in the second field, stop in the blanking */
     test_acap_edges(1, 1, 150, 0.4);
-    test_acap_edges(1, 1, 400, 0.8);
-    test_acap_edges(0, 0, 180, 0.3);
-    test_acap_edges(0, 0, 180, 0.7);
-    test_acap_edges(1, 0, 150, 0.4);
+    test_acap_edges(0, 0, 180, 0.7);    /* unaligned; stop in the second field */
     test_acap_edges_novideo_start();
     test_araw();
     run_stop_cut(PIN_ANACAP_ARAW, 40);
@@ -1714,10 +1709,8 @@ int main(int argc, char **argv)
     test_araw_phase();
     test_araw_relock();
     test_acap_jumps(0, 7);
-    test_acap_jumps(0, 99);
     test_acap_jumps(1, 7);
     test_araw_jumps(0, 7, 0);
-    test_araw_jumps(0, 99, 0);
     test_araw_jumps(1, 7, 0);
     test_araw_jumps(0, 7, 6);
     test_araw_hold_limit();

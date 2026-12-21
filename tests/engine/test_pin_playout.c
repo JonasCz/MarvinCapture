@@ -18,9 +18,11 @@
 /* The analog playout API (pin_playout_*, pin_aplayout.c) against a model of an aplay unit: the
  * set-up order and its interlocks (SAA7113 VPO off and read back before PIXOE, the codec out of
  * reset with the AC-link off, the ADV7179 set-up for both outputs), the OUT chunks (16 KiB,
- * alternating EP 0x02 / 0x06, line records parsed back), the test clip for a number of seconds,
- * a file (an uncompressed AVI as the analog capture writes) to its end, a file of another size
- * refused with the reason, stop, and the end state (outputs dark, streams off). */
+ * alternating EP 0x02 / 0x06, line records parsed back), a file (an uncompressed AVI as the analog
+ * capture writes) to its end or for a number of seconds, looped, its last frame held, a NUT stream on
+ * stdin, the image's colour bars, the encoder and codec settings, a file of another size or the wrong
+ * standard refused with the reason, stop, the end state (outputs dark, streams off), and
+ * MarvinPlayoutAnalog's command line (pin_playout_parse_args). */
 
 #include "pin_aplayout.h"
 #include "pin_aplay.h"
@@ -28,7 +30,16 @@
 #include "../core/avi_writer.h"
 #include "../core/pinnacle_fpkt.h"
 
+#include <libavformat/avformat.h>
+#include <libavutil/channel_layout.h>
 #include <libusb-1.0/libusb.h>
+
+#include <fcntl.h>
+#if defined(_WIN32)
+#include <io.h>
+#else
+#include <unistd.h>
+#endif
 
 #include <pthread.h>
 #include <stdio.h>
@@ -261,29 +272,71 @@ static pin_playout_status_t wait_end(pin_playout_t *p, int ms)
     return st;
 }
 
-static void test_clip(int ntsc)
+/* an uncompressed AVI as the analog capture writes: frames flat grey (frame f: Y 16 + 10 f), the audio a
+ * level per frame */
+static int write_avi(const char *path, int ntsc, int frames, int video_first)
 {
+    const unsigned h = ntsc ? 480 : 576, spf = ntsc ? 1602 : 1920;
+    avi_writer_t *w = ntsc ? avi_open_titled(path, 720, h, 30000, 1001, 4, 3, 48000, 2, NULL)
+                           : avi_open_titled(path, 720, h, 25, 1, 4, 3, 48000, 2, NULL);
+    if (!w)
+        return -1;
+    static uint8_t frame[720 * 576 * 2];
+    static int16_t pcm[1920 * 2];
+    for (int f = 0; f < frames; f++) {
+        for (size_t i = 0; i < (size_t)720 * h * 2; i += 2) {
+            frame[i] = (uint8_t)(16 + (f % 20) * 10);   /* YUY2: Y first */
+            frame[i + 1] = 128;
+        }
+        for (unsigned i = 0; i < spf * 2; i++)
+            pcm[i] = (int16_t)(f * 100);
+        if (video_first) {
+            avi_write_video(w, frame, (size_t)720 * h * 2);
+            avi_write_audio(w, (const uint8_t *)pcm, spf * 4);
+        } else {
+            avi_write_audio(w, (const uint8_t *)pcm, spf * 4);
+            avi_write_video(w, frame, (size_t)720 * h * 2);
+        }
+    }
+    avi_close(w);
+    return 0;
+}
+
+static void file_opts(pin_playout_opts_t *o, const char *path)
+{
+    memset(o, 0, sizeof(*o));
+    o->size = sizeof(*o);
+    o->source = PIN_PLAYOUT_FILE;
+    snprintf(o->path, sizeof(o->path), "%s", path);
+}
+
+/* a file of 2 s played to its end: the set-up, the chunks, the records, the end state */
+static void test_play(int ntsc)
+{
+    const char *path = "test_pin_playout_2s.avi";
+    unsigned want = ntsc ? 60 : 50;
+    CHECK(write_avi(path, ntsc, (int)want, 0) == 0, "AVI written");
     model_reset();
     pin_playout_opts_t o;
-    memset(&o, 0, sizeof(o));
-    o.size = sizeof(o);
-    o.source = PIN_PLAYOUT_TEST_CLIP;
-    o.ntsc = ntsc;
-    o.seconds = 2.0;
+    file_opts(&o, path);
     pin_playout_t *p = NULL;
-    CHECK(pin_playout_start(NULL, &o, &p) == PIN_OK && p, "start (test clip)");
+    CHECK(pin_playout_start(NULL, &o, &p) == PIN_OK && p, "start (2 s file)");
     pin_playout_status_t st = wait_end(p, 20000);
+    if (st.state != PIN_PLAYOUT_ENDED)
+        printf("play: state %d: %s\n", (int)st.state, st.error_text);
     CHECK(st.state == PIN_PLAYOUT_ENDED, "ended");
-    unsigned want = ntsc ? 60 : 50;
     CHECK(st.frames >= want && st.frames <= want + 1, "2 s of frames");
     CHECK(st.frames_repeated == 0 && st.frames_black == 0, "no underrun stand-ins");
-    CHECK(st.ntsc == ntsc, "standard");
+    CHECK(st.ntsc == ntsc && st.std == (ntsc ? PIN_STD_NTSC : PIN_STD_PAL), "standard from the file's size");
     CHECK(!M.pixoe_with_vpo, "PIXOE never while the decoder's VPO is on");
     CHECK(!M.codec_released_with_ac, "codec reset released with the AC-link off");
     CHECK((M.saa[0x11] & 0x08) == 0, "SAA7113 VPO off");
     CHECK(M.enc_reset, "ADV7179 reset");
     CHECK(M.adv[0x01] == 0x10 && M.adv[0x03] == 0x08 && M.adv[0x07] == 0x08, "ADV7179: all DACs, Y / CVBS / C, TR0");
     CHECK(M.adv[0x00] == (ntsc ? 0x00 : 0x05), "ADV7179 MR0 standard");
+    CHECK(M.adv[0x04] == (ntsc ? 0x10 : 0x00), "ADV7179 MR4: the NTSC pedestal");
+    CHECK(M.adv[0x16] == 0 && M.adv[0x0d] == 0, "no WSS / CGMS, subcarrier phase 0");
+    CHECK(M.regs[PIN_APLAY_REG_SRC] == 0x00, "the host's picture and sound");
     CHECK(M.chunks > 0 && M.wrong_ep == 0 && M.wrong_len == 0, "16 KiB chunks alternating EP 0x02 / 0x06");
     unsigned lpf = ntsc ? 525 : 625;
     CHECK(M.line_records >= want * lpf, "a line record per timeline line");
@@ -291,41 +344,46 @@ static void test_clip(int ntsc)
     CHECK(P.bad == 0, "the record stream parses (magic, seq8)");
     CHECK(M.regs[PIN_APLAY_REG_CTRL] == 0 && M.regs[0x04] == 0, "outputs dark, streams off at the end");
     pin_playout_stop(p);
+    remove(path);
 }
 
 /* The host's lead is bounded in time (the aplay row's queued_ms, 250 ms), whatever the bytes per
- * line: the coded clip is ~10x smaller than raw, and the byte-sized pool alone let the host run
- * seconds ahead, past the 2 s transfer timeout (700, 2026-12-20). The model plays at the line rate. */
+ * line: flat frames code ~10x smaller than raw, and the byte-sized pool alone let the host run
+ * seconds ahead, past the 2 s transfer timeout (700, 2026-12-20). The model plays at the line rate.
+ * A one-frame file, looped. */
 static void test_lead_bounded(int ntsc)
 {
+    const char *path = "test_pin_playout_1f.avi";
+    CHECK(write_avi(path, ntsc, 1, 0) == 0, "AVI written");
     model_reset();
     M.paced = 1;
     M.line_rate = ntsc ? 525.0 * 30000.0 / 1001.0 : 15625.0;
     pin_playout_opts_t o;
-    memset(&o, 0, sizeof(o));
-    o.size = sizeof(o);
-    o.source = PIN_PLAYOUT_TEST_CLIP;
-    o.ntsc = ntsc;
+    file_opts(&o, path);
+    o.loop = 1;
     o.seconds = 1.5;
     pin_playout_t *p = NULL;
     CHECK(pin_playout_start(NULL, &o, &p) == PIN_OK && p, "start (paced)");
     pin_playout_status_t st = wait_end(p, 20000);
     CHECK(st.state == PIN_PLAYOUT_ENDED, "ended (paced)");
-    CHECK(st.video_bytes_sent * 3 < st.video_bytes_raw, "the clip is coded");
+    CHECK(st.video_bytes_sent * 3 < st.video_bytes_raw, "the picture is coded");
+    CHECK(st.loops >= 30, "the one-frame file looped");
     /* 250 ms of lines, + one chunk's worth and a production batch of slack */
     double ms = M.lead_max_seen * 1000.0 / M.line_rate;
     printf("  lead bound %s: max lead %lld lines (%.0f ms)\n", ntsc ? "NTSC" : "PAL", M.lead_max_seen, ms);
     CHECK(ms < 400.0, "the host's lead stays near queued_ms (not seconds)");
     pin_playout_stop(p);
+    remove(path);
 }
 
 static void test_stop(void)
 {
+    const char *path = "test_pin_playout_1f.avi";
+    CHECK(write_avi(path, 0, 1, 0) == 0, "AVI written");
     model_reset();
     pin_playout_opts_t o;
-    memset(&o, 0, sizeof(o));
-    o.size = sizeof(o);
-    o.source = PIN_PLAYOUT_TEST_CLIP;   /* until stopped */
+    file_opts(&o, path);
+    o.loop = 1;   /* until stopped */
     pin_playout_t *p = NULL;
     CHECK(pin_playout_start(NULL, &o, &p) == PIN_OK, "start");
     pin_playout_status_t st;
@@ -341,33 +399,262 @@ static void test_stop(void)
     CHECK(st.state == PIN_PLAYOUT_PLAYING, "playing");
     pin_playout_stop(p);
     CHECK(M.regs[PIN_APLAY_REG_CTRL] == 0, "stopped: outputs dark");
+    remove(path);
+}
+
+/* --hold: after the file's 10 frames its last one again with silence, for 0.4 s (10 frames) */
+static void test_hold(void)
+{
+    const char *path = "test_pin_playout_hold.avi";
+    CHECK(write_avi(path, 0, 10, 0) == 0, "AVI written");
+    model_reset();
+    pin_playout_opts_t o;
+    file_opts(&o, path);
+    o.hold = 0.4;
+    pin_playout_t *p = NULL;
+    CHECK(pin_playout_start(NULL, &o, &p) == PIN_OK, "start (hold)");
+    pin_playout_status_t st = wait_end(p, 20000);
+    CHECK(st.state == PIN_PLAYOUT_ENDED, "ended after the hold");
+    CHECK(st.frames == 20, "10 frames + 10 held");
+    CHECK(st.samples_silence == 0, "the held frames' silence came from the host (no stand-ins)");
+    pin_playout_stop(p);
+    /* -1: until stopped */
+    model_reset();
+    o.hold = -1;
+    CHECK(pin_playout_start(NULL, &o, &p) == PIN_OK, "start (hold until stopped)");
+    for (int i = 0; i < 500; i++) {
+        memset(&st, 0, sizeof(st));
+        st.size = sizeof(st);
+        pin_playout_get_status(p, &st);
+        if (st.holding && st.frames > 30)
+            break;
+        struct timespec ts = { 0, 10000000 };
+        nanosleep(&ts, NULL);
+    }
+    CHECK(st.state == PIN_PLAYOUT_PLAYING && st.holding, "holding the last frame");
+    pin_playout_stop(p);
+    remove(path);
+}
+
+/* the image's colour bars: no stream, register 21 = bars + silence */
+static void test_bars(void)
+{
+    model_reset();
+    M.paced = 1;
+    M.line_rate = 15625.0;
+    pin_playout_opts_t o;
+    memset(&o, 0, sizeof(o));
+    o.size = sizeof(o);
+    o.source = PIN_PLAYOUT_BARS;
+    o.seconds = 0.5;
+    pin_playout_t *p = NULL;
+    CHECK(pin_playout_start(NULL, &o, &p) == PIN_OK, "start (bars)");
+    pin_playout_status_t st = wait_end(p, 20000);
+    CHECK(st.state == PIN_PLAYOUT_ENDED, "bars: ended after 0.5 s");
+    CHECK(st.source == PIN_PLAYOUT_BARS && st.std == PIN_STD_PAL && !st.ntsc, "bars: PAL");
+    CHECK(st.frames >= 12 && st.frames <= 20, "bars: about 0.5 s counted from the image's timeline");
+    CHECK(M.regs[PIN_APLAY_REG_SRC] == 0x31, "bars: register 21 = colour bars + silence");
+    CHECK(M.chunks == 0, "bars: no stream from the host");
+    CHECK(!M.pixoe_with_vpo, "bars: PIXOE never while the decoder's VPO is on");
+    CHECK(M.regs[PIN_APLAY_REG_CTRL] == 0 && M.regs[0x04] == 0, "bars: outputs dark at the end");
+    char line[512];
+    st.state = PIN_PLAYOUT_PLAYING;
+    pin_format_playout_status(&st, line, sizeof(line));
+    CHECK(strncmp(line, "BARS  00:00  colour bars PAL", 28) == 0, "bars: the status line");
+    pin_playout_stop(p);
+}
+
+/* the encoder and codec settings reach the chips; a standard the file does not have is refused */
+static void test_settings(void)
+{
+    const char *path = "test_pin_playout_set.avi";
+    CHECK(write_avi(path, 1, 3, 0) == 0, "AVI written");
+    model_reset();
+    pin_playout_opts_t o;
+    file_opts(&o, path);
+    o.std = PIN_STD_NTSC_J;
+    o.output = 1;
+    o.chroma_filter = 3;
+    o.luma_filter = 5;    /* ssaf */
+    o.luma_delay = 2;
+    o.mono = 1;
+    o.narrow_line = 1;
+    o.black_zero = 1;
+    o.active_video_filter = 1;
+    o.sch_phase = 0x40;
+    o.cgms_on = 1;
+    o.cgms = 0x0c0;
+    pin_playout_t *p = NULL;
+    CHECK(pin_playout_start(NULL, &o, &p) == PIN_OK, "start (settings)");
+    pin_playout_status_t st = wait_end(p, 20000);
+    CHECK(st.state == PIN_PLAYOUT_ENDED && st.std == PIN_STD_NTSC_J, "NTSC-J played");
+    CHECK(M.adv[0x00] == (0x00 | 4 << 2 | 3 << 5), "MR0: NTSC, ssaf, 2.0 MHz chroma");
+    CHECK(M.adv[0x01] == (0x10 | 0x40 | 0x08), "MR1: composite only (DAC A and C off)");
+    CHECK(M.adv[0x02] == (0x08 | 0x10), "MR2: narrow line, colour kill");
+    CHECK(M.adv[0x03] == (0x08 | 0x80), "MR3: Y on DAC A, black for code 0");
+    CHECK(M.adv[0x04] == 0x20, "MR4: NTSC-J: no pedestal; the active video filter");
+    CHECK(M.adv[0x07] == (0x08 | 2 << 4), "TR0: the luma delay (after the timing reset)");
+    CHECK(M.adv[0x0d] == 0x40, "the subcarrier phase");
+    CHECK(M.adv[0x16] == 0x70 && M.adv[0x17] == 0x00 && M.adv[0x18] == 0xc0, "CGMS-A copy never, both fields, CRC");
+    pin_playout_stop(p);
+    /* PAL with WSS 16:9, the PAL-N subcarrier */
+    uint8_t r[16][2];
+    pin_playout_opts_t w;
+    memset(&w, 0, sizeof(w));
+    w.size = sizeof(w);
+    w.wss_on = 1;
+    w.wss = 0x7;
+    size_t n = pin_aplayout_adv_regs_for(&w, PIN_STD_PAL_N, r, 16);
+    CHECK(n == 14 && r[11][0] == 0x17 && r[12][0] == 0x18 && r[12][1] == 0x07 && r[13][0] == 0x16 && r[13][1] == 0x80,
+          "WSS 16:9 on PAL-N");
+    CHECK(r[7][1] == 0x46 && r[8][1] == 0x94 && r[9][1] == 0xf6 && r[10][1] == 0x21, "the PAL-N subcarrier");
+    CHECK(r[0][1] == 0x05 && r[4][1] == 0x00, "PAL-N: PAL mode, lp-pal, no pedestal");
+    n = pin_aplayout_adv_regs_for(NULL, PIN_STD_PAL_60, r, 16);
+    CHECK(n == 11 && r[0][1] == 0x04 && r[7][1] == 0xcb && r[10][1] == 0x2a, "PAL-60: 525 lines, lp-pal, PAL subcarrier");
+    uint8_t d[16][2];
+    n = pin_aplayout_adv_regs(1, d, 16);
+    CHECK(n == 11 && pin_aplayout_adv_regs_for(NULL, PIN_STD_NTSC, r, 16) == 11 && !memcmp(r, d, sizeof(d[0]) * 11),
+          "the defaults are the NTSC set-up");
+    /* the codec: the volume, muted */
+    model_reset();
+    file_opts(&o, path);
+    o.volume_steps = 4;
+    CHECK(pin_playout_start(NULL, &o, &p) == PIN_OK, "start (volume)");
+    st = wait_end(p, 20000);
+    CHECK(st.state == PIN_PLAYOUT_ENDED, "played (volume)");
+    CHECK(M.regs[PIN_APLAY_REG_AC_CMD] == 0x02 && M.regs[PIN_APLAY_REG_AC_WLO] == 4 && M.regs[PIN_APLAY_REG_AC_WHI] == 4,
+          "AC'97 master: -6 dB (the last codec write)");
+    pin_playout_stop(p);
+    /* the standard the file has not got: refused at the start of the thread */
+    model_reset();
+    file_opts(&o, path);
+    o.std = PIN_STD_PAL;
+    CHECK(pin_playout_start(NULL, &o, &p) == PIN_OK, "start (PAL for a 480-line file)");
+    st = wait_end(p, 10000);
+    CHECK(st.state == PIN_PLAYOUT_FAILED && st.error == PIN_ERR_ARG && strstr(st.error_text, "480"),
+          "a 480-line picture as PAL refused");
+    CHECK(pin_playout_exit_code(&st, 0) == 1, "exit code 1");
+    pin_playout_stop(p);
+    /* WSS on a file that turns out to be NTSC */
+    model_reset();
+    file_opts(&o, path);
+    o.wss_on = 1;
+    CHECK(pin_playout_start(NULL, &o, &p) == PIN_OK, "start (WSS, NTSC file)");
+    st = wait_end(p, 10000);
+    CHECK(st.state == PIN_PLAYOUT_FAILED && strstr(st.error_text, "WSS"), "WSS on NTSC refused");
+    pin_playout_stop(p);
+    remove(path);
+}
+
+/* stdin: a NUT stream (rawvideo yuyv422 + PCM, what ffmpeg ... -f nut - sends), here from a file put
+ * on fd 0 */
+static int write_nut(const char *path, int frames, uint32_t tag, int planar420)
+{
+    AVFormatContext *oc = NULL;
+    if (avformat_alloc_output_context2(&oc, NULL, "nut", path) < 0 || !oc)
+        return -1;
+    AVStream *vs = avformat_new_stream(oc, NULL), *as = avformat_new_stream(oc, NULL);
+    vs->codecpar->codec_type = AVMEDIA_TYPE_VIDEO;
+    vs->codecpar->codec_id = AV_CODEC_ID_RAWVIDEO;
+    vs->codecpar->codec_tag = tag;
+    vs->codecpar->format = planar420 ? AV_PIX_FMT_YUV420P : AV_PIX_FMT_YUYV422;
+    vs->codecpar->width = 720;
+    vs->codecpar->height = 576;
+    vs->time_base = (AVRational){ 1, 25 };
+    vs->avg_frame_rate = (AVRational){ 25, 1 };
+    vs->r_frame_rate = (AVRational){ 25, 1 };
+    as->codecpar->codec_type = AVMEDIA_TYPE_AUDIO;
+    as->codecpar->codec_id = AV_CODEC_ID_PCM_S16LE;
+    as->codecpar->sample_rate = 48000;
+    as->codecpar->format = AV_SAMPLE_FMT_S16;
+    av_channel_layout_default(&as->codecpar->ch_layout, 2);
+    as->codecpar->block_align = 4;
+    as->codecpar->bits_per_coded_sample = 16;
+    as->time_base = (AVRational){ 1, 48000 };
+    if (avio_open(&oc->pb, path, AVIO_FLAG_WRITE) < 0 || avformat_write_header(oc, NULL) < 0) {
+        avformat_free_context(oc);
+        return -1;
+    }
+    const int vsize = planar420 ? 720 * 576 * 3 / 2 : 720 * 576 * 2;
+    AVPacket *pk = av_packet_alloc();
+    for (int f = 0; f < frames; f++) {
+        av_new_packet(pk, 1920 * 4);
+        memset(pk->data, 0, 1920 * 4);
+        pk->stream_index = 1;
+        pk->pts = pk->dts = (int64_t)f * 1920;
+        pk->duration = 1920;
+        pk->flags |= AV_PKT_FLAG_KEY;
+        av_packet_rescale_ts(pk, (AVRational){ 1, 48000 }, as->time_base);
+        av_interleaved_write_frame(oc, pk);
+        av_new_packet(pk, vsize);
+        memset(pk->data, 0x80, (size_t)vsize);
+        pk->stream_index = 0;
+        pk->pts = pk->dts = f;
+        pk->duration = 1;
+        pk->flags |= AV_PKT_FLAG_KEY;
+        av_packet_rescale_ts(pk, (AVRational){ 1, 25 }, vs->time_base);
+        av_interleaved_write_frame(oc, pk);
+    }
+    av_packet_free(&pk);
+    av_write_trailer(oc);
+    avio_closep(&oc->pb);
+    avformat_free_context(oc);
+    return 0;
+}
+
+static void test_stdin(void)
+{
+    const char *path = "test_pin_playout.nut";
+    CHECK(write_nut(path, 15, MKTAG('Y', 'U', 'Y', '2'), 0) == 0, "NUT written");
+#if defined(_WIN32)
+    int fd = _open(path, _O_RDONLY | _O_BINARY);
+#else
+    int fd = open(path, O_RDONLY);
+#endif
+    CHECK(fd >= 0, "NUT opened");
+    if (fd < 0)
+        return;
+    int saved = dup(0);
+    dup2(fd, 0);
+    close(fd);
+    model_reset();
+    pin_playout_opts_t o;
+    file_opts(&o, "-");
+    pin_playout_t *p = NULL;
+    CHECK(pin_playout_start(NULL, &o, &p) == PIN_OK, "start (stdin)");
+    pin_playout_status_t st = wait_end(p, 20000);
+    if (st.state != PIN_PLAYOUT_ENDED)
+        printf("stdin: state %d: %s\n", (int)st.state, st.error_text);
+    CHECK(st.state == PIN_PLAYOUT_ENDED, "stdin: played to its end");
+    CHECK(st.frames >= 15 && st.frames <= 16 && !st.ntsc, "stdin: its 15 PAL frames");
+    CHECK(st.samples_silence == 0, "stdin: its sound");
+    pin_playout_stop(p);
+    dup2(saved, 0);
+    close(saved);
+    /* --loop is refused on stdin */
+    o.loop = 1;
+    CHECK(pin_playout_start(NULL, &o, &p) == PIN_ERR_ARG, "stdin: no --loop");
+    remove(path);
+
+    /* uncompressed yuv420p (fourcc I420) from a file */
+    CHECK(write_nut(path, 5, MKTAG('I', '4', '2', '0'), 1) == 0, "NUT (I420) written");
+    model_reset();
+    file_opts(&o, path);
+    CHECK(pin_playout_start(NULL, &o, &p) == PIN_OK, "start (I420)");
+    st = wait_end(p, 20000);
+    if (st.state != PIN_PLAYOUT_ENDED)
+        printf("I420: state %d: %s\n", (int)st.state, st.error_text);
+    CHECK(st.state == PIN_PLAYOUT_ENDED && st.frames >= 5 && st.frames <= 6, "yuv420p: played");
+    pin_playout_stop(p);
+    remove(path);
 }
 
 static void test_file(int video_first, double seconds)
 {
     const char *path = "test_pin_playout.avi";
-    avi_writer_t *w = avi_open_titled(path, 720, 576, 25, 1, 4, 3, 48000, 2, NULL);
-    CHECK(w != NULL, "AVI written");
-    if (!w)
-        return;
+    CHECK(write_avi(path, 0, 12, video_first) == 0, "AVI written");
     static uint8_t frame[720 * 576 * 2];
-    static int16_t pcm[1920 * 2];
-    for (int f = 0; f < 12; f++) {
-        for (size_t i = 0; i < sizeof(frame); i += 2) {
-            frame[i] = (uint8_t)(16 + f * 10);   /* YUY2: Y first */
-            frame[i + 1] = 128;
-        }
-        for (int i = 0; i < 1920 * 2; i++)
-            pcm[i] = (int16_t)(f * 100);
-        if (video_first) {
-            avi_write_video(w, frame, sizeof(frame));
-            avi_write_audio(w, (const uint8_t *)pcm, sizeof(pcm));
-        } else {
-            avi_write_audio(w, (const uint8_t *)pcm, sizeof(pcm));
-            avi_write_video(w, frame, sizeof(frame));
-        }
-    }
-    avi_close(w);
+    avi_writer_t *w;
 
     model_reset();
     pin_playout_opts_t o;
@@ -375,7 +662,7 @@ static void test_file(int video_first, double seconds)
     o.size = sizeof(o);
     o.source = PIN_PLAYOUT_FILE;
     snprintf(o.path, sizeof(o.path), "%s", path);
-    o.seconds = seconds;   /* 0.32 s: cut after frame 8 (--playout-time), the rest of the file unread */
+    o.seconds = seconds;   /* 0.32 s: cut after frame 8 (--duration), the rest of the file unread */
     pin_playout_t *p = NULL;
     CHECK(pin_playout_start(NULL, &o, &p) == PIN_OK, "start (file)");
     pin_playout_status_t st = wait_end(p, 20000);
@@ -418,20 +705,23 @@ static void test_file(int video_first, double seconds)
  * an unplugged unit is PIN_ERR_UNPLUGGED, another USB failure PIN_ERR_USB. */
 static void test_out_failure(int gone)
 {
+    const char *path = "test_pin_playout_1f.avi";
+    CHECK(write_avi(path, 0, 1, 0) == 0, "AVI written");
     model_reset();
     M.fail_after = 20;
     M.fail_gone = gone;
     pin_playout_opts_t o;
-    memset(&o, 0, sizeof(o));
-    o.size = sizeof(o);
-    o.source = PIN_PLAYOUT_TEST_CLIP;   /* until stopped */
+    file_opts(&o, path);
+    o.loop = 1;   /* until stopped */
     pin_playout_t *p = NULL;
     CHECK(pin_playout_start(NULL, &o, &p) == PIN_OK, "start (failing OUT)");
     pin_playout_status_t st = wait_end(p, 20000);
     CHECK(st.state == PIN_PLAYOUT_FAILED, "the playout fails");
     CHECK(st.error == (gone ? PIN_ERR_UNPLUGGED : PIN_ERR_USB), gone ? "unplugged" : "a USB error");
     CHECK(strstr(st.error_text, gone ? "disconnected" : "transfer failed") != NULL, "says why");
+    CHECK(pin_playout_exit_code(&st, 0) == 2, "exit code 2");
     pin_playout_stop(p);
+    remove(path);
 }
 
 /* the event threads' rule (pinnacle_usb_events_failed): INTERRUPTED / TIMEOUT are no error */
@@ -456,8 +746,109 @@ static void test_args(void)
     o.source = PIN_PLAYOUT_FILE;
     CHECK(pin_playout_start(NULL, &o, &p) == PIN_ERR_ARG, "a file without a path");
     pin_playout_stop(NULL);
-    uint8_t adv[16][2];
-    CHECK(pin_aplayout_adv_regs(0, adv, 16) == 11, "ADV7179 set-up: 11 registers");
+    snprintf(o.path, sizeof(o.path), "a.avi");
+    o.std = PIN_STD_PAL_M;
+    CHECK(pin_playout_start(NULL, &o, &p) == PIN_ERR_ARG, "PAL-M refused (the ADV7179 has none)");
+    o.std = PIN_STD_SECAM;
+    CHECK(pin_playout_start(NULL, &o, &p) == PIN_ERR_ARG, "SECAM refused");
+    o.std = PIN_STD_PAL;
+    o.pedestal = 1;
+    CHECK(pin_playout_start(NULL, &o, &p) == PIN_ERR_ARG, "the pedestal on PAL refused");
+    o.pedestal = 0;
+    o.cgms_on = 1;
+    CHECK(pin_playout_start(NULL, &o, &p) == PIN_ERR_ARG, "CGMS-A on PAL refused");
+    o.cgms_on = 0;
+    o.chroma_filter = 4;
+    CHECK(pin_playout_start(NULL, &o, &p) == PIN_ERR_ARG, "a reserved chroma filter refused");
+    o.chroma_filter = 0;
+    o.source = PIN_PLAYOUT_BARS;
+    o.loop = 1;
+    CHECK(pin_playout_start(NULL, &o, &p) == PIN_ERR_ARG, "--loop with the bars refused");
+}
+
+/* MarvinPlayoutAnalog's command line */
+static pin_status_t parse(int argc, const char *const *argv, pin_playout_cmdline_t *c, char *err)
+{
+    memset(c, 0, sizeof(*c));
+    c->size = sizeof(*c);
+    return pin_playout_parse_args(argc, argv, c, err, 256);
+}
+
+static void test_cli(void)
+{
+    pin_playout_cmdline_t c;
+    char err[256];
+    const char *a1[] = { "-d", "usb:1-2", "--std", "NTSC-J", "--output", "svideo", "--pedestal", "on", "--luma-filter",
+                         "notch-ntsc", "--chroma-filter", "0.65", "--luma-delay", "148", "--mono", "--no-burst",
+                         "--narrow-line", "--black-zero", "--active-video-filter", "--low-power", "--sch-phase", "12",
+                         "--cgms", "copy-once", "--volume", "-6", "--duration", "1m30s", "--loop", "--hold", "-1",
+                         "--debug", "--quiet", "--log=x.log", "clip.avi" };
+    CHECK(parse((int)(sizeof(a1) / sizeof(a1[0])), a1, &c, err) == PIN_OK, "parse: everything");
+    if (err[0])
+        printf("  %s\n", err);
+    const pin_playout_opts_t *o = &c.opts;
+    CHECK(o->size == sizeof(*o) && o->source == PIN_PLAYOUT_FILE && !strcmp(o->path, "clip.avi") &&
+          !strcmp(c.device, "usb:1-2") && !strcmp(c.log_path, "x.log") && c.debug && c.quiet, "general, input");
+    CHECK(o->std == PIN_STD_NTSC_J && o->output == 2 && o->pedestal == 1 && o->luma_filter == 3 &&
+          o->chroma_filter == 1 && o->luma_delay == 2 && o->mono && o->no_burst && o->narrow_line && o->black_zero &&
+          o->active_video_filter && o->low_power && o->sch_phase == 12 && o->cgms_on && o->cgms == 0x40,
+          "the video settings");
+    CHECK(o->volume_steps == 4 && !o->mute_audio && o->seconds == 90 && o->loop && o->hold == -1, "audio, playing");
+    const char *a2[] = { "-" };
+    CHECK(parse(1, a2, &c, err) == PIN_OK && !strcmp(c.opts.path, "-") && c.opts.std == PIN_STD_AUTO &&
+          c.opts.hold == 0 && c.opts.seconds == 0 && !c.device[0], "stdin, the defaults");
+    const char *a3[] = { "--bars", "--std", "pal-60", "--duration=30" };
+    CHECK(parse(4, a3, &c, err) == PIN_OK && c.opts.source == PIN_PLAYOUT_BARS && c.opts.std == PIN_STD_PAL_60 &&
+          c.opts.seconds == 30, "--bars");
+    const char *a4[] = { "--wss", "16:9", "--mute-audio", "a.avi" };
+    CHECK(parse(4, a4, &c, err) == PIN_OK && c.opts.wss_on && c.opts.wss == 0x7 && c.opts.mute_audio, "--wss 16:9");
+    CHECK(parse(0, NULL, &c, err) == PIN_OK && c.help, "no arguments: help");
+    const char *a5[] = { "a.avi", "-h" };
+    CHECK(parse(2, a5, &c, err) == PIN_OK && c.help, "-h");
+    const char *a6[] = { "--version" };
+    CHECK(parse(1, a6, &c, err) == PIN_OK && c.version, "--version");
+    struct { int n; const char *a[5]; const char *needle; } bad[] = {
+        { 1, { "--loop" }, "no INPUT" },
+        { 2, { "a.avi", "b.avi" }, "one INPUT" },
+        { 2, { "--bars", "a.avi" }, "--bars plays no INPUT" },
+        { 2, { "--loop", "-" }, "--loop needs a file" },
+        { 2, { "--loop", "--bars" }, "--loop needs a file" },
+        { 3, { "--std", "pal-m", "a.avi" }, "cannot make PAL-M" },
+        { 3, { "--std", "secam", "a.avi" }, "cannot make SECAM" },
+        { 3, { "--std", "hd", "a.avi" }, "pal, pal-n" },
+        { 5, { "--std", "pal", "--pedestal", "on", "a.avi" }, "525-line" },
+        { 3, { "--bars", "--cgms", "copy-free" }, "--cgms is for 525-line" },
+        { 5, { "--std", "ntsc", "--wss", "4:3", "a.avi" }, "--wss is for 625-line" },
+        { 5, { "--wss", "4:3", "--cgms", "copy-free", "a.avi" }, "not both" },
+        { 3, { "--luma-delay", "100", "a.avi" }, "0, 74, 148 or 222" },
+        { 3, { "--volume", "3", "a.avi" }, "-46.5" },
+        { 3, { "--hold", "-2", "a.avi" }, "or -1" },
+        { 3, { "--duration", "soon", "a.avi" }, "--duration soon" },
+        { 2, { "a.avi", "--std" }, "needs a value" },
+        { 2, { "--capture", "a.avi" }, "unknown option" },
+        { 3, { "--bars", "--hold", "5" }, "--hold is for an INPUT" },
+        { 2, { "--mono=1", "a.avi" }, "takes no value" },
+    };
+    for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+        pin_status_t r = parse(bad[i].n, bad[i].a, &c, err);
+        if (r != PIN_ERR_ARG || !strstr(err, bad[i].needle))
+            printf("  bad %zu: %d \"%s\" (want \"%s\")\n", i, (int)r, err, bad[i].needle);
+        CHECK(r == PIN_ERR_ARG && strstr(err, bad[i].needle), "a usage error with its reason");
+    }
+    const char *h = pin_playout_help();
+    CHECK(strstr(h, "Usage: MarvinPlayoutAnalog") && strstr(h, "\nGeneral:\n") && strstr(h, "\n\nInput:\n") &&
+          strstr(h, "\n\nVideo") && strstr(h, "\n\nAudio") && strstr(h, "\n\nPlaying:\n") && strstr(h, "--bars") &&
+          !strstr(h, "avsync"), "the help, in sections");
+    pin_playout_status_t st;
+    memset(&st, 0, sizeof(st));
+    st.state = PIN_PLAYOUT_ENDED;
+    CHECK(pin_playout_exit_code(&st, 0) == 0 && pin_playout_exit_code(&st, 1) == 130, "exit codes 0, 130");
+    st.state = PIN_PLAYOUT_FAILED;
+    st.error = PIN_ERR_CODEC;
+    CHECK(pin_playout_exit_code(&st, 1) == 1, "exit code 1: the input");
+    st.error = PIN_ERR_BUSY;
+    CHECK(pin_playout_exit_code(&st, 0) == 2, "exit code 2: the unit");
+    printf("ok the MarvinPlayoutAnalog command line\n");
 }
 
 /* pin_format_playout_status: the CLI's status line */
@@ -478,29 +869,28 @@ static void test_format(void)
     printf("%s\n", line);
     CHECK(strncmp(line, "PLAY  01:23  2085 frames PAL, repeated 0", 40) == 0 && strstr(line, "lead 1234 lines"),
           "format: playing");
-    st.state = PIN_PLAYOUT_ENDED;
-    st.seconds = 3661;
-    pin_format_playout_status(&st, line, sizeof(line));
-    CHECK(strncmp(line, "Playout ended after 1:01:01: ", 29) == 0, "format: ended");
     st.state = PIN_PLAYOUT_FAILED;
     snprintf(st.error_text, sizeof(st.error_text), "the picture is 640 x 480");
     pin_format_playout_status(&st, line, sizeof(line));
     CHECK(strcmp(line, "Playout failed: the picture is 640 x 480") == 0, "format: failed");
-    char small[8];
-    pin_format_playout_status(&st, small, sizeof(small));
-    CHECK(strlen(small) == 7, "format: cut to the buffer");
 }
 
 int main(void)
 {
+    setvbuf(stdout, NULL, _IONBF, 0);
     pin_aplayout_set_hw_factory(make_hw);
     test_format();
     test_args();
-    test_clip(0);
-    test_clip(1);
+    test_cli();
+    test_play(0);
+    test_play(1);
     test_lead_bounded(0);
     test_lead_bounded(1);
     test_stop();
+    test_hold();
+    test_bars();
+    test_settings();
+    test_stdin();
     test_file(0, 0);
     test_file(1, 0);
     test_file(1, 0.32);   /* the last frame's audio comes after its picture: read it before the end */

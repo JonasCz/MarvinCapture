@@ -160,6 +160,7 @@ static void capture(const char *src, const char *base, pin_status_snapshot_t *ou
 
 int main(int argc, char **argv)
 {
+    pin_test_setenv("PIN_REPLAY_FAST", "1"); /* no real-time pacing: nothing here looks at it */
     CHECK(argc == 3);
     pin_test_require_fixture(argv[1]);
     pin_test_require_fixture(argv[2]);

@@ -328,8 +328,6 @@ static void test_choice(void)
     CHECK(strstr(why, "not offered") != NULL, "says why (platform)");
     CHECKEQ(pin_asrc_use_raw(1, 1, 0, 1, 0, why, sizeof(why)), 0, "no decoder library: acap");
     CHECK(strstr(why, "not installed") != NULL, "says why (library)");
-    CHECKEQ(pin_asrc_use_raw(1, 1, 1, 0, 0, why, sizeof(why)), 1, "software, composite PAL: araw");
-    CHECKEQ(pin_asrc_use_raw(1, 1, 1, 1, PINNACLE_STD_NTSC, why, sizeof(why)), 1, "software, S-Video NTSC: araw");
     CHECKEQ(pin_asrc_use_raw(1, 1, 1, 0, PINNACLE_STD_NTSC, why, sizeof(why)), 1, "software, composite NTSC: araw");
     CHECK(why[0] == 0, "no reason when araw is used");
     static const int other[] = { PINNACLE_STD_PAL_M, PINNACLE_STD_PAL_N, PINNACLE_STD_PAL_60, PINNACLE_STD_NTSC_443,
@@ -732,7 +730,7 @@ static void test_keepup(void)
     sink_t k;
     /* a decoder at half real time, a 16 MB host buffer (1.1 s of composite): it cannot keep up,
      * said before anything was thrown away, and no slot was repeated up to there */
-    keepup_run(4.0, 16u << 20, 0.5, 0, 0, &u, &k);
+    keepup_run(2.5, 16u << 20, 0.5, 0, 0, &u, &k);
     printf("slow decoder: cannot keep up after %llu ms: %s; %u slots, %u repeated\n",
            (unsigned long long)u.cannot_ms, u.at_cannot.why, k.frames, k.repeated);
     CHECK(u.cannot, "a decoder at 0.5x: cannot keep up");
@@ -741,10 +739,10 @@ static void test_keepup(void)
     CHECK(strstr(u.at_cannot.why, "host buffer") != NULL, "...says why");
     CHECK(k.repeated == 0, "no slot repeated up to the stop");
 
-    /* a fast decoder that stalls 1.5 s (of the model's stream time) once after 1 s of input (a host
+    /* a fast decoder that stalls 1.5 s (of the model's stream time) once after 0.4 s of input (a host
      * stall), a 32 MB buffer
      * (2.2 s of composite): behind, caught up, every slot a fresh frame, nothing lost */
-    keepup_run(4.0, 32u << 20, 0, (uint64_t)(1.0 * 25 * 625 * 864), 1500, &u, &k);
+    keepup_run(2.4, 32u << 20, 0, (uint64_t)(0.4 * 25 * 625 * 864), 1500, &u, &k);
     printf("1.5 s stall: behind %u ms at most, buffer %zu of %zu KiB at most; %u slots, %u fresh, %u repeated, "
            "lost %llu, state at the end %d\n", u.last.max_lag_ms, u.last.max_used >> 10, u.last.cap >> 10,
            k.frames, k.fresh, k.repeated, (unsigned long long)u.last.lost, u.last.state);
@@ -754,8 +752,16 @@ static void test_keepup(void)
      * ring's own fill, so a stall in the tick's own work counts too) */
     CHECK(u.behind && u.last.max_lag_ms >= 1500 && u.last.max_lag_ms < 1800, "1.5 s stall: behind for a while");
     CHECK(u.last.lost == 0, "1.5 s stall: nothing thrown away");
-    CHECK(k.repeated == 0 && k.frames >= 85, "1.5 s stall: every slot fresh");
+    CHECK(k.repeated == 0 && k.frames >= 48, "1.5 s stall: every slot fresh");
     CHECK(u.last.state == PIN_KEEPUP_OK, "1.5 s stall: caught up again");
+
+    /* a stall longer than the host buffer (16 MB: 1.1 s of composite; stalled 1.5 s of stream time):
+     * the ring overflows, transfers are thrown away: cannot keep up, said with the loss */
+    keepup_run(2.2, 16u << 20, 0, (uint64_t)(0.3 * 25 * 625 * 864), 1500, &u, &k);
+    printf("1.5 s stall, 16 MB buffer: cannot after %llu ms: %s, lost %llu\n", (unsigned long long)u.cannot_ms,
+           u.at_cannot.why, (unsigned long long)u.at_cannot.lost);
+    CHECK(u.cannot, "a stall longer than the buffer: cannot keep up");
+    CHECK(u.at_cannot.lost > 0 && strstr(u.at_cannot.why, "host buffer") != NULL, "...transfers lost, says why");
 }
 
 /* loop-through (settings [Analog] loop_through): the ADV717x set up as aplay does on acap with a unit

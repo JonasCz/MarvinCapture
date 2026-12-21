@@ -19,11 +19,9 @@
 /*
  * ctest: synthetic PAL-geometry YUYV frames + a sine tone through
  * sink_avi (PIN_FMT_ANALOG_AVI) and sink_ffv1 (PIN_FMT_ANALOG_FFV1_MKV),
- * reopened and checked with libavformat. Also measures sink_ffv1's
- * throughput on noise-ish frames (worst case for an intra lossless codec)
- * and reports it -- see the task report for the number, this test only
- * asserts it's not degenerate (elapsed > 0, at least a few fps), since the
- * actual number depends on the build machine.
+ * reopened and checked with libavformat: sink_avi's frames, audio, title and YUY2 tag (with
+ * the 16:9 aspect override in both sinks), FFV1 lossless to the pixel, FLAC exact to the sample,
+ * timestamps of very long captures, a failing write, a skipped frame.
  */
 
 #include "test_util.h"
@@ -39,23 +37,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
-
 #if defined(_WIN32)
 #include <windows.h>
-static double now_s(void)
-{
-    LARGE_INTEGER f, c;
-    QueryPerformanceFrequency(&f);
-    QueryPerformanceCounter(&c);
-    return (double)c.QuadPart / (double)f.QuadPart;
-}
-#else
-static double now_s(void)
-{
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return ts.tv_sec + ts.tv_nsec / 1e9;
-}
 #endif
 
 #define W 720
@@ -77,15 +60,6 @@ static void fill_gradient_frame(uint8_t *yuyv, int frame_idx)
             row[4 * x + 2] = lum;
             row[4 * x + 3] = 128;
         }
-    }
-}
-
-static void fill_noise_frame(uint8_t *yuyv, unsigned *seed)
-{
-    size_t n = (size_t)W * H * 2;
-    for (size_t i = 0; i < n; i++) {
-        *seed = *seed * 1103515245u + 12345u;
-        yuyv[i] = (uint8_t)(*seed >> 16);
     }
 }
 
@@ -117,31 +91,46 @@ static void common_params(pin_sink_params_t *p, const char *title)
     snprintf(p->title, sizeof(p->title), "%s", title);
 }
 
-static void test_avi(void)
+/* A non-AUTO aspect override (PIN_ASPECT_16_9, e.g. from pin_set_aspect()
+ * for widescreen VHS/LaserDisc sources the SAA7113 can't detect on its
+ * own) must reach the file's SAR/DAR from every sink that writes one --
+ * this checks sink_avi's OpenDML vprp DAR and sink_ffv1's Matroska
+ * DisplayWidth/Height-derived SAR both honour it, using
+ * pin_sink_sar_for()'s own 16:9 PAL value (64:45) as the expected figure
+ * so this test and the sinks can never silently agree on the wrong
+ * number. */
+static void test_aspect_override(void)
 {
-    printf("== sink_avi ==\n");
+    printf("== sink_avi, aspect override (16:9) ==\n");
     pin_sink_params_t p;
-    common_params(&p, "marvin-core analog AVI test");
+    common_params(&p, "aspect override test");
+    p.aspect = PIN_ASPECT_16_9;
+    int want_num, want_den;
+    pin_sink_sar_for(PIN_KIND_ANALOG, 1, PIN_ASPECT_16_9, W, H, &want_num, &want_den);
+    CHECK_EQ_I(want_num, 64);   /* PAL 16:9, 720-wide: the documented 64:45 */
+    CHECK_EQ_I(want_den, 45);
+    /* sample_aspect_num/den intentionally left at whatever common_params()
+     * set for 4:3 (or even garbage): the point of this test is that the
+     * sinks derive SAR from params->aspect themselves rather than trusting
+     * a caller-precomputed value that may not match. */
 
-    pin_sink_t *s = pin_sink_create(PIN_FMT_ANALOG_AVI);
-    CHECK(s);
-    CHECK(s->open(s, "test_analog.avi", &p) == PIN_OK);
-
+    /* sink_avi in full as well: 10 frames and their audio, the title, YUY2, the track layout */
     const int N = 10;
     uint8_t *yuyv = malloc((size_t)W * H * 2);
     int16_t *pcm = malloc((size_t)SAMPLES_PER_FRAME * ACHAN * sizeof(int16_t));
+    pin_sink_t *avi = pin_sink_create(PIN_FMT_ANALOG_AVI);
+    CHECK(avi && avi->open(avi, "test_aspect.avi", &p) == PIN_OK);
     for (int i = 0; i < N; i++) {
         fill_gradient_frame(yuyv, i);
         fill_tone(pcm, SAMPLES_PER_FRAME, i);
-        CHECK(s->write_video(s, yuyv, (size_t)W * H * 2) == PIN_OK);
-        CHECK(s->write_audio(s, pcm, SAMPLES_PER_FRAME) == PIN_OK);
+        CHECK(avi->write_video(avi, yuyv, (size_t)W * H * 2) == PIN_OK);
+        CHECK(avi->write_audio(avi, pcm, SAMPLES_PER_FRAME) == PIN_OK);
     }
-    free(yuyv);
     free(pcm);
-    CHECK(s->close(s) == PIN_OK);
+    CHECK(avi->close(avi) == PIN_OK);
 
     AVFormatContext *fc = NULL;
-    CHECK(avformat_open_input(&fc, "test_analog.avi", NULL, NULL) >= 0);
+    CHECK(avformat_open_input(&fc, "test_aspect.avi", NULL, NULL) >= 0);
     CHECK(avformat_find_stream_info(fc, NULL) >= 0);
     int vidx = -1, aidx = -1;
     for (unsigned i = 0; i < fc->nb_streams; i++) {
@@ -158,7 +147,6 @@ static void test_avi(void)
     CHECK_EQ_I(fc->streams[aidx]->codecpar->ch_layout.nb_channels, ACHAN);
     AVDictionaryEntry *t = av_dict_get(fc->metadata, "title", NULL, 0);
     CHECK(t && strcmp(t->value, p.title) == 0);
-
     int64_t vframes = 0;
     AVPacket *pkt = av_packet_alloc();
     while (av_read_frame(fc, pkt) >= 0) {
@@ -168,55 +156,7 @@ static void test_avi(void)
     }
     av_packet_free(&pkt);
     CHECK_EQ_I(vframes, N);
-    avformat_close_input(&fc);
-    printf("  OK: %d frames, %d Hz / %d ch audio, title \"%s\"\n", N, ARATE, ACHAN, p.title);
-}
-
-/* A non-AUTO aspect override (PIN_ASPECT_16_9, e.g. from pin_set_aspect()
- * for widescreen VHS/LaserDisc sources the SAA7113 can't detect on its
- * own) must reach the file's SAR/DAR from every sink that writes one --
- * this checks sink_avi's OpenDML vprp DAR and sink_ffv1's Matroska
- * DisplayWidth/Height-derived SAR both honour it, using
- * pin_sink_sar_for()'s own 16:9 PAL value (64:45) as the expected figure
- * so this test and the sinks can never silently agree on the wrong
- * number. */
-static void test_aspect_override(void)
-{
-    printf("== aspect override (16:9) ==\n");
-    pin_sink_params_t p;
-    common_params(&p, "aspect override test");
-    p.aspect = PIN_ASPECT_16_9;
-    int want_num, want_den;
-    pin_sink_sar_for(PIN_KIND_ANALOG, 1, PIN_ASPECT_16_9, W, H, &want_num, &want_den);
-    CHECK_EQ_I(want_num, 64);   /* PAL 16:9, 720-wide: the documented 64:45 */
-    CHECK_EQ_I(want_den, 45);
-    /* sample_aspect_num/den intentionally left at whatever common_params()
-     * set for 4:3 (or even garbage): the point of this test is that the
-     * sinks derive SAR from params->aspect themselves rather than trusting
-     * a caller-precomputed value that may not match. */
-
-    uint8_t *yuyv = malloc((size_t)W * H * 2);
     fill_gradient_frame(yuyv, 0);
-
-    pin_sink_t *avi = pin_sink_create(PIN_FMT_ANALOG_AVI);
-    CHECK(avi && avi->open(avi, "test_aspect.avi", &p) == PIN_OK);
-    CHECK(avi->write_video(avi, yuyv, (size_t)W * H * 2) == PIN_OK);
-    CHECK(avi->close(avi) == PIN_OK);
-
-    AVFormatContext *fc = NULL;
-    CHECK(avformat_open_input(&fc, "test_aspect.avi", NULL, NULL) >= 0);
-    CHECK(avformat_find_stream_info(fc, NULL) >= 0);
-    int vidx = -1;
-    for (unsigned i = 0; i < fc->nb_streams; i++)
-        if (fc->streams[i]->codecpar->codec_type == AVMEDIA_TYPE_VIDEO)
-            vidx = (int)i;
-    CHECK(vidx >= 0);
-    /* avi_writer writes the whole-frame DAR (16:9) into the OpenDML vprp
-     * box; ffmpeg's avidec.c divides that back out by width:height on
-     * read, so what comes back on AVStream.sample_aspect_ratio is already
-     * a per-pixel SAR -- and for a 720x576 PAL frame at 16:9 that's
-     * exactly pin_sink_sar_for()'s own 64:45, so it can be compared
-     * directly against want_num/want_den like the FFV1/MKV case below. */
     AVRational dar = fc->streams[vidx]->sample_aspect_ratio;
     CHECK_EQ_I(dar.num, want_num);
     CHECK_EQ_I(dar.den, want_den);
@@ -567,56 +507,6 @@ static void test_ffv1_long_capture(void)
     roundtrip("test_flac_2p31.mkv", a31 / SAMPLES_PER_FRAME, a31, 250, 250 * (size_t)SAMPLES_PER_FRAME + 55, 0);
 }
 
-static double measure_ffv1_fps(void)
-{
-    printf("== sink_ffv1 (throughput, noise-ish frames) ==\n");
-    pin_sink_params_t p;
-    common_params(&p, "");
-
-    pin_sink_t *s = pin_sink_create(PIN_FMT_ANALOG_FFV1_MKV);
-    CHECK(s);
-    CHECK(s->open(s, "test_analog_fps.mkv", &p) == PIN_OK);
-
-    const int N = 100;
-    uint8_t *yuyv = malloc((size_t)W * H * 2);
-    unsigned seed = 12345;
-
-    double t0 = now_s();
-    for (int i = 0; i < N; i++) {
-        fill_noise_frame(yuyv, &seed);
-        /* unpaced: write_video() waits whenever the encoder falls behind */
-        CHECK(s->write_video(s, yuyv, (size_t)W * H * 2) == PIN_OK);
-    }
-    free(yuyv);
-    CHECK(s->close(s) == PIN_OK);   /* blocks until the encoder drains */
-    double elapsed = now_s() - t0;
-
-    /* Re-open: every one of the N frames must be in the file. */
-    AVFormatContext *fc = NULL;
-    CHECK(avformat_open_input(&fc, "test_analog_fps.mkv", NULL, NULL) >= 0);
-    CHECK(avformat_find_stream_info(fc, NULL) >= 0);
-    int vidx = -1;
-    for (unsigned i = 0; i < fc->nb_streams; i++)
-        if (fc->streams[i]->codecpar->codec_type == AVMEDIA_TYPE_VIDEO)
-            vidx = (int)i;
-    int64_t vframes = 0;
-    AVPacket *pkt = av_packet_alloc();
-    while (av_read_frame(fc, pkt) >= 0) {
-        if (pkt->stream_index == vidx)
-            vframes++;
-        av_packet_unref(pkt);
-    }
-    av_packet_free(&pkt);
-    avformat_close_input(&fc);
-
-    double fps = elapsed > 0 ? vframes / elapsed : 0;
-    printf("  %lld of %d frames encoded in %.3f s -> %.1f fps (%dx%d yuv422p, level3, "
-           "slices16, slicecrc1)\n", (long long)vframes, N, elapsed, fps, W, H);
-    CHECK(vframes == N);
-    CHECK(elapsed > 0);
-    return fps;
-}
-
 /* A write that fails (PIN_TEST_WRITE_FAIL_AFTER: a full or pulled drive) shows in write_video()
  * and write_audio() while capturing, and in close(); not only at stop. */
 static void test_ffv1_write_fail(void)
@@ -721,14 +611,12 @@ static void test_ffv1_skipped_frame_keeps_pts(void)
 
 int main(void)
 {
-    test_avi();
     test_aspect_override();
     test_ffv1_correctness();
     test_ffv1_audio_exact();
     test_ffv1_long_capture();
     test_ffv1_write_fail();
     test_ffv1_skipped_frame_keeps_pts();
-    measure_ffv1_fps();
     printf("OK\n");
     return 0;
 }

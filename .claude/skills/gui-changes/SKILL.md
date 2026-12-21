@@ -28,7 +28,7 @@ file number (`pin_next_file_number`), every status-bar / device-list text
 ... in `pin_api.h`, "ready-made texts") and the button enable rules
 (`pin_deck_cmd_allowed`, `pin_capture_action_allowed`). The text helpers are in
 `src/engine/pin_ui_text.c` (pure) and `src/api/pin_api.c` (snapshot / device based;
-tested by `tests/engine/test_pin_ui_text.c` and `test_pin_ui_api.c`). A new status
+tested by `tests/engine/test_pin_ui_api.c`). A new status
 text or enable rule goes there, not into C#.
 
 Core change checklist: function in `src/engine/*.c` + declaration in its

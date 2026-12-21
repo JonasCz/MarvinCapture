@@ -68,21 +68,9 @@ int main(void)
     get(PIN_FMT_ANALOG_H264_MKV, &o);
     CHECK(o.quality_min == 0 && o.quality_max == 51 && o.quality_default == 18 &&
           o.quality_lower_is_better == 1, "quality range");
-    CHECK(strcmp(o.quality_label, "Quality") == 0 && strcmp(o.quality_low_label, "Best") == 0 &&
-          strcmp(o.quality_high_label, "Smallest") == 0, "quality labels");
-    CHECK(strstr(o.quality_help, "18") != NULL && strstr(o.quality_help, "CRF") != NULL, "quality help");
     CHECK(o.deinterlace_default == PIN_DEINTERLACE_DOUBLE_RATE, "deinterlaced by default");
-    CHECK(strstr(o.deinterlace_keep_help, "loses quality") != NULL, "keep fields: the quality warning");
-    CHECK(strstr(o.deinterlace_double_help, "50") != NULL && strstr(o.deinterlace_double_help, "59.94") != NULL,
-          "double rate: 50 / 59.94");
-    CHECK(strstr(o.note, "Lossy") != NULL && strstr(o.note, "FFV1") != NULL, "analog note");
-    get(PIN_FMT_DV_HEVC_MKV, &o);
-    CHECK(strstr(o.note, "DV") != NULL, "DV note");
     get(PIN_FMT_ANALOG_FFV1_MKV, &o);
-    CHECK(o.ffv1_default == PIN_FFV1_SMALLEST && strcmp(o.ffv1_fast_label, "Fast") == 0 &&
-          strcmp(o.ffv1_smaller_label, "Smaller") == 0 && strcmp(o.ffv1_smallest_label, "Smallest") == 0,
-          "FFV1 levels");
-    CHECK(strstr(o.ffv1_help, "lossless") != NULL && strstr(o.ffv1_help, "CPU") != NULL, "FFV1 help");
+    CHECK(o.ffv1_default == PIN_FFV1_SMALLEST, "FFV1 default: smallest");
     CHECK(strlen(o.quality_help) < PIN_OPT_HELP_MAX - 1 && strlen(o.deinterlace_keep_help) < PIN_OPT_HELP_MAX - 1 &&
           strlen(o.deinterlace_double_help) < PIN_OPT_HELP_MAX - 1 && strlen(o.ffv1_help) < PIN_OPT_HELP_MAX - 1,
           "help texts fit");

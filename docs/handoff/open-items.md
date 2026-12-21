@@ -20,7 +20,7 @@ reference pages).
 - **Release not built end to end:** the Windows installer (`scripts/package-windows.ps1` downloads libwdi
   and the WDK) was not built, its contents only checked by hand; the macOS GUI changes of 2026-12-19/20 were
   not compiled (no Mac); Android is unchanged in behaviour. The release is the GUIs, MarvinCaptureCLI,
-  MarvinPlayoutDV and the decoder library; MarvinFpgaTool, anacheck, anabench and the round-13 scripts are
+  MarvinPlayoutDV, MarvinPlayoutAnalog and the decoder library; MarvinFpgaTool, anacheck, anabench and the round-13 scripts are
   developer tools only (owner, 2026-12-20).
 - **Behaviour without external power** (owner, 2026-12-19): the Deluxe (self-powered, descriptor 0 mA)
   dropped off USB mid-run when its supply was cut by accident. Check per model what a box does on USB power
@@ -89,8 +89,12 @@ Hardware checks not yet done through the app ([core-runtime.md](../reference/cor
   or the disk (the per-pass log now says where the time goes).
 - araw: the software decoder's `chroma_delay` / `h_offset` are passed as decoder samples (guess: tenths of a
   pixel / pixels); check with marvindecode.
-- No GUI for analog playout, DV playout, concealment or the analog counters (CLI: `--playout` only;
+- No GUI for analog playout, DV playout, concealment or the analog counters (command line only: MarvinPlayoutAnalog, MarvinPlayoutDV;
   concealment from the settings file only). File playout: no scaling, no 32 kHz DV audio test.
+- MarvinPlayoutAnalog (2026-12-21, out of MarvinCaptureCLI --playout) not yet run on hardware: stdin (NUT
+  from ffmpeg), `--bars` (the image's bars with no host stream), `--loop`, `--hold`, and every encoder /
+  codec option beyond the PAL / NTSC defaults (`--std` pal-n / ntsc-j / pal-60 / ntsc-443, `--output`,
+  filters, `--wss` / `--cgms`, `--volume`); only the model tests in `test_pin_playout` cover them.
 
 ## DV playout
 

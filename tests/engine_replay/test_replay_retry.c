@@ -67,6 +67,9 @@ static void capture(const char *src, int kind_hdv, int retry, const char *base,
                     pin_status_snapshot_t *end, int *saw_retry_on)
 {
     pin_test_setenv("PIN_TEST_RETRY_REPLAY", retry ? "1" : "");
+    /* unpaced replay (and a 0.1 s rewind) for the run without retry, and for every run's rewind;
+     * the retry run is paced again before PLAY: the capture would be over before the poll saw retry_on */
+    pin_test_setenv("PIN_REPLAY_FAST", "1");
     pin_session_t *s = pin_test_open_replay(src);
     pin_test_prepare_dv(s);
     pin_status_snapshot_t snap = { .size = sizeof(snap) };
@@ -78,6 +81,8 @@ static void capture(const char *src, int kind_hdv, int retry, const char *base,
         stopped = snap.deck == PIN_DECK_STOPPED;
     }
     CHECK(stopped);
+    if (retry)
+        pin_test_setenv("PIN_REPLAY_FAST", "");
     CHECK_EQ_I(pin_deck(s, PIN_DECK_CMD_PLAY), PIN_OK);
     pin_capture_opts_t o;
     pin_capture_opts_defaults(&o);
@@ -145,5 +150,6 @@ int main(int argc, char **argv)
     compare(argv[1], 0, "dv");
     compare(argv[2], 1, "m2t");
     pin_test_setenv("PIN_TEST_RETRY_REPLAY", "");
+    pin_test_setenv("PIN_REPLAY_FAST", "");
     return 0;
 }

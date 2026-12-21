@@ -142,7 +142,7 @@ static int files_equal_prefix(const char *a, const char *b, long n)
 }
 
 /* Replays the trace in a fresh session (a replay plays its file once) with
- * "--capture - --wait wallclock=00:00:03" and fd 1 pointed at `path`; returns the file's size.
+ * "--capture - --wait wallclock=00:00:02" and fd 1 pointed at `path`; returns the file's size.
  * The capture ends by itself at the end of the file. */
 static long stdout_run(const char *trace, const char *path)
 {
@@ -154,7 +154,7 @@ static long stdout_run(const char *trace, const char *path)
     fflush(stdout);
     CHECK(DUP2(fd, 1) >= 0);
     CLOSE(fd);
-    pin_script_t *sc = PARSE("--capture", "-", "--wait", "wallclock=00:00:03");
+    pin_script_t *sc = PARSE("--capture", "-", "--wait", "wallclock=00:00:02");
     CHECK(pin_script_run(rs, sc) == PIN_OK);
     pin_script_free(sc);
     outcome_t o;
@@ -183,7 +183,7 @@ int main(int argc, char **argv)
     outcome_t o;
 
     /* 1. capture, closed by the duration wait and by the end of the script */
-    pin_script_t *sc = PARSE("--capture", "script_a.dv", "--wait", "wallclock=00:00:02");
+    pin_script_t *sc = PARSE("--capture", "script_a.dv", "--wait", "captured=00:00:00:05");
     CHECK(pin_script_needs_session(sc));
     CHECK_EQ_I(pin_script_step_count(sc), 2);
     CHECK(pin_script_run(s, sc) == PIN_OK);
@@ -198,23 +198,23 @@ int main(int argc, char **argv)
     CHECK_EQ_I(o.steps[0], 0);
     CHECK_EQ_I(o.steps[1], 1);
     CHECK(strcmp(o.step_text[0], "capture script_a.dv") == 0);
-    CHECK(strcmp(o.step_text[1], "wait-any wallclock=00:00:02") == 0);
+    CHECK(strcmp(o.step_text[1], "wait-any captured=00:00:00:05") == 0);
     CHECK(file_size("script_a.dv") >= 0);
     pin_status_snapshot_t snap = { .size = sizeof(snap) };
     pin_get_status(s, &snap);
     CHECK_EQ_I(snap.state, PIN_STATE_READY); /* the capture was finalised */
     CHECK(snap.stop_reason == PIN_STOP_USER || snap.stop_reason == PIN_STOP_END_OF_TAPE);
     CHECK_EQ_I(o.ext_warnings, 0);   /* .dv suits DV */
-    printf("OK: --capture script_a.dv --wait wallclock=00:00:02 (%ld bytes)\n", file_size("script_a.dv"));
+    printf("OK: --capture script_a.dv --wait captured=00:00:00:05 (%ld bytes)\n", file_size("script_a.dv"));
 
     /* 1b. an extension the arriving kind has no format for warns, naming that kind (DV), once the
      * kind is known: the first frame is held back, so the capture waits for it at first (visible
      * as CAPTURING, the kind still unknown) */
     {
-        pin_test_setenv("PIN_REPLAY_HOLD_MS", "800");
+        pin_test_setenv("PIN_REPLAY_HOLD_MS", "300");
         pin_session_t *ws = pin_test_open_replay(trace);
         remove("script_w.dv");
-        sc = PARSE("--capture", "script_w.m2t", "--wait", "wallclock=00:00:02");
+        sc = PARSE("--capture", "script_w.m2t", "--wait", "captured=00:00:00:05");
         CHECK(pin_script_run(ws, sc) == PIN_OK);
         pin_script_free(sc);
         wait_done(ws, &o, 30000);
@@ -229,7 +229,7 @@ int main(int argc, char **argv)
     }
 
     /* 2. the same name again: an error without --overwrite, fine with it */
-    sc = PARSE("--capture", "script_a.dv", "--wait", "wallclock=00:00:01");
+    sc = PARSE("--capture", "script_a.dv", "--wait", "wallclock=00:00:00:10");
     CHECK(pin_script_run(s, sc) == PIN_OK);
     pin_script_free(sc);
     wait_done(s, &o, 30000);
@@ -241,8 +241,8 @@ int main(int argc, char **argv)
     /* ... and found before the first step runs, so an earlier step (a tape command on
      * a real deck) is not started for nothing */
     remove("script_pre.dv");
-    sc = PARSE("--capture", "script_pre.dv", "--wait", "wallclock=00:00:01", "--capture", "script_a.dv",
-               "--wait", "wallclock=00:00:01");
+    sc = PARSE("--capture", "script_pre.dv", "--wait", "wallclock=00:00:00:10", "--capture", "script_a.dv",
+               "--wait", "wallclock=00:00:00:10");
     CHECK(pin_script_run(s, sc) == PIN_OK);
     pin_script_free(sc);
     wait_done(s, &o, 30000);
@@ -256,7 +256,7 @@ int main(int argc, char **argv)
      * gets a fresh session (a capture on a stopped tape gets none: see 8.) */
     pin_close(s);
     s = pin_test_open_replay(trace);
-    sc = PARSE("--overwrite", "--capture", "script_a.dv", "--wait", "wallclock=00:00:01");
+    sc = PARSE("--overwrite", "--capture", "script_a.dv", "--wait", "captured=00:00:00:05");
     CHECK(pin_script_run(s, sc) == PIN_OK);
     pin_script_free(sc);
     wait_done(s, &o, 30000);
@@ -270,7 +270,7 @@ int main(int argc, char **argv)
     pin_close(s);
     s = pin_test_open_replay(trace);
     sc = PARSE("--capture", "script_b.dv", "--wait", "wallclock=00:00:01", "--capture", "script_c.dv", "--wait",
-               "wallclock=00:00:01");
+               "wallclock=00:00:00:10");
     CHECK(pin_script_run(s, sc) == PIN_OK);
     pin_script_free(sc);
     wait_done(s, &o, 30000);
@@ -281,7 +281,7 @@ int main(int argc, char **argv)
     printf("OK: two captures in one script (the second without video: exit 5, no file)\n");
 
     /* 4. no-op wait (no deck movement asked for) and signal: the replay has a signal */
-    sc = PARSE("--wait", "signal=00:00:01");
+    sc = PARSE("--wait", "signal=00:00:00:05");
     CHECK(pin_script_run(s, sc) == PIN_OK);
     pin_script_free(sc);
     wait_done(s, &o, 30000);
@@ -295,15 +295,16 @@ int main(int argc, char **argv)
         /* both runs must see the replay's first frame: the replay plays from the moment the
          * session opens, so on a loaded machine a capture asked for a moment later missed frame
          * 0 in one run and not the other. Hold the first byte until the capture is open. */
-        pin_test_setenv("PIN_REPLAY_HOLD_MS", "500");
+        pin_test_setenv("PIN_REPLAY_HOLD_MS", "300");
+        /* the two runs are separate sessions: the file one runs alongside the stdout one */
+        pin_session_t *rs = pin_test_open_replay(trace);
+        remove("script_ref.dv");
+        sc = PARSE("--capture", "script_ref.dv", "--wait", "wallclock=00:00:02");
+        CHECK(pin_script_run(rs, sc) == PIN_OK);
+        pin_script_free(sc);
         long n1 = stdout_run(trace, "stream1.dv");
         CHECK(n1 > 0);
         CHECK_EQ_I(n1 % (12 * 12000), 0);   /* whole PAL frames */
-        pin_session_t *rs = pin_test_open_replay(trace);
-        remove("script_ref.dv");
-        sc = PARSE("--capture", "script_ref.dv", "--wait", "wallclock=00:00:03");
-        CHECK(pin_script_run(rs, sc) == PIN_OK);
-        pin_script_free(sc);
         wait_done(rs, &o, 30000);
         CHECK(o.done && o.code == 0);
         pin_close(rs);
@@ -364,7 +365,7 @@ int main(int argc, char **argv)
     printf("OK: cancel: exit 130\n");
 
     /* 7. an analog script on the replay device (DV only) fails with a device error */
-    sc = PARSE("-i", "svideo", "--wait", "wallclock=00:00:01");
+    sc = PARSE("-i", "svideo", "--wait", "wallclock=00:00:00:10");
     CHECK(pin_script_run(s, sc) == PIN_OK);
     pin_script_free(sc);
     wait_done(s, &o, 30000);
@@ -395,7 +396,7 @@ int main(int argc, char **argv)
         remove("nv_b.dv");
         pin_session_t *es = pin_test_open_replay(empty);
 
-        sc = PARSE("--capture", "nv_a.dv", "--wait", "wallclock=00:00:01");
+        sc = PARSE("--capture", "nv_a.dv", "--wait", "wallclock=00:00:00:05");
         CHECK(pin_script_run(es, sc) == PIN_OK);
         pin_script_free(sc);
         wait_done(es, &o, 30000);
@@ -417,8 +418,8 @@ int main(int argc, char **argv)
         printf("OK: capture without video: exit 5, no file (%s)\n", o.text);
 
         /* the later steps still run; a second capture without video is the same exit code */
-        sc = PARSE("--capture", "nv_a.dv", "--wait", "wallclock=00:00:01", "--capture", "nv_b.dv", "--wait",
-                   "wallclock=00:00:01");
+        sc = PARSE("--capture", "nv_a.dv", "--wait", "wallclock=00:00:00:05", "--capture", "nv_b.dv", "--wait",
+                   "wallclock=00:00:00:05");
         CHECK(pin_script_run(es, sc) == PIN_OK);
         pin_script_free(sc);
         wait_done(es, &o, 30000);
@@ -434,7 +435,7 @@ int main(int argc, char **argv)
         CHECK(kf);
         fwrite("old take", 1, 8, kf);
         fclose(kf);
-        sc = PARSE("--overwrite", "--capture", "nv_keep.dv", "--wait", "wallclock=00:00:01");
+        sc = PARSE("--overwrite", "--capture", "nv_keep.dv", "--wait", "wallclock=00:00:00:05");
         CHECK(pin_script_run(es, sc) == PIN_OK);
         pin_script_free(sc);
         wait_done(es, &o, 30000);
@@ -448,8 +449,8 @@ int main(int argc, char **argv)
         FILE *xf = fopen("nv_keep.dv", "wb");
         CHECK(xf);
         fclose(xf);
-        sc = PARSE("--capture", "nv_a.dv", "--wait", "wallclock=00:00:01", "--capture", "nv_keep.dv",
-                   "--wait", "wallclock=00:00:01");
+        sc = PARSE("--capture", "nv_a.dv", "--wait", "wallclock=00:00:00:05", "--capture", "nv_keep.dv",
+                   "--wait", "wallclock=00:00:00:05");
         CHECK(pin_script_run(es, sc) == PIN_OK);
         pin_script_free(sc);
         wait_done(es, &o, 30000);
@@ -466,7 +467,7 @@ int main(int argc, char **argv)
             fflush(stdout);
             CHECK(DUP2(fd, 1) >= 0);
             CLOSE(fd);
-            sc = PARSE("--capture", "-", "--wait", "wallclock=00:00:01");
+            sc = PARSE("--capture", "-", "--wait", "wallclock=00:00:00:05");
             CHECK(pin_script_run(es, sc) == PIN_OK);
             pin_script_free(sc);
             wait_done(es, &o, 30000);

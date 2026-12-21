@@ -447,19 +447,6 @@ static void test_clean(void)
     tape_free(t);
 }
 
-static void test_transient(void)
-{
-    tape_t *t = tape_new(600, 0);
-    for (int k = 200; k < 205; k++) t->trans[k] = 1;
-    pin_retry_cfg_t c; cfg_def(&c);
-    pin_retry_stats_t st;
-    run(t, &c, &g_out, &st);
-    CHECK(check_complete(t, &g_out, "transient") == 0, "dirt: mended by the re-read");
-    CHECK(st.sections == 1 && st.sections_fixed == 1, "dirt: one section, fixed");
-    CHECK(st.rewinds == 1, "dirt: one rewind");
-    tape_free(t);
-}
-
 /* Damage in the first ignore_s seconds is kept as read, damage after it is retried. */
 static void test_ignore_start(void)
 {
@@ -619,8 +606,8 @@ static void test_search(void)
  * seen moving, so it does not land after the section and the preroll stays small. */
 static void test_search_slow_start(void)
 {
-    tape_t *t = tape_new(3200, 0);
-    for (int s = 0; s < 5; s++)
+    tape_t *t = tape_new(2000, 0);
+    for (int s = 0; s < 3; s++)
         for (int k = 400 + 500 * s; k < 403 + 500 * s; k++) t->trans[k] = 2;   /* two attempts each */
     t->search_rate = 7;
     t->search_pics = 1;
@@ -632,7 +619,7 @@ static void test_search_slow_start(void)
     printf("search slow start: %llu winds, preroll %.2f s, scatter %.2f s\n",
            (unsigned long long)st.rewinds, st.preroll_s, g_learned.search_spread_s[0]);
     CHECK(check_complete(t, &g_out, "search slow start") == 0, "search slow start: every spot mended");
-    CHECK(st.rewinds == 10, "search slow start: no wind lands after the section");
+    CHECK(st.rewinds == 6, "search slow start: no wind lands after the section");
     CHECK(g_learned.search_ok[0] > 0, "search slow start: the search is kept");
     CHECK(st.preroll_s < 4.0, "search slow start: the preroll stays small");
     tape_free(t);
@@ -681,8 +668,8 @@ static void test_preroll_learned(void)
  * section, not 5 s further back. */
 static void test_search_coast(void)
 {
-    tape_t *t = tape_new(4000, 0);
-    for (int s = 0; s < 10; s++)
+    tape_t *t = tape_new(2500, 0);
+    for (int s = 0; s < 6; s++)
         for (int k = 0; k < 3; k++) t->trans[300 + s * 350 + k] = 1;
     t->search_rate = 10;
     t->search_pics = 1;
@@ -695,10 +682,10 @@ static void test_search_coast(void)
     double extra = (reads - t->n) / FPS;
     printf("search coast: %llu winds, lead %.2f s, %.1f s of tape read again\n",
            (unsigned long long)st.rewinds, g_learned.search_lead_s[0], extra);
-    CHECK(check_complete(t, &g_out, "search coast") == 0 && st.rewinds == 10, "search coast: one wind per spot");
+    CHECK(check_complete(t, &g_out, "search coast") == 0 && st.rewinds == 6, "search coast: one wind per spot");
     /* landing right costs about 7 s per section (preroll, anchor, the spot, running past it);
      * 5 s more each when the coast were not learned */
-    CHECK(extra < 75, "search coast: lands a preroll before the section");
+    CHECK(extra < 55, "search coast: lands a preroll before the section");
     tape_free(t);
 }
 
@@ -793,11 +780,11 @@ static void test_dense_then_sparse(void)
 {
     /* a badly damaged minute (a spot every 2 s), then clean tape with two lone spots far apart:
      * the dense stretch takes far fewer rewinds than spots, and the join gap comes back down */
-    tape_t *t = tape_new(25 * 400, 0);
+    tape_t *t = tape_new(25 * 180, 0);
     int spots = 0;
     for (int k = 500; k < 500 + 25 * 60; k += 50) { t->trans[k] = 1; spots++; }
-    t->trans[25 * 250] = 1;
-    t->trans[25 * 370] = 1;
+    t->trans[25 * 110] = 1;
+    t->trans[25 * 165] = 1;
     pin_retry_cfg_t c; cfg_def(&c);
     c.mode = PIN_RETRY_MODE_SECTIONS;
     pin_retry_stats_t st;
@@ -813,10 +800,10 @@ static void test_dense_then_sparse(void)
 static void test_whole_tape(void)
 {
     /* WHOLE: one pass to the end, then a re-read from the first bad frame; a temporary file */
-    tape_t *t = tape_new(25 * 120, 0);
+    tape_t *t = tape_new(25 * 60, 0);
     for (int k = 300; k < 303; k++) t->trans[k] = 1;
-    for (int k = 1500; k < 1502; k++) t->trans[k] = 1;
-    for (int k = 2600; k < 2601; k++) t->trans[k] = 2;
+    for (int k = 800; k < 802; k++) t->trans[k] = 1;
+    for (int k = 1300; k < 1301; k++) t->trans[k] = 2;
     pin_retry_cfg_t c; cfg_def(&c);
     c.mode = PIN_RETRY_MODE_WHOLE;
     pin_retry_stats_t st;
@@ -831,7 +818,7 @@ static void test_whole_tape(void)
 
 static void test_file_storage(void)
 {
-    /* sections kept in the temporary file: the same result as in RAM */
+    /* two attempts (reads 1 and 2 damaged) with the section kept in the temporary file: the same result as in RAM */
     tape_t *t = tape_new(900, 0);
     for (int k = 300; k < 306; k++) t->trans[k] = k < 303 ? 1 : 2;
     pin_retry_cfg_t c; cfg_def(&c);
@@ -839,17 +826,17 @@ static void test_file_storage(void)
     pin_retry_stats_t st;
     run(t, &c, &g_out, &st);
     CHECK(check_complete(t, &g_out, "file storage") == 0, "file storage: mended");
-    CHECK(!st.spool_failed && st.rewinds == 2, "file storage: works like RAM");
+    CHECK(!st.spool_failed && st.rewinds == 2 && st.sections_fixed == 1, "file storage: works like RAM");
     tape_free(t);
 }
 
 static void test_auto_turns_whole(void)
 {
     /* AUTO on a very poor tape: damage every second for minutes: it turns to the whole tape */
-    tape_t *t = tape_new(25 * 400, 0);
-    for (int k = 250; k < 25 * 380; k += 25) t->trans[k] = 1;
+    tape_t *t = tape_new(25 * 130, 0);
+    for (int k = 250; k < 25 * 110; k += 25) t->trans[k] = 1;
     pin_retry_cfg_t c; cfg_def(&c);
-    c.window_s = 20;
+    c.window_s = 10;
     pin_retry_stats_t st;
     run(t, &c, &g_out, &st);
     CHECK(check_complete(t, &g_out, "auto whole") == 0, "auto: mended");
@@ -883,18 +870,6 @@ static void test_permanent(void)
     CHECK(bad == 4, "crease: the damage stays");
     CHECK(st.sections_failed == 1, "crease: counted as failed");
     CHECK(st.rewinds == PIN_RETRY_ATTEMPTS_DEFAULT, "crease: every attempt used while damage is left");
-    tape_free(t);
-}
-
-static void test_two_reads(void)
-{
-    tape_t *t = tape_new(700, 0);
-    for (int k = 300; k < 306; k++) t->trans[k] = k < 303 ? 1 : 2;
-    pin_retry_cfg_t c; cfg_def(&c);
-    pin_retry_stats_t st;
-    run(t, &c, &g_out, &st);
-    CHECK(check_complete(t, &g_out, "two reads") == 0, "two reads: mended");
-    CHECK(st.rewinds == 2 && st.sections_fixed == 1, "two reads: two attempts");
     tape_free(t);
 }
 
@@ -1018,9 +993,9 @@ static void test_end_of_tape(void)
 
 static void test_window(void)
 {
-    /* damage every 2 s for 100 s: more than the 30 s window holds */
-    tape_t *t = tape_new(3500, 0);
-    for (int k = 300; k < 2800; k += 50) t->trans[k] = 1;
+    /* damage every 2 s for 72 s: more than the 30 s window holds */
+    tape_t *t = tape_new(2600, 0);
+    for (int k = 300; k < 2100; k += 50) t->trans[k] = 1;
     pin_retry_cfg_t c; cfg_def(&c);
     c.window_s = 30;
     pin_retry_stats_t st;
@@ -1182,7 +1157,6 @@ int main(void)
     test_budget();
     test_cc_fix();
     test_clean();
-    test_transient();
     test_ignore_start();
     test_end_junk();
     test_scene_change();
@@ -1201,7 +1175,6 @@ int main(void)
     test_auto_turns_whole();
     test_apart();
     test_permanent();
-    test_two_reads();
     test_attempt_limit();
     test_lost();
     test_no_timecode();

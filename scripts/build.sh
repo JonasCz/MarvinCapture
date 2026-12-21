@@ -28,6 +28,7 @@
 #
 #        MarvinCaptureCLI           the command-line program
 #        MarvinPlayoutDV            DV / HDV playout over FireWire (virtual deck)
+#        MarvinPlayoutAnalog        analog playout (S-Video, composite, audio out)
 #        MarvinFpgaTool             developer tool for our own FPGA images (docs/reference/fpga-tool.md);
 #                                   never packaged (package-linux.sh / package-macos.sh take an
 #                                   explicit list)
@@ -166,9 +167,9 @@ step "Assembling build/${PLATFORM}/dist"
 mkdir -p "${DIST}"
 # Remove before copying: cp over a signed Mach-O in place keeps the inode, and macOS (arm64) then kills
 # the new binary with SIGKILL (its cached code signature no longer matches; round 13, 2026-12-19).
-rm -f "${DIST}/MarvinCaptureCLI" "${DIST}/MarvinPlayoutDV" "${DIST}/MarvinFpgaTool" "${DIST}/${CORE_LIB}" "${DIST}"/libmarvindecode*."${LIB_EXT}"
+rm -f "${DIST}/MarvinCaptureCLI" "${DIST}/MarvinPlayoutDV" "${DIST}/MarvinPlayoutAnalog" "${DIST}/MarvinFpgaTool" "${DIST}/${CORE_LIB}" "${DIST}"/libmarvindecode*."${LIB_EXT}"
 [[ -n "${LIBUSB_LIB}" ]] && rm -f "${DIST}/${LIBUSB_LIB}"
-cp -f "${CORE}/MarvinCaptureCLI" "${CORE}/MarvinPlayoutDV" "${CORE}/MarvinFpgaTool" "${DIST}/"
+cp -f "${CORE}/MarvinCaptureCLI" "${CORE}/MarvinPlayoutDV" "${CORE}/MarvinPlayoutAnalog" "${CORE}/MarvinFpgaTool" "${DIST}/"
 cp -f "${CORE}/${CORE_LIB}" "${DIST}/"
 [[ -n "${LIBUSB_LIB}" ]] && cp -f "${CORE}/${LIBUSB_LIB}" "${DIST}/"
 # the software video decoder (optional: only when rustup was there; one per CPU level on x86-64)
@@ -260,7 +261,7 @@ fi
 # --- Check ---------------------------------------------------------------------------
 step "Checking build/${PLATFORM}/dist"
 # (the FPGA images are not checked here: app-images.sh has warned; the packagers verify them)
-expect=(MarvinCaptureCLI MarvinPlayoutDV MarvinFpgaTool "${CORE_LIB}" ${LIBUSB_LIB} firmware)
+expect=(MarvinCaptureCLI MarvinPlayoutDV MarvinPlayoutAnalog MarvinFpgaTool "${CORE_LIB}" ${LIBUSB_LIB} firmware)
 [[ "${OS}" == macos && "${SKIP_GUI}" -eq 0 ]] && expect+=(MarvinCapture.app/Contents/MacOS/MarvinCapture
         MarvinCapture.app/Contents/Info.plist MarvinCapture.app/Contents/Resources/AppIcon.icns
         MarvinCapture.app/Contents/Frameworks/"${CORE_LIB}" MarvinCapture.app/Contents/Frameworks/"${LIBUSB_LIB}"

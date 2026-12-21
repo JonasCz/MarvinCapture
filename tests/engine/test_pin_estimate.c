@@ -35,9 +35,9 @@ static int near(double a, double b, double tol) { return fabs(a - b) <= tol; }
 int main(void)
 {
     int src;
-    CHECK(near(pin_est_default_rate(PIN_EST_DV, 0, 0, 0, 0, &src) * 3600, 13e9, 1) &&
-              src == PIN_EST_SRC_DEFAULT, "DV 13 GB/h");
-    CHECK(near(pin_est_default_rate(PIN_EST_HDV, 0, 0, 0, 0, NULL) * 3600, 13e9, 1), "HDV 13 GB/h");
+    /* (the DV rate, 13 GB/h, and the order of the H.264 estimates: test_replay_status_numbers, test_replay_hwenc) */
+    CHECK(near(pin_est_default_rate(PIN_EST_HDV, 0, 0, 0, 0, &src) * 3600, 13e9, 1) &&
+              src == PIN_EST_SRC_DEFAULT, "HDV 13 GB/h");
     CHECK(near(pin_est_default_rate(PIN_EST_ANALOG_FFV1, 0, 0, 0, 0, &src) * 3600, 30e9, 1) &&
               src == PIN_EST_SRC_DEFAULT, "FFV1 default 30 GB/h");
     CHECK(near(pin_est_default_rate(PIN_EST_ANALOG_FFV1, 0, 0, 0, 20e9, &src) * 3600, 20e9, 1) &&
@@ -107,8 +107,6 @@ int main(void)
           "quality clamped to 0..51");
     double fr = pin_est_hwenc_rate(0, 0, 0, 0, 0, 18);
     CHECK(near(fr, (q18 + PIN_EST_FLAC_BPS) / 8 * 1.01, 1), "file rate: video + FLAC + 1 %");
-    CHECK(pin_est_hwenc_rate(0, 0, 0, 0, 1, 18) > fr * 1.3, "deinterlaced is bigger");
-    CHECK(pin_est_hwenc_rate(1, 0, 0, 0, 0, 18) < fr, "HEVC is smaller");
     CHECK(near(pin_est_hwenc_rate(0, 0, 0, 1, 0, 18), pin_est_hwenc_rate(0, 720, 480, 1, 0, 18), 1e-6),
           "NTSC geometry by default");
     CHECK(pin_est_ffv1_factor(0) == 1.0 && pin_est_ffv1_factor(1) < 1.0 &&

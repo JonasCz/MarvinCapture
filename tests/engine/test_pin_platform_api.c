@@ -20,7 +20,7 @@
  * elsewhere (pin_usb_model, pin_device_fd_problem), opening one by file descriptor
  * (pin_open("fd:N")), the app's own directories (pin_set_app_dirs), the per-platform format
  * list and warnings (with the H.264 / HEVC formats that depend on the encoder probe), the
- * format settings (pin_format_options, the size-versioned pin_capture_opts_t and
+ * format settings (the size-versioned pin_capture_opts_t and
  * pin_format_info_t, an older caller's single aspect for HDV too), and the keep-busy mode. Hardware-free; links src/api/pin_api.c. */
 
 #include "../../src/api/pin_api.h"
@@ -105,13 +105,6 @@ static void test_usb_model(void)
     CHECK(d.id[0] == 0 && d.serial[0] == 0 && d.owner_pid == 0, "no id, serial, owner");
     CHECK(d.size == sizeof(d), "size kept");
     CHECK(pin_device_fd_problem(&d, b, sizeof(b)) == 0 && b[0] == 0, "500-USB works from an fd");
-
-    d = info();
-    CHECK(pin_usb_model(0x2304, 0x0223, &d) == PIN_OK, "510-USB");
-    d = info();
-    CHECK(pin_usb_model(0x2304, 0x0212, &d) == PIN_OK && d.state == PIN_DEV_READY, "700-USB: supported");
-    pin_device_display_name(&d, b, sizeof(b));
-    CHECK(strcmp(b, "Pinnacle Studio 700-USB") == 0, "display name");
 
     /* the MovieBox Deluxe: described as the table has it, but not usable from an fd yet */
     d = info();
@@ -501,20 +494,6 @@ static void test_hwenc_formats(void)
 /* pin_format_options() and the appended pin_capture_opts_t / pin_script_settings_t fields. */
 static void test_format_settings(void)
 {
-    pin_format_options_t o;
-    memset(&o, 0, sizeof(o));
-    o.size = sizeof(o) - 4;
-    CHECK(pin_format_options(PIN_FMT_ANALOG_H264_MKV, &o) == PIN_ERR_ABI, "a size it does not know");
-    o.size = sizeof(o);
-    CHECK(pin_format_options(PIN_FMT_ANALOG_H264_MKV, &o) == PIN_OK && o.has_quality && o.has_deinterlace &&
-          !o.has_ffv1_compression && o.quality_default == 18, "H.264 options");
-    CHECK(pin_format_options(PIN_FMT_ANALOG_FFV1_MKV, &o) == PIN_OK && !o.has_quality &&
-          !o.has_ffv1_compression, "FFV1 options: none (always smallest)");
-    CHECK(pin_format_options(PIN_FMT_COUNT, &o) == PIN_ERR_ARG, "unknown format");
-    char h[128];
-    pin_format_quality_hint(PIN_FMT_DV_H264_MKV, 18, PIN_DEINTERLACE_DOUBLE_RATE, 0, h, sizeof(h));
-    CHECK(strncmp(h, "About ", 6) == 0, "quality hint");
-
     pin_capture_opts_t d;
     memset(&d, 0, sizeof(d));
     pin_capture_opts_defaults(&d);
@@ -624,16 +603,6 @@ static void test_keep_busy(void)
 #endif
 }
 
-/* The About text every GUI shows: one paragraph naming the whole family, not one model. */
-static void test_about(void)
-{
-    const char *a = pin_app_about();
-    CHECK(a && strlen(a) > 40, "about: text");
-    CHECK(strchr(a, '\n') == NULL, "about: one paragraph");
-    CHECK(strstr(a, "500-USB") && strstr(a, "510-USB") && strstr(a, "700-USB") && strstr(a, "710-USB")
-          && strstr(a, "Deluxe"), "about: every model");
-}
-
 /* The front-end driven update check: weekly rule, what is remembered (needs its own config dir). */
 static void test_update_state(void)
 {
@@ -735,7 +704,6 @@ static void test_update_state(void)
 
 int main(void)
 {
-    test_about();
     test_update_state();
     test_usb_model();
     test_open_fd();

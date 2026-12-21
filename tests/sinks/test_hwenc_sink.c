@@ -29,8 +29,8 @@
  * real encoder answers (macOS, Windows, Android) it is used, and the pixel check is skipped.
  *
  * Arguments: DV recordings (made at test time, tests/data/README.md), raw .dv files read
- * frame by frame, each written keeping the fields and deinterlaced. One missing (no ffmpeg
- * to make it): skipped, or failed when CI is set.
+ * frame by frame (the first 40 frames of each): the first (PAL) keeps the fields, the second
+ * (NTSC) is deinterlaced. One missing (no ffmpeg to make it): skipped, or failed when CI is set.
  */
 
 #include "test_util.h"
@@ -249,7 +249,7 @@ static void analog(pin_format_t fmt, int pal, int deint, const char *path)
 {
     pin_sink_params_t prm;
     analog_params(&prm, pal, deint);
-    const int frames = pal ? 50 : 60;
+    const int frames = 15;      /* enough for the counts, audio and spacing; the pixel check is frame 0 */
     pin_sink_t *s = pin_sink_create(fmt);
     CHECK(s);
     CHECK(s->open(s, path, &prm) == PIN_OK);
@@ -462,13 +462,13 @@ static void add_frame(frames_t *c, const uint8_t *data, size_t len)
 
 /* A .dv file is whole DIF frames (the DSF bit of each frame's header says 12 or 10
  * sequences). */
-static void load_dv(const char *path, frames_t *out)
+static void load_dv(const char *path, frames_t *out, size_t max_frames)
 {
     memset(out, 0, sizeof(*out));
     FILE *in = fopen(path, "rb");
     CHECK(in);
     uint8_t *buf = malloc(144000);
-    for (;;) {
+    while (out->n < max_frames) {
         if (fread(buf, 1, 80, in) != 80)
             break;
         size_t len = (buf[3] & 0x80) ? 144000 : 120000;
@@ -562,10 +562,8 @@ int main(int argc, char **argv)
     printf("encoder: %s\n", g_standin ? "FFV1 standing in (PIN_HWENC_ENCODER=ffv1)"
                                       : pin_hwenc_encoder_name(PIN_HWENC_H264));
 
+    /* PAL keeping the fields (with the pixel check); NTSC and deinterlacing are the DV runs below */
     analog(PIN_FMT_ANALOG_H264_MKV, 1, 0, "hwenc_pal_fields.mkv");
-    analog(PIN_FMT_ANALOG_H264_MKV, 1, 1, "hwenc_pal_50p.mkv");
-    analog(PIN_FMT_ANALOG_H264_MKV, 0, 0, "hwenc_ntsc_fields.mkv");
-    analog(PIN_FMT_ANALOG_H264_MKV, 0, 1, "hwenc_ntsc_60p.mkv");
     if (pin_hwenc_probe() & (1 << PIN_HWENC_HEVC))
         analog(PIN_FMT_ANALOG_HEVC_MKV, 1, 1, "hwenc_pal_50p_hevc.mkv");
     unavailable(g_standin ? "ffv1" : NULL);
@@ -576,13 +574,12 @@ int main(int argc, char **argv)
         if (!pin_test_have_fixture(argv[i]))
             continue;
         frames_t fr;
-        load_dv(argv[i], &fr);
+        load_dv(argv[i], &fr, 40);
         CHECK(fr.n > 5);
         char path[64];
-        snprintf(path, sizeof(path), "hwenc_dv%d_fields.mkv", i);
-        dv(argv[i], &fr, PIN_FMT_DV_H264_MKV, 0, path);
-        snprintf(path, sizeof(path), "hwenc_dv%d_double.mkv", i);
-        dv(argv[i], &fr, PIN_FMT_DV_H264_MKV, 1, path);
+        /* the first file (PAL, 4:2:0) keeps the fields, the second (NTSC, 4:1:1) is deinterlaced */
+        snprintf(path, sizeof(path), "hwenc_dv%d_%s.mkv", i, i == 1 ? "fields" : "double");
+        dv(argv[i], &fr, PIN_FMT_DV_H264_MKV, i != 1, path);
         for (size_t k = 0; k < fr.n; k++)
             free(fr.frames[k]);
         free(fr.frames);

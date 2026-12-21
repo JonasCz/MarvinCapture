@@ -58,8 +58,9 @@ DV / HDV: retrying bad sections (before the first action; every capture):
   --retry-store auto|ram|file
                            where held tape is kept: auto (default) memory for the first 60 s held, a temporary file next to the output beyond that (deleted afterwards); ram (at most 600 s); file (all of it). whole always uses a file
 
-Analog input (-i svideo|composite): the signal path
-  Picture: input -> input gain (--video-gain, --auto-gain) -> converter (in the decoder chip) -> decoder -> brightness, contrast, saturation -> file. The decoder is the chip itself (--decoder hardware) or this program, which gets the raw samples over USB (--decoder software). The input gain and brightness, contrast and saturation are there with either decoder.
+Analog input (-i svideo | composite) signal path
+  Hardware decoder (--decoder hardware, the default): input -> input gain (--video-gain: auto = the chip's automatic gain, with --white-peak) -> converter -> the decoder chip (SAA7113): sync (--sync-mode), colour (--colour-*, --force-colour, --comb-filter), brightness detail (--luma-delay, --prefilter, --sharpness, --peaking-centre) -> brightness, contrast, saturation, hue (in the chip) -> over USB -> --unlocked -> file
+  Software decoder (--decoder software): input -> input gain (--auto-gain on: steered by this program; off: --video-gain N) -> converter (in the decoder chip, which decodes nothing) -> the raw samples over USB -> this program: sync and line and frame time base correction, colour (--delay-line, --chroma-delay, --force-colour), --h-position -> brightness, contrast, saturation -> --unlocked -> file
   Sound: line input -> --audio-gain (in the audio chip) -> file, the same with either decoder.
   Below: [both] = with either decoder, [hw] = hardware decoder only, [sw] = software decoder only; an option for the other decoder is kept and does nothing.
 
@@ -127,11 +128,9 @@ Capture and wait:
   --wait [COND[,COND...]]  same as --wait-any; bare --wait is --wait-any idle
   Any number of waits can follow each other; they run one after another.
 
-Playout:
-  --playout FILE|avsync|avsync-ntsc
-                           plays FILE, or the A/V sync test clip (black with a frame counter, a white frame with a 1 kHz beep every 2 s; PAL, or NTSC with avsync-ntsc), out of the unit's analog outputs: S-Video, composite and the audio out at once. Only the MovieBox Deluxe, 700-USB and 710-USB have them. FILE: 720 x 576 at 25 fps or 720 x 480 at 29.97 fps (no scaling), uncompressed or a codec this program reads (DV, MPEG-2, FFV1), audio resampled to 48 kHz. Runs alone: only -d, --log and --debug go with it (capture on another unit with a second MarvinCaptureCLI). Ends at the end of the file, after --playout-time, or with Ctrl+C; the outputs then go dark.
-  --playout-time DUR       stop the playout after DUR (default: the end of the file; the test clip runs until Ctrl+C)
-  DV / HDV playout over FireWire (the unit as a tape deck) is a separate program: MarvinPlayoutDV FILE (MarvinPlayoutDV --help).
+Playout (separate programs):
+  Analog playout (S-Video, composite and the audio out of a MovieBox Deluxe, 700-USB or 710-USB): MarvinPlayoutAnalog (MarvinPlayoutAnalog --help).
+  DV / HDV playout over FireWire (the unit as a tape deck): MarvinPlayoutDV (MarvinPlayoutDV --help).
 
 Wait conditions (DUR is HH:MM:SS or HH:MM:SS:FF, no leading +; or plain: 80s, 1m30s, 2h, 1h2m3s, or a bare number of seconds such as 80; at most 99:59:59. In HH:MM:SS minutes and seconds are 0-59: write 00:01:00 or 1m, not 00:00:60. timecode= takes only HH:MM:SS:FF):
   idle[=DUR]               the deck was moving after the last transport command and is now stopped or paused, and has stayed still for DUR (default 00:00:05; never less than about 3 s). Met at once if no transport command was sent since the last idle wait and the deck is stopped or paused. DV/HDV input only.
@@ -188,28 +187,41 @@ rolling picture): the default of `--unlocked`.
 appears on its composite and S-Video outputs while an analog capture with the hardware decoder is set up
 (for a TV beside the capture); the software decoder leaves them dark. `[Analog] loop_through=0` turns it off.
 
-## Analog playout
+## Analog playout: MarvinPlayoutAnalog
 
-`--playout FILE` plays a file out of the analog outputs (S-Video, composite and the audio out at
-once) of a MovieBox Deluxe, 700-USB or 710-USB, on our `aplay` image; `--playout avsync` plays the
-A/V sync test clip. It runs alone (no session); capture on another unit with a second
-`MarvinCaptureCLI`:
+Analog playout is a separate program, `MarvinPlayoutAnalog`, installed next to `MarvinCaptureCLI`
+(`MarvinPlayoutAnalog --help` prints all its options, in sections). It plays a file, or a stream on
+stdin (`-`), out of the analog outputs (S-Video, composite and the audio out at once) of a MovieBox
+Deluxe, 700-USB or 710-USB, on our `aplay` image; `--bars` shows the image's own colour bars instead.
+It takes the unit for itself; capture on another unit with `MarvinCaptureCLI` at the same time:
 
 ```
-MarvinCaptureCLI -d usb:1-8 --playout clip.mkv
+MarvinPlayoutAnalog -d usb:1-8 clip.mkv
 MarvinCaptureCLI -d usb:1-10 -i svideo --capture copy.mkv --wait-any nosignal=00:00:10
 ```
 
-The file must be 720 x 576 at 25 fps or 720 x 480 at 29.97 fps (no scaling) in a codec the program
-reads (uncompressed, DV, MPEG-2, FFV1; not H.264: convert it first, e.g. `ffmpeg -i in.mp4 -c:v
-mpeg2video -q:v 2 -c:a pcm_s16le out.mkv`).
+The picture must be 720 x 576 at 25 fps or 720 x 480 at 29.97 fps (no scaling): uncompressed
+(yuyv422, uyvy422, yuv422p, yuv420p, yuv411p), DV, MPEG-2 or FFV1, in NUT, Matroska, AVI, MOV, MPEG-TS
+or raw DV; the sound PCM s16, FLAC or MP2 at any rate (resampled to 48 kHz). Anything else goes
+through ffmpeg into a pipe:
 
-## DV playout
+```
+ffmpeg -i in.mp4 -vf scale=720:576,fps=25 -c:v rawvideo -pix_fmt yuyv422 -c:a pcm_s16le -ar 48000 -f nut - | MarvinPlayoutAnalog -
+```
+
+`--std` picks the standard the video encoder (ADV7179) makes (pal, pal-n for 576 lines; ntsc,
+ntsc-j, pal-60, ntsc-443 for 480; default from the picture's height); `--output`, `--pedestal`, the
+luma / chroma filters, `--mono`, `--no-burst`, `--wss` / `--cgms` and the others are the encoder's own
+settings, `--volume` / `--mute-audio` the audio codec's. `--loop` plays a file over and over, `--hold
+SEC` keeps the last frame up after the end, `--duration` stops after a time. Exit codes: 0 played, 1
+usage error or the input cannot be played, 2 device error, 130 Ctrl+C. Details:
+[fpga-aplay.md](reference/fpga-aplay.md), [playout.md](reference/playout.md).
+
+## DV playout: MarvinPlayoutDV
 
 DV / HDV playout over FireWire (the unit as a virtual tape deck, on our `dvout` image) is a separate
 program, `MarvinPlayoutDV FILE` (`--help` for its options), installed next to `MarvinCaptureCLI`; see
-[playout.md](reference/playout.md). Analog playout is `MarvinCaptureCLI --playout` (above; details in
-[fpga-aplay.md](reference/fpga-aplay.md#vendor-render-design-notes)).
+[playout.md](reference/playout.md).
 
 ## FPGA images
 

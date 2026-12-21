@@ -272,7 +272,7 @@ FunctionEnd
   !insertmacro MUI_DESCRIPTION_TEXT ${SecDriver}    "Install the WinUSB driver for MovieBox 500 / 510 / 700 / 710 / Deluxe. Not needed if you're installing an update."
   !insertmacro MUI_DESCRIPTION_TEXT ${SecStartMenu} "Start menu entries for ${APP_NAME} and its uninstaller."
   !insertmacro MUI_DESCRIPTION_TEXT ${SecDesktop}   "A shortcut to ${APP_NAME} on the desktop."
-  !insertmacro MUI_DESCRIPTION_TEXT ${SecPath}      "Adds the install folder to the system PATH so MarvinCaptureCLI and MarvinPlayoutDV can be run from any terminal."
+  !insertmacro MUI_DESCRIPTION_TEXT ${SecPath}      "Adds the install folder to the system PATH so MarvinCaptureCLI, MarvinPlayoutDV and MarvinPlayoutAnalog can be run from any terminal."
 !insertmacro MUI_FUNCTION_DESCRIPTION_END
 
 ; --- uninstaller --------------------------------------------------------------------

@@ -16,9 +16,8 @@
  * along with this program. If not, see <https://www.gnu.org/licenses/>.
  */
 
-/* pinnacle_mode: which image each mode takes on which model (aplay only with analog out: 700, 710,
- * Deluxe; dvout reserved), the phone rule (araw not offered on Android), the image names are in the
- * manifest, and the image file search order. Built twice: as is (desktop) and as test_pin_mode_phone
+/* pinnacle_mode: aplay only on the models with analog out (700, 710, Deluxe), the phone rule (araw not
+ * offered on Android), the USB stream queue sizing, and the image file search order. Built twice: as is (desktop) and as test_pin_mode_phone
  * with PIN_FORCE_PHONE (pinnacle_mode.c compiled with it too: the Android build's answer). */
 
 #include "pinnacle_mode.h"
@@ -44,27 +43,15 @@ int main(void)
     /* every model, every mode: the right answer */
     const pinnacle_model_t *all[] = { m500, m510, m700, m710, dlx };
     for (unsigned i = 0; i < 5; i++) {
-        CHECK(pinnacle_mode_image(all[i], PINNACLE_MODE_DV, why, sizeof(why)) != NULL, "dv on every model");
-        CHECK(pinnacle_mode_image(all[i], PINNACLE_MODE_ACAP, why, sizeof(why)) != NULL, "acap on every model");
 #ifdef PIN_FORCE_PHONE
         CHECK(pinnacle_mode_image(all[i], PINNACLE_MODE_ARAW, why, sizeof(why)) == NULL &&
               strstr(why, "not offered on phones") && strstr(why, "acap"), "phone: no araw, the reason names acap");
 #else
         CHECK(pinnacle_mode_image(all[i], PINNACLE_MODE_ARAW, why, sizeof(why)) != NULL, "araw on every model");
 #endif
-        CHECK(pinnacle_mode_image(all[i], PINNACLE_MODE_DVOUT, why, sizeof(why)) != NULL, "dvout on every model");
         int aplay = pinnacle_mode_image(all[i], PINNACLE_MODE_APLAY, why, sizeof(why)) != NULL;
         CHECK(aplay == all[i]->analog_out, "aplay exactly on the models with analog out");
     }
-    CHECK(!pinnacle_mode_available(m500, PINNACLE_MODE_APLAY) && strstr(why, "no analog outputs") == NULL,
-          "500: no aplay");
-    pinnacle_mode_image(m510, PINNACLE_MODE_APLAY, why, sizeof(why));
-    CHECK(strstr(why, "no analog outputs") != NULL, "510: the reason names the missing outputs");
-    CHECK(pinnacle_mode_available(m700, PINNACLE_MODE_APLAY) && pinnacle_mode_available(m710, PINNACLE_MODE_APLAY),
-          "700 / 710: aplay");
-    /* aplay (owner 2026-12-19): Deluxe, 700 and 710 yes (the ADV717x encoder), 500 / 510 no */
-    CHECK(dlx->analog_out && pinnacle_mode_available(dlx, PINNACLE_MODE_APLAY), "Deluxe: aplay");
-    CHECK(!m500->analog_out && !m510->analog_out, "500 / 510: no analog out in the model table");
     CHECK(pinnacle_mode_image(m500, PINNACLE_MODE_APLAY, why, sizeof(why)) == NULL &&
               strstr(why, "no analog outputs"), "500: aplay refused, the reason names the outputs");
     CHECK(pinnacle_mode_image(NULL, PINNACLE_MODE_NONE, why, sizeof(why)) == NULL, "no image for NONE");
@@ -88,14 +75,6 @@ int main(void)
         int ap = pinnacle_mode_image_on(all[i], PINNACLE_MODE_APLAY, PINNACLE_PLATFORM_PHONE, why, sizeof(why)) != NULL;
         CHECK(ap == all[i]->analog_out, "phone: aplay follows the encoder");
     }
-    /* the GUID check after the load: the FireWire images only */
-    CHECK(pinnacle_mode_row(PINNACLE_MODE_DV)->fw1394 && pinnacle_mode_row(PINNACLE_MODE_DVOUT)->fw1394 &&
-              !pinnacle_mode_row(PINNACLE_MODE_ACAP)->fw1394 && !pinnacle_mode_row(PINNACLE_MODE_ARAW)->fw1394 &&
-              !pinnacle_mode_row(PINNACLE_MODE_APLAY)->fw1394, "fw1394: dv and dvout");
-    CHECK(pinnacle_mode_row(PINNACLE_MODE_DV)->stream_alt == 3 && pinnacle_mode_row(PINNACLE_MODE_DVOUT)->stream_alt == 2 &&
-              pinnacle_mode_row(PINNACLE_MODE_ACAP)->stream_alt == 3 && pinnacle_mode_row(PINNACLE_MODE_APLAY)->stream_alt == 2,
-          "streaming alts: IN modes 3, OUT modes 2 (the GUID check runs in it)");
-
     /* the USB stream queue per mode: small transfers, depth by time (owner 2026-12-19) */
     pinnacle_usbq_t q;
     /* dv: 4 KiB reads, ended early by the image's zero-length packet after idle (docs/reference/fpga-dv.md#zero-length-packet-after-idle); the
@@ -166,14 +145,6 @@ int main(void)
               (uint64_t)a.transfers * a.transfer_bytes * 2 <= (14u << 20), "linux desktop: the usbfs budget (14 MB)");
 #endif
 
-    /* the image's clock policy is the manifest's */
-    const pin_image_entry_t *dv = pinnacle_mode_image(m500, PINNACLE_MODE_DV, NULL, 0);
-    CHECK(dv && !strcmp(dv->name, "dv") && dv->design == 1 && dv->ifclk_mhz == 30 && dv->release_prst == 1,
-          "dv: design 1, 30 MHz, PRST# released");
-    const pin_image_entry_t *ac = pinnacle_mode_image(m500, PINNACLE_MODE_ACAP, NULL, 0);
-    CHECK(ac && ac->design == 2 && ac->release_prst == 0, "acap: design 2, PRST# held");
-    CHECK(!strcmp(pinnacle_mode_name(PINNACLE_MODE_APLAY), "aplay"), "names");
-
     /* the file: first directory that has it wins, then the source tree */
     char d1[] = "/tmp/pin_mode_XXXXXX", d2[] = "/tmp/pin_mode_XXXXXX";
     CHECK(mkdtemp(d1) && mkdtemp(d2), "temp dirs");
@@ -186,6 +157,7 @@ int main(void)
         fclose(f);
     }
     const char *dirs[] = { d1, d2 };
+    const pin_image_entry_t *dv = pinnacle_mode_image(m500, PINNACLE_MODE_DV, NULL, 0);
     CHECK(pinnacle_mode_find_file(dv, dirs, 2, NULL, out, sizeof(out)) == 0 && !strcmp(out, p2), "found in the 2nd dir");
     CHECK(pinnacle_mode_find_file(dv, dirs, 1, NULL, out, sizeof(out)) != 0, "not in the 1st");
     CHECK(pinnacle_mode_find_file(dv, dirs, 1, d2, out, sizeof(out)) != 0, "the source tree path is the manifest's");

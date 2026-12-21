@@ -20,7 +20,9 @@
  * ctest: the preview's jitter buffer end to end. The replay device delivers
  * DV in real time, with whatever jitter the OS's sleep has (~16 ms steps on
  * Windows); the frames must come with present_times on an even grid, and
- * pin_preview_lock_due() must not hand a frame out before its time.
+ * pin_preview_lock_due() must not hand a frame out before its time. The frames
+ * handed out are the PAL DV picture: 720x576 4:2:0 with a (1,1) chroma shift and a
+ * 4:3 DAR, planes set.
  *
  * Usage: test_replay_preview_pacing <trace_file>
  */
@@ -73,6 +75,13 @@ int main(int argc, char **argv)
             sleep_s(0.001);
         CHECK(f.present_time <= pin_clock_now());
         CHECK(f.seq > seq);
+        CHECK_EQ_I(f.width, 720);
+        CHECK_EQ_I(f.height, 576);
+        CHECK_EQ_I(f.chroma_shift_x, 1);
+        CHECK_EQ_I(f.chroma_shift_y, 1);
+        CHECK_EQ_I(f.dar_num, 4);
+        CHECK_EQ_I(f.dar_den, 3);
+        CHECK(f.plane[0] && f.plane[1] && f.plane[2]);
         seq = f.seq;
         q[got] = f.seq;
         t[got++] = f.present_time;

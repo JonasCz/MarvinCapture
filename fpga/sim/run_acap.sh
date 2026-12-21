@@ -5,7 +5,7 @@
 # ~15-20 minutes for all; `run_acap.sh quick` runs only the generator and the raw bench,
 # `run_acap.sh diag` only the acap_diag benches (DIAG = 1: check_acapdiag.py, plus check_acap.py
 # when no LLC fault is injected), `run_acap.sh coder` only the line-coder benches (coder_*: the records are decoded by the host
-# parser, test_pin_acap file mode, which also re-encodes every coded record with the reference
+# parser, acap_packets (tests/engine/acap_packets.c), which also re-encodes every coded record with the reference
 # encoder and requires the FPGA's bytes exactly; compare_ctrace.py checks the coder's per-sample
 # x / p / k / z against the reference; check_acap.py then checks the decoded payloads against the
 # stimulus as for uncoded records). The host tool is built in build/wip-acap-host (ACAP_HOST_BUILD=dir:
@@ -33,7 +33,7 @@ only=""
 [ "${2:-}" = "only" ] && only="${3:-}"
 root="$here/../.."
 HB="${ACAP_HOST_BUILD:-$root/build/wip-acap-host}"     # the host tool's build dir (parallel agents: their own)
-HOST="${ACAP_HOST:-$HB/src/engine/test_pin_acap}"
+HOST="${ACAP_HOST:-$HB/src/engine/acap_packets}"
 host_ok=""
 need_host() {
     [ -n "$host_ok" ] && return 0
@@ -41,7 +41,7 @@ need_host() {
         cmake -S "$root" -B "$HB" -G Ninja -DPIN_BUILD_DECODER=OFF -DPIN_BUILD_TESTS=ON \
             > /dev/null 2>&1 || return 1
     fi
-    cmake --build "$HB" --target test_pin_acap > /dev/null 2>&1 || return 1
+    cmake --build "$HB" --target acap_packets > /dev/null 2>&1 || return 1
     [ -x "$HOST" ] && host_ok=1
 }
 

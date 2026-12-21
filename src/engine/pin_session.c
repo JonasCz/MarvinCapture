@@ -2089,12 +2089,24 @@ static double meter_clock(void)
     return (double)ts.tv_sec + ts.tv_nsec / 1e9;
 }
 
+/* Test seam PIN_REPLAY_FAST=1: the replay device runs unpaced: no real-time frame pacing, and its
+ * simulated rewind takes 0.1 s, not 2 s. For tests that don't look at real-time behaviour (the
+ * capture may be over before the test's first poll); default off. Read on every use, so a test
+ * can switch it per phase. */
+static int replay_fast(void)
+{
+    const char *v = getenv("PIN_REPLAY_FAST");
+    return v && v[0] == '1';
+}
+
 /* Replay pacing: sleep until *next, then advance it by one frame period.
  * Deadline based, so decode/write time doesn't slow playback below real
  * time (live audio monitoring needs the true sample rate); after a pause or
  * a long stall it resynchronises instead of bursting to catch up. */
 static void pace_frame(double *next, double period)
 {
+    if (replay_fast())
+        return;
     double now = meter_clock();
     if (*next == 0 || now - *next > 0.5)
         *next = now;
@@ -5635,7 +5647,7 @@ static int replay_rewinding(double *until)
 {
     double now = pin_session_now();
     if (*until == 0)
-        *until = now + 2.0;
+        *until = now + (replay_fast() ? 0.1 : 2.0);
     if (now < *until) {
         sleep_ms(50);
         return 1;

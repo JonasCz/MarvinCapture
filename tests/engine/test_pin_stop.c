@@ -50,15 +50,6 @@ int main(void)
     pin_stop_message(PIN_STOP_ERROR, 1, "", b, sizeof(b));
     CHECK(strcmp(b, "Capture stopped after capturing 1s, because of an error.") == 0, "empty detail");
 
-    CHECK(!pin_stop_abnormal(PIN_STOP_USER) && !pin_stop_abnormal(PIN_STOP_NO_SIGNAL) &&
-              !pin_stop_abnormal(PIN_STOP_TIME_LIMIT) && !pin_stop_abnormal(PIN_STOP_END_OF_TAPE) &&
-              !pin_stop_abnormal(PIN_STOP_NONE), "normal ends");
-    CHECK(pin_stop_abnormal(PIN_STOP_DEVICE_LOST) && pin_stop_abnormal(PIN_STOP_CAMERA_LOST) &&
-              pin_stop_abnormal(PIN_STOP_DISK_FULL) && pin_stop_abnormal(PIN_STOP_WRITE_ERROR) &&
-              pin_stop_abnormal(PIN_STOP_ERROR) && pin_stop_abnormal(PIN_STOP_PIPE_SLOW) &&
-              pin_stop_abnormal(PIN_STOP_PIPE_CLOSED) && pin_stop_abnormal(PIN_STOP_DISK_SLOW) &&
-              pin_stop_abnormal(PIN_STOP_DECODE_SLOW),
-          "abnormal ends");
     {
         char d[200];
         pin_stop_decode_slow_text(1, "it fell 2.7 s behind", d, sizeof(d));

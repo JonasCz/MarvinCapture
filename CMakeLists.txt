@@ -158,6 +158,7 @@ if(EXISTS ${CMAKE_SOURCE_DIR}/src/engine/pin_session.c)
         src/engine/pin_dvlink.c
         src/engine/pin_asrc_anacap.c
         src/engine/pin_aplayout.c
+        src/engine/pin_aplayout_cli.c
         src/engine/pin_dvplay.c
     )
     target_include_directories(pinnacle_engine PUBLIC ${CMAKE_SOURCE_DIR}/src/engine
@@ -210,8 +211,9 @@ if(EXISTS ${CMAKE_SOURCE_DIR}/src/engine/pin_session.c)
         add_test(NAME test_pin_asrc COMMAND test_pin_asrc)
         set_tests_properties(test_pin_asrc PROPERTIES TIMEOUT 120)
 
-        # the analog playout API against a model of an aplay unit (set-up interlocks, OUT chunks, the
-        # test clip, a file, a file of another size refused)
+        # the analog playout API against a model of an aplay unit (set-up interlocks, OUT chunks, a
+        # file, stdin, loop, hold, the colour bars, the encoder settings, a file of another size refused)
+        # and MarvinPlayoutAnalog's command line
         add_executable(test_pin_playout tests/engine/test_pin_playout.c src/api/pin_api.c)
         target_link_libraries(test_pin_playout PRIVATE pinnacle_engine)
         add_test(NAME test_pin_playout COMMAND test_pin_playout)
@@ -236,6 +238,11 @@ if(EXISTS ${CMAKE_SOURCE_DIR}/src/engine/pin_session.c)
         add_executable(test_pin_ui_api tests/engine/test_pin_ui_api.c src/api/pin_api.c)
         target_link_libraries(test_pin_ui_api PRIVATE pinnacle_engine)
         add_test(NAME test_pin_ui_api COMMAND test_pin_ui_api)
+
+        # the preview colour matrix every GUI shader relies on (BT.601 / 709) and pin_fit_rect
+        add_executable(test_pin_color_matrix tests/engine/test_pin_color_matrix.c src/api/pin_api.c)
+        target_link_libraries(test_pin_color_matrix PRIVATE pinnacle_engine)
+        add_test(NAME test_pin_color_matrix COMMAND test_pin_color_matrix)
 
         # the unit a GUI opens while none is open (--device, the one used last time, the first
         # usable) and the note when it is another one (pin_device_pick_initial)
@@ -493,6 +500,22 @@ if(EXISTS ${CMAKE_SOURCE_DIR}/src/api/pin_api.c)
     endif()
     if(NOT WIN32)
         set_target_properties(MarvinPlayoutDV PROPERTIES
+            BUILD_WITH_INSTALL_RPATH ON
+            INSTALL_RPATH "${_pin_cli_rpath}")
+    endif()
+
+    # MarvinPlayoutAnalog: analog playout out of S-Video, composite and the audio out on the aplay image
+    # (pin_playout_*), a separate program next to MarvinCaptureCLI; links nothing but marvin-core.
+    add_executable(MarvinPlayoutAnalog src/cli/marvin_playout_analog.c)
+    target_link_libraries(MarvinPlayoutAnalog PRIVATE marvin-core)
+    if(WIN32)
+        target_link_libraries(MarvinPlayoutAnalog PRIVATE shell32)
+    endif()
+    if(ANDROID)
+        target_link_options(MarvinPlayoutAnalog PRIVATE -Wl,-z,max-page-size=16384 -Wl,--enable-new-dtags)
+    endif()
+    if(NOT WIN32)
+        set_target_properties(MarvinPlayoutAnalog PROPERTIES
             BUILD_WITH_INSTALL_RPATH ON
             INSTALL_RPATH "${_pin_cli_rpath}")
     endif()

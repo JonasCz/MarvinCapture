@@ -67,6 +67,10 @@ static void test_wake_unblocks_wait(void)
 
 static void test_timeout_returns_zero(void)
 {
+    /* the earlier cases' replay-file changes may still be on their way to the watcher's list:
+     * let those report first (each is one return of 1), then nothing changes */
+    for (int i = 0; i < 20 && pin_devices_wait(300) == 1; i++)
+        ;
     int rc = pin_devices_wait(150);
     CHECK(rc == 0);
     printf("OK: pin_devices_wait() times out with rc=0 when nothing changes\n");
@@ -116,7 +120,7 @@ static void test_devices_list_cached(void)
     for (int i = 0; i < 16; i++) { memset(&devs[i], 0, sizeof(devs[i])); devs[i].size = sizeof(devs[i]); }
     int n = pin_devices_list(devs, 16);
     if (n < 0) {
-        pin_test_sleep_ms(1500);   /* the first list is surely made by now: the wait must still see it */
+        pin_test_sleep_ms(400);    /* the first list is normally made by now: the wait must still see it (if not yet, it waits for it) */
         CHECK(pin_devices_wait(5000) == 1);
         n = pin_devices_list(devs, 16);
     }

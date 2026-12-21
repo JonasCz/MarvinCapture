@@ -1562,35 +1562,61 @@ PIN_API int pin_monitor_available(pin_session_t *s);
 
 /* ---- analog playout (to tape / a monitor) ---------------------------------- */
 
-/* Plays a clip out of the unit's analog outputs (S-Video and composite at once, with the audio
- * out) on the aplay image: MovieBox Deluxe, 700-USB, 710-USB (models with analog outputs; the
- * 500 / 510 have none). The playout takes the unit for itself: close a session on it first
- * (pin_close), or pin_playout_start fails with PIN_ERR_BUSY. Everything runs on a thread of the
- * playout's own; pin_playout_get_status says how it goes. On hardware 2026-12-20 (700: the A/V clip and a DV
- * file, 0 underruns while playing; docs/reference/fpga-aplay.md#video-line-coding). */
+/* Plays a file (or stdin, or the image's colour bars) out of the unit's analog outputs (S-Video and
+ * composite at once, with the audio out) on the aplay image: MovieBox Deluxe, 700-USB, 710-USB (models
+ * with analog outputs; the 500 / 510 have none). The playout takes the unit for itself: close a session
+ * on it first (pin_close), or pin_playout_start fails with PIN_ERR_BUSY. Everything runs on a thread of
+ * the playout's own; pin_playout_get_status says how it goes. MarvinPlayoutAnalog is its command line
+ * (pin_playout_parse_args). On hardware 2026-12-20 (700: a DV file, 0 underruns while playing;
+ * docs/reference/fpga-aplay.md#video-line-coding). */
 
 typedef struct pin_playout pin_playout_t;
 
 typedef enum {
-    PIN_PLAYOUT_TEST_CLIP = 0,  /* the A/V sync clip: black with a frame counter, a white frame and a
-                                   1 kHz beep every 2 s (from frame 10): for an A/V offset check through
-                                   a capture (docs/reference/analog-engine.md#av-sync-clip-and-checker) */
-    PIN_PLAYOUT_FILE,           /* a file: 720 x 576 at 25 fps or 720 x 480 at 29.97 fps (what the analog
-                                   and DV captures write; other sizes are refused, no scaling yet) */
+    PIN_PLAYOUT_FILE = 0,       /* path: a file, or "-" for stdin (a stream: NUT, Matroska, ...): the picture
+                                   720 x 576 at 25 fps or 720 x 480 at 29.97 fps (what the analog and DV
+                                   captures write; other sizes are refused, no scaling) */
+    PIN_PLAYOUT_BARS,           /* the image's own 75 % colour bars with silence: no stream from the host */
 } pin_playout_source_t;
 
+/* Every field's 0 is the default, so a zeroed struct (with size set) plays a file as it always did. */
 typedef struct {
     uint32_t size;              /* sizeof(pin_playout_opts_t) */
     pin_playout_source_t source;
-    char path[PIN_PATH_MAX];    /* PIN_PLAYOUT_FILE: UTF-8 */
-    int ntsc;                   /* the test clip: 1 = NTSC, 0 = PAL (a file: by its size) */
-    double seconds;             /* 0: the file to its end, the clip until stopped */
+    char path[PIN_PATH_MAX];    /* PIN_PLAYOUT_FILE: UTF-8; "-" = stdin */
+    pin_std_t std;              /* PIN_STD_AUTO: from the picture's height (bars: PAL). PAL and PAL-N take
+                                   576 lines; NTSC, NTSC-J, PAL-60 and NTSC 4.43 480; PAL-M (the ADV7179 has
+                                   none) and SECAM are refused */
+    double seconds;             /* > 0: stop after this long; 0: at the file's end (bars: until stopped) */
+    int loop;                   /* a file (not stdin): from its start again at its end */
+    double hold;                /* after the end keep the last frame up this many seconds (silence); < 0:
+                                   until stopped; 0: the outputs go dark at the end */
+    /* the video encoder (ADV7179; docs/reference/adv717x.md) */
+    int output;                 /* 0 S-Video and composite, 1 composite only, 2 S-Video only (the others'
+                                   DACs powered down) */
+    int pedestal;               /* 0 the standard's (7.5 IRE for NTSC), 1 on, 2 off; 525-line standards only */
+    int luma_filter;            /* 0 the standard's low-pass, else 1 + MR0 bits 4:2: 1 lp-ntsc, 2 lp-pal,
+                                   3 notch-ntsc, 4 notch-pal, 5 ssaf, 6 cif, 7 qcif */
+    int chroma_filter;          /* MR0 bits 7:5: 0 1.3 MHz, 1 0.65, 2 1.0, 3 2.0, 5 cif, 6 qcif */
+    int luma_delay;             /* 0..3: Y later than C by 0, 74, 148, 222 ns */
+    int mono;                   /* colour off (colour kill) */
+    int no_burst;               /* no colour burst */
+    int narrow_line;            /* 710 (NTSC) / 702 (PAL) active pixels per line instead of 720 */
+    int black_zero;             /* pixel code 0 shows black */
+    int active_video_filter;    /* sync edges kept in spec whatever the luma filter */
+    int low_power;              /* DAC current -45 % */
+    int sch_phase;              /* subcarrier phase 0..255 (1.41 degrees each) */
+    int wss_on, wss;            /* PAL wide-screen signalling on line 23 (14 bits); 625-line only */
+    int cgms_on, cgms;          /* NTSC CGMS-A on lines 20 / 283 (14 bits, the CRC by the encoder); 525-line only */
+    /* the audio codec (AC'97) */
+    int volume_steps;           /* line out attenuation in 1.5 dB steps, 0 (0 dB) to 31 (-46.5 dB) */
+    int mute_audio;             /* line out muted */
 } pin_playout_opts_t;
 
 typedef enum {
     PIN_PLAYOUT_PREPARING = 0,  /* the unit, our firmware, the aplay image, the set-up */
     PIN_PLAYOUT_PLAYING,
-    PIN_PLAYOUT_ENDED,          /* the clip ended (or seconds): the unit is let go */
+    PIN_PLAYOUT_ENDED,          /* the file ended (or seconds, or stopped): the unit is let go */
     PIN_PLAYOUT_FAILED,         /* see error / error_text: the unit is let go */
 } pin_playout_state_t;
 
@@ -1599,9 +1625,9 @@ typedef struct {
     pin_playout_state_t state;
     pin_status_t error;
     char error_text[PIN_TEXT_MAX];
-    int ntsc;
-    double seconds;             /* played (frames made / frame rate) */
-    uint64_t frames;            /* frames made */
+    int ntsc;                   /* the raster: 525 lines (else 625) */
+    double seconds;             /* played (frames made / frame rate; bars: the image's lines played) */
+    uint64_t frames;            /* frames made (bars: played) */
     uint64_t frames_repeated;   /* the host could not keep up: the frame before again */
     uint64_t frames_black;
     uint64_t samples_silence;   /* audio the host had not ready: silence */
@@ -1609,6 +1635,10 @@ typedef struct {
     int64_t lead_lines;         /* lines the host is ahead of the image */
     uint64_t video_bytes_raw;   /* video bytes of the lines made, uncoded */
     uint64_t video_bytes_sent;  /* the same as sent: lossless line coding (always on; docs/reference/fpga-aplay.md#video-line-coding) */
+    pin_playout_source_t source;
+    pin_std_t std;              /* the standard played (once known) */
+    int holding;                /* the file has ended: the last frame is held (pin_playout_opts_t.hold) */
+    unsigned loops;             /* times the file started again (loop) */
 } pin_playout_status_t;
 
 /* Whether the unit (device_id as pin_open's; NULL or "first": the first free unit that can play)
@@ -1627,6 +1657,24 @@ PIN_API void pin_playout_stop(pin_playout_t *p);
  * (2075 frames)  repeated 0  black 0  silence 0  underruns 0  late 0  lead 1234 lines", "Playout
  * ended: ...", "Playout failed: ...". */
 PIN_API void pin_format_playout_status(const pin_playout_status_t *st, char *out, size_t cap);
+/* The MarvinPlayoutAnalog command line (UTF-8, without the program name):
+ *   MarvinPlayoutAnalog [options] INPUT | --bars
+ * -h / --help (or no arguments): help set; --version: version set (the rest is not looked at then).
+ * PIN_ERR_ARG with a one-line message in err for a usage error. */
+typedef struct {
+    uint32_t size;              /* sizeof(pin_playout_cmdline_t) */
+    pin_playout_opts_t opts;    /* size set */
+    char device[PIN_PATH_MAX];  /* -d / --device ID ("" = the first unit with analog outputs) */
+    char log_path[PIN_PATH_MAX];/* --log FILE ("" none) */
+    int debug, quiet, help, version;
+} pin_playout_cmdline_t;
+PIN_API pin_status_t pin_playout_parse_args(int argc, const char *const *argv, pin_playout_cmdline_t *out,
+                                            char *err, size_t err_cap);
+/* MarvinPlayoutAnalog's help text (static storage). */
+PIN_API const char *pin_playout_help(void);
+/* MarvinPlayoutAnalog's exit code for a playout that has ended (cancelled: stopped by the user): 0 played,
+ * 1 the input cannot be played (or bad options for it), 2 the unit failed, 130 cancelled. */
+PIN_API int pin_playout_exit_code(const pin_playout_status_t *st, int cancelled);
 
 /* ---- DV playout (to a camcorder / deck over FireWire) ----------------------- */
 
@@ -1877,10 +1925,6 @@ PIN_API int pin_script_help_requested(const pin_script_t *sc);
  * does nothing else (the rest of the line is not looked at then). */
 PIN_API int pin_script_version_requested(const pin_script_t *sc);
 PIN_API int pin_script_list_devices_requested(const pin_script_t *sc);
-/* --playout: 1 and *out = what to play (source, path / test clip, --playout-time as seconds), else 0.
- * The front end then runs pin_playout_start(pin_script_device(sc), out, ...) instead of a session
- * (the script has no steps: pin_script_needs_session() is 0). out may be NULL. */
-PIN_API int pin_script_playout_requested(const pin_script_t *sc, pin_playout_opts_t *out);
 /* -d / --device value (an id, a serial, "fd:<n>", or a file to replay; pass it to
  * pin_open()), or NULL when none was given (= the first device). */
 PIN_API const char *pin_script_device(const pin_script_t *sc);

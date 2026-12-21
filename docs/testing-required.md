@@ -187,7 +187,7 @@ frame rate (`frame_rate_code` with the sequence extension), interlaced or progre
 (`progressive_sequence`), field order (`top_field_first`) and aspect
 (`aspect_ratio_information`). Until the first sequence header, 1080i/29.97 16:9 top field
 first is assumed. Tested in code with ffmpeg-made 1080i/25 (`hdv.ts`, the Canon's PIDs) and
-720p/59.94 (`hdv-720p.ts`, ffmpeg's PIDs) streams: `test_replay_hdv`, `test_pin_vidfmt`,
+720p/59.94 (`hdv-720p.ts`, ffmpeg's PIDs) streams: `test_replay_hdv_split`, `test_pin_vidfmt`,
 `test_hdv_rewrap`, `test_hdv_repair`.
 
 ### 1.1 HDV 1080i/25: the Canon HDV camcorder
@@ -198,7 +198,7 @@ The camera used so far. Everything here needs only it and a few recorded tapes.
   GOP to check it, passes undamaged GOPs through, re-encodes damaged ones from the decoded
   pictures, repeats lost pictures, puts silence where audio is lost, and counts as errors
   the frames it re-encoded or silenced ([hdv.md](reference/hdv.md#mov-and-mkv-written-live-damaged-gops-repaired)).
-  Tested in code: `test_hdv_repair`, `test_hdv_stages`, `test_replay_hdv_mov`,
+  Tested in code: `test_hdv_repair`, `test_replay_hdv_mov`,
   `test_pin_closer`. It has not run with a camera. Check:
   - a clean tape: no errors, files as long as the recording, decoding from the first frame;
   - a worn tape with dropouts: the damaged GOPs repaired, the error count matching what is
@@ -446,8 +446,8 @@ Any DV or HDV camera, with a tape that has unrecorded gaps, pauses and stills. C
   ([deck-control.md](reference/deck-control.md)). The no-signal timeout does not run before the
   first frame (by design: the user may still have to press play), except for a capture
   that pressed PLAY itself (`start_deck`): there it runs from that PLAY. Stop works while
-  waiting (`test_replay_stop_waiting`). DV frames with a black picture and no sound count
-  as no data (`dv_blank.h`, `test_replay_dv_blank`); to try on hardware: a tape with an
+  waiting (`test_replay_lifecycle`). DV frames with a black picture and no sound count
+  as no data (`dv_blank.h`, switched off for now, no tests); to try on hardware: a tape with an
   unrecorded or lens-cap section, with and without "Automatic rewind & capture".
 - **DV frames lost at a dropout**: whole frames the DBC says never arrived count as
   dropped, partial ones as error frames (`test_reassembler_loss`, `test_replay_dv_loss`).

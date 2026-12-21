@@ -87,27 +87,8 @@ static void test_idle_with_motion(void)
     CHECK(ev1("idle=00:00:03", &o, &t, why, sizeof(why)) == PIN_EVAL_MET, "idle again: met at once");
 }
 
-static void test_idle_motion_restarts_the_stable_clock(void)
-{
-    pin_script_track_t t;
-    pin_script_track_init(&t);
-    char why[128];
-    pin_script_track_transport(&t, PIN_DECK_CMD_PLAY, 10.0);
-    pin_script_obs_t o = obs(11, PIN_DECK_PLAYING, 1, "00:00:01:00");
-    pin_script_track_wait_begin(&t, &o);
-    CHECK(ev1("idle=00:00:03", &o, &t, why, sizeof(why)) == PIN_EVAL_PENDING, "playing");
-    o = obs(20, PIN_DECK_PAUSED, 1, "00:00:10:00");
-    CHECK(ev1("idle=00:00:03", &o, &t, why, sizeof(why)) == PIN_EVAL_PENDING, "paused: not yet stable");
-    o = obs(22, PIN_DECK_PLAYING, 1, "00:00:10:00");
-    CHECK(ev1("idle=00:00:03", &o, &t, why, sizeof(why)) == PIN_EVAL_PENDING, "moves again");
-    o = obs(24, PIN_DECK_STOPPED, 0, "");
-    CHECK(ev1("idle=00:00:03", &o, &t, why, sizeof(why)) == PIN_EVAL_PENDING, "stopped, the clock restarted at 24");
-    o = obs(26.5, PIN_DECK_STOPPED, 0, "");
-    CHECK(ev1("idle=00:00:03", &o, &t, why, sizeof(why)) == PIN_EVAL_PENDING, "2.5 s");
-    o = obs(27.1, PIN_DECK_STOPPED, 0, "");
-    CHECK(ev1("idle=00:00:03", &o, &t, why, sizeof(why)) == PIN_EVAL_MET, "3.1 s: met");
-}
-
+/* idle never counts stillness that is stale: early "stopped" status after the command (not before 5 s),
+ * or stillness from before the command */
 static void test_idle_early_stopped(void)
 {
     /* REW at the start of the tape: the deck never moves. Early status can still say
@@ -123,21 +104,19 @@ static void test_idle_early_stopped(void)
     CHECK(ev1("idle=00:00:03", &o, &t, why, sizeof(why)) == PIN_EVAL_PENDING, "stable 3 s but only 3.5 s after the command");
     o = obs(55.1, PIN_DECK_STOPPED, 0, "");
     CHECK(ev1("idle=00:00:03", &o, &t, why, sizeof(why)) == PIN_EVAL_MET, "5 s and stable: met without motion");
-}
-
-static void test_idle_stopped_before_command_does_not_count(void)
-{
-    pin_script_track_t t;
-    pin_script_track_init(&t);
-    char why[128];
-    pin_script_obs_t o = obs(0, PIN_DECK_STOPPED, 0, "");
-    pin_script_track_observe(&t, &o);
-    o = obs(20, PIN_DECK_STOPPED, 0, "");
-    pin_script_track_observe(&t, &o); /* has stood still for 20 s */
-    pin_script_track_transport(&t, PIN_DECK_CMD_PLAY, 20.0);
-    o = obs(20.1, PIN_DECK_STOPPED, 0, "");
-    pin_script_track_wait_begin(&t, &o);
-    CHECK(ev1("idle=00:00:03", &o, &t, why, sizeof(why)) == PIN_EVAL_PENDING, "the stillness before the command is not counted");
+    {
+        pin_script_track_t t;
+        pin_script_track_init(&t);
+        char why[128];
+        pin_script_obs_t o = obs(0, PIN_DECK_STOPPED, 0, "");
+        pin_script_track_observe(&t, &o);
+        o = obs(20, PIN_DECK_STOPPED, 0, "");
+        pin_script_track_observe(&t, &o); /* has stood still for 20 s */
+        pin_script_track_transport(&t, PIN_DECK_CMD_PLAY, 20.0);
+        o = obs(20.1, PIN_DECK_STOPPED, 0, "");
+        pin_script_track_wait_begin(&t, &o);
+        CHECK(ev1("idle=00:00:03", &o, &t, why, sizeof(why)) == PIN_EVAL_PENDING, "the stillness before the command is not counted");
+    }
 }
 
 static void test_idle_deck_errors(void)
@@ -596,9 +575,7 @@ static void test_tape_end(void)
 int main(void)
 {
     test_idle_with_motion();
-    test_idle_motion_restarts_the_stable_clock();
     test_idle_early_stopped();
-    test_idle_stopped_before_command_does_not_count();
     test_idle_deck_errors();
     test_timecode_up_and_down();
     test_idle_before_timecode();

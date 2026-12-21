@@ -135,6 +135,30 @@ static inline pin_state_t pin_test_wait_state(pin_session_t *s, pin_state_t targ
     return snap.state;
 }
 
+/* Waits for a capture started in a fresh session (no capture has ended in it before) to have
+ * ended: READY again with a stop reason (the capture may be over before the first poll when the
+ * replay runs unpaced, PIN_REPLAY_FAST=1), or ERROR. Returns the state; *out is the last status. */
+static inline pin_state_t pin_test_wait_capture_end(pin_session_t *s, int timeout_ms,
+                                                    pin_status_snapshot_t *out)
+{
+    pin_status_snapshot_t snap;
+    memset(&snap, 0, sizeof(snap));
+    snap.size = sizeof(snap);
+    int waited = 0;
+    for (;;) {
+        pin_get_status(s, &snap);
+        if (snap.state == PIN_STATE_ERROR || (snap.state == PIN_STATE_READY && snap.stop_reason != PIN_STOP_NONE))
+            break;
+        if (waited >= timeout_ms)
+            break;
+        pin_test_sleep_ms(20);
+        waited += 20;
+    }
+    if (out)
+        *out = snap;
+    return snap.state;
+}
+
 /* Brings a freshly opened replay session up on the DV input and waits for
  * READY (or ERROR, which the caller should check for). */
 static inline void pin_test_prepare_dv(pin_session_t *s)

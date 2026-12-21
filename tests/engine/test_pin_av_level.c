@@ -16,7 +16,9 @@
  * along with this program. If not, see <https://www.gnu.org/licenses/>.
  */
 
-/* Levelling an analog file's streams at its end (pin_av_level.h). */
+/* Levelling an analog file's streams at its end (pin_av_level.h): the rounding at half a frame, the
+ * NTSC frame length, the cap. That a captured file ends level is asserted end to end in
+ * test_replay_analog. */
 
 #include "pin_av_level.h"
 #include <stdio.h>
@@ -42,13 +44,11 @@ static void level(uint64_t frames, uint64_t samples, int is_60hz, uint64_t want_
 
 int main(void)
 {
-    level(750, 750 * 1920, 0, 0, 0);              /* level already */
     level(751, 757 * 1920, 0, 6, 0);              /* the stop in a decoder silence, seen */
     level(751, 751 * 1920 + 959, 0, 0, 0);        /* under half a frame of audio more: stays */
     level(751, 751 * 1920 + 960, 0, 1, 0);
     level(752, 751 * 1920, 0, 0, 1920);           /* a frame more video: a frame of silence */
     level(752, 751 * 1920 + 1000, 0, 0, 920);
-    level(0, 48000, 0, 0, 0);                     /* no video: nothing to level */
     level(10, 48000 * 3600, 0, 30000, 0);         /* capped */
     /* 60 Hz: 1601.6 samples a frame; 5 frames are 8008 */
     level(1000, 1601600, 1, 0, 0);

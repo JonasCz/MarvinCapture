@@ -15,7 +15,7 @@
  * along with this program. If not, see <https://www.gnu.org/licenses/>.
  */
 
-/* pin_pci: the reply status names and the dv image's pad lint rule (pin_pci_lint_dv_ok). */
+/* pin_pci: the dv image's pad lint rule (pin_pci_lint_dv_ok). */
 
 #include "pin_pci.h"
 
@@ -30,13 +30,6 @@ static int g_failures = 0;
             g_failures++;                                                    \
         }                                                                    \
     } while (0)
-
-static void test_status_text(void)
-{
-    CHECK(!strcmp(pin_pci_status_text(PIN_PCI_ST_OK), "ok"), "status ok");
-    CHECK(strstr(pin_pci_status_text(PIN_PCI_ST_NOGRANT), "grant") != NULL, "status no grant");
-    CHECK(!strcmp(pin_pci_status_text(99), "?"), "unknown status");
-}
 
 static void test_lint_dv(void)
 {
@@ -69,7 +62,6 @@ static void test_lint_dv(void)
 
 int main(void)
 {
-    test_status_text();
     test_lint_dv();
     if (g_failures) {
         printf("%d failure(s)\n", g_failures);

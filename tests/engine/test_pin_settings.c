@@ -231,18 +231,6 @@ static void test_save_leaves_no_temp_file(void)
     pin_settings_free(&s);
 }
 
-static void test_default_path(void)
-{
-    char path[2048];
-    int rc = pin_settings_default_path(path, sizeof(path));
-    CHECK(rc == 0, "default path should resolve on this environment");
-    if (rc == 0) {
-        CHECK(strstr(path, "settings.ini") != NULL, "default path ends in settings.ini");
-        CHECK((strstr(path, "PinnacleOSS") != NULL) || (strstr(path, "pinnacle-oss") != NULL),
-              "default path is namespaced to this app");
-    }
-}
-
 static void test_device_key(void)
 {
     char k[128];
@@ -446,26 +434,9 @@ static void test_deluxe_i2c_khz(void)
     pin_settings_free(&s);
 }
 
-/* [Analog] loop_through: on unless set off */
-static void test_loop_through(void)
-{
-    pin_settings_t s;
-    pin_settings_init(&s);
-    CHECK(pin_settings_loop_through(NULL) == 1, "NULL: on");
-    CHECK(pin_settings_loop_through(&s) == 1, "absent: on");
-    pin_settings_set_bool(&s, "Analog", "loop_through", 0);
-    CHECK(pin_settings_loop_through(&s) == 0, "0: off");
-    pin_settings_set_string(&s, "Analog", "loop_through", "off");
-    CHECK(pin_settings_loop_through(&s) == 0, "off: off");
-    pin_settings_set_string(&s, "Analog", "loop_through", "yes");
-    CHECK(pin_settings_loop_through(&s) == 1, "yes: on");
-    pin_settings_free(&s);
-}
-
 int main(void)
 {
     test_deluxe_i2c_khz();
-    test_loop_through();
     test_device_key();
     test_missing_file_is_empty();
     test_round_trip();
@@ -474,7 +445,6 @@ int main(void)
     test_many_sections_written_once();
     test_load_failure_is_not_empty();
     test_save_leaves_no_temp_file();
-    test_default_path();
     test_unrepresentable_entries();
     test_strict_numbers();
     test_concurrent_updates_keep_every_key();

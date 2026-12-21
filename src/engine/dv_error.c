@@ -165,12 +165,13 @@ int dv_error_block_map(const uint8_t *frame, size_t len, const uint8_t *prev, ui
                 const uint8_t *pb = prev ? prev + (size_t)i * DV_BLOCK_SIZE : NULL;
                 if (pb && memcmp(d, pb + 8, 72) == 0)
                     g = DV_BLOCK_SUSPECT;
-                for (unsigned j = 6; j < nblk && g == DV_BLOCK_GOOD; j++) {
-                    if (j == i || (j % DV_SEQ_BLOCKS) < 6 || ((j % DV_SEQ_BLOCKS) - 6) % 16 != 0)
-                        continue;
-                    if (memcmp(d, frame + (size_t)j * DV_BLOCK_SIZE + 8, 72) == 0)
-                        g = DV_BLOCK_SUSPECT;
-                }
+                /* against the audio blocks only: block 6 of each sequence, then every 16th */
+                for (unsigned sj = 0; sj < nseq && g == DV_BLOCK_GOOD; sj++)
+                    for (unsigned bj = 6; bj < DV_SEQ_BLOCKS && g == DV_BLOCK_GOOD; bj += 16) {
+                        unsigned j = sj * DV_SEQ_BLOCKS + bj;
+                        if (j != i && memcmp(d, frame + (size_t)j * DV_BLOCK_SIZE + 8, 72) == 0)
+                            g = DV_BLOCK_SUSPECT;
+                    }
             }
         }
         map[i] = g;

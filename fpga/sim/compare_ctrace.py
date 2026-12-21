@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Compare the HDL coder's per-sample trace (tb_acap +ctrace: ctrace.txt) with the reference
-encoder's (test_pin_acap --trace-out: pin_codec_encode_trace on the decoded records).
+encoder's (acap_packets --trace-out: pin_codec_encode_trace on the decoded records).
 
 usage: compare_ctrace.py HDL_TRACE REF_TRACE
 Both: "R" starts a coded record, then "lane x p k z" per sample (HDL: in arrival order, lanes

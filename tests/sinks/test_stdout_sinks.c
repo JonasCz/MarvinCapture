@@ -20,8 +20,9 @@
  * ctest: the `--capture -` path of the sinks layer, through the same code the
  * capture uses with fd 1 (pin_stdout_set_fd() points it at a temp file or a
  * pipe instead):
- *   - sink_raw to "-": the bytes equal what the file sink writes;
- *   - a reader that went away (closed pipe) is PIPE_CLOSED, not a disk error;
+ *   - sink_raw to "-": malformed units dropped and counted (the byte stream itself, and the
+ *     closed pipe, are tests/engine_replay/test_pin_script_run.c's);
+ *   - a reader that stops reading: abort does not wait for it;
  *   - pin_writer in OVERFLOW_FATAL mode: a full queue refuses everything after
  *     it instead of silently dropping one unit and carrying on;
  *   - sink_nut: analog frames + audio as NUT, read back with libavformat.
@@ -147,33 +148,6 @@ static void test_raw_to_fd(const char *tmp)
     CHECK(memcmp(got, "Gabc", 4) == 0);
     free(got);
     remove(tmp);
-}
-
-/* ---- the reader goes away ---------------------------------------------- */
-
-static void test_closed_pipe(void)
-{
-#if !defined(_WIN32)
-    signal(SIGPIPE, SIG_IGN);
-#endif
-    int fds[2];
-    CHECK(PIPE(fds) == 0);
-    pin_stdout_set_fd(fds[1]);
-    pin_sink_t *s = pin_sink_create_stdout(PIN_KIND_HDV);
-    CHECK(s);
-    pin_sink_params_t p = params(PIN_KIND_HDV, 1440, 1080, 25, 1, PIN_ASPECT_16_9);
-    CHECK_EQ_I(s->open(s, "-", &p), PIN_OK);
-    uint8_t buf[1000] = { 0x47 };
-    CHECK_EQ_I(s->write_unit(s, buf, sizeof(buf)), PIN_OK);   /* fits the pipe's buffer */
-    CLOSE(fds[0]);                                             /* the reading program exits */
-    pin_sink_status_t st;
-    pin_status_t rc = s->write_unit(s, buf, sizeof(buf));
-    CHECK_EQ_I(rc, PIN_ERR_IO);
-    s->get_status(s, &st);
-    CHECK_EQ_I(st.pipe_closed, 1);
-    s->close(s);
-    CLOSE(fds[1]);
-    pin_stdout_set_fd(-1);
 }
 
 /* ---- a reader that stops reading: abort does not wait for it ---------- */
@@ -471,8 +445,10 @@ int main(void)
     snprintf(t1, sizeof(t1), "%s/pin_test_stdout_%d.bin", dir, pid_for_names());
     snprintf(t2, sizeof(t2), "%s/pin_test_stdout_%d.nut", dir, pid_for_names());
 
+#if !defined(_WIN32)
+    signal(SIGPIPE, SIG_IGN);       /* the stalled reader's pipe is closed on the writer */
+#endif
     test_raw_to_fd(t1);
-    test_closed_pipe();
     test_stalled_reader();
     test_writer_overflow_fatal();
     test_writer_repeats();

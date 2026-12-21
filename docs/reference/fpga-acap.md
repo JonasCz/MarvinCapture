@@ -476,7 +476,7 @@ period-start toggle, b16 detection, b17 injector active.
 ### Reading the evidence
 
 Host: `pin_acapdiag` (report, statistics, `pin_acapdiag_trace_analyse`); `fw-acap-capture` with the
-diag image prints it; `test_pin_acap --diag packets.txt` runs it on a dump. **L + 1 with a + detection** =
+diag image prints it; `acap_packets --diag packets.txt` runs it on a dump. **L + 1 with a + detection** =
 a stray edge at the FPGA. **L +- 1 without a detection and dN = L** = most likely the SAA7113's own line (or
 a sub-threshold step: lower register 39 and repeat). **dN != L** = a runt seen by only one of the two. A
 cluster in the position histogram points at something line-locked. **SLWR busy in event windows >> in

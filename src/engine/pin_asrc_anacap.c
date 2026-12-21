@@ -1232,7 +1232,7 @@ static pinnacle_status_t src_run(void *ctx, const pin_asrc_sink_t *sink, pin_asr
         while (!*stop && !c->cb_stop) {
             uint64_t now = src_now(c);
             /* a replay plays in real time: the audio delivered is the stream's clock */
-            int ahead = c->hw.replay &&
+            int ahead = c->hw.replay && !getenv("PIN_REPLAY_ANALOG_FAST") &&   /* env: test-only, no pacing */
                         (double)(c->audio_delivered - audio0) / 48.0 > (double)(now - t0) + 100.0;
             size_t fed = ahead ? 0 : drain(c, &tmp, &tmp_cap, 10, 1u << 20);
             if (ahead)

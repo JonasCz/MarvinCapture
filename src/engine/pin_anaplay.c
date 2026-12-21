@@ -304,67 +304,7 @@ const pin_anaplay_stats_t *pin_anaplay_stats(const pin_anaplay_t *p)
     return &p->st;
 }
 
-/* ------------------------------------------------------------------ A/V sync clip */
-
-void pin_avsync_gen_default(pin_avsync_gen_t *g, int ntsc)
-{
-    memset(g, 0, sizeof(*g));
-    g->ntsc = ntsc ? 1 : 0;
-    g->period = 50;
-    g->first = 10;
-    g->beep_frames = 1;
-    g->amp = 8192;
-    g->width = 720;
-    g->height = ntsc ? 480 : 576;
-}
-
-int pin_avsync_is_flash(const pin_avsync_gen_t *g, uint64_t f)
-{
-    return f >= g->first && g->period && (f - g->first) % g->period == 0;
-}
-
-void pin_avsync_frame(const pin_avsync_gen_t *g, uint64_t f, uint8_t *uyvy, unsigned stride)
-{
-    uint8_t y = pin_avsync_is_flash(g, f) ? 235 : 16;
-    for (unsigned r = 0; r < g->height; r++) {
-        uint8_t *d = uyvy + (size_t)r * stride;
-        for (unsigned i = 0; i < g->width; i++) {
-            d[2 * i] = 0x80;
-            d[2 * i + 1] = y;
-        }
-        /* a frame counter in the top-left corner (8 x 2-pixel cells, binary), not part of the
-         * mean luma test in practice (16 pixels of 720 x 576) */
-        if (r < 8)
-            for (unsigned b = 0; b < 8 && 2 * b + 1 < g->width; b++) {
-                uint8_t v = ((f >> b) & 1) ? 180 : 40;
-                d[4 * b + 1] = v;
-                d[4 * b + 3] = v;
-            }
-    }
-}
-
-unsigned pin_avsync_audio(const pin_avsync_gen_t *g, uint64_t f, int16_t *pcm, unsigned cap)
-{
-    uint64_t s0 = pin_anaplay_frame_sample(g->ntsc, f), s1 = pin_anaplay_frame_sample(g->ntsc, f + 1);
-    unsigned n = (unsigned)(s1 - s0);
-    if (n > cap)
-        n = cap;
-    /* the last flash frame at or before f */
-    int64_t fl = -1;
-    if (g->period && f >= g->first)
-        fl = (int64_t)(f - (f - g->first) % g->period);
-    uint64_t b0 = fl >= 0 ? pin_anaplay_frame_sample(g->ntsc, (uint64_t)fl) : 0;
-    uint64_t b1 = fl >= 0 ? pin_anaplay_frame_sample(g->ntsc, (uint64_t)fl + g->beep_frames) : 0;
-    for (unsigned i = 0; i < n; i++) {
-        uint64_t s = s0 + i;
-        int16_t v = 0;
-        if (fl >= 0 && s >= b0 && s < b1)
-            v = (int16_t)lrint(g->amp * sin(2.0 * 3.14159265358979323846 * (double)(s - b0) / 48.0));
-        pcm[2 * i] = v;
-        pcm[2 * i + 1] = v;
-    }
-    return n;
-}
+/* ------------------------------------------------------------------ A/V sync checker */
 
 void pin_avsync_check_init(pin_avsync_check_t *c)
 {

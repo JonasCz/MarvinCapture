@@ -393,8 +393,9 @@ const char *pin_script_help_text(void)
         "  --retry-store auto|ram|file\n"
         "                           where held tape is kept: auto (default) memory for the first 60 s held, a temporary file next to the output beyond that (deleted afterwards); ram (at most 600 s); file (all of it). whole always uses a file\n"
         "\n"
-        "Analog input (-i svideo|composite): the signal path\n"
-        "  Picture: input -> input gain (--video-gain, --auto-gain) -> converter (in the decoder chip) -> decoder -> brightness, contrast, saturation -> file. The decoder is the chip itself (--decoder hardware) or this program, which gets the raw samples over USB (--decoder software). The input gain and brightness, contrast and saturation are there with either decoder.\n"
+        "Analog input (-i svideo | composite) signal path\n"
+        "  Hardware decoder (--decoder hardware, the default): input -> input gain (--video-gain: auto = the chip's automatic gain, with --white-peak) -> converter -> the decoder chip (SAA7113): sync (--sync-mode), colour (--colour-*, --force-colour, --comb-filter), brightness detail (--luma-delay, --prefilter, --sharpness, --peaking-centre) -> brightness, contrast, saturation, hue (in the chip) -> over USB -> --unlocked -> file\n"
+        "  Software decoder (--decoder software): input -> input gain (--auto-gain on: steered by this program; off: --video-gain N) -> converter (in the decoder chip, which decodes nothing) -> the raw samples over USB -> this program: sync and line and frame time base correction, colour (--delay-line, --chroma-delay, --force-colour), --h-position -> brightness, contrast, saturation -> --unlocked -> file\n"
         "  Sound: line input -> --audio-gain (in the audio chip) -> file, the same with either decoder.\n"
         "  Below: [both] = with either decoder, [hw] = hardware decoder only, [sw] = software decoder only; an option for the other decoder is kept and does nothing.\n"
         "\n"
@@ -462,11 +463,9 @@ const char *pin_script_help_text(void)
         "  --wait [COND[,COND...]]  same as --wait-any; bare --wait is --wait-any idle\n"
         "  Any number of waits can follow each other; they run one after another.\n"
         "\n"
-        "Playout:\n"
-        "  --playout FILE|avsync|avsync-ntsc\n"
-        "                           plays FILE, or the A/V sync test clip (black with a frame counter, a white frame with a 1 kHz beep every 2 s; PAL, or NTSC with avsync-ntsc), out of the unit's analog outputs: S-Video, composite and the audio out at once. Only the MovieBox Deluxe, 700-USB and 710-USB have them. FILE: 720 x 576 at 25 fps or 720 x 480 at 29.97 fps (no scaling), uncompressed or a codec this program reads (DV, MPEG-2, FFV1), audio resampled to 48 kHz. Runs alone: only -d, --log and --debug go with it (capture on another unit with a second MarvinCaptureCLI). Ends at the end of the file, after --playout-time, or with Ctrl+C; the outputs then go dark.\n"
-        "  --playout-time DUR       stop the playout after DUR (default: the end of the file; the test clip runs until Ctrl+C)\n"
-        "  DV / HDV playout over FireWire (the unit as a tape deck) is a separate program: MarvinPlayoutDV FILE (MarvinPlayoutDV --help).\n"
+        "Playout (separate programs):\n"
+        "  Analog playout (S-Video, composite and the audio out of a MovieBox Deluxe, 700-USB or 710-USB): MarvinPlayoutAnalog (MarvinPlayoutAnalog --help).\n"
+        "  DV / HDV playout over FireWire (the unit as a tape deck): MarvinPlayoutDV (MarvinPlayoutDV --help).\n"
         "\n"
         "Wait conditions (DUR is HH:MM:SS or HH:MM:SS:FF, no leading +; or plain: 80s, 1m30s, 2h, 1h2m3s, or a bare number of seconds such as 80; at most 99:59:59. In HH:MM:SS minutes and seconds are 0-59: write 00:01:00 or 1m, not 00:00:60. timecode= takes only HH:MM:SS:FF):\n"
         "  idle[=DUR]               the deck was moving after the last transport command and is now stopped or paused, and has stayed still for DUR (default 00:00:05; never less than about 3 s). Met at once if no transport command was sent since the last idle wait and the deck is stopped or paused. DV/HDV input only.\n"
@@ -527,7 +526,6 @@ typedef struct {
     const char *open_path;      /* the --capture that is open (capture_open) */
     int ejected;                /* an --eject came before: no tape for what follows */
     int stdout_used;            /* a --capture - was seen: only one per script */
-    double playout_secs;        /* --playout-time */
 } parser_t;
 
 static pin_status_t fail(parser_t *p, const char *fmt, ...)
@@ -726,7 +724,7 @@ pin_status_t pin_script_parse_args(int argc, const char *const *argv, pin_script
         const char *val = NULL;
         static const char *const value_opts[] = { "--device", "--log", "--write-raw-samples", "--input", "--std", "--format", "--aspect",
             "--title", "--brightness", "--contrast", "--saturation", "--hue", "--sharpness", "--audio-gain", "--sync-mode",
-            "--quality", "--deinterlace", "--playout", "--playout-time", "--retry-attempts", "--retry-window",
+            "--quality", "--deinterlace", "--retry-attempts", "--retry-window",
             "--retry-preroll", "--retry-on", "--retry-mode", "--retry-store", "--retry-ignore", "--retry-ignore-start", "--retry-wind" };
         int takes_value = 0;
         for (unsigned k = 0; k < sizeof(value_opts) / sizeof(value_opts[0]); k++)
@@ -1139,34 +1137,8 @@ pin_status_t pin_script_parse_args(int argc, const char *const *argv, pin_script
             p.capture_fresh = 1;
             p.fresh_path = inl;
             p.open_path = inl;
-        } else if (strcmp(name, "--playout") == 0) {
-            if (sc->playout)
-                FAIL("--playout is given twice: one playout per command line");
-            if (!*val)
-                FAIL("--playout needs a file name, avsync or avsync-ntsc");
-            pin_playout_opts_t *po = &sc->playout_opts;
-            memset(po, 0, sizeof(*po));
-            po->size = sizeof(*po);
-            if (ieq(val, "avsync") || ieq(val, "avsync-pal")) {
-                po->source = PIN_PLAYOUT_TEST_CLIP;
-            } else if (ieq(val, "avsync-ntsc")) {
-                po->source = PIN_PLAYOUT_TEST_CLIP;
-                po->ntsc = 1;
-            } else {
-                if (strlen(val) >= sizeof(po->path))
-                    FAIL("--playout: path too long");
-                po->source = PIN_PLAYOUT_FILE;
-                snprintf(po->path, sizeof(po->path), "%s", val);
-            }
-            sc->playout = 1;
-        } else if (strcmp(name, "--playout-time") == 0) {
-            pin_tc_t tc;
-            char why[160];
-            if (!pin_dur_parse(val, &tc, why, sizeof(why)))
-                FAIL("--playout-time %s: %s", val, why);
-            p.playout_secs = tc.h * 3600.0 + tc.m * 60.0 + tc.s;
-            if (p.playout_secs <= 0)
-                FAIL("--playout-time %s: must be at least a second", val);
+        } else if (strcmp(name, "--playout") == 0 || strcmp(name, "--playout-time") == 0) {
+            FAIL("%s: analog playout is a separate program now: MarvinPlayoutAnalog (MarvinPlayoutAnalog --help)", name);
         } else if (strcmp(name, "--wait") == 0 || strcmp(name, "--wait-any") == 0 ||
                    strcmp(name, "--wait-all") == 0) {
             int bare_ok = strcmp(name, "--wait") == 0;
@@ -1219,16 +1191,6 @@ pin_status_t pin_script_parse_args(int argc, const char *const *argv, pin_script
             FAIL("unknown option \"%s\"", arg);
         }
 #undef FAIL
-    }
-    if (rc == PIN_OK && p.playout_secs > 0 && !sc->playout)
-        rc = fail(&p, "--playout-time without --playout");
-    if (rc == PIN_OK && sc->playout) {
-        /* the playout takes the unit for itself: no session, so nothing a session would do */
-        if (sc->nsteps > 0 || sc->nitems > 0)
-            rc = fail(&p, "--playout runs alone: only -d, --log and --debug go with it (no capture, wait, "
-                      "transport action, input, standard or picture setting on the same command line; capture "
-                      "on another unit with a second MarvinCaptureCLI)");
-        sc->playout_opts.seconds = p.playout_secs;
     }
     if (rc == PIN_OK && sc->raw_samples[0] &&
         !((sc->initial.controls_set & (1u << PIN_CTL_DECODER)) && sc->initial.controls[PIN_CTL_DECODER] == 1))

@@ -25,7 +25,10 @@
  *     still being read at the end of the file), each byte for byte the fixture's, no
  *     frame padded or counted with an error;
  *   - 48 kHz then 32 kHz audio as DV AVI: two AVIs, the second's audio track at 32 kHz
- *     (libavformat reads both, with every frame).
+ *     (libavformat reads both, with every frame);
+ *   - a short PAL dump as DV AVI and as DV MOV: libavformat opens both, DV video and the
+ *     requested title, frames demux; a DV stream without audio into DV AVI fails fast with
+ *     "carries no audio" instead of a file without sound.
  *
  * Usage: test_replay_mixed_dv <data dir>
  */
@@ -75,9 +78,7 @@ static pin_status_snapshot_t capture_tape(const char *dump, const pin_capture_op
     CHECK(stopped);
     CHECK(pin_deck(s, PIN_DECK_CMD_PLAY) == PIN_OK);
     CHECK(pin_capture_start(s, opts, 1) == PIN_OK);
-    pin_test_wait_state(s, PIN_STATE_CAPTURING, PIN_STATE_ERROR, 3000, &snap);
-    CHECK(snap.state == PIN_STATE_CAPTURING);
-    pin_test_wait_state(s, PIN_STATE_READY, PIN_STATE_ERROR, 20000, &snap);
+    pin_test_wait_capture_end(s, 20000, &snap);
     CHECK(snap.state == PIN_STATE_READY);
     CHECK_EQ_I(snap.stop_reason, PIN_STOP_END_OF_TAPE);
     printf("captured %llu frame(s), %llu with errors; last file %s\n", (unsigned long long)snap.frames,
@@ -108,8 +109,107 @@ static void probe(const char *path, int *frames, int *rate, int *height)
     avformat_close_input(&fc);
 }
 
+static void capture_container(const char *trace_path, pin_format_t fmt, const char *out_path,
+                         const char *title)
+{
+    pin_session_t *s = pin_test_open_replay(trace_path);
+    pin_test_prepare_dv(s);
+
+    pin_capture_opts_t opts;
+    pin_capture_opts_defaults(&opts);
+    strncpy(opts.path, out_path, sizeof(opts.path) - 1);
+    strncpy(opts.title, title, sizeof(opts.title) - 1);
+    opts.format_dv = fmt;
+    CHECK(pin_capture_start(s, &opts, 1) == PIN_OK);
+
+    pin_status_snapshot_t snap;
+    /* the dump ends by itself within a second; stop it if it does not */
+    if (pin_test_wait_capture_end(s, 3000, &snap) != PIN_STATE_READY) {
+        CHECK(pin_capture_stop(s) == PIN_OK);
+        pin_test_wait_state(s, PIN_STATE_READY, -1, 3000, &snap);
+    }
+    CHECK(snap.state == PIN_STATE_READY);
+    pin_close(s);
+}
+
+static void check_container(const char *path, const char *expect_title)
+{
+    AVFormatContext *fc = NULL;
+    CHECK(avformat_open_input(&fc, path, NULL, NULL) >= 0);
+    CHECK(avformat_find_stream_info(fc, NULL) >= 0);
+
+    int vidx = -1, aidx = -1;
+    for (unsigned i = 0; i < fc->nb_streams; i++) {
+        AVCodecParameters *cp = fc->streams[i]->codecpar;
+        if (cp->codec_type == AVMEDIA_TYPE_VIDEO) vidx = (int)i;
+        else if (cp->codec_type == AVMEDIA_TYPE_AUDIO) aidx = (int)i;
+    }
+    CHECK(vidx >= 0);
+    CHECK_EQ_I(fc->streams[vidx]->codecpar->codec_id, AV_CODEC_ID_DVVIDEO);
+    printf("%s: %u stream(s), video idx %d, audio idx %d\n", path, fc->nb_streams, vidx, aidx);
+
+    AVDictionaryEntry *t = av_dict_get(fc->metadata, "title", NULL, 0);
+    CHECK(t && strcmp(t->value, expect_title) == 0);
+
+    /* At least one video frame actually demuxes. */
+    AVPacket *pkt = av_packet_alloc();
+    int64_t vframes = 0;
+    while (av_read_frame(fc, pkt) >= 0) {
+        if (pkt->stream_index == vidx) vframes++;
+        av_packet_unref(pkt);
+    }
+    av_packet_free(&pkt);
+    avformat_close_input(&fc);
+    CHECK(vframes > 0);
+    printf("OK: %s (%lld video frame(s), title \"%s\")\n", path, (long long)vframes, expect_title);
+}
+
+/* A DV stream without audio (every audio DIF block blanked) into DV AVI: the capture fails fast
+ * with an error that says so, instead of writing a file without sound. */
+static void capture_without_audio(const char *dv_path)
+{
+    FILE *in = fopen(dv_path, "rb");
+    FILE *out = fopen("mixed_noaudio_src.dv", "wb");
+    CHECK(in && out);
+    uint8_t blk[80];
+    while (fread(blk, 1, sizeof(blk), in) == sizeof(blk)) {
+        if ((blk[0] & 0xE0) == 0x60)
+            memset(blk + 3, 0xFF, 77);   /* no AAUX packs: the demuxer finds no audio */
+        fwrite(blk, 1, sizeof(blk), out);
+    }
+    fclose(in);
+    fclose(out);
+
+    /* the audio check needs the tape to go on while the capture runs: real-time pacing here */
+    pin_test_setenv("PIN_REPLAY_FAST", "0");
+    pin_session_t *s = pin_test_open_replay("mixed_noaudio_src.dv");
+    pin_test_prepare_dv(s);
+    pin_capture_opts_t opts;
+    pin_capture_opts_defaults(&opts);
+    strncpy(opts.path, "mixed_noaudio", sizeof(opts.path) - 1);
+    opts.format_dv = PIN_FMT_DV_AVI;
+    CHECK(pin_capture_start(s, &opts, 1) == PIN_OK);
+    pin_status_snapshot_t snap;
+    pin_test_wait_state(s, PIN_STATE_CAPTURING, PIN_STATE_ERROR, 3000, &snap);
+    pin_test_sleep_ms(300);
+    pin_test_wait_state(s, PIN_STATE_READY, -1, 5000, &snap);
+    CHECK(snap.state == PIN_STATE_READY);
+    memset(&snap, 0, sizeof(snap));
+    snap.size = sizeof(snap);
+    CHECK(pin_get_capture_end_status(s, &snap) == PIN_OK);
+    printf("no audio: stop reason %d: %s\n", (int)snap.stop_reason, snap.stop_text);
+    CHECK_EQ_I(snap.stop_reason, PIN_STOP_ERROR);
+    CHECK(pin_stop_reason_abnormal(snap.stop_reason));
+    CHECK(strstr(snap.stop_text, "carries no audio") != NULL);
+    /* the kept frames are a finished file: no "written completely" sentence */
+    CHECK(strstr(snap.stop_text, "could not be written") == NULL);
+    pin_close(s);
+    pin_test_setenv("PIN_REPLAY_FAST", "1");
+}
+
 int main(int argc, char **argv)
 {
+    pin_test_setenv("PIN_REPLAY_FAST", "1"); /* no real-time pacing: nothing here looks at it */
     CHECK(argc == 2);
     char pal_ntsc[4096], audio[4096], pal_path[4096], ntsc_path[4096];
     snprintf(pal_ntsc, sizeof(pal_ntsc), "%s/dvusb-pal-ntsc.bin", argv[1]);
@@ -118,6 +218,19 @@ int main(int argc, char **argv)
     snprintf(ntsc_path, sizeof(ntsc_path), "%s/dv-ntsc.dv", argv[1]);
     pin_test_require_fixture(pal_ntsc);
     pin_test_require_fixture(audio);
+
+    /* 0. a short PAL dump to DV AVI and DV MOV, and a DV stream without audio */
+    char pal_dump[4096];
+    snprintf(pal_dump, sizeof(pal_dump), "%s/dvusb-pal.bin", argv[1]);
+    pin_test_require_fixture(pal_dump);
+    pin_test_require_fixture(pal_path);
+    capture_without_audio(pal_path);
+    capture_container(pal_dump, PIN_FMT_DV_AVI, "dv_fmt_test_avi", "marvin-core replay AVI test");
+    check_container("dv_fmt_test_avi.avi", "marvin-core replay AVI test");
+    capture_container(pal_dump, PIN_FMT_DV_MOV, "dv_fmt_test_mov", "marvin-core replay MOV test");
+    check_container("dv_fmt_test_mov.mov", "marvin-core replay MOV test");
+    printf("OK: DV AVI and DV MOV open with libavformat, title kept; no audio fails fast\n");
+
     pin_test_setenv("PIN_REPLAY_PLAY_WAITS_CAPTURE", "1");
 
     /* 1. PAL -> NTSC, raw DV: a new file at the first NTSC frame */

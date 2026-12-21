@@ -33,8 +33,8 @@
  * are silence (counted), so the timeline never stalls on the host. The FPGA's own underruns
  * (lines it had to repeat) come from its status block (pin_anaplay_status).
  *
- * The A/V sync clip (flash and beep, for the hardware round: aplay on one box into acap on the
- * other) and its checker are here too.
+ * The A/V sync checker (a flash-and-beep source, e.g. the aplay image's own, register 21 = 0x23, played
+ * on one box into acap on the other) is here too.
  *
  * Not thread-safe: one context, one thread at a time. */
 
@@ -116,30 +116,6 @@ const pin_anaplay_stats_t *pin_anaplay_stats(const pin_anaplay_t *p);
 
 /* First sample of frame f: floor(f x 1920) / floor(f x 8008 / 5). */
 uint64_t pin_anaplay_frame_sample(int ntsc, uint64_t f);
-
-/* ---- A/V sync clip (flash and beep) ----
- *
- * Every `period` frames one white frame (Y 235) and, starting at exactly its first sample, a
- * 1 kHz sine (amplitude `amp`) for `beep_frames` frames' worth of samples; else black and
- * silence. Through aplay -> cable -> acap the offset between the beep's onset and the flash
- * frame's start is the A/V offset of the chain (+ the codec's DAC / ADC delay, ~1 ms (guess)). */
-
-typedef struct {
-    int ntsc;
-    unsigned period;           /* frames (50) */
-    unsigned first;            /* first flash frame (10) */
-    unsigned beep_frames;      /* 1 */
-    int amp;                   /* 8192 (-12 dBFS) */
-    unsigned width, height;
-} pin_avsync_gen_t;
-
-void pin_avsync_gen_default(pin_avsync_gen_t *g, int ntsc);
-int pin_avsync_is_flash(const pin_avsync_gen_t *g, uint64_t f);
-/* Frame f into uyvy (height rows of stride bytes). */
-void pin_avsync_frame(const pin_avsync_gen_t *g, uint64_t f, uint8_t *uyvy, unsigned stride);
-/* The samples of frame f (pin_anaplay_frame_sample(f) ..): returns the count (<= 1602), pcm
- * holds 2 x count values. */
-unsigned pin_avsync_audio(const pin_avsync_gen_t *g, uint64_t f, int16_t *pcm, unsigned cap);
 
 /* The checker: frames (with the sample position where they start) and the PCM of a capture.
  *

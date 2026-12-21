@@ -17,11 +17,11 @@ wires it: [core-runtime.md](core-runtime.md).
 | `src/engine/pin_acap.{c,h}` | records, audio gap fill, Y/C phase, fields and the slot grid (used by pin_anacap) |
 | `src/engine/pin_asrc_anacap.c` | the session's analog source: image, set-up, the USB ring, pin_anacap |
 | `src/engine/pin_keepup.{c,h}` | host buffer sizing and the keep-up verdict (DECODE_SLOW) |
-| `src/engine/pin_anaplay.{c,h}` | playout feed: frames + PCM -> aplay line records, underruns, status extension; the A/V sync clip and its checker |
+| `src/engine/pin_anaplay.{c,h}` | playout feed: frames + PCM -> aplay line records, underruns, status extension; the A/V sync checker |
 | `tests/engine/test_pin_anacap.c`, `test_pin_anaplay.c`, `test_pin_rawdec.c`, `test_pin_keepup.c`, `test_pin_asrc.c` | unit tests |
 | `tests/engine/anacap_synth.h` | synthetic acap / araw record streams and packets (tests, bench, anacheck self-test) |
 | `decode/analog/anacheck.c` | analysis of `fw-acap-capture --raw` dumps (VCR comparison, LONG lines, A/V offset); ctest `anacheck_synth` (`tests/check_anacheck.cmake`) |
-| `decode/analog/anabench.c` | decode benchmark (desktop / Android arm64); ctest `anabench_quick` |
+| `decode/analog/anabench.c` | decode benchmark (desktop / Android arm64); `anabench --quick` for a short run |
 | `decode/analog/u8dump.c` | a rawcap `.u8` file as an araw `--raw` dump, for replays with the real decoder |
 
 ## Capture pipeline
@@ -252,8 +252,10 @@ The device side (set-up, transfers, interlocks) is `pin_aplayout.c`: [fpga-aplay
 ### A/V sync clip and checker
 
 `pin_avsync_frame` / `_audio`: every 50 frames (from frame 10) a white frame (Y 235) and, from exactly its
-first sample, 1 kHz sine at -12 dBFS for one frame; else black with an 8-bit frame counter and silence
-(`MarvinCaptureCLI --playout avsync`).
+first sample, 1 kHz sine at -12 dBFS for one frame; else black with an 8-bit frame counter and silence.
+The playout no longer plays it (`MarvinCaptureCLI --playout avsync` was removed on 2026-12-21); the
+generator now lives in `tests/engine/test_pin_anaplay.c` as the checker's stimulus. On a bench the aplay
+image's own flash-and-beep source (register 21 = 0x23) does the same job.
 
 **Checker** (`pin_avsync_check_*`): flash = mean luma at least 64 above the last non-flash frame's mean;
 beeps per channel: armed after 480 samples below 500, a candidate at the first sample above 1000, a beep
@@ -279,7 +281,7 @@ exact.
 
 ## anabench
 
-`decode/analog/anabench` (ctest `anabench_quick`): `--threads LIST` (default `1,2,4,0`: 1 = no workers,
+`decode/analog/anabench`: `--threads LIST` (default `1,2,4,0`: 1 = no workers,
 0 = auto), `--batch N`, `--frames N`, `--seconds S`, `--u8 FILE [--skip B] [--yodd]`; prints the load
 average before and after (only an idle machine gives comparable numbers), then `araw-dec` (pin_rawdec
 alone), `araw-full` (the whole host path), `araw-acap` and `acap-full`. Android: `decode/analog/build-android.sh`
@@ -334,7 +336,7 @@ The frames missing in the 61 min run all came from one 2-3 s hold of the playout
 `test_pin_anacap`: PAL / NTSC clean (slot k = frame k, field order, exact samples per slot); the policy
 (patched rows, VDROP -> previous frame, CLK, PASS, REPEAT, the hook); lost packets and FPGA drops; VCR stop;
 irregular fields; a 2 % fast source; araw with a fake decoder through pin_rawdec (coded / uncoded, phase,
-escape blocks, lost records, NTSC, decimated, no decoder, unlocked, hold limit, phase alignment over 24
+escape blocks, lost records, NTSC, decimated, no decoder, unlocked, hold limit, phase alignment over 12
 start phases, re-locks, source jumps); the coder policy; the swdec adapter; start / stop edges.
 `test_pin_acap` `test_vsync_*` (stuck F, dead fields, unlocked runs), `test_pin_anaplay` (underrun audio
 skip, the A/V checker, the loopback), `test_pin_rawdec`, `test_pin_keepup`, `test_pin_asrc` (keep-up through

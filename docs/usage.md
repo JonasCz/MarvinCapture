@@ -25,8 +25,9 @@
   summary), so a capture of an input without a signal does not look like a clean one.
 - **Playout is on the command line only** (not in the GUIs yet): `MarvinPlayoutDV FILE` sends
   DV/HDV out over FireWire (the unit as a virtual tape deck, `dvout` image), and
-  `MarvinCaptureCLI --playout FILE` plays a file out of the analog outputs of the models that have
-  them (MovieBox Deluxe, 700-USB, 710-USB; `aplay` image). See [cli.md](cli.md#analog-playout).
+  `MarvinPlayoutAnalog FILE` (or `-` for stdin, `--bars` for colour bars) plays out of the analog outputs
+  of the models that have them (MovieBox Deluxe, 700-USB, 710-USB; `aplay` image). See
+  [cli.md](cli.md#analog-playout-marvinplayoutanalog).
 
 ### FPGA images and firmware
 

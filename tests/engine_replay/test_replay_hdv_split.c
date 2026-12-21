@@ -33,9 +33,13 @@
  *     one after the other, are the tape's, from the first captured picture to
  *     the end (the replay drops the picture still being read at the end of the
  *     file, as the reassembler drops a partial one when a capture stops);
- *   - both files decode with libavcodec, every picture, without errors.
+ *   - both files decode with libavcodec, every picture, without errors;
+ *   - the capture has no damaged pictures, the clip counters count the current file, and the
+ *     status reports the stream's own format (sequence header and extensions): 1080i25, 16:9;
+ * and, on the short 720p tape: the format reads 1280x720 progressive at 59.94 ("720p59.94"), and a
+ * user who asked for .ts keeps that extension for the raw transport stream (default .m2t).
  *
- * Usage: test_replay_hdv_split <a1.ts> <x.ts> <a2.ts> <b.ts>
+ * Usage: test_replay_hdv_split <a1.ts> <x.ts> <a2.ts> <b.ts> <hdv-720p.ts>
  */
 
 #include "replay_test_util.h"
@@ -268,10 +272,52 @@ static int decode_all(const char *path)
     return frames;
 }
 
+/* Waits until the session reports the stream's format, then checks it against the
+ * stream's sequence header and extensions (as the GUIs show it). */
+static void check_format(pin_session_t *s, int w, int h, int fps_num, int fps_den, int interlaced,
+                         const char *label)
+{
+    pin_status_snapshot_t snap = { 0 };   /* size 0 = this header's sizeof */
+    for (int i = 0; i < 100; i++) {
+        pin_get_status(s, &snap);
+        if (snap.stream_kind == PIN_KIND_HDV && snap.video_label[0])
+            break;
+        pin_test_sleep_ms(50);
+    }
+    printf("format: %dx%d, %d/%d fps, %s, DAR %d:%d, \"%s\"\n", snap.width, snap.height,
+           snap.video_fps_num, snap.video_fps_den, snap.video_interlaced ? "interlaced" : "progressive",
+           snap.dar_num, snap.dar_den, snap.video_label);
+    CHECK_EQ_I(snap.stream_kind, PIN_KIND_HDV);
+    CHECK_EQ_I(snap.width, w);
+    CHECK_EQ_I(snap.height, h);
+    CHECK_EQ_I(snap.video_fps_num, fps_num);
+    CHECK_EQ_I(snap.video_fps_den, fps_den);
+    CHECK_EQ_I(snap.video_interlaced, interlaced);
+    CHECK(snap.dar_num == 16 && snap.dar_den == 9);
+    CHECK(strcmp(snap.video_label, label) == 0);
+}
+
+/* Winds the replay tape back to its start (it winds in 2 s) and waits for the deck to stop. */
+static void rewind_tape(pin_session_t *s)
+{
+    pin_status_snapshot_t snap;
+    memset(&snap, 0, sizeof(snap));
+    snap.size = sizeof(snap);
+    CHECK(pin_deck(s, PIN_DECK_CMD_REW) == PIN_OK);
+    int stopped = 0;
+    for (int i = 0; i < 300 && !stopped; i++) {
+        pin_test_sleep_ms(20);
+        pin_get_status(s, &snap);
+        stopped = snap.deck == PIN_DECK_STOPPED;
+    }
+    CHECK(stopped);
+}
+
 int main(int argc, char **argv)
 {
-    CHECK(argc == 5);
-    for (int i = 1; i < 5; i++)
+    pin_test_setenv("PIN_REPLAY_FAST", "1"); /* no real-time pacing: nothing here looks at it */
+    CHECK(argc == 6);
+    for (int i = 1; i < 6; i++)
         pin_test_require_fixture(argv[i]);
 
     size_t pieces[4];
@@ -313,14 +359,8 @@ int main(int argc, char **argv)
             pin_test_sleep_ms(50);
     }
     CHECK(is_hdv);
-    CHECK(pin_deck(s, PIN_DECK_CMD_REW) == PIN_OK);
-    int stopped = 0;
-    for (int i = 0; i < 300 && !stopped; i++) {
-        pin_test_sleep_ms(20);
-        pin_get_status(s, &snap);
-        stopped = snap.deck == PIN_DECK_STOPPED;
-    }
-    CHECK(stopped);
+    check_format(s, 1440, 1080, 25, 1, 1, "1080i25");
+    rewind_tape(s);
 
     pin_capture_opts_t opts;
     pin_capture_opts_defaults(&opts);
@@ -329,15 +369,14 @@ int main(int argc, char **argv)
     opts.scene_split = 1;
     CHECK(pin_deck(s, PIN_DECK_CMD_PLAY) == PIN_OK);
     CHECK(pin_capture_start(s, &opts, 1) == PIN_OK);
-    pin_test_wait_state(s, PIN_STATE_CAPTURING, PIN_STATE_ERROR, 3000, &snap);
-    CHECK(snap.state == PIN_STATE_CAPTURING);
-    /* the capture ends by itself at the end of the tape (one pass) */
-    pin_test_wait_state(s, PIN_STATE_READY, PIN_STATE_ERROR, 20000, &snap);
+    /* the capture ends by itself at the end of the tape (one pass); a replay run unpaced may be over at once */
+    pin_test_wait_capture_end(s, 20000, &snap);
     CHECK(snap.state == PIN_STATE_READY);
     CHECK_EQ_I(snap.stop_reason, PIN_STOP_END_OF_TAPE);
     printf("captured: %llu picture(s), %llu with errors\n", (unsigned long long)snap.frames,
            (unsigned long long)snap.frames_error);
     CHECK(snap.frames_error == 0);
+    CHECK(snap.clip_frames > 0 && snap.clip_frames <= snap.frames);   /* the current file's, not the total */
     pin_close(s);
 
     /* exactly two files */
@@ -387,6 +426,26 @@ int main(int argc, char **argv)
     CHECK((size_t)d1 == f1_pics);
     CHECK((size_t)d2 == f2_pics);
     printf("OK: HDV scene split at the timecode jump, not at the stray GOP\n");
+
+    /* 720p: the format it reports; a capture to .ts keeps that extension (not .m2t) */
+    remove("hdv_720p_ts.ts");
+    remove("hdv_720p_ts.m2t");
+    s = pin_test_open_replay(argv[5]);
+    pin_test_prepare_dv(s);
+    check_format(s, 1280, 720, 60000, 1001, 0, "720p59.94");
+    rewind_tape(s);
+    pin_capture_opts_defaults(&opts);
+    strncpy(opts.path, "hdv_720p_ts", sizeof(opts.path) - 1);
+    strncpy(opts.ts_extension, "ts", sizeof(opts.ts_extension) - 1);
+    opts.format_hdv = PIN_FMT_HDV_TS;
+    CHECK(pin_deck(s, PIN_DECK_CMD_PLAY) == PIN_OK);
+    CHECK(pin_capture_start(s, &opts, 1) == PIN_OK);
+    pin_test_wait_capture_end(s, 10000, &snap);
+    CHECK(snap.state == PIN_STATE_READY);
+    pin_close(s);
+    CHECK(pin_test_file_exists("hdv_720p_ts.ts"));
+    CHECK(!pin_test_file_exists("hdv_720p_ts.m2t"));
+    printf("OK: 720p59.94 detected, .ts extension kept\n");
 
     free(v1);
     free(v2);

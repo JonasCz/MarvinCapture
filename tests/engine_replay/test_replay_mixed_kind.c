@@ -115,9 +115,7 @@ static pin_status_snapshot_t capture_tape(const char *dump, const pin_capture_op
     CHECK(stopped);
     CHECK(pin_deck(s, PIN_DECK_CMD_PLAY) == PIN_OK);
     CHECK(pin_capture_start(s, opts, 1) == PIN_OK);
-    pin_test_wait_state(s, PIN_STATE_CAPTURING, PIN_STATE_ERROR, 3000, &snap);
-    CHECK(snap.state == PIN_STATE_CAPTURING);
-    pin_test_wait_state(s, PIN_STATE_READY, PIN_STATE_ERROR, 20000, &snap);
+    pin_test_wait_capture_end(s, 20000, &snap);
     CHECK(snap.state == PIN_STATE_READY);
     pin_close(s);
     return snap;
@@ -196,6 +194,8 @@ static void check_ts_title(const char *path, const char *title)
 
 int main(int argc, char **argv)
 {
+    pin_test_setenv("PIN_REPLAY_FAST", "1"); /* no real-time pacing: nothing here looks at it */
+    pin_test_setenv("PIN_REPLAY_PLAY_WAITS_CAPTURE", "1");
     CHECK(argc == 2);
     char dump[4096], pal_path[4096], ntsc_path[4096];
     snprintf(dump, sizeof(dump), "%s/dvusb-dv-hdv-dv.bin", argv[1]);

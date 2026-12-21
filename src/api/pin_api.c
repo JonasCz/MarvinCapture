@@ -564,6 +564,19 @@ pin_status_t pin_playout_get_status(pin_playout_t *p, pin_playout_status_t *out)
 
 void pin_playout_stop(pin_playout_t *p) { pin_aplayout_stop(p); }
 
+pin_status_t pin_playout_parse_args(int argc, const char *const *argv, pin_playout_cmdline_t *out, char *err,
+                                    size_t err_cap)
+{
+    return pin_aplayout_cmdline_parse(argc, argv, out, err, err_cap);
+}
+
+const char *pin_playout_help(void) { return pin_aplayout_help_text(); }
+
+int pin_playout_exit_code(const pin_playout_status_t *st, int cancelled)
+{
+    return pin_aplayout_exit_code_of(st, cancelled);
+}
+
 int pin_dvplay_available(const char *device_id, char *why, size_t why_cap)
 {
     return pin_dvplay_engine_available(device_id, why, why_cap);
@@ -614,22 +627,36 @@ void pin_format_playout_status(const pin_playout_status_t *st, char *out, size_t
         snprintf(tm, sizeof(tm), "%lld:%02lld:%02lld", t / 3600, t / 60 % 60, t % 60);
     else
         snprintf(tm, sizeof(tm), "%02lld:%02lld", t / 60, t % 60);
+    /* the standard once known (else PAL / NTSC from the raster) */
+    const char *std = st->std != PIN_STD_AUTO && (unsigned)st->std < PIN_STD_COUNT ? pin_aplayout_std_name(st->std)
+                      : st->ntsc ? "NTSC" : "PAL";
     char counts[256];
-    snprintf(counts, sizeof(counts), "%llu frames %s, repeated %llu, black %llu, silence %llu samples; "
-             "image: lines %llu, underruns %llu, late %llu",
-             (unsigned long long)st->frames, st->ntsc ? "NTSC" : "PAL", (unsigned long long)st->frames_repeated,
-             (unsigned long long)st->frames_black, (unsigned long long)st->samples_silence,
-             (unsigned long long)st->fpga_lines_played, (unsigned long long)st->fpga_underruns,
-             (unsigned long long)st->fpga_late);
+    if (st->source == PIN_PLAYOUT_BARS)
+        snprintf(counts, sizeof(counts), "colour bars %s; image: lines %llu", std,
+                 (unsigned long long)st->fpga_lines_played);
+    else
+        snprintf(counts, sizeof(counts), "%llu frames %s, repeated %llu, black %llu, silence %llu samples; "
+                 "image: lines %llu, underruns %llu, late %llu",
+                 (unsigned long long)st->frames, std, (unsigned long long)st->frames_repeated,
+                 (unsigned long long)st->frames_black, (unsigned long long)st->samples_silence,
+                 (unsigned long long)st->fpga_lines_played, (unsigned long long)st->fpga_underruns,
+                 (unsigned long long)st->fpga_late);
+    char extra[64] = "";
+    if (st->loops)
+        snprintf(extra, sizeof(extra), "; looped %u time%s", st->loops, st->loops == 1 ? "" : "s");
     switch (st->state) {
     case PIN_PLAYOUT_PREPARING:
         snprintf(out, cap, "Preparing the playout");
         break;
     case PIN_PLAYOUT_PLAYING:
-        snprintf(out, cap, "PLAY  %s  %s; lead %lld lines", tm, counts, (long long)st->lead_lines);
+        if (st->source == PIN_PLAYOUT_BARS)
+            snprintf(out, cap, "BARS  %s  %s", tm, counts);
+        else
+            snprintf(out, cap, "%s  %s  %s%s; lead %lld lines", st->holding ? "HOLD" : "PLAY", tm, counts, extra,
+                     (long long)st->lead_lines);
         break;
     case PIN_PLAYOUT_ENDED:
-        snprintf(out, cap, "Playout ended after %s: %s", tm, counts);
+        snprintf(out, cap, "Playout ended after %s: %s%s", tm, counts, extra);
         break;
     default:
         snprintf(out, cap, "Playout failed: %s", st->error_text[0] ? st->error_text : pin_strerror(st->error));
@@ -2461,15 +2488,6 @@ int pin_script_help_requested(const pin_script_t *sc) { return sc && sc->help; }
 int pin_script_version_requested(const pin_script_t *sc) { return sc && sc->version; }
 
 int pin_script_list_devices_requested(const pin_script_t *sc) { return sc && sc->list_devices; }
-
-int pin_script_playout_requested(const pin_script_t *sc, pin_playout_opts_t *out)
-{
-    if (!sc || !sc->playout)
-        return 0;
-    if (out)
-        *out = sc->playout_opts;
-    return 1;
-}
 
 const char *pin_script_device(const pin_script_t *sc)
 {

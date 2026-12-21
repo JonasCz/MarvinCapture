@@ -16,10 +16,11 @@
  */
 
 /* pin_dvsynth round trip: synthesized dv image USB stream -> pin_fpkt -> pin_dvrec gives back the
- * DV frames (PAL, NTSC, PAL -> NTSC) and HDV TS packets bit-exact, over every endpoint / arrival
- * mode; a 1394-side drop is a DBC break with the right count (and whole frames lost), a USB packet
- * drop a pin_fpkt loss, a damaged packet a type 3 record with its blocks taken out; empty packets
- * give no record; a restart; the dump magic.
+ * DV frames (PAL, NTSC) and HDV TS packets bit-exact, over both endpoint / arrival modes; a USB packet
+ * drop is a pin_fpkt loss, a damaged packet a type 3 record with its blocks taken out; empty packets
+ * give no record; a restart; the dump magic. (1394-side drops, PAL -> NTSC and the endpoint
+ * matrix are not repeated here: test_replay_dv_loss, test_pin_dvrec, and the dvusb_roundtrip_*
+ * dumps of the fixtures.)
  *
  * With arguments <dump.bin> <source.dv|source.ts>...: reads a dv image USB dump (make_dvusb) through
  * pin_fpkt and pin_dvrec and checks that it gives back the sources byte for byte (DV frames, or TS
@@ -243,28 +244,6 @@ static void test_dv_clean(int pal, unsigned ep_mode, unsigned xfer, unsigned emp
     rx_free(x);
 }
 
-static void test_pal_ntsc(void)
-{
-    pin_dvsynth_config_t cfg = { 0 };
-    cfg.xfer_packets = 4;
-    rx_t *x = rx_new(&cfg);
-    send_dv(x, 0, 3, 1);
-    send_dv(x, 3, 3, 0);
-    rx_end(x);
-    const pin_dvrec_stats_t *st = pin_dvrec_stats(x->r);
-    CHECKEQ(x->nframes, 6, "PAL->NTSC: frames");
-    int ok = 1;
-    for (unsigned i = 0; i < 6; i++)
-        ok &= frame_ok(x, i, i, i < 3);
-    CHECK(ok, "PAL->NTSC: frames bit-exact");
-    CHECK((x->flags[0] & PIN_DVREC_FRAME_50) && !(x->flags[5] & PIN_DVREC_FRAME_50), "PAL->NTSC: 50/60 flags");
-    CHECKEQ(st->full, 2, "PAL->NTSC: a full CIP at the change (FDF)");
-    CHECKEQ(st->format_changes, 1, "PAL->NTSC: one format change");
-    CHECKEQ(st->dbc_breaks, 0, "PAL->NTSC: no break");
-    printf("ok PAL -> NTSC: 6 frames exact, full CIP at the change\n");
-    rx_free(x);
-}
-
 static void test_hdv(unsigned xfer)
 {
     pin_dvsynth_config_t cfg = { 0 };
@@ -305,56 +284,6 @@ static void test_hdv(unsigned xfer)
     CHECKEQ(st->dbc_breaks + st->ts_sync_errors, 0, "HDV: no break, no sync error");
     CHECKEQ(pin_dvsynth_stats(x->s)->empty_packets, empties, "HDV: empty packets (count 0) give no record");
     printf("ok HDV (xfer %u): %u TS packets exact with their SPH, one full CIP\n", xfer, N);
-    rx_free(x);
-}
-
-/* 1394 loss: 6 packets in frame 1 (a DBC break of 6, 36 DIF blocks missing) */
-static void test_drop_1394(void)
-{
-    pin_dvsynth_config_t cfg = { 0 };
-    cfg.drop_iso_at = 300 + 100;
-    cfg.drop_iso_n = 6;
-    cfg.xfer_packets = 8;
-    rx_t *x = rx_new(&cfg);
-    send_dv(x, 0, 3, 1);
-    rx_end(x);
-    const pin_dvrec_stats_t *st = pin_dvrec_stats(x->r);
-    CHECKEQ(pin_dvsynth_stats(x->s)->iso_dropped, 6, "1394 drop: 6 packets dropped");
-    CHECKEQ(st->dbc_breaks, 1, "1394 drop: one DBC break");
-    CHECKEQ(x->blocks_lost, 6, "1394 drop: 6 data blocks lost");
-    CHECKEQ(x->packets_lost, 6, "1394 drop: 6 packets resolved");
-    CHECKEQ(x->frames_lost, 0, "1394 drop: no whole frame");
-    CHECKEQ(st->full, 2, "1394 drop: a full CIP after the break");
-    CHECKEQ(x->nframes, 3, "1394 drop: frames");
-    CHECKEQ(x->missing[1], 36, "1394 drop: frame 1 misses 36 DIF blocks");
-    CHECK(frame_ok(x, 0, 0, 1) && frame_ok(x, 2, 2, 1), "1394 drop: frames 0 and 2 exact");
-    CHECKEQ(pin_fpkt_stats(x->f)->stream[1].lost, 0, "1394 drop: no USB loss");
-    printf("ok 1394 drop: DBC break of 6, frame 1 partial (36 blocks)\n");
-    rx_free(x);
-}
-
-/* 1394 loss of 2 whole frames and more: the true count and frames_lost resolved */
-static void test_drop_1394_frames(int pal)
-{
-    unsigned np = pal ? 300 : 250, nb = np * 6;
-    /* frame 2 from packet 150 on, frames 3-4 and frame 5's first 40 packets lost */
-    pin_dvsynth_config_t c2 = { 0 };
-    c2.drop_iso_at = 2 * np + 150;
-    c2.drop_iso_n = (np - 150) + 2 * np + 40;
-    rx_t *x = rx_new(&c2);
-    send_dv(x, 0, 7, pal);
-    rx_end(x);
-    const pin_dvrec_stats_t *st = pin_dvrec_stats(x->r);
-    unsigned long long L = c2.drop_iso_n;
-    CHECKEQ(st->dbc_breaks, 1, "frames drop: one DBC break");
-    CHECKEQ(x->blocks_lost, L % 256, "frames drop: DBC shows L mod 256");
-    CHECKEQ(x->packets_lost, L, "frames drop: true count resolved");
-    CHECKEQ(x->frames_lost, 2, "frames drop: 2 whole frames lost");
-    CHECKEQ(x->nframes, 5, "frames drop: frames 0, 1, 2 (partial), 5 (partial), 6");
-    CHECKEQ(x->missing[2], nb - 900, "frames drop: frame 2 keeps its first 150 packets");
-    CHECKEQ(x->missing[3], 240, "frames drop: frame 5 misses its first 40 packets");
-    CHECK(frame_ok(x, 0, 0, pal) && frame_ok(x, 1, 1, pal) && frame_ok(x, 4, 6, pal), "frames drop: the others exact");
-    printf("ok 1394 drop of %llu packets (%s): resolved, 2 frames lost\n", L, pal ? "PAL" : "NTSC");
     rx_free(x);
 }
 
@@ -538,7 +467,7 @@ static int dump_mode(int argc, char **argv)
         c.want_n += n;
         free(b);
     }
-    size_t dn;
+    size_t dn = 0;
     uint8_t *d = slurp(argv[1], &dn);
     CHECK(d && pin_dvusb_is_dump(d, dn), "dump: magic");
     CHECK((dn - PIN_DVUSB_MAGIC_LEN) % PIN_DVUSB_UNIT == 0, "dump: whole units");
@@ -572,18 +501,9 @@ int main(int argc, char **argv)
 {
     if (argc > 2)
         return dump_mode(argc, argv);
-    for (int pal = 1; pal >= 0; pal--) {
-        test_dv_clean(pal, 0, 0, 0);
-        test_dv_clean(pal, 1, 0, 0);
-        test_dv_clean(pal, 2, 8, 15);
-        test_dv_clean(pal, 0, 32, 15);
-    }
-    test_pal_ntsc();
+    test_dv_clean(1, 0, 0, 0);          /* PAL, alternating endpoints */
+    test_dv_clean(0, 1, 8, 15);         /* NTSC, EP 0x82 only, empty packets in between */
     test_hdv(0);
-    test_hdv(8);
-    test_drop_1394();
-    test_drop_1394_frames(1);
-    test_drop_1394_frames(0);
     test_drop_usb();
     test_damage();
     test_restart();

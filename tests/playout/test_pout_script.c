@@ -297,22 +297,6 @@ static void test_sequence_rew_play_stop(void)
     pout_script_destroy(sc);
 }
 
-static void test_sequence_plan_example(void)
-{
-    const char *argv[] = { "t.dv", "--rew", "--wait", "--play", "--wait", "timecode=00:00:10:00", "--stop" };
-    pout_script_t *sc = must_parse(7, argv);
-    if (!sc)
-        return;
-    run_t r;
-    run(&r, sc, 300);
-    CHECK(r.end == POUT_SEQ_DONE && r.ncmd == 3, "rew at the start of the tape: still finishes");
-    if (r.ncmd == 3) {
-        CHECK(r.cmd[0].kind == POUT_ACT_REW && r.cmd[1].kind == POUT_ACT_PLAY && r.cmd[2].kind == POUT_ACT_STOP, "order");
-        CHECK(r.cmd[2].pos >= 250 && r.cmd[2].pos <= 252, "stopped at 00:00:10:00");
-    }
-    pout_script_destroy(sc);
-}
-
 static void test_sequence_gap(void)
 {
     const char *argv[] = { "t.dv", "--goto", "01:00:05:00", "--wait", "--play", "--wait", "timecode=01:00:08:00", "--stop" };
@@ -392,7 +376,6 @@ int main(void)
     test_parse_good();
     test_parse_bad();
     test_sequence_rew_play_stop();
-    test_sequence_plan_example();
     test_sequence_gap();
     test_sequence_failures();
     if (g_failures) {

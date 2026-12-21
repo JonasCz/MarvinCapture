@@ -17,8 +17,9 @@
  */
 
 /* pout_csr: request parsing from hand-built AR records, read / lock / write responses, compare-swap
- * semantics (including a failed compare), point-to-point count transitions, FCP command
- * extraction, the AV/C response header and the config ROM with an independent CRC-16. */
+ * semantics (including a failed compare), point-to-point count transitions, FCP write-out
+ * shapes (FCP framing is checked end to end in test_pout_tun_link) and the config ROM with an
+ * independent CRC-16. */
 
 #include "pout_csr.h"
 
@@ -265,6 +266,9 @@ static void test_locks(void)
     CHECK(handle(&c, rec, n, &o, &ev, &r) == 1 && ((o.hdr[1] >> 12) & 0xf) == POUT_RC_ADDRESS_ERROR, "lock elsewhere: address_error");
 }
 
+/* FCP framing is checked end to end by test_pout_tun_link (quadlet / block writes in, write responses
+ * and AV/C responses out); what only the module sees: a write to a plug is a type_error, and the shapes
+ * of pout_csr_fcp_write (quadlet form for 4 bytes, block form for 8, bad lengths refused). */
 static void test_fcp(void)
 {
     pout_csr_t c; pout_csr_cfg_t cfg; pout_csr_event_t ev;
@@ -273,24 +277,7 @@ static void test_fcp(void)
     uint8_t rec[160], cmd[8] = { 0x00, 0x20, 0xc3, 0x75, 0x00, 0x00, 0x00, 0x00 };
     pout_req_t r; pout_resp_t o;
 
-    unsigned n = ar_rec(rec, POUT_TC_WRITE_BLOCK, 12, POUT_CSR_FCP_COMMAND, 8u << 16, cmd, 8, POUT_ACK_PENDING);
-    CHECK(handle(&c, rec, n, &o, &ev, &r) == 1, "write response owed");
-    CHECK(ev.fcp_len == 8 && memcmp(ev.fcp, cmd, 8) == 0 && ev.fcp_src == NODE_CTL, "frame extracted");
-    CHECK(o.hdr_len == 12 && o.hdr[0] == ((12u << 10) | (1u << 8) | (2u << 4)) &&
-          o.hdr[1] == ((uint32_t)NODE_CTL << 16), "write response: tcode 2, rcode complete");
-
-    /* acked complete: nothing owed, the frame is still delivered */
-    n = ar_rec(rec, POUT_TC_WRITE_BLOCK, 12, POUT_CSR_FCP_COMMAND, 8u << 16, cmd, 8, POUT_ACK_COMPLETE);
-    CHECK(handle(&c, rec, n, &o, &ev, &r) == 0 && ev.fcp_len == 8, "no response after ack_complete");
-
-    /* a 4-byte frame arrives as a quadlet write */
-    n = ar_rec(rec, POUT_TC_WRITE_QUADLET, 13, POUT_CSR_FCP_COMMAND, 0, cmd, 4, POUT_ACK_PENDING);
-    CHECK(handle(&c, rec, n, &o, &ev, &r) == 1 && ev.fcp_len == 4 && memcmp(ev.fcp, cmd, 4) == 0, "quadlet FCP write");
-
-    /* writes elsewhere: no frame, an error response */
-    n = ar_rec(rec, POUT_TC_WRITE_BLOCK, 14, POUT_CSR_FCP_COMMAND + 0x400u, 8u << 16, cmd, 8, POUT_ACK_PENDING);
-    CHECK(handle(&c, rec, n, &o, &ev, &r) == 1 && ev.fcp_len == 0 && ((o.hdr[1] >> 12) & 0xf) == POUT_RC_ADDRESS_ERROR, "write elsewhere");
-    n = ar_rec(rec, POUT_TC_WRITE_QUADLET, 14, POUT_CSR_OPCR0, 0, cmd, 4, POUT_ACK_PENDING);
+    unsigned n = ar_rec(rec, POUT_TC_WRITE_QUADLET, 14, POUT_CSR_OPCR0, 0, cmd, 4, POUT_ACK_PENDING);
     CHECK(handle(&c, rec, n, &o, &ev, &r) == 1 && ((o.hdr[1] >> 12) & 0xf) == POUT_RC_TYPE_ERROR, "write to a plug: type_error");
 
     /* the AV/C response write */

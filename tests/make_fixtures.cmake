@@ -38,9 +38,8 @@ endif()
 set(files dv-pal.dv dv-ntsc.dv dv-pal-32k.dv hdv.ts hdv-720p.ts hdv-split-a1.ts hdv-split-x.ts
           hdv-split-a2.ts hdv-split-b.ts hdv-repair.ts hdv-repair-closed.ts hdv-repair-jump.ts
           dvusb-pal.bin dvusb-ntsc.bin dvusb-pal-ntsc.bin
-          dvusb-dv-hdv-dv.bin dvusb-dv-stray.bin dvusb-hdv-pid.bin dvusb-pal-48k-32k.bin dvusb-hdv-dv.bin
-          dv-pal.avi dv-pal.mov hdv.mkv hdv.mov analog-ffv1.mkv analog-yuy2.avi mjpeg.avi
-          dv-black.dv dv-black-tone.dv dvusb-pal-black-pal.bin dvusb-black.bin)
+          dvusb-dv-hdv-dv.bin dvusb-pal-48k-32k.bin dvusb-hdv-dv.bin
+          dv-pal.avi dv-pal.mov hdv.mkv hdv.mov analog-ffv1.mkv analog-yuy2.avi mjpeg.avi)
 
 file(SHA256 "${CMAKE_CURRENT_LIST_FILE}" script_hash)
 file(SHA256 "${MAKE_DVUSB}" tool_hash)
@@ -110,16 +109,6 @@ expect_size(dv-ntsc.dv 3600000)
 ffmpeg(dv-pal-32k.dv -f lavfi -i testsrc2=size=720x576:rate=25:duration=0.55
        -f lavfi -i sine=frequency=1000:sample_rate=32000:duration=0.65 -pix_fmt yuv420p ${dv})
 expect_size(dv-pal-32k.dv 2016000)
-# "No signal" from a camera or deck (dv_blank.h): PAL, 50 frames (2 s) of a black picture
-# (Y 20, as a real one measured) with low noise for sound (peak about -57 dBFS, as there),
-# and 14 frames of the same picture with a tone (not silent: real content)
-ffmpeg(dv-black.dv -f lavfi -i color=c=0x050505:size=720x576:rate=25:duration=1.98
-       -f lavfi -i anoisesrc=sample_rate=48000:amplitude=0.0014:seed=1:duration=2.1 -pix_fmt yuv420p ${dv})
-expect_size(dv-black.dv 7200000)
-ffmpeg(dv-black-tone.dv -f lavfi -i color=c=0x050505:size=720x576:rate=25:duration=0.55
-       -f lavfi -i sine=frequency=1000:sample_rate=48000:duration=0.65 -pix_fmt yuv420p ${dv})
-expect_size(dv-black-tone.dv 2016000)
-
 # HDV-like MPEG-2 TS, 2 s: 1440x1080 interlaced top field first, 25 fps, 12-picture GOPs
 # with a GOP timecode, BT.709, MP2 audio, and the PIDs of a real camera (PMT 0x81, video
 # 0x810, audio 0x814); its clock starts at 834 s, as a camera's does, not at 0.
@@ -212,20 +201,12 @@ make_dvusb(dvusb-ntsc.bin dv-ntsc.dv)
 # Tapes that mix formats (test_replay_mixed_*), one stream each:
 #   pal-ntsc      PAL (50 frames) then NTSC (30)
 #   dv-hdv-dv     PAL DV (14 frames), HDV 1080i (50 pictures), NTSC DV (30 frames)
-#   dv-stray      PAL DV, a burst of 300 HDV TS packets (too short to switch), PAL DV
-#   hdv-pid       HDV 1080i on video PID 0x810, then 720p on PID 0x100 (another PMT too)
 #   pal-48k-32k   PAL DV with 48 kHz audio (50 frames), then 32 kHz (14)
 #   hdv-dv        HDV 1080i (50 pictures), then PAL DV (50 frames): a capture that starts on HDV
 make_dvusb(dvusb-pal-ntsc.bin dv-pal.dv dv-ntsc.dv)
 make_dvusb(dvusb-dv-hdv-dv.bin dv-pal-32k.dv hdv.ts dv-ntsc.dv)
-make_dvusb(dvusb-dv-stray.bin dv-pal-32k.dv hdv.ts@300 dv-pal-32k.dv)
-make_dvusb(dvusb-hdv-pid.bin hdv.ts hdv-720p.ts)
 make_dvusb(dvusb-pal-48k-32k.bin dv-pal.dv dv-pal-32k.dv)
 make_dvusb(dvusb-hdv-dv.bin hdv.ts dv-pal.dv)
-#   pal-black-pal PAL DV (14 frames), 2 s of black and silence, PAL DV (14): test_replay_dv_blank
-#   black         only black and silence (2 s): no file
-make_dvusb(dvusb-pal-black-pal.bin dv-pal-32k.dv dv-black.dv dv-pal-32k.dv)
-make_dvusb(dvusb-black.bin dv-black.dv)
 
 file(WRITE "${stamp}" "${key}")
 message(STATUS "Test fixtures made in ${OUT}")

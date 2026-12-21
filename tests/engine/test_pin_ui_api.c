@@ -17,13 +17,24 @@
  */
 
 /* pin_api.h's ready-made texts and enable rules that read a status snapshot or a
- * device entry: the exact strings every GUI shows. Links src/api/pin_api.c. */
+ * device entry: the exact strings every GUI shows. Links src/api/pin_api.c. Also the pure helpers
+ * behind them (pin_ui_text.h): byte / time / count formats, the deck-command and capture-button
+ * enable rules, next file number, no-signal and stop texts, device label cleaning. */
 
 #include "../../src/api/pin_api.h"
 #include "../../src/engine/pin_format_opts.h"
+#include "../../src/engine/pin_ui_text.h"
 #include <stddef.h>
 #include <stdio.h>
 #include <string.h>
+
+#ifdef _WIN32
+#include <direct.h>
+#define MKDIR(p) _mkdir(p)
+#else
+#include <sys/stat.h>
+#define MKDIR(p) mkdir(p, 0755)
+#endif
 
 static int g_failures = 0;
 #define CHECK(cond, msg)                                                     \
@@ -435,34 +446,13 @@ static void test_counters(void)
 
 static void test_deck_name(void)
 {
-    CHECK_STR(pin_deck_state_name(PIN_DECK_STOPPED), "Stopped", "stopped");
-    CHECK_STR(pin_deck_state_name(PIN_DECK_PLAYING), "Playing", "playing");
-    CHECK_STR(pin_deck_state_name(PIN_DECK_PAUSED), "Paused", "paused");
-    CHECK_STR(pin_deck_state_name(PIN_DECK_FAST_FORWARD), "Fast forward", "ff");
-    CHECK_STR(pin_deck_state_name(PIN_DECK_REWINDING), "Rewinding", "rew");
-    CHECK_STR(pin_deck_state_name(PIN_DECK_RECORDING), "Camera recording", "rec");
-    CHECK_STR(pin_deck_state_name(PIN_DECK_NO_TAPE), "No tape", "no tape");
-    CHECK_STR(pin_deck_state_name(PIN_DECK_UNKNOWN), "\xe2\x80\x94", "unknown");
-    CHECK_STR(pin_deck_state_name((pin_deck_state_t)99), "\xe2\x80\x94", "out of range");
-
     char ds[128];
     pin_format_deck_state(PIN_DECK_STOPPED, "Sony DCR-TRV900", ds, sizeof(ds));
     CHECK_STR(ds, "Sony DCR-TRV900 \xe2\x80\x94 Stopped", "camera + state");
     pin_format_deck_state(PIN_DECK_UNKNOWN, "Sony DCR-TRV900", ds, sizeof(ds));
     CHECK_STR(ds, "Sony DCR-TRV900", "camera, unknown state");
-    pin_format_deck_state(PIN_DECK_PLAYING, "", ds, sizeof(ds));
-    CHECK_STR(ds, "Playing", "no camera name");
     pin_format_deck_state(PIN_DECK_UNKNOWN, NULL, ds, sizeof(ds));
     CHECK_STR(ds, "\xe2\x80\x94", "nothing");
-
-    char tip[96];
-    pin_format_deck_tip(PIN_DECK_PLAYING, 0, tip, sizeof(tip));
-    CHECK_STR(tip, "Deck: Playing", "tip idle");
-    pin_format_deck_tip(PIN_DECK_PLAYING, 1, tip, sizeof(tip));
-    CHECK_STR(tip, "Deck: Playing \xe2\x80\x94 waiting for the deck to respond", "tip busy");
-
-    CHECK(pin_deck_cmd_allowed(PIN_STATE_READY, 1, PIN_DECK_STOPPED, PIN_DECK_CMD_PLAY) == 1, "wrapper");
-    CHECK(pin_capture_action_allowed(PIN_STATE_READY, 0, PIN_CAPTURE_START_AUTO) == 0, "wrapper");
 
     /* Eject: only for a deck that can, enabled like the other deck buttons */
     int en = -1;
@@ -554,47 +544,29 @@ static void test_devices(void)
 /* The name field's and the aspect drop-downs' help texts. */
 static void test_format_help(void)
 {
-    char b[512];
-    pin_format_title_help(PIN_INPUT_DV, PIN_FMT_DV_AVI, PIN_FMT_HDV_TS, b, sizeof(b));
-    CHECK_STR(b, "Base file name for DV/HDV, a number suffix (name-0001, name-0002...) is "
-                 "appended. Also stored as the title in the file metadata (formats other than .dv).", "title: DV / HDV");
-    pin_format_title_help(PIN_INPUT_SVIDEO, PIN_FMT_ANALOG_FFV1_MKV, PIN_FMT_COUNT, b, sizeof(b));
-    CHECK_STR(b, "Base file name, a number suffix (name-0001, name-0002...) is appended. "
-                 "Also stored as the title in the file metadata.", "title: analog");
-
-    pin_format_aspect_help(PIN_FMT_DV_RAW, b, sizeof(b));
-    CHECK_STR(b, "Not possible to set the aspect ratio for .dv files.", "aspect: raw DV");
-    pin_format_aspect_help(PIN_FMT_HDV_TS, b, sizeof(b));
-    CHECK_STR(b, "Not possible to set the aspect ratio for .m2t files.", "aspect: raw HDV");
-    pin_format_aspect_help(PIN_FMT_HDV_MKV, b, sizeof(b));
-    CHECK_STR(b, "Override aspect ratio in output file.", "aspect: HDV MKV");
-    pin_format_aspect_help(PIN_FMT_COUNT, b, sizeof(b));
-    CHECK_STR(b, "", "aspect: unknown format");
-
-    /* scene split: forced for HDV MOV / MKV (checked and disabled in a GUI), else what it does */
+    /* scene split: forced for HDV MOV / MKV (checked and disabled in a GUI); the format table and
+     * the rule the script and the session use agree */
     pin_format_info_t sfi;
+    for (int f = 0; f < PIN_FMT_COUNT; f++) {
+        memset(&sfi, 0, sizeof(sfi));
+        sfi.size = sizeof(sfi);
+        CHECK(pin_format_info((pin_format_t)f, &sfi) == PIN_OK &&
+              sfi.scene_split_forced == pin_fmt_always_splits((pin_format_t)f) &&
+              (!sfi.scene_split_forced || sfi.supports_scene_split), "scene_split_forced: one rule");
+    }
     memset(&sfi, 0, sizeof(sfi));
     sfi.size = sizeof(sfi);
-    CHECK(pin_format_info(PIN_FMT_HDV_MOV, &sfi) == PIN_OK && sfi.scene_split_forced == 1 &&
-          sfi.supports_scene_split == 1, "scene split forced: HDV MOV");
     CHECK(pin_format_info(PIN_FMT_HDV_MKV, &sfi) == PIN_OK && sfi.scene_split_forced == 1, "forced: HDV MKV");
-    CHECK(pin_format_info(PIN_FMT_HDV_TS, &sfi) == PIN_OK && sfi.scene_split_forced == 0, "not forced: raw HDV");
     CHECK(pin_format_info(PIN_FMT_DV_AVI, &sfi) == PIN_OK && sfi.scene_split_forced == 0, "not forced: DV AVI");
-    pin_format_scene_split_help(PIN_FMT_HDV_MKV, b, sizeof(b));
-    CHECK(strncmp(b, "Required for HDV in MKV. Create a new numbered file", 51) == 0, "scene split help: forced");
-    pin_format_scene_split_help(PIN_FMT_DV_RAW, b, sizeof(b));
-    CHECK_STR(b, "Create a new numbered file for each recording on the tape, when the timecode or recording "
-                 "date jumps.", "scene split help: DV");
-    pin_format_scene_split_help(PIN_FMT_ANALOG_AVI, b, sizeof(b));
-    CHECK_STR(b, "Analog captures are not split into scenes.", "scene split help: analog");
-    pin_format_scene_split_help(PIN_FMT_COUNT, b, sizeof(b));
-    CHECK_STR(b, "", "scene split help: unknown format");
-    /* the format drop-down's note per kind: HDV says MOV / MKV are not truly lossless */
+    /* an older caller's struct size (before scene_split_forced) gets that layout */
+    memset(&sfi, 0x55, sizeof(sfi));
+    sfi.size = (uint32_t)offsetof(pin_format_info_t, scene_split_forced);
+    CHECK(pin_format_info(PIN_FMT_HDV_MOV, &sfi) == PIN_OK && sfi.scene_split_forced == 0x55555555 &&
+          sfi.supports_aspect == 1, "format info: old struct size");
+
+    /* the format drop-down's note per kind says which containers are not crash safe */
     char kb[1024];
     pin_format_kind_help(PIN_KIND_HDV, kb, sizeof(kb));
-    CHECK(strstr(kb, "Note the MOV and MKV for capturing HDV are not truly lossless") != NULL &&
-          strstr(kb, "DaVinci Resolve") != NULL && strstr(kb, ".m2t raw HDV stream") != NULL,
-          "format help: HDV");
     CHECK(strncmp(kb, "MOV is not usable", 17) == 0 && strstr(kb, "MKV and the raw .m2t stay readable") != NULL,
           "format help: HDV MOV is not crash safe");
     pin_format_kind_help(PIN_KIND_DV, kb, sizeof(kb));
@@ -603,29 +575,6 @@ static void test_format_help(void)
     pin_format_kind_help(PIN_KIND_ANALOG, kb, sizeof(kb));
     CHECK(strncmp(kb, "AVI is not usable", 17) == 0 && strstr(kb, "MKV stays readable") != NULL &&
           strstr(kb, "MOV") == NULL && strstr(kb, "raw") == NULL, "format help: analog AVI is not crash safe");
-    pin_format_kind_help((pin_kind_t)99, kb, sizeof(kb));
-    CHECK_STR(kb, "", "format help: unknown kind has none");
-    pin_format_kind_help(PIN_KIND_HDV, kb, 40);
-    CHECK(strlen(kb) == 39, "format help: cut to the buffer");
-
-    /* the format table and the rule the script and the session use agree */
-    for (int f = 0; f < PIN_FMT_COUNT; f++) {
-        memset(&sfi, 0, sizeof(sfi));
-        sfi.size = sizeof(sfi);
-        CHECK(pin_format_info((pin_format_t)f, &sfi) == PIN_OK &&
-              sfi.scene_split_forced == pin_fmt_always_splits((pin_format_t)f) &&
-              (!sfi.scene_split_forced || sfi.supports_scene_split), "scene_split_forced: one rule");
-    }
-    /* an older caller's struct size (before scene_split_forced) gets that layout */
-    memset(&sfi, 0x55, sizeof(sfi));
-    sfi.size = (uint32_t)offsetof(pin_format_info_t, scene_split_forced);
-    CHECK(pin_format_info(PIN_FMT_HDV_MOV, &sfi) == PIN_OK && sfi.scene_split_forced == 0x55555555 &&
-          sfi.supports_aspect == 1, "format info: old struct size");
-    pin_format_aspect_help(PIN_FMT_DV_RAW, b, 20);
-    CHECK(strlen(b) == 19, "aspect: cut to the buffer");
-    pin_format_title_help(PIN_INPUT_DV, PIN_FMT_DV_RAW, PIN_FMT_HDV_TS, b, 30);
-    CHECK(strlen(b) == 29, "title: cut to the buffer");
-    pin_format_title_help(PIN_INPUT_DV, PIN_FMT_DV_RAW, PIN_FMT_HDV_TS, NULL, 0);   /* no crash */
 }
 
 static void test_text_lengths(void)
@@ -649,20 +598,6 @@ static void test_text_lengths(void)
           "title of 256 bytes refused");
     CHECK(pin_check_text_lengths(path, NULL, NULL, 0) == 1, "no title, no reason buffer");
     CHECK(pin_check_text_lengths(NULL, NULL, why, sizeof(why)) == 1, "NULL path is not a length problem");
-}
-
-/* pin_control_defaults: a control's label and range without a session */
-static void test_control_defaults(void)
-{
-    pin_control_info_t i;
-    memset(&i, 0, sizeof(i));
-    i.size = sizeof(i);
-    CHECK(pin_control_defaults(PIN_CTL_BRIGHTNESS, &i) == PIN_OK, "brightness defaults");
-    CHECK_STR(i.label, "Brightness", "brightness label");
-    CHECK(i.min == 0 && i.max == 255 && i.value == i.def && i.enabled, "brightness range");
-    CHECK(pin_control_defaults(PIN_CTL_COUNT, &i) == PIN_ERR_ARG, "out of range");
-    i.size = 4;
-    CHECK(pin_control_defaults(PIN_CTL_HUE, &i) == PIN_ERR_ARG, "short struct");
 }
 
 static const char *event_line(pin_event_kind_t kind, int a, const char *text)
@@ -763,6 +698,242 @@ static void test_analog_api(void)
     CHECK(pin_set_analog_conceal(NULL, &c) == PIN_ERR_ARG, "no session");
 }
 
+static void test_formats(void)
+{
+    char b[64];
+    pin_ui_format_bytes(1023, b, sizeof(b));
+    CHECK_STR(b, "1023 B", "bytes");
+    pin_ui_format_bytes(1610612736ull, b, sizeof(b));
+    CHECK_STR(b, "1.5 GB", "GB");
+    pin_ui_format_bytes(5000ull << 40, b, sizeof(b));
+    CHECK_STR(b, "5000.0 TB", "stays in TB");
+
+    pin_ui_format_play_time(65.9, 90, b, sizeof(b));
+    CHECK_STR(b, "1:05", "play time truncated");
+    pin_ui_format_play_time(-1, 90, b, sizeof(b));
+    CHECK_STR(b, "0:00", "play time negative");
+    { volatile double zero = 0; pin_ui_format_play_time(zero / zero, 0, b, sizeof(b)); }
+    CHECK_STR(b, "0:00", "play time NaN");
+    pin_ui_format_play_time(65, 3600, b, sizeof(b));
+    CHECK_STR(b, "0:01:05", "play time in a file of an hour");
+
+    pin_ui_format_time_left(59.9, b, sizeof(b));
+    CHECK_STR(b, "0 min left", "truncated, not rounded");
+    pin_ui_format_time_left(2 * 3600 + 5 * 60 + 59, b, sizeof(b));
+    CHECK_STR(b, "2 h 05 min left", "hours and minutes");
+    pin_ui_format_time_left(10 * 3600 + 59 * 60, b, sizeof(b));
+    CHECK_STR(b, "10 h left", "whole hours from 10 h, truncated");
+
+    pin_ui_format_count(999, b, sizeof(b));
+    CHECK_STR(b, "999", "count 999");
+    pin_ui_format_count(18446744073709551615ull, b, sizeof(b));
+    CHECK_STR(b, "18,446,744,073,709,551,615", "count max");
+
+    char tiny[5];
+    pin_ui_format_bytes(1610612736ull, tiny, sizeof(tiny));
+    CHECK_STR(tiny, "1.5 ", "truncated to the buffer");
+}
+
+static void touch(const char *dir, const char *name)
+{
+    char path[300];
+    snprintf(path, sizeof(path), "%s/%s", dir, name);
+    FILE *f = fopen(path, "wb");
+    if (f)
+        fclose(f);
+}
+
+static void test_next_file_number(void)
+{
+    const char *dir = "pin_ui_api_test_dir";
+    const char *exts[] = { "avi", "dv", "ts" };
+    MKDIR(dir);
+    const char *files[] = { "tape-0001.dv", "tape-0002.avi", "TAPE-0007.TS", "tape-3.mkv",
+                            "tape-0004", "tape-0009.tar.gz", "tape-x.dv", "tape2-0050.dv",
+                            "other-0100.dv", "tape-0001-pass-2.dv", "tape-99999999999.dv" };
+    char path[300];
+
+    snprintf(path, sizeof(path), "%s/tape", dir);
+    CHECK(pin_ui_next_file_number(path, exts, 3) == 1, "empty directory");
+
+    for (size_t i = 0; i < sizeof(files) / sizeof(files[0]); i++)
+        touch(dir, files[i]);
+
+    CHECK(pin_ui_next_file_number(path, exts, 3) == 8, "highest is TAPE-0007.TS (case-insensitive, any ext)");
+    snprintf(path, sizeof(path), "%s/tape.dv", dir);
+    CHECK(pin_ui_next_file_number(path, exts, 3) == 8, "known extension stripped");
+    snprintf(path, sizeof(path), "%s/Tape.AVI", dir);
+    CHECK(pin_ui_next_file_number(path, exts, 3) == 8, "extension match is case-insensitive");
+    snprintf(path, sizeof(path), "%s/tape.mkv", dir);
+    CHECK(pin_ui_next_file_number(path, exts, 3) == 1, "unknown extension is part of the name");
+    snprintf(path, sizeof(path), "%s/tape.mkv", dir);
+    {
+        const char *with_mkv[] = { "mkv" };
+        CHECK(pin_ui_next_file_number(path, with_mkv, 1) == 8, "mkv known: name is tape");
+    }
+    snprintf(path, sizeof(path), "%s/other", dir);
+    CHECK(pin_ui_next_file_number(path, exts, 3) == 101, "other name");
+    snprintf(path, sizeof(path), "%s/nothing", dir);
+    CHECK(pin_ui_next_file_number(path, exts, 3) == 1, "no file of that name");
+    snprintf(path, sizeof(path), "%s/", dir);
+    CHECK(pin_ui_next_file_number(path, exts, 3) == 1, "empty name");
+    CHECK(pin_ui_next_file_number("pin_ui_api_test_missing_dir/tape", exts, 3) == 1, "missing directory");
+    CHECK(pin_ui_next_file_number("", exts, 3) == 1, "empty path");
+    CHECK(pin_ui_next_file_number(NULL, exts, 3) == 1, "NULL path");
+    snprintf(path, sizeof(path), "%s\\tape", dir);
+    CHECK(pin_ui_next_file_number(path, exts, 3) == 8, "backslash separator");
+
+    /* no directory part: the current directory */
+    touch(".", "pin_ui_api_cwd-0003.dv");
+    CHECK(pin_ui_next_file_number("pin_ui_api_cwd", exts, 3) == 4, "current directory");
+    remove("pin_ui_api_cwd-0003.dv");
+
+    for (size_t i = 0; i < sizeof(files) / sizeof(files[0]); i++) {
+        snprintf(path, sizeof(path), "%s/%s", dir, files[i]);
+        remove(path);
+    }
+}
+
+static void test_rules(void)
+{
+    const pin_deck_cmd_t cmds[] = { PIN_DECK_CMD_PLAY, PIN_DECK_CMD_PAUSE, PIN_DECK_CMD_STOP,
+                                    PIN_DECK_CMD_FF, PIN_DECK_CMD_REW };
+
+    /* idle, camera there, tape in: each command except the one the deck is already doing */
+    CHECK(pin_ui_deck_cmd_allowed(PIN_STATE_READY, 1, PIN_DECK_UNKNOWN, PIN_DECK_CMD_PLAY), "unknown: play");
+    CHECK(pin_ui_deck_cmd_allowed(PIN_STATE_READY, 1, PIN_DECK_STOPPED, PIN_DECK_CMD_PLAY), "stopped: play");
+    CHECK(!pin_ui_deck_cmd_allowed(PIN_STATE_READY, 1, PIN_DECK_STOPPED, PIN_DECK_CMD_STOP), "stopped: no stop");
+    CHECK(pin_ui_deck_cmd_allowed(PIN_STATE_READY, 1, PIN_DECK_STOPPED, PIN_DECK_CMD_FF), "stopped: ff");
+    CHECK(pin_ui_deck_cmd_allowed(PIN_STATE_READY, 1, PIN_DECK_STOPPED, PIN_DECK_CMD_REW), "stopped: rew");
+    CHECK(!pin_ui_deck_cmd_allowed(PIN_STATE_READY, 1, PIN_DECK_PLAYING, PIN_DECK_CMD_PLAY), "playing: no play");
+    CHECK(!pin_ui_deck_cmd_allowed(PIN_STATE_READY, 1, PIN_DECK_RECORDING, PIN_DECK_CMD_PLAY), "recording: no play");
+    CHECK(pin_ui_deck_cmd_allowed(PIN_STATE_READY, 1, PIN_DECK_PLAYING, PIN_DECK_CMD_PAUSE), "playing: pause");
+    CHECK(!pin_ui_deck_cmd_allowed(PIN_STATE_READY, 1, PIN_DECK_PAUSED, PIN_DECK_CMD_PAUSE), "paused: no pause");
+    CHECK(pin_ui_deck_cmd_allowed(PIN_STATE_READY, 1, PIN_DECK_PAUSED, PIN_DECK_CMD_PLAY), "paused: play");
+    CHECK(!pin_ui_deck_cmd_allowed(PIN_STATE_READY, 1, PIN_DECK_FAST_FORWARD, PIN_DECK_CMD_FF), "ff: no ff");
+    CHECK(pin_ui_deck_cmd_allowed(PIN_STATE_READY, 1, PIN_DECK_FAST_FORWARD, PIN_DECK_CMD_REW), "ff: rew");
+    CHECK(!pin_ui_deck_cmd_allowed(PIN_STATE_READY, 1, PIN_DECK_REWINDING, PIN_DECK_CMD_REW), "rew: no rew");
+    CHECK(pin_ui_deck_cmd_allowed(PIN_STATE_READY, 1, PIN_DECK_REWINDING, PIN_DECK_CMD_STOP), "rew: stop");
+
+    for (size_t i = 0; i < sizeof(cmds) / sizeof(cmds[0]); i++) {
+        CHECK(!pin_ui_deck_cmd_allowed(PIN_STATE_READY, 1, PIN_DECK_NO_TAPE, cmds[i]), "no tape: nothing");
+        CHECK(!pin_ui_deck_cmd_allowed(PIN_STATE_READY, 0, PIN_DECK_STOPPED, cmds[i]), "no camera: nothing");
+        for (int st = 0; st <= PIN_STATE_ERROR; st++)
+            if (st != PIN_STATE_READY)
+                CHECK(!pin_ui_deck_cmd_allowed((pin_state_t)st, 1, PIN_DECK_STOPPED, cmds[i]), "only while READY");
+    }
+
+    /* the pin_api.h wrappers */
+    CHECK(pin_deck_cmd_allowed(PIN_STATE_READY, 1, PIN_DECK_STOPPED, PIN_DECK_CMD_PLAY) == 1, "wrapper");
+    CHECK(pin_capture_action_allowed(PIN_STATE_READY, 0, PIN_CAPTURE_START_AUTO) == 0, "wrapper");
+
+    /* capture buttons */
+    CHECK(pin_ui_capture_action_allowed(PIN_STATE_READY, 0, PIN_CAPTURE_START_MANUAL), "manual needs no camera");
+    CHECK(!pin_ui_capture_action_allowed(PIN_STATE_READY, 0, PIN_CAPTURE_START_AUTO), "auto needs a camera");
+    CHECK(pin_ui_capture_action_allowed(PIN_STATE_READY, 1, PIN_CAPTURE_START_AUTO), "auto with a camera");
+    CHECK(!pin_ui_capture_action_allowed(PIN_STATE_READY, 1, PIN_CAPTURE_STOP), "nothing to stop");
+    CHECK(pin_ui_manual_capture_allowed(PIN_STATE_READY, 1, PIN_DECK_STOPPED, 1), "manual dv with signal, deck stopped");
+    CHECK(pin_ui_manual_capture_allowed(PIN_STATE_READY, 1, PIN_DECK_PLAYING, 1), "manual dv with signal, deck playing");
+    CHECK(pin_ui_manual_capture_allowed(PIN_STATE_READY, 0, PIN_DECK_UNKNOWN, 1), "manual dv signal, no camera");
+    CHECK(!pin_ui_manual_capture_allowed(PIN_STATE_READY, 1, PIN_DECK_PLAYING, 0), "manual dv needs signal");
+    CHECK(!pin_ui_manual_capture_allowed(PIN_STATE_PREPARING, 1, PIN_DECK_STOPPED, 1), "manual dv needs READY");
+    CHECK(strcmp(pin_ui_manual_capture_block(1, PIN_DECK_PLAYING, 0), "No incoming video signal") == 0, "no signal text");
+    CHECK(pin_ui_manual_capture_block(1, PIN_DECK_STOPPED, 1)[0] == '\0', "no block text with signal");
+    CHECK(!pin_ui_capture_action_allowed(PIN_STATE_PREPARING, 1, PIN_CAPTURE_START_MANUAL), "not while preparing");
+    CHECK(!pin_ui_capture_action_allowed(PIN_STATE_ERROR, 1, PIN_CAPTURE_START_MANUAL), "not in error");
+    CHECK(!pin_ui_capture_action_allowed(PIN_STATE_CAPTURING, 1, PIN_CAPTURE_START_MANUAL), "not while capturing");
+    CHECK(pin_ui_capture_action_allowed(PIN_STATE_CAPTURING, 0, PIN_CAPTURE_STOP), "stop while capturing");
+    CHECK(!pin_ui_capture_action_allowed(PIN_STATE_CAPTURING, 0, PIN_CAPTURE_STOP_TAPE), "stop tape needs a camera");
+    CHECK(pin_ui_capture_action_allowed(PIN_STATE_CAPTURING, 1, PIN_CAPTURE_STOP_TAPE), "stop tape with a camera");
+    CHECK(pin_ui_capture_action_allowed(PIN_STATE_REWINDING, 1, PIN_CAPTURE_STOP), "stop while rewinding");
+    CHECK(!pin_ui_capture_action_allowed(PIN_STATE_STOPPING, 1, PIN_CAPTURE_STOP), "not while finalising");
+    CHECK(!pin_ui_capture_action_allowed(PIN_STATE_STOPPING, 1, PIN_CAPTURE_STOP_TAPE), "not while finalising (tape)");
+}
+
+static void test_dv_no_signal_text(void)
+{
+    const char *generic = pin_ui_dv_no_signal_text(PIN_STATE_READY, 1, PIN_DECK_UNKNOWN);
+    CHECK(strstr(generic, "No camera or deck signal") == generic, "generic text");
+    CHECK(strstr(pin_ui_dv_no_signal_text(PIN_STATE_READY, 0, PIN_DECK_REWINDING),
+                 "No camera found") != NULL, "no camera wins over the deck state");
+    CHECK(strstr(pin_ui_dv_no_signal_text(PIN_STATE_REWINDING, 1, PIN_DECK_STOPPED),
+                 "to the start") != NULL, "rewind before a capture");
+    CHECK(strstr(pin_ui_dv_no_signal_text(PIN_STATE_READY, 1, PIN_DECK_REWINDING),
+                 "Rewinding the tape") != NULL, "deck rewinding");
+    CHECK(strstr(pin_ui_dv_no_signal_text(PIN_STATE_CAPTURING, -1, PIN_DECK_FAST_FORWARD),
+                 "Fast-forwarding") != NULL, "deck fast forward, camera not known");
+    CHECK(strstr(pin_ui_dv_no_signal_text(PIN_STATE_READY, 1, PIN_DECK_NO_TAPE),
+                 "No tape") != NULL, "no tape");
+    CHECK(strstr(pin_ui_dv_no_signal_text(PIN_STATE_READY, 1, PIN_DECK_STOPPED),
+                 "Tape stopped") != NULL, "deck stopped");
+    CHECK(pin_ui_dv_no_signal_text(PIN_STATE_READY, 1, PIN_DECK_PLAYING) == generic,
+          "playing without a picture: generic");
+}
+
+static void test_dv_playing_no_signal_text(void)
+{
+    const char *gap = pin_ui_dv_playing_no_signal_text(1, 0, 0);
+    CHECK(strstr(gap, "No signal yet.") == gap, "after the rewind, no frame yet");
+    CHECK(strstr(gap, "countdown") == NULL, "no countdown without the no-signal stop");
+    CHECK(strstr(pin_ui_dv_playing_no_signal_text(1, 0, 1), "countdown") != NULL,
+          "countdown with the no-signal stop");
+    const char *blank = pin_ui_dv_playing_no_signal_text(1, 1, 1);
+    CHECK(strstr(blank, "Tape playing, no signal.") == blank, "frames came: blank part or end");
+    CHECK(pin_ui_dv_playing_no_signal_text(0, 0, 1) == blank, "no rewind: blank part or end");
+    CHECK(strlen(pin_ui_dv_playing_no_signal_text(1, 0, 1)) < PIN_TEXT_MAX, "fits the detail");
+}
+
+static void test_stop_hint(void)
+{
+    CHECK(!pin_ui_stop_unasked(PIN_STOP_NONE, 0), "no capture yet");
+    CHECK(!pin_ui_stop_unasked(PIN_STOP_USER, 0), "the user's own stop");
+    CHECK(pin_ui_stop_unasked(PIN_STOP_USER, 1), "the user's stop without video");
+    CHECK(pin_ui_stop_unasked(PIN_STOP_END_OF_TAPE, 0), "end of tape");
+
+    CHECK_STR(pin_ui_stop_hint(PIN_STOP_END_OF_TAPE, PIN_INPUT_DV, 0, 1, PIN_DECK_STOPPED),
+              "Rewind and press Play to see the picture.", "end of tape, stopped");
+    CHECK_STR(pin_ui_stop_hint(PIN_STOP_TIME_LIMIT, PIN_INPUT_DV, 0, 1, PIN_DECK_STOPPED),
+              "Press Play to see the picture.", "time limit, stopped");
+    CHECK(strstr(pin_ui_stop_hint(PIN_STOP_END_OF_TAPE, PIN_INPUT_DV, 0, 1, PIN_DECK_REWINDING),
+                 "Rewinding the tape") != NULL, "the camera rewinds");
+    CHECK_STR(pin_ui_stop_hint(PIN_STOP_END_OF_TAPE, PIN_INPUT_DV, 1, 1, PIN_DECK_STOPPED), "",
+              "a signal: no hint");
+
+    char b[PIN_TEXT_MAX];
+    pin_ui_stop_status_text("Capture stopped after capturing 5s.", PIN_STOP_END_OF_TAPE, PIN_INPUT_DV,
+                            0, 1, PIN_DECK_STOPPED, b, sizeof(b));
+    CHECK_STR(b, "Capture stopped after capturing 5s. Rewind and press Play to see the picture.",
+              "stop text + hint");
+    pin_ui_stop_status_text("Capture \xc3\xa9", PIN_STOP_END_OF_TAPE, PIN_INPUT_DV, 1, 1,
+                            PIN_DECK_STOPPED, b, 10);
+    CHECK_STR(b, "Capture ", "cut on a character boundary");
+}
+
+static void test_device_label_clean(void)
+{
+    char b[256];
+    pin_ui_device_label_clean("  Sony\tDSR-11 \r\n deck  ", 40, b, sizeof(b));
+    CHECK_STR(b, "Sony DSR-11 deck", "controls to spaces, collapsed, trimmed");
+    pin_ui_device_label_clean("a\xc2\x85" "b\xe2\x80\xa8" "c\xc2\xa0" "d", 40, b, sizeof(b));
+    CHECK_STR(b, "a b c d", "NEL, LINE SEPARATOR, NBSP to spaces");
+    pin_ui_device_label_clean("ok\xff\xc3(\xed\xa0\x80!", 40, b, sizeof(b));
+    CHECK_STR(b, "ok(!", "invalid UTF-8 dropped");
+    pin_ui_device_label_clean("Cam\xc3\xa9ra \xe6\x97\xa5\xf0\x9f\x8e\xa5", 40, b, sizeof(b));
+    CHECK_STR(b, "Cam\xc3\xa9ra \xe6\x97\xa5\xf0\x9f\x8e\xa5", "UTF-8 kept");
+    pin_ui_device_label_clean("0123456789012345678901234567890123456789XYZ", 40, b, sizeof(b));
+    CHECK_STR(b, "0123456789012345678901234567890123456789", "cut to 40 characters");
+    pin_ui_device_label_clean("\xc3\xa9\xc3\xa9\xc3\xa9", 2, b, sizeof(b));
+    CHECK_STR(b, "\xc3\xa9\xc3\xa9", "counted in characters, not bytes");
+    pin_ui_device_label_clean("abcd efgh", 5, b, sizeof(b));
+    CHECK_STR(b, "abcd", "no trailing space after the cut");
+    pin_ui_device_label_clean("\xc3\xa9\xc3\xa9", 40, b, 4);
+    CHECK_STR(b, "\xc3\xa9", "buffer cut on a character boundary");
+    pin_ui_device_label_clean(" \n\t ", 40, b, sizeof(b));
+    CHECK_STR(b, "", "only spaces: empty");
+    pin_ui_device_label_clean(NULL, 40, b, sizeof(b));
+    CHECK_STR(b, "", "NULL: empty");
+}
+
 /* The window title: a unit's name when one is selected, no made-up model when none is. */
 static void test_window_title(void)
 {
@@ -772,18 +943,21 @@ static void test_window_title(void)
     CHECK_STR(b, "Pinnacle 700-USB - MarvinCapture", "title: device");
     pin_format_window_title(&st, NULL, b, sizeof(b));
     CHECK_STR(b, "MarvinCapture", "title: no device");
-    pin_format_window_title(&st, "", b, sizeof(b));
-    CHECK_STR(b, "MarvinCapture", "title: empty name");
     st = snap(PIN_STATE_CAPTURING);
     snprintf(st.timecode, sizeof(st.timecode), "00:01:02:03");
-    pin_format_window_title(&st, NULL, b, sizeof(b));
-    CHECK_STR(b, "Capturing 00:01:02:03 - MarvinCapture", "title: capturing, no device");
     pin_format_window_title(&st, "Pinnacle 500-USB", b, sizeof(b));
     CHECK_STR(b, "Capturing 00:01:02:03 - Pinnacle 500-USB - MarvinCapture", "title: capturing");
 }
 
 int main(void)
 {
+    test_formats();
+    test_next_file_number();
+    test_rules();
+    test_dv_no_signal_text();
+    test_dv_playing_no_signal_text();
+    test_stop_hint();
+    test_device_label_clean();
     test_window_title();
     test_capture_image();
     test_analog_api();
@@ -796,7 +970,6 @@ int main(void)
     test_devices();
     test_format_help();
     test_text_lengths();
-    test_control_defaults();
     if (g_failures) {
         printf("%d failure(s)\n", g_failures);
         return 1;

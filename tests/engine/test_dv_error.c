@@ -22,8 +22,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "../test_fixture.h"
-
 static int g_failures = 0;
 #define CHECK(cond, msg)                                                     \
     do {                                                                     \
@@ -159,19 +157,16 @@ static void test_synthetic(unsigned nseq)
     free(f);
 }
 
-#if defined(TEST_DATA_DIR) || defined(TEST_SOURCE_DATA_DIR)
-/* A whole-frame .dv file: made at test time (tests/data/README.md; missing: skipped, or a
- * failure when CI is set), or an optional camera recording. */
-static void test_fixture(const char *dir, const char *name, unsigned long frame_len, int optional)
+#ifdef TEST_SOURCE_DATA_DIR
+/* An optional camera recording (tests/data/README.md): its frames are no error, and a damaged one is.
+ * (The generated fixtures' frames count as error-free in test_replay_mixed_dv.) */
+static void test_fixture(const char *dir, const char *name, unsigned long frame_len)
 {
     char path[512];
     snprintf(path, sizeof(path), "%s/%s", dir, name);
     FILE *fp = fopen(path, "rb");
     if (!fp) {
-        if (optional)
-            printf("%s: not present (an optional recording), not checked\n", path);
-        else
-            pin_test_have_fixture(path);
+        printf("%s: not present (an optional recording), not checked\n", path);
         return;
     }
     uint8_t *buf = malloc(frame_len);
@@ -197,12 +192,9 @@ int main(void)
 {
     test_synthetic(10);
     test_synthetic(12);
-#ifdef TEST_DATA_DIR
-    test_fixture(TEST_DATA_DIR, "dv-ntsc.dv", 120000, 0);
-#endif
 #ifdef TEST_SOURCE_DATA_DIR
     /* a camera's recording with 32 kHz 12-bit audio, when there (tests/data/README.md) */
-    test_fixture(TEST_SOURCE_DATA_DIR, "dv-ntsc-32k.dv", 120000, 1);
+    test_fixture(TEST_SOURCE_DATA_DIR, "dv-ntsc-32k.dv", 120000);
 #endif
     if (g_failures == 0) printf("test_dv_error: ok\n");
     return g_failures;

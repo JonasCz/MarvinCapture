@@ -176,7 +176,7 @@ int main(void)
         CHECK(pin_set_control(s, PIN_CTL_DECODER, 0) == PIN_ERR_STATE);   /* not during a capture */
         pin_control_info_t ci = { .size = sizeof(ci) };
         CHECK(pin_get_control(s, PIN_CTL_DECODER, &ci) == PIN_OK && ci.value == 1 && !ci.enabled);
-        pin_test_sleep_ms(500);
+        pin_test_sleep_ms(100);
         CHECK(pin_capture_stop(s) == PIN_OK);
         CHECK(wait_state_log(s, PIN_STATE_READY, 10000, &snap) == PIN_STATE_READY);
         CHECK_EQ_I(g_opens, 2);
@@ -202,7 +202,7 @@ int main(void)
                 CHECK(pin_get_control(s, PIN_CTL_DECODER, &ci) == PIN_OK && ci.value == from);
             }
             printf("round %d: change %s\n", round, r == PIN_OK ? "taken, the capture waited for it" : "refused");
-            pin_test_sleep_ms(300);
+            pin_test_sleep_ms(50);
             CHECK(pin_capture_stop(s) == PIN_OK);
             CHECK(wait_state_log(s, PIN_STATE_READY, 10000, &snap) == PIN_STATE_READY);
         }

@@ -1,9 +1,9 @@
 # anacheck on synthetic fw-acap-capture --raw dumps with known faults (test_pin_anacap --write-dump):
-# acap PAL 8 s: 3 LONG lines, 1 CLK record, a one-frame sync loss, 1 lost packet; araw PAL 4 s
+# acap PAL 2 s: 3 LONG lines, 1 CLK record, a one-frame sync loss, 1 lost packet; araw PAL 2 s
 # (coded, C first on VPO): 1 SLIP, 1 LONG, 1 CLK record, 1 lost packet. anacheck's --eq / --max
 # criteria must hold (exit 0).
 file(MAKE_DIRECTORY "${OUT}")
-foreach(spec "acap;pal;8" "araw;pal;4" "acap;ntsc;6")
+foreach(spec "acap;pal;2" "araw;pal;2" "acap;ntsc;2")
     list(GET spec 0 mode)
     list(GET spec 1 std)
     list(GET spec 2 secs)

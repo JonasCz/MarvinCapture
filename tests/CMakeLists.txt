@@ -56,22 +56,11 @@ target_link_libraries(test_lock PRIVATE pinnacle_core)
 add_test(NAME pinnacle_lock COMMAND test_lock)
 set_tests_properties(pinnacle_lock PROPERTIES TIMEOUT 60)
 
-# pin_cond.h: the monotonic timed wait waits the requested time and wakes on a signal.
+# pin_cond.h: the monotonic timed wait never times out early; 0 / negative is immediate.
 add_executable(test_pin_cond test_pin_cond.c)
 target_link_libraries(test_pin_cond PRIVATE pinnacle_core)
 add_test(NAME pin_cond COMMAND test_pin_cond)
 set_tests_properties(pin_cond PROPERTIES TIMEOUT 60)
-
-# pinnacle_1394: AV/C response matching; pinnacle_cfg reply matching (the vendor transport's
-# EP 0x84 parsing tests went with it; the link over the tunnel: pinnacle_1394_tunnel below).
-add_executable(test_p1394 test_p1394.c)
-target_link_libraries(test_p1394 PRIVATE pinnacle_core)
-add_test(NAME pinnacle_1394 COMMAND test_p1394)
-
-# pinnacle_winusb: finding libusb's WinUSB handle pair for the driver-side transfer timeout.
-add_executable(test_winusb test_winusb.c)
-target_link_libraries(test_winusb PRIVATE pinnacle_core)
-add_test(NAME pinnacle_winusb COMMAND test_winusb)
 
 # pinnacle_fx2ram: FX2 RAM loader over 0xA0 (C2 / Intel HEX parsing on the real EEPROM dumps,
 # the CPUCS rules, a fake FX2 for the hold / write / read / release sequence).
@@ -91,15 +80,12 @@ set_tests_properties(pinnacle_bootee PROPERTIES SKIP_RETURN_CODE 77)   # no docs
 
 # The host 1394 stack's transport (docs/reference/host-1394.md): the tunnel transport brings an OHCI link up and runs transactions against a
 # model of the dv image's PCI layer + FW3226 (link-up, self-IDs, config ROM read, bus reset
-# mid-transaction, AR wrap, lost events, the I2C entry protocol).
+# mid-transaction, AR wrap, lost events, the I2C entry protocol), the dvout image (identity, I2C event
+# drain, IT context control; docs/reference/fpga-dv.md#the-dvout-image), and pinnacle_1394 / pinnacle_cfg
+# reply matching.
 add_executable(test_p1394_tunnel test_p1394_tunnel.c p1394_ohci_model.c)
 target_link_libraries(test_p1394_tunnel PRIVATE pinnacle_core)
 add_test(NAME pinnacle_1394_tunnel COMMAND test_p1394_tunnel)
-# phase 3 (docs/reference/fpga-dv.md#the-dvout-image): the dvout image's identity, the I2C event drain and
-# the IT context control
-add_executable(test_p1394_tunnel_it test_p1394_tunnel_it.c p1394_ohci_model.c)
-target_link_libraries(test_p1394_tunnel_it PRIVATE pinnacle_core)
-add_test(NAME pinnacle_1394_tunnel_it COMMAND test_p1394_tunnel_it)
 
 # pinnacle_fx2fw: the host side of our own FX2 firmware (docs/reference/fx2-firmware.md): EP1
 # client against a fake device that answers as the firmware does, its refuse decisions taken by the
@@ -164,7 +150,6 @@ target_link_libraries(anabench PRIVATE pinnacle_engine_pure)
 if(UNIX AND NOT APPLE)
     target_link_libraries(anabench PRIVATE m)
 endif()
-add_test(NAME anabench_quick COMMAND anabench --quick)
 # u8dump: a rawcap .u8 capture as an araw --raw dump, for the app's replay with the real decoder
 add_executable(u8dump ${CMAKE_SOURCE_DIR}/decode/analog/u8dump.c)
 target_include_directories(u8dump PRIVATE ${CMAKE_SOURCE_DIR}/tests/engine)

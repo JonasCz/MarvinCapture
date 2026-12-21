@@ -23,7 +23,10 @@
  * from the frame before count as frames with errors, nothing dropped), the analog counters and
  * the concealment API. DV on an analog dump is refused with the reason. A stream whose decoder
  * loses the vertical sync for a stretch: the frames written without sync are counted
- * (frames_unlocked, the status line and the summary say so) and the console gets a warning. */
+ * (frames_unlocked, the status line and the summary say so) and the console gets a warning. The acap
+ * dump has packets lost in transport and records dropped by the FPGA: counted, concealed, the file
+ * is written whole (video and audio the same length at its end: pin_av_level). An araw (raw
+ * samples) dump goes through the real software decoder the same way, with lost records. */
 
 #include "replay_test_util.h"
 
@@ -35,6 +38,78 @@ static long long file_size_of(const char *p)
 {
     struct stat st;
     return stat(p, &st) == 0 ? (long long)st.st_size : -1;
+}
+
+/* the AVI's video frames and audio samples (the strh dwLength of its two streams) */
+static int avi_lengths(const char *path, uint64_t *frames, uint64_t *samples)
+{
+    static uint8_t h[65536];
+    FILE *f = fopen(path, "rb");
+    if (!f)
+        return -1;
+    size_t n = fread(h, 1, sizeof(h), f);
+    fclose(f);
+    int got = 0;
+    for (size_t i = 0; i + 8 + 40 < n; i++) {
+        if (memcmp(h + i, "strh", 4) != 0)
+            continue;
+        const uint8_t *d = h + i + 8;
+        uint32_t len = (uint32_t)(d[32] | d[33] << 8 | d[34] << 16 | (uint32_t)d[35] << 24);
+        if (!memcmp(d, "vids", 4)) {
+            *frames = len;
+            got |= 1;
+        } else if (!memcmp(d, "auds", 4)) {
+            *samples = len;
+            got |= 2;
+        }
+    }
+    return got == 3 ? 0 : -1;
+}
+
+/* a finished file ends with both streams the same length: the audio within half a frame of the
+ * video (pin_av_level: the shorter is padded; the remainder under half a frame stays) */
+static void check_av_level(const char *path, unsigned long long min_frames)
+{
+    uint64_t fr = 0, sm = 0;
+    CHECK(avi_lengths(path, &fr, &sm) == 0);
+    long long diff = (long long)sm - (long long)(fr * 1920);
+    printf("%s: %llu frames, %llu audio samples (%+lld against the video)\n", path, (unsigned long long)fr,
+           (unsigned long long)sm, diff);
+    CHECK(fr >= min_frames);
+    CHECK(diff > -960 && diff < 960);
+}
+
+/* the analog counters start again with each pass of a looping dump: the most each reached while
+ * polled (they only grow within a pass) */
+static void stats_peak(pin_analog_stats_t *peak, const pin_analog_stats_t *now)
+{
+#define PK(f) if (now->f > peak->f) peak->f = now->f
+    PK(slots); PK(slots_damaged); PK(slots_repeated); PK(slots_black); PK(lines_missing);
+    PK(audio_fill); PK(audio_gaps); PK(packets_lost); PK(fpga_dropped_records);
+#undef PK
+}
+
+static void count_packet(void *user, unsigned ep, const uint8_t *pkt, uint64_t now_ms)
+{
+    (void)ep;
+    (void)pkt;
+    (void)now_ms;
+    ++*(uint64_t *)user;
+}
+
+/* USB packets in one frame of a stream, to place losses by frame */
+static uint64_t packets_per_frame(int raw)
+{
+    uint64_t n = 0;
+    asyn_t p;
+    asyn_init(&p, 0, raw);
+    p.decimated = raw;
+    p.on_packet = count_packet;
+    p.user = &n;
+    asyn_start(&p);
+    asyn_run(&p, (int64_t)(10 * 625 * 864));
+    asyn_pad(&p);
+    return n / 10;
 }
 
 static void write_dump(const char *path)
@@ -50,6 +125,15 @@ static void write_dump(const char *path)
         int64_t l0 = 25 + 625 * (int64_t)fr;
         s.fl[s.nfl++] = (asyn_ev_t){ l0 + 100, 0, PIN_ACAP_LINE_LONG };
         s.fl[s.nfl++] = (asyn_ev_t){ l0 + 101, 0, PIN_ACAP_LINE_LONG };
+    }
+    /* a second kind of fault, 12 frames later each (the capture is 2.5 s of the 3.6 s loop: it sees
+     * at least two): packets lost in transport (a few lines and audio samples gone), and a record
+     * dropped by the FPGA */
+    uint64_t ppf = packets_per_frame(0);
+    for (int fr = 32; fr <= 82; fr += 25) {
+        s.lose_pkt[s.nlose++] = ppf * (uint64_t)fr + ppf / 2;
+        s.lose_pkt[s.nlose++] = ppf * (uint64_t)fr + ppf / 2 + 1;
+        s.rd[s.nrd++] = 25 + 625 * (int64_t)(fr + 3) + 300;
     }
     asyn_start(&s);
     asyn_run(&s, (int64_t)(90.2 * 625 * 864));   /* 3.6 s */
@@ -78,6 +162,32 @@ static void write_dump_unlocked(const char *path)
         }
     asyn_start(&s);
     asyn_run(&s, (int64_t)(90.2 * 625 * 864) + add * 864);   /* 3.6 s */
+    asyn_pad(&s);
+    fclose(f);
+}
+
+/* an araw dump (composite: decimated, coded by the reference encoder as the image does): 2.4 s with
+ * raw records dropped by the FPGA and packets lost in transport */
+static void write_dump_araw(const char *path)
+{
+    FILE *f = fopen(path, "wb");
+    CHECK(f != NULL);
+    asyn_t s;
+    asyn_init(&s, 0, 1);
+    s.decimated = 1;
+    s.coded = 1;
+    s.med = 1;
+    s.on_packet = asyn_dump_packet;
+    s.user = f;
+    uint64_t ppf = packets_per_frame(1);
+    for (int fr = 7; fr <= 58; fr += 13)   /* half a second apart: any 1.4 s of it holds some */
+        s.lose_pkt[s.nlose++] = ppf * (uint64_t)fr + ppf / 3;
+    int64_t rpf = (int64_t)625 * 864 / s.raw_pairs;   /* raw records a frame */
+    for (int fr = 8; fr <= 50; fr += 14)
+        for (int i = 0; i < 3; i++)
+            s.rd[s.nrd++] = rpf * fr + 100 + i;
+    asyn_start(&s);
+    asyn_run(&s, (int64_t)(60.2 * 625 * 864));   /* 2.4 s */
     asyn_pad(&s);
     fclose(f);
 }
@@ -176,9 +286,24 @@ int main(void)
     pin_test_wait_state(s, PIN_STATE_CAPTURING, PIN_STATE_ERROR, 5000, &snap);
     CHECK(snap.state == PIN_STATE_CAPTURING);
     int rate_lines = 0;
-    for (int t = 0; t < 125; t++) {   /* 2.5 s, the log queue drained as it fills */
-        pin_test_sleep_ms(20);
+    pin_analog_stats_t peak;
+    memset(&peak, 0, sizeof(peak));
+    /* until every loss counter asserted below has shown and 40 frames are in (the dump loops, the
+     * replay is not paced: counted, not timed; 30 s at most, so a slow machine only takes longer),
+     * the log queue drained as it fills */
+    for (int t = 0; t < 6000; t++) {
+        pin_test_sleep_ms(5);
         rate_lines += count_log_lines("analog field rate");
+        pin_analog_stats_t now;
+        memset(&now, 0, sizeof(now));
+        now.size = sizeof(now);
+        if (pin_get_analog_stats(s, &now) == PIN_OK && now.valid)
+            stats_peak(&peak, &now);
+        pin_get_status(s, &snap);
+        if (snap.frames >= 40 && snap.frames_error >= 1 && peak.packets_lost >= 2 &&
+            peak.fpga_dropped_records >= 1 && peak.audio_fill > 0 && peak.audio_gaps >= 1 &&
+            peak.lines_missing >= 1 && peak.slots_damaged + peak.slots_repeated >= 2)
+            break;
     }
     CHECK(pin_capture_stop(s) == PIN_OK);
     pin_test_wait_state(s, PIN_STATE_READY, PIN_STATE_ERROR, 10000, &snap);
@@ -201,7 +326,17 @@ int main(void)
     CHECK(pin_get_analog_stats(s, &as) == PIN_OK);
     CHECK(as.valid && as.image == PIN_CAPTURE_IMAGE_ACAP);
     CHECK(as.slots > 0 && as.slots_good > 0);
-    CHECK(as.packets_lost == 0 && as.audio_fill == 0);
+    /* the losses: counted, the audio filled with silence to the sample (no slot short), the rows
+     * concealed (the frames above are frames with errors, none dropped) */
+    printf("lost %llu, fpga dropped %llu, fill %llu, gaps %llu, missing lines %llu, damaged %llu, repeated %llu\n",
+           (unsigned long long)peak.packets_lost, (unsigned long long)peak.fpga_dropped_records,
+           (unsigned long long)peak.audio_fill, (unsigned long long)peak.audio_gaps,
+           (unsigned long long)peak.lines_missing, (unsigned long long)peak.slots_damaged,
+           (unsigned long long)peak.slots_repeated);
+    CHECK(peak.packets_lost >= 2 && peak.fpga_dropped_records >= 1);
+    CHECK(peak.audio_fill > 0 && peak.audio_gaps >= 1);
+    CHECK(peak.lines_missing >= 1 && peak.slots_damaged + peak.slots_repeated >= 2);
+    CHECK(peak.slots_black == 0);
     CHECK(as.slots_unlocked == 0 && as.unlocks == 0 && as.fields_vcut == 0 && as.fields_dead == 0);
     char line[512];
     pin_format_analog_stats(&as, line, sizeof(line));
@@ -237,6 +372,7 @@ int main(void)
     long long sz = file_size_of(out_avi);
     printf("%s: %lld bytes\n", out_avi, sz);
     CHECK(sz > 40LL * 720 * 576 * 2);
+    check_av_level(out_avi, 40);
     remove(out_avi);
 
     /* DV on an analog dump: refused with the reason */
@@ -345,8 +481,84 @@ int main(void)
         CHECK(seen_line);
         CHECK(warns >= 1);
         pin_close(s);
+        check_av_level("analog_replay_unl.avi", 40);
         remove("analog_replay_unl.avi");
         remove(ud);
+    }
+
+    /* an araw dump through the real software decoder: records dropped / packets lost are counted, the
+     * frames come out (decoder frames in the slots), the file ends level */
+    {
+        const char *ad = "analog_replay_araw.bin";
+        write_dump_araw(ad);
+        CHECK(pin_open(ad, &s) == PIN_OK);
+        CHECK(pin_set_input(s, PIN_INPUT_COMPOSITE) == PIN_OK);
+        pin_control_info_t di;
+        memset(&di, 0, sizeof(di));
+        di.size = sizeof(di);
+        CHECK(pin_get_control(s, PIN_CTL_DECODER, &di) == PIN_OK);
+        int ran = 0;
+        if (di.enabled) {
+            CHECK(pin_set_control(s, PIN_CTL_DECODER, 1) == PIN_OK);
+            pin_test_sleep_ms(200);
+            pin_test_wait_state(s, PIN_STATE_READY, PIN_STATE_ERROR, 10000, &snap);
+            if (snap.state == PIN_STATE_ERROR && strstr(snap.error_text, "not installed"))
+                printf("no software decoder library (%s): the araw part is skipped\n", snap.error_text);
+            else
+                ran = 1;
+        }
+        if (ran) {
+            CHECK(snap.state == PIN_STATE_READY);
+            pin_capture_opts_t ao;
+            pin_capture_opts_defaults(&ao);
+            strncpy(ao.path, "analog_replay_araw", sizeof(ao.path) - 1);
+            ao.format_analog = PIN_FMT_ANALOG_AVI;
+            remove("analog_replay_araw.avi");
+            CHECK(pin_capture_start(s, &ao, 1) == PIN_OK);
+            pin_test_wait_state(s, PIN_STATE_CAPTURING, PIN_STATE_ERROR, 10000, &snap);
+            CHECK(snap.state == PIN_STATE_CAPTURING);
+            pin_analog_stats_t pk;
+            memset(&pk, 0, sizeof(pk));
+            pin_analog_stats_t last;
+            memset(&last, 0, sizeof(last));
+            /* until everything asserted below has shown (30 s at most: counted, not timed) */
+            for (int t = 0; t < 6000; t++) {
+                pin_test_sleep_ms(5);
+                pin_analog_stats_t now;
+                memset(&now, 0, sizeof(now));
+                now.size = sizeof(now);
+                if (pin_get_analog_stats(s, &now) == PIN_OK && now.valid) {
+                    stats_peak(&pk, &now);
+                    if (now.raw_lost > pk.raw_lost)
+                        pk.raw_lost = now.raw_lost;
+                    if (now.dec_frames > pk.dec_frames)
+                        pk.dec_frames = now.dec_frames;
+                    last = now;
+                }
+                pin_get_status(s, &snap);
+                if (last.image == PIN_CAPTURE_IMAGE_ARAW && pk.dec_frames >= 20 && pk.packets_lost >= 1 &&
+                    pk.fpga_dropped_records >= 3 && pk.raw_lost >= 3 && pk.audio_fill > 0 && snap.frames >= 20)
+                    break;
+            }
+            CHECK(pin_capture_stop(s) == PIN_OK);
+            pin_test_wait_state(s, PIN_STATE_READY, PIN_STATE_ERROR, 10000, &snap);
+            printf("araw: image %d, decoder frames %llu, raw records lost %llu, packets lost %llu, fpga dropped %llu, "
+                   "fill %llu; frames %llu, with errors %llu, dropped %llu\n", last.image,
+                   (unsigned long long)pk.dec_frames, (unsigned long long)pk.raw_lost,
+                   (unsigned long long)pk.packets_lost, (unsigned long long)pk.fpga_dropped_records,
+                   (unsigned long long)pk.audio_fill, (unsigned long long)snap.frames,
+                   (unsigned long long)snap.frames_error, (unsigned long long)snap.frames_dropped);
+            CHECK(last.image == PIN_CAPTURE_IMAGE_ARAW);
+            CHECK(pk.dec_frames >= 20);
+            CHECK(pk.packets_lost >= 1 && pk.fpga_dropped_records >= 3 && pk.raw_lost >= 3);
+            CHECK(pk.audio_fill > 0);
+            CHECK(snap.frames >= 20);
+        }
+        pin_close(s);
+        if (ran)
+            check_av_level("analog_replay_araw.avi", 20);
+        remove("analog_replay_araw.avi");
+        remove(ad);
     }
     printf("test_replay_analog: done\n");
     return 0;

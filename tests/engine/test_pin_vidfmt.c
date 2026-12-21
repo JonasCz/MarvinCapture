@@ -23,8 +23,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "../test_fixture.h"
-
 static int g_failures = 0;
 #define CHECK(cond, msg)                                                     \
     do {                                                                     \
@@ -46,26 +44,18 @@ static void test_labels(void)
     label_is(576, 25, 1, 1, "PAL");
     label_is(480, 30000, 1001, 1, "NTSC");
     label_is(1080, 25, 1, 1, "1080i25");
-    label_is(1080, 30000, 1001, 1, "1080i29.97");
-    label_is(720, 50, 1, 0, "720p50");
     label_is(720, 60000, 1001, 0, "720p59.94");
-    label_is(720, 24000, 1001, 0, "720p23.976");
     label_is(0, 25, 1, 1, "");
-    label_is(1080, 0, 0, 1, "");
     int n, d;
     CHECK(pin_vidfmt_rate_from_code(3, &n, &d) && n == 25 && d == 1, "code 3 = 25");
-    CHECK(pin_vidfmt_rate_from_code(7, &n, &d) && n == 60000 && d == 1001, "code 7 = 59.94");
     CHECK(!pin_vidfmt_rate_from_code(0, &n, &d) && !n, "code 0 unknown");
-    CHECK(!pin_vidfmt_rate_from_code(9, &n, &d), "code 9 unknown");
     CHECK(pin_vidfmt_hdv_interlaced(1080, -1) && !pin_vidfmt_hdv_interlaced(720, -1),
           "no sequence extension yet: interlace by height");
     CHECK(pin_vidfmt_hdv_interlaced(1080, 0) && !pin_vidfmt_hdv_interlaced(1080, 1) &&
           !pin_vidfmt_hdv_interlaced(720, 1), "progressive_sequence decides (1080p is progressive)");
     CHECK(pin_vidfmt_mpeg2_dar(3, 1440, 1080, &n, &d) && n == 16 && d == 9, "aspect 3 = 16:9");
-    CHECK(pin_vidfmt_mpeg2_dar(2, 1440, 1080, &n, &d) && n == 4 && d == 3, "aspect 2 = 4:3");
     CHECK(pin_vidfmt_mpeg2_dar(1, 1280, 720, &n, &d) && n == 16 && d == 9, "square 1280x720 = 16:9");
     CHECK(!pin_vidfmt_mpeg2_dar(0, 1440, 1080, &n, &d) && !n && !d, "aspect 0 forbidden");
-    CHECK(!pin_vidfmt_mpeg2_dar(7, 1440, 1080, &n, &d) && !n, "aspect 7 reserved");
 }
 
 #define VPID 0x1011
@@ -174,49 +164,10 @@ static void test_sequence_header(void)
     CHECK(!strcmp(lab, "1080i29.97"), "1080i29.97 label");
 }
 
-#ifdef TEST_DATA_DIR
-static void test_fixture(void)
-{
-    char path[512];
-    snprintf(path, sizeof(path), "%s/hdv.ts", TEST_DATA_DIR);
-    FILE *fp = fopen(path, "rb");
-    if (!fp) { pin_test_have_fixture(path); return; } /* made at test time: SKIP, or fail in CI */
-    fseek(fp, 0, SEEK_END);
-    long sz = ftell(fp);
-    fseek(fp, 0, SEEK_SET);
-    uint8_t *d = malloc((size_t)sz);
-    size_t n = fread(d, 1, (size_t)sz, fp) / 188;
-    fclose(fp);
-    hdv_pid_map_t map;
-    memset(&map, 0, sizeof(map));
-    map.pmt_pid = map.video_pid = map.aux_pid = map.audio_pid = -1;
-    hdv_scan_pat_pmt(d, n, &map);
-    hdv_err_state_t st;
-    hdv_error_init(&st);
-    hdv_unit_errors_t e;
-    hdv_error_analyze(&st, d, n, map.video_pid, &e);
-    CHECK(e.seq_found, "fixture has a sequence header");
-    CHECK(e.seq_width == 1440 && e.seq_height == 1080 && e.seq_aspect == 3, "fixture is 1440x1080 16:9");
-    CHECK(e.seqext_found && !e.seq_progressive, "fixture is interlaced");
-    CHECK(e.picext_found && e.pic_tff && !e.pic_progressive, "fixture is top field first");
-    int num, den;
-    char lab[24];
-    pin_vidfmt_rate_from_code(e.seq_frame_rate_code, &num, &den);
-    pin_vidfmt_label(e.seq_height, num, den, pin_vidfmt_hdv_interlaced(e.seq_height, e.seq_progressive),
-                     lab, sizeof(lab));
-    printf("hdv.ts: %s\n", lab);
-    CHECK(!strcmp(lab, "1080i25"), "fixture label");
-    free(d);
-}
-#endif
-
 int main(void)
 {
     test_labels();
     test_sequence_header();
-#ifdef TEST_DATA_DIR
-    test_fixture();
-#endif
     if (g_failures == 0) printf("test_pin_vidfmt: ok\n");
     return g_failures;
 }

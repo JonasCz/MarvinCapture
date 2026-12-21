@@ -3,9 +3,9 @@
 Our FPGA image for analog out: design id **3** (`PIN_FPKT_DESIGN_APLAY`), HDL revision 3 (register 03).
 It runs on the units that have the ADV7179 video encoder at I2C 0x54: **700-USB, 710-USB and MovieBox
 Deluxe**. The 500 and 510 have no encoder; the app refuses aplay on them. The app uses it through
-`MarvinCaptureCLI --playout FILE|avsync` and the `pin_playout_*` API ([../cli.md](../cli.md#analog-playout)).
+`MarvinPlayoutAnalog` and the `pin_playout_*` API ([../cli.md](../cli.md#analog-playout-marvinplayoutanalog)).
 Other images, loading and the manifest: [fpga-images.md](fpga-images.md). Common registers 00-1f and
-the packet format: [stream-format.md](stream-format.md). The host side (pin_anaplay, the A/V clip):
+the packet format: [stream-format.md](stream-format.md). The host side (pin_anaplay, the A/V checker):
 [analog-engine.md](analog-engine.md#playout-feed). Encoder data sheet summary: [adv717x.md](adv717x.md).
 Board nets: [../board-schematic.md](../board-schematic.md).
 
@@ -292,8 +292,8 @@ SAA7113 VPO on again.
 
 ## Encoder set-up
 
-The ADV7179 (I2C 0x54) settings our code writes (`pin_aplayout_adv_regs`), the same in substance as the
-vendor driver's:
+The ADV7179 (I2C 0x54) settings our code writes by default (`pin_aplayout_adv_regs`), the same in substance
+as the vendor driver's; `MarvinPlayoutAnalog`'s Video options change them (`pin_aplayout_adv_regs_for`, below):
 
 | Reg | PAL | NTSC | Meaning |
 |---|---|---|---|
@@ -315,11 +315,19 @@ vendor driver's:
   harmless and part of every tested set-up.
 - The vendor's NTSC FSC low byte is 0x16 (the chip's reset value); the data sheet's NTSC value is 0x1E,
   which we use.
-- Other standards (vendor values): PAL-N MR0 bits 1:0 = 1 with pedestal, FSC 46 94 f6 21; PAL-M
-  a3 ef e6 21 (the ADV7179 cannot do PAL-M: ADV7174 only); NTSC-J = NTSC without pedestal; NTSC-4.43
-  c6 8a 09 2a. The app plays PAL and NTSC only.
-- Not used: colour bars (MR1 bit 7; the image has its own), WSS (0x16 bit 7, PAL), CGMS, closed captions,
-  sleep. The ADV7179 has **no Macrovision**.
+- Other standards (`--std`; the image's raster is 625 lines for PAL / PAL-N, 525 for the others): PAL-N MR0
+  bits 1:0 = 1, FSC 46 94 f6 21 (no pedestal: MR44 is invalid in PAL mode); NTSC-J = NTSC without
+  pedestal; PAL-60 MR0 = 0x04 (525-line timing, lp-pal, the PAL subcarrier); NTSC-4.43 FSC c6 8a 09 2a. PAL-M
+  (a3 ef e6 21) is refused: the ADV7179 cannot do it (ADV7174 only). Not tried on hardware except PAL and
+  NTSC.
+- The other options are bits of these registers: `--output` composite / svideo powers DACs A + C / B down
+  (MR1), `--pedestal` MR44 (525 lines only), `--luma-filter` / `--chroma-filter` MR0 4:2 / 7:5,
+  `--luma-delay` TR0 5:4 (the TR07 toggle keeps them), `--narrow-line` / `--mono` / `--no-burst` /
+  `--low-power` MR23-26, `--black-zero` MR37, `--active-video-filter` MR45, `--sch-phase` 0x0d, `--wss`
+  (625) / `--cgms` (525, CRC by the chip, both fields) 0x16-0x18. Not tried on hardware.
+- Not used: the encoder's colour bars (MR1 bit 7; `--bars` uses the image's own, register 21 = 1),
+  closed captions, sleep, RGB / YPbPr (the boards wire only S-Video and composite). The ADV7179 has **no
+  Macrovision**.
 - The encoder's output pipeline is 48 clocks + 7 ns (data sheet); the ADV puts 0H 24 LLC after the input
   EAV.
 
@@ -339,7 +347,7 @@ AC-link on (reg 20 b4) and the codec out of reset (29 b1 = ready):
 |---|---|---|
 | 0x2A | 0x0000 | VRA off: fixed 48 kHz (the image sends one sample per AC'97 frame) |
 | 0x18 | 0x0808 | PCM out unmuted, 0 dB (the codec's reset value 0x8808 is muted; the vendor driver also leaves it muted at init) |
-| 0x02 | 0x0000 | master out unmuted, 0 dB |
+| 0x02 | 0x0000 | master out unmuted, 0 dB (`--volume`: 1.5 dB attenuation steps in both bytes; `--mute-audio`: 0x8000) |
 
 A codec that does not answer only costs the sound (logged). Measured on the 700: after a power cycle the
 codec registers are at their reset values (02/04/06 = 8000, 18 = 8808, 26 = 000f, 28 = 0601, 2c/32 =
@@ -410,7 +418,7 @@ random bytes, records aborted by a stream reset): 1500 lines, 0 errors.
 - **Line coding A/B** (2026-12-20, same image, 37 s each): raw 21.10 MB/s vs coded 2.34 MB/s (video 10.6x
   on the generated picture), every packet read, framing clean; the coded capture matches the raw one within
   the capture chain's own noise (no wrong or torn lines).
-- **App path** (`pin_playout_*`): A/V clip 925 frames, 0 underruns while playing; a DV clip decoded by
+- **App path** (`pin_playout_*`; then `MarvinCaptureCLI --playout`, now `MarvinPlayoutAnalog`): A/V clip 925 frames, 0 underruns while playing; a DV clip decoded by
   FFmpeg and coded, 936 frames, 0 underruns while playing (lines counted as underrun / late before
   PLAYING are the image waiting for the first records), video 3.19x. 61 min of a QR clip: no A/V drift,
   constant +25-26 samples offset ([analog-engine.md](analog-engine.md#av-drift)).

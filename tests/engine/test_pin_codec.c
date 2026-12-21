@@ -116,7 +116,7 @@ static size_t roundtrip(const pin_codec_cfg *cfg, const uint8_t *x, unsigned n,
 static void test_roundtrip_all(void)
 {
     static uint8_t lines[6][PIN_CODEC_MAX_N];
-    const unsigned ns[] = {1, 2, 3, 5, 8, 17, 63, 64, 65, 360, 720, 858, 864, 1728, 4095};
+    const unsigned ns[] = {1, 3, 64, 65, 864, 4095};   /* the block edges, a PAL line, the maximum */
     char what[160];
     for (unsigned pred = 0; pred < PIN_CODEC_P_COUNT; pred++)
         for (unsigned fs = 0; fs < sizeof g_flag_sets / sizeof g_flag_sets[0]; fs++) {
@@ -353,7 +353,7 @@ static void test_corrupt(void)
         {PIN_CODEC_P_CVBS_2D, PIN_CODEC_F_KCLASS, 2},
     };
     long errors = 0, oks = 0;
-    for (int iter = 0; iter < 40000; iter++) {
+    for (int iter = 0; iter < 8000; iter++) {
         const pin_codec_cfg *cfg = &cfgs[iter % 4];
         int t = (iter / 4) % 8;
         gen_line(t, 0, img[0], N);

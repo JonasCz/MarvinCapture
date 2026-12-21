@@ -58,43 +58,26 @@ endfunction()
 pin_engine_replay_test(test_replay_dv_baseline
     "${PIN_TEST_DATA}/dv-pal-32k.dv" "${PIN_TRACE_PAL}")
 
-# 1b: dv-avi / dv-mov via replay, checked with libavformat.
-add_executable(test_replay_dv_formats test_replay_dv_formats.c)
-target_link_libraries(test_replay_dv_formats PRIVATE marvin-core pinnacle_sinks)
-add_test(NAME test_replay_dv_formats COMMAND test_replay_dv_formats "${PIN_TRACE_PAL}"
-    "${PIN_TEST_DATA}/dv-pal.dv")
-pin_engine_replay_test_env(test_replay_dv_formats)
-set_tests_properties(test_replay_dv_formats PROPERTIES TIMEOUT 30)
-
 # Retry of bad sections: a capture through the retry engine (no deck to wind on a replay, the
 # seam PIN_TEST_RETRY_REPLAY) writes the same file and counts as one without it, DV and HDV.
 pin_engine_replay_test(test_replay_retry "${PIN_TRACE_PAL}" "${PIN_HDV_CAPTURE}")
 set_tests_properties(test_replay_retry PROPERTIES TIMEOUT 120)
 
-# 1e: preview-dump equivalent (720x576, chroma shift 1,1, DAR 4:3 for PAL DV).
-pin_engine_replay_test(test_replay_preview "${PIN_TRACE_PAL}")
-
-# 1e': the preview's jitter buffer (present_time on an even grid, lock_due).
+# 1e: the preview's jitter buffer (present_time on an even grid, lock_due) and the preview picture's
+# geometry (720x576, chroma shift 1,1, DAR 4:3 for PAL DV).
 pin_engine_replay_test(test_replay_preview_pacing "${PIN_TRACE_PAL}")
 
 # 1f: pin_script_run() against the replay device (the command-line sequencer).
 pin_engine_replay_test(test_pin_script_run "${PIN_TRACE_PAL}")
 set_tests_properties(test_pin_script_run PROPERTIES TIMEOUT 120)
 
-# 1g: pin_check_output() collision detection and free space, plus the
-# replay device's serial == "REPLAY" (task 3).
-pin_engine_replay_test(test_pin_check_output "${PIN_TRACE_PAL}")
-
-# Task 3/4: HDV .ts replay and HDV scene split (no spurious cuts).
-pin_engine_replay_test(test_replay_hdv "${PIN_HDV_CAPTURE}" "${PIN_TEST_DATA}/hdv-720p.ts")
-
-# HDV scene split: a GOP timecode jump starts a new file at the jump's first picture (PAT,
+# HDV scene split and format: a GOP timecode jump starts a new file at the jump's first picture (PAT,
 # PMT, sequence header), a stray GOP does not, no picture lost or doubled; both files decode.
 add_executable(test_replay_hdv_split test_replay_hdv_split.c)
 target_link_libraries(test_replay_hdv_split PRIVATE marvin-core pinnacle_sinks)
 add_test(NAME test_replay_hdv_split COMMAND test_replay_hdv_split
     "${PIN_TEST_DATA}/hdv-split-a1.ts" "${PIN_TEST_DATA}/hdv-split-x.ts"
-    "${PIN_TEST_DATA}/hdv-split-a2.ts" "${PIN_TEST_DATA}/hdv-split-b.ts")
+    "${PIN_TEST_DATA}/hdv-split-a2.ts" "${PIN_TEST_DATA}/hdv-split-b.ts" "${PIN_TEST_DATA}/hdv-720p.ts")
 pin_engine_replay_test_env(test_replay_hdv_split)
 set_tests_properties(test_replay_hdv_split PROPERTIES TIMEOUT 60)
 
@@ -115,13 +98,17 @@ set_tests_properties(test_replay_hdv_mov PROPERTIES TIMEOUT 60)
 pin_engine_replay_test(test_replay_dv_loss "${PIN_TEST_DATA}/dv-ntsc.dv")
 target_link_libraries(test_replay_dv_loss PRIVATE pinnacle_engine_pure)   # pin_dvsynth (dvusb_write.h)
 
+# DV scene split: a timecode jump and a recording date/time jump (timecode running on) each start a
+# new file at their first frame, a stray timecode and an NTSC drop-frame minute boundary do not, a
+# short tail stays in the last file; no frame lost or doubled (the frames' packs are rewritten here).
+pin_engine_replay_test(test_replay_dv_scene "${PIN_TEST_DATA}/dv-pal.dv" "${PIN_TEST_DATA}/dv-ntsc.dv")
+target_link_libraries(test_replay_dv_scene PRIVATE pinnacle_engine_pure)   # pin_dvsynth, dv_subcode
+set_tests_properties(test_replay_dv_scene PROPERTIES FIXTURES_REQUIRED pin_test_data)
+
 # HDV data lost in transit that the continuity counters miss (16 packets of one PID): the
 # picture it fell into is a frame with error, from the DBC.
 pin_engine_replay_test(test_replay_hdv_loss "${PIN_HDV_CAPTURE}")
 target_link_libraries(test_replay_hdv_loss PRIVATE pinnacle_engine_pure)   # pin_dvsynth (dvusb_write.h)
-
-# Stop while a capture waits for its first frame (no timeout there): ends cleanly, no file.
-pin_engine_replay_test(test_replay_stop_waiting "${PIN_TEST_DATA}/dv-ntsc.dv")
 
 # Unplug during a capture (replay fakes the USB NO_DEVICE failure): files finalised,
 # stop reason DEVICE_LOST, session in ERROR, a new session opens afterwards.
@@ -136,14 +123,8 @@ endif()
 add_test(NAME test_replay_hwenc COMMAND test_replay_hwenc "${PIN_TEST_DATA}/dv-pal.dv")
 pin_engine_replay_test_env(test_replay_hwenc)
 set_tests_properties(test_replay_hwenc PROPERTIES TIMEOUT 60)
-# a hardware encoder that is slow to open (PIN_HWENC_OPEN_DELAY_MS) holds up neither the capture
-# start nor the frames arriving meanwhile, and loses none of them
-add_executable(test_replay_hwenc_open test_replay_hwenc_open.c)
-target_link_libraries(test_replay_hwenc_open PRIVATE marvin-core pinnacle_sinks)
-add_test(NAME test_replay_hwenc_open COMMAND test_replay_hwenc_open "${PIN_TEST_DATA}/dv-pal.dv")
-pin_engine_replay_test_env(test_replay_hwenc_open)
-set_tests_properties(test_replay_hwenc_open PROPERTIES TIMEOUT 60)
 
+# DV AVI / DV MOV through libavformat (title, no-audio refusal).
 # Tapes that mix formats: PAL -> NTSC as raw DV and 48 -> 32 kHz as DV AVI (two files each,
 # libavformat reads the AVIs); DV -> HDV -> DV to files (.dv, .m2t, .dv; as DV AVI each file
 # with its own kind's aspect and the title) and to a pipe (ends at the change, with the reason);
@@ -153,14 +134,6 @@ target_link_libraries(test_replay_mixed_dv PRIVATE marvin-core pinnacle_sinks)
 add_test(NAME test_replay_mixed_dv COMMAND test_replay_mixed_dv "${PIN_TEST_DATA}")
 pin_engine_replay_test_env(test_replay_mixed_dv)
 set_tests_properties(test_replay_mixed_dv PROPERTIES TIMEOUT 60)
-# DISABLED for now (black+silent = no signal is off, see pin_session.c dv_on_unit_blank_gate):
-# # Black picture + no sound is no signal (dv_blank.h): not written. Links pinnacle_engine_pure
-# # for dv_blank_check() on the files it wrote.
-# add_executable(test_replay_dv_blank test_replay_dv_blank.c)
-# target_link_libraries(test_replay_dv_blank PRIVATE marvin-core pinnacle_sinks pinnacle_engine_pure)
-# add_test(NAME test_replay_dv_blank COMMAND test_replay_dv_blank "${PIN_TEST_DATA}")
-# pin_engine_replay_test_env(test_replay_dv_blank)
-# set_tests_properties(test_replay_dv_blank PROPERTIES TIMEOUT 60)
 # DV -> HDV -> DV (and HDV -> DV) with per-kind aspect and the title: libavformat reads the files.
 add_executable(test_replay_mixed_kind test_replay_mixed_kind.c)
 target_link_libraries(test_replay_mixed_kind PRIVATE marvin-core pinnacle_sinks)
@@ -185,7 +158,8 @@ add_test(NAME test_replay_disk COMMAND test_replay_disk "${PIN_TEST_DATA}/dv-pal
 pin_engine_replay_test_env(test_replay_disk)
 set_tests_properties(test_replay_disk PROPERTIES TIMEOUT 60)
 
-# Commands in a row (none lost, a second start refused), a cut whose file cannot be opened
+# Commands in a row (none lost, a second start refused), a stop while waiting for the first frame,
+# pin_check_output() (replay serial, collision), a cut whose file cannot be opened
 # (PIN_TEST_OPEN_FAIL), a long non-ASCII name in the stop text, a raw dump ending by itself, and Ctrl-C followed by a failed close (exit 4).
 pin_engine_replay_test(test_replay_lifecycle "${PIN_TEST_DATA}/dv-pal.dv" "${PIN_TRACE_PAL}")
 set_tests_properties(test_replay_lifecycle PROPERTIES TIMEOUT 90)
@@ -215,18 +189,15 @@ if(UNIX)
 endif()
 
 # All of the above replay the generated recordings.
-set_tests_properties(test_replay_dv_baseline test_replay_dv_formats test_replay_retry
-    test_replay_preview test_replay_preview_pacing test_pin_script_run test_pin_check_output
-    test_replay_hdv test_replay_hdv_split test_replay_hdv_mov test_replay_unplug test_replay_hwenc test_replay_hwenc_open
-    test_replay_mixed_dv test_replay_status_numbers test_replay_mixed_kind test_replay_dv_loss test_replay_hdv_loss test_replay_stop_waiting test_replay_disk test_replay_fat32 test_cli_pipe test_replay_lifecycle
+set_tests_properties(test_replay_dv_baseline test_replay_retry
+    test_replay_preview_pacing test_pin_script_run
+    test_replay_hdv_split test_replay_hdv_mov test_replay_unplug test_replay_hwenc
+    test_replay_mixed_dv test_replay_status_numbers test_replay_mixed_kind test_replay_dv_loss test_replay_hdv_loss test_replay_disk test_replay_fat32 test_cli_pipe test_replay_lifecycle
     PROPERTIES FIXTURES_REQUIRED pin_test_data)
 
 # Playback of the files a capture writes (pin_media_*, pin_player_*), every container.
 pin_engine_replay_test(test_pin_player "${PIN_TEST_DATA}")
 set_tests_properties(test_pin_player PROPERTIES FIXTURES_REQUIRED pin_test_data TIMEOUT 120)
-
-# The preview colour matrix every GUI shader relies on, and pin_fit_rect.
-pin_engine_replay_test(test_pin_color_matrix)
 
 # dv_audio.c's real SMPTE 314M/IEC 61834 deshuffle, validated sample-for-
 # sample against FFmpeg's own "dv" demuxer: on the generated NTSC 48 kHz and
@@ -263,6 +234,8 @@ target_include_directories(test_replay_analog PRIVATE ${CMAKE_SOURCE_DIR}/tests/
 add_test(NAME test_replay_analog COMMAND test_replay_analog)
 pin_engine_replay_test_env(test_replay_analog)
 set_tests_properties(test_replay_analog PROPERTIES TIMEOUT 60)
+# the dump is not paced to real time (pin_asrc_anacap.c, test-only seam)
+set_property(TEST test_replay_analog APPEND PROPERTY ENVIRONMENT_MODIFICATION "PIN_REPLAY_ANALOG_FAST=set:1")
 
 # The decoder choice (acap / araw) reaches the analog source before a capture starts: a script's
 # --decoder before its first bring-up, a change while READY shows PREPARING at once and a capture
@@ -273,3 +246,4 @@ target_include_directories(test_replay_analog_decoder PRIVATE ${CMAKE_SOURCE_DIR
 add_test(NAME test_replay_analog_decoder COMMAND test_replay_analog_decoder)
 pin_engine_replay_test_env(test_replay_analog_decoder)
 set_tests_properties(test_replay_analog_decoder PROPERTIES TIMEOUT 120)
+set_property(TEST test_replay_analog_decoder APPEND PROPERTY ENVIRONMENT_MODIFICATION "PIN_REPLAY_ANALOG_FAST=set:1")

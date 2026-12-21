@@ -16,7 +16,7 @@ line flags; VDROP stubs and dropped records accounted; audio: the sample index r
 (gaps only where records are missing), every sample equals the codec model's input at its index,
 invalid-slot flags, and each record's samples belong to its period (index vs period start within
 +-2 samples). Coded raw records (byte 0 b2, the line coder): their payload is taken from --decoded
-(test_pin_acap --raw-out: the host decoder's output, "rec flags hex" per raw record, "N" between
+(acap_packets --raw-out: the host decoder's output, "rec flags hex" per raw record, "N" between
 sessions) and must equal the stimulus like an uncoded one; --expect-coded N: at least N coded.
 --llc-stop (raw): LLC stopped during the stream (tb +llc_stop_at): the first record after the LLC
 side's restart carries line flag b7 CLK (at least one required) and is anchored in the stimulus anew;

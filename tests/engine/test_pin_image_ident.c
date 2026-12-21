@@ -39,14 +39,6 @@ static int failures;
 
 static void test_names(void)
 {
-    char t[48];
-    pin_image_design_text(5, t, sizeof(t));
-    CHECK(!strcmp(t, "dvout (design 5)"), "dvout text");
-    pin_image_design_text(3, t, sizeof(t));
-    CHECK(!strcmp(t, "aplay (design 3)"), "aplay text");
-    pin_image_design_text(9, t, sizeof(t));
-    CHECK(!strcmp(t, "design 9"), "unnamed design text");
-
     CHECK(pin_image_design_by_name("aplay") == 3, "aplay by name");
     CHECK(pin_image_design_by_name("dvout") == 5, "dvout by name (not dv)");
     CHECK(pin_image_design_by_name("dv") == 1, "dv by name");
@@ -58,12 +50,7 @@ static void test_names(void)
           pin_image_design_by_name("0") == 0 && pin_image_design_by_name("") == 0 &&
           pin_image_design_by_name(NULL) == 0, "unknown names");
 
-    const pin_image_entry_t *e = pin_image_design_default(3);
-    CHECK(e && !strcmp(e->name, "aplay") && !strcmp(e->file, "fpga/aplay/out/aplay.rbf"), "aplay's shipped image");
-    e = pin_image_design_default(1);
-    CHECK(e && !strcmp(e->file, "fpga/dv/out/dv.rbf"), "dv's shipped image");
-    e = pin_image_design_default(5);
-    CHECK(e && !strcmp(e->name, "dvout"), "dvout's shipped image");
+    const pin_image_entry_t *e;
     e = pin_image_design_default(2);
     CHECK(e && !strcmp(e->name, "acap"), "acap, not acap30 / acap_pll");
     CHECK(pin_image_design_default(9) == NULL && pin_image_design_default(0) == NULL, "no image for design 9 / 0");

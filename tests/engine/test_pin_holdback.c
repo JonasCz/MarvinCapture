@@ -16,8 +16,9 @@
  * along with this program. If not, see <https://www.gnu.org/licenses/>.
  */
 
-/* pin_holdback: units come out in order, exactly once, and a cut lands on a
- * unit a file may start with. */
+/* pin_holdback: a cut lands on a unit a file may start with, the memory bound, and the ring keeps
+ * every unit once, in order, across wraps and growth. (The window of the DV split and the release
+ * before a pending cut run in every scene split: test_replay_dv_scene, test_replay_hdv_split.) */
 
 #include "pin_holdback.h"
 #include <stdio.h>
@@ -82,43 +83,6 @@ static int in_order(const log_t *l, int first, int count)
     return 1;
 }
 
-/* DV: a fixed window of the last n frames, as the DV scene split holds */
-static void test_keep_last(void)
-{
-    log_t l;
-    pin_holdback_t q;
-    reset(&l, &q);
-    for (int i = 0; i < 20; i++) {
-        pin_holdback_keep_last(&q, 5);
-        push(&q, i, i, PIN_HOLD_CUT_OK);
-        CHECK(q.count == (size_t)(i < 5 ? i + 1 : 6), "holds the last 6");
-    }
-    CHECK(in_order(&l, 0, 14), "the oldest go out in order");
-    pin_holdback_flush(&q);
-    CHECK(in_order(&l, 0, 20), "flush writes the rest, in order");
-    CHECK(q.count == 0 && q.bytes == 0, "empty after flush");
-    pin_holdback_free(&q);
-}
-
-/* HDV: release what no pending cut can still land on */
-static void test_release_before(void)
-{
-    log_t l;
-    pin_holdback_t q;
-    reset(&l, &q);
-    push(&q, 0, -1, 0); /* PAT, no time */
-    push(&q, 1, -1, 0); /* PMT */
-    for (int i = 0; i < 10; i++)
-        push(&q, 2 + i, i, i % 4 == 0 ? PIN_HOLD_CUT_OK : 0);
-    pin_holdback_release_before(&q, 4);
-    CHECK(in_order(&l, 0, 6), "PAT, PMT and frames 0-3 released");
-    pin_holdback_release_before(&q, 4);
-    CHECK(l.n == 6, "again: nothing more");
-    pin_holdback_release_before(&q, 100);
-    CHECK(in_order(&l, 0, 12), "all released");
-    pin_holdback_free(&q);
-}
-
 /* the cut lands on the CUT_OK unit, with the units of its frame before it */
 static void test_cut_on_gop(void)
 {
@@ -148,27 +112,6 @@ static void test_cut_on_gop(void)
     pin_holdback_cut(&q, 13, at_cut, &l);
     CHECK(in_order(&l, 0, 30) && l.cut_after == 24 && l.cut_index == 24, "rounds up to frame 24");
 
-    /* nothing it may land on: at the asked frame */
-    reset(&l, &q);
-    for (int f = 0; f < 10; f++)
-        push(&q, f, f, 0);
-    pin_holdback_cut(&q, 5, at_cut, &l);
-    CHECK(in_order(&l, 0, 10) && l.cut_after == 5 && l.cut_index == 5, "no GOP start held: at 5");
-
-    /* asked past everything held: after it */
-    reset(&l, &q);
-    for (int f = 0; f < 4; f++)
-        push(&q, f, f, PIN_HOLD_CUT_OK);
-    pin_holdback_cut(&q, 9, at_cut, &l);
-    CHECK(in_order(&l, 0, 4) && l.cut_after == 4, "all before the cut");
-
-    /* the cut frame was released already (DV: older than the window): at the first held */
-    reset(&l, &q);
-    for (int f = 0; f < 10; f++)
-        push(&q, f, f, PIN_HOLD_CUT_OK);
-    pin_holdback_release_before(&q, 6);
-    pin_holdback_cut(&q, 3, at_cut, &l);
-    CHECK(in_order(&l, 0, 10) && l.cut_after == 6 && l.cut_index == 6, "lands on the oldest held");
     pin_holdback_free(&q);
 }
 
@@ -208,31 +151,8 @@ static void test_wrap_and_grow(void)
     pin_holdback_free(&q);
 }
 
-static void test_before_and_drop(void)
-{
-    log_t l;
-    pin_holdback_t q;
-    reset(&l, &q);
-    push(&q, 1, 0, PIN_HOLD_CUT_OK);
-    push(&q, 2, 0, 0);  /* a second unit of frame 0 */
-    push(&q, 3, 1, PIN_HOLD_CUT_OK);
-    push(&q, 4, 2, PIN_HOLD_CUT_OK);
-    long frames = -1;
-    size_t bytes = pin_holdback_before(&q, 2, &frames);
-    CHECK(frames == 2 && bytes > 0 && q.count == 4, "before: 2 frames, nothing released");
-    CHECK(pin_holdback_before(&q, 0, &frames) == 0 && frames == 0, "nothing before the first");
-    CHECK(pin_holdback_drop_before(&q, 2) == 2, "drop: 2 frames");
-    CHECK(q.count == 1 && l.n == 0, "dropped units are not committed");
-    pin_holdback_flush(&q);
-    CHECK(l.n == 1 && l.ids[0] == 4, "the rest still commits");
-    pin_holdback_free(&q);
-}
-
 int main(void)
 {
-    test_before_and_drop();
-    test_keep_last();
-    test_release_before();
     test_cut_on_gop();
     test_max_bytes();
     test_wrap_and_grow();
