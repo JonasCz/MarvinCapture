@@ -255,7 +255,7 @@ config registers 0x70/0x74 (write-once per power-up).
 | 16 | ALSB | low (the chip answers at 0x54) | H |
 | 28 / 29 / 24 | DAC B / A / C | B = CVBS -> ST4 (composite out); A = Y, C = C -> ST18 (S-video out) | H |
 | 31 / 30 / 23 | RSET / VREF / COMP | 150 Ω and decoupling (R30-R35, C55-C58 row above U7) | P |
-| 32 | SCRESET/RTC | not found; the SAA7113's RTCO reaches no FPGA pad, so possibly here | I |
+| 32 | SCRESET/RTC | not connected (no trace leaves the pin): no genlock or subcarrier reset is possible | P (owner) |
 | 33 / 34 | TTXREQ / TTX | unused (teletext off) | I |
 | 20 | RESET# | FX2 PD1 (section 3.4); R84 10 k next to U7 | H, P |
 
@@ -270,7 +270,7 @@ FIELD and BLANK are not needed. A 100 Ω "R29" sits near U7 (P; its net is not t
 | 7 / 1 | AI12 / AI22 | S-video in (ST19), mode 0xc9 | V, H |
 | 43 | AI21 | unused | V |
 | 31 / 32 | XTAL / XTALI | Q2 24.576 MHz | P, H |
-| 25 / 26 / 27 | RTCO / RTS0 / RTS1 | reach **no FPGA pad** (E2: none of the 86 monitored pads follows them) | H |
+| 25 / 26 / 27 | RTCO / RTS0 / RTS1 | reach **no FPGA pad** (E2: none of the 86 monitored pads follows them); RTCO is not connected at all (no trace leaves the pin) | H; RTCO P (owner) |
 | 16 / 18 | VSSDE1 / VDDDE1 | vias; C87 decouples 18 | P |
 | 8, 36-39 | TRST, JTAG | strapped | - |
 
@@ -519,9 +519,8 @@ LLC (as the EMP202 on the 700) or a crystal is not known.
 ## 9. Open items
 
 1. SDA continuity U6 23 / U7 22 - U4 143 not measured (works on hardware).
-2. ADV7179 32 SCRESET/RTC: destination unknown (only needed for RTC genlock loop-through).
-3. The 710 is untested with our firmware, but it is the 510's PCB with the video-out parts populated, so almost certainly the same.
-4. Deluxe: no continuity at all; FW323-06 sideband (INTA#, REQ#, IDSEL, PERR#, SERR#), codec clock source,
+2. The 710 is untested with our firmware, but it is the 510's PCB with the video-out parts populated, so almost certainly the same.
+3. Deluxe: no continuity at all; FW323-06 sideband (INTA#, REQ#, IDSEL, PERR#, SERR#), codec clock source,
    PD4-PD7, WAKEUP, PA1, ST12/ST13 unknown (PD4-PD7 and PA1 are known on the other models: FPGA configuration
    and power enable); analog capture not run.
-5. ST5 JTAG: the FPGA pin names rest on the ByteBlaster pattern (the traces to the header pins are certain).
+4. ST5 JTAG: the FPGA pin names rest on the ByteBlaster pattern (the traces to the header pins are certain).
