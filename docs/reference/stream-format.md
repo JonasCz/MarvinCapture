@@ -68,7 +68,7 @@ which our firmware sets in alt 3 and advertises as `FX2FW_FEAT_ZEROLENIN`) and t
 
 | Bytes | Field |
 |---|---|
-| 0 | b7:4 stream type; b3:0 flags: b0 records dropped since this stream's previous packet, b1 first packet after the stream was (re)started, b3:2 the stream FIFO's fill quartile when the packet started (0 below 1/4, 1 below 1/2, 2 below 3/4, 3 from 3/4 up to full; `pkt_in` `FILLQ` = 1: dv from HDL revision 8, acap / araw from 7; 0 in the other images; [device-buffers.md](device-buffers.md)) |
+| 0 | b7:4 stream type; b3:0 flags: b0 records dropped since this stream's previous packet, b1 first packet after the stream was (re)started, b3:2 the stream FIFO's fill quartile when the packet started (0 below 1/4, 1 below 1/2, 2 below 3/4, 3 from 3/4 up to full; `pkt_in` `FILLQ`: dv stream 1 from HDL revision 8, acap / araw from 7; 0 in the other images; [device-buffers.md](device-buffers.md)) |
 | 1 | b7:4 design id, b3:0 format version (1) |
 | 2-5 | u32 LE sequence number of this stream, 0 at stream start; wraps |
 | 6-7 | u16 LE: b9:0 offset (0..499, relative to byte 8) of the first record boundary in this packet, 0x3ff = none (one record covers the whole payload); b15:10 records dropped since this stream's previous packet, saturating at 63 |

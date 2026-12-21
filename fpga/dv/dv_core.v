@@ -479,7 +479,7 @@ module dv_core #(
     end endgenerate
 
     pkt_in #(.N(N), .STYPES(ST_ALL[4*N-1:0]), .AWS(AW_ALL[4*N-1:0]), .DESIGN_ID(DESIGN_ID[3:0]),
-             .FLUSH(FLUSH), .ZLP(ZLP), .FLUSH_TICK(FLUSH_TICK), .FILLQ(1)) u_pkt (
+             .FLUSH(FLUSH), .ZLP(ZLP), .FLUSH_TICK(FLUSH_TICK), .FILLQ(2)) u_pkt (   // FILLQ 2: stream 1 (IR) only
         .clk(clk), .rst(rst), .en(stream_en),
         .flag_sel(fx2cfg[1:0]), .single_ep(fx2cfg[4]), .adr_force(1'b0), .adr_val(2'b00),
         .flaga(flaga), .flagb(flagb), .flagc(flagc),

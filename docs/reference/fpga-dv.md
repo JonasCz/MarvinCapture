@@ -336,7 +336,7 @@ Host order: the parser is started (98 = 0 then 1) before the context and stopped
 | 99 | R | b0 hunting (desync), b1 inside a packet, b2 the next record is full (the reset state reads 04) |
 | 9a | R | packets seen (headers, empty ones included), u8 |
 | 9b | R | desync events (bad headers and trailers: FW3226 IR FIFO overflows), u8 |
-| 9c | R | back-pressure (HDL revision 8): the longest run of the holding register staying full (every region-3 write answered Retry, the FW3226's IR FIFO filling at the stream's rate) since the last read of 9c, in ticks of uptime bit 9 (1024 IFCLK = 34 us), u8 saturating, cleared by the read. ~33 ticks = the FW3226's 4 KB full; [device-buffers.md](device-buffers.md) |
+| 9c | R | back-pressure (HDL revision 8): the longest run of the holding register staying full (every region-3 write answered Retry, the FW3226's IR FIFO filling at the stream's rate) since the last read of 9c, in ticks of uptime bit 9 (1024 IFCLK = 34 us), 6 bits saturating at 63 (2.1 ms; read as u8), cleared by the read. ~33 ticks = the FW3226's 4 KB full; [device-buffers.md](device-buffers.md) |
 
 ### Buffering and back-pressure
 
@@ -556,10 +556,12 @@ EP1C3T144C8: 2,910 LEs, 13 M4K. Quartus 11.0 on the Linux host (`fpga/dv/build.s
 
 | Image | LEs | M4K | Seed | Setup / hold slack at 30 MHz | Lint |
 |---|---|---|---|---|---|
-| `fpga/dv/out/dv.rbf` (rev 7) | 2,861 (98 %) | 11 (target RAM, stream 0, queue, IR FIFO 8) | 2 | +8.20 / +0.82 ns | PASS crc 0b60ec08 |
+| `fpga/dv/out/dv.rbf` (rev 8) | 2,893 (99 %) | 11 (target RAM, stream 0, queue, IR FIFO 8) | 6 | +9.00 / +0.82 ns | PASS crc 1a6a9f55 |
 | `fpga/dvout/out/dvout.rbf` (rev 3) | 2,874 (99 %) | 13 (target RAM, queue, event FIFO 2, block table + template 1, ring 8) | 7 | +6.90 / +0.82 ns | PASS crc fcbf377e |
 
-- The dv image is seed-sensitive: at 98-99 % a seed may fail to route; seeds are searched when it is rebuilt.
+- The dv image is seed-sensitive: at 98-99 % a seed may fail to route; seeds are searched when it is rebuilt
+  (revision 8, 2026-12-21: seeds 1-5 failed to route, 6 and 7 passed; 6 kept). Revision 8 first needed
+  292 of 291 LABs: the fill quartile only on stream 1 (`FILLQ` 2) and 6-bit 9c counters made it fit.
 - The critical path of dv is an AD pad through the readback compare into the fault code (Fmax 42-45 MHz).
 - Every PCI output and output enable is an IOE register; inputs are not (the layer reacts at the sampling
   edge). AD has a 2:1 mux (master / target) after its registers, so its Tco must fit in 33 ns (easy).

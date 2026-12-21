@@ -10,7 +10,8 @@ quartile in every packet header (dv HDL revision 8, acap / araw 7) and dv regist
 Retry run). The core turns them into one **device buffer** figure, `62 % peak · 18 % average (device
 buffer, last 5 min)` in the frame counter's tooltip (`pin_format_frames_detail`, status fields
 `device_buffer_peak` / `_avg`); per buffer in `pin_get_device_buffers` / `pin_format_device_buffers`.
-Simulated (iverilog benches), not yet run on hardware. A and C are not done.
+Simulated (iverilog benches) and built (dv 2,893 LEs, 99 %, seed 6; acap / araw: +1 LE), not yet run on
+hardware. A and C are not done.
 
 ## The buffers
 
@@ -100,8 +101,8 @@ Packet header byte 0 b3:2 are reserved (0) and the host ignores them. `pkt_in` p
 the stream FIFO's fill (`rd_avail` of `rec_fifo`, 0 = below 25 %, 3 = 75 % or more) there when it starts
 a packet. That is a sample every 512 bytes (19 us at 27 MB/s, 140 us at DV): the host gets a peak and a
 true time average from the stream itself, no register, no poll, no I2C. Cost: two compares and a mux,
-~4-8 LEs per image (`pkt_in` parameter `FILLQ`, on in dv, acap, araw; off in dvout and aplay, so their
-images are unchanged); fits dv (49 LEs free) and araw (44 free). Packets are only started when the FX2 has
+~4-8 LEs per image (`pkt_in` parameter `FILLQ`, a bit per stream: acap / araw stream 0, dv stream 1 only
+(its event stream 0 does not need it); 0 in dvout and aplay, so their images are unchanged); fits dv (49 LEs free) and araw (44 free). Packets are only started when the FX2 has
 room, so the samples come right after the FIFO was at its fullest (good for the peak). Format version
 stays 1 (reserved bits, old hosts ignore them); `pin_fpkt` reads them into a per-stream histogram.
 Finer than quartiles would need more header bits (none free) or a register.
@@ -121,8 +122,8 @@ IR FIFO fill is about rate x the length of the Retry run (full after ~1.1 ms, ov
 from an empty FX2, [fpga-dv.md](fpga-dv.md#buffering-and-back-pressure)). A register with the longest
 continuous Retry run since the last read, clear-on-read: register 9c (`dv_ir`: the run is the holding
 register staying full, which is when region-3 writes are answered Retry), counted in ticks of uptime
-bit 9 (34 us: the 0.55 ms ticks of bit 13 would give only 2 ticks to a full FIFO), u8 saturating
-(8.7 ms). The core turns it into an estimated FW3226 fill (min(4 KB, ticks x 123 bytes)). Fits dv only
+bit 9 (34 us: the 0.55 ms ticks of bit 13 would give only 2 ticks to a full FIFO), 6 bits saturating
+at 63 (2.1 ms, past the ~33 ticks to a full FIFO; 6 rather than 8 bits to fit dv). The core turns it into an estimated FW3226 fill (min(4 KB, ticks x 123 bytes)). Fits dv only
 tightly (49 LEs free, seed-sensitive at 98 %): with B, ~25 LEs together.
 
 ### To check on the unit (B and D)

@@ -232,10 +232,6 @@ the background.
 
 ### Device buffer fill ([device-buffers.md](../reference/device-buffers.md))
 
-- **The images are not rebuilt yet** with B (fill quartile in the packet header) and D (dv register 9c):
-  the HDL, benches and core are in; `fpga/dv/build.sh`, `fpga/acap/build.sh` and `fpga/acap/build.sh raw`
-  (seed search for dv / araw at 98 %), then the manifest. The Linux build host was unreachable (SSH timed
-  out) on 2026-12-21. Until then the shipped images (dv rev 7, acap / araw rev 6) give no device buffer line.
 - B and D not run on hardware: device-buffers.md "To check on the unit". Register 34 read mid-stream (twice,
   equal reads taken): not run on hardware either.
 - Not done (owner's choice): (A) an FX2 `FIFO_STAT` op for the EP2 / EP6 buffers; (C) register 34

@@ -40,8 +40,8 @@
 //   9b    R desync events (bad header or bad trailer: FW3226 FIFO overflows), u8, wraps
 //   9c    R back-pressure: the longest run of the holding register staying full (every region-3 write
 //         answered Retry, the FW3226's IR FIFO filling at the stream's rate) since the last read of 9c, in
-//         rising edges of `tick` (uptime bit 9: 1024 IFCLK = 34 us at 30 MHz), u8 saturating, cleared by
-//         the read (HDL revision 8; docs/reference/device-buffers.md)
+//         rising edges of `tick` (uptime bit 9: 1024 IFCLK = 34 us at 30 MHz), 6 bits saturating at 63
+//         (2.1 ms; the FW3226's 4 KB fill in ~33), cleared by the read (HDL revision 8; docs/reference/device-buffers.md)
 module dv_ir (
     input  wire        clk,
     input  wire        rst,
@@ -126,13 +126,13 @@ module dv_ir (
     end
 
     // back-pressure runs (9c)
-    reg  [7:0]  bp_cur, bp_max;
+    reg  [5:0]  bp_cur, bp_max;
     reg         tk_d;
     always @(posedge clk) begin
         tk_d <= tick;
-        if (rst || !hold_v) bp_cur <= 8'd0;
-        else if (tick && !tk_d && bp_cur != 8'hff) bp_cur <= bp_cur + 8'd1;
-        if (rst || (r_stb && r_ptr == 8'h9c)) bp_max <= 8'd0;
+        if (rst || !hold_v) bp_cur <= 6'd0;
+        else if (tick && !tk_d && bp_cur != 6'h3f) bp_cur <= bp_cur + 6'd1;
+        if (rst || (r_stb && r_ptr == 8'h9c)) bp_max <= 6'd0;
         else if (bp_cur > bp_max) bp_max <= bp_cur;
     end
 
@@ -219,7 +219,7 @@ module dv_ir (
         8'h99:   r_rd = {5'd0, frc, st != S_HDR, st == S_DSY};
         8'h9a:   r_rd = pkts;
         8'h9b:   r_rd = rsy;
-        8'h9c:   r_rd = bp_max;
+        8'h9c:   r_rd = {2'd0, bp_max};
         default: r_rd = 8'h00;
         endcase
     end

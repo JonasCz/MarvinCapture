@@ -296,16 +296,16 @@ image can add a composite predictor without a format change. 864-pair composite 
 
 ## Resources
 
-Quartus 11.0, EP1C3T144C8 (2,910 LEs, 13 M4K). Current builds (HDL rev 6, `out/<image>.fit.rpt`):
+Quartus 11.0, EP1C3T144C8 (2,910 LEs, 13 M4K). Current builds (HDL rev 7, `out/<image>.fit.rpt`):
 
 | Image | LEs | M4K | Notes |
 |---|---|---|---|
-| `acap` | 2,408 (83 %) | 9 | direct LLC |
-| `acap30` | 2,408 | 9 | 30 MHz |
-| `acap_pll` | 2,399 | 9 | PLL1 (1 / 1 PLL) |
-| `araw` | 2,866 (98 %) | 13 / 13 | direct LLC, slip guard, coder MED + LS4 PAL/NTSC + one lane |
-| `araw30` | 2,868 | 13 | 30 MHz fallback |
-| `araw_pll` | 2,856 | 13 | PLL1 |
+| `acap` | 2,409 (83 %) | 9 | direct LLC |
+| `acap30` | 2,409 | 9 | 30 MHz |
+| `acap_pll` | 2,400 | 9 | PLL1 (1 / 1 PLL) |
+| `araw` | 2,867 (99 %) | 13 / 13 | direct LLC, slip guard, coder MED + LS4 PAL/NTSC + one lane |
+| `araw30` | 2,870 | 13 | 30 MHz fallback |
+| `araw_pll` | 2,859 | 13 | PLL1 |
 | `acap_diag` / `acap_diag30` | 2,673 / 2,678 (92 %) | 11 | dev only, `--dev-image` |
 
 The coder is ~905 LEs (727-766 without MED; MED + its ring control ~100; the NTSC chroma set ~40-60). araw

@@ -119,7 +119,7 @@ embedded FX2 firmware images.
   bitstream compression, `.rbf` output, unused pins as tri-stated inputs, 3.3-V LVTTL, every board net's pin). The
   drive / slew assignments are generated from the [drive table](#drive-strength-and-slew) and appended as
   `out/<image>.drive.qsf`.
-- **Seeds are fixed per image** (dv 2, dvout 7, aplay 1; acap 5, acap30 1, araw 4, araw30 5, acap_pll 1, araw_pll
+- **Seeds are fixed per image** (dv 6, dvout 7, aplay 1; acap 5, acap30 1, araw 4, araw30 5, acap_pll 1, araw_pll
   4, acap_diag / diag30 2: in the .qsf or build.sh), so a rebuild from unchanged sources is byte-identical.
 - **Outputs:** `out/<image>.rbf`, `.rbf.lint` (on a lint pass), `.build.log`, the Quartus reports (`.fit.rpt`,
   `.sta.rpt`, ...), and a final line such as `fpga-build: PASS acap crc=... setup_slack=... les=... lint=PASS`.

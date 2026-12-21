@@ -55,7 +55,7 @@ def parse_packets(pk, design, smap, sn, stats):
         st = data[0] >> 4
         if st not in smap:
             err('unknown stream type %d' % st); continue
-        # b3:2: the stream FIFO's fill quartile at the packet start (pkt_in FILLQ = 1; 0 without it)
+        # b3:2: the stream FIFO's fill quartile at the packet start (pkt_in FILLQ bit of the stream; 0 without it)
         stats['fillq%d_%d' % (st, data[0] >> 2 & 3)] += 1
         s = smap[st]
         seq = int.from_bytes(data[2:6], 'little')
