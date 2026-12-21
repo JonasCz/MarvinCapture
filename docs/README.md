@@ -39,7 +39,9 @@ earlier states are in the git history.
   common registers); per image: [reference/fpga-dv.md](reference/fpga-dv.md) (dv and dvout: PCI tunnel,
   isochronous receive and transmit, interrupts), [reference/fpga-acap.md](reference/fpga-acap.md) (acap and
   araw), [reference/fpga-aplay.md](reference/fpga-aplay.md) (analog playout);
-  [reference/codec.md](reference/codec.md) (the araw lossless line coder).
+  [reference/codec.md](reference/codec.md) (the araw lossless line coder),
+  [reference/device-buffers.md](reference/device-buffers.md) (how full the unit's FIFOs get; what is
+  readable, the proposed HDL / firmware additions).
 - Host side: [reference/core-runtime.md](reference/core-runtime.md) (modes and images in the app, USB
   queues and threads), [reference/startup.md](reference/startup.md) (the open path and the camera
   connection), [reference/host-1394.md](reference/host-1394.md) (the 1394 stack over the PCI tunnel),

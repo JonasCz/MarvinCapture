@@ -678,6 +678,27 @@ public static unsafe partial class Native
     }
 
     [LibraryImport(Lib)]
+    private static partial PinStatus pin_get_device_buffers(SafeHandle s, ref PinDeviceBuffers out_);
+    /// <summary>How full the unit's own buffers got over the last 5 minutes (pin_get_device_buffers).</summary>
+    public static PinStatus GetDeviceBuffers(SafeHandle s, out PinDeviceBuffers d)
+    {
+        d = PinDeviceBuffers.Create();
+        return pin_get_device_buffers(s, ref d);
+    }
+
+    [LibraryImport(Lib)]
+    private static partial void pin_format_device_buffers(in PinDeviceBuffers d, byte* out_, nuint cap);
+
+    /// <summary>The core's tooltip text for the unit's buffers ("" before a stream).</summary>
+    public static string FormatDeviceBuffers(in PinDeviceBuffers d)
+    {
+        const int cap = 512;
+        byte* buf = stackalloc byte[cap];
+        pin_format_device_buffers(in d, buf, (nuint)cap);
+        return Utf8Fixed.Get(buf, cap);
+    }
+
+    [LibraryImport(Lib)]
     private static partial int pin_stop_reason_abnormal(PinStopReason reason);
 
     /// <summary>The core's rule: a capture that ended this way failed or lost something (dialog), else it ended normally (status bar).</summary>

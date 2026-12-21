@@ -690,6 +690,33 @@ static void test_analog_api(void)
     pin_format_analog_stats(&st, line, 8);
     CHECK(strlen(line) == 7, "truncated to the buffer");
 
+    /* the unit's buffers (pin_devbuf, docs/reference/device-buffers.md): the tooltip text */
+    pin_device_buffers_t db;
+    memset(&db, 0, sizeof(db));
+    db.size = sizeof(db);
+    char tip[512] = "x";
+    pin_format_device_buffers(&db, tip, sizeof(tip));
+    CHECK_STR(tip, "", "device buffers: no stream: empty");
+    CHECK(pin_get_device_buffers(NULL, &db) == PIN_ERR_ARG, "device buffers: no session");
+    db.valid = 1;
+    db.window_frames = 7500;
+    db.frames_in_window = 7500;
+    db.fpga_record = (pin_device_buffer_t){ 1, 60, 100, 0, 100 };
+    db.fpga_cdc = (pin_device_buffer_t){ 1, 0, 25, 0, 25 };
+    pin_format_device_buffers(&db, tip, sizeof(tip));
+    CHECK_STR(tip, "Unit buffers, last 5 minutes:\nFPGA record FIFO: peak at least 60 %\n"
+              "FPGA clock-crossing FIFO: peak at most 25 %; highest seen 25 %\nUSB chip (FX2) buffers: not measurable yet",
+              "device buffers: analog");
+    db.dv = 1;
+    db.frames_in_window = 2997;
+    db.window_frames = 8991;
+    db.fw3226_ir = (pin_device_buffer_t){ 1, 100, 100, 2, 100 };
+    pin_format_device_buffers(&db, tip, sizeof(tip));
+    CHECK_STR(tip, "Unit buffers, last 5 minutes (100 s so far):\nFireWire chip (FW3226) receive FIFO: peak 100 %, "
+              "full 2 times\nUSB chip (FX2) buffers: not measurable yet", "device buffers: dv");
+    pin_format_device_buffers(&db, tip, 10);
+    CHECK(strlen(tip) == 9, "device buffers: truncated to the buffer");
+
     pin_analog_conceal_t c;
     pin_analog_conceal_defaults(&c);
     CHECK(c.size == sizeof(c) && c.heavy_percent == 50 && c.light == PIN_CONCEAL_PATCH &&

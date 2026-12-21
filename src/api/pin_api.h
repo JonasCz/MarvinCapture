@@ -447,6 +447,34 @@ PIN_API pin_status_t pin_get_analog_stats(pin_session_t *s, pin_analog_stats_t *
  * silence" and "; audio damaged: N clicks (L a, R b), M AC-link errors" when there are any. */
 PIN_API void pin_format_analog_stats(const pin_analog_stats_t *st, char *out, size_t cap);
 
+/* How full the unit's own buffers got over the last 5 minutes, counted in frames (7,500 at 25 fps,
+ * 8,991 at 29.97; docs/reference/device-buffers.md). The unit reports no fill levels today, only
+ * overflow events and one high-water mark, so a peak is a range: peak_lo <= peak <= peak_hi (percent;
+ * equal = exact, peak_hi 100 = "at least peak_lo", peak_hi 99 = never full). The host buffer between
+ * the USB reads and the decoding is pin_analog_stats_t host_buffer_* / analog_buffer_percent. */
+typedef struct {
+    int known;                  /* 0: not measurable on this unit / image yet (the rest 0 / -1) */
+    int peak_lo, peak_hi;       /* the peak fill in the window, percent; -1 not known */
+    uint32_t full;              /* times it overflowed in the window (data dropped there) */
+    int since_start;            /* the highest exact fill since the window started, percent; -1 none */
+} pin_device_buffer_t;
+
+typedef struct {
+    uint32_t size;              /* sizeof(pin_device_buffers_t) */
+    int valid;                  /* 0: no stream yet */
+    int dv;                     /* 1: the dv image (FW3226), 0: analog (acap / araw) */
+    uint64_t window_frames;     /* the window's length */
+    uint64_t frames_in_window;  /* how much of it is filled so far (less early in a stream) */
+    pin_device_buffer_t fx2;          /* FX2 EP2 + EP6 quad buffers (4 KB): not measurable yet */
+    pin_device_buffer_t fpga_record;  /* analog: the FPGA's record FIFO (4 KB) */
+    pin_device_buffer_t fpga_cdc;     /* analog: the FPGA's clock-crossing FIFO (256 words) */
+    pin_device_buffer_t fw3226_ir;    /* dv: the FW3226's IR FIFO (4 KB) */
+} pin_device_buffers_t;
+
+PIN_API pin_status_t pin_get_device_buffers(pin_session_t *s, pin_device_buffers_t *out);
+/* A tooltip text: a heading line, then one line per buffer of the stream's image ("" when !valid). */
+PIN_API void pin_format_device_buffers(const pin_device_buffers_t *d, char *out, size_t cap);
+
 /* ---- analog controls (live, also during capture) ----------------------- */
 
 typedef enum {

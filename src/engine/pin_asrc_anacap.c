@@ -51,6 +51,8 @@
 #define STALL_END_MS   2000u    /* no data at all for this long while live: the stream stopped */
 #define REG_CODER      0x2a     /* araw: the line coder */
 #define REG_AC_STAT    0x30     /* b0 codec ready, b1 AC'97 busy, b2 BIT_CLK, b3 LLC */
+#define REG_CDC_MAX    0x34     /* the LLC-to-IFCLK FIFO's highest fill this stream, words (248 = full) */
+#define CDC_POLL_MS    1000u    /* register 34 read this often while live (docs/reference/device-buffers.md) */
 
 static uint64_t mono_ms(void)
 {
@@ -494,6 +496,7 @@ typedef struct {
     int ku_logged;                 /* the state last logged */
     pin_asrc_hostbuf_t hb;         /* for any thread (cmu) */
     int live_gain, live_gain_valid; /* the automatic video gain now, dB * 10 (cmu; counters_update) */
+    int cdc_max;                   /* register 34 at the last poll, -1 not read this stream (cmu) */
     /* counters for any thread */
     pthread_mutex_t cmu;
     pin_anacap_stats_t counters;
@@ -708,6 +711,7 @@ static pinnacle_status_t src_open(void **ctx, const pin_asrc_open_t *o, char *wh
     if (!c)
         return PINNACLE_ERR_NOT_READY;
     pthread_mutex_init(&c->cmu, NULL);
+    c->cdc_max = -1;
     c->raw = o->raw != 0;
     c->cfg = *o->cfg;
     c->policy = o->policy;
@@ -1030,6 +1034,28 @@ static int src_hostbuf(void *ctx, pin_asrc_hostbuf_t *out)
     return out->valid ? 0 : -1;
 }
 
+static int src_dev_fifo(void *ctx, int *cdc_max)
+{
+    src_t *c = ctx;
+    pthread_mutex_lock(&c->cmu);
+    *cdc_max = c->cdc_max;
+    pthread_mutex_unlock(&c->cmu);
+    return 0;
+}
+
+/* Register 34 lives in the LLC domain and is read without synchronisation (fpga-acap.md): two equal
+ * reads in a row, else not read this time. */
+static void cdc_poll(src_t *c)
+{
+    uint8_t a = 0, b = 1;
+    if (!c->hw.reg_read || c->hw.reg_read(c->hw.user, REG_CDC_MAX, &a, 1) != 0 ||
+        c->hw.reg_read(c->hw.user, REG_CDC_MAX, &b, 1) != 0 || a != b)
+        return;
+    pthread_mutex_lock(&c->cmu);
+    c->cdc_max = a;
+    pthread_mutex_unlock(&c->cmu);
+}
+
 static int src_live_gain(void *ctx, int *db10)
 {
     src_t *c = ctx;
@@ -1218,7 +1244,10 @@ static pinnacle_status_t src_run(void *ctx, const pin_asrc_sink_t *sink, pin_asr
             result = PINNACLE_ERR_USB_TRANSFER;
             break;
         }
-        uint64_t t0 = src_now(c), last_tick = 0, last_data = t0;
+        uint64_t t0 = src_now(c), last_tick = 0, last_data = t0, last_cdc = t0;
+        pthread_mutex_lock(&c->cmu);
+        c->cdc_max = -1;
+        pthread_mutex_unlock(&c->cmu);
         {
             pin_usbring_stats_t rs0;
             pin_usbring_stats(c->ring, &rs0);
@@ -1254,6 +1283,10 @@ static pinnacle_status_t src_run(void *ctx, const pin_asrc_sink_t *sink, pin_asr
                 counters_update(c);
                 if (!c->hw.replay)
                     keepup_tick(c, src_now(c));
+                if (!c->hw.replay && now - last_cdc >= CDC_POLL_MS) {
+                    last_cdc = now;
+                    cdc_poll(c);
+                }
                 if (sink->tick && sink->tick(sink->user)) {
                     c->cb_stop = 1;
                     break;
@@ -1348,6 +1381,7 @@ static const pin_asrc_ops_t g_ops = {
     .set_swdec = src_set_swdec,
     .hostbuf = src_hostbuf,
     .live_gain = src_live_gain,
+    .dev_fifo = src_dev_fifo,
 };
 
 const pin_asrc_ops_t *pin_asrc_anacap_ops(void)

@@ -46,6 +46,7 @@
 #include "../engine/pin_update.h"
 #include "../engine/pin_usb_topology.h"
 #include "../engine/pin_devsel.h"
+#include "../engine/pin_devbuf.h"
 #include "../core/pin_host_perf.h"
 #include "../core/pin_thread_boost.h"
 #include "../core/pinnacle_enum.h"
@@ -545,6 +546,46 @@ void pin_format_analog_stats(const pin_analog_stats_t *st, char *out, size_t cap
         snprintf(out + n, cap - (size_t)n, "; decoding %.1f s behind at most (host buffer %llu of %llu MB)%s",
                  st->host_lag_max_ms / 1000.0, (unsigned long long)(st->host_buffer_max >> 20),
                  (unsigned long long)(st->host_buffer_size >> 20), st->host_lost ? ", data lost" : "");
+}
+
+pin_status_t pin_get_device_buffers(pin_session_t *s, pin_device_buffers_t *out)
+{
+    WATCHED(pin_status_t, pin_session_get_device_buffers(s, out));
+}
+
+static int devbuf_line(char *out, size_t cap, int n, const char *name, const pin_device_buffer_t *b, int since)
+{
+    if (n < 0 || (size_t)n >= cap)
+        return n;
+    char t[96] = "not measurable yet";
+    if (b->known) {
+        pin_devbuf_obs_t o = { b->peak_lo, b->peak_hi, b->full };
+        pin_devbuf_peak_text(&o, t, sizeof(t));
+    }
+    int k = snprintf(out + n, cap - (size_t)n, "\n%s: %s", name, t);
+    if (k > 0 && since && b->known && b->since_start >= 0 && (size_t)(n + k) < cap)
+        k += snprintf(out + n + k, cap - (size_t)(n + k), "; highest seen %d %%", b->since_start);
+    return k < 0 ? n : n + k;
+}
+
+void pin_format_device_buffers(const pin_device_buffers_t *d, char *out, size_t cap)
+{
+    if (!out || !cap)
+        return;
+    out[0] = 0;
+    if (!d || !d->valid)
+        return;
+    int n = d->window_frames && d->frames_in_window < d->window_frames
+                ? snprintf(out, cap, "Unit buffers, last 5 minutes (%u s so far):",
+                           (unsigned)(d->frames_in_window * 300 / d->window_frames))
+                : snprintf(out, cap, "Unit buffers, last 5 minutes:");
+    if (d->dv) {
+        n = devbuf_line(out, cap, n, "FireWire chip (FW3226) receive FIFO", &d->fw3226_ir, 0);
+    } else {
+        n = devbuf_line(out, cap, n, "FPGA record FIFO", &d->fpga_record, 0);
+        n = devbuf_line(out, cap, n, "FPGA clock-crossing FIFO", &d->fpga_cdc, 1);
+    }
+    devbuf_line(out, cap, n, "USB chip (FX2) buffers", &d->fx2, 0);
 }
 
 int pin_playout_available(const char *device_id, char *why, size_t why_cap)

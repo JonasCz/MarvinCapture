@@ -58,6 +58,7 @@ pin_status_t pin_session_set_sync_mode(pin_session_t *s, pin_sync_mode_t mode);
 pin_status_t pin_session_get_analog_conceal(pin_session_t *s, pin_analog_conceal_t *out);
 pin_status_t pin_session_set_analog_conceal(pin_session_t *s, const pin_analog_conceal_t *in);
 pin_status_t pin_session_get_analog_stats(pin_session_t *s, pin_analog_stats_t *out);
+pin_status_t pin_session_get_device_buffers(pin_session_t *s, pin_device_buffers_t *out);
 /* The mode's image on the unit (pinnacle_bringup_ensure: kept when it runs already, checked by its
  * registers 00-03, else loaded by pinnacle_bringup_load from the session's image directories: the
  * firmware dir, the settings' Paths/firmware_dir, firmware/ next to the library and the program, a

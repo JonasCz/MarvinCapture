@@ -534,3 +534,35 @@ public unsafe struct PinScriptSettings
         return l;
     }
 }
+
+/// <summary>pin_device_buffer_t: one of the unit's buffers over the last 5 minutes (docs/reference/device-buffers.md).</summary>
+[StructLayout(LayoutKind.Sequential)]
+public struct PinDeviceBuffer
+{
+    public int Known;
+    public int PeakLo, PeakHi;
+    public uint Full;
+    public int SinceStart;
+}
+
+/// <summary>pin_device_buffers_t (pin_get_device_buffers); the text comes from Native.FormatDeviceBuffers.</summary>
+[StructLayout(LayoutKind.Sequential)]
+public unsafe struct PinDeviceBuffers
+{
+    public uint Size;
+    public int Valid;
+    public int Dv;
+    public ulong WindowFrames;
+    public ulong FramesInWindow;
+    public PinDeviceBuffer Fx2;
+    public PinDeviceBuffer FpgaRecord;
+    public PinDeviceBuffer FpgaCdc;
+    public PinDeviceBuffer Fw3226Ir;
+
+    public static PinDeviceBuffers Create()
+    {
+        var d = new PinDeviceBuffers();
+        d.Size = (uint)sizeof(PinDeviceBuffers);
+        return d;
+    }
+}

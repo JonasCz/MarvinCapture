@@ -1776,6 +1776,25 @@ static int counting(const pin_session_t *s)
     return s->sink || !capture_active(s);
 }
 
+/* The device-buffer window (pin_devbuf.h): starts over when the source kind or the frame rate
+ * changes; count = the frame counter it follows (it may restart: then it goes on from there). Returns
+ * the frame position for the next feed. Caller holds the lock. */
+static uint64_t devbuf_begin(pin_session_t *s, int kind, uint64_t count)
+{
+    int hz60 = kind == 1 ? pinnacle_std_is_60hz(s->analog_cfg.standard) : s->is_60hz;
+    if (s->devbuf_kind != kind || s->devbuf_60hz != hz60) {
+        pin_devbuf_reset(&s->devbuf, pin_devbuf_window_frames(hz60));
+        s->devbuf_kind = kind;
+        s->devbuf_60hz = hz60;
+        s->devbuf_pos = 0;
+        s->devbuf_count = count;
+    }
+    s->devbuf_pos += count >= s->devbuf_count ? count - s->devbuf_count : count;
+    s->devbuf_count = count;
+    s->devbuf_t = pin_session_now();
+    return s->devbuf_pos;
+}
+
 /* One video unit (DV frame / HDV picture / analog frame) arrived. Caller holds the lock. */
 static void count_frame(pin_session_t *s, int err, int dropped)
 {
@@ -4541,6 +4560,15 @@ static int dv_loop(pin_session_t *s, dv_ctx_t *ctx)
             return -1;
         }
         int wd = pin_dvlink_watchdog(s->dvlink);
+        if (pin_session_now() - s->devbuf_t >= 1.0) {
+            /* the FW3226 IR FIFO's overflows (9b, counted by the IR watchdog's 1 s poll) */
+            pin_dvlink_stats_t ls;
+            pin_dvlink_get_stats(s->dvlink, &ls);
+            pin_session_lock(s);
+            uint64_t pos = devbuf_begin(s, 2, s->frames);
+            pin_devbuf_feed_dv(&s->devbuf, pos, ls.wd.resyncs);
+            pin_session_unlock(s);
+        }
         if (wd > 0)
             pin_dvunits_ir_restart(ctx->units);  /* the open frame never merged across the gap */
         else if (wd < 0)
@@ -5097,6 +5125,14 @@ static int analog_tick(void *user)
     }
     if (have_hb)
         s->analog_hb = hb;
+    if (have_c && pin_session_now() - s->devbuf_t >= 1.0) {
+        int cdc = -1;
+        if (!s->asrc->dev_fifo || s->asrc->dev_fifo(s->asrc_ctx, &cdc) != 0)
+            cdc = -1;
+        uint64_t pos = devbuf_begin(s, 1, ast_c.slots);
+        pin_devbuf_feed_analog(&s->devbuf, pos, cdc, ast_c.lines_vdrop, ast_c.fpga_dropped_records,
+                               pin_devbuf_vdrop_pct(raw_c ? 864u : 1440u));
+    }
     /* The host does not keep up (pin_keepup.h): the software decoder slower than real time, or a
      * stall longer than the host buffer holds. Stopped before (or as soon as) a frame is lost, the
      * file closed and complete up to there, never silently going on with repeated frames. */
@@ -6839,6 +6875,39 @@ pin_status_t pin_session_get_analog_stats(pin_session_t *s, pin_analog_stats_t *
         out->host_lag_ms = hb.lag_ms; out->host_lag_max_ms = hb.max_lag_ms;
         out->host_lost = hb.lost; out->host_behind = hb.state;
     }
+    return PIN_OK;
+}
+
+static void devbuf_out(pin_device_buffer_t *d, const pin_devbuf_obs_t *o, int since)
+{
+    d->known = o->lo >= 0;
+    d->peak_lo = o->lo;
+    d->peak_hi = o->hi;
+    d->full = o->full;
+    d->since_start = since;
+}
+
+pin_status_t pin_session_get_device_buffers(pin_session_t *s, pin_device_buffers_t *out)
+{
+    if (!s || !out || out->size < sizeof(*out)) return PIN_ERR_ARG;
+    memset(out, 0, sizeof(*out));
+    out->size = sizeof(*out);
+    pin_devbuf_obs_t w[PIN_DEVBUF_COUNT];
+    int since[PIN_DEVBUF_COUNT];
+    pin_session_lock(s);
+    int kind = s->devbuf_kind;
+    pin_devbuf_window(&s->devbuf, w, &out->frames_in_window);
+    out->window_frames = s->devbuf.window;
+    memcpy(since, s->devbuf.since_start, sizeof(since));
+    pin_session_unlock(s);
+    if (!kind)
+        return PIN_OK;
+    out->valid = 1;
+    out->dv = kind == 2;
+    devbuf_out(&out->fx2, &w[PIN_DEVBUF_FX2], since[PIN_DEVBUF_FX2]);
+    devbuf_out(&out->fpga_record, &w[PIN_DEVBUF_REC], since[PIN_DEVBUF_REC]);
+    devbuf_out(&out->fpga_cdc, &w[PIN_DEVBUF_CDC], since[PIN_DEVBUF_CDC]);
+    devbuf_out(&out->fw3226_ir, &w[PIN_DEVBUF_IR], since[PIN_DEVBUF_IR]);
     return PIN_OK;
 }
 

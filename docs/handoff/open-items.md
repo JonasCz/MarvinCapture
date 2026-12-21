@@ -230,6 +230,18 @@ the background.
 - Assumed, not measured: the FW3226 tolerates a 48 MHz PCLK while held in PRST#; whether FX2 bit ops on IOx
   read the pins (the firmware avoids them).
 
+### Device buffer fill ([device-buffers.md](../reference/device-buffers.md))
+
+- **Owner's decision pending:** real fill levels (peak + average) need hardware changes; today the core
+  shows only bounds from overflow events and acap / araw register 34. Proposed, cheapest first: (B) the
+  record FIFO's fill quartile in packet header byte 0 b3:2 (~4-8 LEs per image, dv / acap / araw
+  rebuilds); (A) an FX2 `FIFO_STAT` op with the EP2 / EP6 NPAK high-water and average (~100 B, firmware
+  0.9, not the Deluxe); (C) register 34 clear-on-read and synchronised (~13 LEs), a record-FIFO
+  high-water register (~30 LEs, fits acap only without savings); (D) dv: the longest PCI Retry run
+  (~15 LEs) as the FW3226 IR FIFO estimate.
+- Register 34 is now read mid-stream (twice, equal reads taken): not yet run on hardware.
+- No GUI shows `pin_format_device_buffers` yet (the status bar's tooltip, being reworked).
+
 ## To-do (owner, not started)
 
 - **Full 3-D transform comb** (Transform PAL 3-D / NTSC 3-D) in the software decoder, with one frame of

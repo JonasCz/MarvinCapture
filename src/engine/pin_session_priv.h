@@ -32,6 +32,7 @@
 #include "pin_drop_log.h"
 #include "pin_playdir.h"
 #include "pin_tapeend.h"
+#include "pin_devbuf.h"
 #include "../api/pin_api.h"
 #include "../core/pinnacle_device.h"
 #include "../core/pinnacle_lock.h"
@@ -245,6 +246,13 @@ struct pin_session {
     int analog_gain_live;            /* the software decoder's automatic video gain, dB * 10 (analog_tick) */
     int analog_gain_valid;           /* analog_gain_live is current (software decoder, auto gain, running) */
     pin_asrc_hostbuf_t analog_hb;    /* the source's host buffer (analog_tick), valid when .valid */
+    /* the unit's own buffers over the last 5 minutes of frames (pin_devbuf.h; fed by analog_tick and the
+     * dv loop about once a second): kind 0 none, 1 analog, 2 dv; pos a frame position that never goes
+     * back (count = the stream counter it follows, which may restart) */
+    pin_devbuf_t devbuf;
+    int devbuf_kind, devbuf_60hz;
+    uint64_t devbuf_pos, devbuf_count;
+    double devbuf_t;
     pinnacle_analog_config_t analog_cfg;   /* as the source was opened / last changed */
     unsigned analog_width, analog_height;
 
