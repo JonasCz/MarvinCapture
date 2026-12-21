@@ -26,7 +26,9 @@
  * rewound again, and a new section opened, without end.
  *
  * A keyed unit that goes back (by more than `step`) within PIN_PLAYDIR_WINDOW_S of the last unit
- * played forward a second time in a row, or the same timecode PIN_PLAYDIR_REPEAT times in a row,
+ * played forward a second time in a row, or the same timecode for PIN_PLAYDIR_STILL_S in a row (at
+ * least PIN_PLAYDIR_REPEAT units; damaged tape can repeat one timecode for several frames while the
+ * deck plays on: 10 frames on the NV-GS17 of 2026-12-19),
  * is not tape, and neither are the keyless units after it. A frame or two back, or a repeat, is
  * still tape: damaged tape garbles its timecode, and those frames belong in the file. One step
  * back alone is tape: a new recording whose timecode was reset looks the same
@@ -43,7 +45,8 @@
 
 #define PIN_PLAYDIR_WINDOW_S 10.0
 #define PIN_PLAYDIR_RUN 3
-#define PIN_PLAYDIR_REPEAT 10   /* the same timecode this often in a row: a still frame */
+#define PIN_PLAYDIR_STILL_S 1.0  /* the same timecode this long in a row: a still frame ... */
+#define PIN_PLAYDIR_REPEAT 10    /* ... and at least this many units (HDV: GOPs) */
 
 typedef struct {
     int have;           /* a unit played forward was seen */
@@ -53,6 +56,7 @@ typedef struct {
     int rep;            /* keyed units in a row at most `step` back from the last (or the same) */
     int run;            /* keyed units not tape so far that follow each other forward */
     int64_t run_last;
+    int64_t unit_key;   /* how far the key goes from one unit to the next in forward play (0 not seen) */
     int64_t dropped;    /* units not taken since the last reset (for the log) */
 } pin_playdir_t;
 

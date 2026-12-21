@@ -18,6 +18,7 @@
 
 #include "pin_playdir.h"
 
+#include <math.h>
 #include <string.h>
 
 void pin_playdir_reset(pin_playdir_t *p)
@@ -47,6 +48,8 @@ int pin_playdir_feed(pin_playdir_t *p, int key_valid, int64_t key, double per_s,
     if (!p->dropping) {
         if (d > 0 || (double)-d > PIN_PLAYDIR_WINDOW_S * per_s) {
             /* forward, or another recording */
+            if (d > 0 && d <= step)
+                p->unit_key = d;
             p->last = key;
             p->suspect = 0;
             p->rep = 0;
@@ -55,7 +58,10 @@ int pin_playdir_feed(pin_playdir_t *p, int key_valid, int64_t key, double per_s,
         if (-d <= step) {
             /* the same timecode or a frame or two back: a garbled timecode on damaged tape is
              * still tape; the same picture over and over is a stopped deck's still frame */
-            if (++p->rep < PIN_PLAYDIR_REPEAT)
+            int64_t uk = p->unit_key > 0 ? p->unit_key : 1;
+            double still = ceil(PIN_PLAYDIR_STILL_S * per_s / (double)uk);
+            int need = still > PIN_PLAYDIR_REPEAT ? (int)still : PIN_PLAYDIR_REPEAT;
+            if (++p->rep < need)
                 return 1;
         } else if (!p->suspect) {
             /* one step back: a timecode reset at a new recording looks the same; only what

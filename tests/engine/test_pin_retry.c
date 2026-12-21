@@ -68,6 +68,8 @@ typedef struct {
     double coast_s;         /* after PLAY from winding / searching it winds on this long */
     double search_delay_s;  /* from PLAY to searching back it stands this long, sending nothing
                                (the Canon ZR85: about 3 s IN_TRANSITION) */
+    int ignore_search_play;     /* this many PLAYs sent while it searches go unanswered, and it
+                                   searches on (the NV-GS17 of 2026-12-18) */
     /* edges of recordings */
     int key_jump_at, key_jump;  /* from this frame on the timecode jumps by key_jump frames */
     int clock_jump_at;          /* from this frame on the DV recording clock is an hour later */
@@ -207,6 +209,8 @@ typedef struct {
 
 /* What the engine learned (after run()), and what it starts with (NULL: nothing). */
 static pin_retry_learned_t g_learned;
+static int g_stops;                 /* STOPs the engine sent in the last run() */
+static double g_stop_play_gap;      /* the shortest time from such a STOP to the PLAY after it */
 static const pin_retry_learned_t *g_learned_in;
 
 static int search_index(unsigned op)
@@ -234,6 +238,9 @@ static void run(tape_t *t, const pin_retry_cfg_t *cfg, out_t *o, pin_retry_stats
     double dt = 1.0 / FPS / 4;
     int failed = 0;
     double t_end = 0;
+    double stop_t = -1;
+    g_stops = 0;
+    g_stop_play_gap = 1e9;
     t->extra = t->grow;
     static inflight_t q[4096];
     int qh = 0, qt = 0;
@@ -371,7 +378,15 @@ static void run(tape_t *t, const pin_retry_cfg_t *cfg, out_t *o, pin_retry_stats
                 d.rew_t = now;
                 d.at_start = 0;
             }
+        } else if (a == PIN_RETRY_ACT_PLAY && d.state == 3 && t->ignore_search_play > 0) {
+            t->ignore_search_play--;
+            failed = 1;     /* not answered: searches on */
         } else if (a == PIN_RETRY_ACT_PLAY) {
+            if (stop_t >= 0) {
+                if (now - stop_t < g_stop_play_gap)
+                    g_stop_play_gap = now - stop_t;
+                stop_t = -1;
+            }
             /* brakes at once (or after coast_s), the picture comes later */
             double coast = 0;
             if ((d.state == 2 || d.state == 3) && t->coast_s > 0) {
@@ -393,6 +408,8 @@ static void run(tape_t *t, const pin_retry_cfg_t *cfg, out_t *o, pin_retry_stats
             d.cc = (d.cc * 7 + 5) & 15;   /* a new run starts anywhere */
         } else if (a == PIN_RETRY_ACT_STOP) {
             d.state = d.want = 0;
+            g_stops++;
+            stop_t = now;
         }
         if (t_end && now - t_end > 10 && !pin_retry_busy(r) && qh == qt) {
             pin_retry_stats_t ps;
@@ -599,6 +616,28 @@ static void test_search(void)
     g_learned_in = NULL;
     CHECK(check_complete(t, &g_out, "search learned") == 0 && st.searches == 1 && st.rewinds == 1,
           "search learned: one search, straight away");
+    tape_free(t);
+}
+
+/* PLAY during a search not answered (the deck searches on): STOP, then PLAY once the STOP was
+ * answered and STOP_SETTLE_S (0.25 s) later, not straight after it */
+static void test_search_play_unanswered(void)
+{
+    tape_t *t = tape_new(1200, 0);
+    for (int k = 600; k < 604; k++) t->trans[k] = 1;
+    t->search_rate = 8;
+    t->search_from = 2;
+    t->search_pics = 1;
+    t->ignore_search_play = 1;
+    pin_retry_cfg_t c; cfg_def(&c);
+    pin_retry_stats_t st;
+    g_learned_in = NULL;
+    run(t, &c, &g_out, &st);
+    printf("search, PLAY unanswered: %d stop(s), PLAY %.2f s after the STOP\n", g_stops,
+           g_stop_play_gap);
+    CHECK(check_complete(t, &g_out, "search play unanswered") == 0, "PLAY unanswered: spot mended");
+    CHECK(g_stops == 1, "PLAY unanswered: one STOP");
+    CHECK(g_stop_play_gap >= 0.25 && g_stop_play_gap < 1.0, "PLAY unanswered: PLAY waits 0.25 s after the STOP");
     tape_free(t);
 }
 
@@ -1163,6 +1202,7 @@ int main(void)
     test_search();
     test_preroll_learned();
     test_search_slow_start();
+    test_search_play_unanswered();
     test_search_no_pictures();
     test_search_coast();
     test_search_ignored();

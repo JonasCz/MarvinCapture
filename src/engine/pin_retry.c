@@ -51,6 +51,9 @@
 #define JOIN_MIN_S 1.0        /* the shortest join gap: one bad spot is re-read at once */
 #define JOIN_MAX_S 30.0       /* the longest one */
 #define SETTLE_S 1.0          /* learned preroll: the deck's moment to settle after PLAY */
+#define STOP_SETTLE_S 0.25    /* PLAY after a STOP: this long after the deck answered the STOP (a
+                                 PLAY right after it, the NV-GS17 of 2026-12-18, left the deck
+                                 reporting "stopped" while it played) */
 #define PREROLL_MIN_S 1.0
 #define PREROLL_REW_S 6.0     /* learned preroll before a landing was measured: REW ... */
 #define PREROLL_SEARCH_S 3.0  /* ... reverse search (DV pictures show where it is) */
@@ -126,6 +129,8 @@ struct pin_retry {
     int tc_seen;            /* the deck answered TIME CODE during this wind */
     int reseeks;
     int play_failed;
+    int stop_wait;          /* PLAY waits for the STOP before it to be answered ... */
+    double stop_done_t;     /* ... (then, 0 not yet) and STOP_SETTLE_S more */
     int tail_ok;            /* units still continue the held tape (REW not effective yet) */
     int seek_tail;          /* HDV, seeking: the GOP being read continues the held tape */
     int cand_valid;         /* seeking: the last keyed unit, which the next one must follow before
@@ -921,6 +926,8 @@ static void wind_back(pin_retry_t *r, double now, double at, int tail)
     r->cursor = -1;
     r->seek_s = 0;
     r->play_failed = 0;
+    r->stop_wait = 0;
+    r->stop_done_t = 0;
     slot_free(r->pend);
     r->pend = NULL;
     (void)now;
@@ -2120,8 +2127,16 @@ pin_retry_action_t pin_retry_tick(pin_retry_t *r, double now, const pin_retry_de
         break;
     }
 
+    if (r->act == PIN_RETRY_ACT_PLAY && r->stop_wait) {
+        /* the STOP before it: answered (nothing in flight any more), then a moment for the
+         * deck's mechanism to come to rest before PLAY */
+        if (r->stop_done_t <= 0 && d->can_send)
+            r->stop_done_t = now;
+        if (r->stop_done_t > 0 && now - r->stop_done_t >= STOP_SETTLE_S)
+            r->stop_wait = 0;
+    }
     pin_retry_action_t a = PIN_RETRY_ACT_NONE;
-    if (r->act != PIN_RETRY_ACT_NONE && d->can_send) {
+    if (r->act != PIN_RETRY_ACT_NONE && d->can_send && !(r->act == PIN_RETRY_ACT_PLAY && r->stop_wait)) {
         a = r->act;
         r->act = PIN_RETRY_ACT_NONE;
         if (a == PIN_RETRY_ACT_REW || a == PIN_RETRY_ACT_SEARCH) {
@@ -2138,7 +2153,9 @@ pin_retry_action_t pin_retry_tick(pin_retry_t *r, double now, const pin_retry_de
             r->play_t = now;
             r->last_push = now;
         } else if (a == PIN_RETRY_ACT_STOP) {
-            r->act = PIN_RETRY_ACT_PLAY;   /* PLAY follows once STOP went out */
+            r->act = PIN_RETRY_ACT_PLAY;   /* PLAY follows once STOP was answered, and settled */
+            r->stop_wait = 1;
+            r->stop_done_t = 0;
         }
     }
     release_ready(r);
