@@ -18,11 +18,12 @@
   worn tape whose decoder loses the field order, the fields are still found and kept. While the video
   decoder has lost the vertical sync (tape snow at the start of play, the gap between two recordings,
   the rolling picture of a new recording until it locks), the file shows what it makes ("pass
-  through", the default), black, or the last frame repeated: "While the sync is lost" under
-  "Additional options" on the desktop (`--unlocked pass|black|repeat` on the command line, the
-  settings file's `[Analog] unlocked`). Real pictures on a damaged stretch are kept either way.
-  Those frames are counted ("no sync" next to the frame counts, "without sync" in the capture's
-  summary), so a capture of an input without a signal does not look like a clean one.
+  through", the default) or the last frame repeated: "While the sync is lost" under
+  "Additional options" on the desktop (`--unlocked pass|repeat` on the command line, the
+  settings file's `[Analog] unlocked`; an old "black" is taken as repeat). Real pictures on a
+  damaged stretch are kept either way. Those frames are counted (in the frame counter's tooltip,
+  "without sync" in the capture's summary), so a capture of an input without a signal does not
+  look like a clean one.
 - **Playout is on the command line only** (not in the GUIs yet): `MarvinPlayoutDV FILE` sends
   DV/HDV out over FireWire (the unit as a virtual tape deck, `dvout` image), and
   `MarvinPlayoutAnalog FILE` (or `-` for stdin, `--bars` for colour bars) plays out of the analog outputs
@@ -287,9 +288,8 @@ per-PID TS continuity counters are authoritative there; see [hdv.md](reference/h
 nothing (apart from the timecode line above); `-map 0:v:0` for `.ts`. Compare
 the frame count with the wall-clock duration.
 
-For analog, the capture's frame-error counters count dropped frames: the ones
-repeated for a lost frame and the ones the device itself sent twice (bit-exact
-duplicates); a clean run shows zeros ([analog.md](reference/analog.md)).
+For analog, the capture's counters say why a frame is not a fresh, whole one (see "The frame
+counter" below); a clean run shows zeros ([analog.md](reference/analog.md)).
 
 ### Frames with error (live counters)
 
@@ -317,14 +317,39 @@ error" when:
   B pictures that use it). An audio-only gap marks that picture but does not
   spread. A stream break (rewind, pause) restarts the tracking instead of
   counting as loss.
-- **Analog**: none. A repeated frame (one the source or the USB link lost) is counted as
-  dropped only: the file gets a whole picture in its place.
+- **Analog**: up to half of its lines lost or damaged (those lines come from the frame before).
+  A frame repeated whole is counted as duplicated only (by cause, below): the file gets a whole
+  picture in its place.
 
 Verified against the repo's fixtures only (clean camera frames report zero
 errors, injected damage is detected); the live-camera behaviour of the quirk
 heuristics is untested here. The clip counters count a unit when it arrives, so
 frames held back by a pending scene cut (the split lookahead and, until the cut is
 confirmed, the hold-back FIFO: about a second) land in the previous clip.
+
+### The frame counter (status bar and tooltip)
+
+The status bar shows the counts short, numbers first (`pin_format_frames`): DV / HDV
+`61.8k frames · 45 err · 0 drop`, analog `61.8k frames · 45 err · 18 dropped · 36 duplicated`
+(dropped: thrown away to keep the frame rate steady, or refused by a too slow disk; duplicated:
+every frame repeated whole). Its tooltip (`pin_format_frames_detail`) says whose totals they are
+("Since capture start (41:12)", "Since the input was selected (3:05)", or "Last capture (ended
+14:32, 41:12 long, 3 files)": when a capture ends its totals stay as they were, nothing more is
+counted, until the next capture or input switch) and then, one line per cause:
+
+- **DV / HDV**: frames with errors (percent, and the last 5 minutes of frames: 7,500 PAL, 8,991
+  NTSC; not for HDV MOV / MKV or DV to H.264 / HEVC, whose files count their own), frames lost in
+  transfer (the computer did not read in time), frames the disk refused (only when any), and
+  the open file's counts while capturing.
+- **Analog** (each frame has one cause): without vertical sync lock (passed through, or the
+  previous frame repeated, as "While the sync is lost" says); lost in transfer; more than half of
+  the lines lost or damaged (previous frame repeated); up to half (those lines from the previous
+  frame); dropped / duplicated to keep the frame rate steady (a frame slot with no frame and no
+  data lost meanwhile: the source runs slow or the decoder lost the frame). Then the source's
+  speed against nominal and the audio lost in transfer in ms (its gaps are bridged or faded,
+  [analog-engine.md](reference/analog-engine.md)).
+
+The fields are in `pin_status_snapshot_t` ("Frame counters by cause").
 
 ### Sizes and time left (live)
 

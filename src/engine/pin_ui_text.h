@@ -48,6 +48,10 @@ void pin_ui_format_play_time(double seconds, double total, char *out, size_t cap
 /* n with ',' thousands separators: "1,234,567". */
 void pin_ui_format_count(uint64_t n, char *out, size_t cap);
 
+/* n short, for the status bar and its tooltip: "999", "1.2k", "61.8k", "123k", "1.2M", "45.6M"
+ * (one decimal below 100 of a unit, rounded to the nearest). */
+void pin_ui_format_count_short(uint64_t n, char *out, size_t cap);
+
 /* One number higher than the highest "<name>-<digits>.<ext>" file in the directory of
  * `path` (see pin_next_file_number()). exts: the extensions (no dot) a trailing
  * ".ext" of path's name is stripped for; may be NULL with n_exts 0. */

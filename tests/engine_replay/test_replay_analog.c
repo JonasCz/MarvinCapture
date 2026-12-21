@@ -238,11 +238,14 @@ int main(void)
     memset(&ci, 0, sizeof(ci));
     ci.size = sizeof(ci);
     CHECK(pin_get_control(s, PIN_CTL_UNLOCKED, &ci) == PIN_OK && ci.value == 0 && ci.enabled);
-    CHECK(pin_set_control(s, PIN_CTL_UNLOCKED, 2) == PIN_OK);
+    CHECK(pin_set_control(s, PIN_CTL_UNLOCKED, 1) == PIN_OK);
     CHECK(pin_get_analog_conceal(s, &cp) == PIN_OK && cp.unlocked == PIN_CONCEAL_REPEAT);
+    /* black is no longer a choice: a caller that asks for it gets repeat */
+    CHECK(pin_set_control(s, PIN_CTL_UNLOCKED, 0) == PIN_OK);
     cp.unlocked = PIN_CONCEAL_BLACK;
     CHECK(pin_set_analog_conceal(s, &cp) == PIN_OK);
     CHECK(pin_get_control(s, PIN_CTL_UNLOCKED, &ci) == PIN_OK && ci.value == 1);
+    CHECK(pin_get_analog_conceal(s, &cp) == PIN_OK && cp.unlocked == PIN_CONCEAL_REPEAT);
     {
         /* a caller from before the field: its shorter struct is taken, the choice kept */
         pin_analog_conceal_t old = cp;

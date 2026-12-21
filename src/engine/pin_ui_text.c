@@ -69,6 +69,31 @@ void pin_ui_format_play_time(double seconds, double total, char *out, size_t cap
         snprintf(out, cap, "%ld:%02ld", s / 60, s % 60);
 }
 
+void pin_ui_format_count_short(uint64_t n, char *out, size_t cap)
+{
+    if (!out || !cap)
+        return;
+    if (n < 1000) {
+        snprintf(out, cap, "%llu", (unsigned long long)n);
+        return;
+    }
+    static const char unit[] = { 'k', 'M', 'G', 'T' };
+    uint64_t div = 1000;
+    for (unsigned u = 0; u < sizeof(unit); u++, div *= 1000) {
+        uint64_t tenths = (n + div / 20) / (div / 10);   /* n / div in tenths, rounded */
+        if (tenths < 1000) {
+            snprintf(out, cap, "%llu.%llu%c", (unsigned long long)(tenths / 10),
+                     (unsigned long long)(tenths % 10), unit[u]);
+            return;
+        }
+        uint64_t whole = (n + div / 2) / div;
+        if (whole < 1000 || u + 1 == sizeof(unit)) {
+            snprintf(out, cap, "%llu%c", (unsigned long long)whole, unit[u]);
+            return;
+        }
+    }
+}
+
 void pin_ui_format_count(uint64_t n, char *out, size_t cap)
 {
     if (!out || !cap)

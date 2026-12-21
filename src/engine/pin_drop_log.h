@@ -39,7 +39,7 @@ typedef enum {
     PIN_DROP_UNPARSED,     /* DV: a unit of neither 10 nor 12 DIF sequences, no file takes it */
     PIN_DROP_HDV_GATE,     /* HDV: a picture before a file's first sequence header, after a format change */
     PIN_DROP_ANALOG_SHORT, /* analog: a frame that came short (records lost on USB / in the FPGA), repeated */
-    PIN_DROP_ANALOG_DUP,   /* analog: the device sent the same frame twice */
+    PIN_DROP_ANALOG_LOST,  /* analog: no frame for the slot, records / packets were lost on the way meanwhile */
     PIN_DROP_ANALOG_MISSING, /* analog: the decoder made no frame (the counter ran on), repeated */
     PIN_DROP_ANALOG_SIGNAL,  /* analog: the same, where the source's sync changed (pin_signal_gap.h) */
     PIN_DROP_ANALOG_DAMAGED, /* analog: too many rows missing / bad at the source (no transport loss), repeated */

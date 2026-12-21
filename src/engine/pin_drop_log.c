@@ -29,7 +29,7 @@ const char *pin_drop_cause_text(pin_drop_cause_t cause)
     case PIN_DROP_UNPARSED:     return "arrived cut apart";
     case PIN_DROP_HDV_GATE:     return "lost waiting for an HDV sequence header";
     case PIN_DROP_ANALOG_SHORT: return "repeated because the frame came short";
-    case PIN_DROP_ANALOG_DUP:   return "repeated by the device";
+    case PIN_DROP_ANALOG_LOST:  return "repeated because the frame was lost in transfer";
     case PIN_DROP_ANALOG_MISSING: return "repeated because the decoder made no frame";
     case PIN_DROP_ANALOG_SIGNAL:  return "repeated where the signal changed";
     case PIN_DROP_ANALOG_DAMAGED: return "repeated because too much of the frame was damaged at the source";
@@ -68,9 +68,9 @@ const char *pin_drop_hint(pin_drop_cause_t cause, int prev_tape_err)
     case PIN_DROP_ANALOG_DAMAGED:
         return "Every record came over USB, but the video decoder gave too few good lines for the frame "
                "(a worn tape, a dropout over the vertical sync, VCR tracking); not a USB problem.";
-    case PIN_DROP_ANALOG_DUP:
-        return "The device's video decoder lost a frame: usually an unstable source (VCR tracking, a "
-               "worn tape, a weak signal).";
+    case PIN_DROP_ANALOG_LOST:
+        return "Data was lost on the way: the computer did not read from the USB in time (see the "
+               "host buffer and USB thread lines in the log).";
     default:
         return "";
     }

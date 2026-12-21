@@ -81,8 +81,8 @@ int main(void)
     /* what an unlocked decoder's frames show: both decoders, pass through by default, no patch */
     CHECK(pin_controls_from_option("unlocked", &c) && c == PIN_CTL_UNLOCKED, "unlocked option");
     CHECK(pin_controls_desc(PIN_CTL_UNLOCKED)->def == 0, "unlocked: pass by default");
-    CHECK(pin_controls_parse_value(PIN_CTL_UNLOCKED, "repeat", &v) && v == 2, "unlocked repeat");
-    CHECK(pin_controls_parse_value(PIN_CTL_UNLOCKED, "Black", &v) && v == 1, "unlocked black");
+    CHECK(pin_controls_parse_value(PIN_CTL_UNLOCKED, "repeat", &v) && v == 1, "unlocked repeat");
+    CHECK(!pin_controls_parse_value(PIN_CTL_UNLOCKED, "black", &v), "unlocked: no black any more");
     CHECK(!pin_controls_parse_value(PIN_CTL_UNLOCKED, "patch", &v), "unlocked: no patch");
 
     /* the option lists of the two decoders */

@@ -70,7 +70,7 @@ int main(void)
     /* a short buffer is cut, terminated */
     memset(&c, 0, sizeof(c));
     c.n[PIN_DROP_ANALOG_SHORT] = 12;
-    c.n[PIN_DROP_ANALOG_DUP] = 3;
+    c.n[PIN_DROP_ANALOG_LOST] = 3;
     char small[16];
     memset(small, 'x', sizeof(small));
     CHECK(pin_drop_summary(&c, small, sizeof(small)) == 15, "total with a short buffer");
@@ -85,6 +85,7 @@ int main(void)
     /* a frame repeated for rows the source never gave (every record came): not the USB bus */
     CHECK(strstr(pin_drop_hint(PIN_DROP_ANALOG_DAMAGED, 0), "not a USB problem") != NULL, "damaged: not USB");
     CHECK(strstr(pin_drop_hint(PIN_DROP_ANALOG_SHORT, 0), "USB") != NULL, "short: USB");
+    CHECK(strstr(pin_drop_hint(PIN_DROP_ANALOG_LOST, 0), "USB") != NULL, "lost in transfer: USB");
     memset(&c, 0, sizeof(c));
     c.n[PIN_DROP_ANALOG_SIGNAL] = 3;
     c.n[PIN_DROP_ANALOG_MISSING] = 1;

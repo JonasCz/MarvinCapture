@@ -67,8 +67,8 @@ Analog input (-i svideo | composite) signal path
 Analog: decoder
   --decoder hardware|software
                            hardware (default): the decoder chip (SAA7113) makes the picture. software: the raw capture image (araw) sends the raw samples and this program decodes them, with line and frame time base correction, also through a tape's damaged or missing vertical sync (PAL and NTSC, S-Video and composite; needs the marvindecode library next to the core; not on phones). Where the software decoder cannot run (PAL-M, PAL-N, PAL-60, NTSC 4.43, NTSC-J, SECAM, no library) the hardware decoder is used and the log says why. If this computer cannot decode in real time (a host buffer rides out stalls of about 3 s), a capture stops before a frame is lost, exit 4, and says so: use the hardware decoder then. Given before the first action, the input comes up on the chosen decoder at once
-  --unlocked pass|black|repeat
-                           [both] what the file shows while the video decoder has lost the vertical sync (tape snow, the gap between two recordings, the rolling picture of a new recording until the decoder locks): pass (default) keeps what the decoder made, black, or repeat the last frame. Pictures on a damaged stretch of tape are kept either way. The default comes from the settings file's [Analog] unlocked
+  --unlocked pass|repeat
+                           [both] what the file shows while the video decoder has lost the vertical sync (tape snow, the gap between two recordings, the rolling picture of a new recording until the decoder locks): pass (default) keeps what the decoder made, repeat shows the last frame instead. Pictures on a damaged stretch of tape are kept either way. The default comes from the settings file's [Analog] unlocked
 
 Analog: picture and sound (both decoders unless marked):
   --brightness N           [both] 0 to 255 (default 128)
@@ -179,7 +179,7 @@ What a frame shows when parts of it are lost (lost USB packets, damaged lines) f
 settings file's `[Analog]` keys: `conceal_heavy_percent` (50: more than this share of rows bad
 counts as heavy), `conceal_light` (patch: the bad rows from the frame before), `conceal_heavy`
 (repeat: the frame before whole), `conceal_missing` (repeat), `conceal_novideo` (black); each one
-of `patch`, `repeat`, `black`, `pass`. `unlocked` (pass, black or repeat; default pass) is what frames
+of `patch`, `repeat`, `black`, `pass`. `unlocked` (pass or repeat; default pass) is what frames
 show while the video decoder has lost the vertical sync (tape snow, no sync between recordings, a
 rolling picture): the default of `--unlocked`.
 

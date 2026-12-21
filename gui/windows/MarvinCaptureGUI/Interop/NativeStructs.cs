@@ -388,6 +388,22 @@ public unsafe struct PinStatusSnapshot
     public ulong FramesUnlocked;
     public ulong ClipFramesUnlocked;
     public int VideoUnlocked;
+    // Appended later: frame counters by cause, the 5-minute error window, the frozen totals after a
+    // capture (pin_api.h "Frame counters by cause"). pin_format_frames_detail() shows them.
+    public ulong FramesUnlockedRepeated;
+    public ulong FramesLostTransfer;
+    public ulong FramesDupRate;
+    public ulong FramesRateDropped;
+    public ulong AudioFillSamples;
+    public ulong AudioLongGaps;
+    public double SourceSpeed;
+    public ulong WindowFrames;
+    public ulong WindowFramesError;
+    public uint WindowSize;
+    public int WindowValid;
+    public int CountersFrozen;
+    public double CountersAgeS;
+    public long CaptureEndTime;
 
     public string CameraName { get { fixed (byte* p = CameraNameBuf) return Utf8Fixed.Get(p, 96); } }
 

@@ -20,7 +20,7 @@ What a frame shows when parts of it are lost (lost USB packets, damaged lines) f
 settings file's `[Analog]` keys: `conceal_heavy_percent` (50: more than this share of rows bad
 counts as heavy), `conceal_light` (patch: the bad rows from the frame before), `conceal_heavy`
 (repeat: the frame before whole), `conceal_missing` (repeat), `conceal_novideo` (black); each one
-of `patch`, `repeat`, `black`, `pass`. `unlocked` (pass, black or repeat; default pass) is what frames
+of `patch`, `repeat`, `black`, `pass`. `unlocked` (pass or repeat; default pass) is what frames
 show while the video decoder has lost the vertical sync (tape snow, no sync between recordings, a
 rolling picture): the default of `--unlocked`.
 

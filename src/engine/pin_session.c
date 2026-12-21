@@ -1756,6 +1756,13 @@ static void reset_frame_counters(pin_session_t *s)
     s->frames_error = 0;
     s->clip_frames = s->clip_frames_error = s->clip_frames_dropped = s->clip_write_dropped = 0;
     s->frames_unlocked = s->clip_frames_unlocked = 0;
+    s->frames_unlocked_rep = s->frames_lost_transfer = s->frames_dup_rate = s->frames_rate_dropped = 0;
+    s->audio_fill_total = s->audio_jumps_total = 0;
+    s->counters_frozen = 0;
+    s->counters_t0 = pin_session_now();
+    memset(s->errwin_f, 0, sizeof(s->errwin_f));
+    memset(s->errwin_e, 0, sizeof(s->errwin_e));
+    s->errwin_head = 0;
     s->sinkf_error = s->sinkf_repeated = 0;
     s->err_video_blocks = s->err_audio_blocks = s->err_missing_blocks = 0;
     memset(&s->drops, 0, sizeof(s->drops));
@@ -1769,11 +1776,12 @@ static void reset_frame_counters(pin_session_t *s)
 
 /* Whether what arrives now counts. During a capture only what has a file to go to does (not
  * what arrives between two passes, during a rewind, or before the file opens); with no capture
- * running everything does, so the totals say what the input brings (since the last capture or input switch).
- * Caller holds the lock. */
+ * running everything does, so the totals say what the input brings since it was selected; once a
+ * capture has ended nothing does: its totals stay as they were (counters_frozen) until the next
+ * capture or input switch. Caller holds the lock. */
 static int counting(const pin_session_t *s)
 {
-    return s->sink || !capture_active(s);
+    return s->sink || (!capture_active(s) && !s->counters_frozen);
 }
 
 /* The device-buffer window (pin_devbuf.h): starts over when the source kind or the frame rate
@@ -1809,6 +1817,13 @@ static void count_frame(pin_session_t *s, int err, int dropped)
         s->captured_s += unit_seconds(s);
     if (err) { s->frames_error++; s->clip_frames_error++; }
     if (dropped) { s->frames_dropped++; s->clip_frames_dropped++; }
+    /* the rolling window of the last frames (pin_status_snapshot_t.window_frames) */
+    if (s->errwin_f[s->errwin_head] >= PIN_ERRWIN_BUCKET) {
+        s->errwin_head = (s->errwin_head + 1) % PIN_ERRWIN_BUCKETS;
+        s->errwin_f[s->errwin_head] = s->errwin_e[s->errwin_head] = 0;
+    }
+    s->errwin_f[s->errwin_head]++;
+    if (err) s->errwin_e[s->errwin_head]++;
 }
 
 /* Frames that are not in the output at all (lost in transit, a DV unit no sink can take, an HDV
@@ -3230,6 +3245,8 @@ static void capture_report_end(pin_session_t *s, pin_stop_reason_t why, const ch
     s->open_fail_pending = 0;
     s->stop_reason = why;
     s->stop_captured_s = captured_seconds(s);
+    s->counters_frozen = 1;     /* the totals stay the capture's until the next capture / input */
+    s->capture_end_time = (int64_t)time(NULL);
     /* no unit reached any file (they are closed by now): there is nothing to keep */
     s->stop_no_video = s->units_total == 0;
     int say_no_video = s->stop_no_video && !pin_stop_abnormal(why);
@@ -4744,19 +4761,6 @@ static void analog_missing(pin_session_t *s, int n, int d)
         log_drop(s, PIN_DROP_ANALOG_MISSING, (uint64_t)d, NULL, NULL);
 }
 
-/* Every pixel the decoder's black (Y 0x10, Cb / Cr 0x80). Without a signal and with the field
- * rate fixed at 60 Hz the SAA7113 sends exactly that, frame after frame (at 50 Hz it sends noise):
- * those bit-exact repeats are not lost frames (analog_video_cb()). */
-static int yuyv_is_black(const pin_asrc_frame_t *f)
-{
-    const uint8_t *p = f->yuyv;
-    size_t n = (size_t)f->width * f->height * 2;
-    for (size_t i = 0; i < n; i += 2)
-        if (p[i] != 0x10 || p[i + 1] != 0x80)
-            return 0;
-    return 1;
-}
-
 static int analog_video_cb(const pin_asrc_frame_t *f, void *user)
 {
     analog_ctx_t *ctx = user;
@@ -4813,28 +4817,43 @@ static int analog_video_cb(const pin_asrc_frame_t *f, void *user)
         /* a repeated frame is a dropped one, and so is one the device sent twice (a bit-exact
          * duplicate of the frame before: the decoder or FPGA lost the frame and repeated), but not
          * the decoder's flat black while it has no signal: that is the same every frame */
-        int lost = f->repeated || (f->duplicate && !(!has_signal && yuyv_is_black(f)));
+        /* a repeated frame is a dropped one */
+        int lost = f->repeated;
         /* One the decoder never made (the device's counter ran on, nothing arrived): at a change
          * of the source's sync or not, which may be known only once the next status polls are
          * in (analog_tick()); its cause is logged then. */
         int missing = f->repeated && !f->received;
         /* a stand-in is dropped only, not "with error": what the file gets is a whole, good
          * picture (the one before it). A fresh frame with rows patched from the frame before (or
-         * shown as received) is one with errors (the concealment policy, pin_anacap.h). */
-        count_frame(s, f->damaged && !lost, lost);
-        if (f->unlocked && counting(s)) {   /* in the file as the unlocked policy made it */
-            s->frames_unlocked++;
-            s->clip_frames_unlocked++;
+         * shown as received) is one with errors (the concealment policy, pin_anacap.h). One that
+         * came while the decoder was unlocked is counted as that only (each frame has one cause). */
+        int c = counting(s);
+        count_frame(s, f->damaged && !lost && !f->unlocked, lost);
+        if (f->unlocked) {                  /* in the file as the unlocked policy made it */
+            if (c) {
+                s->frames_unlocked++;
+                s->clip_frames_unlocked++;
+                if (f->repeated) s->frames_unlocked_rep++;
+            }
+        } else if (missing) {
+            /* no frame for the slot: data lost on the way meanwhile, or none came (the source
+             * runs slow, the decoder lost the frame): repeated to keep the rate */
+            if (c) {
+                if (f->lost_in_transport) s->frames_lost_transfer++;
+                else s->frames_dup_rate++;
+            }
+        } else if (f->repeated && f->received && c) {
+            s->frames_damaged++;            /* ...because too much of it was lost or damaged */
         }
-        if (f->repeated && f->received && counting(s)) s->frames_damaged++; /* ...because it arrived short */
-        if (missing) {
+        if (missing && !f->unlocked && f->lost_in_transport) {
+            log_drop(s, PIN_DROP_ANALOG_LOST, 1, NULL, NULL);
+        } else if (missing) {
             int r = pin_siggap_missing(&ctx->gap, pin_session_now());
             analog_missing(s, r > 0, r < 0);
         } else if (lost) {
             /* a frame repeated for its missing / damaged rows: the USB transfer's doing only if
              * records were lost on the way; otherwise the source gave none (tape, sync) */
-            pin_drop_cause_t cause = !f->repeated ? PIN_DROP_ANALOG_DUP
-                                   : f->lost_in_transport ? PIN_DROP_ANALOG_SHORT : PIN_DROP_ANALOG_DAMAGED;
+            pin_drop_cause_t cause = f->lost_in_transport ? PIN_DROP_ANALOG_SHORT : PIN_DROP_ANALOG_DAMAGED;
             log_drop(s, cause, 1, NULL, cause == PIN_DROP_ANALOG_SHORT ? "it arrived short" : NULL);
         }
     }
@@ -5103,6 +5122,20 @@ static int analog_tick(void *user)
     if (have_gain)
         s->analog_gain_live = live_gain;
     if (have_c) {
+        /* the stream's own counters start again with each stream; the session's totals add what
+         * came since the last tick while they count */
+        uint64_t drop = ast_c.frames_extra + ast_c.frames_late;
+        uint64_t dd = drop >= s->ana_seen_drop ? drop - s->ana_seen_drop : drop;
+        uint64_t df = ast_c.audio_fill >= s->ana_seen_fill ? ast_c.audio_fill - s->ana_seen_fill : ast_c.audio_fill;
+        uint64_t dj = ast_c.audio_jumps >= s->ana_seen_jumps ? ast_c.audio_jumps - s->ana_seen_jumps : ast_c.audio_jumps;
+        s->ana_seen_drop = drop;
+        s->ana_seen_fill = ast_c.audio_fill;
+        s->ana_seen_jumps = ast_c.audio_jumps;
+        if (counting(s)) {
+            s->frames_rate_dropped += dd;
+            s->audio_fill_total += df;
+            s->audio_jumps_total += dj;
+        }
         s->analog_stats = ast_c;
         s->analog_stats_valid = 1;
         analog_unlock_log(ctx, &ast_c, unlocked_conceal(SW_OPT(s, PIN_CTL_UNLOCKED)));
@@ -5252,15 +5285,17 @@ static pin_anacap_conceal_t conceal_word(const char *w, pin_anacap_conceal_t def
     return def;
 }
 
-/* PIN_CTL_UNLOCKED's value <-> the policy's strategy (pass, black, repeat) */
+/* PIN_CTL_UNLOCKED's value <-> the policy's strategy: 0 pass, 1 repeat. Black is no longer a
+ * choice (owner 2026-12-21): a value saved when it was (1 black, 2 repeat) hides the picture
+ * too, as repeat. */
 static pin_anacap_conceal_t unlocked_conceal(int v)
 {
-    return v == 1 ? PIN_ANACAP_C_BLACK : v == 2 ? PIN_ANACAP_C_REPEAT : PIN_ANACAP_C_PASS;
+    return v >= 1 ? PIN_ANACAP_C_REPEAT : PIN_ANACAP_C_PASS;
 }
 
 static int unlocked_ctl(pin_anacap_conceal_t c)
 {
-    return c == PIN_ANACAP_C_BLACK ? 1 : c == PIN_ANACAP_C_REPEAT ? 2 : 0;
+    return c == PIN_ANACAP_C_PASS ? 0 : 1;
 }
 
 /* The policy the source gets: the concealment rules, the unlocked choice from its control
@@ -5272,8 +5307,8 @@ static pin_anacap_policy_t session_policy_locked(const pin_session_t *s)
     return p;
 }
 
-/* ... and [Analog] unlocked = pass | black | repeat (the decoder vertically unlocked: the
- * default of PIN_CTL_UNLOCKED; owner 2026-12-19: pass) */
+/* ... and [Analog] unlocked = pass | repeat (the decoder vertically unlocked: the default of
+ * PIN_CTL_UNLOCKED; owner 2026-12-19: pass; an old "black" is taken as repeat) */
 static void conceal_from_settings(pin_anacap_policy_t *p)
 {
     pin_anacap_policy_default(p);
@@ -5291,10 +5326,12 @@ static void conceal_from_settings(pin_anacap_policy_t *p)
         p->novideo = conceal_word(pin_settings_get_string(&st, "Analog", "conceal_novideo", ""), p->novideo);
         const char *u = pin_settings_get_string(&st, "Analog", "unlocked", "");
         if (u && u[0]) {
-            if (!strcasecmp(u, "pass") || !strcasecmp(u, "black") || !strcasecmp(u, "repeat"))
+            if (!strcasecmp(u, "pass") || !strcasecmp(u, "repeat"))
                 p->unlocked = conceal_word(u, p->unlocked);
+            else if (!strcasecmp(u, "black"))
+                p->unlocked = PIN_ANACAP_C_REPEAT;
             else
-                pin_logf(PIN_LOG_WARN, "session: [Analog] unlocked \"%s\" unknown (pass, black, repeat)\n", u);
+                pin_logf(PIN_LOG_WARN, "session: [Analog] unlocked \"%s\" unknown (pass, repeat)\n", u);
         }
     }
     pin_settings_free(&st);
@@ -6406,6 +6443,7 @@ pin_status_t pin_session_open(const char *device_id, pin_session_t **out)
     if (!s)
         return PIN_ERR_NOMEM;
     s->est_left_shown = -1;
+    s->counters_t0 = pin_session_now();
     pin_str_copy(s->device_id, sizeof(s->device_id), resolved);
     s->opened_by_id = pin_devsel_is_explicit_id(device_id);
     s->is_replay = strncmp(resolved, "replay:", 7) == 0;
@@ -6809,7 +6847,8 @@ pin_status_t pin_session_set_analog_conceal(pin_session_t *s, const pin_analog_c
     s->conceal.missing = (pin_anacap_conceal_t)in->missing;
     s->conceal.novideo = (pin_anacap_conceal_t)in->novideo;
     if (has_unl) {
-        s->conceal.unlocked = (pin_anacap_conceal_t)in->unlocked;
+        /* pass or repeat; black is no longer a choice for it: hidden as repeat */
+        s->conceal.unlocked = in->unlocked == PIN_CONCEAL_PASS ? PIN_ANACAP_C_PASS : PIN_ANACAP_C_REPEAT;
         s->sw_opts[PIN_CTL_UNLOCKED - PIN_CTL_DECODER] = unlocked_ctl(s->conceal.unlocked);
     }
     /* READY on an analog input: the stream restarts with it (as for a standard change) */
@@ -7274,6 +7313,26 @@ pin_status_t pin_session_capture_stop(pin_session_t *s, pin_stop_deck_t stop_dec
 }
 
 /* The whole snapshot, into a zeroed *out. Caller holds the lock. */
+/* The rolling window of the last 5 minutes of frames (counted in frames, so a pause or a rewind
+ * does not shorten it): the newest buckets back until they hold that many. valid 0 when the file
+ * counts its frames with error itself (HDV MOV / MKV, DV to H.264 / HEVC): those are not in the
+ * buckets. */
+static void frame_window(const pin_session_t *s, pin_status_snapshot_t *out, int valid)
+{
+    uint32_t want = s->is_60hz ? 8991u : 7500u;   /* 300 s at 29.97 / 25 frames per second */
+    uint64_t f = 0, e = 0;
+    unsigned h = s->errwin_head;
+    for (unsigned i = 0; i < PIN_ERRWIN_BUCKETS && f < want; i++) {
+        unsigned b = (h + PIN_ERRWIN_BUCKETS - i) % PIN_ERRWIN_BUCKETS;
+        f += s->errwin_f[b];
+        e += s->errwin_e[b];
+    }
+    out->window_size = want;
+    out->window_frames = f;
+    out->window_frames_error = e;
+    out->window_valid = valid;
+}
+
 static void status_fill_locked(pin_session_t *s, pin_status_snapshot_t *out)
 {
     memset(out, 0, sizeof(*out));
@@ -7287,6 +7346,16 @@ static void status_fill_locked(pin_session_t *s, pin_status_snapshot_t *out)
     out->frames_unlocked = s->frames_unlocked;
     out->clip_frames_unlocked = s->clip_frames_unlocked;
     out->video_unlocked = s->input != PIN_INPUT_DV && s->video_unlocked;
+    out->frames_unlocked_repeated = s->frames_unlocked_rep;
+    out->frames_lost_transfer = s->frames_lost_transfer;
+    out->frames_dup_rate = s->frames_dup_rate;
+    out->frames_rate_dropped = s->frames_rate_dropped;
+    out->audio_fill_samples = s->audio_fill_total;
+    out->audio_long_gaps = s->audio_jumps_total;
+    out->source_speed = s->input != PIN_INPUT_DV && s->analog_stats_valid ? s->analog_stats.speed : 0;
+    out->counters_frozen = s->counters_frozen;
+    out->counters_age_s = s->counters_t0 > 0 ? pin_session_now() - s->counters_t0 : 0;
+    out->capture_end_time = s->capture_end_time;
     out->signal = s->signal;
     out->is_60hz = s->is_60hz;
     out->width = s->width; out->height = s->height;
@@ -7325,6 +7394,13 @@ static void status_fill_locked(pin_session_t *s, pin_status_snapshot_t *out)
              (s->file_kind == PIN_KIND_DV &&
               (s->active_format == PIN_FMT_DV_H264_MKV || s->active_format == PIN_FMT_DV_HEVC_MKV))))
             s->sink->get_status(s->sink, &fst);
+        int file_counts = (s->sink && s->sink->get_status &&
+                           ((s->file_kind == PIN_KIND_HDV &&
+                             (s->active_format == PIN_FMT_HDV_MOV || s->active_format == PIN_FMT_HDV_MKV)) ||
+                            (s->file_kind == PIN_KIND_DV &&
+                             (s->active_format == PIN_FMT_DV_H264_MKV || s->active_format == PIN_FMT_DV_HEVC_MKV)))) ||
+                          s->sinkf_error || s->sinkf_repeated;
+        frame_window(s, out, !file_counts);
         out->frames_error += s->sinkf_error + fst.frames_error;
         out->frames_dropped += s->sinkf_repeated + fst.frames_repeated;
         out->clip_frames_error += fst.frames_error;

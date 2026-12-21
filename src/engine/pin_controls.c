@@ -91,17 +91,17 @@ static const pin_control_desc_t g_ctl[PIN_CTL_COUNT] = {
                                   "colour that sits beside the outlines lines up again." },
     [PIN_CTL_SW_H_POSITION] = { "Horizontal position", -40, 40, 1, 0, PIN_CTL_KIND_SLIDER, "h-position",
                                 "Moves the picture left or right, in pixels." },
-    [PIN_CTL_UNLOCKED] = { "While the sync is lost", 0, 2, 1, 0, PIN_CTL_KIND_CHOICE, "unlocked",
+    [PIN_CTL_UNLOCKED] = { "While the sync is lost", 0, 1, 1, 0, PIN_CTL_KIND_CHOICE, "unlocked",
                            "What the file shows while the video decoder has lost the picture's vertical "
                            "sync: tape snow, the gap between two recordings, or the rolling picture of a "
                            "new recording until the decoder locks. Pass through keeps what the decoder "
-                           "made; Black and Repeat last frame hide it. Real pictures on a damaged stretch "
+                           "made; Repeat last frame hides it. Real pictures on a damaged stretch "
                            "of tape are kept either way." },
 };
 
 static const char *const g_decoder[] = { "Hardware", "Software" };
-static const char *const g_unlocked[] = { "Pass through", "Black", "Repeat last frame" };
-static const char *const g_unlocked_words[] = { "pass", "black", "repeat" };
+static const char *const g_unlocked[] = { "Pass through", "Repeat last frame" };
+static const char *const g_unlocked_words[] = { "pass", "repeat" };
 static const char *const g_decoder_words[] = { "hardware", "software" };
 
 static const char *const g_bandwidth[] = { "Narrow (620 kHz)", "Nominal (800 kHz)", "Medium (920 kHz)",
@@ -219,7 +219,7 @@ const char *pin_controls_choice_words(pin_control_t c)
     case PIN_CTL_COLOUR_LOCK:      return "auto|nominal|fast";
     case PIN_CTL_PEAKING_CENTRE:   return "4.1|3.8|2.9|2.6";
     case PIN_CTL_DECODER:          return "hardware|software";
-    case PIN_CTL_UNLOCKED:         return "pass|black|repeat";
+    case PIN_CTL_UNLOCKED:         return "pass|repeat";
     default:                       return "";
     }
 }

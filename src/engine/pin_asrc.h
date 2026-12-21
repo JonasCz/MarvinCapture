@@ -54,7 +54,6 @@ typedef struct {
     int repeated;            /* a stand-in: the previous frame again, or black */
     int black;               /* the stand-in is a black frame */
     int same_as_previous;    /* a stand-in whose pixels are those of the frame before (a reference will do) */
-    int duplicate;           /* arrived whole but bit for bit the frame before: lost upstream */
     size_t received;         /* bytes that arrived: 0 never arrived, below width*height*2 short */
     int damaged;             /* a fresh frame with rows that came damaged or not at all, shown
                               * concealed (patched from the frame before) or as received (the
@@ -89,7 +88,7 @@ typedef struct {
 } pin_asrc_sink_t;
 
 typedef struct {
-    uint64_t frames, frames_missing, frames_black, frames_truncated, frames_duplicate;
+    uint64_t frames, frames_missing, frames_black, frames_truncated;
     uint64_t audio_blocks, audio_missing, audio_short;
 } pin_asrc_stats_t;
 

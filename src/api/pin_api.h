@@ -387,8 +387,8 @@ typedef struct {
     pin_conceal_t missing;      /* no frame for the slot (REPEAT) */
     pin_conceal_t novideo;      /* sync loss: the source stopped / unplugged (BLACK) */
     pin_conceal_t unlocked;     /* the decoder vertically unlocked (snow, no sync between recordings,
-                                 * a rolling picture): PASS (default), BLACK or REPEAT; the same value
-                                 * as PIN_CTL_UNLOCKED (appended: an older, shorter struct is taken) */
+                                 * a rolling picture): PASS (default) or REPEAT (BLACK is taken as
+                                 * REPEAT); PIN_CTL_UNLOCKED (appended: an older, shorter struct is taken) */
 } pin_analog_conceal_t;
 
 /* The session's policy: the settings' [Analog] conceal_heavy_percent, conceal_light / _heavy /
@@ -439,8 +439,8 @@ typedef struct {
 
 PIN_API pin_status_t pin_get_analog_stats(pin_session_t *s, pin_analog_stats_t *out);
 /* One line for a status / log: "acap: 1500 frames, 3 concealed (120 rows patched), 2 repeated, 0
- * black; 1 sync loss; 0 USB packets lost" (no stream yet: ""), then "; N audio samples filled with
- * silence" when there are any. */
+ * black; 1 sync loss; 0 USB packets lost" (no stream yet: ""), then "; N audio samples lost and
+ * concealed" when there are any. */
 PIN_API void pin_format_analog_stats(const pin_analog_stats_t *st, char *out, size_t cap);
 
 /* How full the unit's own buffers got over the last 5 minutes, counted in frames (7,500 at 25 fps,
@@ -520,8 +520,9 @@ typedef enum {
     PIN_CTL_UNLOCKED,       /* choice: what a frame shows while the decoder is vertically unlocked (tape
                                snow, no sync between recordings, the rolling picture while it pulls in;
                                pin_anacap V_UNLOCKED): 0 pass through (default: as the decoder made it),
-                               1 black, 2 repeat the last frame. Live; default from the settings'
-                               [Analog] unlocked = pass | black | repeat; --unlocked in the CLI */
+                               1 repeat the last frame (a value 2 saved when 1 was black is taken as
+                               repeat too). Live; default from the settings' [Analog] unlocked = pass |
+                               repeat; --unlocked in the CLI */
     PIN_CTL_COUNT
 } pin_control_t;
 
@@ -1181,8 +1182,8 @@ typedef struct {
      *           including frames that repeat a neighbour for a lost picture)
      *           or played with its audio replaced by silence; it lags the
      *           picture count by a GOP or a repair;
-     *   analog: none (a repeated frame is a whole picture in the file: it is
-     *           only dropped, see below).
+     *   analog: up to half of its lines lost or damaged (taken from the frame
+     *           before); a frame repeated whole is only dropped, see below.
      * HDV data lost in transit (the 1394 block count jumped) makes the picture it
      * fell into "with error" too.
      * frames_dropped: frames whose picture is lost. Two kinds:
@@ -1342,6 +1343,43 @@ typedef struct {
     uint64_t frames_unlocked;
     uint64_t clip_frames_unlocked;
     int video_unlocked;
+    /* Appended. Frame counters by cause (totals, like `frames`; pin_format_frames_detail() shows them).
+     * Analog, each frame has one cause:
+     *   frames_unlocked             came while the decoder was unlocked; frames_unlocked_repeated of
+     *                               them the unlocked policy replaced by the frame before (REPEAT),
+     *                               the rest passed through as the decoder made them
+     *   frames_lost_transfer        no frame for the slot, and data was lost on the way meanwhile (the
+     *                               computer did not read in time): the frame before repeated
+     *   frames_dup_rate             no frame for the slot, nothing lost on the way (the source runs slow,
+     *                               the decoder lost the frame): repeated to keep the frame rate steady
+     *   frames_damaged              more than half of the frame's lines lost or damaged: repeated
+     *   frames_error                up to half lost or damaged: those lines from the frame before
+     *   frames_rate_dropped         frames thrown away to keep the frame rate steady (a second frame
+     *                               for a slot, one too late); not in `frames`
+     *   frames_dropped              every repeated frame (the sum of the repeat causes above)
+     *   audio_fill_samples          48 kHz samples filled in for audio lost on the way
+     *   audio_long_gaps             audio gaps too long to fill (more than 0.68 s)
+     *   source_speed                the source's speed against nominal (1.0), 0 = not known (live)
+     * DV / HDV: window_frames / window_frames_error the frames and frames with errors among the last
+     * window_size (5 minutes of frames, 7500 PAL / 8991 NTSC; fewer at the start); window_valid 0
+     * when the file counts its own errors (HDV MOV / MKV, DV to H.264 / HEVC): no window then.
+     * counters_frozen 1 once a capture has ended: the totals stay that capture's (nothing more is
+     * counted) until the next capture or input switch; capture_end_time its end (time(NULL)).
+     * counters_age_s: seconds since the totals started (the capture start, the input switch). */
+    uint64_t frames_unlocked_repeated;
+    uint64_t frames_lost_transfer;
+    uint64_t frames_dup_rate;
+    uint64_t frames_rate_dropped;
+    uint64_t audio_fill_samples;
+    uint64_t audio_long_gaps;
+    double source_speed;
+    uint64_t window_frames;
+    uint64_t window_frames_error;
+    uint32_t window_size;
+    int window_valid;
+    int counters_frozen;
+    double counters_age_s;
+    int64_t capture_end_time;
 } pin_status_snapshot_t;
 
 /* Non-blocking. out->size is the caller's sizeof(): a caller built against an older, shorter
@@ -2169,10 +2207,16 @@ PIN_API void pin_format_signal(const pin_status_snapshot_t *st, char *out, size_
 PIN_API int pin_preview_message(const pin_status_snapshot_t *st, int has_picture, int shown,
                                 char *out, size_t cap);
 
-/* "Frames 1,234 · 2 err · 0 drop" (dropped = frames_dropped + write_dropped; analog with frames
- * without sync " · 120 no sync" added, frames_unlocked),
- * and its multi-line tooltip: totals (since capture start while capturing, else since
- * the last capture or input switch, which both zero them), the current clip, and what counts as an error. */
+/* The status bar's frame counts, numbers first and short ("999", "1.2k", "61.8k", "123k", "1.2M"):
+ *   DV / HDV  "61.8k frames · 45 err · 0 drop" (drop = frames_dropped + write_dropped)
+ *   analog    "61.8k frames · 45 err · 18 dropped · 36 duplicated" (dropped = frames_rate_dropped +
+ *             write_dropped, duplicated = frames_dropped: every repeated frame)
+ * pin_format_frames_detail(): its multi-line tooltip, the same short counts. A heading "Since capture
+ * start (41:12)" / "Since the input was selected (3:05)" / "Last capture (ended 14:32, 41:12 long,
+ * 3 files)" (counters_frozen), then the frames by cause (pin_status_snapshot_t "Frame counters by
+ * cause"): DV / HDV with errors (percent, and the last 5 minutes while counting), lost in transfer,
+ * not written (only when any), and "This file" while a capture has one open; analog the unlocked /
+ * lost / damaged / rate lines, the source speed and the audio silence filled in ms. */
 PIN_API void pin_format_frames(const pin_status_snapshot_t *st, char *out, size_t cap);
 /* One line for the end of a capture: "Frames 1,234, with errors 2, dropped 0; 1.5 GB in 2 files"
  * (total_bytes_written, capture_files; "nothing written" when no file got video); analog frames

@@ -304,13 +304,13 @@ static void test_counters(void)
     char b[512];
     pin_status_snapshot_t st = snap(PIN_STATE_READY);
     pin_format_frames(&st, b, sizeof(b));
-    CHECK_STR(b, "Frames 0 \xc2\xb7 0 err \xc2\xb7 0 drop", "zero frames");
+    CHECK_STR(b, "0 frames \xc2\xb7 0 err \xc2\xb7 0 drop", "zero frames");
     st.frames = 1234;
     st.frames_error = 2;
     st.frames_dropped = 1;
     st.write_dropped = 1500;
     pin_format_frames(&st, b, sizeof(b));
-    CHECK_STR(b, "Frames 1,234 \xc2\xb7 2 err \xc2\xb7 1,501 drop", "frames");
+    CHECK_STR(b, "1.2k frames \xc2\xb7 2 err \xc2\xb7 1.5k drop", "frames, short counts");
 
     pin_format_capture_summary(&st, b, sizeof(b));
     CHECK_STR(b, "Frames 1,234, with errors 2, dropped 1,501; nothing written", "capture summary, no file");
@@ -374,15 +374,9 @@ static void test_counters(void)
         pin_format_status_line(&us, b, sizeof(b));
         CHECK(strstr(b, "(sync lost)") == NULL && strstr(b, "no sync 480") != NULL,
               "locked again: the count stays, the note goes");
-        pin_format_frames(&us, b, sizeof(b));
-        CHECK_STR(b, "Frames 1,234 \xc2\xb7 2 err \xc2\xb7 1,501 drop \xc2\xb7 480 no sync", "frames text");
         pin_format_capture_summary(&us, b, sizeof(b));
         CHECK_STR(b, "Frames 1,234, with errors 2, dropped 1,501, without sync 480; 110.0 MB in 3 files",
                   "summary with frames without sync");
-        us.clip_frames_unlocked = 30;
-        pin_format_frames_detail(&us, b, sizeof(b));
-        CHECK(strstr(b, "Dropped: 1,501\nWithout sync: 480\n") != NULL, "tooltip: total without sync");
-        CHECK(strstr(b, "Without sync: 30\n") != NULL, "tooltip: the clip's");
         /* a caller built before the fields: not read */
         us.size = (uint32_t)offsetof(pin_status_snapshot_t, frames_unlocked);
         pin_format_capture_summary(&us, b, sizeof(b));
@@ -397,17 +391,112 @@ static void test_counters(void)
     st.bytes_written = st.clip_bytes_written = st.total_bytes_written = 0;
     st.state = PIN_STATE_READY;
 
-    st.clip_frames = 10;
-    st.clip_frames_error = 1;
+    /* DV / HDV tooltip: no capture yet */
+    st.write_dropped = 0;
+    st.frames_dropped = 0;
+    st.counters_age_s = 185;
+    st.window_valid = 1;
+    st.window_size = 7500;
+    st.window_frames = 1234;
+    st.window_frames_error = 2;
+    pin_format_frames_detail(&st, b, sizeof(b));
+    CHECK_STR(b, "Since the input was selected (3:05)\n1.2k frames\n"
+                 "2 with errors (0.162 %) \xc2\xb7 2 in the last 5 min (0.162 %)\n"
+                 "0 lost in transfer (the computer didn't read in time)", "DV tooltip, no capture");
+    /* capturing, with a file open and frames the disk refused */
+    st.state = PIN_STATE_CAPTURING;
+    st.counters_age_s = 2472;
+    st.frames = 61800;
+    st.frames_error = 45;
+    st.window_frames = 7500;
+    st.window_frames_error = 12;
+    st.write_dropped = 3;
+    st.scene = 3;
+    st.clip_frames = 12000;
+    st.clip_frames_error = 8;
     st.clip_frames_dropped = 3;
     pin_format_frames_detail(&st, b, sizeof(b));
-    CHECK_STR(b, "Total (since the last capture or input switch)\nFrames: 1,234\nWith errors: 2\nDropped: 1,501\n\n"
-                 "Current clip\nFrames: 10\nWith errors: 1\nDropped: 3\n\n"
-                 "A frame has an error if the camera reports it was damaged,\n"
-                 "data was missing, or (HDV) it depends on a damaged picture.", "detail, idle");
-    st.state = PIN_STATE_CAPTURING;
+    CHECK_STR(b, "Since capture start (41:12)\n61.8k frames\n"
+                 "45 with errors (0.073 %) \xc2\xb7 12 in the last 5 min (0.160 %)\n"
+                 "0 lost in transfer (the computer didn't read in time)\n"
+                 "3 not written: the disk was too slow\n\n"
+                 "This file (scene 3)\n12.0k frames\n8 with errors (0.067 %)\n3 lost in transfer",
+              "DV tooltip, capturing");
+    pin_format_frames(&st, b, sizeof(b));
+    CHECK_STR(b, "61.8k frames \xc2\xb7 45 err \xc2\xb7 3 drop", "DV bar, capturing");
+    /* HDV MOV: the file counts its own errors, no window */
+    st.window_valid = 0;
     pin_format_frames_detail(&st, b, sizeof(b));
-    CHECK(strstr(b, "Total (since capture start)\n") == b, "detail, capturing");
+    CHECK(strstr(b, "45 with errors (0.073 %)\n") != NULL && strstr(b, "last 5 min") == NULL, "no window");
+    /* the capture ended: frozen, no window, no file */
+    st.window_valid = 1;
+    st.state = PIN_STATE_READY;
+    st.counters_frozen = 1;
+    st.stop_captured_s = 2472;
+    st.capture_files = 3;
+    st.capture_end_time = 0;    /* the clock time is the local one: left out here */
+    st.write_dropped = 0;
+    pin_format_frames_detail(&st, b, sizeof(b));
+    CHECK_STR(b, "Last capture (41:12 long, 3 files)\n61.8k frames\n45 with errors (0.073 %)\n"
+                 "0 lost in transfer (the computer didn't read in time)", "DV tooltip, frozen");
+    st.capture_end_time = 1766000000;
+    pin_format_frames_detail(&st, b, sizeof(b));
+    CHECK(strncmp(b, "Last capture (ended ", 20) == 0 && strstr(b, ", 41:12 long, 3 files)\n"), "frozen: the end time");
+
+    /* analog: the bar and the tooltip by cause */
+    {
+        pin_status_snapshot_t a = snap(PIN_STATE_CAPTURING);
+        a.input = PIN_INPUT_COMPOSITE;
+        a.counters_age_s = 2472;
+        a.frames = 61800;
+        a.frames_unlocked = 1204;
+        a.frames_lost_transfer = 12;
+        a.frames_damaged = 3;
+        a.frames_error = 45;
+        a.frames_rate_dropped = 18;
+        a.frames_dup_rate = 21;
+        a.frames_dropped = 36;
+        a.source_speed = 1.0004;
+        a.audio_fill_samples = 1344;
+        pin_format_frames(&a, b, sizeof(b));
+        CHECK_STR(b, "61.8k frames \xc2\xb7 45 err \xc2\xb7 18 dropped \xc2\xb7 36 duplicated", "analog bar");
+        pin_format_frames_detail(&a, b, sizeof(b));
+        CHECK_STR(b, "Since capture start (41:12)\n61.8k frames\n"
+                     "1.2k without vsync lock, passed through\n"
+                     "12 lost in transfer, previous frame repeated\n"
+                     "3 more than half of the lines lost or damaged, previous frame repeated\n"
+                     "45 up to half of the lines lost or damaged, those lines taken from the previous frame\n"
+                     "18 dropped to keep the frame rate steady\n"
+                     "21 duplicated to keep the frame rate steady\n\n"
+                     "0.04 % fast (source speed)\n"
+                     "28 ms of audio lost in transfer (gaps concealed)", "analog tooltip");
+        /* the repeat policy for unlocked video, a slow source, a short and a long silence */
+        a.frames_unlocked_repeated = 1204;
+        a.source_speed = 0.9998;
+        a.audio_fill_samples = 40;
+        a.audio_long_gaps = 1;
+        pin_format_frames_detail(&a, b, sizeof(b));
+        CHECK(strstr(b, "\n1.2k without vsync lock, previous frame repeated\n") != NULL &&
+              strstr(b, "passed through") == NULL, "unlocked: repeated");
+        CHECK(strstr(b, "\n0.02 % slow (source speed)\n0.8 ms of audio lost in transfer") != NULL, "slow, 0.8 ms");
+        CHECK(strstr(b, "\n1 audio gap longer than 0.68 s, not filled") != NULL, "a long gap");
+        a.source_speed = 0;
+        a.audio_fill_samples = 48000 * 3 / 2;
+        pin_format_frames_detail(&a, b, sizeof(b));
+        CHECK(strstr(b, "source speed") == NULL && strstr(b, "\n1.5 s of audio lost") != NULL, "speed unknown, 1.5 s");
+    }
+    /* short counts */
+    {
+        static const struct { uint64_t n; const char *s; } k[] = {
+            { 0, "0" }, { 999, "999" }, { 1000, "1.0k" }, { 1234, "1.2k" }, { 9949, "9.9k" }, { 9960, "10.0k" },
+            { 61800, "61.8k" }, { 99949, "99.9k" }, { 99950, "100k" }, { 999499, "999k" }, { 999500, "1.0M" },
+            { 1234567, "1.2M" }, { 45600000, "45.6M" }, { 123456789, "123M" },
+        };
+        for (size_t i = 0; i < sizeof(k) / sizeof(k[0]); i++) {
+            pin_ui_format_count_short(k[i].n, b, sizeof(b));
+            CHECK_STR(b, k[i].s, "short count");
+        }
+    }
 
     st = snap(PIN_STATE_READY);
     pin_format_sizes(&st, b, sizeof(b));
@@ -681,7 +770,7 @@ static void test_analog_api(void)
     st.packets_lost = 1;
     pin_format_analog_stats(&st, line, sizeof(line));
     CHECK(strncmp(line, "araw: ", 6) == 0 && strstr(line, "1 USB packet lost") &&
-          strstr(line, "48 audio samples filled with silence"), "araw, losses");
+          strstr(line, "48 audio samples lost and concealed"), "araw, losses");
     pin_format_analog_stats(&st, line, 8);
     CHECK(strlen(line) == 7, "truncated to the buffer");
 

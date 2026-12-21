@@ -149,6 +149,24 @@ struct pin_session {
                                      snow: pin_status_snapshot_t.frames_unlocked) */
     uint64_t clip_frames_unlocked; /* the same for the open file */
     int video_unlocked;           /* analog: the latest frame came while the decoder was unlocked */
+    /* analog, why a slot shows the frame before (pin_status_snapshot_t, "Frame counters by cause") */
+    uint64_t frames_unlocked_rep;   /* unlocked, the policy repeated the frame before (in frames_unlocked) */
+    uint64_t frames_lost_transfer;  /* no frame for the slot, data was lost on the way meanwhile */
+    uint64_t frames_dup_rate;       /* no frame for the slot, nothing lost: repeated to keep the rate */
+    uint64_t frames_rate_dropped;   /* frames thrown away to keep the rate (extra / late / no room) */
+    uint64_t audio_fill_total;      /* audio samples filled for lost records */
+    uint64_t audio_jumps_total;     /* audio gaps too long to fill */
+    uint64_t ana_seen_drop, ana_seen_fill, ana_seen_jumps; /* the stream's counters at the last tick */
+    /* the totals stop counting when a capture ends (pin_status_snapshot_t.counters_frozen) until
+     * the next capture or input switch; counters_t0 = when they last started */
+    int counters_frozen;
+    double counters_t0;
+    int64_t capture_end_time;       /* time(NULL) when the last capture ended */
+    /* frames and frames with errors per bucket of PIN_ERRWIN_BUCKET frames, the newest at errwin_head */
+#define PIN_ERRWIN_BUCKET 125
+#define PIN_ERRWIN_BUCKETS 73
+    uint32_t errwin_f[PIN_ERRWIN_BUCKETS], errwin_e[PIN_ERRWIN_BUCKETS];
+    unsigned errwin_head;
     uint64_t audio_write_dropped; /* audio blocks it refused (analog), logged at the end */
     /* error stats (see dv_error.h / hdv_error.h): total = since capture start
      * (or session start while not capturing), clip = since the current file
