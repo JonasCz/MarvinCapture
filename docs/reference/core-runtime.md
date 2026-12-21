@@ -25,6 +25,13 @@ Deluxe has no fallback either (not the constant FX2 RAM 0x78 GUID, not a GUID le
 `pinnacle_deluxe_guid_from_ee`). A blank Deluxe (no firmware yet) therefore lists without a serial
 until our firmware runs. The boot EEPROM is never written: no write path exists.
 
+**Listing is passive.** A device listing or serial lookup (`--list-devices`, the GUIs' device table) opens a
+unit only to identify it: no SET_CONFIGURATION to a configured unit (Linux usbfs and WinUSB send it on the
+wire even for the same value), only PROBE + INFO, GUIDs from a shared cache (`pinnacle_device.c`). Why: our
+firmware answers every SET_CONFIGURATION by raising PA3, the running image's interlock, so a listing from
+another process stopped a 700 that was playing bars (round 13 on Linux: the capture box saw "no signal").
+Re-checked: 700 playing, 3 listings and a serial lookup, the 500 still locked, 249 / 249 slots good.
+
 **Image id.** The takeover stamps the first 8 bytes of SHA-256 over the image's used bytes (INFO block
 excluded) into INFO bytes 24-31 (`pinnacle_fx2fw_image_id`; MarvinFpgaTool `fw-load` too). The firmware
 never reads INFO bytes 18-31 and returns all 32 as loaded, so the stamp needs no firmware support.
@@ -371,7 +378,9 @@ a copy that raced it is voided; the lock is priority-inheriting where the platfo
 Android API 28+). Why: the SCHED_FIFO USB thread waited in `pin_usbring_put` while the normal-priority
 consumer, preempted, held the lock during its 8 KiB copy (a priority inversion inside a completion).
 Measured on the 500, 10 min acap composite under the same host load: old ring longest in a completion
-2,938 us (2,931 us waiting for the lock), new ring 164 us (73 us lock wait). The summary shows
+2,938 us (2,931 us waiting for the lock), new ring 164 us (73 us lock wait). The same inversion is the
+likely cause of the one 27 ms completion seen on the Mac in round 13 (510, acap composite 300 s with files,
+2026-12-19) and the 3.7 ms on the Linux 500. The summary shows
 `longest put` / `of it waiting for the ring's lock`.
 
 ### Stop artefact

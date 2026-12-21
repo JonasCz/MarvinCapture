@@ -177,7 +177,7 @@ static void test_driver_check_parts(void)
           pinnacle_enum_service_state(NULL) == PINNACLE_ENUM_NO_DRIVER, "other or no driver");
 }
 
-/* --list-devices -d ID: only the unit -d names (handoff-2026-12-19 problem 11) */
+/* --list-devices -d ID: only the unit -d names (round 13: it listed every unit) */
 static void test_filter(void)
 {
     pin_device_info_t d[4];

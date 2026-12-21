@@ -16,7 +16,7 @@
  */
 
 /* anabench: the host's analog capture path at the real rate, for the phone-class decode benchmark
- * (handoff-2026-12-18 section 4.6). Standalone (no USB, no device); builds for macOS / Linux /
+ * (docs/reference/analog-engine.md#anabench). Standalone (no USB, no device); builds for macOS / Linux /
  * Windows and, with decode/analog/build-android.sh, as an Android arm64 executable to run with
  * adb. The parse path runs on one thread; the araw decompressor (pin_rawdec) on --threads workers.
  *

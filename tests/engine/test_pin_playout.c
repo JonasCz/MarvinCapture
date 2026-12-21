@@ -414,7 +414,7 @@ static void test_file(int video_first, double seconds)
     remove(path);
 }
 
-/* The OUT side fails mid-stream (handoff-2026-12-19 problem 8): the producer stops with the reason;
+/* The OUT side fails mid-stream (docs/reference/core-runtime.md#vendor-era-lessons): the producer stops with the reason;
  * an unplugged unit is PIN_ERR_UNPLUGGED, another USB failure PIN_ERR_USB. */
 static void test_out_failure(int gone)
 {

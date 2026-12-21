@@ -35,7 +35,7 @@
  *
  * acap (design 2, BT.656): frames from pin_acap's line records. A flagged line (LONG, SHORT,
  * NOEAV, ...) is a bad row under the policy, nothing more (LONG lines are to be fixed at the
- * source: handoff-2026-12-18 section 3.2); counted per flag.
+ * source: docs/reference/fpga-acap.md#long-line-diagnostics); counted per flag.
  *
  * araw (design 4, raw ADC samples): coded records are decompressed by pin_rawdec (worker threads;
  * no video knowledge there), pin_acap finds the Y / C phase; here lost records are filled

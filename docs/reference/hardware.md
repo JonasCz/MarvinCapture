@@ -41,7 +41,9 @@ it treats two PIDs alike they share a row's behaviour here.
 - **510 / 710** (`0223` / `0224`): very similar to each other — **the 510 is the 710 with the video-out
   parts not populated**. Both have an LED; whether it, too, only shows a PA1 power rail is unknown
   (owner to confirm). PA1 is treated as the power enable on all four EEPROM-booted models (one firmware
-  image; a guess for the 500 / 510 / 710).
+  image; measured on the 700 and the 500 (`fw-power cycle`, 2026-12-18), a guess for the 510 / 710).
+  The owner's rule: the 710 is supported like the 700 (same features, other board layout), the 510 like
+  the 500.
 
 The other PIDs in the vendor driver (`0x20a`, `0x20b`, `0x211`
 Pro) are not in the INF's list for this driver and are not handled.

@@ -27,7 +27,7 @@
 **How the device works** ([reference/](reference/))
 
 The app runs on our own FX2 firmware and FPGA images. Each reference page states the current truth;
-history is in the dated handoff files below.
+earlier states are in the git history.
 
 - Hardware: [reference/hardware.md](reference/hardware.md) (models, USB descriptors, endpoints);
   **[board-schematic.md](board-schematic.md)** (every chip, connection and FPGA pad, with diagrams);
@@ -51,9 +51,6 @@ history is in the dated handoff files below.
 - Tools: [reference/fpga-tool.md](reference/fpga-tool.md) (MarvinFpgaTool, the developer tool, not
   shipped); [windows-driver.md](windows-driver.md#developers) (WinUSB by hand with Zadig, driver checks).
 
-**History and open items** ([handoff/](handoff/))
+**Open items** ([handoff/](handoff/))
 
 - [handoff/open-items.md](handoff/open-items.md): everything still open, in one list.
-- Session handoffs (history, not updated): [handoff/handoff-2026-12-20.md](handoff/handoff-2026-12-20.md)
-  (previous: [12-19](handoff/handoff-2026-12-19.md), [12-18](handoff/handoff-2026-12-18.md),
-  [12-17](handoff/handoff-2026-12-17.md)). They link docs that were since folded into docs/reference.

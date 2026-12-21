@@ -15,8 +15,9 @@
  * along with this program. If not, see <https://www.gnu.org/licenses/>.
  */
 
-/* anacheck: analysis of acap / araw captures for the VCR comparison (handoff-2026-12-18 section
- * 3.3: the same tape on acap vs acap_pll, araw vs araw_pll) and the LONG-line hunt (3.2).
+/* anacheck: analysis of acap / araw captures for the VCR comparison (docs/handoff/open-items.md,
+ * acap and araw: the same tape on acap vs acap_pll, araw vs araw_pll) and the LONG-line hunt
+ * (docs/reference/fpga-acap.md#long-line-diagnostics).
  *
  * Input: the transfer dumps MarvinFpgaTool fw-acap-capture writes with --raw FILE (every bulk
  * transfer: u8 endpoint 0x82 / 0x86, 3 zero bytes, u32 LE length, the data). Each dump is run

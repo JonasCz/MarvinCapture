@@ -343,7 +343,7 @@ static void test_cli_examples(void)
           "--list-devices: the rest is not parsed");
     CHECK(sc->has_device && strcmp(sc->device, "usb:1-1") == 0 && !sc->debug, "--list-devices: -d before it applies");
     pin_script_destroy(sc);
-    /* -d and --debug apply to the listing wherever they stand (handoff-2026-12-19 problem 11) */
+    /* -d and --debug apply to the listing wherever they stand (round 13: the listing ran before --debug applied) */
     CHECK(PARSE(sc, err, "--list-devices", "--debug", "--device", "...61702907") == PIN_OK && sc->list_devices &&
           sc->debug && sc->has_device && strcmp(sc->device, "...61702907") == 0, "--list-devices --debug --device ID");
     pin_script_destroy(sc);

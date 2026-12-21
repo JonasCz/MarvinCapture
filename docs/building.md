@@ -348,6 +348,23 @@ that need the recordings skip themselves, except when the environment variable `
 set: then they fail. See [../tests/data/README.md](../tests/data/README.md), also for
 the one optional camera recording (12-bit DV audio) that ffmpeg cannot make.
 
+## Local reference material (docs/datasheets)
+
+`docs/datasheets/` is git-ignored and not redistributable: the chip data sheets (all FireWire sheets
+included), the 1394 / IEC 61883 / OHCI standards (`dv-standards/`), the PCI ones (`pci-standards/`),
+and the boot-EEPROM dumps in `fx2-eeprom/` (`ee500.bin`, `ee700.bin`, `ee510.bin`, `deluxe-42523646.bin`). The fx2fw build
+(`scripts/fx2fw-embed.sh`) needs `ee500.bin` / `ee700.bin`; the ctests that use the dumps skip without them.
+
+- Never delete, move, overwrite or commit it, and never commit a symlink to it. Worktrees link to it and
+  never commit the link. Why: on 2026-12-19 a worktree agent committed its `docs/datasheets` symlink, and
+  merging that commit replaced the main checkout's folder; git removed its contents. The path is ignored
+  as a file or a folder since (cf6c683); check every merge or checkout that touches it.
+- **Recovery:** the originals are on the MediaArchive share, `/Volumes/MediaArchive/shared_dev_temp` (the
+  dumps in its `fx2-eeprom/`); the public PDFs (standards, data sheets) can be downloaded again from their
+  publishers. A lost EEPROM dump is made again, read-only, with `MarvinFpgaTool ee-dump` on a freshly
+  replugged unit ([reference/fpga-tool.md](reference/fpga-tool.md#ee-dump-the-boot-eeprom-read-back-docsdatasheetsfx2-eeprom));
+  copy every new dump to the share too.
+
 ## Repository layout
 
 ```

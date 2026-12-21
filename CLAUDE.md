@@ -22,8 +22,8 @@ to develop on. `.claude/hooks/session-start.sh` switches cloud checkouts to `mai
 - `docs` user docs (usage, CLI, retry, building); `docs/README.md` is the index. `docs/reference` holds the current
   truth per area: hardware, `fx2-firmware`, `fpga-images` + `stream-format` + one page per image (`fpga-dv`,
   `fpga-acap`, `fpga-aplay`), `codec`, `core-runtime`, `host-1394`, `analog-engine`, deck control, HDV, playout.
-  `docs/board-schematic.md` is the board document. `docs/handoff` holds only the dated session handoffs (history,
-  never rewritten) and `open-items.md` (everything still open). `docs/logo.html` is the source of truth for the logo.
+  `docs/board-schematic.md` is the board document. `docs/handoff/open-items.md` lists everything still
+  open (earlier states are in the git history). `docs/logo.html` is the source of truth for the logo.
 - FPGA builds (Quartus 11.0), HDL sims (iverilog 12) and the FX2 firmware (SDCC 4.6, `~/.local/bin`) run on the
   Linux host (`scripts/fpga-remote.sh`, `scripts/linux-remote.sh`; both also work from Windows Git Bash). The shipped
   images are tracked in `fpga/<design>/out/` (.rbf + .rbf.lint): commit them with the regenerated manifest.
@@ -36,7 +36,7 @@ to develop on. `.claude/hooks/session-start.sh` switches cloud checkouts to `mai
 PCI standards, and the boot-EEPROM dumps (`fx2-eeprom/ee500.bin`, `ee700.bin`) that the firmware build
 and several tests need. If it is present: never delete, move, overwrite or replace it, never commit it
 or a symlink to it (a merged symlink once wiped it), and check every merge or checkout that touches the
-path. Worktrees link to it; they never commit the link. Recovery: handoff-2026-12-18.md §7.4 and
+path. Worktrees link to it; they never commit the link. Recovery: docs/building.md#local-reference-material-docsdatasheets and
 `docs/reference/fpga-tool.md` "ee-dump".
 
 ## GUI changes

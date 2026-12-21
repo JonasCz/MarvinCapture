@@ -15,7 +15,7 @@
  * along with this program. If not, see <https://www.gnu.org/licenses/>.
  */
 
-/* pin_dvrec against a model of the dv image's record rules (fpga/dv/dv_ir.v, docs/handoff/
+/* pin_dvrec against a model of the dv image's record rules (fpga/dv/dv_ir.v,
  * docs/reference/fpga-dv.md#ir-records): DV frames as IEC 61834 DIF blocks (PAL 12 x 150 and NTSC
  * 10 x 150, six blocks per 61883-2 packet, empty packets dropped by the image), HDV source packets
  * (61883-4: DBS 6, FN 3, SPH), encoded as the image does (first record full, compact while the CIP

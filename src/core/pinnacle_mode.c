@@ -24,9 +24,9 @@
 #include <string.h>
 
 /* Which image each mode takes. The same image on every model (one FPGA pinout on all boards:
- * handoff-2026-12-17 section 8.7 "The FPGA side is the same"); a model that ever needs another
+ * docs/board-schematic.md#7-model-differences); a model that ever needs another
  * image gets a model column here. Direct LLC (acap / araw) until the VCR comparison decides
- * between them and the _pll builds (handoff-2026-12-18 section 3.2-3.3). */
+ * between them and the _pll builds (docs/reference/fpga-acap.md#llc-clock-direct-or-pll1). */
 /* aplay needs the ADV717x encoder (analog_out: 700, 710 and the MovieBox Deluxe, which ran aplay on
  * hardware in round 9; the 500/510 have none): owner 2026-12-19. Phones (Android): analog capture is
  * acap only, araw (raw samples + the software Y/C decoder) is not offered (owner 2026-12-19: Android

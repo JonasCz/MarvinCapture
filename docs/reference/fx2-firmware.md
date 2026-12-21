@@ -729,8 +729,9 @@ anything but the GUID read before the takeover and `ee-dump`.
 - The rest of the 8 KB is 0xFF except the GUID block: **0x1FE8 the unit's 1394 GUID** (8 bytes, as `80 03 08`
   returns it), 0x1FF0 / 0x1FF8 two more words.
 - **700 vs 500 differ in exactly two code bytes**: 0x006A (PID low, 12 / 13) and 0x0084 (bMaxPower c8 200 mA /
-  96 150 mA); no model branch in code. 510 (0223) / 710 (0224): no dump yet
-  (`pinnacle_fx2ram_eeprom_name` returns NULL; probably one of them with its own PID / power, unmeasured).
+  96 150 mA); no model branch in code. **510 (0223): `ee510.bin` (2026-12-19) holds the 500's code**; it
+  differs from ee500 only in the PID byte (0x03), the GUID (0x1FE8-0x1FEB) and 0x1FF8-0x1FFD. 710 (0224):
+  no dump yet (`pinnacle_fx2ram_eeprom_name` names `ee710.bin`; make it with `ee-dump`).
 - `docs/datasheets/fx2-eeprom/ee700.bin` / `ee500.bin` (git-ignored, read-only) are what the fx2fw build, the
   embed check and several tests need. Recreate them read-only with `MarvinFpgaTool ee-dump FILE` on a freshly
   replugged unit ([fpga-tool.md](fpga-tool.md)).
@@ -878,4 +879,4 @@ Owner decisions with their reasons:
 | FPGA_STAMP on the 500/700 only | no code space on the Deluxe |
 
 Still open: suspend (implement real idle or leave); PA1 = power enable on the 510 / 710; the 500 ms power-cycle
-off time; the Deluxe PD4-PD7 nets and the WAKEUP pin.
+off time; the Deluxe PD4-PD7 nets (on the other models they are the FPGA loader pins) and the Deluxe WAKEUP pin.

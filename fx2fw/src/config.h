@@ -8,8 +8,8 @@
 #define FW_VERSION_MAJOR 0
 #define FW_VERSION_MINOR 8
 
-/* VARIANT_FULL = 1: ports, I2C, FPGA loader, IFCLK.  0 = "minimal" (handoff
- * 8.7 step 2): descriptors + EP0 + EP1 PROBE/ECHO/INFO only, ports and
+/* VARIANT_FULL = 1: ports, I2C, FPGA loader, IFCLK.  0 = "minimal"
+ * (docs/reference/fx2-firmware.md#variants): descriptors + EP0 + EP1 PROBE/ECHO/INFO only, ports and
  * IFCONFIG never written, no I2C code linked at all. */
 #ifndef VARIANT_FULL
 #define VARIANT_FULL 1

@@ -4,22 +4,29 @@ One list of what is still open, across the project. Each item says where it came
 lists (C9, E5, G3, ...) are kept so old notes still find them. Remove an item when it is done (say so in the
 commit). The current truth of each area is in the `docs/reference` pages linked.
 
-## Session handoff 2026-12-20
+## Owner checks and release
 
-The "Open" list of [handoff-2026-12-20.md](handoff-2026-12-20.md#4-open) (items 1-9) still applies; in
-short:
+From the session handoffs of 2026-12-17 to 2026-12-20 (since deleted; their lasting facts are in the
+reference pages).
 
-1. Owner: confirm the field-parity rule while the decoder's F flag is stuck; try the GUI device pick on
-   hardware ([core-runtime.md](../reference/core-runtime.md#windows-on-hardware): the GUI remembers the VCR
-   box usb:1-8).
-2. Windows installer not built end to end; macOS GUI changes of that session not compiled.
-3. Recording-start colour sweep at 12.7 s of the VCR capture (outside the FLL range).
-4. 30 MHz AC-link development images: a runt in the critical sample could exceed setup (never seen).
-5. aplay is full (96 % LEs, 13 / 13 M4K): anything new there needs a trim.
-6. Analog playout: 2 of 8 DV-source runs had 97-175 late lines in the first second.
-7. Cleanup E5 / C9 / C11 (below); MarvinPlayoutDV takes one file, `.dv` / `.m2t` / `.ts` only.
-8. SAA7113 lock-setting A/B with the VCR; VCR comparison acap vs acap_pll, araw vs araw_pll.
-9. Deluxe full flow, the 710, behaviour without external power.
+- **Field parity while the decoder's F flag is stuck: the owner confirms the rule** (asked 2026-12-20).
+  pin_acap follows the host's own field alternation and takes F only after 4 disagreeing field starts in a
+  row ([analog-engine.md](../reference/analog-engine.md#fields-without-a-field-start)).
+- **GUI device pick on hardware** (owner): the initial pick in the core (`pin_device_pick_initial`) makes
+  the GUIs say when the remembered unit is absent or in use instead of silently opening another; try it
+  with the remembered unit unplugged and in use ([core-runtime.md](../reference/core-runtime.md#windows-on-hardware);
+  the Windows GUI remembers the VCR box usb:1-8). Edit user settings with PowerShell: a Bash-sandbox copy of
+  settings.ini once made a false "GUI ignored last_device" report.
+- **Release not built end to end:** the Windows installer (`scripts/package-windows.ps1` downloads libwdi
+  and the WDK) was not built, its contents only checked by hand; the macOS GUI changes of 2026-12-19/20 were
+  not compiled (no Mac); Android is unchanged in behaviour. The release is the GUIs, MarvinCaptureCLI,
+  MarvinPlayoutDV and the decoder library; MarvinFpgaTool, anacheck, anabench and the round-13 scripts are
+  developer tools only (owner, 2026-12-20).
+- **Behaviour without external power** (owner, 2026-12-19): the Deluxe (self-powered, descriptor 0 mA)
+  dropped off USB mid-run when its supply was cut by accident. Check per model what a box does on USB power
+  alone (does it enumerate, what the core reports) and when the supply goes away during a capture or a
+  playout; the app should say "no power" instead of a silent drop.
+- **Deluxe full flow and the 710:** see [App integration](#app-integration).
 
 ## Code cleanup
 
@@ -61,14 +68,18 @@ Hardware checks not yet done through the app ([core-runtime.md](../reference/cor
 
 - Android: the takeover keeps the USB permission (no new prompt, no `USB_DEVICE_DETACHED`); acap capture on
   a phone at 21.6 MB/s within the 8 MB usbfs budget.
-- Deluxe through the app: RAM load + re-enumeration followed on its port path (macOS, Windows); 710 at all.
+- Deluxe through the app: RAM load + re-enumeration followed on its port path (macOS, Windows), then its
+  full flow (DV capture, analog capture, analog playout); the 710 at all (supported like the 700, the 510 like
+  the 500: owner).
 - GUID check after another driver wrote a foreign value into PCI config 70/74 (500/700: one POWER cycle +
   reload, then ours; Deluxe: refused with "replug").
 - DV read size A/B with the ZEROLENIN firmware (512 B / 4 KiB / 16 KiB at the same queued time): AV/C round
   trips with the deck stopped (`p1394: AV/C response .. in N ms`) and a 60 s capture per size.
 - DV capture through the app from a camcorder or deck (frame counts, rewind-then-PLAY, retry re-reads),
   HDV, a bus reset mid-capture (`p1394_restore_connection` with a real camera), FCP write-response timing
-  lines from a camera that writes FCP acked pending.
+  lines from a camera that writes FCP acked pending; a byte compare against a capture of the same tape by
+  another program, and an hours-long soak (DV and HDV). In round 13 one virtual-deck run had 6 damaged
+  frames early in PLAY while a hub event dropped another box off USB; it did not repeat.
 - Unplug during a capture and during a playout on hardware (`PIN_ERR_UNPLUGGED`; only replay-tested).
 - macOS / Linux: CPU per read size (4 / 8 / 64 KiB) as measured on Windows, before adding a per-platform
   row to the queue table.
@@ -153,7 +164,12 @@ the background.
 
 - VCR comparison: acap vs acap_pll and araw vs araw_pll on a tape with head-switch steps, pause / play and
   search (LONG / SHORT lines, CLK, register 35, SLIP); acap_diag on the VCR to separate the SAA7113's own
-  irregular lines from ours (also handoff-2026-12-20 §4).
+  irregular lines from ours. Decides direct LLC vs PLL1 ([fpga-acap.md](../reference/fpga-acap.md#llc-clock-direct-or-pll1)):
+  the loser's images go. In the same session (owner: later) an A/B of the SAA7113's line-sync setting on the
+  VCR (`--sync-mode vtr` vs `tv`, [analog.md](../reference/analog.md#worn-tapes-field-id-foet)).
+- Recording-start colour sweep in the 2026-12-20 VCR capture (at 12.7 s): the colour carrier moves by
+  -5 % .. +0.3 % within 0.3 s, outside the software decoder's FLL range (`decode/ycdecode`), so the colour is
+  wrong for that moment.
 - SYNTH / RESYNC on a real LLC or EAV stop (SAA7113 reset, VCR stop or unplug) and TIMEOUT on an LLC stop:
   simulated only.
 - The SAA7113's NTSC BT.656 line numbering in acap (active from 16/17 assumed): not checked on a still.
@@ -173,8 +189,11 @@ the background.
   285-524; make them agree after a check on hardware.
 - Phones: measure anabench with threads on an arm64 phone before araw is offered there; acap as the phone
   default is a guess.
-- Software decoder speed (profile, SIMD, thread scaling; goal: real time on a 4-core laptop); a full 3-D
-  comb is not built.
+- Software decoder speed and a full 3-D comb: see [To-do](#to-do-owner-not-started).
+- aplay is full (2802 / 2910 LEs = 96 %, 13 / 13 M4K since the lossless line coding, HDL rev 2): anything
+  new in aplay needs a trim first.
+- Analog playout from a DV source: 2 of 8 runs had 97-175 late lines in the first second (steady state
+  clean; 2026-12-20).
 - Concealment tool (render the strategies side by side for given USB stall lengths): not built (owner: not
   now).
 - araw dump replays repeated about half their slots; probably fixed by the decoder wait, not re-checked on
@@ -186,7 +205,6 @@ the background.
 - Deluxe DAC-to-jack wiring not traced; both outputs live at once not confirmed on the Deluxe.
 - Splitting the A/V delay into DAC vs ADC (composite into the 500's audio L, beep on R); helpful: an aplay
   register that latches `bc` at the flash edge, anacheck printing u.
-- The 700 unit ...60200246: its right line-out path is dead (codec pin, jack or trace).
 
 ### FX2 firmware ([fx2-firmware.md](../reference/fx2-firmware.md))
 
@@ -201,7 +219,25 @@ the background.
   `pinnacle_fx2ram_eeprom_name`.
 - 510 HS bmAttributes / bMaxPower unknown (`pinnacle_fx2fw_expected_power`).
 - Suspend is not implemented: real idle or leave it.
-- Deluxe: the nets of PD4-PD7 and FX2 pin 79 (WAKEUP) unknown; the M24C01-W WC pin 7 unmeasured
+- Deluxe: the nets of PD4-PD7 and FX2 pin 79 (WAKEUP) unknown (on the 500/510/700/710 PD4-PD7 are the FPGA
+  loader pins); the M24C01-W WC pin 7 unmeasured
   (informational).
 - Assumed, not measured: the FW3226 tolerates a 48 MHz PCLK while held in PRST#; whether FX2 bit ops on IOx
   read the pins (the firmware avoids them).
+
+## To-do (owner, not started)
+
+- **Full 3-D transform comb** (Transform PAL 3-D / NTSC 3-D) in the software decoder, with one frame of
+  latency (owner, 2026-12-20: that latency is fine). The past-only 3-D frame comb exists (default on stable
+  sources, `decode/ycdecode/README.md`); a full 3-D FFT as ld-chroma-decoder's transformpal3d or
+  vapoursynth-composite's transform3d needs the fields after the output field. The project is (A)GPL-3, so
+  GPL-3 sources (vapoursynth-composite, ld-decode / tbc-tools, vhs-decode) may be used directly; record the
+  origin. Measure against the 2-D and past-only 3-D combs on the synthetic set (zone plate, multiburst,
+  panning) and the real captures; keep real time together with the speed work below.
+- **Software decoder speed** (owner: later). Measured 2026-12-20 (Ryzen 9 5950X, ~45 % loaded): past-only
+  3-D comb 3.7x real time on 8 threads (2-D 4.6x), tape comb 1.0x on 1 thread / ~6x on 8, 1-D 1.6x on 1
+  thread: marginal on a slow computer. Profile per stage and thread; SIMD (x86-64 v2 / v3 builds exist,
+  NEON for macOS arm64), data layout, fewer passes and allocations, thread scaling 1-16; keep the
+  determinism tests. Goal: comfortably real time on a 4-core laptop-class CPU, with the full 3-D comb.
+  Until then a decoder that cannot keep up stops the capture cleanly and suggests the hardware decoder
+  (`PIN_STOP_DECODE_SLOW`, [analog-engine.md](../reference/analog-engine.md#keeping-up)).

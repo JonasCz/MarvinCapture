@@ -18,7 +18,7 @@
 
 /*
  * FX2 RAM access over the EZ-USB core's own "Firmware Load" request 0xA0, on a unit whose
- * vendor firmware is running (handoff-2026-12-17.md section 8.7; docs/reference/fx2-firmware.md#ram-load-over-0xa0).
+ * vendor firmware is running (docs/reference/fx2-firmware.md#ram-load-over-0xa0).
  * RAM only: nothing here can reach the boot EEPROM.
  *
  *   0x40 / 0xA0 wValue=addr   download (write) RAM; CPUCS (0xE600) is the only register it may write

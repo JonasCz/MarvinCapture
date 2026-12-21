@@ -414,9 +414,6 @@ random bytes, records aborted by a stream reset): 1500 lines, 0 errors.
   FFmpeg and coded, 936 frames, 0 underruns while playing (lines counted as underrun / late before
   PLAYING are the image waiting for the first records), video 3.19x. 61 min of a QR clip: no A/V drift,
   constant +25-26 samples offset ([analog-engine.md](analog-engine.md#av-drift)).
-- **Right audio channel of the 700 is dead** (that unit's line-out path: codec pin, jack or trace): a
-  distinct L / R tone and a cable swap showed it, and the vendor driver on the same unit gives the same
-  result. The Deluxe delivers both channels (vendor path, 2026-12-18). Not an aplay fault.
 
 ## Vendor Render design notes
 

@@ -8,7 +8,8 @@ description: The Linux SSH host jonas@192.168.0.103: the FPGA build host (Quartu
 Host: `jonas@192.168.0.103` (Ubuntu 25.04, x86-64, 6 cores). Plain `ssh` key login works from the Mac
 and from Windows Git Bash (BatchMode); no password is ever used. If key login fails, stop and ask the user.
 
-**A Studio 700-USB is attached (2026-12-19, usb:1-8, vendor firmware)**; earlier no device was. The box is the FPGA build host: native-speed Quartus,
+**A Studio 700-USB (usb:1-8) and a 500-USB (usb:1-10) are attached** (since 2026-12-19; cabling, rig lock
+and the owner's rules: skill test-with-hardware-device, "The rigs"). The box is the FPGA build host: native-speed Quartus,
 much faster than the emulated OrbStack VM, which is no longer used and stays off.
 
 ## Quartus (FPGA builds)

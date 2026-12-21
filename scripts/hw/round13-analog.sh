@@ -23,7 +23,7 @@
 #            (100; bars ~150, black ~2) and chroma >= STABLE_MIN_CHROMA (20; bars ~82); acap and araw:
 #            the louder channel >= STABLE_MIN_AUDIO_DB dBFS RMS (-40; the tone ~-21, silence ~-70) in
 #            >= STABLE_MIN_AUDIO_PCT % of 10 ms windows (99). araw's picture is not checked (no decoder)
-#   vcr      the VCR comparison (handoff-2026-12-18 section 3.3): the same tape section on acap, acap_pll,
+#   vcr      the VCR comparison (docs/handoff/open-items.md, acap and araw): the same tape section on acap, acap_pll,
 #            araw, araw_pll (rewind between runs); per capture box the four runs side by side (anacheck)
 #            (the VCR feeds the capture boxes: S-Video to one, composite to the other, if it has both)
 #   stop     acap while the source is stopped / restarted / unplugged by hand (STOPS=n, default 2):

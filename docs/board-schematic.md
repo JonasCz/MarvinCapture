@@ -95,6 +95,10 @@ of the FIFOADR-selected FIFO; proven by rawcap). FX2 RDY0 and RDY1 are not conne
 
 ### 3.3 FPGA configuration (passive serial, bit-banged by the FX2 on port D)
 
+On the 500, 510, 700 and 710 the FX2 loads the FPGA through PD4-PD7 and PA0 (measured on the 700, loads work on
+the 500 and 700; 510/710 run the same firmware, unmeasured). Only the Deluxe differs: it loads through port E
+(section 8.2), and there PD4-PD7 are the vendor's mode lines with unknown nets.
+
 | FX2 pin | FX2 port | U4 pad | FPGA pin | Conf |
 |---|---|---|---|---|
 | 49 | PD4 | 24 | DCLK | M |
@@ -111,13 +115,13 @@ drives PD6 low outside a load (`fx2fw/src/board.h`).
 
 | FX2 pin | Port | Goes to | Active | Conf | Notes |
 |---|---|---|---|---|---|
-| 34 | PA1 / INT1# | **power enable of the FPGA and the analog section** | low | H (700, A/B in one plug cycle, 2026-12-18) | Not an FPGA pad (FX2 34 against pads 10-12 reads only the LED path). Vendor boot PA1 = 1 (off), `0c 01` sets 0, `0c 00` back to 1. With PA1 = 1 nSTATUS stays low and no load starts; a PWM on PA1 browned the FPGA out. The front LED only shows that rail. Assumed the same on the 500/510/710 (500: PA1 = 0 after the vendor bring-up) |
+| 34 | PA1 / INT1# | **power enable of the FPGA and the analog section** | low | H (700, A/B in one plug cycle, and 500, `fw-power cycle`, 2026-12-18) | Not an FPGA pad (FX2 34 against pads 10-12 reads only the LED path). Vendor boot PA1 = 1 (off), `0c 01` sets 0, `0c 00` back to 1. With PA1 = 1 nSTATUS stays low and no load starts; a PWM on PA1 browned the FPGA out. The front LED only shows that rail. Assumed the same on the 510/710 |
 | 36 | PA3 / WU2 | U4 134 (DPCLK2) | high = hold | M, H | the "reset 0xf0" line (config ops 03/04 address f0); our images use it as the soft reset / I2C-block reset |
 | 45 | PD0 | U6 40 CE | low = held | M | ops 03/04 address 4a |
 | 46 | PD1 | U7 20 RESET# | low | H (E4: `reset 54` returns MR1 to its reset value 0x58); 10 k pull-down M | holds the encoder in reset while port D is hi-Z |
 | 47 | PD2 | U3 7 PRST# | low | M; 10 k pull-down M | the FX2 owns the 1394 reset; no FPGA pad |
 | 48 | PD3 | U1 11 RESET# | low | M | ops 03/04 address f2 |
-| 49-52, 33 | PD4-PD7, PA0 | FPGA configuration | | M | section 3.3 |
+| 49-52, 33 | PD4-PD7, PA0 | FPGA configuration | | M | section 3.3; unknown nets only on the Deluxe (section 8.2) |
 | 54 | CLKOUT | unused | | I | IFCLK is the clock |
 | 42 | RESET# | RC network (C105) | low | P | |
 | 44 | WAKEUP | not traced | | | |
@@ -390,7 +394,7 @@ pads. Background: [fpga-images.md](reference/fpga-images.md#what-the-vendor-imag
 
 ## 6. Resets, power and start-up order
 
-- **Power:** FX2 PA1 = 0 switches on the FPGA and analog section (700 measured, the other EEPROM models
+- **Power:** FX2 PA1 = 0 switches on the FPGA and analog section (500 and 700 measured, the 510/710
   assumed). The FX2 runs on USB power. Only our firmware's POWER op moves PA1. Before any FPGA load from a
   cold unit PA1 must be 0 (power up, 250 ms settle), as the vendor's `0c 01` does.
 - **FPGA:** nCONFIG (PD6) low resets it; a load = nCONFIG pulse, 78,422 bytes on DCLK/DATA0, CONF_DONE on PA0.
@@ -414,9 +418,9 @@ pads. Background: [fpga-images.md](reference/fpga-images.md#what-the-vendor-imag
 | 1394 | FW3226, PHY port 0 only | **FW3227** | FW3226, port 0 | FW3226/7 (not checked) | **FW323-06**, 3-port PHY |
 | Video out | **none** (no ADV7179; capability 0x101) | none (not populated) | ADV7179 | ADV7179 | ADV7179 (answers at 0x54) |
 | Codec | EMP202 | EMP202 (assumed) | EMP202 | EMP202 (assumed) | **SigmaTel STAC9751** |
-| Power enable | PA1 (assumed) | PA1 (assumed) | PA1 (measured) | PA1 (assumed) | none: FPGA and analog powered at plug-in |
+| Power enable | PA1 (measured) | PA1 (assumed) | PA1 (measured) | PA1 (assumed) | none: FPGA and analog powered at plug-in |
 | LED | none | yes (role unknown) | shows the PA1 rail | yes (role unknown) | on a power rail, not controllable |
-| Board quirks | SDATA_OUT couples onto LLC at 24 mA | | right line-out channel missing (cable, output or the 500's input; owner to check) | | - |
+| Board quirks | SDATA_OUT couples onto LLC at 24 mA | | | | - |
 
 On the 500/510 the VPO pads go only to the SAA7113. All models run the same FPGA images; aplay runs on the
 700/710 and the Deluxe.
@@ -472,7 +476,7 @@ firmware and images on the board (H).
 | 81 | PD1 | ADV7179 20 RESET# | V, H (aplay) |
 | 82 | PD2 | FW323-06 15 PCI_RSTN (PRST#) | V, H (dv) |
 | 83 | PD3 | STAC9751 11 RESET# | V, H (released from boot: BIT_CLK runs, aplay audio) |
-| 95-98 | PD4-PD7 | the vendor firmware's "mode lines" (PD5 = alt <= 1, PD6 = alt != 1, PD4 = 0, PD7 never written): destination unknown, not the FPGA configuration pins, not the LED; forcing PD5 or PD6 low changed nothing on audio (round 9) | V |
+| 95-98 | PD4-PD7 | Deluxe only (on the 500/510/700/710 they are the FPGA configuration pins, section 3.3): the vendor firmware's "mode lines" (PD5 = alt <= 1, PD6 = alt != 1, PD4 = 0, PD7 never written): destination unknown, not the FPGA configuration pins, not the LED; forcing PD5 or PD6 low changed nothing on audio (round 9) | V |
 | 68 | PA1 | input (OEA = 0x88); nothing known on it | V |
 | 63 | PC6 | USB 5 V (VBUS) through a resistor divider: VBUS sense (low -> disconnect) | M (owner) |
 | 79 | WAKEUP | goes somewhere unknown; never enabled by our firmware | owner |
@@ -557,8 +561,8 @@ LLC (as the EMP202 on the 700) or a crystal is not known.
 1. ~~INTA# on pad 126~~: settled on hardware 2026-12-20 (section 3.8).
 2. SDA continuity U6 23 / U7 22 - U4 143 not measured (works on hardware).
 3. ADV7179 32 SCRESET/RTC: destination unknown (only needed for RTC genlock loop-through).
-4. 510 and 710 not measured; PA1 as the power enable is assumed there (and on the 500).
+4. 510 and 710 not measured; PA1 as the power enable is assumed there (measured on the 500 and 700).
 5. Deluxe: no continuity at all; FW323-06 sideband (INTA#, REQ#, IDSEL, PERR#, SERR#), codec clock source,
-   PD4-PD7, WAKEUP, PA1, ST12/ST13 unknown; analog capture not run.
-6. 700 right audio channel missing (cable, the 700's output or the 500's input; owner to check).
-7. ST5 JTAG: the FPGA pin names rest on the ByteBlaster pattern (the traces to the header pins are certain).
+   PD4-PD7, WAKEUP, PA1, ST12/ST13 unknown (PD4-PD7 and PA1 are known on the other models: FPGA configuration
+   and power enable); analog capture not run.
+6. ST5 JTAG: the FPGA pin names rest on the ByteBlaster pattern (the traces to the header pins are certain).

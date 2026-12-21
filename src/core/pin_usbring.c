@@ -31,7 +31,7 @@
  * release / acquire orders the copy before the record is published or freed. Before (2026-12-19) both
  * copies ran under the lock, and the consumer is a normal-priority thread: preempted inside its 8 KiB
  * copy (a busy machine), it held the SCHED_FIFO USB thread in pin_usbring_put until the scheduler ran
- * it again (Linux 500: 3.7 ms inside one completion; the Mac's 27 ms, handoff-2026-12-19 problem 3).
+ * it again (Linux 500: 3.7 ms inside one completion; the Mac's 27 ms: docs/reference/core-runtime.md#the-usb-ring).
  * The lock also inherits priority where the platform has it. gen: a reset while a copy runs makes
  * that copy's record void. */
 struct pin_usbring {

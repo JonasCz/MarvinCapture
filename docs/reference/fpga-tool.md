@@ -124,9 +124,9 @@ framing errors), 5 `fw-dv-capture` received no packet at all.
 `/Volumes/MediaArchive/shared_dev_temp/fx2-eeprom/`) are needed by `scripts/fx2fw-embed.sh` (the fx2fw
 build: descriptors byte-identical to the vendor's) and the ctests
 pinnacle_fx2ram, pinnacle_bootee and pinnacle_fx2fw_client_* (they skip without them). To recreate one:
-replug the unit, `MarvinFpgaTool -d ID ee-dump NEW.bin`, check `RESULT: ok`, copy it in. A 510 / 710 dump
-(none yet) is made the same way; ee-dump's comparison with a known dump then also needs its name in
-`pinnacle_fx2ram_eeprom_name`.
+replug the unit, `MarvinFpgaTool -d ID ee-dump NEW.bin`, check `RESULT: ok`, copy it in. The 510's
+`ee510.bin` was made this way (2026-12-19); a 710 dump (none yet, `pinnacle_fx2ram_eeprom_name` already names
+`ee710.bin`) too.
 
 History. The two dumps were first made on 2026-12-17 with a throwaway libusb tool (session scratch
 `a0/dump.c`): vendor op `02 a2 20 02 hi lo` (op 02 = I2C write of nw bytes, no STOP, repeated-start read of

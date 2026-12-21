@@ -1,9 +1,9 @@
 // dv_core: the shared PCI layer of the "dv" image (design id 1), without the pads. The top level
 // (fpga/dv/dv.v) makes the tri-state pads and the synthesized-region source; later phases (IR
 // capture, IT playout) plug in through the extension ports below. Spec: docs/reference/fpga-dv.md;
-// plan: docs/reference/fpga-dv.md and handoff-2026-12-17.md 6.1 / 8.7.
+// FX2 side: docs/reference/fx2-firmware.md.
 //
-// What it is (handoff 8.7, own FX2 firmware): the 1394 modes run in **alt 3** (EP2 + EP6 quad
+// What it is (own FX2 firmware): the 1394 modes run in **alt 3** (EP2 + EP6 quad
 // AUTOIN, the common packetizer `pkt_in`) with PRST# released by the firmware; there is no alt-1 FIFO
 // path. Commands reach the FPGA over I2C (slave 0xf0) only, forwarded by the FX2 from EP1:
 //   - tunnel entries (12 bytes, docs/reference/fpga-dv.md#tunnel-entries-and-replies) are written either to the staging registers

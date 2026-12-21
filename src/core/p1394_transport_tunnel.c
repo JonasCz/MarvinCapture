@@ -78,7 +78,7 @@ void p1394_tunnel_config_default(p1394_tunnel_config_t *c)
 {
     memset(c, 0, sizeof(*c));
     c->pci_setup = 1;
-    c->cfg_base = 0;                 /* IDSEL strapped (handoff section 5) */
+    c->cfg_base = 0;                 /* IDSEL strapped (docs/board-schematic.md#38-pci-between-the-fpga-and-the-fw3226) */
     c->pci_id = 0x581111c1u;         /* Agere FW322/323 (docs/reference/fpga-dv.md: the FW3226's config 00) */
     c->pci_ready_ms = 1000;          /* PCI 2.2: up to 2^25 clocks (1 s at 33 MHz) after RST# */
     c->bar0 = 0x02000000u;           /* GUESS: any 4 KB aligned address outside the target window */
@@ -990,7 +990,7 @@ static int pci_setup(p1394_tunnel_t *t)
     if (p1394_tunnel_cfg_write(t, 0x04, 0) != 0 ||                       /* Command: all off */
         /* latency timer 0 (0x0d; the dword's other bytes: cache line 0, header type read-only, BIST
          * not started): once GNT# goes away the FW3226 ends a burst at once (PCI 2.2 3.5.4), so our
-         * tunnel gets the bus back quickly (handoff 8.12; round 4 ran with it) */
+         * tunnel gets the bus back quickly (docs/reference/fpga-dv.md#pci-pins-and-the-fw3226; round 4 ran with it) */
         p1394_tunnel_cfg_write(t, 0x0c, 0) != 0 ||
         program_bar0(t) != 0 ||
         p1394_tunnel_cfg_write(t, 0x04, 0x0002) != 0)                     /* memory space */
