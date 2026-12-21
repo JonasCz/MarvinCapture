@@ -100,6 +100,12 @@ int pin_settings_set_bool(pin_settings_t *s, const char *section, const char *ke
 #define PIN_SETTINGS_DELUXE_I2C_KHZ "deluxe_i2c_khz"
 unsigned pin_settings_deluxe_i2c_khz(const pin_settings_t *s);
 
+/* [Analog] loop_through: during an analog capture with the hardware decoder, the input also goes to the
+ * unit's composite and S-video outputs (units with a video encoder: 700, 710, MovieBox Deluxe;
+ * pin_asrc_open_t.loop_through). 1 (on) when absent; 0 = the outputs stay dark. s may be NULL (1). */
+#define PIN_SETTINGS_LOOP_THROUGH "loop_through"
+int pin_settings_loop_through(const pin_settings_t *s);
+
 /* 1 if section / key can be stored (the rules above). */
 int pin_settings_key_valid(const char *section, const char *key);
 

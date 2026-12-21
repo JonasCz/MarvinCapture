@@ -21,6 +21,7 @@
  * anacap_synth.h through the USB reader thread, the ring, pin_anacap, the slots as YUYV + PCM),
  * the controls, the araw coder register, and the image choice (pin_asrc_use_raw). */
 
+#include "pin_aplayout.h"
 #include "pin_asrc_anacap.h"
 #include "pin_keepup.h"
 #include "pin_swdec.h"
@@ -58,6 +59,11 @@ typedef struct {
     int design;
     unsigned saa_writes, reg_writes, ce_pulses, codec_resets;
     int ce_low;
+    int has_enc;                  /* the unit has a video encoder (hw.enc_write) */
+    uint8_t enc[256];             /* its registers */
+    unsigned enc_writes, enc_resets;
+    int enc_rst_low;              /* PD1 as last set (1 = held in reset) */
+    uint8_t enc_tr0[4];           /* the last TR0 (07) writes, oldest first */
     uint8_t last_ctrl;            /* register 04 */
     int coder_written;            /* register 2a got a non-zero value */
     /* the stream */
@@ -125,6 +131,23 @@ static int m_line(void *u, unsigned line, int high)
     }
     if (line == PIN_ASRC_LINE_CODEC_RST && !high)
         M.codec_resets++;
+    if (line == PIN_ASRC_LINE_ENC_RST) {
+        if (!high) { M.enc_resets++; memset(M.enc, 0, sizeof(M.enc)); }
+        M.enc_rst_low = !high;
+    }
+    return 0;
+}
+static int m_enc_wr(void *u, uint8_t r, uint8_t v)
+{
+    (void)u;
+    if (M.enc_rst_low)
+        return -1;   /* held in reset: no acknowledge */
+    M.enc[r] = v;
+    M.enc_writes++;
+    if (r == 0x07) {
+        memmove(M.enc_tr0, M.enc_tr0 + 1, 3);
+        M.enc_tr0[3] = v;
+    }
     return 0;
 }
 static int m_fifo(void *u) { (void)u; return 0; }
@@ -202,6 +225,7 @@ static int make_hw(const pin_asrc_open_t *o, pin_asrc_hw_t *hw, char *why, size_
     hw->reg_read = m_rd;
     hw->saa_write = m_saa_wr;
     hw->saa_read = m_saa_rd;
+    hw->enc_write = M.has_enc ? m_enc_wr : NULL;
     hw->line = m_line;
     hw->fifo_reset = m_fifo;
     hw->reader_start = m_reader_start;
@@ -689,9 +713,89 @@ static void test_keepup(void)
     CHECK(u.last.state == PIN_KEEPUP_OK, "1.5 s stall: caught up again");
 }
 
+/* loop-through (settings [Analog] loop_through): the ADV717x set up as aplay does on acap with a unit
+ * that has one, held in reset otherwise and at close */
+static void open_enc(int design, int has_enc, int loop, pinnacle_std_t std, void **ctx)
+{
+    model_reset(design);
+    M.has_enc = has_enc;
+    pin_asrc_anacap_set_hw_factory(make_hw);
+    const pin_asrc_ops_t *ops = pin_asrc_anacap_ops();
+    static pinnacle_analog_config_t cfg;
+    pinnacle_analog_config_defaults(&cfg);
+    cfg.input = PINNACLE_INPUT_COMPOSITE;
+    cfg.standard = std;
+    pin_asrc_open_t o;
+    memset(&o, 0, sizeof(o));
+    o.cfg = &cfg;
+    o.raw = design == PIN_FPKT_DESIGN_ARAW;
+    o.loop_through = loop;
+    o.usb_transfers = 16;
+    o.usb_transfer_bytes = 8192;
+    pin_anacap_policy_default(&o.policy);
+    static const pin_swdec_t dummy;   /* araw needs a decoder library to open; never run here */
+    static mcd_config_t mcd;
+    o.swdec = o.raw ? &dummy : NULL;
+    o.swdec_cfg = o.raw ? &mcd : NULL;
+    char why[256] = "";
+    *ctx = NULL;
+    CHECKEQ(ops->open(ctx, &o, why, sizeof(why)), PINNACLE_OK, "open");
+    if (!*ctx)
+        printf("open: %s\n", why);
+}
+
+static void test_loop_through(void)
+{
+    const pin_asrc_ops_t *ops = pin_asrc_anacap_ops();
+    uint8_t pal[16][2], nts[16][2];
+    size_t np = pin_aplayout_adv_regs(0, pal, 16), nn = pin_aplayout_adv_regs(1, nts, 16);
+    void *ctx;
+
+    /* a 700: acap, on */
+    open_enc(PIN_FPKT_DESIGN_ACAP, 1, 1, PINNACLE_STD_PAL, &ctx);
+    if (ctx) {
+        CHECKEQ(M.enc_resets, 1, "encoder reset pulsed");
+        CHECKEQ(M.enc_rst_low, 0, "encoder out of reset");
+        for (size_t i = 0; i < np; i++)
+            if (pal[i][0] != 0x07)
+                CHECKEQ(M.enc[pal[i][0]], pal[i][1], "PAL register as aplay's");
+        CHECKEQ(M.enc[0x01], 0x10, "MR1: DACs on");
+        CHECKEQ(M.enc_tr0[2], 0x88, "TR0 toggle: 88");
+        CHECKEQ(M.enc_tr0[3], 0x08, "TR0 toggle: then 08");
+        CHECKEQ(ops->set_standard(ctx, PINNACLE_STD_NTSC), PINNACLE_OK, "to NTSC");
+        for (size_t i = 0; i < nn; i++)
+            if (nts[i][0] != 0x07)
+                CHECKEQ(M.enc[nts[i][0]], nts[i][1], "NTSC register as aplay's");
+        ops->close(ctx);
+        CHECKEQ(M.enc_rst_low, 1, "close: encoder held in reset (outputs dark)");
+    }
+    /* the setting off: held in reset, never written */
+    open_enc(PIN_FPKT_DESIGN_ACAP, 1, 0, PINNACLE_STD_PAL, &ctx);
+    if (ctx) {
+        CHECKEQ(M.enc_rst_low, 1, "off: held in reset");
+        CHECKEQ(M.enc_writes, 0, "off: no encoder writes");
+        ops->close(ctx);
+    }
+    /* a 500 (no encoder): the line is never touched */
+    open_enc(PIN_FPKT_DESIGN_ACAP, 0, 1, PINNACLE_STD_PAL, &ctx);
+    if (ctx) {
+        CHECKEQ(M.enc_resets, 0, "no encoder: PD1 untouched");
+        ops->close(ctx);
+        CHECKEQ(M.enc_resets, 0, "no encoder: PD1 untouched at close");
+    }
+    /* araw: the bus carries raw samples, so the encoder is held in reset */
+    open_enc(PIN_FPKT_DESIGN_ARAW, 1, 1, PINNACLE_STD_PAL, &ctx);
+    if (ctx) {
+        CHECKEQ(M.enc_rst_low, 1, "araw: held in reset");
+        CHECKEQ(M.enc_writes, 0, "araw: no encoder writes");
+        ops->close(ctx);
+    }
+}
+
 int main(void)
 {
     test_choice();
+    test_loop_through();
     test_acap();
     test_araw();
     test_keepup();

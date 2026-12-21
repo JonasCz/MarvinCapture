@@ -359,6 +359,14 @@ sequence (pure parts in `pin_acapout`):
 5. The stream (FIFORESET, 04 = 01), records into `pin_acap`; araw S-Video switches the coder on once the
    phase is known, composite at once.
 
+**Loop-through** (the app only; units with the ADV717x: 700, 710, Deluxe): after step 4 the encoder is reset
+(PD1 low 10 ms, then 50 ms) and set up as aplay sets it (`pin_aplayout_adv_regs`, then the TR0 toggle 88 /
+08). It reads the decoder's BT.656 from the shared pixel bus on LLC (subordinate mode 0, timing from the EAV /
+SAV codes), so the input appears on composite and S-video out while the source is open; a standard change
+sets it up again. araw holds it in reset (the bus carries raw samples), so does close, and so does settings
+`[Analog] loop_through=0`. No genlock pin is wired (board-schematic.md 3.10): the subcarrier is the
+encoder's own. Not yet seen on hardware.
+
 ### araw front-end gain
 
 araw captures at a **fixed -3 dB** (the SAA7113's minimum; `--gain DB` -3..6, `--gain agc` = the vendor

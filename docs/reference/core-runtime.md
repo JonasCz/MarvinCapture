@@ -51,6 +51,10 @@ analog playout; other models ignore it; log `bringup: I2C 100 kHz (..., settings
 control. Measured: 400 kHz on the Deluxe, 0 errors in 1500 loops, ID EEPROM unchanged
 (dumped before and after every run).
 
+Settings `[Analog] loop_through=0` turns off the loop-through of an analog capture to the video outputs
+(on by default on units with an encoder; `pin_settings_loop_through`, read when the analog source opens;
+[fpga-acap.md](fpga-acap.md#host-capture-sequence)). No GUI control.
+
 ## Image per mode
 
 `pinnacle_bringup_load` loads the mode's image (table below):

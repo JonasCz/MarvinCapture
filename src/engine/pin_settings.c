@@ -718,6 +718,11 @@ int pin_settings_default_path(char *out, size_t out_size)
 #endif
 }
 
+int pin_settings_loop_through(const pin_settings_t *s)
+{
+    return s ? pin_settings_get_bool(s, "Analog", PIN_SETTINGS_LOOP_THROUGH, 1) != 0 : 1;
+}
+
 unsigned pin_settings_deluxe_i2c_khz(const pin_settings_t *s)
 {
     if (!s)

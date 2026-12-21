@@ -22,7 +22,12 @@
  *           SAA7113 CE pulsed and set up (pinnacle_analog_decoder_regs; araw: ADC bypass 0x11 | 0a,
  *           0x13 = 0, a fixed front-end gain), the image registers (pin_acapout_image_regs), the
  *           codec (pin_acapout_codec_next: no reset when it already runs; RESET# pulsed with the
- *           AC-link gate closed otherwise), the AC'97 set-up and the line-in gain.
+ *           AC-link gate closed otherwise), the AC'97 set-up and the line-in gain. Units with a video
+ *           encoder (hw.enc_write): loop-through (o->loop_through, acap only) resets the ADV717x and
+ *           sets it up as aplay does (pin_aplayout_adv_regs): it takes the decoder's BT.656 from the
+ *           shared pixel bus on LLC, so the input appears on composite and S-video out; otherwise
+ *           (araw: the bus carries raw samples) the encoder is held in reset and the outputs stay dark.
+ *           close holds it in reset again.
  *   run     pin_anacap per run (the standard's geometry and slot grid), a USB reader thread into a
  *           byte ring, the run thread drains it into pin_anacap; each slot goes to the session as
  *           a YUYV frame + its PCM; every ~20 ms pin_anacap_poll, the araw coder register (2a),
@@ -48,6 +53,7 @@ extern "C" {
 /* control lines (pin_asrc_hw_t.line; the firmware's FX2FW_LINE_* numbers) */
 enum {
     PIN_ASRC_LINE_SAA_CE = 0,     /* PD0, low = SAA7113 held */
+    PIN_ASRC_LINE_ENC_RST = 1,    /* PD1, low = ADV717x video encoder held in reset (outputs dark) */
     PIN_ASRC_LINE_CODEC_RST = 3,  /* PD3, low = codec held in reset */
 };
 
@@ -60,6 +66,8 @@ typedef struct pin_asrc_hw {
     int (*reg_read)(void *user, uint8_t reg, uint8_t *v, unsigned n);
     int (*saa_write)(void *user, uint8_t reg, uint8_t v);            /* SAA7113 (I2C 0x4a) */
     int (*saa_read)(void *user, uint8_t reg, uint8_t *v);
+    /* the ADV717x video encoder (I2C 0x54); NULL: the unit has none (500, 510) or a replay */
+    int (*enc_write)(void *user, uint8_t reg, uint8_t v);
     int (*line)(void *user, unsigned line, int high);
     int (*fifo_reset)(void *user);
     /* completed bulk IN transfers (ep 0 = 0x82, 1 = 0x86) to data() on a thread of the hardware's

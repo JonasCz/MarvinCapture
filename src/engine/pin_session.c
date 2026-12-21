@@ -5354,6 +5354,14 @@ static int analog_open(pin_session_t *s, const pinnacle_analog_config_t *cfg)
     o.swdec = raw ? lib : NULL;
     o.swdec_cfg = raw ? &mc : NULL;
     o.swdec_auto_gain = sw_auto_gain;
+    {
+        char sp[PIN_PATH_MAX];
+        pin_settings_t st;
+        pin_settings_init(&st);
+        int loaded = pin_settings_default_path(sp, sizeof(sp)) == 0 && pin_settings_load(&st, sp) == 0;
+        o.loop_through = pin_settings_loop_through(loaded ? &st : NULL);
+        pin_settings_free(&st);
+    }
     char owhy[PIN_TEXT_MAX] = "";
     pinnacle_status_t pst = s->asrc->open(&s->asrc_ctx, &o, owhy, sizeof(owhy));
     if (pst != PINNACLE_OK) {

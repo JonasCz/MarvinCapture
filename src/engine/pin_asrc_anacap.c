@@ -22,6 +22,7 @@
 
 #include "pin_acapout.h"
 #include "pin_anacap_swdec.h"
+#include "pin_aplayout.h"
 #include "pin_fpkt.h"
 #include "pin_keepup.h"
 #include "pin_swdec.h"
@@ -150,6 +151,14 @@ static int dev_saa_read(void *u, uint8_t reg, uint8_t *v)
     return pinnacle_fx2fw_i2c_read(&h->bu->fw, 0x4a, &reg, 1, v, 1) == PINNACLE_FX2FW_OK ? 0 : -1;
 }
 
+static int dev_enc_write(void *u, uint8_t reg, uint8_t v)
+{
+    hwdev_t *h = u;
+    uint8_t b[2] = { reg, v };
+    int acked = 0;
+    return pinnacle_fx2fw_i2c_write(&h->bu->fw, 0x54, b, 2, &acked) == PINNACLE_FX2FW_OK && acked == 2 ? 0 : -1;
+}
+
 static int dev_line(void *u, unsigned line, int high)
 {
     hwdev_t *h = u;
@@ -263,6 +272,8 @@ int pin_asrc_hw_device(pinnacle_bringup_t *bu, pin_asrc_hw_t *hw, char *why, siz
     hw->reg_read = dev_reg_read;
     hw->saa_write = dev_saa_write;
     hw->saa_read = dev_saa_read;
+    if (bu->dev->model && bu->dev->model->analog_out)
+        hw->enc_write = dev_enc_write;
     hw->line = dev_line;
     hw->fifo_reset = dev_fifo_reset;
     hw->reader_start = dev_reader_start;
@@ -459,6 +470,7 @@ typedef struct {
     /* hardware state */
     uint8_t r20;                   /* register 20 as the image registers left it (gate closed) */
     int codec_ok;
+    int loop_through;              /* the encoder shows the input (acap, a unit with one) */
     uint8_t coder_id;              /* register 3e */
     uint8_t r3d;                   /* register 3d: b5 the coder codes one-lane (composite) records */
     /* the run */
@@ -571,6 +583,29 @@ static int saa_setup(src_t *c, int reset)
     if (c->raw && (saa(c, 0x11, (uint8_t)(pinnacle_saa7113_reg(&a, 0x11) | 0x0a)) || saa(c, 0x13, 0x00)))
         return -1;
     return 0;
+}
+
+/* The video encoder: loop-through resets it and sets it up for the standard (aplay's set-up: subordinate
+ * mode 0 on the EAV / SAV codes of the decoder's BT.656, both outputs on; the TR0 toggle takes the
+ * timing); otherwise it is held in reset (outputs dark). Nothing without one. */
+static int enc_setup(src_t *c)
+{
+    if (!c->hw.enc_write)
+        return 0;
+    if (c->hw.line(c->hw.user, PIN_ASRC_LINE_ENC_RST, 0) != 0)
+        return -1;
+    if (!c->loop_through)
+        return 0;
+    c->hw.sleep_ms(c->hw.user, 10);
+    if (c->hw.line(c->hw.user, PIN_ASRC_LINE_ENC_RST, 1) != 0)
+        return -1;
+    c->hw.sleep_ms(c->hw.user, 50);
+    uint8_t adv[16][2];
+    size_t na = pin_aplayout_adv_regs(pinnacle_std_is_60hz(c->cfg.standard), adv, 16);
+    for (size_t i = 0; i < na; i++)
+        if (c->hw.enc_write(c->hw.user, adv[i][0], adv[i][1]) != 0)
+            return -1;
+    return c->hw.enc_write(c->hw.user, 0x07, 0x88) != 0 || c->hw.enc_write(c->hw.user, 0x07, 0x08) != 0 ? -1 : 0;
 }
 
 /* the image registers (streams off), the AC-link gate opened again when the codec runs */
@@ -732,15 +767,22 @@ static pinnacle_status_t src_open(void **ctx, const pin_asrc_open_t *o, char *wh
         return PINNACLE_ERR_USB_TRANSFER;
     }
     c->hw.reg_read(c->hw.user, 0x3e, &c->coder_id, 1);
+    c->loop_through = o->loop_through && !c->raw && c->hw.enc_write;
     c->hw.reg_read(c->hw.user, 0x3d, &c->r3d, 1);
     if (wr(c, PIN_FPKT_REG_CTRL, 0) || wr(c, REG_CODER, 0) || saa_setup(c, 1) || image_setup(c) || codec_setup(c)) {
         say(why, cap, "the analog set-up failed (I2C)%s", NULL);
         src_free(c);
         return PINNACLE_ERR_USB_TRANSFER;
     }
+    if (enc_setup(c) != 0) {   /* the capture still runs: only the video outputs stay dark */
+        pin_logf(PIN_LOG_WARN, "analog: the video encoder did not take its set-up: no loop-through\n");
+        c->loop_through = 0;
+    }
     pin_logf(PIN_LOG_INFO, "analog: %s image (design %u, HDL revision %u), %s, %s%s; USB %u x %u B per endpoint\n",
              c->raw ? "araw" : "acap", id[1], id[3], c->cfg.input == PINNACLE_INPUT_SVIDEO ? "S-Video" : "composite",
              pinnacle_std_name(c->cfg.standard), c->hw.replay ? ", replay" : "", c->transfers, c->transfer_bytes);
+    if (c->hw.enc_write)
+        pin_logf(PIN_LOG_INFO, "analog: video out %s\n", c->loop_through ? "shows the input (loop-through)" : "off");
     *ctx = c;
     return PINNACLE_OK;
 }
@@ -762,7 +804,11 @@ static pinnacle_status_t src_set_standard(void *ctx, pinnacle_std_t std)
      * refused (the session brings the source up again with acap) */
     if (c->raw && !pin_asrc_raw_standard(std))
         return PINNACLE_ERR_NOT_READY;
-    return saa_setup(c, 0) == 0 && image_setup(c) == 0 ? PINNACLE_OK : PINNACLE_ERR_USB_TRANSFER;
+    if (saa_setup(c, 0) != 0 || image_setup(c) != 0)
+        return PINNACLE_ERR_USB_TRANSFER;
+    if (c->loop_through && enc_setup(c) != 0)
+        pin_logf(PIN_LOG_WARN, "analog: the video encoder did not take the new standard\n");
+    return PINNACLE_OK;
 }
 
 /* the registers a picture control touches (pinnacle_analog.h: 03-05 gain, 08 sync, 09-11) */
@@ -1249,6 +1295,8 @@ static void src_close(void *ctx)
         wr(c, PIN_FPKT_REG_CTRL, 0);
         wr(c, REG_CODER, 0);
     }
+    if (c->loop_through)
+        c->hw.line(c->hw.user, PIN_ASRC_LINE_ENC_RST, 0);   /* the outputs go dark */
     src_free(c);
 }
 

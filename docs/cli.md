@@ -160,6 +160,10 @@ of `patch`, `repeat`, `black`, `pass`. `unlocked` (pass, black or repeat; defaul
 show while the video decoder has lost the vertical sync (tape snow, no sync between recordings, a
 rolling picture): the default of `--unlocked`.
 
+**Loop-through:** on a unit with analog outputs (MovieBox Deluxe, 700-USB, 710-USB), the input also
+appears on its composite and S-Video outputs while an analog capture with the hardware decoder is set up
+(for a TV beside the capture); the software decoder leaves them dark. `[Analog] loop_through=0` turns it off.
+
 ## Analog playout
 
 `--playout FILE` plays a file out of the analog outputs (S-Video, composite and the audio out at

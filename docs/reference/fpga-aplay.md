@@ -429,7 +429,8 @@ The vendor drove analog playout with its own "Render" bitstream (removed with `M
   has a "loop-through" mode that genlocks the encoder to the decoder (MR2 = 6, FSC 0) so the input appears
   on the outputs; inferred from the driver, never tried, not used by our images. The ADV7179's SCRESET/RTC pin and the
   SAA7113's RTCO are not connected on the board, so no real-time-control genlock is possible: a loop-through can
-  only be the encoder taking the shared pixel bus on LLC (which already gives it the decoder's timing).
+  only be the encoder taking the shared pixel bus on LLC (which already gives it the decoder's timing). Our
+  acap capture does that ([fpga-acap.md](fpga-acap.md#host-capture-sequence)).
 - **Encoder**: reset, then MR3 = 0x08 (S-Video + composite at once; there is no output switch), TR0 ending
   at 0x08, MR1 = 0x10 to turn the DACs on, genlock off (FSC from the table). Our values above follow it.
 - **Clocks**: in the Render design video ran from the encoder's crystal and audio from the codec's own

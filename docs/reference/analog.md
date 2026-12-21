@@ -750,8 +750,8 @@ H.264 / HEVC with the system's encoder (lossy, much smaller): see
 - Hardware downscaling (reg 0 bits 7/2/1) and single-field capture (bits
   4:3) are decoded but not exposed.
 - Audio input level (the codec's line-in gain, reg 0x10) is fixed at 0 dB.
-- Loop-through to the analog outputs (`LoopThrough`) and analog output
-  (Render bitstream) are not implemented.
+- Loop-through to the analog outputs: ours, during an acap capture ([fpga-acap.md](fpga-acap.md#host-capture-sequence),
+  settings `[Analog] loop_through`); analog output is our aplay image, not the vendor Render bitstream.
 
 ---
 

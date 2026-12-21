@@ -12,7 +12,9 @@
   keeps the picture through a tape's damaged or missing vertical sync and treats snow or a blank
   stretch as a sync loss. A frame whose lines were partly lost gets them from
   the frame before; more than half lost, or none at all, shows the frame before; a sync loss shows
-  black (the settings file's `[Analog]` keys change this: [cli.md](cli.md#analog-capture)). On a
+  black (the settings file's `[Analog]` keys change this: [cli.md](cli.md#analog-capture)). With the
+  hardware decoder, units with analog outputs (Deluxe, 700, 710) also show the input on them
+  (loop-through, for a TV; `[Analog] loop_through=0` turns it off). On a
   worn tape whose decoder loses the field order, the fields are still found and kept. While the video
   decoder has lost the vertical sync (tape snow at the start of play, the gap between two recordings,
   the rolling picture of a new recording until it locks), the file shows what it makes ("pass

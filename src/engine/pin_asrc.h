@@ -124,6 +124,8 @@ typedef struct {
     const struct pin_swdec *swdec;
     const void *swdec_cfg;
     int swdec_auto_gain;          /* araw: the decoder steers the front-end gain (its gain_step) */
+    int loop_through;             /* acap on a unit with a video encoder: the input on the video
+                                   * outputs while the source is open (settings [Analog] loop_through) */
     size_t ring_bytes;            /* the host buffer (USB thread -> run thread); 0 = sized for a host
                                    * stall of PIN_KEEPUP_STALL_S (pin_keepup_ring_bytes; tests: smaller) */
 } pin_asrc_open_t;
