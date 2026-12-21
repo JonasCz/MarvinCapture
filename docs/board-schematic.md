@@ -417,7 +417,7 @@ pads. Background: [fpga-images.md](reference/fpga-images.md#what-the-vendor-imag
 | FX2 | CY7C68013A QFN-56, EEPROM boot (0x51) | same | same | same | **CY7C68013-100AC** (original FX2, 8 KB), TQFP-100, RAM-loaded by the host; ID EEPROM 24C01 at 0x50 |
 | FPGA wiring | = 700 (pin monitor, PCI AD solve; FD, IFCLK, LLC, BIT_CLK, PA3, 130-133, PAR checked) | = 500 (our images run) | measured | = 510 (our firmware untested); EP1C3T144C8N (iXBT) | = 500 on the FPGA side (pin monitor level-identical); configuration over UART1 / port E (section 8) |
 | 1394 | FW3226, PHY port 0 only | **FW3227** | FW3226, port 0 | FW3226 (Agere LFW3226, iXBT) | **FW323-06**, 3-port PHY |
-| Video out | **none** (no ADV7179; capability 0x101) | none (not populated) | ADV7179 | composite + S-video out (iXBT; encoder chip not named there) | ADV7179 (answers at 0x54) |
+| Video out | **none** (no ADV7179; capability 0x101) | none (not populated) | ADV7179 | ADV7179 (assumed, as the 700; composite + S-video out per iXBT) | ADV7179 (answers at 0x54) |
 | Codec | EMP202 | EMP202 (assumed) | EMP202 | EMP202 (iXBT) | **SigmaTel STAC9751** |
 | Power enable | PA1 (measured) | PA1 (works) | PA1 (measured) | PA1 (untested, = 510) | none: FPGA and analog powered at plug-in |
 | LED | none | yes (role unknown) | shows the PA1 rail | steady green while in use (iXBT), likely the PA1 rail as on the 700 | on a power rail, not controllable |
