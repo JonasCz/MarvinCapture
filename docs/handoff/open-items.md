@@ -160,9 +160,10 @@ the background.
   (the SYT test).
 - The zero-length packet after idle has not been checked on a USB analyser or `usbmon`; no record that the
   read-size A/B (512 B / 4 / 16 KiB) ran.
-- **Playout does not resume after a bus reset on Windows** (found 2026-12-22, 500 -> 510, `fw-dv-capture --bus-reset-at 8`;
-  dvout revision 3 and 4 alike, 3 of 3): after the reconnect the image reports a framing error (code 1, magic) in the OUT
-  records and sends nothing more. Suspect: OUT data left over from before the FIFO reset. It worked on Linux.
+- Playout after a bus reset (fixed 2026-12-22 on Windows, 500 -> 510: [host-1394.md](../reference/host-1394.md) "FIFO
+  reset between two runs"), still to do: the new alt 3 / alt 2 order on Linux and macOS and on the Deluxe.
+- `fw-dv-capture` counts the frame cut by a bus reset as damage (`RESULT: CHECK`, one partial frame) when the player's
+  node number (SID) changes with the reset: the new CIP counts as a format change, not as a gap after the reset.
 - dv revision 9 and dvout revision 4 ([fpga-dv.md](../reference/fpga-dv.md)), still to do: a real camera or deck (only
   dvout has been the source), an hour of DV and HDV with an analog capture on the same USB controller (9 minutes with CPU and
   disk load: the IR FIFO never passed a quarter), macOS, Linux and Android hosts, the MovieBox Deluxe and the 700.

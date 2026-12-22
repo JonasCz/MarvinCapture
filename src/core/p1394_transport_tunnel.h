@@ -363,8 +363,8 @@ typedef struct {
 
 void p1394_tunnel_dvout_it_cfg_default(p1394_tunnel_dvout_it_cfg_t *c);   /* ON | REPAY, 32, ch 63, tag 1, S100, sy 0 */
 
-/* The dvout IT reset in two halves (host-1394.md "Isochronous transmit host side" step 2), so the caller re-selects alt 2 (FIFORESET:
- * stale OUT packets gone) between them:
+/* The dvout IT reset in two halves (host-1394.md "Isochronous transmit host side" step 2), so the caller re-selects alt 2
+ * (pinnacle_reselect_alt, FIFORESET: stale OUT packets gone) between them:
  *   p1394_tunnel_dvout_it_off    60 = 00: IT reset (ring, record parser, block state, counters);
  *   p1394_tunnel_dvout_it_setup  61, 62, 63 in one write (auto-increment), then 60 = c->control.
  * 0 or -1 (no register write path, a bad field, an I2C failure). */

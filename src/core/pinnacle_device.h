@@ -166,6 +166,15 @@ typedef struct {
 } pinnacle_claim_ops_t;
 pinnacle_status_t pinnacle_claim_steps(const pinnacle_claim_ops_t *ops, void *user, int passive);
 
+/* Selects alt 2 or 3 again although it may be the current one, so that our firmware runs its alt set-up
+ * (FIFORESET: packets left in the endpoint FIFOs are gone; data toggles reset). Goes through the other of
+ * the two: Windows (WinUSB) answers a SET_INTERFACE for the alt already selected with success and sends
+ * nothing to the unit (measured 2026-12-22), Linux sends it. Through 3 / 2 and not alt 0, which gives the
+ * Deluxe a mode-line combination never used with the FireWire chip active. No transfer may be in flight.
+ * libusb resets the WinUSB pipe policies (pinnacle_winusb_pipe_timeout again after it).
+ * Returns a libusb code (LIBUSB_ERROR_INVALID_PARAM for another alt). */
+int pinnacle_reselect_alt(libusb_device_handle *handle, int alt);
+
 /* Parses "fd:N" (N a decimal number >= 0). Returns 1 and sets *fd for that
  * form, 0 if device_id does not start with "fd:" at all, -1 if it does but N
  * is missing or not a number. */

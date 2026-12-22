@@ -664,7 +664,8 @@ static int fdo_status_locked(fdo_t *x)
 
 /* ------------------------------------------------------------------ IT reset / start / stop */
 
-/* Step 2: 60 = 00, alt 2 again (FIFORESET: stale OUT packets gone), 61-63, 60 = on.
+/* Step 2: 60 = 00, alt 2 again through alt 3 (FIFORESET: the OUT packets the FX2 still holds from the previous
+ * run are gone; see pinnacle_reselect_alt), 61-63, 60 = on.
  * Register 60 (and its b4, IT writebacks forwarded as events) must only change with the IT context
  * stopped: this is the only place the tool writes it apart from the stop sequence
  * (p1394_tunnel_it_stop: ContextControlClear run, wait !active, then 60 = 00) and the tear-down
@@ -687,11 +688,11 @@ static int fdo_it_reset(fdo_t *x, unsigned ch, unsigned sp)
     } else if (p1394_tunnel_dvout_it_off(&x->l) != 0) {
         fail = "IT reset (60 = 00) failed";
     } else {
-        int rc = libusb_set_interface_alt_setting(x->h->dev->handle, PINNACLE_INTERFACE_NUM, 2);
+        int rc = pinnacle_reselect_alt(x->h->dev->handle, 2);
         if (!rc)
             fdo_pipe_timeout(x);
         if (rc) {
-            snprintf(m, sizeof(m), "SET_INTERFACE 2 after the IT reset: %s", libusb_error_name(rc));
+            snprintf(m, sizeof(m), "SET_INTERFACE 3 / 2 after the IT reset: %s", libusb_error_name(rc));
             fail = m;
         } else if (p1394_tunnel_dvout_it_setup(&x->l, &c) != 0) {
             fail = "IT set-up (registers 60-63) failed";
@@ -717,7 +718,7 @@ static int fdo_it_reset(fdo_t *x, unsigned ch, unsigned sp)
     x->start_tried = x->started = 0;
     x->discard = 0;
     x->need_template = 1;
-    say(x, "fw-dv-out: step 3: IT reset: 60 = 00, alt 2 again (FIFO reset), 61 = %02x, 62 = %02x (tag 1, channel %u), "
+    say(x, "fw-dv-out: step 3: IT reset: 60 = 00, alt 3 and 2 (FIFO reset), 61 = %02x, 62 = %02x (tag 1, channel %u), "
            "63 = %02x (%s), 60 = %02x (on%s%s)\n", FDO_CHUNK_PACKETS - 1, 0x40 | ch, ch, sp, fdo_speed_name(sp),
            c.control, x->o->no_debt ? "" : ", debt repay", x->o->zero_len ? ", zero-length underruns" : "");
     return 0;

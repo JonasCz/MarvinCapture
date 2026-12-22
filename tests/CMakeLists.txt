@@ -102,6 +102,12 @@ foreach(_fx2fw_board 0 1)
     set_tests_properties(pinnacle_fx2fw_client_b${_fx2fw_board} PROPERTIES SKIP_RETURN_CODE 77)   # no docs/datasheets (git-ignored)
 endforeach()
 
+# pinnacle_reselect_alt: the FIFO reset of a stream restart reaches the unit on hosts that drop a
+# SET_INTERFACE for the current alt (WinUSB) too, against a fake libusb.
+add_executable(test_alt_reselect test_alt_reselect.c)
+target_link_libraries(test_alt_reselect PRIVATE pinnacle_core)
+add_test(NAME alt_reselect COMMAND test_alt_reselect)
+
 # EP 0x81 shared by the read loop (audio packets) and the EP1 commands: pinnacle_fpkt.c, pinnacle_ep1.c and
 # pinnacle_fx2fw.c against a unit behind a fake libusb (its functions defined in the test).
 add_executable(test_fpkt_ep1 test_fpkt_ep1.c)

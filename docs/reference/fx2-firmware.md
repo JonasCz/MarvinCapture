@@ -221,8 +221,11 @@ On purpose, at EP0:
 
 - GET_CONFIGURATION answers correctly (the 700 vendor answers a stale EP0BUF byte: a compiler-dedup bug).
 - SET_INTERFACE to the current alt re-applies it and resets the data toggles (USB requires it; the vendor
-  skips it). Unknown alts, a wrong bmRequestType, vendor / class requests, SET_DESCRIPTOR, SYNCH_FRAME and
-  TEST_MODE STALL (the vendor dispatches on bRequest only and accepts any alt silently).
+  skips it). Windows never sends it, though: WinUSB answers a SET_INTERFACE for the current alt with success
+  and the unit sees nothing (measured, [host-1394.md](host-1394.md#isochronous-transmit-host-side)). A host that
+  wants the reset uses `pinnacle_reselect_alt` (through the other of alt 2 / 3). Unknown alts, a wrong
+  bmRequestType, vendor / class requests, SET_DESCRIPTOR, SYNCH_FRAME and TEST_MODE STALL (the vendor dispatches
+  on bRequest only and accepts any alt silently).
 - GET_STATUS(device): self-powered bit from the current-speed config's bmAttributes (700: HS 0 / FS 1;
   Deluxe `01 00`, the vendor `00 00`). String index 3 STALLs (the Deluxe vendor returned 2 junk bytes).
 - Suspend is never entered (no low-power mode); WAKEUPCS is never written.

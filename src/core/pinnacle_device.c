@@ -196,6 +196,14 @@ static int ops_claim_interface(void *user, int ifc)
     return libusb_claim_interface(((pinnacle_device_t *)user)->handle, ifc);
 }
 
+int pinnacle_reselect_alt(libusb_device_handle *handle, int alt)
+{
+    if (alt != 2 && alt != 3)
+        return LIBUSB_ERROR_INVALID_PARAM;
+    int rc = libusb_set_interface_alt_setting(handle, PINNACLE_INTERFACE_NUM, alt == 2 ? 3 : 2);
+    return rc ? rc : libusb_set_interface_alt_setting(handle, PINNACLE_INTERFACE_NUM, alt);
+}
+
 pinnacle_status_t pinnacle_claim_steps(const pinnacle_claim_ops_t *ops, void *user, int passive)
 {
     /* libusb_reset_device() was tried here to clear bad state without a
