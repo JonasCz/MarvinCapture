@@ -1,0 +1,1099 @@
+/* Pinnacle Studio 500-USB open driver
+ * Copyright (C) 2026 Jonas Cz.
+ *
+ * This program is free software: you can redistribute it and/or modify it
+ * under the terms of the GNU Affero General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or (at your
+ * option) any later version.
+ *
+ * This program is distributed in the hope that it will be useful, but WITHOUT
+ * ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
+ * FITNESS FOR A PARTICULAR PURPOSE. See the GNU Affero General Public License
+ * for more details.
+ *
+ * You should have received a copy of the GNU Affero General Public License
+ * along with this program. If not, see <https://www.gnu.org/licenses/>.
+ */
+
+/* The USB stress test's host side (pin_usbtest.h): generator reference, verifier, delay, rates,
+ * verdict and reports. */
+
+#include "pin_usbtest.h"
+
+#include <stdarg.h>
+#include <stdio.h>
+#include <string.h>
+
+#define SEED          0x1D872B41u
+#define CONFIRM_MAX   (1u << 20)    /* records: how far the next record may be past a pending one */
+#define AGREE_MIN     8             /* of 15 samples: enough to know a damaged packet's position */
+
+static void put16(uint8_t *p, uint32_t v)
+{
+    p[0] = (uint8_t)v;
+    p[1] = (uint8_t)(v >> 8);
+}
+
+static uint32_t get16(const uint8_t *p)
+{
+    return (uint32_t)p[0] | (uint32_t)p[1] << 8;
+}
+
+static void put32(uint8_t *p, uint32_t v)
+{
+    put16(p, v);
+    put16(p + 2, v >> 16);
+}
+
+static uint32_t get32(const uint8_t *p)
+{
+    return get16(p) | get16(p + 2) << 16;
+}
+
+/* ---- the generator's reference ---- */
+
+static void crc_table(uint32_t t[256])
+{
+    for (uint32_t i = 0; i < 256; i++) {
+        uint32_t c = i;
+        for (int k = 0; k < 8; k++)
+            c = (c & 1u) ? (c >> 1) ^ 0xEDB88320u : c >> 1;
+        t[i] = c;
+    }
+}
+
+static void fill(const uint32_t t[256], uint8_t *data, size_t n, unsigned pattern, uint32_t counter)
+{
+    switch (pattern) {
+    case PIN_USBTEST_PAT_PRBS: {
+        uint32_t s = counter ^ SEED;
+        for (size_t i = 0; i < n; i++) {
+            data[i] = (uint8_t)s;
+            s = (s >> 8) ^ t[s & 255u];
+        }
+        break;
+    }
+    case PIN_USBTEST_PAT_SWITCH:
+        for (size_t i = 0; i < n; i++)
+            data[i] = (i & 1u) ? 0xFF : 0x00;
+        break;
+    case PIN_USBTEST_PAT_COUNT:
+        for (size_t i = 0; i < n; i++)
+            data[i] = (uint8_t)(counter + (uint32_t)i);
+        break;
+    default:
+        memset(data, 0, n);
+        break;
+    }
+}
+
+void pin_usbtest_data_fill(uint8_t *data, size_t n, unsigned pattern, uint32_t counter)
+{
+    uint32_t t[256];
+    crc_table(t);
+    fill(t, data, n, pattern, counter);
+}
+
+size_t pin_usbtest_record_build(uint8_t *out, unsigned flags, unsigned pattern, uint32_t counter,
+                                uint16_t sample_index, uint32_t dev_time, size_t data_len)
+{
+    if (data_len > PIN_USBTEST_DATA_MAX)
+        data_len = PIN_USBTEST_DATA_MAX;
+    if (flags & PIN_USBTEST_REC_CUT)
+        data_len = 0;
+    out[0] = (uint8_t)((flags & (PIN_USBTEST_REC_CUT | PIN_USBTEST_REC_PHASE_B)) | (pattern & 3u) << 4);
+    put32(out + 1, counter);
+    put16(out + 5, sample_index);
+    put16(out + 7, dev_time);
+    out[9] = (uint8_t)(dev_time >> 16);
+    if (data_len)
+        pin_usbtest_data_fill(out + PIN_USBTEST_RECORD_HEADER, data_len, pattern, counter);
+    return PIN_USBTEST_RECORD_HEADER + data_len;
+}
+
+static uint16_t audio_left(uint32_t n)
+{
+    return (uint16_t)n;
+}
+
+static uint16_t audio_right(uint32_t n)
+{
+    uint16_t swapped = (uint16_t)((n & 0xFFu) << 8 | (n >> 8 & 0xFFu));
+    return (uint16_t)(~swapped ^ (n >> 16));
+}
+
+void pin_usbtest_audio_build(uint8_t out[PIN_USBTEST_AUDIO_BYTES], unsigned status, uint32_t first_sample)
+{
+    out[0] = PIN_USBTEST_AUDIO_MAGIC;
+    out[1] = (uint8_t)status;
+    put16(out + 2, first_sample);
+    for (unsigned k = 0; k < PIN_USBTEST_AUDIO_SAMPLES; k++) {
+        put16(out + 4 + 4 * k, audio_left(first_sample + k));
+        put16(out + 6 + 4 * k, audio_right(first_sample + k));
+    }
+}
+
+/* ---- the delivery delay ---- */
+
+void pin_usbtest_delay_reset(pin_usbtest_delay_t *d)
+{
+    memset(d, 0, sizeof(*d));
+}
+
+uint64_t pin_usbtest_delay_add(pin_usbtest_delay_t *d, uint32_t dev24, uint64_t now_ms)
+{
+    dev24 &= 0xFFFFFFu;
+    if (!d->have) {
+        d->have = 1;
+        d->ticks = dev24;
+    } else {
+        /* of the steps the 24 bits allow, the one nearest the host's (187.5 ticks per ms) */
+        int64_t est = now_ms > d->last_ms ? (int64_t)((now_ms - d->last_ms) * 375u / 2u) : 0;
+        int64_t raw = (int64_t)((dev24 - d->last24) & 0xFFFFFFu);
+        int64_t x = est - raw + (1 << 23);
+        int64_t wraps = x >= 0 ? x >> 24 : -1;
+        d->ticks += raw + wraps * (1 << 24);
+    }
+    d->last24 = dev24;
+    d->last_ms = now_ms;
+
+    int64_t delay = (int64_t)now_ms * 1000 - d->ticks * 16 / 3;     /* + an unknown constant */
+    uint64_t sec = now_ms / 1000u;
+    unsigned b = (unsigned)(sec % PIN_USBTEST_DELAY_BUCKETS);
+    if (d->sec[b] != sec + 1 || delay < d->min[b]) {
+        d->sec[b] = sec + 1;
+        d->min[b] = delay;
+    }
+    int64_t min = delay;
+    for (unsigned i = 0; i < PIN_USBTEST_DELAY_BUCKETS; i++)
+        if (d->sec[i] && d->sec[i] + PIN_USBTEST_DELAY_BUCKETS > sec + 1 && d->min[i] < min)
+            min = d->min[i];
+    return (uint64_t)(delay - min);
+}
+
+/* ---- the verifier ---- */
+
+void pin_usbtest_init(pin_usbtest_t *ctx, unsigned pattern, unsigned data_len)
+{
+    memset(ctx, 0, sizeof(*ctx));
+    ctx->pattern = pattern & 3u;
+    ctx->data_len = data_len;
+    crc_table(ctx->table);
+}
+
+void pin_usbtest_reset(pin_usbtest_t *ctx)
+{
+    pin_usbtest_init(ctx, ctx->pattern, ctx->data_len);
+}
+
+static void add_fault(pin_usbtest_t *ctx, unsigned kind, unsigned audio, uint64_t now_ms, uint32_t pos,
+                      uint64_t amount)
+{
+    if (ctx->stats.nfaults >= PIN_USBTEST_FAULTS)
+        return;
+    pin_usbtest_fault_t *f = &ctx->stats.fault[ctx->stats.nfaults++];
+    f->kind = (uint8_t)kind;
+    f->audio = (uint8_t)audio;
+    f->now_ms = now_ms;
+    f->pos = pos;
+    f->amount = amount > UINT32_MAX ? UINT32_MAX : (uint32_t)amount;
+}
+
+static void diff_byte(pin_usbtest_diff_t *d, uint32_t off, unsigned got, unsigned want)
+{
+    unsigned x = got ^ want;
+    if (!x)
+        return;
+    if (!d->bytes || off < d->first)
+        d->first = off;
+    d->bytes++;
+    for (unsigned b = 0; b < 8; b++)
+        d->bits[b] += x >> b & 1u;
+}
+
+static void diff_block(pin_usbtest_diff_t *d, uint32_t base, const uint8_t *got, const uint8_t *want, size_t n)
+{
+    if (!n || !memcmp(got, want, n))
+        return;
+    for (size_t i = 0; i < n; i++)
+        diff_byte(d, base + (uint32_t)i, got[i], want[i]);
+}
+
+static void diff_add(pin_usbtest_diff_t *d, const pin_usbtest_diff_t *o)
+{
+    if (!o->bytes)
+        return;
+    if (!d->bytes || o->first < d->first)
+        d->first = o->first;
+    d->bytes += o->bytes;
+    for (unsigned b = 0; b < 8; b++)
+        d->bits[b] += o->bits[b];
+}
+
+static void add_corrupt(pin_usbtest_t *ctx, pin_usbtest_counts_t *c, unsigned audio, uint32_t pos,
+                        const pin_usbtest_diff_t *d, uint64_t now_ms)
+{
+    c->corrupt++;
+    c->corrupt_bytes += d->bytes;
+    for (unsigned b = 0; b < 8; b++)
+        c->bit_errors[b] += d->bits[b];
+    if (!c->have_first_corrupt) {
+        c->have_first_corrupt = 1;
+        c->first_corrupt_pos = pos;
+        c->first_corrupt_offset = d->first;
+    }
+    add_fault(ctx, PIN_USBTEST_F_CORRUPT, audio, now_ms, pos, d->bytes);
+}
+
+static void add_gap(pin_usbtest_t *ctx, pin_usbtest_counts_t *c, unsigned audio, unsigned kind, uint32_t pos,
+                    uint32_t amount, uint64_t now_ms)
+{
+    c->missing += amount;
+    c->gap_events++;
+    if (amount > c->longest_gap)
+        c->longest_gap = amount;
+    add_fault(ctx, kind, audio, now_ms, pos, amount);
+}
+
+/* The record at position counter is taken as it is: head = its header faults, data = its data against
+ * that counter. */
+static void commit(pin_usbtest_t *ctx, uint32_t counter, int cut, const pin_usbtest_diff_t *head,
+                   const pin_usbtest_diff_t *data, uint32_t time24, uint64_t now_ms)
+{
+    pin_usbtest_counts_t *c = &ctx->stats.video;
+    int32_t ahead = (int32_t)(counter - ctx->next_record);
+    pin_usbtest_diff_t d = *head;
+    diff_add(&d, data);
+    if (ahead > 0)
+        add_gap(ctx, c, PIN_USBTEST_VIDEO, PIN_USBTEST_F_MISSING, ctx->next_record, (uint32_t)ahead, now_ms);
+    if (ahead < 0) {
+        c->duplicates++;
+        add_fault(ctx, PIN_USBTEST_F_DUPLICATE, PIN_USBTEST_VIDEO, now_ms, counter, 1);
+    } else {
+        ctx->next_record = counter + 1u;
+        if (cut) {
+            c->cut++;
+            add_fault(ctx, PIN_USBTEST_F_CUT, PIN_USBTEST_VIDEO, now_ms, counter, 1);
+        }
+    }
+    if (d.bytes)
+        add_corrupt(ctx, c, PIN_USBTEST_VIDEO, counter, &d, now_ms);
+    if (ahead >= 0 && !d.bytes) {
+        if (!cut)
+            c->good++;
+        uint64_t j = pin_usbtest_delay_add(&ctx->delay, time24, now_ms);
+        ctx->stats.delay_n++;
+        ctx->stats.delay_sum_us += j;
+        if (j > ctx->stats.delay_peak_us)
+            ctx->stats.delay_peak_us = j;
+    }
+}
+
+/* The record's counter field is wrong: it is the record expected now. */
+static void commit_bad_counter(pin_usbtest_t *ctx, uint32_t counter, int cut, const pin_usbtest_diff_t *head,
+                               const pin_usbtest_diff_t *data, uint32_t time24, uint64_t now_ms)
+{
+    uint8_t got[4], want[4];
+    pin_usbtest_diff_t h = *head;
+    put32(got, counter);
+    put32(want, ctx->next_record);
+    diff_block(&h, 1, got, want, 4);
+    commit(ctx, ctx->next_record, cut, &h, data, time24, now_ms);
+}
+
+/* The pending record, now that the next one's counter is known. */
+static void resolve_pending(pin_usbtest_t *ctx, uint32_t next)
+{
+    pin_usbtest_pend_t *p = &ctx->pend;
+    if (!p->valid)
+        return;
+    p->valid = 0;
+    uint32_t e = ctx->next_record;
+    if (next == e) {        /* the stream goes on where it was: the pending one was not part of it */
+        ctx->stats.video.duplicates++;
+        add_fault(ctx, PIN_USBTEST_F_DUPLICATE, PIN_USBTEST_VIDEO, p->now_ms, p->counter, 1);
+        return;
+    }
+    int ahead = (int32_t)(p->counter - e) > 0;
+    int follows = ahead ? (uint32_t)(next - p->counter - 1u) < CONFIRM_MAX : next == p->counter + 1u;
+    if (next != e + 1u && follows)
+        commit(ctx, p->counter, p->cut, &p->head, &p->own, p->time24, p->now_ms);
+    else
+        commit_bad_counter(ctx, p->counter, p->cut, &p->head, &p->exp, p->time24, p->now_ms);
+}
+
+/* A record of the wrong length. It takes its place when its counter is the expected one, the one that
+ * settles a pending record, or proven by its data; else it counts as not received. */
+static void malformed_record(pin_usbtest_t *ctx, const uint8_t *payload, unsigned len, uint64_t now_ms)
+{
+    uint32_t counter = get32(payload + 1);
+    size_t n = len - PIN_USBTEST_RECORD_HEADER;
+    int proven = 0;
+    if (ctx->pattern == PIN_USBTEST_PAT_PRBS && n >= 4) {
+        fill(ctx->table, ctx->scratch, n, ctx->pattern, counter);
+        proven = !memcmp(payload + PIN_USBTEST_RECORD_HEADER, ctx->scratch, n);
+    }
+    if (ctx->pend.valid && (proven || counter == ctx->pend.counter + 1u ||
+                            (uint32_t)(counter - ctx->next_record) <= 1u))
+        resolve_pending(ctx, counter);
+    if (!proven && counter != ctx->next_record)
+        return;
+    int32_t ahead = (int32_t)(counter - ctx->next_record);
+    if (ahead < 0)
+        return;
+    if (ahead > 0)
+        add_gap(ctx, &ctx->stats.video, PIN_USBTEST_VIDEO, PIN_USBTEST_F_MISSING, ctx->next_record,
+                (uint32_t)ahead, now_ms);
+    ctx->next_record = counter + 1u;
+}
+
+void pin_usbtest_on_record(pin_usbtest_t *ctx, unsigned stream, unsigned rtype, const uint8_t *payload,
+                           unsigned len, uint64_t now_ms)
+{
+    pin_usbtest_counts_t *c = &ctx->stats.video;
+    (void)stream;
+    c->received++;
+    c->bytes += len;
+    if (rtype != PIN_USBTEST_RTYPE || len < PIN_USBTEST_RECORD_HEADER || len > PIN_USBTEST_RECORD_MAX) {
+        c->malformed++;
+        add_fault(ctx, PIN_USBTEST_F_MALFORMED, PIN_USBTEST_VIDEO, now_ms, ctx->next_record, len);
+        return;
+    }
+    size_t data_len = len - PIN_USBTEST_RECORD_HEADER;
+    int true_cut = (payload[0] & PIN_USBTEST_REC_CUT) && !data_len;
+    if (ctx->data_len && !true_cut && data_len != ctx->data_len) {
+        c->malformed++;
+        add_fault(ctx, PIN_USBTEST_F_MALFORMED, PIN_USBTEST_VIDEO, now_ms, ctx->next_record, len);
+        malformed_record(ctx, payload, len, now_ms);
+        return;
+    }
+    uint32_t counter = get32(payload + 1);
+    uint32_t time24 = get16(payload + 7) | (uint32_t)payload[9] << 16;
+    size_t n = len - PIN_USBTEST_RECORD_HEADER;
+    const uint8_t *data = payload + PIN_USBTEST_RECORD_HEADER;
+    int cut = n == 0;
+    pin_usbtest_diff_t head = {0}, own = {0}, exp = {0};
+    diff_byte(&head, 0, payload[0],
+              (payload[0] & PIN_USBTEST_REC_PHASE_B) | (cut ? PIN_USBTEST_REC_CUT : 0u) | ctx->pattern << 4);
+
+    resolve_pending(ctx, counter);
+
+    fill(ctx->table, ctx->scratch, n, ctx->pattern, counter);
+    diff_block(&own, PIN_USBTEST_RECORD_HEADER, data, ctx->scratch, n);
+    if (counter == ctx->next_record) {
+        commit(ctx, counter, cut, &head, &own, time24, now_ms);
+        return;
+    }
+    fill(ctx->table, ctx->scratch, n, ctx->pattern, ctx->next_record);
+    diff_block(&exp, PIN_USBTEST_RECORD_HEADER, data, ctx->scratch, n);
+
+    /* only the PRBS carries all 32 bits of the counter (from 4 bytes on) */
+    if (ctx->pattern == PIN_USBTEST_PAT_PRBS && n >= 4 && !own.bytes) {
+        commit(ctx, counter, cut, &head, &own, time24, now_ms);
+    } else if (n && own.bytes && !exp.bytes) {
+        commit_bad_counter(ctx, counter, cut, &head, &exp, time24, now_ms);
+    } else {
+        pin_usbtest_pend_t *p = &ctx->pend;
+        p->valid = 1;
+        p->cut = cut;
+        p->counter = counter;
+        p->time24 = time24;
+        p->now_ms = now_ms;
+        p->head = head;
+        p->own = own;
+        p->exp = exp;
+    }
+}
+
+static void audio_packet(pin_usbtest_t *ctx, const uint8_t *pkt, uint64_t now_ms)
+{
+    pin_usbtest_counts_t *c = &ctx->stats.audio;
+    c->received++;
+    c->bytes += PIN_USBTEST_AUDIO_BYTES;
+
+    /* the number each sample says the packet starts at */
+    uint32_t cand[PIN_USBTEST_AUDIO_SAMPLES];
+    for (unsigned k = 0; k < PIN_USBTEST_AUDIO_SAMPLES; k++) {
+        uint32_t l = get16(pkt + 4 + 4 * k), r = get16(pkt + 6 + 4 * k);
+        uint32_t hi = (r ^ audio_right(l)) & 0xFFFFu;
+        cand[k] = (l | hi << 16) - k;
+    }
+    uint32_t best = cand[0];
+    unsigned agree = 0;
+    for (unsigned i = 0; i < PIN_USBTEST_AUDIO_SAMPLES && agree < AGREE_MIN; i++) {
+        unsigned m = 0;
+        for (unsigned k = 0; k < PIN_USBTEST_AUDIO_SAMPLES; k++)
+            m += cand[k] == cand[i];
+        if (m > agree) {
+            agree = m;
+            best = cand[i];
+        }
+    }
+
+    unsigned status = pkt[1] & (PIN_USBTEST_AUD_CODEC | PIN_USBTEST_AUD_SLOT | PIN_USBTEST_AUD_LOST);
+    c->flag_codec += !!(status & PIN_USBTEST_AUD_CODEC);
+    c->flag_slot += !!(status & PIN_USBTEST_AUD_SLOT);
+    c->flag_lost += !!(status & PIN_USBTEST_AUD_LOST);
+
+    int known = agree >= AGREE_MIN && ((best & 0xFFFFu) == get16(pkt + 2) || best == ctx->next_sample);
+    uint32_t ref = agree >= AGREE_MIN ? best : ctx->next_sample;
+    uint8_t want[PIN_USBTEST_AUDIO_BYTES];
+    pin_usbtest_diff_t d = {0};
+    pin_usbtest_audio_build(want, status, ref);
+    diff_block(&d, 0, pkt, want, PIN_USBTEST_AUDIO_BYTES);
+
+    /* a packet of unknown position is taken to be the expected one */
+    uint32_t pos = known ? best : ctx->next_sample;
+    int32_t ahead = (int32_t)(pos - ctx->next_sample);
+    if (ahead > 0)
+        add_gap(ctx, c, PIN_USBTEST_AUDIO, PIN_USBTEST_F_MISSING, ctx->next_sample, (uint32_t)ahead, now_ms);
+    if (ahead < 0) {
+        c->duplicates++;
+        add_fault(ctx, PIN_USBTEST_F_DUPLICATE, PIN_USBTEST_AUDIO, now_ms, pos, 1);
+    }
+    if ((int32_t)(pos + PIN_USBTEST_AUDIO_SAMPLES - ctx->next_sample) > 0)
+        ctx->next_sample = pos + PIN_USBTEST_AUDIO_SAMPLES;
+    if (d.bytes)
+        add_corrupt(ctx, c, PIN_USBTEST_AUDIO, pos, &d, now_ms);
+    else if (ahead >= 0)
+        c->good++;
+}
+
+void pin_usbtest_on_audio(pin_usbtest_t *ctx, const uint8_t *data, size_t len, uint64_t now_ms)
+{
+    size_t i;
+    for (i = 0; i + PIN_USBTEST_AUDIO_BYTES <= len; i += PIN_USBTEST_AUDIO_BYTES)
+        audio_packet(ctx, data + i, now_ms);
+    if (i < len) {
+        ctx->stats.audio.malformed++;
+        add_fault(ctx, PIN_USBTEST_F_MALFORMED, PIN_USBTEST_AUDIO, now_ms, ctx->next_sample, len - i);
+    }
+}
+
+static void tail(pin_usbtest_t *ctx, pin_usbtest_counts_t *c, unsigned audio, uint32_t *next, uint32_t generated,
+                 uint64_t now_ms)
+{
+    int32_t n = (int32_t)(generated - *next);
+    if (n <= 0)
+        return;
+    add_gap(ctx, c, audio, PIN_USBTEST_F_TAIL, *next, (uint32_t)n, now_ms);
+    c->tail_missing += (uint32_t)n;
+    *next = generated;
+}
+
+void pin_usbtest_finish(pin_usbtest_t *ctx, uint32_t records_generated, uint32_t samples_generated,
+                        uint64_t now_ms)
+{
+    pin_usbtest_pend_t *p = &ctx->pend;
+    if (p->valid) {
+        p->valid = 0;
+        if ((int32_t)(p->counter - ctx->next_record) > 0 && (int32_t)(records_generated - p->counter) > 0)
+            commit(ctx, p->counter, p->cut, &p->head, &p->own, p->time24, p->now_ms);
+        else
+            commit_bad_counter(ctx, p->counter, p->cut, &p->head, &p->exp, p->time24, p->now_ms);
+    }
+    tail(ctx, &ctx->stats.video, PIN_USBTEST_VIDEO, &ctx->next_record, records_generated, now_ms);
+    tail(ctx, &ctx->stats.audio, PIN_USBTEST_AUDIO, &ctx->next_sample, samples_generated, now_ms);
+}
+
+/* ---- rates and registers ---- */
+
+uint16_t pin_usbtest_rate_word(double wire_mbs)
+{
+    /* wire = 48 MB/s x word / 65536 x 512 / 500 */
+    double w = wire_mbs * 500.0 / 512.0 * 65536.0 / (PIN_USBTEST_CLOCK_HZ / 1e6) + 0.5;
+    if (!(w >= 1.0))
+        return 0;
+    return w >= 65535.0 ? 65535u : (uint16_t)w;
+}
+
+double pin_usbtest_wire_mbs(uint16_t rate_word)
+{
+    return (PIN_USBTEST_CLOCK_HZ / 1e6) * rate_word / 65536.0 * 512.0 / 500.0;
+}
+
+unsigned pin_usbtest_record_len(double wire_mbs)
+{
+    /* MB/s x 64 us = bytes */
+    double n = wire_mbs * 500.0 / 512.0 * 64.0 - PIN_USBTEST_OVERHEAD + 0.5;
+    if (!(n >= PIN_USBTEST_DATA_MIN))
+        return PIN_USBTEST_DATA_MIN;
+    return n >= PIN_USBTEST_DATA_MAX ? PIN_USBTEST_DATA_MAX : (unsigned)n;
+}
+
+static unsigned clamp(unsigned v, unsigned lo, unsigned hi)
+{
+    return v < lo ? lo : v > hi ? hi : v;
+}
+
+void pin_usbtest_regs(const pin_usbtest_gen_cfg_t *c, uint8_t out[PIN_USBTEST_REGS])
+{
+    out[0] = (uint8_t)((c->pattern & 3u) | (c->audio ? 4u : 0u) | (c->flat_out ? 8u : 0u) | (c->burst ? 16u : 0u));
+    put16(out + 1, clamp(c->data_len, PIN_USBTEST_DATA_MIN, PIN_USBTEST_DATA_MAX));
+    put16(out + 3, c->rate_a);
+    put16(out + 5, c->rate_b);
+    out[7] = (uint8_t)(clamp(c->records_a, 1, 256) - 1u);
+    out[8] = (uint8_t)(clamp(c->records_b, 1, 256) - 1u);
+    put16(out + 9, clamp(c->audio_period, 1, 65536) - 1u);
+}
+
+/* ---- the rate meter ---- */
+
+void pin_usbtest_meter_reset(pin_usbtest_meter_t *m)
+{
+    memset(m, 0, sizeof(*m));
+}
+
+void pin_usbtest_meter_add(pin_usbtest_meter_t *m, size_t bytes, uint64_t now_ms)
+{
+    if (!m->started) {
+        m->started = 1;
+        m->t0 = m->last_ms = now_ms;
+        m->first_bytes = bytes;
+    }
+    if (now_ms > m->last_ms)
+        m->last_ms = now_ms;
+    uint64_t idx = (m->last_ms - m->t0) / 10u;
+    if (idx - m->cur >= PIN_USBTEST_METER_BUCKETS) {
+        memset(m->bucket, 0, sizeof(m->bucket));
+        m->sum1s = m->sum100ms = 0;
+        m->cur = idx;
+    }
+    while (m->cur < idx) {
+        m->cur++;
+        if (m->cur >= 10)
+            m->sum100ms -= m->bucket[(m->cur - 10) % PIN_USBTEST_METER_BUCKETS];
+        uint64_t *b = &m->bucket[m->cur % PIN_USBTEST_METER_BUCKETS];
+        m->sum1s -= *b;
+        *b = 0;
+    }
+    m->total += bytes;
+    m->bucket[m->cur % PIN_USBTEST_METER_BUCKETS] += bytes;
+    m->sum1s += bytes;
+    m->sum100ms += bytes;
+    if (m->sum1s > m->peak1s)
+        m->peak1s = m->sum1s;
+    if (m->sum100ms > m->peak100ms)
+        m->peak100ms = m->sum100ms;
+}
+
+double pin_usbtest_meter_avg(const pin_usbtest_meter_t *m)
+{
+    if (m->last_ms <= m->t0)
+        return 0;
+    return (double)(m->total - m->first_bytes) / (double)(m->last_ms - m->t0) / 1000.0;
+}
+
+double pin_usbtest_meter_peak_1s(const pin_usbtest_meter_t *m)
+{
+    return (double)m->peak1s / 1e6;
+}
+
+double pin_usbtest_meter_peak_100ms(const pin_usbtest_meter_t *m)
+{
+    return (double)m->peak100ms / 1e5;
+}
+
+/* ---- steps and verdict ---- */
+
+const pin_usbtest_step_t *pin_usbtest_steps(size_t *n)
+{
+    static const pin_usbtest_step_t steps[] = {
+        { 9, "acap coded, VHS" },
+        { 13, "acap coded, clean source / DVD" },
+        { 18, "acap coded, noisy" },
+        { 23, "acap coded, worst noise" },
+        { 28, "araw uncoded" },
+        { 33, "headroom" },
+        { 38, "headroom" },
+        { 42, "headroom" },
+        { 0, "flat out" },
+    };
+    if (n)
+        *n = sizeof(steps) / sizeof(steps[0]);
+    return steps;
+}
+
+void pin_usbtest_result_init(pin_usbtest_result_t *r)
+{
+    memset(r, 0, sizeof(*r));
+    r->audio_ring_pct = r->host_ring_pct = -1;
+}
+
+static int no_data(const pin_usbtest_result_t *r)
+{
+    return !r->v.video.received && !r->v.audio.received;
+}
+
+static int counts_corrupt(const pin_usbtest_counts_t *c)
+{
+    return c->corrupt || c->duplicates || c->malformed;
+}
+
+static int corrupt(const pin_usbtest_result_t *r)
+{
+    return counts_corrupt(&r->v.video) || counts_corrupt(&r->v.audio) || r->crc_errors || r->bad_headers ||
+           r->framing_errors;
+}
+
+static const char *loss_name(const pin_usbtest_result_t *r)
+{
+    if (r->v.video.missing || r->v.video.cut)
+        return "video loss";
+    if (r->v.audio.missing)
+        return "audio loss";
+    if (r->packets_lost)
+        return "packet loss";
+    return NULL;
+}
+
+static int paced_upto(const pin_usbtest_result_t *r, double mbs)
+{
+    return r->wire_mbs > 0 && r->wire_mbs <= mbs + 1e-6;
+}
+
+static void rate_name(const pin_usbtest_result_t *r, char *buf, size_t cap)
+{
+    if (r->wire_mbs > 0)
+        snprintf(buf, cap, "%g MB/s", r->wire_mbs);
+    else
+        snprintf(buf, cap, "flat out");
+}
+
+/* The step's own grade; why: what is wrong. */
+static int grade(const pin_usbtest_result_t *r, const char **why)
+{
+    const char *loss = loss_name(r);
+    *why = NULL;
+    if (no_data(r)) {
+        *why = "no data";
+        return PIN_USBTEST_FAIL;
+    }
+    if (corrupt(r)) {
+        *why = "corrupt data";
+        return PIN_USBTEST_FAIL;
+    }
+    if (loss && paced_upto(r, 23)) {
+        *why = loss;
+        return PIN_USBTEST_FAIL;
+    }
+    if (loss && paced_upto(r, 28)) {
+        *why = loss;
+        return PIN_USBTEST_MARGINAL;
+    }
+    if (!paced_upto(r, 28))
+        return PIN_USBTEST_PASS;
+    if (r->fillq[3] || (r->fifo_bytes && (uint64_t)r->fifo_high_water * 4u > (uint64_t)r->fifo_bytes * 3u)) {
+        *why = "FIFO above 75 %";
+        return PIN_USBTEST_MARGINAL;
+    }
+    if (r->audio_ring_pct > 50) {
+        *why = "audio ring above 50 %";
+        return PIN_USBTEST_MARGINAL;
+    }
+    return PIN_USBTEST_PASS;
+}
+
+/* ---- text output: as snprintf ---- */
+
+typedef struct {
+    char *p;
+    size_t cap, len;
+} out_t;
+
+static void out_init(out_t *o, char *buf, size_t cap)
+{
+    o->p = buf;
+    o->cap = cap;
+    o->len = 0;
+    if (cap)
+        buf[0] = 0;
+}
+
+#if defined(__GNUC__)
+static void out_f(out_t *o, const char *fmt, ...) __attribute__((format(printf, 2, 3)));
+#endif
+static void out_f(out_t *o, const char *fmt, ...)
+{
+    va_list ap;
+    va_start(ap, fmt);
+    int n = o->len < o->cap ? vsnprintf(o->p + o->len, o->cap - o->len, fmt, ap) : vsnprintf(NULL, 0, fmt, ap);
+    va_end(ap);
+    if (n > 0)
+        o->len += (size_t)n;
+}
+
+#define U(x) ((unsigned long long)(x))
+
+int pin_usbtest_verdict(const pin_usbtest_result_t *r, size_t n, pin_usbtest_verdict_t *out)
+{
+    memset(out, 0, sizeof(*out));
+    out->step = -1;
+    int verdict = PIN_USBTEST_PASS, data = 0;
+    unsigned stall = 0;
+    int i2c = 0;
+    const char *why = NULL;
+    double bad = 0;
+    for (size_t i = 0; i < n; i++) {
+        const char *w;
+        int g = grade(&r[i], &w);
+        data |= !no_data(&r[i]);
+        if (g > verdict) {
+            verdict = g;
+            out->step = (int)i;
+            why = w;
+        }
+        if (r[i].wire_mbs > 0 && (no_data(&r[i]) || corrupt(&r[i]) || loss_name(&r[i])) &&
+            (bad == 0 || r[i].wire_mbs < bad))
+            bad = r[i].wire_mbs;
+        if (r[i].stall_ms > stall)
+            stall = r[i].stall_ms;
+        i2c |= r[i].i2c_load;
+    }
+    for (size_t i = 0; i < n; i++)
+        if (r[i].wire_mbs > out->clean_up_to_mbs && (bad == 0 || r[i].wire_mbs < bad))
+            out->clean_up_to_mbs = r[i].wire_mbs;
+
+    out_t o;
+    out_init(&o, out->reason, sizeof(out->reason));
+    if (!data) {
+        out->verdict = PIN_USBTEST_NODATA;
+        out->step = -1;
+        out->clean_up_to_mbs = 0;
+        out_f(&o, "nothing received");
+    } else {
+        out->verdict = verdict;
+        if (why) {
+            char name[32];
+            rate_name(&r[out->step], name, sizeof(name));
+            out_f(&o, "%s at %s", why, name);
+        } else {
+            out_f(&o, "no fault that counts");
+        }
+        if (out->clean_up_to_mbs > 0)
+            out_f(&o, "; clean up to %g MB/s", out->clean_up_to_mbs);
+        else if (bad > 0)
+            out_f(&o, "; no clean rate");
+    }
+    if (stall)
+        out_f(&o, " (forced stall %u ms)", stall);
+    if (i2c)
+        out_f(&o, " (I2C load)");
+    return out->verdict;
+}
+
+int pin_usbtest_exit_code(int verdict)
+{
+    switch (verdict) {
+    case PIN_USBTEST_PASS:
+        return 0;
+    case PIN_USBTEST_MARGINAL:
+        return 6;
+    case PIN_USBTEST_FAIL:
+        return 4;
+    default:
+        return 5;
+    }
+}
+
+const char *pin_usbtest_verdict_name(int verdict)
+{
+    switch (verdict) {
+    case PIN_USBTEST_PASS:
+        return "pass";
+    case PIN_USBTEST_MARGINAL:
+        return "marginal";
+    case PIN_USBTEST_FAIL:
+        return "fail";
+    default:
+        return "no data";
+    }
+}
+
+/* ---- reports ---- */
+
+/* The longest gaps in ms: a record lasts (data + 12) bytes at the record rate, a sample its period. */
+static double video_gap_ms(const pin_usbtest_result_t *r)
+{
+    double wire = r->wire_mbs > 0 ? r->wire_mbs : r->avg_mbs;
+    if (wire <= 0)
+        return 0;
+    return (double)r->v.video.longest_gap * (r->data_len + PIN_USBTEST_OVERHEAD) / (wire * 500.0 / 512.0 * 1000.0);
+}
+
+static double audio_gap_ms(const pin_usbtest_result_t *r)
+{
+    return (double)r->v.audio.longest_gap * r->audio_period / (PIN_USBTEST_CLOCK_HZ / 1000.0);
+}
+
+/* Missing records the unit did not report as dropped. */
+static uint64_t dropped_in_unit(const pin_usbtest_result_t *r)
+{
+    return r->have_unit_dropped ? r->unit_dropped : r->header_dropped;
+}
+
+static uint64_t lost_on_usb(const pin_usbtest_result_t *r)
+{
+    uint64_t d = dropped_in_unit(r);
+    return r->v.video.missing > d ? r->v.video.missing - d : 0;
+}
+
+/* The unit says it dropped more than is missing. */
+static int dropped_disagrees(const pin_usbtest_result_t *r)
+{
+    return r->have_unit_dropped && r->unit_dropped > r->v.video.missing;
+}
+
+static double delay_avg_ms(const pin_usbtest_stats_t *s)
+{
+    return s->delay_n ? (double)s->delay_sum_us / (double)s->delay_n / 1000.0 : 0;
+}
+
+static void step_line(out_t *o, const pin_usbtest_result_t *r)
+{
+    char name[32];
+    const char *why;
+    int g = grade(r, &why);
+    rate_name(r, name, sizeof(name));
+    out_f(o, "%-9s avg %6.2f MB/s  peak %6.2f / %6.2f  video lost %llu cut %llu bad %llu  audio lost %llu bad %llu"
+             "  delay %.1f ms  %s%s%s\n",
+          name, r->avg_mbs, r->peak_1s_mbs, r->peak_100ms_mbs, U(r->v.video.missing), U(r->v.video.cut),
+          U(r->v.video.corrupt), U(r->v.audio.missing), U(r->v.audio.corrupt),
+          (double)r->v.delay_peak_us / 1000.0, g == PIN_USBTEST_PASS ? "ok" : pin_usbtest_verdict_name(g),
+          why ? ": " : "", why ? why : "");
+}
+
+static void corrupt_lines(out_t *o, const char *what, const pin_usbtest_counts_t *c)
+{
+    if (!c->corrupt)
+        return;
+    out_f(o, "  %s corrupt: %llu bytes, bits per lane 0-7:", what, U(c->corrupt_bytes));
+    for (int b = 0; b < 8; b++)
+        out_f(o, " %llu", U(c->bit_errors[b]));
+    out_f(o, "; first at %lu byte %lu\n", (unsigned long)c->first_corrupt_pos,
+          (unsigned long)c->first_corrupt_offset);
+}
+
+static const char *fault_name(unsigned kind)
+{
+    static const char *const names[] = { "?", "missing", "cut", "corrupt", "duplicate", "malformed", "tail" };
+    return kind < sizeof(names) / sizeof(names[0]) ? names[kind] : "?";
+}
+
+size_t pin_usbtest_report_step(const pin_usbtest_result_t *r, char *buf, size_t cap)
+{
+    out_t o;
+    out_init(&o, buf, cap);
+    step_line(&o, r);
+    const pin_usbtest_counts_t *v = &r->v.video, *a = &r->v.audio;
+    const char *about = r->have_unit_dropped ? "" : "about ";
+    out_f(&o, "  video: %llu records, %llu good, %llu missing (%s%llu on USB, unit dropped %s%llu%s) in %llu gaps, "
+              "longest %llu (%.1f ms), %llu at the end, %llu cut, %llu dup, %llu malformed\n",
+          U(v->received), U(v->good), U(v->missing), about, U(lost_on_usb(r)), about, U(dropped_in_unit(r)),
+          r->have_unit_dropped ? "" : " by the packet headers", U(v->gap_events), U(v->longest_gap),
+          video_gap_ms(r), U(v->tail_missing), U(v->cut), U(v->duplicates), U(v->malformed));
+    if (dropped_disagrees(r))
+        out_f(&o, "  inconsistent: the unit reports %llu records dropped, but only %llu are missing\n",
+              U(r->unit_dropped), U(v->missing));
+    if (r->audio_period)
+        out_f(&o, "  audio: %llu packets, %llu good, %llu samples missing in %llu gaps, longest %llu (%.1f ms), "
+                  "%llu at the end, %llu dup, %llu malformed; flags: codec %llu slot %llu lost %llu\n",
+              U(a->received), U(a->good), U(a->missing), U(a->gap_events), U(a->longest_gap), audio_gap_ms(r),
+              U(a->tail_missing), U(a->duplicates), U(a->malformed), U(a->flag_codec), U(a->flag_slot),
+              U(a->flag_lost));
+    corrupt_lines(&o, "video", v);
+    corrupt_lines(&o, "audio", a);
+    out_f(&o, "  transport: %llu packets lost, %llu CRC errors, %llu bad headers, %llu framing errors; "
+              "EP2 %llu EP6 %llu bytes\n",
+          U(r->packets_lost), U(r->crc_errors), U(r->bad_headers), U(r->framing_errors), U(r->ep_bytes[0]),
+          U(r->ep_bytes[1]));
+    out_f(&o, "  unit: FIFO quartiles %llu / %llu / %llu / %llu, high-water %u bytes, longest wait %.2f ms; "
+              "generated %lu records, %lu cut, %lu samples\n",
+          U(r->fillq[0]), U(r->fillq[1]), U(r->fillq[2]), U(r->fillq[3]), r->fifo_high_water, r->unit_wait_ms,
+          (unsigned long)r->unit_records, (unsigned long)r->unit_cut, (unsigned long)r->unit_samples);
+    out_f(&o, "  host: delay avg %.1f ms peak %.1f ms, read gap %.1f ms, queue empty %.1f ms, event gap %.1f ms",
+          delay_avg_ms(&r->v), (double)r->v.delay_peak_us / 1000.0, r->read_gap_ms, r->queue_empty_ms,
+          r->event_gap_ms);
+    if (r->audio_ring_pct >= 0)
+        out_f(&o, ", audio ring %d %%", r->audio_ring_pct);
+    if (r->host_ring_pct >= 0)
+        out_f(&o, ", host ring %d %%", r->host_ring_pct);
+    out_f(&o, ", USB errors %u%s%.*s\n", r->usb_errors, r->usb_error[0] ? ": " : "",
+          (int)sizeof(r->usb_error), r->usb_error);
+    if (r->stall_ms)
+        out_f(&o, "  forced stall %u ms every %u ms\n", r->stall_ms, r->stall_every_ms);
+    for (unsigned i = 0; i < r->v.nfaults && i < PIN_USBTEST_FAULTS; i++) {
+        const pin_usbtest_fault_t *f = &r->v.fault[i];
+        uint64_t t = f->now_ms > r->start_ms ? f->now_ms - r->start_ms : 0;
+        out_f(&o, "  fault at %.*s%s+%.3f s: %s %s at %lu, %lu\n", (int)sizeof(r->start_wall), r->start_wall,
+              r->start_wall[0] ? " " : "", (double)t / 1000.0, f->audio ? "audio" : "video", fault_name(f->kind),
+              (unsigned long)f->pos, (unsigned long)f->amount);
+    }
+    return o.len;
+}
+
+size_t pin_usbtest_report_summary(const pin_usbtest_result_t *r, size_t n, const pin_usbtest_verdict_t *v,
+                                  char *buf, size_t cap)
+{
+    out_t o;
+    out_init(&o, buf, cap);
+    for (size_t i = 0; i < n; i++)
+        step_line(&o, &r[i]);
+    const char *name = pin_usbtest_verdict_name(v->verdict);
+    out_f(&o, "Result: ");
+    for (const char *p = name; *p; p++)
+        out_f(&o, "%c", *p >= 'a' && *p <= 'z' ? *p - 'a' + 'A' : *p);
+    out_f(&o, ": %s\n", v->reason);
+    return o.len;
+}
+
+/* ---- JSON ---- */
+
+/* At most max bytes of s (a fixed field need not end with 0). Bytes from 0x80 on pass (UTF-8). */
+static void json_str(out_t *o, const char *s, size_t max)
+{
+    if (!s) {
+        out_f(o, "null");
+        return;
+    }
+    out_f(o, "\"");
+    for (size_t i = 0; i < max && s[i]; i++) {
+        unsigned char c = (unsigned char)s[i];
+        if (c == '"' || c == '\\')
+            out_f(o, "\\%c", c);
+        else if (c == '\n')
+            out_f(o, "\\n");
+        else if (c == '\r')
+            out_f(o, "\\r");
+        else if (c == '\t')
+            out_f(o, "\\t");
+        else if (c < 0x20)
+            out_f(o, "\\u%04x", c);
+        else
+            out_f(o, "%c", c);
+    }
+    out_f(o, "\"");
+}
+
+size_t pin_usbtest_json_string(const char *s, char *buf, size_t cap)
+{
+    out_t o;
+    out_init(&o, buf, cap);
+    json_str(&o, s, (size_t)-1);
+    return o.len;
+}
+
+/* A finite number (JSON has no infinity or NaN). */
+static double num(double v)
+{
+    return v > -1e15 && v < 1e15 ? v : 0;
+}
+
+static void json_counts(out_t *o, const char *key, const pin_usbtest_counts_t *c, int audio)
+{
+    out_f(o, "\"%s\":{\"received\":%llu,\"good\":%llu,\"cut\":%llu,\"missing\":%llu,\"gap_events\":%llu,"
+             "\"longest_gap\":%llu,\"tail_missing\":%llu,\"corrupt\":%llu,\"corrupt_bytes\":%llu,\"bit_errors\":[",
+          key, U(c->received), U(c->good), U(c->cut), U(c->missing), U(c->gap_events), U(c->longest_gap),
+          U(c->tail_missing), U(c->corrupt), U(c->corrupt_bytes));
+    for (int b = 0; b < 8; b++)
+        out_f(o, "%s%llu", b ? "," : "", U(c->bit_errors[b]));
+    out_f(o, "],\"first_corrupt\":");
+    if (c->have_first_corrupt)
+        out_f(o, "{\"pos\":%lu,\"offset\":%lu}", (unsigned long)c->first_corrupt_pos,
+              (unsigned long)c->first_corrupt_offset);
+    else
+        out_f(o, "null");
+    out_f(o, ",\"duplicates\":%llu,\"malformed\":%llu,\"bytes\":%llu", U(c->duplicates), U(c->malformed),
+          U(c->bytes));
+    if (audio)
+        out_f(o, ",\"flag_codec\":%llu,\"flag_slot\":%llu,\"flag_lost\":%llu", U(c->flag_codec),
+              U(c->flag_slot), U(c->flag_lost));
+    out_f(o, "}");
+}
+
+static void json_step(out_t *o, const pin_usbtest_result_t *r)
+{
+    const char *why;
+    int g = grade(r, &why);
+    out_f(o, "{\"rate_mbs\":%g,\"flat_out\":%s,\"data_len\":%u,\"pattern\":%u,\"burst\":%s,\"audio_period\":%u,"
+             "\"duration_ms\":%u,\"stall_ms\":%u,\"stall_every_ms\":%u,\"i2c_load\":%s,\"started\":",
+          num(r->wire_mbs), r->wire_mbs > 0 ? "false" : "true", r->data_len, r->pattern,
+          r->burst ? "true" : "false", r->audio_period, r->duration_ms, r->stall_ms, r->stall_every_ms,
+          r->i2c_load ? "true" : "false");
+    json_str(o, r->start_wall, sizeof(r->start_wall));
+    out_f(o, ",\"result\":\"%s\",\"reason\":", pin_usbtest_verdict_name(g));
+    json_str(o, why, (size_t)-1);
+    out_f(o, ",\"avg_mbs\":%.3f,\"peak_1s_mbs\":%.3f,\"peak_100ms_mbs\":%.3f,", num(r->avg_mbs),
+          num(r->peak_1s_mbs), num(r->peak_100ms_mbs));
+    json_counts(o, "video", &r->v.video, 0);
+    out_f(o, ",");
+    json_counts(o, "audio", &r->v.audio, 1);
+    out_f(o, ",\"video_lost_usb\":%llu,\"video_longest_gap_ms\":%.3f,\"audio_longest_gap_ms\":%.3f",
+          U(lost_on_usb(r)), num(video_gap_ms(r)), num(audio_gap_ms(r)));
+    out_f(o, ",\"packets_lost\":%llu,\"crc_errors\":%llu,\"bad_headers\":%llu,\"framing_errors\":%llu,"
+             "\"unit_dropped\":%lu,\"unit_dropped_read\":%s,\"header_dropped\":%llu,"
+             "\"video_lost_usb_approximate\":%s,\"unit_dropped_inconsistent\":%s",
+          U(r->packets_lost), U(r->crc_errors), U(r->bad_headers), U(r->framing_errors),
+          (unsigned long)r->unit_dropped, r->have_unit_dropped ? "true" : "false", U(r->header_dropped),
+          r->have_unit_dropped ? "false" : "true", dropped_disagrees(r) ? "true" : "false");
+    out_f(o, ",\"fifo_quartiles\":[%llu,%llu,%llu,%llu],\"fifo_high_water\":%u,\"fifo_bytes\":%u,"
+             "\"unit_wait_ms\":%.3f,\"unit_cut\":%lu,\"unit_records\":%lu,\"unit_samples\":%lu",
+          U(r->fillq[0]), U(r->fillq[1]), U(r->fillq[2]), U(r->fillq[3]), r->fifo_high_water, r->fifo_bytes,
+          num(r->unit_wait_ms), (unsigned long)r->unit_cut, (unsigned long)r->unit_records,
+          (unsigned long)r->unit_samples);
+    out_f(o, ",\"delay_avg_ms\":%.3f,\"delay_peak_ms\":%.3f,\"audio_ring_pct\":%d,\"host_ring_pct\":%d,"
+             "\"read_gap_ms\":%.3f,\"queue_empty_ms\":%.3f,\"event_gap_ms\":%.3f,\"ep_bytes\":[%llu,%llu],"
+             "\"usb_errors\":%u,\"usb_error\":",
+          delay_avg_ms(&r->v), (double)r->v.delay_peak_us / 1000.0, r->audio_ring_pct, r->host_ring_pct,
+          num(r->read_gap_ms), num(r->queue_empty_ms), num(r->event_gap_ms), U(r->ep_bytes[0]),
+          U(r->ep_bytes[1]), r->usb_errors);
+    json_str(o, r->usb_error, sizeof(r->usb_error));
+    out_f(o, ",\"faults\":[");
+    for (unsigned i = 0; i < r->v.nfaults && i < PIN_USBTEST_FAULTS; i++) {
+        const pin_usbtest_fault_t *f = &r->v.fault[i];
+        out_f(o, "%s{\"kind\":\"%s\",\"stream\":\"%s\",\"t_ms\":%llu,\"pos\":%lu,\"amount\":%lu}", i ? "," : "",
+              fault_name(f->kind), f->audio ? "audio" : "video",
+              U(f->now_ms > r->start_ms ? f->now_ms - r->start_ms : 0), (unsigned long)f->pos,
+              (unsigned long)f->amount);
+    }
+    out_f(o, "]}");
+}
+
+size_t pin_usbtest_json(const pin_usbtest_info_t *info, const pin_usbtest_result_t *r, size_t n,
+                        const pin_usbtest_verdict_t *v, char *buf, size_t cap)
+{
+    out_t o;
+    out_init(&o, buf, cap);
+    out_f(&o, "{\"schema\":1,\"tool\":\"MarvinUSBtest\",\"info\":");
+    if (info) {
+        const struct {
+            const char *key, *value;
+        } s[] = {
+            { "version", info->version },       { "unit", info->unit },
+            { "firmware", info->firmware },     { "image", info->image },
+            { "os", info->os },                 { "libusb", info->libusb },
+            { "controller", info->controller }, { "speed", info->speed },
+            { "power_plan", info->power_plan }, { "thread_boost", info->thread_boost },
+        };
+        out_f(&o, "{");
+        for (size_t i = 0; i < sizeof(s) / sizeof(s[0]); i++) {
+            out_f(&o, "\"%s\":", s[i].key);
+            json_str(&o, s[i].value, (size_t)-1);
+            out_f(&o, ",");
+        }
+        out_f(&o, "\"hub_depth\":%d,\"other_devices\":%d}", info->hub_depth, info->other_devices);
+    } else {
+        out_f(&o, "null");
+    }
+    out_f(&o, ",\"verdict\":{\"result\":\"%s\",\"reason\":", pin_usbtest_verdict_name(v->verdict));
+    json_str(&o, v->reason, sizeof(v->reason));
+    out_f(&o, ",\"step\":%d,\"clean_up_to_mbs\":%g,\"exit_code\":%d},\"steps\":[", v->step,
+          num(v->clean_up_to_mbs), pin_usbtest_exit_code(v->verdict));
+    for (size_t i = 0; i < n; i++) {
+        if (i)
+            out_f(&o, ",");
+        json_step(&o, &r[i]);
+    }
+    out_f(&o, "]}");
+    return o.len;
+}
