@@ -7,7 +7,7 @@ by entry), the arbiter, and the "host memory" the FW3226 does DMA into. The host
 
 | Image | Design id, tag | HDL revision | Purpose | USB |
 |---|---|---|---|---|
-| `dv` | 1, `D` `V` | 7 | DV / HDV capture (isochronous receive, IR), deck control | alt 3, IN on EP2 + EP6 |
+| `dv` | 1, `D` `V` | 8 | DV / HDV capture (isochronous receive, IR), deck control | alt 3, IN on EP2 + EP6 |
 | `dvout` | 5, `D` `O` | 3 | DV / HDV playout + virtual deck (isochronous transmit, IT) | alt 2, OUT on EP2 + EP6 |
 
 Both run at IFCLK = 30 MHz with PRST# released after the load (manifest entries `dv` and `dvout`;
@@ -410,8 +410,9 @@ was needed.
 `X_LO`/`X_HI`; ports `syn_rgn`, `wb_fwd`, `wb_we`, `tgt_active`, `tgt_ad_oe`). Every new parameter defaults
 to dv's behaviour. Measured: with the additions in the shared files (defaults unchanged, all dv benches
 passing) a dv rebuild gave a different netlist that failed to route; at 98-99 % any edit of a file in the
-dv netlist moves the fit. Folding the copies back is a choice for the next time dv is rebuilt anyway, with a
-seed search.
+dv netlist moves the fit. Built again 2026-12-22: folded, dvout stays byte-identical, but dv works with 0 of 8 seeds
+(1 LE more, 292 of 291 LABs) unless a RAM block frees logic first: then 5-7 of 8
+([../handoff/dv-ram.md](../handoff/dv-ram.md)). Fold them the next time dv is rebuilt, together with that.
 
 ### dvout data path
 
@@ -560,8 +561,11 @@ EP1C3T144C8: 2,910 LEs, 13 M4K. Quartus 11.0 on the Linux host (`fpga/dv/build.s
 | `fpga/dvout/out/dvout.rbf` (rev 3) | 2,874 (99 %) | 13 (target RAM, queue, event FIFO 2, block table + template 1, ring 8) | 7 | +6.90 / +0.82 ns | PASS crc fcbf377e |
 
 - The dv image is seed-sensitive: at 98-99 % a seed may fail to route; seeds are searched when it is rebuilt
-  (revision 8, 2026-12-21: seeds 1-5 failed to route, 6 and 7 passed; 6 kept). Revision 8 first needed
+  (revision 8: seeds 6 and 7 of 1-8 work, 6 kept; 3, 4, 5 and 8 need 292 of 291 LABs, 1 and 2 do not route). Revision 8 first needed
   292 of 291 LABs: the fill quartile only on stream 1 (`FILLQ` 2) and 6-bit 9c counters made it fit.
+  The way out at the next rebuild is the 2 free M4K in place of logic (packet sequence numbers -77 LEs, reply copy
+  -26, both -109; 8 of 8 seeds; built, not shipped: [../handoff/dv-ram.md](../handoff/dv-ram.md)). Judge a trim by the fitter's LE
+  count: synthesis counts registers the fitter packs anyway.
 - The critical path of dv is an AD pad through the readback compare into the fault code (Fmax 42-45 MHz).
 - Every PCI output and output enable is an IOE register; inputs are not (the layer reacts at the sampling
   edge). AD has a 2:1 mux (master / target) after its registers, so its Tco must fit in 33 ns (easy).
@@ -571,7 +575,7 @@ EP1C3T144C8: 2,910 LEs, 13 M4K. Quartus 11.0 on the Linux host (`fpga/dv/build.s
   test, `regs_common` u16 counters and no EP6 / test-source registers, the command queue as fixed 16-byte
   slots, the target's window compare at the address phase, keep-alive in uptime ticks, u8 event-lost counter.
   This reduced form is the only build (the `LEAN` parameter is gone from dv / dvout). Kept on purpose: the
-  I2C reply copy 33-3a (~65 LEs; tools read replies there) and the 4 KB IR FIFO.
+  I2C reply copy 33-3a (26 LEs more than in a RAM block; tools read replies there) and the 4 KB IR FIFO.
 - dvout fitted with: the ring and the block table as explicit M4Ks with byte enables, the template in the
   block table's M4K, 11-bit ring positions with a wrap marker, some counters dropped (see its register list),
   `CYCLONE_OPTIMIZATION_TECHNIQUE AREA`. It has no free-on-fetch fallback (not needed: the FW3226 writes IT

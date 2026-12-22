@@ -280,7 +280,7 @@ setup / hold slack in ns):
 
 | Image | Logic elements | M4K | PLL | Setup slack | Hold |
 |---|---|---|---|---|---|
-| dv | 2,861 (98 %) | 11 / 13 | - | ifclk +8.20 | +0.82 |
+| dv (revision 8, 2026-12-21) | 2,893 (99 %) | 11 / 13 | - | ifclk +9.00 | +0.82 |
 | dvout | 2,874 (99 %) | 13 / 13 | - | ifclk +6.90 | +0.82 |
 | acap | 2,408 (83 %) | 9 / 13 | - | ifclk +4.03, llc +7.51 | +0.84 |
 | araw | 2,866 (98 %) | 13 / 13 | - | ifclk +3.32, llc +7.51 | +0.82 |

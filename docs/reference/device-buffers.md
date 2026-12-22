@@ -118,7 +118,7 @@ Finer than quartiles would need more header bits (none free) or a register.
   IFCLK (it is LLC-domain today: ~10 LEs), so each 1 s read is that second's CDC peak.
 - A record-FIFO high-water register, clear-on-read (13-bit compare + register + mux, ~30 LEs). Room in
   acap (2,408 LEs, 83 %); araw and dv only with B's cost or by freeing logic (dv: the I2C reply copy
-  33-3a ~65 LEs, kept on purpose today). B gives most of this for an eighth of the logic.
+  33-3a: only 26 LEs when moved to RAM, the packet sequence numbers 77: [../handoff/dv-ram.md](../handoff/dv-ram.md)). B gives most of this for an eighth of the logic.
 
 ### D. dv: back-pressure time (the FW3226 IR FIFO, indirectly)
 

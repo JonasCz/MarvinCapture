@@ -162,8 +162,11 @@ the background.
   (the SYT test).
 - The zero-length packet after idle has not been checked on a USB analyser or `usbmon`; no record that the
   read-size A/B (512 B / 4 / 16 KiB) ran.
-- dvout's copies of dv_core / pci_core / pci_target could be folded back into the shared files the next
-  time dv is rebuilt anyway (needs a seed search).
+- The next time dv is rebuilt anyway (owner's yes needed): the packet sequence numbers and the reply copy into the 2 free
+  M4K, and dvout's copies of dv_core / pci_core / pci_target folded back into the shared files (7 of 8 seeds work;
+  without the RAM change 0 of 8): [dv-ram.md](dv-ram.md).
+- Registers 9b and 9c over long DV and HDV captures under load: not measured; `fw-dv-capture` must print 9c and the
+  fill quartiles first ([dv-ram.md](dv-ram.md#the-missing-measurement)).
 
 ### acap and araw, codec ([fpga-acap.md](../reference/fpga-acap.md), [codec.md](../reference/codec.md))
 

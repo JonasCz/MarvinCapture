@@ -56,4 +56,4 @@ earlier states are in the git history.
 **Open items** ([handoff/](handoff/))
 
 - [handoff/open-items.md](handoff/open-items.md): everything still open, in one list.
-- [handoff/dv-ram.md](handoff/dv-ram.md): dv's two free M4K RAM blocks, a later research topic.
+- [handoff/dv-ram.md](handoff/dv-ram.md): dv's two free M4K RAM blocks: built variants, recommendation, the missing measurement.
