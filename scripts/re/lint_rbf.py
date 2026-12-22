@@ -6,7 +6,7 @@ usage (any python3; no numpy needed):
                                  [--tristate PINS] [--fit FIT.rpt] [--log BUILD.log] [--table DRIVE-TABLE]
 
   PINS is a comma list, e.g. --allow 1,2,3,4,5,6,7,144,127,128,130,131,132 --od 143
-  NAME is the image's entry in the drive table (scripts/re/drive-table.txt), e.g. --drive acap30
+  NAME is the image's entry in the drive table (scripts/re/drive-table.txt), e.g. --drive acap_pll
 
 Gates (owner 2026-12-20: we trust Quartus, so the gates read what Quartus reports, not the bitstream;
 the bitstream classifier gate and the seed searches it needed are gone):

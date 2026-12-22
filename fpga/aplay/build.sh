@@ -6,22 +6,19 @@
 #   fpga/aplay/build.sh            -> out/aplay.rbf     IFCLK 48 MHz, SLRD from the PLL (SLRD_PS in aplay.v)
 #   fpga/aplay/build.sh si         -> out/aplay_si.rbf  + STATUS_IN = 1 (status records on an IN FIFO,
 #                                     fx2_bus_arb; needs a firmware layout with an IN endpoint)
-#   fpga/aplay/build.sh 30         -> out/aplay30.rbf   IFCLK 30 MHz fallback: no PLL (it does not lock
-#                                     below ~35 MHz input), SLRD straight from its register
-#   SEED=n fpga/aplay/build.sh [si|30]  overrides the fitter seed of aplay.qsf for this build
+#   SEED=n fpga/aplay/build.sh [si]  overrides the fitter seed of aplay.qsf for this build
 #   DRIVE=NAME fpga/aplay/build.sh  an A/B drive variant NAME from scripts/re/drive-table.txt (none
 #                                     listed now; out/NAME.rbf; must descend from the image built)
 # Driven pads (docs/reference/fpga-aplay.md#safety-and-driven-pads): FX2 1-7, 144, 127, 128, 130-133; AC-link 57, 61;
 # SDA 143 (open drain); NEW: the pixel bus 47-53, 55 (output enable = reg 20 b1, powers up off).
 # Drive + slew: the image's entry of scripts/re/drive-table.txt (appended to the .qsf as
-# out/<img>.drive.qsf; lint --drive): FIFO strobes 24 mA fast (slow in aplay30), VPO, AC-link and SDA
+# out/<img>.drive.qsf; lint --drive): FIFO strobes 24 mA fast, VPO, AC-link and SDA
 # 4 mA slow.
 set -e
 here="$(cd "$(dirname "$0")" && pwd)"
 repo="$(cd "$here/../.." && pwd)"
 img=aplay
 [ "${1:-}" = "si" ] && img=aplay_si
-[ "${1:-}" = "30" ] && img=aplay30
 if [ -n "${DRIVE:-}" ]; then
     python3 -I "$repo/scripts/re/drive_table.py" descends "$DRIVE" "$img" || {
         echo "DRIVE=$DRIVE is not a drive-table variant of $img"; exit 2; }
@@ -40,10 +37,6 @@ cp \$H/../common/marvin700_pins.qsf \$W/common/
 cd \$W/aplay
 if [ $img != aplay ]; then
     mv aplay.qsf $img.qsf; printf 'QUARTUS_VERSION = \"11.0\"\nPROJECT_REVISION = \"$img\"\n' > $img.qpf
-fi
-if [ '${1:-}' = 30 ]; then
-    echo 'set_global_assignment -name VERILOG_MACRO "APLAY_NO_PLL=1"' >> $img.qsf
-    sed -i -e 's/-name ifclk -period 20.833/-name ifclk -period 33.333/' -e 's/ u_pll|pll|clk\[0\]//' -e '/u_pll/d' -e '/derive_pll_clocks/d' aplay.sdc
 fi
 if [ '${1:-}' = si ]; then
     echo 'set_global_assignment -name VERILOG_MACRO "APLAY_STATUS_IN=1"' >> $img.qsf

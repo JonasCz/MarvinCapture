@@ -14,7 +14,7 @@ module tb_aplay;
     parameter integer CHUNK = 2;
     parameter integer NFRAMES = 4;
     parameter integer SI = 1;             // build the status-IN path
-    parameter integer MHZ = 48;           // IFCLK: 48 (aplay) or 30 (aplay30's clock; SLRD as in sim)
+    parameter integer MHZ = 48;           // IFCLK: 48 (aplay) or 30 (SLRD as in sim)
     localparam integer NT = (MODE == 1 || MODE == 3);    // NTSC raster
     localparam integer HOST = (MODE == 0 || MODE == 3);  // host stream from aplay_gen
     localparam T = 625;                   // quarter of a 400 kHz I2C bit

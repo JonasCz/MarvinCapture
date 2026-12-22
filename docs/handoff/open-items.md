@@ -144,7 +144,8 @@ the background.
 - The 48 MHz bulk ceiling (~40 MB/s) is a figure in principle; never measured.
 - Untracked dev images left in `fpga/*/out` (`acap_fdslow`, `acap_fd16`, `acap_sda24`, `acap_diag_fdslow`,
   `acap_diag_fd16`, `aplay_vpo24`, `dv_pci16`, `dv_rev2`, `dv_rev3`): their drive-table entries are gone;
-  delete them? `aplay30.rbf` is in `scripts/images-manifest.py` but not tracked in git: decide.
+  delete them? The removed 30 MHz images (`acap30*`, `araw30*`, `acap_diag30*`, `aplay30*`)
+  likewise.
 - Stale comments: `scripts/re/drive-table.txt` header (still describes the bitstream check and 24 mA for
   unlisted pads), the `pin_fpkt.h` REG_FX2 comment (disagrees with `regs_common.v`), build.sh "lint on the
   Mac".
@@ -168,7 +169,7 @@ the background.
 
 - **acap compression and audio through the FX2, planned as one change:** [acap-compression.md](acap-compression.md)
   (lossless coder, 5.5 KB FIFO, late cut; audio leaves the video records; the FX2's CPU reads it off the data bus into
-  program RAM and sends it over EP1 IN, on the Deluxe straight to EP6; removes the 30 MHz images; fixes araw's records without payload, which
+  program RAM and sends it over EP1 IN, on the Deluxe straight to EP6; fixes araw's records without payload, which
   `pin_acap` counts as malformed). First step: a hardware probe of that bus read, on the 510 at the
   owner's Windows PC (then EP8, then EP6 as fallbacks). dv's two free M4K stay a
   later topic on the same page.
@@ -183,8 +184,6 @@ the background.
 - SYNTH / RESYNC on a real LLC or EAV stop (SAA7113 reset, VCR stop or unplug) and TIMEOUT on an LLC stop:
   simulated only.
 - The SAA7113's NTSC BT.656 line numbering in acap (active from 16/17 assumed): not checked on a still.
-- araw30 never run on hardware; the 30 MHz AC-link images have a critical-sample setup limit (documented,
-  never seen).
 - The host's Y/C phase rule in `pin_acap` can misfire on saturated chroma; a sync-tip run rule (24 in a row,
   as the FPGA slip guard uses) would be safer. Minor: the phase is searched only at the start and after CLK.
 - Free-run clamp: with HPLL open the clamp is mistimed; ideas listed, none tried.

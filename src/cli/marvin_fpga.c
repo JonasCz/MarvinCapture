@@ -2909,7 +2909,7 @@ static int fw_acap_capture(devctx_t *d, pinnacle_fx2fw_t *c, opts_t *o)
     pin_acapout_level_init(&x->level, 0x30);   /* pin_acap's phase threshold */
     {
         pin_acapdiag_config_t dc;
-        /* the IFCLK the image runs at: acap_diag30 by its name (the dev-image rule), else 48 MHz */
+        /* the IFCLK the image runs at: a *30 dev build by its name (the dev-image rule), else 48 MHz */
         pin_acapdiag_config(&dc, ntsc, o->image && !(pinnacle_fx2fw_dev_image_clock(o->image, NULL, PIN_FPKT_DESIGN_ACAP,
                                                                                     NULL) & FX2FW_IFCLK_48MHZ) ? 30 : 48);
         pin_acapdiag_init(&x->dg, &dc);

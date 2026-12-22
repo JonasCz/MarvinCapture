@@ -282,8 +282,7 @@ int pinnacle_fx2fw_ifclk_for_design(unsigned design);
 int pinnacle_fx2fw_release_prst_for_design(unsigned design);
 
 /* The IFCLK selector for one image and whether PRST# is released after its load: from the image's
- * manifest entry (pin_images.h ifclk_mhz / release_prst: per IMAGE, hardware run 2: aplay30 is
- * design 3 at 30 MHz), or for an unlisted development image (listed NULL) from its design's row
+ * manifest entry (pin_images.h ifclk_mhz / release_prst: per IMAGE, not per design), or for an unlisted development image (listed NULL) from its design's row
  * above. Never a release at 48 MHz. */
 int pinnacle_fx2fw_image_clock(const pin_image_entry_t *listed, unsigned design, int *release_prst);
 
@@ -291,7 +290,7 @@ int pinnacle_fx2fw_image_clock(const pin_image_entry_t *listed, unsigned design,
  * --dev-image), which has no manifest entry: 30 MHz with PRST# held when its file name OR its
  * .lint's drive-table entry (pin_fpkt_lint_t.drive, the image it was built as) says 30 MHz: a name
  * part (split at '_', '-', '.'; the directory and case ignored) ending in "30" (not "130") or
- * "30mhz": acap30.rbf, acap_diag30.rbf, araw30_cvbs.rbf, drive=araw30. Else its design's row
+ * "30mhz": x30.rbf, acap_diag30.rbf, araw30_cvbs.rbf, drive=araw30. Else its design's row
  * (pinnacle_fx2fw_image_clock with listed NULL). 30 MHz is the safe value: either source saying
  * 30 wins, so a 30 MHz build never loads at 48 MHz by a name suffix (round-13 review: araw30_cvbs
  * would have). name / lint_drive may be NULL. */

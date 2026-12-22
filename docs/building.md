@@ -152,7 +152,7 @@ the core refuses any other file.
 So a checkout, CI and every packager have them without Quartus, and there is one copy: a rebuild
 overwrites it in place, then `python3 -I scripts/images-manifest.py` updates the manifest and both
 are committed together. A rebuild from unchanged sources is byte-identical. Development images
-(`acap30`, `araw_pll`, `dv_dbg`, ...) stay untracked.
+(`acap_pll`, `araw_pll`, `dv_dbg`, ...) stay untracked.
 
 `scripts/app-images.sh` names the images the app ships: `APP_IMAGES` (`dv dvout acap araw
 aplay`) and, for Android, `APP_IMAGES_PHONE` (the same without `araw`: phones do not offer the

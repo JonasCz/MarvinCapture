@@ -1,6 +1,5 @@
-# acap clocks. IFCLK is constrained at 48 MHz (own FX2 firmware, owner 2026-12-18); the 30 MHz build
-# (build.sh 30) uses acap30.sdc. The domains meet only through afifo, toggles + holding registers,
-# gray code and 2-FF synchronisers.
+# acap clocks. IFCLK is constrained at 48 MHz (own FX2 firmware, owner 2026-12-18). The domains meet
+# only through afifo, toggles + holding registers, gray code and 2-FF synchronisers.
 create_clock -name ifclk -period 20.833 [get_ports ifclk]
 create_clock -name llc -period 35.0 [get_ports llc]
 # BIT_CLK: since HDL rev 5 (docs/reference/fpga-acap.md#ac-link-audio-on-ifclk) a data input sampled on both IFCLK edges, like SDATA_IN

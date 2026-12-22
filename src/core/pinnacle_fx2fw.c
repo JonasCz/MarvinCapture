@@ -868,8 +868,8 @@ static const struct { unsigned design; int sel; int release_prst; } image_table[
     { 0x1, 0, 1 },                    /* dv: PCI (FW3226 PCLK = IFCLK), 30 MHz, FW3226 released */
     { 0x2, FX2FW_IFCLK_48MHZ, 0 },    /* acap: 48 MHz, FW3226 held */
     { 0x3, FX2FW_IFCLK_48MHZ, 0 },    /* aplay: 48 MHz, FW3226 held */
-    { 0x4, FX2FW_IFCLK_48MHZ, 0 },    /* araw: 48 MHz (its coder needs it), FW3226 held; araw30 by its
-                                       * manifest entry, an unlisted *30 build by its name / .lint */
+    { 0x4, FX2FW_IFCLK_48MHZ, 0 },    /* araw: 48 MHz (its coder needs it), FW3226 held; an unlisted
+                                       * *30 build loads at 30 MHz by its name / .lint */
 };
 
 int pinnacle_fx2fw_ifclk_for_design(unsigned design)
@@ -910,8 +910,7 @@ static pinnacle_fx2fw_err_t load_image_sel(pinnacle_fx2fw_t *c, unsigned design,
     }
     /* always an explicit IFCLK (>= 0): BEGIN carries SET_IFCLK on every load, so an inherited
      * IFCONFIG with IFCLK not driven out (vendor boot 0xDF) never leaves the image without a clock.
-     * The IFCLK and the PRST# release come from the IMAGE's manifest entry (aplay30 is design 3 at
-     * 30 MHz); an unlisted development image falls back to its design's row. */
+     * The IFCLK and the PRST# release come from the IMAGE's manifest entry; an unlisted development image falls back to its design's row. */
     int release = 0;
     int sel = pinnacle_fx2fw_image_clock(listed, design, &release);
     if (!listed && dev_sel >= 0) {
@@ -965,8 +964,8 @@ pinnacle_fx2fw_err_t pinnacle_fx2fw_load_dev_image(pinnacle_fx2fw_t *c, unsigned
     return load_image_sel(c, design, 1, sel, rel, data, len, use_ep2, pulse_us, clocks, progress, progress_user, st);
 }
 
-/* 1 if one name part (split at '_', '-', '.') ends in "30" not preceded by another digit (acap30,
- * acap_diag30, araw30_cvbs, aplay30), or is "30mhz" / ends in it */
+/* 1 if one name part (split at '_', '-', '.') ends in "30" not preceded by another digit (x30,
+ * acap_diag30, araw30_cvbs), or is "30mhz" / ends in it */
 static int name_says_30(const char *s)
 {
     if (!s)

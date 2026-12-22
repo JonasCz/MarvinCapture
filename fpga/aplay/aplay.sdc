@@ -1,6 +1,5 @@
 # Clocks of the aplay image; the three domains only meet through synchronisers, the dual-clock slot
-# RAM and the gray-pointer audio FIFO. IFCLK = 48 MHz (our FX2 firmware, owner 2026-12-18); build.sh
-# also runs the analysis at 30 MHz (aplay30.sta.rpt, from this file with the period replaced).
+# RAM and the gray-pointer audio FIFO. IFCLK = 48 MHz (our FX2 firmware, owner 2026-12-18).
 create_clock -name ifclk -period 20.833 [get_ports ifclk]
 create_clock -name llc -period 37.037 [get_ports llc]
 create_clock -name ac_bitclk -period 81.38 [get_ports ac_bitclk]

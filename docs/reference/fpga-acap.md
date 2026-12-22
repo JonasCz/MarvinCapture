@@ -14,7 +14,7 @@ line-in audio. Overview of all images, loading, manifest, drive table and lint:
 Both use the same record format (stream type 3, record type 1); each refuses the other's modes. Why two
 images: raw mode moved out of acap (owner, 2026-12-18) to make room for the coder's MED predictor; the
 split saves ~350 LEs in araw (no BT.656 parser, line numbering, window, synthetic lines) and the coder
-(~900 LEs) in acap. IFCLK is 48 MHz (our FX2 firmware); the `30` images are 30 MHz fallbacks. HDL
+(~900 LEs) in acap. IFCLK is 48 MHz (our FX2 firmware). HDL
 revision (common register 03) is 6. The app's desktop default is acap; araw + the software decoder is
 opt-in; phones use acap only (owner, 2026-12-20).
 
@@ -134,7 +134,7 @@ register 09); 7 = the fill quartile in the packet header.
 
 ### LLC clock: direct or PLL1
 
-The shipped default (`acap`, `acap30`, `araw`, `araw30`) clocks the LLC domain straight from pin 17. The
+The shipped default (`acap`, `araw`) clocks the LLC domain straight from pin 17. The
 build option `LLC_PLL=1` (`acap_pll`, `araw_pll`) clocks it from PLL1 with LLC (pin 17 = CLK1, a dedicated
 PLL1 input) as the reference: x1, normal mode compensated to the VPO input registers, phase `LLC_PS` = 0
 (VCO 810 MHz, 154 ps phase steps, per build only). Why both: the direct clock cannot lose lock on a VCR's
@@ -259,7 +259,7 @@ header while the samples are copied; records reserve 16 bytes more when the code
 - **Why IFCLK, not LLC:** the coder sits on the producer's byte stream and the record FIFO's write port,
   both IFCLK; 48 MHz gives 1.8 cycles per input byte at 27 MB/s, and the end-of-record work (<= ~180
   cycles) fits between records. **The coder needs 48 MHz for S-Video's full rate:** at 30 MHz the CDC FIFO
-  filled in simulation (178 of 182 records LOST). `araw30` is a fallback, not run on hardware.
+  filled in simulation (178 of 182 records LOST).
 - **Why one interleaved bitstream** and not one per lane: staging the second lane behind the first at the
   line's end (up to 450 cycles) overflowed the CDC FIFO with incompressible input (every record LOST);
   64-byte chunks with a map were built, bit-exact, but ~150 LEs over the device. The host decodes a record's
@@ -301,12 +301,10 @@ Quartus 11.0, EP1C3T144C8 (2,910 LEs, 13 M4K). Current builds (HDL rev 7, `out/<
 | Image | LEs | M4K | Notes |
 |---|---|---|---|
 | `acap` | 2,409 (83 %) | 9 | direct LLC |
-| `acap30` | 2,409 | 9 | 30 MHz |
 | `acap_pll` | 2,400 | 9 | PLL1 (1 / 1 PLL) |
 | `araw` | 2,867 (99 %) | 13 / 13 | direct LLC, slip guard, coder MED + LS4 PAL/NTSC + one lane |
-| `araw30` | 2,870 | 13 | 30 MHz fallback |
 | `araw_pll` | 2,859 | 13 | PLL1 |
-| `acap_diag` / `acap_diag30` | 2,673 / 2,678 (92 %) | 11 | dev only, `--dev-image` |
+| `acap_diag` | 2,673 (92 %) | 11 | dev only, `--dev-image` |
 
 The coder is ~905 LEs (727-766 without MED; MED + its ring control ~100; the NTSC chroma set ~40-60). araw
 has no M4K left (block buffer 1, sample stash 1, MED ring 2, CDC 1, record FIFO 8) and almost no LEs. A
@@ -317,7 +315,7 @@ threshold in `pkt_in` (its 500-byte hold-back sets the FIFO sizes). The fitter s
 
 ## Build and simulation
 
-- **Build:** `fpga/acap/build.sh [30|raw|raw30|diag|diag30|acd]`, `LLC_PLL=1` for the `_pll` images;
+- **Build:** `fpga/acap/build.sh [raw|diag|acd]`, `LLC_PLL=1` for the `_pll` images;
   `SEED=n`, `TAG=_x`, `PARAMS=` (e.g. `SLIP_GUARD=0`, `CODER_DECI=0`), `DRYRUN=1`. Quartus on the Linux
   host via `scripts/fpga-remote.sh`, then the lint ([fpga-images.md](fpga-images.md)). `out/<image>.aclink_paths.txt`
   holds the AC-link pad delays (`aclink_paths.tcl`).
@@ -327,8 +325,8 @@ threshold in `pkt_in` (its 500-byte hold-back sets the FIFO sizes). The fitter s
   interlock. Coder benches decode the HDL's packets with the host parser and **re-encode every coded record
   with the reference encoder: it must equal the FPGA's bytes** (and the per-sample trace). LLC fault
   benches inject extra / missing LLC edges at the pin (`+llc_glitch`, `+llc_miss`, `+llc_stop`); AC-link
-  benches inject runts / dips on BIT_CLK. Full run: SIM PASS (38 benches including diag; `aclink`
-  28 more).
+  benches inject runts / dips on BIT_CLK. Full run: SIM PASS (36 benches including diag; `aclink`
+  17 more).
 - Measured in simulation: a 3 ms host stall gave 31 VDROP stubs, then 13 dropped records (40 samples,
   exact gap); the CDC FIFO never holds more than 27-33 of 256 words with the coder on at 48 MHz (bars, VHS,
   worst-case noise, +-2100 ppm LLC with jitter).
@@ -421,7 +419,7 @@ stayed locked and undisturbed.
 
 ## LONG-line diagnostics
 
-`acap_diag` (`build.sh diag`, `diag30` at 30 MHz; dev only, `--dev-image`) is `acap` (direct LLC, no
+`acap_diag` (`build.sh diag`; dev only, `--dev-image`) is `acap` (direct LLC, no
 generator) built with `DIAG=1`; the shipped images contain none of it. It tells a stray LLC edge at the FPGA
 from a line the SAA7113 really made longer, and which of our outputs switched at that moment. Same pads,
 drive and lint as acap; one more IFCLK register in front of FD / FD enable / SLWR / FIFOADR (all delayed
@@ -445,7 +443,7 @@ alike, the FX2 timing rules hold: pkt_in keeps 4 of 8 SETTLE cycles).
   detections and the injector, frozen half a ring after the first detection after an arm.
 - **A/B controls without a rebuild:** the FD injector (register 3c: FD toggles in every idle cycle; the FX2
   takes FD only with SLWR, so data stays exact), video off (20 b5), the AC-link gate (20 b6), the codec held
-  in reset (PD3), the host's I2C load and speed, `acap_diag30` for 30 MHz IFCLK.
+  in reset (PD3), the host's I2C load and speed.
 
 ### Trailer and registers
 
@@ -527,12 +525,9 @@ HDL rev 5 (`fpga/common/ac97_fe.v`, `ac97_cap.v` `SAMPLED` = 1; every shipped ac
   is 66.5-85.5 ns after the codec's rising edge at 48 MHz, inside its window of 55-107.4 ns (hold 10 ns
   after its falling edge, setup 10 ns before the next). The codec takes a change one BIT_CLK later than
   before: SDATA_IN bit 0 is the sample with `dpos = bc - 2`. The `.sdc` treats BIT_CLK as a data input.
-- **30 MHz images (`acap30`, `araw30`):** nominal ~71-96 ns; with an event 56-113 ns, so a late acceptance
-  can miss the codec's setup and an early one samples SDATA_IN ~14.6 ns after the edge (codec tco <= 15
-  ns). Documented limit, never seen; the app uses the 48 MHz images.
-- Simulation: 28 aclink benches (runts 1-18 ns before an edge, dips, 36 / 45 ns high time with jitter, pad
+- Simulation: 17 aclink benches (runts 1-18 ns before an edge, dips, 36 / 45 ns high time with jitter, pad
   delays 6-18 ns, codec tco 0 / 15 ns, BIT_CLK floating high in reset; the codec's setup / hold checked at
-  every falling edge): bit-exact at 48 and 30 MHz.
+  every falling edge): bit-exact.
 - **Hardware (500, worst case grey + tone, 2026-12-20): 0 clicks in 420 s** (old receiver ~0.7 per second),
   0 halved samples by a period test, 0 NR / INV, register 3f = 0 (the blanking never had to act).
 - aplay keeps its own BIT_CLK-clocked AC-link (`aplay_audio.v`; the 700's playout measured clean, aplay has
@@ -676,4 +671,3 @@ whole lines.
 - SYNTH / RESYNC on a real LLC or EAV stop (SAA7113 reset, VCR stop / unplug): simulated only; TIMEOUT on
   LLC stop likewise.
 - NTSC BT.656 line numbering of the SAA7113 (acap) on a still.
-- `araw30` and the 30 MHz AC-link timing limit: never run on hardware.

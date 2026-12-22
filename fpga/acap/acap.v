@@ -22,7 +22,7 @@
 // VPO byte twice (raw: the Y/C pairing slips by a byte; BT.656: LONG lines). Root cause: SDATA_OUT
 // (pad 57) at 24 mA coupling onto LLC; the fix is SDATA_OUT / SYNC at minimum current (acap.qsf), and
 // with it the direct clock is clean (docs/reference/fpga-acap.md#hardware-results, round 11). So the default is again
-// LLC straight from pin 17 (LLC_PLL = 0: acap, acap30, araw); register 35 then stays 0 and 30 b3 means
+// LLC straight from pin 17 (LLC_PLL = 0: acap, araw); register 35 then stays 0 and 30 b3 means
 // "an LLC edge in the last 80 us". The PLL build (LLC_PLL = 1: build.sh LLC_PLL=1 -> acap_pll,
 // araw_pll) stays for the VHS comparison (a VCR's head-switch steps: the direct clock cannot lose
 // lock, PLL1 filters a remaining glitch).
@@ -34,7 +34,7 @@
 // reset then (lock filtered in IFCLK: lk_ok); a restart inside a stream flags the next record (line
 // flags b7 CLK) and is counted (register 35). Register 3d b3 tells the builds apart.
 //
-// DIAG = 1 (acap_diag, build.sh diag / diag30; BT.656 only, docs/reference/fpga-acap.md#long-line-diagnostics): the LONG-line
+// DIAG = 1 (acap_diag, build.sh diag; BT.656 only, docs/reference/fpga-acap.md#long-line-diagnostics): the LONG-line
 // diagnostics of acap_diag.v. Same pads, drive and lint as acap. Adds: a free 4-bit Gray counter of
 // LLC edges (the step detector's input), the LLC side's L / S words per period, a 12-byte trailer per
 // record (byte 5 b6), registers 36-3c and the trace window 80-ff, and an IFCLK pin stage for FD / SLWR /

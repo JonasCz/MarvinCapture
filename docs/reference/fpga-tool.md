@@ -292,7 +292,7 @@ fw-fpga-load fpga/aplay/out/aplay.rbf (--any-design skips this check)
 | Command | Needs | When something else runs |
 |---|---|---|
 | `fw-i2c-rd` / `fw-i2c-wr` at `f0` | an image of ours (CONF_DONE, 00 = 4d); with `--expect-design NAME` (or a script's `expect-design`) that design | refused (exit 4; 2 when 0xf0 does not answer) |
-| `fw-script` line `expect-design NAME` | NAME (`dv`, `acap`, `aplay`, `araw`, `dvout`, an image name such as `aplay30`, or a hex id) | the line fails, so the script stops; checked again before the next f0 line after `fw-fpga-load` / `fw-power` / `fw-fpga-abort` |
+| `fw-script` line `expect-design NAME` | NAME (`dv`, `acap`, `aplay`, `araw`, `dvout`, an image name such as `araw_pll`, or a hex id) | the line fails, so the script stops; checked again before the next f0 line after `fw-fpga-load` / `fw-power` / `fw-fpga-abort` |
 | `fw-aplay-out` | aplay | refused: not loaded by itself, a load resets the player's set-up (load, then `r13_playout_config`) |
 | `fw-acap-capture` without IMAGE | acap or araw | refused (pass the image: which of the two is the caller's choice) |
 | `fw-dv-capture` without IMAGE | dv | **the shipped `fpga/dv/out/dv.rbf` is loaded** (said so; manifest, .lint and PCI pad gates as `fw-fpga-load`) |

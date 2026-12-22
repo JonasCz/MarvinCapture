@@ -36,7 +36,7 @@ page used to describe is kept at the end as reference.
    into it. Boards without the POWER op (the Deluxe) skip this step.
 7. **Image load** with the image's own clock and reset policy, taken from its manifest entry:
    power on, PCI reset (PRST#) held, IFCLK switched while nCONFIG is low (30 MHz for `dv`,
-   48 MHz for `acap`, `araw`, `aplay`; the `...30` variants 30 MHz), the bitstream sent over EP1.
+   48 MHz for `acap`, `araw`, `aplay`), the bitstream sent over EP1.
    PRST# is released after the load only for `dv` (at 30 MHz). Then the image's identity
    registers 00-03 are read back (magic `4D`, design id); a mismatch fails the open.
 8. **DV link up** (`pin_dvlink_up`): alt setting 3, PA3 low (the image's I2C block running), the

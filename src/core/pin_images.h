@@ -39,15 +39,15 @@ extern "C" {
 enum { PIN_IMAGE_FPGA = 0, PIN_IMAGE_FX2FW = 1 };
 
 typedef struct {
-    const char *name;     /* "dv", "acap30", "marvin56-minimal", ... */
+    const char *name;     /* "dv", "acap_pll", "marvin56-minimal", ... */
     int kind;             /* PIN_IMAGE_FPGA / PIN_IMAGE_FX2FW */
     unsigned design;      /* FPGA: design id (register 01; 1 dv, 2 acap, 3 aplay, 4 araw, 5 dvout);
                            * FX2: 0 */
     const char *file;     /* where it is built, relative to the source tree */
     uint32_t size;        /* bytes */
     const char *sha256;   /* 64 lowercase hex digits */
-    /* FPGA: the clock / reset policy of the IMAGE (not of its design id: aplay30 is design 3 at
-     * 30 MHz; scripts/images-manifest.py). ifclk_mhz 30 or 48 (0 = not set: 30, the safe value);
+    /* FPGA: the clock / reset policy of the IMAGE (not of its design id;
+     * scripts/images-manifest.py). ifclk_mhz 30 or 48 (0 = not set: 30, the safe value);
      * release_prst 1 = PRST# released after the load (dv only, at 30 MHz). FX2 entries: 0, 0. */
     unsigned ifclk_mhz;
     int release_prst;
@@ -70,7 +70,7 @@ enum {
 const char *pin_image_design_name(unsigned design);
 /* "dvout (design 5)", or "design 7" for an id without a name. */
 void pin_image_design_text(unsigned design, char *out, size_t cap);
-/* The design id of a name: a design name ("aplay"), a listed image name ("aplay30", "acap_pll"), or a hex
+/* The design id of a name: a design name ("aplay"), a listed image name ("araw_pll", "acap_pll"), or a hex
  * id ("3", "0x3", 1..f). 0 if unknown. */
 unsigned pin_image_design_by_name(const char *name);
 /* The shipped image of a design to load when a command needs it: the listed FPGA entry named like the

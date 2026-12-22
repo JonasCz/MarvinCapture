@@ -1099,20 +1099,18 @@ static void test_power(void)
     CHECK(f.violations == 0);
 }
 
-/* IFCLK / PRST# per IMAGE (manifest), not per design id (aplay30 is design 3 at 30 MHz) */
+/* IFCLK / PRST# per IMAGE (manifest), not per design id */
 static void test_image_clock(void)
 {
     int rel = -1;
     const pin_image_entry_t *e;
-    if ((e = pin_image_find(PIN_IMAGE_FPGA, "aplay30")) != NULL) {
-        CHECK(e->design == 3 && pinnacle_fx2fw_image_clock(e, 3, &rel) == 0 && rel == 0);
-    }
+    /* a listed 30 MHz entry of a 48 MHz design */
+    pin_image_entry_t slow = { "x", PIN_IMAGE_FPGA, 3, "x", 1, "", 30, 0 };
+    CHECK(pinnacle_fx2fw_image_clock(&slow, 3, &rel) == 0 && rel == 0);
     if ((e = pin_image_find(PIN_IMAGE_FPGA, "aplay")) != NULL)
         CHECK(pinnacle_fx2fw_image_clock(e, 3, &rel) == FX2FW_IFCLK_48MHZ && rel == 0);
     if ((e = pin_image_find(PIN_IMAGE_FPGA, "dv")) != NULL)
         CHECK(pinnacle_fx2fw_image_clock(e, 1, &rel) == 0 && rel == 1);
-    if ((e = pin_image_find(PIN_IMAGE_FPGA, "acap30")) != NULL)
-        CHECK(pinnacle_fx2fw_image_clock(e, 2, &rel) == 0 && rel == 0);
     /* every listed bitstream has its clock set, 30 or 48 */
     for (unsigned i = 0; i < pin_images_manifest_count; i++)
         if (pin_images_manifest[i].kind == PIN_IMAGE_FPGA)

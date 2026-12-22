@@ -68,7 +68,7 @@ Pads 124 (FLAGD) and 126 (INTA#) are unused; all other pads are tri-stated input
 Lint (`build.sh` runs `scripts/re/lint_rbf.py`): `aplay` `--allow 127,128,130,131,132,133,57,61,47-53,55
 --od 143 --tristate 47-53,55 --drive aplay`; `aplay_si` adds FD (1-7, 144) to allow and tristate.
 **Drive** (`scripts/re/drive-table.txt`): `aplay` FIFO strobes 24 mA fast; VPO, AC-link 57/61 and SDA
-4 mA slow; `aplay30` strobes 24 mA slow. Why 4 mA on VPO and the AC-link: at 24 mA SDATA_OUT couples onto
+4 mA slow. Why 4 mA on VPO and the AC-link: at 24 mA SDATA_OUT couples onto
 LLC (seen on the 500 with acap), and the VPO lines run next to LLC at the SAA7113 and the ADV7179
 ([fpga-images.md](fpga-images.md) has the drive table and its reasons).
 
@@ -77,7 +77,7 @@ LLC (seen on the 500 with acap), and the VPO lines run next to LLC at the SAA711
 - Alt 2 of our FX2 firmware: **EP 0x02 and EP 0x06, bulk OUT, 512 bytes, quad-buffered, AUTOOUT**
   (4 KB of FX2 buffer). Flags as the image expects by default (register 22 changes them): FLAGC = empty
   flag of the FIFOADR-selected FIFO, active high; SLRD and SLOE active high; PA3 low while streaming;
-  **IFCLK 48 MHz** (`aplay30`: 30 MHz).
+  **IFCLK 48 MHz**.
 - The host sends **only whole 512-byte packets**: the FPGA counts bytes to find packet boundaries.
 - **Chunk alternation:** the byte stream is cut into chunks of C packets (C = reg 23 + 1, default 32 =
   16 KB); chunk 0 goes to EP 0x02, chunk 1 to EP 0x06, and so on. The FPGA reads C packets from each in
@@ -203,7 +203,7 @@ I2C 0xf0; 00-1f common ([stream-format.md](stream-format.md)), including the sof
 | 25 | W | commands (self-clearing): b0 reset the OUT parser (clears the framing error; next seq8 = 0; queues flushed), b1 latch the status block, b2 start the AC'97 command in 26-28 |
 | 26 | RW | AC'97 command: b6:0 codec register, b7 1 = read |
 | 27, 28 | RW | AC'97 write data, low / high byte |
-| 29 | R | b0 AC'97 command busy, b1 codec ready (SDATA_IN slot 0 b15), b2 status latch busy, b3 SLRD PLL locked (1 also in `aplay30`). While the PLL is unlocked the OUT reader is held in reset |
+| 29 | R | b0 AC'97 command busy, b1 codec ready (SDATA_IN slot 0 b15), b2 status latch busy, b3 SLRD PLL locked. While the PLL is unlocked the OUT reader is held in reset |
 | 2a, 2b | R | AC'97 read data, low / high |
 | 2c-2f | RW | content window field 1: first, last frame line (u16 LE, 0 = default) |
 | 30-33 | RW | content window field 2: first, last (0 = default) |
@@ -362,19 +362,18 @@ the codec cannot make a test signal itself. The Deluxe's codec is a STAC9751, th
 | Image | IFCLK | LEs | M4K | setup slack (slow) | hold |
 |---|---|---|---|---|---|
 | `aplay.rbf` (shipped, manifest) | 48 MHz, SLRD from the PLL | 2812 / 2910 (97 %) | 13 / 13 | +0.192 ns (SLRD; LLC +4.0, BIT_CLK +30.7) | +0.822 |
-| `aplay30.rbf` (fallback, `build.sh 30`) | 30 MHz, no PLL | ~2800 (96 %) | 13 / 13 | +4.07 ns | +0.822 |
 | `aplay_si` (`build.sh si`) | 48 MHz | does not fit | | | |
 
 All 13 M4K are used (3 slots, the reference line, the audio FIFO): anything else that needs RAM must take
 it from those. The counters are 16 bits and TL / S 24 bits because 32-bit ones did not fit. The IFCLK
-belongs to the image, not the design id: the manifest gives `aplay30` 30 MHz.
+belongs to the image, not the design id (the manifest entry carries it).
 
 ## SLRD timing at 48 MHz
 
 The FX2 data sheet leaves a 2.13 ns window for SLRD (tSRD 18.7 ns, tRDH 0 with the FX2 sourcing IFCLK).
 The image launches SLRD from a PLL copy of IFCLK that leads it (`SLRD_PS` in `aplay.v`, "19723" = 1.11 ns
 lead): +0.19 ns slow-model setup, +0.14 ns fast-model hold, board trace delays not modelled. The PLL does
-not lock below ~35 MHz input, so the 30 MHz build has none.
+not lock below ~35 MHz input (no 30 MHz build is made).
 
 **Measured** (2026-12-18, 700, pad-only stream for 10 s, `MarvinFpgaTool fw-aplay-out --fill pad`):
 every lead tried works, 0 framing errors, the FPGA's packet count equal to the host's:
@@ -385,7 +384,6 @@ every lead tried works, 0 framing errors, the FPGA's packet count equal to the h
 | 1.48 ns (19350) | 40.49 MB/s |
 | 1.85 ns (18980) | 40.51 MB/s |
 | 2.23 ns (18600) | 40.69 MB/s |
-| `aplay30` (30 MHz) | 29.31 MB/s |
 
 The working range covers the whole sweep, so its edges are unknown. 40.8 MB/s is far above what playout
 needs (PAL ~22 MB/s raw, ~2-10 MB/s coded).
@@ -398,7 +396,7 @@ model, a BT.656 checker (EAV/SAV protection bits, line length, F/V per line, lin
 active video, V = 0 lines outside the window black), an SAA7113 VPO driver (contention check) and the pad
 release tests (LLC / BIT_CLK stopped, PA3). Runs: `host_pal` (raw, 1-D and 2-D lines, underruns, late /
 early lines, a short line, a corrupted record, hand-made coded records), `host_pal_raw`, `host_ntsc`,
-`host_pal_30mhz`, and the pattern runs (bars NTSC, ramp PAL with the tone). The decoder alone runs
+and the pattern runs (bars NTSC, ramp PAL with the tone). The decoder alone runs
 against the C model (`aplay_dec_gen` + `tb_aplay_dec.v`: random content, cut / long records, input gaps,
 random bytes, records aborted by a stream reset): 1500 lines, 0 errors.
 

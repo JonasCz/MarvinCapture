@@ -1013,8 +1013,8 @@ static void test_lint(void)
     CHECK(pin_fpkt_lint_parse("0000abcd\n", 0xabcd, &l) == PIN_FPKT_LINT_OK && !l.has_lists,
           "lint parse: old format, no lists");
     CHECK(pin_fpkt_lint_parse("0000abcd\nallow=1,x\n", 0xabcd, &l) == PIN_FPKT_LINT_MISMATCH, "lint parse: bad list");
-    CHECK(pin_fpkt_lint_parse("0000abcd\nallow=1\nod=143\npullup=\ndrive= araw30 \ndrive_table=dd64fbb499bc4915\n", 0xabcd,
-                              &l) == PIN_FPKT_LINT_OK && !strcmp(l.drive, "araw30"), "lint parse: drive=");
+    CHECK(pin_fpkt_lint_parse("0000abcd\nallow=1\nod=143\npullup=\ndrive= araw_pll \ndrive_table=dd64fbb499bc4915\n", 0xabcd,
+                              &l) == PIN_FPKT_LINT_OK && !strcmp(l.drive, "araw_pll"), "lint parse: drive=");
     CHECK(pin_fpkt_lint_parse("0000abcd\nallow=1\n", 0xabcd, &l) == PIN_FPKT_LINT_OK && l.drive[0] == 0,
           "lint parse: no drive=");
     CHECK(pin_fpkt_lint_parse("0000abcd\nallow=1,,2\n", 0xabcd, &l) == PIN_FPKT_LINT_MISMATCH, "lint parse: empty item");

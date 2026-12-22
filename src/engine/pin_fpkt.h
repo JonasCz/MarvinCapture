@@ -212,7 +212,7 @@ const pin_fpkt_stats_t *pin_fpkt_stats(const pin_fpkt_t *f);
  *   od=<pads>       open-drain pads
  *   pullup=<pads>   pads with a pull-up
  *   drive=<name>    the drive-table entry the lint checked (scripts/re/drive-table.txt; names the
- *                   image it was built as: araw30 for araw30_cvbs)
+ *                   image it was built as: araw for araw_cvbs)
  * <pads> = comma-separated pin numbers. */
 enum {
     PIN_FPKT_LINT_OK = 0,

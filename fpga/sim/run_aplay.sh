@@ -5,8 +5,7 @@
 #                                  2 packets, the same without status IN and 1-packet chunks, the same with every
 #                                  line raw (video coding off), NTSC bars, PAL luma ramp). The host runs code the
 #                                  video lines (1-D / 2-D / raw fallback, pin_aplay_vcode) unless named _raw;
-#                                  host_ntsc: the host scenario on the NTSC raster; host_pal_30mhz: at aplay30's
-#                                  30 MHz IFCLK (every line coded or raw costs more cycles there).
+#                                  host_ntsc: the host scenario on the NTSC raster.
 #   fpga/sim/run_aplay.sh quick    the host playout scenario only
 set -u
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -80,7 +79,6 @@ if [ "${1:-}" != "quick" ]; then
     run host_pal_noin 0 1 4 0
     run host_pal_raw 0 1 4 0 0
     run host_ntsc 3 1 4 0
-    run host_pal_30mhz 0 1 4 0 1 30
     run bars_ntsc 1 1 2 0
     run ramp_pal 2 1 2 0
 fi

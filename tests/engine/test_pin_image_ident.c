@@ -42,7 +42,7 @@ static void test_names(void)
     CHECK(pin_image_design_by_name("aplay") == 3, "aplay by name");
     CHECK(pin_image_design_by_name("dvout") == 5, "dvout by name (not dv)");
     CHECK(pin_image_design_by_name("dv") == 1, "dv by name");
-    CHECK(pin_image_design_by_name("aplay30") == 3, "an image name gives its design");
+    CHECK(pin_image_design_by_name("acap_pll") == 2, "an image name gives its design");
     CHECK(pin_image_design_by_name("araw_pll") == 4, "araw_pll -> araw");
     CHECK(pin_image_design_by_name("5") == 5 && pin_image_design_by_name("0x3") == 3 &&
           pin_image_design_by_name("e") == 0xe, "hex ids");
@@ -52,7 +52,7 @@ static void test_names(void)
 
     const pin_image_entry_t *e;
     e = pin_image_design_default(2);
-    CHECK(e && !strcmp(e->name, "acap"), "acap, not acap30 / acap_pll");
+    CHECK(e && !strcmp(e->name, "acap"), "acap, not acap_pll");
     CHECK(pin_image_design_default(9) == NULL && pin_image_design_default(0) == NULL, "no image for design 9 / 0");
     /* every named design this build ships has a default */
     for (unsigned i = 0; i < pin_images_manifest_count; i++)
@@ -108,7 +108,7 @@ static void test_keep(void)
     CHECK(pinnacle_bringup_keep_running(aplay, after, 1, dvout, why, sizeof(why)) == 0 &&
           strstr(why, "dvout (design 5)") && strstr(why, "aplay (design 3)") && strstr(why, "aplay was loaded"),
           "another design: reload");
-    /* the same design, another build (aplay30 / a dev image): revision differs */
+    /* the same design, another build (a dev image): revision differs */
     memcpy(now, after, 4);
     now[3] = 0x07;
     CHECK(pinnacle_bringup_keep_running(aplay, after, 1, now, why, sizeof(why)) == 0 && strstr(why, "revision 7"),

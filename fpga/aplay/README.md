@@ -18,12 +18,11 @@ two-gate lint):
 
 ```
 fpga/aplay/build.sh        # out/aplay.rbf     IFCLK 48 MHz, no status-IN path, FD never driven
-fpga/aplay/build.sh 30     # out/aplay30.rbf   IFCLK 30 MHz fallback, no PLL
 fpga/aplay/build.sh si     # out/aplay_si.rbf  STATUS_IN = 1 (needs a firmware layout with an IN FIFO)
 ```
 
 Reports land in `out/` (`<img>.fit.rpt`, `<img>.sta.rpt` slow model, `<img>_fast.sta.rpt` fast model;
-IFCLK 48 MHz except the 30 build). The lint reads the fit report and the build log (not seed-sensitive); `aplay.qsf`'s SEED is fixed for
+IFCLK 48 MHz). The lint reads the fit report and the build log (not seed-sensitive); `aplay.qsf`'s SEED is fixed for
 reproducible builds.
 
 Simulation: `fpga/sim/run_aplay.sh` (about 15 minutes; `quick` = the host scenario only, ~5 min).

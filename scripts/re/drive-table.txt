@@ -22,25 +22,19 @@ bus VPO     47-53,55                 vpo
 bus ACLINK  57,61                    ac_sdata_out ac_sync
 bus SDA     143                      i2c_sda
 
-# ---- analog capture, fpga/acap (48 MHz IFCLK: FD and strobes fast; 30 MHz: slow as the vendor)
+# ---- analog capture, fpga/acap (48 MHz IFCLK: FD and strobes fast)
 image acap        FD=24mA/fast FIFO=24mA/fast ACLINK=4mA/slow SDA=4mA/slow
 image acap_pll    : acap
 image araw        : acap
 image araw_pll    : acap
-image acap30      : acap FD=24mA/slow FIFO=24mA/slow
-image acap30_pll  : acap30
-image araw30      : acap30
-image araw30_pll  : acap30
-# LONG-line diagnostics (package B, build.sh diag / diag30)
+# LONG-line diagnostics (package B, build.sh diag)
 image acap_diag   : acap
-image acap_diag30 : acap30
 # AC-link diagnostics (the old BIT_CLK-clocked receiver + trailer; build.sh acd, docs/reference/fpga-acap.md#ac-link-audio-on-ifclk)
 image acap_acd    : acap
 
 # ---- analog playout, fpga/aplay (FD is an input; SLRD launch phase tuned at 48 MHz: keep fast)
 image aplay       FIFO=24mA/fast VPO=4mA/slow ACLINK=4mA/slow SDA=4mA/slow
 image aplay_si    : aplay FD=24mA/fast
-image aplay30     : aplay FIFO=24mA/slow
 
 # ---- DV / PCI, fpga/dv and fpga/dvout (IFCLK = PCI clock, 30 MHz)
 image dv          FD=24mA/slow FIFO=24mA/slow PCI=24mA/fast SDA=4mA/slow

@@ -137,11 +137,6 @@ SKIP  diag (no $AVI)"; return; }
     # it, or a partially clocked counter): |D| = K B >= 128 must be detected (the old comparison missed
     # it), D8 saturated, dN - L = K in that record, L nominal (the data path saw nothing)
     dbench diag_jump "" "$B1 +run=15000 +llc_jump=15000 +jump_k=9" "--stim $S/bt656_1.bin --expect-det 20" "--stim $S/bt656_1.bin $AUDC"
-    dbench diag30_jump "-Ptb_acap.IFCLK_MHZ=30 -Ptb_acap.HOST_CYC=300" "$B1 +run=15000 +llc_jump=15000 +jump_k=13 +dthresh=8" \
-        "--stim $S/bt656_1.bin --ifclk 30 --expect-det 20" "--stim $S/bt656_1.bin $AUDC"
-    # 30 MHz IFCLK (acap_diag30: blocks of 10 cycles), faults
-    dbench diag30_glitch "-Ptb_acap.IFCLK_MHZ=30 -Ptb_acap.HOST_CYC=300" "$B1 +run=25000 +llc_glitch=15000 +llc_miss=52500 +dthresh=8" \
-        "--stim $S/bt656_1.bin --ifclk 30 --expect-det 40"
 }
 
 # stimulus files: a path without spaces (they travel in vvp plusargs and word-split checker args)
@@ -183,39 +178,28 @@ abench() {
     result "$n" 0
 }
 aclink_benches() {
-    G30="-Ptb_acap.IFCLK_MHZ=30 -Ptb_acap.HOST_CYC=300"
     ACD="-Ptb_acap.ACDIAG=1"
     # the shipped receiver (BIT_CLK sampled on IFCLK, glitch filter): runts at bits 10 / 30 / 60 / 85 /
     # 150 in turn change no sample (check_acap: bit-exact, counter audio); 8 ns runts are always seen
-    # (register 3f), 3 ns ones sometimes; 48 and 30 MHz
+    # (register 3f), 3 ns ones sometimes
     abench aclink_runt "" "+mode=02 +run=20000 +runt_every=25 +runt_w=8000" "--gen pal" "--expect-glitch"
     abench aclink_runt3 "" "+mode=02 +run=20000 +runt_every=25 +runt_w=3000" "--gen pal" ""
-    abench aclink30_runt "$G30" "+mode=02 +run=20000 +runt_every=25 +runt_w=12000" "--gen pal" "--expect-glitch --ifclk 30"
-    abench aclink30_runt3 "$G30" "+mode=02 +run=20000 +runt_every=25 +runt_w=3000" "--gen pal" "--ifclk 30"
     # BIT_CLK duty at the EMP202's limits (high 36 / 45 ns) with 1.5 ns jitter, slow / fast pads (tco):
     # bit-exact audio and no codec setup / hold violation (the bench's ERROR SETUP / HOLD)
-    for m in 48 30; do
-        gp=""; ca=""; [ $m = 30 ] && { gp="$G30"; ca="--ifclk 30"; }
-        abench "aclink${m}_hi36" "$gp" "+mode=02 +run=8000 +bclk_hi=36000 +bclk_jit=1500 +tco=13000 +runt_every=40 +runt_w=6000" "--gen pal" "$ca"
-        abench "aclink${m}_hi45" "$gp" "+mode=02 +run=8000 +bclk_hi=45000 +bclk_jit=1500 +tco=13000 +runt_every=40 +runt_w=6000" "--gen pal" "$ca"
-        abench "aclink${m}_tco6" "$gp" "+mode=02 +run=8000 +bclk_hi=45000 +bclk_jit=1500 +tco=6000 +runt_every=40 +runt_w=6000" "--gen pal" "$ca"
-        abench "aclink${m}_tco18" "$gp" "+mode=02 +run=8000 +bclk_hi=36000 +bclk_jit=1500 +tco=18000 +runt_every=40 +runt_w=6000" "--gen pal" "$ca"
-    done
+    abench aclink48_hi36 "" "+mode=02 +run=8000 +bclk_hi=36000 +bclk_jit=1500 +tco=13000 +runt_every=40 +runt_w=6000" "--gen pal" ""
+    abench aclink48_hi45 "" "+mode=02 +run=8000 +bclk_hi=45000 +bclk_jit=1500 +tco=13000 +runt_every=40 +runt_w=6000" "--gen pal" ""
+    abench aclink48_tco6 "" "+mode=02 +run=8000 +bclk_hi=45000 +bclk_jit=1500 +tco=6000 +runt_every=40 +runt_w=6000" "--gen pal" ""
+    abench aclink48_tco18 "" "+mode=02 +run=8000 +bclk_hi=36000 +bclk_jit=1500 +tco=18000 +runt_every=40 +runt_w=6000" "--gen pal" ""
     # the sampler's edge cases (Fable review 2026-12-19): runts in the last samples before a real edge
     # (an acceptance one sample early), dips 0-20 ns after it (one sample late), at the duty / pad
     # corners where the codec's setup / hold is tightest; the codec's SDATA_IN tco at 0 and 15 ns
-    for m in 48 30; do
-        gp=""; ca=""; [ $m = 30 ] && { gp="$G30"; ca="--ifclk 30"; }
-        abench "aclink${m}_sweep_hi45" "$gp" "+mode=02 +run=10000 +bclk_hi=45000 +bclk_jit=750 +tco=6000 +runt_every=13 +runt_sweep=1 +runt_w=4000" "--gen pal" "$ca"
-        abench "aclink${m}_dip_hi36" "$gp" "+mode=02 +run=10000 +bclk_hi=36000 +bclk_jit=750 +tco=13000 +dip_every=13 +runt_w=4000" "--gen pal" "$ca"
-        abench "aclink${m}_sdi0" "$gp" "+mode=02 +run=6000 +sdi_tco=0 +runt_every=13 +runt_sweep=1 +runt_w=4000" "--gen pal" "$ca"
-        abench "aclink${m}_sdi15" "$gp" "+mode=02 +run=6000 +sdi_tco=15000 +bclk_jit=750 +dip_every=13 +runt_w=4000" "--gen pal" "$ca"
-    done
-    # the codec RESET# pulse while SYNC is high (as 2b, on the generator: no capture files needed), 48 and
-    # 30 MHz: gated, BIT_CLK starts; ungated, the codec model's test mode is reproduced, then recovered
+    abench aclink48_sweep_hi45 "" "+mode=02 +run=10000 +bclk_hi=45000 +bclk_jit=750 +tco=6000 +runt_every=13 +runt_sweep=1 +runt_w=4000" "--gen pal" ""
+    abench aclink48_dip_hi36 "" "+mode=02 +run=10000 +bclk_hi=36000 +bclk_jit=750 +tco=13000 +dip_every=13 +runt_w=4000" "--gen pal" ""
+    abench aclink48_sdi0 "" "+mode=02 +run=6000 +sdi_tco=0 +runt_every=13 +runt_sweep=1 +runt_w=4000" "--gen pal" ""
+    abench aclink48_sdi15 "" "+mode=02 +run=6000 +sdi_tco=15000 +bclk_jit=750 +dip_every=13 +runt_w=4000" "--gen pal" ""
+    # the codec RESET# pulse while SYNC is high (as 2b, on the generator: no capture files needed): gated, BIT_CLK starts; ungated, the codec model's test mode is reproduced, then recovered
     bench aclink_codec_reset "" "+mode=02 +run=6000 +codec_reset=1" "--gen pal"
     bench aclink_codec_reset_ungated "" "+mode=02 +run=6000 +codec_reset=2" "--gen pal"
-    bench aclink30_codec_reset "$G30" "+mode=02 +run=6000 +codec_reset=1" "--gen pal"
     # BIT_CLK floating high while the codec is in reset: no rise, status 30 b2 (BIT_CLK running) stays 0
     bench aclink_codec_reset_hi "" "+mode=02 +run=6000 +codec_reset=1 +bclk_stop_hi=1" "--gen pal"
     # acap_acd (ACDIAG = 1): the old BIT_CLK-clocked receiver slips at each runt as on the 500 (section
@@ -360,9 +344,9 @@ if [ "${1:-}" = "coder" ]; then
     coder_benches
     echo "$summary"; [ $fail -eq 0 ] && echo "SIM PASS" || echo "SIM FAIL"; exit $fail
 fi
-# 3. araw: raw decimated, 2nd byte, 30 MHz IFCLK
+# 3. araw: raw decimated, 2nd byte
 if [ -f "$U8" ]; then
-    bench raw_deci30 "$RAW -Ptb_acap.IFCLK_MHZ=30 -Ptb_acap.HOST_CYC=300" "+stim=$S/raw.bin +mode=19 +run=25000 $AUD" \
+    bench raw_deci "$RAW" "+stim=$S/raw.bin +mode=19 +run=25000 $AUD" \
         "--stim $S/raw.bin --raw --deci --keep2 $RAWC $AUDC"
 fi
 # 4. acap: BT.656 from real frames with injected faults; one host stall (video dropped, audio stubs go on)
@@ -370,9 +354,9 @@ if [ -f "$AVI" ]; then
     [ -f "$S/bt656.bin" ] || python3 "$here/gen_acap_stim.py" bt656 "$AVI" 40 3 "$S/bt656.bin" --faults
     bench bt656 "" "+stim=$S/bt656.bin +run=100000 +stall_at=70000 +stall=3000 $AUD" \
         "--stim $S/bt656.bin --faults --expect-vdrop $AUDC"
-    # 5. one frame at 30 MHz IFCLK, then the source stops (VPO 0x80): synthetic lines, audio goes on
+    # 5. one frame, then the source stops (VPO 0x80): synthetic lines, audio goes on
     [ -f "$S/bt656_1.bin" ] || python3 "$here/gen_acap_stim.py" bt656 "$AVI" 40 1 "$S/bt656_1.bin"
-    bench bt656_30_synth "-Ptb_acap.IFCLK_MHZ=30 -Ptb_acap.HOST_CYC=300" "+stim=$S/bt656_1.bin +run=50000 $AUD" \
+    bench bt656_synth "" "+stim=$S/bt656_1.bin +run=50000 $AUD" \
         "--stim $S/bt656_1.bin --synth $AUDC"
     # acap_pll: BT.656 with LLC glitches through PLL1: no LONG lines (the direct clock: LONG lines, see below)
     bench bt656_glitch "$PLL" "+stim=$S/bt656_1.bin +run=25000 +llc_glitch=15000 +llc_miss=120000 $AUD" \

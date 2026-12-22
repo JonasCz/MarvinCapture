@@ -99,7 +99,7 @@ pinout on all boards; a model column comes the day a model needs another image).
   phones (analog capture uses acap there)". Why: Android has no UI to switch decoders, and the decoder's
   speed on a phone is not measured. `pinnacle_mode_image_on(model, mode, platform, ...)` answers for any
   platform; API `pin_capture_image_available`.
-- Direct-LLC acap / araw ship; the `_pll` and 30 MHz builds are development images (VCR comparison open).
+- Direct-LLC acap / araw ship; the `_pll` builds are development images (VCR comparison open).
 - The shipped images are listed once in `scripts/app-images.sh`: `APP_IMAGES="dv dvout acap araw aplay"`,
   `APP_IMAGES_PHONE="dv dvout acap aplay"`. ctest `app_images_shipped` fails when they differ from this
   table or its phone column. Packaging: [fpga-images.md](fpga-images.md).
