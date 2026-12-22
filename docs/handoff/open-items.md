@@ -166,6 +166,12 @@ the background.
 
 ### acap and araw, codec ([fpga-acap.md](../reference/fpga-acap.md), [codec.md](../reference/codec.md))
 
+- **acap compression and audio through the FX2, planned as one change:** [acap-compression.md](acap-compression.md)
+  (lossless coder, 5.5 KB FIFO, late cut; audio leaves the video records; the FX2's CPU reads it off the data bus into
+  program RAM and sends it over EP1 IN, on the Deluxe straight to EP6; removes the 30 MHz images; fixes araw's records without payload, which
+  `pin_acap` counts as malformed). First step: a hardware probe of that bus read, on the 510 at the
+  owner's Windows PC (then EP8, then EP6 as fallbacks). dv's two free M4K stay a
+  later topic on the same page.
 - VCR comparison: acap vs acap_pll and araw vs araw_pll on a tape with head-switch steps, pause / play and
   search (LONG / SHORT lines, CLK, register 35, SLIP); acap_diag on the VCR to separate the SAA7113's own
   irregular lines from ours. Decides direct LLC vs PLL1 ([fpga-acap.md](../reference/fpga-acap.md#llc-clock-direct-or-pll1)):
